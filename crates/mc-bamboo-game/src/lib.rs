@@ -90,6 +90,7 @@ pub mod pipeline_bench;
 mod vehicle_display_name;
 #[cfg(feature = "oracle-samples")]
 pub use minecart_command::{CommandMinecartSample, replay_command_minecart};
+pub mod exploration_map;
 mod movement;
 mod natural_spawn;
 mod outgoing;
@@ -3033,6 +3034,11 @@ pub fn replay_player_consume(
     }
     (steps, packets)
 }
+
+#[cfg(feature = "oracle-samples")]
+mod bundle_use_oracle;
+#[cfg(feature = "oracle-samples")]
+pub use bundle_use_oracle::{BundleUsePackets, BundleUseStep, ReplayBundleUse, replay_bundle_use};
 
 /// 一次射箭重放的场景：武器、弹药、拉弓刻数、附魔和视角。
 ///
