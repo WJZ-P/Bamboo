@@ -243,6 +243,14 @@ pub(crate) struct DirectorHost {
     resumed_after_spawn: BTreeSet<ChunkPos>,
     /// 计算池。`None` 是内联执行器：解析、生成、序列化当场做完（精确模式、测试）。
     pool: Option<ComputePool<ChunkJob>>,
+    /// S4 原型开关（缺省关）：开着时 `subtick_dispatch` 才会在空闲窗口里续派依赖波次。
+    /// 只给基准用，正式 `World::run` 节拍循环没有接入；关着时基准驱动拿到的续派轮数为 0。
+    ///
+    /// S4 prototype switch (off by default): only when on does `subtick_dispatch`
+    /// pump the next dependency wave inside an idle window. Benchmark-only: the
+    /// production `World::run` pacing loop is not wired in; with it off the
+    /// benchmark driver sees zero dispatch rounds.
+    s4_subtick_dispatch: bool,
     /// 还没交给池子的计算任务（待办）。池子里最多放 `threads × POOL_JOBS_PER_THREAD`
     /// 个，其余留在这里，每次 `pump` 收尾按离玩家的距离挑最近的补进去；撤票时
     /// 直接从这里删掉。存盘不进待办，直接交给池子。
@@ -391,6 +399,7 @@ impl DirectorHost {
             disk_saved_after_features: BTreeMap::new(),
             resumed_after_spawn: BTreeSet::new(),
             pool: None,
+            s4_subtick_dispatch: false,
             compute_backlog: HashMap::new(),
             backlog_order: BinaryHeap::new(),
             backlog_centers: Vec::new(),
@@ -446,6 +455,16 @@ impl DirectorHost {
                 tracing::error!(%error, "could not start the chunk compute pool; running inline");
             }
         }
+    }
+
+    /// S4 原型开关，只在开局设一次；缺省关。开了也只影响基准驱动的空闲窗口，
+    /// 不改正式 `World::run` 的节拍。
+    ///
+    /// S4 prototype switch, set once at startup; off by default. Even when on it
+    /// only affects the benchmark driver's idle window, not the production
+    /// `World::run` cadence.
+    pub(crate) fn set_s4_subtick_dispatch(&mut self, on: bool) {
+        self.s4_subtick_dispatch = on;
     }
 
     /// 换生成器。`World::build` 按世界类型装 `FlatGenerator` 或 `OverworldGenerator`，
@@ -2645,6 +2664,60 @@ impl DirectorHost {
             generation,
             result,
         }
+    }
+
+    /// S4 原型：在 `timeout` 这段空闲窗口里反复收计算回执并 `pump` 续派下一波依赖任务，
+    /// 不推进完整的一刻（不跑 `Tick` 事件、不跑存盘 / 运行时光照 / 模拟，正式模拟仍按 tick 落地）。
+    /// 回执仍按 `TaskId` 排序、走和整刻收池结果同一条 `pump`；只是把「等下一次整刻才派下一波」
+    /// 改成「空闲窗口里回执即派」。开关关着时返回 `(0, ZERO)` 且不碰任何状态。
+    /// 返回 `(续派轮数, 阻塞等池回执的时间)`，后者供基准把被动等待记进 `wait`。
+    ///
+    /// S4 prototype: within the idle `timeout` window, repeatedly collect compute
+    /// replies and `pump` the next dependency wave, without advancing a full tick
+    /// (no `Tick` event, saves, runtime light or simulation; formal simulation
+    /// still runs by tick). Replies are still sorted by `TaskId` and fed through
+    /// the same `pump` as a whole-tick collection; the only change is dispatching
+    /// the next wave on reply instead of waiting for the next whole tick. With the
+    /// switch off it returns `(0, ZERO)` and touches nothing. Returns `(rounds,
+    /// blocked)`; `blocked` is the passive wait for pool replies, for the
+    /// benchmark's `wait` accounting.
+    pub(crate) fn subtick_dispatch(
+        &mut self,
+        island: &mut IslandAccess<'_>,
+        timeout: Duration,
+    ) -> (usize, Duration) {
+        if !self.s4_subtick_dispatch {
+            return (0, Duration::ZERO);
+        }
+        let deadline = Instant::now() + timeout;
+        let mut rounds = 0usize;
+        let mut blocked = Duration::ZERO;
+        loop {
+            // 先把待办补进池子，和每次 `pump` 收尾做的 `submit_compute` 一样。
+            // Top up the pool from the backlog, as `pump` does at convergence.
+            self.submit_compute();
+            if self.compute_in_flight() == 0 {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            // 有在途任务时阻塞最多 `remaining` 等第一份回执，再把已到的回执全部收走；
+            // 不忙轮询。`collect_compute` 的耗时计入 `blocked`，供基准当作被动等待。
+            // With work in flight, block up to `remaining` for the first reply,
+            // then drain every queued reply; no busy polling. Its elapsed time is
+            // added to `blocked` as passive wait for the benchmark.
+            let waiting = Instant::now();
+            let events = self.collect_compute(Some(remaining));
+            blocked += waiting.elapsed();
+            if events.is_empty() {
+                break;
+            }
+            self.pump(island, events);
+            rounds += 1;
+        }
+        (rounds, blocked)
     }
 
     /// 关服用：阻塞等计算池把在途任务全部做完，结果照常喂给 Director。

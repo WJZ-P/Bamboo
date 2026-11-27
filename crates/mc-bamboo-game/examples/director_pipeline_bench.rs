@@ -10,6 +10,10 @@
 //! 启用独占世界线程计时和计算池空闲积分；每个模式都另起一个世界。
 //! Enable exclusive world-thread timing and compute-pool idle accounting.
 //!
+//! 再加 `--s4` 打开缺省关闭的调度粒度原型：每刻的空闲窗口改做子刻续派，正式节拍仍按 tick。
+//! Add `--s4` for the default-off scheduling-granularity prototype: each tick's
+//! idle window does subtick dispatch while the formal cadence still advances by tick.
+//!
 //! `--terrain-mb 256 --feature-mb 64 --cache-idle-secs 0 --no-dependency-release
 //! --no-cold-tier` 复现本轮改动之前的缓存行为（256 MiB / 64 MiB、不按依赖释放、
 //! 不空闲释放、不压缩），用来做前后对比。
@@ -67,6 +71,10 @@ struct Options {
     dump_blocks: Option<PathBuf>,
     dump_light: Option<PathBuf>,
     full_only: bool,
+    /// S4 原型开关：和 `--s0` 一起用，开时基准驱动的空闲窗口做子刻续派。
+    /// S4 prototype switch: used with `--s0`; when on, the benchmark driver does
+    /// subtick dispatch in each idle window.
+    s4: bool,
     #[cfg(feature = "pipeline-bench")]
     s0: Option<pipeline_s0::Mode>,
 }
@@ -86,6 +94,7 @@ impl Options {
             dump_blocks: None,
             dump_light: None,
             full_only: false,
+            s4: false,
             #[cfg(feature = "pipeline-bench")]
             s0: None,
         };
@@ -119,6 +128,7 @@ impl Options {
                 "--dump-blocks" => options.dump_blocks = Some(value().into()),
                 "--dump-light" => options.dump_light = Some(value().into()),
                 "--full-only" => options.full_only = true,
+                "--s4" => options.s4 = true,
                 #[cfg(feature = "pipeline-bench")]
                 "--s0" => {
                     options.s0 = Some(match value().as_str() {
@@ -153,6 +163,13 @@ impl Options {
                 "S0 needs compute workers"
             );
         }
+        #[cfg(feature = "pipeline-bench")]
+        assert!(
+            !options.s4 || options.s0.is_some(),
+            "--s4 requires --s0 reply|paced"
+        );
+        #[cfg(not(feature = "pipeline-bench"))]
+        assert!(!options.s4, "--s4 requires the pipeline-bench feature");
         options
     }
 }
@@ -304,6 +321,7 @@ fn main() {
                 deliveries: 0,
                 reclaims: 0,
             },
+            s4_subtick_dispatch: options.s4,
             ..WorldConfig::default()
         };
         #[cfg(feature = "pipeline-bench")]
@@ -367,6 +385,7 @@ fn main() {
                 &options.label,
                 mode,
                 options.full_only,
+                options.s4,
             );
             dump_requested(&world, &positions, &options);
             continue;

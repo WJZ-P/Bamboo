@@ -587,6 +587,10 @@ fn world_config(config: &ServerConfig) -> WorldConfig {
         worldgen_cache: config.worldgen_cache,
         spawn_per_player_cap: config.spawn_per_player_cap,
         mail_budget: config.mail_budget,
+        // S4 原型开关缺省关，且不从服务器配置读：只给基准驱动用。
+        // The S4 prototype switch is off by default and not read from server
+        // config: it is for the benchmark driver only.
+        s4_subtick_dispatch: false,
         island_threads: config.island_threads,
         islands: config.islands,
         island_dead_timeout: config.island_dead_timeout,
