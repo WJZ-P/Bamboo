@@ -11,10 +11,12 @@
 //! Enable exclusive world-thread timing and compute-pool idle accounting.
 //!
 //! 再加 `--s4` 打开缺省关闭的调度粒度原型：每刻的空闲窗口改做子刻续派，正式节拍仍按 tick。
+//!
 //! Add `--s4` for the default-off scheduling-granularity prototype: each tick's
 //! idle window does subtick dispatch while the formal cadence still advances by tick.
 //!
 //! `--full-only --dump-entities PATH` 导出不参加模拟的已交付区块的实体 NBT。
+//!
 //! `--full-only --dump-entities PATH` exports entity NBT from delivered, non-ticking chunks.
 //!
 //! `--terrain-mb 256 --feature-mb 64 --cache-idle-secs 0 --no-dependency-release
@@ -77,6 +79,7 @@ struct Options {
     dump_entities: Option<PathBuf>,
     full_only: bool,
     /// S4 原型开关：和 `--s0` 一起用，开时基准驱动的空闲窗口做子刻续派。
+    ///
     /// S4 prototype switch: used with `--s0`; when on, the benchmark driver does
     /// subtick dispatch in each idle window.
     s4: bool,

@@ -15,10 +15,12 @@ struct Settle {
     ticks: usize,
     no_reply_waits: usize,
     /// 被动等待：整刻的 sleep / 等回执，以及子刻续派里阻塞在池回执上的时间。
+    ///
     /// Passive waits: whole-tick sleeps / reply waits plus the time subtick
     /// dispatch spends blocked on pool replies.
     wait: Duration,
     /// S4 子刻续派的轮数与其中被动阻塞的时间（后者已计入 `wait`）。
+    ///
     /// S4 subtick dispatch rounds and their passive blocked time (already in `wait`).
     subtick_rounds: usize,
     subtick_blocked: Duration,
@@ -126,13 +128,11 @@ pub(super) fn run(
     pipeline_bench::start();
     request_chunks(world, positions, full_only);
     let stats = settle(world, &full, mode, s4);
-    // `settle` 返回时 `full` 里每个区块都已加载、池已排空。S4 开着时交付发生在子刻
-    // `pump` 里，整刻的每刻交付计数器是 0，所以交付数一律用 `full.len()`；S0 关着时
-    // 顺手校验原来的逐刻计数也等于它。
+    // `settle` 返回时 `full` 里每个区块都已加载、池已排空。S4 开着时有些交付
+    // 可能发生在整刻计数之外，因此用 `full.len()`；关着时额外校验逐刻计数。
     // `settle` returns only when every position in `full` is loaded and the pool
-    // is drained. With S4 on, deliveries happen in subtick `pump`s, so the
-    // per-tick counter is 0; use `full.len()` as the delivery count in both
-    // cases, and check the S0 per-tick count still matches when S4 is off.
+    // is drained. Some S4 deliveries may fall outside the tick counters, so
+    // use `full.len()`; also check the tick counters with S4 off.
     if !s4 {
         assert_eq!(stats.delivered, full.len());
     }
