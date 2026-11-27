@@ -15,6 +15,11 @@
 //! Add `--s4` for the default-off scheduling-granularity prototype: each tick's
 //! idle window does subtick dispatch while the formal cadence still advances by tick.
 //!
+//! `--s0 paced --paced-load-us N` 给每个整刻加 N 微秒的合成主线程忙等（缺省 0）。
+//!
+//! `--s0 paced --paced-load-us N` adds N microseconds of synthetic world-thread
+//! busy waiting to each whole tick (default 0).
+//!
 //! `--full-only --dump-entities PATH` 导出不参加模拟的已交付区块的实体 NBT。
 //!
 //! `--full-only --dump-entities PATH` exports entity NBT from delivered, non-ticking chunks.
@@ -85,6 +90,8 @@ struct Options {
     s4: bool,
     #[cfg(feature = "pipeline-bench")]
     s0: Option<pipeline_s0::Mode>,
+    #[cfg(feature = "pipeline-bench")]
+    paced_load_us: u64,
 }
 
 impl Options {
@@ -107,6 +114,8 @@ impl Options {
             s4: false,
             #[cfg(feature = "pipeline-bench")]
             s0: None,
+            #[cfg(feature = "pipeline-bench")]
+            paced_load_us: 0,
         };
         let mut args = env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -141,6 +150,8 @@ impl Options {
                 "--dump-entities" => options.dump_entities = Some(value().into()),
                 "--full-only" => options.full_only = true,
                 "--s4" => options.s4 = true,
+                #[cfg(feature = "pipeline-bench")]
+                "--paced-load-us" => options.paced_load_us = value().parse().expect("microseconds"),
                 #[cfg(feature = "pipeline-bench")]
                 "--s0" => {
                     options.s0 = Some(match value().as_str() {
@@ -186,6 +197,16 @@ impl Options {
         assert!(
             !options.s4 || options.s0.is_some(),
             "--s4 requires --s0 reply|paced"
+        );
+        #[cfg(feature = "pipeline-bench")]
+        assert!(
+            options.paced_load_us == 0 || matches!(options.s0, Some(pipeline_s0::Mode::Paced)),
+            "--paced-load-us requires --s0 paced"
+        );
+        #[cfg(feature = "pipeline-bench")]
+        assert!(
+            options.paced_load_us <= 1_000_000,
+            "--paced-load-us cannot exceed 1000000"
         );
         #[cfg(not(feature = "pipeline-bench"))]
         assert!(!options.s4, "--s4 requires the pipeline-bench feature");
@@ -428,9 +449,12 @@ fn main() {
                 &positions,
                 threads,
                 &options.label,
-                mode,
                 options.full_only,
-                options.s4,
+                pipeline_s0::Schedule {
+                    mode,
+                    s4: options.s4,
+                    tick_load: Duration::from_micros(options.paced_load_us),
+                },
             );
             dump_requested(&world, &positions, &options);
             continue;

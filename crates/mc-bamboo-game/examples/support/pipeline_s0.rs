@@ -13,6 +13,13 @@ pub(super) enum Mode {
     Paced,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Schedule {
+    pub(super) mode: Mode,
+    pub(super) s4: bool,
+    pub(super) tick_load: Duration,
+}
+
 #[derive(Default)]
 struct Settle {
     delivered: usize,
@@ -31,7 +38,12 @@ struct Settle {
     paced_ticks: PacedTicks,
 }
 
-fn settle(world: &mut World, positions: &[ChunkPos], mode: Mode, s4: bool) -> Settle {
+fn settle(world: &mut World, positions: &[ChunkPos], schedule: Schedule) -> Settle {
+    let Schedule {
+        mode,
+        s4,
+        tick_load,
+    } = schedule;
     let mut stats = Settle::default();
     let mut next_tick = Instant::now();
     let deadline = next_tick + Duration::from_secs(1800);
@@ -82,6 +94,7 @@ fn settle(world: &mut World, positions: &[ChunkPos], mode: Mode, s4: bool) -> Se
         let tick_start = Instant::now();
         stats.delivered += world.tick_unpaced();
         if matches!(mode, Mode::Paced) {
+            run_tick_load(tick_load);
             stats
                 .paced_ticks
                 .record(next_tick, tick_start, Instant::now());
@@ -93,6 +106,31 @@ fn settle(world: &mut World, positions: &[ChunkPos], mode: Mode, s4: bool) -> Se
             return stats;
         }
         assert!(Instant::now() < deadline, "pipeline did not settle");
+    }
+}
+
+fn run_tick_load(load: Duration) {
+    if !load.is_zero() {
+        // 只占用世界线程，不触碰任何世界状态；抢占时间也会消耗墙钟预算。
+        // Occupy only the world thread without touching world state; preemption
+        // also consumes the wall-clock budget.
+        let started = Instant::now();
+        while started.elapsed() < load {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_load_consumes_its_wall_clock_budget() {
+        let budget = Duration::from_millis(1);
+        let start = Instant::now();
+        run_tick_load(budget);
+        assert!(start.elapsed() >= budget);
     }
 }
 
@@ -117,7 +155,16 @@ pub(super) fn warm(world: &mut World, positions: &[ChunkPos], full_only: bool) {
     // Warm up with the S0 reply-driven baseline so on/off runs start from the
     // same pool state.
     assert_eq!(
-        settle(world, &full, Mode::Reply, false).delivered,
+        settle(
+            world,
+            &full,
+            Schedule {
+                mode: Mode::Reply,
+                s4: false,
+                tick_load: Duration::ZERO,
+            },
+        )
+        .delivered,
         full.len()
     );
 }
@@ -127,10 +174,14 @@ pub(super) fn run(
     positions: &[ChunkPos],
     threads: usize,
     label: &str,
-    mode: Mode,
     full_only: bool,
-    s4: bool,
+    schedule: Schedule,
 ) {
+    let Schedule {
+        mode,
+        s4,
+        tick_load,
+    } = schedule;
     let full = full_frontier(positions, full_only);
     let process_before = process_cpu_ms();
     let cpu_before = thread_cpu_ms();
@@ -138,7 +189,7 @@ pub(super) fn run(
     let started = Instant::now();
     pipeline_bench::start();
     request_chunks(world, positions, full_only);
-    let stats = settle(world, &full, mode, s4);
+    let stats = settle(world, &full, schedule);
     // `settle` 返回时 `full` 里每个区块都已加载、池已排空。S4 开着时有些交付
     // 可能发生在整刻计数之外，因此用 `full.len()`；关着时额外校验逐刻计数。
     // `settle` returns only when every position in `full` is loaded and the pool
@@ -212,6 +263,9 @@ pub(super) fn run(
         job.as_secs_f64() / worker_capacity.as_secs_f64() * 100.0,
         empty.as_secs_f64() / worker_capacity.as_secs_f64() * 100.0,
     );
+    if matches!(mode, Mode::Paced) {
+        print!(",paced_load_us={}", tick_load.as_micros());
+    }
     stats.paced_ticks.print_fields();
     println!();
 }
