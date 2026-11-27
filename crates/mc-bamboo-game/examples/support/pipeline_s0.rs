@@ -58,6 +58,14 @@ fn settle(world: &mut World, positions: &[ChunkPos], mode: Mode, s4: bool) -> Se
                     stats.subtick_rounds += rounds;
                     stats.subtick_blocked += blocked;
                     stats.wait += blocked;
+                    // 池子提前排空时，仍等到刻边界；不要把空闲窗口借给模拟。
+                    // If the pool drains early, still wait for the tick boundary.
+                    let before_sleep = Instant::now();
+                    let remaining = next_tick.saturating_duration_since(before_sleep);
+                    if !remaining.is_zero() {
+                        std::thread::sleep(remaining);
+                        stats.wait += before_sleep.elapsed();
+                    }
                 } else {
                     std::thread::sleep(idle);
                     stats.wait += before_wait.elapsed();

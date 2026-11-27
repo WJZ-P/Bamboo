@@ -14,6 +14,9 @@
 //! Add `--s4` for the default-off scheduling-granularity prototype: each tick's
 //! idle window does subtick dispatch while the formal cadence still advances by tick.
 //!
+//! `--full-only --dump-entities PATH` 导出不参加模拟的已交付区块的实体 NBT。
+//! `--full-only --dump-entities PATH` exports entity NBT from delivered, non-ticking chunks.
+//!
 //! `--terrain-mb 256 --feature-mb 64 --cache-idle-secs 0 --no-dependency-release
 //! --no-cold-tier` 复现本轮改动之前的缓存行为（256 MiB / 64 MiB、不按依赖释放、
 //! 不空闲释放、不压缩），用来做前后对比。
@@ -70,6 +73,8 @@ struct Options {
     /// Write measured block states in fixed order for a bytewise policy comparison.
     dump_blocks: Option<PathBuf>,
     dump_light: Option<PathBuf>,
+    #[cfg(feature = "pipeline-bench")]
+    dump_entities: Option<PathBuf>,
     full_only: bool,
     /// S4 原型开关：和 `--s0` 一起用，开时基准驱动的空闲窗口做子刻续派。
     /// S4 prototype switch: used with `--s0`; when on, the benchmark driver does
@@ -93,6 +98,8 @@ impl Options {
             cache: WorldgenCacheSettings::default(),
             dump_blocks: None,
             dump_light: None,
+            #[cfg(feature = "pipeline-bench")]
+            dump_entities: None,
             full_only: false,
             s4: false,
             #[cfg(feature = "pipeline-bench")]
@@ -127,6 +134,8 @@ impl Options {
                 "--no-cold-tier" => worldgen_cache::set_cold_tier(false),
                 "--dump-blocks" => options.dump_blocks = Some(value().into()),
                 "--dump-light" => options.dump_light = Some(value().into()),
+                #[cfg(feature = "pipeline-bench")]
+                "--dump-entities" => options.dump_entities = Some(value().into()),
                 "--full-only" => options.full_only = true,
                 "--s4" => options.s4 = true,
                 #[cfg(feature = "pipeline-bench")]
@@ -140,14 +149,21 @@ impl Options {
                 _ => panic!("unknown argument {arg}"),
             }
         }
+        let wants_dump = options.dump_blocks.is_some() || options.dump_light.is_some();
+        #[cfg(feature = "pipeline-bench")]
+        let wants_dump = wants_dump || options.dump_entities.is_some();
         assert!(
-            (options.dump_blocks.is_none() && options.dump_light.is_none())
-                || options.threads.len() == 1,
+            !wants_dump || options.threads.len() == 1,
             "a dump requires exactly one worker count"
+        );
+        #[cfg(feature = "pipeline-bench")]
+        assert!(
+            options.dump_entities.is_none() || options.full_only,
+            "--dump-entities requires --full-only"
         );
         if options.full_only {
             assert!(
-                (options.dump_blocks.is_some() || options.dump_light.is_some()) && !options.second,
+                wants_dump && !options.second,
                 "--full-only requires a dump and excludes --second"
             );
         }
@@ -288,6 +304,32 @@ fn dump_requested(world: &World, positions: &[ChunkPos], options: &Options) {
     if let Some(path) = &options.dump_light {
         dump_light(world, positions, path).expect("write chunk light");
     }
+    #[cfg(feature = "pipeline-bench")]
+    if let Some(path) = &options.dump_entities {
+        dump_entities(world, positions, path).expect("write chunk entities");
+    }
+}
+
+#[cfg(feature = "pipeline-bench")]
+fn dump_entities(world: &World, positions: &[ChunkPos], path: &Path) -> std::io::Result<()> {
+    let mut out = BufWriter::new(File::create(path)?);
+    let mut nonempty = 0;
+    for &pos in positions {
+        let bytes = world
+            .chunk_entity_bytes_unpaced(pos)
+            .expect("delivered chunk")
+            .expect("encode delivered chunk entities");
+        nonempty += usize::from(!bytes.is_empty());
+        let len = u32::try_from(bytes.len()).expect("entity NBT length fits in u32");
+        out.write_all(&len.to_le_bytes())?;
+        out.write_all(&bytes)?;
+    }
+    out.flush()?;
+    println!(
+        "entity dump: {nonempty}/{} nonempty columns",
+        positions.len()
+    );
+    Ok(())
 }
 
 fn main() {

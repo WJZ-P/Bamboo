@@ -1251,6 +1251,23 @@ impl World {
         )
     }
 
+    /// 生成基准用：已加载区块的未压缩实体 NBT；空实体表返回空字节。
+    ///
+    /// Generation benchmark: uncompressed entity NBT for a loaded chunk, or
+    /// empty bytes for an empty entity table.
+    #[cfg(feature = "pipeline-bench")]
+    #[doc(hidden)]
+    pub fn chunk_entity_bytes_unpaced(
+        &self,
+        pos: mc_bamboo_core::ChunkPos,
+    ) -> Option<Result<Vec<u8>, String>> {
+        let island = self.islands.get(self.islands.island_of_chunk(pos)?)?;
+        island
+            .region
+            .encode_loaded_column(pos)
+            .map(|result| result.map(|packed| packed.entities.unwrap_or_default()))
+    }
+
     /// 对拍脚手架用：区块现在能不能发给玩家（`send_chunks` 用的同一个判断）。
     /// Oracle scaffolding: whether the chunk may be sent now (`send_chunks`' check).
     #[doc(hidden)]
