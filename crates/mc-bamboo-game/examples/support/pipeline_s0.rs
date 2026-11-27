@@ -3,6 +3,10 @@ use mc_bamboo_core::ChunkPos;
 use mc_bamboo_game::pipeline_bench;
 use mc_bamboo_world::ticket::{FULL_CHUNK_LEVEL, PLAYER_TICKET_LEVEL};
 
+#[path = "pipeline_s0/pacing.rs"]
+mod pacing;
+use pacing::{PacedTicks, TICK_PERIOD};
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Mode {
     Reply,
@@ -24,6 +28,7 @@ struct Settle {
     /// S4 subtick dispatch rounds and their passive blocked time (already in `wait`).
     subtick_rounds: usize,
     subtick_blocked: Duration,
+    paced_ticks: PacedTicks,
 }
 
 fn settle(world: &mut World, positions: &[ChunkPos], mode: Mode, s4: bool) -> Settle {
@@ -72,10 +77,16 @@ fn settle(world: &mut World, positions: &[ChunkPos], mode: Mode, s4: bool) -> Se
                     std::thread::sleep(idle);
                     stats.wait += before_wait.elapsed();
                 }
-                next_tick += Duration::from_millis(50);
             }
         }
+        let tick_start = Instant::now();
         stats.delivered += world.tick_unpaced();
+        if matches!(mode, Mode::Paced) {
+            stats
+                .paced_ticks
+                .record(next_tick, tick_start, Instant::now());
+            next_tick += TICK_PERIOD;
+        }
         stats.ticks += 1;
         if positions.iter().all(|&pos| world.is_chunk_loaded(pos)) && world.compute_in_flight() == 0
         {
@@ -191,7 +202,7 @@ pub(super) fn run(
     for (label, time) in &adjusted {
         print!(",{label}_ms={:.4}", per_chunk(*time));
     }
-    println!(
+    print!(
         ",pool_cpu_per_delivered_ms={:.4},pool_job_ms={:.4},pool_empty_ms={:.4},pool_residual_ms={:.4},\
          pool_job_pct={:.3},pool_empty_pct={:.3}",
         pool_cpu_ms / n,
@@ -201,4 +212,6 @@ pub(super) fn run(
         job.as_secs_f64() / worker_capacity.as_secs_f64() * 100.0,
         empty.as_secs_f64() / worker_capacity.as_secs_f64() * 100.0,
     );
+    stats.paced_ticks.print_fields();
+    println!();
 }
