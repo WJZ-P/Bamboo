@@ -20,6 +20,7 @@ use mc_bamboo_data::registries::{custom_stat, entity_type, stat_type};
 pub(crate) mod block_awards;
 pub(crate) mod cauldron_awards;
 pub(crate) mod container_awards;
+pub(crate) mod damage;
 mod file;
 pub(crate) mod movement;
 pub(crate) mod use_on_awards;
