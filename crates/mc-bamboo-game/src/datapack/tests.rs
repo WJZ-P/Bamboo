@@ -604,3 +604,40 @@ fn consecutive_datapack_commands_build_on_the_pending_selection() {
     );
     assert_eq!(world.global.packs.config().disabled, ["file/a"]);
 }
+
+#[test]
+fn suggestion_snapshot_reads_the_current_generation() {
+    let mut global = Global::default();
+    global.packs.data = Arc::new(DataGeneration {
+        id: 3,
+        functions: FunctionLibrary::from_sources(
+            &[("minecraft:foo", "say hi")],
+            &[("minecraft:load", &["minecraft:foo"])],
+        ),
+    });
+    global.packs.schedule.schedule(
+        "minecraft:foo",
+        5,
+        super::schedule::Callback::Function("minecraft:foo".to_owned()),
+    );
+    let snapshot = super::suggestion_snapshot(&global);
+    assert_eq!(snapshot.function_names, ["minecraft:foo"]);
+    assert_eq!(snapshot.tag_names, ["minecraft:load"]);
+    assert_eq!(snapshot.schedule_ids, ["minecraft:foo"]);
+    assert_eq!(
+        snapshot.selected_packs,
+        global
+            .packs
+            .repository
+            .selected()
+            .iter()
+            .map(|id| super::escape_if_required(id))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        snapshot
+            .unselected_packs
+            .iter()
+            .all(|id| !snapshot.selected_packs.contains(id))
+    );
+}

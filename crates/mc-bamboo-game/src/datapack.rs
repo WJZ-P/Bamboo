@@ -294,6 +294,48 @@ pub(crate) fn game_loop_sender(region: &Region) -> Bound {
     Bound::current(region, console::SOURCE).silenced()
 }
 
+/// 官方补全请求要用的数据包状态快照：从主控的权威副本拷出，交给岛上的补全函数。
+/// 函数名和标签名排序后给出，让补全结果不随 `HashMap` 的迭代顺序变。
+///
+/// The data pack state snapshot for official suggestions: copied from the master's
+/// authoritative state and handed to the island's suggestion functions. Function and
+/// tag names are sorted so the result does not depend on `HashMap` iteration order.
+pub(crate) fn suggestion_snapshot(
+    global: &Global,
+) -> crate::command::datapack_suggestions::Snapshot {
+    use crate::command::datapack_suggestions::Snapshot;
+    let packs = &global.packs;
+    let library = &packs.data.functions;
+    let mut function_names: Vec<String> = library.function_names().map(str::to_owned).collect();
+    function_names.sort_unstable();
+    let mut tag_names: Vec<String> = library.tag_names().map(str::to_owned).collect();
+    tag_names.sort_unstable();
+    // 官方 `SELECTED_PACKS` / `UNSELECTED_PACKS` 都先 `escapeIfRequired`，后者还过滤
+    // 要求的 feature flag 没开的包，再排除已启用的。
+    // Official `SELECTED_PACKS` / `UNSELECTED_PACKS` both apply `escapeIfRequired`; the
+    // latter also filters packs whose requested feature flags are off and drops the
+    // already-selected ones.
+    let selected_packs: Vec<String> = packs
+        .repository
+        .selected()
+        .iter()
+        .map(|id| escape_if_required(id))
+        .collect();
+    let unselected_packs: Vec<String> = packs
+        .repository
+        .available()
+        .filter(|pack| pack.features_enabled() && !packs.repository.is_selected(&pack.id))
+        .map(|pack| escape_if_required(&pack.id))
+        .collect();
+    Snapshot {
+        function_names,
+        tag_names,
+        schedule_ids: packs.schedule.event_ids(),
+        selected_packs,
+        unselected_packs,
+    }
+}
+
 /// 这一刻函数阶段有没有事要做。没有时主控不用为它借岛。
 ///
 /// Whether the function phase has anything to do this tick. If not, the master need not

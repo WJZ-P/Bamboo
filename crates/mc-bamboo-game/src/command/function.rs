@@ -30,20 +30,12 @@ use crate::{
 };
 
 /// 官方给函数名、计划事件 id、包名这些参数挂了服务端补全（`SUGGEST_FUNCTION` 等），命令树里
-/// 这些节点带 `minecraft:ask_server`。补全的内容还没接（要在岛上读到函数库），先返回空表。
+/// 这些节点统一带 `minecraft:ask_server`；候选内容在 `datapack_suggestions` 里产生。
 ///
-/// The official tree attaches server-side suggestions to function names, schedule ids and
-/// pack names (`SUGGEST_FUNCTION` and friends), so those nodes carry
-/// `minecraft:ask_server`. The suggestions themselves are not wired yet (they need the
-/// library on the island), so this returns nothing.
+/// The official tree attaches server-side suggestions to function names, schedule ids
+/// and pack names (`SUGGEST_FUNCTION` and friends), so those nodes all carry
+/// `minecraft:ask_server`; `datapack_suggestions` produces the candidates.
 pub(crate) const SUGGESTION: &str = "minecraft:ask_server";
-
-pub(crate) fn suggest_nothing(
-    _arguments: &[(String, Value)],
-    _lower: &str,
-    _out: &mut Vec<String>,
-) {
-}
 
 /// 官方 `ComponentUtils.formatList`：各项之间是 `", "`。
 ///
@@ -530,10 +522,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_server_suggestion_placeholder_returns_nothing() {
-        let mut out = Vec::new();
-        suggest_nothing(&[], "fun", &mut out);
-        assert!(out.is_empty(), "补全内容还没接，先返回空表");
+    fn the_official_ask_server_marker_is_unchanged() {
         assert_eq!(SUGGESTION, "minecraft:ask_server");
     }
 }

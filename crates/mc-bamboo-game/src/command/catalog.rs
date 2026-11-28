@@ -2,15 +2,15 @@
 //!
 //! Grammar of the first commands. Root order follows the official `Commands` constructor.
 
-use mc_bamboo_command::{ArgumentType, CommandGraph, StringKind, permission};
+use mc_bamboo_command::{ArgumentType, CommandGraph, StringKind, graph::SuggestFn, permission};
 
 use mc_bamboo_data::gamerules::{GameRuleDef, GameRuleKind, RULES};
 
 use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, blocks, bossbar, clone, damage,
-    data, datapack, effect, enchant, execute, experience, function, gamerule, items, kill, loot,
-    particle, players, playsound, random, ride, save, scoreboard, stopsound, summon, team,
-    teleport, text, time, title, trigger, weather, world_border, world_settings,
+    data, datapack, datapack_suggestions, effect, enchant, execute, experience, function, gamerule,
+    items, kill, loot, particle, players, playsound, random, ride, save, scoreboard, stopsound,
+    summon, team, teleport, text, time, title, trigger, weather, world_border, world_settings,
 };
 
 struct Builder {
@@ -165,15 +165,15 @@ pub(crate) fn build() -> Commands {
 }
 
 /// 官方给这些参数挂了服务端补全（`.suggests(...)`），网络命令树里统一写成
-/// `minecraft:ask_server`。补全的内容还没接到岛上，先返回空表。
+/// `minecraft:ask_server`。各节点挂上对应官方 provider 的移植。
 ///
 /// The official tree attaches a server-side suggestion provider (`.suggests(...)`) to
 /// these arguments; the network command tree writes them all as `minecraft:ask_server`.
-/// The suggestions are not wired to the islands yet, so they return nothing.
-fn ask_server(builder: &mut Builder, node: usize) {
+/// Each node carries the port of its official provider.
+fn ask_server(builder: &mut Builder, node: usize, suggest: SuggestFn) {
     builder
         .graph
-        .suggest_with(node, function::SUGGESTION, function::suggest_nothing);
+        .suggest_with(node, function::SUGGESTION, suggest);
 }
 
 /// 官方 `FunctionCommand.register`。
@@ -182,7 +182,7 @@ fn ask_server(builder: &mut Builder, node: usize) {
 fn register_function(builder: &mut Builder, root: usize) {
     let command = builder.literal(root, "function", permission::GAMEMASTERS);
     let name = builder.argument(command, "name", ArgumentType::Function, 0);
-    ask_server(builder, name);
+    ask_server(builder, name, datapack_suggestions::suggest_functions);
     builder.run(name, function::function);
     let arguments = builder.argument(name, "arguments", ArgumentType::CompoundTag, 0);
     builder.run(arguments, function::function);
@@ -234,14 +234,14 @@ fn register_schedule(builder: &mut Builder, root: usize) {
     let command = builder.literal(root, "schedule", permission::GAMEMASTERS);
     let literal = builder.literal(command, "function", 0);
     let name = builder.argument(literal, "function", ArgumentType::Function, 0);
-    ask_server(builder, name);
+    ask_server(builder, name, datapack_suggestions::suggest_functions);
     let time = builder.argument(name, "time", ArgumentType::Time { minimum: 0 }, 0);
     builder.run(time, function::schedule_replace);
     builder.bind_literal(time, "append", function::schedule_append);
     builder.bind_literal(time, "replace", function::schedule_replace);
     let clear = builder.literal(command, "clear", 0);
     let id = builder.argument(clear, "function", ArgumentType::ResourceLocation, 0);
-    ask_server(builder, id);
+    ask_server(builder, id, datapack_suggestions::suggest_schedule);
     builder.run(id, function::schedule_clear);
 }
 
@@ -253,21 +253,33 @@ fn register_datapack(builder: &mut Builder, root: usize) {
     let command = builder.literal(root, "datapack", permission::GAMEMASTERS);
     let enable = builder.literal(command, "enable", 0);
     let name = builder.argument(enable, "name", phrase(), 0);
-    ask_server(builder, name);
+    ask_server(
+        builder,
+        name,
+        datapack_suggestions::suggest_unselected_packs,
+    );
     builder.run(name, datapack::enable);
     let after = builder.literal(name, "after", 0);
     let existing = builder.argument(after, "existing", phrase(), 0);
-    ask_server(builder, existing);
+    ask_server(
+        builder,
+        existing,
+        datapack_suggestions::suggest_selected_packs,
+    );
     builder.run(existing, datapack::enable_after);
     let before = builder.literal(name, "before", 0);
     let existing = builder.argument(before, "existing", phrase(), 0);
-    ask_server(builder, existing);
+    ask_server(
+        builder,
+        existing,
+        datapack_suggestions::suggest_selected_packs,
+    );
     builder.run(existing, datapack::enable_before);
     builder.bind_literal(name, "last", datapack::enable_last);
     builder.bind_literal(name, "first", datapack::enable_first);
     let disable = builder.literal(command, "disable", 0);
     let name = builder.argument(disable, "name", phrase(), 0);
-    ask_server(builder, name);
+    ask_server(builder, name, datapack_suggestions::suggest_selected_packs);
     builder.run(name, datapack::disable);
     let list = builder.literal(command, "list", 0);
     builder.run(list, datapack::list);

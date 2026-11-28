@@ -418,6 +418,22 @@ impl FunctionLibrary {
         self.functions.len()
     }
 
+    /// 官方 `ServerFunctionManager.getFunctionNames`：补全用，全部函数名。
+    ///
+    /// Official `ServerFunctionManager.getFunctionNames`: every function name, for
+    /// suggestions.
+    pub(crate) fn function_names(&self) -> impl Iterator<Item = &str> {
+        self.functions.keys().map(String::as_str)
+    }
+
+    /// 官方 `ServerFunctionManager.getTagNames`：补全用，全部函数标签名。
+    ///
+    /// Official `ServerFunctionManager.getTagNames`: every function tag name, for
+    /// suggestions.
+    pub(crate) fn tag_names(&self) -> impl Iterator<Item = &str> {
+        self.tags.keys().map(String::as_str)
+    }
+
     /// 测试用：直接从源文本建一个函数库，不读盘。
     ///
     /// For tests: build a library straight from source text, without the disk.

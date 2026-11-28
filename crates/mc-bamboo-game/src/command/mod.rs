@@ -37,6 +37,7 @@ mod damage;
 pub(crate) mod data;
 pub(crate) mod data_source;
 mod datapack;
+pub(crate) mod datapack_suggestions;
 mod effect;
 mod effects;
 mod enchant;
@@ -499,7 +500,13 @@ pub(crate) fn on_command(
 ///
 /// Official suggestions. The packet has no cursor, so the cursor is the end of the string.
 /// At most 1000 entries.
-pub(crate) fn on_suggestion(region: &mut Region, id: PlayerId, transaction: i32, command: &str) {
+pub(crate) fn on_suggestion(
+    region: &mut Region,
+    id: PlayerId,
+    transaction: i32,
+    command: &str,
+    snapshot: datapack_suggestions::Snapshot,
+) {
     let level = level_of(region, id);
     let (body, slash) = command
         .strip_prefix('/')
@@ -516,7 +523,12 @@ pub(crate) fn on_suggestion(region: &mut Region, id: PlayerId, transaction: i32,
         // Official `TriggerCommand.suggestObjectives` reads the source player's scores.
         let asker = region.players.get(&id).map_or("", |player| &player.name);
         trigger::while_suggesting(&region.global.scoreboard, asker, || {
-            commands().graph.suggestions(body, cursor, level, &names)
+            // 数据包补全的候选由主控拷成快照带进来，岛上的函数指针只在这次计算里读到它。
+            // Data pack candidates arrive as a master-side snapshot; the island's
+            // function pointers read it only for the duration of this computation.
+            datapack_suggestions::while_suggesting(snapshot, || {
+                commands().graph.suggestions(body, cursor, level, &names)
+            })
         })
     };
     let values: Vec<Suggestion<'_>> = list

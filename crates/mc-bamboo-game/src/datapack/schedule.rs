@@ -124,6 +124,19 @@ impl TimerQueue {
             .is_some_and(|(key, _)| key.0 <= now)
     }
 
+    /// 官方 `TimerQueue.getEventsIds`：`events.rowKeySet()`，去重的全部事件 id。
+    /// 存档里迟到的事件也留在 `keys` 里，和官方一样照样列进补全。
+    ///
+    /// Official `TimerQueue.getEventsIds`: `events.rowKeySet()`, every event id once.
+    /// Keys left behind by late events after a load stay in `keys` and are listed too,
+    /// just as in vanilla.
+    pub(crate) fn event_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.keys.iter().map(|(id, _)| id.clone()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     pub(crate) fn touched(&self) -> bool {
         self.touched
     }

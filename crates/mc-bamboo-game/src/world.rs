@@ -3028,8 +3028,12 @@ impl World {
                 let (transaction, command) = (*id, command.clone());
                 // 补全玩家名要看得见所有岛的玩家（和一个岛时一样）。
                 // Name completion must see every island's players, as on one island.
+                // 数据包候选从主控的权威副本拷一份快照：补全在岛上处理，函数指针拿不到世界。
+                // Data pack candidates are a snapshot of the master's authoritative
+                // state: suggestions run on an island where the functions cannot reach it.
+                let snapshot = crate::datapack::suggestion_snapshot(&self.master.global);
                 self.with_players(island, Borrow::All, |_, region| {
-                    command::on_suggestion(region, player, transaction, &command);
+                    command::on_suggestion(region, player, transaction, &command, snapshot);
                 });
                 return;
             }
