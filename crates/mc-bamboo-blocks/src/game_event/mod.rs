@@ -308,7 +308,8 @@ impl GameEvent {
 
 /// 查 `minecraft:game_event` 注册表组里的一个标签。
 fn game_event_tag_contains(name: &str, id: u8) -> bool {
-    mc_bamboo_data::tags::TAG_GROUPS
+    mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .find(|group| group.registry == "minecraft:game_event")
         .and_then(|group| group.tags.iter().find(|tag| tag.name == name))

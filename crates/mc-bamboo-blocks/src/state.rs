@@ -3,7 +3,7 @@
 //! 状态 ID 是属性值的笛卡尔积，最后一个属性变化最快（生成器校验过），所以取值和改值都是算术。
 //! 方块放置不是热路径，属性按名字线性查找，不做缓存。
 
-use std::{marker::PhantomData, sync::LazyLock};
+use std::marker::PhantomData;
 
 use mc_bamboo_core::{Axis, Direction};
 use mc_bamboo_data::{
@@ -64,7 +64,7 @@ impl BlockState {
 
     /// 方块在这个标签里。
     pub fn is_tagged(self, tag: BlockTag) -> bool {
-        BLOCK_TAGS[tag.index].contains(self.block_id())
+        mc_bamboo_data::active_tags().contains(tags::block_tags::GROUP, tag.index, self.block_id())
     }
 
     /// 取属性的值。方块没有这个属性时 panic，和官方的 `getValue` 一样。
@@ -976,7 +976,11 @@ impl FluidState {
 
     /// `is(FluidTags.X)`。
     pub fn is_tagged(self, tag: FluidTag) -> bool {
-        FLUID_TAGS[tag.index].contains(self.0.fluid as usize)
+        mc_bamboo_data::active_tags().contains(
+            tags::fluid_tags::GROUP,
+            tag.index,
+            self.0.fluid as usize,
+        )
     }
 
     /// `is(FluidTags.WATER)`。
@@ -1008,11 +1012,15 @@ impl FluidState {
 /// `item` 在这个物品标签里。
 /// 流体注册表 ID 在不在这个流体标签里，`fluid.is(tag)`。
 pub fn fluid_type_is_tagged(fluid: i32, tag: FluidTag) -> bool {
-    usize::try_from(fluid).is_ok_and(|fluid| FLUID_TAGS[tag.index].contains(fluid))
+    usize::try_from(fluid).is_ok_and(|fluid| {
+        mc_bamboo_data::active_tags().contains(tags::fluid_tags::GROUP, tag.index, fluid)
+    })
 }
 
 pub fn item_is_tagged(item: i32, tag: ItemTag) -> bool {
-    usize::try_from(item).is_ok_and(|id| ITEM_TAGS[tag.index].contains(id))
+    usize::try_from(item).is_ok_and(|id| {
+        mc_bamboo_data::active_tags().contains(tags::item_tags::GROUP, tag.index, id)
+    })
 }
 
 /// `Block.byItem`：物品放置的方块的默认状态，不是方块物品时是空气。
@@ -1025,41 +1033,6 @@ pub fn block_of_item(item: i32) -> BlockState {
             BlockState(blocks::BLOCKS[id as usize].default_state)
         })
 }
-
-/// 一个标签的成员。查询只做下标访问。
-struct Bitmap(Box<[u64]>);
-
-impl Bitmap {
-    fn of(ids: &[i32]) -> Self {
-        let highest = ids.iter().copied().max().unwrap_or(0) as usize;
-        let mut words = vec![0_u64; highest / 64 + 1].into_boxed_slice();
-        for &id in ids {
-            words[id as usize / 64] |= 1 << (id as usize % 64);
-        }
-        Self(words)
-    }
-
-    fn contains(&self, id: usize) -> bool {
-        self.0
-            .get(id / 64)
-            .is_some_and(|word| word & (1 << (id % 64)) != 0)
-    }
-}
-
-fn bitmaps_of_group(group: usize) -> Vec<Bitmap> {
-    tags::TAG_GROUPS[group]
-        .tags
-        .iter()
-        .map(|tag| Bitmap::of(tag.ids))
-        .collect()
-}
-
-static BLOCK_TAGS: LazyLock<Vec<Bitmap>> =
-    LazyLock::new(|| bitmaps_of_group(tags::block_tags::GROUP));
-static ITEM_TAGS: LazyLock<Vec<Bitmap>> =
-    LazyLock::new(|| bitmaps_of_group(tags::item_tags::GROUP));
-static FLUID_TAGS: LazyLock<Vec<Bitmap>> =
-    LazyLock::new(|| bitmaps_of_group(tags::fluid_tags::GROUP));
 
 #[cfg(test)]
 mod tests {

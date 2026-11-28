@@ -1580,6 +1580,16 @@ impl World {
         {
             self.run_functions(function_phase);
         }
+        if std::mem::take(&mut self.master.global.packs.tags_changed) {
+            // 官方 `PlayerList.reloadResources`：重载以后给所有人重发标签。
+            // Official `PlayerList.reloadResources`: resend the tags to everyone after a
+            // reload.
+            let frames =
+                crate::links::encode_frames(&mc_bamboo_protocol::packet::play::UpdateTags {
+                    groups: mc_bamboo_data::active_tags().groups,
+                });
+            self.broadcast_all(&frames);
+        }
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
             self.start_island_ticks();

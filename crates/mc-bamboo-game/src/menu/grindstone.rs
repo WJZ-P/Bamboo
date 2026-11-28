@@ -17,7 +17,6 @@ use mc_bamboo_blocks::RandomSource;
 use mc_bamboo_data::{
     items, loot,
     registries::{self, data_component_type as kinds},
-    tags,
 };
 use mc_bamboo_protocol::{
     components::{ComponentValue, PatchEntry},
@@ -280,7 +279,8 @@ fn is_curse(id: i32) -> bool {
 }
 
 fn curse_ids() -> &'static [i32] {
-    tags::TAG_GROUPS
+    mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .find(|group| group.registry == ENCHANTMENT_REGISTRY)
         .and_then(|group| group.tags.iter().find(|tag| tag.name == CURSE_TAG))

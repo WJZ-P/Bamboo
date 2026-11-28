@@ -1823,6 +1823,17 @@ WebView2 的渲染进程不算在内。
   - 其余全局类命令（`time`、`gamerule`、`weather`、`difficulty`、`bossbar`、`schedule`、`loot`、`random`……）只进
     队列，刻末落地。
   - `#minecraft:load` 和换代仍在主控上（一次重载只跑一次，看得见整个世界）。
+- **标签**（用户 2026-11-28 的决定：全部可改，`/reload` 时预编译成位集）：数据包可以覆盖发给客户端的 15 个
+  注册表的任何标签（方块、物品、流体、实体类型、伤害类型、附魔、群系、旗帜图案、对话框、游戏事件、乐器、
+  画、兴趣点类型、药水、时间线），也可以加新标签。生成器除了展开好的 ID 表（`tags::TAG_GROUPS`）还导出内置标签
+  的原文（`generated/tag_sources.rs`，条目里留着 `#` 引用）；有包动了标签时，后台加载线程把包里的文件叠在原文
+  上、照官方 `TagLoader`（`replace`、非必需条目、依赖排序、按首次出现去重）重新展开全部标签，换代时交给
+  `mc_bamboo_data::install_tags` 预编译成位集并生效，再给所有在线玩家重发 `update_tags`（官方
+  `PlayerList.reloadResources`）；进服的人在配置阶段拿到的也是这一份。所以往 `#oak_logs` 里加方块，
+  `#logs`、`#logs_that_burn` 也跟着变。「现在生效的标签」是进程里的一个指针（`mc_bamboo_data::active_tags()`）：
+  读是两次原子读、两次下标、一次位测试，不加锁；内置标签的下标不变（它们编译在各处的常量里），新标签接在
+  后面；没有包动标签时就是内置的表，什么都不解析。`the_raw_built_in_tags_resolve_to_the_generated_tables`
+  守着整条路：内置原文照这套规则展开，和生成器从官方进程导出的结果逐个标签、逐个 ID、连顺序都相同。
 
 测试：`cargo test -p mc-bamboo-datapack`（28 个：格式校验、过滤器、覆盖层、续行、宏模板、标签展开）、
 `cargo test -p mc-bamboo-game --lib datapack`（25 个：编译、宏缓存、返回值、`if function`、一万层递归、配额、
@@ -1836,7 +1847,7 @@ WebView2 的渲染进程不算在内。
   让官方 `TimerQueue.CODEC` 解码 Bamboo 写出的文件（事件顺序和 `callback.type` 的 `minecraft:function` /
   `minecraft:function_tag` 逐项一致），再让 Bamboo `from_tag` 读回官方写出的文件并原样写回，0 不一致。官方
   `CompoundTag` 的键物理顺序由内部 map 决定，和 Bamboo `to_tag` 不同，但 NBT 复合标签无序、内容一致，对拍按键名比较。
-- 只有函数来自数据包。战利品表、谓词、物品修饰器、标签（函数标签除外）、配方、进度仍然只用生成器导出的官方表，
+- 只有函数和标签来自数据包。战利品表、谓词、物品修饰器、配方、进度仍然只用生成器导出的官方表，
   包里的这些文件不生效。世界生成数据也不读。
 - 不支持 zip 包（记一条警告后忽略）；符号链接一律不跟随（官方有 `allowed_symlinks.txt` 白名单）；
   `filter` 的正则用 `regex` crate，不支持 java.util.regex 的回溯引用和环视。
@@ -1880,7 +1891,21 @@ WebView2 的渲染进程不算在内。
      `ServerLevel.tickTime` 的触发点晚一刻；齐步驱动没有这个差异。
 - 计分板是写时复制的一整份：函数里每条写计分板的命令（主控和岛上都一样）在快照还共享着它时要复制整张表。
   表很大、每刻写很多条时这是现在函数执行里最大的固定开销，还没改成增量。
-- 全部标签可由数据包覆盖并在 `/reload` 时预编译成位集（用户 2026-11-28 的决定）还没做。
+- **标签覆盖的已知限制**：
+  - 世界生成不读数据包的标签（地物、结构、群系判断直接读内置表），同一个种子生成的世界不随数据包变；官方会
+    跟着数据包变。
+  - 下面这些地方在第一次用到时按标签算好了缓存，之后不随 `/reload` 重算，重启才生效：
+    `mc-bamboo-recipes/src/workstations.rs`（工作台类配方的材料表）、`mc-bamboo-loot/src/names.rs`（战利品表里
+    按名字解析的标签）、`menu/grindstone.rs`、`menu/enchantments.rs`、`command/select.rs`、
+    `entity/mob/equipment.rs`。`TagSet.generation` 留给它们判断失效，还没接。战利品表、配方、进度本身引用的
+    标签（内置 JSON 里的 `#标签`）同理，只在启动时解析。
+  - 只认上面 15 个注册表；别的注册表的标签文件（`tags/worldgen/structure`、`tags/villager_trade` 等）不读。
+    函数标签另走函数库。
+  - 包的 `filter` 屏蔽不到内置标签这一层（内置标签不是一个真的包），要去掉内置条目请用 `replace: true`。
+  - 换下来的那一份标签不释放（读者拿着 `&'static`）：每次真的改了标签的重载泄漏一份（百 KB 量级），一次运行
+    最多 4096 份；标签没变的重载不占。
+  - 混合驱动下换代的那一刻有岛不在主控手里时，那个岛会在自己一刻的中途看到新标签。
+  - Play 阶段的 `update_tags` 只有单元测试守着标志位，没有用官方客户端探针核对包体。
 
 ## 项目结构
 

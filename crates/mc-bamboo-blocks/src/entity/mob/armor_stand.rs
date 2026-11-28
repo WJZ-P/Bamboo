@@ -12,7 +12,7 @@
 //! [`super::living::hurt_server`].
 
 use mc_bamboo_core::Vec3;
-use mc_bamboo_data::{items, tags};
+use mc_bamboo_data::items;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
     components::ComponentValue, item::ItemStack, packet::play::EquipmentSlot,
@@ -727,7 +727,8 @@ fn damage_in_tag(kind: DamageKind, name: &str) -> bool {
     let Some(id) = mc_bamboo_data::damage_type_id(kind.name()) else {
         return false;
     };
-    tags::TAG_GROUPS
+    mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .flat_map(|group| group.tags.iter())
         .find(|entry| entry.name == name)

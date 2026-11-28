@@ -13,6 +13,7 @@
 pub(crate) mod exec;
 pub(crate) mod library;
 pub(crate) mod schedule;
+mod tag_overrides;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +52,14 @@ pub(crate) struct DataGeneration {
     /// Incremented with every generation.
     pub id: u64,
     pub functions: FunctionLibrary,
+    /// 数据包覆盖以后的整张标签表；没有包动标签时是 `None`（用内置的）。换代时由
+    /// [`PackState`] 交给 `mc_bamboo_data::install_tags` 预编译成位集并生效。
+    ///
+    /// The whole tag table after data pack overrides; `None` when no pack touches a tag
+    /// (the built-in one is used). At a swap [`PackState`] hands it to
+    /// `mc_bamboo_data::install_tags`, which precompiles the bitsets and puts them in
+    /// effect.
+    pub tags: Option<mc_bamboo_data::tag_set::TagTable>,
 }
 
 /// 主控发给岛的一批到期计划事件：批次号（合岛时去重用）和要跑的函数。
@@ -96,6 +105,16 @@ pub(crate) struct PackState {
     pub post_reload: bool,
     pub function_permission: u8,
     pub schedule: schedule::TimerQueue,
+    /// 现在生效的那张数据包标签表（`None` 是内置的）。
+    ///
+    /// The data pack tag table in effect (`None` is the built-in one).
+    tags: Option<mc_bamboo_data::tag_set::TagTable>,
+    /// 换代改了标签：`World` 要给所有在线玩家重发 `update_tags`（官方
+    /// `PlayerList.reloadResources`），发完清掉。
+    ///
+    /// A swap changed the tags: `World` must resend `update_tags` to every player online
+    /// (official `PlayerList.reloadResources`) and then clears this.
+    pub tags_changed: bool,
     pending: Option<Pending>,
     /// `/datapack enable|disable` 要求的、还没换进来的选中表。连着敲两条时第二条要在
     /// 第一条的结果上改（官方是同步的，天然如此）。
@@ -137,6 +156,8 @@ impl Default for PackState {
             post_reload: true,
             function_permission: DEFAULT_FUNCTION_PERMISSION,
             schedule: schedule::TimerQueue::default(),
+            tags: None,
+            tags_changed: false,
             pending: None,
             target: None,
             queued: None,
@@ -151,7 +172,38 @@ fn load(repository: &Repository, selected: &[String], permission: u8, id: u64) -
     let packs = selected.iter().filter_map(|pack| repository.pack(pack));
     let resources = ResourceManager::new(packs);
     let functions = FunctionLibrary::load(&resources, permission);
-    DataGeneration { id, functions }
+    let tags = tag_overrides::build(&resources);
+    DataGeneration {
+        id,
+        functions,
+        tags,
+    }
+}
+
+/// 让一代数据的标签生效（见 `mc_bamboo_data::tag_set`）。和现在生效的那一份相同时什么
+/// 都不做，返回假；变了返回真，调用方要给在线的玩家重发 `update_tags`。
+///
+/// Put one generation's tags in effect (see `mc_bamboo_data::tag_set`). Does nothing and
+/// returns false when they equal the ones in effect; returns true when they changed, and
+/// the caller must resend `update_tags` to the players online.
+fn apply_tags(
+    current: &mut Option<mc_bamboo_data::tag_set::TagTable>,
+    new: &Option<mc_bamboo_data::tag_set::TagTable>,
+) -> bool {
+    if current == new {
+        return false;
+    }
+    match new {
+        Some(table) => {
+            if let Err(error) = mc_bamboo_data::install_tags(table.clone()) {
+                warn!("Failed to apply data pack tags: {error}");
+                return false;
+            }
+        }
+        None => mc_bamboo_data::reset_tags(),
+    }
+    current.clone_from(new);
+    true
 }
 
 impl PackState {
@@ -168,14 +220,22 @@ impl PackState {
         info!(
             packs = %repository.display_selected(),
             functions = data.functions.function_count(),
+            tags_overridden = data.tags.is_some(),
             "loaded data packs"
         );
+        // 开服时还没有玩家：标签直接生效，进服的人在配置阶段拿到的就是这一份。
+        // Nobody is online at startup: the tags take effect at once and joining players
+        // get this set in the configuration phase.
+        let mut tags = None;
+        apply_tags(&mut tags, &data.tags);
         Self {
             repository,
             data: Arc::new(data),
             post_reload: true,
             function_permission: permission,
             schedule: schedule::TimerQueue::default(),
+            tags,
+            tags_changed: false,
             pending: None,
             target: None,
             queued: None,
@@ -282,6 +342,7 @@ impl PackState {
                 // 旧的一代可能很大，释放放到后台线程，不占这一刻。
                 // The old generation may be large; drop it on a background thread, not
                 // in this tick.
+                self.tags_changed |= apply_tags(&mut self.tags, &loaded.data.tags);
                 let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));
                 let _ = std::thread::Builder::new()
                     .name("bamboo-datapack-drop".to_owned())

@@ -112,6 +112,22 @@ pub fn read_file(text: &str, source: &str) -> Result<(Vec<Entry>, bool), String>
 /// skipped.
 pub fn load(resources: &ResourceManager, directory: &str) -> HashMap<String, Vec<Entry>> {
     let mut builders: HashMap<String, Vec<Entry>> = HashMap::new();
+    load_onto(&mut builders, resources, directory);
+    builders
+}
+
+/// 同 [`load`]，但从 `builders` 里已有的一层（内置标签的原文）往上叠：包里的文件接在
+/// 后面，`replace` 把下面的全清掉。返回有没有读到任何文件。
+///
+/// Like [`load`], but stacking on the layer already in `builders` (the raw built-in
+/// tags): pack files append and `replace` clears everything below. Returns whether any
+/// file was read.
+pub fn load_onto(
+    builders: &mut HashMap<String, Vec<Entry>>,
+    resources: &ResourceManager,
+    directory: &str,
+) -> bool {
+    let mut any = false;
     for stack in resources.list_stacks(directory, ".json") {
         for resource in stack {
             let id = resource.id(directory, ".json");
@@ -122,6 +138,7 @@ pub fn load(resources: &ResourceManager, directory: &str) -> HashMap<String, Vec
             // 官方先 `computeIfAbsent` 再解析，所以坏文件也会留下一个空标签。
             // The official code calls `computeIfAbsent` before decoding, so a broken file
             // still leaves an empty tag behind.
+            any = true;
             let contents = builders.entry(id.clone()).or_default();
             match parsed {
                 Ok((entries, replace)) => {
@@ -137,7 +154,7 @@ pub fn load(resources: &ResourceManager, directory: &str) -> HashMap<String, Vec
             }
         }
     }
-    builders
+    any
 }
 
 /// 官方 `TagLoader.build`：按依赖顺序展开每个标签。`element` 查一个元素（查不到返回

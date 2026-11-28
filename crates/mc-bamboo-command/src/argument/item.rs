@@ -1,6 +1,6 @@
 //! 物品和物品谓词参数。Bamboo 没有数据组件，`[...]` 后缀会明确报不支持。
 
-use mc_bamboo_data::{item_by_name, tags, tags::TAG_GROUPS};
+use mc_bamboo_data::{active_tags, item_by_name, tags};
 
 use crate::{
     ParseError, Value,
@@ -100,7 +100,7 @@ fn reject_components(reader: &mut StringReader) -> Result<(), ParseError> {
 
 /// 官方物品标签的条目 ID。`name` 要带命名空间。
 fn item_tag(name: &str) -> Option<&'static [i32]> {
-    let group = TAG_GROUPS.get(tags::item_tags::GROUP)?;
+    let group = active_tags().groups.get(tags::item_tags::GROUP)?;
     let tag = group.tags.iter().find(|tag| tag.name == name)?;
     Some(tag.ids)
 }

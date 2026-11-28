@@ -18,7 +18,7 @@ use std::{
 use mc_bamboo_auth::{
     ProfileKeySchedule, ServerKeyPair, Timeouts, fetch_profile_keys, public_keys_url,
 };
-use mc_bamboo_data::{registries, tags};
+use mc_bamboo_data::registries;
 use mc_bamboo_game::{
     Inbound, InboundReceiver, InboundSender, ServiceProfileKeys, World, WorldConfig,
     admin::{AdminInit, AdminMessage, AdminSnapshot, LoginRefusal, WhitelistReload},
@@ -101,7 +101,7 @@ impl PreEncodedResponses {
         append_frame(
             &mut configuration_data,
             &UpdateTags {
-                groups: tags::TAG_GROUPS,
+                groups: mc_bamboo_data::active_tags().groups,
             },
         )?;
         append_frame(&mut configuration_data, &FinishConfiguration)?;

@@ -513,7 +513,8 @@ fn parse_resource_or_tag(reader: &mut StringReader, registry: &str) -> Result<Va
     }
     let name = Identifier::read(reader)?.to_registry_name();
     let found = if is_tag {
-        mc_bamboo_data::tags::TAG_GROUPS
+        mc_bamboo_data::active_tags()
+            .groups
             .iter()
             .find(|group| group.registry == registry)
             .is_some_and(|group| group.tags.iter().any(|tag| tag.name == name))

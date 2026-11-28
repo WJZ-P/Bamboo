@@ -469,6 +469,28 @@ impl ClientboundPacket for SetTime<'_> {
     }
 }
 
+/// Play 阶段的 `update_tags`（官方 `ClientboundUpdateTagsPacket`，`PlayerList.reloadResources`
+/// 在 `/reload` 之后发给所有人）。包体和配置阶段那一个相同，只是包号不同。
+///
+/// The play-phase `update_tags` (official `ClientboundUpdateTagsPacket`, sent to everyone
+/// by `PlayerList.reloadResources` after a `/reload`). Same body as the configuration
+/// one, different packet id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateTags<'a> {
+    pub groups: &'a [mc_bamboo_data::TagGroup],
+}
+
+impl ClientboundPacket for UpdateTags<'_> {
+    const ID: i32 = clientbound::UPDATE_TAGS;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        crate::packet::configuration::UpdateTags {
+            groups: self.groups,
+        }
+        .write_body(out);
+    }
+}
+
 /// 通知客户端开始等待区块，客户端收到后才会结束加载画面的流程。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LevelChunksLoadStart;

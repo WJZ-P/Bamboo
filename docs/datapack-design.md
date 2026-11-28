@@ -353,7 +353,7 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
 
 - 第 2 条：`#tick` 在各岛自己的线程上并行执行；碰全局状态（计分板、存储、跨岛实体）的命令进队列，刻末统一
   落地；计划事件晚一刻触发可以接受。**已做**，见 10.2。
-- 第 4 条：全部标签可改，`/reload` 时预编译成位集。**还没做。**
+- 第 4 条：全部标签可改，`/reload` 时预编译成位集。**已做**，见 10.3。
 - 第 13 条：全局快照写时复制，函数链跑完 / 刻末一次性发布。**已做**：命令存储改成写时复制；函数里只动
   计分板 / 命令存储的命令之后只换这两份的引用（`Global::refresh_shared`，没写过时不分配）；一刻的全部函数是
   一批（`exec::batch`），整份快照在这一批末尾发布一次，岛交回的排队命令同样（`global_port::apply_all`）。别的
@@ -386,6 +386,25 @@ advance_world_clock:             ├ #minecraft:tick                          �
   `Region::due_functions`，不在手里的岛经出站队列（`FanOut::Run`）落地时收下；拆岛两边各留一份，合岛按
   批次号去重。岛在 `#tick` 之后跑（官方的先后）。
 - 和官方的差异逐条写在 README「数据包和函数」的已知限制里。
+
+## 10.3 标签覆盖（已实现）
+
+```text
+生成器                     后台加载线程                              主控（换代）
+tags.rs        展开好的表   tag_overrides::build:                      PackState::apply_tags:
+tag_sources.rs 原文 ───────▶ 没有包动标签 → None                        和现在生效的相同 → 不动
+                            否则：原文那一层 + 各包的文件               否则 install_tags（预编译位集，
+                            （tags::load_onto，replace 清掉下面的）       原子换指针）或 reset_tags
+                            → tags::build 照 TagLoader 展开            → tags_changed → World 重发
+                            → TagTable（内置标签保持下标）               update_tags
+```
+
+- `mc_bamboo_data::tag_set`：`TagSet { groups, bits, names, generation }`；`active_tags()` 读一个原子下标再读
+  一个 `OnceLock`，不加锁；换下来的不释放。`install_tags` 先核对内置标签都在原来的下标上，不对就拒绝。
+- 读的一侧：`BlockState::is_tagged`、`item_is_tagged`、`fluid_type_is_tagged`、`in_tag`、`block_tag` /
+  `item_tag` / `entity_type_tag`，以及原来直接扫 `TAG_GROUPS` 的二十来处（改成 `active_tags().groups`，
+  形状相同）。世界生成仍读内置的 `TAG_GROUPS`。
+- 限制见 README「数据包和函数」的已知限制。
 
 ## 11. 现状
 

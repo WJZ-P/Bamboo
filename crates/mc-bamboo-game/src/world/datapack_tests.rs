@@ -182,6 +182,7 @@ fn install(server: &mut Harness, sources: &[(&str, &str)], tags: &[(&str, &[&str
     let packs = &mut server.world.master.global.packs;
     packs.data = std::sync::Arc::new(crate::datapack::DataGeneration {
         id: packs.data.id + 1,
+        tags: None,
         functions: crate::datapack::library::FunctionLibrary::from_sources(sources, tags),
     });
     packs.post_reload = false;

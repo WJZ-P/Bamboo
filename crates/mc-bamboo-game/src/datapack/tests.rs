@@ -76,6 +76,7 @@ fn harness(sources: &[(&str, &str)], tags: &[(&str, &[&str])]) -> Harness {
     let mut global = Global::default();
     global.packs.data = Arc::new(DataGeneration {
         id: 2,
+        tags: None,
         functions: FunctionLibrary::from_sources(sources, tags),
     });
     let mut harness = Harness {
@@ -624,6 +625,7 @@ fn suggestion_snapshot_reads_the_current_generation() {
     let mut global = Global::default();
     global.packs.data = Arc::new(DataGeneration {
         id: 3,
+        tags: None,
         functions: FunctionLibrary::from_sources(
             &[("minecraft:foo", "say hi")],
             &[("minecraft:load", &["minecraft:foo"])],
@@ -723,6 +725,7 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
     // A tick whose functions write no global state publishes nothing.
     world.global.packs.data = Arc::new(DataGeneration {
         id: 3,
+        tags: None,
         functions: FunctionLibrary::from_sources(
             &[("a:idle", "execute if score #a x matches 7 run return 1")],
             &[("minecraft:tick", &["a:idle"])],
@@ -738,6 +741,7 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
     // at the end of the batch.
     world.global.packs.data = Arc::new(DataGeneration {
         id: 4,
+        tags: None,
         functions: FunctionLibrary::from_sources(
             &[
                 ("a:one", "scoreboard players set #a x 2"),
@@ -758,4 +762,132 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
             .int(mc_bamboo_data::gamerules::MAX_COMMAND_FORKS),
         9
     );
+}
+
+/// 用户决定 2026-11-28 第 2 条：数据包可以改任何标签，`/reload`（这里是开服和停用）时重算
+/// 并预编译成位集。包里的文件叠在内置标签的原文上、照官方 `TagLoader` 展开：往一个标签里
+/// 加东西，引用它的标签跟着变；`replace` 清掉下面的包；新标签接在内置标签后面，内置标签
+/// 的下标不动。停用这个包以后回到内置的那一份，并且记下要给玩家重发 `update_tags`。
+///
+/// 生效的标签是进程里的一份，所以这条测试只动别的测试不读的标签，结束时换回内置的。
+///
+/// User decision 2026-11-28, item 2: data packs may change any tag, recomputed and
+/// precompiled into bitsets at `/reload` (here: startup and a disable). Pack files stack
+/// on the raw built-in tags and resolve as official `TagLoader` does: adding to a tag also
+/// changes the tags referencing it; `replace` clears the packs below; new tags follow the
+/// built-in ones, whose indexes stay put. Disabling the pack returns to the built-in set
+/// and notes that `update_tags` must be resent to the players.
+///
+/// The tags in effect are one per process, so this test only touches tags no other test
+/// reads and restores the built-in set at the end.
+#[test]
+fn data_packs_override_tags_and_a_reload_recompiles_them() {
+    use mc_bamboo_blocks::BlockState;
+    use mc_bamboo_data::{
+        active_tags, block_tag, item_tag,
+        tag_set::registry_entry_ids,
+        tags::{self, block_tags},
+    };
+
+    let blocks = registry_entry_ids("minecraft:block").expect("方块有名字表");
+    let items = registry_entry_ids("minecraft:item").expect("物品有名字表");
+    let bedrock = blocks["minecraft:bedrock"];
+    let glass = blocks["minecraft:glass"];
+    let built_in_horn = block_tag("minecraft:snaps_goat_horn")
+        .expect("内置标签")
+        .to_vec();
+    assert!(!built_in_horn.contains(&bedrock));
+
+    let packs = Packs::new("tags");
+    packs.pack("low");
+    packs.pack("high");
+    // `#snaps_goat_horn` 引用 `#overworld_natural_logs`。
+    // `#snaps_goat_horn` references `#overworld_natural_logs`.
+    packs.write(
+        "low/data/minecraft/tags/block/overworld_natural_logs.json",
+        r#"{"values": ["minecraft:bedrock"]}"#,
+    );
+    packs.write(
+        "low/data/test/tags/block/shiny.json",
+        r##"{"values": ["#minecraft:overworld_natural_logs", "minecraft:glass",
+            {"id": "test:missing", "required": false}]}"##,
+    );
+    packs.write(
+        "low/data/test/tags/item/gems.json",
+        r#"{"values": ["minecraft:diamond"]}"#,
+    );
+    packs.write(
+        "high/data/test/tags/item/gems.json",
+        r#"{"replace": true, "values": ["minecraft:emerald"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    let config = PackConfig {
+        enabled: vec![
+            "vanilla".to_owned(),
+            "file/low".to_owned(),
+            "file/high".to_owned(),
+        ],
+        disabled: Vec::new(),
+    };
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    world.global.publish(&mut world.region);
+
+    let set = active_tags();
+    assert!(set.generation > 0);
+    // 内置标签的下标没动，新标签接在后面。
+    // Built-in tag indexes did not move and the new tag follows them.
+    let group = &set.groups[block_tags::GROUP];
+    let built_in = &tags::TAG_GROUPS[block_tags::GROUP];
+    assert_eq!(
+        group.tags[block_tags::SNAPS_GOAT_HORN.index].name,
+        "minecraft:snaps_goat_horn"
+    );
+    assert_eq!(group.tags.len(), built_in.tags.len() + 1);
+    assert_eq!(group.tags[built_in.tags.len()].name, "test:shiny");
+    // 加进 `#overworld_natural_logs` 的方块排在原来的后面，引用它的标签也有了。
+    // The block added to `#overworld_natural_logs` follows the original entries and
+    // the tag referencing it has it too.
+    let logs = block_tag("minecraft:overworld_natural_logs").expect("还在");
+    assert_eq!(logs.last(), Some(&bedrock));
+    let horn = block_tag("minecraft:snaps_goat_horn").expect("还在");
+    assert!(horn.contains(&bedrock));
+    assert_eq!(horn.len(), built_in_horn.len() + 1);
+    // 热路径上的位集查询。
+    // The bitset lookup on the hot path.
+    let bedrock_state = BlockState(mc_bamboo_data::blocks::BLOCKS[bedrock as usize].default_state);
+    assert!(bedrock_state.is_tagged(block_tags::SNAPS_GOAT_HORN));
+    assert!(mc_bamboo_data::in_tag(
+        "minecraft:block",
+        "test:shiny",
+        glass
+    ));
+    let shiny = block_tag("test:shiny").expect("新标签");
+    assert_eq!(shiny.len(), logs.len() + 1);
+    assert_eq!(shiny.last(), Some(&glass));
+    assert_eq!(
+        item_tag("test:gems"),
+        Some(&[items["minecraft:emerald"]][..])
+    );
+
+    // 停用两个包：重载换进来以后回到内置的标签，并要求重发 `update_tags`。
+    // Disable both packs: once the reload swaps in, the built-in tags are back and
+    // `update_tags` must be resent.
+    world.run("datapack disable \"file/low\"");
+    world.run("datapack disable \"file/high\"");
+    for _ in 0..20_000 {
+        super::tick(&mut world.global, &mut world.region);
+        if world.global.packs.pending.is_none() && world.global.packs.queued.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(world.global.packs.tags_changed);
+    assert_eq!(active_tags().generation, 0);
+    assert_eq!(block_tag("test:shiny"), None);
+    assert_eq!(
+        block_tag("minecraft:snaps_goat_horn").map(<[i32]>::to_vec),
+        Some(built_in_horn)
+    );
+    assert!(!bedrock_state.is_tagged(block_tags::SNAPS_GOAT_HORN));
+    mc_bamboo_data::reset_tags();
 }

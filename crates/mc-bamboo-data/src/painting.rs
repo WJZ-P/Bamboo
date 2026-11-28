@@ -4,7 +4,7 @@
 //! Static table for `minecraft:painting_variant`: dimensions (width, height in blocks)
 //! indexed by synced registry id, name/id lookup, and `#minecraft:placeable` order.
 
-use crate::{registries, tags};
+use crate::registries;
 
 /// 官方 `minecraft:painting_variant` 的注册表名。
 const REGISTRY_NAME: &str = "minecraft:painting_variant";
@@ -130,7 +130,8 @@ pub fn id_of(name: &str) -> Option<i32> {
 ///
 /// Variant ids in `#minecraft:painting_variant/placeable`, in official declaration order.
 pub fn placeable_ids() -> &'static [i32] {
-    tags::TAG_GROUPS
+    crate::active_tags()
+        .groups
         .iter()
         .find(|group| group.registry == REGISTRY_NAME)
         .and_then(|group| group.tags.iter().find(|tag| tag.name == PLACEABLE_TAG))

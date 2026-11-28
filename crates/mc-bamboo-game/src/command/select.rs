@@ -643,7 +643,8 @@ fn same_mode(player: GameMode, filter: CommandGameMode) -> bool {
 }
 
 fn entity_tag_has(tag: &str, id: i32) -> bool {
-    mc_bamboo_data::tags::TAG_GROUPS
+    mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .find(|group| group.registry == "minecraft:entity_type")
         .and_then(|group| group.tags.iter().find(|entry| entry.name == tag))

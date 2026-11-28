@@ -5,7 +5,7 @@
 
 use std::sync::OnceLock;
 
-use mc_bamboo_data::{item_tag, loot, registries::SYNCED_REGISTRIES, tags};
+use mc_bamboo_data::{item_tag, loot, registries::SYNCED_REGISTRIES};
 
 const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
 
@@ -127,7 +127,8 @@ fn build() -> Vec<Definition> {
 }
 
 fn enchantment_tag(name: &str) -> &'static [i32] {
-    tags::TAG_GROUPS
+    mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .find(|group| group.registry == ENCHANTMENT_REGISTRY)
         .and_then(|group| group.tags.iter().find(|tag| tag.name == name))
