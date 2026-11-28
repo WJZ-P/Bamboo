@@ -5222,12 +5222,26 @@ impl Report {
         self.patrol_spawns.print();
         self.structure_spawns.print();
         self.gen_spawns.print();
+        if self.break_test.as_deref() == Some("gen_spawn") && self.gen_spawns.cases == 0 {
+            return Err("gen spawn break-self-test ran no cases".to_owned());
+        }
+        if self.break_test.as_deref() == Some("natural_spawn") && self.natural_spawns.ticks == 0 {
+            return Err("natural spawn break-self-test ran no natural spawn ticks".to_owned());
+        }
+        if self.break_test.as_deref() == Some("patrol_spawn") && self.patrol_spawns.ticks == 0 {
+            return Err("patrol spawn break-self-test ran no patrol ticks".to_owned());
+        }
         let break_test = self.break_test.clone();
         if let Some(name) = break_test.as_deref() {
-            let deliberate = self
-                .mismatches
-                .iter()
-                .any(|message| message.starts_with(&format!("{name}:")));
+            // 刷怪三组的改坏点散在各个场景里，报错行以场景名开头，所以有任何不一致就算抓到。
+            // The three spawning suites break inside their scenes and label mismatches
+            // with the scene name, so any mismatch counts as caught.
+            let suite = matches!(name, "gen_spawn" | "natural_spawn" | "patrol_spawn");
+            let deliberate = (suite && !self.mismatches.is_empty())
+                || self
+                    .mismatches
+                    .iter()
+                    .any(|message| message.starts_with(&format!("{name}:")));
             if !deliberate {
                 return Err(format!(
                     "mob oracle self-test ({name}) detected no deliberate break"
@@ -5238,15 +5252,6 @@ impl Report {
                 self.mismatches.len()
             );
             return Ok(());
-        }
-        if self.break_test.as_deref() == Some("gen_spawn") && self.gen_spawns.cases == 0 {
-            return Err("gen spawn break-self-test ran no cases".to_owned());
-        }
-        if self.break_test.as_deref() == Some("natural_spawn") && self.natural_spawns.ticks == 0 {
-            return Err("natural spawn break-self-test ran no natural spawn ticks".to_owned());
-        }
-        if self.break_test.as_deref() == Some("patrol_spawn") && self.patrol_spawns.ticks == 0 {
-            return Err("patrol spawn break-self-test ran no patrol ticks".to_owned());
         }
         if !self.mismatches.is_empty() {
             return Err(format!(
