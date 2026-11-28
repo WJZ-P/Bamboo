@@ -569,6 +569,17 @@ gzip 的 NBT，根是 `{ Data: { ... } }`。`LevelStorageAccess.saveDataTag` 把
 Bamboo 的 `LevelData::decode` 只建模「总是写」的键和几个可选键，其它顶层键、`Version` /
 `difficulty_settings` / `spawn` 里的多余键按 D9 原样写回。
 
+存盘时（`save_data::sync_level_data`）只改有运行时状态的字段：`GameType`、`spawn`、
+`difficulty` / `locked`、`Time`、`LastPlayed`、`initialized`、三个版本号。官方开服后
+`LevelSettings` 里的其余设置原样留着，Bamboo 也一样：`LevelName`、`hardcore`、
+`allowCommands`、`DataPacks`、`enabled_features`、`removed_features`、`WasModded`、
+`singleplayer_uuid` 保留读进来的值；`ServerBrands` 照 `setModdedInfo("vanilla", false)`
+没有 vanilla 才追加；`version_history` 照 `writeVersionHistory` 末项不同才追加。新世界的
+`LevelName` 在 `SaveSession::open` 里取世界目录名（`createNewWorldData` 的
+`properties.levelName`），其余用 `LevelData::default()` 的官方新世界值。
+`world_gen_settings.dat` 读得懂时整份原样写回；`game_rules.dat` 里默认特性没开的规则
+（`max_minecart_speed`）照样认、原样写回，不再让整份作废。（2026-11-29）
+
 **文件系统层面的事（编解码阶段不做）已按第 12 节第 6 步接进游戏，做法是照官方**：
 
 - `LevelStorageAccess.saveLevelData` 先在 `<world>/` 里 `Files.createTempFile("level", ".dat")`

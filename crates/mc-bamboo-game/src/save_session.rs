@@ -71,10 +71,22 @@ pub struct SaveSession {
     /// Seed / level type read from `world_gen_settings.dat` at startup (older
     /// worlds may not have the file).
     stored_world_gen: Option<crate::world_options::WorldGenConfig>,
+    /// 读得懂的 `world_gen_settings.dat` 的原始 `data` 标签。官方开服后不再改它，
+    /// 存盘时原样写回，Bamboo 没建模的部分（`bonus_chest`、下界和末地的维度、
+    /// 别的生物群系源）都留着。
+    /// The raw `data` tag of a `world_gen_settings.dat` that decoded. Vanilla never
+    /// changes it after start, so it is written back verbatim and the parts Bamboo
+    /// does not model (`bonus_chest`, the nether and end stems, other biome sources)
+    /// survive.
+    stored_world_gen_tag: Option<mc_bamboo_nbt::Tag>,
     /// 这一局实际用的世界生成参数，写 `world_gen_settings.dat` 时用。
     /// The world-gen config actually used this session, written to
     /// `world_gen_settings.dat` on save.
     world_gen: crate::world_options::WorldGenConfig,
+    /// 读进来的 `game_rules.dat` 里默认特性没开的规则，存盘时原样接在后面。
+    /// Rules from the loaded `game_rules.dat` that the default feature set disables,
+    /// appended verbatim on save.
+    unmodelled_game_rules: Vec<(String, mc_bamboo_nbt::Tag)>,
 }
 
 /// 开服时读回所有 `data/<命名空间>/command_storage.dat`。
@@ -209,18 +221,37 @@ impl SaveSession {
         // World-gen settings (seed + dimension generator) live in `data/`; a
         // saved world wins over config, so an empty `level-seed`'s random value
         // still addresses the same world after a restart (vanilla behaviour).
-        let stored_world_gen = read_saved_data(&dir, "minecraft:world_gen_settings")
-            .and_then(|data| crate::world_gen_settings::decode(&data));
+        let stored_world_gen_tag = read_saved_data(&dir, "minecraft:world_gen_settings");
+        let stored_world_gen = stored_world_gen_tag
+            .as_ref()
+            .and_then(crate::world_gen_settings::decode);
+        let stored_world_gen_tag = stored_world_gen_tag.filter(|_| stored_world_gen.is_some());
+        let unmodelled_game_rules = startup
+            .game_rules
+            .as_ref()
+            .map_or_else(Vec::new, crate::save_data::unmodelled_game_rules);
+        let mut level = loaded.data;
+        if !loaded_level {
+            // 新世界：`createNewWorldData` 的 `LevelSettings(properties.levelName, ...)`，
+            // 也就是世界目录名。读进来的世界保留自己的 `LevelName`。
+            // A fresh world: `createNewWorldData` uses `properties.levelName`, the
+            // world directory's name. A loaded world keeps its own `LevelName`.
+            if let Some(name) = dir.root().file_name().and_then(|name| name.to_str()) {
+                level.level_name = name.to_owned();
+            }
+        }
         Ok((
             Self {
                 dir,
                 lock: Some(lock),
-                level: loaded.data,
+                level,
                 auto_save: true,
                 startup,
                 loaded_level,
                 stored_world_gen,
+                stored_world_gen_tag,
                 world_gen: crate::world_options::WorldGenConfig::default(),
+                unmodelled_game_rules,
             },
             loaded.source,
         ))
@@ -230,6 +261,15 @@ impl SaveSession {
     /// World-gen config read from the save at startup; `None` means use config.
     pub(crate) fn loaded_world_gen(&self) -> Option<&crate::world_options::WorldGenConfig> {
         self.stored_world_gen.as_ref()
+    }
+
+    /// 要写的 `world_gen_settings.dat`：读档读到的原样写回，新世界按这一局的参数编。
+    /// The `world_gen_settings.dat` to write: the loaded one verbatim, or this
+    /// session's config encoded for a fresh world.
+    fn world_gen_tag(&self) -> mc_bamboo_nbt::Tag {
+        self.stored_world_gen_tag
+            .clone()
+            .unwrap_or_else(|| crate::world_gen_settings::encode(&self.world_gen))
     }
 
     /// 记下这一局实际用的参数，供 `encode_saves` 写回 `world_gen_settings.dat`。
@@ -294,7 +334,6 @@ impl SaveSession {
         crate::save_data::sync_level_data(
             &mut self.level,
             global.state(),
-            self.dir.root(),
             global.time().0,
             last_played,
         );
@@ -306,7 +345,10 @@ impl SaveSession {
         files.push(EncodedFile {
             path: self.dir.saved_data("minecraft:game_rules"),
             backup: None,
-            bytes: encode_saved_data(&crate::save_data::game_rules_tag(global.rules()))?,
+            bytes: encode_saved_data(&crate::save_data::game_rules_tag(
+                global.rules(),
+                &self.unmodelled_game_rules,
+            ))?,
         });
         files.push(EncodedFile {
             path: self.dir.world_border_dat(),
@@ -344,7 +386,7 @@ impl SaveSession {
         files.push(EncodedFile {
             path: self.dir.saved_data("minecraft:world_gen_settings"),
             backup: None,
-            bytes: encode_saved_data(&crate::world_gen_settings::encode(&self.world_gen))?,
+            bytes: encode_saved_data(&self.world_gen_tag())?,
         });
         // `Raids.TYPE` 的文件 id 是 `minecraft:raids`，每岛的袭击汇总成一份。
         // `Raids.TYPE` uses `minecraft:raids`; every island's raids are rolled up.
@@ -796,7 +838,11 @@ mod tests {
                 .startup()
                 .apply(&mut global, &mut region, session.level().time);
             let index = mc_bamboo_data::gamerules::find("minecraft:random_tick_speed").unwrap();
-            assert_eq!(global.rules().int(index), 7, "the rest of the file still loads");
+            assert_eq!(
+                global.rules().int(index),
+                7,
+                "the rest of the file still loads"
+            );
             session.save_all(&global, 99).unwrap();
             session.close();
         }
