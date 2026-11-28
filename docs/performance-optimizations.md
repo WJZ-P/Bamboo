@@ -4873,3 +4873,153 @@ AMD Ryzen 7 9800X3D、16 逻辑核、约 31 GiB，Idle 优先级、可用 CPU 2�
 12 次和重开后 4 次读取均与最新载荷逐字节一致，并检查了每块的 `.mcc` 存在性。
 这是确定性单 worker 排队覆盖，不是吞吐测量，也没有用多个 worker 同时写区域。
 原始记录见 `reports/cx-light-approx-data/round-8-*.log`。
+
+## 34. 去掉 features 写范围互斥：相邻区块的依赖波次不再互相挡（2026-11-28）
+
+### 34.1 依据与口径
+
+§32 量到 Reply 模式 8 / 12 线程仍有 26.43% / 37.60% 的空队列等活，设计稿
+（`cl-director:docs/director-thread-design.md` 第 8 节，D3）怀疑是 Director 把
+`features` 的写范围当成调度约束。先量后改，改动只在 `mc-bamboo-world` 的
+Director 派单状态机，不改任何交付内容。
+
+官方 `ChunkPyramid.GENERATION_PYRAMID` 里 `ChunkStep.Builder.blockStateWriteRadius`
+只在 `TERRAIN = 0`、`FEATURES = 1` 两步显式设置，其余步保持缺省 `-1`。全仓库
+`blockStateWriteRadius()` 的唯一读取点是 `WorldGenRegion` 的构造函数，赋给
+`this.writeRadius`，只用于 `ensureCanWrite` / `isWithinWriteZone` 限制地物世界
+能写到哪些区块，以及 `warnIfReadOutsideWriteZone` 打日志；调度器
+（`ChunkPyramid.getStepTo` / `ChunkStep.accumulatedDependencies` / `SAFETY_MARGIN_CHUNKS`）
+读的是 `addRequirement` 的依赖半径，不读这个值。也就是说「写范围」是
+`WorldGenRegion` 的写入边界，不是「同一时刻能跑哪些任务」的约束。
+
+Bamboo 原来的 `Director::drive` 却用 `write_ranges_overlap` 把在途任务的写范围
+（中心 ± `write_radius` 的切比雪夫方块）判相交就推迟派单，一次 `drive` 最多
+跳过 `MAX_SKIPS_PER_DRIVE = 16` 个。这把官方的写入边界误用成了派单互斥。而
+Bamboo 的 `features` 阶段（`worldgen_features::generate_features_stage`）早已只
+产出纯增量：区块内容是纯函数 `F(C) = CARVERS(C) + 固定顺序合并 { C 自己的地物写,
+8 个邻居中心溢进 C 的写 }`，先写的赢，每项都从全进程缓存 `cached_feature_run` 取
+（每中心整个进程只算一次）；任务只交回 `(C, 按来源分组的写)`，不再给邻居发增量。
+
+先量的计数挂在 `pipeline-bench` feature 下（默认关闭）：`Director::drive` 记配额
+推迟、`features` 在途峰值；改之前的构建还记 `write_deferrals`、
+`drives_left_blocked`、`write_blocked_intervals`，并把池空等拆成「确认由互斥挡住」
+的下界（settled）与含计数滞后的上界（stale）。`BAMBOO_BENCH_JITTER_US` 让每个池任务
+在开跑前和寄回执前各睡一段伪随机时间，打乱任务与回执的到达顺序做压力对照。
+默认构建不含任何计数或抖动。
+
+复现（Windows Git Bash；启动 shell 已设置 Idle、CPU 2–15；重活走全机锁）：
+
+```bash
+source /w/data/bamboo-agents/lowprio.sh
+cargo build --release -p mc-bamboo-game --example director_pipeline_bench --features pipeline-bench
+# 1/4/8/12 线程 × reply/paced × 3 轮，before/after 交替、逐轮轮换顺序抵销负载漂移。
+node W:/data/bamboo-agents/tools/heavy.js bash -c '
+  source /w/data/bamboo-agents/lowprio.sh
+  target/release/examples/director_pipeline_bench.exe --chunks 5 --threads 8 --seed 2026 --s0 reply'
+```
+
+### 34.2 先量：互斥造成的空等
+
+口径同 §32：单岛齐步、`normal`、种子 2026、开结构、视距 4、5×5 强加载票外推
+两圈共 81 次交付、关随机刻、不限每刻交付量；每次运行前清进程级 terrain /
+feature 缓存并暖池。下表是改之前（有互斥）各 cell 已完成轮次的中位数，空等百分比
+按池线程数 × 批次墙钟归一。原始 CSV 见 `reports/cb-d3-data/matrix.log`。
+
+| 模式 | 池线程 | 互斥空等 settled % | stale 上界 % | write_deferrals / 批 | 一次 drive 触顶 / 批 | features 在途峰值 |
+|---|---:|---:|---:|---:|---:|---:|
+| Reply | 1 | 0.00 | 5.50 | 11,156 | 0 | 2 |
+| Reply | 4 | 6.86 | 18.82 | 15,749 | 771 | 5 |
+| Reply | 8 | 24.73 | 38.49 | 15,886 | 804 | 5 |
+| Reply | 12 | 21.56 | 37.91 | 14,872 | 737 | 7 |
+| Paced | 1 | 0.00 | 55.08 | 10,321 | 0 | 2 |
+| Paced | 4 | 0.27 | 39.19 | 12,947 | 646 | 4 |
+| Paced | 8 | 1.85 | 53.13 | 11,797 | 551 | 5 |
+| Paced | 12 | 3.75 | 55.25 | 10,622 | 485 | 6 |
+
+Reply 8 / 12 线程下，确认由写范围互斥挡住的空等下界是 **24.73% / 21.56%**，
+与 §32.3 量到的 26.43% / 37.60% 总空等同一量级；`features` 同时在途峰值只有
+5 / 7，9×9 一批里相邻区块的 `features` 被排成了依赖波次。每批约 1.0–1.6 万次
+派单被写范围推迟、`drive` 有数百次在 16 个跳过后提前收工。Paced 下 settled 下界
+很小、stale 上界 53%–55%，说明那里的主要空等是 50 ms 节拍与回执未被世界线程收走，
+不是互斥本身；去掉互斥仍能由吞吐和空等总量看出收益。
+
+### 34.3 改法与「不改内容」的证明
+
+改法：删掉 `Task::Generate.write_radius`、`InFlight.write_radius`、
+`PipelineKind::write_radius()` 和 `write_ranges_overlap`，`drive` 不再判写范围相交，
+只剩每玩家在途配额这一个约束。`GENERATION` / `LOADING` 表照旧保留官方的
+`write_radius` 值（`Step::write_radius`）仅作记录，不参与调度。其它阶段逐个核对：
+官方表只有 TERRAIN = 0、FEATURES = 1 显式设置，其余为缺省 `-1`，Bamboo 表里记作
+0 且不参与调度，没有过宽的约束；`neighbor_view` 只给 `Features(1, Terrain)` 与
+`Light(1, InitializeLight)` 带只读邻居快照，是数据依赖，不是写互斥。
+
+正确性逐一核对：
+
+- **增量合并顺序**：`merge_generated` 按 `TaskId` 升序把写追加到目标区块，
+  `assemble_feature_column` 按来源中心的固定先后合并，与追加/到达顺序无关；
+  每个中心的 `FeatureRun` 是全进程缓存里的确定性纯函数结果。
+- **light 的输入**：`worldgen_light.rs` 只折目标 3×3 内来源中心的 FEATURES 写，
+  中心与 8 个邻居算光时都已跑完自己的 FEATURES，光引擎读的方块不随派单顺序变。
+- **结构件 / 方块实体 / 生成期实体**：完工组装把读盘上层内容用
+  `adopt_upper_content` 装回，生成期上层由纯函数产出，归属不依赖任务在途集合。
+- **读盘续跑**：`director::tests::a_non_full_decoded_chunk_resumes_from_its_stage`
+  确认从 terrain 续跑只派一个 Features 任务，邻居还在读盘也不挡它。
+
+逐字节对照（`reports/cb-d3-data/dumps.log`）：`director_pipeline_bench` 的方块、
+光照、实体 NBT、整块 NBT（去掉 `LastUpdate` / `InhabitedTime` 两个时钟键）四类导出，
+在 1 / 4 / 8 / 12 线程 × reply / paced × before / after 共 16 组，外加 6 组注入
+乱序延迟（`BAMBOO_BENCH_JITTER_US` 3,000–60,000 µs）、种子 42 的 5×5、种子 2026
+的 7×7，全部与 1 线程 reply 基线逐字节相同：方块 9,830,400 B、光照 1,461,759 B、
+实体 3,193 B、NBT 2,473,463 B（种子 42 / 7×7 另有各自的基线，也都相同）。
+实体与 NBT 两类导出由验证用的 `reports/cb-d3-data/dump-extra.patch` 提供，
+只编译进对照用的二进制，没有进仓库。
+
+回归对拍（小样本，本次实跑）：`gen-world --seeds 1 --chunks 1` 0 不一致
+（101,598 次官方核对）、`gen-world --through features` 0 不一致（886,272 次）、
+`structure-e2e` 默认 60 区块 0 不一致（53,176,461 次、4,743 个官方结构件）、
+`light-pipeline --seeds 1 --chunks 1` 0 不一致（1,188,864 次）、`natural-spawn`
+1,888 例 0 不一致；`cargo test -p mc-bamboo-world`、`-p mc-bamboo-game` 相关测试、
+官方探针 784/784 全过。改动没有碰任何生成纯函数、随机源取数或存档编解码。
+
+### 34.4 实测收益
+
+同一矩阵，before / after 交替、逐轮配对；`n` 是该 cell 已完成配对轮数。吞吐增益
+与池空等变化列出每一轮（共享机器负载漂移大，单轮不可靠），时间列是各轮中位数。
+核占用采样 24.8%–100.0%（中位 83.6%），不是隔离负载。
+
+| 模式 | 线程 | n | 吞吐增益 %（逐轮） | 池空等变化（点，逐轮） | 世界做事 ms/块 before→after | features 峰值 before→after |
+|---|---:|---:|---|---|---|---|
+| Reply | 1 | 1 | +18.5 | 0.0 | 8.28 → 8.18 | 2 → 4 |
+| Reply | 4 | 3 | +37.7 / −15.5 / −3.7 | −15.6 / −9.0 / −13.4 | 7.50 → 5.96 | 5 → 16 |
+| Reply | 8 | 2 | +29.1 / +4.3 | −25.7 / −26.7 | 7.14 → 5.77 | 5 → 32 |
+| Reply | 12 | 2 | +37.5 / +11.4 | −21.5 / −19.6 | 7.59 → 6.17 | 7 → 48 |
+| Paced | 1 | 1 | −2.8 | +1.2 | 7.63 → 45.21 | 2 → 4 |
+| Paced | 4 | 2 | +19.6 / +13.9 | −6.0 / −12.8 | 23.93 → 13.44 | 4 → 16 |
+| Paced | 8 | 2 | +50.8 / +54.5 | −36.9 / −26.3 | 11.31 → 13.61 | 5 → 32 |
+| Paced | 12 | 2 | +34.0 / +80.7 | −38.0 / −31.7 | 10.67 → 15.74 | 6 → 48 |
+
+最稳的指标是 8 / 12 线程的池空等：Reply 逐轮 −25.7 / −26.7 与 −21.5 / −19.6 点，
+Paced 逐轮 −36.9 / −26.3 与 −38.0 / −31.7 点，全部同向；`features` 同时在途峰值
+从 5–7 升到 32–48，改后 `write_deferrals`、`drives_left_blocked`、互斥空等计数
+和 `skip_limit_hits` 全部归零。吞吐上 Paced 8 / 12 提升最大（两轮 +50.8 / +54.5
+与 +34.0 / +80.7），Reply 8 / 12 为 +29.1 / +4.3 与 +37.5 / +11.4。世界线程做事
+墙钟在 Reply 8 / 12 各降约 1.4 ms/块；Paced 8 / 12 反而升约 2–5 ms/块，是并发
+更满后每块分摊的做事时间变化，绝对量仍远小于等候，且空等与吞吐都改善。
+
+### 34.5 口径与已知差异
+
+- 矩阵在共享机器上按 3 轮 × 2 模式 × 4 线程 × before / after 交替跑，逐轮轮换
+  1/4/8/12 的顺序抵销负载漂移。截至本节汇总记录了 32 次运行，各 cell 的配对轮数
+  1–3 不等（Reply 4 已满 3 轮，8 / 12 各 2 轮）；低线程受漂移影响尤其明显，
+  Reply 4 三轮增益 +37.7 / −15.5 / −3.7%、Paced 1 为 −2.8%，不能据此下结论。
+  只有 8 / 12 线程的池空等下降逐轮同向，是本节最可靠的收益证据。
+- 同 §32：单岛齐步、无玩家 / 网络 / 在线存档、81 次交付；Reply 的整刻推进频率
+  与生产不同，不能直接当成生产实现；未测生产多岛、长期稳定负载或空闲整机，
+  不应据此调整服务器默认线程数。
+- 官方 `features` 的 `WorldGenRegion` 允许写到半径 1，Bamboo 的等价物是
+  「每中心只算一次 + 纯增量 + 固定顺序合并」，因此调度层不需要互斥；表里保留的
+  `write_radius` 只是照录官方表，不是调度输入。Bamboo 各生成任务只产出自己区块
+  的内容，这条与官方 `WorldGenRegion` 的写入形态不同，是既有设计（§18.6），
+  不是 D3 引入的差异。
+- 计数、抖动和默认关闭的 `pipeline-bench` 开关只影响基准构建；默认构建不含
+  任何额外字段或计时调用，交付内容与改之前逐字节相同。
