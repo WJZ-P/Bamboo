@@ -323,3 +323,6 @@ D0 和 D1 互不碰同一个文件，可以同时做；D2 依赖 D1（否则锁�
 ## 10. 现状
 
 - 2026-11-28：设计稿；没有代码。D0、D1 的任务已派出（分支 `cb-d-loadbench`、`cb-d-assemble`）。
+- 2026-11-28：D1 在 `cb-d-assemble` 落地为缺省关闭的 `WorldConfig::assemble_in_pool`：完工组装
+  抽成纯函数 `chunk_assemble::assemble` 进计算池，世界线程一次取出 7 张表输入、下一刻收回执；
+  逐字节对照与性能见 `docs/performance-optimizations.md` §34，纯 `paced` 吞吐下降故缺省关。

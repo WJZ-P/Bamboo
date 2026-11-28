@@ -65,7 +65,8 @@ WebView2 的渲染进程不算在内。
 下一刻开头经信箱收回、按距离排序交付；没接世界目录（测试、对拍、压测）仍是当刻同步走
 超平坦模板，停放表命中的写盘途中盒子也是同步快路径。NBT 解析 / 序列化默认在世界线程
 由 `InlineCodec` 内联做，`bamboo.toml` 里 `chunk_worker_threads ≥ 1` 时交给常驻计算池
-（`Decode` / 每个 `Generate` 阶段 / `Save`），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
+（`Decode` / 每个 `Generate` 阶段 / `Save`；缺省关闭的实验开关 `assemble_in_pool` 还能把
+`Assemble` 的完工组装与生成期刷怪移进池子），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
 一次全量（只写改过的），`ChunkMap.saveChunksEagerly` 每刻最多给 20 个改过的区块
 拍快照交给 IO 线程，单区块 10 秒（200 刻）冷却；卸载的快照另走一条有上限的匀速队列。
 「改过没有」用改动标记：方块和光照用 `ChunkStore` 的版本号，上层内容（容器、物品
@@ -169,6 +170,19 @@ WebView2 的渲染进程不算在内。
 （2026-11-14 按实现更新：`docs/m3-storage.md` 第 14 节 `外置区块和非 full 的 ProtoChunk`、
 `crates/mc-bamboo-game/src/region/content_snapshot.rs`、`crates/mc-bamboo-game/src/region/column.rs`
 的 `encode_loaded_column`；合并提交 `7e23929`、`be36ac3`、`1828b8c`）
+
+（2026-11-28 更新：完工组装 `Task::Assemble` 的计算体抽成纯函数 `chunk_assemble::assemble`，
+内联执行器和计算池共用；新增缺省关闭的 `WorldConfig::assemble_in_pool`（`mc-bamboo-server`
+固定 `false`，不进 `bamboo.toml`），开着且有计算池时把组装与生成期刷怪移出世界线程。
+**已知限制**：① 开关关着时行为、盘上字节、协议逐字节不变；开着时区块内容与线程数 /
+回执到达时刻无关（种子 2026、25 柱、{关,开} × {1,8 线程} × {reply,paced} 的方块 / 光照 /
+实体导出逐字节相同，SHA256 与 §33.5 一致），但交付落在哪一刻仍取决于调度。② `SPAWN_MOBS`
+规则在**派发**那一刻读取并随任务带走，切换规则的瞬间可能比「组装那一刻读」早一次池往返，
+刷怪概率不变。③ 刻节奏下组装多一次要等刻边界的往返，纯 `paced` 吞吐实测由 21.86 降到
+18.61 块/秒（−14.9%），这是开关缺省关的原因；世界线程做事时间明显下降。④ 取消 / `Forgot` /
+读盘续跑三分支的边界：取消时原盒子随回执带回，其余输入要么能从盘上重读、要么能纯函数
+重算；`disk_upper_bytes` 经停放表（而非盘上）重读的路径仍是潜在边界，详见
+`docs/performance-optimizations.md` §34 与本分支汇报的疑点清单。）
 
 ## 现在能玩什么
 

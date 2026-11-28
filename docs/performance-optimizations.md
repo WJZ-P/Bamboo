@@ -4926,3 +4926,127 @@ S0 的实测数字（§32.2 / §32.4）：8 / 12 线程 Paced 的池空队列等
   组；方块、光照、实体 NBT 与首轮基线文件逐字节一致，每组均 1 柱含实体。
 - 生产仍默认关闭。若继续，先设计留出可量化的刻边界余量与交付预算，并用真实模拟负载复测
   开刻晚到和超期；合成忙等不能验证生产语义，也不足以调整 +15%–30% 目标。
+
+## 34. D1：完工组装进计算池（2026-11-28，分支 `cb-d-assemble`）
+
+本节是 Director 线程设计（`docs/director-thread-design.md` 第 7 节）的 **D1**：把
+`Task::Assemble` 的计算体（CARVERS + 地物写 → 装上层内容 → 装光 → 生成期刷怪 →
+装 `structures` → 抬 `Full`）抽成纯函数 `chunk_assemble::assemble`，缺省关闭的开关
+`WorldConfig::assemble_in_pool` 让它进计算池。世界线程只做「一次取出这个位置在 7 张
+表里的输入 → 派发 → 收回执 → 交付」。不改 Director 状态机、不加线程、不改 tick 顺序；
+`SPAWN_MOBS` 规则在**派发**时读取并随任务带走（第 5 节）。开关关着时行为、盘上字节
+与 main 逐字节相同；`mc-bamboo-server` 固定 `false`，不进 `bamboo.toml`。
+
+### 34.1 口径
+
+- 基准：`director_pipeline_bench`，`--features pipeline-bench` release 构建，`--chunks 5`
+  （中心 25 格、按票等级外推两圈共 **81 次交付**）、种子 2026、开结构、视距 4、
+  单岛齐步（`island_threads = 0`）、不接玩家 / 网络 / 存档、不限每刻交付量。逐字节对照
+  另加 `--full-only --cold`（关暖机、关交付后模拟）与三份导出。
+- 性能：8 线程，`--s0 reply`、`--s0 paced`、`--s0 paced --s4` 三种，开 / 关相邻成对，
+  3 轮；每轮顺序 `reply-off,reply-on,paced-off,paced-on,paced_s4-off,paced_s4-on`。
+  表值是逐列三轮中位数。`world_work_ms = 墙钟 − 显式等待`（§33.6 口径）；
+  `assemble_rest_ms` / `install_light_ms` / `spawn_ms` 是 `pipeline_bench` 的**世界线程**
+  独占阶段计时；`pool_job_pct` / `pool_empty_pct` 是计算池持活 / 空队列占线程容量的比例。
+- 逐字节：`{关, 开} × {1, 8 线程} × {reply, paced}` 共 8 组 × 3 份导出互相 `cmp`，
+  并与 §33.5 归档的 SHA256 前缀、字节数对照；实体导出要求非空柱。
+- 全部重活经 `node W:/data/bamboo-agents/tools/heavy.js bash <脚本>` 串行取锁，
+  执行前 `source /w/data/bamboo-agents/lowprio.sh`（`THROTTLE=1`）。共享 Windows 主机约
+  31 GiB；本轮起点 CPU **58%**、可用 **11,303,248 KiB（10.78 GiB）**，终点 CPU **65%**、
+  可用 **10,939,124 KiB（10.43 GiB）**，总物理内存 32,380,252 KiB（30.88 GiB）。
+  抽样不是独占或全程平均，只比较相邻的开 / 关配对；可用内存明显低于 §33.5 的
+  19.6–23.0 GiB，说明同时有别的队员在跑，绝对数字不可跨节直接比较。
+- 官方小样本回归（`gen-world`、`natural-spawn`）不经过开关，只确认生成逻辑没被碰坏。
+
+### 34.2 复现命令
+
+```text
+cargo build --release -p mc-bamboo-game --example director_pipeline_bench --features pipeline-bench
+# 逐字节：把 reply|paced × 1|8 × off|on 全跑一遍，on 加 --assemble-in-pool
+./target/release/examples/director_pipeline_bench.exe --cold --s0 paced --threads 8 --chunks 5 \
+  --full-only --assemble-in-pool --dump-blocks P.blocks --dump-light P.light --dump-entities P.entities
+cmp P.blocks  P0.blocks ; cmp P.light P0.light ; cmp P.entities P0.entities
+sha256sum P0.blocks P0.light P0.entities ; wc -c P0.blocks P0.light P0.entities
+# 性能：三种模式各 off/on 相邻成对、3 轮，全部包在 heavy.js 里
+node W:/data/bamboo-agents/tools/heavy.js bash perf.sh
+./target/release/examples/director_pipeline_bench.exe --s0 paced --s4 --threads 8 --chunks 5 \
+  --assemble-in-pool --label paced_s4-on
+# 官方小样本
+cargo build --release -p mc-bamboo-vanilla --no-default-features --features oracle
+./target/release/mc-bamboo-vanilla.exe gen-world /c/Users/Administrator/.jdks/openjdk-26.0.1/bin/java --seeds 1 --chunks 1
+./target/release/mc-bamboo-vanilla.exe natural-spawn /c/Users/Administrator/.jdks/openjdk-26.0.1/bin/java
+```
+
+原始数据在 `W:/data/bamboo-agents/reports/cb-d-assemble-data/`
+（`parity/`、`matrix.csv`、`gen-world.log`、`natural-spawn.log`、`load.txt`）。
+
+### 34.3 逐字节对照
+
+8 组 × 3 份 = 24 个文件全部与 `reply-1-off` 的对应文件 `cmp` 相同（0 处差异）；
+SHA256 前缀 `b0ee0e09…`（方块，9,830,400 B）、`8de75091…`（光照，1,461,759 B）、
+`ceca588f…`（实体 NBT 含长度前缀，3,193 B）与 §33.5 完全一致；每组实体导出均
+**1/25 非空柱**。另外 `gen-world --seeds 1 --chunks 1`（1 区块 / 98,304 方块 /
+101,598 次官方核对 / 0 不一致）与 `natural-spawn`（1,888 例 / 0 不一致）与
+`cx-s4` 归档数字一致。开关开着时内容与线程数、回执到达时刻无关。
+
+### 34.4 性能表（8 线程，3 轮中位）
+
+| 模式 | 开关 | 吞吐 块/秒 | 世界做事 ms/块 | 组装 ms/块 | 装光 ms/块 | 刷怪 ms/块 | 池空等 % | 世界 CPU ms/块 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Reply | 关 | 44.289 | 6.778 | 2.429 | 1.412 | 0.037 | 28.279 | 7.523 |
+| Reply | 开 | 45.827 | 3.384 | 0.000 | 0.000 | 0.000 | 22.645 | 3.858 |
+| Paced | 关 | 21.862 | 5.092 | 2.311 | 1.321 | 0.047 | 69.282 | 4.244 |
+| Paced | 开 | 18.609 | 1.468 | 0.000 | 0.000 | 0.000 | 73.023 | 1.157 |
+| Paced + S4 | 关 | 43.722 | 4.628 | 2.334 | 1.434 | 0.038 | 27.709 | 5.208 |
+| Paced + S4 | 开 | 44.947 | 0.759 | 0.000 | 0.000 | 0.000 | 26.206 | 1.350 |
+
+- **世界线程做事明显下降**：Reply 6.778 → 3.384、Paced 5.092 → 1.468、
+  Paced + S4 4.628 → 0.759 ms/块；`world_cpu_per_delivered_ms` 同向（7.523 → 3.858、
+  4.244 → 1.157、5.208 → 1.350）。这正是 D1 的目的：组装不再占世界线程。
+- **组装 / 装光 / 刷怪三个阶段在世界线程上归零**，不是计算消失：它们随任务进了池子，
+  计入 `pool_job_ms` / `pool_cpu_per_delivered_ms`（≈100–115 ms/块，开 / 关同量级）。
+  详见 34.5 的口径限制。
+- **纯 `paced`（没有 `--s4`）吞吐不升反降**：21.862 → 18.609 块/秒（**−14.9%**），
+  池空等 69.282 → 73.023%。原因正如设计稿第 7 节所写：组装进池后多了一次「回执要等
+  下一刻边界才被收走」的往返，50 ms 刻节奏下这次往返直接变成额外一刻。**这正是开关
+  缺省关的原因**；`Reply`（44.289 → 45.827，+3.5%）和 `Paced + S4`（43.722 → 44.947，
+  +2.8%）没有这次刻边界往返，吞吐没有下降。
+- 池空等在 Paced 关档已高达 69%，开档更高；D1 单独打开不解决 §32 / §33 的派活节奏
+  瓶颈，那部分是 D2 / S4 的范围。
+
+### 34.5 已知限制与疑点
+
+1. **基准专用、缺省关、未合入 `World::run`。** 空负载基准，没有玩家 / 实体 / 红石 /
+   网络 / 在线存档；所有「玩家可见行为」的结论都只在这个基准里成立。服务端固定 `false`。
+2. **「组装阶段 ms/块」量的是世界线程，不是全进程。** `pipeline_bench::MEASUREMENT` 是
+   线程本地计时，只在跑基准的那条（世界）线程上 `start()`；开关开着时 `assemble` 在池
+   工作线程上跑，`enter(Phase::Assemble)` 在那条线程上是空操作，所以三个组装相关字段
+   读到 0。工作进了 `pool_job_pct` / `pool_cpu_per_delivered_ms`（两档都约 100–115 ms/块），
+   总 CPU 没有减少；减少的是世界线程的串行路径。
+3. **`world_cpu_per_delivered_ms` 有量化噪声。** Windows `GetThreadTimes` 约 15.6 ms 粒度，
+   个别单轮读到 0.0000；只取三轮中位，跨档比较以 `world_work_ms` 与阶段和为准。
+4. **逐字节证据的边界。** 只覆盖 `--full-only` 的 25 柱、种子 2026 的方块 / 光照 /
+   未进入模拟的实体 NBT；交付落在哪一刻仍取决于回执调度；没有联机、存盘往返或
+   运行时实体临时字段的对照。实体的基线是关开关路径，不是另一份独立 main 二进制。
+5. **`SPAWN_MOBS` 规则读取时刻提前到派发时。** 切换规则的瞬间可能相差一次池往返，
+   刷怪概率不变；见 `director-thread-design.md` 第 5 节。
+6. **取消 / `Forgot` / 读盘续跑的边界。** 单元测试覆盖：待办里取消、在途时 `Forgot`、
+   回执后 7 张表无残留、三个读盘续跑分支开关开 / 关结果相同。仍需人工核实的：
+   - 取消发生在组装**开始前**时，原盒子随 `ChunkOutcome::Cancelled { column: Some }`
+     回执带回；生成器新造的盒子是 pristine，`park_orphan` 会丢掉它、重派纯函数重算，
+     结果相同。`disk_upper_bytes` / CARVERS 快照 / 增量 / 光照 / 结构标签 / 两个标志 /
+     规则值在取消时被丢弃，依据是「能从盘上重读」或「能纯函数重算」。
+   - **潜在边界**：一个盘上非 full 的区块若在组装在途时被取消、盒子后来从**停放表**
+     （`Task::Read` 命中 `parking`）而不是从盘上重读，`restore_decoded_stage` 传
+     `bytes: None`，`disk_upper_bytes` 不会被重新填入，那次组装可能丢上层内容。
+     这是停放表路径的既有行为（`restore_decoded_stage` 的 `bytes` 参数本就为 `None`），
+     D1 只是让「取消在途组装」这条路径可达；`inline_and_pool_produce_identical_worlds`
+     与三分支定点测试都用盘上 / 内联路径，未覆盖这条组合。
+   - 取消发生前没跑过 `assemble`，因此不调 `worldgen_cache::chunk_finished`；这与
+     今天「取消的生成任务到不了组装」是同一类，周围缓存条目的消费者位靠空闲释放兜底。
+   - 组装任务 panic 走 `PoolJob::finish` 的失败回执 → `BadChunk`（输入已被取走、
+     拿不回来），与内联路径 panic 时 `chunk_finished` 不会被调一致。
+7. **第三个模式 `Paced + S4` 同时开了 `cx-s4` 的 `s4_subtick_dispatch` 原型**（同样
+   缺省关、未合入生产）。两个开关叠加只是基准组合，不代表任何生产配置。
+8. **机器负载**：本轮可用内存约 10.4–10.8 GiB、CPU 58→65%，与 §33.5 的负载不同；
+   只比较相邻开 / 关配对，绝对吞吐不与 §33.5 的表直接比大小。
