@@ -512,10 +512,12 @@ fn update_weathering(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> Wea
     }
     if was_oxidized {
         // `canTurnToStatue`：脚下方块是空气且 `level.random.nextFloat() <= 0.0058`。
+        // `&&` 短路：不是空气时不取随机数。
+        // `canTurnToStatue`: air at the golem's block and `level.random.nextFloat() <=
+        // 0.0058`; `&&` short-circuits, so nothing is drawn off air.
         let pos = me.block_position();
-        let air = blocks.block_state(pos).is_air();
-        let roll = blocks.level_random_float();
-        if air && roll <= TURN_TO_STATUE_CHANCE {
+        if blocks.block_state(pos).is_air() && blocks.level_random_float() <= TURN_TO_STATUE_CHANCE
+        {
             let pose = me.random.next_int_bounded(4) as u8;
             let facing = Direction::from_yaw(f64::from(me.y_rot));
             return WeatheringOutcome::Statue { pose, facing };
