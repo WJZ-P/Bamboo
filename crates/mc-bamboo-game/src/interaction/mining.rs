@@ -316,7 +316,8 @@ fn stop_destroy_block(region: &mut Region, snapshot: &mut Snapshot, pos: BlockPo
         snapshot.mining.is_destroying = false;
         snapshot.mining.has_delayed = true;
         snapshot.mining.delayed_pos = pos;
-        // 官方记的是开始挖的那一刻，不是现在，后面的进度接着攒。
+        // 官方记的是开始挖的那一刻，不是现在。
+        // Vanilla records the tick digging began, not the current one.
         snapshot.mining.delayed_start = snapshot.mining.progress_start;
     }
 }
@@ -464,7 +465,22 @@ pub(crate) fn tick_mining(region: &mut Region) {
     }
 }
 
-/// 停下来之后接着攒进度，攒满就挖掉。官方的顺序是先发裂纹，再判断满没满。
+/// 延迟破坏，官方 `ServerPlayerGameMode.tick` 的 `hasDelayedDestroy` 分支。先发裂纹，再判断满没满。
+///
+/// 官方这里调的是 `incrementDestroyProgress(state, delayedDestroyPos, delayedTickStart)`：
+/// 第三个参数本该是「已挖刻数」，传进去的却是开始挖那一刻的 `gameTicks`。所以进度是
+/// 「每刻进度 ×（开始刻 + 1）」，每一刻都一样，不随时间涨：开始刻够大就下一刻挖穿，
+/// 不够大就一直挂着，直到那一格变成空气。照原样做，`gameTicks` 是 Java 的 `int`。
+///
+/// The delayed destroy, the `hasDelayedDestroy` branch of official
+/// `ServerPlayerGameMode.tick`. The crack is sent first, then the progress is checked.
+///
+/// Vanilla calls `incrementDestroyProgress(state, delayedDestroyPos, delayedTickStart)`
+/// here: the third argument should be the ticks spent, but it is the `gameTicks` at
+/// which digging began. The progress is therefore "per tick × (start + 1)", the same
+/// every tick: with a large enough start tick the block breaks on the next tick,
+/// otherwise the delayed destroy stays pending until the block turns to air. This
+/// follows it as is; `gameTicks` is a Java `int`.
 fn tick_delayed_destroy(region: &mut Region, snapshot: &mut Snapshot) {
     let pos = snapshot.mining.delayed_pos;
     let state = block_state(region, pos);
@@ -472,11 +488,11 @@ fn tick_delayed_destroy(region: &mut Region, snapshot: &mut Snapshot) {
         snapshot.mining.has_delayed = false;
         return;
     }
-    let ticks_spent = snapshot.mining.ticks - snapshot.mining.delayed_start;
+    let ticks_spent = snapshot.mining.delayed_start as i32;
     let progress = {
         let (level, _) = region.block_level();
         block_mining::destroy_progress(state.0, miner_of(&level, snapshot))
-            * (ticks_spent + 1) as f32
+            * ticks_spent.wrapping_add(1) as f32
     };
     increment_destroy_progress(region, snapshot, pos, progress);
     if progress >= 1.0 {
@@ -826,25 +842,25 @@ mod tests {
     }
 
     #[test]
-    fn stopping_early_turns_into_a_delayed_destroy_that_finishes_later() {
+    fn stopping_early_turns_into_a_delayed_destroy_that_breaks_without_an_ack_of_its_own() {
         let (mut server, client) = settled();
         survive(&mut server, &client, items::DIAMOND_PICKAXE);
         set_block(&mut server, GROUND, blocks::STONE);
 
+        // 让 `gameTicks` 走到 10 以上：延迟破坏的进度是「每刻进度 ×（开始刻 + 1）」。
+        // Let `gameTicks` pass 10: a delayed destroy's progress is "per tick × (start + 1)".
+        for _ in 0..10 {
+            server.tick();
+        }
         start(&server, &client, GROUND, Direction::Up, 1);
         server.tick();
         server.tick();
         client.take_frames();
 
-        // 两刻只有 0.5333，停止时转成延迟破坏。
+        // 两刻只有 0.5333，停止时转成延迟破坏；这一刻的 `tick` 就按开始刻算满、挖穿。
+        // Two ticks give 0.5333, so the stop becomes a delayed destroy, and this
+        // tick's `tick` already finds it complete by the start tick and breaks it.
         stop(&server, &client, GROUND, Direction::Up, 2);
-        server.tick();
-        assert_eq!(block_at(&mut server, GROUND), Some(blocks::STONE));
-
-        // 延迟破坏接着攒：0.7111、0.8889，第六刻 1.0667 挖穿。
-        server.tick();
-        assert_eq!(block_at(&mut server, GROUND), Some(blocks::STONE));
-        client.take_frames();
         server.tick();
 
         assert_eq!(block_at(&mut server, GROUND), Some(blocks::AIR));
@@ -1330,6 +1346,11 @@ mod tests {
         set_block(&mut server, GROUND, blocks::STONE);
         server.tick();
         client.take_frames();
+        // 从 gameTicks 0 起算：不然没挖穿的 STOP 转成延迟破坏，按开始刻算当刻就挖穿，
+        // 看不出 STOP 自己有没有挖穿。
+        // Count from gameTicks 0: otherwise the failed STOP turns into a delayed destroy
+        // that breaks the block at once by its start tick, hiding what STOP itself did.
+        player_mut(&mut server, &client).mining = Mining::default();
 
         start(&server, &client, GROUND, Direction::Up, 1);
         server.tick();
