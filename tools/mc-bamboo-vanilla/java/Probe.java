@@ -241,6 +241,7 @@ import net.minecraft.server.packs.resources.CloseableResourceManager;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.stats.Stats;
 import net.minecraft.tags.TagLoader;
 import net.minecraft.tags.TagNetworkSerialization;
 import net.minecraft.util.Crypt;
@@ -2659,8 +2660,47 @@ public final class Probe {
             int otherStats = observer.stats;
             actor.send(new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.REQUEST_STATS));
             await("chat: the statistics screen is answered", () -> actor.stats > ownStats);
+            Map<net.minecraft.stats.Stat<?>, Integer> first = actor.lastStats;
+            checkStatTimers("chat: first statistics", first);
+            check("chat: no statistic is negative", first.values().stream().allMatch(value -> value >= 0));
             pumpFor(SETTLE_MILLIS);
             check("chat: statistics only go to the requester", observer.stats == otherStats);
+
+            // 官方 `ServerStatsCounter.sendStats` 只发 `getDirty()`：站着不动等一会儿再要一次，
+            // 只有 `ServerPlayer.doTick` 每刻加的计时统计变了，别的一项都不该再发。
+            //
+            // Official `ServerStatsCounter.sendStats` only sends `getDirty()`: asking again
+            // after standing still, only the timers `ServerPlayer.doTick` adds every tick changed,
+            // so nothing else may be sent again.
+            int secondStats = actor.stats;
+            actor.send(new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.REQUEST_STATS));
+            await("chat: the statistics screen is answered again", () -> actor.stats > secondStats);
+            Map<net.minecraft.stats.Stat<?>, Integer> second = actor.lastStats;
+            checkStatTimers("chat: second statistics", second);
+            Set<net.minecraft.stats.Stat<?>> timers = Set.of(
+                    Stats.CUSTOM.get(Stats.PLAY_TIME),
+                    Stats.CUSTOM.get(Stats.TOTAL_WORLD_TIME),
+                    Stats.CUSTOM.get(Stats.TIME_SINCE_DEATH),
+                    Stats.CUSTOM.get(Stats.TIME_SINCE_REST),
+                    Stats.CUSTOM.get(Stats.CROUCH_TIME));
+            check("chat: a repeated request only resends the tick timers",
+                    timers.containsAll(second.keySet()));
+            check("chat: play time kept counting",
+                    second.get(Stats.CUSTOM.get(Stats.PLAY_TIME)) > first.get(Stats.CUSTOM.get(Stats.PLAY_TIME)));
+        }
+
+        /**
+         * `ServerPlayer.doTick` 每刻同时加 `PLAY_TIME` 和 `TOTAL_WORLD_TIME`，两项都是脏的、
+         * 值相等，并且大于 0。
+         *
+         * <p>`ServerPlayer.doTick` adds `PLAY_TIME` and `TOTAL_WORLD_TIME` together every tick,
+         * so both are dirty, equal, and above 0.
+         */
+        private void checkStatTimers(String label, Map<net.minecraft.stats.Stat<?>, Integer> sent) {
+            Integer play = sent.get(Stats.CUSTOM.get(Stats.PLAY_TIME));
+            Integer world = sent.get(Stats.CUSTOM.get(Stats.TOTAL_WORLD_TIME));
+            check(label + " carry the play time", play != null && play > 0);
+            check(label + " carry an equal total world time", play != null && play.equals(world));
         }
 
         /**
@@ -3402,6 +3442,11 @@ public final class Probe {
         final List<Integer> entityEventSources = new ArrayList<>();
         int acks;
         int stats;
+        /** 最近一次 `award_stats` 的内容。
+         *
+         * <p>The content of the latest `award_stats` packet.
+         */
+        Map<net.minecraft.stats.Stat<?>, Integer> lastStats = Map.of();
         int openContainerId = -1;
         /** 右键成书收到的 `open_book`。
          *
@@ -4754,8 +4799,8 @@ public final class Probe {
         }
 
         private void onAwardStats(ClientboundAwardStatsPacket packet) {
+            lastStats = new HashMap<>(packet.stats());
             stats += 1;
-            check("chat: statistics are empty", packet.stats().isEmpty());
         }
 
         private LevelChunkSection[] decodeSections(ClientboundLevelChunkWithLightPacket packet) {
