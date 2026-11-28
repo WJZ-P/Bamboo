@@ -73,8 +73,44 @@ fn init_tracing() {
 ///
 /// 除了 `max_players` 和 `view_distance` 之外，配置和命令行版 `bamboo`
 /// 的 `ServerConfig::default()` 完全相同；没有改 `crates/` 下任何代码。
+/// D0 真实负载基准：每 2 秒读一次本进程的当前 / 峰值工作集，写进剖析日志。
+/// Windows 的 `PeakWorkingSetSize` 是进程启动以来的累计最大值，取全部样本的最大即可。
+///
+/// D0 load benchmark: log this process's current / peak working set every
+/// 2 seconds. Windows `PeakWorkingSetSize` is the cumulative maximum, so the
+/// largest sample over the run is the peak.
+#[cfg(windows)]
+fn spawn_rss_logger() {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+    std::thread::Builder::new()
+        .name("bamboo-rss".to_owned())
+        .spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let mut counters = PROCESS_MEMORY_COUNTERS::default();
+            let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            // 当前进程的伪句柄无需释放。
+            // The current process pseudo-handle needs no closing.
+            if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size) } != 0 {
+                let mb = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+                info!(
+                    "bench rss peak_mb={:.1} cur_mb={:.1}",
+                    mb(counters.PeakWorkingSetSize),
+                    mb(counters.WorkingSetSize)
+                );
+            }
+        })
+        .expect("rss logger thread");
+}
+
+#[cfg(not(windows))]
+fn spawn_rss_logger() {}
+
 #[tokio::main]
 async fn serve(args: &[String]) -> Result<(), Box<dyn Error>> {
+    spawn_rss_logger();
     let addr = option(args, "--addr")?.unwrap_or_else(|| DEFAULT_ADDR.to_owned());
     let max_players = number_option(args, "--max-players")?
         .unwrap_or(DEFAULT_MAX_PLAYERS)

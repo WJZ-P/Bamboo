@@ -76,17 +76,21 @@ const GENLOAD_CLEAR_TOP_Y: i32 = 66;
 /// p50: mid ≈ 10 ms, heavy ≈ 35 ms; tuned by measurement, see
 /// `docs/performance-optimizations.md` §34.
 const GENLOAD_MID_MACHINES: usize = 9;
-const GENLOAD_MID_MOBS: usize = 80;
+const GENLOAD_MID_MOBS: usize = 150;
 const GENLOAD_HEAVY_MACHINES: usize = 18;
-const GENLOAD_HEAVY_MOBS: usize = 220;
-/// 有 AI 的被动生物，按固定顺序轮换（都已实现 `registerGoals`）。
+const GENLOAD_HEAVY_MOBS: usize = 700;
+/// 有 AI 的生物，按固定顺序轮换：四只被动生物走 `registerGoals`，村民走大脑
+/// （每刻更贵，让 heavy 档在有限的实体数下更接近 35 ms）。都已实现 AI。
 ///
-/// Passive mobs with AI, rotated in a fixed order (all have `registerGoals`).
-const GENLOAD_MOBS: [&str; 4] = [
+/// Mobs with AI, rotated in a fixed order: four passive mobs use
+/// `registerGoals`, the villager uses a brain (heavier per tick, so the heavy
+/// tier approaches 35 ms without an enormous entity count). All have AI.
+const GENLOAD_MOBS: [&str; 5] = [
     "minecraft:pig",
     "minecraft:cow",
     "minecraft:sheep",
     "minecraft:chicken",
+    "minecraft:villager",
 ];
 
 /// 场景种类，由 `serve --scenario <名字>` 选。
@@ -853,8 +857,8 @@ fn summon_genload_mobs(world: &mut BenchWorld<'_>, plan: &Plan) {
     let lo = -GENLOAD_STAGE + 4;
     let hi = GENLOAD_STAGE - 3;
     let mut spots: Vec<(i32, i32)> = Vec::new();
-    for x in (lo..hi).step_by(5) {
-        for z in (lo..hi).step_by(5) {
+    for x in (lo..hi).step_by(4) {
+        for z in (lo..hi).step_by(4) {
             let (ax, az) = (x + ox, z + oz);
             let blocked = plan.placements.iter().any(|p| {
                 (p.origin.0..=p.origin.0 + MACHINE_EXTENT).contains(&ax)
