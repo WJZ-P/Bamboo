@@ -1628,9 +1628,12 @@ WebView2 的渲染进程不算在内。
   按 `SlotProvider.getSlot` 逐格比 `ItemPredicate`。这些谓词要的数据由调用方给：`/execute if predicate`
   给了效果、NBT（非玩家实体）、队伍、积分板、玩家的等级 / 饥饿 / 游戏模式 / 进度、流体、
   槽位、天空可见 / 亮度（区块光照表）、世界时钟、营火烟雾、已建模的会话统计和已知配方；
-  **还没给、问到仍让整次求值失败的**：玩家的 NBT、部分统计、`looking_at` 射线和 `input` 按键、
-  `location_check.structures` 的结构标签（没从官方导出）；生物死亡等其它掉落路径的实体视角没有补这些新字段
-  （问到 NBT、玩家或积分板时仍报不支持）。JSON 对象形式的 `nbt`（只支持 SNBT 字符串）没做，会让求值失败。
+  `/execute if predicate` 的玩家视图还给了 `is_flying`（含创造飞行）、`is_swimming`、
+  `getKnownMovement` / `fallDistance`、四格盔甲槽和最近一次 `Input` 按键位。
+  `NbtPredicate` 按官方 `TagParser.LENIENT_CODEC` 也接受 JSON 对象形式（不只是 SNBT 字符串）。
+  **还没给、问到仍让整次求值失败的**：玩家的 NBT、部分统计、`looking_at` 射线、
+  `location_check.structures` 的结构标签（没从官方导出）；生物死亡、钓鱼等其它掉落路径的实体视角
+  没有补这些新字段（问到 NBT、玩家或积分板时仍报不支持）。
   `execute-oracle` 里 66 条 `if predicate` 整命令（实体类型、效果、NBT、队伍、闪电、玩家、`entity_scores`、
   流体、群系、结构、`slots`）和官方逐条一致。
   随机序列不存档，也没有 `salt`、`includeWorldSeed`、`includeSequenceId` 开关（默认 salt 0，后两项都开）。掉落不查物品的功能开关（`isItemEnabled`）。乘客谓词只看第一个乘客。
