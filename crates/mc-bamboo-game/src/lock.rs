@@ -1,21 +1,22 @@
 //! 容器锁，官方 `LockCode.canUnlock` 和 `ItemPredicate.test`。
 //!
 //! 空锁（没有 `lock`，或谓词是空的）什么都能开。旁观者在调用方放行。
-//! 谓词里 `items`、`count`、`components` 按官方比较。`predicates` 里目前实现了
-//! `damage`、`custom_data` 和“组件在不在”；其余谓词对不上，锁就打不开。
+//! 谓词里 `items`、`count`、`components` 按官方比较。`predicates` 支持官方
+//! `DataComponentPredicates` 注册表里的全部 15 种子谓词和“组件在不在”（`AnyValue`）。
 //!
 //! Container locks, `LockCode.canUnlock` and `ItemPredicate.test`.
 //!
 //! An absent or empty lock opens for anything. The caller lets spectators through.
-//! `items`, `count` and `components` follow vanilla. Among `predicates`, `damage`,
-//! `custom_data` and “component present” are implemented; any other predicate fails
-//! the unlock.
+//! `items`, `count` and `components` follow vanilla. `predicates` supports all 15
+//! sub-predicates of the official `DataComponentPredicates` registry and the
+//! “component present” check (`AnyValue`).
 
 use mc_bamboo_data::{
     item_tag,
     items::ITEMS,
     registries::data_component_type::{self as kinds},
 };
+use mc_bamboo_loot::{ItemSubPredicate, PatchSource, compare_nbt, tag_to_json};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, archive::components::same_decoded, defaults},
@@ -24,27 +25,6 @@ use mc_bamboo_protocol::{
 
 use crate::{block_items, region::Region};
 use mc_bamboo_core::BlockPos;
-
-/// 这些名字是谓词类型。和组件重名时谓词优先，官方 `either` 也是左边先赢。
-///
-/// Predicate type names. A shared name prefers the predicate, matching `either`'s left side.
-const PREDICATE_TYPES: &[&str] = &[
-    "minecraft:damage",
-    "minecraft:enchantments",
-    "minecraft:stored_enchantments",
-    "minecraft:potion_contents",
-    "minecraft:custom_data",
-    "minecraft:container",
-    "minecraft:bundle_contents",
-    "minecraft:firework_explosion",
-    "minecraft:fireworks",
-    "minecraft:writable_book_content",
-    "minecraft:written_book_content",
-    "minecraft:attribute_modifiers",
-    "minecraft:trim",
-    "minecraft:jukebox_playable",
-    "minecraft:villager/variant",
-];
 
 /// 这一格的锁能不能被 `stack` 打开。没有锁就是能开。
 ///
@@ -59,7 +39,7 @@ pub(crate) fn unlocks(region: &Region, pos: BlockPos, stack: &ItemStack) -> bool
 /// 官方 `ItemPredicate.test`。
 ///
 /// `ItemPredicate.test`.
-fn predicate_matches(lock: &Tag, stack: &ItemStack) -> bool {
+pub(crate) fn predicate_matches(lock: &Tag, stack: &ItemStack) -> bool {
     let Tag::Compound(entries) = lock else {
         return false;
     };
@@ -121,77 +101,57 @@ fn predicates_match(predicates: Option<&Tag>, item: i32, patch: &ComponentPatch)
         .all(|(name, body)| predicate_one(name, body, item, patch))
 }
 
+/// 谓词表里的一项，官方 `DataComponentPredicate.Type.CODEC`：键是谓词类型就按那个类型的
+/// `Codec` 解再求值，否则按组件名当 `AnyValue`（组件在就行）。
+///
+/// `custom_data` 留在这里按 NBT 比，数值类型不能丢；其余 14 种交给 `mc-bamboo-loot` 的
+/// [`ItemSubPredicate`]，谓词体按 `NbtOps.convertTo(JsonOps)` 转成 JSON 再解析，
+/// 解不开的谓词算不通过。
+///
+/// One entry of the predicate map, the official `DataComponentPredicate.Type.CODEC`: a
+/// predicate type is decoded by its own codec and evaluated, anything else is a component
+/// name treated as `AnyValue`. `custom_data` stays here and compares NBT so numeric types
+/// survive; the other 14 types go to [`ItemSubPredicate`] in `mc-bamboo-loot`, with the
+/// body converted like `NbtOps.convertTo(JsonOps)`. A body that fails to parse does not
+/// match.
 fn predicate_one(name: &str, body: &Tag, item: i32, patch: &ComponentPatch) -> bool {
     let name = qualify(name);
-    if PREDICATE_TYPES.contains(&name.as_str()) {
-        return match name.as_str() {
-            "minecraft:damage" => damage_matches(body, item, patch),
-            "minecraft:custom_data" => custom_data_matches(body, item, patch),
-            _ => false,
-        };
+    if name == "minecraft:custom_data" {
+        return custom_data_matches(body, item, patch);
     }
-    let Some(kind) = component_id(&name) else {
-        return false;
-    };
-    defaults::resolve(item, patch, kind).is_some()
+    match ItemSubPredicate::parse(&name, &tag_to_json(body), "lock") {
+        Ok(Some(predicate)) => predicate
+            .matches(&PatchSource { item, patch })
+            .unwrap_or(false),
+        Ok(None) => {
+            component_id(&name).is_some_and(|kind| defaults::resolve(item, patch, kind).is_some())
+        }
+        Err(_) => false,
+    }
 }
 
-/// 官方 `DamagePredicate.matches`：没有 `damage` 组件就是对不上。
+/// 官方 `CustomDataPredicate` → `NbtPredicate.matches(DataComponentGetter)`：
+/// `getOrDefault(CUSTOM_DATA, EMPTY)` 再 `NbtUtils.compareNbt(期望, 实际, true)`。
+/// 没有这个组件时按空复合标签比；列表是「期望的每一项都能在实际里找到」。
 ///
-/// `DamagePredicate.matches`: a missing `damage` component does not match.
-fn damage_matches(body: &Tag, item: i32, patch: &ComponentPatch) -> bool {
-    let Tag::Compound(entries) = body else {
-        return false;
-    };
-    let Some(ComponentValue::Damage(damage)) = defaults::resolve(item, patch, kinds::DAMAGE) else {
-        return false;
-    };
-    let max = match defaults::resolve(item, patch, kinds::MAX_DAMAGE) {
-        Some(ComponentValue::MaxDamage(max)) => *max,
-        _ => 0,
-    };
-    bounds(field(entries, "durability")).matches(max - damage)
-        && bounds(field(entries, "damage")).matches(*damage)
-}
-
-/// 官方 `CustomDataPredicate`：复合标签按键部分匹配，多余的键可以有。
-///
-/// `CustomDataPredicate`: a compound matches by key. Extra keys on the item are fine.
+/// The official `CustomDataPredicate`, i.e. `NbtPredicate.matches(DataComponentGetter)`:
+/// `getOrDefault(CUSTOM_DATA, EMPTY)` and then `NbtUtils.compareNbt(expected, actual,
+/// true)`. A missing component compares as an empty compound, and a list needs each
+/// expected element to be found among the actual ones.
 fn custom_data_matches(body: &Tag, item: i32, patch: &ComponentPatch) -> bool {
     let expected = match body {
         Tag::String(text) => match mc_bamboo_nbt::parse_snbt(text) {
-            Ok(tag) => tag,
-            Err(_) => return false,
+            Ok(tag @ Tag::Compound(_)) => tag,
+            _ => return false,
         },
-        other => other.clone(),
+        Tag::Compound(_) => body.clone(),
+        _ => return false,
     };
-    let Some(ComponentValue::CustomData(actual)) =
-        defaults::resolve(item, patch, kinds::CUSTOM_DATA)
-    else {
-        return false;
+    let actual = match defaults::resolve(item, patch, kinds::CUSTOM_DATA) {
+        Some(ComponentValue::CustomData(actual)) => actual.clone(),
+        _ => Vec::new(),
     };
-    contains(&Tag::Compound(actual.clone()), &expected)
-}
-
-fn contains(actual: &Tag, expected: &Tag) -> bool {
-    match (actual, expected) {
-        (Tag::Compound(actual), Tag::Compound(expected)) => {
-            expected.iter().all(|(key, expected)| {
-                actual
-                    .iter()
-                    .find(|(name, _)| name == key)
-                    .is_some_and(|(_, actual)| contains(actual, expected))
-            })
-        }
-        (Tag::List(actual), Tag::List(expected)) => {
-            actual.len() == expected.len()
-                && actual
-                    .iter()
-                    .zip(expected)
-                    .all(|(actual, expected)| contains(actual, expected))
-        }
-        _ => actual == expected,
-    }
+    compare_nbt(&expected, &Tag::Compound(actual))
 }
 
 struct Bounds {
@@ -281,6 +241,47 @@ mod tests {
     fn an_empty_predicate_matches_anything() {
         let stack = ItemStack::new(items::STONE, 1);
         assert!(predicate_matches(&Tag::Compound(Vec::new()), &stack));
+    }
+
+    fn lock(text: &str) -> Tag {
+        mc_bamboo_nbt::parse_snbt(text).expect("valid SNBT")
+    }
+
+    #[test]
+    fn sub_predicates_read_the_prototype_components() {
+        let cat = ItemStack::new(items::MUSIC_DISC_CAT, 1);
+        let thirteen = ItemStack::new(items::MUSIC_DISC_13, 1);
+        let song = lock(r#"{predicates:{"minecraft:jukebox_playable":{song:"minecraft:cat"}}}"#);
+        assert!(predicate_matches(&song, &cat));
+        assert!(!predicate_matches(&song, &thirteen));
+
+        let sword = ItemStack::new(items::DIAMOND_SWORD, 1);
+        let stone = ItemStack::new(items::STONE, 1);
+        let modifiers = lock(
+            r#"{predicates:{"minecraft:attribute_modifiers":{modifiers:{contains:[
+                {attribute:"minecraft:attack_damage",slot:"mainhand",amount:{min:6.0d}}]}}}}"#,
+        );
+        assert!(predicate_matches(&modifiers, &sword));
+        assert!(!predicate_matches(&modifiers, &stone));
+    }
+
+    #[test]
+    fn custom_data_compares_against_an_empty_compound_when_absent() {
+        let stone = ItemStack::new(items::STONE, 1);
+        assert!(predicate_matches(
+            &lock(r#"{predicates:{"minecraft:custom_data":"{}"}}"#),
+            &stone
+        ));
+        assert!(!predicate_matches(
+            &lock(r#"{predicates:{"minecraft:custom_data":{key:1b}}}"#),
+            &stone
+        ));
+        // 解不开的谓词体算不通过，不是放行。
+        // A body that fails to parse does not match rather than opening the lock.
+        assert!(!predicate_matches(
+            &lock(r#"{predicates:{"minecraft:trim":{material:"minecraft:nope"}}}"#),
+            &stone
+        ));
     }
 
     #[test]

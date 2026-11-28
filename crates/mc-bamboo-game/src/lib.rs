@@ -207,6 +207,17 @@ pub use world::{
 };
 pub use world_options::WorldGenConfig;
 
+/// 供 `mc-bamboo-vanilla predicate-oracle` 对拍：容器锁的谓词（`lock` 组件里存的那个
+/// 复合标签）对一个物品堆的答案，走的就是 `LockCode.canUnlock` 那条真实路径。
+///
+/// For the `mc-bamboo-vanilla predicate-oracle` comparison: the answer of a container
+/// lock predicate (the compound stored in the `lock` component) for one stack, through
+/// the real `LockCode.canUnlock` path.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_lock(lock: &mc_bamboo_nbt::Tag, stack: &mc_bamboo_protocol::item::ItemStack) -> bool {
+    lock::predicate_matches(lock, stack)
+}
+
 /// 供 `mc-bamboo-vanilla player-data` 对拍：把一组经验操作在一名 Bamboo 玩家身上重放，
 /// 返回 `[level, progress 的原始位, total, score, last_sent_exp, enchantment_seed]`。
 /// `progress_bits` 是 `Float.floatToRawIntBits`，`op` 见对拍工具里的题目表。

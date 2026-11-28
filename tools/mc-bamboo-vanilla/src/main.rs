@@ -23,8 +23,11 @@
 //!     用官方 `Commands` 跑 /trigger、统计和击杀准则、队伍规则共 52 题，比较反馈和整张计分板
 //! mc-bamboo-vanilla components <java 路径> [--show N]
 //!     让官方代码编码一大批物品组件，用 mc-bamboo-protocol 解码再编码，逐字节比较
-//! mc-bamboo-vanilla predicate-oracle <java 路径> [--cases N] [--seed S] [--show N]
-//!     让官方 BlockPredicate 对随机方块状态和随机谓词出题，用 mc-bamboo-blocks 重放并比较
+//! mc-bamboo-vanilla predicate-oracle <java 路径> [--cases N] [--seed S] [--show N] [--items-only]
+//!     让官方 BlockPredicate 对随机方块状态和随机谓词出题，用 mc-bamboo-blocks 重放并比较；
+//!     再让官方 ItemPredicate 对一批物品堆和谓词的全组合出题，用 mc-bamboo-loot 和容器锁重放
+//!     Then the official ItemPredicate answers a stack-by-predicate product, replayed by
+//!     mc-bamboo-loot and the container lock.
 //! mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
 //!     让官方 RecipeManager 对大量网格和输入查配方，用 mc-bamboo-recipes 重放并比较
 //! mc-bamboo-vanilla loot-oracle <java 路径> [--explorer | --entity-table ID] [--cases N] [--seed S] [--show N]
@@ -173,6 +176,8 @@ mod gen_light;
 mod gen_world;
 mod generate;
 #[cfg(feature = "oracle")]
+mod item_predicate_oracle;
+#[cfg(feature = "oracle")]
 mod jigsaw;
 #[cfg(feature = "oracle")]
 mod jigsaw_shapes;
@@ -312,6 +317,8 @@ const EXECUTE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/ExecuteOracle.
 const COMPONENTS_SOURCE: &str = "tools/mc-bamboo-vanilla/java/ComponentOracle.java";
 #[cfg(feature = "oracle")]
 const PREDICATE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PredicateOracle.java";
+#[cfg(feature = "oracle")]
+const ITEM_PREDICATE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/ItemPredicateOracle.java";
 #[cfg(feature = "oracle")]
 const RECIPE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/RecipeOracle.java";
 #[cfg(feature = "oracle")]
@@ -822,7 +829,27 @@ fn components(java: &str, options: &[&str]) -> Result<(), String> {
 
 #[cfg(feature = "oracle")]
 fn predicate_oracle(java: &str, options: &[&str]) -> Result<(), String> {
-    predicate_oracle::run(official_program(java, PREDICATE_ORACLE_SOURCE)?, options)
+    // `--items-only` 跳过方块谓词那一半，只跑物品谓词。
+    // `--items-only` skips the block predicate half and runs only the item predicates.
+    let items_only = options.contains(&"--items-only");
+    let block_options: Vec<&str> = options
+        .iter()
+        .copied()
+        .filter(|option| *option != "--items-only")
+        .collect();
+    if !items_only {
+        predicate_oracle::run(
+            official_program(java, PREDICATE_ORACLE_SOURCE)?,
+            &block_options,
+        )?;
+    }
+    let show = options
+        .iter()
+        .position(|option| *option == "--show")
+        .and_then(|index| options.get(index + 1))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(10);
+    item_predicate_oracle::run(official_program(java, ITEM_PREDICATE_ORACLE_SOURCE)?, show)
 }
 
 #[cfg(feature = "oracle")]

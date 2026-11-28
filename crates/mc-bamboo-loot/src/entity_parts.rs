@@ -44,12 +44,16 @@ fn opt_bounds(map: &Map<String, Value>, name: &str, what: &str) -> Result<IntBou
     }
 }
 
+/// `Codec.BOOL` 的可选字段：JSON 布尔；谓词从 NBT 转来时是数字，非零为真。
+///
+/// An optional `Codec.BOOL` field: a JSON boolean, or a number (non-zero is true) when
+/// the predicate was converted from NBT.
 fn opt_flag(map: &Map<String, Value>, name: &str, what: &str) -> Result<Option<bool>> {
     field(map, name)
-        .map(|value| {
-            value
-                .as_bool()
-                .ok_or_else(|| invalid(format!("{what} {name} must be a bool")))
+        .map(|value| match value {
+            Value::Bool(value) => Ok(*value),
+            Value::Number(number) => Ok(number.as_f64().is_some_and(|value| value != 0.0)),
+            _ => Err(invalid(format!("{what} {name} must be a bool"))),
         })
         .transpose()
 }
@@ -119,6 +123,18 @@ impl MobEffectsPredicate {
             && self.effects.iter().all(|(id, predicate)| {
                 predicate.matches(entity.effects.iter().find(|effect| effect.effect == *id))
             })
+    }
+
+    /// 官方 `test(MobEffectInstance)`，集合谓词拿它判单个效果：表里要有这个效果的
+    /// 谓词并且匹配。
+    ///
+    /// The official `test(MobEffectInstance)`, used by collection predicates on a single
+    /// effect: the map must hold a predicate for this effect and it must match.
+    pub(crate) fn test(&self, effect: &EffectView) -> bool {
+        self.effects
+            .iter()
+            .find(|(id, _)| *id == effect.effect)
+            .is_some_and(|(_, predicate)| predicate.matches(Some(effect)))
     }
 }
 
