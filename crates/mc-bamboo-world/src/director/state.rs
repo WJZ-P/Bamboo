@@ -1164,8 +1164,18 @@ impl<C: ChunkBundle> Director<C> {
             };
             let owner = record.owner;
             let generation = record.generation;
-            let id = record.task.take();
             record.desired = Desired::UNLOADED;
+            // 只取消流水线里的任务。`Saving` 的记录手里是收回来的盒子，它的 `Save` 不管
+            // 在途还是排着都要做完：清掉任务编号的话，排着的 `Save` 会在下一次派单时被
+            // 当成作废任务连盒子一起删掉。
+            // Only pipeline tasks are cancelled. A `Saving` record holds a
+            // reclaimed box whose `Save`, in flight or queued, must finish:
+            // clearing its task id would make the next dispatch discard a
+            // queued `Save` as void, box included.
+            let id = match owner {
+                Owner::Pipeline | Owner::Draining => record.task.take(),
+                _ => None,
+            };
             self.set_unloaded_at(pos, Some(self.now_tick));
             match owner {
                 Owner::Region(_) | Owner::Delivering => {
