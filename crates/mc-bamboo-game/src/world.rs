@@ -2493,6 +2493,7 @@ impl World {
         } = *pending;
         let id = request.id;
         let request_advancements = request.player_advancements.clone();
+        let request_stats = request.player_stats.take();
         self.master.hybrid.joining.remove(&id);
         let uuid = request.uuid;
         let entry = RosterEntry {
@@ -2620,6 +2621,11 @@ impl World {
         // 官方 `PlayerList.placeNewPlayer` 构造 `PlayerAdvancements` 后由首 tick 发全量包。
         if let Some(player) = region.players.get_mut(&id) {
             player.advancements = crate::advancements::join_state(request_advancements.as_deref());
+            // 官方 `PlayerList.getPlayerStats` 读档，`placeNewPlayer` 再 `markAllDirty`。
+            //
+            // Official `PlayerList.getPlayerStats` loads the file, then `placeNewPlayer`
+            // calls `markAllDirty`.
+            player.item_use_stats.counter = crate::stats::join_state(request_stats.as_deref());
         }
         Ok(())
     }
@@ -2777,8 +2783,15 @@ impl World {
         };
         let encoded = encode_player_save(player, root_vehicle);
         let text = crate::advancements::encode_save(player);
+        let stats = player.item_use_stats.counter.to_json();
         if let Some((uuid, bytes)) = encoded {
             self.master.host.submit_player_write(&uuid, bytes);
+        }
+        if let Some(root) = &self.master.world_dir
+            && let Err(error) =
+                crate::save_session::save_player_stats(root, player.uuid.as_bytes(), &stats)
+        {
+            tracing::error!(%error, "could not save player statistics");
         }
         if let Some(root) = &self.master.world_dir
             && let Err(error) =
@@ -2789,7 +2802,7 @@ impl World {
     }
 
     /// 存档所有在线玩家（自动保存、关服、`save-all`）。
-    fn save_all_players(&mut self) {
+    pub(crate) fn save_all_players(&mut self) {
         // 先把所有存档编出来，避免遍历 `region.players` 时又可变借 `host`。
         // Encode every save first so we don't hold a borrow of `region.players`
         // while mutably borrowing `host`.
@@ -2833,10 +2846,30 @@ impl World {
                 )
             })
             .collect();
+        // 统计档案：官方 `PlayerList.save` 在玩家 NBT 之后、进度之前 `stats.save()`。
+        //
+        // Statistics: official `PlayerList.save` runs `stats.save()` after the player
+        // NBT and before the advancements.
+        let stats_text: Vec<([u8; 16], String)> = self
+            .islands
+            .parked()
+            .flat_map(|island| island.region.players.values())
+            .map(|player| {
+                (
+                    *player.uuid.as_bytes(),
+                    player.item_use_stats.counter.to_json(),
+                )
+            })
+            .collect();
         for (_, uuid, bytes) in encoded {
             self.master.host.submit_player_write(&uuid, bytes);
         }
         if let Some(root) = &self.master.world_dir {
+            for (uuid, text) in stats_text {
+                if let Err(error) = crate::save_session::save_player_stats(root, &uuid, &text) {
+                    tracing::error!(%error, "could not save player statistics");
+                }
+            }
             for (uuid, text) in advancement_text {
                 if let Err(error) =
                     crate::save_session::save_player_advancements(root, &uuid, &text)
@@ -2871,6 +2904,7 @@ impl World {
         // borrowing entry, at once and in the single-island order.
         self.with_players(island, Borrow::All, |port, region| {
             port.submit(region, GlobalEffect::LeaveMessage { player: id });
+            crate::stats::on_leave(port, region, id);
         });
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         entity_sync::on_leave(region, id);
@@ -3869,6 +3903,10 @@ fn run_island_simulation(
     // 官方 `ServerPlayer.doTick`：进度触发器、首包/增量包都在玩家 tick 末尾 flush。
     crate::advancements::tick(region);
     crate::command::admin::tick_idle(region);
+    // 官方 `ServerPlayer.doTick` 每刻加的五项时间统计。
+    //
+    // The five time stats official `ServerPlayer.doTick` awards every tick.
+    crate::stats::tick_timers(&mut island.region);
     // 官方 `ServerPlayer.doTick` 的六个只读准则：岛算变了的值，主控写计分板。
     //
     // The six read-only criteria from official `ServerPlayer.doTick`: the

@@ -369,7 +369,7 @@ async fn the_official_command_packet_is_accepted_byte_for_byte() {
 // ---- 统计 ----
 
 #[tokio::test]
-async fn requesting_stats_gets_an_empty_answer_only_for_the_requester() {
+async fn requesting_stats_answers_only_the_requester() {
     let server = TestServer::start(small_world()).await;
     let (mut alice, bob) = two_players(&server).await;
     let mark = bob.mark();
@@ -377,7 +377,11 @@ async fn requesting_stats_gets_an_empty_answer_only_for_the_requester() {
     alice.send(&client_command(REQUEST_STATS)).await;
 
     let stats = alice.expect::<AwardStats>(|_| true).await;
-    assert_eq!(stats.count, 0);
+    // 官方进服时 `markAllDirty`，每刻又加时间统计，所以回包里至少有 `play_time`。
+    //
+    // Official marks everything dirty on join and awards the timers every tick, so the
+    // answer holds at least `play_time`.
+    assert!(stats.count > 0);
     bob.expect_none::<AwardStats>(mark, |_| true).await;
 }
 

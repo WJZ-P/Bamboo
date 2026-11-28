@@ -82,6 +82,7 @@ impl Harness {
             online_at_login: 0,
             player_data: None,
             player_advancements: None,
+            player_stats: None,
             sink: Box::new(sink.clone()),
             // 请求走主控队列（世界线程一样按序号处理），玩家自己的队列留空。
             // Requests use the master queue (handled by number all the same);

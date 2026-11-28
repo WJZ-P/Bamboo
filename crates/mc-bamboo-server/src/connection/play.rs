@@ -304,6 +304,9 @@ impl RequestReader<'_> {
                     session.uuid.as_bytes(),
                 )
             }),
+            player_stats: self.shared.config.world_dir.as_ref().and_then(|root| {
+                mc_bamboo_game::save_session::load_player_stats(root, session.uuid.as_bytes())
+            }),
             sink: Box::new(outbound.clone()),
             inbox,
         };

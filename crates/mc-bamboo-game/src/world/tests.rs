@@ -122,6 +122,54 @@ pub(crate) fn frames_with_id(frames: &[Frame], id: i32) -> Vec<&Frame> {
     frames.iter().filter(|frame| frame.id == id).collect()
 }
 
+/// `award_stats` 里的条目：`(统计类型, 条目, 累计值)`，按包里的顺序。
+///
+/// The entries of an `award_stats` packet as `(stat type, entry, cumulative value)`, in
+/// packet order.
+pub(crate) fn award_stats_entries(frame: &Frame) -> Vec<(i32, i32, i32)> {
+    let mut reader = Reader::new(&frame.body);
+    let count = reader.varint().unwrap();
+    (0..count)
+        .map(|_| {
+            (
+                reader.varint().unwrap(),
+                reader.varint().unwrap(),
+                reader.varint().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// `award_stats` 的正文去掉官方 `ServerPlayer.doTick` 每刻都加的五项时间统计，再按原
+/// 格式编回去。只关心某一类统计的测试用它，不必跟着时间变。
+///
+/// The body of an `award_stats` packet without the five timers official
+/// `ServerPlayer.doTick` awards every tick, encoded back in the same format. For tests
+/// that look at one kind of stat and must not depend on time.
+pub(crate) fn award_stats_body_without_timers(frame: &Frame) -> Vec<u8> {
+    use mc_bamboo_data::registries::{custom_stat, stat_type};
+
+    const TIMERS: [i32; 5] = [
+        custom_stat::PLAY_TIME,
+        custom_stat::TOTAL_WORLD_TIME,
+        custom_stat::TIME_SINCE_DEATH,
+        custom_stat::SNEAK_TIME,
+        custom_stat::TIME_SINCE_REST,
+    ];
+    let kept: Vec<(i32, i32, i32)> = award_stats_entries(frame)
+        .into_iter()
+        .filter(|&(kind, id, _)| kind != stat_type::CUSTOM || !TIMERS.contains(&id))
+        .collect();
+    let mut body = Vec::new();
+    mc_bamboo_protocol::codec::write_varint(&mut body, kept.len() as i32);
+    for (kind, id, value) in kept {
+        for part in [kind, id, value] {
+            mc_bamboo_protocol::codec::write_varint(&mut body, part);
+        }
+    }
+    body
+}
+
 /// `section_blocks_update` 里的格子：世界坐标和方块状态，按包里的顺序。
 pub(crate) fn section_blocks(frame: &Frame) -> Vec<(BlockPos, u32)> {
     let mut reader = Reader::new(&frame.body);
@@ -475,6 +523,7 @@ impl Harness {
             online_at_login: 0,
             player_data: None,
             player_advancements: None,
+            player_stats: None,
             sink: Box::new(sink.clone()),
             inbox: player_inbox,
         };
@@ -506,6 +555,19 @@ impl Harness {
         uuid: Uuid,
         player_data: Option<Vec<u8>>,
     ) -> Client {
+        self.join_uuid_with_files(name, uuid, player_data, None)
+    }
+
+    /// 用指定 UUID、存档字节和统计档案原文进服。
+    ///
+    /// Join with a given UUID, save bytes and statistics file text.
+    pub(crate) fn join_uuid_with_files(
+        &mut self,
+        name: &str,
+        uuid: Uuid,
+        player_data: Option<Vec<u8>>,
+        player_stats: Option<String>,
+    ) -> Client {
         let id = PlayerId(self.next_id);
         self.next_id += 1;
         let sink = FakeSink::default();
@@ -522,6 +584,7 @@ impl Harness {
             online_at_login: 0,
             player_data,
             player_advancements: None,
+            player_stats,
             sink: Box::new(sink.clone()),
             inbox: player_inbox,
         };
@@ -2083,6 +2146,7 @@ fn reconnecting_with_the_same_uuid_in_one_tick_keeps_the_new_player() {
         online_at_login: 0,
         player_data: None,
         player_advancements: None,
+        player_stats: None,
         sink: Box::new(sink),
         inbox: server.inbox.player_channel().1,
     };
@@ -2178,6 +2242,7 @@ fn rejoin_uses_in_flight_player_save_over_stale_disk() {
         online_at_login: 0,
         player_data: Some(stale),
         player_advancements: None,
+        player_stats: None,
         sink: Box::new(sink),
         inbox: server.inbox.player_channel().1,
     };
@@ -5055,8 +5120,12 @@ fn damage_indicator_particles_follow_the_damage_threshold() {
 fn melee_hit_awards_damage_dealt_on_request_stats() {
     use mc_bamboo_blocks::entity::Entity;
     use mc_bamboo_core::Hand;
-    use mc_bamboo_data::{items, packets::play::clientbound};
-    use mc_bamboo_protocol::{item::ItemStack, packet::play::AwardStats};
+    use mc_bamboo_data::{
+        items,
+        packets::play::clientbound,
+        registries::{custom_stat, stat_type},
+    };
+    use mc_bamboo_protocol::item::ItemStack;
 
     let mut server = Harness::new(8);
     let client = server.join("Kitten");
@@ -5115,15 +5184,33 @@ fn melee_hit_awards_damage_dealt_on_request_stats() {
     // `Stats.ITEM_USED.get(item)`，和 `DAMAGE_DEALT` 一起发。
     // `ItemStack.hurtEnemy` also awards `Stats.ITEM_USED.get(item)` for the
     // diamond sword's `WEAPON` component, sent alongside `DAMAGE_DEALT`.
-    let expected_body = body_of(encode_frames(&AwardStats {
-        item_used: &[(items::DIAMOND_SWORD, 1)],
-        damage_dealt: Some(expected),
-        custom: &[],
-    }));
-    assert_eq!(
-        stats[0].body, expected_body,
-        "DAMAGE_DEALT and the weapon's ITEM_USED must be sent together"
+    let sent = award_stats_entries(stats[0]);
+    for entry in [
+        (stat_type::USED, items::DIAMOND_SWORD, 1),
+        (stat_type::CUSTOM, custom_stat::DAMAGE_DEALT, expected),
+    ] {
+        assert!(
+            sent.contains(&entry),
+            "DAMAGE_DEALT and the weapon's ITEM_USED must be sent together: {sent:?}"
+        );
+    }
+    // 第二次请求只发这期间又变了的统计（每刻的时间统计），不再重发上面两项。
+    //
+    // A second request sends only what changed meanwhile (the per-tick timers), not the
+    // two entries above again.
+    server.request(
+        &client,
+        PlayRequest::ClientCommand {
+            action: ClientCommandKind::RequestStats,
+        },
     );
+    server.tick();
+    let frames = client.take_frames();
+    let again = award_stats_entries(frames_with_id(&frames, clientbound::AWARD_STATS)[0]);
+    assert!(again.iter().all(|&(kind, id, _)| {
+        (kind, id) != (stat_type::USED, items::DIAMOND_SWORD)
+            && (kind, id) != (stat_type::CUSTOM, custom_stat::DAMAGE_DEALT)
+    }));
 }
 
 /// `max_entity_collisions` 从 `WorldConfig` 走到岛的规则快照：实体逻辑通过

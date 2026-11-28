@@ -18,13 +18,7 @@ use mc_bamboo_protocol::{
     text::Component,
 };
 
-use crate::{
-    inbound::PlayerId,
-    item_use_stats::{ScoreChange, ScoreKey},
-    links::encode_frames,
-    region::Region,
-    world_state::RespawnData,
-};
+use crate::{inbound::PlayerId, links::encode_frames, region::Region, world_state::RespawnData};
 
 /// 官方 `Player.sleepCounter` 到 100 才算「睡够」。
 const DEEP_SLEEP_TICKS: i32 = 100;
@@ -201,11 +195,9 @@ pub(crate) fn on_sleep_in_bed(
         player.sleep = Some(Sleeping { pos, counter: 0 });
         // `ServerPlayer.startSleeping`：`resetStat(TIME_SINCE_REST)` 清零。
         // `ServerPlayer.startSleeping`: `resetStat(TIME_SINCE_REST)` clears it.
-        player.time_since_rest = 0;
-        player.item_use_stats.score(
-            ScoreKey::Custom(custom_stat::TIME_SINCE_REST),
-            ScoreChange::Reset,
-        );
+        player
+            .item_use_stats
+            .reset_custom(custom_stat::TIME_SINCE_REST);
         let now = region.tick;
         crate::movement::teleport(
             player,
@@ -291,13 +283,6 @@ pub(crate) fn tick_sleep_counters(region: &mut Region) {
     // 这里每刻也重算一次，人数变了才广播。
     update_sleeping_player_list(region);
     for player in region.players.values_mut() {
-        // `ServerPlayer.doTick`：`TIME_SINCE_REST` 在没睡觉的每一刻 +1。官方用
-        // `awardStat` 累加到同一份 int 上；这里也按 int 环绕，和 `StatsCounter` 一致。
-        // `ServerPlayer.doTick`: `TIME_SINCE_REST` gains 1 on every non-sleeping tick.
-        // Vanilla accumulates into one int via `awardStat`; wrap the same way.
-        if player.sleep.is_none() {
-            player.time_since_rest = player.time_since_rest.wrapping_add(1);
-        }
         if let Some(sleep) = player.sleep.as_mut() {
             sleep.counter = (sleep.counter + 1).min(DEEP_SLEEP_TICKS);
         }
@@ -468,9 +453,10 @@ mod tests {
     fn time_since_rest_counts_awake_ticks_and_stops_while_sleeping() {
         let mut region = region_with_player();
         for _ in 0..5 {
+            crate::stats::tick_timers(&mut region);
             tick_sleep_counters(&mut region);
         }
-        assert_eq!(region.players[&ID].time_since_rest, 5);
+        assert_eq!(region.players[&ID].time_since_rest(), 5);
 
         // 睡觉的每一刻不再 +1；`startSleeping` 的清零见下一条。
         // Sleeping ticks do not add; the `startSleeping` reset is checked next.
@@ -479,20 +465,22 @@ mod tests {
             counter: 0,
         });
         for _ in 0..3 {
+            crate::stats::tick_timers(&mut region);
             tick_sleep_counters(&mut region);
         }
-        assert_eq!(region.players[&ID].time_since_rest, 5);
+        assert_eq!(region.players[&ID].time_since_rest(), 5);
     }
 
     #[test]
     fn starting_to_sleep_clears_time_since_rest() {
         let mut region = region_with_player();
         for _ in 0..7 {
+            crate::stats::tick_timers(&mut region);
             tick_sleep_counters(&mut region);
         }
-        assert_eq!(region.players[&ID].time_since_rest, 7);
+        assert_eq!(region.players[&ID].time_since_rest(), 7);
         on_sleep_in_bed(&mut region, ID, BlockPos::new(8, 64, 8), false, None);
         assert!(region.players[&ID].sleep.is_some());
-        assert_eq!(region.players[&ID].time_since_rest, 0);
+        assert_eq!(region.players[&ID].time_since_rest(), 0);
     }
 }

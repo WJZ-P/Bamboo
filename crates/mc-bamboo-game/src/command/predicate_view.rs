@@ -457,11 +457,7 @@ impl LevelView for CommandLevel<'_> {
                 let id = mc_bamboo_data::registries::custom_stat::NAMES
                     .iter()
                     .position(|&name| name == stat)? as i32;
-                if id == mc_bamboo_data::registries::custom_stat::TIME_SINCE_REST {
-                    Some(player.time_since_rest)
-                } else {
-                    Some(player.item_use_stats.custom(id))
-                }
+                Some(player.item_use_stats.custom(id))
             }
             _ => None,
         }

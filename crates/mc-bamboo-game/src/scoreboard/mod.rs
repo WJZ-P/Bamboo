@@ -1387,14 +1387,15 @@ pub(crate) fn tick_criteria(port: &mut GlobalPort<'_>, region: &mut Region) {
         // Official writes stat and kill scores on the spot, before the six read-only
         // criteria at the end of the tick.
         if awards {
-            award_tick_stats(player);
-        }
-        let scores = player.item_use_stats.take_scores();
-        if awards && !scores.is_empty() {
-            effects.push(GlobalEffect::ScoreAwards {
-                name: player.name.clone(),
-                changes: scores,
-            });
+            let scores = player.item_use_stats.take_scores();
+            if !scores.is_empty() {
+                effects.push(GlobalEffect::ScoreAwards {
+                    name: player.name.clone(),
+                    changes: scores,
+                });
+            }
+        } else {
+            player.item_use_stats.clear_scores();
         }
         let values = criteria_values(player);
         let keys = criteria_keys(player);
@@ -1417,40 +1418,6 @@ pub(crate) fn tick_criteria(port: &mut GlobalPort<'_>, region: &mut Region) {
     }
     for effect in effects {
         port.submit(region, effect);
-    }
-}
-
-/// 官方 `ServerPlayer.doTick` 每刻加的五项时间统计，顺序照原样：`PLAY_TIME`、
-/// `TOTAL_WORLD_TIME`、活着时的 `TIME_SINCE_DEATH`、按着潜行键时的 `CROUCH_TIME`
-/// （注册名 `sneak_time`）、没在睡觉时的 `TIME_SINCE_REST`。Bamboo 不存这几项统计
-/// 本身（`TIME_SINCE_REST` 另有字段给幻翼用），这里只记计分板的加分，并且只在有目标
-/// 用统计类准则时才记。
-///
-/// The five time stats official `ServerPlayer.doTick` awards every tick, in its order:
-/// `PLAY_TIME`, `TOTAL_WORLD_TIME`, `TIME_SINCE_DEATH` while alive, `CROUCH_TIME`
-/// (registered as `sneak_time`) while the sneak key is down, `TIME_SINCE_REST` while not
-/// sleeping. Bamboo does not store these stats themselves (`TIME_SINCE_REST` has its own
-/// field for phantoms); only the score changes are recorded, and only while some
-/// objective uses a stat criterion.
-fn award_tick_stats(player: &mut crate::player::Player) {
-    use mc_bamboo_data::registries::custom_stat;
-
-    let alive = player.health.health > 0.0;
-    let sneaking = player.sync.shift_key_down;
-    let awake = player.sleep.is_none();
-    let stats = [
-        (custom_stat::PLAY_TIME, true),
-        (custom_stat::TOTAL_WORLD_TIME, true),
-        (custom_stat::TIME_SINCE_DEATH, alive),
-        (custom_stat::SNEAK_TIME, sneaking),
-        (custom_stat::TIME_SINCE_REST, awake),
-    ];
-    for (stat, applies) in stats {
-        if applies {
-            player
-                .item_use_stats
-                .score(ScoreKey::Custom(stat), ScoreChange::Add(1));
-        }
     }
 }
 

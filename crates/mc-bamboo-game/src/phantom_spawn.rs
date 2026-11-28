@@ -43,7 +43,7 @@ pub(crate) fn tick(region: &mut Region) {
         .map(|player| SpawnerPlayer {
             position: player.position(),
             spectator: player.game_mode == GameMode::Spectator,
-            time_since_rest: player.time_since_rest,
+            time_since_rest: player.time_since_rest(),
         })
         .collect();
     let mut next_tick = region.phantom_spawner.next_tick;

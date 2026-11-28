@@ -857,6 +857,7 @@ impl Region {
             online_at_login: _,
             player_data: _,
             player_advancements: _,
+            player_stats: _,
             sink,
             inbox,
         } = request;

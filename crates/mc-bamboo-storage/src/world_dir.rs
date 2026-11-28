@@ -156,6 +156,19 @@ impl WorldDir {
         self.player_advancements_dir().join(format!("{uuid}.json"))
     }
 
+    /// 官方 26.3 `LevelResource.PLAYER_STATS_DIR`：统计档案是
+    /// `<世界>/players/stats/<uuid>.json`。
+    ///
+    /// Official 26.3 `LevelResource.PLAYER_STATS_DIR`: the statistics file is
+    /// `<world>/players/stats/<uuid>.json`.
+    pub fn player_stats_dir(&self) -> PathBuf {
+        self.root.join("players/stats")
+    }
+
+    pub fn player_stats(&self, uuid: &str) -> PathBuf {
+        self.player_stats_dir().join(format!("{uuid}.json"))
+    }
+
     /// `id` 形如 `minecraft:game_rules` → `data/minecraft/game_rules.dat`。
     pub fn saved_data(&self, id: &str) -> PathBuf {
         let (ns, name) = id.split_once(':').unwrap_or(("minecraft", id));
@@ -599,6 +612,33 @@ pub fn write_player_advancements(dir: &WorldDir, uuid: &str, text: &str) -> io::
         fs::create_dir_all(parent)?;
     }
     // 官方直接覆盖；tmp + rename 保证中途关服不会留下半个 JSON。
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text.as_bytes())?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// 连接层进服时读一份官方格式的统计档案（纯文本 JSON）。文件不存在、读失败或不是
+/// UTF-8 时返回 `None`，按没有统计处理。
+///
+/// Read one official-format statistics file (plain JSON text) on join. `None` when the
+/// file is missing, unreadable or not UTF-8; the player then starts without statistics.
+pub fn read_player_stats(dir: &WorldDir, uuid: &str) -> Option<String> {
+    fs::read_to_string(dir.player_stats(uuid)).ok()
+}
+
+/// 存盘 / 退出时写统计档案。官方 `ServerStatsCounter.save` 先
+/// `createDirectoriesSafe` 再用 UTF-8 的 `Files.newBufferedWriter` 直接覆盖；这里先写
+/// 临时文件再改名，中途关服不会留下半个 JSON。
+///
+/// Write the statistics file on save / leave. Official `ServerStatsCounter.save` runs
+/// `createDirectoriesSafe` and overwrites through a UTF-8 `Files.newBufferedWriter`;
+/// this writes a temporary file and renames it so a shutdown midway leaves no half JSON.
+pub fn write_player_stats(dir: &WorldDir, uuid: &str, text: &str) -> io::Result<()> {
+    let path = dir.player_stats(uuid);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, text.as_bytes())?;
     fs::rename(&tmp, &path)?;
