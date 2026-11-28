@@ -153,6 +153,24 @@ pub(crate) fn score_holders(
     }
 }
 
+/// 和 [`score_holders`] 一样，但从 `/execute` 改过的上下文出发选。
+///
+/// Like [`score_holders`], but selecting from a context `/execute` has modified.
+pub(crate) fn score_holders_with(
+    region: &Region,
+    board: &crate::scoreboard::Scoreboard,
+    source: source::Source,
+    level: u8,
+    selector: &EntitySelector,
+) -> Result<Vec<Target>, CommandFail> {
+    let found = find_with_source(region, Some(board), source, level, selector)?;
+    if found.is_empty() {
+        Err(fail("argument.entity.notfound.entity"))
+    } else {
+        Ok(found)
+    }
+}
+
 /// 这个选择器有没有可能选到非玩家实体（计划 4.5.1：只选玩家时一个岛都不用借）。
 ///
 /// Whether this selector may select non-player entities (plan 4.5.1: a
@@ -249,14 +267,24 @@ fn find(
 
 /// 给 `/execute` 用：从已经改过的执行上下文（位置/朝向/执行者）出发选实体。
 ///
-/// For `/execute`: select entities from an already modified context.
+/// `scores=` / `team=` 读岛上的计分板快照（直接实现下每次写完都重新发布，读到的是最新的）。
+///
+/// For `/execute`: select entities from an already modified context. `scores=` /
+/// `team=` read the island's scoreboard snapshot, which the direct implementation
+/// republishes after every write.
 pub(crate) fn targets_with(
     region: &Region,
     source: source::Source,
     level: u8,
     selector: &EntitySelector,
 ) -> Result<Vec<Target>, CommandFail> {
-    find_with_source(region, None, source, level, selector)
+    find_with_source(
+        region,
+        Some(&region.global.scoreboard),
+        source,
+        level,
+        selector,
+    )
 }
 
 fn find_with_source(
@@ -502,15 +530,24 @@ fn matches(
     {
         return false;
     }
-    for (objective, bounds) in &selector.score_filters {
-        let Some(board) = board else {
-            return false;
-        };
-        if !board.score_in(facts.score_name, objective, |value| bounds.contains(value)) {
-            return false;
-        }
+    if selector.score_filters.is_empty() {
+        return true;
     }
-    true
+    let Some(board) = board else {
+        return false;
+    };
+    // 官方 `ScoreHolder.getScoreboardName()`：玩家是名字，别的实体是带连字符的 UUID。
+    // 只在真有 `scores=` 时才算 UUID 字符串。
+    // Official `ScoreHolder.getScoreboardName()`: a player's name, or the hyphenated UUID
+    // of any other entity. The UUID string is only built when `scores=` is present.
+    let name = match facts.entity {
+        Some(public) => std::borrow::Cow::Owned(crate::scoreboard::entity_holder(public)),
+        None => std::borrow::Cow::Borrowed(facts.score_name),
+    };
+    selector
+        .score_filters
+        .iter()
+        .all(|(objective, bounds)| board.score_in(&name, objective, |value| bounds.contains(value)))
 }
 
 /// 一个候选在过滤时要读的字段。
@@ -523,7 +560,14 @@ struct Facts<'a> {
     yaw: f32,
     bounding_box: Aabb,
     position: Vec3,
+    /// 玩家的记分板名字；非玩家实体见 `entity`。
+    ///
+    /// A player's scoreboard name; for other entities see `entity`.
     score_name: &'a str,
+    /// 非玩家实体，`scores=` 要按它的 UUID 查分。
+    ///
+    /// A non-player entity, whose UUID `scores=` looks up.
+    entity: Option<&'a EntityPublic>,
 }
 
 impl<'a> Facts<'a> {
@@ -543,6 +587,7 @@ impl<'a> Facts<'a> {
                 bounding_box: player.bounding_box(),
                 position: player.position(),
                 score_name: player.name.as_str(),
+                entity: None,
             }),
             (None, Some(public), row) => {
                 let (pitch, yaw, tags) = match &public.kind {
@@ -562,11 +607,8 @@ impl<'a> Facts<'a> {
                     yaw,
                     bounding_box: public.bounding_box(),
                     position: public.position,
-                    // `ScoreHolder` 对非玩家实体用它的 UUID 字符串；Bamboo 的计分板
-                    // 只有玩家名字，实体在这个名字下永远没有分数。
-                    // `ScoreHolder` uses the entity UUID string; Bamboo's scoreboard
-                    // only has player names, so an entity never has a score here.
                     score_name: "",
+                    entity: Some(public),
                 })
             }
             (None, None, _) => None,

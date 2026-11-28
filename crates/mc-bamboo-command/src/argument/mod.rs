@@ -374,7 +374,7 @@ impl ArgumentType {
             }
             Self::SlotSource => parse_slot_source(reader),
             Self::LootPredicate => parse_loot_predicate(reader),
-            Self::FloatRange => Ok(Value::String(reader.read_unquoted_string())),
+            Self::FloatRange => entity::parse_double_range(reader),
             Self::Function => parse_function(reader),
             Self::NbtTag => parse_nbt_tag(reader),
             Self::ContextIntProvider | Self::ContextFloatProvider => {

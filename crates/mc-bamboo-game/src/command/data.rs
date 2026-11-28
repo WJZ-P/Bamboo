@@ -143,10 +143,7 @@ fn get(
                 )
             });
         };
-        let scale = parsed
-            .get("scale")
-            .and_then(Value::as_double)
-            .unwrap_or(1.0);
+        let scale = parsed.get("scale").and_then(Value::as_double);
         let number = match only {
             Tag::Byte(v) => Some(f64::from(*v)),
             Tag::Short(v) => Some(f64::from(*v)),
@@ -156,19 +153,44 @@ fn get(
             Tag::Double(v) => Some(*v),
             _ => None,
         };
-        if scale != 1.0 {
+        // 官方写了 `scale` 就走 `getNumeric`（哪怕是 1），返回 `floor(数值 * scale)`。
+        // Vanilla takes `getNumeric` whenever `scale` is given (even 1) and returns
+        // `floor(value * scale)`.
+        if let Some(scale) = scale {
             let number = number.ok_or_else(|| {
                 fail_with("commands.data.get.invalid", [path_text.to_owned().into()])
             })?;
             let value = mc_bamboo_core::mth::floor(number * scale);
+            feedback::set_result(value);
             return numeric_feedback(region, id, target, path_text, scale, value);
         }
+        feedback::set_result(tag_result(only, number));
         query_component(region, target, pretty_value(only))
     } else {
-        query_component(region, target, whole.to_pretty_snbt().into())
+        feedback::set_result(1);
+        query_component(region, target, pretty_value(&whole))
     };
     feedback::success(region, id, message, false);
     Ok(())
+}
+
+/// 官方 `DataCommands.getData(source, accessor, path)` 的返回值：数值取 `Mth.floor`，
+/// 列表和数组取长度，复合标签取键数，字符串取 `String.length()`（UTF-16 码元数）。
+///
+/// The return value of official `DataCommands.getData(source, accessor, path)`: numbers
+/// are `Mth.floor`ed, lists and arrays give their size, compounds their key count and
+/// strings `String.length()` (UTF-16 code units).
+fn tag_result(tag: &Tag, number: Option<f64>) -> i32 {
+    let size = |len: usize| i32::try_from(len).unwrap_or(i32::MAX);
+    match tag {
+        Tag::List(items) => size(items.len()),
+        Tag::ByteArray(items) => size(items.len()),
+        Tag::IntArray(items) => size(items.len()),
+        Tag::LongArray(items) => size(items.len()),
+        Tag::Compound(entries) => size(entries.len()),
+        Tag::String(text) => size(text.encode_utf16().count()),
+        _ => number.map_or(0, mc_bamboo_core::mth::floor),
+    }
 }
 
 fn numeric_feedback(
@@ -194,7 +216,7 @@ fn numeric_feedback(
                     pos.x.into(),
                     pos.y.into(),
                     pos.z.into(),
-                    scale.into(),
+                    java_two_places(scale).into(),
                     value.into(),
                 ],
             )
@@ -204,7 +226,7 @@ fn numeric_feedback(
             [
                 path.to_owned().into(),
                 Component::text(target.storage.clone().unwrap_or_default()).into(),
-                scale.into(),
+                java_two_places(scale).into(),
                 value.into(),
             ],
         ),
@@ -213,7 +235,7 @@ fn numeric_feedback(
             [
                 path.to_owned().into(),
                 entity_name(region, target).into(),
-                scale.into(),
+                java_two_places(scale).into(),
                 value.into(),
             ],
         ),
@@ -222,8 +244,61 @@ fn numeric_feedback(
     Ok(())
 }
 
+/// 官方 `NbtUtils.toPrettyComponent`：`TextComponentTagVisitor("")`，带 `RichStyling` 颜色。
+///
+/// Official `NbtUtils.toPrettyComponent`: `TextComponentTagVisitor("")` with the
+/// `RichStyling` colours.
 fn pretty_value(tag: &Tag) -> TranslateArg {
-    tag.to_pretty_snbt().into()
+    super::nbt_visitor::visit(tag, true).into()
+}
+
+/// 官方 `String.format(Locale.ROOT, "%.2f", scale)`：在最短十进制表示上按 `HALF_UP` 保留两位。
+///
+/// Official `String.format(Locale.ROOT, "%.2f", scale)`: `HALF_UP` to two places on the
+/// shortest decimal representation.
+fn java_two_places(scale: f64) -> String {
+    if scale.is_nan() {
+        return "NaN".to_owned();
+    }
+    if scale.is_infinite() {
+        return if scale > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+    }
+    let shortest = format!("{}", scale.abs());
+    let (whole, fraction) = shortest.split_once('.').unwrap_or((&shortest, ""));
+    let mut digits: Vec<u8> = whole
+        .bytes()
+        .chain(fraction.bytes().chain(std::iter::repeat(b'0')).take(2))
+        .map(|digit| digit - b'0')
+        .collect();
+    if fraction
+        .as_bytes()
+        .get(2)
+        .is_some_and(|digit| *digit >= b'5')
+    {
+        let mut index = digits.len();
+        loop {
+            if index == 0 {
+                digits.insert(0, 1);
+                break;
+            }
+            index -= 1;
+            if digits[index] == 9 {
+                digits[index] = 0;
+            } else {
+                digits[index] += 1;
+                break;
+            }
+        }
+    }
+    let split = digits.len() - 2;
+    let text: String = digits
+        .iter()
+        .map(|digit| char::from(b'0' + digit))
+        .collect();
+    // Java 对负数（含 -0.0）总是带负号："-0.00"。
+    // Java always keeps the sign of a negative value, -0.0 included: "-0.00".
+    let sign = if scale.is_sign_negative() { "-" } else { "" };
+    format!("{sign}{}.{}", &text[..split], &text[split..])
 }
 
 fn query_component(region: &Region, target: &Source, value: TranslateArg) -> Component {
@@ -283,10 +358,14 @@ fn remove(
         .and_then(Value::as_str)
         .ok_or_else(|| fail("command.failed"))?;
     let path = NbtPath::parse(text).map_err(|_| fail("command.failed"))?;
-    if path.remove(&mut root) == 0 {
+    let count = path.remove(&mut root);
+    if count == 0 {
         return Err(fail("commands.data.merge.failed"));
     }
     data_source::write(global, region, target, &root).map_err(fail)?;
+    // 官方 `removeData` 返回删掉的条数。
+    // Official `removeData` returns the number of removed tags.
+    feedback::set_result(i32::try_from(count).unwrap_or(i32::MAX));
     modified(region, id, target)
 }
 
@@ -332,14 +411,17 @@ fn modify(
             .cloned()
             .ok_or_else(|| fail("command.failed"))?
     };
-    let mut changed = false;
+    let mut changed = 0;
     for leaf in path.get_mut(&mut root) {
-        changed |= apply(operation, leaf, &value);
+        changed += i32::from(apply(operation, leaf, &value));
     }
-    if !changed {
+    if changed == 0 {
         return Err(fail("commands.data.merge.failed"));
     }
     data_source::write(global, region, target, &root).map_err(fail)?;
+    // 官方 `manipulateData` 返回改到的条数。
+    // Official `manipulateData` returns the number of changed tags.
+    feedback::set_result(changed);
     modified(region, id, target)
 }
 
@@ -506,6 +588,22 @@ mod tests {
 
     fn storage_tag(global: &Global, id: &str) -> Tag {
         global.command_storage.get(id)
+    }
+
+    #[test]
+    fn scale_is_printed_like_java_two_places() {
+        for (scale, text) in [
+            (1.0, "1.00"),
+            (10.0, "10.00"),
+            (0.125, "0.13"),
+            (0.005, "0.01"),
+            (2.675, "2.68"),
+            (99.995, "100.00"),
+            (-0.001, "-0.00"),
+            (1e-7, "0.00"),
+        ] {
+            assert_eq!(super::java_two_places(scale), text, "{scale}");
+        }
     }
 
     #[test]

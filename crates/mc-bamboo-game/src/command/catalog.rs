@@ -9,8 +9,8 @@ use mc_bamboo_data::gamerules::{GameRuleDef, GameRuleKind, RULES};
 use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, blocks, bossbar, clone, damage,
     data, effect, enchant, execute, experience, gamerule, items, kill, loot, particle, players,
-    playsound, random, ride, save, scoreboard, stopsound, summon, team, teleport, text, time,
-    title, trigger, weather, world_border, world_settings,
+    playsound, random, ride, save, scoreboard, stopsound, stopwatch, summon, team, teleport, text,
+    time, title, trigger, weather, world_border, world_settings,
 };
 
 struct Builder {
@@ -142,6 +142,7 @@ pub(crate) fn build() -> Commands {
     register_damage(&mut builder, root);
     register_effect(&mut builder, root);
     register_stopsound(&mut builder, root);
+    register_stopwatch(&mut builder, root);
     register_random(&mut builder, root);
     register_enchant(&mut builder, root);
     register_execute(&mut builder, root);
@@ -1160,6 +1161,38 @@ fn register_stopsound(builder: &mut Builder, root: usize) {
         builder.run_island(source, stopsound::stop_sound);
         add_sound_name(builder, source);
     }
+}
+
+/// 官方 `StopwatchCommand.register`：等级 2，`create|query|restart|remove <id>`，
+/// `query` 另有可选的 `scale`。秒表在 `Global` 里，四个动作都是全局类命令。
+///
+/// The official `StopwatchCommand.register`: level 2, `create|query|restart|remove
+/// <id>`, and `query` takes an optional `scale`. Stopwatches live in `Global`, so all
+/// four actions are global commands.
+fn register_stopwatch(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "stopwatch", permission::GAMEMASTERS);
+    let create = builder.literal(command, "create", 0);
+    let id = builder.argument(create, "id", ArgumentType::ResourceLocation, 0);
+    builder.run(id, stopwatch::create);
+    let query = builder.literal(command, "query", 0);
+    let id = builder.argument(query, "id", ArgumentType::ResourceLocation, 0);
+    let scale = builder.argument(
+        id,
+        "scale",
+        ArgumentType::Double {
+            min: f64::MIN,
+            max: f64::MAX,
+        },
+        0,
+    );
+    builder.run(scale, stopwatch::query);
+    builder.run(id, stopwatch::query);
+    let restart = builder.literal(command, "restart", 0);
+    let id = builder.argument(restart, "id", ArgumentType::ResourceLocation, 0);
+    builder.run(id, stopwatch::restart);
+    let remove = builder.literal(command, "remove", 0);
+    let id = builder.argument(remove, "id", ArgumentType::ResourceLocation, 0);
+    builder.run(id, stopwatch::remove);
 }
 
 fn add_sound_name(builder: &mut Builder, parent: usize) {

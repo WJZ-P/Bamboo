@@ -101,20 +101,30 @@ pub(crate) fn report(region: &mut Region, id: PlayerId, input: &str, failure: &C
 }
 
 /// 官方 `Commands.finishParsing` 的第二行：灰色已输入部分可点击补全，剩下的红下划线。
+/// 组件结构照官方：灰色可点击的空根，依次挂上 `...`（光标超过 10 时的
+/// `CommonComponents.ELLIPSIS`）、光标前最多 10 个字符、剩下的红下划线部分和 `here`。
 ///
 /// The second line from official `Commands.finishParsing`: the grey consumed text suggests
-/// the command, and the remainder is red and underlined.
+/// the command, and the remainder is red and underlined. The structure follows vanilla:
+/// an empty grey clickable root with `...` (`CommonComponents.ELLIPSIS`, past 10
+/// characters), up to 10 characters before the cursor, the red underlined rest and `here`
+/// appended in turn.
 fn context_line(input: &str, cursor: usize) -> Component {
     let chars: Vec<char> = input.chars().collect();
     let cursor = cursor.min(chars.len());
     let start = cursor.saturating_sub(10);
-    let mut shown: String = chars[start..cursor].iter().collect();
-    if cursor > 10 {
-        shown.insert_str(0, "...");
-    }
-    let mut line = Component::text(shown)
+    let shown: String = chars[start..cursor].iter().collect();
+    let mut line = Component::text("")
         .color(Color::Gray)
         .suggest_command(&format!("/{input}"));
+    if cursor > 10 {
+        line = line.extra(Component::text("..."));
+    }
+    // 官方 `MutableComponent.append(String)` 对空串什么都不挂。
+    // Official `MutableComponent.append(String)` appends nothing for an empty string.
+    if !shown.is_empty() {
+        line = line.extra(Component::text(shown));
+    }
     if cursor < chars.len() {
         let rest: String = chars[cursor..].iter().collect();
         line = line.extra(Component::text(rest).color(Color::Red).underlined());

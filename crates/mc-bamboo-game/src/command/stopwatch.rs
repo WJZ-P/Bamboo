@@ -72,6 +72,11 @@ impl Stopwatch {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Stopwatches {
     stopwatches: BTreeMap<String, Stopwatch>,
+    /// 这一局改过表或者是从文件读回来的：官方 `setDirty` 之后哪怕表空了也要写一次空表。
+    ///
+    /// The table was changed this session or came from a file: after vanilla's
+    /// `setDirty` an emptied table is still written once.
+    touched: bool,
 }
 
 impl Stopwatches {
@@ -87,6 +92,7 @@ impl Stopwatches {
             return false;
         }
         self.stopwatches.insert(id.to_owned(), stopwatch);
+        self.touched = true;
         true
     }
 
@@ -97,6 +103,7 @@ impl Stopwatches {
         match self.stopwatches.get_mut(id) {
             Some(stopwatch) => {
                 *stopwatch = Stopwatch::started_at(current_time);
+                self.touched = true;
                 true
             }
             None => false,
@@ -104,15 +111,24 @@ impl Stopwatches {
     }
 
     fn remove(&mut self, id: &str) -> bool {
-        self.stopwatches.remove(id).is_some()
+        let removed = self.stopwatches.remove(id).is_some();
+        self.touched |= removed;
+        removed
     }
 
-    /// 官方 `isDirty`：只要表不空就要存（读数一直在变）。
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.stopwatches.is_empty()
+    }
+
+    /// 官方 `isDirty`：表不空就要存（读数一直在变），改过之后清空的表也要写一次。
+    /// Bamboo 的存盘每次全量写，所以改过就一直写。
     ///
     /// The official `isDirty`: a non-empty map always needs saving, as readings keep
-    /// changing.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.stopwatches.is_empty()
+    /// changing, and a map emptied by a change is written too. Bamboo saves in full
+    /// every time, so once touched it keeps being written.
+    pub(crate) fn needs_saving(&self) -> bool {
+        self.touched || !self.stopwatches.is_empty()
     }
 
     /// 官方 `pack` 过 `CODEC`：`{stopwatches: {<id>: 已经过的毫秒数}}`，键按 `TreeMap` 排序。
@@ -139,7 +155,10 @@ impl Stopwatches {
     /// The official `unpack`: every stopwatch restarts now with the saved reading as its
     /// accumulated time. A malformed tag is dropped whole, like a failed official decode.
     pub(crate) fn from_tag(tag: &Tag, current_time: i64) -> Self {
-        let mut result = Self::default();
+        let mut result = Self {
+            touched: true,
+            ..Self::default()
+        };
         let Tag::Compound(root) = tag else {
             return result;
         };
@@ -236,7 +255,10 @@ pub(crate) fn query(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let id = id_argument(parsed)?;
-    let scale = parsed.get("scale").and_then(Value::as_double).unwrap_or(1.0);
+    let scale = parsed
+        .get("scale")
+        .and_then(Value::as_double)
+        .unwrap_or(1.0);
     let stopwatch = global
         .stopwatches
         .get(&id)
@@ -308,7 +330,10 @@ mod tests {
         assert!(all.add("minecraft:a", Stopwatch::started_at(0)));
         assert!(!all.add("minecraft:a", Stopwatch::started_at(5)));
         assert!(all.restart("minecraft:a", 700));
-        assert_eq!(all.get("minecraft:a").unwrap().elapsed_milliseconds(900), 200);
+        assert_eq!(
+            all.get("minecraft:a").unwrap().elapsed_milliseconds(900),
+            200
+        );
         assert!(!all.restart("minecraft:b", 0));
         assert!(all.remove("minecraft:a"));
         assert!(!all.remove("minecraft:a"));
@@ -333,9 +358,60 @@ mod tests {
         );
         let loaded = Stopwatches::from_tag(&tag, 50_000);
         assert_eq!(
-            loaded.get("minecraft:b").unwrap().elapsed_milliseconds(50_500),
+            loaded
+                .get("minecraft:b")
+                .unwrap()
+                .elapsed_milliseconds(50_500),
             1_400
         );
         assert!(Stopwatches::from_tag(&Tag::Int(1), 0).is_empty());
+    }
+
+    fn placed(region: &Region) -> bool {
+        region
+            .chunks
+            .block(mc_bamboo_core::BlockPos::new(4, -60, 6))
+            == Some(mc_bamboo_data::blocks::STONE)
+    }
+
+    #[test]
+    fn commands_drive_the_table_and_execute_reads_it() {
+        use crate::command::{on_command, tests::world_with};
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        let run = |global: &mut Global, region: &mut Region, line: &str| {
+            on_command(global, region, id, line, None);
+        };
+        run(&mut global, &mut region, "stopwatch create a");
+        assert!(global.stopwatches.get("minecraft:a").is_some());
+        assert!(global.stopwatches.needs_saving());
+        run(
+            &mut global,
+            &mut region,
+            "execute if stopwatch a ..-1 run setblock 4 -60 6 stone",
+        );
+        assert!(!placed(&region), "a fresh stopwatch is not below zero");
+        run(
+            &mut global,
+            &mut region,
+            "execute if stopwatch minecraft:a 0.. run setblock 4 -60 6 stone",
+        );
+        assert!(placed(&region), "a fresh stopwatch reads at least zero");
+        run(
+            &mut global,
+            &mut region,
+            "execute store result storage minecraft:t v int 1 run stopwatch query a 0",
+        );
+        assert_eq!(
+            global.command_storage.get("minecraft:t"),
+            Tag::Compound(vec![("v".to_owned(), Tag::Int(0))]),
+            "scale 0 makes the query return 0"
+        );
+        run(&mut global, &mut region, "stopwatch restart a");
+        run(&mut global, &mut region, "stopwatch remove a");
+        assert!(global.stopwatches.get("minecraft:a").is_none());
+        assert!(
+            global.stopwatches.needs_saving(),
+            "an emptied table is written once"
+        );
     }
 }

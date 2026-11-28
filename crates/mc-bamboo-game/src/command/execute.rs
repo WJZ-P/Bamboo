@@ -17,7 +17,7 @@ use crate::{
         feedback::{self, CommandFail, fail, fail_with},
         predicate_view,
         select::{self, Target},
-        source,
+        source, stopwatch,
     },
     global_port::GlobalPort,
     inbound::PlayerId,
@@ -105,13 +105,109 @@ impl Verdict {
             (Self::Region(None), false) => Ok(pass()),
         }
     }
+
+    /// 链尾条件通过时的返回值：数个数的 `if` 和 `if blocks` 返回个数，其余返回 1。
+    ///
+    /// The return value of a passing tail condition: counting `if` and `if blocks`
+    /// return the count, everything else returns 1.
+    fn tail_result(self, positive: bool) -> i32 {
+        match (self, positive) {
+            (Self::Count(count), true) | (Self::Region(Some(count)), true) => count,
+            _ => 1,
+        }
+    }
 }
 
-/// 链尾命令执行完以后要写回的结果。
-#[derive(Debug, Clone, Copy, Default)]
-struct Outcome {
-    result: i32,
-    success: i32,
+/// 一条绑到来源上的 `store`：官方 `storeValue` / `storeData` 用 `withCallback` 挂到来源上的
+/// 回调。目标（计分项持有者、方块实体、实体）在走到 `store` 那一层时按当时的上下文解出来，
+/// 之后每个分支跑完链尾命令都回调一次。
+///
+/// One `store` bound to a source: the callback official `storeValue` / `storeData` attach
+/// with `withCallback`. Its targets (score holders, block entity, entity) are resolved in
+/// the context of the `store` layer, and every branch calls it once after the tail runs.
+#[derive(Debug, Clone)]
+struct StoreBinding {
+    /// `store result` 存返回值；`store success` 存「成功为 1，失败为 0」。
+    ///
+    /// `store result` stores the return value; `store success` stores 1 or 0.
+    result: bool,
+    target: StoreTarget,
+}
+
+#[derive(Debug, Clone)]
+enum StoreTarget {
+    /// `score <targets> <objective>`。`selected` 是持有者来自选择器（显示名跟着自动更新）。
+    ///
+    /// `score <targets> <objective>`. `selected` marks holders picked by a selector.
+    Score {
+        names: Vec<String>,
+        selected: bool,
+        objective: String,
+    },
+    /// `bossbar <id> value|max`。
+    Bossbar { id: String, value: bool },
+    /// `block|entity|storage <target> <path> <type> <scale>`。
+    Data {
+        source: Source,
+        path: NbtPath,
+        number: NumberKind,
+        scale: f64,
+    },
+}
+
+/// `store ... <type>` 的六种数值标签。
+///
+/// The six numeric tag types of `store ... <type>`.
+#[derive(Debug, Clone, Copy)]
+enum NumberKind {
+    Byte,
+    Short,
+    Int,
+    Long,
+    Float,
+    Double,
+}
+
+impl NumberKind {
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "byte" => Self::Byte,
+            "short" => Self::Short,
+            "int" => Self::Int,
+            "long" => Self::Long,
+            "float" => Self::Float,
+            "double" => Self::Double,
+            _ => return None,
+        })
+    }
+
+    /// 官方构造器 `XTag.valueOf((x)(v * scale))`：Java 的 `(int)` / `(long)` 截断并夹到范围、
+    /// NaN 是 0（和 Rust 的 `as` 一样）；`(short)` / `(byte)` 先到 `int` 再截掉高位。
+    ///
+    /// The official `XTag.valueOf((x)(v * scale))`: Java's `(int)` / `(long)` truncate and
+    /// saturate with NaN as 0 (like Rust `as`); `(short)` / `(byte)` go through `int` and
+    /// then drop the high bits.
+    fn tag(self, value: i32, scale: f64) -> Tag {
+        let scaled = f64::from(value) * scale;
+        match self {
+            Self::Byte => Tag::Byte((scaled as i32) as i8),
+            Self::Short => Tag::Short((scaled as i32) as i16),
+            Self::Int => Tag::Int(scaled as i32),
+            Self::Long => Tag::Long(scaled as i64),
+            Self::Float => Tag::Float(scaled as f32),
+            Self::Double => Tag::Double(scaled),
+        }
+    }
+}
+
+/// 一个执行分支：上下文加上挂在它身上的 `store` 回调（外层先挂、先回调）。
+///
+/// One execution branch: its context and the `store` callbacks attached to it (outer
+/// first, called first).
+#[derive(Debug, Clone)]
+struct Branch {
+    context: Context,
+    stores: Vec<StoreBinding>,
 }
 
 /// 执行一条 `/execute`。`ParsedCommand.chain` 是从外到内的各层重定向上下文。
@@ -136,16 +232,18 @@ fn execute(
     // result left over from the previous command first.
     feedback::take_result();
     let base = context_source(region, source_id);
-    let mut contexts = vec![Context {
-        source: source_id,
-        position: base.position,
-        yaw: base.yaw,
-        pitch: base.pitch,
-        anchor: base.anchor,
-        entity: base.entity,
-        permission: source::level(region, source_id),
+    let mut branches = vec![Branch {
+        context: Context {
+            source: source_id,
+            position: base.position,
+            yaw: base.yaw,
+            pitch: base.pitch,
+            anchor: base.anchor,
+            entity: base.entity,
+            permission: source::level(region, source_id),
+        },
+        stores: Vec::new(),
     }];
-    let mut stores: Vec<&ChainStep> = Vec::new();
     let run_line = parsed.run_command.as_deref();
     let command_text = parsed.input.as_str();
     let steps = parsed
@@ -173,12 +271,12 @@ fn execute(
     // `forked` flag of `CommandSourceStack.handleError`).
     let mut forked = false;
     for step in steps {
-        if matches!(step.kind.as_str(), "result" | "success") {
-            stores.push(step);
-        }
         if tail.is_some_and(|tail| std::ptr::eq(tail, step)) {
-            for context in &contexts {
-                report_tail(region, parsed, step, *context, forked);
+            for branch in &branches {
+                let (success, result) = report_tail(region, parsed, step, branch.context, forked);
+                for store in &branch.stores {
+                    apply_store(port, region, store, success, result);
+                }
             }
             return Ok(());
         }
@@ -186,34 +284,34 @@ fn execute(
         // 这一步的参数，由这一层的第一个字面量处理。
         // Later literals in a layer (`biome` after `if`, the relation after `on`) are
         // arguments of the step, handled by the layer's first literal.
-        if !is_layer_head(parsed, step) && !matches!(step.kind.as_str(), "result" | "success") {
+        if !is_layer_head(parsed, step) {
             continue;
         }
-        if matches!(
-            step.kind.as_str(),
-            "store"
-                | "result"
-                | "success"
-                | "score"
-                | "bossbar"
-                | "matches"
-                | "="
-                | "<"
-                | "<="
-                | ">"
-                | ">="
-        ) || (matches!(
-            step.kind.as_str(),
-            "block" | "entity" | "storage" | "int" | "short" | "long" | "float" | "double" | "byte"
-        ) && !stores.is_empty())
-        {
+        let mut next = Vec::new();
+        if step.kind == "store" {
+            // `store` 是普通重定向：每个来源挂上自己的回调，目标按这个来源解。
+            // `store` is a plain redirect: each source gets its own callback, with targets
+            // resolved against that source.
+            for mut branch in branches {
+                match bind_store(port, region, parsed, step, branch.context) {
+                    Ok(binding) => {
+                        branch.stores.push(binding);
+                        next.push(branch);
+                    }
+                    Err(_) if forked => {}
+                    Err(failure) => return Err(failure),
+                }
+            }
+            branches = next;
             continue;
         }
         forked |= is_fork(parsed, step);
-        let mut next = Vec::new();
-        for context in contexts {
-            match apply_step(region, parsed, step, context, command_text) {
-                Ok(Some(branches)) => next.extend(branches),
+        for branch in branches {
+            match apply_step(region, parsed, step, branch.context, command_text) {
+                Ok(Some(contexts)) => next.extend(contexts.into_iter().map(|context| Branch {
+                    context,
+                    stores: branch.stores.clone(),
+                })),
                 Ok(None) => {}
                 // 官方 `BuildContexts.execute`：分叉模式下出错的来源被丢掉，其余来源继续。
                 // Official `BuildContexts.execute`: in forked mode a failing source is
@@ -222,8 +320,8 @@ fn execute(
                 Err(failure) => return Err(failure),
             }
         }
-        contexts = next;
-        if contexts.is_empty() {
+        branches = next;
+        if branches.is_empty() {
             // 官方 `command.execute.conditions.not_met`：条件失败不执行链尾命令。
             // Bamboo 的 `send_command_feedback` 关着时不发系统消息。
             return Ok(());
@@ -232,18 +330,29 @@ fn execute(
     let Some(line) = run_line else {
         return Err(fail("command.unknown.command"));
     };
-    let mut outcome = Outcome::default();
-    for context in &contexts {
+    for branch in &branches {
+        let context = branch.context;
         let inner = commands().graph.parse(line, context.permission);
         match inner {
             Ok(parsed_inner) => {
-                let overridden = base_source(region, *context);
+                feedback::take_result();
+                let overridden = base_source(region, context);
                 let ran = source::with_override(context.source, overridden, || {
-                    run_action(port, region, *context, line, parsed_inner.clone(), forked)
+                    run_action(port, region, context, line, parsed_inner.clone(), forked)
                 });
-                if ran {
-                    outcome.success += 1;
-                    outcome.result += 1;
+                // 官方 `ContextChain.runExecutable`：成功时 `onCommandComplete(true, result)`，
+                // 抛错时 `onCommandComplete(false, 0)`，每个分支各回调一次。命令没给出
+                // 真实返回值时按 1 算。
+                // Official `ContextChain.runExecutable`: `onCommandComplete(true, result)` on
+                // success and `(false, 0)` on an exception, once per branch. A command
+                // without an explicit return value counts as 1.
+                let result = if ran {
+                    feedback::take_result().unwrap_or(1)
+                } else {
+                    0
+                };
+                for store in &branch.stores {
+                    apply_store(port, region, store, ran, result);
                 }
             }
             Err(failure) => feedback::report(
@@ -253,14 +362,6 @@ fn execute(
                 &feedback::fail_parse(line, &failure.error, failure.cursor),
             ),
         }
-    }
-    // 官方 `CommandResultCallback` 对每个分叉回调一次，最后一次写入赢：命令显式设置了
-    // 返回值就用它，否则按「成功为 1」的旧行为。
-    // Official `CommandResultCallback` fires once per fork and the last write wins: use
-    // an explicitly set result when present, else the old "1 on success" behaviour.
-    outcome.result = feedback::take_result().unwrap_or(1.min(outcome.result));
-    for store in stores {
-        apply_store(port, region, source_id, parsed, store, outcome)?;
     }
     Ok(())
 }
@@ -288,27 +389,38 @@ fn layer_branch<'a>(parsed: &'a ParsedCommand, step: &ChainStep) -> Option<&'a s
         .nth(1)
 }
 
-/// 官方条件节点的 `executes`：通过发成功反馈，否则把错误报给来源。
+/// 官方条件节点的 `executes`：通过发成功反馈，否则把错误报给来源。返回
+/// `(成功, 返回值)`，交给挂在来源上的 `store`；失败是 `(false, 0)`。
 ///
 /// The `executes` of an official condition node: success feedback when it passes,
-/// otherwise the error is reported to the source.
+/// otherwise the error is reported to the source. Returns `(success, result)` for the
+/// `store` callbacks on the source; a failure is `(false, 0)`.
 fn report_tail(
     region: &mut Region,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
     forked: bool,
-) {
-    let outcome =
-        evaluate(region, parsed, step, context).and_then(|verdict| verdict.tail(step.kind == "if"));
+) -> (bool, i32) {
+    let positive = step.kind == "if";
+    let outcome = evaluate(region, parsed, step, context).and_then(|verdict| {
+        verdict
+            .tail(positive)
+            .map(|message| (message, verdict.tail_result(positive)))
+    });
     let overridden = base_source(region, context);
     source::with_override(context.source, overridden, || match outcome {
-        Ok(message) => feedback::success(region, context.source, message, false),
-        Err(failure) if !forked => {
-            feedback::report(region, context.source, &parsed.input, &failure);
+        Ok((message, result)) => {
+            feedback::success(region, context.source, message, false);
+            (true, result)
         }
-        Err(_) => {}
-    });
+        Err(failure) => {
+            if !forked {
+                feedback::report(region, context.source, &parsed.input, &failure);
+            }
+            (false, 0)
+        }
+    })
 }
 
 /// 这一步在官方树里是不是 `fork` 节点：`as`、`at`、所有 `if` / `unless`、`on`、
@@ -677,6 +789,30 @@ fn dimension_matches(name: &str) -> Result<bool, CommandFail> {
     }
 }
 
+/// 官方 `ExecuteCommand.checkStopwatch`：秒表不存在报 `commands.stopwatch.does_not_exist`，
+/// 否则拿此刻的秒数比 `MinMaxBounds.Doubles.matches`（`min > 值` 或 `max < 值` 才不过，
+/// NaN 两边都不拦）。秒表表从岛上的全局快照读，读数按真实时间算，和快照新旧无关。
+///
+/// The official `ExecuteCommand.checkStopwatch`: a missing stopwatch is
+/// `commands.stopwatch.does_not_exist`; otherwise the current seconds go through
+/// `MinMaxBounds.Doubles.matches`, which fails only on `min > value` or `max < value`
+/// (NaN passes both). The table comes from the island's global snapshot; readings use
+/// real time, so the snapshot's age does not matter.
+fn stopwatch_matches(
+    region: &Region,
+    id: &str,
+    range: mc_bamboo_command::NumberBounds<f64>,
+) -> Result<bool, CommandFail> {
+    let id = stopwatch::qualified(id);
+    let watch = region
+        .global
+        .stopwatches
+        .get(&id)
+        .ok_or_else(|| stopwatch::does_not_exist(&id))?;
+    let seconds = watch.elapsed_seconds(stopwatch::current_time());
+    Ok(!range.min.is_some_and(|min| min > seconds) && !range.max.is_some_and(|max| max < seconds))
+}
+
 /// 官方 `ExecuteCommand` 的 `biome`、`loaded`、`dimension`、`predicate`、`function`、
 /// `stopwatch`、`items`、`slots` 八个条件；不是这几个时返回 `None`。
 ///
@@ -720,13 +856,14 @@ fn named_condition(
             Ok(name) => fail_with("arguments.function.unknown", [name.to_owned().into()]),
             Err(failure) => failure,
         }),
-        // Bamboo 没有 `/stopwatch`，秒表表永远是空的：官方 `checkStopwatch` 报不存在。
-        // Bamboo has no `/stopwatch`, so no stopwatch ever exists: official
-        // `checkStopwatch` reports it as missing.
-        "stopwatch" => Err(match text("id") {
-            Ok(id) => fail_with("commands.stopwatch.does_not_exist", [id.to_owned().into()]),
-            Err(failure) => failure,
-        }),
+        "stopwatch" => text("id")
+            .and_then(|id| {
+                let range = value("range")
+                    .and_then(Value::as_double_bounds)
+                    .ok_or_else(|| fail("command.failed"))?;
+                stopwatch_matches(region, id, range)
+            })
+            .map(Verdict::Bool),
         // `ExecuteCommand.countItems` / `countSlots`：按槽位来源数个数或物品数量。
         // `ExecuteCommand.countItems` / `countSlots`: count slots or item counts.
         "items" | "slots" => slots_condition(region, parsed, step, context),
@@ -919,118 +1056,168 @@ fn evaluate(
     Ok(Verdict::Bool(passed))
 }
 
-fn apply_store(
-    port: &mut GlobalPort<'_>,
-    region: &mut Region,
-    source_id: PlayerId,
+/// 走到 `store` 那一层时，按这个来源把目标解出来（官方 `storeValue` / `storeData` 的
+/// 重定向修饰器）：`score` 用 `ScoreHolderArgument.getNamesWithDefaultWildcard` 和
+/// `ObjectiveArgument.getObjective`，`bossbar` 用 `BossBarCommands.getBossBar`，
+/// `block|entity|storage` 用 `DataCommands` 的访问器。解不出来就是这一层的错误。
+///
+/// At the `store` layer, resolve the targets for this source (the redirect modifier of
+/// official `storeValue` / `storeData`): `score` uses
+/// `ScoreHolderArgument.getNamesWithDefaultWildcard` and `ObjectiveArgument.getObjective`,
+/// `bossbar` uses `BossBarCommands.getBossBar`, and `block|entity|storage` use the
+/// `DataCommands` accessors. A failure is this layer's error.
+fn bind_store(
+    port: &GlobalPort<'_>,
+    region: &Region,
     parsed: &ParsedCommand,
-    store: &ChainStep,
-    outcome: Outcome,
-) -> Result<(), CommandFail> {
-    let value = if store.kind == "result" {
-        // 官方 `CommandResultCallback` 对每个分叉单独回调，最后一次写入赢；命令通过
-        // `feedback::set_result` 显式给出真实返回值（例如 `/trigger`、`/stopwatch query`），
-        // 没给时回退到「成功为 1」。
-        // Official `CommandResultCallback` fires once per fork and the last write wins.
-        // Commands such as `/trigger` and `/stopwatch query` give their real return via
-        // `feedback::set_result`; otherwise fall back to "1 on success".
-        outcome.result
-    } else {
-        // `success` 对每个分叉回调「本分支成功数 1」，同样是最后一次写 1。
-        1.min(outcome.success)
+    step: &ChainStep,
+    context: Context,
+) -> Result<StoreBinding, CommandFail> {
+    let layer = |kind: &str| has_literal(parsed, kind, step.level);
+    let value = |name: &str| parsed.step_value(step, name);
+    let text = |name: &str| {
+        value(name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| fail("command.failed"))
     };
-    let score_layer = parsed.chain.iter().find(|step| step.kind == "score");
-    if let Some(layer) = score_layer {
+    let target = if layer("score") {
+        let spec = value("targets")
+            .and_then(Value::as_score_holder)
+            .ok_or_else(|| fail("command.failed"))?;
+        let board = &region.global.scoreboard;
+        let (names, selected) = match spec {
+            mc_bamboo_command::ScoreHolderSpec::Wildcard => (board.tracked_players(), false),
+            mc_bamboo_command::ScoreHolderSpec::Text(name) => (vec![name.clone()], false),
+            mc_bamboo_command::ScoreHolderSpec::Selector(selector) => {
+                let found = select::score_holders_with(
+                    region,
+                    board,
+                    base_source(region, context),
+                    context.permission,
+                    selector,
+                )?;
+                (crate::scoreboard::holder_names(region, &found), true)
+            }
+        };
+        if names.is_empty() {
+            return Err(fail("argument.entity.notfound.entity"));
+        }
+        let objective = text("objective")?;
+        if !board.objective_exists(objective) {
+            return Err(fail_with(
+                "arguments.objective.notFound",
+                [objective.to_owned().into()],
+            ));
+        }
+        StoreTarget::Score {
+            names,
+            selected,
+            objective: objective.to_owned(),
+        }
+    } else if layer("bossbar") {
         let GlobalPort::Direct(global) = port else {
             return Err(fail("command.failed"));
         };
-        let holder = layer
-            .arguments
-            .iter()
-            .find(|(name, _)| name == "targets" || name == "target")
-            .and_then(|(_, value)| Value::as_score_holder(value))
-            .ok_or_else(|| fail("command.failed"))?;
-        let objective = layer
-            .arguments
-            .iter()
-            .find(|(name, _)| name == "objective")
-            .and_then(|(_, value)| Value::as_str(value))
-            .ok_or_else(|| fail("command.failed"))?;
-        let names = match holder {
-            mc_bamboo_command::ScoreHolderSpec::Wildcard => global.scoreboard().tracked_players(),
-            mc_bamboo_command::ScoreHolderSpec::Text(text) => vec![text.clone()],
-            mc_bamboo_command::ScoreHolderSpec::Selector(_) => {
-                return Err(fail("command.failed"));
-            }
-        };
-        for name in names {
-            global.scoreboard_mut().set_score(
-                &crate::scoreboard::Holder {
-                    name,
-                    display: None,
-                },
-                objective,
-                value,
-                region,
-            );
+        let id = text("id")?.to_owned();
+        if global.boss_bars().bar(&id).is_none() {
+            return Err(fail_with("commands.bossbar.unknown", [id.into()]));
         }
-        global.publish(region);
-        return Ok(());
-    }
-    let bossbar = parsed
-        .chain
-        .iter()
-        .skip_while(|step| step.level <= store.level)
-        .find(|step| step.kind == "bossbar");
-    if let Some(layer) = bossbar {
-        if !matches!(port, GlobalPort::Direct(_)) {
-            return Err(fail("command.failed"));
+        StoreTarget::Bossbar {
+            id,
+            value: layer("value"),
         }
-        let id = layer
-            .arguments
+    } else {
+        let path = NbtPath::parse(text("path")?).map_err(|_| fail("command.failed"))?;
+        let number = parsed
+            .chain
             .iter()
-            .find(|(name, _)| name == "id")
-            .and_then(|(_, value)| Value::as_str(value))
+            .filter(|other| other.level == step.level)
+            .find_map(|other| NumberKind::named(&other.kind))
             .ok_or_else(|| fail("command.failed"))?;
-        let _ = id;
-        return Ok(());
-    }
-    let GlobalPort::Direct(global) = port else {
-        return Err(fail("command.failed"));
+        let scale = value("scale")
+            .and_then(Value::as_double)
+            .ok_or_else(|| fail("command.failed"))?;
+        StoreTarget::Data {
+            source: store_nbt_source(region, parsed, step, context)?,
+            path,
+            number,
+            scale,
+        }
     };
-    let layer = parsed
-        .chain
-        .iter()
-        .find(|step| matches!(step.kind.as_str(), "block" | "entity" | "storage"))
-        .ok_or_else(|| fail("command.failed"))?;
-    let path_text = layer
-        .arguments
-        .iter()
-        .find(|(name, _)| name == "path")
-        .and_then(|(_, value)| Value::as_str(value))
-        .ok_or_else(|| fail("command.failed"))?;
-    let path = NbtPath::parse(path_text).map_err(|_| fail("command.failed"))?;
-    let target = store_nbt_source(
-        region,
-        parsed,
-        layer,
-        Context {
-            source: source_id,
-            position: Vec3::default(),
-            yaw: 0.0,
-            pitch: 0.0,
-            anchor: EntityAnchor::Feet,
-            entity: None,
-            permission: 0,
-        },
-    )?;
-    let mut root = data_source::read(global, region, &target).map_err(fail)?;
-    let number = Tag::Int(value);
-    for leaf in path.get_mut(&mut root) {
-        *leaf = number.clone();
+    Ok(StoreBinding {
+        result: layer("result"),
+        target,
+    })
+}
+
+/// 官方 `storeValue` / `storeData` 的回调体：`result` 存返回值，`success` 存 1 / 0。
+/// 数据目标读出整条标签、按路径写进数值再写回；写不进去时官方吞掉异常，这里同样不报。
+///
+/// The callback body of official `storeValue` / `storeData`: `result` stores the return
+/// value and `success` stores 1 or 0. A data target reads the whole tag, writes the number
+/// at the path and writes the tag back; vanilla swallows a failed write, and so does this.
+fn apply_store(
+    port: &mut GlobalPort<'_>,
+    region: &mut Region,
+    store: &StoreBinding,
+    success: bool,
+    result: i32,
+) {
+    let GlobalPort::Direct(global) = port else {
+        return;
+    };
+    let value = if store.result {
+        result
+    } else {
+        i32::from(success)
+    };
+    match &store.target {
+        StoreTarget::Score {
+            names,
+            selected,
+            objective,
+        } => {
+            for name in names {
+                // 显示名自动更新只对选择器选出来的持有者生效（`ScoreHolder.forNameOnly` 没有显示名）。
+                // Display auto-update applies only to holders picked by a selector.
+                let auto = *selected && global.scoreboard().auto_updates(name);
+                let holder = crate::scoreboard::Holder {
+                    name: name.clone(),
+                    display: auto.then(|| global.scoreboard().format_player_name(name)),
+                };
+                global
+                    .scoreboard_mut()
+                    .set_score(&holder, objective, value, region);
+            }
+        }
+        StoreTarget::Bossbar {
+            id,
+            value: is_value,
+        } => {
+            let bars = global.boss_bars_mut();
+            if *is_value {
+                bars.set_value(id, value, region);
+            } else {
+                bars.set_max(id, value, region);
+            }
+        }
+        StoreTarget::Data {
+            source,
+            path,
+            number,
+            scale,
+        } => {
+            let Ok(mut root) = data_source::read(global, region, source) else {
+                return;
+            };
+            let tag = number.tag(value, *scale);
+            for leaf in path.get_mut(&mut root) {
+                *leaf = tag.clone();
+            }
+            let _ = data_source::write(global, region, source, &root);
+        }
     }
-    data_source::write(global, region, &target, &root).map_err(fail)?;
-    Ok(())
+    global.publish(region);
 }
 
 /// `store ... block|entity|storage` 的参数名是 `target`（官方 `ArgProvider.wrap`）。
@@ -1649,5 +1836,83 @@ mod tests {
                 "每头牛脚下都放了一块石头"
             );
         }
+    }
+
+    fn two_cows(region: &mut crate::region::Region) -> [i32; 2] {
+        [2.5, 6.5].map(|xz| {
+            region.entities.spawn(mc_bamboo_blocks::entity::Entity::cow(
+                mc_bamboo_core::Vec3::new(xz, -60.0, xz),
+            ))
+        })
+    }
+
+    /// 官方 `ContextChain.runExecutable`：分叉后每个分支都回调一次 `store`，失败的分支
+    /// 回调 `(false, 0)`。第二头牛放石头失败（那一格已经是石头），最后写进去的是 0。
+    ///
+    /// Official `ContextChain.runExecutable`: after a fork every branch calls the `store`
+    /// once and a failing branch calls `(false, 0)`. The second cow fails (the block is
+    /// already stone), so the last write is 0.
+    #[test]
+    fn store_before_a_fork_is_called_once_per_branch() {
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        two_cows(&mut region);
+        for line in [
+            "scoreboard objectives add result dummy",
+            "execute store success score #total result as @e[type=cow] run setblock 4 -60 6 stone",
+        ] {
+            on_command(&mut global, &mut region, id, line, None);
+        }
+        assert_eq!(global.scoreboard().score_value("#total", "result"), Some(0));
+    }
+
+    /// `store` 写在分叉之后，`@s` 按每头牛自己解：第一头 1，第二头 0。
+    ///
+    /// A `store` after the fork resolves `@s` per cow: the first gets 1, the second 0.
+    #[test]
+    fn store_after_a_fork_binds_each_branch_target() {
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        let cows = two_cows(&mut region);
+        for line in [
+            "scoreboard objectives add result dummy",
+            "execute as @e[type=cow] store success score @s result run setblock 4 -60 6 stone",
+        ] {
+            on_command(&mut global, &mut region, id, line, None);
+        }
+        let mut scores: Vec<i32> = crate::scoreboard::holder_names(
+            &region,
+            &cows.map(crate::command::select::Target::World),
+        )
+        .iter()
+        .map(|name| {
+            global
+                .scoreboard()
+                .score_value(name, "result")
+                .unwrap_or(-1)
+        })
+        .collect();
+        scores.sort_unstable();
+        assert_eq!(scores, [0, 1]);
+    }
+
+    /// `store ... double 0.5` 按类型和倍数写；`/data get <path> <scale>` 把
+    /// `floor(值 * scale)` 作为返回值。
+    ///
+    /// `store ... double 0.5` honours the type and scale; `/data get <path> <scale>`
+    /// returns `floor(value * scale)`.
+    #[test]
+    fn store_data_uses_the_type_and_scale() {
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        for line in [
+            "scoreboard objectives add result dummy",
+            "execute store result storage minecraft:t v double 0.5 run setblock 4 -60 6 stone",
+            "execute store result score #total result run data get storage minecraft:t v 10",
+        ] {
+            on_command(&mut global, &mut region, id, line, None);
+        }
+        assert_eq!(
+            global.command_storage.get("minecraft:t"),
+            mc_bamboo_nbt::Tag::Compound(vec![("v".to_owned(), mc_bamboo_nbt::Tag::Double(0.5))])
+        );
+        assert_eq!(global.scoreboard().score_value("#total", "result"), Some(5));
     }
 }
