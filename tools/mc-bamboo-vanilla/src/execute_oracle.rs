@@ -346,7 +346,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                     .and_then(Json::as_str)
                     .ok_or("case line missing input")?;
                 let expected = effects(&value)?;
-                let mut ours = mc_bamboo_game::replay_execute(input);
+                let mut ours = replay_on_large_stack(input)?;
                 if options.break_self_test && cases == 0 {
                     ours[0] ^= 1;
                 }
@@ -407,6 +407,23 @@ fn effects(value: &Json) -> Result<[i32; 7], String> {
             .ok_or_else(|| format!("case line missing {name}"))?;
     }
     Ok(out)
+}
+
+/// 在一个大栈的线程上重放一条命令。debug 构建下命令链的栈帧很大，主线程 1 MB 的栈在第一题
+/// 就溢出（合并基线上也一样）；岛线程本来就用大栈。
+///
+/// Replay one command on a thread with a large stack. In debug builds the command chain's
+/// frames are big enough to overflow the 1 MB main-thread stack on the first case (the
+/// merge base does too); island threads use a large stack anyway.
+fn replay_on_large_stack(input: &str) -> Result<[i32; 7], String> {
+    const STACK: usize = 64 << 20;
+    let input = input.to_owned();
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || mc_bamboo_game::replay_execute(&input))
+        .map_err(|error| format!("cannot start the replay thread: {error}"))?
+        .join()
+        .map_err(|_| "the replay thread panicked".to_owned())
 }
 
 fn quoted(text: &str) -> String {
