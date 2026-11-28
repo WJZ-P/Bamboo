@@ -355,6 +355,90 @@ mod tests {
         }
     }
 
+    /// 读盘的区块改了方块再存：`Heightmaps` 要写当前的高度图，不能把读盘时的旧值
+    /// 原样写回。官方 `SerializableChunkData.copyOf` 每次都从活的 `Heightmap` 取
+    /// `getRawData()`。
+    ///
+    /// A chunk read from disk, changed and saved again must write its current
+    /// heightmaps, not the values it was loaded with. Vanilla
+    /// `SerializableChunkData.copyOf` always takes `getRawData()` from the live
+    /// heightmaps.
+    #[test]
+    fn a_reloaded_chunk_saves_its_current_heightmaps() {
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_world::chunk::HeightmapKind;
+
+        let pos = ChunkPos::new(0, 0);
+        let first = InlineCodec
+            .encode(pos, &RegionColumn::from_template())
+            .unwrap();
+        let mut loaded = InlineCodec.decode(pos, &first).unwrap().column;
+        loaded
+            .column_mut()
+            .chunk_mut()
+            .set_block(4, 100, 7, blocks::STONE);
+        let live = loaded
+            .column()
+            .chunk()
+            .heightmap_y(HeightmapKind::MotionBlocking, 4, 7);
+        assert_eq!(live, 101, "the live heightmap sees the new block");
+
+        let second = InlineCodec.encode(pos, &loaded).unwrap();
+        let again = InlineCodec.decode(pos, &second).unwrap().column;
+        assert_eq!(
+            again
+                .column()
+                .chunk()
+                .heightmap_y(HeightmapKind::MotionBlocking, 4, 7),
+            101,
+            "the saved heightmap must follow the block change"
+        );
+    }
+
+    /// 官方区块里 Bamboo 不解释的顶层键（`blending_data`、`UpgradeData`、
+    /// 半成品区块的 `carving_mask` 等）读进来再存要原样带回。
+    ///
+    /// Top-level keys Bamboo does not interpret (`blending_data`, `UpgradeData`,
+    /// a proto chunk's `carving_mask`, ...) must survive a load and save.
+    #[test]
+    fn uninterpreted_top_level_keys_survive_a_resave() {
+        let pos = ChunkPos::new(0, 0);
+        let first = InlineCodec
+            .encode(pos, &RegionColumn::from_template())
+            .unwrap();
+        let (_, mut entries) = read_named(
+            first.chunk.as_deref().unwrap(),
+            Accounter::uncompressed_quota(),
+        )
+        .unwrap();
+        let blending = Tag::Compound(vec![
+            ("min_section".to_owned(), Tag::Int(-4)),
+            ("max_section".to_owned(), Tag::Int(20)),
+        ]);
+        entries.push(("blending_data".to_owned(), blending.clone()));
+        entries.push(("carving_mask".to_owned(), Tag::LongArray(vec![7, 9])));
+        let edited = PackedChunk {
+            chunk: Some(named_bytes(&Tag::Compound(entries))),
+            entities: None,
+            poi: None,
+        };
+        let loaded = InlineCodec.decode(pos, &edited).unwrap().column;
+        let second = InlineCodec.encode(pos, &loaded).unwrap();
+        let (_, written) = read_named(
+            second.chunk.as_deref().unwrap(),
+            Accounter::uncompressed_quota(),
+        )
+        .unwrap();
+        let find = |key: &str| {
+            written
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(find("blending_data"), Some(blending));
+        assert_eq!(find("carving_mask"), Some(Tag::LongArray(vec![7, 9])));
+    }
+
     #[test]
     fn a_bad_container_is_rejected_without_panicking() {
         assert!(PackedChunk::unpack(&[]).is_err());
