@@ -1981,11 +1981,15 @@ pub enum Command {
         others: Vec<EntityUid>,
         enemy: EntityUid,
     },
-    /// `Panda.pickUpItem`：把脚下那份吃的拿进主手。
+    /// `Panda.pickUpItem`：主手已在 tick 内放上 `taken`；落地时吃掉地上那堆，
+    /// 地上已经没了或数量变了时按落地这一刻的状态改回主手。
     ///
-    /// `Panda.pickUpItem`: take the edible stack into the main hand.
+    /// `Panda.pickUpItem`: the tick already put `taken` in the main hand; the commit
+    /// discards the ground item, and puts the hand back in line with the item as it is
+    /// now when it is gone or its count changed.
     PickUpItem {
         item: EntityUid,
+        taken: ItemStack,
     },
     /// `Raider.pickUpItem` 的灾厄旗帜分支：戴上旗帜、吃掉掉落物并登记为本波队长。
     RaiderPickUpBanner {
@@ -2664,8 +2668,8 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::AlertMobs { others, enemy } => {
             super::mob::polar_bear::apply_alert(world, &others, enemy);
         }
-        Command::PickUpItem { item } => {
-            super::mob::panda::apply_pick_up(world, item, me);
+        Command::PickUpItem { item, taken } => {
+            super::mob::panda::apply_pick_up(world, item, &taken, me);
         }
         Command::RaiderPickUpBanner { item } => {
             super::mob::raider::apply_pick_up_banner(world, item, me);

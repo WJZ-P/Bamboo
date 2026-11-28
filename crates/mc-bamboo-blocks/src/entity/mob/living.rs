@@ -1825,11 +1825,17 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 && !stack.is_empty()
                 && super::panda::wants_pick_up(mob, stack, *pickup_delay)
             {
-                found = Some(other.uid);
+                found = Some((other.uid, stack.clone()));
             }
         });
-        if let Some(item) = found {
-            ctx.emit(crate::entity::ctx::Command::PickUpItem { item }, me);
+        if let Some((item, taken)) = found {
+            // 主手在这里就放上（精确驱动当场落地时熊猫的状态借在 tick 手里，落地那边
+            // 改不到它）；落地时再对着物品当前的状态核一遍。
+            // The main hand is filled here (when the precise driver commits at once the
+            // panda's state is detached for this tick and the commit cannot reach it);
+            // the commit checks it against the item's current state.
+            super::panda::hold(mob, taken.clone());
+            ctx.emit(crate::entity::ctx::Command::PickUpItem { item, taken }, me);
         }
     }
     // `Mob.aiStep` 的捡东西那一段：狐狸也一样。

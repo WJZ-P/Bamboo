@@ -603,15 +603,21 @@ pub(crate) fn apply_pick_up(world: &mut crate::world::World, me: &mut Entity, po
             }
         }
     });
-    if !found || taken.is_empty() {
-        return;
-    }
     // `emit` 精确驱动当场落地，但此时 `me.kind` 已被 `living::tick` 借走换成占位；
-    // 生物状态在 `Cx.mob` 上，由行为本体负责设置（见 transport.rs）。这里只补上
-    // 从存档 / 其它命令路径直接调用时的装备写入。
+    // 生物状态在 `Cx.mob` 上，行为本体已经设好（见 transport.rs），这里改不到也不用改。
+    // 并行驱动落地时 `me` 是完整实体，主手是算阶段照快照放的，要换成真正取到的那份；
+    // 另一只先把箱子取空时取到的是空，主手退回空的（取物只在空手时发生）。
+    // The precise driver commits at once while `living::tick` holds the mob state
+    // (`me.kind` is a placeholder) and the behaviour already set the hand on `Cx.mob`
+    // (see transport.rs). In the parallel driver `me` is complete and its hand was
+    // filled from the snapshot: replace it with what was really taken, which is empty
+    // when another golem emptied the chest first (pickup only happens empty-handed).
     if let Some(mob) = me.kind.mob_mut() {
-        mob.equipment.set(EquipmentSlot::MainHand, taken.clone());
-        clear_transport_memories(mob);
+        let took = found && !taken.is_empty();
+        mob.equipment.set(EquipmentSlot::MainHand, taken);
+        if took {
+            clear_transport_memories(mob);
+        }
     }
 }
 
