@@ -316,6 +316,129 @@ fn a_dead_island_that_comes_back_is_discarded() {
     bounded(|| run_death(302, true));
 }
 
+/// 混合驱动 W2 借出窗口里判死：`bury` 必须先把真宿主收回来，否则票、`Lost`、
+/// `set_player_demand` 全落在占位宿主上，真正的 Director 永远不知道死岛的区块没了。
+/// 手工复刻 `run_hybrid_round` 在 `await_islands` 期间的借出窗口（窗口里调的就是
+/// `bury_overdue`），让判死确定地发生在窗口里，不依赖线程时序。修复前调试构建会在
+/// `assert_real_host` 上失败。
+///
+/// Death judged inside the hybrid W2 lend window: `bury` must recall the real
+/// host first, or tickets, `Lost` and `set_player_demand` land on the
+/// placeholder and the real Director never learns the dead island's chunks are
+/// gone. Reproduce `run_hybrid_round`'s lend around `await_islands` by hand (it
+/// is `bury_overdue` that runs inside that window), so the death deterministically
+/// happens inside a lend, without thread-timing dependence. Before the fix the
+/// debug build fails at `assert_real_host`.
+#[test]
+fn director_thread_lend_window_death_reaches_the_real_host() {
+    bounded(|| {
+        let root = std::env::temp_dir().join(format!(
+            "bamboo-director-window-death-{}-361",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        // 多岛 + 混合驱动 + 计算池 + Director 线程（缺一不可）。
+        // Multi-island + hybrid drive + compute pool + Director thread (all required).
+        let mut scene = set_up(
+            361,
+            Harness::new_islands_hybrid_with_save(2, &root, 4, 4, true),
+        );
+        // 异步计算池下 `set_up` 可能在生成还没回来时就收工；先排空在途任务与邮筒，
+        // 让下面的 owner / 票快照是稳定的（参考 `settle_multi` 的排空判定）。
+        // With an async compute pool `set_up` can finish before generation returns;
+        // drain in-flight tasks and the postbox first so the owner / ticket
+        // snapshot below is stable (cf. `settle_multi`'s drain check).
+        let settled = Instant::now() + Duration::from_secs(60);
+        loop {
+            scene.server.tick();
+            if scene.server.world.master.host.compute_in_flight() == 0
+                && scene.server.world.master.host.posted_len() == 0
+            {
+                break;
+            }
+            assert!(Instant::now() < settled, "区块平面 60 秒内没有安定下来");
+        }
+        prepare(&mut scene);
+        let victim = island_of_group(&mut scene, 1);
+        assert_ne!(victim, HOME_REGION, "第 1 组不在家岛上");
+
+        // 判死前：真宿主里死岛拥有的区块，和玩家的票。
+        // Before the verdict: chunks the victim owns on the real host, and the
+        // players' tickets.
+        let (owned, centers_before) = {
+            let host = &scene.server.world.master.host;
+            let owned: Vec<ChunkPos> = host
+                .director()
+                .owner_records()
+                .into_iter()
+                .filter(|record| record.owner == Owner::Region(victim))
+                .map(|record| record.pos)
+                .collect();
+            (owned, host.director().tickets().player_centers().len())
+        };
+        assert!(!owned.is_empty(), "死岛在真宿主里拿着区块");
+        assert!(centers_before > 0, "玩家挂着票");
+
+        // 现成的判死写法：卡住它、把开跑时刻往前拨过判死时限。
+        // Existing death-judgment setup: stall it and backdate its start past
+        // the timeout.
+        scene.server.world.stall_island(victim, 1, u64::MAX);
+        scene.server.tick();
+        let by = overdue(&scene);
+        assert!(scene.server.world.age_island(victim, by), "它在线程上跑着");
+
+        // W2 借出窗口：窗口里 `bury_overdue` -> `bury` 判死。
+        // W2 lend window: `bury_overdue` -> `bury` judges the death inside it.
+        scene.server.world.lend_director();
+        scene.server.world.bury_overdue();
+        scene.server.world.recall_director();
+
+        let world = &scene.server.world;
+        let death = world
+            .master
+            .hybrid
+            .death
+            .deaths
+            .last()
+            .cloned()
+            .expect("判死了");
+        assert_eq!(death.island, victim, "死的是卡住的岛");
+        assert!(!death.players.is_empty(), "死岛上有玩家");
+        assert!(!world.master.host.is_placeholder(), "收回后是真宿主");
+        // Lost 真的落到真宿主：死岛的区块不再归那个岛。
+        // Lost really reached the real host: those chunks no longer belong to it.
+        let still = owned
+            .iter()
+            .filter(|&&pos| {
+                world.master.host.director().owner_at(pos) == Some(Owner::Region(victim))
+            })
+            .count();
+        assert_eq!(still, 0, "死岛的区块在 Director 里不再归它");
+        // 死岛玩家的票撤了。
+        // The dead island's players' tickets were withdrawn.
+        let centers_after = world
+            .master
+            .host
+            .director()
+            .tickets()
+            .player_centers()
+            .len();
+        assert_eq!(
+            centers_after,
+            centers_before - death.players.len(),
+            "死岛玩家的票撤了"
+        );
+
+        // 放闸让判死的线程回来，照常关服。
+        // Open the gates so the buried thread can return, then shut down as usual.
+        scene.server.world.release_stalls_for_test();
+        scene.server.world.master.island_stop_timeout = Duration::from_millis(300);
+        scene.server.shut_down();
+        scene.server.world.release_stalls_for_test();
+        let _ = std::fs::remove_dir_all(&root);
+    });
+}
+
 /// 家岛卡死被判死：槽位里当场换上一个空的家岛（时钟是它没卡住的话现在该有的，和按时的
 /// 岛相同），控制台命令照常，控制台 `/stop` 能关服。
 ///
