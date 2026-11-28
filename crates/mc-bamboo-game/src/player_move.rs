@@ -58,10 +58,6 @@ const SWIMMING_BODY: f64 = 0.6;
 /// The glide bounding-box height from `Avatar.POSES`.
 pub(crate) const FALL_FLYING_BODY: f64 = 0.6_f32 as f64;
 const HALF_WIDTH: f64 = 0.3;
-/// 专用服务器 `allow-flight` 的默认值。配置里没有这一项。
-///
-/// Dedicated `allow-flight`. The config has no field for it, so this is the default.
-const ALLOW_FLIGHT: bool = false;
 /// 客户端还没发 `player_loaded` 时，最多再等这么多 tick。
 ///
 /// How many ticks to keep ignoring movement before `player_loaded` arrives.
@@ -267,6 +263,7 @@ pub(crate) fn on_move_player(
             on_ground,
             horizontal_collision,
             check_speed: should_check_speed(player, &region.global.rules),
+            allow_flight: region.global.properties.allow_flight,
         },
         &sample,
         &border,
@@ -331,6 +328,7 @@ pub(crate) fn on_accept_teleportation(
             on_ground: false,
             horizontal_collision: false,
             check_speed: should_check_speed(player, &region.global.rules),
+            allow_flight: region.global.properties.allow_flight,
         },
         &sample,
         &border,
@@ -593,6 +591,10 @@ struct Attempt {
     on_ground: bool,
     horizontal_collision: bool,
     check_speed: bool,
+    /// 官方 `server.allowFlight()`，来自 `server.properties` 的 `allow-flight`。
+    ///
+    /// Official `server.allowFlight()`, from `allow-flight` in `server.properties`.
+    allow_flight: bool,
 }
 
 struct Change<'a> {
@@ -601,6 +603,7 @@ struct Change<'a> {
     pitch: f32,
     on_ground: bool,
     horizontal_collision: bool,
+    allow_flight: bool,
     blocks: &'a PlayerBlocks<'a>,
 }
 
@@ -619,6 +622,7 @@ fn apply_change(
         pitch: attempt.pitch,
         on_ground: attempt.on_ground,
         horizontal_collision: attempt.horizontal_collision,
+        allow_flight: attempt.allow_flight,
         blocks,
     };
     if reject_speed(player, &change, attempt.check_speed) {
@@ -702,7 +706,13 @@ fn apply_change(
 
     player.set_position(grid, change.target);
     set_rotation(player, change.yaw, change.pitch);
-    player.motion.client_is_floating = floating_now(player, from_last.y, stands, change.blocks);
+    player.motion.client_is_floating = floating_now(
+        player,
+        from_last.y,
+        stands,
+        change.allow_flight,
+        change.blocks,
+    );
     player.on_ground = change.on_ground;
     player.motion.client_horizontal_collision = change.horizontal_collision;
     let client_delta = change.target.subtract(start);
@@ -939,12 +949,13 @@ fn floating_now(
     player: &Player,
     oy: f64,
     stands_on_something: bool,
+    allow_flight: bool,
     blocks: &PlayerBlocks<'_>,
 ) -> bool {
     oy >= -0.03125
         && !stands_on_something
         && player.game_mode != GameMode::Spectator
-        && !ALLOW_FLIGHT
+        && !allow_flight
         && !may_fly(player.game_mode)
         // `ServerGamePacketListenerImpl.handleMovePlayer`：漂浮效果期间
         // 不把悬空记成飞行，80 刻的飞行踢出因此不会误伤。

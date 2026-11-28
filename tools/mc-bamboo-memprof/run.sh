@@ -49,7 +49,10 @@ CONTROL="$OUT/control"
 
 rm -rf "$SERVER_DIR"
 mkdir -p "$SERVER_DIR" "$CONTROL"
-printf 'view-distance=%s\nonline-mode=false\nserver-port=%s\nlevel-seed=%s\n' \
+# gamemode=creative：假玩家的 fly / roam 要能飞，官方缺省的生存模式会被判悬空踢出。
+# gamemode=creative: the fly / roam bots must be able to fly; the official default
+# (survival) would kick them for floating.
+printf 'view-distance=%s\nonline-mode=false\nserver-port=%s\nlevel-seed=%s\ngamemode=creative\n' \
     "$VIEW" "$PORT" "${SEED:-20261121}" \
     > "$SERVER_DIR/server.properties"
 if [ -n "${BAMBOO_TOML:-}" ]; then

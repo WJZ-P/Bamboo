@@ -125,6 +125,9 @@ JSON
 # level-type=minecraft:flat、level-seed=0，否则客户端收到的是噪声地形、断言会失败。
 # The probe is calibrated for superflat while a new world now defaults to
 # normal, so pin flat + a fixed seed here or the client gets noise terrain.
+# 探针也是按创造模式校准的，而 `gamemode` 的官方缺省是生存，所以显式写 creative。
+# The probe is also calibrated for creative mode while the official `gamemode`
+# default is survival, so pin creative here.
 cat > "$TMP/server.properties" <<'PROPS'
 online-mode=false
 motd=A Bamboo Server
@@ -136,6 +139,7 @@ prevent-proxy-connections=false
 level-type=minecraft:flat
 level-seed=0
 generate-structures=false
+gamemode=creative
 PROPS
 
 (cd "$TREE" && cargo build -q --bin bamboo) || exit 1

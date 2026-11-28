@@ -19,17 +19,12 @@ pub(crate) const WORLD_SEED: i64 = 0;
 /// 官方专用服务器 `server.properties` 的 `difficulty` 默认 EASY。
 const DEFAULT_DIFFICULTY: Difficulty = Difficulty::Easy;
 
-/// 官方 `force-gamemode` 默认关闭，Bamboo 也没有这个配置项。
-///
-/// Official `force-gamemode` defaults to off; Bamboo has no option for it either.
-pub(crate) const FORCE_GAME_MODE: bool = false;
-
 /// 默认出生点：超平坦世界 (0, 0) 区块的中心，y 和高度无关，进服时另取地面。
 const DEFAULT_SPAWN_POS: BlockPos = BlockPos::new(8, 0, 8);
 
 /// 官方 `Difficulty`，枚举值就是 `getId()` 和网络包里的字节。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Difficulty {
+pub enum Difficulty {
     Peaceful = 0,
     Easy = 1,
     Normal = 2,
@@ -121,6 +116,12 @@ pub(crate) struct WorldState {
     pub(crate) difficulty_locked: bool,
     /// 新玩家进服时的游戏模式。Bamboo 现有行为是创造模式，不是官方专用的生存模式。
     pub(crate) default_game_mode: GameMode,
+    /// 官方 `WorldData.isHardcore()`：新世界从 `server.properties` 的 `hardcore` 来，
+    /// 之后存在 `level.dat` 里。
+    ///
+    /// Official `WorldData.isHardcore()`: a new world takes it from `hardcore` in
+    /// `server.properties`; afterwards it lives in `level.dat`.
+    pub(crate) hardcore: bool,
     pub(crate) seed: i64,
     pub(crate) spawn: RespawnData,
     pub(crate) weather: Weather,
@@ -132,6 +133,7 @@ impl Default for WorldState {
             difficulty: DEFAULT_DIFFICULTY,
             difficulty_locked: false,
             default_game_mode: GameMode::Creative,
+            hardcore: false,
             seed: WORLD_SEED,
             spawn: RespawnData::default(),
             weather: Weather::default(),

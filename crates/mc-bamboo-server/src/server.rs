@@ -594,6 +594,7 @@ fn world_config(config: &ServerConfig) -> WorldConfig {
         world_gen: config.world_gen.clone(),
         spawn_radius: config.spawn_radius,
         broadcast_console_to_ops: config.broadcast_console_to_ops,
+        properties: config.properties,
         // 压测钩子由 `mc-bamboo-loadtest serve` 在起服前装好；正式服务端是 `None`。
         bench: mc_bamboo_game::bench::installed(),
     }
@@ -616,10 +617,27 @@ fn spawn_admin_writer(shared: Arc<Shared>, receiver: Receiver<AdminMessage>, inb
                         let entries = shared.lists.load_whitelist();
                         let _ = inbox.send(Inbound::WhitelistReload(WhitelistReload { entries }));
                     }
+                    AdminMessage::StoreProperty { key, value } => {
+                        store_property(&shared.config, key, &value);
+                    }
                 }
             }
         })
         .expect("写盘线程应该能启动");
+}
+
+/// 官方 `Settings.update`：命令改了会持久化的项时重写 `server.properties`。
+/// 嵌入用法没有配置文件目录，不写。
+///
+/// Official `Settings.update`: rewrite `server.properties` when a command changed a
+/// persisted entry. Embedded use has no config directory and writes nothing.
+fn store_property(config: &ServerConfig, key: &str, value: &str) {
+    let Some(directory) = &config.properties_directory else {
+        return;
+    };
+    if let Err(error) = crate::config_files::store_property(directory, key, value) {
+        warn!(%error, key, "could not write server.properties back");
+    }
 }
 
 /// 在专门的线程上运行世界。线程因为任何原因结束时 `stopped` 都会被取消。

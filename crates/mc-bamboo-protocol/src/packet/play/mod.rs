@@ -65,6 +65,10 @@ pub enum GameMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Login<'a> {
     pub entity_id: i32,
+    /// 官方 `ClientboundLoginPacket.hardcore`，来自 `LevelData.isHardcore()`。
+    ///
+    /// Official `ClientboundLoginPacket.hardcore`, from `LevelData.isHardcore()`.
+    pub hardcore: bool,
     pub dimensions: &'a [&'a str],
     pub max_players: i32,
     pub view_distance: i32,
@@ -96,7 +100,8 @@ impl ClientboundPacket for Login<'_> {
     fn write_body(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.entity_id.to_be_bytes());
         // 极限模式。
-        write_bool(out, false);
+        // Hardcore.
+        write_bool(out, self.hardcore);
         write_varint(out, self.dimensions.len() as i32);
         for dimension in self.dimensions {
             write_string(out, dimension);

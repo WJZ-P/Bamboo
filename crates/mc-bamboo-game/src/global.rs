@@ -210,6 +210,12 @@ pub(crate) struct Global {
     /// game mode and spawn are saved to `level.dat` and read back; weather, seed
     /// and random sequences are not saved.
     state: WorldState,
+    /// 官方 `server.properties` 里归世界线程管的项，启动时由
+    /// [`apply_at_startup`](crate::server_properties::apply_at_startup) 填好。
+    ///
+    /// The `server.properties` entries the world thread owns, filled at startup by
+    /// [`apply_at_startup`](crate::server_properties::apply_at_startup).
+    pub(crate) properties: crate::server_properties::ServerProperties,
     /// 这一刻主控决定跳过夜晚；发布给每个岛，让它们在自己一刻开头叫醒玩家。
     /// 每刻开头重置，只在跳早的那一刻为真。
     ///
@@ -313,6 +319,7 @@ impl Default for Global {
             random_sequences: mc_bamboo_loot::RandomSequences::new(crate::world_state::WORLD_SEED),
             weather_random: None,
             world_gen: crate::world_options::WorldGenConfig::default(),
+            properties: crate::server_properties::ServerProperties::default(),
             wandering_trader_data: mc_bamboo_blocks::entity::mob::wandering_trader_spawner::WanderingTraderData::default(),
         }
     }
@@ -485,6 +492,9 @@ impl Global {
             seed: self.state.seed,
             world_gen: self.world_gen.clone(),
             idle_timeout_minutes: self.admin.idle_timeout_minutes,
+            properties: self.properties,
+            hardcore: self.state.hardcore,
+            has_ops: !self.admin.ops.is_empty(),
             scoreboard: Arc::clone(&self.scoreboard),
             maps: Arc::clone(&self.maps),
             wandering_trader_data: self.wandering_trader_data,
@@ -601,8 +611,15 @@ impl Global {
         self.state.difficulty.display_name()
     }
 
+    /// 官方 `MinecraftServer.setDifficulty`：极限模式下一律是 HARD。
+    ///
+    /// Official `MinecraftServer.setDifficulty`: hardcore always stores HARD.
     pub(crate) fn set_difficulty(&mut self, difficulty: Difficulty) {
-        self.state.difficulty = difficulty;
+        self.state.difficulty = if self.state.hardcore {
+            Difficulty::Hard
+        } else {
+            difficulty
+        };
     }
 
     /// 官方 `MinecraftServer.setRespawnData`：只在真的变化时广播出生点包。
@@ -896,6 +913,20 @@ pub(crate) struct GlobalView {
     pub(crate) world_gen: crate::world_options::WorldGenConfig,
     /// `/setidletimeout` 的分钟数，0 表示不踢。
     pub(crate) idle_timeout_minutes: i32,
+    /// 官方 `server.properties` 里归世界线程管的项（`allow-flight`、`spawn-protection` 等）。
+    ///
+    /// The `server.properties` entries the world thread owns (`allow-flight`,
+    /// `spawn-protection` and so on).
+    pub(crate) properties: crate::server_properties::ServerProperties,
+    /// 官方 `MinecraftServer.isHardcore()`。
+    ///
+    /// Official `MinecraftServer.isHardcore()`.
+    pub(crate) hardcore: bool,
+    /// 官方 `getPlayerList().getOps().isEmpty()` 的反面，出生点保护要看它。
+    ///
+    /// The negation of official `getPlayerList().getOps().isEmpty()`; spawn
+    /// protection reads it.
+    pub(crate) has_ops: bool,
     pub(crate) scoreboard: Arc<Scoreboard>,
     /// 全服地图索引与数据的只读快照；权威副本在 `Global`。
     pub(crate) maps: Arc<crate::map::MapStore>,

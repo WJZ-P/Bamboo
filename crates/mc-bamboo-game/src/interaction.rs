@@ -1411,6 +1411,17 @@ pub(crate) fn on_use_item_on_with_maps(
         return;
     }
 
+    // 官方 `handleUseItemOn`：出生点保护内只发提示，然后照常把两格方块发回去。
+    //
+    // Official `handleUseItemOn`: under spawn protection only the message is sent,
+    // and both block updates still follow.
+    if crate::spawn_protection::protects(region, id, pos) {
+        crate::spawn_protection::send_message(region, id, pos);
+        send_current_block(region, id, pos);
+        send_current_block(region, id, pos.relative(face));
+        return;
+    }
+
     // 官方 `handleUseItemOn` 的 `level.mayInteract(player, pos)`：边界外不能交互，
     // 走 `sendBuildLimitMessage(true, maxY)` 那条路，但仍把两格方块发回去。
     //

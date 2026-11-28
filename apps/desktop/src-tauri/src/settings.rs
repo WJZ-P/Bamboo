@@ -467,6 +467,14 @@ impl ServerSettings {
             // the broadcast flag keeps the official default (true).
             broadcast_console_to_ops: true,
             console_enabled: false,
+            // 难度、默认游戏模式、出生点保护这些官方项界面上没有：起服前由
+            // `OfficialConfig::apply_to` 从 `server.properties` 填（见 `controller.rs`）。
+            // Difficulty, default game mode, spawn protection and the like have no UI:
+            // `OfficialConfig::apply_to` fills them from `server.properties` before the
+            // server starts (see `controller.rs`).
+            properties: defaults.properties,
+            enable_status: defaults.enable_status,
+            properties_directory: None,
         }
     }
 
@@ -1269,10 +1277,10 @@ mod tests {
         // 导入后两个新文件都在；之后 load 就不再看旧文件了。
         assert!(directory.join(PROPERTIES_FILE).exists());
         assert!(directory.join(BAMBOO_FILE).exists());
-        // 四个世界生成键和 broadcast-console-to-ops 现在是已实现项，剩下的未实现键是 54 个。
+        // 四个世界生成键、broadcast-console-to-ops 和难度等 12 个键是已实现项，剩下的未实现键是 42 个。
         // The four world-gen keys and broadcast-console-to-ops are now implemented;
         // 54 official keys remain unimplemented.
-        assert_eq!(files.unsupported_keys().len(), 54);
+        assert_eq!(files.unsupported_keys().len(), 42);
     }
 
     #[test]

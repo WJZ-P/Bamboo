@@ -47,6 +47,39 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `max-players` | 整数 | `20` | 同时在线的玩家上限 |
 | `network-compression-threshold` | 整数 | `256` | 包负载超过这么多字节才压缩；负数关闭，0 压缩每个包 |
 | `enforce-secure-profile` | bool | `true` | 正版玩家的聊天必须带 Mojang 签过的公钥；没开正版验证或没取到公钥时不生效 |
+| `broadcast-console-to-ops` | bool | `true` | 控制台命令的反馈要不要广播给在线 OP |
+| `enable-status` | bool | `true` | 关掉后不回应服务器列表请求（握手是 status 时直接关连接，官方 `IGNORE_STATUS_REASON`） |
+
+### 玩法相关的键
+
+解析在 `mc-bamboo-game/src/server_properties.rs`，照官方 `DedicatedServerProperties`；
+启动时怎么套到世界上照 `DedicatedServer.initServer` 和 `MinecraftServer.loadLevel`。
+这些键桌面端设置页没有对应项：桌面版起服前直接读 `server.properties`
+（`OfficialConfig::apply_to`），和命令行版用同一份文件、同一套规则，要改就编辑文件。
+
+| 键 | 类型 | 官方 26.3 默认值 | 作用 |
+|---|---|---|---|
+| `difficulty` | 名字或编号 | `easy` | `peaceful` / `easy` / `normal` / `hard`，或编号 0–3（越界按 4 取模，官方 `ByIdMap` 的 WRAP）；名字区分大小写，认不出用 `easy`。**每次启动都盖过存档里的难度**（官方 `forceDifficulty`，无视难度锁）；`/difficulty` 只改运行值和 `level.dat`，不写回这个文件 |
+| `gamemode` | 名字或编号 | `survival` | `survival` / `creative` / `adventure` / `spectator`，或编号 0–3；越界的编号和认不出的名字都是 `survival`（官方 `GameType.byId` 的 ZERO 和 `byName`）。**每次启动都盖过存档里的默认游戏模式**；`/defaultgamemode` 不写回这个文件 |
+| `force-gamemode` | bool | `false` | 进服的玩家一律用默认游戏模式，不看自己存档里的；`/defaultgamemode` 同时切换所有在线玩家 |
+| `hardcore` | bool | `false` | **只对全新世界生效**，之后以 `level.dat` 的 `hardcore` 为准。极限模式下难度固定 HARD，`login` 包带极限标志，死亡后重生成旁观模式 |
+| `spawn-protection` | 整数 | `16` | 世界出生点周围的保护半径（X、Z 上的方形，不看 Y）。OP 名单为空、玩家是 OP、半径不大于 0 时不保护。挡开始挖方块、对着方块右键（发 `build.spawn_protection` 提示）、玩家踩农田和海龟蛋 |
+| `allow-flight` | bool | `false` | 为 `true` 时不踢悬空超过 80 刻的生存 / 冒险玩家 |
+| `player-idle-timeout` | 整数（分钟） | `0` | 挂机多久踢出，0 不踢。`/setidletimeout` 改完**写回这个文件**（官方 `Settings.update`） |
+| `enforce-whitelist` | bool | `false` | 白名单打开时，`/whitelist on` / `remove` / `reload` 之后踢掉不在名单上的在线玩家 |
+| `op-permission-level` | 整数 | `4` | `/op` 新建条目的权限等级，夹在 0..=4（官方 `PermissionLevel.byId` 的 CLAMP）；不是整数用 4 |
+| `chat-spam-threshold-seconds` | 整数（秒） | `10` | 聊天刷屏阈值：每条消息加 20、每刻减 1，累计到 `20 × 秒数` 就踢；不大于 0 表示不踢。OP 不踢 |
+| `command-spam-threshold-seconds` | 整数（秒） | `10` | 命令刷屏阈值，算法同上 |
+
+读配置文件启动时这些键一律生效，所以**命令行版和桌面版新开的服务器默认是生存模式**
+（官方默认），不再是创造模式；想要创造模式就写 `gamemode=creative`。
+`tools/probe.sh` 和 `tools/mc-bamboo-memprof/run.sh` 写的 `server.properties` 已经带上这一行。
+`ServerConfig::default()`（嵌入用法）不读这些键：难度 EASY、默认创造模式、没有出生点保护、
+`allow-flight` 关、不写回文件。
+
+出生点保护还没接到的官方调用点：水桶、玻璃瓶、刷怪蛋的射线落点（`level.mayInteract`），
+玩家射出的弹射物（营火、紫颂花、饰纹陶罐、滴水石锥、TNT 的 `projectile.mayInteract`），
+着火实体融化细雪 / 给炼药锅降水位，以及盔甲架、挂饰实体和坐垫。这些地方仍然只看世界边界。
 
 ### 世界生成相关的键
 
@@ -82,30 +115,37 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」（个别逻辑按官方默认值硬编码，例如聊天刷屏阈值按 10 秒算）。官方 26.3
-默认文件里有、Bamboo 还没实现的共 **55 个**（`IMPLEMENTED` 从 10 个增到 14 个：新增
-`level-seed` / `level-type` / `generator-settings` / `generate-structures`）。下面清单还多列了
-2 个旧版遗留键（`announce-player-achievements`、`resource-pack-hash`），官方 26.3 默认文件里
-已经没有、读到时按未知键原样保留，不算进这 55 个：
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 27 个（代码里的
+`IMPLEMENTED`），还没实现的共 **42 个**。另有 2 个旧版遗留键
+（`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
+读到时按未知键原样保留，不算进这 42 个。
 
-`allow-flight`、`enable-code-of-conduct`、`bug-report-link`、`force-gamemode`、
-`enforce-whitelist`、`difficulty`、`gamemode`、`management-server-enabled`、
-`management-server-host`、`management-server-port`、`management-server-secret`、
-`management-server-tls-enabled`、`management-server-tls-keystore`、
-`management-server-tls-keystore-password`、`management-server-allowed-origins`、
-`announce-player-achievements`、`enable-query`、`query.port`、`enable-rcon`、
-`rcon.port`、`rcon.password`、`hardcore`、`use-native-transport`、`spawn-protection`、
-`op-permission-level`、`function-permission-level`、`max-tick-time`、
-`max-chained-neighbor-updates`、`rate-limit`、`command-spam-threshold-seconds`、
-`chat-spam-threshold-seconds`、`simulation-distance`、`broadcast-rcon-to-ops`、
-`broadcast-console-to-ops`、`max-world-size`、`sync-chunk-writes`、
-`region-file-compression`、`enable-jmx-monitoring`、`enable-status`、
-`hide-online-players`、`entity-broadcast-range-percentage`、`text-filtering-config`、
-`text-filtering-version`、`resource-pack-id`、`resource-pack`、`resource-pack-sha1`、
-`resource-pack-hash`、`require-resource-pack`、`resource-pack-prompt`、
-`initial-enabled-packs`、`initial-disabled-packs`、`player-idle-timeout`、
-`status-heartbeat-interval`、`white-list`、`log-ips`、`pause-when-empty-seconds`、
-`accepts-transfers`。
+按原因分组：
+
+- **对应的功能 Bamboo 有，但这个键还没接**：
+  - `white-list`：白名单本身有（`/whitelist`），但官方 26.3 的默认值是 `true`。接上以后，
+    现有服务器目录（文件里已经写着 `white-list=true`）里所有不是 OP、也不在白名单上的玩家都进不来，
+    所以先不读，等用户决定。运行时仍由 `/whitelist on|off` 改，重启恢复关闭。
+  - `simulation-distance`：模拟距离现在是固定的 10 再和视距加一取小，`login` 包里发的是视距；
+    要接上得同时改票据表、自然刷怪半径和进服包。
+  - `entity-broadcast-range-percentage`：实体跟踪范围按实体类型的 `clientTrackingRange` 算，
+    没有乘这个百分比。
+  - `max-world-size`：世界边界的 `absoluteMaxSize` 固定 29999984。
+  - `max-chained-neighbor-updates`：邻居更新链上限固定 1000000（官方默认值）。
+  - `hide-online-players`：服务器列表回应里本来就没有玩家样本。
+  - `accepts-transfers`：transfer 握手一律拒绝。
+  - `log-ips`：日志由别的任务在改，这一轮不动。
+  - `sync-chunk-writes`、`region-file-compression`：存档写盘固定同步落盘、zlib 压缩。
+- **对应的功能 Bamboo 还没有**：
+  `function-permission-level`（没有函数）、`pause-when-empty-seconds`（没人时不暂停）、
+  `rate-limit`（没有包速率限制）、`max-tick-time`（没有看门狗）、
+  `initial-enabled-packs` / `initial-disabled-packs`（数据包选择）、
+  `resource-pack` / `resource-pack-id` / `resource-pack-sha1` / `require-resource-pack` /
+  `resource-pack-prompt`（不推送资源包）、`bug-report-link` / `enable-code-of-conduct`
+  （不发服务器链接和行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
+  `enable-query` / `query.port`（GameSpy4 查询）、`enable-rcon` / `rcon.port` / `rcon.password` /
+  `broadcast-rcon-to-ops`（RCON）、`management-server-*` 八个键和 `status-heartbeat-interval`
+  （管理服务器）、`enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。
 
 `management-server-secret` 官方是启动时随机生成的，Bamboo 不实现管理服务器，
 生成的文件里这一项是空的。键和值的转义照 Java `Properties.store`（`=`、`:`、
@@ -120,6 +160,8 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 
 照官方 `Settings.get` 的行为：
 
+- `difficulty` / `gamemode` / `op-permission-level` 的规则见上面「玩法相关的键」的表格；
+  写回时一律换成规范写法（难度和游戏模式写名字，权限等级写夹过的整数）。
 - 整数用 `Integer.parseInt`；解析不了就用默认值，并把这个默认值写回文件
   （例如 `view-distance=abc` 会变成 `view-distance=10`）。Bamboo 另外把
   `view-distance` 夹在 2..32，`server-port` 由 `TcpListener::bind` 检查。

@@ -218,17 +218,23 @@ pub(crate) fn on_land(region: &mut Region, id: PlayerId, impact: Landing) {
         blocks::FARMLAND | blocks::TURTLE_EGG => {
             let width = (body.max_x - body.min_x) as f32;
             let height = (body.max_y - body.min_y) as f32;
+            // 官方 `FarmlandBlock.fallOn` / `TurtleEggBlock.canDestroyEgg`：玩家踩踏只看
+            // 出生点保护。农田先取随机数再判保护；海龟蛋先判保护，受保护时不取随机数。
+            // Official `FarmlandBlock.fallOn` / `TurtleEggBlock.canDestroyEgg`: a
+            // player's trampling depends only on spawn protection. Farmland rolls
+            // before the check; turtle eggs check first and do not roll when protected.
+            let protected = crate::spawn_protection::protects(region, id, pos);
             let (mut level, ticks) = region.block_level();
             let mut world = World::new(&mut level, ticks);
-            // Bamboo 没有出生点保护，与玩家破坏入口一致。
-            // Bamboo has no spawn protection, as in the player block-breaking path.
             if state.is(blocks::FARMLAND) {
                 let roll = world.random().next_float();
-                if f64::from(roll) < distance - 0.5 && landing::can_trample_farmland(width, height)
+                if f64::from(roll) < distance - 0.5
+                    && !protected
+                    && landing::can_trample_farmland(width, height)
                 {
                     landing::turn_farmland_to_dirt(&mut world, pos, context, None);
                 }
-            } else {
+            } else if !protected {
                 landing::trample_turtle_egg(&mut world, pos, 3);
             }
             let effects = world.into_effects();
