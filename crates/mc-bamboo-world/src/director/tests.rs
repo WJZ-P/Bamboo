@@ -1489,3 +1489,168 @@ fn a_lost_chunk_without_a_ticket_is_forgotten() {
     assert_eq!(d.director.owner_at(other), Some(Owner::Pipeline));
     assert_eq!(newest_task_at(&d, other), before);
 }
+
+/// 一张只让 `pos` 到 `Full` 的强加载票。
+///
+/// A forced ticket that brings only `pos` to `Full`.
+fn full_ticket(pos: ChunkPos, add: bool) -> TicketOp {
+    let (ty, level) = (
+        crate::ticket::TicketType::Forced,
+        crate::ticket::FULL_CHUNK_LEVEL,
+    );
+    if add {
+        TicketOp::Add { ty, pos, level }
+    } else {
+        TicketOp::Remove { ty, pos, level }
+    }
+}
+
+/// 给 `pos` 挂票、读回一个改过的盒子、交付进 region。返回交付时的代数。
+///
+/// Ticket `pos`, read back an edited box and deliver it to the region.
+/// Returns the generation of the delivery.
+fn deliver_edited(d: &mut Deferred, pos: ChunkPos) -> u64 {
+    d.handle(Event::Tickets {
+        ops: vec![full_ticket(pos, true)],
+    });
+    let (id, generation) = d.task_at(pos);
+    d.tasks.remove(&id);
+    d.handle(Event::TaskDone {
+        id,
+        pos,
+        generation,
+        result: TaskResult::Decoded {
+            column: Fake(17),
+            status: ChunkStatus::Full,
+        },
+    });
+    d.handle(Event::Delivered {
+        region: crate::director::HOME_REGION,
+        pos,
+        generation,
+    });
+    generation
+}
+
+/// 撤掉 `pos` 的票、逗留到期、region 交回盒子。返回 `Returned` 这一步的效果。
+///
+/// Drop the ticket of `pos`, let the delay pass and have the region return the
+/// box. Returns the effects of the `Returned` step.
+fn return_edited(d: &mut Deferred, pos: ChunkPos, generation: u64) -> Vec<Effect<Fake>> {
+    d.handle(Event::Tickets {
+        ops: vec![full_ticket(pos, false)],
+    });
+    d.handle(Event::Tick { now_tick: 1 });
+    assert_eq!(d.director.owner_at(pos), Some(Owner::Reclaiming));
+    d.handle(Event::Returned {
+        pos,
+        generation,
+        column: Some(Fake(17)),
+    })
+}
+
+/// 效果里派出的、存 `pos` 的 `Save` 任务：`(任务编号, 代数, 快照序号)`。
+///
+/// The `Save` task for `pos` submitted in `effects`: `(task id, generation, seq)`.
+fn submitted_save(effects: &[Effect<Fake>], pos: ChunkPos) -> Option<(TaskId, u64, u64)> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Submit {
+            id,
+            generation,
+            task: Task::Save { pos: at, seq, .. },
+        } if *at == pos => Some((*id, *generation, *seq)),
+        _ => None,
+    })
+}
+
+/// 关服那一刻还排着没派出去的 `Save`（正式运行里是被相邻区块在途的 `features` 的写范围
+/// 挡着，这里用在途上限造出同样的「排着」）：关服不能把它连同盒子一起丢掉。以前
+/// `reclaim_all` 把每条记录的任务编号都清了，`Saving` 的记录也不例外，排着的 `Save` 在
+/// 下一次派单时被当成作废任务删掉，盒子里上次存盘以后的改动就没了。
+///
+/// A `Save` still queued at the moment of shutdown (in production it is held
+/// back by the write range of a neighbour's in-flight `features` task; the
+/// in-flight cap gives the same queued state here) must not be dropped with
+/// its box. `reclaim_all` used to clear the task id of every record, `Saving`
+/// ones included, so the queued `Save` was discarded as void at the next
+/// dispatch and the box's changes since its last save were gone.
+#[test]
+fn a_save_still_queued_at_shutdown_is_not_dropped() {
+    let mut d = Deferred::new(0);
+    let pos = ChunkPos::new(0, 0);
+    let generation = deliver_edited(&mut d, pos);
+    // 别处一个读盘任务占住唯一的在途名额：之后的 `Save` 只能排着。
+    // A read elsewhere takes the only in-flight slot, so the `Save` must queue.
+    d.handle(Event::Tickets {
+        ops: vec![full_ticket(ChunkPos::new(40, 0), true)],
+    });
+    d.director.config_mut().max_in_flight = 1;
+    let returned = return_edited(&mut d, pos, generation);
+    assert!(
+        submitted_save(&returned, pos).is_none(),
+        "前提：Save 还排着：{returned:?}"
+    );
+    assert_eq!(d.director.owner_at(pos), Some(Owner::Saving));
+
+    let effects = d.handle(Event::Shutdown);
+    let (id, generation, seq) =
+        submitted_save(&effects, pos).expect("关服时排着的 Save 要派出去，不能丢");
+    let effects = d.handle(Event::TaskDone {
+        id,
+        pos,
+        generation,
+        result: TaskResult::Saved {
+            seq,
+            column: Fake(17),
+        },
+    });
+    assert_eq!(
+        d.parked.get(&pos),
+        Some(&Fake(17)),
+        "存完的盒子停放着等写完：{effects:?}"
+    );
+}
+
+/// 收回来的盒子要存盘时，不能排在一长串被每玩家上限挡住的加载任务后面。`Save` 不占
+/// 玩家配额，可是一次派单最多只看 16 个被挡住的任务：离玩家远的 `Save`（卸载的区块都远）
+/// 排在这 16 个后面，只要玩家还在往新地方走、积压一直在，它就一直派不出去，盒子留在
+/// 内存里没写盘。
+///
+/// A reclaimed box that needs saving must not wait behind a long run of load
+/// tasks blocked by the per-player cap. A `Save` uses no player quota, but one
+/// dispatch pass looks at no more than 16 blocked tasks: a far `Save` (unloaded
+/// chunks are far) sorts after them and is never dispatched while the backlog
+/// lasts, which is as long as the player keeps moving into new chunks, leaving
+/// the box in memory and unwritten.
+#[test]
+fn a_save_is_not_starved_by_tasks_blocked_on_a_player_cap() {
+    use crate::director::priority::{DemandSnapshot, PlayerDemand};
+
+    let mut d = Deferred::new(0);
+    let far = ChunkPos::new(100, 0);
+    let generation = deliver_edited(&mut d, far);
+    // 一名玩家，同时只许一个加载任务在途；他周围 21 个区块等着读盘，20 个被上限挡住。
+    // One player allowed a single load in flight; 21 chunks around them wait
+    // for a read and 20 are blocked by the cap.
+    d.director.set_player_demand(DemandSnapshot::with_caps(
+        vec![PlayerDemand {
+            id: 1,
+            center: ChunkPos::new(0, 0),
+            direction: (0, 0),
+        }],
+        1,
+        100,
+    ));
+    d.handle(Event::Tickets {
+        ops: (-10..=10)
+            .map(|x| full_ticket(ChunkPos::new(x, 0), true))
+            .collect(),
+    });
+    assert_eq!(d.director.debug_state().pending().len(), 20, "20 个被挡住");
+
+    let returned = return_edited(&mut d, far, generation);
+    assert!(
+        submitted_save(&returned, far).is_some(),
+        "Save 要当场派出去，不等前面被挡住的加载任务：{returned:?}"
+    );
+}
