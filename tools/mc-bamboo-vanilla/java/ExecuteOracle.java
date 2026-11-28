@@ -124,6 +124,12 @@ public final class ExecuteOracle {
         // store 写回次数与值
         "execute store result score #total result run setblock 4 -60 6 stone",
         "execute store success score #total result run setblock 4 -60 6 stone",
+        // `/trigger` 的真实返回值给 `execute store result`（不是隐含的 1）
+        "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store result score #total result run trigger t add 5",
+        "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store result score #total result run trigger t set -7",
+        "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store result score #total result run trigger t",
+        // 乘客谓词：假世界里没有乘客，两边都判假、都不放下石头
+        "execute as @e[type=cow] at @s if predicate {type:\"entity_properties\",entity:\"this\",predicate:{passenger:{entity_type:\"minecraft:pig\"}}} run setblock ~ ~ ~ stone",
         "execute as @e[type=cow] at @s store success score #total result run setblock ~ ~ ~ stone",
         "execute as @e[type=cow] at @s store result score #total result run setblock ~ ~ ~ stone",
         // 条件失败时的返回值

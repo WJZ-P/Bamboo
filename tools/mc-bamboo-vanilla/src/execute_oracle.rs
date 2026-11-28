@@ -103,6 +103,14 @@ const SCENARIOS: &[&str] = &[
     "execute unless blocks 2 -60 2 2 -60 2 6 -60 6 masked run setblock 4 -60 6 stone",
     "execute store result score #total result run setblock 4 -60 6 stone",
     "execute store success score #total result run setblock 4 -60 6 stone",
+    // `/trigger` 的真实返回值给 `execute store result`。
+    // The real `/trigger` return value flows into `execute store result`.
+    "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store result score #total result run trigger t add 5",
+    "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store result score #total result run trigger t set -7",
+    "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store result score #total result run trigger t",
+    // 乘客谓词：假世界里没有乘客，两边都判假。
+    // Passenger predicate: the fake world has no passengers, so both sides test false.
+    "execute as @e[type=cow] at @s if predicate {type:\"entity_properties\",entity:\"this\",predicate:{passenger:{entity_type:\"minecraft:pig\"}}} run setblock ~ ~ ~ stone",
     "execute as @e[type=cow] at @s store success score #total result run setblock ~ ~ ~ stone",
     "execute as @e[type=cow] at @s store result score #total result run setblock ~ ~ ~ stone",
     "execute if score #total result matches 0 run setblock 4 -60 6 stone",
