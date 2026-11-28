@@ -118,6 +118,10 @@ impl BlockSource for ReadOnlyWorld<'_> {
         self.pvp && self.scoreboard.teams_allow_damage(attacker, target)
     }
 
+    fn teams_allow_damage(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
+        self.scoreboard.teams_allow_damage(attacker, target)
+    }
+
     fn inhabited_time(&self, chunk: ChunkPos) -> i64 {
         self.chunks.inhabited_time(chunk)
     }

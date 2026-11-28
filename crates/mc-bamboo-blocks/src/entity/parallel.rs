@@ -652,6 +652,10 @@ impl BlockView for ParallelBlockView<'_> {
         self.inner.players_can_harm(attacker, target)
     }
 
+    fn teams_allow_damage(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
+        self.inner.teams_allow_damage(attacker, target)
+    }
+
     fn sky_darken(&self) -> i32 {
         self.inner.sky_darken()
     }
