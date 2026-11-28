@@ -4242,4 +4242,27 @@ mod tests {
         assert_eq!(host.posted_reclaims(HOME_REGION), vec![held]);
         assert_eq!(host.posted_reclaims(91), vec![elsewhere]);
     }
+    /// Director 取消的任务不一定在计算池里：异步读盘在 IO 线程上，池子从没见过它的编号。
+    /// 这种取消不能在「已经交给池子、又被取消」的名单里留下条目：池子不会为它回执，条目
+    /// 永远没人清，玩家每次掉头（取消一批读盘）名单就长一截。
+    ///
+    /// A task the Director cancels is not always in the compute pool: an
+    /// async disk read lives on the IO thread and the pool never saw its id.
+    /// Such a cancel must leave nothing in the "handed to the pool, then
+    /// cancelled" set: the pool never replies for it, so the entry would never
+    /// be cleared and the set would grow with every batch of cancelled reads.
+    #[test]
+    fn cancelling_a_task_the_pool_never_had_leaves_no_bookkeeping() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        host.set_compute_threads(1);
+        assert!(host.pool.is_some(), "计算池起来了");
+        for id in 1..=100 {
+            host.cancel_compute(id);
+        }
+        assert!(
+            host.cancelled_compute.is_empty(),
+            "池子没见过的任务被取消以后留下了 {} 条记账",
+            host.cancelled_compute.len()
+        );
+    }
 }
