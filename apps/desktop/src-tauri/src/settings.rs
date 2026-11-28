@@ -467,6 +467,7 @@ impl ServerSettings {
             // the broadcast flag keeps the official default (true).
             broadcast_console_to_ops: true,
             console_enabled: false,
+            director_mode: defaults.director_mode,
         }
     }
 
