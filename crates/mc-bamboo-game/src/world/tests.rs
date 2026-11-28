@@ -312,6 +312,7 @@ impl Harness {
             chunk_worker_threads,
             crate::island::default_island_threads(),
             crate::island::default_islands(),
+            false,
         )
     }
 
@@ -322,7 +323,7 @@ impl Harness {
         root: &std::path::Path,
         threads: usize,
     ) -> Self {
-        Self::with_save(view_distance, root, 0, threads, true)
+        Self::with_save(view_distance, root, 0, threads, true, false)
     }
 
     /// 同上，另外显式指定驱动（齐步 / 分离），不看环境变量。
@@ -339,6 +340,28 @@ impl Harness {
             chunk_worker_threads,
             threads_for(island_drive),
             false,
+            false,
+        )
+    }
+
+    /// 同上，额外打开缺省关闭的 Director 线程开关（并强制 `assemble_in_pool`）。
+    /// 给「计算池 + Director 线程」逐字节对拍用。
+    ///
+    /// As above but with the default-off Director thread switch on (which also
+    /// forces `assemble_in_pool`). For "pool + Director thread" byte parity.
+    pub(crate) fn new_loaded_with_save_threads_drive_and_director(
+        view_distance: i32,
+        root: &std::path::Path,
+        chunk_worker_threads: usize,
+        island_drive: crate::island::IslandDrive,
+    ) -> Self {
+        Self::with_save(
+            view_distance,
+            root,
+            chunk_worker_threads,
+            threads_for(island_drive),
+            false,
+            true,
         )
     }
 
@@ -348,6 +371,7 @@ impl Harness {
         chunk_worker_threads: usize,
         island_threads: usize,
         islands: bool,
+        director_thread: bool,
     ) -> Self {
         let (inbox, receiver) = crate::inbound::channel();
         let config = WorldConfig {
@@ -356,6 +380,7 @@ impl Harness {
             chunk_worker_threads,
             island_threads,
             islands,
+            director_thread,
             ..Default::default()
         };
         let mut world = World::new(config, receiver);

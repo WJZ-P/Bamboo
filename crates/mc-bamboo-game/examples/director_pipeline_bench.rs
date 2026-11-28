@@ -24,6 +24,10 @@
 //!
 //! `--full-only --dump-entities PATH` exports entity NBT from delivered, non-ticking chunks.
 //!
+//! `--director-thread` (with `--s0 reply|paced`, mutually exclusive with `--s4`)
+//! lends the host to the Director thread during the wait windows, replacing
+//! `--s4` subtick dispatch; the world thread recalls it before each whole tick.
+//!
 //! `--assemble-in-pool` opens the default-off switch that moves final assembly
 //! into the compute pool; with it off the world-thread inline path is used.
 //!
@@ -99,6 +103,13 @@ struct Options {
     /// Assemble-in-pool switch (off by default): combined with `--s0` for
     /// byte-parity and throughput comparisons.
     assemble_in_pool: bool,
+    /// Director 线程（缺省关）：`--s0` 驱动的等待窗口里把宿主借给 Director 线程，
+    /// 代替 `--s4` 的子刻续派。和 `--s4` 互斥。
+    ///
+    /// Director thread (off by default): lend the host to the Director thread
+    /// during the `--s0` wait windows, replacing `--s4` subtick dispatch.
+    /// Mutually exclusive with `--s4`.
+    director_thread: bool,
     #[cfg(feature = "pipeline-bench")]
     s0: Option<pipeline_s0::Mode>,
     #[cfg(feature = "pipeline-bench")]
@@ -124,6 +135,7 @@ impl Options {
             full_only: false,
             s4: false,
             assemble_in_pool: false,
+            director_thread: false,
             #[cfg(feature = "pipeline-bench")]
             s0: None,
             #[cfg(feature = "pipeline-bench")]
@@ -163,6 +175,7 @@ impl Options {
                 "--full-only" => options.full_only = true,
                 "--s4" => options.s4 = true,
                 "--assemble-in-pool" => options.assemble_in_pool = true,
+                "--director-thread" => options.director_thread = true,
                 #[cfg(feature = "pipeline-bench")]
                 "--paced-load-us" => options.paced_load_us = value().parse().expect("microseconds"),
                 #[cfg(feature = "pipeline-bench")]
@@ -213,6 +226,16 @@ impl Options {
         );
         #[cfg(feature = "pipeline-bench")]
         assert!(
+            !options.director_thread || options.s0.is_some(),
+            "--director-thread requires --s0 reply|paced"
+        );
+        #[cfg(feature = "pipeline-bench")]
+        assert!(
+            !(options.s4 && options.director_thread),
+            "--director-thread replaces --s4; they are mutually exclusive"
+        );
+        #[cfg(feature = "pipeline-bench")]
+        assert!(
             options.paced_load_us == 0 || matches!(options.s0, Some(pipeline_s0::Mode::Paced)),
             "--paced-load-us requires --s0 paced"
         );
@@ -223,6 +246,11 @@ impl Options {
         );
         #[cfg(not(feature = "pipeline-bench"))]
         assert!(!options.s4, "--s4 requires the pipeline-bench feature");
+        #[cfg(not(feature = "pipeline-bench"))]
+        assert!(
+            !options.director_thread,
+            "--director-thread requires the pipeline-bench feature"
+        );
         options
     }
 }
@@ -402,6 +430,7 @@ fn main() {
             },
             s4_subtick_dispatch: options.s4,
             assemble_in_pool: options.assemble_in_pool,
+            director_thread: options.director_thread,
             ..WorldConfig::default()
         };
         #[cfg(feature = "pipeline-bench")]
@@ -467,6 +496,7 @@ fn main() {
                 pipeline_s0::Schedule {
                     mode,
                     s4: options.s4,
+                    director_thread: options.director_thread,
                     tick_load: Duration::from_micros(options.paced_load_us),
                 },
             );

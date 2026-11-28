@@ -4858,4 +4858,90 @@ mod tests {
             "no residue in the seven tables after the reply"
         );
     }
+
+    /// 外发簿顺序：Director 线程窗口里产生的 `ToRegion` 效果只记在簿里，邮筒看不到；
+    /// 世界线程下一次 `poll_io` 开头才按产生顺序重放，排在这一刻票变化自己产生的信之前。
+    ///
+    /// Ledger order: `ToRegion` effects produced in a Director window are only
+    /// recorded in the ledger, invisible to the mailbox. The next `poll_io`
+    /// replays them in production order at its start, ahead of the letters this
+    /// tick's ticket change produces.
+    #[test]
+    fn director_ledger_replays_in_order_at_the_next_poll_io() {
+        use mc_bamboo_world::director::TicketOp;
+
+        let pos_a = ChunkPos::new(3, 4);
+        let pos_b = ChunkPos::new(9, 9);
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        let deliver = |pos| RegionMessage::Deliver {
+            region: HOME_REGION,
+            pos,
+            generation: 0,
+            column: Box::new(RegionColumn::from_template()),
+            desired: Desired::UNLOADED,
+        };
+
+        // 模拟 Director 窗口：交付和收回按产生顺序进外发簿，不当场投递。
+        // Simulate a Director window: a delivery and a reclaim enter the ledger
+        // in production order, not posted on the spot.
+        host.outbound.push(OutboundRecord {
+            message: deliver(pos_a),
+            owners: Vec::new(),
+        });
+        host.outbound.push(OutboundRecord {
+            message: RegionMessage::Reclaim {
+                region: HOME_REGION,
+                positions: vec![(pos_b, 0)],
+            },
+            owners: Vec::new(),
+        });
+        assert!(
+            !host.has_posted_delivery(pos_a),
+            "before replay the delivery must not be in the mailbox"
+        );
+        assert!(host.posts.is_empty(), "the mailbox is empty before replay");
+
+        // 世界线程下一次进宿主（poll_io）：开头重放外发簿，这两封信才进邮筒。
+        // The world thread's next host entry (poll_io) replays the ledger at its
+        // start; only then do the two letters reach the mailbox.
+        host.poll_io(&mut IslandAccess::Away);
+        assert!(
+            host.has_posted_delivery(pos_a),
+            "the delivery appears after the next poll_io"
+        );
+
+        // 同一刻稍后的票变化（tickets）产生一条新的交付信；Away 让信留在 posts
+        // 里，便于逐条核对：外发簿两条在前且保持顺序，票变化的信排在后面。
+        // A later ticket change produces a fresh delivery; Away keeps the
+        // letters in `posts` so we can assert the ledger letters come first,
+        // in order, and the ticket letter follows.
+        host.tickets(
+            &mut IslandAccess::Away,
+            vec![TicketOp::Forced {
+                pos: pos_b,
+                forced: true,
+            }],
+        );
+        let posted = &host.posts[&HOME_REGION];
+        assert!(
+            matches!(posted[0], Posted::Deliver { pos, .. } if pos == pos_a),
+            "first is the ledger's delivery"
+        );
+        assert!(
+            matches!(posted[1], Posted::Reclaim(_)),
+            "second is the ledger's reclaim, in production order"
+        );
+        // 这次票变化的信（等级变化 + 一大片交付）都排在两条重放信之后，
+        // 其中也包含 pos_b 的交付。
+        // Every letter this ticket change produces (a level change and a
+        // batch of deliveries) comes after the two replayed ones, pos_b's
+        // delivery included.
+        assert!(
+            posted
+                .iter()
+                .skip(2)
+                .any(|letter| matches!(letter, Posted::Deliver { pos, .. } if *pos == pos_b)),
+            "this tick's ticket letter comes after the replayed ones"
+        );
+    }
 }
