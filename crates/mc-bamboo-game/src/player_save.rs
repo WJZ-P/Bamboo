@@ -80,13 +80,14 @@ pub fn game_mode_from_id(id: i32) -> GameMode {
 }
 
 /// 磁盘槽位 → Bamboo 菜单槽位，和 `PlayerData::menu_to_disk` 互逆。
-/// 0..8 快捷栏、9..35 背包、36..39 盔甲（逆序）、40 副手。
+/// 0..8 快捷栏、9..35 背包；盔甲和副手不在 `Inventory` 里，走 `equipment`。
+///
+/// 0..8 hotbar, 9..35 main inventory; armour and the offhand are not part of
+/// `Inventory` and travel in `equipment`.
 fn disk_to_menu(disk: i32) -> Option<usize> {
     match disk {
         0..=8 => Some(36 + disk as usize),
         9..=35 => Some(disk as usize),
-        36..=39 => Some(44 - disk as usize),
-        40 => Some(45),
         _ => None,
     }
 }
@@ -157,6 +158,22 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         .value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
     player.health.restore(data, max_health);
     player.environment.restore(data);
+    // `LivingEntity.readAdditionalSaveData`：`equipment` 的头、胸、腿、脚在菜单槽
+    // 5..8，副手在 45。
+    // `LivingEntity.readAdditionalSaveData`: `equipment`'s head, chest, legs and
+    // feet sit in menu slots 5..8 and the offhand in 45.
+    let worn = &data.equipment;
+    for (menu, stack) in [
+        (5, &worn.head),
+        (6, &worn.chest),
+        (7, &worn.legs),
+        (8, &worn.feet),
+        (45, &worn.offhand),
+    ] {
+        if let Some(slot) = player.inventory.slots.get_mut(menu) {
+            *slot = stack.clone();
+        }
+    }
     player.experience = Experience {
         level: data.xp_level,
         total: data.xp_total,

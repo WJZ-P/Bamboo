@@ -116,6 +116,12 @@ pub struct PlayerData {
     ///
     /// Vanilla `LivingEntity.active_effects`: the list is omitted when empty.
     pub active_effects: Option<Tag>,
+    /// `LivingEntity.equipment`：盔甲和副手，官方存在 `equipment` 复合标签里
+    /// （`EntityEquipment.CODEC`），不在 `Inventory` 里。
+    ///
+    /// `LivingEntity.equipment`: armour and the offhand item. Vanilla keeps them in
+    /// the `equipment` compound (`EntityEquipment.CODEC`), not in `Inventory`.
+    pub equipment: Equipment,
     /// `ServerPlayer.saveEnderPearls` 的 `ender_pearls` childrenList：每项是
     /// `ThrownEnderpearl.save()` 的整份实体 NBT，外加 `ender_pearl_dimension`。
     /// 空表时官方不写这个键。
@@ -154,6 +160,123 @@ pub struct PlayerData {
     ///
     /// 例如 `abilities/bamboo:extra`。重新编码时按键名合并回去。
     pub nested_preserved: Vec<(String, Tag)>,
+}
+
+/// 玩家的 `EntityEquipment`：四件盔甲和副手。`preserved` 是别的装备槽
+/// （`body`、`saddle`、`mainhand`），原样写回。
+///
+/// A player's `EntityEquipment`: four armour pieces and the offhand. `preserved`
+/// holds the other slots (`body`, `saddle`, `mainhand`), written back verbatim.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Equipment {
+    pub head: ItemStack,
+    pub chest: ItemStack,
+    pub legs: ItemStack,
+    pub feet: ItemStack,
+    pub offhand: ItemStack,
+    pub preserved: Vec<(String, Tag)>,
+}
+
+/// 旧版 Bamboo 写装备用到的最后一个 `Inventory` 槽位之后的下标。
+/// One past the last `Inventory` slot older Bamboo saves used for equipment.
+const LEGACY_EQUIPMENT_END: usize = 41;
+
+impl Equipment {
+    /// `EquipmentSlot` 的名字和对应的字段，按官方枚举的先后。
+    fn slots(&self) -> [(&'static str, &ItemStack); 5] {
+        [
+            ("offhand", &self.offhand),
+            ("feet", &self.feet),
+            ("legs", &self.legs),
+            ("chest", &self.chest),
+            ("head", &self.head),
+        ]
+    }
+
+    fn slot_mut(&mut self, name: &str) -> Option<&mut ItemStack> {
+        Some(match name {
+            "offhand" => &mut self.offhand,
+            "feet" => &mut self.feet,
+            "legs" => &mut self.legs,
+            "chest" => &mut self.chest,
+            "head" => &mut self.head,
+            _ => return None,
+        })
+    }
+
+    /// `EntityEquipment.CODEC` 的写方向：空物品不写；全空时返回 `None`，不写键。
+    ///
+    /// The write side of `EntityEquipment.CODEC`: empty stacks are skipped, and an
+    /// empty map yields `None` so the key is omitted.
+    fn tag(&self) -> Option<Tag> {
+        let mut entries = Vec::new();
+        for (name, stack) in self.slots() {
+            if stack.is_empty() {
+                continue;
+            }
+            if let Ok(item) = slots::encode_item(stack) {
+                entries.push((name.to_owned(), item));
+            }
+        }
+        for (key, value) in &self.preserved {
+            if !entries.iter().any(|(own, _)| own == key) {
+                entries.push((key.clone(), value.clone()));
+            }
+        }
+        (!entries.is_empty()).then_some(Tag::Compound(entries))
+    }
+
+    /// 读方向：官方 `ValueInput.read` 出错时取 codec 的部分结果，所以一件解不开
+    /// 只丢那一件并记问题，其余照常。
+    ///
+    /// The read side: vanilla `ValueInput.read` keeps the codec's partial result,
+    /// so one undecodable piece is dropped and reported while the rest load.
+    fn decode(tag: &Tag, problems: &mut Vec<slots::ItemProblem>) -> Self {
+        let mut out = Self::default();
+        let Tag::Compound(entries) = tag else {
+            problems.push(slots::ItemProblem {
+                index: 0,
+                message: "equipment is not a compound tag, reading it as empty".to_owned(),
+            });
+            return out;
+        };
+        for (index, (key, value)) in entries.iter().enumerate() {
+            let Some(slot) = out.slot_mut(key) else {
+                out.preserved.push((key.clone(), value.clone()));
+                continue;
+            };
+            match slots::decode_item(value) {
+                Ok(stack) => *slot = stack,
+                Err(error) => problems.push(slots::ItemProblem {
+                    index,
+                    message: format!("equipment.{key}: {error}"),
+                }),
+            }
+        }
+        out
+    }
+
+    /// 旧版 Bamboo 的 `Inventory` 槽位 36..40：脚、腿、胸、头、副手。
+    ///
+    /// Older Bamboo `Inventory` slots 36..40: feet, legs, chest, head, offhand.
+    fn from_legacy_inventory(inventory: Option<&Tag>) -> Self {
+        let mut out = Self::default();
+        let Some(tag) = inventory else {
+            return out;
+        };
+        for item in slots::decode_list(tag, LEGACY_EQUIPMENT_END).items {
+            let slot = match item.slot {
+                36 => &mut out.feet,
+                37 => &mut out.legs,
+                38 => &mut out.chest,
+                39 => &mut out.head,
+                40 => &mut out.offhand,
+                _ => continue,
+            };
+            *slot = item.stack;
+        }
+        out
+    }
 }
 
 /// 官方 `Abilities$Packed.CODEC` 的七个字段。
@@ -246,6 +369,7 @@ impl Default for PlayerData {
             food_exhaustion: 0.0,
             attributes: None,
             active_effects: None,
+            equipment: Equipment::default(),
             ender_pearls: Vec::new(),
             root_vehicle: None,
             shoulder_left: None,
@@ -297,6 +421,7 @@ const KNOWN_KEYS: &[&str] = &[
     "foodExhaustionLevel",
     "attributes",
     "active_effects",
+    "equipment",
     "ender_pearls",
     "RootVehicle",
     "ShoulderEntityLeft",
@@ -441,6 +566,10 @@ impl PlayerData {
         if let Some(list) = &self.active_effects {
             push(&mut root, "active_effects", list.clone());
         }
+        // `LivingEntity.addAdditionalSaveData`：`!equipment.isEmpty()` 才写。
+        if let Some(tag) = self.equipment.tag() {
+            push(&mut root, "equipment", tag);
+        }
         // `saveEnderPearls`：空集合不写键；每项都带自己的 `ender_pearl_dimension`。
         if !self.ender_pearls.is_empty() {
             push(
@@ -575,6 +704,15 @@ impl PlayerData {
         data.inventory = match inventory {
             Some(tag) => decode_items(&tag, INVENTORY_SLOTS, &mut data.problems).items,
             None => Vec::new(),
+        };
+        data.equipment = match field_of(entries, "equipment") {
+            Some(tag) => Equipment::decode(tag, &mut data.problems),
+            // 旧版 Bamboo 把装备写在 `Inventory` 的 36..40：没有 `equipment` 键时
+            // 从那里接回来，免得已有存档里的盔甲丢掉。官方不会写这几个槽位。
+            // Older Bamboo saves put equipment in `Inventory` slots 36..40: without
+            // an `equipment` key it is recovered from there so existing saves keep
+            // their armour. Vanilla never writes those slots.
+            None => Equipment::from_legacy_inventory(field_of(entries, "Inventory")),
         };
         data.ender_items = match ender {
             Some(tag) => decode_items(&tag, ENDER_CHEST_SLOTS, &mut data.problems).items,
@@ -919,12 +1057,28 @@ impl PlayerData {
         data.xp_total = parts.xp_total;
         data.xp_seed = parts.xp_seed;
         data.score = parts.score;
-        // 菜单槽 5..8 是装备，9..35 是背包，36..44 是快捷栏，45 是副手。
-        // 官方 `Inventory.items` 的顺序是快捷栏 0..8、背包 9..35、装备 36..39、副手 40。
+        // 菜单槽 5..8 是头、胸、腿、脚，9..35 是背包，36..44 是快捷栏，45 是副手。
+        // 官方 `Inventory.items` 只有快捷栏 0..8 和背包 9..35；装备和副手在
+        // `LivingEntity.equipment` 里。
+        // Menu slots 5..8 are head, chest, legs, feet; 9..35 the main inventory;
+        // 36..44 the hotbar; 45 the offhand. Vanilla `Inventory.items` holds only
+        // the hotbar and main inventory; equipment lives in `LivingEntity.equipment`.
         const MENU_SLOTS: usize = 46;
         let mut inventory = Vec::new();
         for (menu, stack) in parts.menu_slots.iter().enumerate().take(MENU_SLOTS) {
             if stack.is_empty() {
+                continue;
+            }
+            let worn = match menu {
+                5 => Some(&mut data.equipment.head),
+                6 => Some(&mut data.equipment.chest),
+                7 => Some(&mut data.equipment.legs),
+                8 => Some(&mut data.equipment.feet),
+                45 => Some(&mut data.equipment.offhand),
+                _ => None,
+            };
+            if let Some(worn) = worn {
+                *worn = stack.clone();
                 continue;
             }
             let Some(slot) = menu_to_disk(menu) else {
@@ -975,15 +1129,14 @@ pub struct RuntimeParts<'a> {
 }
 
 fn menu_to_disk(slot: usize) -> Option<i32> {
-    // 官方 `Inventory.items` 的下标：0..8 快捷栏、9..35 背包、36..39 盔甲、40 副手。
+    // 官方 `Inventory.items` 的下标：0..8 快捷栏、9..35 背包。
     // Bamboo 的 `InventoryMenu` 槽位：`menu_slot(i)` 把 0..8 挪到 36..44，
-    // 9..35 原样，5..8 是盔甲（逆序），45 是副手，0..4 是合成格不存。
+    // 9..35 原样；0..4 是合成格不存，5..8 和 45 是装备，走 `equipment`。
+    // Vanilla `Inventory.items`: 0..8 hotbar, 9..35 main. Menu slots 0..4 are the
+    // crafting grid (not saved); 5..8 and 45 are equipment and go to `equipment`.
     let disk = match slot {
-        1..=4 => return None, // 合成输入
-        5..=8 => 36 + (8 - slot),
         9..=35 => slot,
         36..=44 => slot - 36,
-        45 => 40,
         _ => return None,
     };
     Some(disk as i32)
