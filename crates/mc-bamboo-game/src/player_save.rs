@@ -20,6 +20,51 @@ use mc_bamboo_storage::player_data::{PlayerData, RuntimeParts};
 
 use crate::{experience::Experience, player::Player};
 
+/// 读盘带来、Bamboo 运行时没有建模的存档内容。存盘是从运行时状态重新造一份
+/// `PlayerData`，这些东西不跟着玩家走的话，官方世界里的床重生点（`respawn`）、
+/// 配方书（`recipeBook`）、`seenCredits` 等在 Bamboo 第一次存盘时就没了。
+///
+/// Saved content loaded from disk that Bamboo has no runtime model for. A save
+/// rebuilds `PlayerData` from runtime state, so unless these travel with the
+/// player a vanilla world loses the bed respawn point (`respawn`), the recipe
+/// book (`recipeBook`), `seenCredits` and the like on Bamboo's first save.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CarriedSave {
+    preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
+    nested_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
+    equipment_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
+    seen_credits: bool,
+    previous_game_type: Option<i32>,
+    warden_spawn_tracker: mc_bamboo_storage::player_data::WardenSpawnTracker,
+    spawn_extra_particles_on_fall: bool,
+}
+
+impl CarriedSave {
+    fn of(data: &PlayerData) -> Self {
+        Self {
+            preserved: data.preserved.clone(),
+            nested_preserved: data.nested_preserved.clone(),
+            equipment_preserved: data.equipment.preserved.clone(),
+            seen_credits: data.seen_credits,
+            previous_game_type: data.previous_game_type,
+            warden_spawn_tracker: data.warden_spawn_tracker,
+            spawn_extra_particles_on_fall: data.spawn_extra_particles_on_fall,
+        }
+    }
+
+    fn write(&self, data: &mut PlayerData) {
+        data.preserved.clone_from(&self.preserved);
+        data.nested_preserved.clone_from(&self.nested_preserved);
+        data.equipment
+            .preserved
+            .clone_from(&self.equipment_preserved);
+        data.seen_credits = self.seen_credits;
+        data.previous_game_type = self.previous_game_type;
+        data.warden_spawn_tracker = self.warden_spawn_tracker;
+        data.spawn_extra_particles_on_fall = self.spawn_extra_particles_on_fall;
+    }
+}
+
 /// 从一名在线玩家造出要存档的 `PlayerData`。
 pub fn runtime_player_data(player: &Player) -> PlayerData {
     let position = player.position();
@@ -38,6 +83,7 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         xp_seed: player.enchantment_seed,
         score: player.score,
     });
+    player.carried_save.write(&mut data);
     data.fall_flying = player.sync.is_fall_flying();
     player.health.save(&mut data);
     player.environment.save(&mut data);
@@ -150,6 +196,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         .as_ref()
         .map(mc_bamboo_blocks::entity::mob::nbt::read_effects_tag)
         .unwrap_or_default();
+    player.carried_save = CarriedSave::of(data);
     player.inventory.selected = data.selected_item_slot.clamp(0, 8) as u8;
     for item in &data.inventory {
         if let Some(menu) = disk_to_menu(item.slot)
