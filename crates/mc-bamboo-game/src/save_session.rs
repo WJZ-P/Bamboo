@@ -677,6 +677,163 @@ mod tests {
         assert_eq!(session.level().last_played, 1234);
     }
 
+    /// 存档里 Bamboo 没有运行时状态的字段，存盘时按读进来的值写回，和官方
+    /// `PrimaryLevelData` 一样（`LevelSettings.parse` 读进来的设置原样留着）：
+    /// `level.dat` 的 hardcore、allowCommands、LevelName、数据包和特性列表、
+    /// 服务器品牌、版本历史、单人 UUID，`world_gen_settings.dat` 整份，
+    /// 以及 `game_rules.dat` 里默认特性没开的规则。
+    ///
+    /// Fields Bamboo has no runtime state for are written back as they were loaded,
+    /// as vanilla's `PrimaryLevelData` keeps what `LevelSettings.parse` read:
+    /// hardcore, allowCommands, LevelName, data packs and features, server brands,
+    /// version history and the single-player UUID in `level.dat`, the whole
+    /// `world_gen_settings.dat`, and rules in `game_rules.dat` that the default
+    /// feature set leaves disabled.
+    #[test]
+    fn unmodelled_saved_fields_survive_a_load_and_save() {
+        use mc_bamboo_data::version::DATA_VERSION;
+        use mc_bamboo_nbt::Tag;
+        use mc_bamboo_storage::{
+            level_dat::{DataPacks, DifficultySettings},
+            world_dir::{read_saved_data, save_level_data, write_saved_data_at},
+        };
+
+        let tmp = TempDir::new("unmodelled");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let original = LevelData {
+            level_name: "Old Name".to_owned(),
+            allow_commands: true,
+            difficulty: DifficultySettings {
+                difficulty: "hard".to_owned(),
+                hardcore: true,
+                locked: true,
+            },
+            server_brands: vec!["fabric".to_owned()],
+            was_modded: true,
+            removed_features: vec!["minecraft:trade_rebalance".to_owned()],
+            version_history: vec![DATA_VERSION - 7],
+            data_packs: Some(DataPacks {
+                enabled: vec!["vanilla".to_owned(), "file/pack".to_owned()],
+                disabled: vec!["bundle".to_owned()],
+            }),
+            enabled_features: vec![
+                "minecraft:vanilla".to_owned(),
+                "minecraft:minecart_improvements".to_owned(),
+            ],
+            singleplayer_uuid: Some([1, 2, 3, 4]),
+            ..LevelData::default()
+        };
+        save_level_data(&dir, &original).unwrap();
+        let gen_path = dir.saved_data("minecraft:world_gen_settings");
+        let world_gen = Tag::Compound(vec![
+            ("bonus_chest".to_owned(), Tag::Byte(1)),
+            ("seed".to_owned(), Tag::Long(42)),
+            ("generate_structures".to_owned(), Tag::Byte(1)),
+            (
+                "dimensions".to_owned(),
+                Tag::Compound(vec![
+                    (
+                        "minecraft:overworld".to_owned(),
+                        Tag::Compound(vec![
+                            (
+                                "type".to_owned(),
+                                Tag::String("minecraft:overworld".to_owned()),
+                            ),
+                            (
+                                "generator".to_owned(),
+                                Tag::Compound(vec![
+                                    ("type".to_owned(), Tag::String("minecraft:noise".to_owned())),
+                                    (
+                                        "biome_source".to_owned(),
+                                        Tag::Compound(vec![
+                                            (
+                                                "type".to_owned(),
+                                                Tag::String("minecraft:fixed".to_owned()),
+                                            ),
+                                            (
+                                                "biome".to_owned(),
+                                                Tag::String("minecraft:plains".to_owned()),
+                                            ),
+                                        ]),
+                                    ),
+                                    (
+                                        "settings".to_owned(),
+                                        Tag::String("minecraft:overworld".to_owned()),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "minecraft:the_nether".to_owned(),
+                        Tag::Compound(vec![(
+                            "type".to_owned(),
+                            Tag::String("minecraft:the_nether".to_owned()),
+                        )]),
+                    ),
+                ]),
+            ),
+        ]);
+        write_saved_data_at(&gen_path, &world_gen).unwrap();
+        let rules_path = dir.saved_data("minecraft:game_rules");
+        write_saved_data_at(
+            &rules_path,
+            &Tag::Compound(vec![
+                ("minecraft:random_tick_speed".to_owned(), Tag::Int(7)),
+                ("minecraft:max_minecart_speed".to_owned(), Tag::Int(20)),
+            ]),
+        )
+        .unwrap();
+
+        {
+            let (mut session, source) = SaveSession::open(&tmp.0).unwrap();
+            assert_eq!(source, LevelSource::Primary);
+            let mut global = Global::default();
+            let mut region = crate::region::Region::new(2, 20, false);
+            crate::save_data::apply_level_data(global.state_mut(), session.level());
+            session
+                .startup()
+                .apply(&mut global, &mut region, session.level().time);
+            let index = mc_bamboo_data::gamerules::find("minecraft:random_tick_speed").unwrap();
+            assert_eq!(global.rules().int(index), 7, "the rest of the file still loads");
+            session.save_all(&global, 99).unwrap();
+            session.close();
+        }
+
+        let saved = mc_bamboo_storage::world_dir::load_level_data(&dir).data;
+        assert!(saved.difficulty.hardcore, "hardcore");
+        assert!(saved.difficulty.locked, "difficulty lock");
+        assert_eq!(saved.difficulty.difficulty, "hard");
+        assert!(saved.allow_commands, "allowCommands");
+        assert_eq!(saved.level_name, "Old Name");
+        assert_eq!(saved.data_packs, original.data_packs);
+        assert_eq!(saved.enabled_features, original.enabled_features);
+        assert_eq!(saved.removed_features, original.removed_features);
+        assert_eq!(
+            saved.server_brands,
+            vec!["fabric".to_owned(), "vanilla".to_owned()],
+            "setModdedInfo adds vanilla to the known brands"
+        );
+        assert!(saved.was_modded, "wasModded |= false keeps true");
+        assert_eq!(saved.version_history, vec![DATA_VERSION - 7, DATA_VERSION]);
+        assert_eq!(saved.singleplayer_uuid, Some([1, 2, 3, 4]));
+        assert_eq!(
+            read_saved_data(&dir, "minecraft:world_gen_settings"),
+            Some(world_gen)
+        );
+        let rules = read_saved_data(&dir, "minecraft:game_rules").unwrap();
+        let rule = |name: &str| match &rules {
+            Tag::Compound(entries) => entries
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone()),
+            _ => None,
+        };
+        assert_eq!(rule("minecraft:random_tick_speed"), Some(Tag::Int(7)));
+        assert_eq!(rule("minecraft:max_minecart_speed"), Some(Tag::Int(20)));
+    }
+
     /// `/data modify storage` 写下的标签必须跨重启存活：文件名、NBT 信封和
     /// `contents` 结构都按官方 `CommandStorage` / `SavedDataStorage`。
     #[test]
