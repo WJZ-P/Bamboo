@@ -631,12 +631,20 @@ impl World {
         // level is created; the parsed worldgen data and the shared generator are
         // built along with them so the first thread to need them (an island's tick
         // thread above all) no longer pays for it.
-        if config.warm_up_worldgen
-            && !infinite_flat
-            && !world_gen.level_type.is_flat()
-            && world_gen.generate_structures
-        {
-            crate::worldgen_structures::warm_up_in_background(&world_gen);
+        if config.warm_up_worldgen && !infinite_flat && !world_gen.level_type.is_flat() {
+            // 解析好的世界生成数据当场装好（官方也是开服时同步装完注册表）：海平面、
+            // 落脚点搜索都读它，放到后台的话头一个读它的 tick 线程会等在这把锁上
+            // （调试构建实测 3 到 6 秒）。
+            // The parsed worldgen data is loaded right here (vanilla also loads its
+            // registries synchronously at start): the sea level and the landing
+            // search read it, and left to the background the first tick thread to
+            // read it would wait on its lock (3 to 6 s measured in a debug build).
+            if let Err(error) = mc_bamboo_worldgen::Worldgen::shared() {
+                tracing::error!(%error, "could not load the world generation data");
+            }
+            if world_gen.generate_structures {
+                crate::worldgen_structures::warm_up_in_background(&world_gen);
+            }
         }
         // 全新世界（没有 level.dat）按官方 `MinecraftServer.setInitialSpawn` 选出生点；
         // 读档时用存档里的出生点（已由 `apply_level_data` 套回）。超平坦保持不变。
