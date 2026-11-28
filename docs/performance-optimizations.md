@@ -4516,6 +4516,7 @@ NBT 对 main 逐字节相同；`outer_feature_spill_changes_light_at_target_edge
 ---
 
 ## 32. S0 世界线程实测：区分做事、空队列与 50 ms 派活节奏（2026-11-27）
+n> 后续设计：[Director 线程（S4 改法 D）](director-thread-design.md)。
 
 ### 32.1 口径
 
