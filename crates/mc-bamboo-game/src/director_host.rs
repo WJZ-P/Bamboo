@@ -199,7 +199,7 @@ pub(crate) struct DirectorHost {
     /// each tick (with one island that is the total). 放在堆上：剖析器有几十 KB，
     /// 调试构建按值搬 `World` 时不该再多占一份栈。
     /// Boxed: a profiler is tens of KB and debug builds move `World` by value.
-    pub(crate) profiler: Box<Profiler>,
+    profiler: Box<Profiler>,
     /// 和 Director 同一份玩家需求快照，岛收信时排交付顺序用；共享，换快照才复制。
     ///
     /// The same player-demand snapshot as the Director's, shared with the island
@@ -534,6 +534,18 @@ impl DirectorHost {
         if let Some(io) = &self.io {
             io.set_wake(thread);
         }
+    }
+
+    /// 主控的剖析器（每刻末尾世界线程把宿主记的子段并进报告）。字段本身是私有的：
+    /// 世界线程只能经这个带占位检查的入口拿到它，借出窗口里不会悄悄读到空盒子的那份。
+    ///
+    /// The master's profiler (the world thread folds the host's sub-phases into
+    /// the report at the end of each tick). The field itself is private: the
+    /// world thread reaches it only through this checked entry, so it can never
+    /// silently read the placeholder's copy inside a lend window.
+    pub(crate) fn profiler_mut(&mut self) -> &mut Profiler {
+        self.assert_real_host();
+        &mut self.profiler
     }
 
     /// 有没有计算池（Director 线程模式要求有一个）。
@@ -5203,6 +5215,83 @@ mod tests {
                 let _ = placeholder.posted_len();
             }))
             .is_err()
+        );
+    }
+
+    /// 结构性守卫：扫本文件的源码，`impl DirectorHost` 里每个带 `self` 的非私有方法
+    /// 第一条语句都必须是 `self.assert_real_host()`（`is_placeholder` 除外），结构体也
+    /// 不许有世界线程能绕过检查直接碰的非私有字段（只有测试读的两项除外）。以后新加
+    /// 入口忘了检查，这条测试会点名。
+    ///
+    /// Structural guard: scan this file's source. Every non-private method with
+    /// a `self` receiver in `impl DirectorHost` must start with
+    /// `self.assert_real_host()` (`is_placeholder` excepted), and the struct
+    /// must expose no non-private field the world thread could touch around the
+    /// check (two test-only fields excepted). A new entry point that forgets
+    /// the check is named by this test.
+    #[test]
+    fn every_host_entry_point_checks_the_placeholder() {
+        const TEST_ONLY_FIELDS: [&str; 2] = ["pooled_kinds", "save_queue"];
+        let lines: Vec<&str> = include_str!("director_host.rs").lines().collect();
+        let struct_at = lines
+            .iter()
+            .position(|line| line.starts_with("pub(crate) struct DirectorHost {"))
+            .expect("struct found");
+        let impl_at = lines
+            .iter()
+            .position(|line| *line == "impl DirectorHost {")
+            .expect("impl found");
+        let mut open_fields = Vec::new();
+        for line in &lines[struct_at + 1..] {
+            if *line == "}" {
+                break;
+            }
+            if let Some(rest) = line.strip_prefix("    pub") {
+                let name = rest
+                    .split_once(") ")
+                    .map_or(rest.trim_start(), |(_, name)| name)
+                    .split(':')
+                    .next()
+                    .unwrap_or_default();
+                if !TEST_ONLY_FIELDS.contains(&name) {
+                    open_fields.push(name.to_owned());
+                }
+            }
+        }
+        assert!(
+            open_fields.is_empty(),
+            "fields reachable around the placeholder check: {open_fields:?}"
+        );
+        let mut unchecked = Vec::new();
+        let mut index = impl_at + 1;
+        while index < lines.len() && lines[index] != "}" {
+            let line = lines[index];
+            let name = line
+                .strip_prefix("    pub")
+                .and_then(|rest| rest.split_once("fn "))
+                .map(|(_, rest)| rest.split(['(', '<']).next().unwrap_or_default());
+            let Some(name) = name else {
+                index += 1;
+                continue;
+            };
+            let mut open = index;
+            while !lines[open].trim_end().ends_with('{') {
+                open += 1;
+            }
+            let takes_self = lines[index..=open].iter().any(|part| part.contains("self"));
+            let first = lines[open + 1..]
+                .iter()
+                .map(|body| body.trim())
+                .find(|body| !body.is_empty() && !body.starts_with("//"))
+                .unwrap_or_default();
+            if takes_self && name != "is_placeholder" && first != "self.assert_real_host();" {
+                unchecked.push(name.to_owned());
+            }
+            index = open + 1;
+        }
+        assert!(
+            unchecked.is_empty(),
+            "entry points without the placeholder check: {unchecked:?}"
         );
     }
 }

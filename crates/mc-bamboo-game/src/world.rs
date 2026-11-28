@@ -1530,7 +1530,7 @@ impl World {
         // Fold the master's (host's) sub-phases into the report: with one
         // island that is the total.
         report_profiler(&mut self.islands, &mut self.master.profiler, hybrid)
-            .absorb_sub_totals(&mut self.master.host.profiler);
+            .absorb_sub_totals(self.master.host.profiler_mut());
         if self.master.drive == IslandDrive::Detached {
             // 主控线程这一刻自己干活的时间：整刻减去等岛交回的那段。
             // The master thread's own work this tick: the whole tick minus the
