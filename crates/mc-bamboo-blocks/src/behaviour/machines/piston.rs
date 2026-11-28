@@ -579,6 +579,37 @@ mod tests {
         assert!(level.get(top).is(blocks::REPEATER));
     }
 
+    /// 活塞推走充能铁轨时，铁轨原来那一格不通知下面那一格的邻居：官方
+    /// `BaseRailBlock.affectNeighborsAfterRemoval` 在 `movedByPiston` 为真时什么都不做。
+    /// 铁轨下面那块石头旁边有一盏状态过期的灯（亮着但没有信号），它不该被这次推动更新到。
+    ///
+    /// A piston pushing a powered rail does not update the neighbours of the block below the
+    /// rail's old spot: vanilla `BaseRailBlock.affectNeighborsAfterRemoval` does nothing when
+    /// `movedByPiston` is set. A stale lamp (lit, no signal) beside the stone under the rail
+    /// must not hear about the push.
+    #[test]
+    fn a_rail_pushed_by_a_piston_does_not_update_around_its_old_spot() {
+        let mut level = TestLevel::new();
+        let base = BlockState(blocks::PISTON).with(FACING, Direction::East);
+        let rail = BASE.relative(Direction::East);
+        let lamp = rail.below().relative(Direction::South);
+        let stale_lamp = BlockState(blocks::REDSTONE_LAMP).with(crate::state::LIT, true);
+        level.set(BASE, base);
+        level.set(BASE.above(), BlockState(blocks::REDSTONE_BLOCK));
+        level.set(rail.below(), BlockState(blocks::STONE));
+        level.set(rail, BlockState(blocks::POWERED_RAIL));
+        level.set(lamp, stale_lamp);
+
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        world.block_event(BASE, base.block(), 0, Direction::East.id());
+        world.run_block_events();
+        assert!(world.block_state(rail).is(blocks::MOVING_PISTON));
+        assert!(world.block_state(BASE).get(EXTENDED));
+
+        assert!(!ticks.has_scheduled_tick(lamp, stale_lamp.block_id()));
+    }
+
     /// 取一次音调之后世界随机源的内部种子。
     fn seed_after_one_pitch(level: &TestLevel) -> i64 {
         let random = level.random.clone();
