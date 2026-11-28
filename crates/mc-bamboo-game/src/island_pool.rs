@@ -44,7 +44,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tracing::error;
+use tracing::{error, trace};
 
 use crate::island::Island;
 use crate::island_beacon::{self, Beacon, Progress};
@@ -402,7 +402,12 @@ impl IslandPool {
             match spawn_worker(index, &self.dispatch, &self.reply_sender, self.body) {
                 Ok(handle) => self.handles.push(Some(handle)),
                 Err(error) => {
-                    error!(%error, "could not start a replacement island tick thread");
+                    error!(
+                        %error,
+                        thread = index,
+                        abandoned = self.abandoned,
+                        "could not start a replacement island tick thread"
+                    );
                     let mut queues = self.dispatch.lock();
                     queues.retired[index] = true;
                     queues.alive = queues.alive.saturating_sub(1);
@@ -568,6 +573,20 @@ impl Drop for Alive<'_> {
     }
 }
 
+/// tick 线程结束时收掉它自己留的实体工作池（岛的一刻里实体并行用的那几条线程）。在
+/// 线程正常退出的路上收，不留给线程本地的析构。
+///
+/// When a tick thread ends, tear down the entity worker pool it kept for
+/// itself (the threads an island's tick uses for parallel entities). Done on
+/// the thread's way out, not left to a thread-local destructor.
+struct LocalWorkers;
+
+impl Drop for LocalWorkers {
+    fn drop(&mut self) {
+        crate::interaction::release_local_entity_pool();
+    }
+}
+
 /// 一条 tick 线程：取一个岛（先取指名给自己的，再取公共队列的）、跑一刻、交回，直到
 /// 池子关掉或者没人收交回。
 ///
@@ -576,6 +595,7 @@ impl Drop for Alive<'_> {
 /// the hand-backs.
 fn run_worker(index: usize, dispatch: &Dispatch, replies: &Sender<HandBack>, body: IslandBody) {
     let _alive = Alive(dispatch, index);
+    let _workers = LocalWorkers;
     let beacon = Arc::clone(&dispatch.lock().beacons[index]);
     island_beacon::install(Arc::clone(&beacon));
     loop {
@@ -611,13 +631,35 @@ fn run_worker(index: usize, dispatch: &Dispatch, replies: &Sender<HandBack>, bod
             job
         };
         let started = Instant::now();
-        beacon.start_tick();
+        let island_id = island.id;
+        beacon.start_tick_of(island_id, ticket);
+        // 缺省不输出；打开 trace 后能逐刻看到哪个岛、哪个派出号在哪条 tick 线程上跑。
+        // Off by default; at trace this shows which island and dispatch run on
+        // which tick thread, one line per tick.
+        trace!(
+            worker = index,
+            island = island_id,
+            ticket,
+            "island tick starting"
+        );
         // 岛的状态在 panic 之后可能不一致，但主控拿回它只是为了照原来的崩溃路径
         // 重新抛出、不再跑它，所以这里断言可以安全地跨过 unwind。
         // The island may be inconsistent after a panic; the master only takes
         // it back to re-raise on the existing crash path and never runs it again.
         let outcome = catch_unwind(AssertUnwindSafe(|| body(&mut island)));
         let finished = Instant::now();
+        beacon.finish_tick();
+        // 惰性字段：trace 关掉时连时间换算都不做，不在热路径上付格式化开销。
+        // Lazy fields: with trace off even the duration is not computed, so the
+        // hot path pays no formatting cost.
+        trace!(
+            worker = index,
+            island = island_id,
+            ticket,
+            panicked = outcome.is_err(),
+            elapsed_ms = finished.duration_since(started).as_secs_f64() * 1000.0,
+            "island tick finished"
+        );
         {
             let mut queues = dispatch.lock();
             queues.busy[index] = queues.busy[index].saturating_sub(1);
