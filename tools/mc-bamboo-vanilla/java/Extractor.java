@@ -1327,6 +1327,7 @@ public final class Extractor {
             object.addProperty("trackDeltas", type.trackDeltas());
             object.addProperty("width", type.getDimensions().width());
             object.addProperty("height", type.getDimensions().height());
+            object.addProperty("eyeHeight", type.getDimensions().eyeHeight());
             types.add(object);
         }
         return types;

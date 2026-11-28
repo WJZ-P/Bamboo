@@ -804,17 +804,25 @@ impl Entity {
         self.in_water
     }
 
-    /// `Entity.getEyeHeight()`：生物按自己的 `eyeHeight`，船按官方 `EntityTypes` 的
-    /// `.sized(1.375f, 0.5625f).eyeHeight(0.5625f)`（眼高等于实体高度，不是默认的
-    /// `height * 0.85`），其余实体用 `EntityDimensions` 的默认 `height * 0.85`。
+    /// `Entity.getEyeHeight()`：生物按自己的 `eyeHeight`；其余实体用实体类型的
+    /// `EntityDimensions.eyeHeight`（生成器从官方 `EntityType.Builder.eyeHeight` 导出，
+    /// 比如 TNT 是 0.15、箭是 0.13、船等于高度）。尺寸被改过（和类型的默认尺寸不同）时
+    /// 按 `EntityDimensions.scalable` 的默认 `height * 0.85`。
     ///
-    /// `Entity.getEyeHeight()`: mobs use their own `eyeHeight`; boats use the
-    /// official `EntityTypes` `.eyeHeight(0.5625f)`, which equals their height
-    /// rather than the default `height * 0.85`; everything else uses the default.
+    /// `Entity.getEyeHeight()`: mobs use their own `eyeHeight`; every other entity uses
+    /// its type's `EntityDimensions.eyeHeight`, exported from the official
+    /// `EntityType.Builder.eyeHeight` (0.15 for TNT, 0.13 for arrows, the full height for
+    /// boats). Dimensions changed away from the type's default fall back to the
+    /// `EntityDimensions.scalable` default `height * 0.85`.
     pub fn eye_height(&self) -> f32 {
-        match &self.kind {
-            EntityKind::Mob(mob) => mob.eye_height,
-            EntityKind::Boat(_) => self.dimensions.1,
+        if let EntityKind::Mob(mob) = &self.kind {
+            return mob.eye_height;
+        }
+        let facts = usize::try_from(self.kind.entity_type())
+            .ok()
+            .and_then(|index| mc_bamboo_data::entity_types::FACTS.get(index));
+        match facts {
+            Some(facts) if (facts.width, facts.height) == self.dimensions => facts.eye_height,
             _ => self.dimensions.1 * 0.85_f32,
         }
     }
