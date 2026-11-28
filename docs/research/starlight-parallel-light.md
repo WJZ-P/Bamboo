@@ -432,6 +432,9 @@ P/N 本身（以及整机负载），应回到减少 P（S1、以及 `light-loca
 > 正式节拍循环是否接入、是否做成用户开关都待用户拍板（§34.7）。本表「先出设计给用户定」已兑现，
 > 实现 4–6 天的转正部分尚未开始。
 
+> 集成后（2026-11-28）：下面两段里的 `--s4` 原型已删除，`assemble_in_pool` 并进了
+> `director_mode = thread`（[§38](../performance-optimizations.md#38-d-方案集成director_mode--tick--thread2026-11-28分支-cb-d-integrate)）。
+>
 > 现状（2026-11-28，分支 `cb-d-assemble`）：表中 **S2 方案 B 已落地为缺省关闭的开关**
 > `WorldConfig::assemble_in_pool`（`mc-bamboo-server` 固定 `false`，不进 `bamboo.toml`），
 > 见 [§35 D1](../performance-optimizations.md#35-d1完工组装进计算池2026-11-28分支-cb-d-assemble)：

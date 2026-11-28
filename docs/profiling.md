@@ -201,8 +201,10 @@ BAMBOO_PROFILE=10 ./target/release/bamboo-loadtest serve \
 （2026-11-28 按 D0 更新）`serve` 另有两个实验开关：`--scenario <名字>` 在服务端进程里搭
 重负载场景（`spread-*` / `big-*` / `normal-*` 及新增的 `genload-none` / `genload-mid` /
 `genload-heavy`：真实地形 + 红石机器 + 生物 + 飞行假玩家持续生成，见第 12 节、
-`docs/performance-optimizations.md` §37）；`--director-mode tick|subtick` 选 Director 调度
-模式，`tick`（缺省）与 main 逐字节一致，`subtick` 是改法 A。两者都不进
+`docs/performance-optimizations.md` §37）；`--director-mode tick|thread` 选 Director 的
+推进方式，`tick`（缺省）是现状，`thread` 起 Director 线程并把完工组装派进计算池（集成前的
+`subtick` 取值已随改法 A 的原型删除）。`thread` 档的剖析报告多一行 `director_recall_wait_us`
+（世界线程每次收回宿主等了多久，微秒），`tick` 档这一行样本数恒为 0。两者都不进
 `server.properties` / `bamboo.toml`，正式二进制拿不到。一键脚本是
 `tools/mc-bamboo-loadtest/run-genload.sh`，汇总用 Node（`summarize-genload.js`，本机没有
 Python）。`serve` 还会每 2 秒把本进程的 `PeakWorkingSetSize` 写成 `bench rss` 日志，供基准记
@@ -1083,7 +1085,10 @@ c、d 两组交替跑。
 机器 / 生物数由站着不动时的整刻 p50 校准（≈10 / ≈35 ms 目标，实测见
 `docs/performance-optimizations.md` §37）。它和 `normal-20-fly` 共用飞行假玩家；D0 顺带修了
 飞行高度（原来固定 `-52`，normal 地形地表约 y=70，会被「moved too quickly」拉回、走不出
-出生区）。一键脚本 `run-genload.sh` 用 `--director-mode` 交替跑 `tick` / `subtick`。
+出生区）。一键脚本 `run-genload.sh` 用 `--director-mode` 交替跑 `tick` / `thread`（`MODES` 可改），
+`ISLANDS=0`（缺省）是单岛分离驱动，`ISLANDS=default` 用服务端缺省的多岛 + 混合驱动；
+汇总表里 `thread` 档有「收回等待」一列。混合驱动下 `chunks_delivered` 按岛交回时的信箱计数算，
+迟到的岛在自己线程上收下的交付也算进去。
 
 整片区域通过正式的 `TicketOp::Forced` 票加载（不是无限超平坦退化模式）：分散场景
 加载 441 / 921 / 2745 个区块，连片场景 441 / 569 个，机器之间的区块也加载着，

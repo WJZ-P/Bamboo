@@ -4879,7 +4879,14 @@ AMD Ryzen 7 9800X3D、16 逻辑核、约 31 GiB，Idle 优先级、可用 CPU 2�
 
 ## 34. S4 调度粒度设计（2026-11-28，分支 `cx-s4`）
 
-本节是**设计 + 默认关闭的原型实测**，没有改默认行为、没有合入主流程。S0（§32）证明了瓶颈是
+> **原型已删除，数字留作与 Director 线程的对照。**（2026-11-28 集成，用户决定）改法 A 的
+> `WorldConfig::s4_subtick_dispatch`、`World::s4_subtick_dispatch`、`DirectorHost::subtick_dispatch`、
+> `World::run` 里的续派窗口和 `BAMBOO_S4_MARGIN_US`、基准的 `--s4` 都已经从代码里删掉；本节
+> 下文里说到它们的地方都是当时的写法，命令已经跑不了。S0 的测量脚手架（`--s0 reply|paced`、
+> `--paced-load-us`、开刻晚到 / 超期统计、`--dump-entities`）还在。现在只有一个开关
+> `director_mode = tick | thread`，见 §38。
+
+本节当时是**设计 + 默认关闭的原型实测**，没有改默认行为、没有合入主流程。S0（§32）证明了瓶颈是
 「按 tick 派活的节奏」；本节给出至少两种改法、逐项影响、推荐方案，以及基准上开 / 关的实测。
 需要用户拍板的点集中在 34.6、34.7。
 
@@ -5131,6 +5138,10 @@ S0 的实测数字（§32.2 / §32.4）：8 / 12 线程 Paced 的池空队列等
 
 ## 35. D1：完工组装进计算池（2026-11-28，分支 `cb-d-assemble`）
 
+> **集成后（2026-11-28）**：`WorldConfig::assemble_in_pool` 和基准的 `--assemble-in-pool` 不再
+> 单独暴露，组装进池并进了 `director_mode = thread`（§38）；宿主内部的开关还在，本节的单元
+> 测试直接设它。下文的开关名是当时的写法。
+
 本节是 Director 线程设计（`docs/director-thread-design.md` 第 7 节）的 **D1**：把
 `Task::Assemble` 的计算体（CARVERS + 地物写 → 装上层内容 → 装光 → 生成期刷怪 →
 装 `structures` → 抬 `Full`）抽成纯函数 `chunk_assemble::assemble`，缺省关闭的开关
@@ -5254,6 +5265,9 @@ SHA256 前缀 `b0ee0e09…`（方块，9,830,400 B）、`8de75091…`（光照�
    只比较相邻开 / 关配对，绝对吞吐不与 §34.5 的表直接比大小。
 
 ## 36. D2：Director 线程（2026-11-28，分支 `cb-d-thread`）
+
+> **集成后（2026-11-28）**：`WorldConfig::director_thread` 改名并进 `director_mode = thread`
+> （§38）；基准仍用 `--director-thread`。下文三档对照里的「S4」一档已随原型删除。
 
 本节是 Director 线程设计（`docs/director-thread-design.md` 第 7 节）的 **D2**：把
 `DirectorHost` 整体借给一条独立的 Director 线程，在世界线程「用不到宿主的窗口」里
@@ -5430,6 +5444,11 @@ SHA256 前缀 `b0ee0e09…`（方块，9,830,400 B）、`8de75091…`（光照�
 ---
 
 ## 37. D0 真实刻负载下的区块生成基准（2026-11-28，分支 `cb-d-loadbench`）
+
+> **集成后（2026-11-28）**：`--director-mode` 的取值改成 `tick | thread`，`subtick` 随原型
+> 删除，`run-genload.sh` 缺省跑 `tick thread`；本节的 `tick` / `subtick` 数字留作对照，
+> `thread` 的第一份真实负载数字在 §38。混合驱动下 `chunks_delivered` 漏记岛线程交付的问题
+> 已在集成时修掉（按岛交回时的信箱计数算）。
 
 §34.8 的 35 ms 负载是主线程合成忙等，不碰世界状态；本节换成**真实的 20 TPS 整刻负载**
 （红石机器、有 AI 的生物、移动并持续触发生成的假玩家、真实发包），给 D2 的 Director 线程

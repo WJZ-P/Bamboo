@@ -65,7 +65,7 @@ WebView2 的渲染进程不算在内。
 下一刻开头经信箱收回、按距离排序交付；没接世界目录（测试、对拍、压测）仍是当刻同步走
 超平坦模板，停放表命中的写盘途中盒子也是同步快路径。NBT 解析 / 序列化默认在世界线程
 由 `InlineCodec` 内联做，`bamboo.toml` 里 `chunk_worker_threads ≥ 1` 时交给常驻计算池
-（`Decode` / 每个 `Generate` 阶段 / `Save`；缺省关闭的实验开关 `assemble_in_pool` 还能把
+（`Decode` / 每个 `Generate` 阶段 / `Save`；缺省不开的实验开关 `director_mode = thread` 还会把
 `Assemble` 的完工组装与生成期刷怪移进池子），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
 一次全量（只写改过的），`ChunkMap.saveChunksEagerly` 每刻最多给 20 个改过的区块
 拍快照交给 IO 线程，单区块 10 秒（200 刻）冷却；卸载的快照另走一条有上限的匀速队列。
@@ -187,6 +187,9 @@ WebView2 的渲染进程不算在内。
 传给 `restore_decoded_stage`，方块实体 / 计划刻 / 实体在完工组装时装回），并有「取消的
 组装 / 生成的盒子续跑后仍带方块实体」测试；详见 `docs/performance-optimizations.md`
 §35 / §36 与本分支汇报的疑点清单。）
+
+（2026-11-28 更新，下两段写的是 D1 / D2 各自分支上的开关名；集成后 `assemble_in_pool` 和
+`director_thread` 合成了一个 `director_mode = thread`，见「已知限制」里 `director_mode` 一条。）
 
 （2026-11-28 更新：D2 新增缺省关闭的 `WorldConfig::director_thread`（`mc-bamboo-server`
 固定 `false`，不进 `bamboo.toml`）。开着且有计算池时起一条 Director 线程，世界线程在自己
@@ -830,23 +833,28 @@ WebView2 的渲染进程不算在内。
   的组装、交付、调度与等待，并对比计算池在回执驱动与 50 ms 节拍下的占用。量法、共享机器的
   三轮数据和优化优先级见 [S0 世界线程实测](docs/performance-optimizations.md#32-s0-世界线程实测区分做事空队列与-50-ms-派活节奏2026-11-27)。
   只量单岛齐步、无网络/存档负载；默认构建不含插桩，也没改游戏行为。
-- **区块流水线 S4 调度粒度（原型，缺省关，2026-11-28）**：`WorldConfig::s4_subtick_dispatch`
-  缺省 `false`，给 `director_pipeline_bench --s0 reply|paced --s4` 用；开着时在整刻之间的空闲
-  窗口里收计算回执并续派下一波依赖任务，正式模拟仍按 tick 落地。**没改默认行为**：D0（分支
-  `cb-d-loadbench`）把它接到 `World::run` 的缺省关闭实验开关 `director_mode`，`tick` 缺省与
-  main 逐字节一致、`subtick` = 改法 A；只由 `bamboo-loadtest serve --director-mode` 能设，
-  **不进 `server.properties` / `bamboo.toml`，正式二进制固定 `tick`**（`mc-bamboo-server` 把
-  `director_mode` 映射到 `s4_subtick_dispatch`）。1/4/8/12 线程、Reply / Paced、开 / 关的交付
-  方块、光照和生成期实体 NBT 逐字节一致；空负载基准上 Paced 吞吐配对中位为关开关的
-  2.32–2.57×。设计与实测见
-  [§34 设计](docs/performance-optimizations.md#34-s4-调度粒度设计2026-11-28分支-cx-s4)、
-  [§37 真实负载基准](docs/performance-optimizations.md#37-d0-真实刻负载下的区块生成基准2026-11-28分支-cb-d-loadbench)。
-  **已知限制**：§34 仅量单岛齐步、无玩家 / 在线存档的生成负载；`flush_mail` 可在整刻之外
-  交付，长批次不抢占；实体对照仅覆盖小样本的持久化字节，不含运行时模拟；§34.8 是合成负载。
-  §37 补了真实刻负载（红石 / 生物 / 飞行假玩家持续生成）：该场景在 `mid` / `heavy` 档已进入
-  过载、逐轮吞吐比波动大，多岛混合驱动下 `chunks_delivered` 会漏记落在岛线程的交付，
-  池子空队列等活比例因 `Server::run` 独占 `World` 未打出（详见 §37.6）。交付时机、
-  是否做成用户开关仍待拍板（§34.7）。
+- **区块流水线 S4 调度粒度（原型，已删除，2026-11-28）**：改法 A 的原型（整刻之间的空闲窗口里
+  收计算回执并续派下一波依赖任务）量完之后**已经从代码里删掉**（用户 2026-11-28 决定），
+  数字留在 [§34](docs/performance-optimizations.md#34-s4-调度粒度设计2026-11-28分支-cx-s4)
+  和 [§37](docs/performance-optimizations.md#37-d0-真实刻负载下的区块生成基准2026-11-28分支-cb-d-loadbench)
+  里，只作为和 Director 线程的对照：合成负载下空载吞吐 2.3–2.6×，但开刻晚到 p95 12–14 ms，
+  35 ms 负载下超期刻比基线还多。S0 的测量脚手架（`--s0 reply|paced`、`--paced-load-us`、
+  `--dump-entities`）和真实负载基准（`genload-*` 场景、`run-genload.sh`）都还在。
+- **Director 的推进方式 `director_mode = tick | thread`（实验开关，缺省 `tick`，2026-11-28 集成）**：
+  `WorldConfig::director_mode` 是 D 方案唯一的开关，**不进 `server.properties` / `bamboo.toml`，
+  正式二进制固定 `tick`**，只有 `bamboo-loadtest serve --director-mode` 和
+  `director_pipeline_bench --director-thread` 能设。`tick` 的行为和字节与没有这个开关时相同，
+  不起线程。`thread` 起一条 Director 线程（世界线程用不到宿主的窗口里由它收回执、续派，
+  世界线程收回时按序重放外发簿），同时把完工组装派进计算池；没有计算池
+  （`chunk_worker_threads = 0`）时当作 `tick`。逐字节对照、合成负载和真实负载（`genload`）
+  下 `thread` 对 `tick` 的两张表见
+  [§38](docs/performance-optimizations.md#38-d-方案集成director_mode--tick--thread2026-11-28分支-cb-d-integrate)。
+  **已知限制**：① `thread` 下区块内容与线程数、回执到达时刻无关（导出逐字节相同），但区块
+  交付落在哪一刻取决于调度，和 `tick` 不逐刻相同。② 世界线程收回宿主要等 Director 线程放下
+  手里那一小批（最多 8 条回执），机器过载时这段等待会到毫秒级，数字见 §38。③ 混合驱动的
+  `catch_up` 段不借出宿主（第一版）。④ `SPAWN_MOBS` 规则在组装任务**派发**那一刻读取并随
+  任务带走，规则切换的瞬间可能比 `tick` 早一次池往返，刷怪概率不变。⑤ D3（`features` 写
+  范围互斥）和 D4（actor）没做；是否把 `thread` 设成计算池模式的缺省待用户决定。
 - **内存构成实测与结构模板压缩**（`op-memprof`，2026-11-21）：新增堆分析器
   `tools/mc-bamboo-memprof` —— 记账全局分配器按调用栈统计还活着的字节，再按归属汇总，
   另读 Windows 进程工作集、私有提交、堆与地址空间、线程栈；`run.sh` 固定种子 20261121、

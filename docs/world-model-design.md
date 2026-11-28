@@ -283,6 +283,11 @@ region 是一个可以整个 move 的值，必须是 `Send`（R2）。它里面�
   `tickets` / `tick` / `accept_replies` / `shutdown` / `lose_chunks` 入口按序重放。
   开关关着时不起线程、不建外发簿、池 / IO 不装唤醒句柄，行为与盘上字节不变；开着时强制
   `assemble_in_pool`。逐字节、性能与已知限制见 `docs/performance-optimizations.md` §36。
+  **现状（2026-11-28，集成分支 `cb-d-integrate`）**：上面两个开关合成一个
+  `WorldConfig::director_mode = tick | thread`（缺省 `tick`，不进 `bamboo.toml`）。`thread` =
+  Director 线程 + 完工组装进池，没有计算池时当作 `tick`；`assemble_in_pool` 不再单独暴露。
+  `tick` 下世界线程的每刻收 / 派顺序没有变。改法 A 的子刻续派原型已删除。合成负载和真实负载
+  （`genload`）下 `thread` 对 `tick` 的数字见 §38。
 - **光照**：生成时的光照现在不存在（超平坦模板自带算好的光照）；运行时光照留在
   region 里（5.6）。M4 的 `initialize_light` / `light` 两个阶段作为普通 `Generate`
   阶段进池，只写中心、读半径 1 的邻居视图。
@@ -1037,7 +1042,8 @@ B 给 `World` 注入跨层回调在 `apply` 里跑命令，代价是闭包仍与
 - 换全局分配器、换压缩后端，实测后决定：**没做**。
 - 世界生成的噪声阶段（`ae76868`）：纯函数和区块级 `chunkgen` oracle 做完，群系 quart 格和 `doFill` 的方块逐位对拍。地表规则、雕刻器（`docs/worldgen.md`）和接进 Director 流水线（本轮，`docs/worldgen.md`「接进游戏」）都已做完，`gen-world` 对拍 0 不一致；第二轮已把多阶段邻居视图 + `features`（矿石）接进 Director（`docs/worldgen.md`「第二轮」，`gen-world --through features` 0 不一致）；结构、生成时光照、其余地物类型还没接。
 - 命令方块矿车命令的执行时机（8.8）：**没做，按设计约束保留延迟执行**。本轮对照 26.3 复核后确认挪回官方时机要改 tick 顺序、第 8 节写入规则和并行线程模型；**用户 2026-11-28 决定保留延迟执行**；复核又确认「矿车被移除则整条跳过命令」「执行时重读命令文本」两条次生差异，细节见 8.8，已知差异记在 README。
-- S4 调度粒度（5.3.1 的派活节奏）：**设计 + 默认关闭的原型实测做完（2026-11-28，分支 `cx-s4`）**，
+- S4 调度粒度（5.3.1 的派活节奏）：**原型量完后已删除（2026-11-28 集成，用户决定）**，下面是当时的记录。
+  **设计 + 默认关闭的原型实测做完（2026-11-28，分支 `cx-s4`）**，
   见 `docs/performance-optimizations.md` §34。S0 量到 5.3.1「每刻开头收一次回执、一次派活」让
   50 ms 节拍下池子空等；原型在整刻之间的空闲窗口里收计算回执并续派下一波依赖任务，正式模拟
   仍按 tick 落地。开关 `WorldConfig::s4_subtick_dispatch` 缺省关、只给基准用，`World::run` 节拍
@@ -1055,6 +1061,12 @@ B 给 `World` 注入跨层回调在 `apply` 里跑命令，代价是闭包仍与
   也生效的 `assert!` 并扩到全部 `pub(crate)` 入口，逐个窗口函数的核对表见
   `director_thread.rs` 模块文档。**仍缺省关、未合入默认节拍**；收回等待 p99 在本机负载下
   未达到设计稿的 < 1 ms 目标（§36.5），待用户拍板是否设为计算池模式的缺省。
+- D 方案集成（2026-11-28，分支 `cb-d-integrate`）：D0（真实负载基准）、D1、D2 合成一个分支，
+  开关统一成 `WorldConfig::director_mode = tick | thread`（缺省 `tick`，与 main 逐字节相同），
+  改法 A 的原型删除。借出窗口的可达函数表、占位宿主检查（正式构建也生效，源码扫描测试守着
+  每个入口）和「真实一刻里在借出窗口判死 / 关服」的测试都在；`thread` 在真实负载下的第一份
+  数字、收回等待表和已知限制见 `docs/performance-optimizations.md` §38。**仍缺省 `tick`**；
+  D3、D4 没做。
 
 （2026-11-14 按实现更新：第 16 节第 3 步、`docs/m3-storage.md` 第 14 节、`docs/performance-optimizations.md` 7g / 7i / 第 9 节、`docs/redstone-cache-design.md` §12–14、`docs/worldgen.md`「还没做」、`crates/mc-bamboo-game/src/director_host.rs` 的 `save_loaded_dirty` / `snapshot_loaded`、`crates/mc-bamboo-game/src/region/content_snapshot.rs`；合并提交 `1828b8c`、`1a0dee9`、`082a7c9`、`afaf4bb`、`672cb97`、`fa91b84`、`8baec27`、`df82a78`、`e6f8d6e`、`edce3ab`、`ae76868`）
 

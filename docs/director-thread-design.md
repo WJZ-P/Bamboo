@@ -348,3 +348,13 @@ D0 和 D1 互不碰同一个文件，可以同时做；D2 依赖 D1（否则锁�
 - 2026-11-28：D0 在 `cb-d-loadbench` 落地——`World::run` 用缺省关闭的 `director_mode` 接入改法 A，
   `genload-*` 真实刻负载 + 持续生成场景、`run-genload.sh` + Node 汇总与实测表见
   `docs/performance-optimizations.md` §37；`thread` 值尚未实现。
+- 2026-11-28（集成，分支 `cb-d-integrate`）：D0、D1、D2 合到一起。用户决定第 1 点（先 D2 再 D4）
+  和第 6 点（删掉改法 A 的原型）：`subtick` 取值、`s4_subtick_dispatch`、`World::run` 的续派
+  窗口和基准的 `--s4` 都删了，开关统一成 `director_mode = tick | thread`（缺省 `tick`，
+  与 main 逐字节相同；`thread` = D1 + D2，没有计算池时当作 `tick`）。集成时又补了三件事：
+  宿主的 `profiler` 字段改成带占位检查的入口，并加了扫源码的测试守住每个 `pub(crate)` 入口；
+  用真实的 `World::tick` 覆盖「借出窗口里判死」和「借出窗口里收到关服」；混合驱动下
+  `chunks_delivered` 改按岛交回时的信箱计数算，收回等待记进打报告的剖析器。`thread` 在
+  真实负载（`genload`，单岛分离 / 多岛混合两组）下的第一份数字和收回等待表见
+  `docs/performance-optimizations.md` §38。其余 6 点（D4 栅栏、缺省值、配置项、`SPAWN_MOBS`
+  读取时刻、D3、验收目标）仍待用户回复；D3、D4 没开工。
