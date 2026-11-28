@@ -1183,6 +1183,57 @@ mod tests {
         data
     }
 
+    /// 一件编不出来的物品不能连累整张物品栏：`Inventory` / `EnderItems` 照常写出
+    /// 其余的物品。整个键不写的话，下一次进服物品栏就是空的。
+    ///
+    /// One item that cannot be encoded must not take the whole list with it:
+    /// `Inventory` / `EnderItems` still carry every other item. Omitting the key
+    /// would hand the player an empty inventory on the next join.
+    #[test]
+    fn one_unencodable_item_does_not_drop_the_whole_inventory() {
+        let bad = ItemStack::new(STONE, 1000);
+        assert!(
+            slots::encode_item(&bad).is_err(),
+            "the count is outside 1..=99"
+        );
+        let mut data = sample();
+        data.inventory = vec![
+            SlottedItem {
+                slot: 0,
+                stack: bad.clone(),
+            },
+            SlottedItem {
+                slot: 1,
+                stack: ItemStack::new(STONE, 5),
+            },
+        ];
+        data.ender_items = vec![
+            SlottedItem {
+                slot: 3,
+                stack: bad,
+            },
+            SlottedItem {
+                slot: 4,
+                stack: ItemStack::new(STONE, 6),
+            },
+        ];
+        let back = PlayerData::decode(&data.encode()).unwrap();
+        assert_eq!(
+            back.inventory,
+            vec![SlottedItem {
+                slot: 1,
+                stack: ItemStack::new(STONE, 5),
+            }]
+        );
+        assert_eq!(
+            back.ender_items,
+            vec![SlottedItem {
+                slot: 4,
+                stack: ItemStack::new(STONE, 6),
+            }]
+        );
+    }
+
     #[test]
     fn gzip_round_trip() {
         let data = sample();
