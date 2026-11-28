@@ -634,3 +634,47 @@ fn a_really_stuck_thread_is_declared_dead() {
         scene.server.world.assert_island_invariants();
     });
 }
+
+/// 主控自己停住的那段时间不算进岛的已跑时长（进程被挂起、机器睡眠、主控和岛卡在同一把
+/// 写日志的锁上）：恢复以后岛不会立刻被判死；主控照常跑着、岛还是不回来，才判死。
+///
+/// Time during which the master itself was stopped (a suspended process, a
+/// sleeping machine, master and island blocked on the same log writer) does
+/// not count against a running island: it is not declared dead the moment
+/// everything resumes, only once the master has been running and the island
+/// still has not come back.
+#[test]
+fn time_the_master_itself_was_stopped_does_not_count_against_an_island() {
+    bounded(|| {
+        let mut scene = scene(341, 1);
+        for _ in 0..3 {
+            scene.server.tick();
+        }
+        prepare(&mut scene);
+        let victim = island_of_group(&mut scene, 1);
+        scene.server.world.stall_island(victim, 1, u64::MAX);
+        for _ in 0..3 {
+            let _ = tick_within(&mut scene.server, Duration::from_millis(40));
+        }
+        let by = overdue(&scene);
+        assert!(scene.server.world.age_island(victim, by));
+        scene.server.world.pretend_master_stopped(by);
+        for _ in 0..3 {
+            let _ = tick_within(&mut scene.server, Duration::from_millis(40));
+        }
+        assert!(
+            scene.server.world.master.hybrid.death.deaths.is_empty(),
+            "the island was declared dead for time the master was stopped"
+        );
+        assert!(scene.server.world.age_island(victim, by));
+        let wait_limit = Instant::now() + Duration::from_secs(60);
+        while scene.server.world.master.hybrid.death.deaths.is_empty() {
+            let _ = tick_within(&mut scene.server, Duration::from_millis(40));
+            assert!(
+                Instant::now() < wait_limit,
+                "a really stuck island must die"
+            );
+        }
+        scene.server.world.release_stalls_for_test();
+    });
+}

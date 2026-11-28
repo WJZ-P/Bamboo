@@ -419,6 +419,23 @@ impl IslandPool {
         true
     }
 
+    /// 把所有正在跑的派出的开跑时刻往后拨 `by`（最多拨到现在）：这段时间不算它们跑的。
+    /// 主控发现自己停了很久时用，见 `World::bury_overdue`。
+    ///
+    /// Move the start of every running dispatch forward by `by` (to now at
+    /// most): that time does not count as theirs. Used when the master finds it
+    /// was itself stopped for long, see `World::bury_overdue`.
+    pub(crate) fn forgive(&self, by: Duration) {
+        let now = Instant::now();
+        let mut queues = self.dispatch.lock();
+        for running in queues.running.iter_mut().flatten() {
+            running.started = running
+                .started
+                .checked_add(by)
+                .map_or(now, |at| at.min(now));
+        }
+    }
+
     /// 测试专用：把派出号 `ticket` 的开跑时刻往前拨 `by`（让它看起来已经跑了这么久）。
     ///
     /// Test only: move the start of dispatch `ticket` back by `by`, as if it
