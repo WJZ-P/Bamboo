@@ -970,6 +970,15 @@ Beardifier；`Generator::terrain_with_beardifier` 注入，`first_occupied_heigh
   从不清空；这只多花 CPU、不改结果。外形表用一把全进程 `Mutex`，多生成线程同时查外形会
   短暂争用，未测吞吐影响。
 
+* **运行时接入现状（2026-11-28，分支 `cb-crash`）**：结构刷怪覆盖照官方
+  `ChunkGenerator.getMobsAt` 改成读区块自带的 `structures` 标签（`getAllStructuresAt` 读
+  引用、`fillStartsForStructure` 读起点），不再从种子重算 17×17 个区块的起点；全进程一次性
+  的结构状态（要塞环等，debug 构建十几秒）在开服时由后台线程 `warm_up_in_background` 预热，
+  岛的 tick 线程用 `structure_starts_if_ready` 不等它。修的是「读档进服第一刻自然刷怪在 tick
+  线程上同步建结构状态、岛一刻跑过判死时限被判死」。与官方的三处故意差异（位置 / 被引用
+  区块未加载时不加载而回退群系表、预热未完成时回退且不记索引）见 README「岛与世界生成
+  运行时的已知限制」；`structure_spawn.rs` 的回归测试断言查询不生成结构起点、不构建共享状态。
+
 ## 1. 官方 26.3 的结构生成全景
 
 `ChunkStatus` 顺序（`docs/worldgen.md`）：`empty` → `structure_starts` →
