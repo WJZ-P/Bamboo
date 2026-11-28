@@ -244,4 +244,37 @@ mod tests {
         assert_eq!(read.pop_due(9), Some(function("a:b")));
         assert_eq!(read.pop_due(9), Some(function("a:a")));
     }
+
+    #[test]
+    fn has_due_only_reports_events_that_are_ready() {
+        let mut queue = TimerQueue::default();
+        assert!(!queue.has_due(100));
+        queue.schedule("a:later", 30, function("a:later"));
+        queue.schedule("a:first", 20, function("a:first"));
+        assert!(!queue.has_due(19));
+        assert!(queue.has_due(20));
+        assert!(queue.has_due(25));
+        assert_eq!(queue.pop_due(20), Some(function("a:first")));
+        // 取走 20 的事件后，只剩 30 的，29 还不到期。
+        // After the 20 event is taken only the 30 one is left, so 29 is not due yet.
+        assert!(!queue.has_due(20));
+        assert!(!queue.has_due(29));
+        assert!(queue.has_due(30));
+    }
+
+    #[test]
+    fn touched_starts_false_and_turns_on_when_scheduled_or_loaded() {
+        let mut queue = TimerQueue::default();
+        assert!(!queue.touched());
+        queue.schedule("a:f", 10, function("a:f"));
+        assert!(queue.touched());
+        // 从存档读到事件也算 touched：写盘时要把它们接着写回去。
+        // Reading events from a save also marks it touched: they are written back.
+        let saved = TimerQueue::from_tag(&queue.to_tag());
+        assert!(saved.touched());
+        // 一个空存档不写盘：官方的空 TimerQueue 也不是 dirty。
+        // An empty save is not written: the official empty TimerQueue is not dirty.
+        let empty = Tag::Compound(vec![("events".to_owned(), Tag::List(vec![]))]);
+        assert!(!TimerQueue::from_tag(&empty).touched());
+    }
 }

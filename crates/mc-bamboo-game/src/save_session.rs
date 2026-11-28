@@ -565,6 +565,38 @@ mod tests {
         assert!(SaveSession::open(&tmp.0).is_err());
     }
 
+    /// 官方只在 TimerQueue 变 dirty 时才写 `scheduled_events.dat`：没排过事件的新世界
+    /// 不该留下一个空文件，排过（或从存档读过）事件才写。
+    ///
+    /// The official server writes `scheduled_events.dat` only once the TimerQueue is
+    /// dirty: a fresh world that never scheduled anything must not leave an empty file,
+    /// while a queued event (or one read from a save) is written.
+    #[test]
+    fn scheduled_events_file_is_encoded_only_when_touched() {
+        let tmp = TempDir::new("scheduled-events");
+        let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
+        let path = session.dir().saved_data("minecraft:scheduled_events");
+
+        let fresh = Global::default();
+        let files = session.encode_saves(&fresh, &[], 1).unwrap();
+        assert!(
+            !files.iter().any(|f| f.path == path),
+            "没排过事件就不编码这个文件"
+        );
+
+        let mut global = Global::default();
+        global.packs.schedule.schedule(
+            "a:f",
+            10,
+            crate::datapack::schedule::Callback::Function("a:f".to_owned()),
+        );
+        let files = session.encode_saves(&global, &[], 2).unwrap();
+        assert!(
+            files.iter().any(|f| f.path == path),
+            "排过事件就编码这个文件"
+        );
+    }
+
     #[test]
     fn auto_save_toggles() {
         let tmp = TempDir::new("autosave");

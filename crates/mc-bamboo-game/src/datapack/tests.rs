@@ -550,3 +550,57 @@ fn datapack_enable_and_disable_change_the_selection_and_priority() {
     world.run("datapack enable \"file/high\"");
     assert_eq!(world.count("commands.datapack.enable.failed"), 1);
 }
+
+#[test]
+fn consecutive_datapack_commands_build_on_the_pending_selection() {
+    let packs = Packs::new("consecutive");
+    for name in ["a", "b", "c"] {
+        packs.pack(name);
+        packs.write(
+            &format!("{name}/data/a/function/set.mcfunction"),
+            "scoreboard players set #v x 1\n",
+        );
+    }
+    let mut world = harness(&[], &[]);
+    // b、c 放进禁用表，开服时才不会被 `configurePackRepository` 自动启用（本测试要连着
+    // 手动启用它们）。
+    // b and c go in the disabled list so `configurePackRepository` does not enable them
+    // automatically at startup (this test enables them by hand, one command after another).
+    let config = PackConfig {
+        enabled: vec!["vanilla".to_owned(), "file/a".to_owned()],
+        disabled: vec!["file/b".to_owned(), "file/c".to_owned()],
+    };
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+
+    // 三条命令连着发，中间不等后台重载换进来：每一条都要在上一条要求的选中表上改，
+    // 否则第二条会覆盖掉第一条（官方是同步的，天然如此）。`selection()` 是同步的，
+    // 正好量出这条链每一环的累积结果。
+    // Three commands in a row without waiting for the background reload: each must build
+    // on the previous one's requested selection, or the second would discard the first
+    // (the official code is synchronous, so it does by nature). `selection()` is
+    // synchronous and measures the running result at every step of the chain.
+    world.run("datapack disable \"file/a\"");
+    assert_eq!(world.global.packs.selection(), ["vanilla"]);
+    world.run("datapack enable \"file/b\" first");
+    assert_eq!(world.global.packs.selection(), ["file/b", "vanilla"]);
+    world.run("datapack enable \"file/c\" last");
+    assert_eq!(
+        world.global.packs.selection(),
+        ["file/b", "vanilla", "file/c"]
+    );
+    // 让后台加载和排队的重载都换进来，别把临时目录留给还在读盘的线程。
+    // Let the background load and the queued reload swap in, so the temp directory is
+    // not pulled out from under a thread that is still reading it.
+    for _ in 0..2000 {
+        super::tick(&mut world.global, &mut world.region);
+        if world.global.packs.pending.is_none() && world.global.packs.queued.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        world.global.packs.config().enabled,
+        ["file/b", "vanilla", "file/c"],
+    );
+    assert_eq!(world.global.packs.config().disabled, ["file/a"]);
+}
