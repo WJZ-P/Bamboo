@@ -810,11 +810,18 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
         .unwrap_or_else(|| Tag::List((0..SECTION_COUNT).map(|_| Tag::List(Vec::new())).collect()));
     put(&mut root, "PostProcessing", post_processing);
 
-    let heightmaps = match extra
+    // 完工区块：官方 `copyOf` 每次都从活的 `Heightmap` 取四张最终高度图，读盘时
+    // 的旧值不能原样写回（方块改过以后它们已经过时）。半成品区块才沿用盘上的
+    // 条目（含 `*_WG` 两张）。
+    // A finished chunk: vanilla `copyOf` always takes the four final heightmaps
+    // from the live `Heightmap`s, so the values read from disk must not be written
+    // back verbatim (they are stale once a block changed). Only an unfinished
+    // chunk keeps its disk entries, including the two `*_WG` maps.
+    let disk_heightmaps = archive
         .raw_heightmaps
         .as_ref()
-        .or(archive.raw_heightmaps.as_ref())
-    {
+        .filter(|_| status != ChunkStatus::Full);
+    let heightmaps = match extra.raw_heightmaps.as_ref().or(disk_heightmaps) {
         Some(raw) => raw.clone(),
         None => {
             let mut maps = Vec::new();
@@ -851,8 +858,19 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
 
     // 顶层要保留的键：同名时不覆盖本层写出来的字段。
     let written: Vec<String> = root.iter().map(|(key, _)| key.clone()).collect();
-    for (key, value) in &extra.preserved {
-        if !written.iter().any(|existing| existing == key) {
+    // 读盘时挂在区块上的顶层键（`blending_data`、`UpgradeData`、`carving_mask`
+    // 等本层不解释的）也要带回，否则读进来再存一次就丢了。
+    // Top-level keys pinned to the chunk at load (`blending_data`, `UpgradeData`,
+    // `carving_mask` and others this layer does not interpret) are written back
+    // too, or one load-and-save cycle would drop them.
+    let mut carried: Vec<String> = Vec::new();
+    for (key, value) in extra.preserved.iter().chain(&archive.preserved) {
+        let taken = written
+            .iter()
+            .chain(&carried)
+            .any(|existing| existing == key);
+        if !taken {
+            carried.push(key.clone());
             put(&mut root, key, value.clone());
         }
     }
