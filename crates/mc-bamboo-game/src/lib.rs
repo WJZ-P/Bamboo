@@ -30,6 +30,8 @@ pub mod admin;
 pub mod advancement_rewards;
 pub mod advancement_triggers;
 pub mod advancements;
+#[cfg(test)]
+mod alloc_count;
 #[doc(hidden)]
 pub mod bench;
 mod block_drops;

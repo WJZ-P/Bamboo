@@ -1884,8 +1884,14 @@ WebView2 的渲染进程不算在内。
   一批，整份快照在这一批跑完时只发布一次**，不是每个函数一次，岛交回的那批排队命令同样只发布一次；没有函数写
   全局状态的一刻不发布。别的全局类命令（`time`、`gamerule`、`weather`……）仍然当场整份发布。这份「只碰计分板 /
   命令存储」的名单是手写的，由 `shared_commands_touch_nothing_else` 按源码核对：`scoreboard.rs`、`team.rs`、
-  `trigger.rs`、`data.rs`、`data_source.rs` 里对权威 `Global` 的每一处访问都只落在这两份上。还没有
-  分配计数测试守着。
+  `trigger.rs`、`data.rs`、`data_source.rs` 里对权威 `Global` 的每一处访问都只落在这两份上。
+- **分配计数**（单元测试程序里装了一个按线程计数的分配器，`alloc_count.rs`）：
+  `a_steady_tick_of_functions_does_not_allocate` 守着执行器自己这一层——函数阶段的入口、任务队列和帧、
+  `function`（单个函数和标签、嵌套调用）、`return <值>` / `fail` / `run function`——热身三刻以后一百刻
+  **一次都不分配**（为此 `/function` 不再为单个函数建 `Arc<[_]>`、不复制名字、来源静默时不建反馈组件）。
+  还会分配的两类由 `the_commands_that_still_allocate_are_pinned` 按现在量到的数字当上限守着：
+  `execute if score … run return 1` 每次 4 次（来源表、步骤表是 `Vec`），`scoreboard players add` 每次 53 次
+  （测试里那张很小的计分板写时复制一遍，加上反馈和计分板包的组件）。目标是 0，这两类还没改。
 - **多岛时 `#tick` / 计划事件和官方的差异**（用户 2026-11-28 接受，换各岛并行；只有一个岛时没有这些差异）：
   1. 每个岛各跑一遍 `#tick`，选择器和方块条件只看得见这个岛：`@a` / `@e` 是这个岛上的实体，`if entity` /
      `unless entity` / `if block` 只按这个岛判断，别的岛的区块算没加载。所有岛合起来每个实体正好被处理一次。

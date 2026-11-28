@@ -256,36 +256,62 @@ pub(crate) fn function(
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let named = argument(region, parsed, "name")?;
-    if named.functions.is_empty() {
+    // 这条路在 `#tick` 里每刻要走很多遍，所以不分配：单个函数只加一次引用计数、借成一个
+    // 元素的切片（不为它建 `Arc<[_]>`），名字不复制；反馈的文本组件只在来源不静默时才建
+    // （函数里的来源都是静默的）。
+    // `#tick` takes this path many times a tick, so it allocates nothing: a single
+    // function costs one reference count and is borrowed as a one-element slice (no
+    // `Arc<[_]>` is built for it), the name is not copied, and the feedback component is
+    // only built for a source that is not silent (sources inside functions always are).
+    let text = parsed
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| fail("command.failed"))?;
+    let library = &region.global.data.functions;
+    let (single, tagged);
+    let functions: &[Arc<Function>] = match text.strip_prefix('#') {
+        Some(tag) => {
+            tagged = library.tag(tag);
+            &tagged
+        }
+        None => {
+            single = Arc::clone(library.function(text).ok_or_else(|| {
+                fail_with("arguments.function.unknown", [text.to_owned().into()])
+            })?);
+            std::slice::from_ref(&single)
+        }
+    };
+    if functions.is_empty() {
+        let name = text.strip_prefix('#').unwrap_or(text).to_owned();
         return Err(fail_with(
             "commands.function.scheduled.no_functions",
-            [named.name.into()],
+            [name.into()],
         ));
     }
     let arguments = arguments(region, id, parsed)?;
     let sender = Bound::current(region, id);
-    let functions = named.functions;
-    let message = match &*functions {
-        [only] => Component::translate(
-            "commands.function.scheduled.single",
-            [only.id.to_string().into()],
-        ),
-        many => Component::translate(
-            "commands.function.scheduled.multiple",
-            [format_list(
-                many.iter()
-                    .map(|function| Component::text(function.id.to_string())),
-            )
-            .into()],
-        ),
-    };
-    feedback::success(region, id, message, true);
+    if !feedback::is_silent() {
+        let message = match functions {
+            [only] => Component::translate(
+                "commands.function.scheduled.single",
+                [only.id.to_string().into()],
+            ),
+            many => Component::translate(
+                "commands.function.scheduled.multiple",
+                [format_list(
+                    many.iter()
+                        .map(|function| Component::text(function.id.to_string())),
+                )
+                .into()],
+            ),
+        };
+        feedback::success(region, id, message, true);
+    }
     let mode = exec::tail_mode();
     exec::in_context(port, region, |port, region| {
         if !mode.wants_result {
             return queue(
-                &functions,
+                functions,
                 arguments.as_ref(),
                 sender,
                 mode.returning,
@@ -299,7 +325,7 @@ pub(crate) fn function(
         let mut outcome = Ok(());
         exec::run_in_place(port, region, None, |_, _| {
             outcome = queue(
-                &functions,
+                functions,
                 arguments.as_ref(),
                 sender,
                 mode.returning,

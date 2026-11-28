@@ -988,3 +988,96 @@ fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
     assert!(overlay::item_modifier("test:three").is_none());
     overlay::install(overlay::Overlay::default());
 }
+
+/// 阶段 6 的分配计数测试：稳态下一刻的 `#tick` 不向分配器要内存。这里守的范围是执行器
+/// 本身和它自己的三条命令——函数阶段的入口、任务队列和帧、`function`（单个函数和标签、
+/// 嵌套调用）、`return <值>`、`return fail`、`return run function`，以及 `return` 丢掉的
+/// 后续命令。跑三刻热身（队列和线程局部的缓冲长到够用），之后一百刻一次都不分配。
+///
+/// `/execute`（来源表是 `Vec`）和写计分板的命令（写时复制整张表）还会分配，见下一条
+/// 测试记下的数字和 README 的已知限制。
+///
+/// The allocation-count test of stage 6: in the steady state a tick of `#tick` asks the
+/// allocator for nothing. The scope pinned here is the executor itself and its own three
+/// commands: the entry of the function phase, the task queue and frames, `function` (a
+/// single function and a tag, nested calls), `return <value>`, `return fail`,
+/// `return run function`, and the commands a `return` drops. Three warm-up ticks let the
+/// queue and thread-local buffers grow; the next hundred ticks allocate nothing at all.
+///
+/// `/execute` (its source list is a `Vec`) and commands writing the scoreboard (the whole
+/// board is copied on write) still allocate; see the numbers pinned by the next test and
+/// the README's known limitations.
+#[test]
+fn a_steady_tick_of_functions_does_not_allocate() {
+    let mut world = harness(
+        &[
+            (
+                "a:tick",
+                "function a:middle\nfunction #a:group\nreturn run function a:leaf\nfunction a:never",
+            ),
+            ("a:middle", "function a:leaf\nfunction a:fails\nreturn 7"),
+            ("a:leaf", "return 3"),
+            ("a:fails", "return fail"),
+            ("a:never", "scoreboard players add #never x 1"),
+            ("a:other", "function a:middle"),
+        ],
+        &[
+            ("a:group", &["a:leaf", "a:fails"]),
+            ("minecraft:tick", &["a:tick", "a:other"]),
+        ],
+    );
+    world.global.packs.post_reload = false;
+    for _ in 0..3 {
+        super::tick(&mut world.global, &mut world.region);
+    }
+    let ((), allocations) = crate::alloc_count::allocations(|| {
+        for _ in 0..100 {
+            super::tick(&mut world.global, &mut world.region);
+        }
+    });
+    assert_eq!(allocations, 0, "一百刻的 `#tick` 分配了 {allocations} 次");
+    // `return run` 之后的命令确实被丢掉了，函数也确实在跑（不是空转）。
+    // The command after `return run` really was dropped, and the functions really ran
+    // (this is not an idle loop).
+    assert_eq!(world.score("#never"), None);
+    world.run("function a:middle");
+    assert_eq!(world.count("commands.function.result"), 1);
+}
+
+/// 还会分配的两类命令现在每刻各分配几次：记下来当上限，变多了这条测试会失败。数字是
+/// 在这棵树上量出来的，不是目标——目标是 0，见 README 的已知限制。
+///
+/// How often the two kinds of commands that still allocate do so per tick today, pinned
+/// as upper bounds so a regression fails this test. The numbers were measured on this
+/// tree and are not the goal, which is 0; see the README's known limitations.
+#[test]
+fn the_commands_that_still_allocate_are_pinned() {
+    let per_tick = |body: &str| {
+        let mut world = harness(&[("a:tick", body)], &[("minecraft:tick", &["a:tick"])]);
+        world.global.packs.post_reload = false;
+        world.run("scoreboard players set #a x 1");
+        for _ in 0..3 {
+            super::tick(&mut world.global, &mut world.region);
+        }
+        let ((), allocations) = crate::alloc_count::allocations(|| {
+            for _ in 0..100 {
+                super::tick(&mut world.global, &mut world.region);
+            }
+        });
+        allocations as f64 / 100.0
+    };
+    let execute = per_tick("execute if score #a x matches 1 run return 1");
+    let scoreboard = per_tick("scoreboard players add #a x 1");
+    eprintln!("allocations per tick: execute {execute}, scoreboard {scoreboard}");
+    assert!(execute <= EXECUTE_ALLOCATIONS, "execute: {execute}");
+    assert!(
+        scoreboard <= SCOREBOARD_ALLOCATIONS,
+        "scoreboard: {scoreboard}"
+    );
+}
+
+/// 见 [`the_commands_that_still_allocate_are_pinned`]。
+///
+/// See [`the_commands_that_still_allocate_are_pinned`].
+const EXECUTE_ALLOCATIONS: f64 = 4.0;
+const SCOREBOARD_ALLOCATIONS: f64 = 53.0;
