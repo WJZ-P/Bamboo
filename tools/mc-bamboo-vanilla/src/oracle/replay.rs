@@ -1108,6 +1108,7 @@ pub fn replay(
             mc_bamboo_blocks::Outcome {
                 result: mc_bamboo_blocks::InteractionResult::Success,
                 used_without_item: false,
+                awards_item_used: false,
                 placed_at: None,
                 item_exchange: None,
                 gained: None,

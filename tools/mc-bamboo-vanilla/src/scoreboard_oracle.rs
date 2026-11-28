@@ -56,6 +56,11 @@ const BREAKS: &[Break] = &[
     ("collision_rule", |line| {
         line.replace(" ;; team modify red collisionRule pushOwnTeam", "")
     }),
+    // 新接的工作方块统计少记一次。
+    // A newly wired workstation stat award goes missing.
+    ("stat_block_use", |line| {
+        line.replacen(" ;; !custom interact_with_crafting_table 2", "", 1)
+    }),
 ];
 
 /// 和 `ExecuteOracle.java` 的 `SCOREBOARD_CASES` 一致。
@@ -83,6 +88,9 @@ const SCENARIOS: &[&str] = &[
     "scoreboard objectives add dealt minecraft.custom:minecraft.damage_dealt ;; !custom damage_dealt 0",
     "scoreboard objectives add talk minecraft.custom:minecraft.talked_to_villager ;; scoreboard objectives add trade minecraft.custom:minecraft.traded_with_villager ;; !custom talked_to_villager 1 ;; !custom traded_with_villager 1 ;; !custom talked_to_villager 1",
     "scoreboard objectives add fall minecraft.custom:minecraft.fall_one_cm ;; !custom fall_one_cm 312 ;; !custom aviate_one_cm 40",
+    "scoreboard objectives add table minecraft.custom:minecraft.interact_with_crafting_table ;; !custom interact_with_crafting_table 1 ;; !custom interact_with_crafting_table 2",
+    "scoreboard objectives add bed minecraft.custom:minecraft.sleep_in_bed ;; !custom sleep_in_bed 1 ;; !reset sleep_in_bed ;; !custom sleep_in_bed 1",
+    "scoreboard objectives add tune minecraft.custom:minecraft.tune_noteblock ;; scoreboard objectives add bed2 minecraft.custom:minecraft.sleep_in_bed ;; !custom tune_noteblock 3 ;; !custom sleep_in_bed 2",
     "scoreboard objectives add rest minecraft.custom:minecraft.time_since_rest ;; !custom time_since_rest 9 ;; !reset time_since_rest",
     "scoreboard objectives add rest minecraft.custom:minecraft.time_since_rest ;; !reset time_since_rest",
     "scoreboard objectives add rest minecraft.custom:minecraft.time_since_rest ;; !reset time_since_death",
