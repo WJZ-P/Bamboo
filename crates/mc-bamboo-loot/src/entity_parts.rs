@@ -20,7 +20,7 @@ use crate::context::{EffectView, EntityView, InputView, LevelView, LootContext, 
 use crate::json::{field, invalid, object, required, string};
 use crate::names::{self, Registry};
 use crate::predicate::{DoubleBounds, EntityPredicate, IntBounds, StatePropertiesPredicate};
-use crate::{LootError, Result};
+use crate::{LootError, Result, json_to_tag};
 
 fn unsupported(what: impl Into<String>) -> LootError {
     LootError::Unsupported(what.into())
@@ -147,18 +147,24 @@ pub struct NbtPredicate {
 }
 
 impl NbtPredicate {
-    /// 官方 `TagParser.LENIENT_CODEC`：字符串当 SNBT 解析，必须是复合标签。
-    /// JSON 对象形式要按 `JsonOps` → NBT 的数值规则转换，本实现没做，解析时报错。
+    /// 官方 `TagParser.LENIENT_CODEC` = `withAlternative(FLATTENED_CODEC, CompoundTag.CODEC)`：
+    /// 字符串当 SNBT 解析；否则按 `CompoundTag.CODEC` 把输入整个转成 NBT
+    /// （`JsonOps.convertTo(NbtOps)` 的数值规则，见 [`json_to_tag`]）。两条路都要求结果是
+    /// 复合标签。
     ///
-    /// Official `TagParser.LENIENT_CODEC`: a string is parsed as SNBT and must be a
-    /// compound. The JSON-object form needs the `JsonOps` to NBT number rules, which are
-    /// not implemented, so it is rejected at parse time.
+    /// Official `TagParser.LENIENT_CODEC`, `withAlternative(FLATTENED_CODEC,
+    /// CompoundTag.CODEC)`: a string is parsed as SNBT; anything else is converted whole
+    /// through `CompoundTag.CODEC` with the `JsonOps.convertTo(NbtOps)` number rules (see
+    /// [`json_to_tag`]). Either way the result must be a compound.
     pub fn parse(value: &Value, what: &str) -> Result<Self> {
-        let text = string(value, what)?;
-        match mc_bamboo_nbt::parse_snbt(text) {
-            Ok(tag @ Tag::Compound(_)) => Ok(Self { tag }),
-            Ok(_) => Err(invalid(format!("{what} nbt must be a compound"))),
-            Err(error) => Err(invalid(format!("{what} nbt: {}", error.message))),
+        let tag = match value {
+            Value::String(text) => mc_bamboo_nbt::parse_snbt(text)
+                .map_err(|error| invalid(format!("{what} nbt: {}", error.message)))?,
+            other => json_to_tag(other),
+        };
+        match tag {
+            Tag::Compound(_) => Ok(Self { tag }),
+            _ => Err(invalid(format!("{what} nbt must be a compound"))),
         }
     }
 
@@ -631,6 +637,29 @@ mod tests {
 
     fn tag(text: &str) -> Tag {
         parse_snbt(text).expect("valid SNBT")
+    }
+
+    #[test]
+    fn nbt_predicate_accepts_a_json_object_like_lenient_codec() {
+        // 官方 `LENIENT_CODEC` 的对象分支走 `CompoundTag.CODEC`：整数取最窄标签、小数先试 float。
+        // The official `LENIENT_CODEC` object branch uses `CompoundTag.CODEC`: the narrowest
+        // integer tag and float-first for fractions.
+        let predicate =
+            NbtPredicate::parse(&serde_json::json!({"Health": 20, "food": 0.5}), "test")
+                .expect("a JSON object parses");
+        let actual = Tag::Compound(vec![
+            ("Health".to_owned(), Tag::Byte(20)),
+            ("food".to_owned(), Tag::Float(0.5)),
+            ("extra".to_owned(), Tag::Byte(1)),
+        ]);
+        assert!(predicate.matches(&actual));
+        let missing = Tag::Compound(vec![("Health".to_owned(), Tag::Byte(20))]);
+        assert!(!predicate.matches(&missing));
+
+        // 数组的顶层不是复合标签，整张表按解码失败处理。
+        // A top-level array is not a compound, so the whole predicate fails to decode.
+        assert!(NbtPredicate::parse(&serde_json::json!([1, 2]), "test").is_err());
+        assert!(NbtPredicate::parse(&serde_json::json!("{Health:20b}"), "test").is_ok());
     }
 
     #[test]
