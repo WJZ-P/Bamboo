@@ -427,7 +427,23 @@ impl World {
         if let Some(away) = self.islands.away(id) {
             chunks.extend(away.unacked.iter().copied());
         }
-        chunks.extend(self.master.host.posted_reclaims(id));
+        // 收回信说到的位置里，交付信也还在邮筒里的不算：那个盒子从来没进过这个岛，还在
+        // 主控手里。两封信都留着，同编号的新岛收信时把盒子原样退回（和平常「盒子还没交付
+        // 就要收回」一样）。把它算成丢了的话，记录和收回信删掉、交付信却留着，新岛会收下
+        // 一个 Director 不知道的区块。
+        // Of the positions the reclaim letters name, those whose delivery is
+        // still posted do not count: that box never entered this island and
+        // is still in the master's hands. Both letters stay and the new island
+        // with this id hands the box back when it takes its mail (like any box
+        // reclaimed before delivery). Counting it as lost would drop the record
+        // and the reclaim but keep the delivery, and the new island would load
+        // a chunk the Director knows nothing about.
+        let host = &self.master.host;
+        chunks.extend(
+            host.posted_reclaims(id)
+                .into_iter()
+                .filter(|&pos| !host.has_posted_delivery(pos)),
+        );
         chunks.retain(|&pos| director.owner_at(pos).is_some_and(owner_is_held));
         chunks.into_iter().collect()
     }

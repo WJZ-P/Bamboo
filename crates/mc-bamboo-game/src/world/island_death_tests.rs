@@ -678,3 +678,89 @@ fn time_the_master_itself_was_stopped_does_not_count_against_an_island() {
         scene.server.world.release_stalls_for_test();
     });
 }
+
+/// 判死时，邮筒里「交付信还没取走就又要收回」的位置不算死岛丢掉的区块：盒子从来没进过
+/// 这个岛，两封信都留着，同编号的新岛收信时按常规把盒子原样退回。算成丢了会把记录和收回
+/// 信删掉、交付信却留着，新岛会收下一个 Director 不知道的区块。
+///
+/// When an island dies, a position whose delivery letter is still posted is
+/// not one of the chunks it lost: that box never entered the island, both
+/// letters stay, and the new island with this id returns the box as usual.
+/// Counting it as lost drops the record and the reclaim but keeps the
+/// delivery, leaving the new island to load a chunk the Director knows
+/// nothing about.
+#[test]
+fn an_undelivered_box_is_not_lost_with_a_dead_island() {
+    bounded(|| {
+        let mut scene = scene(341, 1);
+        for _ in 0..3 {
+            scene.server.tick();
+        }
+        prepare(&mut scene);
+        let victim = island_of_group(&mut scene, 1);
+        assert_ne!(victim, HOME_REGION, "第 1 组不在家岛上");
+        // 家岛上一个已加载、Director 记在别的岛名下的区块：它不会出现在
+        // chunks_of_dead 按 owner == Region(victim) 收的那一份里。
+        // A loaded chunk the Director records under another island: it is not
+        // in the part of chunks_of_dead collected by owner == Region(victim).
+        let home_pos = scene
+            .server
+            .world
+            .master
+            .host
+            .director()
+            .owner_records()
+            .into_iter()
+            .find(|record| matches!(record.owner, Owner::Region(id) if id != victim))
+            .expect("家岛上有已加载的区块")
+            .pos;
+        scene.server.world.stall_island(victim, 1, u64::MAX);
+        for _ in 0..3 {
+            let _ = tick_within(&mut scene.server, Duration::from_millis(40));
+        }
+        let by = overdue(&scene);
+        assert!(scene.server.world.age_island(victim, by));
+        // 岛卡在线程上，邮筒里的信不会被取走；下一刻就判死。
+        // The island is stuck on its thread, so nothing takes the letters
+        // before the next check declares it dead.
+        scene
+            .server
+            .world
+            .master
+            .host
+            .stage_undelivered_reclaim(victim, home_pos, 7);
+        assert!(scene.server.world.master.host.has_posted_delivery(home_pos));
+        assert!(
+            scene
+                .server
+                .world
+                .master
+                .host
+                .posted_reclaims(victim)
+                .contains(&home_pos)
+        );
+        scene.server.tick();
+        let world = &mut scene.server.world;
+        let death_chunks = world
+            .master
+            .hybrid
+            .death
+            .deaths
+            .last()
+            .expect("判死了")
+            .chunks
+            .clone();
+        let owner = world.master.host.director().owner_at(home_pos);
+        assert_eq!(world.master.hybrid.death.deaths.len(), 1, "只判死一次");
+        assert!(
+            !death_chunks.contains(&home_pos),
+            "没交付过的盒子不算死岛丢掉的区块"
+        );
+        assert!(
+            matches!(owner, Some(Owner::Region(_))),
+            "Director 没把这个区块当成丢了"
+        );
+        world.assert_island_invariants();
+        world.release_stalls_for_test();
+    });
+}

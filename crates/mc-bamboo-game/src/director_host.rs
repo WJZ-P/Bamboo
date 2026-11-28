@@ -1090,6 +1090,30 @@ impl DirectorHost {
             .collect()
     }
 
+    /// 测试专用：把「盒子还没交付就要收回」的两封信投给岛 `id`：一封 `pos` 的交付信、
+    /// 一封 `pos` 的收回信，都没被取走。判死时这个位置不算岛丢掉的区块。
+    ///
+    /// Test only: post the two letters of "a box reclaimed before delivery"
+    /// to island `id`: one delivery and one reclaim for `pos`, neither taken
+    /// yet. When the island dies this position is not counted as lost.
+    #[cfg(test)]
+    pub(crate) fn stage_undelivered_reclaim(
+        &mut self,
+        id: RegionId,
+        pos: ChunkPos,
+        generation: u64,
+    ) {
+        use mc_bamboo_world::director::Desired;
+        let letters = self.posts.entry(id).or_default();
+        letters.push(Posted::Deliver {
+            pos,
+            generation,
+            desired: Desired::UNLOADED,
+            column: Box::new(RegionColumn::from_template()),
+        });
+        letters.push(Posted::Reclaim(vec![(pos, generation)]));
+    }
+
     /// 邮筒里投给 `id` 的信件数（测试用）。
     #[cfg(test)]
     pub(crate) fn posted_to(&self, id: RegionId) -> usize {
@@ -1223,7 +1247,6 @@ impl DirectorHost {
     }
 
     /// `pos` 的盒子已经投进邮筒、等着岛下一刻开头收取。
-    #[cfg(test)]
     pub(crate) fn has_posted_delivery(&self, pos: ChunkPos) -> bool {
         self.posts
             .values()
