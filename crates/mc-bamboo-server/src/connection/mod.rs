@@ -398,7 +398,10 @@ impl Connection {
     async fn write(&mut self, frames: &[u8]) -> Result<(), ConnectionError> {
         let compressed = match self.compression {
             Some(threshold) => Some(compression::encode_frames(frames, threshold)?),
-            None => None,
+            None => {
+                mc_bamboo_protocol::frame::check_wire_frames(frames)?;
+                None
+            }
         };
         let payload = compressed.as_deref().unwrap_or(frames);
         match &mut self.encryption {

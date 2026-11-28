@@ -10,11 +10,11 @@ use flate2::{Compression as Level, Decompress, FlushDecompress, write::ZlibEncod
 
 use crate::{
     codec::{DecodeError, MAX_VARINT_LEN, decode_varint, encode_varint, write_varint},
-    frame::{FrameError, MAX_FRAME_LEN, find_frame},
+    frame::{FrameError, MAX_FRAME_LEN, MAX_PACKET_LEN, find_packet_frame},
 };
 
 /// 官方 `CompressionDecoder.MAXIMUM_UNCOMPRESSED_LENGTH`。解压后超过这个长度的包是畸形的。
-pub const MAX_UNCOMPRESSED_LEN: usize = 8_388_608;
+pub const MAX_UNCOMPRESSED_LEN: usize = MAX_PACKET_LEN;
 
 /// 压缩层出错的原因。文案和官方的异常相同。
 #[derive(Debug, thiserror::Error)]
@@ -127,7 +127,10 @@ pub fn encode_frames(frames: &[u8], threshold: i32) -> Result<Vec<u8>, Compressi
     let mut out = Vec::with_capacity(frames.len());
     let mut rest = frames;
     while !rest.is_empty() {
-        let Some(bounds) = find_frame(rest, MAX_FRAME_LEN)? else {
+        // 交来的帧是未压缩的包，最长 8 MiB；压缩后的帧才受 21 位长度管。
+        // The frames handed in are uncompressed packets of up to 8 MiB; the
+        // 21-bit length governs the compressed frame.
+        let Some(bounds) = find_packet_frame(rest)? else {
             return Err(CompressionError::IncompleteFrame);
         };
         let payload = &rest[bounds.header_len..bounds.header_len + bounds.payload_len];
@@ -177,7 +180,9 @@ mod tests {
     fn decode_batch(mut frames: &[u8], threshold: i32) -> Vec<Vec<u8>> {
         let mut packets = Vec::new();
         while !frames.is_empty() {
-            let bounds = find_frame(frames, MAX_FRAME_LEN).unwrap().unwrap();
+            let bounds = crate::frame::find_frame(frames, MAX_FRAME_LEN)
+                .unwrap()
+                .unwrap();
             let end = bounds.header_len + bounds.payload_len;
             packets.push(decode(&frames[bounds.header_len..end], threshold).unwrap());
             frames = &frames[end..];
