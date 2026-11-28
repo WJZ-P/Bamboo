@@ -2544,8 +2544,14 @@ impl DirectorHost {
     fn cancel_compute(&mut self, id: TaskId) {
         if let Some(job) = self.compute_backlog.remove(&id) {
             self.early_replies.push((id, job.cancelled()));
-        } else if let Some(pool) = &mut self.pool {
-            pool.cancel(id);
+        } else if let Some(pool) = &mut self.pool
+            && pool.cancel(id)
+        {
+            // 只记池子手里真有的任务：它的回执到了才清这一条。池子没见过的编号（异步
+            // 读盘在 IO 线程上）不会有回执，记了就永远留着。
+            // Only tasks the pool really has are remembered: the entry is cleared
+            // by the pool's reply. An id the pool never saw (an async disk read
+            // on the IO thread) gets no reply and would stay forever.
             self.cancelled_compute.insert(id);
         }
     }
@@ -4242,6 +4248,7 @@ mod tests {
         assert_eq!(host.posted_reclaims(HOME_REGION), vec![held]);
         assert_eq!(host.posted_reclaims(91), vec![elsewhere]);
     }
+
     /// Director 取消的任务不一定在计算池里：异步读盘在 IO 线程上，池子从没见过它的编号。
     /// 这种取消不能在「已经交给池子、又被取消」的名单里留下条目：池子不会为它回执，条目
     /// 永远没人清，玩家每次掉头（取消一批读盘）名单就长一截。
