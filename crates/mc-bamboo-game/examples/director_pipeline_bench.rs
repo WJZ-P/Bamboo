@@ -10,6 +10,20 @@
 //! 启用独占世界线程计时和计算池空闲积分；每个模式都另起一个世界。
 //! Enable exclusive world-thread timing and compute-pool idle accounting.
 //!
+//! 再加 `--s4` 打开缺省关闭的调度粒度原型：每刻的空闲窗口改做子刻续派，正式节拍仍按 tick。
+//!
+//! Add `--s4` for the default-off scheduling-granularity prototype: each tick's
+//! idle window does subtick dispatch while the formal cadence still advances by tick.
+//!
+//! `--s0 paced --paced-load-us N` 给每个整刻加 N 微秒的合成主线程忙等（缺省 0）。
+//!
+//! `--s0 paced --paced-load-us N` adds N microseconds of synthetic world-thread
+//! busy waiting to each whole tick (default 0).
+//!
+//! `--full-only --dump-entities PATH` 导出不参加模拟的已交付区块的实体 NBT。
+//!
+//! `--full-only --dump-entities PATH` exports entity NBT from delivered, non-ticking chunks.
+//!
 //! `--terrain-mb 256 --feature-mb 64 --cache-idle-secs 0 --no-dependency-release
 //! --no-cold-tier` 复现本轮改动之前的缓存行为（256 MiB / 64 MiB、不按依赖释放、
 //! 不空闲释放、不压缩），用来做前后对比。
@@ -66,9 +80,18 @@ struct Options {
     /// Write measured block states in fixed order for a bytewise policy comparison.
     dump_blocks: Option<PathBuf>,
     dump_light: Option<PathBuf>,
+    #[cfg(feature = "pipeline-bench")]
+    dump_entities: Option<PathBuf>,
     full_only: bool,
+    /// S4 原型开关：和 `--s0` 一起用，开时基准驱动的空闲窗口做子刻续派。
+    ///
+    /// S4 prototype switch: used with `--s0`; when on, the benchmark driver does
+    /// subtick dispatch in each idle window.
+    s4: bool,
     #[cfg(feature = "pipeline-bench")]
     s0: Option<pipeline_s0::Mode>,
+    #[cfg(feature = "pipeline-bench")]
+    paced_load_us: u64,
 }
 
 impl Options {
@@ -85,9 +108,14 @@ impl Options {
             cache: WorldgenCacheSettings::default(),
             dump_blocks: None,
             dump_light: None,
+            #[cfg(feature = "pipeline-bench")]
+            dump_entities: None,
             full_only: false,
+            s4: false,
             #[cfg(feature = "pipeline-bench")]
             s0: None,
+            #[cfg(feature = "pipeline-bench")]
+            paced_load_us: 0,
         };
         let mut args = env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -118,7 +146,12 @@ impl Options {
                 "--no-cold-tier" => worldgen_cache::set_cold_tier(false),
                 "--dump-blocks" => options.dump_blocks = Some(value().into()),
                 "--dump-light" => options.dump_light = Some(value().into()),
+                #[cfg(feature = "pipeline-bench")]
+                "--dump-entities" => options.dump_entities = Some(value().into()),
                 "--full-only" => options.full_only = true,
+                "--s4" => options.s4 = true,
+                #[cfg(feature = "pipeline-bench")]
+                "--paced-load-us" => options.paced_load_us = value().parse().expect("microseconds"),
                 #[cfg(feature = "pipeline-bench")]
                 "--s0" => {
                     options.s0 = Some(match value().as_str() {
@@ -130,14 +163,21 @@ impl Options {
                 _ => panic!("unknown argument {arg}"),
             }
         }
+        let wants_dump = options.dump_blocks.is_some() || options.dump_light.is_some();
+        #[cfg(feature = "pipeline-bench")]
+        let wants_dump = wants_dump || options.dump_entities.is_some();
         assert!(
-            (options.dump_blocks.is_none() && options.dump_light.is_none())
-                || options.threads.len() == 1,
+            !wants_dump || options.threads.len() == 1,
             "a dump requires exactly one worker count"
+        );
+        #[cfg(feature = "pipeline-bench")]
+        assert!(
+            options.dump_entities.is_none() || options.full_only,
+            "--dump-entities requires --full-only"
         );
         if options.full_only {
             assert!(
-                (options.dump_blocks.is_some() || options.dump_light.is_some()) && !options.second,
+                wants_dump && !options.second,
                 "--full-only requires a dump and excludes --second"
             );
         }
@@ -153,6 +193,23 @@ impl Options {
                 "S0 needs compute workers"
             );
         }
+        #[cfg(feature = "pipeline-bench")]
+        assert!(
+            !options.s4 || options.s0.is_some(),
+            "--s4 requires --s0 reply|paced"
+        );
+        #[cfg(feature = "pipeline-bench")]
+        assert!(
+            options.paced_load_us == 0 || matches!(options.s0, Some(pipeline_s0::Mode::Paced)),
+            "--paced-load-us requires --s0 paced"
+        );
+        #[cfg(feature = "pipeline-bench")]
+        assert!(
+            options.paced_load_us <= 1_000_000,
+            "--paced-load-us cannot exceed 1000000"
+        );
+        #[cfg(not(feature = "pipeline-bench"))]
+        assert!(!options.s4, "--s4 requires the pipeline-bench feature");
         options
     }
 }
@@ -271,6 +328,32 @@ fn dump_requested(world: &World, positions: &[ChunkPos], options: &Options) {
     if let Some(path) = &options.dump_light {
         dump_light(world, positions, path).expect("write chunk light");
     }
+    #[cfg(feature = "pipeline-bench")]
+    if let Some(path) = &options.dump_entities {
+        dump_entities(world, positions, path).expect("write chunk entities");
+    }
+}
+
+#[cfg(feature = "pipeline-bench")]
+fn dump_entities(world: &World, positions: &[ChunkPos], path: &Path) -> std::io::Result<()> {
+    let mut out = BufWriter::new(File::create(path)?);
+    let mut nonempty = 0;
+    for &pos in positions {
+        let bytes = world
+            .chunk_entity_bytes_unpaced(pos)
+            .expect("delivered chunk")
+            .expect("encode delivered chunk entities");
+        nonempty += usize::from(!bytes.is_empty());
+        let len = u32::try_from(bytes.len()).expect("entity NBT length fits in u32");
+        out.write_all(&len.to_le_bytes())?;
+        out.write_all(&bytes)?;
+    }
+    out.flush()?;
+    println!(
+        "entity dump: {nonempty}/{} nonempty columns",
+        positions.len()
+    );
+    Ok(())
 }
 
 fn main() {
@@ -304,6 +387,7 @@ fn main() {
                 deliveries: 0,
                 reclaims: 0,
             },
+            s4_subtick_dispatch: options.s4,
             ..WorldConfig::default()
         };
         #[cfg(feature = "pipeline-bench")]
@@ -365,8 +449,12 @@ fn main() {
                 &positions,
                 threads,
                 &options.label,
-                mode,
                 options.full_only,
+                pipeline_s0::Schedule {
+                    mode,
+                    s4: options.s4,
+                    tick_load: Duration::from_micros(options.paced_load_us),
+                },
             );
             dump_requested(&world, &positions, &options);
             continue;
