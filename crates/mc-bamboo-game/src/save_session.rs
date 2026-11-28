@@ -181,6 +181,7 @@ impl SaveSession {
             maps: read_maps(&dir),
             wandering_trader: read_saved_data(&dir, "minecraft:wandering_trader"),
             command_storage: read_command_storage(&dir),
+            scheduled_events: read_saved_data(&dir, "minecraft:scheduled_events"),
         };
         let loaded_level = matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback);
         // 世界生成设置（种子 + 维度生成器）存在 `data/` 里；有存档就以存档为准，
@@ -277,6 +278,16 @@ impl SaveSession {
             global.time().0,
             last_played,
         );
+        // `WorldDataConfiguration.dataPacks`：等于 `DataPackConfig.DEFAULT` 时不写这个键。
+        // `WorldDataConfiguration.dataPacks`: the key is omitted when it equals
+        // `DataPackConfig.DEFAULT`.
+        let packs = global.packs.config();
+        self.level.data_packs = (packs != mc_bamboo_datapack::PackConfig::default()).then_some(
+            mc_bamboo_storage::level_dat::DataPacks {
+                enabled: packs.enabled,
+                disabled: packs.disabled,
+            },
+        );
         let mut files = vec![EncodedFile {
             path: self.dir.level_dat(),
             backup: Some(self.dir.level_dat_old()),
@@ -311,6 +322,15 @@ impl SaveSession {
         // `WorldGenSettings.CODEC`: flat writes `minecraft:flat` + layers, noise
         // worlds write `minecraft:noise` + a settings id. An official server
         // reopening the world uses the same generator and the fixed seed.
+        // `TimerQueue.TYPE`：全局一份 `data/minecraft/scheduled_events.dat`，官方 `/schedule`
+        // 排的事件重启后接着等。
+        // `TimerQueue.TYPE`: one global `data/minecraft/scheduled_events.dat`, so events
+        // queued by `/schedule` keep waiting across a restart.
+        files.push(EncodedFile {
+            path: self.dir.saved_data("minecraft:scheduled_events"),
+            backup: None,
+            bytes: encode_saved_data(&global.packs.schedule.to_tag())?,
+        });
         // `WanderingTraderData.TYPE`：全局一份 `data/minecraft/wandering_trader.dat`。
         // `WanderingTraderData.TYPE`: one global `data/minecraft/wandering_trader.dat`.
         files.push(EncodedFile {

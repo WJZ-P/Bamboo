@@ -36,12 +36,14 @@ pub(crate) mod console;
 mod damage;
 pub(crate) mod data;
 pub(crate) mod data_source;
+mod datapack;
 mod effect;
 mod effects;
 mod enchant;
 pub(crate) mod execute;
 mod experience;
 pub(crate) mod feedback;
+pub(crate) mod function;
 mod gamerule;
 mod items;
 mod kill;
@@ -301,6 +303,37 @@ pub(crate) fn run(
             },
         ),
         None => feedback::report(region, source, command, &feedback::fail("command.failed")),
+    }
+}
+
+/// 执行一条已经解析好、动作也查好的命令（函数里的命令、`return run` 的链尾）。在主控上
+/// 以直接实现执行，错误交给调用方。
+///
+/// Run a command that is already parsed and has its action resolved (commands inside
+/// functions, the tail of `return run`). It runs on the master with the direct port and
+/// hands errors to the caller.
+pub(crate) fn run_compiled(
+    global: &mut Global,
+    region: &mut Region,
+    source: PlayerId,
+    parsed: &ParsedCommand,
+    action: Option<Action>,
+) -> Result<(), CommandFail> {
+    match action {
+        Some(Action::Island(action)) => {
+            action(&mut GlobalPort::Direct(global), region, source, parsed)
+        }
+        Some(Action::Global(action)) => {
+            let outcome = action(global, region, source, parsed);
+            // 全局类命令可能改了 `Global`；后面的命令在岛上读的是快照（比如
+            // `execute if score`），所以和 `global_port::apply` 一样重新发布一次。
+            // A global command may have changed `Global`; later commands read the
+            // snapshot on the island (`execute if score`, for one), so republish as
+            // `global_port::apply` does.
+            global.publish(region);
+            outcome
+        }
+        None => Err(feedback::fail("command.failed")),
     }
 }
 

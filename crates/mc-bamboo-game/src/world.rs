@@ -574,6 +574,29 @@ impl World {
                 global.time().0
             };
             save.startup().apply(&mut global, &mut region, game_time);
+            // 开服时同步加载数据包（官方也在开服前加载完）：世界目录下的 `datapacks`，启用
+            // 列表来自 `level.dat` 的 `DataPacks`。计划事件是上面刚读回来的，留着。
+            // Load data packs synchronously at startup (the official server also loads
+            // them before it starts): the world's `datapacks` folder, with the enabled
+            // list from `DataPacks` in `level.dat`. The scheduled events just restored
+            // above are kept.
+            let config = save
+                .level()
+                .data_packs
+                .as_ref()
+                .filter(|_| save.has_loaded_level())
+                .map(|packs| mc_bamboo_datapack::PackConfig {
+                    enabled: packs.enabled.clone(),
+                    disabled: packs.disabled.clone(),
+                })
+                .unwrap_or_default();
+            let schedule = std::mem::take(&mut global.packs.schedule);
+            global.packs = crate::datapack::PackState::open(
+                Some(save.dir().root().join("datapacks")),
+                &config,
+                crate::datapack::DEFAULT_FUNCTION_PERMISSION,
+            );
+            global.packs.schedule = schedule;
         }
         // 有 `world_gen_settings.dat` 就以存档为准：空 `level-seed` 的随机种子在
         // 首次保存时写进存档，重启后必须用同一个（官方行为），不能重新摇一次。
@@ -1500,6 +1523,34 @@ impl World {
     /// and handles `/save-all`, shutdown and list changes. Master frames are
     /// written only while the island is parked, so they never race the
     /// island's, and part 3's frames go out in the same flush (plan 4.3).
+    /// 在主控上跑函数（`#tick` / `#load` / 计划事件）。函数里可以是任何命令，所以要整个
+    /// 世界：全部岛停放着就当场借来跑；混合驱动下有岛不在手里时排进「等全部岛停放」的
+    /// 队列（和控制台命令同一条路，计划 5.5.2）。
+    ///
+    /// Run functions (`#tick` / `#load` / scheduled events) on the master. A function may
+    /// hold any command, so it needs the whole world: with every island parked it borrows
+    /// them and runs at once; under the hybrid drive with an island away it joins the
+    /// queue of work that waits for every island (the path console commands take, plan
+    /// 5.5.2).
+    fn run_functions(&mut self, work: fn(&mut Global, &mut Region)) {
+        fn run(world: &mut World, work: fn(&mut Global, &mut Region)) {
+            let home = world.islands.template().unwrap_or(HOME_REGION);
+            world.on_master(home, Borrow::World(BorrowClass::Other), |global, region| {
+                // 写给玩家的帧经岛的出站信箱（和控制台命令一样）。
+                // Frames for players go through the island's outbound mailbox, as for
+                // console commands.
+                region.links.open_mailbox();
+                work(global, region);
+                region.links.deliver_mailbox();
+            });
+        }
+        if self.islands.all_parked() {
+            run(self, work);
+        } else if self.hybrid() {
+            self.run_or_hold(Box::new(move |world| run(world, work)));
+        }
+    }
+
     fn tick_phases(&mut self) -> ControlFlow<()> {
         let hybrid = self.hybrid();
         if hybrid {
@@ -1510,6 +1561,11 @@ impl World {
         self.master.host.begin_tick();
         for island in self.islands.parked_mut() {
             island.mailbox.begin_tick();
+        }
+        // 官方 `tickChildren` 的第一件事：`functionManager.tick()`。
+        // The first thing in official `tickChildren`: `functionManager.tick()`.
+        if crate::datapack::has_work(&self.master.global) {
+            self.run_functions(crate::datapack::tick);
         }
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
@@ -1731,6 +1787,11 @@ impl World {
 
         // `ServerLevel.tickTime`：游戏时间照常加一；世界时钟已在开头推进过。
         self.master.global.increment_game_time();
+        // 官方 `tickTime` 紧接着跑 `scheduledEvents.tick`。
+        // Official `tickTime` runs `scheduledEvents.tick` right after.
+        if !self.master.global.packs.schedule.is_empty() {
+            self.run_functions(crate::command::function::tick_schedule);
+        }
         if let Some(time) = sync_time {
             for island in self.islands.parked_mut() {
                 island.region.broadcast_game_time(time);

@@ -60,7 +60,36 @@ fn redden(message: &Component) -> Component {
     Component::text("").color(Color::Red).extra(message.clone())
 }
 
+thread_local! {
+    /// 官方 `CommandSourceStack.silent`（`withSuppressedOutput`）：函数里的命令不发成功
+    /// 和失败反馈。
+    ///
+    /// Official `CommandSourceStack.silent` (`withSuppressedOutput`): commands inside a
+    /// function send neither success nor failure feedback.
+    static SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 当前来源是不是静默的。
+///
+/// Whether the current source is silent.
+pub(crate) fn is_silent() -> bool {
+    SILENT.with(std::cell::Cell::get)
+}
+
+/// 在一次回调期间把来源设成静默或者不静默，结束时恢复。
+///
+/// Make the source silent or not for one callback and restore it afterwards.
+pub(crate) fn with_silence<T>(silent: bool, f: impl FnOnce() -> T) -> T {
+    let before = SILENT.with(|cell| cell.replace(silent));
+    let result = f();
+    SILENT.with(|cell| cell.set(before));
+    result
+}
+
 pub(crate) fn report(region: &mut Region, id: PlayerId, input: &str, failure: &CommandFail) {
+    if is_silent() {
+        return;
+    }
     let message = redden(&failure.message);
     send_system(region, id, &message);
     // 官方只要 `getInput() != null` 就发第二行，空命令也画 `here`。
@@ -152,6 +181,9 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
 /// Official `sendSuccess`. When `broadcast` is set, other ops receive a grey italic
 /// `chat.type.admin` line.
 pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component, broadcast: bool) {
+    if is_silent() {
+        return;
+    }
     let console = console::is_console(source);
     // 官方 `CommandSourceStack.sendSuccess` 的两道门：
     //   shouldSendSystemMessage = source.acceptsSuccess() && !silent

@@ -399,6 +399,11 @@ pub(crate) struct StartupData {
     pub(crate) wandering_trader: Option<Tag>,
     /// 每个命名空间一份 `command_storage.dat` 的 `data` 复合标签。
     pub(crate) command_storage: Vec<(String, Tag)>,
+    /// 全局 `data/minecraft/scheduled_events.dat` 的 `data` 复合标签（`/schedule` 的队列）。
+    ///
+    /// The `data` compound of the global `data/minecraft/scheduled_events.dat` (the
+    /// `/schedule` queue).
+    pub(crate) scheduled_events: Option<Tag>,
 }
 
 impl StartupData {
@@ -433,6 +438,9 @@ impl StartupData {
         }
         for (namespace, tag) in &self.command_storage {
             global.command_storage.load_namespace(namespace, tag);
+        }
+        if let Some(tag) = &self.scheduled_events {
+            global.packs.schedule = crate::datapack::schedule::TimerQueue::from_tag(tag);
         }
         // `raids.dat` 是维度级的：只有家岛在启动时加载，别的岛从它拆出去。
         // `raids.dat` is dimension-wide: only the home island loads it at

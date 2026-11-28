@@ -103,6 +103,15 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("me", CommandClass::CrossIsland),
     ("say", CommandClass::CrossIsland),
     ("advancement", CommandClass::CrossIsland),
+    // 函数、计划事件和数据包的状态都在主控上。`return run` 和 `/execute run` 一样重定向到
+    // 整棵树。
+    // Functions, scheduled events and data pack state live on the master. `return run`
+    // redirects to the whole tree like `/execute run`.
+    ("function", CommandClass::Global),
+    ("return", CommandClass::CrossIsland),
+    ("schedule", CommandClass::Global),
+    ("datapack", CommandClass::Global),
+    ("reload", CommandClass::Global),
 ];
 
 /// 一条命令执行时要看得见多大的世界（岛的实施计划 4.5）。多岛时主控按它决定怎么借。
@@ -199,6 +208,14 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("me", CommandScope::Players),
     ("say", CommandScope::Players),
     ("advancement", CommandScope::Players),
+    // 函数里可以是任何命令，所以要整个世界；排计划、管数据包只动全局状态。
+    // A function may hold any command, so it needs the whole world; scheduling and pack
+    // management only touch global state.
+    ("function", CommandScope::World),
+    ("return", CommandScope::World),
+    ("schedule", CommandScope::Players),
+    ("datapack", CommandScope::Players),
+    ("reload", CommandScope::Players),
 ];
 
 /// 一行命令（可以带开头的 `/`）的范围，按它的第一个词查 [`SCOPES`]。认不出来的词解析
@@ -260,8 +277,10 @@ mod tests {
         // `/execute`、`/data`、`/experience`、`/xp` 和 `/advancement`。
         // 再加上 `/trigger`。
         // Plus `/trigger`.
-        assert_eq!(roots.len(), 62);
-        assert_eq!(CLASSES.len(), 62);
+        // 再加上 `/function`、`/return`、`/schedule`、`/datapack`、`/reload`。
+        // Plus `/function`, `/return`, `/schedule`, `/datapack` and `/reload`.
+        assert_eq!(roots.len(), 67);
+        assert_eq!(CLASSES.len(), 67);
         // 每个顶层字面量都定了范围（计划 4.5），不多不少。
         // Every root literal has a scope (plan 4.5), no more and no fewer.
         let scoped: BTreeSet<&str> = SCOPES.iter().map(|(name, _)| *name).collect();
@@ -277,7 +296,7 @@ mod tests {
                 .map(|(_, class)| *class)
                 .unwrap_or_else(|| panic!("{name} 没有分类"));
             let kinds = action_kinds(root);
-            let expected = if name == "execute" {
+            let expected = if name == "execute" || name == "return" {
                 // `/execute run` 重定向到整棵树，动作表里自然同时有全局和岛上两类；
                 // 这个根本身按 4.4 归可能跨岛类。
                 // `/execute run` redirects to the whole tree, so both global and

@@ -285,6 +285,11 @@ pub(crate) struct Global {
     /// preset, structures). Fixed at startup and published to the islands'
     /// global snapshot; it never changes during a session.
     pub(crate) world_gen: crate::world_options::WorldGenConfig,
+    /// 数据包：仓库、当前这一代数据、后台重载和计划事件（`docs/datapack-design.md`）。
+    ///
+    /// Data packs: the repository, the current generation, the background reload and the
+    /// scheduled events (`docs/datapack-design.md`).
+    pub(crate) packs: crate::datapack::PackState,
 }
 
 impl Default for Global {
@@ -310,6 +315,7 @@ impl Default for Global {
             save_requests: Vec::new(),
             save_auto: true,
             command_storage: crate::command::data_source::CommandStorage::default(),
+            packs: crate::datapack::PackState::default(),
             random_sequences: mc_bamboo_loot::RandomSequences::new(crate::world_state::WORLD_SEED),
             weather_random: None,
             world_gen: crate::world_options::WorldGenConfig::default(),

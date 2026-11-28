@@ -1,0 +1,552 @@
+//! 函数、`/return`、`/schedule`、`/datapack`、`/reload` 在游戏里的行为。
+//!
+//! How functions, `/return`, `/schedule`, `/datapack` and `/reload` behave in the game.
+
+use std::sync::{Arc, Mutex};
+
+use mc_bamboo_core::Vec3;
+use mc_bamboo_datapack::PackConfig;
+use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+use mc_bamboo_world::flat;
+use uuid::Uuid;
+
+use super::{DataGeneration, PackState, library::FunctionLibrary};
+use crate::{
+    command::on_command,
+    global::Global,
+    inbound::{PlayerId, PlayerSink},
+    outgoing::Outgoing,
+    player::Player,
+    region::Region,
+};
+
+#[derive(Default, Clone)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl PlayerSink for Sink {
+    fn send(&mut self, frames: Outgoing) -> bool {
+        self.0
+            .lock()
+            .expect("测试输出锁不该中毒")
+            .extend(frames.to_raw_bytes());
+        true
+    }
+
+    fn close(&mut self) {}
+}
+
+impl Sink {
+    /// 到现在为止发给玩家的字节里某段文本出现了几次；翻译键原样写在系统消息的 NBT 里。
+    ///
+    /// How often a text occurs in the bytes sent to the player so far; translation keys
+    /// appear verbatim in the NBT of system messages.
+    fn count(&self, needle: &str) -> usize {
+        let bytes = self.0.lock().expect("测试输出锁不该中毒").clone();
+        String::from_utf8_lossy(&bytes).matches(needle).count()
+    }
+}
+
+struct Harness {
+    global: Global,
+    region: Region,
+    id: PlayerId,
+    sink: Sink,
+}
+
+/// 一名等级 2 的玩家、一个计分项 `x`，和给定的函数库。
+///
+/// One level-2 player, an objective `x`, and the given function library.
+fn harness(sources: &[(&str, &str)], tags: &[(&str, &[&str])]) -> Harness {
+    let mut region = Region::new(2, 20, false);
+    region.global.send_command_feedback = true;
+    let id = PlayerId(1);
+    let mut player = Player::new(
+        id,
+        Uuid::from_u128(1),
+        "Kitten".to_owned(),
+        GameMode::Creative,
+        ClientInformation::default(),
+        Vec3::new(8.5, f64::from(flat::surface_y() + 1), 8.5),
+    );
+    player.permission_level = 2;
+    player.is_op = true;
+    region.insert_player(player);
+    let sink = Sink::default();
+    region.links.add(id, Box::new(sink.clone()));
+    let mut global = Global::default();
+    global.packs.data = Arc::new(DataGeneration {
+        id: 2,
+        functions: FunctionLibrary::from_sources(sources, tags),
+    });
+    let mut harness = Harness {
+        global,
+        region,
+        id,
+        sink,
+    };
+    harness.run("scoreboard objectives add x dummy");
+    harness
+}
+
+impl Harness {
+    fn run(&mut self, line: &str) {
+        on_command(&mut self.global, &mut self.region, self.id, line, None);
+    }
+
+    /// 先把攒着的包交给连接层，再数。
+    ///
+    /// Hand the buffered packets to the connection layer, then count.
+    fn count(&mut self, needle: &str) -> usize {
+        self.region.links.flush();
+        self.sink.count(needle)
+    }
+
+    fn score(&self, holder: &str) -> Option<i32> {
+        self.global.scoreboard().score_value(holder, "x")
+    }
+}
+
+#[test]
+fn a_function_runs_its_commands_and_nested_calls_depth_first() {
+    let mut world = harness(
+        &[
+            (
+                "a:outer",
+                "scoreboard players set #v x 1\nfunction a:inner\nscoreboard players add #v x 1",
+            ),
+            ("a:inner", "scoreboard players operation #v x *= #ten x"),
+        ],
+        &[],
+    );
+    world.run("scoreboard players set #ten x 10");
+    world.run("function a:outer");
+    // 先乘后加是 11；内层排到外层剩下的命令后面的话会是 20。
+    // Multiply then add gives 11; running the inner call after the rest would give 20.
+    assert_eq!(world.score("#v"), Some(11));
+}
+
+#[test]
+fn commands_inside_functions_are_silent_but_the_call_itself_reports() {
+    let mut world = harness(
+        &[
+            ("a:quiet", "scoreboard players set #v x 3"),
+            ("a:five", "return 5"),
+        ],
+        &[],
+    );
+    let before = world.count("commands.scoreboard.players.set.success");
+    world.run("function a:quiet");
+    assert_eq!(world.score("#v"), Some(3));
+    assert_eq!(
+        world.count("commands.scoreboard.players.set.success"),
+        before,
+        "函数里的命令不发成功反馈"
+    );
+    assert_eq!(world.count("commands.function.scheduled.single"), 1);
+    // 没有 `/return` 的函数不报结果；有的报一次。
+    // A function without `/return` reports no result; one with it reports once.
+    assert_eq!(world.count("commands.function.result"), 0);
+    world.run("function a:five");
+    assert_eq!(world.count("commands.function.result"), 1);
+}
+
+#[test]
+fn unknown_functions_and_empty_tags_report_the_official_errors() {
+    let mut world = harness(&[("a:f", "return 1")], &[]);
+    world.run("function a:missing");
+    assert_eq!(world.count("arguments.function.unknown"), 1);
+    world.run("function #a:missing");
+    assert_eq!(world.count("commands.function.scheduled.no_functions"), 1);
+}
+
+#[test]
+fn return_drops_the_rest_of_the_function_and_store_takes_the_value() {
+    let mut world = harness(
+        &[
+            (
+                "a:early",
+                "scoreboard players set #before x 1\nreturn 5\nscoreboard players set #after x 1",
+            ),
+            ("a:void", "scoreboard players set #void x 1"),
+            ("a:fail", "return fail"),
+            (
+                "a:run",
+                "return run scoreboard players set #ran x 7\nscoreboard players set #after x 1",
+            ),
+        ],
+        &[],
+    );
+    world.run("execute store result score #r x run function a:early");
+    assert_eq!(world.score("#before"), Some(1));
+    assert_eq!(world.score("#after"), None);
+    assert_eq!(world.score("#r"), Some(5));
+    // 没有返回值的函数不写 `store`。
+    // A function without a return value leaves `store` alone.
+    world.run("execute store result score #r x run function a:void");
+    assert_eq!(world.score("#void"), Some(1));
+    assert_eq!(world.score("#r"), Some(5));
+    world.run("execute store success score #r x run function a:fail");
+    assert_eq!(world.score("#r"), Some(0));
+    world.run("function a:run");
+    assert_eq!(world.score("#ran"), Some(7));
+    assert_eq!(world.score("#after"), None);
+}
+
+#[test]
+fn if_function_tests_the_return_value() {
+    let mut world = harness(
+        &[
+            ("a:one", "return 1"),
+            ("a:zero", "return 0"),
+            ("a:void", "scoreboard players add #calls x 1"),
+        ],
+        &[("a:both", &["a:void", "a:one"])],
+    );
+    let cases = [
+        ("if function a:one", true),
+        ("unless function a:one", false),
+        ("if function a:zero", false),
+        ("unless function a:zero", true),
+        // 没有 `/return` 算失败：返回值按 0。
+        // No `/return` counts as failure: the value is 0.
+        ("if function a:void", false),
+        ("unless function a:void", true),
+        // 标签里的函数依次跑，第一个返回的定结果。
+        // The functions of a tag run in order and the first to return decides.
+        ("if function #a:both", true),
+        // 不存在的函数和空标签：这条链到此为止，`unless` 也不继续。
+        // A missing function or an empty tag ends the chain, for `unless` too.
+        ("if function a:missing", false),
+        ("unless function a:missing", false),
+        ("unless function #a:missing", false),
+    ];
+    for (condition, expected) in cases {
+        world.run("scoreboard players set #hit x 0");
+        world.run(&format!(
+            "execute {condition} run scoreboard players set #hit x 1"
+        ));
+        assert_eq!(
+            world.score("#hit"),
+            Some(i32::from(expected)),
+            "{condition}"
+        );
+    }
+    assert_eq!(world.score("#calls"), Some(3));
+}
+
+#[test]
+fn deep_recursion_does_not_use_the_thread_stack_and_the_quota_stops_runaways() {
+    let mut world = harness(
+        &[
+            (
+                "a:count",
+                "scoreboard players add #n x 1\nexecute if score #n x matches ..9999 run function a:count",
+            ),
+            (
+                "a:forever",
+                "scoreboard players add #m x 1\nfunction a:forever",
+            ),
+        ],
+        &[],
+    );
+    world.run("function a:count");
+    assert_eq!(world.score("#n"), Some(10_000));
+    // 缺省配额 65536：第一次调用 1，之后每一轮 2（一条命令加一次调用）。
+    // The default quota is 65536: 1 for the first call, then 2 per round (one command
+    // and one call).
+    world.run("function a:forever");
+    assert_eq!(world.score("#m"), Some(32_768));
+    // 配额是每条顶层命令一份：下一条命令照常执行。
+    // The quota is per top-level command: the next command runs normally.
+    world.run("function a:count");
+    assert_eq!(world.score("#n"), Some(10_001));
+}
+
+#[test]
+fn the_quota_follows_the_game_rule() {
+    let mut world = harness(
+        &[(
+            "a:forever",
+            "scoreboard players add #m x 1\nfunction a:forever",
+        )],
+        &[],
+    );
+    world.run("gamerule max_command_sequence_length 11");
+    // 第一次调用用掉 1，剩 10；每轮 2，第 6 轮开头配额已经是 0。
+    // The first call uses 1 and leaves 10; each round uses 2, so the quota is 0 at the
+    // start of round 6.
+    world.run("function a:forever");
+    assert_eq!(world.score("#m"), Some(5));
+}
+
+#[test]
+fn macros_take_inline_arguments_and_storage() {
+    let mut world = harness(
+        &[(
+            "a:set",
+            "$scoreboard players set $(who) x $(value)\nscoreboard players add #plain x 1",
+        )],
+        &[],
+    );
+    world.run("function a:set {who:\"#a\",value:7}");
+    assert_eq!(world.score("#a"), Some(7));
+    world.run("data merge storage a:args {deep:{who:\"#b\",value:9b}}");
+    world.run("function a:set with storage a:args deep");
+    assert_eq!(world.score("#b"), Some(9));
+    assert_eq!(world.score("#plain"), Some(2));
+    // 缺参数、路径取到的不是复合标签：官方的错误，函数不执行。
+    // A missing argument or a path that is not a compound: the official errors, and the
+    // function does not run.
+    world.run("function a:set {who:\"#c\"}");
+    assert_eq!(world.count("commands.function.instantiationFailure"), 1);
+    world.run("function a:set");
+    assert_eq!(world.count("commands.function.instantiationFailure"), 2);
+    world.run("function a:set with storage a:args deep.who");
+    assert_eq!(
+        world.count("commands.function.error.argument_not_compound"),
+        1
+    );
+    assert_eq!(world.score("#plain"), Some(2));
+}
+
+#[test]
+fn load_runs_once_after_a_swap_and_tick_runs_every_tick() {
+    let mut world = harness(
+        &[
+            ("a:load", "scoreboard players add #load x 1"),
+            ("a:tick", "scoreboard players add #tick x 1"),
+        ],
+        &[
+            ("minecraft:load", &["a:load"]),
+            ("minecraft:tick", &["a:tick"]),
+        ],
+    );
+    assert!(super::has_work(&world.global));
+    for _ in 0..3 {
+        super::tick(&mut world.global, &mut world.region);
+    }
+    assert_eq!(world.score("#load"), Some(1));
+    assert_eq!(world.score("#tick"), Some(3));
+    // `#load` 先于同一刻的 `#tick`。
+    // `#load` runs before the same tick's `#tick`.
+    let mut ordered = harness(
+        &[
+            ("a:load", "scoreboard players set #v x 5"),
+            ("a:tick", "scoreboard players operation #v x *= #two x"),
+        ],
+        &[
+            ("minecraft:load", &["a:load"]),
+            ("minecraft:tick", &["a:tick"]),
+        ],
+    );
+    ordered.run("scoreboard players set #two x 2");
+    super::tick(&mut ordered.global, &mut ordered.region);
+    assert_eq!(ordered.score("#v"), Some(10));
+}
+
+#[test]
+fn schedule_fires_at_the_game_time_and_replace_drops_earlier_events() {
+    let mut world = harness(
+        &[
+            ("a:hit", "scoreboard players add #hit x 1"),
+            ("a:macro", "$say $(x)"),
+        ],
+        &[("a:tag", &["a:hit"])],
+    );
+    let advance = |world: &mut Harness, ticks: usize| {
+        for _ in 0..ticks {
+            world.global.increment_game_time();
+            crate::command::function::tick_schedule(&mut world.global, &mut world.region);
+        }
+    };
+    world.run("schedule function a:hit 2t");
+    advance(&mut world, 1);
+    assert_eq!(world.score("#hit"), None);
+    advance(&mut world, 1);
+    assert_eq!(world.score("#hit"), Some(1));
+    // `append` 留下早先的那次，缺省（`replace`）换掉它。
+    // `append` keeps the earlier event; the default (`replace`) drops it.
+    world.run("schedule function a:hit 1t");
+    world.run("schedule function a:hit 2t append");
+    advance(&mut world, 2);
+    assert_eq!(world.score("#hit"), Some(3));
+    world.run("schedule function a:hit 1t");
+    world.run("schedule function a:hit 3t");
+    advance(&mut world, 2);
+    assert_eq!(world.score("#hit"), Some(3));
+    advance(&mut world, 1);
+    assert_eq!(world.score("#hit"), Some(4));
+    world.run("schedule function #a:tag 1t");
+    world.run("schedule function a:hit 5t");
+    world.run("schedule clear a:hit");
+    assert_eq!(world.count("commands.schedule.cleared.success"), 1);
+    advance(&mut world, 6);
+    assert_eq!(world.score("#hit"), Some(5));
+    world.run("schedule function a:hit 0t");
+    assert_eq!(world.count("commands.schedule.same_tick"), 1);
+    world.run("schedule function a:macro 1t");
+    assert_eq!(world.count("commands.schedule.macro"), 1);
+    world.run("schedule clear a:hit");
+    assert_eq!(world.count("commands.schedule.cleared.failure"), 1);
+}
+
+/// 每个测试一个独立的世界 `datapacks` 目录。
+///
+/// A private world `datapacks` directory per test.
+struct Packs(std::path::PathBuf);
+
+impl Packs {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "bamboo-game-datapack-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("临时目录建得出来");
+        Self(path)
+    }
+
+    fn write(&self, relative: &str, text: &str) {
+        let path = self.0.join(relative);
+        std::fs::create_dir_all(path.parent().expect("有上级目录")).expect("目录建得出来");
+        std::fs::write(path, text).expect("文件写得进去");
+    }
+
+    fn pack(&self, name: &str) {
+        self.write(
+            &format!("{name}/pack.mcmeta"),
+            r#"{"pack": {"description": "x", "min_format": 121, "max_format": 121}}"#,
+        );
+    }
+}
+
+impl Drop for Packs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn packs_load_from_disk_and_reload_swaps_at_the_next_tick() {
+    let packs = Packs::new("reload");
+    packs.pack("one");
+    packs.write(
+        "one/data/a/function/set.mcfunction",
+        "scoreboard players set #v x 1\n",
+    );
+    packs.write(
+        "one/data/minecraft/tags/function/tick.json",
+        r#"{"values": ["a:tick"]}"#,
+    );
+    packs.write(
+        "one/data/a/function/tick.mcfunction",
+        "scoreboard players add #tick x 1\n",
+    );
+    packs.write("one/data/a/function/broken.mcfunction", "nosuchcommand\n");
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    assert_eq!(world.global.packs.data.functions.function_count(), 2);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(1));
+    world.run("function a:broken");
+    assert_eq!(world.count("arguments.function.unknown"), 1);
+    super::tick(&mut world.global, &mut world.region);
+    assert_eq!(world.score("#tick"), Some(1));
+
+    // 改文件、加一个新包，再 `/reload`：成功反馈立刻发；换代在加载完之后的刻首。
+    // Edit a file, add a pack and `/reload`: the success feedback is immediate and the
+    // swap happens at the start of a tick after the load.
+    packs.write(
+        "one/data/a/function/set.mcfunction",
+        "scoreboard players set #v x 2\n",
+    );
+    packs.pack("two");
+    packs.write(
+        "two/data/b/function/new.mcfunction",
+        "scoreboard players set #new x 1\n",
+    );
+    world.run("reload");
+    assert_eq!(world.count("commands.reload.success"), 1);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(1), "换代之前还是旧的一代");
+    world.global.packs.wait_for_reload();
+    super::tick(&mut world.global, &mut world.region);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(2));
+    world.run("function b:new");
+    assert_eq!(world.score("#new"), Some(1));
+    assert_eq!(
+        world.global.packs.config(),
+        PackConfig {
+            enabled: vec![
+                "vanilla".to_owned(),
+                "file/one".to_owned(),
+                "file/two".to_owned()
+            ],
+            disabled: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn datapack_enable_and_disable_change_the_selection_and_priority() {
+    let packs = Packs::new("enable");
+    for (name, value) in [("low", 1), ("high", 2)] {
+        packs.pack(name);
+        packs.write(
+            &format!("{name}/data/a/function/set.mcfunction"),
+            &format!("scoreboard players set #v x {value}\n"),
+        );
+    }
+    let mut world = harness(&[], &[]);
+    let config = PackConfig {
+        enabled: vec![
+            "vanilla".to_owned(),
+            "file/low".to_owned(),
+            "file/high".to_owned(),
+        ],
+        disabled: Vec::new(),
+    };
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    let settle = |world: &mut Harness| {
+        world.global.packs.wait_for_reload();
+        super::tick(&mut world.global, &mut world.region);
+    };
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(2), "后面的包优先");
+    world.run("datapack list");
+    assert_eq!(world.count("commands.datapack.list.enabled.success"), 1);
+    assert_eq!(world.count("commands.datapack.list.available.none"), 1);
+
+    world.run("datapack disable \"file/high\"");
+    assert_eq!(world.count("commands.datapack.modify.disable"), 1);
+    settle(&mut world);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(1));
+    assert_eq!(world.global.packs.config().disabled, ["file/high"]);
+    world.run("datapack disable \"file/high\"");
+    assert_eq!(world.count("commands.datapack.disable.failed"), 1);
+    world.run("datapack enable \"file/nope\"");
+    assert_eq!(world.count("commands.datapack.unknown"), 1);
+
+    // `first`：排到最前面，优先级最低。
+    // `first`: at the very front, the lowest priority.
+    world.run("datapack enable \"file/high\" first");
+    settle(&mut world);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(1));
+    assert_eq!(
+        world.global.packs.config().enabled,
+        ["file/high", "vanilla", "file/low"]
+    );
+    world.run("datapack disable \"file/high\"");
+    settle(&mut world);
+    world.run("datapack enable \"file/high\" before \"file/low\"");
+    settle(&mut world);
+    assert_eq!(
+        world.global.packs.config().enabled,
+        ["vanilla", "file/high", "file/low"]
+    );
+    world.run("datapack enable \"file/high\"");
+    assert_eq!(world.count("commands.datapack.enable.failed"), 1);
+}

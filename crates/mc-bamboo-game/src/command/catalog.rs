@@ -8,9 +8,9 @@ use mc_bamboo_data::gamerules::{GameRuleDef, GameRuleKind, RULES};
 
 use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, blocks, bossbar, clone, damage,
-    data, effect, enchant, execute, experience, gamerule, items, kill, loot, particle, players,
-    playsound, random, ride, save, scoreboard, stopsound, summon, team, teleport, text, time,
-    title, trigger, weather, world_border, world_settings,
+    data, datapack, effect, enchant, execute, experience, function, gamerule, items, kill, loot,
+    particle, players, playsound, random, ride, save, scoreboard, stopsound, summon, team,
+    teleport, text, time, title, trigger, weather, world_border, world_settings,
 };
 
 struct Builder {
@@ -152,11 +152,120 @@ pub(crate) fn build() -> Commands {
     register_advancement(&mut builder, root);
     register_worldborder(&mut builder, root);
     register_ride(&mut builder, root);
+    register_function(&mut builder, root);
+    register_return(&mut builder, root);
+    register_schedule(&mut builder, root);
+    register_datapack(&mut builder, root);
+    register_reload(&mut builder, root);
     Commands {
         graph: builder.graph,
         actions: builder.actions,
         rules: builder.rules,
     }
+}
+
+/// 官方 `FunctionCommand.register`。
+///
+/// Official `FunctionCommand.register`.
+fn register_function(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "function", permission::GAMEMASTERS);
+    let name = builder.argument(command, "name", ArgumentType::Function, 0);
+    builder.run(name, function::function);
+    let arguments = builder.argument(name, "arguments", ArgumentType::CompoundTag, 0);
+    builder.run(arguments, function::function);
+    let with = builder.literal(name, "with", 0);
+    let entity = ArgumentType::Entity {
+        single: true,
+        players_only: false,
+    };
+    let sources = [
+        ("block", ArgumentType::BlockPos),
+        ("entity", entity),
+        ("storage", ArgumentType::ResourceLocation),
+    ];
+    for (kind, argument) in sources {
+        let literal = builder.literal(with, kind, 0);
+        let source = builder.argument(literal, "source", argument, 0);
+        builder.run(source, function::function);
+        let path = builder.argument(source, "path", ArgumentType::NbtPath, 0);
+        builder.run(path, function::function);
+    }
+}
+
+/// 官方 `ReturnCommand.register`。`run` 重定向到根；整行由挂在 `return` 上的动作处理。
+///
+/// Official `ReturnCommand.register`. `run` redirects to the root and the whole line is
+/// handled by the action attached to `return`.
+fn register_return(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "return", permission::GAMEMASTERS);
+    builder.attach(command, function::return_run);
+    let value = builder.argument(
+        command,
+        "value",
+        ArgumentType::Integer {
+            min: i32::MIN,
+            max: i32::MAX,
+        },
+        0,
+    );
+    builder.run(value, function::return_value);
+    builder.bind_literal(command, "fail", function::return_fail);
+    let run = builder.literal(command, "run", 0);
+    builder.graph.redirect(run, root);
+}
+
+/// 官方 `ScheduleCommand.register`。
+///
+/// Official `ScheduleCommand.register`.
+fn register_schedule(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "schedule", permission::GAMEMASTERS);
+    let literal = builder.literal(command, "function", 0);
+    let name = builder.argument(literal, "function", ArgumentType::Function, 0);
+    let time = builder.argument(name, "time", ArgumentType::Time { minimum: 0 }, 0);
+    builder.run(time, function::schedule_replace);
+    builder.bind_literal(time, "append", function::schedule_append);
+    builder.bind_literal(time, "replace", function::schedule_replace);
+    let clear = builder.literal(command, "clear", 0);
+    let id = builder.argument(clear, "function", ArgumentType::ResourceLocation, 0);
+    builder.run(id, function::schedule_clear);
+}
+
+/// 官方 `DataPackCommand.register`。
+///
+/// Official `DataPackCommand.register`.
+fn register_datapack(builder: &mut Builder, root: usize) {
+    let phrase = || ArgumentType::String(StringKind::Quotable);
+    let command = builder.literal(root, "datapack", permission::GAMEMASTERS);
+    let enable = builder.literal(command, "enable", 0);
+    let name = builder.argument(enable, "name", phrase(), 0);
+    builder.run(name, datapack::enable);
+    let after = builder.literal(name, "after", 0);
+    let existing = builder.argument(after, "existing", phrase(), 0);
+    builder.run(existing, datapack::enable_after);
+    let before = builder.literal(name, "before", 0);
+    let existing = builder.argument(before, "existing", phrase(), 0);
+    builder.run(existing, datapack::enable_before);
+    builder.bind_literal(name, "last", datapack::enable_last);
+    builder.bind_literal(name, "first", datapack::enable_first);
+    let disable = builder.literal(command, "disable", 0);
+    let name = builder.argument(disable, "name", phrase(), 0);
+    builder.run(name, datapack::disable);
+    let list = builder.literal(command, "list", 0);
+    builder.run(list, datapack::list);
+    builder.bind_literal(list, "available", datapack::list_available);
+    builder.bind_literal(list, "enabled", datapack::list_enabled);
+    let create = builder.literal(command, "create", permission::OWNERS);
+    let id = builder.argument(create, "id", phrase(), 0);
+    let description = builder.argument(id, "description", ArgumentType::Component, 0);
+    builder.run(description, datapack::create);
+}
+
+/// 官方 `ReloadCommand.register`。
+///
+/// Official `ReloadCommand.register`.
+fn register_reload(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "reload", permission::GAMEMASTERS);
+    builder.run(command, datapack::reload);
 }
 
 /// `GameRuleCommand.register`：每个启用的规则有短名和 `minecraft:` 全名，都能查询和设置。
