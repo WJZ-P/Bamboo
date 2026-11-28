@@ -521,9 +521,7 @@ impl PlayerData {
             "FallFlying",
             Tag::Byte(i8::from(self.fall_flying)),
         );
-        if let Ok(items) = slots::encode_list(&self.inventory) {
-            push(&mut root, "Inventory", items);
-        }
+        push(&mut root, "Inventory", encode_items(&self.inventory));
         push(
             &mut root,
             "SelectedItemSlot",
@@ -590,9 +588,7 @@ impl PlayerData {
             push(&mut root, "ShoulderEntityRight", tag.clone());
         }
         push(&mut root, "abilities", self.abilities_tag());
-        if let Ok(items) = slots::encode_list(&self.ender_items) {
-            push(&mut root, "EnderItems", items);
-        }
+        push(&mut root, "EnderItems", encode_items(&self.ender_items));
         push(&mut root, "Dimension", Tag::String(self.dimension.clone()));
         push(&mut root, "playerGameType", Tag::Int(self.game_type));
         if let Some(previous) = self.previous_game_type {
@@ -812,6 +808,22 @@ fn decode_warden_spawn_tracker(tag: Option<&Tag>) -> WardenSpawnTracker {
     tracker.warning_level = opt_int(entries, "warning_level", 0).unwrap_or(0).max(0);
     tracker.cooldown_ticks = opt_int(entries, "cooldown_ticks", 0).unwrap_or(0).max(0);
     tracker
+}
+
+/// 编一个物品列表。官方 `ItemStackWithSlot` 列表逐条写；一条编不出来只丢那一条，
+/// 列表本身照写，不能因为一件坏物品让整个键消失（读回来就是空物品栏）。
+///
+/// Encode an item list entry by entry. One entry that cannot be encoded is
+/// skipped and the list is still written: a single bad item must not make the
+/// whole key vanish, which would read back as an empty inventory.
+fn encode_items(items: &[SlottedItem]) -> Tag {
+    Tag::List(
+        items
+            .iter()
+            .filter(|item| !item.stack.is_empty())
+            .filter_map(|item| slots::encode_slotted(item).ok())
+            .collect(),
+    )
 }
 
 /// 解一个物品列表，把跳过的条目记进 `problems`。
