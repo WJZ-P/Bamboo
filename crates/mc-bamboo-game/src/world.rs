@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
+use mc_bamboo_core::{ChunkPos, Vec3};
 use mc_bamboo_data::packets::play::serverbound;
 use mc_bamboo_protocol::{
     packet::play::{ClientInformation, GameMode, PlayRequest},
