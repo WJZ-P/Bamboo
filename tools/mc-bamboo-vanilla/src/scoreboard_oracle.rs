@@ -61,6 +61,11 @@ const BREAKS: &[Break] = &[
     ("stat_block_use", |line| {
         line.replacen(" ;; !custom interact_with_crafting_table 2", "", 1)
     }),
+    // 新接的容器统计少记一次。
+    // A newly wired container stat award goes missing.
+    ("stat_container", |line| {
+        line.replacen(" ;; !custom open_chest 2", "", 1)
+    }),
 ];
 
 /// 和 `ExecuteOracle.java` 的 `SCOREBOARD_CASES` 一致。
@@ -91,6 +96,9 @@ const SCENARIOS: &[&str] = &[
     "scoreboard objectives add table minecraft.custom:minecraft.interact_with_crafting_table ;; !custom interact_with_crafting_table 1 ;; !custom interact_with_crafting_table 2",
     "scoreboard objectives add bed minecraft.custom:minecraft.sleep_in_bed ;; !custom sleep_in_bed 1 ;; !reset sleep_in_bed ;; !custom sleep_in_bed 1",
     "scoreboard objectives add tune minecraft.custom:minecraft.tune_noteblock ;; scoreboard objectives add bed2 minecraft.custom:minecraft.sleep_in_bed ;; !custom tune_noteblock 3 ;; !custom sleep_in_bed 2",
+    "scoreboard objectives add chest minecraft.custom:minecraft.open_chest ;; scoreboard objectives add barrel minecraft.custom:minecraft.open_barrel ;; !custom open_chest 2 ;; !custom open_barrel 1 ;; !custom open_chest 3",
+    "scoreboard objectives add trapped minecraft.custom:minecraft.trigger_trapped_chest ;; scoreboard objectives add dropper minecraft.custom:minecraft.inspect_dropper ;; !custom trigger_trapped_chest 1 ;; !custom inspect_dropper 4 ;; !reset trigger_trapped_chest",
+    "scoreboard objectives add ender minecraft.custom:minecraft.open_enderchest ;; scoreboard objectives add hopper minecraft.custom:minecraft.inspect_hopper ;; !custom open_enderchest 1 ;; !custom inspect_hopper 1 ;; !custom open_enderchest 1",
     "scoreboard objectives add rest minecraft.custom:minecraft.time_since_rest ;; !custom time_since_rest 9 ;; !reset time_since_rest",
     "scoreboard objectives add rest minecraft.custom:minecraft.time_since_rest ;; !reset time_since_rest",
     "scoreboard objectives add rest minecraft.custom:minecraft.time_since_rest ;; !reset time_since_death",
