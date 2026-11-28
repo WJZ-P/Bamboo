@@ -2088,3 +2088,103 @@ mod storage_bench {
         );
     }
 }
+
+/// Bamboo 自己写出去的实体，读回来必须还是活的实体，不能落进「不认识的类型，
+/// 原样保留」那一堆：那一堆不进实体表、不 tick、也不发给客户端，玩家看到的就是
+/// 生物在区块卸载再加载以后凭空消失。
+///
+/// Every entity Bamboo writes must come back as a live entity instead of landing
+/// in the "unknown type, kept verbatim" pile: that pile is never ticked or sent to
+/// clients, so players would see mobs vanish after a chunk unloads and reloads.
+#[test]
+fn every_saved_mob_comes_back_alive() {
+    use crate::chunk_codec::{ChunkCodec, InlineCodec};
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_core::Vec3;
+
+    let mut lost = Vec::new();
+    for kind in MobType::ALL {
+        let mut server = harness();
+        settle_light(server.region());
+        let region = server.region();
+        region
+            .entities
+            .spawn(Entity::by_mob_type(kind, Vec3::new(4.5, -59.0, 4.5)));
+        let boxes = region
+            .take_columns(&[CHUNK].into_iter().collect())
+            .expect("前提满足");
+        let packed = InlineCodec
+            .encode(CHUNK, boxes.get(&CHUNK).expect("盒子存在"))
+            .expect("编码成功");
+        let decoded = InlineCodec.decode(CHUNK, &packed).expect("解码成功");
+        if decoded.column.parts().entities.rows().len() != 1 {
+            lost.push(kind.name());
+        }
+    }
+    assert!(lost.is_empty(), "mobs lost after a save and load: {lost:?}");
+}
+
+/// 潜影盒里的东西存盘再读回来要还在容器表里：开箱界面、漏斗和比较器读的都是
+/// 容器表。官方 `ShulkerBoxBlockEntity.loadAdditional` 走 `ContainerHelper.loadAllItems`。
+///
+/// A shulker box's contents must be back in the container table after a save and
+/// load: the menu, hoppers and comparators all read that table. Vanilla
+/// `ShulkerBoxBlockEntity.loadAdditional` uses `ContainerHelper.loadAllItems`.
+#[test]
+fn shulker_box_contents_survive_a_save_and_load() {
+    use crate::chunk_codec::{ChunkCodec, InlineCodec};
+
+    const BOX: BlockPos = BlockPos::new(2, Y, 2);
+    let mut server = harness();
+    settle_light(server.region());
+    let region = server.region();
+    region.chunks.set_block(BOX, blocks::SHULKER_BOX);
+    crate::container::entry_in(&mut region.containers, BOX, ContainerKind::ShulkerBox).slots[3] =
+        ItemStack::new(items::DIAMOND, 7);
+    let boxes = region
+        .take_columns(&[CHUNK].into_iter().collect())
+        .expect("前提满足");
+    let packed = InlineCodec
+        .encode(CHUNK, boxes.get(&CHUNK).expect("盒子存在"))
+        .expect("编码成功");
+    let decoded = InlineCodec.decode(CHUNK, &packed).expect("解码成功");
+    let entry = decoded
+        .column
+        .container(BOX)
+        .expect("the shulker box has a container entry after loading");
+    assert_eq!(entry.slots[3], ItemStack::new(items::DIAMOND, 7));
+}
+
+/// 唱片机里的唱片和陶罐里的物品在运行时放在容器表的第 0 格；存盘要写官方的
+/// `RecordItem` / `item` 键，读回来要回到容器表里。
+///
+/// A jukebox's disc and a decorated pot's item live in slot 0 of the container
+/// table at runtime; a save must write vanilla's `RecordItem` / `item` keys and a
+/// load must put them back into the table.
+#[test]
+fn jukebox_disc_and_pot_item_survive_a_save_and_load() {
+    use crate::chunk_codec::{ChunkCodec, InlineCodec};
+
+    const JUKEBOX: BlockPos = BlockPos::new(2, Y, 2);
+    const POT: BlockPos = BlockPos::new(4, Y, 2);
+    let mut server = harness();
+    settle_light(server.region());
+    let region = server.region();
+    region.chunks.set_block(JUKEBOX, blocks::JUKEBOX);
+    region.chunks.set_block(POT, blocks::DECORATED_POT);
+    crate::container::entry_in(&mut region.containers, JUKEBOX, ContainerKind::Jukebox).slots[0] =
+        ItemStack::new(items::MUSIC_DISC_13, 1);
+    crate::container::entry_in(&mut region.containers, POT, ContainerKind::DecoratedPot).slots[0] =
+        ItemStack::new(items::DIAMOND, 5);
+    let boxes = region
+        .take_columns(&[CHUNK].into_iter().collect())
+        .expect("前提满足");
+    let packed = InlineCodec
+        .encode(CHUNK, boxes.get(&CHUNK).expect("盒子存在"))
+        .expect("编码成功");
+    let decoded = InlineCodec.decode(CHUNK, &packed).expect("解码成功");
+    let disc = decoded.column.container(JUKEBOX).expect("jukebox entry");
+    assert_eq!(disc.slots[0], ItemStack::new(items::MUSIC_DISC_13, 1));
+    let pot = decoded.column.container(POT).expect("pot entry");
+    assert_eq!(pot.slots[0], ItemStack::new(items::DIAMOND, 5));
+}
