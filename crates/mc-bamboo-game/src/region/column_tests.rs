@@ -2188,3 +2188,54 @@ fn jukebox_disc_and_pot_item_survive_a_save_and_load() {
     let pot = decoded.column.container(POT).expect("pot entry");
     assert_eq!(pot.slots[0], ItemStack::new(items::DIAMOND, 5));
 }
+
+/// 袭击进行中存盘重启：读回来的袭击者要重新登记进自己那场袭击的名册。官方
+/// `Raider.readAdditionalSaveData` 按 `RaidId` 找到袭击后调 `addWaveMob`；名册是空的
+/// 话，`getTotalRaidersAlive() == 0` 会让袭击以为这一波已经清完。
+///
+/// Saving and restarting during a raid: a raider read back must be entered in its
+/// raid's roster again. Vanilla `Raider.readAdditionalSaveData` looks the raid up
+/// by `RaidId` and calls `addWaveMob`; with an empty roster
+/// `getTotalRaidersAlive() == 0` makes the raid think the wave is cleared.
+#[test]
+fn loaded_raiders_rejoin_their_raid() {
+    use crate::chunk_codec::{ChunkCodec, InlineCodec};
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType, raid::Raid};
+    use mc_bamboo_core::Vec3;
+
+    let mut server = harness();
+    settle_light(server.region());
+    let region = server.region();
+    let raid_id = region.raids.unique_id();
+    region
+        .raids
+        .raids
+        .insert(raid_id, Raid::new(BlockPos::new(4, Y, 4), 2));
+    let mut pillager = Entity::by_mob_type(MobType::Pillager, Vec3::new(4.5, -59.0, 4.5));
+    pillager.with_mob(|_, mob| {
+        mob.raider.raid_id = Some(raid_id);
+        mob.raider.wave = 2;
+    });
+    region.entities.spawn(pillager);
+
+    let boxes = region
+        .take_columns(&[CHUNK].into_iter().collect())
+        .expect("前提满足");
+    let packed = InlineCodec
+        .encode(CHUNK, boxes.get(&CHUNK).expect("盒子存在"))
+        .expect("编码成功");
+    let decoded = InlineCodec.decode(CHUNK, &packed).expect("解码成功");
+    region
+        .insert_column(CHUNK, decoded.column)
+        .expect("前提满足");
+
+    let uid = region
+        .entities
+        .iter()
+        .map(|entity| entity.id)
+        .max()
+        .expect("the pillager is back");
+    let raid = &region.raids.raids[&raid_id];
+    assert_eq!(raid.total_raiders(), 1, "the raid counts its raider again");
+    assert_eq!(raid.raiders.get(&2), Some(&vec![uid]), "under its wave");
+}
