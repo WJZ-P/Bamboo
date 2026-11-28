@@ -859,6 +859,61 @@ mod tests {
         );
     }
 
+    /// 官方 `ServerPlayerGameMode.tick` 的延迟破坏把 `delayedTickStart`（开始挖那一刻的
+    /// `gameTicks`）直接当「已挖刻数」传给 `incrementDestroyProgress`，不是从那一刻数到现在。
+    /// 所以进度是「每刻进度 ×（开始刻 + 1）」，每刻都一样：进服够久的玩家下一刻就挖穿。
+    ///
+    /// Official `ServerPlayerGameMode.tick` passes `delayedTickStart` (the
+    /// `gameTicks` when digging began) to `incrementDestroyProgress` as the ticks
+    /// spent, not the time since then. The progress is "per tick × (start + 1)",
+    /// the same every tick: for a player who joined long enough ago the block
+    /// breaks on the next tick.
+    #[test]
+    fn a_delayed_destroy_uses_the_start_tick_as_the_ticks_spent() {
+        let (mut server, client) = settled();
+        survive(&mut server, &client, items::DIAMOND_PICKAXE);
+        set_block(&mut server, GROUND, blocks::STONE);
+        for _ in 0..10 {
+            server.tick();
+        }
+
+        start(&server, &client, GROUND, Direction::Up, 1);
+        server.tick();
+        // 一刻只有 0.3556，不到 0.7，转成延迟破坏。
+        // One tick gives 0.3556, under 0.7, so this becomes a delayed destroy.
+        stop(&server, &client, GROUND, Direction::Up, 2);
+        server.tick();
+        // 开始刻至少是 10：0.1778 × 11 已经过 1，延迟破坏的第一刻就挖穿。
+        // The start tick is at least 10: 0.1778 × 11 is past 1, so the first
+        // delayed tick breaks the block.
+        assert_eq!(block_at(&mut server, GROUND), Some(blocks::AIR));
+    }
+
+    /// 反过来，刚进服的玩家开始刻很小，进度永远到不了 1：方块留着，延迟破坏一直挂着，
+    /// 直到那一格变成空气。官方就是这样。
+    ///
+    /// Conversely a player who has just joined has a small start tick and the
+    /// progress never reaches 1: the block stays and the delayed destroy stays
+    /// pending until that block turns to air. Vanilla does exactly this.
+    #[test]
+    fn a_delayed_destroy_right_after_joining_never_finishes_by_itself() {
+        let (mut server, client) = settled();
+        survive(&mut server, &client, items::DIAMOND_PICKAXE);
+        set_block(&mut server, GROUND, blocks::STONE);
+        player_mut(&mut server, &client).mining = Mining::default();
+
+        start(&server, &client, GROUND, Direction::Up, 1);
+        server.tick();
+        stop(&server, &client, GROUND, Direction::Up, 2);
+        for _ in 0..40 {
+            server.tick();
+        }
+        // 开始刻是 0：每刻都是 0.1778 × 1。
+        // The start tick is 0: every tick is 0.1778 × 1.
+        assert_eq!(block_at(&mut server, GROUND), Some(blocks::STONE));
+        assert!(player_mut(&mut server, &client).mining.has_delayed);
+    }
+
     #[test]
     fn cracking_sends_every_change_and_abort_clears_it() {
         let (mut server, miner, watcher) = two_players();
