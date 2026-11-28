@@ -79,6 +79,19 @@ pub fn game_mode_from_id(id: i32) -> GameMode {
     }
 }
 
+/// 存档位置所在的方块：每个坐标向下取整，和官方 `BlockPos.containing` 一样。
+/// 直接转整数是向零截断，负坐标会落到相邻的方块里（x = −10.7 在方块 −11，
+/// 截断得到 −10）。
+///
+/// The block holding a saved position: each coordinate floored, like vanilla
+/// `BlockPos.containing`. A plain integer cast truncates toward zero and lands
+/// in the neighbouring block for negative coordinates (x = −10.7 is in block
+/// −11, truncation gives −10).
+pub(crate) fn saved_block_pos(position: [f64; 3]) -> mc_bamboo_core::BlockPos {
+    let [x, y, z] = position.map(|value| value.floor() as i32);
+    mc_bamboo_core::BlockPos::new(x, y, z)
+}
+
 /// 磁盘槽位 → Bamboo 菜单槽位，和 `PlayerData::menu_to_disk` 互逆。
 /// 0..8 快捷栏、9..35 背包；盔甲和副手不在 `Inventory` 里，走 `equipment`。
 ///

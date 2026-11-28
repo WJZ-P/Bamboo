@@ -2426,11 +2426,7 @@ impl World {
             .unwrap_or(view.default_game_mode);
         let join_spawn = match &restored {
             Some(data) => RespawnData::of(
-                BlockPos::new(
-                    data.position[0] as i32,
-                    data.position[1] as i32,
-                    data.position[2] as i32,
-                ),
+                crate::player_save::saved_block_pos(data.position),
                 data.rotation[0],
                 data.rotation[1],
             ),
