@@ -3458,6 +3458,169 @@ public final class BlockOracle {
             c.pitch = 0.0F;
         }
 
+        private static final BlockPos MACHINE_CELL = new BlockPos(0, 64, 0);
+
+        /**
+         * 教程级红石机器的固定题：场景和动作都是固定的，同一台机器按 settle = 1..N 各出一遍，
+         * 相当于逐刻比较整台机器的方块、容器和还排着的计划刻。每台机器都跨过 x = -1 和 x = 0
+         * 之间那条区块边界。
+         *
+         * <p>Fixed tutorial-level redstone machines. Each machine is emitted once per settle = 1..N,
+         * so the whole machine (blocks, containers, pending ticks) is compared tick by tick. Every
+         * machine straddles the chunk border between x = -1 and x = 0.
+         */
+        List<Case> machineCases(int base) {
+            BlockPos o = MACHINE_CELL;
+            List<Machine> machines = List.of(
+                    // 两个面对面的侦测器：周期 4 刻的时钟，一头接粘性活塞，一头接红石灯。
+                    // Two observers facing each other: a 4-tick clock driving a sticky piston and a lamp.
+                    new Machine(24, new Scenario(Kind.TICK, Blocks.OBSERVER, Items.OBSERVER, c -> {
+                        floor(c, -3, 3, 0, 0);
+                        c.put(o, observer(Direction.EAST));
+                        c.put(o.east(), observer(Direction.WEST));
+                        c.put(o.west(), piston(Blocks.STICKY_PISTON, Direction.WEST, false));
+                        c.put(o.west(2), Blocks.STONE.defaultBlockState());
+                        c.put(o.east(2), Blocks.REDSTONE_LAMP.defaultBlockState());
+                        c.target = o;
+                    })),
+                    // 减法比较器时钟：输出绕回侧面。
+                    // Subtraction comparator clock: the output loops back into the side input.
+                    new Machine(20, new Scenario(Kind.PLACE, Blocks.COMPARATOR, Items.REDSTONE_BLOCK, c -> {
+                        floor(c, -1, 2, 0, 1);
+                        c.put(o, comparator(Direction.WEST)
+                                .setValue(BlockStateProperties.MODE_COMPARATOR, ComparatorMode.SUBTRACT));
+                        c.put(o.east(), wire());
+                        c.put(o.east().south(), wire());
+                        c.put(o.south(), wire());
+                        placeOnTop(c, o.west().below(), Items.REDSTONE_BLOCK);
+                    })),
+                    // 物品分拣机：过滤漏斗、比较器、三格红石线、中继器和火把锁住下面的漏斗。
+                    // Item sorter: filter hopper, comparator, three dust, repeater and a torch locking
+                    // the hopper below.
+                    new Machine(64, new Scenario(Kind.TICK, Blocks.HOPPER, Items.STONE, c -> {
+                        BlockPos filter = o.above();
+                        c.put(filter.above(), hopper(Direction.DOWN, true));
+                        c.putContents(filter.above(), new ItemStack(Items.STONE, 6), new ItemStack(Items.BREAD, 3));
+                        c.put(filter, hopper(Direction.EAST, true));
+                        c.putContents(filter, new ItemStack(Items.STONE, 41), new ItemStack(Items.DIRT, 1),
+                                new ItemStack(Items.DIRT, 1), new ItemStack(Items.DIRT, 1), new ItemStack(Items.DIRT, 1));
+                        c.put(o, hopper(Direction.SOUTH, false));
+                        c.put(o.south(), Blocks.CHEST.defaultBlockState());
+                        c.put(o.east(), Blocks.STONE.defaultBlockState());
+                        c.put(o.east(2), Blocks.STONE.defaultBlockState());
+                        c.put(o.east(3), Blocks.STONE.defaultBlockState());
+                        c.put(filter.east(), comparator(Direction.WEST));
+                        c.put(filter.east(2), wire());
+                        c.put(filter.east(3), wire());
+                        c.put(o.east(4), wire());
+                        c.put(o.east(4).below(), Blocks.STONE.defaultBlockState());
+                        c.put(o.east(3).below(), repeater(Direction.EAST, 1));
+                        c.put(o.east(3).below(2), Blocks.STONE.defaultBlockState());
+                        c.put(o.east(2).below(), Blocks.STONE.defaultBlockState());
+                        c.put(o.east().below(), Blocks.REDSTONE_WALL_TORCH.defaultBlockState()
+                                .setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.WEST));
+                        c.target = filter.above();
+                    })),
+                    // 中继器延迟线：4 档和 2 档串联，第二个被侧面的中继器抢先锁住。
+                    // Repeater delay line: a 4-tick and a 2-tick repeater in series; a side repeater
+                    // locks the second one first.
+                    new Machine(16, new Scenario(Kind.PLACE, Blocks.REPEATER, Items.REDSTONE_BLOCK, c -> {
+                        floor(c, -1, 4, 0, 2);
+                        c.put(o, wire());
+                        c.put(o.east(), repeater(Direction.WEST, 4));
+                        c.put(o.east(2), wire());
+                        c.put(o.east(3), repeater(Direction.WEST, 2));
+                        c.put(o.east(4), Blocks.REDSTONE_LAMP.defaultBlockState());
+                        c.put(o.south(), wire());
+                        for (int x = 0; x <= 3; x++) {
+                            c.put(o.south(2).east(x), wire());
+                        }
+                        c.put(o.east(3).south(), repeater(Direction.SOUTH, 1));
+                        placeOnTop(c, o.west().below(), Items.REDSTONE_BLOCK);
+                    })),
+                    // 侦测器给粘性活塞一个短脉冲：推出去的方块留在外面。
+                    // An observer gives a sticky piston a short pulse: the pushed block is left behind.
+                    new Machine(12, new Scenario(Kind.PLACE, Blocks.STICKY_PISTON, Items.STONE, c -> {
+                        floor(c, -2, 4, 0, 0);
+                        c.put(o, observer(Direction.WEST));
+                        c.put(o.east(), piston(Blocks.STICKY_PISTON, Direction.EAST, false));
+                        c.put(o.east(2), Blocks.STONE.defaultBlockState());
+                        placeOnTop(c, o.west().below(), Items.STONE);
+                    })),
+                    // 半连接性：活塞上方两格的红石块本该让它伸出，旁边放一个方块才更新到它。
+                    // Quasi-connectivity: a redstone block two above should extend the piston, but only
+                    // a block update next to it makes it notice.
+                    new Machine(6, new Scenario(Kind.PLACE, Blocks.PISTON, Items.STONE, c -> {
+                        floor(c, -1, 2, 0, 1);
+                        c.put(o, piston(Blocks.PISTON, Direction.EAST, false));
+                        c.put(o.above(2), Blocks.REDSTONE_BLOCK.defaultBlockState());
+                        c.put(o.east(), Blocks.STONE.defaultBlockState());
+                        placeOnTop(c, o.south().below(), Items.STONE);
+                    })),
+                    // 活塞门：两个相对的粘性活塞各推一块石头，一条红石线经两个中继器给它们供电。
+                    // Piston door: two facing sticky pistons each push a stone; one dust line feeds
+                    // both through repeaters.
+                    new Machine(14, new Scenario(Kind.PLACE, Blocks.STICKY_PISTON, Items.REDSTONE_BLOCK, c -> {
+                        floor(c, -2, 7, 0, 2);
+                        c.put(o, piston(Blocks.STICKY_PISTON, Direction.EAST, false));
+                        c.put(o.east(), Blocks.STONE.defaultBlockState());
+                        c.put(o.east(4), Blocks.STONE.defaultBlockState());
+                        c.put(o.east(5), piston(Blocks.STICKY_PISTON, Direction.WEST, false));
+                        c.put(o.west(), repeater(Direction.WEST, 1));
+                        c.put(o.east(6), repeater(Direction.EAST, 1));
+                        c.put(o.west(2), wire());
+                        c.put(o.east(7), wire());
+                        for (int x = -2; x <= 7; x++) {
+                            c.put(o.south().east(x), wire());
+                        }
+                        placeOnTop(c, o.east(2).south(2).below(), Items.REDSTONE_BLOCK);
+                    })));
+            List<Case> cases = new ArrayList<>();
+            for (Machine machine : machines) {
+                Scenario scenario = machine.scenario();
+                for (int settle = 1; settle <= machine.ticks(); settle++) {
+                    Case c = new Case(base + cases.size(), scenario.kind(),
+                            new Subject(scenario.subject(), scenario.item()), height);
+                    scenario.setup().accept(c);
+                    if (c.actor == null) {
+                        c.actor = new Vec3(4.5, 70.0, 8.5);
+                    }
+                    c.settle = settle;
+                    cases.add(c);
+                }
+            }
+            return cases;
+        }
+
+        /** 一台机器和它要逐刻比较的刻数。 */
+        private record Machine(int ticks, Scenario scenario) {
+        }
+
+        /** y = 63 的一片石头地板。 */
+        private static void floor(Case c, int minX, int maxX, int minZ, int maxZ) {
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    c.put(MACHINE_CELL.offset(x, -1, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+        }
+
+        private static BlockState wire() {
+            return Blocks.REDSTONE_WIRE.defaultBlockState();
+        }
+
+        /** 侦测器的 FACING 是它看着的方向，输出在反面。 */
+        private static BlockState observer(Direction watching) {
+            return Blocks.OBSERVER.defaultBlockState().setValue(BlockStateProperties.FACING, watching);
+        }
+
+        /** 中继器的 FACING 指着输入那一格，输出在反面。 */
+        private static BlockState repeater(Direction input, int delay) {
+            return Blocks.REPEATER.defaultBlockState()
+                    .setValue(BlockStateProperties.HORIZONTAL_FACING, input)
+                    .setValue(BlockStateProperties.DELAY, delay);
+        }
+
         /** 漏斗题的格子和 settle 步数。物品每 8 刻挪一格，40 和 100 刻能看到连搬几次。 */
         private static final BlockPos HOPPER_CELL = new BlockPos(0, 64, 0);
         private static final int[] HOPPER_SETTLE_STEPS = {1, 9, 40, 100};
@@ -4967,6 +5130,8 @@ public final class BlockOracle {
         private static final int EXPLODE_CASE_BASE = 5_000_000;
         private static final int GOLEM_CASE_BASE = 6_000_000;
         private static final int ARMOR_STAND_CASE_BASE = 7_000_000;
+        /** 教程级红石机器固定题的 id 从这里开始。 */
+        private static final int MACHINE_CASE_BASE = 8_000_000;
 
         void run() throws IOException {
             long start = System.nanoTime();
@@ -4977,6 +5142,7 @@ public final class BlockOracle {
             List<Case> armorStandCases = generator.armorStandCases(ARMOR_STAND_CASE_BASE);
             List<Case> explodeCases = generator.explodeCases(EXPLODE_CASE_BASE);
             List<Case> golemCases = generator.golemCases(GOLEM_CASE_BASE);
+            List<Case> machineCases = generator.machineCases(MACHINE_CASE_BASE);
             boolean single = options.single >= 0;
             boolean pistons = single ? options.single >= PISTON_CASE_BASE && options.single < HOPPER_CASE_BASE
                     : includesPistonCases();
@@ -4993,7 +5159,9 @@ public final class BlockOracle {
             boolean golems = single ? options.single >= GOLEM_CASE_BASE
                     && options.single < ARMOR_STAND_CASE_BASE
                     : options.only == null || Subjects.matches(options.only, Blocks.CARVED_PUMPKIN);
+            boolean machines = single ? options.single >= MACHINE_CASE_BASE : includesMachineCases();
             boolean armorStands = single ? options.single >= ARMOR_STAND_CASE_BASE
+                    && options.single < MACHINE_CASE_BASE
                     : options.only == null || Subjects.matches(options.only, Blocks.DISPENSER);
             List<MineSpec> mines = single ? List.of() : mineSpecs();
             writeHeader(single ? 1 : options.cases
@@ -5004,6 +5172,7 @@ public final class BlockOracle {
                     + (explodes ? explodeCases.size() : 0)
                     + (golems ? golemCases.size() : 0)
                     + (armorStands ? armorStandCases.size() : 0)
+                    + (machines ? machineCases.size() : 0)
                     + mines.size());            int first = Math.max(options.single, 0);
             int end = single && options.single < PISTON_CASE_BASE ? options.single + 1 : options.cases;
             for (int id = 0; id < end; id++) {
@@ -5062,11 +5231,36 @@ public final class BlockOracle {
                     }
                 }
             }
+            if (machines) {
+                for (Case c : machineCases) {
+                    if (!single || c.id == options.single) {
+                        runBuilt(c, statsOf(c.subject));
+                    }
+                }
+            }
             for (MineSpec spec : mines) {
                 writeMine(spec);            }
             writeEnd();
             out.flush();
             printSummary(System.nanoTime() - start);
+        }
+
+        /**
+         * --only 点名的是机器里的红石元件时，教程级机器的固定题也要跑。
+         *
+         * <p>The fixed tutorial machines also run when --only names one of their redstone parts.
+         */
+        private boolean includesMachineCases() {
+            if (options.only == null) {
+                return true;
+            }
+            for (Block block : List.of(Blocks.OBSERVER, Blocks.REPEATER, Blocks.COMPARATOR, Blocks.REDSTONE_WIRE,
+                    Blocks.PISTON, Blocks.STICKY_PISTON, Blocks.HOPPER)) {
+                if (Subjects.matches(options.only, block)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /** --only 点名的是活塞、活塞头、移动活塞或者它们的类时，显式活塞题也要跑。 */
