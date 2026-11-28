@@ -96,6 +96,44 @@ fn force(server: &mut Harness, positions: &[ChunkPos], forced: bool) {
     }
 }
 
+/// 多岛 + 混合驱动 + 计算池的排空：等池子空、各岛邮筒都投完。`settle` 只看家岛
+/// 的信箱计数器，多岛下交付会投到别的岛的 `posts`，必须一起看。
+///
+/// Drain for multi-island + hybrid drive + compute pool: wait until the pool is
+/// empty and every island's postbox is delivered. `settle` only reads the home
+/// island's mailbox counters; with several islands deliveries go to other
+/// islands' `posts`, so those must be checked too.
+fn settle_multi(server: &mut Harness, director: bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        server.tick();
+        let (_, _, (queued, _)) = server.director_mail();
+        let done = server.world.master.host.compute_in_flight() == 0
+            && server.world.master.host.posted_len() == 0
+            && queued == 0;
+        if done {
+            break;
+        }
+        assert!(Instant::now() < deadline, "多岛场景 60 秒内没有安定下来");
+        if director {
+            server.world.lend_director();
+            std::thread::sleep(Duration::from_millis(1));
+            server.world.recall_director();
+        } else if server.world.master.host.compute_in_pool() > 0 {
+            server
+                .world
+                .master
+                .host
+                .wait_for_compute_reply(Duration::from_millis(50));
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    for _ in 0..3 {
+        server.tick();
+    }
+}
+
 fn edit(server: &mut Harness, pos: BlockPos, state: u32) {
     assert!(
         server.world.islands.region.chunks.is_loaded(pos.chunk()),
@@ -709,4 +747,90 @@ fn a_second_lend_after_a_director_panic_returns_the_real_host() {
         server.world.tick().is_break(),
         "the world still shuts down via R12 after the panic"
     );
+}
+
+/// 多岛 + 混合驱动 + 计算池：同一场景开 / 关 `director_thread`，收尾后
+/// 全部不变量成立、盘上每个区块的内容逐字节相同（交付时刻可以不同，
+/// 不比逐刻字节）。参考 `island_hybrid_tests.rs` 的 on-time 对照写法，但用
+/// 带存档的盘上字节做最终内容对照：`settle_pair` 是给内联执行器写的，
+/// 异步计算池下会提前收工。
+///
+/// Multi-island + hybrid drive + compute pool: the same scene with the
+/// `director_thread` switch off / on. After settling, all invariants hold and
+/// every on-disk chunk is byte-identical (delivery ticks may differ; no
+/// per-tick byte comparison). Follows the on-time comparison in
+/// `island_hybrid_tests.rs`, but compares final on-disk bytes: `settle_pair`
+/// there is written for the inline executor and would finish early with an
+/// async compute pool.
+#[test]
+fn multi_island_hybrid_director_thread_on_off_match_on_disk() {
+    // 三片隔得很远的 3×3：强制加载让分区器拆成多个岛、走混合驱动。
+    // Three far-apart 3x3 clusters: forced tickets split them into several
+    // islands and exercise the hybrid drive.
+    let positions: Vec<ChunkPos> = [-30, 0, 30]
+        .into_iter()
+        .flat_map(|base| {
+            (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| ChunkPos::new(base + dx, base + dz)))
+        })
+        .collect();
+
+    let run = |director_thread: bool, tag: &str| {
+        let tmp = TempWorld::new(tag);
+        let mut server = Harness::new_islands_hybrid_with_save(2, &tmp.0, 4, 4, director_thread);
+        force(&mut server, &positions, true);
+        settle_multi(&mut server, director_thread);
+        // 把每个岛里已加载的那一格改脏：原样的盒子关服时直接丢，不写盘。
+        // Dirty one loaded block in each island: pristine boxes are dropped
+        // at shutdown and never written to disk.
+        for island in server.world.islands.iter_mut() {
+            for &pos in &positions {
+                if island.region.chunks.is_loaded(pos) {
+                    let block = BlockPos::new(pos.x * 16 + 3, -60, pos.z * 16 + 5);
+                    island.region.chunks.set_block(block, blocks::GLOWSTONE);
+                    island.region.touch(block);
+                }
+            }
+            island.region.chunks.finish_light_updates();
+        }
+        settle_multi(&mut server, director_thread);
+        // 收尾后的不变量：所有岛落地、池子排空、没有未照做的拆合。
+        // Invariants after settling: all islands parked, pool drained, no
+        // pending topology ops.
+        assert!(
+            server.world.islands.all_parked(),
+            "所有岛都落地（director_thread={director_thread}）"
+        );
+        assert_eq!(
+            server.world.master.host.compute_in_flight(),
+            0,
+            "池子已排空（director_thread={director_thread}）"
+        );
+        assert!(
+            !server.world.master.host.has_topology(),
+            "拆合都已照做（director_thread={director_thread}）"
+        );
+        assert!(
+            server.world.islands.len() >= 2,
+            "分区器把相隔很远的区块拆成了多个岛（director_thread={director_thread}）"
+        );
+        server.shut_down();
+        let bytes = disk_contents(&tmp.0);
+        drop(server);
+        bytes
+    };
+
+    let off = run(false, "mi-hybrid-dt-off");
+    let on = run(true, "mi-hybrid-dt-on");
+    assert!(!off.is_empty(), "场景要写出区块");
+    assert_eq!(
+        off.keys().collect::<Vec<_>>(),
+        on.keys().collect::<Vec<_>>(),
+        "盘上的区块集合相同"
+    );
+    for (key, bytes) in &off {
+        assert!(
+            on.get(key) == Some(bytes),
+            "区块 {key:?} 的内容和关 Director 线程时逐字节相同"
+        );
+    }
 }

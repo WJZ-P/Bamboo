@@ -256,6 +256,31 @@ impl Harness {
         Self::build_with(view_distance, true, threads, true)
     }
 
+    /// 带存档的多岛 + 混合驱动（`island_threads`）+ 计算池 + 可选 Director 线程。
+    /// 装配全部走 [`Self::with_save`]；开关在 `World::new` 时写进 `WorldConfig`
+    /// （Director 线程只能在建世界时起）。
+    ///
+    /// Multi-island + hybrid drive (`island_threads`) + compute pool + optional
+    /// Director thread, with saving. Built through [`Self::with_save`]; the
+    /// switches go into `WorldConfig` at `World::new` time (the Director
+    /// thread starts only while building the world).
+    pub(crate) fn new_islands_hybrid_with_save(
+        view_distance: i32,
+        root: &std::path::Path,
+        island_threads: usize,
+        chunk_worker_threads: usize,
+        director_thread: bool,
+    ) -> Self {
+        Self::with_save(
+            view_distance,
+            root,
+            chunk_worker_threads,
+            island_threads,
+            true,
+            director_thread,
+        )
+    }
+
     /// 主控队列的发端，给要在别的线程上发关服的测试用。
     pub(crate) fn inbox_sender(&self) -> crate::inbound::InboundSender {
         self.inbox.clone()
