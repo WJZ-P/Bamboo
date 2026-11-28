@@ -328,3 +328,52 @@ fn the_run_tail_is_cut_by_characters() {
         assert_eq!(parsed.run_command.as_deref(), Some("say 你好"), "{line}");
     }
 }
+
+/// 嵌到上限的 SNBT 和文本组件要在世界线程那么大的栈（默认 2 MiB）上解析、复制和释放；
+/// 超过上限的是解析错误，不是栈溢出。
+///
+/// SNBT and text components nested to the limit must parse, clone and drop on a
+/// stack the size of the world thread's (the 2 MiB default); past the limit it is
+/// a parse error, not a stack overflow.
+#[test]
+fn deeply_nested_arguments_fit_the_world_thread_stack() {
+    let run = || {
+        let graph = &commands().graph;
+        for depth in [511usize, 512, 513, 5000] {
+            let lines = [
+                format!(
+                    "data merge entity @s {}1{}",
+                    "{a:".repeat(depth),
+                    "}".repeat(depth)
+                ),
+                format!(
+                    "data merge entity @s {{a:{}{}}}",
+                    "[".repeat(depth),
+                    "]".repeat(depth)
+                ),
+                format!("tellraw @a {}\"x\"{}", "[".repeat(depth), "]".repeat(depth)),
+                format!(
+                    "tellraw @a {}\"x\"{}",
+                    "{text:\"\",extra:[".repeat(depth),
+                    "]}".repeat(depth)
+                ),
+                format!("say {}", "@e[nbt={a:".repeat(depth.min(20))),
+                format!(
+                    "give @s stone[custom_data={}1{}]",
+                    "{a:".repeat(depth),
+                    "}".repeat(depth)
+                ),
+            ];
+            for line in &lines {
+                let parsed = graph.parse(line, 4);
+                let _ = parsed.clone();
+                graph.suggestions(line, line.chars().count(), 4, &["Kitten"]);
+            }
+        }
+    };
+    std::thread::Builder::new()
+        .spawn(run)
+        .expect("thread")
+        .join()
+        .expect("no panic");
+}
