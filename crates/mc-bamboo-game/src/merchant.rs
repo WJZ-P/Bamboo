@@ -664,6 +664,16 @@ fn take_result(region: &mut Region, player: PlayerId, menu: &mut Menu) -> bool {
     }
     state.payment[0] = a;
     state.payment[1] = b;
+    // `MerchantResultSlot.onTake` 先 `checkTakeAchievements`：`onCraftedBy` 记 `crafted`。
+    // 这里的点击一次取走整堆，`removeCount` 就是整堆的数量。
+    // `MerchantResultSlot.onTake` starts with `checkTakeAchievements`: `onCraftedBy`
+    // awards `crafted`. A click here takes the whole stack, so `removeCount` is its count.
+    crate::item_use_stats::award_stat(
+        region,
+        player,
+        crate::stats::Stat::new(crate::stats::StatKind::Crafted, result.item),
+        result.count,
+    );
     if let Some(player_data) = region.players.get_mut(&player) {
         let _ = player_data.inventory.receive(result.clone(), false);
     }
