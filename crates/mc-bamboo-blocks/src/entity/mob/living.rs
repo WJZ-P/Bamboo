@@ -2089,7 +2089,17 @@ pub(crate) fn breed_with(
 ) {
     mob.in_love = 0;
     set_age(me, mob, 6000);
-    mob.events.push(MobEvent::Hearts);
+    if super::turtle::is_turtle(mob.mob_type) {
+        // `TurtleBreedGoal.breed`：`setHasEgg(true)` 改的是自己，在 tick 里做（精确驱动
+        // 当场落地时自己的状态借在这里，落地那边改不到）；不走 `spawnChildFromBreeding`，
+        // 没有爱心事件。
+        // `TurtleBreedGoal.breed`: `setHasEgg(true)` is on this turtle, so it happens in
+        // the tick (when the precise driver commits at once this state is detached and
+        // the commit cannot reach it); it skips `spawnChildFromBreeding`, so no hearts.
+        mob.turtle.has_egg = true;
+    } else {
+        mob.events.push(MobEvent::Hearts);
+    }
     ctx.emit(
         Command::BreedAnimals {
             variant: mob.variant,
