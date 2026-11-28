@@ -626,12 +626,22 @@ impl LightStorage {
         }
         let top = self.top_section_y(section.chunk());
         if top != self.lowest_section && section.y < top {
-            let mut above = section.above();
-            loop {
-                if let Some(layer) = self.layer(above) {
-                    return layer.repeat_first_layer();
-                }
-                above = above.above();
+            // 官方在这里一直往上找到有数据的段为止，靠的是「`y < topSection` 就一定有一段
+            // 在上面」。这里不成立：状态回到 0 的段留着数据层（见 [`Self::rebind_area`]），
+            // 这一段自己留下的那一层可以正好是这一列最高的一层，上面什么都没有，照官方
+            // 的写法就永远找不完。只在这一列存着数据的范围里找；上面没有时，这一段就是
+            // 这一列最高的段，走下面「最高一段」的分支。
+            // Vanilla searches upward here until it meets a stored section, relying
+            // on `y < topSection` meaning one exists above. That does not hold here:
+            // a section whose state returned to 0 keeps its data layer (see
+            // [`Self::rebind_area`]), so this section's own leftover layer can be
+            // the highest one of the column with nothing above it, and the vanilla
+            // loop would never end. Search only the stored range of the column; with
+            // nothing above, this section is the column's top and takes the
+            // top-section branch below.
+            let column = self.column(section.chunk());
+            if let Some(layer) = (section.y + 1..top).find_map(|y| column.layer(y)) {
+                return layer.repeat_first_layer();
             }
         }
         if self.light_on(section.chunk()) {
@@ -848,6 +858,54 @@ mod tests {
         assert!(!storage.storing_light_for_section(ORIGIN.offset(0, 2, 0)));
         assert_eq!(storage.lowest_section(), -5);
         assert_eq!(storage.top_section_y(ChunkPos::new(0, 0)), -2);
+    }
+
+    /// 回归（岛被判死的真正原因）：邻居计数回到 0 的段留着数据层。它要是这一列最高的
+    /// 一层，以后状态再从 0 变成非 0 时重新初始化它，往上找「上面最近的一层」必须能停下；
+    /// 以前照官方写成一直往上找，上面什么都没有就永远不返回，岛的那一刻卡死在光照里。
+    /// 放在另一条线程上跑，修之前这条测试是超时失败而不是把测试进程挂住。
+    ///
+    /// Regression (the real cause of the island death): a section whose
+    /// neighbour count returns to 0 keeps its data layer. When that layer is the
+    /// highest of its column and the state later leaves 0 again, re-initialising
+    /// it must stop searching upward for "the nearest layer above"; written like
+    /// vanilla it searched forever with nothing above, and the island's tick hung
+    /// in the light engine. Run on another thread so that before the fix this
+    /// test times out instead of hanging the test process.
+    #[test]
+    fn reinitialising_the_top_leftover_layer_of_a_column_terminates() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut storage = sky();
+            storage.update_section_status(ORIGIN, false);
+            let column = ORIGIN.chunk();
+            let top = SectionPos::new(0, -3, 0);
+            assert_eq!(storage.top_section_y(column), -2);
+            // 邻居都没了（区块柱被收走、换了岛）：状态清零，数据层留着。
+            // The neighbours are gone (columns reclaimed, another island): the
+            // states drop to zero and the layers stay.
+            storage.rebind_column(column, [0; LIGHT_SECTION_COUNT], &mut Vec::new());
+            assert!(storage.storing_light_for_section(top));
+            assert_eq!(storage.state(top), 0);
+            // 旁边一列同一高度的段里放下第一个方块：这一段的邻居计数从 0 变成 1。
+            // The first block appears in the section beside it at the same height:
+            // this section's neighbour count goes from 0 to 1.
+            storage.update_section_status(SectionPos::new(1, -3, 0), false);
+            let _ = done.send((
+                storage.state(top),
+                storage.storing_light_for_section(top),
+                storage.top_section_y(column),
+            ));
+        });
+        let outcome = finished.recv_timeout(std::time::Duration::from_secs(30));
+        // 上面没有别的层，它就是这一列最高的段：照「最高一段」新建（这一列没开光照，全暗）。
+        // With nothing above it is the column's top section and is created as one
+        // (all dark, as light is not enabled for this column).
+        assert_eq!(
+            outcome,
+            Ok((1, true, -1)),
+            "re-initialising the section never returned"
+        );
     }
 
     #[test]
