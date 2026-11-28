@@ -17,7 +17,7 @@
    的链尾也在这时解析好。执行时不碰字符串。宏函数按参数值缓存 8 份实例（同官方）。
 5. **执行器是显式队列**（官方 `ExecutionContext` 的移植），不靠 Rust 递归，函数自己调用
    自己 65536 层也不会爆栈；队列和回调表复用，稳态不分配。
-6. 有十一处要用户拍板，见第 10 节。
+6. 有十三处要用户拍板，见第 10 节。
 
 ## 1. 官方 26.3 的事实
 
@@ -43,7 +43,7 @@
   `[-_a-zA-Z0-9.]+`，按 `min_format` / `max_format` / `formats` 选出适用当前版本的目录；
   `OverlayedPackResources` 里**后列出的覆盖层优先**，都没有才读包本体。
 - `filter` 段（`ResourceFilterSection`）：`block[*]` 是 `{namespace?, path?}` 两个正则
-  （整串匹配）。`MultiPackResourceManager` 里，一个包的过滤器屏蔽**排在它下面**的包里
+  （`Pattern::asPredicate`，找得到就算，不要求整串匹配；命名空间和路径各查各的）。`MultiPackResourceManager` 里，一个包的过滤器屏蔽**排在它下面**的包里
   命中的资源，不屏蔽自己的。
 - `features` 段：包要求的 feature flag。要求的 flag 没开的包不能启用。
 
@@ -338,8 +338,29 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
 11. **`/datapack create`**（26.3 新增，权限 4，在 `datapacks/` 下建目录和 `pack.mcmeta`）。
     它在命令动作里写盘；Bamboo 要经后台线程。排在第 1 步之后做，可以吗？
 
+12. **`/datapack list` 不重新读盘。** 官方每次 `list` 都 `repository.reload()`（在主线程读目录和
+    `pack.mcmeta`）。Bamboo 列的是上一次发现的结果，新放进去的包要 `/reload` 才看得到。要不要让
+    `list` 也发一次后台发现、结果晚一刻再列？
+13. **函数里每条全局类命令之后重新发布全局快照。** 现有的 `execute if score` 等读的是岛上的
+    `GlobalView` 快照，所以函数里每执行一条全局类命令（`scoreboard`、`data storage`……）都要
+    `Global::publish` 一次，才能让下一条命令看到刚写的值。这一次发布要克隆命令存储，是现在函数
+    执行里最大的固定开销。方案：(A) 快照按脏位分块发布；(B) 主控执行的命令直接读权威的 `Global`、
+    不经快照。建议 (B)，要改 `/execute` 的读路径。
+
 ## 11. 现状
 
-见 README 的「数据包和函数」一节；每做完一步在这里更新。
+（2026-11-28）
 
-- 第 1 步：未开始。
+- 第 1 步：**已做**。`mc-bamboo-datapack`（元数据、仓库、资源查找、函数行处理、标签）；`level.dat` 的
+  `DataPacks` 读回和写出；`/datapack list|enable|disable`、`/reload`；后台线程加载、刻首换代。
+  没做：zip 包、`/datapack create`、`function-permission-level` 的配置接线。
+- 第 2 步：**已做**。函数库和宏、执行器（队列、帧、配额、分叉上限）、`/function`（含 `with`）、
+  `/return`、`#load` / `#tick`、`execute if|unless function`、`execute store ... run function`。
+  和第 4 节写的一样，后两个是就地嵌套执行。`ParsedCommand.run_parsed` 让 `/execute` 的链尾在解析
+  这一行时就解析好。
+- 第 3 步：**已做**。`/schedule` 和 `data/minecraft/scheduled_events.dat`（官方 `TimerQueue.CODEC`
+  的形状；还没让官方读过）。
+- 第 4 步：**部分**。函数阶段在主控上经 `on_master` 跑，混合驱动下走 `run_or_hold`；但一律借整个
+  世界，`BorrowClass` 的编译期计算没做。
+- 第 5、6 步：没开始。
+- 对拍：只有单元测试。第 8 节的函数对拍（官方 `ServerFunctionLibrary` 进程内跑同一组函数）没做。

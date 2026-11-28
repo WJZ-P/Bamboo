@@ -1535,8 +1535,9 @@ WebView2 的渲染进程不算在内。
   不在通用容器表内的方块实体，以及部分实体专有槽位仍未支持。结构标签（`#minecraft:...`）未导出，
   引用的起点区块未交付时不会同步加载；群系模糊取样落到未交付的邻列时也不做生成器回退。
   营火烟雾、会话内已记录的物品使用/自定义统计和已知配方已接；其它统计尚未建模。
-  Bamboo 没有数据包函数和 `/stopwatch`，所以
-  `if|unless function` 的分支恒被丢掉（官方对不存在的函数抛 `arguments.function.unknown`，分叉节点上的错误不报给来源），
+  `if|unless function` 对每个来源把函数就地跑完，按返回值留下或丢掉这个来源（见下面「数据包和函数」）；
+  函数不存在或标签为空时这条链到此为止（官方对不存在的函数抛 `arguments.function.unknown`，分叉节点上的错误不报给来源）。
+  Bamboo 没有 `/stopwatch`，所以
   `if|unless stopwatch` 写在链尾时报 `commands.stopwatch.does_not_exist`、写在链中间时分支被丢掉；
   `if|unless predicate` 问到还没建模的谓词部分时也按出错处理（链中间分支被丢掉，`unless` 同样不会通过；链尾报 `command.failed`）；`if predicate` 按名字引用恒报
   `argument.resource_or_id.no_such_element`（没有数据包谓词注册表），内联条件解码失败在执行时报
@@ -1783,6 +1784,61 @@ WebView2 的渲染进程不算在内。
 `docs/configuration.md`、`README.md`「现在能玩什么」的世界边界条目、`crates/mc-bamboo-server/src/config_files.rs`；
 合并提交 `54f5fd2`、`69cd662`、`4864a49`、`b02ad69`、`e6f8d6e`、`edce3ab`、`fa91b84`）
 
+### 数据包和函数（分支 `cb-datapack`）
+
+设计和要拍板的点在 `docs/datapack-design.md`。现在做到的：
+
+- **发现和启用**：开服时读世界目录下的 `datapacks/`（目录包；要有 `pack.mcmeta`），按官方
+  `PackFormat` 的规则校验 `min_format` / `max_format` / `pack_format` / `supported_formats`（26.3 是
+  `121.0`），不兼容的包照官方的做法仍然加载、只在日志里标 `(incompatible)`。`overlays`（后列出的优先）和
+  `filter`（屏蔽排在下面的包里命中的资源）都生效。启用顺序按 `MinecraftServer.configurePackRepository`：
+  `level.dat` 的 `DataPacks.Enabled` 在前，新出现且不在 `Disabled` 里的包按 id 顺序接在后面；启用列表在存档时
+  写回 `level.dat`（等于缺省值时不写这个键）。
+- **`/datapack list|enable|disable`、`/reload`**：命令树和官方 `commands.json` 逐节点一致。命令只定「选哪些包」
+  并立刻发成功反馈；发现包、读文件、编译函数在后台线程 `bamboo-datapack` 上做，结果在之后某一刻的刻首一次换进来
+  （世界线程不等 IO）。换代后的第一刻跑 `#minecraft:load`。
+- **函数**：`data/<命名空间>/function/**.mcfunction` 在加载时一次编译成指令序列——每一行解析成参数值加动作指针，
+  `execute ... run <尾>` 的链尾也在这时解析好，执行时不再解析字符串（玩家手敲的 `/execute` 也一样，原来「每个来源
+  解析一次链尾」的开销去掉了）。续行（行尾 `\`）、注释、`/` 开头报错、单行 200 万字符上限都照
+  `CommandFunction.fromLines`；一行解析不了整个函数作废并记日志。宏行（`$` 开头、`$(名字)`）按参数值缓存 8 份实例，
+  数值按 `DecimalFormat("#")` 转成文本。函数标签在 `tags/function/`，支持 `replace`、可选条目和嵌套。
+- **执行器**：官方 `ExecutionContext` 的移植——显式队列加帧，不用 Rust 递归（函数自己调自己一万层不占线程栈）；
+  `max_command_sequence_length` 的配额和 `max_command_forks` 的分叉上限都生效；队列和回调表跨刻复用。函数里的
+  命令来源是静默的（不发成功 / 失败反馈）。
+- **命令**：`/function <名字|#标签> [<参数> | with block|entity|storage <源> [<路径>]]`、`/return <值>|fail|run <命令>`、
+  `/schedule function <名字|#标签> <时间> [append|replace]`、`/schedule clear <id>`、`execute if|unless function`、
+  `execute store ... run function`（没有 `/return` 的函数不写 `store`）。`#minecraft:tick` 在每刻最前面跑
+  （官方 `tickChildren` 的第一件事），计划事件在游戏时间加一之后触发，存在 `data/minecraft/scheduled_events.dat`。
+- **多岛**：函数阶段在主控上跑，和控制台命令同一条路（全部岛停放时借来整个世界；混合驱动下有岛不在手里时排进
+  「等全部岛停放」的队列）。没有 `#tick` / `#load` 函数、没有计划事件时这个阶段只是几次判空。
+
+测试：`cargo test -p mc-bamboo-datapack`（28 个：格式校验、过滤器、覆盖层、续行、宏模板、标签展开）、
+`cargo test -p mc-bamboo-game --lib datapack`（25 个：编译、宏缓存、返回值、`if function`、一万层递归、配额、
+计划事件、从盘上加载和重载、启用 / 停用、世界循环上的函数阶段和重启后的启用列表）、`tests/command_tree.rs`
+（新加 `function` / `return` / `schedule` / `datapack` / `reload` 五个根）。
+
+**已知限制**：
+
+- **还没有和官方进程内对拍**。行为是照 26.3 的源码逐分支翻译的，只有单元测试；`level.dat` 的 `DataPacks` 用的是
+  已有的编解码，`scheduled_events.dat` 是新写的，还没让官方读过。
+- 只有函数来自数据包。战利品表、谓词、物品修饰器、标签（函数标签除外）、配方、进度仍然只用生成器导出的官方表，
+  包里的这些文件不生效。世界生成数据也不读。
+- 不支持 zip 包（记一条警告后忽略）；符号链接一律不跟随（官方有 `allowed_symlinks.txt` 白名单）；
+  `filter` 的正则用 `regex` crate，不支持 java.util.regex 的回溯引用和环视。
+- `/reload` 和 `/datapack enable|disable` 晚生效：同一刻里后面的命令看到的还是旧数据；官方在主线程原地等加载完。
+  `/datapack list` 列的是上一次发现的结果，不重新读盘（官方每次都重读）；新放进去的包要 `/reload` 才看得到。
+  `/datapack create` 没接，照官方写盘失败的错误报。
+- `execute if|unless function` 和 `execute store ... run function` 是就地嵌套跑完的（嵌套上限 64 层）；官方把它们
+  排进队列。只有一个来源时顺序相同；多个来源的 `store ... run function` 时官方先对所有来源发反馈、读参数，再依次
+  跑函数体。
+- 命令动作只返回成败，没有整数结果：`return run <普通命令>` 和 `execute store result` 对普通命令给的是 1 / 0，
+  不是官方那条命令自己的返回值。函数的返回值是准的。
+- `function-permission-level` 还没从 `server.properties` 接过来，固定用缺省的 2。函数名和计划事件 id 没有补全。
+- 没有内置 feature 包；要求 `minecraft:vanilla` 以外 feature flag 的包不能启用。
+- 每刻零分配只做到了执行器这一层。各命令的动作是原有代码（选择器返回 `Vec`、反馈先建文本组件），函数里每执行一条
+  全局类命令还要重新发布一次全局快照（`Global::publish`）——这是现在最大的一块固定开销，要改成按脏位发布。
+- 多岛下 `#tick` 函数不为空时，每刻都要借整个世界；编译期按命令算借岛范围（纯计分板函数不借岛）还没做。
+
 ## 项目结构
 
 | 路径 | 职责 |
@@ -1794,6 +1850,7 @@ WebView2 的渲染进程不算在内。
 | `crates/mc-bamboo-world` | 游戏世界：区块、调色板、光照、超平坦，不知道网络 |
 | `crates/mc-bamboo-worldgen` | 世界生成的数学和区块级生成：随机源、噪声、密度函数、气候、群系源、官方群系温度、含水层、主世界 `BIOMES` / `terrain`（`doFill`+地表+雕刻器）、features 和结构件的纯函数；`terrain`、features 各 decoration step、结构件放置和生成期光照都已接进 Director 流水线（在 `mc-bamboo-game::worldgen` 里组装成 `RegionColumn`） |
 | `crates/mc-bamboo-blocks` | 方块行为：放置、形状更新、破坏、右键（含工具对方块的右键）、计划刻、方块事件、会 tick 的方块实体（按事件休眠）和触发级红石缓存，纯逻辑，不知道网络和存储 |
+| `crates/mc-bamboo-datapack` | 数据包的纯逻辑和读盘：`pack.mcmeta`、仓库和启用顺序、按过滤器和覆盖层查资源、`.mcfunction` 的行处理和宏模板、标签文件的展开，不认识命令树和世界 |
 | `crates/mc-bamboo-command` | 命令分发和参数解析：Brigadier 风格的树、坐标、方块状态、选择器，纯逻辑，不知道网络 |
 | `crates/mc-bamboo-recipes` | 配方查找和匹配：有序、无序、烧炼、切石机、锻造、酿造和特殊配方，纯逻辑，不知道网络和世界线程 |
 | `crates/mc-bamboo-advancements` | 进度系统的纯数据层：共享只读树、官方显示排版、玩家进度和进度档案 JSON 编解码，不认识世界线程 |
@@ -1822,6 +1879,8 @@ protocol blocks world
 `blocks` 也依赖 `protocol`，容器里的物品直接用 `protocol` 的 `ItemStack`。
 `command` 依赖 `core`、`data`、`blocks` 和 `uuid`；只有 `game` 依赖它。它不认识网络，也不认识世界线程。
 `recipes` 依赖 `data` 和 `protocol`：组装产物要写组件。它不认识数据包的帧，也不认识世界线程。
+`datapack` 不依赖别的 crate（只用 `serde_json`、`regex`、`tracing`）；只有 `game` 依赖它，把它读出来的函数源文件
+用命令树编译成指令序列。
 `auth` 只有 `server` 依赖它，它自己只依赖 `core`：它不认识数据包，也不认识世界线程。
 `worldgen` 是纯函数；`game` 现在既用它算 `Biome.getTemperature`（天气的结冰、积雪和降水
 类型），也在 `game::worldgen` 里调它的 `BIOMES` / `terrain` 生成区块接进 Director 流水线
