@@ -4,6 +4,7 @@
 
 use std::{
     cell::Cell,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -98,6 +99,46 @@ impl Drop for Scope {
             });
         }
     }
+}
+
+/// 压力对照用：环境变量 `BAMBOO_BENCH_JITTER_US` 设成 N 时，每个池任务在开跑前
+/// （`phase` 0）和寄回执前（`phase` 1）各睡一段 0..N 微秒的伪随机时间，打乱任务开跑和
+/// 回执到达的先后。时长由 `BAMBOO_BENCH_JITTER_SEED`、任务编号和 `phase` 决定。
+/// 没设或设成 0 时什么都不做。
+///
+/// For stress comparisons: with `BAMBOO_BENCH_JITTER_US` set to N, every pool job
+/// sleeps a pseudo-random 0..N microseconds before it runs (`phase` 0) and before
+/// its reply is sent (`phase` 1), shuffling start and reply order. The length
+/// comes from `BAMBOO_BENCH_JITTER_SEED`, the task id and `phase`. Unset or 0
+/// does nothing.
+pub(crate) fn jitter(id: u64, phase: u64) {
+    static SETTING: OnceLock<(u64, u64)> = OnceLock::new();
+    let &(max_us, seed) = SETTING.get_or_init(|| {
+        let read = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        (
+            read("BAMBOO_BENCH_JITTER_US"),
+            read("BAMBOO_BENCH_JITTER_SEED"),
+        )
+    });
+    if max_us > 0 {
+        std::thread::sleep(Duration::from_micros(jitter_micros(
+            seed, id, phase, max_us,
+        )));
+    }
+}
+
+/// splitmix64 的收尾混合，把 `(seed, id, phase)` 摊成 0..`max_us`。
+/// The splitmix64 finalizer spreading `(seed, id, phase)` over 0..`max_us`.
+fn jitter_micros(seed: u64, id: u64, phase: u64, max_us: u64) -> u64 {
+    let mut x = seed ^ id.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (phase << 63);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (x ^ (x >> 31)) % max_us
 }
 
 /// 在队列锁内积分：只累计队列为空且 worker 已进入 condvar 等待的时段。
@@ -237,6 +278,20 @@ mod tests {
         queue.empty = true;
         queue.waiters = 1;
         assert_eq!(queue.at(at(10)), Duration::from_millis(8));
+    }
+
+    #[test]
+    fn jitter_stays_below_the_limit_and_varies_by_task_seed_and_phase() {
+        let lengths: Vec<u64> = (0..64).map(|id| jitter_micros(7, id, 0, 5000)).collect();
+        assert!(lengths.iter().all(|&micros| micros < 5000));
+        let distinct: std::collections::BTreeSet<u64> = lengths.iter().copied().collect();
+        assert!(
+            distinct.len() > 48,
+            "only {} distinct lengths",
+            distinct.len()
+        );
+        assert_ne!(jitter_micros(7, 3, 0, 5000), jitter_micros(7, 3, 1, 5000));
+        assert_ne!(jitter_micros(7, 3, 0, 5000), jitter_micros(8, 3, 0, 5000));
     }
 
     #[test]

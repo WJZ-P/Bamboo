@@ -147,7 +147,8 @@ fn print_dispatch(before: Dispatch, after: Dispatch, delivered: f64, capacity: D
     let (drive, idle) = after;
     let unprocessed = idle - idle0;
     println!(
-        ",drives={},quota_deferrals={},skip_limit_hits={},features_in_flight_peak={},         unprocessed_idle_ms={:.4},unprocessed_idle_pct={:.3}",
+        ",drives={},quota_deferrals={},skip_limit_hits={},features_in_flight_peak={},\
+         unprocessed_idle_ms={:.4},unprocessed_idle_pct={:.3}",
         drive.drives - drive0.drives,
         drive.quota_deferrals - drive0.quota_deferrals,
         drive.skip_limit_hits - drive0.skip_limit_hits,

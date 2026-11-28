@@ -310,6 +310,8 @@ fn worker<J: PoolJob>(shared: &Shared<J>, replies: &Sender<(u64, J::Reply)>) {
             }
         };
         #[cfg(feature = "pipeline-bench")]
+        crate::pipeline_bench::jitter(id, 0);
+        #[cfg(feature = "pipeline-bench")]
         let started = std::time::Instant::now();
         let reply = if cancelled {
             job.cancelled()
@@ -322,6 +324,8 @@ fn worker<J: PoolJob>(shared: &Shared<J>, replies: &Sender<(u64, J::Reply)>) {
         shared
             .job_ns
             .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        #[cfg(feature = "pipeline-bench")]
+        crate::pipeline_bench::jitter(id, 1);
         #[cfg(feature = "pipeline-bench")]
         shared.lock().bench.reply_sent();
         // 接收端没了说明池子正在 drop，回执没人要了。
