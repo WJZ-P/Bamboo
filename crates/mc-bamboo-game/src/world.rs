@@ -160,6 +160,41 @@ pub struct WorldConfig {
     pub spawn_per_player_cap: bool,
     /// Director 信箱每刻交付/收回的区块数上限，0 表示不限。
     pub mail_budget: MailBudget,
+    /// S4 调度粒度原型（实验，缺省关）：打开后基准驱动在每刻的空闲窗口里用
+    /// `World::s4_subtick_dispatch` 收计算回执并续派下一波依赖任务，正式模拟仍按 tick 推进。
+    /// 只给基准用，正式 `World::run` 节拍循环没有接入；开关关着时行为与 main 逐字节一致。
+    ///
+    /// S4 scheduling-granularity prototype (experimental, off by default): when on,
+    /// the benchmark driver drains compute replies and dispatches the next dependency
+    /// wave in each tick's idle window via `World::s4_subtick_dispatch`; formal
+    /// simulation still advances by tick. Benchmark-only: the production `World::run`
+    /// pacing loop is not wired in. With the switch off, behaviour is byte-identical
+    /// to main.
+    pub s4_subtick_dispatch: bool,
+    /// 完工组装进计算池（实验，缺省关）：打开后 `Task::Assemble` 把输入移出、派进
+    /// 计算池，回执下一刻收回。刻节奏下多一次要等刻边界的往返，单独打开吞吐可能
+    /// 不升反降，所以缺省关；`mc-bamboo-server` 固定写 `false`，不进 `bamboo.toml`。
+    ///
+    /// Move final assembly into the compute pool (experimental, off by default):
+    /// when on, `Task::Assemble` moves its inputs out and dispatches to the pool,
+    /// collecting the reply on a later tick. Under tick pacing it adds one more
+    /// round trip that waits for a tick boundary, so throughput can drop when
+    /// enabled alone; hence the default is off. `mc-bamboo-server` pins it to
+    /// `false`; it is not a `bamboo.toml` key.
+    pub assemble_in_pool: bool,
+    /// Director 线程（实验，缺省关）：借出窗口里把宿主线程化推进流水线，世界线程
+    /// 收回时按序重放外发簿。要求有计算池（`chunk_worker_threads ≥ 1`，没有池就当作
+    /// 关），并同时打开 `assemble_in_pool`。`mc-bamboo-server` 固定写 `false`，
+    /// 不进 `bamboo.toml`。开关关着时任何行为、任何字节都不变，也不起线程。
+    ///
+    /// Director thread (experimental, off by default): drive the pipeline on a
+    /// separate thread during lend windows, with the world thread replaying
+    /// the outbound ledger in order on recall. Requires a compute pool
+    /// (`chunk_worker_threads ≥ 1`; no pool means off) and forces
+    /// `assemble_in_pool` on. `mc-bamboo-server` pins it to `false`; not a
+    /// `bamboo.toml` key. With the switch off nothing changes byte for byte
+    /// and no thread is started.
+    pub director_thread: bool,
     /// 岛的 tick 线程数（岛的实施计划第 6 节第 7 步）。0 = 齐步：岛在世界线程上内联跑，
     /// 精确模式，逐位一致；≥ 1 = 分离：岛的一刻在这么多条 tick 线程上跑，和主控的
     /// Director 推进并行，区块交付晚一刻。缺省见 [`crate::default_island_threads`]；
@@ -247,6 +282,9 @@ impl Default for WorldConfig {
             worldgen_cache: crate::worldgen_cache::WorldgenCacheSettings::default(),
             spawn_per_player_cap: true,
             mail_budget: MailBudget::default(),
+            s4_subtick_dispatch: false,
+            assemble_in_pool: false,
+            director_thread: false,
             island_threads: crate::island::default_island_threads(),
             islands: crate::island::default_islands(),
             island_dead_timeout: crate::island::default_island_dead_timeout(),
@@ -274,6 +312,23 @@ pub struct World {
     ///
     /// Every island. Derefs to the home island, the only one with `islands = false`.
     pub(crate) islands: Islands,
+    /// Director 线程控制器（缺省关的开关开着、且有计算池时才存在）。
+    /// `Box` 交换式独占交接：借出窗口里 `master.host` 是占位宿主。
+    ///
+    /// Director-thread controller (only with the default-off switch on and a
+    /// compute pool present). Pointer-swap exclusive handoff: `master.host`
+    /// holds the placeholder during a lend window.
+    director: Option<crate::director_thread::DirectorRuntime>,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        // 测试 / 工具直接 drop 一个没跑过 `run` / `shut_down` 的世界时，也要
+        // 收回并停掉自己起的 Director 线程；别的线程一个都不动。
+        // When a World is dropped without `run` / `shut_down` (tests, tools),
+        // still recall and stop its own Director thread; touch no other thread.
+        self.stop_director();
+    }
 }
 
 /// 主控：全局状态、入站通道、节拍、Director 宿主、票中心、存盘会话和压测钩子。
@@ -316,7 +371,13 @@ pub(crate) struct Master {
     /// 直接嵌 `World::new` 的测试/工具按 `JoinRequest` 传入的等级走。
     authoritative_admin: bool,
     /// 区块平面的 Director 和它的宿主（内联执行器、停放表、region 消息）。
-    pub(crate) host: DirectorHost,
+    /// 用 `Box` 是为了 Director 线程模式的独占交接：借出时和占位宿主交换指针，
+    /// 经 `Deref` 现有调用点不用改。
+    ///
+    /// The Director and its host (inline executor, parking table, region mail).
+    /// Boxed for the Director-thread mode's pointer-swap handoff; `Deref` keeps
+    /// existing call sites unchanged.
+    pub(crate) host: Box<DirectorHost>,
     /// 上一刻每名玩家所在的区块，用来只在跨区块时发 `PlayerMoved`。
     ticket_centers: std::collections::BTreeMap<PlayerId, ChunkPos>,
     /// 飞行中的末影珍珠：`uid -> (上次挂票的区块, 距下次续票的刻数)`。
@@ -641,11 +702,11 @@ impl World {
                 refused_inboxes: Vec::new(),
                 pacer: Pacer,
                 authoritative_admin,
-                host: if infinite_flat {
+                host: Box::new(if infinite_flat {
                     DirectorHost::new_infinite_flat(Default::default())
                 } else {
                     DirectorHost::new(director_config)
-                },
+                }),
                 ticket_centers: std::collections::BTreeMap::new(),
                 ender_pearl_tickets: std::collections::BTreeMap::new(),
                 player_directions: std::collections::BTreeMap::new(),
@@ -692,6 +753,7 @@ impl World {
                 island.entity_threads = config.entity_threads.min(MAX_ENTITY_THREADS);
                 Islands::new(island)
             },
+            director: None,
         };
         // 实体算阶段的常驻池：启动时建好，按 `entity_threads` 派活。起不来就退回
         // 精确模式并拒绝启动，不让世界线程每刻临时起线程。
@@ -794,6 +856,14 @@ impl World {
             .master
             .host
             .set_compute_threads(compute_threads.min(MAX_CHUNK_WORKER_THREADS));
+        world
+            .master
+            .host
+            .set_s4_subtick_dispatch(config.s4_subtick_dispatch);
+        world
+            .master
+            .host
+            .set_assemble_in_pool(config.assemble_in_pool);
         // 启用存档时起一条 IO 线程并接进 Director 宿主；起不来也拒绝启动。
         // With saving enabled, start one IO thread and attach it to the host.
         if let Some(save) = &world.master.save {
@@ -847,6 +917,23 @@ impl World {
                 verify,
                 crate::region::partition::QUIET_TICKS,
             );
+        }
+        // Director 线程（缺省关）：要求有计算池，没有池就当作关；开着时强制
+        // `assemble_in_pool` 打开，让宿主里没有每块几毫秒的内联组装。
+        // 起不来按计算池 / IO 的规则拒绝启动。
+        // Director thread (off by default): require a compute pool (no pool
+        // means off); force `assemble_in_pool` on so the host has no per-chunk
+        // inline assembly. A spawn failure refuses startup like pool / IO.
+        if config.director_thread && world.master.host.has_compute_pool() {
+            world.master.host.set_assemble_in_pool(true);
+            match crate::director_thread::DirectorRuntime::start(&mut world.master.host) {
+                Ok(runtime) => world.director = Some(runtime),
+                Err(error) => {
+                    let message = format!("could not start the Director thread: {error}");
+                    error!(%message, "refusing to start");
+                    world.master.startup_error = Some(message);
+                }
+            }
         }
         world
     }
@@ -1039,9 +1126,77 @@ impl World {
     /// are scheduled by deadline (the detached drive dispatches the island to
     /// a tick thread within the tick); up to 2 seconds behind is caught up back
     /// to back, beyond that the schedule restarts from now (`Schedule`).
+    /// 给基准用的借出：世界线程在自己用不到宿主的窗口里把宿主借给 Director 线程。
+    /// 开关关着（缺省）时是空操作，不起线程、不换指针。
+    ///
+    /// Benchmark-facing lend: the world thread hands the host to the Director
+    /// thread during a window where it does not need it. A no-op with the
+    /// switch off (default): no thread, no pointer swap.
+    #[doc(hidden)]
+    pub fn lend_director(&mut self) {
+        if let Some(runtime) = self.director.as_mut() {
+            runtime.lend(&mut self.master.host);
+        }
+    }
+
+    /// 收回宿主，并把等待时长记进剖析器（`director_recall_wait_us`）。
+    /// 开关关着（缺省）时是空操作。
+    ///
+    /// Recall the host and record the wait in the profiler
+    /// (`director_recall_wait_us`). A no-op with the switch off.
+    #[doc(hidden)]
+    pub fn recall_director(&mut self) {
+        if let Some(runtime) = self.director.as_mut() {
+            let waited = runtime.recall(&mut self.master.host);
+            self.master.profiler.record(
+                crate::profiler::Metric::DirectorRecallWaitUs,
+                waited.as_micros().min(u128::from(u64::MAX)) as u64,
+            );
+        }
+    }
+
+    /// 关服 / 每个出口：收回 → 置停止标志 → `unpark` → `join`。可重复调用，
+    /// 只停自己起的这一条线程。
+    ///
+    /// Shutdown / every exit: recall → stop flag → `unpark` → `join`.
+    /// Idempotent; stops only the thread this world started.
+    fn stop_director(&mut self) {
+        if let Some(mut runtime) = self.director.take() {
+            runtime.stop(&mut self.master.host);
+        }
+    }
+
+    /// Director 线程 panic 了没有（tick 开头和 `compute_failed` 同一处按 R12 走关服）。
+    /// Whether the Director thread panicked (checked at tick start alongside
+    /// `compute_failed` to shut down via R12).
+    fn director_failed(&self) -> bool {
+        self.director
+            .as_ref()
+            .is_some_and(|runtime| runtime.failed())
+    }
+
+    /// 收回等待直方图（p50 / p95 / p99 / max，微秒），给基准报数。
+    /// Recall-wait histogram (p50 / p95 / p99 / max, microseconds) for reports.
+    #[doc(hidden)]
+    pub fn director_recall_wait_us(&self) -> (u64, u64, u64, u64) {
+        let histogram = self
+            .master
+            .profiler
+            .histogram(crate::profiler::Series::Metric(
+                crate::profiler::Metric::DirectorRecallWaitUs,
+            ));
+        (
+            histogram.p50(),
+            histogram.p95(),
+            histogram.p99(),
+            histogram.max(),
+        )
+    }
+
     pub fn run(mut self) {
-        if let Some(message) = &self.master.startup_error {
+        if let Some(message) = self.master.startup_error.clone() {
             error!(%message, "world startup failed; not running");
+            self.stop_director();
             return;
         }
         let mut timing = WallTiming;
@@ -1068,10 +1223,21 @@ impl World {
             } else {
                 schedule.after_tick(now);
             }
+            // W1 刻间窗口：世界线程在这里只用节拍器睡觉、不用宿主，借给 Director
+            // 线程推进流水线；睡醒立刻收回，再进下一刻。开关关着时两行都是空操作。
+            // W1 inter-tick window: the world thread only sleeps on the pacer
+            // here, so lend the host to the Director thread and recall right
+            // after waking, before the next tick. Both are no-ops when off.
+            self.lend_director();
             self.master
                 .pacer
                 .wait_until(schedule.deadline(), &mut timing);
+            self.recall_director();
         }
+        // 每个出口都收回并停掉 Director 线程，之后原样走现有的关服流程。
+        // Every exit recalls and stops the Director thread; the existing
+        // shutdown flow runs afterwards unchanged.
+        self.stop_director();
     }
 
     /// 测量脚手架用：不睡节拍器地推进一 tick，返回这一刻交付的区块数。
@@ -1098,6 +1264,28 @@ impl World {
     #[doc(hidden)]
     pub fn pipeline_bench_pool_stats(&self) -> (Duration, Duration) {
         self.master.host.pipeline_bench_pool_stats()
+    }
+
+    /// S4 原型用：在 `timeout` 这段空闲窗口里反复收计算回执并 `pump` 续派下一波依赖任务，
+    /// 不推进完整的一刻（不跑 `Tick` 事件、不跑存盘 / 运行时光照 / 模拟，正式模拟仍按 tick 落地）。
+    /// 开关 `WorldConfig::s4_subtick_dispatch` 关着时立即返回 `(0, ZERO)`，不碰任何状态。
+    /// 返回 `(续派轮数, 阻塞等池回执的时间)`，后者供基准把被动等待记进 `wait`；只给基准用，
+    /// 正式 `World::run` 节拍循环没有接入。
+    ///
+    /// S4 prototype: within the idle `timeout` window, repeatedly collect compute
+    /// replies and `pump` the next dependency wave, without advancing a full tick
+    /// (no `Tick` event, saves, runtime light or simulation; formal simulation
+    /// still runs by tick). When `WorldConfig::s4_subtick_dispatch` is off, returns
+    /// `(0, ZERO)` immediately and touches nothing. Returns `(rounds, blocked)`;
+    /// `blocked` is the passive wait for pool replies, for the benchmark's `wait`
+    /// accounting. Benchmark-only: the production `World::run` pacing loop is not
+    /// wired in.
+    #[doc(hidden)]
+    pub fn s4_subtick_dispatch(&mut self, timeout: Duration) -> (usize, Duration) {
+        self.master.host.subtick_dispatch(
+            &mut island_access(self.master.drive, &mut self.islands),
+            timeout,
+        )
     }
 
     /// 测量脚手架用：加一批强加载票，并关掉随机刻（避免比较期间草蔓延改方块）。
@@ -1213,6 +1401,23 @@ impl World {
         )
     }
 
+    /// 生成基准用：已加载区块的未压缩实体 NBT；空实体表返回空字节。
+    ///
+    /// Generation benchmark: uncompressed entity NBT for a loaded chunk, or
+    /// empty bytes for an empty entity table.
+    #[cfg(feature = "pipeline-bench")]
+    #[doc(hidden)]
+    pub fn chunk_entity_bytes_unpaced(
+        &self,
+        pos: mc_bamboo_core::ChunkPos,
+    ) -> Option<Result<Vec<u8>, String>> {
+        let island = self.islands.get(self.islands.island_of_chunk(pos)?)?;
+        island
+            .region
+            .encode_loaded_column(pos)
+            .map(|result| result.map(|packed| packed.entities.unwrap_or_default()))
+    }
+
     /// 对拍脚手架用：区块现在能不能发给玩家（`send_chunks` 用的同一个判断）。
     /// Oracle scaffolding: whether the chunk may be sent now (`send_chunks`' check).
     #[doc(hidden)]
@@ -1325,7 +1530,7 @@ impl World {
         // Fold the master's (host's) sub-phases into the report: with one
         // island that is the total.
         report_profiler(&mut self.islands, &mut self.master.profiler, hybrid)
-            .absorb_sub_totals(&mut self.master.host.profiler);
+            .absorb_sub_totals(self.master.host.profiler_mut());
         if self.master.drive == IslandDrive::Detached {
             // 主控线程这一刻自己干活的时间：整刻减去等岛交回的那段。
             // The master thread's own work this tick: the whole tick minus the
@@ -1605,6 +1810,13 @@ impl World {
         }
         if self.master.host.compute_failed() {
             error!("chunk compute thread stopped unexpectedly; shutting down");
+            return self.shut_down();
+        }
+        // Director 线程 panic：`compute_failed` 同一处按 R12 走关服，绝不挂死。
+        // A Director-thread panic shuts down via R12 at the same place as
+        // `compute_failed`, never hanging.
+        if self.director_failed() {
+            error!("Director thread stopped unexpectedly; shutting down");
             return self.shut_down();
         }
         // 每刻开头给岛发布一份全局快照（岛的实施计划第 6 节第 5a 步）。
@@ -1984,6 +2196,12 @@ impl World {
         let master_started = Instant::now();
         self.master.director_step(&mut IslandAccess::Away);
         let master_done = Instant::now();
+        // W2 等岛：岛在 tick 线程上跑，主控这里只等交回、不碰宿主，借给 Director
+        // 线程推进流水线；任何一个岛落地之前（下面按编号收回 / 应用回执）必须收回。
+        // W2 island wait: islands run on tick threads and the master only waits
+        // here, so lend the host to the Director thread. Recall before any
+        // island lands (the per-id hand-back below needs the host).
+        self.lend_director();
         let mut backs = Vec::with_capacity(away);
         while backs.len() < away {
             match self.wait_for_island(dispatched) {
@@ -1997,10 +2215,12 @@ impl World {
                             slot.put(island);
                         }
                     }
+                    self.recall_director();
                     return self.shut_down_without_island();
                 }
             }
         }
+        self.recall_director();
         let resumed = Instant::now();
         let mut first_panic = None;
         let mut started_first = resumed;
@@ -3514,6 +3734,12 @@ impl World {
     /// and `chunk_tickets.dat`, release the lock, and finally kick everyone.
     /// Every step only logs on error so shutdown can never hang.
     fn shut_down(&mut self) -> ControlFlow<()> {
+        // 先收回并停掉 Director 线程，之后宿主只归世界线程，原样走
+        // `DirectorHost::shutdown` 的排空 / 写盘 / flush。
+        // Recall and stop the Director thread first, so the host is once again
+        // world-thread-only and `DirectorHost::shutdown` drains / writes /
+        // flushes exactly as before.
+        self.stop_director();
         // 关服是栅栏：岛停下来交回。还没交回的回执和全局改动先应用，存盘看到的是最新的。
         // Shutdown is a barrier: the island stops and hands back. Apply acks and
         // global changes not yet handed back so the save sees them.
@@ -3592,6 +3818,7 @@ impl World {
     /// changes since the last save; the connection layer tells the players once
     /// the world thread has ended.
     fn shut_down_without_island(&mut self) -> ControlFlow<()> {
+        self.stop_director();
         error!(
             timeout_secs = self.master.island_stop_timeout.as_secs_f64(),
             island_chunks = self.master.host.island_chunk_count(),

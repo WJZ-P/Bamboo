@@ -50,12 +50,17 @@ impl Drop for TempWorld {
 }
 
 /// 跑刻直到池子里没有在途任务、信箱也空了，再多跑几刻让后续效果落地。
-/// 池子有在途任务时阻塞等一条回执再推进，避免空转抢 CPU。
+/// 池子有在途任务时阻塞等一条回执再推进，避免空转抢 CPU。`director` 开着时
+/// 每刻之间的等待窗口手动 `lend_director` / `recall_director` 借给 Director
+/// 线程（回执由它收，世界线程只睡一小段），给「计算池 + Director 线程」对拍用。
 ///
 /// Tick until the pool and mailboxes are empty, then run a few more ticks to
 /// settle follow-up effects. Waits on a pool reply while jobs are in flight so
-/// busy-spinning does not starve worker threads.
-fn settle(server: &mut Harness) {
+/// busy-spinning does not starve worker threads. With `director` on, the wait
+/// between ticks is wrapped in a manual `lend_director` / `recall_director`
+/// (the Director thread collects replies, the world thread only sleeps), for
+/// the "pool + Director thread" parity check.
+fn settle(server: &mut Harness, director: bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         server.tick();
@@ -64,7 +69,13 @@ fn settle(server: &mut Harness) {
             break;
         }
         assert!(Instant::now() < deadline, "区块平面 60 秒内没有安定下来");
-        if server.world.master.host.compute_in_pool() > 0 {
+        if director {
+            // 排空判定在收回之后做，看到的是真宿主的在途任务数。
+            // The drain check runs after recall, on the real host.
+            server.world.lend_director();
+            std::thread::sleep(Duration::from_millis(1));
+            server.world.recall_director();
+        } else if server.world.master.host.compute_in_pool() > 0 {
             server
                 .world
                 .master
@@ -82,6 +93,44 @@ fn settle(server: &mut Harness) {
 fn force(server: &mut Harness, positions: &[ChunkPos], forced: bool) {
     for &pos in positions {
         server.apply_ticket_for_test(TicketOp::Forced { pos, forced });
+    }
+}
+
+/// 多岛 + 混合驱动 + 计算池的排空：等池子空、各岛邮筒都投完。`settle` 只看家岛
+/// 的信箱计数器，多岛下交付会投到别的岛的 `posts`，必须一起看。
+///
+/// Drain for multi-island + hybrid drive + compute pool: wait until the pool is
+/// empty and every island's postbox is delivered. `settle` only reads the home
+/// island's mailbox counters; with several islands deliveries go to other
+/// islands' `posts`, so those must be checked too.
+fn settle_multi(server: &mut Harness, director: bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        server.tick();
+        let (_, _, (queued, _)) = server.director_mail();
+        let done = server.world.master.host.compute_in_flight() == 0
+            && server.world.master.host.posted_len() == 0
+            && queued == 0;
+        if done {
+            break;
+        }
+        assert!(Instant::now() < deadline, "多岛场景 60 秒内没有安定下来");
+        if director {
+            server.world.lend_director();
+            std::thread::sleep(Duration::from_millis(1));
+            server.world.recall_director();
+        } else if server.world.master.host.compute_in_pool() > 0 {
+            server
+                .world
+                .master
+                .host
+                .wait_for_compute_reply(Duration::from_millis(50));
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    for _ in 0..3 {
+        server.tick();
     }
 }
 
@@ -130,9 +179,33 @@ fn disk_contents(root: &std::path::Path) -> BTreeMap<(String, i32, i32), Vec<u8>
 }
 
 /// 一个覆盖生成、解析、序列化、停放、重新加载的场景，返回关服后盘上的内容。
-fn run_scenario(threads: usize, drive: IslandDrive) -> BTreeMap<(String, i32, i32), Vec<u8>> {
-    let tmp = TempWorld::new(&format!("scenario-{threads}-{drive:?}"));
-    let mut server = Harness::new_loaded_with_save_threads_and_drive(2, &tmp.0, threads, drive);
+/// `assemble_in_pool` 打开缺省关闭的组装进池开关：磁盘字节必须和内联逐字节相同。
+///
+/// A scenario covering generation, decode, encode, parking and reload; returns
+/// the on-disk content after shutdown. `assemble_in_pool` opens the default-off
+/// switch; the disk bytes must be byte-identical to the inline path.
+fn run_scenario(
+    threads: usize,
+    drive: IslandDrive,
+    assemble_in_pool: bool,
+    director_thread: bool,
+) -> BTreeMap<(String, i32, i32), Vec<u8>> {
+    let tmp = TempWorld::new(&format!(
+        "scenario-{threads}-{drive:?}-{assemble_in_pool}-{director_thread}"
+    ));
+    let mut server = if director_thread {
+        Harness::new_loaded_with_save_threads_drive_and_director(2, &tmp.0, threads, drive)
+    } else {
+        Harness::new_loaded_with_save_threads_and_drive(2, &tmp.0, threads, drive)
+    };
+    // Director 线程开局已强制 `assemble_in_pool`，这里对齐成 `true` 不再覆盖。
+    // The Director thread forces `assemble_in_pool` at startup; align to `true`
+    // here so we do not turn it back off.
+    server
+        .world
+        .master
+        .host
+        .set_assemble_in_pool(assemble_in_pool || director_thread);
     server.set_reclaim_delay(1);
     assert_eq!(
         server.world.master.host.compute_in_flight(),
@@ -147,7 +220,7 @@ fn run_scenario(threads: usize, drive: IslandDrive) -> BTreeMap<(String, i32, i3
         .flat_map(|cx| (cx - 1..=cx + 1).flat_map(|x| (-1..=1).map(move |z| ChunkPos::new(x, z))))
         .collect();
     force(&mut server, &first, true);
-    settle(&mut server);
+    settle(&mut server, director_thread);
     for (index, pos) in first.iter().enumerate() {
         if index % 3 == 0 {
             let block = BlockPos::new(pos.x * 16 + 3, -60, pos.z * 16 + 5);
@@ -155,13 +228,13 @@ fn run_scenario(threads: usize, drive: IslandDrive) -> BTreeMap<(String, i32, i3
         }
     }
     server.world.islands.region.chunks.finish_light_updates();
-    settle(&mut server);
+    settle(&mut server, director_thread);
 
     // 2. 卸载左边那块：序列化在池子里做，改过的写盘、原样的丢掉。
     let (gone, kept): (Vec<ChunkPos>, Vec<ChunkPos>) =
         first.iter().copied().partition(|pos| pos.x < 0);
     force(&mut server, &gone, false);
-    settle(&mut server);
+    settle(&mut server, director_thread);
     for pos in &gone {
         assert!(
             !server.world.islands.region.chunks.is_loaded(*pos),
@@ -171,7 +244,7 @@ fn run_scenario(threads: usize, drive: IslandDrive) -> BTreeMap<(String, i32, i3
 
     // 3. 再加载回来：走停放表或盘上字节（解析在池子里做），再改一轮。
     force(&mut server, &gone, true);
-    settle(&mut server);
+    settle(&mut server, director_thread);
     for pos in &gone {
         let block = BlockPos::new(pos.x * 16 + 7, -59, pos.z * 16 + 7);
         edit(&mut server, block, blocks::DIAMOND_BLOCK);
@@ -181,7 +254,7 @@ fn run_scenario(threads: usize, drive: IslandDrive) -> BTreeMap<(String, i32, i3
         edit(&mut server, block, blocks::GOLD_BLOCK);
     }
     server.world.islands.region.chunks.finish_light_updates();
-    settle(&mut server);
+    settle(&mut server, director_thread);
 
     // 4. 关服：等池子清空，全部写盘。
     server.shut_down();
@@ -206,33 +279,49 @@ fn run_scenario(threads: usize, drive: IslandDrive) -> BTreeMap<(String, i32, i3
     disk_contents(&tmp.0)
 }
 
-/// 核心验收：内联执行器和 4 线程池各跑一遍同样的场景，盘上内容逐字节相同。
+/// 核心验收：内联执行器、4 线程池、「4 线程池 + `assemble_in_pool`」、以及
+/// 「4 线程池 + Director 线程」各跑一遍同样的场景，盘上内容逐字节相同。
 /// 交付时刻可以不同（见模块文档），内容不能不同。齐步和分离两种驱动各跑一遍，
-/// 两种驱动之间也必须逐字节相同（分离只是交付晚一刻）。
+/// 两种驱动之间也必须逐字节相同（分离只是交付晚一刻）。Director 线程那档测试里
+/// 手动 `lend_director` / `recall_director` 包住每刻之间的等待。
 ///
-/// Inline vs. a 4-thread pool, under both the lockstep and the detached drive:
-/// the bytes on disk must match pairwise and across drives (detached only
-/// delivers one tick later).
+/// Core parity: inline executor, a 4-thread pool, the same pool with
+/// `assemble_in_pool`, and the same pool with the Director thread all run the
+/// same scenario; on-disk bytes must match. Delivery ticks may differ (see
+/// module docs), content may not. Both the lockstep and detached drives are
+/// covered and must match each other too (detached only delivers one tick
+/// later). The Director-thread tier manually wraps each inter-tick wait in
+/// `lend_director` / `recall_director`.
 #[test]
 fn inline_and_pool_produce_identical_worlds() {
     let mut worlds = Vec::new();
     for drive in [IslandDrive::Lockstep, IslandDrive::Detached] {
-        for threads in [0, 4] {
-            worlds.push(((drive, threads), run_scenario(threads, drive)));
+        for (threads, assemble_in_pool, director_thread) in [
+            (0, false, false),
+            (4, false, false),
+            (4, true, false),
+            (4, true, true),
+        ] {
+            worlds.push((
+                (drive, threads, assemble_in_pool, director_thread),
+                run_scenario(threads, drive, assemble_in_pool, director_thread),
+            ));
         }
     }
-    let ((_, _), reference) = &worlds[0];
+    let (_, reference) = &worlds[0];
     assert!(!reference.is_empty(), "场景要写出区块");
-    for ((drive, threads), world) in &worlds[1..] {
+    for ((drive, threads, assemble_in_pool, director_thread), world) in &worlds[1..] {
         assert_eq!(
             reference.keys().collect::<Vec<_>>(),
             world.keys().collect::<Vec<_>>(),
-            "{drive:?} / {threads} 线程：盘上的区块集合要和齐步内联相同"
+            "{drive:?} / {threads} 线程 / assemble_in_pool={assemble_in_pool} / \
+             director_thread={director_thread}：盘上的区块集合要和齐步内联相同"
         );
         for (key, bytes) in reference {
             assert!(
                 world.get(key) == Some(bytes),
-                "{drive:?} / {threads} 线程：区块 {key:?} 的字节和齐步内联不同"
+                "{drive:?} / {threads} 线程 / assemble_in_pool={assemble_in_pool} / \
+                 director_thread={director_thread}：区块 {key:?} 的字节和齐步内联不同"
             );
         }
     }
@@ -376,7 +465,7 @@ fn a_slow_generator_runs_off_the_world_thread() {
             0,
             "内联执行器不该切到后台线程"
         );
-        settle(&mut server);
+        settle(&mut server, false);
         for pos in &positions {
             assert!(
                 server.world.islands.region.chunks.is_loaded(*pos),
@@ -431,7 +520,7 @@ fn a_slow_generator_runs_off_the_world_thread() {
         );
 
         handle.open();
-        settle(&mut server);
+        settle(&mut server, false);
         assert_eq!(handle.on_world_thread.load(Ordering::SeqCst), 0);
         assert!(!handle.gate_timed_out.load(Ordering::SeqCst));
         assert!(
@@ -487,11 +576,261 @@ fn the_pool_holds_a_bounded_number_of_jobs_and_cancels_the_backlog() {
         "撤票后待办清空"
     );
     handle.open();
-    settle(&mut server);
+    settle(&mut server, false);
     assert_eq!(server.world.master.host.compute_in_flight(), 0);
     let ran = handle.off_thread_finished.load(Ordering::SeqCst);
     assert!(
         ran <= cap * 2,
         "撤票后待办里的 {queued} 个生成不该再跑：实际跑了 {ran} 个"
     );
+}
+
+/// Director 线程拿着宿主、还有待写盘的改动时关服：`stop_director` 先收回并 join，
+/// 之后原样排空计算池 + 全量写盘，盘上字节与内联执行器逐字节相同。
+///
+/// Shutdown while the Director thread holds the host with pending chunk work:
+/// `stop_director` recalls and joins first, then drains the pool and full-saves
+/// as before; on-disk bytes match the inline executor.
+#[test]
+fn director_thread_shutdown_while_lent_saves_every_chunk() {
+    let positions: Vec<ChunkPos> = (0..3)
+        .flat_map(|cx| (0..3).map(move |cz| ChunkPos::new(cx, cz)))
+        .collect();
+
+    let inline_tmp = TempWorld::new("dt-lent-shutdown-inline");
+    let mut inline =
+        Harness::new_loaded_with_save_threads_and_drive(2, &inline_tmp.0, 0, IslandDrive::Lockstep);
+    force(&mut inline, &positions, true);
+    settle(&mut inline, false);
+    for (i, pos) in positions.iter().enumerate() {
+        if i % 2 == 0 {
+            edit(
+                &mut inline,
+                BlockPos::new(pos.x * 16 + 3, -60, pos.z * 16 + 5),
+                blocks::DIAMOND_BLOCK,
+            );
+        }
+    }
+    inline.shut_down();
+    let reference = disk_contents(&inline_tmp.0);
+
+    let dir_tmp = TempWorld::new("dt-lent-shutdown-director");
+    let mut server = Harness::new_loaded_with_save_threads_drive_and_director(
+        2,
+        &dir_tmp.0,
+        4,
+        IslandDrive::Lockstep,
+    );
+    force(&mut server, &positions, true);
+    settle(&mut server, true);
+    for (i, pos) in positions.iter().enumerate() {
+        if i % 2 == 0 {
+            edit(
+                &mut server,
+                BlockPos::new(pos.x * 16 + 3, -60, pos.z * 16 + 5),
+                blocks::DIAMOND_BLOCK,
+            );
+        }
+    }
+    // 借出宿主：Director 线程拿着它。正常路径在 W1/W2 窗口收回之后才进 tick，
+    // 这里直接走关服，覆盖 stop_director 从借出态收回、join 的收尾路径。
+    // Lend: the Director thread holds the host. The normal path recalls before
+    // tick; shutting down directly covers stop_director recalling from the
+    // lent state and joining.
+    server.world.lend_director();
+    std::thread::sleep(Duration::from_millis(10));
+    assert!(
+        server.world.shut_down().is_break(),
+        "shutdown ends the world loop"
+    );
+    assert_eq!(
+        reference,
+        disk_contents(&dir_tmp.0),
+        "on-disk bytes match the inline executor"
+    );
+}
+
+/// Director 线程 panic（测试注入）→ 世界线程在刻开头和 `compute_failed` 同一处
+/// 按 R12 走关服，不挂死。
+///
+/// A Director-thread panic (test injection) makes the world thread shut down
+/// via R12 at tick start (the same place as `compute_failed`), without hanging.
+#[test]
+fn a_director_thread_panic_shuts_the_world_down() {
+    let tmp = TempWorld::new("dt-panic");
+    let mut server = Harness::new_loaded_with_save_threads_drive_and_director(
+        2,
+        &tmp.0,
+        4,
+        IslandDrive::Lockstep,
+    );
+    // 在真宿主上注入 panic；借出后 Director 线程的 async_pump 会 panic。
+    // Inject the panic on the real host; after lending, the Director thread's
+    // async_pump panics.
+    server.world.master.host.set_director_panic_inject();
+    server.world.lend_director();
+    // 等失败标志，不抢在 Director 线程跑到 async_pump 之前置收回标志。
+    // Wait for the failed flag; do not set recall before the Director thread
+    // reaches async_pump.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !server.world.director_failed() {
+        assert!(
+            Instant::now() < deadline,
+            "the Director thread did not panic in time"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // 宿主已放回交接槽；收回后世界线程在刻开头发现失败并关服。
+    // The host is back in the slot; recall, then the world thread finds the
+    // failure at tick start and shuts down.
+    server.world.recall_director();
+    assert!(
+        server.world.tick().is_break(),
+        "a Director-thread panic must end the world loop"
+    );
+}
+
+/// panic 发生在刻内的等岛窗口（W2）后，这一刻收尾、`World::run` 在刻间（W1）
+/// 又借出一次：失败检查在下一刻开头，若 `lend` 不看失败标志，真宿主会进
+/// `Offered` 却没有线程来取，`recall` 在 `Condvar` 上等不到 `Returned` 永久卡死。
+/// 修复后线程已退出时 `lend` 不借、`recall` 直接取回，宿主还是真的、关服照常。
+///
+/// After a panic in the in-tick island-wait window (W2), the world thread
+/// lends again between ticks (W1) before the next tick checks `failed()`. If
+/// `lend` ignored the dead thread, the real host would sit in `Offered` with
+/// no taker and `recall` would wait forever on the `Condvar`. Fixed: a failed
+/// / finished thread is not lent to, and `recall` takes an offered host back
+/// directly; the real host stays in place and shutdown still works.
+#[test]
+fn a_second_lend_after_a_director_panic_returns_the_real_host() {
+    let tmp = TempWorld::new("dt-panic-relend");
+    let mut server = Harness::new_loaded_with_save_threads_drive_and_director(
+        2,
+        &tmp.0,
+        4,
+        IslandDrive::Lockstep,
+    );
+    // W2 式：借出 → 注入的 panic → 收回（这次能收回，宿主已归还）。
+    // W2: lend -> injected panic -> recall (works; the thread returned the host).
+    server.world.master.host.set_director_panic_inject();
+    server.world.lend_director();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !server.world.director_failed() {
+        assert!(
+            Instant::now() < deadline,
+            "the Director thread did not panic in time"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    server.world.recall_director();
+    assert!(
+        !server.world.master.host.is_placeholder(),
+        "the W2 recall must hand back the real host"
+    );
+
+    // W1 式刻间再借：线程已经退出。修复前这一步把真宿主换走放进 Offered，
+    // 随后的 recall 会在 Condvar 上永久卡死；修复后 lend 不借、recall 是空操作。
+    // W1 relend: the thread has already exited. Before the fix this swapped
+    // the real host away into Offered and the recall hung forever on the
+    // Condvar; after the fix lend does nothing and recall is a no-op.
+    server.world.lend_director();
+    assert!(
+        !server.world.master.host.is_placeholder(),
+        "a dead Director thread must not be lent the host (recall would deadlock)"
+    );
+    server.world.recall_director();
+    assert!(
+        !server.world.master.host.is_placeholder(),
+        "the real host is still in place after the second lend/recall"
+    );
+    assert!(
+        server.world.tick().is_break(),
+        "the world still shuts down via R12 after the panic"
+    );
+}
+
+/// 多岛 + 混合驱动 + 计算池：同一场景开 / 关 `director_thread`，收尾后
+/// 全部不变量成立、盘上每个区块的内容逐字节相同（交付时刻可以不同，
+/// 不比逐刻字节）。参考 `island_hybrid_tests.rs` 的 on-time 对照写法，但用
+/// 带存档的盘上字节做最终内容对照：`settle_pair` 是给内联执行器写的，
+/// 异步计算池下会提前收工。
+///
+/// Multi-island + hybrid drive + compute pool: the same scene with the
+/// `director_thread` switch off / on. After settling, all invariants hold and
+/// every on-disk chunk is byte-identical (delivery ticks may differ; no
+/// per-tick byte comparison). Follows the on-time comparison in
+/// `island_hybrid_tests.rs`, but compares final on-disk bytes: `settle_pair`
+/// there is written for the inline executor and would finish early with an
+/// async compute pool.
+#[test]
+fn multi_island_hybrid_director_thread_on_off_match_on_disk() {
+    // 三片隔得很远的 3×3：强制加载让分区器拆成多个岛、走混合驱动。
+    // Three far-apart 3x3 clusters: forced tickets split them into several
+    // islands and exercise the hybrid drive.
+    let positions: Vec<ChunkPos> = [-30, 0, 30]
+        .into_iter()
+        .flat_map(|base| {
+            (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| ChunkPos::new(base + dx, base + dz)))
+        })
+        .collect();
+
+    let run = |director_thread: bool, tag: &str| {
+        let tmp = TempWorld::new(tag);
+        let mut server = Harness::new_islands_hybrid_with_save(2, &tmp.0, 4, 4, director_thread);
+        force(&mut server, &positions, true);
+        settle_multi(&mut server, director_thread);
+        // 把每个岛里已加载的那一格改脏：原样的盒子关服时直接丢，不写盘。
+        // Dirty one loaded block in each island: pristine boxes are dropped
+        // at shutdown and never written to disk.
+        for island in server.world.islands.iter_mut() {
+            for &pos in &positions {
+                if island.region.chunks.is_loaded(pos) {
+                    let block = BlockPos::new(pos.x * 16 + 3, -60, pos.z * 16 + 5);
+                    island.region.chunks.set_block(block, blocks::GLOWSTONE);
+                    island.region.touch(block);
+                }
+            }
+            island.region.chunks.finish_light_updates();
+        }
+        settle_multi(&mut server, director_thread);
+        // 收尾后的不变量：所有岛落地、池子排空、没有未照做的拆合。
+        // Invariants after settling: all islands parked, pool drained, no
+        // pending topology ops.
+        assert!(
+            server.world.islands.all_parked(),
+            "所有岛都落地（director_thread={director_thread}）"
+        );
+        assert_eq!(
+            server.world.master.host.compute_in_flight(),
+            0,
+            "池子已排空（director_thread={director_thread}）"
+        );
+        assert!(
+            !server.world.master.host.has_topology(),
+            "拆合都已照做（director_thread={director_thread}）"
+        );
+        assert!(
+            server.world.islands.len() >= 2,
+            "分区器把相隔很远的区块拆成了多个岛（director_thread={director_thread}）"
+        );
+        server.shut_down();
+        let bytes = disk_contents(&tmp.0);
+        drop(server);
+        bytes
+    };
+
+    let off = run(false, "mi-hybrid-dt-off");
+    let on = run(true, "mi-hybrid-dt-on");
+    assert!(!off.is_empty(), "场景要写出区块");
+    assert_eq!(
+        off.keys().collect::<Vec<_>>(),
+        on.keys().collect::<Vec<_>>(),
+        "盘上的区块集合相同"
+    );
+    for (key, bytes) in &off {
+        assert!(
+            on.get(key) == Some(bytes),
+            "区块 {key:?} 的内容和关 Director 线程时逐字节相同"
+        );
+    }
 }

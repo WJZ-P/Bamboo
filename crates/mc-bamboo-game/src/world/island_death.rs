@@ -234,6 +234,20 @@ impl World {
     /// had no thread yet). Neither is one whose tick just finished and whose
     /// hand-back is on its way: it lands in a moment.
     pub(super) fn bury(&mut self, id: RegionId, cause: DeathCause) {
+        // 判死要走真宿主：撤票、`Lost`、`set_player_demand` 都碰 `master.host`。
+        // 混合驱动 W2 等岛窗口会把它借给 Director 线程（`run_hybrid_round` 在
+        // `await_islands` 期间借出，窗口里 `bury_overdue` 会调到这里），此时
+        // `master.host` 是占位宿主。先收回，没借出时是空操作；这一轮剩下的等待
+        // 于是也不再借出（`run_hybrid_round` 只借一次）。不改判死的规则本身。
+        //
+        // Death judgment must run on the real host: dropping tickets, `Lost`
+        // and `set_player_demand` all touch `master.host`. The hybrid W2 island
+        // wait lends it to the Director thread (`run_hybrid_round` lends around
+        // `await_islands`, whose `bury_overdue` reaches here), so `master.host`
+        // is the placeholder then. Recall first — a no-op when not lent — after
+        // which the rest of this round's wait is no longer lent (`run_hybrid_round`
+        // lends only once). The death rules themselves are unchanged.
+        self.recall_director();
         let Some(ticket) = self.islands.away_ticket(id) else {
             return;
         };

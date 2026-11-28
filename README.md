@@ -65,7 +65,8 @@ WebView2 的渲染进程不算在内。
 下一刻开头经信箱收回、按距离排序交付；没接世界目录（测试、对拍、压测）仍是当刻同步走
 超平坦模板，停放表命中的写盘途中盒子也是同步快路径。NBT 解析 / 序列化默认在世界线程
 由 `InlineCodec` 内联做，`bamboo.toml` 里 `chunk_worker_threads ≥ 1` 时交给常驻计算池
-（`Decode` / 每个 `Generate` 阶段 / `Save`），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
+（`Decode` / 每个 `Generate` 阶段 / `Save`；缺省关闭的实验开关 `assemble_in_pool` 还能把
+`Assemble` 的完工组装与生成期刷怪移进池子），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
 一次全量（只写改过的），`ChunkMap.saveChunksEagerly` 每刻最多给 20 个改过的区块
 拍快照交给 IO 线程，单区块 10 秒（200 刻）冷却；卸载的快照另走一条有上限的匀速队列。
 「改过没有」用改动标记：方块和光照用 `ChunkStore` 的版本号，上层内容（容器、物品
@@ -170,6 +171,45 @@ WebView2 的渲染进程不算在内。
 （2026-11-14 按实现更新：`docs/m3-storage.md` 第 14 节 `外置区块和非 full 的 ProtoChunk`、
 `crates/mc-bamboo-game/src/region/content_snapshot.rs`、`crates/mc-bamboo-game/src/region/column.rs`
 的 `encode_loaded_column`；合并提交 `7e23929`、`be36ac3`、`1828b8c`）
+
+（2026-11-28 更新：完工组装 `Task::Assemble` 的计算体抽成纯函数 `chunk_assemble::assemble`，
+内联执行器和计算池共用；新增缺省关闭的 `WorldConfig::assemble_in_pool`（`mc-bamboo-server`
+固定 `false`，不进 `bamboo.toml`），开着且有计算池时把组装与生成期刷怪移出世界线程。
+**已知限制**：① 开关关着时行为、盘上字节、协议逐字节不变；开着时区块内容与线程数 /
+回执到达时刻无关（种子 2026、25 柱、{关,开} × {1,8 线程} × {reply,paced} 的方块 / 光照 /
+实体导出逐字节相同，SHA256 与 §34.5 一致），但交付落在哪一刻仍取决于调度。② `SPAWN_MOBS`
+规则在**派发**那一刻读取并随任务带走，切换规则的瞬间可能比「组装那一刻读」早一次池往返，
+刷怪概率不变。③ 刻节奏下组装多一次要等刻边界的往返，纯 `paced` 吞吐实测由 21.86 降到
+18.61 块/秒（−14.9%），这是开关缺省关的原因；世界线程做事时间明显下降。④ 取消 / `Forgot` /
+读盘续跑三分支的边界：取消时原盒子随回执带回，其余输入要么能从盘上重读、要么能纯函数
+重算；`disk_upper_bytes` 经停放表（而非盘上）重读的路径在 `cb-d-thread` 里**已修**
+（`Task::Read` 命中 `parking` 且 `status != Full` 时用 `encode_column` 把停放盒子重新打包
+传给 `restore_decoded_stage`，方块实体 / 计划刻 / 实体在完工组装时装回），并有「取消的
+组装 / 生成的盒子续跑后仍带方块实体」测试；详见 `docs/performance-optimizations.md`
+§35 / §36 与本分支汇报的疑点清单。）
+
+（2026-11-28 更新：D2 新增缺省关闭的 `WorldConfig::director_thread`（`mc-bamboo-server`
+固定 `false`，不进 `bamboo.toml`）。开着且有计算池时起一条 Director 线程，世界线程在自己
+用不到宿主的窗口里把 `Box<DirectorHost>` 与占位宿主交换指针借出，Director 线程收 IO /
+计算池回执、续派流水线，面向岛 / 分区器的产出记进外发簿，世界线程的 `poll_io` /
+`tickets` / `tick` / `accept_replies` / `shutdown` / `lose_chunks` 入口按序重放；开关开着时
+强制 `assemble_in_pool`。**已知限制**：① 开关关着时不起线程、不建外发簿、池 / IO 不装
+唤醒句柄，行为与盘上字节都不变；开着时种子 2026 的 {关,开} × {1,8 线程} × {reply,paced}
+方块 / 光照 / 实体导出逐字节相同（SHA256 与 §34.5 一致），交付落在哪一刻仍取决于调度。
+② `World::run` 只在 `wait_until` 前后各加一行借出 / 收回，分离 / 混合驱动的等岛窗口加了
+借出，混合驱动 `catch_up` 第一版不借；没有改默认节拍或 tick 顺序。③ 收回等待 p99 两轮
+结论相反、必须并列看：重负载轮（Idle 优先级、别的队员在跑）中位 4–5 ms、单轮最差 73 ms，
+**未达到**设计稿第 4 节「p99 < 1 ms」目标；较空闲机器上同一份代码重跑 p99 224–256 µs、
+达标（两轮代码相同、差异来自机器负载，见 §36.6），不宣称在所有生产负载下达标。④ 评审后
+补了「多岛 + 分离 / 混合驱动 + Director 线程开 / 关」的收尾逐字节对照与不变量测试、乱序
+压力（`BAMBOO_POOL_DELAY_SEED` 按 `TaskId` 注入 0–3 ms，3 个种子导出逐字节相同）和背压
+上限触达测试，并修了「panic 后再借出卡死世界线程」与「多岛线程窗口跑分区器」两处必修；
+续作二又修了「W2 借出窗口里判死跑在占位宿主上」（`bury` 开头先 `recall_director()`
+收回真宿主，附复现测试），把占位检查从 `debug_assert!` 改成正式构建也生效的 `assert!`
+并扩到全部 `pub(crate)` 入口；但 W2 混合驱动与岛判死 / 拆合的专门逐刻交错对照仍缺，
+请复核。⑤ 仍是基准 / 实验开关，
+未合入生产配置；没有联机、生产节拍、长局的对照。逐字节、性能表与完整疑点见
+`docs/performance-optimizations.md` §36 与本分支汇报。）
 
 ## 现在能玩什么
 
@@ -790,6 +830,17 @@ WebView2 的渲染进程不算在内。
   的组装、交付、调度与等待，并对比计算池在回执驱动与 50 ms 节拍下的占用。量法、共享机器的
   三轮数据和优化优先级见 [S0 世界线程实测](docs/performance-optimizations.md#32-s0-世界线程实测区分做事空队列与-50-ms-派活节奏2026-11-27)。
   只量单岛齐步、无网络/存档负载；默认构建不含插桩，也没改游戏行为。
+- **区块流水线 S4 调度粒度（原型，缺省关，2026-11-28）**：`WorldConfig::s4_subtick_dispatch`
+  缺省 `false`，只给 `director_pipeline_bench --s0 reply|paced --s4` 用；开着时基准驱动在整刻
+  之间的空闲窗口里收计算回执并续派下一波依赖任务，正式模拟仍按 tick 落地。**没改默认行为、
+  没合入 `World::run`、不是 `bamboo.toml` 用户项**（`mc-bamboo-server` 固定写 `false`）。
+  1/4/8/12 线程、Reply / Paced、开 / 关的交付方块、光照和生成期实体 NBT 逐字节一致；
+  空负载基准上 Paced 吞吐配对中位为关开关的 2.32–2.57×。设计与实测见
+  [§34 S4 调度粒度设计](docs/performance-optimizations.md#34-s4-调度粒度设计2026-11-28分支-cx-s4)。
+  **已知限制**：仅量单岛齐步、无玩家 / 在线存档的生成负载；开启时 `flush_mail` 可在整刻
+  之外交付，长批次不抢占；§34.8 量了合成负载下的逐刻超期，未量真实服务端负载。
+  实体对照仅覆盖小样本的持久化字节，不含运行时模拟。
+  交付时机、正式节拍循环是否接入、是否做成用户开关均待拍板（§34.7）。
 - **内存构成实测与结构模板压缩**（`op-memprof`，2026-11-21）：新增堆分析器
   `tools/mc-bamboo-memprof` —— 记账全局分配器按调用栈统计还活着的字节，再按归属汇总，
   另读 Windows 进程工作集、私有提交、堆与地址空间、线程栈；`run.sh` 固定种子 20261121、
