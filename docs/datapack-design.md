@@ -364,3 +364,11 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
   世界，`BorrowClass` 的编译期计算没做。
 - 第 5、6 步：没开始。
 - 对拍：只有单元测试。第 8 节的函数对拍（官方 `ServerFunctionLibrary` 进程内跑同一组函数）没做。
+- 本期收尾（在 1–4 步之上）：函数名、计划事件 id、包名的参数节点补上官方 `minecraft:ask_server`
+  标记（`suggest_nothing` 暂返回空表）；`/datapack enable|disable` 连发时用一个 `target` 选中表让
+  后一条在前一条的结果上改（官方同步，天然如此）；`execute if|unless function` 解析不到函数或标签为空时
+  整条链终止、`return run` 下排 `FallthroughTask`（官方 `scheduleFunctionConditionsAndTest` 的
+  `functionCount == 0` 分支）；`TimerQueue` 只在排过事件（或从存档读过）时才写
+  `scheduled_events.dat`，每刻用 `has_due` 判空、没到期事件不借世界。这些都补了单元测试。
+  **注意**：分离驱动下岛已派出、刻首函数阶段借不到世界时，到期的计划事件留到下一刻刻首补跑，这与第 5 节
+  写的「时间推进之后触发」在分离驱动下有一刻之差，是待核实的多岛适配，见分支汇报的疑点清单。

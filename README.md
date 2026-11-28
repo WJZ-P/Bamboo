@@ -1833,11 +1833,15 @@ WebView2 的渲染进程不算在内。
   跑函数体。
 - 命令动作只返回成败，没有整数结果：`return run <普通命令>` 和 `execute store result` 对普通命令给的是 1 / 0，
   不是官方那条命令自己的返回值。函数的返回值是准的。
-- `function-permission-level` 还没从 `server.properties` 接过来，固定用缺省的 2。函数名和计划事件 id 没有补全。
+- `function-permission-level` 还没从 `server.properties` 接过来，固定用缺省的 2。函数名、计划事件 id、包名这些参数在
+  命令树上带了官方的 `minecraft:ask_server` 标记，但补全的内容还没接到岛上，服务端返回空表。
 - 没有内置 feature 包；要求 `minecraft:vanilla` 以外 feature flag 的包不能启用。
 - 每刻零分配只做到了执行器这一层。各命令的动作是原有代码（选择器返回 `Vec`、反馈先建文本组件），函数里每执行一条
   全局类命令还要重新发布一次全局快照（`Global::publish`）——这是现在最大的一块固定开销，要改成按脏位发布。
 - 多岛下 `#tick` 函数不为空时，每刻都要借整个世界；编译期按命令算借岛范围（纯计分板函数不借岛）还没做。
+- 分离驱动下岛已经派出去时，刻首的函数阶段跑不了（借不到世界），到期的计划事件会留在队列里、由下一刻刻首的
+  函数阶段补跑，比官方 `ServerLevel.tickTime` 里 `scheduledEvents.tick` 的触发点晚；齐步走模式下没有这个差异。
+  这条 tick 顺序的改动是前一位队员留下的多岛适配，还没和官方逐刻对拍，见汇报的疑点清单。
 
 ## 项目结构
 
