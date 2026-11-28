@@ -1072,8 +1072,17 @@ impl World {
         let master_started = Instant::now();
         self.master.director_step(&mut IslandAccess::Away);
         let master_done = Instant::now();
+        // W2 等岛：岛在 tick 线程上跑，主控这里只等交回 / 落座、不碰宿主，借给
+        // Director 线程推进流水线。第 ③ 段落地（在 `finish_tick`）要用宿主，所以
+        // `await_islands` 一回来就收回；第 ④ 段 `catch_up` 第一版不借。
+        // W2 island wait: islands run on tick threads and the master only
+        // waits / seats them here, so lend the host to the Director thread.
+        // Part 3 landing (`finish_tick`) needs the host, so recall as soon as
+        // `await_islands` returns; part 4 `catch_up` does not lend (v1).
+        self.lend_director();
         let deadline = self.master.hybrid.deadline;
         let flow = self.await_islands(deadline, false);
+        self.recall_director();
         let resumed = Instant::now();
         if flow.is_break() {
             return ControlFlow::Break(());

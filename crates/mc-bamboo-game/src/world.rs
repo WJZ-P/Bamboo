@@ -2193,6 +2193,12 @@ impl World {
         let master_started = Instant::now();
         self.master.director_step(&mut IslandAccess::Away);
         let master_done = Instant::now();
+        // W2 等岛：岛在 tick 线程上跑，主控这里只等交回、不碰宿主，借给 Director
+        // 线程推进流水线；任何一个岛落地之前（下面按编号收回 / 应用回执）必须收回。
+        // W2 island wait: islands run on tick threads and the master only waits
+        // here, so lend the host to the Director thread. Recall before any
+        // island lands (the per-id hand-back below needs the host).
+        self.lend_director();
         let mut backs = Vec::with_capacity(away);
         while backs.len() < away {
             match self.wait_for_island(dispatched) {
@@ -2206,10 +2212,12 @@ impl World {
                             slot.put(island);
                         }
                     }
+                    self.recall_director();
                     return self.shut_down_without_island();
                 }
             }
         }
+        self.recall_director();
         let resumed = Instant::now();
         let mut first_panic = None;
         let mut started_first = resumed;
