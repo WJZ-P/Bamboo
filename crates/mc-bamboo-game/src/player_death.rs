@@ -896,6 +896,30 @@ fn attacker_name(
         ("id".to_owned(), Tag::String(entity_id.to_owned())),
         ("uuid".to_owned(), Tag::IntArray(ints)),
     ]);
+    if board.team_of(&text).is_some()
+        && let Tag::Compound(formatted) = board
+            .format_holder_name(&text, Component::trusted(inner))
+            .tag()
+    {
+        // 生物在队伍里：`formatNameForTeam` 先套前后缀和颜色，外层再加悬停和 insertion，
+        // 键序照官方 `HashMap`：color、extra、insertion、text、hover_event。
+        // A mob in a team: `formatNameForTeam` adds prefix, suffix and colour first,
+        // then hover and insertion go outside, keys in vanilla `HashMap` order.
+        let mut entries: Vec<(String, Tag)> = ["color", "extra"]
+            .iter()
+            .filter_map(|key| formatted.iter().find(|(existing, _)| existing == key))
+            .cloned()
+            .collect();
+        entries.push(("insertion".to_owned(), Tag::String(text)));
+        entries.extend(
+            formatted
+                .iter()
+                .find(|(existing, _)| existing == "text")
+                .cloned(),
+        );
+        entries.push(("hover_event".to_owned(), hover));
+        return Some(Component::trusted(Tag::Compound(entries)));
+    }
     Some(Component::trusted(Tag::Compound(vec![
         ("insertion".to_owned(), Tag::String(text)),
         ("hover_event".to_owned(), hover),

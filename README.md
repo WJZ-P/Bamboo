@@ -286,7 +286,7 @@ WebView2 的渲染进程不算在内。
   `knockback` 附魔 / `attack_knockback` 的额外击退并取消疾跑；锋利 / 亡灵杀手 /
   节肢杀手（及节肢杀手的缓慢）、火焰附加、武器耐久、伤害指示粒子和
   `player.attack.strong / weak / crit / sweep / knockback / nodamage` 音效都真的发到客户端。
-  PVP 按 `server.properties` 的 `pvp` 开关和官方 `canHarmPlayer` 处理（同队且队伍关掉 `friendlyFire` 时也打不到）；
+  PVP 按 `server.properties` 的 `pvp` 开关和官方 `canHarmPlayer` 处理（同队且队伍关掉 `friendlyFire` 时也打不到：照官方仍然出手、重置充能，只播 `nodamage`）；
   玩家目标的额外击退、火焰附加点燃、横扫波及都按官方对 `LivingEntity` 一视同仁，
   额外击退还照 `Player.causeExtraKnockback` 末尾的 `ServerPlayer.syncVelocity` 分支，
   速度包发出去之后恢复受击前的服务端速度。横扫伤害源沿用主攻击的
@@ -1597,9 +1597,9 @@ WebView2 的渲染进程不算在内。
   玩家加入、离开和重连按官方 `ServerBossEvent` 发 add/remove 包。命令反馈用官方翻译键，`send_command_feedback` 照旧管自己的系统消息。
   `/trigger <目标> [add|set <值>]` 照官方 `TriggerCommand`：不要权限等级，只有玩家能用；目标要是 `trigger` 准则，并且这名玩家的分数先被 `/scoreboard players enable` 解锁，用一次就重新上锁；补全只列出自己已解锁的目标。
   选择器的 `scores=` 和 `team=` 能查计分板；`/scoreboard players` 和 `/team join|leave` 里的选择器也能选非玩家实体，记分板名字是它的 UUID，选不到实体报 `argument.entity.notfound.entity`。
-  队伍规则接进了游戏逻辑：`friendlyFire` 关掉时同队玩家互相伤害不到（`ServerPlayer.hurtServer`、近战选目标、箭直接穿过队友，这几处同时也按 `pvp` 规则判；驯服的狼不打主人伤害不到的玩家）；`deathMessageVisibility` 照 `ServerPlayer.die` 决定玩家死亡消息发给谁（`always` 全服、`hideForOtherTeams` 只发给同队的其他人、`hideForOwnTeam` 只发给不在这一队的人、`never` 不发；死者自己的死亡界面不受影响，全局 `show_death_messages` 规则照旧先判）；`collisionRule` 照 `EntitySelector.pushableBy` 管生物推生物、推玩家和推矿车（矿车推实体原来就按它判）。`seeFriendlyInvisibles` 和 `nametagVisibility` 只有客户端用，随队伍包同步。
+  队伍规则接进了游戏逻辑：`friendlyFire` 关掉时同队玩家互相伤害不到（`ServerPlayer.hurtServer`；近战照官方仍出手、只播 `nodamage`；箭和长矛的刺击 / 冲锋直接穿过队友（`AbstractArrow` / `PiercingWeapon.canHitEntity`），这几处同时也按 `pvp` 规则判；驯服的狼不打主人伤害不到的玩家）；`Entity.doTeamsAllowDamage` 也管爆炸对实体的伤害（来源是 TNT / 苦力怕本体，击退照给）、史莱姆和河豚的接触伤害；死亡消息和 `player_combat_kill` 里的玩家名、生物名照 `Player` / `Entity.getDisplayName` 套上队伍的前后缀和颜色；船的推挤和拉生物上船照 `EntitySelector.pushableBy` 判 `collisionRule`；`deathMessageVisibility` 照 `ServerPlayer.die` 决定玩家死亡消息发给谁（`always` 全服、`hideForOtherTeams` 只发给同队的其他人、`hideForOwnTeam` 只发给不在这一队的人、`never` 不发；死者自己的死亡界面不受影响，全局 `show_death_messages` 规则照旧先判）；`collisionRule` 照 `EntitySelector.pushableBy` 管生物推生物、推玩家和推矿车（矿车推实体原来就按它判）。`seeFriendlyInvisibles` 和 `nametagVisibility` 只有客户端用，随队伍包同步。
   `mc-bamboo-vanilla scoreboard-oracle java` 在官方假世界里跑整条命令和 `ServerPlayer.awardStat` / `resetStat` / `awardKillScore` / `Player.killedEntity`、`Entity.doTeamsAllowDamage`、`EntitySelector.pushableBy`，逐题比反馈和整张计分板。
-  已知限制：统计和击杀的加分先记在玩家身上，到这一刻玩家阶段的末尾才一起交给主控写计分板（官方当场写），数值一致，但同一刻里 `set_score` 包的先后可能和官方不同；目标如果在同一刻里晚于加分才创建，这一刻里更早的加分也会算进去。`killedByTeam.<颜色>` 只给死掉的玩家记：官方对被玩家杀死的生物也按 UUID 记一条，生物移除时再清掉，Bamboo 不记；`Scoreboard.entityRemoved`（非玩家实体死亡后清掉它的分数和队伍成员）还没有实现，死掉的生物会留在队伍名单里。爆炸（`ServerExplosion` 里的 `doTeamsAllowDamage`）、史莱姆 / 河豚 / 末影龙的同队判定和船的推挤还没有接队伍规则；长矛刺击不会像官方那样把队友从候选里去掉，只是伤害落不下去；玩家之间的推挤在客户端。死亡消息里的玩家名还没有套队伍的前后缀和颜色。`/trigger` 在 `execute store` 里的返回值没有单独对拍。
+  已知限制：统计和击杀的加分先记在玩家身上，到这一刻玩家阶段的末尾才一起交给主控写计分板（官方当场写），数值一致，但同一刻里 `set_score` 包的先后可能和官方不同；目标如果在同一刻里晚于加分才创建，这一刻里更早的加分也会算进去。`killedByTeam.<颜色>` 只给死掉的玩家记：官方对被玩家杀死的生物也按 UUID 记一条，生物移除时再清掉，Bamboo 不记；`Scoreboard.entityRemoved`（非玩家实体死亡后清掉它的分数和队伍成员）还没有实现，死掉的生物会留在队伍名单里。末影龙没有建模，它的同队判定也就没有；玩家之间的推挤在客户端；船只推实体，不推玩家（原有限制）。有自定义名字的生物在死亡消息里仍原样用名字组件，不套队伍格式、不加悬停（原有写法）；死亡消息里攻击者的名字在受击时记下，之后改队伍不会反映出来（官方在死亡时取）。这几处队伍改动只有单元测试，没有官方对拍。`/trigger` 在 `execute store` 里的返回值没有单独对拍。
 - 服务器管理命令：`/op`、`/deop`、`/ban`、`/ban-ip`、`/banlist`、`/pardon`、`/pardon-ip`、`/whitelist`、`/stop`、`/setidletimeout`、`/transfer`、`/version`。
   命令树（节点名、参数解析器和属性、`executable`、权限）和官方数据生成器的 `commands.json` 逐节点一致，`/version` 要等级 2、`/stop` 要等级 4，其余要等级 3。
   四份名单文件在服务器目录（命令行版是当前目录或 `--server-dir` 指定的目录，桌面版是 APP 数据目录的 `server/`）：`ops.json`、`banned-players.json`、`banned-ips.json`、`whitelist.json`。启动时读一次，命令改完按官方 `StoredUserList.save` 的字段顺序写回（pretty-printed JSON 数组）；Bamboo 先写临时文件再改名，比官方直接覆盖安全。世界线程只持有内存里的权威副本，写盘和 `/whitelist reload` 的读盘在连接层的专门线程上，世界线程不做 IO。
