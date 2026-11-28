@@ -796,7 +796,7 @@ mod tests {
     }
 
     #[test]
-    fn score_components_read_the_scoreboard_and_nbt_stays_empty() {
+    fn score_components_read_the_scoreboard_and_nbt_reads_the_player() {
         let (mut global, mut region, id) = crate::command::tests::world_with("Kitten", 2);
         global.scoreboard_mut().add_objective(
             "kills",
@@ -829,9 +829,14 @@ mod tests {
             ("nbt".into(), Tag::String("Inventory".into())),
             ("entity".into(), Tag::String("@s".into())),
         ]);
-        assert_eq!(
-            resolve(global.scoreboard(), &region, id, id, Uuid::nil(), &nbt, 0),
-            Component::text("")
+        // 玩家也有 `getEntityTagToCompare` 的标签：空物品栏渲染成 `[]`。
+        // A player has a `getEntityTagToCompare` tag too: the empty inventory renders as `[]`.
+        let rendered = resolve(global.scoreboard(), &region, id, id, Uuid::nil(), &nbt, 0);
+        assert_ne!(rendered, Component::text(""));
+        assert!(
+            rendered.tag().to_snbt().contains("["),
+            "{}",
+            rendered.tag().to_snbt()
         );
     }
 
