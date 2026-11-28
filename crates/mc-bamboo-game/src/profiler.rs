@@ -1825,8 +1825,12 @@ mod tests {
         assert!(phases_at < first);
         assert_eq!(
             report.lines().count(),
-            2 + Phase::ALL.len() + 1 + Metric::ALL.len() + 1 + SubPhase::ALL.len() + 1
+            // 头两行、阶段、一行小标题、指标、`skipped_catch_ups`、`ticks_over_50ms`、子段和小标题。
+            // Two header lines, phases, a heading, metrics, `skipped_catch_ups`,
+            // `ticks_over_50ms`, then the sub-phases and their heading.
+            2 + Phase::ALL.len() + 1 + Metric::ALL.len() + 1 + 1 + SubPhase::ALL.len() + 1
         );
+        assert!(report.contains("ticks_over_50ms"));
     }
 
     #[test]
