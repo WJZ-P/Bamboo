@@ -372,8 +372,7 @@ mod tests {
     fn unmodelled_save_keys_survive_a_join_and_save() {
         use mc_bamboo_nbt::Tag;
 
-        let mut disk = PlayerData::default();
-        disk.preserved = vec![
+        let preserved = vec![
             (
                 "respawn".to_owned(),
                 Tag::Compound(vec![
@@ -392,11 +391,18 @@ mod tests {
                 )]),
             ),
         ];
-        disk.nested_preserved = vec![("abilities/bamboo:extra".to_owned(), Tag::Byte(1))];
-        disk.seen_credits = true;
-        disk.previous_game_type = Some(1);
-        disk.warden_spawn_tracker.warning_level = 2;
-        disk.spawn_extra_particles_on_fall = true;
+        let disk = PlayerData {
+            preserved,
+            nested_preserved: vec![("abilities/bamboo:extra".to_owned(), Tag::Byte(1))],
+            seen_credits: true,
+            previous_game_type: Some(1),
+            warden_spawn_tracker: mc_bamboo_storage::player_data::WardenSpawnTracker {
+                warning_level: 2,
+                ..Default::default()
+            },
+            spawn_extra_particles_on_fall: true,
+            ..PlayerData::default()
+        };
         let loaded = PlayerData::from_gzip(&disk.to_gzip().unwrap()).unwrap();
 
         let mut player = Player::new(

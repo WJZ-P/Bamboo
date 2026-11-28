@@ -616,7 +616,7 @@ impl Raid {
 /// `Raids`（`raids.dat` 的 SavedData）：按 id 存的袭击表、`nextId`、每刻计数。
 ///
 /// Vanilla `Raids` SavedData: raids keyed by id, `nextId`, and a per-tick counter.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Raids {
     pub raids: std::collections::BTreeMap<i32, Raid>,
     pub next_id: RaidIds,
@@ -676,16 +676,6 @@ impl PartialEq for RaidIds {
     /// Compares the current values, not counter identity.
     fn eq(&self, other: &Self) -> bool {
         self.get() == other.get()
-    }
-}
-
-impl Default for Raids {
-    fn default() -> Self {
-        Self {
-            raids: std::collections::BTreeMap::new(),
-            next_id: RaidIds::default(),
-            tick: 0,
-        }
     }
 }
 

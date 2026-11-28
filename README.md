@@ -127,6 +127,11 @@ WebView2 的渲染进程不算在内。
   饥饿与食物、属性、状态效果、能力、肩上鹦鹉、`RootVehicle` 和末影珍珠。
   能力仍按官方默认值恢复（`restore_inventory` 不读 `abilities`），其余字段由
   `runtime_player_data` / `restore_inventory` 写读往返，`player-data` 子命令与官方 codec 对拍。
+  位置按所在方块向下取整（负坐标不再挪到相邻方块）。盔甲和副手照官方写在 `equipment`
+  复合标签里（`Inventory` 只有 0..35；旧版 Bamboo 写在 `Inventory` 36..40 的装备读档时接回）。
+  Bamboo 没建模的键（床重生点 `respawn`、`recipeBook`、`seenCredits`、
+  `previousPlayerGameType`、`warden_spawn_tracker` 等）读档后跟着玩家，下一次存盘原样写回，
+  但运行时不起作用；`player-data` 对拍目前不比 `equipment`。
 - `level.dat` 写回运行时的出生点、默认游戏模式、难度（和 `time` / `last_played`），
   启动时读回：游戏时间从 `Time` 接着上次存盘的值走，岛的计划刻时钟也从这个值起算，
   所以漏斗、计划刻等和绝对游戏时间比较的逻辑在重启后不用退回 0；
