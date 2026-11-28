@@ -1823,6 +1823,12 @@ WebView2 的渲染进程不算在内。
   - 其余全局类命令（`time`、`gamerule`、`weather`、`difficulty`、`bossbar`、`schedule`、`loot`、`random`……）只进
     队列，刻末落地。
   - `#minecraft:load` 和换代仍在主控上（一次重载只跑一次，看得见整个世界）。
+- **战利品表、谓词、物品修饰器**：数据包的 `loot_table/`、`predicate/`、`item_modifier/` 由后台加载线程读成
+  原文（每个名字取最上面那个包的文件，官方 `listResources`），换代时作为覆盖层交给
+  `mc_bamboo_loot::overlay`：`LootTable::from_name` 和表里嵌套引用的表先查覆盖层再查内置表；按名字引用的谓词
+  （26.3 里在条件的位置上直接写名字）解析到数据包的谓词，按名字引用的函数（`LevelView::item_modifier` 的
+  缺省实现）解析到数据包的物品修饰器（文件可以是一个函数或一个数组）。方块 / 实体掉落、箱子、钓鱼、`/loot`、进度奖励都走
+  `from_name`，所以同名文件能盖掉内置的表。没有这些文件时覆盖层是空的。
 - **标签**（用户 2026-11-28 的决定：全部可改，`/reload` 时预编译成位集）：数据包可以覆盖发给客户端的 15 个
   注册表的任何标签（方块、物品、流体、实体类型、伤害类型、附魔、群系、旗帜图案、对话框、游戏事件、乐器、
   画、兴趣点类型、药水、时间线），也可以加新标签。生成器除了展开好的 ID 表（`tags::TAG_GROUPS`）还导出内置标签
@@ -1847,8 +1853,18 @@ WebView2 的渲染进程不算在内。
   让官方 `TimerQueue.CODEC` 解码 Bamboo 写出的文件（事件顺序和 `callback.type` 的 `minecraft:function` /
   `minecraft:function_tag` 逐项一致），再让 Bamboo `from_tag` 读回官方写出的文件并原样写回，0 不一致。官方
   `CompoundTag` 的键物理顺序由内部 map 决定，和 Bamboo `to_tag` 不同，但 NBT 复合标签无序、内容一致，对拍按键名比较。
-- 只有函数和标签来自数据包。战利品表、谓词、物品修饰器、配方、进度仍然只用生成器导出的官方表，
-  包里的这些文件不生效。世界生成数据也不读。
+- **配方和进度还不能由数据包覆盖**（`recipe/`、`advancement/` 里的文件不生效，仍然只用生成器导出的官方表）：
+  要给 `mc-bamboo-recipes` / `mc-bamboo-advancements` 加可换代的表，并在换代后重发 `update_recipes`、重算配方书、
+  给每名玩家重发进度，这一轮没做。世界生成数据也不读。
+- **战利品表 / 谓词 / 物品修饰器覆盖的已知限制**：
+  - 包里的文件在换代时不解析，第一次用到时才解析；解析不了的表在用到的地方按「没有这张表」处理（不掉东西），
+    官方是重载时记错误并换成空表。只检查是不是合法 JSON。
+  - `execute if predicate <名字>` 和 `/item modify ... <名字>` 仍然不认数据包里的名字（命令参数在解析期就报
+    `argument.resource_or_id.no_such_element`）；只有战利品表里按名字引用的条件 / 函数会解析到数据包里的
+    谓词 / 修饰器。内联写法不受影响。
+  - `LevelView::loot_table_tag`（`tags/loot_table`）没接：战利品表注册表不在可覆盖标签的 15 个注册表里。
+  - 覆盖层是进程里的一份，换代时整份换掉并清掉按名字缓存的解析结果；调用方手里已经拿着的 `Arc<LootTable>`
+    用完为止。数据包盖掉的表不再和官方 `loot-oracle` 对拍（对拍的是内置表）。
 - 不支持 zip 包（记一条警告后忽略）；符号链接一律不跟随（官方有 `allowed_symlinks.txt` 白名单）；
   `filter` 的正则用 `regex` crate，不支持 java.util.regex 的回溯引用和环视。
 - `/reload` 和 `/datapack enable|disable` 晚生效：同一刻里后面的命令看到的还是旧数据；官方在主线程原地等加载完。

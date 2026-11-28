@@ -77,6 +77,7 @@ fn harness(sources: &[(&str, &str)], tags: &[(&str, &[&str])]) -> Harness {
     global.packs.data = Arc::new(DataGeneration {
         id: 2,
         tags: None,
+        tables: Default::default(),
         functions: FunctionLibrary::from_sources(sources, tags),
     });
     let mut harness = Harness {
@@ -626,6 +627,7 @@ fn suggestion_snapshot_reads_the_current_generation() {
     global.packs.data = Arc::new(DataGeneration {
         id: 3,
         tags: None,
+        tables: Default::default(),
         functions: FunctionLibrary::from_sources(
             &[("minecraft:foo", "say hi")],
             &[("minecraft:load", &["minecraft:foo"])],
@@ -726,6 +728,7 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
     world.global.packs.data = Arc::new(DataGeneration {
         id: 3,
         tags: None,
+        tables: Default::default(),
         functions: FunctionLibrary::from_sources(
             &[("a:idle", "execute if score #a x matches 7 run return 1")],
             &[("minecraft:tick", &["a:idle"])],
@@ -742,6 +745,7 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
     world.global.packs.data = Arc::new(DataGeneration {
         id: 4,
         tags: None,
+        tables: Default::default(),
         functions: FunctionLibrary::from_sources(
             &[
                 ("a:one", "scoreboard players set #a x 2"),
@@ -890,4 +894,97 @@ fn data_packs_override_tags_and_a_reload_recompiles_them() {
     );
     assert!(!bedrock_state.is_tagged(block_tags::SNAPS_GOAT_HORN));
     mc_bamboo_data::reset_tags();
+}
+
+/// 阶段 5 的第一部分：数据包里的战利品表、谓词、物品修饰器。新名字的表查得到；同名的
+/// 文件盖掉内置的表；表里按名字引用的谓词和物品修饰器（26.3 的写法：条件 / 函数的位置
+/// 上直接写名字；修饰器文件可以是一个函数或者一个数组）都解析到数据包里的那一份。停用
+/// 以后回到内置的。
+///
+/// 覆盖层是进程里的一份，所以这里只盖一张别的测试不读的表，结束时换回空的。
+///
+/// The first part of stage 5: loot tables, predicates and item modifiers from data packs.
+/// A table under a new name is found; a file of the same name replaces the built-in
+/// table; a predicate and an item modifier referenced by name (the 26.3 spelling: the
+/// bare name in place of a condition / function; a modifier file may be one function or
+/// an array) both resolve to the data pack's. Disabling the pack returns to the built-in
+/// data.
+///
+/// The overlay is one per process, so this only replaces a table no other test reads and
+/// restores the empty overlay at the end.
+#[test]
+fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
+    use mc_bamboo_loot::{LootTable, overlay};
+
+    const SLAB: &str = "minecraft:blocks/petrified_oak_slab";
+    let built_in = format!("{:?}", LootTable::from_name(SLAB).expect("内置的表"));
+    assert!(LootTable::from_name("test:gift").is_err());
+
+    let packs = Packs::new("tables");
+    packs.pack("t");
+    packs.write(
+        "t/data/test/loot_table/gift.json",
+        r#"{"type": "minecraft:gift", "pools": [{"rolls": 1, "entries": [{
+            "type": "minecraft:item", "name": "minecraft:stick",
+            "conditions": ["test:never"],
+            "functions": ["test:three"]
+        }]}]}"#,
+    );
+
+    packs.write(
+        "t/data/test/predicate/never.json",
+        r#"{"type": "minecraft:random_chance", "chance": 0.0}"#,
+    );
+    packs.write(
+        "t/data/test/item_modifier/three.json",
+        r#"{"type": "minecraft:set_count", "count": 3}"#,
+    );
+    packs.write(
+        "t/data/test/item_modifier/both.json",
+        r#"[{"type": "minecraft:set_count", "count": 3},
+            {"type": "minecraft:set_count", "count": 5}]"#,
+    );
+    packs.write("t/data/test/item_modifier/broken.json", r#"{"type": 7}"#);
+    packs.write(
+        "t/data/minecraft/loot_table/blocks/petrified_oak_slab.json",
+        r#"{"type": "minecraft:block", "pools": []}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    world.global.publish(&mut world.region);
+
+    // 新表解析得出来，说明它引用的谓词也是从数据包里找到的。
+    // The new table parses, so the predicate it references was found in the pack too.
+    LootTable::from_name("test:gift").expect("数据包里的表");
+    // 按名字引用的谓词解析到数据包里的那一份；不存在的名字照旧报错。
+    // A predicate referenced by name resolves to the data pack's; a name that does not
+    // exist is still an error.
+    let reference = |name: &str| mc_bamboo_loot::LootCondition::parse(&serde_json::json!(name));
+    assert!(reference("test:never").is_ok());
+    assert!(reference("test:missing").is_err());
+    assert_ne!(
+        format!("{:?}", LootTable::from_name(SLAB).expect("被盖掉的表")),
+        built_in
+    );
+    assert!(overlay::item_modifier("test:three").is_some());
+    assert!(overlay::item_modifier("test:both").is_some());
+    assert!(overlay::item_modifier("test:broken").is_none());
+    assert!(overlay::item_modifier("test:missing").is_none());
+
+    world.run("datapack disable \"file/t\"");
+    for _ in 0..20_000 {
+        super::tick(&mut world.global, &mut world.region);
+        if world.global.packs.pending.is_none() && world.global.packs.queued.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(LootTable::from_name("test:gift").is_err());
+    assert!(reference("test:never").is_err());
+    assert_eq!(
+        format!("{:?}", LootTable::from_name(SLAB).expect("内置的表")),
+        built_in
+    );
+    assert!(overlay::item_modifier("test:three").is_none());
+    overlay::install(overlay::Overlay::default());
 }

@@ -76,9 +76,11 @@ impl LootTable {
         {
             return Ok(Arc::clone(table));
         }
-        let raw = mc_bamboo_data::loot::loot_table(name)
-            .ok_or_else(|| LootError::UnknownTable(name.to_owned()))?;
-        let value: Value = serde_json::from_str(raw)
+        // 数据包的覆盖层优先，没有才是内置的表。
+        // The data pack overlay first, the built-in table otherwise.
+        let raw =
+            crate::overlay::table(name).ok_or_else(|| LootError::UnknownTable(name.to_owned()))?;
+        let value: Value = serde_json::from_str(&raw)
             .map_err(|error| LootError::Invalid(format!("{name}: {error}")))?;
         let table = Arc::new(Self::parse(&value).map_err(|error| match error {
             LootError::Invalid(message) => LootError::Invalid(format!("{name}: {message}")),
@@ -253,6 +255,17 @@ impl LootTable {
         }
         Ok(fallback)
     }
+}
+
+/// 覆盖层换代时清掉按名字缓存的解析结果（见 [`crate::overlay::install`]）。
+///
+/// Clear the tables cached by name when the overlay changes (see
+/// [`crate::overlay::install`]).
+pub(crate) fn clear_cache() {
+    table_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
 }
 
 fn table_cache() -> &'static Mutex<HashMap<String, Arc<LootTable>>> {

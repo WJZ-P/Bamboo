@@ -13,6 +13,7 @@
 pub(crate) mod exec;
 pub(crate) mod library;
 pub(crate) mod schedule;
+mod table_overrides;
 mod tag_overrides;
 #[cfg(test)]
 mod tests;
@@ -60,6 +61,11 @@ pub(crate) struct DataGeneration {
     /// `mc_bamboo_data::install_tags`, which precompiles the bitsets and puts them in
     /// effect.
     pub tags: Option<mc_bamboo_data::tag_set::TagTable>,
+    /// 数据包里的战利品表、谓词、物品修饰器的原文；换代时交给 `mc_bamboo_loot::overlay`。
+    ///
+    /// The raw loot tables, predicates and item modifiers of the data packs; a swap hands
+    /// them to `mc_bamboo_loot::overlay`.
+    pub tables: mc_bamboo_loot::overlay::Overlay,
 }
 
 /// 主控发给岛的一批到期计划事件：批次号（合岛时去重用）和要跑的函数。
@@ -115,6 +121,10 @@ pub(crate) struct PackState {
     /// A swap changed the tags: `World` must resend `update_tags` to every player online
     /// (official `PlayerList.reloadResources`) and then clears this.
     pub tags_changed: bool,
+    /// 现在生效的战利品表 / 谓词 / 物品修饰器覆盖层。
+    ///
+    /// The loot table / predicate / item modifier overlay in effect.
+    tables: mc_bamboo_loot::overlay::Overlay,
     pending: Option<Pending>,
     /// `/datapack enable|disable` 要求的、还没换进来的选中表。连着敲两条时第二条要在
     /// 第一条的结果上改（官方是同步的，天然如此）。
@@ -158,6 +168,7 @@ impl Default for PackState {
             schedule: schedule::TimerQueue::default(),
             tags: None,
             tags_changed: false,
+            tables: mc_bamboo_loot::overlay::Overlay::default(),
             pending: None,
             target: None,
             queued: None,
@@ -173,10 +184,27 @@ fn load(repository: &Repository, selected: &[String], permission: u8, id: u64) -
     let resources = ResourceManager::new(packs);
     let functions = FunctionLibrary::load(&resources, permission);
     let tags = tag_overrides::build(&resources);
+    let tables = table_overrides::build(&resources);
     DataGeneration {
         id,
         functions,
         tags,
+        tables,
+    }
+}
+
+/// 让一代数据的战利品表 / 谓词 / 物品修饰器覆盖层生效；和这个 `PackState` 上一次装的相同时
+/// 不碰进程里的那一份。
+///
+/// Put one generation's loot table / predicate / item modifier overlay in effect; when it
+/// equals what this `PackState` installed last, the process-wide overlay is left alone.
+fn apply_tables(
+    current: &mut mc_bamboo_loot::overlay::Overlay,
+    new: &mc_bamboo_loot::overlay::Overlay,
+) {
+    if current != new {
+        mc_bamboo_loot::overlay::install(new.clone());
+        current.clone_from(new);
     }
 }
 
@@ -228,6 +256,8 @@ impl PackState {
         // get this set in the configuration phase.
         let mut tags = None;
         apply_tags(&mut tags, &data.tags);
+        let mut tables = mc_bamboo_loot::overlay::Overlay::default();
+        apply_tables(&mut tables, &data.tables);
         Self {
             repository,
             data: Arc::new(data),
@@ -236,6 +266,7 @@ impl PackState {
             schedule: schedule::TimerQueue::default(),
             tags,
             tags_changed: false,
+            tables,
             pending: None,
             target: None,
             queued: None,
@@ -343,6 +374,7 @@ impl PackState {
                 // The old generation may be large; drop it on a background thread, not
                 // in this tick.
                 self.tags_changed |= apply_tags(&mut self.tags, &loaded.data.tags);
+                apply_tables(&mut self.tables, &loaded.data.tables);
                 let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));
                 let _ = std::thread::Builder::new()
                     .name("bamboo-datapack-drop".to_owned())

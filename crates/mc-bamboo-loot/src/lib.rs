@@ -20,6 +20,7 @@ mod function_ext;
 mod json;
 mod names;
 mod number;
+pub mod overlay;
 mod pool;
 mod predicate;
 mod random_sequence;

@@ -421,9 +421,12 @@ tag_sources.rs 原文 ───────▶ 没有包动标签 → None      
   的形状）。`mc-bamboo-vanilla saved-data` 已让官方 codec 解码 Bamboo 写出的文件、让 Bamboo `from_tag`
   读回官方写出的文件并原样写回，双向 0 不一致；官方 `CompoundTag` 的键物理顺序和 Bamboo `to_tag` 不同，
   但 NBT 复合标签无序，对拍按键名比较（见第 8 节）。
-- 第 4 步：**部分**。函数阶段在主控上经 `on_master` 跑，混合驱动下走 `run_or_hold`；但一律借整个
-  世界，`BorrowClass` 的编译期计算没做。
-- 第 5、6 步：没开始。
+- 第 4 步：**换了做法**（10.2）。多岛时 `#tick` 和计划事件在各岛线程上跑，主控不再为它们借世界；只有
+  一个岛时仍在主控上跑。`BorrowClass` 的编译期计算不再需要。
+- 第 5 步：**部分**。标签（10.3）和战利品表 / 谓词 / 物品修饰器（`mc_bamboo_loot::overlay`，原文覆盖层，
+  `LootTable::from_name`、按名字引用的条件 / 函数先查它）已做；配方、进度没做，`execute if predicate <名字>` 和
+  `/item modify <名字>` 的名字解析没接。
+- 第 6 步：分配计数测试见 README；`/execute` 可挂起和名字的代数缓存没做。
 - 对拍：第 8 节的函数进程内对拍（官方 `ServerFunctionLibrary` 跑同一组函数）没做；`level.dat` 的 `DataPacks`
   和各份 saved data 有 `saved-data` 官方 codec 对拍（含 `scheduled_events.dat` 双向，见第 3 步），函数部分仍只有单元测试。
 - 本期收尾（在 1–4 步之上）：函数名、计划事件 id、包名的参数节点补上官方 `minecraft:ask_server`
