@@ -374,3 +374,50 @@ async fn forwarding_off_ignores_the_forwarded_address() {
 
     assert_eq!(enter_play(&mut client).await, play::clientbound::LOGIN);
 }
+
+/// 开了转发以后 IP 封禁按代理转发来的玩家地址查，不按 TCP 对端（代理自己）的地址查。
+/// 不然封一个人的 IP 就把代理后面所有人都封了，而封真正的玩家地址又不起作用。
+///
+/// With forwarding on, an IP ban is checked against the player address the proxy
+/// forwarded, not the TCP peer (the proxy itself). Otherwise banning one player's IP
+/// bans everyone behind the proxy, while banning the real player address does nothing.
+#[tokio::test]
+async fn ip_bans_use_the_forwarded_player_address() {
+    let ban = |ip: &str| {
+        format!(
+            r#"[{{"ip":"{ip}","created":"2026-09-15 11:20:48 +0000","source":"Server","expires":"forever","reason":"testing"}}]"#
+        )
+    };
+    let lists = std::env::temp_dir().join(format!("bamboo-forwarding-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&lists).unwrap();
+    let config = || ServerConfig {
+        list_directory: lists.clone(),
+        ..forwarding(ForwardingMode::Legacy, "")
+    };
+    let address = format!("localhost\x00203.0.113.7\0{PROXY_UUID}");
+
+    // 封的是代理的地址：代理后面的玩家照常进服。
+    // The proxy's address is banned: a player behind it still gets in.
+    std::fs::write(lists.join("banned-ips.json"), ban("127.0.0.1")).unwrap();
+    let server = TestServer::start(config()).await;
+    let mut client = server.connect().await;
+    client.send(&handshake_with_address(&address)).await;
+    client.send(&hello("LocalName")).await;
+    let payload = client.read_frame().await;
+    assert_eq!(packet_id(&payload), login::clientbound::LOGIN_FINISHED);
+    drop(client);
+    drop(server);
+
+    // 封的是转发来的玩家地址：这名玩家被拒绝。
+    // The forwarded player address is banned: this player is refused.
+    std::fs::write(lists.join("banned-ips.json"), ban("203.0.113.7")).unwrap();
+    let server = TestServer::start(config()).await;
+    let mut client = server.connect().await;
+    client.send(&handshake_with_address(&address)).await;
+    client.send(&hello("LocalName")).await;
+    let payload = client.read_frame().await;
+    assert_eq!(packet_id(&payload), login::clientbound::LOGIN_DISCONNECT);
+    drop(client);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&lists);
+}
