@@ -51,6 +51,11 @@ pub(crate) struct TimerQueue {
     /// The keys of the official `events` table: `(id, trigger time)`.
     keys: BTreeSet<(String, i64)>,
     sequence: u64,
+    /// 排过事件（或者从存档读到过事件）：存档时才写 `scheduled_events.dat`。
+    ///
+    /// An event was scheduled at some point (or read from the save): only then is
+    /// `scheduled_events.dat` written.
+    touched: bool,
 }
 
 impl TimerQueue {
@@ -61,6 +66,7 @@ impl TimerQueue {
         if !self.keys.insert((id.to_owned(), time)) {
             return;
         }
+        self.touched = true;
         self.sequence += 1;
         self.queue.insert(
             (time, self.sequence),
@@ -106,6 +112,20 @@ impl TimerQueue {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.queue.is_empty()
+    }
+
+    /// 有没有到期的事件。每刻问一次，没有时不用为计划事件借世界。
+    ///
+    /// Whether an event is due. Asked every tick; without one the world need not be
+    /// borrowed for scheduled events.
+    pub(crate) fn has_due(&self, now: i64) -> bool {
+        self.queue
+            .first_key_value()
+            .is_some_and(|(key, _)| key.0 <= now)
+    }
+
+    pub(crate) fn touched(&self) -> bool {
+        self.touched
     }
 
     /// 官方 `TimerQueue.CODEC`（`Packed`）：`{events: [{trigger_time, id, callback: {type, id}}]}`，

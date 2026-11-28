@@ -90,6 +90,13 @@ pub(crate) struct PackState {
     pub function_permission: u8,
     pub schedule: schedule::TimerQueue,
     pending: Option<Pending>,
+    /// `/datapack enable|disable` 要求的、还没换进来的选中表。连着敲两条时第二条要在
+    /// 第一条的结果上改（官方是同步的，天然如此）。
+    ///
+    /// The selection `/datapack enable|disable` asked for that has not been swapped in
+    /// yet. A second command must build on the first one's result (the official code is
+    /// synchronous, so it does by nature).
+    target: Option<Vec<String>>,
     /// 加载期间又来了一次重载：这一次跑完再来一次。
     ///
     /// Another reload was requested while one was running: run once more afterwards.
@@ -124,6 +131,7 @@ impl Default for PackState {
             function_permission: DEFAULT_FUNCTION_PERMISSION,
             schedule: schedule::TimerQueue::default(),
             pending: None,
+            target: None,
             queued: None,
         }
     }
@@ -162,7 +170,25 @@ impl PackState {
             function_permission: permission,
             schedule: schedule::TimerQueue::default(),
             pending: None,
+            target: None,
             queued: None,
+        }
+    }
+
+    /// 现在算数的选中表：已经要求但还没换进来的那份，没有就是仓库里的。
+    ///
+    /// The selection that counts right now: the one asked for but not yet swapped in,
+    /// otherwise the repository's.
+    pub(crate) fn selection(&self) -> Vec<String> {
+        self.target
+            .clone()
+            .unwrap_or_else(|| self.repository.selected().to_vec())
+    }
+
+    pub(crate) fn is_selected(&self, id: &str) -> bool {
+        match &self.target {
+            Some(target) => target.iter().any(|selected| selected == id),
+            None => self.repository.is_selected(id),
         }
     }
 
@@ -180,12 +206,16 @@ impl PackState {
     /// on a background thread and [`tick`] swaps the result in at the start of a later
     /// tick. If a load is already running this one waits behind it.
     pub(crate) fn request_reload(&mut self, selection: Selection, source: Bound) {
+        if let Selection::Explicit(selected) = &selection {
+            self.target = Some(selected.clone());
+        }
         if self.pending.is_some() {
             self.queued = Some((selection, source));
             return;
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut repository = self.repository.clone();
+        repository.set_selected(&self.selection());
         let permission = self.function_permission;
         let id = self.data.id + 1;
         let work = move || {
@@ -239,6 +269,9 @@ impl PackState {
                 self.pending = None;
                 self.repository = loaded.repository;
                 self.repository.set_selected(&loaded.selected);
+                if self.queued.is_none() {
+                    self.target = None;
+                }
                 // 旧的一代可能很大，释放放到后台线程，不占这一刻。
                 // The old generation may be large; drop it on a background thread, not
                 // in this tick.

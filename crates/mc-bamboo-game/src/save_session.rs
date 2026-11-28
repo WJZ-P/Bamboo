@@ -326,11 +326,13 @@ impl SaveSession {
         // 排的事件重启后接着等。
         // `TimerQueue.TYPE`: one global `data/minecraft/scheduled_events.dat`, so events
         // queued by `/schedule` keep waiting across a restart.
-        files.push(EncodedFile {
-            path: self.dir.saved_data("minecraft:scheduled_events"),
-            backup: None,
-            bytes: encode_saved_data(&global.packs.schedule.to_tag())?,
-        });
+        if global.packs.schedule.touched() {
+            files.push(EncodedFile {
+                path: self.dir.saved_data("minecraft:scheduled_events"),
+                backup: None,
+                bytes: encode_saved_data(&global.packs.schedule.to_tag())?,
+            });
+        }
         // `WanderingTraderData.TYPE`：全局一份 `data/minecraft/wandering_trader.dat`。
         // `WanderingTraderData.TYPE`: one global `data/minecraft/wandering_trader.dat`.
         files.push(EncodedFile {

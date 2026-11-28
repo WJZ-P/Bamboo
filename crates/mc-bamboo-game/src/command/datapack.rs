@@ -42,7 +42,7 @@ fn pack(
     let Some(pack) = repository.pack(id) else {
         return Err(fail_with("commands.datapack.unknown", [name()]));
     };
-    let enabled = repository.is_selected(id);
+    let enabled = global.packs.is_selected(id);
     if enabling && enabled {
         return Err(fail_with("commands.datapack.enable.failed", [name()]));
     }
@@ -69,7 +69,7 @@ fn enable_with(
     place: impl FnOnce(&Global, &mut Vec<String>, &Pack) -> Result<(), CommandFail>,
 ) -> Result<(), CommandFail> {
     let pack = pack(global, parsed, "name", true)?;
-    let mut selected = global.packs.repository.selected().to_vec();
+    let mut selected = global.packs.selection();
     place(global, &mut selected, &pack)?;
     let message = Component::translate(
         "commands.datapack.modify.enable",
@@ -175,7 +175,7 @@ pub(crate) fn disable(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let pack = pack(global, parsed, "name", false)?;
-    let mut selected = global.packs.repository.selected().to_vec();
+    let mut selected = global.packs.selection();
     selected.retain(|selected| *selected != pack.id);
     // 官方这里传的也是 `getChatLink(true)`。
     // The official code also passes `getChatLink(true)` here.
@@ -200,8 +200,9 @@ pub(crate) fn disable(
 fn list_enabled_message(global: &Global) -> Component {
     let packs: Vec<Component> = global
         .packs
-        .repository
-        .selected_packs()
+        .selection()
+        .iter()
+        .filter_map(|id| global.packs.repository.pack(id))
         .map(|pack| datapack::chat_link(pack, true))
         .collect();
     if packs.is_empty() {
@@ -221,7 +222,7 @@ fn list_available_message(global: &Global) -> Component {
     let repository = &global.packs.repository;
     let packs: Vec<Component> = repository
         .available()
-        .filter(|pack| !repository.is_selected(&pack.id) && pack.features_enabled())
+        .filter(|pack| !global.packs.is_selected(&pack.id) && pack.features_enabled())
         .map(|pack| datapack::chat_link(pack, false))
         .collect();
     if packs.is_empty() {

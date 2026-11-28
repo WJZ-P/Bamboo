@@ -1525,13 +1525,16 @@ impl World {
     /// island's, and part 3's frames go out in the same flush (plan 4.3).
     /// 在主控上跑函数（`#tick` / `#load` / 计划事件）。函数里可以是任何命令，所以要整个
     /// 世界：全部岛停放着就当场借来跑；混合驱动下有岛不在手里时排进「等全部岛停放」的
-    /// 队列（和控制台命令同一条路，计划 5.5.2）。
+    /// 队列（和控制台命令同一条路，计划 5.5.2）。跑不了时（分离驱动下岛已经派出去）
+    /// 这一次不跑：计划事件留在队列里，下一刻的函数阶段补上。
     ///
     /// Run functions (`#tick` / `#load` / scheduled events) on the master. A function may
     /// hold any command, so it needs the whole world: with every island parked it borrows
     /// them and runs at once; under the hybrid drive with an island away it joins the
     /// queue of work that waits for every island (the path console commands take, plan
-    /// 5.5.2).
+    /// 5.5.2). When it cannot run (under the detached drive the island is already out)
+    /// this call does nothing: scheduled events stay queued and the next tick's function
+    /// phase catches up.
     fn run_functions(&mut self, work: fn(&mut Global, &mut Region)) {
         fn run(world: &mut World, work: fn(&mut Global, &mut Region)) {
             let home = world.islands.template().unwrap_or(HOME_REGION);
@@ -1564,8 +1567,9 @@ impl World {
         }
         // 官方 `tickChildren` 的第一件事：`functionManager.tick()`。
         // The first thing in official `tickChildren`: `functionManager.tick()`.
-        if crate::datapack::has_work(&self.master.global) {
-            self.run_functions(crate::datapack::tick);
+        let global = &self.master.global;
+        if crate::datapack::has_work(global) || global.packs.schedule.has_due(global.time().0) {
+            self.run_functions(function_phase);
         }
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
@@ -1789,7 +1793,8 @@ impl World {
         self.master.global.increment_game_time();
         // 官方 `tickTime` 紧接着跑 `scheduledEvents.tick`。
         // Official `tickTime` runs `scheduledEvents.tick` right after.
-        if !self.master.global.packs.schedule.is_empty() {
+        let global = &self.master.global;
+        if global.packs.schedule.has_due(global.time().0) {
             self.run_functions(crate::command::function::tick_schedule);
         }
         if let Some(time) = sync_time {
@@ -4159,6 +4164,16 @@ impl Schedule {
         self.next_tick += TICK;
         wait
     }
+}
+
+/// 每刻最前面的函数阶段：先补上迟到的计划事件（平常没有；见 `World::run_functions`），
+/// 再跑 `#load` / `#tick`。
+///
+/// The function phase at the very start of a tick: catch up on late scheduled events
+/// (normally none; see `World::run_functions`), then run `#load` / `#tick`.
+fn function_phase(global: &mut Global, region: &mut Region) {
+    crate::command::function::tick_schedule(global, region);
+    crate::datapack::tick(global, region);
 }
 
 #[cfg(test)]

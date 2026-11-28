@@ -29,6 +29,22 @@ use crate::{
     region::Region,
 };
 
+/// 官方给函数名、计划事件 id、包名这些参数挂了服务端补全（`SUGGEST_FUNCTION` 等），命令树里
+/// 这些节点带 `minecraft:ask_server`。补全的内容还没接（要在岛上读到函数库），先返回空表。
+///
+/// The official tree attaches server-side suggestions to function names, schedule ids and
+/// pack names (`SUGGEST_FUNCTION` and friends), so those nodes carry
+/// `minecraft:ask_server`. The suggestions themselves are not wired yet (they need the
+/// library on the island), so this returns nothing.
+pub(crate) const SUGGESTION: &str = "minecraft:ask_server";
+
+pub(crate) fn suggest_nothing(
+    _arguments: &[(String, Value)],
+    _lower: &str,
+    _out: &mut Vec<String>,
+) {
+}
+
 /// 官方 `ComponentUtils.formatList`：各项之间是 `", "`。
 ///
 /// Official `ComponentUtils.formatList`: entries are separated by `", "`.

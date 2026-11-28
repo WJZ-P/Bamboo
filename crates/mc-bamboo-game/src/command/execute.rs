@@ -240,8 +240,21 @@ fn execute(
         {
             // 自定义修饰符：不在这里记开销，函数调用自己记。
             // A custom modifier: no cost here, the function calls count themselves.
-            contexts = function_condition(port, region, parsed, step, contexts);
+            // 没有函数可跑（函数不存在、标签为空）：官方什么都不排，这条链到此为止。
+            // No function to run (missing function, empty tag): the official code queues
+            // nothing and the chain ends here.
+            let Some(kept) = function_condition(port, region, parsed, step, contexts) else {
+                return Ok(());
+            };
+            contexts = kept;
             if contexts.is_empty() {
+                // 官方的 `Continuation` 拿着空的来源表：`return run` 后面排 `FallthroughTask`。
+                // The official `Continuation` holds no sources: after `return run` it
+                // queues a `FallthroughTask`.
+                if returning {
+                    exec::frame_return(region, false, 0);
+                    exec::discard_frame();
+                }
                 return Ok(());
             }
             continue;
@@ -380,9 +393,9 @@ fn function_condition(
     parsed: &ParsedCommand,
     step: &ChainStep,
     contexts: Vec<Context>,
-) -> Vec<Context> {
+) -> Option<Vec<Context>> {
     let GlobalPort::Direct(global) = port else {
-        return Vec::new();
+        return None;
     };
     let positive = step.kind == "if";
     let Some(Ok(named)) = parsed
@@ -390,7 +403,7 @@ fn function_condition(
         .and_then(Value::as_str)
         .map(|name| function::named(global, name))
     else {
-        return Vec::new();
+        return None;
     };
     // 官方在实例化失败的那个函数处停下，前面已经实例化的照样跑。
     // The official code stops at the function that fails to instantiate and still runs
@@ -401,7 +414,7 @@ fn function_condition(
         .map_while(|function| function.instantiate(None).ok())
         .collect();
     if named.functions.is_empty() {
-        return Vec::new();
+        return None;
     }
     let mut kept = Vec::new();
     for context in contexts {
@@ -429,7 +442,7 @@ fn function_condition(
             kept.push(context);
         }
     }
-    kept
+    Some(kept)
 }
 
 /// 这一步是不是它那一层的第一个字面量。
