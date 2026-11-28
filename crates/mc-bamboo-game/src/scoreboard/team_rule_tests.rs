@@ -214,3 +214,47 @@ fn a_refused_melee_hit_plays_the_nodamage_sound() {
     assert_eq!(lost, 0.0, "pvp is off");
     assert!(sounds.contains(&nodamage) && !sounds.contains(&strong));
 }
+
+/// 死亡消息里玩家的名字是 `Player.getDisplayName()`：队伍前后缀和颜色套在里面，点击、
+/// 悬停和 insertion 在外层，键序照官方 `HashMap`。没有队伍的人不变。
+///
+/// The player name in death messages is `Player.getDisplayName()`: team prefix, suffix
+/// and colour inside, click, hover and insertion outside, keys in vanilla `HashMap`
+/// order. A player without a team is unchanged.
+#[test]
+fn death_message_names_carry_the_team_format() {
+    use mc_bamboo_nbt::Tag;
+    let (mut server, op, a, _b, c) = scene();
+    for text in [
+        "team modify red color red",
+        "team modify red prefix \"[R] \"",
+    ] {
+        run(&mut server, &op, text);
+    }
+    let region = server.region();
+    let board = &region.global.scoreboard;
+    let uuid = *region.players[&a.id].uuid.as_bytes();
+    let name = crate::player_death::player_display_name(board, "A", uuid);
+    let Tag::Compound(entries) = name.tag() else {
+        panic!("a team-formatted name is a compound");
+    };
+    let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "click_event",
+            "color",
+            "extra",
+            "insertion",
+            "text",
+            "hover_event"
+        ]
+    );
+    let text = format!("{entries:?}");
+    assert!(text.contains("[R] ") && text.contains("\"red\""), "{text}");
+    let uuid = *region.players[&c.id].uuid.as_bytes();
+    assert_eq!(
+        crate::player_death::player_display_name(board, "C", uuid),
+        crate::player_death::victim_component("C", uuid)
+    );
+}

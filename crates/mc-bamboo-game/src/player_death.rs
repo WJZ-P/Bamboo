@@ -139,11 +139,10 @@ impl KillCredit {
 /// `INTENTIONAL_GAME_DESIGN` 走带链接的那条，其余 `getLocalizedDeathMessage`。
 pub(crate) fn death_message(
     entries: &[CombatEntry],
-    victim: &str,
-    uuid: [u8; 16],
+    name: &Component,
     kill_credit: Option<&Component>,
 ) -> Component {
-    let name = || victim_component(victim, uuid);
+    let name = || name.clone();
     // 官方 `entries.isEmpty()` → `death.attack.generic` 单参数。
     let Some(last) = entries.last() else {
         return translation("death.attack.generic", vec![name().into()]);
@@ -152,15 +151,15 @@ pub(crate) fn death_message(
     match last.kind.death_message_type() {
         DeathMessageType::FallVariants => {
             if let Some(fall) = most_significant_fall(entries) {
-                return fall_message(fall, last, victim, uuid);
+                return fall_message(fall, last, &name());
             }
         }
         DeathMessageType::IntentionalGameDesign => {
-            return intentional_game_design(msg, victim, uuid);
+            return intentional_game_design(msg, name());
         }
         DeathMessageType::Default => {}
     }
-    localized_death_message(last, msg, victim, uuid, kill_credit)
+    localized_death_message(last, msg, &name(), kill_credit)
 }
 
 /// 官方 `DamageSource.getLocalizedDeathMessage`。
@@ -170,11 +169,10 @@ pub(crate) fn death_message(
 fn localized_death_message(
     last: &CombatEntry,
     msg: &str,
-    victim: &str,
-    uuid: [u8; 16],
+    name: &Component,
     kill_credit: Option<&Component>,
 ) -> Component {
-    let name = || victim_component(victim, uuid);
+    let name = || name.clone();
     let (key, args): (String, Vec<TranslateArg>) = match (&last.attacker, &last.weapon) {
         (Some(attacker), Some(weapon)) => (
             format!("death.attack.{msg}.item"),
@@ -241,13 +239,8 @@ fn most_significant_fall(entries: &[CombatEntry]) -> Option<&CombatEntry> {
 /// `IS_FALL` 的条目走 `FallLocation.languageKey()`（`death.fell.accident.<id>`）；
 /// 否则按 `getDeathMessage` 传入的致死来源实体和条目的攻击者实体拼
 /// `death.fell.assist` / `finish` / `killer`。
-fn fall_message(
-    entry: &CombatEntry,
-    last: &CombatEntry,
-    victim: &str,
-    uuid: [u8; 16],
-) -> Component {
-    let name = || victim_component(victim, uuid);
+fn fall_message(entry: &CombatEntry, last: &CombatEntry, name: &Component) -> Component {
+    let name = || name.clone();
     if entry.kind.is_fall() {
         let id = entry.fall_location.unwrap_or("generic");
         return translation(&format!("death.fell.accident.{id}"), vec![name().into()]);
@@ -265,8 +258,7 @@ fn fall_message(
             entry.weapon.as_ref(),
             "death.fell.assist.item",
             "death.fell.assist",
-            victim,
-            uuid,
+            &name(),
         );
     }
     if let Some(display) = death_display {
@@ -275,8 +267,7 @@ fn fall_message(
             last.weapon.as_ref(),
             "death.fell.finish.item",
             "death.fell.finish",
-            victim,
-            uuid,
+            &name(),
         );
     }
     translation("death.fell.killer", vec![name().into()])
@@ -288,13 +279,9 @@ fn assisted_fall(
     weapon: Option<&Component>,
     item_key: &str,
     plain_key: &str,
-    victim: &str,
-    uuid: [u8; 16],
+    name: &Component,
 ) -> Component {
-    let mut args = vec![
-        victim_component(victim, uuid).into(),
-        TranslateArg::from(display.clone()),
-    ];
+    let mut args = vec![name.clone().into(), TranslateArg::from(display.clone())];
     if let Some(weapon) = weapon {
         args.push(TranslateArg::from(weapon.clone()));
         translation(item_key, args)
@@ -306,7 +293,7 @@ fn assisted_fall(
 /// 官方 `INTENTIONAL_GAME_DESIGN` 分支：`[<death.attack.<msg>.link>]`
 /// 带 MCPE-28723 链接样式，外层是 `death.attack.<msg>.message`。
 /// 26.3 建模的伤害种类里触发不到，分支按字节码留着。
-fn intentional_game_design(msg: &str, victim: &str, uuid: [u8; 16]) -> Component {
+fn intentional_game_design(msg: &str, name: Component) -> Component {
     use mc_bamboo_nbt::Tag;
     let link = format!("death.attack.{msg}.link");
     let bracketed = Component::translate(
@@ -329,10 +316,7 @@ fn intentional_game_design(msg: &str, victim: &str, uuid: [u8; 16]) -> Component
     );
     translation(
         &format!("death.attack.{msg}.message"),
-        vec![
-            victim_component(victim, uuid).into(),
-            TranslateArg::from(bracketed),
-        ],
+        vec![name.into(), TranslateArg::from(bracketed)],
     )
 }
 
@@ -388,6 +372,48 @@ pub(crate) fn victim_component(name: &str, uuid: [u8; 16]) -> Component {
         ("text".to_owned(), Tag::String(name.to_owned())),
         ("hover_event".to_owned(), hover),
     ]))
+}
+
+/// 官方 `Player.getDisplayName()`：`PlayerTeam.formatNameForTeam` 先把名字套进
+/// `""` + 前缀 + 名字 + 后缀（再上队伍颜色），`decorateDisplayNameComponent` 再在外层加
+/// 点击、悬停和 insertion。没有队伍时就是 [`victim_component`]。键序照官方
+/// `CompoundTag` 的 `HashMap`：click_event、color、extra、insertion、text、hover_event。
+///
+/// Vanilla `Player.getDisplayName()`: `PlayerTeam.formatNameForTeam` wraps the name as
+/// `""` + prefix + name + suffix (coloured with the team colour), then
+/// `decorateDisplayNameComponent` adds the click, hover and insertion on the outside.
+/// Without a team this is [`victim_component`]. Keys follow the `HashMap` order of
+/// vanilla's `CompoundTag`: click_event, color, extra, insertion, text, hover_event.
+pub(crate) fn player_display_name(
+    board: &crate::scoreboard::Scoreboard,
+    name: &str,
+    uuid: [u8; 16],
+) -> Component {
+    use mc_bamboo_nbt::Tag;
+    let plain = victim_component(name, uuid);
+    if board.team_of(name).is_none() {
+        return plain;
+    }
+    let formatted = board.format_player_name(name);
+    let (Tag::Compound(formatted), Tag::Compound(decorated)) = (formatted.tag(), plain.tag())
+    else {
+        return plain;
+    };
+    let pick = |entries: &[(String, Tag)], key: &str| {
+        entries
+            .iter()
+            .find(|(existing, _)| existing == key)
+            .map(|(_, value)| (key.to_owned(), value.clone()))
+    };
+    let entries = [
+        pick(decorated, "click_event"),
+        pick(formatted, "color"),
+        pick(formatted, "extra"),
+        pick(decorated, "insertion"),
+        pick(formatted, "text"),
+        pick(decorated, "hover_event"),
+    ];
+    Component::trusted(Tag::Compound(entries.into_iter().flatten().collect()))
 }
 
 /// 血量归零：走一次完整的官方死亡流程。
@@ -448,7 +474,8 @@ pub(crate) fn die_in(
     // 死亡消息先用完整的 `CombatTracker.entries` 拼（官方在 `recheckStatus`
     // 清空之前调 `getDeathMessage`）。
     let death_message = if show_messages {
-        death_message(&player.combat_entries, &name, uuid, kill_credit.as_ref())
+        let display = player_display_name(parts.scoreboard, &name, uuid);
+        death_message(&player.combat_entries, &display, kill_credit.as_ref())
     } else {
         Component::text(String::new())
     };
@@ -703,7 +730,13 @@ pub(crate) fn record_combat(
     damage: f32,
 ) {
     // 先只读地把显示组件查出来，再借 `players` 写状态。
-    let attacker = attacker_name(parts.players, parts.entities, parts.attacker, source);
+    let attacker = attacker_name(
+        parts.scoreboard,
+        parts.players,
+        parts.entities,
+        parts.attacker,
+        source,
+    );
     let weapon = named_weapon(parts.players, source);
     let fall_distance = parts
         .players
@@ -715,7 +748,7 @@ pub(crate) fn record_combat(
         .and_then(|uid| parts.players.get(&PlayerId(uid)))
         .map(|other| {
             (
-                victim_component(&other.name, *other.uuid.as_bytes()),
+                player_display_name(parts.scoreboard, &other.name, *other.uuid.as_bytes()),
                 other.id,
             )
         });
@@ -810,9 +843,10 @@ fn has_vanishing_curse(stack: &ItemStack) -> bool {
         .any(|(id, level)| *id == VANISHING_CURSE && *level > 0)
 }
 
-/// `DamageSource.getEntity().getDisplayName()`：玩家用名字，实体用自定义名或
+/// `DamageSource.getEntity().getDisplayName()`：玩家用套了队伍格式的名字，实体用自定义名或
 /// `entity.minecraft.<type>` 翻译组件。
 fn attacker_name(
+    board: &crate::scoreboard::Scoreboard,
     players: &BTreeMap<PlayerId, Player>,
     entities: &Entities,
     ticking: Option<&mc_bamboo_blocks::entity::EntityPublic>,
@@ -821,7 +855,11 @@ fn attacker_name(
     use mc_bamboo_nbt::Tag;
     let uid = source.attacker.or(source.direct)?;
     if let Some(player) = players.get(&PlayerId(uid)) {
-        return Some(victim_component(&player.name, *player.uuid.as_bytes()));
+        return Some(player_display_name(
+            board,
+            &player.name,
+            *player.uuid.as_bytes(),
+        ));
     }
     let public = ticking
         .filter(|public| public.uid == uid)
@@ -960,8 +998,7 @@ mod tests {
     fn intentional_game_design_branch_stays_encoded() {
         let component = intentional_game_design(
             "badRespawnPoint",
-            "Kitten",
-            [0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0],
+            victim_component("Kitten", [0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0]),
         );
         let text = format!("{:?}", component.tag());
         assert!(text.contains("death.attack.badRespawnPoint.message"));
@@ -990,7 +1027,14 @@ mod tests {
         };
         let mut source = DamageSource::environment(DamageKind::Explosion);
         source.direct = Some(7);
-        let name = attacker_name(&players, &entities, Some(&tnt), &source).expect("TNT has a name");
+        let name = attacker_name(
+            &crate::scoreboard::Scoreboard::default(),
+            &players,
+            &entities,
+            Some(&tnt),
+            &source,
+        )
+        .expect("TNT has a name");
         let text = format!("{name:?}");
         assert!(text.contains("entity.minecraft.tnt"), "{text}");
         assert!(text.contains("show_entity"), "{text}");
