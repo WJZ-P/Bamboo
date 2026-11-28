@@ -190,6 +190,7 @@ pub(crate) fn on_sleep_in_bed(
         // `ServerPlayer.startSleeping` 的连接层 `teleport`：走正式的
         // `movement::teleport`，它会递增 teleport id 并记下等待客户端确认的位置。
         // 官方把玩家位置先交给 `LivingEntity.setPosToBed`，再在这里发传送包。
+        let bed_stat = slept_in_bed_stat(region.chunks.block(pos));
         let player = region.players.get_mut(&id).expect("玩家还在");
         player.sync.sleeping = true;
         player.sleep = Some(Sleeping { pos, counter: 0 });
@@ -198,15 +199,9 @@ pub(crate) fn on_sleep_in_bed(
         player
             .item_use_stats
             .reset_custom(custom_stat::TIME_SINCE_REST);
-        // `ServerPlayer.startSleepInBed` 成功躺下时 `awardStat(bedBlock.getSleptInBedStatType())`：
-        // Bamboo 只建模普通床，记 `SLEEP_IN_BED`（稻草床的 `SLEEP_IN_STRAW_BED` 还没建模）。
-        //
-        // `ServerPlayer.startSleepInBed` awards `bedBlock.getSleptInBedStatType()` on
-        // success: Bamboo models only the regular bed, so this is `SLEEP_IN_BED`
-        // (`SLEEP_IN_STRAW_BED` for a straw bed is not modelled yet).
-        player
-            .item_use_stats
-            .award_custom(custom_stat::SLEEP_IN_BED, 1);
+        // `ServerPlayer.startSleepInBed` 成功躺下时 `awardStat(bedBlock.getSleptInBedStatType())`。
+        // `ServerPlayer.startSleepInBed` awards `bedBlock.getSleptInBedStatType()` on success.
+        player.item_use_stats.award_custom(bed_stat, 1);
         let now = region.tick;
         crate::movement::teleport(
             player,
@@ -434,6 +429,22 @@ pub(crate) fn skip_night(
     true
 }
 
+/// `AbstractBedBlock.getSleptInBedStatType` 是 `SLEEP_IN_BED`，`StrawBedBlock` 覆盖成
+/// `SLEEP_IN_STRAW_BED`。
+///
+/// `AbstractBedBlock.getSleptInBedStatType` is `SLEEP_IN_BED`; `StrawBedBlock` overrides it
+/// with `SLEEP_IN_STRAW_BED`.
+fn slept_in_bed_stat(state: Option<u32>) -> i32 {
+    let straw = state.is_some_and(|state| {
+        mc_bamboo_blocks::BlockState(state).is_a(mc_bamboo_data::BlockAncestor::StrawBedBlock)
+    });
+    if straw {
+        custom_stat::SLEEP_IN_STRAW_BED
+    } else {
+        custom_stat::SLEEP_IN_BED
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -498,6 +509,18 @@ mod tests {
                 .item_use_stats
                 .custom(custom_stat::SLEEP_IN_BED),
             1
+        );
+    }
+
+    #[test]
+    fn straw_beds_award_their_own_sleep_stat() {
+        assert_eq!(
+            slept_in_bed_stat(Some(mc_bamboo_data::blocks::STRAW_BED)),
+            custom_stat::SLEEP_IN_STRAW_BED
+        );
+        assert_eq!(
+            slept_in_bed_stat(Some(mc_bamboo_data::blocks::RED_BED)),
+            custom_stat::SLEEP_IN_BED
         );
     }
 }
