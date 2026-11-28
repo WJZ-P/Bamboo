@@ -326,16 +326,43 @@ pub(crate) fn run_compiled(
         }
         Some(Action::Global(action)) => {
             let outcome = action(global, region, source, parsed);
-            // 全局类命令可能改了 `Global`；后面的命令在岛上读的是快照（比如
-            // `execute if score`），所以和 `global_port::apply` 一样重新发布一次。
+            // 全局类命令可能改了 `Global`；后面的命令读的是岛上的快照（比如
+            // `execute if score`）。只动计分板 / 命令存储的命令把这两份写时复制的数据换成
+            // 新的引用就够了，整份快照等函数链跑完发布一次（用户决定 2026-11-28 第 3 条）；
+            // 别的全局类命令照旧当场整份发布。
             // A global command may have changed `Global`; later commands read the
-            // snapshot on the island (`execute if score`, for one), so republish as
-            // `global_port::apply` does.
-            global.publish(region);
+            // island's snapshot (`execute if score`, for one). For commands that only
+            // touch the scoreboard or command storage it is enough to swap in the new
+            // references of those copy-on-write parts, and the whole snapshot is
+            // published once when the function chain ends (user decision 2026-11-28,
+            // item 3); other global commands still publish in full at once.
+            if touches_only_shared(parsed) && crate::datapack::exec::defer_publish() {
+                global.refresh_shared(region);
+            } else {
+                global.publish(region);
+            }
             outcome
         }
         None => Err(feedback::fail("command.failed")),
     }
+}
+
+/// 这条命令对 `Global` 的写是不是只落在计分板（含队伍）和命令存储上。`execute` / `return run`
+/// 看最里面的链尾。
+///
+/// Whether this command writes only the scoreboard (teams included) and command storage
+/// of `Global`. `execute` / `return run` are judged by their innermost tail.
+fn touches_only_shared(parsed: &ParsedCommand) -> bool {
+    let mut innermost = parsed;
+    while let Some(tail) = &innermost.run_parsed {
+        innermost = tail;
+    }
+    let root = innermost.input.split(' ').next().unwrap_or("");
+    innermost.run_command.is_none()
+        && matches!(
+            root,
+            "scoreboard" | "team" | "trigger" | "data" | "function" | "return" | "schedule"
+        )
 }
 
 /// 执行非玩家来源的命令，共用命令树和来源的权限。

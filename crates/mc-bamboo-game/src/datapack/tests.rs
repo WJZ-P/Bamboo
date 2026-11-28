@@ -641,3 +641,31 @@ fn suggestion_snapshot_reads_the_current_generation() {
             .all(|id| !snapshot.selected_packs.contains(id))
     );
 }
+
+#[test]
+fn later_commands_of_a_chain_see_earlier_global_writes_without_a_full_publish() {
+    let mut world = harness(
+        &[(
+            "a:chain",
+            "scoreboard players set #a x 4\n\
+             execute if score #a x matches 4 run data merge storage a:s {seen:1b}\n\
+             execute if data storage a:s seen run scoreboard players set #b x 1\n\
+             gamerule max_command_forks 7\n\
+             execute if score #b x matches 1 run scoreboard players set #c x 1",
+        )],
+        &[],
+    );
+    world.run("function a:chain");
+    assert_eq!(world.score("#b"), Some(1));
+    assert_eq!(world.score("#c"), Some(1));
+    // 链尾整份发布过一次：岛上的快照和权威副本是同一份计分板和存储，规则也跟上了。
+    // The chain end published in full once: the island snapshot shares the authoritative
+    // scoreboard and storage, and the rules followed.
+    let view = &world.region.global;
+    assert!(Arc::ptr_eq(&view.scoreboard, world.global.scoreboard_arc()));
+    assert!(view.command_storage.shares(&world.global.command_storage));
+    assert_eq!(
+        view.rules.int(mc_bamboo_data::gamerules::MAX_COMMAND_FORKS),
+        7
+    );
+}

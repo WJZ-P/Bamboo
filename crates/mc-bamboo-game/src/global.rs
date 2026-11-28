@@ -387,6 +387,11 @@ impl Global {
     ///
     /// Mutable [`scoreboard`](Self::scoreboard). Copies first while a snapshot
     /// still shares it, so call it only when actually writing.
+    #[cfg(test)]
+    pub(crate) fn scoreboard_arc(&self) -> &Arc<Scoreboard> {
+        &self.scoreboard
+    }
+
     pub(crate) fn scoreboard_mut(&mut self) -> &mut Scoreboard {
         Arc::make_mut(&mut self.scoreboard)
     }
@@ -542,6 +547,23 @@ impl Global {
     /// there is one island writing `Global` directly, every write republishes at
     /// once, so the island always reads the latest state, bit for bit like
     /// reading `Global` itself.
+    /// 只把写时复制的两份（计分板、命令存储）换成最新的引用，不重建整份快照。函数链里
+    /// 每条只动这两份的命令之后调用；没被写过时什么都不做，不分配。
+    ///
+    /// Swap in the latest references of the two copy-on-write parts (scoreboard and
+    /// command storage) without rebuilding the snapshot. Called after each command of a
+    /// function chain that only touches these; it does nothing and allocates nothing when
+    /// they were not written.
+    pub(crate) fn refresh_shared(&self, region: &mut Region) {
+        let view = &mut region.global;
+        if !Arc::ptr_eq(&view.scoreboard, &self.scoreboard) {
+            view.scoreboard = Arc::clone(&self.scoreboard);
+        }
+        if !view.command_storage.shares(&self.command_storage) {
+            view.command_storage = self.command_storage.clone();
+        }
+    }
+
     pub(crate) fn publish(&self, region: &mut Region) {
         let view = self.view();
         // 结构刷怪索引是按世界生成配置（种子 / 预设 / 超平坦设置）算的纯函数结果；

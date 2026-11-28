@@ -51,11 +51,23 @@ pub(crate) struct Source {
 /// are written.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CommandStorage {
-    tags: BTreeMap<String, Tag>,
-    dirty: BTreeSet<String>,
+    /// 写时复制：发布全局快照只是多一个引用，写的时候才复制（用户决定 2026-11-28 第 3 条）。
+    ///
+    /// Copy on write: publishing the global snapshot only adds a reference, and a write
+    /// copies (user decision 2026-11-28, item 3).
+    tags: std::sync::Arc<BTreeMap<String, Tag>>,
+    dirty: std::sync::Arc<BTreeSet<String>>,
 }
 
 impl CommandStorage {
+    /// 两份是不是同一份数据（没有被写过）。
+    ///
+    /// Whether two copies still share the same data (neither was written).
+    pub(crate) fn shares(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.tags, &other.tags)
+            && std::sync::Arc::ptr_eq(&self.dirty, &other.dirty)
+    }
+
     pub fn get(&self, id: &str) -> Tag {
         self.tags
             .get(id)
@@ -68,12 +80,13 @@ impl CommandStorage {
             .split_once(':')
             .map_or("minecraft", |(ns, _)| ns)
             .to_owned();
+        let tags = std::sync::Arc::make_mut(&mut self.tags);
         if matches!(&tag, Tag::Compound(entries) if entries.is_empty()) {
-            self.tags.remove(id);
+            tags.remove(id);
         } else {
-            self.tags.insert(id.to_owned(), tag);
+            tags.insert(id.to_owned(), tag);
         }
-        self.dirty.insert(namespace);
+        std::sync::Arc::make_mut(&mut self.dirty).insert(namespace);
     }
 
     /// 官方 `SavedDataStorage.readSavedData`：从磁盘读回来的 `contents` 套进运行时表。
@@ -91,9 +104,9 @@ impl CommandStorage {
                 return;
             }
         }
+        let tags = std::sync::Arc::make_mut(&mut self.tags);
         for (path, value) in contents {
-            self.tags
-                .insert(format!("{namespace}:{path}"), value.clone());
+            tags.insert(format!("{namespace}:{path}"), value.clone());
         }
     }
 

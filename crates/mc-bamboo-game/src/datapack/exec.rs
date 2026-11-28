@@ -192,6 +192,10 @@ struct Context {
     limit: i32,
     current: Frame,
     nesting: u32,
+    /// 这条链里有命令把整份快照的发布推迟到了链尾。
+    ///
+    /// Some command of this chain deferred the full snapshot publish to the end.
+    publish_due: bool,
     /// 配额用完已经报过了。
     ///
     /// The exhausted quota has been reported.
@@ -211,6 +215,7 @@ impl Context {
             limit: 0,
             current: TOP_FRAME,
             nesting: 0,
+            publish_due: false,
             stopped: false,
         }
     }
@@ -224,6 +229,7 @@ impl Context {
         self.sums.clear();
         self.current = TOP_FRAME;
         self.nesting = 0;
+        self.publish_due = false;
         self.stopped = false;
     }
 
@@ -333,6 +339,20 @@ pub(crate) fn increment_cost() {
     });
 }
 
+/// 在一条函数链里时把整份全局快照的发布推迟到链尾，返回真；不在链里返回假（调用方当场
+/// 发布）。
+///
+/// Inside a function chain, defer the full global snapshot publish to the end of the chain
+/// and return true; outside one return false (the caller publishes at once).
+pub(crate) fn defer_publish() -> bool {
+    context(|context| {
+        if context.active {
+            context.publish_due = true;
+        }
+        context.active
+    })
+}
+
 /// 结束时把上下文清空，即使中途 panic。
 ///
 /// Clears the context at the end, even after a panic.
@@ -373,6 +393,12 @@ pub(crate) fn in_context<T>(
     let _reset = Reset;
     let result = queue(global, region);
     drain(global, region, 0);
+    // 函数链跑完：整份快照发布一次（用户决定 2026-11-28 第 3 条）。
+    // The chain is done: publish the whole snapshot once (user decision 2026-11-28,
+    // item 3).
+    if context(|context| context.publish_due) {
+        global.publish(region);
+    }
     result
 }
 
