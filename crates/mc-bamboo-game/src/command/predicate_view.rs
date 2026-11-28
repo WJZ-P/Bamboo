@@ -182,6 +182,22 @@ fn effect_views<'a>(
 }
 
 fn player_view(region: &Region, player: &Player) -> EntityView {
+    let mut view = player_entity_view(player);
+    view.team = region
+        .global
+        .scoreboard
+        .team_of(&player.name)
+        .map(str::to_owned);
+    view
+}
+
+/// 玩家自己身上的那部分实体视角（标志、移动、装备、效果、按键、NBT），不读计分板。
+/// 命令谓词再补上队伍；生物死亡、开箱、宝库这些掉落路径直接用它。
+///
+/// The part of a player's entity view that lives on the player (flags, movement,
+/// equipment, effects, input, NBT), without the scoreboard. Command predicates add
+/// the team; the loot paths for mob deaths, container unpacking and vaults use it as is.
+pub(crate) fn player_entity_view(player: &Player) -> EntityView {
     let mut view = EntityView::new(entity_type::PLAYER);
     view.is_living = true;
     view.is_on_ground = player.on_ground;
@@ -220,13 +236,9 @@ fn player_view(region: &Region, player: &Player) -> EntityView {
         view.equipment[loot.index()] = player.inventory.equipment(wire).map(game_stack_to_loot);
     }
     view.effects = effect_views(player.effects.iter());
-    view.team = region
-        .global
-        .scoreboard
-        .team_of(&player.name)
-        .map(str::to_owned);
     view.scoreboard_name = Some(player.name.clone());
     view.tick_count = Some(player.entity_ticks);
+    view.nbt = Some(crate::player_save::entity_tag(player));
     view.player = Some(Box::new(PlayerView {
         experience_level: player.experience.level,
         food_level: player.health.food.food_level,

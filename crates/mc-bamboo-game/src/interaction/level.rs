@@ -1975,15 +1975,12 @@ fn loot_position(pos: Vec3) -> mc_bamboo_loot::Position {
 }
 
 /// 战利品条件里的玩家 `THIS_ENTITY` 视角，生物死亡和运输船打开菜单共用。
+/// 掉落路径上的玩家实体视角，和命令谓词共用 `player_entity_view`（不含队伍）。
+///
+/// A player's entity view on the loot paths, shared with command predicates through
+/// `player_entity_view` (without the team).
 pub(crate) fn player_loot_view(player: &Player) -> mc_bamboo_loot::EntityView {
-    let mut view = mc_bamboo_loot::EntityView::new(entity_type::PLAYER);
-    view.is_living = true;
-    view.is_fall_flying = player.sync.is_fall_flying();
-    view.position = Some(loot_position(player.position()));
-    view.equipment[mc_bamboo_loot::EquipmentSlot::Mainhand.index()] = Some(game_stack_to_loot(
-        player.inventory.held(mc_bamboo_core::Hand::Main),
-    ));
-    view
+    crate::command::predicate_view::player_entity_view(player)
 }
 
 pub(crate) fn game_stack_to_loot(stack: &ItemStack) -> mc_bamboo_loot::LootStack {

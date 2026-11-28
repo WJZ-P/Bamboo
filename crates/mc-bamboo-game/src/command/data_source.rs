@@ -146,11 +146,14 @@ pub(crate) fn read_view(
         Kind::Entity => {
             let target = source.entity.ok_or("command.failed")?;
             match target {
-                Target::Player(_) => {
-                    // 官方玩家也能 `get`（`NbtPredicate.getEntityTagToCompare`）；
-                    // Bamboo 没有玩家存档 NBT，明确报错不假装空。
-                    Err("commands.data.entity.invalid")
-                }
+                // 官方玩家也能 `get`（`NbtPredicate.getEntityTagToCompare`），写回才报错。
+                // Vanilla can `get` a player (`NbtPredicate.getEntityTagToCompare`); only
+                // writing back is an error.
+                Target::Player(id) => region
+                    .players
+                    .get(&id)
+                    .map(crate::player_save::entity_tag)
+                    .ok_or("argument.entity.notfound.entity"),
                 Target::World(uid) => {
                     let root = entity_row(region, uid).ok_or("argument.entity.notfound.entity")?;
                     // 官方 `Entity.saveWithoutId` 给载具写嵌套 `Passengers`：乘客要按
