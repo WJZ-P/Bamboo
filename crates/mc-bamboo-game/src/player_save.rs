@@ -204,6 +204,62 @@ mod tests {
         assert!(player.sync.is_fall_flying());
     }
 
+    /// 盔甲和副手要活过一次存盘再进服。官方 `Inventory.save` 只写 0..35 的物品，
+    /// 装备在 `LivingEntity` 的 `equipment` 复合标签里（`EntityEquipment.CODEC`，
+    /// 键是 `head` / `chest` / `legs` / `feet` / `offhand`）。
+    ///
+    /// Armour and the offhand item must survive a save and rejoin. Vanilla
+    /// `Inventory.save` writes only item slots 0..35; equipment lives in
+    /// `LivingEntity`'s `equipment` compound (`EntityEquipment.CODEC`, keyed by
+    /// `head` / `chest` / `legs` / `feet` / `offhand`).
+    #[test]
+    fn armour_and_offhand_survive_a_save_and_rejoin() {
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+        use mc_bamboo_storage::player_data::field;
+
+        let fresh = || {
+            Player::new(
+                crate::inbound::PlayerId(1),
+                uuid::Uuid::nil(),
+                "Knight".to_owned(),
+                GameMode::Survival,
+                mc_bamboo_protocol::packet::play::ClientInformation::default(),
+                mc_bamboo_core::Vec3::default(),
+            )
+        };
+        let mut player = fresh();
+        // 菜单槽 5..8 是头、胸、腿、脚，45 是副手，36 是快捷栏第一格。
+        // Menu slots 5..8 are head, chest, legs, feet; 45 is the offhand; 36 is hotbar 0.
+        player.inventory.slots[5] = ItemStack::new(items::DIAMOND_HELMET, 1);
+        player.inventory.slots[6] = ItemStack::new(items::DIAMOND_CHESTPLATE, 1);
+        player.inventory.slots[7] = ItemStack::new(items::DIAMOND_LEGGINGS, 1);
+        player.inventory.slots[8] = ItemStack::new(items::DIAMOND_BOOTS, 1);
+        player.inventory.slots[45] = ItemStack::new(items::SHIELD, 1);
+        player.inventory.slots[36] = ItemStack::new(items::DIAMOND, 3);
+
+        let data = runtime_player_data(&player);
+        let root = data.encode();
+        let equipment = field(&root, "equipment").expect("equipment is written");
+        for key in ["head", "chest", "legs", "feet", "offhand"] {
+            assert!(field(equipment, key).is_some(), "equipment.{key}");
+        }
+        let Some(mc_bamboo_nbt::Tag::List(inventory)) = field(&root, "Inventory") else {
+            panic!("Inventory is a list");
+        };
+        assert_eq!(inventory.len(), 1, "Inventory holds only item slots 0..35");
+
+        let loaded = PlayerData::from_gzip(&data.to_gzip().unwrap()).unwrap();
+        let mut restored = fresh();
+        restore_inventory(&mut restored, &loaded);
+        for slot in [5, 6, 7, 8, 45, 36] {
+            assert_eq!(
+                restored.inventory.slots[slot], player.inventory.slots[slot],
+                "menu slot {slot}"
+            );
+        }
+    }
+
     #[test]
     fn menu_and_disk_slot_mappings_are_inverses() {
         // `PlayerData::menu_to_disk` 的合法菜单槽（跳过合成格 0..4）。
