@@ -1005,6 +1005,35 @@ mod statue_tests {
         assert!(level.get(BlockPos::new(1, 64, 2)).is_air());
     }
 
+    /// `canTurnToStatue` 是 `isAir() && nextFloat() <= 0.0058`：脚下不是空气时短路，
+    /// 不取世界随机数。
+    ///
+    /// `canTurnToStatue` is `isAir() && nextFloat() <= 0.0058`: when the golem's
+    /// block is not air it short-circuits and draws nothing from the level random.
+    #[test]
+    fn statue_roll_skips_the_level_random_off_air() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        ticks.set_time(1000);
+        let pos = BlockPos::new(1, 64, 2);
+        level.set(pos, BlockState(mc_bamboo_data::blocks::WATER));
+        let mut entity = Entity::by_mob_type(MobType::CopperGolem, Vec3::new(1.5, 64.0, 2.5));
+        entity.with_mob(|_, mob| {
+            mob.copper_golem.weather_state = WeatherState::Oxidized;
+            mob.copper_golem.next_weathering_tick = 0;
+        });
+        let mut mob = entity.kind.mob_mut().unwrap().clone();
+        let mut world = World::new(&mut level, &mut ticks);
+        world.random().set_seed(5125);
+        let seed_before = world.random().seed();
+        {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, entity.id);
+            tick_after(&mut entity, &mut mob, &mut ctx);
+        }
+        assert_eq!(world.random().seed(), seed_before);
+        assert!(!entity.removed);
+    }
+
     /// `createStatue` 把铜傀儡的自定义名写进雕像的组件表。
     #[test]
     fn statue_creation_copies_the_custom_name() {
