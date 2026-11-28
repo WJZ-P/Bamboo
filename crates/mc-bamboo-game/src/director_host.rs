@@ -1804,9 +1804,33 @@ impl DirectorHost {
             island.region.chunks.finish_light_updates();
         }
         self.shutdown_with(&mut IslandAccess::All(&mut *islands));
+        self.report_unreclaimed(islands);
         for island in islands.parked_mut() {
             island.mailbox.clear();
         }
+    }
+
+    /// 关服收尾时停放着的岛上还加载着的区块：它们没被收回，也就没存下来，在日志里列出。
+    /// 正常关服时这里是空的；不能让这种区块悄悄丢掉。
+    ///
+    /// Chunks still loaded on parked islands when shutdown has finished: they
+    /// were never reclaimed and so never saved, and are listed in the log.
+    /// Empty on a normal shutdown; such chunks must not vanish silently.
+    fn report_unreclaimed(&self, islands: &crate::island::Islands) {
+        let mut left: Vec<ChunkPos> = islands
+            .parked()
+            .flat_map(|island| island.region.chunks.loaded_positions())
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        left.sort_unstable();
+        tracing::error!(
+            count = left.len(),
+            ?left,
+            "these chunks were still loaded when shutdown finished; changes after their last \
+             save are lost"
+        );
     }
 
     /// 关服时岛卡在 tick 线程上回不来（岛的实施计划第 6 节第 7 步）：照常推完关服事件，
@@ -3166,6 +3190,7 @@ impl DirectorHost {
                 // Ascending id, every island takes (its mailbox may hold boxes
                 // left by the budget); letters to a missing island create an
                 // empty one first. Islands in a pending change wait.
+                self.repost_shutdown_reclaims(islands);
                 let order = self.mail_order();
                 let mut report = std::mem::take(&mut self.mail_report);
                 let mut ids: BTreeSet<RegionId> = islands.ids().into_iter().collect();
@@ -3179,7 +3204,12 @@ impl DirectorHost {
                     // 不在主控手里的岛（混合驱动下关服时没回来的）收不了信，信留在邮筒里。
                     // An island that is away (not back at a hybrid shutdown)
                     // cannot take mail; its letters stay posted.
-                    if self.held_islands.contains(&id) || !islands.can_ensure(id) {
+                    // 关服时不再扣信：还排着的拆合不会照做了，收回信已经改投给真拿着盒子的岛。
+                    // No mail is held at shutdown: the queued changes will never be
+                    // replayed, and the reclaims were reposted to the islands that
+                    // really hold the boxes.
+                    let held = !self.shutting_down && self.held_islands.contains(&id);
+                    if held || !islands.can_ensure(id) {
                         continue;
                     }
                     let origin = self.island_origin(id, ChunkPos::new(0, 0));
@@ -3190,6 +3220,66 @@ impl DirectorHost {
                 }
                 self.mail_report = report;
             }
+        }
+    }
+
+    /// 关服时还有没照做的拆合（拆分一直推迟，或者排在它后面）：分区器已经按拆合以后的
+    /// 归属给区块编了岛，收回信就投给了那个编号，盒子却还在原来的岛上。这里把每个收回
+    /// 位置改投给真拿着盒子的岛：已加载它的、信箱里有它的，或者邮筒里它的交付信所在的
+    /// 那个岛。没有排着的拆合时什么都不做。
+    ///
+    /// At shutdown with structural changes still queued (a split that keeps
+    /// being postponed, or anything behind it): the partitioner already names
+    /// each chunk's island as of after the change, so the reclaims went to
+    /// that id while the boxes are still on the old island. Repost every
+    /// reclaimed position to the island that really holds its box: the one
+    /// that has it loaded or in its mailbox, or the one whose postbox still
+    /// has its delivery. A no-op with nothing queued.
+    fn repost_shutdown_reclaims(&mut self, islands: &crate::island::Islands) {
+        if !self.shutting_down || self.topology.is_empty() {
+            return;
+        }
+        let mut posted_boxes: HashMap<ChunkPos, RegionId> = HashMap::new();
+        for (&id, letters) in &self.posts {
+            for letter in letters {
+                if let Posted::Deliver { pos, .. } = letter {
+                    posted_boxes.insert(*pos, id);
+                }
+            }
+        }
+        let holder = |pos: ChunkPos| {
+            posted_boxes.get(&pos).copied().or_else(|| {
+                islands
+                    .parked()
+                    .find(|island| island.region.chunks.is_loaded(pos) || island.mailbox.holds(pos))
+                    .map(|island| island.id)
+            })
+        };
+        let mut moved: BTreeMap<RegionId, Vec<(ChunkPos, u64)>> = BTreeMap::new();
+        for (&id, letters) in &mut self.posts {
+            for letter in letters.iter_mut() {
+                let Posted::Reclaim(positions) = letter else {
+                    continue;
+                };
+                positions.retain(|&(pos, generation)| match holder(pos) {
+                    Some(real) if real != id => {
+                        moved.entry(real).or_default().push((pos, generation));
+                        false
+                    }
+                    _ => true,
+                });
+            }
+            letters.retain(
+                |letter| !matches!(letter, Posted::Reclaim(positions) if positions.is_empty()),
+            );
+        }
+        // 接在后面：同一个位置的交付信（如果还在邮筒里）一定排在它前面。
+        // Appended: a delivery for the same position, if still posted, stays ahead.
+        for (id, positions) in moved {
+            self.posts
+                .entry(id)
+                .or_default()
+                .push(Posted::Reclaim(positions));
         }
     }
 
@@ -4109,5 +4199,47 @@ mod tests {
             1,
             "a cancelled Generate's parked box must not lose its block entity"
         );
+    }
+    /// 关服时还排着一条没照做的拆分：分区器已经把要拆走的区块算到新编号名下，收回信投给了
+    /// 新编号，盒子却还在原来的岛上。关服把这些收回位置改投给真拿着盒子的岛；别的位置
+    /// 不动。平时（不在关服）不改投。
+    ///
+    /// Shutdown with a split still queued: the partitioner already counts the
+    /// chunks to be moved under the new id, so their reclaims were posted to
+    /// it while the boxes are still on the old island. Shutdown reposts those
+    /// positions to the island that really holds the box and leaves the rest;
+    /// outside shutdown nothing is reposted.
+    #[test]
+    fn shutdown_reposts_reclaims_to_the_island_that_holds_the_box() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        let held = ChunkPos::new(1, 1);
+        let elsewhere = ChunkPos::new(40, 40);
+        // 已加载模式的 `Region`（正式世界用的那种）：没交付的位置读成没加载。
+        // A loaded-mode `Region` (what a real world uses): positions not
+        // delivered read as not loaded.
+        let region = Region::with_keys(2, 20, false, false, crate::secure_chat::empty_keys());
+        let mut home = Island::new(HOME_REGION, region, MailBudget::default());
+        home.mailbox.queue_delivery(
+            held,
+            7,
+            Desired::new(33, 33),
+            Box::new(RegionColumn::from_template()),
+        );
+        let islands = crate::island::Islands::new(Box::new(home));
+        host.posts
+            .insert(91, vec![Posted::Reclaim(vec![(held, 7), (elsewhere, 3)])]);
+        host.queue_topology_for_test(vec![TopologyOp::Split {
+            from: HOME_REGION,
+            to: 91,
+            sections: BTreeSet::from([SectionPos::of(held)]),
+        }]);
+
+        host.repost_shutdown_reclaims(&islands);
+        assert!(host.posted_reclaims(HOME_REGION).is_empty(), "平时不改投");
+
+        host.shutting_down = true;
+        host.repost_shutdown_reclaims(&islands);
+        assert_eq!(host.posted_reclaims(HOME_REGION), vec![held]);
+        assert_eq!(host.posted_reclaims(91), vec![elsewhere]);
     }
 }

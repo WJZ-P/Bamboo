@@ -92,24 +92,20 @@ fn a_thread_without_the_shared_pool_builds_its_entity_workers_once() {
 }
 
 /// 关服时还有一条照做不了的拆分排着（玩家的视野跨着切口，拆分一直推迟）：卷进去的岛
-/// 仍然要收回、存下全部区块。现在宿主扣着这些岛的信，关服的收回信没人收，它们上面
+/// 仍然要收回、存下全部区块。以前宿主一直扣着这些岛的信，关服的收回信没人收，它们上面
 /// 上次匀速存盘以后的改动丢了。
 ///
-/// 修法在 `director_host.rs` / `World::shut_down`（别的队员在改，这里只留复现）：关服时
-/// 还排着的拆合要么强制照做（玩家马上都被踢，视野和配对不用再守），要么让关服的收回信
-/// 按 Director 记的归属（区块实际所在的岛）投、并且不再扣信。
+/// 现在关服时不再扣信，收回信改投给真拿着盒子的岛
+/// （`DirectorHost::repost_shutdown_reclaims`）。
 ///
 /// Shutdown with a split still queued that cannot be applied (a player's view
 /// straddles the cut, so it keeps being postponed): the islands it names must
-/// still be reclaimed and saved in full. Today the host keeps holding their
-/// mail, nobody takes the shutdown reclaims, and their changes since the last
-/// paced save are lost. The fix belongs in `director_host.rs` /
-/// `World::shut_down` (being changed by others; this only reproduces it):
-/// either force the queued changes at shutdown (every player is about to be
-/// kicked, so views and pairings need no protection), or post the shutdown
-/// reclaims by the Director's recorded owner and stop holding mail.
+/// still be reclaimed and saved in full. The host used to keep holding their
+/// mail, nobody took the shutdown reclaims, and their changes since the last
+/// paced save were lost. Now no mail is held at shutdown and the reclaims are
+/// reposted to the islands that really hold the boxes
+/// (`DirectorHost::repost_shutdown_reclaims`).
 #[test]
-#[ignore = "known bug, see the review report: shutdown skips islands held by a deferred split"]
 fn shutdown_with_a_deferred_split_still_saves_every_chunk() {
     fn run(deferred_split: bool) -> Option<u32> {
         let root = std::env::temp_dir().join(format!(

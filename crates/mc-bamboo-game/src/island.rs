@@ -2069,6 +2069,14 @@ impl ChunkMailbox {
             .collect()
     }
 
+    /// 信箱里有 `pos` 的东西：收下了还没交付的盒子，或者还没做的收回。
+    ///
+    /// Whether the mailbox holds something for `pos`: a box taken but not yet
+    /// delivered, or a reclaim not yet done.
+    pub(crate) fn holds(&self, pos: ChunkPos) -> bool {
+        self.deliveries.contains_key(&pos) || self.reclaims.iter().any(|(at, _)| *at == pos)
+    }
+
     /// 关服收尾：信箱里没交付的盒子不再有人要。
     pub(crate) fn clear(&mut self) {
         self.deliveries.clear();
