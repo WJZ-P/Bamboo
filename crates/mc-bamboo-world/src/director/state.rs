@@ -1665,6 +1665,17 @@ impl<C: ChunkBundle> Director<C> {
         let Some(pending) = self.pending.get(&id) else {
             return (i64::MAX, u8::MAX, id);
         };
+        // `Save` 排在最前面：它不占玩家配额，手里是一个还没写盘的盒子。按位置排的话，
+        // 卸载的区块离玩家远，它会排在所有被每玩家上限挡住的加载 / 生成任务后面；一次
+        // 派单只看 `MAX_SKIPS_PER_DRIVE` 个被挡住的任务，积压不清它就一直派不出去。
+        // A `Save` sorts first: it uses no player quota and holds a box not yet
+        // written. Ranked by position it would sit behind every load or
+        // generation blocked by a per-player cap (unloaded chunks are far), and
+        // a dispatch pass only looks at `MAX_SKIPS_PER_DRIVE` blocked tasks, so
+        // it would never go out while the backlog lasts.
+        if matches!(pending.task, Task::Save { .. }) {
+            return (i64::MIN, 0, id);
+        }
         let stage = self
             .chunks
             .get(&pending.pos)
