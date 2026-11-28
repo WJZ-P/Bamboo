@@ -313,6 +313,11 @@ pub(crate) struct DirectorHost {
     pub(crate) save_queue: VecDeque<PendingWrite>,
     #[cfg(not(test))]
     save_queue: VecDeque<PendingWrite>,
+    /// 测试用：按住每刻交给 IO 线程的写盘，卸载的盒子就一直留在停放表里。
+    /// Test only: hold the per-tick hand-over of writes to the IO thread so
+    /// unloaded boxes stay parked.
+    #[cfg(test)]
+    paced_writes_held: bool,
     /// 每个区块上次提交写的刻数，用于 10 秒冷却。
     save_cooldown: HashMap<ChunkPos, u64>,
     /// 已交给 IO 线程、还没收到写完回执的玩家存档：`uuid -> (seq, bytes)`。
@@ -467,6 +472,8 @@ impl DirectorHost {
             pooled_kinds: [0; 3],
             pending_writes: HashMap::new(),
             save_queue: VecDeque::new(),
+            #[cfg(test)]
+            paced_writes_held: false,
             save_cooldown: HashMap::new(),
             pending_players: HashMap::new(),
             saved_revisions: HashMap::new(),
@@ -958,6 +965,26 @@ impl DirectorHost {
     pub(crate) fn parked_count(&self) -> usize {
         self.assert_real_host();
         self.parking.len()
+    }
+
+    /// 按住 / 放开每刻交给 IO 线程的写盘（关服和 `save-all` 不受影响）。
+    ///
+    /// Hold or release the per-tick hand-over of writes to the IO thread
+    /// (shutdown and `save-all` are unaffected).
+    #[cfg(test)]
+    pub(crate) fn hold_paced_writes(&mut self, held: bool) {
+        self.assert_real_host();
+        self.paced_writes_held = held;
+    }
+
+    /// 这个位置的盒子是不是还停放着（卸载写盘的回执没到）。
+    ///
+    /// Whether this position's box is still parked (its unload write is not
+    /// acknowledged yet).
+    #[cfg(test)]
+    pub(crate) fn is_parked(&self, pos: ChunkPos) -> bool {
+        self.assert_real_host();
+        self.parking.contains(pos)
     }
 
     /// 每刻开头重置计数。交付 / 收回的预算在岛的信箱里，由岛自己重置。
@@ -1649,6 +1676,10 @@ impl DirectorHost {
         {
             return;
         }
+        #[cfg(test)]
+        if self.paced_writes_held {
+            return;
+        }
         let count = save_batch_size(self.save_queue.len());
         let mut to_write = Vec::new();
         for _ in 0..count {
@@ -1822,6 +1853,10 @@ impl DirectorHost {
     /// Official `saveChunksEagerly`: at most 20 per tick, through the same
     /// bounded queue; `pace_saves` only paces unload snapshots.
     fn submit_eager_saves(&mut self) {
+        #[cfg(test)]
+        if self.paced_writes_held {
+            return;
+        }
         if let Some(io) = &self.io {
             for _ in 0..20 {
                 let Some(pending) = self.save_queue.pop_front() else {

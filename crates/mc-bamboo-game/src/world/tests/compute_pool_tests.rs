@@ -190,8 +190,48 @@ fn run_scenario(
     assemble_in_pool: bool,
     director_thread: bool,
 ) -> BTreeMap<(String, i32, i32), Vec<u8>> {
+    run_scenario_reloading(
+        threads,
+        drive,
+        assemble_in_pool,
+        director_thread,
+        Reload::WhenSettled,
+    )
+}
+
+/// 第 3 步把卸掉的区块请回来时，卸载写盘进行到哪了。序列化回来的那一刻快照才交给
+/// IO 线程，写盘回执到之前盒子留在停放表里；所以请回来的区块走停放表还是走盘上字节，
+/// 取决于回执到没到 —— 平时差一两刻总是到了，池子和 IO 线程被饿住时就不一定。
+///
+/// How far the unload writes have got when step 3 asks the chunks back. A snapshot
+/// goes to the IO thread on the tick its encoding returns, and the box stays parked
+/// until the write is acknowledged, so whether a returning chunk comes from the
+/// parking table or from the disk bytes depends on whether that acknowledgement has
+/// arrived: normally it has within a tick or two, but not always when the pool and
+/// the IO thread are starved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reload {
+    /// 安定下来就请回来（原场景）：走哪条路由刻数决定。
+    /// As soon as the plane settles (the original scenario): the path is whatever
+    /// the tick count makes it.
+    WhenSettled,
+    /// 改过的区块都还停放着时请回来：全走停放表。
+    /// While every modified chunk is still parked: all through the parking table.
+    WhileParked,
+    /// 等停放表空了再请回来：全走盘上字节。
+    /// After the parking table has emptied: all through the disk bytes.
+    AfterWritten,
+}
+
+fn run_scenario_reloading(
+    threads: usize,
+    drive: IslandDrive,
+    assemble_in_pool: bool,
+    director_thread: bool,
+    reload: Reload,
+) -> BTreeMap<(String, i32, i32), Vec<u8>> {
     let tmp = TempWorld::new(&format!(
-        "scenario-{threads}-{drive:?}-{assemble_in_pool}-{director_thread}"
+        "scenario-{threads}-{drive:?}-{assemble_in_pool}-{director_thread}-{reload:?}"
     ));
     let mut server = if director_thread {
         Harness::new_loaded_with_save_threads_drive_and_director(2, &tmp.0, threads, drive)
@@ -233,6 +273,11 @@ fn run_scenario(
     // 2. 卸载左边那块：序列化在池子里做，改过的写盘、原样的丢掉。
     let (gone, kept): (Vec<ChunkPos>, Vec<ChunkPos>) =
         first.iter().copied().partition(|pos| pos.x < 0);
+    server
+        .world
+        .master
+        .host
+        .hold_paced_writes(reload == Reload::WhileParked);
     force(&mut server, &gone, false);
     settle(&mut server, director_thread);
     for pos in &gone {
@@ -241,10 +286,29 @@ fn run_scenario(
             "没票的区块要被收回：{pos:?}"
         );
     }
+    match reload {
+        Reload::WhenSettled => {}
+        Reload::WhileParked => {
+            for (index, pos) in first.iter().enumerate() {
+                assert!(
+                    pos.x > 0 || index % 3 != 0 || server.world.master.host.is_parked(*pos),
+                    "按住写盘时改过的区块要还停放着：{pos:?}"
+                );
+            }
+        }
+        Reload::AfterWritten => {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while server.world.master.host.parked_count() > 0 {
+                assert!(Instant::now() < deadline, "停放表 60 秒内没有写空");
+                server.tick();
+            }
+        }
+    }
 
     // 3. 再加载回来：走停放表或盘上字节（解析在池子里做），再改一轮。
     force(&mut server, &gone, true);
     settle(&mut server, director_thread);
+    server.world.master.host.hold_paced_writes(false);
     for pos in &gone {
         let block = BlockPos::new(pos.x * 16 + 7, -59, pos.z * 16 + 7);
         edit(&mut server, block, blocks::DIAMOND_BLOCK);
@@ -259,7 +323,14 @@ fn run_scenario(
     // 4. 关服：等池子清空，全部写盘。
     server.shut_down();
     let [decoded, generated, saved] = server.world.master.host.pooled_kinds;
-    if threads > 0 {
+    if threads > 0 && reload == Reload::WhileParked {
+        // 全走停放表：没有一个区块是从盘上字节解析回来的。
+        // All through the parking table: no chunk was decoded from disk bytes.
+        assert!(
+            decoded == 0 && generated > 0 && saved > 0,
+            "请回来的区块都要走停放表：{decoded} / {generated} / {saved}"
+        );
+    } else if threads > 0 {
         assert!(
             decoded > 0 && generated > 0 && saved > 0,
             "池子要真的跑过解析、生成、序列化：{decoded} / {generated} / {saved}"
@@ -277,6 +348,43 @@ fn run_scenario(
     );
     drop(server);
     disk_contents(&tmp.0)
+}
+
+/// 两份区块字节不同时的现场：长度、不同的字节数、第一处不同的偏移和两边的上下文，
+/// 并把两份原样写进临时目录（偶发失败只出现一次，没有现场就无从查起）。
+///
+/// What differs between two chunk blobs: lengths, number of differing bytes, the
+/// first differing offset with context from both sides; both blobs are also
+/// written to the temp directory (a flaky failure shows up once, and without the
+/// bytes there is nothing to investigate).
+fn describe_difference(key: &(String, i32, i32), expected: &[u8], actual: Option<&[u8]>) -> String {
+    let Some(actual) = actual else {
+        return "missing".to_owned();
+    };
+    let differing = expected.iter().zip(actual).filter(|(a, b)| a != b).count();
+    let first = expected
+        .iter()
+        .zip(actual)
+        .position(|(a, b)| a != b)
+        .unwrap_or(expected.len().min(actual.len()));
+    let context = |bytes: &[u8]| {
+        let to = (first + 16).min(bytes.len());
+        format!("{:02x?}", &bytes[first.saturating_sub(48).min(to)..to])
+    };
+    let dir = std::env::temp_dir().join(format!("bamboo-pool-diff-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let stem = format!("{}.{}.{}", key.0, key.1, key.2);
+    let _ = std::fs::write(dir.join(format!("{stem}.expected.nbt")), expected);
+    let _ = std::fs::write(dir.join(format!("{stem}.actual.nbt")), actual);
+    format!(
+        "len {} vs {}, {differing} differing bytes, first at {first}; expected {} actual {}; \
+         dumped to {}",
+        expected.len(),
+        actual.len(),
+        context(expected),
+        context(actual),
+        dir.display()
+    )
 }
 
 /// 核心验收：内联执行器、4 线程池、「4 线程池 + `assemble_in_pool`」、以及
@@ -321,7 +429,48 @@ fn inline_and_pool_produce_identical_worlds() {
             assert!(
                 world.get(key) == Some(bytes),
                 "{drive:?} / {threads} 线程 / assemble_in_pool={assemble_in_pool} / \
-                 director_thread={director_thread}：区块 {key:?} 的字节和齐步内联不同"
+                 director_thread={director_thread}：区块 {key:?} 的字节和齐步内联不同：{}",
+                describe_difference(key, bytes, world.get(key).map(Vec::as_slice))
+            );
+        }
+    }
+}
+
+/// 回归：请回来的区块走停放表和走盘上字节，最后盘上的内容必须逐字节相同。原场景里
+/// 走哪条路取决于卸载和请回之间隔了几刻（池子回执的快慢），曾经因此偶发一次字节差异。
+///
+/// Regression: a chunk asked back through the parking table and one read back from
+/// the disk bytes must end up byte-identical on disk. In the original scenario the
+/// path depends on how many ticks pass between the unload and the return (how fast
+/// pool replies arrive), which once showed up as a rare byte difference.
+#[test]
+fn reloading_from_parking_and_from_disk_saves_identical_bytes() {
+    for threads in [0, 4] {
+        let parked = run_scenario_reloading(
+            threads,
+            IslandDrive::Lockstep,
+            false,
+            false,
+            Reload::WhileParked,
+        );
+        let written = run_scenario_reloading(
+            threads,
+            IslandDrive::Lockstep,
+            false,
+            false,
+            Reload::AfterWritten,
+        );
+        assert!(!parked.is_empty(), "场景要写出区块");
+        assert_eq!(
+            parked.keys().collect::<Vec<_>>(),
+            written.keys().collect::<Vec<_>>(),
+            "{threads} 线程：两条请回路径写出的区块集合要相同"
+        );
+        for (key, bytes) in &parked {
+            assert!(
+                written.get(key) == Some(bytes),
+                "{threads} 线程：区块 {key:?} 走停放表和走盘上字节写出的内容不同：{}",
+                describe_difference(key, bytes, written.get(key).map(Vec::as_slice))
             );
         }
     }
