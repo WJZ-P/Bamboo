@@ -49,17 +49,36 @@ const MAX_VEHICLE_DEPTH: usize = 4;
 ///
 /// Evaluate one inline predicate. `tag` is the SNBT value written in the command.
 pub(crate) fn test(
-    region: &Region,
+    region: &mut Region,
     origin: Vec3,
     entity: Option<Target>,
     tag: &Tag,
 ) -> Result<bool, CommandFail> {
-    let condition = LootCondition::parse(&tag_to_json(tag, None))
-        .map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
+    let json = tag_to_json(tag, None);
+    let condition =
+        LootCondition::parse(&json).map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
+    // `looking_at` 要打射线、借方块视图，只在谓词里真有它、来源是玩家时才算。
+    // `looking_at` casts a ray and borrows the block view, so it is only computed when
+    // the predicate mentions it and the source is a player.
+    let looking_at = match entity {
+        Some(Target::Player(id)) if json.to_string().contains("looking_at") => {
+            Some(crate::command::looking_at::target(region, id))
+        }
+        _ => None,
+    };
+    let region: &Region = region;
     let level = CommandLevel { region };
     let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
     params.level = Some(&level);
     params.this_entity = entity.and_then(|target| entity_view(region, target, 0));
+    if let (Some(seen), Some(view)) = (looking_at, params.this_entity.as_mut())
+        && let Some(player) = view.player.as_mut()
+    {
+        player.looking_at = Some(
+            seen.and_then(|target| entity_view(region, target, 1))
+                .map(Box::new),
+        );
+    }
     let random = region.random.source();
     match condition.test(&LootContext::new(&params, random)) {
         Ok(passed) => Ok(passed),

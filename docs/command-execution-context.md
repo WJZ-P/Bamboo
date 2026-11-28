@@ -171,5 +171,6 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
 - 实体谓词按官方 `PREDICATE_TYPE_ORDER` 排，同档内按 JSON 键序（内联 SNBT 按书写顺序，
   官方是 `CompoundTag` 的哈希序），只影响「先判假还是先报不支持」；乘客谓词已遍历
   `Entity.getPassengers()` 全部乘客；玩家 NBT 已给，掉落路径的玩家视角和命令共用。
-  `looking_at` 射线、`on_pos` / `movement_affected_by_pos` / `is_in_water`、掉落路径上
+  来源玩家的 `looking_at` 按官方实体射线 + `hasLineOfSight` 算（`command/looking_at.rs`）。
+  `on_pos` / `movement_affected_by_pos` / `is_in_water`、掉落路径上的 `looking_at` 和
   非玩家实体的 NBT 仍未给。

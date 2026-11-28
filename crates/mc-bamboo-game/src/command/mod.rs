@@ -45,6 +45,7 @@ pub(crate) mod feedback;
 mod gamerule;
 mod items;
 mod kill;
+mod looking_at;
 mod loot;
 mod particle;
 mod players;

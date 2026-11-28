@@ -1,0 +1,195 @@
+//! 玩家谓词 `looking_at` 的射线，官方 `PlayerPredicate.matches` 里那一段。
+//!
+//! 从眼睛沿视线打 100 格：`ProjectileUtil.getEntityHitResult(level, player, from, to,
+//! AABB(from, to).inflate(1), e -> !e.isSpectator(), 0)` 找最近的实体（`AABB.clip` 严格
+//! 小于才替换，盒子里的起点不算命中），再要求 `LivingEntity.hasLineOfSight`：
+//! 眼睛到目标眼睛不超过 128 格，`COLLIDER` 方块射线（不看流体）什么也没碰到。
+//!
+//! The ray of the `looking_at` player predicate, the part of official
+//! `PlayerPredicate.matches`. A 100-block ray from the eyes finds the nearest entity
+//! through `ProjectileUtil.getEntityHitResult(level, player, from, to,
+//! AABB(from, to).inflate(1), e -> !e.isSpectator(), 0)` (`AABB.clip`, replaced only
+//! when strictly nearer, a start inside the box is no hit), and then
+//! `LivingEntity.hasLineOfSight` must hold: at most 128 blocks from eye to eye and a
+//! `COLLIDER` block ray, ignoring fluids, that hits nothing.
+
+use mc_bamboo_blocks::{
+    CollisionContext, EntityContext, World, entity::arrow::clip_entity, entity::ctx::BlockView,
+};
+use mc_bamboo_core::{Aabb, Vec3};
+use mc_bamboo_protocol::packet::play::GameMode;
+
+use crate::{command::select::Target, inbound::PlayerId, region::Region};
+
+/// 官方 `PlayerPredicate.LOOKING_AT_RANGE`。
+const RANGE: f64 = 100.0;
+
+/// `hasLineOfSight` 的最远距离。
+///
+/// The farthest distance `hasLineOfSight` accepts.
+const SIGHT_RANGE: f64 = 128.0;
+
+/// 玩家此刻看着、并且看得见的实体；没有就是 `None`。玩家不在时也是 `None`。
+///
+/// The entity the player is looking at and can see, or `None`; also `None` when the
+/// player is gone.
+pub(crate) fn target(region: &mut Region, id: PlayerId) -> Option<Target> {
+    let player = region.players.get(&id)?;
+    let from = player
+        .position()
+        .add(Vec3::new(0.0, player.eye_height(), 0.0));
+    let look = Vec3::view_vector(player.head_yaw, player.pitch);
+    let to = from.add(Vec3::new(look.x * RANGE, look.y * RANGE, look.z * RANGE));
+    let context = collision_context(region, id)?;
+    let hit = nearest_hit(region, id, from, to)?;
+    let eye = eye_of(region, hit)?;
+    // `hasLineOfSight` 从 `(getX(), getEyeY(), getZ())` 出发，就是射线的起点。
+    // `hasLineOfSight` starts at `(getX(), getEyeY(), getZ())`, the ray's own start.
+    sees(region, from, eye, context).then_some(hit)
+}
+
+/// 目标的 `(getX(), getEyeY(), getZ())`。
+///
+/// The target's `(getX(), getEyeY(), getZ())`.
+fn eye_of(region: &Region, target: Target) -> Option<Vec3> {
+    let (position, eye_height) = match target {
+        Target::Player(id) => {
+            let player = region.players.get(&id)?;
+            (player.position(), player.eye_height())
+        }
+        Target::World(uid) => {
+            let entity = region.entities.get(uid)?;
+            (entity.position, f64::from(entity.eye_height()))
+        }
+    };
+    Some(Vec3::new(position.x, position.y + eye_height, position.z))
+}
+
+/// 玩家的 `CollisionContext.of(entity)`。
+///
+/// The player's `CollisionContext.of(entity)`.
+fn collision_context(region: &Region, id: PlayerId) -> Option<CollisionContext> {
+    let player = region.players.get(&id)?;
+    Some(CollisionContext::Entity(EntityContext {
+        fall_distance: player.motion.fall_distance,
+        bottom: player.position().y,
+        falling_block: false,
+        descending: player.sync.is_crouching(),
+        placement: false,
+        powder_snow_walkable: false,
+    }))
+}
+
+/// `getEntityHitResult`：搜索盒里除自己以外、不是旁观者的实体，`AABB.clip` 最近的一个。
+///
+/// `getEntityHitResult`: among the non-spectator entities other than the player inside
+/// the search box, the nearest `AABB.clip`.
+fn nearest_hit(region: &Region, id: PlayerId, from: Vec3, to: Vec3) -> Option<Target> {
+    let area = Aabb::new(
+        from.x.min(to.x),
+        from.y.min(to.y),
+        from.z.min(to.z),
+        from.x.max(to.x),
+        from.y.max(to.y),
+        from.z.max(to.z),
+    )
+    .inflated(1.0);
+    let mut nearest = f64::MAX;
+    let mut found = None;
+    let mut consider = |target: Target, bounds: Aabb| {
+        if !bounds.intersects(area) {
+            return;
+        }
+        if let Some(point) = clip_entity(bounds, from, to) {
+            let distance = from.distance_to_sqr(point);
+            if distance < nearest {
+                nearest = distance;
+                found = Some(target);
+            }
+        }
+    };
+    for other in region.players.values() {
+        if other.id == id || other.id.0 == 0 || other.game_mode == GameMode::Spectator {
+            continue;
+        }
+        consider(Target::Player(other.id), other.bounding_box());
+    }
+    for public in region.entities.iter_public() {
+        if public.removed {
+            continue;
+        }
+        consider(Target::World(public.uid), public.bounding_box());
+    }
+    found
+}
+
+/// `LivingEntity.hasLineOfSight(target, COLLIDER, NONE, target.getEyeY())`。
+fn sees(region: &mut Region, from: Vec3, to: Vec3, context: CollisionContext) -> bool {
+    if to.distance_to_sqr(from).sqrt() > SIGHT_RANGE {
+        return false;
+    }
+    let (mut level, ticks) = region.block_level();
+    let world = World::new(&mut level, ticks);
+    BlockView::clip_collider(&world, from, to, context).is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_world::flat;
+
+    use crate::command::{predicate_view, tests::world_with};
+
+    use super::*;
+
+    fn looks_at_cow(region: &mut Region, id: PlayerId) -> bool {
+        let tag = mc_bamboo_nbt::parse_snbt(
+            r#"{type:"entity_properties",entity:"this",predicate:{"type_specific/player":{looking_at:{entity_type:"cow"}}}}"#,
+        )
+        .expect("valid SNBT");
+        let origin = region.players[&id].position();
+        predicate_view::test(region, origin, Some(Target::Player(id)), &tag)
+            .is_ok_and(|passed| passed)
+    }
+
+    #[test]
+    fn the_ray_finds_a_visible_cow_and_stops_at_blocks() {
+        let (_, mut region, id) = world_with("Kitten", 2);
+        let y = f64::from(flat::surface_y() + 1);
+        let cow = region
+            .entities
+            .spawn(mc_bamboo_blocks::entity::Entity::cow(Vec3::new(
+                8.5, y, 14.5,
+            )));
+        {
+            let player = region.players.get_mut(&id).expect("player");
+            player.head_yaw = 0.0;
+            // 眼睛（1.62）比牛（1.4）高，往下看一点才扫得到。
+            // The eyes (1.62) are above the cow (1.4), so look slightly down.
+            player.pitch = 5.0;
+        }
+        assert_eq!(target(&mut region, id), Some(Target::World(cow)));
+        assert!(
+            looks_at_cow(&mut region, id),
+            "yaw 0 looks along +z at the cow"
+        );
+
+        region.players.get_mut(&id).expect("player").head_yaw = 180.0;
+        assert!(!looks_at_cow(&mut region, id), "looking away sees nothing");
+
+        region.players.get_mut(&id).expect("player").head_yaw = 0.0;
+        let eye_row = flat::surface_y() + 2;
+        for z in 10..12 {
+            for dy in 0..2 {
+                region.chunks.set_block(
+                    BlockPos::new(8, eye_row - 1 + dy, z),
+                    mc_bamboo_data::blocks::STONE,
+                );
+            }
+        }
+        assert!(
+            !looks_at_cow(&mut region, id),
+            "a wall between the eyes blocks the line of sight"
+        );
+    }
+}

@@ -1651,7 +1651,9 @@ WebView2 的渲染进程不算在内。
   生物死亡（攻击者、最近伤害的玩家）、开箱解包和宝库这些掉落路径的玩家视角和命令谓词共用同一份
   （只缺队伍）。
   `NbtPredicate` 按官方 `TagParser.LENIENT_CODEC` 也接受 JSON 对象形式（不只是 SNBT 字符串）。
-  **还没给、问到仍让整次求值失败的**：部分统计、`looking_at` 射线、
+  `/execute if predicate` 的玩家 `looking_at` 照官方打 100 格实体射线（`AABB.clip` 取最近、排除旁观者）再查
+  `hasLineOfSight`（128 格内 `COLLIDER` 方块射线），只对来源玩家、且谓词里写了 `looking_at` 时才算；掉落路径上没有。
+  **还没给、问到仍让整次求值失败的**：部分统计、掉落路径上的 `looking_at`、
   `location_check.structures` 的结构标签（没从官方导出）、`on_pos` / `movement_affected_by_pos` /
   `is_in_water`；掉落路径上非玩家实体（被杀的生物、钓鱼钩）的 NBT 和积分板。
   求值顺序按官方 `PREDICATE_TYPE_ORDER`（实体类型最先，载具 / 乘客 / 目标 / 闪电 / 玩家靠后，NBT 最后），
