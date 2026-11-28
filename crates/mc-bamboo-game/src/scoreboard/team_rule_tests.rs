@@ -150,3 +150,67 @@ fn a_victim_without_a_team_is_announced_to_everyone() {
     run(&mut server, &op, "kill C");
     assert_eq!([&a, &b, &c].map(saw_death), [true, true, true]);
 }
+
+/// 让 `attacker` 满充能左键 `victim`，返回 `(victim 掉的血, attacker 收到的音效 ID)`。
+///
+/// A full-strength left click from `attacker` on `victim`; returns `(health the victim
+/// lost, sound ids the attacker received)`.
+fn melee(server: &mut Harness, attacker: &Client, victim: &Client) -> (f32, Vec<i32>) {
+    let region = server.region();
+    let position = region.players[&attacker.id].position();
+    let player = region.players.get_mut(&attacker.id).unwrap();
+    player.attack_strength_ticker = 100;
+    // 上一下的击退可能把受害者推出够距，先放回攻击者脚下。
+    // The previous knockback may have pushed the victim out of reach; put it back.
+    let victim_player = region.players.get_mut(&victim.id).unwrap();
+    victim_player.set_position(&mut region.player_grid, position);
+    victim_player.motion.delta = mc_bamboo_core::Vec3::default();
+    victim_player.health.invulnerable_time = 0;
+    victim_player.health.damage_cooldown = 0;
+    victim_player.health.last_hurt = 0.0;
+    victim_player.health.health = 20.0;
+    attacker.take_frames();
+    server.request(
+        attacker,
+        mc_bamboo_protocol::packet::play::PlayRequest::Attack {
+            entity_id: victim.id.0,
+        },
+    );
+    server.tick();
+    let lost = 20.0 - server.region().players[&victim.id].health.health;
+    (
+        lost,
+        crate::world::tests::sound_event_ids(&attacker.take_frames()),
+    )
+}
+
+/// 官方 `Player.attack` 打同队、不许友军伤害的队友时照常出手：`hurtServer` 拒绝，
+/// 攻击者只播 `PLAYER_ATTACK_NODAMAGE`，充能照样清零。PVP 关掉时也一样。
+///
+/// Vanilla `Player.attack` on a teammate without friendly fire still swings through:
+/// `hurtServer` refuses, the attacker plays only `PLAYER_ATTACK_NODAMAGE` and the charge
+/// still resets. The same holds with PVP off.
+#[test]
+fn a_refused_melee_hit_plays_the_nodamage_sound() {
+    use mc_bamboo_data::sounds::sound_event;
+    let nodamage = i32::from(sound_event("minecraft:entity.player.attack.nodamage"));
+    let strong = i32::from(sound_event("minecraft:entity.player.attack.strong"));
+    let (mut server, op, a, b, c) = scene();
+    let (lost, sounds) = melee(&mut server, &a, &b);
+    assert!(
+        lost > 0.0 && sounds.contains(&strong),
+        "friendly fire is on"
+    );
+    run(&mut server, &op, "team modify red friendlyFire false");
+    let (lost, sounds) = melee(&mut server, &a, &b);
+    assert_eq!(lost, 0.0, "teammates are spared");
+    assert!(sounds.contains(&nodamage) && !sounds.contains(&strong));
+    assert!(
+        server.region().players[&a.id].attack_strength_ticker < 100,
+        "the charge resets"
+    );
+    run(&mut server, &op, "gamerule pvp false");
+    let (lost, sounds) = melee(&mut server, &c, &a);
+    assert_eq!(lost, 0.0, "pvp is off");
+    assert!(sounds.contains(&nodamage) && !sounds.contains(&strong));
+}

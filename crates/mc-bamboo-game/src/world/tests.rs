@@ -4612,7 +4612,7 @@ fn animate_actions(frames: &[Frame]) -> Vec<u8> {
 /// 音效包里的注册表 ID（`Sound.write_body` 发的是 `id + 1`）。
 ///
 /// Sound registry ids from the sound packets (`Sound.write_body` sends `id + 1`).
-fn sound_event_ids(frames: &[Frame]) -> Vec<i32> {
+pub(crate) fn sound_event_ids(frames: &[Frame]) -> Vec<i32> {
     first_varints(frames, clientbound::SOUND)
         .into_iter()
         .map(|id| id - 1)
