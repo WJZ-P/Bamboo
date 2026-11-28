@@ -1047,6 +1047,7 @@ impl ConfigFiles {
             // 从真实 server.properties 建起来的命令行版才读进程 stdin；嵌入用法不读。
             // Only the CLI, built from a real server.properties, reads process stdin.
             console_enabled: true,
+            director_mode: defaults.director_mode,
         }
     }
 

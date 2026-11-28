@@ -6,6 +6,7 @@
 //!     在 5 秒里陆续连上 50 名假玩家，跑 60 秒，结束时打印客户端一侧的统计
 //! bamboo-loadtest serve --addr 127.0.0.1:25565 [--max-players 500] [--view-distance 8]
 //!                       [--world-dir <目录>] [--chunk-worker-threads <N>]
+//!                       [--scenario <名字>] [--director-mode tick|subtick]
 //!     用放开人数上限的 Bamboo 服务端起服，供基线脚本使用
 //! ```
 //!
@@ -84,6 +85,15 @@ async fn serve(args: &[String]) -> Result<(), Box<dyn Error>> {
     let world_dir = option(args, "--world-dir")?.map(PathBuf::from);
     // 区块计算池的线程数，缺省 0（内联，和命令行版默认一致）；世界线程自己再夹上限。
     let chunk_worker_threads = number_option::<usize>(args, "--chunk-worker-threads")?.unwrap_or(0);
+    // Director 调度模式（实验）：缺省 tick = 现状；subtick = 改法 A。加一个值只需改
+    // `DirectorMode` 枚举和它的 parse（各一行），这里无需改动。
+    // Director scheduling mode (experimental): default tick = current behaviour;
+    // subtick = variant A. Adding a value only touches the enum and its parse.
+    let director_mode = match option(args, "--director-mode")? {
+        Some(value) => mc_bamboo_server::DirectorMode::parse(&value)
+            .ok_or_else(|| format!("unknown --director-mode '{value}'"))?,
+        None => mc_bamboo_server::DirectorMode::default(),
+    };
     // 重负载场景：机器布局、真实地形和固定种子都由场景名决定，可重复生成。
     let kind = option(args, "--scenario")?
         .map(|name| {
@@ -107,15 +117,17 @@ async fn serve(args: &[String]) -> Result<(), Box<dyn Error>> {
         world_dir,
         chunk_worker_threads,
         world_gen,
+        director_mode,
         ..mc_bamboo_server::ServerConfig::default()
     };
     let island_threads = config.island_threads;
     let islands = config.islands;
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     info!(
-        "loadtest server is listening on {} for Minecraft {} (max_players={max_players}, view_distance={view_distance}, chunk_worker_threads={chunk_worker_threads}, island_threads={island_threads}, islands={islands}, scenario={})",
+        "loadtest server is listening on {} for Minecraft {} (max_players={max_players}, view_distance={view_distance}, chunk_worker_threads={chunk_worker_threads}, island_threads={island_threads}, islands={islands}, director_mode={}, scenario={})",
         listener.local_addr()?,
         mc_bamboo_server::GAME_VERSION,
+        director_mode.name(),
         kind.map(|k| k.name()).unwrap_or("none")
     );
     mc_bamboo_server::Server::new(listener, config)?

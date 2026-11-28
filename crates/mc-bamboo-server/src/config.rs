@@ -25,6 +25,60 @@ pub enum ForwardingMode {
     Modern,
 }
 
+/// Director 的调度模式（实验开关）。缺省 `tick` 是现状；`subtick` 是改法 A：
+/// `World::run` 在每刻截止前的空闲窗口里续派依赖波次。正式二进制 `bamboo` 拿不到这个开关，
+/// 只有 `bamboo-loadtest serve --director-mode` 能设。以后 D2 会加第三个值 `thread`，
+/// 加一个值只需改本枚举和 [`DirectorMode::parse`]（各加一行）。
+///
+/// The Director scheduling mode (experimental switch). `tick` is the current
+/// behaviour; `subtick` is variant A, where `World::run` re-dispatches dependency
+/// waves in the idle window before each tick's deadline. The production `bamboo`
+/// binary never sees it; only `bamboo-loadtest serve --director-mode` sets it.
+/// D2 will add a third value `thread`; adding a value only needs one line in
+/// this enum and one in [`DirectorMode::parse`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DirectorMode {
+    /// 现状：Director 只按整刻推进，行为与 main 逐字节一致。
+    ///
+    /// Current behaviour: the Director advances only per tick, byte-identical to main.
+    #[default]
+    Tick,
+    /// 改法 A：在每刻截止前的空闲窗口里做子刻续派。
+    ///
+    /// Variant A: subtick re-dispatch in the idle window before each tick.
+    Subtick,
+}
+
+impl DirectorMode {
+    /// 解析命令行取值；新增一个值只需在这里加一行（和枚举定义一起）。
+    ///
+    /// Parse a CLI value; adding a value needs one line here (plus the enum).
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "tick" => Self::Tick,
+            "subtick" => Self::Subtick,
+            _ => return None,
+        })
+    }
+
+    /// 取值对应的命令行字符串，供日志回显。
+    ///
+    /// The CLI string for this value, for logging.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tick => "tick",
+            Self::Subtick => "subtick",
+        }
+    }
+
+    /// 只有 `subtick` 打开 A 的子刻续派机制（传给 `WorldConfig::s4_subtick_dispatch`）。
+    ///
+    /// Only `subtick` enables A's subtick re-dispatch (`WorldConfig::s4_subtick_dispatch`).
+    pub fn subtick_enabled(self) -> bool {
+        matches!(self, Self::Subtick)
+    }
+}
+
 /// 服务端运行参数。
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -188,6 +242,14 @@ pub struct ServerConfig {
     /// built from `server.properties`); disabled for embedded use (tests, oracle, load
     /// tests, the desktop GUI) so they do not read the process stdin.
     pub console_enabled: bool,
+    /// Director 调度模式（实验）。不进 `server.properties` / `bamboo.toml`，正式二进制
+    /// 固定为缺省 `tick`；只有 `bamboo-loadtest serve --director-mode` 会设它。
+    ///
+    /// Director scheduling mode (experimental). Not in `server.properties` /
+    /// `bamboo.toml`; the production binary always keeps the default `tick`, and
+    /// only `bamboo-loadtest serve --director-mode` sets it.
+    #[doc(hidden)]
+    pub director_mode: DirectorMode,
 }
 
 impl Default for ServerConfig {
@@ -234,6 +296,7 @@ impl Default for ServerConfig {
             spawn_radius: None,
             broadcast_console_to_ops: true,
             console_enabled: false,
+            director_mode: DirectorMode::Tick,
         }
     }
 }
