@@ -21,8 +21,8 @@ use mc_bamboo_core::{Aabb, BlockPos, Hand, LightLayer, Vec3};
 use mc_bamboo_data::registries::entity_type;
 use mc_bamboo_data::tags::block_tags;
 use mc_bamboo_loot::{
-    AdvancementView, EffectView, EntityView, EquipmentSlot, LevelView, LootCondition, LootContext,
-    LootError, LootParams, PlayerView, Position,
+    AdvancementView, EffectView, EntityView, EquipmentSlot, InputView, LevelView, LootCondition,
+    LootContext, LootError, LootParams, PlayerView, Position,
 };
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::packet::play::{EquipmentSlot as WireSlot, GameMode};
@@ -163,13 +163,39 @@ fn player_view(region: &Region, player: &Player) -> EntityView {
     view.is_sneaking = player.sync.is_crouching();
     view.is_sprinting = player.sync.is_sprinting();
     view.is_fall_flying = player.sync.is_fall_flying();
-    view.is_flying = view.is_fall_flying;
+    // 官方 `EntityFlagsPredicate`：`isFallFlying() || player.getAbilities().flying`，
+    // 创造模式飞行也算「在飞」。
+    // Official `EntityFlagsPredicate`: `isFallFlying() || player.getAbilities().flying`;
+    // creative flight counts as flying too.
+    view.is_flying = view.is_fall_flying || player.sync.flying;
+    view.is_swimming = player.motion.swimming;
     let position = player.position();
     view.position = Some(Position::new(position.x, position.y, position.z));
+    // `ServerPlayer.getKnownMovement()` 是最近一次客户端位移，不是物理速度；
+    // `MovementPredicate` 会再乘 20 变成每秒距离。
+    // `ServerPlayer.getKnownMovement()` is the last client displacement, not the physics
+    // velocity; `MovementPredicate` scales it by 20 into a per-second speed.
+    let known = player.motion.known_movement;
+    view.movement = Some(Position::new(known.x, known.y, known.z));
+    view.fall_distance = Some(player.motion.fall_distance);
     view.equipment[EquipmentSlot::Mainhand.index()] =
         Some(game_stack_to_loot(player.inventory.held(Hand::Main)));
     view.equipment[EquipmentSlot::Offhand.index()] =
         Some(game_stack_to_loot(player.inventory.held(Hand::Off)));
+    // 四格人形盔甲；玩家没有 `Body` / `Saddle` 槽，`Inventory::equipment` 对它们返回 None。
+    // The four humanoid armor slots; a player has no `Body` / `Saddle` slot and
+    // `Inventory::equipment` returns None for those.
+    for (loot, wire) in [
+        (EquipmentSlot::Feet, WireSlot::Feet),
+        (EquipmentSlot::Legs, WireSlot::Legs),
+        (EquipmentSlot::Chest, WireSlot::Chest),
+        (EquipmentSlot::Head, WireSlot::Head),
+    ] {
+        view.equipment[loot.index()] = player
+            .inventory
+            .equipment(wire)
+            .map(game_stack_to_loot);
+    }
     view.effects = effect_views(player.effects.iter());
     view.team = region
         .global
@@ -183,10 +209,25 @@ fn player_view(region: &Region, player: &Player) -> EntityView {
         food_level: player.health.food.food_level,
         saturation: player.health.food.saturation,
         game_mode: game_mode_name(player.game_mode),
-        input: None,
+        input: Some(input_view(player.sync.last_input_flags)),
         looking_at: None,
     }));
     view
+}
+
+/// 官方 `Input.STREAM_CODEC` 的七位按键；`sneak` 对应 `Input.shift()`。
+///
+/// The seven key bits of the official `Input.STREAM_CODEC`; `sneak` is `Input.shift()`.
+fn input_view(flags: u8) -> InputView {
+    InputView {
+        forward: flags & 0x01 != 0,
+        backward: flags & 0x02 != 0,
+        left: flags & 0x04 != 0,
+        right: flags & 0x08 != 0,
+        jump: flags & 0x10 != 0,
+        sneak: flags & 0x20 != 0,
+        sprint: flags & 0x40 != 0,
+    }
 }
 
 fn loot_slot(slot: WireSlot) -> EquipmentSlot {
@@ -559,6 +600,46 @@ mod tests {
             CommandLevel { region: &region }.is_smokey(probe.x, probe.y, probe.z),
             Some(true)
         );
+    }
+
+    #[test]
+    fn player_view_reports_the_official_flags_movement_input_and_armor() {
+        use crate::command::select::Target;
+        let (_, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        {
+            let player = region.players.get_mut(&id).unwrap();
+            player.sync.flying = true;
+            player.motion.swimming = true;
+            player.motion.known_movement = Vec3::new(0.1, -0.2, 0.3);
+            player.motion.fall_distance = 2.5;
+            // forward | jump | sneak | sprint
+            player.sync.last_input_flags = 0x01 | 0x10 | 0x20 | 0x40;
+            *player
+                .inventory
+                .equipment_mut(mc_bamboo_protocol::packet::play::EquipmentSlot::Head)
+                .unwrap() = mc_bamboo_protocol::item::ItemStack::new(1, 1);
+        }
+        let view = entity_view(&region, Target::Player(id), 0).unwrap();
+        // 创造飞行 + 滑翔任一都算 `is_flying`。
+        // Creative flight alone makes `is_flying` true.
+        assert!(view.is_flying);
+        assert!(view.is_swimming);
+        assert_eq!(
+            view.movement,
+            Some(Position::new(0.1, -0.2, 0.3)),
+            "raw known movement, not scaled"
+        );
+        assert_eq!(view.fall_distance, Some(2.5));
+        assert_eq!(
+            view.equipment[EquipmentSlot::Head.index()]
+                .as_ref()
+                .map(|stack| stack.item),
+            Some(1),
+            "the head armor slot is filled"
+        );
+        let input = view.player.as_ref().unwrap().input.unwrap();
+        assert!(input.forward && input.jump && input.sneak && input.sprint);
+        assert!(!input.backward && !input.left && !input.right);
     }
 
     #[test]
