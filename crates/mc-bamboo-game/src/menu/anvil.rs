@@ -21,14 +21,13 @@ pub(super) fn increased_repair_cost(base: i32) -> i32 {
 
 /// `StringUtil.filterText` 加 `validateName`。超长返回 `None`。
 pub(super) fn validate_name(name: &str) -> Option<String> {
-    // 官方按 UTF-16 的 char 过滤，Bamboo 只收解码过的 UTF-8；星界平面字符会被
-    // filterText 丢掉，所以这里只保留 BMP 的合法码位。
+    // 官方按 UTF-16 码元过滤（`isAllowedChatCharacter`：不是 `§`、不小于 32、不是 127）。
+    // 代理项都不小于 32，所以基本平面之外的字符整个保留。
+    // Vanilla filters UTF-16 units (`isAllowedChatCharacter`: not `§`, not below 32,
+    // not 127). Surrogates are never below 32, so characters outside the BMP stay whole.
     let filtered: String = name
         .chars()
-        .filter(|&c| {
-            let value = c as u32;
-            (0x20..=0xffff).contains(&value) && value != 0x7f && value != 0xa7 && value != 0xfffd
-        })
+        .filter(|&c| mc_bamboo_protocol::text::is_allowed_chat_character(c))
         .collect();
     (filtered.encode_utf16().count() <= MAX_NAME_LENGTH).then_some(filtered)
 }
