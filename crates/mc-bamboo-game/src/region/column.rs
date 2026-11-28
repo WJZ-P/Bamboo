@@ -763,7 +763,13 @@ impl Region {
         }
         self.block_entities.insert_chunk(block_entities);
         self.redstone.insert_chunk(redstone, now);
-        self.entities.insert_chunk(entities);
+        // 读盘回来的袭击者按 `RaidId` 登记回自己的袭击（官方
+        // `Raider.readAdditionalSaveData`）。
+        // Raiders read from disk rejoin their raid by `RaidId` (vanilla
+        // `Raider.readAdditionalSaveData`).
+        for raider in self.entities.insert_chunk(entities) {
+            crate::raid::rejoin_loaded_raider(&mut self.raids, raider);
+        }
 
         self.light_changes.remove(&pos);
         self.block_changes

@@ -860,6 +860,28 @@ pub(crate) fn set_leader(region: &mut Region, id: i32, wave: i32, leader: i32) {
     }
 }
 
+/// `Raider.readAdditionalSaveData` 里袭击那一段：读盘的袭击者按存档里的 `RaidId`
+/// 找到袭击，`addWaveMob(level, wave, this, false)` 登记回名册（不动总血量），
+/// 它是巡逻队长的话再 `setLeader`。袭击不在这张表里（已经结束）就什么都不做。
+///
+/// The raid part of `Raider.readAdditionalSaveData`: a raider read from disk
+/// finds its raid by the saved `RaidId`, is entered in the roster again with
+/// `addWaveMob(level, wave, this, false)` (total health untouched) and, as a
+/// patrol leader, becomes the wave's leader. A raid no longer in the table (it
+/// is over) leaves nothing to do.
+pub(crate) fn rejoin_loaded_raider(
+    raids: &mut mc_bamboo_blocks::entity::raid::Raids,
+    raider: mc_bamboo_blocks::entity::LoadedRaider,
+) {
+    let Some(raid) = raids.raids.get_mut(&raider.raid_id) else {
+        return;
+    };
+    raid.add_wave_mob(raider.wave, raider.uid, 0.0, false);
+    if raider.patrol_leader {
+        raid.leaders.insert(raider.wave, raider.uid);
+    }
+}
+
 /// `Raider.die`：找到死者所在位置的活跃袭击，记英雄、从名册移除、清队长
 /// 旗帜的登记（`removeFromRaid(..., false)` 不扣总血量），再刷新血条进度。
 ///

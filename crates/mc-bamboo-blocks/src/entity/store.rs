@@ -2432,7 +2432,17 @@ impl EntityStore {
     ///
     /// Put a box back. Unknown types stay out of the table. A freshly decoded box
     /// takes new ids and seeds in row order.
-    pub fn insert_chunk(&mut self, entities: ChunkEntities) {
+    ///
+    /// 返回刚读盘、带着 `RaidId` 的袭击者：调用方照官方
+    /// `Raider.readAdditionalSaveData` 把它们登记回各自的袭击。在岛之间搬的活盒子
+    /// 返回空表（名册里的号没变）。
+    ///
+    /// Returns the raiders just read from disk that carry a `RaidId`, so the
+    /// caller can enter them in their raids again like vanilla
+    /// `Raider.readAdditionalSaveData`. A live box moved between islands returns
+    /// none (the rosters' ids are unchanged).
+    pub fn insert_chunk(&mut self, entities: ChunkEntities) -> Vec<LoadedRaider> {
+        let mut raiders = Vec::new();
         let mut rows = entities.rows;
         if entities.from_disk {
             // 占位号 → 新号。骑乘树里的 `vehicle` 和乘客名单存的是占位号，
@@ -2449,12 +2459,16 @@ impl EntityStore {
             }
             for row in &mut rows {
                 relink_riding(row, &fresh);
+                if let Some(raider) = LoadedRaider::of(row) {
+                    raiders.push(raider);
+                }
             }
         }
         for row in rows {
             self.insert_row(row);
         }
         self.preserved.extend(entities.preserved);
+        raiders
     }
 
     /// 按区块把保留条目分给盒子。`Pos` 不合法或缺失的条目留在原表，
@@ -2469,6 +2483,32 @@ impl EntityStore {
             });
         self.preserved = kept;
         taken
+    }
+}
+
+/// 一名刚读盘的袭击者和它存档里的袭击关系（`RaidId`、`Wave`、`PatrolLeader`）。
+///
+/// A raider just read from disk with its saved raid link (`RaidId`, `Wave`,
+/// `PatrolLeader`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadedRaider {
+    pub uid: EntityUid,
+    pub raid_id: i32,
+    pub wave: i32,
+    pub patrol_leader: bool,
+}
+
+impl LoadedRaider {
+    fn of(row: &EntityRow) -> Option<Self> {
+        let KindState::Mob(mob) = &row.state.kind else {
+            return None;
+        };
+        Some(Self {
+            uid: row.public.uid,
+            raid_id: mob.raider.raid_id?,
+            wave: mob.raider.wave,
+            patrol_leader: mob.raider.patrol_leader,
+        })
     }
 }
 
