@@ -171,6 +171,17 @@ pub struct WorldConfig {
     /// pacing loop is not wired in. With the switch off, behaviour is byte-identical
     /// to main.
     pub s4_subtick_dispatch: bool,
+    /// 完工组装进计算池（实验，缺省关）：打开后 `Task::Assemble` 把输入移出、派进
+    /// 计算池，回执下一刻收回。刻节奏下多一次要等刻边界的往返，单独打开吞吐可能
+    /// 不升反降，所以缺省关；`mc-bamboo-server` 固定写 `false`，不进 `bamboo.toml`。
+    ///
+    /// Move final assembly into the compute pool (experimental, off by default):
+    /// when on, `Task::Assemble` moves its inputs out and dispatches to the pool,
+    /// collecting the reply on a later tick. Under tick pacing it adds one more
+    /// round trip that waits for a tick boundary, so throughput can drop when
+    /// enabled alone; hence the default is off. `mc-bamboo-server` pins it to
+    /// `false`; it is not a `bamboo.toml` key.
+    pub assemble_in_pool: bool,
     /// 岛的 tick 线程数（岛的实施计划第 6 节第 7 步）。0 = 齐步：岛在世界线程上内联跑，
     /// 精确模式，逐位一致；≥ 1 = 分离：岛的一刻在这么多条 tick 线程上跑，和主控的
     /// Director 推进并行，区块交付晚一刻。缺省见 [`crate::default_island_threads`]；
@@ -259,6 +270,7 @@ impl Default for WorldConfig {
             spawn_per_player_cap: true,
             mail_budget: MailBudget::default(),
             s4_subtick_dispatch: false,
+            assemble_in_pool: false,
             island_threads: crate::island::default_island_threads(),
             islands: crate::island::default_islands(),
             island_dead_timeout: crate::island::default_island_dead_timeout(),
@@ -810,6 +822,10 @@ impl World {
             .master
             .host
             .set_s4_subtick_dispatch(config.s4_subtick_dispatch);
+        world
+            .master
+            .host
+            .set_assemble_in_pool(config.assemble_in_pool);
         // 启用存档时起一条 IO 线程并接进 Director 宿主；起不来也拒绝启动。
         // With saving enabled, start one IO thread and attach it to the host.
         if let Some(save) = &world.master.save {

@@ -591,6 +591,10 @@ fn world_config(config: &ServerConfig) -> WorldConfig {
         // The S4 prototype switch is off by default and not read from server
         // config: it is for the benchmark driver only.
         s4_subtick_dispatch: false,
+        // 完工组装进计算池缺省关，不从服务器配置读：只给基准和定点验证用。
+        // Assemble-in-pool is off by default and not read from server config:
+        // it is for benchmarks and targeted verification only.
+        assemble_in_pool: false,
         island_threads: config.island_threads,
         islands: config.islands,
         island_dead_timeout: config.island_dead_timeout,

@@ -40,6 +40,7 @@ pub mod boat_facts;
 mod book;
 mod campfire;
 mod chat;
+mod chunk_assemble;
 mod chunk_broadcast;
 pub mod chunk_codec;
 mod chunk_encoding;

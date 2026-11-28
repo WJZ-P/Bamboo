@@ -27,6 +27,7 @@ use mc_bamboo_world::{
 };
 
 use crate::{
+    chunk_assemble::AssembleInputs,
     chunk_codec::PackedChunk,
     chunk_generator::{ChunkGenerator, FlatGenerator},
     chunk_jobs::{ChunkJob, ChunkOutcome, ChunkReply, ChunkWork, decode_packed, encode_column},
@@ -40,7 +41,7 @@ use crate::{
     profiler::{Profiler, SubPhase},
     region::{RegionColumn, parking::Parking},
     worldgen::GeneratedChunk,
-    worldgen_features::{FeatureWrites, GenerateOutput, assemble_feature_column},
+    worldgen_features::{FeatureWrites, GenerateOutput},
 };
 
 /// 编解码累计耗时（纳秒）。解析/序列化内联在世界线程上做，这里量出总耗时，
@@ -251,6 +252,17 @@ pub(crate) struct DirectorHost {
     /// production `World::run` pacing loop is not wired in; with it off the
     /// benchmark driver sees zero dispatch rounds.
     s4_subtick_dispatch: bool,
+    /// 完工组装进计算池（缺省关）。开关关着时 `Task::Assemble` 仍内联在世界线程上，
+    /// 行为和 main 逐字节相同；开关开着且有计算池时才把输入移出、派进池、下一刻收回执。
+    /// 刻节奏下这会多一次要等刻边界的往返，单独打开可能不升反降，所以缺省关。
+    ///
+    /// Move final assembly into the compute pool (off by default). With the
+    /// switch off `Task::Assemble` still runs inline on the world thread,
+    /// byte-identical to main; only when on and a pool exists are inputs moved
+    /// out, dispatched and collected on a later tick. Under tick pacing that
+    /// adds one more round trip that waits for a tick boundary, so turning it
+    /// on alone can lower throughput; hence the default is off.
+    assemble_in_pool: bool,
     /// 还没交给池子的计算任务（待办）。池子里最多放 `threads × POOL_JOBS_PER_THREAD`
     /// 个，其余留在这里，每次 `pump` 收尾按离玩家的距离挑最近的补进去；撤票时
     /// 直接从这里删掉。存盘不进待办，直接交给池子。
@@ -400,6 +412,7 @@ impl DirectorHost {
             resumed_after_spawn: BTreeSet::new(),
             pool: None,
             s4_subtick_dispatch: false,
+            assemble_in_pool: false,
             compute_backlog: HashMap::new(),
             backlog_order: BinaryHeap::new(),
             backlog_centers: Vec::new(),
@@ -465,6 +478,16 @@ impl DirectorHost {
     /// `World::run` cadence.
     pub(crate) fn set_s4_subtick_dispatch(&mut self, on: bool) {
         self.s4_subtick_dispatch = on;
+    }
+
+    /// 完工组装进计算池的开关，开局设一次；缺省关。`World::build` 从
+    /// `WorldConfig::assemble_in_pool` 传进来，测试也能直接改。
+    ///
+    /// Switch for assembling in the compute pool, set once at startup; off by
+    /// default. `World::build` passes `WorldConfig::assemble_in_pool`; tests can
+    /// set it directly too.
+    pub(crate) fn set_assemble_in_pool(&mut self, on: bool) {
+        self.assemble_in_pool = on;
     }
 
     /// 换生成器。`World::build` 按世界类型装 `FlatGenerator` 或 `OverworldGenerator`，
@@ -1214,6 +1237,42 @@ impl DirectorHost {
             self.generated_light.keys().copied().collect(),
             self.generated_structures.keys().copied().collect(),
         ]
+    }
+
+    /// 测试专用：这个位置在组装用的 7 张表里还残留哪些条目（名字便于断言）。
+    /// 组装任务派发时输入被一次全部移出，任务回来以后这里必须为空：既不能漏清，
+    /// 也不能把输入重新写回表里（`Forgot` 之后写回会留下过期条目）。
+    ///
+    /// Test-only: which of the seven assembly tables still hold an entry for
+    /// this position (names make assertions readable). All inputs are moved out
+    /// at dispatch, so this must be empty once the task returns: nothing may be
+    /// left behind and nothing may be written back (writing back after a
+    /// `Forgot` would leave stale entries).
+    #[cfg(test)]
+    pub(crate) fn assemble_table_residue(&self, pos: ChunkPos) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.partials.contains_key(&pos) {
+            out.push("partials");
+        }
+        if self.feature_deltas.contains_key(&pos) {
+            out.push("feature_deltas");
+        }
+        if self.generated_light.contains_key(&pos) {
+            out.push("generated_light");
+        }
+        if self.generated_structures.contains_key(&pos) {
+            out.push("generated_structures");
+        }
+        if self.disk_upper_bytes.contains_key(&pos) {
+            out.push("disk_upper_bytes");
+        }
+        if self.disk_saved_after_features.contains_key(&pos) {
+            out.push("disk_saved_after_features");
+        }
+        if self.resumed_after_spawn.contains(&pos) {
+            out.push("resumed_after_spawn");
+        }
+        out
     }
 
     #[cfg(test)]
@@ -2142,6 +2201,57 @@ impl DirectorHost {
         }
     }
 
+    /// 一次取出这个位置在 7 张生成期表里的全部组装输入，并把表清干净。
+    ///
+    /// 逐条对照原来的内联 `Task::Assemble`：`partials` 先 `get().cloned()` 后删；
+    /// `feature_deltas` 两个分支都会 `remove`，收尾再删一次（幂等）；
+    /// `disk_saved_after_features` 先读后删；`runs_spawn` 沿用原来的短路式
+    /// （`partials` 不在就不动 `resumed_after_spawn`），最后再无条件删一次，
+    /// 保证任务回来后这 7 张表里都没有这个位置的条目。
+    /// `spawn_mobs` 在**派发这一刻**读，随任务带走（设计稿第 5 节）。
+    ///
+    /// Take every assembly input for this position out of the seven
+    /// generation-time tables in one shot and leave the tables clean. Matched
+    /// line by line against the original inline `Task::Assemble`: `partials` is
+    /// `get().cloned()` then removed; `feature_deltas` is `remove`d in both
+    /// branches and once more at the end (idempotent); `disk_saved_after_features`
+    /// is read then removed; `runs_spawn` keeps the original short-circuit
+    /// (`resumed_after_spawn` is untouched when `partials` is absent) and a
+    /// final unconditional removal guarantees no entry remains in any of the
+    /// seven tables once the task returns. `spawn_mobs` is read at **dispatch**
+    /// and travels with the job (design section 5).
+    fn take_assemble_inputs(&mut self, pos: ChunkPos, column: Box<RegionColumn>) -> AssembleInputs {
+        let carvers = self.partials.get(&pos).cloned();
+        let disk_saved_after_features = self.disk_saved_after_features.get(&pos) == Some(&true);
+        let runs_spawn = self.partials.contains_key(&pos) && !self.resumed_after_spawn.remove(&pos);
+        let feature_deltas = self.feature_deltas.remove(&pos);
+        let disk_upper_bytes = self.disk_upper_bytes.remove(&pos);
+        let generated_light = self.generated_light.remove(&pos);
+        let generated_structures = self.generated_structures.remove(&pos);
+        // 收尾：连「先读后删」的三张表也清掉，任务期间 / 回来后表里都不留条目，
+        // 这样 `Forgot` 清表是空操作，也不会把输入写回去造成过期残留。
+        // Cleanup: clear the three read-then-delete tables too, so no entry is
+        // left during or after the task. `Forgot` then sweeps nothing, and no
+        // input is ever written back to leave a stale residue.
+        self.partials.remove(&pos);
+        self.feature_deltas.remove(&pos);
+        self.disk_saved_after_features.remove(&pos);
+        self.resumed_after_spawn.remove(&pos);
+        AssembleInputs {
+            pos,
+            column,
+            carvers,
+            feature_deltas,
+            disk_saved_after_features,
+            runs_spawn,
+            disk_upper_bytes,
+            generated_light,
+            generated_structures,
+            world_gen_config: self.world_gen_config.clone(),
+            spawn_mobs: self.spawn_mobs,
+        }
+    }
+
     /// 执行器。解析/序列化内联在世界线程上做（在 `ChunkCodec` 接口后，可挪进计算池），
     /// 磁盘读写交给 IO 线程。`None` 表示这是一个异步读任务，结果下一刻从信箱收回。
     ///
@@ -2252,98 +2362,37 @@ impl DirectorHost {
                 }
             }
             Task::Assemble { column, .. } => {
-                #[cfg(feature = "pipeline-bench")]
-                use crate::pipeline_bench::{Phase, enter};
-                #[cfg(feature = "pipeline-bench")]
-                let _assemble = enter(Phase::Assemble);
-                // 生成到完工后用不可变的 CARVERS 快照 + 累计的地物写组装交付
-                // 盒子（按来源中心固定先后合，和回执顺序无关）；flat / 读盘路径
-                // 没有这份快照，原盒子照旧。组装和生成用的是同一个
-                // `build_region_column`。
-                // At completion, assemble from the immutable CARVERS snapshot +
-                // accumulated feature writes (fixed source-center order, reply-
-                // order independent); flat / disk paths keep the original box.
-                // 盘上状态已经跑到 FEATURES 时，方块层是「地物写完之后」的
-                // 视图，不能拿 CARVERS + 新算的写再覆盖一遍（官方 `ChunkStep.apply`
-                // 会跳过已完成的阶段）；只把续跑阶段交回的增量合进去。
-                let disk_after_features = self.disk_saved_after_features.get(&pos) == Some(&true)
-                    && self.partials.contains_key(&pos);
-                // 走过生成流水线（有 CARVERS 快照）、盘上又还没过 `SPAWN` 的区块才刷怪。
-                // Only columns that ran the pipeline and were not saved past `SPAWN` spawn.
-                let runs_spawn =
-                    self.partials.contains_key(&pos) && !self.resumed_after_spawn.remove(&pos);
-                let mut column = if disk_after_features {
-                    let snapshot = self.partials.get(&pos).cloned();
-                    if let (Some(snapshot), Some(mut groups)) =
-                        (snapshot, self.feature_deltas.remove(&pos))
-                    {
-                        let mut assembled = (*snapshot.as_ref()).clone();
-                        crate::worldgen_features::merge_feature_writes(
-                            &mut assembled,
-                            groups.drain(..),
-                        );
-                        crate::worldgen::build_region_column(&assembled).unwrap_or(column)
-                    } else {
-                        column
-                    }
-                } else {
-                    match self.partials.get(&pos) {
-                        Some(snapshot) => {
-                            let mut deltas = self.feature_deltas.remove(&pos).unwrap_or_default();
-                            assemble_feature_column(snapshot.as_ref(), &mut deltas)
-                                .unwrap_or(column)
-                        }
-                        None => column,
-                    }
-                };
-                // 读盘带来的上层内容（方块实体 / 计划刻 / 实体 / 四张表）装回
-                // 完工盒子；阶段函数只换了方块层，不该丢掉这些内容。
-                if let Some(bytes) = self.disk_upper_bytes.remove(&pos)
-                    && let Ok(disk) = decode_packed(pos, &bytes)
-                {
-                    column.adopt_upper_content(*disk.column);
-                }
-                // `light` 阶段算好的天空光 + 方块光装进交付盒子并标记
-                // `isLightOn=true`；flat / 读盘路径没有这份光照，盒子照旧。
-                // Install the `light` stage's sky + block light into the
-                // delivered column with `isLightOn=true`; flat/disk keep theirs.
-                if let Some(light) = self.generated_light.remove(&pos) {
-                    #[cfg(feature = "pipeline-bench")]
-                    let _measure = enter(Phase::InstallLight);
-                    column.set_generated_light(light);
-                }
-                // `ChunkStatus.SPAWN`：方块和光照都装好之后跑生成期刷怪。
-                // `ChunkStatus.SPAWN`: world-generation spawning once blocks and light are in.
-                if runs_spawn {
-                    #[cfg(feature = "pipeline-bench")]
-                    let _measure = enter(Phase::Spawn);
-                    crate::worldgen_mobs::spawn_original_mobs(
-                        &self.world_gen_config,
+                // 在派发这一刻把这个位置在 7 张表里的输入一次全部取出，并把
+                // `SPAWN_MOBS` 规则快照随任务带走（设计稿第 5 节）。表项先读后删、
+                // `resumed_after_spawn` / `feature_deltas` 的 `remove` 都逐条照搬
+                // 原来的内联分支，行为不变。
+                // Take every table entry for this position out in one shot at
+                // dispatch, carrying the `SPAWN_MOBS` rule snapshot with the job
+                // (design section 5). The read-then-delete and the `remove`
+                // calls on `resumed_after_spawn` / `feature_deltas` mirror the
+                // original inline branch exactly; behaviour is unchanged.
+                let inputs = self.take_assemble_inputs(pos, column);
+                if self.assemble_in_pool && self.pool.is_some() {
+                    // 缺省关闭的开关：和 `Generate` 进池一样，回执下一次
+                    // `collect_compute` 才收；`chunk_finished` 在 `compute_event`
+                    // 收到回执后调。
+                    // Default-off switch: like pooled `Generate`, the reply is
+                    // collected on a later `collect_compute`; `chunk_finished`
+                    // is called in `compute_event` after the reply arrives.
+                    self.queue_compute(
+                        id,
                         pos,
-                        &mut column,
-                        self.spawn_mobs,
+                        generation,
+                        ChunkWork::Assemble {
+                            inputs: Some(inputs),
+                        },
                     );
+                    return None;
                 }
-                // `structures` 标签最后装：它会从当前列读出读盘元数据并只覆盖
-                // `archive.structures`，不会动光照或方块。
-                // Install `structures` last: it reads the column's archive metadata
-                // and only replaces `archive.structures`, leaving light/blocks intact.
-                if let Some(tag) = self.generated_structures.remove(&pos) {
-                    crate::worldgen_structures::set_structures_tag(&mut column, &tag);
-                }
-                // 盘上非 full 的区块完工后把 persisted status 抬到 Full；
-                // 生成器新造的盒子默认就是 Full，不能在这里动它的 archive，
-                // 否则 `chunk_mut()` 会把 pristine 标记清掉、卸载时全被停放。
-                // Only decoded non-full chunks need the bump; touching archive
-                // on a freshly generated box would clear its pristine flag.
-                if column.chunk_column().chunk().archive().status != ChunkStatus::Full {
-                    let mut archive = column.chunk_column().chunk().archive().clone();
-                    archive.status = ChunkStatus::Full;
-                    column.set_archive(archive);
-                }
-                self.partials.remove(&pos);
-                self.feature_deltas.remove(&pos);
-                self.disk_saved_after_features.remove(&pos);
+                // 内联路径（没有计算池，或开关关着）：当场调同一个纯函数。
+                // Inline path (no pool, or switch off): call the same pure
+                // function on the spot.
+                let column = crate::chunk_assemble::assemble(inputs);
                 // 这个区块的 features / light 不会再读世界生成缓存：给周围的缓存
                 // 条目记上「这个使用者完工」，使用者全完工的条目立刻释放。
                 // This chunk's features / light will not read the worldgen caches
@@ -2411,12 +2460,18 @@ impl DirectorHost {
     fn queue_compute(&mut self, id: TaskId, pos: ChunkPos, generation: u64, work: ChunkWork) {
         #[cfg(test)]
         {
-            let kind = match work {
-                ChunkWork::Decode { .. } => 0,
-                ChunkWork::Generate { .. } => 1,
-                ChunkWork::Save { .. } => 2,
+            // 组装任务不计进 (解析, 生成, 序列化) 三项统计，保持既有断言不变。
+            // Assemble jobs are not counted in the (decode, generate, encode)
+            // triple, so existing assertions stay valid.
+            let kind = match &work {
+                ChunkWork::Decode { .. } => Some(0),
+                ChunkWork::Generate { .. } => Some(1),
+                ChunkWork::Save { .. } => Some(2),
+                ChunkWork::Assemble { .. } => None,
             };
-            self.pooled_kinds[kind] += 1;
+            if let Some(kind) = kind {
+                self.pooled_kinds[kind] += 1;
+            }
         }
         let job = ChunkJob {
             pos,
@@ -2646,6 +2701,24 @@ impl DirectorHost {
                 }
             }
             ChunkOutcome::GenerateFailed { error } => TaskResult::BadChunk { error },
+            // 组装成功（也包括「取消时已经在跑、回执照常回来」的那一份）。
+            // `chunk_finished` 留在宿主这一侧，在拿到组装结果之后才调，释放
+            // 顺序和内联路径一致；取消的回执 Director 已经不认，按过期结果
+            // 停放非原样盒子，和取消的生成任务同一类处理。
+            // Assembly succeeded (including the "already running when
+            // cancelled" case whose reply still arrives). `chunk_finished`
+            // stays on the host side and is called only after the result is in
+            // hand, matching the inline release order. A cancelled reply is no
+            // longer recognised by the Director and is parked as a stale
+            // non-pristine box, the same class as a cancelled generation.
+            ChunkOutcome::Assembled { column } => {
+                crate::worldgen_cache::chunk_finished(&self.world_gen_config, pos);
+                TaskResult::Assembled { column }
+            }
+            // 组装任务 panic：沿用 `PoolJob::finish` 的失败回执，按 `BadChunk` 走。
+            // The assembly panicked: reuse `PoolJob::finish`'s failure reply
+            // and route it to `BadChunk`.
+            ChunkOutcome::AssembleFailed { error } => TaskResult::BadChunk { error },
             ChunkOutcome::Saved {
                 seq,
                 column,
