@@ -5147,8 +5147,11 @@ SHA256 前缀 `b0ee0e09…`（方块，9,830,400 B）、`8de75091…`（光照�
    空负载基准，没有玩家 / 实体 / 红石 / 网络 / 在线存档。
 2. **独占交接与设计稿第 4 节的「互斥量」不同。** 任务书把它细化成 `Box` 交换指针 +
    占位宿主，没有互斥量包着宿主；`poll_io` / `tickets` / `tick` / `accept_replies` /
-   `shutdown` / `lose_chunks` / `shutdown_without_island` 七个世界侧入口先重放外发簿，
-   调试构建断言这些入口不会在占位宿主上跑。这是本分支的实现选择，不是设计稿原文。
+   `shutdown` / `lose_chunks` / `shutdown_without_island` 七个世界侧入口先重放外发簿。
+   续作二把「入口不能跑在占位宿主上」从 `debug_assert!` 改成 `assert!`（正式构建也生效），
+   并扩到 `DirectorHost` 全部 `pub(crate)` 入口（含只读 `director()` / `posted_reclaims` /
+   `island_of` / `take_posted` 与存盘相关方法）；`placeholder()` 自身和测试用检查器
+   `is_placeholder()` 是例外。这是本分支的实现选择，不是设计稿原文。
 3. **收回等待远超 1 ms 目标，机器负载使数字噪声很大。** `lowprio.sh` 把 Director 线程
    降到 Idle 优先级，本机同时有别的队员在跑（起点 CPU 69%、390 进程），第 2、3 轮
    明显被抢占：`r2-load10000-s4` 吞吐 9.983、`r3-load0-off` 开刻晚到 p95 79.403 ms、
@@ -5158,9 +5161,14 @@ SHA256 前缀 `b0ee0e09…`（方块，9,830,400 B）、`8de75091…`（光照�
    同一份代码在较空闲机器上的另一轮 p99 为 224 / 224 / 256 µs、达标，两轮必须并列看，
    见 §35.6，不能用这一轮盖过那一轮。**
 4. **W2 混合驱动的交错没有独立对拍。** 混合驱动 `run_hybrid_round` 在 `await_islands`
-   等待窗口里借出、返回后立刻收回；读代码确认 `await_islands` 的 `seat` / `bury_overdue`
-   不碰 `master.host`，岛落地（第 ③ 段 `finish_tick`）和 `catch_up`（第 ④ 段）都在收回
-   之后。但没有混合驱动 + Director 线程 + 判死 / 拆合的专门逐字节对照，交错仍请复核。
+   等待窗口里借出、返回后立刻收回；岛落地（第 ③ 段 `finish_tick`）和 `catch_up`（第 ④ 段）
+   都在收回之后。**复审更正**：`await_islands` 里 `bury_overdue` → `bury` 确实碰
+   `master.host`（`tickets` / `lose_chunks` / `set_player_demand` / `director()` /
+   `posted_reclaims`），原先「不碰」的结论是错的。续作二在 `bury` 开头调
+   `recall_director()` 先收回真宿主，并加了「借出窗口里判死」的复现测试
+   （`director_thread_lend_window_death_reaches_the_real_host`）；逐个可达函数的核对表见
+   `director_thread.rs` 模块文档与 `reports/cb-d-thread.md` 续作二。仍没有混合驱动 +
+   Director 线程 + 判死 / 拆合的专门逐字节对照，交错仍请复核。
 5. **外发簿只记 `Deliver` / `Reclaim` / `LevelChanged`。** `Ready` / `Forgot` 和面向执行器
    的效果（`Submit` / `Cancel` / `Park` / `DropSnapshot` / `Warn`）当场执行；`async_pump`
    用 `IslandAccess::Away`，不 `flush_mail`、不跑分区器对账。背压上限取

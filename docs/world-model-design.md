@@ -1050,9 +1050,11 @@ B 给 `World` 注入跨层回调在 `apply` 里跑命令，代价是闭包仍与
   接手宿主、收回执续派，面向岛 / 分区器的产出记进外发簿由世界线程按序重放（§35、5.3.1）。
   `WorldConfig::director_thread` / `assemble_in_pool` 缺省关，`World::run` 只在 `wait_until`
   前后各加一行借出 / 收回，分离 / 混合驱动的等岛窗口加了借出；`mc-bamboo-server` 固定
-  `false`。开关关着时不起线程、行为与盘上字节不变，逐字节 8 组对照 0 差异。**仍缺省关、
-  未合入默认节拍**；收回等待 p99 在本机负载下未达到设计稿的 < 1 ms 目标（§35.5），待用户
-  拍板是否设为计算池模式的缺省。
+  `false`。开关关着时不起线程、行为与盘上字节不变，逐字节 8 组对照 0 差异。续作二修了
+  W2 借出窗口里判死跑在占位宿主上的问题（`bury` 开头先收回真宿主），占位检查改成正式构建
+  也生效的 `assert!` 并扩到全部 `pub(crate)` 入口，逐个窗口函数的核对表见
+  `director_thread.rs` 模块文档。**仍缺省关、未合入默认节拍**；收回等待 p99 在本机负载下
+  未达到设计稿的 < 1 ms 目标（§35.5），待用户拍板是否设为计算池模式的缺省。
 
 （2026-11-14 按实现更新：第 16 节第 3 步、`docs/m3-storage.md` 第 14 节、`docs/performance-optimizations.md` 7g / 7i / 第 9 节、`docs/redstone-cache-design.md` §12–14、`docs/worldgen.md`「还没做」、`crates/mc-bamboo-game/src/director_host.rs` 的 `save_loaded_dirty` / `snapshot_loaded`、`crates/mc-bamboo-game/src/region/content_snapshot.rs`；合并提交 `1828b8c`、`1a0dee9`、`082a7c9`、`afaf4bb`、`672cb97`、`fa91b84`、`8baec27`、`df82a78`、`e6f8d6e`、`edce3ab`、`ae76868`）
 
