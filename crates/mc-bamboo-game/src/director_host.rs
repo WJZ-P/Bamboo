@@ -215,11 +215,11 @@ pub(crate) struct DirectorHost {
     /// copy-on-writes a new `Arc` via `Arc::make_mut` (design 5.3.1). Only the
     /// world thread mutates; the compute pool gets read-only `Arc` clones.
     partials: BTreeMap<ChunkPos, Arc<GeneratedChunk>>,
-    /// 每个区块累计的地物写，按世界线程收到结果的顺序（`TaskId` 升序）追加；
-    /// 每条都带来源中心下标，完工组装时按固定先后合，与追加顺序无关。
-    /// Per-chunk feature writes, appended in the order the world thread receives
-    /// results (ascending `TaskId`); each carries its source center index and
-    /// assembly merges in a fixed order, independent of append order.
+    /// 每个区块最近一次 `features` 交回的地物写（九个来源各一组）；每组都带来源
+    /// 中心下标，完工组装时按固定先后合。
+    /// Per-chunk feature writes from the chunk's latest `features` result (one
+    /// group per source center); each carries its source center index and
+    /// assembly merges in a fixed order.
     feature_deltas: BTreeMap<ChunkPos, Vec<FeatureWrites>>,
     /// `light` 阶段算出的生成期光照，按区块存；完工组装时装进交付盒子并清掉。
     /// Generation-time light from the `light` stage, per chunk; installed into
@@ -2641,25 +2641,31 @@ impl DirectorHost {
     }
 
     /// 合并一次生成结果：`terrain` 的 CARVERS 快照进缓存（不可变 `Arc`，不改
-    /// 已有的那份）；地物写按 `TaskId` 顺序追加到目标区块的增量表。
-    /// `compute_event` 已按 `TaskId` 升序、内联路径也在同一世界线程调用，所以
-    /// 追加顺序确定；完工时 `assemble_feature_column` 按来源的固定先后合，结果与
-    /// 追加顺序无关。
+    /// 已有的那份）；`features` 交回的地物写换掉这个区块原来的那份。
+    ///
+    /// 一次 `features` 交回的就是本区块完工需要的全部写（九个来源各一组），所以是
+    /// 换掉而不是追加：区块在地物之后被取消、票又在 Director 忘掉它之前回来时，
+    /// `features` 会再跑一遍，追加的话每个来源就有两组，`PostProcessing` 标记和
+    /// 结构实体（远古守卫者、村民）都会翻倍。完工时 `assemble_feature_column` 按来源
+    /// 的固定先后合。
     ///
     /// Merge one generation result: cache the `terrain` CARVERS snapshot as an
-    /// immutable `Arc` (never mutate an existing snapshot) and append feature
-    /// writes to each target chunk's list in `TaskId` order. `compute_event`
-    /// calls this in ascending `TaskId` order; `assemble_feature_column` merges
-    /// by fixed source order at completion, so the result is order-independent.
+    /// immutable `Arc` (never mutate an existing snapshot) and replace the
+    /// chunk's feature writes with the ones `features` returned.
+    ///
+    /// One `features` result is the complete write set the chunk needs at
+    /// assembly (one group per source center), so it replaces instead of
+    /// appending: when a chunk is cancelled after features and its ticket returns
+    /// before the Director forgets it, `features` runs again, and appending would
+    /// leave two groups per source, doubling `PostProcessing` marks and structure
+    /// entities (elder guardians, villagers). `assemble_feature_column` merges by
+    /// fixed source order at completion.
     fn merge_generated(&mut self, pos: ChunkPos, output: &GenerateOutput) {
         if let Some(terrain) = &output.terrain {
             self.partials.insert(pos, Arc::clone(terrain));
         }
         for (target, deltas) in &output.deltas {
-            self.feature_deltas
-                .entry(*target)
-                .or_default()
-                .extend_from_slice(deltas);
+            self.feature_deltas.insert(*target, deltas.clone());
         }
         if let Some(light) = &output.light {
             self.generated_light.insert(pos, light.clone());

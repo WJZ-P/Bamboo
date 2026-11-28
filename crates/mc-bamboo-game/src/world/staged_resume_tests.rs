@@ -556,3 +556,189 @@ fn survey_how_often_light_would_read_a_disk_neighbor() {
     }
     println!("threads -> (runs that read the disk snapshot, runs that regenerated): {tally:?}");
 }
+
+/// 种子 42 的海底神殿里有一只远古守卫者落在这个区块（结构件在 `features` 里放的实体）。
+/// A chunk of seed 42's ocean monument that holds an elder guardian (an entity a
+/// structure piece places during `features`).
+fn elder_chunk() -> ChunkPos {
+    ChunkPos::new(ELDER_CHUNK.0, ELDER_CHUNK.1)
+}
+
+const ELDER_CHUNK: (i32, i32) = (48, -13);
+
+fn structure_config() -> WorldGenConfig {
+    WorldGenConfig {
+        seed: 42,
+        level_type: LevelType::Normal,
+        generate_structures: true,
+        ..WorldGenConfig::default()
+    }
+}
+
+fn structure_world(
+    hook: Box<dyn Fn(ChunkStatus, ChunkPos) + Send + Sync>,
+) -> (World, crate::inbound::InboundSender) {
+    let (inbox, receiver) = crate::inbound::channel();
+    let config = WorldConfig {
+        view_distance: 3,
+        world_gen: structure_config(),
+        chunk_worker_threads: 4,
+        island_dead_timeout: Duration::from_secs(300),
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(config, receiver);
+    disable_random_ticks(&mut world);
+    world.master.host.set_generator(Arc::new(HookedGenerator {
+        inner: OverworldGenerator::new(structure_config()),
+        hook,
+    }));
+    (world, inbox)
+}
+
+/// 撤票再马上要回来：`Light` 任务还在计算池里跑的时候撤掉票，几刻之后票回来，
+/// 区块从头再生成一遍；被取消的那个任务随后才把它的半成品盒子交回来。
+/// 返回交付之后的世界。
+///
+/// Drop the ticket while the `Light` task is still running in the pool and bring
+/// it back a few ticks later: the chunk regenerates from scratch, and only then
+/// does the cancelled task hand its half-built box back. Returns the world after
+/// delivery.
+fn request_again_after_features(
+    pos: ChunkPos,
+    dir: Option<&WorldDir>,
+) -> (World, crate::inbound::InboundSender) {
+    let gates = Arc::new(Gates::default());
+    let hook = {
+        let gates = Arc::clone(&gates);
+        Box::new(move |stage, at| {
+            if at == pos && stage == ChunkStatus::Light {
+                gates.fresh_light_started.store(true, Ordering::SeqCst);
+                gates.wait(&gates.release_fresh);
+            }
+        })
+    };
+    let (mut world, inbox) = structure_world(hook);
+    if let Some(dir) = dir {
+        world.master.host.set_io(ChunkIo::open(dir).unwrap());
+    }
+    // 票在收回延迟之内回来，Director 还没忘掉这个位置。
+    // The ticket returns within the reclaim delay, before the Director forgets the chunk.
+    world.master.host.set_reclaim_delay(1_000_000);
+    world.load_chunks_unpaced(&[pos], FULL_CHUNK_LEVEL);
+    tick_until(&mut world, "features reaching the world thread", |world| {
+        gates.fresh_light_started.load(Ordering::SeqCst)
+            && world.master.host.generation_leftovers()[1].contains(&pos)
+    });
+    world.apply_ticket(TicketOp::Remove {
+        ty: TicketType::PlayerLoading,
+        pos,
+        level: FULL_CHUNK_LEVEL,
+    });
+    for _ in 0..3 {
+        let _ = world.tick();
+        world.master.host.flush_io();
+    }
+    assert!(!world.is_chunk_loaded(pos));
+    world.load_chunks_unpaced(&[pos], FULL_CHUNK_LEVEL);
+    for _ in 0..3 {
+        let _ = world.tick();
+        world.master.host.flush_io();
+    }
+    gates.release_fresh.store(true, Ordering::SeqCst);
+    wait_full_batch(&mut world, 4, &[pos]);
+    assert!(!gates.timed_out.load(Ordering::SeqCst));
+    (world, inbox)
+}
+
+fn uninterrupted(pos: ChunkPos) -> Delivered {
+    let (mut world, _inbox) = structure_world(Box::new(|_, _| {}));
+    load_full_batch(&mut world, 4, &[pos]);
+    delivered(&mut world, pos)
+}
+
+/// 地物已经交回世界线程、区块还没组装时撤票再马上要回来：区块从头再生成一遍，
+/// 交付的内容必须和没被打断时一样（结构实体、`PostProcessing` 标记都不能翻倍）。
+///
+/// Dropping the ticket after `features` reached the world thread but before
+/// assembly, then asking for the chunk again at once: the chunk regenerates from
+/// scratch and must be delivered exactly like an uninterrupted one (structure
+/// entities and `PostProcessing` marks must not double).
+#[test]
+fn a_chunk_requested_again_after_its_features_is_delivered_once() {
+    let _serial = one_at_a_time();
+    let pos = elder_chunk();
+    let want = uninterrupted(pos);
+    assert!(
+        want.entities > 0,
+        "the sample chunk must hold a structure entity"
+    );
+    let (mut world, _inbox) = request_again_after_features(pos, None);
+    let have = delivered(&mut world, pos);
+    let diff = difference_list(&[("requested again", &want, &have)]);
+    assert!(
+        diff.is_empty(),
+        "a chunk requested again differs from an uninterrupted one: {diff}"
+    );
+}
+
+/// 被取消的任务晚回来的半成品盒子会被停放在一个已经重新生成并交付的位置上（要到
+/// 这个区块下一次存盘才清掉）。这时关服，盘上留下的必须是交付的那个完工区块，不是
+/// 停放的半成品。
+///
+/// The half-built box a cancelled task returns late is parked for a position that
+/// was regenerated and delivered meanwhile (it stays until that chunk's next
+/// save). A shutdown at that point must leave the delivered, finished chunk on
+/// disk, not the parked half-built one.
+#[test]
+fn a_cancelled_tasks_late_box_does_not_replace_the_delivered_chunk_on_disk() {
+    let _serial = one_at_a_time();
+    let pos = elder_chunk();
+    let temp = super::super::tests::D6TempDir::new("staged-late-box");
+    let dir = WorldDir::new(&temp.0);
+    dir.create_layout().unwrap();
+    let (mut world, _inbox) = request_again_after_features(pos, Some(&dir));
+    let want = delivered(&mut world, pos);
+    let parked = world.master.host.parked_count();
+    world.master.host.shutdown(&mut world.islands);
+    world.master.host.flush_io();
+    drop(world);
+
+    let region = dir.region_dir();
+    let name = format!("r.{}.{}.mca", pos.x >> 5, pos.z >> 5);
+    let mut file = RegionFile::open(region.join(name), &region, RegionCompression::Zlib).unwrap();
+    let bytes = file
+        .read(pos, 64 << 20)
+        .unwrap()
+        .expect("the delivered chunk was saved");
+    let (_, mut entries) =
+        mc_bamboo_nbt::read_named(&bytes, mc_bamboo_nbt::Accounter::uncompressed_quota()).unwrap();
+    entries.retain(|(key, _)| key != "LastUpdate" && key != "InhabitedTime");
+    let mut on_disk = Vec::new();
+    Tag::Compound(entries).write_named("", &mut on_disk);
+    let status = |bytes: &[u8]| {
+        mc_bamboo_nbt::read_named(bytes, mc_bamboo_nbt::Accounter::uncompressed_quota())
+            .ok()
+            .and_then(|(_, entries)| {
+                entries.into_iter().find_map(|(key, value)| match value {
+                    Tag::String(status) if key == "Status" => Some(status),
+                    _ => None,
+                })
+            })
+    };
+    println!(
+        "boxes parked while the chunk was loaded: {parked}; Status delivered {:?}, on disk {:?}",
+        status(&want.nbt),
+        status(&on_disk)
+    );
+    assert!(
+        on_disk == want.nbt,
+        "the chunk on disk is not the delivered chunk ({} vs {} bytes, {parked} parked)",
+        on_disk.len(),
+        want.nbt.len()
+    );
+    assert_eq!(
+        status(&on_disk).as_deref(),
+        Some("minecraft:full"),
+        "the chunk on disk must be the finished one"
+    );
+}
