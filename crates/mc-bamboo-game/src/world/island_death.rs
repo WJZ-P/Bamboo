@@ -257,11 +257,12 @@ impl World {
             return;
         }
         // 它拿着的区块（计划 5.6.3）：Director 记在它名下的、派出时还没回执的、以及
-        // 收回信还在邮筒里没取的。现在就算：家岛马上换成同编号的新岛，以后再按编号查会
+        // 收回信还在邮筒里没取的（交付信也还在邮筒里的不算：盒子在主控手里）。现在就算：家岛马上换成同编号的新岛，以后再按编号查会
         // 把新岛的区块算进来。
         // Its chunks (plan 5.6.3): those the Director records under it, those
         // not yet acknowledged at dispatch, and those whose reclaim letter is
-        // still posted. Worked out now: home is replaced by a new island with
+        // still posted (unless their delivery is still posted too: the master
+        // holds that box). Worked out now: home is replaced by a new island with
         // the same id at once, and a later lookup by id would include its chunks.
         let chunks = self.chunks_of_dead(id);
         // 家岛要换一个空的：先给空白岛重发全局快照。
@@ -415,7 +416,7 @@ impl World {
         if let Some(away) = self.islands.away(id) {
             chunks.extend(away.unacked.iter().copied());
         }
-        chunks.extend(self.master.host.posted_reclaims(id));
+        chunks.extend(self.master.host.reclaims_held_by(id));
         chunks.retain(|&pos| director.owner_at(pos).is_some_and(owner_is_held));
         chunks.into_iter().collect()
     }

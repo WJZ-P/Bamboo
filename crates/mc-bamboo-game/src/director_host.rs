@@ -1090,6 +1090,35 @@ impl DirectorHost {
             .collect()
     }
 
+    /// 岛 `id` 被判死时，收回信还在邮筒里、盒子却真在它手里的位置：[`Self::posted_reclaims`]
+    /// 去掉同一个邮筒里交付信也还没取走的那些。岛不在的时候交付信同样攒在邮筒里，这种
+    /// 位置的盒子在主控手里、从没进过那个岛，不算丢；两封信都留着，同编号的新岛收信时
+    /// 把盒子原样退回（和平常「盒子还没交付就要收回」一样），Director 照常存。
+    ///
+    /// Positions whose reclaim is still posted to island `id` while the box
+    /// really is in its hands, for when it is declared dead:
+    /// [`Self::posted_reclaims`] minus those whose delivery is also still in
+    /// the same postbox. Deliveries pile up there too while the island is
+    /// away; such a box is in the master's hands and never entered the island,
+    /// so it is not lost. Both letters stay, the next island with this id
+    /// hands the box straight back (like any box reclaimed before delivery)
+    /// and the Director saves it as usual.
+    pub(crate) fn reclaims_held_by(&self, id: RegionId) -> Vec<ChunkPos> {
+        let undelivered: HashSet<ChunkPos> = self
+            .posts
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|letter| match letter {
+                Posted::Deliver { pos, .. } => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        let mut held = self.posted_reclaims(id);
+        held.retain(|pos| !undelivered.contains(pos));
+        held
+    }
+
     /// 邮筒里投给 `id` 的信件数（测试用）。
     #[cfg(test)]
     pub(crate) fn posted_to(&self, id: RegionId) -> usize {

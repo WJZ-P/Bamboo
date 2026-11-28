@@ -162,30 +162,26 @@ fn shutdown_with_a_deferred_split_still_saves_every_chunk() {
 }
 
 /// 岛卡死期间投给它、它没取走的盒子，又因为票撤了被要求收回（交付信和收回信都还在主控
-/// 的邮筒里）：判死以后这个区块不能变成没人管的孤儿。现在判死把它当成「在死岛手里」，
+/// 的邮筒里）：判死以后这个区块不能变成没人管的孤儿。以前判死把它当成「在死岛手里」，
 /// 删掉 Director 的记录和收回信，却留下交付信；同编号的新岛建出来以后把这个盒子收进
 /// `Region`，Director 里没有它的记录，从此不收回、不存盘，一直按当时的档位 tick。
 ///
-/// 修法在 `world/island_death.rs` 的 `chunks_of_dead` 和 `director_host.rs` 的
-/// `lose_chunks` / `posted_reclaims`（别的队员在改，这里只留复现）：邮筒里交付信还没取走
-/// 的位置不算死岛拿着的（盒子在主控手里），交付信和收回信都留着，同编号的新岛收信时
-/// 把盒子原样退回（`return_pending_deliveries`），和平常「盒子还没交付就要收回」一样。
+/// 现在邮筒里交付信还没取走的位置不算死岛拿着的（盒子在主控手里，
+/// `DirectorHost::reclaims_held_by`）：交付信和收回信都留着，同编号的新岛收信时把盒子
+/// 原样退回（`return_pending_deliveries`），和平常「盒子还没交付就要收回」一样。
 ///
 /// A box posted to an island while it was stuck and never taken, then asked
 /// back because its ticket went away (both the delivery and the reclaim are
 /// still in the master's postbox): after the death this chunk must not become
-/// an orphan. Today the verdict treats it as held by the dead island, removes
-/// the Director's record and the reclaim, but keeps the delivery; the new
-/// island with the same id then takes the box into its `Region` with no
-/// record in the Director, so it is never reclaimed or saved and keeps
-/// ticking at its old level. The fix belongs in `chunks_of_dead`
-/// (`world/island_death.rs`) and `lose_chunks` / `posted_reclaims`
-/// (`director_host.rs`), which others are changing; this only reproduces it:
-/// a position whose delivery is still posted is not in the dead island's
-/// hands, so both letters should stay and the new island hands the box back
+/// an orphan. The verdict used to treat it as held by the dead island, remove
+/// the Director's record and the reclaim, but keep the delivery; the new
+/// island with the same id then took the box into its `Region` with no
+/// record in the Director, so it was never reclaimed or saved and kept
+/// ticking at its old level. Now a position whose delivery is still posted is
+/// not in the dead island's hands (`DirectorHost::reclaims_held_by`): both
+/// letters stay and the new island hands the box back
 /// (`return_pending_deliveries`) like any box reclaimed before delivery.
 #[test]
-#[ignore = "known bug, see the review report: a posted box becomes an orphan chunk after an island death"]
 fn a_box_still_posted_to_a_dead_island_does_not_become_an_orphan_chunk() {
     bounded(|| {
         let mut scene = scene(331, 4);
