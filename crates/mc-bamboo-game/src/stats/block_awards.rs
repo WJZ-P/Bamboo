@@ -43,10 +43,7 @@ const USE_WITHOUT_ITEM_AWARDS: &[(u32, i32)] = &[
         blocks::BREWING_STAND,
         custom_stat::INTERACT_WITH_BREWINGSTAND,
     ),
-    (
-        blocks::STONECUTTER,
-        custom_stat::INTERACT_WITH_STONECUTTER,
-    ),
+    (blocks::STONECUTTER, custom_stat::INTERACT_WITH_STONECUTTER),
     (
         blocks::SMITHING_TABLE,
         custom_stat::INTERACT_WITH_SMITHING_TABLE,
@@ -110,10 +107,7 @@ mod tests {
                 blocks::BREWING_STAND,
                 custom_stat::INTERACT_WITH_BREWINGSTAND,
             ),
-            (
-                blocks::STONECUTTER,
-                custom_stat::INTERACT_WITH_STONECUTTER,
-            ),
+            (blocks::STONECUTTER, custom_stat::INTERACT_WITH_STONECUTTER),
             (
                 blocks::SMITHING_TABLE,
                 custom_stat::INTERACT_WITH_SMITHING_TABLE,
