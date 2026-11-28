@@ -228,6 +228,31 @@ fn decode_scheduled(
     serde_json::from_str(&text).map_err(|error| format!("bad oracle JSON {text:?}: {error}"))
 }
 
+/// NBT 复合标签是无序 map：按键比较值，忽略键的物理顺序。存档格式对拍要按语义比，
+/// 不能直接用 `Tag` 的 `PartialEq`（它把 Compound 当有序序列）；官方 `CompoundTag`
+/// 的键顺序由内部 map 的迭代决定，逐字节追它没有意义。
+///
+/// NBT compounds are unordered maps: compare values by key and ignore physical
+/// key order. The saved-data check is semantic, not `Tag`'s `PartialEq` (which
+/// treats a Compound as an ordered sequence); the official `CompoundTag` orders
+/// keys by its internal map iteration, so byte-exact key order is meaningless.
+fn nbt_semantic_eq(a: &Tag, b: &Tag) -> bool {
+    match (a, b) {
+        (Tag::Compound(a), Tag::Compound(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(key, value)| {
+                    b.iter()
+                        .find(|(other, _)| other == key)
+                        .is_some_and(|(_, other)| nbt_semantic_eq(value, other))
+                })
+        }
+        (Tag::List(a), Tag::List(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| nbt_semantic_eq(x, y))
+        }
+        _ => a == b,
+    }
+}
+
 /// scheduled_events.dat 双向对拍：官方解码 Bamboo 写出的文件、Bamboo 读回官方
 /// 写出的文件，逐字段核对。
 ///
@@ -269,12 +294,13 @@ fn check_scheduled_events(java: &str, dir: &Path) -> Result<(), String> {
         }
     }
 
-    // Bamboo 读回官方写出的文件、再写回，形状必须逐字段一致。
-    // Bamboo reads the official file back and re-encodes it; shapes must match.
+    // Bamboo 读回官方写出的文件、再写回，内容必须逐字段一致（键顺序无关）。
+    // Bamboo reads the official file back and re-encodes it; contents must match
+    // field by field, ignoring key order.
     let official = read_saved_data_at(&official_path)
         .ok_or("official scheduled_events.dat missing or unreadable")?;
     let round_trip = mc_bamboo_game::scheduled_events_round_trip(&official);
-    if round_trip != official {
+    if !nbt_semantic_eq(&round_trip, &official) {
         return Err(format!(
             "official -> Bamboo scheduled_events.dat round-trip differs: {official:?} vs {round_trip:?}"
         ));
