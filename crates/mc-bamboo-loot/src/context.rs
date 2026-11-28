@@ -150,7 +150,11 @@ pub struct EntityView {
     /// `tickCount`，`periodic_tick` 谓词用。
     pub tick_count: Option<i32>,
     pub vehicle: Option<Box<EntityView>>,
-    pub passenger: Option<Box<EntityView>>,
+    /// `Entity.getPassengers()` 的完整名单，顺序和官方一致；`PassengerPredicate` 逐个试。
+    ///
+    /// The full `Entity.getPassengers()` list in vanilla order; `PassengerPredicate`
+    /// tries every entry.
+    pub passengers: Vec<EntityView>,
     pub targeted_entity: Option<Box<EntityView>>,
     /// `AbstractCubeMob.getSize()`。
     pub cube_mob_size: Option<i32>,

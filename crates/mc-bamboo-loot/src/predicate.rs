@@ -1429,14 +1429,18 @@ impl EntityPredicate {
             return Ok(false);
         }
         if let Some(passenger) = &self.passenger {
-            // 官方遍历所有乘客，任一匹配就通过；本实现只建模第一个乘客。
-            let matches = match entity.passenger.as_deref() {
-                Some(passenger_entity) => {
-                    passenger.matches(context, position, Some(passenger_entity))?
+            // 官方 `PassengerPredicate.matches` 遍历 `entity.getPassengers()` 的全部乘客，
+            // 任一匹配就通过；空名单直接判假。
+            // Official `PassengerPredicate.matches` walks every `entity.getPassengers()`;
+            // any match passes and an empty list is false.
+            let mut matched = false;
+            for candidate in &entity.passengers {
+                if passenger.matches(context, position, Some(candidate))? {
+                    matched = true;
+                    break;
                 }
-                None => false,
-            };
-            if !matches {
+            }
+            if !matched {
                 return Ok(false);
             }
         }

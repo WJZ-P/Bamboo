@@ -13,7 +13,7 @@
 use mc_bamboo_advancements::AdvancementTree;
 use mc_bamboo_blocks::{
     BlockState, CollisionContext, PistonMoving, ShulkerBoxEntity,
-    entity::{KindPublic, KindState},
+    entity::{FIRST_ENTITY_ID, KindPublic, KindState},
     shape::block_collision_boxes,
     state::LIT,
 };
@@ -39,9 +39,10 @@ use crate::{
     region::Region,
 };
 
-/// 载具链最多跟几层；官方没有上限，实体骑乘本身不会成环。
+/// 载具链和乘客链最多各跟几层；官方没有上限，实体骑乘本身不会成环。
 ///
-/// How many vehicle links are followed. Vanilla has no limit; riding never forms a cycle.
+/// How many vehicle and passenger links are followed. Vanilla has no limit; riding
+/// never forms a cycle.
 const MAX_VEHICLE_DEPTH: usize = 4;
 
 /// 对一个内联谓词求值。`tag` 是命令里写的 SNBT 值。
@@ -130,6 +131,31 @@ pub(crate) fn entity_view(region: &Region, target: Target, depth: usize) -> Opti
     // The `minecraft:slots` sub-predicate queries `SlotProvider.getSlot` per id.
     view.slots = crate::command::slots::entity_slots(region, target);
     Some(view)
+}
+
+/// 官方 `PassengerPredicate` 看的是 `Entity.getPassengers()` 的完整名单。乘客可能是
+/// 玩家（ID 小于 `FIRST_ENTITY_ID`）或非玩家实体，逐个按目标建出完整视角；载具链和
+/// 乘客链共用同一个深度上限，骑乘树里万一成环也不会无限递归。
+///
+/// Official `PassengerPredicate` reads the full `Entity.getPassengers()` list. A
+/// passenger is either a player (id below `FIRST_ENTITY_ID`) or a world entity; each is
+/// turned into a full view. Vehicle and passenger chains share one depth cap so a
+/// cyclic riding tree cannot recurse forever.
+fn passenger_views(region: &Region, uid: i32, depth: usize) -> Vec<EntityView> {
+    if depth >= MAX_VEHICLE_DEPTH {
+        return Vec::new();
+    }
+    crate::riding::passengers(region, uid)
+        .into_iter()
+        .filter_map(|passenger| {
+            let target = if passenger < FIRST_ENTITY_ID {
+                Target::Player(crate::inbound::PlayerId(passenger))
+            } else {
+                Target::World(passenger)
+            };
+            entity_view(region, target, depth + 1)
+        })
+        .collect()
 }
 
 fn game_mode_name(mode: GameMode) -> &'static str {
@@ -303,6 +329,7 @@ fn world_entity_view(region: &Region, uid: i32, depth: usize) -> Option<EntityVi
     {
         view.vehicle = world_entity_view(region, vehicle, depth + 1).map(Box::new);
     }
+    view.passengers = passenger_views(region, uid, depth);
     Some(view)
 }
 
