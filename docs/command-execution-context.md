@@ -105,11 +105,12 @@ Context {
   分支数发，且不执行链尾命令。
 - `store result|success`：`result` 是链尾命令的返回值，`success` 是
   「成功执行的分支数」（官方 `CommandResultCallback`）。Bamboo 的动作返回
-  `Result<(), CommandFail>`，所以 `success` = 成功的分支数，`result` 先固定为
-  该次数（官方很多命令的返回值就是成功次数）。`store score` 在链尾命令**全部
-  分支跑完**以后一次性写回目标分数；`store bossbar` 写 value/max；
+  `Result<(), CommandFail>`，所以 `success` = 成功的分支数；命令要给出真实返回值时
+  （`/trigger`、`/stopwatch query`）调 `feedback::set_result`，`execute` 在跑完所有分支后
+  取走它（官方每个分叉回调一次、最后一次写入赢），没给时回退到「成功为 1」。
+  `store score` 在链尾命令**全部分支跑完**以后一次性写回目标分数；`store bossbar` 写 value/max；
   `store block|entity|storage` 按 `NbtPath::get_mut` 把 `int` 结果写进路径，
-  和 `/data` 复用同一套数据源。
+  和 `/data` 复用同一套数据源。失败分支的 `onFailure()` 写 0 还没建模。
 - `run` 的结果回传：链尾每个分支的动作照常发自己的成功/失败反馈，
   执行器把它折算成 `(result, success)` 交给最近一层 `store`；没有 `store` 时丢弃。
   链上没有 `run` 时整条命令不执行（`command.unknown.command`）。
@@ -125,7 +126,7 @@ Context {
 ## 6. 对拍
 
 `tools/mc-bamboo-vanilla execute-oracle` 用官方 `Commands.performCommand`
-在假世界里跑 185 条命令（`/execute`、`/data`、`/effect`）；假世界补全了 `ServerLevel` 的实体 getter、
+在假世界里跑 189 条命令（`/execute`、`/data`、`/effect`、`/trigger`、`if predicate` 乘客题）；假世界补全了 `ServerLevel` 的实体 getter、
 `ChunkMap` 和真正的牛实体，所以 `as @e[type=cow]`、`at @e`、`if entity @e[...]`
 真的会选出牛并分叉；`execute summon` / `location_check.structures` 需要的实体管理器和
 `structureManager()` 也在假世界里补了桩。记录：
@@ -157,3 +158,12 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
 - 常见的方块实体类型（箱子、木桶、告示牌、讲台、熔炉类、漏斗、发射器、投掷器等）
   已接游戏层运行时表和 `archive::create_block_entity` 工厂；未建模的存档键仍报
   `command.failed`，不静默丢掉。完整清单见 `docs/data-block-entities.md`。
+- 文本组件 `nbt` 已按官方 `NbtContents` 接上 `block` / `entity` / `storage` 三种数据源、
+  `NbtPath` 求值和 `interpret` / `plain` / `separator`（`command/nbt_visitor.rs` 是
+  `TextComponentTagVisitor("")` 的等价实现）。已知差异：Bamboo 没有玩家存档 NBT，
+  `entity` 来源指向玩家时返回空文本；复合标签键序按 Bamboo 插入顺序，官方 `CompoundTag`
+  是 HashMap 哈希序，多键复合标签的显示顺序可能不同。
+- 实体谓词的大档按官方 `PREDICATE_TYPE_ORDER` 排，同档内仍用固定顺序（官方按
+  `parts` map 的 JSON 键序），只影响「先判假还是先报不支持」；乘客谓词已遍历
+  `Entity.getPassengers()` 全部乘客。玩家 NBT、`looking_at` 射线、`on_pos` /
+  `movement_affected_by_pos` / `is_in_water`、其它掉落路径的实体视角仍未给。

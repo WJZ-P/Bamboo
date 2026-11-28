@@ -1594,7 +1594,9 @@ WebView2 的渲染进程不算在内。
   选择器的 `scores=` 和 `team=` 能查计分板；`/scoreboard players` 和 `/team join|leave` 里的选择器也能选非玩家实体，记分板名字是它的 UUID，选不到实体报 `argument.entity.notfound.entity`。
   队伍规则接进了游戏逻辑：`friendlyFire` 关掉时同队玩家互相伤害不到（`ServerPlayer.hurtServer`、近战选目标、箭直接穿过队友，这几处同时也按 `pvp` 规则判；驯服的狼不打主人伤害不到的玩家）；`deathMessageVisibility` 照 `ServerPlayer.die` 决定玩家死亡消息发给谁（`always` 全服、`hideForOtherTeams` 只发给同队的其他人、`hideForOwnTeam` 只发给不在这一队的人、`never` 不发；死者自己的死亡界面不受影响，全局 `show_death_messages` 规则照旧先判）；`collisionRule` 照 `EntitySelector.pushableBy` 管生物推生物、推玩家和推矿车（矿车推实体原来就按它判）。`seeFriendlyInvisibles` 和 `nametagVisibility` 只有客户端用，随队伍包同步。
   `mc-bamboo-vanilla scoreboard-oracle java` 在官方假世界里跑整条命令和 `ServerPlayer.awardStat` / `resetStat` / `awardKillScore` / `Player.killedEntity`、`Entity.doTeamsAllowDamage`、`EntitySelector.pushableBy`，逐题比反馈和整张计分板。
-  已知限制：统计和击杀的加分先记在玩家身上，到这一刻玩家阶段的末尾才一起交给主控写计分板（官方当场写），数值一致，但同一刻里 `set_score` 包的先后可能和官方不同；目标如果在同一刻里晚于加分才创建，这一刻里更早的加分也会算进去。`killedByTeam.<颜色>` 只给死掉的玩家记：官方对被玩家杀死的生物也按 UUID 记一条，生物移除时再清掉，Bamboo 不记；`Scoreboard.entityRemoved`（非玩家实体死亡后清掉它的分数和队伍成员）还没有实现，死掉的生物会留在队伍名单里。爆炸（`ServerExplosion` 里的 `doTeamsAllowDamage`）、史莱姆 / 河豚 / 末影龙的同队判定和船的推挤还没有接队伍规则；长矛刺击不会像官方那样把队友从候选里去掉，只是伤害落不下去；玩家之间的推挤在客户端。死亡消息里的玩家名还没有套队伍的前后缀和颜色。`/trigger` 在 `execute store` 里的返回值没有单独对拍。
+  已知限制：统计和击杀的加分先记在玩家身上，到这一刻玩家阶段的末尾才一起交给主控写计分板（官方当场写），数值一致，但同一刻里 `set_score` 包的先后可能和官方不同；目标如果在同一刻里晚于加分才创建，这一刻里更早的加分也会算进去。`killedByTeam.<颜色>` 只给死掉的玩家记：官方对被玩家杀死的生物也按 UUID 记一条，生物移除时再清掉，Bamboo 不记；`Scoreboard.entityRemoved`（非玩家实体死亡后清掉它的分数和队伍成员）还没有实现，死掉的生物会留在队伍名单里。爆炸（`ServerExplosion` 里的 `doTeamsAllowDamage`）、史莱姆 / 河豚 / 末影龙的同队判定和船的推挤还没有接队伍规则；长矛刺击不会像官方那样把队友从候选里去掉，只是伤害落不下去；玩家之间的推挤在客户端。死亡消息里的玩家名还没有套队伍的前后缀和颜色。`/trigger` 的真实返回值（`add` / 无参是加分后的新分数，`set` 是写入值）经
+  `feedback::set_result` 交给 `execute store result`（官方 `CommandResultCallback`），`execute-oracle` 加了 3 道整命令对拍；
+  分叉链上「每个分支各回调一次、最后一次写入赢」由这个通道模拟，但失败分支的 `onFailure()` 写 0 还没建模。
 - 服务器管理命令：`/op`、`/deop`、`/ban`、`/ban-ip`、`/banlist`、`/pardon`、`/pardon-ip`、`/whitelist`、`/stop`、`/setidletimeout`、`/transfer`、`/version`。
   命令树（节点名、参数解析器和属性、`executable`、权限）和官方数据生成器的 `commands.json` 逐节点一致，`/version` 要等级 2、`/stop` 要等级 4，其余要等级 3。
   四份名单文件在服务器目录（命令行版是当前目录或 `--server-dir` 指定的目录，桌面版是 APP 数据目录的 `server/`）：`ops.json`、`banned-players.json`、`banned-ips.json`、`whitelist.json`。启动时读一次，命令改完按官方 `StoredUserList.save` 的字段顺序写回（pretty-printed JSON 数组）；Bamboo 先写临时文件再改名，比官方直接覆盖安全。世界线程只持有内存里的权威副本，写盘和 `/whitelist reload` 的读盘在连接层的专门线程上，世界线程不做 IO。
@@ -1638,11 +1640,13 @@ WebView2 的渲染进程不算在内。
   `getKnownMovement` / `fallDistance`、四格盔甲槽和最近一次 `Input` 按键位。
   `NbtPredicate` 按官方 `TagParser.LENIENT_CODEC` 也接受 JSON 对象形式（不只是 SNBT 字符串）。
   **还没给、问到仍让整次求值失败的**：玩家的 NBT、部分统计、`looking_at` 射线、
-  `location_check.structures` 的结构标签（没从官方导出）；生物死亡、钓鱼等其它掉落路径的实体视角
-  没有补这些新字段（问到 NBT、玩家或积分板时仍报不支持）。
+  `location_check.structures` 的结构标签（没从官方导出）、`on_pos` / `movement_affected_by_pos` /
+  `is_in_water`；生物死亡、钓鱼等其它掉落路径的实体视角没有补这些新字段（问到 NBT、玩家或积分板时仍报不支持）。
+  求值的大档按官方 `PREDICATE_TYPE_ORDER` 排（载具 / 乘客 / 目标 / 闪电 / 玩家靠后，NBT 最后），
+  但**同档内仍用固定顺序**，官方按 `parts` map 的 JSON 键序；真假不受影响，只影响「先判假还是先报不支持」。
   `execute-oracle` 里 66 条 `if predicate` 整命令（实体类型、效果、NBT、队伍、闪电、玩家、`entity_scores`、
-  流体、群系、结构、`slots`）和官方逐条一致。
-  随机序列不存档，也没有 `salt`、`includeWorldSeed`、`includeSequenceId` 开关（默认 salt 0，后两项都开）。掉落不查物品的功能开关（`isItemEnabled`）。乘客谓词只看第一个乘客。
+  流体、群系、结构、`slots`）和官方逐条一致，另加了一道乘客谓词整命令。
+  随机序列不存档，也没有 `salt`、`includeWorldSeed`、`includeSequenceId` 开关（默认 salt 0，后两项都开）。掉落不查物品的功能开关（`isItemEnabled`）。乘客谓词现在遍历 `Entity.getPassengers()` 的全部乘客（`EntityView::passengers` 由骑乘树填满），`execute-oracle` 加了一道乘客谓词整命令。
 - 工作台（含玩家物品栏里的 2×2）、合成器、切石机、锻造台、熔炉、高炉、烟熏炉、酿造台、织布机、
   砂轮、附魔台、铁砧和制图台已经接上菜单。
   合成、烧炼、切石、锻造、酿造、织布和砂轮会查配方或组件。纹饰、染色、药水、烟花、书复制、修复、盾牌装饰、
