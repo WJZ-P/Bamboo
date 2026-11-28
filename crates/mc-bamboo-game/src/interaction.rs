@@ -1616,6 +1616,13 @@ fn use_held_item(
     if let Some(gained) = outcome.gained.clone() {
         inventory::give_or_drop(region, id, gained);
     }
+    // 官方在 `useWithoutItem` 里给这次方块交互记对应的 `custom` 统计。
+    // Vanilla awards the matching `custom` stat inside `useWithoutItem` for this use.
+    if outcome.used_without_item && outcome.result.consumes_action() {
+        if let Some(state) = region.chunks.block(packet.pos) {
+            crate::stats::block_awards::award(region, id, state);
+        }
+    }
     // 官方在 `useWithoutItem` 里直接调 `player.openMenu`，菜单包先于挥手。
     if outcome.used_without_item && !menu::open_block(region, id, packet.pos) {
         lectern::open(region, id, packet.pos);

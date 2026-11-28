@@ -445,3 +445,46 @@ fn placing_a_block_counts_the_item_as_used() {
         1
     );
 }
+
+/// 空手右键工作台：官方 `CraftingTableBlock.useWithoutItem` 里
+/// `awardStat(Stats.INTERACT_WITH_CRAFTING_TABLE)`，只记这一项，不记音符盒的 `PLAY`。
+///
+/// Empty-hand right click on a crafting table: vanilla's
+/// `CraftingTableBlock.useWithoutItem` calls
+/// `awardStat(Stats.INTERACT_WITH_CRAFTING_TABLE)`, and only that stat (not the
+/// note block's `PLAY_NOTEBLOCK`).
+#[test]
+fn using_a_crafting_table_awards_its_interaction_stat() {
+    use mc_bamboo_core::{Direction, Hand};
+    use mc_bamboo_protocol::packet::play::PlayRequest;
+
+    let (mut server, client) = settled_survival();
+    let feet = mc_bamboo_core::BlockPos::containing(server.player(&client).position());
+    let pos = mc_bamboo_core::BlockPos::new(feet.x + 2, feet.y - 1, feet.z);
+    server.set_block(pos, mc_bamboo_data::blocks::CRAFTING_TABLE);
+    server.request(
+        &client,
+        PlayRequest::UseItemOn {
+            hand: Hand::Main,
+            pos,
+            face: Direction::Up,
+            cursor: (0.5, 1.0, 0.5),
+            inside: false,
+            world_border_hit: false,
+            sequence: 1,
+        },
+    );
+    server.tick();
+    assert_eq!(
+        custom_of(
+            &mut server,
+            &client,
+            custom_stat::INTERACT_WITH_CRAFTING_TABLE
+        ),
+        1
+    );
+    assert_eq!(
+        custom_of(&mut server, &client, custom_stat::PLAY_NOTEBLOCK),
+        0
+    );
+}

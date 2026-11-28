@@ -198,6 +198,15 @@ pub(crate) fn on_sleep_in_bed(
         player
             .item_use_stats
             .reset_custom(custom_stat::TIME_SINCE_REST);
+        // `ServerPlayer.startSleepInBed` 成功躺下时 `awardStat(bedBlock.getSleptInBedStatType())`：
+        // Bamboo 只建模普通床，记 `SLEEP_IN_BED`（稻草床的 `SLEEP_IN_STRAW_BED` 还没建模）。
+        //
+        // `ServerPlayer.startSleepInBed` awards `bedBlock.getSleptInBedStatType()` on
+        // success: Bamboo models only the regular bed, so this is `SLEEP_IN_BED`
+        // (`SLEEP_IN_STRAW_BED` for a straw bed is not modelled yet).
+        player
+            .item_use_stats
+            .award_custom(custom_stat::SLEEP_IN_BED, 1);
         let now = region.tick;
         crate::movement::teleport(
             player,
@@ -482,5 +491,13 @@ mod tests {
         on_sleep_in_bed(&mut region, ID, BlockPos::new(8, 64, 8), false, None);
         assert!(region.players[&ID].sleep.is_some());
         assert_eq!(region.players[&ID].time_since_rest(), 0);
+        // `startSleepInBed` 成功同时 `awardStat(getSleptInBedStatType())`。
+        // A successful `startSleepInBed` also awards `getSleptInBedStatType()`.
+        assert_eq!(
+            region.players[&ID]
+                .item_use_stats
+                .custom(custom_stat::SLEEP_IN_BED),
+            1
+        );
     }
 }
