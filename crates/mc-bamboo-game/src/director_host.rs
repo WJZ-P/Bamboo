@@ -4070,4 +4070,259 @@ mod tests {
         assert_eq!(seen[0], ORIGIN, "最近的出生点区块必须先提交给 IO 线程");
         assert_eq!(seen[1], ChunkPos::new(3, 0), "其次按距离");
     }
+
+    // ---- D1：完工组装进计算池的生命周期测试 ----
+
+    /// 造一个改过方块、带指定盘上阶段的盒子，以及它的读盘容器字节。
+    ///
+    /// Build a column with an edited block and a given on-disk status, plus its
+    /// packed disk bytes.
+    fn disk_resume_column(pos: ChunkPos, status: ChunkStatus) -> (Box<RegionColumn>, Vec<u8>) {
+        use mc_bamboo_data::blocks;
+
+        use crate::chunk_codec::{ChunkCodec, InlineCodec};
+        let mut column = RegionColumn::from_template();
+        column
+            .column_mut()
+            .chunk_mut()
+            .set_block(3, -60, 5, blocks::GLOWSTONE);
+        let mut archive = column.chunk_column().chunk().archive().clone();
+        archive.status = status;
+        column.set_archive(archive);
+        let packed = InlineCodec
+            .encode(pos, &column)
+            .expect("encode a disk column")
+            .pack();
+        (Box::new(column), packed)
+    }
+
+    /// 造一个「原盒子」：取消的组装回执必须把这盒子原样带回来。
+    ///
+    /// Build the "original box": a cancelled assembly reply must carry this box
+    /// back unchanged.
+    fn assemble_original_box() -> Box<RegionColumn> {
+        use mc_bamboo_data::blocks;
+        let mut column = RegionColumn::from_template();
+        column
+            .column_mut()
+            .chunk_mut()
+            .set_block(9, -59, 7, blocks::DIAMOND_BLOCK);
+        Box::new(column)
+    }
+
+    /// 把 7 张表按读盘续跑的样子填满，`restore_decoded_stage` 覆盖三个分支的
+    /// 输入；额外补一条空增量让 `disk_after_features` 走「合并 + 重建方块层」的路。
+    ///
+    /// Fill the seven tables like a disk resume; `restore_decoded_stage` covers
+    /// the three branches' inputs. Add one empty delta group so the
+    /// `disk_after_features` path takes its "merge + rebuild blocks" branch.
+    fn seed_resume_tables(
+        host: &mut DirectorHost,
+        pos: ChunkPos,
+        status: ChunkStatus,
+        seed: &RegionColumn,
+        packed: &[u8],
+    ) {
+        host.restore_decoded_stage(pos, status, seed, Some(packed));
+        host.feature_deltas.insert(pos, Vec::new());
+    }
+
+    /// 从一条回执里取出 `Assembled` 的盒子（成功和「取消带回原盒子」都走这个结果）。
+    ///
+    /// Take the `Assembled` box from one reply (both a successful assembly and
+    /// a cancelled-assembly box hand-back produce this result).
+    fn take_assembled(events: Vec<Event<Box<RegionColumn>>>) -> Box<RegionColumn> {
+        assert_eq!(events.len(), 1, "每个任务恰好回一次执");
+        let Event::TaskDone { result, .. } = events.into_iter().next().unwrap() else {
+            panic!("expected a TaskDone event");
+        };
+        let TaskResult::Assembled { column } = result else {
+            panic!("expected an Assembled result");
+        };
+        column
+    }
+
+    /// 起一个带 1 条计算线程、开关按参数设好的宿主。
+    ///
+    /// Build a host with one compute thread and the switch set as requested.
+    fn assemble_host(on: bool) -> DirectorHost {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        host.set_compute_threads(1);
+        host.set_assemble_in_pool(on);
+        host
+    }
+
+    /// 组装任务还在待办里就被取消：`cancel_compute` 直接删任务回「已取消」，
+    /// 恰好一次回执、原盒子原样带回，任务回来后 7 张表里没有残留。
+    ///
+    /// An assemble task cancelled while still in the backlog: `cancel_compute`
+    /// deletes it and replies "cancelled" immediately; exactly one reply, the
+    /// original box comes back unchanged, and no table residue after the reply.
+    #[test]
+    fn an_assemble_task_cancelled_in_the_backlog_replies_once() {
+        use mc_bamboo_data::blocks;
+
+        let pos = ORIGIN;
+        let (seed, packed) = disk_resume_column(pos, ChunkStatus::Features);
+        let mut host = assemble_host(true);
+        seed_resume_tables(&mut host, pos, ChunkStatus::Features, &seed, &packed);
+
+        let event = host.run_task(
+            11,
+            0,
+            Task::Assemble {
+                pos,
+                column: assemble_original_box(),
+            },
+        );
+        assert!(event.is_none(), "进池路径当场不回执");
+        assert_eq!(host.compute_backlog(), 1, "组装任务在待办里");
+        assert!(
+            host.assemble_table_residue(pos).is_empty(),
+            "派出时输入已一次全部移出"
+        );
+
+        host.cancel_compute(11);
+        let events = host.collect_compute(None);
+        let column = take_assembled(events);
+        assert_eq!(
+            column.chunk_column().chunk().block(9, -59, 7),
+            blocks::DIAMOND_BLOCK,
+            "取消的组装必须把原盒子原样带回"
+        );
+        assert_eq!(host.compute_in_flight(), 0, "取消后没有在途任务");
+        assert!(
+            host.assemble_table_residue(pos).is_empty(),
+            "回执之后表里没有残留"
+        );
+    }
+
+    /// 组装任务在途（已交给计算池）时区块被 `Forgot`：输入在任务手里，清表清不到
+    /// 它，组装结果仍完整（方块层重建、盘上状态抬到 Full）；回执后表里无残留。
+    ///
+    /// The chunk is forgotten while its assemble task is in flight in the pool:
+    /// the sweep cannot clear data the task owns, the assembled result stays
+    /// intact (blocks rebuilt, status bumped to Full), and no residue remains.
+    #[test]
+    fn a_forgotten_chunk_does_not_clear_in_flight_assemble_inputs() {
+        use mc_bamboo_data::blocks;
+
+        let pos = ORIGIN;
+        let (seed, packed) = disk_resume_column(pos, ChunkStatus::Features);
+        let mut host = assemble_host(true);
+        seed_resume_tables(&mut host, pos, ChunkStatus::Features, &seed, &packed);
+
+        let event = host.run_task(
+            12,
+            0,
+            Task::Assemble {
+                pos,
+                column: assemble_original_box(),
+            },
+        );
+        assert!(event.is_none(), "进池路径当场不回执");
+        host.submit_compute();
+        assert_eq!(host.compute_backlog(), 0, "任务已经交给池子");
+        host.region_message(RegionMessage::Forgot {
+            positions: vec![pos],
+        });
+
+        let events = host.collect_compute(Some(Duration::from_secs(10)));
+        let column = take_assembled(events);
+        assert_eq!(
+            column.chunk_column().chunk().block(3, -60, 5),
+            blocks::GLOWSTONE,
+            "Forgot 没能清掉任务手里的 CARVERS 快照，方块层照旧重建"
+        );
+        assert_eq!(
+            column.chunk_column().chunk().archive().status,
+            ChunkStatus::Full,
+            "完工状态抬到 Full"
+        );
+        assert_eq!(host.compute_in_flight(), 0, "回执收干净");
+        assert!(
+            host.assemble_table_residue(pos).is_empty(),
+            "Forgot 之后回执也不许把输入写回表里"
+        );
+    }
+
+    /// 组装成功回执之后，宿主 7 张表里不留这个位置的任何条目。
+    ///
+    /// After a successful assemble reply, none of the seven host tables holds
+    /// an entry for this position.
+    #[test]
+    fn an_assemble_reply_leaves_no_residue_in_host_tables() {
+        let pos = ORIGIN;
+        let (seed, packed) = disk_resume_column(pos, ChunkStatus::Light);
+        let mut host = assemble_host(true);
+        seed_resume_tables(&mut host, pos, ChunkStatus::Light, &seed, &packed);
+        assert!(
+            !host.assemble_table_residue(pos).is_empty(),
+            "前提：读盘续跑先填了表"
+        );
+
+        let event = host.run_task(
+            13,
+            0,
+            Task::Assemble {
+                pos,
+                column: assemble_original_box(),
+            },
+        );
+        assert!(event.is_none());
+        host.submit_compute();
+        let _ = take_assembled(host.collect_compute(Some(Duration::from_secs(10))));
+        assert!(
+            host.assemble_table_residue(pos).is_empty(),
+            "任务回来以后 7 张表都没有残留"
+        );
+    }
+
+    /// 读盘续跑的三个分支（`disk_saved_after_features`、`resumed_after_spawn`、
+    /// `disk_upper_bytes`）在开关开 / 关下结果逐字节相同。
+    ///
+    /// The three disk-resume branches (`disk_saved_after_features`,
+    /// `resumed_after_spawn`, `disk_upper_bytes`) produce byte-identical results
+    /// with the switch on and off.
+    #[test]
+    fn disk_resume_branches_match_with_assemble_in_pool_on_and_off() {
+        use crate::chunk_codec::{ChunkCodec, InlineCodec};
+
+        for status in [
+            ChunkStatus::Features,
+            ChunkStatus::Light,
+            ChunkStatus::Spawn,
+        ] {
+            let pos = ORIGIN;
+            let (seed, packed) = disk_resume_column(pos, status);
+
+            let run = |on: bool| -> Vec<u8> {
+                let mut host = assemble_host(on);
+                seed_resume_tables(&mut host, pos, status, &seed, &packed);
+                let event = host.run_task(
+                    14,
+                    0,
+                    Task::Assemble {
+                        pos,
+                        column: assemble_original_box(),
+                    },
+                );
+                let column = if on {
+                    assert!(event.is_none(), "进池路径当场不回执");
+                    host.submit_compute();
+                    take_assembled(host.collect_compute(Some(Duration::from_secs(10))))
+                } else {
+                    take_assembled(vec![event.expect("内联路径当场回执")])
+                };
+                InlineCodec
+                    .encode(pos, &column)
+                    .expect("encode assembled column")
+                    .pack()
+            };
+
+            let off = run(false);
+            let on = run(true);
+            assert_eq!(off, on, "status={status:?}：开关开 / 关的组装结果字节不同");
+        }
+    }
 }

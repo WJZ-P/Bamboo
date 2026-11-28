@@ -130,9 +130,23 @@ fn disk_contents(root: &std::path::Path) -> BTreeMap<(String, i32, i32), Vec<u8>
 }
 
 /// 一个覆盖生成、解析、序列化、停放、重新加载的场景，返回关服后盘上的内容。
-fn run_scenario(threads: usize, drive: IslandDrive) -> BTreeMap<(String, i32, i32), Vec<u8>> {
-    let tmp = TempWorld::new(&format!("scenario-{threads}-{drive:?}"));
+/// `assemble_in_pool` 打开缺省关闭的组装进池开关：磁盘字节必须和内联逐字节相同。
+///
+/// A scenario covering generation, decode, encode, parking and reload; returns
+/// the on-disk content after shutdown. `assemble_in_pool` opens the default-off
+/// switch; the disk bytes must be byte-identical to the inline path.
+fn run_scenario(
+    threads: usize,
+    drive: IslandDrive,
+    assemble_in_pool: bool,
+) -> BTreeMap<(String, i32, i32), Vec<u8>> {
+    let tmp = TempWorld::new(&format!("scenario-{threads}-{drive:?}-{assemble_in_pool}"));
     let mut server = Harness::new_loaded_with_save_threads_and_drive(2, &tmp.0, threads, drive);
+    server
+        .world
+        .master
+        .host
+        .set_assemble_in_pool(assemble_in_pool);
     server.set_reclaim_delay(1);
     assert_eq!(
         server.world.master.host.compute_in_flight(),
@@ -206,33 +220,40 @@ fn run_scenario(threads: usize, drive: IslandDrive) -> BTreeMap<(String, i32, i3
     disk_contents(&tmp.0)
 }
 
-/// 核心验收：内联执行器和 4 线程池各跑一遍同样的场景，盘上内容逐字节相同。
-/// 交付时刻可以不同（见模块文档），内容不能不同。齐步和分离两种驱动各跑一遍，
-/// 两种驱动之间也必须逐字节相同（分离只是交付晚一刻）。
+/// 核心验收：内联执行器、4 线程池、以及「4 线程池 + `assemble_in_pool`」各跑一遍
+/// 同样的场景，盘上内容逐字节相同。交付时刻可以不同（见模块文档），内容不能不同。
+/// 齐步和分离两种驱动各跑一遍，两种驱动之间也必须逐字节相同（分离只是交付晚一刻）。
 ///
-/// Inline vs. a 4-thread pool, under both the lockstep and the detached drive:
-/// the bytes on disk must match pairwise and across drives (detached only
-/// delivers one tick later).
+/// Core parity: inline executor, a 4-thread pool, and the same pool with
+/// `assemble_in_pool` on all run the same scenario; on-disk bytes must match.
+/// Delivery ticks may differ (see module docs), content may not. Both the
+/// lockstep and detached drives are covered and must match each other too
+/// (detached only delivers one tick later).
 #[test]
 fn inline_and_pool_produce_identical_worlds() {
     let mut worlds = Vec::new();
     for drive in [IslandDrive::Lockstep, IslandDrive::Detached] {
-        for threads in [0, 4] {
-            worlds.push(((drive, threads), run_scenario(threads, drive)));
+        for (threads, assemble_in_pool) in [(0, false), (4, false), (4, true)] {
+            worlds.push((
+                (drive, threads, assemble_in_pool),
+                run_scenario(threads, drive, assemble_in_pool),
+            ));
         }
     }
-    let ((_, _), reference) = &worlds[0];
+    let ((_, _, _), reference) = &worlds[0];
     assert!(!reference.is_empty(), "场景要写出区块");
-    for ((drive, threads), world) in &worlds[1..] {
+    for ((drive, threads, assemble_in_pool), world) in &worlds[1..] {
         assert_eq!(
             reference.keys().collect::<Vec<_>>(),
             world.keys().collect::<Vec<_>>(),
-            "{drive:?} / {threads} 线程：盘上的区块集合要和齐步内联相同"
+            "{drive:?} / {threads} 线程 / assemble_in_pool={assemble_in_pool}：\
+             盘上的区块集合要和齐步内联相同"
         );
         for (key, bytes) in reference {
             assert!(
                 world.get(key) == Some(bytes),
-                "{drive:?} / {threads} 线程：区块 {key:?} 的字节和齐步内联不同"
+                "{drive:?} / {threads} 线程 / assemble_in_pool={assemble_in_pool}：\
+                 区块 {key:?} 的字节和齐步内联不同"
             );
         }
     }

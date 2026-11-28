@@ -24,6 +24,12 @@
 //!
 //! `--full-only --dump-entities PATH` exports entity NBT from delivered, non-ticking chunks.
 //!
+//! `--assemble-in-pool` opens the default-off switch that moves final assembly
+//! into the compute pool; with it off the world-thread inline path is used.
+//!
+//! `--assemble-in-pool` 打开缺省关闭的「完工组装进计算池」开关；关着时组装内联在
+//! 世界线程上。
+//!
 //! `--terrain-mb 256 --feature-mb 64 --cache-idle-secs 0 --no-dependency-release
 //! --no-cold-tier` 复现本轮改动之前的缓存行为（256 MiB / 64 MiB、不按依赖释放、
 //! 不空闲释放、不压缩），用来做前后对比。
@@ -88,6 +94,11 @@ struct Options {
     /// S4 prototype switch: used with `--s0`; when on, the benchmark driver does
     /// subtick dispatch in each idle window.
     s4: bool,
+    /// 完工组装进计算池（缺省关）：和 `--s0` 一起用做逐字节与吞吐对照。
+    ///
+    /// Assemble-in-pool switch (off by default): combined with `--s0` for
+    /// byte-parity and throughput comparisons.
+    assemble_in_pool: bool,
     #[cfg(feature = "pipeline-bench")]
     s0: Option<pipeline_s0::Mode>,
     #[cfg(feature = "pipeline-bench")]
@@ -112,6 +123,7 @@ impl Options {
             dump_entities: None,
             full_only: false,
             s4: false,
+            assemble_in_pool: false,
             #[cfg(feature = "pipeline-bench")]
             s0: None,
             #[cfg(feature = "pipeline-bench")]
@@ -150,6 +162,7 @@ impl Options {
                 "--dump-entities" => options.dump_entities = Some(value().into()),
                 "--full-only" => options.full_only = true,
                 "--s4" => options.s4 = true,
+                "--assemble-in-pool" => options.assemble_in_pool = true,
                 #[cfg(feature = "pipeline-bench")]
                 "--paced-load-us" => options.paced_load_us = value().parse().expect("microseconds"),
                 #[cfg(feature = "pipeline-bench")]
@@ -388,6 +401,7 @@ fn main() {
                 reclaims: 0,
             },
             s4_subtick_dispatch: options.s4,
+            assemble_in_pool: options.assemble_in_pool,
             ..WorldConfig::default()
         };
         #[cfg(feature = "pipeline-bench")]
