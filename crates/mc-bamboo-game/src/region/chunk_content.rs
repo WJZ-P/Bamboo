@@ -33,7 +33,7 @@ use mc_bamboo_protocol::{
 use mc_bamboo_storage::{
     chunk_content::{
         BoundKeys, ChunkContentError, EntityFile, ModeledBlockEntity, merge_block_entities,
-        merge_tick_lists, split_entity_entries,
+        merge_tick_lists,
     },
     chunk_nbt::{self, ChunkEncodeExtra, DecodedChunk as DecodedColumn, field},
 };
@@ -339,23 +339,26 @@ pub fn decode(pos: ChunkPos, chunk: &Tag, entities: Option<&Tag>) -> Result<Deco
             at: "entities".to_owned(),
             message,
         }));
-        let (modeled, unknown) = split_entity_entries(file.entities);
+        // 认不认识由实体解码器自己说了算，不看存档层那张固定名单：名单比解码器
+        // 认识的类型少，名单外的生物会被当成「不认识」原样保留，不进实体表，
+        // 玩家看到的就是它们在区块重新加载以后消失了。解码器返回 `None` 的才保留。
+        // The entity decoder decides what it knows, not the storage layer's fixed
+        // list: that list is shorter than what the decoder reads, and mobs outside
+        // it were kept verbatim without entering the entity table, so players saw
+        // them vanish once the chunk reloaded. Only what the decoder does not
+        // know (`None`) is preserved.
         let mut next_uid = FIRST_UID;
-        for (index, tag) in modeled.iter().enumerate() {
-            match read_entity_tree(tag, &mut next_uid) {
+        let entries = file.entities.into_iter().chain(file.preserved_entities);
+        for (index, tag) in entries.enumerate() {
+            match read_entity_tree(&tag, &mut next_uid) {
                 Ok(Some(tree)) => rows.extend(tree),
-                Ok(None) => problems.push(Problem {
-                    at: format!("entities[{index}]"),
-                    message: "unknown entity id".to_owned(),
-                }),
+                Ok(None) => preserved_entities.push(tag),
                 Err(error) => problems.push(Problem {
                     at: format!("entities[{index}]"),
                     message: error.0,
                 }),
             }
         }
-        preserved_entities.extend(unknown);
-        preserved_entities.extend(file.preserved_entities);
     }
     rows.sort_by_key(|row| row.public.uid);
     parts.entities = ChunkEntities::from_parts(rows, preserved_entities);
