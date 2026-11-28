@@ -488,3 +488,137 @@ fn using_a_crafting_table_awards_its_interaction_stat() {
         0
     );
 }
+
+/// 放置容器方块后玩家脚边那格。上方是空气，官方守卫通过。
+///
+/// The block beside the player's feet where a container is placed; the space
+/// above is air, so the vanilla guard passes.
+fn container_pos(server: &Harness, client: &Client) -> mc_bamboo_core::BlockPos {
+    let feet = mc_bamboo_core::BlockPos::containing(server.player(client).position());
+    mc_bamboo_core::BlockPos::new(feet.x + 2, feet.y - 1, feet.z)
+}
+
+/// 空手右键 `pos`。
+///
+/// Empty-hand right click on `pos`.
+fn right_click(server: &mut Harness, client: &Client, pos: mc_bamboo_core::BlockPos) {
+    use mc_bamboo_core::{Direction, Hand};
+    use mc_bamboo_protocol::packet::play::PlayRequest;
+
+    server.request(
+        client,
+        PlayRequest::UseItemOn {
+            hand: Hand::Main,
+            pos,
+            face: Direction::Up,
+            cursor: (0.5, 1.0, 0.5),
+            inside: false,
+            world_border_hit: false,
+            sequence: 1,
+        },
+    );
+    server.tick();
+}
+
+/// 官方各容器 `useWithoutItem` 里的 `awardStat`：每种容器只记自己那一条。
+/// 陷阱箱覆盖成 `TRIGGER_TRAPPED_CHEST`、铜箱仍是 `OPEN_CHEST`、投掷器记
+/// `INSPECT_DROPPER`。
+///
+/// Vanilla's `awardStat` in each container's `useWithoutItem`: every container
+/// awards only its own stat. A trapped chest overrides to
+/// `TRIGGER_TRAPPED_CHEST`, a copper chest still uses `OPEN_CHEST`, and a
+/// dropper uses `INSPECT_DROPPER`.
+#[test]
+fn each_container_awards_its_official_stat() {
+    use mc_bamboo_data::blocks;
+
+    let cases = [
+        (blocks::CHEST, custom_stat::OPEN_CHEST),
+        (blocks::TRAPPED_CHEST, custom_stat::TRIGGER_TRAPPED_CHEST),
+        (blocks::COPPER_CHEST, custom_stat::OPEN_CHEST),
+        (blocks::BARREL, custom_stat::OPEN_BARREL),
+        (blocks::ENDER_CHEST, custom_stat::OPEN_ENDERCHEST),
+        (blocks::SHULKER_BOX, custom_stat::OPEN_SHULKER_BOX),
+        (blocks::HOPPER, custom_stat::INSPECT_HOPPER),
+        (blocks::DISPENSER, custom_stat::INSPECT_DISPENSER),
+        (blocks::DROPPER, custom_stat::INSPECT_DROPPER),
+    ];
+    for (state, stat) in cases {
+        let (mut server, client) = settled_survival();
+        let pos = container_pos(&server, &client);
+        server.set_block(pos, state);
+        right_click(&mut server, &client, pos);
+        assert_eq!(
+            custom_of(&mut server, &client, stat),
+            1,
+            "state {state} should award {stat}"
+        );
+    }
+}
+
+/// 官方旁观者走 `ServerPlayerGameMode.useItemOn` 的 `getMenuProvider` 分支，
+/// 打开菜单但不记统计。
+///
+/// Vanilla spectators take `ServerPlayerGameMode.useItemOn`'s `getMenuProvider`
+/// branch: they open the menu but award no stat.
+#[test]
+fn a_spectator_opening_a_container_awards_nothing() {
+    use mc_bamboo_protocol::packet::play::GameMode;
+
+    let (mut server, client) = settled_survival();
+    server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .unwrap()
+        .game_mode = GameMode::Spectator;
+    let pos = container_pos(&server, &client);
+    server.set_block(pos, mc_bamboo_data::blocks::CHEST);
+    right_click(&mut server, &client, pos);
+    assert_eq!(custom_of(&mut server, &client, custom_stat::OPEN_CHEST), 0);
+}
+
+/// 官方 `ChestBlock.getMenuProvider` 在上方被红石导体压住时返回 `null`，
+/// 连 `openMenu` 都走不到，自然不记统计。
+///
+/// Vanilla `ChestBlock.getMenuProvider` returns `null` when a redstone
+/// conductor sits above, so `openMenu` is never reached and no stat is awarded.
+#[test]
+fn a_blocked_chest_awards_nothing() {
+    use mc_bamboo_data::blocks;
+
+    let (mut server, client) = settled_survival();
+    let pos = container_pos(&server, &client);
+    server.set_block(pos, blocks::CHEST);
+    server.set_block(pos.above(), blocks::STONE);
+    right_click(&mut server, &client, pos);
+    assert_eq!(custom_of(&mut server, &client, custom_stat::OPEN_CHEST), 0);
+}
+
+/// 官方锁在 `createMenu` → `canOpen` 里查，`awardStat` 紧跟 `openMenu` 无条件
+/// 执行：锁住的箱子菜单打不开，但 `OPEN_CHEST` 照记。接线必须在锁检查之前。
+///
+/// Vanilla's lock is checked in `createMenu` → `canOpen`, while `awardStat`
+/// runs unconditionally right after `openMenu`: a locked chest opens no menu yet
+/// still awards `OPEN_CHEST`. The hook must sit before the lock check.
+#[test]
+fn a_locked_chest_still_awards_open_chest() {
+    use mc_bamboo_data::{blocks, registries::data_component_type as kinds};
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+
+    let (mut server, client) = settled_survival();
+    let pos = container_pos(&server, &client);
+    server.set_block(pos, blocks::CHEST);
+    let mut patch = ComponentPatch::new();
+    patch.put(
+        kinds::LOCK,
+        PatchEntry::Set(ComponentValue::Lock(Tag::Compound(vec![(
+            "items".to_owned(),
+            Tag::String("minecraft:tripwire_hook".to_owned()),
+        )]))),
+    );
+    server.region().block_items.insert(pos, patch);
+    right_click(&mut server, &client, pos);
+    assert_eq!(custom_of(&mut server, &client, custom_stat::OPEN_CHEST), 1);
+}
