@@ -1206,6 +1206,28 @@ mod tests {
         std::iter::from_fn(|| ticks.next_fluid_due()).collect()
     }
 
+    /// 「这一格的方块实体本刻 tick 过」只在当刻有用。飞行器每一刻都在新的位置上留下记录，
+    /// 时钟往前走了以后这些记录必须清掉，不然表会一直长。
+    ///
+    /// "This cell's block entity ticked this tick" only matters within that tick. A flying
+    /// machine leaves a record at a new position every tick; once the clock moves on they must
+    /// go, or the table grows without bound.
+    #[test]
+    fn records_of_block_entity_ticks_do_not_outlive_their_tick() {
+        let mut ticks = BlockTicks::new();
+        for now in 1..=1_000 {
+            drain(&mut ticks, now);
+            let pos = BlockPos::new(now as i32, 64, 0);
+            ticks.note_block_entity_tick(pos);
+            assert!(ticks.entity_ticked_this_tick(pos));
+        }
+        // 最后一刻的记录要留到下一刻开始：玩家的包在时钟往前拨之前处理。
+        // The last tick's record stays until the next tick starts: player packets are handled
+        // before the clock advances.
+        assert!(ticks.entity_ticked_this_tick(BlockPos::new(1_000, 64, 0)));
+        assert_eq!(ticks.ticked_entities.len(), 1);
+    }
+
     #[test]
     fn ticks_run_when_they_are_due() {
         let mut ticks = BlockTicks::new();
