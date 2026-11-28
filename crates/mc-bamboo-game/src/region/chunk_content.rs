@@ -109,6 +109,46 @@ pub(crate) trait EncodeParts {
     fn poi(&self) -> Option<&mc_bamboo_world::poi::PoiColumn>;
 }
 
+/// 编一个方块实体条目需要的只读部件，[`EncodeParts`] 的子集。整柱存盘和
+/// `/data block` 的单格读写共用 [`encode_block_entity`]，所以单格视图只要实现这几项。
+///
+/// The read-only parts needed to encode one block entity entry, a subset of
+/// [`EncodeParts`]. Whole-column saves and the single-cell `/data block` access share
+/// [`encode_block_entity`], so a single-cell view only implements these.
+pub(crate) trait BlockEntityParts {
+    fn chunk(&self) -> &mc_bamboo_world::chunk::Chunk;
+    fn live_additional(&self, pos: BlockPos) -> Option<Result<Vec<(String, Tag)>, String>>;
+    fn redstone(&self) -> &ChunkRedstone;
+    fn container(&self, pos: BlockPos) -> Option<&ContainerEntry>;
+    fn block_item(&self, pos: BlockPos) -> Option<&ComponentPatch>;
+    fn command_block(&self, pos: BlockPos) -> Option<&CommandBlockData>;
+    fn book(&self, pos: BlockPos) -> Option<&Book>;
+}
+
+impl<T: EncodeParts> BlockEntityParts for T {
+    fn chunk(&self) -> &mc_bamboo_world::chunk::Chunk {
+        self.chunk_column().chunk()
+    }
+    fn live_additional(&self, pos: BlockPos) -> Option<Result<Vec<(String, Tag)>, String>> {
+        EncodeParts::live_additional(self, pos)
+    }
+    fn redstone(&self) -> &ChunkRedstone {
+        EncodeParts::redstone(self)
+    }
+    fn container(&self, pos: BlockPos) -> Option<&ContainerEntry> {
+        EncodeParts::container(self, pos)
+    }
+    fn block_item(&self, pos: BlockPos) -> Option<&ComponentPatch> {
+        EncodeParts::block_item(self, pos)
+    }
+    fn command_block(&self, pos: BlockPos) -> Option<&CommandBlockData> {
+        EncodeParts::command_block(self, pos)
+    }
+    fn book(&self, pos: BlockPos) -> Option<&Book> {
+        EncodeParts::book(self, pos)
+    }
+}
+
 /// 把一个区块束整个写成官方的两份 NBT。
 ///
 /// 盒子里的计划刻已经是相对延迟，不需要当前时刻；`last_update` / `inhabited_time`
@@ -133,71 +173,8 @@ pub(crate) fn encode_parts(parts: &impl EncodeParts, pos: ChunkPos) -> Result<En
     for entity in column.chunk().block_entities() {
         let name = kinds::name_of(entity.kind).unwrap_or("minecraft:unknown");
         modeled_ids.push(name);
-        let x = pos.x * 16 + entity.x as i32;
-        let z = pos.z * 16 + entity.z as i32;
-        let world_pos = BlockPos::new(x, entity.y, z);
-        let mut entry = ModeledBlockEntity::new(name, x, entity.y, z);
-        // 只保留存档态的方块实体：按官方 `loadStatic → saveAdditional` 的规则把读盘
-        // 条目往返一遍。没有读盘条目时补构造器默认值；调用方后面写的游戏表 / 活实例
-        // 键优先，不用读盘旧值盖掉运行时改过的内容。
-        let raw = column
-            .chunk()
-            .preserved_block_entity(entity.x, entity.y, entity.z);
-        let state = BlockState(column.chunk().block(entity.x, entity.y, entity.z));
-        let empty = Tag::Compound(Vec::new());
-        let saved = resave_additional(name, state, raw.unwrap_or(&empty));
-        if let Some(saved) = &saved {
-            for key in &saved.omit {
-                entry.omit.push((*key).to_owned());
-            }
-        }
-        // 会动的方块实体自己的键。有活实例时由活实例全权负责，避免读盘旧值盖掉已清空的可选键；
-        // 没有活实例时才回落到 `resave_additional` 或官方默认值。
-        match parts.live_additional(world_pos) {
-            Some(Ok(additional)) => {
-                for (key, value) in additional {
-                    entry.put(&key, value);
-                }
-            }
-            Some(Err(error)) => return Err(Error::Blocks(error)),
-            None => {
-                if let Some(saved) = &saved {
-                    for (key, value) in &saved.fields {
-                        entry.put(key, value.clone());
-                    }
-                } else if let Some(fields) = default_additional(name) {
-                    for (key, value) in fields {
-                        entry.put(&key, value);
-                    }
-                } else {
-                    write_default_block_entity_fields(&mut entry, name);
-                }
-            }
-        }
-        // 告示牌的文字在 `ChunkColumn::signs` 里，是运行时内容；按官方
-        // `SignBlockEntity.saveAdditional` 重新编码，覆盖 `resave_additional` 的读盘旧值。
-        if matches!(name, "minecraft:sign" | "minecraft:hanging_sign") {
-            let content = column
-                .chunk()
-                .sign(entity.x, entity.y, entity.z)
-                .cloned()
-                .unwrap_or(mc_bamboo_core::sign::SignContent::BLANK);
-            write_sign_text(&mut entry, &content);
-        }
-        // 游戏层拥有的键（容器、组件补丁、命令方块、讲台）覆盖 `resave_additional` 的静态值。
-        write_game_fields(&mut entry, &mut problems, name, world_pos, parts, pos);
-        // 红石记忆里属于这一格的那几项。
-        for (key, value) in write_redstone(
-            world_pos,
-            name,
-            &parts.redstone().archive_entries(),
-            redstone_facts(name, world_pos, parts, pos, raw),
-        )
-        .map_err(|e| Error::Blocks(e.0))?
-        {
-            entry.put(&key, value);
-        }
-        modeled.push(entry);
+        let world_pos = BlockPos::new(pos.x * 16 + entity.x as i32, entity.y, pos.z * 16 + entity.z as i32);
+        modeled.push(encode_block_entity(parts, pos, world_pos, name, &mut problems)?);
     }
     // 原始条目挂在 ChunkColumn 里，按位置跟类型表走。
     // 官方读盘时把坐标和方块状态不符的条目留在 pendingBlockEntities，
@@ -281,6 +258,92 @@ pub(crate) fn encode_parts(parts: &impl EncodeParts, pos: ChunkPos) -> Result<En
         chunk,
         entities: file.encode(),
     })
+}
+
+/// 编一个方块实体条目建模的键（还没和读盘原样保留的条目合并）。整柱存盘和
+/// `/data block` 的单格读写都走这里，所以 `/data get block` 看到的就是存盘会写的键。
+///
+/// Encode the modeled keys of one block entity entry, before merging with the
+/// preserved disk entry. Whole-column saves and single-cell `/data block` access
+/// both use this, so `/data get block` shows exactly the keys a save writes.
+pub(crate) fn encode_block_entity(
+    parts: &impl BlockEntityParts,
+    chunk: ChunkPos,
+    world_pos: BlockPos,
+    name: &str,
+    problems: &mut Vec<Problem>,
+) -> Result<ModeledBlockEntity, Error> {
+    let (x, y, z) = local_of(chunk, world_pos);
+    let mut entry = ModeledBlockEntity::new(name, world_pos.x, world_pos.y, world_pos.z);
+    // 只保留存档态的方块实体：按官方 `loadStatic → saveAdditional` 的规则把读盘
+    // 条目往返一遍。没有读盘条目时补构造器默认值；调用方后面写的游戏表 / 活实例
+    // 键优先，不用读盘旧值盖掉运行时改过的内容。
+    let raw = parts.chunk().preserved_block_entity(x, y, z);
+    let state = BlockState(parts.chunk().block(x, y, z));
+    let empty = Tag::Compound(Vec::new());
+    let saved = resave_additional(name, state, raw.unwrap_or(&empty));
+    if let Some(saved) = &saved {
+        for key in &saved.omit {
+            entry.omit.push((*key).to_owned());
+        }
+    }
+    // 会动的方块实体自己的键。有活实例时由活实例全权负责，避免读盘旧值盖掉已清空的可选键；
+    // 没有活实例时才回落到 `resave_additional` 或官方默认值。
+    match parts.live_additional(world_pos) {
+        Some(Ok(additional)) => {
+            for (key, value) in additional {
+                entry.put(&key, value);
+            }
+        }
+        Some(Err(error)) => return Err(Error::Blocks(error)),
+        None => {
+            if let Some(saved) = &saved {
+                for (key, value) in &saved.fields {
+                    entry.put(key, value.clone());
+                }
+            } else if let Some(fields) = default_additional(name) {
+                for (key, value) in fields {
+                    entry.put(&key, value);
+                }
+            } else {
+                write_default_block_entity_fields(&mut entry, name);
+            }
+        }
+    }
+    // 告示牌的文字在 `ChunkColumn::signs` 里，是运行时内容；按官方
+    // `SignBlockEntity.saveAdditional` 重新编码，覆盖 `resave_additional` 的读盘旧值。
+    if matches!(name, "minecraft:sign" | "minecraft:hanging_sign") {
+        let content = parts
+            .chunk()
+            .sign(x, y, z)
+            .cloned()
+            .unwrap_or(mc_bamboo_core::sign::SignContent::BLANK);
+        write_sign_text(&mut entry, &content);
+    }
+    // 游戏层拥有的键（容器、组件补丁、命令方块、讲台）覆盖 `resave_additional` 的静态值。
+    write_game_fields(&mut entry, problems, name, world_pos, parts);
+    // 红石记忆里属于这一格的那几项。
+    for (key, value) in write_redstone(
+        world_pos,
+        name,
+        &parts.redstone().archive_entries(),
+        redstone_facts(name, world_pos, parts, chunk, raw),
+    )
+    .map_err(|e| Error::Blocks(e.0))?
+    {
+        entry.put(&key, value);
+    }
+    Ok(entry)
+}
+
+/// 世界坐标换成区块内坐标。
+/// World position to chunk-local coordinates.
+fn local_of(chunk: ChunkPos, pos: BlockPos) -> (usize, i32, usize) {
+    (
+        (pos.x - chunk.x * 16) as usize,
+        pos.y,
+        (pos.z - chunk.z * 16) as usize,
+    )
 }
 
 /// 从两份 NBT 组装区块束。`entities` 为 `None` 表示没有实体文件。
@@ -400,21 +463,76 @@ pub(crate) fn install_block_entities(
         } else {
             BlockState::AIR
         };
-        match create_block_entity(id, world_pos, state, tag) {
-            Ok(Some(entity)) => live.push(entity),
-            Ok(None) => {}
-            Err(error) => problems.push(Problem {
-                at: format!("{world_pos:?} {id}"),
-                message: error.0,
-            }),
+        let decoded = decode_block_entity(id, world_pos, state, tag, problems);
+        live.extend(decoded.live);
+        if let Some(entry) = decoded.container {
+            parts.containers.insert(world_pos, PackedContainer::new(entry));
         }
-        read_game_fields(parts, problems, id, world_pos, tag, state);
-        redstone_entries.extend(read_redstone(world_pos, id, tag));
+        if let Some(data) = decoded.command_block {
+            parts.command_blocks.insert(world_pos, data);
+        }
+        if let Some(book) = decoded.book {
+            parts.books.insert(world_pos, book);
+        }
+        if let Some(patch) = decoded.patch {
+            parts.block_items.insert(world_pos, patch);
+        }
+        redstone_entries.extend(decoded.redstone);
     }
     parts.block_entities = ChunkBlockEntities::from_entities(live);
     for entry in redstone_entries {
         parts.redstone.push_archive_entry(entry);
     }
+}
+
+/// 一条方块实体条目解出来的运行时部件：活实例、游戏层四张表各自的那一项和红石记忆。
+/// 告示牌文字和原样保留的条目由 `mc-bamboo-storage::chunk_nbt` 那一层负责。
+///
+/// The runtime parts decoded from one block entity entry: the live instance, one
+/// entry per game table and the redstone memory. Sign text and the preserved entry
+/// belong to `mc-bamboo-storage::chunk_nbt`.
+pub(crate) struct DecodedBlockEntity {
+    pub(crate) live: Option<Box<dyn mc_bamboo_blocks::BlockEntity>>,
+    pub(crate) container: Option<ContainerEntry>,
+    pub(crate) command_block: Option<CommandBlockData>,
+    pub(crate) book: Option<Book>,
+    pub(crate) patch: Option<ComponentPatch>,
+    pub(crate) redstone: Vec<mc_bamboo_blocks::RedstoneEntry>,
+}
+
+/// 官方 `BlockEntity.loadStatic` 读一条条目的 Bamboo 版：读盘、世界生成交付和
+/// `/data block` 的写回共用。坏数据记进 `problems`，不 panic。
+///
+/// Bamboo's `BlockEntity.loadStatic` for one entry, shared by disk loads, generated
+/// chunks and `/data block` writes. Bad data goes into `problems`; never panics.
+pub(crate) fn decode_block_entity(
+    id: &str,
+    world_pos: BlockPos,
+    state: BlockState,
+    tag: &Tag,
+    problems: &mut Vec<Problem>,
+) -> DecodedBlockEntity {
+    let live = match create_block_entity(id, world_pos, state, tag) {
+        Ok(entity) => entity,
+        Err(error) => {
+            problems.push(Problem {
+                at: format!("{world_pos:?} {id}"),
+                message: error.0,
+            });
+            None
+        }
+    };
+    let mut decoded = DecodedBlockEntity {
+        live,
+        container: None,
+        command_block: None,
+        book: None,
+        patch: None,
+        redstone: Vec::new(),
+    };
+    read_game_fields(&mut decoded, problems, id, world_pos, tag, state);
+    decoded.redstone = read_redstone(world_pos, id, tag);
+    decoded
 }
 
 /// 读盘时给实体重新分配的第一号 ID，和 `EntityStore` 的默认一致。
@@ -457,8 +575,7 @@ fn write_game_fields(
     problems: &mut Vec<Problem>,
     id: &str,
     pos: BlockPos,
-    parts: &impl EncodeParts,
-    _chunk: ChunkPos,
+    parts: &impl BlockEntityParts,
 ) {
     // 容器：Items、LootTable、LootTableSeed。
     if let Some(game) = parts.container(pos) {
@@ -693,16 +810,12 @@ fn items(slots: &[ItemStack]) -> Tag {
 fn redstone_facts(
     id: &str,
     pos: BlockPos,
-    parts: &impl EncodeParts,
+    parts: &impl BlockEntityParts,
     chunk: ChunkPos,
     raw: Option<&Tag>,
 ) -> RedstoneFacts {
-    let state = parts.chunk_column().chunk().block(
-        (pos.x - chunk.x * 16) as usize,
-        pos.y,
-        (pos.z - chunk.z * 16) as usize,
-    );
-    let state = BlockState(state);
+    let (x, y, z) = local_of(chunk, pos);
+    let state = BlockState(parts.chunk().block(x, y, z));
     let has_record = parts
         .container(pos)
         .and_then(|game| game.slots.first())
@@ -726,7 +839,7 @@ fn redstone_facts(
 }
 
 fn read_game_fields(
-    parts: &mut RegionColumnParts,
+    parts: &mut DecodedBlockEntity,
     problems: &mut Vec<Problem>,
     id: &str,
     pos: BlockPos,
@@ -769,12 +882,11 @@ fn read_game_fields(
                 message: problem.message,
             }));
         }
-        parts.containers.insert(pos, PackedContainer::new(entry));
+        parts.container = Some(entry);
     }
     // 命令方块。
     if id == "minecraft:command_block" {
-        parts.command_blocks.insert(
-            pos,
+        parts.command_block = Some(
             crate::command_block::CommandBlockData::from_archive(ArchiveCommandBlock {
                 command: string(tag, "Command"),
                 track_output: boolean(tag, "TrackOutput", true),
@@ -796,9 +908,7 @@ fn read_game_fields(
                 let facing = state
                     .try_get(mc_bamboo_blocks::state::FACING)
                     .unwrap_or(Direction::North);
-                parts
-                    .books
-                    .insert(pos, crate::lectern::Book::from_archive(stack, page, facing));
+                parts.book = Some(crate::lectern::Book::from_archive(stack, page, facing));
             }
             Err(error) => problems.push(Problem {
                 at: format!("{pos:?} Book"),
@@ -854,7 +964,7 @@ fn read_game_fields(
         }
     }
     if !patch.entries().is_empty() {
-        parts.block_items.insert(pos, patch);
+        parts.patch = Some(patch);
     }
 }
 
