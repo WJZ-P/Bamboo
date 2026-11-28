@@ -2433,11 +2433,25 @@ impl EntityStore {
     /// Put a box back. Unknown types stay out of the table. A freshly decoded box
     /// takes new ids and seeds in row order.
     pub fn insert_chunk(&mut self, entities: ChunkEntities) {
-        for mut row in entities.rows {
-            if entities.from_disk {
-                row.public.uid = self.ids.allocate();
+        let mut rows = entities.rows;
+        if entities.from_disk {
+            // 占位号 → 新号。骑乘树里的 `vehicle` 和乘客名单存的是占位号，
+            // 全部取完号以后照这张表换掉，否则乘客会指向别的实体或者谁也不指。
+            // Placeholder id → fresh id. A riding tree's `vehicle` and passenger
+            // lists hold placeholders; once every row has its id they are
+            // rewritten through this map, or riders would point at strangers.
+            let mut fresh = BTreeMap::new();
+            for row in &mut rows {
+                let uid = self.ids.allocate();
+                fresh.insert(row.public.uid, uid);
+                row.public.uid = uid;
                 row.state.random = JavaRandom::new(self.next_entity_seed());
             }
+            for row in &mut rows {
+                relink_riding(row, &fresh);
+            }
+        }
+        for row in rows {
             self.insert_row(row);
         }
         self.preserved.extend(entities.preserved);
@@ -2455,6 +2469,34 @@ impl EntityStore {
             });
         self.preserved = kept;
         taken
+    }
+}
+
+/// 读盘的行重新取号以后，把它的 `vehicle` 和乘客名单（公开和私有两份）从占位号
+/// 换成新号。表里查不到的号指向这个盒子以外，按没有处理。
+///
+/// After rows read from disk take fresh ids, rewrite a row's `vehicle` and its
+/// passenger lists (public and private copies) from placeholders to the fresh
+/// ids. An id missing from the map points outside this box and is dropped.
+fn relink_riding(row: &mut EntityRow, fresh: &BTreeMap<EntityUid, EntityUid>) {
+    let renumber = |passengers: &mut Vec<EntityUid>| {
+        *passengers = passengers
+            .iter()
+            .filter_map(|old| fresh.get(old).copied())
+            .collect();
+    };
+    row.public.vehicle = row.public.vehicle.and_then(|old| fresh.get(&old).copied());
+    match &mut row.public.kind {
+        KindPublic::Mob(mob) => renumber(&mut mob.passengers),
+        KindPublic::Boat(boat) => renumber(&mut boat.passengers),
+        KindPublic::Minecart(cart) => renumber(&mut cart.passengers),
+        _ => {}
+    }
+    match &mut row.state.kind {
+        KindState::Mob(mob) => renumber(&mut mob.passengers),
+        KindState::Boat(boat) => renumber(&mut boat.passengers),
+        KindState::Minecart(cart) => renumber(&mut cart.passengers),
+        _ => {}
     }
 }
 
@@ -2949,10 +2991,8 @@ mod tests {
         }
         let mut boat = Entity::boat(ids::OAK_BOAT, Vec3::new(20.5, 64.0, 0.5));
         boat.id = FIRST_ENTITY_ID;
-        let mut cow = Entity::by_mob_type(
-            crate::entity::mob::MobType::Cow,
-            Vec3::new(20.5, 64.0, 0.5),
-        );
+        let mut cow =
+            Entity::by_mob_type(crate::entity::mob::MobType::Cow, Vec3::new(20.5, 64.0, 0.5));
         cow.id = FIRST_ENTITY_ID + 1;
         cow.vehicle = Some(boat.id);
         if let EntityKind::Boat(state) = &mut boat.kind {
@@ -2971,7 +3011,11 @@ mod tests {
         let (boat_uid, cow_uid) = (fresh[0], fresh[1]);
         assert_ne!(boat_uid, FIRST_ENTITY_ID, "the tree must be renumbered");
         let rider = store.get(cow_uid).unwrap();
-        assert_eq!(rider.vehicle, Some(boat_uid), "the rider follows its vehicle");
+        assert_eq!(
+            rider.vehicle,
+            Some(boat_uid),
+            "the rider follows its vehicle"
+        );
         let vehicle = store.get(boat_uid).unwrap();
         let EntityKind::Boat(state) = &vehicle.kind else {
             panic!("the root is a boat");
