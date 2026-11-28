@@ -689,6 +689,7 @@ pub(super) fn spawn_floor(biome: i32) -> BlockState {
     BlockState(match biome {
         biome::MUSHROOM_FIELDS => blocks::MYCELIUM,
         biome::FROZEN_OCEAN => blocks::ICE,
+        biome::BEACH => blocks::SAND,
         _ => blocks::GRASS_BLOCK,
     })
 }
