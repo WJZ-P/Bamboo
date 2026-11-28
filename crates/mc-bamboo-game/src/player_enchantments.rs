@@ -303,6 +303,7 @@ fn damage_boots(region: &mut Region, id: PlayerId, slot: EquipmentSlot, amount: 
     player.location_effects = fx::ActiveLocationEffects::default();
     player.soul_speed_level = 0;
     player.last_location_boots = stack.clone();
+    let broken_item = stack.item;
     let entity_id = player.id.0;
     let menu_slot = 8_u16;
     let frames = encode_frames(&EntityEvent {
@@ -313,6 +314,7 @@ fn damage_boots(region: &mut Region, id: PlayerId, slot: EquipmentSlot, amount: 
     if let Some(player) = region.players.get(&id) {
         player.sync.send_to_viewers(&mut region.links, &frames);
     }
+    crate::durability::award_broken(region, id, broken_item);
     if !region.menus.contains_key(&id) {
         crate::inventory::send_slot(
             region.players.get_mut(&id).expect("player"),

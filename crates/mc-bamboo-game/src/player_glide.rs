@@ -205,6 +205,7 @@ fn damage_glider(region: &mut Region, id: PlayerId) {
     let after = damage_of(&damaged);
     let item = items::ITEMS.get(stack.item as usize).map(|item| item.name);
     let broke = damaged.count < stack.count;
+    let broken_item = stack.item;
     *stack = if damaged.is_empty() {
         ItemStack::empty()
     } else {
@@ -225,5 +226,6 @@ fn damage_glider(region: &mut Region, id: PlayerId) {
     }
     if broke {
         crate::durability::broadcast_equipment_break(region, id, equipment);
+        crate::durability::award_broken(region, id, broken_item);
     }
 }

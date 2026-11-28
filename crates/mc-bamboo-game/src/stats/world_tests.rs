@@ -279,3 +279,113 @@ fn breaking_a_block_in_survival_counts_it_as_mined() {
         1
     );
 }
+
+/// 只剩最后一点耐久的物品。
+///
+/// A stack on its last durability point.
+fn almost_broken(item: i32) -> mc_bamboo_protocol::item::ItemStack {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry, defaults};
+
+    let Some(ComponentValue::MaxDamage(max)) = defaults::of_item(item).get(kinds::MAX_DAMAGE)
+    else {
+        panic!("{item} should have max_damage");
+    };
+    let mut patch = ComponentPatch::new();
+    patch.put(
+        kinds::DAMAGE,
+        PatchEntry::Set(ComponentValue::Damage(max - 1)),
+    );
+    let (added, removed) = patch.to_opaque();
+    mc_bamboo_protocol::item::ItemStack {
+        item,
+        count: 1,
+        bundle_selected: None,
+        added,
+        removed,
+    }
+}
+
+/// `ItemStack.mineBlock` 给带 `TOOL` 组件的剪刀记 `used`，耐久用完时
+/// `onEquippedItemBroken` 记 `broken`。
+///
+/// `ItemStack.mineBlock` awards `used` for shears (they have the `TOOL` component), and
+/// running out of durability awards `broken` through `onEquippedItemBroken`.
+#[test]
+fn shears_breaking_on_grass_count_used_and_broken() {
+    use mc_bamboo_protocol::packet::play::{PlayRequest, PlayerActionKind};
+
+    let (mut server, client) = settled_survival();
+    let shears = mc_bamboo_data::items::SHEARS;
+    {
+        let player = server.region().players.get_mut(&client.id).unwrap();
+        let slot = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
+        player.inventory.slots[slot] = almost_broken(shears);
+    }
+    let feet = mc_bamboo_core::BlockPos::containing(server.player(&client).position());
+    let pos = mc_bamboo_core::BlockPos::new(feet.x + 1, feet.y, feet.z);
+    server.set_block(pos, mc_bamboo_data::blocks::SHORT_GRASS);
+    server.request(
+        &client,
+        PlayRequest::PlayerAction {
+            action: PlayerActionKind::StartDestroyBlock,
+            pos,
+            face: mc_bamboo_core::Direction::Up,
+            sequence: 1,
+        },
+    );
+    server.tick();
+    assert_eq!(
+        stat_of(&mut server, &client, Stat::new(StatKind::Broken, shears)),
+        1
+    );
+    assert_eq!(
+        stat_of(&mut server, &client, Stat::new(StatKind::Used, shears)),
+        1
+    );
+}
+
+/// 2×2 合成格取结果，`crafted` 记到玩家身上。
+///
+/// Taking the result of the 2×2 grid awards `crafted` to the player.
+#[test]
+fn crafting_in_the_inventory_counts_crafted_planks() {
+    use mc_bamboo_protocol::packet::play::{ContainerInput, PlayRequest};
+
+    use mc_bamboo_data::items::{OAK_LOG, OAK_PLANKS};
+    use mc_bamboo_protocol::item::ItemStack;
+
+    let (mut server, client) = settled_survival();
+    let slots = &mut server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .unwrap()
+        .inventory
+        .slots;
+    // 结果格是 `slotsChanged` 算出来的，直接写格子时一起写上。
+    // The result slot comes from `slotsChanged`; writing slots directly sets it too.
+    slots[0] = ItemStack::new(OAK_PLANKS, 4);
+    slots[1] = ItemStack::new(OAK_LOG, 1);
+    server.request(
+        &client,
+        PlayRequest::ContainerClick {
+            container_id: 0,
+            state_id: 0,
+            slot: 0,
+            button: 0,
+            input: ContainerInput::Pickup,
+            changed_slots: std::collections::BTreeMap::new(),
+            carried: mc_bamboo_protocol::packet::play::HashedStack::Empty,
+        },
+    );
+    server.tick();
+    assert_eq!(
+        stat_of(
+            &mut server,
+            &client,
+            Stat::new(StatKind::Crafted, mc_bamboo_data::items::OAK_PLANKS)
+        ),
+        4
+    );
+}

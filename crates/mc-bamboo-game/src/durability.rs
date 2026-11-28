@@ -150,11 +150,23 @@ fn finish(region: &mut Region, id: PlayerId, hand: Hand, used_count: i32, mut ha
         return;
     };
     let broken = hands.broken.clone();
+    // 官方 `ServerPlayer.onEquippedItemBroken` 在掉屑事件之后记 `broken`；用坏的那堆
+    // 数量是 0，但还留着物品 ID。
+    // Official `ServerPlayer.onEquippedItemBroken` awards `broken` after the break
+    // event; the broken stack has count 0 but still carries its item id.
+    let broken_items: Vec<i32> = broken
+        .iter()
+        .map(|hand| match hand {
+            Hand::Main => hands.main.item,
+            Hand::Off => hands.off.item,
+        })
+        .collect();
     let entity_id = player.id.0;
     let changed = write_hands(&mut player.inventory, hands);
     let menu_open = region.menus.contains_key(&id);
-    for hand in broken {
+    for (hand, item) in broken.into_iter().zip(broken_items) {
         broadcast_break(region, id, entity_id, break_event(hand));
+        award_broken(region, id, item);
     }
     if menu_open {
         return;
@@ -200,6 +212,19 @@ pub(crate) fn broadcast_equipment_break(region: &mut Region, id: PlayerId, slot:
         EquipmentSlot::Saddle => 68,
     };
     broadcast_break(region, id, id.0, event);
+}
+
+/// 官方 `ServerPlayer.onEquippedItemBroken` 的 `awardStat(Stats.ITEM_BROKEN.get(item))`。
+///
+/// The `awardStat(Stats.ITEM_BROKEN.get(item))` of official
+/// `ServerPlayer.onEquippedItemBroken`.
+pub(crate) fn award_broken(region: &mut Region, id: PlayerId, item: i32) {
+    crate::item_use_stats::award_stat(
+        region,
+        id,
+        crate::stats::Stat::new(crate::stats::StatKind::Broken, item),
+        1,
+    );
 }
 
 /// `broadcastEntityEvent`：自己和跟踪这个玩家的人都收到。

@@ -384,6 +384,8 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
         .get(&snapshot.id)
         .map(|player| player.inventory.held(Hand::Main).clone())
         .unwrap_or_else(mc_bamboo_protocol::item::ItemStack::empty);
+    let tool_used = has_tool_component(&tool);
+    let tool_item = tool.item;
     // `GameMasterBlock` 的权限检查在这里面。没有 `canUseGameMasterBlocks` 时挖不动。
     let outcome = durability::run(region, snapshot.id, Hand::Main, |region| {
         let (mut level, ticks) = region.block_level();
@@ -393,6 +395,14 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
     send_effects(region, Some(snapshot.id), &outcome.effects);
     if outcome.result != InteractionResult::Success {
         return false;
+    }
+    // `ItemStack.mineBlock`：`Item.mineBlock` 对带 `TOOL` 组件的物品返回 `true`，于是记
+    // `ITEM_USED`；它在 `preventsBlockDrops` 之后、`playerDestroy` 之前。
+    // `ItemStack.mineBlock`: `Item.mineBlock` returns `true` for a stack with the `TOOL`
+    // component, which awards `ITEM_USED`; it runs after `preventsBlockDrops` and before
+    // `playerDestroy`.
+    if tool_used && !matches!(snapshot.game_mode, GameMode::Creative | GameMode::Spectator) {
+        crate::item_use_stats::award(region, snapshot.id, tool_item);
     }
     // `preventsBlockDrops` 只挡创造和旁观。工具不对时 `playerDestroy` 不调用，战利品也不取数。
     // `preventsBlockDrops` covers creative and spectator. The wrong tool skips `playerDestroy`
@@ -572,6 +582,19 @@ pub(crate) fn send_destroy_progress(
             region.links.send_frames(player.id, &frames);
         }
     }
+}
+
+/// `itemStack.get(DataComponents.TOOL) != null`：`Item.mineBlock` 的返回值。
+///
+/// `itemStack.get(DataComponents.TOOL) != null`: what `Item.mineBlock` returns.
+fn has_tool_component(stack: &mc_bamboo_protocol::item::ItemStack) -> bool {
+    !stack.is_empty()
+        && mc_bamboo_protocol::components::defaults::resolve(
+            stack.item,
+            &stack.patch(),
+            mc_bamboo_data::registries::data_component_type::TOOL,
+        )
+        .is_some()
 }
 
 #[cfg(test)]
