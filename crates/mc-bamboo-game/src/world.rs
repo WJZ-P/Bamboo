@@ -160,41 +160,21 @@ pub struct WorldConfig {
     pub spawn_per_player_cap: bool,
     /// Director 信箱每刻交付/收回的区块数上限，0 表示不限。
     pub mail_budget: MailBudget,
-    /// S4 调度粒度原型（实验，缺省关）：打开后基准驱动在每刻的空闲窗口里用
-    /// `World::s4_subtick_dispatch` 收计算回执并续派下一波依赖任务，正式模拟仍按 tick 推进。
-    /// 只给基准用，正式 `World::run` 节拍循环没有接入；开关关着时行为与 main 逐字节一致。
+    /// Director 的推进方式（实验开关，缺省 [`DirectorMode::Tick`]）。`Tick` 是现状，
+    /// 任何行为、任何字节都和没有这个开关时相同，也不起线程。`Thread` 起一条 Director
+    /// 线程：借出窗口里它拿着宿主收回执、续派，世界线程收回时按序重放外发簿；同时把
+    /// 完工组装派进计算池。`Thread` 要求有计算池（`chunk_worker_threads ≥ 1`），没有池时
+    /// 当作 `Tick`。不进 `server.properties` / `bamboo.toml`。
     ///
-    /// S4 scheduling-granularity prototype (experimental, off by default): when on,
-    /// the benchmark driver drains compute replies and dispatches the next dependency
-    /// wave in each tick's idle window via `World::s4_subtick_dispatch`; formal
-    /// simulation still advances by tick. Benchmark-only: the production `World::run`
-    /// pacing loop is not wired in. With the switch off, behaviour is byte-identical
-    /// to main.
-    pub s4_subtick_dispatch: bool,
-    /// 完工组装进计算池（实验，缺省关）：打开后 `Task::Assemble` 把输入移出、派进
-    /// 计算池，回执下一刻收回。刻节奏下多一次要等刻边界的往返，单独打开吞吐可能
-    /// 不升反降，所以缺省关；`mc-bamboo-server` 固定写 `false`，不进 `bamboo.toml`。
-    ///
-    /// Move final assembly into the compute pool (experimental, off by default):
-    /// when on, `Task::Assemble` moves its inputs out and dispatches to the pool,
-    /// collecting the reply on a later tick. Under tick pacing it adds one more
-    /// round trip that waits for a tick boundary, so throughput can drop when
-    /// enabled alone; hence the default is off. `mc-bamboo-server` pins it to
-    /// `false`; it is not a `bamboo.toml` key.
-    pub assemble_in_pool: bool,
-    /// Director 线程（实验，缺省关）：借出窗口里把宿主线程化推进流水线，世界线程
-    /// 收回时按序重放外发簿。要求有计算池（`chunk_worker_threads ≥ 1`，没有池就当作
-    /// 关），并同时打开 `assemble_in_pool`。`mc-bamboo-server` 固定写 `false`，
-    /// 不进 `bamboo.toml`。开关关着时任何行为、任何字节都不变，也不起线程。
-    ///
-    /// Director thread (experimental, off by default): drive the pipeline on a
-    /// separate thread during lend windows, with the world thread replaying
-    /// the outbound ledger in order on recall. Requires a compute pool
-    /// (`chunk_worker_threads ≥ 1`; no pool means off) and forces
-    /// `assemble_in_pool` on. `mc-bamboo-server` pins it to `false`; not a
-    /// `bamboo.toml` key. With the switch off nothing changes byte for byte
-    /// and no thread is started.
-    pub director_thread: bool,
+    /// How the Director advances (experimental switch, default
+    /// [`DirectorMode::Tick`]). `Tick` is the existing behaviour: nothing
+    /// changes byte for byte and no thread is started. `Thread` starts a
+    /// Director thread that holds the host during lend windows, collecting
+    /// replies and dispatching, with the world thread replaying the outbound
+    /// ledger in order on recall; it also moves final assembly into the compute
+    /// pool. `Thread` needs a compute pool (`chunk_worker_threads ≥ 1`) and
+    /// counts as `Tick` without one. Not a `server.properties` / `bamboo.toml` key.
+    pub director_mode: DirectorMode,
     /// 岛的 tick 线程数（岛的实施计划第 6 节第 7 步）。0 = 齐步：岛在世界线程上内联跑，
     /// 精确模式，逐位一致；≥ 1 = 分离：岛的一刻在这么多条 tick 线程上跑，和主控的
     /// Director 推进并行，区块交付晚一刻。缺省见 [`crate::default_island_threads`]；
@@ -282,9 +262,7 @@ impl Default for WorldConfig {
             worldgen_cache: crate::worldgen_cache::WorldgenCacheSettings::default(),
             spawn_per_player_cap: true,
             mail_budget: MailBudget::default(),
-            s4_subtick_dispatch: false,
-            assemble_in_pool: false,
-            director_thread: false,
+            director_mode: DirectorMode::Tick,
             island_threads: crate::island::default_island_threads(),
             islands: crate::island::default_islands(),
             island_dead_timeout: crate::island::default_island_dead_timeout(),
@@ -293,6 +271,46 @@ impl Default for WorldConfig {
             spawn_radius: None,
             broadcast_console_to_ops: true,
             bench: None,
+        }
+    }
+}
+
+/// Director 的推进方式（[`WorldConfig::director_mode`]）。
+///
+/// How the Director advances ([`WorldConfig::director_mode`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DirectorMode {
+    /// 现状：Director 只在世界线程上按整刻推进。
+    ///
+    /// The existing behaviour: the Director advances on the world thread, per tick.
+    #[default]
+    Tick,
+    /// Director 线程：世界线程用不到宿主的窗口里由它推进流水线，完工组装进计算池。
+    ///
+    /// Director thread: it drives the pipeline while the world thread does not
+    /// need the host, and final assembly runs in the compute pool.
+    Thread,
+}
+
+impl DirectorMode {
+    /// 解析命令行取值。
+    ///
+    /// Parse a command-line value.
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "tick" => Self::Tick,
+            "thread" => Self::Thread,
+            _ => return None,
+        })
+    }
+
+    /// 取值的名字，和 [`Self::parse`] 互逆。
+    ///
+    /// The value's name, the inverse of [`Self::parse`].
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tick => "tick",
+            Self::Thread => "thread",
         }
     }
 }
@@ -402,14 +420,6 @@ pub(crate) struct Master {
     /// 压测回调的「场景搭好了没有」和回调本身；默认配置下不被读取。
     bench_hooks: Option<crate::bench::BenchHooks>,
     bench_ready: bool,
-    /// `World::run` 的调度模式：只有 `subtick` 才在每刻截止前的空闲窗口里续派；
-    /// `tick`（缺省）时 `run` 的循环体与 main 逐字节一致。值来自
-    /// `WorldConfig::s4_subtick_dispatch`，只读一次。
-    ///
-    /// The `World::run` scheduling mode: only `subtick` re-dispatches in the idle
-    /// window before each tick's deadline; `tick` (default) keeps the loop body
-    /// byte-identical to main. Set once from `WorldConfig::s4_subtick_dispatch`.
-    director_subtick: bool,
     /// 岛写全局状态用哪种实现（岛的实施计划第 6 节第 5b 步）。缺省直接实现；
     /// 单元测试可以整体切成排队实现。
     ///
@@ -725,7 +735,6 @@ impl World {
                 pending_save_success: Vec::new(),
                 bench_hooks: config.bench,
                 bench_ready: false,
-                director_subtick: config.s4_subtick_dispatch,
                 port_mode: PortMode::default_for_world(),
                 drive: IslandDrive::from_threads(island_threads),
                 pool: None,
@@ -865,14 +874,6 @@ impl World {
             .master
             .host
             .set_compute_threads(compute_threads.min(MAX_CHUNK_WORKER_THREADS));
-        world
-            .master
-            .host
-            .set_s4_subtick_dispatch(config.s4_subtick_dispatch);
-        world
-            .master
-            .host
-            .set_assemble_in_pool(config.assemble_in_pool);
         // 启用存档时起一条 IO 线程并接进 Director 宿主；起不来也拒绝启动。
         // With saving enabled, start one IO thread and attach it to the host.
         if let Some(save) = &world.master.save {
@@ -927,13 +928,14 @@ impl World {
                 crate::region::partition::QUIET_TICKS,
             );
         }
-        // Director 线程（缺省关）：要求有计算池，没有池就当作关；开着时强制
-        // `assemble_in_pool` 打开，让宿主里没有每块几毫秒的内联组装。
+        // `director_mode = thread`（缺省是 `tick`）：要求有计算池，没有池就当作 `tick`；
+        // 同时把完工组装派进计算池，让宿主里没有每块几毫秒的内联组装。
         // 起不来按计算池 / IO 的规则拒绝启动。
-        // Director thread (off by default): require a compute pool (no pool
-        // means off); force `assemble_in_pool` on so the host has no per-chunk
-        // inline assembly. A spawn failure refuses startup like pool / IO.
-        if config.director_thread && world.master.host.has_compute_pool() {
+        // `director_mode = thread` (default `tick`): needs a compute pool and
+        // counts as `tick` without one; final assembly moves into the pool too,
+        // so the host has no per-chunk inline assembly. A spawn failure refuses
+        // startup like pool / IO.
+        if config.director_mode == DirectorMode::Thread && world.master.host.has_compute_pool() {
             world.master.host.set_assemble_in_pool(true);
             match crate::director_thread::DirectorRuntime::start(&mut world.master.host) {
                 Ok(runtime) => world.director = Some(runtime),
@@ -1215,17 +1217,6 @@ impl World {
         // The hybrid drive (plan 5.5): each tick waits for islands only until
         // its scheduled start + 50 ms, and the master does not catch up.
         let hybrid = self.hybrid();
-        // 只在 `subtick` 模式下才准备余量：读一次环境变量。`tick` 模式既不读环境变量，
-        // 也不取时钟，循环体与 main 逐字节一致（只多一次本地 bool 判断）。
-        // Prepare the margin only in `subtick` mode (one env read). `tick` mode
-        // reads neither the env nor the clock, and its loop body stays
-        // byte-identical to main (only one extra local bool check).
-        let subtick = self.master.director_subtick;
-        let margin = if subtick {
-            Self::s4_dispatch_margin()
-        } else {
-            Duration::ZERO
-        };
         loop {
             let expected = schedule.expected_start();
             self.master.hybrid.deadline = hybrid.then(|| expected + TICK);
@@ -1243,27 +1234,6 @@ impl World {
             } else {
                 schedule.after_tick(now);
             }
-            // S4 改法 A：在本刻截止时间前的剩余时间里扣掉余量，子刻续派依赖波次。
-            // 窗口到了或没有在途任务时 `s4_subtick_dispatch` 自己返回，随后照旧 `wait_until`。
-            // `tick` 模式整段跳过，不多一次调用。
-            // S4 variant A: re-dispatch dependency waves within the time left
-            // before this tick's deadline, minus the margin. When the window
-            // expires or no task is in flight, `s4_subtick_dispatch` returns on
-            // its own and `wait_until` runs as before. `tick` skips this whole
-            // block, adding no extra call.
-            if subtick {
-                let window = schedule
-                    .deadline()
-                    .saturating_duration_since(Instant::now());
-                let usable = window.saturating_sub(margin);
-                if !usable.is_zero() {
-                    let (rounds, blocked) = self.s4_subtick_dispatch(usable);
-                    info!(
-                        "bench subtick rounds={rounds} blocked_us={}",
-                        blocked.as_micros()
-                    );
-                }
-            }
             // W1 刻间窗口：世界线程在这里只用节拍器睡觉、不用宿主，借给 Director
             // 线程推进流水线；睡醒立刻收回，再进下一刻。开关关着时两行都是空操作。
             // W1 inter-tick window: the world thread only sleeps on the pacer
@@ -1279,20 +1249,6 @@ impl World {
         // Every exit recalls and stops the Director thread; the existing
         // shutdown flow runs afterwards unchanged.
         self.stop_director();
-    }
-
-    /// 空闲窗口留给节拍器的余量，缺省 2 ms；`BAMBOO_S4_MARGIN_US`（微秒）可改。
-    /// 只在 `subtick` 模式下读一次，不影响 `tick` 模式。
-    ///
-    /// Margin left to the pacer in the idle window, default 2 ms; overridable
-    /// via `BAMBOO_S4_MARGIN_US` (microseconds). Read once, only in `subtick`
-    /// mode, so `tick` mode is unaffected.
-    fn s4_dispatch_margin() -> Duration {
-        let micros = std::env::var("BAMBOO_S4_MARGIN_US")
-            .ok()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .unwrap_or(2_000);
-        Duration::from_micros(micros)
     }
 
     /// 测量脚手架用：不睡节拍器地推进一 tick，返回这一刻交付的区块数。
@@ -1319,28 +1275,6 @@ impl World {
     #[doc(hidden)]
     pub fn pipeline_bench_pool_stats(&self) -> (Duration, Duration) {
         self.master.host.pipeline_bench_pool_stats()
-    }
-
-    /// S4 原型用：在 `timeout` 这段空闲窗口里反复收计算回执并 `pump` 续派下一波依赖任务，
-    /// 不推进完整的一刻（不跑 `Tick` 事件、不跑存盘 / 运行时光照 / 模拟，正式模拟仍按 tick 落地）。
-    /// 开关 `WorldConfig::s4_subtick_dispatch` 关着时立即返回 `(0, ZERO)`，不碰任何状态。
-    /// 返回 `(续派轮数, 阻塞等池回执的时间)`，后者供基准把被动等待记进 `wait`。
-    /// `subtick` 模式下由 `World::run` 在每刻截止前的空闲窗口里调用；基准驱动也直接调它。
-    ///
-    /// S4 prototype: within the idle `timeout` window, repeatedly collect compute
-    /// replies and `pump` the next dependency wave, without advancing a full tick
-    /// (no `Tick` event, saves, runtime light or simulation; formal simulation
-    /// still runs by tick). When `WorldConfig::s4_subtick_dispatch` is off, returns
-    /// `(0, ZERO)` immediately and touches nothing. Returns `(rounds, blocked)`;
-    /// `blocked` is the passive wait for pool replies, for the benchmark's `wait`
-    /// accounting. In `subtick` mode `World::run` calls it in the idle window
-    /// before each tick's deadline; the benchmark driver also calls it directly.
-    #[doc(hidden)]
-    pub fn s4_subtick_dispatch(&mut self, timeout: Duration) -> (usize, Duration) {
-        self.master.host.subtick_dispatch(
-            &mut island_access(self.master.drive, &mut self.islands),
-            timeout,
-        )
     }
 
     /// 测量脚手架用：加一批强加载票，并关掉随机刻（避免比较期间草蔓延改方块）。

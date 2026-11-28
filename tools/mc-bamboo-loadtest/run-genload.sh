@@ -1,18 +1,17 @@
 #!/bin/bash
 # D0 真实刻负载基准：在真实的 tick 负载（红石机器 + 生物 + 飞行假玩家持续生成）下量
-# 区块生成吞吐和刻延迟，`tick`（现状）与 `subtick`（改法 A）交替对比。
+# 区块生成吞吐和刻延迟，`tick`（现状）与 `thread`（Director 线程）交替对比。
 #
 # 用法：run-genload.sh <结果目录> <场景名>
 #   环境变量：
-#     MODES（缺省 "tick subtick"）  同一轮里各档紧挨着跑，逐轮换先后 A-B / B-A / A-B
+#     MODES（缺省 "tick thread"）   同一轮里各档紧挨着跑，逐轮换先后 A-B / B-A / A-B
 #     ROUNDS（缺省 3）             轮数，取中位数
 #     CHUNK_THREADS（缺省 8）       serve --chunk-worker-threads
 #     PORT（缺省 26111）            本队员专用端口
-#     BAMBOO_ISLANDS（缺省 0）      主表单岛；给 "default" 时不设该变量，用服务端缺省
+#     ISLANDS（缺省 0）             主表单岛（BAMBOO_ISLANDS=0）；给 "default" 时不设该变量，用服务端缺省
 #                                   （多岛 + 混合驱动）作确认
 #     PROFILE_SECS（缺省 10）      剖析报告周期
 #     DURATION / RAMP / PATTERN / LAYOUT   覆盖场景时长 / 放人 / 移动方式（校准用）
-#     MARGIN_US（缺省 2000）        BAMBOO_S4_MARGIN_US，子刻续派窗口余量
 #     SKIP_BUILD（缺省 0）          1 = 不重新构建 release
 #
 # 服务端和假玩家都用 > log 2>&1 & 后台静默启动，按自己记录的 PID 停掉。
@@ -27,14 +26,13 @@ SUMMARIZE="$TREE/tools/mc-bamboo-loadtest/summarize-genload.js"
 PORT=${PORT:-26111}
 ROUNDS=${ROUNDS:-3}
 CHUNK_THREADS=${CHUNK_THREADS:-8}
-MODES=${MODES:-"tick subtick"}
+MODES=${MODES:-"tick thread"}
 PROFILE_SECS=${PROFILE_SECS:-10}
 RAMP=${RAMP:-5}
 DURATION=${DURATION:-}
 PATTERN=${PATTERN:-}
 LAYOUT=${LAYOUT:-}
 ISLANDS=${ISLANDS:-0}
-MARGIN_US=${MARGIN_US:-2000}
 SKIP_BUILD=${SKIP_BUILD:-0}
 
 OUT=$1
@@ -73,7 +71,6 @@ run_one() {
     (
         cd "$dir" || exit 1
         export BAMBOO_PROFILE="$PROFILE_SECS"
-        export BAMBOO_S4_MARGIN_US="$MARGIN_US"
         if [ "$ISLANDS" != "default" ]; then export BAMBOO_ISLANDS="$ISLANDS"; fi
         exec "$BIN" serve --addr "127.0.0.1:$PORT" --max-players 500 --view-distance 8 \
             --scenario "$SCENE" --chunk-worker-threads "$CHUNK_THREADS" \

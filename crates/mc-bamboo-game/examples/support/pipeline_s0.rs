@@ -16,9 +16,8 @@ pub(super) enum Mode {
 #[derive(Clone, Copy)]
 pub(super) struct Schedule {
     pub(super) mode: Mode,
-    pub(super) s4: bool,
-    /// Director 线程模式：等待窗口里把宿主借给 Director 线程，代替 `--s4`。
-    /// Director-thread mode: lend the host during wait windows, replacing `--s4`.
+    /// Director 线程模式：等待窗口里把宿主借给 Director 线程。
+    /// Director-thread mode: lend the host during wait windows.
     pub(super) director_thread: bool,
     pub(super) tick_load: Duration,
 }
@@ -28,16 +27,10 @@ struct Settle {
     delivered: usize,
     ticks: usize,
     no_reply_waits: usize,
-    /// 被动等待：整刻的 sleep / 等回执，以及子刻续派里阻塞在池回执上的时间。
+    /// 被动等待：整刻的 sleep / 等回执。
     ///
-    /// Passive waits: whole-tick sleeps / reply waits plus the time subtick
-    /// dispatch spends blocked on pool replies.
+    /// Passive waits: whole-tick sleeps / reply waits.
     wait: Duration,
-    /// S4 子刻续派的轮数与其中被动阻塞的时间（后者已计入 `wait`）。
-    ///
-    /// S4 subtick dispatch rounds and their passive blocked time (already in `wait`).
-    subtick_rounds: usize,
-    subtick_blocked: Duration,
     paced_ticks: PacedTicks,
 }
 
@@ -46,10 +39,7 @@ fn settle(world: &mut World, positions: &[ChunkPos], schedule: Schedule) -> Sett
         return settle_director(world, positions, schedule);
     }
     let Schedule {
-        mode,
-        s4,
-        tick_load,
-        ..
+        mode, tick_load, ..
     } = schedule;
     let mut stats = Settle::default();
     let mut next_tick = Instant::now();
@@ -58,44 +48,15 @@ fn settle(world: &mut World, positions: &[ChunkPos], schedule: Schedule) -> Sett
         let before_wait = Instant::now();
         match mode {
             Mode::Reply => {
-                if s4 {
-                    // S4：在等待窗口里回执即派，跑完整刻前先把能派的依赖波次派出去。
-                    // S4: dispatch on reply inside the wait window before the full tick.
-                    let (rounds, blocked) = world.s4_subtick_dispatch(Duration::from_millis(100));
-                    stats.subtick_rounds += rounds;
-                    stats.subtick_blocked += blocked;
-                    // 只有被动阻塞算等待，窗口里的续派是做事。
-                    // Only the passive block counts as waiting; dispatch is work.
-                    stats.wait += blocked;
-                } else {
-                    if !world.pipeline_bench_wait(Duration::from_millis(100)) {
-                        stats.no_reply_waits += 1;
-                    }
-                    stats.wait += before_wait.elapsed();
+                if !world.pipeline_bench_wait(Duration::from_millis(100)) {
+                    stats.no_reply_waits += 1;
                 }
+                stats.wait += before_wait.elapsed();
             }
             Mode::Paced => {
                 let idle = next_tick.saturating_duration_since(before_wait);
-                if s4 {
-                    // S4：把 50 ms 空闲窗口用来续派，而不是空睡；正式整刻仍落在节拍点上。
-                    // S4: fill the 50 ms idle window with dispatch instead of
-                    // sleeping; the formal full tick still lands on the beat.
-                    let (rounds, blocked) = world.s4_subtick_dispatch(idle);
-                    stats.subtick_rounds += rounds;
-                    stats.subtick_blocked += blocked;
-                    stats.wait += blocked;
-                    // 池子提前排空时，仍等到刻边界；不要把空闲窗口借给模拟。
-                    // If the pool drains early, still wait for the tick boundary.
-                    let before_sleep = Instant::now();
-                    let remaining = next_tick.saturating_duration_since(before_sleep);
-                    if !remaining.is_zero() {
-                        std::thread::sleep(remaining);
-                        stats.wait += before_sleep.elapsed();
-                    }
-                } else {
-                    std::thread::sleep(idle);
-                    stats.wait += before_wait.elapsed();
-                }
+                std::thread::sleep(idle);
+                stats.wait += before_wait.elapsed();
             }
         }
         let tick_start = Instant::now();
@@ -118,14 +79,14 @@ fn settle(world: &mut World, positions: &[ChunkPos], schedule: Schedule) -> Sett
 
 /// Director 线程模式的 settle：等待窗口（以及 `--paced-load-us` 合成忙等）里
 /// 把宿主借给 Director 线程，整刻 `tick_unpaced` 之前收回。回执由 Director 线程
-/// 收，世界线程在这个窗口里只睡，不调 `pipeline_bench_wait` / `s4_subtick_dispatch`
-/// （那两个要用真宿主）。收尾的排空判定在两个收回之后做，看到的是真宿主。
+/// 收，世界线程在这个窗口里只睡，不调 `pipeline_bench_wait`
+/// （它要用真宿主）。收尾的排空判定在两个收回之后做，看到的是真宿主。
 ///
 /// Settle for Director-thread mode: lend the host during the wait window (and
 /// the `--paced-load-us` synthetic busy wait), recall before each whole
 /// `tick_unpaced`. The Director thread collects replies, so the world thread
-/// only sleeps here and never calls `pipeline_bench_wait` / `s4_subtick_dispatch`
-/// (both need the real host). The settle check runs after both recalls, on the
+/// only sleeps here and never calls `pipeline_bench_wait`
+/// (it needs the real host). The settle check runs after both recalls, on the
 /// real host.
 fn settle_director(world: &mut World, positions: &[ChunkPos], schedule: Schedule) -> Settle {
     let Schedule {
@@ -237,7 +198,6 @@ pub(super) fn warm(world: &mut World, positions: &[ChunkPos], full_only: bool) {
             &full,
             Schedule {
                 mode: Mode::Reply,
-                s4: false,
                 director_thread: false,
                 tick_load: Duration::ZERO,
             },
@@ -257,7 +217,6 @@ pub(super) fn run(
 ) {
     let Schedule {
         mode,
-        s4,
         director_thread,
         tick_load,
     } = schedule;
@@ -269,13 +228,12 @@ pub(super) fn run(
     pipeline_bench::start();
     request_chunks(world, positions, full_only);
     let stats = settle(world, &full, schedule);
-    // `settle` 返回时 `full` 里每个区块都已加载、池已排空。S4 / Director 线程
-    // 开着时有些交付可能发生在整刻计数之外，因此用 `full.len()`；都关着时
-    // 额外校验逐刻计数。
+    // `settle` 返回时 `full` 里每个区块都已加载、池已排空。Director 线程开着时
+    // 有些交付可能发生在整刻计数之外，因此用 `full.len()`；关着时额外校验逐刻计数。
     // `settle` returns only when every position in `full` is loaded and the pool
-    // is drained. S4 / Director-thread deliveries may fall outside the tick
-    // counters, so use `full.len()`; with both off also check the tick count.
-    if !s4 && !director_thread {
+    // is drained. Director-thread deliveries may fall outside the tick counters,
+    // so use `full.len()`; with it off also check the tick count.
+    if !director_thread {
         assert_eq!(stats.delivered, full.len());
     }
     let n = full.len() as f64;
@@ -284,26 +242,7 @@ pub(super) fn run(
     let fields = pipeline_bench::stop().fields();
     let world_cpu_ms = thread_cpu_ms() - cpu_before;
     let pool_cpu_ms = (process_cpu_ms() - process_before - world_cpu_ms).max(0.0);
-    // `wait` 已含子刻续派的被动阻塞；把它从 dispatch 段里扣掉，让 `work` 与阶段和
-    // 用同一套口径（否则那段阻塞会被重复算进做事时间）。`collect_compute` 的排序 /
-    // 造事件那一小段也算进了 blocked，是保守近似。
-    // `wait` already includes the subtick passive block; subtract it from the
-    // dispatch phase so `work` and the phase sum share one accounting (otherwise
-    // that block would be double-counted as work). The small active part of
-    // `collect_compute` (sorting / event building) is also in `blocked`: a
-    // conservative approximation.
-    let adjusted: Vec<(&str, Duration)> = fields
-        .iter()
-        .map(|(name, time)| {
-            let t = if *name == "dispatch" {
-                time.saturating_sub(stats.subtick_blocked)
-            } else {
-                *time
-            };
-            (*name, t)
-        })
-        .collect();
-    let phase_sum = adjusted.iter().map(|(_, t)| *t).sum::<Duration>();
+    let phase_sum = fields.iter().map(|(_, t)| *t).sum::<Duration>();
     let work = wall - stats.wait;
     let other = work.saturating_sub(phase_sum);
     let worker_capacity = wall * u32::try_from(threads).expect("worker count");
@@ -312,18 +251,15 @@ pub(super) fn run(
     let residual = worker_capacity.saturating_sub(empty + job);
     let per_chunk = |d: Duration| 1000.0 * d.as_secs_f64() / n;
     print!(
-        "{label},mode={mode:?},s4={},director_thread={},threads={threads},requested={},\
-         delivered={},ticks={},no_reply_waits={},subtick_rounds={},subtick_wait_ms={:.4},\
+        "{label},mode={mode:?},director_thread={},threads={threads},requested={},\
+         delivered={},ticks={},no_reply_waits={},\
          wall_s={:.6},delivered_per_s={:.3},world_work_ms={:.4},world_other_ms={:.4},\
          world_cpu_per_delivered_ms={:.4},world_wait_ms={:.4}",
-        s4 as u8,
         director_thread as u8,
         positions.len(),
         n as usize,
         stats.ticks,
         stats.no_reply_waits,
-        stats.subtick_rounds,
-        per_chunk(stats.subtick_blocked),
         wall.as_secs_f64(),
         n / wall.as_secs_f64(),
         per_chunk(work),
@@ -331,7 +267,7 @@ pub(super) fn run(
         world_cpu_ms / n,
         per_chunk(stats.wait),
     );
-    for (label, time) in &adjusted {
+    for (label, time) in &fields {
         print!(",{label}_ms={:.4}", per_chunk(*time));
     }
     print!(

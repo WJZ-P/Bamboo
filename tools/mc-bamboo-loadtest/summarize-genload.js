@@ -1,6 +1,6 @@
 // 汇总 D0 真实刻负载基准。读 run-genload.sh 产出的每个 (场景, 轮, 档) 目录：
 //   server.log  剖析报告（tick_total / chunks_delivered / ...）、ticks_over_50ms、
-//               bench subtick（续派轮数 / 阻塞）、bench rss（峰值工作集）
+//               director_recall_wait_us（thread 档世界线程收回宿主的等待）、bench rss（峰值工作集）
 //   client.json 每秒收到的区块数、心跳往返 p50/p95/p99
 //   load.log    机器负载抽样
 // 输出一张 Markdown 表（stdout）和一份 JSON（<OUT>/genload-summary.json）。
@@ -16,7 +16,6 @@ const HEADER = /tick profile: (\d+) ticks/;
 const PHASE = /^\s+(\S+)\s+count=(\d+)\s+mean=\s*([\d.]+)\s+p50=\s*([\d.]+)\s+p95=\s*([\d.]+)\s+p99=\s*([\d.]+)\s+max=\s*([\d.]+)/;
 const METRIC = /^\s+(\S+)\s+samples=(\d+)\s+mean=\s*([\d.]+)\s+p50=\s*([\d.]+)\s+p95=\s*([\d.]+)\s+p99=\s*([\d.]+)\s+max=\s*([\d.]+)\s+unit=(\S+)/;
 const OVER = /ticks_over_50ms\s+total=(\d+)/;
-const SUBTICK = /bench subtick rounds=(\d+) blocked_us=(\d+)/;
 const RSS = /bench rss peak_mb=([\d.]+)/;
 const READY = /bench scenario ready/;
 
@@ -34,8 +33,6 @@ function parseServerLog(text) {
   let ready = false;
   let report = null;
   const reports = [];
-  const subtickRounds = [];
-  const subtickBlocked = [];
   let peakMb = 0;
   for (const line of lines) {
     if (READY.test(line)) ready = true;
@@ -53,12 +50,10 @@ function parseServerLog(text) {
       const o = OVER.exec(line);
       if (o) { report.over = num(o[1]); continue; }
     }
-    const s = SUBTICK.exec(line);
-    if (s) { subtickRounds.push(num(s[1])); subtickBlocked.push(num(s[2])); }
     const r = RSS.exec(line);
     if (r) peakMb = Math.max(peakMb, num(r[1]));
   }
-  return { reports, subtickRounds, subtickBlocked, peakMb };
+  return { reports, peakMb };
 }
 
 function weighted(values, weights) {
@@ -98,6 +93,13 @@ function analyseReport(report) {
   // 区块延迟是「每个区块多少微秒」，mean/p50/p95。
   out.chunk_latency_p50 = get("chunk_latency_us", 2);
   out.chunk_latency_p95 = get("chunk_latency_us", 3);
+  // 收回等待（µs）：thread 档每次收回一条样本；tick 档没有这一行，全为 0。
+  // Recall wait (µs): one sample per recall in thread mode; absent (all 0) in tick mode.
+  out.recall_samples = get("director_recall_wait_us", 0);
+  out.recall_p50 = get("director_recall_wait_us", 2);
+  out.recall_p95 = get("director_recall_wait_us", 3);
+  out.recall_p99 = get("director_recall_wait_us", 4);
+  out.recall_max = get("director_recall_wait_us", 5);
   for (const k of PHASE_KEYS) out["phase_" + k] = pget(k, 1);
   return out;
 }
@@ -126,21 +128,17 @@ function analyseRun(dir) {
   if (!reports.length) return null;
   const weights = reports.map(r => r.samples);
   const merged = {};
-  const keys = Object.keys(reports[0]).filter(k => k !== "samples" && k !== "over" && k !== "tick_max");
+  const keys = Object.keys(reports[0]).filter(k => !["samples", "over", "tick_max", "recall_samples", "recall_max"].includes(k));
   for (const k of keys) merged[k] = weighted(reports.map(r => r[k]), weights);
   // max 是各报告最大值里的最大者，不是加权平均（对齐 summarize-heavy.py 的口径）。
   // max is the largest of the reports' maxima, not a weighted mean.
   merged.tick_max = Math.max(...reports.map(r => r.tick_max));
   merged.samples = weights.reduce((a, b) => a + b, 0);
   merged.over_50ms_pct = 100 * reports.reduce((a, r) => a + r.over, 0) / Math.max(1, merged.samples);
-  // 子刻续派：每刻一轮的样本（日志行），算均值与分位。
-  const rounds = parsed.subtickRounds.slice().sort((a, b) => a - b);
-  const blocked = parsed.subtickBlocked;
-  merged.subtick_samples = rounds.length;
-  merged.subtick_rounds_mean = rounds.length ? rounds.reduce((a, b) => a + b, 0) / rounds.length : 0;
-  merged.subtick_rounds_p50 = percentile(rounds, 50);
-  merged.subtick_rounds_p95 = percentile(rounds, 95);
-  merged.subtick_blocked_us_per_tick = blocked.length ? blocked.reduce((a, b) => a + b, 0) / blocked.length : 0;
+  // 收回等待的 max 和 tick 的 max 一样取各报告最大者；样本数求和。
+  // Recall-wait max is the largest of the reports' maxima, like tick max; samples add up.
+  merged.recall_max = Math.max(...reports.map(r => r.recall_max));
+  merged.recall_samples = reports.reduce((a, r) => a + r.recall_samples, 0);
   merged.peak_rss_mb = parsed.peakMb;
   // 客户端：每秒收到的区块数、心跳往返。
   if (client) {
@@ -165,7 +163,7 @@ const MEDIAN_KEYS = [
   "tick_p50", "tick_p95", "tick_p99", "tick_max", "late_p95", "jitter_p95",
   "chunks_delivered_per_sec", "compute_in_flight", "compute_backlog", "loaded_chunks",
   "online_players", "chunk_latency_p50", "chunk_latency_p95", "over_50ms_pct",
-  "subtick_rounds_mean", "subtick_rounds_p95", "subtick_blocked_us_per_tick",
+  "recall_samples", "recall_p50", "recall_p95", "recall_p99", "recall_max",
   "peak_rss_mb", "client_chunks_per_sec", "rtt_p50", "rtt_p95", "rtt_p99", "connected",
   ...PHASE_KEYS.map(k => "phase_" + k),
 ];
@@ -177,7 +175,7 @@ function main() {
   const scenes = fs.readdirSync(out).filter(n => fs.statSync(path.join(out, n)).isDirectory() && !n.startsWith("."));
   const runs = [];
   const byKey = {}; // "<scene>|<mode>" -> [per-round metrics]
-  const ratioByScene = {}; // scene -> {round -> {tick, subtick}}
+  const ratioByScene = {}; // scene -> {round -> {tick, thread}}
   for (const scene of scenes) {
     const sceneDir = path.join(out, scene);
     const rounds = fs.readdirSync(sceneDir).filter(n => /^round-\d+$/.test(n) && fs.statSync(path.join(sceneDir, n)).isDirectory());
@@ -206,20 +204,21 @@ function main() {
     for (const k of MEDIAN_KEYS) s[k] = median(arr.map(r => r[k]));
     summary[key] = s;
   }
-  // 吞吐比：逐轮配对 subtick/tick，再取中位。
+  // 吞吐比：逐轮配对 thread/tick，再取中位（服务端交付和客户端收到各一份）。
   const ratios = {};
   for (const scene of Object.keys(ratioByScene)) {
     const rs = [];
+    const cs = [];
     for (const round of Object.keys(ratioByScene[scene])) {
       const pair = ratioByScene[scene][round];
-      if (pair.tick && pair.subtick && pair.tick.chunks_delivered_per_sec > 0) {
-        rs.push(pair.subtick.chunks_delivered_per_sec / pair.tick.chunks_delivered_per_sec);
+      if (pair.tick && pair.thread && pair.tick.chunks_delivered_per_sec > 0) {
+        rs.push(pair.thread.chunks_delivered_per_sec / pair.tick.chunks_delivered_per_sec);
       }
-      if (pair.tick && pair.subtick && pair.tick.client_chunks_per_sec > 0) {
-        // 客户端侧比值也记一份。
+      if (pair.tick && pair.thread && pair.tick.client_chunks_per_sec > 0) {
+        cs.push(pair.thread.client_chunks_per_sec / pair.tick.client_chunks_per_sec);
       }
     }
-    ratios[scene] = { per_round: rs, median: median(rs) };
+    ratios[scene] = { per_round: rs, median: median(rs), client_per_round: cs, client_median: median(cs) };
   }
 
   const json = { runs, summary, throughput_ratio: ratios, load: readLoad(out) };
@@ -230,10 +229,10 @@ function main() {
   const line = cells => "| " + cells.join(" | ") + " |";
   const rows = [];
   for (const scene of scenes.slice().sort()) {
-    for (const mode of ["tick", "subtick"]) {
+    for (const mode of ["tick", "thread"]) {
       const s = summary[`${scene}|${mode}`];
       if (!s) continue;
-      const ratio = mode === "subtick" && ratios[scene] ? fmt(ratios[scene].median, 2) + "x" : "-";
+      const ratio = mode === "thread" && ratios[scene] ? `${fmt(ratios[scene].median, 2)}x/${fmt(ratios[scene].client_median, 2)}x` : "-";
       rows.push(line([
         scene, mode,
         `${fmt(s.tick_p50)}/${fmt(s.tick_p95)}/${fmt(s.tick_p99)}/${fmt(s.tick_max)}`,
@@ -242,7 +241,7 @@ function main() {
         fmt(s.chunks_delivered_per_sec, 1), fmt(s.client_chunks_per_sec, 1),
         `${fmt(s.chunk_latency_p50, 0)}/${fmt(s.chunk_latency_p95, 0)}`,
         fmt(s.compute_in_flight, 1), fmt(s.compute_backlog, 1),
-        fmt(s.subtick_rounds_mean, 1), fmt(s.subtick_blocked_us_per_tick, 0),
+        mode === "thread" ? `${fmt(s.recall_p50, 0)}/${fmt(s.recall_p95, 0)}/${fmt(s.recall_p99, 0)}/${fmt(s.recall_max, 0)}` : "-",
         fmt(s.peak_rss_mb, 0),
         `${fmt(s.rtt_p50, 0)}/${fmt(s.rtt_p95, 0)}/${fmt(s.rtt_p99, 0)}`,
         ratio,
@@ -250,16 +249,17 @@ function main() {
     }
   }
   console.log("# D0 真实刻负载基准（3 轮中位数；吞吐比逐轮配对再取中位）\n");
-  console.log("单位：tick p50/p95/p99/max、晚到 p95、抖动 p95、心跳 p50/p95/p99 为 ms；区块延迟为 µs；交付/收到为块/s；在途/待办为个数；阻塞 µs/刻；RSS 为 MB。\n");
-  console.log(line(["场景", "模式", "tick p50/p95/p99/max", ">50ms%", "晚到p95", "抖动p95", "交付块/s", "收到块/s", "延迟p50/p95", "在途", "待办", "子刻轮", "阻塞µs/刻", "RSS峰值", "心跳p50/p95/p99", "吞吐比"]));
-  console.log(line(["---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---"]));
+  console.log("单位：tick p50/p95/p99/max、晚到 p95、抖动 p95、心跳 p50/p95/p99 为 ms；区块延迟为 µs；交付/收到为块/s；在途/待办为个数；收回等待 p50/p95/p99/max 为 µs；RSS 为 MB；吞吐比 = 服务端交付比/客户端收到比。\n");
+  console.log(line(["场景", "模式", "tick p50/p95/p99/max", ">50ms%", "晚到p95", "抖动p95", "交付块/s", "收到块/s", "延迟p50/p95", "在途", "待办", "收回等待µs", "RSS峰值", "心跳p50/p95/p99", "吞吐比"]));
+  console.log(line(["---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---", "---"]));
   for (const r of rows) console.log(r);
-  console.log("\n逐轮吞吐比（subtick / tick，服务端交付块/s）：");
+  console.log("\n逐轮吞吐比（thread / tick）：");
   for (const scene of Object.keys(ratios).sort()) {
     const r = ratios[scene];
-    console.log(`- ${scene}: ${r.per_round.map(x => x.toFixed(2) + "x").join(" / ")} → 中位 ${r.median.toFixed(2)}x`);
+    const show = xs => xs.map(x => x.toFixed(2) + "x").join(" / ");
+    console.log(`- ${scene}: 服务端交付 ${show(r.per_round)} → 中位 ${r.median.toFixed(2)}x；客户端收到 ${show(r.client_per_round)} → 中位 ${r.client_median.toFixed(2)}x`);
   }
-  console.log("\n注：`子刻轮` 与 `阻塞µs/刻` 只有 subtick 档有意义；tick 档为 0。已知限制见 docs/performance-optimizations.md §37。");
+  console.log("\n注：`收回等待` 只有 thread 档有（世界线程每次收回宿主等了多久）。口径和已知限制见 docs/performance-optimizations.md §37、§38。");
 }
 
 function readLoad(out) {

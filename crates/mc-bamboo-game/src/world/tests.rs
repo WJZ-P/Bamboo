@@ -405,7 +405,11 @@ impl Harness {
             chunk_worker_threads,
             island_threads,
             islands,
-            director_thread,
+            director_mode: if director_thread {
+                DirectorMode::Thread
+            } else {
+                DirectorMode::Tick
+            },
             ..Default::default()
         };
         let mut world = World::new(config, receiver);

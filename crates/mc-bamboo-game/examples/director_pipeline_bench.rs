@@ -10,11 +10,6 @@
 //! 启用独占世界线程计时和计算池空闲积分；每个模式都另起一个世界。
 //! Enable exclusive world-thread timing and compute-pool idle accounting.
 //!
-//! 再加 `--s4` 打开缺省关闭的调度粒度原型：每刻的空闲窗口改做子刻续派，正式节拍仍按 tick。
-//!
-//! Add `--s4` for the default-off scheduling-granularity prototype: each tick's
-//! idle window does subtick dispatch while the formal cadence still advances by tick.
-//!
 //! `--s0 paced --paced-load-us N` 给每个整刻加 N 微秒的合成主线程忙等（缺省 0）。
 //!
 //! `--s0 paced --paced-load-us N` adds N microseconds of synthetic world-thread
@@ -31,15 +26,12 @@
 //! `TaskId` + seed, scrambling reply arrival order for out-of-order stress;
 //! inert by default when unset. It is an env var, not a CLI flag.
 //!
-//! `--director-thread` (with `--s0 reply|paced`, mutually exclusive with `--s4`)
-//! lends the host to the Director thread during the wait windows, replacing
-//! `--s4` subtick dispatch; the world thread recalls it before each whole tick.
+//! `--director-thread`（和 `--s0 reply|paced` 一起用）= `director_mode = thread`：
+//! 等待窗口里把宿主借给 Director 线程，整刻之前收回；完工组装同时进计算池。
 //!
-//! `--assemble-in-pool` opens the default-off switch that moves final assembly
-//! into the compute pool; with it off the world-thread inline path is used.
-//!
-//! `--assemble-in-pool` 打开缺省关闭的「完工组装进计算池」开关；关着时组装内联在
-//! 世界线程上。
+//! `--director-thread` (with `--s0 reply|paced`) is `director_mode = thread`: the
+//! host is lent to the Director thread during the wait windows and recalled
+//! before each whole tick; final assembly moves into the compute pool as well.
 //!
 //! `--terrain-mb 256 --feature-mb 64 --cache-idle-secs 0 --no-dependency-release
 //! --no-cold-tier` 复现本轮改动之前的缓存行为（256 MiB / 64 MiB、不按依赖释放、
@@ -67,7 +59,7 @@ use std::{
 
 use mc_bamboo_core::ChunkPos;
 use mc_bamboo_game::{
-    Inbound, MailBudget, World, WorldConfig,
+    DirectorMode, Inbound, MailBudget, World, WorldConfig,
     world_options::{LevelType, WorldGenConfig},
     worldgen::{clear_terrain_cache, terrain_cache_stats},
     worldgen_cache::{self, WorldgenCacheSettings},
@@ -100,22 +92,11 @@ struct Options {
     #[cfg(feature = "pipeline-bench")]
     dump_entities: Option<PathBuf>,
     full_only: bool,
-    /// S4 原型开关：和 `--s0` 一起用，开时基准驱动的空闲窗口做子刻续派。
+    /// `director_mode = thread`（缺省 `tick`）：`--s0` 驱动的等待窗口里把宿主借给
+    /// Director 线程。
     ///
-    /// S4 prototype switch: used with `--s0`; when on, the benchmark driver does
-    /// subtick dispatch in each idle window.
-    s4: bool,
-    /// 完工组装进计算池（缺省关）：和 `--s0` 一起用做逐字节与吞吐对照。
-    ///
-    /// Assemble-in-pool switch (off by default): combined with `--s0` for
-    /// byte-parity and throughput comparisons.
-    assemble_in_pool: bool,
-    /// Director 线程（缺省关）：`--s0` 驱动的等待窗口里把宿主借给 Director 线程，
-    /// 代替 `--s4` 的子刻续派。和 `--s4` 互斥。
-    ///
-    /// Director thread (off by default): lend the host to the Director thread
-    /// during the `--s0` wait windows, replacing `--s4` subtick dispatch.
-    /// Mutually exclusive with `--s4`.
+    /// `director_mode = thread` (default `tick`): lend the host to the Director
+    /// thread during the `--s0` wait windows.
     director_thread: bool,
     #[cfg(feature = "pipeline-bench")]
     s0: Option<pipeline_s0::Mode>,
@@ -140,8 +121,6 @@ impl Options {
             #[cfg(feature = "pipeline-bench")]
             dump_entities: None,
             full_only: false,
-            s4: false,
-            assemble_in_pool: false,
             director_thread: false,
             #[cfg(feature = "pipeline-bench")]
             s0: None,
@@ -180,8 +159,6 @@ impl Options {
                 #[cfg(feature = "pipeline-bench")]
                 "--dump-entities" => options.dump_entities = Some(value().into()),
                 "--full-only" => options.full_only = true,
-                "--s4" => options.s4 = true,
-                "--assemble-in-pool" => options.assemble_in_pool = true,
                 "--director-thread" => options.director_thread = true,
                 #[cfg(feature = "pipeline-bench")]
                 "--paced-load-us" => options.paced_load_us = value().parse().expect("microseconds"),
@@ -228,18 +205,8 @@ impl Options {
         }
         #[cfg(feature = "pipeline-bench")]
         assert!(
-            !options.s4 || options.s0.is_some(),
-            "--s4 requires --s0 reply|paced"
-        );
-        #[cfg(feature = "pipeline-bench")]
-        assert!(
             !options.director_thread || options.s0.is_some(),
             "--director-thread requires --s0 reply|paced"
-        );
-        #[cfg(feature = "pipeline-bench")]
-        assert!(
-            !(options.s4 && options.director_thread),
-            "--director-thread replaces --s4; they are mutually exclusive"
         );
         #[cfg(feature = "pipeline-bench")]
         assert!(
@@ -251,8 +218,6 @@ impl Options {
             options.paced_load_us <= 1_000_000,
             "--paced-load-us cannot exceed 1000000"
         );
-        #[cfg(not(feature = "pipeline-bench"))]
-        assert!(!options.s4, "--s4 requires the pipeline-bench feature");
         #[cfg(not(feature = "pipeline-bench"))]
         assert!(
             !options.director_thread,
@@ -435,9 +400,11 @@ fn main() {
                 deliveries: 0,
                 reclaims: 0,
             },
-            s4_subtick_dispatch: options.s4,
-            assemble_in_pool: options.assemble_in_pool,
-            director_thread: options.director_thread,
+            director_mode: if options.director_thread {
+                DirectorMode::Thread
+            } else {
+                DirectorMode::Tick
+            },
             ..WorldConfig::default()
         };
         #[cfg(feature = "pipeline-bench")]
@@ -502,7 +469,6 @@ fn main() {
                 options.full_only,
                 pipeline_s0::Schedule {
                     mode,
-                    s4: options.s4,
                     director_thread: options.director_thread,
                     tick_load: Duration::from_micros(options.paced_load_us),
                 },

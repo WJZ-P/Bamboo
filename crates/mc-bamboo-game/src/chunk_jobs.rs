@@ -52,12 +52,12 @@ pub(crate) enum ChunkWork {
     },
     /// 完工组装：把 `AssembleInputs` 里的全部输入合成交付柱子。`Option` 只是
     /// 让 `run(&mut self)` 能把输入按值取走（任务 panic 时 `finish` 仍要能造回执）。
-    /// 只有计算池路径用它，且开关 `assemble_in_pool` 缺省关。
+    /// 只有计算池路径用它，且只在 `director_mode = thread` 时打开（缺省不开）。
     ///
     /// Final assembly: fold all `AssembleInputs` into the delivered column. The
     /// `Option` lets `run(&mut self)` take the inputs by value while `finish`
     /// can still build a reply after a panic. Only the compute-pool path uses
-    /// it, behind the default-off `assemble_in_pool` switch.
+    /// it, and only under `director_mode = thread` (off by default).
     Assemble { inputs: Option<AssembleInputs> },
 }
 
