@@ -334,3 +334,9 @@ D0 和 D1 互不碰同一个文件，可以同时做；D2 依赖 D1（否则锁�
   不借）；先修了停放表续跑丢上层内容的路径（评审第 3 条）。逐字节 8 组 × 3 份全同、
   SHA256 与 §33.5 一致；性能、口径、疑点与「收回 p99 未达 < 1 ms 目标」见
   `docs/performance-optimizations.md` §35。仍缺省关、未合入生产节拍，待用户拍板。
+- 2026-11-28（评审后续作）：修了 D0/D2 评审的两处必修——线程 panic 后再借出会在
+  `Condvar` 上卡死（`lend` 查 `failed` / `join.is_finished()`，`recall` 直接取回 `Offered`）、
+  多岛 + Director 线程窗口里 `Ready` / `Forgot` 只走单岛记账分支不跑 `flush_island_deltas`；
+  补了多岛 + 混合驱动 + Director 线程开 / 关的收尾逐字节对照、乱序压力
+  （`BAMBOO_POOL_DELAY_SEED` 按 `TaskId` 注入 0–3 ms，3 个种子全同）和背压上限触达测试。
+  两轮「收回等待」并列见 §35.6（空闲轮 p99 224–256 µs 达标、重负载轮 4–5 ms 未达标）。

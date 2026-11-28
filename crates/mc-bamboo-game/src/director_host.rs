@@ -5040,4 +5040,45 @@ mod tests {
             "the Forgot was still processed (per-chunk bookkeeping cleared)"
         );
     }
+
+    /// 外发簿里未重放的 `Deliver` 达到上限时 `director_backpressure()` 为真；
+    /// 世界线程下一次 `poll_io` 重放外发簿后恢复为假。上限 = max(2 × 每刻
+    /// 交付预算, 池线程数 × 8)，没池时取 2 × 64 = 128。
+    ///
+    /// `director_backpressure()` becomes true once unreplayed `Deliver` entries
+    /// hit the cap and clears after the world thread's next `poll_io` replays
+    /// the ledger. Cap = max(2 × per-tick delivery budget, pool threads × 8);
+    /// with no pool it is 2 × 64 = 128.
+    #[test]
+    fn outbound_ledger_backpressure_trips_at_the_cap_and_clears_on_replay() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        let limit = OUTBOUND_BUDGET_FACTOR * DEFAULT_MAIL_BUDGET;
+        let deliver = || RegionMessage::Deliver {
+            region: HOME_REGION,
+            pos: ORIGIN,
+            generation: 0,
+            column: Box::new(RegionColumn::from_template()),
+            desired: Desired::UNLOADED,
+        };
+        assert!(!host.director_backpressure(), "空簿不背压");
+        // 差一条没到上限时仍然是假，补到上限才触发。
+        // One short of the cap is still false; hitting it trips the flag.
+        for _ in 0..limit - 1 {
+            host.outbound.push(OutboundRecord {
+                message: deliver(),
+                owners: Vec::new(),
+            });
+        }
+        assert!(!host.director_backpressure(), "差一条不到上限");
+        host.outbound.push(OutboundRecord {
+            message: deliver(),
+            owners: Vec::new(),
+        });
+        assert!(host.director_backpressure(), "达到上限触发背压");
+        // 世界线程重放：外发簿清空，背压解除。
+        // World-thread replay drains the ledger and clears backpressure.
+        host.poll_io(&mut IslandAccess::Away);
+        assert!(!host.director_backpressure(), "重放后背压解除");
+        assert!(host.outbound.is_empty(), "外发簿已清空");
+    }
 }
