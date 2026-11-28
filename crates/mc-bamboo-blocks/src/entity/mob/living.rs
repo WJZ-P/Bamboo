@@ -3207,7 +3207,7 @@ mod collision_rule_tests {
 ///
 /// `Entity.getTeam()` by UUID; a tamed animal without a team of its own uses its
 /// owner's (`TamableAnimal.getTeam`).
-fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
+pub(crate) fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
     view.entity_team(&mob.uuid).or_else(|| {
         mob.tame
             .is_tame()
@@ -3221,7 +3221,7 @@ fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
 ///
 /// Another entity's team: a mob by its own UUID, any other entity by the UUID derived
 /// from its entity id.
-fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> Option<u32> {
+pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> Option<u32> {
     match &other.kind {
         KindPublic::Mob(public) => view.entity_team(&public.uuid).or_else(|| {
             let owner = public
