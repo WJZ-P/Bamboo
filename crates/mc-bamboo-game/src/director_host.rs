@@ -2348,10 +2348,18 @@ impl DirectorHost {
                                 // record with its note_owner in the ledger, in
                                 // production order, for the world thread to replay.
                                 self.outbound.push(OutboundRecord { message, owners });
+                            } else if director_mode {
+                                // Director 线程里的 Ready/Forgot：只走单岛记账分支，
+                                // 不进 route_message 开头的 flush_island_deltas，
+                                // 分区器 / topology 不会在刻中途被改动。
+                                // Ready/Forgot on the Director thread: single-island
+                                // bookkeeping only, never route_message's leading
+                                // flush_island_deltas; the partitioner / topology
+                                // stay untouched mid-tick.
+                                self.bookkeeping_region_message(message);
                             } else {
-                                // 世界线程，或 Director 线程里的 Ready/Forgot：照常当场执行。
-                                // World thread, or Ready/Forgot on the Director
-                                // thread: execute on the spot as before.
+                                // 世界线程：note_owner + 照常当场执行。
+                                // World thread: note_owner + execute on the spot.
                                 for (pos, owner) in owners {
                                     self.note_owner(pos, owner);
                                 }
@@ -3318,6 +3326,22 @@ impl DirectorHost {
         done
     }
 
+    /// `Ready` / `Forgot` 只走单岛记账分支：临时关掉 `live_islands` 再调
+    /// `region_message`，不进 `route_message` 开头的 `flush_island_deltas`
+    /// （分区器 / `topology` 只归世界线程）。`route_message` 末尾和多岛 +
+    /// Director 线程窗口里的 `pump_inner` 共用这一条路径。
+    ///
+    /// `Ready` / `Forgot` take the single-island bookkeeping branch only:
+    /// temporarily disable `live_islands` and call `region_message`, avoiding
+    /// `route_message`'s leading `flush_island_deltas` (the partitioner /
+    /// `topology` belong to the world thread alone). Shared by
+    /// `route_message`'s tail and `pump_inner` in a Director-thread window.
+    fn bookkeeping_region_message(&mut self, message: RegionMessage<Box<RegionColumn>>) {
+        let live = std::mem::replace(&mut self.live_islands, false);
+        self.region_message(message);
+        self.live_islands = live;
+    }
+
     /// Director 发给岛的信：交付、收回、换档投进目标岛的邮筒，不碰 `Region`；
     /// `Ready` / `Forgot` 只动主控自己的记账。
     ///
@@ -3448,11 +3472,9 @@ impl DirectorHost {
             }
             message @ (RegionMessage::Ready { .. } | RegionMessage::Forgot { .. }) => {
                 self.profiler.end_sub();
-                // 和单岛一样只动主控自己的记账。
-                // Bookkeeping only, as with one island.
-                let live = std::mem::replace(&mut self.live_islands, false);
-                self.region_message(message);
-                self.live_islands = live;
+                // 和单岛一样只动主控自己的记账，不碰分区器。
+                // Bookkeeping only, as with one island; no partitioner work.
+                self.bookkeeping_region_message(message);
                 return;
             }
         }
@@ -4953,6 +4975,69 @@ mod tests {
                 .skip(2)
                 .any(|letter| matches!(letter, Posted::Deliver { pos, .. } if *pos == pos_b)),
             "this tick's ticket letter comes after the replayed ones"
+        );
+    }
+
+    /// 多岛 + Director 线程窗口：`pump_inner`（`async_pump` 的核心，director_mode）
+    /// 处理一个产生 `Forgot` 的事件时，`Ready` / `Forgot` 只走单岛记账分支，
+    /// 不进 `route_message` 开头的 `flush_island_deltas`。前后 `topology` 队列、
+    /// `island_deltas`、分区器对 `pos` 的归属都不变；`Forgot` 本身照旧清了
+    /// 每区块记账（证明它确实被处理过）。
+    ///
+    /// Multi-island + Director window: when `pump_inner` (the core of
+    /// `async_pump`, director mode) processes an event that yields `Forgot`,
+    /// `Ready` / `Forgot` take only the single-island bookkeeping branch and
+    /// never run `route_message`'s `flush_island_deltas`. The `topology` queue,
+    /// `island_deltas` and the partitioner's owner for `pos` are unchanged;
+    /// the `Forgot` still clears per-chunk bookkeeping (it was processed).
+    #[test]
+    fn live_islands_director_pump_forgot_leaves_partitioner_untouched() {
+        let pos = ChunkPos::new(7, 7);
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        // 开多岛分区器，并塞一个待应用的增量：一旦 `flush_island_deltas` 跑了，
+        // 它会被 take 走、分区器 / topology 都会变。
+        // Enable the partitioner and seed a pending delta: if
+        // flush_island_deltas ran, it would be taken and the partitioner /
+        // topology would change.
+        host.enable_live_islands(false);
+        assert!(host.live_islands, "live islands are on");
+        host.island_deltas
+            .insert(pos, ChunkDelta::new(pos, Some(true), Some(true)));
+        host.save_cooldown.insert(pos, 10);
+        let owner_before = host
+            .islands
+            .as_ref()
+            .and_then(|partition| partition.island_of_chunk(pos));
+        assert!(host.topology.is_empty(), "no topology queued to begin with");
+
+        // 造一条会被 `Event::Shutdown` 的 `reclaim_all` 删掉的记录，让 drive 的
+        // `flush_notifications` 发出 `Effect::ToRegion(Forgot { pos })`。
+        // Create one record that `Event::Shutdown`'s reclaim_all removes, so
+        // drive's flush_notifications emits `Effect::ToRegion(Forgot { pos })`.
+        let _ = host.director_mut().handle(Event::Tickets {
+            ops: vec![TicketOp::Forced { pos, forced: true }],
+        });
+
+        // Director 线程窗口：director_mode 下 Ready/Forgot 只记账。
+        // Director window: Ready/Forgot are bookkeeping-only in director mode.
+        let mut away = IslandAccess::Away;
+        host.pump_inner(&mut away, vec![Event::Shutdown], true);
+
+        assert!(
+            host.island_deltas.contains_key(&pos),
+            "the pending delta was not flushed by the Director window"
+        );
+        assert!(host.topology.is_empty(), "the topology queue is unchanged");
+        assert_eq!(
+            host.islands
+                .as_ref()
+                .and_then(|partition| partition.island_of_chunk(pos)),
+            owner_before,
+            "the partitioner's owner for pos is unchanged"
+        );
+        assert!(
+            !host.save_cooldown.contains_key(&pos),
+            "the Forgot was still processed (per-chunk bookkeeping cleared)"
         );
     }
 }
