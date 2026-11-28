@@ -417,12 +417,15 @@ pub(crate) struct DirectorHost {
     /// window, waiting for the world thread to replay in order. Always empty
     /// with the switch off — no allocation, no branch cost.
     outbound: Vec<OutboundRecord>,
-    /// 占位宿主标志。借出窗口里世界线程手里是这份；调试构建断言宿主入口
-    /// 不会在它上面被调用（正式窗口里世界线程本来就不碰宿主）。
+    /// 占位宿主标志。借出窗口里世界线程手里是这份；每个 `pub(crate)` 入口
+    /// 都在开头断言手里不是它，正式（release）构建也生效（正式窗口里世界线程
+    /// 本来就不碰宿主）。`is_placeholder` 自身是测试用的检查器，是唯一例外。
     ///
     /// Placeholder-host flag. The world thread holds this host during a lend
-    /// window; debug builds assert no host entry point runs on it (the world
-    /// thread does not touch the host inside those windows anyway).
+    /// window; every `pub(crate)` entry point asserts at its start that it is
+    /// not holding it, in release builds too (the world thread does not touch
+    /// the host inside those windows anyway). `is_placeholder` itself is the
+    /// test-only checker and is the single exception.
     is_placeholder: bool,
     /// 测试注入：让 Director 线程的 `async_pump` panic，验证失败关服不挂死。
     /// Test injection: make the Director thread's `async_pump` panic to verify
@@ -524,6 +527,7 @@ impl DirectorHost {
     /// thread; called once at startup. With no handle both workers behave
     /// exactly as before.
     pub(crate) fn install_director_wake(&mut self, thread: Thread) {
+        self.assert_real_host();
         if let Some(pool) = &self.pool {
             pool.set_wake(thread.clone());
         }
@@ -535,14 +539,25 @@ impl DirectorHost {
     /// 有没有计算池（Director 线程模式要求有一个）。
     /// Whether a compute pool exists (required by Director-thread mode).
     pub(crate) fn has_compute_pool(&self) -> bool {
+        self.assert_real_host();
         self.pool.is_some()
     }
 
-    /// 调试构建里断言手里不是占位宿主（借出窗口里世界线程不该碰宿主）。
-    /// Assert in debug builds that this is not the placeholder host (the world
-    /// thread must not touch the host inside a lend window).
+    /// 断言手里不是占位宿主（借出窗口里世界线程不该碰宿主）。正式（release）
+    /// 构建也生效：所有 `pub(crate)` 入口在开头都调它，发布版里万一有调用点
+    /// 在借出窗口误碰占位宿主也会立刻报错，而不是静默跑在空盒子上。
+    /// `is_placeholder` 自身是测试用的检查器，是唯一例外；`placeholder()` 是
+    /// 构造占位宿主的工厂，不在检查之列。
+    ///
+    /// Assert this is not the placeholder host (the world thread must not touch
+    /// the host inside a lend window). Active in release builds too: every
+    /// `pub(crate)` entry point calls it at its start, so a stray call on the
+    /// placeholder in a release build fails loudly instead of silently running
+    /// on an empty host. `is_placeholder` itself is the test-only checker and
+    /// is the single exception; `placeholder()` builds the placeholder and is
+    /// not checked.
     fn assert_real_host(&self) {
-        debug_assert!(
+        assert!(
             !self.is_placeholder,
             "a host entry point ran on the placeholder"
         );
@@ -586,6 +601,7 @@ impl DirectorHost {
     /// thread stops `async_pump`, keeps the host and parks, waiting for the
     /// world thread to recall and replay.
     pub(crate) fn director_backpressure(&self) -> bool {
+        self.assert_real_host();
         if self.outbound.is_empty() {
             return false;
         }
@@ -604,17 +620,20 @@ impl DirectorHost {
     /// Test injection: make the Director thread's next `async_pump` panic.
     #[cfg(test)]
     pub(crate) fn set_director_panic_inject(&mut self) {
+        self.assert_real_host();
         self.director_panic_inject = true;
     }
 
     /// 接上真实磁盘 IO。只在启用存档的一局里调用一次。
     pub(crate) fn set_io(&mut self, io: ChunkIo) {
+        self.assert_real_host();
         self.io = Some(io);
     }
 
     /// 起 `threads` 条计算线程；0 表示内联执行器（默认）。只在开局调用一次。
     /// 起不来时记一条错误，退回内联执行器。
     pub(crate) fn set_compute_threads(&mut self, threads: usize) {
+        self.assert_real_host();
         self.pool = None;
         if threads == 0 || self.infinite_flat {
             return;
@@ -634,6 +653,7 @@ impl DirectorHost {
     /// only affects the benchmark driver's idle window, not the production
     /// `World::run` cadence.
     pub(crate) fn set_s4_subtick_dispatch(&mut self, on: bool) {
+        self.assert_real_host();
         self.s4_subtick_dispatch = on;
     }
 
@@ -644,6 +664,7 @@ impl DirectorHost {
     /// default. `World::build` passes `WorldConfig::assemble_in_pool`; tests can
     /// set it directly too.
     pub(crate) fn set_assemble_in_pool(&mut self, on: bool) {
+        self.assert_real_host();
         self.assemble_in_pool = on;
     }
 
@@ -654,6 +675,7 @@ impl DirectorHost {
     /// `OverworldGenerator` by level type; tests and load tests can also swap it.
     /// 更新 Director 的玩家加载需求快照；宿主自己的排序直接读同一份。
     pub(crate) fn set_player_demand(&mut self, demand: DemandSnapshot) {
+        self.assert_real_host();
         self.demand = Arc::new(demand.clone());
         self.director.set_player_demand(demand);
         // 玩家位置/方向变了，待办里的旧距离全部失效，下一次 submit 重建堆。
@@ -683,6 +705,7 @@ impl DirectorHost {
     ///
     /// The master state an island needs to take its mail.
     pub(crate) fn mail_order(&self) -> MailOrder {
+        self.assert_real_host();
         let centers = if self.demand.players().is_empty() {
             self.director.tickets().player_centers()
         } else {
@@ -697,11 +720,13 @@ impl DirectorHost {
     }
 
     pub(crate) fn set_generator(&mut self, generator: Arc<dyn ChunkGenerator>) {
+        self.assert_real_host();
         self.generator = generator;
     }
 
     /// 接上世界生成配置（`World::build` 在读档、选好种子后调用一次）。
     pub(crate) fn set_world_gen_config(&mut self, config: crate::world_options::WorldGenConfig) {
+        self.assert_real_host();
         self.world_gen_config = config;
     }
 
@@ -712,23 +737,27 @@ impl DirectorHost {
 
     /// 计算池的线程是不是意外退出了。任务 panic 不算，那会变成失败回执。
     pub(crate) fn compute_failed(&self) -> bool {
+        self.assert_real_host();
         self.pool.as_ref().is_some_and(ComputePool::worker_died)
     }
 
     /// 还没回执的计算任务总数：池子里的 + 待办里的 + 等着回「已取消」的。
     /// 内联执行器恒为 0。
     pub(crate) fn compute_in_flight(&self) -> usize {
+        self.assert_real_host();
         self.compute_in_pool() + self.compute_backlog.len() + self.early_replies.len()
     }
 
     /// 已经交给池子、还没收回回执的任务数。上限见 [`POOL_JOBS_PER_THREAD`]，
     /// 存盘不受上限，可能略超。
     pub(crate) fn compute_in_pool(&self) -> usize {
+        self.assert_real_host();
         self.pool.as_ref().map_or(0, ComputePool::in_flight)
     }
 
     #[cfg(feature = "pipeline-bench")]
     pub(crate) fn pipeline_bench_pool_stats(&self) -> (Duration, Duration) {
+        self.assert_real_host();
         self.pool
             .as_ref()
             .expect("benchmark requires a pool")
@@ -737,6 +766,7 @@ impl DirectorHost {
 
     /// 宿主手里还没交给池子的待办数。
     pub(crate) fn compute_backlog(&self) -> usize {
+        self.assert_real_host();
         self.compute_backlog.len()
     }
 
@@ -750,6 +780,7 @@ impl DirectorHost {
     /// `world.tick()` and starving worker threads. Returns whether a reply is ready.
     #[cfg(any(test, feature = "pipeline-bench"))]
     pub(crate) fn wait_for_compute_reply(&mut self, timeout: Duration) -> bool {
+        self.assert_real_host();
         if !self.early_replies.is_empty() {
             return true;
         }
@@ -771,6 +802,7 @@ impl DirectorHost {
     /// Drain at shutdown: wait for all writes to land and `sync_all`. A failure
     /// is logged, never silently treated as success.
     pub(crate) fn flush_io(&self) {
+        self.assert_real_host();
         if let Some(Err(error)) = self.io.as_ref().map(|io| io.flush()) {
             tracing::error!(%error, "chunk IO flush failed");
         }
@@ -780,24 +812,28 @@ impl DirectorHost {
     /// Whether the IO thread has quit (panic / disconnected channel); the world
     /// thread treats this as a fatal error and shuts down.
     pub(crate) fn io_failed(&self) -> bool {
+        self.assert_real_host();
         self.io.as_ref().is_some_and(|io| io.worker_stopped())
     }
 
     /// 本次运行累计的写盘失败次数，关服时记进日志。
     /// Write failures seen this run, logged at shutdown.
     pub(crate) fn io_failures(&self) -> u64 {
+        self.assert_real_host();
         self.io_failures
     }
 
     /// 每刻由 `World` 按 `SaveSession::auto_save` 刷新（F7 / 官方 `noSave`）。
     /// Refreshed each tick by `World` from `SaveSession::auto_save` (F7).
     pub(crate) fn set_saves_enabled(&mut self, enabled: bool) {
+        self.assert_real_host();
         self.saves_enabled = enabled;
     }
 
     /// 每刻由 `World` 按游戏规则 `SPAWN_MOBS` 刷新。
     /// Refreshed each tick by `World` from the `SPAWN_MOBS` rule.
     pub(crate) fn set_spawn_mobs(&mut self, enabled: bool) {
+        self.assert_real_host();
         self.spawn_mobs = enabled;
     }
 
@@ -805,6 +841,7 @@ impl DirectorHost {
     /// Register a `/save-all`: its own barrier is queued once all of its
     /// snapshots have been handed to IO (review 8/9).
     pub(crate) fn begin_save_all(&mut self, source: PlayerId) -> Option<()> {
+        self.assert_real_host();
         self.io.as_ref()?;
         let seqs: HashSet<u64> = self.save_queue.iter().map(|pending| pending.seq).collect();
         // `/save-all` 是强制保存：这次请求的快照一次性交给 IO 线程，不受匀速
@@ -840,18 +877,21 @@ impl DirectorHost {
 
     /// 取走已经排好的栅栏：`World` 用 `(序号, 发起者)` 等各自的回执。
     pub(crate) fn take_ready_save_barriers(&mut self) -> Vec<(u64, PlayerId)> {
+        self.assert_real_host();
         std::mem::take(&mut self.ready_save_barriers)
     }
 
     /// 排一道不阻塞的 IO 栅栏，返回序号；`None` 表示这一局没接磁盘（无需等待）。
     /// Enqueue a non-blocking IO barrier; `None` means no disk is attached.
     pub(crate) fn submit_flush_barrier(&mut self) -> Option<u64> {
+        self.assert_real_host();
         self.io.as_ref().map(|io| io.submit_barrier())
     }
 
     /// 取走这一刻收到的栅栏回执（序号 + 成功标志），由 `World` 发等在上面的消息。
     /// Drain the barrier acks (seq + ok) this tick; `World` releases the messages.
     pub(crate) fn take_flushed_barriers(&mut self) -> Vec<(u64, bool)> {
+        self.assert_real_host();
         std::mem::take(&mut self.flushed_barriers)
     }
 
@@ -860,6 +900,7 @@ impl DirectorHost {
     /// Hand the encoded `level.dat`/`data/` bytes to the IO thread; the world
     /// thread only encodes and never writes to disk (F3 / R5).
     pub(crate) fn submit_file_writes(&mut self, files: Vec<crate::save_session::EncodedFile>) {
+        self.assert_real_host();
         if let Some(io) = &self.io {
             for file in files {
                 io.submit_file_write(file.path, file.backup, file.bytes);
@@ -872,6 +913,7 @@ impl DirectorHost {
     /// Submit a player save and remember the in-flight copy in memory. The IO
     /// thread's `PlayerWritten` receipt (`poll_io`) removes it.
     pub(crate) fn submit_player_write(&mut self, uuid: &str, bytes: Vec<u8>) {
+        self.assert_real_host();
         if let Some(io) = &self.io {
             let seq = io.submit_player_write(uuid, bytes.clone());
             self.pending_players.insert(uuid.to_owned(), (seq, bytes));
@@ -882,6 +924,7 @@ impl DirectorHost {
     /// On rejoin prefer this in-memory copy over the (possibly stale) disk bytes
     /// read by the connection layer.
     pub(crate) fn pending_player(&self, uuid: &str) -> Option<&[u8]> {
+        self.assert_real_host();
         self.pending_players
             .get(uuid)
             .map(|(_, bytes)| bytes.as_slice())
@@ -896,6 +939,7 @@ impl DirectorHost {
 
     #[allow(dead_code)]
     pub(crate) fn director(&self) -> &Director<Box<RegionColumn>> {
+        self.assert_real_host();
         &self.director
     }
 
@@ -903,25 +947,30 @@ impl DirectorHost {
     /// Test-only: direct access to the IO handle (write acks, read-back).
     #[cfg(test)]
     pub(crate) fn io(&self) -> Option<&ChunkIo> {
+        self.assert_real_host();
         self.io.as_ref()
     }
 
     pub(crate) fn director_mut(&mut self) -> &mut Director<Box<RegionColumn>> {
+        self.assert_real_host();
         &mut self.director
     }
 
     #[allow(dead_code)]
     pub(crate) fn counters(&self) -> (u64, u64) {
+        self.assert_real_host();
         self.director.counters()
     }
 
     #[allow(dead_code)]
     pub(crate) fn parked_count(&self) -> usize {
+        self.assert_real_host();
         self.parking.len()
     }
 
     /// 每刻开头重置计数。交付 / 收回的预算在岛的信箱里，由岛自己重置。
     pub(crate) fn begin_tick(&mut self) {
+        self.assert_real_host();
         self.parked = 0;
         // 世界生成缓存的空闲释放：计算池里没有任务、又够久没人查缓存时清空。
         // 平时只是几次原子读（见 `worldgen_cache::release_if_idle`）。
@@ -939,6 +988,7 @@ impl DirectorHost {
     /// The host never touches the `Region` (step 6): `World` passes the island
     /// profiler's switches in once after building.
     pub(crate) fn ensure_islands(&mut self, profiler: &Profiler) {
+        self.assert_real_host();
         if !profiler.islands_enabled() {
             return;
         }
@@ -1029,6 +1079,7 @@ impl DirectorHost {
 
     /// 分区器开着没有。
     pub(crate) fn islands_enabled(&self) -> bool {
+        self.assert_real_host();
         self.islands.is_some()
     }
 
@@ -1039,6 +1090,7 @@ impl DirectorHost {
     /// drives real splits and merges. Infinite flat dispatches nothing, so it
     /// stays off there.
     pub(crate) fn enable_live_islands(&mut self, verify: bool) {
+        self.assert_real_host();
         if self.infinite_flat {
             return;
         }
@@ -1070,6 +1122,7 @@ impl DirectorHost {
     /// invariants of plan 6.2 item 3 after every settle, release builds too
     /// (for long load runs).
     pub(crate) fn islands_verify(&self) -> bool {
+        self.assert_real_host();
         self.islands_verify_flag
     }
 
@@ -1119,6 +1172,7 @@ impl DirectorHost {
     /// The island that owns `pos` now (per the partitioner). Always home in
     /// single-island mode.
     pub(crate) fn island_of(&mut self, pos: ChunkPos) -> Option<RegionId> {
+        self.assert_real_host();
         if !self.live_islands {
             return Some(mc_bamboo_world::director::HOME_REGION);
         }
@@ -1130,6 +1184,7 @@ impl DirectorHost {
 
     /// 一个岛按（x，z）最小的 section；分区器里没有它时取 `fallback` 所在的 section。
     pub(crate) fn island_origin(&self, id: RegionId, fallback: ChunkPos) -> SectionPos {
+        self.assert_real_host();
         self.islands
             .as_ref()
             .and_then(|partition| partition.origin_of(id))
@@ -1138,6 +1193,7 @@ impl DirectorHost {
 
     /// 还有没照做的拆合。
     pub(crate) fn has_topology(&self) -> bool {
+        self.assert_real_host();
         !self.topology.is_empty()
     }
 
@@ -1148,6 +1204,7 @@ impl DirectorHost {
     /// drive, changes involving an island that is away are skipped over
     /// (plan 5.5.4).
     pub(crate) fn topology_at(&self, index: usize) -> Option<&TopologyOp> {
+        self.assert_real_host();
         self.topology.get(index).map(|(op, _)| op)
     }
 
@@ -1156,6 +1213,7 @@ impl DirectorHost {
     /// Take the `index`-th change once applied, with the ticks it waited;
     /// islands in the remaining changes stay held.
     pub(crate) fn take_topology(&mut self, index: usize) -> Option<(TopologyOp, u64)> {
+        self.assert_real_host();
         let (op, since) = self.topology.remove(index)?;
         let pending: Vec<(TopologyOp, u64)> = self.topology.drain(..).collect();
         self.held_islands.clear();
@@ -1177,6 +1235,7 @@ impl DirectorHost {
     /// posted under the new id after the partitioner merged), so they go first;
     /// the Director's delivered chunks of `from` are re-owned by `into`.
     pub(crate) fn merge_posts(&mut self, into: RegionId, from: RegionId, moved: &[ChunkPos]) {
+        self.assert_real_host();
         if let Some(mut earlier) = self.posts.remove(&from) {
             let later = self.posts.entry(into).or_default();
             earlier.append(later);
@@ -1200,6 +1259,7 @@ impl DirectorHost {
         sections: &BTreeSet<SectionPos>,
         moved: &[ChunkPos],
     ) {
+        self.assert_real_host();
         let inside = |pos: &ChunkPos| sections.contains(&SectionPos::of(*pos));
         let mut kept = Vec::new();
         let mut moving = Vec::new();
@@ -1248,6 +1308,7 @@ impl DirectorHost {
     /// Release the held mail after the structural changes (lockstep: the
     /// islands are lent and take it now; detached: at their next tick start).
     pub(crate) fn release_mail(&mut self, island: &mut IslandAccess<'_>) {
+        self.assert_real_host();
         if self.infinite_flat {
             return;
         }
@@ -1262,6 +1323,7 @@ impl DirectorHost {
     /// ascending. The detached drive uses it at the start of a tick to create
     /// islands that do not exist yet (plan 5.5.5).
     pub(crate) fn posted_islands(&self) -> Vec<RegionId> {
+        self.assert_real_host();
         self.posts
             .iter()
             .filter(|(id, letters)| !letters.is_empty() && !self.held_islands.contains(id))
@@ -1277,6 +1339,7 @@ impl DirectorHost {
     /// `Reclaiming`, without an island id), and are lost with its other chunks
     /// when it is declared dead (plan 5.6.3).
     pub(crate) fn posted_reclaims(&self, id: RegionId) -> Vec<ChunkPos> {
+        self.assert_real_host();
         self.posts
             .get(&id)
             .into_iter()
@@ -1292,18 +1355,21 @@ impl DirectorHost {
     /// 邮筒里投给 `id` 的信件数（测试用）。
     #[cfg(test)]
     pub(crate) fn posted_to(&self, id: RegionId) -> usize {
+        self.assert_real_host();
         self.posts.get(&id).map_or(0, Vec::len)
     }
 
     /// 测试专用：直接拿到分区器。
     #[cfg(test)]
     pub(crate) fn partition_mut(&mut self) -> Option<&mut IslandPartition> {
+        self.assert_real_host();
         self.islands.as_mut()
     }
 
     /// 测试专用：分区器刚定的拆合排进队列。
     #[cfg(test)]
     pub(crate) fn take_partition_ops(&mut self) {
+        self.assert_real_host();
         if let Some(partition) = &mut self.islands {
             let ops = partition.take_ops();
             self.queue_topology(ops);
@@ -1317,17 +1383,20 @@ impl DirectorHost {
     /// creating a deterministic window between decision and replay.
     #[cfg(test)]
     pub(crate) fn queue_topology_for_test(&mut self, ops: Vec<TopologyOp>) {
+        self.assert_real_host();
         self.queue_topology(ops);
     }
 
     /// 直接看分区器（不变量检查、测试逐刻断言和全量对照用）。
     pub(crate) fn islands(&self) -> Option<&IslandPartition> {
+        self.assert_real_host();
         self.islands.as_ref()
     }
 
     /// 测试专用：不经过环境变量，直接打开 / 关闭分区器和全量对照。
     #[cfg(test)]
     pub(crate) fn enable_islands(&mut self, verify: bool) {
+        self.assert_real_host();
         let mut partition = IslandPartition::new();
         partition.set_verify(verify);
         self.islands = Some(partition);
@@ -1344,6 +1413,7 @@ impl DirectorHost {
     /// The statistics go into `report` (the profiler that prints, the island's
     /// for now); `World` calls this right after `tick`.
     pub(crate) fn finish_island_tick(&mut self, report: &mut Profiler, now_tick: u64) {
+        self.assert_real_host();
         // 无限超平坦不派任务，分区器也不推进（和接到 `tick` 里时一样）。
         // Infinite flat dispatches nothing, so the partitioner does not advance.
         if self.infinite_flat || self.island_last_tick == now_tick {
@@ -1388,6 +1458,7 @@ impl DirectorHost {
     /// deltas, generated light, generated structures).
     #[cfg(test)]
     pub(crate) fn generation_leftovers(&self) -> [Vec<ChunkPos>; 4] {
+        self.assert_real_host();
         [
             self.partials.keys().copied().collect(),
             self.feature_deltas.keys().copied().collect(),
@@ -1407,6 +1478,7 @@ impl DirectorHost {
     /// `Forgot` would leave stale entries).
     #[cfg(test)]
     pub(crate) fn assemble_table_residue(&self, pos: ChunkPos) -> Vec<&'static str> {
+        self.assert_real_host();
         let mut out = Vec::new();
         if self.partials.contains_key(&pos) {
             out.push("partials");
@@ -1434,18 +1506,21 @@ impl DirectorHost {
 
     #[cfg(test)]
     pub(crate) fn set_reclaim_delay(&mut self, delay: u64) {
+        self.assert_real_host();
         self.director.config_mut().reclaim_delay_ticks = delay;
     }
 
     /// 邮筒里还没被岛收取的信数。
     #[cfg(test)]
     pub(crate) fn posted_len(&self) -> usize {
+        self.assert_real_host();
         self.posts.values().map(Vec::len).sum()
     }
 
     /// 邮筒里还没被岛收取的（交付的盒子数，收回的位置数）。
     #[cfg(test)]
     pub(crate) fn posted_counts(&self) -> (usize, usize) {
+        self.assert_real_host();
         let mut counts = (0, 0);
         for letter in self.posts.values().flatten() {
             match letter {
@@ -1460,6 +1535,7 @@ impl DirectorHost {
     /// `pos` 的盒子已经投进邮筒、等着岛下一刻开头收取。
     #[cfg(test)]
     pub(crate) fn has_posted_delivery(&self, pos: ChunkPos) -> bool {
+        self.assert_real_host();
         self.posts
             .values()
             .flatten()
@@ -1678,6 +1754,7 @@ impl DirectorHost {
         island: &mut Island,
         force: bool,
     ) -> Vec<ChunkPos> {
+        self.assert_real_host();
         let changes = island.drain_save_changes();
         let judged = self.judge_dirty(changes, force);
         let _ = island.follow_save_plan(SavePlan {
@@ -1775,6 +1852,7 @@ impl DirectorHost {
         now_tick: u64,
         enabled: bool,
     ) {
+        self.assert_real_host();
         if !enabled || self.io.is_none() {
             return;
         }
@@ -1810,6 +1888,7 @@ impl DirectorHost {
         now_tick: u64,
         enabled: bool,
     ) -> SavePlan {
+        self.assert_real_host();
         self.accept_snapshots(report.encoded, now_tick);
         let saving = enabled && self.io.is_some();
         let mut plan = SavePlan {
@@ -1844,6 +1923,7 @@ impl DirectorHost {
     /// ignoring the pacing and cooldown. A barrier: the island is parked and
     /// lent; under the detached drive the pending list is folded in too.
     pub(crate) fn snapshot_all_dirty(&mut self, islands: &mut [&mut Island], now_tick: u64) {
+        self.assert_real_host();
         if self.io.is_none() {
             return;
         }
@@ -2102,6 +2182,7 @@ impl DirectorHost {
 
     /// 岛里现在有多少个区块（主控的记账）。
     pub(crate) fn island_chunk_count(&self) -> usize {
+        self.assert_real_host();
         self.island_chunks.len()
     }
 
@@ -2884,6 +2965,7 @@ impl DirectorHost {
     /// executed), and at convergence `submit_reads` / `submit_compute` as
     /// before. Returns the number of events fed to `pump`; 0 means no replies.
     pub(crate) fn async_pump(&mut self, max_replies: usize) -> usize {
+        self.assert_real_host();
         #[cfg(test)]
         if self.director_panic_inject {
             panic!("injected Director thread panic (test)");
@@ -3083,6 +3165,7 @@ impl DirectorHost {
         island: &mut IslandAccess<'_>,
         timeout: Duration,
     ) -> (usize, Duration) {
+        self.assert_real_host();
         if !self.s4_subtick_dispatch {
             return (0, Duration::ZERO);
         }
@@ -3486,6 +3569,7 @@ impl DirectorHost {
     /// Take the letters posted to `island`, for a detached island to take at
     /// the start of its own tick.
     pub(crate) fn take_posted(&mut self, island: RegionId, into: &mut Vec<Posted>) {
+        self.assert_real_host();
         if self.held_islands.contains(&island) {
             return;
         }
@@ -5080,5 +5164,45 @@ mod tests {
         host.poll_io(&mut IslandAccess::Away);
         assert!(!host.director_backpressure(), "重放后背压解除");
         assert!(host.outbound.is_empty(), "外发簿已清空");
+    }
+
+    /// 占位宿主上的入口必须报错（正式构建也生效的 `assert!`，不是 `debug_assert!`）：
+    /// 只读的 `director()` / `posted_reclaims` / `island_of` / `take_posted`、存盘相关的
+    /// `pending_player` / `posted_len` 都在开头断言。判死在 W2 窗口里误碰占位宿主时
+    /// 第一个被调用的就是 `director()`（`chunks_of_dead`），这条断言会拦住它。
+    ///
+    /// Entry points on the placeholder must fail (an `assert!` active in release
+    /// builds, not `debug_assert!`): read-only `director()` / `posted_reclaims`
+    /// / `island_of` / `take_posted`, and save-related `pending_player` /
+    /// `posted_len` all assert at their start. A death judgment that strays onto
+    /// the placeholder in the W2 window first calls `director()` (via
+    /// `chunks_of_dead`); this assertion is what stops it.
+    #[test]
+    fn placeholder_host_rejects_every_entry_point() {
+        let placeholder = DirectorHost::placeholder();
+        assert!(placeholder.is_placeholder(), "这份是占位宿主");
+        // 只读入口也拦（修复前只读入口不带断言，正式构建里会静默跑在空盒子上）。
+        // Read-only entries are covered too (before the fix they had no
+        // assertion, so a release build silently ran on the empty host).
+        let read_only = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = placeholder.director().owner_records();
+        }));
+        assert!(read_only.is_err(), "占位宿主上的 director() 必须报错");
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = placeholder.posted_reclaims(HOME_REGION);
+        }));
+        assert!(posted.is_err(), "占位宿主上的 posted_reclaims() 必须报错");
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = placeholder.pending_player("nobody");
+            }))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = placeholder.posted_len();
+            }))
+            .is_err()
+        );
     }
 }
