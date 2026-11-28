@@ -128,7 +128,9 @@ fn settle(world: &mut World, positions: &[ChunkPos], schedule: Schedule) -> Sett
 /// (both need the real host). The settle check runs after both recalls, on the
 /// real host.
 fn settle_director(world: &mut World, positions: &[ChunkPos], schedule: Schedule) -> Settle {
-    let Schedule { mode, tick_load, .. } = schedule;
+    let Schedule {
+        mode, tick_load, ..
+    } = schedule;
     let mut stats = Settle::default();
     let mut next_tick = Instant::now();
     let deadline = next_tick + Duration::from_secs(1800);

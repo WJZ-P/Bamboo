@@ -560,12 +560,8 @@ fn director_thread_shutdown_while_lent_saves_every_chunk() {
         .collect();
 
     let inline_tmp = TempWorld::new("dt-lent-shutdown-inline");
-    let mut inline = Harness::new_loaded_with_save_threads_and_drive(
-        2,
-        &inline_tmp.0,
-        0,
-        IslandDrive::Lockstep,
-    );
+    let mut inline =
+        Harness::new_loaded_with_save_threads_and_drive(2, &inline_tmp.0, 0, IslandDrive::Lockstep);
     force(&mut inline, &positions, true);
     settle(&mut inline, false);
     for (i, pos) in positions.iter().enumerate() {

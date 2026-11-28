@@ -542,7 +542,10 @@ impl DirectorHost {
     /// Assert in debug builds that this is not the placeholder host (the world
     /// thread must not touch the host inside a lend window).
     fn assert_real_host(&self) {
-        debug_assert!(!self.is_placeholder, "a host entry point ran on the placeholder");
+        debug_assert!(
+            !self.is_placeholder,
+            "a host entry point ran on the placeholder"
+        );
     }
 
     /// 世界线程每次进入宿主前把外发簿按序重放：逐条做 `pump` 里原来对

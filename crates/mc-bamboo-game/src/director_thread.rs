@@ -242,7 +242,10 @@ impl DirectorRuntime {
     pub(crate) fn lend(&mut self, master_host: &mut Box<DirectorHost>) {
         debug_assert!(!self.lent, "the Director host is already lent");
         self.handoff.recall.store(false, Ordering::SeqCst);
-        std::mem::swap(master_host, self.placeholder.as_mut().expect("placeholder present"));
+        std::mem::swap(
+            master_host,
+            self.placeholder.as_mut().expect("placeholder present"),
+        );
         let real = self.placeholder.take().expect("placeholder present");
         *self.handoff.lock() = Slot::Offered(real);
         self.lent = true;

@@ -1179,9 +1179,12 @@ impl World {
     /// Recall-wait histogram (p50 / p95 / p99 / max, microseconds) for reports.
     #[doc(hidden)]
     pub fn director_recall_wait_us(&self) -> (u64, u64, u64, u64) {
-        let histogram = self.master.profiler.histogram(crate::profiler::Series::Metric(
-            crate::profiler::Metric::DirectorRecallWaitUs,
-        ));
+        let histogram = self
+            .master
+            .profiler
+            .histogram(crate::profiler::Series::Metric(
+                crate::profiler::Metric::DirectorRecallWaitUs,
+            ));
         (
             histogram.p50(),
             histogram.p95(),
