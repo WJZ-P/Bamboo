@@ -5050,3 +5050,129 @@ SHA256 前缀 `b0ee0e09…`（方块，9,830,400 B）、`8de75091…`（光照�
    缺省关、未合入生产）。两个开关叠加只是基准组合，不代表任何生产配置。
 8. **机器负载**：本轮可用内存约 10.4–10.8 GiB、CPU 58→65%，与 §33.5 的负载不同；
    只比较相邻开 / 关配对，绝对吞吐不与 §33.5 的表直接比大小。
+
+## 35. D2：Director 线程（2026-11-28，分支 `cb-d-thread`）
+
+本节是 Director 线程设计（`docs/director-thread-design.md` 第 7 节）的 **D2**：把
+`DirectorHost` 整体借给一条独立的 Director 线程，在世界线程「用不到宿主的窗口」里
+收回执 / 续派流水线，面向岛 / 分区器的产出记进宿主的**外发簿**，世界线程收回宿主后
+在固定的宿主入口按序重放。设计稿第 4 节写的是「宿主放进互斥量」，本任务书把它细化成
+**独占交接**：任一时刻 `Box<DirectorHost>` 只在一条线程手里，借出 = 把它和启动时建好的
+占位宿主的 `Box` 交换指针，收回 = 换回来，和岛的「拿走 / 放回」同一个套路，没有互斥量
+包着宿主，没有新的 `unsafe`。开关 `WorldConfig::director_thread` **缺省关**；开着时要求
+计算池（`chunk_worker_threads ≥ 1`，没有池就当作关）并强制 `assemble_in_pool` 打开。
+`mc-bamboo-server` 固定 `false`，不进 `bamboo.toml`。开关关着时不起线程、不建外发簿、
+`ComputePool` / `ChunkIo` 不装唤醒句柄，任何行为与盘上字节不变。
+
+第 1 步另修了停放表续跑丢上层内容的路径（评审 `cl-director-review-d1.md` 第 3 条）：
+`Task::Read` 命中 `parking` 且 `status != Full` 时，用 `encode_column` 把停放盒子重新
+打包成读盘字节传给 `restore_decoded_stage`，让 `disk_upper_bytes` 在完工组装时装回。
+
+### 35.1 口径
+
+- 基准：`director_pipeline_bench`，`--features pipeline-bench` release 构建，`--chunks 5`
+  （81 次交付）、种子 2026、开结构、视距 4、单岛齐步（`island_threads = 0`）、不接玩家 /
+  网络 / 存档、不限每刻交付量。逐字节对照另加 `--cold --full-only` 与三份导出。
+  `--director-thread` 与 `--s0 reply|paced` 一起用，和 `--s4` 互斥；`--s0 paced` 时在
+  刻间等待窗口、以及 `--paced-load-us` 合成忙等期间借出，整刻 `tick_unpaced` 之前收回。
+- 性能：8 线程，`--s0 paced`，`--paced-load-us` 0 / 10000 / 35000 × 三档
+  {关, `--s4`, `--director-thread`}，3 轮；每轮三档相邻成对，轮次间轮换先后
+  （第 1 轮 关 → S4 → Director，第 2 轮 S4 → Director → 关，第 3 轮 Director → 关 → S4）。
+  表值是逐列三轮中位数。`世界做事 ms/块 = world_work_ms`（墙钟 − 显式等待，§33.6 口径）；
+  `池空等 % = pool_empty_pct`；`开刻晚到 p95` / `整刻 p95` 分别是
+  `paced_start_late_p95_ms` / `paced_tick_wall_p95_ms`；`超期刻 %` 是
+  `paced_missed / ticks × 100`；`收回 p95 / p99` 是剖析器里 `recall_wait` 直方图的
+  p95 / p99（微秒，关 / S4 档恒为 0）。
+- 逐字节：`{关, --director-thread} × {1, 8 线程} × {reply, paced}` 共 8 组 × 3 份导出
+  互相 `cmp`，并与 §33.5 / §34.3 归档的 SHA256 前缀、字节数对照；实体导出要求非空柱。
+- 全部计时经 `node W:/data/bamboo-agents/tools/heavy.js bash <脚本>` 串行取锁，执行前
+  `source /w/data/bamboo-agents/lowprio.sh`（`THROTTLE=1`，把基准及其所有子线程降到 Idle
+  优先级、绑到逻辑 CPU 2–15）。共享 Windows 主机约 31 GiB；本轮起点 CPU **69%**、可用
+  **11,376 MiB**、390 进程，终点 CPU **43%**、可用 **11,025 MiB**、396 进程。同时有别的
+  队员在跑 cargo，第 2、3 轮明显受扰（见 35.5 第 3 条）。
+- 逐字节导出不是计时测量，按 §34.2 的脚本直接串行跑；不跑联机探针（本任务不改网络 /
+  登录 / 区块发送）。
+
+### 35.2 复现命令
+
+```text
+cargo build --release -p mc-bamboo-game --example director_pipeline_bench --features pipeline-bench
+# 逐字节：把 reply|paced × 1|8 × off|on 全跑一遍，on 加 --director-thread
+bash W:/data/bamboo-agents/reports/cb-d-thread-data/parity/run.sh
+# 性能：3 档负载 × 3 档开关 × 3 轮，全部包在 heavy.js 里
+node W:/data/bamboo-agents/tools/heavy.js bash W:/data/bamboo-agents/reports/cb-d-thread-data/perf.sh
+```
+
+原始数据在 `W:/data/bamboo-agents/reports/cb-d-thread-data/`
+（`parity/`、`matrix.csv`、`perf-summary.csv`、`analyze.awk`、`load.txt`）。
+
+### 35.3 逐字节对照
+
+8 组 × 3 份 = **24 个文件全部与 `reply-1-off` 的对应文件 `cmp` 相同（24 OK / 0 DIFF）**；
+SHA256 前缀 `b0ee0e09…`（方块，9,830,400 B）、`8de75091…`（光照，1,461,759 B）、
+`ceca588f…`（实体 NBT 含长度前缀，3,193 B）与 §33.5 / §34.3 完全一致；8 组实体导出
+均 **1/25 非空柱**。带存档的 `inline_and_pool_produce_identical_worlds` 也加了
+「计算池 + Director 线程」一档，盘上字节与齐步内联相同。
+
+### 35.4 性能表（8 线程，3 轮中位）
+
+| 负载 µs | 档 | 吞吐 块/秒 | 池空等 % | 世界做事 ms/块 | 开刻晚到 p95 ms | 整刻 p95 ms | 超期刻 % | 收回 p95 µs | 收回 p99 µs |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 关 | 18.380 | 65.766 | 6.7048 | 0.939 | 16.084 | 0.000 | 0 | 0 |
+| 0 | `--s4` | 36.778 | 29.796 | 5.9434 | 14.280 | 2.570 | 0.000 | 0 | 0 |
+| 0 | `--director-thread` | 29.941 | 25.988 | 1.3295 | 9.098 | 2.372 | 0.000 | 2304 | 4608 |
+| 10000 | 关 | 17.361 | 64.222 | 19.6814 | 2.278 | 28.677 | 0.000 | 0 | 0 |
+| 10000 | `--s4` | 29.318 | 30.569 | 14.8481 | 19.020 | 17.753 | 1.786 | 0 | 0 |
+| 10000 | `--director-thread` | 27.298 | 30.921 | 9.7377 | 3.973 | 19.805 | 0.000 | 2560 | 4096 |
+| 35000 | 关 | 17.794 | 61.942 | 46.8997 | 11.558 | 53.779 | 23.077 | 0 | 0 |
+| 35000 | `--s4` | 23.529 | 47.502 | 37.4274 | 16.359 | 48.379 | 15.942 | 0 | 0 |
+| 35000 | `--director-thread` | 28.541 | 26.708 | 26.7307 | 7.137 | 42.233 | 3.509 | 2560 | 5120 |
+
+- **世界线程做事明显下降**：三个负载档 Director 线程都最低（6.705 → 1.330、
+  19.681 → 9.738、46.900 → 26.731 ms/块），池空等也最低（65.8 → 26.0%、
+  64.2 → 30.9%、61.9 → 26.7%）。这正是 D2 的目的：收执 / 续派离开世界线程。
+- **高刻负载下吞吐和超期刻最好**：35 ms 档吞吐 17.794 → 28.541 块/秒、超期刻
+  23.077% → 3.509%，与「D 不依赖世界线程空闲窗口」的预测同向；S4 在刻负载升高时
+  开刻晚到 p95 明显变差（0 → 35 ms 档 16.359 ms），Director 线程 7.137 ms。
+- **收回等待没有达到设计稿第 4 节「p99 < 1 ms」目标**：Director 线程档 p99 中位
+  4608 / 4096 / 5120 µs，单轮最差 73728 µs（见 35.5 第 3 条）。关 / S4 档恒为 0。
+- 空载档 S4 吞吐（36.778）高于 Director 线程（29.941）：空闲窗口里 S4 不付交接代价，
+  Director 线程要付一次借出 / 收回；D2 的收益主要在刻负载上。
+
+### 35.5 已知限制与疑点
+
+1. **基准专用、缺省关、未合入生产节拍。** `mc-bamboo-server` 固定 `false`，不是
+   `bamboo.toml` 项；`World::run` 只在 `wait_until` 前后各加一行借出 / 收回（W1），
+   分离 / 混合驱动的等岛窗口（W2）加了借出，混合驱动 `catch_up` 第一版不借。
+   空负载基准，没有玩家 / 实体 / 红石 / 网络 / 在线存档。
+2. **独占交接与设计稿第 4 节的「互斥量」不同。** 任务书把它细化成 `Box` 交换指针 +
+   占位宿主，没有互斥量包着宿主；`poll_io` / `tickets` / `tick` / `accept_replies` /
+   `shutdown` / `lose_chunks` / `shutdown_without_island` 七个世界侧入口先重放外发簿，
+   调试构建断言这些入口不会在占位宿主上跑。这是本分支的实现选择，不是设计稿原文。
+3. **收回等待远超 1 ms 目标，机器负载使数字噪声很大。** `lowprio.sh` 把 Director 线程
+   降到 Idle 优先级，本机同时有别的队员在跑（起点 CPU 69%、390 进程），第 2、3 轮
+   明显被抢占：`r2-load10000-s4` 吞吐 9.983、`r3-load0-off` 开刻晚到 p95 79.403 ms、
+   `r3-load0-dt` 收回 p99 73728 µs 等离群值。表值是 3 轮中位，绝对数字只在相邻档之间
+   比，不跨 §33 / §34 的表比大小。收回 p99 < 1 ms 的目标在本机、本负载下**没有达到**，
+   不宣称达成；空载单轮最好读到 128 / 256 µs（`r1-load0-dt`）。
+4. **W2 混合驱动的交错没有独立对拍。** 混合驱动 `run_hybrid_round` 在 `await_islands`
+   等待窗口里借出、返回后立刻收回；读代码确认 `await_islands` 的 `seat` / `bury_overdue`
+   不碰 `master.host`，岛落地（第 ③ 段 `finish_tick`）和 `catch_up`（第 ④ 段）都在收回
+   之后。但没有混合驱动 + Director 线程 + 判死 / 拆合的专门逐字节对照，交错仍请复核。
+5. **外发簿只记 `Deliver` / `Reclaim` / `LevelChanged`。** `Ready` / `Forgot` 和面向执行器
+   的效果（`Submit` / `Cancel` / `Park` / `DropSnapshot` / `Warn`）当场执行；`async_pump`
+   用 `IslandAccess::Away`，不 `flush_mail`、不跑分区器对账。背压上限取
+   `max(2 × 每刻交付预算, 池线程数 × 8)`（设计稿第 6 节第 3 层），到限就留着宿主
+   `park`，等世界线程收回重放。
+6. **panic / 关服路径靠测试注入覆盖。** Director 线程对 `&mut DirectorHost` 的操作包在
+   `catch_unwind` 里，`Box` 留在闭包外；panic 后置 `failed`、归还宿主、退出，世界线程下一
+   刻开头和 `compute_failed` 同一处按 R12 关服。关服每个出口先收回 → 置停止标志 →
+   `unpark` → `join`，之后原样走 `DirectorHost::shutdown`。测试覆盖了「线程拿着宿主 +
+   在途任务时关服」与「注入 panic 不挂死」，但没有真实长局压测。
+7. **逐字节证据的边界与 §34.5 相同。** 只覆盖 `--full-only` 的 25 柱、种子 2026 的
+   方块 / 光照 / 未进入模拟的实体 NBT；交付落在哪一刻仍取决于回执调度；没有联机、
+   生产节拍、运行时实体临时字段的对照。开关开着时 `assemble_in_pool` 被强制打开，
+   该组合的内容等价性由 35.3 的 8 组对照 + `inline_and_pool_produce_identical_worlds`
+   覆盖。
+8. **12 线程档没跑。** 任务书把「12 线程」列为时间够再加；本机负载已使 8 线程 3 轮
+   噪声很大，再加一档不会给出更可信的对比，故未跑。

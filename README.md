@@ -181,8 +181,27 @@ WebView2 的渲染进程不算在内。
 刷怪概率不变。③ 刻节奏下组装多一次要等刻边界的往返，纯 `paced` 吞吐实测由 21.86 降到
 18.61 块/秒（−14.9%），这是开关缺省关的原因；世界线程做事时间明显下降。④ 取消 / `Forgot` /
 读盘续跑三分支的边界：取消时原盒子随回执带回，其余输入要么能从盘上重读、要么能纯函数
-重算；`disk_upper_bytes` 经停放表（而非盘上）重读的路径仍是潜在边界，详见
-`docs/performance-optimizations.md` §34 与本分支汇报的疑点清单。）
+重算；`disk_upper_bytes` 经停放表（而非盘上）重读的路径在 `cb-d-thread` 里**已修**
+（`Task::Read` 命中 `parking` 且 `status != Full` 时用 `encode_column` 把停放盒子重新打包
+传给 `restore_decoded_stage`，方块实体 / 计划刻 / 实体在完工组装时装回），并有「取消的
+组装 / 生成的盒子续跑后仍带方块实体」测试；详见 `docs/performance-optimizations.md`
+§34 / §35 与本分支汇报的疑点清单。）
+
+（2026-11-28 更新：D2 新增缺省关闭的 `WorldConfig::director_thread`（`mc-bamboo-server`
+固定 `false`，不进 `bamboo.toml`）。开着且有计算池时起一条 Director 线程，世界线程在自己
+用不到宿主的窗口里把 `Box<DirectorHost>` 与占位宿主交换指针借出，Director 线程收 IO /
+计算池回执、续派流水线，面向岛 / 分区器的产出记进外发簿，世界线程的 `poll_io` /
+`tickets` / `tick` / `accept_replies` / `shutdown` / `lose_chunks` 入口按序重放；开关开着时
+强制 `assemble_in_pool`。**已知限制**：① 开关关着时不起线程、不建外发簿、池 / IO 不装
+唤醒句柄，行为与盘上字节都不变；开着时种子 2026 的 {关,开} × {1,8 线程} × {reply,paced}
+方块 / 光照 / 实体导出逐字节相同（SHA256 与 §33.5 一致），交付落在哪一刻仍取决于调度。
+② `World::run` 只在 `wait_until` 前后各加一行借出 / 收回，分离 / 混合驱动的等岛窗口加了
+借出，混合驱动 `catch_up` 第一版不借；没有改默认节拍或 tick 顺序。③ 收回等待 p99 在本机
+负载（Idle 优先级、别的队员在跑）下约 4–5 ms、单轮最差 73 ms，**未达到设计稿第 4 节
+「p99 < 1 ms」目标**，不宣称达成；空载单轮最好 128 / 256 µs。④ W2 混合驱动借出窗口与
+岛判死 / 拆合的交错没有专门逐字节对照，请复核。⑤ 仍是基准 / 实验开关，未合入生产配置；
+没有联机、生产节拍、长局的对照。逐字节、性能表与完整疑点见
+`docs/performance-optimizations.md` §35 与本分支汇报。）
 
 ## 现在能玩什么
 

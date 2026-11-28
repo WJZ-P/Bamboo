@@ -326,3 +326,11 @@ D0 和 D1 互不碰同一个文件，可以同时做；D2 依赖 D1（否则锁�
 - 2026-11-28：D1 在 `cb-d-assemble` 落地为缺省关闭的 `WorldConfig::assemble_in_pool`：完工组装
   抽成纯函数 `chunk_assemble::assemble` 进计算池，世界线程一次取出 7 张表输入、下一刻收回执；
   逐字节对照与性能见 `docs/performance-optimizations.md` §34，纯 `paced` 吞吐下降故缺省关。
+- 2026-11-28：D2 在 `cb-d-thread` 落地为缺省关闭的 `WorldConfig::director_thread`。本任务书把
+  第 4 节的「宿主放进互斥量」细化成**独占交接**：`Box<DirectorHost>` 与占位宿主交换指针借出
+  / 收回，没有互斥量包着宿主；新模块 `director_thread.rs` 放线程、交接槽和循环，
+  `async_pump` 与外发簿加在 `director_host.rs`，`ComputePool` / `ChunkIo` 加可选唤醒句柄。
+  借出窗口 W1（刻间 `wait_until` 前后）、W2（分离 / 混合驱动的等岛窗口，混合 `catch_up`
+  不借）；先修了停放表续跑丢上层内容的路径（评审第 3 条）。逐字节 8 组 × 3 份全同、
+  SHA256 与 §33.5 一致；性能、口径、疑点与「收回 p99 未达 < 1 ms 目标」见
+  `docs/performance-optimizations.md` §35。仍缺省关、未合入生产节拍，待用户拍板。
