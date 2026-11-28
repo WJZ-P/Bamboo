@@ -1567,8 +1567,17 @@ impl World {
         }
         // 官方 `tickChildren` 的第一件事：`functionManager.tick()`。
         // The first thing in official `tickChildren`: `functionManager.tick()`.
+        // 多岛时 `#tick` 和到期的计划事件由各岛在自己的线程上跑（用户决定 2026-11-28
+        // 第 1 条）；只有一个岛时照旧在这里由主控跑，和官方逐条相同。
+        // With several islands each island runs `#tick` and due scheduled events on its
+        // own thread (user decision 2026-11-28, item 1); with one island the master runs
+        // them here as before, command for command like the official server.
+        let on_islands = self.islands.several();
+        self.master.global.functions_on_islands = on_islands;
         let global = &self.master.global;
-        if crate::datapack::has_work(global) || global.packs.schedule.has_due(global.time().0) {
+        if crate::datapack::has_work(global)
+            || (!on_islands && global.packs.schedule.has_due(global.time().0))
+        {
             self.run_functions(function_phase);
         }
         let detached = self.master.drive == IslandDrive::Detached;
@@ -1795,7 +1804,11 @@ impl World {
         // Official `tickTime` runs `scheduledEvents.tick` right after.
         let global = &self.master.global;
         if global.packs.schedule.has_due(global.time().0) {
-            self.run_functions(crate::command::function::tick_schedule);
+            if global.functions_on_islands {
+                self.deliver_due_functions();
+            } else {
+                self.run_functions(crate::command::function::tick_schedule);
+            }
         }
         if let Some(time) = sync_time {
             for island in self.islands.parked_mut() {
@@ -1816,6 +1829,36 @@ impl World {
         // 天气、跳早和时间推进完再发布一次，这一刻的方块逻辑读它。
         // Publish again after weather, skip and time; this tick's block logic reads it.
         self.publish_global();
+    }
+
+    /// 多岛时把到期的计划事件发给每个岛：停放着的直接放进它的 `Region::due_functions`，
+    /// 不在手里的进它的出站队列、落地时收下。岛在自己下一刻的开头跑（`#tick` 之后）。
+    /// 齐步和分离驱动下岛这时都还没派出去，所以就是这一刻；混合驱动下不在手里的岛晚到
+    /// （用户决定 2026-11-28 第 1 条：计划事件可以晚一刻）。
+    ///
+    /// With several islands, hand due scheduled events to every island: a parked one gets
+    /// them in its `Region::due_functions`, one that is away through its outbound queue
+    /// when it lands. The island runs them at the start of its next tick (after `#tick`).
+    /// Under the lockstep and detached drives no island has been dispatched yet, so that
+    /// is this tick; under the hybrid drive an island that is away gets them later (user
+    /// decision 2026-11-28, item 1: scheduled events may be a tick late).
+    fn deliver_due_functions(&mut self) {
+        while let Some(functions) = crate::command::function::pop_due(&mut self.master.global) {
+            if functions.is_empty() {
+                continue;
+            }
+            self.master.global.due_sequence += 1;
+            let batch = (self.master.global.due_sequence, functions);
+            for island in self.islands.parked_mut() {
+                island.region.due_functions.push(batch.clone());
+            }
+            let away = self.islands.away_ids();
+            if !away.is_empty() {
+                let task: crate::links::IslandTask =
+                    Arc::new(move |region| region.due_functions.push(batch.clone()));
+                self.post_fan_out(&away, vec![crate::links::FanOut::Run(task)]);
+            }
+        }
     }
 
     /// 给每个岛发布一份全局快照（只有一个岛时就是原来那一次）。
@@ -3782,6 +3825,21 @@ fn run_island_simulation(
     // Official `ServerLevel.tick` decides the skip at its start (after
     // weather, before time) and wakes everyone before player ticks. The
     // master published the flag; the island applies it at its tick start.
+    // 官方 `tickChildren` 的第一件事 `functionManager.tick()`：多岛时每个岛在这里跑自己
+    // 的 `#tick` 和主控发来的到期计划事件，全局类命令经端口排队（只有一个岛时主控已经
+    // 在刻首跑过，这里什么都不做）。
+    // The first thing in official `tickChildren`, `functionManager.tick()`: with several
+    // islands each island runs its `#tick` and the due scheduled events from the master
+    // here, global commands going through the port (with one island the master already
+    // ran them at the start of the tick and this does nothing).
+    {
+        let primary = island.id == HOME_REGION;
+        let mut port = match (port_mode, global.as_deref_mut()) {
+            (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
+            _ => GlobalPort::Queued(&mut island.effects),
+        };
+        crate::datapack::tick_island(&mut port, &mut island.region, primary);
+    }
     crate::sleep::wake_from_skip(&mut island.region);
     // 划分阶段串行、只算不用；三个阶段的执行顺序和行为不变。读岛的时钟。
     let now = island.region.tick.game_time();

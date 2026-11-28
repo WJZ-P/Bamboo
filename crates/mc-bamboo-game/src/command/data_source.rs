@@ -142,8 +142,7 @@ impl CommandStorage {
 
 /// 官方 `DataAccessor.getData()`：整条复合标签。
 pub(crate) fn read(global: &Global, region: &Region, source: &Source) -> Result<Tag, &'static str> {
-    let view = global.view();
-    read_view(&view, region, source)
+    read_with(&global.command_storage, region, source)
 }
 
 /// 只有 `GlobalView` 的来源（`/execute if data` 在岛上跑）用这一份只读快照。
@@ -152,10 +151,22 @@ pub(crate) fn read_view(
     region: &Region,
     source: &Source,
 ) -> Result<Tag, &'static str> {
+    read_with(&view.command_storage, region, source)
+}
+
+/// 两种读法共用：命令存储从给定的那一份读（权威的或者快照里的），方块和实体从岛上读。
+/// 以前权威那一路为了读存储要先建一整份全局快照。
+///
+/// Shared by both readers: the command storage comes from the given copy (authoritative
+/// or the snapshot's), blocks and entities from the island. The authoritative path used
+/// to build a whole global snapshot just to read the storage.
+fn read_with(
+    storage: &CommandStorage,
+    region: &Region,
+    source: &Source,
+) -> Result<Tag, &'static str> {
     match source.kind {
-        Kind::Storage => Ok(view
-            .command_storage
-            .get(source.storage.as_deref().unwrap_or(""))),
+        Kind::Storage => Ok(storage.get(source.storage.as_deref().unwrap_or(""))),
         Kind::Entity => {
             let target = source.entity.ok_or("command.failed")?;
             match target {

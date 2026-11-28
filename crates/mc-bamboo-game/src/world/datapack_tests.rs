@@ -174,3 +174,112 @@ fn the_enabled_list_and_scheduled_events_survive_a_restart() {
     assert_eq!(server.global().packs.data.functions.function_count(), 3);
     server.shut_down();
 }
+
+/// 换上一份手写的函数库（不经过磁盘），`#load` 不跑。
+///
+/// Install a hand-written function library (no disk involved) without running `#load`.
+fn install(server: &mut Harness, sources: &[(&str, &str)], tags: &[(&str, &[&str])]) {
+    let packs = &mut server.world.master.global.packs;
+    packs.data = std::sync::Arc::new(crate::datapack::DataGeneration {
+        id: packs.data.id + 1,
+        functions: crate::datapack::library::FunctionLibrary::from_sources(sources, tags),
+    });
+    packs.post_reload = false;
+}
+
+/// 用户决定 2026-11-28 第 1 条：多岛时每个岛在自己的一刻里跑 `#tick`，全局类命令排队、
+/// 交回时落地。服务器来源（没有执行实体）的全局类命令只算主岛那一份；`execute as` 换成
+/// 实体以后每个岛各管自己的实体，合起来每个实体正好一次。计分板 / 命令存储的写先落在岛
+/// 自己的快照上，所以同一个岛同一刻里后面的命令读得到（计数循环照常结束）。计划事件由
+/// 主控发给各岛，同样的规则。
+///
+/// User decision 2026-11-28, item 1: with several islands every island runs `#tick`
+/// inside its own tick and global commands are queued to land at hand-back. A global
+/// command of the server source (no executing entity) counts once, from the primary
+/// island; after `execute as` each island handles its own entities, so every entity is
+/// covered exactly once. Scoreboard / storage writes land on the island's own snapshot
+/// first, so a later command of the same island and tick reads them (a counting loop ends
+/// as usual). Scheduled events are handed to the islands by the master under the same
+/// rules.
+#[test]
+fn several_islands_run_tick_themselves_and_global_writes_land_once() {
+    use super::island_split_tests::{set_up, with_stack};
+    with_stack(|| {
+        for threads in [0, 2] {
+            let mut scene = set_up(3, Harness::new_islands(2, threads));
+            for _ in 0..3 {
+                scene.server.tick();
+            }
+            scene.server.world.settle_islands();
+            assert!(
+                scene.server.world.islands.several(),
+                "threads {threads}：场景要有好几个岛"
+            );
+            let players = scene.clients.len() as i32;
+            console(&mut scene.server, "scoreboard objectives add x dummy");
+            install(
+                &mut scene.server,
+                &[
+                    (
+                        "a:tick",
+                        "scoreboard players add #ticks x 1\n\
+                         execute as @a run scoreboard players add #seen x 1\n\
+                         execute unless score #ticks x matches 1.. run scoreboard players add #stale x 1\n\
+                         execute store success score #stored x run scoreboard players get #ticks x\n\
+                         execute if score #stored x matches 1 run scoreboard players add #saw_store x 1\n\
+                         scoreboard players set #n x 0\n\
+                         function a:loop",
+                    ),
+                    (
+                        "a:loop",
+                        "scoreboard players add #n x 1\n\
+                         execute if score #n x matches ..9 run function a:loop",
+                    ),
+                    (
+                        "a:later",
+                        "scoreboard players add #later x 1\n\
+                         execute as @a run scoreboard players add #later_seen x 1",
+                    ),
+                ],
+                &[("minecraft:tick", &["a:tick"])],
+            );
+            console(&mut scene.server, "schedule function a:later 2t");
+            for _ in 0..4 {
+                scene.server.tick();
+            }
+            assert!(scene.server.world.islands.several());
+            // `console` 自己走了一刻，加上后面四刻。
+            // `console` ticked once itself, plus the four ticks after it.
+            assert_eq!(score(&scene.server, "#ticks"), Some(5), "threads {threads}");
+            assert_eq!(
+                score(&scene.server, "#seen"),
+                Some(5 * players),
+                "threads {threads}"
+            );
+            // 同一刻里前面的写读得到：`unless` 从不成立，`store` 写的值马上能读，循环数到
+            // 10 就停（读不到的话会一直跑到命令配额）。
+            // Earlier writes of the tick are read: the `unless` never passes, the stored
+            // value is readable at once, and the loop stops at 10 (without that it would
+            // run into the command quota).
+            assert_eq!(score(&scene.server, "#stale"), None, "threads {threads}");
+            assert_eq!(
+                score(&scene.server, "#stored"),
+                Some(1),
+                "threads {threads}"
+            );
+            assert_eq!(
+                score(&scene.server, "#saw_store"),
+                Some(5),
+                "threads {threads}"
+            );
+            assert_eq!(score(&scene.server, "#n"), Some(10), "threads {threads}");
+            assert_eq!(score(&scene.server, "#later"), Some(1), "threads {threads}");
+            assert_eq!(
+                score(&scene.server, "#later_seen"),
+                Some(players),
+                "threads {threads}"
+            );
+            scene.server.shut_down();
+        }
+    });
+}

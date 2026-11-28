@@ -50,6 +50,28 @@ pub(crate) enum GlobalEffect {
         parsed: ParsedCommand,
         action: CommandFn,
     },
+    /// 岛上跑的函数（或 `/execute` 链）里的一条全局类命令，连同排它时的来源（位置、朝向、
+    /// 执行者、静默）。解析结果是共享的，排队不克隆。主控在交回时按提交顺序执行。
+    ///
+    /// One global command from a function (or `/execute` chain) run on an island, with
+    /// the source it was queued under (position, rotation, executor, silence). The parse
+    /// is shared, so queueing clones nothing. The master runs it in submission order at
+    /// hand-back.
+    Deferred {
+        bound: crate::datapack::exec::Bound,
+        command: crate::datapack::exec::SharedCommand,
+        action: CommandFn,
+    },
+    /// 岛上跑的 `/execute store` 的写回：命令、是它链上第几步、链尾的结果。
+    ///
+    /// The write-back of an `/execute store` run on an island: the command, which step
+    /// of its chain, and the tail's outcome.
+    Store {
+        bound: crate::datapack::exec::Bound,
+        command: crate::datapack::exec::SharedCommand,
+        step: u32,
+        outcome: crate::command::execute::Outcome,
+    },
     /// 客户端的 `set_game_rule` 包。权限已经在岛上查过。
     ///
     /// A client `set_game_rule` packet. The island already checked permission.
@@ -233,6 +255,42 @@ fn apply_on_master(global: &mut Global, region: &mut Region, effect: GlobalEffec
                 Err(failure) => feedback::report(region, source, &command, &failure),
             }
             global.publish(region);
+        }
+        GlobalEffect::Deferred {
+            bound,
+            command,
+            action,
+        } => {
+            let parsed = command.parsed();
+            // 来源在函数里是静默的，错误不会显示；玩家敲的 `/execute` 链尾照常报。
+            // Inside functions the source is silent and errors show nothing; the tail of
+            // a typed `/execute` reports as usual.
+            if let Err(failure) = bound.enter(|| action(global, region, bound.id, parsed)) {
+                bound.enter(|| feedback::report(region, bound.id, &parsed.input, &failure));
+            }
+            // 后面排着的命令可能读岛上的快照：只动计分板 / 命令存储的换引用就够，别的整份
+            // 发布。
+            // Later queued commands may read the island's snapshot: swapping references
+            // is enough for scoreboard / storage writes, anything else publishes in full.
+            if crate::command::touches_only_shared(parsed) {
+                global.refresh_shared(region);
+            } else {
+                global.publish(region);
+            }
+        }
+        GlobalEffect::Store {
+            bound,
+            command,
+            step,
+            outcome,
+        } => {
+            let parsed = command.parsed();
+            bound.enter(|| {
+                crate::command::execute::apply_queued_store(
+                    global, region, bound.id, parsed, step, outcome,
+                );
+            });
+            global.refresh_shared(region);
         }
         GlobalEffect::GameRules { name, entries } => {
             crate::gamerules::apply_set_packet(global, region, &name, entries);

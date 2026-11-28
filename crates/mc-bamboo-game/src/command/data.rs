@@ -62,6 +62,22 @@ pub(crate) fn data(
     }
 }
 
+/// 这条 `/data` 的目标是不是命令存储（和 [`data`] 里定目标种类的规则相同：字面量里有
+/// `block` 或 `entity` 就不是）。
+///
+/// Whether this `/data` targets a command storage (the same rule [`data`] uses to pick
+/// the target kind: not when a `block` or `entity` literal is present).
+pub(crate) fn targets_storage(parsed: &ParsedCommand) -> bool {
+    let graph = &commands().graph;
+    let has = |name: &str| {
+        parsed
+            .nodes
+            .iter()
+            .any(|&node| matches!(&graph.node(node).kind, NodeKind::Literal(word) if word == name))
+    };
+    !has("block") && !has("entity") && has("storage")
+}
+
 fn literal_words(parsed: &ParsedCommand) -> Vec<String> {
     let graph = &commands().graph;
     parsed

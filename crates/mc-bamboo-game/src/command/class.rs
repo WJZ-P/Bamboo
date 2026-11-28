@@ -107,7 +107,7 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     // 整棵树。
     // Functions, scheduled events and data pack state live on the master. `return run`
     // redirects to the whole tree like `/execute run`.
-    ("function", CommandClass::Global),
+    ("function", CommandClass::CrossIsland),
     ("return", CommandClass::CrossIsland),
     ("schedule", CommandClass::Global),
     ("datapack", CommandClass::Global),

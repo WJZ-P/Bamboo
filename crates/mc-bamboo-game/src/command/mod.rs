@@ -307,24 +307,33 @@ pub(crate) fn run(
     }
 }
 
-/// 执行一条已经解析好、动作也查好的命令（函数里的命令、`return run` 的链尾）。在主控上
-/// 以直接实现执行，错误交给调用方。
+/// 执行一条已经解析好、动作也查好的命令（函数里的命令、`/execute` 和 `return run` 的
+/// 链尾），错误交给调用方。本岛类当场执行。全局类：直接实现下当场在权威的 `Global` 上执行；
+/// 排队实现下（多岛时岛在自己的线程上跑函数）连同来源一起进队列，交回时由主控按顺序执行
+/// （用户决定 2026-11-28 第 1 条），这里算成功。
 ///
 /// Run a command that is already parsed and has its action resolved (commands inside
-/// functions, the tail of `return run`). It runs on the master with the direct port and
-/// hands errors to the caller.
+/// functions, the tail of `/execute` and `return run`), handing errors to the caller.
+/// Island commands run at once. Global ones run at once on the authoritative `Global`
+/// under the direct port; under the queued port (islands running functions on their own
+/// threads) they are queued together with their source and the master runs them in order
+/// at hand-back (user decision 2026-11-28, item 1), which counts as success here.
 pub(crate) fn run_compiled(
-    global: &mut Global,
+    port: &mut GlobalPort<'_>,
     region: &mut Region,
     source: PlayerId,
     parsed: &ParsedCommand,
     action: Option<Action>,
 ) -> Result<(), CommandFail> {
     match action {
-        Some(Action::Island(action)) => {
-            action(&mut GlobalPort::Direct(global), region, source, parsed)
-        }
+        Some(Action::Island(action)) => action(port, region, source, parsed),
         Some(Action::Global(action)) => {
+            let global = match port {
+                GlobalPort::Direct(global) => global,
+                GlobalPort::Queued(queue) => {
+                    return run_queued(queue, region, source, parsed, action);
+                }
+            };
             let outcome = action(global, region, source, parsed);
             // 全局类命令可能改了 `Global`；后面的命令读的是岛上的快照（比如
             // `execute if score`）。只动计分板 / 命令存储的命令把这两份写时复制的数据换成
@@ -347,22 +356,82 @@ pub(crate) fn run_compiled(
     }
 }
 
-/// 这条命令对 `Global` 的写是不是只落在计分板（含队伍）和命令存储上。`execute` / `return run`
-/// 看最里面的链尾。
+/// 排队实现下的一条全局类命令（岛在自己的线程上跑函数，或者测试里的排队端口）：
 ///
-/// Whether this command writes only the scoreboard (teams included) and command storage
-/// of `Global`. `execute` / `return run` are judged by their innermost tail.
-fn touches_only_shared(parsed: &ParsedCommand) -> bool {
-    let mut innermost = parsed;
-    while let Some(tail) = &innermost.run_parsed {
-        innermost = tail;
+/// - 只动计分板 / 命令存储的（`scoreboard`、`team`、`trigger`、目标是存储的 `data`）先在
+///   岛自己的快照上试做一遍（[`with_shadow`](crate::global::with_shadow)，不出包），同一个
+///   岛同一刻里后面的命令就读得到；试做成功再进队列，主控交回时在权威副本上重做。
+/// - 目标是方块 / 实体的 `data` 只动这个岛，当场做，不进队列。
+/// - 其余的（`time`、`gamerule`、`weather`、`bossbar`、`schedule`……）只进队列，刻末落地。
+///
+/// 进队列的那一步受 [`keeps_global`](crate::datapack::exec::keeps_global) 约束：多岛时没有
+/// 执行实体的来源只留主岛那一份。
+///
+/// One global command under the queued port (islands running functions on their own
+/// threads, or the queued port in tests):
+///
+/// - one that only touches the scoreboard / command storage (`scoreboard`, `team`,
+///   `trigger`, `data` on a storage) is first applied to the island's own snapshot
+///   ([`with_shadow`](crate::global::with_shadow), packets dropped) so later commands of
+///   the same island and tick read it; if that succeeds it is queued and the master
+///   replays it on the authoritative copy at hand-back;
+/// - `data` on a block or entity only touches this island: it runs at once, unqueued;
+/// - anything else (`time`, `gamerule`, `weather`, `bossbar`, `schedule`, ...) is only
+///   queued and lands at the end of the tick.
+///
+/// Queueing obeys [`keeps_global`](crate::datapack::exec::keeps_global): with several
+/// islands a source without an executing entity is kept by the primary island only.
+fn run_queued(
+    queue: &mut Vec<GlobalEffect>,
+    region: &mut Region,
+    source: PlayerId,
+    parsed: &ParsedCommand,
+    action: CommandFn,
+) -> Result<(), CommandFail> {
+    let local = shared_root(parsed);
+    let island_only = local == Some("data") && !data::targets_storage(parsed);
+    if local.is_some() {
+        crate::global::with_shadow(region, !island_only, |global, region| {
+            action(global, region, source, parsed)
+        })?;
     }
-    let root = innermost.input.split(' ').next().unwrap_or("");
-    innermost.run_command.is_none()
-        && matches!(
-            root,
-            "scoreboard" | "team" | "trigger" | "data" | "function" | "return" | "schedule"
-        )
+    if !island_only && crate::datapack::exec::keeps_global(region, source) {
+        queue.push(GlobalEffect::Deferred {
+            bound: crate::datapack::exec::Bound::current(region, source),
+            command: crate::datapack::exec::share(parsed),
+            action,
+        });
+    }
+    Ok(())
+}
+
+/// 这条全局类命令在快照里只碰计分板（含队伍）和命令存储时，返回它的第一个词。名单是手写
+/// 的，`shared_commands_touch_nothing_else` 这条测试按源码核对：这几个文件里对 `Global`
+/// 的每一处访问都只落在这两份上。
+///
+/// The first word of this global command when, within the snapshot, it touches only the
+/// scoreboard (teams included) and command storage. The list is written by hand; the
+/// test `shared_commands_touch_nothing_else` checks the sources: every access to `Global`
+/// in those files lands on these two.
+fn shared_root(parsed: &ParsedCommand) -> Option<&'static str> {
+    let root = parsed.input.split(' ').next().unwrap_or("");
+    SHARED_ROOTS.iter().copied().find(|name| *name == root)
+}
+
+/// 见 [`shared_root`]。
+///
+/// See [`shared_root`].
+const SHARED_ROOTS: [&str; 4] = ["scoreboard", "team", "trigger", "data"];
+
+/// 这条命令执行完以后岛上的快照要不要整份重发：只碰计分板 / 命令存储（[`shared_root`]）
+/// 或者根本不碰快照里的东西（`schedule` 只动计划事件队列）时不用，换两份引用就够。
+///
+/// Whether the island snapshot can skip a full republish after this command: yes when it
+/// only touches the scoreboard / command storage ([`shared_root`]) or nothing in the
+/// snapshot at all (`schedule` only changes the timer queue); swapping the two
+/// references is enough.
+pub(crate) fn touches_only_shared(parsed: &ParsedCommand) -> bool {
+    shared_root(parsed).is_some() || parsed.input.split(' ').next() == Some("schedule")
 }
 
 /// 执行非玩家来源的命令，共用命令树和来源的权限。

@@ -110,6 +110,7 @@ impl TimerQueue {
         Some(event.callback)
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }

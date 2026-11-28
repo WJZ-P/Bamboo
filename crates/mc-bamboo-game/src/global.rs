@@ -290,6 +290,73 @@ pub(crate) struct Global {
     /// Data packs: the repository, the current generation, the background reload and the
     /// scheduled events (`docs/datapack-design.md`).
     pub(crate) packs: crate::datapack::PackState,
+    /// 这一刻 `#tick` 和到期的计划事件由各岛自己跑（多岛），而不是主控（用户决定
+    /// 2026-11-28 第 1 条）。`World` 每刻开头按岛的个数定，随快照发布。
+    ///
+    /// This tick the islands run `#tick` and due scheduled events themselves (several
+    /// islands) instead of the master (user decision 2026-11-28, item 1). `World` sets
+    /// it from the island count at the start of each tick; it is published with the
+    /// snapshot.
+    pub(crate) functions_on_islands: bool,
+    /// 发给各岛的到期计划事件的批次号（见 `Region::due_functions`）。
+    ///
+    /// The batch number of due scheduled events handed to the islands (see
+    /// `Region::due_functions`).
+    pub(crate) due_sequence: u64,
+    /// 这是岛线程上的「影子」副本（见 [`with_shadow`]），不是权威的那一份：它的
+    /// [`publish`](Self::publish) 只把计分板和命令存储换进岛的快照。
+    ///
+    /// This is an island thread's shadow copy (see [`with_shadow`]), not the authoritative
+    /// one: its [`publish`](Self::publish) only swaps the scoreboard and command storage
+    /// into the island's snapshot.
+    shadow: bool,
+}
+
+thread_local! {
+    static SHADOW: std::cell::RefCell<Option<Box<Global>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 在岛自己的快照上试做一条只动计分板 / 命令存储的全局类命令（多岛时岛在自己的线程上跑
+/// 函数，拿不到权威的 `Global`）。动作拿到的是这个线程的影子 `Global`：计分板和命令存储
+/// 取自岛的快照（写时复制），做完把写过的那一份换回快照，所以同一个岛同一刻里后面的命令
+/// 读得到前面的写，和官方一样。权威副本上的结果由主控在交回时重做这条命令得到。`mute`
+/// 为真时这一次产生的包都丢掉（重做时再发）。
+///
+/// Apply a global command that only touches the scoreboard / command storage to the
+/// island's own snapshot (with several islands, functions run on island threads and
+/// cannot reach the authoritative `Global`). The action gets this thread's shadow
+/// `Global`: its scoreboard and command storage come from the island's snapshot (copy on
+/// write) and the written copies go back into the snapshot afterwards, so later commands
+/// of the same island and tick read earlier writes, as on the official server. The
+/// authoritative result comes from the master replaying the command at hand-back. With
+/// `mute` the packets produced here are dropped (the replay sends them).
+pub(crate) fn with_shadow<T>(
+    region: &mut Region,
+    mute: bool,
+    f: impl FnOnce(&mut Global, &mut Region) -> T,
+) -> T {
+    let mut shadow = SHADOW
+        .with(|cell| cell.borrow_mut().take())
+        .unwrap_or_else(|| {
+            Box::new(Global {
+                shadow: true,
+                ..Global::default()
+            })
+        });
+    let view = &region.global;
+    shadow.time = view.time;
+    shadow.rules = Arc::clone(&view.rules);
+    shadow.scoreboard = Arc::clone(&view.scoreboard);
+    shadow.command_storage = view.command_storage.clone();
+    let mark = mute.then(|| region.links.begin_muted());
+    let result = f(&mut shadow, region);
+    if let Some(mark) = mark {
+        region.links.end_muted(mark);
+    }
+    shadow.refresh_shared(region);
+    SHADOW.with(|cell| *cell.borrow_mut() = Some(shadow));
+    result
 }
 
 impl Default for Global {
@@ -316,6 +383,9 @@ impl Default for Global {
             save_auto: true,
             command_storage: crate::command::data_source::CommandStorage::default(),
             packs: crate::datapack::PackState::default(),
+            functions_on_islands: false,
+            due_sequence: 0,
+            shadow: false,
             random_sequences: mc_bamboo_loot::RandomSequences::new(crate::world_state::WORLD_SEED),
             weather_random: None,
             world_gen: crate::world_options::WorldGenConfig::default(),
@@ -499,6 +569,8 @@ impl Global {
             scoreboard: Arc::clone(&self.scoreboard),
             maps: Arc::clone(&self.maps),
             wandering_trader_data: self.wandering_trader_data,
+            data: Arc::clone(&self.packs.data),
+            functions_on_islands: self.functions_on_islands,
         }
     }
 
@@ -565,6 +637,10 @@ impl Global {
     }
 
     pub(crate) fn publish(&self, region: &mut Region) {
+        if self.shadow {
+            self.refresh_shared(region);
+            return;
+        }
         let view = self.view();
         // 结构刷怪索引是按世界生成配置（种子 / 预设 / 超平坦设置）算的纯函数结果；
         // 配置换掉时整张清空，下一次查询按新配置重算。
@@ -930,6 +1006,18 @@ pub(crate) struct GlobalView {
     /// 全服的 `WanderingTraderData`，写盘时用。
     pub(crate) wandering_trader_data:
         mc_bamboo_blocks::entity::mob::wandering_trader_spawner::WanderingTraderData,
+    /// 这一代数据包数据（函数库）。岛上跑函数、解析函数名都读它；换代只在刻边界，由主控
+    /// 换权威的那一份再发布，所以岛在一刻里看到的不会变。发布只加引用计数。
+    ///
+    /// This generation of data pack data (the function library). Islands running
+    /// functions and resolving function names read it; generations swap only at a tick
+    /// boundary, on the master, and are then published, so an island never sees it change
+    /// within a tick. Publishing only bumps a reference count.
+    pub(crate) data: Arc<crate::datapack::DataGeneration>,
+    /// 见 [`Global::functions_on_islands`]。
+    ///
+    /// See [`Global::functions_on_islands`].
+    pub(crate) functions_on_islands: bool,
 }
 
 impl Default for GlobalView {

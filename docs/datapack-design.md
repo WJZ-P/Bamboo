@@ -352,11 +352,38 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
 新的最高原则：**性能第一，不必和原版一致**（存档格式和网络协议仍要兼容）。
 
 - 第 2 条：`#tick` 在各岛自己的线程上并行执行；碰全局状态（计分板、存储、跨岛实体）的命令进队列，刻末统一
-  落地；计划事件晚一刻触发可以接受。**还没做。**
+  落地；计划事件晚一刻触发可以接受。**已做**，见 10.2。
 - 第 4 条：全部标签可改，`/reload` 时预编译成位集。**还没做。**
 - 第 13 条：全局快照写时复制，函数链跑完 / 刻末一次性发布。**已做一部分**：命令存储改成写时复制；函数链里
   只动计分板 / 命令存储的命令之后只换这两份的引用（`Global::refresh_shared`，没写过时不分配），整份快照在
   链尾发布一次（`exec::in_context`）。别的全局类命令仍当场整份发布。
+
+## 10.2 多岛时函数怎么跑（已实现）
+
+只有一个岛时不变：函数阶段在主控上、刻首、直接端口，和官方逐条相同。有好几个岛时
+（`Global::functions_on_islands`，`World` 每刻开头按岛的个数定）：
+
+```text
+主控（刻首）                    岛 i 的线程（岛的一刻开头）                 主控（岛交回，刻末）
+换代、#load（借整个世界）       datapack::tick_island(port=Queued)        hand_back_island:
+advance_world_clock:             ├ #minecraft:tick                          按提交顺序重做
+  游戏时间 +1                    ├ Region::due_functions 里的计划事件       GlobalEffect::Deferred /
+  到期事件 → 每个岛的            └ 把计分板 / 存储换回刻首的快照            GlobalEffect::Store
+  Region::due_functions                                                     （借全部玩家），发包
+```
+
+- **执行器只认端口**：`exec::in_context` / `run_in_place` / `drain` / `run_entry` 和
+  `command::run_compiled` 都拿 `&mut GlobalPort`。`/function`、`/return`、`/execute` 注册成岛上的动作
+  （`IslandFn`），函数名从 `region.global.data`（快照里的那一代）解析。
+- **全局类命令在排队端口下**（`command::run_queued`）：只碰计分板 / 命令存储的先在岛的快照上做
+  （`global::with_shadow`：线程局部的影子 `Global`，计分板和存储取自快照、写时复制、做完换回快照，包丢掉），
+  再进队列（`GlobalEffect::Deferred`，带排它时的来源 `Bound` 和共享的解析结果 `SharedCommand`，不克隆）；
+  目标是方块 / 实体的 `data` 只在岛上做；其余只进队列。`execute store` 同理（`GlobalEffect::Store`）。
+- **只留一份**（`exec::keeps_global`）：来源没有执行实体、岛又不是主岛（家岛）时不进队列。
+- **计划事件**：主控在游戏时间加一之后把到期事件按名字解析成函数表，带批次号放进每个停放着的岛的
+  `Region::due_functions`，不在手里的岛经出站队列（`FanOut::Run`）落地时收下；拆岛两边各留一份，合岛按
+  批次号去重。岛在 `#tick` 之后跑（官方的先后）。
+- 和官方的差异逐条写在 README「数据包和函数」的已知限制里。
 
 ## 11. 现状
 

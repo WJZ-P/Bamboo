@@ -31,6 +31,7 @@ use tracing::{info, warn};
 use crate::{
     command::{console, feedback},
     global::Global,
+    global_port::GlobalPort,
     region::Region,
 };
 
@@ -51,6 +52,12 @@ pub(crate) struct DataGeneration {
     pub id: u64,
     pub functions: FunctionLibrary,
 }
+
+/// 主控发给岛的一批到期计划事件：批次号（合岛时去重用）和要跑的函数。
+///
+/// One batch of due scheduled events the master hands to an island: the batch number
+/// (to drop duplicates when islands merge) and the functions to run.
+pub(crate) type DueBatch = (u64, Arc<[Arc<Function>]>);
 
 /// 官方 `function-permission-level` 的缺省值（`LevelBasedPermissionSet.GAMEMASTER`）。
 ///
@@ -344,7 +351,7 @@ pub(crate) fn has_work(global: &Global) -> bool {
     let packs = &global.packs;
     packs.pending.is_some()
         || (packs.post_reload && !packs.data.functions.load.is_empty())
-        || !packs.data.functions.tick.is_empty()
+        || (!global.functions_on_islands && !packs.data.functions.tick.is_empty())
 }
 
 /// 函数阶段，在每刻最前面（官方 `tickChildren` 的第一件事 `functionManager.tick()`）：
@@ -363,24 +370,92 @@ pub(crate) fn tick(global: &mut Global, region: &mut Region) {
         if let Some((selection, source)) = global.packs.queued.take() {
             global.packs.request_reload(selection, source);
         }
+        // 函数名按岛上快照里的那一代解析：换代后先发布，`#load` 里的 `function` 才指向
+        // 新的一代。
+        // Function names resolve against the generation in the island's snapshot, so
+        // publish right after a swap for `function` inside `#load` to reach the new one.
+        global.publish(region);
     }
     let data = Arc::clone(&global.packs.data);
-    if std::mem::take(&mut global.packs.post_reload) {
-        run_all(global, region, &data.functions.load);
+    let load = std::mem::take(&mut global.packs.post_reload);
+    // 多岛时 `#tick` 由各岛在自己的线程上跑（[`tick_island`]）；`#load` 一次重载只跑一次，
+    // 留在主控上、看得见整个世界。
+    // With several islands each island runs `#tick` on its own thread ([`tick_island`]);
+    // `#load` runs once per reload and stays on the master, which sees the whole world.
+    let islands = global.functions_on_islands;
+    let mut port = GlobalPort::Direct(global);
+    if load {
+        run_all(&mut port, region, &data.functions.load);
     }
-    run_all(global, region, &data.functions.tick);
+    if !islands {
+        run_all(&mut port, region, &data.functions.tick);
+    }
+}
+
+/// 多岛时一个岛这一刻的函数（用户决定 2026-11-28 第 1 条）：在岛自己的线程上先跑
+/// `#minecraft:tick`，再跑主控发来的到期计划事件（官方的先后：`functionManager.tick()` 在
+/// `ServerLevel.tickTime` 的 `scheduledEvents.tick` 之前）。来源和官方一样是静默的服务器
+/// 来源；选择器只看得见这个岛上的实体。函数库读岛上的全局快照，全局类命令经 `port`
+/// 排队、交回时落地。`primary` 见 [`exec::keeps_global`]。
+///
+/// One island's functions for this tick with several islands (user decision 2026-11-28,
+/// item 1): on the island's own thread, `#minecraft:tick` first, then the due scheduled
+/// events the master handed over (the official order: `functionManager.tick()` precedes
+/// `scheduledEvents.tick` in `ServerLevel.tickTime`). The source is the silent server
+/// source as in the official code; selectors see only this island's entities. The
+/// library comes from the island's global snapshot and global commands are queued through
+/// `port` to land at hand-back. For `primary` see [`exec::keeps_global`].
+pub(crate) fn tick_island(port: &mut GlobalPort<'_>, region: &mut Region, primary: bool) {
+    // 岛合回一个以后主控接着跑 `#tick`，但已经发到岛上的计划事件还是在这里跑完。
+    // Once the islands merge back into one the master runs `#tick` again, but scheduled
+    // events already handed to the island still run here.
+    let ticking =
+        region.global.functions_on_islands && !region.global.data.functions.tick.is_empty();
+    if !ticking && region.due_functions.is_empty() {
+        return;
+    }
+    let data = Arc::clone(&region.global.data);
+    // 函数在岛自己的快照上试做计分板 / 命令存储的写（`global::with_shadow`），让同一刻里
+    // 后面的命令读得到。函数跑完把这两份换回刻首的权威快照：岛这一刻剩下的逻辑看到的和
+    // 以前一样，别的岛也都是这一份；这些写在交回时由主控落到权威副本上。
+    // Functions apply scoreboard / storage writes to the island's own snapshot
+    // (`global::with_shadow`) so later commands of the tick read them. Afterwards the two
+    // parts go back to the authoritative snapshot from the start of the tick: the rest of
+    // the island's tick sees what it always did, the same as every other island, and the
+    // writes land on the authoritative copy at hand-back.
+    let scoreboard = Arc::clone(&region.global.scoreboard);
+    let storage = region.global.command_storage.clone();
+    exec::as_island(primary, || {
+        if ticking {
+            run_all(port, region, &data.functions.tick);
+        }
+        // 取走再放回，保住这块缓冲的容量（稳态下不分配）。
+        // Take and put back so the buffer keeps its capacity (no steady-state
+        // allocation).
+        let mut due = std::mem::take(&mut region.due_functions);
+        for (_, functions) in due.drain(..) {
+            run_all(port, region, &functions);
+        }
+        if region.due_functions.is_empty() {
+            region.due_functions = due;
+        }
+    });
+    if matches!(port, GlobalPort::Queued(_)) {
+        region.global.scoreboard = scoreboard;
+        region.global.command_storage = storage;
+    }
 }
 
 /// 官方 `ServerFunctionManager.executeTagFunctions`。
 ///
 /// Official `ServerFunctionManager.executeTagFunctions`.
-pub(crate) fn run_all(global: &mut Global, region: &mut Region, functions: &[Arc<Function>]) {
+pub(crate) fn run_all(port: &mut GlobalPort<'_>, region: &mut Region, functions: &[Arc<Function>]) {
     if functions.is_empty() {
         return;
     }
     let sender = game_loop_sender(region);
     for function in functions {
-        execute(global, region, function, sender);
+        execute(port, region, function, sender);
     }
 }
 
@@ -390,7 +465,7 @@ pub(crate) fn run_all(global: &mut Global, region: &mut Region, functions: &[Arc
 /// Official `ServerFunctionManager.execute`: instantiate without arguments (macro
 /// functions are skipped) and run to completion in a context of its own.
 pub(crate) fn execute(
-    global: &mut Global,
+    port: &mut GlobalPort<'_>,
     region: &mut Region,
     function: &Arc<Function>,
     sender: Bound,
@@ -398,7 +473,7 @@ pub(crate) fn execute(
     let Ok(body) = function.instantiate(None) else {
         return;
     };
-    exec::in_context(global, region, |_, _| {
+    exec::in_context(port, region, |_, _| {
         exec::queue_call(body, sender, Callback::EMPTY, false);
     });
 }

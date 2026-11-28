@@ -17,6 +17,7 @@ use std::{
     sync::Arc,
 };
 
+use mc_bamboo_command::ParsedCommand;
 use mc_bamboo_protocol::text::Component;
 use tracing::info;
 
@@ -26,7 +27,7 @@ use crate::{
         source::{self, Source},
     },
     datapack::library::{Entry, EntryKind, Function},
-    global::Global,
+    global_port::GlobalPort,
     inbound::PlayerId,
     region::Region,
 };
@@ -200,6 +201,12 @@ struct Context {
     ///
     /// The exhausted quota has been reported.
     stopped: bool,
+    /// 正在执行的那条函数命令（排队实现下才记）：排队的全局类命令靠它共享解析结果，
+    /// 不用克隆。
+    ///
+    /// The function command being run (recorded under the queued port only): a queued
+    /// global command shares its parse through this instead of cloning it.
+    entry: Option<(Arc<[Entry]>, u32)>,
 }
 
 impl Context {
@@ -217,6 +224,7 @@ impl Context {
             nesting: 0,
             publish_due: false,
             stopped: false,
+            entry: None,
         }
     }
 
@@ -231,6 +239,7 @@ impl Context {
         self.nesting = 0;
         self.publish_due = false;
         self.stopped = false;
+        self.entry = None;
     }
 
     /// 官方 `pushNewCommands`。
@@ -264,6 +273,76 @@ thread_local! {
     static CONTEXT: RefCell<Context> = const { RefCell::new(Context::new()) };
     static MODE: Cell<TailMode> = const { Cell::new(TailMode { returning: false, wants_result: false }) };
     static RESULT: Cell<TailResult> = const { Cell::new(TailResult::Plain) };
+    static PRIMARY: Cell<bool> = const { Cell::new(true) };
+}
+
+/// 这个岛是不是「主岛」（见 [`keeps_global`]）。只在多岛、岛自己跑函数时才会是假。
+///
+/// Whether this island is the primary one (see [`keeps_global`]). False only with several
+/// islands running functions themselves.
+pub(crate) fn as_island<T>(primary: bool, f: impl FnOnce() -> T) -> T {
+    let before = PRIMARY.with(|cell| cell.replace(primary));
+    let result = f();
+    PRIMARY.with(|cell| cell.set(before));
+    result
+}
+
+/// 排队实现下，这个来源的全局类命令要不要留下。多岛时每个岛都以服务器来源跑一遍 `#tick`，
+/// 没有执行实体的来源（官方 `CommandSourceStack.getEntity() == null`）在每个岛上都一样，
+/// 它的全局类命令只留主岛那一份；有执行实体时实体就在这个岛上，由这个岛留下。
+///
+/// Under the queued port, whether a global command of this source is kept. With several
+/// islands every island runs `#tick` as the server source; a source without an executing
+/// entity (official `CommandSourceStack.getEntity() == null`) is the same on every island,
+/// so only the primary island keeps its global commands. With an executing entity the
+/// entity lives on this island and this island keeps the command.
+pub(crate) fn keeps_global(region: &Region, id: PlayerId) -> bool {
+    PRIMARY.with(Cell::get) || source::of(region, id).entity.is_some()
+}
+
+/// 排队的全局类命令的解析结果：共享函数体里的那一条，或者 `run` 后面预解析的链尾。
+///
+/// The parse of a queued global command: the entry inside the shared function body, or
+/// the pre-parsed tail after `run`.
+#[derive(Clone)]
+pub(crate) enum SharedCommand {
+    Entry(Arc<[Entry]>, u32),
+    Tail(Arc<ParsedCommand>),
+}
+
+impl SharedCommand {
+    pub(crate) fn parsed(&self) -> &ParsedCommand {
+        match self {
+            Self::Entry(body, index) => &body[*index as usize].parsed,
+            Self::Tail(parsed) => parsed,
+        }
+    }
+}
+
+/// 给一条要排队的命令找一份可以共享的解析结果：它是正在执行的函数命令本身，或者是那条
+/// 命令 `run` 链上的某一层时只加引用计数；都不是（玩家直接敲的命令、执行期才解析的
+/// 链尾）才克隆。
+///
+/// Find a shareable parse for a command about to be queued: when it is the function
+/// command being run, or one layer down its `run` chain, only a reference count moves;
+/// otherwise (a command typed by a player, a tail parsed at run time) it is cloned.
+pub(crate) fn share(parsed: &ParsedCommand) -> SharedCommand {
+    let found = context(|context| {
+        let (body, index) = context.entry.as_ref()?;
+        let top = &body.get(*index as usize)?.parsed;
+        if std::ptr::eq(top, parsed) {
+            return Some(SharedCommand::Entry(Arc::clone(body), *index));
+        }
+        let mut tail = top.run_parsed.as_ref();
+        while let Some(layer) = tail {
+            if std::ptr::eq(&**layer, parsed) {
+                return Some(SharedCommand::Tail(Arc::clone(layer)));
+            }
+            tail = layer.run_parsed.as_ref();
+        }
+        None
+    });
+    found.unwrap_or_else(|| SharedCommand::Tail(Arc::new(parsed.clone())))
 }
 
 fn context<T>(f: impl FnOnce(&mut Context) -> T) -> T {
@@ -370,12 +449,16 @@ impl Drop for Reset {
 /// Official `Commands.executeCommandInContext`: inside a context this only queues;
 /// otherwise it creates a context, queues, and runs the queue dry.
 pub(crate) fn in_context<T>(
-    global: &mut Global,
+    port: &mut GlobalPort<'_>,
     region: &mut Region,
-    queue: impl FnOnce(&mut Global, &mut Region) -> T,
+    queue: impl FnOnce(&mut GlobalPort<'_>, &mut Region) -> T,
 ) -> T {
-    let limit = global
-        .rules()
+    // 岛上跑的函数读不到权威的规则，读这一刻的快照（主控上两者相同）。
+    // Functions on an island cannot read the authoritative rules, so the tick's snapshot
+    // is read (the two are the same on the master).
+    let limit = region
+        .global
+        .rules
         .int(mc_bamboo_data::gamerules::MAX_COMMAND_SEQUENCE_LENGTH)
         .max(1);
     let top = context(|context| {
@@ -388,15 +471,19 @@ pub(crate) fn in_context<T>(
         true
     });
     if !top {
-        return queue(global, region);
+        return queue(port, region);
     }
     let _reset = Reset;
-    let result = queue(global, region);
-    drain(global, region, 0);
-    // 函数链跑完：整份快照发布一次（用户决定 2026-11-28 第 3 条）。
+    let result = queue(port, region);
+    drain(port, region, 0);
+    // 函数链跑完：整份快照发布一次（用户决定 2026-11-28 第 3 条）。排队实现下没有权威副本
+    // 可发布，改动交回时才落地。
     // The chain is done: publish the whole snapshot once (user decision 2026-11-28,
-    // item 3).
-    if context(|context| context.publish_due) {
+    // item 3). Under the queued port there is nothing authoritative to publish; the
+    // changes land at hand-back.
+    if context(|context| context.publish_due)
+        && let GlobalPort::Direct(global) = port
+    {
         global.publish(region);
     }
     result
@@ -564,10 +651,10 @@ fn fire(region: &mut Region, callback: Callback, success: bool, value: i32) {
 /// Run the tasks `queue` adds to completion before returning. With `isolated` a new
 /// frame is opened first (official `IsolatedCall`) and its return value goes there.
 pub(crate) fn run_in_place(
-    global: &mut Global,
+    port: &mut GlobalPort<'_>,
     region: &mut Region,
     isolated: Option<Callback>,
-    queue: impl FnOnce(&mut Global, &mut Region),
+    queue: impl FnOnce(&mut GlobalPort<'_>, &mut Region),
 ) {
     let entered = context(|context| {
         if context.nesting >= MAX_NESTING {
@@ -575,14 +662,14 @@ pub(crate) fn run_in_place(
             return None;
         }
         context.nesting += 1;
-        Some((context.stack.len(), context.current))
+        Some((context.stack.len(), context.current, context.entry.clone()))
     });
-    let Some((base, outer)) = entered else {
+    let Some((base, outer, entry)) = entered else {
         return;
     };
     // 这条命令之前排的任务本来就排在前面，先跑完。
     // Tasks this command queued earlier come first anyway, so run them now.
-    drain(global, region, base);
+    drain(port, region, base);
     if let Some(on_return) = isolated {
         context(|context| {
             let depth = outer.depth + 1;
@@ -593,10 +680,11 @@ pub(crate) fn run_in_place(
             };
         });
     }
-    queue(global, region);
-    drain(global, region, base);
+    queue(port, region);
+    drain(port, region, base);
     context(|context| {
         context.current = outer;
+        context.entry = entry;
         context.nesting -= 1;
     });
 }
@@ -605,7 +693,7 @@ pub(crate) fn run_in_place(
 ///
 /// Official `runCommandQueue`: run the queue down to `base` tasks or until the quota is
 /// used up.
-fn drain(global: &mut Global, region: &mut Region, base: usize) {
+fn drain(port: &mut GlobalPort<'_>, region: &mut Region, base: usize) {
     loop {
         let task = context(|context| {
             context.flush();
@@ -630,11 +718,11 @@ fn drain(global: &mut Global, region: &mut Region, base: usize) {
         let Some(task) = task else {
             return;
         };
-        run_task(global, region, task);
+        run_task(port, region, task);
     }
 }
 
-fn run_task(global: &mut Global, region: &mut Region, task: Task) {
+fn run_task(port: &mut GlobalPort<'_>, region: &mut Region, task: Task) {
     match task {
         Task::Call {
             frame,
@@ -665,6 +753,7 @@ fn run_task(global: &mut Global, region: &mut Region, task: Task) {
             index,
             bound,
         } => {
+            let queued = matches!(port, GlobalPort::Queued(_));
             context(|context| {
                 if index + 1 < body.len() {
                     context.stack.push(Task::Body {
@@ -675,8 +764,13 @@ fn run_task(global: &mut Global, region: &mut Region, task: Task) {
                     });
                 }
                 context.current = frame;
+                // 只有排队实现要共享解析结果；直接实现下省掉这次引用计数。
+                // Only the queued port shares parses; the direct port skips the count.
+                if queued {
+                    context.entry = Some((Arc::clone(&body), index as u32));
+                }
             });
-            run_entry(global, region, bound, &body[index]);
+            run_entry(port, region, bound, &body[index]);
         }
         Task::Fallthrough { frame } => {
             fire(region, frame.on_return, false, 0);
@@ -701,13 +795,13 @@ fn run_task(global: &mut Global, region: &mut Region, task: Task) {
 /// Run one command of a function. A plain command costs one (official
 /// `ExecuteCommand.execute`); `function`, `return` and `execute` account for themselves.
 /// Errors go to the source (which is silent inside functions, so nothing is shown).
-fn run_entry(global: &mut Global, region: &mut Region, bound: Bound, entry: &Entry) {
+fn run_entry(port: &mut GlobalPort<'_>, region: &mut Region, bound: Bound, entry: &Entry) {
     if entry.kind == EntryKind::Plain {
         increment_cost();
     }
     let outcome = bound.enter(|| {
         with_tail_mode(TailMode::default(), || {
-            command::run_compiled(global, region, bound.id, &entry.parsed, entry.action)
+            command::run_compiled(port, region, bound.id, &entry.parsed, entry.action)
         })
     });
     if let Err(failure) = outcome {

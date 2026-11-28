@@ -66,9 +66,9 @@ impl Builder {
     ///
     /// Record an action without marking the node executable. The official
     /// `/execute` root has no `executes`, yet the chain runner hangs off it.
-    fn attach(&mut self, node: usize, action: CommandFn) {
+    fn attach(&mut self, node: usize, action: IslandFn) {
         self.ensure(node);
-        self.actions[node] = Some(Action::Global(action));
+        self.actions[node] = Some(Action::Island(action));
     }
 
     fn bind_literal(&mut self, parent: usize, name: &str, action: CommandFn) {
@@ -183,9 +183,9 @@ fn register_function(builder: &mut Builder, root: usize) {
     let command = builder.literal(root, "function", permission::GAMEMASTERS);
     let name = builder.argument(command, "name", ArgumentType::Function, 0);
     ask_server(builder, name, datapack_suggestions::suggest_functions);
-    builder.run(name, function::function);
+    builder.run_island(name, function::function);
     let arguments = builder.argument(name, "arguments", ArgumentType::CompoundTag, 0);
-    builder.run(arguments, function::function);
+    builder.run_island(arguments, function::function);
     let with = builder.literal(name, "with", 0);
     let entity = ArgumentType::Entity {
         single: true,
@@ -199,9 +199,9 @@ fn register_function(builder: &mut Builder, root: usize) {
     for (kind, argument) in sources {
         let literal = builder.literal(with, kind, 0);
         let source = builder.argument(literal, "source", argument, 0);
-        builder.run(source, function::function);
+        builder.run_island(source, function::function);
         let path = builder.argument(source, "path", ArgumentType::NbtPath, 0);
-        builder.run(path, function::function);
+        builder.run_island(path, function::function);
     }
 }
 
@@ -221,8 +221,8 @@ fn register_return(builder: &mut Builder, root: usize) {
         },
         0,
     );
-    builder.run(value, function::return_value);
-    builder.bind_literal(command, "fail", function::return_fail);
+    builder.run_island(value, function::return_value);
+    builder.bind_island(command, "fail", function::return_fail);
     let run = builder.literal(command, "run", 0);
     builder.graph.redirect(run, root);
 }
@@ -1423,7 +1423,7 @@ fn register_execute(builder: &mut Builder, root: usize) {
         let block = builder.literal(branch, "block", 0);
         let pos = builder.argument(block, "pos", ArgumentType::BlockPos, 0);
         let predicate = builder.argument(pos, "block", ArgumentType::BlockPredicate, 0);
-        builder.run(predicate, execute::execute_global);
+        builder.run_island(predicate, execute::execute_island);
         back(builder, predicate);
 
         let blocks = builder.literal(branch, "blocks", 0);
@@ -1432,13 +1432,13 @@ fn register_execute(builder: &mut Builder, root: usize) {
         let destination = builder.argument(end, "destination", ArgumentType::BlockPos, 0);
         for mode in ["all", "masked"] {
             let node = builder.literal(destination, mode, 0);
-            builder.run(node, execute::execute_global);
+            builder.run_island(node, execute::execute_island);
             back(builder, node);
         }
 
         let entity = builder.literal(branch, "entity", 0);
         let entities = builder.argument(entity, "entities", entities_argument(), 0);
-        builder.run(entities, execute::execute_global);
+        builder.run_island(entities, execute::execute_island);
         back(builder, entities);
 
         let score = builder.literal(branch, "score", 0);
@@ -1451,7 +1451,7 @@ fn register_execute(builder: &mut Builder, root: usize) {
         let objective = builder.argument(target, "targetObjective", ArgumentType::Objective, 0);
         let matches = builder.literal(objective, "matches", 0);
         let range = builder.argument(matches, "range", ArgumentType::IntRange, 0);
-        builder.run(range, execute::execute_global);
+        builder.run_island(range, execute::execute_island);
         back(builder, range);
         for op in ["<", "<=", "=", ">=", ">"] {
             let cmp = builder.literal(objective, op, 0);
@@ -1463,7 +1463,7 @@ fn register_execute(builder: &mut Builder, root: usize) {
             );
             let source_objective =
                 builder.argument(source, "sourceObjective", ArgumentType::Objective, 0);
-            builder.run(source_objective, execute::execute_global);
+            builder.run_island(source_objective, execute::execute_island);
             back(builder, source_objective);
         }
 
@@ -1483,13 +1483,13 @@ fn register_execute(builder: &mut Builder, root: usize) {
                 0,
             );
             let path = builder.argument(source, "path", ArgumentType::NbtPath, 0);
-            builder.run(path, execute::execute_global);
+            builder.run_island(path, execute::execute_island);
             back(builder, path);
         }
 
         let predicate = builder.literal(branch, "predicate", 0);
         let id = builder.argument(predicate, "predicate", ArgumentType::LootPredicate, 0);
-        builder.run(id, execute::execute_global);
+        builder.run_island(id, execute::execute_island);
         back(builder, id);
     }
 
@@ -1546,7 +1546,7 @@ fn register_execute(builder: &mut Builder, root: usize) {
     }
     // 整棵 `/execute` 的动作都绑在这一个入口：执行器从 `ParsedCommand.chain` 读链。
     // Every `/execute` node binds this one entry; the runner reads `chain`.
-    builder.attach(execute, execute::execute_global);
+    builder.attach(execute, execute::execute_island);
 }
 
 /// `ExecuteCommand.addConditionals` 里的 `biome`、`loaded`、`dimension`、`function`、
@@ -1558,7 +1558,7 @@ fn register_execute(builder: &mut Builder, root: usize) {
 /// an executable tail.
 fn register_execute_conditions(builder: &mut Builder, execute: usize, branch: usize) {
     let tail = |builder: &mut Builder, node: usize| {
-        builder.run(node, execute::execute_global);
+        builder.run_island(node, execute::execute_island);
         builder.graph.redirect(node, execute);
     };
     let biome = builder.literal(branch, "biome", 0);

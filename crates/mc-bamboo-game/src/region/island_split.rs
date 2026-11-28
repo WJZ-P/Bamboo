@@ -626,6 +626,7 @@ impl Region {
             ),
             block_change_stamp,
             structure_spawn_index,
+            due_functions: self.due_functions.clone(),
             spawn_per_player_cap: self.spawn_per_player_cap,
             max_entity_collisions: self.max_entity_collisions,
             mob_throttle_distance: self.mob_throttle_distance,
@@ -808,6 +809,7 @@ impl Region {
             redstone_cache: _,
             block_change_stamp: _,
             structure_spawn_index,
+            due_functions,
             spawn_per_player_cap: _,
             max_entity_collisions: _,
             mob_throttle_distance: _,
@@ -860,6 +862,14 @@ impl Region {
         self.structure_spawn_index
             .borrow_mut()
             .absorb(structure_spawn_index.into_inner());
+        // 两个岛收到的是同一批计划事件：按批次号去重，不跑两遍。
+        // Both islands were handed the same batches: drop duplicates by batch number so
+        // nothing runs twice.
+        for batch in due_functions {
+            if !self.due_functions.iter().any(|(seq, _)| *seq == batch.0) {
+                self.due_functions.push(batch);
+            }
+        }
         // 被吸收岛的袭击并进来，重分配 id 避免和本岛撞号。
         // Absorb the other island's raids with fresh ids.
         self.raids.absorb(other_raids);

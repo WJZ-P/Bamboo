@@ -25,6 +25,7 @@ use crate::{
         schedule,
     },
     global::Global,
+    global_port::GlobalPort,
     inbound::PlayerId,
     region::Region,
 };
@@ -67,8 +68,8 @@ pub(crate) struct Named {
 /// Official `FunctionArgument.Result`: a missing function is `arguments.function.unknown`;
 /// a missing tag is the empty list (`ServerFunctionLibrary.getTag` never returns null, so
 /// `tag.unknown` cannot actually be reported).
-pub(crate) fn named(global: &Global, text: &str) -> Result<Named, CommandFail> {
-    let library = &global.packs.data.functions;
+pub(crate) fn named(region: &Region, text: &str) -> Result<Named, CommandFail> {
+    let library = &region.global.data.functions;
     if let Some(name) = text.strip_prefix('#') {
         return Ok(Named {
             name: name.to_owned(),
@@ -86,12 +87,12 @@ pub(crate) fn named(global: &Global, text: &str) -> Result<Named, CommandFail> {
     })
 }
 
-fn argument(global: &Global, parsed: &ParsedCommand, name: &str) -> Result<Named, CommandFail> {
+fn argument(region: &Region, parsed: &ParsedCommand, name: &str) -> Result<Named, CommandFail> {
     let text = parsed
         .get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| fail("command.failed"))?;
-    named(global, text)
+    named(region, text)
 }
 
 /// 官方 `TagType.getName()`。
@@ -157,7 +158,6 @@ fn data_target(region: &Region, id: PlayerId, value: &Value) -> Result<Source, C
 /// The function arguments: none, an inline compound, or read from a data source by
 /// `with` (official `FunctionCustomExecutor.arguments`).
 fn arguments(
-    global: &Global,
     region: &Region,
     id: PlayerId,
     parsed: &ParsedCommand,
@@ -169,7 +169,7 @@ fn arguments(
         return Ok(None);
     };
     let target = data_target(region, id, value)?;
-    let whole = data_source::read(global, region, &target).map_err(fail)?;
+    let whole = data_source::read_view(&region.global, region, &target).map_err(fail)?;
     let Some(path_text) = parsed.get("path").and_then(Value::as_str) else {
         return Ok(Some(whole));
     };
@@ -251,19 +251,19 @@ fn queue(
 ///
 /// Official `FunctionCommand.FunctionCustomExecutor.runGuarded`.
 pub(crate) fn function(
-    global: &mut Global,
+    port: &mut GlobalPort<'_>,
     region: &mut Region,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let named = argument(global, parsed, "name")?;
+    let named = argument(region, parsed, "name")?;
     if named.functions.is_empty() {
         return Err(fail_with(
             "commands.function.scheduled.no_functions",
             [named.name.into()],
         ));
     }
-    let arguments = arguments(global, region, id, parsed)?;
+    let arguments = arguments(region, id, parsed)?;
     let sender = Bound::current(region, id);
     let functions = named.functions;
     let message = match &*functions {
@@ -282,7 +282,7 @@ pub(crate) fn function(
     };
     feedback::success(region, id, message, true);
     let mode = exec::tail_mode();
-    exec::in_context(global, region, |global, region| {
+    exec::in_context(port, region, |port, region| {
         if !mode.wants_result {
             return queue(
                 &functions,
@@ -297,7 +297,7 @@ pub(crate) fn function(
         // `store` (design section 4).
         let (callback, slot) = exec::slot();
         let mut outcome = Ok(());
-        exec::run_in_place(global, region, None, |_, _| {
+        exec::run_in_place(port, region, None, |_, _| {
             outcome = queue(
                 &functions,
                 arguments.as_ref(),
@@ -315,7 +315,7 @@ pub(crate) fn function(
 ///
 /// Official `ReturnCommand.ReturnValueCustomExecutor`.
 pub(crate) fn return_value(
-    _global: &mut Global,
+    _port: &mut GlobalPort<'_>,
     region: &mut Region,
     _id: PlayerId,
     parsed: &ParsedCommand,
@@ -332,7 +332,7 @@ pub(crate) fn return_value(
 ///
 /// Official `ReturnCommand.ReturnFailCustomExecutor`.
 pub(crate) fn return_fail(
-    _global: &mut Global,
+    _port: &mut GlobalPort<'_>,
     region: &mut Region,
     _id: PlayerId,
     _parsed: &ParsedCommand,
@@ -359,7 +359,7 @@ fn returned(region: &mut Region, success: bool, value: i32) {
 /// Official `ReturnCommand.ReturnFromCommandCustomModifier`: drop the rest of the current
 /// frame, then run the command after `run` in return mode.
 pub(crate) fn return_run(
-    global: &mut Global,
+    port: &mut GlobalPort<'_>,
     region: &mut Region,
     id: PlayerId,
     parsed: &ParsedCommand,
@@ -387,7 +387,7 @@ pub(crate) fn return_run(
         exec::increment_cost();
     }
     let outcome = exec::with_tail_mode(mode, || {
-        command::run_compiled(global, region, id, tail, action)
+        command::run_compiled(port, region, id, tail, action)
     });
     // `function`、`return`、`execute` 自己把结果交给帧；普通命令的结果在这里交。
     // `function`, `return` and `execute` hand their result to the frame themselves; a
@@ -437,7 +437,7 @@ fn schedule_function(
     if time == 0 {
         return Err(fail("commands.schedule.same_tick"));
     }
-    let named = argument(global, parsed, "function")?;
+    let named = argument(region, parsed, "function")?;
     let tick_time = global.time().0 + i64::from(time);
     let (schedule_id, callback, key) = if named.tag {
         (
@@ -499,22 +499,37 @@ pub(crate) fn schedule_clear(
 /// Fire due scheduled events (official `TimerQueue.tick`, right after the overworld's
 /// `tickTime` advanced the game time).
 pub(crate) fn tick_schedule(global: &mut Global, region: &mut Region) {
-    if global.packs.schedule.is_empty() {
+    // 多岛时到期的事件由 `World::deliver_due_functions` 发给各岛，不在主控上跑。
+    // With several islands `World::deliver_due_functions` hands due events to the
+    // islands; they do not run on the master.
+    if global.functions_on_islands {
         return;
     }
-    let now = global.time().0;
-    while let Some(callback) = global.packs.schedule.pop_due(now) {
-        let data = Arc::clone(&global.packs.data);
-        let functions = match callback {
-            schedule::Callback::Function(name) => data
-                .functions
-                .function(&name)
-                .map(|function| Arc::from([Arc::clone(function)]))
-                .unwrap_or_else(|| Arc::from([])),
-            schedule::Callback::Tag(name) => data.functions.tag(&name),
-        };
-        datapack::run_all(global, region, &functions);
+    while let Some(functions) = pop_due(global) {
+        // 触发的函数可能再排事件，所以每次只取一个；整份快照等这一批跑完发布一次。
+        // A fired function may schedule more, so one event is taken at a time; the full
+        // snapshot is published once after the batch.
+        datapack::run_all(&mut GlobalPort::Direct(global), region, &functions);
     }
+}
+
+/// 取出下一个到期的计划事件要跑的函数（触发时才按名字查，官方 `FunctionCallback.handle`
+/// / `FunctionTagCallback.handle`；函数已经不在了就是空表）。
+///
+/// Take the functions of the next due scheduled event (looked up by name when it fires,
+/// official `FunctionCallback.handle` / `FunctionTagCallback.handle`; a function that is
+/// gone gives the empty list).
+pub(crate) fn pop_due(global: &mut Global) -> Option<Arc<[Arc<Function>]>> {
+    let now = global.time().0;
+    let callback = global.packs.schedule.pop_due(now)?;
+    let library = &global.packs.data.functions;
+    Some(match callback {
+        schedule::Callback::Function(name) => library
+            .function(&name)
+            .map(|function| Arc::from([Arc::clone(function)]))
+            .unwrap_or_else(|| Arc::from([])),
+        schedule::Callback::Tag(name) => library.tag(&name),
+    })
 }
 
 #[cfg(test)]

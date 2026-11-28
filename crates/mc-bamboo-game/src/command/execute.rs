@@ -113,7 +113,7 @@ impl Verdict {
 
 /// 链尾命令执行完以后要写回的结果。
 #[derive(Debug, Clone, Copy, Default)]
-struct Outcome {
+pub(crate) struct Outcome {
     result: i32,
     success: i32,
     /// 链尾是函数时它的返回值（结果，成功与否）。官方对每个来源各回调一次，最后一次的
@@ -124,9 +124,15 @@ struct Outcome {
     returned: Option<(i32, i32)>,
 }
 
-/// 执行一条 `/execute`。`ParsedCommand.chain` 是从外到内的各层重定向上下文。
-pub(crate) fn execute_global(
-    global: &mut crate::global::Global,
+/// 执行一条 `/execute`。`ParsedCommand.chain` 是从外到内的各层重定向上下文。链本身在岛上
+/// 跑（选择器、条件、位置都读岛和全局快照）；链尾的全局类命令和 `store` 的写回经 `port`。
+///
+/// Run one `/execute`. `ParsedCommand.chain` holds the redirect layers from the outside
+/// in. The chain itself runs on the island (selectors, conditions and positions read the
+/// island and the global snapshot); a global tail command and the `store` write-back go
+/// through `port`.
+pub(crate) fn execute_island(
+    port: &mut GlobalPort<'_>,
     region: &mut Region,
     source_id: PlayerId,
     parsed: &ParsedCommand,
@@ -135,10 +141,34 @@ pub(crate) fn execute_global(
     // 共用它的队列和配额。
     // Official: one `ExecutionContext` per top-level command; `if function` in the chain
     // and `function` at the tail share its queue and quota.
-    exec::in_context(global, region, |global, region| {
-        let mut port = GlobalPort::Direct(global);
-        execute(&mut port, region, source_id, parsed)
+    exec::in_context(port, region, |port, region| {
+        execute(port, region, source_id, parsed)
     })
+}
+
+/// 主控在交回时做一条排队的 `store` 写回（见 [`GlobalEffect::Store`]）。函数里的来源是
+/// 静默的，写不进去也不报。
+///
+/// The master performs one queued `store` write-back at hand-back (see
+/// [`GlobalEffect::Store`]). Sources inside functions are silent, so a failed write is
+/// not reported.
+///
+/// [`GlobalEffect::Store`]: crate::global_port::GlobalEffect::Store
+pub(crate) fn apply_queued_store(
+    global: &mut crate::global::Global,
+    region: &mut Region,
+    source_id: PlayerId,
+    parsed: &ParsedCommand,
+    step: u32,
+    outcome: Outcome,
+) {
+    let Some(store) = parsed.chain.get(step as usize) else {
+        return;
+    };
+    let mut port = GlobalPort::Direct(global);
+    if let Err(failure) = apply_store(&mut port, region, source_id, parsed, store, outcome) {
+        feedback::report(region, source_id, &parsed.input, &failure);
+    }
 }
 
 fn execute(
@@ -394,14 +424,11 @@ fn function_condition(
     step: &ChainStep,
     contexts: Vec<Context>,
 ) -> Option<Vec<Context>> {
-    let GlobalPort::Direct(global) = port else {
-        return None;
-    };
     let positive = step.kind == "if";
     let Some(Ok(named)) = parsed
         .step_value(step, "name")
         .and_then(Value::as_str)
-        .map(|name| function::named(global, name))
+        .map(|name| function::named(region, name))
     else {
         return None;
     };
@@ -424,7 +451,7 @@ fn function_condition(
             silent: true,
         };
         let (callback, slot) = exec::slot();
-        exec::run_in_place(global, region, Some(callback), |_, _| {
+        exec::run_in_place(port, region, Some(callback), |_, _| {
             for body in &bodies {
                 exec::queue_call(
                     std::sync::Arc::clone(body),
@@ -522,31 +549,12 @@ fn run_action(
         .actions
         .get(parsed.action)
         .and_then(|action| *action);
-    let outcome = match action {
-        Some(crate::command::Action::Island(action)) => {
-            action(port, region, context.source, parsed)
-        }
-        Some(crate::command::Action::Global(action)) => {
-            match port {
-                GlobalPort::Direct(global) => action(global, region, context.source, parsed),
-                GlobalPort::Queued(_) => {
-                    // 排队实现把整条全局动作连同当前上下文一起交回主控。
-                    // The queued port submits the whole action with this context.
-                    port.submit(
-                        region,
-                        crate::global_port::GlobalEffect::Command {
-                            source: context.source,
-                            command: line.to_owned(),
-                            parsed: parsed.clone(),
-                            action,
-                        },
-                    );
-                    Ok(())
-                }
-            }
-        }
-        None => Err(fail("command.failed")),
-    };
+    // 全局类的链尾：直接实现下当场执行（只动计分板 / 命令存储的换引用，别的整份发布），
+    // 排队实现下连同当前上下文一起交回主控。
+    // A global tail runs at once under the direct port (scoreboard / storage writes swap
+    // references, anything else publishes in full); the queued port hands it to the master
+    // together with this context.
+    let outcome = crate::command::run_compiled(port, region, context.source, parsed, action);
     if let Err(failure) = outcome {
         // 官方 `ExecuteCommand.execute`：`sender.handleError(e, modifiers.isForked(), ...)`。
         // Official `ExecuteCommand.execute`: `sender.handleError(e, modifiers.isForked(), ...)`.
@@ -1117,6 +1125,49 @@ fn apply_store(
         (None, false) => 1.min(outcome.success),
     };
     let score_layer = parsed.chain.iter().find(|step| step.kind == "score");
+    if let GlobalPort::Queued(queue) = port {
+        // 排队实现：写回交回时由主控做。写到本岛的方块 / 实体上的每个岛都留；写到全局
+        // 状态（计分板、Boss 栏、命令存储）上的按 `keeps_global` 只留一份。
+        // Queued port: the master writes at hand-back. A write to this island's block or
+        // entity is always kept; one to global state (scoreboard, boss bar, command
+        // storage) is kept once, per `keeps_global`.
+        let local = score_layer.is_none()
+            && parsed
+                .chain
+                .iter()
+                .find(|step| {
+                    matches!(
+                        step.kind.as_str(),
+                        "block" | "entity" | "storage" | "bossbar"
+                    )
+                })
+                .is_some_and(|step| matches!(step.kind.as_str(), "block" | "entity"));
+        // 先在岛上做：方块 / 实体是真的写进去（就到此为止）；全局状态写进岛自己的快照，
+        // 同一刻里后面的命令读得到，权威副本由主控重做。
+        // Apply on the island first: a block or entity is really written (and that is
+        // all); global state goes into the island's own snapshot for later commands of
+        // the tick, and the master replays it on the authoritative copy.
+        crate::global::with_shadow(region, !local, |global, region| {
+            let mut port = GlobalPort::Direct(global);
+            apply_store(&mut port, region, source_id, parsed, store, outcome)
+        })?;
+        let step = parsed
+            .chain
+            .iter()
+            .position(|step| std::ptr::eq(step, store));
+        if let Some(step) = step
+            && !local
+            && exec::keeps_global(region, source_id)
+        {
+            queue.push(crate::global_port::GlobalEffect::Store {
+                bound: Bound::current(region, source_id),
+                command: exec::share(parsed),
+                step: step as u32,
+                outcome,
+            });
+        }
+        return Ok(());
+    }
     if let Some(layer) = score_layer {
         let GlobalPort::Direct(global) = port else {
             return Err(fail("command.failed"));

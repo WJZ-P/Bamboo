@@ -445,6 +445,10 @@ fn packs_load_from_disk_and_reload_swaps_at_the_next_tick() {
     packs.write("one/data/a/function/broken.mcfunction", "nosuchcommand\n");
     let mut world = harness(&[], &[]);
     world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
+    // The library lives in the island snapshot: publish once after replacing the
+    // authoritative copy (the world loop publishes every tick).
+    world.global.publish(&mut world.region);
     assert_eq!(world.global.packs.data.functions.function_count(), 2);
     world.run("function a:set");
     assert_eq!(world.score("#v"), Some(1));
@@ -470,6 +474,7 @@ fn packs_load_from_disk_and_reload_swaps_at_the_next_tick() {
     world.run("function a:set");
     assert_eq!(world.score("#v"), Some(1), "换代之前还是旧的一代");
     world.global.packs.wait_for_reload();
+    world.global.publish(&mut world.region);
     super::tick(&mut world.global, &mut world.region);
     world.run("function a:set");
     assert_eq!(world.score("#v"), Some(2));
@@ -508,8 +513,13 @@ fn datapack_enable_and_disable_change_the_selection_and_priority() {
         disabled: Vec::new(),
     };
     world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
+    // The library lives in the island snapshot: publish once after replacing the
+    // authoritative copy (the world loop publishes every tick).
+    world.global.publish(&mut world.region);
     let settle = |world: &mut Harness| {
         world.global.packs.wait_for_reload();
+        world.global.publish(&mut world.region);
         super::tick(&mut world.global, &mut world.region);
     };
     world.run("function a:set");
@@ -571,6 +581,10 @@ fn consecutive_datapack_commands_build_on_the_pending_selection() {
         disabled: vec!["file/b".to_owned(), "file/c".to_owned()],
     };
     world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
+    // The library lives in the island snapshot: publish once after replacing the
+    // authoritative copy (the world loop publishes every tick).
+    world.global.publish(&mut world.region);
 
     // 三条命令连着发，中间不等后台重载换进来：每一条都要在上一条要求的选中表上改，
     // 否则第二条会覆盖掉第一条（官方是同步的，天然如此）。`selection()` 是同步的，
