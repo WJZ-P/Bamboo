@@ -2046,3 +2046,192 @@ fn leaving_keeps_the_stack_on_the_cursor() {
     on_leave(&mut fixture.region, fixture.id);
     assert_eq!(count_in_inventory(&fixture, items::STONE), 10);
 }
+
+fn has_ground_item_in(region: &Region, item: i32, count: i32) -> bool {
+    use mc_bamboo_blocks::entity::EntityKind;
+    region.entities.iter().any(|entity| {
+        matches!(&entity.kind, EntityKind::Item(ground)
+            if ground.stack.item == item && ground.stack.count == count)
+    })
+}
+
+fn kill(fixture: &mut Fixture) {
+    use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+    let source = DamageSource::environment(DamageKind::GenericKill);
+    assert!(crate::player_hurt::hurt_player(
+        &mut fixture.region,
+        fixture.id,
+        source,
+        f32::MAX,
+        &mut None,
+    ));
+    assert!(fixture.player().dead);
+}
+
+/// 断线：官方 `PlayerList.remove` 先存玩家档，再 `removePlayerImmediately` →
+/// `Player.remove` → `inventoryMenu.removed`，这时玩家已断开，`dropOrPlaceInInventory`
+/// 走 `player.drop(stack, false)`：光标上的东西和 2×2 合成格里的材料掉在地上，不进存档。
+///
+/// A disconnect: official `PlayerList.remove` saves the player, then
+/// `removePlayerImmediately` → `Player.remove` → `inventoryMenu.removed`. The player
+/// has disconnected by then, so `dropOrPlaceInInventory` takes `player.drop(stack,
+/// false)`: the carried stack and the 2×2 ingredients land on the ground and are not
+/// in the save.
+#[test]
+fn a_disconnect_drops_the_cursor_and_the_crafting_grid_on_the_ground() {
+    use crate::world::tests::Harness;
+
+    let mut server = Harness::new(2);
+    let client = server.join("Kitten");
+    server.tick();
+    {
+        let player = server.region().players.get_mut(&client.id).expect("玩家在");
+        player.game_mode = GameMode::Survival;
+        player.inventory.slots[36] = ItemStack::new(items::STONE, 10);
+        player.inventory.slots[37] = ItemStack::new(items::DIRT, 5);
+    }
+    for slot in [37, 1, 36] {
+        let state_id = server.region().players[&client.id].inventory.state_id();
+        let packet = ClickPacket {
+            container_id: 0,
+            state_id,
+            slot,
+            button: 0,
+            input: ContainerInput::Pickup,
+            changed_slots: BTreeMap::new(),
+            carried: HashedStack::Empty,
+        };
+        on_click(server.region(), client.id, packet);
+    }
+    assert_eq!(
+        server.region().players[&client.id]
+            .inventory_cursor
+            .carried(),
+        &ItemStack::new(items::STONE, 10)
+    );
+
+    server.leave(&client);
+    server.tick();
+
+    assert!(!server.region().players.contains_key(&client.id));
+    assert!(
+        has_ground_item_in(server.region(), items::STONE, 10),
+        "光标上的东西掉在地上"
+    );
+    assert!(
+        has_ground_item_in(server.region(), items::DIRT, 5),
+        "合成格里的材料掉在地上"
+    );
+}
+
+/// 断线时开着箱子、光标上拿着东西：`Player.remove` → `doCloseContainer` →
+/// `containerMenu.removed`，同样掉在地上。
+///
+/// Disconnecting with a chest open and a stack on the cursor: `Player.remove` →
+/// `doCloseContainer` → `containerMenu.removed` drops it the same way.
+#[test]
+fn a_disconnect_drops_the_cursor_of_an_open_chest_on_the_ground() {
+    use crate::world::tests::Harness;
+
+    let mut server = Harness::new(2);
+    let client = server.join("Kitten");
+    server.tick();
+    let feet = server.region().players[&client.id].position();
+    let pos = BlockPos::new(feet.x as i32 + 1, flat::surface_y(), feet.z as i32);
+    assert!(server.region().chunks.set_block(pos, blocks::CHEST));
+    open_block(server.region(), client.id, pos);
+    server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .expect("玩家在")
+        .inventory
+        .slots[36] = ItemStack::new(items::STONE, 10);
+    let (container_id, state_id) = {
+        let menu = server.region().menus.get(&client.id).expect("菜单开着");
+        (menu.container_id, menu.state_id)
+    };
+    let packet = ClickPacket {
+        container_id,
+        state_id,
+        slot: Fixture::hotbar(0),
+        button: 0,
+        input: ContainerInput::Pickup,
+        changed_slots: BTreeMap::new(),
+        carried: HashedStack::Empty,
+    };
+    on_click(server.region(), client.id, packet);
+    assert_eq!(
+        server.region().menus[&client.id].carried,
+        ItemStack::new(items::STONE, 10)
+    );
+
+    server.leave(&client);
+    server.tick();
+
+    assert!(has_ground_item_in(server.region(), items::STONE, 10));
+}
+
+/// 死亡时 `Inventory.dropAll` 只丢背包、盔甲和副手。2×2 合成格和它的结果预览不属于
+/// `Inventory`：结果预览不是真物品，绝不能掉出来（不然每死一次白得一份合成结果）；
+/// 材料和光标上的东西到重生那一刻才由 `Player.remove` → `InventoryMenu.removed`
+/// 丢在死亡的地方，`keepInventory` 开着也一样。
+///
+/// On death `Inventory.dropAll` drops the main inventory, armour and offhand only.
+/// The 2×2 grid and its result preview are not part of `Inventory`: the preview is
+/// not a real item and must never drop (or every death hands out a free crafting
+/// result); the ingredients and the carried stack are dropped where the player died
+/// at respawn, by `Player.remove` → `InventoryMenu.removed`, with `keepInventory` too.
+#[test]
+fn death_drops_neither_the_crafting_preview_nor_the_grid_until_respawn() {
+    for keep_inventory in [false, true] {
+        let mut fixture = Fixture::new();
+        let _ = Arc::make_mut(&mut fixture.region.global.rules).assign(
+            mc_bamboo_data::gamerules::KEEP_INVENTORY,
+            if keep_inventory { "true" } else { "false" },
+        );
+        fixture
+            .region
+            .players
+            .get_mut(&fixture.id)
+            .expect("玩家应该在区里")
+            .game_mode = GameMode::Survival;
+        *fixture.inventory_slot(36) = ItemStack::new(items::STONE, 10);
+        *fixture.inventory_slot(37) = ItemStack::new(items::OAK_LOG, 1);
+        click_inventory(&mut fixture, 37, 0, ContainerInput::Pickup);
+        click_inventory(&mut fixture, 1, 0, ContainerInput::Pickup);
+        click_inventory(&mut fixture, 36, 0, ContainerInput::Pickup);
+        assert_eq!(
+            fixture.player().inventory.slots[0],
+            ItemStack::new(items::OAK_PLANKS, 4),
+            "结果预览"
+        );
+
+        kill(&mut fixture);
+
+        assert!(
+            !has_ground_item(&fixture, items::OAK_PLANKS, 4),
+            "结果预览不能掉出来"
+        );
+        assert!(
+            !has_ground_item(&fixture, items::OAK_LOG, 1),
+            "材料到重生时才掉"
+        );
+        assert!(!has_ground_item(&fixture, items::STONE, 10));
+
+        crate::player_respawn::respawn(&mut fixture.region, fixture.id);
+
+        assert!(
+            has_ground_item(&fixture, items::OAK_LOG, 1),
+            "keepInventory {keep_inventory}"
+        );
+        assert!(
+            has_ground_item(&fixture, items::STONE, 10),
+            "keepInventory {keep_inventory}"
+        );
+        assert!(!has_ground_item(&fixture, items::OAK_PLANKS, 4));
+        let player = fixture.player();
+        assert!(player.inventory_cursor.carried().is_empty());
+        assert!(player.inventory.slots[..5].iter().all(ItemStack::is_empty));
+    }
+}
