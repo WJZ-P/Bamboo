@@ -165,7 +165,7 @@ fn execute_run_without_a_tail_is_a_parse_error() {
 fn the_run_tail_is_cut_by_characters() {
     let graph = &commands().graph;
     for name in ["小明", "é", "🙂🙂"] {
-        let line = format!("execute as @a[name={name}] run say 你好");
+        let line = format!("execute as @a[name=\"{name}\"] run say 你好");
         let parsed = graph.parse(&line, 4).expect(&line);
         assert_eq!(parsed.run_command.as_deref(), Some("say 你好"), "{line}");
     }
