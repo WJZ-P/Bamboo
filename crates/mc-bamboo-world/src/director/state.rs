@@ -1740,6 +1740,10 @@ impl<C: ChunkBundle> Director<C> {
         // 被配额挡住的任务在本轮结束时原样放回堆；一次 drive 最多
         // 检查 MAX_SKIPS_PER_DRIVE 个，其余仍留在堆里，下一次 drive 自然再看。
         // 堆按优先级出，所以配额一释放，最急的任务当刻就能继续。
+        // Tasks skipped by quota go back on the heap unchanged at the end of a
+        // drive; a drive checks at most MAX_SKIPS_PER_DRIVE of them and leaves the
+        // rest for the next drive. The heap pops by priority, so the most urgent
+        // task resumes as soon as a quota is released.
         let mut skipped: Vec<Reverse<(QueueKey, TaskId)>> = Vec::new();
         let mut skips = 0;
         loop {
@@ -1904,6 +1908,8 @@ impl<C: ChunkBundle> DebugState<'_, C> {
     }
 
     /// 在途任务：`id → (pos, generation)`。
+    ///
+    /// In-flight tasks: `id → (pos, generation)`.
     pub fn in_flight(&self) -> BTreeMap<TaskId, (ChunkPos, u64)> {
         self.director
             .in_flight
