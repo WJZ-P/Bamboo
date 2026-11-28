@@ -557,6 +557,10 @@ pub struct Director<C> {
     reads: Vec<(ChunkPos, u64)>,
     /// 构造一个「生成器输出」的盒子。宿主设置；测试可以用 `C::default`。
     template: Option<fn() -> C>,
+    /// 基准专用的派单计数，默认构建里没有这个字段。
+    /// Benchmark-only dispatch counters; absent from default builds.
+    #[cfg(feature = "pipeline-bench")]
+    drive_meter: super::drive_stats::DriveMeter,
 }
 
 impl<C: ChunkBundle> Default for Director<C> {
@@ -598,6 +602,8 @@ impl<C: ChunkBundle> Director<C> {
             classified_changes: Vec::new(),
             reads: Vec::new(),
             template: None,
+            #[cfg(feature = "pipeline-bench")]
+            drive_meter: Default::default(),
         }
     }
 
@@ -1720,6 +1726,8 @@ impl<C: ChunkBundle> Director<C> {
             || self.submitted_this_tick < self.config.max_submits_per_tick)
             && self.in_flight.len() < self.config.max_in_flight;
         if !can_submit {
+            #[cfg(feature = "pipeline-bench")]
+            self.record_drive();
             self.flush_notifications(out);
             return;
         }
@@ -1774,14 +1782,33 @@ impl<C: ChunkBundle> Director<C> {
                 .any(|other| write_ranges_overlap(other.pos, other.write_radius, pos, radius));
             // 公平靠每名玩家的在途硬上限：满了就跳过这个任务。
             if overlaps || !self.claim_task_owner(id, pos, kind) {
+                #[cfg(feature = "pipeline-bench")]
+                if overlaps {
+                    self.drive_meter.write_deferred();
+                } else {
+                    self.drive_meter.quota_deferred();
+                }
                 skipped.push(Reverse((key, id)));
                 skips += 1;
                 if skips >= MAX_SKIPS_PER_DRIVE {
+                    #[cfg(feature = "pipeline-bench")]
+                    self.drive_meter.skip_limit_hit();
                     break;
                 }
                 continue;
             }
             let pending = self.pending.remove(&id).expect("上面已经确认存在");
+            #[cfg(feature = "pipeline-bench")]
+            self.drive_meter.submitted(
+                id,
+                matches!(
+                    pending.task,
+                    Task::Generate {
+                        stage: ChunkStatus::Features,
+                        ..
+                    }
+                ),
+            );
             self.in_flight.insert(
                 id,
                 InFlight {
@@ -1799,7 +1826,47 @@ impl<C: ChunkBundle> Director<C> {
             let _ = pending.seq;
         }
         self.pending_order.extend(skipped);
+        #[cfg(feature = "pipeline-bench")]
+        self.record_drive();
         self.flush_notifications(out);
+    }
+
+    /// 基准专用：一次 `drive` 收尾时数出被写范围挡着的待派任务。扫整张待派表，
+    /// 所以不受 `MAX_SKIPS_PER_DRIVE` 影响；已经作废的任务不算。
+    ///
+    /// Benchmark-only: at the end of a `drive`, count the pending tasks the
+    /// write range holds back. It scans the whole pending table, so
+    /// `MAX_SKIPS_PER_DRIVE` does not hide any; stale tasks are not counted.
+    #[cfg(feature = "pipeline-bench")]
+    fn record_drive(&mut self) {
+        let blocked: std::collections::HashSet<TaskId> = self
+            .pending
+            .iter()
+            .filter(|(id, pending)| {
+                let valid = self.chunks.get(&pending.pos).is_some_and(|record| {
+                    record.task == Some(**id) && record.generation == pending.generation
+                });
+                let radius = pending.task.write_radius();
+                valid
+                    && self.in_flight.values().any(|other| {
+                        write_ranges_overlap(other.pos, other.write_radius, pending.pos, radius)
+                    })
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        let in_flight = &self.in_flight;
+        self.drive_meter.drive_finished(
+            &blocked,
+            |id| in_flight.contains_key(&id),
+            std::time::Instant::now(),
+        );
+    }
+
+    /// 基准专用：派单计数的快照。
+    /// Benchmark-only: a snapshot of the dispatch counters.
+    #[cfg(feature = "pipeline-bench")]
+    pub fn drive_stats(&self) -> super::drive_stats::DriveStats {
+        self.drive_meter.stats()
     }
 
     fn flush_notifications(&mut self, out: &mut Vec<Effect<C>>) {

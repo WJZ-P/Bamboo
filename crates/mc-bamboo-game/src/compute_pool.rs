@@ -115,6 +115,10 @@ pub(crate) struct ComputePool<J: PoolJob> {
     threads: usize,
     /// 提交了、还没被 `try_recv` / `recv_timeout` 收走回执的任务数。
     in_flight: usize,
+    /// 基准专用：累计收走的回执数。
+    /// Benchmark-only: replies received so far.
+    #[cfg(feature = "pipeline-bench")]
+    received: u64,
 }
 
 impl<J: PoolJob> ComputePool<J> {
@@ -142,6 +146,8 @@ impl<J: PoolJob> ComputePool<J> {
             workers: Vec::with_capacity(threads),
             threads,
             in_flight: 0,
+            #[cfg(feature = "pipeline-bench")]
+            received: 0,
         };
         for index in 0..threads {
             let shared = Arc::clone(&pool.shared);
@@ -200,6 +206,27 @@ impl<J: PoolJob> ComputePool<J> {
         )
     }
 
+    /// 基准专用：空队列等活里和写范围互斥有关的几段。
+    /// Benchmark-only: the write-exclusion parts of the empty-queue wait.
+    #[cfg(feature = "pipeline-bench")]
+    pub(crate) fn bench_blocked_wait(&self) -> crate::pipeline_bench::BlockedWait {
+        self.shared.lock().bench.blocked_wait()
+    }
+
+    /// 基准专用：宿主已把收到的回执全部取走，Director 还没处理。
+    /// Benchmark-only: the host took every received reply; the Director has not handled them.
+    #[cfg(feature = "pipeline-bench")]
+    pub(crate) fn bench_replies_collected(&self) {
+        self.shared.lock().bench.replies_collected(self.received);
+    }
+
+    /// 基准专用：Director 派单收尾时被写范围挡着的任务数。
+    /// Benchmark-only: tasks the write range held back when the Director finished dispatching.
+    #[cfg(feature = "pipeline-bench")]
+    pub(crate) fn bench_set_blocked(&self, blocked: usize) {
+        self.shared.lock().bench.set_blocked(blocked);
+    }
+
     /// 还没收回回执的任务数。
     pub(crate) fn in_flight(&self) -> usize {
         self.in_flight
@@ -220,6 +247,10 @@ impl<J: PoolJob> ComputePool<J> {
     pub(crate) fn try_recv(&mut self) -> Option<(u64, J::Reply)> {
         let reply = self.replies.try_recv().ok()?;
         self.in_flight = self.in_flight.saturating_sub(1);
+        #[cfg(feature = "pipeline-bench")]
+        {
+            self.received += 1;
+        }
         Some(reply)
     }
 
@@ -228,6 +259,10 @@ impl<J: PoolJob> ComputePool<J> {
         match self.replies.recv_timeout(timeout) {
             Ok(reply) => {
                 self.in_flight = self.in_flight.saturating_sub(1);
+                #[cfg(feature = "pipeline-bench")]
+                {
+                    self.received += 1;
+                }
                 Some(reply)
             }
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
@@ -294,6 +329,8 @@ fn worker<J: PoolJob>(shared: &Shared<J>, replies: &Sender<(u64, J::Reply)>) {
         shared
             .job_ns
             .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        #[cfg(feature = "pipeline-bench")]
+        shared.lock().bench.reply_sent();
         // 接收端没了说明池子正在 drop，回执没人要了。
         let _ = replies.send((id, reply));
     }

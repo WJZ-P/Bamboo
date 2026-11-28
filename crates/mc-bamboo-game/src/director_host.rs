@@ -536,6 +536,20 @@ impl DirectorHost {
             .bench_stats()
     }
 
+    /// 基准专用：Director 的派单计数，和空队列等活里与写范围互斥有关的几段。
+    /// Benchmark-only: the Director's dispatch counters and the write-exclusion
+    /// parts of the empty-queue wait.
+    #[cfg(feature = "pipeline-bench")]
+    pub(crate) fn pipeline_bench_drive_stats(
+        &self,
+    ) -> (
+        mc_bamboo_world::director::DriveStats,
+        crate::pipeline_bench::BlockedWait,
+    ) {
+        let pool = self.pool.as_ref().expect("benchmark requires a pool");
+        (self.director.drive_stats(), pool.bench_blocked_wait())
+    }
+
     /// 宿主手里还没交给池子的待办数。
     pub(crate) fn compute_backlog(&self) -> usize {
         self.compute_backlog.len()
@@ -2082,6 +2096,10 @@ impl DirectorHost {
             if events.is_empty() {
                 self.submit_reads();
                 self.submit_compute();
+                #[cfg(feature = "pipeline-bench")]
+                if let Some(pool) = &self.pool {
+                    pool.bench_set_blocked(self.director.drive_stats().write_blocked_now);
+                }
                 // 对照模式只在 pump 收敛后做一次全量对账，正式路径不进这里。
                 if islands_on {
                     self.reconcile_islands();
@@ -2522,6 +2540,8 @@ impl DirectorHost {
             while let Some(reply) = pool.try_recv() {
                 replies.push(reply);
             }
+            #[cfg(feature = "pipeline-bench")]
+            pool.bench_replies_collected();
         }
         replies.sort_by_key(|(id, _)| *id);
         // `pump` 从末尾弹事件：倒着放，编号小的先处理。
