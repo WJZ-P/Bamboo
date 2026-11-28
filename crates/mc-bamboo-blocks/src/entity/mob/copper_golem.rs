@@ -1072,6 +1072,44 @@ mod transport_tests {
         assert!(level.slots_at(pos).iter().all(ItemStack::is_empty));
     }
 
+    /// 并行驱动里主手在算阶段已经照快照放上了；落地时另一只先把箱子取空，这只的
+    /// 主手要退回空的，不能凭快照多出一份。
+    ///
+    /// In the parallel driver the main hand was filled from the snapshot during
+    /// compute; when another golem emptied the chest first, this one's hand goes back
+    /// to empty instead of keeping a copy from the snapshot.
+    #[test]
+    fn a_pickup_from_an_emptied_chest_takes_back_the_snapshot_copy() {
+        let pos = BlockPos::new(2, 64, 3);
+        let mut level = TestLevel::new();
+        level.set_container(pos, vec![ItemStack::new(items::STONE, 3)]);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+
+        let mut first = golem(1);
+        let mut second = golem(2);
+        for golem in [&mut first, &mut second] {
+            golem.with_mob(|_, mob| {
+                mob.equipment
+                    .set(EquipmentSlot::MainHand, ItemStack::new(items::STONE, 3));
+            });
+        }
+        ctx::apply(Command::CopperGolemPickUp { pos }, &mut first, &mut world);
+        ctx::apply(Command::CopperGolemPickUp { pos }, &mut second, &mut world);
+
+        let held = |golem: &Entity| {
+            golem
+                .kind
+                .mob()
+                .unwrap()
+                .equipment
+                .get(EquipmentSlot::MainHand)
+                .clone()
+        };
+        assert_eq!(held(&first), ItemStack::new(items::STONE, 3));
+        assert!(held(&second).is_empty());
+    }
+
     /// 一次最多取 16 个（`TRANSPORTED_ITEM_MAX_STACK_SIZE`）。
     #[test]
     fn pickup_is_capped_at_sixteen() {
