@@ -2141,6 +2141,7 @@ fn shulker_box_contents_survive_a_save_and_load() {
     region.chunks.set_block(BOX, blocks::SHULKER_BOX);
     crate::container::entry_in(&mut region.containers, BOX, ContainerKind::ShulkerBox).slots[3] =
         ItemStack::new(items::DIAMOND, 7);
+    settle_light(region);
     let boxes = region
         .take_columns(&[CHUNK].into_iter().collect())
         .expect("前提满足");
@@ -2176,6 +2177,7 @@ fn jukebox_disc_and_pot_item_survive_a_save_and_load() {
         ItemStack::new(items::MUSIC_DISC_13, 1);
     crate::container::entry_in(&mut region.containers, POT, ContainerKind::DecoratedPot).slots[0] =
         ItemStack::new(items::DIAMOND, 5);
+    settle_light(region);
     let boxes = region
         .take_columns(&[CHUNK].into_iter().collect())
         .expect("前提满足");
