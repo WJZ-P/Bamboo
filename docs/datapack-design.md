@@ -359,11 +359,14 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
   和第 4 节写的一样，后两个是就地嵌套执行。`ParsedCommand.run_parsed` 让 `/execute` 的链尾在解析
   这一行时就解析好。
 - 第 3 步：**已做**。`/schedule` 和 `data/minecraft/scheduled_events.dat`（官方 `TimerQueue.CODEC`
-  的形状；还没让官方读过）。
+  的形状）。`mc-bamboo-vanilla saved-data` 已让官方 codec 解码 Bamboo 写出的文件、让 Bamboo `from_tag`
+  读回官方写出的文件并原样写回，双向 0 不一致；官方 `CompoundTag` 的键物理顺序和 Bamboo `to_tag` 不同，
+  但 NBT 复合标签无序，对拍按键名比较（见第 8 节）。
 - 第 4 步：**部分**。函数阶段在主控上经 `on_master` 跑，混合驱动下走 `run_or_hold`；但一律借整个
   世界，`BorrowClass` 的编译期计算没做。
 - 第 5、6 步：没开始。
-- 对拍：只有单元测试。第 8 节的函数对拍（官方 `ServerFunctionLibrary` 进程内跑同一组函数）没做。
+- 对拍：第 8 节的函数进程内对拍（官方 `ServerFunctionLibrary` 跑同一组函数）没做；`level.dat` 的 `DataPacks`
+  和各份 saved data 有 `saved-data` 官方 codec 对拍（含 `scheduled_events.dat` 双向，见第 3 步），函数部分仍只有单元测试。
 - 本期收尾（在 1–4 步之上）：函数名、计划事件 id、包名的参数节点补上官方 `minecraft:ask_server`
   标记（`suggest_nothing` 暂返回空表）；`/datapack enable|disable` 连发时用一个 `target` 选中表让
   后一条在前一条的结果上改（官方同步，天然如此）；`execute if|unless function` 解析不到函数或标签为空时
@@ -372,3 +375,6 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
   `scheduled_events.dat`，每刻用 `has_due` 判空、没到期事件不借世界。这些都补了单元测试。
   **注意**：分离驱动下岛已派出、刻首函数阶段借不到世界时，到期的计划事件留到下一刻刻首补跑，这与第 5 节
   写的「时间推进之后触发」在分离驱动下有一刻之差，是待核实的多岛适配，见分支汇报的疑点清单。
+- 续做（接手）：`scheduled_events.dat` 的官方 `TimerQueue.CODEC` 双向对拍已补进 `mc-bamboo-vanilla saved-data`
+  （`SavedDataOracle` 的 `scheduled` 模式 + `mc-bamboo-game` 的两份 `oracle-samples` 样例），存档关键路径 0 不一致；
+  没有改动线程模型、tick 顺序或生产代码的行为。第 5、6 步和第 10 节的拍板点仍未动。

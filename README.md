@@ -1819,8 +1819,11 @@ WebView2 的渲染进程不算在内。
 
 **已知限制**：
 
-- **还没有和官方进程内对拍**。行为是照 26.3 的源码逐分支翻译的，只有单元测试；`level.dat` 的 `DataPacks` 用的是
-  已有的编解码，`scheduled_events.dat` 是新写的，还没让官方读过。
+- **函数执行还没有和官方进程内对拍**。行为是照 26.3 的源码逐分支翻译的，函数部分只有单元测试；`level.dat` 的
+  `DataPacks` 用的是已有的编解码。`scheduled_events.dat` 已经和官方双向对拍：`mc-bamboo-vanilla saved-data`
+  让官方 `TimerQueue.CODEC` 解码 Bamboo 写出的文件（事件顺序和 `callback.type` 的 `minecraft:function` /
+  `minecraft:function_tag` 逐项一致），再让 Bamboo `from_tag` 读回官方写出的文件并原样写回，0 不一致。官方
+  `CompoundTag` 的键物理顺序由内部 map 决定，和 Bamboo `to_tag` 不同，但 NBT 复合标签无序、内容一致，对拍按键名比较。
 - 只有函数来自数据包。战利品表、谓词、物品修饰器、标签（函数标签除外）、配方、进度仍然只用生成器导出的官方表，
   包里的这些文件不生效。世界生成数据也不读。
 - 不支持 zip 包（记一条警告后忽略）；符号链接一律不跟随（官方有 `allowed_symlinks.txt` 白名单）；
