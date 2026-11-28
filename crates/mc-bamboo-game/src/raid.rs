@@ -1070,7 +1070,7 @@ mod tests {
         assert_eq!(raid.center, poi);
         assert_eq!(raid.raid_omen_level, 3); // amplifier 2 + 1
         assert_eq!(raid.group_count, 5); // 普通难度 numGroups
-        assert_eq!(region.raids.next_id, 2);
+        assert_eq!(region.raids.next_id.get(), 2);
 
         // 同中心复用，不新建。
         let second = create_or_extend_raid(&mut region, id, poi, 4).unwrap();
@@ -1080,7 +1080,7 @@ mod tests {
             region.raids.raids[&first].raid_omen_level,
             MAX_RAID_OMEN_LEVEL
         );
-        assert_eq!(region.raids.next_id, 2);
+        assert_eq!(region.raids.next_id.get(), 2);
     }
 
     /// 没有村庄 POI 时用玩家位置当中心。
