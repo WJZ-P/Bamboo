@@ -131,6 +131,10 @@ fn execute(
     source_id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
+    // 官方 `CommandResultCallback` 挂在本次执行的来源上；先丢掉上一条命令留下的返回值。
+    // Official `CommandResultCallback` is attached to this execution's source; drop any
+    // result left over from the previous command first.
+    feedback::take_result();
     let base = context_source(region, source_id);
     let mut contexts = vec![Context {
         source: source_id,
@@ -250,6 +254,11 @@ fn execute(
             ),
         }
     }
+    // 官方 `CommandResultCallback` 对每个分叉回调一次，最后一次写入赢：命令显式设置了
+    // 返回值就用它，否则按「成功为 1」的旧行为。
+    // Official `CommandResultCallback` fires once per fork and the last write wins: use
+    // an explicitly set result when present, else the old "1 on success" behaviour.
+    outcome.result = feedback::take_result().unwrap_or(1.min(outcome.result));
     for store in stores {
         apply_store(port, region, source_id, parsed, store, outcome)?;
     }
@@ -919,9 +928,13 @@ fn apply_store(
     outcome: Outcome,
 ) -> Result<(), CommandFail> {
     let value = if store.kind == "result" {
-        // 官方 `CommandResultCallback` 对每个分叉单独回调：链尾 `setblock`
-        // 返回 1，最后一个成功分支把 1 写进目标。
-        1.min(outcome.result)
+        // 官方 `CommandResultCallback` 对每个分叉单独回调，最后一次写入赢；命令通过
+        // `feedback::set_result` 显式给出真实返回值（例如 `/trigger`、`/stopwatch query`），
+        // 没给时回退到「成功为 1」。
+        // Official `CommandResultCallback` fires once per fork and the last write wins.
+        // Commands such as `/trigger` and `/stopwatch query` give their real return via
+        // `feedback::set_result`; otherwise fall back to "1 on success".
+        outcome.result
     } else {
         // `success` 对每个分叉回调「本分支成功数 1」，同样是最后一次写 1。
         1.min(outcome.success)
@@ -1424,6 +1437,64 @@ mod tests {
                 .to_pretty_snbt()
                 .contains("1"),
             "store result 写回 NBT"
+        );
+    }
+
+    /// 官方 `/trigger` 把新分数作为命令返回值，`execute store result` 存的是它而不是 1。
+    ///
+    /// Official `/trigger` returns the new score, and `execute store result` stores that
+    /// instead of 1.
+    #[test]
+    fn store_result_uses_the_trigger_return_value() {
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "scoreboard objectives add t trigger",
+            None,
+        );
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "scoreboard players enable Kitten t",
+            None,
+        );
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "execute store result storage minecraft:test Value int 1 run trigger t add 5",
+            None,
+        );
+        assert_eq!(
+            global.command_storage.get("minecraft:test"),
+            mc_bamboo_nbt::Tag::Compound(vec![("Value".to_owned(), mc_bamboo_nbt::Tag::Int(5),)]),
+            "the new score 5 is stored, not the default 1"
+        );
+        // `set` 返回写入的值本身。
+        // `set` returns the written value itself.
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "scoreboard players enable Kitten t",
+            None,
+        );
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "execute store result storage minecraft:test Result int 1 run trigger t set -7",
+            None,
+        );
+        assert_eq!(
+            global.command_storage.get("minecraft:test"),
+            mc_bamboo_nbt::Tag::Compound(vec![
+                ("Value".to_owned(), mc_bamboo_nbt::Tag::Int(5)),
+                ("Result".to_owned(), mc_bamboo_nbt::Tag::Int(-7)),
+            ]),
         );
     }
 

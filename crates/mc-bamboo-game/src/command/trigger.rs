@@ -192,27 +192,41 @@ fn trigger(
         .formatted_objective(&objective)
         .ok_or_else(|| fail("command.failed"))?;
     let board = global.scoreboard_mut();
-    let message = match action {
+    // 官方 `TriggerCommand` 的返回值：`add` / 无参是加分后的新分数，`set` 是写入的值。
+    // `execute store result` 经 `CommandResultCallback` 读这个返回值。
+    // Official `TriggerCommand` returns the new score for `add` / bare trigger and the
+    // written value for `set`; `execute store result` reads it via `CommandResultCallback`.
+    let (message, result) = match action {
         Action::Simple => {
-            board.add_score(&holder, &objective, 1, region);
-            Component::translate("commands.trigger.simple.success", [formatted.into()])
+            let value = board.add_score(&holder, &objective, 1, region);
+            (
+                Component::translate("commands.trigger.simple.success", [formatted.into()]),
+                value,
+            )
         }
         Action::Add(amount) => {
-            board.add_score(&holder, &objective, amount, region);
-            Component::translate(
-                "commands.trigger.add.success",
-                [formatted.into(), amount.into()],
+            let value = board.add_score(&holder, &objective, amount, region);
+            (
+                Component::translate(
+                    "commands.trigger.add.success",
+                    [formatted.into(), amount.into()],
+                ),
+                value,
             )
         }
         Action::Set(amount) => {
             board.set_score(&holder, &objective, amount, region);
-            Component::translate(
-                "commands.trigger.set.success",
-                [formatted.into(), amount.into()],
+            (
+                Component::translate(
+                    "commands.trigger.set.success",
+                    [formatted.into(), amount.into()],
+                ),
+                amount,
             )
         }
     };
     feedback::success(region, id, message, true);
+    feedback::set_result(result);
     Ok(())
 }
 
