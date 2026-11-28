@@ -345,3 +345,6 @@ D0 和 D1 互不碰同一个文件，可以同时做；D2 依赖 D1（否则锁�
   `debug_assert!` 改成正式构建也生效的 `assert!`，并扩到 `DirectorHost` 全部
   `pub(crate)` 入口（含只读与存盘相关方法）；`director_thread.rs` 模块文档新增
   「借出窗口里可达函数」逐项核对表（碰不碰 `master.host`、在哪一行之前收回）。
+- 2026-11-28：D0 在 `cb-d-loadbench` 落地——`World::run` 用缺省关闭的 `director_mode` 接入改法 A，
+  `genload-*` 真实刻负载 + 持续生成场景、`run-genload.sh` + Node 汇总与实测表见
+  `docs/performance-optimizations.md` §37；`thread` 值尚未实现。

@@ -47,6 +47,52 @@ const GROUP_PLAYER_SPOT: (i32, i32) = (58, -24);
 /// 超平坦的站立高度，和 `flat::surface_y()` / 假玩家的 `SPAWN` 一致。
 const FLAT_SURFACE_Y: f64 = -60.0;
 
+/// genload 场景：机器网格间距（格）。机器最宽 20 格，24 留出 4 格空隙，紧凑又不重叠。
+///
+/// genload scenarios: machine grid stride (blocks). Machines are 20 wide; 24
+/// leaves a 4-block gap, compact but not overlapping.
+const GENLOAD_STRIDE: i32 = 24;
+/// 平台的半宽（格）。机器网格和围起来的生物区都落在 ±96 格内，位于 21×21 强制加载区
+/// （±160 格）的内部；生物的 5×5 邻居也在预生成区里，能满足实体 tick 的条件。
+///
+/// Platform half-width (blocks). The machine grid and the fenced mob area both
+/// fit within ±96 blocks, inside the 21×21 force-loaded region (±160 blocks);
+/// a mob's 5×5 neighbourhood is also pre-generated, so entity ticking holds.
+const GENLOAD_STAGE: i32 = 96;
+/// 平台顶面 Y：机器自带 y=63 的地板、方块在 y=64，生物站在 y=64。
+///
+/// Platform top Y: machines bring their own y=63 floor with blocks at y=64,
+/// and mobs stand at y=64.
+const GENLOAD_FLOOR_Y: i32 = 63;
+/// 平台上方清理到的 Y（含）：给红石和生物留出净空，压掉普通地形在 y=64 附近的起伏。
+///
+/// Clear up to this Y (inclusive) above the platform: headroom for redstone
+/// and mobs, flattening normal-terrain bumps around y=64.
+const GENLOAD_CLEAR_TOP_Y: i32 = 66;
+/// 两档校准后的机器数 / 生物数。目标是假玩家站着不动（没有生成）时整刻 p50：
+/// mid ≈ 10 ms、heavy ≈ 35 ms；数值在实测后校准，见 `docs/performance-optimizations.md` §37。
+///
+/// Calibrated machine / mob counts. Target standing-bot (no generation) tick
+/// p50: mid ≈ 10 ms, heavy ≈ 35 ms; tuned by measurement, see
+/// `docs/performance-optimizations.md` §37.
+const GENLOAD_MID_MACHINES: usize = 9;
+const GENLOAD_MID_MOBS: usize = 150;
+const GENLOAD_HEAVY_MACHINES: usize = 18;
+const GENLOAD_HEAVY_MOBS: usize = 700;
+/// 有 AI 的生物，按固定顺序轮换：四只被动生物走 `registerGoals`，村民走大脑
+/// （每刻更贵，让 heavy 档在有限的实体数下更接近 35 ms）。都已实现 AI。
+///
+/// Mobs with AI, rotated in a fixed order: four passive mobs use
+/// `registerGoals`, the villager uses a brain (heavier per tick, so the heavy
+/// tier approaches 35 ms without an enormous entity count). All have AI.
+const GENLOAD_MOBS: [&str; 5] = [
+    "minecraft:pig",
+    "minecraft:cow",
+    "minecraft:sheep",
+    "minecraft:chicken",
+    "minecraft:villager",
+];
+
 /// 场景种类，由 `serve --scenario <名字>` 选。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScenarioKind {
@@ -64,6 +110,15 @@ pub enum ScenarioKind {
     Normal20Fly,
     Normal50Walk,
     Normal50Fly,
+    /// 真实刻负载 + 持续生成：`normal` 地形、固定种子 20261116、20 名飞行假玩家一直飞进
+    /// 没生成过的地形；`none` 不加载，`mid` / `heavy` 两档加载红石机器 + 生物。
+    ///
+    /// Real tick load + continuous generation: `normal` terrain, fixed seed
+    /// 20261116, 20 flying bots always heading into ungenerated terrain;
+    /// `none` has no load, `mid` / `heavy` add redstone machines + mobs.
+    GenloadNone,
+    GenloadMid,
+    GenloadHeavy,
     /// 「岛」的基线：K 组，每组 10 名假玩家、九台机器、256 个掉落物，组间隔
     /// 64 个区块，以后一定是 K 个不同的岛。每组内容逐位相同，`islands-1` 就是
     /// 「一组单独跑」的对照。
@@ -213,6 +268,9 @@ impl ScenarioKind {
             "normal-20-fly" => Self::Normal20Fly,
             "normal-50-walk" => Self::Normal50Walk,
             "normal-50-fly" => Self::Normal50Fly,
+            "genload-none" => Self::GenloadNone,
+            "genload-mid" => Self::GenloadMid,
+            "genload-heavy" => Self::GenloadHeavy,
             "islands-1" => Self::Islands1,
             "islands-2" => Self::Islands2,
             "islands-4" => Self::Islands4,
@@ -238,6 +296,9 @@ impl ScenarioKind {
             Self::Normal20Fly => "normal-20-fly",
             Self::Normal50Walk => "normal-50-walk",
             Self::Normal50Fly => "normal-50-fly",
+            Self::GenloadNone => "genload-none",
+            Self::GenloadMid => "genload-mid",
+            Self::GenloadHeavy => "genload-heavy",
             Self::Islands1 => "islands-1",
             Self::Islands2 => "islands-2",
             Self::Islands4 => "islands-4",
@@ -265,6 +326,9 @@ impl ScenarioKind {
                 let n = if self == Self::Normal20Fly { 20 } else { 50 };
                 (n, "fly", "spread", 60)
             }
+            // 20 名飞行假玩家一直飞进没生成过的地形，和 normal-20-fly 相同。
+            // 20 flying bots always heading into ungenerated terrain, same as normal-20-fly.
+            Self::GenloadNone | Self::GenloadMid | Self::GenloadHeavy => (20, "fly", "spread", 60),
             Self::Islands1
             | Self::Islands2
             | Self::Islands4
@@ -304,7 +368,30 @@ impl ScenarioKind {
             .unwrap_or(DEFAULT_HEAVY_ITEMS)
     }
 
+    /// genload 场景的 `(机器数, 生物数)`；别的场景是 `None`。机器数和生物数都由校准定。
+    ///
+    /// `(machines, mobs)` for a genload scenario; `None` otherwise. Both counts
+    /// come from calibration.
+    fn genload(self) -> Option<(usize, usize)> {
+        match self {
+            Self::GenloadNone => Some((0, 0)),
+            Self::GenloadMid => Some((GENLOAD_MID_MACHINES, GENLOAD_MID_MOBS)),
+            Self::GenloadHeavy => Some((GENLOAD_HEAVY_MACHINES, GENLOAD_HEAVY_MOBS)),
+            _ => None,
+        }
+    }
+
+    /// genload 场景要召唤的生物数，别的场景是 0。
+    ///
+    /// Number of mobs to summon for a genload scenario; 0 otherwise.
+    fn mobs(self) -> usize {
+        self.genload().map_or(0, |(_, mobs)| mobs)
+    }
+
     fn machines(self) -> usize {
+        if let Some((machines, _)) = self.genload() {
+            return machines;
+        }
         match self {
             Self::Spread4 => 4,
             Self::Spread16 | Self::Big16 | Self::Spread16Players => 16,
@@ -325,12 +412,16 @@ impl ScenarioKind {
         matches!(self, Self::Big16 | Self::Big64)
     }
 
-    /// 真实地形场景用 `level-type=normal` 和固定种子。
+    /// 真实地形场景用 `level-type=normal` 和固定种子（genload 也是）。
+    ///
+    /// Real-terrain scenarios use `level-type=normal` and the fixed seed
+    /// (genload scenarios too).
     pub fn normal(self) -> bool {
-        matches!(
-            self,
-            Self::Normal20Walk | Self::Normal20Fly | Self::Normal50Walk | Self::Normal50Fly
-        )
+        self.genload().is_some()
+            || matches!(
+                self,
+                Self::Normal20Walk | Self::Normal20Fly | Self::Normal50Walk | Self::Normal50Fly
+            )
     }
 }
 
@@ -350,6 +441,20 @@ enum Action {
     },
 }
 
+impl Action {
+    /// genload 场景在 `setup` 时把机器网格平移到出生点，输入位置跟着一起平移。
+    ///
+    /// genload shifts the machine grid to spawn during `setup`; input positions
+    /// move with it.
+    fn shift(&mut self, dx: i32, dz: i32) {
+        match self {
+            Self::Clock { pos, .. } | Self::Refill { pos, .. } => {
+                *pos = pos.offset(dx, 0, dz);
+            }
+        }
+    }
+}
+
 /// 一台摆好的机器。
 struct Placement {
     build: usize,
@@ -361,6 +466,13 @@ struct Plan {
     placements: Vec<Placement>,
     chunks: Vec<ChunkPos>,
     actions: Vec<Action>,
+    /// genload 场景要召唤的生物数。
+    mobs: usize,
+    /// genload 场景把 spawn 相对坐标平移到出生点的方块偏移；别的场景是 (0, 0)。
+    ///
+    /// genload block offset from spawn-relative coordinates to the spawn point;
+    /// (0, 0) for other scenarios.
+    offset: (i32, i32),
     /// 「岛」场景的组数，别的场景是 0。
     groups: usize,
     /// 第 0 组额外的掉落物个数（重场景）。
@@ -393,7 +505,15 @@ pub fn configure(kind: ScenarioKind) -> BenchHooks {
         })
         .collect();
     let groups = kind.groups();
-    let chunks = if kind == ScenarioKind::IslandsShuttle {
+    let chunks = if kind.genload().is_some() {
+        // genload 和 normal-* 一样：以出生点为中心预生成 21×21 个真实地形区块；
+        // `setup` 会按 `spawn_chunk()` 把这片方框平移到出生点。
+        // Like normal-*: pre-generate a 21×21 block of real terrain centred on
+        // spawn; `setup` shifts this box to `spawn_chunk()`.
+        (-10..=10)
+            .flat_map(|x| (-10..=10).map(move |z| ChunkPos::new(x, z)))
+            .collect()
+    } else if kind == ScenarioKind::IslandsShuttle {
         Vec::new()
     } else if groups > 0 {
         group_chunks(kind)
@@ -419,6 +539,8 @@ pub fn configure(kind: ScenarioKind) -> BenchHooks {
         placements,
         chunks,
         actions,
+        mobs: kind.mobs(),
+        offset: (0, 0),
         groups,
         heavy_items: kind.heavy_items(),
         shuttle: (kind == ScenarioKind::IslandsShuttle).then(std::collections::BTreeMap::new),
@@ -469,6 +591,11 @@ fn translate_input(input: Input, origin: (i32, i32), index: i64) -> Vec<Action> 
 }
 
 /// 网格坐标。`n` 台机器按 ceil(sqrt(n)) 列排；分散时一列 6 个区块，连片时 24 格。
+/// genload 用居中的紧凑网格（间距 [`GENLOAD_STRIDE`]），坐标是 spawn 相对的，`setup` 再平移。
+///
+/// Grid coordinates. `n` machines are laid out in ceil(sqrt(n)) columns: spread
+/// uses 6 chunks per column, big uses 24 blocks. genload uses a centred compact
+/// grid ([`GENLOAD_STRIDE`]) in spawn-relative coordinates, shifted by `setup`.
 fn origin_of(kind: ScenarioKind, index: usize) -> (i32, i32) {
     if kind.groups() > 0 {
         let per_group = machines::all().len();
@@ -480,10 +607,18 @@ fn origin_of(kind: ScenarioKind, index: usize) -> (i32, i32) {
         );
     }
     let count = kind.machines();
-    let cols = (count as f64).sqrt().ceil() as i32;
+    let cols = (count as f64).sqrt().ceil().max(1.0) as i32;
     let col = index as i32 % cols;
     let row = index as i32 / cols;
-    if kind.big() {
+    if kind.genload().is_some() {
+        // 以 (0, 0) 为中心：`(col*2 - (cols-1)) * stride/2`。
+        // Centre on (0, 0): `(col*2 - (cols-1)) * stride/2`.
+        let half = cols - 1;
+        (
+            (col * 2 - half) * GENLOAD_STRIDE / 2,
+            (row * 2 - half) * GENLOAD_STRIDE / 2,
+        )
+    } else if kind.big() {
         (col * BIG_STRIDE, row * BIG_STRIDE)
     } else {
         (col * SPREAD_STRIDE * 16, row * SPREAD_STRIDE * 16)
@@ -617,9 +752,27 @@ fn setup_scene(world: &mut BenchWorld<'_>) -> bool {
         return true;
     };
     if !plan.forced {
-        // 真实地形的出生点由种子决定，启动时才知道；把方框平移到出生点。
-        if plan.placements.is_empty() {
-            let spawn = world.spawn_chunk();
+        let spawn = world.spawn_chunk();
+        let genload = plan.kind.genload().is_some();
+        if genload {
+            // genload 的预生成方框、机器网格和输入位置都以 (0, 0) 为原点；
+            // 启动时才知道出生点，把它们一次性平移到出生点。
+            // genload's pre-generation box, machine grid and input positions are
+            // all relative to (0, 0); shift them to the now-known spawn once.
+            let (dx, dz) = (spawn.x * 16, spawn.z * 16);
+            for chunk in &mut plan.chunks {
+                *chunk = ChunkPos::new(chunk.x + spawn.x, chunk.z + spawn.z);
+            }
+            for placement in &mut plan.placements {
+                placement.origin = (placement.origin.0 + dx, placement.origin.1 + dz);
+            }
+            for action in &mut plan.actions {
+                action.shift(dx, dz);
+            }
+            plan.offset = (dx, dz);
+        } else if plan.placements.is_empty() {
+            // 真实地形（normal-*）没有机器，只把预生成方框平移到出生点。
+            // Real-terrain normal-* has no machines: shift only the box.
             for chunk in &mut plan.chunks {
                 *chunk = ChunkPos::new(chunk.x + spawn.x, chunk.z + spawn.z);
             }
@@ -632,6 +785,12 @@ fn setup_scene(world: &mut BenchWorld<'_>) -> bool {
         return false;
     }
     if !plan.installed {
+        // 普通地形上先铺平台：压平地形、给红石和生物净空，再摆机器（机器自带地板）。
+        // On normal terrain lay a platform first (flatten, clear headroom),
+        // then place machines (they bring their own floor).
+        if plan.kind.genload().is_some() && (!plan.placements.is_empty() || plan.mobs > 0) {
+            build_genload_platform(world, plan.offset);
+        }
         let builds = machines::all();
         for placement in &plan.placements {
             install_machine(world, builds[placement.build], placement.origin);
@@ -644,9 +803,79 @@ fn setup_scene(world: &mut BenchWorld<'_>) -> bool {
         for (position, stack) in heavy_items(plan.heavy_items) {
             world.spawn_item(position, stack);
         }
+        if plan.mobs > 0 {
+            summon_genload_mobs(world, plan);
+        }
         plan.installed = true;
     }
     true
+}
+
+/// genload：在强制加载区里铺一块石头平台、清掉平台上方普通地形的方块、沿四周砌围墙，
+/// 让摆好的机器和召唤出来的生物都落在一片平整、已加载、会 tick 的区域里。
+///
+/// For genload: lay a stone platform in the force-loaded area, clear the
+/// normal-terrain blocks above it, and build a perimeter fence so machines and
+/// summoned mobs all sit on flat, loaded, ticking ground.
+fn build_genload_platform(world: &mut BenchWorld<'_>, offset: (i32, i32)) {
+    let (ox, oz) = offset;
+    let floor = GENLOAD_FLOOR_Y;
+    for x in -GENLOAD_STAGE..=GENLOAD_STAGE {
+        for z in -GENLOAD_STAGE..=GENLOAD_STAGE {
+            // 平台顶面：y=63 石头。
+            // Platform top: stone at y=63.
+            world.set_block(BlockPos::new(x + ox, floor, z + oz), blocks::STONE);
+            // 清掉 y=64..=66 的地形，给机器方块和生物净空。
+            // Clear y=64..=66 of terrain, leaving headroom for machines and mobs.
+            for y in (floor + 1)..=GENLOAD_CLEAR_TOP_Y {
+                world.set_block(BlockPos::new(x + ox, y, z + oz), blocks::AIR);
+            }
+            // 四周围墙：生物别走出平台。
+            // Perimeter fence: keep mobs on the platform.
+            if x.abs() == GENLOAD_STAGE || z.abs() == GENLOAD_STAGE {
+                for y in (floor + 1)..=GENLOAD_CLEAR_TOP_Y {
+                    world.set_block(BlockPos::new(x + ox, y, z + oz), blocks::STONE);
+                }
+            }
+        }
+    }
+}
+
+/// genload：用 `/summon` 在平台里均匀铺开一批有 AI 的生物，跳过机器占的方块，免得生物
+/// 生成在实心方块里。位置全部按 `plan.offset` 平移到出生点。
+///
+/// For genload: use `/summon` to spread AI mobs across the platform, skipping
+/// machine footprints so mobs never spawn inside a solid block. All positions
+/// are shifted to spawn by `plan.offset`.
+fn summon_genload_mobs(world: &mut BenchWorld<'_>, plan: &Plan) {
+    let (ox, oz) = plan.offset;
+    // 先收集所有能站的格点，再按份数均匀取样，避免生物全挤在一角。
+    // Collect every free grid point first, then sample evenly so mobs do not
+    // all cluster in one corner.
+    let lo = -GENLOAD_STAGE + 4;
+    let hi = GENLOAD_STAGE - 3;
+    let mut spots: Vec<(i32, i32)> = Vec::new();
+    for x in (lo..hi).step_by(4) {
+        for z in (lo..hi).step_by(4) {
+            let (ax, az) = (x + ox, z + oz);
+            let blocked = plan.placements.iter().any(|p| {
+                (p.origin.0..=p.origin.0 + MACHINE_EXTENT).contains(&ax)
+                    && (p.origin.1..=p.origin.1 + MACHINE_EXTENT).contains(&az)
+            });
+            if !blocked {
+                spots.push((ax, az));
+            }
+        }
+    }
+    if spots.is_empty() {
+        return;
+    }
+    for index in 0..plan.mobs {
+        let at = (index * spots.len() / plan.mobs).min(spots.len() - 1);
+        let (x, z) = spots[at];
+        let kind = GENLOAD_MOBS[index % GENLOAD_MOBS.len()];
+        world.console_command(&format!("summon {kind} {x} {} {z}", GENLOAD_FLOOR_Y + 1));
+    }
 }
 
 fn install_machine(world: &mut BenchWorld<'_>, build: fn() -> Machine, origin: (i32, i32)) {
@@ -986,6 +1215,40 @@ mod tests {
         }
         assert_eq!(kind.bots().0, 80);
         assert_eq!(bot_index("Bot0007"), Some(7));
+    }
+
+    #[test]
+    fn genload_scenarios_use_normal_terrain_and_fly_bots() {
+        for kind in [
+            ScenarioKind::GenloadNone,
+            ScenarioKind::GenloadMid,
+            ScenarioKind::GenloadHeavy,
+        ] {
+            assert!(kind.normal());
+            assert_eq!(kind.bots(), (20, "fly", "spread", 60));
+            assert_eq!(kind.groups(), 0);
+            assert!(origin_of(kind, 0).0.abs() <= GENLOAD_STAGE);
+        }
+        assert_eq!(ScenarioKind::GenloadNone.genload(), Some((0, 0)));
+        assert_eq!(ScenarioKind::GenloadMid.machines(), GENLOAD_MID_MACHINES);
+        assert_eq!(ScenarioKind::GenloadHeavy.mobs(), GENLOAD_HEAVY_MOBS);
+        assert!(ScenarioKind::Normal20Fly.genload().is_none());
+    }
+
+    #[test]
+    fn genload_machine_grid_fits_inside_the_platform() {
+        for kind in [ScenarioKind::GenloadMid, ScenarioKind::GenloadHeavy] {
+            for index in 0..kind.machines() {
+                let (x, z) = origin_of(kind, index);
+                assert!(
+                    x >= -GENLOAD_STAGE
+                        && x + MACHINE_EXTENT <= GENLOAD_STAGE
+                        && z >= -GENLOAD_STAGE
+                        && z + MACHINE_EXTENT <= GENLOAD_STAGE,
+                    "machine {index} at ({x},{z}) escapes the platform"
+                );
+            }
+        }
     }
 
     #[test]

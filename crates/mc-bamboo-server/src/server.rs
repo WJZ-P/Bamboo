@@ -587,10 +587,12 @@ fn world_config(config: &ServerConfig) -> WorldConfig {
         worldgen_cache: config.worldgen_cache,
         spawn_per_player_cap: config.spawn_per_player_cap,
         mail_budget: config.mail_budget,
-        // S4 原型开关缺省关，且不从服务器配置读：只给基准驱动用。
-        // The S4 prototype switch is off by default and not read from server
-        // config: it is for the benchmark driver only.
-        s4_subtick_dispatch: false,
+        // `director_mode` 的实验开关只经 `bamboo-loadtest serve --director-mode` 进来，
+        // 映射到 S4 子刻续派机制；`tick`（缺省）为 false，行为与 main 逐字节一致。
+        // The experimental `director_mode` switch, reachable only through
+        // `bamboo-loadtest serve --director-mode`, maps onto the S4 subtick
+        // mechanism; `tick` (default) is false and stays byte-identical to main.
+        s4_subtick_dispatch: config.director_mode.subtick_enabled(),
         // 完工组装进计算池缺省关，不从服务器配置读：只给基准和定点验证用。
         // Assemble-in-pool is off by default and not read from server config:
         // it is for benchmarks and targeted verification only.

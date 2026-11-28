@@ -402,6 +402,14 @@ pub(crate) struct Master {
     /// 压测回调的「场景搭好了没有」和回调本身；默认配置下不被读取。
     bench_hooks: Option<crate::bench::BenchHooks>,
     bench_ready: bool,
+    /// `World::run` 的调度模式：只有 `subtick` 才在每刻截止前的空闲窗口里续派；
+    /// `tick`（缺省）时 `run` 的循环体与 main 逐字节一致。值来自
+    /// `WorldConfig::s4_subtick_dispatch`，只读一次。
+    ///
+    /// The `World::run` scheduling mode: only `subtick` re-dispatches in the idle
+    /// window before each tick's deadline; `tick` (default) keeps the loop body
+    /// byte-identical to main. Set once from `WorldConfig::s4_subtick_dispatch`.
+    director_subtick: bool,
     /// 岛写全局状态用哪种实现（岛的实施计划第 6 节第 5b 步）。缺省直接实现；
     /// 单元测试可以整体切成排队实现。
     ///
@@ -717,6 +725,7 @@ impl World {
                 pending_save_success: Vec::new(),
                 bench_hooks: config.bench,
                 bench_ready: false,
+                director_subtick: config.s4_subtick_dispatch,
                 port_mode: PortMode::default_for_world(),
                 drive: IslandDrive::from_threads(island_threads),
                 pool: None,
@@ -1206,6 +1215,17 @@ impl World {
         // The hybrid drive (plan 5.5): each tick waits for islands only until
         // its scheduled start + 50 ms, and the master does not catch up.
         let hybrid = self.hybrid();
+        // 只在 `subtick` 模式下才准备余量：读一次环境变量。`tick` 模式既不读环境变量，
+        // 也不取时钟，循环体与 main 逐字节一致（只多一次本地 bool 判断）。
+        // Prepare the margin only in `subtick` mode (one env read). `tick` mode
+        // reads neither the env nor the clock, and its loop body stays
+        // byte-identical to main (only one extra local bool check).
+        let subtick = self.master.director_subtick;
+        let margin = if subtick {
+            Self::s4_dispatch_margin()
+        } else {
+            Duration::ZERO
+        };
         loop {
             let expected = schedule.expected_start();
             self.master.hybrid.deadline = hybrid.then(|| expected + TICK);
@@ -1223,6 +1243,27 @@ impl World {
             } else {
                 schedule.after_tick(now);
             }
+            // S4 改法 A：在本刻截止时间前的剩余时间里扣掉余量，子刻续派依赖波次。
+            // 窗口到了或没有在途任务时 `s4_subtick_dispatch` 自己返回，随后照旧 `wait_until`。
+            // `tick` 模式整段跳过，不多一次调用。
+            // S4 variant A: re-dispatch dependency waves within the time left
+            // before this tick's deadline, minus the margin. When the window
+            // expires or no task is in flight, `s4_subtick_dispatch` returns on
+            // its own and `wait_until` runs as before. `tick` skips this whole
+            // block, adding no extra call.
+            if subtick {
+                let window = schedule
+                    .deadline()
+                    .saturating_duration_since(Instant::now());
+                let usable = window.saturating_sub(margin);
+                if !usable.is_zero() {
+                    let (rounds, blocked) = self.s4_subtick_dispatch(usable);
+                    info!(
+                        "bench subtick rounds={rounds} blocked_us={}",
+                        blocked.as_micros()
+                    );
+                }
+            }
             // W1 刻间窗口：世界线程在这里只用节拍器睡觉、不用宿主，借给 Director
             // 线程推进流水线；睡醒立刻收回，再进下一刻。开关关着时两行都是空操作。
             // W1 inter-tick window: the world thread only sleeps on the pacer
@@ -1238,6 +1279,20 @@ impl World {
         // Every exit recalls and stops the Director thread; the existing
         // shutdown flow runs afterwards unchanged.
         self.stop_director();
+    }
+
+    /// 空闲窗口留给节拍器的余量，缺省 2 ms；`BAMBOO_S4_MARGIN_US`（微秒）可改。
+    /// 只在 `subtick` 模式下读一次，不影响 `tick` 模式。
+    ///
+    /// Margin left to the pacer in the idle window, default 2 ms; overridable
+    /// via `BAMBOO_S4_MARGIN_US` (microseconds). Read once, only in `subtick`
+    /// mode, so `tick` mode is unaffected.
+    fn s4_dispatch_margin() -> Duration {
+        let micros = std::env::var("BAMBOO_S4_MARGIN_US")
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(2_000);
+        Duration::from_micros(micros)
     }
 
     /// 测量脚手架用：不睡节拍器地推进一 tick，返回这一刻交付的区块数。
@@ -1269,8 +1324,8 @@ impl World {
     /// S4 原型用：在 `timeout` 这段空闲窗口里反复收计算回执并 `pump` 续派下一波依赖任务，
     /// 不推进完整的一刻（不跑 `Tick` 事件、不跑存盘 / 运行时光照 / 模拟，正式模拟仍按 tick 落地）。
     /// 开关 `WorldConfig::s4_subtick_dispatch` 关着时立即返回 `(0, ZERO)`，不碰任何状态。
-    /// 返回 `(续派轮数, 阻塞等池回执的时间)`，后者供基准把被动等待记进 `wait`；只给基准用，
-    /// 正式 `World::run` 节拍循环没有接入。
+    /// 返回 `(续派轮数, 阻塞等池回执的时间)`，后者供基准把被动等待记进 `wait`。
+    /// `subtick` 模式下由 `World::run` 在每刻截止前的空闲窗口里调用；基准驱动也直接调它。
     ///
     /// S4 prototype: within the idle `timeout` window, repeatedly collect compute
     /// replies and `pump` the next dependency wave, without advancing a full tick
@@ -1278,8 +1333,8 @@ impl World {
     /// still runs by tick). When `WorldConfig::s4_subtick_dispatch` is off, returns
     /// `(0, ZERO)` immediately and touches nothing. Returns `(rounds, blocked)`;
     /// `blocked` is the passive wait for pool replies, for the benchmark's `wait`
-    /// accounting. Benchmark-only: the production `World::run` pacing loop is not
-    /// wired in.
+    /// accounting. In `subtick` mode `World::run` calls it in the idle window
+    /// before each tick's deadline; the benchmark driver also calls it directly.
     #[doc(hidden)]
     pub fn s4_subtick_dispatch(&mut self, timeout: Duration) -> (usize, Duration) {
         self.master.host.subtick_dispatch(
