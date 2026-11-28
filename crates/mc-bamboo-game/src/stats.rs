@@ -22,6 +22,7 @@ pub(crate) mod cauldron_awards;
 pub(crate) mod container_awards;
 mod file;
 pub(crate) mod movement;
+pub(crate) mod use_on_awards;
 
 /// 官方 `Stats` 里的九种 `StatType`，判别值就是 `stat_type` 注册表 ID。
 ///

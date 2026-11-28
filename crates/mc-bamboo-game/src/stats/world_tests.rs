@@ -666,3 +666,31 @@ fn filling_and_emptying_a_cauldron_awards_its_stats() {
         1
     );
 }
+
+/// `FlowerPotBlock.useItemOn`：拿着虞美人右键空花盆，记 `pot_flower`；不是物品的
+/// `useOn`，所以虞美人不记 `used`。
+///
+/// `FlowerPotBlock.useItemOn`: right-clicking an empty pot with a poppy awards
+/// `pot_flower`; it is not the item's `useOn`, so the poppy gains no `used`.
+#[test]
+fn potting_a_flower_awards_pot_flower() {
+    let (mut server, client) = settled_survival();
+    let pos = container_pos(&server, &client);
+    server.set_block(pos, mc_bamboo_data::blocks::FLOWER_POT);
+    let poppy = mc_bamboo_data::items::POPPY;
+    {
+        let player = server.region().players.get_mut(&client.id).unwrap();
+        let slot = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
+        player.inventory.slots[slot] = mc_bamboo_protocol::item::ItemStack::new(poppy, 1);
+    }
+    right_click(&mut server, &client, pos);
+    assert_eq!(
+        server.region().chunks.block(pos),
+        Some(mc_bamboo_data::blocks::POTTED_POPPY)
+    );
+    assert_eq!(custom_of(&mut server, &client, custom_stat::POT_FLOWER), 1);
+    assert_eq!(
+        stat_of(&mut server, &client, Stat::new(StatKind::Used, poppy)),
+        0
+    );
+}

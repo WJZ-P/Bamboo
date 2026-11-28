@@ -1505,6 +1505,7 @@ fn use_held_item(
     }
     let is_placement_attempt = rules::is_placement_attempt(&held);
     let armed_book = lectern::arm_book(region, id, packet.pos, packet.hand);
+    let state_before = region.chunks.block(packet.pos);
 
     let mut outcome = durability::run(region, id, packet.hand, |region| {
         let (mut level, ticks) = region.block_level();
@@ -1620,6 +1621,14 @@ fn use_held_item(
     // Vanilla `CauldronInteractions`' custom stats and the accompanying ITEM_USED.
     let clicked_state = region.chunks.block(packet.pos);
     crate::stats::cauldron_awards::award(region, id, &outcome, held.item, clicked_state);
+    crate::stats::use_on_awards::award(
+        region,
+        id,
+        &outcome,
+        held.item,
+        state_before,
+        clicked_state,
+    );
     // 雕纹书架取出的书。整本进背包，生存模式放不下的按 `Player.drop` 丢在地上，
     // 创造模式放不下的那一份官方直接清掉。
     //
@@ -1637,8 +1646,20 @@ fn use_held_item(
         crate::stats::block_awards::award(region, id, state);
     }
     // 官方在 `useWithoutItem` 里直接调 `player.openMenu`，菜单包先于挥手。
-    if outcome.used_without_item && !menu::open_block(region, id, packet.pos) {
-        lectern::open(region, id, packet.pos);
+    if outcome.used_without_item
+        && !menu::open_block(region, id, packet.pos)
+        && lectern::open(region, id, packet.pos)
+    {
+        // `LecternBlock.openScreen`：`openMenu` 之后 `awardStat(INTERACT_WITH_LECTERN)`。
+        // 旁观者走 `getMenuProvider` 那条路，不记。
+        // `LecternBlock.openScreen`: `awardStat(INTERACT_WITH_LECTERN)` after `openMenu`.
+        // Spectators take the `getMenuProvider` path and award nothing.
+        crate::item_use_stats::award_custom(
+            region,
+            id,
+            mc_bamboo_data::registries::custom_stat::INTERACT_WITH_LECTERN,
+            1,
+        );
     }
     lectern::complete_use(region, id, packet.pos, packet.hand, armed_book);
     if is_placement_attempt && !outcome.result.consumes_action() {

@@ -287,6 +287,16 @@ fn attack_and_progress(
     };
     if let Some(outcome) = attacked {
         send_effects(region, Some(snapshot.id), &outcome.effects);
+        // `NoteBlock.attack`：服务端 `playNote` 之后 `awardStat(Stats.PLAY_NOTEBLOCK)`。
+        // `NoteBlock.attack`: `awardStat(Stats.PLAY_NOTEBLOCK)` after the server `playNote`.
+        if state.is_a(mc_bamboo_data::BlockAncestor::NoteBlock) {
+            crate::item_use_stats::award_custom(
+                region,
+                snapshot.id,
+                mc_bamboo_data::registries::custom_stat::PLAY_NOTEBLOCK,
+                1,
+            );
+        }
     }
     (state, progress)
 }
