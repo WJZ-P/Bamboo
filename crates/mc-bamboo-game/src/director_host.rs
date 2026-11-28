@@ -262,6 +262,12 @@ pub(crate) struct DirectorHost {
     /// 测试用：交给池子的 (解析, 生成, 序列化) 任务数。
     #[cfg(test)]
     pub(crate) pooled_kinds: [usize; 3],
+    /// 测试用的改坏开关：把读盘恢复的半成品快照照旧交给邻居的 `light`，
+    /// 用来确认到达先后的对照测试抓得住这个问题。
+    /// Test-only break switch: hand disk-restored half-built snapshots to a
+    /// neighbor's `light` again, to confirm the arrival-order test catches it.
+    #[cfg(test)]
+    pub(crate) light_reads_disk_neighbors: bool,
     /// 每个区块最新一次写的 seq。收到 `Written` 回执时据此丢掉写盘途中缓冲。
     pending_writes: HashMap<ChunkPos, SaveSeq>,
     /// D6：还没提交给 IO 线程的快照，每刻匀速出队。
@@ -398,6 +404,8 @@ impl DirectorHost {
             cancelled_compute: HashSet::new(),
             #[cfg(test)]
             pooled_kinds: [0; 3],
+            #[cfg(test)]
+            light_reads_disk_neighbors: false,
             pending_writes: HashMap::new(),
             save_queue: VecDeque::new(),
             save_cooldown: HashMap::new(),
@@ -2235,7 +2243,7 @@ impl DirectorHost {
                 let center_snapshot = self.partials.get(&pos).cloned();
                 let snapshots: Vec<(ChunkPos, Option<Arc<GeneratedChunk>>)> = neighbors
                     .iter()
-                    .map(|(npos, _)| (*npos, self.partials.get(npos).cloned()))
+                    .map(|(npos, _)| (*npos, self.neighbor_snapshot(*npos)))
                     .collect();
                 if self.pool.is_some() {
                     let generator = Arc::clone(&self.generator);
@@ -2543,6 +2551,41 @@ impl DirectorHost {
             .rev()
             .map(|(id, reply)| self.compute_event(id, reply))
             .collect()
+    }
+
+    /// 交给邻居任务的只读快照：只给本局 `terrain` 阶段交回的 CARVERS 快照。
+    ///
+    /// 读盘（或停放表）恢复的半成品快照是盘上的方块，而且只在「解码完成」到「组装」
+    /// 之间存在。把它交给邻居的 `light`，邻居的光照就取决于两个区块谁先走到哪一步：
+    /// 赶上了读到盘上的方块，没赶上读到现算的 CARVERS。所以这种快照不给邻居，计算
+    /// 线程现算同一格的 CARVERS，和这个位置已经完工、或者根本没被要求加载时读到的
+    /// 一样，邻居的光照只由种子和坐标决定。区块自己的阶段仍然用它自己的盘上快照。
+    ///
+    /// The read-only snapshot handed to a neighbor's task: only a CARVERS snapshot
+    /// returned by this run's `terrain` stage.
+    ///
+    /// A half-built snapshot restored from disk (or from the parking table) holds
+    /// the on-disk blocks and exists only between "decoded" and "assembled".
+    /// Handing it to a neighbor's `light` makes that neighbor's light depend on
+    /// which chunk reached which step first: on-disk blocks when it is in time,
+    /// regenerated CARVERS when it is not. Such a snapshot is therefore withheld
+    /// and the compute thread regenerates that cell's CARVERS, exactly what it
+    /// reads when this position is already finished or was never requested, so
+    /// the neighbor's light depends on seed and position only. A chunk's own
+    /// stages still use its own on-disk snapshot.
+    fn neighbor_snapshot(&self, pos: ChunkPos) -> Option<Arc<GeneratedChunk>> {
+        #[cfg(test)]
+        if self.light_reads_disk_neighbors {
+            return self.partials.get(&pos).cloned();
+        }
+        // `restore_decoded_stage` 给每个读回的非 full 区块记一条，组装或遗忘时和
+        // 快照一起清掉。
+        // `restore_decoded_stage` records every decoded non-full chunk here; the
+        // entry is cleared together with the snapshot at assembly or when forgotten.
+        if self.disk_saved_after_features.contains_key(&pos) {
+            return None;
+        }
+        self.partials.get(&pos).cloned()
     }
 
     /// 读盘的非 full 区块：按阶段恢复中间结果，并留住盘上的上层内容。
