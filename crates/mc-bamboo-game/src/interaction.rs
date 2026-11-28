@@ -1042,6 +1042,14 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                         .map(|(id, _)| *id)
                         .collect();
                     for id in ids {
+                        // 官方先 `cause.awardStat(Stats.ANIMALS_BRED)`，再触发判据。
+                        // Official awards `Stats.ANIMALS_BRED` first, then the trigger.
+                        crate::item_use_stats::award_custom(
+                            region,
+                            id,
+                            mc_bamboo_data::registries::custom_stat::ANIMALS_BRED,
+                            1,
+                        );
                         crate::advancement_triggers::record(
                             region,
                             id,
