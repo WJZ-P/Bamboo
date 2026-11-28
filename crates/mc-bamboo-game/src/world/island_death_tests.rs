@@ -439,6 +439,184 @@ fn director_thread_lend_window_death_reaches_the_real_host() {
     });
 }
 
+/// 多岛 + 混合驱动 + 计算池 + Director 线程的场景：先把在途的生成和邮筒排空，
+/// 让之后的 owner / 票快照是稳定的。
+///
+/// A multi-island + hybrid drive + compute pool + Director thread scene, with
+/// in-flight generation and the postbox drained first so later owner / ticket
+/// snapshots are stable.
+fn director_scene(seed: u64, root: &std::path::Path) -> Scene {
+    let _ = std::fs::remove_dir_all(root);
+    let mut scene = set_up(
+        seed,
+        Harness::new_islands_hybrid_with_save(2, root, 4, 4, true),
+    );
+    let settled = Instant::now() + Duration::from_secs(60);
+    loop {
+        scene.server.tick();
+        let host = &scene.server.world.master.host;
+        if host.compute_in_flight() == 0 && host.posted_len() == 0 {
+            break;
+        }
+        assert!(Instant::now() < settled, "区块平面 60 秒内没有安定下来");
+    }
+    prepare(&mut scene);
+    scene
+}
+
+/// 真的走 `World::tick`：开着 Director 线程，一个岛真的卡在线程上（主控不知道的闸，
+/// 所以主控在等它），不带截止时间的一刻里它只能在 `run_hybrid_round` 的借出窗口
+/// （`await_islands` 的时间片）里超时被判死。判死必须落在真宿主上，这一刻照常收尾，
+/// 之后的刻照常跑，死岛回来被丢掉，关服不挂。
+///
+/// Through the real `World::tick`: with the Director thread on, one island is
+/// really stuck on its thread (a gate the master knows nothing about, so the
+/// master waits for it). In a tick without a deadline it can only time out
+/// inside `run_hybrid_round`'s lend window (the slices of `await_islands`).
+/// The verdict must land on the real host, the tick finishes as usual, later
+/// ticks run, the dead island is discarded when it returns, and shutdown does
+/// not hang.
+#[test]
+fn director_thread_tick_judges_a_stuck_island_inside_the_lend_window() {
+    bounded(|| {
+        let root = std::env::temp_dir().join(format!(
+            "bamboo-director-window-tick-{}-362",
+            std::process::id()
+        ));
+        let mut scene = director_scene(362, &root);
+        let victim = island_of_group(&mut scene, 1);
+        assert_ne!(victim, HOME_REGION, "第 1 组不在家岛上");
+        let (owned, centers_before) = {
+            let host = &scene.server.world.master.host;
+            let owned: Vec<ChunkPos> = host
+                .director()
+                .owner_records()
+                .into_iter()
+                .filter(|record| record.owner == Owner::Region(victim))
+                .map(|record| record.pos)
+                .collect();
+            (owned, host.director().tickets().player_centers().len())
+        };
+        assert!(!owned.is_empty(), "死岛在真宿主里拿着区块");
+        let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let world = &mut scene.server.world;
+        world.master.island_dead_timeout = Duration::from_millis(300);
+        world.islands.get_mut(victim).expect("停放着").test_hook =
+            Some(IslandTestHook::Stall(std::sync::Arc::clone(&gate)));
+        assert!(world.master.hybrid.death.deaths.is_empty());
+
+        // 这一刻派出它、借出宿主、等它；判死只能发生在这个窗口里。
+        // This tick dispatches it, lends the host and waits; the verdict can
+        // only happen inside that window.
+        assert!(scene.server.world.tick().is_continue());
+
+        let world = &scene.server.world;
+        let death = world
+            .master
+            .hybrid
+            .death
+            .deaths
+            .last()
+            .cloned()
+            .expect("这一刻里判死了");
+        assert_eq!((death.island, death.cause), (victim, DeathCause::Timeout));
+        assert!(!world.master.host.is_placeholder(), "刻末宿主已收回");
+        let director = world.master.host.director();
+        let still = owned
+            .iter()
+            .filter(|&&pos| director.owner_at(pos) == Some(Owner::Region(victim)))
+            .count();
+        assert_eq!(still, 0, "死岛的区块在 Director 里不再归它");
+        assert_eq!(
+            director.tickets().player_centers().len(),
+            centers_before - death.players.len(),
+            "死岛玩家的票撤了"
+        );
+        for client in clients_of(&scene, 1) {
+            assert!(client.is_closed(), "死岛的玩家被断开");
+        }
+
+        // 之后的刻照常借出 / 收回；开闸后死岛回来被丢掉。
+        // Later ticks lend / recall as usual; the dead island is discarded
+        // once the gate opens.
+        for _ in 0..3 {
+            assert!(scene.server.world.tick().is_continue());
+        }
+        gate.store(true, std::sync::atomic::Ordering::Release);
+        let waited = Instant::now();
+        while scene.server.world.master.hybrid.death.zombies == 0 {
+            assert!(waited.elapsed() < Duration::from_secs(60), "死岛没回来");
+            std::thread::sleep(Duration::from_millis(5));
+            scene.server.tick();
+        }
+        scene.server.world.assert_island_invariants();
+        scene.server.shut_down();
+        let _ = std::fs::remove_dir_all(&root);
+    });
+}
+
+/// 借出窗口里收到关服、有岛卡着回不来：`await_islands` 等够 `island_stop_timeout`
+/// 后直接在窗口里走 `shut_down`。关服第一步必须把宿主收回并停掉 Director 线程，
+/// 之后的判死（原因是关服）、存盘、排空都落在真宿主上，世界循环照常结束。
+///
+/// A shutdown request arrives inside the lend window while an island is stuck:
+/// after `island_stop_timeout`, `await_islands` runs `shut_down` right inside
+/// the window. Its first step must recall the host and stop the Director
+/// thread, so the verdict (cause: shutdown), the save and the drain all land on
+/// the real host and the loop ends as usual.
+#[test]
+fn director_thread_shutdown_inside_the_lend_window_uses_the_real_host() {
+    bounded(|| {
+        let root = std::env::temp_dir().join(format!(
+            "bamboo-director-window-stop-{}-363",
+            std::process::id()
+        ));
+        let mut scene = director_scene(363, &root);
+        let victim = island_of_group(&mut scene, 1);
+        let center = scene.centers[0];
+        let spot = at(center, 4, -60, 4);
+        edit(&mut scene, spot, mc_bamboo_data::blocks::GOLD_BLOCK);
+        let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let world = &mut scene.server.world;
+        world.master.island_stop_timeout = Duration::from_millis(300);
+        world.master.island_dead_timeout = Duration::from_secs(300);
+        let (entered, reached) = std::sync::mpsc::channel();
+        world.islands.get_mut(victim).expect("停放着").test_hook =
+            Some(IslandTestHook::StallNotifying {
+                entered,
+                release: std::sync::Arc::clone(&gate),
+            });
+        // 岛真的卡到线程上之后才发关服：这时这一刻的入站阶段已经过了，关服请求只能
+        // 被借出窗口里的 `await_islands` 看到。
+        // Send the shutdown only once the island is really stuck on its
+        // thread: this tick's inbound phase is over by then, so only
+        // `await_islands`, inside the lend window, can see the request.
+        let sender = scene.server.inbox_sender();
+        let stopper = std::thread::spawn(move || {
+            reached.recv().expect("岛开跑了");
+            sender
+                .send(crate::inbound::Inbound::Shutdown)
+                .expect("世界还在");
+        });
+
+        assert!(scene.server.world.tick().is_break(), "关服结束世界循环");
+
+        let world = &scene.server.world;
+        assert!(!world.master.host.is_placeholder(), "关服后手里是真宿主");
+        let death = world.master.hybrid.death.deaths.last().expect("判死了");
+        assert_eq!((death.island, death.cause), (victim, DeathCause::Shutdown));
+        assert!(world.islands.all_parked(), "剩下的都停放着");
+        assert_eq!(
+            block_on_disk(&root, spot),
+            Some(mc_bamboo_data::blocks::GOLD_BLOCK),
+            "按时的岛的改动在关服时经真宿主存盘了"
+        );
+        stopper.join().expect("发关服的线程结束");
+        gate.store(true, std::sync::atomic::Ordering::Release);
+        let _ = std::fs::remove_dir_all(&root);
+    });
+}
+
 /// 家岛卡死被判死：槽位里当场换上一个空的家岛（时钟是它没卡住的话现在该有的，和按时的
 /// 岛相同），控制台命令照常，控制台 `/stop` 能关服。
 ///
