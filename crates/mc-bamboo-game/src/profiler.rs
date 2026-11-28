@@ -461,12 +461,17 @@ pub(crate) enum Metric {
     /// Hybrid drive: ticks an island dropped after falling more than 2
     /// seconds behind (one sample per drop).
     IslandDroppedTicks,
+    /// Director 线程独占交接：世界线程收回宿主时等待的时长（微秒，每次一条样本）。
+    ///
+    /// Director-thread exclusive handoff: how long the world thread waited to
+    /// recall the host (microseconds, one sample per recall).
+    DirectorRecallWaitUs,
     /// 因为落后太多而放弃追赶的次数，只有累计值，没有直方图。
     SkippedCatchUps,
 }
 
 impl Metric {
-    const ALL: [Self; 42] = [
+    const ALL: [Self; 43] = [
         Self::TickTotal,
         Self::TickStartLateness,
         Self::TickIntervalDeviation,
@@ -509,6 +514,7 @@ impl Metric {
         Self::IslandFallbackExecute,
         Self::IslandQueueWait,
         Self::IslandDroppedTicks,
+        Self::DirectorRecallWaitUs,
     ];
 
     fn name(self) -> &'static str {
@@ -555,6 +561,7 @@ impl Metric {
             Self::IslandFallbackExecute => "island_fallback_execute",
             Self::IslandQueueWait => "island_queue_wait",
             Self::IslandDroppedTicks => "island_dropped_ticks",
+            Self::DirectorRecallWaitUs => "director_recall_wait_us",
             Self::SkippedCatchUps => "skipped_catch_ups",
         }
     }
@@ -575,7 +582,7 @@ impl Metric {
             | Self::ComputeBacklog
             | Self::StorageCandidates
             | Self::StorageSnapshots => "chunks",
-            Self::ChunkLatencyUs => "us",
+            Self::ChunkLatencyUs | Self::DirectorRecallWaitUs => "us",
             Self::FlushBytes => "bytes",
             Self::IslandCount => "islands",
             Self::IslandTopologyWait | Self::IslandDroppedTicks => "ticks",

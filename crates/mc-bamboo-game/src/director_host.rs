@@ -11,6 +11,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    thread::Thread,
     time::{Duration, Instant},
 };
 
@@ -58,8 +59,26 @@ pub(crate) fn record_codec(started: Instant) {
     CODEC_NANOS.fetch_add(elapsed, Ordering::Relaxed);
 }
 
+// D2 的独占交接要把整个宿主在线程间转移，所以宿主必须能 `Send`。
+// D2's exclusive handoff moves the whole host between threads, so it must be `Send`.
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<DirectorHost>();
+};
+
 /// 交付/收回每刻的个数上限。0 表示不限（只给剖析和回归对比用）。
 pub(crate) const DEFAULT_MAIL_BUDGET: usize = 64;
+/// Director 线程外发簿的背压常数（设计稿第 6 节第 3 层）：未收走的完工区块束上限
+/// 取 `max(2 × 每刻交付预算, 池线程数 × PER_THREAD)`。
+///
+/// Backpressure constants for the Director thread's outbound ledger (design
+/// section 6, third layer): the cap on uncollected finished bundles is
+/// `max(2 × per-tick delivery budget, pool_threads × PER_THREAD)`.
+const OUTBOUND_BUDGET_FACTOR: usize = 2;
+const OUTBOUND_PER_THREAD: usize = 8;
+/// Director 线程一次 `async_pump` 最多收几条回执（小批，世界线程收回时等得起）。
+/// Max replies one `async_pump` collects (a small batch so a recall stays short).
+pub(crate) const MAX_ASYNC_REPLIES: usize = 8;
 /// 官方 `MinecraftServer.autoSave`：每 6000 刻一次全量（只写改过的）。
 /// Official `MinecraftServer.autoSave`: one full pass every 6000 ticks.
 pub(crate) const SAVE_INTERVAL_TICKS: u64 = 6000;
@@ -144,6 +163,19 @@ impl Default for MailBudget {
             reclaims: DEFAULT_MAIL_BUDGET,
         }
     }
+}
+
+/// 外发簿里的一条记录：Director 线程窗口里产生、世界线程还没重放的
+/// `Effect::ToRegion`，连同它本来要做的 `note_owner`。按产生顺序排。
+///
+/// One entry of the outbound ledger: an `Effect::ToRegion` produced during a
+/// Director-thread window that the world thread has not replayed yet, together
+/// with the `note_owner` calls it would have made. Kept in production order.
+struct OutboundRecord {
+    message: RegionMessage<Box<RegionColumn>>,
+    /// 重放时按序做的归属记账（分区器开着时才有）。
+    /// Owner bookkeeping to replay in order (only when the partitioner is on).
+    owners: Vec<(ChunkPos, Option<Owner>)>,
 }
 
 /// 已加载模式下 Director 需要的全部状态。
@@ -378,6 +410,25 @@ pub(crate) struct DirectorHost {
     ///
     /// Snapshot of the `SPAWN_MOBS` rule, refreshed each tick; read by world-generation spawning.
     spawn_mobs: bool,
+    /// 外发簿：Director 线程窗口里产生的 `ToRegion` 效果，等世界线程按序重放。
+    /// 开关关着时始终为空，不分配、不参与任何判断。
+    ///
+    /// Outbound ledger: `ToRegion` effects produced during a Director-thread
+    /// window, waiting for the world thread to replay in order. Always empty
+    /// with the switch off — no allocation, no branch cost.
+    outbound: Vec<OutboundRecord>,
+    /// 占位宿主标志。借出窗口里世界线程手里是这份；调试构建断言宿主入口
+    /// 不会在它上面被调用（正式窗口里世界线程本来就不碰宿主）。
+    ///
+    /// Placeholder-host flag. The world thread holds this host during a lend
+    /// window; debug builds assert no host entry point runs on it (the world
+    /// thread does not touch the host inside those windows anyway).
+    is_placeholder: bool,
+    /// 测试注入：让 Director 线程的 `async_pump` panic，验证失败关服不挂死。
+    /// Test injection: make the Director thread's `async_pump` panic to verify
+    /// the fatal shutdown path does not hang.
+    #[cfg(test)]
+    director_panic_inject: bool,
 }
 
 impl DirectorHost {
@@ -447,7 +498,102 @@ impl DirectorHost {
             shutting_down: false,
             saves_enabled: true,
             spawn_mobs: true,
+            outbound: Vec::new(),
+            is_placeholder: false,
+            #[cfg(test)]
+            director_panic_inject: false,
         }
+    }
+
+    /// 造一份「占位宿主」：独占交接借出时和 `Master::host` 交换指针。它永远不该被
+    /// 真正推进，宿主入口在调试构建里会断言手里不是它。
+    ///
+    /// Build a placeholder host: swapped by pointer with `Master::host` during
+    /// an exclusive lend. It must never be driven; host entry points assert in
+    /// debug builds that they are not holding it.
+    pub(crate) fn placeholder() -> Self {
+        let mut host = Self::new(DirectorConfig::default());
+        host.is_placeholder = true;
+        host
+    }
+
+    /// 把 Director 线程的唤醒句柄装到计算池和 IO 线程上；只在开局调一次。
+    /// 没装过句柄时两个工作线程的行为和以前完全相同。
+    ///
+    /// Install the Director thread's wake handle on the compute pool and IO
+    /// thread; called once at startup. With no handle both workers behave
+    /// exactly as before.
+    pub(crate) fn install_director_wake(&mut self, thread: Thread) {
+        if let Some(pool) = &self.pool {
+            pool.set_wake(thread.clone());
+        }
+        if let Some(io) = &self.io {
+            io.set_wake(thread);
+        }
+    }
+
+    /// 有没有计算池（Director 线程模式要求有一个）。
+    /// Whether a compute pool exists (required by Director-thread mode).
+    pub(crate) fn has_compute_pool(&self) -> bool {
+        self.pool.is_some()
+    }
+
+    /// 调试构建里断言手里不是占位宿主（借出窗口里世界线程不该碰宿主）。
+    /// Assert in debug builds that this is not the placeholder host (the world
+    /// thread must not touch the host inside a lend window).
+    fn assert_real_host(&self) {
+        debug_assert!(!self.is_placeholder, "a host entry point ran on the placeholder");
+    }
+
+    /// 世界线程每次进入宿主前把外发簿按序重放：逐条做 `pump` 里原来对
+    /// `Effect::ToRegion` 做的事（`note_owner` + `region_message`）。这样世界侧
+    /// 看到的和「这些回执都在这次调用开头才到」一样，外发簿里的记录总排在
+    /// 世界线程自己这次调用产生的信之前。
+    ///
+    /// Before every world-thread entry into the host, replay the outbound
+    /// ledger in order: do exactly what `pump` would have done for each
+    /// `Effect::ToRegion` (`note_owner` + `region_message`). The world side
+    /// then sees "these replies all arrived at the start of this call", with
+    /// ledger records always ahead of the letters this call produces.
+    fn replay_outbound(&mut self) {
+        if self.outbound.is_empty() {
+            return;
+        }
+        let records = std::mem::take(&mut self.outbound);
+        for OutboundRecord { message, owners } in records {
+            for (pos, owner) in owners {
+                self.note_owner(pos, owner);
+            }
+            self.region_message(message);
+        }
+    }
+
+    /// 外发簿里还没重放的 `Deliver` 条数达到背压上限：Director 线程停止
+    /// `async_pump`、留着宿主 `park`，等世界线程收回并重放。
+    ///
+    /// Unreplayed `Deliver` entries reached the backpressure cap: the Director
+    /// thread stops `async_pump`, keeps the host and parks, waiting for the
+    /// world thread to recall and replay.
+    pub(crate) fn director_backpressure(&self) -> bool {
+        if self.outbound.is_empty() {
+            return false;
+        }
+        let delivers = self
+            .outbound
+            .iter()
+            .filter(|record| matches!(record.message, RegionMessage::Deliver { .. }))
+            .count();
+        let threads = self.pool.as_ref().map_or(0, |pool| pool.threads());
+        let limit = (OUTBOUND_BUDGET_FACTOR * DEFAULT_MAIL_BUDGET)
+            .max(threads.saturating_mul(OUTBOUND_PER_THREAD));
+        delivers >= limit
+    }
+
+    /// 测试注入：让 Director 线程下一次 `async_pump` panic。
+    /// Test injection: make the Director thread's next `async_pump` panic.
+    #[cfg(test)]
+    pub(crate) fn set_director_panic_inject(&mut self) {
+        self.director_panic_inject = true;
     }
 
     /// 接上真实磁盘 IO。只在启用存档的一局里调用一次。
@@ -1311,6 +1457,8 @@ impl DirectorHost {
 
     /// 一批票的操作：喂给 Director，把效果跑到底。
     pub(crate) fn tickets(&mut self, island: &mut IslandAccess<'_>, ops: Vec<TicketOp>) {
+        self.assert_real_host();
+        self.replay_outbound();
         if self.infinite_flat {
             // 只把票喂给票表，不产生效果。
             self.profiler.start_sub(SubPhase::TicketUpdate);
@@ -1352,6 +1500,8 @@ impl DirectorHost {
 
     /// 每刻推进。预算和计数由 [`Self::begin_tick`] 在刻开头重置。
     pub(crate) fn tick(&mut self, island: &mut IslandAccess<'_>, now_tick: u64) {
+        self.assert_real_host();
+        self.replay_outbound();
         self.last_tick = now_tick;
         if self.infinite_flat {
             self.profiler.start_sub(SubPhase::TicketUpdate);
@@ -1810,6 +1960,8 @@ impl DirectorHost {
     /// Shutdown is a barrier: the island is parked and lent, so both drives
     /// take the mail on the spot.
     pub(crate) fn shutdown(&mut self, islands: &mut crate::island::Islands) {
+        self.assert_real_host();
+        self.replay_outbound();
         if self.infinite_flat {
             return;
         }
@@ -1858,6 +2010,8 @@ impl DirectorHost {
     /// only posted and never taken; the snapshots and parked boxes the master
     /// holds are still written. The island's chunks cannot be saved and are logged.
     pub(crate) fn shutdown_without_island(&mut self) {
+        self.assert_real_host();
+        self.replay_outbound();
         if self.infinite_flat {
             return;
         }
@@ -1891,6 +2045,8 @@ impl DirectorHost {
         island: &mut IslandAccess<'_>,
         positions: &[ChunkPos],
     ) -> Vec<ChunkPos> {
+        self.assert_real_host();
+        self.replay_outbound();
         if self.infinite_flat {
             return Vec::new();
         }
@@ -2028,7 +2184,29 @@ impl DirectorHost {
     /// postbox; when the island is lent (lockstep) it takes the mail before each
     /// convergence check, otherwise (detached) its acks come back at hand-back.
     /// The host never touches the `Region` itself.
-    fn pump(&mut self, island: &mut IslandAccess<'_>, mut initial: Vec<Event<Box<RegionColumn>>>) {
+    fn pump(&mut self, island: &mut IslandAccess<'_>, initial: Vec<Event<Box<RegionColumn>>>) {
+        self.pump_inner(island, initial, false);
+    }
+
+    /// `director_mode` 为真时（只在 Director 线程上）：`ToRegion` 的
+    /// `Deliver` / `Reclaim` / `LevelChanged` 连同它本来要做的 `note_owner`
+    /// 记进外发簿而不执行，`Ready` / `Forgot` 和面向执行器的效果当场执行；
+    /// 不 `flush_mail`、不跑分区器对账、不碰世界线程的分区器记账。收敛时
+    /// 照旧 `submit_reads` / `submit_compute`。`island` 恒为 `Away`。
+    ///
+    /// With `director_mode` (only on the Director thread): `ToRegion`
+    /// `Deliver`/`Reclaim`/`LevelChanged` and their `note_owner` are recorded
+    /// in the outbound ledger instead of executed; `Ready`/`Forgot` and
+    /// executor-facing effects run on the spot. No `flush_mail`, no
+    /// partitioner reconcile, no world-thread partitioner bookkeeping. At
+    /// convergence `submit_reads` / `submit_compute` still run. `island` is
+    /// always `Away`.
+    fn pump_inner(
+        &mut self,
+        island: &mut IslandAccess<'_>,
+        mut initial: Vec<Event<Box<RegionColumn>>>,
+        director_mode: bool,
+    ) {
         #[cfg(feature = "pipeline-bench")]
         let _measure = crate::pipeline_bench::enter(crate::pipeline_bench::Phase::Dispatch);
         // 第 8 步：分区器只在同一个 pump 里消费 Director 的等级变化和 owner
@@ -2079,7 +2257,12 @@ impl DirectorHost {
                 self.director
                     .handle_effects(event, |out| std::mem::swap(&mut effects, out));
                 self.profiler.end_sub();
-                if islands_on {
+                // 分区器 / `island_deltas` 只归世界线程；Director 线程窗口里不碰，
+                // 归属和等级变化由外发簿重放时按原顺序补做。
+                // The partitioner / `island_deltas` belong to the world thread
+                // alone; the Director thread leaves them alone and the ledger
+                // replay applies owner/level changes in the original order.
+                if islands_on && !director_mode {
                     self.note_level_changes();
                     // 用事件处理完之后的真实 owner：过期回执不改变归属，
                     // 也不会凭空造出「还没收回」的区块。
@@ -2123,20 +2306,46 @@ impl DirectorHost {
                             self.cancel_compute(id);
                         }
                         Effect::ToRegion(message) => {
-                            if islands_on {
+                            // 这条效果本来要做的 note_owner（分区器开着时才有）。
+                            // The note_owner calls this effect would have made
+                            // (only when the partitioner is on).
+                            let owners: Vec<(ChunkPos, Option<Owner>)> = if islands_on {
                                 match &message {
                                     RegionMessage::Deliver { pos, .. } => {
-                                        self.note_owner(*pos, Some(Owner::Delivering));
+                                        vec![(*pos, Some(Owner::Delivering))]
                                     }
-                                    RegionMessage::Reclaim { positions, .. } => {
-                                        for &(pos, _) in positions {
-                                            self.note_owner(pos, Some(Owner::Reclaiming));
-                                        }
-                                    }
-                                    _ => {}
+                                    RegionMessage::Reclaim { positions, .. } => positions
+                                        .iter()
+                                        .map(|&(pos, _)| (pos, Some(Owner::Reclaiming)))
+                                        .collect(),
+                                    _ => Vec::new(),
                                 }
+                            } else {
+                                Vec::new()
+                            };
+                            let record = director_mode
+                                && matches!(
+                                    &message,
+                                    RegionMessage::Deliver { .. }
+                                        | RegionMessage::Reclaim { .. }
+                                        | RegionMessage::LevelChanged { .. }
+                                );
+                            if record {
+                                // Director 线程窗口里：不执行，连同 note_owner
+                                // 按产生顺序记进外发簿，等世界线程重放。
+                                // In a Director-thread window: do not execute;
+                                // record with its note_owner in the ledger, in
+                                // production order, for the world thread to replay.
+                                self.outbound.push(OutboundRecord { message, owners });
+                            } else {
+                                // 世界线程，或 Director 线程里的 Ready/Forgot：照常当场执行。
+                                // World thread, or Ready/Forgot on the Director
+                                // thread: execute on the spot as before.
+                                for (pos, owner) in owners {
+                                    self.note_owner(pos, owner);
+                                }
+                                self.region_message(message);
                             }
-                            self.region_message(message);
                         }
                         Effect::Park { pos, column } => {
                             self.profiler.start_sub(SubPhase::DirectorEvents);
@@ -2155,13 +2364,22 @@ impl DirectorHost {
                 self.effect_scratch = effects;
             }
             // 岛在手里就让它收信，交付/收回的回执变成 Delivered / Returned 事件。
-            // 没有新消息就收敛了。
-            self.flush_mail(island, &mut events);
+            // 没有新消息就收敛了。Director 线程窗口里岛恒为 Away，不收信、不对账。
+            // With the island in hand, let it take mail; acks become
+            // Delivered / Returned events. No new messages means convergence.
+            // In a Director-thread window the island is always Away: no mail,
+            // no reconcile.
+            if !director_mode {
+                self.flush_mail(island, &mut events);
+            }
             if events.is_empty() {
                 self.submit_reads();
                 self.submit_compute();
-                // 对照模式只在 pump 收敛后做一次全量对账，正式路径不进这里。
-                if islands_on {
+                // 对照模式只在 pump 收敛后做一次全量对账，正式路径不进这里；
+                // Director 线程不碰分区器。
+                // Verify mode reconciles once at convergence; the Director
+                // thread never touches the partitioner.
+                if islands_on && !director_mode {
                     self.reconcile_islands();
                 }
                 self.pump_events = events;
@@ -2606,6 +2824,72 @@ impl DirectorHost {
             .collect()
     }
 
+    /// `collect_compute` 的小批版本：最多收 `limit` 条，仍按 `TaskId` 排序，
+    /// 多出来的按序留回 `early_replies`，下一次（或世界线程 `poll_io`）接着收，
+    /// 每个任务恰好回一次执。Director 线程用它把一次 `async_pump` 的做事量
+    /// 限在一小批，世界线程收回时等得起。
+    ///
+    /// Small-batch `collect_compute`: at most `limit` replies, still sorted by
+    /// `TaskId`; the rest stay in `early_replies` in order for the next call (or
+    /// the world thread's `poll_io`), so every task still replies exactly once.
+    /// The Director thread bounds each `async_pump` this way so a recall is short.
+    fn collect_compute_capped(&mut self, limit: usize) -> Vec<Event<Box<RegionColumn>>> {
+        let mut replies = std::mem::take(&mut self.early_replies);
+        if let Some(pool) = &mut self.pool {
+            while replies.len() < limit {
+                let Some(reply) = pool.try_recv() else { break };
+                replies.push(reply);
+            }
+        }
+        replies.sort_by_key(|(id, _)| *id);
+        if replies.len() > limit {
+            // 排序后留下编号较大的那一半，下一次仍按序处理。
+            // Keep the larger ids, still sorted, for the next call.
+            self.early_replies = replies.split_off(limit);
+        }
+        replies
+            .into_iter()
+            .rev()
+            .map(|(id, reply)| self.compute_event(id, reply))
+            .collect()
+    }
+
+    /// Director 线程的一小批推进：收 IO 回执（读盘结果 + 写盘类记账）和计算池
+    /// 回执（按 `TaskId` 排序），`pump` 一遍（面向岛 / 分区器的效果记进外发簿，
+    /// 面向执行器的当场执行），收敛时照旧 `submit_reads` / `submit_compute`。
+    /// 返回这一批喂给 `pump` 的事件数；0 表示这一刻没有可收的回执。
+    ///
+    /// One small Director-thread step: collect IO replies (read results + write
+    /// bookkeeping) and compute replies (sorted by `TaskId`), run one `pump`
+    /// (island/partitioner effects recorded in the ledger, executor effects
+    /// executed), and at convergence `submit_reads` / `submit_compute` as
+    /// before. Returns the number of events fed to `pump`; 0 means no replies.
+    pub(crate) fn async_pump(&mut self, max_replies: usize) -> usize {
+        #[cfg(test)]
+        if self.director_panic_inject {
+            panic!("injected Director thread panic (test)");
+        }
+        let mut replies = std::mem::take(&mut self.io_replies);
+        replies.clear();
+        if let Some(io) = &self.io {
+            while replies.len() < max_replies {
+                let Some(reply) = io.try_recv() else { break };
+                replies.push(reply);
+            }
+        }
+        let mut done = self.absorb_io_replies(&mut replies);
+        let compute_budget = max_replies.saturating_sub(done.len());
+        done.extend(self.collect_compute_capped(compute_budget));
+        let count = done.len();
+        // `Away`：不收信、不对账；`pump_inner` 在 director_mode 下只记账簿 + 派活。
+        // `Away`: no mail, no reconcile; `pump_inner` in director mode only
+        // records the ledger and dispatches work.
+        let mut away = IslandAccess::Away;
+        self.pump_inner(&mut away, done, true);
+        self.io_replies = replies;
+        count
+    }
+
     /// 读盘的非 full 区块：按阶段恢复中间结果，并留住盘上的上层内容。
     ///
     /// `Status >= TERRAIN` 时把盘上方块还原成 `GeneratedChunk` 存进 `partials`
@@ -2856,6 +3140,12 @@ impl DirectorHost {
     /// Drain the IO mailbox at the start of each tick: read results become
     /// `TaskDone` events; write acks release the write-in-progress buffer.
     pub(crate) fn poll_io(&mut self, island: &mut IslandAccess<'_>) {
+        self.assert_real_host();
+        // 世界线程每次进宿主先把 Director 线程窗口里攒下的外发簿按序重放，
+        // 让这些回执看起来「都在这次调用开头才到」。
+        // The world thread replays the Director-thread ledger first, so those
+        // replies look like "all arrived at the start of this call".
+        self.replay_outbound();
         let mut replies = std::mem::take(&mut self.io_replies);
         replies.clear();
         if let Some(io) = &self.io {
@@ -2863,6 +3153,29 @@ impl DirectorHost {
                 replies.push(reply);
             }
         }
+        let mut done = self.absorb_io_replies(&mut replies);
+        // 再收计算池的结果（按 TaskId 排好），和读盘结果合成一批。
+        // 读盘结果在前、池结果在后；`pump` 从末尾弹，所以池结果先处理。
+        // Then collect compute results (sorted by TaskId) into the same batch.
+        done.extend(self.collect_compute(None));
+        // 所有读盘结果一次性喂给 Director，只交付一次，保住 3×3 和距离顺序。
+        if !done.is_empty() {
+            self.pump(island, done);
+        } else {
+            done.clear();
+            self.done_scratch = done;
+        }
+        self.io_replies = replies;
+    }
+
+    /// 处理一批 IO 回执：写盘类（`Written` / `WriteFailed` / `PlayerWritten` /
+    /// `Flushed`）按 `poll_io` 原样记账，读盘结果变成 `TaskDone` 事件返回。
+    /// `poll_io`（世界线程）和 `async_pump`（Director 线程）共用这一份，不抄一遍。
+    ///
+    /// Handle a batch of IO replies: write-type replies are booked exactly as
+    /// `poll_io` does, read replies become `TaskDone` events. Shared by
+    /// `poll_io` (world thread) and `async_pump` (Director thread) — no copy.
+    fn absorb_io_replies(&mut self, replies: &mut Vec<Reply>) -> Vec<Event<Box<RegionColumn>>> {
         let mut done = std::mem::take(&mut self.done_scratch);
         done.clear();
         let mut known_updates: Vec<(ChunkPos, bool, u64)> = Vec::new();
@@ -2901,33 +3214,22 @@ impl DirectorHost {
                     });
                 }
                 Reply::Written { pos, seq, present } => {
-                    // 写成功之后才把 `known` 置成盘上真实状态（F1）。
-                    // 旧回执只清自己的 `(pos, seq)`，绝不抹掉较新的在途写（致命 1）。
-                    // Only after a successful write does `known` reflect the disk;
-                    // an older ack never clears a newer in-flight write (fatal 1).
                     known_updates.push((pos, present, seq));
                     if self.pending_writes.get(&pos) == Some(&seq) {
                         self.pending_writes.remove(&pos);
-                        // 只有这个位置没有更晚的写时才释放盒子。
                         if let Some(io) = &self.io
                             && !io.has_in_flight_write(pos, seq)
                         {
                             let _ = self.parking.take(pos);
                         }
                     }
-                    // 「已保存」只在回执到达时记，失败写永远保持脏（致命 2）。
                     if let Some((_, revision, fingerprint)) = self.acked_revisions.remove(&seq) {
                         self.saved_revisions.insert(pos, (revision, fingerprint));
                     }
                     self.retry_dirty.remove(&pos);
-                    // 上层内容改动位由 `dirty_loaded_chunks` 在下一刻按版本号
-                    // 重新判定；写失败时 `retry_dirty` 会把它重新标脏。
-                    // 一次成功清零连续失败，恢复匀速保存。
                     self.consecutive_io_failures = 0;
                     self.save_retry_after = 0;
-                    // F6：写完清掉冷却记账，避免长局无界增长。
                     self.save_cooldown.remove(&pos);
-                    // 这次写已处理完，从等待中的 `/save-all` 请求里去掉（中 8）。
                     for (_, remaining) in &mut self.save_all_requests {
                         remaining.remove(&seq);
                     }
@@ -2938,12 +3240,6 @@ impl DirectorHost {
                     ok,
                     error,
                 } => {
-                    // 只有最新一次写成功落盘才丢掉内存副本；失败的写留着，
-                    // 重进仍能拿到离开时的数据。只有回执的 seq 和记录一致才删，
-                    // 免得旧写完成把新写的副本删掉。
-                    // Drop the in-memory copy only when the newest write landed.
-                    // A failed write keeps it so a rejoin still sees the leaving
-                    // data; matching seq avoids an older receipt removing a newer copy.
                     if !ok {
                         if let Some(error) = error {
                             tracing::error!(%uuid, %error, "player save write failed");
@@ -2959,10 +3255,6 @@ impl DirectorHost {
                     }
                 }
                 Reply::Flushed { seq, ok } => {
-                    // 异步栅栏的回执：World 会在本刻取走它，按 ok 发等在上面的
-                    // `save-all` 成功或失败消息。
-                    // An async barrier ack; World drains it this tick and sends
-                    // the waiting `save-all` success/failure message.
                     self.flushed_barriers.push((seq, ok));
                 }
                 Reply::WriteFailed {
@@ -2971,13 +3263,9 @@ impl DirectorHost {
                     path,
                     error,
                 } => {
-                    // 每次写/刷盘失败都带路径和原因记 error!，绝不静默丢数据。
-                    // Log every write/sync failure with its path and reason.
                     tracing::error!(%path, %error, ?pos, ?seq, "chunk IO write failed");
                     self.io_failures += 1;
                     self.consecutive_io_failures += 1;
-                    // 失败区块的盒子留在 parking 里；只清这个 seq 的在途标记，
-                    // 并把它重新标脏，让正常保存路径在退避后重拍快照（致命 2）。
                     if let Some(pos) = pos {
                         dropped_inflight.push((pos, seq));
                         self.save_cooldown.remove(&pos);
@@ -2988,8 +3276,6 @@ impl DirectorHost {
                             let _ = acked;
                         }
                     }
-                    // IO 线程按「这道栅栏提交之后有没有失败」给每次请求单独判成功
-                    // 或失败；这里只把该写从等待集合里去掉，让栅栏能排出去。
                     if let Some(seq) = seq {
                         for (_, remaining) in &mut self.save_all_requests {
                             remaining.remove(&seq);
@@ -3018,17 +3304,7 @@ impl DirectorHost {
                 io.drop_inflight(pos, seq);
             }
         }
-        // 再收计算池的结果（按 TaskId 排好），和读盘结果合成一批。
-        // 读盘结果在前、池结果在后；`pump` 从末尾弹，所以池结果先处理。
-        done.extend(self.collect_compute(None));
-        // 所有读盘结果一次性喂给 Director，只交付一次，保住 3×3 和距离顺序。
-        if !done.is_empty() {
-            self.pump(island, done);
-        } else {
-            done.clear();
-            self.done_scratch = done;
-        }
-        self.io_replies = replies;
+        done
     }
 
     /// Director 发给岛的信：交付、收回、换档投进目标岛的邮筒，不碰 `Region`；
@@ -3259,6 +3535,8 @@ impl DirectorHost {
         island: &mut IslandAccess<'_>,
         replies: &mut MailReport,
     ) {
+        self.assert_real_host();
+        self.replay_outbound();
         if replies.is_empty() {
             return;
         }

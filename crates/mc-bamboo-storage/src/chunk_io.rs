@@ -21,11 +21,11 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    thread::{self, JoinHandle},
+    thread::{self, JoinHandle, Thread},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -195,6 +195,12 @@ pub struct ChunkIo {
     /// 异步栅栏的序号，和玩家写分开计数；回执原样带回用来配对等待的消息。
     /// Sequence number for async barriers; echoed to pair with waiting messages.
     next_barrier_seq: AtomicU64,
+    /// 可选的唤醒句柄：Director 线程模式下，IO 线程每寄出一条回执后 `unpark` 它。
+    /// 没设（缺省）时 IO 线程的行为和以前完全相同。
+    ///
+    /// Optional wake handle: in Director-thread mode the IO worker `unpark`s it
+    /// after sending one reply. Unset (default) leaves worker behaviour identical.
+    wake: Arc<OnceLock<Thread>>,
     /// IO 线程退出 / `send` 失败的标志。世界线程每刻据此按 R12 走关服流程。
     /// Set when the IO thread exits or a `send` fails; the world thread uses it
     /// each tick to trigger the R12 shutdown flow.
@@ -218,9 +224,13 @@ impl ChunkIo {
         let worker_dead = Arc::clone(&dead);
         let in_flight = Arc::new(AtomicUsize::new(0));
         let worker_in_flight = Arc::clone(&in_flight);
+        let wake = Arc::new(OnceLock::new());
+        let worker_wake = Arc::clone(&wake);
         let worker = thread::Builder::new()
             .name("bamboo-chunk-io".to_owned())
-            .spawn(move || worker_loop(layout, rx, tx, worker_dead, worker_in_flight))?;
+            .spawn(move || {
+                worker_loop(layout, rx, tx, worker_dead, worker_in_flight, worker_wake)
+            })?;
         Ok(Self {
             dir: dir.clone(),
             known,
@@ -230,6 +240,7 @@ impl ChunkIo {
             worker: Some(worker),
             next_player_seq: AtomicU64::new(1),
             next_barrier_seq: AtomicU64::new(1),
+            wake,
             dead,
             in_flight,
         })
@@ -248,6 +259,16 @@ impl ChunkIo {
                 false
             }
         }
+    }
+
+    /// 装上唤醒句柄（Director 线程模式）。IO 线程每寄出一条 `Reply` 后 `unpark` 它，
+    /// 让 Director 线程不必靠超时轮询就能在回执到达时醒来。没装过时为空操作。
+    ///
+    /// Install a wake handle (Director-thread mode). The IO worker `unpark`s it
+    /// after each `Reply` so the Director thread wakes on arrival without
+    /// timeout polling. A no-op when never installed.
+    pub fn set_wake(&self, thread: Thread) {
+        let _ = self.wake.set(thread);
     }
 
     /// 已入队但还没处理的请求数（F6 背压门限）。
@@ -722,8 +743,16 @@ fn worker_loop(
     tx: Sender<Reply>,
     dead: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
+    wake: Arc<OnceLock<Thread>>,
 ) {
     let _guard = DeathGuard(dead);
+    // 回执到了就唤醒 Director 线程；没装句柄时 `get()` 为空，什么都不做。
+    // Wake the Director thread once a reply is in; with no handle this is a no-op.
+    let notify = || {
+        if let Some(thread) = wake.get() {
+            thread.unpark();
+        }
+    };
     let mut cache = Cache::default();
     // 每个区块最新快照的 seq，用于丢掉还没落盘的旧快照。
     let mut latest: HashMap<ChunkPos, u64> = HashMap::new();
@@ -899,6 +928,7 @@ fn worker_loop(
             in_flight.fetch_sub(1, Ordering::SeqCst);
             for reply in outbox {
                 let _ = tx.send(reply);
+                notify();
             }
             if let Some((done, result)) = flushed {
                 let _ = done.send(result);
@@ -912,6 +942,7 @@ fn worker_loop(
     let _ = report_failures(&mut outbox, cache.sync_all(&dir), None, None);
     for reply in outbox {
         let _ = tx.send(reply);
+        notify();
     }
 }
 

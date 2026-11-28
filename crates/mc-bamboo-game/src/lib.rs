@@ -54,6 +54,7 @@ mod container;
 mod container_loot;
 mod debug_stick;
 mod director_host;
+mod director_thread;
 mod drops;
 mod durability;
 mod ender_pearl;

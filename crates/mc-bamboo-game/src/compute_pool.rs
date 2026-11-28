@@ -24,11 +24,11 @@ use std::{
     collections::{BinaryHeap, HashSet},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    thread::{self, JoinHandle},
+    thread::{self, JoinHandle, Thread},
     time::Duration,
 };
 
@@ -92,6 +92,12 @@ struct Shared<J> {
     ready: Condvar,
     /// 还活着的工作线程数。只有线程本身出了 `catch_unwind` 接不住的错才会少。
     alive: AtomicUsize,
+    /// 可选的唤醒句柄：Director 线程模式下，工作线程每寄出一条回执后 `unpark` 它。
+    /// 没设（缺省）时工作线程的行为和以前完全相同。
+    ///
+    /// Optional wake handle: in Director-thread mode each worker `unpark`s it
+    /// after sending one reply. Unset (default) leaves worker behaviour identical.
+    wake: OnceLock<Thread>,
     #[cfg(feature = "pipeline-bench")]
     job_ns: std::sync::atomic::AtomicU64,
 }
@@ -132,6 +138,7 @@ impl<J: PoolJob> ComputePool<J> {
             }),
             ready: Condvar::new(),
             alive: AtomicUsize::new(0),
+            wake: OnceLock::new(),
             #[cfg(feature = "pipeline-bench")]
             job_ns: Default::default(),
         });
@@ -160,6 +167,16 @@ impl<J: PoolJob> ComputePool<J> {
             }
         }
         Ok(pool)
+    }
+
+    /// 装上唤醒句柄（Director 线程模式）。工作线程每寄出一条回执后 `unpark` 它，
+    /// 让 Director 线程不必靠超时轮询就能在回执到达时醒来。没装过就是空操作。
+    ///
+    /// Install a wake handle (Director-thread mode). After each reply a worker
+    /// `unpark`s it so the Director thread wakes on arrival without timeout
+    /// polling. A no-op when never installed.
+    pub(crate) fn set_wake(&self, thread: Thread) {
+        let _ = self.shared.wake.set(thread);
     }
 
     /// 提交一个任务。`priority` 小的先跑，同优先级按 `id` 从小到大。
@@ -296,6 +313,12 @@ fn worker<J: PoolJob>(shared: &Shared<J>, replies: &Sender<(u64, J::Reply)>) {
             .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         // 接收端没了说明池子正在 drop，回执没人要了。
         let _ = replies.send((id, reply));
+        // 回执到了就唤醒 Director 线程；没装句柄时 `get()` 为空，什么都不做。
+        // Wake the Director thread once the reply is in; with no handle this is
+        // a no-op.
+        if let Some(thread) = shared.wake.get() {
+            thread.unpark();
+        }
     }
 }
 
