@@ -45,19 +45,6 @@ pub(crate) fn suggest_nothing(
 ) {
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_server_suggestion_placeholder_returns_nothing() {
-        let mut out = Vec::new();
-        suggest_nothing(&[], "fun", &mut out);
-        assert!(out.is_empty(), "补全内容还没接，先返回空表");
-        assert_eq!(SUGGESTION, "minecraft:ask_server");
-    }
-}
-
 /// 官方 `ComponentUtils.formatList`：各项之间是 `", "`。
 ///
 /// Official `ComponentUtils.formatList`: entries are separated by `", "`.
@@ -535,5 +522,18 @@ pub(crate) fn tick_schedule(global: &mut Global, region: &mut Region) {
             schedule::Callback::Tag(name) => data.functions.tag(&name),
         };
         datapack::run_all(global, region, &functions);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_suggestion_placeholder_returns_nothing() {
+        let mut out = Vec::new();
+        suggest_nothing(&[], "fun", &mut out);
+        assert!(out.is_empty(), "补全内容还没接，先返回空表");
+        assert_eq!(SUGGESTION, "minecraft:ask_server");
     }
 }

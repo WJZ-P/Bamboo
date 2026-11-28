@@ -250,10 +250,10 @@ fn function_schedule_and_datapack_arguments_ask_the_server() {
     fn asking(graph: &CommandGraph, root: usize) -> Vec<String> {
         fn visit(graph: &CommandGraph, id: usize, out: &mut Vec<String>) {
             let node = graph.node(id);
-            if let NodeKind::Argument { name, .. } = &node.kind {
-                if node.suggestion == Some("minecraft:ask_server") {
-                    out.push(name.clone());
-                }
+            if let NodeKind::Argument { name, .. } = &node.kind
+                && node.suggestion == Some("minecraft:ask_server")
+            {
+                out.push(name.clone());
             }
             for &child in &node.children {
                 visit(graph, child, out);
