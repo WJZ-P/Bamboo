@@ -284,7 +284,7 @@ region 是一个可以整个 move 的值，必须是 `Send`（R2）。它里面�
   开关关着时不起线程、不建外发簿、池 / IO 不装唤醒句柄，行为与盘上字节不变；开着时强制
   `assemble_in_pool`。逐字节、性能与已知限制见 `docs/performance-optimizations.md` §36。
   **现状（2026-11-28，集成分支 `cb-d-integrate`）**：上面两个开关合成一个
-  `WorldConfig::director_mode = tick | thread`（缺省 `tick`，不进 `bamboo.toml`）。`thread` =
+  `WorldConfig::director_mode = tick | thread`（缺省 `tick`，`bamboo.toml` 里可设）。`thread` =
   Director 线程 + 完工组装进池，没有计算池时当作 `tick`；`assemble_in_pool` 不再单独暴露。
   `tick` 下世界线程的每刻收 / 派顺序没有变。改法 A 的子刻续派原型已删除。合成负载和真实负载
   （`genload`）下 `thread` 对 `tick` 的数字见 §38。

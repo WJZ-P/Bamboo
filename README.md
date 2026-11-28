@@ -809,7 +809,7 @@ WebView2 的渲染进程不算在内。
   随机种子（`level-seed` 为空）用 `nanoTime ^ uniquifier` 近似官方 `RandomSupport`，进程内固定，
   只和官方「空种子 = 随机」的语义一致、不逐位比较。`normal` 世界的飞行压测已实跑：生成
   不占世界线程（`tick_total` p50 0.12–1.18 ms），但默认 4 线程在 6 个飞行玩家下会积压
-  区块（backlog 峰值 436、区块延迟数秒）；计算池默认仍取核数一半夹在 1..=4（不盲目调高，
+  区块（backlog 峰值 436、区块延迟数秒）；计算池默认当时取核数一半夹在 1..=4（2026-11-28 起是 2..=8）（不盲目调高，
   内存吃紧），部署可显式加大，换上真实地物/结构后要重量，见 `docs/worldgen.md`。
   下界和末地、非空 `BlendingData` 也没做；`Beardifier` 的非空密度路径已移植并逐位对拍（见下面 Beardifier 一条），
   `structure_starts` / `structure_references` 由 `terrain` 和 `feature` 阶段按纯函数重算，
@@ -840,10 +840,11 @@ WebView2 的渲染进程不算在内。
   里，只作为和 Director 线程的对照：合成负载下空载吞吐 2.3–2.6×，但开刻晚到 p95 12–14 ms，
   35 ms 负载下超期刻比基线还多。S0 的测量脚手架（`--s0 reply|paced`、`--paced-load-us`、
   `--dump-entities`）和真实负载基准（`genload-*` 场景、`run-genload.sh`）都还在。
-- **Director 的推进方式 `director_mode = tick | thread`（实验开关，缺省 `tick`，2026-11-28 集成）**：
-  `WorldConfig::director_mode` 是 D 方案唯一的开关，**不进 `server.properties` / `bamboo.toml`，
-  正式二进制固定 `tick`**，只有 `bamboo-loadtest serve --director-mode` 和
-  `director_pipeline_bench --director-thread` 能设。`tick` 的行为和字节与没有这个开关时相同，
+- **Director 的推进方式 `director_mode = tick | thread`（缺省 `tick`，2026-11-28 集成）**：
+  `WorldConfig::director_mode` 是 D 方案唯一的开关，`bamboo.toml` 的 `director_mode`、
+  `bamboo-loadtest serve --director-mode` 和 `director_pipeline_bench --director-thread` 都能设。
+  **用户已决定「开计算池时缺省 `thread`」，但 `thread` 在真实负载下没有达到验收目标
+  （岛的一刻被自然刷怪拖到 1–2 秒，见 §38.4），所以缺省暂时仍是 `tick`，修好那一处再改。**`tick` 的行为和字节与没有这个开关时相同，
   不起线程。`thread` 起一条 Director 线程（世界线程用不到宿主的窗口里由它收回执、续派，
   世界线程收回时按序重放外发簿），同时把完工组装派进计算池；没有计算池
   （`chunk_worker_threads = 0`）时当作 `tick`。逐字节对照、合成负载和真实负载（`genload`）
@@ -854,7 +855,9 @@ WebView2 的渲染进程不算在内。
   手里那一小批（最多 8 条回执），机器过载时这段等待会到毫秒级，数字见 §38。③ 混合驱动的
   `catch_up` 段不借出宿主（第一版）。④ `SPAWN_MOBS` 规则在组装任务**派发**那一刻读取并随
   任务带走，规则切换的瞬间可能比 `tick` 早一次池往返，刷怪概率不变。⑤ D3（`features` 写
-  范围互斥）和 D4（actor）没做；是否把 `thread` 设成计算池模式的缺省待用户决定。
+  范围互斥）和 D4（派岛前不等 Director 处理完本刻的票）没做，D4 是合并之后的下一步。⑥ 计算池的
+  缺省线程数（`chunk_worker_threads = 0`、真实地形的世界）从「核数一半夹在 1..=4」改成
+  「夹在 2..=8」（用户 2026-11-28 决定），内存占用随之上升，区块内容不变。
 - **内存构成实测与结构模板压缩**（`op-memprof`，2026-11-21）：新增堆分析器
   `tools/mc-bamboo-memprof` —— 记账全局分配器按调用栈统计还活着的字节，再按归属汇总，
   另读 Windows 进程工作集、私有提交、堆与地址空间、线程栈；`run.sh` 固定种子 20261121、

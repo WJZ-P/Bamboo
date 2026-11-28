@@ -204,8 +204,8 @@ BAMBOO_PROFILE=10 ./target/release/bamboo-loadtest serve \
 `docs/performance-optimizations.md` §37）；`--director-mode tick|thread` 选 Director 的
 推进方式，`tick`（缺省）是现状，`thread` 起 Director 线程并把完工组装派进计算池（集成前的
 `subtick` 取值已随改法 A 的原型删除）。`thread` 档的剖析报告多一行 `director_recall_wait_us`
-（世界线程每次收回宿主等了多久，微秒），`tick` 档这一行样本数恒为 0。两者都不进
-`server.properties` / `bamboo.toml`，正式二进制拿不到。一键脚本是
+（世界线程每次收回宿主等了多久，微秒），`tick` 档这一行样本数恒为 0。`--scenario` 不进
+`server.properties` / `bamboo.toml`；`director_mode` 在 `bamboo.toml` 里也能设。一键脚本是
 `tools/mc-bamboo-loadtest/run-genload.sh`，汇总用 Node（`summarize-genload.js`，本机没有
 Python）。`serve` 还会每 2 秒把本进程的 `PeakWorkingSetSize` 写成 `bench rss` 日志，供基准记
 峰值内存。

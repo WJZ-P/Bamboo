@@ -90,17 +90,18 @@ const ISLAND_WAIT_SLICE: Duration = Duration::from_millis(100);
 /// Warn when an island tick has run this long, and again at this interval.
 const ISLAND_SLOW_REPORT: Duration = Duration::from_secs(10);
 
-/// 多阶段生成、又没显式配 `chunk_worker_threads` 时的默认线程数：取 CPU 核数的一半，
-/// 夹在 1..=4。真生成每区块几十毫秒，留几条线程就不至于把 20 TPS 的世界线程拖住；
-/// 上限 4 是照 31 GB 内存、同时还有别的队员在跑的机器留的余量。
+/// 多阶段生成、又没显式配 `chunk_worker_threads`（值为 0）时的默认线程数：取逻辑核数的
+/// 一半，夹在 2..=8（用户 2026-11-28 决定）。真生成每区块几十毫秒，放进计算池才不至于
+/// 把 20 TPS 的世界线程拖住。区块内容和线程数无关。
 ///
 /// Default worker threads for staged generation when `chunk_worker_threads` is
-/// unset: half the CPUs, clamped to 1..=4. Real generation costs tens of ms per
-/// chunk, so a few threads keep it off the 20 TPS world thread; the cap of 4
-/// leaves room on a machine shared with other workers.
+/// unset (0): half the logical CPUs, clamped to 2..=8 (user decision,
+/// 2026-11-28). Real generation costs tens of ms per chunk, so it belongs in
+/// the compute pool rather than on the 20 TPS world thread. Chunk content does
+/// not depend on the thread count.
 fn default_staged_worker_threads() -> usize {
     std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).clamp(1, 4))
+        .map(|n| (n.get() / 2).clamp(2, 8))
         .unwrap_or(2)
 }
 
@@ -164,7 +165,7 @@ pub struct WorldConfig {
     /// 任何行为、任何字节都和没有这个开关时相同，也不起线程。`Thread` 起一条 Director
     /// 线程：借出窗口里它拿着宿主收回执、续派，世界线程收回时按序重放外发簿；同时把
     /// 完工组装派进计算池。`Thread` 要求有计算池（`chunk_worker_threads ≥ 1`），没有池时
-    /// 当作 `Tick`。不进 `server.properties` / `bamboo.toml`。
+    /// 当作 `Tick`。`bamboo.toml` 的 `director_mode`。
     ///
     /// How the Director advances (experimental switch, default
     /// [`DirectorMode::Tick`]). `Tick` is the existing behaviour: nothing
@@ -173,7 +174,7 @@ pub struct WorldConfig {
     /// replies and dispatching, with the world thread replaying the outbound
     /// ledger in order on recall; it also moves final assembly into the compute
     /// pool. `Thread` needs a compute pool (`chunk_worker_threads ≥ 1`) and
-    /// counts as `Tick` without one. Not a `server.properties` / `bamboo.toml` key.
+    /// counts as `Tick` without one. The `director_mode` key of `bamboo.toml`.
     pub director_mode: DirectorMode,
     /// 岛的 tick 线程数（岛的实施计划第 6 节第 7 步）。0 = 齐步：岛在世界线程上内联跑，
     /// 精确模式，逐位一致；≥ 1 = 分离：岛的一刻在这么多条 tick 线程上跑，和主控的

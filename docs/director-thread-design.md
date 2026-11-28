@@ -356,5 +356,11 @@ D0 和 D1 互不碰同一个文件，可以同时做；D2 依赖 D1（否则锁�
   用真实的 `World::tick` 覆盖「借出窗口里判死」和「借出窗口里收到关服」；混合驱动下
   `chunks_delivered` 改按岛交回时的信箱计数算，收回等待记进打报告的剖析器。`thread` 在
   真实负载（`genload`，单岛分离 / 多岛混合两组）下的第一份数字和收回等待表见
-  `docs/performance-optimizations.md` §38。其余 6 点（D4 栅栏、缺省值、配置项、`SPAWN_MOBS`
-  读取时刻、D3、验收目标）仍待用户回复；D3、D4 没开工。
+  `docs/performance-optimizations.md` §38。
+- 2026-11-28（用户对其余几点的决定，`prompts/user-decisions-1128.md` 第 4–7、9、10 条）：D4 派岛前
+  不等 Director 处理完本刻的票；开计算池时缺省 `thread`；`bamboo.toml` 暴露 `director_mode`；
+  `spawn_mobs` 在派发时读；验收目标是三档负载下吞吐不低于 A、35 ms 档超时刻不多于基线；
+  `chunk_worker_threads` 缺省取逻辑核数一半夹在 2..=8。集成分支做了其中的配置项和线程数缺省；
+  **「缺省 `thread`」没有做**：真实负载下 `thread` 把岛的一刻拖到 1–2 秒（自然刷怪按新交付的区块
+  现算结构刷怪索引，§38.4），三档都是 100% 的刻超过 50 ms，不满足验收目标。先修这一处，
+  再量一遍，再改缺省；D4 排在集成合并之后。D3 没开工。

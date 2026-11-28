@@ -577,7 +577,7 @@ terrain 的纯函数已经接进游戏（`mc-bamboo-game/src/worldgen.rs` +
   `generate-structures` 解析成 `WorldGenConfig`（`world_options.rs`，种子按官方
   `WorldOptions.parseSeed`），新世界默认 `normal`；`World::build` 用
   `PipelineKind::Staged`、把 `WorldState.seed` 设成配置种子、并默认起一个小计算池
-  （`chunk_worker_threads` 未配时取核数一半、夹在 1..=4），让几十毫秒的地形生成
+  （`chunk_worker_threads` 未配时取核数一半、夹在 2..=8；2026-11-28 之前是 1..=4），让几十毫秒的地形生成
   不占住 20 TPS 的世界线程。自定义或启用结构的 flat 也走 `Staged`。只有关闭结构的默认 flat 保留一步模板。
 * 十个 `ChunkStatus` 阶段是纯函数 `(阶段, 位置, 配置) → RegionColumn`：
   `structure_starts` / `structure_references` 现在按纯函数重算起点和引用（见文末

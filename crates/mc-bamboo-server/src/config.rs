@@ -27,15 +27,14 @@ pub enum ForwardingMode {
 
 /// Director 的推进方式（实验开关）：`tick`（缺省，现状）或 `thread`（Director 线程 +
 /// 完工组装进计算池）。枚举本体和解析在 `mc-bamboo-game`（[`WorldConfig::director_mode`]
-/// 直接用它）。正式二进制 `bamboo` 拿不到这个开关，只有
-/// `bamboo-loadtest serve --director-mode` 能设。
+/// 直接用它）。`bamboo.toml` 的 `director_mode` 和
+/// `bamboo-loadtest serve --director-mode` 都能设。
 ///
 /// How the Director advances (experimental switch): `tick` (default, the
 /// existing behaviour) or `thread` (Director thread plus in-pool final
 /// assembly). The enum and its parser live in `mc-bamboo-game`
-/// ([`WorldConfig::director_mode`] uses it directly). The production `bamboo`
-/// binary never sees the switch; only `bamboo-loadtest serve --director-mode`
-/// sets it.
+/// ([`WorldConfig::director_mode`] uses it directly). Set by `director_mode` in
+/// `bamboo.toml` or by `bamboo-loadtest serve --director-mode`.
 ///
 /// [`WorldConfig::director_mode`]: mc_bamboo_game::WorldConfig::director_mode
 pub use mc_bamboo_game::DirectorMode;
@@ -203,15 +202,11 @@ pub struct ServerConfig {
     /// built from `server.properties`); disabled for embedded use (tests, oracle, load
     /// tests, the desktop GUI) so they do not read the process stdin.
     pub console_enabled: bool,
-    /// Director 的推进方式（实验，`tick` | `thread`）。不进 `server.properties` /
-    /// `bamboo.toml`，正式二进制固定为缺省 `tick`；只有
-    /// `bamboo-loadtest serve --director-mode` 会设它。
+    /// Director 的推进方式（`tick` | `thread`，缺省 `tick`）：`bamboo.toml` 的
+    /// `director_mode`。
     ///
-    /// How the Director advances (experimental, `tick` | `thread`). Not in
-    /// `server.properties` / `bamboo.toml`; the production binary always keeps
-    /// the default `tick`, and only `bamboo-loadtest serve --director-mode`
-    /// sets it.
-    #[doc(hidden)]
+    /// How the Director advances (`tick` | `thread`, default `tick`): the
+    /// `director_mode` key of `bamboo.toml`.
     pub director_mode: DirectorMode,
 }
 

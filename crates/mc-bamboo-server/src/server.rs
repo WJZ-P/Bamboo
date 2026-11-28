@@ -587,11 +587,9 @@ fn world_config(config: &ServerConfig) -> WorldConfig {
         worldgen_cache: config.worldgen_cache,
         spawn_per_player_cap: config.spawn_per_player_cap,
         mail_budget: config.mail_budget,
-        // `director_mode` 的实验开关只经 `bamboo-loadtest serve --director-mode` 进来；
-        // 缺省 `tick` 时行为与没有这个开关时逐字节一致。
-        // The experimental `director_mode` switch is reachable only through
-        // `bamboo-loadtest serve --director-mode`; the default `tick` is
-        // byte-identical to not having the switch.
+        // `bamboo.toml` 的 `director_mode`；缺省 `tick` 时行为与没有这个开关时逐字节一致。
+        // `director_mode` from `bamboo.toml`; the default `tick` is byte-identical
+        // to not having the switch.
         director_mode: config.director_mode,
         island_threads: config.island_threads,
         islands: config.islands,
