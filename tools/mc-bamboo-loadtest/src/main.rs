@@ -87,19 +87,23 @@ fn spawn_rss_logger() {
     };
     std::thread::Builder::new()
         .name("bamboo-rss".to_owned())
-        .spawn(|| loop {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let mut counters = PROCESS_MEMORY_COUNTERS::default();
-            let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-            // 当前进程的伪句柄无需释放。
-            // The current process pseudo-handle needs no closing.
-            if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size) } != 0 {
-                let mb = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
-                info!(
-                    "bench rss peak_mb={:.1} cur_mb={:.1}",
-                    mb(counters.PeakWorkingSetSize),
-                    mb(counters.WorkingSetSize)
-                );
+        .spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let mut counters = PROCESS_MEMORY_COUNTERS::default();
+                let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+                // 当前进程的伪句柄无需释放。
+                // The current process pseudo-handle needs no closing.
+                if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size) }
+                    != 0
+                {
+                    let mb = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+                    info!(
+                        "bench rss peak_mb={:.1} cur_mb={:.1}",
+                        mb(counters.PeakWorkingSetSize),
+                        mb(counters.WorkingSetSize)
+                    );
+                }
             }
         })
         .expect("rss logger thread");

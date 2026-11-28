@@ -323,3 +323,6 @@ D0 和 D1 互不碰同一个文件，可以同时做；D2 依赖 D1（否则锁�
 ## 10. 现状
 
 - 2026-11-28：设计稿；没有代码。D0、D1 的任务已派出（分支 `cb-d-loadbench`、`cb-d-assemble`）。
+- 2026-11-28：D0 在 `cb-d-loadbench` 落地——`World::run` 用缺省关闭的 `director_mode` 接入改法 A，
+  `genload-*` 真实刻负载 + 持续生成场景、`run-genload.sh` + Node 汇总与实测表见
+  `docs/performance-optimizations.md` §34；`thread` 值尚未实现。

@@ -198,6 +198,16 @@ BAMBOO_PROFILE=10 ./target/release/bamboo-loadtest serve \
 "loadtest server is listening"、玩家名前缀是 `Bot`。游戏逻辑、tick 顺序和网络参数
 都没改。
 
+（2026-11-28 按 D0 更新）`serve` 另有两个实验开关：`--scenario <名字>` 在服务端进程里搭
+重负载场景（`spread-*` / `big-*` / `normal-*` 及新增的 `genload-none` / `genload-mid` /
+`genload-heavy`：真实地形 + 红石机器 + 生物 + 飞行假玩家持续生成，见第 12 节、
+`docs/performance-optimizations.md` §34）；`--director-mode tick|subtick` 选 Director 调度
+模式，`tick`（缺省）与 main 逐字节一致，`subtick` 是改法 A。两者都不进
+`server.properties` / `bamboo.toml`，正式二进制拿不到。一键脚本是
+`tools/mc-bamboo-loadtest/run-genload.sh`，汇总用 Node（`summarize-genload.js`，本机没有
+Python）。`serve` 还会每 2 秒把本进程的 `PeakWorkingSetSize` 写成 `bench rss` 日志，供基准记
+峰值内存。
+
 （2026-11-14 按实现更新：`tools/mc-bamboo-loadtest/src/main.rs` 的 `serve`、
 `tools/mc-bamboo-loadtest/run-baseline.sh` 的 `WORLD_DIR` / `CHUNK_THREADS`、本文第 11 节；合并提交 `7bc6422`、`021a26f`、`082a7c9`）
 
@@ -1066,6 +1076,14 @@ c、d 两组交替跑。
 | `big-16` / `big-64` | 16 / 64 | 网格间距 24 格，机器连成一片（对照组，分不出单元） | 1 人站立 | 超平坦 |
 | `spread-16-players` | 16 | 同 `spread-16` | 50 人出生点附近游走 | 超平坦 |
 | `normal-20-walk` / `normal-20-fly` / `normal-50-walk` / `normal-50-fly` | 0 | — | 20 / 50 人走或飞，`spread` 布局 | `level-type=normal`，固定种子 `20261116` |
+| `genload-none` / `genload-mid` / `genload-heavy`（2026-11-28，D0） | 0 / 9 / 18 | 普通地形上先铺一块石头平台再摆九台机器（紧凑网格），另用 `/summon` 放 0 / 150 / 700 只有 AI 的生物 | 20 人 `fly` + `spread`，一直飞进没生成过的地形 | `level-type=normal`，固定种子 `20261116` |
+
+`genload-*` 是「真实刻负载 + 持续生成」场景：先按 `normal-*` 的做法强制生成出生点 21×21 个
+真实地形区块、打出 `bench scenario ready` 再放人，之后飞行假玩家持续触发新区块生成。三档的
+机器 / 生物数由站着不动时的整刻 p50 校准（≈10 / ≈35 ms 目标，实测见
+`docs/performance-optimizations.md` §34）。它和 `normal-20-fly` 共用飞行假玩家；D0 顺带修了
+飞行高度（原来固定 `-52`，normal 地形地表约 y=70，会被「moved too quickly」拉回、走不出
+出生区）。一键脚本 `run-genload.sh` 用 `--director-mode` 交替跑 `tick` / `subtick`。
 
 整片区域通过正式的 `TicketOp::Forced` 票加载（不是无限超平坦退化模式）：分散场景
 加载 441 / 921 / 2745 个区块，连片场景 441 / 569 个，机器之间的区块也加载着，

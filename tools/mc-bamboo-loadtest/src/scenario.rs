@@ -328,9 +328,7 @@ impl ScenarioKind {
             }
             // 20 名飞行假玩家一直飞进没生成过的地形，和 normal-20-fly 相同。
             // 20 flying bots always heading into ungenerated terrain, same as normal-20-fly.
-            Self::GenloadNone | Self::GenloadMid | Self::GenloadHeavy => {
-                (20, "fly", "spread", 60)
-            }
+            Self::GenloadNone | Self::GenloadMid | Self::GenloadHeavy => (20, "fly", "spread", 60),
             Self::Islands1
             | Self::Islands2
             | Self::Islands4

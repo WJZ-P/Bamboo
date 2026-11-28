@@ -789,16 +789,22 @@ WebView2 的渲染进程不算在内。
   三轮数据和优化优先级见 [S0 世界线程实测](docs/performance-optimizations.md#32-s0-世界线程实测区分做事空队列与-50-ms-派活节奏2026-11-27)。
   只量单岛齐步、无网络/存档负载；默认构建不含插桩，也没改游戏行为。
 - **区块流水线 S4 调度粒度（原型，缺省关，2026-11-28）**：`WorldConfig::s4_subtick_dispatch`
-  缺省 `false`，只给 `director_pipeline_bench --s0 reply|paced --s4` 用；开着时基准驱动在整刻
-  之间的空闲窗口里收计算回执并续派下一波依赖任务，正式模拟仍按 tick 落地。**没改默认行为、
-  没合入 `World::run`、不是 `bamboo.toml` 用户项**（`mc-bamboo-server` 固定写 `false`）。
-  1/4/8/12 线程、Reply / Paced、开 / 关的交付方块、光照和生成期实体 NBT 逐字节一致；
-  空负载基准上 Paced 吞吐配对中位为关开关的 2.32–2.57×。设计与实测见
-  [§33 S4 调度粒度设计](docs/performance-optimizations.md#33-s4-调度粒度设计2026-11-28分支-cx-s4)。
-  **已知限制**：仅量单岛齐步、无玩家 / 在线存档的生成负载；开启时 `flush_mail` 可在整刻
-  之外交付，长批次不抢占；§33.8 量了合成负载下的逐刻超期，未量真实服务端负载。
-  实体对照仅覆盖小样本的持久化字节，不含运行时模拟。
-  交付时机、正式节拍循环是否接入、是否做成用户开关均待拍板（§33.7）。
+  缺省 `false`，给 `director_pipeline_bench --s0 reply|paced --s4` 用；开着时在整刻之间的空闲
+  窗口里收计算回执并续派下一波依赖任务，正式模拟仍按 tick 落地。**没改默认行为**：D0（分支
+  `cb-d-loadbench`）把它接到 `World::run` 的缺省关闭实验开关 `director_mode`，`tick` 缺省与
+  main 逐字节一致、`subtick` = 改法 A；只由 `bamboo-loadtest serve --director-mode` 能设，
+  **不进 `server.properties` / `bamboo.toml`，正式二进制固定 `tick`**（`mc-bamboo-server` 把
+  `director_mode` 映射到 `s4_subtick_dispatch`）。1/4/8/12 线程、Reply / Paced、开 / 关的交付
+  方块、光照和生成期实体 NBT 逐字节一致；空负载基准上 Paced 吞吐配对中位为关开关的
+  2.32–2.57×。设计与实测见
+  [§33 设计](docs/performance-optimizations.md#33-s4-调度粒度设计2026-11-28分支-cx-s4)、
+  [§34 真实负载基准](docs/performance-optimizations.md#34-d0-真实刻负载下的区块生成基准2026-11-28分支-cb-d-loadbench)。
+  **已知限制**：§33 仅量单岛齐步、无玩家 / 在线存档的生成负载；`flush_mail` 可在整刻之外
+  交付，长批次不抢占；实体对照仅覆盖小样本的持久化字节，不含运行时模拟；§33.8 是合成负载。
+  §34 补了真实刻负载（红石 / 生物 / 飞行假玩家持续生成）：该场景在 `mid` / `heavy` 档已进入
+  过载、逐轮吞吐比波动大，多岛混合驱动下 `chunks_delivered` 会漏记落在岛线程的交付，
+  池子空队列等活比例因 `Server::run` 独占 `World` 未打出（详见 §34.6）。交付时机、
+  是否做成用户开关仍待拍板（§33.7）。
 - **内存构成实测与结构模板压缩**（`op-memprof`，2026-11-21）：新增堆分析器
   `tools/mc-bamboo-memprof` —— 记账全局分配器按调用栈统计还活着的字节，再按归属汇总，
   另读 Windows 进程工作集、私有提交、堆与地址空间、线程栈；`run.sh` 固定种子 20261121、

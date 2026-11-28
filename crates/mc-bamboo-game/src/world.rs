@@ -1113,7 +1113,9 @@ impl World {
             // its own and `wait_until` runs as before. `tick` skips this whole
             // block, adding no extra call.
             if subtick {
-                let window = schedule.deadline().saturating_duration_since(Instant::now());
+                let window = schedule
+                    .deadline()
+                    .saturating_duration_since(Instant::now());
                 let usable = window.saturating_sub(margin);
                 if !usable.is_zero() {
                     let (rounds, blocked) = self.s4_subtick_dispatch(usable);

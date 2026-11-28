@@ -1486,7 +1486,11 @@ impl Profiler {
         );
         // D0：`tick_total > 50 ms` 的刻数；占比 = 本数 / 报告头的刻数。
         // D0: count of ticks with `tick_total > 50 ms`; fraction = this / header ticks.
-        let _ = writeln!(out, "  {:<24} total={:<8} unit=ticks", "ticks_over_50ms", self.ticks_over_50ms);
+        let _ = writeln!(
+            out,
+            "  {:<24} total={:<8} unit=ticks",
+            "ticks_over_50ms", self.ticks_over_50ms
+        );
         if let Some(stats) = &self.partition {
             out.push_str(&stats.borrow().report());
         }
@@ -1547,9 +1551,7 @@ impl Profiler {
         self.skipped_catch_ups = self
             .skipped_catch_ups
             .saturating_add(other.skipped_catch_ups);
-        self.ticks_over_50ms = self
-            .ticks_over_50ms
-            .saturating_add(other.ticks_over_50ms);
+        self.ticks_over_50ms = self.ticks_over_50ms.saturating_add(other.ticks_over_50ms);
         self.ticks = self.ticks.saturating_add(other.ticks);
     }
 
