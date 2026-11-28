@@ -651,3 +651,62 @@ fn a_director_thread_panic_shuts_the_world_down() {
         "a Director-thread panic must end the world loop"
     );
 }
+
+/// panic 发生在刻内的等岛窗口（W2）后，这一刻收尾、`World::run` 在刻间（W1）
+/// 又借出一次：失败检查在下一刻开头，若 `lend` 不看失败标志，真宿主会进
+/// `Offered` 却没有线程来取，`recall` 在 `Condvar` 上等不到 `Returned` 永久卡死。
+/// 修复后线程已退出时 `lend` 不借、`recall` 直接取回，宿主还是真的、关服照常。
+///
+/// After a panic in the in-tick island-wait window (W2), the world thread
+/// lends again between ticks (W1) before the next tick checks `failed()`. If
+/// `lend` ignored the dead thread, the real host would sit in `Offered` with
+/// no taker and `recall` would wait forever on the `Condvar`. Fixed: a failed
+/// / finished thread is not lent to, and `recall` takes an offered host back
+/// directly; the real host stays in place and shutdown still works.
+#[test]
+fn a_second_lend_after_a_director_panic_returns_the_real_host() {
+    let tmp = TempWorld::new("dt-panic-relend");
+    let mut server = Harness::new_loaded_with_save_threads_drive_and_director(
+        2,
+        &tmp.0,
+        4,
+        IslandDrive::Lockstep,
+    );
+    // W2 式：借出 → 注入的 panic → 收回（这次能收回，宿主已归还）。
+    // W2: lend -> injected panic -> recall (works; the thread returned the host).
+    server.world.master.host.set_director_panic_inject();
+    server.world.lend_director();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !server.world.director_failed() {
+        assert!(
+            Instant::now() < deadline,
+            "the Director thread did not panic in time"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    server.world.recall_director();
+    assert!(
+        !server.world.master.host.is_placeholder(),
+        "the W2 recall must hand back the real host"
+    );
+
+    // W1 式刻间再借：线程已经退出。修复前这一步把真宿主换走放进 Offered，
+    // 随后的 recall 会在 Condvar 上永久卡死；修复后 lend 不借、recall 是空操作。
+    // W1 relend: the thread has already exited. Before the fix this swapped
+    // the real host away into Offered and the recall hung forever on the
+    // Condvar; after the fix lend does nothing and recall is a no-op.
+    server.world.lend_director();
+    assert!(
+        !server.world.master.host.is_placeholder(),
+        "a dead Director thread must not be lent the host (recall would deadlock)"
+    );
+    server.world.recall_director();
+    assert!(
+        !server.world.master.host.is_placeholder(),
+        "the real host is still in place after the second lend/recall"
+    );
+    assert!(
+        server.world.tick().is_break(),
+        "the world still shuts down via R12 after the panic"
+    );
+}

@@ -233,14 +233,33 @@ impl DirectorRuntime {
         })
     }
 
+    /// Director 线程已经失败或退出。此时再借出会让宿主停在 `Offered` 没人取，
+    /// 收回在 `Condvar` 上等不到 `Returned`。
+    /// The Director thread failed or exited. Lending again would leave the host
+    /// in `Offered` with no taker, and recall would never see `Returned`.
+    fn thread_gone(&self) -> bool {
+        self.handoff.failed.load(Ordering::SeqCst)
+            || self.join.as_ref().is_some_and(|join| join.is_finished())
+    }
+
     /// 借出：和占位宿主交换指针，把真宿主放进交接槽，清收回标志并唤醒 Director 线程。
-    /// 开关关着时（`World` 里没有控制器）整个方法不会被调用。
+    /// 线程已失败 / 退出时不借（`recall` 会卡死），开关关着时整个方法不会被调用。
     ///
     /// Lend: swap pointers with the placeholder, put the real host in the slot,
-    /// clear recall and wake the Director thread. Not called when the switch is
-    /// off (no controller on `World`).
+    /// clear recall and wake the Director thread. Do not lend when the thread
+    /// already failed / exited (recall would deadlock). Not called with the
+    /// switch off (no controller on `World`).
     pub(crate) fn lend(&mut self, master_host: &mut Box<DirectorHost>) {
         debug_assert!(!self.lent, "the Director host is already lent");
+        // 线程没了还借出：真宿主进 Offered 没有线程来取，下一刻的 recall 会
+        // 永久等 Condvar。这一刻收尾后 World::run 刻间还会借一次（失败检查在
+        // 下一刻开头），panic 落在 W2 窗口时正好走这条路径。
+        // Lending to a dead thread leaves the host in Offered with no taker and
+        // the next recall hangs on the Condvar. After a W2 panic the inter-tick
+        // lend still runs before the next tick checks failed().
+        if self.thread_gone() {
+            return;
+        }
         self.handoff.recall.store(false, Ordering::SeqCst);
         std::mem::swap(
             master_host,
@@ -267,16 +286,31 @@ impl DirectorRuntime {
         self.handoff.unpark_director();
         let host = {
             let mut guard = self.handoff.lock();
-            while !matches!(*guard, Slot::Returned(_)) {
+            loop {
+                // 正常归还：Director 线程把宿主放回 `Returned` 后 `notify_all`。
+                // Normal return: the Director thread put it back as `Returned`.
+                if matches!(*guard, Slot::Returned(_)) {
+                    match std::mem::replace(&mut *guard, Slot::Idle) {
+                        Slot::Returned(host) => break host,
+                        _ => unreachable!("just matched Returned"),
+                    }
+                }
+                // 线程已退出、宿主还停在 `Offered`（没被取走）：直接取回，不能等
+                // `Condvar`——没有线程会再归还 / notify。借出之后线程才退出的路径。
+                // The thread is gone and the host is still `Offered` (never
+                // taken): take it back directly; no thread will notify the
+                // Condvar. Happens when the thread exits after a lend.
+                if self.thread_gone() && matches!(*guard, Slot::Offered(_)) {
+                    match std::mem::replace(&mut *guard, Slot::Idle) {
+                        Slot::Offered(host) => break host,
+                        _ => unreachable!("just matched Offered"),
+                    }
+                }
                 guard = self
                     .handoff
                     .returned
                     .wait(guard)
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-            }
-            match std::mem::replace(&mut *guard, Slot::Idle) {
-                Slot::Returned(host) => host,
-                _ => unreachable!("condvar waited for Returned"),
             }
         };
         let waited = started.elapsed();
@@ -329,5 +363,49 @@ impl DirectorRuntime {
     /// Whether the Director thread panicked (world thread shuts down via R12).
     pub(crate) fn failed(&self) -> bool {
         self.handoff.failed.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use mc_bamboo_world::director::DirectorConfig;
+
+    use super::*;
+
+    /// 线程已退出、宿主还留在 `Offered`（没被取走）时，`recall` 不能等
+    /// `Condvar`——没有线程会再归还 / notify。修复前会永久卡死；用一个带超时的
+    /// 线程证明 `recall` 立刻返回并把真宿主换回来。
+    ///
+    /// With the thread gone and the host still `Offered` (never taken), `recall`
+    /// must not wait on the `Condvar`: no thread will return / notify again.
+    /// Before the fix this hung forever; a timeout-bounded thread proves
+    /// `recall` returns at once and swaps the real host back.
+    #[test]
+    fn recall_takes_an_offered_host_when_the_thread_is_gone() {
+        let handoff = Arc::new(Handoff::new());
+        handoff.failed.store(true, Ordering::SeqCst);
+        // 真宿主进 Offered，没有线程来取。
+        // A real host sits in Offered with no taker.
+        *handoff.lock() = Slot::Offered(Box::new(DirectorHost::new(DirectorConfig::default())));
+        let mut runtime = DirectorRuntime {
+            handoff: Arc::clone(&handoff),
+            placeholder: Some(Box::new(DirectorHost::placeholder())),
+            join: None,
+            lent: true,
+        };
+        let mut master_host = Box::new(DirectorHost::placeholder());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let waited = runtime.recall(&mut master_host);
+            let _ = tx.send((master_host.is_placeholder(), runtime.lent, waited));
+        });
+        let (is_placeholder, lent, _waited) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("recall must not wait on the Condvar when the thread is gone");
+        assert!(!is_placeholder, "the offered real host was taken back");
+        assert!(!lent, "the runtime is no longer lent");
+        assert!(matches!(*handoff.lock(), Slot::Idle));
     }
 }

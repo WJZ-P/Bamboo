@@ -548,6 +548,14 @@ impl DirectorHost {
         );
     }
 
+    /// 测试专用：手里这份是不是占位宿主（独占交接收回后应该是真宿主）。
+    /// Test-only: whether this is the placeholder host (after a recall it must
+    /// be the real host).
+    #[cfg(test)]
+    pub(crate) fn is_placeholder(&self) -> bool {
+        self.is_placeholder
+    }
+
     /// 世界线程每次进入宿主前把外发簿按序重放：逐条做 `pump` 里原来对
     /// `Effect::ToRegion` 做的事（`note_owner` + `region_message`）。这样世界侧
     /// 看到的和「这些回执都在这次调用开头才到」一样，外发簿里的记录总排在
