@@ -2272,7 +2272,28 @@ impl DirectorHost {
                     // 停放盒子的生成阶段跟着存档元数据走；没有读盘元数据时是 Full。
                     // A parked box carries its persisted stage in archive metadata.
                     let status = column.chunk_column().chunk().archive().status;
-                    self.restore_decoded_stage(pos, status, &column, None);
+                    // 非 full 的停放盒子带着上层内容（方块实体 / 计划刻 / 实体）。
+                    // 把盒子重新打包成读盘字节，让 restore_decoded_stage 把上层
+                    // 内容填回 disk_upper_bytes，完工组装的 adopt_upper_content
+                    // 才不会在重建方块层时丢掉它。Full 的盒子不需要续跑，跳过。
+                    // A non-full parked box carries upper-layer content (block
+                    // entities / scheduled ticks / entities). Re-pack it as disk
+                    // bytes so restore_decoded_stage refills disk_upper_bytes and
+                    // the final assembly's adopt_upper_content does not lose it
+                    // when rebuilding the block layer. A Full box is finished and
+                    // needs no resume, so skip the re-pack.
+                    let restored = if status == ChunkStatus::Full {
+                        None
+                    } else {
+                        match encode_column(pos, &column) {
+                            Ok(packed) => Some(packed.pack()),
+                            Err(error) => {
+                                tracing::warn!(%error, "could not re-pack a parked non-full column");
+                                None
+                            }
+                        }
+                    };
+                    self.restore_decoded_stage(pos, status, &column, restored.as_deref());
                     TaskResult::Decoded { column, status }
                 } else if self.io.is_some() {
                     // 官方 `ChunkMap.scheduleChunkLoad` 没有「盘上有就异步、盘上没有就
@@ -4324,5 +4345,239 @@ mod tests {
             let on = run(true);
             assert_eq!(off, on, "status={status:?}：开关开 / 关的组装结果字节不同");
         }
+    }
+
+    /// 带方块实体的非 `full` 读盘盒子，以及它的读盘容器字节。
+    /// `set_block` 放一个熔炉会在方块层登记方块实体；`encode`/`decode` 往返后
+    /// `install_block_entities` 把它复原成活方块实体，完工时 `adopt_upper_content`
+    /// 再装回。这是停放表续跑丢上层内容这条路径要保住的东西。
+    ///
+    /// A non-`full` disk column carrying a block entity, plus its packed disk
+    /// bytes. `set_block` with a furnace registers a block entity in the block
+    /// layer; the codec round trip restores it as a live block entity that
+    /// `adopt_upper_content` re-installs at completion. This is exactly what
+    /// the parked-box resume path must not lose.
+    fn disk_resume_column_with_block_entity(
+        pos: ChunkPos,
+        status: ChunkStatus,
+    ) -> (Box<RegionColumn>, Vec<u8>) {
+        use mc_bamboo_data::blocks;
+
+        use crate::chunk_codec::{ChunkCodec, InlineCodec};
+        let mut column = RegionColumn::from_template();
+        column
+            .column_mut()
+            .chunk_mut()
+            .set_block(3, -60, 5, blocks::GLOWSTONE);
+        column
+            .column_mut()
+            .chunk_mut()
+            .set_block(6, -60, 9, blocks::FURNACE);
+        let mut archive = column.chunk_column().chunk().archive().clone();
+        archive.status = status;
+        column.set_archive(archive);
+        let packed = InlineCodec
+            .encode(pos, &column)
+            .expect("encode a disk column")
+            .pack();
+        // 前提：这份盘上字节确实能读回方块实体，否则下面的断言测不到东西。
+        // Precondition: the disk bytes really restore a block entity, so the
+        // assertions below measure the resume path and not the codec.
+        let decoded = decode_packed(pos, &packed).expect("decode the disk column");
+        assert_eq!(
+            decoded.column.parts().block_entities.entities().len(),
+            1,
+            "the furnace block entity survives an encode/decode round trip"
+        );
+        (Box::new(column), packed)
+    }
+
+    /// 把一条「取消后带回盒子」的回执交给 `compute_event`，让 Director 把没人
+    /// 认领的盒子停放；再用 `Task::Read` 命中停放表续跑到组装，返回完工柱子。
+    /// `assemble_in_pool` 关着，让续跑的组装当场回执，不依赖线程时序。
+    ///
+    /// Hand a "cancelled, box handed back" reply to `compute_event`, let the
+    /// Director park the orphan box, then resume through `Task::Read` hitting
+    /// the parking table and assemble, returning the finished column. The
+    /// switch is off so the resumed assembly replies inline, with no thread
+    /// timing in the test.
+    fn resume_parked_box_via_read(status: ChunkStatus, reply: ChunkReply) -> Box<RegionColumn> {
+        use mc_bamboo_data::blocks;
+
+        let pos = ORIGIN;
+        let mut host = assemble_host(false);
+        let mut island = bare_island();
+        // 取消的回执变成 `TaskResult::Assembled`，Director 没有在途任务认领它，
+        // 于是按孤儿把非原样盒子停放（park_orphan）。
+        // The cancelled reply becomes `TaskResult::Assembled`; the Director has
+        // no in-flight task for it, so it parks the non-pristine box as an orphan.
+        let event = host.compute_event(99, reply);
+        host.pump(&mut IslandAccess::Lent(&mut island), vec![event]);
+        assert!(host.parking.contains(pos), "the orphan box is parked");
+
+        // 票回来后 `Task::Read` 命中停放表：这里必须重新填回 `disk_upper_bytes`。
+        // When the ticket returns, `Task::Read` hits the parking table: this
+        // must refill `disk_upper_bytes` for a non-full parked box.
+        let read = host
+            .run_task(0, 0, Task::Read { pos })
+            .expect("a parked box answers synchronously");
+        let Event::TaskDone {
+            result:
+                TaskResult::Decoded {
+                    column,
+                    status: got,
+                },
+            ..
+        } = read
+        else {
+            panic!("expected a Decoded result from the parked box");
+        };
+        assert_eq!(got, status);
+        assert!(
+            host.disk_upper_bytes.contains_key(&pos),
+            "a non-full parked box must refill disk_upper_bytes so upper-layer content survives"
+        );
+
+        // 续跑到组装：加一条空增量，让 `disk_after_features` 走「合并 + 重建方块层」
+        // 的分支（和 seed_resume_tables 一样），也就是会丢上层内容的那条路。
+        // Resume to assembly: one empty delta forces the `disk_after_features`
+        // "merge + rebuild blocks" branch (as in seed_resume_tables), the one
+        // that would otherwise drop the upper-layer content.
+        host.feature_deltas.insert(pos, Vec::new());
+        let assembled = host
+            .run_task(1, 0, Task::Assemble { pos, column })
+            .expect("inline assembly replies at once");
+        let finished = take_assembled(vec![assembled]);
+        // 方块层在完工时重建，熔炉方块本身要还在。
+        // The block layer is rebuilt at completion; the furnace block stays.
+        assert_eq!(
+            finished.chunk_column().chunk().block(6, -60, 9),
+            blocks::FURNACE,
+            "the rebuilt block layer keeps the furnace block"
+        );
+        finished
+    }
+
+    /// 盘上非 `full` 的区块在组装被取消、原盒子停放后，票回来命中停放表续跑到
+    /// 组装，方块实体必须在完工柱子里还在（评审第 3 条的停放表路径）。
+    ///
+    /// A cancelled assembly parks a non-full disk box; when the ticket returns
+    /// and the resume runs through the parking table, the block entity must
+    /// survive into the finished column (review item 3, parking-table path).
+    #[test]
+    fn a_cancelled_assemble_parked_box_keeps_block_entities_when_read_resumes() {
+        let pos = ORIGIN;
+        let (column, _packed) = disk_resume_column_with_block_entity(pos, ChunkStatus::Features);
+        // 还没开始跑就被取消的组装：`ChunkWork::Assemble::cancelled()` 把原盒子
+        // 随 `Cancelled` 回执带回。
+        // An assembly cancelled before it starts: `ChunkWork::Assemble::cancelled`
+        // hands the original box back in a `Cancelled` reply.
+        let reply = ChunkReply {
+            pos,
+            generation: 0,
+            outcome: ChunkOutcome::Cancelled {
+                column: Some(column),
+            },
+        };
+        let finished = resume_parked_box_via_read(ChunkStatus::Features, reply);
+        assert_eq!(
+            finished.parts().block_entities.entities().len(),
+            1,
+            "the block entity must survive the cancel → park → read → assemble path"
+        );
+    }
+
+    /// 取消的 `Generate` 也把读盘盒子带回并停放（评审第 3 条）。换个盘上阶段
+    /// 覆盖 `Light` 分支，断言完工柱子仍带着方块实体。
+    ///
+    /// A cancelled `Generate` also hands the disk box back and parks it (review
+    /// item 3). Uses a different on-disk stage (Light) and asserts the block
+    /// entity still survives.
+    #[test]
+    fn a_cancelled_generate_parked_box_keeps_block_entities_when_read_resumes() {
+        let pos = ORIGIN;
+        let (column, _packed) = disk_resume_column_with_block_entity(pos, ChunkStatus::Light);
+        // `ChunkWork::Generate::cancelled()` 把半成品（这里是读盘盒子）随
+        // `Cancelled` 回执带回，Director 同样按孤儿停放。
+        // `ChunkWork::Generate::cancelled()` hands the half-built box (here the
+        // disk box) back in a `Cancelled` reply; the Director parks it as an
+        // orphan the same way.
+        let reply = ChunkReply {
+            pos,
+            generation: 0,
+            outcome: ChunkOutcome::Cancelled {
+                column: Some(column),
+            },
+        };
+        let finished = resume_parked_box_via_read(ChunkStatus::Light, reply);
+        assert_eq!(
+            finished.parts().block_entities.entities().len(),
+            1,
+            "a cancelled Generate's parked box must not lose its block entity"
+        );
+    }
+
+    /// 组装任务已经交给计算池之后被取消（取消标记在 `cancelled_compute` 里）：
+    /// 不依赖线程时序，直接造一条回执喂给 `compute_event`，断言恰好一次回执、
+    /// 取消标记被消费、7 张表没有残留。
+    ///
+    /// An assemble task cancelled after it was handed to the compute pool (its
+    /// id sits in `cancelled_compute`): without depending on thread timing, feed
+    /// a reply straight to `compute_event` and assert exactly one reply, the
+    /// cancel mark consumed, and no residue in the seven tables.
+    #[test]
+    fn an_assemble_task_cancelled_in_the_pool_replies_once_with_no_residue() {
+        use mc_bamboo_data::blocks;
+
+        let pos = ORIGIN;
+        let (seed, packed) = disk_resume_column(pos, ChunkStatus::Features);
+        let mut host = assemble_host(true);
+        seed_resume_tables(&mut host, pos, ChunkStatus::Features, &seed, &packed);
+
+        let event = host.run_task(
+            20,
+            0,
+            Task::Assemble {
+                pos,
+                column: assemble_original_box(),
+            },
+        );
+        assert!(event.is_none(), "pool path does not reply inline");
+        host.submit_compute();
+        assert_eq!(host.compute_backlog(), 0, "the task was handed to the pool");
+
+        // 已交给池子之后取消：任务不在待办里，取消标记记进 cancelled_compute。
+        // Cancelled after submission: it is no longer in the backlog, so the
+        // cancel mark goes into cancelled_compute.
+        host.cancel_compute(20);
+        assert!(
+            host.cancelled_compute.contains(&20),
+            "the in-flight task is marked cancelled"
+        );
+
+        // 直接造回执喂给 compute_event，不等池线程的时序。
+        // Feed a reply straight to compute_event, independent of pool timing.
+        let reply = ChunkReply {
+            pos,
+            generation: 0,
+            outcome: ChunkOutcome::Cancelled {
+                column: Some(assemble_original_box()),
+            },
+        };
+        let events = vec![host.compute_event(20, reply)];
+        let column = take_assembled(events);
+        assert_eq!(
+            column.chunk_column().chunk().block(9, -59, 7),
+            blocks::DIAMOND_BLOCK,
+            "the one reply hands the original box back"
+        );
+        assert!(
+            !host.cancelled_compute.contains(&20),
+            "compute_event consumes the cancel mark"
+        );
+        assert!(
+            host.assemble_table_residue(pos).is_empty(),
+            "no residue in the seven tables after the reply"
+        );
     }
 }
