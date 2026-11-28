@@ -478,4 +478,21 @@ mod tests {
         assert!(validate_name(&"x".repeat(51)).is_none());
         assert_eq!(validate_name("a\u{7f}b"), Some("ab".to_owned()));
     }
+
+    /// 官方 `StringUtil.filterText` 逐个 UTF-16 码元过滤，代理项都 ≥ 32，所以基本平面
+    /// 之外的字符（表情、资源包用的补充私用区字形）原样保留，每个算两个码元。
+    ///
+    /// Official `StringUtil.filterText` filters UTF-16 units and surrogates are all
+    /// ≥ 32, so characters outside the BMP (emoji, supplementary private-use glyphs
+    /// from resource packs) stay, counting two units each.
+    #[test]
+    fn a_name_keeps_characters_outside_the_bmp() {
+        assert_eq!(
+            validate_name("🙂 sword\u{fffd}"),
+            Some("🙂 sword\u{fffd}".to_owned())
+        );
+        assert_eq!(validate_name("a§b\u{1f}c"), Some("abc".to_owned()));
+        assert!(validate_name(&"🙂".repeat(25)).is_some());
+        assert!(validate_name(&"🙂".repeat(26)).is_none());
+    }
 }
