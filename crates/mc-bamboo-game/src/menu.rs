@@ -1265,7 +1265,7 @@ pub(crate) fn close_menu(region: &mut Region, id: PlayerId) {
             container_id: menu.container_id,
         },
     );
-    finish_menu(region, id, &mut menu, true);
+    finish_menu(region, id, &mut menu, GiveBack::Inventory);
 }
 
 /// 客户端自己关掉了菜单。官方不看 `container_id`，也不回包。
@@ -1278,28 +1278,71 @@ pub(crate) fn close_menu(region: &mut Region, id: PlayerId) {
 /// stack and the 2×2 crafting ingredients back into the inventory.
 pub(crate) fn on_close_request(region: &mut Region, id: PlayerId) {
     let Some(mut menu) = region.menus.remove(&id) else {
-        station::return_player_grid(region, id);
+        station::return_player_grid(region, id, GiveBack::Inventory);
         return;
     };
-    finish_menu(region, id, &mut menu, true);
+    finish_menu(region, id, &mut menu, GiveBack::Inventory);
 }
 
-/// 玩家断开，或者跨岛时被强制清场。
+/// 跨岛时被强制清场：玩家还在世界里，只是菜单留不住。和够不着时服务端关菜单一样，
+/// 东西放回物品栏，放不下的才丢在地上。
 ///
-/// 官方 `Player.remove` 先 `inventoryMenu.removed` 再 `doCloseContainer`，这时玩家已经
-/// 移除，光标、付款格和合成格里的东西都 `player.drop` 在地上。Bamboo 把它们放回物品栏，
-/// 放不下的才丢在地上：断开时紧接着就存盘，东西跟着玩家走。无论哪一种都不能直接丢弃。
-///
-/// The player disconnected, or was force-cleared while crossing islands. Vanilla
-/// `Player.remove` runs `inventoryMenu.removed` and `doCloseContainer` on a removed player,
-/// so the cursor, payment and crafting stacks are dropped on the ground. Bamboo puts them
-/// back into the inventory, which is saved right after a disconnect, and drops only what
-/// does not fit. Either way the stacks must not be discarded.
+/// A forced clear while crossing islands: the player stays in the world and only the
+/// menu cannot be kept. As when the server closes an out-of-reach menu, the stacks go
+/// back into the inventory and only what does not fit is dropped.
 pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
     if let Some(mut menu) = region.menus.remove(&id) {
-        finish_menu(region, id, &mut menu, true);
+        finish_menu(region, id, &mut menu, GiveBack::Inventory);
     }
-    station::return_player_grid(region, id);
+    station::return_player_grid(region, id, GiveBack::Inventory);
+}
+
+/// 玩家实体被移除：断线，或者死后重生时旧实体被换掉。官方 `Player.remove`：先
+/// `inventoryMenu.removed`，开着别的菜单再 `doCloseContainer` → `containerMenu.removed`。
+/// 这时 `dropOrPlaceInInventory` 看到玩家已移除（或已断开），光标、合成格、工作台输入格和
+/// 交易付款格里的东西都走 `player.drop(stack, false)` 掉在玩家所在的地方。
+///
+/// 断线时官方先存玩家档再移除。这里在存档之前调：这些东西本来就不在 `Inventory` 里，
+/// 存档里没有它们，先丢后存和先存后丢写出来的档一样。
+///
+/// The player entity is removed: a disconnect, or the old entity being replaced at
+/// respawn after a death. Official `Player.remove` runs `inventoryMenu.removed`, then
+/// `doCloseContainer` → `containerMenu.removed` when another menu is open. By then
+/// `dropOrPlaceInInventory` sees a removed (or disconnected) player, so the carried
+/// stack, the crafting grid, workstation inputs and trade payment all go through
+/// `player.drop(stack, false)` and land where the player is.
+///
+/// On a disconnect vanilla saves the player before removing it. This runs before the
+/// save: none of these stacks are part of `Inventory`, so they are not in the save
+/// and dropping first or saving first writes the same file.
+pub(crate) fn on_removed(region: &mut Region, id: PlayerId) {
+    station::return_player_grid(region, id, GiveBack::Ground);
+    if let Some(mut menu) = region.menus.remove(&id) {
+        finish_menu(region, id, &mut menu, GiveBack::Ground);
+    }
+}
+
+/// 菜单没了以后里面的东西去哪，官方 `AbstractContainerMenu.dropOrPlaceInInventory`。
+///
+/// Where a menu's stacks go once it is gone, official
+/// `AbstractContainerMenu.dropOrPlaceInInventory`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GiveBack {
+    /// 玩家还在：`placeItemBackInInventory`。
+    ///
+    /// The player is still there: `placeItemBackInInventory`.
+    Inventory,
+    /// 玩家已移除或已断开：`player.drop(stack, false)`。
+    ///
+    /// The player is removed or disconnected: `player.drop(stack, false)`.
+    Ground,
+}
+
+pub(crate) fn give_back(region: &mut Region, id: PlayerId, stack: ItemStack, how: GiveBack) {
+    match how {
+        GiveBack::Inventory => place_item_back_in_inventory(region, id, stack),
+        GiveBack::Ground => crate::drops::spawn_throw(region, id, stack),
+    }
 }
 
 /// 切石机选结果。官方 `handleContainerButtonClick`。
@@ -1396,13 +1439,13 @@ pub(crate) fn on_slot_state_changed(
 }
 
 /// 官方 `AbstractContainerMenu.removed` 加子类的 `stopOpen`。
-fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, return_items: bool) {
+fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, how: GiveBack) {
     if let Some(state) = menu.merchant.take() {
         let carried = std::mem::take(&mut menu.carried);
-        if return_items {
-            for stack in state.payment.into_iter().chain([carried]) {
-                place_item_back_in_inventory(region, id, stack);
-            }
+        // `MerchantMenu.removed`：先 `super.removed`（光标），再两个付款格。
+        // `MerchantMenu.removed`: `super.removed` (the cursor) first, then both payment slots.
+        for stack in [carried].into_iter().chain(state.payment) {
+            give_back(region, id, stack, how);
         }
         // `MerchantMenu.removed` → `stopTrading()`：菜单关了就不再算交易中，降频豁免随之解除。
         region.entities.with_mut(state.villager, |entity| {
@@ -1413,13 +1456,11 @@ fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, return_items:
         return;
     }
     if menu.station.is_some() {
-        station::finish(region, id, menu, return_items);
+        station::finish(region, id, menu, how);
         return;
     }
     let carried = std::mem::take(&mut menu.carried);
-    if return_items {
-        place_item_back_in_inventory(region, id, carried);
-    }
+    give_back(region, id, carried, how);
     // `stopOpen` 看的是关菜单这一刻的游戏模式，和官方一样不管打开时是什么模式。
     if !is_spectator(region, id) {
         for pos in menu.target.positions() {

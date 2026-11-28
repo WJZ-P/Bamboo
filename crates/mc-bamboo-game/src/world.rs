@@ -2875,8 +2875,9 @@ impl World {
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         entity_sync::on_leave(region, id);
         entity_tracking::on_leave(region, id);
-        // 玩家断开时官方不回 `container_close`，光标上的东西直接丢弃。
-        menu::on_leave(region, id);
+        // 官方 `Player.remove`：光标和合成格、输入格里的东西掉在地上（见 `menu::on_removed`）。
+        // Official `Player.remove`: carried and input stacks drop on the ground.
+        menu::on_removed(region, id);
         lectern::on_leave(region, id);
         // 官方 `PlayerList.remove` 在移除玩家前先存盘；`PlayerList.save` /
         // `saveAll` 都不看 `noSave`，所以 `/save-off` 期间离开照存（F7）。
