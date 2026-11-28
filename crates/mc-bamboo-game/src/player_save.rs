@@ -158,19 +158,6 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
             *slot = item.stack.clone();
         }
     }
-    for item in &data.ender_items {
-        if item.slot >= 0
-            && let Some(slot) = player.ender_chest.slots.get_mut(item.slot as usize)
-        {
-            *slot = item.stack.clone();
-        }
-    }
-    crate::player_attributes::rebuild_player(player, false);
-    let max_health = player
-        .attributes
-        .value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
-    player.health.restore(data, max_health);
-    player.environment.restore(data);
     // `LivingEntity.readAdditionalSaveData`：`equipment` 的头、胸、腿、脚在菜单槽
     // 5..8，副手在 45。
     // `LivingEntity.readAdditionalSaveData`: `equipment`'s head, chest, legs and
@@ -187,6 +174,19 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
             *slot = stack.clone();
         }
     }
+    for item in &data.ender_items {
+        if item.slot >= 0
+            && let Some(slot) = player.ender_chest.slots.get_mut(item.slot as usize)
+        {
+            *slot = item.stack.clone();
+        }
+    }
+    crate::player_attributes::rebuild_player(player, false);
+    let max_health = player
+        .attributes
+        .value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
+    player.health.restore(data, max_health);
+    player.environment.restore(data);
     player.experience = Experience {
         level: data.xp_level,
         total: data.xp_total,
@@ -288,6 +288,27 @@ mod tests {
                 "menu slot {slot}"
             );
         }
+    }
+
+    /// 进服位置取所在的方块：负坐标也向下取整，不能挪到相邻的方块里。
+    ///
+    /// The join position is the block the player stood in: negative coordinates
+    /// floor too instead of moving one block over.
+    #[test]
+    fn a_saved_position_maps_to_the_block_it_is_in() {
+        use mc_bamboo_core::BlockPos;
+        assert_eq!(
+            saved_block_pos([-10.7, 64.0, -0.3]),
+            BlockPos::new(-11, 64, -1)
+        );
+        assert_eq!(
+            saved_block_pos([10.7, -59.5, 0.3]),
+            BlockPos::new(10, -60, 0)
+        );
+        assert_eq!(
+            saved_block_pos([-16.0, 70.9, -32.0]),
+            BlockPos::new(-16, 70, -32)
+        );
     }
 
     #[test]
