@@ -311,6 +311,65 @@ mod tests {
         );
     }
 
+    /// 官方存档里 Bamboo 没有建模的内容（床的重生点 `respawn`、配方书
+    /// `recipeBook`、`seenCredits`、`previousPlayerGameType`、监守者警告等级）在
+    /// 玩家进服再存盘以后必须还在：存盘是从运行时状态重新造一份 `PlayerData`，
+    /// 读盘带来的这些东西要跟着玩家走。
+    ///
+    /// What a vanilla save holds that Bamboo does not model (the bed `respawn`
+    /// point, `recipeBook`, `seenCredits`, `previousPlayerGameType`, the warden
+    /// warning level) must still be there after the player joins and is saved:
+    /// a save rebuilds `PlayerData` from runtime state, so what was loaded has to
+    /// travel with the player.
+    #[test]
+    fn unmodelled_save_keys_survive_a_join_and_save() {
+        use mc_bamboo_nbt::Tag;
+
+        let mut disk = PlayerData::default();
+        disk.preserved = vec![
+            (
+                "respawn".to_owned(),
+                Tag::Compound(vec![
+                    (
+                        "dimension".to_owned(),
+                        Tag::String("minecraft:overworld".to_owned()),
+                    ),
+                    ("pos".to_owned(), Tag::IntArray(vec![12, 70, -8])),
+                ]),
+            ),
+            (
+                "recipeBook".to_owned(),
+                Tag::Compound(vec![(
+                    "recipes".to_owned(),
+                    Tag::List(vec![Tag::String("minecraft:oak_planks".to_owned())]),
+                )]),
+            ),
+        ];
+        disk.nested_preserved = vec![("abilities/bamboo:extra".to_owned(), Tag::Byte(1))];
+        disk.seen_credits = true;
+        disk.previous_game_type = Some(1);
+        disk.warden_spawn_tracker.warning_level = 2;
+        disk.spawn_extra_particles_on_fall = true;
+        let loaded = PlayerData::from_gzip(&disk.to_gzip().unwrap()).unwrap();
+
+        let mut player = Player::new(
+            crate::inbound::PlayerId(1),
+            uuid::Uuid::nil(),
+            "Migrant".to_owned(),
+            GameMode::Survival,
+            mc_bamboo_protocol::packet::play::ClientInformation::default(),
+            mc_bamboo_core::Vec3::default(),
+        );
+        restore_inventory(&mut player, &loaded);
+        let saved = runtime_player_data(&player);
+        assert_eq!(saved.preserved, loaded.preserved);
+        assert_eq!(saved.nested_preserved, loaded.nested_preserved);
+        assert!(saved.seen_credits);
+        assert_eq!(saved.previous_game_type, Some(1));
+        assert_eq!(saved.warden_spawn_tracker.warning_level, 2);
+        assert!(saved.spawn_extra_particles_on_fall);
+    }
+
     #[test]
     fn menu_and_disk_slot_mappings_are_inverses() {
         // `PlayerData::menu_to_disk` 的合法菜单槽（跳过合成格 0..4）。
