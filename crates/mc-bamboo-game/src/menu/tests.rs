@@ -2018,13 +2018,12 @@ fn closing_the_inventory_returns_the_cursor_and_the_crafting_grid() {
     assert_eq!(count_in_inventory(&fixture, items::DIRT), 5);
 }
 
-/// 玩家拿着光标上的东西断线：官方 `Player.remove` → `containerMenu.removed` 把它丢在地上，
-/// Bamboo 放回物品栏（紧接着就存盘），放不下的才丢在地上。哪一种都不能让物品消失。
+/// 跨岛时被强制清场（`on_leave`）：玩家还在世界里，光标上的东西放回物品栏，不能消失。
+/// 断线和重生走的是 `on_removed`，那时东西掉在地上，见下面的测试。
 ///
-/// A player disconnects with a stack on the cursor. Vanilla `Player.remove` →
-/// `containerMenu.removed` drops it on the ground; Bamboo puts it back into the inventory,
-/// which is saved right after, and drops only what does not fit. Either way the stack
-/// must not vanish.
+/// A forced clear while crossing islands (`on_leave`): the player stays in the world,
+/// so the carried stack goes back into the inventory and must not vanish. A disconnect
+/// or a respawn goes through `on_removed` and drops the stacks; see the tests below.
 #[test]
 fn leaving_keeps_the_stack_on_the_cursor() {
     // 箱子菜单的光标。
