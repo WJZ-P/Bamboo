@@ -191,10 +191,7 @@ fn player_view(region: &Region, player: &Player) -> EntityView {
         (EquipmentSlot::Chest, WireSlot::Chest),
         (EquipmentSlot::Head, WireSlot::Head),
     ] {
-        view.equipment[loot.index()] = player
-            .inventory
-            .equipment(wire)
-            .map(game_stack_to_loot);
+        view.equipment[loot.index()] = player.inventory.equipment(wire).map(game_stack_to_loot);
     }
     view.effects = effect_views(player.effects.iter());
     view.team = region

@@ -491,16 +491,20 @@ mod tests {
     fn item_option_rejects_bad_components() {
         // 瞬态组件没有存档 codec，官方 `DataComponentPatch.CODEC` 也拒绝。
         // A transient component has no archive codec and official code rejects it too.
-        assert!(parse_particle(&mut StringReader::new(
-            "item{item:{id:stone,components:{\"minecraft:creative_slot_lock\":{}}}}"
-        ))
-        .is_err());
+        assert!(
+            parse_particle(&mut StringReader::new(
+                "item{item:{id:stone,components:{\"minecraft:creative_slot_lock\":{}}}}"
+            ))
+            .is_err()
+        );
         // 不认识的组件名。
         // An unknown component name.
-        assert!(parse_particle(&mut StringReader::new(
-            "item{item:{id:stone,components:{\"minecraft:no_such_component\":1}}}"
-        ))
-        .is_err());
+        assert!(
+            parse_particle(&mut StringReader::new(
+                "item{item:{id:stone,components:{\"minecraft:no_such_component\":1}}}"
+            ))
+            .is_err()
+        );
     }
 }
 
