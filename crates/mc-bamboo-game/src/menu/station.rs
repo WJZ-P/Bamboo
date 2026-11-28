@@ -3129,11 +3129,33 @@ fn refresh_bookshelves(region: &Region, pos: BlockPos) -> i32 {
     enchantment::bookshelf_count(|at| region.chunks.block(at), pos)
 }
 
+/// `EnchantmentMenu.clickMenuButton` 附魔成功后的 `player.awardStat(Stats.ENCHANT_ITEM)`，
+/// 每次附魔记一次。
+///
+/// The `player.awardStat(Stats.ENCHANT_ITEM)` after a successful enchant in
+/// `EnchantmentMenu.clickMenuButton`, once per enchant.
+fn award_enchant_item(region: &mut Region, id: PlayerId, station: &Station) {
+    let enchants = station
+        .effects
+        .iter()
+        .filter(|effect| matches!(effect, WorldEffect::Enchant))
+        .count();
+    for _ in 0..enchants {
+        crate::item_use_stats::award_custom(
+            region,
+            id,
+            mc_bamboo_data::registries::custom_stat::ENCHANT_ITEM,
+            1,
+        );
+    }
+}
+
 /// 取出铁砧、制图台、附魔台结果时的世界效果，顺序和官方 `onTake` 一致。
 fn roll_world_effects(region: &mut Region, id: PlayerId, station: &mut Station) {
     if station.effects.is_empty() {
         return;
     }
+    award_enchant_item(region, id, station);
     let pos = station.pos;
     let game_time = region.tick.game_time();
     let draw = region
@@ -3906,5 +3928,25 @@ mod tests {
         station.click(0, 0, ContainerInput::QuickMove);
         assert!(station.slots[0].is_empty());
         assert_eq!(station.slots[36].item, items::EMERALD);
+    }
+
+    /// 每个附魔效果对应一次 `Stats.ENCHANT_ITEM`。
+    ///
+    /// Every enchant effect awards one `Stats.ENCHANT_ITEM`.
+    #[test]
+    fn each_enchant_awards_enchant_item_once() {
+        let mut server = crate::world::tests::Harness::new(2);
+        let client = server.join_and_settle("Kitten");
+        let mut station = Station::create(Kind::Enchantment, 1, BlockPos::new(0, 0, 0));
+        station.effects.push(WorldEffect::Enchant);
+        station.effects.push(WorldEffect::Cartography);
+        station.effects.push(WorldEffect::Enchant);
+        award_enchant_item(server.region(), client.id, &station);
+        assert_eq!(
+            server.region().players[&client.id]
+                .item_use_stats
+                .custom(mc_bamboo_data::registries::custom_stat::ENCHANT_ITEM),
+            2
+        );
     }
 }
