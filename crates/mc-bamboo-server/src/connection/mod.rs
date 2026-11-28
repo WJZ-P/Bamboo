@@ -362,6 +362,18 @@ impl Connection {
         }
     }
 
+    /// 开了转发时，代理报来的才是玩家的地址：IP 封禁、`/ban-ip <玩家>` 和日志都用它。
+    /// 不换的话 `peer_ip` 是代理的地址，封一个人的 IP 等于封掉代理后面所有人。
+    /// Spigot 和 Paper 也是在这里把连接的远端地址换成转发来的地址。
+    ///
+    /// With forwarding on, the address the proxy reports is the player's: IP bans,
+    /// `/ban-ip <player>` and logs use it. Otherwise `peer_ip` is the proxy's address
+    /// and banning one player's IP bans everyone behind the proxy. Spigot and Paper
+    /// replace the connection's remote address with the forwarded one at this point too.
+    fn adopt_forwarded_address(&mut self, address: IpAddr) {
+        self.peer_ip = address.to_string();
+    }
+
     /// 客户端的地址，拿不到时返回 `None`。开了 `prevent-proxy-connections` 要把它告诉 Mojang。
     fn peer_ip(&self) -> Option<IpAddr> {
         self.stream.peer_addr().ok().map(|peer| peer.ip())
