@@ -343,14 +343,16 @@ impl DirectorRuntime {
     }
 
     /// 收回：置收回标志 → `unpark` → 在 `Condvar` 上等宿主回到交接槽 → 换回真宿主。
-    /// 返回世界线程等的墙钟时间，由 `World` 记进剖析器。
+    /// 返回世界线程等的墙钟时间，由 `World` 记进剖析器；没借出时返回 `None`
+    /// （不是一次收回，不该往直方图里添一条 0）。
     ///
     /// Recall: set the recall flag → `unpark` → wait on the `Condvar` for the
     /// host to return → swap the real host back. Returns the wall-clock wait for
-    /// `World` to record in the profiler.
-    pub(crate) fn recall(&mut self, master_host: &mut Box<DirectorHost>) -> Duration {
+    /// `World` to record in the profiler, or `None` when nothing was lent (not
+    /// a recall, so it must not add a zero sample to the histogram).
+    pub(crate) fn recall(&mut self, master_host: &mut Box<DirectorHost>) -> Option<Duration> {
         if !self.lent {
-            return Duration::ZERO;
+            return None;
         }
         let started = Instant::now();
         self.handoff.recall.store(true, Ordering::SeqCst);
@@ -392,7 +394,7 @@ impl DirectorRuntime {
         std::mem::swap(master_host, &mut placeholder);
         self.placeholder = Some(placeholder);
         self.lent = false;
-        waited
+        Some(waited)
     }
 
     /// 从交接槽取出一份宿主（借出还没被取走、或已归还），供关服时把真宿主换回来。

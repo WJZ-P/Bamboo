@@ -420,6 +420,13 @@ pub(crate) struct Master {
     /// 压测回调的「场景搭好了没有」和回调本身；默认配置下不被读取。
     bench_hooks: Option<crate::bench::BenchHooks>,
     bench_ready: bool,
+    /// 世界线程收回 Director 宿主时等的时长（微秒），等每刻的统计点记进打报告的剖析器。
+    /// 没有 Director 线程时恒为空。
+    ///
+    /// How long the world thread waited at each recall of the Director host
+    /// (microseconds), kept until the per-tick recording point puts them in the
+    /// reporting profiler. Always empty without a Director thread.
+    director_recall_waits: Vec<u64>,
     /// 岛写全局状态用哪种实现（岛的实施计划第 6 节第 5b 步）。缺省直接实现；
     /// 单元测试可以整体切成排队实现。
     ///
@@ -735,6 +742,7 @@ impl World {
                 pending_save_success: Vec::new(),
                 bench_hooks: config.bench,
                 bench_ready: false,
+                director_recall_waits: Vec::new(),
                 port_mode: PortMode::default_for_world(),
                 drive: IslandDrive::from_threads(island_threads),
                 pool: None,
@@ -1150,20 +1158,39 @@ impl World {
         }
     }
 
-    /// 收回宿主，并把等待时长记进剖析器（`director_recall_wait_us`）。
-    /// 开关关着（缺省）时是空操作。
+    /// 收回宿主，并记下等待时长（`director_recall_wait_us`）。开关关着（缺省）时是
+    /// 空操作。等待时长先攒在主控手里：收回的时点岛可能不在主控手里，打报告的剖析器
+    /// 拿不到；每刻的统计点（[`Self::record_delivery_metrics`]）再一起记进去。
     ///
-    /// Recall the host and record the wait in the profiler
-    /// (`director_recall_wait_us`). A no-op with the switch off.
+    /// Recall the host and note the wait (`director_recall_wait_us`). A no-op
+    /// with the switch off. The wait is kept by the master first: islands may be
+    /// away at this point, so the reporting profiler is out of reach; the
+    /// per-tick recording point ([`Self::record_delivery_metrics`]) records it.
     #[doc(hidden)]
     pub fn recall_director(&mut self) {
-        if let Some(runtime) = self.director.as_mut() {
-            let waited = runtime.recall(&mut self.master.host);
-            self.master.profiler.record(
-                crate::profiler::Metric::DirectorRecallWaitUs,
-                waited.as_micros().min(u128::from(u64::MAX)) as u64,
-            );
+        if let Some(runtime) = self.director.as_mut()
+            && let Some(waited) = runtime.recall(&mut self.master.host)
+        {
+            self.master
+                .director_recall_waits
+                .push(waited.as_micros().min(u128::from(u64::MAX)) as u64);
         }
+    }
+
+    /// 把攒着的收回等待记进打报告的剖析器。没有 Director 线程时清单恒为空。
+    ///
+    /// Record the recall waits kept so far in the reporting profiler. The list
+    /// is always empty without a Director thread.
+    fn flush_recall_waits(&mut self) {
+        if self.master.director_recall_waits.is_empty() {
+            return;
+        }
+        let mut waits = std::mem::take(&mut self.master.director_recall_waits);
+        let profiler = self.profiler();
+        for waited in waits.drain(..) {
+            profiler.record(Metric::DirectorRecallWaitUs, waited);
+        }
+        self.master.director_recall_waits = waits;
     }
 
     /// 关服 / 每个出口：收回 → 置停止标志 → `unpark` → `join`。可重复调用，
@@ -1189,13 +1216,11 @@ impl World {
     /// 收回等待直方图（p50 / p95 / p99 / max，微秒），给基准报数。
     /// Recall-wait histogram (p50 / p95 / p99 / max, microseconds) for reports.
     #[doc(hidden)]
-    pub fn director_recall_wait_us(&self) -> (u64, u64, u64, u64) {
-        let histogram = self
-            .master
-            .profiler
-            .histogram(crate::profiler::Series::Metric(
-                crate::profiler::Metric::DirectorRecallWaitUs,
-            ));
+    pub fn director_recall_wait_us(&mut self) -> (u64, u64, u64, u64) {
+        self.flush_recall_waits();
+        let histogram = self.profiler().histogram(crate::profiler::Series::Metric(
+            crate::profiler::Metric::DirectorRecallWaitUs,
+        ));
         (
             histogram.p50(),
             histogram.p95(),
@@ -1831,11 +1856,21 @@ impl World {
 
     /// 这一刻信箱交付 / 收回了多少，宿主的停放表和计算池有多少。
     fn record_delivery_metrics(&mut self) {
-        let (delivered, reclaimed) = self
-            .islands
-            .parked()
-            .map(|island| island.mailbox.counters_this_tick())
-            .fold((0, 0), |(a, b), (c, d)| (a + c, b + d));
+        self.flush_recall_waits();
+        // 混合驱动下岛可能迟到：它回来时这个统计点已经过了，下一个统计点上它又被派出去
+        // 了。所以按岛交回（落座）时并进来的计数算；别的驱动下岛这时都停放着，直接读。
+        // Under the hybrid drive an island may be late: when it returns this
+        // point has passed, and at the next one it is away again. So use the
+        // counts folded in as islands are seated; under the other drives every
+        // island is parked here and is read directly.
+        let (delivered, reclaimed) = if self.hybrid() {
+            std::mem::take(&mut self.master.hybrid.mail_counts)
+        } else {
+            self.islands
+                .parked()
+                .map(|island| island.mailbox.counters_this_tick())
+                .fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+        };
         let parked = self.master.host.parked_count() as u64;
         let in_pool = self.master.host.compute_in_pool() as u64;
         let backlog = self.master.host.compute_backlog() as u64;

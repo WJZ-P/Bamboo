@@ -834,3 +834,38 @@ fn multi_island_hybrid_director_thread_on_off_match_on_disk() {
         );
     }
 }
+
+/// 单岛分离驱动 + Director 线程：收回等待要记进**打报告的**剖析器（这种驱动下是家岛
+/// 那份），`BAMBOO_PROFILE` 的报告里才有 `director_recall_wait_us` 这一行。
+///
+/// One island under the detached drive with the Director thread: recall waits
+/// must reach the **reporting** profiler (the home island's under this drive),
+/// or the `BAMBOO_PROFILE` report has no `director_recall_wait_us` line.
+#[test]
+fn recall_waits_reach_the_reporting_profiler_under_the_detached_drive() {
+    use crate::profiler::{Metric, Series};
+
+    let tmp = TempWorld::new("recall-report");
+    let mut server = Harness::new_loaded_with_save_threads_drive_and_director(
+        2,
+        &tmp.0,
+        4,
+        IslandDrive::Detached,
+    );
+    force(
+        &mut server,
+        &[ChunkPos::new(0, 0), ChunkPos::new(6, 6)],
+        true,
+    );
+    settle(&mut server, true);
+    let recalls = server
+        .world
+        .profiler()
+        .histogram(Series::Metric(Metric::DirectorRecallWaitUs))
+        .count();
+    assert!(
+        recalls > 0,
+        "the reporting profiler saw no recall wait although the host was lent every tick"
+    );
+    server.shut_down();
+}
