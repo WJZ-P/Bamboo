@@ -389,3 +389,59 @@ fn crafting_in_the_inventory_counts_crafted_planks() {
         4
     );
 }
+
+/// 右键放下一个方块：`BlockItem.useOn` 成功，`ItemStack.useOn` 给石头记一次 `used`。
+/// 对着空气用石头不走 `useOn`，不记。
+///
+/// Placing a block: `BlockItem.useOn` succeeds and `ItemStack.useOn` awards one `used`
+/// for stone. Using stone in the air never reaches `useOn` and awards nothing.
+#[test]
+fn placing_a_block_counts_the_item_as_used() {
+    use mc_bamboo_core::{Direction, Hand};
+    use mc_bamboo_protocol::packet::play::PlayRequest;
+
+    let (mut server, client) = settled_survival();
+    let stone = mc_bamboo_data::items::STONE;
+    {
+        let player = server.region().players.get_mut(&client.id).unwrap();
+        let slot = player.inventory.hand_slot(Hand::Main);
+        player.inventory.slots[slot] = mc_bamboo_protocol::item::ItemStack::new(stone, 4);
+    }
+    let feet = mc_bamboo_core::BlockPos::containing(server.player(&client).position());
+    let below = mc_bamboo_core::BlockPos::new(feet.x + 2, feet.y - 1, feet.z);
+    server.request(
+        &client,
+        PlayRequest::UseItem {
+            hand: Hand::Main,
+            sequence: 1,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    );
+    server.tick();
+    assert_eq!(
+        stat_of(&mut server, &client, Stat::new(StatKind::Used, stone)),
+        0
+    );
+    server.request(
+        &client,
+        PlayRequest::UseItemOn {
+            hand: Hand::Main,
+            pos: below,
+            face: Direction::Up,
+            cursor: (0.5, 1.0, 0.5),
+            inside: false,
+            world_border_hit: false,
+            sequence: 2,
+        },
+    );
+    server.tick();
+    assert_eq!(
+        server.region().chunks.block(below.above()),
+        Some(mc_bamboo_data::blocks::STONE)
+    );
+    assert_eq!(
+        stat_of(&mut server, &client, Stat::new(StatKind::Used, stone)),
+        1
+    );
+}

@@ -1511,6 +1511,10 @@ fn use_held_item(
             |state| actor.may_build || adventure::can_place_on(&held, state),
         )
     });
+    // `ItemStack.useOn`：物品自己的 `useOn` 成功后 `awardStat(Stats.ITEM_USED.get(usedItem))`。
+    // `ItemStack.useOn`: a successful item `useOn` awards
+    // `awardStat(Stats.ITEM_USED.get(usedItem))`.
+    award_item_used(region, id, &outcome, held.item);
 
     // 官方 `MapItem.useOn`：在方块交互放行且未冷却、允许交互（`mayBuild || canPlaceOn`）时，
     // 手持已填充地图右键旗帜切换旗帜标记。
@@ -1917,6 +1921,9 @@ pub(crate) fn on_use_item_with_maps(
 
     let (mut level, ticks) = region.block_level();
     let outcome = mc_bamboo_blocks::use_item_with_stack(&mut level, ticks, &actor, hand, &held);
+    // `BucketItem.use` / `BoatItem.use` 成功时记 `ITEM_USED`。
+    // `BucketItem.use` / `BoatItem.use` award `ITEM_USED` on success.
+    award_item_used(region, id, &outcome, held.item);
 
     // 睡莲这类 `PlaceOnWaterBlockItem` 的放置走这条路，一样要把组件留给方块实体。
     if let Some(placed) = outcome.placed_at {
@@ -1943,6 +1950,21 @@ pub(crate) fn on_use_item_with_maps(
         result = InteractionResult::Success;
     }
     swing(region, id, hand, result);
+}
+
+/// 结果成功、并且官方在这条路径上记 `ITEM_USED` 时给手里的物品记一次。
+///
+/// Award `ITEM_USED` once for the held item when the result is a success on a path where
+/// official awards it.
+fn award_item_used(
+    region: &mut Region,
+    id: PlayerId,
+    outcome: &mc_bamboo_blocks::Outcome,
+    item: i32,
+) {
+    if outcome.awards_item_used && outcome.result.consumes_action() {
+        crate::item_use_stats::award(region, id, item);
+    }
 }
 
 #[cfg(test)]

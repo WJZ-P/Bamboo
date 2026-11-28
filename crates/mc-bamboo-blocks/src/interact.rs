@@ -52,6 +52,15 @@ pub struct Outcome {
     pub result: InteractionResult,
     /// 这次点击走了方块的 `useWithoutItem`。容器就是在这里打开的，调用方要接着接线。
     pub used_without_item: bool,
+    /// 结果成功时官方给手里的物品记 `ITEM_USED`：结果来自物品自己的 `useOn`（官方
+    /// `ItemStack.useOn` 里的 `usedItem.useOn(context)`，不是方块的 `useItemOn` /
+    /// `useWithoutItem`），或者来自 `BucketItem.use` / `BoatItem.use`。
+    ///
+    /// Official awards `ITEM_USED` for the held item when this result is a success: the
+    /// result came from the item's own `useOn` (the `usedItem.useOn(context)` in official
+    /// `ItemStack.useOn`, not the block's `useItemOn` / `useWithoutItem`), or from
+    /// `BucketItem.use` / `BoatItem.use`.
+    pub awards_item_used: bool,
     /// `BlockItem.place` 放下的那一格。调用方要把物品上的组件搬进这一格的方块实体，
     /// 见 [`World::placed_at`]。
     pub placed_at: Option<BlockPos>,
@@ -113,9 +122,9 @@ pub fn use_item_on_checked_with_stack(
     may_use_on: impl FnOnce(BlockState) -> bool,
 ) -> Outcome {
     let mut world = World::new(level, ticks);
-    let (result, used_without_item) =
+    let (result, used_without_item, awards_item_used) =
         run_use_item_on(&mut world, actor, hand, *hit, stack, may_use_on);
-    outcome_from(world, result, used_without_item)
+    outcome_with_source(world, result, used_without_item, awards_item_used)
 }
 
 /// [`use_item_on`] 带上这只手里的物品堆。
@@ -139,7 +148,7 @@ fn run_use_item_on(
     hit: BlockHit,
     stack: Option<&ItemStack>,
     may_use_on: impl FnOnce(BlockState) -> bool,
-) -> (InteractionResult, bool) {
+) -> (InteractionResult, bool, bool) {
     let state = world.block_state(hit.pos);
     let mut ctx = UseContext::new(actor, hand, hit);
     ctx.stack = stack;
@@ -152,14 +161,14 @@ fn run_use_item_on(
     if !(actor.secondary_use && holds_something)
         && let Some((result, used_without_item)) = use_block(state, world, &ctx)
     {
-        return (result, used_without_item);
+        return (result, used_without_item, false);
     }
     if ctx.hand_is_empty() {
-        (InteractionResult::Pass, false)
+        (InteractionResult::Pass, false, false)
     } else if may_use_on(world.block_state(hit.pos)) {
-        (placement::use_on(world, &ctx), false)
+        (placement::use_on(world, &ctx), false, true)
     } else {
-        (InteractionResult::Pass, false)
+        (InteractionResult::Pass, false, false)
     }
 }
 
@@ -193,6 +202,7 @@ pub fn use_item(
 ) -> Outcome {
     let mut world = World::new(level, ticks);
     let held = actor.item_in(hand);
+    let awards = awards_item_used_in_air(held);
     let result = if crate::entity::boat::entity_type_for_item(held).is_some() {
         crate::item_use::boat::use_in_air(&mut world, actor, hand, None)
     } else {
@@ -201,7 +211,7 @@ pub fn use_item(
             None => placement::use_in_air(&mut world, actor, hand),
         }
     };
-    outcome_from(world, result, false)
+    outcome_with_source(world, result, false, awards)
 }
 
 /// 和 [`use_item`] 一样，另外带上这只手里的物品堆。生物桶要从 `bucket_entity_data`
@@ -218,6 +228,7 @@ pub fn use_item_with_stack(
 ) -> Outcome {
     let mut world = World::new(level, ticks);
     let held = actor.item_in(hand);
+    let awards = awards_item_used_in_air(held);
     let result = if crate::entity::boat::entity_type_for_item(held).is_some() {
         crate::item_use::boat::use_in_air(&mut world, actor, hand, Some(stack))
     } else {
@@ -226,7 +237,17 @@ pub fn use_item_with_stack(
             None => placement::use_in_air(&mut world, actor, hand),
         }
     };
-    outcome_from(world, result, false)
+    outcome_with_source(world, result, false, awards)
+}
+
+/// 对着空气用物品时，成功会记 `ITEM_USED` 的只有船和桶（`BoatItem.use`、`BucketItem.use`）。
+/// 睡莲这类 `PlaceOnWaterBlockItem.use` 直接调 `BlockItem.useOn`，不经过 `ItemStack.useOn`。
+///
+/// Of the items used in the air, only boats and buckets award `ITEM_USED` on success
+/// (`BoatItem.use`, `BucketItem.use`). `PlaceOnWaterBlockItem.use` such as the lily pad
+/// calls `BlockItem.useOn` directly and never reaches `ItemStack.useOn`.
+fn awards_item_used_in_air(held: i32) -> bool {
+    crate::entity::boat::entity_type_for_item(held).is_some() || Bucket::of(held).is_some()
 }
 
 /// `state.attack(level, pos, player)`：生存模式开始挖时打的那一下。
@@ -390,6 +411,7 @@ pub fn run_scheduled_ticks_with_cache(
     Outcome {
         result: InteractionResult::Pass,
         used_without_item: false,
+        awards_item_used: false,
         placed_at: None,
         item_exchange: None,
         gained: None,
@@ -573,6 +595,7 @@ pub fn run_block_entity_tick_with_cache(
     Outcome {
         result: InteractionResult::Pass,
         used_without_item: false,
+        awards_item_used: false,
         placed_at: None,
         item_exchange: None,
         gained: None,
@@ -621,12 +644,25 @@ pub(crate) fn finish(world: World, result: InteractionResult) -> Outcome {
 ///
 /// Fold one operation into an [`Outcome`].
 fn outcome_from(world: World, result: InteractionResult, used_without_item: bool) -> Outcome {
+    outcome_with_source(world, result, used_without_item, false)
+}
+
+/// [`outcome_from`] 再记下结果是不是来自物品的 `useOn`。
+///
+/// [`outcome_from`] that also records whether the result came from the item's `useOn`.
+fn outcome_with_source(
+    world: World,
+    result: InteractionResult,
+    used_without_item: bool,
+    awards_item_used: bool,
+) -> Outcome {
     let placed_at = world.placed_at();
     let item_exchange = world.item_exchange().cloned();
     let gained = world.gained().cloned();
     Outcome {
         result,
         used_without_item,
+        awards_item_used,
         placed_at,
         item_exchange,
         gained,
