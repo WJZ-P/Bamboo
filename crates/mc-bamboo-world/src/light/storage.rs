@@ -908,6 +908,61 @@ mod tests {
         );
     }
 
+    /// 留着的最高一层重新初始化以后，内容和官方的走法一样。官方在状态回到 0 时一轮结束就
+    /// 丢掉那一层（`markNewInconsistencies`），以后再建时它在这一列所有数据之上，
+    /// `SkyLightSectionStorage.createDataLayer` 走「最高一段」分支：开了光照全 15。这里一份
+    /// 存储照官方的走法（丢掉再建），另一份走留着数据层的路（`rebind_column` 清零状态），
+    /// 两边那一列的每一层必须相同。
+    ///
+    /// Once re-initialised, the leftover top layer holds what vanilla would have.
+    /// Vanilla drops the layer when the round ends after its state returns to 0
+    /// (`markNewInconsistencies`), so creating it again finds it above all data
+    /// of its column and `SkyLightSectionStorage.createDataLayer` takes the
+    /// top-section branch: all 15 with light enabled. One storage follows vanilla
+    /// (drop, then create), the other keeps the layers (`rebind_column` zeroing
+    /// the states); every layer of the column must be the same in both.
+    #[test]
+    fn a_reinitialised_leftover_top_layer_matches_a_dropped_and_recreated_one() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let column = ORIGIN.chunk();
+            let east = SectionPos::new(1, -3, 0);
+            let west = SectionPos::new(-1, -3, 0);
+            let lit = || {
+                let mut storage = sky();
+                storage.set_light_enabled(column, true);
+                storage.update_section_status(east, false);
+                storage
+            };
+            // 官方的走法：东边的方块没了，一轮结束丢掉数据层；西边再出现方块时重建。
+            // Vanilla: the block to the east goes, the layers are dropped when the
+            // round ends, and a block to the west creates them again.
+            let mut dropped = lit();
+            dropped.update_section_status(east, true);
+            dropped.mark_new_inconsistencies();
+            assert!(!dropped.storing_light_for_section(SectionPos::new(0, -2, 0)));
+            dropped.update_section_status(west, false);
+            // 留着数据层的走法：东边那一列被收走，这一列的状态清零、数据层留着。
+            // Keeping the layers: the column to the east is reclaimed, the states
+            // of this column drop to zero and its layers stay.
+            let mut kept = lit();
+            kept.rebind_column(column, [0; LIGHT_SECTION_COUNT], &mut Vec::new());
+            assert!(kept.storing_light_for_section(SectionPos::new(0, -2, 0)));
+            kept.update_section_status(west, false);
+            let layers = |storage: &LightStorage| {
+                (MIN_LIGHT_SECTION..MIN_LIGHT_SECTION + LIGHT_SECTION_COUNT as i32)
+                    .map(|y| storage.layer(SectionPos::new(0, y, 0)).cloned())
+                    .collect::<Vec<_>>()
+            };
+            let top = kept.layer(SectionPos::new(0, -2, 0)).cloned();
+            let _ = done.send((layers(&dropped) == layers(&kept), top));
+        });
+        assert_eq!(
+            finished.recv_timeout(std::time::Duration::from_secs(30)),
+            Ok((true, Some(DataLayer::Filled(FULL_LIGHT)))),
+        );
+    }
+
     #[test]
     fn emptied_sections_go_away_when_the_round_ends() {
         let mut storage = sky();
