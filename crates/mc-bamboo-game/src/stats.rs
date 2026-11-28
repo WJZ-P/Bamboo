@@ -18,6 +18,7 @@
 use mc_bamboo_data::registries::{custom_stat, entity_type, stat_type};
 
 mod file;
+pub(crate) mod movement;
 
 /// 官方 `Stats` 里的九种 `StatType`，判别值就是 `stat_type` 注册表 ID。
 ///

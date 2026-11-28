@@ -133,3 +133,149 @@ fn saving_all_players_writes_online_statistics() {
         custom_of(&mut server, &client, custom_stat::PLAY_TIME)
     );
 }
+
+fn settled_survival() -> (Harness, Client) {
+    let mut server = Harness::new(8);
+    let client = server.join_and_settle("Kitten");
+    server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .unwrap()
+        .game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+    client.take_frames();
+    (server, client)
+}
+
+/// `ServerPlayer.checkMovementStatistics`：站在地上走半格记 50 厘米 `walk_one_cm`。
+///
+/// `ServerPlayer.checkMovementStatistics`: half a block on the ground is 50 cm of
+/// `walk_one_cm`.
+#[test]
+fn walking_on_the_ground_counts_centimetres() {
+    let (mut server, client) = settled_survival();
+    let start = server.player(&client).position();
+    server.move_to_position(&client, start.add(mc_bamboo_core::Vec3::new(0.5, 0.0, 0.0)));
+    server.tick();
+    assert_eq!(
+        custom_of(&mut server, &client, custom_stat::WALK_ONE_CM),
+        50
+    );
+    assert_eq!(
+        custom_of(&mut server, &client, custom_stat::SPRINT_ONE_CM),
+        0
+    );
+}
+
+/// `ServerPlayer.jumpFromGround`：每跳一次 `jump` 加 1。
+///
+/// `ServerPlayer.jumpFromGround`: every jump adds 1 to `jump`.
+#[test]
+fn jumping_from_the_ground_counts_a_jump() {
+    let (mut server, client) = settled_survival();
+    let player = server.region().players.get_mut(&client.id).unwrap();
+    crate::player_move::jump_from_ground(player);
+    crate::player_move::jump_from_ground(player);
+    assert_eq!(custom_of(&mut server, &client, custom_stat::JUMP), 2);
+}
+
+/// `ServerPlayer.drop(stack, true, ...)`：按 Ctrl+Q 丢一整堆，`dropped` 记这一堆的个数，
+/// `drop` 记一次。
+///
+/// `ServerPlayer.drop(stack, true, ...)`: Ctrl+Q throws the whole stack; `dropped` gains
+/// the stack count and `drop` gains one.
+#[test]
+fn throwing_the_held_stack_counts_dropped_items_and_one_drop() {
+    use mc_bamboo_protocol::packet::play::{PlayRequest, PlayerActionKind};
+
+    let (mut server, client) = settled_survival();
+    let stone = mc_bamboo_data::items::STONE;
+    server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .unwrap()
+        .inventory
+        .slots[36] = mc_bamboo_protocol::item::ItemStack::new(stone, 5);
+    server.request(
+        &client,
+        PlayRequest::PlayerAction {
+            action: PlayerActionKind::DropAllItems,
+            pos: mc_bamboo_core::BlockPos::new(0, 0, 0),
+            face: mc_bamboo_core::Direction::Down,
+            sequence: 0,
+        },
+    );
+    server.tick();
+    assert_eq!(
+        stat_of(&mut server, &client, Stat::new(StatKind::Dropped, stone)),
+        5
+    );
+    assert_eq!(custom_of(&mut server, &client, custom_stat::DROP), 1);
+}
+
+/// `ItemEntity.playerTouch`：捡起地上的一堆，`picked_up` 记这一堆的个数。
+///
+/// `ItemEntity.playerTouch`: picking a stack up adds its count to `picked_up`.
+#[test]
+fn picking_an_item_up_counts_the_stack() {
+    let (mut server, client) = settled_survival();
+    let stone = mc_bamboo_data::items::STONE;
+    let position = server.player(&client).position();
+    server.spawn_entity(mc_bamboo_blocks::entity::Entity::ground_item(
+        position,
+        mc_bamboo_protocol::item::ItemStack::new(stone, 7),
+    ));
+    for _ in 0..60 {
+        server.tick();
+    }
+    assert_eq!(
+        stat_of(&mut server, &client, Stat::new(StatKind::PickedUp, stone)),
+        7
+    );
+}
+
+/// `Block.playerDestroy`：生存模式挖掉一个方块，`mined` 按方块记 1；创造模式不走
+/// `playerDestroy`，不记。
+///
+/// `Block.playerDestroy`: a survival player breaking a block adds 1 to `mined` for that
+/// block; creative mode never reaches `playerDestroy` and adds nothing.
+#[test]
+fn breaking_a_block_in_survival_counts_it_as_mined() {
+    use mc_bamboo_protocol::packet::play::{GameMode, PlayRequest, PlayerActionKind};
+
+    let (mut server, client) = settled_survival();
+    let dandelion = mc_bamboo_data::block_by_name("minecraft:dandelion").unwrap();
+    let block = mc_bamboo_data::block_id_of_state(dandelion.first_state).unwrap() as i32;
+    let feet = mc_bamboo_core::BlockPos::containing(server.player(&client).position());
+    let pos = mc_bamboo_core::BlockPos::new(feet.x + 1, feet.y, feet.z);
+    let dig = |server: &mut Harness, sequence: i32| {
+        server.set_block(pos, dandelion.first_state);
+        server.request(
+            &client,
+            PlayRequest::PlayerAction {
+                action: PlayerActionKind::StartDestroyBlock,
+                pos,
+                face: mc_bamboo_core::Direction::Up,
+                sequence,
+            },
+        );
+        server.tick();
+    };
+    dig(&mut server, 1);
+    assert_eq!(
+        stat_of(&mut server, &client, Stat::new(StatKind::Mined, block)),
+        1
+    );
+    server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .unwrap()
+        .game_mode = GameMode::Creative;
+    dig(&mut server, 2);
+    assert_eq!(
+        stat_of(&mut server, &client, Stat::new(StatKind::Mined, block)),
+        1
+    );
+}

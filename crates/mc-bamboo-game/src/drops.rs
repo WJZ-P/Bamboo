@@ -23,6 +23,7 @@ use crate::{
     links,
     player::Player,
     region::Region,
+    stats::{Stat, StatKind},
 };
 
 /// `TickThrottler(20, 1480)` 的阈值。创造模式把物品拖出界面时用。
@@ -65,7 +66,7 @@ pub(crate) fn drop_held(region: &mut Region, id: PlayerId, all: bool) {
             *stack = ItemStack::empty();
         }
     }
-    spawn_throw(region, id, removed);
+    throw_from_hand(region, id, removed);
 }
 
 /// 创造模式把物品拖出界面。限流没过才生成实体。
@@ -84,7 +85,29 @@ pub(crate) fn creative_drop_outside(region: &mut Region, id: PlayerId, stack: It
         }
         player.drop_spam += CREATIVE_DROP_STEP;
     }
+    throw_from_hand(region, id, stack);
+}
+
+/// 官方 `ServerPlayer.drop(stack, thrownFromHand = true, ...)`：玩家自己丢出去的（Q、菜单里
+/// 丢、创造模式拖出界面、收纳袋倒出）。生成实体之后记 `ITEM_DROPPED`（数量是这一堆的个数）
+/// 和 `DROP`。背包放不下掉出来的走 [`spawn_throw`]，不记统计。
+///
+/// Official `ServerPlayer.drop(stack, thrownFromHand = true, ...)`: a stack the player
+/// threw (Q, a menu throw, a creative drag outside, a bundle emptied). After the entity
+/// spawns it awards `ITEM_DROPPED` by the stack count and `DROP`. Stacks that fall out
+/// because the inventory is full go through [`spawn_throw`] and award nothing.
+pub(crate) fn throw_from_hand(region: &mut Region, id: PlayerId, stack: ItemStack) {
+    if stack.is_empty() {
+        return;
+    }
+    let (item, count) = (stack.item, stack.count);
     spawn_throw(region, id, stack);
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let stats = &mut player.item_use_stats;
+    stats.award(Stat::new(StatKind::Dropped, item), count);
+    stats.award_custom(mc_bamboo_data::registries::custom_stat::DROP, 1);
 }
 
 /// 菜单里丢出，以及背包放不下时丢出。速度公式和 Q 一样。
@@ -295,6 +318,17 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
         if !picked_any {
             continue;
         }
+        // `ItemEntity.playerTouch`：`awardStat(Stats.ITEM_PICKED_UP.get(item), orgCount)`，
+        // 只捡走一部分时记的也是捡之前整堆的个数。
+        //
+        // `ItemEntity.playerTouch`: `awardStat(Stats.ITEM_PICKED_UP.get(item), orgCount)`,
+        // the whole original count even when only part of the stack fit.
+        crate::item_use_stats::award_stat(
+            region,
+            id,
+            Stat::new(StatKind::PickedUp, picked_item),
+            original,
+        );
         // `ServerPlayer.take` 的 THROWN_ITEM_PICKED_UP_BY_PLAYER：官方把
         // 掉落物的 owner（悦灵 / 玩家）作为第三个实体上下文。
         crate::advancement_triggers::record(

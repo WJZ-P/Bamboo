@@ -1773,7 +1773,7 @@ fn on_click_default_with_maps(
         );
     }
     for stack in thrown {
-        crate::drops::spawn_throw(region, id, stack);
+        crate::drops::throw_from_hand(region, id, stack);
     }
     bundle::send_sounds(region, id, &sounds);
     if ender {

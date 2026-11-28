@@ -978,7 +978,7 @@ pub(crate) fn tick(region: &mut Region) {
             continue;
         }
         let vehicle = player.riding.vehicle.expect("刚刚筛过");
-        let (is_passenger, position, offset) = {
+        let (is_passenger, position, offset, distance_stat) = {
             let Some(public) = region.entities.public_at(vehicle) else {
                 stop_riding(region, id);
                 continue;
@@ -1005,7 +1005,12 @@ pub(crate) fn tick(region: &mut Region) {
                     continue;
                 }
             };
-            (listed.contains(&id.0), public.position, offset)
+            (
+                listed.contains(&id.0),
+                public.position,
+                offset,
+                crate::stats::movement::vehicle_stat(&public.kind),
+            )
         };
         // 官方 `ejectPassengers`：载具的乘客名单里没有这名玩家了，就当场摘掉两边的关系。
         // 未驯服的马科被骑时 `RunAroundLikeCrazyGoal` 就是这样甩人的。
@@ -1034,7 +1039,20 @@ pub(crate) fn tick(region: &mut Region) {
             player.riding.first_good = position;
             player.riding.last_good = position;
             player.riding.last_vehicle = saddled.then_some(vehicle);
+            // 官方 `ServerPlayer.rideTick`：`super.rideTick()` 前后的位置差交给
+            // `checkRidingStatistics`，按载具类型记距离。
+            //
+            // Official `ServerPlayer.rideTick`: the position change across
+            // `super.rideTick()` goes to `checkRidingStatistics`, which counts the
+            // distance by vehicle type.
+            let moved = target.subtract(player.position());
             player.set_position(&mut region.player_grid, target);
+            if let Some(stat) = distance_stat
+                && let Some(centimeters) =
+                    crate::stats::movement::riding_centimeters(moved.x, moved.y, moved.z)
+            {
+                player.item_use_stats.award_custom(stat, centimeters);
+            }
         }
     }
     debug_assert!(
