@@ -672,6 +672,80 @@ pub fn override_at_naive_for_bench(
     None
 }
 
+/// 对拍用的正式路径：把 `starts` 各自编进一个已加载区块的 `structures` 标签，位置所在
+/// 区块的标签引用它们，然后走 [`override_at_loaded`]（和服务端同一条路：读引用、解起点
+/// 标签、按结构定义外扩、按区块裁剪结构件）。`starts` 里的 `terrain_adaptation` 不用，
+/// 外扩与否由结构定义决定，和官方数据对得上才会一致。
+///
+/// The production path for the oracle: every start is encoded into the
+/// `structures` tag of its own loaded chunk, the tag of the chunk holding the
+/// position references them, and [`override_at_loaded`] answers (the server's
+/// path: read the references, decode the start tags, inflate per the structure
+/// definition, trim pieces to the chunk). The starts' `terrain_adaptation` is not
+/// used; the structure definition decides the inflation, so it only agrees when
+/// that matches the official data.
+#[doc(hidden)]
+pub fn override_from_chunk_tags_for_oracle(
+    config: &WorldGenConfig,
+    starts: &[WorldStructureStart],
+    pos: BlockPos,
+    category: MobCategory,
+) -> Result<Option<&'static [MobSpawnerDef]>, String> {
+    use mc_bamboo_worldgen::structure::{
+        pipeline::WorldStructureStarts,
+        start::{StructurePiece, chunk_pos_pack},
+    };
+
+    let here = pos.chunk();
+    let mut references = mc_bamboo_worldgen::structure::References::new();
+    let mut tags = HashMap::new();
+    for (index, start) in starts.iter().enumerate() {
+        // 起点各放一个离得很远的区块；存档只认注册过的结构件 id。
+        // Each start gets its own far-away chunk; saves only keep registered
+        // piece ids.
+        let home = ChunkPos::new(here.x + 4096 + index as i32, here.z);
+        let pieces = start
+            .as_sparse()
+            .pieces
+            .into_iter()
+            .map(|piece| StructurePiece {
+                piece_type: "minecraft:shstart".to_owned(),
+                ..piece
+            });
+        let mut stored = WorldStructureStarts::default();
+        stored.insert(WorldStructureStart {
+            chunk_x: home.x,
+            chunk_z: home.z,
+            pieces: StartPieces::Sparse(pieces.collect()),
+            ..start.clone()
+        });
+        let own = [(
+            start.structure.clone(),
+            vec![chunk_pos_pack(home.x, home.z)],
+        )]
+        .into();
+        tags.insert(
+            home,
+            crate::worldgen_structures::encode_structures(config, &stored, &own)?,
+        );
+        references
+            .entry(start.structure.clone())
+            .or_default()
+            .push(chunk_pos_pack(home.x, home.z));
+    }
+    let none = WorldStructureStarts::default();
+    tags.insert(
+        here,
+        crate::worldgen_structures::encode_structures(config, &none, &references)?,
+    );
+    let index = RefCell::new(StructureSpawnIndex::default());
+    Ok(override_at_loaded(config, &index, pos, category, |chunk| {
+        tags.get(&chunk).map_or(ChunkStructures::NotLoaded, |tag| {
+            ChunkStructures::Loaded(Some(tag))
+        })
+    }))
+}
+
 /// 纯判定，供单测和对拍用：给定 `(结构名, 起点)` 对，返回命中的覆盖表。
 ///
 /// Pure check for unit tests and the oracle: given `(structure, start)` pairs, return
