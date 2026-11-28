@@ -1949,6 +1949,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-bamboo-datapack"
+version = "0.0.0"
+dependencies = [
+ "regex",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "mc-bamboo-desktop"
 version = "0.0.0"
 dependencies = [
