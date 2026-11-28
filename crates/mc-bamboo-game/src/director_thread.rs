@@ -55,28 +55,33 @@
 //!
 //! | 窗口 | 可达函数（文件:行） | 碰 `master.host`？ | 在哪一行之前收回 |
 //! |---|---|---|---|
-//! | W1 刻间 | `World::run`（world.rs:1196）借 :1231 / 收 :1235 | 否（窗口里世界线程只睡节拍器） | — |
+//! | W1 刻间 | `World::run`（world.rs:1232）借 :1267 / 收 :1271 | 否（窗口里世界线程只睡节拍器） | — |
 //! | W1 刻间 | `Pacer::wait_until`（pacing.rs:36） | 否 | — |
-//! | W2 分离 | `run_detached_tick` 等岛循环（world.rs:2204-2223）借 :2204 / 收 :2218、:2223 | 否（循环体只收岛、停放） | — |
-//! | W2 分离 | `wait_for_island`（world.rs:2293） | 否（只碰 `master.pool` / `shutdown_requested`） | — |
-//! | W2 分离 | `shut_down_without_island`（world.rs:3820） | 是（:3824/:3831/:3838/:3842） | 调用前 :2218 已 `recall_director()`；函数首行 :3821 `stop_director()` |
-//! | W2 混合 | `run_hybrid_round`（world/island_hybrid.rs:1060）借 :1082 / 收 :1085 | 否 | — |
-//! | W2 混合 | `await_islands`（world/island_hybrid.rs:986） | 否（直接；转调下面的函数） | — |
-//! | W2 混合 | `seat`（world/island_hybrid.rs:724）、`discard_zombie`（world/island_death.rs:425） | 否 | — |
-//! | W2 混合 | `raise_island_panic`（world/island_hybrid.rs:835） | 否（panic unwind 由 `World::drop` world.rs:324 的 `stop_director()` 收回） | — |
-//! | W2 混合 | `bury_overdue`（world/island_death.rs:161） | 否（直接；转调 `bury`） | — |
-//! | W2 混合 | `bury`（world/island_death.rs:196） | 是（:334 `tickets`、:336 `lose_chunks`） | **本轮修复**：函数首行 :210 `recall_director()`，所有宿主访问在其后 |
-//! | W2 混合 | `chunks_of_dead`（world/island_death.rs:353） | 是（:354 `director()`、:364 `posted_reclaims`） | 由 `bury` :239 调用，在 `bury` :210 收回之后 |
-//! | W2 混合 | `land_withdrawn`（world/island_death.rs:376）→ `land_island`（world/island_hybrid.rs:654）→ `hand_back_island`（world.rs:3637）→ `accept_replies`（:3646） | 是（:3646 `accept_replies`） | 由 `bury` :222 调用，在 `bury` :210 收回之后 |
-//! | W2 混合 | `publish_player_demand`（world.rs:1076）→ `set_player_demand`（:1097） | 是（:1097） | 由 `bury` :337 调用，在 `bury` :210 收回之后 |
-//! | W2 混合 | `shut_down`（world.rs:3736） | 是（:3776/:3784/:3792/:3798） | 函数首行 :3742 `stop_director()`（`recall` + `stop` + `join`） |
+//! | W2 分离 | `run_detached_tick` 等岛循环（world.rs:2228-2247）借 :2228 / 收 :2242、:2247 | 否（循环体只收岛、停放） | — |
+//! | W2 分离 | `wait_for_island`（world.rs:2317） | 否（只碰 `master.pool` / `shutdown_requested`） | — |
+//! | W2 分离 | `shut_down_without_island`（world.rs:3844） | 是（:3848/:3855/:3862/:3866） | 调用前 :2242 已 `recall_director()`；函数首行 :3845 `stop_director()` |
+//! | W2 混合 | `run_hybrid_round`（world/island_hybrid.rs:1070）借 :1092 / 收 :1095 | 否 | — |
+//! | W2 混合 | `await_islands`（world/island_hybrid.rs:996） | 否（直接；转调下面的函数） | — |
+//! | W2 混合 | `seat`（world/island_hybrid.rs:731）、`discard_zombie`（world/island_death.rs:468） | 否 | — |
+//! | W2 混合 | `raise_island_panic`（world/island_hybrid.rs:845） | 否（panic unwind 由 `World::drop` world.rs:348 的 `stop_director()` 收回） | — |
+//! | W2 混合 | `bury_overdue`（world/island_death.rs:172） | 否（直接；转调 `bury`） | — |
+//! | W2 混合 | `bury`（world/island_death.rs:236） | 是（:377 `tickets`、:379 `lose_chunks`） | **本轮修复**：函数首行 :250 `recall_director()`，所有宿主访问在其后 |
+//! | W2 混合 | `chunks_of_dead`（world/island_death.rs:396） | 是（:397 `director()`、:407 `posted_reclaims`） | 由 `bury` :280 调用，在 `bury` :250 收回之后 |
+//! | W2 混合 | `land_withdrawn`（world/island_death.rs:419）→ `land_island`（world/island_hybrid.rs:661）→ `hand_back_island`（world.rs:3661）→ `accept_replies`（:3670） | 是（:3670 `accept_replies`） | 由 `bury` :262 调用，在 `bury` :250 收回之后 |
+//! | W2 混合 | `publish_player_demand`（world.rs:1095）→ `set_player_demand`（:1116） | 是（:1116） | 由 `bury` :380 调用，在 `bury` :250 收回之后 |
+//! | W2 混合 | `shut_down`（world.rs:3760） | 是（:3800/:3808/:3816/:3822） | 函数首行 :3766 `stop_director()`（`recall` + `stop` + `join`） |
 //!
-//! 不在窗口里（收回之后或根本不借，列出以免漏核）：`catch_up`（island_hybrid.rs:1115，
-//! 第一版不借）、`take_in_returned`（:807）/ `land_seated`（:787）/ `drain_held`（:533）
-//! / `hold_funerals`（island_death.rs:394，不碰宿主）属第 ⓪ / ④ 段；`finish_tick`
-//! （world.rs:2344）/ `settle_islands`（world/island_runtime.rs:80，碰宿主）/ `hand_back`
-//! （world.rs:3621）/ `inbound_phase`（:1786）/ `Master::director_step`（:4190）都在收回之后
+//! 不在窗口里（收回之后或根本不借，列出以免漏核）：`catch_up`（island_hybrid.rs:1125，
+//! 第一版不借）、`take_in_returned`（:817）/ `land_seated`（:797）/ `drain_held`（:540）
+//! / `hold_funerals`（island_death.rs:437，不碰宿主）属第 ⓪ / ④ 段；`finish_tick`
+//! （world.rs:2368）/ `settle_islands`（world/island_runtime.rs:80，碰宿主）/ `hand_back`
+//! （world.rs:3645）/ `inbound_phase`（:1800）/ `Master::director_step`（:4214）都在收回之后
 //! 或借出之前。本轮没有发现别的漏网入口。
+//!
+//! 集成时复核（行号按集成后的代码刷新）：`bury_overdue` 里的慢岛报告只读岛的线程池和岛表，
+//! `seat` 并进来的信箱计数只碰岛和 `master.hybrid`，收回等待先攒在 `Master` 里、到每刻的
+//! 统计点才记进剖析器——都不碰宿主。宿主的字段除两项只有测试读的以外全部私有，新加的入口忘了占位检查会被
+//! `every_host_entry_point_checks_the_placeholder` 点名。
 //!
 //! ## Functions reachable inside a lend window (per-entry check, following island plan 5.5.6)
 //!
@@ -91,29 +96,36 @@
 //!
 //! | Window | Reachable function (file:line) | Touches `master.host`? | Recalled before which line |
 //! |---|---|---|---|
-//! | W1 inter-tick | `World::run` (world.rs:1196) lend :1231 / recall :1235 | No (world thread only sleeps on the pacer) | — |
+//! | W1 inter-tick | `World::run` (world.rs:1232) lend :1267 / recall :1271 | No (world thread only sleeps on the pacer) | — |
 //! | W1 inter-tick | `Pacer::wait_until` (pacing.rs:36) | No | — |
-//! | W2 detached | `run_detached_tick` island-wait loop (world.rs:2204-2223) lend :2204 / recall :2218, :2223 | No (loop only collects / parks islands) | — |
-//! | W2 detached | `wait_for_island` (world.rs:2293) | No (only `master.pool` / `shutdown_requested`) | — |
-//! | W2 detached | `shut_down_without_island` (world.rs:3820) | Yes (:3824/:3831/:3838/:3842) | :2218 `recall_director()` before the call; :3821 `stop_director()` on the first line |
-//! | W2 hybrid | `run_hybrid_round` (world/island_hybrid.rs:1060) lend :1082 / recall :1085 | No | — |
-//! | W2 hybrid | `await_islands` (world/island_hybrid.rs:986) | No (directly; delegates below) | — |
-//! | W2 hybrid | `seat` (world/island_hybrid.rs:724), `discard_zombie` (world/island_death.rs:425) | No | — |
-//! | W2 hybrid | `raise_island_panic` (world/island_hybrid.rs:835) | No (panic unwind is recalled by `World::drop` world.rs:324 `stop_director()`) | — |
-//! | W2 hybrid | `bury_overdue` (world/island_death.rs:161) | No (directly; delegates to `bury`) | — |
-//! | W2 hybrid | `bury` (world/island_death.rs:196) | Yes (:334 `tickets`, :336 `lose_chunks`) | **This round's fix**: `recall_director()` on the first line :210, before every host access |
-//! | W2 hybrid | `chunks_of_dead` (world/island_death.rs:353) | Yes (:354 `director()`, :364 `posted_reclaims`) | Called by `bury` :239, after `bury` :210 recall |
-//! | W2 hybrid | `land_withdrawn` (world/island_death.rs:376) -> `land_island` (:654) -> `hand_back_island` (world.rs:3637) -> `accept_replies` (:3646) | Yes (:3646 `accept_replies`) | Called by `bury` :222, after `bury` :210 recall |
-//! | W2 hybrid | `publish_player_demand` (world.rs:1076) -> `set_player_demand` (:1097) | Yes (:1097) | Called by `bury` :337, after `bury` :210 recall |
-//! | W2 hybrid | `shut_down` (world.rs:3736) | Yes (:3776/:3784/:3792/:3798) | `stop_director()` (recall + stop + join) on the first line :3742 |
+//! | W2 detached | `run_detached_tick` island-wait loop (world.rs:2228-2247) lend :2228 / recall :2242, :2247 | No (loop only collects / parks islands) | — |
+//! | W2 detached | `wait_for_island` (world.rs:2317) | No (only `master.pool` / `shutdown_requested`) | — |
+//! | W2 detached | `shut_down_without_island` (world.rs:3844) | Yes (:3848/:3855/:3862/:3866) | :2242 `recall_director()` before the call; :3845 `stop_director()` on the first line |
+//! | W2 hybrid | `run_hybrid_round` (world/island_hybrid.rs:1070) lend :1092 / recall :1095 | No | — |
+//! | W2 hybrid | `await_islands` (world/island_hybrid.rs:996) | No (directly; delegates below) | — |
+//! | W2 hybrid | `seat` (world/island_hybrid.rs:731), `discard_zombie` (world/island_death.rs:468) | No | — |
+//! | W2 hybrid | `raise_island_panic` (world/island_hybrid.rs:845) | No (panic unwind is recalled by `World::drop` world.rs:348 `stop_director()`) | — |
+//! | W2 hybrid | `bury_overdue` (world/island_death.rs:172) | No (directly; delegates to `bury`) | — |
+//! | W2 hybrid | `bury` (world/island_death.rs:236) | Yes (:377 `tickets`, :379 `lose_chunks`) | **This round's fix**: `recall_director()` on the first line :250, before every host access |
+//! | W2 hybrid | `chunks_of_dead` (world/island_death.rs:396) | Yes (:397 `director()`, :407 `posted_reclaims`) | Called by `bury` :280, after `bury` :250 recall |
+//! | W2 hybrid | `land_withdrawn` (world/island_death.rs:419) -> `land_island` (:661) -> `hand_back_island` (world.rs:3661) -> `accept_replies` (:3670) | Yes (:3670 `accept_replies`) | Called by `bury` :262, after `bury` :250 recall |
+//! | W2 hybrid | `publish_player_demand` (world.rs:1095) -> `set_player_demand` (:1116) | Yes (:1116) | Called by `bury` :380, after `bury` :250 recall |
+//! | W2 hybrid | `shut_down` (world.rs:3760) | Yes (:3800/:3808/:3816/:3822) | `stop_director()` (recall + stop + join) on the first line :3766 |
 //!
 //! Not in a window (after recall, or never lent; listed so none is missed): `catch_up`
-//! (island_hybrid.rs:1115, not lent in v1), `take_in_returned` (:807) / `land_seated` (:787)
-//! / `drain_held` (:533) / `hold_funerals` (island_death.rs:394, no host access) belong to
-//! parts 0 / 4; `finish_tick` (world.rs:2344) / `settle_islands` (world/island_runtime.rs:80,
-//! touches the host) / `hand_back` (world.rs:3621) / `inbound_phase` (:1786) /
-//! `Master::director_step` (:4190) run after recall or before lend. No other leaked entry
+//! (island_hybrid.rs:1125, not lent in v1), `take_in_returned` (:817) / `land_seated` (:797)
+//! / `drain_held` (:540) / `hold_funerals` (island_death.rs:437, no host access) belong to
+//! parts 0 / 4; `finish_tick` (world.rs:2368) / `settle_islands` (world/island_runtime.rs:80,
+//! touches the host) / `hand_back` (world.rs:3645) / `inbound_phase` (:1800) /
+//! `Master::director_step` (:4214) run after recall or before lend. No other leaked entry
 //! was found this round.
+//!
+//! Re-checked at integration (line numbers refreshed for the integrated code): the slow-island
+//! report in `bury_overdue` only reads the island pool and the island table, the mailbox counts
+//! `seat` folds in only touch the island and `master.hybrid`, and recall waits stay on `Master`
+//! until the per-tick recording point puts them in the profiler: none touches the host. Every
+//! host field but two that only tests read is private, and a new entry point that forgets the placeholder check is named by
+//! `every_host_entry_point_checks_the_placeholder`.
 
 use std::{
     io,
