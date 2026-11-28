@@ -130,12 +130,20 @@ impl Harness {
         }
         let index = (self.next() as usize) % self.tasks.len();
         let id = *self.tasks.keys().nth(index).expect("任务不为空");
-        let (pos, generation, task) = self.tasks.remove(&id).expect("任务存在");
         if self.done.contains(&id) {
+            self.tasks.remove(&id);
             return true;
         }
-        self.done.push(id);
         let _edited = Fake(if edit { self.next() % 3 + 1 } else { 0 });
+        self.complete(id);
+        true
+    }
+
+    /// 完成指定的在途任务。
+    /// Complete the given in-flight task.
+    fn complete(&mut self, id: TaskId) {
+        let (pos, generation, task) = self.tasks.remove(&id).expect("任务存在");
+        self.done.push(id);
         let result = match task {
             Task::Read { pos } => TaskResult::Read {
                 bytes: self
@@ -163,7 +171,6 @@ impl Harness {
             generation,
             result,
         });
-        true
     }
 
     /// 把在途/待派任务一直做完，每完成一批跑一次 region 边界。
@@ -233,7 +240,7 @@ impl Harness {
                 _ => {}
             }
         }
-        for (id, (pos, _, _)) in &in_flight {
+        for (id, (pos, _)) in &in_flight {
             assert_eq!(records.get(pos).and_then(|r| r.task), Some(*id));
         }
         for (id, pos) in &pending {
@@ -282,7 +289,7 @@ impl Harness {
             "执行器和 Director 的在途任务数不一致"
         );
         for (id, (pos, generation, _task)) in &self.tasks {
-            let actual = in_flight.get(id).copied().map(|(p, g, _)| (p, g));
+            let actual = in_flight.get(id).copied();
             assert_eq!(actual, Some((*pos, *generation)), "任务 {id} 的归属不一致");
         }
 
@@ -573,13 +580,18 @@ fn stale_task_results_are_dropped() {
     assert_eq!(before, after, "旧任务的完成不该改状态");
 }
 
-/// 完整 `ChunkPyramid`：同时在跑的任务写范围两两不相交，
+/// 完整 `ChunkPyramid`：同一个位置至多一个在途任务，
 /// 每个阶段开始时依赖的邻居阶段已满足，任意完成顺序最终结果相同。
+///
+/// The full `ChunkPyramid`: at most one task in flight per position, every
+/// stage starts with its neighbor requirements met, and any completion order
+/// ends in the same content.
 #[test]
-fn staged_pipeline_respects_dependencies_and_write_ranges() {
+fn staged_pipeline_respects_dependencies_in_any_completion_order() {
     use crate::director::GENERATION;
 
-    // 静态断言：features 写半径 1，其余 0；依赖半径照字节码。
+    // 静态断言：官方表里 features 的写半径是 1，其余 0；依赖半径照字节码。
+    // Static checks: vanilla's table has write radius 1 for features and 0 elsewhere.
     assert_eq!(GENERATION[5].write_radius, 1);
     assert!(
         GENERATION[2]
@@ -613,21 +625,15 @@ fn staged_pipeline_respects_dependencies_and_write_ranges() {
                     break;
                 }
             }
-            // 同时在跑的任务写范围不相交（假执行器是随机顺序完成，
-            // Director 的 `Submit` 已经保证这一点）。
+            // 每个任务只产出自己那个区块的内容，所以唯一的约束是同一个位置
+            // 不能有两个在途任务（Director 的 `Submit` 保证这一点）。
+            // Every task produces content for its own chunk only, so the one
+            // constraint is a single task in flight per position.
             let ids: Vec<TaskId> = h.tasks.keys().copied().collect();
-            let mut ranges = Vec::new();
+            let mut busy = std::collections::BTreeSet::new();
             for id in &ids {
-                let (pos, _, task) = &h.tasks[id];
-                ranges.push((*pos, task.write_radius()));
-            }
-            for (i, (a, ar)) in ranges.iter().enumerate() {
-                for (b, br) in ranges.iter().skip(i + 1) {
-                    assert!(
-                        (a.x - b.x).abs() > ar + br || (a.z - b.z).abs() > ar + br,
-                        "两个在途任务的写范围相交"
-                    );
-                }
+                let (pos, _, _) = &h.tasks[id];
+                assert!(busy.insert(*pos), "同一个位置有两个在途任务");
             }
             // 阶段开始时检查它声明的依赖：邻居记录至少到了所需阶段。
             for (pos, _, task) in h.tasks.values() {
@@ -692,8 +698,8 @@ fn staged_pipeline_respects_dependencies_and_write_ranges() {
             }
         }
         h.region_tick();
-        // `features` 写半径 1，相邻区块的任务不能同时跑；循环末尾把
-        // 还排着的任务按任意顺序做完，确认最终收敛。
+        // 循环末尾把还排着的任务按任意顺序做完，确认最终收敛。
+        // Finish whatever is still queued in any order and check convergence.
         for _ in 0..3000 {
             if h.tasks.is_empty() {
                 h.region_tick();
@@ -732,6 +738,52 @@ fn staged_pipeline_respects_dependencies_and_write_ranges() {
         fingerprints.into_iter().collect()
     };
     assert_eq!(run(11), run(29), "完成顺序不同，最终内容应相同");
+}
+
+/// `features` 任务之间没有互斥：只做完 `features` 之前的任务，所有要交付的区块的
+/// `features` 任务就同时在途，相邻的位置也一样。
+///
+/// `features` tasks do not exclude each other: after completing only the tasks
+/// before `features`, every chunk to deliver has its `features` task in flight
+/// at once, adjacent positions included.
+#[test]
+fn neighboring_features_tasks_are_in_flight_together() {
+    let is_features = |task: &Task<Fake>| {
+        matches!(
+            task,
+            Task::Generate {
+                stage: ChunkStatus::Features,
+                ..
+            }
+        )
+    };
+    let mut h = Harness::new(config(PipelineKind::Staged, 5));
+    h.handle(Event::Tickets {
+        ops: vec![
+            TicketOp::ViewDistance(2),
+            TicketOp::PlayerMoved {
+                id: 1,
+                to: Some(ChunkPos::new(0, 0)),
+            },
+        ],
+    });
+    while let Some(id) = h
+        .tasks
+        .iter()
+        .find(|(_, (_, _, task))| !is_features(task))
+        .map(|(&id, _)| id)
+    {
+        h.complete(id);
+    }
+    assert!(h.director.debug_state().pending().is_empty());
+    let in_flight: Vec<ChunkPos> = h.tasks.values().map(|(pos, _, _)| *pos).collect();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            let near = ChunkPos::new(x, z);
+            assert!(in_flight.contains(&near), "{near:?} is not in flight");
+        }
+    }
+    h.drain(false);
 }
 
 #[test]
@@ -1318,7 +1370,6 @@ fn a_non_full_decoded_chunk_resumes_from_its_stage() {
             status: ChunkStatus::Terrain,
         },
     });
-    let _ = effects;
     let record = d
         .director
         .debug_state()
@@ -1327,10 +1378,23 @@ fn a_non_full_decoded_chunk_resumes_from_its_stage() {
         .copied()
         .expect("记录还在");
     assert_eq!(record.stage, ChunkStatus::Terrain, "记录推进到盘上的阶段");
-    // 从 terrain 续跑只该排一个待派阶段任务（Features），不是从 Empty 重跑十步。
-    let pending = d.director.debug_state().pending();
-    assert_eq!(pending.len(), 1, "只排一个续跑任务");
-    assert_eq!(pending.values().next(), Some(&pos));
+    // 从 terrain 续跑只该派一个阶段任务（Features），不是从 Empty 重跑十步。
+    // 邻居还在读盘也不挡它：任务之间没有互斥。
+    // Resuming from terrain submits exactly one stage task (Features) instead of
+    // rerunning ten steps from Empty. Neighbors still reading do not hold it
+    // back: tasks do not exclude each other.
+    let resumed: Vec<ChunkStatus> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Submit {
+                task: Task::Generate { pos: at, stage, .. },
+                ..
+            } if *at == pos => Some(*stage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resumed, [ChunkStatus::Features], "只派一个续跑任务");
+    assert!(d.director.debug_state().pending().is_empty());
     // full 时同一条路径直接交付，不排任何生成阶段。
     let mut full = Deferred::new(0);
     full.join(1, pos);

@@ -1102,12 +1102,7 @@ impl World {
 
     #[cfg(feature = "pipeline-bench")]
     #[doc(hidden)]
-    pub fn pipeline_bench_drive_stats(
-        &self,
-    ) -> (
-        mc_bamboo_world::director::DriveStats,
-        crate::pipeline_bench::BlockedWait,
-    ) {
+    pub fn pipeline_bench_drive_stats(&self) -> (mc_bamboo_world::director::DriveStats, Duration) {
         self.master.host.pipeline_bench_drive_stats()
     }
 

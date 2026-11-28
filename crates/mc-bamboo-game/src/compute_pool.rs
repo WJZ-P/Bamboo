@@ -206,25 +206,18 @@ impl<J: PoolJob> ComputePool<J> {
         )
     }
 
-    /// 基准专用：空队列等活里和写范围互斥有关的几段。
-    /// Benchmark-only: the write-exclusion parts of the empty-queue wait.
+    /// 基准专用：有回执还没被宿主收走时的空队列等活。
+    /// Benchmark-only: empty-queue wait while a reply is not collected yet.
     #[cfg(feature = "pipeline-bench")]
-    pub(crate) fn bench_blocked_wait(&self) -> crate::pipeline_bench::BlockedWait {
-        self.shared.lock().bench.blocked_wait()
+    pub(crate) fn bench_unprocessed_wait(&self) -> Duration {
+        self.shared.lock().bench.unprocessed_wait()
     }
 
-    /// 基准专用：宿主已把收到的回执全部取走，Director 还没处理。
-    /// Benchmark-only: the host took every received reply; the Director has not handled them.
+    /// 基准专用：宿主已把收到的回执全部取走。
+    /// Benchmark-only: the host took every received reply.
     #[cfg(feature = "pipeline-bench")]
     pub(crate) fn bench_replies_collected(&self) {
         self.shared.lock().bench.replies_collected(self.received);
-    }
-
-    /// 基准专用：Director 派单收尾时被写范围挡着的任务数。
-    /// Benchmark-only: tasks the write range held back when the Director finished dispatching.
-    #[cfg(feature = "pipeline-bench")]
-    pub(crate) fn bench_set_blocked(&self, blocked: usize) {
-        self.shared.lock().bench.set_blocked(blocked);
     }
 
     /// 还没收回回执的任务数。
