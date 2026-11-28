@@ -938,6 +938,61 @@ mod tests {
         assert_eq!(raids, Raids::default());
     }
 
+    /// 官方存的 `raids.dat`：第一场袭击的 id 是 2，`next_id` 也是 2
+    /// （`++nextId`）。读进来以后再开一场，新 id 不能把正在进行的那一场顶掉。
+    ///
+    /// A `raids.dat` written by vanilla: the first raid has id 2 and `next_id` is
+    /// also 2 (`++nextId`). After loading it, a new raid's id must not replace the
+    /// ongoing one.
+    #[test]
+    fn a_new_raid_after_loading_a_vanilla_file_does_not_take_a_used_id() {
+        let ongoing = sample_raid(BlockPos::new(0, 64, 0), RaidStatus::Ongoing).to_tag(2);
+        let mut raids = Raids::from_tag(&Tag::Compound(vec![
+            ("raids".to_owned(), Tag::List(vec![ongoing])),
+            ("next_id".to_owned(), Tag::Int(2)),
+            ("tick".to_owned(), Tag::Int(40)),
+        ]));
+        let id = raids.unique_id();
+        assert_eq!(id, 3, "vanilla hands out 3 next");
+        assert!(!raids.raids.contains_key(&id));
+    }
+
+    /// 袭击者把袭击 id 存在自己的 NBT 里（`RaidId`），所以 id 一经分配就不能变：
+    /// 拆出去的岛和原岛各开一场，两个 id 不能相同；合岛也不能给袭击改号。
+    ///
+    /// Raiders keep their raid's id in their own NBT (`RaidId`), so an id never
+    /// changes once handed out: an island split off and its parent each start a
+    /// raid and get different ids, and a merge keeps every id.
+    #[test]
+    fn raid_ids_stay_unique_and_stable_across_island_splits_and_merges() {
+        let mut home = Raids::new();
+        let first = home.unique_id();
+        home.raids.insert(
+            first,
+            sample_raid(BlockPos::new(1000, 64, 0), RaidStatus::Ongoing),
+        );
+        let mut away = home.split_off(|center| center.x >= 500);
+        assert!(away.raids.contains_key(&first), "the raid moved whole");
+
+        let here = home.unique_id();
+        let there = away.unique_id();
+        assert_ne!(here, there, "two islands never hand out the same id");
+        home.raids.insert(
+            here,
+            sample_raid(BlockPos::new(0, 64, 0), RaidStatus::Ongoing),
+        );
+        away.raids.insert(
+            there,
+            sample_raid(BlockPos::new(2000, 64, 0), RaidStatus::Ongoing),
+        );
+
+        home.absorb(away);
+        let ids: Vec<i32> = home.raids.keys().copied().collect();
+        let mut expected = vec![first, here, there];
+        expected.sort_unstable();
+        assert_eq!(ids, expected, "a merge keeps every raid under its own id");
+    }
+
     /// getNumGroups 四档难度。
     #[test]
     fn num_groups_matches_vanilla() {
@@ -1062,9 +1117,17 @@ mod tests {
         assert_eq!(raid.heroes_of_the_village.len(), 1);
 
         let mut raids = Raids::new();
-        assert_eq!(raids.unique_id(), 1);
+        // 官方 `getUniqueId()` 是 `return ++this.nextId`：先加再返回。
+        // Vanilla `getUniqueId()` is `return ++this.nextId`: increment, then return.
         assert_eq!(raids.unique_id(), 2);
-        assert_eq!(raids.next_id, 3);
+        assert_eq!(raids.unique_id(), 3);
+        assert_eq!(raids.to_tag(), {
+            let mut expected = Raids::new().to_tag();
+            if let Tag::Compound(entries) = &mut expected {
+                entries[1].1 = Tag::Int(3);
+            }
+            expected
+        });
         let mut a = Raid::new(BlockPos::new(0, 64, 0), DIFFICULTY_NORMAL);
         let mut b = Raid::new(BlockPos::new(10, 64, 0), DIFFICULTY_NORMAL);
         raids.raids.insert(5, a.clone());
