@@ -37,6 +37,11 @@ fn absorb(world: &mut World, pos: BlockPos) -> bool {
         || state.is(blocks::SEAGRASS)
         || state.is(blocks::TALL_SEAGRASS);
     if removable {
+        // 海带和海草走 `dropResources`，水方块不掉东西。
+        // Kelp and seagrass go through `dropResources`; a liquid block drops nothing.
+        if !state.is_a(BlockAncestor::LiquidBlock) {
+            world.drop_resources(state, pos);
+        }
         world.set_block_and_update(pos, BlockState::AIR);
     }
     removable

@@ -176,11 +176,18 @@ impl Behaviour for CandleCake {
 
     fn use_without_item(
         &self,
-        _state: BlockState,
+        state: BlockState,
         world: &mut World,
         ctx: &UseContext,
     ) -> InteractionResult {
-        eat(BlockState(blocks::CAKE), world, ctx.clicked_pos())
+        let result = eat(BlockState(blocks::CAKE), world, ctx.clicked_pos());
+        // 官方吃完才 `dropResources(state, level, pos)`：按带蜡烛的蛋糕的表掉出蜡烛。
+        // Vanilla calls `dropResources(state, level, pos)` after eating: the candle cake's
+        // table drops the candle.
+        if result.consumes_action() {
+            world.drop_resources(state, ctx.clicked_pos());
+        }
+        result
     }
 
     /// 带蜡烛的蛋糕一定是完整的。

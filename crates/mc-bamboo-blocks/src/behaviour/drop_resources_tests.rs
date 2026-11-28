@@ -33,28 +33,38 @@ fn level_with_loot() -> TestLevel {
     level
 }
 
-/// 掉落算过一次，而且算的时候那一格还没被换掉；掉落堆成了一个物品实体。
+/// 掉落算过一次，掉落堆成了一个物品实体。返回算掉落时已经写过几格。
 ///
-/// The loot was rolled once, before the block was replaced, and became one item entity.
-fn assert_dropped_before_removal(level: &TestLevel, removed: BlockPos) {
+/// The loot was rolled once and became one item entity. Returns how many blocks had been
+/// written when it was rolled.
+fn assert_dropped(level: &TestLevel) -> usize {
     let drops: Vec<_> = level
         .drop_order
         .iter()
         .filter(|(what, _)| *what == "drops")
         .collect();
     assert_eq!(drops.len(), 1, "getDrops calls: {:?}", level.drop_order);
-    let removal = level
-        .writes
-        .iter()
-        .position(|(pos, _)| *pos == removed)
-        .expect("the block was replaced");
-    assert!(drops[0].1 <= removal, "drops come before the write");
     let stacks: Vec<_> = level
         .entities()
         .iter()
         .filter_map(|entity| entity.ground().map(|item| item.stack.clone()))
         .collect();
     assert_eq!(stacks, [loot()]);
+    drops[0].1
+}
+
+/// 掉落算在那一格被换掉之前：战利品表还读得到原来的方块和方块实体。
+///
+/// The loot is rolled before the block is replaced, so the table still sees the block and its
+/// block entity.
+fn assert_dropped_before_removal(level: &TestLevel, removed: BlockPos) {
+    let writes_before = assert_dropped(level);
+    let removal = level
+        .writes
+        .iter()
+        .position(|(pos, _)| *pos == removed)
+        .expect("the block was replaced");
+    assert!(writes_before <= removal, "drops come before the write");
 }
 
 #[test]
@@ -184,9 +194,11 @@ fn a_sponge_absorbing_kelp_drops_it() {
     assert_dropped_before_removal(&level, kelp);
 }
 
-/// 吃带蜡烛的蛋糕：蜡烛掉下来，蛋糕变成吃了一口的普通蛋糕。
+/// 吃带蜡烛的蛋糕：蛋糕变成吃了一口的普通蛋糕，然后蜡烛掉下来。官方在 `CakeBlock.eat`
+/// 之后才 `dropResources`，掉落用的是传进去的旧状态。
 ///
-/// Eating a candle cake drops the candle and leaves a plain cake with one bite taken.
+/// Eating a candle cake leaves a plain cake with one bite taken, then drops the candle. Vanilla
+/// calls `dropResources` after `CakeBlock.eat`, with the old state it was handed.
 #[test]
 fn eating_a_candle_cake_drops_the_candle() {
     let mut level = level_with_loot();
@@ -196,5 +208,5 @@ fn eating_a_candle_cake_drops_the_candle() {
     use_item(&mut level, &actor_holding(items::AIR), top_hit(POS));
 
     assert!(level.get(POS).is(blocks::CAKE));
-    assert_dropped_before_removal(&level, POS);
+    assert_eq!(assert_dropped(&level), 1);
 }

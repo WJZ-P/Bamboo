@@ -311,9 +311,15 @@ fn move_blocks(
 
     let mut to_update = Vec::with_capacity(to_push.len() + to_destroy.len());
 
-    // `Popped` 的方块先打掉。官方还会掉落物品和播放破坏效果，这个世界没有掉落物。
+    // `Popped` 的方块先打掉：`dropResources` 在换成空气之前，方块实体还在，
+    // 潜影盒的战利品表读得到里面的东西。破坏事件 2001 官方只在客户端发。
+    //
+    // `Popped` blocks go first: `dropResources` runs before the air write while the block entity
+    // is still there, so a shulker box's loot table can read its contents. Vanilla only plays
+    // the 2001 break event on the client.
     for &pos in to_destroy.iter().rev() {
         let state = world.block_state(pos);
+        world.drop_resources(state, pos);
         world.set_block(pos, BlockState::AIR, POPPED_FLAGS);
         to_update.push(state);
     }

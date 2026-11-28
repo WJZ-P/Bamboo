@@ -3488,12 +3488,7 @@ impl<'a> World<'a> {
         }
         state.spawn_destroy_particles(self, pos);
         if drop {
-            for stack in self.block_loot_drops(state, pos) {
-                self.pop_resource(pos, stack);
-            }
-            // `Block.dropResources` 的 `spawnAfterBreak`：工具是空手（这条路径没有
-            // 玩家），所以精准采集不会挡住虫蚀方块刷蠹虫。
-            self.spawn_after_break(state, pos, &mc_bamboo_protocol::item::ItemStack::empty());
+            self.drop_resources(state, pos);
         }
         let fluid = self.fluid_state(pos);
         let removed = self.set_block_limited(pos, fluid.legacy_block(), UPDATE_ALL, limit);
@@ -3509,6 +3504,28 @@ impl<'a> World<'a> {
             );
         }
         removed
+    }
+
+    /// `Block.dropResources(state, level, pos, blockEntity)`：`getDrops` 的每一组走一次
+    /// `popResource`，然后 `spawnAfterBreak`。调用时这一格还是原来的方块，方块实体也还在，
+    /// 战利品表读得到它（潜影盒的内容）。工具是空手，所以精准采集不会挡住虫蚀方块刷蠹虫。
+    ///
+    /// 官方除了 `Level.destroyBlock` 还有几处直接调它再自己换方块：活塞弹掉方块、水冲掉方块、
+    /// 中继器 / 铁轨 / 红石线失去支撑、树叶腐烂、雪融化、海绵吸掉海带、吃带蜡烛的蛋糕。
+    ///
+    /// `Block.dropResources(state, level, pos, blockEntity)`: each `getDrops` stack goes through
+    /// `popResource`, then `spawnAfterBreak`. The block and its block entity are still in place,
+    /// so the loot table can read them. The tool is an empty hand.
+    ///
+    /// Besides `Level.destroyBlock`, vanilla calls this directly before replacing the block
+    /// itself: a piston popping a block, water washing one away, a diode / rail / redstone wire
+    /// losing its support, decaying leaves, melting snow, a sponge absorbing kelp and eating a
+    /// candle cake.
+    pub fn drop_resources(&mut self, state: BlockState, pos: BlockPos) {
+        for stack in self.block_loot_drops(state, pos) {
+            self.pop_resource(pos, stack);
+        }
+        self.spawn_after_break(state, pos, &mc_bamboo_protocol::item::ItemStack::empty());
     }
 
     /// `Block.updateOrDestroy`。

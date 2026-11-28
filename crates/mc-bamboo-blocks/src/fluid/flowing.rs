@@ -205,9 +205,13 @@ fn spread_to(
         state.place_liquid(world, pos, target);
         return;
     }
-    // `beforeDestroyingBlock`：水让方块掉落成物品，这里没有实体；岩浆冲掉方块时嘶一声。
-    if !state.is_air() && kind == Fluid::Lava {
-        world.level_event(1501, pos, 0);
+    // `beforeDestroyingBlock`：水让方块掉落成物品（`Block.dropResources`），岩浆冲掉方块时嘶一声。
+    // `beforeDestroyingBlock`: water drops the block as items (`Block.dropResources`); lava fizzes.
+    if !state.is_air() {
+        match kind {
+            Fluid::Water => world.drop_resources(state, pos),
+            Fluid::Lava => world.level_event(1501, pos, 0),
+        }
     }
     world.set_block_and_update(pos, target.legacy_block());
 }
