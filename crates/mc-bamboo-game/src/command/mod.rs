@@ -855,6 +855,129 @@ mod tests {
         (Global::default(), region, id)
     }
 
+    /// 一段源码里最里面那个还没闭合的 `(` 前面的标识符：`global` 是传给谁的。
+    ///
+    /// The identifier before the innermost unclosed `(` of a source prefix: whom
+    /// `global` is passed to.
+    fn callee_of(prefix: &str) -> &str {
+        let mut depth = 0;
+        for (at, character) in prefix.char_indices().rev() {
+            match character {
+                ')' => depth += 1,
+                '(' if depth > 0 => depth -= 1,
+                '(' => {
+                    let head = prefix[..at].trim_end();
+                    let start = head
+                        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .map_or(0, |index| index + 1);
+                    return &head[start..];
+                }
+                _ => {}
+            }
+        }
+        ""
+    }
+
+    /// [`SHARED_ROOTS`] 这份手写名单的核对（用户决定 2026-11-28 第 3 条的收尾）。名单里的
+    /// 命令执行完以后岛上的快照只换计分板和命令存储两份引用，所以它们对权威 `Global` 的
+    /// 访问必须只落在这两份上。这里逐个文件扫源码：每一处 `global.<成员>` 的成员都在
+    /// 允许的三个里；`global` 整个传下去时，接它的函数要么定义在同一个文件里（同样被扫），
+    /// 要么是名单上另一个被扫的文件里的函数。以后有人在这些文件里碰了别的全局状态，
+    /// 这条测试会失败，那时要么把命令移出名单，要么改成整份发布。
+    ///
+    /// The check of the hand-written [`SHARED_ROOTS`] list (closing user decision
+    /// 2026-11-28, item 3). After a listed command only the scoreboard and command-storage
+    /// references of the island snapshot are swapped, so its accesses to the authoritative
+    /// `Global` must land on those two alone. This scans the sources file by file: the
+    /// member of every `global.<member>` is one of the three allowed; where `global` is
+    /// passed on whole, the receiving function is defined in the same file (and scanned
+    /// too) or is a listed function of another scanned file. If someone later touches
+    /// other global state in these files this test fails, and the command must leave the
+    /// list or publish in full.
+    #[test]
+    fn shared_commands_touch_nothing_else() {
+        const FILES: [(&str, &str); 5] = [
+            ("scoreboard.rs", include_str!("scoreboard.rs")),
+            ("team.rs", include_str!("team.rs")),
+            ("trigger.rs", include_str!("trigger.rs")),
+            ("data.rs", include_str!("data.rs")),
+            ("data_source.rs", include_str!("data_source.rs")),
+        ];
+        const MEMBERS: [&str; 3] = ["scoreboard", "scoreboard_mut", "command_storage"];
+        // 跨文件接 `global` 的函数，都在上面被扫的文件里。
+        // Functions taking `global` across files, all inside the scanned files above.
+        const ACROSS: [&str; 2] = ["read", "write"];
+        let mut checked = 0;
+        for (name, text) in FILES {
+            let body = text.split("#[cfg(test)]\nmod tests").next().unwrap_or(text);
+            let code = body
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let local: std::collections::BTreeSet<&str> = code
+                .match_indices("fn ")
+                .map(|(at, _)| {
+                    let rest = &code[at + 3..];
+                    let end = rest
+                        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .unwrap_or(rest.len());
+                    &rest[..end]
+                })
+                .collect();
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            for (at, _) in code.match_indices("global") {
+                let rest = &code[at + "global".len()..];
+                // 别的标识符的一部分、岛上快照的字段（`region.global`）、路径和参数声明。
+                // Part of another identifier, the island snapshot field
+                // (`region.global`), paths and parameter declarations.
+                if code[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| word(c) || c == '.')
+                    || rest.chars().next().is_some_and(|c| word(c) || c == ':')
+                {
+                    continue;
+                }
+                checked += 1;
+                // 方法链可以换行写：`global` 后面隔着空白才是 `.成员`。
+                // A method chain may break the line: `.member` can follow `global`
+                // after whitespace.
+                if let Some(member) = rest.trim_start().strip_prefix('.') {
+                    let end = member.find(|c: char| !word(c)).unwrap_or(member.len());
+                    assert!(
+                        MEMBERS.contains(&&member[..end]),
+                        "{name}: global.{} 不在计分板 / 命令存储里",
+                        &member[..end]
+                    );
+                    continue;
+                }
+                let callee = callee_of(&code[..at]);
+                assert!(
+                    local.contains(callee) || ACROSS.contains(&callee),
+                    "{name}: 把 global 传给了没被核对的 {callee}"
+                );
+            }
+        }
+        assert!(checked > 100, "扫到的访问太少（{checked}），核对失效了");
+        // 名单里的每个词都是注册过的顶层命令。
+        // Every listed word is a registered root command.
+        let graph = &commands().graph;
+        for root in SHARED_ROOTS {
+            assert!(
+                graph
+                    .node(graph.root())
+                    .children
+                    .iter()
+                    .any(|&child| matches!(
+                        &graph.node(child).kind,
+                        NodeKind::Literal(name) if name == root
+                    )),
+                "{root} 不是顶层命令"
+            );
+        }
+    }
+
     #[test]
     fn permission_zero_parses_list_and_rejects_selectors() {
         let commands = commands();

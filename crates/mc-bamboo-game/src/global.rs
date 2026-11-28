@@ -317,6 +317,23 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 这个线程上整份快照发布了几次；测试用它守「一刻的函数只整份发布一次」。
+    ///
+    /// How many full snapshot publishes this thread has done; tests use it to pin "one
+    /// full publish per tick of functions".
+    static FULL_PUBLISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// 见 [`FULL_PUBLISHES`]。
+///
+/// See [`FULL_PUBLISHES`].
+#[cfg(test)]
+pub(crate) fn full_publishes() -> u64 {
+    FULL_PUBLISHES.with(std::cell::Cell::get)
+}
+
 /// 在岛自己的快照上试做一条只动计分板 / 命令存储的全局类命令（多岛时岛在自己的线程上跑
 /// 函数，拿不到权威的 `Global`）。动作拿到的是这个线程的影子 `Global`：计分板和命令存储
 /// 取自岛的快照（写时复制），做完把写过的那一份换回快照，所以同一个岛同一刻里后面的命令
@@ -641,6 +658,8 @@ impl Global {
             self.refresh_shared(region);
             return;
         }
+        #[cfg(test)]
+        FULL_PUBLISHES.with(|count| count.set(count.get() + 1));
         let view = self.view();
         // 结构刷怪索引是按世界生成配置（种子 / 预设 / 超平坦设置）算的纯函数结果；
         // 配置换掉时整张清空，下一次查询按新配置重算。

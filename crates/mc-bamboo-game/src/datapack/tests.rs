@@ -683,3 +683,79 @@ fn later_commands_of_a_chain_see_earlier_global_writes_without_a_full_publish() 
         7
     );
 }
+
+/// 用户决定 2026-11-28 第 3 条：一刻的全部 `#tick` 函数只整份发布一次全局快照，不是每个
+/// 函数（每条链）一次；这期间后面的函数照样读得到前面的函数写的计分板和命令存储。别的
+/// 全局类命令（这里是 `gamerule`）仍然当场整份发布一次。
+///
+/// User decision 2026-11-28, item 3: all `#tick` functions of a tick publish the full
+/// global snapshot once, not once per function (per chain); meanwhile a later function
+/// still reads the scoreboard and command storage an earlier one wrote. Other global
+/// commands (`gamerule` here) still publish in full at once.
+#[test]
+fn a_tick_of_functions_publishes_the_full_snapshot_once() {
+    let mut world = harness(
+        &[
+            ("a:one", "scoreboard players set #a x 1"),
+            (
+                "a:two",
+                "execute if score #a x matches 1 run data merge storage a:s {seen:1b}",
+            ),
+            (
+                "a:three",
+                "execute if data storage a:s seen run scoreboard players set #c x 1",
+            ),
+            ("a:rule", "gamerule max_command_forks 9"),
+        ],
+        &[("minecraft:tick", &["a:one", "a:two", "a:three"])],
+    );
+    world.global.packs.post_reload = false;
+    let before = crate::global::full_publishes();
+    super::tick(&mut world.global, &mut world.region);
+    assert_eq!(crate::global::full_publishes() - before, 1);
+    assert_eq!(world.score("#c"), Some(1));
+    assert!(Arc::ptr_eq(
+        &world.region.global.scoreboard,
+        world.global.scoreboard_arc()
+    ));
+
+    // 没有函数写过全局状态的一刻不发布。
+    // A tick whose functions write no global state publishes nothing.
+    world.global.packs.data = Arc::new(DataGeneration {
+        id: 3,
+        functions: FunctionLibrary::from_sources(
+            &[("a:idle", "execute if score #a x matches 7 run return 1")],
+            &[("minecraft:tick", &["a:idle"])],
+        ),
+    });
+    world.global.publish(&mut world.region);
+    let before = crate::global::full_publishes();
+    super::tick(&mut world.global, &mut world.region);
+    assert_eq!(crate::global::full_publishes() - before, 0);
+
+    // 不在共享名单里的全局类命令当场整份发布，再加这一批末尾的一次。
+    // A global command outside the shared list publishes in full at once, plus the one
+    // at the end of the batch.
+    world.global.packs.data = Arc::new(DataGeneration {
+        id: 4,
+        functions: FunctionLibrary::from_sources(
+            &[
+                ("a:one", "scoreboard players set #a x 2"),
+                ("a:rule", "gamerule max_command_forks 9"),
+            ],
+            &[("minecraft:tick", &["a:one", "a:rule"])],
+        ),
+    });
+    world.global.publish(&mut world.region);
+    let before = crate::global::full_publishes();
+    super::tick(&mut world.global, &mut world.region);
+    assert!(crate::global::full_publishes() - before >= 2);
+    assert_eq!(
+        world
+            .region
+            .global
+            .rules
+            .int(mc_bamboo_data::gamerules::MAX_COMMAND_FORKS),
+        9
+    );
+}

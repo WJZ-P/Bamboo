@@ -505,12 +505,24 @@ pub(crate) fn tick_schedule(global: &mut Global, region: &mut Region) {
     if global.functions_on_islands {
         return;
     }
-    while let Some(functions) = pop_due(global) {
-        // 触发的函数可能再排事件，所以每次只取一个；整份快照等这一批跑完发布一次。
-        // A fired function may schedule more, so one event is taken at a time; the full
-        // snapshot is published once after the batch.
-        datapack::run_all(&mut GlobalPort::Direct(global), region, &functions);
+    if !global.packs.schedule.has_due(global.time().0) {
+        return;
     }
+    // 这一刻到期的全部事件是一批，整份快照只在最后发布一次。触发的函数可能再排事件，
+    // 所以每次只取一个。
+    // Every event due this tick is one batch with a single full publish at the end. A
+    // fired function may schedule more, so one event is taken at a time.
+    datapack::exec::batch(&mut GlobalPort::Direct(global), region, |port, region| {
+        loop {
+            let GlobalPort::Direct(global) = port else {
+                return;
+            };
+            let Some(functions) = pop_due(global) else {
+                return;
+            };
+            datapack::run_all(port, region, &functions);
+        }
+    });
 }
 
 /// 取出下一个到期的计划事件要跑的函数（触发时才按名字查，官方 `FunctionCallback.handle`

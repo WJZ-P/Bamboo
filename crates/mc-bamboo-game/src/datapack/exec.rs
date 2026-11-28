@@ -274,6 +274,48 @@ thread_local! {
     static MODE: Cell<TailMode> = const { Cell::new(TailMode { returning: false, wants_result: false }) };
     static RESULT: Cell<TailResult> = const { Cell::new(TailResult::Plain) };
     static PRIMARY: Cell<bool> = const { Cell::new(true) };
+    static BATCH: Cell<Batch> = const { Cell::new(Batch::Off) };
+}
+
+/// 一批函数链（一刻的 `#load`、`#tick` 和计划事件）共用一次整份快照发布。
+///
+/// A batch of function chains (one tick's `#load`, `#tick` and scheduled events) shares
+/// one full snapshot publish.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Batch {
+    Off,
+    Clean,
+    Due,
+}
+
+/// 把 `f` 里的全部函数链当成一批：整份全局快照在这一批跑完以后发布一次（用户决定
+/// 2026-11-28 第 3 条的「刻末一次性发布」），不再每条链末各发一次。这期间链和链之间靠
+/// `Global::refresh_shared`（计分板 / 命令存储，只换引用）和别的全局类命令当场的整份发布
+/// 保持可见，所以后面的函数读得到前面的写。
+///
+/// Treat every function chain inside `f` as one batch: the full global snapshot is
+/// published once after the batch (user decision 2026-11-28, item 3: once at the end of
+/// the tick) instead of once per chain. Meanwhile `Global::refresh_shared` (scoreboard /
+/// command storage, references only) and the immediate full publish of other global
+/// commands keep writes visible, so a later function reads what an earlier one wrote.
+pub(crate) fn batch(
+    port: &mut GlobalPort<'_>,
+    region: &mut Region,
+    f: impl FnOnce(&mut GlobalPort<'_>, &mut Region),
+) {
+    let outer = BATCH.with(|cell| cell.replace(Batch::Clean));
+    f(port, region);
+    let due = BATCH.with(|cell| cell.replace(outer)) == Batch::Due;
+    if !due {
+        return;
+    }
+    if outer != Batch::Off {
+        // 嵌在另一批里：留给外面那一批发布。
+        // Nested in another batch: leave the publish to the outer one.
+        BATCH.with(|cell| cell.set(Batch::Due));
+    } else if let GlobalPort::Direct(global) = port {
+        global.publish(region);
+    }
 }
 
 /// 这个岛是不是「主岛」（见 [`keeps_global`]）。只在多岛、岛自己跑函数时才会是假。
@@ -476,15 +518,20 @@ pub(crate) fn in_context<T>(
     let _reset = Reset;
     let result = queue(port, region);
     drain(port, region, 0);
-    // 函数链跑完：整份快照发布一次（用户决定 2026-11-28 第 3 条）。排队实现下没有权威副本
-    // 可发布，改动交回时才落地。
+    // 函数链跑完：整份快照发布一次（用户决定 2026-11-28 第 3 条）；一刻的函数是一批
+    // （[`batch`]），整批只发布一次。排队实现下没有权威副本可发布，改动交回时才落地。
     // The chain is done: publish the whole snapshot once (user decision 2026-11-28,
-    // item 3). Under the queued port there is nothing authoritative to publish; the
-    // changes land at hand-back.
-    if context(|context| context.publish_due)
-        && let GlobalPort::Direct(global) = port
-    {
-        global.publish(region);
+    // item 3); a tick's functions form one batch ([`batch`]) with a single publish. Under
+    // the queued port there is nothing authoritative to publish; the changes land at
+    // hand-back.
+    if context(|context| context.publish_due) {
+        if BATCH.with(Cell::get) != Batch::Off {
+            // 在一批里：记下来，这一批跑完发布一次。
+            // Inside a batch: note it and publish once after the batch.
+            BATCH.with(|cell| cell.set(Batch::Due));
+        } else if let GlobalPort::Direct(global) = port {
+            global.publish(region);
+        }
     }
     result
 }

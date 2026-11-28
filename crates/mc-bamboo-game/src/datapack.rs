@@ -383,13 +383,17 @@ pub(crate) fn tick(global: &mut Global, region: &mut Region) {
     // With several islands each island runs `#tick` on its own thread ([`tick_island`]);
     // `#load` runs once per reload and stays on the master, which sees the whole world.
     let islands = global.functions_on_islands;
-    let mut port = GlobalPort::Direct(global);
-    if load {
-        run_all(&mut port, region, &data.functions.load);
-    }
-    if !islands {
-        run_all(&mut port, region, &data.functions.tick);
-    }
+    // 这一刻的全部函数是一批：整份全局快照只在最后发布一次，不是每个函数一次。
+    // All of this tick's functions form one batch: the full global snapshot is published
+    // once at the end, not once per function.
+    exec::batch(&mut GlobalPort::Direct(global), region, |port, region| {
+        if load {
+            run_all(port, region, &data.functions.load);
+        }
+        if !islands {
+            run_all(port, region, &data.functions.tick);
+        }
+    });
 }
 
 /// 多岛时一个岛这一刻的函数（用户决定 2026-11-28 第 1 条）：在岛自己的线程上先跑

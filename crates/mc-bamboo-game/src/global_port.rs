@@ -215,8 +215,21 @@ impl PortMode {
 ///
 /// The master applies the island's handed-back changes in submission order.
 pub(crate) fn apply_all(global: &mut Global, region: &mut Region, effects: Vec<GlobalEffect>) {
+    // 岛上的函数排的命令（`Deferred` / `Store`）逐条只换计分板 / 命令存储的引用；整份快照
+    // 在这一批改动应用完以后发布一次，不是每条一次。
+    // Commands queued by functions on the island (`Deferred` / `Store`) only swap the
+    // scoreboard / storage references one by one; the full snapshot is published once
+    // after the whole batch, not once per command.
+    let mut publish = false;
     for effect in effects {
+        publish |= matches!(
+            effect,
+            GlobalEffect::Deferred { .. } | GlobalEffect::Store { .. }
+        );
         apply(global, region, effect);
+    }
+    if publish {
+        global.publish(region);
     }
 }
 
