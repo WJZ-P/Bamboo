@@ -100,13 +100,14 @@ pub(crate) struct Death {
 }
 
 /// 主控两次判定正常相隔不到一刻多一点（[`World::await_islands`] 的时间片更短）；隔了
-/// 这么久就当主控自己也停住了，见 [`World::bury_overdue`]。官方的 `ServerWatchdog`
+/// 这么久就当主控自己也停住了，一次间隔最多按这么长算，见 [`World::bury_overdue`]。官方的 `ServerWatchdog`
 /// 直接比 `Util.getNanos()` 和下一刻的时刻，不做这层扣除；它看的是主线程自己，而这里是
 /// 主控看别的线程，主控停住的那段时间里它什么也没看见。
 ///
 /// The master's checks are normally little more than a tick apart (the slices
 /// of [`World::await_islands`] are shorter); this far apart, the master is taken
-/// to have been stopped itself, see [`World::bury_overdue`]. Vanilla's
+/// to have been stopped itself and one gap counts as this much at most, see
+/// [`World::bury_overdue`]. Vanilla's
 /// `ServerWatchdog` compares `Util.getNanos()` with the next tick time and makes
 /// no such deduction; it watches the main thread itself, whereas here the master
 /// watches other threads and saw nothing while it was stopped.
@@ -194,24 +195,31 @@ impl World {
             return;
         };
         // 主控自己两次判定之间隔了很久：这段时间里主控也没在跑（整个进程被挂起、机器
-        // 睡眠、调试器断住，或者主控和岛都卡在同一把写日志的锁上），岛未必卡死了。这段
-        // 间隔不算进岛的已跑时长，不然恢复的那一瞬间岛就被判死。
+        // 睡眠、调试器断住，或者主控和岛都卡在同一把写日志的锁上），岛未必卡死了。一次
+        // 间隔最多按 [`MASTER_STALL`] 算进岛的已跑时长，多出来的扣掉，不然恢复的那一瞬间
+        // 岛就被判死。不能整段扣掉：主控只是慢（每刻都超过 1 秒）的时候，真卡死的岛的
+        // 已跑时长就永远涨不上去；封顶以后它每次判定至少涨这么多，照样会被判死。
         // The master's own checks are far apart: the master was not running
         // either (the process was suspended, the machine slept, a debugger
         // stopped it, or master and island were blocked on the same log
-        // writer), so the island is not necessarily stuck. The gap does not
-        // count as the island's running time, or the island would be declared
-        // dead the moment everything resumes.
+        // writer), so the island is not necessarily stuck. One gap counts as
+        // at most [`MASTER_STALL`] of the island's running time and the rest
+        // is deducted, or the island would be declared dead the moment
+        // everything resumes. The whole gap must not be deducted: with a
+        // master that is merely slow (every tick over a second) a really stuck
+        // island's running time would never grow; capped, it grows by this
+        // much per check and the island is still declared dead.
         let now = std::time::Instant::now();
         let last = self.master.hybrid.death.last_check.replace(now);
         if let Some(gap) = last.map(|last| now.saturating_duration_since(last))
-            && gap >= MASTER_STALL
+            && gap > MASTER_STALL
         {
             warn!(
                 gap_secs = gap.as_secs_f64(),
-                "the world thread itself was stopped; not counting that time against running islands"
+                counted_secs = MASTER_STALL.as_secs_f64(),
+                "the world thread itself was stopped; counting only part of that time against running islands"
             );
-            pool.forgive(gap);
+            pool.forgive(gap - MASTER_STALL);
         }
         // 判死之前先报慢：跑了 5 秒以上的岛每 5 秒报一次卡在哪一段，判死前就能看到线索。
         // Report slow islands before declaring any dead: every island running
