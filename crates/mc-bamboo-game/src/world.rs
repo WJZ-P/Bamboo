@@ -224,6 +224,16 @@ pub struct WorldConfig {
     /// World generation parameters (seed, level type, flat preset, structures).
     /// Defaults to superflat / seed 0 to keep embedded-test behaviour.
     pub world_gen: crate::world_options::WorldGenConfig,
+    /// 开服时在后台线程上把世界生成的一次性状态（要塞环位置等）先建好，见
+    /// [`crate::worldgen_structures::warm_up_in_background`]。只对生成结构的噪声世界做。
+    /// 正式服务端打开；缺省 `false`，嵌入式测试不为用不到的状态烧 CPU。
+    ///
+    /// Build world generation's one-off state (stronghold rings and so on) on a
+    /// background thread at start, see
+    /// [`crate::worldgen_structures::warm_up_in_background`]. Only for noise
+    /// worlds that generate structures. The real server turns it on; the default
+    /// is `false` so embedded tests do not burn CPU on state they never use.
+    pub warm_up_worldgen: bool,
     /// 官方 `server.properties` 的 `broadcast-console-to-ops`，控制台命令反馈广播给 OP 用。
     ///
     /// Official `server.properties` `broadcast-console-to-ops`, for console-feedback
@@ -269,6 +279,7 @@ impl Default for WorldConfig {
             island_dead_timeout: crate::island::default_island_dead_timeout(),
             world_dir: None,
             world_gen: crate::world_options::WorldGenConfig::flat_template(),
+            warm_up_worldgen: false,
             spawn_radius: None,
             broadcast_console_to_ops: true,
             bench: None,
@@ -701,6 +712,27 @@ impl World {
         // `ServerLevel.isFlat()`, `ChunkGenerator.getSeaLevel()` and the landing
         // search all read this from the published snapshot (a save wins).
         global.world_gen = world_gen.clone();
+        // 官方建世界时也把要塞环位置交给后台线程算；这里一并把解析好的世界生成数据和
+        // 共享生成器建好，第一个用到它们的线程（尤其是岛的 tick 线程）不用再付这笔钱。
+        // Vanilla also hands the stronghold rings to a background thread when the
+        // level is created; the parsed worldgen data and the shared generator are
+        // built along with them so the first thread to need them (an island's tick
+        // thread above all) no longer pays for it.
+        if config.warm_up_worldgen && !infinite_flat && !world_gen.level_type.is_flat() {
+            // 解析好的世界生成数据当场装好（官方也是开服时同步装完注册表）：海平面、
+            // 落脚点搜索都读它，放到后台的话头一个读它的 tick 线程会等在这把锁上
+            // （调试构建实测 3 到 6 秒）。
+            // The parsed worldgen data is loaded right here (vanilla also loads its
+            // registries synchronously at start): the sea level and the landing
+            // search read it, and left to the background the first tick thread to
+            // read it would wait on its lock (3 to 6 s measured in a debug build).
+            if let Err(error) = mc_bamboo_worldgen::Worldgen::shared() {
+                tracing::error!(%error, "could not load the world generation data");
+            }
+            if world_gen.generate_structures {
+                crate::worldgen_structures::warm_up_in_background(&world_gen);
+            }
+        }
         // 全新世界（没有 level.dat）按官方 `MinecraftServer.setInitialSpawn` 选出生点；
         // 读档时用存档里的出生点（已由 `apply_level_data` 套回）。超平坦保持不变。
         // A fresh world (no level.dat) picks a spawn like `setInitialSpawn`;
