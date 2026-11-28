@@ -2930,6 +2930,55 @@ mod tests {
         entity
     }
 
+    /// 读盘的骑乘树（船 + 乘客）放进一张已经分配过号的表：两边重新取号以后，
+    /// 乘客的 `vehicle` 和载具的乘客名单必须跟着换成新号。官方
+    /// `EntityType.loadEntityRecursive` 读回的是对象引用，不存在号对不上的情况。
+    ///
+    /// A riding tree read from disk (boat plus passenger) goes into a store that
+    /// has already handed out ids: after both rows take fresh ids, the rider's
+    /// `vehicle` and the vehicle's passenger list must follow. Vanilla
+    /// `EntityType.loadEntityRecursive` links objects, so it cannot go stale.
+    #[test]
+    fn a_riding_tree_from_disk_keeps_its_links_after_renumbering() {
+        use mc_bamboo_data::registries::entity_type as ids;
+        let mut store = EntityStore::new();
+        // 表里先有别的实体，占位号和真正的号从此对不上。
+        // Other entities come first, so placeholders and real ids differ.
+        for x in [0.5, 1.5, 2.5] {
+            store.spawn(block_at(x));
+        }
+        let mut boat = Entity::boat(ids::OAK_BOAT, Vec3::new(20.5, 64.0, 0.5));
+        boat.id = FIRST_ENTITY_ID;
+        let mut cow = Entity::by_mob_type(
+            crate::entity::mob::MobType::Cow,
+            Vec3::new(20.5, 64.0, 0.5),
+        );
+        cow.id = FIRST_ENTITY_ID + 1;
+        cow.vehicle = Some(boat.id);
+        if let EntityKind::Boat(state) = &mut boat.kind {
+            crate::entity::riding::add_passenger(&mut state.passengers, cow.id, false);
+        }
+        let before: Vec<EntityUid> = store.ids();
+        store.insert_chunk(ChunkEntities::from_parts(
+            vec![boat.split(), cow.split()],
+            Vec::new(),
+        ));
+        let fresh: Vec<EntityUid> = store
+            .ids()
+            .into_iter()
+            .filter(|uid| !before.contains(uid))
+            .collect();
+        let (boat_uid, cow_uid) = (fresh[0], fresh[1]);
+        assert_ne!(boat_uid, FIRST_ENTITY_ID, "the tree must be renumbered");
+        let rider = store.get(cow_uid).unwrap();
+        assert_eq!(rider.vehicle, Some(boat_uid), "the rider follows its vehicle");
+        let vehicle = store.get(boat_uid).unwrap();
+        let EntityKind::Boat(state) = &vehicle.kind else {
+            panic!("the root is a boat");
+        };
+        assert_eq!(state.passengers, vec![cow_uid], "the boat lists its rider");
+    }
+
     /// 一张表单独分配时，号的序列和原来表内自带的计数器逐个相同：从
     /// `FIRST_ENTITY_ID` 起每次加一，`spawn` / `spawn_row` / tick 期间进 `pending`
     /// 的都一样。
