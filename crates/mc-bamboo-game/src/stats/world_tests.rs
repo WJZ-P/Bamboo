@@ -622,3 +622,47 @@ fn a_locked_chest_still_awards_open_chest() {
     right_click(&mut server, &client, pos);
     assert_eq!(custom_of(&mut server, &client, custom_stat::OPEN_CHEST), 1);
 }
+
+/// `CauldronInteractions.emptyBucket`：水桶倒进空锅记 `fill_cauldron` 和一次
+/// `used:water_bucket`；再用空桶舀起来走 `fillBucket`，记 `use_cauldron` 和 `used:bucket`。
+///
+/// `CauldronInteractions.emptyBucket`: pouring a water bucket into an empty cauldron
+/// awards `fill_cauldron` and one `used:water_bucket`; scooping it back with an empty
+/// bucket goes through `fillBucket` and awards `use_cauldron` and `used:bucket`.
+#[test]
+fn filling_and_emptying_a_cauldron_awards_its_stats() {
+    use mc_bamboo_data::items::{BUCKET, WATER_BUCKET};
+
+    let (mut server, client) = settled_survival();
+    let pos = container_pos(&server, &client);
+    server.set_block(pos, mc_bamboo_data::blocks::CAULDRON);
+    let hold = |server: &mut Harness, item: i32| {
+        let player = server.region().players.get_mut(&client.id).unwrap();
+        let slot = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
+        player.inventory.slots[slot] = mc_bamboo_protocol::item::ItemStack::new(item, 1);
+    };
+    hold(&mut server, WATER_BUCKET);
+    right_click(&mut server, &client, pos);
+    assert_eq!(
+        custom_of(&mut server, &client, custom_stat::FILL_CAULDRON),
+        1
+    );
+    assert_eq!(
+        stat_of(
+            &mut server,
+            &client,
+            Stat::new(StatKind::Used, WATER_BUCKET)
+        ),
+        1
+    );
+    hold(&mut server, BUCKET);
+    right_click(&mut server, &client, pos);
+    assert_eq!(
+        custom_of(&mut server, &client, custom_stat::USE_CAULDRON),
+        1
+    );
+    assert_eq!(
+        stat_of(&mut server, &client, Stat::new(StatKind::Used, BUCKET)),
+        1
+    );
+}

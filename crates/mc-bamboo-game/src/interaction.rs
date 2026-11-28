@@ -1608,6 +1608,10 @@ fn use_held_item(
     if let Some(exchange) = &outcome.item_exchange {
         inventory::apply_item_exchange(region, id, packet.hand, exchange);
     }
+    // 官方 `CauldronInteractions` 的 custom 统计和伴随的 ITEM_USED。
+    // Vanilla `CauldronInteractions`' custom stats and the accompanying ITEM_USED.
+    let clicked_state = region.chunks.block(packet.pos);
+    crate::stats::cauldron_awards::award(region, id, &outcome, held.item, clicked_state);
     // 雕纹书架取出的书。整本进背包，生存模式放不下的按 `Player.drop` 丢在地上，
     // 创造模式放不下的那一份官方直接清掉。
     //
