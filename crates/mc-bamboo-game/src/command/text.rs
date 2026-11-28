@@ -1,24 +1,27 @@
 //! `/tellraw` 和文本组件参数的公共处理。
 //!
 //! 官方 `TellRawCommand` 对每个目标重新解析一遍组件：`ComponentArgument.getResolvedComponent`
-//! 用 `ComponentUtils.resolve`，`selector` 换成实体的显示名列表，`score` 和 `nbt`
-//! 查计分板与 NBT 数据源。Bamboo 没有计分板和实体 NBT，所以后两种按
-//! 「查不到东西」处理，结果都是空文本。
+//! 用 `ComponentUtils.resolve`，`selector` 换成实体的显示名列表，`score` 查计分板，`nbt`
+//! 查 `block` / `entity` / `storage` 数据源再按 `NbtPath` 渲染。Bamboo 没有玩家的存档 NBT，
+//! 所以 `nbt` 的 `entity` 来源指向玩家时按「查不到东西」处理，结果为空文本。
 //!
 //! `/tellraw` and shared handling for component arguments. Official
 //! `ComponentArgument.getResolvedComponent` resolves the component once per target:
-//! `selector` becomes a list of entity names, and `score`/`nbt` query the scoreboard
-//! and NBT sources. Bamboo has neither, so those two resolve to empty text, which
-//! is the official result when no value is found.
+//! `selector` becomes a list of entity names, `score` queries the scoreboard, and `nbt`
+//! reads a `block` / `entity` / `storage` source and renders it through an `NbtPath`.
+//! Bamboo has no player save NBT, so an `nbt` `entity` source pointing at a player
+//! resolves to empty text, the official result when no value is found.
 
 use mc_bamboo_command::{ParsedCommand, Value, argument::entity::parse_entity, permission};
-use mc_bamboo_nbt::Tag;
+use mc_bamboo_core::BlockPos;
+use mc_bamboo_nbt::{NbtPath, Tag};
 use mc_bamboo_protocol::{components::text::checked_component, text::Component};
 
 use crate::{
     command::{
+        data_source,
         feedback::{self, CommandFail, fail},
-        select,
+        nbt_visitor, select, source,
     },
     global_port::GlobalPort,
     inbound::PlayerId,
@@ -224,11 +227,179 @@ fn resolve_content(
             entries,
             depth,
         ),
-        // 没有实体和方块实体的 NBT 数据源：官方 `NbtContents.resolve` 在取不到数据时
-        // 把流 reduce 成空，结果就是空文本。
-        "nbt" => Component::text(""),
+        "nbt" => nbt_text(
+            scoreboard,
+            region,
+            source,
+            target,
+            target_uuid,
+            entries,
+            depth,
+        ),
         _ => Component::text(""),
     }
+}
+
+/// 官方 `NbtContents.resolve`：按数据源取出根复合标签，用 `NbtPath` 收集所有匹配的标签，
+/// 再按 `interpret` 决定把标签当文本组件展开（`ComponentSerialization.CODEC`）还是按
+/// `TextComponentTagVisitor` 渲染，最后用 `separator` 连起来。取不到数据或路径解不开时
+/// 是空文本。
+///
+/// Official `NbtContents.resolve`: read the root tags from the data source, collect
+/// every tag matched by the `NbtPath`, then either interpret each tag as a component
+/// (`ComponentSerialization.CODEC`) or render it with `TextComponentTagVisitor`, joined
+/// by `separator`. No data or an invalid path yields empty text.
+fn nbt_text(
+    scoreboard: &Scoreboard,
+    region: &Region,
+    source: PlayerId,
+    target: PlayerId,
+    target_uuid: uuid::Uuid,
+    entries: &[(String, Tag)],
+    depth: u32,
+) -> Component {
+    let Some(Tag::String(path)) = field(entries, "nbt") else {
+        return Component::text("");
+    };
+    let Ok(nbt_path) = NbtPath::parse(path) else {
+        return Component::text("");
+    };
+    let interpret = byte_flag(entries, "interpret");
+    let plain = byte_flag(entries, "plain");
+    let separator = match field(entries, "separator") {
+        Some(tag) => resolve(
+            scoreboard,
+            region,
+            source,
+            target,
+            target_uuid,
+            tag,
+            depth + 1,
+        ),
+        // 官方 `ComponentUtils.DEFAULT_NO_STYLE_SEPARATOR`，没有灰色样式。
+        // Official `ComponentUtils.DEFAULT_NO_STYLE_SEPARATOR`, without the gray style.
+        None => Component::text(", "),
+    };
+
+    let roots = nbt_source_tags(region, source, entries);
+    let mut parts: Vec<Component> = Vec::new();
+    for root in &roots {
+        for matched in nbt_path.get(root) {
+            let part = if interpret {
+                // 官方把标签过 `ComponentSerialization.CODEC`（NbtOps）再 resolve；
+                // 解不开就丢掉这一项。
+                // Official parses the tag with `ComponentSerialization.CODEC` (NbtOps)
+                // then resolves it; an unparseable tag is dropped.
+                let Some(component) = checked_component(matched) else {
+                    continue;
+                };
+                resolve(
+                    scoreboard,
+                    region,
+                    source,
+                    target,
+                    target_uuid,
+                    component.tag(),
+                    depth + 1,
+                )
+            } else {
+                nbt_visitor::visit(matched, !plain)
+            };
+            parts.push(part);
+        }
+    }
+
+    // 官方 `reduce((left, right) -> left.append(sep).append(right))`，空流是空文本。
+    // Official `reduce((left, right) -> left.append(sep).append(right))`; an empty
+    // stream is empty text.
+    let mut out = Component::text("");
+    for (index, part) in parts.into_iter().enumerate() {
+        if index > 0 {
+            out = out.extra(separator.clone());
+        }
+        out = out.extra(part);
+    }
+    out
+}
+
+/// 官方 `DataSource.getData(source)` 的三种来源，返回每条根复合标签。
+///
+/// The three official `DataSource.getData(source)` variants, as root tags.
+fn nbt_source_tags(region: &Region, source: PlayerId, entries: &[(String, Tag)]) -> Vec<Tag> {
+    let command_source = source::of(region, source);
+    let read = |source_value: data_source::Source| {
+        data_source::read_view(&region.global, region, &source_value).ok()
+    };
+    let blank = || data_source::Source {
+        kind: data_source::Kind::Storage,
+        block: None,
+        entity: None,
+        storage: None,
+    };
+
+    if let Some(Tag::String(id)) = field(entries, "storage") {
+        let mut value = blank();
+        value.kind = data_source::Kind::Storage;
+        value.storage = Some(id.clone());
+        return read(value).into_iter().collect();
+    }
+    if let Some(Tag::String(coordinates)) = field(entries, "block") {
+        let Some(pos) = resolve_block_pos(coordinates, command_source) else {
+            return Vec::new();
+        };
+        let mut value = blank();
+        value.kind = data_source::Kind::Block;
+        value.block = Some(pos);
+        return read(value).into_iter().collect();
+    }
+    if let Some(Tag::String(pattern)) = field(entries, "entity") {
+        let mut reader = mc_bamboo_command::StringReader::new(pattern);
+        let Ok(Value::Entity(selector)) = parse_entity(&mut reader, false, false) else {
+            return Vec::new();
+        };
+        if reader.can_read() {
+            return Vec::new();
+        }
+        let Ok(targets) =
+            select::targets_with(region, command_source, level_of(region, source), &selector)
+        else {
+            return Vec::new();
+        };
+        return targets
+            .into_iter()
+            .filter_map(|target| {
+                let mut value = blank();
+                value.kind = data_source::Kind::Entity;
+                value.entity = Some(target);
+                read(value)
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+/// 官方 `Coordinates.getBlockPos(sender)`：把 `block` 字符串按命令来源解成方块坐标。
+///
+/// Official `Coordinates.getBlockPos(sender)`: resolve the `block` string against the
+/// command source into a block position.
+fn resolve_block_pos(text: &str, command_source: source::Source) -> Option<BlockPos> {
+    let mut reader = mc_bamboo_command::StringReader::new(text);
+    let value = mc_bamboo_command::argument::coordinates::parse_block_pos(&mut reader).ok()?;
+    if reader.can_read() {
+        return None;
+    }
+    let coordinates = value.as_block_pos()?;
+    Some(BlockPos::containing(source::position(
+        coordinates,
+        command_source,
+    )))
+}
+
+/// 官方 `lenient_bool` 写出来的字节标志。
+///
+/// The byte flag official `lenient_bool` writes out.
+fn byte_flag(entries: &[(String, Tag)], name: &str) -> bool {
+    matches!(field(entries, name), Some(Tag::Byte(value)) if *value != 0)
 }
 
 /// 官方 `ScoreContents.resolve`：`*` 换成接收者，选择器要求正好一个实体，
@@ -446,6 +617,183 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+
+    /// 把组件里所有 `text` 段拼起来，只比字面文本（样式不影响显示出来的字）。
+    ///
+    /// Concatenate every `text` run of a component; only the literal text matters,
+    /// since styles do not change the displayed characters.
+    fn plain_text(component: &Component) -> String {
+        fn collect(tag: &Tag, out: &mut String) {
+            match tag {
+                Tag::String(text) => out.push_str(text),
+                Tag::Compound(entries) => {
+                    if let Some((_, Tag::String(text))) =
+                        entries.iter().find(|(key, _)| key == "text")
+                    {
+                        out.push_str(text);
+                    }
+                    for (key, value) in entries {
+                        if key == "extra" {
+                            collect(value, out);
+                        }
+                    }
+                }
+                Tag::List(items) => {
+                    for item in items {
+                        collect(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = String::new();
+        collect(component.tag(), &mut out);
+        out
+    }
+
+    #[test]
+    fn nbt_component_reads_command_storage_and_interprets_a_tag() {
+        let (global, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        region.global.command_storage.set(
+            "minecraft:demo",
+            Tag::Compound(vec![
+                ("value".into(), Tag::Int(7)),
+                (
+                    "component".into(),
+                    Tag::Compound(vec![("text".into(), Tag::String("hello".into()))]),
+                ),
+            ]),
+        );
+        let direct = Tag::Compound(vec![
+            ("nbt".into(), Tag::String("value".into())),
+            ("storage".into(), Tag::String("minecraft:demo".into())),
+            ("plain".into(), Tag::Byte(1)),
+        ]);
+        assert_eq!(
+            plain_text(&resolve(
+                global.scoreboard(),
+                &region,
+                id,
+                id,
+                Uuid::nil(),
+                &direct,
+                0,
+            )),
+            "7"
+        );
+        // `interpret` 把整条标签当文本组件展开。
+        // `interpret` expands the whole tag as a text component.
+        let interpreted = Tag::Compound(vec![
+            ("nbt".into(), Tag::String("component".into())),
+            ("storage".into(), Tag::String("minecraft:demo".into())),
+            ("interpret".into(), Tag::Byte(1)),
+        ]);
+        assert_eq!(
+            plain_text(&resolve(
+                global.scoreboard(),
+                &region,
+                id,
+                id,
+                Uuid::nil(),
+                &interpreted,
+                0,
+            )),
+            "hello"
+        );
+    }
+
+    #[test]
+    fn nbt_component_joins_matches_with_the_separator() {
+        let (global, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        region.global.command_storage.set(
+            "minecraft:demo",
+            Tag::Compound(vec![(
+                "a".into(),
+                Tag::List(vec![Tag::Int(1), Tag::Int(2), Tag::Int(3)]),
+            )]),
+        );
+        let default_separator = Tag::Compound(vec![
+            ("nbt".into(), Tag::String("a[]".into())),
+            ("storage".into(), Tag::String("minecraft:demo".into())),
+            ("plain".into(), Tag::Byte(1)),
+        ]);
+        assert_eq!(
+            plain_text(&resolve(
+                global.scoreboard(),
+                &region,
+                id,
+                id,
+                Uuid::nil(),
+                &default_separator,
+                0,
+            )),
+            "1, 2, 3"
+        );
+        let custom_separator = Tag::Compound(vec![
+            ("nbt".into(), Tag::String("a[]".into())),
+            ("storage".into(), Tag::String("minecraft:demo".into())),
+            ("plain".into(), Tag::Byte(1)),
+            ("separator".into(), Tag::String(" | ".into())),
+        ]);
+        assert_eq!(
+            plain_text(&resolve(
+                global.scoreboard(),
+                &region,
+                id,
+                id,
+                Uuid::nil(),
+                &custom_separator,
+                0,
+            )),
+            "1 | 2 | 3"
+        );
+    }
+
+    #[test]
+    fn nbt_component_reads_a_block_entity() {
+        let (global, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        let y = mc_bamboo_world::flat::surface_y() + 1;
+        let pos = mc_bamboo_core::BlockPos::new(8, y, 8);
+        assert!(region.chunks.set_block(pos, mc_bamboo_data::blocks::CHEST));
+        let component = Tag::Compound(vec![
+            ("nbt".into(), Tag::String("id".into())),
+            ("block".into(), Tag::String(format!("8 {y} 8"))),
+            ("plain".into(), Tag::Byte(1)),
+        ]);
+        assert_eq!(
+            plain_text(&resolve(
+                global.scoreboard(),
+                &region,
+                id,
+                id,
+                Uuid::nil(),
+                &component,
+                0,
+            )),
+            "\"minecraft:chest\""
+        );
+    }
+
+    #[test]
+    fn nbt_component_with_no_matching_data_is_empty() {
+        let (global, region, id) = crate::command::tests::world_with("Kitten", 2);
+        let component = Tag::Compound(vec![
+            ("nbt".into(), Tag::String("value".into())),
+            ("storage".into(), Tag::String("minecraft:missing".into())),
+        ]);
+        assert_eq!(
+            plain_text(&resolve(
+                global.scoreboard(),
+                &region,
+                id,
+                id,
+                Uuid::nil(),
+                &component,
+                0,
+            )),
+            ""
+        );
+    }
 
     #[test]
     fn score_components_read_the_scoreboard_and_nbt_stays_empty() {

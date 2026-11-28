@@ -1491,8 +1491,14 @@ WebView2 的渲染进程不算在内。
   不是 JSON 文本组件。组件过一遍官方 `Codec`；执行时按 `ComponentUtils.resolve` 展开：
   `selector` 变成玩家名列表，`score` 查 `/scoreboard` 的分数并套用数字格式（`*` 指接收者，名字当选择器编译），
   `keybind` 和合法的 `object`（图集精灵、玩家头像）原样保留并解析 `fallback`。
-  `nbt` 组件和 `block` 数据源还没做：Bamboo 的方块实体是类型化结构，没有统一的 NBT 树和 NbtPath 求值器，
-  所以按「没有数据源」返回空文本。`ComponentArgument` 校验失败时的详细 DFU 文案固定写成 `invalid component`。
+  `nbt` 组件按官方 `NbtContents` / `DataSources` 接上：`block`（坐标，含 `~` / `^` 按命令来源解析）、
+  `entity`（选择器）和 `storage`（命名空间 id）三种数据源都用同一份方块实体 / 实体 / 命令存储存档编码
+  得到根复合标签，再走 `NbtPath` 求值；`interpret` 把匹配到的标签当文本组件展开，`plain` 去掉语法高亮，
+  `separator` 连接多个匹配（缺省是官方无样式的 `", "`）。非 `interpret` 分支按官方
+  `TextComponentTagVisitor` 渲染字面文本和 `RichStyling` 的颜色。**已知限制**：Bamboo 没有玩家的存档 NBT，
+  所以 `entity` 来源指向玩家时取不到数据、返回空文本（官方 `NbtPredicate.getEntityTagToCompare` 能读玩家）；
+  复合标签的键序按 Bamboo 的插入顺序，官方 `TextComponentTagVisitor` 在 `CompoundTag`（HashMap）上是哈希序，
+  多键复合标签的显示顺序可能不同。`ComponentArgument` 校验失败时的详细 DFU 文案固定写成 `invalid component`。
   `/title` 六种动作都有，成功消息按目标数用 `.single` / `.multiple`；`times` 的 `t`/`s`/`d` 照官方换算成刻。
   `/playsound` 的 `sound` 带 `minecraft:available_sounds` 补全（官方命令树的快照里没有写 suggestion_id，
   这里让客户端来问服务端），11 种来源、位置、音量、音高和 `minVolume` 都在；

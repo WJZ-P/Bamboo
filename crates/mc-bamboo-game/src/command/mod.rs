@@ -64,6 +64,7 @@ mod team;
 mod teleport;
 
 pub(crate) use teleport::{place_player, place_player_at_respawn};
+mod nbt_visitor;
 mod text;
 mod time;
 mod title;
