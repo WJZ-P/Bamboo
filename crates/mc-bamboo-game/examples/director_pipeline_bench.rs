@@ -24,6 +24,13 @@
 //!
 //! `--full-only --dump-entities PATH` exports entity NBT from delivered, non-ticking chunks.
 //!
+//! `BAMBOO_POOL_DELAY_SEED=S` 给每个计算池任务按 `TaskId` + 种子注入 0–3 ms 睡眠，
+//! 打乱回执到达顺序做乱序压力；不设时缺省不生效。是环境变量，不是命令行开关。
+//!
+//! `BAMBOO_POOL_DELAY_SEED=S` injects a 0–3 ms sleep per compute job from
+//! `TaskId` + seed, scrambling reply arrival order for out-of-order stress;
+//! inert by default when unset. It is an env var, not a CLI flag.
+//!
 //! `--director-thread` (with `--s0 reply|paced`, mutually exclusive with `--s4`)
 //! lends the host to the Director thread during the wait windows, replacing
 //! `--s4` subtick dispatch; the world thread recalls it before each whole tick.
