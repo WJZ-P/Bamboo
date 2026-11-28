@@ -1384,8 +1384,9 @@ WebView2 的渲染进程不算在内。
   `lock`、`container_loot`、`map_decorations`、`debug_stick_state`、`recipes` 和文本组件都先按
   官方 `Codec` 解码再按它写回去：解不开的创造模式槽位断开连接，收下的重新编码和官方写出的字节一致。
   没有权限系统，只有管理员才能写入自定义数据的方块实体（命令方块、讲台、告示牌、悬挂告示牌、刷怪笼、试炼刷怪笼）
-  按非管理员处理，物品上的 `block_entity_data` 不写进去。锁的谓词里，附魔、药水、容器、烟花、书页、
-  属性修饰、纹饰、唱片和村民种类这些还没实现，匹配时算不通过，所以用它们当锁的容器打不开。
+  按非管理员处理，物品上的 `block_entity_data` 不写进去。锁的谓词按官方 `DataComponentPredicates`
+  注册表的全部 15 种子谓词求值（附魔、药水、容器、烟花、书页、属性修饰、纹饰、唱片、村民种类等）：
+  战利品表的物品条件、嵌套容器模板和 `LockCode` 共用一份求值器，用它们当锁的容器现在能正常判开。
   NBT 谓词的嵌套深度上限是 32，比官方的 512 严。`custom_data` 和 `intangible_projectile` 的官方 `Codec`
   接受任何复合标签，和我们的编解码一致。
 - 只含瞬态组件（`creative_slot_lock`、`map_post_processing`、`additional_trade_cost`）的物品堆，
@@ -1403,8 +1404,11 @@ WebView2 的渲染进程不算在内。
   打不开时发 `container.isLocked` 的覆盖层消息，没有开锁失败的音效包（官方这段也不发声音包）。
   双箱两边都要能开，提示用先有自定义名的那一侧，否则是 `container.chestDouble`。
   潜影盒先看头顶空间，被挡住时不提示上锁。末影箱没有这把锁。
-  谓词支持物品集合、数量区间、`components` 精确匹配，以及 `damage`、`custom_data` 和「组件在不在」。
-  其余谓词类型算不通过。
+  谓词支持物品集合、数量区间、`components` 精确匹配，以及 `DataComponentPredicates` 注册表里全部
+  15 种子谓词（`damage`、`enchantments`、`stored_enchantments`、`potion_contents`、`custom_data`、
+  `container`、`bundle_contents`、`firework_explosion`、`fireworks`、`writable_book_content`、
+  `written_book_content`、`attribute_modifiers`、`trim`、`jukebox_playable`、`villager/variant`）
+  和「组件在不在」。
 - 饰纹陶罐的 `getUpdateTag` 在没有战利品表时把那一格写成 `item`（物品堆的存档 NBT）。纹样照旧。
   放好之后漏斗和玩家右键读写的是同一格，比较器按这一格算。
 - 方块实体的 `getUpdateTag` 只写我们认识的字段：旗帜那张 `components` 表永远是空的，
