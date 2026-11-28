@@ -160,6 +160,17 @@ pub struct WorldConfig {
     pub spawn_per_player_cap: bool,
     /// Director 信箱每刻交付/收回的区块数上限，0 表示不限。
     pub mail_budget: MailBudget,
+    /// S4 调度粒度原型（实验，缺省关）：打开后基准驱动在每刻的空闲窗口里用
+    /// `World::s4_subtick_dispatch` 收计算回执并续派下一波依赖任务，正式模拟仍按 tick 推进。
+    /// 只给基准用，正式 `World::run` 节拍循环没有接入；开关关着时行为与 main 逐字节一致。
+    ///
+    /// S4 scheduling-granularity prototype (experimental, off by default): when on,
+    /// the benchmark driver drains compute replies and dispatches the next dependency
+    /// wave in each tick's idle window via `World::s4_subtick_dispatch`; formal
+    /// simulation still advances by tick. Benchmark-only: the production `World::run`
+    /// pacing loop is not wired in. With the switch off, behaviour is byte-identical
+    /// to main.
+    pub s4_subtick_dispatch: bool,
     /// 岛的 tick 线程数（岛的实施计划第 6 节第 7 步）。0 = 齐步：岛在世界线程上内联跑，
     /// 精确模式，逐位一致；≥ 1 = 分离：岛的一刻在这么多条 tick 线程上跑，和主控的
     /// Director 推进并行，区块交付晚一刻。缺省见 [`crate::default_island_threads`]；
@@ -247,6 +258,7 @@ impl Default for WorldConfig {
             worldgen_cache: crate::worldgen_cache::WorldgenCacheSettings::default(),
             spawn_per_player_cap: true,
             mail_budget: MailBudget::default(),
+            s4_subtick_dispatch: false,
             island_threads: crate::island::default_island_threads(),
             islands: crate::island::default_islands(),
             island_dead_timeout: crate::island::default_island_dead_timeout(),
@@ -794,6 +806,10 @@ impl World {
             .master
             .host
             .set_compute_threads(compute_threads.min(MAX_CHUNK_WORKER_THREADS));
+        world
+            .master
+            .host
+            .set_s4_subtick_dispatch(config.s4_subtick_dispatch);
         // 启用存档时起一条 IO 线程并接进 Director 宿主；起不来也拒绝启动。
         // With saving enabled, start one IO thread and attach it to the host.
         if let Some(save) = &world.master.save {
@@ -1100,6 +1116,28 @@ impl World {
         self.master.host.pipeline_bench_pool_stats()
     }
 
+    /// S4 原型用：在 `timeout` 这段空闲窗口里反复收计算回执并 `pump` 续派下一波依赖任务，
+    /// 不推进完整的一刻（不跑 `Tick` 事件、不跑存盘 / 运行时光照 / 模拟，正式模拟仍按 tick 落地）。
+    /// 开关 `WorldConfig::s4_subtick_dispatch` 关着时立即返回 `(0, ZERO)`，不碰任何状态。
+    /// 返回 `(续派轮数, 阻塞等池回执的时间)`，后者供基准把被动等待记进 `wait`；只给基准用，
+    /// 正式 `World::run` 节拍循环没有接入。
+    ///
+    /// S4 prototype: within the idle `timeout` window, repeatedly collect compute
+    /// replies and `pump` the next dependency wave, without advancing a full tick
+    /// (no `Tick` event, saves, runtime light or simulation; formal simulation
+    /// still runs by tick). When `WorldConfig::s4_subtick_dispatch` is off, returns
+    /// `(0, ZERO)` immediately and touches nothing. Returns `(rounds, blocked)`;
+    /// `blocked` is the passive wait for pool replies, for the benchmark's `wait`
+    /// accounting. Benchmark-only: the production `World::run` pacing loop is not
+    /// wired in.
+    #[doc(hidden)]
+    pub fn s4_subtick_dispatch(&mut self, timeout: Duration) -> (usize, Duration) {
+        self.master.host.subtick_dispatch(
+            &mut island_access(self.master.drive, &mut self.islands),
+            timeout,
+        )
+    }
+
     /// 测量脚手架用：加一批强加载票，并关掉随机刻（避免比较期间草蔓延改方块）。
     /// Benchmark-only: force-load a set of chunks and disable random ticks.
     #[doc(hidden)]
@@ -1211,6 +1249,23 @@ impl World {
                 .map(|(_, entries)| mc_bamboo_nbt::Tag::Compound(entries))
                 .map_err(|error| format!("cannot read encoded chunk: {error}")),
         )
+    }
+
+    /// 生成基准用：已加载区块的未压缩实体 NBT；空实体表返回空字节。
+    ///
+    /// Generation benchmark: uncompressed entity NBT for a loaded chunk, or
+    /// empty bytes for an empty entity table.
+    #[cfg(feature = "pipeline-bench")]
+    #[doc(hidden)]
+    pub fn chunk_entity_bytes_unpaced(
+        &self,
+        pos: mc_bamboo_core::ChunkPos,
+    ) -> Option<Result<Vec<u8>, String>> {
+        let island = self.islands.get(self.islands.island_of_chunk(pos)?)?;
+        island
+            .region
+            .encode_loaded_column(pos)
+            .map(|result| result.map(|packed| packed.entities.unwrap_or_default()))
     }
 
     /// 对拍脚手架用：区块现在能不能发给玩家（`send_chunks` 用的同一个判断）。

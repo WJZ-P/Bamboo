@@ -1022,6 +1022,13 @@ B 给 `World` 注入跨层回调在 `apply` 里跑命令，代价是闭包仍与
 - 换全局分配器、换压缩后端，实测后决定：**没做**。
 - 世界生成的噪声阶段（`ae76868`）：纯函数和区块级 `chunkgen` oracle 做完，群系 quart 格和 `doFill` 的方块逐位对拍。地表规则、雕刻器（`docs/worldgen.md`）和接进 Director 流水线（本轮，`docs/worldgen.md`「接进游戏」）都已做完，`gen-world` 对拍 0 不一致；第二轮已把多阶段邻居视图 + `features`（矿石）接进 Director（`docs/worldgen.md`「第二轮」，`gen-world --through features` 0 不一致）；结构、生成时光照、其余地物类型还没接。
 - 命令方块矿车命令的执行时机（8.8）：**没做，按设计约束保留延迟执行**。本轮对照 26.3 复核后确认挪回官方时机要改 tick 顺序、第 8 节写入规则和并行线程模型；**用户 2026-11-28 决定保留延迟执行**；复核又确认「矿车被移除则整条跳过命令」「执行时重读命令文本」两条次生差异，细节见 8.8，已知差异记在 README。
+- S4 调度粒度（5.3.1 的派活节奏）：**设计 + 默认关闭的原型实测做完（2026-11-28，分支 `cx-s4`）**，
+  见 `docs/performance-optimizations.md` §33。S0 量到 5.3.1「每刻开头收一次回执、一次派活」让
+  50 ms 节拍下池子空等；原型在整刻之间的空闲窗口里收计算回执并续派下一波依赖任务，正式模拟
+  仍按 tick 落地。开关 `WorldConfig::s4_subtick_dispatch` 缺省关、只给基准用，`World::run` 节拍
+  循环未接入；1/4/8/12 线程、reply / paced、开 / 关的交付方块、光照和实体 NBT 逐字节一致。**没有改默认
+  行为、没有合入主流程**；交付落在整刻之外、正式节拍循环是否接入都改动 5.3.1 的每刻收 / 派
+  顺序与线程模型，按第 16 节「前五步不改变任何可观察的行为」的约束停下来，待用户拍板（§33.7）。
 
 （2026-11-14 按实现更新：第 16 节第 3 步、`docs/m3-storage.md` 第 14 节、`docs/performance-optimizations.md` 7g / 7i / 第 9 节、`docs/redstone-cache-design.md` §12–14、`docs/worldgen.md`「还没做」、`crates/mc-bamboo-game/src/director_host.rs` 的 `save_loaded_dirty` / `snapshot_loaded`、`crates/mc-bamboo-game/src/region/content_snapshot.rs`；合并提交 `1828b8c`、`1a0dee9`、`082a7c9`、`afaf4bb`、`672cb97`、`fa91b84`、`8baec27`、`df82a78`、`e6f8d6e`、`edce3ab`、`ae76868`）
 
