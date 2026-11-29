@@ -271,6 +271,13 @@ impl Coverage {
                 ));
             }
         }
+        // 僵尸马走怪物规则：白天必须不刷。
+        // Zombie horses follow the monster rule: none by day.
+        if let Some(&day) = self.per_scene.get("zombie_horse_day")
+            && day != 0
+        {
+            return Err("zombie horse natural spawn fixture must not spawn by day".into());
+        }
         // 蝙蝠：有顶的暗场景必须刷，没顶的必须不刷。
         // Bats: the roofed dark scene must spawn and the open one must not.
         if let Some(&dark) = self.per_scene.get("bat_dark")

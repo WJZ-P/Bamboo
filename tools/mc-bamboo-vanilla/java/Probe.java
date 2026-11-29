@@ -40,6 +40,7 @@ import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -362,8 +363,35 @@ public final class Probe {
     /** 断言“没有收到”之前等的时间，够世界线程跑 6 tick。 */
     private static final long SETTLE_MILLIS = 300;
     private static final long TICK_MILLIS = 50;
-    /** 所有步骤都有时限，这是最后的保险：比如服务端不读 socket 时写操作会一直挂着。 */
-    private static final long WATCHDOG_MILLIS = 480_000;
+    /**
+     * 等待按服务端 tick 计：墙钟到点之后还要等服务端也跑过同样多的 tick（见 {@code TickWait}）。
+     * 服务端一直不回时，墙钟过了原时限的这么多倍才放弃。
+     *
+     * Waits count server ticks: after the wall-clock time the server must also have run as many
+     * ticks (see {@code TickWait}). A server that never answers is given up on after this many
+     * times the original time.
+     */
+    private static final long STALLED_SERVER_FACTOR = 12;
+    /** 至少等这么久才认定服务端不回了。 */
+    private static final long STALLED_SERVER_MIN_MILLIS = 60_000;
+    /**
+     * 当 tick 栅栏用的补全请求编号从这里起，和脚本自己的编号（7、8）分开，回执也不写进 {@code suggestions}。
+     *
+     * Suggestion requests used as tick barriers start at this id, apart from the script's own ids
+     * (7, 8); their replies never land in {@code suggestions}.
+     */
+    private static final int SYNC_SUGGESTION_BASE = 1 << 30;
+    /** 栅栏请求的文字：不是任何命令的前缀，回执是空列表。 */
+    private static final String SYNC_SUGGESTION_TEXT = "/probe-sync";
+    /**
+     * 所有步骤都有时限，这是最后的保险：比如服务端不读 socket 时写操作会一直挂着。
+     * 空闲机器上整套约 3 分钟；等待按服务端 tick 计之后，机器很忙时会成倍拉长，所以留到 20 分钟。
+     *
+     * Every step has its own limit; this is the last resort, e.g. for a write that hangs because
+     * the server stopped reading. The whole probe takes about 3 minutes on an idle machine; with
+     * waits counting server ticks a busy machine stretches it several times, hence 20 minutes.
+     */
+    private static final long WATCHDOG_MILLIS = 1_200_000;
     private static final int READ_TIMEOUT_MILLIS = 5;
     /** 崩溃测试标记方块，位置由脚本给，主脚本不会碰这一格。 */
     private static BlockPos markerPos;
@@ -1018,10 +1046,39 @@ public final class Probe {
             }
         }
 
+        /**
+         * 泵到墙钟过了 {@code millis}，并且每个在玩的客户端都又走完了 {@code millis / TICK_MILLIS} 次
+         * tick 栅栏往返。机器很忙、服务端一刻跑很久时，等的是服务端的 tick，不是墙钟：
+         * 前面发的包一定已经处理过，它引起的包也已经到了。
+         *
+         * Pump until {@code millis} of wall-clock time have passed and every client in play has
+         * finished {@code millis / TICK_MILLIS} more tick-barrier round trips. On a busy machine with
+         * slow server ticks this waits for server ticks, not the wall clock: earlier packets have
+         * been handled and the packets they caused have arrived.
+         */
         private void pumpFor(long millis) throws IOException {
-            long deadline = System.currentTimeMillis() + millis;
-            while (System.currentTimeMillis() < deadline) {
+            int ticks = (int) Math.max(1, millis / TICK_MILLIS);
+            long start = System.currentTimeMillis();
+            long deadline = start + millis;
+            long stalled = start + stalledAfter(millis);
+            Map<Join, Integer> targets = new IdentityHashMap<>();
+            while (true) {
                 pumpAll();
+                boolean ticked = true;
+                for (Join client : clients) {
+                    if (!client.canSync()) {
+                        continue;
+                    }
+                    int target = targets.computeIfAbsent(client, key -> key.syncsSent() + ticks);
+                    if (client.syncsAnswered() < target) {
+                        ticked = false;
+                        client.syncIfIdle();
+                    }
+                }
+                long now = System.currentTimeMillis();
+                if (now >= deadline && ticked || now >= stalled) {
+                    return;
+                }
             }
         }
 
@@ -1029,17 +1086,70 @@ public final class Probe {
             await(what, STEP_TIMEOUT_MILLIS, condition);
         }
 
-        /** 等条件成立。超时时记一项失败，跳过这一段剩下的步骤。 */
+        /**
+         * 等条件成立。墙钟过了时限、服务端也跑过了同样多的 tick 还不成立，才记一项失败，
+         * 跳过这一段剩下的步骤。
+         *
+         * Wait for the condition. Only when the time limit has passed on the wall clock and the
+         * server has also run as many ticks is it a failure, which skips the rest of the section.
+         */
         private void await(String what, long timeoutMillis, BooleanSupplier condition) throws IOException {
-            long deadline = System.currentTimeMillis() + timeoutMillis;
+            TickWait wait = new TickWait(timeoutMillis);
             while (!condition.getAsBoolean()) {
-                if (System.currentTimeMillis() >= deadline) {
+                if (wait.expired()) {
                     check(what, false);
                     throw new StepFailed(what);
                 }
                 pumpAll();
             }
             check(what, true);
+        }
+
+        /**
+         * 一段等待的时限：墙钟过了 {@code millis}，并且一名在玩的客户端又走完了
+         * {@code millis / TICK_MILLIS} 次 tick 栅栏往返，才算到时。还没有在玩的客户端时只看墙钟。
+         *
+         * A wait's time limit: it is up once {@code millis} of wall-clock time have passed and one
+         * client in play has finished {@code millis / TICK_MILLIS} more tick-barrier round trips.
+         * Before any client is in play only the wall clock counts.
+         */
+        private final class TickWait {
+            private final int ticks;
+            private final long deadline;
+            private final long stalled;
+            private Join clock;
+            private int target;
+
+            TickWait(long millis) {
+                long start = System.currentTimeMillis();
+                ticks = (int) Math.max(1, millis / TICK_MILLIS);
+                deadline = start + millis;
+                stalled = start + stalledAfter(millis);
+            }
+
+            /** 到时返回 true；没到时顺手保持一个栅栏请求在路上。调用方负责泵。 */
+            boolean expired() throws IOException {
+                long now = System.currentTimeMillis();
+                if (now >= stalled) {
+                    return true;
+                }
+                if (clock == null || !clock.canSync()) {
+                    clock = clients.stream().filter(Join::canSync).findFirst().orElse(null);
+                    if (clock != null) {
+                        target = clock.syncsSent() + ticks;
+                    }
+                }
+                boolean ticked = clock == null || clock.syncsAnswered() >= target;
+                if (!ticked) {
+                    clock.syncIfIdle();
+                }
+                return now >= deadline && ticked;
+            }
+        }
+
+        /** 服务端一直不回时，墙钟等多久才放弃。 */
+        private static long stalledAfter(long millis) {
+            return Math.max(millis * STALLED_SERVER_FACTOR, STALLED_SERVER_MIN_MILLIS);
         }
 
         private void checkJoinMessages(Join first, Join second) throws IOException {
@@ -1524,6 +1634,16 @@ public final class Probe {
             await("blocks: use_item is acked", () -> actor.lastAck >= using);
         }
 
+        /**
+         * 关卡事件写成「类型@坐标:数据」。
+         *
+         * Level events as "type@position:data".
+         */
+        private static String describeEvents(List<ClientboundLevelEventPacket> events) {
+            return events.stream().map(event -> event.getType() + "@" + event.getPos().toShortString() + ":" + event.getData())
+                    .toList().toString();
+        }
+
         /** 放下的方块要和官方算出来的状态一样，失去支撑的方块要和支撑一起消失。 */
         private void placement(Join actor, Join observer) throws IOException {
             BlockPos stone = BlockPos.containing(actor.position).offset(-2, 0, 0);
@@ -1552,6 +1672,15 @@ public final class Probe {
                     ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, log, Direction.UP, breaking));
             await("placement: the torch goes with the log", () -> air.equals(observer.blocks.get(torch)));
             pumpFor(SETTLE_MILLIS);
+            // 数目不对时把收到的事件打出来：机器忙时偶尔失败，没有现场就查不了。
+            // Print the events when the counts are off: this fails now and then on a busy
+            // machine and cannot be looked into without them.
+            if (observer.levelEvents.size() != otherEvents + 2 || actor.levelEvents.size() != ownEvents + 1) {
+                System.out.println("PROBE placement break events of " + actor.player + ": observer "
+                        + describeEvents(observer.levelEvents.subList(otherEvents, observer.levelEvents.size()))
+                        + ", breaker " + describeEvents(actor.levelEvents.subList(ownEvents, actor.levelEvents.size()))
+                        + ", log " + log + ", torch " + torch + ", game time " + observer.gameTime);
+            }
             check("placement: the observer gets both break events", observer.levelEvents.size() == otherEvents + 2);
             check("placement: the breaker only gets the event of the torch",
                     actor.levelEvents.size() == ownEvents + 1
@@ -1868,23 +1997,28 @@ public final class Probe {
             Remote remote = observer.remote(actor);
             await("items: the other client sees the apple in the main hand",
                     () -> holds(remote, EquipmentSlot.MAINHAND, Items.APPLE, 1));
-            int before = observer.lastItemId;
+            int before = observer.itemIds.size();
             actor.send(new ServerboundPlayerActionPacket(
                     ServerboundPlayerActionPacket.Action.DROP_ITEM, BlockPos.ZERO, Direction.DOWN));
             await("items: the other client sees the dropped apple", 8_000,
-                    () -> observer.lastItemId != before
-                            && observer.remotes.containsKey(observer.lastItemId)
-                            && observer.remotes.get(observer.lastItemId).type == EntityTypes.ITEM);
-            Remote dropped = observer.remotes.get(observer.lastItemId);
-            int droppedId = observer.lastItemId;
+                    () -> addedApple(observer, before) >= 0);
+            int droppedId = addedApple(observer, before);
+            Remote dropped = observer.remotes.get(droppedId);
             check("items: add_entity data for an item is zero", dropped.data == 0);
-            long deadline = System.currentTimeMillis() + 8_000;
+            // 丢出的物品 40 刻后才能捡，时限按服务端 tick 算。
+            // A thrown item can be picked up only after 40 ticks, so the limit counts server ticks.
+            TickWait wait = new TickWait(8_000);
             boolean picked = false;
             boolean observerSaw = false;
-            while (System.currentTimeMillis() < deadline) {
+            while (!wait.expired()) {
                 Remote item = observer.remotes.get(droppedId);
                 if (item != null) {
-                    actor.moveTo(new Vec3(item.position.x, actor.position.y, item.position.z), true);
+                    // 只在落点变了时才发移动包：每轮都发的话，服务端慢的时候一刻会收到上百个。
+                    // Only move when the target changed: one packet per pump floods a slow server.
+                    Vec3 target = new Vec3(item.position.x, actor.position.y, item.position.z);
+                    if (!target.equals(actor.position)) {
+                        actor.moveTo(target, true);
+                    }
                 }
                 pumpAll();
                 // 附近还有刚才 Q 丢出的石头，后一次捡起会盖掉 takenItem。苹果这次算过就留着。
@@ -1913,14 +2047,49 @@ public final class Probe {
             //
             // Walking back also picks up the stone. Creative mode then clears the inventory.
             // Later sections assume it is empty.
-            long clearDeadline = System.currentTimeMillis() + 2_000;
-            while (System.currentTimeMillis() < clearDeadline) {
-                for (int menuSlot = 1; menuSlot < 46; menuSlot++) {
-                    actor.send(new ServerboundSetCreativeModeSlotPacket(menuSlot, ItemStack.EMPTY));
+            // 每批等服务端处理完（tick 栅栏回来）再发下一批：每轮泵都发的话，服务端慢的时候
+            // 会排出几千个请求，超过连接上排队请求的上限被断开。
+            //
+            // Send the next batch only once the server has handled the previous one (the tick
+            // barrier is back). A batch per pump piles thousands of requests up behind a slow
+            // server, past the connection's limit on queued requests.
+            TickWait clearing = new TickWait(2_000);
+            // 时限自己也在发栅栏，所以只看「批次之后发出的栅栏」有没有回来，不要求没有栅栏在路上。
+            // The time limit sends barriers too, so only ask whether a barrier sent after the
+            // batch is back, not whether no barrier is in flight.
+            int handled = actor.syncsSent();
+            while (!clearing.expired()) {
+                if (actor.syncsAnswered() >= handled) {
+                    for (int menuSlot = 1; menuSlot < 46; menuSlot++) {
+                        actor.send(new ServerboundSetCreativeModeSlotPacket(menuSlot, ItemStack.EMPTY));
+                    }
+                    actor.send(new ServerboundSetCarriedItemPacket(0));
+                    handled = actor.syncsSent() + 1;
                 }
-                actor.send(new ServerboundSetCarriedItemPacket(0));
+                actor.syncIfIdle();
                 pumpAll();
             }
+        }
+
+        /**
+         * 第 {@code since} 个之后出现的物品里，元数据是苹果的那一个；还没有时返回 -1。
+         * 同一时间别处也会冒出物品（自然刷出的生物的掉落），不能只看最近一个。
+         *
+         * The first item after the {@code since}-th whose metadata is an apple, or -1 if none
+         * yet. Items appear elsewhere at the same time (drops of naturally spawned mobs), so the
+         * latest one is not enough.
+         */
+        private static int addedApple(Join client, int since) {
+            for (int index = since; index < client.itemIds.size(); index += 1) {
+                int id = client.itemIds.get(index);
+                Remote remote = client.remotes.get(id);
+                Map<Integer, Object> data = client.metadata.get(id);
+                if (remote != null && remote.type == EntityTypes.ITEM && data != null
+                        && data.values().stream().anyMatch(value -> value instanceof ItemStack stack && stack.is(Items.APPLE))) {
+                    return id;
+                }
+            }
+            return -1;
         }
 
         /**
@@ -2238,7 +2407,10 @@ public final class Probe {
             useOn(actor, Items.STONE, tnt, Direction.NORTH, Vec3.atCenterOf(tnt).add(0.0, 0.0, -0.5));
             BlockPos broken = tnt.north();
             await("tnt: the stone next to it is there", () -> observer.blocks.get(broken) != null && observer.blocks.get(broken).is(Blocks.STONE));
-            long started = System.currentTimeMillis();
+            // 按服务端的游戏刻量引信（时间包每 20 刻一个），机器忙时墙钟会拉长。
+            // Time the fuse in server game ticks (a time packet every 20 ticks); a busy machine
+            // stretches the wall clock.
+            long started = observer.gameTime;
             useOn(actor, Items.FLINT_AND_STEEL, tnt, Direction.UP, Vec3.upFromBottomCenterOf(tnt, 1.0));
             await("tnt: the observer sees the primed tnt", 10_000, () -> findEntity(observer, EntityTypes.TNT) != null);
             int tntId = findEntity(observer, EntityTypes.TNT);
@@ -2250,8 +2422,8 @@ public final class Probe {
             });
             await("tnt: the explosion breaks the stone", 20_000,
                     () -> Blocks.AIR.defaultBlockState().equals(observer.blocks.get(broken)));
-            long elapsed = System.currentTimeMillis() - started;
-            check("tnt: the explosion waits about 80 ticks", elapsed >= 2_000 && elapsed <= 20_000);
+            long elapsed = observer.gameTime - started;
+            check("tnt: the explosion waits about 80 ticks", started >= 0 && elapsed >= 40 && elapsed <= 400);
             await("tnt: the primed tnt is removed", 10_000, () -> !observer.remotes.containsKey(tntId));
             // 爆炸把这两格变回空气。后来的玩家只从区块第 0 段记录 y < -60 的空气，
             // 这里的空气和原来的空气分不出来，所以不记成改动。
@@ -3335,6 +3507,11 @@ public final class Probe {
         //
         // Command teleports sent whose position packet has not arrived yet.
         private int expectedTeleports;
+        // 发出 / 收到回执的 tick 栅栏个数。回执按发送顺序回来。
+        //
+        // Tick barriers sent and answered. Replies come back in send order.
+        private int syncsSent;
+        private int syncsAnswered;
         private boolean forgetBeforeCenter;
         private int keepAlives;
         private boolean latencyUpdated;
@@ -3407,8 +3584,15 @@ public final class Probe {
         int takenItem = -1;
         int takenPlayer = -1;
         int takenAmount;
-        /** 最近一次出现的物品实体。 */
-        int lastItemId = -1;
+        /**
+         * 出现过的物品实体，按到达顺序。自然刷出的生物随时会掉东西，所以「最近一个」不一定是脚本丢的。
+         *
+         * Item entities in arrival order. Naturally spawned mobs drop things at any time, so the
+         * latest one is not necessarily the one the script dropped.
+         */
+        final List<Integer> itemIds = new ArrayList<>();
+        /** 最近一个时间包里的游戏刻数，服务端每 20 刻同步一次；还没收到时是 -1。 */
+        long gameTime = -1;
         int lastCowId = -1;
         /** 最近一次出现的烟花火箭实体。 */
         int lastFireworkId = -1;
@@ -3545,6 +3729,46 @@ public final class Probe {
         void send(Packet<?> packet) throws IOException {
             connection.send(packet);
             bridge.flushOutbound();
+        }
+
+        /**
+         * 能发 tick 栅栏：已经进了游戏、连接还开着、不是在等关服。
+         *
+         * Can send tick barriers: in play, still connected, and not waiting for the shutdown.
+         */
+        boolean canSync() {
+            return spawnAccepted && !closed && !shutdownExpected;
+        }
+
+        int syncsSent() {
+            return syncsSent;
+        }
+
+        int syncsAnswered() {
+            return syncsAnswered;
+        }
+
+        /**
+         * 上一个栅栏已经回来时再发一个。服务端在收包阶段按顺序处理这名玩家的包，
+         * 所以回执到了说明之前发的包都处理过了；下一个栅栏一定落在后面的收包阶段里。
+         *
+         * Send another barrier once the previous one is back. The server handles this player's
+         * packets in order in its inbound phase, so a reply means every earlier packet was
+         * handled, and the next barrier always lands in a later inbound phase.
+         */
+        void syncIfIdle() throws IOException {
+            if (syncsAnswered == syncsSent) {
+                syncsSent += 1;
+                send(new ServerboundCommandSuggestionPacket(SYNC_SUGGESTION_BASE + syncsSent, SYNC_SUGGESTION_TEXT));
+            }
+        }
+
+        private void onSuggestions(ClientboundCommandSuggestionsPacket packet) {
+            if (packet.id() >= SYNC_SUGGESTION_BASE) {
+                syncsAnswered = packet.id() - SYNC_SUGGESTION_BASE;
+                return;
+            }
+            suggestions = packet;
         }
 
         void moveTo(Vec3 target, boolean onGround) throws IOException {
@@ -3841,7 +4065,7 @@ public final class Probe {
             handlers.put("handleLogin", value -> onLogin((ClientboundLoginPacket) value));
             handlers.put("handleCommands", value -> onCommands((ClientboundCommandsPacket) value));
             handlers.put("handleEntityEvent", value -> onEntityEvent((ClientboundEntityEventPacket) value));
-            handlers.put("handleCommandSuggestions", value -> suggestions = (ClientboundCommandSuggestionsPacket) value);
+            handlers.put("handleCommandSuggestions", value -> onSuggestions((ClientboundCommandSuggestionsPacket) value));
             handlers.put("handlePlayerAbilities", value -> onAbilities((ClientboundPlayerAbilitiesPacket) value));
             handlers.put("handleMovePlayer", value -> onPosition((ClientboundPlayerPositionPacket) value));
             handlers.put("handlePlayerInfoUpdate", value -> onPlayerInfo((ClientboundPlayerInfoUpdatePacket) value));
@@ -4160,6 +4384,7 @@ public final class Probe {
         }
 
         private void onSetTime(ClientboundSetTimePacket packet) {
+            gameTime = packet.gameTime();
             // 登录只核对第一包。后面的 `/time` 会改主世界钟，也可能带上末地钟。
             //
             // Only the first packet is the login clock. Later `/time` changes it and may include the end clock.
@@ -4411,7 +4636,7 @@ public final class Probe {
                 check("cow: add_entity starts with no movement", packet.getMovement().equals(Vec3.ZERO));
             }
             if (item) {
-                lastItemId = packet.getId();
+                itemIds.add(packet.getId());
             }
             if (player) {
                 check("entity: add_entity comes after the tab entry", tab.containsKey(packet.getUUID()));

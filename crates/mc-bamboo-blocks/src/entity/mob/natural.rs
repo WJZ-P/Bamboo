@@ -778,7 +778,6 @@ pub(super) fn check_spawn_rules(
         | MobType::Mule
         | MobType::Llama
         | MobType::SkeletonHorse
-        | MobType::ZombieHorse
         | MobType::Cat => animal_spawn_rules(world, pos),
         MobType::Mooshroom => super::mooshroom::spawn_rules(world, pos),
         MobType::PolarBear => super::polar_bear::spawn_rules(world, pos),
@@ -787,7 +786,12 @@ pub(super) fn check_spawn_rules(
         // `Parrot.checkParrotSpawnRules`：`#parrots_spawnable_on` 加亮度。
         // `Parrot.checkParrotSpawnRules`: `#parrots_spawnable_on` plus brightness.
         MobType::Parrot => super::parrot::spawn_rules(world, pos),
-        MobType::Zombie
+        // 僵尸马虽然是 `AbstractHorse`，官方 `SpawnPlacements` 给它登记的是
+        // `Monster::checkMonsterSpawnRules`，和僵尸一样要够黑。
+        // The zombie horse is an `AbstractHorse`, but vanilla `SpawnPlacements` registers
+        // `Monster::checkMonsterSpawnRules` for it, so it needs darkness like a zombie.
+        MobType::ZombieHorse
+        | MobType::Zombie
         | MobType::ZombieVillager
         | MobType::Skeleton
         | MobType::Bogged
@@ -1578,6 +1582,30 @@ mod tests {
             assert!(BlockState(ice).is_valid_spawn_surface(bear));
             assert!(!BlockState(ice).is_valid_spawn_surface(cow));
         }
+    }
+
+    /// 官方 `SpawnPlacements` 给僵尸马登记的是 `Monster::checkMonsterSpawnRules`：
+    /// 要够黑，不看亮度够不够、脚下是不是草。按动物的规则走的话，白天的平原上会刷出
+    /// 僵尸马，随即被太阳晒死、掉一地东西。
+    ///
+    /// Vanilla `SpawnPlacements` registers `Monster::checkMonsterSpawnRules` for the zombie
+    /// horse: it needs darkness, not bright light on grass. With the animal rule, zombie horses
+    /// spawn on plains at noon, burn in the sun and litter their drops.
+    #[test]
+    fn zombie_horses_follow_the_monster_spawn_rule() {
+        let pos = BlockPos::new(0, 64, 0);
+        let mut lit = TestLevel::new();
+        grass_platform(&mut lit);
+        let mut ticks = BlockTicks::new();
+        let world = World::new(&mut lit, &mut ticks);
+        assert!(!check_spawn_rules(&world, MobType::ZombieHorse, pos, 63));
+
+        let mut dark = TestLevel::new();
+        grass_platform(&mut dark);
+        dark.light = Some((0, 0));
+        let mut ticks = BlockTicks::new();
+        let world = World::new(&mut dark, &mut ticks);
+        assert!(check_spawn_rules(&world, MobType::ZombieHorse, pos, 63));
     }
 
     #[test]
