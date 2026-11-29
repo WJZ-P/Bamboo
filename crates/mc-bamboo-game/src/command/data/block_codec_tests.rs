@@ -243,3 +243,48 @@ fn a_write_marks_the_chunk_for_saving() {
     );
     assert!(region.dirty.pending_contains(AT.chunk()));
 }
+
+/// 一个列表标签的长度，不是列表时是 `None`。
+/// The length of a list tag, `None` for anything else.
+fn list_len(tag: Option<&Tag>) -> Option<usize> {
+    match tag {
+        Some(Tag::List(items)) => Some(items.len()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_conditional_key_new_to_the_cell_survives_a_merge() {
+    // 新放下的潜影盒没有读盘条目、也没打开过：`Items` 只在非空时才写，官方
+    // `loadAdditional` 照样读进来，`/data get` 和存盘都要看得到。
+    // A fresh shulker box has no disk entry and was never opened: `Items` is written
+    // only when non-empty, yet vanilla `loadAdditional` reads it, so reads and saves
+    // must see it.
+    let (mut global, mut region, id) = world(blocks::SHULKER_BOX);
+    on_command(
+        &mut global,
+        &mut region,
+        id,
+        "data merge block 4 -60 6 {Items:[{Slot:0b,id:\"minecraft:stone\",count:3}]}",
+        None,
+    );
+    let tag = read(&global, &region);
+    assert_eq!(list_len(field(&tag, "Items")), Some(1), "{tag:?}");
+
+    // 末地折跃门的出口同理：`exit_portal` 只在有值时写。
+    // The same for an end gateway exit, written only when present.
+    let (mut global, mut region, id) = world(blocks::END_GATEWAY);
+    on_command(
+        &mut global,
+        &mut region,
+        id,
+        "data merge block 4 -60 6 {exit_portal:[I;10,70,-3]}",
+        None,
+    );
+    let tag = read(&global, &region);
+    assert_eq!(
+        field(&tag, "exit_portal"),
+        Some(&Tag::IntArray(vec![10, 70, -3])),
+        "{tag:?}"
+    );
+}
