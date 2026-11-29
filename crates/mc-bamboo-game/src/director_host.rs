@@ -604,6 +604,22 @@ impl DirectorHost {
         }
     }
 
+    /// 现在就把外发簿重放进邮筒，不等下一个带重放的入口。判死要先看邮筒里有哪些交付信 /
+    /// 收回信（`posted_reclaims`、`has_posted_delivery`）再决定哪些区块算丢了；Director
+    /// 线程窗口里产生的信还在簿里，不先重放就漏看。重放做的事和下一个入口开头做的一样，
+    /// 只是早几行。
+    ///
+    /// Replay the outbound ledger into the mailbox now instead of at the next
+    /// replaying entry. Declaring an island dead first reads which delivery and
+    /// reclaim letters are posted (`posted_reclaims`, `has_posted_delivery`) to
+    /// decide which chunks are lost; letters produced in a Director-thread window
+    /// are still in the ledger and would be missed. This does what the next entry
+    /// would do at its start, a few lines earlier.
+    pub(crate) fn replay_ledger(&mut self) {
+        self.assert_real_host();
+        self.replay_outbound();
+    }
+
     /// 外发簿里还没重放的 `Deliver` 条数达到背压上限：Director 线程停止
     /// `async_pump`、留着宿主 `park`，等世界线程收回并重放。
     ///
@@ -5089,6 +5105,47 @@ mod tests {
             host.assemble_table_residue(pos).is_empty(),
             "no residue in the seven tables after the reply"
         );
+    }
+
+    /// 判死之前的重放：簿里的收回信和交付信在 `replay_ledger` 之后邮筒里才看得到，
+    /// 判死据此决定哪些区块算丢了。
+    ///
+    /// The replay before a death: reclaim and delivery letters in the ledger are
+    /// visible in the mailbox only after `replay_ledger`, which the death judgment
+    /// relies on to decide which chunks are lost.
+    #[test]
+    fn replaying_the_ledger_makes_its_letters_visible_to_the_death_judgment() {
+        let delivered = ChunkPos::new(3, 4);
+        let reclaimed = ChunkPos::new(9, 9);
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        host.outbound.push(OutboundRecord {
+            message: RegionMessage::Deliver {
+                region: HOME_REGION,
+                pos: delivered,
+                generation: 0,
+                column: Box::new(RegionColumn::from_template()),
+                desired: Desired::UNLOADED,
+            },
+            owners: Vec::new(),
+        });
+        host.outbound.push(OutboundRecord {
+            message: RegionMessage::Reclaim {
+                region: HOME_REGION,
+                positions: vec![(delivered, 0), (reclaimed, 0)],
+            },
+            owners: Vec::new(),
+        });
+        assert!(host.posted_reclaims(HOME_REGION).is_empty());
+        assert!(!host.has_posted_delivery(delivered));
+
+        host.replay_ledger();
+        assert_eq!(
+            host.posted_reclaims(HOME_REGION),
+            vec![delivered, reclaimed]
+        );
+        assert!(host.has_posted_delivery(delivered));
+        assert!(!host.has_posted_delivery(reclaimed));
+        assert!(host.outbound.is_empty(), "the ledger is spent");
     }
 
     /// 外发簿顺序：Director 线程窗口里产生的 `ToRegion` 效果只记在簿里，邮筒看不到；

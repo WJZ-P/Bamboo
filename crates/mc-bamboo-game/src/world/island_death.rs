@@ -322,6 +322,13 @@ impl World {
         // not yet acknowledged at dispatch, and those whose reclaim letter is
         // still posted. Worked out now: home is replaced by a new island with
         // the same id at once, and a later lookup by id would include its chunks.
+        // Director 线程窗口里产生的交付信 / 收回信还在外发簿里：先重放进邮筒，下面才看得全
+        // （没有 Director 线程时簿是空的，什么都不做）。
+        // Delivery and reclaim letters produced in a Director-thread window are
+        // still in the outbound ledger: replay them into the mailbox first so the
+        // lookup below sees them all (the ledger is empty without a Director
+        // thread, and this does nothing).
+        self.master.host.replay_ledger();
         let chunks = self.chunks_of_dead(id);
         // 家岛要换一个空的：先给空白岛重发全局快照。
         // Home is replaced by an empty one: republish to the blank island first.
