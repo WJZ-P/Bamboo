@@ -1181,3 +1181,29 @@ fn return_run_execute_ending_in_a_condition_returns_its_result() {
     world.run("execute store result score #r x run function a:count");
     assert_eq!(world.score("#r"), Some(3));
 }
+
+/// 官方 `ExecuteCommand.storeValue`：`store` 的回调收下链尾的结果；链尾是条件时就是条件
+/// 节点的结果（通过时 1 或个数，失败时 0，失败也写）。`run execute if …` 也一样，因为
+/// `run` 只是重定向回根，整条还是一条链。
+///
+/// Official `ExecuteCommand.storeValue`: the `store` callback receives the tail's result;
+/// with a condition at the tail that is the condition node's result (1 or the count on
+/// success, 0 on failure, written on failure too). `run execute if ...` is the same since
+/// `run` only redirects to the root and the whole line stays one chain.
+#[test]
+fn execute_store_takes_the_result_of_a_tail_condition() {
+    let mut world = harness(&[], &[]);
+    world.run("data merge storage a:s {l:[1,2,3]}");
+    world.run("execute store result score #entities x if entity @a");
+    assert_eq!(world.score("#entities"), Some(1));
+    world.run("execute store result score #data x if data storage a:s l[]");
+    assert_eq!(world.score("#data"), Some(3));
+    world.run("scoreboard players set #fail x 99");
+    world.run("execute store success score #fail x if score #data x matches 5");
+    assert_eq!(world.score("#fail"), Some(0), "失败的条件也写 0");
+    world.run("scoreboard players set #unless x 99");
+    world.run("execute store result score #unless x unless data storage a:s l[]");
+    assert_eq!(world.score("#unless"), Some(0));
+    world.run("execute store result score #nested x run execute if data storage a:s l[]");
+    assert_eq!(world.score("#nested"), Some(3));
+}
