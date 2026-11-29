@@ -1250,7 +1250,10 @@ fn score_conditions_on_a_missing_score_fail() {
 #[test]
 fn data_modify_storage_from_an_entity_writes_the_storage() {
     let mut world = harness(&[], &[]);
-    world.run("data modify storage a:s pos set from entity @s Pos");
+    // Bamboo 读不了玩家的 NBT（`commands.data.entity.invalid`），来源用一头猪。
+    // Bamboo cannot read player NBT (`commands.data.entity.invalid`), so a pig is the source.
+    world.run("summon minecraft:pig ~ ~ ~");
+    world.run("data modify storage a:s pos set from entity @e[type=minecraft:pig,limit=1] Pos");
     let stored = match world.global.command_storage.get("a:s") {
         mc_bamboo_nbt::Tag::Compound(entries) => entries
             .iter()
@@ -1265,7 +1268,10 @@ fn data_modify_storage_from_an_entity_writes_the_storage() {
     assert!(crate::command::data::targets_storage(
         &crate::command::commands()
             .graph
-            .parse("data modify storage a:s pos set from entity @s Pos", 2)
+            .parse(
+                "data modify storage a:s pos set from entity @e[limit=1] Pos",
+                2
+            )
             .expect("解析得了")
     ));
 }
