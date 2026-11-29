@@ -212,9 +212,11 @@ pub fn build<T: Clone>(
 /// optional ones, skipping edges that would close a cycle; then visit depth first,
 /// dependencies before dependents.
 fn order(builders: &HashMap<String, Vec<Entry>>) -> Vec<&String> {
+    let keys = java_hash_map_order(builders.keys());
     let mut edges: HashMap<&str, Vec<&str>> = HashMap::new();
     for required in [true, false] {
-        for (id, entries) in builders {
+        for &id in &keys {
+            let entries = &builders[id];
             for entry in entries {
                 if entry.tag && entry.required == required && !cyclic(&edges, id, &entry.id) {
                     let targets = edges.entry(id).or_default();
@@ -227,10 +229,72 @@ fn order(builders: &HashMap<String, Vec<Entry>>) -> Vec<&String> {
     }
     let mut visited: HashSet<&str> = HashSet::new();
     let mut out = Vec::new();
-    for id in builders.keys() {
+    for id in keys {
         visit(builders, &edges, &mut visited, id, &mut out);
     }
     out
+}
+
+/// 官方 `DependencySorter.contents`（一个 `HashMap<Identifier, …>`）的遍历顺序。成环时
+/// 哪条边留下取决于它，所以照官方算，不用 Rust `HashMap` 每次启动都不一样的顺序：
+/// 先按桶（`Identifier.hashCode` 经 `HashMap.hash` 打散，按 `contents` 的最终容量取余），
+/// 同一个桶里按资源列表（`TreeMap`，`Identifier.compareTo` 先比路径再比命名空间）的**倒序**：
+/// `TagLoader.load` 用 `computeIfAbsent` 建 `builders`，新节点插在桶头；`contents` 再按
+/// `builders` 的遍历顺序 `put`（接在桶尾），扩容拆桶都保持桶内先后。一个桶里挤满 8 个、表又
+/// 不小于 64 时官方改成红黑树，这里不模拟（标签名的哈希几乎不会这样撞）。
+///
+/// The iteration order of official `DependencySorter.contents` (a `HashMap<Identifier,
+/// ...>`). Which edge of a cycle stays depends on it, so it is computed as the official
+/// server does instead of Rust's `HashMap` order, which changes every start: by bucket
+/// first (`Identifier.hashCode` spread by `HashMap.hash`, modulo the final capacity of
+/// `contents`), and within a bucket in **reverse** resource listing order (`TreeMap`,
+/// `Identifier.compareTo` comparing the path, then the namespace): `TagLoader.load` fills
+/// `builders` with `computeIfAbsent`, which puts a new node at the head of its bucket;
+/// `contents` is then filled with `put` (appending at the tail) in `builders` iteration
+/// order, and resizes keep the order within a bucket. A bucket of 8 in a table of at
+/// least 64 becomes a red-black tree in the official code; that is not modelled (tag name
+/// hashes practically never collide like that).
+fn java_hash_map_order<'a>(keys: impl Iterator<Item = &'a String>) -> Vec<&'a String> {
+    let mut keys: Vec<&String> = keys.collect();
+    let mut capacity = 16_usize;
+    while keys.len() > capacity / 4 * 3 {
+        capacity *= 2;
+    }
+    let split = |id: &'a String| id.split_once(':').unwrap_or(("minecraft", id.as_str()));
+    keys.sort_by(|a, b| {
+        let (a_namespace, a_path) = split(a);
+        let (b_namespace, b_path) = split(b);
+        // 同一个桶里倒着：`TagLoader.load` 用 `computeIfAbsent` 建表，它把新节点插在桶头。
+        // Reversed within a bucket: `TagLoader.load` fills the map with `computeIfAbsent`,
+        // which puts a new node at the head of its bucket.
+        java_bucket(a, capacity)
+            .cmp(&java_bucket(b, capacity))
+            .then_with(|| (b_path, b_namespace).cmp(&(a_path, a_namespace)))
+    });
+    keys
+}
+
+/// `HashMap` 里放 `Identifier` 的桶号：`hashCode` 是 `31 * namespace.hashCode() +
+/// path.hashCode()`，`HashMap.hash` 把高 16 位异或进来，再按容量（2 的幂）取低位。
+///
+/// The bucket of an `Identifier` in a `HashMap`: `hashCode` is `31 *
+/// namespace.hashCode() + path.hashCode()`, `HashMap.hash` folds in the high 16 bits, and
+/// the capacity (a power of two) keeps the low bits.
+fn java_bucket(id: &str, capacity: usize) -> usize {
+    let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    let hash = java_string_hash(namespace)
+        .wrapping_mul(31)
+        .wrapping_add(java_string_hash(path)) as u32;
+    ((hash ^ (hash >> 16)) as usize) & (capacity - 1)
+}
+
+/// Java `String.hashCode`：按 UTF-16 码元。
+///
+/// Java `String.hashCode`, over UTF-16 code units.
+fn java_string_hash(text: &str) -> i32 {
+    text.encode_utf16().fold(0_i32, |hash, unit| {
+        hash.wrapping_mul(31).wrapping_add(i32::from(unit))
+    })
 }
 
 /// 官方 `DependencySorter.isCyclic`：从 `to` 出发能不能回到 `from`。图里没有环，所以
@@ -370,6 +434,57 @@ mod tests {
             assert_eq!(built["t:p"], ["a:1", "a:2"]);
             assert_eq!(built["t:c"], ["a:2"]);
         }
+    }
+
+    /// 遍历顺序和官方一样：期望值是在 JDK 26 上把同样的 `Identifier` 按资源列表的顺序放进
+    /// `HashMap`、再 `forEach` 出来的结果（`hashCode` 和 `compareTo` 照 `Identifier`）。
+    ///
+    /// The iteration order matches the official one: the expected value is what JDK 26
+    /// prints when the same `Identifier`s go into a `HashMap` in resource listing order and
+    /// come out of `forEach` (`hashCode` and `compareTo` as in `Identifier`).
+    #[test]
+    fn tags_iterate_in_the_official_hash_map_order() {
+        let ids: Vec<String> = [
+            "minecraft:logs",
+            "minecraft:oak_logs",
+            "minecraft:a/b",
+            "minecraft:a",
+            "x:z",
+            "minecraft:zz",
+            "q:aa",
+            "minecraft:mineable/axe",
+            "minecraft:mineable/pickaxe",
+            "minecraft:wool",
+            "minecraft:planks",
+            "minecraft:stairs",
+            "minecraft:slabs",
+            "minecraft:fences",
+        ]
+        .map(str::to_owned)
+        .into();
+        let order: Vec<&str> = java_hash_map_order(ids.iter())
+            .into_iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "minecraft:wool",
+                "minecraft:zz",
+                "x:z",
+                "minecraft:stairs",
+                "minecraft:a",
+                "minecraft:logs",
+                "minecraft:mineable/axe",
+                "minecraft:planks",
+                "q:aa",
+                "minecraft:slabs",
+                "minecraft:a/b",
+                "minecraft:fences",
+                "minecraft:mineable/pickaxe",
+                "minecraft:oak_logs",
+            ]
+        );
     }
 
     #[test]
