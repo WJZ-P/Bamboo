@@ -43,11 +43,12 @@ const DECORATED_POT: [i32; 1] = [kinds::POT_DECORATIONS];
 const CONTAINER: [i32; 2] = [kinds::CUSTOM_NAME, kinds::LOCK];
 /// 铜傀儡雕像只认 `custom_name`，名字进 `components` 组件表。
 const COPPER_GOLEM_STATUE: [i32; 1] = [kinds::CUSTOM_NAME];
-/// 附魔台：`EnchantingTableBlockEntity.applyImplicitComponents` 只读 `custom_name`。
+/// 附魔台和命令方块：`EnchantingTableBlockEntity` / `CommandBlockEntity` 的
+/// `applyImplicitComponents` 只读 `custom_name`。
 ///
-/// Enchanting table: `EnchantingTableBlockEntity.applyImplicitComponents` reads only
-/// `custom_name`.
-const ENCHANTING_TABLE: [i32; 1] = [kinds::CUSTOM_NAME];
+/// Enchanting tables and command blocks: the `applyImplicitComponents` of
+/// `EnchantingTableBlockEntity` / `CommandBlockEntity` reads only `custom_name`.
+const NAME_ONLY: [i32; 1] = [kinds::CUSTOM_NAME];
 
 /// 官方用 `getOrDefault` 读的那几项：物品上没有时也要留一份空值，`collectImplicitComponents`
 /// 又会把它写回物品，所以中键选取一面空白旗帜拿到的物品带着一项空的 `banner_patterns`。
@@ -93,7 +94,7 @@ fn implicit_components(kind: i32) -> &'static [i32] {
         entities::DECORATED_POT => &DECORATED_POT,
         entities::COPPER_GOLEM_STATUE => &COPPER_GOLEM_STATUE,
         entities::BEACON => &CONTAINER,
-        entities::ENCHANTING_TABLE => &ENCHANTING_TABLE,
+        entities::ENCHANTING_TABLE | entities::COMMAND_BLOCK => &NAME_ONLY,
         // 熔炉一类和酿造台也是 `BaseContainerBlockEntity`，认名字和锁；
         // 它们的物品在活方块实体里，不走 `copy_into_container`。
         // Furnaces and brewing stands are `BaseContainerBlockEntity` too and take the
@@ -158,6 +159,14 @@ pub(crate) fn apply(region: &mut Region, pos: BlockPos, _placer: PlayerId, stack
             _ => &[],
         };
         copy_into_container(region, pos, contents);
+    }
+    // 熔炉一类和酿造台也是 `BaseContainerBlockEntity`，`container` 抄进活方块实体的格子。
+    // Furnaces and brewing stands are `BaseContainerBlockEntity` too; `container` goes
+    // into the live block entity's slots.
+    if let Some(ComponentValue::Container(contents)) =
+        defaults::resolve(stack.item, &patch, kinds::CONTAINER)
+    {
+        copy_into_machine(region, pos, contents);
     }
     // `RandomizableContainerBlockEntity.applyImplicitComponents` 读 `container_loot`：
     // 物品放下后这张表就在方块实体上，等第一次读写时才解包。
@@ -230,6 +239,32 @@ fn copy_into_container(region: &mut Region, pos: BlockPos, contents: &[Option<It
             .get(slot)
             .and_then(Option::as_ref)
             .map_or_else(ItemStack::empty, create_stack);
+    }
+}
+
+/// 熔炉一类和酿造台的 `ItemContainerContents.copyInto`：每一格都写，多出来的格清空。
+/// 官方直接写物品列表，不走 `setItem`，所以熔炉的烹饪时间不重算。别的方块什么都不做。
+///
+/// `ItemContainerContents.copyInto` for furnaces and brewing stands: every slot is
+/// written and the rest cleared. Vanilla writes the item list directly, not through
+/// `setItem`, so a furnace's cook time is not recomputed. Other blocks are untouched.
+fn copy_into_machine(region: &mut Region, pos: BlockPos, contents: &[Option<ItemStackTemplate>]) {
+    use mc_bamboo_blocks::behaviour::machines::{BrewingStandEntity, FurnaceEntity};
+
+    let stack_at = |slot: usize| {
+        contents
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map_or_else(ItemStack::empty, create_stack)
+    };
+    if let Some(furnace) = region.block_entities.get_mut::<FurnaceEntity>(pos) {
+        for slot in 0..furnace.items().len() {
+            furnace.write_item(slot, stack_at(slot));
+        }
+    } else if let Some(stand) = region.block_entities.get_mut::<BrewingStandEntity>(pos) {
+        for slot in 0..stand.items().len() {
+            stand.set_item(slot, stack_at(slot));
+        }
     }
 }
 
