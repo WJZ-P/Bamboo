@@ -3828,6 +3828,11 @@ fn run_partition_stage(region: &mut Region, now: i64) {
 /// The stretch after the scheduled ticks and before the block events: raids and
 /// `chunkSource.tick` (natural spawning, random ticks, custom spawners).
 pub(crate) fn run_raids_and_chunk_source(region: &mut Region, port: &mut GlobalPort<'_>) {
+    // 官方 `ServerLevel.tick` 的 "raid" 段在 "chunkSource" 段之前：刷波的 `finalizeSpawn`
+    // 先从世界随机源取数，随机刻和自定义刷怪器在后。
+    // Vanilla `ServerLevel.tick` runs its "raid" section before "chunkSource": a wave's
+    // `finalizeSpawn` draws from the level random before the random ticks and custom spawners.
+    crate::raid::tick(region);
     // 官方 `chunkSource.tick` 先刷怪再跑随机刻，位置照它。
     // Vanilla `chunkSource.tick` spawns before the random ticks; keep it that way.
     crate::natural_spawn::tick(region);
@@ -3845,9 +3850,6 @@ pub(crate) fn run_raids_and_chunk_source(region: &mut Region, port: &mut GlobalP
     crate::phantom_spawn::tick(region);
     crate::patrol_spawn::tick(region);
     crate::wandering_trader_spawn::tick(region, port);
-    // 官方 `ServerLevel.tick` 的 "raid" 阶段：自定义刷怪器之后跑袭击状态机。
-    // Vanilla's "raid" phase of `ServerLevel.tick`: after the custom spawners.
-    crate::raid::tick(region);
 }
 
 fn run_island_simulation(
