@@ -36,7 +36,22 @@ pub struct ParsedCommand {
     ///
     /// The text after `run`; `None` when there is no `run`.
     pub run_command: Option<String>,
+    /// `run` 后面的命令，解析这一行时一并解析好；执行时每个来源直接拿来用，不再解析
+    /// 字符串。链尾单独解析不了（或者嵌套太深）时是 `None`，执行期退回按原文解析。
+    ///
+    /// The command after `run`, parsed together with this line so every source can
+    /// run it without parsing text again. `None` when the tail does not parse on its
+    /// own (or nests too deep); execution then falls back to parsing the text.
+    pub run_parsed: Option<std::sync::Arc<ParsedCommand>>,
 }
+
+/// `run` 链尾预解析的嵌套上限：超过以后留给执行期解析，免得一行套几万层 `execute run`
+/// 把解析线程的栈用光。
+///
+/// The nesting limit for pre-parsed `run` tails: deeper tails are left to execution so
+/// a line with tens of thousands of nested `execute run` cannot exhaust the parser's
+/// stack.
+const MAX_RUN_TAIL_DEPTH: usize = 16;
 
 /// `/execute` 链上的一层：`level` 是它在 `Context::layers()` 里的下标，
 /// `kind` 是这一层的第一个字面量分支名。参数用 [`ParsedCommand::step_value`]
@@ -194,7 +209,11 @@ impl ParseResults {
 
 /// 按 `run` 那一层的重定向起点切出链尾命令原文，并去掉紧跟的一个空格。
 ///
-/// Slice the command text after the `run` layer and trim one separator space.
+/// 行尾就是 `run`（`execute as @a run`）时后面什么都没有：没有链尾，不越界切片。
+///
+/// Slice the command text after the `run` layer and trim one separator space. When the
+/// line ends at `run` (`execute as @a run`) nothing follows: there is no tail, and the
+/// slice does not go out of bounds.
 fn run_tail(input: &str, chain: &[ChainStep]) -> Option<String> {
     let step = chain.iter().find(|step| step.kind == "run")?;
     // 游标按字符计数（见 `StringReader`），不能直接当字节下标用。
@@ -248,9 +267,51 @@ fn collect_execute_chain(graph: &CommandGraph, context: &Context) -> Vec<ChainSt
     out
 }
 
+/// `return run <命令>`：第一层是 `return` 和 `run` 两个字面量，后面还有重定向出来的层。
+/// 记成和 `/execute` 一样的链，整行由 `return` 的动作处理。
+///
+/// `return run <command>`: the first layer is the literals `return` and `run`, followed
+/// by redirected layers. It is recorded as a chain like `/execute`, and the whole line
+/// is handled by the action of `return`.
+fn collect_return_chain(graph: &CommandGraph, context: &Context) -> Vec<ChainStep> {
+    let layers = context.layers();
+    let Some(first) = layers.first().filter(|_| layers.len() > 1) else {
+        return Vec::new();
+    };
+    let literal = |index: usize| {
+        first
+            .nodes
+            .get(index)
+            .and_then(|node| match &graph.node(node.node).kind {
+                NodeKind::Literal(name) => Some((name.as_str(), node.end)),
+                _ => None,
+            })
+    };
+    let (Some(("return", _)), Some(("run", end))) = (literal(0), literal(1)) else {
+        return Vec::new();
+    };
+    let step = |kind: &str, run_cursor| ChainStep {
+        level: 0,
+        kind: kind.to_owned(),
+        arguments: Vec::new(),
+        start: first.range.0,
+        run_cursor,
+    };
+    vec![step("return", None), step("run", Some(end + 1))]
+}
+
 impl CommandGraph {
     /// 解析一条命令（不带开头的 `/`）。
     pub fn parse(&self, input: &str, permission_level: u8) -> Result<ParsedCommand, ParseFailure> {
+        self.parse_nested(input, permission_level, 0)
+    }
+
+    fn parse_nested(
+        &self,
+        input: &str,
+        permission_level: u8,
+        depth: usize,
+    ) -> Result<ParsedCommand, ParseFailure> {
         let raw = self.parse_raw(input, permission_level);
         if raw.can_read {
             if raw.exceptions.len() == 1 {
@@ -272,8 +333,18 @@ impl CommandGraph {
         }
 
         let deepest = raw.context.deepest();
-        let chain = collect_execute_chain(self, &raw.context);
+        let mut chain = collect_execute_chain(self, &raw.context);
+        let mut chain_root = "execute";
+        if chain.is_empty() {
+            chain = collect_return_chain(self, &raw.context);
+            chain_root = "return";
+        }
         let run_command = run_tail(input, &chain);
+        let run_parsed = run_command
+            .as_deref()
+            .filter(|_| depth < MAX_RUN_TAIL_DEPTH)
+            .and_then(|tail| self.parse_nested(tail, permission_level, depth + 1).ok())
+            .map(std::sync::Arc::new);
         let is_execute = chain.first().is_some_and(|step| step.level == 0);
         // 官方 `ContextChain.tryFlatten`：最深一层没有可执行节点（`execute run` 后面
         // 没写完、链停在 `as <targets>` 上）就是「未知或不完整的命令」，整条不执行。
@@ -293,7 +364,7 @@ impl CommandGraph {
                 .iter()
                 .copied()
                 .find(|&child| {
-                    matches!(&self.node(child).kind, NodeKind::Literal(name) if name == "execute")
+                    matches!(&self.node(child).kind, NodeKind::Literal(name) if name == chain_root)
                 })
         } else {
             deepest.command
@@ -312,6 +383,7 @@ impl CommandGraph {
             chain,
             input: input.to_owned(),
             run_command,
+            run_parsed,
         })
     }
 

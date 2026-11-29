@@ -18,14 +18,18 @@ mod eval_tests;
 mod function;
 mod function_ext;
 mod json;
+mod name_cache;
 mod names;
 mod number;
+pub mod overlay;
 mod pool;
 mod predicate;
 mod random_sequence;
 mod slot_source;
 mod stack;
 mod table;
+#[cfg(test)]
+mod tag_reload_tests;
 pub mod trade;
 
 pub use condition::{FloatRangePredicate, IntRangePredicate, LootCondition};

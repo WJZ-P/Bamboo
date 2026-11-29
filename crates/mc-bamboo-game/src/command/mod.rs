@@ -36,12 +36,15 @@ pub(crate) mod console;
 mod damage;
 pub(crate) mod data;
 pub(crate) mod data_source;
+mod datapack;
+pub(crate) mod datapack_suggestions;
 mod effect;
 mod effects;
 mod enchant;
 pub(crate) mod execute;
 mod experience;
 pub(crate) mod feedback;
+pub(crate) mod function;
 mod gamerule;
 mod items;
 mod kill;
@@ -307,6 +310,141 @@ pub(crate) fn run(
     }
 }
 
+/// 执行一条已经解析好、动作也查好的命令（函数里的命令、`/execute` 和 `return run` 的
+/// 链尾），错误交给调用方。本岛类当场执行。全局类：直接实现下当场在权威的 `Global` 上执行；
+/// 排队实现下（多岛时岛在自己的线程上跑函数）连同来源一起进队列，交回时由主控按顺序执行
+/// （用户决定 2026-11-28 第 1 条），这里算成功。
+///
+/// Run a command that is already parsed and has its action resolved (commands inside
+/// functions, the tail of `/execute` and `return run`), handing errors to the caller.
+/// Island commands run at once. Global ones run at once on the authoritative `Global`
+/// under the direct port; under the queued port (islands running functions on their own
+/// threads) they are queued together with their source and the master runs them in order
+/// at hand-back (user decision 2026-11-28, item 1), which counts as success here.
+pub(crate) fn run_compiled(
+    port: &mut GlobalPort<'_>,
+    region: &mut Region,
+    source: PlayerId,
+    parsed: &ParsedCommand,
+    action: Option<Action>,
+) -> Result<(), CommandFail> {
+    match action {
+        Some(Action::Island(action)) => action(port, region, source, parsed),
+        Some(Action::Global(action)) => {
+            let global = match port {
+                GlobalPort::Direct(global) => global,
+                GlobalPort::Queued(queue) => {
+                    return run_queued(queue, region, source, parsed, action);
+                }
+            };
+            let outcome = action(global, region, source, parsed);
+            // 全局类命令可能改了 `Global`；后面的命令读的是岛上的快照（比如
+            // `execute if score`）。只动计分板 / 命令存储的命令把这两份写时复制的数据换成
+            // 新的引用就够了，整份快照等函数链跑完发布一次（用户决定 2026-11-28 第 3 条）；
+            // 别的全局类命令照旧当场整份发布。
+            // A global command may have changed `Global`; later commands read the
+            // island's snapshot (`execute if score`, for one). For commands that only
+            // touch the scoreboard or command storage it is enough to swap in the new
+            // references of those copy-on-write parts, and the whole snapshot is
+            // published once when the function chain ends (user decision 2026-11-28,
+            // item 3); other global commands still publish in full at once.
+            if touches_only_shared(parsed) && crate::datapack::exec::defer_publish() {
+                global.refresh_shared(region);
+            } else {
+                global.publish(region);
+            }
+            outcome
+        }
+        None => Err(feedback::fail("command.failed")),
+    }
+}
+
+/// 排队实现下的一条全局类命令（岛在自己的线程上跑函数，或者测试里的排队端口）：
+///
+/// - 只动计分板 / 命令存储的（`scoreboard`、`team`、`trigger`、目标是存储的 `data`）先在
+///   岛自己的快照上试做一遍（[`with_shadow`](crate::global::with_shadow)，不出包），同一个
+///   岛同一刻里后面的命令就读得到；试做成功再进队列，主控交回时在权威副本上重做。
+/// - 目标是方块 / 实体的 `data` 只动这个岛，当场做，不进队列。
+/// - 其余的（`time`、`gamerule`、`weather`、`bossbar`、`schedule`……）只进队列，刻末落地。
+///
+/// 进队列的那一步受 [`keeps_global`](crate::datapack::exec::keeps_global) 约束：多岛时没有
+/// 执行实体的来源只留主岛那一份。
+///
+/// One global command under the queued port (islands running functions on their own
+/// threads, or the queued port in tests):
+///
+/// - one that only touches the scoreboard / command storage (`scoreboard`, `team`,
+///   `trigger`, `data` on a storage) is first applied to the island's own snapshot
+///   ([`with_shadow`](crate::global::with_shadow), packets dropped) so later commands of
+///   the same island and tick read it; if that succeeds it is queued and the master
+///   replays it on the authoritative copy at hand-back;
+/// - `data` on a block or entity only touches this island: it runs at once, unqueued;
+/// - anything else (`time`, `gamerule`, `weather`, `bossbar`, `schedule`, ...) is only
+///   queued and lands at the end of the tick.
+///
+/// Queueing obeys [`keeps_global`](crate::datapack::exec::keeps_global): with several
+/// islands a source without an executing entity is kept by the primary island only.
+fn run_queued(
+    queue: &mut Vec<GlobalEffect>,
+    region: &mut Region,
+    source: PlayerId,
+    parsed: &ParsedCommand,
+    action: CommandFn,
+) -> Result<(), CommandFail> {
+    let local = shared_root(parsed);
+    let island_only = local == Some("data") && !data::targets_storage(parsed);
+    if local.is_some() {
+        crate::global::with_shadow(region, !island_only, |global, region| {
+            action(global, region, source, parsed)
+        })?;
+    }
+    if !island_only && crate::datapack::exec::keeps_global(region, source) {
+        queue.push(GlobalEffect::Deferred {
+            bound: crate::datapack::exec::Bound::current(region, source),
+            command: crate::datapack::exec::share(parsed),
+            action,
+        });
+    }
+    Ok(())
+}
+
+/// 这条全局类命令在快照里只碰计分板（含队伍）和命令存储时，返回它的第一个词。名单是手写
+/// 的，`shared_commands_touch_nothing_else` 这条测试按源码核对：这几个文件里对 `Global`
+/// 的每一处访问都只落在这两份上。
+///
+/// The first word of this global command when, within the snapshot, it touches only the
+/// scoreboard (teams included) and command storage. The list is written by hand; the
+/// test `shared_commands_touch_nothing_else` checks the sources: every access to `Global`
+/// in those files lands on these two.
+fn shared_root(parsed: &ParsedCommand) -> Option<&'static str> {
+    let root = parsed.input.split(' ').next().unwrap_or("");
+    SHARED_ROOTS.iter().copied().find(|name| *name == root)
+}
+
+/// 排着的这条全局类命令能不能在岛的快照上重做（只碰计分板 / 命令存储，[`shared_root`]）。
+///
+/// Whether this held global command can be replayed on the island snapshot (it touches
+/// only the scoreboard / command storage, [`shared_root`]).
+pub(crate) fn replays_on_snapshot(parsed: &ParsedCommand) -> bool {
+    shared_root(parsed).is_some()
+}
+
+/// 见 [`shared_root`]。
+///
+/// See [`shared_root`].
+const SHARED_ROOTS: [&str; 4] = ["scoreboard", "team", "trigger", "data"];
+
+/// 这条命令执行完以后岛上的快照要不要整份重发：只碰计分板 / 命令存储（[`shared_root`]）
+/// 或者根本不碰快照里的东西（`schedule` 只动计划事件队列）时不用，换两份引用就够。
+///
+/// Whether the island snapshot can skip a full republish after this command: yes when it
+/// only touches the scoreboard / command storage ([`shared_root`]) or nothing in the
+/// snapshot at all (`schedule` only changes the timer queue); swapping the two
+/// references is enough.
+pub(crate) fn touches_only_shared(parsed: &ParsedCommand) -> bool {
+    shared_root(parsed).is_some() || parsed.input.split(' ').next() == Some("schedule")
+}
+
 /// 执行非玩家来源的命令，共用命令树和来源的权限。
 ///
 /// Run a non-player command through the shared command tree with the source's permissions.
@@ -469,7 +607,13 @@ pub(crate) fn on_command(
 ///
 /// Official suggestions. The packet has no cursor, so the cursor is the end of the string.
 /// At most 1000 entries.
-pub(crate) fn on_suggestion(region: &mut Region, id: PlayerId, transaction: i32, command: &str) {
+pub(crate) fn on_suggestion(
+    region: &mut Region,
+    id: PlayerId,
+    transaction: i32,
+    command: &str,
+    snapshot: datapack_suggestions::Snapshot,
+) {
     let level = level_of(region, id);
     let (body, slash) = command
         .strip_prefix('/')
@@ -486,7 +630,12 @@ pub(crate) fn on_suggestion(region: &mut Region, id: PlayerId, transaction: i32,
         // Official `TriggerCommand.suggestObjectives` reads the source player's scores.
         let asker = region.players.get(&id).map_or("", |player| &player.name);
         trigger::while_suggesting(&region.global.scoreboard, asker, || {
-            commands().graph.suggestions(body, cursor, level, &names)
+            // 数据包补全的候选由主控拷成快照带进来，岛上的函数指针只在这次计算里读到它。
+            // Data pack candidates arrive as a master-side snapshot; the island's
+            // function pointers read it only for the duration of this computation.
+            datapack_suggestions::while_suggesting(snapshot, || {
+                commands().graph.suggestions(body, cursor, level, &names)
+            })
         })
     };
     let values: Vec<Suggestion<'_>> = list
@@ -715,6 +864,129 @@ mod tests {
         player.is_op = level > 0;
         region.insert_player(player);
         (Global::default(), region, id)
+    }
+
+    /// 一段源码里最里面那个还没闭合的 `(` 前面的标识符：`global` 是传给谁的。
+    ///
+    /// The identifier before the innermost unclosed `(` of a source prefix: whom
+    /// `global` is passed to.
+    fn callee_of(prefix: &str) -> &str {
+        let mut depth = 0;
+        for (at, character) in prefix.char_indices().rev() {
+            match character {
+                ')' => depth += 1,
+                '(' if depth > 0 => depth -= 1,
+                '(' => {
+                    let head = prefix[..at].trim_end();
+                    let start = head
+                        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .map_or(0, |index| index + 1);
+                    return &head[start..];
+                }
+                _ => {}
+            }
+        }
+        ""
+    }
+
+    /// [`SHARED_ROOTS`] 这份手写名单的核对（用户决定 2026-11-28 第 3 条的收尾）。名单里的
+    /// 命令执行完以后岛上的快照只换计分板和命令存储两份引用，所以它们对权威 `Global` 的
+    /// 访问必须只落在这两份上。这里逐个文件扫源码：每一处 `global.<成员>` 的成员都在
+    /// 允许的三个里；`global` 整个传下去时，接它的函数要么定义在同一个文件里（同样被扫），
+    /// 要么是名单上另一个被扫的文件里的函数。以后有人在这些文件里碰了别的全局状态，
+    /// 这条测试会失败，那时要么把命令移出名单，要么改成整份发布。
+    ///
+    /// The check of the hand-written [`SHARED_ROOTS`] list (closing user decision
+    /// 2026-11-28, item 3). After a listed command only the scoreboard and command-storage
+    /// references of the island snapshot are swapped, so its accesses to the authoritative
+    /// `Global` must land on those two alone. This scans the sources file by file: the
+    /// member of every `global.<member>` is one of the three allowed; where `global` is
+    /// passed on whole, the receiving function is defined in the same file (and scanned
+    /// too) or is a listed function of another scanned file. If someone later touches
+    /// other global state in these files this test fails, and the command must leave the
+    /// list or publish in full.
+    #[test]
+    fn shared_commands_touch_nothing_else() {
+        const FILES: [(&str, &str); 5] = [
+            ("scoreboard.rs", include_str!("scoreboard.rs")),
+            ("team.rs", include_str!("team.rs")),
+            ("trigger.rs", include_str!("trigger.rs")),
+            ("data.rs", include_str!("data.rs")),
+            ("data_source.rs", include_str!("data_source.rs")),
+        ];
+        const MEMBERS: [&str; 3] = ["scoreboard", "scoreboard_mut", "command_storage"];
+        // 跨文件接 `global` 的函数，都在上面被扫的文件里。
+        // Functions taking `global` across files, all inside the scanned files above.
+        const ACROSS: [&str; 2] = ["read", "write"];
+        let mut checked = 0;
+        for (name, text) in FILES {
+            let body = text.split("#[cfg(test)]\nmod tests").next().unwrap_or(text);
+            let code = body
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let local: std::collections::BTreeSet<&str> = code
+                .match_indices("fn ")
+                .map(|(at, _)| {
+                    let rest = &code[at + 3..];
+                    let end = rest
+                        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .unwrap_or(rest.len());
+                    &rest[..end]
+                })
+                .collect();
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            for (at, _) in code.match_indices("global") {
+                let rest = &code[at + "global".len()..];
+                // 别的标识符的一部分、岛上快照的字段（`region.global`）、路径和参数声明。
+                // Part of another identifier, the island snapshot field
+                // (`region.global`), paths and parameter declarations.
+                if code[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| word(c) || c == '.')
+                    || rest.chars().next().is_some_and(|c| word(c) || c == ':')
+                {
+                    continue;
+                }
+                checked += 1;
+                // 方法链可以换行写：`global` 后面隔着空白才是 `.成员`。
+                // A method chain may break the line: `.member` can follow `global`
+                // after whitespace.
+                if let Some(member) = rest.trim_start().strip_prefix('.') {
+                    let end = member.find(|c: char| !word(c)).unwrap_or(member.len());
+                    assert!(
+                        MEMBERS.contains(&&member[..end]),
+                        "{name}: global.{} 不在计分板 / 命令存储里",
+                        &member[..end]
+                    );
+                    continue;
+                }
+                let callee = callee_of(&code[..at]);
+                assert!(
+                    local.contains(callee) || ACROSS.contains(&callee),
+                    "{name}: 把 global 传给了没被核对的 {callee}"
+                );
+            }
+        }
+        assert!(checked > 100, "扫到的访问太少（{checked}），核对失效了");
+        // 名单里的每个词都是注册过的顶层命令。
+        // Every listed word is a registered root command.
+        let graph = &commands().graph;
+        for root in SHARED_ROOTS {
+            assert!(
+                graph
+                    .node(graph.root())
+                    .children
+                    .iter()
+                    .any(|&child| matches!(
+                        &graph.node(child).kind,
+                        NodeKind::Literal(name) if name == root
+                    )),
+                "{root} 不是顶层命令"
+            );
+        }
     }
 
     #[test]

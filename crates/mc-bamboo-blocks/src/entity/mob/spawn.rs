@@ -940,7 +940,8 @@ pub(super) fn frog_variant_for_biome(biome: i32) -> super::frog::Variant {
 }
 
 pub(super) fn biome_tag_contains(name: &str, biome: i32) -> bool {
-    mc_bamboo_data::tags::TAG_GROUPS
+    mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .filter(|group| group.registry == "minecraft:worldgen/biome")
         .flat_map(|group| group.tags.iter())

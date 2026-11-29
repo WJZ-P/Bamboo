@@ -1,0 +1,1277 @@
+//! 函数、`/return`、`/schedule`、`/datapack`、`/reload` 在游戏里的行为。
+//!
+//! How functions, `/return`, `/schedule`, `/datapack` and `/reload` behave in the game.
+
+use std::sync::{Arc, Mutex};
+
+use mc_bamboo_core::Vec3;
+use mc_bamboo_datapack::PackConfig;
+use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+use mc_bamboo_world::flat;
+use uuid::Uuid;
+
+use super::{DataGeneration, PackState, library::FunctionLibrary};
+use crate::{
+    command::on_command,
+    global::Global,
+    inbound::{PlayerId, PlayerSink},
+    outgoing::Outgoing,
+    player::Player,
+    region::Region,
+};
+
+#[derive(Default, Clone)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl PlayerSink for Sink {
+    fn send(&mut self, frames: Outgoing) -> bool {
+        self.0
+            .lock()
+            .expect("测试输出锁不该中毒")
+            .extend(frames.to_raw_bytes());
+        true
+    }
+
+    fn close(&mut self) {}
+}
+
+impl Sink {
+    /// 到现在为止发给玩家的字节里某段文本出现了几次；翻译键原样写在系统消息的 NBT 里。
+    ///
+    /// How often a text occurs in the bytes sent to the player so far; translation keys
+    /// appear verbatim in the NBT of system messages.
+    fn count(&self, needle: &str) -> usize {
+        let bytes = self.0.lock().expect("测试输出锁不该中毒").clone();
+        String::from_utf8_lossy(&bytes).matches(needle).count()
+    }
+}
+
+struct Harness {
+    global: Global,
+    region: Region,
+    id: PlayerId,
+    sink: Sink,
+}
+
+/// 一名等级 2 的玩家、一个计分项 `x`，和给定的函数库。
+///
+/// One level-2 player, an objective `x`, and the given function library.
+fn harness(sources: &[(&str, &str)], tags: &[(&str, &[&str])]) -> Harness {
+    let mut region = Region::new(2, 20, false);
+    region.global.send_command_feedback = true;
+    let id = PlayerId(1);
+    let mut player = Player::new(
+        id,
+        Uuid::from_u128(1),
+        "Kitten".to_owned(),
+        GameMode::Creative,
+        ClientInformation::default(),
+        Vec3::new(8.5, f64::from(flat::surface_y() + 1), 8.5),
+    );
+    player.permission_level = 2;
+    player.is_op = true;
+    region.insert_player(player);
+    let sink = Sink::default();
+    region.links.add(id, Box::new(sink.clone()));
+    let mut global = Global::default();
+    global.packs.data = Arc::new(DataGeneration {
+        id: 2,
+        tags: None,
+        tables: Default::default(),
+        functions: FunctionLibrary::from_sources(sources, tags),
+    });
+    let mut harness = Harness {
+        global,
+        region,
+        id,
+        sink,
+    };
+    harness.run("scoreboard objectives add x dummy");
+    harness
+}
+
+impl Harness {
+    fn run(&mut self, line: &str) {
+        on_command(&mut self.global, &mut self.region, self.id, line, None);
+    }
+
+    /// 先把攒着的包交给连接层，再数。
+    ///
+    /// Hand the buffered packets to the connection layer, then count.
+    fn count(&mut self, needle: &str) -> usize {
+        self.region.links.flush();
+        self.sink.count(needle)
+    }
+
+    fn score(&self, holder: &str) -> Option<i32> {
+        self.global.scoreboard().score_value(holder, "x")
+    }
+}
+
+#[test]
+fn a_function_runs_its_commands_and_nested_calls_depth_first() {
+    let mut world = harness(
+        &[
+            (
+                "a:outer",
+                "scoreboard players set #v x 1\nfunction a:inner\nscoreboard players add #v x 1",
+            ),
+            ("a:inner", "scoreboard players operation #v x *= #ten x"),
+        ],
+        &[],
+    );
+    world.run("scoreboard players set #ten x 10");
+    world.run("function a:outer");
+    // 先乘后加是 11；内层排到外层剩下的命令后面的话会是 20。
+    // Multiply then add gives 11; running the inner call after the rest would give 20.
+    assert_eq!(world.score("#v"), Some(11));
+}
+
+#[test]
+fn commands_inside_functions_are_silent_but_the_call_itself_reports() {
+    let mut world = harness(
+        &[
+            ("a:quiet", "scoreboard players set #v x 3"),
+            ("a:five", "return 5"),
+        ],
+        &[],
+    );
+    let before = world.count("commands.scoreboard.players.set.success");
+    world.run("function a:quiet");
+    assert_eq!(world.score("#v"), Some(3));
+    assert_eq!(
+        world.count("commands.scoreboard.players.set.success"),
+        before,
+        "函数里的命令不发成功反馈"
+    );
+    assert_eq!(world.count("commands.function.scheduled.single"), 1);
+    // 没有 `/return` 的函数不报结果；有的报一次。
+    // A function without `/return` reports no result; one with it reports once.
+    assert_eq!(world.count("commands.function.result"), 0);
+    world.run("function a:five");
+    assert_eq!(world.count("commands.function.result"), 1);
+}
+
+#[test]
+fn unknown_functions_and_empty_tags_report_the_official_errors() {
+    let mut world = harness(&[("a:f", "return 1")], &[]);
+    world.run("function a:missing");
+    assert_eq!(world.count("arguments.function.unknown"), 1);
+    world.run("function #a:missing");
+    assert_eq!(world.count("commands.function.scheduled.no_functions"), 1);
+}
+
+#[test]
+fn return_drops_the_rest_of_the_function_and_store_takes_the_value() {
+    let mut world = harness(
+        &[
+            (
+                "a:early",
+                "scoreboard players set #before x 1\nreturn 5\nscoreboard players set #after x 1",
+            ),
+            ("a:void", "scoreboard players set #void x 1"),
+            ("a:fail", "return fail"),
+            (
+                "a:run",
+                "return run scoreboard players set #ran x 7\nscoreboard players set #after x 1",
+            ),
+        ],
+        &[],
+    );
+    world.run("execute store result score #r x run function a:early");
+    assert_eq!(world.score("#before"), Some(1));
+    assert_eq!(world.score("#after"), None);
+    assert_eq!(world.score("#r"), Some(5));
+    // 没有返回值的函数不写 `store`。
+    // A function without a return value leaves `store` alone.
+    world.run("execute store result score #r x run function a:void");
+    assert_eq!(world.score("#void"), Some(1));
+    assert_eq!(world.score("#r"), Some(5));
+    world.run("execute store success score #r x run function a:fail");
+    assert_eq!(world.score("#r"), Some(0));
+    world.run("function a:run");
+    assert_eq!(world.score("#ran"), Some(7));
+    assert_eq!(world.score("#after"), None);
+}
+
+#[test]
+fn if_function_tests_the_return_value() {
+    let mut world = harness(
+        &[
+            ("a:one", "return 1"),
+            ("a:zero", "return 0"),
+            ("a:void", "scoreboard players add #calls x 1"),
+        ],
+        &[("a:both", &["a:void", "a:one"])],
+    );
+    let cases = [
+        ("if function a:one", true),
+        ("unless function a:one", false),
+        ("if function a:zero", false),
+        ("unless function a:zero", true),
+        // 没有 `/return` 算失败：返回值按 0。
+        // No `/return` counts as failure: the value is 0.
+        ("if function a:void", false),
+        ("unless function a:void", true),
+        // 标签里的函数依次跑，第一个返回的定结果。
+        // The functions of a tag run in order and the first to return decides.
+        ("if function #a:both", true),
+        // 不存在的函数和空标签：这条链到此为止，`unless` 也不继续。
+        // A missing function or an empty tag ends the chain, for `unless` too.
+        ("if function a:missing", false),
+        ("unless function a:missing", false),
+        ("unless function #a:missing", false),
+    ];
+    for (condition, expected) in cases {
+        world.run("scoreboard players set #hit x 0");
+        world.run(&format!(
+            "execute {condition} run scoreboard players set #hit x 1"
+        ));
+        assert_eq!(
+            world.score("#hit"),
+            Some(i32::from(expected)),
+            "{condition}"
+        );
+    }
+    assert_eq!(world.score("#calls"), Some(3));
+}
+
+#[test]
+fn deep_recursion_does_not_use_the_thread_stack_and_the_quota_stops_runaways() {
+    let mut world = harness(
+        &[
+            (
+                "a:count",
+                "scoreboard players add #n x 1\nexecute if score #n x matches ..9999 run function a:count",
+            ),
+            (
+                "a:forever",
+                "scoreboard players add #m x 1\nfunction a:forever",
+            ),
+        ],
+        &[],
+    );
+    world.run("function a:count");
+    assert_eq!(world.score("#n"), Some(10_000));
+    // 缺省配额 65536：第一次调用 1，之后每一轮 2（一条命令加一次调用）。
+    // The default quota is 65536: 1 for the first call, then 2 per round (one command
+    // and one call).
+    world.run("function a:forever");
+    assert_eq!(world.score("#m"), Some(32_768));
+    // 配额是每条顶层命令一份：下一条命令照常执行。
+    // The quota is per top-level command: the next command runs normally.
+    world.run("function a:count");
+    assert_eq!(world.score("#n"), Some(10_001));
+}
+
+#[test]
+fn the_quota_follows_the_game_rule() {
+    let mut world = harness(
+        &[(
+            "a:forever",
+            "scoreboard players add #m x 1\nfunction a:forever",
+        )],
+        &[],
+    );
+    world.run("gamerule max_command_sequence_length 11");
+    // 第一次调用用掉 1，剩 10；每轮 2，第 6 轮开头配额已经是 0。
+    // The first call uses 1 and leaves 10; each round uses 2, so the quota is 0 at the
+    // start of round 6.
+    world.run("function a:forever");
+    assert_eq!(world.score("#m"), Some(5));
+}
+
+#[test]
+fn macros_take_inline_arguments_and_storage() {
+    let mut world = harness(
+        &[(
+            "a:set",
+            "$scoreboard players set $(who) x $(value)\nscoreboard players add #plain x 1",
+        )],
+        &[],
+    );
+    world.run("function a:set {who:\"#a\",value:7}");
+    assert_eq!(world.score("#a"), Some(7));
+    world.run("data merge storage a:args {deep:{who:\"#b\",value:9b}}");
+    world.run("function a:set with storage a:args deep");
+    assert_eq!(world.score("#b"), Some(9));
+    assert_eq!(world.score("#plain"), Some(2));
+    // 缺参数、路径取到的不是复合标签：官方的错误，函数不执行。
+    // A missing argument or a path that is not a compound: the official errors, and the
+    // function does not run.
+    world.run("function a:set {who:\"#c\"}");
+    assert_eq!(world.count("commands.function.instantiationFailure"), 1);
+    world.run("function a:set");
+    assert_eq!(world.count("commands.function.instantiationFailure"), 2);
+    world.run("function a:set with storage a:args deep.who");
+    assert_eq!(
+        world.count("commands.function.error.argument_not_compound"),
+        1
+    );
+    assert_eq!(world.score("#plain"), Some(2));
+}
+
+#[test]
+fn load_runs_once_after_a_swap_and_tick_runs_every_tick() {
+    let mut world = harness(
+        &[
+            ("a:load", "scoreboard players add #load x 1"),
+            ("a:tick", "scoreboard players add #tick x 1"),
+        ],
+        &[
+            ("minecraft:load", &["a:load"]),
+            ("minecraft:tick", &["a:tick"]),
+        ],
+    );
+    assert!(super::has_work(&world.global));
+    for _ in 0..3 {
+        super::tick(&mut world.global, &mut world.region);
+    }
+    assert_eq!(world.score("#load"), Some(1));
+    assert_eq!(world.score("#tick"), Some(3));
+    // `#load` 先于同一刻的 `#tick`。
+    // `#load` runs before the same tick's `#tick`.
+    let mut ordered = harness(
+        &[
+            ("a:load", "scoreboard players set #v x 5"),
+            ("a:tick", "scoreboard players operation #v x *= #two x"),
+        ],
+        &[
+            ("minecraft:load", &["a:load"]),
+            ("minecraft:tick", &["a:tick"]),
+        ],
+    );
+    ordered.run("scoreboard players set #two x 2");
+    super::tick(&mut ordered.global, &mut ordered.region);
+    assert_eq!(ordered.score("#v"), Some(10));
+}
+
+#[test]
+fn schedule_fires_at_the_game_time_and_replace_drops_earlier_events() {
+    let mut world = harness(
+        &[
+            ("a:hit", "scoreboard players add #hit x 1"),
+            ("a:macro", "$say $(x)"),
+        ],
+        &[("a:tag", &["a:hit"])],
+    );
+    let advance = |world: &mut Harness, ticks: usize| {
+        for _ in 0..ticks {
+            world.global.increment_game_time();
+            crate::command::function::tick_schedule(&mut world.global, &mut world.region);
+        }
+    };
+    world.run("schedule function a:hit 2t");
+    advance(&mut world, 1);
+    assert_eq!(world.score("#hit"), None);
+    advance(&mut world, 1);
+    assert_eq!(world.score("#hit"), Some(1));
+    // `append` 留下早先的那次，缺省（`replace`）换掉它。
+    // `append` keeps the earlier event; the default (`replace`) drops it.
+    world.run("schedule function a:hit 1t");
+    world.run("schedule function a:hit 2t append");
+    advance(&mut world, 2);
+    assert_eq!(world.score("#hit"), Some(3));
+    world.run("schedule function a:hit 1t");
+    world.run("schedule function a:hit 3t");
+    advance(&mut world, 2);
+    assert_eq!(world.score("#hit"), Some(3));
+    advance(&mut world, 1);
+    assert_eq!(world.score("#hit"), Some(4));
+    world.run("schedule function #a:tag 1t");
+    world.run("schedule function a:hit 5t");
+    world.run("schedule clear a:hit");
+    assert_eq!(world.count("commands.schedule.cleared.success"), 1);
+    advance(&mut world, 6);
+    assert_eq!(world.score("#hit"), Some(5));
+    world.run("schedule function a:hit 0t");
+    assert_eq!(world.count("commands.schedule.same_tick"), 1);
+    world.run("schedule function a:macro 1t");
+    assert_eq!(world.count("commands.schedule.macro"), 1);
+    world.run("schedule clear a:hit");
+    assert_eq!(world.count("commands.schedule.cleared.failure"), 1);
+}
+
+/// 每个测试一个独立的世界 `datapacks` 目录。
+///
+/// A private world `datapacks` directory per test.
+struct Packs(std::path::PathBuf);
+
+impl Packs {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "bamboo-game-datapack-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("临时目录建得出来");
+        Self(path)
+    }
+
+    fn write(&self, relative: &str, text: &str) {
+        let path = self.0.join(relative);
+        std::fs::create_dir_all(path.parent().expect("有上级目录")).expect("目录建得出来");
+        std::fs::write(path, text).expect("文件写得进去");
+    }
+
+    fn pack(&self, name: &str) {
+        self.write(
+            &format!("{name}/pack.mcmeta"),
+            r#"{"pack": {"description": "x", "min_format": 121, "max_format": 121}}"#,
+        );
+    }
+}
+
+impl Drop for Packs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn packs_load_from_disk_and_reload_swaps_at_the_next_tick() {
+    let packs = Packs::new("reload");
+    packs.pack("one");
+    packs.write(
+        "one/data/a/function/set.mcfunction",
+        "scoreboard players set #v x 1\n",
+    );
+    packs.write(
+        "one/data/minecraft/tags/function/tick.json",
+        r#"{"values": ["a:tick"]}"#,
+    );
+    packs.write(
+        "one/data/a/function/tick.mcfunction",
+        "scoreboard players add #tick x 1\n",
+    );
+    packs.write("one/data/a/function/broken.mcfunction", "nosuchcommand\n");
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
+    // The library lives in the island snapshot: publish once after replacing the
+    // authoritative copy (the world loop publishes every tick).
+    world.global.publish(&mut world.region);
+    assert_eq!(world.global.packs.data.functions.function_count(), 2);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(1));
+    world.run("function a:broken");
+    assert_eq!(world.count("arguments.function.unknown"), 1);
+    super::tick(&mut world.global, &mut world.region);
+    assert_eq!(world.score("#tick"), Some(1));
+
+    // 改文件、加一个新包，再 `/reload`：成功反馈立刻发；换代在加载完之后的刻首。
+    // Edit a file, add a pack and `/reload`: the success feedback is immediate and the
+    // swap happens at the start of a tick after the load.
+    packs.write(
+        "one/data/a/function/set.mcfunction",
+        "scoreboard players set #v x 2\n",
+    );
+    packs.pack("two");
+    packs.write(
+        "two/data/b/function/new.mcfunction",
+        "scoreboard players set #new x 1\n",
+    );
+    world.run("reload");
+    assert_eq!(world.count("commands.reload.success"), 1);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(1), "换代之前还是旧的一代");
+    world.global.packs.wait_for_reload();
+    world.global.publish(&mut world.region);
+    super::tick(&mut world.global, &mut world.region);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(2));
+    world.run("function b:new");
+    assert_eq!(world.score("#new"), Some(1));
+    assert_eq!(
+        world.global.packs.config(),
+        PackConfig {
+            enabled: vec![
+                "vanilla".to_owned(),
+                "file/one".to_owned(),
+                "file/two".to_owned()
+            ],
+            disabled: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn datapack_enable_and_disable_change_the_selection_and_priority() {
+    let packs = Packs::new("enable");
+    for (name, value) in [("low", 1), ("high", 2)] {
+        packs.pack(name);
+        packs.write(
+            &format!("{name}/data/a/function/set.mcfunction"),
+            &format!("scoreboard players set #v x {value}\n"),
+        );
+    }
+    let mut world = harness(&[], &[]);
+    let config = PackConfig {
+        enabled: vec![
+            "vanilla".to_owned(),
+            "file/low".to_owned(),
+            "file/high".to_owned(),
+        ],
+        disabled: Vec::new(),
+    };
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
+    // The library lives in the island snapshot: publish once after replacing the
+    // authoritative copy (the world loop publishes every tick).
+    world.global.publish(&mut world.region);
+    let settle = |world: &mut Harness| {
+        world.global.packs.wait_for_reload();
+        world.global.publish(&mut world.region);
+        super::tick(&mut world.global, &mut world.region);
+    };
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(2), "后面的包优先");
+    world.run("datapack list");
+    assert_eq!(world.count("commands.datapack.list.enabled.success"), 1);
+    assert_eq!(world.count("commands.datapack.list.available.none"), 1);
+
+    world.run("datapack disable \"file/high\"");
+    assert_eq!(world.count("commands.datapack.modify.disable"), 1);
+    settle(&mut world);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(1));
+    assert_eq!(world.global.packs.config().disabled, ["file/high"]);
+    world.run("datapack disable \"file/high\"");
+    assert_eq!(world.count("commands.datapack.disable.failed"), 1);
+    world.run("datapack enable \"file/nope\"");
+    assert_eq!(world.count("commands.datapack.unknown"), 1);
+
+    // `first`：排到最前面，优先级最低。
+    // `first`: at the very front, the lowest priority.
+    world.run("datapack enable \"file/high\" first");
+    settle(&mut world);
+    world.run("function a:set");
+    assert_eq!(world.score("#v"), Some(1));
+    assert_eq!(
+        world.global.packs.config().enabled,
+        ["file/high", "vanilla", "file/low"]
+    );
+    world.run("datapack disable \"file/high\"");
+    settle(&mut world);
+    world.run("datapack enable \"file/high\" before \"file/low\"");
+    settle(&mut world);
+    assert_eq!(
+        world.global.packs.config().enabled,
+        ["vanilla", "file/high", "file/low"]
+    );
+    world.run("datapack enable \"file/high\"");
+    assert_eq!(world.count("commands.datapack.enable.failed"), 1);
+}
+
+#[test]
+fn consecutive_datapack_commands_build_on_the_pending_selection() {
+    let packs = Packs::new("consecutive");
+    for name in ["a", "b", "c"] {
+        packs.pack(name);
+        packs.write(
+            &format!("{name}/data/a/function/set.mcfunction"),
+            "scoreboard players set #v x 1\n",
+        );
+    }
+    let mut world = harness(&[], &[]);
+    // b、c 放进禁用表，开服时才不会被 `configurePackRepository` 自动启用（本测试要连着
+    // 手动启用它们）。
+    // b and c go in the disabled list so `configurePackRepository` does not enable them
+    // automatically at startup (this test enables them by hand, one command after another).
+    let config = PackConfig {
+        enabled: vec!["vanilla".to_owned(), "file/a".to_owned()],
+        disabled: vec!["file/b".to_owned(), "file/c".to_owned()],
+    };
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    // 函数库在岛上的快照里：换了权威的那一份以后发布一次（世界循环每刻都发布）。
+    // The library lives in the island snapshot: publish once after replacing the
+    // authoritative copy (the world loop publishes every tick).
+    world.global.publish(&mut world.region);
+
+    // 三条命令连着发，中间不等后台重载换进来：每一条都要在上一条要求的选中表上改，
+    // 否则第二条会覆盖掉第一条（官方是同步的，天然如此）。`selection()` 是同步的，
+    // 正好量出这条链每一环的累积结果。
+    // Three commands in a row without waiting for the background reload: each must build
+    // on the previous one's requested selection, or the second would discard the first
+    // (the official code is synchronous, so it does by nature). `selection()` is
+    // synchronous and measures the running result at every step of the chain.
+    world.run("datapack disable \"file/a\"");
+    assert_eq!(world.global.packs.selection(), ["vanilla"]);
+    world.run("datapack enable \"file/b\" first");
+    assert_eq!(world.global.packs.selection(), ["file/b", "vanilla"]);
+    world.run("datapack enable \"file/c\" last");
+    assert_eq!(
+        world.global.packs.selection(),
+        ["file/b", "vanilla", "file/c"]
+    );
+    // 让后台加载和排队的重载都换进来，别把临时目录留给还在读盘的线程。
+    // Let the background load and the queued reload swap in, so the temp directory is
+    // not pulled out from under a thread that is still reading it.
+    for _ in 0..2000 {
+        super::tick(&mut world.global, &mut world.region);
+        if world.global.packs.pending.is_none() && world.global.packs.queued.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        world.global.packs.config().enabled,
+        ["file/b", "vanilla", "file/c"],
+    );
+    assert_eq!(world.global.packs.config().disabled, ["file/a"]);
+}
+
+#[test]
+fn suggestion_snapshot_reads_the_current_generation() {
+    let mut global = Global::default();
+    global.packs.data = Arc::new(DataGeneration {
+        id: 3,
+        tags: None,
+        tables: Default::default(),
+        functions: FunctionLibrary::from_sources(
+            &[("minecraft:foo", "say hi")],
+            &[("minecraft:load", &["minecraft:foo"])],
+        ),
+    });
+    global.packs.schedule.schedule(
+        "minecraft:foo",
+        5,
+        super::schedule::Callback::Function("minecraft:foo".to_owned()),
+    );
+    let snapshot = super::suggestion_snapshot(&global);
+    assert_eq!(snapshot.function_names, ["minecraft:foo"]);
+    assert_eq!(snapshot.tag_names, ["minecraft:load"]);
+    assert_eq!(snapshot.schedule_ids, ["minecraft:foo"]);
+    assert_eq!(
+        snapshot.selected_packs,
+        global
+            .packs
+            .repository
+            .selected()
+            .iter()
+            .map(|id| super::escape_if_required(id))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        snapshot
+            .unselected_packs
+            .iter()
+            .all(|id| !snapshot.selected_packs.contains(id))
+    );
+}
+
+#[test]
+fn later_commands_of_a_chain_see_earlier_global_writes_without_a_full_publish() {
+    let mut world = harness(
+        &[(
+            "a:chain",
+            "scoreboard players set #a x 4\n\
+             execute if score #a x matches 4 run data merge storage a:s {seen:1b}\n\
+             execute if data storage a:s seen run scoreboard players set #b x 1\n\
+             gamerule max_command_forks 7\n\
+             execute if score #b x matches 1 run scoreboard players set #c x 1",
+        )],
+        &[],
+    );
+    world.run("function a:chain");
+    assert_eq!(world.score("#b"), Some(1));
+    assert_eq!(world.score("#c"), Some(1));
+    // 链尾整份发布过一次：岛上的快照和权威副本是同一份计分板和存储，规则也跟上了。
+    // The chain end published in full once: the island snapshot shares the authoritative
+    // scoreboard and storage, and the rules followed.
+    let view = &world.region.global;
+    assert!(Arc::ptr_eq(&view.scoreboard, world.global.scoreboard_arc()));
+    assert!(view.command_storage.shares(&world.global.command_storage));
+    assert_eq!(
+        view.rules.int(mc_bamboo_data::gamerules::MAX_COMMAND_FORKS),
+        7
+    );
+}
+
+/// 用户决定 2026-11-28 第 3 条：一刻的全部 `#tick` 函数只整份发布一次全局快照，不是每个
+/// 函数（每条链）一次；这期间后面的函数照样读得到前面的函数写的计分板和命令存储。别的
+/// 全局类命令（这里是 `gamerule`）仍然当场整份发布一次。
+///
+/// User decision 2026-11-28, item 3: all `#tick` functions of a tick publish the full
+/// global snapshot once, not once per function (per chain); meanwhile a later function
+/// still reads the scoreboard and command storage an earlier one wrote. Other global
+/// commands (`gamerule` here) still publish in full at once.
+#[test]
+fn a_tick_of_functions_publishes_the_full_snapshot_once() {
+    let mut world = harness(
+        &[
+            ("a:one", "scoreboard players set #a x 1"),
+            (
+                "a:two",
+                "execute if score #a x matches 1 run data merge storage a:s {seen:1b}",
+            ),
+            (
+                "a:three",
+                "execute if data storage a:s seen run scoreboard players set #c x 1",
+            ),
+            ("a:rule", "gamerule max_command_forks 9"),
+        ],
+        &[("minecraft:tick", &["a:one", "a:two", "a:three"])],
+    );
+    world.global.packs.post_reload = false;
+    let before = crate::global::full_publishes();
+    super::tick(&mut world.global, &mut world.region);
+    assert_eq!(crate::global::full_publishes() - before, 1);
+    assert_eq!(world.score("#c"), Some(1));
+    assert!(Arc::ptr_eq(
+        &world.region.global.scoreboard,
+        world.global.scoreboard_arc()
+    ));
+
+    // 没有函数写过全局状态的一刻不发布。
+    // A tick whose functions write no global state publishes nothing.
+    world.global.packs.data = Arc::new(DataGeneration {
+        id: 3,
+        tags: None,
+        tables: Default::default(),
+        functions: FunctionLibrary::from_sources(
+            &[("a:idle", "execute if score #a x matches 7 run return 1")],
+            &[("minecraft:tick", &["a:idle"])],
+        ),
+    });
+    world.global.publish(&mut world.region);
+    let before = crate::global::full_publishes();
+    super::tick(&mut world.global, &mut world.region);
+    assert_eq!(crate::global::full_publishes() - before, 0);
+
+    // 不在共享名单里的全局类命令当场整份发布，再加这一批末尾的一次。
+    // A global command outside the shared list publishes in full at once, plus the one
+    // at the end of the batch.
+    world.global.packs.data = Arc::new(DataGeneration {
+        id: 4,
+        tags: None,
+        tables: Default::default(),
+        functions: FunctionLibrary::from_sources(
+            &[
+                ("a:one", "scoreboard players set #a x 2"),
+                ("a:rule", "gamerule max_command_forks 9"),
+            ],
+            &[("minecraft:tick", &["a:one", "a:rule"])],
+        ),
+    });
+    world.global.publish(&mut world.region);
+    let before = crate::global::full_publishes();
+    super::tick(&mut world.global, &mut world.region);
+    assert!(crate::global::full_publishes() - before >= 2);
+    assert_eq!(
+        world
+            .region
+            .global
+            .rules
+            .int(mc_bamboo_data::gamerules::MAX_COMMAND_FORKS),
+        9
+    );
+}
+
+/// 用户决定 2026-11-28 第 2 条：数据包可以改任何标签，`/reload`（这里是开服和停用）时重算
+/// 并预编译成位集。包里的文件叠在内置标签的原文上、照官方 `TagLoader` 展开：往一个标签里
+/// 加东西，引用它的标签跟着变；`replace` 清掉下面的包；新标签接在内置标签后面，内置标签
+/// 的下标不动。停用这个包以后回到内置的那一份，并且记下要给玩家重发 `update_tags`。
+///
+/// 生效的标签是进程里的一份，所以这条测试只动别的测试不读的标签，结束时换回内置的。
+///
+/// User decision 2026-11-28, item 2: data packs may change any tag, recomputed and
+/// precompiled into bitsets at `/reload` (here: startup and a disable). Pack files stack
+/// on the raw built-in tags and resolve as official `TagLoader` does: adding to a tag also
+/// changes the tags referencing it; `replace` clears the packs below; new tags follow the
+/// built-in ones, whose indexes stay put. Disabling the pack returns to the built-in set
+/// and notes that `update_tags` must be resent to the players.
+///
+/// The tags in effect are one per process, so this test only touches tags no other test
+/// reads and restores the built-in set at the end.
+#[test]
+fn data_packs_override_tags_and_a_reload_recompiles_them() {
+    use mc_bamboo_blocks::BlockState;
+    use mc_bamboo_data::{
+        active_tags, block_tag, item_tag,
+        tag_set::registry_entry_ids,
+        tags::{self, block_tags},
+    };
+
+    let _guard = mc_bamboo_data::tag_set::tag_test_lock();
+    let blocks = registry_entry_ids("minecraft:block").expect("方块有名字表");
+    let items = registry_entry_ids("minecraft:item").expect("物品有名字表");
+    let bedrock = blocks["minecraft:bedrock"];
+    let glass = blocks["minecraft:glass"];
+    let built_in_horn = block_tag("minecraft:snaps_goat_horn")
+        .expect("内置标签")
+        .to_vec();
+    assert!(!built_in_horn.contains(&bedrock));
+
+    let packs = Packs::new("tags");
+    packs.pack("low");
+    packs.pack("high");
+    // `#snaps_goat_horn` 引用 `#overworld_natural_logs`。
+    // `#snaps_goat_horn` references `#overworld_natural_logs`.
+    packs.write(
+        "low/data/minecraft/tags/block/overworld_natural_logs.json",
+        r#"{"values": ["minecraft:bedrock"]}"#,
+    );
+    packs.write(
+        "low/data/test/tags/block/shiny.json",
+        r##"{"values": ["#minecraft:overworld_natural_logs", "minecraft:glass",
+            {"id": "test:missing", "required": false}]}"##,
+    );
+    packs.write(
+        "low/data/test/tags/item/gems.json",
+        r#"{"values": ["minecraft:diamond"]}"#,
+    );
+    packs.write(
+        "high/data/test/tags/item/gems.json",
+        r#"{"replace": true, "values": ["minecraft:emerald"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    let config = PackConfig {
+        enabled: vec![
+            "vanilla".to_owned(),
+            "file/low".to_owned(),
+            "file/high".to_owned(),
+        ],
+        disabled: Vec::new(),
+    };
+    world.global.packs = PackState::open(Some(packs.0.clone()), &config, 2);
+    world.global.publish(&mut world.region);
+
+    let set = active_tags();
+    assert!(set.generation > 0);
+    // 内置标签的下标没动，新标签接在后面。
+    // Built-in tag indexes did not move and the new tag follows them.
+    let group = &set.groups[block_tags::GROUP];
+    let built_in = &tags::TAG_GROUPS[block_tags::GROUP];
+    assert_eq!(
+        group.tags[block_tags::SNAPS_GOAT_HORN.index].name,
+        "minecraft:snaps_goat_horn"
+    );
+    assert_eq!(group.tags.len(), built_in.tags.len() + 1);
+    assert_eq!(group.tags[built_in.tags.len()].name, "test:shiny");
+    // 加进 `#overworld_natural_logs` 的方块排在原来的后面，引用它的标签也有了。
+    // The block added to `#overworld_natural_logs` follows the original entries and
+    // the tag referencing it has it too.
+    let logs = block_tag("minecraft:overworld_natural_logs").expect("还在");
+    assert_eq!(logs.last(), Some(&bedrock));
+    let horn = block_tag("minecraft:snaps_goat_horn").expect("还在");
+    assert!(horn.contains(&bedrock));
+    assert_eq!(horn.len(), built_in_horn.len() + 1);
+    // 热路径上的位集查询。
+    // The bitset lookup on the hot path.
+    let bedrock_state = BlockState(mc_bamboo_data::blocks::BLOCKS[bedrock as usize].default_state);
+    assert!(bedrock_state.is_tagged(block_tags::SNAPS_GOAT_HORN));
+    assert!(mc_bamboo_data::in_tag(
+        "minecraft:block",
+        "test:shiny",
+        glass
+    ));
+    let shiny = block_tag("test:shiny").expect("新标签");
+    assert_eq!(shiny.len(), logs.len() + 1);
+    assert_eq!(shiny.last(), Some(&glass));
+    assert_eq!(
+        item_tag("test:gems"),
+        Some(&[items["minecraft:emerald"]][..])
+    );
+
+    // 停用两个包：重载换进来以后回到内置的标签，并要求重发 `update_tags`。
+    // Disable both packs: once the reload swaps in, the built-in tags are back and
+    // `update_tags` must be resent.
+    world.run("datapack disable \"file/low\"");
+    world.run("datapack disable \"file/high\"");
+    for _ in 0..20_000 {
+        super::tick(&mut world.global, &mut world.region);
+        if world.global.packs.pending.is_none() && world.global.packs.queued.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(world.global.packs.tags_changed);
+    assert_eq!(active_tags().generation, 0);
+    assert_eq!(block_tag("test:shiny"), None);
+    assert_eq!(
+        block_tag("minecraft:snaps_goat_horn").map(<[i32]>::to_vec),
+        Some(built_in_horn)
+    );
+    assert!(!bedrock_state.is_tagged(block_tags::SNAPS_GOAT_HORN));
+    mc_bamboo_data::reset_tags();
+}
+
+/// 阶段 5 的第一部分：数据包里的战利品表、谓词、物品修饰器。新名字的表查得到；同名的
+/// 文件盖掉内置的表；表里按名字引用的谓词和物品修饰器（26.3 的写法：条件 / 函数的位置
+/// 上直接写名字；修饰器文件可以是一个函数或者一个数组）都解析到数据包里的那一份。停用
+/// 以后回到内置的。
+///
+/// 覆盖层是进程里的一份，所以这里只盖一张别的测试不读的表，结束时换回空的。
+///
+/// The first part of stage 5: loot tables, predicates and item modifiers from data packs.
+/// A table under a new name is found; a file of the same name replaces the built-in
+/// table; a predicate and an item modifier referenced by name (the 26.3 spelling: the
+/// bare name in place of a condition / function; a modifier file may be one function or
+/// an array) both resolve to the data pack's. Disabling the pack returns to the built-in
+/// data.
+///
+/// The overlay is one per process, so this only replaces a table no other test reads and
+/// restores the empty overlay at the end.
+#[test]
+fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
+    use mc_bamboo_loot::{LootTable, overlay};
+
+    const SLAB: &str = "minecraft:blocks/petrified_oak_slab";
+    let built_in = format!("{:?}", LootTable::from_name(SLAB).expect("内置的表"));
+    assert!(LootTable::from_name("test:gift").is_err());
+
+    let packs = Packs::new("tables");
+    packs.pack("t");
+    packs.write(
+        "t/data/test/loot_table/gift.json",
+        r#"{"type": "minecraft:gift", "pools": [{"rolls": 1, "entries": [{
+            "type": "minecraft:item", "name": "minecraft:stick",
+            "conditions": ["test:never"],
+            "functions": ["test:three"]
+        }]}]}"#,
+    );
+
+    packs.write(
+        "t/data/test/predicate/never.json",
+        r#"{"type": "minecraft:random_chance", "chance": 0.0}"#,
+    );
+    packs.write(
+        "t/data/test/item_modifier/three.json",
+        r#"{"type": "minecraft:set_count", "count": 3}"#,
+    );
+    packs.write(
+        "t/data/test/item_modifier/both.json",
+        r#"[{"type": "minecraft:set_count", "count": 3},
+            {"type": "minecraft:set_count", "count": 5}]"#,
+    );
+    packs.write("t/data/test/item_modifier/broken.json", r#"{"type": 7}"#);
+    packs.write(
+        "t/data/minecraft/loot_table/blocks/petrified_oak_slab.json",
+        r#"{"type": "minecraft:block", "pools": []}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    world.global.publish(&mut world.region);
+
+    // 新表解析得出来，说明它引用的谓词也是从数据包里找到的。
+    // The new table parses, so the predicate it references was found in the pack too.
+    LootTable::from_name("test:gift").expect("数据包里的表");
+    // 按名字引用的谓词解析到数据包里的那一份；不存在的名字照旧报错。
+    // A predicate referenced by name resolves to the data pack's; a name that does not
+    // exist is still an error.
+    let reference = |name: &str| mc_bamboo_loot::LootCondition::parse(&serde_json::json!(name));
+    assert!(reference("test:never").is_ok());
+    assert!(reference("test:missing").is_err());
+    assert_ne!(
+        format!("{:?}", LootTable::from_name(SLAB).expect("被盖掉的表")),
+        built_in
+    );
+    assert!(overlay::item_modifier("test:three").is_some());
+    assert!(overlay::item_modifier("test:both").is_some());
+    assert!(overlay::item_modifier("test:broken").is_none());
+    assert!(overlay::item_modifier("test:missing").is_none());
+
+    world.run("datapack disable \"file/t\"");
+    for _ in 0..20_000 {
+        super::tick(&mut world.global, &mut world.region);
+        if world.global.packs.pending.is_none() && world.global.packs.queued.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(LootTable::from_name("test:gift").is_err());
+    assert!(reference("test:never").is_err());
+    assert_eq!(
+        format!("{:?}", LootTable::from_name(SLAB).expect("内置的表")),
+        built_in
+    );
+    assert!(overlay::item_modifier("test:three").is_none());
+    overlay::install(overlay::Overlay::default());
+}
+
+/// 函数按新一代的标签编译：包里新加的方块标签在第一次加载时就能写进函数的 `if block`
+/// （官方先装好标签再编译函数）。以前加载线程按上一代编译，新标签在解析期报
+/// `arguments.block.tag.unknown`，整个函数加载不上。
+///
+/// Functions compile against the next generation's tags: a block tag the pack adds can
+/// appear in a function's `if block` on the very first load (the official server loads
+/// tags before it compiles functions). The loader used to compile against the previous
+/// generation, so the new tag failed to parse with `arguments.block.tag.unknown` and the
+/// whole function failed to load.
+#[test]
+fn functions_compile_against_the_tags_of_their_own_generation() {
+    let _guard = mc_bamboo_data::tag_set::tag_test_lock();
+    let packs = Packs::new("function-tags");
+    packs.pack("t");
+    packs.write(
+        "t/data/test/tags/block/solid.json",
+        r#"{"values": ["minecraft:glass"]}"#,
+    );
+    let y = flat::surface_y() + 3;
+    packs.write(
+        "t/data/test/function/probe.mcfunction",
+        &format!(
+            "execute if block 8 {y} 8 #test:solid run scoreboard players add #hit x 1
+"
+        ),
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    world.global.publish(&mut world.region);
+    world.run(&format!("setblock 8 {y} 8 minecraft:glass"));
+    world.run("function test:probe");
+    assert_eq!(world.score("#hit"), Some(1));
+    mc_bamboo_data::reset_tags();
+}
+
+/// 阶段 6 的分配计数测试：稳态下一刻的 `#tick` 不向分配器要内存。这里守的范围是执行器
+/// 本身和它自己的三条命令——函数阶段的入口、任务队列和帧、`function`（单个函数和标签、
+/// 嵌套调用）、`return <值>`、`return fail`、`return run function`，以及 `return` 丢掉的
+/// 后续命令。跑三刻热身（队列和线程局部的缓冲长到够用），之后一百刻一次都不分配。
+///
+/// `/execute`（来源表是 `Vec`）和写计分板的命令（写时复制整张表）还会分配，见下一条
+/// 测试记下的数字和 README 的已知限制。
+///
+/// The allocation-count test of stage 6: in the steady state a tick of `#tick` asks the
+/// allocator for nothing. The scope pinned here is the executor itself and its own three
+/// commands: the entry of the function phase, the task queue and frames, `function` (a
+/// single function and a tag, nested calls), `return <value>`, `return fail`,
+/// `return run function`, and the commands a `return` drops. Three warm-up ticks let the
+/// queue and thread-local buffers grow; the next hundred ticks allocate nothing at all.
+///
+/// `/execute` (its source list is a `Vec`) and commands writing the scoreboard (the whole
+/// board is copied on write) still allocate; see the numbers pinned by the next test and
+/// the README's known limitations.
+#[test]
+fn a_steady_tick_of_functions_does_not_allocate() {
+    let mut world = harness(
+        &[
+            (
+                "a:tick",
+                "function a:middle\nfunction #a:group\nreturn run function a:leaf\nfunction a:never",
+            ),
+            ("a:middle", "function a:leaf\nfunction a:fails\nreturn 7"),
+            ("a:leaf", "return 3"),
+            ("a:fails", "return fail"),
+            ("a:never", "scoreboard players add #never x 1"),
+            ("a:other", "function a:middle"),
+        ],
+        &[
+            ("a:group", &["a:leaf", "a:fails"]),
+            ("minecraft:tick", &["a:tick", "a:other"]),
+        ],
+    );
+    world.global.packs.post_reload = false;
+    for _ in 0..3 {
+        super::tick(&mut world.global, &mut world.region);
+    }
+    let ((), allocations) = crate::alloc_count::allocations(|| {
+        for _ in 0..100 {
+            super::tick(&mut world.global, &mut world.region);
+        }
+    });
+    assert_eq!(allocations, 0, "一百刻的 `#tick` 分配了 {allocations} 次");
+    // `return run` 之后的命令确实被丢掉了，函数也确实在跑（不是空转）。
+    // The command after `return run` really was dropped, and the functions really ran
+    // (this is not an idle loop).
+    assert_eq!(world.score("#never"), None);
+    world.run("function a:middle");
+    assert_eq!(world.count("commands.function.result"), 1);
+}
+
+/// 还会分配的两类命令现在每刻各分配几次：记下来当上限，变多了这条测试会失败。数字是
+/// 在这棵树上量出来的，不是目标——目标是 0，见 README 的已知限制。
+///
+/// How often the two kinds of commands that still allocate do so per tick today, pinned
+/// as upper bounds so a regression fails this test. The numbers were measured on this
+/// tree and are not the goal, which is 0; see the README's known limitations.
+#[test]
+fn the_commands_that_still_allocate_are_pinned() {
+    let per_tick = |body: &str| {
+        let mut world = harness(&[("a:tick", body)], &[("minecraft:tick", &["a:tick"])]);
+        world.global.packs.post_reload = false;
+        world.run("scoreboard players set #a x 1");
+        for _ in 0..3 {
+            super::tick(&mut world.global, &mut world.region);
+        }
+        let ((), allocations) = crate::alloc_count::allocations(|| {
+            for _ in 0..100 {
+                super::tick(&mut world.global, &mut world.region);
+            }
+        });
+        allocations as f64 / 100.0
+    };
+    let execute = per_tick("execute if score #a x matches 1 run return 1");
+    let scoreboard = per_tick("scoreboard players add #a x 1");
+    eprintln!("allocations per tick: execute {execute}, scoreboard {scoreboard}");
+    assert!(execute <= EXECUTE_ALLOCATIONS, "execute: {execute}");
+    assert!(
+        scoreboard <= SCOREBOARD_ALLOCATIONS,
+        "scoreboard: {scoreboard}"
+    );
+}
+
+/// 见 [`the_commands_that_still_allocate_are_pinned`]。
+///
+/// See [`the_commands_that_still_allocate_are_pinned`].
+const EXECUTE_ALLOCATIONS: f64 = 4.0;
+const SCOREBOARD_ALLOCATIONS: f64 = 53.0;
+
+/// 官方 `ContextChain.tryFlatten`：最深一层没有 `executes` 的命令解析不了
+/// （`command.unknown.command`）。`execute if function <名字>` 没有 `run` 就是这样：敲出来是解析
+/// 错误，写在函数里整个函数加载不上。
+///
+/// Official `ContextChain.tryFlatten`: a command whose deepest layer has no `executes`
+/// does not parse (`command.unknown.command`). `execute if function <name>` without
+/// `run` is such a command: typed, it is a parse error; inside a function, the whole
+/// function fails to load.
+#[test]
+fn execute_chains_without_an_executable_end_fail_to_parse() {
+    let mut world = harness(&[("a:one", "return 1")], &[]);
+    // 函数的每一行按这张命令图编译（`library::compile`）：解析失败，函数就加载不上。
+    // Function lines compile through this command graph (`library::compile`): a parse
+    // failure keeps the function from loading.
+    let graph = &crate::command::commands().graph;
+    assert!(graph.parse("execute if function a:one", 2).is_err());
+    assert!(graph.parse("execute as @a run", 2).is_err());
+    assert!(graph.parse("return run execute as @a", 2).is_err());
+    assert!(graph.parse("execute as @a run say hi", 2).is_ok());
+    assert!(graph.parse("execute if entity @a", 2).is_ok());
+    assert!(graph.parse("return run execute if entity @a", 2).is_ok());
+    world.run("execute if function a:one");
+    assert_eq!(world.count("arguments.function.unknown"), 0);
+    assert_eq!(world.count("command.unknown.command"), 1);
+    assert_eq!(world.count("command.context.here"), 1);
+    world.run("execute as @a");
+    assert_eq!(world.count("command.unknown.command"), 2);
+    assert_eq!(world.count("command.context.here"), 2);
+}
+
+/// 官方 `BuildContexts.execute`：`return run` 后面是以条件结尾的 `execute` 时，条件节点自己的
+/// `executes` 是链尾，只对第一个来源执行，它的结果（通过时 1 或个数，失败时 0）就是函数的
+/// 返回值。
+///
+/// Official `BuildContexts.execute`: when `return run` is followed by an `execute` ending
+/// in a condition, the condition node's own `executes` is the tail, run for the first
+/// source only, and its result (1 or the count when it passes, 0 when it fails) is the
+/// function's return value.
+#[test]
+fn return_run_execute_ending_in_a_condition_returns_its_result() {
+    let mut world = harness(
+        &[
+            (
+                "a:cond",
+                "return run execute if score #c x matches 1\nscoreboard players set #after x 1",
+            ),
+            ("a:count", "return run execute if data storage a:s l[]"),
+        ],
+        &[],
+    );
+    world.run("scoreboard players set #c x 1");
+    world.run("execute store result score #r x run function a:cond");
+    assert_eq!(world.score("#r"), Some(1));
+    world.run("scoreboard players set #c x 0");
+    world.run("execute store result score #r x run function a:cond");
+    assert_eq!(world.score("#r"), Some(0), "失败的条件返回 0");
+    world.run("execute store success score #s x run function a:cond");
+    assert_eq!(world.score("#s"), Some(0));
+    assert_eq!(world.score("#after"), None, "返回以后函数剩下的命令不执行");
+    world.run("data merge storage a:s {l:[1,2,3]}");
+    world.run("execute store result score #r x run function a:count");
+    assert_eq!(world.score("#r"), Some(3));
+}
+
+/// 官方 `ExecuteCommand.storeValue`：`store` 的回调收下链尾的结果；链尾是条件时就是条件
+/// 节点的结果（通过时 1 或个数，失败时 0，失败也写）。`run execute if …` 也一样，因为
+/// `run` 只是重定向回根，整条还是一条链。
+///
+/// Official `ExecuteCommand.storeValue`: the `store` callback receives the tail's result;
+/// with a condition at the tail that is the condition node's result (1 or the count on
+/// success, 0 on failure, written on failure too). `run execute if ...` is the same since
+/// `run` only redirects to the root and the whole line stays one chain.
+#[test]
+fn execute_store_takes_the_result_of_a_tail_condition() {
+    let mut world = harness(&[], &[]);
+    world.run("data merge storage a:s {l:[1,2,3]}");
+    world.run("execute store result score #entities x if entity @a");
+    assert_eq!(world.score("#entities"), Some(1));
+    world.run("execute store result score #data x if data storage a:s l[]");
+    assert_eq!(world.score("#data"), Some(3));
+    world.run("scoreboard players set #fail x 99");
+    world.run("execute store success score #fail x if score #data x matches 5");
+    assert_eq!(world.score("#fail"), Some(0), "失败的条件也写 0");
+    world.run("scoreboard players set #unless x 99");
+    world.run("execute store result score #unless x unless data storage a:s l[]");
+    assert_eq!(world.score("#unless"), Some(0));
+    world.run("execute store result score #nested x run execute if data storage a:s l[]");
+    assert_eq!(world.score("#nested"), Some(3));
+}
+
+/// 官方 `ExecuteCommand.checkScore`：任一边的持有者在计分项上没有分数时条件不成立（不是按
+/// 0 算）。
+///
+/// Official `ExecuteCommand.checkScore`: when either holder has no score on its objective
+/// the condition fails (it does not count as 0).
+#[test]
+fn score_conditions_on_a_missing_score_fail() {
+    let mut world = harness(&[], &[]);
+    world.run("scoreboard players set #zero x 0");
+    let cases = [
+        ("if score #missing x matches ..0", false),
+        ("unless score #missing x matches 0", true),
+        ("if score #missing x = #zero x", false),
+        ("if score #zero x <= #missing x", false),
+        ("unless score #zero x = #missing x", true),
+        ("if score #zero x matches 0", true),
+        ("if score #zero x = #zero x", true),
+    ];
+    for (condition, expected) in cases {
+        world.run("scoreboard players set #hit x 0");
+        world.run(&format!(
+            "execute {condition} run scoreboard players set #hit x 1"
+        ));
+        assert_eq!(
+            world.score("#hit"),
+            Some(i32::from(expected)),
+            "{condition}"
+        );
+    }
+}
+
+/// 官方 `DataCommands`：`/data` 的目标种类是 `get|merge|remove|modify` 后面那一个
+/// （`storage` / `entity` / `block`），`from` 后面的是来源。数据包最常见的
+/// `data modify storage … set from entity @s …` 写的是存储，不是实体。
+///
+/// Official `DataCommands`: the target kind of `/data` is the one right after
+/// `get|merge|remove|modify` (`storage` / `entity` / `block`); the one after `from` is the
+/// source. The most common data pack idiom `data modify storage ... set from entity @s
+/// ...` writes the storage, not the entity.
+#[test]
+fn data_modify_storage_from_an_entity_writes_the_storage() {
+    let mut world = harness(&[], &[]);
+    // Bamboo 读不了玩家的 NBT（`commands.data.entity.invalid`），来源用一头猪。
+    // Bamboo cannot read player NBT (`commands.data.entity.invalid`), so a pig is the source.
+    world.run("summon minecraft:pig ~ ~ ~");
+    world.run("data modify storage a:s pos set from entity @e[type=minecraft:pig,limit=1] Pos");
+    let stored = match world.global.command_storage.get("a:s") {
+        mc_bamboo_nbt::Tag::Compound(entries) => entries
+            .iter()
+            .find(|(key, _)| key == "pos")
+            .map(|(_, value)| value.clone()),
+        _ => None,
+    };
+    assert!(
+        matches!(stored, Some(mc_bamboo_nbt::Tag::List(ref items)) if items.len() == 3),
+        "{stored:?}"
+    );
+    assert!(crate::command::data::targets_storage(
+        &crate::command::commands()
+            .graph
+            .parse(
+                "data modify storage a:s pos set from entity @e[limit=1] Pos",
+                2
+            )
+            .expect("解析得了")
+    ));
+}

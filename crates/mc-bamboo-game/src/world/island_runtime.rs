@@ -159,6 +159,7 @@ impl World {
             if changed && let Some(break_kind) = self.master.split_break {
                 self.apply_fresh_entity_break(break_kind);
             }
+            self.adopt_held_writes_of_empty_islands();
             self.islands.drop_empty();
             if !changed && moved == 0 {
                 break;
@@ -169,6 +170,12 @@ impl World {
             if !self.master.host.has_topology() {
                 break;
             }
+        }
+        // 合岛、拆掉空岛以后，等着的那些岛可能不在了：排着的写能落的落地。
+        // After merges and dropped islands the islands being waited for may be gone: land
+        // the held writes that can land now.
+        if self.hybrid() {
+            self.flush_held_writes(false);
         }
         let count = self.islands.len() as u64;
         let profiler = self.profiler();
@@ -254,10 +261,17 @@ impl World {
             from, HOME_REGION,
             "家岛总是吸收方（分区器并进编号最小的岛）"
         );
-        let Some(other) = self.islands.remove(from) else {
+        // 它排着的写交给 `into`，先后不变（`world/held_writes.rs`）。
+        // Its held writes go to `into` in the same order (`world/held_writes.rs`).
+        let held = self.take_held_writes(from);
+        let Some(mut other) = self.islands.remove(from) else {
             self.master.host.merge_posts(into, from, &[]);
             return;
         };
+        // 只有一边还拿着的计划事件批次先在那一边跑掉（另一边已经跑过）。
+        // Due batches held by one side only run on that side first (the other already
+        // ran them).
+        let effects = self.run_unshared_due(into, &mut other.region);
         let moved = other.region.chunks.loaded_positions();
         debug!(
             into,
@@ -274,6 +288,8 @@ impl World {
         let delta = target.region.tick.game_time() - other.region.tick.game_time();
         target.absorb_island_boxed(other, delta);
         self.master.host.merge_posts(into, from, &moved);
+        self.give_held_writes(into, held);
+        self.land_merge_effects(into, effects);
     }
 
     /// 把岛 `from` 里属于 `sections` 的区块（已加载的和信箱里的）和站在那里的玩家拆成
@@ -341,7 +357,7 @@ impl World {
         let skip = self.master.split_skip;
         #[cfg(not(test))]
         let skip = None;
-        let Ok(child) = island.split_off_island_skipping(to, &chunks, &players, random, skip)
+        let Ok(mut child) = island.split_off_island_skipping(to, &chunks, &players, random, skip)
         else {
             return false;
         };
@@ -355,6 +371,10 @@ impl World {
             "splitting an island"
         );
         self.islands.note_derivation(origin, time);
+        // 拆出来的一块并进已有的岛：同合岛，只有一边还拿着的批次先跑掉。
+        // A split part joining an existing island: as for a merge, batches held by one
+        // side only run first.
+        let effects = self.run_unshared_due(to, &mut child.region);
         if let Some(target) = self.islands.get_mut(to) {
             // 空着的岛（一直在的家岛）接手这一块就是新岛：随机源换成按起源派生的那份，
             // 和新建一个岛时一样，不沿用它以前的状态（计划 3.3「岛的随机源」第 1 条）。
@@ -370,17 +390,25 @@ impl World {
             let delta = target.region.tick.game_time() - child.region.tick.game_time();
             target.absorb_island_boxed(child, delta);
         } else {
-            // 新岛的时钟照抄原岛，欠的刻也一样（计划 5.5.1）。
-            // The new island copies the clock, and so the ticks owed (plan 5.5.1).
+            // 新岛的时钟照抄原岛，欠的刻也一样（计划 5.5.1）；交回到哪一刻也照抄，排着的写
+            // 留在原岛（`world/held_writes.rs`）。
+            // The new island copies the clock, and so the ticks owed (plan 5.5.1), and how
+            // far it has handed back; held writes stay with the original island
+            // (`world/held_writes.rs`).
             let debt = self.islands.debt(from);
+            let done = self.islands.slot_mut(from).map_or(0, |slot| slot.done);
+            let tick_key = self.islands.get(from).map_or(0, |island| island.tick_key);
+            child.tick_key = tick_key;
             self.islands.insert(child);
             if let Some(slot) = self.islands.slot_mut(to) {
                 slot.debt = debt;
+                slot.done = done;
             }
         }
         crate::region::island_split::lap("seat");
         self.master.host.split_posts(from, to, sections, &moved);
         crate::region::island_split::lap("host");
+        self.land_merge_effects(to, effects);
         true
     }
 

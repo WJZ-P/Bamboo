@@ -7,8 +7,6 @@
 //! 需要世界数据才能算的函数（结构定位、命令文本解析）会在求值时返回
 //! [`LootError::Unsupported`]，不会悄悄按「什么都不做」处理。
 
-use std::sync::OnceLock;
-
 use mc_bamboo_blocks::random::RandomSource;
 use mc_bamboo_data::{items, loot, registries::data_component_type as kinds};
 use mc_bamboo_protocol::components::{ComponentValue, defaults};
@@ -1260,6 +1258,14 @@ fn smelt(stack: LootStack, use_input_count: bool) -> LootStack {
     result
 }
 
+/// 测试用：`furnace_smelt` 对一个栈的结果（`use_input_count` 为真）。
+///
+/// For tests: what `furnace_smelt` makes of one stack (`use_input_count` true).
+#[cfg(test)]
+pub(crate) fn smelt_for_test(stack: LootStack) -> LootStack {
+    smelt(stack, true)
+}
+
 struct SmeltingRecipe {
     ingredients: Vec<Ingredient>,
     result: i32,
@@ -1280,9 +1286,13 @@ impl SmeltingRecipe {
     }
 }
 
+/// 熔炉配方。原料里的标签按现在这一代标签展开，标签换代（`/reload`）后重算。
+///
+/// The smelting recipes. Tag ingredients expand against the tags in effect and are
+/// recomputed after the tags change (`/reload`).
 fn smelting_recipes() -> &'static Vec<SmeltingRecipe> {
-    static RECIPES: OnceLock<Vec<SmeltingRecipe>> = OnceLock::new();
-    RECIPES.get_or_init(|| {
+    static RECIPES: mc_bamboo_data::TagCache<Vec<SmeltingRecipe>> = mc_bamboo_data::TagCache::new();
+    RECIPES.get(|| {
         loot::SMELTING_RECIPES
             .iter()
             .map(|(name, raw)| {

@@ -8,7 +8,6 @@
 
 use std::collections::BTreeMap;
 
-use mc_bamboo_data::loot;
 use serde_json::Value;
 
 use crate::context::{EntityTarget, LootContext};
@@ -632,9 +631,11 @@ fn optional_bool_field(
 
 /// 按注册表名字展开条件引用。
 fn parse_reference(name: &str, what: &str, depth: usize) -> Result<LootCondition> {
-    let raw = loot::loot_predicate(name)
+    // 数据包的覆盖层优先，没有才是内置的谓词。
+    // The data pack overlay first, the built-in predicate otherwise.
+    let raw = crate::overlay::predicate(name)
         .ok_or_else(|| LootError::Invalid(format!("unknown loot condition `{name}` in {what}")))?;
-    let value: Value = serde_json::from_str(raw)
+    let value: Value = serde_json::from_str(&raw)
         .map_err(|error| LootError::Invalid(format!("{name}: {error}")))?;
     LootCondition::parse_at(&value, name, depth)
 }

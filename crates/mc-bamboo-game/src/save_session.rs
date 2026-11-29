@@ -214,6 +214,7 @@ impl SaveSession {
             maps: read_maps(&dir),
             wandering_trader: read_saved_data(&dir, "minecraft:wandering_trader"),
             command_storage: read_command_storage(&dir),
+            scheduled_events: read_saved_data(&dir, "minecraft:scheduled_events"),
         };
         let loaded_level = matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback);
         // 世界生成设置（种子 + 维度生成器）存在 `data/` 里；有存档就以存档为准，
@@ -337,6 +338,16 @@ impl SaveSession {
             global.time().0,
             last_played,
         );
+        // `WorldDataConfiguration.dataPacks`：等于 `DataPackConfig.DEFAULT` 时不写这个键。
+        // `WorldDataConfiguration.dataPacks`: the key is omitted when it equals
+        // `DataPackConfig.DEFAULT`.
+        let packs = global.packs.config();
+        self.level.data_packs = (packs != mc_bamboo_datapack::PackConfig::default()).then_some(
+            mc_bamboo_storage::level_dat::DataPacks {
+                enabled: packs.enabled,
+                disabled: packs.disabled,
+            },
+        );
         let mut files = vec![EncodedFile {
             path: self.dir.level_dat(),
             backup: Some(self.dir.level_dat_old()),
@@ -374,6 +385,17 @@ impl SaveSession {
         // `WorldGenSettings.CODEC`: flat writes `minecraft:flat` + layers, noise
         // worlds write `minecraft:noise` + a settings id. An official server
         // reopening the world uses the same generator and the fixed seed.
+        // `TimerQueue.TYPE`：全局一份 `data/minecraft/scheduled_events.dat`，官方 `/schedule`
+        // 排的事件重启后接着等。
+        // `TimerQueue.TYPE`: one global `data/minecraft/scheduled_events.dat`, so events
+        // queued by `/schedule` keep waiting across a restart.
+        if global.packs.schedule.touched() {
+            files.push(EncodedFile {
+                path: self.dir.saved_data("minecraft:scheduled_events"),
+                backup: None,
+                bytes: encode_saved_data(&global.packs.schedule.to_tag())?,
+            });
+        }
         // `WanderingTraderData.TYPE`：全局一份 `data/minecraft/wandering_trader.dat`。
         // `WanderingTraderData.TYPE`: one global `data/minecraft/wandering_trader.dat`.
         files.push(EncodedFile {
@@ -606,6 +628,38 @@ mod tests {
         assert!(SaveSession::open(&tmp.0).is_err());
     }
 
+    /// 官方只在 TimerQueue 变 dirty 时才写 `scheduled_events.dat`：没排过事件的新世界
+    /// 不该留下一个空文件，排过（或从存档读过）事件才写。
+    ///
+    /// The official server writes `scheduled_events.dat` only once the TimerQueue is
+    /// dirty: a fresh world that never scheduled anything must not leave an empty file,
+    /// while a queued event (or one read from a save) is written.
+    #[test]
+    fn scheduled_events_file_is_encoded_only_when_touched() {
+        let tmp = TempDir::new("scheduled-events");
+        let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
+        let path = session.dir().saved_data("minecraft:scheduled_events");
+
+        let fresh = Global::default();
+        let files = session.encode_saves(&fresh, &[], 1).unwrap();
+        assert!(
+            !files.iter().any(|f| f.path == path),
+            "没排过事件就不编码这个文件"
+        );
+
+        let mut global = Global::default();
+        global.packs.schedule.schedule(
+            "a:f",
+            10,
+            crate::datapack::schedule::Callback::Function("a:f".to_owned()),
+        );
+        let files = session.encode_saves(&global, &[], 2).unwrap();
+        assert!(
+            files.iter().any(|f| f.path == path),
+            "排过事件就编码这个文件"
+        );
+    }
+
     /// 别的版本存的世界（`level.dat` 的 `DataVersion` 不是 5023）必须拒绝打开。
     /// 区块解码只认 5023：硬开的话每个区块都被当成读坏、从种子重新生成，下一次
     /// 存盘就把玩家的建筑盖掉，`level.dat` 的版本号也被改写成 5023。官方对更新的
@@ -743,6 +797,13 @@ mod tests {
         let tmp = TempDir::new("unmodelled");
         let dir = WorldDir::new(&tmp.0);
         dir.create_layout().unwrap();
+        let pack = tmp.0.join("datapacks/pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack": {"description": "pack", "min_format": 121, "max_format": 121}}"#,
+        )
+        .unwrap();
         let original = LevelData {
             level_name: "Old Name".to_owned(),
             allow_commands: true,
@@ -832,6 +893,20 @@ mod tests {
             let (mut session, source) = SaveSession::open(&tmp.0).unwrap();
             assert_eq!(source, LevelSource::Primary);
             let mut global = Global::default();
+            // 数据包是建模了的：照 `World::new` 按 `level.dat` 的启用列表打开（官方
+            // `configurePackRepository`）。盘上有 `file/pack`，没有 `bundle` 这个包。
+            // Data packs are modelled: open them from the enabled list of `level.dat` as
+            // `World::new` does (official `configurePackRepository`). `file/pack` is on
+            // disk; no `bundle` pack exists.
+            let packs = session.level().data_packs.clone().unwrap_or_default();
+            global.packs = crate::datapack::PackState::open(
+                Some(tmp.0.join("datapacks")),
+                &mc_bamboo_datapack::PackConfig {
+                    enabled: packs.enabled,
+                    disabled: packs.disabled,
+                },
+                crate::datapack::DEFAULT_FUNCTION_PERMISSION,
+            );
             let mut region = crate::region::Region::new(2, 20, false);
             crate::save_data::apply_level_data(global.state_mut(), session.level());
             session
@@ -853,7 +928,20 @@ mod tests {
         assert_eq!(saved.difficulty.difficulty, "hard");
         assert!(saved.allow_commands, "allowCommands");
         assert_eq!(saved.level_name, "Old Name");
-        assert_eq!(saved.data_packs, original.data_packs);
+        // 官方 `configurePackRepository` 重写这个配置：缺的包（`bundle` 不存在）从禁用表里
+        // 掉出去，盘上有的 `file/pack` 留在启用表里（官方还会把没启用的内置 feature 包列进
+        // 禁用表；Bamboo 没有内置 feature 包，README 已知限制）。
+        // Official `configurePackRepository` rewrites this configuration: a missing pack
+        // (`bundle` does not exist) drops out of the disabled list, and `file/pack`, which is
+        // on disk, stays enabled (the official server also lists the built-in feature packs
+        // left off as disabled; Bamboo has none, a README known limitation).
+        assert_eq!(
+            saved.data_packs,
+            Some(DataPacks {
+                enabled: vec!["vanilla".to_owned(), "file/pack".to_owned()],
+                disabled: Vec::new(),
+            })
+        );
         assert_eq!(saved.enabled_features, original.enabled_features);
         assert_eq!(saved.removed_features, original.removed_features);
         assert_eq!(

@@ -1293,7 +1293,8 @@ fn nearest_player_distance_sqr(players: &[PlayerView], x: f64, y: f64, z: f64) -
 
 /// 群系标签查询，只有刷怪相关的两个标签用得到。
 pub(super) fn biome_tag_contains(name: &str, biome: i32) -> bool {
-    mc_bamboo_data::tags::TAG_GROUPS
+    mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .filter(|group| group.registry == "minecraft:worldgen/biome")
         .flat_map(|group| group.tags.iter())

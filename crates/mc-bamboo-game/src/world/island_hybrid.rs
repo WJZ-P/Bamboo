@@ -152,6 +152,17 @@ pub(crate) struct HybridState {
     pub(crate) reports: SaveReport,
     /// 落后的岛落地时取走的名单改动，这一刻末尾一起发布。
     pub(crate) admin: crate::admin::AdminChanges,
+    /// 家岛欠得太多、整段丢掉的刻数，等下一个函数阶段由主控替它补上那几刻上下文无关的
+    /// `#tick`（`World::run_dropped_home_ticks`）。
+    ///
+    /// Ticks home owed and dropped whole; the next function phase has the master make up
+    /// their context-free `#tick` share (`World::run_dropped_home_ticks`).
+    pub(crate) home_dropped: u64,
+    /// 排着的函数写的全局提交序号（[`crate::global_port::HeldKey::seq`]）。
+    ///
+    /// The global submission counter of held function writes
+    /// ([`crate::global_port::HeldKey::seq`]).
+    pub(crate) held_seq: u64,
     /// 有岛在 tick 线程上 panic 了：载荷，收齐别的岛以后在主控线程上抛出。
     ///
     /// An island panicked on its tick thread: the payload, re-raised on the
@@ -780,6 +791,9 @@ impl World {
             let dropped = u64::from(slot.debt);
             slot.debt = 0;
             self.master.profiler.record_island_dropped(id, dropped);
+            if id == HOME_REGION {
+                self.master.hybrid.home_dropped += dropped;
+            }
         }
         if let Some(payload) = panic {
             // 当场记下是哪个岛、哪条线程、什么消息；重新抛出时只剩载荷。
@@ -953,8 +967,16 @@ impl World {
         self.arm_stall(id);
         let pool = self.master.pool.as_mut().expect("分离驱动一定有线程池");
         let ticket = self.islands.next_ticket();
+        let tick = self.master.hybrid.tick;
         let slot = self.islands.slot_mut(id).expect("岛在表里");
+        // 这次跑的是主控的哪一刻，以及岛自己还排着的写（见 `world/held_writes.rs`）。
+        // Which master tick this dispatch runs, and the island's own held writes (see
+        // `world/held_writes.rs`).
+        let tick_key = tick.saturating_sub(u64::from(slot.debt));
+        let replay = slot.held.clone();
         let mut island = slot.take(ticket);
+        island.tick_key = tick_key;
+        island.replay = replay;
         island.dispatch();
         let hint = island.last_worker;
         if let Err(mut island) = pool.dispatch(hint, island, ticket) {

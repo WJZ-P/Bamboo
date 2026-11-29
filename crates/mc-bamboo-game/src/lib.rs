@@ -30,6 +30,8 @@ pub mod admin;
 pub mod advancement_rewards;
 pub mod advancement_triggers;
 pub mod advancements;
+#[cfg(test)]
+mod alloc_count;
 #[doc(hidden)]
 pub mod bench;
 mod block_drops;
@@ -52,6 +54,7 @@ mod command_block;
 mod compute_pool;
 mod container;
 mod container_loot;
+mod datapack;
 mod debug_stick;
 pub mod diagnostics;
 mod director_host;
@@ -792,6 +795,47 @@ pub fn saved_data_samples() -> (mc_bamboo_nbt::Tag, mc_bamboo_nbt::Tag, mc_bambo
         save_data::world_border_tag(&border),
         save_data::world_clocks_tag(&global),
     )
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：Bamboo `TimerQueue` 写出的
+/// `scheduled_events.dat` 的 `data` 复合标签样例，含函数、函数标签、同一刻的多个
+/// 事件和乱序插入，顺序照官方（触发时间，序号）。值固定，官方 `TimerQueue.CODEC`
+/// 解出后逐项断言。只在 `oracle-samples` feature 下编进库里。
+///
+/// A fixed `scheduled_events.dat` `data` sample written by Bamboo's `TimerQueue`
+/// for the `mc-bamboo-vanilla saved-data` comparison: a function, a function
+/// tag, several events on the same tick and out-of-order inserts, ordered as
+/// vanilla does (trigger time, sequence). Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn scheduled_events_sample() -> mc_bamboo_nbt::Tag {
+    use crate::datapack::schedule::{Callback, TimerQueue};
+    let mut queue = TimerQueue::default();
+    queue.schedule(
+        "pack:first",
+        20,
+        Callback::Function("pack:first".to_owned()),
+    );
+    queue.schedule("#pack:tick", 10, Callback::Tag("pack:tick".to_owned()));
+    queue.schedule(
+        "pack:second",
+        20,
+        Callback::Function("pack:second".to_owned()),
+    );
+    queue.schedule("pack:late", 30, Callback::Function("pack:late".to_owned()));
+    queue.to_tag()
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：把官方 `TimerQueue.CODEC` 写出的
+/// `data` 标签用 Bamboo 的 `from_tag` 读回、再用 `to_tag` 写回，工具据此断言
+/// 两边形状逐字段一致。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: read an official `data`
+/// tag with Bamboo `from_tag` and write it back with `to_tag`; the tool asserts
+/// the two shapes match field by field. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn scheduled_events_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    use crate::datapack::schedule::TimerQueue;
+    TimerQueue::from_tag(tag).to_tag()
 }
 
 /// 供 `mc-bamboo-vanilla saved-data` 对拍：返回 Bamboo 编码器给这份配置写出的

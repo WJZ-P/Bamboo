@@ -360,7 +360,7 @@ impl ArgumentType {
             Self::TeamColor => scoreboard::parse_team_color(reader),
             Self::CompoundTag => parse_compound_tag(reader),
             Self::Swizzle => parse_swizzle(reader),
-            Self::NbtPath => Ok(Value::String(reader.read_unquoted_string())),
+            Self::NbtPath => Ok(Value::String(read_nbt_path(reader))),
             Self::ResourceOrTag { registry } => parse_resource_or_tag(reader, registry),
             Self::Heightmap => {
                 let name = reader.read_unquoted_string();
@@ -465,6 +465,37 @@ fn parse_compound_tag(reader: &mut StringReader) -> Result<Value, ParseError> {
     Ok(Value::Nbt(tag))
 }
 
+/// 官方 `NbtPathArgument.parse` 读到顶层的空格为止：方括号（下标、`[]`、`[{…}]`）和花括号
+/// （复合标签筛选）里的空格、引号里的任何字符都属于路径。路径本身由 `NbtPath::parse` 在
+/// 执行时解析。
+///
+/// Official `NbtPathArgument.parse` reads up to the first space at the top level: spaces
+/// inside brackets (indexes, `[]`, `[{...}]`) and braces (compound filters) and any
+/// character inside quotes belong to the path. The path itself is parsed by
+/// `NbtPath::parse` at run time.
+fn read_nbt_path(reader: &mut StringReader) -> String {
+    let start = reader.cursor();
+    let mut depth = 0_usize;
+    let mut quote: Option<char> = None;
+    while reader.can_read() {
+        let character = reader.peek();
+        match quote {
+            Some(_) if character == '\\' && reader.can_read_n(2) => reader.skip(),
+            Some(open) if character == open => quote = None,
+            Some(_) => {}
+            None => match character {
+                '"' | '\'' => quote = Some(character),
+                '[' | '{' => depth += 1,
+                ']' | '}' => depth = depth.saturating_sub(1),
+                ' ' if depth == 0 => break,
+                _ => {}
+            },
+        }
+        reader.skip();
+    }
+    reader.slice(start, reader.cursor())
+}
+
 /// 官方 `ResourceArgument.parse`：读一个标识符，不在注册表里就报 `argument.resource.not_found`。
 ///
 /// Official `ResourceArgument.parse`: read an identifier, or `argument.resource.not_found`.
@@ -513,7 +544,8 @@ fn parse_resource_or_tag(reader: &mut StringReader, registry: &str) -> Result<Va
     }
     let name = Identifier::read(reader)?.to_registry_name();
     let found = if is_tag {
-        mc_bamboo_data::tags::TAG_GROUPS
+        mc_bamboo_data::tag_set::parse_tags()
+            .groups
             .iter()
             .find(|group| group.registry == registry)
             .is_some_and(|group| group.tags.iter().any(|tag| tag.name == name))
@@ -760,6 +792,32 @@ pub fn matches_sub_str(pattern: &str, input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 官方 `NbtPathArgument.parse`：路径读到顶层的空格为止，下标、全匹配和带筛选的复合标签
+    /// （里面可以有空格和引号）都是路径的一部分。
+    ///
+    /// Official `NbtPathArgument.parse`: a path runs to the first space at the top level;
+    /// indexes, match-all and compound filters (which may hold spaces and quotes) are part
+    /// of it.
+    #[test]
+    fn nbt_paths_keep_brackets_and_compound_filters() {
+        for (input, path) in [
+            ("l[] run", "l[]"),
+            ("a.b[0].c run", "a.b[0].c"),
+            ("a[-1] run", "a[-1]"),
+            (r#"a[{id:"x y"}].b run"#, r#"a[{id:"x y"}].b"#),
+            ("a{b: 1, c: [1, 2]}.d run", "a{b: 1, c: [1, 2]}.d"),
+            (r#""k ey".v run"#, r#""k ey".v"#),
+        ] {
+            let mut reader = StringReader::new(input);
+            assert_eq!(
+                ArgumentType::NbtPath.parse(&mut reader).unwrap(),
+                Value::String(path.to_owned()),
+                "{input}"
+            );
+            assert_eq!(reader.remaining(), " run", "{input}");
+        }
+    }
 
     #[test]
     fn slot_source_keeps_inline_group_order_and_duplicates() {

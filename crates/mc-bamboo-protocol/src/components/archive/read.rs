@@ -3,7 +3,7 @@
 //! 官方的数值编解码器接受任意数值标签再转成目标类型（`Codec.INT` 从 `ByteTag` 也能解），
 //! 字符串和布尔的规则也各有各的宽松之处，这里一条一条照着 `NbtOps` 实现。
 
-use mc_bamboo_data::{component_registries::registry_names, tags};
+use mc_bamboo_data::component_registries::registry_names;
 use mc_bamboo_nbt::Tag;
 
 use crate::components::cursor::{Holder, HolderSet, Registry, parse_identifier};
@@ -307,7 +307,8 @@ pub fn holder_set(registry: Registry, tag: &Tag) -> Result<HolderSet> {
 
 /// 一个注册表里有没有这个标签。没有标签的注册表一律返回假。
 pub fn has_tag(registry: Registry, name: &str) -> bool {
-    tags::TAG_GROUPS
+    mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .find(|group| group.registry == registry.name)
         .is_some_and(|group| group.tags.iter().any(|tag| tag.name == name))

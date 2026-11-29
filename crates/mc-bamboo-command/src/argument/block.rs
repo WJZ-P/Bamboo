@@ -5,7 +5,7 @@
 //! Bamboo 没有 NBT，遇到 `{...}` 时会明确报不支持。
 
 use mc_bamboo_blocks::BlockState;
-use mc_bamboo_data::{block_by_name, block_tag};
+use mc_bamboo_data::block_by_name;
 
 use crate::{
     ErrorArg, ParseError, Value,
@@ -118,7 +118,13 @@ fn read_tag(reader: &mut StringReader) -> Result<(String, Vec<i32>), ParseError>
     reader.skip();
     let id = Identifier::read(reader)?;
     let name = id.to_registry_name();
-    let Some(ids) = block_tag(&name) else {
+    // 加载线程编译函数时按新一代的标签解析（`tag_set::parse_tags`）。
+    // While the loader thread compiles functions this reads the next generation
+    // (`tag_set::parse_tags`).
+    let Some(ids) = mc_bamboo_data::tag_set::parse_tags()
+        .find("minecraft:block", &name)
+        .map(|tag| tag.ids)
+    else {
         reader.set_cursor(start);
         return Err(ParseError::text("arguments.block.tag.unknown", name));
     };

@@ -35,6 +35,17 @@ pub(crate) struct Source {
     pub eye_height: f64,
     /// `CommandSourceStack.getEntity()`：玩家有，服务器控制台没有。
     pub entity: Option<Entity>,
+    /// 这个来源是不是从本岛上选出的实体来的：它自己就是一个实体，或者 `/execute` 的链按本岛
+    /// 选出的实体分过叉（`as`、`at`、`positioned as`、`rotated as`、`facing entity`、`on`、
+    /// `summon`）。多岛时只有这样的来源的全局写由每个岛各自留下，别的只留主岛那一份（见
+    /// `exec::keeps_global`）。
+    ///
+    /// Whether this source comes from entities selected on this island: it is an entity
+    /// itself, or an `/execute` chain forked over entities selected here (`as`, `at`,
+    /// `positioned as`, `rotated as`, `facing entity`, `on`, `summon`). With several
+    /// islands each island keeps the global writes of such sources; any other source's
+    /// writes are kept by the primary island only (see `exec::keeps_global`).
+    pub island_bound: bool,
 }
 
 /// 执行者自己这个实体。玩家 ID 和非玩家实体 ID 都从 1 和 `FIRST_ENTITY_ID` 起，
@@ -105,6 +116,7 @@ pub(crate) fn of(region: &Region, id: PlayerId) -> Source {
             anchor: EntityAnchor::Feet,
             eye_height: 0.0,
             entity: None,
+            island_bound: false,
         }
     } else {
         let (position, yaw, pitch) = region
@@ -119,6 +131,7 @@ pub(crate) fn of(region: &Region, id: PlayerId) -> Source {
             anchor: EntityAnchor::Feet,
             eye_height: 0.0,
             entity: Some(Entity::Player(id)),
+            island_bound: true,
         }
     }
 }

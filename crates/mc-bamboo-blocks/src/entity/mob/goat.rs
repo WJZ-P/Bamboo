@@ -1422,7 +1422,8 @@ pub(crate) fn create_horn(mob: &Mob) -> ItemStack {
         "minecraft:regular_goat_horns"
     };
     let mut stack = ItemStack::new(items::GOAT_HORN, 1);
-    let ids = mc_bamboo_data::tags::TAG_GROUPS
+    let ids = mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .find(|group| group.registry == "minecraft:instrument")
         .and_then(|group| group.tags.iter().find(|entry| entry.name == tag))

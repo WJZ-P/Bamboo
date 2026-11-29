@@ -419,7 +419,7 @@ fn parse_table(value: &Value) -> Result<Vec<TableValue>> {
             if let Some(tag) = name.strip_prefix('#') {
                 return Ok(vec![TableValue::Tagged(tag.to_owned())]);
             }
-            if mc_bamboo_data::loot::loot_table(name).is_none() {
+            if !crate::overlay::has_table(name) {
                 return Err(LootError::UnknownTable(name.clone()));
             }
             Ok(vec![TableValue::Named(name.clone())])

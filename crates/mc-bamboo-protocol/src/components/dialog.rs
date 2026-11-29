@@ -515,7 +515,8 @@ fn dialog_names() -> &'static [&'static str] {
 }
 
 fn dialog_tags() -> Vec<&'static str> {
-    mc_bamboo_data::tags::TAG_GROUPS
+    mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .find(|group| group.registry == "minecraft:dialog")
         .map(|group| group.tags.iter().map(|tag| tag.name).collect())

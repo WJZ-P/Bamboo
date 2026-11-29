@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use mc_bamboo_data::{blocks, items, loot, registries, tags};
+use mc_bamboo_data::{blocks, items, loot, registries};
 use serde_json::Value;
 
 use crate::Result;
@@ -201,7 +201,8 @@ fn enchantment_map() -> &'static HashMap<&'static str, i32> {
 
 /// 一个标签组里某个标签的条目 ID，顺序和官方一样。
 pub fn tag_ids(registry: &str, name: &str) -> Option<&'static [i32]> {
-    let group = tags::TAG_GROUPS
+    let group = mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .find(|group| group.registry == registry)?;
     group
@@ -313,9 +314,15 @@ impl EnchantmentDef {
     }
 }
 
+/// 附魔定义。`supported_items` / `primary_items` / `exclusive_set` 里的标签按现在这一代
+/// 标签展开，标签换代（`/reload`）后重算。
+///
+/// The enchantment definitions. Tags in `supported_items` / `primary_items` /
+/// `exclusive_set` expand against the tags in effect and are recomputed after the tags
+/// change (`/reload`).
 fn enchantment_defs() -> &'static Vec<EnchantmentDef> {
-    static DEFS: OnceLock<Vec<EnchantmentDef>> = OnceLock::new();
-    DEFS.get_or_init(|| {
+    static DEFS: mc_bamboo_data::TagCache<Vec<EnchantmentDef>> = mc_bamboo_data::TagCache::new();
+    DEFS.get(|| {
         loot::ENCHANTMENTS
             .iter()
             .map(|(name, raw)| {
