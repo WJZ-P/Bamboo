@@ -1147,6 +1147,43 @@ mod transport_tests {
         assert!(held(&second).is_empty());
     }
 
+    /// 并行驱动里放物时主手在算阶段已经照快照换成了放不下的剩余（这里是空）；落地前
+    /// 箱子没了（比如同一刻先落地的爆炸炸掉了它），东西一件也没放进去，主手要拿回
+    /// 原来那一份，不能凭空消失。
+    ///
+    /// In the parallel driver a put-down already left only the snapshot's leftover (here
+    /// nothing) in the main hand during compute; when the chest is gone by commit (an
+    /// explosion that committed first this tick, say), nothing went in, so the hand must
+    /// get the whole stack back instead of losing it.
+    #[test]
+    fn a_put_down_into_a_vanished_chest_keeps_the_stack() {
+        let pos = BlockPos::new(2, 64, 3);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+
+        let mut golem = golem(1);
+        let stack = ItemStack::new(items::STONE, 3);
+        ctx::apply(
+            Command::CopperGolemPutDown {
+                pos,
+                held: stack.clone(),
+            },
+            &mut golem,
+            &mut world,
+        );
+
+        assert_eq!(
+            golem
+                .kind
+                .mob()
+                .unwrap()
+                .equipment
+                .get(EquipmentSlot::MainHand),
+            &stack
+        );
+    }
+
     /// 一次最多取 16 个（`TRANSPORTED_ITEM_MAX_STACK_SIZE`）。
     #[test]
     fn pickup_is_capped_at_sixteen() {
