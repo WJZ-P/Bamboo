@@ -921,11 +921,20 @@ impl Level for RegionLevel<'_> {
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
     ) -> Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]> {
-        crate::structure_spawn::override_at_indexed(
+        use crate::structure_spawn::ChunkStructures;
+        let chunks = &*self.chunks;
+        crate::structure_spawn::override_at_loaded(
             self.world_gen,
             self.structure_spawn_index,
             pos,
             category,
+            |chunk| {
+                if chunks.is_loaded(chunk) {
+                    ChunkStructures::Loaded(chunks.chunk(chunk).archive().structures.as_ref())
+                } else {
+                    ChunkStructures::NotLoaded
+                }
+            },
         )
     }
 
@@ -967,6 +976,10 @@ impl Level for RegionLevel<'_> {
 
     fn players_can_harm(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
         self.pvp && self.scoreboard.teams_allow_damage(attacker, target)
+    }
+
+    fn teams_allow_damage(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
+        self.scoreboard.teams_allow_damage(attacker, target)
     }
 
     fn inhabited_time(&self, chunk: mc_bamboo_core::ChunkPos) -> i64 {

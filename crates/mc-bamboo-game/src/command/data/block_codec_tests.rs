@@ -45,7 +45,11 @@ impl PlayerSink for Sink {
 /// 链路里攒下的系统消息的翻译键。
 /// Translation keys of the system messages sent so far.
 fn feedback_keys(sink: &Sink) -> Vec<String> {
-    let bytes = sink.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    let bytes = sink
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     let mut out = Vec::new();
     let mut rest = bytes.as_slice();
     while let Ok(Some(bounds)) = find_frame(rest, MAX_FRAME_LEN) {
@@ -55,7 +59,8 @@ fn feedback_keys(sink: &Sink) -> Vec<String> {
         if reader.varint().ok() != Some(SystemChat::ID) {
             continue;
         }
-        let mut nbt = mc_bamboo_nbt::Reader::new(reader.remaining(), mc_bamboo_nbt::Accounter::unlimited());
+        let mut nbt =
+            mc_bamboo_nbt::Reader::new(reader.remaining(), mc_bamboo_nbt::Accounter::unlimited());
         if let Ok(entries) = nbt.compound()
             && let Some((_, Tag::String(key))) = entries.iter().find(|(key, _)| key == "translate")
         {
@@ -114,7 +119,10 @@ fn get_returns_the_full_metadata_save_without_keep_packed() {
         Some(&Tag::String("minecraft:chest".to_owned()))
     );
     assert_eq!(field(&tag, "x"), Some(&Tag::Int(4)));
-    assert!(field(&tag, "keepPacked").is_none(), "keepPacked is save-only");
+    assert!(
+        field(&tag, "keepPacked").is_none(),
+        "keepPacked is save-only"
+    );
 }
 
 #[test]
@@ -127,13 +135,17 @@ fn lock_and_components_are_written_through_the_codec() {
         "data merge block 4 -60 6 {lock:{items:\"minecraft:stone\"},components:{\"minecraft:custom_data\":{a:1b}}}",
     );
     assert!(
-        feedback.iter().any(|line| line.contains("commands.data.block.modified")),
+        feedback
+            .iter()
+            .any(|line| line.contains("commands.data.block.modified")),
         "{feedback:?}"
     );
     let tag = read(&global, &region);
     assert!(field(&tag, "lock").is_some(), "lock survives: {tag:?}");
     assert!(
-        field(&tag, "components").and_then(|map| field(map, "minecraft:custom_data")).is_some(),
+        field(&tag, "components")
+            .and_then(|map| field(map, "minecraft:custom_data"))
+            .is_some(),
         "components survive: {tag:?}"
     );
 }
@@ -150,7 +162,9 @@ fn unknown_keys_are_dropped_and_the_command_still_succeeds() {
     // 官方 `loadAdditional` 不读这个键，`setData` 仍然成功。
     // Vanilla `loadAdditional` ignores the key and `setData` still succeeds.
     assert!(
-        feedback.iter().any(|line| line.contains("commands.data.block.modified")),
+        feedback
+            .iter()
+            .any(|line| line.contains("commands.data.block.modified")),
         "{feedback:?}"
     );
     assert!(field(&read(&global, &region), "bamboo_unknown").is_none());
@@ -167,7 +181,13 @@ fn remove_resets_the_key_like_a_fresh_load() {
         None,
     );
     assert_eq!(region.containers[&AT].slots[0].count, 2);
-    on_command(&mut global, &mut region, id, "data remove block 4 -60 6 Items", None);
+    on_command(
+        &mut global,
+        &mut region,
+        id,
+        "data remove block 4 -60 6 Items",
+        None,
+    );
     // 官方 `ChestBlockEntity.loadAdditional` 先清空物品再按 `Items` 读。
     // Vanilla `ChestBlockEntity.loadAdditional` clears the items before reading `Items`.
     assert!(region.containers[&AT].slots[0].is_empty());

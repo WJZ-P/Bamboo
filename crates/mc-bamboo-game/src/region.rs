@@ -45,14 +45,16 @@ use crate::{
 pub mod chunk_content;
 mod column;
 pub(crate) use column::take_pristine_cost;
+pub(crate) mod block_entity_cell;
 #[cfg(test)]
 mod column_tests;
-pub(crate) mod block_entity_cell;
 pub(crate) mod content_snapshot;
 pub(crate) mod dirty;
 pub(crate) mod island_split;
 pub(crate) mod parking;
 pub(crate) mod partition;
+#[cfg(test)]
+mod passenger_save_tests;
 pub(crate) mod unit;
 
 // 区块平面和多 region 是后面的步骤，现在还没有调用方。
@@ -867,6 +869,7 @@ impl Region {
 
         let login = Login {
             entity_id: id.0,
+            hardcore: self.global.hardcore,
             dimensions: &[DIMENSION],
             max_players: self.max_players,
             view_distance: self.view_distance,

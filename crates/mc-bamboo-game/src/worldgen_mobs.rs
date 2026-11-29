@@ -48,8 +48,18 @@ pub(crate) fn spawn_original_mobs(
     if !spawn_mobs || config.level_type.settings_id().is_none() {
         return;
     }
+    // `WorldGenRegion.getSeaLevel()` 是生成器的海平面，和运行时自然刷怪读的是同一个值。
+    // `WorldGenRegion.getSeaLevel()` is the generator's sea level, the same value
+    // run-time natural spawning reads.
+    let sea_level = crate::natural_spawn::noise_sea_level(config.level_type);
     let rows = with_generator(config, |generator| {
-        Ok(spawn_in_column(generator, config.seed, pos, column))
+        Ok(spawn_in_column(
+            generator,
+            config.seed,
+            pos,
+            column,
+            sea_level,
+        ))
     });
     match rows {
         Ok(rows) => column.add_generated_entities(rows),
@@ -65,6 +75,7 @@ fn spawn_in_column(
     seed: i64,
     pos: ChunkPos,
     column: &RegionColumn,
+    sea_level: i32,
 ) -> Vec<mc_bamboo_blocks::entity::EntityRow> {
     let min_x = pos.x * 16;
     let min_z = pos.z * 16;
@@ -94,6 +105,7 @@ fn spawn_in_column(
             probability,
             random: &random,
             region_random: &region_random,
+            sea_level,
         },
     )
     .into_iter()
@@ -291,11 +303,11 @@ mod tests {
                 let pos = ChunkPos::new(x * 9, z * 9);
                 let column = RegionColumn::from_template();
                 let rows = with_generator(&config, |generator| {
-                    Ok(spawn_in_column(generator, config.seed, pos, &column))
+                    Ok(spawn_in_column(generator, config.seed, pos, &column, 63))
                 })
                 .unwrap();
                 let again = with_generator(&config, |generator| {
-                    Ok(spawn_in_column(generator, config.seed, pos, &column))
+                    Ok(spawn_in_column(generator, config.seed, pos, &column, 63))
                 })
                 .unwrap();
                 assert_eq!(rows.len(), again.len());

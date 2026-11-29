@@ -1862,19 +1862,21 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 items.push((other.uid, stack.clone()));
             }
         });
+        // 背包在这里就加（精确驱动当场落地，和官方逐刻一致）；命令带上拿了多少，落地时
+        // 对着物品当前的数量核一遍。并行驱动里两只生物看的是同一份快照，后落地的那只
+        // 拿不到的部分会从背包里退回去，同一堆东西不会各拿一份。
+        // The inventory grows here (the precise driver commits at once, tick for tick
+        // like vanilla); the command carries how much was taken and the commit checks
+        // it against the item's current count. In the parallel driver two mobs see one
+        // snapshot, and whatever the later one cannot have is taken back out of its
+        // inventory, so one stack is never handed out twice.
         for (item, stack) in items {
             if mob.villager.wants_to_pick_up(&stack) {
+                let mut taken = stack.clone();
                 let leftover = mob.villager.inventory.add_item(stack);
-                let remaining_count = if leftover.is_empty() {
-                    0
-                } else {
-                    leftover.count
-                };
+                taken.count -= leftover.count;
                 ctx.emit(
-                    crate::entity::ctx::Command::VillagerPickUpItem {
-                        item,
-                        remaining_count,
-                    },
+                    crate::entity::ctx::Command::VillagerPickUpItem { item, taken },
                     me,
                 );
             }
@@ -1912,19 +1914,15 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 items.push((other.uid, stack.clone()));
             }
         });
+        // 同上：这里加进背包，落地时核对。
+        // As above: added here, checked at commit time.
         for (item, stack) in items {
             if super::allay::wants_to_pick_up(mob, &stack, &rules) {
+                let mut taken = stack.clone();
                 let leftover = mob.allay.add_item(stack);
-                let remaining_count = if leftover.is_empty() {
-                    0
-                } else {
-                    leftover.count
-                };
+                taken.count -= leftover.count;
                 ctx.emit(
-                    crate::entity::ctx::Command::VillagerPickUpItem {
-                        item,
-                        remaining_count,
-                    },
+                    crate::entity::ctx::Command::VillagerPickUpItem { item, taken },
                     me,
                 );
             }
@@ -3100,7 +3098,7 @@ pub(in crate::entity) fn root_vehicle(
 /// The team half of official `EntitySelector.pushableBy(entity)`: the pusher's own team
 /// and collision rule. With `restricted` false no team restricts collisions and
 /// everything passes.
-struct PushTeams {
+pub(crate) struct PushTeams {
     restricted: bool,
     team: Option<u32>,
     /// `Team.CollisionRule` 的 id：0 始终、1 从不、2 `pushOtherTeams`、3 `pushOwnTeam`。
@@ -3112,6 +3110,14 @@ struct PushTeams {
 
 impl PushTeams {
     fn of(mob: &Mob, view: &dyn BlockView) -> Self {
+        Self::of_team(view, || mob_team(mob, view))
+    }
+
+    /// 推的一方的队伍由 `team` 现查（只有队伍限制了碰撞时才查）。船也用它。
+    ///
+    /// The pusher's team comes from `team`, looked up only when some team restricts
+    /// collisions. Boats use this too.
+    pub(crate) fn of_team(view: &dyn BlockView, team: impl FnOnce() -> Option<u32>) -> Self {
         if !view.team_collisions_restricted() {
             return Self {
                 restricted: false,
@@ -3119,7 +3125,7 @@ impl PushTeams {
                 rule: 0,
             };
         }
-        let team = mob_team(mob, view);
+        let team = team();
         Self {
             restricted: true,
             team,
@@ -3139,7 +3145,7 @@ impl PushTeams {
         collision_allows(self.rule, their_rule, same_team)
     }
 
-    fn allows_entity(&self, other: &crate::EntityPublic, view: &dyn BlockView) -> bool {
+    pub(crate) fn allows_entity(&self, other: &crate::EntityPublic, view: &dyn BlockView) -> bool {
         !self.restricted || self.allows(public_team(other, view), view)
     }
 }
@@ -3207,7 +3213,7 @@ mod collision_rule_tests {
 ///
 /// `Entity.getTeam()` by UUID; a tamed animal without a team of its own uses its
 /// owner's (`TamableAnimal.getTeam`).
-fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
+pub(crate) fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
     view.entity_team(&mob.uuid).or_else(|| {
         mob.tame
             .is_tame()
@@ -3221,7 +3227,7 @@ fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
 ///
 /// Another entity's team: a mob by its own UUID, any other entity by the UUID derived
 /// from its entity id.
-fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> Option<u32> {
+pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> Option<u32> {
     match &other.kind {
         KindPublic::Mob(public) => view.entity_team(&public.uuid).or_else(|| {
             let owner = public

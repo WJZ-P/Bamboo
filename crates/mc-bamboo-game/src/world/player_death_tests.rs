@@ -546,9 +546,10 @@ fn fall_death_message_follows_the_fall_variants_branch() {
         fall_distance: distance,
         fall_location: None,
     };
-    let long = crate::player_death::death_message(&[fall(8.0)], "Kitten", uuid, None);
+    let name = crate::player_death::victim_component("Kitten", uuid);
+    let long = crate::player_death::death_message(&[fall(8.0)], &name, None);
     assert!(format!("{long:?}").contains("death.fell.accident.generic"));
-    let short = crate::player_death::death_message(&[fall(2.0)], "Kitten", uuid, None);
+    let short = crate::player_death::death_message(&[fall(2.0)], &name, None);
     assert!(format!("{short:?}").contains("death.attack.fall"));
     let _ = victim;
 }

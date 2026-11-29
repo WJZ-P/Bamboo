@@ -208,11 +208,27 @@ pub struct WorldConfig {
     /// World generation parameters (seed, level type, flat preset, structures).
     /// Defaults to superflat / seed 0 to keep embedded-test behaviour.
     pub world_gen: crate::world_options::WorldGenConfig,
+    /// 开服时在后台线程上把世界生成的一次性状态（要塞环位置等）先建好，见
+    /// [`crate::worldgen_structures::warm_up_in_background`]。只对生成结构的噪声世界做。
+    /// 正式服务端打开；缺省 `false`，嵌入式测试不为用不到的状态烧 CPU。
+    ///
+    /// Build world generation's one-off state (stronghold rings and so on) on a
+    /// background thread at start, see
+    /// [`crate::worldgen_structures::warm_up_in_background`]. Only for noise
+    /// worlds that generate structures. The real server turns it on; the default
+    /// is `false` so embedded tests do not burn CPU on state they never use.
+    pub warm_up_worldgen: bool,
     /// 官方 `server.properties` 的 `broadcast-console-to-ops`，控制台命令反馈广播给 OP 用。
     ///
     /// Official `server.properties` `broadcast-console-to-ops`, for console-feedback
     /// broadcasts to ops.
     pub broadcast_console_to_ops: bool,
+    /// 官方 `server.properties` 里归世界线程管的项（难度、默认游戏模式、出生点保护等）。
+    /// 缺省值保持嵌入用法原有的行为。
+    ///
+    /// The `server.properties` entries the world thread owns (difficulty, default
+    /// game mode, spawn protection and so on). The default keeps embedded behaviour.
+    pub properties: crate::server_properties::ServerProperties,
     /// 压测场景接线，只给 `mc-bamboo-loadtest serve` 用，默认 `None`。
     /// `None` 时每刻只多一次 `Option` 判断，游戏行为完全不变。
     ///
@@ -252,8 +268,10 @@ impl Default for WorldConfig {
             island_dead_timeout: crate::island::default_island_dead_timeout(),
             world_dir: None,
             world_gen: crate::world_options::WorldGenConfig::flat_template(),
+            warm_up_worldgen: false,
             spawn_radius: None,
             broadcast_console_to_ops: true,
+            properties: crate::server_properties::ServerProperties::default(),
             bench: None,
         }
     }
@@ -575,6 +593,10 @@ impl World {
             };
             save.startup().apply(&mut global, &mut region, game_time);
         }
+        // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。
+        // `difficulty` and `gamemode` from `server.properties` override the save on
+        // every start, as in vanilla.
+        crate::server_properties::apply_at_startup(&mut global, &config.properties, fresh_world);
         // 有 `world_gen_settings.dat` 就以存档为准：空 `level-seed` 的随机种子在
         // 首次保存时写进存档，重启后必须用同一个（官方行为），不能重新摇一次。
         // `server.properties` 的世界类型只对新世界生效，改它对老存档无效。
@@ -614,6 +636,27 @@ impl World {
         // `ServerLevel.isFlat()`, `ChunkGenerator.getSeaLevel()` and the landing
         // search all read this from the published snapshot (a save wins).
         global.world_gen = world_gen.clone();
+        // 官方建世界时也把要塞环位置交给后台线程算；这里一并把解析好的世界生成数据和
+        // 共享生成器建好，第一个用到它们的线程（尤其是岛的 tick 线程）不用再付这笔钱。
+        // Vanilla also hands the stronghold rings to a background thread when the
+        // level is created; the parsed worldgen data and the shared generator are
+        // built along with them so the first thread to need them (an island's tick
+        // thread above all) no longer pays for it.
+        if config.warm_up_worldgen && !infinite_flat && !world_gen.level_type.is_flat() {
+            // 解析好的世界生成数据当场装好（官方也是开服时同步装完注册表）：海平面、
+            // 落脚点搜索都读它，放到后台的话头一个读它的 tick 线程会等在这把锁上
+            // （调试构建实测 3 到 6 秒）。
+            // The parsed worldgen data is loaded right here (vanilla also loads its
+            // registries synchronously at start): the sea level and the landing
+            // search read it, and left to the background the first tick thread to
+            // read it would wait on its lock (3 to 6 s measured in a debug build).
+            if let Err(error) = mc_bamboo_worldgen::Worldgen::shared() {
+                tracing::error!(%error, "could not load the world generation data");
+            }
+            if world_gen.generate_structures {
+                crate::worldgen_structures::warm_up_in_background(&world_gen);
+            }
+        }
         // 全新世界（没有 level.dat）按官方 `MinecraftServer.setInitialSpawn` 选出生点；
         // 读档时用存档里的出生点（已由 `apply_level_data` 套回）。超平坦保持不变。
         // A fresh world (no level.dat) picks a spawn like `setInitialSpawn`;
@@ -1446,6 +1489,39 @@ impl World {
         profiler.record(Metric::Entities, entities as u64);
         profiler.record(Metric::DueScheduledTicks, due as u64);
         profiler.record(Metric::LoadedChunks, loaded as u64);
+        self.publish_player_spots();
+    }
+
+    /// 每秒一次，把停放着的岛上的玩家位置发布给崩溃报告（`diagnostics`）。
+    /// 不在主控手里的岛沿用上一份。
+    ///
+    /// Once a second, publish the player positions of the parked islands for
+    /// crash reports (`diagnostics`). Islands that are away keep their last
+    /// snapshot.
+    fn publish_player_spots(&mut self) {
+        if self.master.global.server_ticks() % 20 != 0 {
+            return;
+        }
+        let parked = self
+            .islands
+            .parked()
+            .map(|island| {
+                let spots = island
+                    .region
+                    .players
+                    .values()
+                    .map(|player| {
+                        let position = player.position();
+                        crate::diagnostics::PlayerSpot {
+                            name: player.name.clone(),
+                            position: [position.x, position.y, position.z],
+                        }
+                    })
+                    .collect();
+                (island.id, spots)
+            })
+            .collect();
+        crate::diagnostics::publish_players(&self.islands.ids(), parked);
     }
 
     /// 每刻一次的压测回调。`None` 时只做一次 `Option` 判断。
@@ -2035,11 +2111,16 @@ impl World {
                 .expect("交出去的岛回到自己的槽位")
                 .put(island);
             if first_panic.is_none() {
-                first_panic = panic;
+                first_panic = panic.map(|payload| (id, worker, payload));
             }
         }
-        if let Some(payload) = first_panic {
-            error!("an island tick thread panicked; taking the world thread's crash path");
+        if let Some((island, worker, payload)) = first_panic {
+            error!(
+                island,
+                worker,
+                message = crate::diagnostics::panic_text(payload.as_ref()),
+                "an island tick thread panicked; taking the world thread's crash path"
+            );
             std::panic::resume_unwind(payload);
         }
         self.master.island_wait = resumed.saturating_duration_since(master_done);
@@ -2087,8 +2168,17 @@ impl World {
             }
             let running = dispatched.elapsed();
             if running >= next_report {
+                // 带上每个在跑的派出号和它信标上最后跑完的阶段：卡住时能直接看出卡在哪一段。
+                // Include each running dispatch and its beacon's last finished
+                // phase, so a stall shows where it is stuck.
+                let phases: Vec<(u64, Option<&'static str>)> = pool
+                    .slow(Duration::ZERO)
+                    .into_iter()
+                    .map(|(ticket, _, progress)| (ticket, progress.last_phase))
+                    .collect();
                 warn!(
                     seconds = running.as_secs(),
+                    ?phases,
                     "the island tick is still running"
                 );
                 next_report += ISLAND_SLOW_REPORT;
@@ -2369,16 +2459,15 @@ impl World {
         };
         if let Some(refusal) = refusal {
             let reason = crate::command::admin::refusal_message(&refusal);
-            if self.islands.is_home() {
-                self.islands.region.links.add(id, request.sink);
-                self.islands.region.links.kick(id, &reason);
-            } else {
-                // 家岛不在主控手里：用一份临时的链路发完拒绝原因就关。
-                // The home island is away: a temporary link sends the reason and closes.
-                let mut links = crate::links::Links::default();
-                links.add(id, request.sink);
-                links.kick(id, &reason);
-            }
+            // 被拒的人不进任何岛：用一份临时的链路发完拒绝原因就关。挂到家岛的链路表上的话，
+            // 他不是岛上的玩家，`Leave` 到了也没人删，这条关掉的链路就一直留着。
+            // A refused player joins no island: a temporary link sends the
+            // reason and closes. On the home island's link table it would stay
+            // forever, since the player is on no island and even the `Leave`
+            // removes nothing.
+            let mut links = crate::links::Links::default();
+            links.add(id, request.sink);
+            links.kick(id, &reason);
             self.master.refused_inboxes.push((id, request.inbox));
             return None;
         }
@@ -2416,12 +2505,22 @@ impl World {
         let restored = player_bytes.and_then(|bytes| match PlayerData::from_gzip(&bytes) {
             Ok(data) => Some(data),
             Err(error) => {
-                warn!(%error, "could not decode player data; treating as a new player");
+                warn!(
+                    %error,
+                    player = %request.name,
+                    uuid = %uuid_string,
+                    "could not decode player data; treating as a new player"
+                );
                 None
             }
         });
+        // 官方 `ServerPlayer.calculateGameModeForNewPlayer`：`force-gamemode` 打开时
+        // 专用服务端一律用默认游戏模式，不看玩家存档。
+        // Official `ServerPlayer.calculateGameModeForNewPlayer`: with `force-gamemode`
+        // a dedicated server always uses the default game mode, whatever the save says.
         let game_mode = restored
             .as_ref()
+            .filter(|_| !view.properties.force_game_mode)
             .map(|data| game_mode_from_id(data.game_type))
             .unwrap_or(view.default_game_mode);
         let join_spawn = match &restored {
@@ -2784,7 +2883,12 @@ impl World {
             && let Err(error) =
                 crate::save_session::save_player_advancements(root, player.uuid.as_bytes(), &text)
         {
-            tracing::warn!(%error, "could not save player advancements");
+            tracing::warn!(
+                %error,
+                player = %player.name,
+                uuid = %player.uuid,
+                "could not save player advancements"
+            );
         }
     }
 
@@ -2841,7 +2945,11 @@ impl World {
                 if let Err(error) =
                     crate::save_session::save_player_advancements(root, &uuid, &text)
                 {
-                    tracing::warn!(%error, "could not save player advancements");
+                    tracing::warn!(
+                        %error,
+                        uuid = %uuid::Uuid::from_bytes(uuid),
+                        "could not save player advancements"
+                    );
                 }
             }
         }
@@ -3074,7 +3182,14 @@ impl World {
                 {
                     crate::gamerules::on_request_values(region, player);
                 } else {
+                    let respawning = action
+                        == mc_bamboo_protocol::packet::play::ClientCommandKind::PerformRespawn
+                        && region.global.hardcore
+                        && region.players.get(&player).is_some_and(|p| p.dead);
                     chat::on_client_command(region, player, action);
+                    if respawning {
+                        self.spectate_after_hardcore_death(island, player);
+                    }
                 }
             }
             PlayRequest::ChangeGameMode { mode } => self.on_change_game_mode(island, player, mode),
@@ -3284,6 +3399,21 @@ impl World {
             }
             PlayRequest::KeepAlive(_) | PlayRequest::PingRequest(_) | PlayRequest::Other(_) => {}
         }
+    }
+
+    /// 官方 `handleClientCommand` 的 `PERFORM_RESPAWN`：极限模式下重生完立刻
+    /// `setGameMode(SPECTATOR)`。
+    ///
+    /// Official `handleClientCommand` `PERFORM_RESPAWN`: in hardcore the respawned
+    /// player is switched to spectator at once.
+    fn spectate_after_hardcore_death(
+        &mut self,
+        island: mc_bamboo_world::director::RegionId,
+        id: PlayerId,
+    ) {
+        self.with_players(island, Borrow::All, |port, region| {
+            command::change_own_mode(port, region, id, GameMode::Spectator);
+        });
     }
 
     /// `handleChangeGameMode`。权限不够时只记日志。
@@ -4020,7 +4150,7 @@ fn encode_player_save(
     match encode_player_data(&data) {
         Ok(bytes) => Some((player_uuid_string(player.uuid.as_bytes()), bytes)),
         Err(error) => {
-            warn!(%error, "could not encode player data");
+            warn!(%error, player = %player.name, uuid = %player.uuid, "could not encode player data");
             None
         }
     }
@@ -4137,6 +4267,9 @@ mod island_partition_tests;
 #[cfg(test)]
 #[path = "world/tests/island_pool_tests.rs"]
 mod island_pool_tests;
+#[cfg(test)]
+#[path = "world/island_review_tests.rs"]
+mod island_review_tests;
 #[path = "world/island_runtime.rs"]
 mod island_runtime;
 #[cfg(test)]

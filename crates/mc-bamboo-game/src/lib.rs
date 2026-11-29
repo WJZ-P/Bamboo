@@ -52,6 +52,7 @@ mod compute_pool;
 mod container;
 mod container_loot;
 mod debug_stick;
+pub mod diagnostics;
 mod director_host;
 mod drops;
 mod durability;
@@ -148,9 +149,11 @@ pub mod save_data;
 pub mod save_session;
 mod scoreboard;
 mod secure_chat;
+pub mod server_properties;
 mod sign;
 mod sleep;
 pub(crate) mod spawn_landing;
+mod spawn_protection;
 /// 结构刷怪覆盖（`ChunkGenerator.getMobsAt`）；对拍工具也用它。
 ///
 /// The structure spawn override (`ChunkGenerator.getMobsAt`), also used by the oracle.
@@ -206,6 +209,7 @@ pub use world::{
     World, WorldConfig,
 };
 pub use world_options::WorldGenConfig;
+pub use world_state::Difficulty;
 
 /// 供 `mc-bamboo-vanilla predicate-oracle` 对拍：容器锁的谓词（`lock` 组件里存的那个
 /// 复合标签）对一个物品堆的答案，走的就是 `LockCode.canUnlock` 那条真实路径。

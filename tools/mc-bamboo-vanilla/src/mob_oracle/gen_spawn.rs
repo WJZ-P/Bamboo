@@ -45,6 +45,12 @@ pub(super) struct Case {
     sky: i32,
     block: i32,
     terrain: bool,
+    /// 官方那边的 `level.getSeaLevel()`；旧夹具没有这一项，按假世界的缺省 -63。
+    ///
+    /// Vanilla's `level.getSeaLevel()`; older fixtures lack it and use the fake level's
+    /// default of -63.
+    #[serde(rename = "seaLevel", default = "flat_sea_level")]
+    sea_level: i32,
     /// 每个样本是 `[行, 农场生物的品种与叫声]`；非农场生物的第二项为 null。
     ///
     /// Each sample is `[row, farm spawn variants]`; the second item is null for
@@ -56,9 +62,25 @@ pub(super) struct Case {
     region: i64,
 }
 
+fn flat_sea_level() -> i32 {
+    -63
+}
+
 #[derive(Default)]
 pub(super) struct Coverage {
     pub(super) cases: usize,
+    /// 沙滩夹具的例数、生成的海龟数、其中的幼年，以及台阶地形、高度边界正例和各个负例场景里
+    /// 生成的海龟数。
+    ///
+    /// Beach fixture cases, spawned turtles, babies among them, and turtles spawned on the
+    /// stepped terrain, in the height-boundary positive and in each negative scene.
+    turtle_cases: usize,
+    turtles: usize,
+    turtle_babies: usize,
+    turtles_terrain: usize,
+    turtles_edge: usize,
+    turtles_dim: usize,
+    turtles_high: usize,
     /// 成功比对过生成品种的牛、猪、羊、鸡，按此顺序计数。
     ///
     /// Cows, pigs, sheep and chickens whose spawn variants matched, in that order.
@@ -111,6 +133,17 @@ impl Coverage {
                     self.pandas_compared
                 );
             }
+            if self.turtle_cases > 0 {
+                println!(
+                    "GEN SPAWN: {} turtles with home compared ({} babies), {} on stepped terrain, {} just below sea level + 4, {} in dim light, {} at sea level + 4",
+                    self.turtles,
+                    self.turtle_babies,
+                    self.turtles_terrain,
+                    self.turtles_edge,
+                    self.turtles_dim,
+                    self.turtles_high
+                );
+            }
         }
     }
 
@@ -123,6 +156,25 @@ impl Coverage {
                 Ok(())
             } else {
                 Err("jungle world-gen fixtures did not compare any panda genes".into())
+            };
+        }
+        if self.turtle_cases > 0 {
+            // 正例要真的生成海龟（含幼年和台阶地形上的）；`y < seaLevel + 4` 边界两侧：差一格
+            // 的正例要有海龟，正好等于的负例和亮度不够的负例必须一只没有。
+            // The positives must spawn turtles (babies and stepped terrain included). On
+            // both sides of `y < seaLevel + 4`: the one-below positive must spawn, while the
+            // exactly-equal and dim negatives must spawn none.
+            let ok = self.turtles > 0
+                && self.turtle_babies > 0
+                && self.turtles_terrain > 0
+                && self.turtles_edge > 0
+                && self.turtles_dim == 0
+                && self.turtles_high == 0
+                && self.simulated == 0;
+            return if ok {
+                Ok(())
+            } else {
+                Err("beach world-gen fixtures did not exercise the turtle spawn rules".into())
             };
         }
         if self.misc_cases > 0 {
@@ -173,6 +225,7 @@ impl Report {
             biome::MUSHROOM_FIELDS | biome::FROZEN_OCEAN
         ));
         self.gen_spawns.panda_cases += usize::from(biome_id == biome::BAMBOO_JUNGLE);
+        self.gen_spawns.turtle_cases += usize::from(biome_id == biome::BEACH);
         let mut level = fixture(case, biome_id);
         let mut ticks = BlockTicks::new();
         let decoration = mc_bamboo_worldgen::random::WorldgenRandom::new(
@@ -197,6 +250,10 @@ impl Report {
                     probability,
                     random: &random,
                     region_random: &region,
+                    // 改坏确认：海平面抬高 8 格，`gen_beach_high` 的负例就会刷出海龟。
+                    // Break check: eight blocks higher and the `gen_beach_high`
+                    // negative starts spawning turtles.
+                    sea_level: case.sea_level + if broken { 8 } else { 0 },
                 },
             )
         };
@@ -247,6 +304,7 @@ impl Report {
             if in_sync {
                 self.gen_spawns.details += 1;
                 self.gen_spawns.record_wild(mob);
+                self.gen_spawns.record_turtle(&case.name, mob);
                 let ours_details = details(entity);
                 self.gen_spawns.pandas_compared += usize::from(kind == MobType::Panda);
                 let ours_detail = finalize_detail(mob);
@@ -285,6 +343,21 @@ impl Report {
 }
 
 impl Coverage {
+    fn record_turtle(&mut self, scene: &str, mob: &Mob) {
+        if mob.mob_type != MobType::Turtle {
+            return;
+        }
+        self.turtles += 1;
+        self.turtle_babies += usize::from(mob.is_baby());
+        match scene {
+            "gen_beach_terrain" => self.turtles_terrain += 1,
+            "gen_beach_edge" => self.turtles_edge += 1,
+            "gen_beach_dim" => self.turtles_dim += 1,
+            "gen_beach_high" => self.turtles_high += 1,
+            _ => {}
+        }
+    }
+
     fn record_wild(&mut self, mob: &Mob) {
         let slot = match mob.mob_type {
             MobType::Rabbit => 0,
@@ -321,6 +394,10 @@ fn finalize_detail(mob: &Mob) -> String {
             mob.panda.main_gene.id(),
             mob.panda.hidden_gene.id()
         ),
+        MobType::Turtle => {
+            let home = mob.turtle.home_pos;
+            format!("turtle|{}|{}|{}", home.x, home.y, home.z)
+        }
         _ => String::new(),
     }
 }

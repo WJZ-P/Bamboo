@@ -345,18 +345,14 @@ pub(crate) fn player_world_fields(
     let supporting = supporting_block(player, &blocks);
     let position = player.position();
     let at = |offset| {
-        let pos = mc_bamboo_blocks::entity::on_pos(position, supporting, offset, |pos| {
-            blocks.state(pos)
-        });
+        let pos =
+            mc_bamboo_blocks::entity::on_pos(position, supporting, offset, |pos| blocks.state(pos));
         (pos.x, pos.y, pos.z)
     };
     view.on_pos = Some(at(ON_POS_OFFSET));
     view.movement_affected_by_pos = Some(at(MOVEMENT_POS_OFFSET));
-    view.is_in_water = crate::player_move::touches_fluid(
-        player,
-        &blocks,
-        mc_bamboo_data::tags::fluid_tags::WATER,
-    );
+    view.is_in_water =
+        crate::player_move::touches_fluid(player, &blocks, mc_bamboo_data::tags::fluid_tags::WATER);
 }
 
 /// 玩家的 `mainSupportingBlockPos`。官方每次接受移动都在 `checkSupportingBlock` 里
@@ -410,12 +406,7 @@ fn entity_world_fields(region: &Region, uid: i32, view: &mut EntityView) {
             entity.position,
             entity.main_supporting_block,
             offset,
-            |pos| {
-                region
-                    .chunks
-                    .block(pos)
-                    .map_or(BlockState::AIR, BlockState)
-            },
+            |pos| region.chunks.block(pos).map_or(BlockState::AIR, BlockState),
         );
         (pos.x, pos.y, pos.z)
     };
@@ -869,7 +860,8 @@ mod tests {
     fn passes(region: &mut Region, id: crate::inbound::PlayerId, predicate: &str) -> bool {
         let tag = mc_bamboo_nbt::parse_snbt(predicate).expect("valid SNBT");
         let origin = region.players[&id].position();
-        test(region, origin, Some(Target::Player(id)), &tag).unwrap_or_else(|_| panic!("unsupported predicate {predicate}"))
+        test(region, origin, Some(Target::Player(id)), &tag)
+            .unwrap_or_else(|_| panic!("unsupported predicate {predicate}"))
     }
 
     #[test]
@@ -882,7 +874,8 @@ mod tests {
         region.players.get_mut(&id).unwrap().on_ground = true;
         let stepping = r#"{type:"entity_properties",entity:"this",predicate:{stepping_on:{block:{blocks:"minecraft:stone"}}}}"#;
         let affected = r#"{type:"entity_properties",entity:"this",predicate:{movement_affected_by:{block:{blocks:"minecraft:stone"}}}}"#;
-        let in_water = r#"{type:"entity_properties",entity:"this",predicate:{flags:{is_in_water:true}}}"#;
+        let in_water =
+            r#"{type:"entity_properties",entity:"this",predicate:{flags:{is_in_water:true}}}"#;
         assert!(passes(&mut region, id, stepping), "standing on stone");
         assert!(passes(&mut region, id, affected), "stone affects movement");
         assert!(!passes(&mut region, id, in_water), "dry");
@@ -893,11 +886,13 @@ mod tests {
     #[test]
     fn looking_at_is_cast_for_a_passenger_player_and_targets_are_followed() {
         let (_, mut region, id) = crate::command::tests::world_with("Kitten", 2);
-        let cow = region.entities.spawn(mc_bamboo_blocks::entity::Entity::cow(Vec3::new(
-            8.5,
-            region.players[&id].position().y,
-            8.5,
-        )));
+        let cow = region
+            .entities
+            .spawn(mc_bamboo_blocks::entity::Entity::cow(Vec3::new(
+                8.5,
+                region.players[&id].position().y,
+                8.5,
+            )));
         // 玩家只出现在牛的 `targeted_entity` 里：嵌套的玩家也要有自己的射线结果。
         // The player only appears as the cow's target: the nested player gets its own ray.
         region.entities.with_mut(cow, |entity| {

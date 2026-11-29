@@ -42,7 +42,9 @@ use mc_bamboo_world::chunk::Chunk;
 
 use super::{
     Region,
-    chunk_content::{BlockEntityParts, DecodedBlockEntity, decode_block_entity, encode_block_entity},
+    chunk_content::{
+        BlockEntityParts, DecodedBlockEntity, decode_block_entity, encode_block_entity,
+    },
 };
 use crate::{
     command_block::CommandBlockData,
@@ -82,8 +84,7 @@ impl BlockEntityParts for RegionCell<'_> {
     fn live_additional(&self, pos: BlockPos) -> Option<Result<Vec<(String, Tag)>, String>> {
         let live = self.region.block_entities.find_dyn(pos)?;
         Some(
-            mc_bamboo_blocks::archive::write_block_entity_additional(live)
-                .map_err(|error| error.0),
+            mc_bamboo_blocks::archive::write_block_entity_additional(live).map_err(|error| error.0),
         )
     }
 
@@ -152,7 +153,9 @@ pub(crate) fn read(region: &Region, pos: BlockPos) -> Result<Tag, CellError> {
 pub(crate) fn write(region: &mut Region, pos: BlockPos, tag: &Tag) -> Result<(), CellError> {
     let name = type_name(region, pos).ok_or(CellError::NotABlockEntity)?;
     let Tag::Compound(entries) = tag else {
-        return Err(CellError::Codec("block entity data must be a compound".to_owned()));
+        return Err(CellError::Codec(
+            "block entity data must be a compound".to_owned(),
+        ));
     };
     let state = BlockState(region.chunks.block(pos).unwrap_or(0));
     let incoming = with_metadata(entries, name, pos);
