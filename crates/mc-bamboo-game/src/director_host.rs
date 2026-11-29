@@ -2544,6 +2544,13 @@ impl DirectorHost {
     fn cancel_compute(&mut self, id: TaskId) {
         if let Some(job) = self.compute_backlog.remove(&id) {
             self.early_replies.push((id, job.cancelled()));
+        } else if self.early_replies.iter().any(|(early, _)| *early == id) {
+            // 回执已经从池子里收出来、暂存着（测试和基准等回执的路径）：池子不记得它了，
+            // 照样记下，`compute_event` 处理这条回执时清掉。
+            // The reply was already taken from the pool and is buffered (the
+            // wait used by tests and benchmarks): the pool has forgotten it, so
+            // remember it here; `compute_event` clears the entry with the reply.
+            self.cancelled_compute.insert(id);
         } else if let Some(pool) = &mut self.pool
             && pool.cancel(id)
         {
