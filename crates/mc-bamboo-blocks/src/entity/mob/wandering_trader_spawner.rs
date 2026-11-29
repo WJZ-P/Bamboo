@@ -13,7 +13,6 @@
 //! with up to two leashed trader llamas, and resets the chance to 25.
 
 use mc_bamboo_core::{BlockPos, Vec3};
-use mc_bamboo_data::tags;
 
 use super::{MobType, leash, natural, spawn, wandering_trader};
 use crate::{
@@ -331,7 +330,8 @@ fn has_enough_space(world: &World, pos: BlockPos) -> bool {
 /// The `#minecraft:without_wandering_trader_spawns` biome tag check.
 fn in_without_trader_biome(world: &World, pos: BlockPos) -> bool {
     let id = world.biome_id(pos);
-    tags::TAG_GROUPS
+    mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .find(|group| group.registry == "minecraft:worldgen/biome")
         .and_then(|group| {

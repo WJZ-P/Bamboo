@@ -354,6 +354,9 @@ impl Behaviour for Rail {
             return;
         }
         if should_be_removed(world, pos, state.get(RAIL_SHAPE)) {
+            // 官方先 `dropResources` 再 `removeBlock`。
+            // Vanilla calls `dropResources` before `removeBlock`.
+            world.drop_resources(state, pos);
             world.remove_block(pos);
         } else {
             neighbor_update(state, world, pos, source);

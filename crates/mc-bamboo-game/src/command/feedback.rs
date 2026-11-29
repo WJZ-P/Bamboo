@@ -88,7 +88,36 @@ fn redden(message: &Component) -> Component {
     Component::text("").color(Color::Red).extra(message.clone())
 }
 
+thread_local! {
+    /// 官方 `CommandSourceStack.silent`（`withSuppressedOutput`）：函数里的命令不发成功
+    /// 和失败反馈。
+    ///
+    /// Official `CommandSourceStack.silent` (`withSuppressedOutput`): commands inside a
+    /// function send neither success nor failure feedback.
+    static SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 当前来源是不是静默的。
+///
+/// Whether the current source is silent.
+pub(crate) fn is_silent() -> bool {
+    SILENT.with(std::cell::Cell::get)
+}
+
+/// 在一次回调期间把来源设成静默或者不静默，结束时恢复。
+///
+/// Make the source silent or not for one callback and restore it afterwards.
+pub(crate) fn with_silence<T>(silent: bool, f: impl FnOnce() -> T) -> T {
+    let before = SILENT.with(|cell| cell.replace(silent));
+    let result = f();
+    SILENT.with(|cell| cell.set(before));
+    result
+}
+
 pub(crate) fn report(region: &mut Region, id: PlayerId, input: &str, failure: &CommandFail) {
+    if is_silent() {
+        return;
+    }
     let message = redden(&failure.message);
     send_system(region, id, &message);
     // 官方只要 `getInput() != null` 就发第二行，空命令也画 `here`。
@@ -101,14 +130,14 @@ pub(crate) fn report(region: &mut Region, id: PlayerId, input: &str, failure: &C
 }
 
 /// 官方 `Commands.finishParsing` 的第二行：灰色已输入部分可点击补全，剩下的红下划线。
-/// 组件结构照官方：灰色可点击的空根，依次挂上 `...`（光标超过 10 时的
-/// `CommonComponents.ELLIPSIS`）、光标前最多 10 个字符、剩下的红下划线部分和 `here`。
+/// 结构照官方：空的灰色父组件带点击，省略号、已输入的那一截、剩下的部分和 `here` 依次是
+/// 它的子组件，空字符串不追加（`MutableComponent.append(String)`）。
 ///
 /// The second line from official `Commands.finishParsing`: the grey consumed text suggests
-/// the command, and the remainder is red and underlined. The structure follows vanilla:
-/// an empty grey clickable root with `...` (`CommonComponents.ELLIPSIS`, past 10
-/// characters), up to 10 characters before the cursor, the red underlined rest and `here`
-/// appended in turn.
+/// the command, and the remainder is red and underlined. The structure is official: an
+/// empty grey parent with the click whose children are the ellipsis, the consumed slice,
+/// the rest and `here` in order, empty strings not appended
+/// (`MutableComponent.append(String)`).
 fn context_line(input: &str, cursor: usize) -> Component {
     let chars: Vec<char> = input.chars().collect();
     let cursor = cursor.min(chars.len());
@@ -190,6 +219,9 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
 /// Official `sendSuccess`. When `broadcast` is set, other ops receive a grey italic
 /// `chat.type.admin` line.
 pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component, broadcast: bool) {
+    if is_silent() {
+        return;
+    }
     let console = console::is_console(source);
     // 官方 `CommandSourceStack.sendSuccess` 的两道门：
     //   shouldSendSystemMessage = source.acceptsSuccess() && !silent
@@ -280,4 +312,58 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
             }
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_protocol::text::{Color, Component};
+
+    use super::context_line;
+
+    fn here() -> Component {
+        Component::translate("command.context.here", [])
+            .color(Color::Red)
+            .italic()
+    }
+
+    /// 官方 `Commands.finishParsing`：一个空的灰色父组件带补全点击，省略号、已输入的那一截、
+    /// 剩下的红下划线部分和 `here` 依次是它的子组件；空字符串不追加
+    /// （`MutableComponent.append(String)`）。
+    ///
+    /// Official `Commands.finishParsing`: an empty grey parent with the suggest click
+    /// whose children are the ellipsis, the consumed slice, the red underlined rest and
+    /// `here`, in order; empty strings are not appended (`MutableComponent.append(String)`).
+    #[test]
+    fn the_context_line_has_the_official_structure() {
+        let parent = |input: &str| {
+            Component::text("")
+                .color(Color::Gray)
+                .suggest_command(&format!("/{input}"))
+        };
+        let rest = |text: &str| Component::text(text).color(Color::Red).underlined();
+        let long = "scoreboard players set #a x abc";
+        assert_eq!(
+            context_line(long, 28),
+            parent(long)
+                .extra(Component::text("..."))
+                .extra(Component::text(" set #a x "))
+                .extra(rest("abc"))
+                .extra(here())
+        );
+        assert_eq!(
+            context_line("foo bar", 4),
+            parent("foo bar")
+                .extra(Component::text("foo "))
+                .extra(rest("bar"))
+                .extra(here())
+        );
+        assert_eq!(
+            context_line("foo", 0),
+            parent("foo").extra(rest("foo")).extra(here())
+        );
+        assert_eq!(
+            context_line("foo", 3),
+            parent("foo").extra(Component::text("foo")).extra(here())
+        );
+    }
 }

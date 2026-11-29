@@ -439,11 +439,14 @@ pub trait LevelView {
         None
     }
 
-    /// 已加载的物品修饰器；同一个注册项在一次求值中应返回同一个 Arc。
+    /// 已加载的物品修饰器；同一个注册项在一次求值中应返回同一个 Arc。缺省读数据包的
+    /// 覆盖层（官方没有内置的修饰器）。
     ///
-    /// A loaded item modifier; return the same Arc for a registry entry throughout evaluation.
-    fn item_modifier(&self, _name: &str) -> Option<std::sync::Arc<crate::LootFunction>> {
-        None
+    /// A loaded item modifier; return the same Arc for a registry entry throughout
+    /// evaluation. The default reads the data pack overlay (the official data has no
+    /// built-in modifiers).
+    fn item_modifier(&self, name: &str) -> Option<std::sync::Arc<crate::LootFunction>> {
+        crate::overlay::item_modifier(name)
     }
 
     /// 返回命令存储中的 NBT；调用方没有提供存储服务时返回 None。

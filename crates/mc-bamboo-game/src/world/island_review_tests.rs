@@ -13,7 +13,10 @@ use super::{
     island_split_tests::with_stack,
     tests::Harness,
 };
-use crate::island_partition::{SectionPos, TopologyOp};
+use crate::{
+    inbound::PlayerId,
+    island_partition::{SectionPos, TopologyOp},
+};
 
 /// 世界线程复查名单时拒绝的进服：断开原因发完以后，家岛的出站链路表里不留这名玩家的
 /// 链路。以前这条关掉的链路一直留在表里（他不是岛上的玩家，`Leave` 到了也没人删），每被
@@ -92,24 +95,20 @@ fn a_thread_without_the_shared_pool_builds_its_entity_workers_once() {
 }
 
 /// 关服时还有一条照做不了的拆分排着（玩家的视野跨着切口，拆分一直推迟）：卷进去的岛
-/// 仍然要收回、存下全部区块。现在宿主扣着这些岛的信，关服的收回信没人收，它们上面
+/// 仍然要收回、存下全部区块。以前宿主一直扣着这些岛的信，关服的收回信没人收，它们上面
 /// 上次匀速存盘以后的改动丢了。
 ///
-/// 修法在 `director_host.rs` / `World::shut_down`（别的队员在改，这里只留复现）：关服时
-/// 还排着的拆合要么强制照做（玩家马上都被踢，视野和配对不用再守），要么让关服的收回信
-/// 按 Director 记的归属（区块实际所在的岛）投、并且不再扣信。
+/// 现在关服时不再扣信，收回信改投给真拿着盒子的岛
+/// （`DirectorHost::repost_shutdown_reclaims`）。
 ///
 /// Shutdown with a split still queued that cannot be applied (a player's view
 /// straddles the cut, so it keeps being postponed): the islands it names must
-/// still be reclaimed and saved in full. Today the host keeps holding their
-/// mail, nobody takes the shutdown reclaims, and their changes since the last
-/// paced save are lost. The fix belongs in `director_host.rs` /
-/// `World::shut_down` (being changed by others; this only reproduces it):
-/// either force the queued changes at shutdown (every player is about to be
-/// kicked, so views and pairings need no protection), or post the shutdown
-/// reclaims by the Director's recorded owner and stop holding mail.
+/// still be reclaimed and saved in full. The host used to keep holding their
+/// mail, nobody took the shutdown reclaims, and their changes since the last
+/// paced save were lost. Now no mail is held at shutdown and the reclaims are
+/// reposted to the islands that really hold the boxes
+/// (`DirectorHost::repost_shutdown_reclaims`).
 #[test]
-#[ignore = "known bug, see the review report: shutdown skips islands held by a deferred split"]
 fn shutdown_with_a_deferred_split_still_saves_every_chunk() {
     fn run(deferred_split: bool) -> Option<u32> {
         let root = std::env::temp_dir().join(format!(
@@ -162,30 +161,26 @@ fn shutdown_with_a_deferred_split_still_saves_every_chunk() {
 }
 
 /// 岛卡死期间投给它、它没取走的盒子，又因为票撤了被要求收回（交付信和收回信都还在主控
-/// 的邮筒里）：判死以后这个区块不能变成没人管的孤儿。现在判死把它当成「在死岛手里」，
+/// 的邮筒里）：判死以后这个区块不能变成没人管的孤儿。以前判死把它当成「在死岛手里」，
 /// 删掉 Director 的记录和收回信，却留下交付信；同编号的新岛建出来以后把这个盒子收进
 /// `Region`，Director 里没有它的记录，从此不收回、不存盘，一直按当时的档位 tick。
 ///
-/// 修法在 `world/island_death.rs` 的 `chunks_of_dead` 和 `director_host.rs` 的
-/// `lose_chunks` / `posted_reclaims`（别的队员在改，这里只留复现）：邮筒里交付信还没取走
-/// 的位置不算死岛拿着的（盒子在主控手里），交付信和收回信都留着，同编号的新岛收信时
-/// 把盒子原样退回（`return_pending_deliveries`），和平常「盒子还没交付就要收回」一样。
+/// 现在邮筒里交付信还没取走的位置不算死岛拿着的（盒子在主控手里，
+/// `World::chunks_of_dead`）：交付信和收回信都留着，同编号的新岛收信时把盒子
+/// 原样退回（`return_pending_deliveries`），和平常「盒子还没交付就要收回」一样。
 ///
 /// A box posted to an island while it was stuck and never taken, then asked
 /// back because its ticket went away (both the delivery and the reclaim are
 /// still in the master's postbox): after the death this chunk must not become
-/// an orphan. Today the verdict treats it as held by the dead island, removes
-/// the Director's record and the reclaim, but keeps the delivery; the new
-/// island with the same id then takes the box into its `Region` with no
-/// record in the Director, so it is never reclaimed or saved and keeps
-/// ticking at its old level. The fix belongs in `chunks_of_dead`
-/// (`world/island_death.rs`) and `lose_chunks` / `posted_reclaims`
-/// (`director_host.rs`), which others are changing; this only reproduces it:
-/// a position whose delivery is still posted is not in the dead island's
-/// hands, so both letters should stay and the new island hands the box back
+/// an orphan. The verdict used to treat it as held by the dead island, remove
+/// the Director's record and the reclaim, but keep the delivery; the new
+/// island with the same id then took the box into its `Region` with no
+/// record in the Director, so it was never reclaimed or saved and kept
+/// ticking at its old level. Now a position whose delivery is still posted is
+/// not in the dead island's hands (`World::chunks_of_dead`): both
+/// letters stay and the new island hands the box back
 /// (`return_pending_deliveries`) like any box reclaimed before delivery.
 #[test]
-#[ignore = "known bug, see the review report: a posted box becomes an orphan chunk after an island death"]
 fn a_box_still_posted_to_a_dead_island_does_not_become_an_orphan_chunk() {
     bounded(|| {
         let mut scene = scene(331, 4);
@@ -294,5 +289,272 @@ fn a_box_still_posted_to_a_dead_island_does_not_become_an_orphan_chunk() {
             "区块 {extra:?} 加载在岛 {holder:?} 上，Director 记的归属却是 {owner:?}"
         );
         scene.server.world.release_stalls_for_test();
+    });
+}
+
+/// 一条拆分一直推迟（切口切过一名玩家的跟踪范围），后面排着的、和它无关的拆合不能跟着
+/// 一直不做：它们卷进去的岛被扣信，交付不了区块，那里的玩家走到新地方也收不到区块。
+/// 以前 `settle_islands` 碰到推迟的拆分就 `break`，后面的拆合全停；现在只挡这条拆分
+/// 卷进去的两个岛，和「岛不在主控手里」时一样。
+///
+/// A split that keeps being postponed (its cut runs through a player's
+/// tracked range) must not hold up unrelated changes queued behind it: the
+/// islands those name have their mail held, so no chunk reaches them and
+/// their players walking somewhere new get nothing. `settle_islands` used to
+/// `break` at the postponed split and stop every later change; now it only
+/// blocks the two islands the split names, as when an island is away.
+#[test]
+fn a_postponed_split_does_not_hold_up_unrelated_islands() {
+    with_stack(|| {
+        use super::island_crossing_tests::first_of;
+        let mut scene = super::island_split_tests::set_up(33, Harness::new_islands(2, 0));
+        let (a, b, c) = (
+            first_of(&scene, 0),
+            first_of(&scene, 1),
+            first_of(&scene, 2),
+        );
+        let island = |scene: &super::island_split_tests::Scene, id| {
+            scene
+                .server
+                .world
+                .islands
+                .island_of_player(id)
+                .expect("在岛上")
+        };
+        let (ia, ib, ic) = (
+            island(&scene, a.id),
+            island(&scene, b.id),
+            island(&scene, c.id),
+        );
+        assert!(ia != ib && ib != ic && ia != ic, "三人在三个岛上");
+        let world = &mut scene.server.world;
+        // 只拆 a 所在的那个 section：视距 2 的跟踪范围横跨五个区块，一定跨着切口，
+        // 每次照做都推迟。
+        // Split off only a's section: the five-chunk tracked range of view
+        // distance 2 always crosses the cut, so every replay postpones it.
+        world
+            .master
+            .host
+            .queue_topology_for_test(vec![TopologyOp::Split {
+                from: ia,
+                to: 91,
+                sections: BTreeSet::from([SectionPos::of(scene.centers[0])]),
+            }]);
+        // 排在它后面：分区器把 b、c 的岛并起来。
+        // Behind it: the partitioner merges b's and c's islands.
+        let (into, from) = (ib.min(ic), ib.max(ic));
+        let partition = world.master.host.partition_mut().expect("多岛开着");
+        assert!(partition.force_merge(into, from));
+        world.master.host.take_partition_ops();
+        // b 往东走三个区块：视野边上要新交付一列区块。
+        // b walks three chunks east: a new column of chunks must be delivered
+        // at the edge of the view.
+        let region = &mut world.islands.get_mut(ib).expect("在表里").region;
+        let start = region.players[&b.id].position();
+        let target = start.add(mc_bamboo_core::Vec3::new(48.0, 0.0, 0.0));
+        crate::player_move::place_player(region, b.id, target);
+        let fresh = ChunkPos::new((target.x as i32 >> 4) + 2, target.z as i32 >> 4);
+        for _ in 0..20 {
+            scene.server.tick();
+            for (_, client) in &scene.clients {
+                for _ in 0..super::tests::frames_with_id(
+                    &client.take_frames(),
+                    mc_bamboo_data::packets::play::clientbound::CHUNK_BATCH_FINISHED,
+                )
+                .len()
+                {
+                    scene.server.acknowledge_batch(client, 64.0);
+                }
+            }
+        }
+        assert!(
+            scene.server.world.master.host.has_topology(),
+            "a 的拆分还推迟着"
+        );
+        let ib = island(&scene, b.id);
+        let delivered = scene
+            .server
+            .world
+            .islands
+            .get(ib)
+            .expect("在表里")
+            .region
+            .chunks
+            .is_loaded(fresh);
+        assert!(delivered, "b 走到的新地方交付了区块 {fresh:?}");
+        assert_eq!(ib, island(&scene, c.id), "b、c 的岛并起来了");
+        scene.server.world.assert_island_invariants();
+    });
+}
+
+/// 两组玩家并成一个岛以后，分区器又把它拆开，可是照做要推迟：一组的玩家骑上了停在另一组
+/// 区块上的船，骑乘树跨着切口（`split_ready`）。拆分已经排进队列、还没照做。返回场景、
+/// 骑手那一组的岛编号、骑手和船那一组的组号。
+///
+/// Two groups merged into one island, then split again by the partitioner,
+/// with the replay postponed: a player of one group boarded a boat on the
+/// other group's chunk, so the riding tree straddles the cut (`split_ready`).
+/// The split is queued, not applied. Returns the scene, the id of the
+/// rider's island, the rider and the boat's group.
+fn queue_a_postponed_partitioner_split(
+    server: Harness,
+) -> (super::island_split_tests::Scene, u32, PlayerId, usize) {
+    use super::{
+        island_crossing_tests::first_of,
+        island_split_tests::{at, region_of_player, set_up},
+    };
+    let mut scene = set_up(6, server);
+    let world = &mut scene.server.world;
+    let partition = world.master.host.partition_mut().expect("多岛");
+    let ids = partition.island_ids();
+    let group_of = |island| {
+        scene
+            .centers
+            .iter()
+            .position(|&center| partition.island_of_chunk(center) == Some(island))
+            .expect("每个岛有一组")
+    };
+    let (rider_group, vehicle_group) = (group_of(ids[0]), group_of(ids[1]));
+    let world = &mut scene.server.world;
+    let partition = world.master.host.partition_mut().expect("多岛");
+    assert!(partition.force_merge(ids[0], ids[1]));
+    world.master.host.take_partition_ops();
+    world.settle_islands();
+    assert!(!world.master.host.has_topology(), "合并照做了");
+    let rider = first_of(&scene, rider_group);
+    let spot = at(scene.centers[vehicle_group], 8, -60, 8);
+    let world = &mut scene.server.world;
+    let region = region_of_player(world, rider.id);
+    let boat = region
+        .entities
+        .spawn(mc_bamboo_blocks::entity::Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            mc_bamboo_core::Vec3::new(
+                f64::from(spot.x) + 0.5,
+                f64::from(spot.y),
+                f64::from(spot.z) + 0.5,
+            ),
+        ));
+    crate::riding::mount(region, rider.id, boat);
+    assert_eq!(
+        region.players[&rider.id].riding.vehicle,
+        Some(boat),
+        "上了船"
+    );
+    let partition = world.master.host.partition_mut().expect("多岛");
+    assert!(!partition.force_split(ids[0]).is_empty(), "分区器拆开了");
+    world.master.host.take_partition_ops();
+    (scene, ids[0], rider.id, vehicle_group)
+}
+
+/// 分区器定下的拆分推迟着的时候，要拆走那一组里的玩家不能先被单独搬到新编号的岛上：
+/// 那一组的区块还在原来的岛上，他跟踪着的区块就成了别的岛的区块，那里的方块更新只发给
+/// 原来那个岛的玩家，他永久漏包（`split_ready` 推迟拆分要防的正是这个）。他们留在原来的
+/// 岛上（跟踪的区块都在自己的岛上，方块更新照常收），拆分真正照做时才跟区块一起走。以前
+/// `relocate_players` 只看分区器说他脚下归哪个岛，新编号的岛不在就建一个空岛先把他搬过去。
+///
+/// While a split the partitioner decided is postponed, a player of the group
+/// to be moved must not be carried to the new id's island on their own: that
+/// group's chunks are still on the old island, so the chunks they track
+/// would belong to another island, block updates there reach only the old
+/// island's players, and they would miss them for good (exactly what
+/// `split_ready`'s postponement guards against). They stay on the old island
+/// (every tracked chunk on their own island, block updates as usual) and go
+/// with the chunks only when the split is really applied. `relocate_players`
+/// used to look only at the partitioner's island under their feet and build
+/// an empty island for the new id to move them into first.
+#[test]
+fn a_postponed_split_does_not_move_its_players_ahead_of_their_chunks() {
+    with_stack(|| {
+        let (mut scene, home, rider, moving_group) =
+            queue_a_postponed_partitioner_split(Harness::new_islands(2, 1));
+        let world = &mut scene.server.world;
+        world.settle_islands();
+        assert!(world.master.host.has_topology(), "拆分推迟了，还排着");
+        world.assert_island_invariants();
+        let movers: Vec<PlayerId> = scene
+            .clients
+            .iter()
+            .filter(|(group, _)| *group == moving_group)
+            .map(|(_, client)| client.id)
+            .collect();
+        for &id in &movers {
+            assert_eq!(
+                scene.server.world.islands.island_of_player(id),
+                Some(home),
+                "推迟期间 {id:?} 留在原来的岛上"
+            );
+        }
+        // 骑手下船（原地，不挪位置）：骑乘树不再跨切口，下一次照做就拆，人跟着区块走。
+        // The rider gets off where they are: the tree no longer straddles the
+        // cut, the next replay splits, and the players go with the chunks.
+        let world = &mut scene.server.world;
+        let region = super::island_split_tests::region_of_player(world, rider);
+        crate::riding::remove_vehicle(region, rider);
+        world.settle_islands();
+        assert!(!world.master.host.has_topology(), "拆分照做了");
+        world.assert_island_invariants();
+        for &id in &movers {
+            let island = world.islands.island_of_player(id).expect("在岛上");
+            assert_ne!(island, home, "{id:?} 跟着拆分走了");
+            let at = world.islands.get(island).expect("在表里").region.players[&id].chunk_pos();
+            assert_eq!(
+                world.islands.island_of_chunk(at),
+                Some(island),
+                "{id:?} 和脚下的区块在同一个岛上"
+            );
+        }
+    });
+}
+
+/// 分区器自己定下、照做时推迟的拆分还排着的时候关服：分区器已经把要拆走那一组的区块算到
+/// 新编号名下，关服的收回信按它投到新编号，盒子却还在原来的岛上。收回信要改投给真拿着
+/// 盒子的岛（`repost_shutdown_reclaims`），那一组上次存盘以后的改动才存得下来；只是不再扣信
+/// 的话，新编号建出一个空岛收信，盒子一直没人收回。
+///
+/// Shutdown while a split the partitioner decided itself is still queued
+/// because applying it is postponed: the partitioner already counts the group
+/// to be moved under the new id, so the shutdown reclaims are posted to that
+/// id while the boxes are still on the old island. They must be reposted to
+/// the island that really holds the boxes (`repost_shutdown_reclaims`) for
+/// that group's changes since the last save to be written; merely not holding
+/// mail creates an empty island for the new id, and the boxes are never
+/// reclaimed.
+#[test]
+fn shutdown_with_a_postponed_partitioner_split_saves_the_side_to_be_moved() {
+    with_stack(|| {
+        use super::island_split_tests::{at, region_at};
+        let root = std::env::temp_dir().join(format!(
+            "bamboo-review-postponed-split-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let centers;
+        {
+            let (mut scene, ..) =
+                queue_a_postponed_partitioner_split(Harness::new_islands_with_save(2, &root, 1));
+            centers = scene.centers.clone();
+            let world = &mut scene.server.world;
+            world.settle_islands();
+            assert!(world.master.host.has_topology(), "拆分推迟了，还排着");
+            for &center in &centers {
+                let pos = at(center, 4, -60, 4);
+                let region = region_at(world, center);
+                region
+                    .chunks
+                    .set_block(pos, mc_bamboo_data::blocks::GOLD_BLOCK);
+                region.touch(pos);
+                region.chunks.finish_light_updates();
+            }
+            scene.server.shut_down();
+        }
+        for &center in &centers {
+            assert_eq!(
+                block_on_disk(&root, at(center, 4, -60, 4)),
+                Some(mc_bamboo_data::blocks::GOLD_BLOCK),
+                "{center:?} 的改动存下来了"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     });
 }

@@ -164,35 +164,7 @@ fn components_at(server: &mut Harness) -> (Option<Component>, Option<ResolvableP
 /// First run: a player places the named item on the ground, then the server shuts down.
 fn place_and_save(root: &std::path::Path, case: &Case, failures: &mut Vec<String>) {
     let mut server = Harness::new_loaded_with_save(2, root);
-    server.ensure_loaded(&[CHUNK]);
-    let client = server.join_and_settle("Kitten");
-    server
-        .region()
-        .players
-        .get_mut(&client.id)
-        .expect("the player is in the world")
-        .game_mode = GameMode::Creative;
-    server.request(
-        &client,
-        PlayRequest::SetCreativeModeSlot {
-            slot: 36,
-            stack: named_stack(case),
-        },
-    );
-    server.request(
-        &client,
-        PlayRequest::UseItemOn {
-            hand: Hand::Main,
-            pos: GROUND,
-            face: Direction::Up,
-            cursor: (0.5, 1.0, 0.5),
-            inside: false,
-            world_border_hit: false,
-            sequence: 1,
-        },
-    );
-    server.tick();
-    server.tick();
+    place(&mut server, named_stack(case), false);
     let placed = server
         .region()
         .chunks
@@ -211,6 +183,42 @@ fn place_and_save(root: &std::path::Path, case: &Case, failures: &mut Vec<String
     server.region().touch(AT);
     server.tick();
     server.shut_down();
+}
+
+/// 创造模式的玩家（`op` 时权限 4，能放游戏管理方块）手持 `stack` 点地面放下。
+///
+/// A creative player (permission level 4 when `op`, so game master blocks can be
+/// placed) places `stack` on the ground.
+fn place(server: &mut Harness, stack: ItemStack, op: bool) {
+    server.ensure_loaded(&[CHUNK]);
+    let client = server.join_and_settle("Kitten");
+    let player = server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .expect("the player is in the world");
+    player.game_mode = GameMode::Creative;
+    if op {
+        player.permission_level = 4;
+    }
+    server.request(
+        &client,
+        PlayRequest::SetCreativeModeSlot { slot: 36, stack },
+    );
+    server.request(
+        &client,
+        PlayRequest::UseItemOn {
+            hand: Hand::Main,
+            pos: GROUND,
+            face: Direction::Up,
+            cursor: (0.5, 1.0, 0.5),
+            inside: false,
+            world_border_hit: false,
+            sequence: 1,
+        },
+    );
+    server.tick();
+    server.tick();
 }
 
 /// 拿镐子、不挡掉落的玩家把这一格挖掉，返回掉下来的物品。和 `interaction::mining` 的
@@ -318,4 +326,166 @@ fn named_blocks_keep_their_name_across_a_save_and_load() {
         reload_and_break(&tmp.0, case, &mut failures);
     }
     assert!(failures.is_empty(), "names lost:\n{}", failures.join("\n"));
+}
+
+/// 有权限的玩家放下带名字的命令方块：名字进方块实体（官方
+/// `CommandBlockEntity.applyImplicitComponents`），存盘读盘后还在。
+///
+/// An operator places a named command block: the name goes onto the block entity
+/// (vanilla `CommandBlockEntity.applyImplicitComponents`) and survives a save and load.
+#[test]
+fn a_placed_command_block_keeps_its_name_across_a_save_and_load() {
+    let case = Case {
+        item: items::COMMAND_BLOCK,
+        drop_keeps_name: false,
+    };
+    let tmp = D6TempDir::new("named-command-block");
+    std::fs::create_dir_all(&tmp.0).expect("temp world dir");
+    mc_bamboo_storage::world_dir::WorldDir::new(&tmp.0)
+        .create_layout()
+        .expect("world layout");
+    {
+        let mut server = Harness::new_loaded_with_save(2, &tmp.0);
+        place(&mut server, named_stack(&case), true);
+        assert_eq!(
+            server.region().chunks.block(AT).and_then(block_id_of_state),
+            items::ITEMS[case.item as usize]
+                .block
+                .map(|block| block as usize),
+            "the command block is placed"
+        );
+        assert_eq!(
+            components_at(&mut server).0,
+            Some(name_of(case.item)),
+            "the name is on the block entity right after placing"
+        );
+        server.region().touch(AT);
+        server.tick();
+        server.shut_down();
+    }
+    let mut server = Harness::new_loaded_with_save(2, &tmp.0);
+    server.ensure_loaded(&[CHUNK]);
+    server.tick();
+    assert_eq!(
+        components_at(&mut server).0,
+        Some(name_of(case.item)),
+        "the name is back after the load"
+    );
+    server.shut_down();
+}
+
+/// 熔炉一类和酿造台放下时把物品 `container` 组件里的东西抄进格子（官方
+/// `BaseContainerBlockEntity.applyImplicitComponents` 的 `copyInto`），存盘读盘后还在。
+///
+/// Furnaces and brewing stands copy the item's `container` component into their slots
+/// when placed (the `copyInto` in vanilla `BaseContainerBlockEntity.applyImplicitComponents`)
+/// and keep them across a save and load.
+#[test]
+fn placed_furnaces_and_brewing_stands_take_the_item_contents() {
+    use mc_bamboo_protocol::components::stack::ItemStackTemplate;
+
+    let template = |item: i32, count: i32| {
+        Some(ItemStackTemplate {
+            item,
+            count,
+            components: ComponentPatch::new(),
+        })
+    };
+    let cases = [
+        (
+            items::FURNACE,
+            vec![
+                template(items::RAW_IRON, 4),
+                None,
+                template(items::IRON_INGOT, 5),
+            ],
+        ),
+        (
+            items::SMOKER,
+            vec![
+                template(items::RAW_IRON, 4),
+                None,
+                template(items::IRON_INGOT, 5),
+            ],
+        ),
+        (
+            items::BLAST_FURNACE,
+            vec![
+                template(items::RAW_IRON, 4),
+                None,
+                template(items::IRON_INGOT, 5),
+            ],
+        ),
+        (
+            items::BREWING_STAND,
+            vec![
+                template(items::GLASS_BOTTLE, 1),
+                None,
+                None,
+                template(items::NETHER_WART, 2),
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (item, contents) in cases {
+        let label = item_name(item);
+        let want: Vec<ItemStack> = contents
+            .iter()
+            .map(|slot| {
+                slot.as_ref()
+                    .map_or_else(ItemStack::empty, |t| ItemStack::new(t.item, t.count))
+            })
+            .collect();
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::CONTAINER,
+            PatchEntry::Set(ComponentValue::Container(contents)),
+        );
+        let (added, removed) = patch.to_opaque();
+        let stack = ItemStack {
+            item,
+            count: 1,
+            bundle_selected: None,
+            added,
+            removed,
+        };
+        let tmp = D6TempDir::new(&format!("contents-{item}"));
+        std::fs::create_dir_all(&tmp.0).expect("temp world dir");
+        mc_bamboo_storage::world_dir::WorldDir::new(&tmp.0)
+            .create_layout()
+            .expect("world layout");
+        let slots_at = |server: &mut Harness| {
+            let mut found = None;
+            server.region().block_entities.visit(|pos, entity| {
+                if pos == AT {
+                    found = mc_bamboo_blocks::entity_container_items(entity);
+                }
+            });
+            found.map(|slots| slots.into_iter().take(want.len()).collect::<Vec<_>>())
+        };
+        {
+            let mut server = Harness::new_loaded_with_save(2, &tmp.0);
+            place(&mut server, stack, false);
+            let placed = slots_at(&mut server);
+            if placed.as_ref() != Some(&want) {
+                failures.push(format!("{label}: after placing {placed:?}, want {want:?}"));
+            }
+            server.region().touch(AT);
+            server.tick();
+            server.shut_down();
+        }
+        let mut server = Harness::new_loaded_with_save(2, &tmp.0);
+        server.ensure_loaded(&[CHUNK]);
+        server.tick();
+        let back = slots_at(&mut server);
+        if back.as_ref() != Some(&want) {
+            failures.push(format!("{label}: after the load {back:?}, want {want:?}"));
+        }
+        server.shut_down();
+    }
+    assert!(
+        failures.is_empty(),
+        "contents lost:\n{}",
+        failures.join("\n")
+    );
 }

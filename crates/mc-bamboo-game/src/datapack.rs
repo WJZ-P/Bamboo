@@ -1,0 +1,672 @@
+//! 数据包在游戏里的那一半：一代数据（[`DataGeneration`]）、后台加载、刻首换代、函数阶段。
+//!
+//! 设计见 `docs/datapack-design.md`。发现包、读文件、编译函数都在后台线程做，世界线程只
+//! 在刻首收结果、换一次指针。
+//!
+//! The game half of data packs: one generation of data ([`DataGeneration`]), background
+//! loading, the swap at the start of a tick, and the function phase.
+//!
+//! See `docs/datapack-design.md`. Discovering packs, reading files and compiling
+//! functions happen on a background thread; the world thread only receives the result at
+//! the start of a tick and swaps one pointer.
+
+pub(crate) mod exec;
+pub(crate) mod library;
+pub(crate) mod schedule;
+mod table_overrides;
+mod tag_overrides;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        mpsc::{Receiver, TryRecvError},
+    },
+};
+
+use mc_bamboo_datapack::{PackConfig, Repository, ResourceManager};
+use mc_bamboo_protocol::text::Component;
+use tracing::{info, warn};
+
+use crate::{
+    command::{console, feedback},
+    global::Global,
+    global_port::GlobalPort,
+    region::Region,
+};
+
+use self::{
+    exec::{Bound, Callback},
+    library::{Function, FunctionLibrary},
+};
+
+/// 一次加载的全部结果。建好以后不再改，换代就是换这个 `Arc`。
+///
+/// Everything one load produces. It never changes once built; swapping generations is
+/// swapping this `Arc`.
+#[derive(Default)]
+pub(crate) struct DataGeneration {
+    /// 每换一代加一。
+    ///
+    /// Incremented with every generation.
+    pub id: u64,
+    pub functions: FunctionLibrary,
+    /// 数据包覆盖以后的整张标签表；没有包动标签时是 `None`（用内置的）。换代时由
+    /// [`PackState`] 交给 `mc_bamboo_data::install_tags` 预编译成位集并生效。
+    ///
+    /// The whole tag table after data pack overrides; `None` when no pack touches a tag
+    /// (the built-in one is used). At a swap [`PackState`] hands it to
+    /// `mc_bamboo_data::install_tags`, which precompiles the bitsets and puts them in
+    /// effect.
+    pub tags: Option<mc_bamboo_data::tag_set::TagTable>,
+    /// 数据包里的战利品表、谓词、物品修饰器的原文；换代时交给 `mc_bamboo_loot::overlay`。
+    ///
+    /// The raw loot tables, predicates and item modifiers of the data packs; a swap hands
+    /// them to `mc_bamboo_loot::overlay`.
+    pub tables: mc_bamboo_loot::overlay::Overlay,
+}
+
+/// 主控发给岛的一批到期计划事件。
+///
+/// One batch of due scheduled events the master hands to an island.
+#[derive(Clone)]
+pub(crate) struct DueBatch {
+    /// 批次号，合岛时去重用。
+    ///
+    /// The batch number, to drop duplicates when islands merge.
+    pub(crate) seq: u64,
+    pub(crate) functions: Arc<[Arc<Function>]>,
+}
+
+/// 官方 `function-permission-level` 的缺省值（`LevelBasedPermissionSet.GAMEMASTER`）。
+///
+/// The default of official `function-permission-level`
+/// (`LevelBasedPermissionSet.GAMEMASTER`).
+pub(crate) const DEFAULT_FUNCTION_PERMISSION: u8 = mc_bamboo_command::permission::GAMEMASTERS;
+
+/// 后台加载交回来的东西。
+///
+/// What a background load hands back.
+struct Loaded {
+    repository: Repository,
+    selected: Vec<String>,
+    data: DataGeneration,
+}
+
+struct Pending {
+    receiver: Receiver<Loaded>,
+    /// 发起重载的来源；加载线程没交回结果就退出时给它发 `commands.reload.failure`。
+    ///
+    /// The source that asked for the reload; it gets `commands.reload.failure` when the
+    /// loader thread exits without a result.
+    source: Bound,
+}
+
+/// 数据包的可变状态，放在 `Global` 里，只有主控动。
+///
+/// The mutable data pack state. It lives in `Global` and only the master touches it.
+pub(crate) struct PackState {
+    pub repository: Repository,
+    pub data: Arc<DataGeneration>,
+    /// 官方 `ServerFunctionManager.postReload`：换代后第一刻要跑 `#minecraft:load`。
+    ///
+    /// Official `ServerFunctionManager.postReload`: the first tick after a swap runs
+    /// `#minecraft:load`.
+    pub post_reload: bool,
+    pub function_permission: u8,
+    pub schedule: schedule::TimerQueue,
+    /// 现在生效的那张数据包标签表（`None` 是内置的）。
+    ///
+    /// The data pack tag table in effect (`None` is the built-in one).
+    tags: Option<mc_bamboo_data::tag_set::TagTable>,
+    /// 换代改了标签：`World` 要给所有在线玩家重发 `update_tags`（官方
+    /// `PlayerList.reloadResources`），发完清掉。
+    ///
+    /// A swap changed the tags: `World` must resend `update_tags` to every player online
+    /// (official `PlayerList.reloadResources`) and then clears this.
+    pub tags_changed: bool,
+    /// 现在生效的战利品表 / 谓词 / 物品修饰器覆盖层。
+    ///
+    /// The loot table / predicate / item modifier overlay in effect.
+    tables: mc_bamboo_loot::overlay::Overlay,
+    pending: Option<Pending>,
+    /// `/datapack enable|disable` 要求的、还没换进来的选中表。连着敲两条时第二条要在
+    /// 第一条的结果上改（官方是同步的，天然如此）。
+    ///
+    /// The selection `/datapack enable|disable` asked for that has not been swapped in
+    /// yet. A second command must build on the first one's result (the official code is
+    /// synchronous, so it does by nature).
+    target: Option<Vec<String>>,
+    /// 加载期间又来了一次重载：这一次跑完再来一次。
+    ///
+    /// Another reload was requested while one was running: run once more afterwards.
+    queued: Option<(Selection, Bound)>,
+}
+
+/// 一次重载选哪些包。
+///
+/// Which packs a reload selects.
+pub(crate) enum Selection {
+    /// `/datapack enable|disable` 给出的完整顺序。
+    ///
+    /// The full order given by `/datapack enable|disable`.
+    Explicit(Vec<String>),
+    /// `/reload`：当前选中的，加上新出现且不在禁用表里的（官方
+    /// `ReloadCommand.discoverNewPacks`）。发现要读盘，所以在后台线程做。
+    ///
+    /// `/reload`: the current selection plus new packs that are not disabled (official
+    /// `ReloadCommand.discoverNewPacks`). Discovery reads the disk, so it happens on the
+    /// background thread.
+    Discover { disabled: Vec<String> },
+}
+
+impl Default for PackState {
+    fn default() -> Self {
+        let mut repository = Repository::new(None);
+        repository.configure(&PackConfig::default());
+        Self {
+            repository,
+            data: Arc::new(DataGeneration::default()),
+            post_reload: true,
+            function_permission: DEFAULT_FUNCTION_PERMISSION,
+            schedule: schedule::TimerQueue::default(),
+            tags: None,
+            tags_changed: false,
+            tables: mc_bamboo_loot::overlay::Overlay::default(),
+            pending: None,
+            target: None,
+            queued: None,
+        }
+    }
+}
+
+/// 把 `selected` 里的包加载成一代数据。纯函数，可以在任何线程跑。
+///
+/// Load the packs in `selected` into one generation. Pure, so it runs on any thread.
+fn load(repository: &Repository, selected: &[String], permission: u8, id: u64) -> DataGeneration {
+    let packs = selected.iter().filter_map(|pack| repository.pack(pack));
+    let resources = ResourceManager::new(packs);
+    let tags = tag_overrides::build(&resources);
+    let tables = table_overrides::build(&resources);
+    // 官方先装好标签再编译函数：函数里的 `#标签` 参数在编译时就按这一代解析。
+    // The official server loads the tags before it compiles functions: `#tag` arguments
+    // inside a function resolve against this generation at compile time.
+    let functions = mc_bamboo_data::tag_set::with_pending_tags(tags.as_ref(), || {
+        FunctionLibrary::load(&resources, permission)
+    });
+    DataGeneration {
+        id,
+        functions,
+        tags,
+        tables,
+    }
+}
+
+/// 让一代数据的战利品表 / 谓词 / 物品修饰器覆盖层生效；和这个 `PackState` 上一次装的相同时
+/// 不碰进程里的那一份。
+///
+/// Put one generation's loot table / predicate / item modifier overlay in effect; when it
+/// equals what this `PackState` installed last, the process-wide overlay is left alone.
+fn apply_tables(
+    current: &mut mc_bamboo_loot::overlay::Overlay,
+    new: &mc_bamboo_loot::overlay::Overlay,
+) {
+    if current != new {
+        mc_bamboo_loot::overlay::install(new.clone());
+        current.clone_from(new);
+    }
+}
+
+/// 让一代数据的标签生效（见 `mc_bamboo_data::tag_set`）。和现在生效的那一份相同时什么
+/// 都不做，返回假；变了返回真，调用方要给在线的玩家重发 `update_tags`。
+///
+/// Put one generation's tags in effect (see `mc_bamboo_data::tag_set`). Does nothing and
+/// returns false when they equal the ones in effect; returns true when they changed, and
+/// the caller must resend `update_tags` to the players online.
+fn apply_tags(
+    current: &mut Option<mc_bamboo_data::tag_set::TagTable>,
+    new: &Option<mc_bamboo_data::tag_set::TagTable>,
+) -> bool {
+    if current == new {
+        return false;
+    }
+    match new {
+        Some(table) => {
+            if let Err(error) = mc_bamboo_data::install_tags(table.clone()) {
+                warn!("Failed to apply data pack tags: {error}");
+                return false;
+            }
+        }
+        None => mc_bamboo_data::reset_tags(),
+    }
+    current.clone_from(new);
+    true
+}
+
+impl PackState {
+    /// 开服时同步加载（官方在开服前加载完数据包）。`folder` 是世界目录下的 `datapacks`，
+    /// `config` 是 `level.dat` 里的启用列表。
+    ///
+    /// The synchronous load at startup (the official server loads data packs before it
+    /// starts). `folder` is the world's `datapacks` directory and `config` the enabled
+    /// list from `level.dat`.
+    pub(crate) fn open(folder: Option<PathBuf>, config: &PackConfig, permission: u8) -> Self {
+        let mut repository = Repository::new(folder);
+        let selected = repository.configure(config).enabled;
+        let data = load(&repository, &selected, permission, 1);
+        info!(
+            packs = %repository.display_selected(),
+            functions = data.functions.function_count(),
+            tags_overridden = data.tags.is_some(),
+            "loaded data packs"
+        );
+        // 开服时还没有玩家：标签直接生效，进服的人在配置阶段拿到的就是这一份。
+        // Nobody is online at startup: the tags take effect at once and joining players
+        // get this set in the configuration phase.
+        let mut tags = None;
+        apply_tags(&mut tags, &data.tags);
+        let mut tables = mc_bamboo_loot::overlay::Overlay::default();
+        apply_tables(&mut tables, &data.tables);
+        Self {
+            repository,
+            data: Arc::new(data),
+            post_reload: true,
+            function_permission: permission,
+            schedule: schedule::TimerQueue::default(),
+            tags,
+            tags_changed: false,
+            tables,
+            pending: None,
+            target: None,
+            queued: None,
+        }
+    }
+
+    /// 现在算数的选中表：已经要求但还没换进来的那份，没有就是仓库里的。
+    ///
+    /// The selection that counts right now: the one asked for but not yet swapped in,
+    /// otherwise the repository's.
+    pub(crate) fn selection(&self) -> Vec<String> {
+        self.target
+            .clone()
+            .unwrap_or_else(|| self.repository.selected().to_vec())
+    }
+
+    pub(crate) fn is_selected(&self, id: &str) -> bool {
+        match &self.target {
+            Some(target) => target.iter().any(|selected| selected == id),
+            None => self.repository.is_selected(id),
+        }
+    }
+
+    /// 要写进 `level.dat` 的 `DataPacks`。
+    ///
+    /// The `DataPacks` to write to `level.dat`.
+    pub(crate) fn config(&self) -> PackConfig {
+        self.repository.config()
+    }
+
+    /// 官方 `MinecraftServer.reloadResources`：按 `selected` 重新加载。加载在后台线程，
+    /// 结果由 [`tick`] 在之后某一刻的刻首换进来。已经有一次在跑时，这一次排在它后面。
+    ///
+    /// Official `MinecraftServer.reloadResources`: reload with `selected`. The load runs
+    /// on a background thread and [`tick`] swaps the result in at the start of a later
+    /// tick. If a load is already running this one waits behind it.
+    pub(crate) fn request_reload(&mut self, selection: Selection, source: Bound) {
+        if let Selection::Explicit(selected) = &selection {
+            self.target = Some(selected.clone());
+        }
+        if self.pending.is_some() {
+            self.queued = Some((selection, source));
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut repository = self.repository.clone();
+        repository.set_selected(&self.selection());
+        let permission = self.function_permission;
+        let id = self.data.id + 1;
+        let work = move || {
+            let selected = match selection {
+                Selection::Explicit(selected) => selected,
+                Selection::Discover { disabled } => repository.discover_new(&disabled),
+            };
+            let data = load(&repository, &selected, permission, id);
+            let _ = sender.send(Loaded {
+                repository,
+                selected,
+                data,
+            });
+        };
+        match std::thread::Builder::new()
+            .name("bamboo-datapack".to_owned())
+            .spawn(work)
+        {
+            Ok(_) => self.pending = Some(Pending { receiver, source }),
+            Err(error) => warn!("Failed to execute reload: {error}"),
+        }
+    }
+
+    /// 测试用：等后台加载交回结果。
+    ///
+    /// For tests: wait for the background load to hand its result back.
+    #[cfg(test)]
+    pub(crate) fn wait_for_reload(&mut self) {
+        while self.pending.is_some() && !self.poll().is_break() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// 收一次后台结果。`Break` 表示这一刻换了代或者加载失败了（要通知来源）。
+    ///
+    /// Poll the background result once. `Break` means a swap happened or the load failed
+    /// (the source must be told).
+    fn poll(&mut self) -> std::ops::ControlFlow<Option<Bound>> {
+        use std::ops::ControlFlow;
+        let Some(pending) = &self.pending else {
+            return ControlFlow::Continue(());
+        };
+        match pending.receiver.try_recv() {
+            Err(TryRecvError::Empty) => ControlFlow::Continue(()),
+            Err(TryRecvError::Disconnected) => {
+                let source = pending.source;
+                self.pending = None;
+                ControlFlow::Break(Some(source))
+            }
+            Ok(loaded) => {
+                self.pending = None;
+                self.repository = loaded.repository;
+                self.repository.set_selected(&loaded.selected);
+                if self.queued.is_none() {
+                    self.target = None;
+                }
+                // 旧的一代可能很大，释放放到后台线程，不占这一刻。
+                // The old generation may be large; drop it on a background thread, not
+                // in this tick.
+                self.tags_changed |= apply_tags(&mut self.tags, &loaded.data.tags);
+                apply_tables(&mut self.tables, &loaded.data.tables);
+                let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));
+                let _ = std::thread::Builder::new()
+                    .name("bamboo-datapack-drop".to_owned())
+                    .spawn(move || drop(old));
+                self.post_reload = true;
+                ControlFlow::Break(None)
+            }
+        }
+    }
+}
+
+/// 函数的来源（官方 `ServerFunctionManager.getGameLoopSender`）：服务器来源、静默。
+///
+/// The source of tick functions (official `ServerFunctionManager.getGameLoopSender`): the
+/// server source, silent.
+pub(crate) fn game_loop_sender(region: &Region) -> Bound {
+    Bound::current(region, console::SOURCE).silenced()
+}
+
+/// 官方补全请求要用的数据包状态快照：从主控的权威副本拷出，交给岛上的补全函数。
+/// 函数名和标签名排序后给出，让补全结果不随 `HashMap` 的迭代顺序变。
+///
+/// The data pack state snapshot for official suggestions: copied from the master's
+/// authoritative state and handed to the island's suggestion functions. Function and
+/// tag names are sorted so the result does not depend on `HashMap` iteration order.
+pub(crate) fn suggestion_snapshot(
+    global: &Global,
+) -> crate::command::datapack_suggestions::Snapshot {
+    use crate::command::datapack_suggestions::Snapshot;
+    let packs = &global.packs;
+    let library = &packs.data.functions;
+    let mut function_names: Vec<String> = library.function_names().map(str::to_owned).collect();
+    function_names.sort_unstable();
+    let mut tag_names: Vec<String> = library.tag_names().map(str::to_owned).collect();
+    tag_names.sort_unstable();
+    // 官方 `SELECTED_PACKS` / `UNSELECTED_PACKS` 都先 `escapeIfRequired`，后者还过滤
+    // 要求的 feature flag 没开的包，再排除已启用的。
+    // Official `SELECTED_PACKS` / `UNSELECTED_PACKS` both apply `escapeIfRequired`; the
+    // latter also filters packs whose requested feature flags are off and drops the
+    // already-selected ones.
+    let selected_packs: Vec<String> = packs
+        .repository
+        .selected()
+        .iter()
+        .map(|id| escape_if_required(id))
+        .collect();
+    let unselected_packs: Vec<String> = packs
+        .repository
+        .available()
+        .filter(|pack| pack.features_enabled() && !packs.repository.is_selected(&pack.id))
+        .map(|pack| escape_if_required(&pack.id))
+        .collect();
+    Snapshot {
+        function_names,
+        tag_names,
+        schedule_ids: packs.schedule.event_ids(),
+        selected_packs,
+        unselected_packs,
+    }
+}
+
+/// 这一刻函数阶段有没有事要做。没有时主控不用为它借岛。
+///
+/// Whether the function phase has anything to do this tick. If not, the master need not
+/// borrow islands for it.
+pub(crate) fn has_work(global: &Global) -> bool {
+    let packs = &global.packs;
+    packs.pending.is_some()
+        || (packs.post_reload && !packs.data.functions.load.is_empty())
+        || (!global.functions_on_islands && !packs.data.functions.tick.is_empty())
+}
+
+/// 函数阶段，在每刻最前面（官方 `tickChildren` 的第一件事 `functionManager.tick()`）：
+/// 先收后台重载的结果，换代后第一刻跑 `#minecraft:load`，然后每刻跑 `#minecraft:tick`。
+///
+/// The function phase at the very start of a tick (official `functionManager.tick()`,
+/// the first thing in `tickChildren`): receive a background reload, run
+/// `#minecraft:load` on the first tick after a swap, then `#minecraft:tick` every tick.
+pub(crate) fn tick(global: &mut Global, region: &mut Region) {
+    if let std::ops::ControlFlow::Break(outcome) = global.packs.poll() {
+        if let Some(source) = outcome {
+            warn!("Failed to execute reload: the loader thread exited without a result");
+            let failure = feedback::fail("commands.reload.failure");
+            source.enter(|| feedback::report(region, source.id, "reload", &failure));
+        }
+        if let Some((selection, source)) = global.packs.queued.take() {
+            global.packs.request_reload(selection, source);
+        }
+        // 函数名按岛上快照里的那一代解析：换代后先发布，`#load` 里的 `function` 才指向
+        // 新的一代。
+        // Function names resolve against the generation in the island's snapshot, so
+        // publish right after a swap for `function` inside `#load` to reach the new one.
+        global.publish(region);
+    }
+    let data = Arc::clone(&global.packs.data);
+    let load = std::mem::take(&mut global.packs.post_reload);
+    // 多岛时 `#tick` 由各岛在自己的线程上跑（[`tick_island`]）；`#load` 一次重载只跑一次，
+    // 留在主控上、看得见整个世界。
+    // With several islands each island runs `#tick` on its own thread ([`tick_island`]);
+    // `#load` runs once per reload and stays on the master, which sees the whole world.
+    let islands = global.functions_on_islands;
+    // 这一刻的全部函数是一批：整份全局快照只在最后发布一次，不是每个函数一次。
+    // All of this tick's functions form one batch: the full global snapshot is published
+    // once at the end, not once per function.
+    exec::batch(&mut GlobalPort::Direct(global), region, |port, region| {
+        if load {
+            run_all(port, region, &data.functions.load);
+        }
+        if !islands {
+            run_all(port, region, &data.functions.tick);
+        }
+    });
+}
+
+/// 多岛时一个岛这一刻的函数（用户决定 2026-11-28 第 1 条）：在岛自己的线程上先跑
+/// `#minecraft:tick`，再跑主控发来的到期计划事件（官方的先后：`functionManager.tick()` 在
+/// `ServerLevel.tickTime` 的 `scheduledEvents.tick` 之前）。来源和官方一样是静默的服务器
+/// 来源；选择器只看得见这个岛上的实体。函数库读岛上的全局快照，全局类命令经 `port`
+/// 排队、交回时落地。`primary` 见 [`exec::keeps_global`]。
+///
+/// One island's functions for this tick with several islands (user decision 2026-11-28,
+/// item 1): on the island's own thread, `#minecraft:tick` first, then the due scheduled
+/// events the master handed over (the official order: `functionManager.tick()` precedes
+/// `scheduledEvents.tick` in `ServerLevel.tickTime`). The source is the silent server
+/// source as in the official code; selectors see only this island's entities. The
+/// library comes from the island's global snapshot and global commands are queued through
+/// `port` to land at hand-back. For `primary` see [`exec::keeps_global`].
+pub(crate) fn tick_island(port: &mut GlobalPort<'_>, region: &mut Region, primary: bool) {
+    // 岛合回一个以后主控接着跑 `#tick`，但已经发到岛上的计划事件还是在这里跑完。
+    // Once the islands merge back into one the master runs `#tick` again, but scheduled
+    // events already handed to the island still run here.
+    let ticking =
+        region.global.functions_on_islands && !region.global.data.functions.tick.is_empty();
+    run_island_functions(port, region, primary, ticking);
+}
+
+/// [`tick_island`] 的主体：`ticking` 时先跑 `#minecraft:tick`，再跑 `region` 里的到期计划
+/// 事件。主控替家岛补上丢掉的刻、合岛前跑只有一边拿着的批次时也用它。
+///
+/// The body of [`tick_island`]: `#minecraft:tick` first when `ticking`, then the due
+/// scheduled events in `region`. The master also uses it when making up the ticks a
+/// home dropped, and for batches held by one side before a merge.
+pub(crate) fn run_island_functions(
+    port: &mut GlobalPort<'_>,
+    region: &mut Region,
+    primary: bool,
+    ticking: bool,
+) {
+    if !ticking && region.due_functions.is_empty() {
+        return;
+    }
+    let data = Arc::clone(&region.global.data);
+    // 函数在岛自己的快照上试做计分板 / 命令存储的写（`global::with_shadow`），让同一刻里
+    // 后面的命令读得到。函数跑完把这两份换回刻首的权威快照：岛这一刻剩下的逻辑看到的和
+    // 以前一样，别的岛也都是这一份；这些写在交回时由主控落到权威副本上。
+    // Functions apply scoreboard / storage writes to the island's own snapshot
+    // (`global::with_shadow`) so later commands of the tick read them. Afterwards the two
+    // parts go back to the authoritative snapshot from the start of the tick: the rest of
+    // the island's tick sees what it always did, the same as every other island, and the
+    // writes land on the authoritative copy at hand-back.
+    let scoreboard = Arc::clone(&region.global.scoreboard);
+    let storage = region.global.command_storage.clone();
+    if ticking {
+        exec::as_island(primary, || run_all(port, region, &data.functions.tick));
+    }
+    // 取走再放回，保住这块缓冲的容量（稳态下不分配）。
+    // Take and put back so the buffer keeps its capacity (no steady-state allocation).
+    let mut due = std::mem::take(&mut region.due_functions);
+    for batch in due.drain(..) {
+        exec::as_island(primary, || {
+            run_all(port, region, &batch.functions);
+        });
+    }
+    if region.due_functions.is_empty() {
+        region.due_functions = due;
+    }
+    if matches!(port, GlobalPort::Queued(_)) {
+        region.global.scoreboard = scoreboard;
+        region.global.command_storage = storage;
+    }
+}
+
+/// 官方 `ServerFunctionManager.executeTagFunctions`。
+///
+/// Official `ServerFunctionManager.executeTagFunctions`.
+pub(crate) fn run_all(port: &mut GlobalPort<'_>, region: &mut Region, functions: &[Arc<Function>]) {
+    if functions.is_empty() {
+        return;
+    }
+    let sender = game_loop_sender(region);
+    for function in functions {
+        execute(port, region, function, sender);
+    }
+}
+
+/// 官方 `ServerFunctionManager.execute`：不带参数实例化（宏函数直接跳过），在自己的
+/// 上下文里跑完。
+///
+/// Official `ServerFunctionManager.execute`: instantiate without arguments (macro
+/// functions are skipped) and run to completion in a context of its own.
+pub(crate) fn execute(
+    port: &mut GlobalPort<'_>,
+    region: &mut Region,
+    function: &Arc<Function>,
+    sender: Bound,
+) {
+    let Ok(body) = function.instantiate(None) else {
+        return;
+    };
+    exec::in_context(port, region, |_, _| {
+        exec::queue_call(body, sender, Callback::EMPTY, false);
+    });
+}
+
+/// `PackLocationInfo.createChatLink`：方括号里的包 id，绿色（启用）或红色（没启用），
+/// 悬停显示标题和描述。
+///
+/// `PackLocationInfo.createChatLink`: the pack id in square brackets, green (enabled) or
+/// red (not enabled), with the title and description on hover.
+pub(crate) fn chat_link(pack: &mc_bamboo_datapack::Pack, enabled: bool) -> Component {
+    use mc_bamboo_datapack::PackSource;
+    use mc_bamboo_protocol::text::Color;
+    // `PackSource.decorate`：`pack.nameAndSource`（id，来源），灰色。
+    // `PackSource.decorate`: `pack.nameAndSource` (id, source) in grey.
+    let decorated = Component::translate(
+        "pack.nameAndSource",
+        [
+            Component::text(pack.id.clone()).into(),
+            Component::translate(pack.source.translation_key(), []).into(),
+        ],
+    )
+    .color(Color::Gray);
+    let title = match pack.source {
+        PackSource::BuiltIn => Component::translate(pack.title.clone(), []),
+        PackSource::World => Component::text(pack.title.clone()),
+    };
+    let hover = Component::text("")
+        .extra(title)
+        .extra(Component::text("\n"))
+        .extra(description(&pack.meta.description));
+    // `ComponentUtils.wrapInSquareBrackets` 是 `chat.square_brackets`。
+    // `ComponentUtils.wrapInSquareBrackets` is `chat.square_brackets`.
+    Component::translate("chat.square_brackets", [decorated.into()])
+        .color(if enabled { Color::Green } else { Color::Red })
+        .insertion(escape_if_required(&pack.id))
+        .hover_show_text(hover)
+}
+
+/// 包描述的文本组件。字符串和 `{"text"}` / `{"translate"}` 这两种最常见的写法照样显示，
+/// 别的写法退回成 JSON 原文。
+///
+/// The pack description as a text component. Strings and the common `{"text"}` /
+/// `{"translate"}` forms are shown as such; anything else falls back to its JSON text.
+fn description(value: &serde_json::Value) -> Component {
+    let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str);
+    match (value.as_str(), field("text"), field("translate")) {
+        (Some(text), _, _) | (None, Some(text), _) => Component::text(text),
+        (None, None, Some(key)) => Component::translate(key, []),
+        _ => Component::text(value.to_string()),
+    }
+}
+
+/// Brigadier `StringArgumentType.escapeIfRequired`：有不能裸写的字符时加双引号并转义。
+///
+/// Brigadier `StringArgumentType.escapeIfRequired`: quote and escape when some character
+/// may not appear unquoted.
+pub(crate) fn escape_if_required(text: &str) -> String {
+    let bare = text
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+'));
+    if bare {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for character in text.chars() {
+        if matches!(character, '\\' | '"') {
+            out.push('\\');
+        }
+        out.push(character);
+    }
+    out.push('"');
+    out
+}

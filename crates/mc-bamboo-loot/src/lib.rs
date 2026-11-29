@@ -19,15 +19,19 @@ mod function;
 mod function_ext;
 mod item_parts;
 mod json;
+mod name_cache;
 mod names;
 mod nbt_json;
 mod number;
+pub mod overlay;
 mod pool;
 mod predicate;
 mod random_sequence;
 mod slot_source;
 mod stack;
 mod table;
+#[cfg(test)]
+mod tag_reload_tests;
 pub mod trade;
 
 pub use condition::{FloatRangePredicate, IntRangePredicate, LootCondition};

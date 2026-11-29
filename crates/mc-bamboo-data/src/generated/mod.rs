@@ -32,6 +32,7 @@ pub mod sounds;
 pub mod states;
 pub mod structure_map_tags;
 pub mod structures;
+pub mod tag_sources;
 pub mod tags;
 pub mod version;
 pub mod villager;

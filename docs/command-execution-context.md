@@ -119,8 +119,10 @@ Context {
 - `run execute ...`：官方 `run` 重定向回命令树根，内层和外层是同一条链。Bamboo 从外层分支（上下文、
   已挂的 `store`、是否已分叉）接着跑内层链，所以内层每个分支各回调一次外层的 `store`，内层一个分支
   都没有就不回调（`BuildContexts.execute` 的空来源），不再把整条内层命令当一次、存 1。
-- 排队端口（`GlobalPort::Queued`）拿不到 `Global`，`store` 层直接报 `command.failed`（和 main 的报错一致，
-  但链尾不再先跑）。现在 `/execute` 总经 `execute_global` 走直接端口，这条路径只有单测能走到。
+- 排队端口（`GlobalPort::Queued`，数据包 `#tick` 在岛上跑 `/execute` 时用）：每个分支的回调照常调用；写到本岛方块 / 实体上的
+  当场真写，写到计分板、Boss 栏、命令存储的先写进岛自己的快照（同一刻后面的命令读得到），再把「链、`store`
+  那一步、这个分支的 `(success, result)`」作为 `GlobalEffect::Store` 交给主控；主控以 `store` 那一层的来源重新解
+  目标、在权威副本上写（`apply_queued_store`），按 `keeps_global` 只留一份。岛上看不到 Boss 栏，存不存在由主控查。
 - `run` 的结果回传：链尾每个分支的动作照常发自己的成功/失败反馈，
   执行器把它折算成 `(result, success)` 交给最近一层 `store`；没有 `store` 时丢弃。
   链上没有 `run` 时整条命令不执行（`command.unknown.command`）。

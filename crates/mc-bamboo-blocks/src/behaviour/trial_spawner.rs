@@ -269,6 +269,38 @@ impl Config {
     }
 }
 
+impl Config {
+    /// `TrialSpawnerConfig.withSpawning(type)`：其余字段照旧，刷怪表换成只有一条
+    /// `{entity: {id}}`、权重 1。结果是内联配置，存档时按 `DIRECT_CODEC` 写出。
+    ///
+    /// `TrialSpawnerConfig.withSpawning(type)`: every other field stays, and the spawn list
+    /// becomes the single entry `{entity: {id}}` with weight 1. The result is an inline config,
+    /// written with `DIRECT_CODEC`.
+    pub fn with_spawning(&self, entity_id: &str) -> Self {
+        let data = Tag::Compound(vec![(
+            "entity".to_owned(),
+            Tag::Compound(vec![("id".to_owned(), Tag::String(entity_id.to_owned()))]),
+        )]);
+        let mut raw = match &self.raw {
+            Tag::Compound(values) => values.clone(),
+            _ => Vec::new(),
+        };
+        raw.retain(|(key, _)| key != "spawn_potentials");
+        raw.push((
+            "spawn_potentials".to_owned(),
+            Tag::List(vec![Tag::Compound(vec![
+                ("data".to_owned(), data.clone()),
+                ("weight".to_owned(), Tag::Int(1)),
+            ])]),
+        ));
+        Self {
+            spawn_potentials: vec![Weighted::new(data, 1)],
+            raw: Tag::Compound(raw),
+            ..self.clone()
+        }
+    }
+}
+
 fn numeric_tag(original: Option<&Tag>, value: f32) -> Tag {
     match original {
         Some(Tag::Int(_)) => Tag::Int(value as i32),
@@ -403,6 +435,16 @@ impl FullConfig {
 
     pub fn active(&self, ominous: bool) -> &Config {
         if ominous { &self.ominous } else { &self.normal }
+    }
+
+    /// `FullConfig.overrideEntity(type)`：两份配置都换成 `withSpawning(type)` 的内联配置。
+    ///
+    /// `FullConfig.overrideEntity(type)`: both configs become inline `withSpawning(type)` ones.
+    pub fn override_entity(&mut self, entity_id: &str) {
+        self.normal = self.normal.with_spawning(entity_id);
+        self.ominous = self.ominous.with_spawning(entity_id);
+        self.normal_raw = Some(self.normal.raw.clone());
+        self.ominous_raw = Some(self.ominous.raw.clone());
     }
 }
 
@@ -996,6 +1038,16 @@ impl TrialSpawnerBlockEntity {
     /// 对拍用：读出当前的 [`TrialSpawner`] 状态机。
     pub fn trial_spawner(&self) -> &TrialSpawner {
         &self.spawner
+    }
+
+    /// `TrialSpawner.overrideEntityToSpawn(type)`（刷怪蛋点它）：清掉这一轮的数据，两份配置都只刷
+    /// `entity_id`。状态换成 `inactive` 由调用方写方块。
+    ///
+    /// `TrialSpawner.overrideEntityToSpawn(type)` (a spawn egg): reset this round and make both
+    /// configs spawn only `entity_id`. The caller writes the `inactive` block state.
+    pub fn override_entity_to_spawn(&mut self, entity_id: &str) {
+        self.spawner.data.reset();
+        self.spawner.config.override_entity(entity_id);
     }
 }
 

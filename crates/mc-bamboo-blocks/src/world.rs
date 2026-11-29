@@ -231,6 +231,32 @@ impl NeighborUpdate {
     }
 }
 
+/// 官方 `affectNeighborsAfterRemoval(state, level, pos, movedByPiston)` 里，这几类方块在
+/// `movedByPiston` 为真时整个方法什么都不做：铁轨、中继器和比较器、压力板、按钮、拉杆、
+/// 红石火把、红石线、绊线和绊线钩。其余的覆写不看这个参数。能被活塞带着走的只有铁轨，
+/// 别的几类在推动里是被弹掉的，那条路活塞自己传的是假。
+///
+/// In vanilla `affectNeighborsAfterRemoval(state, level, pos, movedByPiston)` these classes do
+/// nothing at all when `movedByPiston` is set: rails, diodes, pressure plates, buttons, levers,
+/// redstone torches, redstone wire, tripwire and tripwire hooks. Every other override ignores
+/// the flag. Only rails can actually ride a piston; the others are popped, and that path
+/// passes `false` from the piston itself.
+fn skips_removal_updates_when_moved(old: BlockState) -> bool {
+    [
+        BlockAncestor::BaseRailBlock,
+        BlockAncestor::DiodeBlock,
+        BlockAncestor::BasePressurePlateBlock,
+        BlockAncestor::ButtonBlock,
+        BlockAncestor::LeverBlock,
+        BlockAncestor::RedstoneTorchBlock,
+        BlockAncestor::RedstoneWireBlock,
+        BlockAncestor::TripWireBlock,
+        BlockAncestor::TripWireHookBlock,
+    ]
+    .into_iter()
+    .any(|class| old.is_a(class))
+}
+
 /// 跳过官方要跳过的那个方向。
 fn skip_direction(index: usize, skip: Option<Direction>) -> usize {
     if NEIGHBOR_UPDATE_ORDER.get(index).copied() == skip && skip.is_some() {
@@ -3434,7 +3460,10 @@ impl<'a> World<'a> {
             block_entity::removed_side_effects(old, self, pos);
         }
         let is_rail = state.is_a(BlockAncestor::BaseRailBlock);
-        if (block_changed || is_rail) && (flags & UPDATE_NEIGHBORS != 0 || moved_by_piston) {
+        if (block_changed || is_rail)
+            && (flags & UPDATE_NEIGHBORS != 0 || moved_by_piston)
+            && !(moved_by_piston && skips_removal_updates_when_moved(old))
+        {
             old.affect_neighbors_after_removal(self, pos);
         }
         // 上面的连锁可能已经把这一格换成了别的方块。
@@ -3488,12 +3517,7 @@ impl<'a> World<'a> {
         }
         state.spawn_destroy_particles(self, pos);
         if drop {
-            for stack in self.block_loot_drops(state, pos) {
-                self.pop_resource(pos, stack);
-            }
-            // `Block.dropResources` 的 `spawnAfterBreak`：工具是空手（这条路径没有
-            // 玩家），所以精准采集不会挡住虫蚀方块刷蠹虫。
-            self.spawn_after_break(state, pos, &mc_bamboo_protocol::item::ItemStack::empty());
+            self.drop_resources(state, pos);
         }
         let fluid = self.fluid_state(pos);
         let removed = self.set_block_limited(pos, fluid.legacy_block(), UPDATE_ALL, limit);
@@ -3509,6 +3533,28 @@ impl<'a> World<'a> {
             );
         }
         removed
+    }
+
+    /// `Block.dropResources(state, level, pos, blockEntity)`：`getDrops` 的每一组走一次
+    /// `popResource`，然后 `spawnAfterBreak`。调用时这一格还是原来的方块，方块实体也还在，
+    /// 战利品表读得到它（潜影盒的内容）。工具是空手，所以精准采集不会挡住虫蚀方块刷蠹虫。
+    ///
+    /// 官方除了 `Level.destroyBlock` 还有几处直接调它再自己换方块：活塞弹掉方块、水冲掉方块、
+    /// 中继器 / 铁轨 / 红石线失去支撑、树叶腐烂、雪融化、海绵吸掉海带、吃带蜡烛的蛋糕。
+    ///
+    /// `Block.dropResources(state, level, pos, blockEntity)`: each `getDrops` stack goes through
+    /// `popResource`, then `spawnAfterBreak`. The block and its block entity are still in place,
+    /// so the loot table can read them. The tool is an empty hand.
+    ///
+    /// Besides `Level.destroyBlock`, vanilla calls this directly before replacing the block
+    /// itself: a piston popping a block, water washing one away, a diode / rail / redstone wire
+    /// losing its support, decaying leaves, melting snow, a sponge absorbing kelp and eating a
+    /// candle cake.
+    pub fn drop_resources(&mut self, state: BlockState, pos: BlockPos) {
+        for stack in self.block_loot_drops(state, pos) {
+            self.pop_resource(pos, stack);
+        }
+        self.spawn_after_break(state, pos, &mc_bamboo_protocol::item::ItemStack::empty());
     }
 
     /// `Block.updateOrDestroy`。

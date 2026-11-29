@@ -138,7 +138,14 @@ impl World {
                     }
                 };
                 if !done {
-                    break;
+                    // 推迟的拆分只挡它卷进去的两个岛，和上面「还不能做」一样；后面和这两个
+                    // 岛无关的拆合照做，它们卷进去的岛不用陪着一直扣信。
+                    // A postponed split only blocks the two islands it names, as
+                    // "not ready" above does; later changes not involving them
+                    // go ahead, so their islands' mail is not held meanwhile.
+                    blocked.extend(ids);
+                    index += 1;
+                    continue;
                 }
                 let (_, waited) = self.master.host.take_topology(index).expect("刚看过");
                 let profiler = self.profiler();
@@ -152,6 +159,7 @@ impl World {
             if changed && let Some(break_kind) = self.master.split_break {
                 self.apply_fresh_entity_break(break_kind);
             }
+            self.adopt_held_writes_of_empty_islands();
             self.islands.drop_empty();
             if !changed && moved == 0 {
                 break;
@@ -162,6 +170,12 @@ impl World {
             if !self.master.host.has_topology() {
                 break;
             }
+        }
+        // 合岛、拆掉空岛以后，等着的那些岛可能不在了：排着的写能落的落地。
+        // After merges and dropped islands the islands being waited for may be gone: land
+        // the held writes that can land now.
+        if self.hybrid() {
+            self.flush_held_writes(false);
         }
         let count = self.islands.len() as u64;
         let profiler = self.profiler();
@@ -247,10 +261,17 @@ impl World {
             from, HOME_REGION,
             "家岛总是吸收方（分区器并进编号最小的岛）"
         );
-        let Some(other) = self.islands.remove(from) else {
+        // 它排着的写交给 `into`，先后不变（`world/held_writes.rs`）。
+        // Its held writes go to `into` in the same order (`world/held_writes.rs`).
+        let held = self.take_held_writes(from);
+        let Some(mut other) = self.islands.remove(from) else {
             self.master.host.merge_posts(into, from, &[]);
             return;
         };
+        // 只有一边还拿着的计划事件批次先在那一边跑掉（另一边已经跑过）。
+        // Due batches held by one side only run on that side first (the other already
+        // ran them).
+        let effects = self.run_unshared_due(into, &mut other.region);
         let moved = other.region.chunks.loaded_positions();
         debug!(
             into,
@@ -267,6 +288,8 @@ impl World {
         let delta = target.region.tick.game_time() - other.region.tick.game_time();
         target.absorb_island_boxed(other, delta);
         self.master.host.merge_posts(into, from, &moved);
+        self.give_held_writes(into, held);
+        self.land_merge_effects(into, effects);
     }
 
     /// 把岛 `from` 里属于 `sections` 的区块（已加载的和信箱里的）和站在那里的玩家拆成
@@ -334,7 +357,7 @@ impl World {
         let skip = self.master.split_skip;
         #[cfg(not(test))]
         let skip = None;
-        let Ok(child) = island.split_off_island_skipping(to, &chunks, &players, random, skip)
+        let Ok(mut child) = island.split_off_island_skipping(to, &chunks, &players, random, skip)
         else {
             return false;
         };
@@ -348,6 +371,10 @@ impl World {
             "splitting an island"
         );
         self.islands.note_derivation(origin, time);
+        // 拆出来的一块并进已有的岛：同合岛，只有一边还拿着的批次先跑掉。
+        // A split part joining an existing island: as for a merge, batches held by one
+        // side only run first.
+        let effects = self.run_unshared_due(to, &mut child.region);
         if let Some(target) = self.islands.get_mut(to) {
             // 空着的岛（一直在的家岛）接手这一块就是新岛：随机源换成按起源派生的那份，
             // 和新建一个岛时一样，不沿用它以前的状态（计划 3.3「岛的随机源」第 1 条）。
@@ -363,18 +390,54 @@ impl World {
             let delta = target.region.tick.game_time() - child.region.tick.game_time();
             target.absorb_island_boxed(child, delta);
         } else {
-            // 新岛的时钟照抄原岛，欠的刻也一样（计划 5.5.1）。
-            // The new island copies the clock, and so the ticks owed (plan 5.5.1).
+            // 新岛的时钟照抄原岛，欠的刻也一样（计划 5.5.1）；交回到哪一刻也照抄，排着的写
+            // 留在原岛（`world/held_writes.rs`）。
+            // The new island copies the clock, and so the ticks owed (plan 5.5.1), and how
+            // far it has handed back; held writes stay with the original island
+            // (`world/held_writes.rs`).
             let debt = self.islands.debt(from);
+            let done = self.islands.slot_mut(from).map_or(0, |slot| slot.done);
+            let tick_key = self.islands.get(from).map_or(0, |island| island.tick_key);
+            child.tick_key = tick_key;
             self.islands.insert(child);
             if let Some(slot) = self.islands.slot_mut(to) {
                 slot.debt = debt;
+                slot.done = done;
             }
         }
         crate::region::island_split::lap("seat");
         self.master.host.split_posts(from, to, sections, &moved);
         crate::region::island_split::lap("host");
+        self.land_merge_effects(to, effects);
         true
+    }
+
+    /// 分区器把玩家脚下的区块 `chunk` 算到岛 `to` 名下，区块却还加载在另一个岛上：一条
+    /// 拆分定下了、照做推迟着。这时不能先把人搬过去，要等拆分照做时和区块一起走
+    /// （`split_parts` 按视野中心分人）：先搬的话他跟踪的区块都还在原来的岛上，那里的
+    /// 方块更新只发给那个岛的玩家，他永久漏包。没有排着的拆合时恒为假，不多花一次查找。
+    ///
+    /// The partitioner counts the chunk under the player, `chunk`, under island
+    /// `to` while it is still loaded on another island: a split is decided and
+    /// its replay postponed. The player must not be moved ahead of it but go
+    /// with the chunks when the split is applied (`split_parts` assigns players
+    /// by view centre): moved first, every chunk they track would still be on
+    /// the old island, whose block updates reach only that island's players,
+    /// and they would miss them for good. Always false with no structural
+    /// change queued, at the cost of no lookup.
+    fn waits_for_split(&self, to: RegionId, chunk: ChunkPos) -> bool {
+        // 改坏确认：`split_by_position` 连这条也去掉，模拟修之前的整套口径（提前搬人）。
+        // Break-it check: `split_by_position` drops this rule too, modelling the
+        // whole pre-fix behaviour (moving players early).
+        #[cfg(test)]
+        if self.master.split_by_position {
+            return false;
+        }
+        self.master.host.has_topology()
+            && self
+                .islands
+                .island_of_chunk(chunk)
+                .is_some_and(|holder| holder != to)
     }
 
     /// 站到别的岛的区块上的玩家：原来的岛把他清干净了（或者等太久了）就搬过去。返回
@@ -395,6 +458,15 @@ impl World {
                 continue;
             };
             if to == from {
+                self.master.transit.remove(&id);
+                continue;
+            }
+            if self.waits_for_split(to, chunk) {
+                // 留在原来的岛上照常收它的方块更新，不算跨岛途中（不变量照常查他，推迟
+                // 多久都不会被强行清走）。
+                // Stay on the old island and keep its block updates; not in
+                // transit (the invariants keep checking them, and no
+                // postponement ends in a forced clear).
                 self.master.transit.remove(&id);
                 continue;
             }

@@ -76,9 +76,12 @@ impl Behaviour for SnowLayer {
         }
     }
 
-    /// 方块光比 11 亮就化掉。官方先掉落雪球，这个世界没有掉落物。
-    fn random_tick(&self, _state: BlockState, world: &mut World, pos: BlockPos) {
+    /// 方块光比 11 亮就化掉。官方先 `dropResources` 再 `removeBlock`。
+    ///
+    /// Melts when the block light is above 11: `dropResources`, then `removeBlock`.
+    fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         if world.block_light(pos) > MELT_BRIGHTNESS {
+            world.drop_resources(state, pos);
             world.remove_block(pos);
         }
     }

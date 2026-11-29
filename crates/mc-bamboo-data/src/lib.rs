@@ -37,6 +37,11 @@ pub use recipe::{
     Stack, has_dye_component, is_damageable,
 };
 
+pub mod tag_set;
+pub use tag_set::{
+    TagCache, active_generation, active_tags, built_in_tags, install_tags, reset_tags,
+};
+
 pub use generated::{
     biomes::{BIOME_CLIMATES, BiomeClimate},
     block_classes::{BlockAncestor, BlockClass},
@@ -61,15 +66,11 @@ const ENTITY_TYPE_TAG_REGISTRY: &str = "minecraft:entity_type";
 /// Whether a biome is in `#minecraft:water_on_map_outlines`, used by
 /// `renderBiomePreviewMap`.
 pub fn biome_is_water_on_map_outlines(id: i32) -> bool {
-    tags::TAG_GROUPS
-        .iter()
-        .find(|group| group.registry == "minecraft:worldgen/biome")
-        .and_then(|group| {
-            group
-                .tags
-                .iter()
-                .find(|tag| tag.name == "minecraft:water_on_map_outlines")
-        })
+    active_tags()
+        .find(
+            "minecraft:worldgen/biome",
+            "minecraft:water_on_map_outlines",
+        )
         .is_some_and(|tag| tag.ids.contains(&id))
 }
 
@@ -349,19 +350,6 @@ pub struct FluidTag {
     pub index: usize,
 }
 
-/// 一个注册表里全部标签的位集索引：标签名 → 按条目 ID 编号的位集。
-///
-/// A bitset index of every tag in one registry: tag name → a bitset over entry ids.
-type TagIndex = HashMap<&'static str, Box<[u64]>>;
-
-/// 全部注册表的标签位集索引，第一次用到时从 [`tags::TAG_GROUPS`] 展开。热路径上的
-/// 标签查询因此不再扫 `TAG_GROUPS`，而是两次散列加一次位测试。
-///
-/// The bitset index of every registry, expanded from [`tags::TAG_GROUPS`] on first
-/// use. Tag lookups on the hot path then cost two hashes and one bit test instead of
-/// a scan over `TAG_GROUPS`.
-static TAG_BITSETS: LazyLock<HashMap<&'static str, TagIndex>> = LazyLock::new(build_tag_index);
-
 /// `id` 是否在 `registry` 注册表的 `tag` 标签里。`registry` 是注册表全名
 /// （如 `minecraft:damage_type`），`tag` 是标签全名（如 `minecraft:no_knockback`）。
 /// 未知的注册表 / 标签 / 条目都返回 `false`。
@@ -370,41 +358,7 @@ static TAG_BITSETS: LazyLock<HashMap<&'static str, TagIndex>> = LazyLock::new(bu
 /// registry name (e.g. `minecraft:damage_type`) and `tag` the full tag name
 /// (e.g. `minecraft:no_knockback`). Unknown registries, tags and entries are `false`.
 pub fn in_tag(registry: &str, tag: &str, id: i32) -> bool {
-    let Ok(id) = usize::try_from(id) else {
-        return false;
-    };
-    let Some(bits) = TAG_BITSETS.get(registry).and_then(|tags| tags.get(tag)) else {
-        return false;
-    };
-    let word = id / 64;
-    let bit = id % 64;
-    bits.get(word).is_some_and(|word| (word >> bit) & 1 != 0)
-}
-
-/// 把 [`tags::TAG_GROUPS`] 展开成「注册表 → 标签名 → 位集」。标签里的 ID 都是注册表 ID，
-/// 生成器保证非负；这里按 64 位一个字展开。
-///
-/// Expand [`tags::TAG_GROUPS`] into registry → tag name → bitset. Tag ids are registry
-/// ids, guaranteed non-negative by the generator; one `u64` word per 64 ids here.
-fn build_tag_index() -> HashMap<&'static str, TagIndex> {
-    let mut registries: HashMap<&'static str, TagIndex> = HashMap::new();
-    for group in tags::TAG_GROUPS {
-        let index = registries.entry(group.registry).or_default();
-        for tag in group.tags {
-            let words = tag
-                .ids
-                .iter()
-                .map(|&id| (id as usize / 64) + 1)
-                .max()
-                .unwrap_or(0);
-            let mut bits = vec![0u64; words];
-            for &id in tag.ids {
-                bits[id as usize / 64] |= 1 << (id as usize % 64);
-            }
-            index.insert(tag.name, bits.into_boxed_slice());
-        }
-    }
-    registries
+    active_tags().in_tag(registry, tag, id)
 }
 
 /// 方块的一个属性，顺序和官方 `StateDefinition` 相同。
@@ -1140,22 +1094,14 @@ pub fn item_by_name(name: &str) -> Option<&'static Item> {
 ///
 /// `name` 要带命名空间，比如 `minecraft:replaceable`。
 pub fn block_tag(name: &str) -> Option<&'static [i32]> {
-    let group = tags::TAG_GROUPS
-        .iter()
-        .find(|group| group.registry == BLOCK_TAG_REGISTRY)?;
-    let tag = group.tags.iter().find(|tag| tag.name == name)?;
-    Some(tag.ids)
+    Some(active_tags().find(BLOCK_TAG_REGISTRY, name)?.ids)
 }
 
 /// 一个物品标签包含的物品注册表 ID，标签不存在时返回 `None`。
 ///
 /// `name` 要带命名空间，比如 `minecraft:swords`。
 pub fn item_tag(name: &str) -> Option<&'static [i32]> {
-    let group = tags::TAG_GROUPS
-        .iter()
-        .find(|group| group.registry == ITEM_TAG_REGISTRY)?;
-    let tag = group.tags.iter().find(|tag| tag.name == name)?;
-    Some(tag.ids)
+    Some(active_tags().find(ITEM_TAG_REGISTRY, name)?.ids)
 }
 
 /// 一个实体类型标签包含的实体类型注册表 ID，标签不存在时返回 `None`。
@@ -1164,11 +1110,7 @@ pub fn item_tag(name: &str) -> Option<&'static [i32]> {
 ///
 /// The entity-type registry IDs of an entity type tag, or `None` if absent.
 pub fn entity_type_tag(name: &str) -> Option<&'static [i32]> {
-    let group = tags::TAG_GROUPS
-        .iter()
-        .find(|group| group.registry == ENTITY_TYPE_TAG_REGISTRY)?;
-    let tag = group.tags.iter().find(|tag| tag.name == name)?;
-    Some(tag.ids)
+    Some(active_tags().find(ENTITY_TYPE_TAG_REGISTRY, name)?.ids)
 }
 
 #[cfg(test)]

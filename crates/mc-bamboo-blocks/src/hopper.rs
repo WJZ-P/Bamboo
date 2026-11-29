@@ -22,7 +22,7 @@ use crate::{
     entity::{Entity, EntityKind, KindPublic},
     shape::Aabb,
     state::{ENABLED, FACING_HOPPER},
-    world::World,
+    world::{DeferredRead, World},
 };
 
 /// `HopperBlockEntity.MOVE_ITEM_SPEED`。
@@ -611,7 +611,8 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
     };
     // 上面的容器也是漏斗时，`from instanceof HopperBlockEntity` 成立。
     let mut from_ticked_game_time = None;
-    if world.block_state(above).is_a(BlockAncestor::HopperBlock) {
+    let above_is_hopper = world.block_state(above).is_a(BlockAncestor::HopperBlock);
+    if above_is_hopper {
         world.peek_hopper(above, &mut |hopper| {
             from_ticked_game_time = Some(hopper.ticked_game_time());
         });
@@ -673,13 +674,89 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
                     from_ticked_game_time.is_some_and(|from| entity.ticked_game_time() >= from);
                 entity.set_cooldown(MOVE_ITEM_SPEED - i32::from(skip));
             }
-            set_changed(world, above);
+            // 官方的顺序：来源的 `removeItem`（箱子这类会 `setChanged`，漏斗不会）、
+            // 自己的 `tryMoveInItem`、来源的 `setChanged`，最后 `tryMoveItems` 再通知自己。
+            // 重复的通知排不出新刻，所以只有上面是漏斗时要先通知自己。
+            //
+            // Vanilla order: the source's `removeItem` (a chest calls `setChanged`, a hopper
+            // does not), this hopper's `tryMoveInItem`, the source's `setChanged`, and finally
+            // `tryMoveItems` tells this hopper again. Repeated notifications queue no new tick,
+            // so only a hopper above needs this hopper told first.
+            //
+            // 这个漏斗的实体正拿在外面，通知自己的那一条会排进延后读取的队列；上面那条
+            // 也得排进同一个队列，才能跟在后面。
+            // This hopper's entity is out, so telling itself goes into the deferred-read queue;
+            // the one for the hopper above has to queue there too to stay behind it.
+            if above_is_hopper {
+                set_changed(world, pos);
+                let block = world.block_state(above).block();
+                world.defer_block_entity_read(DeferredRead::OutputSignal { pos: above, block });
+            } else {
+                set_changed(world, above);
+            }
             return true;
         }
 
         world.silent_container(above, &mut |container| container.set(slot, item.clone()));
     }
     false
+}
+
+/// `getContainerAt` 的后半段：`pos` 那一格没有方块容器时，在那一格里随机挑一个容器实体
+/// （抽一次 `nextInt(size)`），先解包它的战利品表。没有容器实体时是 `None`。
+///
+/// The second half of `getContainerAt`: with no block container at `pos`, pick a random
+/// container entity in that cell (one `nextInt(size)`) and unpack its loot table first.
+/// `None` when the cell has no container entity.
+pub(crate) fn entity_container_at(world: &mut World, pos: BlockPos) -> Option<i32> {
+    let uid = pick_entity_container(world, block_cell(pos), None)?;
+    world.unpack_entity_container_loot_table(uid);
+    Some(uid)
+}
+
+/// 在容器实体 `uid` 的槽位上运行 `f`。实体不在或不是容器时什么都不做，返回 `false`。
+///
+/// Run `f` on the slots of container entity `uid`. Returns `false` and does nothing when the
+/// entity is gone or is not a container.
+pub(crate) fn with_entity_container(
+    world: &mut World,
+    uid: i32,
+    f: &mut dyn FnMut(&mut dyn Container),
+) -> bool {
+    let mut ran = false;
+    world.with_listed_entity_mut(uid, &mut |entity| {
+        if let Some(mut slots) = entity_container_slots(entity) {
+            f(&mut slots);
+            ran = true;
+        }
+    });
+    ran
+}
+
+/// 投掷器的 `getContainerAt` 后半段加 `addItem`：前方那一格没有方块容器时，在那一格里随机挑
+/// 一个容器实体，把 `stack` 塞进去。那一格没有容器实体时是 `None`，调用方照常把物品抛出去。
+///
+/// The second half of the dropper's `getContainerAt` plus `addItem`: with no block container in
+/// front, insert `stack` into a random container entity in that cell. `None` when the cell has
+/// no container entity, so the caller throws the item as before.
+pub(crate) fn add_item_to_entity_container(
+    world: &mut World,
+    pos: BlockPos,
+    stack: ItemStack,
+    direction: Direction,
+) -> Option<Added> {
+    let uid = entity_container_at(world, pos)?;
+    let mut stack = Some(stack);
+    let mut added = None;
+    with_entity_container(world, uid, &mut |container| {
+        if let Some(stack) = stack.take() {
+            added = Some(add_item(container, stack, Some(direction)));
+        }
+    });
+    Some(added.unwrap_or_else(|| Added {
+        remaining: stack.take().unwrap_or_default(),
+        was_empty: false,
+    }))
 }
 
 fn entity_container_slots(entity: &mut Entity) -> Option<Slots<'_>> {
@@ -1461,6 +1538,48 @@ mod tests {
         world.tick_block_entities();
         assert_eq!(slot(&mut world, POS, 0), ItemStack::new(items::DIRT, 1));
         assert_eq!(slot(&mut world, above, 3), ItemStack::new(items::DIRT, 4));
+    }
+
+    /// 从上面的漏斗吸东西时，官方先通知吸进来的漏斗旁边的比较器（`tryMoveInItem` 的
+    /// `setChanged`），再通知上面那个（`tryTakeInItemFromSlot` 的 `setChanged`）：漏斗的
+    /// `removeItem` 不像箱子那样自己先 `setChanged`。两个比较器排刻的先后要跟着这个顺序。
+    ///
+    /// Pulling from a hopper above, vanilla first tells the comparator beside the receiving
+    /// hopper (`setChanged` in `tryMoveInItem`), then the one above (`setChanged` in
+    /// `tryTakeInItemFromSlot`): a hopper's `removeItem` does not call `setChanged` first the way
+    /// a chest's does. The two comparator ticks must queue in that order.
+    #[test]
+    fn sucking_from_a_hopper_tells_the_receiving_comparator_first() {
+        let above = POS.above();
+        let upper_comparator = above.west();
+        let lower_comparator = POS.east();
+        let mut level = TestLevel::new();
+        level.set(POS.west(), BlockState(blocks::STONE));
+        level.set(lower_comparator.below(), BlockState(blocks::STONE));
+        level.set(
+            upper_comparator,
+            BlockState(blocks::COMPARATOR).with(crate::state::HORIZONTAL_FACING, Direction::East),
+        );
+        level.set(
+            lower_comparator,
+            BlockState(blocks::COMPARATOR).with(crate::state::HORIZONTAL_FACING, Direction::West),
+        );
+        level.set(
+            above,
+            BlockState(blocks::HOPPER).with(FACING_HOPPER, Direction::East),
+        );
+        let mut upper = empty(5);
+        upper[0] = ItemStack::new(items::STONE, 2);
+        level.set_container(above, upper);
+        level.set_container(POS, empty(5));
+        let mut ticks = BlockTicks::new();
+        let mut world = placed_hopper(&mut level, &mut ticks, POS);
+        world.set_block_entity(Box::new(HopperEntity::new(above)));
+
+        world.tick_block_entities();
+        assert_eq!(slot(&mut world, POS, 0), ItemStack::new(items::STONE, 1));
+        let order: Vec<BlockPos> = ticks.pending().map(|tick| tick.pos).collect();
+        assert_eq!(order, vec![lower_comparator, upper_comparator]);
     }
 
     #[test]

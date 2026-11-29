@@ -9,10 +9,7 @@
 //! its `provides_banner_patterns`. The result appends one layer. `slotsChanged` caps the banner at 6.
 
 use mc_bamboo_data::{
-    ItemKind, item_tag,
-    items::ITEMS,
-    registries::data_component_type as kinds,
-    tags::{self, item_tags},
+    ItemKind, item_tag, items::ITEMS, registries::data_component_type as kinds, tags::item_tags,
 };
 use mc_bamboo_protocol::{
     components::{
@@ -122,7 +119,8 @@ fn tagged(item: i32, name: &str) -> bool {
 }
 
 fn banner_tag(name: &str) -> &'static [i32] {
-    tags::TAG_GROUPS
+    mc_bamboo_data::active_tags()
+        .groups
         .iter()
         .find(|group| group.registry == BANNER_PATTERN_REGISTRY)
         .and_then(|group| group.tags.iter().find(|tag| tag.name == name))

@@ -119,6 +119,9 @@ pub fn write_all(data: &VersionData, output_dir: &Path) -> Result<(), String> {
         write_file(output_dir, "gamerules.rs", &gamerules)?;
     }
     write_file(output_dir, "tags.rs", &tags)?;
+    if !data.tag_sources.is_empty() {
+        write_file(output_dir, "tag_sources.rs", &tag_sources_file(data)?)?;
+    }
     write_file(
         output_dir,
         "saved_world.rs",
@@ -1255,6 +1258,7 @@ pub mod sounds;
 pub mod states;
 pub mod structure_map_tags;
 pub mod structures;
+pub mod tag_sources;
 pub mod tags;
 pub mod version;
 pub mod villager;
@@ -5101,6 +5105,96 @@ fn write_string_map(out: &mut String, doc: &str, name: &str, map: &BTreeMap<Stri
         let _ = writeln!(out, "    ({key:?}, {value:?}),");
     }
     let _ = writeln!(out, "];\n");
+}
+
+/// 一个标签文件的条目，写成 `TagSource.entries` 里的一条：`#` 开头是引用别的标签，
+/// 末尾的 `?` 是 `required: false`。
+///
+/// One tag-file entry as it appears in `TagSource.entries`: a leading `#` references
+/// another tag and a trailing `?` means `required: false`.
+fn tag_source_entry(value: &serde_json::Value) -> Option<String> {
+    let (text, required) = match value {
+        serde_json::Value::String(text) => (text.as_str(), true),
+        serde_json::Value::Object(fields) => (
+            fields.get("id")?.as_str()?,
+            fields
+                .get("required")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
+        ),
+        _ => return None,
+    };
+    let (hash, name) = match text.strip_prefix('#') {
+        Some(name) => ("#", name),
+        None => ("", text),
+    };
+    let name = if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
+    };
+    Some(format!("{hash}{name}{}", if required { "" } else { "?" }))
+}
+
+/// 发给客户端的那些注册表的标签原文（`data/minecraft/tags/<注册表>/**.json`，引用没展开）。
+/// 每组里标签的顺序和 `TAG_GROUPS` 相同，所以内置标签的下标不变；数据包覆盖标签时在这
+/// 一层上叠，照官方 `TagLoader` 展开。
+///
+/// The raw tag files of the registries sent to clients
+/// (`data/minecraft/tags/<registry>/**.json`, references unresolved). Tags keep the order
+/// of `TAG_GROUPS` within each group, so built-in tag indexes stay put; data pack
+/// overrides stack on this layer and resolve as official `TagLoader` does.
+fn tag_sources_file(data: &VersionData) -> Result<String, String> {
+    let mut out = String::new();
+    out.push_str(
+        "//! 内置标签文件的原文：注册表 → 标签 → 条目（`#` 是引用，末尾 `?` 是非必需）。\n\
+         //!\n\
+         //! Raw built-in tag files: registry → tag → entries (`#` is a reference, a\n\
+         //! trailing `?` means not required).\n\n\
+         use crate::tag_set::{TagSource, TagSourceGroup};\n\n\
+         pub const TAG_SOURCES: &[TagSourceGroup] = &[\n",
+    );
+    for group in &data.tags {
+        let directory = group
+            .registry
+            .strip_prefix("minecraft:")
+            .unwrap_or(&group.registry);
+        let _ = writeln!(
+            out,
+            "    TagSourceGroup {{ registry: {:?}, tags: &[",
+            group.registry
+        );
+        for tag in &group.tags {
+            let (namespace, path) = tag
+                .name
+                .split_once(':')
+                .ok_or_else(|| format!("tag {} has no namespace", tag.name))?;
+            let key = format!("{namespace}:{directory}/{path}");
+            let raw = data
+                .tag_sources
+                .get(&key)
+                .ok_or_else(|| format!("no tag file for {key}"))?;
+            let value: serde_json::Value = serde_json::from_str(raw)
+                .map_err(|error| format!("bad tag file {key}: {error}"))?;
+            let entries = value
+                .get("values")
+                .and_then(|value| value.as_array())
+                .ok_or_else(|| format!("tag file {key} has no values"))?
+                .iter()
+                .map(|entry| {
+                    tag_source_entry(entry).ok_or_else(|| format!("bad entry in tag file {key}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let _ = writeln!(
+                out,
+                "        TagSource {{ name: {:?}, entries: &{:?} }},",
+                tag.name, entries
+            );
+        }
+        let _ = writeln!(out, "    ] }},");
+    }
+    out.push_str("];\n");
+    Ok(out)
 }
 
 /// 官方 `data/minecraft/tags/worldgen/structure/*.json`。`exploration_map` 的

@@ -1142,6 +1142,109 @@ mod tests {
         }
     }
 
+    /// 一个就要刷第一波的袭击，旁边一层紫水晶母岩，随机刻速度调高。返回刷波之前还要
+    /// 跑几次 `raid::tick`。
+    ///
+    /// A raid about to spawn its first wave beside a layer of budding amethyst, with a high
+    /// random tick speed. Returns how many `raid::tick` calls come before the wave.
+    fn raid_beside_budding_amethyst() -> (Region, i32) {
+        let (mut region, _id, _) = region_with_player();
+        region.random = mc_bamboo_blocks::LevelRandom::new(1);
+        make_village(&mut region);
+        region.global.block_rules.random_tick_speed = 4096;
+        let budding = mc_bamboo_blocks::BlockState(mc_bamboo_data::blocks::BUDDING_AMETHYST).0;
+        for x in 0..16 {
+            for z in 0..16 {
+                region.chunks.set_block(BlockPos::new(x, 80, z), budding);
+            }
+        }
+        let raid_id = region.raids.unique_id();
+        let mut raid = Raid::new(BlockPos::new(0, 64, 0), 2);
+        raid.wave_spawn_pos = Some(BlockPos::new(0, 64, 0));
+        region.raids.raids.insert(raid_id, raid);
+        let mut probe = region_with_player().0;
+        probe.random = mc_bamboo_blocks::LevelRandom::new(1);
+        make_village(&mut probe);
+        let mut raid = Raid::new(BlockPos::new(0, 64, 0), 2);
+        raid.wave_spawn_pos = Some(BlockPos::new(0, 64, 0));
+        let probe_id = probe.raids.unique_id();
+        probe.raids.raids.insert(probe_id, raid);
+        let mut before = 0;
+        while probe.raids.raids[&probe_id].groups_spawned == 0 {
+            tick(&mut probe);
+            before += 1;
+            assert!(before < 10_000, "袭击一直不刷波");
+        }
+        (region, before - 1)
+    }
+
+    /// 紫水晶母岩那一层上下两格的方块，看随机刻取到了哪些随机数。
+    ///
+    /// The cells around the budding layer, showing which random values the random ticks drew.
+    fn amethyst_layer(region: &Region) -> Vec<Option<u32>> {
+        (79..=81)
+            .flat_map(|y| (0..16).flat_map(move |x| (0..16).map(move |z| BlockPos::new(x, y, z))))
+            .map(|pos| region.chunks.block(pos))
+            .collect()
+    }
+
+    /// 官方 `ServerLevel.tick`：`raids.tick` 在 `chunkSource.tick`（随机刻）之前。刷波的
+    /// `finalizeSpawn` 和随机刻都从世界随机源取数，先后换了，随机刻取到的数就变了。
+    ///
+    /// Vanilla `ServerLevel.tick` runs `raids.tick` before `chunkSource.tick` (the random
+    /// ticks). The wave's `finalizeSpawn` and the random ticks both draw from the level random,
+    /// so swapping them changes what the random ticks get.
+    /// `chunkSource.tick` 的几段，按官方先后。
+    ///
+    /// The parts of `chunkSource.tick`, in vanilla order.
+    fn chunk_source(region: &mut Region) {
+        crate::natural_spawn::tick(region);
+        crate::interaction::run_random_ticks(region);
+        crate::phantom_spawn::tick(region);
+        crate::patrol_spawn::tick(region);
+        let mut effects = Vec::new();
+        let mut port = crate::global_port::GlobalPort::Queued(&mut effects);
+        crate::wandering_trader_spawn::tick(region, &mut port);
+    }
+
+    #[test]
+    fn raids_tick_before_the_random_ticks() {
+        let step = |raid_first: bool| {
+            let (mut region, before) = raid_beside_budding_amethyst();
+            for _ in 0..before {
+                tick(&mut region);
+            }
+            assert_eq!(
+                region.raids.raids.values().next().unwrap().groups_spawned,
+                0
+            );
+            if raid_first {
+                tick(&mut region);
+                chunk_source(&mut region);
+            } else {
+                chunk_source(&mut region);
+                tick(&mut region);
+            }
+            assert_eq!(
+                region.raids.raids.values().next().unwrap().groups_spawned,
+                1
+            );
+            amethyst_layer(&region)
+        };
+        let vanilla = step(true);
+        assert_eq!(vanilla, step(true), "同样的先后要得到同样的结果");
+        assert_ne!(vanilla, step(false), "两种先后要分得出来");
+
+        let (mut region, before) = raid_beside_budding_amethyst();
+        for _ in 0..before {
+            tick(&mut region);
+        }
+        let mut effects = Vec::new();
+        let mut port = crate::global_port::GlobalPort::Queued(&mut effects);
+        crate::world::run_raids_and_chunk_source(&mut region, &mut port);
+        assert_eq!(amethyst_layer(&region), vanilla);
+    }
+
     /// 第 5 波（普通波次表最后一波）每只劫掠兽带一只掠夺者骑手。
     #[test]
     fn wave_5_ravagers_get_pillager_riders() {

@@ -119,8 +119,11 @@ pub(crate) struct ComputePool<J: PoolJob> {
     replies: Receiver<(u64, J::Reply)>,
     workers: Vec<JoinHandle<()>>,
     threads: usize,
-    /// 提交了、还没被 `try_recv` / `recv_timeout` 收走回执的任务数。
-    in_flight: usize,
+    /// 提交了、还没被 `try_recv` / `recv_timeout` 收走回执的任务编号。
+    ///
+    /// Ids of the jobs submitted whose reply has not been taken by `try_recv`
+    /// / `recv_timeout` yet.
+    in_flight: HashSet<u64>,
 }
 
 impl<J: PoolJob> ComputePool<J> {
@@ -148,7 +151,7 @@ impl<J: PoolJob> ComputePool<J> {
             replies,
             workers: Vec::with_capacity(threads),
             threads,
-            in_flight: 0,
+            in_flight: HashSet::new(),
         };
         for index in 0..threads {
             let shared = Arc::clone(&pool.shared);
@@ -191,17 +194,26 @@ impl<J: PoolJob> ComputePool<J> {
             job,
         });
         drop(queue);
-        self.in_flight += 1;
+        self.in_flight.insert(id);
         self.shared.ready.notify_one();
     }
 
     /// 取消一个还没开始的任务。已经在跑或已经跑完的不受影响。
     /// 被取消的任务仍然会回一次执（[`PoolJob::cancelled`]）。
-    pub(crate) fn cancel(&mut self, id: u64) {
+    /// 返回这个任务是不是在池子手里（提交过、回执还没被收走）：是的话调用方一定还会
+    /// 收到它的一次回执。
+    ///
+    /// Returns whether the pool has this job (submitted, reply not taken
+    /// yet): if so the caller will still receive exactly one reply for it.
+    pub(crate) fn cancel(&mut self, id: u64) -> bool {
+        if !self.in_flight.contains(&id) {
+            return false;
+        }
         let mut queue = self.shared.lock();
         if queue.queued_ids.contains(&id) {
             queue.cancelled.insert(id);
         }
+        true
     }
 
     /// 线程数。
@@ -219,7 +231,7 @@ impl<J: PoolJob> ComputePool<J> {
 
     /// 还没收回回执的任务数。
     pub(crate) fn in_flight(&self) -> usize {
-        self.in_flight
+        self.in_flight.len()
     }
 
     /// 队列里还没开始的任务数。
@@ -236,7 +248,7 @@ impl<J: PoolJob> ComputePool<J> {
     /// 不阻塞地收一个回执。
     pub(crate) fn try_recv(&mut self) -> Option<(u64, J::Reply)> {
         let reply = self.replies.try_recv().ok()?;
-        self.in_flight = self.in_flight.saturating_sub(1);
+        self.in_flight.remove(&reply.0);
         Some(reply)
     }
 
@@ -244,7 +256,7 @@ impl<J: PoolJob> ComputePool<J> {
     pub(crate) fn recv_timeout(&mut self, timeout: Duration) -> Option<(u64, J::Reply)> {
         match self.replies.recv_timeout(timeout) {
             Ok(reply) => {
-                self.in_flight = self.in_flight.saturating_sub(1);
+                self.in_flight.remove(&reply.0);
                 Some(reply)
             }
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,

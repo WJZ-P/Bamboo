@@ -1764,8 +1764,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   全服一份放在 `Global`，按官方 `Stopwatches` 写进 `data/minecraft/stopwatches.dat`
   （`{stopwatches:{<id>:已过毫秒}}`），读回时从开服那一刻接着计；`if|unless stopwatch` 按
   `MinMaxBounds.Doubles` 比此刻秒数，范围参数照官方 `RangeArgument.floatRange()` 解析。
-  Bamboo 没有数据包函数，所以
-  `if|unless function` 的分支恒被丢掉（官方对不存在的函数抛 `arguments.function.unknown`，分叉节点上的错误不报给来源）；
+  `if|unless function` 对每个来源把函数就地跑完，按返回值留下或丢掉这个来源（见下面「数据包和函数」）；
+  函数不存在或标签为空时这条链到此为止（官方对不存在的函数抛 `arguments.function.unknown`，分叉节点上的错误不报给来源）。
   `if|unless predicate` 问到还没建模的谓词部分时也按出错处理（链中间分支被丢掉，`unless` 同样不会通过；链尾报 `command.failed`）；`if predicate` 按名字引用恒报
   `argument.resource_or_id.no_such_element`（没有数据包谓词注册表），内联条件解码失败在执行时报
   `argument.resource_or_id.failed_to_parse`（官方在解析期报并带原因）；内联 SNBT 先转成 JSON 再解析，
@@ -2023,7 +2023,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `PacketSendListener.exceptionallySend` 在发包失败时补一条 `multiplayer.message_not_delivered`；
   Bamboo 的链路写失败时直接关连接，没有这个回调，所以不发这条补发消息。
 - 方块漏斗的 `getEntityContainer` 在没有方块容器时搜索中心 1×1×1 盒里活着的运输船、运输矿车和漏斗矿车，
-  同一范围有多个实体容器时用 `level.random` 选择。抽取与输出都走这条查找路径。
+  同一范围有多个实体容器时用 `level.random` 选择。抽取与输出都走这条查找路径，投掷器朝前塞物品、合成器吐产物也走它。
 - 桌面端设置页保存这四个世界生成键时和官方的写法有两处差别（语义不变）：`level-type` 的旧名
   `default` / `largebiomes` 会归一成 `minecraft:normal` / `minecraft:large_biomes`，种子和
   `generator-settings` 的前后空白会去掉；官方保留文件里的原字符串。另外，世界类型是超平坦时，
@@ -2033,6 +2033,168 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 （2026-11-14 按实现更新：`docs/performance-optimizations.md` 7g.1–7g.6 / 7i / 第 9 节、
 `docs/configuration.md`、`README.md`「现在能玩什么」的世界边界条目、`crates/mc-bamboo-server/src/config_files.rs`；
 合并提交 `54f5fd2`、`69cd662`、`4864a49`、`b02ad69`、`e6f8d6e`、`edce3ab`、`fa91b84`）
+
+### 数据包和函数（分支 `cb-datapack`）
+
+设计和要拍板的点在 `docs/datapack-design.md`。现在做到的：
+
+- **发现和启用**：开服时读世界目录下的 `datapacks/`（目录包；要有 `pack.mcmeta`），按官方
+  `PackFormat` 的规则校验 `min_format` / `max_format` / `pack_format` / `supported_formats`（26.3 是
+  `121.0`），不兼容的包照官方的做法仍然加载、只在日志里标 `(incompatible)`。`overlays`（后列出的优先）和
+  `filter`（屏蔽排在下面的包里命中的资源）都生效。启用顺序按 `MinecraftServer.configurePackRepository`：
+  `level.dat` 的 `DataPacks.Enabled` 在前，新出现且不在 `Disabled` 里的包按 id 顺序接在后面；启用列表在存档时
+  写回 `level.dat`（等于缺省值时不写这个键）。
+- **`/datapack list|enable|disable`、`/reload`**：命令树和官方 `commands.json` 逐节点一致。命令只定「选哪些包」
+  并立刻发成功反馈；发现包、读文件、编译函数在后台线程 `bamboo-datapack` 上做，结果在之后某一刻的刻首一次换进来
+  （世界线程不等 IO）。换代后的第一刻跑 `#minecraft:load`。
+- **函数**：`data/<命名空间>/function/**.mcfunction` 在加载时一次编译成指令序列——每一行解析成参数值加动作指针，
+  `execute ... run <尾>` 的链尾也在这时解析好，执行时不再解析字符串（玩家手敲的 `/execute` 也一样，原来「每个来源
+  解析一次链尾」的开销去掉了）。续行（行尾 `\`）、注释、`/` 开头报错、单行 200 万字符上限都照
+  `CommandFunction.fromLines`；一行解析不了整个函数作废并记日志。宏行（`$` 开头、`$(名字)`）按参数值缓存 8 份实例，
+  数值按 `DecimalFormat("#")` 转成文本。函数标签在 `tags/function/`，支持 `replace`、可选条目和嵌套。
+- **执行器**：官方 `ExecutionContext` 的移植——显式队列加帧，不用 Rust 递归（函数自己调自己一万层不占线程栈）；
+  `max_command_sequence_length` 的配额和 `max_command_forks` 的分叉上限都生效；队列和回调表跨刻复用。函数里的
+  命令来源是静默的（不发成功 / 失败反馈）。
+- **命令**：`/function <名字|#标签> [<参数> | with block|entity|storage <源> [<路径>]]`、`/return <值>|fail|run <命令>`、
+  `/schedule function <名字|#标签> <时间> [append|replace]`、`/schedule clear <id>`、`execute if|unless function`、
+  `execute store ... run function`（没有 `/return` 的函数不写 `store`）。`#minecraft:tick` 在每刻最前面跑
+  （官方 `tickChildren` 的第一件事），计划事件在游戏时间加一之后触发，存在 `data/minecraft/scheduled_events.dat`。
+- **只有一个岛时**：函数阶段在主控上跑（刻首，官方 `tickChildren` 的第一件事），全局类命令当场落在权威副本上，
+  和官方逐条相同。没有 `#tick` / `#load` 函数、没有计划事件时这个阶段只是几次判空。
+- **多岛时 `#tick` 在各岛自己的线程上并行跑**（用户 2026-11-28 的决定，性能第一）：函数库随全局快照发到每个岛
+  （`GlobalView.data`，一次引用计数），岛在自己一刻的开头以官方那个静默的服务器来源跑 `#minecraft:tick`，再跑主控
+  发来的到期计划事件；主控不再为 `#tick` 每刻借整个世界。执行器不再拿权威的 `Global`，全局状态一律经
+  `GlobalPort`：
+  - 只动本岛的命令（`setblock`、`summon`、`kill`、`tp`、`effect`、`execute` 的条件和选择器……）当场在岛上做。
+  - 只碰计分板 / 命令存储的命令（`scoreboard`、`team`、`trigger`、目标是存储的 `data`、`execute store` 到分数或
+    存储）先在岛自己的快照上做一遍（不出包），**同一个岛同一刻里后面的命令读得到**，计数循环、`store` 后马上
+    `if score` 都照常；同时进队列，岛交回（刻末）时主控按提交顺序在权威副本上重做一遍，包在这时发。
+  - 目标是方块 / 实体的 `data` 和 `execute store` 只动这个岛，当场做。
+  - 其余全局类命令（`time`、`gamerule`、`weather`、`difficulty`、`bossbar`、`schedule`、`loot`、`random`……）只进
+    队列，刻末落地。
+  - `#minecraft:load` 和换代仍在主控上（一次重载只跑一次，看得见整个世界）。
+- **战利品表、谓词、物品修饰器**：数据包的 `loot_table/`、`predicate/`、`item_modifier/` 由后台加载线程读成
+  原文（每个名字取最上面那个包的文件，官方 `listResources`），换代时作为覆盖层交给
+  `mc_bamboo_loot::overlay`：`LootTable::from_name` 和表里嵌套引用的表先查覆盖层再查内置表；按名字引用的谓词
+  （26.3 里在条件的位置上直接写名字）解析到数据包的谓词，按名字引用的函数（`LevelView::item_modifier` 的
+  缺省实现）解析到数据包的物品修饰器（文件可以是一个函数或一个数组）。方块 / 实体掉落、箱子、钓鱼、`/loot`、进度奖励都走
+  `from_name`，所以同名文件能盖掉内置的表。没有这些文件时覆盖层是空的。
+- **标签**（用户 2026-11-28 的决定：全部可改，`/reload` 时预编译成位集）：数据包可以覆盖发给客户端的 15 个
+  注册表的任何标签（方块、物品、流体、实体类型、伤害类型、附魔、群系、旗帜图案、对话框、游戏事件、乐器、
+  画、兴趣点类型、药水、时间线），也可以加新标签。生成器除了展开好的 ID 表（`tags::TAG_GROUPS`）还导出内置标签
+  的原文（`generated/tag_sources.rs`，条目里留着 `#` 引用）；有包动了标签时，后台加载线程把包里的文件叠在原文
+  上、照官方 `TagLoader`（`replace`、非必需条目、依赖排序、按首次出现去重）重新展开全部标签，换代时交给
+  `mc_bamboo_data::install_tags` 预编译成位集并生效，再给所有在线玩家重发 `update_tags`（官方
+  `PlayerList.reloadResources`）；进服的人在配置阶段拿到的也是这一份。所以往 `#oak_logs` 里加方块，
+  `#logs`、`#logs_that_burn` 也跟着变。「现在生效的标签」是进程里的一个指针（`mc_bamboo_data::active_tags()`）：
+  读是两次原子读、两次下标、一次位测试，不加锁；内置标签的下标不变（它们编译在各处的常量里），新标签接在
+  后面；没有包动标签时就是内置的表，什么都不解析。`the_raw_built_in_tags_resolve_to_the_generated_tables`
+  守着整条路：内置原文照这套规则展开，和生成器从官方进程导出的结果逐个标签、逐个 ID、连顺序都相同。
+
+测试：`cargo test -p mc-bamboo-datapack`（28 个：格式校验、过滤器、覆盖层、续行、宏模板、标签展开）、
+`cargo test -p mc-bamboo-game --lib datapack`（25 个：编译、宏缓存、返回值、`if function`、一万层递归、配额、
+计划事件、从盘上加载和重载、启用 / 停用、世界循环上的函数阶段和重启后的启用列表）、`tests/command_tree.rs`
+（新加 `function` / `return` / `schedule` / `datapack` / `reload` 五个根）。
+
+**已知限制**：
+
+- **函数执行还没有和官方进程内对拍**。行为是照 26.3 的源码逐分支翻译的，函数部分只有单元测试；`level.dat` 的
+  `DataPacks` 用的是已有的编解码。`scheduled_events.dat` 已经和官方双向对拍：`mc-bamboo-vanilla saved-data`
+  让官方 `TimerQueue.CODEC` 解码 Bamboo 写出的文件（事件顺序和 `callback.type` 的 `minecraft:function` /
+  `minecraft:function_tag` 逐项一致），再让 Bamboo `from_tag` 读回官方写出的文件并原样写回，0 不一致。官方
+  `CompoundTag` 的键物理顺序由内部 map 决定，和 Bamboo `to_tag` 不同，但 NBT 复合标签无序、内容一致，对拍按键名比较。
+- **配方和进度还不能由数据包覆盖**（`recipe/`、`advancement/` 里的文件不生效，仍然只用生成器导出的官方表）：
+  要给 `mc-bamboo-recipes` / `mc-bamboo-advancements` 加可换代的表，并在换代后重发 `update_recipes`、重算配方书、
+  给每名玩家重发进度，这一轮没做。世界生成数据也不读。
+- **战利品表 / 谓词 / 物品修饰器覆盖的已知限制**：
+  - 包里的文件在换代时不解析，第一次用到时才解析；解析不了的表在用到的地方按「没有这张表」处理（不掉东西），
+    官方是重载时记错误并换成空表。只检查是不是合法 JSON。
+  - `execute if predicate <名字>` 和 `/item modify ... <名字>` 仍然不认数据包里的名字（命令参数在解析期就报
+    `argument.resource_or_id.no_such_element`）；只有战利品表里按名字引用的条件 / 函数会解析到数据包里的
+    谓词 / 修饰器。内联写法不受影响。
+  - `LevelView::loot_table_tag`（`tags/loot_table`）没接：战利品表注册表不在可覆盖标签的 15 个注册表里。
+  - 覆盖层是进程里的一份，换代时整份换掉并清掉按名字缓存的解析结果；调用方手里已经拿着的 `Arc<LootTable>`
+    用完为止。数据包盖掉的表不再和官方 `loot-oracle` 对拍（对拍的是内置表）。
+- 不支持 zip 包（记一条警告后忽略）；符号链接一律不跟随（官方有 `allowed_symlinks.txt` 白名单）；
+  `filter` 的正则用 `regex` crate，不支持 java.util.regex 的回溯引用和环视。
+- `/reload` 和 `/datapack enable|disable` 晚生效：同一刻里后面的命令看到的还是旧数据；官方在主线程原地等加载完。
+  `/datapack list` 列的是上一次发现的结果，不重新读盘（官方每次都重读）；新放进去的包要 `/reload` 才看得到。
+  `/datapack create` 没接，照官方写盘失败的错误报。
+- `execute if|unless function` 和 `execute store ... run function` 是就地嵌套跑完的（嵌套上限 64 层）；官方把它们
+  排进队列。只有一个来源时顺序相同；多个来源的 `store ... run function` 时官方先对所有来源发反馈、读参数，再依次
+  跑函数体。
+- 命令动作只返回成败，没有整数结果：`return run <普通命令>` 和 `execute store result` 对普通命令给的是 1 / 0，
+  不是官方那条命令自己的返回值。函数的返回值是准的。
+- `function-permission-level` 还没从 `server.properties` 接过来，固定用缺省的 2。函数名、计划事件 id、包名这些参数在
+  命令树上带了官方的 `minecraft:ask_server` 标记，但补全的内容还没接到岛上，服务端返回空表。
+- 没有内置 feature 包；要求 `minecraft:vanilla` 以外 feature flag 的包不能启用。
+- 每刻零分配只做到了执行器这一层。各命令的动作是原有代码（选择器返回 `Vec`、反馈先建文本组件）。全局快照按
+  用户 2026-11-28 的决定改成写时复制：命令存储和计分板都是共享引用，函数里只动这两份的命令（`scoreboard`、
+  `team`、`trigger`、`data`）之后只换引用、不重建快照；**一刻的全部函数（`#load`、`#tick`、到期的计划事件）是
+  一批，整份快照在这一批跑完时只发布一次**，不是每个函数一次，岛交回的那批排队命令同样只发布一次；没有函数写
+  全局状态的一刻不发布。别的全局类命令（`time`、`gamerule`、`weather`……）仍然当场整份发布。这份「只碰计分板 /
+  命令存储」的名单是手写的，由 `shared_commands_touch_nothing_else` 按源码核对：`scoreboard.rs`、`team.rs`、
+  `trigger.rs`、`data.rs`、`data_source.rs` 里对权威 `Global` 的每一处访问都只落在这两份上。
+- **分配计数**（单元测试程序里装了一个按线程计数的分配器，`alloc_count.rs`）：
+  `a_steady_tick_of_functions_does_not_allocate` 守着执行器自己这一层——函数阶段的入口、任务队列和帧、
+  `function`（单个函数和标签、嵌套调用）、`return <值>` / `fail` / `run function`——热身三刻以后一百刻
+  **一次都不分配**（为此 `/function` 不再为单个函数建 `Arc<[_]>`、不复制名字、来源静默时不建反馈组件）。
+  还会分配的两类由 `the_commands_that_still_allocate_are_pinned` 按现在量到的数字当上限守着：
+  `execute if score … run return 1` 每次 4 次（来源表、步骤表是 `Vec`），`scoreboard players add` 每次 53 次
+  （测试里那张很小的计分板写时复制一遍，加上反馈和计分板包的组件）。目标是 0，这两类还没改。
+- **多岛时 `#tick` / 计划事件和官方的差异**（用户 2026-11-28 接受，换各岛并行；只有一个岛时没有这些差异）：
+  1. 每个岛各跑一遍 `#tick`，选择器和方块条件只看得见这个岛：`@a` / `@e` 是这个岛上的实体，`if entity` /
+     `unless entity` / `if block` 只按这个岛判断，别的岛的区块算没加载。所有岛合起来每个实体正好被处理一次。
+  2. 来源是从本岛选出的实体来的——它自己是实体，或者链按本岛选出的实体分过叉（`as`、`at`、`positioned as`、
+     `rotated as`、`facing entity`、`on`、`summon`，也包括经函数调用传下去的这种来源）——时，它的全局类命令由这个
+     岛留下，各岛合起来和只有一个岛时一样（`execute at @a run scoreboard players add #near x 1` 每刻加玩家数）。
+     链上没有按实体分叉的来源（`#tick` 本身、`execute if entity …` 这种只是条件的）在每个岛上都一样，它的全局类
+     命令**只留主岛（家岛）那一份**，别的岛只在自己的快照上做、不落到权威副本：`scoreboard players add #timer x 1`
+     每刻加一，不是加「岛的个数」；但 `execute if entity @e[type=cow] run scoreboard players add #cows x 1`、
+     `execute store result score #n x if entity @a` 只按主岛上的实体算。`say` 这类广播由每个岛发给自己的玩家。
+     混合驱动下家岛这一刻没回来时，它回来追赶欠下的刻时每一刻照样是主岛、在自己的世界上跑 `#tick`，所以上面这种
+     条件的结果和家岛准时时一样，只是这一份写晚到（落在家岛追上的那一刻）。家岛欠得超过 `MAX_DEBT`（40 刻）、
+     整段丢掉的刻，它自己不再跑：主控在下一个函数阶段替它在一个空的 `Region` 上补上这几刻的上下文无关的一份
+     （那里选择器选不到实体、方块都算没加载，这几刻上面这种条件按「没有」算），计数类的写仍然每刻一次。两个岛
+     合并时只有一边还拿着的计划事件批次（另一边已经跑过）先在那一边跑掉，合起来的岛不再跑一遍。
+  3. 计分板 / 命令存储的写在同一个岛的同一刻里读得到，但**别的岛这一刻的写要到下一刻才看得见**；岛这一刻的函数
+     跑完以后，岛上剩下的逻辑（命令方块、准则）读的仍是刻首的权威快照。相对写（`add`、`operation`）在权威副本
+     上重做，结果是各岛写的叠加。**重做的先后是确定的**：按（主控的刻号，岛编号——家岛在最前，岛内提交顺序）。
+     混合驱动下这些函数写交回时先排在岛的槽位里，只有全部岛都交回过的那一刻的写才按这个先后落地，所以
+     不可交换的写（`set`、`operation =`、`*=` 和 `+=` 交错、存储的 `set` / `append`）的结果和哪个岛先跑完无关；
+     代价是有岛落后时别的岛的这些写也跟着晚到（岛自己在下一刻开头把自己还排着的写重做到自己的快照上，读自己
+     的写不受影响）。玩家直接敲的 `/scoreboard` 这类全局命令、准则和统计的写不排，交回时当场落地，所以落后时它们
+     和函数写的相对先后会变。拆岛时排着的写留在原岛，搬走的非玩家实体做来源的写在原岛上找不到来源。
+  4. 其余全局类命令（`time`、`gamerule`、`weather`、`bossbar`、`schedule`、`loot`……）刻末才落地，同一刻里后面的
+     命令读不到；它们的成败在函数里一律算成功（`execute store success` 得 1）。
+  5. `#tick` 在岛的一刻里跑，排在这一刻的玩家入站包之后（官方在之前），这时主控已经把游戏时间加过一：`#tick` 里读到的 `time query gametime` 比官方大 1，
+     `#tick` 里 `schedule function f 1t` 比官方晚一刻触发。计划事件到期后由主控发给各岛，齐步和分离驱动下就是
+     这一刻，混合驱动下不在主控手里的岛落地后才收到（晚到）。
+  6. `#load` 在主控上跑；混合驱动下它要等全部岛停放，个别岛可能先用新一代的函数库跑了一刻 `#tick`。
+  7. 只有一个岛、岛已经派出去时（分离驱动）刻首的函数阶段借不到世界，到期的计划事件留到下一刻刻首补跑，比官方
+     `ServerLevel.tickTime` 的触发点晚一刻；齐步驱动没有这个差异。
+- 计分板是写时复制的一整份：函数里每条写计分板的命令（主控和岛上都一样）在快照还共享着它时要复制整张表。
+  表很大、每刻写很多条时这是现在函数执行里最大的固定开销，还没改成增量。
+- **标签覆盖的已知限制**：
+  - 世界生成不读数据包的标签（地物、结构、群系判断直接读内置表），同一个种子生成的世界不随数据包变；官方会
+    跟着数据包变。
+  - 按标签算好的缓存跟着标签的代数走（`mc_bamboo_data::TagCache`：每一代第一次用到时算一次，读不加锁）：
+    附魔定义（`mc-bamboo-loot` 的 `enchantment_def` 和附魔台 / 铁砧的 `menu/enchantments.rs`）、`furnace_smelt` 的
+    熔炉配方；按名字缓存的战利品表、交易、物品修饰器在标签换代后整份重新解析（解析时 `#标签` 当场展开）。
+    **配方的原料没有跟着变**：生成器在构建时就把配方里的 `#标签` 展开成了物品表（`RECIPES`），工作台、熔炉、
+    切石机、锻造台等认的原料不随数据包改的标签变；要等配方能由数据包覆盖时一起改。
+  - 函数在加载线程上按**新一代**标签编译（`tag_set::with_pending_tags`，同官方先装好标签再编译函数），所以函数里
+    可以用包自己加的标签；这一份另编译一次、泄漏掉。只有命令解析读它（`tag_set::parse_tags`）。
+  - 只认上面 15 个注册表；别的注册表的标签文件（`tags/worldgen/structure`、`tags/villager_trade` 等）不读。
+    函数标签另走函数库。
+  - 依赖排序（成环时去掉哪条边）照官方 `DependencySorter` 遍历 `HashMap` 的固定顺序算（`Identifier.hashCode` 的桶，
+    桶内资源列表倒序），经可选引用成环的标签每次启动展开得一样、和官方一样；官方一个桶挤满 8 个时改成红黑树的
+    顺序没有模拟。
+  - 包的 `filter` 屏蔽不到内置标签这一层（内置标签不是一个真的包），要去掉内置条目请用 `replace: true`。
+  - 换下来的那一份标签不释放（读者拿着 `&'static`）：每次真的改了标签的重载泄漏一份（百 KB 量级），一次运行
+    最多 4096 份；标签没变的重载不占。
+  - 混合驱动下换代的那一刻有岛不在主控手里时，那个岛会在自己一刻的中途看到新标签。
+  - Play 阶段的 `update_tags` 只有单元测试守着标志位，没有用官方客户端探针核对包体。
 
 ## 项目结构
 
@@ -2045,6 +2207,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 | `crates/mc-bamboo-world` | 游戏世界：区块、调色板、光照、超平坦，不知道网络 |
 | `crates/mc-bamboo-worldgen` | 世界生成的数学和区块级生成：随机源、噪声、密度函数、气候、群系源、官方群系温度、含水层、主世界 `BIOMES` / `terrain`（`doFill`+地表+雕刻器）、features 和结构件的纯函数；`terrain`、features 各 decoration step、结构件放置和生成期光照都已接进 Director 流水线（在 `mc-bamboo-game::worldgen` 里组装成 `RegionColumn`） |
 | `crates/mc-bamboo-blocks` | 方块行为：放置、形状更新、破坏、右键（含工具对方块的右键）、计划刻、方块事件、会 tick 的方块实体（按事件休眠）和触发级红石缓存，纯逻辑，不知道网络和存储 |
+| `crates/mc-bamboo-datapack` | 数据包的纯逻辑和读盘：`pack.mcmeta`、仓库和启用顺序、按过滤器和覆盖层查资源、`.mcfunction` 的行处理和宏模板、标签文件的展开，不认识命令树和世界 |
 | `crates/mc-bamboo-command` | 命令分发和参数解析：Brigadier 风格的树、坐标、方块状态、选择器，纯逻辑，不知道网络 |
 | `crates/mc-bamboo-recipes` | 配方查找和匹配：有序、无序、烧炼、切石机、锻造、酿造和特殊配方，纯逻辑，不知道网络和世界线程 |
 | `crates/mc-bamboo-advancements` | 进度系统的纯数据层：共享只读树、官方显示排版、玩家进度和进度档案 JSON 编解码，不认识世界线程 |
@@ -2073,6 +2236,8 @@ protocol blocks world
 `blocks` 也依赖 `protocol`，容器里的物品直接用 `protocol` 的 `ItemStack`。
 `command` 依赖 `core`、`data`、`blocks` 和 `uuid`；只有 `game` 依赖它。它不认识网络，也不认识世界线程。
 `recipes` 依赖 `data` 和 `protocol`：组装产物要写组件。它不认识数据包的帧，也不认识世界线程。
+`datapack` 不依赖别的 crate（只用 `serde_json`、`regex`、`tracing`）；只有 `game` 依赖它，把它读出来的函数源文件
+用命令树编译成指令序列。
 `auth` 只有 `server` 依赖它，它自己只依赖 `core`：它不认识数据包，也不认识世界线程。
 `worldgen` 是纯函数；`game` 现在既用它算 `Biome.getTemperature`（天气的结冰、积雪和降水
 类型），也在 `game::worldgen` 里调它的 `BIOMES` / `terrain` 生成区块接进 Director 流水线

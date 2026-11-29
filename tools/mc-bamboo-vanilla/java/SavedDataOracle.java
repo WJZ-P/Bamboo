@@ -35,7 +35,11 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.RegistryLayer;
+import net.minecraft.world.level.timers.FunctionCallback;
+import net.minecraft.world.level.timers.FunctionTagCallback;
+import net.minecraft.world.level.timers.TimerQueue;
 import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.server.packs.repository.ServerPacksSource;
@@ -80,12 +84,78 @@ public final class SavedDataOracle {
     public static void main(String[] args) {
         PrintStream log = System.err;
         try {
-            run(args, log);
+            if (args.length > 0 && args[0].equals("scheduled")) {
+                runScheduled(args, log);
+            } else {
+                run(args, log);
+            }
         } catch (Exception error) {
             error.printStackTrace(log);
             System.exit(1);
         }
         System.exit(0);
+    }
+
+    /**
+     * 用官方 `TimerQueue.CODEC` 双向对拍 Bamboo 的 `scheduled_events.dat`：先解码
+     * Bamboo 写出的文件并报告每个事件，再编码一份官方文件交给 Bamboo 读回。
+     *
+     * Round-trip Bamboo's `scheduled_events.dat` through the official
+     * `TimerQueue.CODEC`: decode Bamboo's file and report every event, then
+     * encode an official file for Bamboo to read back.
+     */
+    private static void runScheduled(String[] args, PrintStream log) throws Exception {
+        if (args.length < 3) {
+            throw new IllegalArgumentException(
+                    "usage: SavedDataOracle scheduled <bamboo scheduled_events.dat> <official out .dat>");
+        }
+        // 官方日志默认写 stdout，抢在日志框架初始化之前换掉，否则会混进 JSON。
+        // Vanilla logging goes to stdout by default; redirect it before init so it
+        // does not mix into the JSON report.
+        System.setOut(log);
+        FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+
+        // 官方解码 Bamboo 写出的文件，再重新编码，把每个事件逐字段报告。
+        // Decode Bamboo's file with the official codec, re-encode and report every
+        // event field by field.
+        CompoundTag root = NbtIo.readCompressed(Path.of(args[1]), NbtAccounter.unlimitedHeap());
+        Tag data = root.get("data");
+        if (data == null) {
+            throw new IllegalStateException("scheduled_events.dat has no data tag");
+        }
+        TimerQueue<MinecraftServer> parsed = TimerQueue.CODEC.parse(NbtOps.INSTANCE, data).getOrThrow();
+        Tag reencoded = TimerQueue.CODEC.encodeStart(NbtOps.INSTANCE, parsed).getOrThrow();
+        JsonArray events = new JsonArray();
+        for (Tag raw : ((CompoundTag) reencoded).getListOrEmpty("events")) {
+            CompoundTag event = (CompoundTag) raw;
+            CompoundTag callback = event.getCompoundOrEmpty("callback");
+            JsonObject one = new JsonObject();
+            one.addProperty("trigger_time", event.getLongOr("trigger_time", 0));
+            one.addProperty("id", event.getStringOr("id", ""));
+            one.addProperty("type", callback.getStringOr("type", ""));
+            one.addProperty("callback_id", callback.getStringOr("id", ""));
+            events.add(one);
+        }
+
+        // 官方构造一个队列并编码写出，交给 Bamboo 的 from_tag 读回再写回。
+        // Build an official queue and write it out for Bamboo's from_tag/to_tag.
+        TimerQueue<MinecraftServer> official = new TimerQueue<>();
+        official.schedule("pack:alpha", 20L, new FunctionCallback(Identifier.parse("pack:alpha")));
+        official.schedule("#pack:beta", 10L, new FunctionTagCallback(Identifier.parse("pack:beta")));
+        official.schedule("pack:gamma", 20L, new FunctionCallback(Identifier.parse("pack:gamma")));
+        Tag officialData = TimerQueue.CODEC.encodeStart(NbtOps.INSTANCE, official).getOrThrow();
+        CompoundTag outRoot = new CompoundTag();
+        outRoot.put("data", officialData);
+        NbtIo.writeCompressed(outRoot, Path.of(args[2]));
+
+        JsonObject result = new JsonObject();
+        result.add("events", events);
+        try (Writer out = new OutputStreamWriter(stdout, StandardCharsets.UTF_8)) {
+            out.write(result.toString());
+            out.flush();
+        }
     }
 
     private static void run(String[] args, PrintStream log) throws Exception {

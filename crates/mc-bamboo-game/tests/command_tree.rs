@@ -44,6 +44,11 @@ const ROOTS: &[&str] = &[
     "execute",
     "trigger",
     "stopwatch",
+    "function",
+    "return",
+    "schedule",
+    "datapack",
+    "reload",
 ];
 
 /// 从官方报告里取一个根节点。
@@ -220,4 +225,60 @@ fn new_roots_match_the_official_report() {
             assert!(actions[child], "/{name} root must be executable");
         }
     }
+}
+
+/// 官方给函数名、计划事件 id、包名挂了服务端补全（`.suggests(...)`），网络命令树里
+/// 这些参数节点带 `minecraft:ask_server`。报告里没有补全字段（`normalize` 也去掉了），
+/// 所以单独查节点。
+///
+/// The official tree attaches server-side suggestions (`.suggests(...)`) to function
+/// names, schedule ids and pack names; the network tree carries `minecraft:ask_server`
+/// on those argument nodes. The report has no suggestion field (`normalize` drops it
+/// too), so the nodes are checked directly.
+#[test]
+fn function_schedule_and_datapack_arguments_ask_the_server() {
+    let (graph, _) = mc_bamboo_game::test_commands();
+
+    fn literal(graph: &CommandGraph, name: &str) -> usize {
+        graph
+            .node(graph.root())
+            .children
+            .iter()
+            .copied()
+            .find(|&id| matches!(&graph.node(id).kind, NodeKind::Literal(text) if text == name))
+            .expect("root literal")
+    }
+    fn asking(graph: &CommandGraph, root: usize) -> Vec<String> {
+        fn visit(graph: &CommandGraph, id: usize, out: &mut Vec<String>) {
+            let node = graph.node(id);
+            if let NodeKind::Argument { name, .. } = &node.kind
+                && node.suggestion == Some("minecraft:ask_server")
+            {
+                out.push(name.clone());
+            }
+            for &child in &node.children {
+                visit(graph, child, out);
+            }
+        }
+        let mut out = Vec::new();
+        visit(graph, root, &mut out);
+        out.sort();
+        out
+    }
+
+    // `function <name>`、`schedule function <fn>` + `schedule clear <fn>`。
+    // `function <name>`, `schedule function <fn>` and `schedule clear <fn>`.
+    assert_eq!(asking(&graph, literal(&graph, "function")), vec!["name"]);
+    assert_eq!(
+        asking(&graph, literal(&graph, "schedule")),
+        vec!["function", "function"]
+    );
+    // `enable <name>`, `enable .. before/after <existing>`, `disable <name>`；`create <id>`
+    // 没有补全。
+    // `enable <name>`, `enable .. before/after <existing>`, `disable <name>`; `create <id>`
+    // has none.
+    assert_eq!(
+        asking(&graph, literal(&graph, "datapack")),
+        vec!["existing", "existing", "name", "name"]
+    );
 }

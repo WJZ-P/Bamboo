@@ -366,6 +366,11 @@ fn eat_sound(me: &mut Entity, mob: &mut Mob) {
         return;
     }
     let sound = life::voice(mob, life::Voice::Eat);
+    // `getEatingSound` 是 null 时不出声，也不取音高。
+    // A null `getEatingSound` plays nothing and draws no pitch.
+    if sound.is_empty() {
+        return;
+    }
     let pitch = 1.0 + (me.random.next_float() - me.random.next_float()) * 0.2;
     living::play_sound(me, mob, sound, 1.0, pitch);
 }

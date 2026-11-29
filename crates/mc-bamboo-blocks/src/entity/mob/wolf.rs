@@ -566,7 +566,8 @@ fn repairable_contains(set: &mc_bamboo_protocol::components::cursor::HolderSet, 
         HolderSet::Ids(ids) => ids.contains(&item),
         HolderSet::Tag(name) => {
             let name = name.trim_start_matches('#');
-            mc_bamboo_data::tags::TAG_GROUPS
+            mc_bamboo_data::active_tags()
+                .groups
                 .iter()
                 .find(|group| group.registry == "minecraft:item")
                 .and_then(|group| {

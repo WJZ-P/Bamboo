@@ -9,10 +9,8 @@
 use std::sync::OnceLock;
 
 use mc_bamboo_data::{
-    CookingKind, ItemTag, Recipe, RecipeKind, RecipeType,
-    recipes::RECIPES,
-    registries::data_component_type as kinds,
-    tags::{TAG_GROUPS, item_tags},
+    CookingKind, ItemTag, Recipe, RecipeKind, RecipeType, active_tags, recipes::RECIPES,
+    registries::data_component_type as kinds, tags::item_tags,
 };
 use mc_bamboo_protocol::{
     components::{
@@ -234,7 +232,7 @@ pub fn is_brewing_potion_input(item: i32) -> bool {
 
 /// 官方 `ItemTag.test`。
 pub fn item_tag_contains(tag: ItemTag, item: i32) -> bool {
-    TAG_GROUPS[item_tags::GROUP].tags[tag.index]
+    active_tags().groups[item_tags::GROUP].tags[tag.index]
         .ids
         .contains(&item)
 }

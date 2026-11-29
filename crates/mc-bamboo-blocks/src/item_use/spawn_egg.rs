@@ -1,10 +1,11 @@
 //! 刷怪蛋的 `useOn`：`EntityType.spawn` 走 [`crate::entity::mob::spawn`]。
 
 use crate::{
-    behaviour::machines::spawner::SpawnerBlockEntity,
+    behaviour::{machines::spawner::SpawnerBlockEntity, trial_spawner::TrialSpawnerBlockEntity},
     context::UseContext,
     entity::mob::{MobType, spawn},
     interact::InteractionResult,
+    state::{TRIAL_SPAWNER_STATE, TrialSpawnerState},
     world::World,
 };
 
@@ -38,6 +39,26 @@ pub(super) fn use_egg(world: &mut World, ctx: &UseContext, kind: MobType) -> Int
             spawner.set_entity_id(kind, world);
         });
         // `SpawnEggItem.useOn` 的 `itemStack.shrink(1)`：生存模式减一个。
+        world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
+        return InteractionResult::Success;
+    }
+    // 试炼刷怪笼的方块实体也是 `Spawner`：`TrialSpawnerBlockEntity.setEntityId` 走
+    // `overrideEntityToSpawn`，清掉这一轮、只刷这种生物，再 `setState(INACTIVE)`
+    // （`setBlockAndUpdate`）。这种方块在世界里总带着方块实体，没登记实体时照样换状态。
+    //
+    // A trial spawner's block entity is a `Spawner` too: `TrialSpawnerBlockEntity.setEntityId`
+    // runs `overrideEntityToSpawn`, resets the round, spawns only this mob, then
+    // `setState(INACTIVE)` (`setBlockAndUpdate`). The block always carries its block entity in
+    // a real world; without a registered one the state still changes.
+    if state.is(mc_bamboo_data::blocks::TRIAL_SPAWNER) {
+        if !world.block_game_rules().spawner_blocks_work {
+            return InteractionResult::Fail;
+        }
+        let _ = world.with_block_entity::<TrialSpawnerBlockEntity, _>(clicked, |spawner, _| {
+            spawner.override_entity_to_spawn(kind.name());
+        });
+        let inactive = state.with(TRIAL_SPAWNER_STATE, TrialSpawnerState::Inactive);
+        world.set_block_and_update(clicked, inactive);
         world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
         return InteractionResult::Success;
     }
@@ -121,6 +142,63 @@ mod tests {
         let ids = level.entities().ids();
         assert_eq!(ids.len(), 1, "只生成一头牛");
         level.entities().public_at(ids[0]).unwrap().position
+    }
+
+    /// 试炼刷怪笼也是 `Spawner`：刷怪蛋改它要刷的实体（`overrideEntityToSpawn`），
+    /// 状态换成 `inactive`，不生成生物。
+    ///
+    /// A trial spawner is a `Spawner` too: the egg overrides the entity it spawns
+    /// (`overrideEntityToSpawn`), the state becomes `inactive`, and no mob spawns.
+    #[test]
+    fn an_egg_on_a_trial_spawner_overrides_it_instead_of_spawning() {
+        use crate::{
+            behaviour::trial_spawner::{TrialSpawner, TrialSpawnerBlockEntity},
+            state::{TRIAL_SPAWNER_STATE, TrialSpawnerState},
+        };
+
+        let pos = BlockPos::new(3, 64, 5);
+        let mut level = TestLevel::new();
+        let spawner = BlockState(blocks::TRIAL_SPAWNER)
+            .with(TRIAL_SPAWNER_STATE, TrialSpawnerState::EjectingReward);
+        level.set(pos, spawner);
+        let actor = actor_holding(items::COW_SPAWN_EGG);
+        let mut ticks = BlockTicks::default();
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut trial = TrialSpawner::default();
+            trial.data.total_mobs_spawned = 3;
+            world.set_block_entity(Box::new(TrialSpawnerBlockEntity::new(pos, trial)));
+            let ctx = UseContext::new(&actor, Hand::Main, top_hit(pos));
+            assert_eq!(
+                use_egg(&mut world, &ctx, MobType::Cow),
+                InteractionResult::Success
+            );
+            let trial = world
+                .block_entity::<TrialSpawnerBlockEntity>(pos)
+                .expect("试炼刷怪笼的实体还在")
+                .trial_spawner()
+                .clone();
+            assert_eq!(trial.data.total_mobs_spawned, 0);
+            let potentials = &trial.config.normal.spawn_potentials;
+            assert_eq!(potentials.len(), 1);
+            assert_eq!(
+                potentials[0].data,
+                mc_bamboo_nbt::Tag::Compound(vec![(
+                    "entity".to_owned(),
+                    mc_bamboo_nbt::Tag::Compound(vec![(
+                        "id".to_owned(),
+                        mc_bamboo_nbt::Tag::String("minecraft:cow".to_owned()),
+                    )]),
+                )])
+            );
+            assert_eq!(trial.config.ominous.spawn_potentials, *potentials);
+            let _ = world.into_effects();
+        }
+        assert_eq!(
+            level.get(pos).get(TRIAL_SPAWNER_STATE),
+            TrialSpawnerState::Inactive
+        );
+        assert!(level.entities().ids().is_empty(), "不该生成牛");
     }
 
     /// 被点方块有碰撞形状时沿点击面挪一格。相邻格是空气，`getYOffset` 让牛落到格底。

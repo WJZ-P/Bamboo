@@ -219,6 +219,29 @@ impl Links {
             .unwrap_or_default()
     }
 
+    /// 开始一段「不出声」的执行：之后写给玩家的包先进信箱，[`Self::end_muted`] 把它们丢掉。
+    /// 岛上的函数先在自己的快照上试做一条计分板 / 命令存储命令时用——真正的包由主控
+    /// 在交回时重做这条命令时发。返回值交给 `end_muted`。
+    ///
+    /// Start a muted stretch: packets for players go to the mailbox and
+    /// [`Self::end_muted`] throws them away. Used when a function on an island first
+    /// applies a scoreboard / command-storage command to its own snapshot; the real
+    /// packets go out when the master replays the command at hand-back. The returned mark
+    /// goes to `end_muted`.
+    pub(crate) fn begin_muted(&mut self) -> usize {
+        self.depth += 1;
+        self.mail.len()
+    }
+
+    /// 见 [`Self::begin_muted`]：丢掉这一段里进信箱的包，外层信箱里原有的留着。
+    ///
+    /// See [`Self::begin_muted`]: drop what this stretch posted and keep what an outer
+    /// mailbox already held.
+    pub(crate) fn end_muted(&mut self, mark: usize) {
+        self.mail.truncate(mark);
+        self.depth = self.depth.saturating_sub(1);
+    }
+
     /// 正在收集时记下一小段要在不在场的岛上执行的投递；没在收集时什么都不做。
     ///
     /// Record a delivery to run on the islands that are away, if collecting.

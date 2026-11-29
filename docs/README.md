@@ -33,6 +33,7 @@
 | `worldgen.md` | 世界生成的噪声阶段：26.3 的阶段划分、两条求值路径、含水层、区块级对拍、单区块耗时、还没做的 |
 | `chunk-tickets.md` | 区块平面的第一块：原版 26.3 ticket 机制的事实、`TicketTable` 的接口和不变量、与官方的差异、oracle 的用法和结果、玩家移动基准 |
 | `worldgen-structures-plan.md` | 世界生成的结构部分实施方案：数据导出、`StructurePlacement`、`structure_starts` / `structure_references`、结构件存档、Beardifier、features 阶段结构件放置、移植顺序与对拍方法 |
+| `datapack-design.md` | 数据包和函数：官方 26.3 的发现 / 启用 / 重载 / 函数执行规则、两层数据和不可变快照、后台加载和刻首换代、函数编译成指令序列、显式队列执行器、多岛下的位置、表的覆盖、分阶段计划、要用户拍板的十三个点 |
 
 ## 测量
 

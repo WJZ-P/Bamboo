@@ -76,6 +76,12 @@ pub struct Extracted {
     /// through these tags. Old reports lack this field.
     #[serde(default)]
     pub structure_map_tags: BTreeMap<String, String>,
+    /// 内置 `tags/**` 的全部原文：`命名空间:注册表目录/标签名` → JSON。旧提取结果没有这一项。
+    ///
+    /// Every raw built-in `tags/**` file, keyed `namespace:registry dir/tag name`. Old
+    /// reports lack this field.
+    #[serde(default)]
+    pub tag_sources: BTreeMap<String, String>,
     /// 村民的注册表事实，见 `Extractor.java::villagerFacts`。旧提取结果没有这一项。
     #[serde(default)]
     pub villager_facts: VillagerFacts,
@@ -1556,6 +1562,10 @@ pub struct VersionData {
     ///
     /// Raw `tags/worldgen/structure` JSON.
     pub structure_map_tags: BTreeMap<String, String>,
+    /// 内置 `tags/**` 的全部原文。
+    ///
+    /// Every raw built-in `tags/**` file.
+    pub tag_sources: BTreeMap<String, String>,
     pub villager_facts: VillagerFacts,
     /// 属性名字 → 默认值。
     pub attribute_defaults: BTreeMap<String, f64>,
@@ -1708,6 +1718,7 @@ fn read_version_data(
         villager_trades: extracted.villager_trades,
         villager_trade_tags: extracted.villager_trade_tags,
         structure_map_tags: extracted.structure_map_tags,
+        tag_sources: extracted.tag_sources,
         villager_facts: extracted.villager_facts,
         advancements: extracted.advancements,
         loot_tables: extracted.loot_tables,

@@ -348,3 +348,30 @@ fn a_far_pearl_ticket_keeps_its_chunk_loaded_until_it_lands() {
         "玩家落在远处的珍珠落点，实际 {position:?}"
     );
 }
+
+/// 官方 `ThrownEnderpearl.onHit → ServerPlayer.teleport`：不是作为乘客传送，先
+/// `removeVehicle`。骑着马扔出的珍珠落地后人下马、站在落点；以前不下车，下一刻骑乘又把
+/// 人拉回马背上。
+///
+/// Vanilla `ThrownEnderpearl.onHit → ServerPlayer.teleport` is not a
+/// passenger teleport and calls `removeVehicle` first: a pearl thrown from a
+/// horse leaves the player off the horse at the landing spot; they used to
+/// stay mounted and be pulled back the next tick.
+#[test]
+fn a_pearl_teleport_takes_the_player_off_their_mount() {
+    let (mut region, id) = region_with_pearl_player();
+    let horse = region
+        .entities
+        .spawn(mc_bamboo_blocks::entity::Entity::by_mob_type(
+            mc_bamboo_blocks::entity::mob::MobType::Horse,
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+    crate::riding::mount(&mut region, id, horse);
+    assert_eq!(region.players[&id].riding.vehicle, Some(horse));
+    let landing = Vec3::new(20.5, 64.0, 20.5);
+    teleport(&mut region, id.0, landing);
+    assert_eq!(region.players[&id].riding.vehicle, None, "下了马");
+    assert!(crate::riding::passengers(&region, horse).is_empty());
+    crate::riding::tick(&mut region);
+    assert_eq!(region.players[&id].position(), landing, "没被拉回马背");
+}

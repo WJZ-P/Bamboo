@@ -19,7 +19,7 @@ use std::{
 
 use mc_bamboo_game::world_options::{LevelType, WorldGenConfig};
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_storage::world_dir::{WorldDir, write_saved_data_at};
+use mc_bamboo_storage::world_dir::{WorldDir, read_saved_data_at, write_saved_data_at};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -34,6 +34,26 @@ struct Report {
     world_gen_settings: GenReport,
     noise_generators: Vec<NoiseGenReport>,
     wandering_trader: TraderReport,
+}
+
+/// 官方 `TimerQueue.CODEC` 重新编码后报告的事件列表。
+///
+/// The event list reported after the official `TimerQueue.CODEC` re-encodes it.
+#[derive(Debug, Deserialize)]
+struct ScheduledReport {
+    events: Vec<ScheduledEvent>,
+}
+
+/// 一条计划事件：`callback` 的 type / id 和事件本身的字段。
+///
+/// One scheduled event: the callback's type/id plus the event's own fields.
+#[derive(Debug, Deserialize)]
+struct ScheduledEvent {
+    trigger_time: i64,
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    callback_id: String,
 }
 
 /// 官方 `WanderingTraderData.CODEC` 解出的两个字段。
@@ -175,6 +195,114 @@ fn check_rule(report: &Report, name: &str, kind: &str, value: &Value) -> Result<
         return Err(format!(
             "{name}: expected {kind} {value}, got {} {}",
             entry.kind, entry.value
+        ));
+    }
+    Ok(())
+}
+
+/// 让官方 `TimerQueue.CODEC` 解码 Bamboo 写出的 scheduled_events.dat，并让官方
+/// 编码写出一份给 Bamboo 读；返回官方报告的 Bamboo 文件里的事件。
+///
+/// Have the official `TimerQueue.CODEC` decode Bamboo's scheduled_events.dat and
+/// encode an official one for Bamboo to read; return the reported Bamboo events.
+fn decode_scheduled(
+    java: &str,
+    bamboo_path: &Path,
+    official_path: &Path,
+) -> Result<ScheduledReport, String> {
+    let output = crate::official_program(java, SOURCE)?
+        .arg("scheduled")
+        .arg(bamboo_path)
+        .arg(official_path)
+        .output()
+        .map_err(|error| format!("cannot run java: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "official TimerQueue.CODEC rejected scheduled_events.dat: {}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let text = String::from_utf8(output.stdout)
+        .map_err(|error| format!("official oracle stdout is not UTF-8: {error}"))?;
+    serde_json::from_str(&text).map_err(|error| format!("bad oracle JSON {text:?}: {error}"))
+}
+
+/// NBT 复合标签是无序 map：按键比较值，忽略键的物理顺序。存档格式对拍要按语义比，
+/// 不能直接用 `Tag` 的 `PartialEq`（它把 Compound 当有序序列）；官方 `CompoundTag`
+/// 的键顺序由内部 map 的迭代决定，逐字节追它没有意义。
+///
+/// NBT compounds are unordered maps: compare values by key and ignore physical
+/// key order. The saved-data check is semantic, not `Tag`'s `PartialEq` (which
+/// treats a Compound as an ordered sequence); the official `CompoundTag` orders
+/// keys by its internal map iteration, so byte-exact key order is meaningless.
+fn nbt_semantic_eq(a: &Tag, b: &Tag) -> bool {
+    match (a, b) {
+        (Tag::Compound(a), Tag::Compound(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(key, value)| {
+                    b.iter()
+                        .find(|(other, _)| other == key)
+                        .is_some_and(|(_, other)| nbt_semantic_eq(value, other))
+                })
+        }
+        (Tag::List(a), Tag::List(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| nbt_semantic_eq(x, y))
+        }
+        _ => a == b,
+    }
+}
+
+/// scheduled_events.dat 双向对拍：官方解码 Bamboo 写出的文件、Bamboo 读回官方
+/// 写出的文件，逐字段核对。
+///
+/// Bidirectional scheduled_events.dat check: the official codec decodes Bamboo's
+/// file and Bamboo reads back the official one, compared field by field.
+fn check_scheduled_events(java: &str, dir: &Path) -> Result<(), String> {
+    let bamboo_path = dir.join("scheduled_events.dat");
+    let official_path = dir.join("official_scheduled_events.dat");
+    let sample = mc_bamboo_game::scheduled_events_sample();
+    write_saved_data_at(&bamboo_path, &sample)
+        .map_err(|error| format!("cannot write scheduled_events.dat: {error}"))?;
+
+    let report = decode_scheduled(java, &bamboo_path, &official_path)?;
+    // 官方按（触发时间，序号）排好序；callback.type 的序列化名要和 Bamboo 写出的一致。
+    // The official codec sorts by (trigger time, sequence); the callback type name
+    // must match what Bamboo wrote.
+    let expected = [
+        (10_i64, "#pack:tick", "minecraft:function_tag", "pack:tick"),
+        (20, "pack:first", "minecraft:function", "pack:first"),
+        (20, "pack:second", "minecraft:function", "pack:second"),
+        (30, "pack:late", "minecraft:function", "pack:late"),
+    ];
+    if report.events.len() != expected.len() {
+        return Err(format!(
+            "official decoded {} scheduled events, expected {}",
+            report.events.len(),
+            expected.len()
+        ));
+    }
+    for (got, (time, id, kind, callback_id)) in report.events.iter().zip(expected) {
+        if got.trigger_time != time
+            || got.id.as_str() != id
+            || got.kind.as_str() != kind
+            || got.callback_id.as_str() != callback_id
+        {
+            return Err(format!(
+                "official decoded scheduled event differs: {got:?}, expected ({time}, {id}, {kind}, {callback_id})"
+            ));
+        }
+    }
+
+    // Bamboo 读回官方写出的文件、再写回，内容必须逐字段一致（键顺序无关）。
+    // Bamboo reads the official file back and re-encodes it; contents must match
+    // field by field, ignoring key order.
+    let official = read_saved_data_at(&official_path)
+        .ok_or("official scheduled_events.dat missing or unreadable")?;
+    let round_trip = mc_bamboo_game::scheduled_events_round_trip(&official);
+    if !nbt_semantic_eq(&round_trip, &official) {
+        return Err(format!(
+            "official -> Bamboo scheduled_events.dat round-trip differs: {official:?} vs {round_trip:?}"
         ));
     }
     Ok(())
@@ -543,9 +671,13 @@ pub fn run(java: &str) -> Result<(), String> {
         return Err("official codec accepted a world_clocks.dat with a broken key".to_owned());
     }
 
+    // 5. scheduled_events.dat 双向对拍。
+    // 5. Bidirectional scheduled_events.dat comparison.
+    check_scheduled_events(java, &dir)?;
+
     let _ = fs::remove_dir_all(&dir);
     println!(
-        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat and the flat and three noise world_gen_settings.dat match the official codecs; broken keys, broken raid status and broken noise generator rejected"
+        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat and the flat and three noise world_gen_settings.dat match the official codecs; broken keys, broken raid status and broken noise generator rejected"
     );
     Ok(())
 }

@@ -1652,17 +1652,23 @@ fn run_straddling_view(break_view: bool) -> (u64, Option<u64>) {
             .island_of_player(traveller.id)
             .expect("玩家在岛上");
         let region = &mut world.islands.get_mut(island).expect("在表里").region;
-        // 位置放在切口内侧一格（拆出去的那半），视野中心钉在切口外一格：
-        // 视距 2 的跟踪范围同时盖住两边。
-        // Position one chunk inside the cut, view centre one chunk outside:
-        // a view distance of 2 covers both sides.
+        // 位置放在切口内侧（拆出去的那半），视野中心钉在切口外一格：视距 2 的跟踪范围
+        // 同时盖住两边。位置离切口要比跟踪半径（视距 + 1）远：视野跟上以后他只跟踪拆出去
+        // 那半的区块，不再跨切口。推迟期间他留在原来的岛上，拆分照做时才跟着区块走。
+        // Position inside the cut, view centre one chunk outside: a view
+        // distance of 2 covers both sides. The position is farther from the
+        // cut than the tracking radius (view distance + 1), so once the view
+        // follows they track only the outgoing half and no longer straddle.
+        // They stay on the old island while the split is postponed and go
+        // with the chunks when it is applied.
+        const INSIDE: i32 = 4;
         crate::player_move::place_player(
             region,
             traveller.id,
             Vec3::new(
-                f64::from((boundary.x + 1) * 16) + 8.5,
+                f64::from((boundary.x + INSIDE) * 16) + 8.5,
                 f64::from(Y),
-                f64::from((boundary.z + 1) * 16) + 8.5,
+                f64::from((boundary.z + INSIDE) * 16) + 8.5,
             ),
         );
         let player = region.players.get_mut(&traveller.id).expect("玩家");
@@ -1673,9 +1679,20 @@ fn run_straddling_view(break_view: bool) -> (u64, Option<u64>) {
     let world = &mut scene.server.world;
     world.master.host.queue_topology_for_test(ops);
     let before = world.profiler().count_of(Metric::IslandSplitDeferrals);
+    let home = world.islands.island_of_player(traveller.id);
     world.settle_islands();
     world.assert_island_invariants();
     let deferrals = world.profiler().count_of(Metric::IslandSplitDeferrals) - before;
+    if world.master.host.has_topology() {
+        // 推迟期间他留在原来的岛上，不提前搬到要拆出去的那个编号。
+        // While postponed they stay on the old island, not moved early to
+        // the id being split off.
+        assert_eq!(
+            world.islands.island_of_player(traveller.id),
+            home,
+            "推迟期间留在原来的岛上"
+        );
+    }
     // 把视野跟到新位置（岛下一次 tick 会做这件事），让拆分能照做。
     // Let the view follow the new position (the island's next tick does this),
     // so the split can be applied.
@@ -1697,6 +1714,26 @@ fn run_straddling_view(break_view: bool) -> (u64, Option<u64>) {
         if !scene.server.world.master.host.has_topology() && split_at.is_none() {
             split_at = Some(tick);
         }
+    }
+    if split_at.is_some() {
+        // 拆分照做时跟着区块走：最后在他脚下区块所在的岛上。
+        // Gone with the chunks when the split applied: on the island holding
+        // the chunk underfoot.
+        let world = &scene.server.world;
+        let island = world.islands.island_of_player(traveller.id);
+        let at = world
+            .islands
+            .get(island.expect("在岛上"))
+            .expect("在表里")
+            .region
+            .players[&traveller.id]
+            .chunk_pos();
+        assert_eq!(
+            island,
+            world.islands.island_of_chunk(at),
+            "和脚下的区块在同一个岛上"
+        );
+        assert_ne!(island, home, "跟着拆分走了");
     }
     (deferrals, split_at)
 }

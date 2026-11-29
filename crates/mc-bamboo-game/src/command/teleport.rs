@@ -273,12 +273,215 @@ enum RotationPlan {
         yaw: f32,
         pitch: f32,
     },
+    /// 已经算好的玩家乘客：包里的相对位和两个角、存下的两个角都照用。
+    ///
+    /// A player passenger worked out already: the packet's bits and angles
+    /// and the stored angles are used as they are.
+    Exact {
+        bits: i32,
+        packet_yaw: f32,
+        packet_pitch: f32,
+        stored_yaw: f32,
+        stored_pitch: f32,
+    },
 }
 
+/// 官方 `Entity.teleport`：不是作为乘客传送时先下车（玩家 `Player.removeVehicle`，
+/// 实体 `stopRiding`），再按 `teleportSameDimension` 先把乘客一个个带过去、最后放自己。
+///
+/// Vanilla `Entity.teleport`: unless teleporting as a passenger, get off
+/// first (`Player.removeVehicle` for players, `stopRiding` for entities),
+/// then, as `teleportSameDimension` does, carry each passenger over before
+/// placing the entity itself.
 fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: RotationPlan) {
     match target {
-        Target::Player(id) => move_player(region, id, absolute, plan),
-        Target::World(uid) => move_entity(region, uid, absolute, plan),
+        Target::Player(id) => {
+            crate::riding::remove_vehicle(region, id);
+            move_player(region, id, absolute, plan);
+        }
+        Target::World(uid) => {
+            crate::riding::entity_remove_vehicle(region, uid);
+            if let Some(turn) = Turn::of_root(region, uid, &plan) {
+                move_passengers(region, uid, absolute, turn, 0);
+            }
+            move_entity(region, uid, absolute, plan);
+        }
+    }
+}
+
+/// 官方 `TeleportTransition` 里和乘客有关的那部分：这一层要落到的绝对位置、转向的值
+/// （相对时是增量）、哪两个角是相对的，以及位置的相对位（乘客照抄）。
+///
+/// The part of vanilla `TeleportTransition` passengers need: the absolute
+/// destination of this level, the rotation values (deltas when relative),
+/// which angles are relative, and the position bits passengers inherit.
+#[derive(Clone, Copy)]
+struct Turn {
+    y_rot: f32,
+    x_rot: f32,
+    relative_y: bool,
+    relative_x: bool,
+    position_bits: i32,
+}
+
+impl Turn {
+    /// 根实体这一层：官方 `TeleportCommand.performTeleport` 传给 `teleportTo` 的值。没写
+    /// 旋转（含 `facing`）时两个角都相对、增量是 0；写了旋转时相对的那个角是「目标角 −
+    /// 自己的角」；传送到实体是绝对角。都先 `wrapDegrees`。
+    ///
+    /// The root level: what vanilla `performTeleport` hands to `teleportTo`.
+    /// Without a rotation (`facing` included) both angles are relative with a
+    /// zero delta; a written rotation is "target − own angle" on the relative
+    /// angles; teleporting to an entity uses absolute angles. All wrapped.
+    fn of_root(region: &Region, vehicle: i32, plan: &RotationPlan) -> Option<Self> {
+        let public = region.entities.public_at(vehicle)?;
+        let (own_yaw, own_pitch) = entity_rotation(public);
+        Some(match *plan {
+            RotationPlan::Keep { position_bits } | RotationPlan::Look { position_bits, .. } => {
+                Self {
+                    y_rot: 0.0,
+                    x_rot: 0.0,
+                    relative_y: true,
+                    relative_x: true,
+                    position_bits,
+                }
+            }
+            RotationPlan::Specified {
+                yaw,
+                pitch,
+                yaw_relative,
+                pitch_relative,
+                position_bits,
+            } => Self {
+                y_rot: wrap_degrees(if yaw_relative { yaw - own_yaw } else { yaw }),
+                x_rot: wrap_degrees(if pitch_relative {
+                    pitch - own_pitch
+                } else {
+                    pitch
+                }),
+                relative_y: yaw_relative,
+                relative_x: pitch_relative,
+                position_bits,
+            },
+            RotationPlan::Absolute { yaw, pitch } => Self {
+                y_rot: wrap_degrees(yaw),
+                x_rot: wrap_degrees(pitch),
+                relative_y: false,
+                relative_x: false,
+                position_bits: 0,
+            },
+            RotationPlan::Exact { .. } => return None,
+        })
+    }
+
+    /// 官方 `Entity.calculatePassengerTransition` 的转向：绝对的角加上「乘客 − 载具」的差，
+    /// 相对的角照抄增量。
+    ///
+    /// The rotation of vanilla `calculatePassengerTransition`: an absolute
+    /// angle adds "passenger − vehicle", a relative one keeps the delta.
+    fn for_passenger(self, vehicle: (f32, f32), passenger: (f32, f32)) -> Self {
+        Self {
+            y_rot: self.y_rot
+                + if self.relative_y {
+                    0.0
+                } else {
+                    passenger.0 - vehicle.0
+                },
+            x_rot: self.x_rot
+                + if self.relative_x {
+                    0.0
+                } else {
+                    passenger.1 - vehicle.1
+                },
+            ..self
+        }
+    }
+
+    /// 官方 `PositionMoveRotation.calculateAbsolute` 的两个角：相对的加上原来的角，俯仰
+    /// 夹到 ±90。
+    ///
+    /// The angles of vanilla `PositionMoveRotation.calculateAbsolute`: a
+    /// relative one adds the current angle, and pitch is clamped to ±90.
+    fn absolute(self, current: (f32, f32)) -> (f32, f32) {
+        let yaw = if self.relative_y { current.0 } else { 0.0 } + self.y_rot;
+        let pitch = (if self.relative_x { current.1 } else { 0.0 } + self.x_rot).clamp(-90.0, 90.0);
+        (yaw, pitch)
+    }
+
+    /// 玩家乘客的 `player_position` 相对位：位置照抄，相对的角再加上旋转位。
+    ///
+    /// A player passenger's `player_position` bits: the position bits plus the
+    /// rotation bits of the relative angles.
+    fn bits(self) -> i32 {
+        let mut bits = self.position_bits;
+        if self.relative_y {
+            bits |= relative::Y_ROT;
+        }
+        if self.relative_x {
+            bits |= relative::X_ROT;
+        }
+        bits
+    }
+}
+
+/// 非玩家实体的（偏航, 俯仰）；没有俯仰的实体按 0。
+///
+/// A non-player entity's (yaw, pitch); entities without a pitch use 0.
+fn entity_rotation(public: &mc_bamboo_blocks::entity::EntityPublic) -> (f32, f32) {
+    match &public.kind {
+        mc_bamboo_blocks::entity::KindPublic::Mob(mob) => (public.yaw, mob.x_rot),
+        _ => (public.yaw, 0.0),
+    }
+}
+
+/// 官方 `teleportSameDimension` 的前半段：载具 `vehicle` 要落到 `destination`，它的每个乘客
+/// （按名单顺序）作为乘客传送到「目的地 + 乘客相对载具的偏移」，乘客自己的乘客同样递归；
+/// 不下车。玩家乘客收到一次 `player_position`（`ServerPlayer.teleport` 的同维度分支）。
+///
+/// The first half of vanilla `teleportSameDimension`: with `vehicle` going to
+/// `destination`, each passenger (in list order) is teleported as a passenger
+/// to "destination + its offset from the vehicle", recursively, without
+/// dismounting. A player passenger gets one `player_position` (the
+/// same-dimension branch of `ServerPlayer.teleport`).
+fn move_passengers(region: &mut Region, vehicle: i32, destination: Vec3, turn: Turn, depth: u32) {
+    // 坏数据里成环时停在 64 层，和 `riding::root_vehicle` 一样。
+    // Stop at 64 levels on a cycle in bad data, as `riding::root_vehicle` does.
+    if depth >= 64 {
+        return;
+    }
+    let Some(public) = region.entities.public_at(vehicle) else {
+        return;
+    };
+    let (from, vehicle_rotation) = (public.position, entity_rotation(public));
+    for passenger in crate::riding::passengers(region, vehicle) {
+        if passenger < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+            let id = PlayerId(passenger);
+            let Some(player) = region.players.get(&id) else {
+                continue;
+            };
+            let own = (player.yaw, player.pitch);
+            let to = destination.add(player.position().subtract(from));
+            let turn = turn.for_passenger(vehicle_rotation, own);
+            let (stored_yaw, stored_pitch) = turn.absolute(own);
+            let plan = RotationPlan::Exact {
+                bits: turn.bits(),
+                packet_yaw: turn.y_rot,
+                packet_pitch: turn.x_rot,
+                stored_yaw,
+                stored_pitch,
+            };
+            move_player(region, id, to, plan);
+            continue;
+        }
+        let Some(rider) = region.entities.public_at(passenger) else {
+            continue;
+        };
+        let own = entity_rotation(rider);
+        let to = destination.add(rider.position.subtract(from));
+        let turn = turn.for_passenger(vehicle_rotation, own);
+        move_passengers(region, passenger, to, turn, depth + 1);
+        let (yaw, pitch) = turn.absolute(own);
+        move_entity(region, passenger, to, RotationPlan::Absolute { yaw, pitch });
     }
 }
 
@@ -328,6 +531,11 @@ fn move_entity(region: &mut Region, uid: i32, absolute: Vec3, plan: RotationPlan
         RotationPlan::Specified { yaw, pitch, .. }
         | RotationPlan::Look { yaw, pitch, .. }
         | RotationPlan::Absolute { yaw, pitch } => (Some(yaw), Some(pitch)),
+        RotationPlan::Exact {
+            stored_yaw,
+            stored_pitch,
+            ..
+        } => (Some(stored_yaw), Some(stored_pitch)),
     };
     region.entities.with_mut(uid, |entity| {
         entity.position = absolute;
@@ -410,6 +618,13 @@ fn move_player(region: &mut Region, id: PlayerId, absolute: Vec3, plan: Rotation
             let pitch = pitch.clamp(-90.0, 90.0);
             (0, yaw, pitch, yaw, pitch)
         }
+        RotationPlan::Exact {
+            bits,
+            packet_yaw,
+            packet_pitch,
+            stored_yaw,
+            stored_pitch,
+        } => (bits, packet_yaw, packet_pitch, stored_yaw, stored_pitch),
     };
     let motion = CommandTeleport {
         absolute,
@@ -591,4 +806,138 @@ fn level_of(region: &Region, id: PlayerId) -> u8 {
 
 fn target_name(region: &Region, target: Target) -> String {
     source::entity_name(region, target).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_core::Vec3;
+
+    use crate::{
+        command::{on_command, tests::world_with},
+        inbound::PlayerId,
+        region::Region,
+    };
+
+    /// 一名 OP 骑在马上，旁边一头牛。
+    fn riding() -> (crate::global::Global, Region, PlayerId, i32, i32) {
+        let (mut global, mut region, id) = world_with("Rider", 4);
+        let horse = region.entities.spawn(Entity::by_mob_type(
+            MobType::Horse,
+            Vec3::new(8.5, -60.0, 8.5),
+        ));
+        let cow = region
+            .entities
+            .spawn(Entity::cow(Vec3::new(10.5, -60.0, 8.5)));
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "ride @s mount @e[type=horse,limit=1]",
+            None,
+        );
+        assert_eq!(region.players[&id].riding.vehicle, Some(horse));
+        (global, region, id, horse, cow)
+    }
+
+    /// 官方 `ServerPlayer.teleport`：`/tp` 一名骑着东西的玩家先 `removeVehicle`（下车，
+    /// `Player` 覆写成冷却 0），再落到目的地；以前不下车，下一刻骑乘又把人拉回载具上。
+    ///
+    /// Vanilla `ServerPlayer.teleport`: `/tp` of a riding player calls
+    /// `removeVehicle` first (dismount, with `Player`'s cooldown of 0) and then
+    /// lands; it used to stay mounted and be pulled back the next tick.
+    #[test]
+    fn teleporting_a_riding_player_dismounts_them() {
+        let (mut global, mut region, id, horse, _) = riding();
+        on_command(&mut global, &mut region, id, "tp @s 40 -60 40", None);
+        let player = &region.players[&id];
+        assert_eq!(player.riding.vehicle, None, "下车了");
+        assert_eq!(player.riding.boarding_cooldown, 0);
+        assert!(crate::riding::passengers(&region, horse).is_empty());
+        assert!(crate::riding::check_consistency(&region).is_empty());
+        crate::riding::tick(&mut region);
+        let at = region.players[&id].position();
+        assert_eq!((at.x, at.z), (40.5, 40.5), "没被拉回马上");
+    }
+
+    /// 官方 `Entity.teleportSameDimension`：`/tp` 一个有乘客的载具，乘客作为乘客跟着走
+    /// （不下车），落在「目的地 + 相对载具的偏移」；玩家乘客收到一次 `player_position`。
+    ///
+    /// Vanilla `teleportSameDimension`: `/tp` of a vehicle carries its
+    /// passengers as passengers (no dismount) to "destination + offset"; a
+    /// player passenger gets one `player_position`.
+    #[test]
+    fn teleporting_a_vehicle_carries_its_passengers() {
+        let (mut global, mut region, id, horse, _) = riding();
+        let horse_at = region.entities.public_at(horse).unwrap().position;
+        let offset = region.players[&id].position().subtract(horse_at);
+        let yaw = region.players[&id].yaw;
+        let awaiting = region.players[&id].teleport.awaiting_position;
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "tp @e[type=horse,limit=1] 40 -60 40",
+            None,
+        );
+        let destination = Vec3::new(40.5, -60.0, 40.5);
+        assert_eq!(
+            region.entities.public_at(horse).unwrap().position,
+            destination
+        );
+        let player = &region.players[&id];
+        assert_eq!(player.riding.vehicle, Some(horse), "还骑着");
+        assert_eq!(player.position(), destination.add(offset), "跟着马走");
+        assert_eq!(player.yaw, yaw, "没写旋转时朝向不变");
+        assert_ne!(
+            player.teleport.awaiting_position, awaiting,
+            "玩家乘客收到了传送包"
+        );
+        assert!(crate::riding::check_consistency(&region).is_empty());
+    }
+
+    /// 生物乘客也跟着走；被传送的实体自己骑着东西时先下车（`Entity.teleport → stopRiding`）。
+    ///
+    /// A mob passenger follows too; an entity that is itself riding gets off
+    /// first (`Entity.teleport → stopRiding`).
+    #[test]
+    fn mob_passengers_follow_and_a_riding_target_gets_off() {
+        let (mut global, mut region, id, horse, cow) = riding();
+        on_command(&mut global, &mut region, id, "ride @s dismount", None);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "ride @e[type=cow,limit=1] mount @e[type=horse,limit=1]",
+            None,
+        );
+        assert_eq!(region.entities.public_at(cow).unwrap().vehicle, Some(horse));
+        let gap = region
+            .entities
+            .public_at(cow)
+            .unwrap()
+            .position
+            .subtract(region.entities.public_at(horse).unwrap().position);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "tp @e[type=horse,limit=1] 40 -60 40",
+            None,
+        );
+        let cow_at = region.entities.public_at(cow).unwrap();
+        assert_eq!(cow_at.vehicle, Some(horse), "牛还骑着马");
+        assert_eq!(cow_at.position, Vec3::new(40.5, -60.0, 40.5).add(gap));
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "tp @e[type=cow,limit=1] 60 -60 60",
+            None,
+        );
+        let cow_at = region.entities.public_at(cow).unwrap();
+        assert_eq!(cow_at.vehicle, None, "被传送的牛先下了马");
+        assert_eq!(cow_at.position, Vec3::new(60.5, -60.0, 60.5));
+        assert!(crate::riding::passengers(&region, horse).is_empty());
+    }
 }

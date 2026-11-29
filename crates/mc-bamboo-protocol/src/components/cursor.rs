@@ -2,7 +2,7 @@
 //!
 //! 每个函数对应官方 `ByteBufCodecs` 里的一个工厂方法，上限也照官方。
 
-use mc_bamboo_data::{component_registries::sizes, tags};
+use mc_bamboo_data::component_registries::sizes;
 use mc_bamboo_nbt::{Accounter, Tag};
 use uuid::Uuid;
 
@@ -92,7 +92,8 @@ impl Registry {
 
     /// 这个注册表里有没有叫 `name` 的标签。没有标签的注册表一律返回 `false`。
     fn has_tag(self, name: &str) -> bool {
-        tags::TAG_GROUPS
+        mc_bamboo_data::active_tags()
+            .groups
             .iter()
             .find(|group| group.registry == self.name)
             .is_some_and(|group| group.tags.iter().any(|tag| tag.name == name))

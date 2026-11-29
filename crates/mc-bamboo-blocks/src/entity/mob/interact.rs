@@ -435,7 +435,7 @@ pub fn leash_interact(
                 volume: 1.0,
                 pitch: 1.0,
                 position: me.position,
-                hostile: mob.mob_type.is_enemy(),
+                hostile: mob.mob_type.sound_is_hostile(),
                 seed: None,
             });
             return Some(MobInteraction {
@@ -478,7 +478,7 @@ pub fn leash_interact(
             volume: 1.0,
             pitch: 1.0,
             position: me.position,
-            hostile: mob.mob_type.is_enemy(),
+            hostile: mob.mob_type.sound_is_hostile(),
             seed: None,
         });
         return Some(MobInteraction {
@@ -512,7 +512,7 @@ pub fn leash_interact(
             volume: 1.0,
             pitch: 1.0,
             position: me.position,
-            hostile: mob.mob_type.is_enemy(),
+            hostile: mob.mob_type.sound_is_hostile(),
             seed: None,
         });
         return Some(MobInteraction {

@@ -265,6 +265,14 @@ pub(crate) struct Region {
     /// computes override rows / boxes / piece boxes; later queries look them up.
     /// Structure data is a pure function of the seed; the index is not saved.
     pub(crate) structure_spawn_index: RefCell<crate::structure_spawn::StructureSpawnIndex>,
+    /// 多岛时主控发来、这个岛还没跑的到期计划事件（`datapack::tick_island` 在岛的下一刻
+    /// 开头跑完清空）。拆岛时两边各留一份，合岛时按批次号去重。
+    ///
+    /// Due scheduled events the master handed over with several islands and this island
+    /// has not run yet (`datapack::tick_island` runs and clears them at the start of the
+    /// island's next tick). A split keeps a copy on both sides; a merge drops duplicates
+    /// by batch number.
+    pub(crate) due_functions: Vec<crate::datapack::DueBatch>,
     /// 自然刷怪要不要按玩家算上限（`bamboo.toml` 的 `spawn_per_player_cap`）；
     /// 关掉只剩官方的全局上限。
     ///
@@ -528,6 +536,7 @@ impl Region {
             ),
             block_change_stamp: Cell::new(0),
             structure_spawn_index: RefCell::default(),
+            due_functions: Vec::new(),
             spawn_per_player_cap: true,
             max_entity_collisions: 0,
             mob_throttle_distance: 0,

@@ -310,6 +310,10 @@ public final class Extractor {
             // `exploration_map` 的 destination 引用结构标签，内容从官方数据包导出。
             // `exploration_map` destinations are structure tags; export their contents.
             root.add("structureMapTags", dataFiles(resources, "tags/worldgen/structure"));
+            // 全部标签文件的原文（带 `#` 引用，没展开）：数据包覆盖标签时要在这一层上叠。
+            // Every raw tag file (with `#` references, unresolved): data pack tag overrides
+            // stack on top of this layer.
+            root.add("tagSources", dataFiles(resources, "tags"));
             root.add("villagerFacts", villagerFacts(layers.compositeAccess()));
             root.add("advancements", dataFiles(resources, "advancement"));
             root.add("lootTables", dataFiles(resources, "loot_table"));

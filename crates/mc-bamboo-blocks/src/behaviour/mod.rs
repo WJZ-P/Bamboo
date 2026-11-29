@@ -850,6 +850,9 @@ impl BlockState {
 }
 
 #[cfg(test)]
+mod drop_resources_tests;
+
+#[cfg(test)]
 mod tests {
     use mc_bamboo_data::blocks;
 

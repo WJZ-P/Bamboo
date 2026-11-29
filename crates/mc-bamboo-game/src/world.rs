@@ -679,6 +679,29 @@ impl World {
                 global.time().0
             };
             save.startup().apply(&mut global, &mut region, game_time);
+            // 开服时同步加载数据包（官方也在开服前加载完）：世界目录下的 `datapacks`，启用
+            // 列表来自 `level.dat` 的 `DataPacks`。计划事件是上面刚读回来的，留着。
+            // Load data packs synchronously at startup (the official server also loads
+            // them before it starts): the world's `datapacks` folder, with the enabled
+            // list from `DataPacks` in `level.dat`. The scheduled events just restored
+            // above are kept.
+            let config = save
+                .level()
+                .data_packs
+                .as_ref()
+                .filter(|_| save.has_loaded_level())
+                .map(|packs| mc_bamboo_datapack::PackConfig {
+                    enabled: packs.enabled.clone(),
+                    disabled: packs.disabled.clone(),
+                })
+                .unwrap_or_default();
+            let schedule = std::mem::take(&mut global.packs.schedule);
+            global.packs = crate::datapack::PackState::open(
+                Some(save.dir().root().join("datapacks")),
+                &config,
+                crate::datapack::DEFAULT_FUNCTION_PERMISSION,
+            );
+            global.packs.schedule = schedule;
         }
         // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。
         // `difficulty` and `gamemode` from `server.properties` override the save on
@@ -1796,6 +1819,37 @@ impl World {
     /// and handles `/save-all`, shutdown and list changes. Master frames are
     /// written only while the island is parked, so they never race the
     /// island's, and part 3's frames go out in the same flush (plan 4.3).
+    /// 在主控上跑函数（`#tick` / `#load` / 计划事件）。函数里可以是任何命令，所以要整个
+    /// 世界：全部岛停放着就当场借来跑；混合驱动下有岛不在手里时排进「等全部岛停放」的
+    /// 队列（和控制台命令同一条路，计划 5.5.2）。跑不了时（分离驱动下岛已经派出去）
+    /// 这一次不跑：计划事件留在队列里，下一刻的函数阶段补上。
+    ///
+    /// Run functions (`#tick` / `#load` / scheduled events) on the master. A function may
+    /// hold any command, so it needs the whole world: with every island parked it borrows
+    /// them and runs at once; under the hybrid drive with an island away it joins the
+    /// queue of work that waits for every island (the path console commands take, plan
+    /// 5.5.2). When it cannot run (under the detached drive the island is already out)
+    /// this call does nothing: scheduled events stay queued and the next tick's function
+    /// phase catches up.
+    fn run_functions(&mut self, work: fn(&mut Global, &mut Region)) {
+        fn run(world: &mut World, work: fn(&mut Global, &mut Region)) {
+            let home = world.islands.template().unwrap_or(HOME_REGION);
+            world.on_master(home, Borrow::World(BorrowClass::Other), |global, region| {
+                // 写给玩家的帧经岛的出站信箱（和控制台命令一样）。
+                // Frames for players go through the island's outbound mailbox, as for
+                // console commands.
+                region.links.open_mailbox();
+                work(global, region);
+                region.links.deliver_mailbox();
+            });
+        }
+        if self.islands.all_parked() {
+            run(self, work);
+        } else if self.hybrid() {
+            self.run_or_hold(Box::new(move |world| run(world, work)));
+        }
+    }
+
     fn tick_phases(&mut self) -> ControlFlow<()> {
         let hybrid = self.hybrid();
         if hybrid {
@@ -1806,6 +1860,35 @@ impl World {
         self.master.host.begin_tick();
         for island in self.islands.parked_mut() {
             island.mailbox.begin_tick();
+        }
+        // 官方 `tickChildren` 的第一件事：`functionManager.tick()`。
+        // The first thing in official `tickChildren`: `functionManager.tick()`.
+        // 多岛时 `#tick` 和到期的计划事件由各岛在自己的线程上跑（用户决定 2026-11-28
+        // 第 1 条）；只有一个岛时照旧在这里由主控跑，和官方逐条相同。
+        // With several islands each island runs `#tick` and due scheduled events on its
+        // own thread (user decision 2026-11-28, item 1); with one island the master runs
+        // them here as before, command for command like the official server.
+        let on_islands = self.islands.several();
+        self.master.global.functions_on_islands = on_islands;
+        let global = &self.master.global;
+        if crate::datapack::has_work(global)
+            || (!on_islands && global.packs.schedule.has_due(global.time().0))
+        {
+            self.run_functions(function_phase);
+        }
+        // 混合驱动下家岛欠得太多、整段丢掉的刻：上下文无关的那一份 `#tick` 由主控替它补上。
+        // Ticks home owed too many of under the hybrid drive and dropped whole: the master
+        // makes up their context-free share of `#tick`.
+        self.run_dropped_home_ticks();
+        if std::mem::take(&mut self.master.global.packs.tags_changed) {
+            // 官方 `PlayerList.reloadResources`：重载以后给所有人重发标签。
+            // Official `PlayerList.reloadResources`: resend the tags to everyone after a
+            // reload.
+            let frames =
+                crate::links::encode_frames(&mc_bamboo_protocol::packet::play::UpdateTags {
+                    groups: mc_bamboo_data::active_tags().groups,
+                });
+            self.broadcast_all(&frames);
         }
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
@@ -2044,6 +2127,16 @@ impl World {
 
         // `ServerLevel.tickTime`：游戏时间照常加一；世界时钟已在开头推进过。
         self.master.global.increment_game_time();
+        // 官方 `tickTime` 紧接着跑 `scheduledEvents.tick`。
+        // Official `tickTime` runs `scheduledEvents.tick` right after.
+        let global = &self.master.global;
+        if global.packs.schedule.has_due(global.time().0) {
+            if global.functions_on_islands {
+                self.deliver_due_functions();
+            } else {
+                self.run_functions(crate::command::function::tick_schedule);
+            }
+        }
         if let Some(time) = sync_time {
             for island in self.islands.parked_mut() {
                 island.region.broadcast_game_time(time);
@@ -2063,6 +2156,30 @@ impl World {
         // 天气、跳早和时间推进完再发布一次，这一刻的方块逻辑读它。
         // Publish again after weather, skip and time; this tick's block logic reads it.
         self.publish_global();
+    }
+
+    /// 多岛时把到期的计划事件发给每个岛：停放着的直接放进它的 `Region::due_functions`，
+    /// 不在手里的进它的出站队列、落地时收下。岛在自己下一刻的开头跑（`#tick` 之后）。
+    /// 齐步和分离驱动下岛这时都还没派出去，所以就是这一刻；混合驱动下不在手里的岛晚到
+    /// （用户决定 2026-11-28 第 1 条：计划事件可以晚一刻）。
+    ///
+    /// With several islands, hand due scheduled events to every island: a parked one gets
+    /// them in its `Region::due_functions`, one that is away through its outbound queue
+    /// when it lands. The island runs them at the start of its next tick (after `#tick`).
+    /// Under the lockstep and detached drives no island has been dispatched yet, so that
+    /// is this tick; under the hybrid drive an island that is away gets them later (user
+    /// decision 2026-11-28, item 1: scheduled events may be a tick late).
+    fn deliver_due_functions(&mut self) {
+        while let Some(functions) = crate::command::function::pop_due(&mut self.master.global) {
+            if functions.is_empty() {
+                continue;
+            }
+            self.master.global.due_sequence += 1;
+            self.hand_out_due(crate::datapack::DueBatch {
+                seq: self.master.global.due_sequence,
+                functions,
+            });
+        }
     }
 
     /// 给每个岛发布一份全局快照（只有一个岛时就是原来那一次）。
@@ -3312,8 +3429,12 @@ impl World {
                 let (transaction, command) = (*id, command.clone());
                 // 补全玩家名要看得见所有岛的玩家（和一个岛时一样）。
                 // Name completion must see every island's players, as on one island.
+                // 数据包候选从主控的权威副本拷一份快照：补全在岛上处理，函数指针拿不到世界。
+                // Data pack candidates are a snapshot of the master's authoritative
+                // state: suggestions run on an island where the functions cannot reach it.
+                let snapshot = crate::datapack::suggestion_snapshot(&self.master.global);
                 self.with_players(island, Borrow::All, |_, region| {
-                    command::on_suggestion(region, player, transaction, &command);
+                    command::on_suggestion(region, player, transaction, &command, snapshot);
                 });
                 return;
             }
@@ -3806,18 +3927,24 @@ impl World {
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };
-        if island.effects.is_empty() {
-            return;
-        }
         let effects = std::mem::take(&mut island.effects);
-        let borrow = if effects.iter().any(GlobalEffect::needs_other_players) {
-            Borrow::All
-        } else {
-            Borrow::PlayersOf(Vec::new())
-        };
-        self.on_master(id, borrow, |global, region| {
-            crate::global_port::apply_all(global, region, effects);
-        });
+        // 混合驱动下函数的全局写排起来、按确定的先后落地（`world/held_writes.rs`）。
+        // Under the hybrid drive function global writes are held and land in a fixed
+        // order (`world/held_writes.rs`).
+        let effects = self.hold_function_writes(id, effects);
+        if !effects.is_empty() {
+            let borrow = if effects.iter().any(GlobalEffect::needs_other_players) {
+                Borrow::All
+            } else {
+                Borrow::PlayersOf(Vec::new())
+            };
+            self.on_master(id, borrow, |global, region| {
+                crate::global_port::apply_all(global, region, effects);
+            });
+        }
+        if self.hybrid() {
+            self.flush_held_writes(false);
+        }
     }
 
     /// 分离驱动下岛这一刻的开头：收下主控上一刻投来的信，交付 / 收回，回执留到交回时
@@ -3912,6 +4039,12 @@ impl World {
         // Finish pending structural changes first so the shutdown reclaims
         // reach the right islands (shutdown during a split or merge).
         self.settle_islands();
+        // 混合驱动下还排着的函数写全部落地再存盘（按先后，不再等落后的岛）。
+        // Land every function write still held under the hybrid drive before saving (in
+        // order, without waiting for lagging islands any more).
+        if self.hybrid() {
+            self.flush_held_writes(true);
+        }
         // 官方顺序：玩家 → 区块 → level.dat / data/ → 解锁。
         // level.dat/data 的字节也在关服的阻塞栅栏之前交给 IO 线程，
         // 世界线程只编码，不逐文件同步写（F3 / R5）。
@@ -4075,6 +4208,36 @@ fn run_partition_stage(region: &mut Region, now: i64) {
 /// for bit as before. Detached passes `None`: criteria are queued on the
 /// island for the master to apply at hand-back, and the master sends the
 /// latency update after the hand-back.
+/// 计划刻之后、方块事件之前的那一段：袭击和 `chunkSource.tick`（自然刷怪、随机刻、
+/// 自定义刷怪器）。
+///
+/// The stretch after the scheduled ticks and before the block events: raids and
+/// `chunkSource.tick` (natural spawning, random ticks, custom spawners).
+pub(crate) fn run_raids_and_chunk_source(region: &mut Region, port: &mut GlobalPort<'_>) {
+    // 官方 `ServerLevel.tick` 的 "raid" 段在 "chunkSource" 段之前：刷波的 `finalizeSpawn`
+    // 先从世界随机源取数，随机刻和自定义刷怪器在后。
+    // Vanilla `ServerLevel.tick` runs its "raid" section before "chunkSource": a wave's
+    // `finalizeSpawn` draws from the level random before the random ticks and custom spawners.
+    crate::raid::tick(region);
+    // 官方 `chunkSource.tick` 先刷怪再跑随机刻，位置照它。
+    // Vanilla `chunkSource.tick` spawns before the random ticks; keep it that way.
+    crate::natural_spawn::tick(region);
+    interaction::run_random_ticks(region);
+    // 官方 `tickChunks` 在自然刷怪和逐区块随机刻之后调 `tickCustomSpawners`；主世界的
+    // 自定义刷怪器按 `MinecraftServer.createLevels` 里的顺序是 `PhantomSpawner`、
+    // `PatrolSpawner`，再往后的猫、村庄围攻、流浪商人；Bamboo 只建模前后三个，
+    // 刷新器仍按这个相对顺序跑，且都在随机刻之后、方块事件和实体之前。
+    // Vanilla `tickChunks` calls `tickCustomSpawners` after natural spawning and the
+    // per-chunk random ticks. The overworld's custom spawners run in
+    // `MinecraftServer.createLevels` order: `PhantomSpawner`, `PatrolSpawner`,
+    // then the cat, village-siege and wandering-trader spawners. Bamboo models
+    // the first two and the last; they keep that relative order, all after the
+    // random ticks and before block events and entities.
+    crate::phantom_spawn::tick(region);
+    crate::patrol_spawn::tick(region);
+    crate::wandering_trader_spawn::tick(region, port);
+}
+
 fn run_island_simulation(
     island: &mut Island,
     master: Option<(&mut Global, PortMode)>,
@@ -4091,6 +4254,27 @@ fn run_island_simulation(
     // Official `ServerLevel.tick` decides the skip at its start (after
     // weather, before time) and wakes everyone before player ticks. The
     // master published the flag; the island applies it at its tick start.
+    // 官方 `tickChildren` 的第一件事 `functionManager.tick()`：多岛时每个岛在这里跑自己
+    // 的 `#tick` 和主控发来的到期计划事件，全局类命令经端口排队（只有一个岛时主控已经
+    // 在刻首跑过，这里什么都不做）。
+    // The first thing in official `tickChildren`, `functionManager.tick()`: with several
+    // islands each island runs its `#tick` and the due scheduled events from the master
+    // here, global commands going through the port (with one island the master already
+    // ran them at the start of the tick and this does nothing).
+    {
+        // 混合驱动下自己还排着、没落地的函数写先重做到自己的快照上（`world/held_writes.rs`）。
+        // Under the hybrid drive the island's own held function writes are first replayed
+        // on its own snapshot (`world/held_writes.rs`).
+        for held in std::mem::take(&mut island.replay) {
+            held.write.replay(&mut island.region);
+        }
+        let primary = island.id == HOME_REGION;
+        let mut port = match (port_mode, global.as_deref_mut()) {
+            (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
+            _ => GlobalPort::Queued(&mut island.effects),
+        };
+        crate::datapack::tick_island(&mut port, &mut island.region, primary);
+    }
     crate::sleep::wake_from_skip(&mut island.region);
     // 划分阶段串行、只算不用；三个阶段的执行顺序和行为不变。读岛的时钟。
     let now = island.region.tick.game_time();
@@ -4112,32 +4296,13 @@ fn run_island_simulation(
     region.profiler.end_partition_phase();
     region.profiler.end_chunk_phase();
     region.profiler.lap(Phase::ScheduledTicks);
-    // 官方 `chunkSource.tick` 先刷怪再跑随机刻，位置照它。
-    // Vanilla `chunkSource.tick` spawns before the random ticks; keep it that way.
-    crate::natural_spawn::tick(region);
-    interaction::run_random_ticks(region);
-    // 官方 `tickChunks` 在自然刷怪和逐区块随机刻之后调 `tickCustomSpawners`；主世界的
-    // 自定义刷怪器按 `MinecraftServer.createLevels` 里的顺序是 `PhantomSpawner`、
-    // `PatrolSpawner`，再往后的猫、村庄围攻、流浪商人；Bamboo 只建模前后三个，
-    // 刷新器仍按这个相对顺序跑，且都在随机刻之后、方块事件和实体之前。
-    // Vanilla `tickChunks` calls `tickCustomSpawners` after natural spawning and the
-    // per-chunk random ticks. The overworld's custom spawners run in
-    // `MinecraftServer.createLevels` order: `PhantomSpawner`, `PatrolSpawner`,
-    // then the cat, village-siege and wandering-trader spawners. Bamboo models
-    // the first two and the last; they keep that relative order, all after the
-    // random ticks and before block events and entities.
-    crate::phantom_spawn::tick(region);
-    crate::patrol_spawn::tick(region);
     {
         let mut port = match (port_mode, global.as_deref_mut()) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
             _ => GlobalPort::Queued(&mut island.effects),
         };
-        crate::wandering_trader_spawn::tick(region, &mut port);
+        run_raids_and_chunk_source(region, &mut port);
     }
-    // 官方 `ServerLevel.tick` 的 "raid" 阶段：自定义刷怪器之后跑袭击状态机。
-    // Vanilla's "raid" phase of `ServerLevel.tick`: after the custom spawners.
-    crate::raid::tick(region);
     // 凋灵的实体 Boss 血条：跟着 `EntityTracking` 每刻刷新观众和进度。
     // Wither entity boss bars: refresh audience and progress each tick.
     crate::wither_boss::tick(region);
@@ -4479,6 +4644,16 @@ impl Schedule {
     }
 }
 
+/// 每刻最前面的函数阶段：先补上迟到的计划事件（平常没有；见 `World::run_functions`），
+/// 再跑 `#load` / `#tick`。
+///
+/// The function phase at the very start of a tick: catch up on late scheduled events
+/// (normally none; see `World::run_functions`), then run `#load` / `#tick`.
+fn function_phase(global: &mut Global, region: &mut Region) {
+    crate::command::function::tick_schedule(global, region);
+    crate::datapack::tick(global, region);
+}
+
 #[cfg(test)]
 #[path = "world/tests/compute_pool_tests.rs"]
 mod compute_pool_tests;
@@ -4486,8 +4661,13 @@ mod compute_pool_tests;
 #[path = "world/tests/container_reload.rs"]
 mod container_reload;
 #[cfg(test)]
+#[path = "world/datapack_tests.rs"]
+mod datapack_tests;
+#[cfg(test)]
 #[path = "world/entity_player_tests.rs"]
 mod entity_player_tests;
+#[path = "world/held_writes.rs"]
+mod held_writes;
 #[cfg(test)]
 #[path = "world/island_alone_tests.rs"]
 mod island_alone_tests;
@@ -4508,6 +4688,8 @@ mod island_death_tests;
 #[cfg(test)]
 #[path = "world/tests/island_drive_tests.rs"]
 mod island_drive_tests;
+#[path = "world/island_functions.rs"]
+mod island_functions;
 #[path = "world/island_hybrid.rs"]
 mod island_hybrid;
 #[cfg(test)]
