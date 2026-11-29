@@ -1128,29 +1128,35 @@ fn evaluate(
             .and_then(Value::as_str)
             .ok_or_else(|| fail("command.failed"))?;
         let board = &region.global.scoreboard;
+        // 官方 `checkScore`：`getPlayerScoreInfo` 为空（没有分数）时条件不成立，不按 0 算。
+        // Official `checkScore`: a null `getPlayerScoreInfo` (no score) fails the
+        // condition instead of counting as 0.
         let score = match holder {
-            mc_bamboo_command::ScoreHolderSpec::Text(name) => {
-                board.score_value(name, objective).unwrap_or(0)
-            }
-            mc_bamboo_command::ScoreHolderSpec::Wildcard => 0,
+            mc_bamboo_command::ScoreHolderSpec::Text(name) => board.score_value(name, objective),
+            mc_bamboo_command::ScoreHolderSpec::Wildcard => Some(0),
             mc_bamboo_command::ScoreHolderSpec::Selector(_) => {
                 return Err(fail("command.failed"));
             }
         };
         if let Some((min, max)) = value("range").and_then(Value::as_int_bounds) {
-            score >= min.unwrap_or(i32::MIN) && score <= max.unwrap_or(i32::MAX)
+            score.is_some_and(|score| {
+                score >= min.unwrap_or(i32::MIN) && score <= max.unwrap_or(i32::MAX)
+            })
         } else if let Some(other) = value("source").and_then(Value::as_score_holder) {
             let other_objective = value("sourceObjective")
                 .and_then(Value::as_str)
                 .ok_or_else(|| fail("command.failed"))?;
             let other_score = match other {
                 mc_bamboo_command::ScoreHolderSpec::Text(name) => {
-                    board.score_value(name, other_objective).unwrap_or(0)
+                    board.score_value(name, other_objective)
                 }
-                mc_bamboo_command::ScoreHolderSpec::Wildcard => 0,
+                mc_bamboo_command::ScoreHolderSpec::Wildcard => Some(0),
                 mc_bamboo_command::ScoreHolderSpec::Selector(_) => {
                     return Err(fail("command.failed"));
                 }
+            };
+            let (Some(score), Some(other_score)) = (score, other_score) else {
+                return Ok(Verdict::Bool(false));
             };
             let op = parsed
                 .chain
