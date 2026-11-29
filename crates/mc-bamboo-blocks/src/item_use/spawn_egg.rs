@@ -123,6 +123,63 @@ mod tests {
         level.entities().public_at(ids[0]).unwrap().position
     }
 
+    /// 试炼刷怪笼也是 `Spawner`：刷怪蛋改它要刷的实体（`overrideEntityToSpawn`），
+    /// 状态换成 `inactive`，不生成生物。
+    ///
+    /// A trial spawner is a `Spawner` too: the egg overrides the entity it spawns
+    /// (`overrideEntityToSpawn`), the state becomes `inactive`, and no mob spawns.
+    #[test]
+    fn an_egg_on_a_trial_spawner_overrides_it_instead_of_spawning() {
+        use crate::{
+            behaviour::trial_spawner::{TrialSpawner, TrialSpawnerBlockEntity},
+            state::{TRIAL_SPAWNER_STATE, TrialSpawnerState},
+        };
+
+        let pos = BlockPos::new(3, 64, 5);
+        let mut level = TestLevel::new();
+        let spawner = BlockState(blocks::TRIAL_SPAWNER)
+            .with(TRIAL_SPAWNER_STATE, TrialSpawnerState::EjectingReward);
+        level.set(pos, spawner);
+        let actor = actor_holding(items::COW_SPAWN_EGG);
+        let mut ticks = BlockTicks::default();
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut trial = TrialSpawner::default();
+            trial.data.total_mobs_spawned = 3;
+            world.set_block_entity(Box::new(TrialSpawnerBlockEntity::new(pos, trial)));
+            let ctx = UseContext::new(&actor, Hand::Main, top_hit(pos));
+            assert_eq!(
+                use_egg(&mut world, &ctx, MobType::Cow),
+                InteractionResult::Success
+            );
+            let trial = world
+                .block_entity::<TrialSpawnerBlockEntity>(pos)
+                .expect("试炼刷怪笼的实体还在")
+                .trial_spawner()
+                .clone();
+            assert_eq!(trial.data.total_mobs_spawned, 0);
+            let potentials = &trial.config.normal.spawn_potentials;
+            assert_eq!(potentials.len(), 1);
+            assert_eq!(
+                potentials[0].data,
+                mc_bamboo_nbt::Tag::Compound(vec![(
+                    "entity".to_owned(),
+                    mc_bamboo_nbt::Tag::Compound(vec![(
+                        "id".to_owned(),
+                        mc_bamboo_nbt::Tag::String("minecraft:cow".to_owned()),
+                    )]),
+                )])
+            );
+            assert_eq!(trial.config.ominous.spawn_potentials, *potentials);
+            let _ = world.into_effects();
+        }
+        assert_eq!(
+            level.get(pos).get(TRIAL_SPAWNER_STATE),
+            TrialSpawnerState::Inactive
+        );
+        assert!(level.entities().ids().is_empty(), "不该生成牛");
+    }
+
     /// 被点方块有碰撞形状时沿点击面挪一格。相邻格是空气，`getYOffset` 让牛落到格底。
     #[test]
     fn clicking_a_solid_side_spawns_in_the_adjacent_cell() {
