@@ -1207,3 +1207,34 @@ fn execute_store_takes_the_result_of_a_tail_condition() {
     world.run("execute store result score #nested x run execute if data storage a:s l[]");
     assert_eq!(world.score("#nested"), Some(3));
 }
+
+/// 官方 `ExecuteCommand.checkScore`：任一边的持有者在计分项上没有分数时条件不成立（不是按
+/// 0 算）。
+///
+/// Official `ExecuteCommand.checkScore`: when either holder has no score on its objective
+/// the condition fails (it does not count as 0).
+#[test]
+fn score_conditions_on_a_missing_score_fail() {
+    let mut world = harness(&[], &[]);
+    world.run("scoreboard players set #zero x 0");
+    let cases = [
+        ("if score #missing x matches ..0", false),
+        ("unless score #missing x matches 0", true),
+        ("if score #missing x = #zero x", false),
+        ("if score #zero x <= #missing x", false),
+        ("unless score #zero x = #missing x", true),
+        ("if score #zero x matches 0", true),
+        ("if score #zero x = #zero x", true),
+    ];
+    for (condition, expected) in cases {
+        world.run("scoreboard players set #hit x 0");
+        world.run(&format!(
+            "execute {condition} run scoreboard players set #hit x 1"
+        ));
+        assert_eq!(
+            world.score("#hit"),
+            Some(i32::from(expected)),
+            "{condition}"
+        );
+    }
+}
