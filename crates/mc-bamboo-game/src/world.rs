@@ -1580,10 +1580,10 @@ impl World {
         {
             self.run_functions(function_phase);
         }
-        // 混合驱动下家岛这一刻不派出（还没回来）：上下文无关的那一份 `#tick` 由主控替它跑。
-        // Under the hybrid drive with home not dispatched this tick (still away), the
-        // master runs the context-free share of `#tick` in its place.
-        self.run_shared_tick();
+        // 混合驱动下家岛欠得太多、整段丢掉的刻：上下文无关的那一份 `#tick` 由主控替它补上。
+        // Ticks home owed too many of under the hybrid drive and dropped whole: the master
+        // makes up their context-free share of `#tick`.
+        self.run_dropped_home_ticks();
         if std::mem::take(&mut self.master.global.packs.tags_changed) {
             // 官方 `PlayerList.reloadResources`：重载以后给所有人重发标签。
             // Official `PlayerList.reloadResources`: resend the tags to everyone after a
@@ -1865,7 +1865,6 @@ impl World {
             self.hand_out_due(crate::datapack::DueBatch {
                 seq: self.master.global.due_sequence,
                 functions,
-                shared_done: false,
             });
         }
     }
@@ -3842,7 +3841,7 @@ fn run_island_simulation(
     // here, global commands going through the port (with one island the master already
     // ran them at the start of the tick and this does nothing).
     {
-        let primary = island.id == HOME_REGION && !island.catching_up;
+        let primary = island.id == HOME_REGION;
         let mut port = match (port_mode, global.as_deref_mut()) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
             _ => GlobalPort::Queued(&mut island.effects),

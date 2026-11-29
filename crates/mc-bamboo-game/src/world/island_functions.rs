@@ -1,25 +1,29 @@
-//! 混合驱动下家岛不在时的函数（`#tick` 和到期计划事件）。
+//! 多岛时函数（`#tick` 和到期计划事件）在岛之间的几处收尾：混合驱动下家岛丢掉的刻、
+//! 发计划事件、合岛前只有一边拿着的批次。
 //!
 //! 多岛时每个岛在自己的一刻里跑 `#tick` 和到期的计划事件；按实体分叉过的全局写由各岛
 //! 留下，上下文无关的那一份只由主岛（家岛）留下（`exec::keeps_global`）。混合驱动下家岛
-//! 可能这一刻还没回来、派不出去：它欠的刻以后追赶，欠得太多还会整段丢掉，那一份写就会
-//! 晚到甚至丢失。所以家岛这一刻不派出时，主控在一个空的 `Region` 上替它把上下文无关的
-//! 那一份当场跑掉（选择器在那里选不到实体，方块读不到），家岛追赶那几刻时不再留这一份
-//! （`Island::catching_up`、`DueBatch::shared_done`）。这样上下文无关的全局写和计划事件
-//! 每刻正好一次，和家岛快慢无关。
+//! 可能这一刻还没回来：它欠下的刻以后追赶，追赶的每一刻照样是主岛，在它自己的世界上跑
+//! `#tick`，所以上下文无关链里的条件（`if entity`、`if block`）和家岛准时时看到的一样，
+//! 写只是晚到（用户决定 2026-11-28 第 1 条允许）。只有欠得太多、整段丢掉的那几刻，家岛
+//! 自己不会再跑：主控在下一个函数阶段替它在一个空的 `Region` 上补上上下文无关的那一份
+//! （那里选不到实体、读不到方块），让计数类的写仍然每刻一次。
 //!
-//! Functions (`#tick` and due scheduled events) while home is away under the hybrid
-//! drive. With several islands each island runs `#tick` and the due scheduled events
-//! inside its own tick; global writes after a fork over entities are kept by each
-//! island, while the context-free share is kept by the primary (home) island only
-//! (`exec::keeps_global`). Under the hybrid drive home may still be away and cannot be
-//! dispatched this tick: it catches the owed ticks up later, and drops them whole when
-//! it owes too many, so that share would land late or not at all. So when home is not
-//! dispatched this tick, the master runs the context-free share at once in its place on
-//! an empty `Region` (selectors find no entities there and no block is readable), and
-//! home does not keep that share again while catching up (`Island::catching_up`,
-//! `DueBatch::shared_done`). Context-free global writes and scheduled events thus happen
-//! exactly once per tick whether home is on time or not.
+//! Where functions (`#tick` and due scheduled events) meet across islands: the ticks a
+//! home island drops under the hybrid drive, handing out scheduled events, and batches
+//! held by one side before a merge.
+//!
+//! With several islands each island runs `#tick` and the due scheduled events inside
+//! its own tick; global writes after a fork over entities are kept by each island, while
+//! the context-free share is kept by the primary (home) island only
+//! (`exec::keeps_global`). Under the hybrid drive home may still be away at a tick: it
+//! catches the owed ticks up later and stays the primary island in each of them, running
+//! `#tick` on its own world, so conditions in context-free chains (`if entity`, `if
+//! block`) see what they see when home is on time and the writes merely land later
+//! (allowed by user decision 2026-11-28, item 1). Only ticks home owes too many of and
+//! drops whole are never run by home itself: the next function phase has the master make
+//! up their context-free share on an empty `Region` (no entity is found and no block is
+//! readable there), so counting writes still happen once per tick.
 
 use std::sync::Arc;
 
@@ -35,63 +39,39 @@ use crate::{
 };
 
 impl World {
-    /// 这一刻家岛派不出去，上下文无关的函数要由主控替它跑：混合驱动、函数在各岛上跑、
-    /// 家岛不在主控手里。
+    /// 函数阶段：家岛上一次落座时整段丢掉的刻，由主控替它补上上下文无关的那一份 `#tick`
+    /// （函数在各岛上跑时；只有一个岛时主控本来就在跑完整的 `#tick`）。
     ///
-    /// Whether home cannot be dispatched this tick and the master runs the context-free
-    /// functions in its place: the hybrid drive, functions on the islands, home away.
-    pub(super) fn home_misses_functions(&self) -> bool {
-        self.hybrid()
-            && self.master.global.functions_on_islands
-            && !self.islands.is_parked(HOME_REGION)
-    }
-
-    /// 函数阶段：家岛派不出去时替它跑上下文无关的那一份 `#tick`。
-    ///
-    /// The function phase: run the context-free share of `#tick` for home when it cannot
-    /// be dispatched.
-    pub(super) fn run_shared_tick(&mut self) {
-        if self.home_misses_functions() && !self.master.global.packs.data.functions.tick.is_empty()
+    /// The function phase: make up the context-free `#tick` share of the ticks home
+    /// dropped when it was last seated (while functions run on the islands; with a
+    /// single island the master runs the whole `#tick` anyway).
+    pub(super) fn run_dropped_home_ticks(&mut self) {
+        let dropped = std::mem::take(&mut self.master.hybrid.home_dropped);
+        if !self.master.global.functions_on_islands
+            || self.master.global.packs.data.functions.tick.is_empty()
         {
-            self.run_shared_functions(true, None);
+            return;
+        }
+        for _ in 0..dropped {
+            self.run_shared_functions();
         }
     }
 
     /// 把一批到期计划事件发给每个岛：停放着的直接放进它的 `Region::due_functions`，不在
-    /// 手里的进它的出站队列、落地时收下。家岛不在时主控先替它跑上下文无关的那一份，发给
-    /// 家岛的那份记成已经跑过。
+    /// 手里的进它的出站队列、落地时收下（家岛也一样：落地以后在它的下一刻里以主岛跑）。
     ///
     /// Hand one batch of due scheduled events to every island: a parked one gets it in
     /// its `Region::due_functions`, one that is away through its outbound queue when it
-    /// lands. With home away the master first runs the context-free share in its place
-    /// and home's copy is marked as run.
+    /// lands (home too: it runs the batch as the primary island in its next tick).
     pub(super) fn hand_out_due(&mut self, batch: DueBatch) {
-        let home_away = self.home_misses_functions();
-        if home_away {
-            self.run_shared_functions(false, Some(batch.clone()));
-        }
         for island in self.islands.parked_mut() {
             island.region.due_functions.push(batch.clone());
         }
         let away = self.islands.away_ids();
-        let (home, others): (Vec<_>, Vec<_>) = away.into_iter().partition(|id| *id == HOME_REGION);
-        if !others.is_empty() {
-            self.post_due(&others, batch.clone());
+        if !away.is_empty() {
+            let task: IslandTask = Arc::new(move |region| region.due_functions.push(batch.clone()));
+            self.post_fan_out(&away, vec![FanOut::Run(task)]);
         }
-        if !home.is_empty() {
-            self.post_due(
-                &home,
-                DueBatch {
-                    shared_done: home_away,
-                    ..batch
-                },
-            );
-        }
-    }
-
-    fn post_due(&mut self, ids: &[mc_bamboo_world::director::RegionId], batch: DueBatch) {
-        let task: IslandTask = Arc::new(move |region| region.due_functions.push(batch.clone()));
-        self.post_fan_out(ids, vec![FanOut::Run(task)]);
     }
 
     /// 合岛（`incoming` 并进 `into`，含拆出来的一块并进已有的岛）之前：只有一边还拿着的到期
@@ -149,31 +129,27 @@ impl World {
         }
     }
 
-    /// 在主控的空 `Region` 上跑上下文无关的函数（`tick` 时跑 `#tick`，再跑 `due`），全局类
-    /// 命令排队；然后借一个停放着的岛（连同全部玩家）把它们落到权威副本上，一个都没停放时
-    /// 等全部岛停放再落。
+    /// 在主控的空 `Region` 上跑一次上下文无关的 `#tick`，全局类命令排队；然后借一个停放
+    /// 着的岛（连同全部玩家）把它们落到权威副本上，一个都没停放时等全部岛停放再落。
     ///
-    /// Run the context-free functions on the master's empty `Region` (`#tick` when
-    /// `tick`, then `due`) with global commands queued; then land them on the
-    /// authoritative copy through a parked island (with every player), or once every
-    /// island is parked when none is.
-    fn run_shared_functions(&mut self, tick: bool, due: Option<DueBatch>) {
+    /// Run the context-free `#tick` once on the master's empty `Region` with global
+    /// commands queued; then land them on the authoritative copy through a parked island
+    /// (with every player), or once every island is parked when none is.
+    fn run_shared_functions(&mut self) {
         let clock = self.master.global.time().0;
         let mut effects: Vec<GlobalEffect> = Vec::new();
         {
             let Some(region) = self.islands.function_region_mut(clock) else {
-                warn!("no blank island to run functions on while the home island is away");
+                warn!("no blank island to make up the ticks the home island dropped");
                 return;
             };
             self.master.global.publish(region);
-            region.due_functions.extend(due);
             crate::datapack::run_island_functions(
                 &mut GlobalPort::Queued(&mut effects),
                 region,
                 true,
-                tick,
+                true,
             );
-            region.due_functions.clear();
         }
         if effects.is_empty() {
             return;
@@ -229,14 +205,13 @@ mod tests {
         scene.server.global().scoreboard().score_value(holder, "x")
     }
 
-    /// 混合驱动下家岛卡住的那几刻：上下文无关的 `#tick` 写和到期的计划事件仍然每刻正好
-    /// 一次、当刻落地（主控替家岛跑）；家岛回来追赶时不再算一遍，按实体分叉的写照常由
-    /// 各岛留下。
+    /// 混合驱动下家岛卡住的那几刻：家岛回来追赶时每一刻照样是主岛，上下文无关的 `#tick`
+    /// 写和到期的计划事件仍然每刻正好一次（只是晚到），按实体分叉的写照常由各岛留下。
     ///
-    /// The ticks home is stuck under the hybrid drive: context-free `#tick` writes and
-    /// due scheduled events still happen exactly once per tick and land in that tick
-    /// (the master runs them for home); when home is back and catches up they do not
-    /// count again, and writes after a fork over entities are still kept per island.
+    /// The ticks home is stuck under the hybrid drive: home stays the primary island in
+    /// every tick it catches up, so context-free `#tick` writes and due scheduled events
+    /// still happen exactly once per tick (only later), and writes after a fork over
+    /// entities are still kept per island.
     #[test]
     fn context_free_functions_run_once_per_tick_while_home_is_away() {
         bounded(|| {
@@ -277,21 +252,9 @@ mod tests {
                 scene.server.tick();
                 if (2..=6).contains(&tick) {
                     assert!(!scene.server.world.islands.is_parked(HOME_REGION));
-                    // 第 1 刻是家岛自己跑的，它回来才落地；之后每刻由主控当刻落地。
-                    // Tick 1 is home's own and lands when it is back; every later tick
-                    // lands at once from the master.
-                    assert_eq!(
-                        score(&scene, "#ticks"),
-                        Some(ticks + tick - 1),
-                        "tick {tick}"
-                    );
-                }
-                if tick == 6 {
-                    assert_eq!(
-                        score(&scene, "#later"),
-                        Some(1),
-                        "家岛不在时计划事件照样到期"
-                    );
+                    // 家岛不在：它的上下文无关的写等它回来追赶时才落地。
+                    // Home is away: its context-free writes land when it catches up.
+                    assert_eq!(score(&scene, "#ticks"), Some(ticks), "tick {tick}");
                 }
             }
             assert!(scene.server.world.islands.all_parked());
@@ -368,6 +331,60 @@ mod tests {
                 "家岛每一刻都看得见自己的玩家"
             );
             assert_eq!(score(&scene, "#online"), Some(home_players));
+            scene.server.world.release_stalls_for_test();
+            scene.server.shut_down();
+        });
+    }
+
+    /// 家岛欠得太多（超过 `MAX_DEBT`）、整段丢掉的刻：它自己不会再跑那几刻的 `#tick`，
+    /// 由主控在下一个函数阶段替它补上上下文无关的那一份，计数类的写仍然每刻一次。
+    ///
+    /// Ticks home owed too many of (past `MAX_DEBT`) and dropped whole: home never runs
+    /// their `#tick` itself, so the next function phase has the master make up the
+    /// context-free share and counting writes still happen once per tick.
+    #[test]
+    fn the_master_makes_up_the_ticks_home_drops() {
+        bounded(|| {
+            let mut scene = scene(61, 4);
+            for _ in 0..3 {
+                scene.server.tick();
+            }
+            console(&scene, "scoreboard objectives add x dummy");
+            scene.server.tick();
+            let packs = &mut scene.server.world.master.global.packs;
+            packs.data = std::sync::Arc::new(crate::datapack::DataGeneration {
+                id: packs.data.id + 1,
+                tags: None,
+                tables: Default::default(),
+                functions: crate::datapack::library::FunctionLibrary::from_sources(
+                    &[("a:tick", "scoreboard players add #ticks x 1")],
+                    &[("minecraft:tick", &["a:tick"])],
+                ),
+            });
+            packs.post_reload = false;
+            scene.server.tick();
+            let before = scene.server.global().time().0;
+            let ticks = score(&scene, "#ticks").expect("跑过 `#tick`");
+            let stalled = u64::from(super::super::island_hybrid::MAX_DEBT) + 5;
+            scene.server.world.stall_island(HOME_REGION, 1, stalled);
+            for _ in 0..stalled + 5 {
+                scene.server.tick();
+            }
+            for _ in 0..20 {
+                if scene.server.world.islands.all_parked() {
+                    break;
+                }
+                scene.server.tick();
+            }
+            // 再走一刻：补上的写在落座以后的那个函数阶段做。
+            // One more tick: the made-up writes happen in the function phase after seating.
+            scene.server.tick();
+            let elapsed = scene.server.global().time().0 - before;
+            assert_eq!(
+                score(&scene, "#ticks"),
+                Some(ticks + i32::try_from(elapsed).expect("刻数不大")),
+                "丢掉的刻也各算一次"
+            );
             scene.server.world.release_stalls_for_test();
             scene.server.shut_down();
         });

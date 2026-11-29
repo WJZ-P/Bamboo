@@ -439,7 +439,6 @@ fn a_merge_runs_a_pending_batch_only_for_the_side_that_had_not_run_it() {
         region.due_functions.push(crate::datapack::DueBatch {
             seq: u64::MAX,
             functions,
-            shared_done: false,
         });
         let partition = world.master.host.partition_mut().expect("多岛开着");
         let ids = partition.island_ids();

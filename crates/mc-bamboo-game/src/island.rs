@@ -322,14 +322,6 @@ pub(crate) struct Island {
     ///
     /// The tick thread that ran it last; it goes back there when possible.
     pub(crate) last_worker: usize,
-    /// 混合驱动下这次派出是不是在追欠下的刻。家岛欠下的那几刻里，上下文无关的全局写和
-    /// 计划事件已经由主控在那一刻跑过（`World::run_shared_functions`），追赶时不再留。
-    ///
-    /// Whether this dispatch under the hybrid drive catches up an owed tick. For the
-    /// ticks home owed, the master already ran the context-free global writes and
-    /// scheduled events at the time (`World::run_shared_functions`), so catching up
-    /// does not keep them again.
-    pub(crate) catching_up: bool,
     pub(crate) state: IslandState,
     /// 测试专用：下一刻在 tick 线程上开头要做的事（卡住、panic）。
     #[cfg(test)]
@@ -576,11 +568,11 @@ pub(crate) struct Islands {
     /// empty home when home is declared dead (island plan 5.6.2). Kept under
     /// the hybrid drive only.
     blueprint: Option<Box<Island>>,
-    /// 家岛不在主控手里时，主控替它跑上下文无关的函数用的空 `Region`（从空白岛拆出来，第一
+    /// 主控替家岛补上它丢掉的刻的上下文无关函数用的空 `Region`（从空白岛拆出来，第一
     /// 次用时建；见 `World::run_shared_functions`）。
     ///
-    /// The empty `Region` the master runs context-free functions on while home is
-    /// away (split off the blank island on first use; see
+    /// The empty `Region` the master makes up the context-free functions of the ticks
+    /// home dropped on (split off the blank island on first use; see
     /// `World::run_shared_functions`).
     function_region: Option<Box<Region>>,
     /// 测试专用：借玩家时一个都不借（改坏确认）。
@@ -667,12 +659,12 @@ impl Islands {
         self.blueprint = Some(Box::new(Self::fresh(HOME_REGION, region, home)));
     }
 
-    /// 主控替不在的家岛跑函数用的空 `Region`，时钟对到 `clock`。第一次用时从空白岛拆一个
-    /// 出来（同家岛被判死时换空家岛的做法）；没有空白岛（不是混合驱动）时是 `None`。
+    /// 主控替家岛补上丢掉的刻时跑函数用的空 `Region`，时钟对到 `clock`。第一次用时从空白岛
+    /// 拆一个出来（同家岛被判死时换空家岛的做法）；没有空白岛（不是混合驱动）时是 `None`。
     ///
-    /// The empty `Region` the master runs functions on for an absent home, its clock set
-    /// to `clock`. Split off the blank island on first use (as a dead home is replaced by
-    /// an empty one); `None` without a blank island (not the hybrid drive).
+    /// The empty `Region` the master runs functions on to make up the ticks home dropped,
+    /// its clock set to `clock`. Split off the blank island on first use (as a dead home
+    /// is replaced by an empty one); `None` without a blank island (not the hybrid drive).
     pub(crate) fn function_region_mut(&mut self, clock: i64) -> Option<&mut Region> {
         if self.function_region.is_none() {
             let blueprint = &mut self.blueprint.as_deref_mut()?.region;
@@ -1405,7 +1397,6 @@ struct IslandShell {
     save_plan: SavePlan,
     save_report: SaveReport,
     last_worker: usize,
-    catching_up: bool,
     state: IslandState,
     #[cfg(test)]
     test_hook: Option<IslandTestHook>,
@@ -1463,7 +1454,6 @@ impl Island {
             save_plan,
             save_report,
             last_worker,
-            catching_up,
             state,
             #[cfg(test)]
             test_hook,
@@ -1478,7 +1468,6 @@ impl Island {
                 save_plan,
                 save_report,
                 last_worker,
-                catching_up,
                 state,
                 #[cfg(test)]
                 test_hook,
@@ -1498,7 +1487,6 @@ impl Island {
             save_plan,
             save_report,
             last_worker,
-            catching_up,
             state,
             #[cfg(test)]
             test_hook,
@@ -1513,7 +1501,6 @@ impl Island {
             save_plan,
             save_report,
             last_worker,
-            catching_up,
             state,
             #[cfg(test)]
             test_hook,
@@ -1531,7 +1518,6 @@ impl Island {
             save_plan: SavePlan::default(),
             save_report: SaveReport::default(),
             last_worker: 0,
-            catching_up: false,
             state: IslandState::Parked,
             #[cfg(test)]
             test_hook: None,

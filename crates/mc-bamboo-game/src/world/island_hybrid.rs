@@ -145,6 +145,12 @@ pub(crate) struct HybridState {
     pub(crate) reports: SaveReport,
     /// 落后的岛落地时取走的名单改动，这一刻末尾一起发布。
     pub(crate) admin: crate::admin::AdminChanges,
+    /// 家岛欠得太多、整段丢掉的刻数，等下一个函数阶段由主控替它补上那几刻上下文无关的
+    /// `#tick`（`World::run_dropped_home_ticks`）。
+    ///
+    /// Ticks home owed and dropped whole; the next function phase has the master make up
+    /// their context-free `#tick` share (`World::run_dropped_home_ticks`).
+    pub(crate) home_dropped: u64,
     /// 有岛在 tick 线程上 panic 了：载荷，收齐别的岛以后在主控线程上抛出。
     ///
     /// An island panicked on its tick thread: the payload, re-raised on the
@@ -770,6 +776,9 @@ impl World {
             let dropped = u64::from(slot.debt);
             slot.debt = 0;
             self.master.profiler.record_island_dropped(id, dropped);
+            if id == HOME_REGION {
+                self.master.hybrid.home_dropped += dropped;
+            }
         }
         if let Some(payload) = panic
             && self.master.hybrid.panic.is_none()
@@ -926,18 +935,16 @@ impl World {
         ControlFlow::Continue(())
     }
 
-    /// 把一个停放着的岛派给 tick 线程；`catching_up` 是追欠下的刻（见 `Island::catching_up`）。
+    /// 把一个停放着的岛派给 tick 线程。
     ///
-    /// Hand one parked island to a tick thread; `catching_up` marks an owed tick (see
-    /// `Island::catching_up`).
-    fn dispatch_island(&mut self, id: RegionId, catching_up: bool) {
+    /// Hand one parked island to a tick thread.
+    fn dispatch_island(&mut self, id: RegionId) {
         #[cfg(test)]
         self.arm_stall(id);
         let pool = self.master.pool.as_mut().expect("分离驱动一定有线程池");
         let ticket = self.islands.next_ticket();
         let slot = self.islands.slot_mut(id).expect("岛在表里");
         let mut island = slot.take(ticket);
-        island.catching_up = catching_up;
         island.dispatch();
         let hint = island.last_worker;
         if let Err(mut island) = pool.dispatch(hint, island, ticket) {
@@ -1066,7 +1073,7 @@ impl World {
             }
         }
         for id in self.islands.parked_ids() {
-            self.dispatch_island(id, false);
+            self.dispatch_island(id);
         }
         // 岛在 tick 线程上跑；这里只碰主控自己的状态，信件只投进邮筒。
         // The islands run on tick threads; only master state is touched
@@ -1171,7 +1178,7 @@ impl World {
         if let Some(slot) = self.islands.slot_mut(id) {
             slot.debt = slot.debt.saturating_sub(1);
         }
-        self.dispatch_island(id, true);
+        self.dispatch_island(id);
     }
 
     // ---- 存盘（计划 5.5.5） / Saving (plan 5.5.5) ----
