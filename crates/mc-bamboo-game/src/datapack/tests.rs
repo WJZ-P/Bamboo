@@ -1117,3 +1117,33 @@ fn the_commands_that_still_allocate_are_pinned() {
 /// See [`the_commands_that_still_allocate_are_pinned`].
 const EXECUTE_ALLOCATIONS: f64 = 4.0;
 const SCOREBOARD_ALLOCATIONS: f64 = 53.0;
+
+/// 官方 `ContextChain.tryFlatten`：最深一层没有 `executes` 的命令解析不了
+/// （`command.unknown.command`）。`execute if function <名字>` 没有 `run` 就是这样：敲出来是解析
+/// 错误，写在函数里整个函数加载不上。
+///
+/// Official `ContextChain.tryFlatten`: a command whose deepest layer has no `executes`
+/// does not parse (`command.unknown.command`). `execute if function <name>` without
+/// `run` is such a command: typed, it is a parse error; inside a function, the whole
+/// function fails to load.
+#[test]
+fn execute_chains_without_an_executable_end_fail_to_parse() {
+    let mut world = harness(&[("a:one", "return 1")], &[]);
+    // 函数的每一行按这张命令图编译（`library::compile`）：解析失败，函数就加载不上。
+    // Function lines compile through this command graph (`library::compile`): a parse
+    // failure keeps the function from loading.
+    let graph = &crate::command::commands().graph;
+    assert!(graph.parse("execute if function a:one", 2).is_err());
+    assert!(graph.parse("execute as @a run", 2).is_err());
+    assert!(graph.parse("return run execute as @a", 2).is_err());
+    assert!(graph.parse("execute as @a run say hi", 2).is_ok());
+    assert!(graph.parse("execute if entity @a", 2).is_ok());
+    assert!(graph.parse("return run execute if entity @a", 2).is_ok());
+    world.run("execute if function a:one");
+    assert_eq!(world.count("arguments.function.unknown"), 0);
+    assert_eq!(world.count("command.unknown.command"), 1);
+    assert_eq!(world.count("command.context.here"), 1);
+    world.run("execute as @a");
+    assert_eq!(world.count("command.unknown.command"), 2);
+    assert_eq!(world.count("command.context.here"), 2);
+}
