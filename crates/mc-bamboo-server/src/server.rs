@@ -334,6 +334,10 @@ impl Server {
 
     /// 持续接受连接，直到 `shutdown` 完成，然后关闭所有连接再返回。
     pub async fn run(mut self, shutdown: impl Future<Output = ()>) {
+        // 进度树和世界线程一起开始准备，第一个进服的玩家不在世界线程上等它解析。
+        // The advancement tree is prepared alongside the world thread so the
+        // first player to join does not wait for it to parse on the world thread.
+        mc_bamboo_game::advancements::warm_up_in_background();
         let config = world_config(&self.shared.config);
         let keys = Arc::clone(&self.shared.profile_keys);
         let admin = self.admin.split();
