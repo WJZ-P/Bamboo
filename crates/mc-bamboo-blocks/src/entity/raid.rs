@@ -616,21 +616,66 @@ impl Raid {
 /// `Raids`（`raids.dat` 的 SavedData）：按 id 存的袭击表、`nextId`、每刻计数。
 ///
 /// Vanilla `Raids` SavedData: raids keyed by id, `nextId`, and a per-tick counter.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Raids {
     pub raids: std::collections::BTreeMap<i32, Raid>,
-    pub next_id: i32,
+    pub next_id: RaidIds,
     pub tick: i32,
 }
 
-impl Default for Raids {
+/// 官方 `Raids.nextId`：一个维度一份。Bamboo 每岛一张 `Raids`，但袭击 id 存在
+/// 袭击者的 NBT 里（`RaidId`），一经分配就不能再变，所以各岛的表共用这一个计数器：
+/// 克隆得到的是同一个计数器的另一个句柄（拆岛、读档都靠它）。和
+/// [`crate::entity::EntityIds`] 一样不是进程级静态量，同一进程里的多个世界互不影响。
+///
+/// Vanilla `Raids.nextId`, one per dimension. Bamboo has one `Raids` per island,
+/// but a raid's id is stored in its raiders' NBT (`RaidId`) and must never change
+/// once handed out, so every island's table shares this counter: a clone is
+/// another handle to the same counter (island splits and loading rely on it).
+/// Like [`crate::entity::EntityIds`] it is not a process-wide static, so several
+/// worlds in one process stay independent.
+#[derive(Debug, Clone)]
+pub struct RaidIds(std::sync::Arc<std::sync::atomic::AtomicI32>);
+
+impl RaidIds {
+    /// `nextId` 当前是 `next` 的新计数器（读档用）。
+    ///
+    /// A fresh counter whose `nextId` is `next` (used when loading).
+    pub fn starting_at(next: i32) -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicI32::new(next)))
+    }
+
+    /// 当前的 `nextId`，写进 `raids.dat` 的就是它。
+    ///
+    /// The current `nextId`, the value written to `raids.dat`.
+    pub fn get(&self) -> i32 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 官方 `getUniqueId()` 是 `return ++this.nextId`：先加一，再返回加完的值。
+    /// 溢出照 Java `int` 回绕。
+    ///
+    /// Vanilla `getUniqueId()` is `return ++this.nextId`: add one, then return the
+    /// new value. Overflow wraps like a Java `int`.
+    fn allocate(&self) -> i32 {
+        self.0
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(1)
+    }
+}
+
+impl Default for RaidIds {
     /// `Raids()`：`nextId` 初值为 1。
     fn default() -> Self {
-        Self {
-            raids: std::collections::BTreeMap::new(),
-            next_id: 1,
-            tick: 0,
-        }
+        Self::starting_at(1)
+    }
+}
+
+impl PartialEq for RaidIds {
+    /// 按当前的数值比较，不看是不是同一个计数器。
+    /// Compares the current values, not counter identity.
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
     }
 }
 
@@ -639,21 +684,21 @@ impl Raids {
         Self::default()
     }
 
-    /// `getUniqueId()`：返回当前值再自增。
+    /// `getUniqueId()`：`++nextId`，返回加完的值。计数器各岛共用，所以两个岛
+    /// 永远拿不到同一个 id。
+    ///
+    /// `getUniqueId()`: `++nextId`, returning the new value. The counter is shared
+    /// by every island, so two islands never get the same id.
     pub fn unique_id(&mut self) -> i32 {
-        let id = self.next_id;
-        self.next_id += 1;
-        id
+        self.next_id.allocate()
     }
 
     /// 拆岛：把中心落在 `inside` 区块里的袭击搬到返回的新表，其余留在本表。
-    /// 一场袭击整个跟着它的中心走；两岛共享 `next_id` 起点，全局计数在存盘
-    /// 汇总时统一（各岛运行时只看自己的表，id 暂时重复不影响查找）。
+    /// 一场袭击整个跟着它的中心走，id 不变；两张表共用同一个 `next_id` 计数器。
     ///
     /// Island split: move raids whose center is `inside` into the returned table,
-    /// keeping the rest. A raid moves whole with its center; both islands share
-    /// the `next_id` start, and the save rolls every island into one global
-    /// counter. Each island only reads its own map at runtime.
+    /// keeping the rest. A raid moves whole with its center and keeps its id; both
+    /// tables share the one `next_id` counter.
     pub fn split_off(&mut self, inside: impl Fn(&BlockPos) -> bool) -> Self {
         let mut moved = std::collections::BTreeMap::new();
         let mut staying = std::collections::BTreeMap::new();
@@ -667,19 +712,26 @@ impl Raids {
         self.raids = staying;
         Self {
             raids: moved,
-            next_id: self.next_id,
+            next_id: self.next_id.clone(),
             tick: self.tick,
         }
     }
 
-    /// 合岛：把另一张表的袭击并进来，给它们重新分配不冲突的 id。别的全局计数
-    /// （`next_id` / `tick`）以吸收方为准，存盘汇总时再统一。
+    /// 合岛：把另一张表的袭击并进来，id 原样保留（袭击者的 `RaidId` 指着它）。
+    /// id 都出自同一个计数器，本来不会相同；万一撞上（两张表不是同一个世界拆
+    /// 出来的），后来的那一场另取新号，不把已有的顶掉。`tick` 以吸收方为准。
     ///
-    /// Island merge: absorb another table's raids, reassigning collision-free ids.
-    /// The absorber's global counters win; the save unifies them.
+    /// Island merge: absorb another table's raids under their own ids (raiders'
+    /// `RaidId` point at them). Ids come from one counter and cannot collide; if
+    /// they ever do (tables not split from the same world) the incoming raid takes
+    /// a fresh id instead of replacing the existing one. The absorber's `tick` wins.
     pub fn absorb(&mut self, other: Self) {
-        for raid in other.raids.into_values() {
-            let id = self.unique_id();
+        for (id, raid) in other.raids {
+            let id = if self.raids.contains_key(&id) {
+                self.unique_id()
+            } else {
+                id
+            };
             self.raids.insert(id, raid);
         }
     }
@@ -713,7 +765,7 @@ impl Raids {
             .collect();
         Tag::Compound(vec![
             ("raids".to_owned(), Tag::List(list)),
-            ("next_id".to_owned(), Tag::Int(self.next_id)),
+            ("next_id".to_owned(), Tag::Int(self.next_id.get())),
             ("tick".to_owned(), Tag::Int(self.tick)),
         ])
     }
@@ -743,7 +795,7 @@ impl Raids {
         };
         Self {
             raids,
-            next_id: *next_id,
+            next_id: RaidIds::starting_at(*next_id),
             tick: *tick,
         }
     }
@@ -826,7 +878,7 @@ mod tests {
     #[test]
     fn default_raids_round_trip() {
         let raids = Raids::new();
-        assert_eq!(raids.next_id, 1);
+        assert_eq!(raids.next_id.get(), 1);
         assert_eq!(raids.tick, 0);
         assert!(raids.raids.is_empty());
         assert_eq!(Raids::from_tag(&raids.to_tag()), raids);
@@ -884,7 +936,7 @@ mod tests {
     #[test]
     fn multiple_raids_round_trip() {
         let mut raids = Raids::new();
-        raids.next_id = 40;
+        raids.next_id = RaidIds::starting_at(40);
         raids.tick = 555;
         raids.raids.insert(
             1,
@@ -895,7 +947,7 @@ mod tests {
             sample_raid(BlockPos::new(100, 70, -300), RaidStatus::Loss),
         );
         let decoded = Raids::from_tag(&raids.to_tag());
-        assert_eq!(decoded.next_id, 40);
+        assert_eq!(decoded.next_id.get(), 40);
         assert_eq!(decoded.tick, 555);
         assert_eq!(decoded.raids.len(), 2);
         for (id, original) in &raids.raids {
@@ -936,6 +988,61 @@ mod tests {
             ("tick".to_owned(), Tag::Int(0)),
         ]));
         assert_eq!(raids, Raids::default());
+    }
+
+    /// 官方存的 `raids.dat`：第一场袭击的 id 是 2，`next_id` 也是 2
+    /// （`++nextId`）。读进来以后再开一场，新 id 不能把正在进行的那一场顶掉。
+    ///
+    /// A `raids.dat` written by vanilla: the first raid has id 2 and `next_id` is
+    /// also 2 (`++nextId`). After loading it, a new raid's id must not replace the
+    /// ongoing one.
+    #[test]
+    fn a_new_raid_after_loading_a_vanilla_file_does_not_take_a_used_id() {
+        let ongoing = sample_raid(BlockPos::new(0, 64, 0), RaidStatus::Ongoing).to_tag(2);
+        let mut raids = Raids::from_tag(&Tag::Compound(vec![
+            ("raids".to_owned(), Tag::List(vec![ongoing])),
+            ("next_id".to_owned(), Tag::Int(2)),
+            ("tick".to_owned(), Tag::Int(40)),
+        ]));
+        let id = raids.unique_id();
+        assert_eq!(id, 3, "vanilla hands out 3 next");
+        assert!(!raids.raids.contains_key(&id));
+    }
+
+    /// 袭击者把袭击 id 存在自己的 NBT 里（`RaidId`），所以 id 一经分配就不能变：
+    /// 拆出去的岛和原岛各开一场，两个 id 不能相同；合岛也不能给袭击改号。
+    ///
+    /// Raiders keep their raid's id in their own NBT (`RaidId`), so an id never
+    /// changes once handed out: an island split off and its parent each start a
+    /// raid and get different ids, and a merge keeps every id.
+    #[test]
+    fn raid_ids_stay_unique_and_stable_across_island_splits_and_merges() {
+        let mut home = Raids::new();
+        let first = home.unique_id();
+        home.raids.insert(
+            first,
+            sample_raid(BlockPos::new(1000, 64, 0), RaidStatus::Ongoing),
+        );
+        let mut away = home.split_off(|center| center.x >= 500);
+        assert!(away.raids.contains_key(&first), "the raid moved whole");
+
+        let here = home.unique_id();
+        let there = away.unique_id();
+        assert_ne!(here, there, "two islands never hand out the same id");
+        home.raids.insert(
+            here,
+            sample_raid(BlockPos::new(0, 64, 0), RaidStatus::Ongoing),
+        );
+        away.raids.insert(
+            there,
+            sample_raid(BlockPos::new(2000, 64, 0), RaidStatus::Ongoing),
+        );
+
+        home.absorb(away);
+        let ids: Vec<i32> = home.raids.keys().copied().collect();
+        let mut expected = vec![first, here, there];
+        expected.sort_unstable();
+        assert_eq!(ids, expected, "a merge keeps every raid under its own id");
     }
 
     /// getNumGroups 四档难度。
@@ -1062,9 +1169,17 @@ mod tests {
         assert_eq!(raid.heroes_of_the_village.len(), 1);
 
         let mut raids = Raids::new();
-        assert_eq!(raids.unique_id(), 1);
+        // 官方 `getUniqueId()` 是 `return ++this.nextId`：先加再返回。
+        // Vanilla `getUniqueId()` is `return ++this.nextId`: increment, then return.
         assert_eq!(raids.unique_id(), 2);
-        assert_eq!(raids.next_id, 3);
+        assert_eq!(raids.unique_id(), 3);
+        assert_eq!(raids.to_tag(), {
+            let mut expected = Raids::new().to_tag();
+            if let Tag::Compound(entries) = &mut expected {
+                entries[1].1 = Tag::Int(3);
+            }
+            expected
+        });
         let mut a = Raid::new(BlockPos::new(0, 64, 0), DIFFICULTY_NORMAL);
         let mut b = Raid::new(BlockPos::new(10, 64, 0), DIFFICULTY_NORMAL);
         raids.raids.insert(5, a.clone());

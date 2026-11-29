@@ -751,7 +751,7 @@ pub fn raids_sample() -> mc_bamboo_nbt::Tag {
         ]
         .into_iter()
         .collect(),
-        next_id: 12,
+        next_id: mc_bamboo_blocks::entity::raid::RaidIds::starting_at(12),
         tick: 777,
     }
     .to_tag()

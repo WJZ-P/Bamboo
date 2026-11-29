@@ -810,26 +810,49 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
         .unwrap_or_else(|| Tag::List((0..SECTION_COUNT).map(|_| Tag::List(Vec::new())).collect()));
     put(&mut root, "PostProcessing", post_processing);
 
-    let heightmaps = match extra
-        .raw_heightmaps
-        .as_ref()
-        .or(archive.raw_heightmaps.as_ref())
-    {
-        Some(raw) => raw.clone(),
-        None => {
+    // 当前的一张最终高度图。
+    // One of the four final heightmaps as it is now.
+    let live = |kind: HeightmapKind| {
+        Tag::LongArray(
+            column
+                .heightmap(kind)
+                .iter()
+                .map(|&word| word as i64)
+                .collect(),
+        )
+    };
+    let live_named = |key: &str| {
+        HeightmapKind::ALL
+            .into_iter()
+            .zip(HEIGHTMAP_KEYS)
+            .find(|(_, name)| *name == key)
+            .map(|(kind, _)| live(kind))
+    };
+    // 读盘的区块沿用盘上有的那几张的**键**（官方只写它有的那几张，半成品区块
+    // 还有 `*_WG` 两张）。完工区块里四张最终高度图的**值**取当前的：官方 `copyOf`
+    // 每次都从活的 `Heightmap` 取，读盘时的旧值在方块改过以后已经过时。
+    // A chunk read from disk keeps the **keys** it had there (vanilla writes only
+    // the maps a chunk has; an unfinished one also has the two `*_WG` maps). In a
+    // finished chunk the four final maps take their current **values**: vanilla
+    // `copyOf` reads the live `Heightmap`s, and the disk values are stale once a
+    // block changed.
+    let from_disk = |raw: &Vec<(String, Tag)>| -> Vec<(String, Tag)> {
+        raw.iter()
+            .map(|(key, value)| {
+                let current = (status == ChunkStatus::Full)
+                    .then(|| live_named(key))
+                    .flatten();
+                (key.clone(), current.unwrap_or_else(|| value.clone()))
+            })
+            .collect()
+    };
+    let heightmaps = match (&extra.raw_heightmaps, &archive.raw_heightmaps) {
+        (Some(raw), _) => raw.clone(),
+        (None, Some(raw)) => from_disk(raw),
+        (None, None) => {
             let mut maps = Vec::new();
             for (kind, name) in HeightmapKind::ALL.into_iter().zip(HEIGHTMAP_KEYS) {
-                put(
-                    &mut maps,
-                    name,
-                    Tag::LongArray(
-                        column
-                            .heightmap(kind)
-                            .iter()
-                            .map(|&word| word as i64)
-                            .collect(),
-                    ),
-                );
+                put(&mut maps, name, live(kind));
             }
             maps
         }
@@ -851,8 +874,19 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
 
     // 顶层要保留的键：同名时不覆盖本层写出来的字段。
     let written: Vec<String> = root.iter().map(|(key, _)| key.clone()).collect();
-    for (key, value) in &extra.preserved {
-        if !written.iter().any(|existing| existing == key) {
+    // 读盘时挂在区块上的顶层键（`blending_data`、`UpgradeData`、`carving_mask`
+    // 等本层不解释的）也要带回，否则读进来再存一次就丢了。
+    // Top-level keys pinned to the chunk at load (`blending_data`, `UpgradeData`,
+    // `carving_mask` and others this layer does not interpret) are written back
+    // too, or one load-and-save cycle would drop them.
+    let mut carried: Vec<String> = Vec::new();
+    for (key, value) in extra.preserved.iter().chain(&archive.preserved) {
+        let taken = written
+            .iter()
+            .chain(&carried)
+            .any(|existing| existing == key);
+        if !taken {
+            carried.push(key.clone());
             put(&mut root, key, value.clone());
         }
     }
