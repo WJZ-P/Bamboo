@@ -383,3 +383,108 @@ fn a_postponed_split_does_not_hold_up_unrelated_islands() {
         scene.server.world.assert_island_invariants();
     });
 }
+
+/// 两组玩家并成一个岛以后，分区器又把它拆开，可是照做要推迟：一组的玩家骑上了停在另一组
+/// 区块上的船，骑乘树跨着切口（`split_ready`）。拆分已经排进队列、还没照做。返回场景和
+/// 骑手那一组的岛编号。
+///
+/// Two groups merged into one island, then split again by the partitioner,
+/// with the replay postponed: a player of one group boarded a boat on the
+/// other group's chunk, so the riding tree straddles the cut (`split_ready`).
+/// The split is queued, not applied. Returns the scene and the id of the
+/// rider's island.
+fn queue_a_postponed_partitioner_split(
+    server: Harness,
+) -> (super::island_split_tests::Scene, u32) {
+    use super::{
+        island_crossing_tests::first_of,
+        island_split_tests::{at, region_of_player, set_up},
+    };
+    let mut scene = set_up(6, server);
+    let world = &mut scene.server.world;
+    let partition = world.master.host.partition_mut().expect("多岛");
+    let ids = partition.island_ids();
+    let group_of = |island| {
+        scene
+            .centers
+            .iter()
+            .position(|&center| partition.island_of_chunk(center) == Some(island))
+            .expect("每个岛有一组")
+    };
+    let (rider_group, vehicle_group) = (group_of(ids[0]), group_of(ids[1]));
+    assert!(partition.force_merge(ids[0], ids[1]));
+    world.master.host.take_partition_ops();
+    world.settle_islands();
+    assert!(!world.master.host.has_topology(), "合并照做了");
+    let rider = first_of(&scene, rider_group);
+    let spot = at(scene.centers[vehicle_group], 8, -60, 8);
+    let world = &mut scene.server.world;
+    let region = region_of_player(world, rider.id);
+    let boat = region.entities.spawn(mc_bamboo_blocks::entity::Entity::boat(
+        mc_bamboo_data::registries::entity_type::OAK_BOAT,
+        mc_bamboo_core::Vec3::new(
+            f64::from(spot.x) + 0.5,
+            f64::from(spot.y),
+            f64::from(spot.z) + 0.5,
+        ),
+    ));
+    crate::riding::mount(region, rider.id, boat);
+    assert_eq!(region.players[&rider.id].riding.vehicle, Some(boat), "上了船");
+    let partition = world.master.host.partition_mut().expect("多岛");
+    assert!(!partition.force_split(ids[0]).is_empty(), "分区器拆开了");
+    world.master.host.take_partition_ops();
+    (scene, ids[0])
+}
+
+/// 分区器定下的拆分推迟着的时候，要拆走那一组里的玩家不能先被单独搬到新编号的岛上：
+/// 那一组的区块还在原来的岛上，他跟踪着的区块就成了别的岛的区块，那里的方块更新只发给
+/// 原来那个岛的玩家，他永久漏包（`split_ready` 推迟拆分要防的正是这个）。现在
+/// `relocate_players` 只看分区器说他脚下归哪个岛，新编号的岛不在就建一个空岛把他搬过去。
+///
+/// 修法要队长定（见复查报告）：让 `relocate_players` 在脚下的区块还在别的岛上时等着，
+/// 这条测试就过，可是 `a_straddling_view_postpones_a_split_only_until_it_follows` 的正常路径
+/// 正是靠这次提前搬人才解开推迟（被搬走的人不再挡 `split_ready`），另外两条改坏确认也靠它
+/// 报出不变量失败。
+///
+/// While a split the partitioner decided is postponed, a player of the group
+/// to be moved must not be carried to the new id's island on their own: that
+/// group's chunks are still on the old island, so the chunks they track
+/// belong to another island, block updates there reach only the old island's
+/// players, and they miss them for good (exactly what `split_ready`'s
+/// postponement guards against). Today `relocate_players` looks only at the
+/// partitioner's island under their feet and builds an empty island for the
+/// new id to move them into.
+///
+/// The fix is for the lead to decide (see the review report): making
+/// `relocate_players` wait while the chunk underfoot is still on another
+/// island passes this test, but the normal path of
+/// `a_straddling_view_postpones_a_split_only_until_it_follows` relies on this
+/// early move to resolve the postponement (the moved player no longer blocks
+/// `split_ready`), and two break-it checks rely on it to report the invariant
+/// failure.
+#[test]
+#[ignore = "known bug, see the review report: players are moved ahead of a postponed split"]
+fn a_postponed_split_does_not_move_its_players_ahead_of_their_chunks() {
+    with_stack(|| {
+        let (mut scene, home) = queue_a_postponed_partitioner_split(Harness::new_islands(2, 1));
+        let world = &mut scene.server.world;
+        world.settle_islands();
+        assert!(world.master.host.has_topology(), "拆分推迟了，还排着");
+        world.assert_island_invariants();
+        for (_, client) in &scene.clients {
+            let island = scene
+                .server
+                .world
+                .islands
+                .island_of_player(client.id)
+                .expect("在岛上");
+            let region = &scene.server.world.islands.get(island).expect("在表里").region;
+            let at = region.players[&client.id].chunk_pos();
+            assert!(
+                region.chunks.is_loaded(at) || island != home,
+                "玩家 {:?} 在岛 {island} 上，脚下的区块 {at:?} 却不在这个岛上",
+                client.id
+            );
+        }
+    });
+}
