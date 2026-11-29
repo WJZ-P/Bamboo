@@ -860,8 +860,9 @@ impl Region {
         self.structure_spawn_index
             .borrow_mut()
             .absorb(structure_spawn_index.into_inner());
-        // 被吸收岛的袭击并进来，重分配 id 避免和本岛撞号。
-        // Absorb the other island's raids with fresh ids.
+        // 被吸收岛的袭击并进来，id 不变：袭击者的 `RaidId` 指着它。
+        // Absorb the other island's raids under their own ids: raiders' `RaidId`
+        // point at them.
         self.raids.absorb(other_raids);
         // 被吸收岛带过来的实体可能带着按旧戳算出的视线缓存；换一个新戳强制重算。
         // Entities arriving from the absorbed island may carry sight caches

@@ -16,7 +16,7 @@ use mc_bamboo_game::{
 };
 use mc_bamboo_protocol::{
     compression,
-    frame::append_frame,
+    frame::{append_frame, check_wire_frames},
     packet::{
         ClientboundPacket,
         play::{ClientInformation, Disconnect, KeepAlive, PlayRequest, PongResponse},
@@ -213,9 +213,15 @@ async fn write_queue<W: AsyncWrite + Unpin>(
                         Segment::Shared(frames) => frames.raw(),
                         Segment::Raw(frames) => frames.as_slice(),
                     };
+                    // 没有压缩时包本身就是线上的帧，超过 21 位发不出去。官方
+                    // `Varint21LengthFieldPrepender` 这时抛异常断开连接。
+                    // Without compression the packet is the wire frame, and one
+                    // past 21 bits cannot be sent. Official
+                    // `Varint21LengthFieldPrepender` throws and drops the connection.
+                    check_wire_frames(bytes)?;
                     stream.write_all(bytes).await?;
                 }
-                Ok::<(), std::io::Error>(())
+                Ok::<(), ConnectionError>(())
             };
             timeout(time_limit, writing)
                 .await
@@ -231,8 +237,14 @@ async fn write_queue<W: AsyncWrite + Unpin>(
                         let compressed = compression::encode_frames(frames, threshold)?;
                         payload.extend_from_slice(&compressed);
                     }
-                    (Segment::Shared(frames), None) => payload.extend_from_slice(frames.raw()),
-                    (Segment::Raw(frames), None) => payload.extend_from_slice(frames),
+                    (Segment::Shared(frames), None) => {
+                        check_wire_frames(frames.raw())?;
+                        payload.extend_from_slice(frames.raw());
+                    }
+                    (Segment::Raw(frames), None) => {
+                        check_wire_frames(frames)?;
+                        payload.extend_from_slice(frames);
+                    }
                 }
             }
             if let Some(encrypt) = &mut encrypt {
@@ -620,6 +632,68 @@ mod tests {
         outgoing.push_shared(Arc::new(SharedFrames::new(shared_two)));
         outgoing.push_raw(&third);
         (outgoing, raw)
+    }
+
+    /// 超过 21 位的包：开了压缩照常发（官方 `CompressionEncoder` 收到 8 MiB），
+    /// 没开压缩时发不出去，连接出错结束（官方 `Varint21LengthFieldPrepender` 抛异常）。
+    ///
+    /// A packet past 21 bits goes out when compression is on (official
+    /// `CompressionEncoder` takes up to 8 MiB); without compression it cannot be
+    /// sent and the connection ends with an error (official
+    /// `Varint21LengthFieldPrepender` throws).
+    #[tokio::test]
+    async fn a_packet_past_the_wire_limit_needs_compression() {
+        let mut big = Vec::new();
+        append_frame(&mut big, &Filler(7, 3 << 20)).unwrap();
+        for shared in [false, true] {
+            for (threshold, encrypted) in [(Some(256), false), (None, false), (None, true)] {
+                let (outbound, queue) = outbound::channel(MAX_QUEUED_BYTES);
+                let (mut near, mut far) = duplex(64 * 1024);
+                let mut outgoing = Outgoing::default();
+                if shared {
+                    outgoing.push_shared(Arc::new(SharedFrames::new(big.clone())));
+                } else {
+                    outgoing.push_raw(&big);
+                }
+                outbound.push_outgoing(outgoing);
+                outbound.finish();
+                let secret = [7; SHARED_SECRET_LEN];
+                let encrypt = encrypted.then(|| Encryption::new(&secret).split().0);
+                let reading = tokio::spawn(async move {
+                    let mut written = Vec::new();
+                    far.read_to_end(&mut written).await.unwrap();
+                    written
+                });
+                let result = write_queue(
+                    &mut near,
+                    queue,
+                    Duration::from_secs(30),
+                    threshold,
+                    encrypt,
+                )
+                .await;
+                drop(near);
+                let written = reading.await.unwrap();
+
+                match threshold {
+                    Some(threshold) => {
+                        result.unwrap();
+                        let frame = find_frame(&written, MAX_FRAME_LEN).unwrap().unwrap();
+                        let body = &written[frame.header_len..];
+                        assert_eq!(body.len(), frame.payload_len);
+                        let packet = compression::decode(body, threshold).unwrap();
+                        assert_eq!(packet.len(), (3 << 20) + 1);
+                    }
+                    None => {
+                        assert!(
+                            matches!(result, Err(ConnectionError::Frame(_))),
+                            "shared {shared}, encrypted {encrypted}: {result:?}"
+                        );
+                        assert!(written.is_empty());
+                    }
+                }
+            }
+        }
     }
 
     /// 内容是 `len` 个 `byte` 的测试包。

@@ -185,6 +185,19 @@ fn template_column() -> &'static ChunkColumn {
     TEMPLATE_COLUMN.get_or_init(ChunkColumn::from_template)
 }
 
+/// 模板「原样」比较用的内容，只读一次。调试构建复核每个原样盒子时用（关服收回几百个
+/// 盒子，每次重读模板会把调试构建的关服拖慢一倍）。
+///
+/// The template's contents for the pristine comparison, read once. Used by
+/// the debug-build cross-check of every pristine box (shutdown reclaims
+/// hundreds of boxes, and re-reading the template each time doubled a debug
+/// build's shutdown).
+static TEMPLATE_PARTS: OnceLock<mc_bamboo_world::column::PristineParts> = OnceLock::new();
+
+fn template_parts() -> &'static mc_bamboo_world::column::PristineParts {
+    TEMPLATE_PARTS.get_or_init(|| template_column().pristine_parts())
+}
+
 impl ChunkBundle for Box<RegionColumn> {
     fn is_pristine(&self) -> bool {
         let started = std::time::Instant::now();
@@ -277,7 +290,7 @@ impl ChunkBundle for RegionColumn {
         let result = upper_empty && self.column.untouched();
         // 调试构建里用逐项比较复核：哪条写路径没换版本号，测试会立刻炸出来。
         debug_assert!(
-            !result || self.column.is_pristine(template_column()),
+            !result || self.column.matches_pristine(template_parts()),
             "版本号说是原样，逐项比较却不认为原样：有写路径没换版本号"
         );
         result
@@ -763,7 +776,13 @@ impl Region {
         }
         self.block_entities.insert_chunk(block_entities);
         self.redstone.insert_chunk(redstone, now);
-        self.entities.insert_chunk(entities);
+        // 读盘回来的袭击者按 `RaidId` 登记回自己的袭击（官方
+        // `Raider.readAdditionalSaveData`）。
+        // Raiders read from disk rejoin their raid by `RaidId` (vanilla
+        // `Raider.readAdditionalSaveData`).
+        for raider in self.entities.insert_chunk(entities) {
+            crate::raid::rejoin_loaded_raider(&mut self.raids, raider);
+        }
 
         self.light_changes.remove(&pos);
         self.block_changes

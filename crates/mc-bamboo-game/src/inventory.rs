@@ -21,7 +21,7 @@ use crate::{
 /// `InventoryMenu` 的槽位数。
 const MENU_SLOTS: usize = 46;
 /// 头盔的菜单槽位，盔甲、背包、快捷栏和副手从这里一直排到最后，官方 `Inventory` 迭代的就是这些槽。
-const ARMOR_START: usize = 5;
+pub(crate) const ARMOR_START: usize = 5;
 /// 快捷栏第一格的菜单槽位。
 pub(crate) const HOTBAR_START: usize = 36;
 pub(crate) const OFF_HAND: usize = 45;
@@ -581,6 +581,11 @@ pub(crate) fn swap_hands(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
+    // 官方 `handlePlayerAction`：旁观者不能换手。
+    // Official `handlePlayerAction`: a spectator cannot swap hands.
+    if player.game_mode == GameMode::Spectator {
+        return;
+    }
     if player.weapon_use.take().is_some() {
         player.sync.metadata_dirty = true;
     }

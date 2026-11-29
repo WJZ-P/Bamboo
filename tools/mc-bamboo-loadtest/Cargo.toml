@@ -28,6 +28,13 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 
+# D0 真实负载基准：serve 进程周期性读自己的峰值工作集（和 game 的
+# examples/support/process_memory.rs 同一套读法）。
+# D0 load benchmark: `serve` periodically reads its own peak working set
+# (same reading as game's examples/support/process_memory.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
 [dev-dependencies]
 mc-bamboo-core.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }

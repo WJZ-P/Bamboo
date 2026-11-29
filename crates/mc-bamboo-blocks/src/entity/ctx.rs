@@ -236,6 +236,13 @@ pub trait BlockView {
         true
     }
 
+    /// 见 [`Level::teams_allow_damage`](crate::Level::teams_allow_damage)。
+    ///
+    /// See [`Level::teams_allow_damage`](crate::Level::teams_allow_damage).
+    fn teams_allow_damage(&self, _attacker: Option<u32>, _target: Option<u32>) -> bool {
+        true
+    }
+
     /// `getSkyDarken()`：昼夜和天气让天空光暗了多少。
     fn sky_darken(&self) -> i32 {
         0
@@ -871,6 +878,10 @@ impl BlockView for World<'_> {
 
     fn players_can_harm(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
         self.level().players_can_harm(attacker, target)
+    }
+
+    fn teams_allow_damage(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
+        self.level().teams_allow_damage(attacker, target)
     }
 
     fn sky_darken(&self) -> i32 {
@@ -1563,6 +1574,13 @@ pub enum Command {
         ///
         /// The axolotl father's variant (it is not in the table when this lands).
         father_axolotl: i32,
+        /// 嗅探兽这一窝经验球的数值（`mob_drops` 关着是 `None`）：tick 里已经取过，后面紧跟着
+        /// 的落蛋声音高也在 tick 里取，两次实体随机数的先后和官方一样。
+        ///
+        /// The sniffer's experience orb value (`None` with `mob_drops` off), already drawn in
+        /// the tick so the egg-plop pitch that follows can be drawn there too, keeping the
+        /// entity random order of vanilla.
+        sniffer_orb: Option<i32>,
     },
     /// `HurtByTargetGoal.alertOthers` 在狼身上：别的狼 `setTarget(target)`。
     ///
@@ -1981,27 +1999,41 @@ pub enum Command {
         others: Vec<EntityUid>,
         enemy: EntityUid,
     },
-    /// `Panda.pickUpItem`：把脚下那份吃的拿进主手。
+    /// `Panda.pickUpItem`：主手已在 tick 内放上 `taken`；落地时吃掉地上那堆，
+    /// 地上已经没了或数量变了时按落地这一刻的状态改回主手。
     ///
-    /// `Panda.pickUpItem`: take the edible stack into the main hand.
+    /// `Panda.pickUpItem`: the tick already put `taken` in the main hand; the commit
+    /// discards the ground item, and puts the hand back in line with the item as it is
+    /// now when it is gone or its count changed.
     PickUpItem {
         item: EntityUid,
+        taken: ItemStack,
     },
-    /// `Raider.pickUpItem` 的灾厄旗帜分支：戴上旗帜、吃掉掉落物并登记为本波队长。
+    /// `Raider.pickUpItem` 的灾厄旗帜分支：tick 里已经戴上旗帜、当上队长；落地时旗帜
+    /// 还在就掉旧头盔（`drop_old` 是 tick 里掷的结果）、登记本波队长、吃掉掉落物，已经被
+    /// 别人拿走就把头盔和队长身份换回去。
+    ///
+    /// The ominous banner branch of `Raider.pickUpItem`: the tick already put the banner
+    /// on and made this raider a captain. At commit, while the banner is still there, the
+    /// old helmet drops (`drop_old` is the roll made in the tick), the wave leader is
+    /// registered and the item goes; when someone already took it, the helmet and the
+    /// captain flag go back.
     RaiderPickUpBanner {
         item: EntityUid,
+        old: ItemStack,
+        old_drop_chance: f32,
+        drop_old: bool,
+        was_leader: bool,
+        /// 袭击 id 和波次。
+        ///
+        /// The raid id and wave.
+        raid: Option<(i32, i32)>,
     },
     /// `PathfindToRaidGoal.recruitNearby`：附近没加入袭击的袭击者加入这场袭击。
     RaiderJoinRaid {
         id: i32,
         wave: i32,
         others: Vec<EntityUid>,
-    },
-    /// `Raid.setLeader(wave, raider)` 的镜像：把袭击的队长登记写回游戏层。
-    RaidSetLeader {
-        id: i32,
-        wave: i32,
-        leader: EntityUid,
     },
     /// `Panda.afterSneeze`：附近的成年熊猫原地跳一下。
     ///
@@ -2440,6 +2472,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             father_cat,
             father_screaming,
             father_axolotl,
+            sniffer_orb,
         } => super::mob::living::apply_breed(
             me,
             partner,
@@ -2457,6 +2490,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 screaming: father_screaming,
                 genes: father_genes,
                 axolotl: father_axolotl,
+                sniffer_orb,
             },
             lover,
             world,
@@ -2664,17 +2698,32 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::AlertMobs { others, enemy } => {
             super::mob::polar_bear::apply_alert(world, &others, enemy);
         }
-        Command::PickUpItem { item } => {
-            super::mob::panda::apply_pick_up(world, item, me);
+        Command::PickUpItem { item, taken } => {
+            super::mob::panda::apply_pick_up(world, item, &taken, me);
         }
-        Command::RaiderPickUpBanner { item } => {
-            super::mob::raider::apply_pick_up_banner(world, item, me);
+        Command::RaiderPickUpBanner {
+            item,
+            old,
+            old_drop_chance,
+            drop_old,
+            was_leader,
+            raid,
+        } => {
+            super::mob::raider::apply_pick_up_banner(
+                world,
+                me,
+                item,
+                super::mob::raider::OldHelmet {
+                    stack: old,
+                    drop_chance: old_drop_chance,
+                    drop: drop_old,
+                    was_leader,
+                },
+                raid,
+            );
         }
         Command::RaiderJoinRaid { id, wave, others } => {
             super::mob::raider::apply_join_raid(world, &others, id, wave);
-        }
-        Command::RaidSetLeader { id, wave, leader } => {
-            world.push_effect(crate::Effect::RaidSetLeader { id, wave, leader });
         }
         Command::JumpMobs { others } => {
             for other in others {

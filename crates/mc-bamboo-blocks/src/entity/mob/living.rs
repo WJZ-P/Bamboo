@@ -1825,11 +1825,17 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 && !stack.is_empty()
                 && super::panda::wants_pick_up(mob, stack, *pickup_delay)
             {
-                found = Some(other.uid);
+                found = Some((other.uid, stack.clone()));
             }
         });
-        if let Some(item) = found {
-            ctx.emit(crate::entity::ctx::Command::PickUpItem { item }, me);
+        if let Some((item, taken)) = found {
+            // 主手在这里就放上（精确驱动当场落地时熊猫的状态借在 tick 手里，落地那边
+            // 改不到它）；落地时再对着物品当前的状态核一遍。
+            // The main hand is filled here (when the precise driver commits at once the
+            // panda's state is detached for this tick and the commit cannot reach it);
+            // the commit checks it against the item's current state.
+            super::panda::hold(mob, taken.clone());
+            ctx.emit(crate::entity::ctx::Command::PickUpItem { item, taken }, me);
         }
     }
     // `Mob.aiStep` 的捡东西那一段：狐狸也一样。
@@ -2083,7 +2089,20 @@ pub(crate) fn breed_with(
 ) {
     mob.in_love = 0;
     set_age(me, mob, 6000);
-    mob.events.push(MobEvent::Hearts);
+    if super::turtle::is_turtle(mob.mob_type) {
+        // `TurtleBreedGoal.breed`：`setHasEgg(true)` 改的是自己，在 tick 里做（精确驱动
+        // 当场落地时自己的状态借在这里，落地那边改不到）；不走 `spawnChildFromBreeding`，
+        // 没有爱心事件。
+        // `TurtleBreedGoal.breed`: `setHasEgg(true)` is on this turtle, so it happens in
+        // the tick (when the precise driver commits at once this state is detached and
+        // the commit cannot reach it); it skips `spawnChildFromBreeding`, so no hearts.
+        mob.turtle.has_egg = true;
+    } else {
+        mob.events.push(MobEvent::Hearts);
+    }
+    let sniffer_orb = (mob.mob_type == super::MobType::Sniffer)
+        .then(|| super::sniffer::breed_in_tick(me, mob, ctx))
+        .flatten();
     ctx.emit(
         Command::BreedAnimals {
             variant: mob.variant,
@@ -2114,6 +2133,7 @@ pub(crate) fn breed_with(
             father_cat: mob.cat,
             father_screaming: mob.goat.screaming,
             father_axolotl: mob.axolotl.variant,
+            sniffer_orb,
         },
         me,
     );
@@ -3098,7 +3118,7 @@ pub(in crate::entity) fn root_vehicle(
 /// The team half of official `EntitySelector.pushableBy(entity)`: the pusher's own team
 /// and collision rule. With `restricted` false no team restricts collisions and
 /// everything passes.
-struct PushTeams {
+pub(crate) struct PushTeams {
     restricted: bool,
     team: Option<u32>,
     /// `Team.CollisionRule` 的 id：0 始终、1 从不、2 `pushOtherTeams`、3 `pushOwnTeam`。
@@ -3110,6 +3130,14 @@ struct PushTeams {
 
 impl PushTeams {
     fn of(mob: &Mob, view: &dyn BlockView) -> Self {
+        Self::of_team(view, || mob_team(mob, view))
+    }
+
+    /// 推的一方的队伍由 `team` 现查（只有队伍限制了碰撞时才查）。船也用它。
+    ///
+    /// The pusher's team comes from `team`, looked up only when some team restricts
+    /// collisions. Boats use this too.
+    pub(crate) fn of_team(view: &dyn BlockView, team: impl FnOnce() -> Option<u32>) -> Self {
         if !view.team_collisions_restricted() {
             return Self {
                 restricted: false,
@@ -3117,7 +3145,7 @@ impl PushTeams {
                 rule: 0,
             };
         }
-        let team = mob_team(mob, view);
+        let team = team();
         Self {
             restricted: true,
             team,
@@ -3137,7 +3165,7 @@ impl PushTeams {
         collision_allows(self.rule, their_rule, same_team)
     }
 
-    fn allows_entity(&self, other: &crate::EntityPublic, view: &dyn BlockView) -> bool {
+    pub(crate) fn allows_entity(&self, other: &crate::EntityPublic, view: &dyn BlockView) -> bool {
         !self.restricted || self.allows(public_team(other, view), view)
     }
 }
@@ -3205,7 +3233,7 @@ mod collision_rule_tests {
 ///
 /// `Entity.getTeam()` by UUID; a tamed animal without a team of its own uses its
 /// owner's (`TamableAnimal.getTeam`).
-fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
+pub(crate) fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
     view.entity_team(&mob.uuid).or_else(|| {
         mob.tame
             .is_tame()
@@ -3219,7 +3247,7 @@ fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
 ///
 /// Another entity's team: a mob by its own UUID, any other entity by the UUID derived
 /// from its entity id.
-fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> Option<u32> {
+pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> Option<u32> {
     match &other.kind {
         KindPublic::Mob(public) => view.entity_team(&public.uuid).or_else(|| {
             let owner = public
@@ -4304,6 +4332,10 @@ pub(crate) struct BreedFather {
     ///
     /// The axolotl father's variant.
     pub(crate) axolotl: i32,
+    /// 嗅探兽在 tick 里取好的经验球数值。
+    ///
+    /// The sniffer's experience orb value, drawn in the tick.
+    pub(crate) sniffer_orb: Option<i32>,
 }
 /// `LivingEntity.dropAllDeathLoot` 的动物分支：战利品表、`Mob.dropCustomDeathLoot`
 /// 按槽位顺序掉装备（鞍），最后 `Animal.getBaseExperienceReward` 取 `1 + nextInt(3)`。
@@ -4383,7 +4415,7 @@ pub(crate) fn apply_breed(
     // `Sniffer.spawnChildFromBreeding`：不产幼崽，下一颗蛋。
     // `Sniffer.spawnChildFromBreeding`: no calf — it lays an egg.
     if kind == super::MobType::Sniffer {
-        super::sniffer::breed(me, partner, position, world);
+        super::sniffer::breed(partner, position, parent.sniffer_orb, world);
         return;
     }
     let mother = world.entity(partner).and_then(|entity| {

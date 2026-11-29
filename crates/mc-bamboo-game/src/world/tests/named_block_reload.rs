@@ -1,0 +1,321 @@
+//! 带名字的方块（旗帜、头颅、容器、熔炉一类、附魔台、信标）放下、存盘、重开读盘之后，
+//! 名字和头颅的档案要还在方块实体上，挖下来的物品也要带着。
+//!
+//! Named blocks (banners, heads, containers, furnaces and friends, enchanting tables,
+//! beacons) must keep their name, and a head its profile, after being placed, saved and
+//! read back from disk, and the item dropped when they are broken must carry them too.
+
+use mc_bamboo_blocks::{Actor, InteractionResult, destroy_block};
+use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, Vec3};
+use mc_bamboo_data::{
+    block_id_of_state, items,
+    registries::data_component_type::{CUSTOM_NAME, PROFILE},
+};
+use mc_bamboo_protocol::{
+    components::{
+        ComponentPatch, ComponentValue, PatchEntry,
+        value::{PartialProfile, ResolvableProfile, SkinPatch},
+    },
+    item::ItemStack,
+    packet::play::{GameMode, PlayRequest},
+    text::Component,
+};
+
+use crate::world::tests::{D6TempDir, Harness};
+
+/// 出生点所在的区块。
+///
+/// The spawn chunk.
+const CHUNK: ChunkPos = ChunkPos::new(0, 0);
+/// 玩家点的地面，方块放在它上面一格 [`AT`]。
+///
+/// The ground the player clicks; the block lands one above, at [`AT`].
+const GROUND: BlockPos = BlockPos::new(10, -61, 10);
+const AT: BlockPos = BlockPos::new(10, -60, 10);
+
+/// 一种被测方块：手里的物品，挖下来的物品按官方战利品表带不带名字。
+///
+/// One block under test: the item placed, and whether vanilla's loot table copies the
+/// name onto the dropped item.
+struct Case {
+    item: i32,
+    drop_keeps_name: bool,
+}
+
+const CASES: &[Case] = &[
+    Case {
+        item: items::WHITE_BANNER,
+        drop_keeps_name: true,
+    },
+    Case {
+        item: items::PLAYER_HEAD,
+        drop_keeps_name: true,
+    },
+    Case {
+        item: items::SKELETON_SKULL,
+        drop_keeps_name: true,
+    },
+    Case {
+        item: items::CHEST,
+        drop_keeps_name: true,
+    },
+    Case {
+        item: items::SHULKER_BOX,
+        drop_keeps_name: true,
+    },
+    Case {
+        item: items::BEACON,
+        drop_keeps_name: true,
+    },
+    Case {
+        item: items::FURNACE,
+        drop_keeps_name: true,
+    },
+    Case {
+        item: items::SMOKER,
+        drop_keeps_name: true,
+    },
+    Case {
+        item: items::BLAST_FURNACE,
+        drop_keeps_name: true,
+    },
+    Case {
+        item: items::BREWING_STAND,
+        drop_keeps_name: true,
+    },
+    Case {
+        item: items::ENCHANTING_TABLE,
+        drop_keeps_name: true,
+    },
+    // 官方 `crafter.json` 不复制名字，方块实体上还是存着。
+    // Vanilla `crafter.json` does not copy the name, but the block entity keeps it.
+    Case {
+        item: items::CRAFTER,
+        drop_keeps_name: false,
+    },
+];
+
+fn item_name(item: i32) -> &'static str {
+    items::ITEMS[item as usize].name
+}
+
+fn name_of(item: i32) -> Component {
+    Component::text(format!("named {}", item_name(item)))
+}
+
+/// 玩家头颅带的档案：只有名字的半份档案。
+///
+/// The profile on a player head: a partial profile with only a name.
+fn profile() -> ResolvableProfile {
+    ResolvableProfile {
+        profile: Err(PartialProfile {
+            name: Some("Kitten".to_owned()),
+            id: None,
+            properties: Vec::new(),
+        }),
+        skin_patch: SkinPatch {
+            body: None,
+            cape: None,
+            elytra: None,
+            slim: None,
+        },
+    }
+}
+
+fn named_stack(case: &Case) -> ItemStack {
+    let mut patch = ComponentPatch::new();
+    patch.put(
+        CUSTOM_NAME,
+        PatchEntry::Set(ComponentValue::CustomName(name_of(case.item))),
+    );
+    if case.item == items::PLAYER_HEAD {
+        patch.put(PROFILE, PatchEntry::Set(ComponentValue::Profile(profile())));
+    }
+    let (added, removed) = patch.to_opaque();
+    ItemStack {
+        item: case.item,
+        count: 1,
+        bundle_selected: None,
+        added,
+        removed,
+    }
+}
+
+/// 这一格方块实体组件表里的名字和档案。
+///
+/// The name and profile in this cell's block entity component table.
+fn components_at(server: &mut Harness) -> (Option<Component>, Option<ResolvableProfile>) {
+    let patch = server.region().block_items.get(&AT).cloned();
+    let name = patch
+        .as_ref()
+        .and_then(|patch| match patch.get(CUSTOM_NAME) {
+            Some(ComponentValue::CustomName(name)) => Some(name.clone()),
+            _ => None,
+        });
+    let profile = patch.as_ref().and_then(|patch| match patch.get(PROFILE) {
+        Some(ComponentValue::Profile(profile)) => Some(profile.clone()),
+        _ => None,
+    });
+    (name, profile)
+}
+
+/// 第一局：玩家手持带名字的物品点地面放下，然后关服存盘。
+///
+/// First run: a player places the named item on the ground, then the server shuts down.
+fn place_and_save(root: &std::path::Path, case: &Case, failures: &mut Vec<String>) {
+    let mut server = Harness::new_loaded_with_save(2, root);
+    server.ensure_loaded(&[CHUNK]);
+    let client = server.join_and_settle("Kitten");
+    server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .expect("the player is in the world")
+        .game_mode = GameMode::Creative;
+    server.request(
+        &client,
+        PlayRequest::SetCreativeModeSlot {
+            slot: 36,
+            stack: named_stack(case),
+        },
+    );
+    server.request(
+        &client,
+        PlayRequest::UseItemOn {
+            hand: Hand::Main,
+            pos: GROUND,
+            face: Direction::Up,
+            cursor: (0.5, 1.0, 0.5),
+            inside: false,
+            world_border_hit: false,
+            sequence: 1,
+        },
+    );
+    server.tick();
+    server.tick();
+    let placed = server
+        .region()
+        .chunks
+        .block(AT)
+        .and_then(block_id_of_state)
+        .map(|block| block as i32);
+    if placed != items::ITEMS[case.item as usize].block {
+        failures.push(format!("{}: not placed", item_name(case.item)));
+    }
+    if components_at(&mut server).0 != Some(name_of(case.item)) {
+        failures.push(format!(
+            "{}: no name on the block entity right after placing",
+            item_name(case.item)
+        ));
+    }
+    server.region().touch(AT);
+    server.tick();
+    server.shut_down();
+}
+
+/// 拿镐子、不挡掉落的玩家把这一格挖掉，返回掉下来的物品。和 `interaction::mining` 的
+/// `destroy_block` 一样：先取方块实体，挖掉，再按战利品表掉落。
+///
+/// Break the cell as a player with a pickaxe whose drops are not suppressed, and return
+/// the dropped items. Like `destroy_block` in `interaction::mining`: take the block
+/// entity first, break the block, then drop its loot.
+fn break_and_collect(server: &mut Harness) -> Vec<ItemStack> {
+    let broken = mc_bamboo_blocks::BlockState(server.region().chunks.block(AT).expect("loaded"));
+    let block_entity = crate::block_drops::collect_from_region(server.region(), AT);
+    let actor = Actor {
+        uid: 0,
+        uuid: [0; 16],
+        position: Vec3::new(10.5, -58.0, 8.5),
+        yaw: 0.0,
+        head_yaw: 0.0,
+        pitch: 0.0,
+        secondary_use: false,
+        main_hand: items::DIAMOND_PICKAXE,
+        off_hand: items::AIR,
+        eye_height: 1.62,
+        block_interaction_range: 5.0,
+        may_build: true,
+        prevents_block_drops: false,
+        can_use_game_master_blocks: false,
+    };
+    let region = server.region();
+    let (mut level, ticks) = region.block_level();
+    let result = destroy_block(&mut level, ticks, &actor, AT);
+    assert_eq!(result.result, InteractionResult::Success);
+    crate::block_drops::drop_broken_block(
+        region,
+        broken,
+        AT,
+        crate::inbound::PlayerId(0),
+        block_entity,
+    );
+    region
+        .entities
+        .iter()
+        .filter_map(|entity| entity.ground().map(|ground| ground.stack.clone()))
+        .collect()
+}
+
+/// 第二局：读盘，名字和档案还在；挖掉，掉下来的物品带着它们。
+///
+/// Second run: after the load the name and profile are there, and the item dropped by
+/// breaking the block carries them.
+fn reload_and_break(root: &std::path::Path, case: &Case, failures: &mut Vec<String>) {
+    let label = item_name(case.item);
+    let mut server = Harness::new_loaded_with_save(2, root);
+    server.ensure_loaded(&[CHUNK]);
+    server.tick();
+    let (name, head) = components_at(&mut server);
+    if name != Some(name_of(case.item)) {
+        failures.push(format!("{label}: name after the load is {name:?}"));
+    }
+    if case.item == items::PLAYER_HEAD && head != Some(profile()) {
+        failures.push(format!("{label}: profile after the load is {head:?}"));
+    }
+    let drops = break_and_collect(&mut server);
+    let Some(dropped) = drops.iter().find(|stack| stack.item == case.item) else {
+        failures.push(format!("{label}: dropped {drops:?}"));
+        server.shut_down();
+        return;
+    };
+    let patch = dropped.patch();
+    let dropped_name = match patch.get(CUSTOM_NAME) {
+        Some(ComponentValue::CustomName(name)) => Some(name.clone()),
+        _ => None,
+    };
+    let want_name = case.drop_keeps_name.then(|| name_of(case.item));
+    if dropped_name != want_name {
+        failures.push(format!(
+            "{label}: dropped item name {dropped_name:?}, want {want_name:?}"
+        ));
+    }
+    if case.item == items::PLAYER_HEAD {
+        let dropped_profile = match patch.get(PROFILE) {
+            Some(ComponentValue::Profile(profile)) => Some(profile.clone()),
+            _ => None,
+        };
+        if dropped_profile != Some(profile()) {
+            failures.push(format!("{label}: dropped item profile {dropped_profile:?}"));
+        }
+    }
+    server.shut_down();
+}
+
+/// 放下带名字的方块、存盘、读盘，名字（头颅还有档案）留在方块实体上，挖下来的物品也带着。
+///
+/// Place named blocks, save, load: the name (and a head's profile) stays on the block
+/// entity and comes back on the dropped item.
+#[test]
+fn named_blocks_keep_their_name_across_a_save_and_load() {
+    let mut failures = Vec::new();
+    for case in CASES {
+        let tmp = D6TempDir::new(&format!("named-reload-{}", case.item));
+        std::fs::create_dir_all(&tmp.0).expect("temp world dir");
+        mc_bamboo_storage::world_dir::WorldDir::new(&tmp.0)
+            .create_layout()
+            .expect("world layout");
+        place_and_save(&tmp.0, case, &mut failures);
+        reload_and_break(&tmp.0, case, &mut failures);
+    }
+    assert!(failures.is_empty(), "names lost:\n{}", failures.join("\n"));
+}

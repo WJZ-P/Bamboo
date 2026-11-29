@@ -525,38 +525,37 @@ fn write_game_fields(
     parts: &impl EncodeParts,
     _chunk: ChunkPos,
 ) {
-    // 容器：Items、LootTable、LootTableSeed。
-    if let Some(game) = parts.container(pos) {
-        let slots: Vec<_> = game
-            .slots
-            .iter()
-            .enumerate()
-            .map(|(slot, stack)| slots::SlottedItem {
-                slot: slot as i32,
-                stack: stack.clone(),
-            })
-            .collect();
-        match slots::encode_list(&slots) {
-            Ok(items) => {
+    // 容器表里这一格的内容，按各类型官方 `saveAdditional` 的键写。
+    // The container table's content for this block, under the keys each type's
+    // vanilla `saveAdditional` uses.
+    // 表里没有条目就是空容器（`container::forget_unused` 每刻丢掉空的闲条目）：
+    // 照空容器写，不能让读盘时的旧物品键留下来，否则抽空的容器重读后东西又回来了。
+    // No table entry means an empty container (`container::forget_unused` drops idle
+    // empty entries every tick): write it as empty so the item keys read from disk do
+    // not survive, or a container emptied after a load gets its old items back.
+    let empty = container_kind(id)
+        .filter(|_| parts.container(pos).is_none())
+        .map(ContainerEntry::new);
+    if let Some(game) = parts.container(pos).or(empty.as_ref()) {
+        match game.kind {
+            // 末影箱的物品在玩家身上，没有自己的存档键。
+            // An ender chest keeps its items on the player and saves no keys.
+            ContainerKind::EnderChest => {}
+            // `JukeboxBlockEntity`：有唱片才写 `RecordItem`。
+            ContainerKind::Jukebox => write_single_item(entry, problems, pos, "RecordItem", game),
+            // `DecoratedPotBlockEntity`：`trySaveLootTable` 为假且有物品才写 `item`。
+            ContainerKind::DecoratedPot => {
                 if game.loot_table.is_none() {
-                    entry.put("Items", items);
+                    write_single_item(entry, problems, pos, "item", game);
+                } else {
+                    drop_key(entry, "item");
                 }
+                write_loot_table(entry, game);
             }
-            Err(error) => problems.push(Problem {
-                at: format!("{pos:?} Items"),
-                message: error.to_string(),
-            }),
-        }
-        if let Some(table) = &game.loot_table {
-            entry.put("LootTable", Tag::String(table.clone()));
-            if game.loot_table_seed != 0 {
-                entry.put("LootTableSeed", Tag::Long(game.loot_table_seed));
-            } else {
-                entry.omit.push("LootTableSeed".to_owned());
+            _ => {
+                write_item_list(entry, problems, pos, game);
+                write_loot_table(entry, game);
             }
-        } else {
-            entry.omit.push("LootTable".to_owned());
-            entry.omit.push("LootTableSeed".to_owned());
         }
     }
     // 方块实体从物品带来的组件：CustomName / lock / 旗帜 / 头颅 / 陶罐。
@@ -607,6 +606,97 @@ fn write_game_fields(
     }
 }
 
+/// 这个键这一次不写：既从读盘的旧条目里删掉，也从已经攒好的建模键里删掉
+/// （没有活实例时，前面已经把读盘旧值放了进去）。
+///
+/// Leave a key out of this save: drop it from the entry read from disk and from
+/// the modeled keys collected so far (without a live block entity the old disk
+/// value was already put there).
+fn drop_key(entry: &mut ModeledBlockEntity, key: &str) {
+    entry.fields.retain(|(existing, _)| existing != key);
+    entry.omit.push(key.to_owned());
+}
+
+/// `ContainerHelper.saveAllItems`：有战利品表时不写物品。潜影盒用
+/// `alwaysPutTag=false`，空列表不写键；其它容器空的也写 `Items:[]`。
+///
+/// `ContainerHelper.saveAllItems`: nothing while a loot table is pending. A
+/// shulker box passes `alwaysPutTag=false` and omits an empty list; every other
+/// container writes `Items:[]` even when empty.
+fn write_item_list(
+    entry: &mut ModeledBlockEntity,
+    problems: &mut Vec<Problem>,
+    pos: BlockPos,
+    game: &ContainerEntry,
+) {
+    if game.loot_table.is_some() {
+        return;
+    }
+    let slots: Vec<_> = game
+        .slots
+        .iter()
+        .enumerate()
+        .map(|(slot, stack)| slots::SlottedItem {
+            slot: slot as i32,
+            stack: stack.clone(),
+        })
+        .collect();
+    let empty = game.slots.iter().all(ItemStack::is_empty);
+    if game.kind == ContainerKind::ShulkerBox && empty {
+        drop_key(entry, "Items");
+        return;
+    }
+    match slots::encode_list(&slots) {
+        Ok(items) => entry.put("Items", items),
+        Err(error) => problems.push(Problem {
+            at: format!("{pos:?} Items"),
+            message: error.to_string(),
+        }),
+    }
+}
+
+/// 只有一格的容器（唱片机的唱片、陶罐的物品）：非空才写 `key`，空了就不写。
+///
+/// A one-slot container (a jukebox's disc, a pot's item): `key` is written only
+/// while the slot holds something.
+fn write_single_item(
+    entry: &mut ModeledBlockEntity,
+    problems: &mut Vec<Problem>,
+    pos: BlockPos,
+    key: &str,
+    game: &ContainerEntry,
+) {
+    let Some(stack) = game.slots.first().filter(|stack| !stack.is_empty()) else {
+        drop_key(entry, key);
+        return;
+    };
+    match slots::encode_item(stack) {
+        Ok(tag) => entry.put(key, tag),
+        Err(error) => problems.push(Problem {
+            at: format!("{pos:?} {key}"),
+            message: error.to_string(),
+        }),
+    }
+}
+
+/// `RandomizableContainer.trySaveLootTable`：有表才写 `LootTable`，种子非 0 才写。
+///
+/// `RandomizableContainer.trySaveLootTable`: `LootTable` only while one is
+/// pending, and its seed only when not zero.
+fn write_loot_table(entry: &mut ModeledBlockEntity, game: &ContainerEntry) {
+    let Some(table) = &game.loot_table else {
+        drop_key(entry, "LootTable");
+        drop_key(entry, "LootTableSeed");
+        return;
+    };
+    entry.put("LootTable", Tag::String(table.clone()));
+    if game.loot_table_seed != 0 {
+        entry.put("LootTableSeed", Tag::Long(game.loot_table_seed));
+    } else {
+        drop_key(entry, "LootTableSeed");
+    }
+}
+
 fn write_component_fields(
     entry: &mut ModeledBlockEntity,
     problems: &mut Vec<Problem>,
@@ -642,12 +732,56 @@ fn write_component_fields(
                 | "minecraft:hopper"
                 | "minecraft:dispenser"
                 | "minecraft:dropper"
-                | "minecraft:beacon",
+                | "minecraft:crafter"
+                | "minecraft:furnace"
+                | "minecraft:smoker"
+                | "minecraft:blast_furnace"
+                | "minecraft:brewing_stand"
+                | "minecraft:beacon"
+                | "minecraft:enchanting_table"
+                | "minecraft:banner"
+                | "minecraft:command_block",
                 mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
                 ComponentValue::CustomName(component),
             ) => text::encode(component, 0)
                 .ok()
                 .map(|v| ("CustomName", v.to_tag())),
+            // `SkullBlockEntity.saveAdditional` 用小写的 `custom_name`。
+            // `SkullBlockEntity.saveAdditional` uses a lower-case `custom_name`.
+            (
+                "minecraft:skull",
+                mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
+                ComponentValue::CustomName(component),
+            ) => text::encode(component, 0)
+                .ok()
+                .map(|v| ("custom_name", v.to_tag())),
+            // `BannerBlockEntity.saveAdditional`：没有图案时不写 `patterns`。
+            // `BannerBlockEntity.saveAdditional` leaves `patterns` out when there are none.
+            (
+                _,
+                mc_bamboo_data::registries::data_component_type::BANNER_PATTERNS,
+                ComponentValue::BannerPatterns(layers),
+            ) if layers.is_empty() => {
+                drop_key(entry, "patterns");
+                continue;
+            }
+            // `DecoratedPotBlockEntity.saveAdditional`：四面都没有陶片（`PotDecorations.EMPTY`）
+            // 时不写 `sherds`。
+            // `DecoratedPotBlockEntity.saveAdditional` leaves `sherds` out when no side has a
+            // sherd (`PotDecorations.EMPTY`).
+            (
+                _,
+                mc_bamboo_data::registries::data_component_type::POT_DECORATIONS,
+                ComponentValue::PotDecorations {
+                    back: None,
+                    left: None,
+                    right: None,
+                    front: None,
+                },
+            ) => {
+                drop_key(entry, "sherds");
+                continue;
+            }
             (
                 _,
                 mc_bamboo_data::registries::data_component_type::LOCK,
@@ -798,17 +932,22 @@ fn read_game_fields(
     tag: &Tag,
     state: BlockState,
 ) {
-    // 容器：有 Items 或 LootTable 就建条目，其它字段按新建默认。
-    // 这四类官方不写 `Items`（末影箱没有自己的存档键，唱片机 / 潜影盒 / 陶罐
-    // 用 `RecordItem` / `item` 等键）：读盘时不建空条目，免得存盘多写 `Items:[]`。
-    let is_container = container_kind(id).is_some()
-        && !matches!(
-            id,
-            "minecraft:ender_chest"
-                | "minecraft:jukebox"
-                | "minecraft:shulker_box"
-                | "minecraft:decorated_pot"
-        );
+    // 容器：有 Items 或 LootTable 就建条目，其它字段按新建默认。末影箱没有自己的
+    // 存档键；唱片机和陶罐只有一格，官方用 `RecordItem` / `item`，有内容才建条目
+    // （空的不建，存盘时也就不多写键）。
+    // Containers: an entry is built from Items or LootTable. An ender chest saves
+    // no keys. A jukebox and a decorated pot hold one stack under `RecordItem` /
+    // `item` and get an entry only when they hold something.
+    let single_key = match id {
+        "minecraft:jukebox" => Some("RecordItem"),
+        "minecraft:decorated_pot" => Some("item"),
+        _ => None,
+    };
+    if let (Some(key), Some(kind)) = (single_key, container_kind(id)) {
+        read_single_item(parts, problems, pos, tag, key, kind);
+    }
+    let is_container =
+        container_kind(id).is_some() && single_key.is_none() && id != "minecraft:ender_chest";
     if is_container {
         let kind = container_kind(id).unwrap_or(ContainerKind::Chest);
         let mut entry = ContainerEntry::new(kind);
@@ -874,9 +1013,17 @@ fn read_game_fields(
     // 旗帜 / 头颅 / 陶罐 / 容器的名字和锁：还原成 block_items 的组件补丁，
     // 之后 update tag 用放置方块时的同一条路径重新生成。
     let mut patch = ComponentPatch::new();
+    // 头颅的名字键是小写的 `custom_name`（`SkullBlockEntity.loadAdditional`），其余是 `CustomName`。
+    // A head's name key is the lower-case `custom_name` (`SkullBlockEntity.loadAdditional`);
+    // every other block entity uses `CustomName`.
+    let name_key = if id == "minecraft:skull" {
+        "custom_name"
+    } else {
+        "CustomName"
+    };
     for (key, kind) in [
         (
-            "CustomName",
+            name_key,
             mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
         ),
         (
@@ -904,7 +1051,7 @@ fn read_game_fields(
             if key == "lock" && matches!(value, Tag::Compound(entries) if entries.is_empty()) {
                 continue;
             }
-            let decoded = if key == "CustomName" {
+            let decoded = if key == name_key {
                 text::decode(value).map(ComponentValue::CustomName)
             } else {
                 components::decode_value(kind, value, 0)
@@ -921,6 +1068,54 @@ fn read_game_fields(
     if !patch.entries().is_empty() {
         parts.block_items.insert(pos, patch);
     }
+}
+
+/// 读一格的容器（唱片机、陶罐）：陶罐可以带战利品表，否则读 `key` 下的那一个物品。
+/// 什么都没有时不建条目。
+///
+/// Read a one-slot container (jukebox, decorated pot): a pot may carry a loot
+/// table, otherwise the single stack under `key`. Nothing present means no entry.
+fn read_single_item(
+    parts: &mut RegionColumnParts,
+    problems: &mut Vec<Problem>,
+    pos: BlockPos,
+    tag: &Tag,
+    key: &str,
+    kind: ContainerKind,
+) {
+    let mut entry = ContainerEntry::new(kind);
+    let table = match field(tag, "LootTable") {
+        Some(Tag::String(value)) if kind == ContainerKind::DecoratedPot => Some(value.clone()),
+        _ => None,
+    };
+    if let Some(table) = table {
+        entry.loot_table = Some(table);
+        entry.loot_table_seed = match field(tag, "LootTableSeed") {
+            Some(Tag::Long(value)) => *value,
+            Some(Tag::Int(value)) => i64::from(*value),
+            _ => 0,
+        };
+    } else {
+        let Some(item) = field(tag, key) else {
+            return;
+        };
+        match slots::decode_item(item) {
+            Ok(stack) if !stack.is_empty() => {
+                if let Some(slot) = entry.slots.first_mut() {
+                    *slot = stack;
+                }
+            }
+            Ok(_) => return,
+            Err(error) => {
+                problems.push(Problem {
+                    at: format!("{pos:?} {key}"),
+                    message: error.to_string(),
+                });
+                return;
+            }
+        }
+    }
+    parts.containers.insert(pos, PackedContainer::new(entry));
 }
 
 fn container_kind(id: &str) -> Option<ContainerKind> {

@@ -14,6 +14,7 @@ use mc_bamboo_core::ChunkPos;
 use mc_bamboo_world::{director::SaveSeq, ticket::ChunkStatus};
 
 use crate::{
+    chunk_assemble::{AssembleInputs, assemble},
     chunk_codec::{ChunkCodec, DecodedColumn, InlineCodec, PackedChunk},
     chunk_generator::{CenterSnapshot, ChunkGenerator},
     compute_pool::PoolJob,
@@ -49,6 +50,15 @@ pub(crate) enum ChunkWork {
         seq: SaveSeq,
         column: Box<RegionColumn>,
     },
+    /// 完工组装：把 `AssembleInputs` 里的全部输入合成交付柱子。`Option` 只是
+    /// 让 `run(&mut self)` 能把输入按值取走（任务 panic 时 `finish` 仍要能造回执）。
+    /// 只有计算池路径用它，且只在 `director_mode = thread` 时打开（缺省不开）。
+    ///
+    /// Final assembly: fold all `AssembleInputs` into the delivered column. The
+    /// `Option` lets `run(&mut self)` take the inputs by value while `finish`
+    /// can still build a reply after a panic. Only the compute-pool path uses
+    /// it, and only under `director_mode = thread` (off by default).
+    Assemble { inputs: Option<AssembleInputs> },
 }
 
 /// 计算的产物，`ChunkJob::run` 的输出。
@@ -56,6 +66,7 @@ pub(crate) enum ChunkOutput {
     Decoded(Result<(DecodedColumn, Vec<u8>), String>),
     Generated(GenerateOutput),
     Encoded(Result<PackedChunk, String>),
+    Assembled(Box<RegionColumn>),
 }
 
 /// 送回世界线程的回执。
@@ -80,7 +91,17 @@ pub(crate) enum ChunkOutcome {
         column: Box<RegionColumn>,
         encoded: Result<PackedChunk, String>,
     },
-    /// 还没开始就被取消。生成任务的半成品原样带回。
+    /// 组装完成：交付柱子。取消时已经在跑的组装也走这里，Director 按过期结果处理。
+    /// Assembly finished: the delivered column. An assembly already running
+    /// when cancelled also arrives here; the Director treats it as stale.
+    Assembled { column: Box<RegionColumn> },
+    /// 组装任务 panic：输入已经交给 `assemble` 取不回来了，按 `BadChunk` 走。
+    /// The assembly panicked: its inputs were consumed by `assemble` and are
+    /// gone; the host routes this to `BadChunk`.
+    AssembleFailed { error: String },
+    /// 还没开始就被取消。生成任务的半成品原样带回；组装任务的原盒子也原样带回。
+    /// Cancelled before starting. A generation task brings its half-built box
+    /// back; an assembly task brings its original box back too.
     Cancelled { column: Option<Box<RegionColumn>> },
 }
 
@@ -130,6 +151,15 @@ impl PoolJob for ChunkJob {
                 ))
             }
             ChunkWork::Save { column, .. } => ChunkOutput::Encoded(encode_column(pos, column)),
+            ChunkWork::Assemble { inputs } => {
+                // `run` 只在任务真正开始跑时被调用，此时输入必在；取走后
+                // `finish` 不再需要它（成功时柱子在 `ChunkOutput` 里）。
+                // `run` is called only when the job really starts, so the inputs
+                // are present; after taking them, `finish` does not need them
+                // (on success the column lives in `ChunkOutput`).
+                let inputs = inputs.take().expect("assemble inputs present at run");
+                ChunkOutput::Assembled(assemble(inputs))
+            }
         }
     }
 
@@ -167,6 +197,13 @@ impl PoolJob for ChunkJob {
             (ChunkWork::Generate { .. }, Ok(_)) => ChunkOutcome::GenerateFailed {
                 error: "mismatched compute output".to_owned(),
             },
+            (ChunkWork::Assemble { .. }, Ok(ChunkOutput::Assembled(column))) => {
+                ChunkOutcome::Assembled { column }
+            }
+            (ChunkWork::Assemble { .. }, Err(error)) => ChunkOutcome::AssembleFailed { error },
+            (ChunkWork::Assemble { .. }, Ok(_)) => ChunkOutcome::AssembleFailed {
+                error: "mismatched compute output".to_owned(),
+            },
         };
         ChunkReply {
             pos: self.pos,
@@ -186,6 +223,28 @@ impl PoolJob for ChunkJob {
                     seq,
                     column,
                     encoded,
+                }
+            }
+            // 组装还没开始就被取消：`run` 没跑过，`inputs` 必在。原盒子既不能
+            // 从盘上重读、也不能纯函数重算出来，必须随 `Cancelled` 回执带回
+            // （`compute_event` 的 `Some(column)` 分支交回 Director 停放）。
+            // 其余输入要么能从盘上重读（`disk_upper_bytes`），要么能由纯函数
+            // 重算（CARVERS 快照 / 增量 / 光照 / 结构标签 / 两个标志 / 规则值），
+            // 取消时丢弃不会造成不可恢复的数据丢失（见汇报的疑点清单）。
+            //
+            // Cancelled before the assembly started: `run` never ran, so the
+            // inputs are present. The original box is neither re-readable from
+            // disk nor pure-recomputable, so it must travel back in the
+            // `Cancelled` reply (the `Some(column)` branch in `compute_event`
+            // hands it back to the Director to park). Every other input is
+            // either re-readable from disk (`disk_upper_bytes`) or
+            // pure-recomputable (CARVERS snapshot / deltas / light / structures
+            // tag / two flags / rule value), so dropping them on cancellation
+            // loses nothing unrecoverable (see the report's open questions).
+            ChunkWork::Assemble { inputs } => {
+                let inputs = inputs.expect("assemble inputs present when cancelled before run");
+                ChunkOutcome::Cancelled {
+                    column: Some(inputs.column),
                 }
             }
         };

@@ -22,12 +22,13 @@
 //! (override row + boxes + piece boxes) is precomputed into [`StructureSpawnIndex`];
 //! later queries only look up that table.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_data::spawning::{self, MobCategory, MobSpawnerDef, SpawnOverrideBox};
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_worldgen::structure::{
-    pipeline::WorldStructureStart,
+    pipeline::{StartPieces, WorldStructureStart},
     start::{BoundingBox, StructurePiece},
 };
 
@@ -99,13 +100,20 @@ fn piece_box(piece: &StructurePiece) -> [i32; 6] {
     box_of(piece.bounding_box)
 }
 
-/// 按岛维护的结构刷怪索引：区块加载或者第一次被问到时算一次，之后直接查表。
+/// 按岛维护的结构刷怪索引：区块第一次被问到时建一次，之后直接查表。
 ///
-/// Per-island structure spawn index: computed once when the chunk is loaded or first
-/// queried, then reused.
+/// Per-island structure spawn index: built when a chunk is first queried, then
+/// reused.
 #[derive(Debug, Clone, Default)]
 pub struct StructureSpawnIndex {
     chunks: HashMap<ChunkPos, ChunkSpawnRows>,
+    /// 被引用过的起点的盒子，按起点所在区块和结构名记；`None` 表示那里没有有效起点。
+    /// 只有已加载路径（[`override_at_loaded`]）用。
+    ///
+    /// The boxes of referenced starts by start chunk and structure name; `None`
+    /// means no valid start there. Used by the loaded path
+    /// ([`override_at_loaded`]) only.
+    starts: HashMap<ChunkPos, HashMap<String, Option<Arc<StartBoxes>>>>,
     /// 已经按这份配置算过索引的区块；`None` 表示还没有配置（索引空）。
     config: Option<WorldGenConfig>,
 }
@@ -117,6 +125,7 @@ impl StructureSpawnIndex {
     fn ensure_config(&mut self, config: &WorldGenConfig) {
         if self.config.as_ref() != Some(config) {
             self.chunks.clear();
+            self.starts.clear();
             self.config = Some(config.clone());
         }
     }
@@ -141,8 +150,12 @@ impl StructureSpawnIndex {
     /// Island split: move the entries of `chunks` into the new index. The result is a
     /// pure function, so leaving entries in the old index cannot change the answer.
     pub fn split_off(&mut self, chunks: &std::collections::BTreeSet<ChunkPos>) -> Self {
+        // 起点盒子两边各留一份（`Arc`，很小）：两边的区块都可能引用同一个起点。
+        // Both sides keep the start boxes (`Arc`s, tiny): chunks on either side may
+        // reference the same start.
         let mut moved = Self {
             chunks: HashMap::new(),
+            starts: self.starts.clone(),
             config: self.config.clone(),
         };
         for &chunk in chunks {
@@ -163,6 +176,9 @@ impl StructureSpawnIndex {
         }
         if self.config == other.config {
             self.chunks.extend(std::mem::take(&mut other.chunks));
+            for (chunk, starts) in std::mem::take(&mut other.starts) {
+                self.starts.entry(chunk).or_default().extend(starts);
+            }
         }
     }
 
@@ -308,6 +324,285 @@ pub(crate) fn override_at_indexed(
     override_at_indexed_mut(config, &mut index, pos, category)
 }
 
+/// 一个区块位置在岛里的状态：没加载，或者加载了并带着（也可能没有）`structures` 标签。
+///
+/// What the island holds at a chunk position: nothing, or a loaded chunk with or
+/// without a `structures` tag.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ChunkStructures<'a> {
+    NotLoaded,
+    Loaded(Option<&'a Tag>),
+}
+
+/// 正式路径：照官方 `ChunkGenerator.getMobsAt` 读区块自己存的数据。
+/// `StructureManager.getAllStructuresAt` 读位置所在区块的 `References`，
+/// `fillStartsForStructure` 再读每个被引用区块的 `starts`。绝大多数区块的引用里没有
+/// 带刷怪覆盖的结构，这时一行都不建，也不碰世界生成；被引用的区块加载着时只解它的
+/// 标签，同样不碰世界生成。
+///
+/// 和官方不同的两处：
+/// - 位置所在区块没加载时官方会同步加载它，这里回退群系表（返回 `None`，不记进索引）。
+/// - 被引用的区块没加载时官方同步加载到 `STRUCTURE_STARTS`，这里按种子重算那一个区块的
+///   起点（和生成时写进标签的是同一个纯函数）。重算要用全进程一份的结构状态；它还在
+///   后台预热时这一次先回退群系表、不记进索引，预热好了再建（见
+///   [`crate::worldgen_structures::warm_up_in_background`]）。
+///
+/// The production path: read the chunk's own stored data like vanilla
+/// `ChunkGenerator.getMobsAt`. `StructureManager.getAllStructuresAt` reads the
+/// `References` of the chunk holding the position and `fillStartsForStructure`
+/// reads the `starts` of every referenced chunk. Nearly every chunk references no
+/// structure with a spawn override; then no row is built and world generation is
+/// never entered. A loaded referenced chunk only has its tag decoded, which does
+/// not enter world generation either.
+///
+/// Two differences from vanilla:
+/// - When the chunk holding the position is not loaded vanilla loads it
+///   synchronously; this falls back to the biome table (`None`, not recorded).
+/// - When a referenced chunk is not loaded vanilla loads it to
+///   `STRUCTURE_STARTS`; this recomputes that one chunk's starts from the seed
+///   (the same pure function that wrote the tag). That needs the process-wide
+///   structure state; while it is still warming up in the background this query
+///   falls back to the biome table without recording, and the rows are built once
+///   it is ready (see [`crate::worldgen_structures::warm_up_in_background`]).
+pub(crate) fn override_at_loaded<'a>(
+    config: &WorldGenConfig,
+    index: &RefCell<StructureSpawnIndex>,
+    pos: BlockPos,
+    category: MobCategory,
+    structures_of: impl Fn(ChunkPos) -> ChunkStructures<'a>,
+) -> Option<&'static [MobSpawnerDef]> {
+    if !spawning::has_structure_spawn_override(category) {
+        return None;
+    }
+    let Ok(mut index) = index.try_borrow_mut() else {
+        return None;
+    };
+    let chunk = pos.chunk();
+    if !index.chunks.contains_key(&chunk) {
+        let rows = match structures_of(chunk) {
+            ChunkStructures::NotLoaded => return None,
+            ChunkStructures::Loaded(None) => ChunkSpawnRows::default(),
+            ChunkStructures::Loaded(Some(tag)) => {
+                index.ensure_config(config);
+                index.rows_from_tag(config, chunk, tag, &structures_of)?
+            }
+        };
+        index.ensure_config(config);
+        index.chunks.insert(chunk, rows);
+    }
+    resolve_rows(&index.chunks[&chunk], pos, category)
+}
+
+/// 一个结构起点的盒子：结构件的并集（还没做 `terrainAdaptation` 的外扩）和各结构件的盒。
+///
+/// One structure start's boxes: the union of its pieces (before the
+/// `terrainAdaptation` inflation) and each piece's box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StartBoxes {
+    pub(crate) union: [i32; 6],
+    pub(crate) pieces: Vec<[i32; 6]>,
+}
+
+impl StartBoxes {
+    fn of(start: &WorldStructureStart) -> Self {
+        let pieces = match &start.pieces {
+            StartPieces::Layout(pieces) => pieces.iter().map(|piece| piece.bb).collect(),
+            StartPieces::Jigsaw(pieces) => pieces
+                .iter()
+                .map(|piece| box_of(piece.bounding_box))
+                .collect(),
+            StartPieces::Sparse(pieces) => pieces.iter().map(piece_box).collect(),
+        };
+        Self {
+            union: box_of(start.pieces.union()),
+            pieces,
+        }
+    }
+}
+
+/// 一个被引用的起点查出来的结果。
+///
+/// What looking up a referenced start gave.
+enum ReferencedStart {
+    /// 有效起点的盒子。
+    /// The boxes of a valid start.
+    Valid(Arc<StartBoxes>),
+    /// 那个区块里没有这个结构的有效起点。
+    /// That chunk holds no valid start of the structure.
+    Absent,
+    /// 现在还答不了（区块没加载，结构状态还在预热）。
+    /// Not answerable yet (the chunk is not loaded and the structure state is
+    /// still warming up).
+    NotReady,
+}
+
+impl StructureSpawnIndex {
+    /// 从一个区块的 `structures` 标签建拍平行。`None` 表示现在还建不全（见
+    /// [`ReferencedStart::NotReady`]），调用方这一次回退群系表。
+    ///
+    /// Build a chunk's flattened rows from its `structures` tag. `None` means the
+    /// rows cannot be completed yet (see [`ReferencedStart::NotReady`]); the
+    /// caller falls back to the biome table this time.
+    fn rows_from_tag<'a>(
+        &mut self,
+        config: &WorldGenConfig,
+        chunk: ChunkPos,
+        tag: &Tag,
+        structures_of: &impl Fn(ChunkPos) -> ChunkStructures<'a>,
+    ) -> Option<ChunkSpawnRows> {
+        let mut rows = Vec::new();
+        for (structure, keys) in override_references(tag) {
+            for packed in keys {
+                let (x, z) = crate::worldgen_structures::unpack_chunk_pos(packed);
+                let from = ChunkPos::new(x, z);
+                let boxes = match self.referenced_start(config, &structure, from, structures_of) {
+                    ReferencedStart::Valid(boxes) => boxes,
+                    ReferencedStart::Absent => continue,
+                    ReferencedStart::NotReady => return None,
+                };
+                rows.extend(
+                    spawning::STRUCTURE_SPAWN_OVERRIDES
+                        .iter()
+                        .filter(|row| row.structure == structure)
+                        .map(|row| chunk_row(row, &boxes, chunk)),
+                );
+            }
+        }
+        Some(ChunkSpawnRows { rows })
+    }
+
+    /// 被引用区块 `from` 里结构 `structure` 的起点。结果按「区块 + 结构」记在索引里：
+    /// 一个大结构被几十个区块引用，标签只解一遍。
+    ///
+    /// The start of `structure` in the referenced chunk `from`. Results are kept
+    /// per (chunk, structure): a large structure is referenced by dozens of
+    /// chunks and its tag is decoded once.
+    fn referenced_start<'a>(
+        &mut self,
+        config: &WorldGenConfig,
+        structure: &str,
+        from: ChunkPos,
+        structures_of: &impl Fn(ChunkPos) -> ChunkStructures<'a>,
+    ) -> ReferencedStart {
+        let found = self
+            .starts
+            .get(&from)
+            .and_then(|starts| starts.get(structure));
+        if let Some(known) = found {
+            return known
+                .clone()
+                .map_or(ReferencedStart::Absent, ReferencedStart::Valid);
+        }
+        let boxes = match structures_of(from) {
+            ChunkStructures::Loaded(Some(tag)) => {
+                crate::worldgen_structures::start_boxes_from_tag(tag, structure)
+            }
+            // 官方 `getStartForStructure` 在没有起点的区块上返回 null。
+            // Vanilla `getStartForStructure` returns null on a chunk without starts.
+            ChunkStructures::Loaded(None) => None,
+            ChunkStructures::NotLoaded => {
+                match crate::worldgen_structures::structure_starts_if_ready(config, from.x, from.z)
+                {
+                    Some(starts) => starts
+                        .get(structure)
+                        .filter(|start| start.is_valid())
+                        .map(StartBoxes::of),
+                    None => return ReferencedStart::NotReady,
+                }
+            }
+        };
+        let boxes = boxes.map(Arc::new);
+        self.starts
+            .entry(from)
+            .or_default()
+            .insert(structure.to_owned(), boxes.clone());
+        boxes.map_or(ReferencedStart::Absent, ReferencedStart::Valid)
+    }
+}
+
+/// 把一个起点的盒子拍成区块 `chunk` 的一行。`STRUCTURE` 行用整个起点的盒
+/// （`StructureStart.getBoundingBox`：并集，`terrainAdaptation != NONE` 时外扩 12）；
+/// `PIECE` 行用结构件。位置一定落在 `chunk` 里，所以结构件只留水平方向和这个区块相交
+/// 的：判定结果不变，热路径上每次查询少扫几百个盒子。
+///
+/// Flatten a start's boxes into a row of chunk `chunk`. A `STRUCTURE` row uses
+/// the whole start box (`StructureStart.getBoundingBox`: the union, inflated by
+/// 12 when `terrainAdaptation != NONE`); a `PIECE` row uses the pieces. A queried
+/// position is always inside `chunk`, so only the pieces that meet the chunk
+/// horizontally are kept: the answers are the same and the hot path scans far
+/// fewer boxes.
+fn chunk_row(
+    row: &'static spawning::StructureSpawnOverride,
+    boxes: &StartBoxes,
+    chunk: ChunkPos,
+) -> SpawnRow {
+    let (min_x, min_z) = (chunk.x * 16, chunk.z * 16);
+    let meets_chunk = |piece: &&[i32; 6]| {
+        piece[0] <= min_x + 15 && piece[3] >= min_x && piece[2] <= min_z + 15 && piece[5] >= min_z
+    };
+    let (whole, pieces) = match row.bounding {
+        SpawnOverrideBox::Structure => (whole_box(row.structure, boxes.union), Vec::new()),
+        SpawnOverrideBox::Piece => (
+            boxes.union,
+            boxes.pieces.iter().filter(meets_chunk).copied().collect(),
+        ),
+    };
+    SpawnRow {
+        category: row.category,
+        spawns: row.spawns,
+        bounding: row.bounding,
+        whole,
+        pieces,
+    }
+}
+
+/// `Structure.adjustBoundingBox`：`terrainAdaptation != NONE` 的结构把并集外扩 12。
+///
+/// `Structure.adjustBoundingBox`: a structure whose `terrainAdaptation` is not
+/// `NONE` inflates the union by 12.
+fn whole_box(structure: &str, union: [i32; 6]) -> [i32; 6] {
+    if !crate::worldgen_structures::adapts_terrain(structure) {
+        return union;
+    }
+    let [min_x, min_y, min_z, max_x, max_y, max_z] = union;
+    [
+        min_x - 12,
+        min_y - 12,
+        min_z - 12,
+        max_x + 12,
+        max_y + 12,
+        max_z + 12,
+    ]
+}
+
+/// `structures.References` 里带刷怪覆盖的结构的引用，按结构名排序。
+///
+/// The `structures.References` entries of structures with a spawn override, sorted
+/// by structure name.
+fn override_references(tag: &Tag) -> mc_bamboo_worldgen::structure::References {
+    let Tag::Compound(entries) = tag else {
+        return Default::default();
+    };
+    let Some((_, Tag::Compound(references))) = entries.iter().find(|(key, _)| key == "References")
+    else {
+        return Default::default();
+    };
+    references
+        .iter()
+        .filter(|(name, _)| has_override_row(name))
+        .filter_map(|(name, keys)| match keys {
+            Tag::LongArray(keys) if !keys.is_empty() => Some((name.clone(), keys.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has_override_row(structure: &str) -> bool {
+    spawning::STRUCTURE_SPAWN_OVERRIDES
+        .iter()
+        .any(|row| row.structure == structure)
+}
+
 fn override_at_indexed_mut(
     config: &WorldGenConfig,
     index: &mut StructureSpawnIndex,
@@ -375,6 +670,80 @@ pub fn override_at_naive_for_bench(
         }
     }
     None
+}
+
+/// 对拍用的正式路径：把 `starts` 各自编进一个已加载区块的 `structures` 标签，位置所在
+/// 区块的标签引用它们，然后走 [`override_at_loaded`]（和服务端同一条路：读引用、解起点
+/// 标签、按结构定义外扩、按区块裁剪结构件）。`starts` 里的 `terrain_adaptation` 不用，
+/// 外扩与否由结构定义决定，和官方数据对得上才会一致。
+///
+/// The production path for the oracle: every start is encoded into the
+/// `structures` tag of its own loaded chunk, the tag of the chunk holding the
+/// position references them, and [`override_at_loaded`] answers (the server's
+/// path: read the references, decode the start tags, inflate per the structure
+/// definition, trim pieces to the chunk). The starts' `terrain_adaptation` is not
+/// used; the structure definition decides the inflation, so it only agrees when
+/// that matches the official data.
+#[doc(hidden)]
+pub fn override_from_chunk_tags_for_oracle(
+    config: &WorldGenConfig,
+    starts: &[WorldStructureStart],
+    pos: BlockPos,
+    category: MobCategory,
+) -> Result<Option<&'static [MobSpawnerDef]>, String> {
+    use mc_bamboo_worldgen::structure::{
+        pipeline::WorldStructureStarts,
+        start::{StructurePiece, chunk_pos_pack},
+    };
+
+    let here = pos.chunk();
+    let mut references = mc_bamboo_worldgen::structure::References::new();
+    let mut tags = HashMap::new();
+    for (index, start) in starts.iter().enumerate() {
+        // 起点各放一个离得很远的区块；存档只认注册过的结构件 id。
+        // Each start gets its own far-away chunk; saves only keep registered
+        // piece ids.
+        let home = ChunkPos::new(here.x + 4096 + index as i32, here.z);
+        let pieces = start
+            .as_sparse()
+            .pieces
+            .into_iter()
+            .map(|piece| StructurePiece {
+                piece_type: "minecraft:shstart".to_owned(),
+                ..piece
+            });
+        let mut stored = WorldStructureStarts::default();
+        stored.insert(WorldStructureStart {
+            chunk_x: home.x,
+            chunk_z: home.z,
+            pieces: StartPieces::Sparse(pieces.collect()),
+            ..start.clone()
+        });
+        let own = [(
+            start.structure.clone(),
+            vec![chunk_pos_pack(home.x, home.z)],
+        )]
+        .into();
+        tags.insert(
+            home,
+            crate::worldgen_structures::encode_structures(config, &stored, &own)?,
+        );
+        references
+            .entry(start.structure.clone())
+            .or_default()
+            .push(chunk_pos_pack(home.x, home.z));
+    }
+    let none = WorldStructureStarts::default();
+    tags.insert(
+        here,
+        crate::worldgen_structures::encode_structures(config, &none, &references)?,
+    );
+    let index = RefCell::new(StructureSpawnIndex::default());
+    Ok(override_at_loaded(config, &index, pos, category, |chunk| {
+        tags.get(&chunk).map_or(ChunkStructures::NotLoaded, |tag| {
+            ChunkStructures::Loaded(Some(tag))
+        })
+    }))
 }
 
 /// 纯判定，供单测和对拍用：给定 `(结构名, 起点)` 对，返回命中的覆盖表。
@@ -670,6 +1039,317 @@ mod tests {
         assert_eq!(moved.len(), 1);
         index.absorb(moved);
         assert_eq!(index.len(), 1);
+    }
+
+    /// 一个结构件是 `bb` 的起点连同引用编成的 `structures` 标签。
+    ///
+    /// A `structures` tag holding a one-piece start with box `bb` plus references.
+    fn tag_with_start(
+        config: &WorldGenConfig,
+        structure: &str,
+        bb: [i32; 6],
+        references: &mc_bamboo_worldgen::structure::References,
+    ) -> Tag {
+        let mut starts = WorldStructureStarts::default();
+        starts.insert(start(structure, bb, false));
+        encode_structures(config, &starts, references).unwrap()
+    }
+
+    fn references_to(
+        structure: &str,
+        chunks: &[(i32, i32)],
+    ) -> mc_bamboo_worldgen::structure::References {
+        let keys = chunks.iter().map(|&(x, z)| chunk_pos_pack(x, z)).collect();
+        std::collections::BTreeMap::from([(structure.to_owned(), keys)])
+    }
+
+    fn only_references(
+        config: &WorldGenConfig,
+        references: &mc_bamboo_worldgen::structure::References,
+    ) -> Tag {
+        encode_structures(config, &WorldStructureStarts::default(), references).unwrap()
+    }
+
+    /// 回归（岛被判死的卡顿），照用户存档的样子摆：一个试炼密室的起点区块，旁边的区块
+    /// 引用它，另外还引用一个没有刷怪覆盖的矿井。自然刷怪第一次问到这些区块时不能进世界
+    /// 生成：既不生成结构起点，也不去建全进程一份的结构状态（建它要算要塞环，调试构建
+    /// 要十几秒到一分钟）。修之前每个区块第一次被问到都要重算 17×17 个区块的起点，第一刻
+    /// 还要在岛的 tick 线程上把结构状态建出来，岛因此被判死。
+    ///
+    /// Regression (the stall that got an island declared dead), laid out like the
+    /// user's save: the start chunk of a trial chamber, a neighbour referencing it
+    /// and also a mineshaft, which has no spawn override. The first natural-spawn
+    /// queries of these chunks must not enter world generation: no structure start
+    /// is generated and the process-wide structure state is not built (building it
+    /// places the stronghold rings, ten seconds to a minute in a debug build).
+    /// Before the fix the first query of every chunk recomputed the starts of 17x17
+    /// chunks, and the first tick also built the structure state on the island's
+    /// tick thread, which got the island declared dead.
+    #[test]
+    fn loaded_chunks_answer_from_their_tags_without_world_generation() {
+        use mc_bamboo_blocks::Level;
+
+        // 这个种子只有这条测试用：结构状态如果建了，一定是这里的查询建的。
+        // Only this test uses this seed: if the structure state gets built, these
+        // queries built it.
+        let config = WorldGenConfig {
+            seed: 2026112801,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        };
+        let keys = crate::secure_chat::empty_keys();
+        let mut region = crate::region::Region::with_keys(8, 20, false, false, keys);
+        region.global.world_gen = config.clone();
+        let (home, neighbour) = (ChunkPos::new(-33, 38), ChunkPos::new(-32, 39));
+        let chamber = "minecraft:trial_chambers";
+        // 密室的结构件横跨两个区块：x -520..=-500，z 615..=630。
+        // The chamber piece spans both chunks: x -520..=-500, z 615..=630.
+        let piece = [-520, -20, 615, -500, 0, 630];
+        let mut references = references_to(chamber, &[(home.x, home.z)]);
+        let home_tag = tag_with_start(&config, chamber, piece, &references);
+        references.extend(references_to("minecraft:mineshaft", &[(-30, 40)]));
+        let neighbour_tag = only_references(&config, &references);
+        for (pos, tag) in [(home, home_tag), (neighbour, neighbour_tag)] {
+            let mut column = Box::new(crate::region::RegionColumn::from_template());
+            column.set_structures(tag);
+            region
+                .deliver_column(pos, column)
+                .unwrap_or_else(|_| unreachable!("a fresh region accepts deliveries"));
+        }
+        let before = crate::worldgen_structures::starts_generated_on_this_thread();
+        {
+            let (level, _) = region.block_level();
+            for category in MobCategory::ALL {
+                let table =
+                    |x, y, z| level.structure_spawn_override(BlockPos::new(x, y, z), category);
+                assert!(
+                    table(-515, -10, 620).is_some(),
+                    "inside the piece, start chunk"
+                );
+                assert!(
+                    table(-505, -10, 626).is_some(),
+                    "inside the piece, neighbour"
+                );
+                assert!(table(-505, -10, 635).is_none(), "beside the piece");
+                assert!(table(-505, 10, 626).is_none(), "above the piece");
+                // 没加载的区块回退群系表。
+                // An unloaded chunk falls back to the biome table.
+                assert!(table(4000, 40, 4000).is_none());
+            }
+        }
+        assert_eq!(
+            crate::worldgen_structures::starts_generated_on_this_thread(),
+            before,
+            "the override lookup generated structure starts"
+        );
+        assert!(
+            !crate::worldgen_structures::structure_state_is_ready(&config),
+            "the override lookup built the shared structure state"
+        );
+        let index = region.structure_spawn_index.borrow();
+        assert_eq!(
+            index.len(),
+            2,
+            "both loaded chunks are indexed, the unloaded one is not"
+        );
+        assert_eq!(index.starts.len(), 1, "the chamber start is decoded once");
+    }
+
+    type Lookup<'a> = &'a dyn Fn(ChunkPos) -> ChunkStructures<'a>;
+
+    fn witch_at(
+        config: &WorldGenConfig,
+        index: &RefCell<StructureSpawnIndex>,
+        pos: BlockPos,
+        lookup: Lookup<'_>,
+    ) -> bool {
+        override_at_loaded(config, index, pos, MobCategory::Monster, lookup)
+            .is_some_and(|table| table[0].entity_type == entity_type::WITCH)
+    }
+
+    /// 已加载路径照区块自己的标签走：引用指向的区块加载着就读它的 `starts`，
+    /// 那个区块没有标签就没有起点（官方 `getStartForStructure` 返回 null）。
+    ///
+    /// The loaded path follows the tags stored on the chunks: a loaded referenced
+    /// chunk supplies its `starts`; one without a tag has no start (vanilla
+    /// `getStartForStructure` returns null).
+    #[test]
+    fn the_loaded_path_reads_references_and_starts_from_chunk_tags() {
+        let config = WorldGenConfig {
+            seed: 2026112802,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        };
+        let references = references_to("minecraft:swamp_hut", &[(0, 0)]);
+        let home = tag_with_start(
+            &config,
+            "minecraft:swamp_hut",
+            [2, 60, 2, 20, 70, 8],
+            &references,
+        );
+        let neighbour = only_references(&config, &references);
+        let with_home = |chunk: ChunkPos| match (chunk.x, chunk.z) {
+            (0, 0) => ChunkStructures::Loaded(Some(&home)),
+            (1, 0) => ChunkStructures::Loaded(Some(&neighbour)),
+            (2, 0) => ChunkStructures::Loaded(None),
+            _ => ChunkStructures::NotLoaded,
+        };
+        let index = RefCell::new(StructureSpawnIndex::default());
+        assert!(witch_at(
+            &config,
+            &index,
+            BlockPos::new(5, 65, 5),
+            &with_home
+        ));
+        assert!(
+            witch_at(&config, &index, BlockPos::new(18, 65, 5), &with_home),
+            "the neighbour reads the start stored in the referenced chunk"
+        );
+        assert!(!witch_at(
+            &config,
+            &index,
+            BlockPos::new(18, 65, 12),
+            &with_home
+        ));
+        assert!(!witch_at(
+            &config,
+            &index,
+            BlockPos::new(40, 65, 5),
+            &with_home
+        ));
+        assert!(!witch_at(
+            &config,
+            &index,
+            BlockPos::new(-5, 65, 5),
+            &with_home
+        ));
+        assert_eq!(index.borrow().len(), 3, "an unloaded chunk is not recorded");
+        // 被引用的区块加载着但没有标签：没有起点。
+        // The referenced chunk is loaded without a tag: no start.
+        let home_without_tag = |chunk: ChunkPos| match (chunk.x, chunk.z) {
+            (0, 0) => ChunkStructures::Loaded(None),
+            (1, 0) => ChunkStructures::Loaded(Some(&neighbour)),
+            _ => ChunkStructures::NotLoaded,
+        };
+        let index = RefCell::new(StructureSpawnIndex::default());
+        let pos = BlockPos::new(18, 65, 5);
+        assert!(!witch_at(&config, &index, pos, &home_without_tag));
+        assert_eq!(index.borrow().len(), 1);
+        assert!(!crate::worldgen_structures::structure_state_is_ready(
+            &config
+        ));
+    }
+
+    /// `STRUCTURE` 行（前哨站）用整个起点的盒并按结构定义外扩 12；`PIECE` 行只留和
+    /// 这个区块相交的结构件，答案和不裁剪时一样。
+    ///
+    /// A `STRUCTURE` row (the outpost) uses the whole start box inflated by 12 per
+    /// the structure definition; a `PIECE` row keeps only the pieces meeting the
+    /// chunk, with the same answers as the untrimmed list.
+    #[test]
+    fn rows_from_tags_inflate_whole_boxes_and_trim_pieces() {
+        let config = WorldGenConfig {
+            seed: 2026112803,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        };
+        let outpost = "minecraft:pillager_outpost";
+        let references = references_to(outpost, &[(0, 0)]);
+        let home = tag_with_start(&config, outpost, [0, 60, 0, 10, 80, 10], &references);
+        let west = only_references(&config, &references);
+        let lookup = |chunk: ChunkPos| match (chunk.x, chunk.z) {
+            (0, 0) => ChunkStructures::Loaded(Some(&home)),
+            (-1, 0) => ChunkStructures::Loaded(Some(&west)),
+            _ => ChunkStructures::NotLoaded,
+        };
+        let index = RefCell::new(StructureSpawnIndex::default());
+        let pillagers = |x, y, z| {
+            let pos = BlockPos::new(x, y, z);
+            override_at_loaded(&config, &index, pos, MobCategory::Monster, lookup)
+                .is_some_and(|table| table[0].entity_type == entity_type::PILLAGER)
+        };
+        assert!(pillagers(5, 70, 5));
+        assert!(
+            pillagers(-12, 70, 5),
+            "12 blocks outside the pieces, in the west chunk"
+        );
+        assert!(!pillagers(-13, 70, 5));
+        assert!(pillagers(5, 92, 5) && !pillagers(5, 93, 5));
+        // 裁剪：两件的小屋，区块 (1, 0) 只留伸进来的那一件。
+        // Trimming: of a two-piece hut, chunk (1, 0) keeps only the piece reaching it.
+        let boxes = StartBoxes {
+            union: [2, 60, 2, 20, 70, 8],
+            pieces: vec![[2, 60, 2, 8, 70, 8], [12, 60, 2, 20, 70, 8]],
+        };
+        let hut =
+            spawning::structure_spawn_override_row("minecraft:swamp_hut", MobCategory::Monster)
+                .unwrap();
+        assert_eq!(
+            chunk_row(hut, &boxes, ChunkPos::new(0, 0)).pieces,
+            boxes.pieces
+        );
+        assert_eq!(
+            chunk_row(hut, &boxes, ChunkPos::new(1, 0)).pieces,
+            [[12, 60, 2, 20, 70, 8]]
+        );
+        assert!(
+            chunk_row(hut, &boxes, ChunkPos::new(0, 1))
+                .pieces
+                .is_empty()
+        );
+    }
+
+    /// 被引用的区块没加载：结构状态还没建好时这一次回退群系表、不记进索引、不等；
+    /// 建好以后按种子重算那一个区块的起点（这里由读盘覆盖表给出）。
+    ///
+    /// The referenced chunk is not loaded: while the structure state is not built
+    /// the query falls back to the biome table, records nothing and does not wait;
+    /// once built, that one chunk's starts are recomputed from the seed (supplied
+    /// here by the disk-override table).
+    #[test]
+    fn an_unloaded_referenced_chunk_waits_for_the_warm_up_without_blocking() {
+        let references = references_to("minecraft:swamp_hut", &[(0, 0)]);
+        let pos = BlockPos::new(18, 65, 5);
+        let cold = WorldGenConfig {
+            seed: 2026112804,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        };
+        let neighbour = only_references(&cold, &references);
+        let lookup = |chunk: ChunkPos| match (chunk.x, chunk.z) {
+            (1, 0) => ChunkStructures::Loaded(Some(&neighbour)),
+            _ => ChunkStructures::NotLoaded,
+        };
+        let index = RefCell::new(StructureSpawnIndex::default());
+        let started = std::time::Instant::now();
+        assert!(!witch_at(&cold, &index, pos, &lookup));
+        assert!(
+            index.borrow().is_empty(),
+            "nothing is recorded before the warm-up"
+        );
+        assert!(!crate::worldgen_structures::structure_state_is_ready(&cold));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // 和本模块别的测试共用种子 20261122 的结构状态，只建一次。
+        // Shares the structure state of seed 20261122 with this module's other
+        // tests, so it is built once.
+        let warm = WorldGenConfig {
+            seed: 20261122,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        };
+        crate::worldgen_structures::warm_up(&warm).unwrap();
+        let home = tag_with_start(
+            &warm,
+            "minecraft:swamp_hut",
+            [2, 60, 2, 20, 70, 8],
+            &references,
+        );
+        install_disk_structures(&warm, 0, 0, Some(&home));
+        let index = RefCell::new(StructureSpawnIndex::default());
+        assert!(witch_at(&warm, &index, pos, &lookup));
+        assert!(!witch_at(&warm, &index, BlockPos::new(18, 65, 12), &lookup));
+        assert_eq!(index.borrow().len(), 1);
+        clear_disk_structures();
     }
 
     /// 结构查询单价的压测（`#[ignore]`）：同一份盘上女巫小屋，索引路径查表 vs 朴素路径

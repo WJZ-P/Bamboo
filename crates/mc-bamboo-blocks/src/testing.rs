@@ -82,6 +82,16 @@ pub(crate) struct TestLevel {
     /// POI 只读表。假世界放 POI 方块时同刻登记，让 `findLightningRod` 等
     /// POI 查询在单测里能跑（只在测试构建里用 `mc-bamboo-world`）。
     pub(crate) poi: PoiStore,
+    /// 组队规则单测里强制 `Entity.doTeamsAllowDamage` 的返回值；`None` 走缺省真。
+    /// `players_can_harm` 也读它，再叠 `pvp`。
+    ///
+    /// Force `Entity.doTeamsAllowDamage`'s result in team-rule unit tests; `None`
+    /// keeps the default true. `players_can_harm` reads it too, gated by `pvp`.
+    pub(crate) teams_allow_damage: Option<bool>,
+    /// `ServerPlayer.canHarmPlayer` 里的 PVP 开关，默认开。
+    ///
+    /// The PVP flag in `ServerPlayer.canHarmPlayer`, on by default.
+    pub(crate) pvp: bool,
 }
 
 impl TestLevel {
@@ -115,6 +125,8 @@ impl TestLevel {
             clock_ticks: 0,
             weather: crate::weather::BlockWeather::CLEAR,
             poi: PoiStore::new(),
+            teams_allow_damage: None,
+            pvp: true,
         }
     }
 
@@ -277,6 +289,14 @@ impl Level for TestLevel {
         for player in &self.players {
             visit(player);
         }
+    }
+
+    fn teams_allow_damage(&self, _attacker: Option<u32>, _target: Option<u32>) -> bool {
+        self.teams_allow_damage.unwrap_or(true)
+    }
+
+    fn players_can_harm(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
+        self.pvp && self.teams_allow_damage(attacker, target)
     }
 
     fn warn_warden(&mut self, target: crate::entity::EntityUid) -> Option<i32> {

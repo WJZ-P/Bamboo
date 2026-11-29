@@ -138,6 +138,28 @@ impl Report {
                     case.name, query.category, query.pos, query.expected
                 ));
             }
+            // 服务端真正走的路径：从已加载区块的 `structures` 标签读引用和起点。
+            // The path the server really takes: references and starts read from
+            // the `structures` tags of loaded chunks.
+            let config = mc_bamboo_game::WorldGenConfig::default();
+            let from_tags = mc_bamboo_game::structure_spawn::override_from_chunk_tags_for_oracle(
+                &config, &starts, pos, category,
+            )?;
+            let same = match (resolved, from_tags) {
+                (None, None) => true,
+                (Some(pure), Some(tags)) => std::ptr::eq(pure, tags),
+                _ => false,
+            };
+            if !same {
+                self.mismatch(format!(
+                    "{} {} at {:?}: the chunk-tag path gives {:?}, the pure check {:?}",
+                    case.name,
+                    query.category,
+                    query.pos,
+                    from_tags.map(|table| table.len()),
+                    resolved.map(|table| table.len()),
+                ));
+            }
         }
         self.steps += 1;
         Ok(())

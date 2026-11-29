@@ -230,6 +230,11 @@ pub(crate) struct Player {
     /// `saveEnderPearls` 的 NBT 快照；`runtime_player_data` 是 `&Player` 的纯函数，
     /// 每刻由 `ender_pearl::tick` 从实体表刷新。
     pub(crate) saved_ender_pearls: Vec<mc_bamboo_nbt::Tag>,
+    /// 读盘带来、运行时没有建模的存档内容（重生点、配方书等），下一次存盘原样写回。
+    ///
+    /// Saved content loaded from disk that has no runtime model (respawn point,
+    /// recipe book, ...), written back verbatim by the next save.
+    pub(crate) carried_save: crate::player_save::CarriedSave,
     /// 这一刻累计的饥饿消耗，`player_exhaustion::flush` 在 tick 末尾写入。
     pub(crate) pending_exhaustion: f32,
     /// `ServerPlayer.lastSentHealth` / `lastSentFood` / `lastFoodSaturationZero` 的合并快照。
@@ -386,6 +391,7 @@ impl Player {
             ender_pearls: std::collections::BTreeSet::new(),
             fishing: None,
             saved_ender_pearls: Vec::new(),
+            carried_save: crate::player_save::CarriedSave::default(),
             pending_exhaustion: 0.0,
             health_sync: crate::player_hurt::HealthSync::INITIAL,
             in_combat: false,

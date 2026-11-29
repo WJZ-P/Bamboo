@@ -112,6 +112,13 @@ pub(crate) struct PendingJoin {
 /// (plan 5.5.6).
 #[derive(Default)]
 pub(crate) struct HybridState {
+    /// 岛交回（落座）时并进来的信箱计数（交付，收回）：岛这一刻在自己的线程上收下 /
+    /// 交还了多少区块。每刻的统计点记进剖析器后清零。只是统计。
+    ///
+    /// Mailbox counts (delivered, reclaimed) folded in as islands are seated:
+    /// how many chunks each took / gave back on its own thread in that tick.
+    /// Cleared once the per-tick recording point has recorded them. Statistics only.
+    pub(crate) mail_counts: (usize, usize),
     /// 这一刻等岛等到什么时候。`None`（直接调 `World::tick`）等全部岛回来。
     ///
     /// How long this tick waits for islands. `None` (a direct `World::tick`)
@@ -742,6 +749,9 @@ impl World {
             .map_or(started, |away| away.dispatched);
         island.park();
         island.last_worker = worker;
+        let (delivered, reclaimed) = island.mailbox.counters_this_tick();
+        let counts = &mut self.master.hybrid.mail_counts;
+        *counts = (counts.0 + delivered, counts.1 + reclaimed);
         let start = started.saturating_duration_since(dispatched);
         let back_half = waiting_since.map_or(Duration::ZERO, |since| {
             seated.saturating_duration_since(finished.max(since))
@@ -1091,8 +1101,17 @@ impl World {
         let master_started = Instant::now();
         self.master.director_step(&mut IslandAccess::Away);
         let master_done = Instant::now();
+        // W2 等岛：岛在 tick 线程上跑，主控这里只等交回 / 落座、不碰宿主，借给
+        // Director 线程推进流水线。第 ③ 段落地（在 `finish_tick`）要用宿主，所以
+        // `await_islands` 一回来就收回；第 ④ 段 `catch_up` 第一版不借。
+        // W2 island wait: islands run on tick threads and the master only
+        // waits / seats them here, so lend the host to the Director thread.
+        // Part 3 landing (`finish_tick`) needs the host, so recall as soon as
+        // `await_islands` returns; part 4 `catch_up` does not lend (v1).
+        self.lend_director();
         let deadline = self.master.hybrid.deadline;
         let flow = self.await_islands(deadline, false);
+        self.recall_director();
         let resumed = Instant::now();
         if flow.is_break() {
             return ControlFlow::Break(());

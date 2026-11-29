@@ -869,6 +869,7 @@ impl Region {
 
         let login = Login {
             entity_id: id.0,
+            hardcore: self.global.hardcore,
             dimensions: &[DIMENSION],
             max_players: self.max_players,
             view_distance: self.view_distance,
