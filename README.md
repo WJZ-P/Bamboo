@@ -1921,11 +1921,13 @@ WebView2 的渲染进程不算在内。
 - **标签覆盖的已知限制**：
   - 世界生成不读数据包的标签（地物、结构、群系判断直接读内置表），同一个种子生成的世界不随数据包变；官方会
     跟着数据包变。
-  - 下面这些地方在第一次用到时按标签算好了缓存，之后不随 `/reload` 重算，重启才生效：
-    `mc-bamboo-recipes/src/workstations.rs`（工作台类配方的材料表）、`mc-bamboo-loot/src/names.rs`（战利品表里
-    按名字解析的标签）、`menu/grindstone.rs`、`menu/enchantments.rs`、`command/select.rs`、
-    `entity/mob/equipment.rs`。`TagSet.generation` 留给它们判断失效，还没接。战利品表、配方、进度本身引用的
-    标签（内置 JSON 里的 `#标签`）同理，只在启动时解析。
+  - 按标签算好的缓存跟着标签的代数走（`mc_bamboo_data::TagCache`：每一代第一次用到时算一次，读不加锁）：
+    附魔定义（`mc-bamboo-loot` 的 `enchantment_def` 和附魔台 / 铁砧的 `menu/enchantments.rs`）、`furnace_smelt` 的
+    熔炉配方；按名字缓存的战利品表、交易、物品修饰器在标签换代后整份重新解析（解析时 `#标签` 当场展开）。
+    **配方的原料没有跟着变**：生成器在构建时就把配方里的 `#标签` 展开成了物品表（`RECIPES`），工作台、熔炉、
+    切石机、锻造台等认的原料不随数据包改的标签变；要等配方能由数据包覆盖时一起改。
+  - 函数在加载线程上按**上一代**标签编译：函数里新包加的标签（`if block ~ ~ ~ #新标签`）在第一次加载时解析不了
+    （官方先装好标签再编译函数）。数据包的谓词名已经按新一代查（见下）。
   - 只认上面 15 个注册表；别的注册表的标签文件（`tags/worldgen/structure`、`tags/villager_trade` 等）不读。
     函数标签另走函数库。
   - 包的 `filter` 屏蔽不到内置标签这一层（内置标签不是一个真的包），要去掉内置条目请用 `replace: true`。

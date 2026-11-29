@@ -227,6 +227,27 @@ pub type TagTable = Vec<(String, Vec<(String, Vec<i32>)>)>;
 /// `&'static`. A missing or reordered built-in tag would make constants everywhere point
 /// at the wrong tag, so this checks first and refuses a bad table.
 pub fn install_tags(table: TagTable) -> Result<&'static TagSet, String> {
+    let ordered = ordered_groups(table)?;
+    let mut count = INSTALL.lock().unwrap_or_else(|error| error.into_inner());
+    let Some(slot) = INSTALLED.get(*count) else {
+        return Err(format!(
+            "more than {MAX_GENERATIONS} tag generations in one run; restart the server"
+        ));
+    };
+    let generation = *count + 1;
+    let set: &'static TagSet =
+        Box::leak(Box::new(TagSet::compile(ordered.leak(), generation as u64)));
+    let _ = slot.set(set);
+    *count = generation;
+    ACTIVE.store(generation, Ordering::Release);
+    Ok(set)
+}
+
+/// 核对一张表（内置标签都在原下标上）并按内置的组序排好、泄漏成 `&'static`。
+///
+/// Check a table (every built-in tag at its built-in index), order it by the built-in
+/// groups and leak it into `&'static`.
+fn ordered_groups(table: TagTable) -> Result<Vec<TagGroup>, String> {
     for built_in in tags::TAG_GROUPS {
         let (_, tags) = table
             .iter()
@@ -254,19 +275,52 @@ pub fn install_tags(table: TagTable) -> Result<&'static TagSet, String> {
         }
     }
     ordered.extend(rest.into_iter().map(leak_group));
-    let mut count = INSTALL.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(slot) = INSTALLED.get(*count) else {
-        return Err(format!(
-            "more than {MAX_GENERATIONS} tag generations in one run; restart the server"
-        ));
+    Ok(ordered)
+}
+
+thread_local! {
+    /// 加载线程编译新一代函数时，命令解析看的那一份标签（见 [`with_pending_tags`]）。
+    ///
+    /// The tags the command parser reads while the loader thread compiles the next
+    /// generation's functions (see [`with_pending_tags`]).
+    static PENDING: std::cell::Cell<Option<&'static TagSet>> = const { std::cell::Cell::new(None) };
+}
+
+/// 在这个线程上把 `table`（`None` 是内置的标签）当成命令解析看的标签跑 `f`。官方先装好
+/// 新一代标签再编译函数；Bamboo 的新一代在换代时才生效，所以加载线程编译函数时用这一份，
+/// 函数里按标签解析的参数（`#标签` 方块 / 物品谓词、资源或标签参数）拿到的是新一代的条目。
+/// 这份另外编译一次、泄漏掉，不占代数。
+///
+/// Run `f` on this thread with `table` (`None` for the built-in tags) as the tags the
+/// command parser reads. The official server loads the new tags before it compiles
+/// functions; in Bamboo the new generation takes effect only at the swap, so the loader
+/// thread compiles functions against this set and tag arguments (`#tag` block / item
+/// predicates, resource-or-tag arguments) get the new generation's entries. This set is
+/// compiled separately and leaked, and takes no generation.
+pub fn with_pending_tags<T>(table: Option<&TagTable>, f: impl FnOnce() -> T) -> T {
+    let pending = match table {
+        Some(table) => match ordered_groups(table.clone()) {
+            Ok(ordered) => Box::leak(Box::new(TagSet::compile(ordered.leak(), u64::MAX))),
+            Err(_) => active_tags(),
+        },
+        None => built_in_tags(),
     };
-    let generation = *count + 1;
-    let set: &'static TagSet =
-        Box::leak(Box::new(TagSet::compile(ordered.leak(), generation as u64)));
-    let _ = slot.set(set);
-    *count = generation;
-    ACTIVE.store(generation, Ordering::Release);
-    Ok(set)
+    let before = PENDING.with(|cell| cell.replace(Some(pending)));
+    let result = f();
+    PENDING.with(|cell| cell.set(before));
+    result
+}
+
+/// 命令解析看的标签：加载线程编译函数时是 [`with_pending_tags`] 给的那一份，别的时候就是
+/// [`active_tags`]。只有命令解析用它，游戏逻辑的热路径不多一次线程局部读。
+///
+/// The tags the command parser reads: the set from [`with_pending_tags`] while the loader
+/// thread compiles functions, [`active_tags`] otherwise. Only the command parser uses it,
+/// so hot game paths pay no thread-local read.
+pub fn parse_tags() -> &'static TagSet {
+    PENDING
+        .with(std::cell::Cell::get)
+        .unwrap_or_else(active_tags)
 }
 
 fn leak_group((registry, tags): (String, Vec<(String, Vec<i32>)>)) -> TagGroup {
@@ -281,6 +335,78 @@ fn leak_group((registry, tags): (String, Vec<(String, Vec<i32>)>)) -> TagGroup {
         registry: registry.leak(),
         tags: tags.leak(),
     }
+}
+
+/// 按标签算出来的一份缓存，跟着标签的代数走：每一代第一次用到时算一次，之后读它不加锁
+/// （一次原子读拿代数，再一次 `OnceLock` 读）。和标签本身一样，算过的每一代都泄漏成
+/// `&'static`（调用方拿着引用），只有真被读到的代才占内存。
+///
+/// A cache computed from tags that follows the tag generation: computed once per
+/// generation on first use, read without a lock afterwards (one atomic load for the
+/// generation, one `OnceLock` read). Like the tags themselves every computed generation
+/// is leaked into `&'static` (callers hold references); only generations actually read
+/// take memory.
+pub struct TagCache<T: 'static> {
+    built: [OnceLock<&'static T>; MAX_GENERATIONS + 1],
+}
+
+impl<T: Send + Sync + 'static> TagCache<T> {
+    pub const fn new() -> Self {
+        Self {
+            built: [const { OnceLock::new() }; MAX_GENERATIONS + 1],
+        }
+    }
+
+    /// 现在这一代标签下的值，没算过就用 `build` 算。
+    ///
+    /// The value under the tags in effect, computed with `build` if not yet.
+    pub fn get(&self, build: impl FnOnce() -> T) -> &'static T {
+        let generation = ACTIVE.load(Ordering::Acquire);
+        self.built[generation.min(MAX_GENERATIONS)].get_or_init(|| Box::leak(Box::new(build())))
+    }
+}
+
+impl<T: Send + Sync + 'static> Default for TagCache<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 现在生效的标签是第几代（0 是内置的）。按名字缓存解析结果的地方拿它判断要不要清缓存。
+///
+/// The generation of the tags in effect (0 is the built-in set). Caches of parse results
+/// by name compare it to decide whether to clear.
+pub fn active_generation() -> u64 {
+    ACTIVE.load(Ordering::Acquire) as u64
+}
+
+/// 内置标签整理成 [`install_tags`] 吃的表。
+///
+/// The built-in tags as a table [`install_tags`] accepts.
+pub fn built_in_table() -> TagTable {
+    tags::TAG_GROUPS
+        .iter()
+        .map(|group| {
+            let tags = group
+                .tags
+                .iter()
+                .map(|tag| (tag.name.to_owned(), tag.ids.to_vec()))
+                .collect();
+            (group.registry.to_owned(), tags)
+        })
+        .collect()
+}
+
+/// 给改进程里数据包状态（标签、战利品覆盖层、命令解析认得的谓词名）的测试用的锁：这些
+/// 都是整个进程一份，并行的测试拿着它装、复位，才不会换掉别的测试刚装上的那一份。
+///
+/// A lock for tests that change process-wide data pack state (tags, the loot overlay,
+/// the predicate names the command parser knows): each is one per process, and holding
+/// this while installing and resetting keeps parallel tests from swapping out each
+/// other's state.
+pub fn tag_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 /// 回到内置的标签（数据包不再覆盖任何标签时）。

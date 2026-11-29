@@ -18,12 +18,12 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, RwLock},
 };
 
 use serde_json::Value;
 
-use crate::LootFunction;
+use crate::{LootFunction, name_cache::NameCache};
 
 /// 一代数据包提供的原文：规范的 `命名空间:路径` → JSON 文本。每个名字取最上面那个包的
 /// 文件（官方 `listResources`）。
@@ -51,7 +51,7 @@ static ACTIVE: RwLock<Option<Arc<Overlay>>> = RwLock::new(None);
 /// 解析好的物品修饰器，按名字缓存；`None` 是解析不了的。
 ///
 /// Parsed item modifiers cached by name; `None` marks one that does not parse.
-static MODIFIERS: Mutex<Option<HashMap<String, Option<Arc<LootFunction>>>>> = Mutex::new(None);
+static MODIFIERS: NameCache<Option<Arc<LootFunction>>> = NameCache::new();
 
 fn active() -> Option<Arc<Overlay>> {
     ACTIVE
@@ -81,9 +81,7 @@ pub fn install(overlay: Overlay) -> bool {
     *slot = (!overlay.is_empty()).then(|| Arc::new(overlay));
     drop(slot);
     crate::table::clear_cache();
-    *MODIFIERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    MODIFIERS.clear();
     true
 }
 
@@ -124,17 +122,14 @@ pub(crate) fn predicate(name: &str) -> Option<String> {
 pub fn item_modifier(name: &str) -> Option<Arc<LootFunction>> {
     let overlay = active()?;
     let raw = overlay.item_modifiers.get(name)?;
-    let mut cache = MODIFIERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let cache = cache.get_or_insert_with(HashMap::new);
-    if let Some(known) = cache.get(name) {
-        return known.clone();
+    if let Some(known) = MODIFIERS.get(name) {
+        return known;
     }
+    let generation = mc_bamboo_data::active_generation();
     let parsed = serde_json::from_str::<Value>(raw)
         .ok()
         .and_then(|value| LootFunction::parse(&value).ok().map(Arc::new));
-    cache.insert(name.to_owned(), parsed.clone());
+    MODIFIERS.insert(generation, name, parsed.clone());
     parsed
 }
 

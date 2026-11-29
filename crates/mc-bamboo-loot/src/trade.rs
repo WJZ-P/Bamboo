@@ -10,7 +10,7 @@
 //! `mc-bamboo-game::loot_stacks::loot_stack` 的事，避免这个 crate 依赖协议层。
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use mc_bamboo_data::villager as data;
 use serde_json::Value;
@@ -19,6 +19,7 @@ use crate::condition::LootCondition;
 use crate::context::{LevelView, LootContext, LootParams, Position};
 use crate::function::LootFunction;
 use crate::json::{field, i32_value, object, opt_bool, opt_string, required};
+use crate::name_cache::NameCache;
 use crate::names::{Registry, item_id, item_name};
 use crate::number::{FloatProvider, IntProvider, parse_float_provider, parse_int_provider};
 use crate::random_sequence::RandomSequences;
@@ -284,29 +285,23 @@ impl TradeSet {
     }
 }
 
-fn trade_cache() -> &'static Mutex<BTreeMap<String, Arc<VillagerTrade>>> {
-    static CACHE: OnceLock<Mutex<BTreeMap<String, Arc<VillagerTrade>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
+/// 按名字缓存的交易；标签换代时自己作废（见 [`NameCache`]）。
+///
+/// Trades cached by name; void once the tags change (see [`NameCache`]).
+static TRADES: NameCache<Arc<VillagerTrade>> = NameCache::new();
 
 /// 按名字取一条解析好的交易。解析结果按名字缓存，数据包原文仍是唯一来源。
 pub fn trade(name: &str) -> Result<Arc<VillagerTrade>> {
-    if let Some(cached) = trade_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(name)
-    {
-        return Ok(Arc::clone(cached));
+    if let Some(cached) = TRADES.get(name) {
+        return Ok(cached);
     }
+    let generation = mc_bamboo_data::active_generation();
     let raw = data::trade(name)
         .ok_or_else(|| LootError::Invalid(format!("unknown villager trade `{name}`")))?;
     let value: Value = serde_json::from_str(raw)
         .map_err(|error| LootError::Invalid(format!("villager trade `{name}`: {error}")))?;
     let parsed = Arc::new(VillagerTrade::parse(&value)?);
-    trade_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(name.to_owned(), Arc::clone(&parsed));
+    TRADES.insert(generation, name, Arc::clone(&parsed));
     Ok(parsed)
 }
 

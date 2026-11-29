@@ -7,9 +7,8 @@
 //! 数据包里的表以 JSON 原样放在 `mc-bamboo-data`，第一次用到时解析并缓存。
 //! 缓存是进程级的，表只依赖静态数据，和世界种子无关。
 
-use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -19,6 +18,7 @@ use crate::context::{LootContext, LootParams};
 use crate::entry::ItemSink;
 use crate::function::{LootFunction, parse_modifier};
 use crate::json::{object, opt_array, opt_string};
+use crate::name_cache::NameCache;
 use crate::pool::LootPool;
 use crate::random_sequence::RandomSequences;
 use crate::stack::LootStack;
@@ -69,13 +69,10 @@ impl LootTable {
 
     /// 按注册表名字取表，解析结果按名字缓存。
     pub fn from_name(name: &str) -> Result<Arc<Self>> {
-        if let Some(table) = table_cache()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(name)
-        {
-            return Ok(Arc::clone(table));
+        if let Some(table) = TABLES.get(name) {
+            return Ok(table);
         }
+        let generation = mc_bamboo_data::active_generation();
         // 数据包的覆盖层优先，没有才是内置的表。
         // The data pack overlay first, the built-in table otherwise.
         let raw =
@@ -86,10 +83,7 @@ impl LootTable {
             LootError::Invalid(message) => LootError::Invalid(format!("{name}: {message}")),
             error => error,
         })?);
-        table_cache()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(name.to_owned(), Arc::clone(&table));
+        TABLES.insert(generation, name, Arc::clone(&table));
         Ok(table)
     }
 
@@ -262,16 +256,13 @@ impl LootTable {
 /// Clear the tables cached by name when the overlay changes (see
 /// [`crate::overlay::install`]).
 pub(crate) fn clear_cache() {
-    table_cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clear();
+    TABLES.clear();
 }
 
-fn table_cache() -> &'static Mutex<HashMap<String, Arc<LootTable>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Arc<LootTable>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
+/// 按名字缓存的表；标签换代时自己作废（见 [`NameCache`]）。
+///
+/// Tables cached by name; void once the tags change (see [`NameCache`]).
+static TABLES: NameCache<Arc<LootTable>> = NameCache::new();
 
 /// `LootTable.createStackSplitter`：数量小于最大堆叠数就原样输出，
 /// 否则按最大堆叠数切开，直到数量为 0。

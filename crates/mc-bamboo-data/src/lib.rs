@@ -38,7 +38,9 @@ pub use recipe::{
 };
 
 pub mod tag_set;
-pub use tag_set::{active_tags, built_in_tags, install_tags, reset_tags};
+pub use tag_set::{
+    TagCache, active_generation, active_tags, built_in_tags, install_tags, reset_tags,
+};
 
 pub use generated::{
     biomes::{BIOME_CLIMATES, BiomeClimate},

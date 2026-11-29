@@ -3,8 +3,6 @@
 //! 数字全部来自生成的数据包 JSON 和生成的注册表、标签，不在这里写死版本相关的表。
 //! JSON 只挑需要的几个整数字段和标签名，和 `grindstone.rs` 的做法一样。
 
-use std::sync::OnceLock;
-
 use mc_bamboo_data::{item_tag, loot, registries::SYNCED_REGISTRIES};
 
 const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
@@ -51,8 +49,11 @@ pub(super) fn in_table() -> &'static [i32] {
 
 /// 注册表 ID → 定义。下标越界时给一份全 0 的定义。
 pub(super) fn get(id: i32) -> Definition {
-    static TABLE: OnceLock<Vec<Definition>> = OnceLock::new();
-    let table = TABLE.get_or_init(build);
+    // 定义里的标签按现在这一代展开，标签换代（`/reload`）后重算。
+    // Tags in the definitions expand against the tags in effect and are recomputed after
+    // the tags change (`/reload`).
+    static TABLE: mc_bamboo_data::TagCache<Vec<Definition>> = mc_bamboo_data::TagCache::new();
+    let table = TABLE.get(build);
     usize::try_from(id)
         .ok()
         .and_then(|id| table.get(id))
@@ -234,5 +235,31 @@ mod tests {
         assert_eq!(enchantability(items::DIAMOND_SWORD), Some(10));
         assert_eq!(enchantability(items::BOOK), Some(1));
         assert_eq!(enchantability(items::STONE), None);
+    }
+
+    /// 附魔台和铁砧用的定义按现在的标签展开，`/reload` 改了标签以后跟着变。
+    ///
+    /// The definitions the enchanting table and the anvil use expand against the tags
+    /// in effect and follow a `/reload` that changes them.
+    #[test]
+    fn definitions_follow_a_tag_change() {
+        let _guard = mc_bamboo_data::tag_set::tag_test_lock();
+        let sharpness = mc_bamboo_loot::enchantment_id("minecraft:sharpness").expect("有锋利");
+        let bush = items::DEAD_BUSH;
+        assert!(!can_enchant(sharpness, bush));
+        let mut table = mc_bamboo_data::tag_set::built_in_table();
+        let (_, tags) = table
+            .iter_mut()
+            .find(|(registry, _)| registry == "minecraft:item")
+            .expect("有物品标签");
+        tags.iter_mut()
+            .find(|(name, _)| name == "minecraft:enchantable/sharp_weapon")
+            .expect("内置有这个标签")
+            .1
+            .push(bush);
+        mc_bamboo_data::install_tags(table).expect("内置标签都在原位");
+        assert!(can_enchant(sharpness, bush));
+        mc_bamboo_data::reset_tags();
+        assert!(!can_enchant(sharpness, bush));
     }
 }

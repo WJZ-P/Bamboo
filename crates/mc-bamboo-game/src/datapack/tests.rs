@@ -793,6 +793,7 @@ fn data_packs_override_tags_and_a_reload_recompiles_them() {
         tags::{self, block_tags},
     };
 
+    let _guard = mc_bamboo_data::tag_set::tag_test_lock();
     let blocks = registry_entry_ids("minecraft:block").expect("方块有名字表");
     let items = registry_entry_ids("minecraft:item").expect("物品有名字表");
     let bedrock = blocks["minecraft:bedrock"];
@@ -987,6 +988,41 @@ fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
     );
     assert!(overlay::item_modifier("test:three").is_none());
     overlay::install(overlay::Overlay::default());
+}
+
+/// 函数按新一代的标签编译：包里新加的方块标签在第一次加载时就能写进函数的 `if block`
+/// （官方先装好标签再编译函数）。以前加载线程按上一代编译，新标签在解析期报
+/// `arguments.block.tag.unknown`，整个函数加载不上。
+///
+/// Functions compile against the next generation's tags: a block tag the pack adds can
+/// appear in a function's `if block` on the very first load (the official server loads
+/// tags before it compiles functions). The loader used to compile against the previous
+/// generation, so the new tag failed to parse with `arguments.block.tag.unknown` and the
+/// whole function failed to load.
+#[test]
+fn functions_compile_against_the_tags_of_their_own_generation() {
+    let _guard = mc_bamboo_data::tag_set::tag_test_lock();
+    let packs = Packs::new("function-tags");
+    packs.pack("t");
+    packs.write(
+        "t/data/test/tags/block/solid.json",
+        r#"{"values": ["minecraft:glass"]}"#,
+    );
+    let y = flat::surface_y() + 3;
+    packs.write(
+        "t/data/test/function/probe.mcfunction",
+        &format!(
+            "execute if block 8 {y} 8 #test:solid run scoreboard players add #hit x 1
+"
+        ),
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
+    world.global.publish(&mut world.region);
+    world.run(&format!("setblock 8 {y} 8 minecraft:glass"));
+    world.run("function test:probe");
+    assert_eq!(world.score("#hit"), Some(1));
+    mc_bamboo_data::reset_tags();
 }
 
 /// 阶段 6 的分配计数测试：稳态下一刻的 `#tick` 不向分配器要内存。这里守的范围是执行器

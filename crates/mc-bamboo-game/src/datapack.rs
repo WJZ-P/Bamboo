@@ -195,9 +195,14 @@ impl Default for PackState {
 fn load(repository: &Repository, selected: &[String], permission: u8, id: u64) -> DataGeneration {
     let packs = selected.iter().filter_map(|pack| repository.pack(pack));
     let resources = ResourceManager::new(packs);
-    let functions = FunctionLibrary::load(&resources, permission);
     let tags = tag_overrides::build(&resources);
     let tables = table_overrides::build(&resources);
+    // 官方先装好标签再编译函数：函数里的 `#标签` 参数在编译时就按这一代解析。
+    // The official server loads the tags before it compiles functions: `#tag` arguments
+    // inside a function resolve against this generation at compile time.
+    let functions = mc_bamboo_data::tag_set::with_pending_tags(tags.as_ref(), || {
+        FunctionLibrary::load(&resources, permission)
+    });
     DataGeneration {
         id,
         functions,
