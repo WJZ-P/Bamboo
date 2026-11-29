@@ -275,3 +275,57 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
         })
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_protocol::text::{Color, Component};
+
+    use super::context_line;
+
+    fn here() -> Component {
+        Component::translate("command.context.here", [])
+            .color(Color::Red)
+            .italic()
+    }
+
+    /// 官方 `Commands.finishParsing`：一个空的灰色父组件带补全点击，省略号、已输入的那一截、
+    /// 剩下的红下划线部分和 `here` 依次是它的子组件；空字符串不追加
+    /// （`MutableComponent.append(String)`）。
+    ///
+    /// Official `Commands.finishParsing`: an empty grey parent with the suggest click
+    /// whose children are the ellipsis, the consumed slice, the red underlined rest and
+    /// `here`, in order; empty strings are not appended (`MutableComponent.append(String)`).
+    #[test]
+    fn the_context_line_has_the_official_structure() {
+        let parent = |input: &str| {
+            Component::text("")
+                .color(Color::Gray)
+                .suggest_command(&format!("/{input}"))
+        };
+        let rest = |text: &str| Component::text(text).color(Color::Red).underlined();
+        let long = "scoreboard players set #a x abc";
+        assert_eq!(
+            context_line(long, 28),
+            parent(long)
+                .extra(Component::text("..."))
+                .extra(Component::text(" set #a x "))
+                .extra(rest("abc"))
+                .extra(here())
+        );
+        assert_eq!(
+            context_line("foo bar", 4),
+            parent("foo bar")
+                .extra(Component::text("foo "))
+                .extra(rest("bar"))
+                .extra(here())
+        );
+        assert_eq!(
+            context_line("foo", 0),
+            parent("foo").extra(rest("foo")).extra(here())
+        );
+        assert_eq!(
+            context_line("foo", 3),
+            parent("foo").extra(Component::text("foo")).extra(here())
+        );
+    }
+}
