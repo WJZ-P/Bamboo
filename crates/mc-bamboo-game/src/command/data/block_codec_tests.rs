@@ -288,3 +288,35 @@ fn a_conditional_key_new_to_the_cell_survives_a_merge() {
         "{tag:?}"
     );
 }
+
+#[test]
+fn official_keys_carried_only_by_the_preserved_entry_survive_a_merge() {
+    // 这些官方键 Bamboo 的编解码不建模，存盘全靠原样保留的条目带着：可疑沙子的
+    // `item`、熔炉的 `CustomName`、唱片机的 `RecordItem`。官方 `loadAdditional` 都读。
+    // Bamboo's codec does not model these official keys and saves them only through the
+    // preserved entry; vanilla `loadAdditional` reads every one of them.
+    for (state, snbt, key) in [
+        (
+            blocks::SUSPICIOUS_SAND,
+            "{item:{id:\"minecraft:diamond\",count:1}}",
+            "item",
+        ),
+        (blocks::FURNACE, "{CustomName:\"Oven\"}", "CustomName"),
+        (
+            blocks::JUKEBOX,
+            "{RecordItem:{id:\"minecraft:music_disc_cat\",count:1}}",
+            "RecordItem",
+        ),
+    ] {
+        let (mut global, mut region, id) = world(state);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            &format!("data merge block 4 -60 6 {snbt}"),
+            None,
+        );
+        let tag = read(&global, &region);
+        assert!(field(&tag, key).is_some(), "{key} dropped: {tag:?}");
+    }
+}
