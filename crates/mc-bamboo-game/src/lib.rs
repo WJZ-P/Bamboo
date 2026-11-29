@@ -40,6 +40,7 @@ pub mod boat_facts;
 mod book;
 mod campfire;
 mod chat;
+mod chunk_assemble;
 mod chunk_broadcast;
 pub mod chunk_codec;
 mod chunk_encoding;
@@ -54,6 +55,7 @@ mod container_loot;
 mod debug_stick;
 pub mod diagnostics;
 mod director_host;
+mod director_thread;
 mod drops;
 mod durability;
 mod ender_pearl;
@@ -204,9 +206,9 @@ pub use player_move::{
 };
 pub use secure_chat::ServiceProfileKeys;
 pub use world::{
-    MAX_CHUNK_WORKER_THREADS, MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS, MAX_MAIL_BUDGET,
-    MAX_MOB_DISTANCE, MAX_MOB_WAKEUPS_SCALE, MAX_PATHFINDING_BUDGET, MAX_VILLAGER_BRAIN_INTERVAL,
-    World, WorldConfig,
+    DirectorMode, MAX_CHUNK_WORKER_THREADS, MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS,
+    MAX_MAIL_BUDGET, MAX_MOB_DISTANCE, MAX_MOB_WAKEUPS_SCALE, MAX_PATHFINDING_BUDGET,
+    MAX_VILLAGER_BRAIN_INTERVAL, World, WorldConfig,
 };
 pub use world_options::WorldGenConfig;
 pub use world_state::Difficulty;

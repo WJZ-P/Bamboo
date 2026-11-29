@@ -30,7 +30,7 @@ use mc_bamboo_protocol::packet::play::GameMode;
 use toml::{Table, Value};
 use tracing::{info, warn};
 
-use crate::{ForwardingMode, ServerConfig};
+use crate::{DirectorMode, ForwardingMode, ServerConfig};
 
 /// 官方配置文件的文件名。
 pub const PROPERTIES_FILE: &str = "server.properties";
@@ -190,6 +190,7 @@ const BAMBOO_KEYS: &[&str] = &[
     "villager_sleep_brain_interval",
     "redstone_cache",
     "chunk_worker_threads",
+    "director_mode",
     "worldgen_terrain_cache_mb",
     "worldgen_feature_cache_mb",
     "worldgen_cache_idle_seconds",
@@ -247,6 +248,11 @@ pub struct BambooConfig {
     pub redstone_cache: bool,
     /// 区块计算池的线程数。0 = 内联执行器（默认）；≥ 1 = 常驻后台线程。
     pub chunk_worker_threads: usize,
+    /// Director 的推进方式：`thread`（缺省；没有计算池时按 `tick`）或 `tick`（留作排查）。
+    ///
+    /// How the Director advances: `thread` (default; runs as `tick` without a
+    /// compute pool) or `tick` (kept for diagnosis).
+    pub director_mode: DirectorMode,
     /// 世界生成缓存：地形缓存上限、地物缓存上限（MiB）和空闲释放秒数。
     /// 只影响内存和速度，不影响生成结果。
     ///
@@ -332,6 +338,7 @@ impl Default for BambooConfig {
             villager_sleep_brain_interval: defaults.villager_sleep_brain_interval,
             redstone_cache: defaults.redstone_cache,
             chunk_worker_threads: defaults.chunk_worker_threads,
+            director_mode: defaults.director_mode,
             worldgen_cache: defaults.worldgen_cache,
             spawn_per_player_cap: defaults.spawn_per_player_cap,
             deliveries_per_tick: defaults.mail_budget.deliveries,
@@ -430,9 +437,15 @@ impl BambooConfig {
                 "# 红石缓存（实验）：结果和官方逐位一致，打开后对大型红石电路有效。默认 false。\n",
                 "redstone_cache = {}\n",
                 "\n",
-                "# 区块计算池的线程数：0 = 解析、生成、序列化在世界线程上做（默认）；\n",
-                "# >= 1 = 交给这么多条常驻后台线程。区块内容一样，只有到达的时刻可能不同。\n",
+                "# 区块计算池的线程数：0（默认）= 自动：真实地形的世界用逻辑核数的一半（夹在 2 到 8），\n",
+                "# 超平坦世界在世界线程上内联做；>= 1 = 交给这么多条常驻后台线程。\n",
+                "# 区块内容一样，只有到达的时刻可能不同。\n",
                 "chunk_worker_threads = {}\n",
+                "\n",
+                "# Director 的推进方式：\"thread\"（默认）= 另起一条 Director 线程在刻与刻之间继续派活，\n",
+                "# 并把区块的完工组装放进计算池（要有计算池，没有时按 tick）；\"tick\" = 只在世界线程上\n",
+                "# 按整刻推进，留作排查问题用。区块内容一样，只有到达的时刻不同。\n",
+                "director_mode = \"{}\"\n",
                 "\n",
                 "# 世界生成缓存（只影响内存和速度，不影响生成结果）。\n",
                 "# 地形缓存上限，单位 MiB，默认 128（0 到 4096；0 = 不缓存）。\n",
@@ -499,6 +512,7 @@ impl BambooConfig {
             self.villager_sleep_brain_interval,
             self.redstone_cache,
             self.chunk_worker_threads,
+            self.director_mode.name(),
             self.worldgen_cache.terrain_mb,
             self.worldgen_cache.feature_mb,
             self.worldgen_cache.idle_seconds,
@@ -529,6 +543,14 @@ impl BambooConfig {
                 warn!(%other, file = %file.display(), key = "forwarding", used = "off", "invalid Bamboo config value, using default");
                 ForwardingMode::Off
             }
+        };
+        let director_default = defaults.director_mode.name();
+        let director_mode = {
+            let value = string(table, "director_mode", file, director_default);
+            DirectorMode::parse(&value).unwrap_or_else(|| {
+                warn!(other = %value, file = %file.display(), key = "director_mode", used = director_default, "invalid Bamboo config value, using default");
+                defaults.director_mode
+            })
         };
         Self {
             pre_play_timeout: seconds("pre_play_timeout_seconds", defaults.pre_play_timeout),
@@ -634,6 +656,7 @@ impl BambooConfig {
                 0,
                 MAX_CHUNK_WORKER_THREADS,
             ),
+            director_mode,
             worldgen_cache: worldgen_cache_from_table(table, file, defaults.worldgen_cache),
             spawn_per_player_cap: boolean(
                 table,
@@ -1323,6 +1346,7 @@ impl ConfigFiles {
             properties: defaults.properties,
             enable_status: defaults.enable_status,
             properties_directory: None,
+            director_mode: self.bamboo.director_mode,
         };
         self.official.apply_to(&mut config, directory);
         config
@@ -1361,6 +1385,7 @@ impl ConfigFiles {
         bamboo.villager_sleep_brain_interval = config.villager_sleep_brain_interval;
         bamboo.redstone_cache = config.redstone_cache;
         bamboo.chunk_worker_threads = config.chunk_worker_threads;
+        bamboo.director_mode = config.director_mode;
         bamboo.worldgen_cache = config.worldgen_cache;
         bamboo.spawn_per_player_cap = config.spawn_per_player_cap;
         bamboo.deliveries_per_tick = config.mail_budget.deliveries;
@@ -1626,6 +1651,12 @@ impl ConfigFiles {
         }
         if !self.bamboo.forwarding_secret.is_empty() {
             out.push("forwarding_secret=已设置".to_owned());
+        }
+        if self.bamboo.director_mode != defaults.bamboo.director_mode {
+            out.push(format!(
+                "director_mode={}",
+                self.bamboo.director_mode.name()
+            ));
         }
         if self.bamboo.log_level != defaults.bamboo.log_level {
             out.push(format!("log_level={}", self.bamboo.log_level));
@@ -1927,6 +1958,7 @@ mod tests {
         files.bamboo.mob_pathfinding_fail_cooldown = true;
         files.bamboo.forwarding = ForwardingMode::Modern;
         files.bamboo.forwarding_secret = "s\"ec\\ret".to_owned();
+        files.bamboo.director_mode = DirectorMode::Tick;
         files.bamboo.deliveries_per_tick = 0;
         files.bamboo.island_threads = 0;
         write(dir.path(), &files).unwrap();
@@ -1979,7 +2011,7 @@ mod tests {
         let dir = Temp::new();
         fs::write(
             dir.path().join(BAMBOO_FILE),
-            "entity_threads = -1\nmax_entity_collisions = -3\nmob_throttle_distance = -9\nmob_sleep_distance = \"far\"\nmob_wakeups_scale = 99\nmob_pathfinding_phase = \"yes\"\nmob_pathfinding_budget = -1\nmob_pathfinding_fail_cooldown = 3\ndeliveries_per_tick = \"many\"\nkeep_alive_seconds = 99\nforwarding = \"other\"\nreclaims_per_tick = 16\nisland_threads = -2\nislands = \"false\"\n",
+            "entity_threads = -1\nmax_entity_collisions = -3\nmob_throttle_distance = -9\nmob_sleep_distance = \"far\"\nmob_wakeups_scale = 99\nmob_pathfinding_phase = \"yes\"\nmob_pathfinding_budget = -1\nmob_pathfinding_fail_cooldown = 3\ndeliveries_per_tick = \"many\"\nkeep_alive_seconds = 99\nforwarding = \"other\"\ndirector_mode = \"subtick\"\nreclaims_per_tick = 16\nisland_threads = -2\nislands = \"false\"\n",
         )
         .unwrap();
         let loaded = read(dir.path()).unwrap();
@@ -1994,6 +2026,11 @@ mod tests {
         assert_eq!(loaded.bamboo.deliveries_per_tick, 64);
         assert_eq!(loaded.bamboo.keep_alive_interval, Duration::from_secs(15));
         assert_eq!(loaded.bamboo.forwarding, ForwardingMode::Off);
+        assert_eq!(
+            loaded.bamboo.director_mode,
+            DirectorMode::Thread,
+            "坏的取值回落到缺省的 thread"
+        );
         assert_eq!(loaded.bamboo.reclaims_per_tick, 16);
         assert_eq!(loaded.bamboo.island_threads, recommended_island_threads());
         assert!(loaded.bamboo.islands, "坏的多岛值回落到缺省的开");

@@ -149,7 +149,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 下一刻开头经信箱收回、按距离排序交付；没接世界目录（测试、对拍、压测）仍是当刻同步走
 超平坦模板，停放表命中的写盘途中盒子也是同步快路径。NBT 解析 / 序列化默认在世界线程
 由 `InlineCodec` 内联做，`bamboo.toml` 里 `chunk_worker_threads ≥ 1` 时交给常驻计算池
-（`Decode` / 每个 `Generate` 阶段 / `Save`），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
+（`Decode` / 每个 `Generate` 阶段 / `Save`；`director_mode = thread`（开计算池时的缺省）还会把
+`Assemble` 的完工组装与生成期刷怪移进池子），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
 一次全量（只写改过的），`ChunkMap.saveChunksEagerly` 每刻最多给 20 个改过的区块
 拍快照交给 IO 线程，单区块 10 秒（200 刻）冷却；卸载的快照另走一条有上限的匀速队列。
 「改过没有」用改动标记：方块和光照用 `ChunkStore` 的版本号，上层内容（容器、物品
@@ -259,6 +260,48 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 （2026-11-14 按实现更新：`docs/m3-storage.md` 第 14 节 `外置区块和非 full 的 ProtoChunk`、
 `crates/mc-bamboo-game/src/region/content_snapshot.rs`、`crates/mc-bamboo-game/src/region/column.rs`
 的 `encode_loaded_column`；合并提交 `7e23929`、`be36ac3`、`1828b8c`）
+
+（2026-11-28 更新：完工组装 `Task::Assemble` 的计算体抽成纯函数 `chunk_assemble::assemble`，
+内联执行器和计算池共用；新增缺省关闭的 `WorldConfig::assemble_in_pool`（`mc-bamboo-server`
+固定 `false`，不进 `bamboo.toml`），开着且有计算池时把组装与生成期刷怪移出世界线程。
+**已知限制**：① 开关关着时行为、盘上字节、协议逐字节不变；开着时区块内容与线程数 /
+回执到达时刻无关（种子 2026、25 柱、{关,开} × {1,8 线程} × {reply,paced} 的方块 / 光照 /
+实体导出逐字节相同，SHA256 与 §34.5 一致），但交付落在哪一刻仍取决于调度。② `SPAWN_MOBS`
+规则在**派发**那一刻读取并随任务带走，切换规则的瞬间可能比「组装那一刻读」早一次池往返，
+刷怪概率不变。③ 刻节奏下组装多一次要等刻边界的往返，纯 `paced` 吞吐实测由 21.86 降到
+18.61 块/秒（−14.9%），这是开关缺省关的原因；世界线程做事时间明显下降。④ 取消 / `Forgot` /
+读盘续跑三分支的边界：取消时原盒子随回执带回，其余输入要么能从盘上重读、要么能纯函数
+重算；`disk_upper_bytes` 经停放表（而非盘上）重读的路径在 `cb-d-thread` 里**已修**
+（`Task::Read` 命中 `parking` 且 `status != Full` 时用 `encode_column` 把停放盒子重新打包
+传给 `restore_decoded_stage`，方块实体 / 计划刻 / 实体在完工组装时装回），并有「取消的
+组装 / 生成的盒子续跑后仍带方块实体」测试；详见 `docs/performance-optimizations.md`
+§35 / §36 与本分支汇报的疑点清单。）
+
+（2026-11-28 更新，下两段写的是 D1 / D2 各自分支上的开关名；集成后 `assemble_in_pool` 和
+`director_thread` 合成了一个 `director_mode = thread`，见「已知限制」里 `director_mode` 一条。）
+
+（2026-11-28 更新：D2 新增缺省关闭的 `WorldConfig::director_thread`（`mc-bamboo-server`
+固定 `false`，不进 `bamboo.toml`）。开着且有计算池时起一条 Director 线程，世界线程在自己
+用不到宿主的窗口里把 `Box<DirectorHost>` 与占位宿主交换指针借出，Director 线程收 IO /
+计算池回执、续派流水线，面向岛 / 分区器的产出记进外发簿，世界线程的 `poll_io` /
+`tickets` / `tick` / `accept_replies` / `shutdown` / `lose_chunks` 入口按序重放；开关开着时
+强制 `assemble_in_pool`。**已知限制**：① 开关关着时不起线程、不建外发簿、池 / IO 不装
+唤醒句柄，行为与盘上字节都不变；开着时种子 2026 的 {关,开} × {1,8 线程} × {reply,paced}
+方块 / 光照 / 实体导出逐字节相同（SHA256 与 §34.5 一致），交付落在哪一刻仍取决于调度。
+② `World::run` 只在 `wait_until` 前后各加一行借出 / 收回，分离 / 混合驱动的等岛窗口加了
+借出，混合驱动 `catch_up` 第一版不借；没有改默认节拍或 tick 顺序。③ 收回等待 p99 两轮
+结论相反、必须并列看：重负载轮（Idle 优先级、别的队员在跑）中位 4–5 ms、单轮最差 73 ms，
+**未达到**设计稿第 4 节「p99 < 1 ms」目标；较空闲机器上同一份代码重跑 p99 224–256 µs、
+达标（两轮代码相同、差异来自机器负载，见 §36.6），不宣称在所有生产负载下达标。④ 评审后
+补了「多岛 + 分离 / 混合驱动 + Director 线程开 / 关」的收尾逐字节对照与不变量测试、乱序
+压力（`BAMBOO_POOL_DELAY_SEED` 按 `TaskId` 注入 0–3 ms，3 个种子导出逐字节相同）和背压
+上限触达测试，并修了「panic 后再借出卡死世界线程」与「多岛线程窗口跑分区器」两处必修；
+续作二又修了「W2 借出窗口里判死跑在占位宿主上」（`bury` 开头先 `recall_director()`
+收回真宿主，附复现测试），把占位检查从 `debug_assert!` 改成正式构建也生效的 `assert!`
+并扩到全部 `pub(crate)` 入口；但 W2 混合驱动与岛判死 / 拆合的专门逐刻交错对照仍缺，
+请复核。⑤ 仍是基准 / 实验开关，
+未合入生产配置；没有联机、生产节拍、长局的对照。逐字节、性能表与完整疑点见
+`docs/performance-optimizations.md` §36 与本分支汇报。）
 
 ### 岛与世界生成运行时的已知限制（分支 `cb-crash`）
 
@@ -902,7 +945,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   随机种子（`level-seed` 为空）用 `nanoTime ^ uniquifier` 近似官方 `RandomSupport`，进程内固定，
   只和官方「空种子 = 随机」的语义一致、不逐位比较。`normal` 世界的飞行压测已实跑：生成
   不占世界线程（`tick_total` p50 0.12–1.18 ms），但默认 4 线程在 6 个飞行玩家下会积压
-  区块（backlog 峰值 436、区块延迟数秒）；计算池默认仍取核数一半夹在 1..=4（不盲目调高，
+  区块（backlog 峰值 436、区块延迟数秒）；计算池默认当时取核数一半夹在 1..=4（2026-11-28 起是 2..=8）（不盲目调高，
   内存吃紧），部署可显式加大，换上真实地物/结构后要重量，见 `docs/worldgen.md`。
   下界和末地、非空 `BlendingData` 也没做；`Beardifier` 的非空密度路径已移植并逐位对拍（见下面 Beardifier 一条），
   `structure_starts` / `structure_references` 由 `terrain` 和 `feature` 阶段按纯函数重算，
@@ -926,6 +969,36 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   的组装、交付、调度与等待，并对比计算池在回执驱动与 50 ms 节拍下的占用。量法、共享机器的
   三轮数据和优化优先级见 [S0 世界线程实测](docs/performance-optimizations.md#32-s0-世界线程实测区分做事空队列与-50-ms-派活节奏2026-11-27)。
   只量单岛齐步、无网络/存档负载；默认构建不含插桩，也没改游戏行为。
+- **区块流水线 S4 调度粒度（原型，已删除，2026-11-28）**：改法 A 的原型（整刻之间的空闲窗口里
+  收计算回执并续派下一波依赖任务）量完之后**已经从代码里删掉**（用户 2026-11-28 决定），
+  数字留在 [§34](docs/performance-optimizations.md#34-s4-调度粒度设计2026-11-28分支-cx-s4)
+  和 [§37](docs/performance-optimizations.md#37-d0-真实刻负载下的区块生成基准2026-11-28分支-cb-d-loadbench)
+  里，只作为和 Director 线程的对照：合成负载下空载吞吐 2.3–2.6×，但开刻晚到 p95 12–14 ms，
+  35 ms 负载下超期刻比基线还多。S0 的测量脚手架（`--s0 reply|paced`、`--paced-load-us`、
+  `--dump-entities`）和真实负载基准（`genload-*` 场景、`run-genload.sh`）都还在。
+- **Director 的推进方式 `director_mode = thread | tick`（服务端缺省 `thread`，2026-11-29 起）**：
+  `WorldConfig::director_mode` 是 D 方案唯一的开关，`bamboo.toml` 的 `director_mode`、
+  `bamboo-loadtest serve --director-mode`（这个基准参数缺省仍是 `tick`）和
+  `director_pipeline_bench --director-thread` 都能设。用户决定「开计算池时缺省 `thread`」；
+  §38.4 那次「岛的一刻 1–2 秒」随 cb-crash 的修复消失，重测见
+  [§39](docs/performance-optimizations.md#39-缺省改成-thread重测与对照2026-11-29分支-cb-d-integrate)。
+  `tick` 留作排查（怀疑区块加载 / 卸载的问题和 Director 线程有关时改成它对比），行为和字节与没有这个开关时相同，
+  不起线程。`thread` 起一条 Director 线程（世界线程用不到宿主的窗口里由它收回执、续派，
+  世界线程收回时按序重放外发簿），同时把完工组装派进计算池；没有计算池
+  （`chunk_worker_threads = 0`）时当作 `tick`。逐字节对照、合成负载和真实负载（`genload`）
+  下 `thread` 对 `tick` 的两张表见
+  [§38](docs/performance-optimizations.md#38-d-方案集成director_mode--tick--thread2026-11-28分支-cb-d-integrate)。
+  **已知限制**：① `thread` 下区块内容与线程数、回执到达时刻无关（导出逐字节相同），但区块
+  交付落在哪一刻取决于调度，和 `tick` 不逐刻相同。② 世界线程收回宿主要等 Director 线程放下
+  手里那一小批（最多 8 条回执），机器过载时这段等待会到毫秒级，数字见 §38、§39。③ 混合驱动的
+  `catch_up` 段不借出宿主（第一版）。④ `SPAWN_MOBS` 规则在组装任务**派发**那一刻读取并随
+  任务带走，规则切换的瞬间可能比 `tick` 早一次池往返，刷怪概率不变。⑤ D3（`features` 写
+  范围互斥）和 D4（派岛前不等 Director 处理完本刻的票）没做，D4 是合并之后的下一步。⑥ 计算池的
+  缺省线程数（`chunk_worker_threads = 0`、真实地形的世界）从「核数一半夹在 1..=4」改成
+  「夹在 2..=8」（用户 2026-11-28 决定），内存占用随之上升，区块内容不变。⑦ 真实负载下
+  `thread` 每秒交付的区块更多，同一段时间里加载着的区块和实体也更多，所以在区块跟不上玩家的
+  场景里每刻的耗时比 `tick` 高（§39 的数字和站立对照）；这是多模拟了玩家附近本该加载的区块，
+  不是 Director 线程本身的开销。
 - **内存构成实测与结构模板压缩**（`op-memprof`，2026-11-21）：新增堆分析器
   `tools/mc-bamboo-memprof` —— 记账全局分配器按调用栈统计还活着的字节，再按归属汇总，
   另读 Windows 进程工作集、私有提交、堆与地址空间、线程栈；`run.sh` 固定种子 20261121、
