@@ -74,6 +74,8 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 读配置文件启动时这些键一律生效，所以**命令行版和桌面版新开的服务器默认是生存模式**
 （官方默认），不再是创造模式；想要创造模式就写 `gamemode=creative`。
 `tools/probe.sh` 和 `tools/mc-bamboo-memprof/run.sh` 写的 `server.properties` 已经带上这一行。
+出生点保护同理默认半径 16、对不在 OP 名单里的玩家生效；探针里的旁观者不是 OP，要在出生点
+右键工作台，所以 `tools/probe.sh` 另外写了 `spawn-protection=0`（原版用同样的配置也会挡住它）。
 `ServerConfig::default()`（嵌入用法）不读这些键：难度 EASY、默认创造模式、没有出生点保护、
 `allow-flight` 关、不写回文件。
 

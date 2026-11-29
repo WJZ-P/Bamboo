@@ -128,6 +128,13 @@ JSON
 # 探针也是按创造模式校准的，而 `gamemode` 的官方缺省是生存，所以显式写 creative。
 # The probe is also calibrated for creative mode while the official `gamemode`
 # default is survival, so pin creative here.
+# 出生点保护的官方缺省半径是 16。旁观者那一段用的「Spectator」不在 ops.json 里，原版
+# `DedicatedServer.isUnderSpawnProtection` 会挡住它在出生点右键工作台（只发
+# `build.spawn_protection`），探针是按没有出生点保护校准的，所以写 0。
+# Spawn protection defaults to a radius of 16. The spectator section's "Spectator" is not in
+# ops.json, so vanilla `DedicatedServer.isUnderSpawnProtection` would refuse its right click
+# on the crafting table at spawn (only `build.spawn_protection`). The probe is calibrated
+# without spawn protection, so pin 0.
 cat > "$TMP/server.properties" <<'PROPS'
 online-mode=false
 motd=A Bamboo Server
@@ -140,6 +147,7 @@ level-type=minecraft:flat
 level-seed=0
 generate-structures=false
 gamemode=creative
+spawn-protection=0
 PROPS
 
 (cd "$TREE" && cargo build -q --bin bamboo) || exit 1
