@@ -16,14 +16,17 @@ use std::{
 };
 
 use mc_bamboo_game::{
-    DEFAULT_ISLAND_DEAD_SECONDS, DEFAULT_ISLANDS, ISLAND_DEAD_SECONDS_ENV, ISLAND_THREADS_ENV,
-    ISLANDS_ENV, MAX_CHUNK_WORKER_THREADS, MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS,
-    MAX_ISLAND_DEAD_SECONDS, MAX_ISLAND_THREADS, MAX_MAIL_BUDGET, MAX_MOB_DISTANCE,
-    MAX_MOB_WAKEUPS_SCALE, MAX_PATHFINDING_BUDGET, MAX_VILLAGER_BRAIN_INTERVAL,
+    DEFAULT_ISLAND_DEAD_SECONDS, DEFAULT_ISLANDS, Difficulty, ISLAND_DEAD_SECONDS_ENV,
+    ISLAND_THREADS_ENV, ISLANDS_ENV, MAX_CHUNK_WORKER_THREADS, MAX_ENTITY_COLLISIONS,
+    MAX_ENTITY_THREADS, MAX_ISLAND_DEAD_SECONDS, MAX_ISLAND_THREADS, MAX_MAIL_BUDGET,
+    MAX_MOB_DISTANCE, MAX_MOB_WAKEUPS_SCALE, MAX_PATHFINDING_BUDGET, MAX_VILLAGER_BRAIN_INTERVAL,
     MIN_ISLAND_DEAD_SECONDS, MailBudget, island_dead_seconds_from_env, island_threads_from_env,
-    islands_from_env, recommended_island_threads, world_options::WorldGenConfig,
+    islands_from_env, recommended_island_threads,
+    server_properties::{self, ServerProperties},
+    world_options::WorldGenConfig,
     worldgen_cache::WorldgenCacheSettings,
 };
+use mc_bamboo_protocol::packet::play::GameMode;
 use toml::{Table, Value};
 use tracing::{info, warn};
 
@@ -131,6 +134,37 @@ const IMPLEMENTED: &[&str] = &[
     "level-type",
     "generator-settings",
     "generate-structures",
+    "difficulty",
+    "gamemode",
+    "force-gamemode",
+    "hardcore",
+    "spawn-protection",
+    "allow-flight",
+    "player-idle-timeout",
+    "enforce-whitelist",
+    "op-permission-level",
+    "enable-status",
+    "chat-spam-threshold-seconds",
+    "command-spam-threshold-seconds",
+];
+
+/// 启动日志里按写回原文比较默认值的官方键（见 [`ConfigFiles::non_defaults`]）。
+///
+/// Official keys whose non-default report compares the written text (see
+/// [`ConfigFiles::non_defaults`]).
+const LATE_OFFICIAL_KEYS: &[&str] = &[
+    "difficulty",
+    "gamemode",
+    "force-gamemode",
+    "hardcore",
+    "spawn-protection",
+    "allow-flight",
+    "player-idle-timeout",
+    "enforce-whitelist",
+    "op-permission-level",
+    "enable-status",
+    "chat-spam-threshold-seconds",
+    "command-spam-threshold-seconds",
 ];
 
 /// `bamboo.toml` 里的全部键。
@@ -787,6 +821,55 @@ pub struct OfficialConfig {
     ///
     /// Controls structure generation and placement in new chunks (noise and flat).
     pub generate_structures: bool,
+    /// `difficulty`：每次启动都盖过存档里的难度（官方 `forceDifficulty`）。
+    ///
+    /// `difficulty`: overrides the saved difficulty on every start (official `forceDifficulty`).
+    pub difficulty: Difficulty,
+    /// `gamemode`：默认游戏模式，每次启动都盖过存档里的。
+    ///
+    /// `gamemode`: the default game mode; overrides the saved one on every start.
+    pub game_mode: GameMode,
+    /// `force-gamemode`：进服时一律用默认游戏模式。
+    ///
+    /// `force-gamemode`: joining players always get the default game mode.
+    pub force_game_mode: bool,
+    /// `hardcore`：只对全新世界生效。
+    ///
+    /// `hardcore`: only applies to a brand-new world.
+    pub hardcore: bool,
+    /// `spawn-protection`：出生点保护半径，小于等于 0 关闭。
+    ///
+    /// `spawn-protection`: the protected radius around the spawn; 0 or less is off.
+    pub spawn_protection: i32,
+    /// `allow-flight`：不踢悬空太久的玩家。
+    ///
+    /// `allow-flight`: do not kick players that float for too long.
+    pub allow_flight: bool,
+    /// `player-idle-timeout`：挂机踢出的分钟数，0 关闭。`/setidletimeout` 会写回这一项。
+    ///
+    /// `player-idle-timeout`: minutes before an idle kick, 0 is off. `/setidletimeout`
+    /// writes it back.
+    pub player_idle_timeout: i32,
+    /// `enforce-whitelist`：白名单变动后踢掉不在名单上的在线玩家。
+    ///
+    /// `enforce-whitelist`: kick online players that are no longer whitelisted.
+    pub enforce_whitelist: bool,
+    /// `op-permission-level`：`/op` 给的权限等级，0 到 4。
+    ///
+    /// `op-permission-level`: the level granted by `/op`, 0 to 4.
+    pub op_permission_level: u8,
+    /// `enable-status`：关掉后不回应服务器列表请求。
+    ///
+    /// `enable-status`: when off, server list requests get no reply.
+    pub enable_status: bool,
+    /// `chat-spam-threshold-seconds`：聊天刷屏阈值的秒数。
+    ///
+    /// `chat-spam-threshold-seconds`: the chat spam threshold in seconds.
+    pub chat_spam_threshold_seconds: i32,
+    /// `command-spam-threshold-seconds`：命令刷屏阈值的秒数。
+    ///
+    /// `command-spam-threshold-seconds`: the command spam threshold in seconds.
+    pub command_spam_threshold_seconds: i32,
     /// 未实现或未知的键，按读入顺序保存原文，写回时原样输出。
     passthrough: Vec<(String, String)>,
 }
@@ -819,6 +902,20 @@ impl Default for OfficialConfig {
             level_type: get("level-type").to_owned(),
             generator_settings: get("generator-settings").to_owned(),
             generate_structures: parse_bool(get("generate-structures")),
+            difficulty: DEFAULT_DIFFICULTY,
+            game_mode: GameMode::Survival,
+            force_game_mode: parse_bool(get("force-gamemode")),
+            hardcore: parse_bool(get("hardcore")),
+            spawn_protection: get("spawn-protection").parse().unwrap_or(16),
+            allow_flight: parse_bool(get("allow-flight")),
+            player_idle_timeout: get("player-idle-timeout").parse().unwrap_or(0),
+            enforce_whitelist: parse_bool(get("enforce-whitelist")),
+            op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
+            enable_status: parse_bool(get("enable-status")),
+            chat_spam_threshold_seconds: get("chat-spam-threshold-seconds").parse().unwrap_or(10),
+            command_spam_threshold_seconds: get("command-spam-threshold-seconds")
+                .parse()
+                .unwrap_or(10),
             passthrough,
         }
     }
@@ -856,6 +953,18 @@ impl OfficialConfig {
                 "level-type" => self.level_type.clone(),
                 "generator-settings" => self.generator_settings.clone(),
                 "generate-structures" => self.generate_structures.to_string(),
+                "difficulty" => server_properties::difficulty_name(self.difficulty).to_owned(),
+                "gamemode" => server_properties::game_mode_name(self.game_mode).to_owned(),
+                "force-gamemode" => self.force_game_mode.to_string(),
+                "hardcore" => self.hardcore.to_string(),
+                "spawn-protection" => self.spawn_protection.to_string(),
+                "allow-flight" => self.allow_flight.to_string(),
+                "player-idle-timeout" => self.player_idle_timeout.to_string(),
+                "enforce-whitelist" => self.enforce_whitelist.to_string(),
+                "op-permission-level" => self.op_permission_level.to_string(),
+                "enable-status" => self.enable_status.to_string(),
+                "chat-spam-threshold-seconds" => self.chat_spam_threshold_seconds.to_string(),
+                "command-spam-threshold-seconds" => self.command_spam_threshold_seconds.to_string(),
                 _ => continue,
             };
             out.push(((*key).to_owned(), value));
@@ -908,6 +1017,32 @@ impl OfficialConfig {
                 "level-type" => config.level_type = value,
                 "generator-settings" => config.generator_settings = value,
                 "generate-structures" => config.generate_structures = parse_bool(&value),
+                "difficulty" => config.difficulty = parse_difficulty(&value, file),
+                // 官方 `GameType.byName(name)` 不认识的名字就是生存模式，不算坏值。
+                // Official `GameType.byName(name)` maps an unknown name to survival.
+                "gamemode" => config.game_mode = server_properties::parse_game_mode(&value),
+                "force-gamemode" => config.force_game_mode = parse_bool(&value),
+                "hardcore" => config.hardcore = parse_bool(&value),
+                "spawn-protection" => {
+                    config.spawn_protection = parse_i32(&value, "spawn-protection", file, 16);
+                }
+                "allow-flight" => config.allow_flight = parse_bool(&value),
+                "player-idle-timeout" => {
+                    config.player_idle_timeout = parse_i32(&value, "player-idle-timeout", file, 0);
+                }
+                "enforce-whitelist" => config.enforce_whitelist = parse_bool(&value),
+                "op-permission-level" => {
+                    config.op_permission_level = parse_permission_level(&value, file);
+                }
+                "enable-status" => config.enable_status = parse_bool(&value),
+                "chat-spam-threshold-seconds" => {
+                    config.chat_spam_threshold_seconds =
+                        parse_i32(&value, "chat-spam-threshold-seconds", file, 10);
+                }
+                "command-spam-threshold-seconds" => {
+                    config.command_spam_threshold_seconds =
+                        parse_i32(&value, "command-spam-threshold-seconds", file, 10);
+                }
                 _ => unreachable!("IMPLEMENTED 和 match 必须同步"),
             }
         }
@@ -920,6 +1055,85 @@ impl OfficialConfig {
         config.passthrough = passthrough;
         config
     }
+}
+
+impl OfficialConfig {
+    /// 世界线程读的那几项，照官方的语义组装。
+    ///
+    /// The entries the world thread reads, assembled with the official semantics.
+    pub fn game_properties(&self) -> ServerProperties {
+        ServerProperties {
+            difficulty: Some(self.difficulty),
+            game_mode: Some(self.game_mode),
+            force_game_mode: self.force_game_mode,
+            hardcore: self.hardcore,
+            spawn_protection: self.spawn_protection,
+            allow_flight: self.allow_flight,
+            player_idle_timeout: self.player_idle_timeout,
+            enforce_whitelist: self.enforce_whitelist,
+            op_permission_level: self.op_permission_level,
+            chat_spam_threshold_seconds: self.chat_spam_threshold_seconds,
+            command_spam_threshold_seconds: self.command_spam_threshold_seconds,
+        }
+    }
+
+    /// 把不经过界面的官方项填进 [`ServerConfig`]。命令行版在
+    /// [`ConfigFiles::to_server_config`] 里调，桌面版在起服前调，两边读同一份文件。
+    /// `directory` 是 `server.properties` 所在的目录，命令改了能写回的项时写回这里。
+    ///
+    /// Fill the official entries that have no UI into a [`ServerConfig`]. The CLI calls
+    /// it from [`ConfigFiles::to_server_config`] and the desktop app before starting, so
+    /// both read the same file. `directory` holds `server.properties`; commands that
+    /// change a persisted entry write it back there.
+    pub fn apply_to(&self, config: &mut ServerConfig, directory: &Path) {
+        config.properties = self.game_properties();
+        config.enable_status = self.enable_status;
+        config.properties_directory = Some(directory.to_path_buf());
+    }
+}
+
+/// 官方 `difficulty` 的默认值 `Difficulty.EASY`。
+///
+/// The official default for `difficulty`, `Difficulty.EASY`.
+const DEFAULT_DIFFICULTY: Difficulty = Difficulty::Easy;
+/// 官方 `op-permission-level` 的默认值 `LevelBasedPermissionSet.OWNER`。
+///
+/// The official default for `op-permission-level`, `LevelBasedPermissionSet.OWNER`.
+const DEFAULT_OP_PERMISSION_LEVEL: u8 = 4;
+
+fn parse_difficulty(value: &str, file: &Path) -> Difficulty {
+    server_properties::parse_difficulty(value).unwrap_or_else(|| {
+        warn!(key = "difficulty", original = value, file = %file.display(), used = "easy", "invalid server.properties value, using default");
+        DEFAULT_DIFFICULTY
+    })
+}
+
+fn parse_permission_level(value: &str, file: &Path) -> u8 {
+    server_properties::parse_permission_level(value).unwrap_or_else(|| {
+        warn!(key = "op-permission-level", original = value, file = %file.display(), used = DEFAULT_OP_PERMISSION_LEVEL, "invalid server.properties value, using default");
+        DEFAULT_OP_PERMISSION_LEVEL
+    })
+}
+
+/// 命令改了会持久化的官方项时把它写回 `server.properties`（官方 `Settings.update`
+/// 也是整份重写）。现在只有 `/setidletimeout` 的 `player-idle-timeout`。
+///
+/// Write a persisted official entry back to `server.properties` after a command
+/// changed it (official `Settings.update` rewrites the whole file too). Only
+/// `player-idle-timeout` from `/setidletimeout` for now.
+pub fn store_property(directory: &Path, key: &str, value: &str) -> io::Result<()> {
+    let path = directory.join(PROPERTIES_FILE);
+    let mut official = read_official(&path)?;
+    match key {
+        "player-idle-timeout" => {
+            official.player_idle_timeout = parse_i32(value, key, &path, 0);
+        }
+        _ => {
+            warn!(key, "this server.properties entry is not written back");
+            return Ok(());
+        }
+    }
+    fs::write(path, official.to_properties())
 }
 
 /// 官方 `Boolean.valueOf`：只有忽略大小写等于 "true" 才是真，其它值都是假。
@@ -1053,7 +1267,7 @@ impl ConfigFiles {
         for message in warnings {
             warn!(%message, "falling back to default world generation setting");
         }
-        ServerConfig {
+        let mut config = ServerConfig {
             motd: self.official.motd.clone(),
             max_players: self.official.max_players,
             view_distance: self.official.view_distance,
@@ -1104,7 +1318,14 @@ impl ConfigFiles {
             // 从真实 server.properties 建起来的命令行版才读进程 stdin；嵌入用法不读。
             // Only the CLI, built from a real server.properties, reads process stdin.
             console_enabled: true,
-        }
+            // 下面三项由 `apply_to` 从 `server.properties` 填。
+            // The next three are filled from `server.properties` by `apply_to`.
+            properties: defaults.properties,
+            enable_status: defaults.enable_status,
+            properties_directory: None,
+        };
+        self.official.apply_to(&mut config, directory);
+        config
     }
 
     /// 从 [`ServerConfig`] 反向组装文件内容，保留已有的未实现键。
@@ -1241,6 +1462,15 @@ impl ConfigFiles {
         ];
         for (key, value, default) in official {
             if value != default {
+                out.push(format!("{key}={value}"));
+            }
+        }
+        // 后来接上的官方键没有强类型的对照表，直接比写回文件的原文。
+        // Later official keys have no typed table; compare the text written to the file.
+        let default_entries = defaults.official.entries();
+        for (key, value) in self.official.entries() {
+            let late = LATE_OFFICIAL_KEYS.contains(&key.as_str());
+            if late && !default_entries.contains(&(key.clone(), value.clone())) {
                 out.push(format!("{key}={value}"));
             }
         }
@@ -1616,10 +1846,23 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        // 四个世界生成键和 broadcast-console-to-ops 现在是实现项，passthrough 从 59 减到 54。
-        // The four world-gen keys and broadcast-console-to-ops are now implemented:
-        // passthrough drops 59 -> 54.
-        assert_eq!(defaults.official.passthrough.len(), 54);
+        // 四个世界生成键和 broadcast-console-to-ops 是实现项（59 -> 54），之后又接上
+        // 难度、默认游戏模式等 12 个键，passthrough 减到 42。
+        // The four world-gen keys and broadcast-console-to-ops are implemented (59 -> 54);
+        // twelve more keys (difficulty, gamemode and so on) bring passthrough down to 42.
+        assert_eq!(defaults.official.passthrough.len(), 42);
+        assert_eq!(defaults.official.difficulty, Difficulty::Easy);
+        assert_eq!(defaults.official.game_mode, GameMode::Survival);
+        assert!(!defaults.official.force_game_mode);
+        assert!(!defaults.official.hardcore);
+        assert_eq!(defaults.official.spawn_protection, 16);
+        assert!(!defaults.official.allow_flight);
+        assert_eq!(defaults.official.player_idle_timeout, 0);
+        assert!(!defaults.official.enforce_whitelist);
+        assert_eq!(defaults.official.op_permission_level, 4);
+        assert!(defaults.official.enable_status);
+        assert_eq!(defaults.official.chat_spam_threshold_seconds, 10);
+        assert_eq!(defaults.official.command_spam_threshold_seconds, 10);
         assert_eq!(defaults.bamboo.entity_threads, 0);
         assert_eq!(defaults.bamboo.max_entity_collisions, 0);
         // 三档降频缺省全关（精确模式），唤醒倍率是 1。
@@ -1701,7 +1944,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 54);
+        assert_eq!(loaded.unsupported_keys().len(), 42);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -1918,6 +2161,81 @@ mod tests {
         );
         let rebuilt = ConfigFiles::from_server_config(&config, &files);
         assert_eq!(rebuilt, files);
+    }
+
+    #[test]
+    fn game_keys_parse_like_vanilla_and_reach_the_server_config() {
+        let dir = Temp::new();
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "difficulty=2\ngamemode=1\nforce-gamemode=true\nhardcore=TRUE\nspawn-protection=0\n\
+             allow-flight=true\nplayer-idle-timeout=7\nenforce-whitelist=true\n\
+             op-permission-level=9\nenable-status=false\nchat-spam-threshold-seconds=3\n\
+             command-spam-threshold-seconds=0\n",
+        )
+        .unwrap();
+        let loaded = read(dir.path()).unwrap();
+        let config = loaded.to_server_config(dir.path());
+        let properties = config.properties;
+        assert_eq!(properties.difficulty, Some(Difficulty::Normal));
+        assert_eq!(properties.game_mode, Some(GameMode::Creative));
+        assert!(properties.force_game_mode);
+        assert!(properties.hardcore);
+        assert_eq!(properties.spawn_protection, 0);
+        assert!(properties.allow_flight);
+        assert_eq!(properties.player_idle_timeout, 7);
+        assert!(properties.enforce_whitelist);
+        assert_eq!(properties.op_permission_level, 4);
+        assert_eq!(properties.chat_spam_threshold_seconds, 3);
+        assert_eq!(properties.command_spam_threshold_seconds, 0);
+        assert!(!config.enable_status);
+        assert_eq!(config.properties_directory.as_deref(), Some(dir.path()));
+        // 写回时编号换成名字、越界的权限等级夹回 4（官方的 serializer）。
+        // Written back, ids become names and the out-of-range level is clamped to 4.
+        write(dir.path(), &loaded).unwrap();
+        let text = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
+        assert!(text.contains("difficulty=normal\n"));
+        assert!(text.contains("gamemode=creative\n"));
+        assert!(text.contains("op-permission-level=4\n"));
+        assert!(text.contains("hardcore=true\n"));
+        assert_eq!(read(dir.path()).unwrap(), loaded);
+        let changed = loaded.non_defaults();
+        assert!(changed.contains(&"difficulty=normal".to_owned()));
+        assert!(changed.contains(&"enable-status=false".to_owned()));
+        // 从 `ServerConfig` 反向组装时这些键照原样留着。
+        // Rebuilding from a `ServerConfig` keeps these keys as they were.
+        assert_eq!(ConfigFiles::from_server_config(&config, &loaded), loaded);
+    }
+
+    #[test]
+    fn bad_game_keys_fall_back_like_vanilla() {
+        let dir = Temp::new();
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "difficulty=Hard\ngamemode=hardcore\nspawn-protection=x\nop-permission-level=owner\n",
+        )
+        .unwrap();
+        let loaded = read(dir.path()).unwrap();
+        // `Difficulty.byName` 区分大小写，查不到用默认 EASY；`GameType.byName` 查不到是生存。
+        // `Difficulty.byName` is case sensitive and falls back to EASY; an unknown
+        // `GameType` name is survival.
+        assert_eq!(loaded.official.difficulty, Difficulty::Easy);
+        assert_eq!(loaded.official.game_mode, GameMode::Survival);
+        assert_eq!(loaded.official.spawn_protection, 16);
+        assert_eq!(loaded.official.op_permission_level, 4);
+    }
+
+    #[test]
+    fn the_idle_timeout_is_written_back() {
+        let dir = Temp::new();
+        load_or_create(dir.path(), true).unwrap();
+        store_property(dir.path(), "player-idle-timeout", "12").unwrap();
+        let text = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
+        assert!(text.contains("player-idle-timeout=12\n"));
+        assert_eq!(read(dir.path()).unwrap().official.player_idle_timeout, 12);
+        // 别的键不受影响。
+        // Other keys are untouched.
+        assert!(text.contains("motd=A Minecraft Server\n"));
     }
 
     #[test]

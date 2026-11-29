@@ -208,11 +208,27 @@ pub struct WorldConfig {
     /// World generation parameters (seed, level type, flat preset, structures).
     /// Defaults to superflat / seed 0 to keep embedded-test behaviour.
     pub world_gen: crate::world_options::WorldGenConfig,
+    /// 开服时在后台线程上把世界生成的一次性状态（要塞环位置等）先建好，见
+    /// [`crate::worldgen_structures::warm_up_in_background`]。只对生成结构的噪声世界做。
+    /// 正式服务端打开；缺省 `false`，嵌入式测试不为用不到的状态烧 CPU。
+    ///
+    /// Build world generation's one-off state (stronghold rings and so on) on a
+    /// background thread at start, see
+    /// [`crate::worldgen_structures::warm_up_in_background`]. Only for noise
+    /// worlds that generate structures. The real server turns it on; the default
+    /// is `false` so embedded tests do not burn CPU on state they never use.
+    pub warm_up_worldgen: bool,
     /// 官方 `server.properties` 的 `broadcast-console-to-ops`，控制台命令反馈广播给 OP 用。
     ///
     /// Official `server.properties` `broadcast-console-to-ops`, for console-feedback
     /// broadcasts to ops.
     pub broadcast_console_to_ops: bool,
+    /// 官方 `server.properties` 里归世界线程管的项（难度、默认游戏模式、出生点保护等）。
+    /// 缺省值保持嵌入用法原有的行为。
+    ///
+    /// The `server.properties` entries the world thread owns (difficulty, default
+    /// game mode, spawn protection and so on). The default keeps embedded behaviour.
+    pub properties: crate::server_properties::ServerProperties,
     /// 压测场景接线，只给 `mc-bamboo-loadtest serve` 用，默认 `None`。
     /// `None` 时每刻只多一次 `Option` 判断，游戏行为完全不变。
     ///
@@ -252,8 +268,10 @@ impl Default for WorldConfig {
             island_dead_timeout: crate::island::default_island_dead_timeout(),
             world_dir: None,
             world_gen: crate::world_options::WorldGenConfig::flat_template(),
+            warm_up_worldgen: false,
             spawn_radius: None,
             broadcast_console_to_ops: true,
+            properties: crate::server_properties::ServerProperties::default(),
             bench: None,
         }
     }
@@ -575,6 +593,10 @@ impl World {
             };
             save.startup().apply(&mut global, &mut region, game_time);
         }
+        // `server.properties` 的难度、默认游戏模式每次启动都盖过存档（官方行为）。
+        // `difficulty` and `gamemode` from `server.properties` override the save on
+        // every start, as in vanilla.
+        crate::server_properties::apply_at_startup(&mut global, &config.properties, fresh_world);
         // 有 `world_gen_settings.dat` 就以存档为准：空 `level-seed` 的随机种子在
         // 首次保存时写进存档，重启后必须用同一个（官方行为），不能重新摇一次。
         // `server.properties` 的世界类型只对新世界生效，改它对老存档无效。
@@ -614,6 +636,27 @@ impl World {
         // `ServerLevel.isFlat()`, `ChunkGenerator.getSeaLevel()` and the landing
         // search all read this from the published snapshot (a save wins).
         global.world_gen = world_gen.clone();
+        // 官方建世界时也把要塞环位置交给后台线程算；这里一并把解析好的世界生成数据和
+        // 共享生成器建好，第一个用到它们的线程（尤其是岛的 tick 线程）不用再付这笔钱。
+        // Vanilla also hands the stronghold rings to a background thread when the
+        // level is created; the parsed worldgen data and the shared generator are
+        // built along with them so the first thread to need them (an island's tick
+        // thread above all) no longer pays for it.
+        if config.warm_up_worldgen && !infinite_flat && !world_gen.level_type.is_flat() {
+            // 解析好的世界生成数据当场装好（官方也是开服时同步装完注册表）：海平面、
+            // 落脚点搜索都读它，放到后台的话头一个读它的 tick 线程会等在这把锁上
+            // （调试构建实测 3 到 6 秒）。
+            // The parsed worldgen data is loaded right here (vanilla also loads its
+            // registries synchronously at start): the sea level and the landing
+            // search read it, and left to the background the first tick thread to
+            // read it would wait on its lock (3 to 6 s measured in a debug build).
+            if let Err(error) = mc_bamboo_worldgen::Worldgen::shared() {
+                tracing::error!(%error, "could not load the world generation data");
+            }
+            if world_gen.generate_structures {
+                crate::worldgen_structures::warm_up_in_background(&world_gen);
+            }
+        }
         // 全新世界（没有 level.dat）按官方 `MinecraftServer.setInitialSpawn` 选出生点；
         // 读档时用存档里的出生点（已由 `apply_level_data` 套回）。超平坦保持不变。
         // A fresh world (no level.dat) picks a spawn like `setInitialSpawn`;
@@ -2471,8 +2514,13 @@ impl World {
                 None
             }
         });
+        // 官方 `ServerPlayer.calculateGameModeForNewPlayer`：`force-gamemode` 打开时
+        // 专用服务端一律用默认游戏模式，不看玩家存档。
+        // Official `ServerPlayer.calculateGameModeForNewPlayer`: with `force-gamemode`
+        // a dedicated server always uses the default game mode, whatever the save says.
         let game_mode = restored
             .as_ref()
+            .filter(|_| !view.properties.force_game_mode)
             .map(|data| game_mode_from_id(data.game_type))
             .unwrap_or(view.default_game_mode);
         let join_spawn = match &restored {
@@ -3134,7 +3182,14 @@ impl World {
                 {
                     crate::gamerules::on_request_values(region, player);
                 } else {
+                    let respawning = action
+                        == mc_bamboo_protocol::packet::play::ClientCommandKind::PerformRespawn
+                        && region.global.hardcore
+                        && region.players.get(&player).is_some_and(|p| p.dead);
                     chat::on_client_command(region, player, action);
+                    if respawning {
+                        self.spectate_after_hardcore_death(island, player);
+                    }
                 }
             }
             PlayRequest::ChangeGameMode { mode } => self.on_change_game_mode(island, player, mode),
@@ -3344,6 +3399,21 @@ impl World {
             }
             PlayRequest::KeepAlive(_) | PlayRequest::PingRequest(_) | PlayRequest::Other(_) => {}
         }
+    }
+
+    /// 官方 `handleClientCommand` 的 `PERFORM_RESPAWN`：极限模式下重生完立刻
+    /// `setGameMode(SPECTATOR)`。
+    ///
+    /// Official `handleClientCommand` `PERFORM_RESPAWN`: in hardcore the respawned
+    /// player is switched to spectator at once.
+    fn spectate_after_hardcore_death(
+        &mut self,
+        island: mc_bamboo_world::director::RegionId,
+        id: PlayerId,
+    ) {
+        self.with_players(island, Borrow::All, |port, region| {
+            command::change_own_mode(port, region, id, GameMode::Spectator);
+        });
     }
 
     /// `handleChangeGameMode`。权限不够时只记日志。

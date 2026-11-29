@@ -185,6 +185,19 @@ fn template_column() -> &'static ChunkColumn {
     TEMPLATE_COLUMN.get_or_init(ChunkColumn::from_template)
 }
 
+/// 模板「原样」比较用的内容，只读一次。调试构建复核每个原样盒子时用（关服收回几百个
+/// 盒子，每次重读模板会把调试构建的关服拖慢一倍）。
+///
+/// The template's contents for the pristine comparison, read once. Used by
+/// the debug-build cross-check of every pristine box (shutdown reclaims
+/// hundreds of boxes, and re-reading the template each time doubled a debug
+/// build's shutdown).
+static TEMPLATE_PARTS: OnceLock<mc_bamboo_world::column::PristineParts> = OnceLock::new();
+
+fn template_parts() -> &'static mc_bamboo_world::column::PristineParts {
+    TEMPLATE_PARTS.get_or_init(|| template_column().pristine_parts())
+}
+
 impl ChunkBundle for Box<RegionColumn> {
     fn is_pristine(&self) -> bool {
         let started = std::time::Instant::now();
@@ -277,7 +290,7 @@ impl ChunkBundle for RegionColumn {
         let result = upper_empty && self.column.untouched();
         // 调试构建里用逐项比较复核：哪条写路径没换版本号，测试会立刻炸出来。
         debug_assert!(
-            !result || self.column.is_pristine(template_column()),
+            !result || self.column.matches_pristine(template_parts()),
             "版本号说是原样，逐项比较却不认为原样：有写路径没换版本号"
         );
         result

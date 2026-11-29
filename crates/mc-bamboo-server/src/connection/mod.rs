@@ -214,6 +214,14 @@ async fn pre_play(
     debug!(?handshake, "received handshake");
 
     match handshake.intent {
+        // 官方 `ServerHandshakePacketListenerImpl`：`enable-status` 关着时
+        // `connection.disconnect(IGNORE_STATUS_REASON)`，status 协议没有断开包，直接关连接。
+        // Official `ServerHandshakePacketListenerImpl`: with `enable-status` off the
+        // connection is closed; the status protocol has no disconnect packet.
+        Intent::Status if !shared.config.enable_status => {
+            connection.finish().await?;
+            Ok(None)
+        }
         Intent::Status => {
             status::serve(connection, shared).await?;
             connection.finish().await?;

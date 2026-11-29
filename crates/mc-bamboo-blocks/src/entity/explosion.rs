@@ -24,8 +24,11 @@ use crate::{
     Effect,
     entity::{
         EntityKind, EntityPublic, EntityUid, KindPublic,
-        ctx::PlayerView,
-        mob::{DamageKind, DamageSource},
+        ctx::{BlockView, PlayerView},
+        mob::{
+            DamageKind, DamageSource,
+            living::{mob_team, public_team},
+        },
     },
     shape::{Aabb, CollisionContext},
     state::{BlockState, FluidState},
@@ -699,6 +702,11 @@ fn hurt_living_by_explosion_with_source(
         floor(center.y + double_radius + 1.0),
         floor(center.z + double_radius + 1.0),
     );
+    // `ServerExplosion.hurtEntities`：伤害还要过 `source == null ||
+    // source.doTeamsAllowDamage(entity)`。击退不受这道门禁影响，仍照常给。
+    //
+    // `ServerExplosion.hurtEntities`: damage also needs `source == null ||
+    // source.doTeamsAllowDamage(entity)`. Knockback is not gated and still applies.
     let blast = Blast {
         damage,
         center,
@@ -706,6 +714,7 @@ fn hurt_living_by_explosion_with_source(
         area,
         damages_entities,
         knockback_multiplier,
+        source_team: blast_source_team(world, source),
     };
     for id in world.entity_ids() {
         let Some(knock) = blast_entity(world, blast, id) else {
@@ -746,12 +755,32 @@ struct Blast {
     area: Aabb,
     damages_entities: bool,
     knockback_multiplier: f32,
+    /// `ServerExplosion.source` 的队伍下标；`None` 表示没有来源实体或来源没队伍，
+    /// 两种情况下 `doTeamsAllowDamage` 都为真。
+    ///
+    /// The team index of `ServerExplosion.source`; `None` means no source entity or
+    /// a source with no team, and `doTeamsAllowDamage` is true in both cases.
+    source_team: Option<u32>,
+}
+
+/// 爆炸来源实体的队伍（`Entity.getTeam()`），给 `doTeamsAllowDamage` 用。
+/// 没有来源实体时返回 `None`，和官方「`source == null` 直接扣血」一致。
+///
+/// The team of the explosion source (`Entity.getTeam()`) for `doTeamsAllowDamage`.
+/// `None` when there is no source entity, matching vanilla's `source == null` branch.
+fn blast_source_team(world: &World, source: Option<&EntityPublic>) -> Option<u32> {
+    source.and_then(|entity| public_team(entity, world))
 }
 
 /// 一头生物在爆炸里的伤害和击退，顺手把伤害落地（共用一份 damage source）。
+/// 伤害还要过 `source.doTeamsAllowDamage(entity)`；击退照样给。
+///
+/// Damage and knockback for one mob, applying the damage too. Damage additionally
+/// needs `source.doTeamsAllowDamage(entity)`; knockback is still applied.
 fn blast_entity(world: &mut World, blast: Blast, id: i32) -> Option<Vec3> {
-    let (amount, knock) = mob_blast(world, id, blast.center, blast.double_radius, blast.area)?;
-    if blast.damages_entities {
+    let (amount, knock, target_team) =
+        mob_blast(world, id, blast.center, blast.double_radius, blast.area)?;
+    if blast.damages_entities && world.teams_allow_damage(blast.source_team, target_team) {
         world.hurt_mob(id, blast.damage, amount);
     }
     Some(knock.scale(f64::from(blast.knockback_multiplier)))
@@ -765,22 +794,24 @@ fn blast_player(
 ) -> Option<Vec3> {
     let (amount, knock) =
         player_blast(world, player, blast.center, blast.double_radius, blast.area)?;
-    if blast.damages_entities {
+    if blast.damages_entities && world.teams_allow_damage(blast.source_team, player.team) {
         world.hurt_player_from_mob(player.uid, blast.damage, amount, source);
     }
     Some(knock.scale(f64::from(blast.knockback_multiplier)))
 }
 
-/// 一头生物在爆炸里受的伤害和被推开的速度；不在范围里返回 `None`。
+/// 一头生物在爆炸里受的伤害、被推开的速度和它的队伍（`Entity.getTeam()`）；
+/// 不在范围里返回 `None`。
 ///
-/// The damage and push one mob takes from a blast, or `None` when out of range.
+/// The damage, push and team (`Entity.getTeam()`) one mob takes from a blast, or
+/// `None` when out of range.
 fn mob_blast(
     world: &World,
     id: i32,
     center: Vec3,
     double_radius: f64,
     area: Aabb,
-) -> Option<(f32, Vec3)> {
+) -> Option<(f32, Vec3, Option<u32>)> {
     let entity = world.entity(id)?;
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
@@ -805,7 +836,8 @@ fn mob_blast(
         .value(mc_bamboo_data::registries::attribute::EXPLOSION_KNOCKBACK_RESISTANCE);
     let push = (1.0 - dist) * f64::from(exposure) * (1.0 - resistance);
     let knock = eye.subtract(center).normalize().scale(push);
-    Some((blast_damage(dist, exposure, double_radius), knock))
+    let team = mob_team(mob, world);
+    Some((blast_damage(dist, exposure, double_radius), knock, team))
 }
 
 /// 一名玩家在爆炸里受的伤害和击退向量。旁观者和死人不算（`EntitySelector.NO_SPECTATORS`）。
@@ -1072,6 +1104,86 @@ mod tnt_tests {
         assert_ne!(
             after.delta, before.delta,
             "the blast should knock the cow back"
+        );
+    }
+
+    /// 爆炸中心的一颗 TNT，作为 `ServerExplosion.source` 传给 `hurtEntities`。
+    ///
+    /// A TNT at the blast centre, used as `ServerExplosion.source` in `hurtEntities`.
+    fn tnt_source() -> EntityPublic {
+        EntityPublic {
+            uid: 99,
+            kind: KindPublic::Tnt { fuse: 0 },
+            position: Vec3::new(0.0, 64.0, 0.0),
+            delta: Vec3::default(),
+            on_ground: false,
+            yaw: 0.0,
+            removed: false,
+            precise: false,
+            sync_position: false,
+            vehicle: None,
+        }
+    }
+
+    /// `ServerExplosion.hurtEntities`：`source.doTeamsAllowDamage(entity)` 为假时
+    /// 伤害被拦掉，但曝光和击退照算（官方把伤害单独放进那道门禁里）。
+    ///
+    /// `ServerExplosion.hurtEntities`: when `source.doTeamsAllowDamage(entity)` is
+    /// false the damage is blocked, but exposure and knockback are still computed
+    /// (vanilla puts only the damage behind that gate).
+    #[test]
+    fn same_team_explosion_spares_damage_but_keeps_knockback() {
+        let mut level = TestLevel::new();
+        level.teams_allow_damage = Some(false);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let id = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(2.0, 64.0, 0.0)));
+        let before = world.entity(id).expect("the cow is in the world");
+        let before_health = before.kind.mob().expect("a cow is a mob").health;
+        let source = tnt_source();
+        let damage = DamageSource::environment(DamageKind::Explosion);
+        hurt_living_by_explosion(
+            &mut world,
+            Some(&source),
+            damage,
+            Vec3::new(0.0, 64.0, 0.0),
+            4.0,
+        );
+        let after = world.entity(id).expect("the cow survives");
+        assert_eq!(
+            after.kind.mob().unwrap().health,
+            before_health,
+            "same-team damage is blocked"
+        );
+        assert_ne!(after.delta, before.delta, "knockback still applies");
+    }
+
+    /// 门禁放行时（不同队或允许友军伤害）爆炸照常扣血。
+    ///
+    /// When the gate passes (different team, or friendly fire allowed) the blast
+    /// still deals damage.
+    #[test]
+    fn explosion_damage_lands_when_teams_allow_it() {
+        let mut level = TestLevel::new();
+        level.teams_allow_damage = Some(true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let id = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(2.0, 64.0, 0.0)));
+        let before = world.entity(id).expect("the cow is in the world");
+        let before_health = before.kind.mob().expect("a cow is a mob").health;
+        let source = tnt_source();
+        let damage = DamageSource::environment(DamageKind::Explosion);
+        hurt_living_by_explosion(
+            &mut world,
+            Some(&source),
+            damage,
+            Vec3::new(0.0, 64.0, 0.0),
+            4.0,
+        );
+        let after = world.entity(id).expect("the cow survives");
+        assert!(
+            after.kind.mob().unwrap().health < before_health,
+            "damage lands when teams allow it"
         );
     }
 }

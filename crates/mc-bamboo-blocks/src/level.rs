@@ -1565,6 +1565,16 @@ pub trait Level: LevelSideState + LevelEntities {
         true
     }
 
+    /// 官方 `Entity.doTeamsAllowDamage`：攻击方没队伍、两边不同队，或这一队允许友军伤害。
+    /// 参数为双方的队伍下标；与 `players_can_harm` 不同，这里不叠 `pvp` 规则。
+    ///
+    /// Official `Entity.doTeamsAllowDamage`: the attacker has no team, the two are in
+    /// different teams, or the team allows friendly fire. The arguments are the two
+    /// team indexes; unlike `players_can_harm`, this does not fold in the `pvp` rule.
+    fn teams_allow_damage(&self, _attacker: Option<u32>, _target: Option<u32>) -> bool {
+        true
+    }
+
     /// `getSkyDarken()`。天色由主控的时钟和天气发布，这一层只读快照。
     fn sky_darken(&self) -> i32 {
         0

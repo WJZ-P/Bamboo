@@ -15,7 +15,7 @@ use crate::{
     global_port::GlobalPort,
     inbound::PlayerId,
     region::{DIMENSION, Region},
-    world_state::{Difficulty, FORCE_GAME_MODE, RespawnData},
+    world_state::{Difficulty, RespawnData},
 };
 
 /// 查询当前难度。根节点可执行，官方 `sendSuccess(..., false)`。
@@ -94,7 +94,10 @@ pub(crate) fn seed(
 }
 
 /// 修改默认游戏模式。官方 `setMode` 先写默认值，再在 `force-gamemode` 为真时
-/// 把在线玩家切成新模式；专用服务器默认不强制，所以这里只在那个常量为真时改人。
+/// 把在线玩家切成新模式；`force-gamemode` 来自 `server.properties`，默认不强制。
+///
+/// `setMode` stores the default first and, with `force-gamemode` on, switches every
+/// online player; `force-gamemode` comes from `server.properties` and is off by default.
 pub(crate) fn default_gamemode(
     global: &mut Global,
     region: &mut Region,
@@ -106,7 +109,7 @@ pub(crate) fn default_gamemode(
     };
     let protocol = players::protocol_mode(mode);
     global.state_mut().default_game_mode = protocol;
-    if FORCE_GAME_MODE {
+    if global.properties.force_game_mode {
         let online: Vec<PlayerId> = region.players.keys().copied().collect();
         for target in online {
             // 主控上的全局类命令，经直接实现写 Tab 名单。
