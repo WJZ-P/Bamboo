@@ -503,6 +503,7 @@ impl ServerSettings {
             properties: defaults.properties,
             enable_status: defaults.enable_status,
             properties_directory: None,
+            director_mode: defaults.director_mode,
         }
     }
 
@@ -512,6 +513,10 @@ impl ServerSettings {
         // 界面上没有的判死时限照文件里原来的写回，不被缺省值盖掉。
         // The dead-island timeout is not in the UI; keep the file's value.
         files.bamboo.island_dead_timeout = existing.bamboo.island_dead_timeout;
+        // `director_mode` 也不在界面上：排查问题时手改成 `tick` 的值要留住。
+        // `director_mode` is not in the UI either; a hand-set `tick` for
+        // diagnosis must survive a save.
+        files.bamboo.director_mode = existing.bamboo.director_mode;
         files.official.server_ip = if self.host.trim() == "0.0.0.0" {
             String::new()
         } else {
@@ -1329,6 +1334,25 @@ mod tests {
                 settings.generator_settings = "[".to_owned();
             }),
             Ok(())
+        );
+    }
+
+    /// `director_mode` 不在界面上：缺省是 `thread`，手改成 `tick` 的值保存设置后还在。
+    /// `director_mode` is not in the UI: the default is `thread`, and a hand-set
+    /// `tick` survives saving the settings.
+    #[test]
+    fn saving_keeps_the_director_mode_from_the_file() {
+        let settings = ServerSettings::default();
+        let fresh = settings.as_files(&ConfigFiles::default());
+        assert_eq!(
+            fresh.bamboo.director_mode,
+            mc_bamboo_server::DirectorMode::Thread
+        );
+        let mut existing = ConfigFiles::default();
+        existing.bamboo.director_mode = mc_bamboo_server::DirectorMode::Tick;
+        assert_eq!(
+            settings.as_files(&existing).bamboo.director_mode,
+            mc_bamboo_server::DirectorMode::Tick
         );
     }
 

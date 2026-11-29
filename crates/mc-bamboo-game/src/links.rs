@@ -464,7 +464,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use mc_bamboo_protocol::{
-        frame::MAX_FRAME_LEN,
+        frame::MAX_PACKET_LEN,
         packet::play::{ChunkBatchFinished, KeepAlive, LevelChunkWithLight},
     };
 
@@ -523,7 +523,7 @@ mod tests {
         const ID: i32 = 1;
 
         fn write_body(&self, out: &mut Vec<u8>) {
-            out.resize(out.len() + MAX_FRAME_LEN + 1, 0);
+            out.resize(out.len() + MAX_PACKET_LEN + 1, 0);
         }
     }
 

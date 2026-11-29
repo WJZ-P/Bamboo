@@ -113,12 +113,17 @@ impl ServerController {
         let directory = crate::settings::server_directory(app)?;
         let mut config = settings.to_server_config();
         // 界面上没有的官方项（难度、默认游戏模式、出生点保护等）直接读
-        // `server.properties`，和命令行版用同一份文件、同一套规则。
+        // `server.properties`，和命令行版用同一份文件、同一套规则。`director_mode` 也不在
+        // 界面上，照 `bamboo.toml` 里的值（缺省 `thread`，排查时可手改成 `tick`）。
         // Official entries without UI (difficulty, default game mode, spawn protection
         // and so on) come straight from `server.properties`, the same file and rules
-        // the CLI uses.
+        // the CLI uses. `director_mode` is not in the UI either: take it from
+        // `bamboo.toml` (default `thread`, hand-set to `tick` for diagnosis).
         match mc_bamboo_server::config_files::read(&directory) {
-            Ok(files) => files.official.apply_to(&mut config, &directory),
+            Ok(files) => {
+                files.official.apply_to(&mut config, &directory);
+                config.director_mode = files.bamboo.director_mode;
+            }
             Err(error) => {
                 return Err(format!("读取 server.properties 失败：{error}"));
             }

@@ -6,6 +6,7 @@
 //!     在 5 秒里陆续连上 50 名假玩家，跑 60 秒，结束时打印客户端一侧的统计
 //! bamboo-loadtest serve --addr 127.0.0.1:25565 [--max-players 500] [--view-distance 8]
 //!                       [--world-dir <目录>] [--chunk-worker-threads <N>]
+//!                       [--scenario <名字>] [--director-mode tick|thread]
 //!     用放开人数上限的 Bamboo 服务端起服，供基线脚本使用
 //! ```
 //!
@@ -72,8 +73,48 @@ fn init_tracing() {
 ///
 /// 除了 `max_players` 和 `view_distance` 之外，配置和命令行版 `bamboo`
 /// 的 `ServerConfig::default()` 完全相同；没有改 `crates/` 下任何代码。
+/// D0 真实负载基准：每 2 秒读一次本进程的当前 / 峰值工作集，写进剖析日志。
+/// Windows 的 `PeakWorkingSetSize` 是进程启动以来的累计最大值，取全部样本的最大即可。
+///
+/// D0 load benchmark: log this process's current / peak working set every
+/// 2 seconds. Windows `PeakWorkingSetSize` is the cumulative maximum, so the
+/// largest sample over the run is the peak.
+#[cfg(windows)]
+fn spawn_rss_logger() {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+    std::thread::Builder::new()
+        .name("bamboo-rss".to_owned())
+        .spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let mut counters = PROCESS_MEMORY_COUNTERS::default();
+                let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+                // 当前进程的伪句柄无需释放。
+                // The current process pseudo-handle needs no closing.
+                if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size) }
+                    != 0
+                {
+                    let mb = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+                    info!(
+                        "bench rss peak_mb={:.1} cur_mb={:.1}",
+                        mb(counters.PeakWorkingSetSize),
+                        mb(counters.WorkingSetSize)
+                    );
+                }
+            }
+        })
+        .expect("rss logger thread");
+}
+
+#[cfg(not(windows))]
+fn spawn_rss_logger() {}
+
 #[tokio::main]
 async fn serve(args: &[String]) -> Result<(), Box<dyn Error>> {
+    spawn_rss_logger();
     let addr = option(args, "--addr")?.unwrap_or_else(|| DEFAULT_ADDR.to_owned());
     let max_players = number_option(args, "--max-players")?
         .unwrap_or(DEFAULT_MAX_PLAYERS)
@@ -84,6 +125,14 @@ async fn serve(args: &[String]) -> Result<(), Box<dyn Error>> {
     let world_dir = option(args, "--world-dir")?.map(PathBuf::from);
     // 区块计算池的线程数，缺省 0（内联，和命令行版默认一致）；世界线程自己再夹上限。
     let chunk_worker_threads = number_option::<usize>(args, "--chunk-worker-threads")?.unwrap_or(0);
+    // Director 的推进方式（实验）：缺省 tick = 现状；thread = Director 线程 + 完工组装进池。
+    // How the Director advances (experimental): default tick = existing behaviour;
+    // thread = Director thread plus in-pool final assembly.
+    let director_mode = match option(args, "--director-mode")? {
+        Some(value) => mc_bamboo_server::DirectorMode::parse(&value)
+            .ok_or_else(|| format!("unknown --director-mode '{value}'"))?,
+        None => mc_bamboo_server::DirectorMode::default(),
+    };
     // 重负载场景：机器布局、真实地形和固定种子都由场景名决定，可重复生成。
     let kind = option(args, "--scenario")?
         .map(|name| {
@@ -107,15 +156,17 @@ async fn serve(args: &[String]) -> Result<(), Box<dyn Error>> {
         world_dir,
         chunk_worker_threads,
         world_gen,
+        director_mode,
         ..mc_bamboo_server::ServerConfig::default()
     };
     let island_threads = config.island_threads;
     let islands = config.islands;
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     info!(
-        "loadtest server is listening on {} for Minecraft {} (max_players={max_players}, view_distance={view_distance}, chunk_worker_threads={chunk_worker_threads}, island_threads={island_threads}, islands={islands}, scenario={})",
+        "loadtest server is listening on {} for Minecraft {} (max_players={max_players}, view_distance={view_distance}, chunk_worker_threads={chunk_worker_threads}, island_threads={island_threads}, islands={islands}, director_mode={}, scenario={})",
         listener.local_addr()?,
         mc_bamboo_server::GAME_VERSION,
+        director_mode.name(),
         kind.map(|k| k.name()).unwrap_or("none")
     );
     mc_bamboo_server::Server::new(listener, config)?

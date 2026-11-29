@@ -84,13 +84,6 @@ impl InventoryCursor {
         &self.carried
     }
 
-    /// 把光标上的那堆拿走，光标变空。死亡时丢出来用。
-    ///
-    /// Take the cursor stack, leaving the cursor empty; used to drop it on death.
-    pub(crate) fn take_carried(&mut self) -> ItemStack {
-        std::mem::take(&mut self.carried)
-    }
-
     pub(crate) fn new() -> Self {
         Self {
             carried: ItemStack::empty(),
@@ -3799,20 +3792,20 @@ pub(crate) fn tick_menu(region: &mut Region, id: PlayerId) {
     region.menus.insert(id, menu);
 }
 
-pub(crate) fn finish(region: &mut Region, id: PlayerId, menu: &mut Menu, return_items: bool) {
+pub(crate) fn finish(region: &mut Region, id: PlayerId, menu: &mut Menu, how: super::GiveBack) {
     let Some(mut station) = menu.station.take() else {
         return;
     };
-    if return_items && !station.carried.is_empty() {
-        super::place_item_back_in_inventory(region, id, std::mem::take(&mut station.carried));
+    if !station.carried.is_empty() {
+        super::give_back(region, id, std::mem::take(&mut station.carried), how);
     }
-    if station.kind == Kind::Beacon && return_items && !station.slots[0].is_empty() {
+    if station.kind == Kind::Beacon && !station.slots[0].is_empty() {
         // 官方 `BeaconMenu.removed`：付款槽里没花掉的物品直接掉在脚下（`player.drop(stack, false)`）。
         // Official `BeaconMenu.removed` drops any unspent payment item via `player.drop(stack, false)`.
         crate::drops::spawn_throw(region, id, std::mem::take(&mut station.slots[0]));
     }
     for stack in station.grids_to_return() {
-        super::place_item_back_in_inventory(region, id, stack);
+        super::give_back(region, id, stack, how);
     }
 }
 
@@ -3824,7 +3817,12 @@ pub(crate) fn finish(region: &mut Region, id: PlayerId, menu: &mut Menu, return_
 /// goes back into the inventory first, then the 2×2 ingredients. The result preview is
 /// discarded. When the grid changed its five slots are sent back, because the client does
 /// not clear its own crafting grid when the screen closes.
-pub(crate) fn return_player_grid(region: &mut Region, id: PlayerId) {
+///
+/// `how` 是 `dropOrPlaceInInventory` 的两条路：玩家已移除或已断开时东西掉在地上。
+///
+/// `how` picks between the two paths of `dropOrPlaceInInventory`: for a removed or
+/// disconnected player the stacks are dropped on the ground.
+pub(crate) fn return_player_grid(region: &mut Region, id: PlayerId, how: super::GiveBack) {
     let (carried, stacks, grid_changed) = {
         let Some(player) = region.players.get_mut(&id) else {
             return;
@@ -3841,9 +3839,9 @@ pub(crate) fn return_player_grid(region: &mut Region, id: PlayerId) {
         player.inventory_cursor.quickcraft_slots.clear();
         (carried, stacks, grid_changed)
     };
-    super::place_item_back_in_inventory(region, id, carried);
+    super::give_back(region, id, carried, how);
     for stack in stacks {
-        super::place_item_back_in_inventory(region, id, stack);
+        super::give_back(region, id, stack, how);
     }
     if grid_changed && let Some(player) = region.players.get_mut(&id) {
         for slot in 0..5 {

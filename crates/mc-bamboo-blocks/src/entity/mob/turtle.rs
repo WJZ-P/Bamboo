@@ -351,11 +351,14 @@ pub(super) fn can_fall_in_love(mob: &Mob) -> bool {
     !mob.turtle.has_egg
 }
 
-/// `Turtle.TurtleBreedGoal.breed`：自己挂上蛋，父母都 6000 刻，再按 `mob_drops` 生成
-/// `1 + nextInt(7)` 的经验球。
+/// `Turtle.TurtleBreedGoal.breed` 的落地一半：伴侣 6000 刻、清求爱，再按 `mob_drops`
+/// 生成 `1 + nextInt(7)` 的经验球。自己挂蛋、6000 刻和清求爱在
+/// [`living::breed_with`] 的 tick 里已经做了。
 ///
-/// `Turtle.TurtleBreedGoal.breed`: the mother carries an egg, both parents age by 6000
-/// ticks, then one experience orb of `1 + nextInt(7)` when `mob_drops` is on.
+/// The commit half of `Turtle.TurtleBreedGoal.breed`: the partner ages by 6000 ticks
+/// and loses its love, then one experience orb of `1 + nextInt(7)` when `mob_drops` is
+/// on. The egg, age and love reset of this turtle already happened in the tick, in
+/// [`living::breed_with`].
 pub(super) fn breed(
     me: &mut Entity,
     partner: crate::entity::EntityUid,
@@ -367,11 +370,6 @@ pub(super) fn breed(
             mob.in_love = 0;
             living::set_age(me, mob, 6000);
         });
-    });
-    me.with_mob(|me, mob| {
-        mob.turtle.has_egg = true;
-        mob.in_love = 0;
-        living::set_age(me, mob, 6000);
     });
     if world.block_game_rules().mob_drops {
         let xp = 1 + me.random.next_int_bounded(7);
@@ -938,6 +936,38 @@ mod tests {
         assert!((width - 0.36).abs() < 1.0e-6);
         assert!((height - 0.12).abs() < 1.0e-6);
         assert!((eye - 0.102).abs() < 1.0e-6);
+    }
+
+    /// `TurtleBreedGoal.breed` 给自己挂上蛋。精确驱动当场落地繁殖命令，那时海龟的
+    /// 状态借在 tick 手里；蛋必须挂在 tick 手里的那份上，不能落空。官方这条路径
+    /// 也不广播爱心（不走 `spawnChildFromBreeding`）。
+    ///
+    /// `TurtleBreedGoal.breed` gives the turtle its egg. The precise driver applies the
+    /// breed command at once while the turtle's state is detached for its tick; the egg
+    /// must land on that detached state. Vanilla broadcasts no hearts on this path
+    /// either (it does not go through `spawnChildFromBreeding`).
+    #[test]
+    fn a_turtle_keeps_its_egg_under_the_precise_driver() {
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = crate::World::new(&mut level, &mut ticks);
+        let mut entity = Entity::by_mob_type(MobType::Turtle, Vec3::new(0.5, 62.0, 0.5));
+        let partner: crate::entity::EntityUid = 12345;
+        let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, entity.id);
+        let (has_egg, hearts) = entity
+            .with_mob(|me, mob| {
+                mob.in_love = 600;
+                living::breed_with(me, mob, &mut ctx, partner);
+                (
+                    mob.turtle.has_egg,
+                    mob.events
+                        .iter()
+                        .any(|event| matches!(event, super::super::MobEvent::Hearts)),
+                )
+            })
+            .unwrap();
+        assert!(has_egg);
+        assert!(!hearts);
     }
 
     #[test]

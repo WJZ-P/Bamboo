@@ -836,6 +836,11 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
     // finished chunk the four final maps take their current **values**: vanilla
     // `copyOf` reads the live `Heightmap`s, and the disk values are stale once a
     // block changed.
+    // 两条来路（调用方给的原样条目、区块自带的读盘条目）同样处理，存出来的字节不随区块
+    // 从停放表还是从盘上回来而变。
+    // Both sources (entries handed in by the caller, the chunk's own on-disk entries)
+    // are treated the same, so the saved bytes do not depend on whether the chunk came
+    // back from the parking table or from disk.
     let from_disk = |raw: &Vec<(String, Tag)>| -> Vec<(String, Tag)> {
         raw.iter()
             .map(|(key, value)| {
@@ -846,10 +851,13 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
             })
             .collect()
     };
-    let heightmaps = match (&extra.raw_heightmaps, &archive.raw_heightmaps) {
-        (Some(raw), _) => raw.clone(),
-        (None, Some(raw)) => from_disk(raw),
-        (None, None) => {
+    let heightmaps = match extra
+        .raw_heightmaps
+        .as_ref()
+        .or(archive.raw_heightmaps.as_ref())
+    {
+        Some(raw) => from_disk(raw),
+        None => {
             let mut maps = Vec::new();
             for (kind, name) in HeightmapKind::ALL.into_iter().zip(HEIGHTMAP_KEYS) {
                 put(&mut maps, name, live(kind));
@@ -1638,6 +1646,52 @@ mod tests {
         assert_eq!(decoded.block_entity_raw.len(), decoded.block_entities.len());
         let again = encode_bytes(&decoded.column, &decoded.extra()).expect("再编码成功");
         assert_eq!(bytes, again);
+    }
+
+    /// 回归：读盘进来的区块改了方块再存，`Heightmaps` 要是改过之后的值，不能把读盘时
+    /// 那份原样写回去；并且和从没经过盘的同一份内容逐字节相同（区块走停放表还是走盘上
+    /// 字节取决于时机，两条路写出的存档不能不同）。
+    ///
+    /// Regression: a chunk read from disk, edited and saved again must write the
+    /// heightmaps as they are after the edit, not the copy read from disk, and the
+    /// bytes must equal those of the same content that never went through the disk
+    /// (whether a chunk comes back from the parking table or from disk bytes depends
+    /// on timing; the two paths may not save different worlds).
+    #[test]
+    fn an_edit_after_loading_from_disk_reaches_the_saved_heightmaps() {
+        let pos = ChunkPos::new(0, 0);
+        let floating = BlockPos::new(7, -59, 7);
+        let edited = |column: Box<ChunkColumn>| {
+            let mut store = ChunkStore::flat();
+            assert!(store.insert_column(pos, column).is_ok(), "光照算完了");
+            assert!(store.set_block(floating, blocks::DIAMOND_BLOCK));
+            store.finish_light_updates();
+            store.take_column(pos).expect("光照算完了")
+        };
+        let options = ChunkEncodeExtra {
+            chunk_pos: pos,
+            ..Default::default()
+        };
+        let in_memory = encode_bytes(&edited(flat_column()), &options).expect("编码成功");
+
+        let on_disk = encode_bytes(&flat_column(), &options).expect("编码成功");
+        let loaded = decode_bytes(&on_disk).expect("解码成功").column;
+        assert!(
+            loaded.chunk().archive().raw_heightmaps.is_some(),
+            "读盘进来的区块带着盘上的 Heightmaps"
+        );
+        let unedited = encode_bytes(&loaded, &options).expect("编码成功");
+        assert_eq!(unedited, on_disk, "没改过的区块原样写回");
+        let from_disk = encode_bytes(&edited(loaded), &options).expect("编码成功");
+
+        let saved = decode_bytes(&from_disk).expect("解码成功").column;
+        for kind in HeightmapKind::ALL {
+            assert_eq!(saved.chunk().heightmap_y(kind, 7, 7), -58, "{kind:?}");
+        }
+        assert!(
+            from_disk == in_memory,
+            "经过盘和没经过盘的同一份内容字节相同"
+        );
     }
 
     /// 官方 `BlockEntity.saveWithoutMetadata` 与 `getBlockEntityNbtForSaving` 必写的两个键。

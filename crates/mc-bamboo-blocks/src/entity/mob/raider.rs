@@ -743,7 +743,13 @@ impl RaiderGoal {
                 }
                 if close && let Some(uid) = mob.raider.pursued_banner {
                     // 官方 `Raider.pickUpItem` 的灾厄旗帜分支在目标里直接改自己（`mob`
-                    // 在这里可用），只把掉旧头盔、登记队长和移除掉落物作为命令发出去。
+                    // 在这里可用）；掉旧头盔、登记队长和移除掉落物在落地时对着旗帜当时的
+                    // 状态做，并行驱动里别人先拿走了就换回去。
+                    // The ominous banner branch of `Raider.pickUpItem` changes this raider
+                    // here, where `mob` is available; dropping the old helmet, registering
+                    // the leader and removing the item happen at commit against the banner as
+                    // it is then, and are undone when someone took it first in the parallel
+                    // driver.
                     let Some(banner) = ctx.other(uid).and_then(|public| match &public.kind {
                         crate::entity::KindPublic::Item { stack, .. } => Some(stack.clone()),
                         _ => None,
@@ -753,26 +759,26 @@ impl RaiderGoal {
                     let old = mob.equipment.get(EquipmentSlot::Head).clone();
                     let chance = mob.equipment.drop_chance(EquipmentSlot::Head);
                     // `!old.isEmpty()` 短路：旧头盔空着时不抽 `nextFloat`。
-                    if !old.is_empty() {
+                    // `!old.isEmpty()` short-circuits: no `nextFloat` for an empty head.
+                    let drop_old = !old.is_empty() && {
                         let roll = (me.random.next_float() - 0.1_f32).max(0.0_f32);
-                        if f64::from(roll) < f64::from(chance) {
-                            ctx.emit(Command::DropItem { stack: old }, me);
-                        }
-                    }
+                        f64::from(roll) < f64::from(chance)
+                    };
+                    let was_leader = mob.raider.patrol_leader;
                     mob.equipment.set(EquipmentSlot::Head, banner);
                     mob.equipment.set_drop_chance(EquipmentSlot::Head, 2.0);
                     mob.raider.set_patrol_leader(true);
-                    if let Some(id) = mob.raider.raid_id {
-                        ctx.emit(
-                            Command::RaidSetLeader {
-                                id,
-                                wave: mob.raider.wave,
-                                leader: me.id,
-                            },
-                            me,
-                        );
-                    }
-                    ctx.emit(Command::RaiderPickUpBanner { item: uid }, me);
+                    ctx.emit(
+                        Command::RaiderPickUpBanner {
+                            item: uid,
+                            old,
+                            old_drop_chance: chance,
+                            drop_old,
+                            was_leader,
+                            raid: mob.raider.raid_id.map(|id| (id, mob.raider.wave)),
+                        },
+                        me,
+                    );
                 }
             }
             Self::PathfindToRaid => pathfind_tick(me, mob, ctx),
@@ -1096,15 +1102,62 @@ fn shout(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, aggressive: bool) 
     }
 }
 
-/// 落地 [`Command::RaiderPickUpBanner`]：只移除掉落物。戴旗、当队长、掉旧头盔和
-/// 登记队长都在目标 `tick` 里改 `mob` / 发对应命令（`apply` 拿到的 `me` 是占位实体，
-/// 改不了自己的装备）。
+/// 戴旗之前头上的东西，和 tick 里掷出的「掉不掉」。
 ///
-/// Applies [`Command::RaiderPickUpBanner`] by discarding the item. Putting on the
-/// banner, becoming the leader, dropping the old helmet and registering the leader
-/// all happen in the goal `tick`, where `mob` is available; `apply` only sees a
-/// placeholder `me`.
-pub(crate) fn apply_pick_up_banner(world: &mut World, item: EntityUid, _me: &mut Entity) {
+/// What the raider wore before the banner, and the drop roll made in the tick.
+pub(crate) struct OldHelmet {
+    pub(crate) stack: ItemStack,
+    pub(crate) drop_chance: f32,
+    pub(crate) drop: bool,
+    pub(crate) was_leader: bool,
+}
+
+/// 落地 [`Command::RaiderPickUpBanner`]。旗帜和队长身份在 tick 里已经戴上（`mob` 在那里）。
+///
+/// 旗帜还在（精确驱动永远如此）：按官方顺序掉旧头盔、登记本波队长、移除掉落物。并行驱动里
+/// 别的袭击者先落地拿走了：这只什么也没捡到，头上换回旧头盔和它的掉落几率，队长身份恢复
+/// 原样，不掉东西、不登记。`me` 在并行驱动里是完整实体；精确驱动里是占位，但走不到这条分支。
+///
+/// Applies [`Command::RaiderPickUpBanner`]. The banner and the captain flag were already
+/// set in the tick, where `mob` is available.
+///
+/// While the banner is still there (always, under the precise driver): drop the old
+/// helmet, register the wave leader and remove the item, in vanilla order. When another
+/// raider committed first in the parallel driver and took it, this one picked nothing up:
+/// its old helmet and drop chance come back, the captain flag returns to what it was, and
+/// nothing drops or registers. `me` is complete in the parallel driver; under the precise
+/// driver it is a placeholder, but that branch is never reached there.
+pub(crate) fn apply_pick_up_banner(
+    world: &mut World,
+    me: &mut Entity,
+    item: EntityUid,
+    old: OldHelmet,
+    raid: Option<(i32, i32)>,
+) {
+    let mut present = false;
+    world.with_entity_mut(item, &mut |entity| {
+        present = !entity.removed
+            && matches!(&entity.kind, crate::entity::EntityKind::Item(ground) if !ground.stack.is_empty());
+    });
+    if !present {
+        me.with_mob(|_, mob| {
+            mob.equipment.set(EquipmentSlot::Head, old.stack);
+            mob.equipment
+                .set_drop_chance(EquipmentSlot::Head, old.drop_chance);
+            mob.raider.set_patrol_leader(old.was_leader);
+        });
+        return;
+    }
+    if old.drop {
+        world.spawn_at_location(me.position, old.stack);
+    }
+    if let Some((id, wave)) = raid {
+        world.push_effect(crate::Effect::RaidSetLeader {
+            id,
+            wave,
+            leader: me.id,
+        });
+    }
     world.remove_entity(item);
 }
 
@@ -1417,6 +1470,78 @@ mod tests {
         Raider::default().save(&mut out);
         assert_eq!(out.len(), 4);
         assert_eq!(Raider::load(&Tag::Compound(out)), Raider::default());
+    }
+
+    /// 并行驱动里两名袭击者看的是同一份快照，算阶段都戴上了同一面旗帜。落地按 uid
+    /// 顺序：先到的拿走旗帜，后到的发现旗帜已经没了，头上要换回原来的头盔、不当队长，
+    /// 世界里的灾厄旗帜只能有一面。
+    ///
+    /// In the parallel driver two raiders see one snapshot and both put the same banner
+    /// on during compute. Commits run in uid order: the first takes it, the second finds
+    /// it gone and must get its old helmet back and stay a follower, so only one ominous
+    /// banner exists.
+    #[test]
+    fn two_raiders_do_not_both_wear_the_same_banner() {
+        use crate::{
+            entity::{EntityKind, ctx},
+            testing::TestLevel,
+            ticks::BlockTicks,
+            world::World,
+        };
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let item = world.spawn_entity(Entity::ground_item_with_delta(
+            Vec3::new(0.5, 64.0, 0.5),
+            ominous_banner(),
+            Vec3::default(),
+        ));
+        let helmet = ItemStack::new(items::IRON_HELMET, 1);
+        let mut raiders: Vec<Entity> = (0..2)
+            .map(|index| {
+                let mut entity =
+                    Entity::by_mob_type(super::super::MobType::Pillager, Vec3::new(0.5, 64.0, 0.5));
+                entity.id = 100 + index;
+                entity.with_mob(|_, mob| {
+                    mob.equipment.set(EquipmentSlot::Head, ominous_banner());
+                    mob.raider.set_patrol_leader(true);
+                });
+                entity
+            })
+            .collect();
+        for raider in &mut raiders {
+            ctx::apply(
+                ctx::Command::RaiderPickUpBanner {
+                    item,
+                    old: helmet.clone(),
+                    old_drop_chance: 0.085,
+                    drop_old: false,
+                    was_leader: false,
+                    raid: None,
+                },
+                raider,
+                &mut world,
+            );
+        }
+        let worn = raiders
+            .iter()
+            .filter(|raider| {
+                raider.kind.mob().is_some_and(|mob| {
+                    mob.equipment
+                        .get(EquipmentSlot::Head)
+                        .matches(&ominous_banner())
+                })
+            })
+            .count();
+        let on_ground = world
+            .live_entities()
+            .iter()
+            .filter(|entity| matches!(entity.kind, EntityKind::Item(_)) && !entity.removed)
+            .count();
+        assert_eq!(worn + on_ground, 1, "one banner in the world");
+        let second = raiders[1].kind.mob().unwrap();
+        assert!(!second.raider.patrol_leader);
+        assert_eq!(second.equipment.get(EquipmentSlot::Head), &helmet);
     }
 
     /// 灾厄旗帜是白旗，八层图案按官方顺序。
