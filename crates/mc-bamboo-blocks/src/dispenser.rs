@@ -16,7 +16,7 @@ use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
     container::{copy_with_count, stack_limit},
-    hopper::{add_item, apply_hopper_cooldown, query, set_changed},
+    hopper::{add_item, add_item_to_entity_container, apply_hopper_cooldown, query, set_changed},
     state::{BlockState, FACING},
     world::World,
 };
@@ -155,16 +155,31 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
             Some(direction.opposite()),
         ));
     });
+    // 没有方块容器时找那一格里的容器实体（运输矿车、漏斗矿车、运输船）。
+    // No block container: look for a container entity (chest or hopper minecart, chest boat).
+    let into_block = inserted.is_some();
+    let inserted = inserted.or_else(|| {
+        add_item_to_entity_container(
+            world,
+            destination,
+            copy_with_count(&item, 1),
+            direction.opposite(),
+        )
+    });
 
     let remaining = if let Some(inserted) = inserted {
         if inserted.remaining.is_empty() {
-            let destination_state = world.block_state(destination);
-            if inserted.was_empty && destination_state.is_a(BlockAncestor::HopperBlock) {
-                // 来源是投掷器，不是漏斗，所以目标漏斗不会少等一刻。
-                apply_hopper_cooldown(world, destination, None);
+            if into_block {
+                let destination_state = world.block_state(destination);
+                if inserted.was_empty && destination_state.is_a(BlockAncestor::HopperBlock) {
+                    // 来源是投掷器，不是漏斗，所以目标漏斗不会少等一刻。
+                    apply_hopper_cooldown(world, destination, None);
+                }
+                // `tryMoveInItem` 每塞进一格都会 `setChanged`，这里统一通知一次。
+                // 实体容器的 `setChanged` 什么都不做。
+                // An entity container's `setChanged` does nothing.
+                set_changed(world, destination);
             }
-            // `tryMoveInItem` 每塞进一格都会 `setChanged`，这里统一通知一次。
-            set_changed(world, destination);
             without_one(&item)
         } else {
             // 一个都放不进去，物品原样留在投掷器里。
