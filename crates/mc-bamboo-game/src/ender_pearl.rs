@@ -102,6 +102,9 @@ pub(crate) fn unregister(region: &mut Region, owner: [u8; 16], pearl: i32) {
 pub(crate) fn teleport(region: &mut Region, target: i32, position: Vec3) {
     let id = PlayerId(target);
     let now = region.tick;
+    // 不是作为乘客传送：官方 `ServerPlayer.teleport` 先 `removeVehicle`。
+    // Not a passenger teleport: vanilla `ServerPlayer.teleport` calls `removeVehicle` first.
+    crate::riding::remove_vehicle(region, id);
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
