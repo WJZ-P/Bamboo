@@ -108,7 +108,7 @@ fn snapshot(raids: &Raids, id: i32, omen_level: i32) -> ReplayRaidState {
             center_z: 0,
             raiders_alive: 0,
             heroes: 0,
-            next_id: raids.next_id,
+            next_id: raids.next_id.get(),
             raid_tick: raids.tick,
             map_size: 0,
         };
@@ -130,7 +130,7 @@ fn snapshot(raids: &Raids, id: i32, omen_level: i32) -> ReplayRaidState {
         center_z: raid.center.z,
         raiders_alive: raid.total_raiders(),
         heroes: raid.heroes_of_the_village.len() as i32,
-        next_id: raids.next_id,
+        next_id: raids.next_id.get(),
         raid_tick: raids.tick,
         map_size: raids.raids.len() as i32,
     }
