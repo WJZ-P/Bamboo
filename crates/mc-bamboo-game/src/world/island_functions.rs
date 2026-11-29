@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 
-use mc_bamboo_world::director::HOME_REGION;
+use mc_bamboo_world::director::{HOME_REGION, RegionId};
 use tracing::warn;
 
 use super::World;
@@ -94,6 +94,61 @@ impl World {
         self.post_fan_out(ids, vec![FanOut::Run(task)]);
     }
 
+    /// 合岛（`incoming` 并进 `into`，含拆出来的一块并进已有的岛）之前：只有一边还拿着的到期
+    /// 批次，另一边已经跑过了（每个岛都收到同一批，没跑的才还在手里）。合起来再跑会让跑过的
+    /// 那一边算两遍，所以先在还没跑的那一边当场跑掉，合并后不再留。`into` 那一边按家岛规则
+    /// 留上下文无关的写；`incoming` 不是家岛（家岛总是吸收方），拆出来的那一块和原岛各拿一份，
+    /// 上下文无关的写由原岛那份留，所以它都不留。返回要落到权威副本上的全局改动。
+    ///
+    /// Before a merge (`incoming` poured into `into`, including a split part joining an
+    /// existing island): a due batch held by one side only was already run by the other
+    /// (every island receives every batch, and only the ones not yet run are still held).
+    /// Running it on the merged island would count the side that ran it twice, so it runs
+    /// at once on the side that has not, and is not kept after the merge. The `into` side
+    /// keeps context-free writes under the home rule; `incoming` is never home (home always
+    /// absorbs), and a split part shares its batches with the island it came from, which
+    /// keeps the context-free writes, so it keeps none. Returns the global changes to land
+    /// on the authoritative copy.
+    pub(super) fn run_unshared_due(
+        &mut self,
+        into: RegionId,
+        incoming: &mut crate::region::Region,
+    ) -> Vec<GlobalEffect> {
+        let mut effects = Vec::new();
+        let Some(target) = self.islands.get_mut(into) else {
+            return effects;
+        };
+        if target.region.due_functions.is_empty() && incoming.due_functions.is_empty() {
+            return effects;
+        }
+        let seqs = |region: &crate::region::Region| -> Vec<u64> {
+            region.due_functions.iter().map(|batch| batch.seq).collect()
+        };
+        let (held_by_target, held_by_incoming) = (seqs(&target.region), seqs(incoming));
+        let global = &self.master.global;
+        run_held_alone(
+            global,
+            &mut target.region,
+            into == HOME_REGION,
+            &held_by_incoming,
+            &mut effects,
+        );
+        run_held_alone(global, incoming, false, &held_by_target, &mut effects);
+        effects
+    }
+
+    /// 合岛时当场跑出来的全局改动落到权威副本上（经 `into`，连同全部玩家）。
+    ///
+    /// Land the global changes run at a merge on the authoritative copy (through `into`,
+    /// with every player).
+    pub(super) fn land_merge_effects(&mut self, into: RegionId, effects: Vec<GlobalEffect>) {
+        if !effects.is_empty() {
+            self.on_master(into, Borrow::All, |global, region| {
+                crate::global_port::apply_all(global, region, effects);
+            });
+        }
+    }
+
     /// 在主控的空 `Region` 上跑上下文无关的函数（`tick` 时跑 `#tick`，再跑 `due`），全局类
     /// 命令排队；然后借一个停放着的岛（连同全部玩家）把它们落到权威副本上，一个都没停放时
     /// 等全部岛停放再落。
@@ -134,6 +189,34 @@ impl World {
             })),
         }
     }
+}
+
+/// 跑 `region` 里另一边（`others` 是它还拿着的批次号）已经没有的那些到期批次，留下两边都
+/// 有的。
+///
+/// Run the due batches of `region` that the other side (`others` are the batch numbers
+/// it still holds) no longer has, keeping the ones both hold.
+fn run_held_alone(
+    global: &crate::global::Global,
+    region: &mut crate::region::Region,
+    primary: bool,
+    others: &[u64],
+    effects: &mut Vec<GlobalEffect>,
+) {
+    let (alone, shared): (Vec<DueBatch>, Vec<DueBatch>) = std::mem::take(&mut region.due_functions)
+        .into_iter()
+        .partition(|batch| !others.contains(&batch.seq));
+    if !alone.is_empty() {
+        region.due_functions = alone;
+        global.publish(region);
+        crate::datapack::run_island_functions(
+            &mut GlobalPort::Queued(effects),
+            region,
+            primary,
+            false,
+        );
+    }
+    region.due_functions = shared;
 }
 
 #[cfg(test)]

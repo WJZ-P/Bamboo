@@ -247,10 +247,14 @@ impl World {
             from, HOME_REGION,
             "家岛总是吸收方（分区器并进编号最小的岛）"
         );
-        let Some(other) = self.islands.remove(from) else {
+        let Some(mut other) = self.islands.remove(from) else {
             self.master.host.merge_posts(into, from, &[]);
             return;
         };
+        // 只有一边还拿着的计划事件批次先在那一边跑掉（另一边已经跑过）。
+        // Due batches held by one side only run on that side first (the other already
+        // ran them).
+        let effects = self.run_unshared_due(into, &mut other.region);
         let moved = other.region.chunks.loaded_positions();
         let origin = self
             .master
@@ -260,6 +264,7 @@ impl World {
         let delta = target.region.tick.game_time() - other.region.tick.game_time();
         target.absorb_island_boxed(other, delta);
         self.master.host.merge_posts(into, from, &moved);
+        self.land_merge_effects(into, effects);
     }
 
     /// 把岛 `from` 里属于 `sections` 的区块（已加载的和信箱里的）和站在那里的玩家拆成
@@ -327,12 +332,16 @@ impl World {
         let skip = self.master.split_skip;
         #[cfg(not(test))]
         let skip = None;
-        let Ok(child) = island.split_off_island_skipping(to, &chunks, &players, random, skip)
+        let Ok(mut child) = island.split_off_island_skipping(to, &chunks, &players, random, skip)
         else {
             return false;
         };
         let moved = child.region.chunks.loaded_positions();
         self.islands.note_derivation(origin, time);
+        // 拆出来的一块并进已有的岛：同合岛，只有一边还拿着的批次先跑掉。
+        // A split part joining an existing island: as for a merge, batches held by one
+        // side only run first.
+        let effects = self.run_unshared_due(to, &mut child.region);
         if let Some(target) = self.islands.get_mut(to) {
             // 空着的岛（一直在的家岛）接手这一块就是新岛：随机源换成按起源派生的那份，
             // 和新建一个岛时一样，不沿用它以前的状态（计划 3.3「岛的随机源」第 1 条）。
@@ -359,6 +368,7 @@ impl World {
         crate::region::island_split::lap("seat");
         self.master.host.split_posts(from, to, sections, &moved);
         crate::region::island_split::lap("host");
+        self.land_merge_effects(to, effects);
         true
     }
 
