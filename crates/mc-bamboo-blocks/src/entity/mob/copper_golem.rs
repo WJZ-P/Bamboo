@@ -663,6 +663,15 @@ pub(crate) fn apply_put_down(
         remaining = held.clone();
     });
     if !found {
+        // 箱子在落地前没了（并行驱动里同一刻先落地的爆炸炸掉了它）：什么也没放进去，
+        // 主手拿回算阶段照快照放出去的那份。精确驱动当场落地，走不到这里。
+        // The chest is gone by commit (an explosion committed first this tick in the
+        // parallel driver): nothing went in, so the hand gets back what compute put down
+        // from the snapshot. The precise driver commits at once and never gets here.
+        if let Some(mob) = me.kind.mob_mut() {
+            mob.equipment
+                .set(EquipmentSlot::MainHand, held_stack.clone());
+        }
         return;
     }
     if let Some(mob) = me.kind.mob_mut() {
