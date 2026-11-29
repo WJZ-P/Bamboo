@@ -13,7 +13,6 @@ pub mod error;
 pub mod graph;
 pub mod identifier;
 pub mod reader;
-pub mod resources;
 pub mod value;
 
 pub use argument::{ArgumentType, StringKind};

@@ -917,7 +917,6 @@ fn data_packs_override_tags_and_a_reload_recompiles_them() {
 fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
     use mc_bamboo_loot::{LootTable, overlay};
 
-    let _guard = mc_bamboo_data::tag_set::tag_test_lock();
     const SLAB: &str = "minecraft:blocks/petrified_oak_slab";
     let built_in = format!("{:?}", LootTable::from_name(SLAB).expect("内置的表"));
     assert!(LootTable::from_name("test:gift").is_err());
@@ -989,63 +988,6 @@ fn data_packs_provide_loot_tables_predicates_and_item_modifiers() {
     );
     assert!(overlay::item_modifier("test:three").is_none());
     overlay::install(overlay::Overlay::default());
-}
-
-/// 官方 `ResourceOrIdArgument.lootPredicate` 按名字查数据包里的谓词：`execute if predicate
-/// <名字>` 在玩家敲的命令和函数里都认得数据包的谓词（函数在加载线程上编译，那时新一代
-/// 还没生效，靠「待生效」的名字表）；没有这个名字时照旧在解析期报错。停用以后名字又不认了。
-///
-/// Official `ResourceOrIdArgument.lootPredicate` looks data pack predicates up by name:
-/// `execute if predicate <name>` knows them both in a typed command and inside a function
-/// (functions compile on the loader thread before the generation is in effect, through
-/// the pending names); an unknown name still fails at parse time. After disabling the
-/// pack the names are unknown again.
-#[test]
-fn execute_if_predicate_resolves_data_pack_names() {
-    let _guard = mc_bamboo_data::tag_set::tag_test_lock();
-    let packs = Packs::new("predicates");
-    packs.pack("p");
-    packs.write(
-        "p/data/test/predicate/never.json",
-        r#"{"type": "minecraft:random_chance", "chance": 0.0}"#,
-    );
-    packs.write(
-        "p/data/test/predicate/always.json",
-        r#"{"type": "minecraft:inverted", "term": "test:never"}"#,
-    );
-    packs.write(
-        "p/data/test/function/check.mcfunction",
-        "execute if predicate test:always run scoreboard players add #fn x 1
-\n         execute if predicate test:never run scoreboard players add #fn x 10
-",
-    );
-    let mut world = harness(&[], &[]);
-    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2);
-    world.global.publish(&mut world.region);
-    world.run("execute if predicate test:always run scoreboard players add #typed x 1");
-    world.run("execute unless predicate test:never run scoreboard players add #typed x 1");
-    world.run("execute if predicate test:missing run scoreboard players add #typed x 100");
-    world.run("function test:check");
-    assert_eq!(world.score("#typed"), Some(2));
-    assert_eq!(world.score("#fn"), Some(1));
-    assert_eq!(
-        world.count("argument.resource_or_id.no_such_element"),
-        1,
-        "不存在的名字在解析期报错"
-    );
-
-    world.run("datapack disable \"file/p\"");
-    for _ in 0..20_000 {
-        super::tick(&mut world.global, &mut world.region);
-        if world.global.packs.pending.is_none() && world.global.packs.queued.is_none() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    world.run("execute if predicate test:always run scoreboard players add #typed x 1");
-    assert_eq!(world.score("#typed"), Some(2));
-    mc_bamboo_loot::overlay::install(mc_bamboo_loot::overlay::Overlay::default());
-    mc_bamboo_command::resources::install_predicates(None);
 }
 
 /// 函数按新一代的标签编译：包里新加的方块标签在第一次加载时就能写进函数的 `if block`
