@@ -5255,6 +5255,17 @@ mod tests {
         assert!(M::Zombie.burns_in_daylight());
         assert!(M::Phantom.burns_in_daylight());
         assert!(M::ZombieHorse.burns_in_daylight());
+        // 官方 `EntityTypes.ZOMBIE_HORSE` 的类别是 `MobCategory.MONSTER`，虽然它不是 `Enemy`。
+        // Vanilla `EntityTypes.ZOMBIE_HORSE` is `MobCategory.MONSTER` though it is no `Enemy`.
+        assert_eq!(
+            M::ZombieHorse.mob_category(),
+            mc_bamboo_data::spawning::MobCategory::Monster
+        );
+        assert!(!M::ZombieHorse.is_enemy());
+        assert_eq!(
+            M::SkeletonHorse.mob_category(),
+            mc_bamboo_data::spawning::MobCategory::Creature
+        );
         assert!(!M::Husk.burns_in_daylight());
         assert!(!M::Parched.burns_in_daylight());
 
