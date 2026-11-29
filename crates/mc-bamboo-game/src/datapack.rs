@@ -68,11 +68,24 @@ pub(crate) struct DataGeneration {
     pub tables: mc_bamboo_loot::overlay::Overlay,
 }
 
-/// 主控发给岛的一批到期计划事件：批次号（合岛时去重用）和要跑的函数。
+/// 主控发给岛的一批到期计划事件。
 ///
-/// One batch of due scheduled events the master hands to an island: the batch number
-/// (to drop duplicates when islands merge) and the functions to run.
-pub(crate) type DueBatch = (u64, Arc<[Arc<Function>]>);
+/// One batch of due scheduled events the master hands to an island.
+#[derive(Clone)]
+pub(crate) struct DueBatch {
+    /// 批次号，合岛时去重用。
+    ///
+    /// The batch number, to drop duplicates when islands merge.
+    pub(crate) seq: u64,
+    pub(crate) functions: Arc<[Arc<Function>]>,
+    /// 上下文无关的那一份（只留主岛的写）已经由主控跑过：家岛发下来时不在主控手里，
+    /// 主控当场替它跑了（`World::run_shared_functions`）。
+    ///
+    /// The context-free share (writes kept by the primary island only) already ran on
+    /// the master: home was away when the batch was handed out, so the master ran it
+    /// at once in its place (`World::run_shared_functions`).
+    pub(crate) shared_done: bool,
+}
 
 /// 官方 `function-permission-level` 的缺省值（`LevelBasedPermissionSet.GAMEMASTER`）。
 ///
@@ -508,6 +521,21 @@ pub(crate) fn tick_island(port: &mut GlobalPort<'_>, region: &mut Region, primar
     // events already handed to the island still run here.
     let ticking =
         region.global.functions_on_islands && !region.global.data.functions.tick.is_empty();
+    run_island_functions(port, region, primary, ticking);
+}
+
+/// [`tick_island`] 的主体：`ticking` 时先跑 `#minecraft:tick`，再跑 `region` 里的到期计划
+/// 事件。主控替不在的家岛跑时也用它（`World::run_shared_functions`）。
+///
+/// The body of [`tick_island`]: `#minecraft:tick` first when `ticking`, then the due
+/// scheduled events in `region`. The master also uses it when running in place of an
+/// absent home (`World::run_shared_functions`).
+pub(crate) fn run_island_functions(
+    port: &mut GlobalPort<'_>,
+    region: &mut Region,
+    primary: bool,
+    ticking: bool,
+) {
     if !ticking && region.due_functions.is_empty() {
         return;
     }
@@ -522,21 +550,20 @@ pub(crate) fn tick_island(port: &mut GlobalPort<'_>, region: &mut Region, primar
     // writes land on the authoritative copy at hand-back.
     let scoreboard = Arc::clone(&region.global.scoreboard);
     let storage = region.global.command_storage.clone();
-    exec::as_island(primary, || {
-        if ticking {
-            run_all(port, region, &data.functions.tick);
-        }
-        // 取走再放回，保住这块缓冲的容量（稳态下不分配）。
-        // Take and put back so the buffer keeps its capacity (no steady-state
-        // allocation).
-        let mut due = std::mem::take(&mut region.due_functions);
-        for (_, functions) in due.drain(..) {
-            run_all(port, region, &functions);
-        }
-        if region.due_functions.is_empty() {
-            region.due_functions = due;
-        }
-    });
+    if ticking {
+        exec::as_island(primary, || run_all(port, region, &data.functions.tick));
+    }
+    // 取走再放回，保住这块缓冲的容量（稳态下不分配）。
+    // Take and put back so the buffer keeps its capacity (no steady-state allocation).
+    let mut due = std::mem::take(&mut region.due_functions);
+    for batch in due.drain(..) {
+        exec::as_island(primary && !batch.shared_done, || {
+            run_all(port, region, &batch.functions);
+        });
+    }
+    if region.due_functions.is_empty() {
+        region.due_functions = due;
+    }
     if matches!(port, GlobalPort::Queued(_)) {
         region.global.scoreboard = scoreboard;
         region.global.command_storage = storage;

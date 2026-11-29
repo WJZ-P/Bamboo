@@ -1895,11 +1895,16 @@ WebView2 的渲染进程不算在内。
 - **多岛时 `#tick` / 计划事件和官方的差异**（用户 2026-11-28 接受，换各岛并行；只有一个岛时没有这些差异）：
   1. 每个岛各跑一遍 `#tick`，选择器和方块条件只看得见这个岛：`@a` / `@e` 是这个岛上的实体，`if entity` /
      `unless entity` / `if block` 只按这个岛判断，别的岛的区块算没加载。所有岛合起来每个实体正好被处理一次。
-  2. 没有执行实体的来源（官方 `CommandSourceStack.getEntity() == null`，即没经过 `execute as` / `on`）在每个岛上
-     都一样，它的全局类命令**只留主岛（家岛）那一份**，别的岛只在自己的快照上做、不落到权威副本。所以
-     `scoreboard players add #timer x 1` 每刻加一，不是加「岛的个数」；但 `execute at @a run scoreboard players add
-     #near x 1`、`execute if entity @e[type=cow] run scoreboard players add #cows x 1` 只按主岛上的实体算。要按实体
-     计数请写 `execute as @a run …`（有执行实体时由实体所在的岛留下）。`say` 这类广播由每个岛发给自己的玩家。
+  2. 来源是从本岛选出的实体来的——它自己是实体，或者链按本岛选出的实体分过叉（`as`、`at`、`positioned as`、
+     `rotated as`、`facing entity`、`on`、`summon`，也包括经函数调用传下去的这种来源）——时，它的全局类命令由这个
+     岛留下，各岛合起来和只有一个岛时一样（`execute at @a run scoreboard players add #near x 1` 每刻加玩家数）。
+     链上没有按实体分叉的来源（`#tick` 本身、`execute if entity …` 这种只是条件的）在每个岛上都一样，它的全局类
+     命令**只留主岛（家岛）那一份**，别的岛只在自己的快照上做、不落到权威副本：`scoreboard players add #timer x 1`
+     每刻加一，不是加「岛的个数」；但 `execute if entity @e[type=cow] run scoreboard players add #cows x 1`、
+     `execute store result score #n x if entity @a` 只按主岛上的实体算。`say` 这类广播由每个岛发给自己的玩家。
+     混合驱动下家岛这一刻没回来、派不出去时，这一份由主控在一个空的 `Region` 上当场替它跑（那里选择器选不到
+     实体、方块都算没加载，所以这一刻上面这种条件按「没有」算），家岛回来追赶欠下的刻时不再留这一份；所以
+     上下文无关的全局写和计划事件每刻正好一次，不随家岛快慢变。
   3. 计分板 / 命令存储的写在同一个岛的同一刻里读得到，但**别的岛这一刻的写要到下一刻才看得见**；岛这一刻的函数
      跑完以后，岛上剩下的逻辑（命令方块、准则）读的仍是刻首的权威快照。相对写（`add`、`operation`）在权威副本
      上按各岛交回的顺序重做，结果是各岛写的叠加。

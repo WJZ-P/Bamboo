@@ -865,9 +865,17 @@ impl Region {
         // 两个岛收到的是同一批计划事件：按批次号去重，不跑两遍。
         // Both islands were handed the same batches: drop duplicates by batch number so
         // nothing runs twice.
+        // 有一边记着上下文无关的那一份已经由主控跑过，合起来也算跑过。
+        // If either side records the context-free share as already run by the master,
+        // the merged batch counts as run too.
         for batch in due_functions {
-            if !self.due_functions.iter().any(|(seq, _)| *seq == batch.0) {
-                self.due_functions.push(batch);
+            match self
+                .due_functions
+                .iter_mut()
+                .find(|kept| kept.seq == batch.seq)
+            {
+                Some(kept) => kept.shared_done |= batch.shared_done,
+                None => self.due_functions.push(batch),
             }
         }
         // 被吸收岛的袭击并进来，重分配 id 避免和本岛撞号。

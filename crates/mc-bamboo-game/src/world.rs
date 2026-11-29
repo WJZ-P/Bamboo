@@ -1580,6 +1580,10 @@ impl World {
         {
             self.run_functions(function_phase);
         }
+        // 混合驱动下家岛这一刻不派出（还没回来）：上下文无关的那一份 `#tick` 由主控替它跑。
+        // Under the hybrid drive with home not dispatched this tick (still away), the
+        // master runs the context-free share of `#tick` in its place.
+        self.run_shared_tick();
         if std::mem::take(&mut self.master.global.packs.tags_changed) {
             // 官方 `PlayerList.reloadResources`：重载以后给所有人重发标签。
             // Official `PlayerList.reloadResources`: resend the tags to everyone after a
@@ -1858,16 +1862,11 @@ impl World {
                 continue;
             }
             self.master.global.due_sequence += 1;
-            let batch = (self.master.global.due_sequence, functions);
-            for island in self.islands.parked_mut() {
-                island.region.due_functions.push(batch.clone());
-            }
-            let away = self.islands.away_ids();
-            if !away.is_empty() {
-                let task: crate::links::IslandTask =
-                    Arc::new(move |region| region.due_functions.push(batch.clone()));
-                self.post_fan_out(&away, vec![crate::links::FanOut::Run(task)]);
-            }
+            self.hand_out_due(crate::datapack::DueBatch {
+                seq: self.master.global.due_sequence,
+                functions,
+                shared_done: false,
+            });
         }
     }
 
@@ -3843,7 +3842,7 @@ fn run_island_simulation(
     // here, global commands going through the port (with one island the master already
     // ran them at the start of the tick and this does nothing).
     {
-        let primary = island.id == HOME_REGION;
+        let primary = island.id == HOME_REGION && !island.catching_up;
         let mut port = match (port_mode, global.as_deref_mut()) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
             _ => GlobalPort::Queued(&mut island.effects),
@@ -4277,6 +4276,8 @@ mod island_death_tests;
 #[cfg(test)]
 #[path = "world/tests/island_drive_tests.rs"]
 mod island_drive_tests;
+#[path = "world/island_functions.rs"]
+mod island_functions;
 #[path = "world/island_hybrid.rs"]
 mod island_hybrid;
 #[cfg(test)]
