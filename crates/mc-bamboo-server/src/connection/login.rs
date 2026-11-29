@@ -62,15 +62,21 @@ pub(super) async fn admit(
             None => offline_profile(name),
         },
         // legacy 只转发 UUID 和属性，名字还是握手之后客户端自己报的。
-        forwarding::Identity::Legacy(legacy) => Profile {
-            uuid: legacy.uuid,
-            name,
-            properties: legacy.properties,
-        },
+        forwarding::Identity::Legacy(legacy) => {
+            if let Some(address) = legacy.address {
+                connection.adopt_forwarded_address(address);
+            }
+            Profile {
+                uuid: legacy.uuid,
+                name,
+                properties: legacy.properties,
+            }
+        }
         forwarding::Identity::Modern => {
             let Some(profile) = forwarding::authenticate(connection, shared).await? else {
                 return Ok(None);
             };
+            connection.adopt_forwarded_address(profile.address);
             // 和官方一样，代理给的名字直接采用，不再按本地玩家名规则检查。
             Profile {
                 uuid: profile.uuid,

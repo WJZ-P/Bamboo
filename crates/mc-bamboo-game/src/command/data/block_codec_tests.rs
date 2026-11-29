@@ -298,10 +298,11 @@ fn a_conditional_key_new_to_the_cell_survives_a_merge() {
 
 #[test]
 fn official_keys_carried_only_by_the_preserved_entry_survive_a_merge() {
-    // 这些官方键 Bamboo 的编解码不建模，存盘全靠原样保留的条目带着：可疑沙子的
-    // `item`、熔炉的 `CustomName`、唱片机的 `RecordItem`。官方 `loadAdditional` 都读。
-    // Bamboo's codec does not model these official keys and saves them only through the
-    // preserved entry; vanilla `loadAdditional` reads every one of them.
+    // 可疑沙子的 `item` 只靠原样保留的条目落盘；熔炉的 `CustomName`、唱片机的 `RecordItem`
+    // 由存盘编码器从运行时表写。官方 `loadAdditional` 都读，`/data merge` 写进去都不能丢。
+    // Suspicious sand `item` is saved only through the preserved entry; a furnace
+    // `CustomName` and a jukebox `RecordItem` are written from the runtime tables.
+    // Vanilla `loadAdditional` reads all of them, so none may be lost by `/data merge`.
     for (state, snbt, key) in [
         (
             blocks::SUSPICIOUS_SAND,
@@ -359,4 +360,79 @@ fn a_bad_value_never_drops_the_live_block_entity() {
     );
     let tag = read(&global, &region);
     assert_eq!(list_len(field(&tag, "Items")), Some(1), "{tag:?}");
+}
+
+#[test]
+fn a_merge_on_a_named_banner_keeps_the_name() {
+    // 放下时从物品带来的名字在组件补丁里；`/data merge` 读出整条再写回，名字不能丢，
+    // 也要按 `BannerBlockEntity.saveAdditional` 写成 `CustomName`。
+    // The name carried from the item lives in the component patch; a `/data merge`
+    // reads the whole tag and writes it back, so the name must survive under the
+    // `CustomName` key of `BannerBlockEntity.saveAdditional`.
+    use mc_bamboo_data::registries::data_component_type as component_kinds;
+    use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+    use mc_bamboo_protocol::text::Component;
+    let (mut global, mut region, id) = world(blocks::WHITE_BANNER);
+    let mut patch = ComponentPatch::default();
+    patch.put(
+        component_kinds::CUSTOM_NAME,
+        PatchEntry::Set(ComponentValue::CustomName(Component::text("Flag"))),
+    );
+    region.block_items.insert(AT, patch);
+    assert!(field(&read(&global, &region), "CustomName").is_some());
+    on_command(
+        &mut global,
+        &mut region,
+        id,
+        "data merge block 4 -60 6 {patterns:[{pattern:\"minecraft:stripe_top\",color:\"red\"}]}",
+        None,
+    );
+    let tag = read(&global, &region);
+    assert!(field(&tag, "CustomName").is_some(), "{tag:?}");
+    assert!(field(&tag, "patterns").is_some(), "{tag:?}");
+    assert!(crate::block_items::custom_name(&region, AT).is_some());
+}
+
+#[test]
+fn a_merge_on_an_emptied_chest_does_not_bring_old_items_back() {
+    // 读盘时箱子里有东西，之后被拿空（容器表里没有条目）。`/data merge` 写回的整条标签
+    // 是现在的空箱子，存盘也不能让读盘时的旧 `Items` 回来。
+    // The chest had items when loaded and was emptied since (no table entry). The tag
+    // a `/data merge` writes back is the empty chest now, and a save must not bring
+    // the old `Items` read from disk back.
+    let (mut global, mut region, id) = world(blocks::CHEST);
+    region.chunks.set_preserved_block_entity(
+        AT,
+        Tag::Compound(vec![
+            ("id".to_owned(), Tag::String("minecraft:chest".to_owned())),
+            ("x".to_owned(), Tag::Int(AT.x)),
+            ("y".to_owned(), Tag::Int(AT.y)),
+            ("z".to_owned(), Tag::Int(AT.z)),
+            (
+                "Items".to_owned(),
+                Tag::List(vec![Tag::Compound(vec![
+                    ("Slot".to_owned(), Tag::Byte(0)),
+                    ("id".to_owned(), Tag::String("minecraft:diamond".to_owned())),
+                    ("count".to_owned(), Tag::Int(5)),
+                ])]),
+            ),
+        ]),
+    );
+    assert_eq!(list_len(field(&read(&global, &region), "Items")), Some(0));
+    on_command(
+        &mut global,
+        &mut region,
+        id,
+        "data merge block 4 -60 6 {CustomName:\"Box\"}",
+        None,
+    );
+    let tag = read(&global, &region);
+    assert_eq!(list_len(field(&tag, "Items")), Some(0), "{tag:?}");
+    assert!(field(&tag, "CustomName").is_some(), "{tag:?}");
+    assert!(
+        region
+            .containers
+            .get(&AT)
+            .is_none_or(|entry| entry.slots.iter().all(|stack| stack.is_empty()))
+    );
 }

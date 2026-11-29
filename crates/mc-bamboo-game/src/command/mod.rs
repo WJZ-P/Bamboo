@@ -75,6 +75,9 @@ mod weather;
 mod world_border;
 mod world_settings;
 
+#[cfg(test)]
+mod parse_fuzz;
+
 use std::sync::OnceLock;
 
 use mc_bamboo_command::{

@@ -71,10 +71,22 @@ pub struct SaveSession {
     /// Seed / level type read from `world_gen_settings.dat` at startup (older
     /// worlds may not have the file).
     stored_world_gen: Option<crate::world_options::WorldGenConfig>,
+    /// 读得懂的 `world_gen_settings.dat` 的原始 `data` 标签。官方开服后不再改它，
+    /// 存盘时原样写回，Bamboo 没建模的部分（`bonus_chest`、下界和末地的维度、
+    /// 别的生物群系源）都留着。
+    /// The raw `data` tag of a `world_gen_settings.dat` that decoded. Vanilla never
+    /// changes it after start, so it is written back verbatim and the parts Bamboo
+    /// does not model (`bonus_chest`, the nether and end stems, other biome sources)
+    /// survive.
+    stored_world_gen_tag: Option<mc_bamboo_nbt::Tag>,
     /// 这一局实际用的世界生成参数，写 `world_gen_settings.dat` 时用。
     /// The world-gen config actually used this session, written to
     /// `world_gen_settings.dat` on save.
     world_gen: crate::world_options::WorldGenConfig,
+    /// 读进来的 `game_rules.dat` 里默认特性没开的规则，存盘时原样接在后面。
+    /// Rules from the loaded `game_rules.dat` that the default feature set disables,
+    /// appended verbatim on save.
+    unmodelled_game_rules: Vec<(String, mc_bamboo_nbt::Tag)>,
 }
 
 /// 开服时读回所有 `data/<命名空间>/command_storage.dat`。
@@ -210,18 +222,37 @@ impl SaveSession {
         // World-gen settings (seed + dimension generator) live in `data/`; a
         // saved world wins over config, so an empty `level-seed`'s random value
         // still addresses the same world after a restart (vanilla behaviour).
-        let stored_world_gen = read_saved_data(&dir, "minecraft:world_gen_settings")
-            .and_then(|data| crate::world_gen_settings::decode(&data));
+        let stored_world_gen_tag = read_saved_data(&dir, "minecraft:world_gen_settings");
+        let stored_world_gen = stored_world_gen_tag
+            .as_ref()
+            .and_then(crate::world_gen_settings::decode);
+        let stored_world_gen_tag = stored_world_gen_tag.filter(|_| stored_world_gen.is_some());
+        let unmodelled_game_rules = startup
+            .game_rules
+            .as_ref()
+            .map_or_else(Vec::new, crate::save_data::unmodelled_game_rules);
+        let mut level = loaded.data;
+        if !loaded_level {
+            // 新世界：`createNewWorldData` 的 `LevelSettings(properties.levelName, ...)`，
+            // 也就是世界目录名。读进来的世界保留自己的 `LevelName`。
+            // A fresh world: `createNewWorldData` uses `properties.levelName`, the
+            // world directory's name. A loaded world keeps its own `LevelName`.
+            if let Some(name) = dir.root().file_name().and_then(|name| name.to_str()) {
+                level.level_name = name.to_owned();
+            }
+        }
         Ok((
             Self {
                 dir,
                 lock: Some(lock),
-                level: loaded.data,
+                level,
                 auto_save: true,
                 startup,
                 loaded_level,
                 stored_world_gen,
+                stored_world_gen_tag,
                 world_gen: crate::world_options::WorldGenConfig::default(),
+                unmodelled_game_rules,
             },
             loaded.source,
         ))
@@ -231,6 +262,15 @@ impl SaveSession {
     /// World-gen config read from the save at startup; `None` means use config.
     pub(crate) fn loaded_world_gen(&self) -> Option<&crate::world_options::WorldGenConfig> {
         self.stored_world_gen.as_ref()
+    }
+
+    /// 要写的 `world_gen_settings.dat`：读档读到的原样写回，新世界按这一局的参数编。
+    /// The `world_gen_settings.dat` to write: the loaded one verbatim, or this
+    /// session's config encoded for a fresh world.
+    fn world_gen_tag(&self) -> mc_bamboo_nbt::Tag {
+        self.stored_world_gen_tag
+            .clone()
+            .unwrap_or_else(|| crate::world_gen_settings::encode(&self.world_gen))
     }
 
     /// 记下这一局实际用的参数，供 `encode_saves` 写回 `world_gen_settings.dat`。
@@ -295,7 +335,6 @@ impl SaveSession {
         crate::save_data::sync_level_data(
             &mut self.level,
             global.state(),
-            self.dir.root(),
             global.time().0,
             last_played,
         );
@@ -307,7 +346,10 @@ impl SaveSession {
         files.push(EncodedFile {
             path: self.dir.saved_data("minecraft:game_rules"),
             backup: None,
-            bytes: encode_saved_data(&crate::save_data::game_rules_tag(global.rules()))?,
+            bytes: encode_saved_data(&crate::save_data::game_rules_tag(
+                global.rules(),
+                &self.unmodelled_game_rules,
+            ))?,
         });
         files.push(EncodedFile {
             path: self.dir.world_border_dat(),
@@ -358,7 +400,7 @@ impl SaveSession {
         files.push(EncodedFile {
             path: self.dir.saved_data("minecraft:world_gen_settings"),
             backup: None,
-            bytes: encode_saved_data(&crate::world_gen_settings::encode(&self.world_gen))?,
+            bytes: encode_saved_data(&self.world_gen_tag())?,
         });
         // `Raids.TYPE` 的文件 id 是 `minecraft:raids`，每岛的袭击汇总成一份。
         // `Raids.TYPE` uses `minecraft:raids`; every island's raids are rolled up.
@@ -689,6 +731,167 @@ mod tests {
         assert_eq!(restored.time().0, 4242);
         assert_eq!(restored.clocks(), clocks, "两份世界时钟逐字段恢复");
         assert_eq!(session.level().last_played, 1234);
+    }
+
+    /// 存档里 Bamboo 没有运行时状态的字段，存盘时按读进来的值写回，和官方
+    /// `PrimaryLevelData` 一样（`LevelSettings.parse` 读进来的设置原样留着）：
+    /// `level.dat` 的 hardcore、allowCommands、LevelName、数据包和特性列表、
+    /// 服务器品牌、版本历史、单人 UUID，`world_gen_settings.dat` 整份，
+    /// 以及 `game_rules.dat` 里默认特性没开的规则。
+    ///
+    /// Fields Bamboo has no runtime state for are written back as they were loaded,
+    /// as vanilla's `PrimaryLevelData` keeps what `LevelSettings.parse` read:
+    /// hardcore, allowCommands, LevelName, data packs and features, server brands,
+    /// version history and the single-player UUID in `level.dat`, the whole
+    /// `world_gen_settings.dat`, and rules in `game_rules.dat` that the default
+    /// feature set leaves disabled.
+    #[test]
+    fn unmodelled_saved_fields_survive_a_load_and_save() {
+        use mc_bamboo_data::version::DATA_VERSION;
+        use mc_bamboo_nbt::Tag;
+        use mc_bamboo_storage::{
+            level_dat::{DataPacks, DifficultySettings},
+            world_dir::{read_saved_data, save_level_data, write_saved_data_at},
+        };
+
+        let tmp = TempDir::new("unmodelled");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let original = LevelData {
+            level_name: "Old Name".to_owned(),
+            allow_commands: true,
+            difficulty: DifficultySettings {
+                difficulty: "hard".to_owned(),
+                hardcore: true,
+                locked: true,
+            },
+            server_brands: vec!["fabric".to_owned()],
+            was_modded: true,
+            removed_features: vec!["minecraft:trade_rebalance".to_owned()],
+            version_history: vec![DATA_VERSION - 7],
+            data_packs: Some(DataPacks {
+                enabled: vec!["vanilla".to_owned(), "file/pack".to_owned()],
+                disabled: vec!["bundle".to_owned()],
+            }),
+            enabled_features: vec![
+                "minecraft:vanilla".to_owned(),
+                "minecraft:minecart_improvements".to_owned(),
+            ],
+            singleplayer_uuid: Some([1, 2, 3, 4]),
+            ..LevelData::default()
+        };
+        save_level_data(&dir, &original).unwrap();
+        let gen_path = dir.saved_data("minecraft:world_gen_settings");
+        let world_gen = Tag::Compound(vec![
+            ("bonus_chest".to_owned(), Tag::Byte(1)),
+            ("seed".to_owned(), Tag::Long(42)),
+            ("generate_structures".to_owned(), Tag::Byte(1)),
+            (
+                "dimensions".to_owned(),
+                Tag::Compound(vec![
+                    (
+                        "minecraft:overworld".to_owned(),
+                        Tag::Compound(vec![
+                            (
+                                "type".to_owned(),
+                                Tag::String("minecraft:overworld".to_owned()),
+                            ),
+                            (
+                                "generator".to_owned(),
+                                Tag::Compound(vec![
+                                    ("type".to_owned(), Tag::String("minecraft:noise".to_owned())),
+                                    (
+                                        "biome_source".to_owned(),
+                                        Tag::Compound(vec![
+                                            (
+                                                "type".to_owned(),
+                                                Tag::String("minecraft:fixed".to_owned()),
+                                            ),
+                                            (
+                                                "biome".to_owned(),
+                                                Tag::String("minecraft:plains".to_owned()),
+                                            ),
+                                        ]),
+                                    ),
+                                    (
+                                        "settings".to_owned(),
+                                        Tag::String("minecraft:overworld".to_owned()),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "minecraft:the_nether".to_owned(),
+                        Tag::Compound(vec![(
+                            "type".to_owned(),
+                            Tag::String("minecraft:the_nether".to_owned()),
+                        )]),
+                    ),
+                ]),
+            ),
+        ]);
+        write_saved_data_at(&gen_path, &world_gen).unwrap();
+        let rules_path = dir.saved_data("minecraft:game_rules");
+        write_saved_data_at(
+            &rules_path,
+            &Tag::Compound(vec![
+                ("minecraft:random_tick_speed".to_owned(), Tag::Int(7)),
+                ("minecraft:max_minecart_speed".to_owned(), Tag::Int(20)),
+            ]),
+        )
+        .unwrap();
+
+        {
+            let (mut session, source) = SaveSession::open(&tmp.0).unwrap();
+            assert_eq!(source, LevelSource::Primary);
+            let mut global = Global::default();
+            let mut region = crate::region::Region::new(2, 20, false);
+            crate::save_data::apply_level_data(global.state_mut(), session.level());
+            session
+                .startup()
+                .apply(&mut global, &mut region, session.level().time);
+            let index = mc_bamboo_data::gamerules::find("minecraft:random_tick_speed").unwrap();
+            assert_eq!(
+                global.rules().int(index),
+                7,
+                "the rest of the file still loads"
+            );
+            session.save_all(&global, 99).unwrap();
+            session.close();
+        }
+
+        let saved = mc_bamboo_storage::world_dir::load_level_data(&dir).data;
+        assert!(saved.difficulty.hardcore, "hardcore");
+        assert!(saved.difficulty.locked, "difficulty lock");
+        assert_eq!(saved.difficulty.difficulty, "hard");
+        assert!(saved.allow_commands, "allowCommands");
+        assert_eq!(saved.level_name, "Old Name");
+        assert_eq!(saved.data_packs, original.data_packs);
+        assert_eq!(saved.enabled_features, original.enabled_features);
+        assert_eq!(saved.removed_features, original.removed_features);
+        assert_eq!(
+            saved.server_brands,
+            vec!["fabric".to_owned(), "vanilla".to_owned()],
+            "setModdedInfo adds vanilla to the known brands"
+        );
+        assert!(saved.was_modded, "wasModded |= false keeps true");
+        assert_eq!(saved.version_history, vec![DATA_VERSION - 7, DATA_VERSION]);
+        assert_eq!(saved.singleplayer_uuid, Some([1, 2, 3, 4]));
+        assert_eq!(
+            read_saved_data(&dir, "minecraft:world_gen_settings"),
+            Some(world_gen)
+        );
+        let rules = read_saved_data(&dir, "minecraft:game_rules").unwrap();
+        let rule = |name: &str| match &rules {
+            Tag::Compound(entries) => entries
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone()),
+            _ => None,
+        };
+        assert_eq!(rule("minecraft:random_tick_speed"), Some(Tag::Int(7)));
+        assert_eq!(rule("minecraft:max_minecart_speed"), Some(Tag::Int(20)));
     }
 
     /// `/data modify storage` 写下的标签必须跨重启存活：文件名、NBT 信封和

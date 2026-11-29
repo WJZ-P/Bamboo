@@ -3929,6 +3929,7 @@ impl Report {
                     }
                 }
             }
+            freeze_born_items(&mut level, &mut ticks, &spawn_public);
             // 场景开始时就存在的牛在 tick 0 已经建过同步状态，这里只处理
             // 这一刻真正新生成的实体。
             // Cows present at scene start already got their tracking state at
@@ -5693,6 +5694,49 @@ fn apply_flags(snapshot: &mut Snapshot, bits: &str) -> (bool, bool, bool) {
 }
 
 /// 把新生成的掉落物和经验球转成可比的一条记录。
+/// 官方假世界（`MobOracle.play`）里实体 tick 中生成的掉落物只记进 `spawned`：
+/// 不进 `tracked`，生物的 `getEntitiesOfClass` 查不到它，也从不 tick。Bamboo 的世界里
+/// 它照常存在、拾取延迟照常倒数，生物就会把它捡起来（`panda_bamboo` 第 214 刻熊猫捡回
+/// `PandaSitGoal.stop` 丢下的竹子），官方那边却永远不会。把这类物品的拾取延迟设成
+/// `INFINITE_PICKUP_DELAY`（不倒数、谁也不能捡、不合并），和假世界看不见它的结果一致；
+/// 生成那一刻的快照和配对包不受影响。
+///
+/// The official fake level (`MobOracle.play`) only records items spawned during entity
+/// ticks in `spawned`: they never enter `tracked`, so `getEntitiesOfClass` cannot see
+/// them, and they never tick. In Bamboo's world they exist and their pickup delay counts
+/// down, so a mob picks them up (the panda in `panda_bamboo` takes back the bamboo
+/// `PandaSitGoal.stop` dropped, at tick 214) where vanilla's fake level never can. Give
+/// such items `INFINITE_PICKUP_DELAY` (no countdown, no pickup, no merging), matching the
+/// fake level not seeing them; the spawn-time snapshot and pairing packets are unchanged.
+fn freeze_born_items(
+    level: &mut MobLevel,
+    ticks: &mut BlockTicks,
+    spawned: &[mc_bamboo_blocks::entity::EntityPublic],
+) {
+    const INFINITE_PICKUP_DELAY: i32 = 32767;
+    let items: Vec<_> = spawned
+        .iter()
+        .filter(|public| {
+            matches!(
+                public.kind,
+                mc_bamboo_blocks::entity::KindPublic::Item { .. }
+            )
+        })
+        .map(|public| public.uid)
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    let mut world = World::new(level, ticks);
+    for uid in items {
+        world.with_entity_mut(uid, &mut |entity| {
+            if let mc_bamboo_blocks::entity::EntityKind::Item(ground) = &mut entity.kind {
+                ground.set_pickup_delay(INFINITE_PICKUP_DELAY);
+            }
+        });
+    }
+}
+
 fn spawn_snapshot(
     _level: &MobLevel,
     spawned: &[mc_bamboo_blocks::entity::EntityPublic],

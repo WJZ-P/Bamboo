@@ -2432,15 +2432,43 @@ impl EntityStore {
     ///
     /// Put a box back. Unknown types stay out of the table. A freshly decoded box
     /// takes new ids and seeds in row order.
-    pub fn insert_chunk(&mut self, entities: ChunkEntities) {
-        for mut row in entities.rows {
-            if entities.from_disk {
-                row.public.uid = self.ids.allocate();
+    ///
+    /// 返回刚读盘、带着 `RaidId` 的袭击者：调用方照官方
+    /// `Raider.readAdditionalSaveData` 把它们登记回各自的袭击。在岛之间搬的活盒子
+    /// 返回空表（名册里的号没变）。
+    ///
+    /// Returns the raiders just read from disk that carry a `RaidId`, so the
+    /// caller can enter them in their raids again like vanilla
+    /// `Raider.readAdditionalSaveData`. A live box moved between islands returns
+    /// none (the rosters' ids are unchanged).
+    pub fn insert_chunk(&mut self, entities: ChunkEntities) -> Vec<LoadedRaider> {
+        let mut raiders = Vec::new();
+        let mut rows = entities.rows;
+        if entities.from_disk {
+            // 占位号 → 新号。骑乘树里的 `vehicle` 和乘客名单存的是占位号，
+            // 全部取完号以后照这张表换掉，否则乘客会指向别的实体或者谁也不指。
+            // Placeholder id → fresh id. A riding tree's `vehicle` and passenger
+            // lists hold placeholders; once every row has its id they are
+            // rewritten through this map, or riders would point at strangers.
+            let mut fresh = BTreeMap::new();
+            for row in &mut rows {
+                let uid = self.ids.allocate();
+                fresh.insert(row.public.uid, uid);
+                row.public.uid = uid;
                 row.state.random = JavaRandom::new(self.next_entity_seed());
             }
+            for row in &mut rows {
+                relink_riding(row, &fresh);
+                if let Some(raider) = LoadedRaider::of(row) {
+                    raiders.push(raider);
+                }
+            }
+        }
+        for row in rows {
             self.insert_row(row);
         }
         self.preserved.extend(entities.preserved);
+        raiders
     }
 
     /// 按区块把保留条目分给盒子。`Pos` 不合法或缺失的条目留在原表，
@@ -2455,6 +2483,60 @@ impl EntityStore {
             });
         self.preserved = kept;
         taken
+    }
+}
+
+/// 一名刚读盘的袭击者和它存档里的袭击关系（`RaidId`、`Wave`、`PatrolLeader`）。
+///
+/// A raider just read from disk with its saved raid link (`RaidId`, `Wave`,
+/// `PatrolLeader`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadedRaider {
+    pub uid: EntityUid,
+    pub raid_id: i32,
+    pub wave: i32,
+    pub patrol_leader: bool,
+}
+
+impl LoadedRaider {
+    fn of(row: &EntityRow) -> Option<Self> {
+        let KindState::Mob(mob) = &row.state.kind else {
+            return None;
+        };
+        Some(Self {
+            uid: row.public.uid,
+            raid_id: mob.raider.raid_id?,
+            wave: mob.raider.wave,
+            patrol_leader: mob.raider.patrol_leader,
+        })
+    }
+}
+
+/// 读盘的行重新取号以后，把它的 `vehicle` 和乘客名单（公开和私有两份）从占位号
+/// 换成新号。表里查不到的号指向这个盒子以外，按没有处理。
+///
+/// After rows read from disk take fresh ids, rewrite a row's `vehicle` and its
+/// passenger lists (public and private copies) from placeholders to the fresh
+/// ids. An id missing from the map points outside this box and is dropped.
+fn relink_riding(row: &mut EntityRow, fresh: &BTreeMap<EntityUid, EntityUid>) {
+    let renumber = |passengers: &mut Vec<EntityUid>| {
+        *passengers = passengers
+            .iter()
+            .filter_map(|old| fresh.get(old).copied())
+            .collect();
+    };
+    row.public.vehicle = row.public.vehicle.and_then(|old| fresh.get(&old).copied());
+    match &mut row.public.kind {
+        KindPublic::Mob(mob) => renumber(&mut mob.passengers),
+        KindPublic::Boat(boat) => renumber(&mut boat.passengers),
+        KindPublic::Minecart(cart) => renumber(&mut cart.passengers),
+        _ => {}
+    }
+    match &mut row.state.kind {
+        KindState::Mob(mob) => renumber(&mut mob.passengers),
+        KindState::Boat(boat) => renumber(&mut boat.passengers),
+        KindState::Minecart(cart) => renumber(&mut cart.passengers),
+        _ => {}
     }
 }
 
@@ -2928,6 +3010,57 @@ mod tests {
         let mut entity = Entity::falling_block(BlockPos::new(0, 64, 0), BlockState(blocks::SAND));
         entity.position = Vec3::new(x, 64.0, 0.5);
         entity
+    }
+
+    /// 读盘的骑乘树（船 + 乘客）放进一张已经分配过号的表：两边重新取号以后，
+    /// 乘客的 `vehicle` 和载具的乘客名单必须跟着换成新号。官方
+    /// `EntityType.loadEntityRecursive` 读回的是对象引用，不存在号对不上的情况。
+    ///
+    /// A riding tree read from disk (boat plus passenger) goes into a store that
+    /// has already handed out ids: after both rows take fresh ids, the rider's
+    /// `vehicle` and the vehicle's passenger list must follow. Vanilla
+    /// `EntityType.loadEntityRecursive` links objects, so it cannot go stale.
+    #[test]
+    fn a_riding_tree_from_disk_keeps_its_links_after_renumbering() {
+        use mc_bamboo_data::registries::entity_type as ids;
+        let mut store = EntityStore::new();
+        // 表里先有别的实体，占位号和真正的号从此对不上。
+        // Other entities come first, so placeholders and real ids differ.
+        for x in [0.5, 1.5, 2.5] {
+            store.spawn(block_at(x));
+        }
+        let mut boat = Entity::boat(ids::OAK_BOAT, Vec3::new(20.5, 64.0, 0.5));
+        boat.id = FIRST_ENTITY_ID;
+        let mut cow =
+            Entity::by_mob_type(crate::entity::mob::MobType::Cow, Vec3::new(20.5, 64.0, 0.5));
+        cow.id = FIRST_ENTITY_ID + 1;
+        cow.vehicle = Some(boat.id);
+        if let EntityKind::Boat(state) = &mut boat.kind {
+            crate::entity::riding::add_passenger(&mut state.passengers, cow.id, false);
+        }
+        let before: Vec<EntityUid> = store.ids();
+        store.insert_chunk(ChunkEntities::from_parts(
+            vec![boat.split(), cow.split()],
+            Vec::new(),
+        ));
+        let fresh: Vec<EntityUid> = store
+            .ids()
+            .into_iter()
+            .filter(|uid| !before.contains(uid))
+            .collect();
+        let (boat_uid, cow_uid) = (fresh[0], fresh[1]);
+        assert_ne!(boat_uid, FIRST_ENTITY_ID, "the tree must be renumbered");
+        let rider = store.get(cow_uid).unwrap();
+        assert_eq!(
+            rider.vehicle,
+            Some(boat_uid),
+            "the rider follows its vehicle"
+        );
+        let vehicle = store.get(boat_uid).unwrap();
+        let EntityKind::Boat(state) = &vehicle.kind else {
+            panic!("the root is a boat");
+        };
+        assert_eq!(state.passengers, vec![cow_uid], "the boat lists its rider");
     }
 
     /// 一张表单独分配时，号的序列和原来表内自带的计数器逐个相同：从

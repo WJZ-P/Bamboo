@@ -44,6 +44,51 @@ pub(crate) fn entity_tag(player: &Player) -> mc_bamboo_nbt::Tag {
     tag
 }
 
+/// 读盘带来、Bamboo 运行时没有建模的存档内容。存盘是从运行时状态重新造一份
+/// `PlayerData`，这些东西不跟着玩家走的话，官方世界里的床重生点（`respawn`）、
+/// 配方书（`recipeBook`）、`seenCredits` 等在 Bamboo 第一次存盘时就没了。
+///
+/// Saved content loaded from disk that Bamboo has no runtime model for. A save
+/// rebuilds `PlayerData` from runtime state, so unless these travel with the
+/// player a vanilla world loses the bed respawn point (`respawn`), the recipe
+/// book (`recipeBook`), `seenCredits` and the like on Bamboo's first save.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CarriedSave {
+    preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
+    nested_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
+    equipment_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
+    seen_credits: bool,
+    previous_game_type: Option<i32>,
+    warden_spawn_tracker: mc_bamboo_storage::player_data::WardenSpawnTracker,
+    spawn_extra_particles_on_fall: bool,
+}
+
+impl CarriedSave {
+    fn of(data: &PlayerData) -> Self {
+        Self {
+            preserved: data.preserved.clone(),
+            nested_preserved: data.nested_preserved.clone(),
+            equipment_preserved: data.equipment.preserved.clone(),
+            seen_credits: data.seen_credits,
+            previous_game_type: data.previous_game_type,
+            warden_spawn_tracker: data.warden_spawn_tracker,
+            spawn_extra_particles_on_fall: data.spawn_extra_particles_on_fall,
+        }
+    }
+
+    fn write(&self, data: &mut PlayerData) {
+        data.preserved.clone_from(&self.preserved);
+        data.nested_preserved.clone_from(&self.nested_preserved);
+        data.equipment
+            .preserved
+            .clone_from(&self.equipment_preserved);
+        data.seen_credits = self.seen_credits;
+        data.previous_game_type = self.previous_game_type;
+        data.warden_spawn_tracker = self.warden_spawn_tracker;
+        data.spawn_extra_particles_on_fall = self.spawn_extra_particles_on_fall;
+    }
+}
+
 /// 从一名在线玩家造出要存档的 `PlayerData`。
 pub fn runtime_player_data(player: &Player) -> PlayerData {
     let position = player.position();
@@ -62,6 +107,7 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         xp_seed: player.enchantment_seed,
         score: player.score,
     });
+    player.carried_save.write(&mut data);
     data.fall_flying = player.sync.is_fall_flying();
     player.health.save(&mut data);
     player.environment.save(&mut data);
@@ -103,14 +149,28 @@ pub fn game_mode_from_id(id: i32) -> GameMode {
     }
 }
 
+/// 存档位置所在的方块：每个坐标向下取整，和官方 `BlockPos.containing` 一样。
+/// 直接转整数是向零截断，负坐标会落到相邻的方块里（x = −10.7 在方块 −11，
+/// 截断得到 −10）。
+///
+/// The block holding a saved position: each coordinate floored, like vanilla
+/// `BlockPos.containing`. A plain integer cast truncates toward zero and lands
+/// in the neighbouring block for negative coordinates (x = −10.7 is in block
+/// −11, truncation gives −10).
+pub(crate) fn saved_block_pos(position: [f64; 3]) -> mc_bamboo_core::BlockPos {
+    let [x, y, z] = position.map(|value| value.floor() as i32);
+    mc_bamboo_core::BlockPos::new(x, y, z)
+}
+
 /// 磁盘槽位 → Bamboo 菜单槽位，和 `PlayerData::menu_to_disk` 互逆。
-/// 0..8 快捷栏、9..35 背包、36..39 盔甲（逆序）、40 副手。
+/// 0..8 快捷栏、9..35 背包；盔甲和副手不在 `Inventory` 里，走 `equipment`。
+///
+/// 0..8 hotbar, 9..35 main inventory; armour and the offhand are not part of
+/// `Inventory` and travel in `equipment`.
 fn disk_to_menu(disk: i32) -> Option<usize> {
     match disk {
         0..=8 => Some(36 + disk as usize),
         9..=35 => Some(disk as usize),
-        36..=39 => Some(44 - disk as usize),
-        40 => Some(45),
         _ => None,
     }
 }
@@ -160,12 +220,29 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         .as_ref()
         .map(mc_bamboo_blocks::entity::mob::nbt::read_effects_tag)
         .unwrap_or_default();
+    player.carried_save = CarriedSave::of(data);
     player.inventory.selected = data.selected_item_slot.clamp(0, 8) as u8;
     for item in &data.inventory {
         if let Some(menu) = disk_to_menu(item.slot)
             && let Some(slot) = player.inventory.slots.get_mut(menu)
         {
             *slot = item.stack.clone();
+        }
+    }
+    // `LivingEntity.readAdditionalSaveData`：`equipment` 的头、胸、腿、脚在菜单槽
+    // 5..8，副手在 45。
+    // `LivingEntity.readAdditionalSaveData`: `equipment`'s head, chest, legs and
+    // feet sit in menu slots 5..8 and the offhand in 45.
+    let worn = &data.equipment;
+    for (menu, stack) in [
+        (5, &worn.head),
+        (6, &worn.chest),
+        (7, &worn.legs),
+        (8, &worn.feet),
+        (45, &worn.offhand),
+    ] {
+        if let Some(slot) = player.inventory.slots.get_mut(menu) {
+            *slot = stack.clone();
         }
     }
     for item in &data.ender_items {
@@ -226,6 +303,148 @@ mod tests {
         player.sync.set_fall_flying(false);
         restore_inventory(&mut player, &data);
         assert!(player.sync.is_fall_flying());
+    }
+
+    /// 盔甲和副手要活过一次存盘再进服。官方 `Inventory.save` 只写 0..35 的物品，
+    /// 装备在 `LivingEntity` 的 `equipment` 复合标签里（`EntityEquipment.CODEC`，
+    /// 键是 `head` / `chest` / `legs` / `feet` / `offhand`）。
+    ///
+    /// Armour and the offhand item must survive a save and rejoin. Vanilla
+    /// `Inventory.save` writes only item slots 0..35; equipment lives in
+    /// `LivingEntity`'s `equipment` compound (`EntityEquipment.CODEC`, keyed by
+    /// `head` / `chest` / `legs` / `feet` / `offhand`).
+    #[test]
+    fn armour_and_offhand_survive_a_save_and_rejoin() {
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+        use mc_bamboo_storage::player_data::field;
+
+        let fresh = || {
+            Player::new(
+                crate::inbound::PlayerId(1),
+                uuid::Uuid::nil(),
+                "Knight".to_owned(),
+                GameMode::Survival,
+                mc_bamboo_protocol::packet::play::ClientInformation::default(),
+                mc_bamboo_core::Vec3::default(),
+            )
+        };
+        let mut player = fresh();
+        // 菜单槽 5..8 是头、胸、腿、脚，45 是副手，36 是快捷栏第一格。
+        // Menu slots 5..8 are head, chest, legs, feet; 45 is the offhand; 36 is hotbar 0.
+        player.inventory.slots[5] = ItemStack::new(items::DIAMOND_HELMET, 1);
+        player.inventory.slots[6] = ItemStack::new(items::DIAMOND_CHESTPLATE, 1);
+        player.inventory.slots[7] = ItemStack::new(items::DIAMOND_LEGGINGS, 1);
+        player.inventory.slots[8] = ItemStack::new(items::DIAMOND_BOOTS, 1);
+        player.inventory.slots[45] = ItemStack::new(items::SHIELD, 1);
+        player.inventory.slots[36] = ItemStack::new(items::DIAMOND, 3);
+
+        let data = runtime_player_data(&player);
+        let root = data.encode();
+        let equipment = field(&root, "equipment").expect("equipment is written");
+        for key in ["head", "chest", "legs", "feet", "offhand"] {
+            assert!(field(equipment, key).is_some(), "equipment.{key}");
+        }
+        let Some(mc_bamboo_nbt::Tag::List(inventory)) = field(&root, "Inventory") else {
+            panic!("Inventory is a list");
+        };
+        assert_eq!(inventory.len(), 1, "Inventory holds only item slots 0..35");
+
+        let loaded = PlayerData::from_gzip(&data.to_gzip().unwrap()).unwrap();
+        let mut restored = fresh();
+        restore_inventory(&mut restored, &loaded);
+        for slot in [5, 6, 7, 8, 45, 36] {
+            assert_eq!(
+                restored.inventory.slots[slot], player.inventory.slots[slot],
+                "menu slot {slot}"
+            );
+        }
+    }
+
+    /// 进服位置取所在的方块：负坐标也向下取整，不能挪到相邻的方块里。
+    ///
+    /// The join position is the block the player stood in: negative coordinates
+    /// floor too instead of moving one block over.
+    #[test]
+    fn a_saved_position_maps_to_the_block_it_is_in() {
+        use mc_bamboo_core::BlockPos;
+        assert_eq!(
+            saved_block_pos([-10.7, 64.0, -0.3]),
+            BlockPos::new(-11, 64, -1)
+        );
+        assert_eq!(
+            saved_block_pos([10.7, -59.5, 0.3]),
+            BlockPos::new(10, -60, 0)
+        );
+        assert_eq!(
+            saved_block_pos([-16.0, 70.9, -32.0]),
+            BlockPos::new(-16, 70, -32)
+        );
+    }
+
+    /// 官方存档里 Bamboo 没有建模的内容（床的重生点 `respawn`、配方书
+    /// `recipeBook`、`seenCredits`、`previousPlayerGameType`、监守者警告等级）在
+    /// 玩家进服再存盘以后必须还在：存盘是从运行时状态重新造一份 `PlayerData`，
+    /// 读盘带来的这些东西要跟着玩家走。
+    ///
+    /// What a vanilla save holds that Bamboo does not model (the bed `respawn`
+    /// point, `recipeBook`, `seenCredits`, `previousPlayerGameType`, the warden
+    /// warning level) must still be there after the player joins and is saved:
+    /// a save rebuilds `PlayerData` from runtime state, so what was loaded has to
+    /// travel with the player.
+    #[test]
+    fn unmodelled_save_keys_survive_a_join_and_save() {
+        use mc_bamboo_nbt::Tag;
+
+        let preserved = vec![
+            (
+                "respawn".to_owned(),
+                Tag::Compound(vec![
+                    (
+                        "dimension".to_owned(),
+                        Tag::String("minecraft:overworld".to_owned()),
+                    ),
+                    ("pos".to_owned(), Tag::IntArray(vec![12, 70, -8])),
+                ]),
+            ),
+            (
+                "recipeBook".to_owned(),
+                Tag::Compound(vec![(
+                    "recipes".to_owned(),
+                    Tag::List(vec![Tag::String("minecraft:oak_planks".to_owned())]),
+                )]),
+            ),
+        ];
+        let disk = PlayerData {
+            preserved,
+            nested_preserved: vec![("abilities/bamboo:extra".to_owned(), Tag::Byte(1))],
+            seen_credits: true,
+            previous_game_type: Some(1),
+            warden_spawn_tracker: mc_bamboo_storage::player_data::WardenSpawnTracker {
+                warning_level: 2,
+                ..Default::default()
+            },
+            spawn_extra_particles_on_fall: true,
+            ..PlayerData::default()
+        };
+        let loaded = PlayerData::from_gzip(&disk.to_gzip().unwrap()).unwrap();
+
+        let mut player = Player::new(
+            crate::inbound::PlayerId(1),
+            uuid::Uuid::nil(),
+            "Migrant".to_owned(),
+            GameMode::Survival,
+            mc_bamboo_protocol::packet::play::ClientInformation::default(),
+            mc_bamboo_core::Vec3::default(),
+        );
+        restore_inventory(&mut player, &loaded);
+        let saved = runtime_player_data(&player);
+        assert_eq!(saved.preserved, loaded.preserved);
+        assert_eq!(saved.nested_preserved, loaded.nested_preserved);
+        assert!(saved.seen_credits);
+        assert_eq!(saved.previous_game_type, Some(1));
+        assert_eq!(saved.warden_spawn_tracker.warning_level, 2);
+        assert!(saved.spawn_extra_particles_on_fall);
     }
 
     #[test]

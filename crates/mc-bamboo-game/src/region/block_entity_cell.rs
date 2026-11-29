@@ -9,9 +9,8 @@
 //! 四张表和红石记忆，再刷新发给客户端的 update tag、记下方块变化和存档脏标记。
 //!
 //! 写回后整条新标签（去掉 `keepPacked`）成为这一格原样保留的条目，和读盘一样按 D9
-//! 合并：编解码建模的键由运行时状态覆盖，其余的键原样带着。Bamboo 有不少官方键只靠
-//! 原样保留落盘（潜影盒 `Items`、唱片机 `RecordItem`、可疑沙子 `item`、熔炉
-//! `CustomName` 等），按「编解码认不认识」筛键会把这些官方键丢掉。代价：官方
+//! 合并：编解码建模的键由运行时状态覆盖，其余的键原样带着。Bamboo 编解码没建模的
+//! 官方键（可疑沙子 `item` 之类）只靠原样保留落盘，按「编解码认不认识」筛键会把它们丢掉。代价：官方
 //! `loadAdditional` 不读的垃圾键会留在 `/data get` 和存档里（官方丢掉）。
 //!
 //! Single-cell block entity access through the save codec, used by `/data block`,
@@ -28,17 +27,16 @@
 //!
 //! After a write the whole new tag (without `keepPacked`) becomes the preserved entry
 //! of the cell and merges under D9 like a disk load: modeled keys are overridden by the
-//! runtime state and every other key is carried as is. Several official keys reach the
-//! save only through that preservation (shulker `Items`, jukebox `RecordItem`,
-//! suspicious sand `item`, furnace `CustomName`, ...), and filtering keys by whether the
-//! codec models them loses those. The cost: junk keys vanilla `loadAdditional` ignores
+//! runtime state and every other key is carried as is. Official keys the codec does not
+//! model (such as suspicious sand `item`) reach the save only through that
+//! preservation, and filtering keys by whether the codec models them loses those. The cost: junk keys vanilla `loadAdditional` ignores
 //! stay visible in `/data get` and the save (vanilla drops them).
 
 use mc_bamboo_blocks::{BlockState, ChunkRedstone};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::registries::block_entity_type as kinds;
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_protocol::components::{ComponentPatch, archive::slots};
+use mc_bamboo_protocol::components::ComponentPatch;
 use mc_bamboo_storage::{
     chunk_content::merge_block_entities,
     chunk_nbt::{decode_sign_content, field},
@@ -231,7 +229,7 @@ fn install(
             region.block_entities.remove(pos);
         }
     }
-    install_container(region, pos, name, incoming, decoded.container);
+    install_container(region, pos, decoded.container);
     match decoded.command_block {
         Some(data) => {
             region.command_blocks.insert(pos, data);
@@ -269,23 +267,12 @@ fn install(
 }
 
 /// 容器表：解码出条目时原地换掉槽位和战利品表，保留开合人数这些运行时字段。
-/// 读盘不建条目的潜影盒 / 唱片机 / 陶罐，运行中已经有条目时按它们自己的存档键
-/// （`Items` / `RecordItem` / `item`）写回那一份，不让玩家看到的物品和存档分家。
+/// 没解出条目（空的唱片机 / 陶罐、清空的容器）就去掉这一格的条目：存盘把没有条目
+/// 当成空容器写。
 /// Container table: a decoded entry replaces slots and loot table in place, keeping
-/// runtime fields such as the open count. Shulker boxes, jukeboxes and decorated pots
-/// have no entry after a disk load; when one exists at run time it is refilled from
-/// their own archive keys so the visible items never diverge from the save.
-fn install_container(
-    region: &mut Region,
-    pos: BlockPos,
-    name: &str,
-    incoming: &Tag,
-    decoded: Option<ContainerEntry>,
-) {
-    let decoded = decoded.or_else(|| {
-        let existing = region.containers.get(&pos)?.kind;
-        runtime_only_entry(existing, name, incoming)
-    });
+/// runtime fields such as the open count. No decoded entry (an empty jukebox or pot, a
+/// cleared container) removes the cell's entry; saves write a missing entry as empty.
+fn install_container(region: &mut Region, pos: BlockPos, decoded: Option<ContainerEntry>) {
     match decoded {
         Some(entry) => match region.containers.get_mut(&pos) {
             Some(live) if live.kind == entry.kind => {
@@ -307,45 +294,6 @@ fn install_container(
             }
         }
     }
-}
-
-/// 见 [`install_container`]：潜影盒 / 唱片机 / 陶罐的运行时条目按存档键重建。
-/// See [`install_container`]: rebuild a run-time entry from the archive keys.
-fn runtime_only_entry(kind: ContainerKind, name: &str, tag: &Tag) -> Option<ContainerEntry> {
-    let mut entry = ContainerEntry::new(kind);
-    let item_key = match (kind, name) {
-        (ContainerKind::ShulkerBox, "minecraft:shulker_box") => "Items",
-        (ContainerKind::Jukebox, "minecraft:jukebox") => "RecordItem",
-        (ContainerKind::DecoratedPot, "minecraft:decorated_pot") => "item",
-        _ => return None,
-    };
-    if kind != ContainerKind::Jukebox
-        && let Some(Tag::String(table)) = field(tag, "LootTable")
-    {
-        entry.loot_table = Some(table.clone());
-        entry.loot_table_seed = match field(tag, "LootTableSeed") {
-            Some(Tag::Long(seed)) => *seed,
-            Some(Tag::Int(seed)) => i64::from(*seed),
-            _ => 0,
-        };
-        return Some(entry);
-    }
-    match field(tag, item_key) {
-        Some(list @ Tag::List(_)) => {
-            for item in slots::decode_list(list, kind.slots()).items {
-                if let Some(slot) = entry.slots.get_mut(item.slot as usize) {
-                    *slot = item.stack;
-                }
-            }
-        }
-        Some(item @ Tag::Compound(_)) => {
-            if let (Ok(stack), Some(slot)) = (slots::decode_item(item), entry.slots.first_mut()) {
-                *slot = stack;
-            }
-        }
-        _ => {}
-    }
-    Some(entry)
 }
 
 /// 官方 `sendBlockUpdated`：重算发给客户端的 update tag，再让广播发方块更新和

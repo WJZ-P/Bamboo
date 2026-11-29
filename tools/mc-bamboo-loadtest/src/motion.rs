@@ -114,6 +114,16 @@ pub struct Motion {
     /// 出生点附近的随机游走圆心（cluster）或者出发点（spread）。
     center: (f64, f64),
     position: (f64, f64, f64),
+    /// 飞行高度。超平坦是 `SPAWN.1 + 8`；服务端传送（登录 / `/tp`）给的真实落地
+    /// 高度可能完全不同（normal 地形地表约 y=70），收到时对齐，否则每刻的位移会带着
+    /// 上百格的竖直跳变被「moved too quickly」拉回，飞行玩家就走不出出生区。
+    ///
+    /// Fly height. Superflat uses `SPAWN.1 + 8`; a server teleport (login / `/tp`)
+    /// can carry a very different real ground height (normal terrain surface is
+    /// around y=70), so align on receipt — otherwise each step's delta has a
+    /// hundred-block vertical jump and is rejected as "moved too quickly",
+    /// leaving flying bots stuck at spawn.
+    fly_y: f64,
     wander_angle: f64,
     rng: u64,
     roam: Roam,
@@ -135,6 +145,7 @@ impl Motion {
             direction,
             center,
             position: SPAWN,
+            fly_y: SPAWN.1 + 8.0,
             wander_angle: angle,
             rng: 0x9e37_79b9_7f4a_7c15_u64 ^ (index as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9),
             roam: Roam::Linger {
@@ -192,6 +203,10 @@ impl Motion {
     pub fn snap_to(&mut self, position: (f64, f64, f64)) {
         self.position = position;
         self.center = (position.0, position.2);
+        // 对齐到服务端给的落地高度上方 8 格，飞行时不再制造竖直方向的大跳变。
+        // Align to 8 blocks above the server's ground height so flying no
+        // longer produces a large vertical delta.
+        self.fly_y = position.1 + 8.0;
         if self.pattern == Pattern::Roam {
             // 被送走（`/tp`、场景直接放置）：在落脚处待 10–60 秒再动身。
             // Sent away (`/tp`, a placement): stay 10–60 s before moving on.
@@ -211,9 +226,10 @@ impl Motion {
                 let distance = self.speed * dt;
                 self.position.0 += self.direction.0 * distance;
                 self.position.2 += self.direction.1 * distance;
-                // 飞行时保持一个固定的高度，不制造竖直方向的碰撞。
+                // 飞行时保持一个固定的高度（对齐到落地高度上方 8 格），不制造竖直方向的碰撞。
+                // Fly at a fixed height (8 above the aligned ground height), avoiding vertical collision.
                 if self.pattern == Pattern::Fly {
-                    self.position.1 = SPAWN.1 + 8.0;
+                    self.position.1 = self.fly_y;
                 }
             }
             Pattern::Wander => {
