@@ -265,6 +265,34 @@ impl Kind {
         }
     }
 
+    /// 打开时查锁：官方 `BaseContainerBlockEntity.createMenu` 的 `canOpen`（熔炉一类、
+    /// 酿造台、合成器），和信标自己的 `createMenu`。
+    ///
+    /// Whether opening checks the lock: the `canOpen` in vanilla
+    /// `BaseContainerBlockEntity.createMenu` (furnaces, brewing stands, crafters) and
+    /// the beacon's own `createMenu`.
+    fn lockable(self) -> bool {
+        matches!(
+            self,
+            Self::Furnace
+                | Self::BlastFurnace
+                | Self::Smoker
+                | Self::Brewing
+                | Self::Crafter
+                | Self::Beacon
+        )
+    }
+
+    /// 标题用方块实体的自定义名：官方这几种的菜单标题是 `Nameable.getDisplayName`
+    /// （附魔台在 `EnchantingTableBlock.getMenuProvider` 里取）。
+    ///
+    /// Whether the title is the block entity's custom name: these menus use vanilla
+    /// `Nameable.getDisplayName` (the enchanting table takes it in
+    /// `EnchantingTableBlock.getMenuProvider`).
+    fn nameable(self) -> bool {
+        self.lockable() || self == Self::Enchantment
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Crafting | Self::Inventory => "container.crafting",
@@ -3349,8 +3377,7 @@ pub(crate) fn try_open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool
     if !region.players.contains_key(&id) {
         return false;
     }
-    if kind == Kind::Beacon && super::locked_message(region, id, &Target::Single(pos), kind.title())
-    {
+    if kind.lockable() && super::locked_message(region, id, &Target::Single(pos), kind.title()) {
         return false;
     }
     crate::lectern::close_for_other_menu(region, id);
@@ -3389,7 +3416,7 @@ pub(crate) fn try_open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool
     }
     pull_machine(region, &mut station);
     station.send_all();
-    let title = if kind == Kind::Beacon {
+    let title = if kind.nameable() {
         super::menu_title(region, &Target::Single(pos), kind.title())
     } else {
         Component::translate(kind.title(), [])

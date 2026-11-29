@@ -410,7 +410,11 @@ fn resave_after(
         ticks: None,
         block_entities: Default::default(),
         redstone: Default::default(),
-        containers: Default::default(),
+        // 容器表照真实读盘路径保留：读盘时每个容器都在表里建了条目，表里没有条目
+        // 的容器存盘时按空容器写（`write_game_fields`）。
+        // Keep the container table the real load built: every container gets an entry
+        // on load, and one without an entry is saved as empty (`write_game_fields`).
+        containers: decoded.column.parts().containers.clone(),
         block_items: Default::default(),
         command_blocks: Default::default(),
         books: Default::default(),
@@ -457,7 +461,11 @@ fn resave_after_with(
         ticks: None,
         block_entities: Default::default(),
         redstone: Default::default(),
-        containers: Default::default(),
+        // 容器表照真实读盘路径保留：读盘时每个容器都在表里建了条目，表里没有条目
+        // 的容器存盘时按空容器写（`write_game_fields`）。
+        // Keep the container table the real load built: every container gets an entry
+        // on load, and one without an entry is saved as empty (`write_game_fields`).
+        containers: decoded.column.parts().containers.clone(),
         block_items: Default::default(),
         command_blocks: Default::default(),
         books: Default::default(),
