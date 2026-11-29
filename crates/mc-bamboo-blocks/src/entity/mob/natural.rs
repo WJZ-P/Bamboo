@@ -778,7 +778,6 @@ pub(super) fn check_spawn_rules(
         | MobType::Mule
         | MobType::Llama
         | MobType::SkeletonHorse
-        | MobType::ZombieHorse
         | MobType::Cat => animal_spawn_rules(world, pos),
         MobType::Mooshroom => super::mooshroom::spawn_rules(world, pos),
         MobType::PolarBear => super::polar_bear::spawn_rules(world, pos),
@@ -787,7 +786,12 @@ pub(super) fn check_spawn_rules(
         // `Parrot.checkParrotSpawnRules`：`#parrots_spawnable_on` 加亮度。
         // `Parrot.checkParrotSpawnRules`: `#parrots_spawnable_on` plus brightness.
         MobType::Parrot => super::parrot::spawn_rules(world, pos),
-        MobType::Zombie
+        // 僵尸马虽然是 `AbstractHorse`，官方 `SpawnPlacements` 给它登记的是
+        // `Monster::checkMonsterSpawnRules`，和僵尸一样要够黑。
+        // The zombie horse is an `AbstractHorse`, but vanilla `SpawnPlacements` registers
+        // `Monster::checkMonsterSpawnRules` for it, so it needs darkness like a zombie.
+        MobType::ZombieHorse
+        | MobType::Zombie
         | MobType::ZombieVillager
         | MobType::Skeleton
         | MobType::Bogged
