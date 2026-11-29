@@ -4223,6 +4223,9 @@ mod player_death_tests;
 #[path = "world/tests/review_probe.rs"]
 mod review_probe;
 #[cfg(test)]
+#[path = "world/tests/slow_tick_moves.rs"]
+mod slow_tick_moves;
+#[cfg(test)]
 #[path = "world/staged_tests.rs"]
 mod staged_tests;
 #[cfg(test)]
