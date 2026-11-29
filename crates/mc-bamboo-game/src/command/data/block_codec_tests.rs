@@ -151,7 +151,7 @@ fn lock_and_components_are_written_through_the_codec() {
 }
 
 #[test]
-fn unknown_keys_are_dropped_and_the_command_still_succeeds() {
+fn unknown_keys_are_kept_under_d9_and_the_command_still_succeeds() {
     let (mut global, mut region, id) = chest();
     let feedback = run(
         &mut global,
@@ -167,7 +167,14 @@ fn unknown_keys_are_dropped_and_the_command_still_succeeds() {
             .any(|line| line.contains("commands.data.block.modified")),
         "{feedback:?}"
     );
-    assert!(field(&read(&global, &region), "bamboo_unknown").is_none());
+    // 官方丢掉这个键；Bamboo 分不清它和只靠原样保留落盘的官方键，按 D9 留着
+    // （已知限制，见模块文档）。
+    // Vanilla drops the key; Bamboo cannot tell it from official keys saved only through
+    // the preserved entry and keeps it under D9 (a known limitation, see the module docs).
+    assert_eq!(
+        field(&read(&global, &region), "bamboo_unknown"),
+        Some(&Tag::Byte(1))
+    );
 }
 
 #[test]

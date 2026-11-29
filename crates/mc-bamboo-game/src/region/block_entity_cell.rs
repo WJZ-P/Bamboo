@@ -8,9 +8,11 @@
 //! 同一个 [`chunk_content::decode_block_entity`]，按解码结果换掉这一格的活实例、游戏层
 //! 四张表和红石记忆，再刷新发给客户端的 update tag、记下方块变化和存档脏标记。
 //!
-//! 官方 `loadAdditional` 只读自己认识的键，其余的键丢掉，命令仍然成功。Bamboo 的存档
-//! 按 D9 原样保留它不认识的键，所以写回时：编解码建模的键、读盘条目里本来就有的键
-//! （官方写出来的，认识）留下；这次命令新带进来、编解码又不认识的键丢掉。
+//! 写回后整条新标签（去掉 `keepPacked`）成为这一格原样保留的条目，和读盘一样按 D9
+//! 合并：编解码建模的键由运行时状态覆盖，其余的键原样带着。Bamboo 有不少官方键只靠
+//! 原样保留落盘（潜影盒 `Items`、唱片机 `RecordItem`、可疑沙子 `item`、熔炉
+//! `CustomName` 等），按「编解码认不认识」筛键会把这些官方键丢掉。代价：官方
+//! `loadAdditional` 不读的垃圾键会留在 `/data get` 和存档里（官方丢掉）。
 //!
 //! Single-cell block entity access through the save codec, used by `/data block`,
 //! `execute store|if data block` and the `block` source of the `nbt` text component.
@@ -24,10 +26,13 @@
 //! instance, game tables and redstone memory, and the client update tag, block change
 //! and save dirty mark follow.
 //!
-//! Vanilla `loadAdditional` reads only the keys it knows and drops the rest while the
-//! command still succeeds. Bamboo saves keep unknown keys under D9, so a write keeps
-//! keys the codec models and keys the disk entry already had (written by vanilla, so
-//! known), and drops keys this command introduced that the codec does not model.
+//! After a write the whole new tag (without `keepPacked`) becomes the preserved entry
+//! of the cell and merges under D9 like a disk load: modeled keys are overridden by the
+//! runtime state and every other key is carried as is. Several official keys reach the
+//! save only through that preservation (shulker `Items`, jukebox `RecordItem`,
+//! suspicious sand `item`, furnace `CustomName`, ...), and filtering keys by whether the
+//! codec models them loses those. The cost: junk keys vanilla `loadAdditional` ignores
+//! stay visible in `/data get` and the save (vanilla drops them).
 
 use mc_bamboo_blocks::{BlockState, ChunkRedstone};
 use mc_bamboo_core::BlockPos;
@@ -159,27 +164,13 @@ pub(crate) fn write(region: &mut Region, pos: BlockPos, tag: &Tag) -> Result<(),
     };
     let state = BlockState(region.chunks.block(pos).unwrap_or(0));
     let incoming = with_metadata(entries, name, pos);
-    let old_keys: Vec<String> = preserved(region, pos)
-        .and_then(|tag| match tag {
-            Tag::Compound(entries) => Some(entries.iter().map(|(key, _)| key.clone()).collect()),
-            _ => None,
-        })
-        .unwrap_or_default();
     let mut problems = Vec::new();
     let decoded = decode_block_entity(name, pos, state, &incoming, &mut problems);
     install(region, pos, name, &incoming, decoded);
-    // 编解码现在建模的键：从刚装好的状态编一遍得到。
-    // The keys the codec models now, from encoding the freshly installed state.
-    let modeled = {
-        let cell = RegionCell::new(region, pos);
-        let entry = encode_block_entity(&cell, pos.chunk(), pos, name, &mut problems)
-            .map_err(|error| CellError::Codec(error.to_string()))?;
-        let mut keys: Vec<String> = entry.fields.into_iter().map(|(key, _)| key).collect();
-        keys.extend(entry.omit);
-        keys
-    };
-    let kept = keep_known_keys(&incoming, &modeled, &old_keys);
-    region.chunks.set_preserved_block_entity(pos, kept);
+    // 整条新标签成为原样保留的条目：存盘和下一次读按 D9 合并，建模的键由运行时状态覆盖。
+    // The whole new tag becomes the preserved entry; saves and later reads merge it
+    // under D9, with modeled keys overridden by the runtime state.
+    region.chunks.set_preserved_block_entity(pos, incoming);
     refresh_client(region, pos, name);
     region.dirty.mark(pos.chunk());
     Ok(())
@@ -214,28 +205,6 @@ fn with_metadata(entries: &[(String, Tag)], name: &str, pos: BlockPos) -> Tag {
     out.push(("y".to_owned(), Tag::Int(pos.y)));
     out.push(("z".to_owned(), Tag::Int(pos.z)));
     Tag::Compound(out)
-}
-
-/// 写回存盘要合并的那一份：编解码建模的键、元数据、`components` 和读盘条目原有的键留下，
-/// 这次新带进来又没人认识的键丢掉（官方 `loadAdditional` 不读它们）。
-/// The entry merged on save: modeled keys, metadata, `components` and keys the disk
-/// entry already had stay; keys this write introduced that nobody models are dropped.
-fn keep_known_keys(incoming: &Tag, modeled: &[String], old_keys: &[String]) -> Tag {
-    let Tag::Compound(entries) = incoming else {
-        return incoming.clone();
-    };
-    Tag::Compound(
-        entries
-            .iter()
-            .filter(|(key, _)| {
-                METADATA.contains(&key.as_str())
-                    || key == "components"
-                    || modeled.contains(key)
-                    || old_keys.contains(key)
-            })
-            .cloned()
-            .collect(),
-    )
 }
 
 /// 用解码结果换掉这一格的运行时状态，和区块读盘后的样子一致。

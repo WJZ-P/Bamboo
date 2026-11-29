@@ -1699,7 +1699,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `data/<命名空间>/command_storage.dat`，NBT 信封是 `{DataVersion, data:{contents:{<路径>:<复合标签>}}}`，
   开服读回、存盘写出，官方写的文件也能读（往返测试 + `storage` 对拍）。权威副本在主控的 `Global`，
   多岛下不放在岛里。`block` 数据源走区块存档的单格编解码：读到的就是存盘写的那一条（去掉 `keepPacked`），
-  写回按读盘规则整条解码，官方不认识的新键丢掉、命令照样成功，并刷新客户端的 `block_entity_data`；
+  写回按读盘规则整条解码，整条标签按 D9 原样保留（官方不读的垃圾键也留着，官方会丢）、命令照样成功，并刷新客户端的 `block_entity_data`；
   细节和已知差异见 `docs/data-block-entities.md`。
   `/data` 的完整命令树（官方 751 个子节点）逐节点一致；`get` / `merge` / `remove` 和
   `modify set|merge|append|prepend|insert` 配 `value` / `from` 可执行，三种数据源是
