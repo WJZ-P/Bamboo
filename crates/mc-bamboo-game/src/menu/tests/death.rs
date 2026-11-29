@@ -43,6 +43,15 @@ fn kill(fixture: &mut Fixture) {
     assert!(fixture.player().dead);
 }
 
+/// 死掉再重生：合成格和光标上的东西在重生移除旧玩家时才掉出来。
+///
+/// Die and respawn: the grid and the cursor stack drop when respawn removes the old
+/// player.
+fn kill_and_respawn(fixture: &mut Fixture) {
+    kill(fixture);
+    crate::player_respawn::respawn(&mut fixture.region, fixture.id);
+}
+
 /// 合成格里放着一根原木时死掉：掉的是原木，结果格预览的四块木板不能跟着掉出来。
 ///
 /// Dying with a log in the grid drops the log. The four planks previewed in the result
@@ -59,16 +68,16 @@ fn death_does_not_drop_the_crafting_result_preview() {
         ItemStack::new(items::OAK_PLANKS, 4)
     );
 
-    kill(&mut fixture);
+    kill_and_respawn(&mut fixture);
 
     assert_eq!(ground_count(&fixture, items::OAK_PLANKS), 0);
     assert_eq!(ground_count(&fixture, items::OAK_LOG), 1);
     assert!(fixture.player().inventory.slots[0].is_empty());
 }
 
-/// 光标上拿着东西时死掉：那堆东西掉在地上，不会在重生时被清掉。
+/// 光标上拿着东西时死掉：重生时那堆东西掉在地上，不会被清掉。
 ///
-/// Dying with a stack on the cursor drops it instead of losing it on respawn.
+/// Dying with a stack on the cursor drops it at respawn instead of losing it.
 #[test]
 fn death_drops_the_stack_on_the_cursor() {
     let mut fixture = Fixture::new();
@@ -76,7 +85,7 @@ fn death_drops_the_stack_on_the_cursor() {
     *fixture.inventory_slot(36) = ItemStack::new(items::DIAMOND, 3);
     click_inventory(&mut fixture, 36, 0, ContainerInput::Pickup);
 
-    kill(&mut fixture);
+    kill_and_respawn(&mut fixture);
 
     assert_eq!(ground_count(&fixture, items::DIAMOND), 3);
     assert!(fixture.player().inventory_cursor.carried().is_empty());

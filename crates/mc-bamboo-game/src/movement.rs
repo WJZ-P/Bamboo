@@ -526,6 +526,27 @@ mod tests {
         }
     }
 
+    /// 官方 `handleMovePlayer` 的「一个客户端刻里两个带位置的包」检查也排在乘客分支前面。
+    ///
+    /// Vanilla `handleMovePlayer` also checks "two position packets in one client
+    /// tick" before the passenger branch.
+    #[test]
+    fn a_second_position_in_one_client_tick_kicks_a_passenger_too() {
+        let (mut region, recorder) = settled_region();
+        region
+            .players
+            .get_mut(&PLAYER)
+            .expect("玩家在世界里")
+            .riding
+            .vehicle = Some(12_345);
+        let here = player(&region).position();
+
+        on_move_player(&mut region, PLAYER, Some(here), None, false, false);
+        assert!(!recorder.closed());
+        on_move_player(&mut region, PLAYER, Some(here), None, false, false);
+        assert!(recorder.closed());
+    }
+
     #[test]
     fn missing_fields_keep_the_current_values() {
         let (mut region, _) = settled_region();

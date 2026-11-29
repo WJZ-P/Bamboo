@@ -220,6 +220,16 @@ pub(crate) fn on_move_player(
         links.kick(id, &movement::invalid_movement());
         return;
     }
+    // 官方在分出乘客之前就数「这一个客户端刻里带位置的包」，第二个就断开。
+    // Vanilla counts position packets per client tick before it singles out
+    // passengers, and disconnects on the second.
+    if position.is_some() {
+        if player.motion.received_position_this_tick {
+            links.kick(id, &movement::invalid_movement());
+            return;
+        }
+        player.motion.received_position_this_tick = true;
+    }
     // 骑在载具上时位置由 `positionRider` 决定，移动包只用来更新朝向：官方的客户端
     // 这时发的是 `move_vehicle`，这里不接受 `move_player` 带来的位置。
     //
@@ -231,13 +241,6 @@ pub(crate) fn on_move_player(
             set_rotation(player, yaw, pitch);
         }
         return;
-    }
-    if position.is_some() {
-        if player.motion.received_position_this_tick {
-            links.kick(id, &movement::invalid_movement());
-            return;
-        }
-        player.motion.received_position_this_tick = true;
     }
     if player.motion.tick_count == 0 {
         let here = player.position();

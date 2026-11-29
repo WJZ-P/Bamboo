@@ -197,7 +197,10 @@ impl ParseResults {
 /// Slice the command text after the `run` layer and trim one separator space.
 fn run_tail(input: &str, chain: &[ChainStep]) -> Option<String> {
     let step = chain.iter().find(|step| step.kind == "run")?;
-    let slice = &input[step.run_cursor?..];
+    // 游标按字符计数（见 `StringReader`），不能直接当字节下标用。
+    // Cursors count characters (see `StringReader`), so they are not byte offsets.
+    let start = input.char_indices().nth(step.run_cursor?)?.0;
+    let slice = &input[start..];
     Some(slice.strip_prefix(' ').unwrap_or(slice).to_owned())
 }
 
@@ -272,7 +275,15 @@ impl CommandGraph {
         let chain = collect_execute_chain(self, &raw.context);
         let run_command = run_tail(input, &chain);
         let is_execute = chain.first().is_some_and(|step| step.level == 0);
-        let action = if is_execute {
+        // 官方 `ContextChain.tryFlatten`：最深一层没有可执行节点（`execute run` 后面
+        // 没写完、链停在 `as <targets>` 上）就是「未知或不完整的命令」，整条不执行。
+        // Official `ContextChain.tryFlatten`: when the deepest layer has no
+        // executable node (nothing complete after `execute run`, or a chain that
+        // stops at `as <targets>`), the line is an unknown or incomplete command
+        // and none of it runs.
+        let action = if deepest.command.is_none() {
+            None
+        } else if is_execute {
             // `/execute run` 重定向到整棵树，最深一层是链尾命令；整行仍由
             // `/execute` 的动作处理，链尾命令在执行期单独解析。
             // `/execute run` redirects to the whole tree, so the deepest layer
