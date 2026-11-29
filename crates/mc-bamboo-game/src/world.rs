@@ -3822,6 +3822,34 @@ fn run_partition_stage(region: &mut Region, now: i64) {
 /// for bit as before. Detached passes `None`: criteria are queued on the
 /// island for the master to apply at hand-back, and the master sends the
 /// latency update after the hand-back.
+/// 计划刻之后、方块事件之前的那一段：袭击和 `chunkSource.tick`（自然刷怪、随机刻、
+/// 自定义刷怪器）。
+///
+/// The stretch after the scheduled ticks and before the block events: raids and
+/// `chunkSource.tick` (natural spawning, random ticks, custom spawners).
+pub(crate) fn run_raids_and_chunk_source(region: &mut Region, port: &mut GlobalPort<'_>) {
+    // 官方 `chunkSource.tick` 先刷怪再跑随机刻，位置照它。
+    // Vanilla `chunkSource.tick` spawns before the random ticks; keep it that way.
+    crate::natural_spawn::tick(region);
+    interaction::run_random_ticks(region);
+    // 官方 `tickChunks` 在自然刷怪和逐区块随机刻之后调 `tickCustomSpawners`；主世界的
+    // 自定义刷怪器按 `MinecraftServer.createLevels` 里的顺序是 `PhantomSpawner`、
+    // `PatrolSpawner`，再往后的猫、村庄围攻、流浪商人；Bamboo 只建模前后三个，
+    // 刷新器仍按这个相对顺序跑，且都在随机刻之后、方块事件和实体之前。
+    // Vanilla `tickChunks` calls `tickCustomSpawners` after natural spawning and the
+    // per-chunk random ticks. The overworld's custom spawners run in
+    // `MinecraftServer.createLevels` order: `PhantomSpawner`, `PatrolSpawner`,
+    // then the cat, village-siege and wandering-trader spawners. Bamboo models
+    // the first two and the last; they keep that relative order, all after the
+    // random ticks and before block events and entities.
+    crate::phantom_spawn::tick(region);
+    crate::patrol_spawn::tick(region);
+    crate::wandering_trader_spawn::tick(region, port);
+    // 官方 `ServerLevel.tick` 的 "raid" 阶段：自定义刷怪器之后跑袭击状态机。
+    // Vanilla's "raid" phase of `ServerLevel.tick`: after the custom spawners.
+    crate::raid::tick(region);
+}
+
 fn run_island_simulation(
     island: &mut Island,
     master: Option<(&mut Global, PortMode)>,
@@ -3859,32 +3887,13 @@ fn run_island_simulation(
     region.profiler.end_partition_phase();
     region.profiler.end_chunk_phase();
     region.profiler.lap(Phase::ScheduledTicks);
-    // 官方 `chunkSource.tick` 先刷怪再跑随机刻，位置照它。
-    // Vanilla `chunkSource.tick` spawns before the random ticks; keep it that way.
-    crate::natural_spawn::tick(region);
-    interaction::run_random_ticks(region);
-    // 官方 `tickChunks` 在自然刷怪和逐区块随机刻之后调 `tickCustomSpawners`；主世界的
-    // 自定义刷怪器按 `MinecraftServer.createLevels` 里的顺序是 `PhantomSpawner`、
-    // `PatrolSpawner`，再往后的猫、村庄围攻、流浪商人；Bamboo 只建模前后三个，
-    // 刷新器仍按这个相对顺序跑，且都在随机刻之后、方块事件和实体之前。
-    // Vanilla `tickChunks` calls `tickCustomSpawners` after natural spawning and the
-    // per-chunk random ticks. The overworld's custom spawners run in
-    // `MinecraftServer.createLevels` order: `PhantomSpawner`, `PatrolSpawner`,
-    // then the cat, village-siege and wandering-trader spawners. Bamboo models
-    // the first two and the last; they keep that relative order, all after the
-    // random ticks and before block events and entities.
-    crate::phantom_spawn::tick(region);
-    crate::patrol_spawn::tick(region);
     {
         let mut port = match (port_mode, global.as_deref_mut()) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
             _ => GlobalPort::Queued(&mut island.effects),
         };
-        crate::wandering_trader_spawn::tick(region, &mut port);
+        run_raids_and_chunk_source(region, &mut port);
     }
-    // 官方 `ServerLevel.tick` 的 "raid" 阶段：自定义刷怪器之后跑袭击状态机。
-    // Vanilla's "raid" phase of `ServerLevel.tick`: after the custom spawners.
-    crate::raid::tick(region);
     // 凋灵的实体 Boss 血条：跟着 `EntityTracking` 每刻刷新观众和进度。
     // Wither entity boss bars: refresh audience and progress each tick.
     crate::wither_boss::tick(region);
