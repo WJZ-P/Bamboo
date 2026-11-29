@@ -231,6 +231,32 @@ impl NeighborUpdate {
     }
 }
 
+/// 官方 `affectNeighborsAfterRemoval(state, level, pos, movedByPiston)` 里，这几类方块在
+/// `movedByPiston` 为真时整个方法什么都不做：铁轨、中继器和比较器、压力板、按钮、拉杆、
+/// 红石火把、红石线、绊线和绊线钩。其余的覆写不看这个参数。能被活塞带着走的只有铁轨，
+/// 别的几类在推动里是被弹掉的，那条路活塞自己传的是假。
+///
+/// In vanilla `affectNeighborsAfterRemoval(state, level, pos, movedByPiston)` these classes do
+/// nothing at all when `movedByPiston` is set: rails, diodes, pressure plates, buttons, levers,
+/// redstone torches, redstone wire, tripwire and tripwire hooks. Every other override ignores
+/// the flag. Only rails can actually ride a piston; the others are popped, and that path
+/// passes `false` from the piston itself.
+fn skips_removal_updates_when_moved(old: BlockState) -> bool {
+    [
+        BlockAncestor::BaseRailBlock,
+        BlockAncestor::DiodeBlock,
+        BlockAncestor::BasePressurePlateBlock,
+        BlockAncestor::ButtonBlock,
+        BlockAncestor::LeverBlock,
+        BlockAncestor::RedstoneTorchBlock,
+        BlockAncestor::RedstoneWireBlock,
+        BlockAncestor::TripWireBlock,
+        BlockAncestor::TripWireHookBlock,
+    ]
+    .into_iter()
+    .any(|class| old.is_a(class))
+}
+
 /// 跳过官方要跳过的那个方向。
 fn skip_direction(index: usize, skip: Option<Direction>) -> usize {
     if NEIGHBOR_UPDATE_ORDER.get(index).copied() == skip && skip.is_some() {
@@ -3434,7 +3460,10 @@ impl<'a> World<'a> {
             block_entity::removed_side_effects(old, self, pos);
         }
         let is_rail = state.is_a(BlockAncestor::BaseRailBlock);
-        if (block_changed || is_rail) && (flags & UPDATE_NEIGHBORS != 0 || moved_by_piston) {
+        if (block_changed || is_rail)
+            && (flags & UPDATE_NEIGHBORS != 0 || moved_by_piston)
+            && !(moved_by_piston && skips_removal_updates_when_moved(old))
+        {
             old.affect_neighbors_after_removal(self, pos);
         }
         // 上面的连锁可能已经把这一格换成了别的方块。
