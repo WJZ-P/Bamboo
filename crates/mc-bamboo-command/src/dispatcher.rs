@@ -209,10 +209,14 @@ impl ParseResults {
 
 /// 按 `run` 那一层的重定向起点切出链尾命令原文，并去掉紧跟的一个空格。
 ///
-/// Slice the command text after the `run` layer and trim one separator space.
+/// 行尾就是 `run`（`execute as @a run`）时后面什么都没有：没有链尾，不越界切片。
+///
+/// Slice the command text after the `run` layer and trim one separator space. When the
+/// line ends at `run` (`execute as @a run`) nothing follows: there is no tail, and the
+/// slice does not go out of bounds.
 fn run_tail(input: &str, chain: &[ChainStep]) -> Option<String> {
     let step = chain.iter().find(|step| step.kind == "run")?;
-    let slice = &input[step.run_cursor?..];
+    let slice = input.get(step.run_cursor?..)?;
     Some(slice.strip_prefix(' ').unwrap_or(slice).to_owned())
 }
 
