@@ -344,6 +344,34 @@ mod tests {
         assert_eq!(built["t:optional"], ["a:2"]);
     }
 
+    /// 经可选引用成环时，官方 `DependencySorter` 按 `HashMap` 的遍历顺序加边，先遍历到的
+    /// 那个标签的边留下，后一个的边因为会成环而丢掉。官方的顺序是固定的（`Identifier.hashCode`
+    /// 决定桶的先后）：`t:p` 在 `t:c` 前面，所以 `t:p → t:c` 留下、`t:c` 先展开、看不到 `t:p`。
+    /// 每次启动都要展开得一样。
+    ///
+    /// With a cycle through optional references, official `DependencySorter` adds edges in
+    /// `HashMap` iteration order: the edge of the tag visited first stays and the other is
+    /// dropped as cyclic. The official order is fixed (`Identifier.hashCode` decides the
+    /// bucket order): `t:p` comes before `t:c`, so `t:p → t:c` stays and `t:c` resolves
+    /// first without seeing `t:p`. Every start must resolve the same.
+    #[test]
+    fn optional_cycles_resolve_like_the_official_loader_every_time() {
+        for _ in 0..16 {
+            let built = resolve(&[
+                (
+                    "t:p",
+                    r##"{"values": ["a:1", {"id": "#t:c", "required": false}]}"##,
+                ),
+                (
+                    "t:c",
+                    r##"{"values": ["a:2", {"id": "#t:p", "required": false}]}"##,
+                ),
+            ]);
+            assert_eq!(built["t:p"], ["a:1", "a:2"]);
+            assert_eq!(built["t:c"], ["a:2"]);
+        }
+    }
+
     #[test]
     fn cycles_do_not_hang_and_lose_the_closing_edge() {
         let built = resolve(&[
