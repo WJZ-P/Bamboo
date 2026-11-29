@@ -2006,6 +2006,10 @@ impl MobType {
             //
             // `EntityType.VILLAGER` / `WANDERING_TRADER` are `MobCategory.MISC`.
             Self::Villager | Self::WanderingTrader => MobCategory::Misc,
+            // `EntityTypes.ZOMBIE_HORSE` 是 `MobCategory.MONSTER`，虽然僵尸马不是 `Enemy`。
+            //
+            // `EntityTypes.ZOMBIE_HORSE` is `MobCategory.MONSTER` though it is no `Enemy`.
+            Self::ZombieHorse => MobCategory::Monster,
             _ if self.is_enemy() => MobCategory::Monster,
             _ => MobCategory::Creature,
         }
