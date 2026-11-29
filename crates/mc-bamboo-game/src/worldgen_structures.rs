@@ -369,6 +369,10 @@ pub fn warm_up_in_background(config: &WorldGenConfig) {
     let spawned = std::thread::Builder::new()
         .name("bamboo-worldgen-warm-up".to_owned())
         .spawn(move || {
+            #[cfg(test)]
+            if warm_up_gate::pass() {
+                return;
+            }
             let started = std::time::Instant::now();
             match warm_up(&config) {
                 Ok(()) => tracing::debug!(
@@ -380,6 +384,67 @@ pub fn warm_up_in_background(config: &WorldGenConfig) {
         });
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not start the world generation warm-up thread");
+    }
+}
+
+/// 测试用：拦住后台预热线程的闸门，模拟「要塞环还在算」。闸门关着时预热线程停在
+/// 开头等；放开以后被拦过的线程直接结束，不再做真正的预热（测试不为它烧 CPU）。
+///
+/// For tests: a gate that holds the background warm-up thread, standing in for
+/// "the stronghold rings are still being placed". While it is held the warm-up
+/// thread waits at its start; once released, a thread that was held ends
+/// without doing the real warm-up (tests do not burn CPU on it).
+#[cfg(test)]
+pub(crate) mod warm_up_gate {
+    use std::sync::{Condvar, Mutex};
+
+    /// （闸门关着，正停在闸门前的预热线程数）。
+    ///
+    /// (Whether the gate is held, warm-up threads waiting at it.)
+    static GATE: Mutex<(bool, usize)> = Mutex::new((false, 0));
+    static OPENED: Condvar = Condvar::new();
+
+    pub(crate) fn hold() {
+        GATE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0 = true;
+    }
+
+    pub(crate) fn release() {
+        GATE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0 = false;
+        OPENED.notify_all();
+    }
+
+    /// 停在闸门前的预热线程数。
+    ///
+    /// How many warm-up threads are waiting at the gate.
+    pub(crate) fn waiting() -> usize {
+        GATE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+    }
+
+    /// 预热线程开头调用：闸门关着就等到放开。返回这条线程有没有被拦过。
+    ///
+    /// Called at the start of the warm-up thread: wait while the gate is held.
+    /// Returns whether this thread was held.
+    pub(super) fn pass() -> bool {
+        let mut gate = GATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !gate.0 {
+            return false;
+        }
+        gate.1 += 1;
+        while gate.0 {
+            gate = OPENED
+                .wait(gate)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        gate.1 -= 1;
+        true
     }
 }
 
