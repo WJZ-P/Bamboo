@@ -2018,21 +2018,6 @@ public final class Probe {
             }
             check("items: walking onto the apple picks it up", picked);
             check("items: the other client sees the pickup animation", observerSaw);
-            // 上一段 Q 丢在附近的石头也走过去捡干净。服务端慢的时候，捡苹果、走回原地都不一定
-            // 碰得到它们，留到后面的段落才捡起来就会占住主手。
-            //
-            // Also walk over the stone the previous section dropped nearby. Behind a slow server
-            // neither the apple pickup nor the walk back is sure to touch it, and picking it up
-            // in a later section leaves it in the main hand.
-            TickWait stoneWait = new TickWait(8_000);
-            for (Remote stone = nearbyStone(observer, origin); stone != null && !stoneWait.expired();
-                    stone = nearbyStone(observer, origin)) {
-                Vec3 target = new Vec3(stone.position.x, actor.position.y, stone.position.z);
-                if (!target.equals(actor.position)) {
-                    actor.moveTo(target, true);
-                }
-                pumpAll();
-            }
             // 后面的放置用的是玩家脚下的坐标。捡完走回原地，避免站到刚放下的方块上。
             //
             // Later placements use the block under the player. Walk back so this
@@ -2064,24 +2049,6 @@ public final class Probe {
                 actor.syncIfIdle();
                 pumpAll();
             }
-        }
-
-        /**
-         * {@code near} 水平 6 格之内、元数据是石头的物品实体；没有时返回 null。
-         *
-         * A stone item entity within 6 blocks of {@code near} horizontally, or null.
-         */
-        private static Remote nearbyStone(Join client, Vec3 near) {
-            for (int id : client.itemIds) {
-                Remote remote = client.remotes.get(id);
-                Map<Integer, Object> data = client.metadata.get(id);
-                if (remote != null && data != null
-                        && Math.hypot(remote.position.x - near.x, remote.position.z - near.z) <= 6.0
-                        && data.values().stream().anyMatch(value -> value instanceof ItemStack stack && stack.is(Items.STONE))) {
-                    return remote;
-                }
-            }
-            return null;
         }
 
         /**
