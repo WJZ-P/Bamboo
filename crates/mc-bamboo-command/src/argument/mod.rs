@@ -762,6 +762,32 @@ pub fn matches_sub_str(pattern: &str, input: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// 官方 `NbtPathArgument.parse`：路径读到顶层的空格为止，下标、全匹配和带筛选的复合标签
+    /// （里面可以有空格和引号）都是路径的一部分。
+    ///
+    /// Official `NbtPathArgument.parse`: a path runs to the first space at the top level;
+    /// indexes, match-all and compound filters (which may hold spaces and quotes) are part
+    /// of it.
+    #[test]
+    fn nbt_paths_keep_brackets_and_compound_filters() {
+        for (input, path) in [
+            ("l[] run", "l[]"),
+            ("a.b[0].c run", "a.b[0].c"),
+            ("a[-1] run", "a[-1]"),
+            (r#"a[{id:"x y"}].b run"#, r#"a[{id:"x y"}].b"#),
+            ("a{b: 1, c: [1, 2]}.d run", "a{b: 1, c: [1, 2]}.d"),
+            (r#""k ey".v run"#, r#""k ey".v"#),
+        ] {
+            let mut reader = StringReader::new(input);
+            assert_eq!(
+                ArgumentType::NbtPath.parse(&mut reader).unwrap(),
+                Value::String(path.to_owned()),
+                "{input}"
+            );
+            assert_eq!(reader.remaining(), " run", "{input}");
+        }
+    }
+
     #[test]
     fn slot_source_keeps_inline_group_order_and_duplicates() {
         let mut reader = StringReader::new(
