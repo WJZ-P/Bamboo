@@ -218,7 +218,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `previousPlayerGameType`、`warden_spawn_tracker` 等）读档后跟着玩家，下一次存盘原样写回，
   但运行时不起作用；`player-data` 对拍目前不比 `equipment`。
 - `level.dat` 写回运行时的出生点、默认游戏模式、难度（和 `time` / `last_played`），
-  启动时读回：游戏时间从 `Time` 接着上次存盘的值走，岛的计划刻时钟也从这个值起算，
+  没有运行时状态的字段（`LevelName`、`allowCommands`、数据包和特性列表、
+  服务器品牌、版本历史）照官方保留读进来的值；`world_gen_settings.dat` 读得懂时原样写回，
+  `game_rules.dat` 里默认特性没开的规则也原样写回。启动时读回：游戏时间从 `Time` 接着上次存盘的值走，岛的计划刻时钟也从这个值起算，
   所以漏斗、计划刻等和绝对游戏时间比较的逻辑在重启后不用退回 0；
   `data/minecraft/game_rules.dat` 用官方 `GameRuleMap.CODEC` 的键
   （带命名空间、布尔 Byte / 整数 Int）写 `/gamerule` 的真实值，启动时读回；

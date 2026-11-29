@@ -22,6 +22,10 @@ use mc_bamboo_nbt::{Accounter, Compression, FileError, Tag, read_compressed, wri
 pub const LEVEL_FORMAT_VERSION: i32 = 19133;
 /// 官方 `LevelData.RespawnData.DEFAULT` 的维度。
 pub const OVERWORLD: &str = "minecraft:overworld";
+/// 官方 `FeatureFlags.DEFAULT_FLAGS` 里唯一的特性。
+///
+/// The only feature in vanilla's `FeatureFlags.DEFAULT_FLAGS`.
+const VANILLA_FEATURE: &str = "minecraft:vanilla";
 
 /// 编解码失败的原因。输入当成不可信数据，所有分支返回 `Result`，不 panic。
 #[derive(Debug, thiserror::Error)]
@@ -191,7 +195,7 @@ impl Default for LevelData {
             // `WorldDataConfiguration.MAP_CODEC` 用 `lenientOptionalFieldOf(name, DEFAULT)`：
             // 等于默认对象时官方不写 `DataPacks` / `enabled_features`。
             data_packs: None,
-            enabled_features: vec!["minecraft:vanilla".to_owned()],
+            enabled_features: vec![VANILLA_FEATURE.to_owned()],
             preserved: Vec::new(),
             nested_preserved: Vec::new(),
             root_preserved: Vec::new(),
@@ -346,6 +350,30 @@ impl LevelData {
         // 值等于默认对象时整个键不写，非默认时写 codec 编出的复合标签 / 列表。
         if let Some(packs) = &self.data_packs {
             push(&mut entries, "DataPacks", Self::data_packs_tag(packs));
+        }
+        // `FeatureFlags.CODEC` 编成标识符列表；集合等于 `DEFAULT_FLAGS`（只有 vanilla）
+        // 时不写。
+        // `FeatureFlags.CODEC` writes a list of ids; omitted when the set equals
+        // `DEFAULT_FLAGS` (vanilla alone).
+        if self
+            .enabled_features
+            .iter()
+            .any(|flag| flag != VANILLA_FEATURE)
+            || !self
+                .enabled_features
+                .iter()
+                .any(|flag| flag == VANILLA_FEATURE)
+        {
+            push(
+                &mut entries,
+                "enabled_features",
+                Tag::List(
+                    self.enabled_features
+                        .iter()
+                        .map(|flag| Tag::String(flag.clone()))
+                        .collect(),
+                ),
+            );
         }
         for (path, value) in &self.nested_preserved {
             let Some((parent, key)) = path.split_once('/') else {
@@ -747,6 +775,27 @@ mod tests {
             super::field_of(match &root { Tag::Compound(entries) => entries, _ => unreachable!() }, "bamboo:root"),
             Some(Tag::String(text)) if text == "keep"
         ));
+    }
+
+    /// `enabled_features` 不是默认集合时写出来、读回一样；默认集合不写键。
+    ///
+    /// Non-default `enabled_features` are written and read back; the default set
+    /// writes no key.
+    #[test]
+    fn enabled_features_round_trip_and_default_is_omitted() {
+        let mut level = sample();
+        level.enabled_features = vec![
+            VANILLA_FEATURE.to_owned(),
+            "minecraft:minecart_improvements".to_owned(),
+        ];
+        let decoded = LevelData::from_gzip(&level.to_gzip().unwrap()).unwrap();
+        assert_eq!(decoded.enabled_features, level.enabled_features);
+
+        let default = LevelData::default().encode();
+        let Tag::Compound(entries) = &default else {
+            unreachable!("Data is a compound");
+        };
+        assert!(super::field_of(entries, "enabled_features").is_none());
     }
 
     #[test]

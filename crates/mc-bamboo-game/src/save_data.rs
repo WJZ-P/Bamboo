@@ -61,9 +61,13 @@ fn get_double(tag: &Tag, key: &str) -> Option<f64> {
     }
 }
 
-/// 把当前游戏规则编成 `game_rules.dat` 的 `data` 复合标签。
-/// Encode the current game rules into the `data` compound of `game_rules.dat`.
-pub(crate) fn game_rules_tag(rules: &GameRuleSet) -> Tag {
+/// 把当前游戏规则编成 `game_rules.dat` 的 `data` 复合标签，后面接上读档时留下的、
+/// 默认特性没开的规则（[`unmodelled_game_rules`]）。
+///
+/// Encode the current game rules into the `data` compound of `game_rules.dat`,
+/// followed by the rules the default feature set leaves disabled that were kept from
+/// the loaded file ([`unmodelled_game_rules`]).
+pub(crate) fn game_rules_tag(rules: &GameRuleSet, unmodelled: &[(String, Tag)]) -> Tag {
     let entries = rules
         .saved()
         .into_iter()
@@ -74,40 +78,53 @@ pub(crate) fn game_rules_tag(rules: &GameRuleSet) -> Tag {
             };
             (name.to_owned(), value)
         })
+        .chain(unmodelled.iter().cloned())
         .collect();
     Tag::Compound(entries)
 }
 
-/// 把 `game_rules.dat` 的 `data` 复合标签套回游戏规则。
+/// 整份 `game_rules.dat` 解出来的结果：启用规则的值，加上默认特性没开、Bamboo
+/// 不跑的规则的原始条目。
 ///
+/// A whole decoded `game_rules.dat`: values of the enabled rules, plus the raw
+/// entries of rules the default feature set leaves disabled, which Bamboo does not run.
+struct ParsedGameRules {
+    values: Vec<(usize, Stored)>,
+    unmodelled: Vec<(String, Tag)>,
+}
+
 /// 官方 `GameRuleMap.CODEC` 是 `Registry.byNameCodec().dispatchedMap(...)`，
 /// 整份 map 一次解码；`SavedDataStorage.readSavedData` 用 `resultOrPartial`，
 /// 解码失败返回 null，`computeIfAbsent` 用 `constructor()` 造全默认的 map。
-/// 所以任何一条坏条目都不能「只忽略这一条」：整份解码失败，全部退回默认值。
-/// 这里先把整份解成一张临时的值表，全部条目都合法才一次性写进 `rules`。
+/// 所以任何一条坏条目都不能「只忽略这一条」：整份解码失败，返回 `None`。
+/// 注册表里有、但默认特性没开的规则（`max_minecart_speed`）codec 照样认：
+/// 官方由 `GameRules` 的构造函数按世界的特性决定留不留，这里原样留着写回。
 ///
-/// Apply a `game_rules.dat` `data` compound back onto the game rules. Vanilla
-/// decodes the whole dispatched map at once and falls back to the all-default
-/// constructor if it fails, so a single bad entry invalidates the entire file.
-pub(crate) fn apply_game_rules(rules: &mut GameRuleSet, tag: &Tag) {
+/// Vanilla decodes the whole dispatched map at once and falls back to the all-default
+/// constructor if it fails, so a single bad entry invalidates the entire file and this
+/// returns `None`. A registered rule the default feature set disables
+/// (`max_minecart_speed`) still decodes: vanilla's `GameRules` constructor keeps or
+/// drops it by the world's features, and Bamboo keeps it to write it back.
+fn parse_game_rules(tag: &Tag) -> Option<ParsedGameRules> {
     let Tag::Compound(entries) = tag else {
-        return;
+        return None;
     };
-    let mut parsed = Vec::with_capacity(entries.len());
+    let mut parsed = ParsedGameRules {
+        values: Vec::with_capacity(entries.len()),
+        unmodelled: Vec::new(),
+    };
     for (name, value) in entries {
-        // 官方 codec 只认带命名空间的、启用的规则；布尔是 Byte、整数是 Int，
+        // 官方 codec 只认注册表里带命名空间的规则；布尔是 Byte、整数是 Int，
         // 整数还要在规则自己的 [min, max] 里。任一条不合格就整份作废。
-        // The official codec only accepts enabled namespaced rules, with Byte
+        // The official codec only accepts registered namespaced rules, with Byte
         // for booleans and Int (in range) for integers; reject the whole file
         // on any mismatch instead of dropping the offending entry.
         let stored = match value {
             Tag::Byte(v) => Stored::Bool(*v != 0),
             Tag::Int(v) => Stored::Int(*v),
-            _ => return,
+            _ => return None,
         };
-        let Some(index) = mc_bamboo_data::gamerules::find(name) else {
-            return;
-        };
+        let index = mc_bamboo_data::gamerules::find(name)?;
         let rule = &mc_bamboo_data::gamerules::RULES[index];
         let valid = match (rule.kind, stored) {
             (mc_bamboo_data::gamerules::GameRuleKind::Bool, Stored::Bool(_)) => true,
@@ -116,14 +133,40 @@ pub(crate) fn apply_game_rules(rules: &mut GameRuleSet, tag: &Tag) {
             }
             _ => false,
         };
-        if !rule.enabled || !valid {
-            return;
+        if !valid {
+            return None;
         }
-        parsed.push((index, stored));
+        if rule.enabled {
+            parsed.values.push((index, stored));
+        } else {
+            parsed.unmodelled.push((name.clone(), value.clone()));
+        }
     }
-    for (index, stored) in parsed {
+    Some(parsed)
+}
+
+/// 把 `game_rules.dat` 的 `data` 复合标签套回游戏规则；整份解码失败时全部保持默认
+/// （见 [`parse_game_rules`]）。
+///
+/// Apply a `game_rules.dat` `data` compound back onto the game rules; when the whole
+/// file fails to decode every rule keeps its default (see [`parse_game_rules`]).
+pub(crate) fn apply_game_rules(rules: &mut GameRuleSet, tag: &Tag) {
+    let Some(parsed) = parse_game_rules(tag) else {
+        return;
+    };
+    for (index, stored) in parsed.values {
         rules.set_saved(index, stored);
     }
+}
+
+/// 读进来的 `game_rules.dat` 里默认特性没开的规则，存盘时原样写回；整份解码失败时
+/// 为空（官方那时也是全默认）。
+///
+/// Rules in the loaded `game_rules.dat` that the default feature set disables, written
+/// back as they were; empty when the whole file fails to decode (vanilla then uses
+/// all defaults too).
+pub(crate) fn unmodelled_game_rules(tag: &Tag) -> Vec<(String, Tag)> {
+    parse_game_rules(tag).map_or_else(Vec::new, |parsed| parsed.unmodelled)
 }
 
 /// 把两份世界时钟编成 `world_clocks.dat` 的 `data` 复合标签。
@@ -274,24 +317,26 @@ pub(crate) fn parse_world_border(tag: &Tag) -> Option<BorderSettings> {
 
 /// 把运行时状态写回 `LevelData`，逐字段对应官方
 /// `PrimaryLevelData.setTagData`（`createTag` 的私有实现）读取的运行时字段。
-/// `world_dir` 是这一局真正打开的世界目录，末段就是官方 `level-name`
-/// （`DedicatedServerProperties.levelName` → `LevelSettings.levelName()`）。
+///
+/// Bamboo 没有运行时状态的字段（`LevelName`、`allowCommands`、数据包和
+/// 特性列表、`removed_features`、单人 UUID）不动：官方把 `LevelSettings.parse` /
+/// `PrimaryLevelData.parse` 读进来的值原样留着再写回。新世界的这些值在
+/// [`crate::save_session::SaveSession::open`] 里按官方 `createNewWorldData` 定好。
 ///
 /// Copy runtime state into `LevelData`, field by field, matching what vanilla's
-/// `PrimaryLevelData.setTagData` reads. The last component of `world_dir` is the
-/// official `level-name` (`DedicatedServerProperties.levelName` →
-/// `LevelSettings.levelName()`).
+/// `PrimaryLevelData.setTagData` reads.
+///
+/// Fields Bamboo has no runtime state for (`LevelName`, `allowCommands`,
+/// data packs and features, `removed_features`, the single-player UUID) are left
+/// alone: vanilla keeps what `LevelSettings.parse` / `PrimaryLevelData.parse` read
+/// and writes it back. A fresh world gets them in
+/// [`crate::save_session::SaveSession::open`], as `createNewWorldData` does.
 pub(crate) fn sync_level_data(
     level: &mut LevelData,
     state: &WorldState,
-    world_dir: &std::path::Path,
     time: i64,
     last_played: i64,
 ) {
-    // `settings.levelName()`：世界目录名，Bamboo 由 `level-name` 推出来。
-    if let Some(name) = world_dir.file_name().and_then(|name| name.to_str()) {
-        level.level_name = name.to_owned();
-    }
     // `settings.gameType()`：新玩家进服时的默认游戏模式。
     level.game_type = state.default_game_mode as i32;
     // `respawnData`：`GlobalPos` 由 `Level.OVERWORLD` 和出生点组成，yaw/pitch 是运行时值。
@@ -311,28 +356,25 @@ pub(crate) fn sync_level_data(
     // `gameTime` / `Util.getEpochMillis()`。
     level.time = time;
     level.last_played = last_played;
-    // `settings.allowCommands()`：官方专用服务端只在 DEMO 下为 true，
-    // `createNewWorldData` 传常量 false；Bamboo 没有运行时开关，写真值 false。
-    level.allow_commands = false;
-    // `MinecraftServer.loadLevel` 会 `setModdedInfo("vanilla", false)`：
-    // Bamboo 是专用服务端，服务器品牌只有 vanilla，也没被 mod 过。
-    level.server_brands = vec!["vanilla".to_owned()];
-    level.was_modded = false;
-    level.removed_features.clear();
+    // `MinecraftServer.loadLevel` 的 `setModdedInfo("vanilla", false)`：品牌表是
+    // `LinkedHashSet`，没有 vanilla 才追加到末尾；`wasModded |= false` 不变。
+    // `setModdedInfo("vanilla", false)` in `MinecraftServer.loadLevel`: the brands are
+    // a `LinkedHashSet`, so vanilla is appended only when missing; `wasModded |=
+    // false` leaves it as it was.
+    if !level.server_brands.iter().any(|brand| brand == "vanilla") {
+        level.server_brands.push("vanilla".to_owned());
+    }
     // `initialized` 一开局就 true（官方 parse 缺字段时也是 true）；世界已经建好了。
     level.initialized = true;
-    // `versionHistory`：官方每次写都把当前 DataVersion 追加到末项不同的情况。
-    // 只支持一个版本，所以就是 [DATA_VERSION]。
-    level.version_history = vec![mc_bamboo_data::version::DATA_VERSION];
-    level.data_version = mc_bamboo_data::version::DATA_VERSION;
+    // `writeVersionHistory`：末项不是当前 DataVersion 时追加。
+    // `writeVersionHistory`: append the current DataVersion unless it is already last.
+    let current = mc_bamboo_data::version::DATA_VERSION;
+    if level.version_history.last() != Some(&current) {
+        level.version_history.push(current);
+    }
+    level.data_version = current;
     level.version = Default::default();
     level.format_version = mc_bamboo_storage::level_dat::LEVEL_FORMAT_VERSION;
-    // `WorldDataConfiguration`：DataPackConfig.DEFAULT 与 DEFAULT_FLAGS。
-    // 等于默认对象时 `lenientOptionalFieldOf` 不写 `DataPacks` / `enabled_features`。
-    level.data_packs = None;
-    level.enabled_features = vec!["minecraft:vanilla".to_owned()];
-    // `createTag(null)` 走的是 `singlePlayerUUID`，专用服务端是 null。
-    level.singleplayer_uuid = None;
 }
 
 /// 把启动读到的 `level.dat` 套回运行时世界设置（进服序列和命令都从这里读）。
@@ -460,7 +502,7 @@ mod tests {
             rules.assign(index, "7"),
             crate::gamerules::Assignment::Updated(_)
         ));
-        let tag = game_rules_tag(&rules);
+        let tag = game_rules_tag(&rules, &[]);
         assert!(matches!(
             get(&tag, "minecraft:random_tick_speed"),
             Some(Tag::Int(7))
@@ -486,7 +528,7 @@ mod tests {
             rules.assign(index, "7"),
             crate::gamerules::Assignment::Updated(_)
         ));
-        let mut entries = match game_rules_tag(&rules) {
+        let mut entries = match game_rules_tag(&rules, &[]) {
             Tag::Compound(entries) => entries,
             _ => unreachable!("game rules tag is a compound"),
         };
@@ -664,13 +706,7 @@ mod tests {
             spawn: RespawnData::of(BlockPos::new(100, 70, -200), 45.0, 20.0),
             ..Default::default()
         };
-        sync_level_data(
-            &mut level,
-            &state,
-            std::path::Path::new("/srv/my-world"),
-            4242,
-            999,
-        );
+        sync_level_data(&mut level, &state, 4242, 999);
         assert_eq!(level.game_type, 0);
         assert_eq!(level.time, 4242);
         assert_eq!(level.difficulty.difficulty, "hard");
@@ -687,10 +723,14 @@ mod tests {
         assert_eq!(applied.spawn.pos, BlockPos::new(100, 70, -200));
     }
 
-    /// `setTagData` 的字段都来自运行时的真值，或官方专用服务端的默认值；
-    /// 读入的旧值不会原样带回来。
+    /// `setTagData` 的字段：有运行时状态的写运行时的真值，没有的（`LevelSettings` /
+    /// `PrimaryLevelData.parse` 读进来就不再变的）保留读入的值；品牌和版本历史照官方追加。
+    ///
+    /// `setTagData` fields: those with runtime state take the runtime value, the rest
+    /// (read by `LevelSettings` / `PrimaryLevelData.parse` and never changed) keep the
+    /// loaded value; brands and version history append as vanilla does.
     #[test]
-    fn level_dat_fields_come_from_runtime_state_or_official_defaults() {
+    fn level_dat_fields_come_from_runtime_state_or_stay_as_loaded() {
         use mc_bamboo_storage::level_dat::{DataPacks, LEVEL_FORMAT_VERSION, OVERWORLD};
 
         let mut level = LevelData {
@@ -721,34 +761,38 @@ mod tests {
             ..Default::default()
         };
         let state = WorldState::default();
-        sync_level_data(
-            &mut level,
-            &state,
-            std::path::Path::new("/srv/survival"),
-            77,
-            888,
-        );
+        let loaded = level.clone();
+        sync_level_data(&mut level, &state, 77, 888);
 
-        assert_eq!(level.level_name, "survival", "LevelName 来自 level-name");
         assert_eq!(level.game_type, 1, "GameType 来自运行时默认游戏模式");
         assert_eq!(level.spawn.dimension, OVERWORLD);
+        assert_eq!(level.difficulty.difficulty, "easy", "难度来自运行态");
         assert!(!level.difficulty.hardcore, "hardcore 来自运行时状态");
         assert_eq!(level.time, 77);
         assert_eq!(level.last_played, 888);
-        assert!(!level.allow_commands, "allowCommands 按官方常量 false");
         assert!(level.initialized);
-        assert_eq!(level.server_brands, vec!["vanilla".to_owned()]);
-        assert!(!level.was_modded);
-        assert!(level.removed_features.is_empty());
-        assert_eq!(
-            level.version_history,
-            vec![mc_bamboo_data::version::DATA_VERSION]
-        );
         assert_eq!(level.data_version, mc_bamboo_data::version::DATA_VERSION);
         assert_eq!(level.format_version, LEVEL_FORMAT_VERSION);
-        assert!(level.data_packs.is_none(), "DataPacks 是官方默认，不写键");
-        assert_eq!(level.enabled_features, vec!["minecraft:vanilla".to_owned()]);
-        assert!(level.singleplayer_uuid.is_none());
+        assert_eq!(level.level_name, loaded.level_name, "LevelName 保留");
+        assert!(level.allow_commands, "allowCommands 保留");
+        assert!(level.was_modded, "wasModded |= false");
+        assert_eq!(level.removed_features, loaded.removed_features);
+        assert_eq!(level.data_packs, loaded.data_packs);
+        assert_eq!(level.enabled_features, loaded.enabled_features);
+        assert_eq!(level.singleplayer_uuid, loaded.singleplayer_uuid);
+        assert_eq!(
+            level.server_brands,
+            vec!["modded".to_owned(), "vanilla".to_owned()]
+        );
+        assert_eq!(
+            level.version_history,
+            vec![100, 200, mc_bamboo_data::version::DATA_VERSION]
+        );
+        // 再存一次不重复追加。
+        // A second save appends nothing more.
+        sync_level_data(&mut level, &state, 78, 889);
+        assert_eq!(level.server_brands.len(), 2);
+        assert_eq!(level.version_history.len(), 3);
     }
 
     /// 两个岛的袭击汇总成一份 raids.dat：每场袭击的 id 原样保留（袭击者的

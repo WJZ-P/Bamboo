@@ -788,7 +788,7 @@ pub fn saved_data_samples() -> (mc_bamboo_nbt::Tag, mc_bamboo_nbt::Tag, mc_bambo
         .unwrap()
         .total_ticks = 678;
     (
-        save_data::game_rules_tag(&rules),
+        save_data::game_rules_tag(&rules, &[]),
         save_data::world_border_tag(&border),
         save_data::world_clocks_tag(&global),
     )
