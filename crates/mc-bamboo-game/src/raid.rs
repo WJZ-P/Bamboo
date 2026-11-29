@@ -1149,6 +1149,7 @@ mod tests {
     /// random tick speed. Returns how many `raid::tick` calls come before the wave.
     fn raid_beside_budding_amethyst() -> (Region, i32) {
         let (mut region, _id, _) = region_with_player();
+        region.random = mc_bamboo_blocks::LevelRandom::new(1);
         make_village(&mut region);
         region.global.block_rules.random_tick_speed = 4096;
         let budding = mc_bamboo_blocks::BlockState(mc_bamboo_data::blocks::BUDDING_AMETHYST).0;
@@ -1162,6 +1163,7 @@ mod tests {
         raid.wave_spawn_pos = Some(BlockPos::new(0, 64, 0));
         region.raids.raids.insert(raid_id, raid);
         let mut probe = region_with_player().0;
+        probe.random = mc_bamboo_blocks::LevelRandom::new(1);
         make_village(&mut probe);
         let mut raid = Raid::new(BlockPos::new(0, 64, 0), 2);
         raid.wave_spawn_pos = Some(BlockPos::new(0, 64, 0));
@@ -1230,6 +1232,7 @@ mod tests {
             amethyst_layer(&region)
         };
         let vanilla = step(true);
+        assert_eq!(vanilla, step(true), "同样的先后要得到同样的结果");
         assert_ne!(vanilla, step(false), "两种先后要分得出来");
 
         let (mut region, before) = raid_beside_budding_amethyst();
