@@ -302,4 +302,74 @@ mod tests {
             scene.server.shut_down();
         });
     }
+
+    /// 上下文无关的链里读世界的条件（`if entity`、`store result … if entity`）在家岛晚到的
+    /// 那几刻也要看家岛自己的世界，和家岛准时时一样：结果不能随家岛快慢变。数据包常用
+    /// `execute if entity @a run function …` 把整个 `#tick` 挡在「有人在线」后面。
+    ///
+    /// World-reading conditions in a context-free chain (`if entity`, `store result ... if
+    /// entity`) must see home's own world in the ticks home is late, as when it is on
+    /// time: the result must not depend on how fast home runs. Data packs commonly gate a
+    /// whole `#tick` behind "someone is online" with `execute if entity @a run function ...`.
+    #[test]
+    fn context_free_conditions_see_home_in_the_ticks_it_is_late() {
+        bounded(|| {
+            let mut scene = scene(61, 4);
+            for _ in 0..3 {
+                scene.server.tick();
+            }
+            assert!(scene.server.world.hybrid() && scene.server.world.islands.several());
+            let home_players = scene
+                .server
+                .world
+                .islands
+                .get(HOME_REGION)
+                .expect("家岛停放着")
+                .region
+                .players
+                .len() as i32;
+            assert!(home_players > 0, "场景的家岛上要有玩家");
+            console(&scene, "scoreboard objectives add x dummy");
+            scene.server.tick();
+            let packs = &mut scene.server.world.master.global.packs;
+            packs.data = std::sync::Arc::new(crate::datapack::DataGeneration {
+                id: packs.data.id + 1,
+                tags: None,
+                tables: Default::default(),
+                functions: crate::datapack::library::FunctionLibrary::from_sources(
+                    &[(
+                        "a:tick",
+                        "scoreboard players add #ticks x 1\n\
+                         execute if entity @a run scoreboard players add #gated x 1\n\
+                         execute store result score #online x if entity @a",
+                    )],
+                    &[("minecraft:tick", &["a:tick"])],
+                ),
+            });
+            packs.post_reload = false;
+            scene.server.tick();
+            let ticks = score(&scene, "#ticks").expect("跑过 `#tick`");
+            let gated = score(&scene, "#gated").expect("家岛上有玩家");
+            assert_eq!(gated, ticks);
+            scene.server.world.stall_island(HOME_REGION, 1, 6);
+            for _ in 1..=10 {
+                scene.server.tick();
+            }
+            for _ in 0..20 {
+                if scene.server.world.islands.all_parked() {
+                    break;
+                }
+                scene.server.tick();
+            }
+            let total = score(&scene, "#ticks").expect("跑过 `#tick`");
+            assert_eq!(
+                score(&scene, "#gated"),
+                Some(gated + total - ticks),
+                "家岛每一刻都看得见自己的玩家"
+            );
+            assert_eq!(score(&scene, "#online"), Some(home_players));
+            scene.server.world.release_stalls_for_test();
+            scene.server.shut_down();
+        });
+    }
 }
