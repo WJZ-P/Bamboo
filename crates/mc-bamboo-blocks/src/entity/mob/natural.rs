@@ -1579,6 +1579,30 @@ mod tests {
         }
     }
 
+    /// 官方 `SpawnPlacements` 给僵尸马登记的是 `Monster::checkMonsterSpawnRules`：
+    /// 要够黑，不看亮度够不够、脚下是不是草。按动物的规则走的话，白天的平原上会刷出
+    /// 僵尸马，随即被太阳晒死、掉一地东西。
+    ///
+    /// Vanilla `SpawnPlacements` registers `Monster::checkMonsterSpawnRules` for the zombie
+    /// horse: it needs darkness, not bright light on grass. With the animal rule, zombie horses
+    /// spawn on plains at noon, burn in the sun and litter their drops.
+    #[test]
+    fn zombie_horses_follow_the_monster_spawn_rule() {
+        let pos = BlockPos::new(0, 64, 0);
+        let mut lit = TestLevel::new();
+        grass_platform(&mut lit);
+        let mut ticks = BlockTicks::new();
+        let world = World::new(&mut lit, &mut ticks);
+        assert!(!check_spawn_rules(&world, MobType::ZombieHorse, pos, 63));
+
+        let mut dark = TestLevel::new();
+        grass_platform(&mut dark);
+        dark.light = Some((0, 0));
+        let mut ticks = BlockTicks::new();
+        let world = World::new(&mut dark, &mut ticks);
+        assert!(check_spawn_rules(&world, MobType::ZombieHorse, pos, 63));
+    }
+
     #[test]
     fn monsters_need_darkness_to_stay() {
         let mut lit = TestLevel::new();
