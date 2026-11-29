@@ -259,6 +259,13 @@ pub trait BlockSource: Sync {
         true
     }
 
+    /// 见 [`Level::teams_allow_damage`](crate::Level::teams_allow_damage)。
+    ///
+    /// See [`Level::teams_allow_damage`](crate::Level::teams_allow_damage).
+    fn teams_allow_damage(&self, _attacker: Option<u32>, _target: Option<u32>) -> bool {
+        true
+    }
+
     /// 这片格子里有没有漏斗。默认按格读方块表；游戏层用预先拷出的位置集合覆盖它。
     /// 判定和 `World` 完全一致，所以两种视图、两种驱动发出的命令完全相同。
     fn any_hopper_in(&self, min: BlockPos, max: BlockPos) -> bool {
@@ -569,6 +576,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn players_can_harm(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
         self.0.players_can_harm(attacker, target)
+    }
+
+    fn teams_allow_damage(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
+        self.0.teams_allow_damage(attacker, target)
     }
 
     fn world_border(&self) -> WorldBorder {

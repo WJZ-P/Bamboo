@@ -353,7 +353,8 @@ pub(crate) fn op(
         if global.admin.ops.contains_key(&target.uuid) {
             continue;
         }
-        global.admin.op_player(target.clone());
+        let level = global.properties.op_permission_level;
+        global.admin.op_player(target.clone(), level);
         let level = global.admin.op(target.uuid).map_or(OP_LEVEL, |op| op.level);
         apply_online_permission(region, target.uuid, level, true);
         feedback::success(
@@ -904,6 +905,15 @@ pub(crate) fn set_idle_timeout(
 ) -> Result<(), CommandFail> {
     let minutes = required_int(parsed, "minutes")?;
     global.admin.idle_timeout_minutes = minutes;
+    // 官方 `DedicatedServer.setPlayerIdleTimeout` 把新值写回 `server.properties`。
+    // Official `DedicatedServer.setPlayerIdleTimeout` writes the value back to
+    // `server.properties`.
+    if let Some(sender) = &global.admin_messages {
+        let _ = sender.send(crate::admin::AdminMessage::StoreProperty {
+            key: "player-idle-timeout",
+            value: minutes.to_string(),
+        });
+    }
     let message = if minutes > 0 {
         Component::translate(
             "commands.setidletimeout.success",

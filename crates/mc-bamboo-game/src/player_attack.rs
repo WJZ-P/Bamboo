@@ -996,11 +996,11 @@ fn try_attack_hanging(
     true
 }
 
-/// `handleAttack` 的目标解析：世界边界、够距、可攻击、PVP 开关和自己不能打自己。
+/// `handleAttack` 的目标解析：世界边界、够距、可攻击和自己不能打自己。
 /// 非法目标（掉落物 / 经验球 / 不可攻击的箭）官方断开连接，这里只忽略。
 ///
-/// `handleAttack` target resolution: world border, reach, attackable, PVP rule,
-/// no self-hits. Vanilla disconnects on invalid targets; we ignore them.
+/// `handleAttack` target resolution: world border, reach, attackable and no
+/// self-hits. Vanilla disconnects on invalid targets; we ignore them.
 fn resolve_target(
     region: &Region,
     attacker: PlayerId,
@@ -1032,20 +1032,15 @@ fn resolve_target(
             .then(|| mob_target(public));
     }
     let other = region.players.get(&PlayerId(entity_id))?;
-    // `ServerPlayer.canHarmPlayer`：PVP 规则，加上 `doTeamsAllowDamage`（同队且队伍
-    // 不许友军伤害时打不到）。
+    // 官方 `handleAttack` 不在选目标时判 `ServerPlayer.canHarmPlayer`（PVP 规则加
+    // `doTeamsAllowDamage`）：照常走 `Player.attack`，由 `ServerPlayer.hurtServer` 拒绝，
+    // 攻击者照样重置充能并播 `PLAYER_ATTACK_NODAMAGE`。
     //
-    // `ServerPlayer.canHarmPlayer`: the PVP rule plus `doTeamsAllowDamage` (teammates
-    // cannot be hit while the team forbids friendly fire).
-    if entity_id == attacker.0 || !region.global.rules.bool(gamerules::PVP) {
-        return None;
-    }
-    let attacker_name = &region.players.get(&attacker)?.name;
-    if !region
-        .global
-        .scoreboard
-        .holders_allow_damage(attacker_name, &other.name)
-    {
+    // Vanilla `handleAttack` does not check `ServerPlayer.canHarmPlayer` (the PVP rule
+    // plus `doTeamsAllowDamage`) while picking the target: `Player.attack` runs as usual
+    // and `ServerPlayer.hurtServer` refuses, so the attacker still resets its charge and
+    // plays `PLAYER_ATTACK_NODAMAGE`.
+    if entity_id == attacker.0 {
         return None;
     }
     if !region
@@ -1327,6 +1322,12 @@ fn land_attack(
     plan: &AttackPlan,
 ) -> (bool, f32, Option<(Vec3, i32)>) {
     let hits_player = player_target(region, entity_id);
+    // `ServerPlayer.hurtServer` 先问 `canHarmPlayer`：玩家伤害可能延后落地，这一道门
+    // 当场判，拒绝时 `wasHurt` 为假，走 `PLAYER_ATTACK_NODAMAGE`。
+    // `ServerPlayer.hurtServer` asks `canHarmPlayer` first. Player damage may land
+    // later, so this gate is decided here; a refusal makes `wasHurt` false and plays
+    // `PLAYER_ATTACK_NODAMAGE`.
+    let harmable = !hits_player || can_harm_player(region, id, entity_id);
     // 官方在 `hurtOrSimulate` 之前记下目标的旧速度，最后用
     // `ServerPlayer.syncVelocity` 那一支把服务端速度改回去，只把新速度发给客户端。
     //
@@ -1347,7 +1348,7 @@ fn land_attack(
             push_sound(&mut world, plan.position, name);
         }
         let hit = if hits_player {
-            hurt_player_target(&mut world, entity_id, plan.source, plan.total_damage)
+            harmable && hurt_player_target(&mut world, entity_id, plan.source, plan.total_damage)
         } else {
             world.hurt_mob(entity_id, plan.source, plan.total_damage)
         };
@@ -1589,6 +1590,25 @@ fn player_is_creative(region: &Region, id: PlayerId) -> bool {
         .players
         .get(&id)
         .is_some_and(|player| player.game_mode == GameMode::Creative)
+}
+
+/// `ServerPlayer.canHarmPlayer`：PVP 开着，并且 `doTeamsAllowDamage` 放行（不是同队，
+/// 或者队伍许友军伤害）。
+///
+/// `ServerPlayer.canHarmPlayer`: PVP is on and `doTeamsAllowDamage` agrees (not
+/// teammates, or the team allows friendly fire).
+fn can_harm_player(region: &Region, attacker: PlayerId, target: i32) -> bool {
+    let (Some(attacker), Some(target)) = (
+        region.players.get(&attacker),
+        region.players.get(&PlayerId(target)),
+    ) else {
+        return false;
+    };
+    region.global.rules.bool(gamerules::PVP)
+        && region
+            .global
+            .scoreboard
+            .holders_allow_damage(&attacker.name, &target.name)
 }
 
 fn player_target(region: &Region, entity_id: i32) -> bool {
@@ -1997,7 +2017,7 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
     let Some(setup) = stab_setup(region, id) else {
         return;
     };
-    let hits = spear_hits(region, &setup);
+    let hits = spear_hits(region, id, &setup);
     let mut hit_targets = Vec::new();
     let effects = {
         let (mut level, ticks) = region.block_level();
@@ -2149,7 +2169,7 @@ fn spear_clip_hit(
 /// `ProjectileUtil.getHitEntitiesAlong`：先方块裁剪，再在 `min_point` 起、
 /// `hitbox_margin` 厚、向 `max_point` 展开的搜索盒里收命中目标。候选在
 /// `block_level` 借期之间收集，逐目标遮挡判定在借期里做。
-fn spear_hits(region: &mut Region, setup: &StabSetup) -> Vec<SpearHit> {
+fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<SpearHit> {
     let margin = f64::from(setup.margin);
     // 方块裁剪：`to2` 是最远点，被方块截断时提前。
     let mut to2 = setup.max_point;
@@ -2192,10 +2212,15 @@ fn spear_hits(region: &mut Region, setup: &StabSetup) -> Vec<SpearHit> {
             candidates.push((public.uid, bb, public.kind.entity_type(), false, mob.health));
         }
     }
+    // `PiercingWeapon.canHitEntity`：目标和刺的人都是玩家、而 `canHarmPlayer` 为假
+    // （PVP 关着，或者同队且不许友军伤害）时，射线直接穿过，不算命中。
+    // `PiercingWeapon.canHitEntity`: when both are players and `canHarmPlayer` is false
+    // (PVP off, or teammates without friendly fire) the ray passes through.
     for player in region.players.values() {
         if player.id.0 == 0
             || player.game_mode == GameMode::Spectator
             || player.health.health <= 0.0
+            || !can_harm_player(region, id, player.id.0)
         {
             continue;
         }
@@ -2505,7 +2530,7 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         crouching: player.sync.is_crouching(),
         fall_distance: player.motion.fall_distance,
     };
-    let hits = spear_hits(region, &setup);
+    let hits = spear_hits(region, id, &setup);
     // 逐实体：`wasRecentlyStabbed` 跳过、记下、算 `rel`、三组条件，全假跳过。
     let now = region.players[&id].entity_ticks;
     let mut to_hit: Vec<(SpearHit, KineticHitPlan)> = Vec::new();

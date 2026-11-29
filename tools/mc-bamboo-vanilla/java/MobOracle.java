@@ -634,7 +634,8 @@ public final class MobOracle {
                     || "guardian_spawn".equals(only) || "bat_spawn".equals(only)) {
                 cases += playNaturalSpawns(official, out, only);
             }
-            if ("gen_spawn".equals(only) || "gen_spawn_misc".equals(only) || "gen_spawn_panda".equals(only)) {
+            if ("gen_spawn".equals(only) || "gen_spawn_misc".equals(only) || "gen_spawn_panda".equals(only)
+                    || "gen_spawn_turtle".equals(only)) {
                 cases += playGenSpawns(official, out, only);
             }
             if (only == null || "patrol_spawn".equals(only) || "patrol".equals(only)) {
@@ -7669,6 +7670,7 @@ public final class MobOracle {
         return switch (biome) {
             case "mushroom_fields" -> Blocks.MYCELIUM.defaultBlockState();
             case "frozen_ocean" -> Blocks.ICE.defaultBlockState();
+            case "beach" -> Blocks.SAND.defaultBlockState();
             default -> Blocks.GRASS_BLOCK.defaultBlockState();
         };
     }
@@ -8259,11 +8261,40 @@ public final class MobOracle {
     // 覆盖蘑菇岛和冰冻海洋；熊猫组单独对拍竹林。
     // World-generation spawning over real biome spawn tables, on flat or formula terrain.
     // The `misc` group covers mushroom fields and frozen oceans; the panda group uses bamboo jungle.
-    private record GenScene(String name, int sky, int block, boolean terrain, String biome, int seeds) {}
+    private record GenScene(String name, int sky, int block, boolean terrain, String biome, int seeds) {
+        /**
+         * `Level.getSeaLevel()`。海龟的规则要 `y < seaLevel + 4`，平地上的生成高度是 y = -62：
+         * `gen_beach_high` 把海平面压到 -66，刚好不满足；`gen_beach_edge` 用 -65，刚好满足。
+         * 台阶地形上 1.2 格宽的海龟只有最高一档放得下（低两档会碰到邻格的地面），所以边界放在平地上测。
+         * `Level.getSeaLevel()`. Turtles need `y < seaLevel + 4` and spawn at y = -62 on flat
+         * ground: `gen_beach_high` lowers the sea level to -66 so that just fails, and
+         * `gen_beach_edge` uses -65 so it just passes. On the stepped terrain a 1.2-wide turtle
+         * only fits on the highest step (the lower two touch a neighbour's ground), so the
+         * boundary is tested on flat ground.
+         */
+        int seaLevel() {
+            return switch (name) {
+                case "gen_beach_high" -> -66;
+                case "gen_beach_edge" -> -65;
+                default -> -63;
+            };
+        }
+    }
 
     private static int playGenSpawns(Official official, Writer out, String suite) throws Exception {
         List<GenScene> scenes = switch (suite) {
             case "gen_spawn_panda" -> List.of(new GenScene("gen_panda", 15, 0, false, "bamboo_jungle", 128));
+            // 沙滩的 CREATURE 表只有海龟（权重 5，2–5 只）。平地、台阶地形（带水、树叶、草丛）、
+            // 亮度不够、以及海平面高度规则边界两侧各一组。
+            // The beach CREATURE table only holds turtles (weight 5, groups of 2-5). Flat
+            // ground, stepped terrain (with water, leaves and grass), dim light, and both
+            // sides of the sea-level height boundary.
+            case "gen_spawn_turtle" -> List.of(
+                new GenScene("gen_beach", 15, 0, false, "beach", 1200),
+                new GenScene("gen_beach_terrain", 15, 0, true, "beach", 1200),
+                new GenScene("gen_beach_dim", 8, 0, false, "beach", 300),
+                new GenScene("gen_beach_high", 15, 0, false, "beach", 300),
+                new GenScene("gen_beach_edge", 15, 0, false, "beach", 300));
             case "gen_spawn_misc" -> List.of(
                 new GenScene("gen_mooshroom", 15, 0, false, "mushroom_fields", 64),
                 new GenScene("gen_polar_bear", 15, 0, false, "frozen_ocean", 64),
@@ -8304,6 +8335,7 @@ public final class MobOracle {
         level.naturalScene = new NaturalScene(scene.name(), EntityTypes.COW, scene.biome(), 2, scene.sky(), scene.block(), 0,
                 false, 0, 0, 0, false, false);
         level.worldGenRegion = true;
+        level.naturalSeaLevel = scene.seaLevel();
         level.naturalBiome = official.registries.lookupOrThrow(Registries.BIOME)
                 .getOrThrow(ResourceKey.create(Registries.BIOME, Identifier.withDefaultNamespace(scene.biome())));
         put(Level.class, level, "biomeManager", new net.minecraft.world.level.biome.BiomeManager(
@@ -8364,6 +8396,7 @@ public final class MobOracle {
         result.addProperty("block", scene.block());
         result.addProperty("terrain", scene.terrain());
         result.addProperty("biome", "minecraft:" + scene.biome());
+        result.addProperty("seaLevel", level.getSeaLevel());
         result.add("spawned", spawned);
         result.add("details", details);
         result.addProperty("random", random.nextLong());
@@ -8388,6 +8421,12 @@ public final class MobOracle {
         }
         if (mob instanceof net.minecraft.world.entity.animal.panda.Panda panda) {
             return "panda|" + panda.getMainGene().getId() + "|" + panda.getHiddenGene().getId();
+        }
+        // `Turtle.finalizeSpawn` 记下的家：生成时脚下那一格。
+        // The home `Turtle.finalizeSpawn` records: the block the turtle spawned in.
+        if (mob instanceof net.minecraft.world.entity.animal.turtle.Turtle turtle) {
+            BlockPos home = turtle.getHomePos();
+            return "turtle|" + home.getX() + "|" + home.getY() + "|" + home.getZ();
         }
         return "";
     }

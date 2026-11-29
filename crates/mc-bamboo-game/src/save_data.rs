@@ -301,10 +301,12 @@ pub(crate) fn sync_level_data(
     level.spawn.z = state.spawn.pos.z;
     level.spawn.yaw = state.spawn.yaw;
     level.spawn.pitch = state.spawn.pitch;
-    // `settings.difficultySettings()`：hardcore 没有运行时状态，按官方
-    // `createNewWorldData` 的常量 false 写；locked 走 `/difficulty` 的运行态。
+    // `settings.difficultySettings()`：hardcore 来自新世界的 `server.properties`，
+    // 之后跟着存档走；locked 走 `/difficulty` 的运行态。
+    // `settings.difficultySettings()`: hardcore comes from `server.properties` for a
+    // new world and then follows the save; locked is the `/difficulty` runtime state.
     level.difficulty.difficulty = state.difficulty.name().to_owned();
-    level.difficulty.hardcore = false;
+    level.difficulty.hardcore = state.hardcore;
     level.difficulty.locked = state.difficulty_locked;
     // `gameTime` / `Util.getEpochMillis()`。
     level.time = time;
@@ -350,6 +352,7 @@ pub(crate) fn apply_level_data(state: &mut WorldState, level: &LevelData) {
         state.difficulty = difficulty;
     }
     state.difficulty_locked = level.difficulty.locked;
+    state.hardcore = level.difficulty.hardcore;
 }
 
 /// 把各岛的袭击汇总成一份 `raids.dat` 的 `data` 复合标签。
@@ -731,7 +734,7 @@ mod tests {
         assert_eq!(level.level_name, "survival", "LevelName 来自 level-name");
         assert_eq!(level.game_type, 1, "GameType 来自运行时默认游戏模式");
         assert_eq!(level.spawn.dimension, OVERWORLD);
-        assert!(!level.difficulty.hardcore, "hardcore 按官方常量 false");
+        assert!(!level.difficulty.hardcore, "hardcore 来自运行时状态");
         assert_eq!(level.time, 77);
         assert_eq!(level.last_played, 888);
         assert!(!level.allow_commands, "allowCommands 按官方常量 false");
