@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use mc_bamboo_blocks::BlockState;
+use mc_bamboo_protocol::components::ComponentValue;
 use serde_json::{Map, Value};
 
 use crate::context::{DamageSourceView, EntityView, LevelView, LootContext, Position};
@@ -20,6 +21,7 @@ use crate::entity_parts::{
     FluidPredicate, LightningBoltPredicate, MobEffectsPredicate, NbtPredicate, PlayerPredicate,
     PropertyValue, namespaced,
 };
+use crate::item_parts::{self, ComponentSource, ItemSubPredicate};
 use crate::json::{field, i32_value, invalid, object, opt_bool, required, string};
 use crate::names::{self, Registry};
 use crate::stack::LootStack;
@@ -189,31 +191,69 @@ impl EnchantmentPredicate {
     }
 }
 
-/// 组件谓词里能单独判断的一项。
+/// 组件谓词表里的一项，官方 `DataComponentPredicate.Type.CODEC`：键先按谓词类型注册表查，
+/// 查不到再按组件类型查，后者是 `AnyValue`（组件在就行）。
+///
+/// One entry of the predicate map, the official `DataComponentPredicate.Type.CODEC`: the
+/// key is looked up as a predicate type first and as a component type second; the latter
+/// is an `AnyValue`, which only needs the component to be present.
 #[derive(Debug, Clone)]
 pub enum PartialComponent {
-    /// `minecraft:enchantments` / `minecraft:stored_enchantments`。
-    Enchantments {
-        stored: bool,
-        predicates: Vec<EnchantmentPredicate>,
-    },
-    /// `minecraft:damage`：耐久和已损失耐久。
-    Damage {
-        durability: IntBounds,
-        damage: IntBounds,
-    },
-    /// 组件存在即可。
-    Present(String),
-    /// 变种类子谓词（如 `minecraft:villager/variant`）：组件值是集合里的某个名字。
-    OneOf { name: String, values: Vec<String> },
-    /// 本实现还没实现的谓词类型。
-    Unsupported(String),
+    /// 注册表里的 15 种子谓词之一。
+    ///
+    /// One of the 15 registered sub-predicates.
+    Sub(ItemSubPredicate),
+    /// `AnyValue`：组件存在即可。`kind` 是组件类型的注册表 ID。
+    ///
+    /// `AnyValue`: the component only has to be present. `kind` is its registry id.
+    Present { name: String, kind: i32 },
+}
+
+/// `DataComponentExactPredicate` 的一项：组件名、期望值的 JSON，以及按存档 `Codec`
+/// 解出来的类型化期望值（解不开时只能按 JSON 比）。
+///
+/// One entry of `DataComponentExactPredicate`: the component name, the expected JSON and
+/// the expected value decoded through the archive codec. Without a decoded value the
+/// comparison falls back to JSON equality.
+#[derive(Debug, Clone)]
+pub struct ExactComponent {
+    pub name: String,
+    pub value: Value,
+    typed: Option<(i32, ComponentValue)>,
+}
+
+impl ExactComponent {
+    fn new(name: &str, value: &Value) -> Self {
+        let name = namespaced(name);
+        let typed = item_parts::component_kind(&name)
+            .and_then(|kind| item_parts::decode(kind, value).map(|typed| (kind, typed)));
+        Self {
+            name,
+            value: value.clone(),
+            typed,
+        }
+    }
+
+    /// 官方 `DataComponentExactPredicate.test`：取出来的组件值和期望值 `equals`。
+    ///
+    /// The official `DataComponentExactPredicate.test`: the component equals the expected
+    /// value.
+    fn matches(&self, source: &dyn ComponentSource) -> bool {
+        if source.raw(&self.name) == Some(&self.value) {
+            return true;
+        }
+        self.typed.as_ref().is_some_and(|(kind, expected)| {
+            source
+                .component(*kind)
+                .is_some_and(|actual| *actual == *expected)
+        })
+    }
 }
 
 /// `DataComponentMatchers`：精确组件相等，加上若干部分谓词。
 #[derive(Debug, Clone, Default)]
 pub struct ComponentMatchers {
-    pub exact: BTreeMap<String, Value>,
+    pub exact: Vec<ExactComponent>,
     pub partial: Vec<PartialComponent>,
 }
 
@@ -225,11 +265,8 @@ impl ComponentMatchers {
     /// 从 `DataComponentMatchers` 的字段解析：`components` 是精确表，`predicates` 是部分谓词。
     pub fn parse_fields(object: &Map<String, Value>, what: &str) -> Result<Self> {
         let exact = match field(object, "components") {
-            Some(value) => crate::json::object(value, what)?
-                .iter()
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
-            None => BTreeMap::new(),
+            Some(value) => Self::parse_exact_map(value, what)?,
+            None => Vec::new(),
         };
         let partial = match field(object, "predicates") {
             Some(value) => Self::parse_partial_map(value, what)?,
@@ -238,23 +275,27 @@ impl ComponentMatchers {
         Ok(Self { exact, partial })
     }
 
-    /// 实体谓词的 `minecraft:components` 是精确表本身。
-    pub fn parse_exact(value: &Value, what: &str) -> Result<Self> {
-        Ok(Self {
-            exact: object(value, what)?
-                .iter()
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
-            partial: Vec::new(),
-        })
+    /// 实体谓词的 `minecraft:components`：精确表本身。
+    ///
+    /// The `minecraft:components` entity sub-predicate: the exact map itself.
+    pub fn set_exact(&mut self, value: &Value, what: &str) -> Result<()> {
+        self.exact = Self::parse_exact_map(value, what)?;
+        Ok(())
     }
 
-    /// 实体谓词的 `minecraft:predicates` 是部分谓词表本身。
-    pub fn parse_partial(value: &Value, what: &str) -> Result<Self> {
-        Ok(Self {
-            exact: BTreeMap::new(),
-            partial: Self::parse_partial_map(value, what)?,
-        })
+    /// 实体谓词的 `minecraft:predicates`：部分谓词表本身。
+    ///
+    /// The `minecraft:predicates` entity sub-predicate: the partial map itself.
+    pub fn set_partial(&mut self, value: &Value, what: &str) -> Result<()> {
+        self.partial = Self::parse_partial_map(value, what)?;
+        Ok(())
+    }
+
+    fn parse_exact_map(value: &Value, what: &str) -> Result<Vec<ExactComponent>> {
+        Ok(object(value, what)?
+            .iter()
+            .map(|(name, value)| ExactComponent::new(name, value))
+            .collect())
     }
 
     fn parse_partial_map(value: &Value, what: &str) -> Result<Vec<PartialComponent>> {
@@ -264,115 +305,58 @@ impl ComponentMatchers {
             .collect()
     }
 
+    /// 官方 `Codec.either(谓词类型, 组件类型)`：重名时谓词类型优先。`AnyValue` 的
+    /// `MapCodec.unitCodec` 接受任何对象，不要求是空的。
+    ///
+    /// The official `Codec.either(predicate type, component type)`: a shared name is the
+    /// predicate type. `MapCodec.unitCodec` of `AnyValue` accepts any object, not only an
+    /// empty one.
     fn parse_partial_one(name: &str, value: &Value, what: &str) -> Result<PartialComponent> {
-        match name {
-            "minecraft:enchantments" => Ok(PartialComponent::Enchantments {
-                stored: false,
-                predicates: Self::parse_enchantment_predicates(value, what)?,
-            }),
-            "minecraft:stored_enchantments" => Ok(PartialComponent::Enchantments {
-                stored: true,
-                predicates: Self::parse_enchantment_predicates(value, what)?,
-            }),
-            "minecraft:damage" => {
-                let map = object(value, what)?;
-                Ok(PartialComponent::Damage {
-                    durability: match field(map, "durability") {
-                        Some(value) => IntBounds::parse(value, what)?,
-                        None => IntBounds::ANY,
-                    },
-                    damage: match field(map, "damage") {
-                        Some(value) => IntBounds::parse(value, what)?,
-                        None => IntBounds::ANY,
-                    },
-                })
-            }
-            "minecraft:villager/variant" => Ok(PartialComponent::OneOf {
-                name: name.to_owned(),
-                values: super::json::string_or_list(value, what)?
-                    .into_iter()
-                    .map(|raw| {
-                        if raw.contains(':') {
-                            raw.to_owned()
-                        } else {
-                            format!("minecraft:{raw}")
-                        }
-                    })
-                    .collect(),
-            }),
-            other => {
-                // `AnyValue` 类型（比如 `minecraft:map_id`）的 codec 只接受空对象。
-                if value.as_object().is_some_and(Map::is_empty) {
-                    Ok(PartialComponent::Present(other.to_owned()))
-                } else {
-                    Ok(PartialComponent::Unsupported(other.to_owned()))
-                }
-            }
+        let name = namespaced(name);
+        if let Some(sub) = ItemSubPredicate::parse(&name, value, what)? {
+            return Ok(PartialComponent::Sub(sub));
         }
-    }
-
-    fn parse_enchantment_predicates(
-        value: &Value,
-        what: &str,
-    ) -> Result<Vec<EnchantmentPredicate>> {
-        super::json::array(value, what)?
-            .iter()
-            .map(|value| EnchantmentPredicate::parse(value, what))
-            .collect()
+        let kind = item_parts::component_kind(&name)
+            .ok_or_else(|| invalid(format!("unknown component predicate `{name}` in {what}")))?;
+        object(value, what)?;
+        Ok(PartialComponent::Present { name, kind })
     }
 
     pub fn matches_stack(&self, stack: &LootStack) -> Result<bool> {
-        self.matches_components(&stack.components)
+        self.matches_source(&item_parts::StackSource(stack))
     }
 
-    /// 对一组组件求值。精确组件按 JSON 值比较。
+    /// 对一张没有默认组件的 JSON 组件表求值（实体、方块实体的组件）。
+    ///
+    /// Evaluates against a bare JSON component map (entity or block-entity components).
     pub fn matches_components(&self, components: &BTreeMap<String, Value>) -> Result<bool> {
-        for (name, expected) in &self.exact {
-            if components.get(name) != Some(expected) {
-                return Ok(false);
-            }
-        }
+        self.matches_source(&item_parts::MapSource(components))
+    }
+
+    /// 官方 `DataComponentMatchers.test`：先精确表，再逐个部分谓词。
+    ///
+    /// The official `DataComponentMatchers.test`: the exact map, then each partial
+    /// predicate.
+    pub fn matches_source(&self, source: &dyn ComponentSource) -> Result<bool> {
+        Ok(self.matches_exact(source) && self.matches_partial(source)?)
+    }
+
+    /// 只看精确表（实体子谓词 `minecraft:components`，官方 `DataComponentExactPredicate`）。
+    ///
+    /// Only the exact map (the `minecraft:components` entity sub-predicate, official
+    /// `DataComponentExactPredicate`).
+    pub fn matches_exact(&self, source: &dyn ComponentSource) -> bool {
+        self.exact.iter().all(|exact| exact.matches(source))
+    }
+
+    /// 只看部分谓词表（实体子谓词 `minecraft:predicates`）。
+    ///
+    /// Only the partial map (the `minecraft:predicates` entity sub-predicate).
+    pub fn matches_partial(&self, source: &dyn ComponentSource) -> Result<bool> {
         for partial in &self.partial {
             let matched = match partial {
-                PartialComponent::Enchantments { stored, predicates } => {
-                    let component = if *stored {
-                        "minecraft:stored_enchantments"
-                    } else {
-                        "minecraft:enchantments"
-                    };
-                    let levels = enchantment_levels(components.get(component));
-                    predicates
-                        .iter()
-                        .all(|predicate| predicate.contained_in(&levels))
-                }
-                PartialComponent::Damage { durability, damage } => {
-                    let Some(damage_value) = components
-                        .get("minecraft:damage")
-                        .and_then(Value::as_i64)
-                        .and_then(|value| i32::try_from(value).ok())
-                    else {
-                        return Ok(false);
-                    };
-                    let max_damage = components
-                        .get("minecraft:max_damage")
-                        .and_then(Value::as_i64)
-                        .and_then(|value| i32::try_from(value).ok())
-                        .unwrap_or(0);
-                    durability.matches(max_damage - damage_value) && damage.matches(damage_value)
-                }
-                PartialComponent::Present(name) => components.contains_key(name),
-                PartialComponent::OneOf { name, values } => components
-                    .get(name)
-                    .and_then(Value::as_str)
-                    .is_some_and(|actual| {
-                        let actual = actual.strip_prefix("minecraft:").unwrap_or(actual);
-                        values.iter().any(|value| {
-                            value.strip_prefix("minecraft:").unwrap_or(value) == actual
-                        })
-                    }),
-                PartialComponent::Unsupported(name) => {
-                    return Err(unsupported(format!("component predicate `{name}`")));
-                }
+                PartialComponent::Sub(sub) => sub.matches(source)?,
+                PartialComponent::Present { kind, .. } => source.component(*kind).is_some(),
             };
             if !matched {
                 return Ok(false);
@@ -380,28 +364,6 @@ impl ComponentMatchers {
         }
         Ok(true)
     }
-}
-
-/// 从 `minecraft:enchantments` 组件里读出附魔等级表，等级为 0 的不记。
-fn enchantment_levels(component: Option<&Value>) -> BTreeMap<i32, i32> {
-    let Some(map) = component.and_then(Value::as_object) else {
-        return BTreeMap::new();
-    };
-    let mut levels = BTreeMap::new();
-    for (name, level) in map {
-        let Some(id) = names::enchantment_id(name) else {
-            continue;
-        };
-        let Some(level) = level
-            .as_i64()
-            .and_then(|value| i32::try_from(value).ok())
-            .filter(|level| *level != 0)
-        else {
-            continue;
-        };
-        levels.insert(id, level);
-    }
-    levels
 }
 
 /// `StatePropertiesPredicate`：属性名到精确值或范围。
@@ -519,15 +481,30 @@ impl ItemPredicate {
     }
 
     pub fn matches(&self, stack: &LootStack) -> Result<bool> {
+        self.matches_source(stack.item, stack.count, &item_parts::StackSource(stack))
+    }
+
+    /// 官方 `ItemPredicate.test(ItemInstance)`：物品集合、数量、组件，按这个顺序。
+    /// 组件由调用方给，真实物品堆和嵌套的物品模板都走这里。
+    ///
+    /// The official `ItemPredicate.test(ItemInstance)`: item set, count, components, in
+    /// that order. The caller supplies the components, so real stacks and nested item
+    /// templates share this path.
+    pub fn matches_source(
+        &self,
+        item: i32,
+        count: i32,
+        source: &dyn ComponentSource,
+    ) -> Result<bool> {
         if let Some(items) = &self.items
-            && !items.contains(&stack.item)
+            && !items.contains(&item)
         {
             return Ok(false);
         }
-        if !self.count.matches(stack.count) {
+        if !self.count.matches(count) {
             return Ok(false);
         }
-        self.components.matches_stack(stack)
+        self.components.matches_source(source)
     }
 }
 
@@ -1177,6 +1154,103 @@ pub struct EntityPredicate {
     pub nbt: Option<NbtPredicate>,
     /// 本实现还不支持的子谓词名字。
     pub unsupported: Vec<String>,
+    /// 子谓词按官方 `PREDICATE_TYPE_ORDER` 排好的求值顺序：先按档（实体类型 -1、
+    /// 普通 0、载具 / 乘客 / 目标 / 闪电 / 玩家 1、NBT 2），同档内是键出现的顺序
+    /// （官方 `dispatchedMap` 的插入顺序，`sorted` 是稳定排序）。
+    ///
+    /// The evaluation order of the sub-predicates per official `PREDICATE_TYPE_ORDER`: by
+    /// rank first (entity type -1, plain 0, vehicle / passenger / target / lightning /
+    /// player 1, NBT 2), and by key order within a rank (the insertion order of vanilla's
+    /// `dispatchedMap`; `sorted` is stable).
+    order: Vec<EntityPart>,
+}
+
+/// 实体谓词的一个子谓词，用来记求值顺序。
+///
+/// One sub-predicate of an entity predicate, used to record the evaluation order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntityPart {
+    EntityType,
+    Components,
+    Predicates,
+    Flags,
+    Equipment,
+    Slots,
+    Effects,
+    Team,
+    Location,
+    SteppingOn,
+    MovementAffectedBy,
+    Distance,
+    Movement,
+    CubeMob,
+    FishingHook,
+    Sheep,
+    Raider,
+    EntityTags,
+    PeriodicTick,
+    /// `unsupported` 里的第几个。
+    ///
+    /// The index into `unsupported`.
+    Unsupported(usize),
+    Vehicle,
+    Passenger,
+    TargetedEntity,
+    Lightning,
+    Player,
+    Nbt,
+}
+
+impl EntityPart {
+    /// 官方 `PREDICATE_TYPE_ORDER` 的档。
+    ///
+    /// The rank of official `PREDICATE_TYPE_ORDER`.
+    fn rank(self) -> i32 {
+        match self {
+            Self::EntityType => -1,
+            Self::Vehicle
+            | Self::Passenger
+            | Self::TargetedEntity
+            | Self::Lightning
+            | Self::Player => 1,
+            Self::Nbt => 2,
+            _ => 0,
+        }
+    }
+
+    /// 注册名对应的子谓词；不认识的返回 `None`。
+    ///
+    /// The sub-predicate of a registry name, or `None` for an unknown one.
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "minecraft:entity_type" => Self::EntityType,
+            "minecraft:components" => Self::Components,
+            "minecraft:predicates" => Self::Predicates,
+            "minecraft:flags" => Self::Flags,
+            "minecraft:equipment" => Self::Equipment,
+            "minecraft:slots" => Self::Slots,
+            "minecraft:effects" => Self::Effects,
+            "minecraft:team" => Self::Team,
+            "minecraft:location" => Self::Location,
+            "minecraft:stepping_on" => Self::SteppingOn,
+            "minecraft:movement_affected_by" => Self::MovementAffectedBy,
+            "minecraft:distance" => Self::Distance,
+            "minecraft:movement" => Self::Movement,
+            "minecraft:type_specific/cube_mob" => Self::CubeMob,
+            "minecraft:type_specific/fishing_hook" => Self::FishingHook,
+            "minecraft:type_specific/sheep" => Self::Sheep,
+            "minecraft:type_specific/raider" => Self::Raider,
+            "minecraft:entity_tags" => Self::EntityTags,
+            "minecraft:periodic_tick" => Self::PeriodicTick,
+            "minecraft:vehicle" => Self::Vehicle,
+            "minecraft:passenger" => Self::Passenger,
+            "minecraft:targeted_entity" => Self::TargetedEntity,
+            "minecraft:type_specific/lightning" => Self::Lightning,
+            "minecraft:type_specific/player" => Self::Player,
+            "minecraft:nbt" => Self::Nbt,
+            _ => return None,
+        })
+    }
 }
 
 /// `RaiderPredicate`。
@@ -1204,7 +1278,13 @@ impl EntityPredicate {
             // 官方按注册表名解码子谓词的键，没写命名空间等于 `minecraft:`。
             // Vanilla decodes sub-predicate keys as registry names, so a missing
             // namespace means `minecraft:`.
-            match namespaced(name).as_str() {
+            let key = namespaced(name);
+            let part = EntityPart::named(&key)
+                .unwrap_or(EntityPart::Unsupported(predicate.unsupported.len()));
+            if !predicate.order.contains(&part) {
+                predicate.order.push(part);
+            }
+            match key.as_str() {
                 "minecraft:effects" => {
                     predicate.effects = Some(MobEffectsPredicate::parse(value, what)?);
                 }
@@ -1225,10 +1305,10 @@ impl EntityPredicate {
                         Some(names::holder_set(value, Registry::EntityType, what)?);
                 }
                 "minecraft:components" => {
-                    predicate.components = ComponentMatchers::parse_exact(value, what)?;
+                    predicate.components.set_exact(value, what)?;
                 }
                 "minecraft:predicates" => {
-                    predicate.components = ComponentMatchers::parse_partial(value, what)?;
+                    predicate.components.set_partial(value, what)?;
                 }
                 "minecraft:flags" => {
                     predicate.flags = Some(EntityFlagsPredicate::parse(value, what)?);
@@ -1291,10 +1371,16 @@ impl EntityPredicate {
                 other => predicate.unsupported.push(other.to_owned()),
             }
         }
+        predicate.order.sort_by_key(|part| part.rank());
         Ok(predicate)
     }
 
-    /// 官方 `EntityPredicate.matches(ServerLevel, Vec3, Entity)`：实体为空直接 false。
+    /// 官方 `EntityPredicate.matches(ServerLevel, Vec3, Entity)`：实体为空直接 false，
+    /// 否则按 [`EntityPredicate::order`] 逐个子谓词求值，遇到第一个不通过的就停。
+    ///
+    /// Official `EntityPredicate.matches(ServerLevel, Vec3, Entity)`: no entity is false;
+    /// otherwise the sub-predicates run in [`EntityPredicate::order`] and the first
+    /// failing one stops the walk.
     pub fn matches(
         &self,
         context: &LootContext<'_, '_, '_>,
@@ -1304,201 +1390,197 @@ impl EntityPredicate {
         let Some(entity) = entity else {
             return Ok(false);
         };
-        if let Some(types) = &self.entity_type
-            && !types.contains(&entity.entity_type)
-        {
-            return Ok(false);
-        }
-        if !self.components.matches_components(&entity.components)? {
-            return Ok(false);
-        }
-        if let Some(flags) = &self.flags
-            && !flags.matches(entity)
-        {
-            return Ok(false);
-        }
-        if let Some(equipment) = &self.equipment
-            && !equipment.matches(entity)?
-        {
-            return Ok(false);
-        }
-        if let Some(slots) = &self.slots
-            && !slots.matches(entity)?
-        {
-            return Ok(false);
-        }
-        if let Some(effects) = &self.effects
-            && !effects.matches(entity)
-        {
-            return Ok(false);
-        }
-        // 官方 `TeamPredicate`：没有队伍判 false。
-        // Official `TeamPredicate`: no team is false.
-        if let Some(team) = &self.team
-            && entity.team.as_deref() != Some(team.as_str())
-        {
-            return Ok(false);
-        }
-        if let Some(location) = &self.location {
-            let (x, y, z) = entity_position(entity)?;
-            if !location.matches(context, x, y, z)? {
-                return Ok(false);
-            }
-        }
-        if let Some(stepping_on) = &self.stepping_on {
-            if !entity.is_on_ground {
-                return Ok(false);
-            }
-            let Some((x, y, z)) = entity.on_pos else {
-                return Err(unsupported("stepping_on needs EntityView::on_pos"));
-            };
-            if !stepping_on.matches(
-                context,
-                f64::from(x) + 0.5,
-                f64::from(y) + 0.5,
-                f64::from(z) + 0.5,
-            )? {
-                return Ok(false);
-            }
-        }
-        if let Some(movement_affected_by) = &self.movement_affected_by {
-            let Some((x, y, z)) = entity.movement_affected_by_pos else {
-                return Err(unsupported(
-                    "movement_affected_by needs EntityView::movement_affected_by_pos",
-                ));
-            };
-            if !movement_affected_by.matches(
-                context,
-                f64::from(x) + 0.5,
-                f64::from(y) + 0.5,
-                f64::from(z) + 0.5,
-            )? {
-                return Ok(false);
-            }
-        }
-        if let Some(distance) = &self.distance {
-            let Some(from) = position else {
-                return Err(unsupported("distance needs the origin parameter"));
-            };
-            if !distance.matches(from, entity_position_object(entity)?) {
-                return Ok(false);
-            }
-        }
-        if let Some(movement) = &self.movement {
-            let Some(velocity) = entity.movement else {
-                return Err(unsupported("movement needs EntityView::movement"));
-            };
-            let Some(fall_distance) = entity.fall_distance else {
-                return Err(unsupported("movement needs EntityView::fall_distance"));
-            };
-            if !movement.matches(
-                velocity.x * 20.0,
-                velocity.y * 20.0,
-                velocity.z * 20.0,
-                fall_distance,
-            ) {
-                return Ok(false);
-            }
-        }
-        if let Some(size) = &self.cube_mob_size {
-            let Some(actual) = entity.cube_mob_size else {
-                return Ok(false);
-            };
-            if !size.matches(actual) {
-                return Ok(false);
-            }
-        }
-        if let Some(in_open_water) = self.fishing_hook_in_open_water
-            && (!entity.is_fishing_hook || entity.in_open_water != in_open_water)
-        {
-            return Ok(false);
-        }
-        if let Some(sheared) = self.sheep_sheared
-            && (!entity.is_sheep || entity.sheep_sheared != sheared)
-        {
-            return Ok(false);
-        }
-        if let Some(raider) = &self.raider
-            && (!entity.is_raider
-                || entity.has_raid != raider.has_raid
-                || entity.is_captain != raider.is_captain)
-        {
-            return Ok(false);
-        }
-        if let Some(tags) = &self.entity_tags
-            && !tags.matches(&entity.scoreboard_tags)
-        {
-            return Ok(false);
-        }
-        if let Some(periodic_tick) = self.periodic_tick {
-            let Some(tick_count) = entity.tick_count else {
-                return Err(unsupported("periodic_tick needs EntityView::tick_count"));
-            };
-            if tick_count % periodic_tick != 0 {
-                return Ok(false);
-            }
-        }
-        if !self.unsupported.is_empty() {
-            return Err(unsupported(format!(
-                "entity predicate part(s) {}",
-                self.unsupported.join(", ")
-            )));
-        }
-        self.matches_late_parts(context, position, entity)
-    }
-
-    /// 官方 `PREDICATE_TYPE_ORDER` 排在后面的部分：载具、乘客、目标、闪电、玩家（第 1 档），
-    /// 最后是要把整个实体序列化的 NBT（第 2 档）。
-    ///
-    /// The parts official `PREDICATE_TYPE_ORDER` sorts last: vehicle, passenger, target,
-    /// lightning and player (rank 1), then NBT, which serializes the whole entity (rank 2).
-    fn matches_late_parts(
-        &self,
-        context: &LootContext<'_, '_, '_>,
-        position: Option<Position>,
-        entity: &EntityView,
-    ) -> Result<bool> {
-        if let Some(vehicle) = &self.vehicle
-            && !vehicle.matches(context, position, entity.vehicle.as_deref())?
-        {
-            return Ok(false);
-        }
-        if let Some(passenger) = &self.passenger {
-            // 官方遍历所有乘客，任一匹配就通过；本实现只建模第一个乘客。
-            let matches = match entity.passenger.as_deref() {
-                Some(passenger_entity) => {
-                    passenger.matches(context, position, Some(passenger_entity))?
-                }
-                None => false,
-            };
-            if !matches {
-                return Ok(false);
-            }
-        }
-        if let Some(targeted) = &self.targeted_entity
-            && !targeted.matches(context, position, entity.targeted_entity.as_deref())?
-        {
-            return Ok(false);
-        }
-        if let Some(lightning) = &self.lightning
-            && !lightning.matches(context, position, entity)?
-        {
-            return Ok(false);
-        }
-        if let Some(player) = &self.player
-            && !player.matches(context, entity)?
-        {
-            return Ok(false);
-        }
-        if let Some(nbt) = &self.nbt {
-            let Some(actual) = &entity.nbt else {
-                return Err(unsupported("nbt needs EntityView::nbt"));
-            };
-            if !nbt.matches(actual) {
+        for part in &self.order {
+            if !self.part_matches(*part, context, position, entity)? {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    fn part_matches(
+        &self,
+        part: EntityPart,
+        context: &LootContext<'_, '_, '_>,
+        position: Option<Position>,
+        entity: &EntityView,
+    ) -> Result<bool> {
+        let components = || item_parts::MapSource(&entity.components);
+        Ok(match part {
+            EntityPart::EntityType => self
+                .entity_type
+                .as_ref()
+                .is_none_or(|types| types.contains(&entity.entity_type)),
+            EntityPart::Components => self.components.matches_exact(&components()),
+            EntityPart::Predicates => self.components.matches_partial(&components())?,
+            EntityPart::Flags => self
+                .flags
+                .as_ref()
+                .is_none_or(|flags| flags.matches(entity)),
+            EntityPart::Equipment => match &self.equipment {
+                Some(equipment) => equipment.matches(entity)?,
+                None => true,
+            },
+            EntityPart::Slots => match &self.slots {
+                Some(slots) => slots.matches(entity)?,
+                None => true,
+            },
+            EntityPart::Effects => self
+                .effects
+                .as_ref()
+                .is_none_or(|effects| effects.matches(entity)),
+            // 官方 `TeamPredicate`：没有队伍判 false。
+            // Official `TeamPredicate`: no team is false.
+            EntityPart::Team => self
+                .team
+                .as_ref()
+                .is_none_or(|team| entity.team.as_deref() == Some(team.as_str())),
+            EntityPart::Location => match &self.location {
+                Some(location) => {
+                    let (x, y, z) = entity_position(entity)?;
+                    location.matches(context, x, y, z)?
+                }
+                None => true,
+            },
+            EntityPart::SteppingOn => match &self.stepping_on {
+                Some(stepping_on) => {
+                    if !entity.is_on_ground {
+                        return Ok(false);
+                    }
+                    let Some((x, y, z)) = entity.on_pos else {
+                        return Err(unsupported("stepping_on needs EntityView::on_pos"));
+                    };
+                    stepping_on.matches(
+                        context,
+                        f64::from(x) + 0.5,
+                        f64::from(y) + 0.5,
+                        f64::from(z) + 0.5,
+                    )?
+                }
+                None => true,
+            },
+            EntityPart::MovementAffectedBy => match &self.movement_affected_by {
+                Some(affected_by) => {
+                    let Some((x, y, z)) = entity.movement_affected_by_pos else {
+                        return Err(unsupported(
+                            "movement_affected_by needs EntityView::movement_affected_by_pos",
+                        ));
+                    };
+                    affected_by.matches(
+                        context,
+                        f64::from(x) + 0.5,
+                        f64::from(y) + 0.5,
+                        f64::from(z) + 0.5,
+                    )?
+                }
+                None => true,
+            },
+            EntityPart::Distance => match &self.distance {
+                Some(distance) => {
+                    let Some(from) = position else {
+                        return Err(unsupported("distance needs the origin parameter"));
+                    };
+                    distance.matches(from, entity_position_object(entity)?)
+                }
+                None => true,
+            },
+            EntityPart::Movement => match &self.movement {
+                Some(movement) => {
+                    let Some(velocity) = entity.movement else {
+                        return Err(unsupported("movement needs EntityView::movement"));
+                    };
+                    let Some(fall_distance) = entity.fall_distance else {
+                        return Err(unsupported("movement needs EntityView::fall_distance"));
+                    };
+                    movement.matches(
+                        velocity.x * 20.0,
+                        velocity.y * 20.0,
+                        velocity.z * 20.0,
+                        fall_distance,
+                    )
+                }
+                None => true,
+            },
+            EntityPart::CubeMob => self.cube_mob_size.as_ref().is_none_or(|size| {
+                entity
+                    .cube_mob_size
+                    .is_some_and(|actual| size.matches(actual))
+            }),
+            EntityPart::FishingHook => self
+                .fishing_hook_in_open_water
+                .is_none_or(|open| entity.is_fishing_hook && entity.in_open_water == open),
+            EntityPart::Sheep => self
+                .sheep_sheared
+                .is_none_or(|sheared| entity.is_sheep && entity.sheep_sheared == sheared),
+            EntityPart::Raider => self.raider.as_ref().is_none_or(|raider| {
+                entity.is_raider
+                    && entity.has_raid == raider.has_raid
+                    && entity.is_captain == raider.is_captain
+            }),
+            EntityPart::EntityTags => self
+                .entity_tags
+                .as_ref()
+                .is_none_or(|tags| tags.matches(&entity.scoreboard_tags)),
+            EntityPart::PeriodicTick => match self.periodic_tick {
+                Some(periodic_tick) => {
+                    let Some(tick_count) = entity.tick_count else {
+                        return Err(unsupported("periodic_tick needs EntityView::tick_count"));
+                    };
+                    tick_count % periodic_tick == 0
+                }
+                None => true,
+            },
+            EntityPart::Unsupported(index) => {
+                return Err(unsupported(format!(
+                    "entity predicate part {}",
+                    self.unsupported.get(index).map_or("?", String::as_str)
+                )));
+            }
+            EntityPart::Vehicle => match &self.vehicle {
+                Some(vehicle) => vehicle.matches(context, position, entity.vehicle.as_deref())?,
+                None => true,
+            },
+            // 官方 `PassengerPredicate.matches` 遍历 `entity.getPassengers()` 的全部乘客，
+            // 任一匹配就通过；空名单直接判假。
+            // Official `PassengerPredicate.matches` walks every `entity.getPassengers()`;
+            // any match passes and an empty list is false.
+            EntityPart::Passenger => match &self.passenger {
+                Some(passenger) => {
+                    let mut matched = false;
+                    for candidate in &entity.passengers {
+                        if passenger.matches(context, position, Some(candidate))? {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    matched
+                }
+                None => true,
+            },
+            EntityPart::TargetedEntity => match &self.targeted_entity {
+                Some(targeted) => {
+                    targeted.matches(context, position, entity.targeted_entity.as_deref())?
+                }
+                None => true,
+            },
+            EntityPart::Lightning => match &self.lightning {
+                Some(lightning) => lightning.matches(context, position, entity)?,
+                None => true,
+            },
+            EntityPart::Player => match &self.player {
+                Some(player) => player.matches(context, entity)?,
+                None => true,
+            },
+            EntityPart::Nbt => match &self.nbt {
+                Some(nbt) => {
+                    let Some(actual) = &entity.nbt else {
+                        return Err(unsupported("nbt needs EntityView::nbt"));
+                    };
+                    nbt.matches(actual)
+                }
+                None => true,
+            },
+        })
     }
 }
 

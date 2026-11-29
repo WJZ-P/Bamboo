@@ -45,6 +45,7 @@ use crate::{
 pub mod chunk_content;
 mod column;
 pub(crate) use column::take_pristine_cost;
+pub(crate) mod block_entity_cell;
 #[cfg(test)]
 mod column_tests;
 pub(crate) mod content_snapshot;

@@ -13,5 +13,7 @@ mc-bamboo-data.workspace = true
 mc-bamboo-nbt.workspace = true
 mc-bamboo-protocol.workspace = true
 md-5.workspace = true
-serde_json.workspace = true
+# 谓词的子项按 JSON 键序求值（官方 `dispatchedMap` 的插入顺序），对象要保留原顺序。
+# Sub-predicates run in JSON key order (vanilla `dispatchedMap` insertion order).
+serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true

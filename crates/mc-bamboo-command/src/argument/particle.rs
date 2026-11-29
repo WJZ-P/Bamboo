@@ -11,7 +11,9 @@ use mc_bamboo_blocks::BlockState;
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{block_by_name, item_by_name, registries::particle_type};
 use mc_bamboo_nbt::{Tag, parse_snbt_argument};
-use mc_bamboo_protocol::components::{ComponentPatch, stack::ItemStackTemplate};
+use mc_bamboo_protocol::components::{
+    ComponentPatch, archive::stack::decode_patch, stack::ItemStackTemplate,
+};
 
 use crate::{
     ErrorArg, ParseError, Value, identifier::Identifier, reader::StringReader, value::ParticleInput,
@@ -147,8 +149,14 @@ fn block_state(entries: &[(String, Tag)]) -> Result<BlockState, String> {
 
 fn write_item(entries: &[(String, Tag)], out: &mut Vec<u8>) -> Result<(), String> {
     let tag = field(entries, "item").ok_or("No key item")?;
-    let (name, count) = match tag {
-        Tag::String(text) => (text.clone(), 1),
+    // 官方 `ItemStackTemplate.CODEC`：`Item.CODEC` 的字符串简写，或 `MAP_CODEC` 的
+    // `{id, count, components}`。`components` 走 `DataComponentPatch.CODEC`，
+    // 键带 `!` 前缀表示移除，值按每个组件自己的存档 codec 解。
+    // Official `ItemStackTemplate.CODEC`: the `Item.CODEC` string shorthand, or the
+    // `MAP_CODEC` `{id, count, components}`. `components` is `DataComponentPatch.CODEC`:
+    // a `!` prefix removes, and a value decodes through that component's archive codec.
+    let (name, count, components) = match tag {
+        Tag::String(text) => (text.clone(), 1, ComponentPatch::new()),
         Tag::Compound(parts) => {
             let name = match field(parts, "id") {
                 Some(Tag::String(text)) => text.clone(),
@@ -158,7 +166,11 @@ fn write_item(entries: &[(String, Tag)], out: &mut Vec<u8>) -> Result<(), String
                 Some(tag) => int_in(tag).ok_or("count is not a number")?,
                 None => 1,
             };
-            (name, count)
+            let components = match field(parts, "components") {
+                Some(tag) => decode_patch(tag, 0).map_err(|error| error.message)?,
+                None => ComponentPatch::new(),
+            };
+            (name, count, components)
         }
         _ => return Err("item is not an item".into()),
     };
@@ -176,7 +188,7 @@ fn write_item(entries: &[(String, Tag)], out: &mut Vec<u8>) -> Result<(), String
     let template = ItemStackTemplate {
         item: id,
         count,
-        components: ComponentPatch::new(),
+        components,
     };
     ItemStackTemplate::write(out, &template);
     Ok(())
@@ -449,6 +461,50 @@ mod tests {
         assert_eq!(error.key, "particle.invalidOptions");
         let error = parse_particle(&mut StringReader::new("dust{scale:1}")).unwrap_err();
         assert_eq!(error.key, "particle.invalidOptions");
+    }
+
+    #[test]
+    fn item_option_components_follow_the_official_patch_codec() {
+        // 官方 `ItemStackTemplate.STREAM_CODEC` 的 `components` 是一份 `DataComponentPatch`：
+        // 先两个计数（增加 / 移除），再每项的组件类型 ID 和值。`damage` 的类型 ID 是 3，
+        // 值是 VarInt。以下字节按官方 codec 结构推出，注册表 ID 由生成器从官方导出。
+        // In the official `ItemStackTemplate.STREAM_CODEC`, `components` is a
+        // `DataComponentPatch`: two counts (added / removed), then each type id and value.
+        // `damage` is type 3 with a VarInt value; the ids come from the generated registry.
+        assert_eq!(
+            parse("item{item:{id:stone,count:1,components:{\"minecraft:damage\":5}}}").bytes,
+            vec![0x39, 1, 1, 1, 0, 3, 5]
+        );
+        // `!` 前缀表示移除，值必须是空复合标签，写出时只占 removed 那一段。
+        // A `!` prefix removes the component; the value is a unit and only the type id
+        // is written in the removed section.
+        assert_eq!(
+            parse("item{item:{id:stone,components:{\"!minecraft:damage\":{}}}}").bytes,
+            vec![0x39, 1, 1, 0, 1, 3]
+        );
+        // 没有 `components` 时仍是空补丁。
+        // Without `components` the patch stays empty.
+        assert_eq!(parse("item{item:stone}").bytes, vec![0x39, 1, 1, 0, 0]);
+    }
+
+    #[test]
+    fn item_option_rejects_bad_components() {
+        // 瞬态组件没有存档 codec，官方 `DataComponentPatch.CODEC` 也拒绝。
+        // A transient component has no archive codec and official code rejects it too.
+        assert!(
+            parse_particle(&mut StringReader::new(
+                "item{item:{id:stone,components:{\"minecraft:creative_slot_lock\":{}}}}"
+            ))
+            .is_err()
+        );
+        // 不认识的组件名。
+        // An unknown component name.
+        assert!(
+            parse_particle(&mut StringReader::new(
+                "item{item:{id:stone,components:{\"minecraft:no_such_component\":1}}}"
+            ))
+            .is_err()
+        );
     }
 }
 

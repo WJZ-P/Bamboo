@@ -580,6 +580,27 @@ impl ChunkStore {
         true
     }
 
+    /// 换掉这一格原样保留的方块实体条目（`/data block` 写回后存盘要合并的那一份）。
+    /// 这一格没有方块实体时什么也不做，返回 `false`。
+    ///
+    /// Replace the preserved block entity entry of this cell (the one a save merges
+    /// after a `/data block` write). Does nothing and returns `false` without a block entity.
+    pub fn set_preserved_block_entity(&mut self, pos: BlockPos, tag: mc_bamboo_nbt::Tag) -> bool {
+        if !is_inside_world(pos.y) || !self.is_loaded(pos.chunk()) {
+            return false;
+        }
+        let (x, z) = (local(pos.x), local(pos.z));
+        let Some(kind) = block_of_state(self.chunk(pos.chunk()).block(x, pos.y, z))
+            .and_then(|block| block.block_entity_type)
+        else {
+            return false;
+        };
+        let chunk = self.edited.chunk_mut(pos.chunk(), &self.template);
+        chunk
+            .put_preserved_block_entity(x, pos.y, z, kind, tag)
+            .is_ok()
+    }
+
     /// 正在被某名玩家编辑的告示牌和它们的编辑器。
     pub fn sign_editors(&self) -> impl Iterator<Item = (BlockPos, [u8; 16])> + '_ {
         self.edited.iter().flat_map(|(chunk_pos, chunk)| {

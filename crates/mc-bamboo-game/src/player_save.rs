@@ -20,6 +20,30 @@ use mc_bamboo_storage::player_data::{PlayerData, RuntimeParts};
 
 use crate::{experience::Experience, player::Player};
 
+/// 官方 `NbtPredicate.getEntityTagToCompare`（`/data get entity`、实体谓词 `nbt` 和文本组件
+/// `nbt` 都用它）：`Entity.saveWithoutId`，玩家再补上 `SelectedItem`。玩家的
+/// `saveWithoutId` 和存档里的根标签相同，只是没有 `PlayerDataStorage` 加的 `DataVersion`。
+/// 骑着载具时的 `RootVehicle` 这里不写（要整棵载具树）。
+///
+/// The official `NbtPredicate.getEntityTagToCompare` (used by `/data get entity`, the
+/// `nbt` entity predicate and the `nbt` text component): `Entity.saveWithoutId`, plus
+/// `SelectedItem` for a player. A player's `saveWithoutId` is the saved root without the
+/// `DataVersion` that `PlayerDataStorage` adds. `RootVehicle` while riding is not written
+/// here, as it needs the whole vehicle tree.
+pub(crate) fn entity_tag(player: &Player) -> mc_bamboo_nbt::Tag {
+    let mut tag = runtime_player_data(player).encode();
+    if let mc_bamboo_nbt::Tag::Compound(entries) = &mut tag {
+        entries.retain(|(key, _)| key != "DataVersion");
+        let selected = player.inventory.held(mc_bamboo_core::Hand::Main);
+        if !selected.is_empty()
+            && let Ok(item) = mc_bamboo_protocol::components::archive::slots::encode_item(selected)
+        {
+            entries.push(("SelectedItem".to_owned(), item));
+        }
+    }
+    tag
+}
+
 /// 读盘带来、Bamboo 运行时没有建模的存档内容。存盘是从运行时状态重新造一份
 /// `PlayerData`，这些东西不跟着玩家走的话，官方世界里的床重生点（`respawn`）、
 /// 配方书（`recipeBook`）、`seenCredits` 等在 Bamboo 第一次存盘时就没了。

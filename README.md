@@ -1603,8 +1603,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `lock`、`container_loot`、`map_decorations`、`debug_stick_state`、`recipes` 和文本组件都先按
   官方 `Codec` 解码再按它写回去：解不开的创造模式槽位断开连接，收下的重新编码和官方写出的字节一致。
   没有权限系统，只有管理员才能写入自定义数据的方块实体（命令方块、讲台、告示牌、悬挂告示牌、刷怪笼、试炼刷怪笼）
-  按非管理员处理，物品上的 `block_entity_data` 不写进去。锁的谓词里，附魔、药水、容器、烟花、书页、
-  属性修饰、纹饰、唱片和村民种类这些还没实现，匹配时算不通过，所以用它们当锁的容器打不开。
+  按非管理员处理，物品上的 `block_entity_data` 不写进去。锁的谓词按官方 `DataComponentPredicates`
+  注册表的全部 15 种子谓词求值（附魔、药水、容器、烟花、书页、属性修饰、纹饰、唱片、村民种类等）：
+  战利品表的物品条件、嵌套容器模板和 `LockCode` 共用一份求值器，用它们当锁的容器现在能正常判开。
   NBT 谓词的嵌套深度上限是 32，比官方的 512 严。`custom_data` 和 `intangible_projectile` 的官方 `Codec`
   接受任何复合标签，和我们的编解码一致。
 - 只含瞬态组件（`creative_slot_lock`、`map_post_processing`、`additional_trade_cost`）的物品堆，
@@ -1622,8 +1623,11 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   打不开时发 `container.isLocked` 的覆盖层消息，没有开锁失败的音效包（官方这段也不发声音包）。
   双箱两边都要能开，提示用先有自定义名的那一侧，否则是 `container.chestDouble`。
   潜影盒先看头顶空间，被挡住时不提示上锁。末影箱没有这把锁。
-  谓词支持物品集合、数量区间、`components` 精确匹配，以及 `damage`、`custom_data` 和「组件在不在」。
-  其余谓词类型算不通过。
+  谓词支持物品集合、数量区间、`components` 精确匹配，以及 `DataComponentPredicates` 注册表里全部
+  15 种子谓词（`damage`、`enchantments`、`stored_enchantments`、`potion_contents`、`custom_data`、
+  `container`、`bundle_contents`、`firework_explosion`、`fireworks`、`writable_book_content`、
+  `written_book_content`、`attribute_modifiers`、`trim`、`jukebox_playable`、`villager/variant`）
+  和「组件在不在」。
 - 饰纹陶罐的 `getUpdateTag` 在没有战利品表时把那一格写成 `item`（物品堆的存档 NBT）。纹样照旧。
   放好之后漏斗和玩家右键读写的是同一格，比较器按这一格算。
 - 方块实体的 `getUpdateTag` 只写我们认识的字段：旗帜那张 `components` 表永远是空的，
@@ -1680,7 +1684,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   事件（闲置漏斗按关注格子和吸取盒休眠），区块不能 tick 或方块在世界边界外时按官方暂停；
   世界边界按方块坐标判断，跨边界的区块里界内的照跑、界外的暂停，边界回来后从原进度接着走。
   红石缓存默认关，打开后按确定性工作量门槛只在划算的触发点生效。
-- 命令已经接上：`/gamemode`、`/gamerule`、`/tp`（`/teleport`）、`/time`、`/give`、`/clear`、`/setblock`、`/fill`、`/say`、`/msg`（`/tell`、`/w`）、`/me`、`/list`、`/kick`、`/help`、`/trigger`、`/scoreboard`、`/team`、`/bossbar`、`/tellraw`、`/title`、`/playsound`、`/particle`（这七个要等级 2）；世界设置类还接上了 `/difficulty`、`/defaultgamemode`、`/seed`、`/setworldspawn`、`/spawnpoint`、`/clone`、`/stopsound`、`/random`、`/enchant`、`/loot`、`/weather`；服务器管理类还接上了 `/op`、`/deop`、`/ban`、`/ban-ip`、`/banlist`、`/pardon`、`/pardon-ip`、`/whitelist`、`/stop`、`/setidletimeout`、`/transfer`、`/version`（权限见下一段）。
+- 命令已经接上：`/gamemode`、`/gamerule`、`/tp`（`/teleport`）、`/time`、`/give`、`/clear`、`/setblock`、`/fill`、`/say`、`/msg`（`/tell`、`/w`）、`/me`、`/list`、`/kick`、`/help`、`/trigger`、`/scoreboard`、`/team`、`/bossbar`、`/tellraw`、`/title`、`/playsound`、`/particle`（这七个要等级 2）；世界设置类还接上了 `/difficulty`、`/defaultgamemode`、`/seed`、`/setworldspawn`、`/spawnpoint`、`/clone`、`/stopsound`、`/stopwatch`、`/random`、`/enchant`、`/loot`、`/weather`；服务器管理类还接上了 `/op`、`/deop`、`/ban`、`/ban-ip`、`/banlist`、`/pardon`、`/pardon-ip`、`/whitelist`、`/stop`、`/setidletimeout`、`/transfer`、`/version`（权限见下一段）。
   语法、权限和提示按官方 Brigadier。启动时从服务器目录读 `ops.json`（命令行版的工作目录或 `--server-dir` 指定的目录，桌面版是 APP 数据目录的 `server/`），名单里的人用上面的等级，其他人是 0；等级 0 但在名单里仍算管理员（免刷屏、能看到管理员广播）。`/op`、`/deop` 可以在运行中改这份名单。
   26.3 的游戏规则由生成器导出，权威副本在世界线程的全局状态里，全世界共用。`/gamerule` 要等级 2。改完立刻给方块逻辑用的那份快照，并按官方 `GameRuleMap.CODEC` 写进 `data/minecraft/game_rules.dat`，启动时读回。默认特性集下 `max_minecart_speed` 不启用，命令和客户端界面里都没有它。`send_command_feedback` 和 `log_admin_commands` 管命令成功消息和管理员日志。`/fill` 的上限读 `max_block_modifications`（默认 32768）。`block_drops` 会挡住 `Block.popResource` / `popResourceFromFace` 生成物品实体（位置和速度的随机数照取），`entity_drops` 会挡住下落方块 `spawnAtLocation`，`tnt_explodes` 会挡住 TNT 点燃，掉落按战利品表生成物品实体。`respawn_radius`（缺省 10）按官方 `PlayerSpawnFinder.findSpawn` 用：新玩家进服和无床 / 锚重生都在世界出生点周围散布、找能站的列；冒险模式直接走 `fixupSpawnHeight`，超平坦世界也散布。`/spawnpoint` 设的强制个人点在两格都能重生时直接落在 `pos + (0.5, 0.1, 0.5)`，否则回退到世界出生点并发 `NO_RESPAWN_BLOCK_AVAILABLE`。世界出生点由 `/setworldspawn` 改；老玩家进服照官方 `SavedPosition` 用存档里的位置。主世界里对充能的重生锚空手右键会照 `RespawnAnchorBlock.explode` 真的爆炸：强度 5、带火、伤害类型 `bad_respawn_point`、`BLOCK` 交互（`block_explosion_drop_decay`），近水时按 `RespawnAnchorBlock$1` 把被移除那格的爆炸抗性换成水的抗性，放火逐格按 1/3 概率取 `level.random`。单测覆盖了爆炸、方块破坏和近水判定；**已知限制**：这条爆炸没有像 TNT 那样进 `mob-oracle` / 方块 oracle 的逐刻字节对拍（放火位置、方块破坏和世界随机源没有逐位比），重生锚在下界设重生点的 `findStandUpPosition` / 充能扣减也还没做（Bamboo 只有主世界，充能锚空手右键必爆）。`/weather` 只写天气状态和回成功提示。世界每 tick 按官方 `ServerLevel.advanceWeatherCycle` 倒计时、自然开始/结束下雨和打雷（`advance_weather` 规则为假时冻结）、每刻把雨和雷暴强度渐变 0.01，并在强度变化、`isRaining()` 翻转时广播 `RAIN_LEVEL_CHANGE` / `THUNDER_LEVEL_CHANGE` / `START_RAINING` / `STOP_RAINING`；进服时按 `PlayerList.sendLevelInfo` 补发当前的渐变强度。战利品表的 `weather_check` 条件也读这份天气。夜里或雷暴天右键完整的床会按官方 `ServerPlayer.startSleepInBed` 检查天色、距离、遮挡和
   附近怪物，成功后置 `occupied`、设重生点、换成睡姿并发位置 / 元数据包；失败发对应的快捷栏提示。
@@ -1706,8 +1710,14 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   不是 JSON 文本组件。组件过一遍官方 `Codec`；执行时按 `ComponentUtils.resolve` 展开：
   `selector` 变成玩家名列表，`score` 查 `/scoreboard` 的分数并套用数字格式（`*` 指接收者，名字当选择器编译），
   `keybind` 和合法的 `object`（图集精灵、玩家头像）原样保留并解析 `fallback`。
-  `nbt` 组件和 `block` 数据源还没做：Bamboo 的方块实体是类型化结构，没有统一的 NBT 树和 NbtPath 求值器，
-  所以按「没有数据源」返回空文本。`ComponentArgument` 校验失败时的详细 DFU 文案固定写成 `invalid component`。
+  `nbt` 组件按官方 `NbtContents` / `DataSources` 接上：`block`（坐标，含 `~` / `^` 按命令来源解析）、
+  `entity`（选择器）和 `storage`（命名空间 id）三种数据源都用同一份方块实体 / 实体 / 命令存储存档编码
+  得到根复合标签，再走 `NbtPath` 求值；`interpret` 把匹配到的标签当文本组件展开，`plain` 去掉语法高亮，
+  `separator` 连接多个匹配（缺省是官方无样式的 `", "`）。非 `interpret` 分支按官方
+  `TextComponentTagVisitor` 渲染字面文本和 `RichStyling` 的颜色；`entity` 来源指向玩家时读玩家存档的根标签
+  （官方 `NbtPredicate.getEntityTagToCompare`，骑乘时的 `RootVehicle` 不写）。**已知限制**：
+  复合标签的键序按 Bamboo 的插入顺序，官方 `TextComponentTagVisitor` 在 `CompoundTag`（HashMap）上是哈希序，
+  多键复合标签的显示顺序可能不同。`ComponentArgument` 校验失败时的详细 DFU 文案固定写成 `invalid component`。
   `/title` 六种动作都有，成功消息按目标数用 `.single` / `.multiple`；`times` 的 `t`/`s`/`d` 照官方换算成刻。
   `/playsound` 的 `sound` 带 `minecraft:available_sounds` 补全（官方命令树的快照里没有写 suggestion_id，
   这里让客户端来问服务端），11 种来源、位置、音量、音高和 `minVolume` 都在；
@@ -1715,7 +1725,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `minVolume` > 0 会把音源挪到玩家附近两格。
   `/particle` 能解析注册表里全部 128 种粒子名；带选项的 19 种按官方 `ParticleTypes.STREAM_CODEC` 编码
   （`dust` 的颜色和缩放、`block` 的方块状态、`item` 的物品堆、颜色类、geyser、trail、vibration 等）。
-  `item` 选项只支持 `id` 和 `count`，不支持数据组件；`vibration` 只支持 `block` 位置来源（官方也拒绝 entity 来源）。
+  `item` 选项按 `ItemStackTemplate.CODEC` 解析 `id`、`count` 和 `components`（`DataComponentPatch.CODEC`：
+  键带 `!` 前缀表示移除，值按每个组件自己的存档 codec 解）；`vibration` 只支持 `block` 位置来源（官方也拒绝 entity 来源）。
   两个命令的世界坐标都取执行来源的位置（玩家脚底、控制台出生点），没有命令方块或 `/execute` 的来源偏移。
   难度默认 `easy`（和官方专用服务器一致），`/difficulty` 改完广播给所有人，进服时同步，运行值写进 `level.dat` 的 `difficulty_settings`；读配置文件启动时，`server.properties` 的 `difficulty` 每次启动都盖过存档里的值（官方 `forceDifficulty`，`/difficulty` 不写回这个文件，所以重启后回到文件里的难度），极限模式下一律是 HARD。默认游戏模式同理：`server.properties` 的 `gamemode`（官方默认生存）每次启动盖过存档，`/defaultgamemode` 只改运行值；不读配置文件的嵌入用法（测试、对拍、压测）默认仍是创造模式。`force-gamemode` 打开时 `/defaultgamemode` 同时切换所有在线玩家，进服的玩家也不看自己存档里的模式。`level-seed` 已实现：按官方 `WorldOptions.parseSeed` 解析，空串取进程内固定的随机种子，写进 `world_gen_settings.dat` 供重启沿用，`/seed` 报的是这一局的世界种子，`login` 里的哈希种子按官方 `BiomeManager.obfuscateSeed` 算。
   `/clone` 复制方块和方块实体数据，上限读 `max_block_modifications`；`/random` 按官方的种子规则共用 `mc-bamboo-loot` 的随机序列；`/enchant` 给主手物品写附魔组件；`/stopsound` 只给选中的玩家发包。`/loot` 的 `give`、`insert`、`replace`、`spawn` 和来源 `loot`、`mine` 可用；`spawn` 按官方 `dropInWorld` 生成带默认拾取延迟的物品实体，`kill`、`fish` 已在命令树里注册但执行时返回失败（这两个来源要实体掉落表和钓鱼参数，`command/loot.rs::need_entity` 明确拒绝；钓鱼系统本身和实体死亡掉落都已在游戏里接上）。
@@ -1754,19 +1765,28 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   不在通用容器表内的方块实体，以及部分实体专有槽位仍未支持。结构标签（`#minecraft:...`）未导出，
   引用的起点区块未交付时不会同步加载；群系模糊取样落到未交付的邻列时也不做生成器回退。
   营火烟雾、会话内已记录的全部统计（清单见计分板一节）和已知配方已接；未接统计见计分板一节。
+  `/stopwatch create|query|restart|remove` 照官方 `StopwatchCommand` 接上（等级 2，`query` 返回
+  `(int)(秒数 * scale)` 给 `execute store result`）：秒表量进程内单调钟的真实毫秒（官方 `Util.getMillis()`），
+  全服一份放在 `Global`，按官方 `Stopwatches` 写进 `data/minecraft/stopwatches.dat`
+  （`{stopwatches:{<id>:已过毫秒}}`），读回时从开服那一刻接着计；`if|unless stopwatch` 按
+  `MinMaxBounds.Doubles` 比此刻秒数，范围参数照官方 `RangeArgument.floatRange()` 解析。
   `if|unless function` 对每个来源把函数就地跑完，按返回值留下或丢掉这个来源（见下面「数据包和函数」）；
   函数不存在或标签为空时这条链到此为止（官方对不存在的函数抛 `arguments.function.unknown`，分叉节点上的错误不报给来源）。
-  Bamboo 没有 `/stopwatch`，所以
-  `if|unless stopwatch` 写在链尾时报 `commands.stopwatch.does_not_exist`、写在链中间时分支被丢掉；
   `if|unless predicate` 问到还没建模的谓词部分时也按出错处理（链中间分支被丢掉，`unless` 同样不会通过；链尾报 `command.failed`）；`if predicate` 按名字引用恒报
   `argument.resource_or_id.no_such_element`（没有数据包谓词注册表），内联条件解码失败在执行时报
   `argument.resource_or_id.failed_to_parse`（官方在解析期报并带原因）；内联 SNBT 先转成 JSON 再解析，
   字节 0 / 1 当布尔（`1b` 写在整数字段上会被拒绝）；`if blocks` 不比较方块实体；
-  部分非生物实体眼高仍沿用实体模型的近似值。`if/unless data` 和 `store ... block|entity|storage` 已接上。
+  `anchored eyes` / `facing` 用的眼高：生物按自己的 `eyeHeight`，其余实体按生成器从官方
+  `EntityType.Builder.eyeHeight` 导出的 `EntityDimensions.eyeHeight`（尺寸被改过时按 `height * 0.85`）。`if/unless data` 和 `store ... block|entity|storage` 已接上；`store` 照官方每个分支跑完各回调一次
+  （分叉前的 `store` 最后一个分支赢、失败分支写 0，分叉后的 `store` 按每个分支的 `@s` 解目标），
+  数据目标按类型和倍数写，`/data get` 的返回值照官方给 `execute store result`；
+  其它命令还没有各自的真实返回值，成功一律按 1。
   `/data` 的 `storage` 是世界数据：按官方 `SavedDataStorage.getDataFile` 写成
   `data/<命名空间>/command_storage.dat`，NBT 信封是 `{DataVersion, data:{contents:{<路径>:<复合标签>}}}`，
   开服读回、存盘写出，官方写的文件也能读（往返测试 + `storage` 对拍）。权威副本在主控的 `Global`，
-  多岛下不放在岛里。方块实体能改/会报错的类型清单见 `docs/data-block-entities.md`。
+  多岛下不放在岛里。`block` 数据源走区块存档的单格编解码：读到的就是存盘写的那一条（去掉 `keepPacked`），
+  写回按读盘规则整条解码，整条标签按 D9 原样保留（官方不读的垃圾键也留着，官方会丢）、命令照样成功，并刷新客户端的 `block_entity_data`；
+  细节和已知差异见 `docs/data-block-entities.md`。
   `/data` 的完整命令树（官方 751 个子节点）逐节点一致；`get` / `merge` / `remove` 和
   `modify set|merge|append|prepend|insert` 配 `value` / `from` 可执行，三种数据源是
   `block`（游戏层方块实体表）、`entity`（`archive::write_entity` / `read_entity`）和 `storage`
@@ -1803,7 +1823,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   选择器的 `scores=` 和 `team=` 能查计分板；`/scoreboard players` 和 `/team join|leave` 里的选择器也能选非玩家实体，记分板名字是它的 UUID，选不到实体报 `argument.entity.notfound.entity`。
   队伍规则接进了游戏逻辑：`friendlyFire` 关掉时同队玩家互相伤害不到（`ServerPlayer.hurtServer`；近战照官方仍出手、只播 `nodamage`；箭和长矛的刺击 / 冲锋直接穿过队友（`AbstractArrow` / `PiercingWeapon.canHitEntity`），这几处同时也按 `pvp` 规则判；驯服的狼不打主人伤害不到的玩家）；`Entity.doTeamsAllowDamage` 也管爆炸对实体的伤害（来源是 TNT / 苦力怕本体，击退照给）、史莱姆和河豚的接触伤害；死亡消息和 `player_combat_kill` 里的玩家名、生物名照 `Player` / `Entity.getDisplayName` 套上队伍的前后缀和颜色；船的推挤和拉生物上船照 `EntitySelector.pushableBy` 判 `collisionRule`；`deathMessageVisibility` 照 `ServerPlayer.die` 决定玩家死亡消息发给谁（`always` 全服、`hideForOtherTeams` 只发给同队的其他人、`hideForOwnTeam` 只发给不在这一队的人、`never` 不发；死者自己的死亡界面不受影响，全局 `show_death_messages` 规则照旧先判）；`collisionRule` 照 `EntitySelector.pushableBy` 管生物推生物、推玩家和推矿车（矿车推实体原来就按它判）。`seeFriendlyInvisibles` 和 `nametagVisibility` 只有客户端用，随队伍包同步。
   `mc-bamboo-vanilla scoreboard-oracle java` 在官方假世界里跑整条命令和 `ServerPlayer.awardStat` / `resetStat` / `awardKillScore` / `Player.killedEntity`、`Entity.doTeamsAllowDamage`、`EntitySelector.pushableBy`，逐题比反馈和整张计分板。
-  已知限制：统计和击杀的加分先记在玩家身上，到这一刻玩家阶段的末尾才一起交给主控写计分板（官方当场写），数值一致，但同一刻里 `set_score` 包的先后可能和官方不同；目标如果在同一刻里晚于加分才创建，这一刻里更早的加分也会算进去。`killedByTeam.<颜色>` 只给死掉的玩家记：官方对被玩家杀死的生物也按 UUID 记一条，生物移除时再清掉，Bamboo 不记；`Scoreboard.entityRemoved`（非玩家实体死亡后清掉它的分数和队伍成员）还没有实现，死掉的生物会留在队伍名单里。末影龙没有建模，它的同队判定也就没有；玩家之间的推挤在客户端；船只推实体，不推玩家（原有限制）。有自定义名字的生物在死亡消息里仍原样用名字组件，不套队伍格式、不加悬停（原有写法）；死亡消息里攻击者的名字在受击时记下，之后改队伍不会反映出来（官方在死亡时取）。这几处队伍改动只有单元测试，没有官方对拍。`/trigger` 在 `execute store` 里的返回值没有单独对拍。
+  已知限制：统计和击杀的加分先记在玩家身上，到这一刻玩家阶段的末尾才一起交给主控写计分板（官方当场写），数值一致，但同一刻里 `set_score` 包的先后可能和官方不同；目标如果在同一刻里晚于加分才创建，这一刻里更早的加分也会算进去。`killedByTeam.<颜色>` 只给死掉的玩家记：官方对被玩家杀死的生物也按 UUID 记一条，生物移除时再清掉，Bamboo 不记；`Scoreboard.entityRemoved`（非玩家实体死亡后清掉它的分数和队伍成员）还没有实现，死掉的生物会留在队伍名单里。末影龙没有建模，它的同队判定也就没有；玩家之间的推挤在客户端；船只推实体，不推玩家（原有限制）。有自定义名字的生物在死亡消息里仍原样用名字组件，不套队伍格式、不加悬停（原有写法）；死亡消息里攻击者的名字在受击时记下，之后改队伍不会反映出来（官方在死亡时取）。这几处队伍改动只有单元测试，没有官方对拍。`/trigger` 的真实返回值（`add` / 无参是加分后的新分数，`set` 是写入值）经
+  `feedback::set_result` 交给 `execute store result`（官方 `CommandResultCallback`），`execute-oracle` 加了 3 道整命令对拍；
+  分叉链上「每个分支各回调一次、最后一次写入赢」由这个通道模拟，但失败分支的 `onFailure()` 写 0 还没建模。
 - 服务器管理命令：`/op`、`/deop`、`/ban`、`/ban-ip`、`/banlist`、`/pardon`、`/pardon-ip`、`/whitelist`、`/stop`、`/setidletimeout`、`/transfer`、`/version`。
   命令树（节点名、参数解析器和属性、`executable`、权限）和官方数据生成器的 `commands.json` 逐节点一致，`/version` 要等级 2、`/stop` 要等级 4，其余要等级 3。
   四份名单文件在服务器目录（命令行版是当前目录或 `--server-dir` 指定的目录，桌面版是 APP 数据目录的 `server/`）：`ops.json`、`banned-players.json`、`banned-ips.json`、`whitelist.json`。启动时读一次，命令改完按官方 `StoredUserList.save` 的字段顺序写回（pretty-printed JSON 数组）；Bamboo 先写临时文件再改名，比官方直接覆盖安全。世界线程只持有内存里的权威副本，写盘和 `/whitelist reload` 的读盘在连接层的专门线程上，世界线程不做 IO。
@@ -1843,12 +1865,27 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   按 `SlotProvider.getSlot` 逐格比 `ItemPredicate`。这些谓词要的数据由调用方给：`/execute if predicate`
   给了效果、NBT（非玩家实体）、队伍、积分板、玩家的等级 / 饥饿 / 游戏模式 / 进度、流体、
   槽位、天空可见 / 亮度（区块光照表）、世界时钟、营火烟雾、已建模的会话统计和已知配方；
-  **还没给、问到仍让整次求值失败的**：玩家的 NBT、部分统计、`looking_at` 射线和 `input` 按键、
-  `location_check.structures` 的结构标签（没从官方导出）；生物死亡等其它掉落路径的实体视角没有补这些新字段
-  （问到 NBT、玩家或积分板时仍报不支持）。JSON 对象形式的 `nbt`（只支持 SNBT 字符串）没做，会让求值失败。
+  `/execute if predicate` 的玩家视图还给了 `is_flying`（含创造飞行）、`is_swimming`、
+  `getKnownMovement` / `fallDistance`、四格盔甲槽、最近一次 `Input` 按键位和玩家 NBT
+  （官方 `NbtPredicate.getEntityTagToCompare`：玩家存档的根标签去掉 `DataVersion`、补上 `SelectedItem`，
+  骑乘时的 `RootVehicle` 不写）；`/data get entity` 和文本组件 `nbt` 对玩家也读这一份。
+  生物死亡（攻击者、最近伤害的玩家）、开箱解包和宝库这些掉落路径的玩家视角和命令谓词共用同一份
+  （只缺队伍）。
+  `NbtPredicate` 按官方 `TagParser.LENIENT_CODEC` 也接受 JSON 对象形式（不只是 SNBT 字符串）。
+  `/execute if predicate` 的玩家 `looking_at` 照官方打 100 格实体射线（`AABB.clip` 取最近、排除旁观者）再查
+  `hasLineOfSight`（128 格内 `COLLIDER` 方块射线），谓词里写了 `looking_at` 时给视角树里每名玩家（来源、载具、乘客、
+  `targeted_entity`）各打一次；`targeted_entity` 读生物的 `Mob.target`。`stepping_on` / `movement_affected_by` /
+  `flags.is_in_water`：世界实体读自己记的 `mainSupportingBlockPos` 和 `wasTouchingWater`；玩家不存支撑方块，
+  按 `checkSupportingBlock` 的规则现算（掉落路径的玩家视角同样有这三项）。
+  **还没给、问到仍让整次求值失败的**：部分统计、掉落路径上的 `looking_at`、
+  `location_check.structures` 的结构标签（没从官方导出）；掉落路径上非玩家实体（被杀的生物、钓鱼钩）的
+  NBT、积分板和这三项世界字段。
+  求值顺序按官方 `PREDICATE_TYPE_ORDER`（实体类型最先，载具 / 乘客 / 目标 / 闪电 / 玩家靠后，NBT 最后），
+  同档内按 JSON 键序（官方 `dispatchedMap` 的插入顺序）；从内联 SNBT 来的谓词按 SNBT 的书写顺序，
+  官方 `CompoundTag` 是哈希序，这里可能不同，只影响「先判假还是先报不支持」。
   `execute-oracle` 里 66 条 `if predicate` 整命令（实体类型、效果、NBT、队伍、闪电、玩家、`entity_scores`、
-  流体、群系、结构、`slots`）和官方逐条一致。
-  随机序列不存档，也没有 `salt`、`includeWorldSeed`、`includeSequenceId` 开关（默认 salt 0，后两项都开）。掉落不查物品的功能开关（`isItemEnabled`）。乘客谓词只看第一个乘客。
+  流体、群系、结构、`slots`）和官方逐条一致，另加了一道乘客谓词整命令。
+  随机序列不存档，也没有 `salt`、`includeWorldSeed`、`includeSequenceId` 开关（默认 salt 0，后两项都开）。掉落不查物品的功能开关（`isItemEnabled`）。乘客谓词现在遍历 `Entity.getPassengers()` 的全部乘客（`EntityView::passengers` 由骑乘树填满），`execute-oracle` 加了一道乘客谓词整命令。
 - 工作台（含玩家物品栏里的 2×2）、合成器、切石机、锻造台、熔炉、高炉、烟熏炉、酿造台、织布机、
   砂轮、附魔台、铁砧和制图台已经接上菜单。
   合成、烧炼、切石、锻造、酿造、织布和砂轮会查配方或组件。纹饰、染色、药水、烟花、书复制、修复、盾牌装饰、

@@ -43,6 +43,7 @@ const ROOTS: &[&str] = &[
     "worldborder",
     "execute",
     "trigger",
+    "stopwatch",
     "function",
     "return",
     "schedule",

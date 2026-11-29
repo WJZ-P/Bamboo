@@ -13,7 +13,7 @@
 use mc_bamboo_advancements::AdvancementTree;
 use mc_bamboo_blocks::{
     BlockState, CollisionContext, PistonMoving, ShulkerBoxEntity,
-    entity::{KindPublic, KindState},
+    entity::{FIRST_ENTITY_ID, KindPublic, KindState},
     shape::block_collision_boxes,
     state::LIT,
 };
@@ -21,8 +21,8 @@ use mc_bamboo_core::{Aabb, BlockPos, Hand, LightLayer, Vec3};
 use mc_bamboo_data::registries::entity_type;
 use mc_bamboo_data::tags::block_tags;
 use mc_bamboo_loot::{
-    AdvancementView, EffectView, EntityView, EquipmentSlot, LevelView, LootCondition, LootContext,
-    LootError, LootParams, PlayerView, Position,
+    AdvancementView, EffectView, EntityView, EquipmentSlot, InputView, LevelView, LootCondition,
+    LootContext, LootError, LootParams, PlayerView, Position,
 };
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::packet::play::{EquipmentSlot as WireSlot, GameMode};
@@ -39,26 +39,49 @@ use crate::{
     region::Region,
 };
 
-/// 载具链最多跟几层；官方没有上限，实体骑乘本身不会成环。
+/// 载具链和乘客链最多各跟几层；官方没有上限，实体骑乘本身不会成环。
 ///
-/// How many vehicle links are followed. Vanilla has no limit; riding never forms a cycle.
+/// How many vehicle and passenger links are followed. Vanilla has no limit; riding
+/// never forms a cycle.
 const MAX_VEHICLE_DEPTH: usize = 4;
 
 /// 对一个内联谓词求值。`tag` 是命令里写的 SNBT 值。
 ///
 /// Evaluate one inline predicate. `tag` is the SNBT value written in the command.
 pub(crate) fn test(
-    region: &Region,
+    region: &mut Region,
     origin: Vec3,
     entity: Option<Target>,
     tag: &Tag,
 ) -> Result<bool, CommandFail> {
-    let condition = LootCondition::parse(&tag_to_json(tag, None))
-        .map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
+    let json = tag_to_json(tag, None);
+    let condition =
+        LootCondition::parse(&json).map_err(|_| fail("argument.resource_or_id.failed_to_parse"))?;
+    let mut this_entity = entity.and_then(|target| entity_view(region, target, 0));
+    // `looking_at` 要打射线、借可变的方块视图，只在谓词里真有它时才算：先建好视角树，
+    // 再给树里出现的每名玩家（来源本身、载具、乘客、目标）各打一次射线。
+    // `looking_at` casts a ray through the mutable block view, so it is computed only when
+    // the predicate mentions it: build the view tree first, then cast one ray per player
+    // in the tree (the source, vehicles, passengers, targets).
+    if json.to_string().contains("looking_at")
+        && let Some(view) = this_entity.as_mut()
+    {
+        let mut names = Vec::new();
+        players_in(view, &mut names);
+        let rays: Vec<(String, Option<Target>)> = names
+            .into_iter()
+            .filter_map(|name| {
+                let id = region.players.values().find(|p| p.name == name)?.id;
+                Some((name, crate::command::looking_at::target(region, id)))
+            })
+            .collect();
+        fill_looking_at(region, &rays, view);
+    }
+    let region: &Region = region;
     let level = CommandLevel { region };
     let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
     params.level = Some(&level);
-    params.this_entity = entity.and_then(|target| entity_view(region, target, 0));
+    params.this_entity = this_entity;
     let random = region.random.source();
     match condition.test(&LootContext::new(&params, random)) {
         Ok(passed) => Ok(passed),
@@ -67,6 +90,53 @@ pub(crate) fn test(
         Err(LootError::Unsupported(_) | LootError::Invalid(_)) => Err(fail("command.failed")),
         Err(_) => Err(fail("command.failed")),
     }
+}
+
+/// 视角树里出现的玩家（按记分名），顺着载具、乘客和目标往下找。
+///
+/// The players in a view tree by scoreboard name, following vehicles, passengers and targets.
+fn players_in(view: &EntityView, out: &mut Vec<String>) {
+    if view.player.is_some()
+        && let Some(name) = &view.scoreboard_name
+        && !out.contains(name)
+    {
+        out.push(name.clone());
+    }
+    for child in child_views(view) {
+        players_in(child, out);
+    }
+}
+
+/// 把射线结果填进视角树里每名玩家的 `looking_at`。
+///
+/// Fill each player's `looking_at` in the view tree with its ray result.
+fn fill_looking_at(region: &Region, rays: &[(String, Option<Target>)], view: &mut EntityView) {
+    let name = view.scoreboard_name.clone();
+    if let Some(player) = view.player.as_mut()
+        && let Some((_, seen)) = rays.iter().find(|(ray, _)| Some(ray) == name.as_ref())
+    {
+        player.looking_at = Some(
+            seen.and_then(|target| entity_view(region, target, 1))
+                .map(Box::new),
+        );
+    }
+    if let Some(vehicle) = view.vehicle.as_deref_mut() {
+        fill_looking_at(region, rays, vehicle);
+    }
+    for passenger in &mut view.passengers {
+        fill_looking_at(region, rays, passenger);
+    }
+    if let Some(target) = view.targeted_entity.as_deref_mut() {
+        fill_looking_at(region, rays, target);
+    }
+}
+
+fn child_views(view: &EntityView) -> impl Iterator<Item = &EntityView> {
+    view.vehicle
+        .as_deref()
+        .into_iter()
+        .chain(view.passengers.iter())
+        .chain(view.targeted_entity.as_deref())
 }
 
 /// 把 SNBT 值转成条件解析器吃的 JSON。
@@ -132,6 +202,31 @@ pub(crate) fn entity_view(region: &Region, target: Target, depth: usize) -> Opti
     Some(view)
 }
 
+/// 官方 `PassengerPredicate` 看的是 `Entity.getPassengers()` 的完整名单。乘客可能是
+/// 玩家（ID 小于 `FIRST_ENTITY_ID`）或非玩家实体，逐个按目标建出完整视角；载具链和
+/// 乘客链共用同一个深度上限，骑乘树里万一成环也不会无限递归。
+///
+/// Official `PassengerPredicate` reads the full `Entity.getPassengers()` list. A
+/// passenger is either a player (id below `FIRST_ENTITY_ID`) or a world entity; each is
+/// turned into a full view. Vehicle and passenger chains share one depth cap so a
+/// cyclic riding tree cannot recurse forever.
+fn passenger_views(region: &Region, uid: i32, depth: usize) -> Vec<EntityView> {
+    if depth >= MAX_VEHICLE_DEPTH {
+        return Vec::new();
+    }
+    crate::riding::passengers(region, uid)
+        .into_iter()
+        .filter_map(|passenger| {
+            let target = if passenger < FIRST_ENTITY_ID {
+                Target::Player(crate::inbound::PlayerId(passenger))
+            } else {
+                Target::World(passenger)
+            };
+            entity_view(region, target, depth + 1)
+        })
+        .collect()
+}
+
 fn game_mode_name(mode: GameMode) -> &'static str {
     match mode {
         GameMode::Survival => "survival",
@@ -156,6 +251,23 @@ fn effect_views<'a>(
 }
 
 fn player_view(region: &Region, player: &Player) -> EntityView {
+    let mut view = player_entity_view(player);
+    player_world_fields(&region.chunks, &region.block_entities, player, &mut view);
+    view.team = region
+        .global
+        .scoreboard
+        .team_of(&player.name)
+        .map(str::to_owned);
+    view
+}
+
+/// 玩家自己身上的那部分实体视角（标志、移动、装备、效果、按键、NBT），不读计分板。
+/// 命令谓词再补上队伍；生物死亡、开箱、宝库这些掉落路径直接用它。
+///
+/// The part of a player's entity view that lives on the player (flags, movement,
+/// equipment, effects, input, NBT), without the scoreboard. Command predicates add
+/// the team; the loot paths for mob deaths, container unpacking and vaults use it as is.
+pub(crate) fn player_entity_view(player: &Player) -> EntityView {
     let mut view = EntityView::new(entity_type::PLAYER);
     view.is_living = true;
     view.is_on_ground = player.on_ground;
@@ -163,30 +275,159 @@ fn player_view(region: &Region, player: &Player) -> EntityView {
     view.is_sneaking = player.sync.is_crouching();
     view.is_sprinting = player.sync.is_sprinting();
     view.is_fall_flying = player.sync.is_fall_flying();
-    view.is_flying = view.is_fall_flying;
+    // 官方 `EntityFlagsPredicate`：`isFallFlying() || player.getAbilities().flying`，
+    // 创造模式飞行也算「在飞」。
+    // Official `EntityFlagsPredicate`: `isFallFlying() || player.getAbilities().flying`;
+    // creative flight counts as flying too.
+    view.is_flying = view.is_fall_flying || player.sync.flying;
+    view.is_swimming = player.motion.swimming;
     let position = player.position();
     view.position = Some(Position::new(position.x, position.y, position.z));
+    // `ServerPlayer.getKnownMovement()` 是最近一次客户端位移，不是物理速度；
+    // `MovementPredicate` 会再乘 20 变成每秒距离。
+    // `ServerPlayer.getKnownMovement()` is the last client displacement, not the physics
+    // velocity; `MovementPredicate` scales it by 20 into a per-second speed.
+    let known = player.motion.known_movement;
+    view.movement = Some(Position::new(known.x, known.y, known.z));
+    view.fall_distance = Some(player.motion.fall_distance);
     view.equipment[EquipmentSlot::Mainhand.index()] =
         Some(game_stack_to_loot(player.inventory.held(Hand::Main)));
     view.equipment[EquipmentSlot::Offhand.index()] =
         Some(game_stack_to_loot(player.inventory.held(Hand::Off)));
+    // 四格人形盔甲；玩家没有 `Body` / `Saddle` 槽，`Inventory::equipment` 对它们返回 None。
+    // The four humanoid armor slots; a player has no `Body` / `Saddle` slot and
+    // `Inventory::equipment` returns None for those.
+    for (loot, wire) in [
+        (EquipmentSlot::Feet, WireSlot::Feet),
+        (EquipmentSlot::Legs, WireSlot::Legs),
+        (EquipmentSlot::Chest, WireSlot::Chest),
+        (EquipmentSlot::Head, WireSlot::Head),
+    ] {
+        view.equipment[loot.index()] = player.inventory.equipment(wire).map(game_stack_to_loot);
+    }
     view.effects = effect_views(player.effects.iter());
-    view.team = region
-        .global
-        .scoreboard
-        .team_of(&player.name)
-        .map(str::to_owned);
     view.scoreboard_name = Some(player.name.clone());
     view.tick_count = Some(player.entity_ticks);
+    view.nbt = Some(crate::player_save::entity_tag(player));
     view.player = Some(Box::new(PlayerView {
         experience_level: player.experience.level,
         food_level: player.health.food.food_level,
         saturation: player.health.food.saturation,
         game_mode: game_mode_name(player.game_mode),
-        input: None,
+        input: Some(input_view(player.sync.last_input_flags)),
         looking_at: None,
     }));
     view
+}
+
+/// 官方 `Entity.getOnPos()` 的偏移。
+/// The offset of vanilla `Entity.getOnPos()`.
+const ON_POS_OFFSET: f32 = 1.0e-5;
+
+/// 官方 `Entity.getBlockPosBelowThatAffectsMyMovement()` 的偏移。
+/// The offset of vanilla `Entity.getBlockPosBelowThatAffectsMyMovement()`.
+const MOVEMENT_POS_OFFSET: f32 = 0.500001;
+
+/// 玩家脚下要读世界的三项：`getOnPos()`（`stepping_on`）、
+/// `getBlockPosBelowThatAffectsMyMovement()`（`movement_affected_by`）和 `isInWater()`
+/// （`flags.is_in_water`）。命令谓词和掉落路径共用。
+///
+/// The three player facts that read the world: `getOnPos()` (`stepping_on`),
+/// `getBlockPosBelowThatAffectsMyMovement()` (`movement_affected_by`) and `isInWater()`
+/// (`flags.is_in_water`). Shared by command predicates and the loot paths.
+pub(crate) fn player_world_fields(
+    chunks: &mc_bamboo_world::store::ChunkStore,
+    block_entities: &mc_bamboo_blocks::BlockEntities,
+    player: &Player,
+    view: &mut EntityView,
+) {
+    let blocks = crate::player_move::PlayerBlocks::new(chunks, block_entities);
+    let supporting = supporting_block(player, &blocks);
+    let position = player.position();
+    let at = |offset| {
+        let pos =
+            mc_bamboo_blocks::entity::on_pos(position, supporting, offset, |pos| blocks.state(pos));
+        (pos.x, pos.y, pos.z)
+    };
+    view.on_pos = Some(at(ON_POS_OFFSET));
+    view.movement_affected_by_pos = Some(at(MOVEMENT_POS_OFFSET));
+    view.is_in_water =
+        crate::player_move::touches_fluid(player, &blocks, mc_bamboo_data::tags::fluid_tags::WATER);
+}
+
+/// 玩家的 `mainSupportingBlockPos`。官方每次接受移动都在 `checkSupportingBlock` 里
+/// 记下它；Bamboo 不存，按同一条规则（脚下一薄片，找不到时退回上一步的位移再找）现算。
+///
+/// The player's `mainSupportingBlockPos`. Vanilla records it in `checkSupportingBlock`
+/// on every accepted move; Bamboo does not store it and recomputes it with the same rule
+/// (a thin slab under the feet, retried against the last displacement when empty).
+fn supporting_block(
+    player: &Player,
+    blocks: &crate::player_move::PlayerBlocks<'_>,
+) -> Option<BlockPos> {
+    if !player.on_ground {
+        return None;
+    }
+    let body = crate::player_move::movement_box(player);
+    let slab = mc_bamboo_blocks::shape::Aabb::new(
+        body.min_x,
+        body.min_y - 1.0e-6,
+        body.min_z,
+        body.max_x,
+        body.min_y,
+        body.max_z,
+    );
+    let find = |area| {
+        mc_bamboo_blocks::entity::find_supporting_block(
+            player.position(),
+            area,
+            crate::player_move::move_context(player),
+            mc_bamboo_blocks::world::CollisionBlocks {
+                block_at: |pos| blocks.state(pos),
+                piston_at: |pos| blocks.piston(pos),
+                shulker_at: |pos| blocks.shulker(pos),
+            },
+        )
+    };
+    let movement = player.motion.known_movement;
+    find(slab).or_else(|| find(slab.moved(-movement.x, 0.0, -movement.z)))
+}
+
+/// 世界实体脚下的三项，读实体自己记的 `mainSupportingBlockPos` 和 `wasTouchingWater`。
+///
+/// The same three facts for a world entity, from its own `mainSupportingBlockPos` and
+/// `wasTouchingWater`.
+fn entity_world_fields(region: &Region, uid: i32, view: &mut EntityView) {
+    let Some(entity) = region.entities.get(uid) else {
+        return;
+    };
+    let at = |offset| {
+        let pos = mc_bamboo_blocks::entity::on_pos(
+            entity.position,
+            entity.main_supporting_block,
+            offset,
+            |pos| region.chunks.block(pos).map_or(BlockState::AIR, BlockState),
+        );
+        (pos.x, pos.y, pos.z)
+    };
+    view.on_pos = Some(at(ON_POS_OFFSET));
+    view.movement_affected_by_pos = Some(at(MOVEMENT_POS_OFFSET));
+    view.is_in_water = entity.in_water;
+}
+
+/// 官方 `Input.STREAM_CODEC` 的七位按键；`sneak` 对应 `Input.shift()`。
+///
+/// The seven key bits of the official `Input.STREAM_CODEC`; `sneak` is `Input.shift()`.
+fn input_view(flags: u8) -> InputView {
+    InputView {
+        forward: flags & 0x01 != 0,
+        backward: flags & 0x02 != 0,
+        left: flags & 0x04 != 0,
+        right: flags & 0x08 != 0,
+        jump: flags & 0x10 != 0,
+        sneak: flags & 0x20 != 0,
+        sprint: flags & 0x40 != 0,
+    }
 }
 
 fn loot_slot(slot: WireSlot) -> EquipmentSlot {
@@ -216,6 +457,7 @@ fn world_entity_view(region: &Region, uid: i32, depth: usize) -> Option<EntityVi
         public.delta.z,
     ));
     view.is_on_ground = public.on_ground;
+    entity_world_fields(region, uid, &mut view);
     if let KindPublic::Mob(mob) = &public.kind {
         view.is_living = true;
         view.is_baby = mob.baby;
@@ -243,6 +485,19 @@ fn world_entity_view(region: &Region, uid: i32, depth: usize) -> Option<EntityVi
         view.scoreboard_name = Some(name);
         if let KindState::Mob(mob) = &row.state.kind {
             view.scoreboard_tags = mob.tags.clone();
+            // 官方 `targeted_entity`：`Mob.getTarget()`；玩家目标的 uid 落在玩家 ID 段。
+            // Vanilla `targeted_entity` is `Mob.getTarget()`; a player target's uid is
+            // in the player id range.
+            if depth < MAX_VEHICLE_DEPTH
+                && let Some(target) = mob.target
+            {
+                let target = if target < FIRST_ENTITY_ID {
+                    Target::Player(crate::inbound::PlayerId(target))
+                } else {
+                    Target::World(target)
+                };
+                view.targeted_entity = entity_view(region, target, depth + 1).map(Box::new);
+            }
         }
     }
     view.nbt = data_source::read_view(
@@ -265,6 +520,7 @@ fn world_entity_view(region: &Region, uid: i32, depth: usize) -> Option<EntityVi
     {
         view.vehicle = world_entity_view(region, vehicle, depth + 1).map(Box::new);
     }
+    view.passengers = passenger_views(region, uid, depth);
     Some(view)
 }
 
@@ -555,6 +811,102 @@ mod tests {
             CommandLevel { region: &region }.is_smokey(probe.x, probe.y, probe.z),
             Some(true)
         );
+    }
+
+    #[test]
+    fn player_view_reports_the_official_flags_movement_input_and_armor() {
+        use crate::command::select::Target;
+        let (_, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        {
+            let player = region.players.get_mut(&id).unwrap();
+            player.sync.flying = true;
+            player.motion.swimming = true;
+            player.motion.known_movement = Vec3::new(0.1, -0.2, 0.3);
+            player.motion.fall_distance = 2.5;
+            // forward | jump | sneak | sprint
+            player.sync.last_input_flags = 0x01 | 0x10 | 0x20 | 0x40;
+            *player
+                .inventory
+                .equipment_mut(mc_bamboo_protocol::packet::play::EquipmentSlot::Head)
+                .unwrap() = mc_bamboo_protocol::item::ItemStack::new(1, 1);
+        }
+        let view = entity_view(&region, Target::Player(id), 0).unwrap();
+        // 创造飞行 + 滑翔任一都算 `is_flying`。
+        // Creative flight alone makes `is_flying` true.
+        assert!(view.is_flying);
+        assert!(view.is_swimming);
+        assert_eq!(
+            view.movement,
+            Some(Position::new(0.1, -0.2, 0.3)),
+            "raw known movement, not scaled"
+        );
+        assert_eq!(view.fall_distance, Some(2.5));
+        assert_eq!(
+            view.equipment[EquipmentSlot::Head.index()]
+                .as_ref()
+                .map(|stack| stack.item),
+            Some(1),
+            "the head armor slot is filled"
+        );
+        let input = view.player.as_ref().unwrap().input.unwrap();
+        assert!(input.forward && input.jump && input.sneak && input.sprint);
+        assert!(!input.backward && !input.left && !input.right);
+    }
+
+    fn passes(region: &mut Region, id: crate::inbound::PlayerId, predicate: &str) -> bool {
+        let tag = mc_bamboo_nbt::parse_snbt(predicate).expect("valid SNBT");
+        let origin = region.players[&id].position();
+        test(region, origin, Some(Target::Player(id)), &tag)
+            .unwrap_or_else(|_| panic!("unsupported predicate {predicate}"))
+    }
+
+    #[test]
+    fn player_stepping_on_movement_affected_by_and_in_water_read_the_world() {
+        use mc_bamboo_data::blocks::{STONE, WATER};
+        let (_, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        let feet = BlockPos::containing(region.players[&id].position());
+        let below = feet.offset(0, -1, 0);
+        assert!(region.chunks.set_block(below, STONE));
+        region.players.get_mut(&id).unwrap().on_ground = true;
+        let stepping = r#"{type:"entity_properties",entity:"this",predicate:{stepping_on:{block:{blocks:"minecraft:stone"}}}}"#;
+        let affected = r#"{type:"entity_properties",entity:"this",predicate:{movement_affected_by:{block:{blocks:"minecraft:stone"}}}}"#;
+        let in_water =
+            r#"{type:"entity_properties",entity:"this",predicate:{flags:{is_in_water:true}}}"#;
+        assert!(passes(&mut region, id, stepping), "standing on stone");
+        assert!(passes(&mut region, id, affected), "stone affects movement");
+        assert!(!passes(&mut region, id, in_water), "dry");
+        assert!(region.chunks.set_block(feet, WATER));
+        assert!(passes(&mut region, id, in_water), "feet in water");
+    }
+
+    #[test]
+    fn looking_at_is_cast_for_a_passenger_player_and_targets_are_followed() {
+        let (_, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        let cow = region
+            .entities
+            .spawn(mc_bamboo_blocks::entity::Entity::cow(Vec3::new(
+                8.5,
+                region.players[&id].position().y,
+                8.5,
+            )));
+        // 玩家只出现在牛的 `targeted_entity` 里：嵌套的玩家也要有自己的射线结果。
+        // The player only appears as the cow's target: the nested player gets its own ray.
+        region.entities.with_mut(cow, |entity| {
+            if let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = &mut entity.kind {
+                mob.target = Some(id.0);
+            }
+        });
+        let tag = mc_bamboo_nbt::parse_snbt(
+            r#"{type:"entity_properties",entity:"this",predicate:{targeted_entity:{"type_specific/player":{looking_at:{entity_type:"pig"}}}}}"#,
+        )
+        .expect("valid SNBT");
+        let origin = region.players[&id].position();
+        // 看不到猪：判假，而不是报「不支持」。
+        // No pig in sight: false, not unsupported.
+        assert!(matches!(
+            test(&mut region, origin, Some(Target::World(cow)), &tag),
+            Ok(false)
+        ));
     }
 
     #[test]

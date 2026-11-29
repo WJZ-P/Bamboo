@@ -214,6 +214,7 @@ impl SaveSession {
             maps: read_maps(&dir),
             wandering_trader: read_saved_data(&dir, "minecraft:wandering_trader"),
             command_storage: read_command_storage(&dir),
+            stopwatches: read_saved_data(&dir, "minecraft:stopwatches"),
             scheduled_events: read_saved_data(&dir, "minecraft:scheduled_events"),
         };
         let loaded_level = matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback);
@@ -405,6 +406,19 @@ impl SaveSession {
                 global.wandering_trader_data(),
             ))?,
         });
+        // `Stopwatches.TYPE`：全局一份 `data/minecraft/stopwatches.dat`，读数按此刻算。
+        // `Stopwatches.TYPE`: one global `data/minecraft/stopwatches.dat`, read now.
+        if global.stopwatches.needs_saving() {
+            files.push(EncodedFile {
+                path: self.dir.saved_data("minecraft:stopwatches"),
+                backup: None,
+                bytes: encode_saved_data(
+                    &global
+                        .stopwatches
+                        .to_tag(crate::command::stopwatch::current_time()),
+                )?,
+            });
+        }
         files.push(EncodedFile {
             path: self.dir.saved_data("minecraft:world_gen_settings"),
             backup: None,

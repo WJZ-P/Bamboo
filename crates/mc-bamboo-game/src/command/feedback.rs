@@ -3,12 +3,40 @@
 //! Success and failure text. The wording uses the official translation keys, and the
 //! colour and recipients follow the official rules.
 
+use std::cell::Cell;
+
 use mc_bamboo_command::{ErrorArg, ParseError};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::text::{Color, Component, TranslateArg};
 use tracing::info;
 
 use crate::{command::console, inbound::PlayerId, region::Region};
+
+thread_local! {
+    /// 一条命令的返回值，供 `execute store result` 读（官方 `CommandResultCallback`）。
+    /// 每条命令开始时清空，最后一次 `set_result` 覆盖前一次（分叉时最后一个分支赢）。
+    ///
+    /// A command's return value, read by `execute store result` (official
+    /// `CommandResultCallback`). Cleared at the start of each command; a later
+    /// `set_result` overwrites an earlier one, so the last forked branch wins.
+    static COMMAND_RESULT: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
+/// 官方 `CommandResultCallback.onSuccess(result)`：命令记下自己的真实返回值。
+///
+/// Official `CommandResultCallback.onSuccess(result)`: a command records its real
+/// return value.
+pub(crate) fn set_result(value: i32) {
+    COMMAND_RESULT.with(|cell| cell.set(Some(value)));
+}
+
+/// 取走并清空当前命令的返回值；没有命令显式设置时由调用方回退到「成功为 1」。
+///
+/// Take and clear the current command's result; callers fall back to "1 on success"
+/// when no command set one explicitly.
+pub(crate) fn take_result() -> Option<i32> {
+    COMMAND_RESULT.with(Cell::take)
+}
 
 /// 执行期的失败。解析错误另带游标，用来画第二行 `command.context.here`。
 ///
@@ -121,6 +149,8 @@ fn context_line(input: &str, cursor: usize) -> Component {
     if cursor > 10 {
         line = line.extra(Component::text("..."));
     }
+    // 官方 `MutableComponent.append(String)` 对空串什么都不挂。
+    // Official `MutableComponent.append(String)` appends nothing for an empty string.
     if !shown.is_empty() {
         line = line.extra(Component::text(shown));
     }

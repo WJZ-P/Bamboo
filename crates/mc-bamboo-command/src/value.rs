@@ -573,6 +573,10 @@ pub enum Value {
         min: Option<i32>,
         max: Option<i32>,
     },
+    /// 官方 `MinMaxBounds.Doubles`，`RangeArgument.floatRange()` 的结果。
+    ///
+    /// The official `MinMaxBounds.Doubles`, the result of `RangeArgument.floatRange()`.
+    DoubleBounds(NumberBounds<f64>),
     Criteria(ObjectiveCriteria),
     Operation(ScoreOperation),
     DisplaySlot(DisplaySlot),
@@ -744,6 +748,13 @@ impl Value {
     pub fn as_int_bounds(&self) -> Option<(Option<i32>, Option<i32>)> {
         match self {
             Self::IntBounds { min, max } => Some((*min, *max)),
+            _ => None,
+        }
+    }
+
+    pub fn as_double_bounds(&self) -> Option<NumberBounds<f64>> {
+        match self {
+            Self::DoubleBounds(bounds) => Some(*bounds),
             _ => None,
         }
     }

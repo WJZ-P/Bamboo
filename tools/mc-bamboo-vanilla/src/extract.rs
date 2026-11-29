@@ -1029,6 +1029,12 @@ pub struct EntityTypeFacts {
     pub width: f32,
     /// `EntityDimensions.height`。
     pub height: f32,
+    /// `EntityDimensions.eyeHeight`：`EntityType.Builder.eyeHeight` 写了就是它，否则是
+    /// `height * 0.85`。
+    ///
+    /// `EntityDimensions.eyeHeight`: the `EntityType.Builder.eyeHeight` value, or
+    /// `height * 0.85` when the builder sets none.
+    pub eye_height: f32,
 }
 
 #[derive(Debug, Deserialize)]

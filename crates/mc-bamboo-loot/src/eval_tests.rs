@@ -1291,6 +1291,82 @@ fn pillager_captain_drops_the_ominous_bottle() {
     assert!(drops_for(false).is_empty());
 }
 
+/// 官方 `PassengerPredicate.matches` 遍历 `Entity.getPassengers()` 的全部乘客，任一
+/// 匹配即通过；只看第一个乘客时第二个乘客匹配会被漏掉。
+///
+/// Official `PassengerPredicate.matches` walks every `Entity.getPassengers()`; any
+/// match passes. Checking only the first passenger would miss a match on the second.
+#[test]
+fn passenger_predicate_checks_every_passenger() {
+    let random = LegacyRandom::new(1);
+    let mut params = level_params();
+    let condition = LootCondition::parse(&json!({
+        "type": "minecraft:entity_properties",
+        "entity": "this",
+        "predicate": {
+            "minecraft:passenger": {"minecraft:flags": {"is_on_fire": true}}
+        }
+    }))
+    .unwrap();
+
+    let mut cold = EntityView::new(entity_type_id("minecraft:cow").unwrap());
+    cold.is_on_fire = false;
+    let mut hot = EntityView::new(entity_type_id("minecraft:pig").unwrap());
+    hot.is_on_fire = true;
+
+    // 名单里第二个乘客才匹配，仍要判真。
+    // Only the second passenger matches; the predicate must still pass.
+    let mut vehicle = EntityView::new(entity_type_id("minecraft:oak_boat").unwrap());
+    vehicle.passengers = vec![cold.clone(), hot];
+    params.this_entity = Some(vehicle);
+    assert!(condition.test(&context(&params, &random)).unwrap());
+
+    // 只有第一个（不匹配的）乘客、或空名单，都判假。
+    // Only the first (non-matching) passenger, or an empty list, is false.
+    let mut only_first = EntityView::new(entity_type_id("minecraft:oak_boat").unwrap());
+    only_first.passengers = vec![cold];
+    params.this_entity = Some(only_first);
+    assert!(!condition.test(&context(&params, &random)).unwrap());
+    params.this_entity = Some(EntityView::new(
+        entity_type_id("minecraft:oak_boat").unwrap(),
+    ));
+    assert!(!condition.test(&context(&params, &random)).unwrap());
+}
+
+/// 官方 `PREDICATE_TYPE_ORDER`：同一档里按键出现的顺序求值，`nbt` 永远最后。没给数据的
+/// 子谓词（这里的 `movement`）排在一个不通过的子谓词后面时只是判假，排在前面时报错。
+///
+/// Official `PREDICATE_TYPE_ORDER`: within a rank the keys run in the order they
+/// appear, and `nbt` always runs last. A sub-predicate without data (`movement` here)
+/// after a failing one is just false; before it, it is an error.
+#[test]
+fn entity_sub_predicates_follow_the_official_order() {
+    let random = LegacyRandom::new(1);
+    let mut params = level_params();
+    let mut cow = EntityView::new(entity_type_id("minecraft:cow").unwrap());
+    cow.is_on_fire = false;
+    params.this_entity = Some(cow);
+    let condition = |predicate: Value| {
+        LootCondition::parse(&json!({
+            "type": "minecraft:entity_properties",
+            "entity": "this",
+            "predicate": predicate
+        }))
+        .unwrap()
+    };
+    let flags_first = condition(json!({
+        "minecraft:nbt": "{}",
+        "minecraft:flags": {"is_on_fire": true},
+        "minecraft:movement": {"speed": {"min": 1.0}}
+    }));
+    assert!(!flags_first.test(&context(&params, &random)).unwrap());
+    let movement_first = condition(json!({
+        "minecraft:movement": {"speed": {"min": 1.0}},
+        "minecraft:flags": {"is_on_fire": true}
+    }));
+    assert!(movement_first.test(&context(&params, &random)).is_err());
+}
+
 /// 世界侧返回结构落点时，`exploration_map` 写出的组件和官方一致；返回 `None`
 /// （假世界）时原样退回，后面的 `filtered` 会把没有 `map_id` 的地图丢掉。
 ///

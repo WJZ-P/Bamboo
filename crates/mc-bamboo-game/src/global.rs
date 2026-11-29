@@ -261,6 +261,12 @@ pub(crate) struct Global {
     ///
     /// Official `CommandStorage`: the global `/data storage` NBT. Not saved.
     pub(crate) command_storage: crate::command::data_source::CommandStorage,
+    /// 官方 `MinecraftServer.getStopwatches()`：`/stopwatch` 的全服秒表，存进
+    /// `data/minecraft/stopwatches.dat`。
+    ///
+    /// The official `MinecraftServer.getStopwatches()`: the server-wide `/stopwatch`
+    /// table, saved to `data/minecraft/stopwatches.dat`.
+    pub(crate) stopwatches: crate::command::stopwatch::Stopwatches,
     /// `/random` 和 `/loot` 的按名随机序列（官方 `ServerLevel.getRandomSequences()`，全世界
     /// 一份）。按世界种子建，不存档。岛的实施计划 3.3「岛的随机源」第 2 条：放在主控上，
     /// 用它的命令归全局类，所以多岛时同名序列也只有一条。
@@ -405,6 +411,7 @@ impl Default for Global {
             save_requests: Vec::new(),
             save_auto: true,
             command_storage: crate::command::data_source::CommandStorage::default(),
+            stopwatches: crate::command::stopwatch::Stopwatches::default(),
             packs: crate::datapack::PackState::default(),
             functions_on_islands: false,
             due_sequence: 0,
@@ -586,6 +593,7 @@ impl Global {
             difficulty_locked: self.state.difficulty_locked,
             spawn: self.state.spawn,
             command_storage: self.command_storage.clone(),
+            stopwatches: self.stopwatches.clone(),
             default_game_mode: self.state.default_game_mode,
             seed: self.state.seed,
             world_gen: self.world_gen.clone(),
@@ -1023,6 +1031,11 @@ pub(crate) struct GlobalView {
     pub(crate) spawn: RespawnData,
     /// 官方 `CommandStorage` 的只读快照；权威副本在 `Global`。
     pub(crate) command_storage: crate::command::data_source::CommandStorage,
+    /// 秒表表的只读快照（`execute if stopwatch` 在岛上读）；权威副本在 `Global`。
+    ///
+    /// A read-only copy of the stopwatches (`execute if stopwatch` reads it on the
+    /// island); the authoritative copy lives in `Global`.
+    pub(crate) stopwatches: crate::command::stopwatch::Stopwatches,
     pub(crate) default_game_mode: GameMode,
     /// 世界种子。哈希要算 SHA-256，只在进服时用到，所以发布时不算。
     pub(crate) seed: i64,

@@ -629,6 +629,17 @@ pub fn parse_entity(
     Ok(Value::Entity(Box::new(selector)))
 }
 
+/// 官方 `RangeArgument.Floats.parse` → `MinMaxBounds.Doubles.fromReader`：数字按
+/// `Double.parseDouble`，坏数字报 `parsing.double.invalid`，上下界颠倒报
+/// `argument.range.swapped`。
+///
+/// The official `RangeArgument.Floats.parse`, i.e. `MinMaxBounds.Doubles.fromReader`:
+/// numbers follow `Double.parseDouble`, a bad number is `parsing.double.invalid` and
+/// swapped bounds are `argument.range.swapped`.
+pub fn parse_double_range(reader: &mut StringReader) -> Result<Value, ParseError> {
+    parse_bounds(reader, parse_double, "parsing.double.invalid", true).map(Value::DoubleBounds)
+}
+
 fn read_bounds_number(reader: &mut StringReader) -> String {
     let start = reader.cursor();
     while reader.can_read() && is_allowed_bounds_char(reader) {

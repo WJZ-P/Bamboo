@@ -535,7 +535,13 @@ impl Player {
 
     /// 眼睛离脚底多高。
     pub(crate) fn eye_height(&self) -> f64 {
-        if self.motion.is_fall_flying_pose() {
+        // 官方 `Avatar.POSES`：睡觉是 `fixed(0.2, 0.2).withEyeHeight(0.2)`；滑翔、游泳的
+        // 身体高度都是 0.6，眼高 0.4。
+        // Official `Avatar.POSES`: sleeping is `fixed(0.2, 0.2).withEyeHeight(0.2)`;
+        // gliding and swimming both have a 0.6 body and a 0.4 eye height.
+        if self.sleep.is_some() {
+            f64::from(0.2_f32)
+        } else if self.motion.is_fall_flying_pose() {
             f64::from(0.4_f32)
         } else if self.sync.is_crouching() {
             CROUCHING_EYE_HEIGHT

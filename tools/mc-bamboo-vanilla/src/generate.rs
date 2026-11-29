@@ -4281,6 +4281,11 @@ fn entity_types_file(data: &VersionData) -> String {
     let _ = writeln!(out, "    pub width: f32,");
     let _ = writeln!(out, "    /// `EntityDimensions.height`。");
     let _ = writeln!(out, "    pub height: f32,");
+    let _ = writeln!(
+        out,
+        "    /// `EntityDimensions.eyeHeight`（`EntityType.Builder.eyeHeight`，缺省 `height * 0.85`）。"
+    );
+    let _ = writeln!(out, "    pub eye_height: f32,");
     let _ = writeln!(out, "}}\n");
     let _ = writeln!(
         out,
@@ -4290,13 +4295,14 @@ fn entity_types_file(data: &VersionData) -> String {
     for type_ in &data.entity_types {
         let _ = writeln!(
             out,
-            "    EntityTypeFacts {{ name: {:?}, client_tracking_range: {}, update_interval: {}, track_deltas: {}, width: {}, height: {} }},",
+            "    EntityTypeFacts {{ name: {:?}, client_tracking_range: {}, update_interval: {}, track_deltas: {}, width: {}, height: {}, eye_height: {} }},",
             type_.name,
             type_.client_tracking_range,
             type_.update_interval,
             type_.track_deltas,
             float_literal(type_.width),
             float_literal(type_.height),
+            float_literal(type_.eye_height),
         );
     }
     let _ = writeln!(out, "];\n");

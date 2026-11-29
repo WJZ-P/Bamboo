@@ -90,6 +90,41 @@ fn pick(axis: Axis, values: (i32, i32, i32)) -> i32 {
     }
 }
 
+/// 官方 `Entity.getOnPos(offset)`：有撑着的方块时用它的 X/Z（偏移不超过 `1e-5` 时就是它），
+/// 篱笆（偏移不超过 0.5 时）、墙、栅栏门算自己的位置；没有时取脚下 `offset` 格。
+/// 玩家没有存 `mainSupportingBlockPos`，命令谓词按同一条规则现算。
+///
+/// Vanilla `Entity.getOnPos(offset)`: with a supporting block use its X/Z (the block
+/// itself for offsets up to `1e-5`); fences (offsets up to 0.5), walls and fence gates
+/// count as their own position; otherwise the cell `offset` below the feet. Players do
+/// not store `mainSupportingBlockPos`, so command predicates compute it with this rule.
+pub fn on_pos(
+    position: Vec3,
+    supporting: Option<BlockPos>,
+    offset: f32,
+    block_at: impl FnOnce(BlockPos) -> BlockState,
+) -> BlockPos {
+    if let Some(main) = supporting {
+        if java_not_gt(offset, 1.0e-5_f32) {
+            return main;
+        }
+        let below = block_at(main);
+        let drops_down = (java_not_le(offset, 0.5_f32) || !below.is_tagged(block_tags::FENCES))
+            && !below.is_tagged(block_tags::WALLS)
+            && !below.is_a(BlockAncestor::FenceGateBlock);
+        return if drops_down {
+            BlockPos::new(main.x, mth::floor(position.y - f64::from(offset)), main.z)
+        } else {
+            main
+        };
+    }
+    BlockPos::new(
+        mth::floor(position.x),
+        mth::floor(position.y - f64::from(offset)),
+        mth::floor(position.z),
+    )
+}
+
 impl Entity {
     /// `makeBoundingBox(position)`：实体在某个位置的碰撞盒。
     pub fn make_bounding_box_at(&self, position: Vec3) -> Aabb {
@@ -291,29 +326,9 @@ impl Entity {
     ///
     /// 有撑着的方块时优先用它；篱笆、墙、栅栏门在低的偏移下也算自己的位置。
     pub(crate) fn on_pos(&self, world: &dyn BlockView, offset: f32) -> BlockPos {
-        if let Some(main) = self.main_supporting_block {
-            if java_not_gt(offset, 1.0e-5_f32) {
-                return main;
-            }
-            let below = world.block_state(main);
-            let drops_down = (java_not_le(offset, 0.5_f32) || !below.is_tagged(block_tags::FENCES))
-                && !below.is_tagged(block_tags::WALLS)
-                && !below.is_a(BlockAncestor::FenceGateBlock);
-            return if drops_down {
-                BlockPos::new(
-                    main.x,
-                    mth::floor(self.position.y - f64::from(offset)),
-                    main.z,
-                )
-            } else {
-                main
-            };
-        }
-        BlockPos::new(
-            mth::floor(self.position.x),
-            mth::floor(self.position.y - f64::from(offset)),
-            mth::floor(self.position.z),
-        )
+        on_pos(self.position, self.main_supporting_block, offset, |pos| {
+            world.block_state(pos)
+        })
     }
 
     /// `getBlockSpeedFactor`：当前方块的速度系数，是 1 时看脚下那一格。
@@ -754,6 +769,30 @@ pub fn no_block_collision(
     >,
 ) -> bool {
     world::collect_block_collisions(bounds, context, blocks).is_empty()
+}
+
+/// `CollisionGetter.findSupportingBlock`，只读方块事实版：给没有 `World` 的只读视图
+/// （命令谓词算玩家的 `getOnPos`）用，挑法和 [`World::find_supporting_block`] 相同。
+///
+/// `CollisionGetter.findSupportingBlock` over read-only block facts, for views without a
+/// `World` (command predicates computing a player's `getOnPos`); the choice is the same
+/// as [`World::find_supporting_block`].
+///
+/// [`World::find_supporting_block`]: crate::World::find_supporting_block
+pub fn find_supporting_block(
+    position: Vec3,
+    bounds: Aabb,
+    context: CollisionContext,
+    blocks: world::CollisionBlocks<
+        impl FnMut(BlockPos) -> BlockState,
+        impl FnMut(BlockPos) -> Option<Vec<Aabb>>,
+        impl FnMut(BlockPos) -> Option<Aabb>,
+    >,
+) -> Option<BlockPos> {
+    world::nearest_supporting(
+        position,
+        world::collect_block_collisions(bounds, context, blocks),
+    )
 }
 
 /// `ServerGamePacketListenerImpl.isEntityCollidingWithAnythingNew` 的方块部分。

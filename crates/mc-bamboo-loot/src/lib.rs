@@ -17,9 +17,11 @@ mod error;
 mod eval_tests;
 mod function;
 mod function_ext;
+mod item_parts;
 mod json;
 mod name_cache;
 mod names;
+mod nbt_json;
 mod number;
 pub mod overlay;
 mod pool;
@@ -48,12 +50,14 @@ pub use entity_parts::{
 };
 pub use error::{LootError, Result};
 pub use function::{LootFunction, mob_spawn_enchantments};
+pub use item_parts::{ComponentSource, ItemSubPredicate, PatchSource};
 pub use names::{
     EnchantmentDef, Registry, biome_id, block_experience_set, block_id, block_name,
     enchantment_def, enchantment_defs_all, enchantment_id, enchantment_name, entity_type_id,
     entity_type_name, has_repair_with_xp, holder_set, instrument_name, item_id, item_name,
     mob_effect_name, potion_name, repair_with_xp_factor, tag_ids,
 };
+pub use nbt_json::{json_to_tag, tag_to_json};
 pub use number::{
     FloatProvider, IntProvider, LevelBasedValue, parse_float_provider, parse_int_provider,
 };
@@ -61,8 +65,9 @@ pub use pool::LootPool;
 pub use predicate::{
     BlockPredicate, ComponentMatchers, DamageSourcePredicate, DistancePredicate, DoubleBounds,
     EnchantmentPredicate, EntityEquipmentPredicate, EntityFlagsPredicate, EntityPredicate,
-    EntityTagPredicate, IntBounds, ItemPredicate, LightPredicate, LocationPredicate,
-    MovementPredicate, PartialComponent, RaiderPredicate, StatePropertiesPredicate,
+    EntityTagPredicate, ExactComponent, IntBounds, ItemPredicate, LightPredicate,
+    LocationPredicate, MovementPredicate, PartialComponent, RaiderPredicate,
+    StatePropertiesPredicate,
 };
 pub use random_sequence::{RandomSequence, RandomSequences};
 pub use stack::{

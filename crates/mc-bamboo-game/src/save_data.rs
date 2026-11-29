@@ -442,6 +442,10 @@ pub(crate) struct StartupData {
     pub(crate) wandering_trader: Option<Tag>,
     /// 每个命名空间一份 `command_storage.dat` 的 `data` 复合标签。
     pub(crate) command_storage: Vec<(String, Tag)>,
+    /// 全局 `data/minecraft/stopwatches.dat` 的 `data` 复合标签。
+    ///
+    /// The `data` compound of the global `data/minecraft/stopwatches.dat`.
+    pub(crate) stopwatches: Option<Tag>,
     /// 全局 `data/minecraft/scheduled_events.dat` 的 `data` 复合标签（`/schedule` 的队列）。
     ///
     /// The `data` compound of the global `data/minecraft/scheduled_events.dat` (the
@@ -481,6 +485,14 @@ impl StartupData {
         }
         for (namespace, tag) in &self.command_storage {
             global.command_storage.load_namespace(namespace, tag);
+        }
+        if let Some(tag) = &self.stopwatches {
+            // 官方 `Stopwatches.unpack`：读回的每只秒表从此刻重新起算。
+            // The official `Stopwatches.unpack`: each loaded stopwatch restarts now.
+            global.stopwatches = crate::command::stopwatch::Stopwatches::from_tag(
+                tag,
+                crate::command::stopwatch::current_time(),
+            );
         }
         if let Some(tag) = &self.scheduled_events {
             global.packs.schedule = crate::datapack::schedule::TimerQueue::from_tag(tag);

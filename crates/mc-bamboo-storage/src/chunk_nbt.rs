@@ -537,6 +537,23 @@ fn find_color(name: &str) -> mc_bamboo_core::sign::DyeColor {
         .unwrap_or(mc_bamboo_core::sign::DyeColor::Black)
 }
 
+/// 一条告示牌方块实体条目里的文字：读盘和 `/data block` 的写回共用。
+///
+/// The text of one sign block entity entry, shared by disk loads and `/data block` writes.
+pub fn decode_sign_content(tag: &Tag) -> SignContent {
+    let mut content = SignContent::BLANK;
+    if let Some(front) = field(tag, "front_text") {
+        content.front = parse_sign_text(front);
+    }
+    if let Some(back) = field(tag, "back_text") {
+        content.back = parse_sign_text(back);
+    }
+    if let Some(Tag::Byte(waxed)) = field(tag, "is_waxed") {
+        content.waxed = *waxed != 0;
+    }
+    content
+}
+
 fn parse_sign_text(tag: &Tag) -> mc_bamboo_core::sign::SignText {
     let mut text = mc_bamboo_core::sign::SignText::EMPTY;
     if let Some(Tag::List(lines)) = field(tag, "messages") {
@@ -1053,16 +1070,7 @@ pub fn decode(root: &Tag) -> Result<DecodedChunk, ChunkNbtError> {
         if !is_sign {
             continue;
         }
-        let mut content = SignContent::BLANK;
-        if let Some(front) = field(tag, "front_text") {
-            content.front = parse_sign_text(front);
-        }
-        if let Some(back) = field(tag, "back_text") {
-            content.back = parse_sign_text(back);
-        }
-        if let Some(Tag::Byte(waxed)) = field(tag, "is_waxed") {
-            content.waxed = *waxed != 0;
-        }
+        let content = decode_sign_content(tag);
         // 空白告示牌在 Chunk 里没有条目：官方也是按状态临时建一个空的方块实体。
         if content == SignContent::BLANK {
             continue;

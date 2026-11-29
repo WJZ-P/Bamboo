@@ -82,7 +82,10 @@ Context {
   `mc-bamboo-loot::LootCondition`，上下文是官方的 `COMMAND` 参数集（`ORIGIN` = 来源位置，
   `THIS_ENTITY` = 来源实体），随机源是岛的世界随机源。按名字引用在解析期报
   `argument.resource_or_id.no_such_element`（没有数据包谓词）。
-- `if/unless function`、`stopwatch`：Bamboo 没有函数和秒表，照官方「不存在」的错误报。
+- `if/unless function`：Bamboo 没有函数，照官方「不存在」的错误报。
+- `if/unless stopwatch`：按官方 `ExecuteCommand.checkStopwatch` 读岛上全局快照里的秒表
+  （`command/stopwatch.rs`），不存在报 `commands.stopwatch.does_not_exist`，否则按真实时间算秒数，
+  过 `MinMaxBounds.Doubles.matches`。
 - `if/unless biome`：`getLoadedBlockPos` 现在还查水平 ±3000 万边界（官方 `isInWorldBounds`），
   群系走 `BiomeManager.getBiome` 的八角插值模糊取样（读选中的 quart 角），不再直接读当前格的 quart。
 - `if/unless items|slots`：照官方 `SlotRanges` / `SlotSource` 实现。范围名查生成器从官方导出的
@@ -103,13 +106,23 @@ Context {
   `commands.execute.conditional.pass` / `pass_count`，或 `conditional.fail` / `fail_count`。
 - 条件失败时官方发 `command.execute.conditions.not_met*` 反馈；Bamboo 同样按
   分支数发，且不执行链尾命令。
-- `store result|success`：`result` 是链尾命令的返回值，`success` 是
-  「成功执行的分支数」（官方 `CommandResultCallback`）。Bamboo 的动作返回
-  `Result<(), CommandFail>`，所以 `success` = 成功的分支数，`result` 先固定为
-  该次数（官方很多命令的返回值就是成功次数）。`store score` 在链尾命令**全部
-  分支跑完**以后一次性写回目标分数；`store bossbar` 写 value/max；
-  `store block|entity|storage` 按 `NbtPath::get_mut` 把 `int` 结果写进路径，
-  和 `/data` 复用同一套数据源。
+- `store result|success`：照官方 `storeValue` / `storeData` 的 `withCallback`。走到 `store` 那一层时
+  按当时每个分支的上下文把目标解出来（`score` 的持有者含选择器和 `*`、目标计分项要存在；
+  `bossbar` 要存在；`block|entity|storage` 的访问器、路径、类型和倍数），挂到这个分支上，
+  之后分叉出去的分支都继承它。每个分支跑完链尾命令各回调一次（官方
+  `ContextChain.runExecutable`）：成功是 `(true, 返回值)`，抛错是 `(false, 0)`，所以
+  分叉前的 `store` 是最后一个分支写入赢、失败分支写 0，分叉后的 `store` 每个分支写自己的目标。
+  返回值由命令经 `feedback::set_result` 给出（`/trigger`、`/stopwatch query`、`/data get`），
+  没给时按 1；链尾条件通过时返回个数（数个数的 `if`、`if blocks`）或 1。
+  数据目标按 `(int|short|byte|long|float)(v * scale)` 或 `double` 构造数值标签，写不进去时照官方吞掉。
+  同一分支上多层 `store` 外层先回调。
+- `run execute ...`：官方 `run` 重定向回命令树根，内层和外层是同一条链。Bamboo 从外层分支（上下文、
+  已挂的 `store`、是否已分叉）接着跑内层链，所以内层每个分支各回调一次外层的 `store`，内层一个分支
+  都没有就不回调（`BuildContexts.execute` 的空来源），不再把整条内层命令当一次、存 1。
+- 排队端口（`GlobalPort::Queued`，数据包 `#tick` 在岛上跑 `/execute` 时用）：每个分支的回调照常调用；写到本岛方块 / 实体上的
+  当场真写，写到计分板、Boss 栏、命令存储的先写进岛自己的快照（同一刻后面的命令读得到），再把「链、`store`
+  那一步、这个分支的 `(success, result)`」作为 `GlobalEffect::Store` 交给主控；主控以 `store` 那一层的来源重新解
+  目标、在权威副本上写（`apply_queued_store`），按 `keeps_global` 只留一份。岛上看不到 Boss 栏，存不存在由主控查。
 - `run` 的结果回传：链尾每个分支的动作照常发自己的成功/失败反馈，
   执行器把它折算成 `(result, success)` 交给最近一层 `store`；没有 `store` 时丢弃。
   链上没有 `run` 时整条命令不执行（`command.unknown.command`）。
@@ -125,7 +138,7 @@ Context {
 ## 6. 对拍
 
 `tools/mc-bamboo-vanilla execute-oracle` 用官方 `Commands.performCommand`
-在假世界里跑 185 条命令（`/execute`、`/data`、`/effect`）；假世界补全了 `ServerLevel` 的实体 getter、
+在假世界里跑 189 条命令（`/execute`、`/data`、`/effect`、`/trigger`、`if predicate` 乘客题）；假世界补全了 `ServerLevel` 的实体 getter、
 `ChunkMap` 和真正的牛实体，所以 `as @e[type=cow]`、`at @e`、`if entity @e[...]`
 真的会选出牛并分叉；`execute summon` / `location_check.structures` 需要的实体管理器和
 `structureManager()` 也在假世界里补了桩。记录：
@@ -142,7 +155,7 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
 
 - 只有主世界，`in` 其它维度明确失败。
 - 游戏没有玩家最近攻击者、掉落物抛出者、船拴绳等关系数据；`on` 不会加载命令上下文以外的实体。
-  部分非生物眼高仍是实体模型的近似。未建模实体不能召唤，部分非生物仍从存档模型构造。
+  非生物实体的眼高读生成器导出的 `EntityDimensions.eyeHeight`（官方 `EntityType.Builder.eyeHeight`）。未建模实体不能召唤，部分非生物仍从存档模型构造。
 - 具名 `SlotSource`、内联过滤/变换/嵌套容器/其他上下文来源未接；物品参数只支持通配符、物品和标签。
   容器访问仍缺熔炉/酿造台等独立菜单状态，及部分实体专有槽位；容器载具槽位读取暂不触发战利品解包。
 - 结构标签（`#minecraft:...`）没从官方导出，`location_check.structures` 遇到标签报不支持；
@@ -157,3 +170,14 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
 - 常见的方块实体类型（箱子、木桶、告示牌、讲台、熔炉类、漏斗、发射器、投掷器等）
   已接游戏层运行时表和 `archive::create_block_entity` 工厂；未建模的存档键仍报
   `command.failed`，不静默丢掉。完整清单见 `docs/data-block-entities.md`。
+- 文本组件 `nbt` 已按官方 `NbtContents` 接上 `block` / `entity` / `storage` 三种数据源、
+  `NbtPath` 求值和 `interpret` / `plain` / `separator`（`command/nbt_visitor.rs` 是
+  `TextComponentTagVisitor("")` 的等价实现）。`entity` 来源指向玩家时读玩家存档的根标签
+  （去掉 `DataVersion`、补上 `SelectedItem`，没有 `RootVehicle`）。已知差异：复合标签键序按 Bamboo 插入顺序，官方 `CompoundTag`
+  是 HashMap 哈希序，多键复合标签的显示顺序可能不同。
+- 实体谓词按官方 `PREDICATE_TYPE_ORDER` 排，同档内按 JSON 键序（内联 SNBT 按书写顺序，
+  官方是 `CompoundTag` 的哈希序），只影响「先判假还是先报不支持」；乘客谓词已遍历
+  `Entity.getPassengers()` 全部乘客；玩家 NBT 已给，掉落路径的玩家视角和命令共用。
+  来源玩家的 `looking_at` 按官方实体射线 + `hasLineOfSight` 算（`command/looking_at.rs`）。
+  `on_pos` / `movement_affected_by_pos` / `is_in_water`、掉落路径上的 `looking_at` 和
+  非玩家实体的 NBT 仍未给。

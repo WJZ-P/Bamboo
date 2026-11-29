@@ -1,46 +1,41 @@
 # `/data` 方块实体支持范围
 
-`/data merge block ...` / `/data modify block ...` 回写时按 NBT 键的拥有者分派。
-下表按 26.3 的方块实体注册名列出常见类型；「能改」表示**该类型运行时表拥有的键**
-可以读、合并、修改、删除并写回运行时状态，下一次存档/发包看到的就是新值。
-「会报错」表示整条标签里有当前实现不回写的键，命令报 `command.failed`（或没有方块实体时报 `commands.data.block.invalid`），
-不会静默丢数据。
+`/data get|merge|modify|remove block`、`execute store ... block`、`execute if data block`
+和文本组件 `nbt` 的 `block` 来源都走区块存档的单格编解码
+（`crates/mc-bamboo-game/src/region/block_entity_cell.rs`）：
 
-> 「拥有者」是关键：同一种方块（例如箱子）的 `Items` 在游戏层的容器表里，
-> `CustomName` 在方块实体从物品带来的组件表里，`id`/`x`/`y`/`z` 是位置元数据。
-> `/data get block` 把这些表按官方 `saveWithoutMetadata` 的形状拼起来读出来；
-> 活方块实体的 `saveAdditional` 键直接走 `archive::write_block_entity_additional`。
+- **读**：和整柱存盘同一个 `chunk_content::encode_block_entity`，再和这一格原样保留的
+  读盘条目合并，结果就是存盘会写的那一条去掉 `keepPacked`，对应官方
+  `BlockDataAccessor.getData` = `saveWithFullMetadata`（`saveAdditional` + `components` + `id`/`x`/`y`/`z`）。
+- **写**：官方 `setData` 是 `loadWithComponents` → `setChanged` → `sendBlockUpdated`。
+  Bamboo 把整条标签（`id`/`x`/`y`/`z` 按这一格的真实值重写）交给读盘同一个
+  `chunk_content::decode_block_entity`，用解码结果换掉这一格的活方块实体、游戏层四张表
+  （容器、组件补丁、命令方块、讲台）、红石记忆和告示牌文字；再刷新发给客户端的 update tag、
+  记方块变化（广播 `block_update` + `block_entity_data`）、给区块记存档脏标记。
+- **未知键**：写回后整条新标签（去掉 `keepPacked`）成为这一格原样保留的条目，存盘和下一次读
+  按 D9 合并：建模的键由运行时状态覆盖，其余键原样带着。不能按「编解码认不认识」筛键：
+  编解码没建模的官方键（可疑沙子 `item` / `LootTable` 之类）只靠原样保留落盘，筛掉就是丢数据。容器内容（含潜影盒 / 唱片机 / 陶罐）和方块实体名字由存盘编码器从运行时表写，
+  写回只是把解出的条目换进去；没解出容器条目就去掉这一格的条目（存盘当空容器写）。
 
-## 能改（常见容器 / 机器 / 展示类）
+因此每种 Bamboo 存档建模的方块实体类型（容器、熔炉类、酿造台、营火、活塞、蜂巢、刷怪笼、
+试炼刷怪笼、宝库、幽匿、信标、潮涌核心、告示牌、讲台、命令方块、旗帜、头颅、陶罐、
+结构方块、拼图方块、末地折跃门、唱片机、潜影盒、书架、合成器等）都能读写，键集合和存盘一致。
 
-| 方块实体类型 | 可回写的键 | 拥有者 / 回写路径 |
+## 已知差异
+
+| 情形 | Bamboo | 官方 |
 |---|---|---|
-| `minecraft:chest`、`trapped_chest`、`barrel` | `Items`、`LootTable`、`LootTableSeed`、`CustomName` | 容器表 / `block_items` 组件补丁 |
-| `minecraft:hopper`、`dispenser`、`dropper` | 同上，另加 `TransferCooldown` | 容器表 / `archive::create_block_entity` |
-| `minecraft:chiseled_bookshelf`、`crafter`、`shelf` | `Items`、`CustomName` | 容器表 / 组件补丁 |
-| `minecraft:jukebox`、`decorated_pot`、`shulker_box`、`ender_chest` | `Items`（`Slot` 列表）、`CustomName`；`jukebox` 另有 `RecordItem` 形式的存档键 | 容器表 / `block_items` 组件补丁 |
-| `minecraft:furnace`、`blast_furnace`、`smoker` | `Items`、`RecipesUsed`、`cooking_time_spent`、`cooking_total_time`、`lit_time_remaining`、`lit_total_time`、`speed_multiplier`、`CustomName` | 活方块实体：`archive::create_block_entity` → `BlockEntities::insert` |
-| `minecraft:brewing_stand` | `Items`、`BrewTime`、`total_brew_time`、`Fuel`、`total_fuel`、`speed_multiplier`、`CustomName` | 同上 |
-| `minecraft:campfire`、`soul_campfire` | `Items`、`CookingTimes`、`CookingTotalTimes` | 同上 |
-| `minecraft:piston`（移动中的） | `blockState`、`facing`、`extending`、`source`、`progress` | 同上 |
-| `minecraft:sign`、`hanging_sign` | `front_text`、`back_text`、`is_waxed`、`CustomName` | `ChunkStore::set_sign` / 组件补丁 |
-| `minecraft:lectern` | `Book`、`Page` | `lectern::Tables::books` |
-| `minecraft:command_block` | `Command`、`SuccessCount`、`CustomName` | `command_blocks` 表 / 组件补丁 |
-| `minecraft:vault`、`sculk_sensor`、`calibrated_sculk_sensor`、`sculk_shrieker` | 存档态字段 | `archive::create_block_entity`（`PassiveBlockEntity`） |
-
-## 会报错
-
-| 情形 | 表现 |
-|---|---|
-| 目标格没有方块实体（普通石头、空气等） | `commands.data.block.invalid` |
-| 标签里带 `lock`、`components`、`RecordItem` / `item` 等未建模的组件 / 内容键 | `command.failed`；Bamboo 用 `ComponentPatch` 和 `Items` 列表管单项，不接受整块替换，也不静默丢键 |
-| 标签里带未知键 | `command.failed`，不静默忽略 |
-| `/data remove block` 删掉 `id` / `x` / `y` / `z` | 这些键按官方是元数据，跳过；删其它键按上表分派 |
+| `loadAdditional` 里用 `ifPresent` 的键被 `/data remove`（`potent_sulfur` 的 `countdown`、`test_instance_block` 的 `data`、唱片机 `ticks_since_song_started`） | 按读盘从新实体解码，回到构造器默认值 | 保留当前值 |
+| `components` 键 | 原样保留，不按 `DataComponentMap.CODEC` 校验 | 解不开时整份变空 |
+| 官方 `loadAdditional` 不读的键（`{bamboo_unknown:1b}`） | 按 D9 留在 `/data get` 和存档里 | 丢掉，命令照样成功 |
+| 命令方块写回 | 只发方块更新（Bamboo 命令方块没有 update tag） | 另发 `saveCustomOnly` 的 `block_entity_data` |
+| 写回的比较器更新 | 没有调 `updateNeighbourForOutputSignal` | `setChanged` 会通知比较器 |
+| 值的类型不对、Bamboo 读盘工厂整条报错（`RecipesUsed` 的值不是数字、活塞 `blockState` 解不开等） | 命令报 `command.failed`，这一格不动（否则活方块实体连物品一起消失） | 多数只丢那一项，命令成功 |
 
 ## 测试覆盖
 
-`crates/mc-bamboo-game/src/command/data.rs` 的 `block_entity_tests` 覆盖箱子 / 木桶 /
-漏斗 / 发射器 / 投掷器的 `Items`、告示牌文字、讲台的书与页、熔炉 / 高炉 / 烟熏炉的
-存档工厂回写；`/data` 的 `tests` 覆盖实体存档 codec、storage 读写、玩家报错和不支持分支。
-`tools/mc-bamboo-vanilla storage java` 的 `command-storage` 题用官方 `CommandStorage` 读回
-Bamboo 写出的 `contents`，逐项比较 NBT。
+`crates/mc-bamboo-game/src/command/data/block_codec_tests.rs`：`get` 的形状（有 `components`、
+没有 `keepPacked`）、`lock` / `components` 写回、未知键按 D9 保留且命令成功、只在有值时才写的键（潜影盒 `Items`、折跃门 `exit_portal`）和只靠原样保留落盘的官方键（可疑沙子 `item`、熔炉 `CustomName`、唱片机 `RecordItem`）写进去不丢、`remove Items` 按读盘清空、
+只保留存档态的拼图方块往返、旗帜图案进 update tag 并广播、写回记存档脏标记、带名字的旗帜经 `/data merge` 名字不丢、读盘后被拿空的箱子经 `/data merge` 旧物品不回来。
+`data.rs` 的 `block_entity_tests` 覆盖箱子 / 木桶 / 漏斗 / 发射器 / 投掷器的 `Items`、告示牌文字、
+讲台的书与页、熔炉类的存档工厂回写。

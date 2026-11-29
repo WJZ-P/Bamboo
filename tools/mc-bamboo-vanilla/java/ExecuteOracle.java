@@ -124,6 +124,34 @@ public final class ExecuteOracle {
         // store 写回次数与值
         "execute store result score #total result run setblock 4 -60 6 stone",
         "execute store success score #total result run setblock 4 -60 6 stone",
+        // `/trigger` 的真实返回值给 `execute store result`（不是隐含的 1）
+        "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store result score #total result run trigger t add 5",
+        "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store result score #total result run trigger t set -7",
+        "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store result score #total result run trigger t",
+        // `store` 在分叉前后的回调次数、失败分支写 0、数据类型和倍数、`/data get` 的返回值
+        // `store` callbacks before and after a fork, 0 from failing branches, data type and scale, `/data get` results
+        "execute store success score #total result as @e[type=cow] run setblock 4 -60 6 stone",
+        "execute store result score #total result as @e[type=cow] run setblock 4 -60 6 stone",
+        "execute as @e[type=cow] store success score @s result run setblock 4 -60 6 stone ;; execute as @e[type=cow,scores={result=0}] run scoreboard players add #total result 1",
+        "execute as @e[type=cow] at @s store result score @s result run setblock ~ ~ ~ stone ;; execute as @e[type=cow,scores={result=1}] run scoreboard players add #total result 1",
+        "execute store success score #total result store result score @s result as @e[type=cow] run setblock 4 -60 6 stone",
+        // `run execute` 接着同一条链：内层每个分支回调外层 `store`，零个分支不回调
+        // `run execute` continues the chain: each inner branch calls the outer `store`, none means no call
+        "execute store success score #total result run execute as @e[type=cow] run setblock 4 -60 6 stone",
+        "execute store result score #total result run execute as @e[type=zombie] run setblock 4 -60 6 stone",
+        "execute store result score #total result run execute if entity @e[type=cow]",
+        "execute as @e[type=cow] store success score @s result run execute at @s run setblock ~ ~ ~ stone ;; execute as @e[type=cow,scores={result=1}] run scoreboard players add #total result 1",
+        "execute store success score #total result unless entity @e[type=cow] run setblock 4 -60 6 stone",
+        "execute store result storage minecraft:t v double 0.5 run setblock 4 -60 6 stone ;; execute store result score #total result run data get storage minecraft:t v 10",
+        "execute store result storage minecraft:t v byte 300 run setblock 4 -60 6 stone ;; execute store result score #total result run data get storage minecraft:t v",
+        "data merge storage minecraft:t {s:\"ab\",l:[1,2,3]} ;; execute store result score #total result run data get storage minecraft:t l",
+        "data merge storage minecraft:t {s:\"ab\",l:[1,2,3]} ;; execute store result score #total result run data get storage minecraft:t s",
+        "execute store result score #total nope run setblock 4 -60 6 stone",
+        "execute store result score #total result if entity @e[type=cow]",
+        "execute store success score #total result unless entity @e[type=cow]",
+        "execute store result score #total result if blocks 2 -60 2 3 -60 3 8 -60 8 all",
+        // 乘客谓词：假世界里没有乘客，两边都判假、都不放下石头
+        "execute as @e[type=cow] at @s if predicate {type:\"entity_properties\",entity:\"this\",predicate:{passenger:{entity_type:\"minecraft:pig\"}}} run setblock ~ ~ ~ stone",
         "execute as @e[type=cow] at @s store success score #total result run setblock ~ ~ ~ stone",
         "execute as @e[type=cow] at @s store result score #total result run setblock ~ ~ ~ stone",
         // 条件失败时的返回值
@@ -185,6 +213,19 @@ public final class ExecuteOracle {
         "execute if stopwatch minecraft:nope 0.. run setblock 4 -60 6 stone",
         "execute if dimension minecraft:nope",
         "execute if stopwatch minecraft:nope 0..",
+        // `/stopwatch` 和真实秒表上的 `if stopwatch`（不比读数，只比范围两端）
+        // `/stopwatch` and `if stopwatch` on a real stopwatch (ranges only, no readings)
+        "stopwatch create minecraft:w ;; execute if stopwatch minecraft:w 0.. run setblock 4 -60 6 stone",
+        "stopwatch create w ;; execute if stopwatch w ..-1 run setblock 4 -60 6 stone",
+        "stopwatch create w ;; execute unless stopwatch w ..-0.5 run setblock 4 -60 6 stone",
+        "stopwatch create w ;; execute if stopwatch w 0..1000",
+        "stopwatch create w ;; execute if stopwatch w 5..1",
+        "stopwatch create w ;; stopwatch create minecraft:w",
+        "stopwatch create w ;; stopwatch remove w ;; execute if stopwatch w 0..",
+        "stopwatch create w ;; execute store result score #total result run stopwatch restart w",
+        "stopwatch restart nope",
+        "stopwatch remove nope",
+        "stopwatch query nope 2",
         "execute as @e[type=cow] run setblock 4 -60 6 stone",
         "execute as @e[type=cow] if dimension minecraft:nope run setblock 4 -60 6 stone",
         "execute as @e[type=cow] unless entity @s",
@@ -860,6 +901,7 @@ public final class ExecuteOracle {
             var saved = UNSAFE.allocateInstance(net.minecraft.world.level.storage.SavedDataStorage.class);
             set(net.minecraft.world.level.storage.SavedDataStorage.class, saved, "cache",
                     new java.util.HashMap<>());
+            official.server.stopwatches = FakeServer.emptyStopwatches();
             official.server.commandStorage =
                     new net.minecraft.world.level.storage.CommandStorage(
                             (net.minecraft.world.level.storage.SavedDataStorage) saved);
@@ -1057,6 +1099,7 @@ public final class ExecuteOracle {
         ServerScoreboard sharedScoreboard;
         ServerLevel currentLevel;
         net.minecraft.world.level.storage.CommandStorage commandStorage;
+        net.minecraft.world.Stopwatches stopwatches;
         net.minecraft.world.level.storage.WorldData worldData;
 
         private FakeServer() {
@@ -1114,9 +1157,13 @@ public final class ExecuteOracle {
             return dimension == Level.OVERWORLD ? currentLevel : null;
         }
 
-        /** 一张空的秒表表：`if stopwatch` 查不到就报不存在。 */
+        /** 每题一张新的空秒表表，`/stopwatch` 和 `if stopwatch` 共用。One fresh table per case. */
         @Override
         public net.minecraft.world.Stopwatches getStopwatches() {
+            return stopwatches;
+        }
+
+        static net.minecraft.world.Stopwatches emptyStopwatches() {
             try {
                 var constructor = net.minecraft.world.Stopwatches.class.getDeclaredConstructor();
                 constructor.setAccessible(true);
