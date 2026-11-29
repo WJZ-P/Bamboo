@@ -138,7 +138,14 @@ impl World {
                     }
                 };
                 if !done {
-                    break;
+                    // 推迟的拆分只挡它卷进去的两个岛，和上面「还不能做」一样；后面和这两个
+                    // 岛无关的拆合照做，它们卷进去的岛不用陪着一直扣信。
+                    // A postponed split only blocks the two islands it names, as
+                    // "not ready" above does; later changes not involving them
+                    // go ahead, so their islands' mail is not held meanwhile.
+                    blocked.extend(ids);
+                    index += 1;
+                    continue;
                 }
                 let (_, waited) = self.master.host.take_topology(index).expect("刚看过");
                 let profiler = self.profiler();
