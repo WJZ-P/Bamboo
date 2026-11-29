@@ -12,6 +12,8 @@ use mc_bamboo_protocol::{
 use super::*;
 use crate::world::tests::{Client, Frame, Harness};
 
+mod survival_pick;
+
 /// 够得着的地面，上面一格没有玩家。
 const GROUND: BlockPos = BlockPos::new(11, -61, 8);
 const ABOVE: BlockPos = BlockPos::new(11, -60, 8);
@@ -430,6 +432,32 @@ fn swapping_hands_sends_both_slots_with_growing_state_ids() {
             set_slot_frame(&[0x00, 0x02, 0x00, 0x2d, 0x01, 0x01, 0x00, 0x00]),
         ]
     );
+}
+
+/// 官方 `handlePlayerAction` 的 `SWAP_ITEM_WITH_OFFHAND` 先查 `!isSpectator()`。
+///
+/// Official `handlePlayerAction` checks `!isSpectator()` for `SWAP_ITEM_WITH_OFFHAND`.
+#[test]
+fn a_spectator_cannot_swap_hands() {
+    let (mut server, client) = settled();
+    fill(
+        &mut server,
+        &client,
+        &[(36, ItemStack::new(items::STONE, 1))],
+    );
+    server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .expect("玩家在")
+        .game_mode = mc_bamboo_protocol::packet::play::GameMode::Spectator;
+
+    action(&server, &client, PlayerActionKind::SwapItemWithOffhand);
+    server.tick();
+
+    let inventory = inventory(&server, &client);
+    assert_eq!(inventory.slots[36], ItemStack::new(items::STONE, 1));
+    assert!(inventory.slots[45].is_empty());
 }
 
 #[test]

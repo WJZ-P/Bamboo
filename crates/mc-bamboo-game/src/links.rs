@@ -25,7 +25,11 @@ pub(crate) const PACKET_ERROR: &str = "disconnect.packetError";
 pub(crate) fn encode_frames<P: ClientboundPacket>(packet: &P) -> Vec<u8> {
     let mut frames = Vec::new();
     if let Err(error) = append_frame(&mut frames, packet) {
-        warn!(%error, "dropping a packet that cannot be encoded");
+        warn!(
+            %error,
+            packet = std::any::type_name::<P>(),
+            "dropping a packet that cannot be encoded"
+        );
     }
     frames
 }
@@ -483,7 +487,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use mc_bamboo_protocol::{
-        frame::MAX_FRAME_LEN,
+        frame::MAX_PACKET_LEN,
         packet::play::{ChunkBatchFinished, KeepAlive, LevelChunkWithLight},
     };
 
@@ -542,7 +546,7 @@ mod tests {
         const ID: i32 = 1;
 
         fn write_body(&self, out: &mut Vec<u8>) {
-            out.resize(out.len() + MAX_FRAME_LEN + 1, 0);
+            out.resize(out.len() + MAX_PACKET_LEN + 1, 0);
         }
     }
 

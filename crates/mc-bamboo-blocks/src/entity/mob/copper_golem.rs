@@ -512,14 +512,12 @@ fn update_weathering(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> Wea
     }
     if was_oxidized {
         // `canTurnToStatue`：脚下方块是空气且 `level.random.nextFloat() <= 0.0058`。
+        // `&&` 短路：不是空气时不取随机数。
+        // `canTurnToStatue`: air at the golem's block and `level.random.nextFloat() <=
+        // 0.0058`; `&&` short-circuits, so nothing is drawn off air.
         let pos = me.block_position();
-        let air = blocks.block_state(pos).is_air();
-        let roll = blocks.level_random_float();
-        eprintln!(
-            "DBG2 was_oxidized={} air={} roll={} chance={}",
-            was_oxidized, air, roll, TURN_TO_STATUE_CHANCE
-        );
-        if air && roll <= TURN_TO_STATUE_CHANCE {
+        if blocks.block_state(pos).is_air() && blocks.level_random_float() <= TURN_TO_STATUE_CHANCE
+        {
             let pose = me.random.next_int_bounded(4) as u8;
             let facing = Direction::from_yaw(f64::from(me.y_rot));
             return WeatheringOutcome::Statue { pose, facing };
@@ -607,15 +605,21 @@ pub(crate) fn apply_pick_up(world: &mut crate::world::World, me: &mut Entity, po
             }
         }
     });
-    if !found || taken.is_empty() {
-        return;
-    }
     // `emit` 精确驱动当场落地，但此时 `me.kind` 已被 `living::tick` 借走换成占位；
-    // 生物状态在 `Cx.mob` 上，由行为本体负责设置（见 transport.rs）。这里只补上
-    // 从存档 / 其它命令路径直接调用时的装备写入。
+    // 生物状态在 `Cx.mob` 上，行为本体已经设好（见 transport.rs），这里改不到也不用改。
+    // 并行驱动落地时 `me` 是完整实体，主手是算阶段照快照放的，要换成真正取到的那份；
+    // 另一只先把箱子取空时取到的是空，主手退回空的（取物只在空手时发生）。
+    // The precise driver commits at once while `living::tick` holds the mob state
+    // (`me.kind` is a placeholder) and the behaviour already set the hand on `Cx.mob`
+    // (see transport.rs). In the parallel driver `me` is complete and its hand was
+    // filled from the snapshot: replace it with what was really taken, which is empty
+    // when another golem emptied the chest first (pickup only happens empty-handed).
     if let Some(mob) = me.kind.mob_mut() {
-        mob.equipment.set(EquipmentSlot::MainHand, taken.clone());
-        clear_transport_memories(mob);
+        let took = found && !taken.is_empty();
+        mob.equipment.set(EquipmentSlot::MainHand, taken);
+        if took {
+            clear_transport_memories(mob);
+        }
     }
 }
 
@@ -659,6 +663,15 @@ pub(crate) fn apply_put_down(
         remaining = held.clone();
     });
     if !found {
+        // 箱子在落地前没了（并行驱动里同一刻先落地的爆炸炸掉了它）：什么也没放进去，
+        // 主手拿回算阶段照快照放出去的那份。精确驱动当场落地，走不到这里。
+        // The chest is gone by commit (an explosion committed first this tick in the
+        // parallel driver): nothing went in, so the hand gets back what compute put down
+        // from the snapshot. The precise driver commits at once and never gets here.
+        if let Some(mob) = me.kind.mob_mut() {
+            mob.equipment
+                .set(EquipmentSlot::MainHand, held_stack.clone());
+        }
         return;
     }
     if let Some(mob) = me.kind.mob_mut() {
@@ -1003,6 +1016,35 @@ mod statue_tests {
         assert!(level.get(BlockPos::new(1, 64, 2)).is_air());
     }
 
+    /// `canTurnToStatue` 是 `isAir() && nextFloat() <= 0.0058`：脚下不是空气时短路，
+    /// 不取世界随机数。
+    ///
+    /// `canTurnToStatue` is `isAir() && nextFloat() <= 0.0058`: when the golem's
+    /// block is not air it short-circuits and draws nothing from the level random.
+    #[test]
+    fn statue_roll_skips_the_level_random_off_air() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        ticks.set_time(1000);
+        let pos = BlockPos::new(1, 64, 2);
+        level.set(pos, BlockState(mc_bamboo_data::blocks::WATER));
+        let mut entity = Entity::by_mob_type(MobType::CopperGolem, Vec3::new(1.5, 64.0, 2.5));
+        entity.with_mob(|_, mob| {
+            mob.copper_golem.weather_state = WeatherState::Oxidized;
+            mob.copper_golem.next_weathering_tick = 0;
+        });
+        let mut mob = entity.kind.mob_mut().unwrap().clone();
+        let mut world = World::new(&mut level, &mut ticks);
+        world.random().set_seed(5125);
+        let seed_before = world.random().seed();
+        {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, entity.id);
+            tick_after(&mut entity, &mut mob, &mut ctx);
+        }
+        assert_eq!(world.random().seed(), seed_before);
+        assert!(!entity.removed);
+    }
+
     /// `createStatue` 把铜傀儡的自定义名写进雕像的组件表。
     #[test]
     fn statue_creation_copies_the_custom_name() {
@@ -1074,6 +1116,81 @@ mod transport_tests {
                 .is_empty()
         );
         assert!(level.slots_at(pos).iter().all(ItemStack::is_empty));
+    }
+
+    /// 并行驱动里主手在算阶段已经照快照放上了；落地时另一只先把箱子取空，这只的
+    /// 主手要退回空的，不能凭快照多出一份。
+    ///
+    /// In the parallel driver the main hand was filled from the snapshot during
+    /// compute; when another golem emptied the chest first, this one's hand goes back
+    /// to empty instead of keeping a copy from the snapshot.
+    #[test]
+    fn a_pickup_from_an_emptied_chest_takes_back_the_snapshot_copy() {
+        let pos = BlockPos::new(2, 64, 3);
+        let mut level = TestLevel::new();
+        level.set_container(pos, vec![ItemStack::new(items::STONE, 3)]);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+
+        let mut first = golem(1);
+        let mut second = golem(2);
+        for golem in [&mut first, &mut second] {
+            golem.with_mob(|_, mob| {
+                mob.equipment
+                    .set(EquipmentSlot::MainHand, ItemStack::new(items::STONE, 3));
+            });
+        }
+        ctx::apply(Command::CopperGolemPickUp { pos }, &mut first, &mut world);
+        ctx::apply(Command::CopperGolemPickUp { pos }, &mut second, &mut world);
+
+        let held = |golem: &Entity| {
+            golem
+                .kind
+                .mob()
+                .unwrap()
+                .equipment
+                .get(EquipmentSlot::MainHand)
+                .clone()
+        };
+        assert_eq!(held(&first), ItemStack::new(items::STONE, 3));
+        assert!(held(&second).is_empty());
+    }
+
+    /// 并行驱动里放物时主手在算阶段已经照快照换成了放不下的剩余（这里是空）；落地前
+    /// 箱子没了（比如同一刻先落地的爆炸炸掉了它），东西一件也没放进去，主手要拿回
+    /// 原来那一份，不能凭空消失。
+    ///
+    /// In the parallel driver a put-down already left only the snapshot's leftover (here
+    /// nothing) in the main hand during compute; when the chest is gone by commit (an
+    /// explosion that committed first this tick, say), nothing went in, so the hand must
+    /// get the whole stack back instead of losing it.
+    #[test]
+    fn a_put_down_into_a_vanished_chest_keeps_the_stack() {
+        let pos = BlockPos::new(2, 64, 3);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+
+        let mut golem = golem(1);
+        let stack = ItemStack::new(items::STONE, 3);
+        ctx::apply(
+            Command::CopperGolemPutDown {
+                pos,
+                held: stack.clone(),
+            },
+            &mut golem,
+            &mut world,
+        );
+
+        assert_eq!(
+            golem
+                .kind
+                .mob()
+                .unwrap()
+                .equipment
+                .get(EquipmentSlot::MainHand),
+            &stack
+        );
     }
 
     /// 一次最多取 16 个（`TRANSPORTED_ITEM_MAX_STACK_SIZE`）。

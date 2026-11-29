@@ -1978,6 +1978,7 @@ name = "mc-bamboo-game"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "flate2",
  "libc",
  "mc-bamboo-advancements",
  "mc-bamboo-blocks",
@@ -2033,6 +2034,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2093,6 +2095,8 @@ name = "mc-bamboo-server"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "chrono",
+ "flate2",
  "hmac",
  "mc-bamboo-auth",
  "mc-bamboo-core",
@@ -2108,6 +2112,7 @@ dependencies = [
  "tokio-util",
  "toml 1.2.1+spec-1.1.0",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -2122,6 +2127,7 @@ dependencies = [
  "mc-bamboo-protocol",
  "mc-bamboo-world",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

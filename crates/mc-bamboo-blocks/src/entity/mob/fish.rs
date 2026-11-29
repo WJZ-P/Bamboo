@@ -28,7 +28,7 @@ use super::{
 use crate::{
     entity::{
         Entity, EntityUid,
-        ctx::{Command, EntityCtx},
+        ctx::{BlockView, Command, EntityCtx},
     },
     random::RandomSource,
     world::World,
@@ -488,10 +488,10 @@ pub fn refresh_dimensions(me: &mut Entity, mob: &mut Mob) {
 }
 
 /// `Pufferfish.aiStep` 尾部：膨胀状态大于 0 时，`getEntitiesOfClass(Mob, inflate(0.3))`
-/// 里通过条件的每只生物都蜇一下。
+/// 里通过条件、且 `doTeamsAllowDamage` 放行的每只生物都蜇一下。
 ///
 /// The tail of `Pufferfish.aiStep`: with any inflation, every mob in the `inflate(0.3)`
-/// box that passes the targeting conditions is stung.
+/// box that passes the targeting conditions and `doTeamsAllowDamage` is stung.
 pub(super) fn puffer_touch(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.mob_type != MobType::Pufferfish || mob.fish.puff_state <= 0 {
         return;
@@ -499,6 +499,13 @@ pub(super) fn puffer_touch(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityC
     if !living::is_alive(me, mob) {
         return;
     }
+    // `Pufferfish.touch` 的 `this.doTeamsAllowDamage(mob)`：河豚在队里且不许友军
+    // 伤害时不蜇同队生物；没队的河豚照常蜇所有通过筛选的目标。
+    //
+    // `this.doTeamsAllowDamage(mob)` in `Pufferfish.touch`: a pufferfish in a team
+    // without friendly fire does not sting same-team mobs; an unteamed one still
+    // stings every target that passes the filter.
+    let fish_team = living::mob_team(mob, ctx.blocks());
     let area = me.bounding_box().inflate(0.3, 0.3, 0.3);
     let mut targets = Vec::new();
     ctx.for_each_other_in(area, &mut |other| {
@@ -508,6 +515,9 @@ pub(super) fn puffer_touch(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityC
             && public.health > 0.0
             && scary_for_pufferfish(public.mob_type)
             && other.bounding_box().intersects(area)
+            && ctx
+                .blocks()
+                .teams_allow_damage(fish_team, living::public_team(other, ctx.blocks()))
         {
             targets.push(other.uid);
         }
@@ -535,15 +545,24 @@ pub(super) fn puffer_touch(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityC
 }
 
 /// `Pufferfish.playerTouch` 的伤害那一步：玩家碰到膨胀的河豚时受 `1 + 状态` 点伤。
-/// 打中时返回这次中毒该挂的刻数（`60 * 状态`），没打中返回 `None`。
+/// 先过 `doTeamsAllowDamage` 门禁，打中时返回这次中毒该挂的刻数（`60 * 状态`），
+/// 没打中返回 `None`。
 ///
 /// The damage step of `Pufferfish.playerTouch`: a player touching an inflated
-/// pufferfish takes `1 + state` damage. Returns the poison duration (`60 * state`) when
-/// the hit lands, `None` otherwise.
+/// pufferfish takes `1 + state` damage, gated first by `doTeamsAllowDamage`. Returns
+/// the poison duration (`60 * state`) when the hit lands, `None` otherwise.
 pub fn puffer_player_hit(world: &mut World<'_>, fish: EntityUid, player: EntityUid) -> Option<i32> {
     let entity = world.entity(fish)?;
     let mob = entity.kind.mob()?;
     if mob.mob_type != MobType::Pufferfish || mob.fish.puff_state <= 0 {
+        return None;
+    }
+    // `Pufferfish.playerTouch` 的 `this.doTeamsAllowDamage(player)`。
+    //
+    // `this.doTeamsAllowDamage(player)` in `Pufferfish.playerTouch`.
+    let fish_team = living::mob_team(mob, world);
+    let player_team = super::goals::player_by_uid(world, player).and_then(|p| p.team);
+    if !world.teams_allow_damage(fish_team, player_team) {
         return None;
     }
     let puff_state = mob.fish.puff_state;
@@ -943,7 +962,7 @@ mod tests {
     use mc_bamboo_core::Vec3;
 
     use super::*;
-    use crate::{archive::tag, entity::mob::nbt};
+    use crate::{BlockTicks, archive::tag, entity::mob::nbt, testing::TestLevel};
 
     fn saved(kind: MobType, variant: i32, puff_state: i32) -> mc_bamboo_nbt::Tag {
         let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 62.0, 0.5));
@@ -959,6 +978,82 @@ mod tests {
             .expect("the tag loads")
             .expect("the fish is modelled");
         row.into_entity().kind.mob().expect("a mob").clone()
+    }
+
+    /// 组一只膨胀的河豚和一名贴在一起的玩家，返回 `puffer_player_hit` 的结果。
+    ///
+    /// Build a puffed pufferfish and a player on the same spot, and return the
+    /// `puffer_player_hit` result.
+    fn puffer_player_sting(allow_damage: bool) -> Option<i32> {
+        let mut level = TestLevel::new();
+        level.teams_allow_damage = Some(allow_damage);
+        level
+            .players
+            .push(crate::entity::mob::throttle::test_player(
+                1,
+                Vec3::new(0.5, 64.0, 0.5),
+            ));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut fish = Entity::by_mob_type(MobType::Pufferfish, Vec3::new(0.5, 64.0, 0.5));
+        fish.with_mob(|_, mob| mob.fish.puff_state = 2);
+        let fish_uid = world.spawn_entity(fish);
+        puffer_player_hit(&mut world, fish_uid, 1)
+    }
+
+    /// `Pufferfish.playerTouch`：同队且不许友军伤害时不蜇玩家，放行时照常蜇。
+    ///
+    /// `Pufferfish.playerTouch`: a closed team gate spares the player; when it
+    /// passes the pufferfish still stings.
+    #[test]
+    fn puffer_player_hit_follows_the_team_damage_gate() {
+        assert_eq!(
+            puffer_player_sting(false),
+            None,
+            "same-team player is not stung"
+        );
+        assert_eq!(
+            puffer_player_sting(true),
+            Some(120),
+            "an allowed team is stung"
+        );
+    }
+
+    /// 组一只膨胀的河豚和一只贴在一起的牛，跑一次 `puffer_touch`，返回牛是否掉血。
+    ///
+    /// Build a puffed pufferfish and a cow on the same spot, run `puffer_touch`
+    /// once, and return whether the cow lost health.
+    fn puffer_stings_a_mob(allow_damage: bool) -> bool {
+        let mut level = TestLevel::new();
+        level.teams_allow_damage = Some(allow_damage);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let cow = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(0.5, 64.0, 0.5)));
+        let before = world.entity(cow).unwrap().kind.mob().unwrap().health;
+        let mut fish = Entity::by_mob_type(MobType::Pufferfish, Vec3::new(0.5, 64.0, 0.5));
+        fish.with_mob(|_, mob| mob.fish.puff_state = 2);
+        // 独立实体的 id 是 0，和世界里生成的牛不会撞号。
+        // The standalone entity's id is 0 and cannot collide with a spawned cow's.
+        fish.id = 0;
+        {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, 0);
+            fish.with_mob(|me, mob| puffer_touch(me, mob, &mut ctx));
+        }
+        let after = world.entity(cow).unwrap().kind.mob().unwrap().health;
+        after < before
+    }
+
+    /// `Pufferfish.touch`：同队且不许友军伤害时不蜇生物，放行时照常蜇。
+    ///
+    /// `Pufferfish.touch`: a closed team gate spares the mob; when it passes the
+    /// pufferfish still stings.
+    #[test]
+    fn puffer_mob_sting_follows_the_team_damage_gate() {
+        assert!(!puffer_stings_a_mob(false), "same-team mob is spared");
+        assert!(
+            puffer_stings_a_mob(true),
+            "an allowed team still gets stung"
+        );
     }
 
     /// `AbstractFish.aiStep` 只属于鱼：站在平整石头上的羊不管闲不闲逛，脚都不该离地。

@@ -99,6 +99,20 @@ pub(crate) struct Death {
     pub(crate) chunks: Vec<ChunkPos>,
 }
 
+/// 主控两次判定正常相隔不到一刻多一点（[`World::await_islands`] 的时间片更短）；隔了
+/// 这么久就当主控自己也停住了，一次间隔最多按这么长算，见 [`World::bury_overdue`]。官方的 `ServerWatchdog`
+/// 直接比 `Util.getNanos()` 和下一刻的时刻，不做这层扣除；它看的是主线程自己，而这里是
+/// 主控看别的线程，主控停住的那段时间里它什么也没看见。
+///
+/// The master's checks are normally little more than a tick apart (the slices
+/// of [`World::await_islands`] are shorter); this far apart, the master is taken
+/// to have been stopped itself and one gap counts as this much at most, see
+/// [`World::bury_overdue`]. Vanilla's
+/// `ServerWatchdog` compares `Util.getNanos()` with the next tick time and makes
+/// no such deduction; it watches the main thread itself, whereas here the master
+/// watches other threads and saw nothing while it was stopped.
+const MASTER_STALL: Duration = Duration::from_secs(1);
+
 /// 判死之后还没办的事：让别的玩家看到它的玩家离开。要借全部玩家，等岛都落地了再做。
 ///
 /// What is left after a death: showing the others that its players left.
@@ -139,6 +153,10 @@ pub(crate) struct DeathState {
     /// For each slow ticket, the last [`SLOW_ISLAND_WARNING`] interval already
     /// reported, so a check does not repeat the warning.
     pub(crate) slow_warned: std::collections::BTreeMap<u64, u64>,
+    /// 上一次判定的时刻，见 [`MASTER_STALL`]。
+    ///
+    /// When the last check ran, see [`MASTER_STALL`].
+    last_check: Option<std::time::Instant>,
     /// 测试专用：出站队列的上限（条数，字节）。
     #[cfg(test)]
     pub(crate) fan_out_limit: Option<(usize, usize)>,
@@ -176,6 +194,33 @@ impl World {
         let Some(pool) = self.master.pool.as_ref() else {
             return;
         };
+        // 主控自己两次判定之间隔了很久：这段时间里主控也没在跑（整个进程被挂起、机器
+        // 睡眠、调试器断住，或者主控和岛都卡在同一把写日志的锁上），岛未必卡死了。一次
+        // 间隔最多按 [`MASTER_STALL`] 算进岛的已跑时长，多出来的扣掉，不然恢复的那一瞬间
+        // 岛就被判死。不能整段扣掉：主控只是慢（每刻都超过 1 秒）的时候，真卡死的岛的
+        // 已跑时长就永远涨不上去；封顶以后它每次判定至少涨这么多，照样会被判死。
+        // The master's own checks are far apart: the master was not running
+        // either (the process was suspended, the machine slept, a debugger
+        // stopped it, or master and island were blocked on the same log
+        // writer), so the island is not necessarily stuck. One gap counts as
+        // at most [`MASTER_STALL`] of the island's running time and the rest
+        // is deducted, or the island would be declared dead the moment
+        // everything resumes. The whole gap must not be deducted: with a
+        // master that is merely slow (every tick over a second) a really stuck
+        // island's running time would never grow; capped, it grows by this
+        // much per check and the island is still declared dead.
+        let now = std::time::Instant::now();
+        let last = self.master.hybrid.death.last_check.replace(now);
+        if let Some(gap) = last.map(|last| now.saturating_duration_since(last))
+            && gap > MASTER_STALL
+        {
+            warn!(
+                gap_secs = gap.as_secs_f64(),
+                counted_secs = MASTER_STALL.as_secs_f64(),
+                "the world thread itself was stopped; counting only part of that time against running islands"
+            );
+            pool.forgive(gap - MASTER_STALL);
+        }
         // 判死之前先报慢：跑了 5 秒以上的岛每 5 秒报一次卡在哪一段，判死前就能看到线索。
         // Report slow islands before declaring any dead: every island running
         // for 5 s or more logs where it is, once per 5 s, so the clue is in the
@@ -234,6 +279,20 @@ impl World {
     /// had no thread yet). Neither is one whose tick just finished and whose
     /// hand-back is on its way: it lands in a moment.
     pub(super) fn bury(&mut self, id: RegionId, cause: DeathCause) {
+        // 判死要走真宿主：撤票、`Lost`、`set_player_demand` 都碰 `master.host`。
+        // 混合驱动 W2 等岛窗口会把它借给 Director 线程（`run_hybrid_round` 在
+        // `await_islands` 期间借出，窗口里 `bury_overdue` 会调到这里），此时
+        // `master.host` 是占位宿主。先收回，没借出时是空操作；这一轮剩下的等待
+        // 于是也不再借出（`run_hybrid_round` 只借一次）。不改判死的规则本身。
+        //
+        // Death judgment must run on the real host: dropping tickets, `Lost`
+        // and `set_player_demand` all touch `master.host`. The hybrid W2 island
+        // wait lends it to the Director thread (`run_hybrid_round` lends around
+        // `await_islands`, whose `bury_overdue` reaches here), so `master.host`
+        // is the placeholder then. Recall first — a no-op when not lent — after
+        // which the rest of this round's wait is no longer lent (`run_hybrid_round`
+        // lends only once). The death rules themselves are unchanged.
+        self.recall_director();
         let Some(ticket) = self.islands.away_ticket(id) else {
             return;
         };
@@ -263,6 +322,13 @@ impl World {
         // not yet acknowledged at dispatch, and those whose reclaim letter is
         // still posted. Worked out now: home is replaced by a new island with
         // the same id at once, and a later lookup by id would include its chunks.
+        // Director 线程窗口里产生的交付信 / 收回信还在外发簿里：先重放进邮筒，下面才看得全
+        // （没有 Director 线程时簿是空的，什么都不做）。
+        // Delivery and reclaim letters produced in a Director-thread window are
+        // still in the outbound ledger: replay them into the mailbox first so the
+        // lookup below sees them all (the ledger is empty without a Director
+        // thread, and this does nothing).
+        self.master.host.replay_ledger();
         let chunks = self.chunks_of_dead(id);
         // 家岛要换一个空的：先给空白岛重发全局快照。
         // Home is replaced by an empty one: republish to the blank island first.
@@ -323,6 +389,31 @@ impl World {
              its chunks will be reloaded from their last save, and every change to those chunks \
              and those players since their last save is lost"
         );
+        // 判死日志的内容再落一份到 crash-reports/，后面附上所有岛的信标；APP 关掉后也有据可查。
+        // Persist the death log plus every island's beacon to crash-reports/ so
+        // the clue survives even after the APP is closed.
+        let running_secs = running_for.map(|time| time.as_secs_f64());
+        let last_phase = progress.map(|p| {
+            p.last_phase
+                .unwrap_or("none (stuck before the first phase)")
+        });
+        let secs_since = progress.map(|p| p.since.as_secs_f64());
+        let ticks_owed = buried.debt;
+        let player_count = buried.players.len();
+        let chunk_count = chunks.len();
+        crate::diagnostics::write_island_dead_report(&format!(
+            "an island stopped responding and was declared dead\n\
+             island = {id:?}\n\
+             cause = {cause:?}\n\
+             running_secs = {running_secs:?}\n\
+             last_finished_phase = {last_phase:?}\n\
+             secs_since_last_phase = {secs_since:?}\n\
+             ticks_owed = {ticks_owed:?}\n\
+             player_count = {player_count:?}\n\
+             players = {names:?}\n\
+             chunk_count = {chunk_count:?}\n\
+             chunks = {chunks:?}"
+        ));
         let deaths = &mut self.master.hybrid.death.deaths;
         if deaths.len() >= DEATHS_KEPT {
             deaths.remove(0);
@@ -390,7 +481,23 @@ impl World {
         if let Some(away) = self.islands.away(id) {
             chunks.extend(away.unacked.iter().copied());
         }
-        chunks.extend(self.master.host.posted_reclaims(id));
+        // 收回信说到的位置里，交付信也还在邮筒里的不算：那个盒子从来没进过这个岛，还在
+        // 主控手里。两封信都留着，同编号的新岛收信时把盒子原样退回（和平常「盒子还没交付
+        // 就要收回」一样）。把它算成丢了的话，记录和收回信删掉、交付信却留着，新岛会收下
+        // 一个 Director 不知道的区块。
+        // Of the positions the reclaim letters name, those whose delivery is
+        // still posted do not count: that box never entered this island and
+        // is still in the master's hands. Both letters stay and the new island
+        // with this id hands the box back when it takes its mail (like any box
+        // reclaimed before delivery). Counting it as lost would drop the record
+        // and the reclaim but keep the delivery, and the new island would load
+        // a chunk the Director knows nothing about.
+        let host = &self.master.host;
+        chunks.extend(
+            host.posted_reclaims(id)
+                .into_iter()
+                .filter(|&pos| !host.has_posted_delivery(pos)),
+        );
         chunks.retain(|&pos| director.owner_at(pos).is_some_and(owner_is_held));
         chunks.into_iter().collect()
     }
@@ -461,6 +568,15 @@ impl World {
             "an island that was declared dead came back; discarding it"
         );
         drop(island);
+    }
+
+    /// 测试专用：让主控以为自己上一次判定是在 `by` 之前（像是停住了这么久）。
+    ///
+    /// Test only: make the master believe its last check was `by` ago, as if it
+    /// had been stopped that long.
+    #[cfg(test)]
+    pub(crate) fn pretend_master_stopped(&mut self, by: Duration) {
+        self.master.hybrid.death.last_check = std::time::Instant::now().checked_sub(by);
     }
 
     /// 测试专用：把岛 `id` 这一刻在线程上的开跑时刻往前拨 `by`，下一次判定就当它已经跑了

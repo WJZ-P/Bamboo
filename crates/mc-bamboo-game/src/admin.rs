@@ -149,17 +149,20 @@ impl AdminState {
 
     /// `/op` 新建或改写条目。命令只在玩家还不是 OP 时走到新建这条路；
     /// 官方 `PlayerList.op` 改已有条目时会保留它的 `bypassesPlayerLimit`。
-    pub fn op_player(&mut self, player: NameAndId) {
+    /// `level` 是官方 `server.operatorUserPermissions()`，来自 `op-permission-level`。
+    ///
+    /// `level` is the official `server.operatorUserPermissions()`, from `op-permission-level`.
+    pub fn op_player(&mut self, player: NameAndId, level: u8) {
         self.ops
             .entry(player.uuid)
             .and_modify(|entry| {
-                entry.entry.level = Self::OP_LEVEL;
+                entry.entry.level = level;
                 entry.name = player.name.clone();
             })
             .or_insert_with(|| OpListEntry {
                 name: player.name,
                 entry: OpEntry {
-                    level: Self::OP_LEVEL,
+                    level,
                     bypasses_player_limit: false,
                 },
             });
@@ -442,6 +445,14 @@ pub enum AdminMessage {
     Update(AdminUpdate),
     /// `/whitelist reload` 让连接层重新读盘，再把结果送回来。
     ReloadWhitelist,
+    /// 官方 `Settings.update`：命令改了会持久化的 `server.properties` 项，让连接层写回文件。
+    ///
+    /// Official `Settings.update`: a command changed a persisted `server.properties`
+    /// entry; the connection layer writes it back to the file.
+    StoreProperty {
+        key: &'static str,
+        value: String,
+    },
 }
 
 /// `/whitelist reload` 读回来的白名单。
@@ -679,10 +690,13 @@ mod state_tests {
         );
 
         // `/op`、`/deop` 改的是同一份权威副本，世界线程的复查即时生效。
-        state.op_player(NameAndId {
-            uuid: stranger,
-            name: "NewOp".to_owned(),
-        });
+        state.op_player(
+            NameAndId {
+                uuid: stranger,
+                name: "NewOp".to_owned(),
+            },
+            AdminState::OP_LEVEL,
+        );
         assert_eq!(
             state.login_refusal(stranger, "127.0.0.1", 0, 1, 1),
             Some(LoginRefusal::ServerFull),

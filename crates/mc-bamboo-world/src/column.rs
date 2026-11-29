@@ -45,6 +45,13 @@ pub struct SectionParts {
     pub biome_data: Vec<u64>,
 }
 
+/// 「原样」比较用的一柱内容（[`ChunkColumn::pristine_parts`]）。
+///
+/// One column's contents as the pristine comparison sees them
+/// ([`ChunkColumn::pristine_parts`]).
+#[derive(Debug, Clone)]
+pub struct PristineParts(ChunkColumnParts);
+
 /// 从磁盘数据构造一个区块束所需的全部内容。
 ///
 /// 方块和群系都是调色板形式，见 [`SectionParts`]。所有值都当成不可信输入：
@@ -311,12 +318,29 @@ impl ChunkColumn {
     /// 把它丢掉、下次用模板重新生成，边界上就少一截光。所以光照必须一起比。
     /// 拿不准时返回 `false`（调用方会当成「不是原样」停放盒子）。
     pub fn is_pristine(&self, template: &ChunkColumn) -> bool {
-        let mut mine = ChunkColumnParts::read_from(self);
-        let mut theirs = ChunkColumnParts::read_from(template);
+        self.matches_pristine(&template.pristine_parts())
+    }
+
+    /// 读出「原样」比较用的那份内容。模板只读一次、反复比较时用它和
+    /// [`Self::matches_pristine`]，省掉每次重读模板。
+    ///
+    /// The contents used by the pristine comparison. Read a template once and
+    /// compare many columns against it with [`Self::matches_pristine`] instead
+    /// of re-reading the template every time.
+    pub fn pristine_parts(&self) -> PristineParts {
+        let mut parts = ChunkColumnParts::read_from(self);
         // `InhabitedTime` 单独记在 ChunkStore 的表里，取出盒子时才写回 archive；
         // 它不改变方块、光照或版本号，不该让「原样」判定变成假。
-        mine.archive.inhabited_time = 0;
-        theirs.archive.inhabited_time = 0;
+        parts.archive.inhabited_time = 0;
+        PristineParts(parts)
+    }
+
+    /// 同 [`Self::is_pristine`]，模板用事先读好的内容。
+    ///
+    /// Like [`Self::is_pristine`], with the template's contents read beforehand.
+    pub fn matches_pristine(&self, template: &PristineParts) -> bool {
+        let mine = self.pristine_parts();
+        let (mine, theirs) = (&mine.0, &template.0);
         mine.sections == theirs.sections
             && mine.heightmaps == theirs.heightmaps
             && mine.light == theirs.light

@@ -10,11 +10,11 @@ use flate2::{Compression as Level, Decompress, FlushDecompress, write::ZlibEncod
 
 use crate::{
     codec::{DecodeError, MAX_VARINT_LEN, decode_varint, encode_varint, write_varint},
-    frame::{FrameError, MAX_FRAME_LEN, find_frame},
+    frame::{FrameError, MAX_FRAME_LEN, MAX_PACKET_LEN, find_packet_frame},
 };
 
 /// 官方 `CompressionDecoder.MAXIMUM_UNCOMPRESSED_LENGTH`。解压后超过这个长度的包是畸形的。
-pub const MAX_UNCOMPRESSED_LEN: usize = 8_388_608;
+pub const MAX_UNCOMPRESSED_LEN: usize = MAX_PACKET_LEN;
 
 /// 压缩层出错的原因。文案和官方的异常相同。
 #[derive(Debug, thiserror::Error)]
@@ -127,7 +127,10 @@ pub fn encode_frames(frames: &[u8], threshold: i32) -> Result<Vec<u8>, Compressi
     let mut out = Vec::with_capacity(frames.len());
     let mut rest = frames;
     while !rest.is_empty() {
-        let Some(bounds) = find_frame(rest, MAX_FRAME_LEN)? else {
+        // 交来的帧是未压缩的包，最长 8 MiB；压缩后的帧才受 21 位长度管。
+        // The frames handed in are uncompressed packets of up to 8 MiB; the
+        // 21-bit length governs the compressed frame.
+        let Some(bounds) = find_packet_frame(rest)? else {
             return Err(CompressionError::IncompleteFrame);
         };
         let payload = &rest[bounds.header_len..bounds.header_len + bounds.payload_len];
@@ -177,7 +180,9 @@ mod tests {
     fn decode_batch(mut frames: &[u8], threshold: i32) -> Vec<Vec<u8>> {
         let mut packets = Vec::new();
         while !frames.is_empty() {
-            let bounds = find_frame(frames, MAX_FRAME_LEN).unwrap().unwrap();
+            let bounds = crate::frame::find_frame(frames, MAX_FRAME_LEN)
+                .unwrap()
+                .unwrap();
             let end = bounds.header_len + bounds.payload_len;
             packets.push(decode(&frames[bounds.header_len..end], threshold).unwrap());
             frames = &frames[end..];
@@ -333,6 +338,50 @@ mod tests {
             decode_batch(&compressed, 256),
             [vec![1; 300], vec![2; 10], vec![3; 700]]
         );
+    }
+
+    /// 官方 `CompressionEncoder` 收下不超过 8 MiB 的包，只要压缩后的帧放得进 21 位长度。
+    /// 塞满文字的区块能到几 MiB，压缩后很小，不能在 2 MiB 处就拒掉。
+    ///
+    /// Official `CompressionEncoder` takes packets up to 8 MiB as long as the
+    /// compressed frame fits the 21-bit length. A chunk full of text reaches
+    /// several MiB and compresses to little; it must not be refused at 2 MiB.
+    #[test]
+    fn a_packet_over_the_wire_frame_limit_is_compressed_like_any_other() {
+        for len in [MAX_FRAME_LEN + 1, 3 << 20, MAX_UNCOMPRESSED_LEN] {
+            let mut batch = Vec::new();
+            crate::frame::append_frame(&mut batch, &Filler(len - 1)).unwrap();
+            batch.extend(frame(&[2; 10]));
+
+            let compressed = encode_frames(&batch, 256).unwrap();
+
+            let packets = decode_batch(&compressed, 256);
+            assert_eq!(packets.len(), 2);
+            assert_eq!(packets[0].len(), len);
+            assert_eq!(packets[0][0], 0x2a);
+            assert!(packets[0][1..].iter().all(|&byte| byte == 7));
+            assert_eq!(packets[1], [2; 10]);
+        }
+    }
+
+    #[test]
+    fn a_packet_over_the_protocol_maximum_is_not_framed() {
+        let mut batch = vec![9];
+        assert!(crate::frame::append_frame(&mut batch, &Filler(MAX_UNCOMPRESSED_LEN)).is_err());
+        assert_eq!(batch, [9]);
+    }
+
+    /// 包体是 `len` 个 7 的测试包，连包 ID 一共 `len + 1` 字节。
+    ///
+    /// A test packet whose body is `len` sevens, `len + 1` bytes with the id.
+    struct Filler(usize);
+
+    impl crate::packet::ClientboundPacket for Filler {
+        const ID: i32 = 0x2a;
+
+        fn write_body(&self, out: &mut Vec<u8>) {
+            out.resize(out.len() + self.0, 7);
+        }
     }
 
     #[test]

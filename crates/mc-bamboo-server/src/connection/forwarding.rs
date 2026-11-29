@@ -53,11 +53,22 @@ pub(super) enum Identity {
 }
 
 pub(super) struct LegacyIdentity {
+    /// 代理转发来的玩家地址。IP 封禁和 `/ban-ip <玩家>` 要用它，不是代理自己的地址。
+    /// 不是合法 IP 时是 `None`，那时仍用 TCP 对端的地址。
+    ///
+    /// The player address the proxy forwarded. IP bans and `/ban-ip <player>` must use
+    /// it, not the proxy's own address. `None` when it is not a valid IP; the TCP
+    /// peer address stays in use then.
+    pub(super) address: Option<IpAddr>,
     pub(super) uuid: Uuid,
     pub(super) properties: Vec<ProfileProperty>,
 }
 
 pub(super) struct ModernProfile {
+    /// 代理转发来的玩家地址，用途同 [`LegacyIdentity::address`]。
+    ///
+    /// The player address the proxy forwarded; see [`LegacyIdentity::address`].
+    pub(super) address: IpAddr,
     pub(super) uuid: Uuid,
     pub(super) name: String,
     pub(super) properties: Vec<ProfileProperty>,
@@ -132,19 +143,19 @@ fn parse_modern(payload: &[u8], secret: &str) -> Result<ModernProfile, ModernErr
     if !(1..=MAX_FORWARDING_VERSION).contains(&version) {
         return Err(ModernError::UnsupportedVersion(version));
     }
-    // 地址只用来校验代理没有乱填，服务端的游戏逻辑用不到它。
-    if reader
+    // 转发来的地址就是这名玩家的地址：Velocity 的后端（Paper）用它换掉连接的远端地址。
+    // The forwarded address is the player's address: Velocity backends (Paper)
+    // replace the connection's remote address with it.
+    let address = reader
         .string(MAX_FORWARDED_ADDRESS_CHARS)?
         .parse::<IpAddr>()
-        .is_err()
-    {
-        return Err(ModernError::InvalidAddress);
-    }
+        .map_err(|_| ModernError::InvalidAddress)?;
     let uuid = reader.uuid()?;
     let name = reader.string(MAX_PLAYER_NAME_CHARS)?.to_owned();
     // 版本 2、3 后面还有密钥数据，版本 4 没有；都和官方一样，读到这里就够。
     let properties = read_properties(&mut reader)?;
     Ok(ModernProfile {
+        address,
         uuid,
         name,
         properties,
@@ -199,7 +210,11 @@ fn parse_legacy(address: &str) -> Result<LegacyIdentity, ForwardingError> {
         Some(json) => parse_legacy_properties(json)?,
         None => Vec::new(),
     };
-    Ok(LegacyIdentity { uuid, properties })
+    Ok(LegacyIdentity {
+        address: parts[1].parse().ok(),
+        uuid,
+        properties,
+    })
 }
 
 /// Spigot 用 `[0-9a-f.:]{0,45}` 限制代理给的玩家地址，这里保持同样的规则。
@@ -425,6 +440,29 @@ mod tests {
     fn version_one_without_key_data_is_accepted() {
         let data = modern_data(1, "2001:db8::1", UUID, "Kitten", &[]);
         assert!(parse_modern(&signed_payload(&data), SECRET).is_ok());
+    }
+
+    /// 转发来的玩家地址要交出去：IP 封禁按它查，不按代理的地址查。
+    ///
+    /// The forwarded player address is handed on: IP bans are checked against it, not
+    /// against the proxy's address.
+    #[test]
+    fn the_forwarded_player_address_is_kept() {
+        let data = modern_data(4, "2001:db8::1", UUID, "Kitten", &[]);
+        let profile = parse_modern(&signed_payload(&data), SECRET).unwrap();
+        assert_eq!(profile.address, "2001:db8::1".parse::<IpAddr>().unwrap());
+
+        let identity =
+            parse_legacy("localhost\x00203.0.113.7\x000123456789abcdef0123456789abcdef").unwrap();
+        assert_eq!(
+            identity.address,
+            Some("203.0.113.7".parse::<IpAddr>().unwrap())
+        );
+        // Spigot 的字符规则放得过去、但不是 IP 的文字：不采用。
+        // Text that passes Spigot's character rule but is no IP is not adopted.
+        let identity =
+            parse_legacy("localhost\x00abc\x000123456789abcdef0123456789abcdef").unwrap();
+        assert_eq!(identity.address, None);
     }
 
     #[test]

@@ -266,8 +266,28 @@ region 是一个可以整个 move 的值，必须是 `Send`（R2）。它里面�
   （任务 + 回执，不认识区块），实体并行驱动另有一份启动时建好的常驻线程池，
   按刻派活；两者互不混用。
 - **哪些任务进池**：`Decode`（解开容器、解析两份 NBT）、每个 `Generate` 阶段、
-  `Save` 的序列化。`Read` 仍是 IO 线程（停放表命中当场返回）；`Assemble` 只是把盒子
-  交回，内联做；D6 匀速保存里仍加载的区块的快照要借用活的 region 表，仍在世界线程上。
+  `Save` 的序列化。`Read` 仍是 IO 线程（停放表命中当场返回）；`Assemble` 缺省内联做
+  （只是把盒子交回）；D6 匀速保存里仍加载的区块的快照要借用活的 region 表，仍在世界线程上。
+  **现状（2026-11-28，分支 `cb-d-assemble`）**：`Assemble` 的计算体已抽成纯函数
+  `chunk_assemble::assemble`，新增缺省关闭的 `WorldConfig::assemble_in_pool`
+  （`mc-bamboo-server` 固定 `false`）；开关开着且有计算池时，宿主一次取出这个位置在
+  7 张表里的输入、派进池、下一刻收回执，世界线程不再做组装与生成期刷怪。开关关着时
+  行为、盘上字节与之前逐字节相同；逐字节对照、取消 / `Forgot` / 读盘续跑测试与性能数字
+  见 `docs/performance-optimizations.md` §35，刻节奏下纯 `paced` 吞吐会下降，故仍缺省关。
+  **现状（2026-11-28，分支 `cb-d-thread`）**：D2 新增缺省关闭的
+  `WorldConfig::director_thread`（`mc-bamboo-server` 固定 `false`）。开着且有计算池时
+  `World::build` 起一条 Director 线程；世界线程在自己用不到宿主的窗口（刻间 `wait_until`
+  前后、分离 / 混合驱动的等岛窗口）把 `Box<DirectorHost>` 与启动时建好的占位宿主交换指针
+  借出去，收回时换回。Director 线程收 IO / 计算池回执、续派流水线，面向岛 / 分区器的
+  `Deliver` / `Reclaim` / `LevelChanged` 记进宿主的外发簿，世界线程的 `poll_io` /
+  `tickets` / `tick` / `accept_replies` / `shutdown` / `lose_chunks` 入口按序重放。
+  开关关着时不起线程、不建外发簿、池 / IO 不装唤醒句柄，行为与盘上字节不变；开着时强制
+  `assemble_in_pool`。逐字节、性能与已知限制见 `docs/performance-optimizations.md` §36。
+  **现状（2026-11-28，集成分支 `cb-d-integrate`）**：上面两个开关合成一个
+  `WorldConfig::director_mode = tick | thread`（服务端缺省 `thread`，2026-11-29 起；`bamboo.toml` 里可设，`tick` 留作排查）。`thread` =
+  Director 线程 + 完工组装进池，没有计算池时当作 `tick`；`assemble_in_pool` 不再单独暴露。
+  `tick` 下世界线程的每刻收 / 派顺序没有变。改法 A 的子刻续派原型已删除。合成负载和真实负载
+  （`genload`）下 `thread` 对 `tick` 的数字见 §38，改缺省前的重测见 §39。
 - **光照**：生成时的光照现在不存在（超平坦模板自带算好的光照）；运行时光照留在
   region 里（5.6）。M4 的 `initialize_light` / `light` 两个阶段作为普通 `Generate`
   阶段进池，只写中心、读半径 1 的邻居视图。
@@ -1006,9 +1026,9 @@ B 给 `World` 注入跨层回调在 `apply` 里跑命令，代价是闭包仍与
 | 0 | 剖析器：每个 region、每个 tick 阶段的耗时直方图；区块从请求到发出的延迟；各队列长度；tick 起点抖动；主控处理延迟 | 后面每一步的依据 | **做了一部分**：`mc-bamboo-game` 的剖析器、假玩家压测工具和基线已落地（`a1fd1a0`、`b841143`、`docs/profiling.md`），阶段直方图、墙上时间的区块延迟、起点抖动 / 刻间隔偏差、flush 字节数、按阶段和子项拆分都有；「主控处理延迟」要等主控建起来才有，`chunk_latency_us` 只覆盖排队到写出、不含读盘，和 1.2 的「读盘 p95 < 100 ms」不是一个量 |
 | 1 | 数据模型：区块束；光照和带位置的状态进区块；`Level` 的写入口收窄（第 3、4 节） | 存档、合并拆分、录制的前提。oracle 全绿是验收条件 | **按多区域 tick 第 1 步的结论收窄并做完**：按区块分存被实测否决，改成按单元存（本表 4.2、`docs/multi-region-tick-design.md` 4.8），四类状态各有 `split_off` / `absorb` 与忙区块活动索引；存储形状、遍历和发包顺序不变，oracle 全绿。以下为早期的区块束 / `Level` 收窄记录：`Level` 已收窄成 `LevelSideState` / `LevelTables` 和 `LevelEntities` / `EntityTables`（`0442bc4`、`f918171`），`ChunkStore::take_column` / `insert_column`、`RegionColumn::take_columns` / `insert_column` 和实体的按区块取放都能整盒取放（`2b2d5f5`、`a62f179`、`5c1c0d9`、`c396f2e`、`f918171`），每一步的 oracle 都全绿。**存储内部仍是整张表**：`ChunkStore` 是「模板 + 改过的表 + 四份光照表」，计划刻、方块实体、红石记忆和容器等四张表仍按全 region 存，只加了按区块的取放接口（见 4.2）；`LevelEntities` 上又开了三个交出整张实体表的入口，还没收窄到单独 trait（见第 3 节） |
 | 2 | 网络：分段出站缓冲、区块帧只压缩一次、广播从推改成拉（第 11 节、第 7 节第 10 段） | 多人同屏时 CPU 下降 | **做了一部分**：`PlayerSink::send(Outgoing)` 分段出站和 `Arc<SharedFrames>` 用 `OnceLock` 只压一次已合入（`32b1a8b`）；包体缓存和帧缓存同时保留，帧仍在世界线程编码、压缩仍在连接任务里做。**广播从推改成拉没做**，多人同屏时 CPU 是否下降没有量过（第一份基线里 200 人扎堆时实体同步和追踪平均 1.3 ms，`docs/profiling.md` 第 6 节） |
-| 3 | 区块平面：ticket、Director、流水线，先用内联执行器，再接计算池和 IO（第 5 节） | M3 存档和 M4 生成的挂载点 | **存档和计算池已做完，M4 多阶段生成还没接进流水线**：`TicketTable`、存档编解码、Director 状态机都接进 `World::tick`；一条 `mc-bamboo-storage::chunk_io` IO 线程读写区域 / 实体文件，带世界目录时所有区块（盘上有和没有）都走同一条异步读流水线，结果下一刻开头经信箱收回，进服第一批仍按距离交付（`docs/m3-storage.md` 第 14 节 `05d8fa1`）。非 `full` 的 `Status` 按 ProtoChunk 读回、方块光照由模板补齐，`.mcc` 外置区块也能扫到。卸载时脏区块序列化后写盘、pristine 直接丢；Parking 只留作写盘途中缓冲。世界目录、`session.lock`、`level.dat`（含 `_old`）、`data/`（游戏规则 / 世界生成设置 / 世界边界）、`chunk_tickets.dat`、玩家数据和 `save-all [flush]` / `save-on` / `save-off` 都接进生命周期，关服按官方 `stopServer` 顺序排空 IO、`sync_all`、释放锁。**计算池已接上**（5.3.1）：`chunk_worker_threads ≥ 1` 时 `Decode` / 每个 `Generate` 阶段 / `Save` 的序列化在常驻后台线程上做，`Read` 仍在 IO 线程、`Assemble` 内联；默认 0 是世界线程上的 `InlineCodec`，内联和池子跑同一场景盘上字节相同。**运行中的匀速保存照官方字节码，不是 D6 原式**：`MinecraftServer.autoSave` 每 6000 刻一次全量（只写改过的）、`ChunkMap.saveChunksEagerly` 每刻最多 20 个、单区块 200 刻冷却；卸载快照另走 `ceil(待写/6000)`（至少 1）的有上限匀速队列。`Region::encode_loaded_column` 从 `&Region` 用 `BorrowedParts` 只读组装一柱，和卸载存盘共用 `chunk_content::encode_parts`，**不取出/放回盒子、不卸载、不算完待算光照、不发任何包、不改运行态表的顺序和版本号**；写出的 NBT 与卸载逐字节一致。纯上层（容器 / 实体 / 计划刻 / 方块实体 / 红石记忆）改动也由 `Region::dirty` 标脏并参与匀速保存，不必等卸载或 `/save-all`。`/save-all` 立刻给所有已加载脏区块拍快照，`/save-off` 照 `noSave` 暂停。**terrain 生成已接进流水线**（本轮，见 `docs/worldgen.md`「接进游戏」）：`World::build` 对噪声世界及自定义或启用结构的 flat 世界用 `PipelineKind::Staged` + `OverworldGenerator`，`terrain` 阶段把 worldgen 纯函数的结果（quart 群系 + 方块）写进 `RegionColumn`，其余阶段透传；四个 `server.properties` 世界生成键生效、新世界默认 `normal`、`world_gen_settings.dat` 持久化种子与维度生成器、`gen-world` 对拍 0 不一致、默认起小计算池把生成移出世界线程。**第二轮（本轮）**：`features` 阶段接进流水线（见 `docs/worldgen.md`「第二轮」、5.3.1）：`Task::Generate.neighbors` 按 `ChunkStep` 半径带邻居引用、世界线程存不可变 `Arc` CARVERS 快照、计算池跑 `Generator::features()`、写邻居增量按 `TaskId` 合并 + 完工按来源固定先后合（先写的赢）；`gen-world --through features` 对拍 0 不一致、1/4 线程逐字节相同；`initialize_light` / `light` 已在流水线里用邻居快照算出生成期光照（`b2778a8`，`gen-light` 对拍）；真实服务端路径（`collectPossibleBiomes(region,1)` / `carverBiome` / `region.getBiomeManager()`）和六张高度图也已逐方块、逐列对拍 0 不一致。**还没做**：生成时 `initialize_light` / `light` 以外的`spawn` 刷怪、其余地物类型、结构两阶段、ProtoChunk 从非 full 状态继续生成、多条 IO 线程、预编码帧、`fly-20` 飞行压测。差异与未建模 codec 见 `docs/m3-storage.md` 第 14 节和 README「存档已知限制」。存档只做官方 Anvil 格式，不兼容 26.3 之前的老存档布局 |
+| 3 | 区块平面：ticket、Director、流水线，先用内联执行器，再接计算池和 IO（第 5 节） | M3 存档和 M4 生成的挂载点 | **存档和计算池已做完，M4 多阶段生成还没接进流水线**：`TicketTable`、存档编解码、Director 状态机都接进 `World::tick`；一条 `mc-bamboo-storage::chunk_io` IO 线程读写区域 / 实体文件，带世界目录时所有区块（盘上有和没有）都走同一条异步读流水线，结果下一刻开头经信箱收回，进服第一批仍按距离交付（`docs/m3-storage.md` 第 14 节 `05d8fa1`）。非 `full` 的 `Status` 按 ProtoChunk 读回、方块光照由模板补齐，`.mcc` 外置区块也能扫到。卸载时脏区块序列化后写盘、pristine 直接丢；Parking 只留作写盘途中缓冲。世界目录、`session.lock`、`level.dat`（含 `_old`）、`data/`（游戏规则 / 世界生成设置 / 世界边界）、`chunk_tickets.dat`、玩家数据和 `save-all [flush]` / `save-on` / `save-off` 都接进生命周期，关服按官方 `stopServer` 顺序排空 IO、`sync_all`、释放锁。**计算池已接上**（5.3.1）：`chunk_worker_threads ≥ 1` 时 `Decode` / 每个 `Generate` 阶段 / `Save` 的序列化在常驻后台线程上做，`Read` 仍在 IO 线程、`Assemble` 缺省内联（2026-11-28 起 `cb-d-assemble` 加了缺省关闭的 `assemble_in_pool` 开关可让它进池，见 5.3.1 与 `docs/performance-optimizations.md` §35）；默认 0 是世界线程上的 `InlineCodec`，内联和池子跑同一场景盘上字节相同。**运行中的匀速保存照官方字节码，不是 D6 原式**：`MinecraftServer.autoSave` 每 6000 刻一次全量（只写改过的）、`ChunkMap.saveChunksEagerly` 每刻最多 20 个、单区块 200 刻冷却；卸载快照另走 `ceil(待写/6000)`（至少 1）的有上限匀速队列。`Region::encode_loaded_column` 从 `&Region` 用 `BorrowedParts` 只读组装一柱，和卸载存盘共用 `chunk_content::encode_parts`，**不取出/放回盒子、不卸载、不算完待算光照、不发任何包、不改运行态表的顺序和版本号**；写出的 NBT 与卸载逐字节一致。纯上层（容器 / 实体 / 计划刻 / 方块实体 / 红石记忆）改动也由 `Region::dirty` 标脏并参与匀速保存，不必等卸载或 `/save-all`。`/save-all` 立刻给所有已加载脏区块拍快照，`/save-off` 照 `noSave` 暂停。**terrain 生成已接进流水线**（本轮，见 `docs/worldgen.md`「接进游戏」）：`World::build` 对噪声世界及自定义或启用结构的 flat 世界用 `PipelineKind::Staged` + `OverworldGenerator`，`terrain` 阶段把 worldgen 纯函数的结果（quart 群系 + 方块）写进 `RegionColumn`，其余阶段透传；四个 `server.properties` 世界生成键生效、新世界默认 `normal`、`world_gen_settings.dat` 持久化种子与维度生成器、`gen-world` 对拍 0 不一致、默认起小计算池把生成移出世界线程。**第二轮（本轮）**：`features` 阶段接进流水线（见 `docs/worldgen.md`「第二轮」、5.3.1）：`Task::Generate.neighbors` 按 `ChunkStep` 半径带邻居引用、世界线程存不可变 `Arc` CARVERS 快照、计算池跑 `Generator::features()`、写邻居增量按 `TaskId` 合并 + 完工按来源固定先后合（先写的赢）；`gen-world --through features` 对拍 0 不一致、1/4 线程逐字节相同；`initialize_light` / `light` 已在流水线里用邻居快照算出生成期光照（`b2778a8`，`gen-light` 对拍）；真实服务端路径（`collectPossibleBiomes(region,1)` / `carverBiome` / `region.getBiomeManager()`）和六张高度图也已逐方块、逐列对拍 0 不一致。**还没做**：生成时 `initialize_light` / `light` 以外的`spawn` 刷怪、其余地物类型、结构两阶段、ProtoChunk 从非 full 状态继续生成、多条 IO 线程、预编码帧、`fly-20` 飞行压测。差异与未建模 codec 见 `docs/m3-storage.md` 第 14 节和 README「存档已知限制」。存档只做官方 Anvil 格式，不兼容 26.3 之前的老存档布局 |
 | 4 | 主控和 region 调度：每个维度一个 region（6.2、6.3、6.6） | 精确模式成形；维度之间并行 | **做完（2026-11-18，按 `docs/island-implementation-plan.md` 第 6 节第 0–7 步）**：世界线程就是主控（`Global` + Director），岛在常驻的 tick 线程上跑（`island_threads`）；`island_threads = 0` 是精确模式。现在只有主世界一个维度，「维度之间并行」没有对象 |
-| 5 | 分区器、合并拆分、离境和到达（6.1、6.4、6.5） | 多 region | **做完（2026-11-18，岛的实施计划第 8–10 步）**：分区器、按需拆合、跨岛离境和到达、混合驱动、判死、整个世界的命令；**缺省打开**（`islands = true`）。差异见第 13 节第 11 条，测量见 `docs/profiling.md` 第 16 节。**长时间压力和调参也做完（2026-11-18，计划第 11 步）**：一小时真实聚散轨迹 0 崩溃 / 0 不变量失败、内存不涨，修了「人多的大岛拆不开」和「跨岛搬人不等回执」两个问题，迟滞参数和线程数的缺省按数据不改（`docs/profiling.md` 第 17 节） |
+| 5 | 分区器、合并拆分、离境和到达（6.1、6.4、6.5） | 多 region | **做完（2026-11-18，岛的实施计划第 8–10 步）**：分区器、按需拆合、跨岛离境和到达、混合驱动、判死、整个世界的命令；**缺省打开**（`islands = true`）。差异见第 13 节第 11 条，测量见 `docs/profiling.md` 第 16 节。**长时间压力和调参也做完（2026-11-18，计划第 11 步）**：一小时真实聚散轨迹 0 崩溃 / 0 不变量失败、内存不涨，修了「人多的大岛拆不开」和「跨岛搬人不等回执」两个问题，迟滞参数和线程数的缺省按数据不改（`docs/profiling.md` 第 17 节）。**判死稳定性补记（2026-11-28，分支 `cb-crash`）**：读档进服第一刻的自然刷怪曾在 tick 线程上同步构建全进程结构状态（要塞环，debug 十几秒）让岛被判死，现已把一次性状态放到开服后台预热、刷怪覆盖改读区块标签；主控两次判定间隔 ≥ 1 秒时把停摆时间从岛的已跑时长里扣掉（`World::bury_overdue`，与官方 `ServerWatchdog` 不同）；判死时邮筒里「未交付就被收回」的位置不算丢块，避免新岛加载 Director 不知道的区块。详见 README 已知限制与本分支汇报 |
 | 6 | 任务系统的子任务、只读收尾并行、降级阶梯（第 7、10、12 节） | 扎堆场景 | **没做**：后台计算池已经有了（5.3.1，只跑区块的解析、生成、序列化），tick 线程池没有；实体并行已换成启动时建好的 `WorkerPool` 常驻线程池；只读收尾仍是串行，降级阶梯没有实现 |
 | 7 | 实体系统：`EntityStore`、`EntityCtx`、两种驱动；现有三种实体迁过去，entity oracle 全绿（第 8 节） | 生物系统的地基 | **做完**：`f918171`、`b99f8b5`，另有 `bamboo.toml` 的 `entity_threads` 开关和两段式 `compute` / `commit`（8.6.1）；生物系统本身还没开始 |
 | 8 | 生物和 AI，按 8.3、8.4 移植 | — | **没做**：只有下落方块、点燃的 TNT 和掉落物三种实体 |
@@ -1022,6 +1042,32 @@ B 给 `World` 注入跨层回调在 `apply` 里跑命令，代价是闭包仍与
 - 换全局分配器、换压缩后端，实测后决定：**没做**。
 - 世界生成的噪声阶段（`ae76868`）：纯函数和区块级 `chunkgen` oracle 做完，群系 quart 格和 `doFill` 的方块逐位对拍。地表规则、雕刻器（`docs/worldgen.md`）和接进 Director 流水线（本轮，`docs/worldgen.md`「接进游戏」）都已做完，`gen-world` 对拍 0 不一致；第二轮已把多阶段邻居视图 + `features`（矿石）接进 Director（`docs/worldgen.md`「第二轮」，`gen-world --through features` 0 不一致）；结构、生成时光照、其余地物类型还没接。
 - 命令方块矿车命令的执行时机（8.8）：**没做，按设计约束保留延迟执行**。本轮对照 26.3 复核后确认挪回官方时机要改 tick 顺序、第 8 节写入规则和并行线程模型；**用户 2026-11-28 决定保留延迟执行**；复核又确认「矿车被移除则整条跳过命令」「执行时重读命令文本」两条次生差异，细节见 8.8，已知差异记在 README。
+- S4 调度粒度（5.3.1 的派活节奏）：**原型量完后已删除（2026-11-28 集成，用户决定）**，下面是当时的记录。
+  **设计 + 默认关闭的原型实测做完（2026-11-28，分支 `cx-s4`）**，
+  见 `docs/performance-optimizations.md` §34。S0 量到 5.3.1「每刻开头收一次回执、一次派活」让
+  50 ms 节拍下池子空等；原型在整刻之间的空闲窗口里收计算回执并续派下一波依赖任务，正式模拟
+  仍按 tick 落地。开关 `WorldConfig::s4_subtick_dispatch` 缺省关、只给基准用，`World::run` 节拍
+  循环未接入；1/4/8/12 线程、reply / paced、开 / 关的交付方块、光照和实体 NBT 逐字节一致。**没有改默认
+  行为、没有合入主流程**；交付落在整刻之外、正式节拍循环是否接入都改动 5.3.1 的每刻收 / 派
+  顺序与线程模型，按第 16 节「前五步不改变任何可观察的行为」的约束停下来，待用户拍板（§34.7）。
+- D1 / D2 的 Director 流水线（`director-thread-design.md` 第 7 节）：**D1、D2 都做完且缺省关**
+  （2026-11-28，分支 `cb-d-assemble` / `cb-d-thread`）。D1 把完工组装抽成纯函数进计算池
+  （§35）；D2 起一条 Director 线程，在世界线程用不到宿主的窗口里用「`Box` 交换指针」独占
+  接手宿主、收回执续派，面向岛 / 分区器的产出记进外发簿由世界线程按序重放（§36、5.3.1）。
+  `WorldConfig::director_thread` / `assemble_in_pool` 缺省关，`World::run` 只在 `wait_until`
+  前后各加一行借出 / 收回，分离 / 混合驱动的等岛窗口加了借出；`mc-bamboo-server` 固定
+  `false`。开关关着时不起线程、行为与盘上字节不变，逐字节 8 组对照 0 差异。续作二修了
+  W2 借出窗口里判死跑在占位宿主上的问题（`bury` 开头先收回真宿主），占位检查改成正式构建
+  也生效的 `assert!` 并扩到全部 `pub(crate)` 入口，逐个窗口函数的核对表见
+  `director_thread.rs` 模块文档。**仍缺省关、未合入默认节拍**；收回等待 p99 在本机负载下
+  未达到设计稿的 < 1 ms 目标（§36.5），待用户拍板是否设为计算池模式的缺省。
+- D 方案集成（2026-11-28，分支 `cb-d-integrate`）：D0（真实负载基准）、D1、D2 合成一个分支，
+  开关统一成 `WorldConfig::director_mode = tick | thread`（缺省 `tick`，与 main 逐字节相同），
+  改法 A 的原型删除。借出窗口的可达函数表、占位宿主检查（正式构建也生效，源码扫描测试守着
+  每个入口）和「真实一刻里在借出窗口判死 / 关服」的测试都在；`thread` 在真实负载下的第一份
+  数字、收回等待表和已知限制见 `docs/performance-optimizations.md` §38。2026-11-29 合进 cb-crash
+  （自然刷怪不再在岛线程上现算结构索引）后重测，三档真实负载吞吐都高于 `tick` 和 A、35 ms 合成档
+  不超期，**服务端缺省改成 `thread`**（没有计算池时按 `tick`），见 §39；D3、D4 没做。
 
 （2026-11-14 按实现更新：第 16 节第 3 步、`docs/m3-storage.md` 第 14 节、`docs/performance-optimizations.md` 7g / 7i / 第 9 节、`docs/redstone-cache-design.md` §12–14、`docs/worldgen.md`「还没做」、`crates/mc-bamboo-game/src/director_host.rs` 的 `save_loaded_dirty` / `snapshot_loaded`、`crates/mc-bamboo-game/src/region/content_snapshot.rs`；合并提交 `1828b8c`、`1a0dee9`、`082a7c9`、`afaf4bb`、`672cb97`、`fa91b84`、`8baec27`、`df82a78`、`e6f8d6e`、`edce3ab`、`ae76868`）
 

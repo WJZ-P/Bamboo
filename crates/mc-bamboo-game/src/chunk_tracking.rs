@@ -1049,7 +1049,10 @@ mod tests {
     fn oversized_chunk(store: &mut ChunkStore, pos: ChunkPos) {
         let block = BlockPos::new(pos.x * 16 + 1, -60, pos.z * 16 + 1);
         store.set_block(block, blocks::CHEST);
-        assert!(store.set_update_tag(block, Some(vec![0; MAX_FRAME_LEN + 1])));
+        assert!(store.set_update_tag(
+            block,
+            Some(vec![0; mc_bamboo_protocol::frame::MAX_PACKET_LEN + 1])
+        ));
     }
 
     #[test]
@@ -1114,6 +1117,50 @@ mod tests {
                 .any(|frame| frame.id == clientbound::DISCONNECT)
         );
         assert!(server.region().links.is_open(bob.id));
+    }
+
+    /// 包体超过线上帧的 21 位、但不到官方 8 MiB 上限的区块（比如放满写满字的告示牌）
+    /// 照常交给连接任务，不踢人：压缩后它发得出去。
+    ///
+    /// A chunk whose packet is past the 21-bit wire frame but under vanilla's
+    /// 8 MiB cap (full of written signs, say) is handed to the connection task as
+    /// usual and nobody is kicked: compressed, it can be sent.
+    #[test]
+    fn a_chunk_past_the_wire_frame_limit_is_still_sent() {
+        let mut server = Harness::new(2);
+        let alice = server.join("Kitten");
+        server.tick();
+        server.deliver_posted();
+        alice.take_frames();
+
+        let big = ChunkPos::new(0, 0);
+        let block = BlockPos::new(1, -60, 1);
+        server.region().chunks.set_block(block, blocks::CHEST);
+        assert!(
+            server
+                .region()
+                .chunks
+                .set_update_tag(block, Some(vec![0; 3 << 20]))
+        );
+        server
+            .region()
+            .players
+            .get_mut(&alice.id)
+            .expect("玩家在")
+            .chunks
+            .sender
+            .mark_pending(big);
+        server.acknowledge_batch(&alice, 64.0);
+        server.tick();
+
+        assert!(!alice.is_closed(), "请求者没有被踢");
+        assert!(server.region().links.is_open(alice.id));
+        let frame = server.shared_chunk_frame(big).expect("帧做出来了");
+        let bounds = mc_bamboo_protocol::frame::find_packet_frame(frame.raw())
+            .unwrap()
+            .unwrap();
+        assert!(bounds.payload_len > MAX_FRAME_LEN);
+        assert_eq!(frame.raw().len(), bounds.header_len + bounds.payload_len);
     }
 
     /// 区块还没交付时这一个跳过、留在待发送集合里，下一刻再发；不踢玩家。

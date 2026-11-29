@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 
 use mc_bamboo_core::ChunkPos;
 use mc_bamboo_world::director::{HOME_REGION, RegionId};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::{World, island_access};
 use crate::{
@@ -266,6 +266,13 @@ impl World {
         // ran them).
         let effects = self.run_unshared_due(into, &mut other.region);
         let moved = other.region.chunks.loaded_positions();
+        debug!(
+            into,
+            from,
+            chunks = moved.len(),
+            players = other.region.players.len(),
+            "merging islands"
+        );
         let origin = self
             .master
             .host
@@ -348,6 +355,14 @@ impl World {
             return false;
         };
         let moved = child.region.chunks.loaded_positions();
+        debug!(
+            from,
+            to,
+            chunks = moved.len(),
+            players = child.region.players.len(),
+            ?origin,
+            "splitting an island"
+        );
         self.islands.note_derivation(origin, time);
         // 拆出来的一块并进已有的岛：同合岛，只有一边还拿着的批次先跑掉。
         // A split part joining an existing island: as for a merge, batches held by one

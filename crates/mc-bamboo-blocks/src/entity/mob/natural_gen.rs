@@ -35,6 +35,12 @@ pub struct GenSpawn<'a> {
     pub random: &'a dyn RandomSource,
     /// `WorldGenRegion.random`，给 `finalizeSpawn`。
     pub region_random: &'a dyn RandomSource,
+    /// `WorldGenRegion.getSeaLevel()`：生成器的海平面（主世界三种噪声预设都是 63）。
+    /// 只有海龟的 `checkTurtleSpawnRules` 读它。
+    ///
+    /// `WorldGenRegion.getSeaLevel()`: the generator's sea level (63 for the three
+    /// overworld noise presets). Only the turtle's `checkTurtleSpawnRules` reads it.
+    pub sea_level: i32,
 }
 
 /// 生成期刷怪用的放置事实：`SpawnPlacements` 登记的放置方式、高度图以及身体尺寸。
@@ -56,12 +62,12 @@ struct Placement {
 }
 
 /// 查已翻译的生成期放置规则：用 `Animal.checkAnimalSpawnRules` 的动物，加上兔子、狼、
-/// 狐狸、犰狳、山羊、哞菇、熊猫、北极熊各自的规则；鹦鹉只模拟放置、不生成实体。
+/// 狐狸、犰狳、山羊、哞菇、熊猫、北极熊、海龟各自的规则；鹦鹉只模拟放置、不生成实体。
 /// 具体的脚下方块标签在 [`natural::check_spawn_rules`] 里按 `MobType` 分派。
 ///
 /// Look up translated world-generation placement rules: the animals registered with
 /// `Animal.checkAnimalSpawnRules`, plus the rabbit, wolf, fox, armadillo, goat, mooshroom,
-/// panda and polar bear rules. Parrots are simulated, not spawned. The block-below tag is
+/// panda, polar bear and turtle rules. Parrots are simulated, not spawned. The block-below tag is
 /// dispatched by `MobType` in [`natural::check_spawn_rules`].
 fn placement(entity: i32) -> Option<Placement> {
     let animal = [
@@ -88,6 +94,9 @@ fn placement(entity: i32) -> Option<Placement> {
         _ if animal => true,
         entity_type::RABBIT | entity_type::WOLF | entity_type::PARROT => true,
         entity_type::ARMADILLO | entity_type::GOAT | entity_type::FROG => true,
+        // 海龟：`ON_GROUND` + `MOTION_BLOCKING_NO_LEAVES`，规则是 `checkTurtleSpawnRules`。
+        // Turtles: `ON_GROUND` + `MOTION_BLOCKING_NO_LEAVES` with `checkTurtleSpawnRules`.
+        entity_type::TURTLE => true,
         entity_type::FOX => false,
         _ => return None,
     };
@@ -191,7 +200,7 @@ fn spawn_one(
             let at = Vec3::new(fx, f64::from(pos.y), fz);
             let area = body(placement, at);
             if !natural::no_collision(world, area)
-                || !spawn_rules(world, placement, BlockPos::containing(at))
+                || !spawn_rules(world, placement, BlockPos::containing(at), input.sea_level)
             {
                 continue;
             }
@@ -214,14 +223,13 @@ fn spawn_one(
 /// `SpawnPlacements.checkSpawnRules`：已建模的动物用各自的规则。
 ///
 /// `SpawnPlacements.checkSpawnRules`: use each modelled animal's own rule.
-fn spawn_rules(world: &World, placement: Placement, pos: BlockPos) -> bool {
+fn spawn_rules(world: &World, placement: Placement, pos: BlockPos, sea_level: i32) -> bool {
     match placement.kind {
-        // 生成期 `CREATURE` 表只有陆生动物；`sea_level` 只在海龟和水生分支读取，
-        // 这里用官方 `Level.getSeaLevel()` 的缺省 63（生成期没有 `SpawnParams`）。
-        // World-gen `CREATURE` tables only contain land animals; `sea_level` is read
-        // by the turtle and aquatic branches only, so use the `Level.getSeaLevel()`
-        // default of 63 (there is no `SpawnParams` during world generation).
-        Some(kind) => natural::check_spawn_rules(world, kind, pos, 63),
+        // `sea_level` 是 `WorldGenRegion.getSeaLevel()`；生成期 `CREATURE` 表里只有海龟的
+        // `checkTurtleSpawnRules` 读它（`y < seaLevel + 4`）。
+        // `sea_level` is `WorldGenRegion.getSeaLevel()`; among world-gen `CREATURE`
+        // entries only the turtle's `checkTurtleSpawnRules` reads it (`y < seaLevel + 4`).
+        Some(kind) => natural::check_spawn_rules(world, kind, pos, sea_level),
         None if placement.entity_type == entity_type::PARROT => {
             natural::bright_spawn_rules(world, pos, block_tags::PARROTS_SPAWNABLE_ON)
         }

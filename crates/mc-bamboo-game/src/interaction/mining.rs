@@ -219,11 +219,17 @@ fn start_destroy_block(
     pos: BlockPos,
     face: Direction,
 ) {
-    // 官方 `ServerPlayerGameMode` 的 `level.mayInteract(player, pos)`：没有出生点保护，
-    // 只看 `getWorldBorder().isWithinBounds(pos)`。
+    // 官方 `handleBlockBreakAction`：先查出生点保护（只发提示，不回发方块），
+    // 再查 `level.mayInteract(player, pos)`，后者这时只剩世界边界一项。
     //
-    // Official `ServerPlayerGameMode`'s `level.mayInteract(player, pos)`: spawn
-    // protection is always false, so only `getWorldBorder().isWithinBounds(pos)` matters.
+    // Official `handleBlockBreakAction`: spawn protection first (a message and no
+    // block update), then `level.mayInteract(player, pos)`, where only the world
+    // border is left to check.
+    if crate::spawn_protection::protects(region, snapshot.id, pos) {
+        crate::spawn_protection::send_message(region, snapshot.id, pos);
+        debug!(player = snapshot.id.0, ?pos, "spawn protection");
+        return;
+    }
     if !region.global.world_border.is_within_bounds_pos(pos) {
         send_current_block(region, snapshot.id, pos);
         debug!(player = snapshot.id.0, ?pos, "outside the world border");
@@ -316,7 +322,8 @@ fn stop_destroy_block(region: &mut Region, snapshot: &mut Snapshot, pos: BlockPo
         snapshot.mining.is_destroying = false;
         snapshot.mining.has_delayed = true;
         snapshot.mining.delayed_pos = pos;
-        // 官方记的是开始挖的那一刻，不是现在，后面的进度接着攒。
+        // 官方记的是开始挖的那一刻，不是现在。
+        // Vanilla records the tick digging began, not the current one.
         snapshot.mining.delayed_start = snapshot.mining.progress_start;
     }
 }
@@ -464,7 +471,22 @@ pub(crate) fn tick_mining(region: &mut Region) {
     }
 }
 
-/// 停下来之后接着攒进度，攒满就挖掉。官方的顺序是先发裂纹，再判断满没满。
+/// 延迟破坏，官方 `ServerPlayerGameMode.tick` 的 `hasDelayedDestroy` 分支。先发裂纹，再判断满没满。
+///
+/// 官方这里调的是 `incrementDestroyProgress(state, delayedDestroyPos, delayedTickStart)`：
+/// 第三个参数本该是「已挖刻数」，传进去的却是开始挖那一刻的 `gameTicks`。所以进度是
+/// 「每刻进度 ×（开始刻 + 1）」，每一刻都一样，不随时间涨：开始刻够大就下一刻挖穿，
+/// 不够大就一直挂着，直到那一格变成空气。照原样做，`gameTicks` 是 Java 的 `int`。
+///
+/// The delayed destroy, the `hasDelayedDestroy` branch of official
+/// `ServerPlayerGameMode.tick`. The crack is sent first, then the progress is checked.
+///
+/// Vanilla calls `incrementDestroyProgress(state, delayedDestroyPos, delayedTickStart)`
+/// here: the third argument should be the ticks spent, but it is the `gameTicks` at
+/// which digging began. The progress is therefore "per tick × (start + 1)", the same
+/// every tick: with a large enough start tick the block breaks on the next tick,
+/// otherwise the delayed destroy stays pending until the block turns to air. This
+/// follows it as is; `gameTicks` is a Java `int`.
 fn tick_delayed_destroy(region: &mut Region, snapshot: &mut Snapshot) {
     let pos = snapshot.mining.delayed_pos;
     let state = block_state(region, pos);
@@ -472,11 +494,11 @@ fn tick_delayed_destroy(region: &mut Region, snapshot: &mut Snapshot) {
         snapshot.mining.has_delayed = false;
         return;
     }
-    let ticks_spent = snapshot.mining.ticks - snapshot.mining.delayed_start;
+    let ticks_spent = snapshot.mining.delayed_start as i32;
     let progress = {
         let (level, _) = region.block_level();
         block_mining::destroy_progress(state.0, miner_of(&level, snapshot))
-            * (ticks_spent + 1) as f32
+            * ticks_spent.wrapping_add(1) as f32
     };
     increment_destroy_progress(region, snapshot, pos, progress);
     if progress >= 1.0 {
@@ -826,25 +848,25 @@ mod tests {
     }
 
     #[test]
-    fn stopping_early_turns_into_a_delayed_destroy_that_finishes_later() {
+    fn stopping_early_turns_into_a_delayed_destroy_that_breaks_without_an_ack_of_its_own() {
         let (mut server, client) = settled();
         survive(&mut server, &client, items::DIAMOND_PICKAXE);
         set_block(&mut server, GROUND, blocks::STONE);
 
+        // 让 `gameTicks` 走到 10 以上：延迟破坏的进度是「每刻进度 ×（开始刻 + 1）」。
+        // Let `gameTicks` pass 10: a delayed destroy's progress is "per tick × (start + 1)".
+        for _ in 0..10 {
+            server.tick();
+        }
         start(&server, &client, GROUND, Direction::Up, 1);
         server.tick();
         server.tick();
         client.take_frames();
 
-        // 两刻只有 0.5333，停止时转成延迟破坏。
+        // 两刻只有 0.5333，停止时转成延迟破坏；这一刻的 `tick` 就按开始刻算满、挖穿。
+        // Two ticks give 0.5333, so the stop becomes a delayed destroy, and this
+        // tick's `tick` already finds it complete by the start tick and breaks it.
         stop(&server, &client, GROUND, Direction::Up, 2);
-        server.tick();
-        assert_eq!(block_at(&mut server, GROUND), Some(blocks::STONE));
-
-        // 延迟破坏接着攒：0.7111、0.8889，第六刻 1.0667 挖穿。
-        server.tick();
-        assert_eq!(block_at(&mut server, GROUND), Some(blocks::STONE));
-        client.take_frames();
         server.tick();
 
         assert_eq!(block_at(&mut server, GROUND), Some(blocks::AIR));
@@ -857,6 +879,61 @@ mod tests {
             &[worn_pickaxe_slot(), update(GROUND, blocks::AIR)],
             &[],
         );
+    }
+
+    /// 官方 `ServerPlayerGameMode.tick` 的延迟破坏把 `delayedTickStart`（开始挖那一刻的
+    /// `gameTicks`）直接当「已挖刻数」传给 `incrementDestroyProgress`，不是从那一刻数到现在。
+    /// 所以进度是「每刻进度 ×（开始刻 + 1）」，每刻都一样：进服够久的玩家下一刻就挖穿。
+    ///
+    /// Official `ServerPlayerGameMode.tick` passes `delayedTickStart` (the
+    /// `gameTicks` when digging began) to `incrementDestroyProgress` as the ticks
+    /// spent, not the time since then. The progress is "per tick × (start + 1)",
+    /// the same every tick: for a player who joined long enough ago the block
+    /// breaks on the next tick.
+    #[test]
+    fn a_delayed_destroy_uses_the_start_tick_as_the_ticks_spent() {
+        let (mut server, client) = settled();
+        survive(&mut server, &client, items::DIAMOND_PICKAXE);
+        set_block(&mut server, GROUND, blocks::STONE);
+        for _ in 0..10 {
+            server.tick();
+        }
+
+        start(&server, &client, GROUND, Direction::Up, 1);
+        server.tick();
+        // 一刻只有 0.3556，不到 0.7，转成延迟破坏。
+        // One tick gives 0.3556, under 0.7, so this becomes a delayed destroy.
+        stop(&server, &client, GROUND, Direction::Up, 2);
+        server.tick();
+        // 开始刻至少是 10：0.1778 × 11 已经过 1，延迟破坏的第一刻就挖穿。
+        // The start tick is at least 10: 0.1778 × 11 is past 1, so the first
+        // delayed tick breaks the block.
+        assert_eq!(block_at(&mut server, GROUND), Some(blocks::AIR));
+    }
+
+    /// 反过来，刚进服的玩家开始刻很小，进度永远到不了 1：方块留着，延迟破坏一直挂着，
+    /// 直到那一格变成空气。官方就是这样。
+    ///
+    /// Conversely a player who has just joined has a small start tick and the
+    /// progress never reaches 1: the block stays and the delayed destroy stays
+    /// pending until that block turns to air. Vanilla does exactly this.
+    #[test]
+    fn a_delayed_destroy_right_after_joining_never_finishes_by_itself() {
+        let (mut server, client) = settled();
+        survive(&mut server, &client, items::DIAMOND_PICKAXE);
+        set_block(&mut server, GROUND, blocks::STONE);
+        player_mut(&mut server, &client).mining = Mining::default();
+
+        start(&server, &client, GROUND, Direction::Up, 1);
+        server.tick();
+        stop(&server, &client, GROUND, Direction::Up, 2);
+        for _ in 0..40 {
+            server.tick();
+        }
+        // 开始刻是 0：每刻都是 0.1778 × 1。
+        // The start tick is 0: every tick is 0.1778 × 1.
+        assert_eq!(block_at(&mut server, GROUND), Some(blocks::STONE));
+        assert!(player_mut(&mut server, &client).mining.has_delayed);
     }
 
     #[test]
@@ -1275,6 +1352,11 @@ mod tests {
         set_block(&mut server, GROUND, blocks::STONE);
         server.tick();
         client.take_frames();
+        // 从 gameTicks 0 起算：不然没挖穿的 STOP 转成延迟破坏，按开始刻算当刻就挖穿，
+        // 看不出 STOP 自己有没有挖穿。
+        // Count from gameTicks 0: otherwise the failed STOP turns into a delayed destroy
+        // that breaks the block at once by its start tick, hiding what STOP itself did.
+        player_mut(&mut server, &client).mining = Mining::default();
 
         start(&server, &client, GROUND, Direction::Up, 1);
         server.tick();
