@@ -1419,6 +1419,69 @@ mod tests {
         assert_eq!(Raider::load(&Tag::Compound(out)), Raider::default());
     }
 
+    /// 并行驱动里两名袭击者看的是同一份快照，算阶段都戴上了同一面旗帜。落地按 uid
+    /// 顺序：先到的拿走旗帜，后到的发现旗帜已经没了，头上要换回原来的头盔、不当队长，
+    /// 世界里的灾厄旗帜只能有一面。
+    ///
+    /// In the parallel driver two raiders see one snapshot and both put the same banner
+    /// on during compute. Commits run in uid order: the first takes it, the second finds
+    /// it gone and must get its old helmet back and stay a follower, so only one ominous
+    /// banner exists.
+    #[test]
+    fn two_raiders_do_not_both_wear_the_same_banner() {
+        use crate::{
+            entity::{EntityKind, ctx},
+            testing::TestLevel,
+            ticks::BlockTicks,
+            world::World,
+        };
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let item = world.spawn_entity(Entity::ground_item_with_delta(
+            Vec3::new(0.5, 64.0, 0.5),
+            ominous_banner(),
+            Vec3::default(),
+        ));
+        let mut raiders: Vec<Entity> = (0..2)
+            .map(|index| {
+                let mut entity =
+                    Entity::by_mob_type(super::super::MobType::Pillager, Vec3::new(0.5, 64.0, 0.5));
+                entity.id = 100 + index;
+                entity.with_mob(|_, mob| {
+                    mob.equipment.set(EquipmentSlot::Head, ominous_banner());
+                    mob.raider.set_patrol_leader(true);
+                });
+                entity
+            })
+            .collect();
+        for raider in &mut raiders {
+            ctx::apply(
+                ctx::Command::RaiderPickUpBanner { item },
+                raider,
+                &mut world,
+            );
+        }
+        let worn = raiders
+            .iter()
+            .filter(|raider| {
+                raider.kind.mob().is_some_and(|mob| {
+                    mob.equipment
+                        .get(EquipmentSlot::Head)
+                        .matches(&ominous_banner())
+                })
+            })
+            .count();
+        let on_ground = world
+            .live_entities()
+            .iter()
+            .filter(|entity| matches!(entity.kind, EntityKind::Item(_)) && !entity.removed)
+            .count();
+        assert_eq!(worn + on_ground, 1, "one banner in the world");
+        let second = raiders[1].kind.mob().unwrap();
+        assert!(!second.raider.patrol_leader);
+    }
+
     /// 灾厄旗帜是白旗，八层图案按官方顺序。
     ///
     /// The ominous banner is a white banner with the eight vanilla layers in order.
