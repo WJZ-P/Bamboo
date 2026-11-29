@@ -318,7 +318,7 @@ pub(crate) fn parse_world_border(tag: &Tag) -> Option<BorderSettings> {
 /// 把运行时状态写回 `LevelData`，逐字段对应官方
 /// `PrimaryLevelData.setTagData`（`createTag` 的私有实现）读取的运行时字段。
 ///
-/// Bamboo 没有运行时状态的字段（`LevelName`、hardcore、`allowCommands`、数据包和
+/// Bamboo 没有运行时状态的字段（`LevelName`、`allowCommands`、数据包和
 /// 特性列表、`removed_features`、单人 UUID）不动：官方把 `LevelSettings.parse` /
 /// `PrimaryLevelData.parse` 读进来的值原样留着再写回。新世界的这些值在
 /// [`crate::save_session::SaveSession::open`] 里按官方 `createNewWorldData` 定好。
@@ -326,7 +326,7 @@ pub(crate) fn parse_world_border(tag: &Tag) -> Option<BorderSettings> {
 /// Copy runtime state into `LevelData`, field by field, matching what vanilla's
 /// `PrimaryLevelData.setTagData` reads.
 ///
-/// Fields Bamboo has no runtime state for (`LevelName`, hardcore, `allowCommands`,
+/// Fields Bamboo has no runtime state for (`LevelName`, `allowCommands`,
 /// data packs and features, `removed_features`, the single-player UUID) are left
 /// alone: vanilla keeps what `LevelSettings.parse` / `PrimaryLevelData.parse` read
 /// and writes it back. A fresh world gets them in
@@ -346,11 +346,12 @@ pub(crate) fn sync_level_data(
     level.spawn.z = state.spawn.pos.z;
     level.spawn.yaw = state.spawn.yaw;
     level.spawn.pitch = state.spawn.pitch;
-    // `settings.difficultySettings()`：难度和 locked 走运行态（`/difficulty`、
-    // `forceDifficulty`）；hardcore 没有运行时状态，保留读进来的值。
-    // `settings.difficultySettings()`: difficulty and locked come from runtime state;
-    // hardcore has none and keeps the loaded value.
+    // `settings.difficultySettings()`：hardcore 来自新世界的 `server.properties`，
+    // 之后跟着存档走；locked 走 `/difficulty` 的运行态。
+    // `settings.difficultySettings()`: hardcore comes from `server.properties` for a
+    // new world and then follows the save; locked is the `/difficulty` runtime state.
     level.difficulty.difficulty = state.difficulty.name().to_owned();
+    level.difficulty.hardcore = state.hardcore;
     level.difficulty.locked = state.difficulty_locked;
     // `gameTime` / `Util.getEpochMillis()`。
     level.time = time;
@@ -393,6 +394,7 @@ pub(crate) fn apply_level_data(state: &mut WorldState, level: &LevelData) {
         state.difficulty = difficulty;
     }
     state.difficulty_locked = level.difficulty.locked;
+    state.hardcore = level.difficulty.hardcore;
 }
 
 /// 把各岛的袭击汇总成一份 `raids.dat` 的 `data` 复合标签。
@@ -767,13 +769,13 @@ mod tests {
         assert_eq!(level.game_type, 1, "GameType 来自运行时默认游戏模式");
         assert_eq!(level.spawn.dimension, OVERWORLD);
         assert_eq!(level.difficulty.difficulty, "easy", "难度来自运行态");
+        assert!(!level.difficulty.hardcore, "hardcore 来自运行时状态");
         assert_eq!(level.time, 77);
         assert_eq!(level.last_played, 888);
         assert!(level.initialized);
         assert_eq!(level.data_version, mc_bamboo_data::version::DATA_VERSION);
         assert_eq!(level.format_version, LEVEL_FORMAT_VERSION);
         assert_eq!(level.level_name, loaded.level_name, "LevelName 保留");
-        assert!(level.difficulty.hardcore, "hardcore 保留");
         assert!(level.allow_commands, "allowCommands 保留");
         assert!(level.was_modded, "wasModded |= false");
         assert_eq!(level.removed_features, loaded.removed_features);

@@ -236,6 +236,13 @@ pub trait BlockView {
         true
     }
 
+    /// 见 [`Level::teams_allow_damage`](crate::Level::teams_allow_damage)。
+    ///
+    /// See [`Level::teams_allow_damage`](crate::Level::teams_allow_damage).
+    fn teams_allow_damage(&self, _attacker: Option<u32>, _target: Option<u32>) -> bool {
+        true
+    }
+
     /// `getSkyDarken()`：昼夜和天气让天空光暗了多少。
     fn sky_darken(&self) -> i32 {
         0
@@ -871,6 +878,10 @@ impl BlockView for World<'_> {
 
     fn players_can_harm(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
         self.level().players_can_harm(attacker, target)
+    }
+
+    fn teams_allow_damage(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
+        self.level().teams_allow_damage(attacker, target)
     }
 
     fn sky_darken(&self) -> i32 {
@@ -2024,12 +2035,6 @@ pub enum Command {
         wave: i32,
         others: Vec<EntityUid>,
     },
-    /// `Raid.setLeader(wave, raider)` 的镜像：把袭击的队长登记写回游戏层。
-    RaidSetLeader {
-        id: i32,
-        wave: i32,
-        leader: EntityUid,
-    },
     /// `Panda.afterSneeze`：附近的成年熊猫原地跳一下。
     ///
     /// `Panda.afterSneeze`: nearby adult pandas hop.
@@ -2719,9 +2724,6 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::RaiderJoinRaid { id, wave, others } => {
             super::mob::raider::apply_join_raid(world, &others, id, wave);
-        }
-        Command::RaidSetLeader { id, wave, leader } => {
-            world.push_effect(crate::Effect::RaidSetLeader { id, wave, leader });
         }
         Command::JumpMobs { others } => {
             for other in others {

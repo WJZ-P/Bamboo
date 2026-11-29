@@ -258,15 +258,14 @@ impl Coverage {
                 ));
             }
         }
-        // 焦骸：夜里看得见天必须刷，白天 / 没天 / 和平必须不刷。
+        // 焦骸：夜里看得见天必须刷，白天 / 没天 / 和平必须不刷。`--only` 过滤掉的夹具
+        // 不在表里，跳过它，别把「没跑到」当成「刷了焦骸」；只查真正跑过的负例。
         // Parched: open sky at night must spawn; day, no sky and peaceful must not.
+        // A fixture filtered out by `--only` is absent from the map: skip it rather
+        // than treating "not run" as "spawned parched", and only check the negative
+        // fixtures that actually ran.
         for name in ["parched_day", "parched_no_sky", "parched_peaceful"] {
-            if self
-                .per_scene
-                .keys()
-                .any(|scene| scene.starts_with("parched_"))
-                && self.per_scene.get(name) != Some(&0)
-            {
+            if self.per_scene.get(name).is_some_and(|&count| count != 0) {
                 return Err(format!(
                     "natural spawn fixture {name} must not spawn parched"
                 ));
@@ -689,6 +688,50 @@ pub(super) fn spawn_floor(biome: i32) -> BlockState {
     BlockState(match biome {
         biome::MUSHROOM_FIELDS => blocks::MYCELIUM,
         biome::FROZEN_OCEAN => blocks::ICE,
+        biome::BEACH => blocks::SAND,
         _ => blocks::GRASS_BLOCK,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Coverage;
+
+    fn coverage_with(scenes: &[(&str, usize)]) -> Coverage {
+        let mut coverage = Coverage::default();
+        for (name, count) in scenes {
+            coverage.per_scene.insert((*name).to_owned(), *count);
+        }
+        coverage.cases = scenes.len();
+        coverage
+    }
+
+    // `--only` 会把一部分焦骸场景过滤掉：表里只剩夜里正例、三个负例都不在时，
+    // 自检不能把「没跑到」当成「刷了焦骸」而报错，要能走到汇总行。
+    // `--only` can filter some parched scenes: when only the night positive remains
+    // and the three negatives are absent, the self-check must not treat "not run" as
+    // "spawned parched" and must let the run reach the summary line.
+    #[test]
+    fn filtered_parched_negatives_reach_summary() {
+        assert!(coverage_with(&[("parched_night", 5)]).check().is_ok());
+        assert!(Coverage::default().check().is_ok());
+    }
+
+    // 修 `--only` 不能放松自检：负例真的跑了还刷出焦骸时仍要抓到。
+    // Fixing `--only` must not weaken the check: a negative fixture that ran and
+    // spawned parched is still caught.
+    #[test]
+    fn parched_negative_that_ran_is_still_checked() {
+        let coverage = coverage_with(&[
+            ("parched_night", 5),
+            ("parched_day", 1),
+            ("parched_no_sky", 0),
+            ("parched_peaceful", 0),
+        ]);
+        let error = coverage.check().unwrap_err();
+        assert!(
+            error.contains("parched_day must not spawn parched"),
+            "{error}"
+        );
+    }
 }

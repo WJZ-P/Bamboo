@@ -161,11 +161,19 @@ fn sea_level(region: &Region) -> i32 {
 /// Same as [`sea_level`], for callers that only hold the global snapshot (the entity
 /// compute phase's read-only view).
 pub(crate) fn sea_level_of(global: &crate::global::GlobalView) -> i32 {
-    static NOISE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
     let level_type = global.world_gen.level_type;
     if level_type.is_flat() {
         return mc_bamboo_world::flat::SEA_LEVEL;
     }
+    noise_sea_level(level_type)
+}
+
+/// 噪声世界的海平面，只算一次（三个噪声预设的值相同）。生成期刷怪也读它。
+///
+/// The sea level of a noise world, computed once (the three noise presets share the
+/// value). World-generation spawning reads it too.
+pub(crate) fn noise_sea_level(level_type: crate::world_options::LevelType) -> i32 {
+    static NOISE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
     *NOISE.get_or_init(|| crate::spawn_landing::noise_sea_level(level_type))
 }
 

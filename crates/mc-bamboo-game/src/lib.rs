@@ -149,9 +149,11 @@ pub mod save_data;
 pub mod save_session;
 mod scoreboard;
 mod secure_chat;
+pub mod server_properties;
 mod sign;
 mod sleep;
 pub(crate) mod spawn_landing;
+mod spawn_protection;
 /// 结构刷怪覆盖（`ChunkGenerator.getMobsAt`）；对拍工具也用它。
 ///
 /// The structure spawn override (`ChunkGenerator.getMobsAt`), also used by the oracle.
@@ -207,6 +209,7 @@ pub use world::{
     World, WorldConfig,
 };
 pub use world_options::WorldGenConfig;
+pub use world_state::Difficulty;
 
 /// 供 `mc-bamboo-vanilla player-data` 对拍：把一组经验操作在一名 Bamboo 玩家身上重放，
 /// 返回 `[level, progress 的原始位, total, score, last_sent_exp, enchantment_seed]`。

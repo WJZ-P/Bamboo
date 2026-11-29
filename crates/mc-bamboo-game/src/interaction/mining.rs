@@ -219,11 +219,17 @@ fn start_destroy_block(
     pos: BlockPos,
     face: Direction,
 ) {
-    // 官方 `ServerPlayerGameMode` 的 `level.mayInteract(player, pos)`：没有出生点保护，
-    // 只看 `getWorldBorder().isWithinBounds(pos)`。
+    // 官方 `handleBlockBreakAction`：先查出生点保护（只发提示，不回发方块），
+    // 再查 `level.mayInteract(player, pos)`，后者这时只剩世界边界一项。
     //
-    // Official `ServerPlayerGameMode`'s `level.mayInteract(player, pos)`: spawn
-    // protection is always false, so only `getWorldBorder().isWithinBounds(pos)` matters.
+    // Official `handleBlockBreakAction`: spawn protection first (a message and no
+    // block update), then `level.mayInteract(player, pos)`, where only the world
+    // border is left to check.
+    if crate::spawn_protection::protects(region, snapshot.id, pos) {
+        crate::spawn_protection::send_message(region, snapshot.id, pos);
+        debug!(player = snapshot.id.0, ?pos, "spawn protection");
+        return;
+    }
     if !region.global.world_border.is_within_bounds_pos(pos) {
         send_current_block(region, snapshot.id, pos);
         debug!(player = snapshot.id.0, ?pos, "outside the world border");

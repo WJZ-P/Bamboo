@@ -1,0 +1,302 @@
+//! 官方 `server.properties` 里归世界线程管的那几项，以及它们的取值规则。
+//!
+//! 解析规则照官方 `DedicatedServerProperties`：`difficulty` 和 `gamemode` 走
+//! `dispatchNumberOrString`（先按整数，再按名字），`op-permission-level` 走
+//! `deserializePermission`。启动时怎么套到世界上照 `DedicatedServer.initServer`、
+//! `MinecraftServer.loadLevel` 的 `forceDifficulty` 和 `Main` 里新建世界的
+//! `LevelSettings`。
+//!
+//! The `server.properties` entries owned by the world thread and their value rules.
+//! Parsing follows `DedicatedServerProperties`: `difficulty` and `gamemode` use
+//! `dispatchNumberOrString` (integer first, then name) and `op-permission-level` uses
+//! `deserializePermission`. Startup application follows `DedicatedServer.initServer`,
+//! the `forceDifficulty` call in `MinecraftServer.loadLevel`, and the `LevelSettings`
+//! that `Main` builds for a new world.
+
+use mc_bamboo_protocol::packet::play::GameMode;
+
+use crate::{global::Global, world_state::Difficulty};
+
+/// 世界线程读的官方配置项。缺省值是「不读配置文件」的嵌入用法（测试、对拍、压测）
+/// 的取值，保持 Bamboo 原有行为；命令行版和桌面版从 `server.properties` 填进来。
+///
+/// The official settings the world thread reads. The default is for embedded use
+/// without config files (tests, oracles, load tests) and keeps Bamboo's previous
+/// behaviour; the CLI and the desktop app fill it from `server.properties`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerProperties {
+    /// `difficulty`。`None` 时不动世界里的难度（缺省 EASY，读档用存档里的）。
+    ///
+    /// `difficulty`. `None` leaves the world's difficulty alone (EASY, or the saved one).
+    pub difficulty: Option<Difficulty>,
+    /// `gamemode`。`None` 时不动默认游戏模式（缺省创造，读档用存档里的）。
+    ///
+    /// `gamemode`. `None` leaves the default game mode alone (creative, or the saved one).
+    pub game_mode: Option<GameMode>,
+    /// `force-gamemode`：进服时无视玩家存档里的游戏模式，一律用默认游戏模式。
+    ///
+    /// `force-gamemode`: joining players get the default game mode whatever their save says.
+    pub force_game_mode: bool,
+    /// `hardcore`：只对全新世界生效，之后以 `level.dat` 为准。
+    ///
+    /// `hardcore`: only applies to a brand-new world; afterwards `level.dat` wins.
+    pub hardcore: bool,
+    /// `spawn-protection`：世界出生点周围的保护半径，小于等于 0 表示关闭。
+    ///
+    /// `spawn-protection`: protected radius around the world spawn; 0 or less is off.
+    pub spawn_protection: i32,
+    /// `allow-flight`：为真时不踢悬空太久的玩家。
+    ///
+    /// `allow-flight`: when true, players floating for too long are not kicked.
+    pub allow_flight: bool,
+    /// `player-idle-timeout`：挂机多少分钟后踢出，0 表示不踢。
+    ///
+    /// `player-idle-timeout`: minutes of idling before a kick; 0 never kicks.
+    pub player_idle_timeout: i32,
+    /// `enforce-whitelist`：白名单变动后踢掉不在名单上的在线玩家。
+    ///
+    /// `enforce-whitelist`: kick online players that are no longer listed.
+    pub enforce_whitelist: bool,
+    /// `op-permission-level`：`/op` 新建条目的权限等级，0 到 4。
+    ///
+    /// `op-permission-level`: the level of entries created by `/op`, 0 to 4.
+    pub op_permission_level: u8,
+    /// `chat-spam-threshold-seconds`：聊天刷屏阈值的秒数，0 或更小表示不踢。
+    ///
+    /// `chat-spam-threshold-seconds`: the chat spam threshold in seconds; 0 or less never kicks.
+    pub chat_spam_threshold_seconds: i32,
+    /// `command-spam-threshold-seconds`：命令刷屏阈值的秒数，0 或更小表示不踢。
+    ///
+    /// `command-spam-threshold-seconds`: the command spam threshold in seconds; 0 or less
+    /// never kicks.
+    pub command_spam_threshold_seconds: i32,
+}
+
+impl Default for ServerProperties {
+    fn default() -> Self {
+        Self {
+            difficulty: None,
+            game_mode: None,
+            force_game_mode: false,
+            hardcore: false,
+            spawn_protection: 0,
+            allow_flight: false,
+            player_idle_timeout: 0,
+            enforce_whitelist: false,
+            op_permission_level: 4,
+            chat_spam_threshold_seconds: 10,
+            command_spam_threshold_seconds: 10,
+        }
+    }
+}
+
+/// 官方 `Difficulty.byId`（`OutOfBoundsStrategy.WRAP`）和 `Difficulty.byName`。
+/// 名字不认识时返回 `None`，调用方换成默认值 EASY。
+///
+/// Official `Difficulty.byId` (`OutOfBoundsStrategy.WRAP`) and `Difficulty.byName`.
+/// An unknown name gives `None`; the caller substitutes the default EASY.
+pub fn parse_difficulty(value: &str) -> Option<Difficulty> {
+    if let Some(id) = parse_java_int(value) {
+        return Some(Difficulty::ALL[id.rem_euclid(4) as usize]);
+    }
+    Difficulty::ALL.into_iter().find(|d| d.name() == value)
+}
+
+/// 官方 `GameType.byId`（`OutOfBoundsStrategy.ZERO`）和 `GameType.byName(name)`：
+/// 越界的编号和不认识的名字都是生存模式。
+///
+/// Official `GameType.byId` (`OutOfBoundsStrategy.ZERO`) and `GameType.byName(name)`:
+/// an out-of-range id and an unknown name are both survival.
+pub fn parse_game_mode(value: &str) -> GameMode {
+    if let Some(id) = parse_java_int(value) {
+        return game_mode_by_id(id);
+    }
+    [
+        GameMode::Survival,
+        GameMode::Creative,
+        GameMode::Adventure,
+        GameMode::Spectator,
+    ]
+    .into_iter()
+    .find(|mode| game_mode_name(*mode) == value)
+    .unwrap_or(GameMode::Survival)
+}
+
+fn game_mode_by_id(id: i32) -> GameMode {
+    match id {
+        1 => GameMode::Creative,
+        2 => GameMode::Adventure,
+        3 => GameMode::Spectator,
+        _ => GameMode::Survival,
+    }
+}
+
+/// 官方 `GameType.getName()`，写回 `server.properties` 用。
+///
+/// Official `GameType.getName()`, used when writing `server.properties` back.
+pub const fn game_mode_name(mode: GameMode) -> &'static str {
+    match mode {
+        GameMode::Survival => "survival",
+        GameMode::Creative => "creative",
+        GameMode::Adventure => "adventure",
+        GameMode::Spectator => "spectator",
+    }
+}
+
+/// 官方 `Difficulty.getSerializedName()`，写回 `server.properties` 用。
+///
+/// Official `Difficulty.getSerializedName()`, used when writing `server.properties` back.
+pub const fn difficulty_name(difficulty: Difficulty) -> &'static str {
+    difficulty.name()
+}
+
+/// 官方 `deserializePermission`：整数经 `PermissionLevel.byId`（`CLAMP`）夹到 0..=4，
+/// 不是整数返回 `None`。
+///
+/// Official `deserializePermission`: an integer is clamped to 0..=4 by
+/// `PermissionLevel.byId` (`CLAMP`); a non-integer gives `None`.
+pub fn parse_permission_level(value: &str) -> Option<u8> {
+    parse_java_int(value).map(|level| level.clamp(0, 4) as u8)
+}
+
+/// Java `Integer.parseInt`：可选的一个正负号加十进制数字，不能有空白，溢出算失败。
+///
+/// Java `Integer.parseInt`: one optional sign and decimal digits, no whitespace,
+/// overflow fails.
+pub fn parse_java_int(value: &str) -> Option<i32> {
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
+}
+
+/// 启动时把配置套到世界上。`fresh_world` 表示没有读到 `level.dat`。
+///
+/// 顺序照官方：新世界的 `LevelSettings` 带 `hardcore`；`initServer` 每次启动都用
+/// `gamemode` 覆盖默认游戏模式；`loadLevel` 的 `forceDifficulty` 每次启动都用
+/// `difficulty` 覆盖难度（无视锁定），极限模式下固定为 HARD。
+///
+/// Apply the settings to the world at startup. `fresh_world` means no `level.dat` was
+/// read. Order follows vanilla: a new world's `LevelSettings` carries `hardcore`;
+/// `initServer` overrides the default game mode with `gamemode` on every start; and
+/// `forceDifficulty` in `loadLevel` overrides the difficulty with `difficulty` on every
+/// start (ignoring the lock), pinned to HARD in hardcore.
+pub(crate) fn apply_at_startup(
+    global: &mut Global,
+    properties: &ServerProperties,
+    fresh_world: bool,
+) {
+    let state = global.state_mut();
+    if fresh_world {
+        state.hardcore = properties.hardcore;
+    }
+    if let Some(mode) = properties.game_mode {
+        state.default_game_mode = mode;
+    }
+    if let Some(difficulty) = properties.difficulty {
+        global.set_difficulty(difficulty);
+    }
+    global.admin.idle_timeout_minutes = properties.player_idle_timeout;
+    global.admin.enforce_whitelist = properties.enforce_whitelist;
+    global.properties = *properties;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn difficulty_accepts_ids_with_wrap_and_exact_names() {
+        assert_eq!(parse_difficulty("0"), Some(Difficulty::Peaceful));
+        assert_eq!(parse_difficulty("3"), Some(Difficulty::Hard));
+        // `ByIdMap` 的 WRAP 是 `Mth.positiveModulo`。
+        // `ByIdMap` WRAP is `Mth.positiveModulo`.
+        assert_eq!(parse_difficulty("5"), Some(Difficulty::Easy));
+        assert_eq!(parse_difficulty("-1"), Some(Difficulty::Hard));
+        assert_eq!(parse_difficulty("normal"), Some(Difficulty::Normal));
+        // `StringRepresentable.EnumCodec.byName` 区分大小写。
+        // `StringRepresentable.EnumCodec.byName` is case sensitive.
+        assert_eq!(parse_difficulty("Normal"), None);
+        assert_eq!(parse_difficulty(""), None);
+        assert_eq!(parse_difficulty(" 2"), None);
+    }
+
+    #[test]
+    fn game_mode_falls_back_to_survival() {
+        assert_eq!(parse_game_mode("1"), GameMode::Creative);
+        assert_eq!(parse_game_mode("spectator"), GameMode::Spectator);
+        assert_eq!(parse_game_mode("7"), GameMode::Survival);
+        assert_eq!(parse_game_mode("-1"), GameMode::Survival);
+        assert_eq!(parse_game_mode("Creative"), GameMode::Survival);
+    }
+
+    #[test]
+    fn permission_level_is_clamped() {
+        assert_eq!(parse_permission_level("2"), Some(2));
+        assert_eq!(parse_permission_level("9"), Some(4));
+        assert_eq!(parse_permission_level("-3"), Some(0));
+        assert_eq!(parse_permission_level("owner"), None);
+    }
+
+    #[test]
+    fn java_int_rules() {
+        assert_eq!(parse_java_int("+7"), Some(7));
+        assert_eq!(parse_java_int("-7"), Some(-7));
+        assert_eq!(parse_java_int("2147483648"), None);
+        assert_eq!(parse_java_int("1_0"), None);
+        assert_eq!(parse_java_int("+"), None);
+    }
+
+    #[test]
+    fn startup_forces_difficulty_and_game_mode_over_the_save() {
+        let mut global = Global::default();
+        global.state_mut().difficulty = Difficulty::Peaceful;
+        global.state_mut().difficulty_locked = true;
+        let properties = ServerProperties {
+            difficulty: Some(Difficulty::Normal),
+            game_mode: Some(GameMode::Adventure),
+            player_idle_timeout: 5,
+            enforce_whitelist: true,
+            op_permission_level: 2,
+            ..ServerProperties::default()
+        };
+        apply_at_startup(&mut global, &properties, false);
+        assert_eq!(global.state().difficulty, Difficulty::Normal);
+        assert_eq!(global.state().default_game_mode, GameMode::Adventure);
+        assert_eq!(global.admin.idle_timeout_minutes, 5);
+        assert!(global.admin.enforce_whitelist);
+        assert_eq!(global.properties.op_permission_level, 2);
+    }
+
+    #[test]
+    fn hardcore_only_applies_to_a_fresh_world_and_pins_hard() {
+        let properties = ServerProperties {
+            hardcore: true,
+            difficulty: Some(Difficulty::Easy),
+            ..ServerProperties::default()
+        };
+        let mut loaded = Global::default();
+        apply_at_startup(&mut loaded, &properties, false);
+        assert!(!loaded.state().hardcore);
+        assert_eq!(loaded.state().difficulty, Difficulty::Easy);
+
+        let mut fresh = Global::default();
+        apply_at_startup(&mut fresh, &properties, true);
+        assert!(fresh.state().hardcore);
+        assert_eq!(fresh.state().difficulty, Difficulty::Hard);
+    }
+
+    #[test]
+    fn embedded_default_changes_nothing() {
+        let mut global = Global::default();
+        let before = (global.state().difficulty, global.state().default_game_mode);
+        apply_at_startup(&mut global, &ServerProperties::default(), true);
+        assert_eq!(
+            (global.state().difficulty, global.state().default_game_mode),
+            before
+        );
+        assert!(!global.state().hardcore);
+        assert_eq!(global.properties.op_permission_level, 4);
+    }
+}

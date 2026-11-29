@@ -150,3 +150,111 @@ fn a_victim_without_a_team_is_announced_to_everyone() {
     run(&mut server, &op, "kill C");
     assert_eq!([&a, &b, &c].map(saw_death), [true, true, true]);
 }
+
+/// 让 `attacker` 满充能左键 `victim`，返回 `(victim 掉的血, attacker 收到的音效 ID)`。
+///
+/// A full-strength left click from `attacker` on `victim`; returns `(health the victim
+/// lost, sound ids the attacker received)`.
+fn melee(server: &mut Harness, attacker: &Client, victim: &Client) -> (f32, Vec<i32>) {
+    let region = server.region();
+    let position = region.players[&attacker.id].position();
+    let player = region.players.get_mut(&attacker.id).unwrap();
+    player.attack_strength_ticker = 100;
+    // 上一下的击退可能把受害者推出够距，先放回攻击者脚下。
+    // The previous knockback may have pushed the victim out of reach; put it back.
+    let victim_player = region.players.get_mut(&victim.id).unwrap();
+    victim_player.set_position(&mut region.player_grid, position);
+    victim_player.motion.delta = mc_bamboo_core::Vec3::default();
+    victim_player.health.invulnerable_time = 0;
+    victim_player.health.damage_cooldown = 0;
+    victim_player.health.last_hurt = 0.0;
+    victim_player.health.health = 20.0;
+    attacker.take_frames();
+    server.request(
+        attacker,
+        mc_bamboo_protocol::packet::play::PlayRequest::Attack {
+            entity_id: victim.id.0,
+        },
+    );
+    server.tick();
+    let lost = 20.0 - server.region().players[&victim.id].health.health;
+    (
+        lost,
+        crate::world::tests::sound_event_ids(&attacker.take_frames()),
+    )
+}
+
+/// 官方 `Player.attack` 打同队、不许友军伤害的队友时照常出手：`hurtServer` 拒绝，
+/// 攻击者只播 `PLAYER_ATTACK_NODAMAGE`，充能照样清零。PVP 关掉时也一样。
+///
+/// Vanilla `Player.attack` on a teammate without friendly fire still swings through:
+/// `hurtServer` refuses, the attacker plays only `PLAYER_ATTACK_NODAMAGE` and the charge
+/// still resets. The same holds with PVP off.
+#[test]
+fn a_refused_melee_hit_plays_the_nodamage_sound() {
+    use mc_bamboo_data::sounds::sound_event;
+    let nodamage = i32::from(sound_event("minecraft:entity.player.attack.nodamage"));
+    let strong = i32::from(sound_event("minecraft:entity.player.attack.strong"));
+    let (mut server, op, a, b, c) = scene();
+    let (lost, sounds) = melee(&mut server, &a, &b);
+    assert!(
+        lost > 0.0 && sounds.contains(&strong),
+        "friendly fire is on"
+    );
+    run(&mut server, &op, "team modify red friendlyFire false");
+    let (lost, sounds) = melee(&mut server, &a, &b);
+    assert_eq!(lost, 0.0, "teammates are spared");
+    assert!(sounds.contains(&nodamage) && !sounds.contains(&strong));
+    assert!(
+        server.region().players[&a.id].attack_strength_ticker < 100,
+        "the charge resets"
+    );
+    run(&mut server, &op, "gamerule pvp false");
+    let (lost, sounds) = melee(&mut server, &c, &a);
+    assert_eq!(lost, 0.0, "pvp is off");
+    assert!(sounds.contains(&nodamage) && !sounds.contains(&strong));
+}
+
+/// 死亡消息里玩家的名字是 `Player.getDisplayName()`：队伍前后缀和颜色套在里面，点击、
+/// 悬停和 insertion 在外层，键序照官方 `HashMap`。没有队伍的人不变。
+///
+/// The player name in death messages is `Player.getDisplayName()`: team prefix, suffix
+/// and colour inside, click, hover and insertion outside, keys in vanilla `HashMap`
+/// order. A player without a team is unchanged.
+#[test]
+fn death_message_names_carry_the_team_format() {
+    use mc_bamboo_nbt::Tag;
+    let (mut server, op, a, _b, c) = scene();
+    for text in [
+        "team modify red color red",
+        "team modify red prefix \"[R] \"",
+    ] {
+        run(&mut server, &op, text);
+    }
+    let region = server.region();
+    let board = &region.global.scoreboard;
+    let uuid = *region.players[&a.id].uuid.as_bytes();
+    let name = crate::player_death::player_display_name(board, "A", uuid);
+    let Tag::Compound(entries) = name.tag() else {
+        panic!("a team-formatted name is a compound");
+    };
+    let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "click_event",
+            "color",
+            "extra",
+            "insertion",
+            "text",
+            "hover_event"
+        ]
+    );
+    let text = format!("{entries:?}");
+    assert!(text.contains("[R] ") && text.contains("\"red\""), "{text}");
+    let uuid = *region.players[&c.id].uuid.as_bytes();
+    assert_eq!(
+        crate::player_death::player_display_name(board, "C", uuid),
+        crate::player_death::victim_component("C", uuid)
+    );
+}

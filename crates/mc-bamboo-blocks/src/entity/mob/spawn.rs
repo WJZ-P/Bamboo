@@ -728,6 +728,11 @@ pub(super) fn finalize_generated(
         super::wild_spawn::finalize(kind, entity, biome, region_random, group);
     } else if kind.is_equine() {
         super::equine::finalize_spawn(entity, region_random, group);
+    } else if super::turtle::is_turtle(kind) {
+        // `Turtle.finalizeSpawn`：记下家的位置，再走 `AgeableMob` / `Mob` 两层，取区域随机源。
+        // `Turtle.finalizeSpawn`: remember the home, then the `AgeableMob` / `Mob` layers
+        // on the region random.
+        super::turtle::finalize_spawn(entity, region_random, group);
     } else {
         finalize_spawn_in_group(world, kind, entity, SpawnReason::Natural, group);
     }
