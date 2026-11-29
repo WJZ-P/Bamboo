@@ -389,4 +389,92 @@ mod tests {
             scene.server.shut_down();
         });
     }
+
+    /// 跑一个混合驱动的场景：每个岛每刻按自己的玩家做一串不可交换的全局写（`#acc` 先乘 3 再
+    /// 加玩家的编号），`stalled` 给出的岛在第 2 刻卡住、晚一刻回来追赶。返回全部追平以后的
+    /// `#acc`。
+    ///
+    /// Run a hybrid scene where every island does a chain of non-commutative global writes
+    /// per player each tick (`#acc` times 3, plus the player's number); the island in
+    /// `stalled` gets stuck at tick 2 and catches up a tick later. Returns `#acc` once
+    /// everything has caught up.
+    fn accumulate_with_stall(stalled: Option<usize>) -> (i32, usize) {
+        let mut scene = scene(61, 4);
+        for _ in 0..3 {
+            scene.server.tick();
+        }
+        let ids = scene.server.world.islands.ids();
+        assert!(ids.len() >= 3, "场景要有三个岛");
+        console(&scene, "scoreboard objectives add x dummy");
+        console(&scene, "scoreboard objectives add id dummy");
+        console(&scene, "scoreboard players set #three x 3");
+        let mut names: Vec<String> = Vec::new();
+        for id in &ids {
+            let region = &scene.server.world.islands.get(*id).expect("停放着").region;
+            names.extend(region.players.values().map(|player| player.name.clone()));
+        }
+        names.sort();
+        for (number, name) in names.iter().enumerate() {
+            console(
+                &scene,
+                &format!("scoreboard players set {name} id {}", number + 1),
+            );
+        }
+        scene.server.tick();
+        let packs = &mut scene.server.world.master.global.packs;
+        packs.data = std::sync::Arc::new(crate::datapack::DataGeneration {
+            id: packs.data.id + 1,
+            tags: None,
+            tables: Default::default(),
+            functions: crate::datapack::library::FunctionLibrary::from_sources(
+                &[(
+                    "a:tick",
+                    "execute as @a run scoreboard players operation #acc x *= #three x\n\
+                     execute as @a run scoreboard players operation #acc x += @s id",
+                )],
+                &[("minecraft:tick", &["a:tick"])],
+            ),
+        });
+        packs.post_reload = false;
+        let start = scene.server.world.master.hybrid.tick;
+        if let Some(index) = stalled {
+            scene.server.world.stall_island(ids[index], 2, 2);
+        }
+        for _ in 0..6 {
+            scene.server.tick();
+        }
+        for _ in 0..40 {
+            let world = &scene.server.world;
+            if world.islands.all_parked() && ids.iter().all(|id| world.islands.debt(*id) == 0) {
+                break;
+            }
+            scene.server.tick();
+        }
+        // 再走两刻：所有岛都按同样多的刻数跑完，排着的写都落地。
+        // Two more ticks: every island has run as many ticks and the held writes land.
+        scene.server.tick();
+        scene.server.tick();
+        let ticks = scene.server.world.master.hybrid.tick - start;
+        let acc = score(&scene, "#acc").expect("写过 `#acc`");
+        scene.server.world.release_stalls_for_test();
+        scene.server.shut_down();
+        (acc, ticks as usize)
+    }
+
+    /// 多岛排队的全局写按确定的先后落地（刻、岛编号、岛内提交顺序），和哪个岛先跑完无关：
+    /// 不可交换的写（`operation *=`、`+=` 交错）在哪个岛晚到时结果都一样。
+    ///
+    /// Queued cross-island global writes land in a fixed order (tick, island id,
+    /// submission order within the island) whatever island finishes first: non-commutative
+    /// writes (interleaved `operation *=` and `+=`) end the same whichever island is late.
+    #[test]
+    fn non_commutative_island_writes_do_not_depend_on_which_island_is_late() {
+        bounded(|| {
+            let on_time = accumulate_with_stall(None);
+            let second_late = accumulate_with_stall(Some(1));
+            let third_late = accumulate_with_stall(Some(2));
+            assert_eq!(second_late, on_time, "第二个岛晚到");
+            assert_eq!(third_late, on_time, "第三个岛晚到");
+        });
+    }
 }
