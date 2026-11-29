@@ -4286,6 +4286,9 @@ mod island_split_tests;
 #[cfg(test)]
 mod loaded_tests;
 #[cfg(test)]
+#[path = "world/tests/named_block_reload.rs"]
+mod named_block_reload;
+#[cfg(test)]
 #[path = "world/player_death_tests.rs"]
 mod player_death_tests;
 #[cfg(test)]
