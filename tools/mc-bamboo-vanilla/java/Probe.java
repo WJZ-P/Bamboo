@@ -2049,16 +2049,19 @@ public final class Probe {
             // barrier is back). A batch per pump piles thousands of requests up behind a slow
             // server, past the connection's limit on queued requests.
             TickWait clearing = new TickWait(2_000);
+            // 时限自己也在发栅栏，所以只看「批次之后发出的栅栏」有没有回来，不要求没有栅栏在路上。
+            // The time limit sends barriers too, so only ask whether a barrier sent after the
+            // batch is back, not whether no barrier is in flight.
             int handled = actor.syncsSent();
             while (!clearing.expired()) {
-                if (actor.syncsAnswered() >= handled && actor.syncsAnswered() == actor.syncsSent()) {
+                if (actor.syncsAnswered() >= handled) {
                     for (int menuSlot = 1; menuSlot < 46; menuSlot++) {
                         actor.send(new ServerboundSetCreativeModeSlotPacket(menuSlot, ItemStack.EMPTY));
                     }
                     actor.send(new ServerboundSetCarriedItemPacket(0));
-                    actor.syncIfIdle();
-                    handled = actor.syncsSent();
+                    handled = actor.syncsSent() + 1;
                 }
+                actor.syncIfIdle();
                 pumpAll();
             }
         }
