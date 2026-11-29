@@ -480,11 +480,12 @@ struct TouchHit {
 }
 
 /// `AbstractCubeMob.playerTouch` → `dealDamage` 在 `hurtServer` 之前的判断：能造成伤害、
-/// 活着、在近战范围里、看得见。满足时返回这次伤害，由调用方走玩家受伤的正式入口。
+/// 活着、`doTeamsAllowDamage`、在近战范围里、看得见。满足时返回这次伤害，由调用方走
+/// 玩家受伤的正式入口。
 ///
 /// The checks of `AbstractCubeMob.playerTouch` → `dealDamage` ahead of `hurtServer`: able
-/// to deal damage, alive, in melee range and in sight. Returns the hit for the caller to
-/// run through the real player hurt path.
+/// to deal damage, alive, `doTeamsAllowDamage`, in melee range and in sight. Returns the
+/// hit for the caller to run through the real player hurt path.
 fn touch_hit(world: &World, uid: EntityUid, player: EntityUid) -> Option<TouchHit> {
     let entity = world.entity(uid)?;
     let mob = entity.kind.mob()?;
@@ -492,6 +493,16 @@ fn touch_hit(world: &World, uid: EntityUid, player: EntityUid) -> Option<TouchHi
         return None;
     }
     let player = super::goals::player_by_uid(world, player)?;
+    // `AbstractCubeMob.dealDamage` 的 `this.doTeamsAllowDamage(target)`：史莱姆在队里
+    // 且不许友军伤害时打不到同队玩家；没队的史莱姆照常打任何人。
+    //
+    // `this.doTeamsAllowDamage(target)` in `AbstractCubeMob.dealDamage`: a slime in a
+    // team without friendly fire cannot hurt a player on that team; an unteamed slime
+    // still hurts anyone.
+    let slime_team = living::mob_team(mob, world);
+    if !world.teams_allow_damage(slime_team, player.team) {
+        return None;
+    }
     let target = CombatTarget::player(player, false);
     if !within_melee_range(&entity, target) {
         return None;
@@ -682,6 +693,7 @@ pub(super) const SPAWN_DIMENSIONS_SCALE: f32 = 4.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{BlockTicks, testing::TestLevel};
 
     /// 官方 `Slime` 的三项属性：血量上限 `size²`、移速 `0.2F + 0.1F * size`、攻击力 `size`。
     ///
@@ -813,6 +825,44 @@ mod tests {
             assert!(mob.cube.was_on_ground);
             assert_eq!(mob.attributes.value(attribute::ATTACK_DAMAGE), 4.0);
         });
+    }
+
+    /// 组一只大史莱姆和一名贴在一起的玩家，返回这次 `touch_hit` 的结果。
+    ///
+    /// Build a large slime and a player standing on it, and return the `touch_hit` result.
+    fn slime_touch(allow_damage: bool) -> bool {
+        let mut level = TestLevel::new();
+        level.teams_allow_damage = Some(allow_damage);
+        level
+            .players
+            .push(crate::entity::mob::throttle::test_player(
+                1,
+                Vec3::new(2.0, 64.0, 0.0),
+            ));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let slime = world.spawn_entity(Entity::by_mob_type(
+            MobType::Slime,
+            Vec3::new(2.0, 64.0, 0.0),
+        ));
+        world.with_entity_mut(slime, &mut |entity| {
+            entity.with_mob(|me, mob| set_size(me, mob, 4, true));
+        });
+        touch_hit(&world, slime, 1).is_some()
+    }
+
+    /// `AbstractCubeMob.dealDamage`：`this.doTeamsAllowDamage(target)` 为假时不打同队
+    /// 玩家，放行时照常打。
+    ///
+    /// `AbstractCubeMob.dealDamage`: a closed `this.doTeamsAllowDamage(target)` gate
+    /// spares the player; when it passes the slime still touches.
+    #[test]
+    fn slime_touch_follows_the_team_damage_gate() {
+        assert!(
+            !slime_touch(false),
+            "same-team slime cannot touch the player"
+        );
+        assert!(slime_touch(true), "an allowed team still gets touched");
     }
 
     #[test]

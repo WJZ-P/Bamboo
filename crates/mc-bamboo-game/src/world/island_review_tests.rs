@@ -166,7 +166,7 @@ fn shutdown_with_a_deferred_split_still_saves_every_chunk() {
 /// `Region`，Director 里没有它的记录，从此不收回、不存盘，一直按当时的档位 tick。
 ///
 /// 现在邮筒里交付信还没取走的位置不算死岛拿着的（盒子在主控手里，
-/// `DirectorHost::reclaims_held_by`）：交付信和收回信都留着，同编号的新岛收信时把盒子
+/// `World::chunks_of_dead`）：交付信和收回信都留着，同编号的新岛收信时把盒子
 /// 原样退回（`return_pending_deliveries`），和平常「盒子还没交付就要收回」一样。
 ///
 /// A box posted to an island while it was stuck and never taken, then asked
@@ -177,7 +177,7 @@ fn shutdown_with_a_deferred_split_still_saves_every_chunk() {
 /// island with the same id then took the box into its `Region` with no
 /// record in the Director, so it was never reclaimed or saved and kept
 /// ticking at its old level. Now a position whose delivery is still posted is
-/// not in the dead island's hands (`DirectorHost::reclaims_held_by`): both
+/// not in the dead island's hands (`World::chunks_of_dead`): both
 /// letters stay and the new island hands the box back
 /// (`return_pending_deliveries`) like any box reclaimed before delivery.
 #[test]

@@ -3098,7 +3098,7 @@ pub(in crate::entity) fn root_vehicle(
 /// The team half of official `EntitySelector.pushableBy(entity)`: the pusher's own team
 /// and collision rule. With `restricted` false no team restricts collisions and
 /// everything passes.
-struct PushTeams {
+pub(crate) struct PushTeams {
     restricted: bool,
     team: Option<u32>,
     /// `Team.CollisionRule` 的 id：0 始终、1 从不、2 `pushOtherTeams`、3 `pushOwnTeam`。
@@ -3110,6 +3110,14 @@ struct PushTeams {
 
 impl PushTeams {
     fn of(mob: &Mob, view: &dyn BlockView) -> Self {
+        Self::of_team(view, || mob_team(mob, view))
+    }
+
+    /// 推的一方的队伍由 `team` 现查（只有队伍限制了碰撞时才查）。船也用它。
+    ///
+    /// The pusher's team comes from `team`, looked up only when some team restricts
+    /// collisions. Boats use this too.
+    pub(crate) fn of_team(view: &dyn BlockView, team: impl FnOnce() -> Option<u32>) -> Self {
         if !view.team_collisions_restricted() {
             return Self {
                 restricted: false,
@@ -3117,7 +3125,7 @@ impl PushTeams {
                 rule: 0,
             };
         }
-        let team = mob_team(mob, view);
+        let team = team();
         Self {
             restricted: true,
             team,
@@ -3137,7 +3145,7 @@ impl PushTeams {
         collision_allows(self.rule, their_rule, same_team)
     }
 
-    fn allows_entity(&self, other: &crate::EntityPublic, view: &dyn BlockView) -> bool {
+    pub(crate) fn allows_entity(&self, other: &crate::EntityPublic, view: &dyn BlockView) -> bool {
         !self.restricted || self.allows(public_team(other, view), view)
     }
 }
@@ -3205,7 +3213,7 @@ mod collision_rule_tests {
 ///
 /// `Entity.getTeam()` by UUID; a tamed animal without a team of its own uses its
 /// owner's (`TamableAnimal.getTeam`).
-fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
+pub(crate) fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
     view.entity_team(&mob.uuid).or_else(|| {
         mob.tame
             .is_tame()
@@ -3219,7 +3227,7 @@ fn mob_team(mob: &Mob, view: &dyn BlockView) -> Option<u32> {
 ///
 /// Another entity's team: a mob by its own UUID, any other entity by the UUID derived
 /// from its entity id.
-fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> Option<u32> {
+pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> Option<u32> {
     match &other.kind {
         KindPublic::Mob(public) => view.entity_team(&public.uuid).or_else(|| {
             let owner = public

@@ -301,10 +301,12 @@ pub(crate) fn sync_level_data(
     level.spawn.z = state.spawn.pos.z;
     level.spawn.yaw = state.spawn.yaw;
     level.spawn.pitch = state.spawn.pitch;
-    // `settings.difficultySettings()`：hardcore 没有运行时状态，按官方
-    // `createNewWorldData` 的常量 false 写；locked 走 `/difficulty` 的运行态。
+    // `settings.difficultySettings()`：hardcore 来自新世界的 `server.properties`，
+    // 之后跟着存档走；locked 走 `/difficulty` 的运行态。
+    // `settings.difficultySettings()`: hardcore comes from `server.properties` for a
+    // new world and then follows the save; locked is the `/difficulty` runtime state.
     level.difficulty.difficulty = state.difficulty.name().to_owned();
-    level.difficulty.hardcore = false;
+    level.difficulty.hardcore = state.hardcore;
     level.difficulty.locked = state.difficulty_locked;
     // `gameTime` / `Util.getEpochMillis()`。
     level.time = time;
@@ -350,35 +352,34 @@ pub(crate) fn apply_level_data(state: &mut WorldState, level: &LevelData) {
         state.difficulty = difficulty;
     }
     state.difficulty_locked = level.difficulty.locked;
+    state.hardcore = level.difficulty.hardcore;
 }
 
 /// 把各岛的袭击汇总成一份 `raids.dat` 的 `data` 复合标签。
 ///
-/// 官方一个维度一份 `Raids`，Bamboo 每岛一份，存盘时按袭击 id 汇总。各岛的
-/// `next_id` 可能撞号，所以重新分配全局 id：所有表的 `next_id` 最大值起步，
-/// 按 (岛编号, 原 id) 排序后逐场分配。`tick` 取所有表里的最大值。
+/// 官方一个维度一份 `Raids`，Bamboo 每岛一份，存盘时并成一张表。每场袭击的 id
+/// **原样保留**：袭击者把它存在自己的 NBT 里（`RaidId`，随区块存盘），重新编号
+/// 会让读回来的袭击者找不到自己的袭击。各岛共用一个 `next_id` 计数器，id 本来
+/// 就不会相同。`next_id` / `tick` 取所有表里的最大值。
 ///
-/// Roll every island's raids into one `raids.dat` `data` compound. Bamboo has
-/// one `Raids` per island, so ids are reassigned globally (starting at the
-/// largest `next_id`, ordered by island and id) and `tick` is the maximum.
+/// Roll every island's raids into one `raids.dat` `data` compound. Every raid
+/// **keeps its id**: raiders store it in their own NBT (`RaidId`, saved with the
+/// chunk), so renumbering would leave reloaded raiders unable to find their raid.
+/// Islands share one `next_id` counter, so ids never collide. `next_id` and
+/// `tick` are the maxima over all tables.
 pub(crate) fn raids_tag(islands: &[(u32, Raids)]) -> Tag {
-    let next_id = islands
-        .iter()
-        .map(|(_, raids)| raids.next_id)
-        .max()
-        .unwrap_or(1);
-    let tick = islands
+    let mut out = Raids::new();
+    if let Some(next_id) = islands.iter().map(|(_, raids)| raids.next_id.get()).max() {
+        out.next_id = mc_bamboo_blocks::entity::raid::RaidIds::starting_at(next_id);
+    }
+    out.tick = islands
         .iter()
         .map(|(_, raids)| raids.tick)
         .max()
         .unwrap_or(0);
-    let mut out = Raids::new();
-    out.next_id = next_id;
-    out.tick = tick;
     for (_, raids) in islands {
-        for raid in raids.raids.values() {
-            let id = out.unique_id();
-            out.raids.insert(id, raid.clone());
+        for (&id, raid) in &raids.raids {
+            out.raids.entry(id).or_insert_with(|| raid.clone());
         }
     }
     out.to_tag()
@@ -731,7 +732,7 @@ mod tests {
         assert_eq!(level.level_name, "survival", "LevelName 来自 level-name");
         assert_eq!(level.game_type, 1, "GameType 来自运行时默认游戏模式");
         assert_eq!(level.spawn.dimension, OVERWORLD);
-        assert!(!level.difficulty.hardcore, "hardcore 按官方常量 false");
+        assert!(!level.difficulty.hardcore, "hardcore 来自运行时状态");
         assert_eq!(level.time, 77);
         assert_eq!(level.last_played, 888);
         assert!(!level.allow_commands, "allowCommands 按官方常量 false");
@@ -750,40 +751,48 @@ mod tests {
         assert!(level.singleplayer_uuid.is_none());
     }
 
-    /// 两个岛的袭击汇总成一份 raids.dat：id 从各表 next_id 的最大值起重新分配，
-    /// tick 取最大值，读回后字段完整（运行时字段按官方清空）。
+    /// 两个岛的袭击汇总成一份 raids.dat：每场袭击的 id 原样保留（袭击者的
+    /// `RaidId` 指着它），`next_id` 是共用计数器的当前值，tick 取最大值；读回后
+    /// 字段完整（运行时字段按官方清空）。
+    ///
+    /// Two islands roll up into one raids.dat: every raid keeps its id (raiders'
+    /// `RaidId` point at it), `next_id` is the shared counter's value and tick is
+    /// the maximum; the fields survive the round trip.
     #[test]
-    fn raids_tag_rolls_up_islands_without_id_collisions() {
-        use mc_bamboo_blocks::entity::raid::{Raid, RaidStatus};
-        let mut first = Raids::new();
-        first.next_id = 4;
-        first.tick = 120;
+    fn raids_tag_rolls_up_islands_keeping_every_raid_id() {
+        use mc_bamboo_blocks::entity::raid::{Raid, RaidIds, RaidStatus};
+        let mut home = Raids::new();
+        home.next_id = RaidIds::starting_at(9);
+        home.tick = 120;
         let mut ongoing = Raid::new(BlockPos::new(0, 64, 0), 2);
         ongoing.started = true;
         ongoing.raid_omen_level = 3;
-        first.raids.insert(1, ongoing.clone());
-        let mut victory = Raid::new(BlockPos::new(100, 70, 0), 3);
+        home.raids.insert(4, ongoing.clone());
+        let mut victory = Raid::new(BlockPos::new(1000, 70, 0), 3);
         victory.status = RaidStatus::Victory;
-        first.raids.insert(3, victory.clone());
+        home.raids.insert(7, victory.clone());
 
-        let mut second = Raids::new();
-        second.next_id = 9;
-        second.tick = 300;
-        second.raids.insert(3, ongoing.clone());
+        // 拆出去的岛带走中心在它那边的袭击，之后又自己开了一场。
+        // The island split off takes the raid centred on its side, then starts one.
+        let mut away = home.split_off(|center| center.x >= 500);
+        away.tick = 300;
+        let fresh = away.unique_id();
+        assert_eq!(fresh, 10, "官方 `++nextId`");
+        away.raids
+            .insert(fresh, Raid::new(BlockPos::new(2000, 64, 0), 2));
 
-        let tag = raids_tag(&[(0, first), (1, second)]);
+        let tag = raids_tag(&[(0, home), (1, away)]);
         let decoded = Raids::from_tag(&tag);
-        assert_eq!(decoded.next_id, 12, "三场从 9 起分配，下一次用 12");
+        assert_eq!(decoded.next_id.get(), 10, "共用计数器的当前值");
         assert_eq!(decoded.tick, 300);
-        assert_eq!(decoded.raids.len(), 3, "三场袭击各占一个不冲突的 id");
         let ids: Vec<i32> = decoded.raids.keys().copied().collect();
-        assert_eq!(ids, [9, 10, 11], "从最大 next_id 起重新分配");
-        // 按 (岛, 原 id) 顺序：家岛的 ongoing、victory，然后另一岛的 ongoing。
-        assert_eq!(decoded.raids[&9].center, ongoing.center);
-        assert_eq!(decoded.raids[&9].raid_omen_level, 3);
-        assert_eq!(decoded.raids[&10].status, RaidStatus::Victory);
-        assert_eq!(decoded.raids[&10].center, BlockPos::new(100, 70, 0));
-        assert!(decoded.raids[&9].raiders.is_empty(), "运行时名册不存档");
+        assert_eq!(ids, [4, 7, 10], "每场袭击还在自己的 id 下");
+        assert_eq!(decoded.raids[&4].center, ongoing.center);
+        assert_eq!(decoded.raids[&4].raid_omen_level, 3);
+        assert_eq!(decoded.raids[&7].status, RaidStatus::Victory);
+        assert_eq!(decoded.raids[&7].center, BlockPos::new(1000, 70, 0));
+        assert_eq!(decoded.raids[&10].center, BlockPos::new(2000, 64, 0));
+        assert!(decoded.raids[&4].raiders.is_empty(), "运行时名册不存档");
     }
 
     /// 没有岛时仍写出合法的空 raids.dat，字段形状照官方。

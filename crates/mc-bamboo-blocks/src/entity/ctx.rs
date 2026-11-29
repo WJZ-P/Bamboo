@@ -236,6 +236,13 @@ pub trait BlockView {
         true
     }
 
+    /// 见 [`Level::teams_allow_damage`](crate::Level::teams_allow_damage)。
+    ///
+    /// See [`Level::teams_allow_damage`](crate::Level::teams_allow_damage).
+    fn teams_allow_damage(&self, _attacker: Option<u32>, _target: Option<u32>) -> bool {
+        true
+    }
+
     /// `getSkyDarken()`：昼夜和天气让天空光暗了多少。
     fn sky_darken(&self) -> i32 {
         0
@@ -871,6 +878,10 @@ impl BlockView for World<'_> {
 
     fn players_can_harm(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
         self.level().players_can_harm(attacker, target)
+    }
+
+    fn teams_allow_damage(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
+        self.level().teams_allow_damage(attacker, target)
     }
 
     fn sky_darken(&self) -> i32 {

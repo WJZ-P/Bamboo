@@ -40,6 +40,7 @@ pub mod boat_facts;
 mod book;
 mod campfire;
 mod chat;
+mod chunk_assemble;
 mod chunk_broadcast;
 pub mod chunk_codec;
 mod chunk_encoding;
@@ -54,6 +55,7 @@ mod container_loot;
 mod debug_stick;
 pub mod diagnostics;
 mod director_host;
+mod director_thread;
 mod drops;
 mod durability;
 mod ender_pearl;
@@ -149,9 +151,11 @@ pub mod save_data;
 pub mod save_session;
 mod scoreboard;
 mod secure_chat;
+pub mod server_properties;
 mod sign;
 mod sleep;
 pub(crate) mod spawn_landing;
+mod spawn_protection;
 /// 结构刷怪覆盖（`ChunkGenerator.getMobsAt`）；对拍工具也用它。
 ///
 /// The structure spawn override (`ChunkGenerator.getMobsAt`), also used by the oracle.
@@ -202,11 +206,12 @@ pub use player_move::{
 };
 pub use secure_chat::ServiceProfileKeys;
 pub use world::{
-    MAX_CHUNK_WORKER_THREADS, MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS, MAX_MAIL_BUDGET,
-    MAX_MOB_DISTANCE, MAX_MOB_WAKEUPS_SCALE, MAX_PATHFINDING_BUDGET, MAX_VILLAGER_BRAIN_INTERVAL,
-    World, WorldConfig,
+    DirectorMode, MAX_CHUNK_WORKER_THREADS, MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS,
+    MAX_MAIL_BUDGET, MAX_MOB_DISTANCE, MAX_MOB_WAKEUPS_SCALE, MAX_PATHFINDING_BUDGET,
+    MAX_VILLAGER_BRAIN_INTERVAL, World, WorldConfig,
 };
 pub use world_options::WorldGenConfig;
+pub use world_state::Difficulty;
 
 /// 供 `mc-bamboo-vanilla player-data` 对拍：把一组经验操作在一名 Bamboo 玩家身上重放，
 /// 返回 `[level, progress 的原始位, total, score, last_sent_exp, enchantment_seed]`。
@@ -748,7 +753,7 @@ pub fn raids_sample() -> mc_bamboo_nbt::Tag {
         ]
         .into_iter()
         .collect(),
-        next_id: 12,
+        next_id: mc_bamboo_blocks::entity::raid::RaidIds::starting_at(12),
         tick: 777,
     }
     .to_tag()

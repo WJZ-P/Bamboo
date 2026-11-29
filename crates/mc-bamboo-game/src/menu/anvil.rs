@@ -21,14 +21,13 @@ pub(super) fn increased_repair_cost(base: i32) -> i32 {
 
 /// `StringUtil.filterText` 加 `validateName`。超长返回 `None`。
 pub(super) fn validate_name(name: &str) -> Option<String> {
-    // 官方按 UTF-16 的 char 过滤，Bamboo 只收解码过的 UTF-8；星界平面字符会被
-    // filterText 丢掉，所以这里只保留 BMP 的合法码位。
+    // 官方按 UTF-16 码元过滤（`isAllowedChatCharacter`：不是 `§`、不小于 32、不是 127）。
+    // 代理项都不小于 32，所以基本平面之外的字符整个保留。
+    // Vanilla filters UTF-16 units (`isAllowedChatCharacter`: not `§`, not below 32,
+    // not 127). Surrogates are never below 32, so characters outside the BMP stay whole.
     let filtered: String = name
         .chars()
-        .filter(|&c| {
-            let value = c as u32;
-            (0x20..=0xffff).contains(&value) && value != 0x7f && value != 0xa7 && value != 0xfffd
-        })
+        .filter(|&c| mc_bamboo_protocol::text::is_allowed_chat_character(c))
         .collect();
     (filtered.encode_utf16().count() <= MAX_NAME_LENGTH).then_some(filtered)
 }
@@ -477,5 +476,22 @@ mod tests {
         assert_eq!(validate_name("ok"), Some("ok".to_owned()));
         assert!(validate_name(&"x".repeat(51)).is_none());
         assert_eq!(validate_name("a\u{7f}b"), Some("ab".to_owned()));
+    }
+
+    /// 官方 `StringUtil.filterText` 逐个 UTF-16 码元过滤，代理项都 ≥ 32，所以基本平面
+    /// 之外的字符（表情、资源包用的补充私用区字形）原样保留，每个算两个码元。
+    ///
+    /// Official `StringUtil.filterText` filters UTF-16 units and surrogates are all
+    /// ≥ 32, so characters outside the BMP (emoji, supplementary private-use glyphs
+    /// from resource packs) stay, counting two units each.
+    #[test]
+    fn a_name_keeps_characters_outside_the_bmp() {
+        assert_eq!(
+            validate_name("🙂 sword\u{fffd}"),
+            Some("🙂 sword\u{fffd}".to_owned())
+        );
+        assert_eq!(validate_name("a§b\u{1f}c"), Some("abc".to_owned()));
+        assert!(validate_name(&"🙂".repeat(25)).is_some());
+        assert!(validate_name(&"🙂".repeat(26)).is_none());
     }
 }

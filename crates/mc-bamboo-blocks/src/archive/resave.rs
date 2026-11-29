@@ -176,13 +176,16 @@ const BEACON_OMIT: &[&str] = &["primary_effect", "secondary_effect"];
 /// Official optional keys that are absent in this state; unknown keys stay under D9.
 ///
 /// 这些键都由本模块自己写回（见各自 codec 函数），所以只有「运行时表确实拥有」的
-/// 少数键才放进 omit。潜影盒 / 唱片机 / 陶罐的内容键没有运行时写入者：容器表读盘时
-/// 不收这四类（`read_game_fields`），组件补丁只拥有 `sherds`，红石表只拥有
-/// `ticks_since_song_started`；其余都由 `jukebox` / `shulker_box` /
-/// `decorated_pot` 各自写回。
-/// Most of these keys are written by this module. The container table does not load
-/// these four types, the component patch owns only `sherds`, and the redstone table
-/// owns only `ticks_since_song_started`; the rest come from each codec function.
+/// 少数键才放进 omit。潜影盒 / 唱片机 / 陶罐的物品键（`Items` / `RecordItem` / `item`）
+/// 和战利品表键由游戏层的容器表覆盖或删掉（`write_game_fields`，表里没有条目时按空容器
+/// 写），组件补丁只拥有 `sherds`，红石表只拥有 `ticks_since_song_started`；其余都由
+/// `jukebox` / `shulker_box` / `decorated_pot` 各自写回。
+/// Most of these keys are written by this module. The item keys (`Items` /
+/// `RecordItem` / `item`) and loot table keys of shulker boxes, jukeboxes and pots are
+/// overwritten or dropped by the game layer's container table (`write_game_fields`,
+/// which writes a missing entry as an empty container), the component patch owns only
+/// `sherds`, and the redstone table owns only `ticks_since_song_started`; the rest
+/// come from each codec function.
 const SPAWNER_OMIT: &[&str] = &["SpawnData"];
 const SIGN_OMIT: &[&str] = &["allow_op_features"];
 const JUKEBOX_OMIT: &[&str] = &[];

@@ -334,6 +334,10 @@ impl Server {
 
     /// 持续接受连接，直到 `shutdown` 完成，然后关闭所有连接再返回。
     pub async fn run(mut self, shutdown: impl Future<Output = ()>) {
+        // 进度树和世界线程一起开始准备，第一个进服的玩家不在世界线程上等它解析。
+        // The advancement tree is prepared alongside the world thread so the
+        // first player to join does not wait for it to parse on the world thread.
+        mc_bamboo_game::advancements::warm_up_in_background();
         let config = world_config(&self.shared.config);
         let keys = Arc::clone(&self.shared.profile_keys);
         let admin = self.admin.split();
@@ -589,13 +593,21 @@ fn world_config(config: &ServerConfig) -> WorldConfig {
         worldgen_cache: config.worldgen_cache,
         spawn_per_player_cap: config.spawn_per_player_cap,
         mail_budget: config.mail_budget,
+        // `bamboo.toml` 的 `director_mode`，缺省 `thread`；没有计算池时世界按 `tick` 跑，
+        // `tick` 的行为与没有这个开关时逐字节一致。
+        // `director_mode` from `bamboo.toml`, default `thread`; without a compute
+        // pool the world runs it as `tick`, which is byte-identical to not having
+        // the switch.
+        director_mode: config.director_mode,
         island_threads: config.island_threads,
         islands: config.islands,
         island_dead_timeout: config.island_dead_timeout,
         world_dir: config.world_dir.clone(),
         world_gen: config.world_gen.clone(),
+        warm_up_worldgen: true,
         spawn_radius: config.spawn_radius,
         broadcast_console_to_ops: config.broadcast_console_to_ops,
+        properties: config.properties,
         // 压测钩子由 `mc-bamboo-loadtest serve` 在起服前装好；正式服务端是 `None`。
         bench: mc_bamboo_game::bench::installed(),
     }
@@ -618,10 +630,27 @@ fn spawn_admin_writer(shared: Arc<Shared>, receiver: Receiver<AdminMessage>, inb
                         let entries = shared.lists.load_whitelist();
                         let _ = inbox.send(Inbound::WhitelistReload(WhitelistReload { entries }));
                     }
+                    AdminMessage::StoreProperty { key, value } => {
+                        store_property(&shared.config, key, &value);
+                    }
                 }
             }
         })
         .expect("写盘线程应该能启动");
+}
+
+/// 官方 `Settings.update`：命令改了会持久化的项时重写 `server.properties`。
+/// 嵌入用法没有配置文件目录，不写。
+///
+/// Official `Settings.update`: rewrite `server.properties` when a command changed a
+/// persisted entry. Embedded use has no config directory and writes nothing.
+fn store_property(config: &ServerConfig, key: &str, value: &str) {
+    let Some(directory) = &config.properties_directory else {
+        return;
+    };
+    if let Err(error) = crate::config_files::store_property(directory, key, value) {
+        warn!(%error, key, "could not write server.properties back");
+    }
 }
 
 /// 在专门的线程上运行世界。线程因为任何原因结束时 `stopped` 都会被取消。

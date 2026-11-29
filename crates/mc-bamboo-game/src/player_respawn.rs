@@ -208,6 +208,14 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
                 false,
             ),
         };
+    // 官方 `PlayerList.respawn` 先 `removePlayerImmediately` 旧玩家 → `Player.remove`：
+    // 光标、合成格和还开着的菜单里的东西掉在旧玩家所在的地方（死亡地点），
+    // `keepInventory` 开着也一样。要在位置和物品栏重置之前做。
+    // Official `PlayerList.respawn` first removes the old player →
+    // `Player.remove`: the carried stack, the crafting grid and whatever a still-open
+    // menu holds drop where the old player is (the death spot), with `keepInventory`
+    // too. This has to precede the position and inventory reset.
+    crate::menu::on_removed(region, id);
     reset_after_respawn(region, id, keep_inventory);
     let experience = region.players.get(&id).expect("玩家刚才还在").experience;
 

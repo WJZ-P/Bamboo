@@ -2678,3 +2678,97 @@ fn a_crossing_player_waits_for_acks_taken_at_the_start_of_the_tick() {
         scene.server.world.assert_island_invariants();
     });
 }
+
+/// 混合驱动下迟到的岛在自己的 tick 线程上收下的交付，也要记进 `chunks_delivered`：
+/// 它回来时主控这一刻的统计点早过了，下一刻的统计点上它又已经被派出去。只动统计。
+///
+/// Under the hybrid drive, deliveries a late island takes on its own tick
+/// thread must still be counted in `chunks_delivered`: when it returns, this
+/// tick's recording point has passed, and at the next one it is away again.
+/// Statistics only.
+#[test]
+fn deliveries_taken_by_a_late_island_are_counted() {
+    use mc_bamboo_world::director::TicketOp;
+
+    use crate::profiler::{Metric, Series};
+
+    fn loaded(scene: &Scene) -> usize {
+        scene
+            .server
+            .world
+            .islands
+            .parked()
+            .map(|island| island.region.chunks.loaded_count().unwrap_or(0))
+            .sum()
+    }
+    fn counted(scene: &Scene) -> u128 {
+        scene
+            .server
+            .world
+            .master
+            .profiler
+            .histogram(Series::Metric(Metric::ChunksDelivered))
+            .sum()
+    }
+    fn quiet(scene: &mut Scene) {
+        let limit = Instant::now() + Duration::from_secs(60);
+        loop {
+            scene.server.tick();
+            let world = &scene.server.world;
+            if world.islands.all_parked() && world.master.host.posted_len() == 0 {
+                break;
+            }
+            assert!(Instant::now() < limit, "场景 60 秒内没有安定下来");
+        }
+        for _ in 0..3 {
+            scene.server.tick();
+        }
+    }
+
+    bounded(|| {
+        let mut scene = scene(121, 4);
+        quiet(&mut scene);
+        let slow = island_of_group(&mut scene, 1);
+        let center = scene.centers[1];
+        let (loaded_before, counted_before) = (loaded(&scene), counted(&scene));
+        scene
+            .server
+            .world
+            .islands
+            .get_mut(slow)
+            .expect("停放着")
+            .test_hook = Some(IslandTestHook::Lag(Duration::from_millis(30)));
+        // 慢岛旁边新要一排区块：它们由慢岛在自己迟到的刻里收下。
+        // Ask for a new row of chunks next to the slow island: it takes them in
+        // its own late ticks.
+        for dz in -2..=2 {
+            scene.server.apply_ticket_for_test(TicketOp::Forced {
+                pos: ChunkPos::new(center.x + 3, center.z + dz),
+                forced: true,
+            });
+        }
+        // 每刻只等 10 ms（它一定迟到），刻与刻之间留出它跑完的时间：它总是在下一刻开头
+        // 被收下、落地，紧接着又被派出去，到统计点时不在主控手里。
+        // Each tick waits only 10 ms (it is always late) and the gap between ticks
+        // lets it finish: it is always taken in and landed at the next tick start
+        // and dispatched again at once, so it is away at the recording point.
+        for _ in 0..16 {
+            assert!(tick_within(&mut scene.server, Duration::from_millis(10)).is_continue());
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        // 不带截止时间的一刻等全部岛回来，去掉延迟再跑到安定。
+        // A tick without a deadline waits for every island; lift the lag and settle.
+        scene.server.tick();
+        if let Some(island) = scene.server.world.islands.get_mut(slow) {
+            island.test_hook = None;
+        }
+        quiet(&mut scene);
+        let delivered = loaded(&scene) - loaded_before;
+        assert!(delivered > 0, "新要的区块交付了");
+        assert_eq!(
+            counted(&scene) - counted_before,
+            delivered as u128,
+            "chunks_delivered 要和岛实际收下的区块数相同"
+        );
+    });
+}
