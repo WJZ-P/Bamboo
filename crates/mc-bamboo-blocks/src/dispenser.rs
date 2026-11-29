@@ -295,6 +295,55 @@ mod tests {
         assert_eq!(world.random().seed(), twin.seed());
     }
 
+    /// 投掷器朝着一辆运输矿车：官方 `getContainerAt` 找不到方块容器就找实体容器，
+    /// 物品塞进矿车，不抛出去。挑矿车抽一次 `nextInt(size)`，排在 `getRandomSlot` 之后。
+    ///
+    /// A dropper facing a chest minecart: vanilla `getContainerAt` falls back to entity
+    /// containers when there is no block container, so the item goes into the cart instead of
+    /// being thrown. Picking the cart draws one `nextInt(size)` after `getRandomSlot`.
+    #[test]
+    fn a_dropper_puts_the_item_into_a_chest_minecart_it_faces() {
+        use mc_bamboo_core::Vec3;
+
+        use crate::entity::{Entity, EntityKind, minecart::MinecartKind};
+
+        let below = POS.below();
+        let mut level = TestLevel::new();
+        let mut dropper = empty(9);
+        dropper[4] = ItemStack::new(items::STONE, 3);
+        level.set_container(POS, dropper);
+        let mut ticks = BlockTicks::new();
+        let mut world = placed_dropper(&mut level, &mut ticks, Direction::Down);
+        let cart = world.spawn_entity(Entity::minecart(
+            MinecartKind::Chest,
+            Vec3::new(0.5, f64::from(below.y) + 0.0625, 0.5),
+        ));
+        let seed_before = world.random().seed();
+
+        let state = world.block_state(POS);
+        dispense_from(&mut world, POS, state);
+
+        assert_eq!(slot(&mut world, POS, 4), ItemStack::new(items::STONE, 2));
+        let found = world.entity(cart).expect("运输矿车还在");
+        match &found.kind {
+            EntityKind::Minecart(cart) => {
+                assert_eq!(cart.items[0], ItemStack::new(items::STONE, 1));
+            }
+            _ => panic!("还是矿车"),
+        }
+        let thrown = world
+            .entity_ids()
+            .into_iter()
+            .filter_map(|id| world.entity(id))
+            .filter(|entity| entity.ground().is_some())
+            .count();
+        assert_eq!(thrown, 0);
+        let twin = LegacyRandom::from_raw_seed(seed_before);
+        twin.next_int(1);
+        twin.next_int(1);
+        assert_eq!(world.random().seed(), twin.seed());
+    }
+
     /// 投掷器朝空气抛出真的物品实体，位置按 `getDispensePosition` 再下移。
     #[test]
     fn a_dropper_without_a_container_spawns_a_ground_item() {
