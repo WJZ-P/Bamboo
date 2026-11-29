@@ -88,6 +88,19 @@ impl Verdict {
         }
     }
 
+    /// 条件写在链尾、通过时命令的结果：数个数的 `if` 是个数（`blocks` 是比对通过的格数），
+    /// 别的都是 1（官方 `addConditional` / `createNumericConditionalHandler`）。
+    ///
+    /// The command result of a passing condition at the tail: the count for a counting
+    /// `if` (the matched block count for `blocks`), 1 otherwise (official
+    /// `addConditional` / `createNumericConditionalHandler`).
+    fn result(self, positive: bool) -> i32 {
+        match (self, positive) {
+            (Self::Count(count), true) | (Self::Region(Some(count)), true) => count,
+            _ => 1,
+        }
+    }
+
     /// 条件写在链尾（后面没有 `run`）时的反馈：成功消息，或者要报的错误。
     ///
     /// The feedback when the condition ends the command (no `run`): the success
@@ -238,8 +251,16 @@ fn execute(
             stores.push(step);
         }
         if tail.is_some_and(|tail| std::ptr::eq(tail, step)) {
-            for context in &contexts {
-                report_tail(region, parsed, step, *context, forked);
+            // 官方 `BuildContexts.execute`：`return run` 后面的普通命令只对第一个来源执行，它的
+            // 结果（失败时是 0）就是当前帧的返回值。
+            // Official `BuildContexts.execute`: after `return run` a plain command runs for
+            // the first source only and its result (0 on failure) is the frame's return value.
+            let count = if returning { 1 } else { contexts.len() };
+            for context in contexts.iter().take(count) {
+                let value = report_tail(region, parsed, step, *context, forked);
+                if returning {
+                    exec::frame_return(region, value.is_some(), value.unwrap_or(0));
+                }
             }
             return Ok(());
         }
@@ -520,17 +541,23 @@ fn report_tail(
     step: &ChainStep,
     context: Context,
     forked: bool,
-) {
-    let outcome =
-        evaluate(region, parsed, step, context).and_then(|verdict| verdict.tail(step.kind == "if"));
+) -> Option<i32> {
+    let positive = step.kind == "if";
+    let outcome = evaluate(region, parsed, step, context)
+        .and_then(|verdict| Ok((verdict.tail(positive)?, verdict.result(positive))));
     let overridden = base_source(region, context);
     source::with_override(context.source, overridden, || match outcome {
-        Ok(message) => feedback::success(region, context.source, message, false),
-        Err(failure) if !forked => {
-            feedback::report(region, context.source, &parsed.input, &failure);
+        Ok((message, value)) => {
+            feedback::success(region, context.source, message, false);
+            Some(value)
         }
-        Err(_) => {}
-    });
+        Err(failure) => {
+            if !forked {
+                feedback::report(region, context.source, &parsed.input, &failure);
+            }
+            None
+        }
+    })
 }
 
 /// 这一步在官方树里是不是 `fork` 节点：`as`、`at`、所有 `if` / `unless`、`on`、
@@ -929,18 +956,16 @@ fn named_condition(
             .ok_or_else(|| fail("command.failed"))
             .and_then(|tag| predicate_view::test(region, context.position, context.entity, tag))
             .map(Verdict::Bool),
-        // Bamboo 没有数据包函数：官方 `FunctionArgument.getFunctions` 对不存在的函数或
-        // 函数标签抛这两个错误。
-        // Bamboo has no data-pack functions: official `FunctionArgument.getFunctions`
-        // throws these two errors for a missing function or function tag.
-        "function" => Err(match text("name") {
-            Ok(name) if name.starts_with('#') => fail_with(
-                "arguments.function.tag.unknown",
-                [name[1..].to_owned().into()],
-            ),
-            Ok(name) => fail_with("arguments.function.unknown", [name.to_owned().into()]),
-            Err(failure) => failure,
-        }),
+        // 官方 `if|unless function <名字>` 没有 `executes`：写在链尾是不完整的命令，解析期报
+        // `command.unknown.command`，光标在行尾。（链中间的走 `function_condition`。）
+        // Official `if|unless function <name>` has no `executes`: at the tail the command is
+        // incomplete and fails to parse with `command.unknown.command`, the cursor at the end
+        // of the line. (Mid-chain it goes through `function_condition`.)
+        "function" => Err(feedback::fail_parse(
+            &parsed.input,
+            &mc_bamboo_command::ParseError::new("command.unknown.command"),
+            parsed.input.len(),
+        )),
         // Bamboo 没有 `/stopwatch`，秒表表永远是空的：官方 `checkStopwatch` 报不存在。
         // Bamboo has no `/stopwatch`, so no stopwatch ever exists: official
         // `checkStopwatch` reports it as missing.
