@@ -31,6 +31,7 @@
 | 读盘时不建容器条目的潜影盒 / 唱片机 / 陶罐 | 运行中已有容器条目时，按它们自己的存档键（`Items` / `RecordItem` / `item`）写回那一份 | — |
 | 命令方块写回 | 只发方块更新（Bamboo 命令方块没有 update tag） | 另发 `saveCustomOnly` 的 `block_entity_data` |
 | 写回的比较器更新 | 没有调 `updateNeighbourForOutputSignal` | `setChanged` 会通知比较器 |
+| 值的类型不对、Bamboo 读盘工厂整条报错（`RecipesUsed` 的值不是数字、活塞 `blockState` 解不开等） | 命令报 `command.failed`，这一格不动（否则活方块实体连物品一起消失） | 多数只丢那一项，命令成功 |
 
 ## 测试覆盖
 
