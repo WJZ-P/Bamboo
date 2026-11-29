@@ -148,7 +148,7 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
 - 结构标签（`#minecraft:...`）没从官方导出，`location_check.structures` 遇到标签报不支持；
   `command/predicate_view.rs::CommandLevel` 的天空可见 / 亮度 / 世界时钟 / 积分板 /
   `structures`（名字）从已交付区块的结构引用和起点查逐件包围盒，未交付起点不会同步读取；
-  营火烟雾、会话内物品使用/自定义统计和配方解锁已接，其它统计仍不支持。
+  营火烟雾、会话内已记录的全部统计（清单见 README 计分板一节）和配方解锁已接，未接统计见该节。
   群系取样跨到未交付邻列时暂不回退到生成器。
 - `/data` 的 `modify ... string|compute` 和 int/float provider 变体：命令树完整注册，
   执行时明确报 `command.exception`（官方没有「暂不支持」的统一翻译键）。

@@ -647,6 +647,16 @@ pub(crate) fn complete_trades(
         return;
     }
     for (index, result) in trades {
+        // `MerchantResultSlot.onTake` 先 `checkTakeAchievements`：`onCraftedBy` 记 `crafted`，
+        // 数量是这一笔卖出的物品数。
+        // `MerchantResultSlot.onTake` starts with `checkTakeAchievements`: `onCraftedBy`
+        // awards `crafted` for the count this trade sold.
+        crate::item_use_stats::award_stat(
+            region,
+            player,
+            crate::stats::Stat::new(crate::stats::StatKind::Crafted, result.item),
+            result.count,
+        );
         complete_trade(region, player, villager_id, *index, result);
     }
     // 交易完成后把新的使用次数 / 等级 / 交易表发给客户端，`uses` 变化会改「售罄」状态。

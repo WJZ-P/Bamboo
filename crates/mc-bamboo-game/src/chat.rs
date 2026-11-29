@@ -224,24 +224,15 @@ pub(crate) fn log_player_broadcast(trusted: bool, chat_type_id: i32, name: &str,
 /// ignored.
 pub(crate) fn on_client_command(region: &mut Region, id: PlayerId, action: ClientCommandKind) {
     if action == ClientCommandKind::RequestStats {
-        let (item_used, damage_dealt, custom) = {
-            let Some(player) = region.players.get_mut(&id) else {
-                return;
-            };
-            (
-                player.item_use_stats.take_dirty(),
-                player.item_use_stats.take_dirty_damage_dealt(),
-                player.item_use_stats.take_dirty_custom(),
-            )
+        // 官方 `ServerStatsCounter.sendStats`：`getDirty()` 取走全部脏项，发累计值。
+        //
+        // Official `ServerStatsCounter.sendStats`: `getDirty()` takes every dirty entry and
+        // the cumulative values are sent.
+        let Some(player) = region.players.get_mut(&id) else {
+            return;
         };
-        region.links.send(
-            id,
-            &AwardStats {
-                item_used: &item_used,
-                damage_dealt,
-                custom: &custom,
-            },
-        );
+        let stats = player.item_use_stats.counter.take_dirty();
+        region.links.send(id, &AwardStats { stats: &stats });
     } else if action == ClientCommandKind::PerformRespawn {
         crate::player_respawn::respawn(region, id);
     }

@@ -101,6 +101,15 @@ fn breeding_two_cows_awards_the_breed_an_animal_advancement() {
         done(&server, &client, "minecraft:husbandry/breed_an_animal"),
         "繁殖两头牛应该完成「繁殖动物」"
     );
+    // 官方同一处先记 `Stats.ANIMALS_BRED`。
+    // Official awards `Stats.ANIMALS_BRED` at the same spot first.
+    assert_eq!(
+        server
+            .player(&client)
+            .item_use_stats
+            .custom(mc_bamboo_data::registries::custom_stat::ANIMALS_BRED),
+        1
+    );
 }
 
 /// 用鳕鱼桶完成 `tactical_fishing` 的一个判据：真实交互会

@@ -103,7 +103,7 @@ fn request_stats(server: &mut Harness, client: &Client) -> Vec<Vec<u8>> {
         .take_frames()
         .into_iter()
         .filter(|frame| frame.id == clientbound::AWARD_STATS)
-        .map(|frame| frame.body)
+        .map(|frame| crate::world::tests::award_stats_body_without_timers(&frame))
         .collect()
 }
 

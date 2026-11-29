@@ -445,6 +445,7 @@ fn hurt_player_damage(
         player.combat_memory.record_hurt(&source, now);
         // `set_entity_data` 的 `Health` 项由下一刻的派生状态阶段发出。
         player.sync.metadata_dirty = true;
+        crate::stats::damage::award_taken(&mut player.item_use_stats, &outcome);
         (
             outcome,
             hurt_yaw(player),

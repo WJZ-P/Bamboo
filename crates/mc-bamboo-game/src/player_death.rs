@@ -549,9 +549,7 @@ pub(crate) fn die_in(
     let player = parts.players.get_mut(&id).expect("玩家刚才还在");
     player.dead = true;
     player.weapon_use = None;
-    // `ServerPlayer.die` 的 `resetStat(TIME_SINCE_REST)`：死亡清零，幻翼刷怪器读它。
-    // `ServerPlayer.die` resets `TIME_SINCE_REST`, which the phantom spawner reads.
-    player.time_since_rest = 0;
+
     player.health.death_time = 0;
     player.last_death_location = Some(BlockPos::containing(position));
     player.in_combat = false;
@@ -599,7 +597,10 @@ fn award_death_scores(
 ) {
     use mc_bamboo_data::registries::{custom_stat, entity_type};
 
-    use crate::item_use_stats::{ScoreChange, ScoreKey};
+    use crate::{
+        item_use_stats::{ScoreChange, ScoreKey},
+        stats::{Stat, StatKind},
+    };
 
     let one = ScoreChange::Add(1);
     // `getKillCredit()` 解析不到（那名玩家已经不在）就当没有击杀者。
@@ -621,7 +622,7 @@ fn award_death_scores(
     if let Some((killer_type, killer_player)) = killer {
         victim
             .item_use_stats
-            .score(ScoreKey::KilledBy(killer_type), one);
+            .award(Stat::new(StatKind::KilledBy, killer_type), 1);
         // `ServerPlayer.awardKillScore`：`victim != this` 才记。
         //
         // `ServerPlayer.awardKillScore` only counts when `victim != this`.
@@ -699,7 +700,11 @@ pub(crate) fn award_mob_kill(
         );
     }
     if let Some(player) = blow.and_then(|uid| region.players.get_mut(&PlayerId(uid))) {
-        player.item_use_stats.score(ScoreKey::Killed(victim), one);
+        // `Player.killedEntity`：`awardStat(Stats.ENTITY_KILLED.get(entity.getType()))`。
+        player.item_use_stats.award(
+            crate::stats::Stat::new(crate::stats::StatKind::Killed, victim),
+            1,
+        );
     }
 }
 

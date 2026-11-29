@@ -293,6 +293,16 @@ fn attack_and_progress(
     };
     if let Some(outcome) = attacked {
         send_effects(region, Some(snapshot.id), &outcome.effects);
+        // `NoteBlock.attack`：服务端 `playNote` 之后 `awardStat(Stats.PLAY_NOTEBLOCK)`。
+        // `NoteBlock.attack`: `awardStat(Stats.PLAY_NOTEBLOCK)` after the server `playNote`.
+        if state.is_a(mc_bamboo_data::BlockAncestor::NoteBlock) {
+            crate::item_use_stats::award_custom(
+                region,
+                snapshot.id,
+                mc_bamboo_data::registries::custom_stat::PLAY_NOTEBLOCK,
+                1,
+            );
+        }
     }
     (state, progress)
 }
@@ -391,6 +401,8 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
         .get(&snapshot.id)
         .map(|player| player.inventory.held(Hand::Main).clone())
         .unwrap_or_else(mc_bamboo_protocol::item::ItemStack::empty);
+    let tool_used = has_tool_component(&tool);
+    let tool_item = tool.item;
     // `GameMasterBlock` 的权限检查在这里面。没有 `canUseGameMasterBlocks` 时挖不动。
     let outcome = durability::run(region, snapshot.id, Hand::Main, |region| {
         let (mut level, ticks) = region.block_level();
@@ -401,12 +413,32 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
     if outcome.result != InteractionResult::Success {
         return false;
     }
+    // `ItemStack.mineBlock`：`Item.mineBlock` 对带 `TOOL` 组件的物品返回 `true`，于是记
+    // `ITEM_USED`；它在 `preventsBlockDrops` 之后、`playerDestroy` 之前。
+    // `ItemStack.mineBlock`: `Item.mineBlock` returns `true` for a stack with the `TOOL`
+    // component, which awards `ITEM_USED`; it runs after `preventsBlockDrops` and before
+    // `playerDestroy`.
+    if tool_used && !matches!(snapshot.game_mode, GameMode::Creative | GameMode::Spectator) {
+        crate::item_use_stats::award(region, snapshot.id, tool_item);
+    }
     // `preventsBlockDrops` 只挡创造和旁观。工具不对时 `playerDestroy` 不调用，战利品也不取数。
     // `preventsBlockDrops` covers creative and spectator. The wrong tool skips `playerDestroy`
     // and does not draw loot.
     if !matches!(snapshot.game_mode, GameMode::Creative | GameMode::Spectator)
         && block_mining::is_correct_for_drops(broken.0, snapshot.actor.main_hand)
     {
+        // `Block.playerDestroy`：先 `awardStat(Stats.BLOCK_MINED.get(this))`，再掉落。
+        //
+        // `Block.playerDestroy`: `awardStat(Stats.BLOCK_MINED.get(this))` first, then
+        // the drops.
+        if let Some(block) = mc_bamboo_data::block_id_of_state(broken.0) {
+            crate::item_use_stats::award_stat(
+                region,
+                snapshot.id,
+                crate::stats::Stat::new(crate::stats::StatKind::Mined, block as i32),
+                1,
+            );
+        }
         crate::block_drops::drop_broken_block(region, broken, pos, snapshot.id, block_entity);
         // `Block.playerDestroy` 里方块自己的那一步，官方在战利品之后调。
         // 海龟蛋靠这一步放回少一枚的方块，并留下碎蛋声和 2001 事件。
@@ -582,6 +614,19 @@ pub(crate) fn send_destroy_progress(
             region.links.send_frames(player.id, &frames);
         }
     }
+}
+
+/// `itemStack.get(DataComponents.TOOL) != null`：`Item.mineBlock` 的返回值。
+///
+/// `itemStack.get(DataComponents.TOOL) != null`: what `Item.mineBlock` returns.
+fn has_tool_component(stack: &mc_bamboo_protocol::item::ItemStack) -> bool {
+    !stack.is_empty()
+        && mc_bamboo_protocol::components::defaults::resolve(
+            stack.item,
+            &stack.patch(),
+            mc_bamboo_data::registries::data_component_type::TOOL,
+        )
+        .is_some()
 }
 
 #[cfg(test)]

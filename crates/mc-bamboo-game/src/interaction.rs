@@ -1131,6 +1131,14 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                         .map(|(id, _)| *id)
                         .collect();
                     for id in ids {
+                        // 官方先 `cause.awardStat(Stats.ANIMALS_BRED)`，再触发判据。
+                        // Official awards `Stats.ANIMALS_BRED` first, then the trigger.
+                        crate::item_use_stats::award_custom(
+                            region,
+                            id,
+                            mc_bamboo_data::registries::custom_stat::ANIMALS_BRED,
+                            1,
+                        );
                         crate::advancement_triggers::record(
                             region,
                             id,
@@ -1597,6 +1605,7 @@ fn use_held_item(
     }
     let is_placement_attempt = rules::is_placement_attempt(&held);
     let armed_book = lectern::arm_book(region, id, packet.pos, packet.hand);
+    let state_before = region.chunks.block(packet.pos);
 
     let mut outcome = durability::run(region, id, packet.hand, |region| {
         let (mut level, ticks) = region.block_level();
@@ -1611,6 +1620,10 @@ fn use_held_item(
             |state| actor.may_build || adventure::can_place_on(&held, state),
         )
     });
+    // `ItemStack.useOn`：物品自己的 `useOn` 成功后 `awardStat(Stats.ITEM_USED.get(usedItem))`。
+    // `ItemStack.useOn`: a successful item `useOn` awards
+    // `awardStat(Stats.ITEM_USED.get(usedItem))`.
+    award_item_used(region, id, &outcome, held.item);
 
     // 官方 `MapItem.useOn`：在方块交互放行且未冷却、允许交互（`mayBuild || canPlaceOn`）时，
     // 手持已填充地图右键旗帜切换旗帜标记。
@@ -1704,6 +1717,18 @@ fn use_held_item(
     if let Some(exchange) = &outcome.item_exchange {
         inventory::apply_item_exchange(region, id, packet.hand, exchange);
     }
+    // 官方 `CauldronInteractions` 的 custom 统计和伴随的 ITEM_USED。
+    // Vanilla `CauldronInteractions`' custom stats and the accompanying ITEM_USED.
+    let clicked_state = region.chunks.block(packet.pos);
+    crate::stats::cauldron_awards::award(region, id, &outcome, held.item, clicked_state);
+    crate::stats::use_on_awards::award(
+        region,
+        id,
+        &outcome,
+        held.item,
+        state_before,
+        clicked_state,
+    );
     // 雕纹书架取出的书。整本进背包，生存模式放不下的按 `Player.drop` 丢在地上，
     // 创造模式放不下的那一份官方直接清掉。
     //
@@ -1712,9 +1737,29 @@ fn use_held_item(
     if let Some(gained) = outcome.gained.clone() {
         inventory::give_or_drop(region, id, gained);
     }
+    // 官方在 `useWithoutItem` 里给这次方块交互记对应的 `custom` 统计。
+    // Vanilla awards the matching `custom` stat inside `useWithoutItem` for this use.
+    if outcome.used_without_item
+        && outcome.result.consumes_action()
+        && let Some(state) = region.chunks.block(packet.pos)
+    {
+        crate::stats::block_awards::award(region, id, state);
+    }
     // 官方在 `useWithoutItem` 里直接调 `player.openMenu`，菜单包先于挥手。
-    if outcome.used_without_item && !menu::open_block(region, id, packet.pos) {
-        lectern::open(region, id, packet.pos);
+    if outcome.used_without_item
+        && !menu::open_block(region, id, packet.pos)
+        && lectern::open(region, id, packet.pos)
+    {
+        // `LecternBlock.openScreen`：`openMenu` 之后 `awardStat(INTERACT_WITH_LECTERN)`。
+        // 旁观者走 `getMenuProvider` 那条路，不记。
+        // `LecternBlock.openScreen`: `awardStat(INTERACT_WITH_LECTERN)` after `openMenu`.
+        // Spectators take the `getMenuProvider` path and award nothing.
+        crate::item_use_stats::award_custom(
+            region,
+            id,
+            mc_bamboo_data::registries::custom_stat::INTERACT_WITH_LECTERN,
+            1,
+        );
     }
     lectern::complete_use(region, id, packet.pos, packet.hand, armed_book);
     if is_placement_attempt && !outcome.result.consumes_action() {
@@ -2017,6 +2062,9 @@ pub(crate) fn on_use_item_with_maps(
 
     let (mut level, ticks) = region.block_level();
     let outcome = mc_bamboo_blocks::use_item_with_stack(&mut level, ticks, &actor, hand, &held);
+    // `BucketItem.use` / `BoatItem.use` 成功时记 `ITEM_USED`。
+    // `BucketItem.use` / `BoatItem.use` award `ITEM_USED` on success.
+    award_item_used(region, id, &outcome, held.item);
 
     // 睡莲这类 `PlaceOnWaterBlockItem` 的放置走这条路，一样要把组件留给方块实体。
     if let Some(placed) = outcome.placed_at {
@@ -2043,6 +2091,21 @@ pub(crate) fn on_use_item_with_maps(
         result = InteractionResult::Success;
     }
     swing(region, id, hand, result);
+}
+
+/// 结果成功、并且官方在这条路径上记 `ITEM_USED` 时给手里的物品记一次。
+///
+/// Award `ITEM_USED` once for the held item when the result is a success on a path where
+/// official awards it.
+fn award_item_used(
+    region: &mut Region,
+    id: PlayerId,
+    outcome: &mc_bamboo_blocks::Outcome,
+    item: i32,
+) {
+    if outcome.awards_item_used && outcome.result.consumes_action() {
+        crate::item_use_stats::award(region, id, item);
+    }
 }
 
 #[cfg(test)]

@@ -83,7 +83,10 @@ fn lead_drops(server: &mut Harness) -> usize {
         .count()
 }
 
-/// 让客户端请求统计，返回所有 `AWARD_STATS` 包的正文。
+/// 让客户端请求统计，返回所有 `AWARD_STATS` 包的正文（去掉每刻都加的时间统计）。
+///
+/// Request the stats and return the body of every `AWARD_STATS` packet, without the
+/// timers awarded every tick.
 fn request_stats(server: &mut Harness, client: &Client) -> Vec<Vec<u8>> {
     server.request(
         client,
@@ -96,7 +99,7 @@ fn request_stats(server: &mut Harness, client: &Client) -> Vec<Vec<u8>> {
         .take_frames()
         .into_iter()
         .filter(|frame| frame.id == clientbound::AWARD_STATS)
-        .map(|frame| frame.body)
+        .map(|frame| crate::world::tests::award_stats_body_without_timers(&frame))
         .collect()
 }
 

@@ -78,6 +78,10 @@ pub struct JoinRequest {
     pub player_data: Option<Vec<u8>>,
     /// 连接层从 `players/advancements/<uuid>.json` 读到的原文。
     pub player_advancements: Option<String>,
+    /// 连接层从 `players/stats/<uuid>.json` 读到的原文。
+    ///
+    /// The text the connection layer read from `players/stats/<uuid>.json`.
+    pub player_stats: Option<String>,
     pub sink: Box<dyn PlayerSink>,
     /// 这名玩家自己的入站队列的收端，进服后挂在玩家上。发端由连接任务留着。
     ///

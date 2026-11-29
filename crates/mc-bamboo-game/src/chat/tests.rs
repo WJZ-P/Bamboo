@@ -760,7 +760,7 @@ fn commands_with_illegal_characters_kick_like_chat() {
 }
 
 #[test]
-fn request_stats_is_answered_with_empty_stats_for_the_sender_only() {
+fn request_stats_is_answered_for_the_sender_only() {
     let (mut server, alice, bob) = alice_and_bob();
 
     server.request(
@@ -771,7 +771,23 @@ fn request_stats_is_answered_with_empty_stats_for_the_sender_only() {
     );
     server.tick();
 
-    assert_eq!(take_bodies(&alice, clientbound::AWARD_STATS), [[0x00]]);
+    // 刚进服的玩家只有每刻都加的时间统计，别的一项都没有。
+    //
+    // A player who just joined has the per-tick timers and nothing else.
+    let frames = alice.take_frames();
+    let answers = frames_with_id(&frames, clientbound::AWARD_STATS);
+    assert_eq!(answers.len(), 1);
+    let entries = crate::world::tests::award_stats_entries(answers[0]);
+    assert!(
+        entries
+            .iter()
+            .any(|&(kind, id, value)| (kind, id) == (8, 1) && value > 0),
+        "play_time is sent: {entries:?}"
+    );
+    assert_eq!(
+        crate::world::tests::award_stats_body_without_timers(answers[0]),
+        [0x00]
+    );
     assert!(take_bodies(&bob, clientbound::AWARD_STATS).is_empty());
 }
 

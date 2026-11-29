@@ -166,7 +166,7 @@ fn bundle_tick(
     crate::interaction::send_sound(region, Some(id), &remove_one);
     // `Player.drop(stack, true, PREDICTED)`：位置、速度和拾取延迟走正式丢出路径。
     // Use the regular throw path for position, velocity and pickup delay.
-    crate::drops::spawn_throw(region, id, taken);
+    crate::drops::throw_from_hand(region, id, taken);
     let block = mc_bamboo_core::BlockPos::containing(position);
     let drop_roll = region.random.source().next_float();
     let drop_seed = region.sound_seed_generator.source().next_long();

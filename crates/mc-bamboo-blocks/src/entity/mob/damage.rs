@@ -109,33 +109,61 @@ impl ArmorValues {
     /// `armor_effectiveness` 是破甲附魔的护甲削弱偏移（见
     /// [`damage_after_absorb`]）。
     ///
-    /// `LivingEntity.getDamageAfterMagicAbsorb`: resistance multiplies by
-    /// `max(0, 25 - 5*(amplifier+1)) / 25`.
+    /// The damage left after armor, protection and resistance.
+    /// `armor_effectiveness` is the armor-piercing offset (see [`damage_after_absorb`]).
     pub fn reduce(self, amount: f32, kind: DamageKind, armor_effectiveness: f32) -> f32 {
+        self.reduce_parts(amount, kind, armor_effectiveness).0
+    }
+
+    /// 同 [`Self::reduce`]，另外返回抗性挡掉的那一份（官方 `damageResisted`，统计
+    /// `DAMAGE_RESISTED` / `DAMAGE_DEALT_RESISTED` 用）。
+    ///
+    /// 顺序照官方 `LivingEntity.getDamageAfterMagicAbsorb`：抗性先算，
+    /// `max(damage * absorb / 25, 0)`（先乘再除）；结果不大于 0 时直接返回 0；
+    /// 最后才是保护附魔。
+    ///
+    /// Same as [`Self::reduce`], also returning the part resistance removed (official
+    /// `damageResisted`, for the `DAMAGE_RESISTED` / `DAMAGE_DEALT_RESISTED` stats).
+    ///
+    /// The order follows official `LivingEntity.getDamageAfterMagicAbsorb`: resistance
+    /// first as `max(damage * absorb / 25, 0)` (multiply, then divide); a result not above
+    /// 0 returns 0; protection comes last.
+    pub fn reduce_parts(
+        self,
+        amount: f32,
+        kind: DamageKind,
+        armor_effectiveness: f32,
+    ) -> (f32, f32) {
         let mut amount = amount;
         if !kind.bypasses_armor() {
             amount = damage_after_absorb(amount, self.armor, self.toughness, armor_effectiveness);
         }
-        if !kind.bypasses_effects() {
-            // 保护附魔在官方 `data/minecraft/enchantment/protection.json` 里自带
-            // `!#minecraft:bypasses_invulnerability` 谓词，所以虚空 / `/kill` 同样绕过保护。
-            // Vanilla's `protection.json` carries a `!#minecraft:bypasses_invulnerability`
-            // requirement, so void and `/kill` damage skip protection too.
-            if !kind.bypasses_enchantments()
-                && !kind.bypasses_invulnerability()
-                && amount > 0.0
-                && self.protection > 0.0
-            {
-                amount = damage_after_magic_absorb(amount, self.protection);
-            }
-            if let Some(amplifier) = self.resistance
-                && !kind.bypasses_resistance()
-            {
-                let factor = (25 - 5 * (amplifier.clamp(0, 4) + 1)).max(0) as f32 / 25.0;
-                amount *= factor;
-            }
+        if kind.bypasses_effects() {
+            return (amount, 0.0);
         }
-        amount
+        let mut resisted = 0.0;
+        if let Some(amplifier) = self.resistance
+            && !kind.bypasses_resistance()
+        {
+            let absorb = 25_i32.wrapping_sub(amplifier.wrapping_add(1).wrapping_mul(5));
+            let old = amount;
+            amount = mth::java_max_f32(amount * absorb as f32 / 25.0, 0.0);
+            resisted = old - amount;
+        }
+        if amount <= 0.0 {
+            return (0.0, resisted);
+        }
+        // 保护附魔在官方 `data/minecraft/enchantment/protection.json` 里自带
+        // `!#minecraft:bypasses_invulnerability` 谓词，所以虚空 / `/kill` 同样绕过保护。
+        // Vanilla's `protection.json` carries a `!#minecraft:bypasses_invulnerability`
+        // requirement, so void and `/kill` damage skip protection too.
+        if !kind.bypasses_enchantments()
+            && !kind.bypasses_invulnerability()
+            && self.protection > 0.0
+        {
+            amount = damage_after_magic_absorb(amount, self.protection);
+        }
+        (amount, resisted)
     }
 }
 
@@ -226,6 +254,15 @@ pub struct HurtOutcome {
     pub health: f32,
     /// 新的吸收血量。
     pub absorption: f32,
+    /// 吸收血量挡掉的那一份（官方 `Player.actuallyHurt` 的 `absorbedDamage`）。
+    ///
+    /// The part absorption soaked up (`absorbedDamage` in official `Player.actuallyHurt`).
+    pub absorbed: f32,
+    /// 抗性效果挡掉的那一份（官方 `getDamageAfterMagicAbsorb` 的 `damageResisted`）。
+    ///
+    /// The part the resistance effect removed (`damageResisted` in official
+    /// `getDamageAfterMagicAbsorb`).
+    pub resisted: f32,
     /// 新的饥饿消耗，按 `FoodData.addExhaustion` 夹到 40。
     pub exhaustion: f32,
     /// 是否完整受击（发伤害事件、受伤动画、击退）。
@@ -325,7 +362,8 @@ pub fn hurt_with_max_health(
     }
     let full_hit = !cooldown_hit;
     let applied = if full_hit { amount } else { amount - last_hurt };
-    let reduced = armor.reduce(applied, kind, armor_effectiveness).max(0.0);
+    let (reduced, resisted) = armor.reduce_parts(applied, kind, armor_effectiveness);
+    let reduced = reduced.max(0.0);
     let (damage, new_absorption) = absorb(reduced, absorption);
     let new_exhaustion = if damage > 0.0 {
         (exhaustion + kind.exhaustion()).min(MAX_EXHAUSTION)
@@ -337,6 +375,8 @@ pub fn hurt_with_max_health(
         damage,
         health: new_health,
         absorption: new_absorption,
+        absorbed: reduced - damage,
+        resisted,
         exhaustion: new_exhaustion,
         full_hit,
         damage_cooldown: if full_hit {

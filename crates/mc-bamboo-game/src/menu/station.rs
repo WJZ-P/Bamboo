@@ -55,6 +55,7 @@ use crate::{
     region::Region,
 };
 
+mod crafted;
 mod mount;
 
 pub(crate) use mount::open as open_mount;
@@ -441,6 +442,14 @@ pub(crate) struct Station {
     ///
     /// How many times this click calls `award_experience`. Shift-clicking the result is twice.
     furnace_awards: i32,
+    /// 官方结果格的 `removeCount`，`checkTakeAchievements` 用完清零。
+    ///
+    /// Official result slots' `removeCount`, reset by `checkTakeAchievements`.
+    remove_count: i32,
+    /// 这次点击要记的 `crafted` 统计 `(物品 ID, 数量)`，按发生顺序。
+    ///
+    /// The `crafted` awards of this click as `(item id, count)`, in order.
+    crafted: Vec<(i32, i32)>,
     /// 织布机当前可选的旗帜图案，注册表 ID。
     ///
     /// Banner patterns the loom can select right now, as registry ids.
@@ -541,6 +550,8 @@ impl Station {
             machine_set: [false; 5],
             machine_content: [false; 5],
             furnace_awards: 0,
+            remove_count: 0,
+            crafted: Vec::new(),
             patterns: Vec::new(),
             awards: Vec::new(),
             in_world: false,
@@ -950,6 +961,7 @@ impl Station {
     }
 
     fn remove_amount(&mut self, index: usize, amount: i32) -> ItemStack {
+        self.count_removal(index, amount);
         if self.takes_all(index) {
             return std::mem::take(&mut self.slots[index]);
         }
@@ -1145,6 +1157,7 @@ impl Station {
         if source.is_empty() {
             if self.may_pickup(index) {
                 let mut target = target;
+                self.on_swap_craft(index, target.count);
                 self.set_by_player(index, ItemStack::empty());
                 self.on_take(index, &mut target);
                 self.official_set(official, target);
@@ -1353,7 +1366,7 @@ impl Station {
             MoveResult::Moved { crafted } => crafted,
         };
         if crafted {
-            self.on_quick_craft(index, &stack, clicked.count);
+            self.on_quick_craft(index, &stack, &clicked);
         }
         if stack.is_empty() {
             self.set_by_player(index, ItemStack::empty());
@@ -1750,16 +1763,19 @@ impl Station {
         changed
     }
 
-    fn on_quick_craft(&mut self, index: usize, picked: &ItemStack, original: i32) {
-        if original - picked.count <= 0 {
+    fn on_quick_craft(&mut self, index: usize, picked: &ItemStack, original: &ItemStack) {
+        let count = original.count - picked.count;
+        if count <= 0 {
             return;
         }
+        self.quick_craft_stats(index, original, count);
         if self.kind.is_furnace() && index == 2 {
             self.furnace_awards += 1;
         }
     }
 
     fn on_take(&mut self, index: usize, taken: &mut ItemStack) {
+        self.take_stats(index, taken);
         match self.role(index) {
             Role::CraftResult => self.take_craft_result(taken),
             Role::StoneResult => self.take_stone_result(),
@@ -3164,11 +3180,33 @@ fn refresh_bookshelves(region: &Region, pos: BlockPos) -> i32 {
     enchantment::bookshelf_count(|at| region.chunks.block(at), pos)
 }
 
+/// `EnchantmentMenu.clickMenuButton` 附魔成功后的 `player.awardStat(Stats.ENCHANT_ITEM)`，
+/// 每次附魔记一次。
+///
+/// The `player.awardStat(Stats.ENCHANT_ITEM)` after a successful enchant in
+/// `EnchantmentMenu.clickMenuButton`, once per enchant.
+fn award_enchant_item(region: &mut Region, id: PlayerId, station: &Station) {
+    let enchants = station
+        .effects
+        .iter()
+        .filter(|effect| matches!(effect, WorldEffect::Enchant))
+        .count();
+    for _ in 0..enchants {
+        crate::item_use_stats::award_custom(
+            region,
+            id,
+            mc_bamboo_data::registries::custom_stat::ENCHANT_ITEM,
+            1,
+        );
+    }
+}
+
 /// 取出铁砧、制图台、附魔台结果时的世界效果，顺序和官方 `onTake` 一致。
 fn roll_world_effects(region: &mut Region, id: PlayerId, station: &mut Station) {
     if station.effects.is_empty() {
         return;
     }
+    award_enchant_item(region, id, station);
     let pos = station.pos;
     let game_time = region.tick.game_time();
     let draw = region
@@ -3349,6 +3387,7 @@ fn apply_click(
     {
         player.give_experience_levels(-anvil_cost);
     }
+    crafted::award(region, id, station);
     roll_grindstone(region, station);
     roll_world_effects(region, id, station);
     if let Some(player) = region.players.get_mut(&id) {
@@ -3538,6 +3577,7 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
         station.write_player(&mut player.inventory);
         player.inventory.set_state_id(station.state_id);
         station.store_cursor(&mut player.inventory_cursor);
+        crafted::award_to(player, &mut station);
         (
             std::mem::take(&mut station.packets),
             std::mem::take(&mut station.bundle_sounds),
@@ -3969,5 +4009,25 @@ mod tests {
         station.click(0, 0, ContainerInput::QuickMove);
         assert!(station.slots[0].is_empty());
         assert_eq!(station.slots[36].item, items::EMERALD);
+    }
+
+    /// 每个附魔效果对应一次 `Stats.ENCHANT_ITEM`。
+    ///
+    /// Every enchant effect awards one `Stats.ENCHANT_ITEM`.
+    #[test]
+    fn each_enchant_awards_enchant_item_once() {
+        let mut server = crate::world::tests::Harness::new(2);
+        let client = server.join_and_settle("Kitten");
+        let mut station = Station::create(Kind::Enchantment, 1, BlockPos::new(0, 0, 0));
+        station.effects.push(WorldEffect::Enchant);
+        station.effects.push(WorldEffect::Cartography);
+        station.effects.push(WorldEffect::Enchant);
+        award_enchant_item(server.region(), client.id, &station);
+        assert_eq!(
+            server.region().players[&client.id]
+                .item_use_stats
+                .custom(mc_bamboo_data::registries::custom_stat::ENCHANT_ITEM),
+            2
+        );
     }
 }

@@ -21,7 +21,7 @@ use mc_bamboo_blocks::{
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3, mth};
 use mc_bamboo_data::{
     FluidTag, blocks, gamerules, items,
-    registries::{attribute, custom_stat, mob_effect},
+    registries::{attribute, mob_effect},
     tags::fluid_tags,
 };
 use mc_bamboo_protocol::{
@@ -755,13 +755,20 @@ fn apply_change(
     };
     let on_climbable = crate::player_glide::on_climbable(player, change.blocks);
     let swimming = !fall_flying && player.motion.body_height == SWIMMING_BODY && !player.on_ground;
-    if fall_flying && !eye_in_water && !in_water && !on_climbable && !player.on_ground {
-        let centimeters = (client_delta.length_sqr().sqrt() as f32 * 100.0).round() as i32;
-        if centimeters > 0 {
-            player
-                .item_use_stats
-                .award_custom(custom_stat::AVIATE_ONE_CM, centimeters);
-        }
+    let move_state = crate::stats::movement::MoveState {
+        swimming,
+        eye_in_water,
+        in_water,
+        on_climbable,
+        on_ground: player.on_ground,
+        sprinting,
+        crouching: player.sync.is_crouching(),
+        fall_flying,
+    };
+    if let Some((stat, centimeters)) =
+        crate::stats::movement::on_foot(client_delta.x, client_delta.y, client_delta.z, move_state)
+    {
+        player.item_use_stats.award_custom(stat, centimeters);
     }
     if let Some(amount) = crate::player_exhaustion::movement(
         client_delta.x,
@@ -991,6 +998,15 @@ pub(crate) fn jump_from_ground(player: &mut Player) {
         .amplifier(mob_effect::JUMP_BOOST)
         .map_or(0.0, |amplifier| 0.1 * (amplifier.max(0) as f32 + 1.0));
     let power = player.attributes.value(attribute::JUMP_STRENGTH) as f32 + boost;
+    // `ServerPlayer.jumpFromGround`：`super.jumpFromGround()` 之后无条件 `awardStat(Stats.JUMP)`，
+    // 跳跃力度太小、`LivingEntity.jumpFromGround` 什么都没做时也记。
+    //
+    // `ServerPlayer.jumpFromGround` awards `Stats.JUMP` unconditionally after
+    // `super.jumpFromGround()`, even when the jump power is too small for
+    // `LivingEntity.jumpFromGround` to do anything.
+    player
+        .item_use_stats
+        .award_custom(mc_bamboo_data::registries::custom_stat::JUMP, 1);
     if power <= 1.0e-5 {
         return;
     }

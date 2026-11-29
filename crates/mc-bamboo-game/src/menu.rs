@@ -1075,6 +1075,18 @@ pub(crate) fn open_block(region: &mut Region, id: PlayerId, pos: BlockPos) -> bo
     let Some((target, container_size, menu_type, title)) = menu_shape(region, pos, kind) else {
         return false;
     };
+    // 官方各容器 `useWithoutItem` 在 `openMenu` 之后无条件 `awardStat(Stats.X)`：
+    // `menu_shape` 成功即官方守卫通过；锁在 `createMenu` 里查、不影响统计；旁观者走
+    // `getMenuProvider` 分支不记统计。所以接线在锁检查之前、排除旁观者。
+    //
+    // Vanilla `useWithoutItem` awards `Stats.X` unconditionally after `openMenu`:
+    // `menu_shape` succeeding means the guard passed, the lock is checked in
+    // `createMenu` and does not affect the stat, and spectators use the
+    // `getMenuProvider` branch and award nothing. So this sits before the lock
+    // check and excludes spectators.
+    if !is_spectator(region, id) {
+        crate::stats::container_awards::award(region, id, pos, kind);
+    }
     // 潜影盒先看头顶有没有空，锁在菜单创建时才查。末影箱不是 `BaseContainerBlockEntity`。
     // 打得开才收起讲台。
     //
@@ -1951,7 +1963,7 @@ fn on_click_default_with_maps(
         );
     }
     for stack in thrown {
-        crate::drops::spawn_throw(region, id, stack);
+        crate::drops::throw_from_hand(region, id, stack);
     }
     bundle::send_sounds(region, id, &sounds);
     let trades: Vec<(usize, ItemStack)> = offers

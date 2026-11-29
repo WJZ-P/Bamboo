@@ -345,6 +345,17 @@ pub(crate) fn create_or_extend_raid(
     // 官方：`!started || raidOmenLevel < max` 时 `absorbRaidOmen(player)`。
     if !raid.started || raid.raid_omen_level < MAX_RAID_OMEN_LEVEL {
         raid.absorb_raid_omen(Some(raid_omen_amplifier));
+        // `absorbRaidOmen`：第一波还没刷出来时 `awardStat(Stats.RAID_TRIGGER)`。
+        // `absorbRaidOmen`: `awardStat(Stats.RAID_TRIGGER)` while the first wave has not
+        // spawned yet.
+        if !raid.has_first_wave_spawned() {
+            crate::item_use_stats::award_custom(
+                region,
+                id,
+                mc_bamboo_data::registries::custom_stat::RAID_TRIGGER,
+                1,
+            );
+        }
     }
     Some(raid_id)
 }
@@ -847,6 +858,14 @@ fn give_hero_of_the_village(region: &mut Region, uuid: [u8; 16], amplifier: i32)
     );
     effect.show_icon = true;
     crate::player_effects::give(region, id, effect);
+    // 官方给玩家英雄加完效果后 `awardStat(Stats.RAID_WIN)`。
+    // Official awards `Stats.RAID_WIN` to a player hero after the effect.
+    crate::item_use_stats::award_custom(
+        region,
+        id,
+        mc_bamboo_data::registries::custom_stat::RAID_WIN,
+        1,
+    );
 }
 
 /// `Raid.setLeader(wave, raider)` 的镜像：捡起灾厄旗帜的袭击者成为这一波的队长。
@@ -1334,6 +1353,12 @@ mod tests {
                 .effects
                 .has(mob_effect::HERO_OF_THE_VILLAGE)
         );
+        assert_eq!(
+            region.players[&id]
+                .item_use_stats
+                .custom(mc_bamboo_data::registries::custom_stat::RAID_WIN),
+            1
+        );
     }
 
     /// 首波之前：冷却第 300 刻给附近玩家发 boss_event add（RED / NOTCHED_10 /
@@ -1433,5 +1458,13 @@ mod tests {
             2
         );
         assert_eq!(region.players[&id].raid_omen_position, None);
+        // 第一波之前吸收不祥之兆记一次 `raid_trigger`。
+        // Absorbing the omen before the first wave awards one `raid_trigger`.
+        assert_eq!(
+            region.players[&id]
+                .item_use_stats
+                .custom(mc_bamboo_data::registries::custom_stat::RAID_TRIGGER),
+            1
+        );
     }
 }

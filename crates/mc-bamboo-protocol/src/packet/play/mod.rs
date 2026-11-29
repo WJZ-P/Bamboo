@@ -696,43 +696,26 @@ impl ClientboundPacket for BundleDelimiter {
     fn write_body(&self, _out: &mut Vec<u8>) {}
 }
 
-/// `ClientboundAwardStatsPacket`：有变更的统计累计值，按 (统计类型, ID, 值) 编码。
-/// 物品使用走 `minecraft:used`，近战伤害走 `minecraft:custom` 的 `damage_dealt`，
-/// 其余自定义统计（村民交易 / 交谈等）走 `custom`。
-/// 官方用哈希映射，条目顺序不定；这里先物品后自定义，客户端一样按映射应用。
+/// `ClientboundAwardStatsPacket`：有变更的统计累计值，每项是
+/// `(stat_type 注册表 ID, 条目在该类型注册表里的 ID, 累计值)`，三个都是 VarInt。
+/// 官方发的是哈希映射，条目顺序不定，客户端也按映射应用。
 ///
-/// `ClientboundAwardStatsPacket`: changed cumulative stats as (type, id, value).
-/// Item usage uses `minecraft:used`; melee damage uses `damage_dealt` under
-/// `minecraft:custom`, and the remaining custom stats (villager trade / talk) use
-/// `custom`. Vanilla iterates a hash map (order unspecified); we send item stats
-/// first and custom stats last, which the client applies as a map.
+/// `ClientboundAwardStatsPacket`: changed cumulative stats, each as `(stat_type registry
+/// id, entry id in that type's registry, cumulative value)`, all VarInts. Official sends
+/// a hash map in unspecified order and the client applies it as a map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AwardStats<'a> {
-    pub item_used: &'a [(i32, i32)],
-    pub damage_dealt: Option<i32>,
-    /// 其它自定义统计，(custom_stat 注册表 ID, 累计值)。
-    pub custom: &'a [(i32, i32)],
+    pub stats: &'a [(i32, i32, i32)],
 }
 
 impl ClientboundPacket for AwardStats<'_> {
     const ID: i32 = clientbound::AWARD_STATS;
 
     fn write_body(&self, out: &mut Vec<u8>) {
-        let extra = i32::from(self.damage_dealt.is_some()) + self.custom.len() as i32;
-        write_varint(out, self.item_used.len() as i32 + extra);
-        for &(item, value) in self.item_used {
-            write_varint(out, mc_bamboo_data::registries::stat_type::USED);
-            write_varint(out, item);
-            write_varint(out, value);
-        }
-        if let Some(value) = self.damage_dealt {
-            write_varint(out, mc_bamboo_data::registries::stat_type::CUSTOM);
-            write_varint(out, mc_bamboo_data::registries::custom_stat::DAMAGE_DEALT);
-            write_varint(out, value);
-        }
-        for &(stat, value) in self.custom {
-            write_varint(out, mc_bamboo_data::registries::stat_type::CUSTOM);
-            write_varint(out, stat);
+        write_varint(out, self.stats.len() as i32);
+        for &(kind, entry, value) in self.stats {
+            write_varint(out, kind);
+            write_varint(out, entry);
             write_varint(out, value);
         }
     }
@@ -1042,14 +1025,7 @@ mod tests {
 
     #[test]
     fn award_stats_is_an_empty_list() {
-        assert_eq!(
-            body(&AwardStats {
-                item_used: &[],
-                damage_dealt: None,
-                custom: &[],
-            }),
-            hex("00")
-        );
+        assert_eq!(body(&AwardStats { stats: &[] }), hex("00"));
     }
 
     /// `minecraft:custom` 是 stat_type 8，`minecraft:damage_dealt` 是 custom_stat 25。
@@ -1060,9 +1036,7 @@ mod tests {
     #[test]
     fn award_stats_encodes_the_damage_dealt_custom_stat() {
         let packet = AwardStats {
-            item_used: &[(7, 3)],
-            damage_dealt: Some(42),
-            custom: &[],
+            stats: &[(2, 7, 3), (8, 25, 42)],
         };
         assert_eq!(body(&packet), hex("02 02 07 03 08 19 2a"));
     }
@@ -1071,9 +1045,7 @@ mod tests {
     #[test]
     fn award_stats_encodes_extra_custom_stats() {
         let packet = AwardStats {
-            item_used: &[],
-            damage_dealt: None,
-            custom: &[(37, 2), (38, 1)],
+            stats: &[(8, 37, 2), (8, 38, 1)],
         };
         assert_eq!(body(&packet), hex("02 08 25 02 08 26 01"));
     }
