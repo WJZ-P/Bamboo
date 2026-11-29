@@ -528,7 +528,15 @@ fn write_game_fields(
     // 容器表里这一格的内容，按各类型官方 `saveAdditional` 的键写。
     // The container table's content for this block, under the keys each type's
     // vanilla `saveAdditional` uses.
-    if let Some(game) = parts.container(pos) {
+    // 表里没有条目就是空容器（`container::forget_unused` 每刻丢掉空的闲条目）：
+    // 照空容器写，不能让读盘时的旧物品键留下来，否则抽空的容器重读后东西又回来了。
+    // No table entry means an empty container (`container::forget_unused` drops idle
+    // empty entries every tick): write it as empty so the item keys read from disk do
+    // not survive, or a container emptied after a load gets its old items back.
+    let empty = container_kind(id)
+        .filter(|_| parts.container(pos).is_none())
+        .map(ContainerEntry::new);
+    if let Some(game) = parts.container(pos).or(empty.as_ref()) {
         match game.kind {
             // 末影箱的物品在玩家身上，没有自己的存档键。
             // An ender chest keeps its items on the player and saves no keys.
