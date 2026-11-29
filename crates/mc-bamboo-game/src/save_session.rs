@@ -797,6 +797,13 @@ mod tests {
         let tmp = TempDir::new("unmodelled");
         let dir = WorldDir::new(&tmp.0);
         dir.create_layout().unwrap();
+        let pack = tmp.0.join("datapacks/pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack": {"description": "pack", "min_format": 121, "max_format": 121}}"#,
+        )
+        .unwrap();
         let original = LevelData {
             level_name: "Old Name".to_owned(),
             allow_commands: true,
@@ -886,6 +893,20 @@ mod tests {
             let (mut session, source) = SaveSession::open(&tmp.0).unwrap();
             assert_eq!(source, LevelSource::Primary);
             let mut global = Global::default();
+            // 数据包是建模了的：照 `World::new` 按 `level.dat` 的启用列表打开（官方
+            // `configurePackRepository`）。盘上有 `file/pack`，没有 `bundle` 这个包。
+            // Data packs are modelled: open them from the enabled list of `level.dat` as
+            // `World::new` does (official `configurePackRepository`). `file/pack` is on
+            // disk; no `bundle` pack exists.
+            let packs = session.level().data_packs.clone().unwrap_or_default();
+            global.packs = crate::datapack::PackState::open(
+                Some(tmp.0.join("datapacks")),
+                &mc_bamboo_datapack::PackConfig {
+                    enabled: packs.enabled,
+                    disabled: packs.disabled,
+                },
+                crate::datapack::DEFAULT_FUNCTION_PERMISSION,
+            );
             let mut region = crate::region::Region::new(2, 20, false);
             crate::save_data::apply_level_data(global.state_mut(), session.level());
             session
@@ -907,7 +928,20 @@ mod tests {
         assert_eq!(saved.difficulty.difficulty, "hard");
         assert!(saved.allow_commands, "allowCommands");
         assert_eq!(saved.level_name, "Old Name");
-        assert_eq!(saved.data_packs, original.data_packs);
+        // 官方 `configurePackRepository` 重写这个配置：缺的包（`bundle` 不存在）从禁用表里
+        // 掉出去，盘上有的 `file/pack` 留在启用表里（官方还会把没启用的内置 feature 包列进
+        // 禁用表；Bamboo 没有内置 feature 包，README 已知限制）。
+        // Official `configurePackRepository` rewrites this configuration: a missing pack
+        // (`bundle` does not exist) drops out of the disabled list, and `file/pack`, which is
+        // on disk, stays enabled (the official server also lists the built-in feature packs
+        // left off as disabled; Bamboo has none, a README known limitation).
+        assert_eq!(
+            saved.data_packs,
+            Some(DataPacks {
+                enabled: vec!["vanilla".to_owned(), "file/pack".to_owned()],
+                disabled: Vec::new(),
+            })
+        );
         assert_eq!(saved.enabled_features, original.enabled_features);
         assert_eq!(saved.removed_features, original.removed_features);
         assert_eq!(
