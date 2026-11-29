@@ -702,29 +702,55 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
     false
 }
 
+/// `getContainerAt` 的后半段：`pos` 那一格没有方块容器时，在那一格里随机挑一个容器实体
+/// （抽一次 `nextInt(size)`），先解包它的战利品表。没有容器实体时是 `None`。
+///
+/// The second half of `getContainerAt`: with no block container at `pos`, pick a random
+/// container entity in that cell (one `nextInt(size)`) and unpack its loot table first.
+/// `None` when the cell has no container entity.
+pub(crate) fn entity_container_at(world: &mut World, pos: BlockPos) -> Option<i32> {
+    let uid = pick_entity_container(world, block_cell(pos), None)?;
+    world.unpack_entity_container_loot_table(uid);
+    Some(uid)
+}
+
+/// 在容器实体 `uid` 的槽位上运行 `f`。实体不在或不是容器时什么都不做，返回 `false`。
+///
+/// Run `f` on the slots of container entity `uid`. Returns `false` and does nothing when the
+/// entity is gone or is not a container.
+pub(crate) fn with_entity_container(
+    world: &mut World,
+    uid: i32,
+    f: &mut dyn FnMut(&mut dyn Container),
+) -> bool {
+    let mut ran = false;
+    world.with_listed_entity_mut(uid, &mut |entity| {
+        if let Some(mut slots) = entity_container_slots(entity) {
+            f(&mut slots);
+            ran = true;
+        }
+    });
+    ran
+}
+
 /// 投掷器的 `getContainerAt` 后半段加 `addItem`：前方那一格没有方块容器时，在那一格里随机挑
-/// 一个容器实体（抽一次 `nextInt(size)`），先解包战利品表，再把 `stack` 塞进去。
-/// 那一格没有容器实体时是 `None`，调用方照常把物品抛出去。
+/// 一个容器实体，把 `stack` 塞进去。那一格没有容器实体时是 `None`，调用方照常把物品抛出去。
 ///
 /// The second half of the dropper's `getContainerAt` plus `addItem`: with no block container in
-/// front, pick a random container entity in that cell (one `nextInt(size)`), unpack its loot
-/// table, then insert `stack`. `None` when the cell has no container entity, so the caller
-/// throws the item as before.
+/// front, insert `stack` into a random container entity in that cell. `None` when the cell has
+/// no container entity, so the caller throws the item as before.
 pub(crate) fn add_item_to_entity_container(
     world: &mut World,
     pos: BlockPos,
     stack: ItemStack,
     direction: Direction,
 ) -> Option<Added> {
-    let uid = pick_entity_container(world, block_cell(pos), None)?;
-    world.unpack_entity_container_loot_table(uid);
+    let uid = entity_container_at(world, pos)?;
     let mut stack = Some(stack);
     let mut added = None;
-    world.with_listed_entity_mut(uid, &mut |entity| {
-        if let Some(mut slots) = entity_container_slots(entity)
-            && let Some(stack) = stack.take()
-        {
-            added = Some(add_item(&mut slots, stack, Some(direction)));
+    with_entity_container(world, uid, &mut |container| {
+        if let Some(stack) = stack.take() {
+            added = Some(add_item(container, stack, Some(direction)));
         }
     });
     Some(added.unwrap_or_else(|| Added {

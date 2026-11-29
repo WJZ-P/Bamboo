@@ -1910,7 +1910,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `PacketSendListener.exceptionallySend` 在发包失败时补一条 `multiplayer.message_not_delivered`；
   Bamboo 的链路写失败时直接关连接，没有这个回调，所以不发这条补发消息。
 - 方块漏斗的 `getEntityContainer` 在没有方块容器时搜索中心 1×1×1 盒里活着的运输船、运输矿车和漏斗矿车，
-  同一范围有多个实体容器时用 `level.random` 选择。抽取与输出都走这条查找路径，投掷器朝前塞物品也走它。合成器吐产物还只看方块容器，前方只有容器实体时会把产物抛出去（已知限制，官方 `CrafterBlock.dispenseItem` 也用 `getContainerAt`）。
+  同一范围有多个实体容器时用 `level.random` 选择。抽取与输出都走这条查找路径，投掷器朝前塞物品、合成器吐产物也走它。
 - 桌面端设置页保存这四个世界生成键时和官方的写法有两处差别（语义不变）：`level-type` 的旧名
   `default` / `largebiomes` 会归一成 `minecraft:normal` / `minecraft:large_biomes`，种子和
   `generator-settings` 的前后空白会去掉；官方保留文件里的原字符串。另外，世界类型是超平坦时，

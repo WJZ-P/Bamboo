@@ -19,8 +19,11 @@ use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_recipes::{CraftingInput, RecipeInput, RecipeManager, assemble, remaining_items};
 
 use crate::{
-    container::copy_with_count,
-    hopper::{Added, add_item, apply_hopper_cooldown, set_changed},
+    container::{Container, copy_with_count},
+    hopper::{
+        Added, add_item, apply_hopper_cooldown, entity_container_at, set_changed,
+        with_entity_container,
+    },
     state::{BlockState, CRAFTING, FrontAndTop, ORIENTATION},
     world::{UPDATE_CLIENTS, World},
 };
@@ -214,16 +217,18 @@ fn is_crafter(world: &World, pos: BlockPos) -> bool {
     world.block_state(pos).is_a(BlockAncestor::CrafterBlock)
 }
 
-/// `CrafterBlock.dispenseItem`。前方没有方块容器时整堆都吐出去。
+/// `CrafterBlock.dispenseItem`。前方没有容器时整堆都吐出去。
 ///
-/// 官方接着还会找实体容器。列表是空的就不取 `nextInt`。这里没有实体容器，
-/// 所以也不取。附近玩家的 `CRAFTER_RECIPE_CRAFTED` 成就同样只在吐出掉落物时触发，这里没做。
+/// 前方的容器按 `HopperBlockEntity.getContainerAt` 找：先方块容器，再那一格里的容器实体
+/// （运输矿车、漏斗矿车、运输船，列表非空时取一次 `nextInt(size)`）。附近玩家的
+/// `CRAFTER_RECIPE_CRAFTED` 成就只在吐出掉落物时触发，这里没做。
 ///
-/// A missing block container ejects the whole stack.
+/// `CrafterBlock.dispenseItem`. With no container in front the whole stack is ejected.
 ///
-/// Vanilla then looks for an entity container. An empty list does not draw `nextInt`. There are
-/// no entity containers here, so that draw is skipped too. The `CRAFTER_RECIPE_CRAFTED`
-/// advancement, which also runs only when something is ejected, is not awarded.
+/// The container is found like `HopperBlockEntity.getContainerAt`: the block container first,
+/// then a container entity in that cell (chest or hopper minecart, chest boat; one
+/// `nextInt(size)` when the list is not empty). The `CRAFTER_RECIPE_CRAFTED` advancement, which
+/// runs only when something is ejected, is not awarded.
 fn dispense_item(world: &mut World, pos: BlockPos, stack: ItemStack, front: Direction) {
     let dest = pos.relative(front);
     let into = front.opposite();
@@ -234,6 +239,25 @@ fn dispense_item(world: &mut World, pos: BlockPos, stack: ItemStack, front: Dire
     spawn_dispensed_item(world, pos, &left, front);
     world.level_event(SOUND_CRAFTER_CRAFT, pos, 0);
     world.level_event(PARTICLES_SHOOT, pos, front.id());
+}
+
+/// 合成器前方找到的那个容器。
+///
+/// The container found in front of the crafter.
+#[derive(Clone, Copy)]
+enum Target {
+    Block(BlockPos),
+    Entity(i32),
+}
+
+/// 在目标容器上运行 `f`。容器不在了返回 `false`。
+///
+/// Run `f` on the target container. `false` when it is gone.
+fn with_target(world: &mut World, target: Target, f: &mut dyn FnMut(&mut dyn Container)) -> bool {
+    match target {
+        Target::Block(pos) => world.with_container(pos, f),
+        Target::Entity(uid) => with_entity_container(world, uid, f),
+    }
 }
 
 /// 前方是合成器，或者这堆比目标的 `getMaxStackSize(stack)` 还大，就一次放一个。
@@ -248,29 +272,36 @@ fn give_to_container(
 ) -> ItemStack {
     let into_crafter = is_crafter(world, dest);
     let mut limit = None;
-    if !world.with_container(dest, &mut |container| {
+    let target = if world.with_container(dest, &mut |container| {
         limit = Some(container.max_stack_size_of(&stack));
     }) {
+        Target::Block(dest)
+    } else if let Some(uid) = entity_container_at(world, dest) {
+        with_entity_container(world, uid, &mut |container| {
+            limit = Some(container.max_stack_size_of(&stack));
+        });
+        Target::Entity(uid)
+    } else {
         return stack;
-    }
+    };
     let limit = limit.unwrap_or(0);
     if into_crafter || stack.count > limit {
-        insert_one_by_one(world, dest, stack, into)
+        insert_one_by_one(world, target, stack, into)
     } else {
-        insert_whole(world, dest, stack, into)
+        insert_whole(world, target, stack, into)
     }
 }
 
 fn insert_one_by_one(
     world: &mut World,
-    dest: BlockPos,
+    target: Target,
     stack: ItemStack,
     into: Direction,
 ) -> ItemStack {
     let mut remaining = stack;
     while !remaining.is_empty() {
         let one = copy_with_count(&remaining, 1);
-        let Some(added) = place(world, dest, one, into) else {
+        let Some(added) = place(world, target, one, into) else {
             break;
         };
         if !added.remaining.is_empty() {
@@ -281,25 +312,25 @@ fn insert_one_by_one(
         //
         // Each successful `addItem` calls `setChanged`. One-at-a-time inserts let a neighbour
         // comparator see the intermediate counts.
-        finish_insert(world, dest, true, added.was_empty);
+        finish_insert(world, target, true, added.was_empty);
     }
     remaining
 }
 
-fn insert_whole(world: &mut World, dest: BlockPos, stack: ItemStack, into: Direction) -> ItemStack {
+fn insert_whole(world: &mut World, target: Target, stack: ItemStack, into: Direction) -> ItemStack {
     let mut remaining = stack;
     loop {
         if remaining.is_empty() {
             break;
         }
         let before = remaining.count;
-        let Some(added) = place(world, dest, remaining.clone(), into) else {
+        let Some(added) = place(world, target, remaining.clone(), into) else {
             break;
         };
         let moved = added.remaining.count != before;
         remaining = added.remaining;
         if moved {
-            finish_insert(world, dest, true, added.was_empty);
+            finish_insert(world, target, true, added.was_empty);
         }
         if !moved {
             break;
@@ -308,10 +339,10 @@ fn insert_whole(world: &mut World, dest: BlockPos, stack: ItemStack, into: Direc
     remaining
 }
 
-fn place(world: &mut World, dest: BlockPos, stack: ItemStack, into: Direction) -> Option<Added> {
+fn place(world: &mut World, target: Target, stack: ItemStack, into: Direction) -> Option<Added> {
     let mut added = None;
     let mut stack = Some(stack);
-    if !world.with_container(dest, &mut |container| {
+    if !with_target(world, target, &mut |container| {
         added = Some(add_item(
             container,
             stack.take().unwrap_or_default(),
@@ -323,7 +354,13 @@ fn place(world: &mut World, dest: BlockPos, stack: ItemStack, into: Direction) -
     added
 }
 
-fn finish_insert(world: &mut World, dest: BlockPos, moved: bool, was_empty: bool) {
+/// 实体容器的 `setChanged` 什么都不做，也不会是漏斗方块。
+///
+/// An entity container's `setChanged` does nothing, and it is never a hopper block.
+fn finish_insert(world: &mut World, target: Target, moved: bool, was_empty: bool) {
+    let Target::Block(dest) = target else {
+        return;
+    };
     if was_empty && world.block_state(dest).is_a(BlockAncestor::HopperBlock) {
         // 来源是合成器，不是漏斗，所以不减那一刻。
         //
