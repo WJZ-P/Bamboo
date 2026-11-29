@@ -40,6 +40,7 @@ import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -361,6 +362,26 @@ public final class Probe {
     /** 断言“没有收到”之前等的时间，够世界线程跑 6 tick。 */
     private static final long SETTLE_MILLIS = 300;
     private static final long TICK_MILLIS = 50;
+    /**
+     * 等待按服务端 tick 计：墙钟到点之后还要等服务端也跑过同样多的 tick（见 {@code TickWait}）。
+     * 服务端一直不回时，墙钟过了原时限的这么多倍才放弃。
+     *
+     * Waits count server ticks: after the wall-clock time the server must also have run as many
+     * ticks (see {@code TickWait}). A server that never answers is given up on after this many
+     * times the original time.
+     */
+    private static final long STALLED_SERVER_FACTOR = 12;
+    /** 至少等这么久才认定服务端不回了。 */
+    private static final long STALLED_SERVER_MIN_MILLIS = 60_000;
+    /**
+     * 当 tick 栅栏用的补全请求编号从这里起，和脚本自己的编号（7、8）分开，回执也不写进 {@code suggestions}。
+     *
+     * Suggestion requests used as tick barriers start at this id, apart from the script's own ids
+     * (7, 8); their replies never land in {@code suggestions}.
+     */
+    private static final int SYNC_SUGGESTION_BASE = 1 << 30;
+    /** 栅栏请求的文字：不是任何命令的前缀，回执是空列表。 */
+    private static final String SYNC_SUGGESTION_TEXT = "/probe-sync";
     /** 所有步骤都有时限，这是最后的保险：比如服务端不读 socket 时写操作会一直挂着。 */
     private static final long WATCHDOG_MILLIS = 480_000;
     private static final int READ_TIMEOUT_MILLIS = 5;
@@ -1017,10 +1038,39 @@ public final class Probe {
             }
         }
 
+        /**
+         * 泵到墙钟过了 {@code millis}，并且每个在玩的客户端都又走完了 {@code millis / TICK_MILLIS} 次
+         * tick 栅栏往返。机器很忙、服务端一刻跑很久时，等的是服务端的 tick，不是墙钟：
+         * 前面发的包一定已经处理过，它引起的包也已经到了。
+         *
+         * Pump until {@code millis} of wall-clock time have passed and every client in play has
+         * finished {@code millis / TICK_MILLIS} more tick-barrier round trips. On a busy machine with
+         * slow server ticks this waits for server ticks, not the wall clock: earlier packets have
+         * been handled and the packets they caused have arrived.
+         */
         private void pumpFor(long millis) throws IOException {
-            long deadline = System.currentTimeMillis() + millis;
-            while (System.currentTimeMillis() < deadline) {
+            int ticks = (int) Math.max(1, millis / TICK_MILLIS);
+            long start = System.currentTimeMillis();
+            long deadline = start + millis;
+            long stalled = start + stalledAfter(millis);
+            Map<Join, Integer> targets = new IdentityHashMap<>();
+            while (true) {
                 pumpAll();
+                boolean ticked = true;
+                for (Join client : clients) {
+                    if (!client.canSync()) {
+                        continue;
+                    }
+                    int target = targets.computeIfAbsent(client, key -> key.syncsSent() + ticks);
+                    if (client.syncsAnswered() < target) {
+                        ticked = false;
+                        client.syncIfIdle();
+                    }
+                }
+                long now = System.currentTimeMillis();
+                if (now >= deadline && ticked || now >= stalled) {
+                    return;
+                }
             }
         }
 
@@ -1028,17 +1078,70 @@ public final class Probe {
             await(what, STEP_TIMEOUT_MILLIS, condition);
         }
 
-        /** 等条件成立。超时时记一项失败，跳过这一段剩下的步骤。 */
+        /**
+         * 等条件成立。墙钟过了时限、服务端也跑过了同样多的 tick 还不成立，才记一项失败，
+         * 跳过这一段剩下的步骤。
+         *
+         * Wait for the condition. Only when the time limit has passed on the wall clock and the
+         * server has also run as many ticks is it a failure, which skips the rest of the section.
+         */
         private void await(String what, long timeoutMillis, BooleanSupplier condition) throws IOException {
-            long deadline = System.currentTimeMillis() + timeoutMillis;
+            TickWait wait = new TickWait(timeoutMillis);
             while (!condition.getAsBoolean()) {
-                if (System.currentTimeMillis() >= deadline) {
+                if (wait.expired()) {
                     check(what, false);
                     throw new StepFailed(what);
                 }
                 pumpAll();
             }
             check(what, true);
+        }
+
+        /**
+         * 一段等待的时限：墙钟过了 {@code millis}，并且一名在玩的客户端又走完了
+         * {@code millis / TICK_MILLIS} 次 tick 栅栏往返，才算到时。还没有在玩的客户端时只看墙钟。
+         *
+         * A wait's time limit: it is up once {@code millis} of wall-clock time have passed and one
+         * client in play has finished {@code millis / TICK_MILLIS} more tick-barrier round trips.
+         * Before any client is in play only the wall clock counts.
+         */
+        private final class TickWait {
+            private final int ticks;
+            private final long deadline;
+            private final long stalled;
+            private Join clock;
+            private int target;
+
+            TickWait(long millis) {
+                long start = System.currentTimeMillis();
+                ticks = (int) Math.max(1, millis / TICK_MILLIS);
+                deadline = start + millis;
+                stalled = start + stalledAfter(millis);
+            }
+
+            /** 到时返回 true；没到时顺手保持一个栅栏请求在路上。调用方负责泵。 */
+            boolean expired() throws IOException {
+                long now = System.currentTimeMillis();
+                if (now >= stalled) {
+                    return true;
+                }
+                if (clock == null || !clock.canSync()) {
+                    clock = clients.stream().filter(Join::canSync).findFirst().orElse(null);
+                    if (clock != null) {
+                        target = clock.syncsSent() + ticks;
+                    }
+                }
+                boolean ticked = clock == null || clock.syncsAnswered() >= target;
+                if (!ticked) {
+                    clock.syncIfIdle();
+                }
+                return now >= deadline && ticked;
+            }
+        }
+
+        /** 服务端一直不回时，墙钟等多久才放弃。 */
+        private static long stalledAfter(long millis) {
+            return Math.max(millis * STALLED_SERVER_FACTOR, STALLED_SERVER_MIN_MILLIS);
         }
 
         private void checkJoinMessages(Join first, Join second) throws IOException {
@@ -1877,13 +1980,20 @@ public final class Probe {
             Remote dropped = observer.remotes.get(observer.lastItemId);
             int droppedId = observer.lastItemId;
             check("items: add_entity data for an item is zero", dropped.data == 0);
-            long deadline = System.currentTimeMillis() + 8_000;
+            // 丢出的物品 40 刻后才能捡，时限按服务端 tick 算。
+            // A thrown item can be picked up only after 40 ticks, so the limit counts server ticks.
+            TickWait wait = new TickWait(8_000);
             boolean picked = false;
             boolean observerSaw = false;
-            while (System.currentTimeMillis() < deadline) {
+            while (!wait.expired()) {
                 Remote item = observer.remotes.get(droppedId);
                 if (item != null) {
-                    actor.moveTo(new Vec3(item.position.x, actor.position.y, item.position.z), true);
+                    // 只在落点变了时才发移动包：每轮都发的话，服务端慢的时候一刻会收到上百个。
+                    // Only move when the target changed: one packet per pump floods a slow server.
+                    Vec3 target = new Vec3(item.position.x, actor.position.y, item.position.z);
+                    if (!target.equals(actor.position)) {
+                        actor.moveTo(target, true);
+                    }
                 }
                 pumpAll();
                 // 附近还有刚才 Q 丢出的石头，后一次捡起会盖掉 takenItem。苹果这次算过就留着。
@@ -3295,6 +3405,11 @@ public final class Probe {
         //
         // Command teleports sent whose position packet has not arrived yet.
         private int expectedTeleports;
+        // 发出 / 收到回执的 tick 栅栏个数。回执按发送顺序回来。
+        //
+        // Tick barriers sent and answered. Replies come back in send order.
+        private int syncsSent;
+        private int syncsAnswered;
         private boolean forgetBeforeCenter;
         private int keepAlives;
         private boolean latencyUpdated;
@@ -3500,6 +3615,46 @@ public final class Probe {
         void send(Packet<?> packet) throws IOException {
             connection.send(packet);
             bridge.flushOutbound();
+        }
+
+        /**
+         * 能发 tick 栅栏：已经进了游戏、连接还开着、不是在等关服。
+         *
+         * Can send tick barriers: in play, still connected, and not waiting for the shutdown.
+         */
+        boolean canSync() {
+            return spawnAccepted && !closed && !shutdownExpected;
+        }
+
+        int syncsSent() {
+            return syncsSent;
+        }
+
+        int syncsAnswered() {
+            return syncsAnswered;
+        }
+
+        /**
+         * 上一个栅栏已经回来时再发一个。服务端在收包阶段按顺序处理这名玩家的包，
+         * 所以回执到了说明之前发的包都处理过了；下一个栅栏一定落在后面的收包阶段里。
+         *
+         * Send another barrier once the previous one is back. The server handles this player's
+         * packets in order in its inbound phase, so a reply means every earlier packet was
+         * handled, and the next barrier always lands in a later inbound phase.
+         */
+        void syncIfIdle() throws IOException {
+            if (syncsAnswered == syncsSent) {
+                syncsSent += 1;
+                send(new ServerboundCommandSuggestionPacket(SYNC_SUGGESTION_BASE + syncsSent, SYNC_SUGGESTION_TEXT));
+            }
+        }
+
+        private void onSuggestions(ClientboundCommandSuggestionsPacket packet) {
+            if (packet.id() >= SYNC_SUGGESTION_BASE) {
+                syncsAnswered = packet.id() - SYNC_SUGGESTION_BASE;
+                return;
+            }
+            suggestions = packet;
         }
 
         void moveTo(Vec3 target, boolean onGround) throws IOException {
@@ -3796,7 +3951,7 @@ public final class Probe {
             handlers.put("handleLogin", value -> onLogin((ClientboundLoginPacket) value));
             handlers.put("handleCommands", value -> onCommands((ClientboundCommandsPacket) value));
             handlers.put("handleEntityEvent", value -> onEntityEvent((ClientboundEntityEventPacket) value));
-            handlers.put("handleCommandSuggestions", value -> suggestions = (ClientboundCommandSuggestionsPacket) value);
+            handlers.put("handleCommandSuggestions", value -> onSuggestions((ClientboundCommandSuggestionsPacket) value));
             handlers.put("handlePlayerAbilities", value -> onAbilities((ClientboundPlayerAbilitiesPacket) value));
             handlers.put("handleMovePlayer", value -> onPosition((ClientboundPlayerPositionPacket) value));
             handlers.put("handlePlayerInfoUpdate", value -> onPlayerInfo((ClientboundPlayerInfoUpdatePacket) value));
