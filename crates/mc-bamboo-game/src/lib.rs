@@ -1011,32 +1011,6 @@ pub use scoreboard::replay::replay_scoreboard;
 /// keys. Gated behind the `oracle-samples` feature.
 #[cfg(feature = "oracle-samples")]
 pub fn replay_execute(line: &str) -> [i32; 7] {
-    replay_execute_in(line, None)
-}
-
-/// 同 [`replay_execute`]，世界里先装好一个函数库（`sources` 是函数名和原文，`tags` 是函数
-/// 标签）。`mc-bamboo-vanilla execute-oracle` 的函数题用它，和官方 `ServerFunctionManager`
-/// 跑同一组函数。
-///
-/// Like [`replay_execute`] with a function library installed first (`sources` are names
-/// and text, `tags` the function tags). The function cases of `mc-bamboo-vanilla
-/// execute-oracle` use it to run the same functions as official `ServerFunctionManager`.
-#[cfg(feature = "oracle-samples")]
-pub fn replay_function_case(
-    sources: &[(&str, &str)],
-    tags: &[(&str, &[&str])],
-    line: &str,
-) -> [i32; 7] {
-    replay_execute_in(
-        line,
-        Some(datapack::library::FunctionLibrary::from_sources(
-            sources, tags,
-        )),
-    )
-}
-
-#[cfg(feature = "oracle-samples")]
-fn replay_execute_in(line: &str, library: Option<datapack::library::FunctionLibrary>) -> [i32; 7] {
     use mc_bamboo_blocks::entity::Entity;
     use mc_bamboo_core::{BlockPos, Vec3};
     use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
@@ -1059,14 +1033,6 @@ fn replay_execute_in(line: &str, library: Option<datapack::library::FunctionLibr
     }
 
     let mut global = global::Global::default();
-    if let Some(functions) = library {
-        global.packs.data = Arc::new(datapack::DataGeneration {
-            id: 1,
-            tags: None,
-            tables: Default::default(),
-            functions,
-        });
-    }
     let mut region = region::Region::new(2, 20, false);
     let id = inbound::PlayerId(1);
     let mut player = player::Player::new(

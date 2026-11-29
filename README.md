@@ -1848,15 +1848,7 @@ WebView2 的渲染进程不算在内。
 
 **已知限制**：
 
-- **函数执行和官方进程内对拍**（`mc-bamboo-vanilla execute-oracle` 的 34 道函数题）：官方 `ServerFunctionLibrary`
-  从同一份数据包原文编译函数，`/function` 经官方 `ServerFunctionManager` / `ExecutionContext` 执行，Bamboo 用
-  同一份原文建函数库重放；比较方块、`#total` 分数、反馈哈希和效果。覆盖单个函数和标签、不存在的函数 / 标签、
-  `return <值>` / `return fail` / `return run`、提前返回、嵌套调用的先后、宏（内联参数、`with storage`、缺参数、
-  非宏函数带参数）、`if|unless function`（单个、标签、没有返回值、写在链尾）、命令配额耗尽、分叉上限、
-  `execute as … run function`、`store` 函数的结果。只有一个岛；多岛下的差异见下面那一条。两道题是**已知差异**，
-  照样比较但不算失败：`return run <普通命令>` 的返回值（Bamboo 的普通命令结果只有成功 1 / 失败 0，官方是命令
-  自己的结果，比如 `scoreboard players add` 的新分数；`execute store result` 普通命令同理）；多个来源 `store`
-  函数结果时反馈的先后（Bamboo 逐个来源就地跑完函数，官方先把每个来源都排上再依次跑；值相同）。`level.dat` 的
+- **函数执行还没有和官方进程内对拍**。行为是照 26.3 的源码逐分支翻译的，函数部分只有单元测试；`level.dat` 的
   `DataPacks` 用的是已有的编解码。`scheduled_events.dat` 已经和官方双向对拍：`mc-bamboo-vanilla saved-data`
   让官方 `TimerQueue.CODEC` 解码 Bamboo 写出的文件（事件顺序和 `callback.type` 的 `minecraft:function` /
   `minecraft:function_tag` 逐项一致），再让 Bamboo `from_tag` 读回官方写出的文件并原样写回，0 不一致。官方

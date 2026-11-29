@@ -437,7 +437,7 @@ impl FunctionLibrary {
     /// 测试用：直接从源文本建一个函数库，不读盘。
     ///
     /// For tests: build a library straight from source text, without the disk.
-    #[cfg(any(test, feature = "oracle-samples"))]
+    #[cfg(test)]
     pub(crate) fn from_sources(sources: &[(&str, &str)], tags: &[(&str, &[&str])]) -> Self {
         let functions: HashMap<String, Arc<Function>> = sources
             .iter()

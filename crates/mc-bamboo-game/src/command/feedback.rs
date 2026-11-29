@@ -109,17 +109,13 @@ fn context_line(input: &str, cursor: usize) -> Component {
     let chars: Vec<char> = input.chars().collect();
     let cursor = cursor.min(chars.len());
     let start = cursor.saturating_sub(10);
-    let shown: String = chars[start..cursor].iter().collect();
-    // 官方的结构：一个空的灰色组件（带补全点击），省略号和已输入部分是它的两个子组件。
-    // The official structure: an empty grey component (with the suggest click) whose
-    // children are the ellipsis and the consumed text.
-    let mut line = Component::text("")
+    let mut shown: String = chars[start..cursor].iter().collect();
+    if cursor > 10 {
+        shown.insert_str(0, "...");
+    }
+    let mut line = Component::text(shown)
         .color(Color::Gray)
         .suggest_command(&format!("/{input}"));
-    if cursor > 10 {
-        line = line.extra(Component::text("..."));
-    }
-    line = line.extra(Component::text(shown));
     if cursor < chars.len() {
         let rest: String = chars[cursor..].iter().collect();
         line = line.extra(Component::text(rest).color(Color::Red).underlined());

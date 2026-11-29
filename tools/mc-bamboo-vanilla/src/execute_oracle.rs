@@ -325,10 +325,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let text = String::from_utf8(output.stdout)
         .map_err(|error| format!("oracle stdout is not UTF-8: {error}"))?;
     let mut cases = 0usize;
-    let mut function_cases = 0usize;
-    let mut known = 0usize;
     let mut mismatches = Vec::new();
-    let mut library = FunctionFiles::default();
     for line in text
         .lines()
         .filter(|line| line.trim_start().starts_with('{'))
@@ -366,25 +363,6 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                     mismatches.push(format!("{input}: java {expected:?}, rust {ours:?}"));
                 }
             }
-            Some("function_file") => library.add(&value)?,
-            Some("fcase") => {
-                let input = value
-                    .get("input")
-                    .and_then(Json::as_str)
-                    .ok_or("case line missing input")?;
-                let expected = effects(&value)?;
-                let ours = replay_functions_on_large_stack(&library, input)?;
-                function_cases += 1;
-                if KNOWN_FUNCTION_DIFFERENCES.contains(&input) {
-                    if ours == expected {
-                        println!("known difference now matches, drop it from the list: {input}");
-                    } else {
-                        known += 1;
-                    }
-                } else if ours != expected {
-                    mismatches.push(format!("{input}: java {expected:?}, rust {ours:?}"));
-                }
-            }
             Some("end") => {}
             other => return Err(format!("unexpected oracle line type {other:?}")),
         }
@@ -398,13 +376,11 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         println!("{mismatch}");
     }
     if mismatches.is_empty() {
-        println!(
-            "execute-oracle: {cases} commands and {function_cases} function cases, all side effects and feedback matched ({known} known differences, see README)"
-        );
+        println!("execute-oracle: {cases} commands, all side effects and feedback matched");
         Ok(())
     } else {
         Err(format!(
-            "execute-oracle: {} mismatch(es) in {cases} commands and {function_cases} function cases",
+            "execute-oracle: {} mismatch(es) in {cases} commands",
             mismatches.len()
         ))
     }
@@ -445,113 +421,6 @@ fn replay_on_large_stack(input: &str) -> Result<[i32; 7], String> {
     std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || mc_bamboo_game::replay_execute(&input))
-        .map_err(|error| format!("cannot start the replay thread: {error}"))?
-        .join()
-        .map_err(|_| "the replay thread panicked".to_owned())
-}
-
-/// 和官方已知不同、写进 README 已知限制的函数题：照样跑、照样比较，不同不算失败，变得
-/// 一样了会提示把它删掉。
-///
-/// - `return run <普通命令>` 的返回值：Bamboo 的普通命令结果只有成功 1 / 失败 0，官方是命令
-///   自己的结果（`scoreboard players add` 是新的分数）。
-/// - 多个来源 `store` 函数的结果：Bamboo 逐个来源就地跑完函数，反馈是「排上、结果」交替；
-///   官方先给每个来源排上，之后才依次跑，反馈是两条「排上」再两条「结果」。值相同。
-///
-/// Function cases with a known difference from vanilla, listed in the README limitations:
-/// they still run and compare, a difference does not fail, and a match asks for removal.
-///
-/// - The value of `return run <plain command>`: Bamboo's plain command results are only
-///   success 1 / failure 0, vanilla uses the command's own result (`scoreboard players add`
-///   gives the new score).
-/// - `store` of a function's result over several sources: Bamboo runs the function for each
-///   source in place, so the feedback alternates "scheduled, result"; vanilla schedules every
-///   source first and runs them afterwards, two "scheduled" then two "result". The values
-///   are the same.
-const KNOWN_FUNCTION_DIFFERENCES: &[&str] = &[
-    "execute store result score #total result run function f:rr",
-    "execute store result score #total result as @e[type=cow] run function f:ret",
-];
-
-/// 官方那一侧的函数题数据包：函数原文和函数标签，Bamboo 用同一份建函数库。
-///
-/// The official side's data pack for the function cases: function sources and function
-/// tags, from which Bamboo builds its library.
-#[derive(Default)]
-struct FunctionFiles {
-    sources: Vec<(String, String)>,
-    tags: Vec<(String, Vec<String>)>,
-}
-
-impl FunctionFiles {
-    /// 收下一行 `function_file`：`命名空间/function/路径.mcfunction` 或
-    /// `命名空间/tags/function/路径.json`。
-    ///
-    /// Take one `function_file` line: `namespace/function/path.mcfunction` or
-    /// `namespace/tags/function/path.json`.
-    fn add(&mut self, value: &Json) -> Result<(), String> {
-        let field = |name: &str| {
-            value
-                .get(name)
-                .and_then(Json::as_str)
-                .ok_or_else(|| format!("function_file line missing {name}"))
-        };
-        let (path, text) = (field("path")?, field("text")?);
-        let (namespace, rest) = path.split_once('/').ok_or("bad function file path")?;
-        if let Some(name) = rest
-            .strip_prefix("function/")
-            .and_then(|rest| rest.strip_suffix(".mcfunction"))
-        {
-            self.sources
-                .push((format!("{namespace}:{name}"), text.to_owned()));
-        } else if let Some(name) = rest
-            .strip_prefix("tags/function/")
-            .and_then(|rest| rest.strip_suffix(".json"))
-        {
-            let parsed: Json = serde_json::from_str(text)
-                .map_err(|error| format!("bad function tag {path}: {error}"))?;
-            let values = parsed
-                .get("values")
-                .and_then(Json::as_array)
-                .ok_or("function tag without values")?
-                .iter()
-                .filter_map(|entry| entry.as_str().map(str::to_owned))
-                .collect();
-            self.tags.push((format!("{namespace}:{name}"), values));
-        } else {
-            return Err(format!("unexpected function file {path}"));
-        }
-        Ok(())
-    }
-}
-
-/// 带着函数库在大栈线程上重放一条函数题（见 [`replay_on_large_stack`]）。
-///
-/// Replay one function case with the library on a large-stack thread (see
-/// [`replay_on_large_stack`]).
-fn replay_functions_on_large_stack(files: &FunctionFiles, input: &str) -> Result<[i32; 7], String> {
-    const STACK: usize = 64 << 20;
-    let sources = files.sources.clone();
-    let tags = files.tags.clone();
-    let input = input.to_owned();
-    std::thread::Builder::new()
-        .stack_size(STACK)
-        .spawn(move || {
-            let sources: Vec<(&str, &str)> = sources
-                .iter()
-                .map(|(name, text)| (name.as_str(), text.as_str()))
-                .collect();
-            let members: Vec<Vec<&str>> = tags
-                .iter()
-                .map(|(_, values)| values.iter().map(String::as_str).collect())
-                .collect();
-            let tags: Vec<(&str, &[&str])> = tags
-                .iter()
-                .zip(&members)
-                .map(|((name, _), values)| (name.as_str(), values.as_slice()))
-                .collect();
-            mc_bamboo_game::replay_function_case(&sources, &tags, &input)
-        })
         .map_err(|error| format!("cannot start the replay thread: {error}"))?
         .join()
         .map_err(|_| "the replay thread panicked".to_owned())

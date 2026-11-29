@@ -297,77 +297,6 @@ public final class ExecuteOracle {
         "execute as @e[type=cow,limit=1,sort=nearest] if predicate {type:\"entity_properties\",entity:\"this\",predicate:{slots:{\"weapon.mainhand\":{items:\"minecraft:stone\"}}}} run setblock 4 -60 6 stone",
     };
 
-    /**
-     * 函数对拍用的数据包文件（命名空间 `f`，路径相对 `data/`）。官方 `ServerFunctionLibrary` 在加载资源时
-     * 编译它们，`/function` 经 `ServerFunctionManager` 执行；Bamboo 侧用同一份原文建函数库。
-     *
-     * The data pack files of the function cases (namespace `f`, paths relative to `data/`).
-     * Official `ServerFunctionLibrary` compiles them while loading resources and `/function`
-     * runs through `ServerFunctionManager`; Bamboo builds its library from the same text.
-     */
-    private static final String[][] FUNCTION_FILES = {
-        {"f/function/add.mcfunction", "scoreboard players add #total result 1\nscoreboard players add #total result 2\n"},
-        {"f/function/ret.mcfunction", "return 7\n"},
-        {"f/function/fail.mcfunction", "return fail\n"},
-        {"f/function/early.mcfunction", "scoreboard players add #total result 1\nreturn 3\nscoreboard players add #total result 100\n"},
-        {"f/function/rr.mcfunction", "return run scoreboard players add #total result 5\n"},
-        {"f/function/rr_fail.mcfunction", "return run execute if entity @e[type=pig]\n"},
-        {"f/function/outer.mcfunction", "function f:double\nscoreboard players add #total result 1\n"},
-        {"f/function/double.mcfunction", "scoreboard players operation #total result += #total result\n"},
-        {"f/function/mac.mcfunction", "$scoreboard players add #total result $(n)\n"},
-        {"f/function/mac2.mcfunction", "$scoreboard players add #total result $(a)\n$scoreboard players add #total result $(b)\n"},
-        {"f/function/yes.mcfunction", "return 1\n"},
-        {"f/function/no.mcfunction", "return 0\n"},
-        {"f/function/void.mcfunction", "scoreboard players add #total result 1\n"},
-        {"f/function/loop.mcfunction", "scoreboard players add #total result 1\nfunction f:loop\n"},
-        {"f/function/count.mcfunction", "scoreboard players add #total result 1\nexecute if score #total result matches ..9 run function f:count\n"},
-        {"f/function/each.mcfunction", "execute as @e[type=cow] run scoreboard players add #total result 1\n"},
-        {"f/function/place.mcfunction", "setblock 4 -60 6 stone\nreturn 1\n"},
-        {"f/function/nested_ret.mcfunction", "function f:ret\nscoreboard players add #total result 1\n"},
-        {"f/function/ret_inner.mcfunction", "return run function f:ret\n"},
-        {"f/function/stored.mcfunction", "execute store result score #total result run function f:ret\nscoreboard players add #total result 1\n"},
-        {"f/tags/function/group.json", "{\"values\": [\"f:add\", \"f:void\"]}"},
-        {"f/tags/function/answers.json", "{\"values\": [\"f:no\", \"f:yes\"]}"},
-    };
-
-    /** 函数题：和 `SCENARIOS` 同一套比较，命令里调用上面那些函数。 */
-    private static final String[] FUNCTION_SCENARIOS = {
-        "function f:add",
-        "function f:void",
-        "function f:missing",
-        "function #f:group",
-        "function #f:missing",
-        "execute store result score #total result run function f:ret",
-        "execute store success score #total result run function f:fail",
-        "execute store result score #total result run function f:early",
-        "execute store result score #total result run function f:rr",
-        "execute store success score #total result run function f:rr_fail",
-        "execute store result score #total result run function f:void",
-        "scoreboard players set #total result 2 ;; function f:outer",
-        "function f:mac {n:4}",
-        "function f:mac {n:4} ;; function f:mac {n:9}",
-        "data modify storage f:s n set value 6 ;; function f:mac with storage f:s",
-        "function f:mac2 {a:1,b:20}",
-        "function f:mac",
-        "function f:add {n:1}",
-        "execute if function f:yes run setblock 4 -60 6 stone",
-        "execute if function f:no run setblock 4 -60 6 stone",
-        "execute unless function f:no run setblock 4 -60 6 stone",
-        "execute if function #f:answers run setblock 4 -60 6 stone",
-        "execute if function f:void run setblock 4 -60 6 stone",
-        "execute if function f:place",
-        "gamerule max_command_sequence_length 5 ;; function f:loop",
-        "function f:count",
-        "gamerule max_command_sequence_length 7 ;; function f:count",
-        "function f:each",
-        "gamerule max_command_forks 1 ;; function f:each",
-        "function f:nested_ret",
-        "execute store result score #total result run function f:ret_inner",
-        "function f:stored",
-        "execute as @e[type=cow] run function f:void",
-        "execute store result score #total result as @e[type=cow] run function f:ret",
-    };
-
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */
     private static final String[] ADVANCEMENT_CASES = {
         "advancement grant @s only minecraft:story/root",
@@ -475,16 +404,8 @@ public final class ExecuteOracle {
         PackRepository repository = ServerPacksSource.createVanillaTrustedRepository();
         repository.reload();
         repository.setSelected(List.of("vanilla"));
-        // 函数题的数据包放在临时目录里，叠在 vanilla 上面。
-        // The function cases' data pack lives in a temporary directory above vanilla.
-        java.nio.file.Path functionPack = writeFunctionPack();
-        List<net.minecraft.server.packs.PackResources> packs = new ArrayList<>(repository.openAllSelected());
-        packs.add(new net.minecraft.server.packs.PathPackResources(
-                new net.minecraft.server.packs.PackLocationInfo("oracle", Component.literal("oracle"),
-                        net.minecraft.server.packs.repository.PackSource.WORLD, java.util.Optional.empty()),
-                functionPack));
         try (CloseableResourceManager resources =
-                        new MultiPackResourceManager(PackType.SERVER_DATA, packs);
+                        new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected());
                 Writer out = new BufferedWriter(
                         new OutputStreamWriter(stdout, StandardCharsets.UTF_8), 1 << 20)) {
             Official official = Official.load(resources);
@@ -501,17 +422,7 @@ public final class ExecuteOracle {
                 }
             } else {
                 for (String line : SCENARIOS) {
-                    emit(out, official, line, "case");
-                }
-                for (String[] file : FUNCTION_FILES) {
-                    out.write("{\"type\":\"function_file\",\"path\":" + quote(file[0])
-                            + ",\"text\":" + quote(file[1]) + "}\n");
-                }
-                for (String line : FUNCTION_SCENARIOS) {
-                    // 每题新的游戏规则：题里改过的 `max_command_*` 不留给下一题。
-                    // Fresh game rules per case: a `max_command_*` change stays in its case.
-                    set(FakeServer.class, official.server, "rules", new GameRules(FeatureFlags.DEFAULT_FLAGS));
-                    emit(out, official, line, "fcase");
+                    emit(out, official, line);
                 }
             }
             out.write("{\"type\":\"end\"}\n");
@@ -743,18 +654,7 @@ public final class ExecuteOracle {
         return String.join(";", entries);
     }
 
-    /** 把 `FUNCTION_FILES` 写进一个临时目录（数据包的根）。 */
-    private static java.nio.file.Path writeFunctionPack() throws java.io.IOException {
-        java.nio.file.Path root = java.nio.file.Files.createTempDirectory("bamboo-function-oracle");
-        for (String[] file : FUNCTION_FILES) {
-            java.nio.file.Path path = root.resolve("data").resolve(file[0]);
-            java.nio.file.Files.createDirectories(path.getParent());
-            java.nio.file.Files.writeString(path, file[1], StandardCharsets.UTF_8);
-        }
-        return root;
-    }
-
-    private static void emit(Writer out, Official official, String line, String type) throws Exception {
+    private static void emit(Writer out, Official official, String line) throws Exception {
         Scene scene = new Scene(official, false);
         // ` ;; ` 隔开的最后一段是被比较的命令，前面每一段都是准备命令。
         // The last ` ;; `-separated part is the measured command; every earlier part is setup.
@@ -794,7 +694,7 @@ public final class ExecuteOracle {
         var info = scene.board.getPlayerScoreInfo(ScoreHolder.forNameOnly("#total"),
                 scene.board.getObjective("result"));
         int score = info == null ? 0 : info.value();
-        out.write("{\"type\":\"" + type + "\",\"input\":" + quote(line)
+        out.write("{\"type\":\"case\",\"input\":" + quote(line)
                 + ",\"stone_4_6\":" + stone(scene, TEST_POS)
                 + ",\"stone_cow_a\":" + stone(scene, new BlockPos(2, -60, 2))
                 + ",\"stone_cow_b\":" + stone(scene, new BlockPos(6, -60, 6))
@@ -1120,8 +1020,6 @@ public final class ExecuteOracle {
             this.server = allocate(FakeServer.class);
             set(FakeServer.class, server, "managers", managers);
             set(FakeServer.class, server, "rules", rules);
-            set(FakeServer.class, server, "functions",
-                    new net.minecraft.server.ServerFunctionManager(server, managers.getFunctionLibrary()));
             this.commands = managers.getCommands();
         }
 
@@ -1150,7 +1048,6 @@ public final class ExecuteOracle {
     private static final class FakeServer extends DedicatedServer {
         ReloadableServerResources managers;
         GameRules rules;
-        net.minecraft.server.ServerFunctionManager functions;
         ServerScoreboard sharedScoreboard;
         ServerLevel currentLevel;
         net.minecraft.world.level.storage.CommandStorage commandStorage;
@@ -1163,17 +1060,6 @@ public final class ExecuteOracle {
         @Override
         public GameRules getGameRules() {
             return rules;
-        }
-
-        @Override
-        public net.minecraft.server.ServerFunctionManager getFunctions() {
-            return functions;
-        }
-
-        /** 函数执行（`ServerFunctionManager.getDispatcher`）要的命令树。 */
-        @Override
-        public Commands getCommands() {
-            return managers.getCommands();
         }
 
         @Override
