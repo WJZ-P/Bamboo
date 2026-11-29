@@ -221,7 +221,78 @@ fn mix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-fn tick_until(world: &mut World, context: &str, mut done: impl FnMut(&World) -> bool) {
+/// 谁在刻与刻之间推进流水线。
+/// Who drives the pipeline between ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drive {
+    /// `director_mode = tick`：世界线程自己收回执。
+    /// `director_mode = tick`: the world thread collects replies itself.
+    Tick,
+    /// `director_mode = thread`：刻间把宿主借给 Director 线程，完工组装进计算池。
+    /// `director_mode = thread`: the host is lent to the Director thread between
+    /// ticks and final assembly runs in the pool.
+    DirectorThread,
+}
+
+/// 同 `staged_world`，但开着 Director 线程（服务端缺省的 `director_mode = thread`）。
+/// Like `staged_world`, with the Director thread on (the server default
+/// `director_mode = thread`).
+fn director_world(threads: usize) -> (World, crate::inbound::InboundSender) {
+    assert!(threads >= 1, "the Director thread needs a compute pool");
+    let (inbox, receiver) = crate::inbound::channel();
+    let config = WorldConfig {
+        view_distance: 3,
+        world_gen: WorldGenConfig {
+            seed: SEED,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        },
+        chunk_worker_threads: threads,
+        island_dead_timeout: Duration::from_secs(300),
+        director_mode: crate::world::DirectorMode::Thread,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(config, receiver);
+    assert!(
+        world.director.is_some(),
+        "the Director thread did not start"
+    );
+    disable_random_ticks(&mut world);
+    (world, inbox)
+}
+
+/// 刻与刻之间的一段空档：`Tick` 等一条计算回执，`DirectorThread` 把宿主借给
+/// Director 线程一小会儿（回执由它收、后续任务由它派）再收回。
+///
+/// One gap between ticks: `Tick` waits for a compute reply; `DirectorThread`
+/// lends the host to the Director thread for a moment (it collects replies and
+/// dispatches follow-up tasks) and recalls it.
+fn between_ticks(world: &mut World, drive: Drive) {
+    match drive {
+        Drive::Tick => {
+            world.master.host.flush_io();
+            if !world
+                .master
+                .host
+                .wait_for_compute_reply(Duration::from_millis(20))
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        Drive::DirectorThread => {
+            world.lend_director();
+            std::thread::sleep(Duration::from_millis(2));
+            world.recall_director();
+        }
+    }
+}
+
+fn tick_until_on(
+    world: &mut World,
+    drive: Drive,
+    context: &str,
+    mut done: impl FnMut(&World) -> bool,
+) {
     let deadline = Instant::now() + PIPELINE_WATCHDOG;
     loop {
         let _ = world.tick();
@@ -229,15 +300,40 @@ fn tick_until(world: &mut World, context: &str, mut done: impl FnMut(&World) -> 
             return;
         }
         check_pipeline_deadline(deadline, context);
-        world.master.host.flush_io();
-        if !world
-            .master
-            .host
-            .wait_for_compute_reply(Duration::from_millis(20))
-        {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        between_ticks(world, drive);
     }
+}
+
+/// 等一批区块全部交付、计算池排空，再多跑几刻。`Tick` 用 `staged_tests` 的
+/// `wait_full_batch`；`DirectorThread` 在刻间借出宿主。
+///
+/// Wait until a batch is delivered and the pool is idle, then a few more ticks.
+/// `Tick` uses `staged_tests`' `wait_full_batch`; `DirectorThread` lends the host
+/// between ticks.
+fn wait_batch_on(world: &mut World, drive: Drive, threads: usize, positions: &[ChunkPos]) {
+    if drive == Drive::Tick {
+        wait_full_batch(world, threads, positions);
+        return;
+    }
+    let mut quiet = 0;
+    tick_until_on(
+        world,
+        drive,
+        "generation with the Director thread",
+        |world| {
+            let done = positions
+                .iter()
+                .all(|pos| world.islands.region.chunks.is_loaded(*pos))
+                && world.master.host.compute_in_flight() == 0;
+            quiet = if done { quiet + 1 } else { 0 };
+            quiet >= 4
+        },
+    );
+}
+
+fn load_batch_on(world: &mut World, drive: Drive, threads: usize, positions: &[ChunkPos]) {
+    world.load_chunks_unpaced(positions, FULL_CHUNK_LEVEL);
+    wait_batch_on(world, drive, threads, positions);
 }
 
 /// 跑一局：盘上只有半成品区块，按 `arrival` 加载两个区块，交回 `[全新, 半成品]`。
@@ -266,6 +362,26 @@ fn run_with(
     with_marker: bool,
     old_light: bool,
 ) -> [Delivered; 2] {
+    run_on(
+        Drive::Tick,
+        threads,
+        arrival,
+        delay_seed,
+        with_marker,
+        old_light,
+    )
+}
+
+/// 同 [`run_with`]，`drive` 选 `tick` 还是 Director 线程推进。
+/// Like [`run_with`], with `drive` choosing `tick` or the Director thread.
+fn run_on(
+    drive: Drive,
+    threads: usize,
+    arrival: Arrival,
+    delay_seed: Option<u64>,
+    with_marker: bool,
+    old_light: bool,
+) -> [Delivered; 2] {
     let bytes = half_built_chunk_bytes(with_marker);
     let temp = super::super::tests::D6TempDir::new("staged-resume");
     let dir = WorldDir::new(&temp.0);
@@ -280,7 +396,10 @@ fn run_with(
     file.sync().unwrap();
     drop(file);
 
-    let (mut world, _inbox) = staged_world(SEED, threads.max(1));
+    let (mut world, _inbox) = match drive {
+        Drive::Tick => staged_world(SEED, threads.max(1)),
+        Drive::DirectorThread => director_world(threads),
+    };
     if threads == 0 {
         world.master.host.set_compute_threads(0);
     }
@@ -330,26 +449,32 @@ fn run_with(
     let label = threads.max(1);
     match arrival {
         Arrival::FreshFirst => {
-            load_full_batch(&mut world, label, &[fresh()]);
-            load_full_batch(&mut world, label, &[half_built()]);
+            load_batch_on(&mut world, drive, label, &[fresh()]);
+            load_batch_on(&mut world, drive, label, &[half_built()]);
         }
         Arrival::HalfBuiltFirst => {
-            load_full_batch(&mut world, label, &[half_built()]);
-            load_full_batch(&mut world, label, &[fresh()]);
+            load_batch_on(&mut world, drive, label, &[half_built()]);
+            load_batch_on(&mut world, drive, label, &[fresh()]);
         }
-        Arrival::Together => load_full_batch(&mut world, label, &[fresh(), half_built()]),
+        Arrival::Together => load_batch_on(&mut world, drive, label, &[fresh(), half_built()]),
         Arrival::HalfBuiltUnfinishedAtLight => {
             assert!(threads >= 2, "the gates hold two pool jobs at once");
             world.load_chunks_unpaced(&[fresh()], FULL_CHUNK_LEVEL);
-            tick_until(&mut world, "fresh chunk reaching initialize_light", |_| {
-                gates.fresh_at_initialize_light.load(Ordering::SeqCst)
-            });
+            tick_until_on(
+                &mut world,
+                drive,
+                "fresh chunk reaching initialize_light",
+                |_| gates.fresh_at_initialize_light.load(Ordering::SeqCst),
+            );
             world.load_chunks_unpaced(&[half_built()], FULL_CHUNK_LEVEL);
-            tick_until(&mut world, "half-generated chunk being decoded", |world| {
-                world.master.host.generation_leftovers()[0].contains(&half_built())
-            });
+            tick_until_on(
+                &mut world,
+                drive,
+                "half-generated chunk being decoded",
+                |world| world.master.host.generation_leftovers()[0].contains(&half_built()),
+            );
             gates.release_fresh.store(true, Ordering::SeqCst);
-            wait_full_batch(&mut world, label, &[fresh(), half_built()]);
+            wait_batch_on(&mut world, drive, label, &[fresh(), half_built()]);
         }
     }
     assert!(
@@ -490,6 +615,59 @@ fn a_fresh_chunk_next_to_a_half_built_disk_chunk_ignores_threads_and_delays() {
     );
 }
 
+/// Director 线程开着（服务端缺省 `director_mode = thread`）：回执由 Director 线程在
+/// 刻间收、后续任务由它派，完工组装进计算池。四种到达先后，以及同时要求时的
+/// 1 / 2 / 4 / 8 线程 × 两组延迟，交付内容都和 `tick` 下全新区块先单独生成的那一局
+/// 逐字节相同。
+///
+/// With the Director thread on (the server default `director_mode = thread`):
+/// it collects replies and dispatches follow-up tasks between ticks, and final
+/// assembly runs in the pool. All four arrival orders, and 1 / 2 / 4 / 8 threads
+/// × two delay seeds with both chunks requested together, deliver content
+/// byte-identical to the `tick` run where the fresh chunk is generated alone
+/// first.
+#[test]
+fn a_fresh_chunk_next_to_a_half_built_disk_chunk_ignores_the_director_thread() {
+    let _serial = one_at_a_time();
+    let want = run(4, Arrival::FreshFirst, None, true);
+    let mut cases = vec![
+        (4, Arrival::FreshFirst, None),
+        (4, Arrival::HalfBuiltFirst, None),
+        (4, Arrival::Together, None),
+        (4, Arrival::HalfBuiltUnfinishedAtLight, None),
+    ];
+    for threads in [1, 2, 4, 8] {
+        for delay_seed in [Some(1), Some(2)] {
+            cases.push((threads, Arrival::Together, delay_seed));
+        }
+    }
+    let mut failures = Vec::new();
+    for (threads, arrival, delay_seed) in cases {
+        let have = run_on(
+            Drive::DirectorThread,
+            threads,
+            arrival,
+            delay_seed,
+            true,
+            false,
+        );
+        let diff = differences(&want, &have);
+        println!(
+            "director thread, threads={threads} {arrival:?} delays={delay_seed:?}: {}",
+            if diff.is_empty() { "identical" } else { &diff }
+        );
+        if !diff.is_empty() {
+            failures.push(format!(
+                "threads={threads} {arrival:?} delays={delay_seed:?}: {diff}"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "delivered content depends on the Director thread's timing: {failures:#?}"
+    );
+}
+
 /// 改坏确认：把读盘恢复的半成品快照照旧交给邻居的 `light`，上面的对照就必须报出
 /// 差别——全新区块紧挨荧石的那一格方块光从 0 变成 14。
 ///
@@ -500,17 +678,26 @@ fn a_fresh_chunk_next_to_a_half_built_disk_chunk_ignores_threads_and_delays() {
 fn the_arrival_order_comparison_catches_light_reading_a_disk_neighbor() {
     let _serial = one_at_a_time();
     let want = run(4, Arrival::FreshFirst, None, true);
-    let have = run_with(4, Arrival::HalfBuiltUnfinishedAtLight, None, true, true);
     let cell = fresh_cell_next_to_marker();
     assert_eq!(want[0].cells.block[cell], 0);
-    assert_eq!(have[0].cells.block[cell], 14);
-    let diff = differences(&want, &have);
-    println!("break confirmation: {diff}");
-    assert!(diff.starts_with("fresh:"), "unexpected difference: {diff}");
-    assert!(
-        !diff.contains("half-generated:"),
-        "the half-generated chunk itself must not change: {diff}"
-    );
+    for drive in [Drive::Tick, Drive::DirectorThread] {
+        let have = run_on(
+            drive,
+            4,
+            Arrival::HalfBuiltUnfinishedAtLight,
+            None,
+            true,
+            true,
+        );
+        assert_eq!(have[0].cells.block[cell], 14, "{drive:?}");
+        let diff = differences(&want, &have);
+        println!("break confirmation ({drive:?}): {diff}");
+        assert!(diff.starts_with("fresh:"), "unexpected difference: {diff}");
+        assert!(
+            !diff.contains("half-generated:"),
+            "the half-generated chunk itself must not change: {diff}"
+        );
+    }
 }
 
 /// 测量（默认不跑）：改坏开关打开、两个区块同时要求时，全新区块的光照有多少次读到了
@@ -576,6 +763,7 @@ fn structure_config() -> WorldGenConfig {
 }
 
 fn structure_world(
+    drive: Drive,
     hook: Box<dyn Fn(ChunkStatus, ChunkPos) + Send + Sync>,
 ) -> (World, crate::inbound::InboundSender) {
     let (inbox, receiver) = crate::inbound::channel();
@@ -584,9 +772,14 @@ fn structure_world(
         world_gen: structure_config(),
         chunk_worker_threads: 4,
         island_dead_timeout: Duration::from_secs(300),
+        director_mode: match drive {
+            Drive::Tick => crate::world::DirectorMode::Tick,
+            Drive::DirectorThread => crate::world::DirectorMode::Thread,
+        },
         ..WorldConfig::default()
     };
     let mut world = World::new(config, receiver);
+    assert_eq!(world.director.is_some(), drive == Drive::DirectorThread);
     disable_random_ticks(&mut world);
     world.master.host.set_generator(Arc::new(HookedGenerator {
         inner: OverworldGenerator::new(structure_config()),
@@ -604,6 +797,7 @@ fn structure_world(
 /// does the cancelled task hand its half-built box back. Returns the world after
 /// delivery.
 fn request_again_after_features(
+    drive: Drive,
     pos: ChunkPos,
     dir: Option<&WorldDir>,
 ) -> (World, crate::inbound::InboundSender) {
@@ -617,7 +811,7 @@ fn request_again_after_features(
             }
         })
     };
-    let (mut world, inbox) = structure_world(hook);
+    let (mut world, inbox) = structure_world(drive, hook);
     if let Some(dir) = dir {
         world.master.host.set_io(ChunkIo::open(dir).unwrap());
     }
@@ -625,10 +819,15 @@ fn request_again_after_features(
     // The ticket returns within the reclaim delay, before the Director forgets the chunk.
     world.master.host.set_reclaim_delay(1_000_000);
     world.load_chunks_unpaced(&[pos], FULL_CHUNK_LEVEL);
-    tick_until(&mut world, "features reaching the world thread", |world| {
-        gates.fresh_light_started.load(Ordering::SeqCst)
-            && world.master.host.generation_leftovers()[1].contains(&pos)
-    });
+    tick_until_on(
+        &mut world,
+        drive,
+        "features reaching the world thread",
+        |world| {
+            gates.fresh_light_started.load(Ordering::SeqCst)
+                && world.master.host.generation_leftovers()[1].contains(&pos)
+        },
+    );
     world.apply_ticket(TicketOp::Remove {
         ty: TicketType::PlayerLoading,
         pos,
@@ -645,13 +844,13 @@ fn request_again_after_features(
         world.master.host.flush_io();
     }
     gates.release_fresh.store(true, Ordering::SeqCst);
-    wait_full_batch(&mut world, 4, &[pos]);
+    wait_batch_on(&mut world, drive, 4, &[pos]);
     assert!(!gates.timed_out.load(Ordering::SeqCst));
     (world, inbox)
 }
 
 fn uninterrupted(pos: ChunkPos) -> Delivered {
-    let (mut world, _inbox) = structure_world(Box::new(|_, _| {}));
+    let (mut world, _inbox) = structure_world(Drive::Tick, Box::new(|_, _| {}));
     load_full_batch(&mut world, 4, &[pos]);
     delivered(&mut world, pos)
 }
@@ -672,13 +871,18 @@ fn a_chunk_requested_again_after_its_features_is_delivered_once() {
         want.entities > 0,
         "the sample chunk must hold a structure entity"
     );
-    let (mut world, _inbox) = request_again_after_features(pos, None);
-    let have = delivered(&mut world, pos);
-    let diff = difference_list(&[("requested again", &want, &have)]);
-    assert!(
-        diff.is_empty(),
-        "a chunk requested again differs from an uninterrupted one: {diff}"
-    );
+    // 两种推进方式都要对：Director 线程下完工组装进计算池，地物写在派组装时取走。
+    // Both drives must hold: with the Director thread, assembly runs in the pool
+    // and takes the feature writes at dispatch.
+    for drive in [Drive::Tick, Drive::DirectorThread] {
+        let (mut world, _inbox) = request_again_after_features(drive, pos, None);
+        let have = delivered(&mut world, pos);
+        let diff = difference_list(&[("requested again", &want, &have)]);
+        assert!(
+            diff.is_empty(),
+            "a chunk requested again differs from an uninterrupted one ({drive:?}): {diff}"
+        );
+    }
 }
 
 /// 被取消的任务晚回来的半成品盒子会被停放在一个已经重新生成并交付的位置上（要到
@@ -696,7 +900,7 @@ fn a_cancelled_tasks_late_box_does_not_replace_the_delivered_chunk_on_disk() {
     let temp = super::super::tests::D6TempDir::new("staged-late-box");
     let dir = WorldDir::new(&temp.0);
     dir.create_layout().unwrap();
-    let (mut world, _inbox) = request_again_after_features(pos, Some(&dir));
+    let (mut world, _inbox) = request_again_after_features(Drive::Tick, pos, Some(&dir));
     let want = delivered(&mut world, pos);
     let parked = world.master.host.parked_count();
     world.master.host.shutdown(&mut world.islands);

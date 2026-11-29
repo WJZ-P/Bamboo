@@ -5891,8 +5891,9 @@ Reply 8 / 12 线程下，确认由写范围互斥挡住的空等下界是 **24.7
 
 正确性逐一核对：
 
-- **增量合并顺序**：`merge_generated` 按 `TaskId` 升序把写追加到目标区块，
-  `assemble_feature_column` 按来源中心的固定先后合并，与追加/到达顺序无关；
+- **增量合并顺序**：`merge_generated` 把一次 `features` 交回的写整份放进目标区块
+  （复查后从追加改成换掉，见 40.5 最后一条），`assemble_feature_column` 按来源中心的
+  固定先后合并，与到达顺序无关；
   每个中心的 `FeatureRun` 是全进程缓存里的确定性纯函数结果。
 - **light 的输入**：`worldgen_light.rs` 只折目标 3×3 内来源中心的 FEATURES 写，
   中心与 8 个邻居算光时都已跑完自己的 FEATURES，光引擎读的方块不随派单顺序变。
