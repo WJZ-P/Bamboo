@@ -1424,7 +1424,7 @@ fn look_angles(from: Vec3, to: Vec3) -> (f32, f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockPos, Target, Vec3};
+    use super::{BlockPos, GlobalPort, Target, Vec3, execute};
     use crate::command::{commands, on_command, tests::world_with};
 
     #[test]
@@ -1863,6 +1863,78 @@ mod tests {
             on_command(&mut global, &mut region, id, line, None);
         }
         assert_eq!(global.scoreboard().score_value("#total", "result"), Some(0));
+    }
+
+    /// 官方 `run` 重定向回命令树根，`run execute ...` 和外层是同一条链：内层每个分支都
+    /// 回调外层的 `store`，内层一个分支都没有就不回调。
+    ///
+    /// Official `run` redirects to the tree root, so `run execute ...` continues the outer
+    /// chain: every inner branch calls the outer `store`, and no inner branch means no call.
+    #[test]
+    fn a_nested_execute_calls_the_outer_store_once_per_inner_branch() {
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "scoreboard objectives add result dummy",
+            None,
+        );
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "execute store result score #none result run execute as @e[type=cow] run setblock 4 -60 6 stone",
+            None,
+        );
+        assert_eq!(
+            global.scoreboard().score_value("#none", "result"),
+            None,
+            "no inner branch, no callback"
+        );
+        two_cows(&mut region);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "execute store success score #total result run execute as @e[type=cow] run setblock 4 -60 6 stone",
+            None,
+        );
+        assert_eq!(
+            global.scoreboard().score_value("#total", "result"),
+            Some(0),
+            "the second cow's failing setblock is the last callback"
+        );
+    }
+
+    /// 排队端口拿不到 `Global`，`store` 存不进去：和 main 一样报 `command.failed`，
+    /// 不能静默跑完链尾却什么都不存。
+    ///
+    /// The queued port has no `Global`, so `store` cannot write: report `command.failed`
+    /// like main did instead of silently running the tail and storing nothing.
+    #[test]
+    fn a_store_on_the_queued_port_reports_instead_of_dropping() {
+        let (_, mut region, id) = world_with("Kitten", 2);
+        let parsed = commands()
+            .graph
+            .parse(
+                "execute store result storage minecraft:t v int 1 run setblock 4 -60 6 stone",
+                4,
+            )
+            .unwrap_or_else(|_| panic!("parses"));
+        let mut queue = Vec::new();
+        let outcome = execute(
+            &mut GlobalPort::Queued(&mut queue),
+            &mut region,
+            id,
+            &parsed,
+        );
+        assert!(outcome.is_err(), "storing is impossible on the queued port");
+        assert_ne!(
+            region.chunks.block(BlockPos::new(4, -60, 6)),
+            Some(mc_bamboo_data::blocks::STONE),
+            "the failing store layer stops the chain like main's error"
+        );
     }
 
     /// `store` 写在分叉之后，`@s` 按每头牛自己解：第一头 1，第二头 0。
