@@ -1147,3 +1147,37 @@ fn execute_chains_without_an_executable_end_fail_to_parse() {
     assert_eq!(world.count("command.unknown.command"), 2);
     assert_eq!(world.count("command.context.here"), 2);
 }
+
+/// 官方 `BuildContexts.execute`：`return run` 后面是以条件结尾的 `execute` 时，条件节点自己的
+/// `executes` 是链尾，只对第一个来源执行，它的结果（通过时 1 或个数，失败时 0）就是函数的
+/// 返回值。
+///
+/// Official `BuildContexts.execute`: when `return run` is followed by an `execute` ending
+/// in a condition, the condition node's own `executes` is the tail, run for the first
+/// source only, and its result (1 or the count when it passes, 0 when it fails) is the
+/// function's return value.
+#[test]
+fn return_run_execute_ending_in_a_condition_returns_its_result() {
+    let mut world = harness(
+        &[
+            (
+                "a:cond",
+                "return run execute if score #c x matches 1\nscoreboard players set #after x 1",
+            ),
+            ("a:count", "return run execute if data storage a:s l[]"),
+        ],
+        &[],
+    );
+    world.run("scoreboard players set #c x 1");
+    world.run("execute store result score #r x run function a:cond");
+    assert_eq!(world.score("#r"), Some(1));
+    world.run("scoreboard players set #c x 0");
+    world.run("execute store result score #r x run function a:cond");
+    assert_eq!(world.score("#r"), Some(0), "失败的条件返回 0");
+    world.run("execute store success score #s x run function a:cond");
+    assert_eq!(world.score("#s"), Some(0));
+    assert_eq!(world.score("#after"), None, "返回以后函数剩下的命令不执行");
+    world.run("data merge storage a:s {l:[1,2,3]}");
+    world.run("execute store result score #r x run function a:count");
+    assert_eq!(world.score("#r"), Some(3));
+}
