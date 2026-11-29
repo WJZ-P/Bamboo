@@ -1463,6 +1463,45 @@ mod tests {
         assert_eq!(slot(&mut world, above, 3), ItemStack::new(items::DIRT, 4));
     }
 
+    /// 从上面的漏斗吸东西时，官方先通知吸进来的漏斗旁边的比较器（`tryMoveInItem` 的
+    /// `setChanged`），再通知上面那个（`tryTakeInItemFromSlot` 的 `setChanged`）：漏斗的
+    /// `removeItem` 不像箱子那样自己先 `setChanged`。两个比较器排刻的先后要跟着这个顺序。
+    ///
+    /// Pulling from a hopper above, vanilla first tells the comparator beside the receiving
+    /// hopper (`setChanged` in `tryMoveInItem`), then the one above (`setChanged` in
+    /// `tryTakeInItemFromSlot`): a hopper's `removeItem` does not call `setChanged` first the way
+    /// a chest's does. The two comparator ticks must queue in that order.
+    #[test]
+    fn sucking_from_a_hopper_tells_the_receiving_comparator_first() {
+        let above = POS.above();
+        let upper_comparator = above.west();
+        let lower_comparator = POS.east();
+        let mut level = TestLevel::new();
+        level.set(POS.west(), BlockState(blocks::STONE));
+        level.set(lower_comparator.below(), BlockState(blocks::STONE));
+        level.set(
+            upper_comparator,
+            BlockState(blocks::COMPARATOR).with(crate::state::HORIZONTAL_FACING, Direction::East),
+        );
+        level.set(
+            lower_comparator,
+            BlockState(blocks::COMPARATOR).with(crate::state::HORIZONTAL_FACING, Direction::West),
+        );
+        level.set(above, BlockState(blocks::HOPPER).with(FACING_HOPPER, Direction::East));
+        let mut upper = empty(5);
+        upper[0] = ItemStack::new(items::STONE, 2);
+        level.set_container(above, upper);
+        level.set_container(POS, empty(5));
+        let mut ticks = BlockTicks::new();
+        let mut world = placed_hopper(&mut level, &mut ticks, POS);
+        world.set_block_entity(Box::new(HopperEntity::new(above)));
+
+        world.tick_block_entities();
+        assert_eq!(slot(&mut world, POS, 0), ItemStack::new(items::STONE, 1));
+        let order: Vec<BlockPos> = ticks.pending().map(|tick| tick.pos).collect();
+        assert_eq!(order, vec![lower_comparator, upper_comparator]);
+    }
+
     #[test]
     fn a_full_hopper_does_not_suck() {
         let above = POS.above();

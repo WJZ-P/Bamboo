@@ -3574,6 +3574,23 @@ public final class BlockOracle {
                             c.put(o.south().east(x), wire());
                         }
                         placeOnTop(c, o.east(2).south(2).below(), Items.REDSTONE_BLOCK);
+                    })),
+                    // 漏斗从上面的漏斗吸东西：两边的比较器都要重算，排刻的先后跟着官方
+                    // setChanged 的先后（漏斗的 removeItem 不通知，先通知的是吸进来的那个）。
+                    // A hopper pulls from the hopper above: both comparators recompute, and their
+                    // ticks queue in vanilla's setChanged order (a hopper's removeItem does not
+                    // notify, so the receiving hopper is told first).
+                    new Machine(20, new Scenario(Kind.TICK, Blocks.HOPPER, Items.STONE, c -> {
+                        floor(c, -2, 2, 0, 0);
+                        c.put(o, hopper(Direction.DOWN, true));
+                        c.put(o.above(), hopper(Direction.EAST, true));
+                        c.putContents(o.above(), new ItemStack(Items.STONE, 2));
+                        c.put(o.west(), Blocks.STONE.defaultBlockState());
+                        c.put(o.above().west(), comparator(Direction.EAST));
+                        c.put(o.above().west(2), Blocks.REDSTONE_LAMP.defaultBlockState());
+                        c.put(o.east(), comparator(Direction.WEST));
+                        c.put(o.east(2), Blocks.REDSTONE_LAMP.defaultBlockState());
+                        c.target = o;
                     })));
             List<Case> cases = new ArrayList<>();
             for (Machine machine : machines) {
