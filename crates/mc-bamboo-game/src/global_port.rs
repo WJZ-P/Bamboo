@@ -201,16 +201,16 @@ pub(crate) struct HeldWrite {
 }
 
 impl FunctionWrite {
-    /// 函数写取出来，别的改动原样还回去。
+    /// 函数写取出来；别的改动原样放进 `rest`。
     ///
-    /// Take a function write out; any other change is handed back unchanged.
-    pub(crate) fn take(effect: GlobalEffect) -> Result<Self, GlobalEffect> {
+    /// Take a function write out; any other change goes unchanged into `rest`.
+    pub(crate) fn take(effect: GlobalEffect, rest: &mut Vec<GlobalEffect>) -> Option<Self> {
         match effect {
             GlobalEffect::Deferred {
                 bound,
                 command,
                 action,
-            } => Ok(Self::Deferred {
+            } => Some(Self::Deferred {
                 bound,
                 command,
                 action,
@@ -220,13 +220,16 @@ impl FunctionWrite {
                 command,
                 step,
                 outcome,
-            } => Ok(Self::Store {
+            } => Some(Self::Store {
                 bound,
                 command,
                 step,
                 outcome,
             }),
-            other => Err(other),
+            other => {
+                rest.push(other);
+                None
+            }
         }
     }
 

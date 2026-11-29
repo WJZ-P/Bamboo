@@ -66,19 +66,16 @@ impl World {
         let mut now = Vec::new();
         let mut held = Vec::new();
         for effect in effects {
-            match FunctionWrite::take(effect) {
-                Ok(write) => {
-                    self.master.hybrid.held_seq += 1;
-                    held.push(HeldWrite {
-                        key: HeldKey {
-                            tick,
-                            island: id,
-                            seq: self.master.hybrid.held_seq,
-                        },
-                        write,
-                    });
-                }
-                Err(other) => now.push(other),
+            if let Some(write) = FunctionWrite::take(effect, &mut now) {
+                self.master.hybrid.held_seq += 1;
+                held.push(HeldWrite {
+                    key: HeldKey {
+                        tick,
+                        island: id,
+                        seq: self.master.hybrid.held_seq,
+                    },
+                    write,
+                });
             }
         }
         if let Some(slot) = self.islands.slot_mut(id) {
