@@ -1991,9 +1991,25 @@ pub enum Command {
         item: EntityUid,
         taken: ItemStack,
     },
-    /// `Raider.pickUpItem` 的灾厄旗帜分支：戴上旗帜、吃掉掉落物并登记为本波队长。
+    /// `Raider.pickUpItem` 的灾厄旗帜分支：tick 里已经戴上旗帜、当上队长；落地时旗帜
+    /// 还在就掉旧头盔（`drop_old` 是 tick 里掷的结果）、登记本波队长、吃掉掉落物，已经被
+    /// 别人拿走就把头盔和队长身份换回去。
+    ///
+    /// The ominous banner branch of `Raider.pickUpItem`: the tick already put the banner
+    /// on and made this raider a captain. At commit, while the banner is still there, the
+    /// old helmet drops (`drop_old` is the roll made in the tick), the wave leader is
+    /// registered and the item goes; when someone already took it, the helmet and the
+    /// captain flag go back.
     RaiderPickUpBanner {
         item: EntityUid,
+        old: ItemStack,
+        old_drop_chance: f32,
+        drop_old: bool,
+        was_leader: bool,
+        /// 袭击 id 和波次。
+        ///
+        /// The raid id and wave.
+        raid: Option<(i32, i32)>,
     },
     /// `PathfindToRaidGoal.recruitNearby`：附近没加入袭击的袭击者加入这场袭击。
     RaiderJoinRaid {
@@ -2671,8 +2687,26 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::PickUpItem { item, taken } => {
             super::mob::panda::apply_pick_up(world, item, &taken, me);
         }
-        Command::RaiderPickUpBanner { item } => {
-            super::mob::raider::apply_pick_up_banner(world, item, me);
+        Command::RaiderPickUpBanner {
+            item,
+            old,
+            old_drop_chance,
+            drop_old,
+            was_leader,
+            raid,
+        } => {
+            super::mob::raider::apply_pick_up_banner(
+                world,
+                me,
+                item,
+                super::mob::raider::OldHelmet {
+                    stack: old,
+                    drop_chance: old_drop_chance,
+                    drop: drop_old,
+                    was_leader,
+                },
+                raid,
+            );
         }
         Command::RaiderJoinRaid { id, wave, others } => {
             super::mob::raider::apply_join_raid(world, &others, id, wave);
