@@ -3591,6 +3591,19 @@ public final class BlockOracle {
                         c.put(o.east(), comparator(Direction.WEST));
                         c.put(o.east(2), Blocks.REDSTONE_LAMP.defaultBlockState());
                         c.target = o;
+                    })),
+                    // 粘液块把 TNT 带到红石块旁边：移动方块落地时 TNT 的 onPlace 点燃它，这是
+                    // 粘液 TNT 复制机里搬运和点燃的那一步。点燃的 TNT 实体不 tick，只比生成和方块。
+                    // A slime block carries TNT next to a redstone block: when the moving block lands,
+                    // TNT.onPlace primes it, the carry-and-prime step of slime TNT duplicators. The
+                    // primed entity does not tick; the spawn and the blocks are compared.
+                    new Machine(8, new Scenario(Kind.PLACE, Blocks.STICKY_PISTON, Items.REDSTONE_BLOCK, c -> {
+                        floor(c, -2, 0, 0, 0);
+                        c.put(o, piston(Blocks.STICKY_PISTON, Direction.EAST, false));
+                        c.put(o.east(), Blocks.SLIME_BLOCK.defaultBlockState());
+                        c.put(o.east().above(), Blocks.TNT.defaultBlockState());
+                        c.put(o.east(3).above(), Blocks.REDSTONE_BLOCK.defaultBlockState());
+                        placeOnTop(c, o.west().below(), Items.REDSTONE_BLOCK);
                     })));
             List<Case> cases = new ArrayList<>();
             for (Machine machine : machines) {
