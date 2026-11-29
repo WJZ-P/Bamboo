@@ -38,13 +38,7 @@ pub(crate) fn data(
         .into_iter()
         .find(|name| has(name))
         .ok_or_else(|| fail("command.failed"))?;
-    let kind = if has("block") {
-        Kind::Block
-    } else if has("entity") {
-        Kind::Entity
-    } else if has("storage") {
-        Kind::Storage
-    } else {
+    let Some(kind) = target_kind(&words) else {
         return Err(fail("command.failed"));
     };
     let command_source = source::of(region, id);
@@ -62,20 +56,27 @@ pub(crate) fn data(
     }
 }
 
-/// 这条 `/data` 的目标是不是命令存储（和 [`data`] 里定目标种类的规则相同：字面量里有
-/// `block` 或 `entity` 就不是）。
+/// 官方 `DataCommands`：目标种类是 `get|merge|remove|modify` 后面第一个 `block` / `entity` /
+/// `storage` 字面量；`from` 后面再出现的是来源的种类。
 ///
-/// Whether this `/data` targets a command storage (the same rule [`data`] uses to pick
-/// the target kind: not when a `block` or `entity` literal is present).
+/// Official `DataCommands`: the target kind is the first `block` / `entity` / `storage`
+/// literal after `get|merge|remove|modify`; one appearing again after `from` is the
+/// source's kind.
+fn target_kind(words: &[String]) -> Option<Kind> {
+    words.iter().find_map(|word| match word.as_str() {
+        "block" => Some(Kind::Block),
+        "entity" => Some(Kind::Entity),
+        "storage" => Some(Kind::Storage),
+        _ => None,
+    })
+}
+
+/// 这条 `/data` 的目标是不是命令存储（和 [`data`] 定目标种类的规则相同）。
+///
+/// Whether this `/data` targets a command storage (the rule [`data`] uses to pick the
+/// target kind).
 pub(crate) fn targets_storage(parsed: &ParsedCommand) -> bool {
-    let graph = &commands().graph;
-    let has = |name: &str| {
-        parsed
-            .nodes
-            .iter()
-            .any(|&node| matches!(&graph.node(node).kind, NodeKind::Literal(word) if word == name))
-    };
-    !has("block") && !has("entity") && has("storage")
+    matches!(target_kind(&literal_words(parsed)), Some(Kind::Storage))
 }
 
 fn literal_words(parsed: &ParsedCommand) -> Vec<String> {
