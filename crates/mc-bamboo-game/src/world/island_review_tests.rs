@@ -385,16 +385,18 @@ fn a_postponed_split_does_not_hold_up_unrelated_islands() {
 }
 
 /// 两组玩家并成一个岛以后，分区器又把它拆开，可是照做要推迟：一组的玩家骑上了停在另一组
-/// 区块上的船，骑乘树跨着切口（`split_ready`）。拆分已经排进队列、还没照做。返回场景和
-/// 骑手那一组的岛编号。
+/// 区块上的船，骑乘树跨着切口（`split_ready`）。拆分已经排进队列、还没照做。`watched`
+/// 时另一组的玩家身边站一头牛：他们看着实体，不能单独跨岛。返回场景和骑手那一组的岛编号。
 ///
 /// Two groups merged into one island, then split again by the partitioner,
 /// with the replay postponed: a player of one group boarded a boat on the
 /// other group's chunk, so the riding tree straddles the cut (`split_ready`).
-/// The split is queued, not applied. Returns the scene and the id of the
-/// rider's island.
+/// The split is queued, not applied. With `watched`, a cow stands next to
+/// the other group's players so they watch an entity and are not clear to
+/// cross on their own. Returns the scene and the id of the rider's island.
 fn queue_a_postponed_partitioner_split(
     server: Harness,
+    watched: bool,
 ) -> (super::island_split_tests::Scene, u32) {
     use super::{
         island_crossing_tests::first_of,
@@ -412,6 +414,22 @@ fn queue_a_postponed_partitioner_split(
             .expect("每个岛有一组")
     };
     let (rider_group, vehicle_group) = (group_of(ids[0]), group_of(ids[1]));
+    if watched {
+        let spot = at(scene.centers[vehicle_group], 10, -60, 10);
+        let region = super::island_split_tests::region_at(world, scene.centers[vehicle_group]);
+        region.entities.spawn(mc_bamboo_blocks::entity::Entity::cow(
+            mc_bamboo_core::Vec3::new(
+                f64::from(spot.x) + 0.5,
+                f64::from(spot.y),
+                f64::from(spot.z) + 0.5,
+            ),
+        ));
+        for _ in 0..2 {
+            scene.server.tick();
+        }
+    }
+    let world = &mut scene.server.world;
+    let partition = world.master.host.partition_mut().expect("多岛");
     assert!(partition.force_merge(ids[0], ids[1]));
     world.master.host.take_partition_ops();
     world.settle_islands();
@@ -420,16 +438,22 @@ fn queue_a_postponed_partitioner_split(
     let spot = at(scene.centers[vehicle_group], 8, -60, 8);
     let world = &mut scene.server.world;
     let region = region_of_player(world, rider.id);
-    let boat = region.entities.spawn(mc_bamboo_blocks::entity::Entity::boat(
-        mc_bamboo_data::registries::entity_type::OAK_BOAT,
-        mc_bamboo_core::Vec3::new(
-            f64::from(spot.x) + 0.5,
-            f64::from(spot.y),
-            f64::from(spot.z) + 0.5,
-        ),
-    ));
+    let boat = region
+        .entities
+        .spawn(mc_bamboo_blocks::entity::Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            mc_bamboo_core::Vec3::new(
+                f64::from(spot.x) + 0.5,
+                f64::from(spot.y),
+                f64::from(spot.z) + 0.5,
+            ),
+        ));
     crate::riding::mount(region, rider.id, boat);
-    assert_eq!(region.players[&rider.id].riding.vehicle, Some(boat), "上了船");
+    assert_eq!(
+        region.players[&rider.id].riding.vehicle,
+        Some(boat),
+        "上了船"
+    );
     let partition = world.master.host.partition_mut().expect("多岛");
     assert!(!partition.force_split(ids[0]).is_empty(), "分区器拆开了");
     world.master.host.take_partition_ops();
@@ -466,7 +490,8 @@ fn queue_a_postponed_partitioner_split(
 #[ignore = "known bug, see the review report: players are moved ahead of a postponed split"]
 fn a_postponed_split_does_not_move_its_players_ahead_of_their_chunks() {
     with_stack(|| {
-        let (mut scene, home) = queue_a_postponed_partitioner_split(Harness::new_islands(2, 1));
+        let (mut scene, home) =
+            queue_a_postponed_partitioner_split(Harness::new_islands(2, 1), false);
         let world = &mut scene.server.world;
         world.settle_islands();
         assert!(world.master.host.has_topology(), "拆分推迟了，还排着");
@@ -478,7 +503,13 @@ fn a_postponed_split_does_not_move_its_players_ahead_of_their_chunks() {
                 .islands
                 .island_of_player(client.id)
                 .expect("在岛上");
-            let region = &scene.server.world.islands.get(island).expect("在表里").region;
+            let region = &scene
+                .server
+                .world
+                .islands
+                .get(island)
+                .expect("在表里")
+                .region;
             let at = region.players[&client.id].chunk_pos();
             assert!(
                 region.chunks.is_loaded(at) || island != home,
@@ -486,5 +517,59 @@ fn a_postponed_split_does_not_move_its_players_ahead_of_their_chunks() {
                 client.id
             );
         }
+    });
+}
+
+/// 分区器自己定下、照做时推迟的拆分还排着的时候关服：分区器已经把要拆走那一组的区块算到
+/// 新编号名下，关服的收回信按它投到新编号，盒子却还在原来的岛上。收回信要改投给真拿着
+/// 盒子的岛（`repost_shutdown_reclaims`），那一组上次存盘以后的改动才存得下来；只是不再扣信
+/// 的话，新编号建出一个空岛收信，盒子一直没人收回。
+///
+/// Shutdown while a split the partitioner decided itself is still queued
+/// because applying it is postponed: the partitioner already counts the group
+/// to be moved under the new id, so the shutdown reclaims are posted to that
+/// id while the boxes are still on the old island. They must be reposted to
+/// the island that really holds the boxes (`repost_shutdown_reclaims`) for
+/// that group's changes since the last save to be written; merely not holding
+/// mail creates an empty island for the new id, and the boxes are never
+/// reclaimed.
+#[test]
+fn shutdown_with_a_postponed_partitioner_split_saves_the_side_to_be_moved() {
+    with_stack(|| {
+        use super::island_split_tests::{at, region_at};
+        let root = std::env::temp_dir().join(format!(
+            "bamboo-review-postponed-split-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let centers;
+        {
+            let (mut scene, _) = queue_a_postponed_partitioner_split(
+                Harness::new_islands_with_save(2, &root, 1),
+                true,
+            );
+            centers = scene.centers.clone();
+            let world = &mut scene.server.world;
+            world.settle_islands();
+            assert!(world.master.host.has_topology(), "拆分推迟了，还排着");
+            for &center in &centers {
+                let pos = at(center, 4, -60, 4);
+                let region = region_at(world, center);
+                region
+                    .chunks
+                    .set_block(pos, mc_bamboo_data::blocks::GOLD_BLOCK);
+                region.touch(pos);
+                region.chunks.finish_light_updates();
+            }
+            scene.server.shut_down();
+        }
+        for &center in &centers {
+            assert_eq!(
+                block_on_disk(&root, at(center, 4, -60, 4)),
+                Some(mc_bamboo_data::blocks::GOLD_BLOCK),
+                "{center:?} 的改动存下来了"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     });
 }
