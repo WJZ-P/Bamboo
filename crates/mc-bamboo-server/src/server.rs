@@ -589,9 +589,11 @@ fn world_config(config: &ServerConfig) -> WorldConfig {
         worldgen_cache: config.worldgen_cache,
         spawn_per_player_cap: config.spawn_per_player_cap,
         mail_budget: config.mail_budget,
-        // `bamboo.toml` 的 `director_mode`；缺省 `tick` 时行为与没有这个开关时逐字节一致。
-        // `director_mode` from `bamboo.toml`; the default `tick` is byte-identical
-        // to not having the switch.
+        // `bamboo.toml` 的 `director_mode`，缺省 `thread`；没有计算池时世界按 `tick` 跑，
+        // `tick` 的行为与没有这个开关时逐字节一致。
+        // `director_mode` from `bamboo.toml`, default `thread`; without a compute
+        // pool the world runs it as `tick`, which is byte-identical to not having
+        // the switch.
         director_mode: config.director_mode,
         island_threads: config.island_threads,
         islands: config.islands,

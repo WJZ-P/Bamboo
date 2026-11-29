@@ -214,9 +214,10 @@ pub struct BambooConfig {
     pub redstone_cache: bool,
     /// 区块计算池的线程数。0 = 内联执行器（默认）；≥ 1 = 常驻后台线程。
     pub chunk_worker_threads: usize,
-    /// Director 的推进方式：`tick`（缺省）或 `thread`（要有计算池）。
+    /// Director 的推进方式：`thread`（缺省；没有计算池时按 `tick`）或 `tick`（留作排查）。
     ///
-    /// How the Director advances: `tick` (default) or `thread` (needs a compute pool).
+    /// How the Director advances: `thread` (default; runs as `tick` without a
+    /// compute pool) or `tick` (kept for diagnosis).
     pub director_mode: DirectorMode,
     /// 世界生成缓存：地形缓存上限、地物缓存上限（MiB）和空闲释放秒数。
     /// 只影响内存和速度，不影响生成结果。
@@ -407,9 +408,9 @@ impl BambooConfig {
                 "# 区块内容一样，只有到达的时刻可能不同。\n",
                 "chunk_worker_threads = {}\n",
                 "\n",
-                "# Director 的推进方式：\"tick\"（默认）= 只在世界线程上按整刻推进；\"thread\" = 另起一条\n",
-                "# Director 线程在刻与刻之间继续派活，并把区块的完工组装放进计算池（要有计算池，\n",
-                "# 没有时按 tick）。区块内容一样，只有到达的时刻不同。\n",
+                "# Director 的推进方式：\"thread\"（默认）= 另起一条 Director 线程在刻与刻之间继续派活，\n",
+                "# 并把区块的完工组装放进计算池（要有计算池，没有时按 tick）；\"tick\" = 只在世界线程上\n",
+                "# 按整刻推进，留作排查问题用。区块内容一样，只有到达的时刻不同。\n",
                 "director_mode = \"{}\"\n",
                 "\n",
                 "# 世界生成缓存（只影响内存和速度，不影响生成结果）。\n",
@@ -1714,7 +1715,7 @@ mod tests {
         files.bamboo.mob_pathfinding_fail_cooldown = true;
         files.bamboo.forwarding = ForwardingMode::Modern;
         files.bamboo.forwarding_secret = "s\"ec\\ret".to_owned();
-        files.bamboo.director_mode = DirectorMode::Thread;
+        files.bamboo.director_mode = DirectorMode::Tick;
         files.bamboo.deliveries_per_tick = 0;
         files.bamboo.island_threads = 0;
         write(dir.path(), &files).unwrap();
@@ -1782,7 +1783,11 @@ mod tests {
         assert_eq!(loaded.bamboo.deliveries_per_tick, 64);
         assert_eq!(loaded.bamboo.keep_alive_interval, Duration::from_secs(15));
         assert_eq!(loaded.bamboo.forwarding, ForwardingMode::Off);
-        assert_eq!(loaded.bamboo.director_mode, DirectorMode::Tick);
+        assert_eq!(
+            loaded.bamboo.director_mode,
+            DirectorMode::Thread,
+            "坏的取值回落到缺省的 thread"
+        );
         assert_eq!(loaded.bamboo.reclaims_per_tick, 16);
         assert_eq!(loaded.bamboo.island_threads, recommended_island_threads());
         assert!(loaded.bamboo.islands, "坏的多岛值回落到缺省的开");

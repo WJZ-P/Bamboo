@@ -156,7 +156,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `villager_lobotomize_wait_trade_lock` | 布尔 | `true` | 为真时只对已锁定交易（`xp > 0`）的被困村民生效，避免挡住新村民认领工作站和刷职业。推荐 `true` |
 | `villager_sleep_brain_interval` | 整数（刻） | `0` | 睡觉村民降频：睡着的村民每 N 刻跑一次大脑（走 `Brain::tick_by(gap)`）；钟声（`HEARD_BELL_TIME` 300 刻有效期内）、敌对生物、恐慌（及交易、袭击、隐藏）时豁免。`0` = 关（精确模式），推荐 `5`，合法范围 `0..=6000` |
 | `chunk_worker_threads` | 整数 | `0` | 区块计算池的线程数：区块的解析、生成和存盘序列化放到多少条常驻后台线程上做。0 = 自动：真实地形（多阶段生成）的世界起逻辑核数一半的线程，夹在 2 到 8；超平坦世界在世界线程上内联做 |
-| `director_mode` | 字符串 | `"tick"` | Director 的推进方式。`"tick"`：只在世界线程上按整刻收回执、派活。`"thread"`：另起一条 Director 线程，在世界线程用不到它的窗口里继续收回执、派活，并把区块的完工组装放进计算池；要有计算池，没有时按 `tick`。区块内容相同，到达的时刻不同。**`thread` 现在在真实负载下会把自然刷怪拖到每刻约 1 秒（见 `docs/performance-optimizations.md` §38），修好之前缺省保持 `tick`** |
+| `director_mode` | 字符串 | `"thread"` | Director 的推进方式。`"thread"`（缺省）：另起一条 Director 线程，在世界线程用不到它的窗口里继续收回执、派活，并把区块的完工组装放进计算池；要有计算池（见 `chunk_worker_threads`，超平坦世界缺省没有），没有时按 `tick` 跑。`"tick"`：只在世界线程上按整刻收回执、派活，留作排查问题用（怀疑区块加载 / 卸载的问题和 Director 线程有关时改成它对比）。两种取值下区块内容逐字节相同，只有区块到达的时刻不同。桌面 APP 的界面里没有这一项，照 `bamboo.toml` 里的值，保存设置不会改它。数字见 `docs/performance-optimizations.md` §38、§39 |
 | `spawn_per_player_cap` | 布尔 | `true` | 自然刷怪按玩家算上限：每名玩家附近的同类生物不超过官方 `maxInstancesPerChunk`。`false` 只剩官方的全局上限 `maxInstancesPerChunk * 刷怪区块数 / 289` |
 | `deliveries_per_tick` | 整数 | `64` | Director 信箱每刻最多交付多少个区块；0 表示不限 |
 | `reclaims_per_tick` | 整数 | `64` | Director 信箱每刻最多收回多少个区块；0 表示不限 |

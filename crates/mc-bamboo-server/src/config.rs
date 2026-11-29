@@ -25,15 +25,16 @@ pub enum ForwardingMode {
     Modern,
 }
 
-/// Director 的推进方式（实验开关）：`tick`（缺省，现状）或 `thread`（Director 线程 +
-/// 完工组装进计算池）。枚举本体和解析在 `mc-bamboo-game`（[`WorldConfig::director_mode`]
-/// 直接用它）。`bamboo.toml` 的 `director_mode` 和
-/// `bamboo-loadtest serve --director-mode` 都能设。
+/// Director 的推进方式：`thread`（服务端缺省：Director 线程 + 完工组装进计算池；没有
+/// 计算池时按 `tick`）或 `tick`（只在世界线程上按整刻推进，留作排查）。枚举本体和解析在
+/// `mc-bamboo-game`（[`WorldConfig::director_mode`] 直接用它，它自己的缺省仍是 `tick`）。
+/// `bamboo.toml` 的 `director_mode` 和 `bamboo-loadtest serve --director-mode` 都能设。
 ///
-/// How the Director advances (experimental switch): `tick` (default, the
-/// existing behaviour) or `thread` (Director thread plus in-pool final
-/// assembly). The enum and its parser live in `mc-bamboo-game`
-/// ([`WorldConfig::director_mode`] uses it directly). Set by `director_mode` in
+/// How the Director advances: `thread` (the server default: Director thread plus
+/// in-pool final assembly; treated as `tick` without a compute pool) or `tick`
+/// (advance on the world thread per tick only, kept for diagnosis). The enum and
+/// its parser live in `mc-bamboo-game` ([`WorldConfig::director_mode`] uses it
+/// directly; its own default stays `tick`). Set by `director_mode` in
 /// `bamboo.toml` or by `bamboo-loadtest serve --director-mode`.
 ///
 /// [`WorldConfig::director_mode`]: mc_bamboo_game::WorldConfig::director_mode
@@ -202,11 +203,11 @@ pub struct ServerConfig {
     /// built from `server.properties`); disabled for embedded use (tests, oracle, load
     /// tests, the desktop GUI) so they do not read the process stdin.
     pub console_enabled: bool,
-    /// Director 的推进方式（`tick` | `thread`，缺省 `tick`）：`bamboo.toml` 的
-    /// `director_mode`。
+    /// Director 的推进方式（`thread` | `tick`，缺省 `thread`；没有计算池时 `thread`
+    /// 按 `tick` 跑）：`bamboo.toml` 的 `director_mode`。
     ///
-    /// How the Director advances (`tick` | `thread`, default `tick`): the
-    /// `director_mode` key of `bamboo.toml`.
+    /// How the Director advances (`thread` | `tick`, default `thread`, which runs
+    /// as `tick` without a compute pool): the `director_mode` key of `bamboo.toml`.
     pub director_mode: DirectorMode,
 }
 
@@ -254,7 +255,7 @@ impl Default for ServerConfig {
             spawn_radius: None,
             broadcast_console_to_ops: true,
             console_enabled: false,
-            director_mode: DirectorMode::Tick,
+            director_mode: DirectorMode::Thread,
         }
     }
 }

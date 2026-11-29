@@ -161,14 +161,14 @@ pub struct WorldConfig {
     pub spawn_per_player_cap: bool,
     /// Director 信箱每刻交付/收回的区块数上限，0 表示不限。
     pub mail_budget: MailBudget,
-    /// Director 的推进方式（实验开关，缺省 [`DirectorMode::Tick`]）。`Tick` 是现状，
+    /// Director 的推进方式（这里缺省 [`DirectorMode::Tick`]，服务端配置缺省 `thread`）。`Tick` 是原来的做法，
     /// 任何行为、任何字节都和没有这个开关时相同，也不起线程。`Thread` 起一条 Director
     /// 线程：借出窗口里它拿着宿主收回执、续派，世界线程收回时按序重放外发簿；同时把
     /// 完工组装派进计算池。`Thread` 要求有计算池（`chunk_worker_threads ≥ 1`），没有池时
     /// 当作 `Tick`。`bamboo.toml` 的 `director_mode`。
     ///
-    /// How the Director advances (experimental switch, default
-    /// [`DirectorMode::Tick`]). `Tick` is the existing behaviour: nothing
+    /// How the Director advances (default [`DirectorMode::Tick`] here; the
+    /// server configuration defaults to `thread`). `Tick` is the original way: nothing
     /// changes byte for byte and no thread is started. `Thread` starts a
     /// Director thread that holds the host during lend windows, collecting
     /// replies and dispatching, with the world thread replaying the outbound
@@ -969,10 +969,10 @@ impl World {
                 crate::region::partition::QUIET_TICKS,
             );
         }
-        // `director_mode = thread`（缺省是 `tick`）：要求有计算池，没有池就当作 `tick`；
+        // `director_mode = thread`（服务端配置的缺省）：要求有计算池，没有池就当作 `tick`；
         // 同时把完工组装派进计算池，让宿主里没有每块几毫秒的内联组装。
         // 起不来按计算池 / IO 的规则拒绝启动。
-        // `director_mode = thread` (default `tick`): needs a compute pool and
+        // `director_mode = thread` (the server configuration's default): needs a compute pool and
         // counts as `tick` without one; final assembly moves into the pool too,
         // so the host has no per-chunk inline assembly. A spawn failure refuses
         // startup like pool / IO.

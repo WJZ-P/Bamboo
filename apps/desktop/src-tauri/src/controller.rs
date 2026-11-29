@@ -112,6 +112,14 @@ impl ServerController {
         // 名单目录用 APP 自己的数据目录，不用前端传来的展示字符串。
         let directory = crate::settings::server_directory(app)?;
         let mut config = settings.to_server_config();
+        // `director_mode` 不在界面上，照 `bamboo.toml` 里的值（缺省 `thread`，排查时可手改成
+        // `tick`）；文件读不出来时用缺省。
+        // `director_mode` is not in the UI: take it from `bamboo.toml` (default
+        // `thread`, hand-set to `tick` for diagnosis), or the default when the
+        // file cannot be read.
+        if let Ok(files) = mc_bamboo_server::config_files::read(&directory) {
+            config.director_mode = files.bamboo.director_mode;
+        }
         config.list_directory = directory;
         let server =
             Server::new(listener, config).map_err(|error| format!("服务器配置无效：{error}"))?;
