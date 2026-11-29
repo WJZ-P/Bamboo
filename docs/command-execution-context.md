@@ -116,6 +116,11 @@ Context {
   没给时按 1；链尾条件通过时返回个数（数个数的 `if`、`if blocks`）或 1。
   数据目标按 `(int|short|byte|long|float)(v * scale)` 或 `double` 构造数值标签，写不进去时照官方吞掉。
   同一分支上多层 `store` 外层先回调。
+- `run execute ...`：官方 `run` 重定向回命令树根，内层和外层是同一条链。Bamboo 从外层分支（上下文、
+  已挂的 `store`、是否已分叉）接着跑内层链，所以内层每个分支各回调一次外层的 `store`，内层一个分支
+  都没有就不回调（`BuildContexts.execute` 的空来源），不再把整条内层命令当一次、存 1。
+- 排队端口（`GlobalPort::Queued`）拿不到 `Global`，`store` 层直接报 `command.failed`（和 main 的报错一致，
+  但链尾不再先跑）。现在 `/execute` 总经 `execute_global` 走直接端口，这条路径只有单测能走到。
 - `run` 的结果回传：链尾每个分支的动作照常发自己的成功/失败反馈，
   执行器把它折算成 `(result, success)` 交给最近一层 `store`；没有 `store` 时丢弃。
   链上没有 `run` 时整条命令不执行（`command.unknown.command`）。
