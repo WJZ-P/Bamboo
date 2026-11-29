@@ -22,7 +22,7 @@ use crate::{
     entity::{Entity, EntityKind, KindPublic},
     shape::Aabb,
     state::{ENABLED, FACING_HOPPER},
-    world::World,
+    world::{DeferredRead, World},
 };
 
 /// `HopperBlockEntity.MOVE_ITEM_SPEED`。
@@ -611,7 +611,8 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
     };
     // 上面的容器也是漏斗时，`from instanceof HopperBlockEntity` 成立。
     let mut from_ticked_game_time = None;
-    if world.block_state(above).is_a(BlockAncestor::HopperBlock) {
+    let above_is_hopper = world.block_state(above).is_a(BlockAncestor::HopperBlock);
+    if above_is_hopper {
         world.peek_hopper(above, &mut |hopper| {
             from_ticked_game_time = Some(hopper.ticked_game_time());
         });
@@ -673,7 +674,26 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
                     from_ticked_game_time.is_some_and(|from| entity.ticked_game_time() >= from);
                 entity.set_cooldown(MOVE_ITEM_SPEED - i32::from(skip));
             }
-            set_changed(world, above);
+            // 官方的顺序：来源的 `removeItem`（箱子这类会 `setChanged`，漏斗不会）、
+            // 自己的 `tryMoveInItem`、来源的 `setChanged`，最后 `tryMoveItems` 再通知自己。
+            // 重复的通知排不出新刻，所以只有上面是漏斗时要先通知自己。
+            //
+            // Vanilla order: the source's `removeItem` (a chest calls `setChanged`, a hopper
+            // does not), this hopper's `tryMoveInItem`, the source's `setChanged`, and finally
+            // `tryMoveItems` tells this hopper again. Repeated notifications queue no new tick,
+            // so only a hopper above needs this hopper told first.
+            //
+            // 这个漏斗的实体正拿在外面，通知自己的那一条会排进延后读取的队列；上面那条
+            // 也得排进同一个队列，才能跟在后面。
+            // This hopper's entity is out, so telling itself goes into the deferred-read queue;
+            // the one for the hopper above has to queue there too to stay behind it.
+            if above_is_hopper {
+                set_changed(world, pos);
+                let block = world.block_state(above).block();
+                world.defer_block_entity_read(DeferredRead::OutputSignal { pos: above, block });
+            } else {
+                set_changed(world, above);
+            }
             return true;
         }
 
@@ -1487,7 +1507,10 @@ mod tests {
             lower_comparator,
             BlockState(blocks::COMPARATOR).with(crate::state::HORIZONTAL_FACING, Direction::West),
         );
-        level.set(above, BlockState(blocks::HOPPER).with(FACING_HOPPER, Direction::East));
+        level.set(
+            above,
+            BlockState(blocks::HOPPER).with(FACING_HOPPER, Direction::East),
+        );
         let mut upper = empty(5);
         upper[0] = ItemStack::new(items::STONE, 2);
         level.set_container(above, upper);
