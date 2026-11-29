@@ -372,3 +372,8 @@ D0 和 D1 互不碰同一个文件，可以同时做；D2 依赖 D1（否则锁�
   按 `tick`），`tick` 留作排查。同时修了那条偶发的字节差异：读盘进来的区块再存时把读盘那份
   `Heightmaps` 原样写回，和走停放表回来的区块字节不同（`chunk_nbt::refresh_live_heightmaps`，附确定性回归测试）；
   以及判死前先重放外发簿，免得漏看 Director 线程窗口里发给死岛的信。D3、D4 没做。
+- 2026-11-29（D3 合进来）：`features` 的写范围互斥去掉了（`performance-optimizations.md` §40），
+  同时带上复查的两处修复：全新区块的 `light` 不再拿读盘恢复的半成品邻居快照（邻居一律现算），
+  `features` 再跑一遍时地物写整份换掉而不是追加。`thread` 下 Director 线程走的是同一个
+  `run_task` / `merge_generated`，组装派进池前 `take_assemble_inputs` 把这几张表一起清掉，所以
+  两处修复在 `thread` 和 `tick` 下行为相同。D4 没做。

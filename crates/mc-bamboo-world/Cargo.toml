@@ -9,6 +9,12 @@ description = "Chunks, lighting and world generation of the Bamboo Minecraft ser
 keywords = ["minecraft", "world"]
 categories = ["games"]
 
+[features]
+default = []
+# 仅用于区块流水线基准；默认构建不含 Director 的派单计数。
+# Chunk pipeline benchmark only; default builds carry no Director dispatch counters.
+pipeline-bench = []
+
 [dependencies]
 mc-bamboo-core.workspace = true
 mc-bamboo-data.workspace = true

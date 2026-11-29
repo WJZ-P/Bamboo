@@ -1369,6 +1369,12 @@ impl World {
         self.master.host.pipeline_bench_pool_stats()
     }
 
+    #[cfg(feature = "pipeline-bench")]
+    #[doc(hidden)]
+    pub fn pipeline_bench_drive_stats(&self) -> (mc_bamboo_world::director::DriveStats, Duration) {
+        self.master.host.pipeline_bench_drive_stats()
+    }
+
     /// 测量脚手架用：加一批强加载票，并关掉随机刻（避免比较期间草蔓延改方块）。
     /// Benchmark-only: force-load a set of chunks and disable random ticks.
     #[doc(hidden)]

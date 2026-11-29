@@ -1,7 +1,19 @@
 //! 生成阶段的依赖表，照 26.3 `ChunkPyramid.GENERATION_PYRAMID` 的字节码。
 //!
-//! 每一步声明「需要哪些邻居到了哪个阶段」和「这一步会写到离中心多远的区块」。
-//! 写范围不相交的任务可以同时跑；官方 `features` 的 `blockStateWriteRadius` 是 1。
+//! 每一步声明「需要哪些邻居到了哪个阶段」和官方的 `blockStateWriteRadius`。
+//! 写半径只是照录官方的表，Director 不拿它排任务：官方只有 `WorldGenRegion` 读它
+//! （限制地物能写到哪些区块，Bamboo 对应的是 `mc-bamboo-worldgen` 的地物世界），
+//! 调度器不读。Bamboo 的每个生成任务只产出自己那个区块的内容——`features` 交回的是
+//! 只写本区块的增量，邻居溢进来的写由本区块的任务从全进程缓存取——所以任务之间
+//! 没有要互斥的数据（`docs/performance-optimizations.md` 第 40 节）。
+//!
+//! Each step lists its neighbor requirements and vanilla's
+//! `blockStateWriteRadius`. The write radius is recorded as vanilla's table has
+//! it and the Director does not schedule by it: in vanilla only `WorldGenRegion`
+//! reads it (to bound where features may write; Bamboo's counterpart is the
+//! feature world in `mc-bamboo-worldgen`), the scheduler does not. Every Bamboo
+//! generation task produces content for its own chunk only, so tasks share no
+//! data that would need mutual exclusion.
 //! 现在还没有真正的世界生成，超平坦把整条流水线合成一步；这张表和调度器仍然
 //! 按完整形状写好，M4 接生成阶段函数时只需要换 [`PipelineKind`]。
 
@@ -14,7 +26,11 @@ pub struct Step {
     pub stage: ChunkStatus,
     /// `(邻居必须至少到了的阶段, 切比雪夫半径)`。
     pub requires: &'static [(ChunkStatus, i32)],
-    /// `ChunkStep.blockStateWriteRadius`：这一步会写到邻居区块的距离。
+    /// `ChunkStep.blockStateWriteRadius`：官方这一步的 `WorldGenRegion` 能写到的距离。
+    /// 只照录官方的表，不参与调度。
+    ///
+    /// `ChunkStep.blockStateWriteRadius`: how far vanilla's `WorldGenRegion` may
+    /// write in this step. Recorded from vanilla's table; not used for scheduling.
     pub write_radius: i32,
 }
 
@@ -158,7 +174,8 @@ impl PipelineKind {
         }
     }
 
-    /// 某一步的依赖和写范围。`Flat` 只用合成的那一步，没有依赖。
+    /// 某一步的依赖。`Flat` 只用合成的那一步，没有依赖。
+    /// A step's requirements. `Flat` only has its single merged step.
     pub fn step(self, stage: ChunkStatus) -> Step {
         match self {
             Self::Flat => Step {
@@ -168,11 +185,6 @@ impl PipelineKind {
             },
             Self::Staged => GENERATION[stage_index(stage)],
         }
-    }
-
-    /// 这一步要写到离中心多远的区块。
-    pub fn write_radius(self, stage: ChunkStatus) -> i32 {
-        self.step(stage).write_radius
     }
 }
 

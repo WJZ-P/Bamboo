@@ -325,7 +325,6 @@ pub enum Task<C> {
         stage: ChunkStatus,
         column: Option<C>,
         neighbors: Vec<(ChunkPos, ChunkStatus)>,
-        write_radius: i32,
     },
     Assemble {
         pos: ChunkPos,
@@ -340,14 +339,6 @@ pub enum Task<C> {
 }
 
 impl<C> Task<C> {
-    /// 这次任务会写到离中心多远的区块。写范围不相交的任务可以同时跑。
-    pub fn write_radius(&self) -> i32 {
-        match self {
-            Self::Generate { write_radius, .. } => *write_radius,
-            _ => 0,
-        }
-    }
-
     pub fn pos(&self) -> ChunkPos {
         match self {
             Self::Read { pos }
@@ -464,7 +455,9 @@ struct ChunkRecord {
     dependency: bool,
 }
 
-/// 一个还没派出去的任务（写范围冲突或配额用完）。
+/// 一个还没派出去的任务（配额用完或还没轮到）。
+///
+/// A task not submitted yet (out of quota, or not reached yet).
 #[derive(Debug)]
 struct PendingTask<C> {
     pos: ChunkPos,
@@ -478,7 +471,6 @@ struct PendingTask<C> {
 struct InFlight {
     pos: ChunkPos,
     generation: u64,
-    write_radius: i32,
 }
 
 /// 逗留到期的队列项。`BinaryHeap` 按 `at` 大顶堆，用 `Reverse` 变成小顶堆：
@@ -557,6 +549,10 @@ pub struct Director<C> {
     reads: Vec<(ChunkPos, u64)>,
     /// 构造一个「生成器输出」的盒子。宿主设置；测试可以用 `C::default`。
     template: Option<fn() -> C>,
+    /// 基准专用的派单计数，默认构建里没有这个字段。
+    /// Benchmark-only dispatch counters; absent from default builds.
+    #[cfg(feature = "pipeline-bench")]
+    drive_meter: super::drive_stats::DriveMeter,
 }
 
 impl<C: ChunkBundle> Default for Director<C> {
@@ -598,6 +594,8 @@ impl<C: ChunkBundle> Director<C> {
             classified_changes: Vec::new(),
             reads: Vec::new(),
             template: None,
+            #[cfg(feature = "pipeline-bench")]
+            drive_meter: Default::default(),
         }
     }
 
@@ -1357,7 +1355,6 @@ impl<C: ChunkBundle> Director<C> {
                 stage,
                 column,
                 neighbors,
-                write_radius: step.write_radius,
             },
         );
     }
@@ -1707,7 +1704,19 @@ impl<C: ChunkBundle> Director<C> {
     fn forget_priority_id(&mut self, _id: TaskId) {}
 
     /// 每处理完一个事件，把能推进的状态往前推：
-    /// 新记录排 `Read`，待派任务按写范围排他派出去，攒着的 Ready/Forgot 发掉。
+    /// 新记录排 `Read`，待派任务按优先级派出去，攒着的 Ready/Forgot 发掉。
+    ///
+    /// 任务之间没有互斥：每条记录至多一个任务，每个任务只产出自己那个区块的内容
+    /// （`features` 交回的是只写本区块的增量，邻居溢进来的写由本区块的任务从全进程
+    /// 缓存取），所以任意两个任务都可以同时在途。
+    ///
+    /// After each event, push forward what can move: queue `Read`s for new
+    /// records, submit pending tasks in priority order and flush Ready/Forgot.
+    /// Tasks never exclude each other: a record has at most one task and every
+    /// task produces content for its own chunk only (`features` returns deltas
+    /// for its own chunk; spills from neighbors come from the process-wide
+    /// cache inside that chunk's own task), so any two tasks may be in flight
+    /// together.
     fn drive(&mut self, out: &mut Vec<Effect<C>>) {
         // 新加载、还没有在途/待派任务的记录排 Read。
         // 只有目标阶段是 `Full`（等级 ≤ 33）的区块才要读盘/生成并交付；
@@ -1741,15 +1750,21 @@ impl<C: ChunkBundle> Director<C> {
             || self.submitted_this_tick < self.config.max_submits_per_tick)
             && self.in_flight.len() < self.config.max_in_flight;
         if !can_submit {
+            #[cfg(feature = "pipeline-bench")]
+            self.record_drive();
             self.flush_notifications(out);
             return;
         }
         self.refresh_heap_if_needed();
 
         let cap = self.config.max_in_flight;
-        // 被写范围/配额挡住的任务在本轮结束时原样放回堆；一次 drive 最多
+        // 被配额挡住的任务在本轮结束时原样放回堆；一次 drive 最多
         // 检查 MAX_SKIPS_PER_DRIVE 个，其余仍留在堆里，下一次 drive 自然再看。
         // 堆按优先级出，所以配额一释放，最急的任务当刻就能继续。
+        // Tasks skipped by quota go back on the heap unchanged at the end of a
+        // drive; a drive checks at most MAX_SKIPS_PER_DRIVE of them and leaves the
+        // rest for the next drive. The heap pops by priority, so the most urgent
+        // task resumes as soon as a quota is released.
         let mut skipped: Vec<Reverse<(QueueKey, TaskId)>> = Vec::new();
         let mut skips = 0;
         loop {
@@ -1786,29 +1801,38 @@ impl<C: ChunkBundle> Director<C> {
                 self.pending.remove(&id);
                 continue;
             }
-            let radius = pending.task.write_radius();
             let pos = pending.pos;
             let kind = Self::demand_kind(&pending.task);
-            let overlaps = self
-                .in_flight
-                .values()
-                .any(|other| write_ranges_overlap(other.pos, other.write_radius, pos, radius));
             // 公平靠每名玩家的在途硬上限：满了就跳过这个任务。
-            if overlaps || !self.claim_task_owner(id, pos, kind) {
+            if !self.claim_task_owner(id, pos, kind) {
+                #[cfg(feature = "pipeline-bench")]
+                self.drive_meter.quota_deferred();
                 skipped.push(Reverse((key, id)));
                 skips += 1;
                 if skips >= MAX_SKIPS_PER_DRIVE {
+                    #[cfg(feature = "pipeline-bench")]
+                    self.drive_meter.skip_limit_hit();
                     break;
                 }
                 continue;
             }
             let pending = self.pending.remove(&id).expect("上面已经确认存在");
+            #[cfg(feature = "pipeline-bench")]
+            self.drive_meter.submitted(
+                id,
+                matches!(
+                    pending.task,
+                    Task::Generate {
+                        stage: ChunkStatus::Features,
+                        ..
+                    }
+                ),
+            );
             self.in_flight.insert(
                 id,
                 InFlight {
                     pos,
                     generation: pending.generation,
-                    write_radius: radius,
                 },
             );
             self.submitted_this_tick += 1;
@@ -1820,7 +1844,25 @@ impl<C: ChunkBundle> Director<C> {
             let _ = pending.seq;
         }
         self.pending_order.extend(skipped);
+        #[cfg(feature = "pipeline-bench")]
+        self.record_drive();
         self.flush_notifications(out);
+    }
+
+    /// 基准专用：一次 `drive` 收尾时更新在途的 `features` 任务数。
+    /// Benchmark-only: refresh the `features` tasks in flight at the end of a `drive`.
+    #[cfg(feature = "pipeline-bench")]
+    fn record_drive(&mut self) {
+        let in_flight = &self.in_flight;
+        self.drive_meter
+            .drive_finished(|id| in_flight.contains_key(&id));
+    }
+
+    /// 基准专用：派单计数的快照。
+    /// Benchmark-only: a snapshot of the dispatch counters.
+    #[cfg(feature = "pipeline-bench")]
+    pub fn drive_stats(&self) -> super::drive_stats::DriveStats {
+        self.drive_meter.stats()
     }
 
     fn flush_notifications(&mut self, out: &mut Vec<Effect<C>>) {
@@ -1842,11 +1884,6 @@ impl<C: ChunkBundle> Director<C> {
     pub fn set_template(&mut self, make: fn() -> C) {
         self.template = Some(make);
     }
-}
-
-/// 两个写范围（切比雪夫方块）是否相交。
-fn write_ranges_overlap(a: ChunkPos, ar: i32, b: ChunkPos, br: i32) -> bool {
-    (a.x - b.x).abs() <= ar.saturating_add(br) && (a.z - b.z).abs() <= ar.saturating_add(br)
 }
 
 /// 供测试检查的记录快照。
@@ -1891,12 +1928,14 @@ impl<C: ChunkBundle> DebugState<'_, C> {
             .collect()
     }
 
-    /// 在途任务：`id → (pos, generation, write_radius)`。
-    pub fn in_flight(&self) -> BTreeMap<TaskId, (ChunkPos, u64, i32)> {
+    /// 在途任务：`id → (pos, generation)`。
+    ///
+    /// In-flight tasks: `id → (pos, generation)`.
+    pub fn in_flight(&self) -> BTreeMap<TaskId, (ChunkPos, u64)> {
         self.director
             .in_flight
             .iter()
-            .map(|(&id, task)| (id, (task.pos, task.generation, task.write_radius)))
+            .map(|(&id, task)| (id, (task.pos, task.generation)))
             .collect()
     }
 

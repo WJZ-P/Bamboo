@@ -1,6 +1,7 @@
 use super::{Duration, Instant, World, process_cpu_ms, request_chunks, thread_cpu_ms};
 use mc_bamboo_core::ChunkPos;
 use mc_bamboo_game::pipeline_bench;
+use mc_bamboo_world::director::DriveStats;
 use mc_bamboo_world::ticket::{FULL_CHUNK_LEVEL, PLAYER_TICKET_LEVEL};
 
 #[path = "pipeline_s0/pacing.rs"]
@@ -224,6 +225,7 @@ pub(super) fn run(
     let process_before = process_cpu_ms();
     let cpu_before = thread_cpu_ms();
     let (empty_before, job_before) = world.pipeline_bench_pool_stats();
+    let dispatch_before = world.pipeline_bench_drive_stats();
     let started = Instant::now();
     pipeline_bench::start();
     request_chunks(world, positions, full_only);
@@ -292,5 +294,35 @@ pub(super) fn run(
          recall_wait_p99_us={p99},recall_wait_max_us={max}"
     );
     stats.paced_ticks.print_fields();
-    println!();
+    print_dispatch(
+        dispatch_before,
+        world.pipeline_bench_drive_stats(),
+        n,
+        worker_capacity,
+    );
+}
+
+type Dispatch = (DriveStats, Duration);
+
+/// Director 的派单计数：次数是测量窗内的增量，`features` 在途峰值含预热那一片。
+/// 最后一项是有回执还没被世界线程收走时的空队列等活，百分比按池线程数 × 墙钟归一。
+///
+/// The Director's dispatch counters: counts are deltas over the measured window
+/// and the `features` in-flight peak includes the warm-up square. The last item
+/// is the empty-queue wait while a reply is not collected by the world thread
+/// yet; its percentage is of pool threads × wall clock.
+fn print_dispatch(before: Dispatch, after: Dispatch, delivered: f64, capacity: Duration) {
+    let (drive0, idle0) = before;
+    let (drive, idle) = after;
+    let unprocessed = idle - idle0;
+    println!(
+        ",drives={},quota_deferrals={},skip_limit_hits={},features_in_flight_peak={},\
+         unprocessed_idle_ms={:.4},unprocessed_idle_pct={:.3}",
+        drive.drives - drive0.drives,
+        drive.quota_deferrals - drive0.quota_deferrals,
+        drive.skip_limit_hits - drive0.skip_limit_hits,
+        drive.features_in_flight_peak,
+        1000.0 * unprocessed.as_secs_f64() / delivered,
+        unprocessed.as_secs_f64() / capacity.as_secs_f64() * 100.0,
+    );
 }

@@ -124,6 +124,10 @@ pub(crate) struct ComputePool<J: PoolJob> {
     /// Ids of the jobs submitted whose reply has not been taken by `try_recv`
     /// / `recv_timeout` yet.
     in_flight: HashSet<u64>,
+    /// 基准专用：累计收走的回执数。
+    /// Benchmark-only: replies received so far.
+    #[cfg(feature = "pipeline-bench")]
+    received: u64,
 }
 
 impl<J: PoolJob> ComputePool<J> {
@@ -152,6 +156,8 @@ impl<J: PoolJob> ComputePool<J> {
             workers: Vec::with_capacity(threads),
             threads,
             in_flight: HashSet::new(),
+            #[cfg(feature = "pipeline-bench")]
+            received: 0,
         };
         for index in 0..threads {
             let shared = Arc::clone(&pool.shared);
@@ -229,6 +235,20 @@ impl<J: PoolJob> ComputePool<J> {
         )
     }
 
+    /// 基准专用：有回执还没被宿主收走时的空队列等活。
+    /// Benchmark-only: empty-queue wait while a reply is not collected yet.
+    #[cfg(feature = "pipeline-bench")]
+    pub(crate) fn bench_unprocessed_wait(&self) -> Duration {
+        self.shared.lock().bench.unprocessed_wait()
+    }
+
+    /// 基准专用：宿主已把收到的回执全部取走。
+    /// Benchmark-only: the host took every received reply.
+    #[cfg(feature = "pipeline-bench")]
+    pub(crate) fn bench_replies_collected(&self) {
+        self.shared.lock().bench.replies_collected(self.received);
+    }
+
     /// 还没收回回执的任务数。
     pub(crate) fn in_flight(&self) -> usize {
         self.in_flight.len()
@@ -249,6 +269,10 @@ impl<J: PoolJob> ComputePool<J> {
     pub(crate) fn try_recv(&mut self) -> Option<(u64, J::Reply)> {
         let reply = self.replies.try_recv().ok()?;
         self.in_flight.remove(&reply.0);
+        #[cfg(feature = "pipeline-bench")]
+        {
+            self.received += 1;
+        }
         Some(reply)
     }
 
@@ -257,6 +281,10 @@ impl<J: PoolJob> ComputePool<J> {
         match self.replies.recv_timeout(timeout) {
             Ok(reply) => {
                 self.in_flight.remove(&reply.0);
+                #[cfg(feature = "pipeline-bench")]
+                {
+                    self.received += 1;
+                }
                 Some(reply)
             }
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
@@ -311,6 +339,8 @@ fn worker<J: PoolJob>(shared: &Shared<J>, replies: &Sender<(u64, J::Reply)>) {
             }
         };
         #[cfg(feature = "pipeline-bench")]
+        crate::pipeline_bench::jitter(id, 0);
+        #[cfg(feature = "pipeline-bench")]
         let started = std::time::Instant::now();
         let reply = if cancelled {
             job.cancelled()
@@ -332,6 +362,10 @@ fn worker<J: PoolJob>(shared: &Shared<J>, replies: &Sender<(u64, J::Reply)>) {
         shared
             .job_ns
             .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        #[cfg(feature = "pipeline-bench")]
+        crate::pipeline_bench::jitter(id, 1);
+        #[cfg(feature = "pipeline-bench")]
+        shared.lock().bench.reply_sent();
         // 接收端没了说明池子正在 drop，回执没人要了。
         let _ = replies.send((id, reply));
         // 回执到了就唤醒 Director 线程；没装句柄时 `get()` 为空，什么都不做。

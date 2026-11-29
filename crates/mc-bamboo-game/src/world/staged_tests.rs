@@ -48,6 +48,9 @@ const COMPUTE_STALL_TIMEOUT: Duration = Duration::from_secs(180);
 /// Final watchdog for each wait phase: a nonempty backlog does not prove progress.
 const PIPELINE_WATCHDOG: Duration = Duration::from_secs(900);
 
+#[path = "staged_resume_tests.rs"]
+mod resume;
+
 /// 池子里有在途任务时阻塞等至少一条回执，避免主线程和岛线程空转抢占计算线程。
 ///
 /// While compute jobs are in flight, block until at least one pool reply
@@ -239,7 +242,12 @@ fn load_full_batch(world: &mut World, threads: usize, positions: &[ChunkPos]) {
     // 在 FULL 档取生成期的逐格基准；升入 BLOCK_TICKING 会消费完工表。
     // Compare the assembled FULL output before promotion consumes its generation marks.
     world.load_chunks_unpaced(positions, FULL_CHUNK_LEVEL);
+    wait_full_batch(world, threads, positions);
+}
 
+/// 等一批已经要求加载的区块全部交付、计算池排空。
+/// Wait until a batch of requested chunks is delivered and the pool is idle.
+fn wait_full_batch(world: &mut World, threads: usize, positions: &[ChunkPos]) {
     let mut last_progress = Instant::now();
     let deadline = last_progress + PIPELINE_WATCHDOG;
     let context = format!("normal-world generation (threads={threads})");

@@ -248,11 +248,11 @@ pub(crate) struct DirectorHost {
     /// copy-on-writes a new `Arc` via `Arc::make_mut` (design 5.3.1). Only the
     /// world thread mutates; the compute pool gets read-only `Arc` clones.
     partials: BTreeMap<ChunkPos, Arc<GeneratedChunk>>,
-    /// 每个区块累计的地物写，按世界线程收到结果的顺序（`TaskId` 升序）追加；
-    /// 每条都带来源中心下标，完工组装时按固定先后合，与追加顺序无关。
-    /// Per-chunk feature writes, appended in the order the world thread receives
-    /// results (ascending `TaskId`); each carries its source center index and
-    /// assembly merges in a fixed order, independent of append order.
+    /// 每个区块最近一次 `features` 交回的地物写（九个来源各一组）；每组都带来源
+    /// 中心下标，完工组装时按固定先后合。
+    /// Per-chunk feature writes from the chunk's latest `features` result (one
+    /// group per source center); each carries its source center index and
+    /// assembly merges in a fixed order.
     feature_deltas: BTreeMap<ChunkPos, Vec<FeatureWrites>>,
     /// `light` 阶段算出的生成期光照，按区块存；完工组装时装进交付盒子并清掉。
     /// Generation-time light from the `light` stage, per chunk; installed into
@@ -306,6 +306,12 @@ pub(crate) struct DirectorHost {
     /// 测试用：交给池子的 (解析, 生成, 序列化) 任务数。
     #[cfg(test)]
     pub(crate) pooled_kinds: [usize; 3],
+    /// 测试用的改坏开关：把读盘恢复的半成品快照照旧交给邻居的 `light`，
+    /// 用来确认到达先后的对照测试抓得住这个问题。
+    /// Test-only break switch: hand disk-restored half-built snapshots to a
+    /// neighbor's `light` again, to confirm the arrival-order test catches it.
+    #[cfg(test)]
+    pub(crate) light_reads_disk_neighbors: bool,
     /// 每个区块最新一次写的 seq。收到 `Written` 回执时据此丢掉写盘途中缓冲。
     pending_writes: HashMap<ChunkPos, SaveSeq>,
     /// D6：还没提交给 IO 线程的快照，每刻匀速出队。
@@ -470,6 +476,8 @@ impl DirectorHost {
             cancelled_compute: HashSet::new(),
             #[cfg(test)]
             pooled_kinds: [0; 3],
+            #[cfg(test)]
+            light_reads_disk_neighbors: false,
             pending_writes: HashMap::new(),
             save_queue: VecDeque::new(),
             #[cfg(test)]
@@ -777,6 +785,18 @@ impl DirectorHost {
             .as_ref()
             .expect("benchmark requires a pool")
             .bench_stats()
+    }
+
+    /// 基准专用：Director 的派单计数，和有回执还没被收走时的空队列等活。
+    /// Benchmark-only: the Director's dispatch counters and the empty-queue wait
+    /// while a reply is not collected yet.
+    #[cfg(feature = "pipeline-bench")]
+    pub(crate) fn pipeline_bench_drive_stats(
+        &self,
+    ) -> (mc_bamboo_world::director::DriveStats, Duration) {
+        self.assert_real_host();
+        let pool = self.pool.as_ref().expect("benchmark requires a pool");
+        (self.director.drive_stats(), pool.bench_unprocessed_wait())
     }
 
     /// 宿主手里还没交给池子的待办数。
@@ -2787,7 +2807,7 @@ impl DirectorHost {
                 let center_snapshot = self.partials.get(&pos).cloned();
                 let snapshots: Vec<(ChunkPos, Option<Arc<GeneratedChunk>>)> = neighbors
                     .iter()
-                    .map(|(npos, _)| (*npos, self.partials.get(npos).cloned()))
+                    .map(|(npos, _)| (*npos, self.neighbor_snapshot(*npos)))
                     .collect();
                 if self.pool.is_some() {
                     let generator = Arc::clone(&self.generator);
@@ -3043,6 +3063,8 @@ impl DirectorHost {
             while let Some(reply) = pool.try_recv() {
                 replies.push(reply);
             }
+            #[cfg(feature = "pipeline-bench")]
+            pool.bench_replies_collected();
         }
         replies.sort_by_key(|(id, _)| *id);
         // `pump` 从末尾弹事件：倒着放，编号小的先处理。
@@ -3051,6 +3073,41 @@ impl DirectorHost {
             .rev()
             .map(|(id, reply)| self.compute_event(id, reply))
             .collect()
+    }
+
+    /// 交给邻居任务的只读快照：只给本局 `terrain` 阶段交回的 CARVERS 快照。
+    ///
+    /// 读盘（或停放表）恢复的半成品快照是盘上的方块，而且只在「解码完成」到「组装」
+    /// 之间存在。把它交给邻居的 `light`，邻居的光照就取决于两个区块谁先走到哪一步：
+    /// 赶上了读到盘上的方块，没赶上读到现算的 CARVERS。所以这种快照不给邻居，计算
+    /// 线程现算同一格的 CARVERS，和这个位置已经完工、或者根本没被要求加载时读到的
+    /// 一样，邻居的光照只由种子和坐标决定。区块自己的阶段仍然用它自己的盘上快照。
+    ///
+    /// The read-only snapshot handed to a neighbor's task: only a CARVERS snapshot
+    /// returned by this run's `terrain` stage.
+    ///
+    /// A half-built snapshot restored from disk (or from the parking table) holds
+    /// the on-disk blocks and exists only between "decoded" and "assembled".
+    /// Handing it to a neighbor's `light` makes that neighbor's light depend on
+    /// which chunk reached which step first: on-disk blocks when it is in time,
+    /// regenerated CARVERS when it is not. Such a snapshot is therefore withheld
+    /// and the compute thread regenerates that cell's CARVERS, exactly what it
+    /// reads when this position is already finished or was never requested, so
+    /// the neighbor's light depends on seed and position only. A chunk's own
+    /// stages still use its own on-disk snapshot.
+    fn neighbor_snapshot(&self, pos: ChunkPos) -> Option<Arc<GeneratedChunk>> {
+        #[cfg(test)]
+        if self.light_reads_disk_neighbors {
+            return self.partials.get(&pos).cloned();
+        }
+        // `restore_decoded_stage` 给每个读回的非 full 区块记一条，组装或遗忘时和
+        // 快照一起清掉。
+        // `restore_decoded_stage` records every decoded non-full chunk here; the
+        // entry is cleared together with the snapshot at assembly or when forgotten.
+        if self.disk_saved_after_features.contains_key(&pos) {
+            return None;
+        }
+        self.partials.get(&pos).cloned()
     }
 
     /// `collect_compute` 的小批版本：最多收 `limit` 条，仍按 `TaskId` 排序，
@@ -3069,6 +3126,8 @@ impl DirectorHost {
                 let Some(reply) = pool.try_recv() else { break };
                 replies.push(reply);
             }
+            #[cfg(feature = "pipeline-bench")]
+            pool.bench_replies_collected();
         }
         replies.sort_by_key(|(id, _)| *id);
         if replies.len() > limit {
@@ -3173,25 +3232,31 @@ impl DirectorHost {
     }
 
     /// 合并一次生成结果：`terrain` 的 CARVERS 快照进缓存（不可变 `Arc`，不改
-    /// 已有的那份）；地物写按 `TaskId` 顺序追加到目标区块的增量表。
-    /// `compute_event` 已按 `TaskId` 升序、内联路径也在同一世界线程调用，所以
-    /// 追加顺序确定；完工时 `assemble_feature_column` 按来源的固定先后合，结果与
-    /// 追加顺序无关。
+    /// 已有的那份）；`features` 交回的地物写换掉这个区块原来的那份。
+    ///
+    /// 一次 `features` 交回的就是本区块完工需要的全部写（九个来源各一组），所以是
+    /// 换掉而不是追加：区块在地物之后被取消、票又在 Director 忘掉它之前回来时，
+    /// `features` 会再跑一遍，追加的话每个来源就有两组，`PostProcessing` 标记和
+    /// 结构实体（远古守卫者、村民）都会翻倍。完工时 `assemble_feature_column` 按来源
+    /// 的固定先后合。
     ///
     /// Merge one generation result: cache the `terrain` CARVERS snapshot as an
-    /// immutable `Arc` (never mutate an existing snapshot) and append feature
-    /// writes to each target chunk's list in `TaskId` order. `compute_event`
-    /// calls this in ascending `TaskId` order; `assemble_feature_column` merges
-    /// by fixed source order at completion, so the result is order-independent.
+    /// immutable `Arc` (never mutate an existing snapshot) and replace the
+    /// chunk's feature writes with the ones `features` returned.
+    ///
+    /// One `features` result is the complete write set the chunk needs at
+    /// assembly (one group per source center), so it replaces instead of
+    /// appending: when a chunk is cancelled after features and its ticket returns
+    /// before the Director forgets it, `features` runs again, and appending would
+    /// leave two groups per source, doubling `PostProcessing` marks and structure
+    /// entities (elder guardians, villagers). `assemble_feature_column` merges by
+    /// fixed source order at completion.
     fn merge_generated(&mut self, pos: ChunkPos, output: &GenerateOutput) {
         if let Some(terrain) = &output.terrain {
             self.partials.insert(pos, Arc::clone(terrain));
         }
         for (target, deltas) in &output.deltas {
-            self.feature_deltas
-                .entry(*target)
-                .or_default()
-                .extend_from_slice(deltas);
+            self.feature_deltas.insert(*target, deltas.clone());
         }
         if let Some(light) = &output.light {
             self.generated_light.insert(pos, light.clone());
@@ -5662,7 +5727,8 @@ mod tests {
     /// the check is named by this test.
     #[test]
     fn every_host_entry_point_checks_the_placeholder() {
-        const TEST_ONLY_FIELDS: [&str; 2] = ["pooled_kinds", "save_queue"];
+        const TEST_ONLY_FIELDS: [&str; 3] =
+            ["pooled_kinds", "save_queue", "light_reads_disk_neighbors"];
         let lines: Vec<&str> = include_str!("director_host.rs").lines().collect();
         let struct_at = lines
             .iter()
