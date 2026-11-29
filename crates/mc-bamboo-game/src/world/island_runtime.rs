@@ -384,6 +384,34 @@ impl World {
         true
     }
 
+    /// 分区器把玩家脚下的区块 `chunk` 算到岛 `to` 名下，区块却还加载在另一个岛上：一条
+    /// 拆分定下了、照做推迟着。这时不能先把人搬过去，要等拆分照做时和区块一起走
+    /// （`split_parts` 按视野中心分人）：先搬的话他跟踪的区块都还在原来的岛上，那里的
+    /// 方块更新只发给那个岛的玩家，他永久漏包。没有排着的拆合时恒为假，不多花一次查找。
+    ///
+    /// The partitioner counts the chunk under the player, `chunk`, under island
+    /// `to` while it is still loaded on another island: a split is decided and
+    /// its replay postponed. The player must not be moved ahead of it but go
+    /// with the chunks when the split is applied (`split_parts` assigns players
+    /// by view centre): moved first, every chunk they track would still be on
+    /// the old island, whose block updates reach only that island's players,
+    /// and they would miss them for good. Always false with no structural
+    /// change queued, at the cost of no lookup.
+    fn waits_for_split(&self, to: RegionId, chunk: ChunkPos) -> bool {
+        // 改坏确认：`split_by_position` 连这条也去掉，模拟修之前的整套口径（提前搬人）。
+        // Break-it check: `split_by_position` drops this rule too, modelling the
+        // whole pre-fix behaviour (moving players early).
+        #[cfg(test)]
+        if self.master.split_by_position {
+            return false;
+        }
+        self.master.host.has_topology()
+            && self
+                .islands
+                .island_of_chunk(chunk)
+                .is_some_and(|holder| holder != to)
+    }
+
     /// 站到别的岛的区块上的玩家：原来的岛把他清干净了（或者等太久了）就搬过去。返回
     /// 搬了几个。
     ///
@@ -402,6 +430,15 @@ impl World {
                 continue;
             };
             if to == from {
+                self.master.transit.remove(&id);
+                continue;
+            }
+            if self.waits_for_split(to, chunk) {
+                // 留在原来的岛上照常收它的方块更新，不算跨岛途中（不变量照常查他，推迟
+                // 多久都不会被强行清走）。
+                // Stay on the old island and keep its block updates; not in
+                // transit (the invariants keep checking them, and no
+                // postponement ends in a forced clear).
                 self.master.transit.remove(&id);
                 continue;
             }

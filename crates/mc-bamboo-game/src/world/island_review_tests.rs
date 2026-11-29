@@ -13,7 +13,10 @@ use super::{
     island_split_tests::with_stack,
     tests::Harness,
 };
-use crate::island_partition::{SectionPos, TopologyOp};
+use crate::{
+    inbound::PlayerId,
+    island_partition::{SectionPos, TopologyOp},
+};
 
 /// 世界线程复查名单时拒绝的进服：断开原因发完以后，家岛的出站链路表里不留这名玩家的
 /// 链路。以前这条关掉的链路一直留在表里（他不是岛上的玩家，`Leave` 到了也没人删），每被
@@ -385,19 +388,17 @@ fn a_postponed_split_does_not_hold_up_unrelated_islands() {
 }
 
 /// 两组玩家并成一个岛以后，分区器又把它拆开，可是照做要推迟：一组的玩家骑上了停在另一组
-/// 区块上的船，骑乘树跨着切口（`split_ready`）。拆分已经排进队列、还没照做。`watched`
-/// 时另一组的玩家身边站一头牛：他们看着实体，不能单独跨岛。返回场景和骑手那一组的岛编号。
+/// 区块上的船，骑乘树跨着切口（`split_ready`）。拆分已经排进队列、还没照做。返回场景、
+/// 骑手那一组的岛编号、骑手和船那一组的组号。
 ///
 /// Two groups merged into one island, then split again by the partitioner,
 /// with the replay postponed: a player of one group boarded a boat on the
 /// other group's chunk, so the riding tree straddles the cut (`split_ready`).
-/// The split is queued, not applied. With `watched`, a cow stands next to
-/// the other group's players so they watch an entity and are not clear to
-/// cross on their own. Returns the scene and the id of the rider's island.
+/// The split is queued, not applied. Returns the scene, the id of the
+/// rider's island, the rider and the boat's group.
 fn queue_a_postponed_partitioner_split(
     server: Harness,
-    watched: bool,
-) -> (super::island_split_tests::Scene, u32) {
+) -> (super::island_split_tests::Scene, u32, PlayerId, usize) {
     use super::{
         island_crossing_tests::first_of,
         island_split_tests::{at, region_of_player, set_up},
@@ -414,20 +415,6 @@ fn queue_a_postponed_partitioner_split(
             .expect("每个岛有一组")
     };
     let (rider_group, vehicle_group) = (group_of(ids[0]), group_of(ids[1]));
-    if watched {
-        let spot = at(scene.centers[vehicle_group], 10, -60, 10);
-        let region = super::island_split_tests::region_at(world, scene.centers[vehicle_group]);
-        region.entities.spawn(mc_bamboo_blocks::entity::Entity::cow(
-            mc_bamboo_core::Vec3::new(
-                f64::from(spot.x) + 0.5,
-                f64::from(spot.y),
-                f64::from(spot.z) + 0.5,
-            ),
-        ));
-        for _ in 0..2 {
-            scene.server.tick();
-        }
-    }
     let world = &mut scene.server.world;
     let partition = world.master.host.partition_mut().expect("多岛");
     assert!(partition.force_merge(ids[0], ids[1]));
@@ -457,64 +444,64 @@ fn queue_a_postponed_partitioner_split(
     let partition = world.master.host.partition_mut().expect("多岛");
     assert!(!partition.force_split(ids[0]).is_empty(), "分区器拆开了");
     world.master.host.take_partition_ops();
-    (scene, ids[0])
+    (scene, ids[0], rider.id, vehicle_group)
 }
 
 /// 分区器定下的拆分推迟着的时候，要拆走那一组里的玩家不能先被单独搬到新编号的岛上：
 /// 那一组的区块还在原来的岛上，他跟踪着的区块就成了别的岛的区块，那里的方块更新只发给
-/// 原来那个岛的玩家，他永久漏包（`split_ready` 推迟拆分要防的正是这个）。现在
-/// `relocate_players` 只看分区器说他脚下归哪个岛，新编号的岛不在就建一个空岛把他搬过去。
-///
-/// 修法要队长定（见复查报告）：让 `relocate_players` 在脚下的区块还在别的岛上时等着，
-/// 这条测试就过，可是 `a_straddling_view_postpones_a_split_only_until_it_follows` 的正常路径
-/// 正是靠这次提前搬人才解开推迟（被搬走的人不再挡 `split_ready`），另外两条改坏确认也靠它
-/// 报出不变量失败。
+/// 原来那个岛的玩家，他永久漏包（`split_ready` 推迟拆分要防的正是这个）。他们留在原来的
+/// 岛上（跟踪的区块都在自己的岛上，方块更新照常收），拆分真正照做时才跟区块一起走。以前
+/// `relocate_players` 只看分区器说他脚下归哪个岛，新编号的岛不在就建一个空岛先把他搬过去。
 ///
 /// While a split the partitioner decided is postponed, a player of the group
 /// to be moved must not be carried to the new id's island on their own: that
 /// group's chunks are still on the old island, so the chunks they track
-/// belong to another island, block updates there reach only the old island's
-/// players, and they miss them for good (exactly what `split_ready`'s
-/// postponement guards against). Today `relocate_players` looks only at the
-/// partitioner's island under their feet and builds an empty island for the
-/// new id to move them into.
-///
-/// The fix is for the lead to decide (see the review report): making
-/// `relocate_players` wait while the chunk underfoot is still on another
-/// island passes this test, but the normal path of
-/// `a_straddling_view_postpones_a_split_only_until_it_follows` relies on this
-/// early move to resolve the postponement (the moved player no longer blocks
-/// `split_ready`), and two break-it checks rely on it to report the invariant
-/// failure.
+/// would belong to another island, block updates there reach only the old
+/// island's players, and they would miss them for good (exactly what
+/// `split_ready`'s postponement guards against). They stay on the old island
+/// (every tracked chunk on their own island, block updates as usual) and go
+/// with the chunks only when the split is really applied. `relocate_players`
+/// used to look only at the partitioner's island under their feet and build
+/// an empty island for the new id to move them into first.
 #[test]
-#[ignore = "known bug, see the review report: players are moved ahead of a postponed split"]
 fn a_postponed_split_does_not_move_its_players_ahead_of_their_chunks() {
     with_stack(|| {
-        let (mut scene, home) =
-            queue_a_postponed_partitioner_split(Harness::new_islands(2, 1), false);
+        let (mut scene, home, rider, moving_group) =
+            queue_a_postponed_partitioner_split(Harness::new_islands(2, 1));
         let world = &mut scene.server.world;
         world.settle_islands();
         assert!(world.master.host.has_topology(), "拆分推迟了，还排着");
         world.assert_island_invariants();
-        for (_, client) in &scene.clients {
-            let island = scene
-                .server
-                .world
-                .islands
-                .island_of_player(client.id)
-                .expect("在岛上");
-            let region = &scene
-                .server
-                .world
-                .islands
-                .get(island)
-                .expect("在表里")
-                .region;
-            let at = region.players[&client.id].chunk_pos();
-            assert!(
-                region.chunks.is_loaded(at) || island != home,
-                "玩家 {:?} 在岛 {island} 上，脚下的区块 {at:?} 却不在这个岛上",
-                client.id
+        let movers: Vec<PlayerId> = scene
+            .clients
+            .iter()
+            .filter(|(group, _)| *group == moving_group)
+            .map(|(_, client)| client.id)
+            .collect();
+        for &id in &movers {
+            assert_eq!(
+                scene.server.world.islands.island_of_player(id),
+                Some(home),
+                "推迟期间 {id:?} 留在原来的岛上"
+            );
+        }
+        // 骑手下船（原地，不挪位置）：骑乘树不再跨切口，下一次照做就拆，人跟着区块走。
+        // The rider gets off where they are: the tree no longer straddles the
+        // cut, the next replay splits, and the players go with the chunks.
+        let world = &mut scene.server.world;
+        let region = super::island_split_tests::region_of_player(world, rider);
+        crate::riding::remove_vehicle(region, rider);
+        world.settle_islands();
+        assert!(!world.master.host.has_topology(), "拆分照做了");
+        world.assert_island_invariants();
+        for &id in &movers {
+            let island = world.islands.island_of_player(id).expect("在岛上");
+            assert_ne!(island, home, "{id:?} 跟着拆分走了");
+            let at = world.islands.get(island).expect("在表里").region.players[&id].chunk_pos();
+            assert_eq!(
+                world.islands.island_of_chunk(at),
+                Some(island),
+                "{id:?} 和脚下的区块在同一个岛上"
             );
         }
     });
@@ -544,10 +531,8 @@ fn shutdown_with_a_postponed_partitioner_split_saves_the_side_to_be_moved() {
         let _ = std::fs::remove_dir_all(&root);
         let centers;
         {
-            let (mut scene, _) = queue_a_postponed_partitioner_split(
-                Harness::new_islands_with_save(2, &root, 1),
-                true,
-            );
+            let (mut scene, ..) =
+                queue_a_postponed_partitioner_split(Harness::new_islands_with_save(2, &root, 1));
             centers = scene.centers.clone();
             let world = &mut scene.server.world;
             world.settle_islands();
