@@ -1,10 +1,11 @@
 //! 刷怪蛋的 `useOn`：`EntityType.spawn` 走 [`crate::entity::mob::spawn`]。
 
 use crate::{
-    behaviour::machines::spawner::SpawnerBlockEntity,
+    behaviour::{machines::spawner::SpawnerBlockEntity, trial_spawner::TrialSpawnerBlockEntity},
     context::UseContext,
     entity::mob::{MobType, spawn},
     interact::InteractionResult,
+    state::{TRIAL_SPAWNER_STATE, TrialSpawnerState},
     world::World,
 };
 
@@ -38,6 +39,26 @@ pub(super) fn use_egg(world: &mut World, ctx: &UseContext, kind: MobType) -> Int
             spawner.set_entity_id(kind, world);
         });
         // `SpawnEggItem.useOn` 的 `itemStack.shrink(1)`：生存模式减一个。
+        world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
+        return InteractionResult::Success;
+    }
+    // 试炼刷怪笼的方块实体也是 `Spawner`：`TrialSpawnerBlockEntity.setEntityId` 走
+    // `overrideEntityToSpawn`，清掉这一轮、只刷这种生物，再 `setState(INACTIVE)`
+    // （`setBlockAndUpdate`）。这种方块在世界里总带着方块实体，没登记实体时照样换状态。
+    //
+    // A trial spawner's block entity is a `Spawner` too: `TrialSpawnerBlockEntity.setEntityId`
+    // runs `overrideEntityToSpawn`, resets the round, spawns only this mob, then
+    // `setState(INACTIVE)` (`setBlockAndUpdate`). The block always carries its block entity in
+    // a real world; without a registered one the state still changes.
+    if state.is(mc_bamboo_data::blocks::TRIAL_SPAWNER) {
+        if !world.block_game_rules().spawner_blocks_work {
+            return InteractionResult::Fail;
+        }
+        let _ = world.with_block_entity::<TrialSpawnerBlockEntity, _>(clicked, |spawner, _| {
+            spawner.override_entity_to_spawn(kind.name());
+        });
+        let inactive = state.with(TRIAL_SPAWNER_STATE, TrialSpawnerState::Inactive);
+        world.set_block_and_update(clicked, inactive);
         world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
         return InteractionResult::Success;
     }
