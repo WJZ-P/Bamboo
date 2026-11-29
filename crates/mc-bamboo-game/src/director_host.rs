@@ -2138,9 +2138,33 @@ impl DirectorHost {
             island.region.chunks.finish_light_updates();
         }
         self.shutdown_with(&mut IslandAccess::All(&mut *islands));
+        self.report_unreclaimed(islands);
         for island in islands.parked_mut() {
             island.mailbox.clear();
         }
+    }
+
+    /// 关服收尾时停放着的岛上还加载着的区块：它们没被收回，也就没存下来，在日志里列出。
+    /// 正常关服时这里是空的；不能让这种区块悄悄丢掉。
+    ///
+    /// Chunks still loaded on parked islands when shutdown has finished: they
+    /// were never reclaimed and so never saved, and are listed in the log.
+    /// Empty on a normal shutdown; such chunks must not vanish silently.
+    fn report_unreclaimed(&self, islands: &crate::island::Islands) {
+        let mut left: Vec<ChunkPos> = islands
+            .parked()
+            .flat_map(|island| island.region.chunks.loaded_positions())
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        left.sort_unstable();
+        tracing::error!(
+            count = left.len(),
+            ?left,
+            "these chunks were still loaded when shutdown finished; changes after their last \
+             save are lost"
+        );
     }
 
     /// 关服时岛卡在 tick 线程上回不来（岛的实施计划第 6 节第 7 步）：照常推完关服事件，
@@ -2925,8 +2949,21 @@ impl DirectorHost {
     fn cancel_compute(&mut self, id: TaskId) {
         if let Some(job) = self.compute_backlog.remove(&id) {
             self.early_replies.push((id, job.cancelled()));
-        } else if let Some(pool) = &mut self.pool {
-            pool.cancel(id);
+        } else if self.early_replies.iter().any(|(early, _)| *early == id) {
+            // 回执已经从池子里收出来、暂存着（测试和基准等回执的路径）：池子不记得它了，
+            // 照样记下，`compute_event` 处理这条回执时清掉。
+            // The reply was already taken from the pool and is buffered (the
+            // wait used by tests and benchmarks): the pool has forgotten it, so
+            // remember it here; `compute_event` clears the entry with the reply.
+            self.cancelled_compute.insert(id);
+        } else if let Some(pool) = &mut self.pool
+            && pool.cancel(id)
+        {
+            // 只记池子手里真有的任务：它的回执到了才清这一条。池子没见过的编号（异步
+            // 读盘在 IO 线程上）不会有回执，记了就永远留着。
+            // Only tasks the pool really has are remembered: the entry is cleared
+            // by the pool's reply. An id the pool never saw (an async disk read
+            // on the IO thread) gets no reply and would stay forever.
             self.cancelled_compute.insert(id);
         }
     }
@@ -3671,6 +3708,7 @@ impl DirectorHost {
                 // Ascending id, every island takes (its mailbox may hold boxes
                 // left by the budget); letters to a missing island create an
                 // empty one first. Islands in a pending change wait.
+                self.repost_shutdown_reclaims(islands);
                 let order = self.mail_order();
                 let mut report = std::mem::take(&mut self.mail_report);
                 let mut ids: BTreeSet<RegionId> = islands.ids().into_iter().collect();
@@ -3684,7 +3722,12 @@ impl DirectorHost {
                     // 不在主控手里的岛（混合驱动下关服时没回来的）收不了信，信留在邮筒里。
                     // An island that is away (not back at a hybrid shutdown)
                     // cannot take mail; its letters stay posted.
-                    if self.held_islands.contains(&id) || !islands.can_ensure(id) {
+                    // 关服时不再扣信：还排着的拆合不会照做了，收回信已经改投给真拿着盒子的岛。
+                    // No mail is held at shutdown: the queued changes will never be
+                    // replayed, and the reclaims were reposted to the islands that
+                    // really hold the boxes.
+                    let held = !self.shutting_down && self.held_islands.contains(&id);
+                    if held || !islands.can_ensure(id) {
                         continue;
                     }
                     let origin = self.island_origin(id, ChunkPos::new(0, 0));
@@ -3695,6 +3738,66 @@ impl DirectorHost {
                 }
                 self.mail_report = report;
             }
+        }
+    }
+
+    /// 关服时还有没照做的拆合（拆分一直推迟，或者排在它后面）：分区器已经按拆合以后的
+    /// 归属给区块编了岛，收回信就投给了那个编号，盒子却还在原来的岛上。这里把每个收回
+    /// 位置改投给真拿着盒子的岛：已加载它的、信箱里有它的，或者邮筒里它的交付信所在的
+    /// 那个岛。没有排着的拆合时什么都不做。
+    ///
+    /// At shutdown with structural changes still queued (a split that keeps
+    /// being postponed, or anything behind it): the partitioner already names
+    /// each chunk's island as of after the change, so the reclaims went to
+    /// that id while the boxes are still on the old island. Repost every
+    /// reclaimed position to the island that really holds its box: the one
+    /// that has it loaded or in its mailbox, or the one whose postbox still
+    /// has its delivery. A no-op with nothing queued.
+    fn repost_shutdown_reclaims(&mut self, islands: &crate::island::Islands) {
+        if !self.shutting_down || self.topology.is_empty() {
+            return;
+        }
+        let mut posted_boxes: HashMap<ChunkPos, RegionId> = HashMap::new();
+        for (&id, letters) in &self.posts {
+            for letter in letters {
+                if let Posted::Deliver { pos, .. } = letter {
+                    posted_boxes.insert(*pos, id);
+                }
+            }
+        }
+        let holder = |pos: ChunkPos| {
+            posted_boxes.get(&pos).copied().or_else(|| {
+                islands
+                    .parked()
+                    .find(|island| island.region.chunks.is_loaded(pos) || island.mailbox.holds(pos))
+                    .map(|island| island.id)
+            })
+        };
+        let mut moved: BTreeMap<RegionId, Vec<(ChunkPos, u64)>> = BTreeMap::new();
+        for (&id, letters) in &mut self.posts {
+            for letter in letters.iter_mut() {
+                let Posted::Reclaim(positions) = letter else {
+                    continue;
+                };
+                positions.retain(|&(pos, generation)| match holder(pos) {
+                    Some(real) if real != id => {
+                        moved.entry(real).or_default().push((pos, generation));
+                        false
+                    }
+                    _ => true,
+                });
+            }
+            letters.retain(
+                |letter| !matches!(letter, Posted::Reclaim(positions) if positions.is_empty()),
+            );
+        }
+        // 接在后面：同一个位置的交付信（如果还在邮筒里）一定排在它前面。
+        // Appended: a delivery for the same position, if still posted, stays ahead.
+        for (id, positions) in moved {
+            self.posts
+                .entry(id)
+                .or_default()
+                .push(Posted::Reclaim(positions));
         }
     }
 
@@ -4615,6 +4718,174 @@ mod tests {
             finished.parts().block_entities.entities().len(),
             1,
             "a cancelled Generate's parked box must not lose its block entity"
+        );
+    }
+    /// 关服时还排着一条没照做的拆分：分区器已经把要拆走的区块算到新编号名下，收回信投给了
+    /// 新编号，盒子却还在原来的岛上。关服把这些收回位置改投给真拿着盒子的岛；别的位置
+    /// 不动。平时（不在关服）不改投。
+    ///
+    /// Shutdown with a split still queued: the partitioner already counts the
+    /// chunks to be moved under the new id, so their reclaims were posted to
+    /// it while the boxes are still on the old island. Shutdown reposts those
+    /// positions to the island that really holds the box and leaves the rest;
+    /// outside shutdown nothing is reposted.
+    #[test]
+    fn shutdown_reposts_reclaims_to_the_island_that_holds_the_box() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        let held = ChunkPos::new(1, 1);
+        let elsewhere = ChunkPos::new(40, 40);
+        // 已加载模式的 `Region`（正式世界用的那种）：没交付的位置读成没加载。
+        // A loaded-mode `Region` (what a real world uses): positions not
+        // delivered read as not loaded.
+        let region = Region::with_keys(2, 20, false, false, crate::secure_chat::empty_keys());
+        let mut home = Island::new(HOME_REGION, region, MailBudget::default());
+        home.mailbox.queue_delivery(
+            held,
+            7,
+            Desired::new(33, 33),
+            Box::new(RegionColumn::from_template()),
+        );
+        let islands = crate::island::Islands::new(Box::new(home));
+        host.posts
+            .insert(91, vec![Posted::Reclaim(vec![(held, 7), (elsewhere, 3)])]);
+        host.queue_topology_for_test(vec![TopologyOp::Split {
+            from: HOME_REGION,
+            to: 91,
+            sections: BTreeSet::from([SectionPos::of(held)]),
+        }]);
+
+        host.repost_shutdown_reclaims(&islands);
+        assert!(host.posted_reclaims(HOME_REGION).is_empty(), "平时不改投");
+
+        host.shutting_down = true;
+        host.repost_shutdown_reclaims(&islands);
+        assert_eq!(host.posted_reclaims(HOME_REGION), vec![held]);
+        assert_eq!(host.posted_reclaims(91), vec![elsewhere]);
+    }
+
+    /// Director 取消的任务不一定在计算池里：异步读盘在 IO 线程上，池子从没见过它的编号。
+    /// 这种取消不能在「已经交给池子、又被取消」的名单里留下条目：池子不会为它回执，条目
+    /// 永远没人清，玩家每次掉头（取消一批读盘）名单就长一截。
+    ///
+    /// A task the Director cancels is not always in the compute pool: an
+    /// async disk read lives on the IO thread and the pool never saw its id.
+    /// Such a cancel must leave nothing in the "handed to the pool, then
+    /// cancelled" set: the pool never replies for it, so the entry would never
+    /// be cleared and the set would grow with every batch of cancelled reads.
+    #[test]
+    fn cancelling_a_task_the_pool_never_had_leaves_no_bookkeeping() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        host.set_compute_threads(1);
+        assert!(host.pool.is_some(), "计算池起来了");
+        for id in 1..=100 {
+            host.cancel_compute(id);
+        }
+        assert!(
+            host.cancelled_compute.is_empty(),
+            "池子没见过的任务被取消以后留下了 {} 条记账",
+            host.cancelled_compute.len()
+        );
+    }
+
+    /// Director 线程的小批收回执（`collect_compute_capped`）把超出这一批的回执留在
+    /// `early_replies` 里，下一批再交。留着的那条在这期间被取消，同样要按「已取消」交给
+    /// Director：这条路径在正式运行里每刻都走（缺省 `director_mode = thread`）。
+    ///
+    /// The Director thread's small-batch collection (`collect_compute_capped`)
+    /// leaves the replies beyond one batch in `early_replies` for the next.
+    /// One of them cancelled meanwhile must also reach the Director as
+    /// cancelled: production takes this path every tick (the default
+    /// `director_mode = thread`).
+    #[test]
+    fn cancelling_a_reply_left_over_by_a_capped_batch_still_counts() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        host.set_compute_threads(1);
+        for id in [5, 6] {
+            host.queue_compute(
+                id,
+                ChunkPos::new(id as i32, 0),
+                1,
+                ChunkWork::Decode {
+                    bytes: vec![1, 2, 3],
+                },
+            );
+        }
+        host.submit_compute();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while host.early_replies.len() < 2 && Instant::now() < deadline {
+            let pool = host.pool.as_mut().expect("计算池起来了");
+            if let Some(reply) = pool.recv_timeout(Duration::from_millis(50)) {
+                host.early_replies.push(reply);
+            }
+        }
+        assert_eq!(host.early_replies.len(), 2, "两条回执都到了");
+        let first = host.collect_compute_capped(1);
+        assert_eq!(first.len(), 1, "这一批只交一条");
+        host.cancel_compute(6);
+        let rest = host.collect_compute_capped(1);
+        assert!(
+            matches!(
+                rest.as_slice(),
+                [Event::TaskDone {
+                    id: 6,
+                    result: TaskResult::Cancelled,
+                    ..
+                }]
+            ),
+            "留到下一批的回执被取消以后要按已取消交给 Director"
+        );
+    }
+
+    /// 回执已经从池子里收出来、暂存在 `early_replies` 里还没交给 Director（测试和基准等回执
+    /// 的路径）时，Director 取消了这个任务：它仍然要按「已取消」处理。池子这时已经不记得这个
+    /// 编号，只问池子的话这次取消就漏了，取消前已经跑完的解析 / 生成被当成正常结果交出去
+    /// （生成的半成品照样合并进来，再没人清）。
+    ///
+    /// A task whose reply was already taken from the pool and is buffered in
+    /// `early_replies`, not yet handed to the Director (the wait used by tests
+    /// and benchmarks), is cancelled by the Director: it must still be handled
+    /// as cancelled. The pool no longer knows the id at that point, so asking
+    /// only the pool would miss the cancel and hand a decode or generation that
+    /// finished before it over as a normal result (a generated partial would
+    /// be merged and never cleared).
+    #[test]
+    fn cancelling_a_task_whose_reply_is_buffered_still_counts() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        host.set_compute_threads(1);
+        let pos = ChunkPos::new(3, 4);
+        host.queue_compute(
+            5,
+            pos,
+            1,
+            ChunkWork::Decode {
+                bytes: vec![1, 2, 3],
+            },
+        );
+        host.submit_compute();
+        assert!(
+            host.wait_for_compute_reply(Duration::from_secs(60)),
+            "回执到了"
+        );
+        host.cancel_compute(5);
+        let events = host.collect_compute(None);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::TaskDone {
+                    id: 5,
+                    result: TaskResult::Cancelled,
+                    ..
+                }]
+            ),
+            "暂存着的回执被取消以后要按已取消交给 Director：{:?}",
+            events
+                .iter()
+                .map(|event| match event {
+                    Event::TaskDone { result, .. } =>
+                        format!("{result:?}").chars().take(60).collect(),
+                    _ => String::from("other"),
+                })
+                .collect::<Vec<String>>()
         );
     }
 

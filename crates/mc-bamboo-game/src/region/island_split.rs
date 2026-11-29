@@ -384,27 +384,27 @@ impl Region {
             |pos| moving.contains(&pos),
             |pos| store.is_loaded(pos),
         );
-        // 玩家骑手和载具是不可分的一组：整棵骑乘树都在玩家这一边。分区器给
-        // `chunks` 时按玩家的视野中心分人，而载具可能刚好在切口另一侧；这里
-        // 断言两边一致，`island_runtime::split_ready` 会在不一致时推迟拆分。
-        // 只装一名玩家的跨岛小岛（`chunks` 为空）例外：调用方随后直接把整棵
-        // 树搬进这个小岛，不受区块切口影响。
-        if !chunks.is_empty() {
-            for (id, player) in &self.players {
-                let Some(vehicle) = player.riding.vehicle else {
-                    continue;
-                };
-                let root = crate::riding::root_vehicle(self, vehicle);
-                let Some(public) = self.entities.public_at(root) else {
-                    continue;
-                };
-                assert_eq!(
-                    chunks.contains(&public.chunk_position()),
-                    players.contains(id),
-                    "玩家 {id:?} 和他的载具 {root} 被拆到了两个岛"
-                );
-            }
-        }
+        // 玩家骑手和载具是不可分的一组：整棵骑乘树跟着骑手走。分区器拆岛时
+        // `island_runtime::split_ready` 在树跨着切口时推迟，到这里两边一致；借岛的
+        // 命令拆回去（`/tp` 一个有人骑着的载具到别的岛）和搬落到别处的实体时，载具
+        // 可能已经在切口另一侧：先把这些树的行取出来，实体拆完以后放到骑手那一边，
+        // 之后由 `relocate_players` 连人带树搬到脚下的岛。只装一名玩家的跨岛小岛
+        // （`chunks` 为空）不用：调用方随后直接把整棵树搬进这个小岛。
+        // A player rider and the vehicle are one group: the whole riding tree
+        // follows the rider. The partitioner's splits are postponed by
+        // `island_runtime::split_ready` while a tree straddles the cut, so the
+        // sides agree there; splitting a borrowed command back (`/tp` of a
+        // ridden vehicle to another island) or moving stray entities can find
+        // the vehicle across the cut already. Those trees' rows are taken out
+        // and put on the rider's side once the entities are split, and
+        // `relocate_players` later moves rider and tree to the island
+        // underfoot. A one-player carrier (empty `chunks`) needs none of this:
+        // the caller moves the whole tree into it right after.
+        let carried = if chunks.is_empty() {
+            Vec::new()
+        } else {
+            self.take_cut_riding_trees(chunks, players)
+        };
         for id in players {
             assert!(
                 self.players.contains_key(id),
@@ -508,6 +508,13 @@ impl Region {
         }
         if !moves(IslandPart::DepartedMobEvents) {
             self.entities.reclaim_departed_events(&mut entities);
+        }
+        for (row, to_new) in carried {
+            if to_new && moves(IslandPart::Entities) {
+                entities.insert_row_preserving(row);
+            } else {
+                self.entities.insert_row_preserving(row);
+            }
         }
         lap("Entities");
         let moved_entities: BTreeSet<i32> = entities.ids().into_iter().collect();
@@ -745,6 +752,41 @@ impl Region {
         region.entities.set_entity_seed_source(entity_seeds);
         region.profiler = profiler;
         Ok(region)
+    }
+
+    /// 骑乘树有区块落在切口另一侧（相对骑手要去的那一边）的那些树：取出整棵树的实体行，
+    /// 标上要放到哪一边（`true` 是拆出去的新岛）。按玩家编号的顺序走，结果确定；同一棵树
+    /// 有两名骑手时只取一次，跟第一名骑手走。
+    ///
+    /// The riding trees with a chunk across the cut from the side their
+    /// rider goes to: take every row of the tree out, tagged with the side it
+    /// belongs on (`true` for the new island). Walked in player order, so the
+    /// result is deterministic; a tree with two riders is taken once and
+    /// follows the first.
+    fn take_cut_riding_trees(
+        &mut self,
+        chunks: &BTreeSet<ChunkPos>,
+        players: &BTreeSet<PlayerId>,
+    ) -> Vec<(mc_bamboo_blocks::entity::EntityRow, bool)> {
+        let cut: Vec<(PlayerId, bool)> = self
+            .players
+            .keys()
+            .map(|&id| (id, players.contains(&id)))
+            .filter(|&(id, to_new)| {
+                crate::riding::riding_tree_chunks(self, id)
+                    .iter()
+                    .any(|pos| chunks.contains(pos) != to_new)
+            })
+            .collect();
+        let mut rows = Vec::new();
+        for (id, to_new) in cut {
+            for uid in crate::riding::riding_entities(self, id) {
+                if let Some(row) = self.entities.take_row(uid) {
+                    rows.push((row, to_new));
+                }
+            }
+        }
+        rows
     }
 
     /// 同 [`Self::absorb_island`]，平移只做 `clock` 选中的几类（只给改坏确认用）。

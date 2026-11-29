@@ -708,3 +708,153 @@ fn an_experience_command_across_islands_matches_one_island() {
         multi.server.world.assert_island_invariants();
     });
 }
+
+/// 有人骑着的载具被 `/tp` 送到别的岛（官方 `Entity.teleport → teleportSameDimension`：乘客按
+/// `calculatePassengerTransition` 跟着走，`asPassenger` 不下车）。主控借岛执行完以后按岛拆回去，
+/// 载具已经在目的地的区块上、骑手还记在原来的岛上，拆的时候不能把两者拆到两个岛（以前在
+/// `split_off_island_parts` 的骑乘断言上 panic，世界线程崩）。到了以后骑手还骑着、站在
+/// 目的地旁边，载具和骑手在同一个岛上。
+///
+/// A ridden vehicle sent to another island by `/tp` (vanilla `Entity.teleport
+/// → teleportSameDimension`: passengers follow through
+/// `calculatePassengerTransition` and stay mounted as passengers). When the
+/// master splits the borrowed islands back, the vehicle already sits on the
+/// destination's chunk while the rider is recorded on the old island; the
+/// split must not cut them apart (it used to panic on the riding assertion of
+/// `split_off_island_parts`, killing the world thread). Afterwards the rider
+/// still rides, stands at the destination, and shares an island with the
+/// vehicle.
+#[test]
+fn teleporting_a_ridden_vehicle_to_another_island_keeps_the_rider_on_it() {
+    with_stack(|| {
+        let mut scene = set_up(31, Harness::new_islands(2, 0));
+        let (a, b) = (first_of(&scene, 0), first_of(&scene, 1));
+        make_op(&mut scene, &a);
+        assert_ne!(
+            island_of(&scene, &a),
+            island_of(&scene, &b),
+            "两人在不同的岛上"
+        );
+        let everyone = [&a, &b];
+        // `/summon` 还不认船：直接在 a 脚下放一条，再让 a 右键上船（`AbstractBoat.interact`）。
+        // `/summon` has no boats yet: put one at a's feet and let a board it by
+        // right-clicking (`AbstractBoat.interact`).
+        let region = region_of_player(&mut scene.server.world, a.id);
+        let feet = region.players[&a.id].position();
+        let boat = region
+            .entities
+            .spawn(mc_bamboo_blocks::entity::Entity::boat(
+                mc_bamboo_data::registries::entity_type::OAK_BOAT,
+                feet,
+            ));
+        crate::riding::mount(region, a.id, boat);
+        run_checked(&mut scene, 2, &everyone);
+        assert_eq!(
+            region_of_player(&mut scene.server.world, a.id).players[&a.id]
+                .riding
+                .vehicle,
+            Some(boat),
+            "a 坐上了船"
+        );
+        // b 的岛上也有一只非玩家实体：`/tp` 带实体目标时规划器借进所有有实体的岛，
+        // 命令在拼起来的岛上执行，做完按岛拆回去（`Islands::divide`）。
+        // A non-player entity on b's island too: with entity targets the
+        // planner borrows every island holding entities, so the command runs on
+        // the joined islands and they are split back (`Islands::divide`).
+        let region = region_of_player(&mut scene.server.world, b.id);
+        let near_b = region.players[&b.id]
+            .position()
+            .add(mc_bamboo_core::Vec3::new(3.0, 0.0, 3.0));
+        region
+            .entities
+            .spawn(mc_bamboo_blocks::entity::Entity::by_mob_type(
+                mc_bamboo_blocks::entity::mob::MobType::Cow,
+                near_b,
+            ));
+        run_checked(&mut scene, 1, &everyone);
+        let b_name = name_of(&mut scene, &b);
+        scene.server.request(
+            &a,
+            PlayRequest::unsigned_command(format!(
+                "tp @e[type=minecraft:oak_boat,limit=1] {b_name}"
+            )),
+        );
+        run_checked(&mut scene, 8, &everyone);
+        assert_eq!(
+            island_of(&scene, &a),
+            island_of(&scene, &b),
+            "a 跟着船到了 b 的岛"
+        );
+        let world = &mut scene.server.world;
+        let destination = region_of_player(world, b.id).players[&b.id].position();
+        let region = region_of_player(world, a.id);
+        assert_eq!(
+            region.players[&a.id].riding.vehicle,
+            Some(boat),
+            "a 还骑着船"
+        );
+        let boat_at = region
+            .entities
+            .public_at(boat)
+            .expect("船和骑手在同一个岛上")
+            .position;
+        let rider_at = region.players[&a.id].position();
+        for (what, position) in [("船", boat_at), ("a", rider_at)] {
+            let gap = (position.x - destination.x).hypot(position.z - destination.z);
+            assert!(gap < 2.0, "{what} 到了 b 身边：差 {gap}");
+        }
+    });
+}
+
+/// `/ride` 骑上别的岛上的坐骑：主控借岛执行完拆回去时，坐骑在别的岛的区块上、骑手记在
+/// 自己的岛上，骑乘树跟着骑手走，之后连人带坐骑搬到坐骑脚下的岛（以前同样撞上拆岛的
+/// 骑乘断言）。
+///
+/// `/ride` onto a mount standing on another island: when the borrowed
+/// islands are split back, the mount sits on the other island's chunk while
+/// the rider is recorded on their own island; the riding tree follows the
+/// rider and both later move to the island under the mount (this used to
+/// hit the same riding assertion of the split).
+#[test]
+fn riding_a_mount_on_another_island_moves_the_rider_there() {
+    with_stack(|| {
+        let mut scene = set_up(32, Harness::new_islands(2, 0));
+        let (a, b) = (first_of(&scene, 0), first_of(&scene, 1));
+        make_op(&mut scene, &a);
+        assert_ne!(island_of(&scene, &a), island_of(&scene, &b));
+        let everyone = [&a, &b];
+        let region = region_of_player(&mut scene.server.world, b.id);
+        let near_b = region.players[&b.id]
+            .position()
+            .add(mc_bamboo_core::Vec3::new(2.0, 0.0, 2.0));
+        let horse = region
+            .entities
+            .spawn(mc_bamboo_blocks::entity::Entity::by_mob_type(
+                mc_bamboo_blocks::entity::mob::MobType::Horse,
+                near_b,
+            ));
+        run_checked(&mut scene, 1, &everyone);
+        scene.server.request(
+            &a,
+            PlayRequest::unsigned_command(
+                "ride @s mount @e[type=minecraft:horse,limit=1]".to_owned(),
+            ),
+        );
+        run_checked(&mut scene, 8, &everyone);
+        assert_eq!(
+            island_of(&scene, &a),
+            island_of(&scene, &b),
+            "a 到了马所在的岛"
+        );
+        let region = region_of_player(&mut scene.server.world, a.id);
+        assert_eq!(
+            region.players[&a.id].riding.vehicle,
+            Some(horse),
+            "a 骑着马"
+        );
+        assert!(
+            region.entities.public_at(horse).is_some(),
+            "马和骑手在同一个岛上"
+        );
+    });
+}

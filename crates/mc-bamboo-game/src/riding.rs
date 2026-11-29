@@ -727,6 +727,37 @@ pub(crate) fn entity_stop(region: &mut Region, passenger: EntityUid, vehicle: En
     });
 }
 
+/// 实体乘客的 `Entity.removeVehicle`（`Entity.teleport` 不是作为乘客传送时先 `stopRiding`）：
+/// 摘掉乘客的 `vehicle` 和载具名单里的它（生物、船、矿车三种名单），不挪位置，传送随后
+/// 给位置。没在骑就什么都不做。
+///
+/// The entity passenger's `Entity.removeVehicle` (`Entity.teleport` calls
+/// `stopRiding` first unless teleporting as a passenger): clear its
+/// `vehicle` and drop it from the vehicle's list (mob, boat or minecart),
+/// without moving it; the teleport sets the position next. A no-op when
+/// not riding.
+pub(crate) fn entity_remove_vehicle(region: &mut Region, passenger: EntityUid) {
+    let Some(vehicle) = region
+        .entities
+        .public_at(passenger)
+        .and_then(|public| public.vehicle)
+    else {
+        return;
+    };
+    entity_stop(region, passenger, vehicle);
+    region.entities.with_mut(vehicle, |entity| {
+        if let EntityKind::Boat(boat) = &mut entity.kind {
+            boat.passengers.retain(|&uid| uid != passenger);
+            return;
+        }
+        if let EntityKind::Minecart(cart) = &mut entity.kind {
+            cart.passengers.retain(|&uid| uid != passenger);
+            return;
+        }
+        entity.with_mob(|_, mob| mob.passengers.retain(|&uid| uid != passenger));
+    });
+}
+
 /// 共用的 `stopRiding` / `removePassenger`：载具死亡、被移除、`/ride dismount`、
 /// 按潜行键下车全走这里。玩家按官方 `getDismountLocationForPassenger` 找落点，
 /// 生物乘客由方块层在同一刻停原地；两边关系一起摘，`set_passengers` 由同步阶段
@@ -828,6 +859,29 @@ pub(crate) fn dismount(region: &mut Region, id: PlayerId) {
             public.yaw,
         )
     });
+    // 官方 `Entity.removePassenger`：乘客下车后 60 刻内不能再上。
+    //
+    // Vanilla `Entity.removePassenger`: the passenger cannot mount again for 60 ticks.
+    unlink(region, id, target, 60);
+}
+
+/// 官方 `Player.removeVehicle`：`ServerPlayer.teleport` 不是作为乘客传送时（`/tp`、末影珍珠）
+/// 先调它。只摘两边的关系，不找落点（传送随后给位置）；`Player` 覆写成摘完以后
+/// `boardingCooldown = 0`。
+///
+/// Vanilla `Player.removeVehicle`, called first by `ServerPlayer.teleport`
+/// unless teleporting as a passenger (`/tp`, ender pearls). It only clears
+/// both sides, with no landing spot (the teleport sets the position next);
+/// `Player` overrides it to leave `boardingCooldown = 0`.
+pub(crate) fn remove_vehicle(region: &mut Region, id: PlayerId) {
+    unlink(region, id, None, 0);
+}
+
+/// 摘掉玩家和载具两边的关系：给了落点就站过去，下车冷却设成 `cooldown`。
+///
+/// Clear both sides of a player's ride: stand at `target` when given and
+/// set the boarding cooldown to `cooldown`.
+fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -835,10 +889,7 @@ pub(crate) fn dismount(region: &mut Region, id: PlayerId) {
         return;
     };
     player.riding.last_vehicle = None;
-    // 官方 `Entity.removePassenger`：乘客下车后 60 刻内不能再上。
-    //
-    // Vanilla `Entity.removePassenger`: the passenger cannot mount again for 60 ticks.
-    player.riding.boarding_cooldown = 60;
+    player.riding.boarding_cooldown = cooldown;
     if let Some(target) = target {
         player.set_position(&mut region.player_grid, target);
     }
