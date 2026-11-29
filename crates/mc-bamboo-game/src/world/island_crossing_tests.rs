@@ -805,3 +805,56 @@ fn teleporting_a_ridden_vehicle_to_another_island_keeps_the_rider_on_it() {
         }
     });
 }
+
+/// `/ride` 骑上别的岛上的坐骑：主控借岛执行完拆回去时，坐骑在别的岛的区块上、骑手记在
+/// 自己的岛上，骑乘树跟着骑手走，之后连人带坐骑搬到坐骑脚下的岛（以前同样撞上拆岛的
+/// 骑乘断言）。
+///
+/// `/ride` onto a mount standing on another island: when the borrowed
+/// islands are split back, the mount sits on the other island's chunk while
+/// the rider is recorded on their own island; the riding tree follows the
+/// rider and both later move to the island under the mount (this used to
+/// hit the same riding assertion of the split).
+#[test]
+fn riding_a_mount_on_another_island_moves_the_rider_there() {
+    with_stack(|| {
+        let mut scene = set_up(32, Harness::new_islands(2, 0));
+        let (a, b) = (first_of(&scene, 0), first_of(&scene, 1));
+        make_op(&mut scene, &a);
+        assert_ne!(island_of(&scene, &a), island_of(&scene, &b));
+        let everyone = [&a, &b];
+        let region = region_of_player(&mut scene.server.world, b.id);
+        let near_b = region.players[&b.id]
+            .position()
+            .add(mc_bamboo_core::Vec3::new(2.0, 0.0, 2.0));
+        let horse = region
+            .entities
+            .spawn(mc_bamboo_blocks::entity::Entity::by_mob_type(
+                mc_bamboo_blocks::entity::mob::MobType::Horse,
+                near_b,
+            ));
+        run_checked(&mut scene, 1, &everyone);
+        scene.server.request(
+            &a,
+            PlayRequest::unsigned_command(
+                "ride @s mount @e[type=minecraft:horse,limit=1]".to_owned(),
+            ),
+        );
+        run_checked(&mut scene, 8, &everyone);
+        assert_eq!(
+            island_of(&scene, &a),
+            island_of(&scene, &b),
+            "a 到了马所在的岛"
+        );
+        let region = region_of_player(&mut scene.server.world, a.id);
+        assert_eq!(
+            region.players[&a.id].riding.vehicle,
+            Some(horse),
+            "a 骑着马"
+        );
+        assert!(
+            region.entities.public_at(horse).is_some(),
+            "马和骑手在同一个岛上"
+        );
+    });
+}
