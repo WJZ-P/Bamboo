@@ -43,6 +43,11 @@ const DECORATED_POT: [i32; 1] = [kinds::POT_DECORATIONS];
 const CONTAINER: [i32; 2] = [kinds::CUSTOM_NAME, kinds::LOCK];
 /// 铜傀儡雕像只认 `custom_name`，名字进 `components` 组件表。
 const COPPER_GOLEM_STATUE: [i32; 1] = [kinds::CUSTOM_NAME];
+/// 附魔台：`EnchantingTableBlockEntity.applyImplicitComponents` 只读 `custom_name`。
+///
+/// Enchanting table: `EnchantingTableBlockEntity.applyImplicitComponents` reads only
+/// `custom_name`.
+const ENCHANTING_TABLE: [i32; 1] = [kinds::CUSTOM_NAME];
 
 /// 官方用 `getOrDefault` 读的那几项：物品上没有时也要留一份空值，`collectImplicitComponents`
 /// 又会把它写回物品，所以中键选取一面空白旗帜拿到的物品带着一项空的 `banner_patterns`。
@@ -88,6 +93,16 @@ fn implicit_components(kind: i32) -> &'static [i32] {
         entities::DECORATED_POT => &DECORATED_POT,
         entities::COPPER_GOLEM_STATUE => &COPPER_GOLEM_STATUE,
         entities::BEACON => &CONTAINER,
+        entities::ENCHANTING_TABLE => &ENCHANTING_TABLE,
+        // 熔炉一类和酿造台也是 `BaseContainerBlockEntity`，认名字和锁；
+        // 它们的物品在活方块实体里，不走 `copy_into_container`。
+        // Furnaces and brewing stands are `BaseContainerBlockEntity` too and take the
+        // name and lock; their items live in the live block entity, so
+        // `copy_into_container` does not apply.
+        entities::FURNACE
+        | entities::SMOKER
+        | entities::BLAST_FURNACE
+        | entities::BREWING_STAND => &CONTAINER,
         _ if is_container(kind) => &CONTAINER,
         _ => &[],
     }
@@ -106,6 +121,7 @@ fn is_container(kind: i32) -> bool {
             | entities::HOPPER
             | entities::DISPENSER
             | entities::DROPPER
+            | entities::CRAFTER
     )
 }
 

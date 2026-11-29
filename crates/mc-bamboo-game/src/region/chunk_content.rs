@@ -732,12 +732,56 @@ fn write_component_fields(
                 | "minecraft:hopper"
                 | "minecraft:dispenser"
                 | "minecraft:dropper"
-                | "minecraft:beacon",
+                | "minecraft:crafter"
+                | "minecraft:furnace"
+                | "minecraft:smoker"
+                | "minecraft:blast_furnace"
+                | "minecraft:brewing_stand"
+                | "minecraft:beacon"
+                | "minecraft:enchanting_table"
+                | "minecraft:banner"
+                | "minecraft:command_block",
                 mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
                 ComponentValue::CustomName(component),
             ) => text::encode(component, 0)
                 .ok()
                 .map(|v| ("CustomName", v.to_tag())),
+            // `SkullBlockEntity.saveAdditional` 用小写的 `custom_name`。
+            // `SkullBlockEntity.saveAdditional` uses a lower-case `custom_name`.
+            (
+                "minecraft:skull",
+                mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
+                ComponentValue::CustomName(component),
+            ) => text::encode(component, 0)
+                .ok()
+                .map(|v| ("custom_name", v.to_tag())),
+            // `BannerBlockEntity.saveAdditional`：没有图案时不写 `patterns`。
+            // `BannerBlockEntity.saveAdditional` leaves `patterns` out when there are none.
+            (
+                _,
+                mc_bamboo_data::registries::data_component_type::BANNER_PATTERNS,
+                ComponentValue::BannerPatterns(layers),
+            ) if layers.is_empty() => {
+                drop_key(entry, "patterns");
+                continue;
+            }
+            // `DecoratedPotBlockEntity.saveAdditional`：四面都没有陶片（`PotDecorations.EMPTY`）
+            // 时不写 `sherds`。
+            // `DecoratedPotBlockEntity.saveAdditional` leaves `sherds` out when no side has a
+            // sherd (`PotDecorations.EMPTY`).
+            (
+                _,
+                mc_bamboo_data::registries::data_component_type::POT_DECORATIONS,
+                ComponentValue::PotDecorations {
+                    back: None,
+                    left: None,
+                    right: None,
+                    front: None,
+                },
+            ) => {
+                drop_key(entry, "sherds");
+                continue;
+            }
             (
                 _,
                 mc_bamboo_data::registries::data_component_type::LOCK,
@@ -969,9 +1013,17 @@ fn read_game_fields(
     // 旗帜 / 头颅 / 陶罐 / 容器的名字和锁：还原成 block_items 的组件补丁，
     // 之后 update tag 用放置方块时的同一条路径重新生成。
     let mut patch = ComponentPatch::new();
+    // 头颅的名字键是小写的 `custom_name`（`SkullBlockEntity.loadAdditional`），其余是 `CustomName`。
+    // A head's name key is the lower-case `custom_name` (`SkullBlockEntity.loadAdditional`);
+    // every other block entity uses `CustomName`.
+    let name_key = if id == "minecraft:skull" {
+        "custom_name"
+    } else {
+        "CustomName"
+    };
     for (key, kind) in [
         (
-            "CustomName",
+            name_key,
             mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
         ),
         (
@@ -999,7 +1051,7 @@ fn read_game_fields(
             if key == "lock" && matches!(value, Tag::Compound(entries) if entries.is_empty()) {
                 continue;
             }
-            let decoded = if key == "CustomName" {
+            let decoded = if key == name_key {
                 text::decode(value).map(ComponentValue::CustomName)
             } else {
                 components::decode_value(kind, value, 0)
