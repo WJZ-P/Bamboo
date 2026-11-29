@@ -1633,6 +1633,16 @@ public final class Probe {
             await("blocks: use_item is acked", () -> actor.lastAck >= using);
         }
 
+        /**
+         * 关卡事件写成「类型@坐标:数据」。
+         *
+         * Level events as "type@position:data".
+         */
+        private static String describeEvents(List<ClientboundLevelEventPacket> events) {
+            return events.stream().map(event -> event.getType() + "@" + event.getPos().toShortString() + ":" + event.getData())
+                    .toList().toString();
+        }
+
         /** 放下的方块要和官方算出来的状态一样，失去支撑的方块要和支撑一起消失。 */
         private void placement(Join actor, Join observer) throws IOException {
             BlockPos stone = BlockPos.containing(actor.position).offset(-2, 0, 0);
@@ -1661,6 +1671,15 @@ public final class Probe {
                     ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, log, Direction.UP, breaking));
             await("placement: the torch goes with the log", () -> air.equals(observer.blocks.get(torch)));
             pumpFor(SETTLE_MILLIS);
+            // 数目不对时把收到的事件打出来：机器忙时偶尔失败，没有现场就查不了。
+            // Print the events when the counts are off: this fails now and then on a busy
+            // machine and cannot be looked into without them.
+            if (observer.levelEvents.size() != otherEvents + 2 || actor.levelEvents.size() != ownEvents + 1) {
+                System.out.println("PROBE placement break events of " + actor.player + ": observer "
+                        + describeEvents(observer.levelEvents.subList(otherEvents, observer.levelEvents.size()))
+                        + ", breaker " + describeEvents(actor.levelEvents.subList(ownEvents, actor.levelEvents.size()))
+                        + ", log " + log + ", torch " + torch + ", game time " + observer.gameTime);
+            }
             check("placement: the observer gets both break events", observer.levelEvents.size() == otherEvents + 2);
             check("placement: the breaker only gets the event of the torch",
                     actor.levelEvents.size() == ownEvents + 1
