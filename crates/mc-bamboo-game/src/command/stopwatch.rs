@@ -53,9 +53,12 @@ impl Stopwatch {
         }
     }
 
-    /// `elapsedMilliseconds(currentTime)`。
+    /// `elapsedMilliseconds(currentTime)`，按 Java `long` 回绕。
+    ///
+    /// `elapsedMilliseconds(currentTime)`, wrapping like a Java `long`.
     fn elapsed_milliseconds(self, current_time: i64) -> i64 {
-        self.accumulated_elapsed_time + (current_time - self.creation_time)
+        self.accumulated_elapsed_time
+            .wrapping_add(current_time.wrapping_sub(self.creation_time))
     }
 
     /// `elapsedSeconds(currentTime)`：毫秒数除以 `1000.0`。
