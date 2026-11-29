@@ -288,3 +288,98 @@ fn a_box_still_posted_to_a_dead_island_does_not_become_an_orphan_chunk() {
         scene.server.world.release_stalls_for_test();
     });
 }
+
+/// 一条拆分一直推迟（切口切过一名玩家的跟踪范围），后面排着的、和它无关的拆合不能跟着
+/// 一直不做：它们卷进去的岛被扣信，交付不了区块，那里的玩家走到新地方也收不到区块。
+/// 以前 `settle_islands` 碰到推迟的拆分就 `break`，后面的拆合全停；现在只挡这条拆分
+/// 卷进去的两个岛，和「岛不在主控手里」时一样。
+///
+/// A split that keeps being postponed (its cut runs through a player's
+/// tracked range) must not hold up unrelated changes queued behind it: the
+/// islands those name have their mail held, so no chunk reaches them and
+/// their players walking somewhere new get nothing. `settle_islands` used to
+/// `break` at the postponed split and stop every later change; now it only
+/// blocks the two islands the split names, as when an island is away.
+#[test]
+fn a_postponed_split_does_not_hold_up_unrelated_islands() {
+    with_stack(|| {
+        use super::island_crossing_tests::first_of;
+        let mut scene = super::island_split_tests::set_up(33, Harness::new_islands(2, 0));
+        let (a, b, c) = (
+            first_of(&scene, 0),
+            first_of(&scene, 1),
+            first_of(&scene, 2),
+        );
+        let island = |scene: &super::island_split_tests::Scene, id| {
+            scene
+                .server
+                .world
+                .islands
+                .island_of_player(id)
+                .expect("在岛上")
+        };
+        let (ia, ib, ic) = (
+            island(&scene, a.id),
+            island(&scene, b.id),
+            island(&scene, c.id),
+        );
+        assert!(ia != ib && ib != ic && ia != ic, "三人在三个岛上");
+        let world = &mut scene.server.world;
+        // 只拆 a 所在的那个 section：视距 2 的跟踪范围横跨五个区块，一定跨着切口，
+        // 每次照做都推迟。
+        // Split off only a's section: the five-chunk tracked range of view
+        // distance 2 always crosses the cut, so every replay postpones it.
+        world
+            .master
+            .host
+            .queue_topology_for_test(vec![TopologyOp::Split {
+                from: ia,
+                to: 91,
+                sections: BTreeSet::from([SectionPos::of(scene.centers[0])]),
+            }]);
+        // 排在它后面：分区器把 b、c 的岛并起来。
+        // Behind it: the partitioner merges b's and c's islands.
+        let (into, from) = (ib.min(ic), ib.max(ic));
+        let partition = world.master.host.partition_mut().expect("多岛开着");
+        assert!(partition.force_merge(into, from));
+        world.master.host.take_partition_ops();
+        // b 往东走三个区块：视野边上要新交付一列区块。
+        // b walks three chunks east: a new column of chunks must be delivered
+        // at the edge of the view.
+        let region = &mut world.islands.get_mut(ib).expect("在表里").region;
+        let start = region.players[&b.id].position();
+        let target = start.add(mc_bamboo_core::Vec3::new(48.0, 0.0, 0.0));
+        crate::player_move::place_player(region, b.id, target);
+        let fresh = ChunkPos::new((target.x as i32 >> 4) + 2, target.z as i32 >> 4);
+        for _ in 0..20 {
+            scene.server.tick();
+            for (_, client) in &scene.clients {
+                for _ in 0..super::tests::frames_with_id(
+                    &client.take_frames(),
+                    mc_bamboo_data::packets::play::clientbound::CHUNK_BATCH_FINISHED,
+                )
+                .len()
+                {
+                    scene.server.acknowledge_batch(client, 64.0);
+                }
+            }
+        }
+        assert!(
+            scene.server.world.master.host.has_topology(),
+            "a 的拆分还推迟着"
+        );
+        let ib = island(&scene, b.id);
+        let delivered = scene
+            .server
+            .world
+            .islands
+            .get(ib)
+            .expect("在表里")
+            .region
+            .chunks
+            .is_loaded(fresh);
+        assert!(delivered, "b 走到的新地方交付了区块 {fresh:?}");
+        assert_eq!(ib, island(&scene, c.id), "b、c 的岛并起来了");
+        scene.server.world.assert_island_invariants();
+    });
+}
