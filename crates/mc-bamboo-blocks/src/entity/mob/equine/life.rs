@@ -383,7 +383,11 @@ pub(in crate::entity::mob) fn make_mad(me: &mut Entity, mob: &mut Mob) {
     }
     stand_if_possible(mob);
     let sound = voice(mob, Voice::Angry);
-    living::make_sound(me, mob, sound);
+    // `makeSound(null)` 什么都不做，也不取音高。
+    // `makeSound(null)` does nothing and draws no pitch.
+    if !sound.is_empty() {
+        living::make_sound(me, mob, sound);
+    }
 }
 
 /// 马科按种类和幼年分派的声音。
@@ -424,6 +428,32 @@ pub(in crate::entity::mob) fn voice(mob: &Mob, voice: Voice) -> &'static str {
         (MobType::Mule, Voice::Death) => "minecraft:entity.mule.death",
         (MobType::Mule, Voice::Eat) => "minecraft:entity.mule.eat",
         (MobType::Mule, Voice::Angry) => "minecraft:entity.mule.angry",
+        // 骆驼、尸壳骆驼和两种亡灵马都覆写了自己的声音；`AbstractHorse` 的进食和发怒
+        // 缺省是 null，这里用空串表示，调用方不出声。
+        // Camels, camel husks and the two undead horses override their own sounds; the
+        // `AbstractHorse` eating and angry defaults are null, written here as an empty name
+        // that callers do not play.
+        (MobType::Camel, Voice::Ambient) => "minecraft:entity.camel.ambient",
+        (MobType::Camel, Voice::Hurt) => "minecraft:entity.camel.hurt",
+        (MobType::Camel, Voice::Death) => "minecraft:entity.camel.death",
+        (MobType::Camel, Voice::Eat) => "minecraft:entity.camel.eat",
+        (MobType::CamelHusk, Voice::Ambient) => "minecraft:entity.camel_husk.ambient",
+        (MobType::CamelHusk, Voice::Hurt) => "minecraft:entity.camel_husk.hurt",
+        (MobType::CamelHusk, Voice::Death) => "minecraft:entity.camel_husk.death",
+        (MobType::CamelHusk, Voice::Eat) => "minecraft:entity.camel_husk.eat",
+        (MobType::Camel | MobType::CamelHusk, Voice::Angry) => "",
+        (MobType::SkeletonHorse, Voice::Ambient) if mob.was_eye_in_water => {
+            "minecraft:entity.skeleton_horse.ambient_water"
+        }
+        (MobType::SkeletonHorse, Voice::Ambient) => "minecraft:entity.skeleton_horse.ambient",
+        (MobType::SkeletonHorse, Voice::Hurt) => "minecraft:entity.skeleton_horse.hurt",
+        (MobType::SkeletonHorse, Voice::Death) => "minecraft:entity.skeleton_horse.death",
+        (MobType::SkeletonHorse, Voice::Eat | Voice::Angry) => "",
+        (MobType::ZombieHorse, Voice::Ambient) => "minecraft:entity.zombie_horse.ambient",
+        (MobType::ZombieHorse, Voice::Hurt) => "minecraft:entity.zombie_horse.hurt",
+        (MobType::ZombieHorse, Voice::Death) => "minecraft:entity.zombie_horse.death",
+        (MobType::ZombieHorse, Voice::Eat) => "minecraft:entity.zombie_horse.eat",
+        (MobType::ZombieHorse, Voice::Angry) => "minecraft:entity.zombie_horse.angry",
         (_, Voice::Ambient) => "minecraft:entity.llama.ambient",
         (_, Voice::Hurt) => "minecraft:entity.llama.hurt",
         (_, Voice::Death) => "minecraft:entity.llama.death",
