@@ -471,6 +471,49 @@ mod tests {
         assert_eq!(level.random.source().seed(), seed);
     }
 
+    /// 前方没有方块容器、只有一辆运输矿车：官方 `getContainerAt` 退回去找容器实体，
+    /// 产物塞进矿车，不吐出去、不发 1049 / 2010。挑矿车抽一次 `nextInt(1)`。
+    ///
+    /// No block container in front, only a chest minecart: vanilla `getContainerAt` falls back
+    /// to container entities, so the result goes into the cart, nothing is ejected and neither
+    /// 1049 nor 2010 plays. Picking the cart draws one `nextInt(1)`.
+    #[test]
+    fn a_log_in_front_of_a_chest_minecart_goes_into_the_cart() {
+        use mc_bamboo_core::Vec3;
+
+        use crate::entity::{Entity, EntityKind, minecart::MinecartKind};
+
+        let mut level = TestLevel::new();
+        let front = POS.relative(Direction::North);
+        facing_north(&mut level, POS);
+        put(&mut level, POS, 0, ItemStack::new(items::OAK_LOG, 1));
+        let cart = {
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            world.spawn_entity(Entity::minecart(
+                MinecartKind::Chest,
+                Vec3::new(0.5, f64::from(front.y) + 0.0625, f64::from(front.z) + 0.5),
+            ))
+        };
+        let seed = level.random.source().seed();
+
+        let effects = tick(&mut level, POS);
+
+        assert!(level_events(&effects).is_empty());
+        let mut ticks = BlockTicks::new();
+        let world = World::new(&mut level, &mut ticks);
+        let found = world.entity(cart).expect("运输矿车还在");
+        match &found.kind {
+            EntityKind::Minecart(cart) => {
+                assert_eq!(cart.items[0], ItemStack::new(items::OAK_PLANKS, 4));
+            }
+            _ => panic!("还是矿车"),
+        }
+        let twin = LegacyRandom::from_raw_seed(seed);
+        twin.next_int(1);
+        assert_eq!(world.random().seed(), twin.seed());
+    }
+
     #[test]
     fn a_log_ejected_into_air_draws_seven_doubles_and_plays_both_events() {
         let mut level = TestLevel::new();
