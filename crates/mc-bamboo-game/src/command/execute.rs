@@ -232,7 +232,7 @@ fn execute(
     // result left over from the previous command first.
     feedback::take_result();
     let base = context_source(region, source_id);
-    let mut branches = vec![Branch {
+    let branch = Branch {
         context: Context {
             source: source_id,
             position: base.position,
@@ -243,7 +243,25 @@ fn execute(
             permission: source::level(region, source_id),
         },
         stores: Vec::new(),
-    }];
+    };
+    run_chain(port, region, source_id, parsed, branch, false)
+}
+
+/// 从一个分支出发跑完一条链。`run execute ...` 在官方是重定向回命令树根、接着同一条链，
+/// 所以内层从外层的分支（上下文、已挂的 `store`、是否已分叉）接着跑，而不是另起一条命令。
+///
+/// Run a chain from one branch. Official `run` redirects to the tree root and continues
+/// the same chain, so a nested `run execute ...` carries on from the outer branch (its
+/// context, attached `store` callbacks and forked state) instead of starting afresh.
+fn run_chain(
+    port: &mut GlobalPort<'_>,
+    region: &mut Region,
+    source_id: PlayerId,
+    parsed: &ParsedCommand,
+    start: Branch,
+    forked: bool,
+) -> Result<(), CommandFail> {
+    let mut branches = vec![start];
     let run_line = parsed.run_command.as_deref();
     let command_text = parsed.input.as_str();
     let steps = parsed
@@ -269,7 +287,7 @@ fn execute(
     // Official `ChainModifiers.isForked`: once a fork node has appeared in the chain, later
     // errors are no longer reported and the failing source is simply dropped (the
     // `forked` flag of `CommandSourceStack.handleError`).
-    let mut forked = false;
+    let mut forked = forked;
     for step in steps {
         if tail.is_some_and(|tail| std::ptr::eq(tail, step)) {
             for branch in &branches {
@@ -334,6 +352,23 @@ fn execute(
         let context = branch.context;
         let inner = commands().graph.parse(line, context.permission);
         match inner {
+            Ok(parsed_inner) if is_execute(line) => {
+                // 内层接着这条链跑，由内层每个分支各自回调这里挂着的 `store`；内层一个分支
+                // 都没有就不回调（官方 `BuildContexts.execute` 的空来源）。非分叉时的错误报给来源。
+                // The inner chain carries on from this branch and each inner branch calls
+                // the attached `store` callbacks; no inner branch means no call (empty
+                // sources in official `BuildContexts.execute`). Non-forked errors are reported.
+                if let Err(failure) = run_chain(
+                    port,
+                    region,
+                    source_id,
+                    &parsed_inner,
+                    branch.clone(),
+                    forked,
+                ) {
+                    feedback::report(region, context.source, line, &failure);
+                }
+            }
             Ok(parsed_inner) => {
                 feedback::take_result();
                 let overridden = base_source(region, context);
@@ -364,6 +399,13 @@ fn execute(
         }
     }
     Ok(())
+}
+
+/// `run` 后面是不是又一条 `/execute`。
+///
+/// Whether the command after `run` is another `/execute`.
+fn is_execute(line: &str) -> bool {
+    line.split_whitespace().next() == Some("execute")
 }
 
 /// 这一步是不是它那一层的第一个字面量。
@@ -1073,6 +1115,14 @@ fn bind_store(
     step: &ChainStep,
     context: Context,
 ) -> Result<StoreBinding, CommandFail> {
+    // 回调要写 `Global`（计分板、命令存储、`/data` 的数据源都要它）；排队端口没有，
+    // 和 main 一样报 `command.failed`，不能跑完链尾却静默不存。
+    // The callback writes `Global` (scoreboard, command storage and the `/data` sources
+    // all need it); the queued port has none, so report `command.failed` like main did
+    // rather than run the tail and silently store nothing.
+    if !matches!(port, GlobalPort::Direct(_)) {
+        return Err(fail("command.failed"));
+    }
     let layer = |kind: &str| has_literal(parsed, kind, step.level);
     let value = |name: &str| parsed.step_value(step, name);
     let text = |name: &str| {
