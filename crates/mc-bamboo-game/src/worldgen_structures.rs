@@ -328,6 +328,15 @@ fn build_shared_structure(
 /// worldgen data, the shared structure state and the shared terrain generator.
 /// After this the first use of the structure stage on any thread only pays for
 /// its own small thread-local state.
+///
+/// 先建共享生成器、后建结构状态：tick 线程只看结构状态好了没有
+/// （[`structure_starts_if_ready`]），结构状态一好，它要的生成器也已经编好，不会在
+/// 生成器的锁上等一次编译。
+///
+/// The shared generator is built before the structure state: tick threads
+/// only check whether the structure state is ready
+/// ([`structure_starts_if_ready`]), so once it is, the generator they also need
+/// is already compiled and they never wait on its lock for a compilation.
 pub fn warm_up(config: &WorldGenConfig) -> Result<(), String> {
     let settings_id = config
         .level_type
@@ -337,10 +346,10 @@ pub fn warm_up(config: &WorldGenConfig) -> Result<(), String> {
     let settings = worldgen
         .settings(settings_id)
         .ok_or("missing noise settings")?;
-    shared_structure(config, settings)?;
     if flat_biome(config)?.is_none() {
         worldgen.shared_generator(settings_id, config.seed)?;
     }
+    shared_structure(config, settings)?;
     Ok(())
 }
 
