@@ -4951,22 +4951,7 @@ impl<'a> World<'a> {
         box_: shape::Aabb,
         context: CollisionContext,
     ) -> Option<BlockPos> {
-        let mut main = None;
-        let mut main_distance = f64::MAX;
-        for (pos, _) in self.block_collisions(box_, context) {
-            let center = Vec3::new(
-                f64::from(pos.x) + 0.5,
-                f64::from(pos.y) + 0.5,
-                f64::from(pos.z) + 0.5,
-            );
-            let distance = position.distance_to_sqr(center);
-            let larger = main.is_none_or(|main: BlockPos| compare_positions(main, pos).is_lt());
-            if distance < main_distance || distance == main_distance && larger {
-                main = Some(pos);
-                main_distance = distance;
-            }
-        }
-        main
+        nearest_supporting(position, self.block_collisions(box_, context))
     }
 
     /// `ClipContext.Block.FALLDAMAGE_RESETTING` 加 `ClipContext.Fluid.WATER` 的射线。
@@ -6091,4 +6076,31 @@ mod tests {
         );
         assert!(!stone.is_empty());
     }
+}
+
+/// `CollisionGetter.findSupportingBlock` 的挑选：碰撞到的方块里离实体位置最近的那个，
+/// 距离一样时取 `Vec3i.compareTo` 更大的。
+///
+/// The choice in `CollisionGetter.findSupportingBlock`: the colliding block nearest the
+/// entity position; on a tie the larger one by `Vec3i.compareTo`.
+pub(crate) fn nearest_supporting(
+    position: Vec3,
+    collisions: Vec<(BlockPos, Vec<shape::Aabb>)>,
+) -> Option<BlockPos> {
+    let mut main = None;
+    let mut main_distance = f64::MAX;
+    for (pos, _) in collisions {
+        let center = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        );
+        let distance = position.distance_to_sqr(center);
+        let larger = main.is_none_or(|main: BlockPos| compare_positions(main, pos).is_lt());
+        if distance < main_distance || distance == main_distance && larger {
+            main = Some(pos);
+            main_distance = distance;
+        }
+    }
+    main
 }

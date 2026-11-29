@@ -56,8 +56,8 @@ pub use mob::villager::VillagerPublic;
 pub use orb::{award, award_values, experience_value, pick_up};
 pub(crate) use physics::collide_along;
 pub use physics::{
-    TravelSegment, collide_border_only, enclosed_in_air, no_block_collision, overlaps_new_blocks,
-    stuck_speed, sweep_movement,
+    TravelSegment, collide_border_only, enclosed_in_air, find_supporting_block, no_block_collision,
+    on_pos, overlaps_new_blocks, stuck_speed, sweep_movement,
 };
 pub use random::{EntityRandom, JavaRandom};
 pub use store::{

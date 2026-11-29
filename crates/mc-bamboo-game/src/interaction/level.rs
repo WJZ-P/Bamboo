@@ -568,7 +568,7 @@ impl Level for RegionLevel<'_> {
             self.players
                 .values()
                 .find(|p| p.uuid.as_bytes() == &player)
-                .map(player_loot_view)
+                .map(|p| player_loot_view(self.chunks, self.block_entities, p))
                 .unwrap_or_else(|| mc_bamboo_loot::EntityView::new(entity_type::PLAYER)),
         );
         let Ok(stacks) = table.get_random_items_with_seed(
@@ -1580,7 +1580,7 @@ impl Level for RegionLevel<'_> {
         let source = loot.source;
         let actor = |uid| {
             if let Some(player) = self.players.get(&PlayerId(uid)) {
-                return Some(player_loot_view(player));
+                return Some(player_loot_view(self.chunks, self.block_entities, player));
             }
             if let Some(entity) = self.entities.public_at(uid) {
                 let mut view = mc_bamboo_loot::EntityView::new(entity.kind.entity_type());
@@ -1628,7 +1628,7 @@ impl Level for RegionLevel<'_> {
                 .recent_player_id
                 .and_then(|uid| self.players.get(&PlayerId(uid))),
         }
-        .map(player_loot_view);
+        .map(|player| player_loot_view(self.chunks, self.block_entities, player));
         let mut victim = mc_bamboo_loot::EntityView::new(loot.victim.entity_type());
         victim.is_living = true;
         victim.is_on_fire = loot.on_fire;
@@ -1979,8 +1979,14 @@ fn loot_position(pos: Vec3) -> mc_bamboo_loot::Position {
 ///
 /// A player's entity view on the loot paths, shared with command predicates through
 /// `player_entity_view` (without the team).
-pub(crate) fn player_loot_view(player: &Player) -> mc_bamboo_loot::EntityView {
-    crate::command::predicate_view::player_entity_view(player)
+pub(crate) fn player_loot_view(
+    chunks: &ChunkStore,
+    block_entities: &BlockEntities,
+    player: &Player,
+) -> mc_bamboo_loot::EntityView {
+    let mut view = crate::command::predicate_view::player_entity_view(player);
+    crate::command::predicate_view::player_world_fields(chunks, block_entities, player, &mut view);
+    view
 }
 
 pub(crate) fn game_stack_to_loot(stack: &ItemStack) -> mc_bamboo_loot::LootStack {

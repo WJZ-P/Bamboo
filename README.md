@@ -1565,7 +1565,9 @@ WebView2 的渲染进程不算在内。
   `/data` 的 `storage` 是世界数据：按官方 `SavedDataStorage.getDataFile` 写成
   `data/<命名空间>/command_storage.dat`，NBT 信封是 `{DataVersion, data:{contents:{<路径>:<复合标签>}}}`，
   开服读回、存盘写出，官方写的文件也能读（往返测试 + `storage` 对拍）。权威副本在主控的 `Global`，
-  多岛下不放在岛里。方块实体能改/会报错的类型清单见 `docs/data-block-entities.md`。
+  多岛下不放在岛里。`block` 数据源走区块存档的单格编解码：读到的就是存盘写的那一条（去掉 `keepPacked`），
+  写回按读盘规则整条解码，官方不认识的新键丢掉、命令照样成功，并刷新客户端的 `block_entity_data`；
+  细节和已知差异见 `docs/data-block-entities.md`。
   `/data` 的完整命令树（官方 751 个子节点）逐节点一致；`get` / `merge` / `remove` 和
   `modify set|merge|append|prepend|insert` 配 `value` / `from` 可执行，三种数据源是
   `block`（游戏层方块实体表）、`entity`（`archive::write_entity` / `read_entity`）和 `storage`
@@ -1652,10 +1654,13 @@ WebView2 的渲染进程不算在内。
   （只缺队伍）。
   `NbtPredicate` 按官方 `TagParser.LENIENT_CODEC` 也接受 JSON 对象形式（不只是 SNBT 字符串）。
   `/execute if predicate` 的玩家 `looking_at` 照官方打 100 格实体射线（`AABB.clip` 取最近、排除旁观者）再查
-  `hasLineOfSight`（128 格内 `COLLIDER` 方块射线），只对来源玩家、且谓词里写了 `looking_at` 时才算；掉落路径上没有。
+  `hasLineOfSight`（128 格内 `COLLIDER` 方块射线），谓词里写了 `looking_at` 时给视角树里每名玩家（来源、载具、乘客、
+  `targeted_entity`）各打一次；`targeted_entity` 读生物的 `Mob.target`。`stepping_on` / `movement_affected_by` /
+  `flags.is_in_water`：世界实体读自己记的 `mainSupportingBlockPos` 和 `wasTouchingWater`；玩家不存支撑方块，
+  按 `checkSupportingBlock` 的规则现算（掉落路径的玩家视角同样有这三项）。
   **还没给、问到仍让整次求值失败的**：部分统计、掉落路径上的 `looking_at`、
-  `location_check.structures` 的结构标签（没从官方导出）、`on_pos` / `movement_affected_by_pos` /
-  `is_in_water`；掉落路径上非玩家实体（被杀的生物、钓鱼钩）的 NBT 和积分板。
+  `location_check.structures` 的结构标签（没从官方导出）；掉落路径上非玩家实体（被杀的生物、钓鱼钩）的
+  NBT、积分板和这三项世界字段。
   求值顺序按官方 `PREDICATE_TYPE_ORDER`（实体类型最先，载具 / 乘客 / 目标 / 闪电 / 玩家靠后，NBT 最后），
   同档内按 JSON 键序（官方 `dispatchedMap` 的插入顺序）；从内联 SNBT 来的谓词按 SNBT 的书写顺序，
   官方 `CompoundTag` 是哈希序，这里可能不同，只影响「先判假还是先报不支持」。
