@@ -322,6 +322,16 @@ pub(crate) struct Island {
     ///
     /// The tick thread that ran it last; it goes back there when possible.
     pub(crate) last_worker: usize,
+    /// 混合驱动下这次派出（或上一次派出）跑的是主控的第几刻：派出时的刻号减去还欠的刻数。
+    ///
+    /// Under the hybrid drive, the master tick this dispatch (or the last one) runs: the
+    /// tick number at dispatch minus the ticks still owed.
+    pub(crate) tick_key: u64,
+    /// 派出时抄来的、这个岛自己还排着没落地的函数写；岛的一刻开头在自己的快照上重做一遍。
+    ///
+    /// The island's own function writes still held when it was dispatched; replayed on its
+    /// own snapshot at the start of its tick.
+    pub(crate) replay: Vec<crate::global_port::HeldWrite>,
     pub(crate) state: IslandState,
     /// 测试专用：下一刻在 tick 线程上开头要做的事（卡住、panic）。
     #[cfg(test)]
@@ -387,6 +397,20 @@ pub(crate) struct IslandSlot {
     /// it is away, one less per catch-up tick (plan 5.5.1). Only the hybrid
     /// drive uses it; always 0 otherwise.
     pub(crate) debt: u32,
+    /// 混合驱动下这个岛排着、还没落地的函数写，按 [`HeldKey`] 排好（只有主控动它）。
+    ///
+    /// The function writes of this island held under the hybrid drive, not yet landed,
+    /// sorted by [`HeldKey`] (only the master touches it).
+    ///
+    /// [`HeldKey`]: crate::global_port::HeldKey
+    pub(crate) held: Vec<crate::global_port::HeldWrite>,
+    /// 这个岛交回过的最后一刻（主控的刻号，[`Island::tick_key`]）。混合驱动下全部岛都交回过的
+    /// 刻里的函数写才落地。
+    ///
+    /// The last tick this island handed back (the master's tick number,
+    /// [`Island::tick_key`]). Under the hybrid drive function writes land only for ticks
+    /// every island has handed back.
+    pub(crate) done: u64,
 }
 
 /// 一次派出时主控记下的东西（岛的实施计划 5.6）。岛要是再也不回来，主控靠它知道丢了
@@ -437,6 +461,8 @@ impl IslandSlot {
             away_players: Vec::new(),
             away: None,
             debt: 0,
+            held: Vec::new(),
+            done: 0,
         }
     }
 
@@ -922,6 +948,38 @@ impl Islands {
         self.slots.get(&id).map_or(0, |slot| slot.debt)
     }
 
+    /// 全部岛（含不在主控手里的）都交回过的最后一刻：[`IslandSlot::done`] 的最小值。
+    ///
+    /// The last tick every island (away ones included) has handed back: the smallest
+    /// [`IslandSlot::done`].
+    pub(crate) fn min_done(&self) -> Option<u64> {
+        self.slots.values().map(|slot| slot.done).min()
+    }
+
+    /// 全部岛排着的函数写里先后最靠前的那一条：它的岛和它的 [`HeldKey`]。
+    ///
+    /// The earliest held function write over every island: its island and its
+    /// [`HeldKey`].
+    ///
+    /// [`HeldKey`]: crate::global_port::HeldKey
+    pub(crate) fn held_front(&self) -> Option<(RegionId, crate::global_port::HeldKey)> {
+        self.held_front_except(None)
+    }
+
+    /// 同 [`Self::held_front`]，不看岛 `skip`。
+    ///
+    /// Like [`Self::held_front`], leaving island `skip` out.
+    pub(crate) fn held_front_except(
+        &self,
+        skip: Option<RegionId>,
+    ) -> Option<(RegionId, crate::global_port::HeldKey)> {
+        self.slots
+            .iter()
+            .filter(|(id, _)| Some(**id) != skip)
+            .filter_map(|(&id, slot)| slot.held.first().map(|write| (id, write.key)))
+            .min_by_key(|(_, key)| *key)
+    }
+
     /// 建空岛时照着抄的岛：家岛停放着就是它，不然是编号最小的停放着的岛；一个停放的
     /// 都没有时是 `None`（计划 5.5.1「新岛的模板」）。
     ///
@@ -1397,6 +1455,8 @@ struct IslandShell {
     save_plan: SavePlan,
     save_report: SaveReport,
     last_worker: usize,
+    tick_key: u64,
+    replay: Vec<crate::global_port::HeldWrite>,
     state: IslandState,
     #[cfg(test)]
     test_hook: Option<IslandTestHook>,
@@ -1454,6 +1514,8 @@ impl Island {
             save_plan,
             save_report,
             last_worker,
+            tick_key,
+            replay,
             state,
             #[cfg(test)]
             test_hook,
@@ -1468,6 +1530,8 @@ impl Island {
                 save_plan,
                 save_report,
                 last_worker,
+                tick_key,
+                replay,
                 state,
                 #[cfg(test)]
                 test_hook,
@@ -1487,6 +1551,8 @@ impl Island {
             save_plan,
             save_report,
             last_worker,
+            tick_key,
+            replay,
             state,
             #[cfg(test)]
             test_hook,
@@ -1501,6 +1567,8 @@ impl Island {
             save_plan,
             save_report,
             last_worker,
+            tick_key,
+            replay,
             state,
             #[cfg(test)]
             test_hook,
@@ -1518,6 +1586,8 @@ impl Island {
             save_plan: SavePlan::default(),
             save_report: SaveReport::default(),
             last_worker: 0,
+            tick_key: 0,
+            replay: Vec::new(),
             state: IslandState::Parked,
             #[cfg(test)]
             test_hook: None,

@@ -3555,18 +3555,24 @@ impl World {
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };
-        if island.effects.is_empty() {
-            return;
-        }
         let effects = std::mem::take(&mut island.effects);
-        let borrow = if effects.iter().any(GlobalEffect::needs_other_players) {
-            Borrow::All
-        } else {
-            Borrow::PlayersOf(Vec::new())
-        };
-        self.on_master(id, borrow, |global, region| {
-            crate::global_port::apply_all(global, region, effects);
-        });
+        // 混合驱动下函数的全局写排起来、按确定的先后落地（`world/held_writes.rs`）。
+        // Under the hybrid drive function global writes are held and land in a fixed
+        // order (`world/held_writes.rs`).
+        let effects = self.hold_function_writes(id, effects);
+        if !effects.is_empty() {
+            let borrow = if effects.iter().any(GlobalEffect::needs_other_players) {
+                Borrow::All
+            } else {
+                Borrow::PlayersOf(Vec::new())
+            };
+            self.on_master(id, borrow, |global, region| {
+                crate::global_port::apply_all(global, region, effects);
+            });
+        }
+        if self.hybrid() {
+            self.flush_held_writes(false);
+        }
     }
 
     /// 分离驱动下岛这一刻的开头：收下主控上一刻投来的信，交付 / 收回，回执留到交回时
@@ -3655,6 +3661,12 @@ impl World {
         // Finish pending structural changes first so the shutdown reclaims
         // reach the right islands (shutdown during a split or merge).
         self.settle_islands();
+        // 混合驱动下还排着的函数写全部落地再存盘（按先后，不再等落后的岛）。
+        // Land every function write still held under the hybrid drive before saving (in
+        // order, without waiting for lagging islands any more).
+        if self.hybrid() {
+            self.flush_held_writes(true);
+        }
         // 官方顺序：玩家 → 区块 → level.dat / data/ → 解锁。
         // level.dat/data 的字节也在关服的阻塞栅栏之前交给 IO 线程，
         // 世界线程只编码，不逐文件同步写（F3 / R5）。
@@ -3841,6 +3853,12 @@ fn run_island_simulation(
     // here, global commands going through the port (with one island the master already
     // ran them at the start of the tick and this does nothing).
     {
+        // 混合驱动下自己还排着、没落地的函数写先重做到自己的快照上（`world/held_writes.rs`）。
+        // Under the hybrid drive the island's own held function writes are first replayed
+        // on its own snapshot (`world/held_writes.rs`).
+        for held in std::mem::take(&mut island.replay) {
+            held.write.replay(&mut island.region);
+        }
         let primary = island.id == HOME_REGION;
         let mut port = match (port_mode, global.as_deref_mut()) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
@@ -4255,6 +4273,8 @@ mod datapack_tests;
 #[cfg(test)]
 #[path = "world/entity_player_tests.rs"]
 mod entity_player_tests;
+#[path = "world/held_writes.rs"]
+mod held_writes;
 #[cfg(test)]
 #[path = "world/island_alone_tests.rs"]
 mod island_alone_tests;

@@ -418,6 +418,14 @@ fn shared_root(parsed: &ParsedCommand) -> Option<&'static str> {
     SHARED_ROOTS.iter().copied().find(|name| *name == root)
 }
 
+/// 排着的这条全局类命令能不能在岛的快照上重做（只碰计分板 / 命令存储，[`shared_root`]）。
+///
+/// Whether this held global command can be replayed on the island snapshot (it touches
+/// only the scoreboard / command storage, [`shared_root`]).
+pub(crate) fn replays_on_snapshot(parsed: &ParsedCommand) -> bool {
+    shared_root(parsed).is_some()
+}
+
 /// 见 [`shared_root`]。
 ///
 /// See [`shared_root`].

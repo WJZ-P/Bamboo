@@ -151,6 +151,11 @@ pub(crate) struct HybridState {
     /// Ticks home owed and dropped whole; the next function phase has the master make up
     /// their context-free `#tick` share (`World::run_dropped_home_ticks`).
     pub(crate) home_dropped: u64,
+    /// 排着的函数写的全局提交序号（[`crate::global_port::HeldKey::seq`]）。
+    ///
+    /// The global submission counter of held function writes
+    /// ([`crate::global_port::HeldKey::seq`]).
+    pub(crate) held_seq: u64,
     /// 有岛在 tick 线程上 panic 了：载荷，收齐别的岛以后在主控线程上抛出。
     ///
     /// An island panicked on its tick thread: the payload, re-raised on the
@@ -943,8 +948,16 @@ impl World {
         self.arm_stall(id);
         let pool = self.master.pool.as_mut().expect("分离驱动一定有线程池");
         let ticket = self.islands.next_ticket();
+        let tick = self.master.hybrid.tick;
         let slot = self.islands.slot_mut(id).expect("岛在表里");
+        // 这次跑的是主控的哪一刻，以及岛自己还排着的写（见 `world/held_writes.rs`）。
+        // Which master tick this dispatch runs, and the island's own held writes (see
+        // `world/held_writes.rs`).
+        let tick_key = tick.saturating_sub(u64::from(slot.debt));
+        let replay = slot.held.clone();
         let mut island = slot.take(ticket);
+        island.tick_key = tick_key;
+        island.replay = replay;
         island.dispatch();
         let hint = island.last_worker;
         if let Err(mut island) = pool.dispatch(hint, island, ticket) {

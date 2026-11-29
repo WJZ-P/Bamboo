@@ -155,6 +155,148 @@ impl GlobalEffect {
     }
 }
 
+/// 混合驱动下一条排着、还没落到权威副本上的函数写的先后：先按它是哪一刻的（主控的刻号），
+/// 再按产生它的岛的编号（家岛是 0，在最前），最后按岛内的提交顺序。主控只按这个先后落地，
+/// 和哪个岛先跑完无关。
+///
+/// The order of a function write held under the hybrid drive before it lands on the
+/// authoritative copy: first the tick it belongs to (the master's tick number), then the
+/// id of the island that produced it (home is 0, first), then the submission order within
+/// the island. The master lands writes in this order only, whatever island finishes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct HeldKey {
+    pub(crate) tick: u64,
+    pub(crate) island: mc_bamboo_world::director::RegionId,
+    pub(crate) seq: u64,
+}
+
+/// 岛上函数（或 `/execute` 链）排的一条全局写：[`GlobalEffect::Deferred`] /
+/// [`GlobalEffect::Store`] 的可克隆形式，混合驱动下按 [`HeldKey`] 排着等落地。
+///
+/// A global write queued by a function (or an `/execute` chain) on an island: the
+/// clonable form of [`GlobalEffect::Deferred`] / [`GlobalEffect::Store`], held under the
+/// hybrid drive until it lands in [`HeldKey`] order.
+#[derive(Clone)]
+pub(crate) enum FunctionWrite {
+    Deferred {
+        bound: crate::datapack::exec::Bound,
+        command: crate::datapack::exec::SharedCommand,
+        action: CommandFn,
+    },
+    Store {
+        bound: crate::datapack::exec::Bound,
+        command: crate::datapack::exec::SharedCommand,
+        step: u32,
+        outcome: crate::command::execute::Outcome,
+    },
+}
+
+/// 一条排着的函数写和它的先后。
+///
+/// One held function write and its place in the order.
+#[derive(Clone)]
+pub(crate) struct HeldWrite {
+    pub(crate) key: HeldKey,
+    pub(crate) write: FunctionWrite,
+}
+
+impl FunctionWrite {
+    /// 函数写取出来，别的改动原样还回去。
+    ///
+    /// Take a function write out; any other change is handed back unchanged.
+    pub(crate) fn take(effect: GlobalEffect) -> Result<Self, GlobalEffect> {
+        match effect {
+            GlobalEffect::Deferred {
+                bound,
+                command,
+                action,
+            } => Ok(Self::Deferred {
+                bound,
+                command,
+                action,
+            }),
+            GlobalEffect::Store {
+                bound,
+                command,
+                step,
+                outcome,
+            } => Ok(Self::Store {
+                bound,
+                command,
+                step,
+                outcome,
+            }),
+            other => Err(other),
+        }
+    }
+
+    pub(crate) fn into_effect(self) -> GlobalEffect {
+        match self {
+            Self::Deferred {
+                bound,
+                command,
+                action,
+            } => GlobalEffect::Deferred {
+                bound,
+                command,
+                action,
+            },
+            Self::Store {
+                bound,
+                command,
+                step,
+                outcome,
+            } => GlobalEffect::Store {
+                bound,
+                command,
+                step,
+                outcome,
+            },
+        }
+    }
+
+    /// 在岛自己的快照上重做一遍（岛的一刻开头，对它自己还排着的写）：只动计分板 / 命令
+    /// 存储的写进影子（`global::with_shadow`，包丢掉），让岛读得到自己前几刻的写，和这些写
+    /// 已经落地时一样。别的全局类命令不重做（落地前本来就看不见）。
+    ///
+    /// Replay on the island's own snapshot (at the start of the island's tick, for its own
+    /// writes still held): writes that touch only the scoreboard / command storage go into
+    /// the shadow (`global::with_shadow`, packets dropped) so the island reads its own
+    /// earlier writes as if they had landed. Other global commands are not replayed (they
+    /// were never visible before landing).
+    pub(crate) fn replay(&self, region: &mut Region) {
+        match self {
+            Self::Deferred {
+                bound,
+                command,
+                action,
+            } => {
+                let parsed = command.parsed();
+                if crate::command::replays_on_snapshot(parsed) {
+                    crate::global::with_shadow(region, true, |global, region| {
+                        let _ = bound.enter(|| action(global, region, bound.id, parsed));
+                    });
+                }
+            }
+            Self::Store {
+                bound,
+                command,
+                step,
+                outcome,
+            } => {
+                let parsed = command.parsed();
+                crate::global::with_shadow(region, true, |global, region| {
+                    bound.enter(|| {
+                        crate::command::execute::apply_queued_store(
+                            global, region, bound.id, parsed, *step, *outcome,
+                        );
+                    });
+                });
+            }
+        }
+    }
+}
+
 /// 岛写全局状态的口子。
 ///
 /// The island's port for writing global state.

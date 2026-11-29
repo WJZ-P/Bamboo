@@ -152,6 +152,7 @@ impl World {
             if changed && let Some(break_kind) = self.master.split_break {
                 self.apply_fresh_entity_break(break_kind);
             }
+            self.adopt_held_writes_of_empty_islands();
             self.islands.drop_empty();
             if !changed && moved == 0 {
                 break;
@@ -162,6 +163,12 @@ impl World {
             if !self.master.host.has_topology() {
                 break;
             }
+        }
+        // 合岛、拆掉空岛以后，等着的那些岛可能不在了：排着的写能落的落地。
+        // After merges and dropped islands the islands being waited for may be gone: land
+        // the held writes that can land now.
+        if self.hybrid() {
+            self.flush_held_writes(false);
         }
         let count = self.islands.len() as u64;
         let profiler = self.profiler();
@@ -247,6 +254,9 @@ impl World {
             from, HOME_REGION,
             "家岛总是吸收方（分区器并进编号最小的岛）"
         );
+        // 它排着的写交给 `into`，先后不变（`world/held_writes.rs`）。
+        // Its held writes go to `into` in the same order (`world/held_writes.rs`).
+        let held = self.take_held_writes(from);
         let Some(mut other) = self.islands.remove(from) else {
             self.master.host.merge_posts(into, from, &[]);
             return;
@@ -264,6 +274,7 @@ impl World {
         let delta = target.region.tick.game_time() - other.region.tick.game_time();
         target.absorb_island_boxed(other, delta);
         self.master.host.merge_posts(into, from, &moved);
+        self.give_held_writes(into, held);
         self.land_merge_effects(into, effects);
     }
 
@@ -357,12 +368,19 @@ impl World {
             let delta = target.region.tick.game_time() - child.region.tick.game_time();
             target.absorb_island_boxed(child, delta);
         } else {
-            // 新岛的时钟照抄原岛，欠的刻也一样（计划 5.5.1）。
-            // The new island copies the clock, and so the ticks owed (plan 5.5.1).
+            // 新岛的时钟照抄原岛，欠的刻也一样（计划 5.5.1）；交回到哪一刻也照抄，排着的写
+            // 留在原岛（`world/held_writes.rs`）。
+            // The new island copies the clock, and so the ticks owed (plan 5.5.1), and how
+            // far it has handed back; held writes stay with the original island
+            // (`world/held_writes.rs`).
             let debt = self.islands.debt(from);
+            let done = self.islands.slot_mut(from).map_or(0, |slot| slot.done);
+            let tick_key = self.islands.get(from).map_or(0, |island| island.tick_key);
+            child.tick_key = tick_key;
             self.islands.insert(child);
             if let Some(slot) = self.islands.slot_mut(to) {
                 slot.debt = debt;
+                slot.done = done;
             }
         }
         crate::region::island_split::lap("seat");
