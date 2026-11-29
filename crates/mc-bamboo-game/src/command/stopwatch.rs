@@ -367,6 +367,27 @@ mod tests {
         assert!(Stopwatches::from_tag(&Tag::Int(1), 0).is_empty());
     }
 
+    /// 存档里的读数是任意 `long`：官方 `elapsedMilliseconds` 按 Java `long` 回绕，
+    /// 不能在存盘或 `query` 时溢出 panic。
+    ///
+    /// A saved reading is any `long`: the official `elapsedMilliseconds` wraps like a Java
+    /// `long`, so saving or querying must not panic on overflow.
+    #[test]
+    fn a_huge_saved_reading_wraps_like_a_java_long() {
+        let tag = Tag::Compound(vec![(
+            "stopwatches".to_owned(),
+            Tag::Compound(vec![("minecraft:a".to_owned(), Tag::Long(i64::MAX))]),
+        )]);
+        let loaded = Stopwatches::from_tag(&tag, 0);
+        assert_eq!(
+            loaded.to_tag(5),
+            Tag::Compound(vec![(
+                "stopwatches".to_owned(),
+                Tag::Compound(vec![("minecraft:a".to_owned(), Tag::Long(i64::MIN + 4))]),
+            )])
+        );
+    }
+
     fn placed(region: &Region) -> bool {
         region
             .chunks
