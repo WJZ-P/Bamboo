@@ -938,7 +938,7 @@ mod block_entity_tests {
                 region.block_entities.find_dyn(at).is_some(),
                 "熔炉类走存档工厂回写"
             );
-            let rebuilt = data_source::block_entity_tag(&region, at);
+            let rebuilt = data_source::block_entity_tag(&region, at).expect("furnace data");
             assert!(
                 rebuilt.to_pretty_snbt().contains("cooking_time_spent"),
                 "活方块实体的 saveAdditional 键应该能读出来"
@@ -946,3 +946,6 @@ mod block_entity_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod block_codec_tests;

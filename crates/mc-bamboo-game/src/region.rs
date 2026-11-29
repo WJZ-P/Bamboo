@@ -47,6 +47,7 @@ mod column;
 pub(crate) use column::take_pristine_cost;
 #[cfg(test)]
 mod column_tests;
+pub(crate) mod block_entity_cell;
 pub(crate) mod content_snapshot;
 pub(crate) mod dirty;
 pub(crate) mod island_split;
