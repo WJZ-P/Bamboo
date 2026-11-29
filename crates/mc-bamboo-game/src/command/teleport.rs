@@ -592,3 +592,137 @@ fn level_of(region: &Region, id: PlayerId) -> u8 {
 fn target_name(region: &Region, target: Target) -> String {
     source::entity_name(region, target).unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_core::Vec3;
+
+    use crate::{
+        command::{on_command, tests::world_with},
+        inbound::PlayerId,
+        region::Region,
+    };
+
+    /// 一名 OP 骑在马上，旁边一头牛。
+    fn riding() -> (crate::global::Global, Region, PlayerId, i32, i32) {
+        let (mut global, mut region, id) = world_with("Rider", 4);
+        let horse = region.entities.spawn(Entity::by_mob_type(
+            MobType::Horse,
+            Vec3::new(8.5, -60.0, 8.5),
+        ));
+        let cow = region
+            .entities
+            .spawn(Entity::cow(Vec3::new(10.5, -60.0, 8.5)));
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "ride @s mount @e[type=horse,limit=1]",
+            None,
+        );
+        assert_eq!(region.players[&id].riding.vehicle, Some(horse));
+        (global, region, id, horse, cow)
+    }
+
+    /// 官方 `ServerPlayer.teleport`：`/tp` 一名骑着东西的玩家先 `removeVehicle`（下车，
+    /// `Player` 覆写成冷却 0），再落到目的地；以前不下车，下一刻骑乘又把人拉回载具上。
+    ///
+    /// Vanilla `ServerPlayer.teleport`: `/tp` of a riding player calls
+    /// `removeVehicle` first (dismount, with `Player`'s cooldown of 0) and then
+    /// lands; it used to stay mounted and be pulled back the next tick.
+    #[test]
+    fn teleporting_a_riding_player_dismounts_them() {
+        let (mut global, mut region, id, horse, _) = riding();
+        on_command(&mut global, &mut region, id, "tp @s 40 -60 40", None);
+        let player = &region.players[&id];
+        assert_eq!(player.riding.vehicle, None, "下车了");
+        assert_eq!(player.riding.boarding_cooldown, 0);
+        assert!(crate::riding::passengers(&region, horse).is_empty());
+        assert!(crate::riding::check_consistency(&region).is_empty());
+        crate::riding::tick(&mut region);
+        let at = region.players[&id].position();
+        assert_eq!((at.x, at.z), (40.5, 40.5), "没被拉回马上");
+    }
+
+    /// 官方 `Entity.teleportSameDimension`：`/tp` 一个有乘客的载具，乘客作为乘客跟着走
+    /// （不下车），落在「目的地 + 相对载具的偏移」；玩家乘客收到一次 `player_position`。
+    ///
+    /// Vanilla `teleportSameDimension`: `/tp` of a vehicle carries its
+    /// passengers as passengers (no dismount) to "destination + offset"; a
+    /// player passenger gets one `player_position`.
+    #[test]
+    fn teleporting_a_vehicle_carries_its_passengers() {
+        let (mut global, mut region, id, horse, _) = riding();
+        let horse_at = region.entities.public_at(horse).unwrap().position;
+        let offset = region.players[&id].position().subtract(horse_at);
+        let yaw = region.players[&id].yaw;
+        let awaiting = region.players[&id].teleport.awaiting_position;
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "tp @e[type=horse,limit=1] 40 -60 40",
+            None,
+        );
+        let destination = Vec3::new(40.5, -60.0, 40.5);
+        assert_eq!(
+            region.entities.public_at(horse).unwrap().position,
+            destination
+        );
+        let player = &region.players[&id];
+        assert_eq!(player.riding.vehicle, Some(horse), "还骑着");
+        assert_eq!(player.position(), destination.add(offset), "跟着马走");
+        assert_eq!(player.yaw, yaw, "没写旋转时朝向不变");
+        assert_ne!(
+            player.teleport.awaiting_position, awaiting,
+            "玩家乘客收到了传送包"
+        );
+        assert!(crate::riding::check_consistency(&region).is_empty());
+    }
+
+    /// 生物乘客也跟着走；被传送的实体自己骑着东西时先下车（`Entity.teleport → stopRiding`）。
+    ///
+    /// A mob passenger follows too; an entity that is itself riding gets off
+    /// first (`Entity.teleport → stopRiding`).
+    #[test]
+    fn mob_passengers_follow_and_a_riding_target_gets_off() {
+        let (mut global, mut region, id, horse, cow) = riding();
+        on_command(&mut global, &mut region, id, "ride @s dismount", None);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "ride @e[type=cow,limit=1] mount @e[type=horse,limit=1]",
+            None,
+        );
+        assert_eq!(region.entities.public_at(cow).unwrap().vehicle, Some(horse));
+        let gap = region
+            .entities
+            .public_at(cow)
+            .unwrap()
+            .position
+            .subtract(region.entities.public_at(horse).unwrap().position);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "tp @e[type=horse,limit=1] 40 -60 40",
+            None,
+        );
+        let cow_at = region.entities.public_at(cow).unwrap();
+        assert_eq!(cow_at.vehicle, Some(horse), "牛还骑着马");
+        assert_eq!(cow_at.position, Vec3::new(40.5, -60.0, 40.5).add(gap));
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "tp @e[type=cow,limit=1] 60 -60 60",
+            None,
+        );
+        let cow_at = region.entities.public_at(cow).unwrap();
+        assert_eq!(cow_at.vehicle, None, "被传送的牛先下了马");
+        assert_eq!(cow_at.position, Vec3::new(60.5, -60.0, 60.5));
+        assert!(crate::riding::passengers(&region, horse).is_empty());
+    }
+}
