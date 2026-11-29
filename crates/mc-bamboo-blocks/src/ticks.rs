@@ -761,6 +761,15 @@ impl BlockTicks {
     ///
     /// `can_tick` 是调用方从 [`crate::Level::chunk_ticks_blocks`] 拿来的判断。
     pub(crate) fn collect_due(&mut self, now: i64, can_tick: &ChunkTickCheck<'_>) {
+        // 时钟往前走了：上一刻的「本刻 tick 过」再也不会等于现在的时刻，全部丢掉。
+        // 记录留到这里才清，是因为玩家的包在拨时钟之前处理，那时还要看上一刻的记录。
+        //
+        // The clock moved on: last tick's "ticked this tick" records can never match again.
+        // They are kept until here because player packets are handled before the clock
+        // advances and still read them.
+        if now != self.now {
+            self.ticked_entities.clear();
+        }
         self.now = now;
         self.blocks.collect_due(now, can_tick);
     }
