@@ -1318,9 +1318,16 @@ impl Packet for AwardStats {
     const ID: i32 = clientbound::AWARD_STATS;
 
     fn read(reader: &mut Reader<'_>) -> Self {
-        Self {
-            count: list_len(reader),
+        let count = list_len(reader);
+        // 每项是 `(统计类型, 条目, 累计值)` 三个 VarInt，全部读完，免得剩下字节。
+        // Each entry is `(stat type, entry, value)` as three VarInts; read them all so
+        // no bytes are left over.
+        for _ in 0..count {
+            varint(reader);
+            varint(reader);
+            varint(reader);
         }
+        Self { count }
     }
 }
 
