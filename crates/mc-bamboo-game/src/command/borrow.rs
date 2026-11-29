@@ -637,6 +637,7 @@ impl Planner<'_> {
                 anchor: mc_bamboo_command::EntityAnchor::Feet,
                 eye_height: 0.0,
                 entity: None,
+                island_bound: false,
             };
             for step in steps
                 .iter()

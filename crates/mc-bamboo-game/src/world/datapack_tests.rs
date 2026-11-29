@@ -285,3 +285,92 @@ fn several_islands_run_tick_themselves_and_global_writes_land_once() {
         }
     });
 }
+
+/// 多岛时链按实体分叉以后的全局写（`at`、`positioned as`、`rotated as`、`facing entity`、
+/// `on`，以及经函数调用传下去的这种来源）由每个岛各自留下：合起来的次数和只有一个岛时
+/// 一样，每名玩家每刻一次。没有按实体分叉的（`if entity` 只是条件）仍只算主岛一份。
+///
+/// With several islands, global writes after a chain forked over entities (`at`,
+/// `positioned as`, `rotated as`, `facing entity`, `on`, and such a source handed down
+/// through a function call) are kept by each island: the total matches a single island,
+/// once per player per tick. A chain with no fork over entities (`if entity` is only a
+/// condition) still counts once, from the primary island.
+#[test]
+fn global_writes_after_an_entity_fork_count_on_every_island() {
+    use super::island_split_tests::{set_up, with_stack};
+    with_stack(|| {
+        for threads in [0, 2] {
+            let mut scene = set_up(3, Harness::new_islands(2, threads));
+            for _ in 0..3 {
+                scene.server.tick();
+            }
+            scene.server.world.settle_islands();
+            assert!(
+                scene.server.world.islands.several(),
+                "threads {threads}：场景要有好几个岛"
+            );
+            let players = scene.clients.len() as i32;
+            console(&mut scene.server, "scoreboard objectives add x dummy");
+            // Bamboo 的 `append` 还不会自己建出缺的列表，先建一个空的。
+            // Bamboo's `append` does not create a missing list yet; make an empty one.
+            console(
+                &mut scene.server,
+                "data modify storage a:s seen set value []",
+            );
+            install(
+                &mut scene.server,
+                &[
+                    (
+                        "a:tick",
+                        "execute at @a run scoreboard players add #at x 1\n\
+                         execute positioned as @a if loaded ~ ~ ~ run scoreboard players add #pos x 1\n\
+                         execute rotated as @a run scoreboard players add #rot x 1\n\
+                         execute facing entity @a feet run scoreboard players add #face x 1\n\
+                         execute at @a run function a:inner\n\
+                         execute at @a run data modify storage a:s seen append value 1\n\
+                         execute at @a store result score #stored x run scoreboard players get #at x\n\
+                         execute if entity @a run scoreboard players add #any x 1",
+                    ),
+                    ("a:inner", "scoreboard players add #inner x 1"),
+                ],
+                &[("minecraft:tick", &["a:tick"])],
+            );
+            for _ in 0..4 {
+                scene.server.tick();
+            }
+            assert!(scene.server.world.islands.several());
+            let ticks = 4;
+            for holder in ["#at", "#pos", "#rot", "#face", "#inner"] {
+                assert_eq!(
+                    score(&scene.server, holder),
+                    Some(ticks * players),
+                    "threads {threads}, {holder}"
+                );
+            }
+            let seen = match scene.server.global().command_storage.get("a:s") {
+                mc_bamboo_nbt::Tag::Compound(entries) => entries
+                    .iter()
+                    .find(|(key, _)| key == "seen")
+                    .map(|(_, list)| match list {
+                        mc_bamboo_nbt::Tag::List(items) => items.len() as i32,
+                        _ => -1,
+                    }),
+                _ => None,
+            };
+            assert_eq!(seen, Some(ticks * players), "threads {threads}");
+            assert!(
+                score(&scene.server, "#stored").is_some(),
+                "threads {threads}"
+            );
+            // `if entity` 不分叉：只有主岛那一份，主岛上有玩家时每刻一次。
+            // `if entity` does not fork: only the primary island's copy, once per tick
+            // while it has players.
+            assert_eq!(
+                score(&scene.server, "#any"),
+                Some(ticks),
+                "threads {threads}"
+            );
+            scene.server.shut_down();
+        }
+    });
+}

@@ -55,6 +55,10 @@ struct Context {
     anchor: EntityAnchor,
     entity: Option<Target>,
     permission: u8,
+    /// 见 [`source::Source::island_bound`]。
+    ///
+    /// See [`source::Source::island_bound`].
+    bound: bool,
 }
 
 /// 一个条件算出来的东西。官方的条件分三种：只有真假的（`addConditional`）、
@@ -122,6 +126,13 @@ pub(crate) struct Outcome {
     /// The return value (result, success) when the tail is a function. The official
     /// callback fires once per source and the last value stays.
     returned: Option<(i32, i32)>,
+    /// 跑了链尾的来源里有没有本岛实体来的（[`source::Source::island_bound`]）：有的话
+    /// 写回全局状态的 `store` 由这个岛留下。
+    ///
+    /// Whether any source that ran the tail came from this island's entities
+    /// ([`source::Source::island_bound`]): if so this island keeps a `store` into global
+    /// state.
+    bound: bool,
 }
 
 /// 执行一条 `/execute`。`ParsedCommand.chain` 是从外到内的各层重定向上下文。链本身在岛上
@@ -186,6 +197,7 @@ fn execute(
         anchor: base.anchor,
         entity: base.entity,
         permission: source::level(region, source_id),
+        bound: base.island_bound || base.entity.is_some(),
     }];
     let mut stores: Vec<&ChainStep> = Vec::new();
     let run_line = parsed.run_command.as_deref();
@@ -367,7 +379,10 @@ fn execute(
     } else {
         contexts.len()
     };
-    let mut outcome = Outcome::default();
+    let mut outcome = Outcome {
+        bound: contexts.iter().take(count).any(|context| context.bound),
+        ..Outcome::default()
+    };
     let mut reported = false;
     for context in contexts.iter().take(count) {
         let overridden = base_source(region, *context);
@@ -590,6 +605,7 @@ fn apply_step(
                     .into_iter()
                     .map(|entity| Context {
                         entity: Some(entity),
+                        bound: true,
                         ..context
                     })
                     .collect(),
@@ -603,7 +619,10 @@ fn apply_step(
             let mut out = Vec::new();
             for target in targets {
                 if let Some(pose) = target_pose(region, target) {
-                    let mut changed = context;
+                    let mut changed = Context {
+                        bound: true,
+                        ..context
+                    };
                     if step.kind != "rotated" {
                         changed.position = pose.0;
                     }
@@ -666,37 +685,49 @@ fn apply_step(
             }]))
         }
         "facing" => {
-            let to = if let Some(coords) = value("pos").and_then(Value::as_vec3) {
-                source::position(coords, base_source(region, context))
-            } else {
-                let selector = step
-                    .arguments
-                    .iter()
-                    .find(|(name, _)| name == "targets")
-                    .and_then(|(_, value)| Value::as_entity(value))
-                    .ok_or_else(|| fail("command.failed"))?;
-                let anchor = step
-                    .arguments
-                    .iter()
-                    .find(|(name, _)| name == "anchor")
-                    .and_then(|(_, value)| Value::as_entity_anchor(value))
-                    .unwrap_or(context.anchor);
-                let targets = selection(region, context, selector)?;
-                let Some(target) = targets.first().copied() else {
-                    return Ok(Some(Vec::new()));
-                };
-                let (mut position, ..) = target_pose(region, target).unwrap_or_default();
-                if anchor == EntityAnchor::Eyes {
-                    position.y += eye_height(region, target);
-                }
-                position
-            };
-            let (yaw, pitch) = look_angles(base_source(region, context).anchor_position(), to);
-            Ok(Some(vec![Context {
-                yaw,
-                pitch,
-                ..context
-            }]))
+            let from = base_source(region, context).anchor_position();
+            if let Some(coords) = value("pos").and_then(Value::as_vec3) {
+                let to = source::position(coords, base_source(region, context));
+                let (yaw, pitch) = look_angles(from, to);
+                return Ok(Some(vec![Context {
+                    yaw,
+                    pitch,
+                    ..context
+                }]));
+            }
+            let selector = step
+                .arguments
+                .iter()
+                .find(|(name, _)| name == "targets")
+                .and_then(|(_, value)| Value::as_entity(value))
+                .ok_or_else(|| fail("command.failed"))?;
+            let anchor = step
+                .arguments
+                .iter()
+                .find(|(name, _)| name == "anchor")
+                .and_then(|(_, value)| Value::as_entity_anchor(value))
+                .unwrap_or(context.anchor);
+            // 官方 `facing entity` 是 `fork`：每个目标一个上下文。
+            // Official `facing entity` is a `fork`: one context per target.
+            let targets = selection(region, context, selector)?;
+            Ok(Some(
+                targets
+                    .into_iter()
+                    .map(|target| {
+                        let (mut to, ..) = target_pose(region, target).unwrap_or_default();
+                        if anchor == EntityAnchor::Eyes {
+                            to.y += eye_height(region, target);
+                        }
+                        let (yaw, pitch) = look_angles(from, to);
+                        Context {
+                            yaw,
+                            pitch,
+                            bound: true,
+                            ..context
+                        }
+                    })
+                    .collect(),
+            ))
         }
         "align" => {
             let axes = value("axes")
@@ -745,6 +776,7 @@ fn apply_step(
             )?;
             Ok(Some(vec![Context {
                 entity: Some(Target::World(entity)),
+                bound: true,
                 ..context
             }]))
         }
@@ -778,6 +810,7 @@ fn relation(
             .into_iter()
             .map(|related| Context {
                 entity: Some(related),
+                bound: true,
                 ..context
             })
             .collect(),
@@ -1157,7 +1190,7 @@ fn apply_store(
             .position(|step| std::ptr::eq(step, store));
         if let Some(step) = step
             && !local
-            && exec::keeps_global(region, source_id)
+            && (outcome.bound || exec::keeps_global(region, source_id))
         {
             queue.push(crate::global_port::GlobalEffect::Store {
                 bound: Bound::current(region, source_id),
@@ -1250,6 +1283,7 @@ fn apply_store(
             anchor: EntityAnchor::Feet,
             entity: None,
             permission: 0,
+            bound: false,
         },
     )?;
     let mut root = data_source::read(global, region, &target).map_err(fail)?;
@@ -1378,6 +1412,7 @@ fn base_source(region: &Region, context: Context) -> source::Source {
             0.0
         },
         entity: context.entity,
+        island_bound: context.bound,
     }
 }
 
@@ -1819,5 +1854,34 @@ mod tests {
                 "每头牛脚下都放了一块石头"
             );
         }
+    }
+
+    /// 官方 `facing entity <targets> <anchor>` 是 `fork`：每个目标一个上下文，各自朝向它。
+    ///
+    /// Official `facing entity <targets> <anchor>` is a `fork`: one context per target,
+    /// each facing it.
+    #[test]
+    fn facing_entity_forks_over_every_target() {
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        for x in [2.5, 6.5] {
+            region.entities.spawn(mc_bamboo_blocks::entity::Entity::cow(
+                mc_bamboo_core::Vec3::new(x, -60.0, 2.5),
+            ));
+        }
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "scoreboard objectives add x dummy",
+            None,
+        );
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "execute facing entity @e[type=cow] feet run scoreboard players add #faced x 1",
+            None,
+        );
+        assert_eq!(global.scoreboard().score_value("#faced", "x"), Some(2));
     }
 }

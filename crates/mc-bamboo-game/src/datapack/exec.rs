@@ -329,17 +329,25 @@ pub(crate) fn as_island<T>(primary: bool, f: impl FnOnce() -> T) -> T {
     result
 }
 
-/// 排队实现下，这个来源的全局类命令要不要留下。多岛时每个岛都以服务器来源跑一遍 `#tick`，
-/// 没有执行实体的来源（官方 `CommandSourceStack.getEntity() == null`）在每个岛上都一样，
-/// 它的全局类命令只留主岛那一份；有执行实体时实体就在这个岛上，由这个岛留下。
+/// 排队实现下，这个来源的全局类命令要不要留下。多岛时每个岛都以服务器来源跑一遍 `#tick`。
+/// 来源是从本岛选出的实体来的（它自己是实体，或者链按本岛的实体分过叉：
+/// [`Source::island_bound`]）时，这些实体只在这个岛上，由这个岛留下；把各岛留下的加起来
+/// 就是只有一个岛时的那些写。别的来源（链上没有按实体分叉）在每个岛上都一样，只留主岛
+/// 那一份。
 ///
 /// Under the queued port, whether a global command of this source is kept. With several
-/// islands every island runs `#tick` as the server source; a source without an executing
-/// entity (official `CommandSourceStack.getEntity() == null`) is the same on every island,
-/// so only the primary island keeps its global commands. With an executing entity the
-/// entity lives on this island and this island keeps the command.
+/// islands every island runs `#tick` as the server source. When the source comes from
+/// entities selected on this island (it is an entity, or the chain forked over this
+/// island's entities: [`Source::island_bound`]) those entities live on this island only
+/// and this island keeps the command; the islands' kept writes add up to the writes of a
+/// single island. Any other source (no fork over entities in the chain) is the same on
+/// every island, so only the primary island keeps its commands.
 pub(crate) fn keeps_global(region: &Region, id: PlayerId) -> bool {
-    PRIMARY.with(Cell::get) || source::of(region, id).entity.is_some()
+    if PRIMARY.with(Cell::get) {
+        return true;
+    }
+    let source = source::of(region, id);
+    source.island_bound || source.entity.is_some()
 }
 
 /// 排队的全局类命令的解析结果：共享函数体里的那一条，或者 `run` 后面预解析的链尾。
