@@ -343,7 +343,14 @@ impl CommandGraph {
             .and_then(|tail| self.parse_nested(tail, permission_level, depth + 1).ok())
             .map(std::sync::Arc::new);
         let is_execute = chain.first().is_some_and(|step| step.level == 0);
-        let action = if is_execute {
+        // 官方 `ContextChain.tryFlatten`：最深一层没有 `executes`（`execute as @a`、
+        // `execute if function <名字>`、`return run execute as @a`）就是不完整的命令。
+        // Official `ContextChain.tryFlatten`: a deepest layer without `executes`
+        // (`execute as @a`, `execute if function <name>`, `return run execute as @a`) is an
+        // incomplete command.
+        let action = if deepest.command.is_none() {
+            None
+        } else if is_execute {
             // `/execute run` 重定向到整棵树，最深一层是链尾命令；整行仍由
             // `/execute` 的动作处理，链尾命令在执行期单独解析。
             // `/execute run` redirects to the whole tree, so the deepest layer

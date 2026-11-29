@@ -929,18 +929,12 @@ fn named_condition(
             .ok_or_else(|| fail("command.failed"))
             .and_then(|tag| predicate_view::test(region, context.position, context.entity, tag))
             .map(Verdict::Bool),
-        // Bamboo 没有数据包函数：官方 `FunctionArgument.getFunctions` 对不存在的函数或
-        // 函数标签抛这两个错误。
-        // Bamboo has no data-pack functions: official `FunctionArgument.getFunctions`
-        // throws these two errors for a missing function or function tag.
-        "function" => Err(match text("name") {
-            Ok(name) if name.starts_with('#') => fail_with(
-                "arguments.function.tag.unknown",
-                [name[1..].to_owned().into()],
-            ),
-            Ok(name) => fail_with("arguments.function.unknown", [name.to_owned().into()]),
-            Err(failure) => failure,
-        }),
+        // 官方 `if|unless function <名字>` 没有 `executes`，写在链尾的命令解析就不通过
+        // （`ContextChain.tryFlatten`），走不到这里；链中间的走 `function_condition`。
+        // Official `if|unless function <name>` has no `executes`, so a command ending
+        // there fails to parse (`ContextChain.tryFlatten`) and never gets here; mid-chain
+        // it goes through `function_condition`.
+        "function" => Err(fail("command.unknown.command")),
         // Bamboo 没有 `/stopwatch`，秒表表永远是空的：官方 `checkStopwatch` 报不存在。
         // Bamboo has no `/stopwatch`, so no stopwatch ever exists: official
         // `checkStopwatch` reports it as missing.
