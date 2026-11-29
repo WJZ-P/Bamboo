@@ -24,11 +24,11 @@ use std::{
     collections::{BinaryHeap, HashSet},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    thread::{self, JoinHandle},
+    thread::{self, JoinHandle, Thread},
     time::Duration,
 };
 
@@ -92,6 +92,12 @@ struct Shared<J> {
     ready: Condvar,
     /// 还活着的工作线程数。只有线程本身出了 `catch_unwind` 接不住的错才会少。
     alive: AtomicUsize,
+    /// 可选的唤醒句柄：Director 线程模式下，工作线程每寄出一条回执后 `unpark` 它。
+    /// 没设（缺省）时工作线程的行为和以前完全相同。
+    ///
+    /// Optional wake handle: in Director-thread mode each worker `unpark`s it
+    /// after sending one reply. Unset (default) leaves worker behaviour identical.
+    wake: OnceLock<Thread>,
     #[cfg(feature = "pipeline-bench")]
     job_ns: std::sync::atomic::AtomicU64,
 }
@@ -136,6 +142,7 @@ impl<J: PoolJob> ComputePool<J> {
             }),
             ready: Condvar::new(),
             alive: AtomicUsize::new(0),
+            wake: OnceLock::new(),
             #[cfg(feature = "pipeline-bench")]
             job_ns: Default::default(),
         });
@@ -166,6 +173,16 @@ impl<J: PoolJob> ComputePool<J> {
             }
         }
         Ok(pool)
+    }
+
+    /// 装上唤醒句柄（Director 线程模式）。工作线程每寄出一条回执后 `unpark` 它，
+    /// 让 Director 线程不必靠超时轮询就能在回执到达时醒来。没装过就是空操作。
+    ///
+    /// Install a wake handle (Director-thread mode). After each reply a worker
+    /// `unpark`s it so the Director thread wakes on arrival without timeout
+    /// polling. A no-op when never installed.
+    pub(crate) fn set_wake(&self, thread: Thread) {
+        let _ = self.shared.wake.set(thread);
     }
 
     /// 提交一个任务。`priority` 小的先跑，同优先级按 `id` 从小到大。
@@ -317,6 +334,15 @@ fn worker<J: PoolJob>(shared: &Shared<J>, replies: &Sender<(u64, J::Reply)>) {
             job.cancelled()
         } else {
             let mut job = job;
+            // 乱序压力：开关开着时按 TaskId + 种子睡 0–3 ms，让回执以不同顺序到达；
+            // 缺省不生效，不睡、不改任何字节。
+            // Out-of-order stress: when the switch is on, sleep 0–3 ms by
+            // TaskId + seed so replies arrive in a different order; inert by
+            // default (no sleep, no byte change).
+            let delay = injected_delay(id);
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
             let output = catch_unwind(AssertUnwindSafe(|| job.run())).map_err(panic_message);
             job.finish(output)
         };
@@ -330,6 +356,12 @@ fn worker<J: PoolJob>(shared: &Shared<J>, replies: &Sender<(u64, J::Reply)>) {
         shared.lock().bench.reply_sent();
         // 接收端没了说明池子正在 drop，回执没人要了。
         let _ = replies.send((id, reply));
+        // 回执到了就唤醒 Director 线程；没装句柄时 `get()` 为空，什么都不做。
+        // Wake the Director thread once the reply is in; with no handle this is
+        // a no-op.
+        if let Some(thread) = shared.wake.get() {
+            thread.unpark();
+        }
     }
 }
 
@@ -340,6 +372,45 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
         format!("compute job panicked: {message}")
     } else {
         "compute job panicked".to_owned()
+    }
+}
+
+/// 乱序压力用的调试开关（`BAMBOO_POOL_DELAY_SEED`），照 `chunk_generator.rs` 里
+/// `BAMBOO_FAKE_GEN_DELAY_US` 的做法：只在设了环境变量的测试 / 基准里生效，
+/// 缺省（没设）不生效，工作线程的行为和以前完全相同。
+///
+/// Debug switch for out-of-order stress (`BAMBOO_POOL_DELAY_SEED`), following
+/// `BAMBOO_FAKE_GEN_DELAY_US` in `chunk_generator.rs`: active only in
+/// tests / benchmarks that set the env var; unset (default) leaves worker
+/// behaviour identical to before.
+const POOL_DELAY_ENV: &str = "BAMBOO_POOL_DELAY_SEED";
+static POOL_DELAY_SEED: OnceLock<Option<u64>> = OnceLock::new();
+
+/// 按 `(TaskId, seed)` 确定性地算一个 0–2999 µs 的延迟。不同种子给不同任务
+/// 不同延迟，打乱计算池回执到达的顺序；同一个 `(id, seed)` 永远同一个值。
+///
+/// Deterministically derive a 0–2999 µs delay from `(TaskId, seed)`. Different
+/// seeds give different tasks different delays, scrambling reply order; the
+/// same `(id, seed)` always yields the same value.
+fn delay_micros(id: u64, seed: u64) -> u64 {
+    let mixed = id
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(seed)
+        .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    (mixed >> 32) % 3000
+}
+
+/// 这条任务要注入的延迟；开关没设时恒为 0（缺省不生效）。
+/// Injected delay for this job; zero when the switch is unset (default).
+fn injected_delay(id: u64) -> Duration {
+    let seed = POOL_DELAY_SEED.get_or_init(|| {
+        std::env::var(POOL_DELAY_ENV)
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+    });
+    match seed {
+        Some(seed) => Duration::from_micros(delay_micros(id, *seed)),
+        None => Duration::ZERO,
     }
 }
 
@@ -494,5 +565,27 @@ mod tests {
             pool.submit(id, 0, square(id));
         }
         drop(pool);
+    }
+
+    /// 乱序压力的延迟是确定性纯函数：同一个 `(id, seed)` 永远相同、落在
+    /// 0–3 ms 内；不同种子会改变一批任务的延迟（否则打乱不了回执顺序）。
+    ///
+    /// The stress delay is a deterministic pure function: the same
+    /// `(id, seed)` always matches and stays within 0–3 ms; different seeds
+    /// change some tasks' delays (otherwise reply order would not shuffle).
+    #[test]
+    fn injected_delay_is_deterministic_and_varies_by_task_and_seed() {
+        for seed in [0_u64, 1, 2, 3, 42] {
+            for id in 0..128_u64 {
+                assert_eq!(delay_micros(id, seed), delay_micros(id, seed));
+                assert!(delay_micros(id, seed) < 3000, "延迟在 0–3 ms 内");
+            }
+        }
+        let changed = (0..128_u64).any(|id| delay_micros(id, 1) != delay_micros(id, 2));
+        assert!(changed, "不同种子要改变延迟");
+        assert!(
+            (0..128_u64).any(|id| delay_micros(id, 1) != delay_micros(id + 1, 1)),
+            "不同任务也要有不同的延迟"
+        );
     }
 }

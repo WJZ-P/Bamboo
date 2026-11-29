@@ -362,13 +362,86 @@ impl Ctx<'_> {
 
     /// 官方 `Slot.mayPlace`。只有潜影盒的槽拒绝潜影盒；商人菜单的结果格（2）只读。
     fn may_place(&self, index: usize, stack: &ItemStack) -> bool {
-        if self.merchant.is_some() && index == RESULT_SLOT {
+        if self.is_result(index) {
             return false;
         }
         if self.kind != ContainerKind::ShulkerBox || index >= self.container_size {
             return true;
         }
         !is_shulker_box_item(stack)
+    }
+
+    /// 这一格是不是商人菜单的结果格（`MerchantResultSlot`）。
+    ///
+    /// Whether this is the merchant menu's result slot (`MerchantResultSlot`).
+    fn is_result(&self, index: usize) -> bool {
+        self.merchant.is_some() && index == RESULT_SLOT
+    }
+
+    /// 结果格被取走之后：`MerchantResultSlot.onTake` 扣付款、记一次使用，付款格的
+    /// `setItem` 再触发 `updateSellItem` 把结果格按剩下的付款重新填上。
+    ///
+    /// After the result leaves its slot: `MerchantResultSlot.onTake` charges the
+    /// payment and counts one use, then `setItem` on the payment slots runs
+    /// `updateSellItem`, refilling the result from what is left.
+    fn on_result_taken(&mut self) {
+        self.merchant_take();
+        self.settle_merchant();
+    }
+
+    /// `MerchantResultSlot` 的 `tryRemove`：`mayPlace` 为假所以 `allowModification` 为假，
+    /// 拿不下整堆就不给；`MerchantContainer.removeItem(2, n)` 不管 `n` 都给整堆。
+    /// 取走就算成交。
+    ///
+    /// `tryRemove` on a `MerchantResultSlot`: `mayPlace` is false, so
+    /// `allowModification` is false and nothing leaves unless the whole stack fits;
+    /// `MerchantContainer.removeItem(2, n)` gives the whole stack whatever `n` is.
+    /// Taking it completes the trade.
+    fn try_remove_result(&mut self, amount: i32, max_amount: i32) -> Option<ItemStack> {
+        let current = self.get(RESULT_SLOT);
+        if current.is_empty() || max_amount < current.count || amount.min(max_amount) <= 0 {
+            return None;
+        }
+        self.set(RESULT_SLOT, ItemStack::empty());
+        self.on_result_taken();
+        Some(current)
+    }
+
+    /// `MerchantMenu.quickMoveStack`：结果格从后往前搬进玩家的 36 格并成交；付款格从前
+    /// 往后搬进 36 格；背包和快捷栏之间互相搬。物品栏里的东西从不进付款格和结果格。
+    ///
+    /// `MerchantMenu.quickMoveStack`: the result moves into the player's 36 slots back
+    /// to front and completes the trade; a payment moves into them front to back; the
+    /// inventory and the hotbar move into each other. Nothing from the inventory ever
+    /// enters the payment or result slots.
+    fn quick_move_merchant(&mut self, index: usize) -> ItemStack {
+        const INVENTORY_END: usize = 30;
+        let clicked = self.get(index);
+        if clicked.is_empty() {
+            return ItemStack::empty();
+        }
+        let mut stack = clicked.clone();
+        let end = self.slots_len();
+        let start = self.container_size;
+        let moved = match index {
+            RESULT_SLOT => self.move_item_stack_to(&mut stack, start, end, true),
+            0 | 1 => self.move_item_stack_to(&mut stack, start, end, false),
+            _ if index < INVENTORY_END => {
+                self.move_item_stack_to(&mut stack, INVENTORY_END, end, false)
+            }
+            _ => self.move_item_stack_to(&mut stack, start, INVENTORY_END, false),
+        };
+        if !moved {
+            return ItemStack::empty();
+        }
+        self.set(index, stack.clone());
+        if stack.count == clicked.count {
+            return ItemStack::empty();
+        }
+        if index == RESULT_SLOT {
+            self.on_result_taken();
+        }
+        clicked
     }
 
     /// 取出结果格后完成交易（`MerchantResultSlot.onTake` 的扣付款 + 使用次数）。
@@ -411,6 +484,9 @@ impl Ctx<'_> {
 
     /// 官方 `Slot.tryRemove`，`allowModification` 和 `mayPickup` 在我们的槽上恒为真。
     fn try_remove(&mut self, index: usize, amount: i32, max_amount: i32) -> Option<ItemStack> {
+        if self.is_result(index) {
+            return self.try_remove_result(amount, max_amount);
+        }
         let amount = amount.min(max_amount);
         let current = self.get(index);
         if current.is_empty() || amount <= 0 {
@@ -535,6 +611,9 @@ impl Ctx<'_> {
 
     /// 各个菜单的 `quickMoveStack`。容器侧移到物品栏，物品栏侧移到容器。
     fn quick_move(&mut self, index: usize) -> ItemStack {
+        if self.merchant.is_some() {
+            return self.quick_move_merchant(index);
+        }
         let clicked = self.get(index);
         if clicked.is_empty() {
             return ItemStack::empty();
@@ -557,29 +636,28 @@ impl Ctx<'_> {
         {
             return ItemStack::empty();
         }
-        // 商人结果格 Shift 取出：搬进背包后完成一次交易并重算结果，官方
-        // `MerchantResultSlot.onTake` 的扣付款 + 使用次数 + `updateSellItem`。
-        if index == RESULT_SLOT && self.merchant.is_some() {
-            self.merchant_take();
-            self.settle_merchant();
-        }
         clicked
     }
 
-    /// 官方 `Inventory.add`：先找能叠上去的槽，再找空格。腾不出地方时返回 `false`。
-    fn add_to_inventory(&mut self, mut stack: ItemStack) -> bool {
+    /// 官方 `Inventory.add`：先找能叠上去的槽，再找空格。腾不出地方时返回 `false`，
+    /// 没放进去的数量留在 `stack` 里。
+    ///
+    /// Vanilla `Inventory.add`. Returns `false` when room runs out; what did not fit
+    /// stays in `stack`.
+    fn add_to_inventory(&mut self, stack: &mut ItemStack) -> bool {
         if stack.is_empty() {
             return false;
         }
         let mut last;
         loop {
             last = stack.count;
-            stack.count = self.add_resource(&stack);
+            stack.count = self.add_resource(stack);
             if stack.is_empty() || stack.count >= last {
                 break;
             }
         }
         if stack.count == last && self.creative {
+            stack.count = 0;
             return true;
         }
         stack.count < last
@@ -655,12 +733,16 @@ fn do_click(ctx: &mut Ctx, slot_index: i32, button: i32, input: ContainerInput) 
 
 fn pickup_or_quick_move(ctx: &mut Ctx, slot_index: i32, button: i32, quick: bool) {
     if slot_index == -999 {
+        // 官方 `player.drop(carried, true)`：左键丢出整堆，右键丢出一个。
+        // Vanilla `player.drop(carried, true)`: a left click drops the whole stack,
+        // a right click drops one.
         if !ctx.carried.is_empty() {
-            if button == 0 {
-                *ctx.carried = ItemStack::empty();
+            let dropped = if button == 0 {
+                std::mem::take(ctx.carried)
             } else {
-                split(ctx.carried, 1);
-            }
+                split(ctx.carried, 1)
+            };
+            ctx.thrown.push(dropped);
         }
         return;
     }
@@ -694,12 +776,10 @@ fn pickup(ctx: &mut Ctx, index: usize, primary: bool) {
         } else {
             (clicked.count + 1) / 2
         };
+        // 商人的结果格在 `try_remove` 里整堆取出并成交。
+        // A merchant result leaves whole and completes the trade inside `try_remove`.
         if let Some(taken) = ctx.try_remove(index, amount, i32::MAX) {
             *ctx.carried = taken;
-            // 结果格取出即完成交易：扣付款、加使用次数。
-            if index == RESULT_SLOT {
-                ctx.merchant_take();
-            }
         }
     } else if ctx.may_place(index, &carried) {
         if is_same_item_same_components(&clicked, &carried) {
@@ -731,9 +811,15 @@ fn swap_with_inventory(ctx: &mut Ctx, slot_index: i32, button: i32) {
         return;
     }
     if source.is_empty() {
-        // `mayPickup` 在我们的槽上恒为真，`onSwapCraft` 和 `onTake` 什么也不做。
+        // `mayPickup` 在我们的槽上恒为真，`onSwapCraft` 什么也不做；`onTake` 只有商人的
+        // 结果格有事做：成交。
+        // `mayPickup` is always true here and `onSwapCraft` does nothing; `onTake` only
+        // matters for a merchant result, where it completes the trade.
         ctx.inventory.slots[source_slot] = target;
         ctx.set(index, ItemStack::empty());
+        if ctx.is_result(index) {
+            ctx.on_result_taken();
+        }
     } else if target.is_empty() {
         if ctx.may_place(index, &source) {
             let max = stack_limit(&source);
@@ -750,7 +836,12 @@ fn swap_with_inventory(ctx: &mut Ctx, slot_index: i32, button: i32) {
         if source.count > max {
             let taken = split(&mut ctx.inventory.slots[source_slot], max);
             ctx.set(index, taken);
-            ctx.add_to_inventory(target);
+            // 官方：`if (!inventory.add(target)) player.drop(target, true)`。
+            // Vanilla: `if (!inventory.add(target)) player.drop(target, true)`.
+            let mut target = target;
+            if !ctx.add_to_inventory(&mut target) && !target.is_empty() {
+                ctx.thrown.push(target);
+            }
         } else {
             ctx.inventory.slots[source_slot] = target;
             ctx.set(index, source);
@@ -796,6 +887,13 @@ fn pickup_all(ctx: &mut Ctx, slot_index: i32, button: i32) {
     let target = ctx.get(index);
     // `mayPickup` 恒为真，所以只有点在空格上时才会收集。
     if ctx.carried.is_empty() || !target.is_empty() {
+        return;
+    }
+    // `MerchantMenu.canTakeItemForPickAll` 恒为假：商人菜单里双击什么也收不到，
+    // 结果格的预览尤其不能被收走。
+    // `MerchantMenu.canTakeItemForPickAll` is always false: a double click collects
+    // nothing in a merchant menu, least of all the result preview.
+    if ctx.merchant.is_some() {
         return;
     }
     let start: i64 = if button == 0 {
@@ -1251,25 +1349,84 @@ pub(crate) fn close_menu(region: &mut Region, id: PlayerId) {
             container_id: menu.container_id,
         },
     );
-    finish_menu(region, id, &mut menu, true);
+    finish_menu(region, id, &mut menu, GiveBack::Inventory);
 }
 
 /// 客户端自己关掉了菜单。官方不看 `container_id`，也不回包。
+///
+/// 官方 `doCloseContainer` 调的是 `containerMenu.removed`：没开别的菜单时关的就是物品栏
+/// 菜单，`InventoryMenu.removed` 把光标上的东西和 2×2 合成格里的材料放回物品栏。
+///
+/// The client closed its menu. Vanilla `doCloseContainer` calls `containerMenu.removed`;
+/// with no other menu open that is the inventory menu, whose `removed` puts the carried
+/// stack and the 2×2 crafting ingredients back into the inventory.
 pub(crate) fn on_close_request(region: &mut Region, id: PlayerId) {
     let Some(mut menu) = region.menus.remove(&id) else {
+        station::return_player_grid(region, id, GiveBack::Inventory);
         return;
     };
-    finish_menu(region, id, &mut menu, true);
+    finish_menu(region, id, &mut menu, GiveBack::Inventory);
 }
 
-/// 玩家断开。官方这时不把光标上的东西放回物品栏，因为没有连接可发了。
+/// 跨岛时被强制清场：玩家还在世界里，只是菜单留不住。和够不着时服务端关菜单一样，
+/// 东西放回物品栏，放不下的才丢在地上。
+///
+/// A forced clear while crossing islands: the player stays in the world and only the
+/// menu cannot be kept. As when the server closes an out-of-reach menu, the stacks go
+/// back into the inventory and only what does not fit is dropped.
 pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
-    let Some(mut menu) = region.menus.remove(&id) else {
-        station::return_player_grid(region, id);
-        return;
-    };
-    finish_menu(region, id, &mut menu, false);
-    station::return_player_grid(region, id);
+    if let Some(mut menu) = region.menus.remove(&id) {
+        finish_menu(region, id, &mut menu, GiveBack::Inventory);
+    }
+    station::return_player_grid(region, id, GiveBack::Inventory);
+}
+
+/// 玩家实体被移除：断线，或者死后重生时旧实体被换掉。官方 `Player.remove`：先
+/// `inventoryMenu.removed`，开着别的菜单再 `doCloseContainer` → `containerMenu.removed`。
+/// 这时 `dropOrPlaceInInventory` 看到玩家已移除（或已断开），光标、合成格、工作台输入格和
+/// 交易付款格里的东西都走 `player.drop(stack, false)` 掉在玩家所在的地方。
+///
+/// 断线时官方先存玩家档再移除。这里在存档之前调：这些东西本来就不在 `Inventory` 里，
+/// 存档里没有它们，先丢后存和先存后丢写出来的档一样。
+///
+/// The player entity is removed: a disconnect, or the old entity being replaced at
+/// respawn after a death. Official `Player.remove` runs `inventoryMenu.removed`, then
+/// `doCloseContainer` → `containerMenu.removed` when another menu is open. By then
+/// `dropOrPlaceInInventory` sees a removed (or disconnected) player, so the carried
+/// stack, the crafting grid, workstation inputs and trade payment all go through
+/// `player.drop(stack, false)` and land where the player is.
+///
+/// On a disconnect vanilla saves the player before removing it. This runs before the
+/// save: none of these stacks are part of `Inventory`, so they are not in the save
+/// and dropping first or saving first writes the same file.
+pub(crate) fn on_removed(region: &mut Region, id: PlayerId) {
+    station::return_player_grid(region, id, GiveBack::Ground);
+    if let Some(mut menu) = region.menus.remove(&id) {
+        finish_menu(region, id, &mut menu, GiveBack::Ground);
+    }
+}
+
+/// 菜单没了以后里面的东西去哪，官方 `AbstractContainerMenu.dropOrPlaceInInventory`。
+///
+/// Where a menu's stacks go once it is gone, official
+/// `AbstractContainerMenu.dropOrPlaceInInventory`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GiveBack {
+    /// 玩家还在：`placeItemBackInInventory`。
+    ///
+    /// The player is still there: `placeItemBackInInventory`.
+    Inventory,
+    /// 玩家已移除或已断开：`player.drop(stack, false)`。
+    ///
+    /// The player is removed or disconnected: `player.drop(stack, false)`.
+    Ground,
+}
+
+pub(crate) fn give_back(region: &mut Region, id: PlayerId, stack: ItemStack, how: GiveBack) {
+    match how {
+        GiveBack::Inventory => place_item_back_in_inventory(region, id, stack),
+        GiveBack::Ground => crate::drops::spawn_throw(region, id, stack),
+    }
 }
 
 /// 切石机选结果。官方 `handleContainerButtonClick`。
@@ -1366,13 +1523,13 @@ pub(crate) fn on_slot_state_changed(
 }
 
 /// 官方 `AbstractContainerMenu.removed` 加子类的 `stopOpen`。
-fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, return_items: bool) {
+fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, how: GiveBack) {
     if let Some(state) = menu.merchant.take() {
         let carried = std::mem::take(&mut menu.carried);
-        if return_items {
-            for stack in state.payment.into_iter().chain([carried]) {
-                place_item_back_in_inventory(region, id, stack);
-            }
+        // `MerchantMenu.removed`：先 `super.removed`（光标），再两个付款格。
+        // `MerchantMenu.removed`: `super.removed` (the cursor) first, then both payment slots.
+        for stack in [carried].into_iter().chain(state.payment) {
+            give_back(region, id, stack, how);
         }
         // `MerchantMenu.removed` → `stopTrading()`：菜单关了就不再算交易中，降频豁免随之解除。
         region.entities.with_mut(state.villager, |entity| {
@@ -1383,13 +1540,11 @@ fn finish_menu(region: &mut Region, id: PlayerId, menu: &mut Menu, return_items:
         return;
     }
     if menu.station.is_some() {
-        station::finish(region, id, menu, return_items);
+        station::finish(region, id, menu, how);
         return;
     }
     let carried = std::mem::take(&mut menu.carried);
-    if return_items {
-        place_item_back_in_inventory(region, id, carried);
-    }
+    give_back(region, id, carried, how);
     // `stopOpen` 看的是关菜单这一刻的游戏模式，和官方一样不管打开时是什么模式。
     if !is_spectator(region, id) {
         for pos in menu.target.positions() {
@@ -1536,6 +1691,7 @@ pub(crate) fn tick(region: &mut Region) {
             if !valid {
                 warn!(
                     player = id.0,
+                    menu_target = ?region.menus.get(&id).map(|menu| &menu.target),
                     "closing a menu whose block is gone or out of reach"
                 );
                 close_menu(region, id);
@@ -1565,12 +1721,15 @@ pub(crate) fn tick(region: &mut Region) {
         };
         broadcast_changes(region, id, &mut menu);
         let valid = still_valid(region, id, &menu);
-        region.menus.insert(id, menu);
         if !valid {
             warn!(
                 player = id.0,
+                menu_target = ?menu.target,
                 "closing a menu whose block is gone or out of reach"
             );
+        }
+        region.menus.insert(id, menu);
+        if !valid {
             close_menu(region, id);
         }
     }
@@ -1750,7 +1909,22 @@ fn on_click_default_with_maps(
         .is_some_and(|player| player.game_mode == GameMode::Creative);
     let mut thrown = Vec::new();
     let mut sounds = Vec::new();
+    // 商人菜单：点击逻辑拿一份交易表的副本去算（结果格、成交、售罄都看它），
+    // 点完按 `uses` 的增量给村民补上每一笔成交的后果。
+    // A merchant menu: the click works on a copy of the offers (result slot, trades
+    // and stock all read it); afterwards each completed trade is applied to the
+    // villager from the growth in `uses`.
+    let mut offers = menu
+        .merchant
+        .as_ref()
+        .and_then(|state| crate::merchant::villager_offers(region, state.villager))
+        .unwrap_or_default();
+    let uses_before: Vec<i32> = offers.iter().map(|offer| offer.uses).collect();
     if let Some(player) = region.players.get_mut(&id) {
+        let merchant = menu.merchant.as_mut().map(|state| MerchantCtx {
+            offers: &mut offers,
+            selection_hint: &mut state.selection_hint,
+        });
         let mut ctx = Ctx {
             kind: menu.kind,
             container_size: menu.container_size,
@@ -1762,9 +1936,13 @@ fn on_click_default_with_maps(
             quickcraft_slots: &mut menu.quickcraft_slots,
             creative,
             thrown: &mut thrown,
-            merchant: None,
+            merchant,
             sounds: &mut sounds,
         };
+        // 结果格是按当前交易表算出来的预览；交易表可能在两次点击之间变过（补货、升级）。
+        // The result slot is a preview of the current offers, which may have changed
+        // between clicks (restock, level-up).
+        ctx.settle_merchant();
         do_click(
             &mut ctx,
             i32::from(packet.slot),
@@ -1776,6 +1954,15 @@ fn on_click_default_with_maps(
         crate::drops::spawn_throw(region, id, stack);
     }
     bundle::send_sounds(region, id, &sounds);
+    let trades: Vec<(usize, ItemStack)> = offers
+        .iter()
+        .zip(&uses_before)
+        .enumerate()
+        .flat_map(|(index, (offer, before))| {
+            (0..offer.uses - before).map(move |_| (index, offer.result.clone()))
+        })
+        .collect();
+    crate::merchant::complete_trades(region, id, &menu, &trades);
     if ender {
         if let Some(player) = region.players.get_mut(&id) {
             player

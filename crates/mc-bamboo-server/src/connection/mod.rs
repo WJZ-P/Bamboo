@@ -214,6 +214,14 @@ async fn pre_play(
     debug!(?handshake, "received handshake");
 
     match handshake.intent {
+        // 官方 `ServerHandshakePacketListenerImpl`：`enable-status` 关着时
+        // `connection.disconnect(IGNORE_STATUS_REASON)`，status 协议没有断开包，直接关连接。
+        // Official `ServerHandshakePacketListenerImpl`: with `enable-status` off the
+        // connection is closed; the status protocol has no disconnect packet.
+        Intent::Status if !shared.config.enable_status => {
+            connection.finish().await?;
+            Ok(None)
+        }
         Intent::Status => {
             status::serve(connection, shared).await?;
             connection.finish().await?;
@@ -362,6 +370,18 @@ impl Connection {
         }
     }
 
+    /// 开了转发时，代理报来的才是玩家的地址：IP 封禁、`/ban-ip <玩家>` 和日志都用它。
+    /// 不换的话 `peer_ip` 是代理的地址，封一个人的 IP 等于封掉代理后面所有人。
+    /// Spigot 和 Paper 也是在这里把连接的远端地址换成转发来的地址。
+    ///
+    /// With forwarding on, the address the proxy reports is the player's: IP bans,
+    /// `/ban-ip <player>` and logs use it. Otherwise `peer_ip` is the proxy's address
+    /// and banning one player's IP bans everyone behind the proxy. Spigot and Paper
+    /// replace the connection's remote address with the forwarded one at this point too.
+    fn adopt_forwarded_address(&mut self, address: IpAddr) {
+        self.peer_ip = address.to_string();
+    }
+
     /// 客户端的地址，拿不到时返回 `None`。开了 `prevent-proxy-connections` 要把它告诉 Mojang。
     fn peer_ip(&self) -> Option<IpAddr> {
         self.stream.peer_addr().ok().map(|peer| peer.ip())
@@ -398,7 +418,10 @@ impl Connection {
     async fn write(&mut self, frames: &[u8]) -> Result<(), ConnectionError> {
         let compressed = match self.compression {
             Some(threshold) => Some(compression::encode_frames(frames, threshold)?),
-            None => None,
+            None => {
+                mc_bamboo_protocol::frame::check_wire_frames(frames)?;
+                None
+            }
         };
         let payload = compressed.as_deref().unwrap_or(frames);
         match &mut self.encryption {

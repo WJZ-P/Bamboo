@@ -23,16 +23,14 @@ const CHAT_DISABLED: &str = "chat.disabled.options";
 
 /// 每条消息或者命令给 [`TickThrottler`] 加多少。
 const SPAM_INCREMENT_STEP: i32 = 20;
-/// `chat-spam-threshold-seconds` 和 `command-spam-threshold-seconds` 默认都是 10，阈值是它们的 20 倍。
+/// `TickThrottler(20, 20 * 秒数)`：动作一次加 20，每 tick 减 1，到阈值就算刷屏。
+/// 秒数是 `server.properties` 的 `chat-spam-threshold-seconds` /
+/// `command-spam-threshold-seconds`（默认都是 10），不是游戏规则。
 ///
-/// 这是 `server.properties` 的阈值，不是游戏规则。官方 `ServerGamePacketListenerImpl.detectRateSpam`
-/// 用的也是这个配置。
-///
-/// This is the `server.properties` threshold, not a game rule. Official
-/// `ServerGamePacketListenerImpl.detectRateSpam` uses that setting too.
-const SPAM_THRESHOLD: i32 = 200;
-
-/// `TickThrottler(20, 200)`：动作一次加 20，每 tick 减 1，到阈值就算刷屏。
+/// `TickThrottler(20, 20 * seconds)`: each action adds 20, each tick subtracts 1,
+/// and reaching the threshold counts as spam. The seconds come from
+/// `chat-spam-threshold-seconds` / `command-spam-threshold-seconds` in
+/// `server.properties` (both default to 10), not from a game rule.
 #[derive(Debug, Default)]
 struct TickThrottler {
     count: i32,
@@ -49,8 +47,12 @@ impl TickThrottler {
         }
     }
 
-    fn is_under_threshold(&self) -> bool {
-        self.count < SPAM_THRESHOLD
+    /// 官方 `isUnderThreshold`：阈值不大于 0 时永远不算刷屏。
+    ///
+    /// Official `isUnderThreshold`: a threshold of 0 or less never counts as spam.
+    fn is_under_threshold(&self, seconds: i32) -> bool {
+        let threshold = SPAM_INCREMENT_STEP.wrapping_mul(seconds);
+        threshold <= 0 || self.count < threshold
     }
 }
 
@@ -73,7 +75,8 @@ pub(crate) fn tick_spam_throttlers(region: &mut Region) {
 pub(crate) fn detect_chat_rate_spam(region: &mut Region, id: PlayerId) {
     if let Some(player) = region.players.get_mut(&id) {
         let is_op = player.is_op;
-        detect_rate_spam(&mut region.links, id, &mut player.spam.chat, is_op);
+        let seconds = region.global.properties.chat_spam_threshold_seconds;
+        detect_rate_spam(&mut region.links, id, &mut player.spam.chat, seconds, is_op);
     }
 }
 
@@ -83,7 +86,14 @@ pub(crate) fn detect_chat_rate_spam(region: &mut Region, id: PlayerId) {
 pub(crate) fn detect_command_rate_spam(region: &mut Region, id: PlayerId) {
     if let Some(player) = region.players.get_mut(&id) {
         let is_op = player.is_op;
-        detect_rate_spam(&mut region.links, id, &mut player.spam.command, is_op);
+        let seconds = region.global.properties.command_spam_threshold_seconds;
+        detect_rate_spam(
+            &mut region.links,
+            id,
+            &mut player.spam.command,
+            seconds,
+            is_op,
+        );
     }
 }
 
@@ -91,9 +101,15 @@ pub(crate) fn detect_command_rate_spam(region: &mut Region, id: PlayerId) {
 ///
 /// `detectRateSpam`. Official servers do not kick ops, or the owner of a singleplayer world.
 /// Bamboo has no singleplayer owner.
-fn detect_rate_spam(links: &mut Links, id: PlayerId, throttler: &mut TickThrottler, is_op: bool) {
+fn detect_rate_spam(
+    links: &mut Links,
+    id: PlayerId,
+    throttler: &mut TickThrottler,
+    seconds: i32,
+    is_op: bool,
+) {
     throttler.increment();
-    if !throttler.is_under_threshold() && !is_op {
+    if !throttler.is_under_threshold(seconds) && !is_op {
         links.kick(id, &Component::translate(SPAM, []));
     }
 }

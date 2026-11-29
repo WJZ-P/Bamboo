@@ -816,31 +816,63 @@ pub(crate) fn wants_pick_up(mob: &Mob, stack: &ItemStack, pickup_delay: i32) -> 
         && crate::state::item_is_tagged(stack.item, item_tags::PANDA_EATS_FROM_GROUND)
 }
 
-/// 落地 [`crate::entity::ctx::Command::PickUpItem`]。
+/// `Panda.pickUpItem` 的拿进主手：`setItemSlot(MAINHAND, stack)` 加 `setGuaranteedDrop`。
 ///
-/// Applies [`crate::entity::ctx::Command::PickUpItem`].
-pub(crate) fn apply_pick_up(world: &mut crate::world::World, item: EntityUid, me: &mut Entity) {
-    let Some(entity) = world.entity(item) else {
-        return;
-    };
-    let crate::entity::EntityKind::Item(ground) = &entity.kind else {
-        return;
-    };
-    if ground.stack.is_empty() {
-        return;
-    }
-    let stack = ground.stack.clone();
-    me.with_mob(|_me, mob| {
-        mob.equipment.set(
-            mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
-            stack,
-        );
-        mob.equipment.set_drop_chance(
-            mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
-            2.0,
-        );
+/// The main-hand half of `Panda.pickUpItem`: `setItemSlot(MAINHAND, stack)` and
+/// `setGuaranteedDrop`.
+pub(super) fn hold(mob: &mut Mob, stack: ItemStack) {
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+    mob.equipment.set(EquipmentSlot::MainHand, stack);
+    mob.equipment.set_drop_chance(EquipmentSlot::MainHand, 2.0);
+}
+
+/// 落地 [`crate::entity::ctx::Command::PickUpItem`]：主手在 tick 里已经放上 `taken`，
+/// 这里吃掉地上那堆。
+///
+/// 精确驱动当场落地，地上那堆永远和 `taken` 一样，只剩 `discard`。并行驱动里别的生物
+/// 可能先落地：物品已经没了，主手退回空的（熊猫只在空手时捡）；被拿走了一部分，
+/// 主手改成地上剩下的那些，和官方「整堆拿走」一致。
+///
+/// Applies [`crate::entity::ctx::Command::PickUpItem`]: the tick already put `taken` in
+/// the main hand, and this discards the ground item.
+///
+/// The precise driver commits at once, so the ground stack always equals `taken` and
+/// only the discard remains. In the parallel driver another mob may commit first: when
+/// the item is gone the hand goes back to empty (pandas only pick up empty-handed);
+/// when part of it was taken the hand holds what is left, as vanilla takes the whole
+/// stack.
+pub(crate) fn apply_pick_up(
+    world: &mut crate::world::World,
+    item: EntityUid,
+    taken: &ItemStack,
+    me: &mut Entity,
+) {
+    // `with_entity_mut` 连这一刻刚生成、还没并进 tick 列表的物品也找得到。
+    // `with_entity_mut` also finds an item spawned this tick and not yet listed.
+    let mut current = ItemStack::empty();
+    world.with_entity_mut(item, &mut |entity| {
+        if entity.removed {
+            return;
+        }
+        if let crate::entity::EntityKind::Item(ground) = &entity.kind
+            && !ground.stack.is_empty()
+        {
+            current = ground.stack.clone();
+            entity.discard();
+        }
     });
-    world.with_entity_mut(item, &mut |entity| entity.discard());
+    if current != *taken {
+        me.with_mob(|_, mob| {
+            if current.is_empty() {
+                mob.equipment.set(
+                    mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                    ItemStack::empty(),
+                );
+            } else {
+                hold(mob, current);
+            }
+        });
+    }
 }
 
 /// `PandaSitGoal.canUse`。

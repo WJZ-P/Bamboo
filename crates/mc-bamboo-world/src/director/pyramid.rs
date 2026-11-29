@@ -5,7 +5,7 @@
 //! （限制地物能写到哪些区块，Bamboo 对应的是 `mc-bamboo-worldgen` 的地物世界），
 //! 调度器不读。Bamboo 的每个生成任务只产出自己那个区块的内容——`features` 交回的是
 //! 只写本区块的增量，邻居溢进来的写由本区块的任务从全进程缓存取——所以任务之间
-//! 没有要互斥的数据（`docs/performance-optimizations.md` 第 34 节）。
+//! 没有要互斥的数据（`docs/performance-optimizations.md` 第 40 节）。
 //!
 //! Each step lists its neighbor requirements and vanilla's
 //! `blockStateWriteRadius`. The write radius is recorded as vanilla's table has

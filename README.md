@@ -50,6 +50,90 @@ pnpm start
 服务端跑在应用进程里，所以显示的是这个进程占整机的 CPU 和它的工作集，旁边附整机的 CPU 和内存；
 WebView2 的渲染进程不算在内。
 
+## 日志和崩溃报告
+
+服务端启动（命令行版和桌面 APP 都在内）时在**服务器目录**里建 `logs/` 和 `crash-reports/`：
+
+- `logs/latest.log`：本次运行的日志，每行开头是本地时间（`2026-11-28 16:04:12.345`）。
+  启动时若上一份 `latest.log` 不是空的，照官方 Log4j 配置（`RollingRandomAccessFile` +
+  `OnStartupTriggeringPolicy` + `TimeBasedTriggeringPolicy`）归档成
+  `logs/YYYY-MM-DD-N.log.gz`：日期是旧文件最后修改的那一天，N 从 1 起取那天没用过的最小号；
+  服务端开着跨过零点时也滚动一次，把到昨天为止的内容归档成昨天的文件。归档流式压缩，不把
+  整份日志读进内存；压缩失败就改名成不压缩的 `YYYY-MM-DD-N.log`，连改名也失败就接着旧文件
+  往后写，任何情况下都不截掉旧日志。
+- `crash-reports/crash-YYYY-MM-DD_HH.MM.SS-server.txt`（官方 `CrashReport` 的命名）：任何
+  线程 panic 时由 panic 钩子当场同步写出，含时间、Bamboo 版本、提交号和对应的 Minecraft 版本、
+  线程名、位置、消息、`Backtrace::force_capture()`、每条 tick 线程正在跑哪个岛 / 哪个派出号 /
+  最后跑完哪一段，以及在线玩家的位置。钩子随后往日志里记一条带报告文件名的 ERROR 并把日志
+  刷到磁盘；panic 消息经非阻塞的控制台那一路输出，装了文件日志时不再调 Rust 缺省钩子往
+  stderr 同步打印（理由见下面的已知限制）。
+- `crash-reports/island-dead-YYYY-MM-DD_HH.MM.SS-server.txt`：岛被判死时写一份，内容是判死
+  日志的全部字段（岛号、原因、跑了多久、卡在哪一段、欠的刻数、玩家、区块）加上所有 tick 线程
+  的信标和在线玩家位置；APP 关掉后仍能查到当时各岛卡在哪一段。
+
+**不阻塞世界线程**：写文件在专用线程 `bamboo-log-writer` 上做，写控制台（stdout）在另一条
+专用线程 `bamboo-log-console` 上做；发出日志的线程只把格式化好的一行拷进一块内存、往通道
+投一次，不取锁、不碰磁盘和控制台（Windows 上在控制台窗口里选中文字会暂停输出，以前这会把
+世界线程和岛的 tick 线程一起卡住，岛会被判死）。写线程把排着队的行攒成批，队列空了才刷
+出去。排队有上限：文件 64 MiB、控制台 8 MiB、桌面 APP 界面 10000 行；哪一路卡住，那一路
+超出的行就丢掉并计数，恢复后记一行「丢了几行」，别的路不受影响（控制台卡住时文件照样完整），
+世界线程永远不等。命令行版 `main` 返回时、桌面 APP 的退出事件里、第二次
+Ctrl+C 强制退出之前、以及 panic 钩子里都会把排队的行刷出去（每一路最多等 3 秒）。判死报告在
+世界线程上只拼文本，落盘交给写线程。panic 钩子不再调 Rust 缺省钩子往 stderr 同步打印
+（stderr 同样会被卡住的控制台卡住），panic 消息经上面的非阻塞控制台那一路输出。
+
+发日志的线程仍可能等待的地方只剩这些，都不涉及磁盘或控制台 IO：分配内存（系统分配器的
+内部锁）；桌面 APP 送界面那一层的一把短锁（只做入队，转发任务取走一批或界面要历史时也
+只拿一下）；panic 的那条线程本身（同步写崩溃报告，再等日志刷出去最多 2 × 3 秒）。
+
+级别在 `bamboo.toml` 里配，桌面端「设置 → 日志」也能改，改完要重启才生效：
+
+| 键 | 默认值 | 作用 |
+|---|---|---|
+| `log_level` | `info` | 控制台（终端和 APP 界面）的级别，认 `error` / `warn` / `info` / `debug` / `trace`；别的值回落 `info` 并记警告 |
+| `log_file_level` | 空 | `logs/latest.log` 的级别；留空表示和 `log_level` 一样 |
+| `log_filter` | 空 | 追加的 `EnvFilter` 指令，按模块细调，例如 `mc_bamboo_game::director_host=trace`；对控制台和文件都生效 |
+
+`RUST_LOG` 环境变量设了就完全盖过这三项。**文件和控制台可以分别设级别，缺省相同（都是
+info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且另有报告文件，缺省就够用；
+`debug` 要在世界线程上多格式化一批行，按「性能优先」不默认打开。排查问题时把
+`log_file_level` 设成 `debug`，控制台和 APP 界面仍然清爽，文件里多出：岛的拆分 / 合并、
+每批区块交付和收回、提交给 IO 线程的读写批次、存档栅栏落盘。`trace` 再多出每个岛每刻每个
+阶段、每次派出和交回、每个区块的交付 / 回执 / 读写完成，量很大，只在短时间排查时用。这些
+`debug!` / `trace!` 都用 tracing 的惰性字段，级别关着时只是一次级别判断，不做格式化。
+
+桌面 APP 控制台的筛选栏：服务端实际输出过 DEBUG / TRACE 行时才多出「仅 TRACE」「仅 DEBUG」
+「信息及以上」三档；缺省 info 下和原来一样只有「全部 / 警告及以上 / 仅错误」。
+
+### 日志和崩溃报告已知限制
+
+- **崩溃报告里的玩家位置是最多一秒前的快照**：世界线程每 20 刻把停放在自己手里的岛上的
+  玩家位置发布一次（`try_lock`，报告正在读就跳过这一次）；正在 tick 线程上跑的岛沿用它上一次
+  的快照，报告里每行带「几秒前看到的」。panic 钩子同样只 `try_lock`，拿不到就写明不可用。
+- **崩溃报告的正文不是官方 `CrashReport` 的分类排版**：文件名照官方，正文是 Bamboo 自己的
+  纯文本；`island-dead-*` 是 Bamboo 独有的。同一秒里的第二份报告在时间后面加 `-2` 之类的
+  序号（官方会写同一个文件名）。
+- **被接住的 panic 也写报告**：岛 tick 线程、区块计算线程的 panic 被 `catch_unwind` 接住，
+  钩子照样写一份 `crash-*.txt`；之后在世界线程上 `resume_unwind` 重新抛出不再触发钩子，所以
+  一次 panic 只有一份报告。
+- **日志行的格式不是官方的 `[HH:mm:ss] [线程/级别]: 消息`**：用 tracing 的缺省格式（本地
+  日期时间、级别、模块、消息、字段），桌面 APP 的控制台另有自己的排版。
+- **归档序号没有上限**：官方 `DefaultRolloverStrategy` 每天最多留 7 份、再多就删最旧的；
+  Bamboo 不删日志。归档日期用旧文件的最后修改时间，官方用文件的创建时间，极少数情况下
+  （文件系统保留了旧的创建时间）两者差一天。
+- **输出跟不上时丢日志行**：文件排队超过 64 MiB、控制台超过 8 MiB、APP 界面超过 10000 行
+  时丢行，丢了几行会在那一路记下；进程被强杀（任务管理器、断电）时还排着队的行来不及写。
+- **panic 时 stderr 上没有 Rust 缺省的那段 `thread '...' panicked at ...`**：为了不被卡住的
+  控制台卡住，装了文件日志时钩子不调缺省钩子；同样的线程名、位置和消息在控制台和
+  `latest.log` 的那条 ERROR 里，backtrace 在崩溃报告里。
+- **崩溃报告只写本地文件、不上传**：官方的 `bug-report-link` 那一套没实现。
+- **崩溃报告里的提交号是编译时刻的 HEAD**：`build.rs` 在编译 `mc-bamboo-server` 时用
+  `git rev-parse --short HEAD` 取，源码包或没装 git 时是 `unknown`；若某次提交只改了别的
+  crate、这份 crate 没重编，提交号会停在上次编译它的那一版。
+- **日志级别只作用于启动时装配的订阅者**：嵌入式用法（单元测试、oracle、压测）不读配置
+  文件、不装文件日志；对拍和探针不受影响。桌面 APP 在 Tauri `setup` 里才装订阅者，更早的
+  日志收不到。
+
 ## 存档
 
 命令行版和桌面版默认把世界存在 `服务器目录/<level-name>/`（`level-name` 默认 `world`），
@@ -65,7 +149,8 @@ WebView2 的渲染进程不算在内。
 下一刻开头经信箱收回、按距离排序交付；没接世界目录（测试、对拍、压测）仍是当刻同步走
 超平坦模板，停放表命中的写盘途中盒子也是同步快路径。NBT 解析 / 序列化默认在世界线程
 由 `InlineCodec` 内联做，`bamboo.toml` 里 `chunk_worker_threads ≥ 1` 时交给常驻计算池
-（`Decode` / 每个 `Generate` 阶段 / `Save`），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
+（`Decode` / 每个 `Generate` 阶段 / `Save`；`director_mode = thread`（开计算池时的缺省）还会把
+`Assemble` 的完工组装与生成期刷怪移进池子），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
 一次全量（只写改过的），`ChunkMap.saveChunksEagerly` 每刻最多给 20 个改过的区块
 拍快照交给 IO 线程，单区块 10 秒（200 刻）冷却；卸载的快照另走一条有上限的匀速队列。
 「改过没有」用改动标记：方块和光照用 `ChunkStore` 的版本号，上层内容（容器、物品
@@ -127,8 +212,15 @@ WebView2 的渲染进程不算在内。
   饥饿与食物、属性、状态效果、能力、肩上鹦鹉、`RootVehicle` 和末影珍珠。
   能力仍按官方默认值恢复（`restore_inventory` 不读 `abilities`），其余字段由
   `runtime_player_data` / `restore_inventory` 写读往返，`player-data` 子命令与官方 codec 对拍。
+  位置按所在方块向下取整（负坐标不再挪到相邻方块）。盔甲和副手照官方写在 `equipment`
+  复合标签里（`Inventory` 只有 0..35；旧版 Bamboo 写在 `Inventory` 36..40 的装备读档时接回）。
+  Bamboo 没建模的键（床重生点 `respawn`、`recipeBook`、`seenCredits`、
+  `previousPlayerGameType`、`warden_spawn_tracker` 等）读档后跟着玩家，下一次存盘原样写回，
+  但运行时不起作用；`player-data` 对拍目前不比 `equipment`。
 - `level.dat` 写回运行时的出生点、默认游戏模式、难度（和 `time` / `last_played`），
-  启动时读回：游戏时间从 `Time` 接着上次存盘的值走，岛的计划刻时钟也从这个值起算，
+  没有运行时状态的字段（`LevelName`、`allowCommands`、数据包和特性列表、
+  服务器品牌、版本历史）照官方保留读进来的值；`world_gen_settings.dat` 读得懂时原样写回，
+  `game_rules.dat` 里默认特性没开的规则也原样写回。启动时读回：游戏时间从 `Time` 接着上次存盘的值走，岛的计划刻时钟也从这个值起算，
   所以漏斗、计划刻等和绝对游戏时间比较的逻辑在重启后不用退回 0；
   `data/minecraft/game_rules.dat` 用官方 `GameRuleMap.CODEC` 的键
   （带命名空间、布尔 Byte / 整数 Int）写 `/gamerule` 的真实值，启动时读回；
@@ -171,6 +263,81 @@ WebView2 的渲染进程不算在内。
 `crates/mc-bamboo-game/src/region/content_snapshot.rs`、`crates/mc-bamboo-game/src/region/column.rs`
 的 `encode_loaded_column`；合并提交 `7e23929`、`be36ac3`、`1828b8c`）
 
+（2026-11-28 更新：完工组装 `Task::Assemble` 的计算体抽成纯函数 `chunk_assemble::assemble`，
+内联执行器和计算池共用；新增缺省关闭的 `WorldConfig::assemble_in_pool`（`mc-bamboo-server`
+固定 `false`，不进 `bamboo.toml`），开着且有计算池时把组装与生成期刷怪移出世界线程。
+**已知限制**：① 开关关着时行为、盘上字节、协议逐字节不变；开着时区块内容与线程数 /
+回执到达时刻无关（种子 2026、25 柱、{关,开} × {1,8 线程} × {reply,paced} 的方块 / 光照 /
+实体导出逐字节相同，SHA256 与 §34.5 一致），但交付落在哪一刻仍取决于调度。② `SPAWN_MOBS`
+规则在**派发**那一刻读取并随任务带走，切换规则的瞬间可能比「组装那一刻读」早一次池往返，
+刷怪概率不变。③ 刻节奏下组装多一次要等刻边界的往返，纯 `paced` 吞吐实测由 21.86 降到
+18.61 块/秒（−14.9%），这是开关缺省关的原因；世界线程做事时间明显下降。④ 取消 / `Forgot` /
+读盘续跑三分支的边界：取消时原盒子随回执带回，其余输入要么能从盘上重读、要么能纯函数
+重算；`disk_upper_bytes` 经停放表（而非盘上）重读的路径在 `cb-d-thread` 里**已修**
+（`Task::Read` 命中 `parking` 且 `status != Full` 时用 `encode_column` 把停放盒子重新打包
+传给 `restore_decoded_stage`，方块实体 / 计划刻 / 实体在完工组装时装回），并有「取消的
+组装 / 生成的盒子续跑后仍带方块实体」测试；详见 `docs/performance-optimizations.md`
+§35 / §36 与本分支汇报的疑点清单。）
+
+（2026-11-28 更新，下两段写的是 D1 / D2 各自分支上的开关名；集成后 `assemble_in_pool` 和
+`director_thread` 合成了一个 `director_mode = thread`，见「已知限制」里 `director_mode` 一条。）
+
+（2026-11-28 更新：D2 新增缺省关闭的 `WorldConfig::director_thread`（`mc-bamboo-server`
+固定 `false`，不进 `bamboo.toml`）。开着且有计算池时起一条 Director 线程，世界线程在自己
+用不到宿主的窗口里把 `Box<DirectorHost>` 与占位宿主交换指针借出，Director 线程收 IO /
+计算池回执、续派流水线，面向岛 / 分区器的产出记进外发簿，世界线程的 `poll_io` /
+`tickets` / `tick` / `accept_replies` / `shutdown` / `lose_chunks` 入口按序重放；开关开着时
+强制 `assemble_in_pool`。**已知限制**：① 开关关着时不起线程、不建外发簿、池 / IO 不装
+唤醒句柄，行为与盘上字节都不变；开着时种子 2026 的 {关,开} × {1,8 线程} × {reply,paced}
+方块 / 光照 / 实体导出逐字节相同（SHA256 与 §34.5 一致），交付落在哪一刻仍取决于调度。
+② `World::run` 只在 `wait_until` 前后各加一行借出 / 收回，分离 / 混合驱动的等岛窗口加了
+借出，混合驱动 `catch_up` 第一版不借；没有改默认节拍或 tick 顺序。③ 收回等待 p99 两轮
+结论相反、必须并列看：重负载轮（Idle 优先级、别的队员在跑）中位 4–5 ms、单轮最差 73 ms，
+**未达到**设计稿第 4 节「p99 < 1 ms」目标；较空闲机器上同一份代码重跑 p99 224–256 µs、
+达标（两轮代码相同、差异来自机器负载，见 §36.6），不宣称在所有生产负载下达标。④ 评审后
+补了「多岛 + 分离 / 混合驱动 + Director 线程开 / 关」的收尾逐字节对照与不变量测试、乱序
+压力（`BAMBOO_POOL_DELAY_SEED` 按 `TaskId` 注入 0–3 ms，3 个种子导出逐字节相同）和背压
+上限触达测试，并修了「panic 后再借出卡死世界线程」与「多岛线程窗口跑分区器」两处必修；
+续作二又修了「W2 借出窗口里判死跑在占位宿主上」（`bury` 开头先 `recall_director()`
+收回真宿主，附复现测试），把占位检查从 `debug_assert!` 改成正式构建也生效的 `assert!`
+并扩到全部 `pub(crate)` 入口；但 W2 混合驱动与岛判死 / 拆合的专门逐刻交错对照仍缺，
+请复核。⑤ 仍是基准 / 实验开关，
+未合入生产配置；没有联机、生产节拍、长局的对照。逐字节、性能表与完整疑点见
+`docs/performance-optimizations.md` §36 与本分支汇报。）
+
+### 岛与世界生成运行时的已知限制（分支 `cb-crash`）
+
+- **天空光的数据层（「岛被判死」的根因，已修）**：邻居计数回到 0 的段不丢数据层（区块柱被
+  收走、换岛时保留从邻居照过来的光，见 `light/storage.rs` 的 `rebind_area`），这是 Bamboo
+  和官方不同的地方。官方 `SkyLightSectionStorage.createDataLayer` :93-112 在
+  `y < topSection` 时一直往上找有数据的段，靠的是上面一定有一段；Bamboo 里一段自己留下的那
+  一层可以正好是这一列最高的一层，照官方的写法永远找不完，岛的那一刻卡死在光照里
+  （debug、release 都一样），30 秒后被判死。现在只在这一列存着数据的范围里找，上面没有时
+  按「这一列最高的段」新建（开了光照全亮，否则全暗），和官方在不变量成立时走的分支相同。
+- 结构刷怪覆盖（官方 `ChunkGenerator.getMobsAt` :473-498 → `StructureManager.getAllStructuresAt`
+  :180-184 / `fillStartsForStructure` :71-79）读区块自带的 `structures` 标签里的引用和起点，
+  不再从种子重算 17×17 个区块，也不在岛的 tick 线程上首次构建全进程的结构状态（要塞环等，
+  debug 构建十几秒到一分钟）。开服时同步装好世界生成数据，结构状态由后台线程预热
+  （官方 `ChunkGeneratorStructureState.ensureStructuresGenerated` 也是交给后台）。和官方有三处
+  故意差异：① 位置所在区块没加载时官方同步加载它，Bamboo 回退群系刷怪表（不记进索引）；
+  ② 被引用区块没加载时官方同步加载到 `STRUCTURE_STARTS`，Bamboo 按种子重算那一个区块的
+  起点（和写标签用的是同一个纯函数）；③ ②需要的结构状态还在预热时，这一次查询回退群系表
+  且不记索引，预热好了再建。③只在「位置区块引用了带刷怪覆盖的结构、该起点区块此刻没加载、
+  而且开服后预热还没做完」同时成立时发生，这时选中的生物和世界随机源的取数可能和预热完成
+  后不同；种子地图、存档格式、网络协议不受影响。下界要塞的 `isInNetherFortressBounds` 分支
+  仍未建模（原有限制）。
+- 判死检查按墙上时间。主控两次判定相隔超过 1 秒时，这段间隔最多按 1 秒算进运行中岛的已跑
+  时长（进程被挂起、机器睡眠、主控和岛卡在同一把写日志的锁上时，恢复的瞬间不判死；主控只是
+  慢的时候真卡死的岛每次判定仍然记 1 秒，照样会被判死，只是晚一些）。官方 `ServerWatchdog`
+  直接比 `Util.getNanos()` 和下一刻时刻，不做这层扣除。
+- 判死时邮筒里「交付信还没取走就又要收回」的位置不算死岛丢掉的区块：盒子从未进过这个岛，
+  两封信都留着，同编号的新岛收信时把盒子原样退回；算成丢了会让新岛加载一个 Director 不知道
+  的区块。
+- `chunk_worker_threads = 0` 时读盘解码 / 生成 / 序列化在世界线程上同步做，交付和它的光照
+  收尾也在世界线程上；交付 / 收回有每刻预算（`MailBudget`，缺省各 64），解码、生成、光照
+  没有统一的每刻工作量上限。debug 构建里进服时世界线程有一次 1 到 3 秒的停顿（release 下
+  几十毫秒）。桌面 APP 建议把 `chunk_worker_threads` 设成大于 0（例如 2 到 4）。
+
 ## 现在能玩什么
 
 - **地图（第一、二期）**：照 26.3 字节码实现 `EmptyMapItem.use`、`MapItem`（`create` / `update` / `inventoryTick` / `useOn` / `onCraftedPostProcess`）、`MapItemSavedData`、`MapIndex` 与 `ClientboundMapItemDataPacket`（Play 客户端包 ID 52）。每个方块状态的 6 位 `MapColor.id`（0..=61）从官方 jar 导出并压缩进 `STATE_FACTS`。空地图右键按玩家所在方块坐标和比例网格对齐中心、经 `MapIndex` 分配递增 `map_id`（首个为 0）、非创造扣 1 个、记 `ITEM_USED` 统计、播 `ui.cartography_table.take_result`（音源 `PLAYERS`）并替换空手或放进背包 / 丢出。存档严格按 26.3 路径与 codec 写入全局 `data/minecraft/maps/last_id.dat` 与 `data/minecraft/maps/<id>.dat`（不是旧版 `idcounts.dat` / `map_<id>.dat`），含 `DataVersion`、GZIP 压缩 NBT、16384 字节 `colors`、`banners` 与 `frames`，接入启动读档与全量 / 自动 / 关服存盘。玩家每刻持有未锁定已填充地图时，主 / 副手槽逐列按 `HoldingPlayer.step` 采样地形坡度亮度、水深亮度、含水非完整支撑顶面方块替换（`getCorrectStateForFluidBlock`）、`MapColor.NONE` 向下跳过、`y <= minY` 兜底基岩与 `scale × scale` 众数（平票取首次出现）；`HoldingPlayer` 合并脏矩形并按 `tick % 5 == 0` 节流发送标记（含越界 `PLAYER_OFF_MAP` / `PLAYER_OFF_LIMITS`）。物品展示框放图前检查 `isTrackedCountOverLimit(256)` 超限返 `FAIL`，并在 `entity_tracking::sync` 中按实体自身 `ServerEntity.tickCount % 10 == 0`（从 0 起算）登记展示框绿标并向维度内玩家发包，移出或破坏展示框时核销标记。制图台接入真实 `MapStore` 预览并执行放大（`SCALE`）、锁定（`LOCK`，保留像素与旗帜并清空展示框标记）与复制（共享同一 `map_id`），在左键 / Shift / 快捷键 / 丢弃 / 创造中键克隆时剥离 `MAP_POST_PROCESSING` 并分配新 `map_id`，且按 `lastSoundTime` 同刻只播一次 `ui.cartography_table.take_result`。**对拍**：`mc-bamboo-vanilla map-oracle java` 用固定种子 `42` 的 8×9 真实生成区块（CARVERS）逐字节比对 `scale=0` 纯地形 16384 像素（含 2260 水像素）、`special0`（含水下置石半砖 / 玻璃 / 虚空基岩 / 水深）16384 像素、`scale=1` 16384 像素、`maps/0.dat` 与 `maps/last_id.dat` 双向官方 codec 往返，以及玩家持图行走（`scale=0` 20 刻、`scale=1` 10 刻增量脏矩形、锁定图 6 刻）每刻发出的 `ClientboundMapItemDataPacket` 精确线字节，全部 0 不一致；7 处对拍层改坏确认（`--break color|save|packet|fluid|banner-toggle|banner-check|map-extend`）均稳定报差异。第二期接上右键旗帜标记：手持已填充地图右键 `#minecraft:banners` 时按官方 `MapItem.useOn` → `MapItemSavedData.toggleBanner` 添加 / 取消标记（`MapBanner` 用 `banner-x,y,z` 作 id，颜色取旗帜底色、名字取方块实体 `CustomName`，锁定图也能切换，越界或追踪超 256 返回 `FAIL`），`MapItem.update` 在每根扫到的列上跑 `checkBanners`，旗帜被破坏 / 换方块 / 改色 / 改名时按官方时机移除标记并置脏；标记读写沿用第一期存档里的 `banners`，同步走 `getUpdatePacket` 与第一期多岛修好的 `Global` / `GlobalPort` 路径。工作台 3×3 `map_extending` 配方按官方 `MapExtendingRecipe.matches` 读地图存档查缩放等级（配方 crate 通过调用方传入的 `MapScaleLookup` 拿到 `scale`，不依赖 `Global`，只判 `scale < 4`，不检查 `locked`），`assemble` 用 `TransmuteRecipe.createWithOriginalComponents` 保留 `CustomName` 等原组件并写入 `MAP_POST_PROCESSING = SCALE`，取出时走 `MapItem.onCraftedPostProcess` 剥离该组件、分配新 `map_id` 并生成 `scaled()` 数据。`map-oracle java` 新增 3 组第二期对拍：带名红色旗帜连续两次右键（11 刻逐包字节、添加 / 取消后的官方 codec 存档 `banners`）、打掉蓝色墙旗帜后 `checkBanners` 的消失刻与 20 刻逐包字节、5 个 `map_extending` 配方用例（匹配 / 预览物品 / 后处理物品 / 新地图 `scale` / 中心 / `locked`）逐字节比对，全部 0 不一致；3 处第二期改坏确认（`--break banner-toggle` 漏名字、`--break banner-check` 漏消失、`--break map-extend` 误拒锁定图）均稳定报差异。**探险地图（本期）**：`ExplorationMapFunction`（`destination` / `decoration` / `zoom` / `search_radius` / `skip_existing_chunks`，缺省照官方 codec）接进 `mc-bamboo-loot` 求值，命中时写 `minecraft:map_id` 和 `minecraft:map_decorations`（`"+"` 键、结构绝对坐标、rotation 180）组件，找不到结构原样退回；`mc-bamboo-game` 的 `build_exploration_map` 按官方顺序做 `findNearestMapStructure`（复用结构集 / 环候选 / `StartContext.generate_start` 那套定位代码）、`MapItemSavedData.createFresh` + `MapItem.create` 分配 `map_id`、`renderBiomePreviewMap`（按 `#minecraft:water_on_map_outlines`）和 `addTargetDecoration`。制图师藏宝图交易在 26.3 是带 `exploration_map` `given_item_modifier` 的 `villager_trade` 数据，走现有 `trade.rs` 报价生成（新增可注入 `LevelView` 的 `add_offers_from_trade_set_with_level`）；地图名字取物品缺省 `item_name` 的翻译键，`ClientboundMapItemDataPacket` 的目标标记按官方 `addDecoration` 的缩放 / 夹取 / rotation 折算。**对拍**：`loot-oracle --explorer --seed 42`（沉船箱命中 / 未命中两种，比 27 槽位、`map_id` / `map_decorations` / 名字翻译键、RNG 尾值）、`trade-oracle --only cartographer`（161 例，含 21 个注入固定落点的制图师报价）、`map-oracle --explorer`（人造海岸 16384 预览像素 + 首个持图更新包里的目标标记）全部 0 不一致；三项都给假世界注入固定结构落点 `(1234, 0, -567)`，不验证真实种子上的结构坐标。**已知限制**：① 正式游戏里的容器解包和村民报价仍走默认返回 `Ok(None)` 的 `LevelView`，`build_exploration_map` 只在测试与世界侧入口存在、还没接到会改 `MapStore` 的主控世界线程——`LevelView::exploration_map(&self)` 不可变、`MapStore` 归主控所有、容器解包在岛线程用只读 `ChunkStore`，接通要改线程模型，按已确认的设计停下来交接；② `claimStructureAt` / 结构引用表未建模，`skip_existing_chunks` 不会排除已认领目标，定位用 `generate_start` 代替官方 `StructureManager.checkStructurePresence`；③ 官方目标标记只写物品 `map_decorations` 组件、玩家持图时 `tickCarriedBy` 才补进 saved data，Bamboo 在建图时就加进内存标记，而地图存档只存旗帜 / 展示框，重载后不恢复该标记；④ 官方是同步搜索，Bamboo 照做并用 `tracing::debug!` 记 `elapsed_ms`，本机 debug 构建（Idle 优先级、共享结构线程预热后）实测近距离命中约 2–102 ms、远距离 / 慢命中约 2.3–3.7 s，长时间会阻塞世界线程（官方有 `checkStructurePresence` 便宜预筛，Bamboo 每个候选都跑 `generate_start`）；⑤ 26.3 没有 `minecraft:map_color` 组件，相关颜色是 `renderBiomePreviewMap` 写的 `MapColor` 像素，共用 `mth::sin` 查表有已知末位平台差；下界天花板噪点采样与指针乱转仍未建模（Bamboo 只有主世界）。
@@ -202,7 +369,7 @@ WebView2 的渲染进程不算在内。
 
 - **掠夺者**：可用 `/summon minecraft:pillager` 或掠夺者刷怪蛋生成；属性照 `Pillager.createAttributes()`（0.35 移速、24 血、5 攻击、32 跟随）。目标顺序按 `PatrollingMonster` → `Raider` → `AbstractIllager` → `Pillager` 的注册链：巡逻、四个袭击目标（占位，`canUse` 恒假、不取随机数）、`FloatGoal`、躲嘎枝（占位）、原地对峙、`RangedCrossbowAttackGoal`（1.0 移速、8 格射程）、随机漫游、看玩家 / 看生物。弩复用玩家弩的装填状态机（25 刻装填、20–39 刻后射击、`CHARGED_PROJECTILES` 的箭数、多重射击三发），箭复用箭实体。生成时主手弩，`nextFloat() < 0.25 * special` 走一次随机附魔，再 `nextInt(300) == 0` 给穿透 I；非 PATROL 原因下 6% 概率当队长，队长戴必掉的灾厄旗帜。音效、`Inventory` / `PatrolLeader` / `Patrolling` / `patrol_target` 存档、读档 `setCanPickUpLoot(true)` 都按官方。死亡按 `entities/pillager` 掉落，只有队长（`type_specific/raider` 的 `is_captain`）掉不祥之瓶。对拍：`mob-oracle --only pillager` 8 例 1653 刻 0 不一致（装填 / 射击 / 多重射击、巡逻、原地对峙），`loot-oracle --entity-table minecraft:entities/pillager` 4000 例 0 不一致（一半队长）。袭击框架与 `raids.dat` 已接上（见「袭击」一节），不祥之瓶现在能触发袭击；**已知限制**：`Wave` / `RaidId` / `CanJoinRaid` 存档和袭击里的 `Raider` 四个通用目标（穿过村庄、捡队长旗帜、庆祝、寻路到袭击）都已接上，队长捡起灾厄旗帜时戴上并登记为当波队长、死亡掉旗；队长掉瓶后的战利品路径与袭击中队长旗帜的发放尚未打通（击杀记英雄已接）；村民 / 铁傀儡目标已按官方目标顺序真正可打。
 - **巡逻队（`PatrolSpawner`）**：每 `12000 + nextInt(1200)` 刻、白天、五分之一概率、离随机玩家 24–47 格处按区域难度刷一支掠夺者巡逻队：0 号是带巡逻目标的队长，其余是跟随者；落点要过 `isValidEmptySpawnBlock`、方块光 ≤ 8 和脚下可生成。位置门槛是主世界时钟 ≥ 120000 刻且群系不是蘑菇岛，周围 10 格区块都要加载。对拍：`mob-oracle --only patrol` 5 例 598000 刻、15 名成员 0 不一致，连结束时的世界随机源种子和计时器都比。已知限制：Bamboo 已有真实 POI 和 `isCloseToVillage`，巡逻队的村庄跳过判定改由 `Region` 的 POI 表提供；选玩家按 `BTreeMap` 的 ID 顺序而不是官方加入顺序（夹具只有一名玩家）；巡逻队生成时身体朝向固定为 0（官方保留构造器的无种子随机朝向），队长的 `findPatrolTarget` 也用无种子实体随机源，这两项只要求「有目标」不逐位比。
-- **袭击（第一、二期）**：喝下不祥之瓶（`ominous_bottle_amplifier` 组件给 120000 刻 `BAD_OMEN`，等级等于组件值）后带着不祥之兆走进村庄（`ServerLevel.isVillage`，按真实 POI 的 `#village` 占用判定），`BadOmenMobEffect` 每刻检查并转成 600 刻的 `RAID_OMEN`、记下村庄坐标、移除 `BAD_OMEN`；`RaidOmenMobEffect` 在倒计时最后一刻按 `Raids.createOrExtendRaid` 求所有已占用村庄 POI 的平均中心，在 `VALID_RAID_RADIUS_SQR = 9216` 内复用或新建一场袭击并吸收等级（夹到 5）。`Raid` / `Raids` 的存档字段、波次表（简单 3 / 普通 5 / 困难 7 波）、奖励波、按难度与波次刷怪（`RaiderType.VALUES` 五种按官方顺序取随机数）、`findRandomSpawnPos` 的螺旋候选与高度图 / 区块 / 村庄门槛、Boss 血条（`boss_event` 的 RED / NOTCHED_10、进度、剩余数 / 胜利 / 失败名、观众按 `getRaidAt` 判定）、首波号角（`event.raid.horn`，volume 64）、48000 刻超时、村庄丢失判负、40 刻后判胜并给英雄 `HERO_OF_THE_VILLAGE`（48000 刻、等级 `raid_omen_level - 1`）都在 `blocks/entity/raid.rs`（纯数据与判定）+ `game/raid.rs`（世界交互）。每岛一份 `Raids`，拆岛时整场跟着袭击中心搬、合岛时重新分配不冲突的 id；存盘把各岛汇总进维度级的 `data/minecraft/raids.dat`（全局 `next_id` / `tick`），启动时家岛读回；`saved-data java` 用官方 `Raids.CODEC` 逐字段复核两场袭击的样本并确认坏状态名被拒绝。对拍：`mob-oracle --only raid_` 五个逐刻场景（普通 / 简单难度、奖励波等级、胜利、`doRaids` 关）用官方 `Raids.tick` 和 Bamboo 的正式 `raid::tick` 比每一刻的存档字段、袭击者名册、全局计数和刷出的实体，除已知 12 处三角函数表平台差异外 0 不一致；`--break-self-test raid_no_cooldown` / `raid_no_spawn` / `raid_no_victory` / `raid_fake_hero` 四处改坏都会报不一致。**已知限制**：官方 `/raid` 是 `DEBUG_DEV_COMMANDS || IS_RUNNING_IN_IDE` 下才注册的调试命令，正式命令树里没有，Bamboo 不实现；唤魔者已按官方波次表刷出（第 5、6、7 波和奖励波），困难第 7 波起劫掠兽的骑手也接上（第一只唤魔者、其余卫道士），恼鬼只由唤魔者召唤、幻术师不在波次表里只能 `/summon`；`waveSpawnPos` 已有但官方「位置不再实体 tick 时重找」的区块档位判定未建模；袭击者死亡时 `Raider.die` 的记英雄 / 离开名册 / 去队长登记已接上，袭击里队长捡起灾厄旗帜戴上、登记为当波队长、死亡掉旗也已打通（`ObtainRaidLeaderBannerGoal` → `Raider.pickUpItem` 整条链，逐刻对拍见 `raid_mob_banner`）；`RAID_OMEN` / `BAD_OMEN` / `TRIAL_OMEN` 的施加音效（`event.mob_effect.*`）已按 `withSoundOnAdded` 发，`raid_omen` / `trial_omen` 粒子不在服务端发；袭击者四个通用目标（穿过村庄、捡队长旗帜、庆祝、寻路到袭击）和村民一侧的敲钟（`RingBell`，1/20 之外再抽 `nextFloat()>0.95` 才敲）、躲藏（`RaidLocateHidingPlace`，袭击进行中才找屋子）、胜利游行（`CelebrateVillagersSurvivedRaid` 600 刻庆祝声 + 烟花）都已按官方字节码接上；村民这一侧的「敲钟躲屋」「胜利游行」两个逐刻场景（`villager_p4_raid_bell` / `villager_p4_raid_victory`）也已逐刻对上，烟花按官方取数构造 BURST 爆炸组件、发 `SpawnFirework` 事件逐刻对拍生成位置与组件，只不生成烟花火箭实体（Bamboo 还没有烟花火箭）；袭击者跨岛时不会把中心附近区块绑成不可分组。
+- **袭击（第一、二期）**：喝下不祥之瓶（`ominous_bottle_amplifier` 组件给 120000 刻 `BAD_OMEN`，等级等于组件值）后带着不祥之兆走进村庄（`ServerLevel.isVillage`，按真实 POI 的 `#village` 占用判定），`BadOmenMobEffect` 每刻检查并转成 600 刻的 `RAID_OMEN`、记下村庄坐标、移除 `BAD_OMEN`；`RaidOmenMobEffect` 在倒计时最后一刻按 `Raids.createOrExtendRaid` 求所有已占用村庄 POI 的平均中心，在 `VALID_RAID_RADIUS_SQR = 9216` 内复用或新建一场袭击并吸收等级（夹到 5）。`Raid` / `Raids` 的存档字段、波次表（简单 3 / 普通 5 / 困难 7 波）、奖励波、按难度与波次刷怪（`RaiderType.VALUES` 五种按官方顺序取随机数）、`findRandomSpawnPos` 的螺旋候选与高度图 / 区块 / 村庄门槛、Boss 血条（`boss_event` 的 RED / NOTCHED_10、进度、剩余数 / 胜利 / 失败名、观众按 `getRaidAt` 判定）、首波号角（`event.raid.horn`，volume 64）、48000 刻超时、村庄丢失判负、40 刻后判胜并给英雄 `HERO_OF_THE_VILLAGE`（48000 刻、等级 `raid_omen_level - 1`）都在 `blocks/entity/raid.rs`（纯数据与判定）+ `game/raid.rs`（世界交互）。每岛一份 `Raids`，拆岛时整场跟着袭击中心搬、合岛时重新分配不冲突的 id；存盘把各岛汇总进维度级的 `data/minecraft/raids.dat`（全局 `next_id` / `tick`），启动时家岛读回；`saved-data java` 用官方 `Raids.CODEC` 逐字段复核两场袭击的样本并确认坏状态名被拒绝。对拍：`mob-oracle --only raid_` 五个逐刻场景（普通 / 简单难度、奖励波等级、胜利、`doRaids` 关）用官方 `Raids.tick` 和 Bamboo 的正式 `raid::tick` 比每一刻的存档字段、袭击者名册、全局计数和刷出的实体，除已知 12 处三角函数表平台差异外 0 不一致；`--break-self-test raid_no_cooldown` / `raid_no_spawn` / `raid_no_victory` / `raid_fake_hero` 四处改坏都会报不一致。**已知限制**：官方 `/raid` 是 `DEBUG_DEV_COMMANDS || IS_RUNNING_IN_IDE` 下才注册的调试命令，正式命令树里没有，Bamboo 不实现；唤魔者已按官方波次表刷出（第 5、6、7 波和奖励波），困难第 7 波起劫掠兽的骑手也接上（第一只唤魔者、其余卫道士），恼鬼只由唤魔者召唤、幻术师不在波次表里只能 `/summon`；`waveSpawnPos` 已有但官方「位置不再实体 tick 时重找」的区块档位判定未建模；袭击者死亡时 `Raider.die` 的记英雄 / 离开名册 / 去队长登记已接上，袭击里队长捡起灾厄旗帜戴上、登记为当波队长、死亡掉旗也已打通（`ObtainRaidLeaderBannerGoal` → `Raider.pickUpItem` 整条链，逐刻对拍见 `raid_mob_banner`）；`RAID_OMEN` / `BAD_OMEN` / `TRIAL_OMEN` 的施加音效（`event.mob_effect.*`）已按 `withSoundOnAdded` 发，`raid_omen` / `trial_omen` 粒子不在服务端发；袭击者四个通用目标（穿过村庄、捡队长旗帜、庆祝、寻路到袭击）和村民一侧的敲钟（`RingBell`，1/20 之外再抽 `nextFloat()>0.95` 才敲）、躲藏（`RaidLocateHidingPlace`，袭击进行中才找屋子）、胜利游行（`CelebrateVillagersSurvivedRaid` 600 刻庆祝声 + 烟花）都已按官方字节码接上；村民这一侧的「敲钟躲屋」「胜利游行」两个逐刻场景（`villager_p4_raid_bell` / `villager_p4_raid_victory`）也已逐刻对上，烟花按官方取数构造 BURST 爆炸组件、发 `SpawnFirework` 事件逐刻对拍生成位置与组件，并照官方生成烟花火箭实体（`World::spawn_firework`）；袭击者跨岛时不会把中心附近区块绑成不可分组。
 - **卫道士**：可用 `/summon minecraft:vindicator` 或卫道士刷怪蛋生成，也会按官方波次表出现在袭击第 3、5、6、7 波和奖励波。属性照 `Vindicator.createAttributes()`（24 血、0.35 移速、12 跟随、5 攻击），尺寸 0.6×1.95、眼高按官方缺省的 0.85 倍身高，四种 `entity.vindicator.*` 音效、`entities/vindicator` 战利品表（玩家击杀掉 0–1 绿宝石）。生成时主手一把铁斧，`PatrollingMonster` / `Mob` 的初始化取数按官方顺序；`Johnny` 存档键与 `VindicatorJohnnyAttackGoal` 注册位、`Wave` / `CanJoinRaid` / `RaidId` 的 `Raider` 存档都按官方。目标顺序是受伤反击、玩家、村民、铁傀儡、Johnny 彩蛋；行为目标按 `Float`、躲嘎枝、`VindicatorBreakDoorGoal`、`RaiderOpenDoorGoal`、`HoldGroundAttackGoal`、`MeleeAttackGoal`、闲逛、看玩家 / 看生物的官方优先级注册。**已知限制**：破门（`VindicatorBreakDoorGoal` 的 240 刻进度与 `hasActiveRaid` 闸门）、Johnny 彩蛋的实际攻击范围、`customServerAiStep` 的袭击中开门标志和袭击中的斧头附魔（`applyRaidBuffs`）都已按官方字节码接上（`applyRaidBuffs` 按 `enchantOdds` 概率给新铁斧套锋利，波次 > 5 用 II；破门只在 NORMAL / HARD 有活跃袭击时启动）；逐刻对拍见 `raid_mob_vindicator_door`。
 - **劫掠兽**：可用 `/summon minecraft:ravager` 或劫掠兽刷怪蛋生成，也会按官方波次表出现在袭击第 3、5、7 波和奖励波。属性照 `Ravager.createAttributes()`（100 血、0.3 移速、0.75 击退抗性、12 攻击、1.5 攻击击退、32 跟随、1 格台阶），尺寸 1.95×2.2，八种 `entity.ravager.*` 音效、`entities/ravager`（掉鞍）战利品表。三个同步计时字段 `AttackTick` / `StunTick` / `RoarTick` 按官方键存档并往返，`Raider` 层存档与目标顺序（受伤反击、玩家、村民、铁傀儡）也按官方；构造函数里的 `setPathfindingMalus(LEAVES, 0.0F)` 和 `getMaxHeadYRot()` 的 45 度也照官方。**已知限制**：咆哮击退（`roarTick` 到 10 时对 4 格内非劫掠兽 / 非灾厄村民的活体造成 6 点近战伤害并强击退）、撞击（`doHurtTarget` 记 `attackTick=10`、4 号事件和攻击声）、踩坏 `#leaves`（水平碰撞且 `mobGriefing` 开着时逐格破坏，一片没破且在地上时跳一下，受 `mobGriefing` 约束）和三个计时器的推进都已接上；第 5 波掠夺者骑手已接上（`Raid.spawnGroup` 给每只劫掠兽 `startRiding` 一只掠夺者，`updateControlFlags` 看 `#raiders` 骑手关掉 MOVE / JUMP / LOOK），困难第 7 波起的卫道士 / 唤魔者骑手也已接上（第一只劫掠兽带唤魔者、其余带卫道士，见 `Raid.spawnGroup` 的计数器）；`getAttackBoundingBox` 的加宽判定、`canBeLeader = false` 旗帜和庆祝音、盾牌格挡引发的 `blockedByItem` 眩晕（Bamboo 未建模盾牌格挡）仍未实现；逐刻对拍见 `raid_mob_ravager_roar`。
 - **唤魔者**：可用 `/summon minecraft:evoker` 或唤魔者刷怪蛋生成，也会按官方波次表出现在袭击第 5、6、7 波和奖励波，困难第 7 波起当第一只劫掠兽的骑手。属性照 `Evoker.createAttributes()`（0.5 移速、12 跟随、24 血），尺寸 0.6×1.95、眼高按官方缺省的 0.85 倍身高，五种 `entity.evoker.*` 音效、`entities/evoker` 战利品表（玩家击杀掉不死图腾和 0–1 绿宝石）。施法状态走 `SpellcasterIllager` 的 `DATA_SPELL_CASTING_ID` 同步字节与 `SpellTicks` 存档，`isCastingSpell` 只看 `spellCastingTickCount > 0`；目标顺序按 `PatrollingMonster` → `Raider` → `AbstractIllager` → `SpellcasterIllager` → `Evoker` 的注册链：巡逻、四个袭击目标、`Float`、`EvokerCastingSpellGoal`、躲玩家 / 嘎枝、召唤恼鬼、放尖牙、wololo、随机漫游、看玩家 / 看生物。三个法术按官方字节码：尖牙（FANGS，暖机 20 折半、施法 40 刻、间隔 100，近距离 5 颗半径 1.5 的圆加 8 颗半径 2.5 的环、远距离 16 颗直线，`EvokerFangs` 按 `Warmup` / `Owner` 存档，从目标 Y 往下找 sturdy 面落地，到 `-8` 时对 `inflate(0.2, 0, 0.2)` 盒里非主人 / 非盟友的活体打 6 点魔法伤害，`lifeTicks` 到 0 移除）、召唤恼鬼（SUMMON_VEX，16 格内恼鬼数不超过 `nextInt(8)+1` 才放，施法 100、间隔 340，三只恼鬼位置 / 寿命按官方随机顺序）、wololo（WOLOLO，无目标、`mobGriefing` 开着时找 16×4×16 内的蓝羊，暖机 40、施法 60、间隔 140，施法时把目标羊染红）。`applyRaidBuffs` 为空（不取随机数）。对拍：`mob-oracle --only evoker_` 开 AI 逐刻比位置、速度、目标、施法状态、随机源、出站包和新生成的实体（近距离圆形尖牙、远距离直线尖牙、召唤三只恼鬼、wololo 把蓝羊染红），`spellcaster_save` 比三种生物的存档往返；`--break-self-test evoker_fangs_damage` / `evoker_wololo_color` / `evoker_summon_count` 三处改坏都会报不一致。**已知限制**：对拍场景里尖牙的伤害用一头牛的血量和击退来比，玩家一侧的受伤结算走游戏层，不在对拍里逐刻比。
@@ -210,8 +377,8 @@ WebView2 的渲染进程不算在内。
 - **幻术师**：只能 `/summon minecraft:illusioner`（不在袭击波次表里，没有刷怪蛋）。属性照 `Illusioner.createAttributes()`（0.5 移速、18 跟随、32 血），尺寸 0.6×1.95、眼高按官方缺省的 0.85 倍身高，五种 `entity.illusioner.*` 音效、`entities/illusioner` 战利品表。施法状态与唤魔者共用 `SpellcasterIllager`；目标顺序是巡逻、四个袭击目标、`Float`、`SpellcasterCastingSpellGoal`（基类）、躲嘎枝、分身（DISAPPEAR，隐身 1200 刻，暖机 20 折半、施法 20、间隔 340，只在没隐身时放；分身位置只在客户端渲染，服务端只加隐身）、致盲（BLINDNESS，中等级以上难度、目标换了才放，施法 20、间隔 180，给目标 400 刻致盲）、`RangedBowAttackGoal`（速度 0.5、固定 20 刻间隔、15 格射程，主手弓，`performRangedAttack` 复用骷髅的 `getMobArrow` 并播 `SKELETON_SHOOT`）、随机漫游、看玩家 / 看生物；目标选择器是受伤反击、玩家、村民、铁傀儡。`applyRaidBuffs` 为空。对拍：`mob-oracle --only illusioner_blind_arrow`（困难难度）逐刻比隐身加致盲玩家、弓箭的出手时机与新生成的箭的随机源；`--break-self-test illusioner_blindness` 改坏会报不一致。分身的位置和粒子只在客户端渲染，服务端不建模。
 - **结构刷怪覆盖**：`natural.rs` 的自然刷怪先查位置所在结构的刷怪覆盖表，命中就用结构表替换群系表，否则回退群系表。数据在 `mc-bamboo-data::spawning::STRUCTURE_SPAWN_OVERRIDES`（由 `worldgen/structure/*.json` 的 `spawn_overrides` 生成，含空表）：前哨站 `STRUCTURE` 盒的 `MONSTER` 换成掠夺者，女巫小屋 `PIECE` 盒的 `MONSTER` / `CREATURE` 换成女巫 / 猫，海底神殿 `STRUCTURE` 盒的 `MONSTER` 换成 2–4 只守卫者并用空表挡住美西螈和发光鱿鱼；`natural-spawn java` 对官方每张覆盖表逐位比抽选、组大小和随机源指纹，`mob-oracle --only guardian_spawn` 的 18 例 72 刻逐位比神殿 `MONSTER` 表的 2–4 只一组、`checkGuardianSpawnRules`（1/20 或水下看不见天、非和平、上下两层水）、`IN_WATER` 放置和 `finalizeSpawn`。查询照 `ChunkGenerator.getMobsAt`：区块的 `STRUCTURE_REFERENCES` → 引用区块的 `STRUCTURE_STARTS` → 按起点盒（含 `terrainAdaptation` 12 格外扩）或结构件盒判定。对拍：`mob-oracle --only structure_spawn` 6 个查询 0 不一致（前哨站空档命中、盒外回退、类别不覆盖、女巫小屋件内 / 件外）。已知限制：前哨站的 jigsaw 结构件还没生成，正式世界里暂时不会出现前哨站起点（机制和表已就绪，女巫小屋已能真实验证）；结构起点按种子重算而不再读区块里的 `structures` 标签；引用遍历顺序是 `BTreeMap` 而非官方哈希序（覆盖盒不重叠，暂无影响）；`RegionLevel` 的群系表仍是既有的默认平原限制。神殿生成时按 `OceanMonumentPieces.spawnElder` 在两翼与阁楼各放一只远古守卫者，随 `FEATURES` 的写增量收进交付盒子的实体表（`PersistenceRequired`、满血 80）；`structure-place java` 的 `E` 行逐项比类型、位置、持久、满血，`finalizeSpawn(STRUCTURE)` 的随机取数全在 `WorldGenRegion.getRandom()` 上、不动结构件的随机源，所以 `gen-world` / `structure-e2e` / `chunk-content` 的方块仍 0 差异。官方实体自身的随机源在世界生成时是 `RandomSource.create()`（不带种子），UUID / 朝向 / `finalizeSpawn(STRUCTURE)` 的跟随距离加成和左撇子都从这里取，Bamboo 里按世界种子和归属区块派生可重放的实体随机源，因此这些字段**不能逐位比较**；`structure-place java` 的 `E` 行实际逐项比的是**实体类型、`snapTo` 的方块位置、`PersistenceRequired`、满血（80）**，`gen-world` / `structure-e2e` / `chunk-content` 的方块仍逐格 0 差异。
 - **苦力怕**：可用 `/summon minecraft:creeper`（含 `powered` / `Fuse` / `ExplosionRadius` / `ignited` NBT）或苦力怕刷怪蛋生成，也会在黑暗处自然生成。属性、目标优先级和注册顺序照官方 `Creeper.registerGoals`：离目标不到 3 格开始膨胀（`SwellGoal`），超过 7 格或看不见就收缩，膨胀满 30 刻爆炸；摔落会提前膨胀（最多到引信前 5 刻），有目标时肯从高处跳下（`getMaxFallDistance`）；打火石和火焰弹右键点燃（打火石扣 1 点耐久，火焰弹消耗一个）。爆炸走 `ExplosionInteraction.MOB`：按官方射线算被炸的方块，按距离和曝光度伤害生物和玩家（伤害类型 `player_explosion`，死亡消息是「被苦力怕炸死」），生物按爆炸击退抗性被推开；`mobGriefing` 关着时不破坏方块，`mobExplosionDropDecay`（默认开）下方块掉落带爆炸半径衰减；带电时威力翻倍。死亡按 `entities/creeper` 战利品表掉火药，被骷髅射死时掉一张 `#creeper_drop_music_discs` 唱片，经验 5。膨胀方向、带电、点燃三项元数据同步给客户端，四个存档键和官方逐键一致。对拍：`mob-oracle --only creeper`（9 个场景 920 刻，逐刻比位置、速度、膨胀计数、目标、随机源、旁边的牛受的伤害和击退、真实玩家的血量、死亡消息和爆炸包字节，0 不一致；`--break-self-test explode_particle` / `explode_block_count` / `explode_knockback` 三处都报不一致）、`loot-oracle --entity-table minecraft:entities/creeper`（4000 例 0 不一致）、`chunk-content` 的新建苦力怕存档。已知限制：雷击会把苦力怕变成带电的，仍可用 `powered` NBT；猫和豹猫已建模，但苦力怕的两个 `AvoidEntityGoal`（躲豹猫、躲猫）仍是占位；带电苦力怕炸死僵尸、骷髅、苦力怕时不掉头颅（`killedEntity` 的 `charged_creeper` 表未接）；身上有药水效果时爆炸不留滞留药水云；爆炸不推开也不伤害经验球、箭、下落方块和点燃的 TNT（只处理掉落物、生物和玩家），多个受害者的处理顺序是掉落物、生物（实体 ID 升序）、玩家，官方按实体分区顺序；爆炸本身不发 `GameEvent`（游戏事件 / 振动系统已接进世界，见「幽匿与监守者」一节）；攻击挥手动画（`swingForAttack`）不发。
-- **蜘蛛和洞穴蜘蛛**：可用 `/summon minecraft:spider` / `minecraft:cave_spider` 或对应刷怪蛋生成，也会在黑暗处自然生成。属性、尺寸（含眼高）和 `Spider.registerGoals` 的注册顺序照官方：躲犰狳的目标占注册位（犰狳还没有）；`LeapAtTargetGoal` 在离目标 2–4 格且站在地上时按 1/3 跳扑；`SpiderAttackGoal` 是 `MeleeAttackGoal(mob, 1.0, true)` 加「亮处每刻 1/100 放弃目标」；目标只有 `SpiderTargetGoal`，亮处不启动，白天因此中立。导航是 `WallClimberNavigation`：`Spider.tick` 把这一刻的 `horizontalCollision` 写进 `DATA_FLAGS_ID` 第 0 位，`onClimbable()` 读这个标志，贴墙时每刻上升 0.2；路径走完后朝目标方块的三维坐标推。蛛网不减速蜘蛛，中毒效果对蜘蛛无效。困难模式自然生成时按 `getSpecialMultiplier` 的概率带一个随机效果（速度 / 力量 / 回复 / 隐身，同一组共享），无限时长。洞穴蜘蛛生命 12、碰撞箱 0.7×0.5，命中时普通难度给 7 秒、困难给 15 秒中毒（中毒由目标自己 tick，和官方一样 25 >> 等级 刻一跳）。死亡按 `entities/spider` / `entities/cave_spider` 战利品表掉落，经验 5；攀爬位同步给客户端。对拍：`mob-oracle --only spider_` / `--only cave_spider_`（夜里追玩家、被打后翻过一整面石墙、白天中立、洞穴蜘蛛追击五个场景 840 刻逐刻比位置、攀爬位、状态、目标和随机源，0 不一致；`MeleeAttackGoal.tick` 的三参数 `moveTo` 在爬墙时算不出路径会返回假、重算间隔加 15，和官方一样不走 `WallClimberNavigation` 两参数版本的「没路也成功」；移速和官方一样按 float `0.3F` 存，白天 0.8 倍速散步时才看得出这一位）。骷髅骑士按 1% 生成并骑在蜘蛛上（见「生物骑乘」）；已知限制：洞穴蜘蛛打玩家后的中毒没有进对拍（`mob-oracle` 的假玩家不吃效果），只有单测覆盖；`AvoidEntityGoal` 的犰狳一项占位；不吃蛛网（`makeStuckInBlock` 的蜘蛛分支）没有对拍；踩脚下蛛网/甜浆果的减速是在 `entityInside` 里做的，和官方一致但没有逐条对拍。
-- **末影人**：可用 `/summon minecraft:enderman`（含 `carriedBlockState` / `anger_end_time` / `angry_at` NBT）或末影人刷怪蛋生成，也会在黑暗处自然生成。属性（40 生命、7 攻击、0.3 移速、64 跟随、1.0 格阶高）、尺寸（0.6×2.9，眼高 2.55）和 `Enderman.registerGoals` 的注册顺序照官方：`FloatGoal`、`EndermanFreezeWhenLookedAt`、`MeleeAttackGoal(1.0, false)`、`WaterAvoidingRandomStrollGoal(1.0, 0.0)`、`LookAtPlayerGoal(8)`、`RandomLookAroundGoal`、`EndermanLeaveBlockGoal(10)`、`EndermanTakeBlockGoal(11)`；目标选择器是 `EndermanLookForPlayerGoal(1)`、`HurtByTargetGoal(2)`、`NearestAttackableTargetGoal<Endermite>(3)`（末影螨已建模且这个目标能真的找到它，`nextInt(5)` 那一笔照取）、`ResetUniversalAngerTargetGoal(4)`（占位，全局怒气规则默认关）。注视判定照 `LivingEntity.isLookingAtMe(player, 0.025, true, false, getEyeY())`：视线夹角、128 格上限、方块遮挡（`COLLIDER`），戴 `#gaze_disguise_equipment`（雕刻南瓜）不算；被盯 3 刻（`adjustedTickDelay(5)`）后锁定，锁定时每刻抬头看玩家并冻结移动，距离 4 格内随机传送；目标跑出 16 格后每 15 刻朝玩家方向传送一次（8×16 的偏移）并重试。怒气：有目标时每刻重抽 400–780 刻的计时（`PERSISTENT_ANGER_TIME`），目标变创造 / 旁观 / 和平、目标死掉（生物）或计时到期且没目标时消气；`angry_at` / `anger_end_time` 存盘。传送照 `LivingEntity.randomTeleport`：世界边界夹取、从落点向下找 `#entities_can_teleport_to`、`noCollision` + 不含液体 + 盒子内没有 `#enderman_does_not_teleport_to`、下方一格不是水；成功时发实体事件 46 和一声 `entity.enderman.teleport`。白天（`isBrightOutside`、亮度 > 0.5、看得见天、距上一次目标变化 600 刻以上）按 `nextFloat() * 30 < (亮度 - 0.4) * 2` 随机传送并清目标；怕水：每刻在水里或雨里受 1 点溺水伤害，之后 9/10 概率传送躲开；所有 `#is_projectile` 的伤害（箭、羊驼口水）不掉血，改成连续 64 次尝试传送。搬方块：`mobGriefing` 开着时，空手每 10 刻判定一次 `EndermanTakeBlockGoal`（半径 2、高 3，`#enderman_holdable` 且射线能到就捡起默认状态）；搬着方块时每 2000 刻判定一次 `EndermanLeaveBlockGoal`（半径 1、高 2，目标格是空气、下方不是基岩且是完整碰撞方块、`canSurvive`、格子里没有别的实体），放下后清空；搬着方块的末影人不自然消失（`requiresCustomPersistence`）。死亡按 `entities/enderman` 战利品表掉末影珍珠（0–1），再按 `dropCustomDeathLoot` 用一把带精准采集的假钻石斧把搬着的方块按方块表掉出来，经验 5。搬着的方块（可选方块状态序列化器）、`creepy`、`stared_at` 三项元数据同步给客户端，`carriedBlockState` / `anger_end_time` / `angry_at` 存档和官方逐键一致。对拍：`mob-oracle --only enderman_`（注视、注视锥边缘、不注视、白天露天传送、夜里淋雨、箭射、捡方块、带方块放置 9 个场景 61416 刻（白天场景跑 1200 刻，跨过 `targetChangeTime + 600` 的门槛，白天传送的判定和取数真的被比到；改坏 `nextFloat() * 30` 为 20 时第 685 刻起报不一致），逐刻比位置、速度、血量、目标、搬着的方块、`creepy` / `stared_at` 和随机源，0 不一致）、`chunk-content` 的新建末影人存档、`natural-spawn`。已知限制：末影螨、末影龙和末地维度都没有；`readPersistentAngerSaveData` 的「读档时立刻把 `angry_at` 设成目标」没有做（读档时手上没有实体表），读档后要到下一次被激怒才会恢复目标；被投掷的喷溅水瓶（`hurtWithCleanWater`）没接，喷溅药水实体还没有；传送只发一声（官方在旧位置广播一声、新位置再 `playSound` 一声），也不发 `GameEvent.TELEPORT`；`isPassenger()` 相关的判断没有（没有乘客）；死亡时搬着的方块掉落用的是 `BlockPos.containing(死亡位置)` 的中心当 `ORIGIN`（官方用精确的实体坐标），而且这条没有和官方逐题对拍；白天传送的 `hasChunkAt` 用 `is_loaded` 近似；末影人走路声只有脚下方块的 `SoundType`（和苦力怕一样，没有 `playCombinationStepSounds`）；随机传送后的那一两刻头部 / 身体朝向可能和官方不同（长场景里白天传送时能看到：我们的头被 `LookControl.clampHeadRotationToBody` 夹到身体 ±75 度，官方停在原值；位置、目标、随机源一致），没有收敛，方块场景因此把天色固定在傍晚来避开；`EndermanLookForPlayerGoal` 在目标玩家下线 / 跨岛时读作目标消失，官方手里的实体引用会继续跟；刷怪笼已做（见「刷怪笼」一节）。
+- **蜘蛛和洞穴蜘蛛**：可用 `/summon minecraft:spider` / `minecraft:cave_spider` 或对应刷怪蛋生成，也会在黑暗处自然生成。属性、尺寸（含眼高）和 `Spider.registerGoals` 的注册顺序照官方：躲犰狳的目标（`AvoidEntityGoal(Armadillo, 6, 1.0, 1.2, !isScared())`，只躲 `IDLE` 状态的犰狳）；`LeapAtTargetGoal` 在离目标 2–4 格且站在地上时按 1/3 跳扑；`SpiderAttackGoal` 是 `MeleeAttackGoal(mob, 1.0, true)` 加「亮处每刻 1/100 放弃目标」；目标只有 `SpiderTargetGoal`，亮处不启动，白天因此中立。导航是 `WallClimberNavigation`：`Spider.tick` 把这一刻的 `horizontalCollision` 写进 `DATA_FLAGS_ID` 第 0 位，`onClimbable()` 读这个标志，贴墙时每刻上升 0.2；路径走完后朝目标方块的三维坐标推。蛛网不减速蜘蛛，中毒效果对蜘蛛无效。困难模式自然生成时按 `getSpecialMultiplier` 的概率带一个随机效果（速度 / 力量 / 回复 / 隐身，同一组共享），无限时长。洞穴蜘蛛生命 12、碰撞箱 0.7×0.5，命中时普通难度给 7 秒、困难给 15 秒中毒（中毒由目标自己 tick，和官方一样 25 >> 等级 刻一跳）。死亡按 `entities/spider` / `entities/cave_spider` 战利品表掉落，经验 5；攀爬位同步给客户端。对拍：`mob-oracle --only spider_` / `--only cave_spider_`（夜里追玩家、被打后翻过一整面石墙、白天中立、洞穴蜘蛛追击五个场景 840 刻逐刻比位置、攀爬位、状态、目标和随机源，0 不一致；`MeleeAttackGoal.tick` 的三参数 `moveTo` 在爬墙时算不出路径会返回假、重算间隔加 15，和官方一样不走 `WallClimberNavigation` 两参数版本的「没路也成功」；移速和官方一样按 float `0.3F` 存，白天 0.8 倍速散步时才看得出这一位）。骷髅骑士按 1% 生成并骑在蜘蛛上（见「生物骑乘」）；已知限制：洞穴蜘蛛打玩家后的中毒没有进对拍（`mob-oracle` 的假玩家不吃效果），只有单测覆盖；`AvoidEntityGoal` 的犰狳一项占位；不吃蛛网（`makeStuckInBlock` 的蜘蛛分支）没有对拍；踩脚下蛛网/甜浆果的减速是在 `entityInside` 里做的，和官方一致但没有逐条对拍。
+- **末影人**：可用 `/summon minecraft:enderman`（含 `carriedBlockState` / `anger_end_time` / `angry_at` NBT）或末影人刷怪蛋生成，也会在黑暗处自然生成。属性（40 生命、7 攻击、0.3 移速、64 跟随、1.0 格阶高）、尺寸（0.6×2.9，眼高 2.55）和 `Enderman.registerGoals` 的注册顺序照官方：`FloatGoal`、`EndermanFreezeWhenLookedAt`、`MeleeAttackGoal(1.0, false)`、`WaterAvoidingRandomStrollGoal(1.0, 0.0)`、`LookAtPlayerGoal(8)`、`RandomLookAroundGoal`、`EndermanLeaveBlockGoal(10)`、`EndermanTakeBlockGoal(11)`；目标选择器是 `EndermanLookForPlayerGoal(1)`、`HurtByTargetGoal(2)`、`NearestAttackableTargetGoal<Endermite>(3)`（末影螨已建模且这个目标能真的找到它，`nextInt(5)` 那一笔照取）、`ResetUniversalAngerTargetGoal(4)`（占位，全局怒气规则默认关）。注视判定照 `LivingEntity.isLookingAtMe(player, 0.025, true, false, getEyeY())`：视线夹角、128 格上限、方块遮挡（`COLLIDER`），戴 `#gaze_disguise_equipment`（雕刻南瓜）不算；被盯 3 刻（`adjustedTickDelay(5)`）后锁定，锁定时每刻抬头看玩家并冻结移动，距离 4 格内随机传送；目标跑出 16 格后每 15 刻朝玩家方向传送一次（8×16 的偏移）并重试。怒气：有目标时每刻重抽 400–780 刻的计时（`PERSISTENT_ANGER_TIME`），目标变创造 / 旁观 / 和平、目标死掉（生物）或计时到期且没目标时消气；`angry_at` / `anger_end_time` 存盘。传送照 `LivingEntity.randomTeleport`：世界边界夹取、从落点向下找 `#entities_can_teleport_to`、`noCollision` + 不含液体 + 盒子内没有 `#enderman_does_not_teleport_to`、下方一格不是水；成功时发实体事件 46 和一声 `entity.enderman.teleport`。白天（`isBrightOutside`、亮度 > 0.5、看得见天、距上一次目标变化 600 刻以上）按 `nextFloat() * 30 < (亮度 - 0.4) * 2` 随机传送并清目标；怕水：每刻在水里或雨里受 1 点溺水伤害，之后 9/10 概率传送躲开；所有 `#is_projectile` 的伤害（箭、羊驼口水）不掉血，改成连续 64 次尝试传送。搬方块：`mobGriefing` 开着时，空手每 10 刻判定一次 `EndermanTakeBlockGoal`（半径 2、高 3，`#enderman_holdable` 且射线能到就捡起默认状态）；搬着方块时每 2000 刻判定一次 `EndermanLeaveBlockGoal`（半径 1、高 2，目标格是空气、下方不是基岩且是完整碰撞方块、`canSurvive`、格子里没有别的实体），放下后清空；搬着方块的末影人不自然消失（`requiresCustomPersistence`）。死亡按 `entities/enderman` 战利品表掉末影珍珠（0–1），再按 `dropCustomDeathLoot` 用一把带精准采集的假钻石斧把搬着的方块按方块表掉出来，经验 5。搬着的方块（可选方块状态序列化器）、`creepy`、`stared_at` 三项元数据同步给客户端，`carriedBlockState` / `anger_end_time` / `angry_at` 存档和官方逐键一致。对拍：`mob-oracle --only enderman_`（注视、注视锥边缘、不注视、白天露天传送、夜里淋雨、箭射、捡方块、带方块放置 9 个场景 61416 刻（白天场景跑 1200 刻，跨过 `targetChangeTime + 600` 的门槛，白天传送的判定和取数真的被比到；改坏 `nextFloat() * 30` 为 20 时第 685 刻起报不一致），逐刻比位置、速度、血量、目标、搬着的方块、`creepy` / `stared_at` 和随机源，0 不一致）、`chunk-content` 的新建末影人存档、`natural-spawn`。已知限制：末影螨、末影龙和末地维度都没有；`readPersistentAngerSaveData` 的「读档时立刻把 `angry_at` 设成目标」没有做（读档时手上没有实体表），读档后要到下一次被激怒才会恢复目标；被投掷的喷溅水瓶（`hurtWithCleanWater`）没接（喷溅药水实体已有，但砸中末影人时还不走 `hurtWithCleanWater`）；传送只发一声（官方在旧位置广播一声、新位置再 `playSound` 一声），也不发 `GameEvent.TELEPORT`；`isPassenger()` 相关的判断没有（没有乘客）；死亡时搬着的方块掉落用的是 `BlockPos.containing(死亡位置)` 的中心当 `ORIGIN`（官方用精确的实体坐标），而且这条没有和官方逐题对拍；白天传送的 `hasChunkAt` 用 `is_loaded` 近似；末影人走路声只有脚下方块的 `SoundType`（和苦力怕一样，没有 `playCombinationStepSounds`）；随机传送后的那一两刻头部 / 身体朝向可能和官方不同（长场景里白天传送时能看到：我们的头被 `LookControl.clampHeadRotationToBody` 夹到身体 ±75 度，官方停在原值；位置、目标、随机源一致），没有收敛，方块场景因此把天色固定在傍晚来避开；`EndermanLookForPlayerGoal` 在目标玩家下线 / 跨岛时读作目标消失，官方手里的实体引用会继续跟；刷怪笼已做（见「刷怪笼」一节）。
 - **铁傀儡和雪傀儡**：可用 `/summon minecraft:iron_golem` / `minecraft:snow_golem`、各自刷怪蛋和雕刻南瓜图案生成（铁块 T 形或两格雪块加南瓜；方块图案、清方块、2001 破坏事件、邻居更新和 `setPlayerCreated(true)` 都照官方，方块对拍有专门场景）。两种傀儡都不在群系刷怪表里，不自然生成。铁傀儡 100 血 / 0.25 移速 / 击退抗性 1.0 / 攻击 15 / 阶高 1.0、1.4×2.7，目标链照 `IronGolem.registerGoals`（村庄守卫、被打记仇、愤怒玩家、`Enemy` 且非苦力怕、`ResetUniversalAngerTargetGoal` 占位）；近战把目标抛起 `0.4 * (1 - 击退抗性)`，伤害 `floor(15)/2 + nextInt(15)`；血量四档裂纹（`Crackiness.GOLEM` 的 0.75/0.5/0.25，跨档多播 `iron_golem.damage`），铁锭回 25 血，没有自然回血；`PlayerCreated` 和持久愤怒存盘。雪傀儡 4 血 / 0.2 移速、0.7×1.9，每 20 刻朝 `Enemy` 目标扔雪球（力度 1.6、散布 12），`mobGriefing` 开着时脚下四角铺一层雪；热群系（`SNOW_GOLEM_MELTS` 环境属性）、水里和雨里每刻受 1 点溺水伤害；剪刀剪下南瓜（`shearing/snow_golem` 掉一个雕刻南瓜），`Pumpkin` 存盘。雪球走通用 `ThrowableItemProjectile` 实体管道（和鸡蛋共用飞行 / 同步 / 存档，只换命中效果）：命中烈焰人一类打 3 点、其余 0 点，广播事件 3 后消失；玩家右键雪球也按 `SnowballItem.use` 生成。死亡掉落走 `entities/iron_golem` / `entities/snow_golem` 表。对拍：`mob-oracle --only golem` 12 个逐刻场景（闲逛、追击、修复、玩家造的、死亡掉落、铺雪 / 关 `mobGriefing`、剪南瓜、雨 / 水、热群系、扔雪球）、8 题近战伤害抽样和 4 题存档读回，另有 `golem_flags` / `golem_snow` / `golem_repair` / `golem_shear` 四种改坏确认；`oracle java --weather clear` 的雕刻南瓜图案题 0 失败。已知限制：村民召唤不做；村庄 / POI 已接入，但 `MoveTowardsTargetGoal`、`MoveBackToVillageGoal`、`GolemRandomStrollInVillageGoal`、`OfferFlowerGoal` 和 `DefendVillageTargetGoal` 都按夹具里没有村庄 / 村民时的官方路径实现（含 `DefaultRandomPos.getPosTowards` 的 10 次抽点、村庄目标退回 `LandRandomPos.getPos`、白天 `nextInt(8000)` 和 `IronGolem.canSpawnSprintParticle` 的 `nextInt(5)` 覆写），逐刻比实体随机源、坐标、猎物血量全部一致；铜傀儡见下一节；玩家扔雪球的冷却未建模；铺雪的 `snow_layer_can_survive` 只读生成碰撞形状表，不走带方块实体的动态形状（移动活塞 / 潜影盒等场景可能有差）。
 - **铜傀儡**：可用 `/summon minecraft:copper_golem`、刷怪蛋，或在铜块（四种氧化等级、打蜡与否）上放雕刻南瓜生成；图案按官方换成铜箱子，傀儡的初始氧化等级取铜块（打蜡铜块按去蜡对应块取），播 `entity.copper_golem.spawn`。属性 12 血 / 0.2 移速 / 1.0 阶高，尺寸 0.49×0.98、眼高 0.735，持久化、能开门、要求路径长度 48。大脑走 `CopperGolemAi` 的核心 / 闲逛活动表（恐慌、看目标、走向目标、`InteractWithDoor` 声明式一次性行为、两种倒计时刻、搬运、偶尔看玩家、`RandomStroll.stroll(1.0, 2, 2)` / 发呆）。`DATA_WEATHER_STATE`(index 16，序列化器 38) 与 `COPPER_GOLEM_STATE`(index 17，序列化器 37) 两项元数据按 VarInt 同步，存档写 `next_weather_age`(Long，缺省 -1) 和 `weather_state`(字符串)。受伤 / 死亡 / 脚步 / 转头音按四档氧化换（`unaffected` 与 `exposed` 同组，`weathered` / `oxidized` 各一组，脚步声音量 1.0）。氧化计时照 `updateWeathering`：`-1` 时排 `504000–552000` 刻，到点升一级，到 `oxidized` 把 `next_weather_age` 置 0，此后每刻在脚下是空气且 `nextFloat() <= 0.0058` 时变成氧化雕像（随机姿态、按朝向、掉携带物、播 `entity.copper_golem_become_statue`、移除实体）。右键：空手扔回携带物、剪刀剪天线、蜜脾打蜡（`next_weather_age=-2`，不再氧化）、斧头去蜡或把非未氧化的刮退一级（3003/3004/3005 粒子事件都发）、雷击也退一级，受伤把交互动画状态设回 `IDLE`。**搬运行为**照 `TransportItemsBetweenContainers` 全量移植：空手找最近的铜箱子（源）、拿着物品找最近的普通 / 陷阱箱子（目标），只接受在 32×8×32 搜索盒内、没被访问 / 标记为不可达、上方没有红石导体也没有坐下姿势的猫（`ChestBlock.isChestBlockedAt`）的 `ChestBlockEntity`；行走 / 3 格内按箱子打开者集合（`ContainerOpenersCounter.openCount`）排队 / 抵达后 60 刻交互（第 1 刻开箱设状态、第 9 刻播对应音效、第 60 刻关箱并取放物品），一次最多取 16 个、依官方 `addItemsToContainer` 逐槽合并或填空（空箱子也接受，不匹配同种物品的箱子走 `PLACE_NO_ITEM` 空动画并记进 visited），成功后清 `VISITED_BLOCK_POSITIONS` / `UNREACHABLE_TRANSPORT_BLOCK_POSITIONS`（`GlobalPos` 集合、6000 刻过期、进存档），找不到目标 / 集合超 10 / 50 时进 140 刻 `transport_items_cooldown_ticks` 冷却。箱子打开者人数由 `Command::CopperGolemChestOpen` 在落地阶段增减（精确驱动读当前计数、并行驱动读本刻开始快照），真正改箱子内容的是 `Command::CopperGolemPickUp` / `CopperGolemPutDown`，在落地阶段串行读当前世界（两只傀儡同刻碰同一个箱子时按 uid 顺序先到先得，单测覆盖）；主手装备由行为本体直接写在 `Cx.mob` 上（精确驱动 tick 期间 `Entity.kind` 被借走换成占位，命令落地阶段才拿回完整实体，所以那条路径只改箱子）；只读查询照蜜蜂找巢的先例：精确驱动读当前状态，并行驱动读本刻开始快照，**同一刻两只铜傀儡碰同一个箱子时两种驱动可能不同**。铜傀儡雕像方块右键循环四种姿势（standing→sitting→running→star），随机刻继续氧化；未氧化雕像被斧头点中变回铜傀儡（在方块中心生成、朝向取 `FACING`、播生成声、移除方块），雕像方块实体的自定义名按 `components:"minecraft:custom_name"` 存档往返。对拍：`mob-oracle --only copper_golem` 6 个逐刻场景（搭建生成、取物送物、找不到目标箱子、氧化一级、打蜡不氧化、变成雕像），逐刻比方块 / 容器 27 格槽位 / 两个箱子的打开者计数、氧化等级与计时、交互动画状态、主手物品、大脑摘要、世界随机源结束状态和新生成实体；`--break-self-test cg_transport` / `cg_brain` / `cg_weather` / `cg_build` 四处改坏都会报不一致。`chunk-content java` 覆盖雕像方块实体的裸 / 带自定义名两题，存档往返单测覆盖 `next_weather_age` / `weather_state` 和两处搬运位置集合（含 `ttl`）。**已知限制**：`InteractWithDoor` 只占 CORE 的 `OneShot` 位，实际开关门由寻路 / 方块行为负责；铜傀儡的转头闲置动画和 5 个 `AnimationState` 只在客户端算，服务端只保留状态元数据；铜傀儡 loot table `minecraft:entities/copper_golem` 沿用路径表，未单独对拍掉落；对拍夹具逐刻把官方 `level.random` 起点注入 Bamboo 的世界随机源，再逐位比本刻结束状态（与 `bee_ai` 夹具同构），`no_target` / `transport` 场景跑到第 62 刻（取物完成、进入放下交互），140 刻冷却由单测覆盖；雕像场景里假世界的 `setBlockAndUpdate` 不会自动建 `CopperGolemStatueBlockEntity`，夹具预置方块实体后用反射直接调官方私有 `turnToStatue`，**跳过了 `nextFloat() <= 0.0058` 的掷签**（比较的仍是官方真实转换产物：pose STAR / facing SOUTH / 实体消失）；Bamboo 侧掷签的位置和取数次数另有两个单测（`statue_roll_uses_one_level_random_float` / `statue_roll_miss_leaves_the_golem`）覆盖。搭建场景跑到生成出铜傀儡的第一刻，这一刻新生成的实体按官方 `EntityTickList` 要到下一刻才 tick，两侧同序。
 - **旋风人**：`MobType::ALL` 扩到 70 种（含本分支的旋风人和主线合进来的流浪商人 / 行商羊驼），试炼刷怪笼的 `spawn_potentials` 里本来就有 `minecraft:breeze`，接上后能刷出来，也能用 `/summon`、刷怪蛋和 `SpawnData` 生成。属性照 26.3 字节码：30 血 / 0.63 移速 / 24 跟随距离 / 3 攻击，尺寸 0.6×1.77（眼高 1.385）、10 点经验、`entities/breeze` 掉落；`BREEZE_IDLE_GROUND` / `BREEZE_IDLE_AIR` 环境声按 `onGround()` 分派，受伤 / 死亡声各一种；构造时把 `ON_TOP_OF_TRAPDOOR` / `FIRE` 寻路代价设成 -1。`BreezeAi` 的大脑表照官方：`NEAREST_LIVING_ENTITIES` / `HURT_BY` / `NEAREST_PLAYERS` / `BREEZE_ATTACK_ENTITY_SENSOR` 四个传感器，CORE 的 `Swim(0.8)` + `LookAtTargetSink(45,90)`，IDLE 的两个 `StartAttacking`、`SlideToTargetSink(20,40)` 和 `RunOne(DoNothing(20,100) 权重 1 / RandomStroll(0.6) 权重 2)`，FIGHT 五个行为（`StopAttackingIfTargetInvalid` / `Shoot` / `LongJump` / `ShootWhenStuck` / `Slide`，条件 `ATTACK_TARGET` 有值 / `WALK_TARGET` 空），默认活动 FIGHT、`updateActivity(FIGHT, IDLE)`。`BreezeAttackEntitySensor` 从附近活体里挑非创造 / 非旁观、可攻击的玩家或铁傀儡；`Shoot` 充能 15 刻后朝目标（脚底 + `getBbHeight() * 0.3`，`lookAt(EYES, ...)` 立刻转向）在 `getFiringYPosition()` 射一枚 `BreezeWindCharge`（力度 0.7、散布 `5 - 4*难度`），放 `BREEZE_SHOOT` 音，恢复 4 刻、冷却 10 刻；`ShootWhenStuck` 在水里 / 载具上 / 有漂浮时申请射击；`LongJump` 照 `canRun`（`randomPointBehindTarget` 在目标背后 4–8 格取点 → `snapToSurface` 解落点 → 危险方块 / 视线检查）吸气 10 刻后按 `LongJumpUtil.calculateJumpVectorForAngle` 洗牌 40/55/60/75/80 五个角度、`jumpPower = 0.058333334 * FOLLOW_RANGE`、`allowUnsafe=false` 解初速度起跳，落地回站立、`discardFriction` 收放、冷却 2（被打）/10 刻、补 `BREEZE_SHOOT` 100 刻；`Slide` 着地时按 `nextBoolean` 在 `randomPointBehindTarget` / `randomPointInMiddleCircle` 里二选一设 `WalkTarget`，`SlideToTargetSink`（`MoveToTargetSink(20,40)` 子类）进滑行姿态、放 `BREEZE_SLIDE` 音，收尾回站立并给 `BREEZE_SHOOT` 60 刻；`Slide` 内圈命中时先试 `DefaultRandomPos.getPosAway(5,5)`，内圈外才按 `nextBoolean` 在背后点 / 中圈点二选一。箭 / 三叉戟 / 雪球 / 鸡蛋 / 末影珍珠 / 喷溅药水射中旋风人被弹反（`Breeze.deflection` 按 `REVERSE` + `BREEZE_DEFLECT` 音弹开，音效位置在目标实体上），`mob-oracle --only arrow_deflect_breeze` 的逐刻场景 0 差异。**对拍**：`mob-oracle --only breeze` 三个逐刻场景（`breeze_shoot` / `breeze_jump` / `breeze_slide`，逐刻比姿态、大脑记忆、位置 / 速度 / 朝向、mob 随机源和世界随机源），除这台 ARM Mac 的 `Mth.COS_TAB` / `ASIN_TAB` 平台末位差（全局 12 处）和 `lookAt` 的 `Mth.atan2` 末位差（`breeze_shoot` 第 39 刻起 yRot 差 1–2 ULP，射击方向用目标位置、不级联）外 0 不一致；`--break-self-test breeze_pose` / `breeze_brain` / `breeze_motion` / `breeze_margin` 四处改坏都报不一致。**已知限制**：客户端动画状态和旋风粒子是客户端的、不在服务端。- **蠹虫和末影螨**（分支 `silverfish`）：两者都可用 `/summon minecraft:silverfish` / `minecraft:endermite` 或对应刷怪蛋生成，都**不在群系刷怪表里**。属性 8 血 / 0.25 速，攻击力 1（蠹虫）/ 2（末影螨）；尺寸 0.4×0.3、眼高由生成器导出。`Silverfish.registerGoals` 的注册顺序和 `WakeUpFriendsGoal` / `MergeWithStoneGoal` 照官方字节码：受伤（有来源实体或 `#always_triggers_silverfish` 伤害）后倒数 10 刻，扫 11×21×21 格，`mobGriefing` 开着就破坏虫蚀方块并再唤醒一只蠹虫，关着则换成宿主方块；`MergeWithStoneGoal` 是 `RandomStrollGoal(1.0, 10)` 的子类，偶尔把相邻宿主方块变成虫蚀方块并消失；脚下是宿主方块时寻路权重 10。末影螨的 `Lifetime` 存盘，2400 刻后消失，`PersistenceRequired` 为真时不老化，末影人的 `NearestAttackableTargetGoal<Endermite>` 现在能真的找到末影螨。末影螨的经验是 3（覆盖 `Monster` 的 5），两种生物的战利品表都是空的。虫蚀方块（7 种，含 `infested_deepslate`）被生存挖掘且工具不带精准采集，或被爆炸炸掉时，按 `InfestedBlock.spawnAfterBreak` → `spawnInfestation` 生成一只蠹虫（`TRIGGERED` 原因、实体事件 20）；方块对拍的空手 / 精准采集挖掘题和固定爆炸题都覆盖了这两条路径。`mob-oracle` 的 7 个逐刻场景（唤醒、钻石头、近战、寿命、持久化、末影人目标）加存档往返和死亡掉落场景 0 不一致，`--break-self-test small_mob_life` / `small_mob_hurt` 两处改坏都能抓到。已知限制：细雪攀爬目标只占注册位；末影螨客户端的 `PORTAL` 粒子不在服务端，Bamboo 不发粒子包；要塞的蠹虫刷怪笼已建模（见「刷怪笼」一节）；`mobGriefing` 关掉时蠹虫只把虫蚀方块换回宿主方块，不额外生成同伴。
@@ -246,9 +413,9 @@ WebView2 的渲染进程不算在内。
 - **幻翼**（分支 `cl-ambient`，2026-11-22）：官方 `Phantom`（`Mob implements Enemy`，不是 `Monster` 也不寻路），可用 `/summon minecraft:phantom` 或幻翼刷怪蛋生成；白天在露天会像亡灵一样着火（`#burn_in_daylight`），被玩家打死给 5 点经验、按 `entities/phantom` 掉幻翼膜。20 点血、跟随 16；`size` 0–64 存档并同步，尺寸按 `1 + 0.15 * size` 缩放（眼高一起缩放），攻击力基础值 `6 + size`（`setPhantomSize(0)` 不触发更新，所以大小 0 的幻翼仍是 2 点攻击）。AI 照官方四个目标：目标选择器每 60 刻扫描一次 64 格内、碰撞箱外扩 (16, 64, 16) 的玩家（按 Y 从高到低，`forCombat`），`PhantomAttackStrategyGoal` 把锚点放到目标头上 20–39 格（低于海平面时改到海平面上一格）、倒数 5 刻后转入俯冲并按 `(8 + nextInt(4)) * 20` 折半排下一次，放 `entity.phantom.swoop` 音效；`PhantomSweepAttackGoal` 朝目标身体中间飞，0.2 格接触就咬一口（攻击力、世界事件 1039），撞墙或刚受伤也回到盘旋；`PhantomCircleAroundAnchorGoal` 每刻以 15° 绕锚点转，距离 5–15、高度 -4..5，350 / 250 / 450 折半的随机重抽，到点或上下被方块挡住时重选。`PhantomMoveControl` 每刻最多转 4°、速度在 0.1 / 1.8 / 0.2 之间逼近，速度往新方向混合 20%，`travel` 是 `travelFlying(0.2)`：水 0.8、岩浆 0.5、空气 0.91，没有重力。**幻翼刷怪器**（`PhantomSpawner`，主世界每刻）：`spawnMobs` / `spawnMonsters` / `spawnPhantoms` 都开、`nextTick` 倒数到 0（`(60 + nextInt(60)) * 20`）后，夜里 / 雷暴或没有天空光、非旁观者、海平面以上且看得见天、区域难度大于 `nextFloat() * 3`、`clamp(TIME_SINCE_REST, 1, MAX)` 的 `nextInt` 至少 72000，才在玩家头顶 20–34 格、水平 ±10 格找一个空位，按 `1 + nextInt(difficulty + 1)` 只数逐只生成并 `finalizeSpawn`（锚点头上 5 格、大小 0）。`TIME_SINCE_REST` 补了最小实现：不睡觉每刻 +1（int 环绕）、入睡清零、死亡清零；没有写原版 `stats/<uuid>.json`，重启后从 0 重新累计。`mob-oracle --only phantom`（4 个刷怪器场景 + `phantom_hunt` 盘旋 / 俯冲 / 咬中 + `phantom_burn` 白天着火，6 例 534 刻）0 不一致；两个改坏确认（刷怪器整段不跑、出生点高一格）都能抓到。全量 `mob-oracle` 1841 例 190745 刻、`--only natural_spawn` 746 例 2984 刻，0 不一致。对拍还暴露并修了一个公共同步问题：`Entity.push` 推开自己那一半时官方置 `needsSync`，Bamboo 之前只改速度；现在生物互推的两半都会置位（不改变推开的位移）。已知限制：幻翼怕猫的 `PhantomSweepAttackGoal` 分支没有建模（16 格内的猫搜索和 `cat.hiss()` 都不做，不会被吓跑）；刷怪器 / `nextTick` 按岛保存，拆岛时两边从同一个倒数继续、并岛时保留吸收方的，而官方整个主世界只有一个刷怪器；客户端专用的扇翅音效、`MYCELIUM` 粒子和 `isFlapping` 不在服务端；`moveTargetPoint` / `attackPhase` / `PhantomMoveControl.speed` 不存档（官方也不存）。
 - **鳕鱼 / 鲑鱼 / 热带鱼 / 河豚**：`WaterAnimal` → `AbstractFish` 一支，可用 `/summon` 和刷怪蛋生成，并会自然生成（`WATER_AMBIENT`：`IN_WATER` 落点 + 海平面下 13 格内、下面是水、上面是水方块；热带鱼在繁茂洞穴仍要求上下水，但不限海平面高度）。3 点血；水下用 `WaterBoundPathNavigation`（`SwimNodeEvaluator`，不允许跃出水面），`FishMoveControl` 每刻上浮 0.005、速度按 0.125 插值；`travelInWater` 推进 0.01、乘 0.9、没有目标时每刻下沉 0.005；离水落在方块上会扑腾（`cod.flop` 等，取两次 `nextFloat` 定音高）并重设 `needsSync`；氧气按 `WaterAnimal.handleAirSupply` 掉，到 -20 受 2 点溺水伤害。目标：0 惊慌、4 `RandomSwimmingGoal`（`BehaviorUtils.getRandomSwimmablePos`，最多 11 次抽点）、5 `FollowFlockLeaderGoal`（成群）；河豚多一个 1 `PufferfishPuffGoal`。鲑鱼的花纹（small / medium / large，权重 30/50/15）按尺寸缩放并同步、存 `type`；热带鱼的花纹打包值（低 16 位花纹、16–23 底色、24–31 花纹色，22 个常见组合由官方导出）按组共享、存 `Variant`；河豚 `PuffState` 0/1/2 决定尺寸、膨胀时蜇附近生物（1+状态点伤害 + 60×状态刻中毒）并存 `PuffState`；河豚没有叫声（`makeSound(null)` 不取音高随机数）。鱼群按 `FollowFlockLeaderGoal` 跟随同种的领头鱼（8 格内、最多到各自的 `getMaxSchoolSize`）。自然生成按官方 `getMaxSpawnClusterSize`（鳕鱼 / 热带鱼 8、鲑鱼 5、河豚 8）和 `TropicalFish.isMaxGroupSizeReached`（单条不成群时一组只出这一条）收尾；`WATER_AMBIENT` 的 `canSpawnFarFromPlayer` 为假（离玩家超过 64 格不刷），鱼不是 `Animal` 所以 `getWalkTargetValue` 取 0。桶装（`Bucketable`）：拿水桶右键活鱼会放 `item.bucket.fill_fish`、把鱼从世界拿掉并换给玩家对应的鱼桶，`bucket_entity_data` 存 `NoAI` / `Silent` / `NoGravity` / `Glowing` / `Invulnerable` / `PersistenceRequired` / `Health`，鲑鱼的 `salmon/size`、热带鱼的三个花纹组件另存；倒鱼桶先放水源再按 `MobBucketItem.spawn` 放出 `FromBucket = true` 的鱼（朝向取 `level.random`，`finalizeSpawn` 用 `BUCKET` 原因，再套组件和 `loadFromBucketTag`），发射器倒鱼桶同样会生成鱼。逐刻对拍见 `mob-oracle --only cod` / `salmon` / `tropical` / `puffer` / `natural_fish`。已知限制：玩家附近 8 格内的 `AvoidEntityGoal`（优先级 2）未建模；鱼群的初始跟群倒计时在官方是构造函数里从实体随机源抽的（那时还没有种子），这里固定为折半后的 100；`Pufferfish.playerTouch`（玩家碰到被蜇）未接；水花声（`entity.fish.swim`）现在和其他生物一样按体积发 `ClientboundSoundPacket`。
 - **海豚 / 美西螈**（分支 `op-water`，2026-11-21）：海豚是 `AgeableWaterCreature`（`AgeableMob` 但不是 `Animal`），美西螈是 `Animal` + `Bucketable`，都可用 `/summon` 和刷怪蛋生成，也会自然生成（海豚 `WATER_CREATURE`：和鱿鱼同源的 `checkSurfaceAgeableWaterCreatureSpawnRules`，`IN_WATER` 落点、海平面下 13 格以内、下面是水、上面是水方块；美西螈 `AXOLOTLS` 类别：`IN_WATER` 落点、脚下是 `axolotls_spawnable_on` 黏土，`checkSpawnObstruction` 只剩 `isUnobstructed`、不查液体）。海豚 10 血 / 1.2 移速 / 3 攻击，满氧气 4800、`handleAirSupply` 覆写成空（氧气走 `LivingEntity.baseTick`）、`increaseAirSupply` 直接回满；`SmoothSwimmingMoveControl` + `SmoothSwimmingLookControl` + `WaterBoundPathNavigation`（`allowBreaching = true`，唯一能跃出水面的水生生物）；`travelInWater` 是 `moveRelative` + `move(SELF)` + ×0.9，没有攻击目标时每刻下沉 0.005；`Dolphin.tick` 在 `super.tick()` 后管湿度 `Moistness`（2400，在水里 / 雨里回满，否则每刻减一、到 0 受 1 点 `dry_out`）、`isNoAi()` 把氧气回满、离水着地扑腾（两个 `nextFloat` 定水平速度、一个定 `yRot`、置 `needsSync`）。美西螈 14 血 / 1.0 移速 / 2 攻击 / 台阶高 1，满氧气 6000，`handleAirSupply` 在水里 / 雨里回满、否则 `preTick - 1`、到 -20 归零并受 2 点 `dry_out`，两栖寻路（`AmphibiousPathNavigation`）、`travelInWater` 没有重力项；五花色（0 lucy / 1 wild / 2 gold / 3 cyan / 4 blue 稀有），`finalizeSpawn` 从世界随机源抽两个常见花色作组数据、再抽一个给这一只，一组第三只起是幼年、`BUCKET` 原因直接返回；`hurtServer` 按官方短路判定置 `PLAY_DEAD_TICKS = 200`，`customServerAiStep` 映射成 `playingDead` 元数据，叫声水里 `idle_water` / 水外 `idle_air`、装死时不叫；装桶走 `Bucketable`（`item.bucket.fill_axolotl`，`bucket_entity_data` 存 `Variant` / `Age` / `AgeLocked`，有捕猎冷却时再存剩余刻 `HuntingCooldown`），倒桶 / 发射器放出 `FromBucket = true` 的美西螈；喂热带鱼桶按 `Axolotl.usePlayerItem` 交回一个水桶（生存模式扣掉桶里的鱼，创造模式手里不变）。海豚 `GotFish` / `Moistness`、美西螈 `Variant` / `FromBucket` 存盘并同步（`GOT_FISH`(18) / `MOISTNESS_LEVEL`(19)、`DATA_VARIANT`(18) / `DATA_PLAYING_DEAD`(19) / `FROM_BUCKET`(20)）；拿鱼右键海豚：幼年加速长大、成年置 `gotFish`，消费一条鱼。死亡按 `entities/dolphin` / `entities/axolotl` 掉战利品表，经验按 `Animal` / `AgeableWaterCreature.getBaseExperienceReward`（`1 + nextInt(3)`）。逐刻对拍：`mob-oracle --only dolphin` / `--only axolotl`（海豚 4 场景 804 刻、美西螈 4 场景 804 刻，两边设 `NoAI`、同一实体随机源种子，逐位比位置 / 速度 / 朝向 / 随机源 / 氧气 / 年龄 / 着地 / 在水里 / 各自元数据 / 尺寸 / 世界随机源，0 不一致；海豚场景还逐字比官方 `goalSelector` 注册表：每个目标的优先级、类名、标志位掩码，14 个目标与 `targetSelector` 的次序一致），`--break-self-test water_mob` 故意改坏 `gotFish` / `playingDead`、`--break-self-test dolphin_goals` 清空海豚目标注册表都能被抓到；自然生成夹具 `dolphin_ocean` / `axolotl_lush` 在 `mob-oracle --only natural_spawn` 里比类型、坐标、朝向、幼年、花色和随机源，0 不一致。已知限制：官方 `Dolphin.registerGoals` 的十四个目标（`BreathAirGoal`、`TryFindLiquidGoal`、引路去宝藏的 `DolphinSwimToTreasureGoal`、给玩家海豚恩惠 `DOLPHINS_GRACE` 的 `DolphinSwimWithPlayerGoal`、`RandomSwimmingGoal`、`RandomLookAroundGoal`、`LookAtPlayerGoal`、`DolphinJumpGoal`、`MeleeAttackGoal`、`MoveToItemGoal`、`PlayWithItemsGoal`、跟船 / 鹦鹉螺的 `FollowPlayerRiddenEntityGoal`、躲守卫者的 `AvoidEntityGoal`）和 `targetSelector` 的 `HurtByTargetGoal` 已建成真目标（`dolphin.rs` / `dolphin_goals.rs`，优先级、类名、标志位、注册次序照官方；`DolphinJumpGoal` 继承 `JumpGoal` 锁 MOVE|JUMP），不再是 `Unavailable` 占位。`canUse` / `canContinueToUse` / `start` / `tick` 按官方翻译，但 `findNearestMapStructure`、船 / 鹦鹉螺、掉落物实体、游泳玩家、`DOLPHINS_GRACE` 药水效果这些设施本仓库还没接，依赖它们的分支按 `fox_goals` 的既有做法保住取数次数与顺序后返回假，所以引路去宝藏 / 沉船、给玩家海豚恩惠、捡物仍不会发生；躲守卫者已换成真 `AvoidEntityGoal(Guardian, 8.0, 1.0, 1.0)`（`mob-oracle --only attack_target_dolphin_guardian` 逐刻比目标表中的 `avoiding` 状态）。**goalSelector 其余目标没有逐刻对拍**：`mob-oracle --only attack_target_dolphin_guardian` 用两刻真跑目标链，逐刻比 `AvoidEntityGoal` 是否在跑（两侧读各自的 `running` 标志）、位置 / 速度 / 血量 / 目标，并断言守卫者不把海豚设为目标（`GuardianAttackSelector` 只认玩家 / 鱿鱼 / 美西螈）；`water_mob` 的 NoAI 夹具只核对注册表与 NoAI 分支。真跑其它目标所需的 `WaterBoundPathNavigation` / `SmoothSwimmingMoveControl` / `DefaultRandomPos` 落点 / 标志位锁定保真没有逐刻验证；跃水（`DolphinJumpGoal`）与呼吸换气（`BreathAirGoal` / `TryFindLiquidGoal`）虽是真实逻辑，也未和官方逐刻比较。海豚在水里自由游动超过两刻后的竖直速度有 Java / Rust `Math` 末位差（浮力项），所以场景只取前两刻并记入已知限制。美西螈官方用 Brain（`AxolotlAi`）驱动、没有 `goalSelector`，Bamboo 现在按官方挂了大脑（`axolotl/ai.rs`）：五个传感器（`NearestLivingEntitySensor`、`AdultSensor`、`HurtBySensor`、`AxolotlAttackablesSensor`、`TemptingSensor`，顺序照 `BRAIN_PROVIDER`）和四个活动（`core` / `idle` / `fight` / `play_dead`，优先级、行为表、进入条件、退出时清的记忆照 `AxolotlAi`）；捕猎走 `AxolotlAttackablesSensor`（8 格内、在水里、`#axolotl_always_hostiles` 或没有 `HAS_HUNTING_COOLDOWN` 时的 `#axolotl_hunt_targets`）→ `StartAttacking` → `FIGHT`（`StopAttackingIfTargetInvalid`、`SetWalkTargetFromAttackTargetIfTargetOutOfReach`、`MeleeAttack(20)`、繁殖时清目标）→ 打中走 `Mob.doHurtTarget`；退出战斗时 `updateActivity` 记 2400 刻捕猎冷却；游泳走 `TryFindLiquid(6, 0.15, #axolotl_tries_to_find)` 和 `RandomStroll.swim(0.5)`，水陆速度按 `getSpeedModifier` 0.5 / 0.15、追击 0.6 / 0.15；装死按 `PlayDead`（200 刻，开始时清目标、给 200 刻等级 0 的 `REGENERATION`）和 `ValidatePlayDead.create`（每刻递减 `PLAY_DEAD_TICKS`，到 0 清记忆）在 Brain 里跑，`customServerAiStep` 尾部只把记忆映射成 `playingDead` 元数据。`mob-oracle --only axolotl` 的四个场景除 NoAI 逐刻外还逐字比大脑的结构表（传感器类名 / 扫描间隔 / 必需记忆、行为表的优先级 / 活动 / 类名与官方遍历顺序、活动进入条件、退出时清的记忆），`--break-self-test axolotl_brain` 加一个假传感器能抓到；**大脑的行为没有逐 tick 对拍**（夹具开 `NoAI`，Brain 不跑），捕猎 / 游泳 / 装死的运行时表现只有单元测试和结构表覆盖；繁殖（含 1/1200 蓝色）的产品花色抽取 `getBreedOffspring` 已按官方实现（稀有蓝时 `getRareSpawnVariant` 从单元素名单再抽一次，两条分支都恰好两次取数；`mob-oracle --only axolotl_breed` 43 例逐题比花色与取数后父亲随机源，0 不一致），`Axolotl.onStopAttacking` 给击杀者附近 20 格玩家加再生、`swingForAttack` 挥手动画、`TemptingSensor` 之外的捡物细节还没建模；刷怪蛋对着水面用、游泳粒子 / 动画、`SWIM` 游戏事件、`DOLPHINS_GRACE` 效果落地、死亡掉落的逐题 loot-oracle 都没做。
-- **海龟**（分支 `op-water`，2026-11-21）：`Animal` 一支，可用 `/summon` 生成，也会自然生成（`CREATURE`：`ON_GROUND` 落点，脚下是沙子、亮度 > 8、海平面 +4 以下）。30 点血、0.25 速度、台阶高度 1；两栖寻路（`AmphibiousPathNavigation` + `AmphibiousNodeEvaluator`：水里也能走，接受上下两个水邻居，贴着 `BLOCKED` 的水算 `WATER_BORDER`）；`travelInWater` 推进 0.1、乘 0.9，没目标且不在回家附近时每刻下沉 0.005；`nextStep` 是 `moveDist + 0.15`。能在水下呼吸（`#can_breathe_under_water`），游泳声是 `entity.turtle.swim`（音量 ×1.5）。`TurtleMoveControl`：水里每刻上浮 0.005、离家 16 格外速度减半（不低于 0.08）、幼年再除以 3（不低于 0.06），地上速度减半（不低于 0.06），走向目标时速度按 0.125 插值并按高度差补竖直速度，不跳。目标按官方优先级：0 惊慌（先找 7 格内的水）、1 繁殖、1 产卵、2 诱惑、3 找水（`TurtleGoToWaterGoal`，24 格内、脚下两格那一层的水，陆地上的幼年总会找）、4 回家、7 远行（`TurtleTravelGoal`：在水里朝 ±512 格的随机远点一段段游，有远行目标时 `TurtlePathNavigation` 只把水格当落点）、8 看玩家、9 随机漫步（水里、回家途中、身上有蛋时不逛）。两栖寻路在水里按 `AmphibiousNodeEvaluator.getStart` 从包围盒最小角起步。家方块在 `finalizeSpawn` 和读档时记下（`home_pos`）；求爱成功不生成幼崽，母亲挂上 `has_egg`（同步 `HAS_EGG`，存 `has_egg`），6000 刻后不冷却；回家 9 格内、站在沙子上时按 `TurtleLayEggGoal` 放下 1–4 只海龟蛋（`HATCH` 从 0 起、音效音高取世界随机源）；蛋的随机刻按 `TURTLE_EGG_HATCH_CHANCE` 推进 `HATCH`，第三阶段孵出 `EGGS` 只带家方块的幼年海龟；长大成人时按 `entities/turtle_grow` 掉鳞甲。受伤 / 死亡音分幼年，叫声只在成年、水外、站在地上时发（其余不取音高随机数）。已知限制：远行目标检查落点周围 34 格的区块（`hasChunksAt`），Bamboo 的实体视图把所有区块都当作已加载；蛋在三更半夜的孵化概率按 `Timelines` 的 21062–21905 刻用 1.0，其余时段用 0.002，没有建模其它时间线属性；`TurtleEggBlock` 的 `stepOn` / `fallOn` 踩碎已实现（`stepOn` 100 分之一、`fallOn` 3 分之一，只有僵尸一系落地豁免、海龟不踩，`mob_griefing` 关掉时不踩，`--only zombie_turtle_egg` 8 例 3220 刻 0 不一致）；玩家破坏掉蛋（`playerDestroy` 的 `decreaseEggs`：一次只减一枚，没有精准采集时战利品表不掉东西）和 `getShape` 的蛋数形状没做。逐刻对拍：`mob-oracle --only zombie_turtle_ai`（沙滩找水两个种子、幼年、水下远行，共 1500 刻 0 不一致）；`--only zombie_turtle_egg`（带蛋产卵三个种子、离家 12 格回家，外加既有的僵尸踩蛋场景，共 8 例 3220 刻 0 不一致，逐刻比带蛋 / 正在产卵 / 产卵计数 / 回家标志 / 家方块和整张方块表散列，Java 侧有「确实产下蛋」的覆盖断言，`--break-self-test turtle_egg` 故意改坏抓到 12 处不一致）。孵化仍只有方块行为的单元测试：会生成实体的随机刻被 `oracle` 明确排除（`EntityRandomTick`），没有逐刻场景。
+- **海龟**（分支 `op-water`，2026-11-21）：`Animal` 一支，可用 `/summon` 生成，也会在运行时和区块生成期自然生成（`CREATURE`：`ON_GROUND` 落点，脚下是沙子、亮度 > 8、海平面 +4 以下）。30 点血、0.25 速度、台阶高度 1；两栖寻路（`AmphibiousPathNavigation` + `AmphibiousNodeEvaluator`：水里也能走，接受上下两个水邻居，贴着 `BLOCKED` 的水算 `WATER_BORDER`）；`travelInWater` 推进 0.1、乘 0.9，没目标且不在回家附近时每刻下沉 0.005；`nextStep` 是 `moveDist + 0.15`。能在水下呼吸（`#can_breathe_under_water`），游泳声是 `entity.turtle.swim`（音量 ×1.5）。`TurtleMoveControl`：水里每刻上浮 0.005、离家 16 格外速度减半（不低于 0.08）、幼年再除以 3（不低于 0.06），地上速度减半（不低于 0.06），走向目标时速度按 0.125 插值并按高度差补竖直速度，不跳。目标按官方优先级：0 惊慌（先找 7 格内的水）、1 繁殖、1 产卵、2 诱惑、3 找水（`TurtleGoToWaterGoal`，24 格内、脚下两格那一层的水，陆地上的幼年总会找）、4 回家、7 远行（`TurtleTravelGoal`：在水里朝 ±512 格的随机远点一段段游，有远行目标时 `TurtlePathNavigation` 只把水格当落点）、8 看玩家、9 随机漫步（水里、回家途中、身上有蛋时不逛）。两栖寻路在水里按 `AmphibiousNodeEvaluator.getStart` 从包围盒最小角起步。家方块在 `finalizeSpawn` 和读档时记下（`home_pos`）；求爱成功不生成幼崽，母亲挂上 `has_egg`（同步 `HAS_EGG`，存 `has_egg`），6000 刻后不冷却；回家 9 格内、站在沙子上时按 `TurtleLayEggGoal` 放下 1–4 只海龟蛋（`HATCH` 从 0 起、音效音高取世界随机源）；蛋的随机刻按 `TURTLE_EGG_HATCH_CHANCE` 推进 `HATCH`，第三阶段孵出 `EGGS` 只带家方块的幼年海龟；长大成人时按 `entities/turtle_grow` 掉鳞甲。受伤 / 死亡音分幼年，叫声只在成年、水外、站在地上时发（其余不取音高随机数）。已知限制：远行目标检查落点周围 34 格的区块（`hasChunksAt`），Bamboo 的实体视图把所有区块都当作已加载；蛋在三更半夜的孵化概率按 `Timelines` 的 21062–21905 刻用 1.0，其余时段用 0.002，没有建模其它时间线属性；`TurtleEggBlock` 的 `stepOn` / `fallOn` 踩碎已实现（`stepOn` 100 分之一、`fallOn` 3 分之一，只有僵尸一系落地豁免、海龟不踩，`mob_griefing` 关掉时不踩，`--only zombie_turtle_egg` 8 例 3220 刻 0 不一致）；玩家破坏掉蛋（`playerDestroy` 的 `decreaseEggs`：一次只减一枚，没有精准采集时战利品表不掉东西）和 `getShape` 的蛋数形状没做。逐刻对拍：`mob-oracle --only zombie_turtle_ai`（沙滩找水两个种子、幼年、水下远行，共 1500 刻 0 不一致）；`--only zombie_turtle_egg`（带蛋产卵三个种子、离家 12 格回家，外加既有的僵尸踩蛋场景，共 8 例 3220 刻 0 不一致，逐刻比带蛋 / 正在产卵 / 产卵计数 / 回家标志 / 家方块和整张方块表散列，Java 侧有「确实产下蛋」的覆盖断言，`--break-self-test turtle_egg` 故意改坏抓到 12 处不一致）。孵化仍只有方块行为的单元测试：会生成实体的随机刻被 `oracle` 明确排除（`EntityRandomTick`），没有逐刻场景。
 - 玩家手持弓右键拉弓，松手按 `getPowerForTime` 射出，满弓暴击；创造模式或无限附魔按官方 `useAmmo` 决定是否消耗箭，无限附魔只对普通箭生效，省下的箭标记为只能创造模式拾取。力量 / 冲击 / 火矢 / 穿透附魔和耐久损耗已接入。弩要先装填（`charged_projectiles` 组件，快速装填 II 缩短到 15 刻），装好后再次右键射出；多重射击一次三发、只消耗一支箭；副手 / 主手拿烟花火箭时也能装填并斜射出去（`shotAtAngle`，力度 1.6，每发扣 3 点耐久）。发射器对准箭、药水箭和光灵箭时生成真的箭实体并播放 1002。药水箭命中后按 `PotionContents.forEachEffect` 施加效果（`potion_duration_scale` 生效），光灵箭给 200 刻发光。弓和弩成功开火各计一次 `Stats.ITEM_USED`，客户端请求时回同步；一组多重射击仍只计一次。
-- **箭和骷髅的已知限制**：没有自然刷怪、骷髅变体，或铁傀儡和小海龟的具体行为（骷髅会躲狼，狼也会追骷髅）。弩射烟花火箭已接入（见「烟花火箭」一节），`SHOT_CROSSBOW` 进度仍未触发。开火统计不写原版 `stats/<UUID>.json`（用它当准则的计分板目标会跟着加分）；玩家用物标志已同步，但没有官方开始使用时立即同步装备的专门路径。弓继承已接受的客户端位移（在地面时去掉竖直分量）；弩不继承。跨维度和载具上的射手位移未对拍。快速装填音效标志按玩家使用状态存放，不复现官方 `CrossbowItem` 共享实例的多玩家交错。药水箭连续插地 600 刻后按 `Arrow.tick` 褪色：广播实体事件 0，拾取物变回普通箭，颜色回到 -1；`inGroundTime` 不进存档，读档后重新计数，和官方一样。药水箭的瞬间效果（治疗 / 伤害）对生物当场结算，对玩家走延后的 `Effect::PlayerEffect`；`Effect` 落地比官方 `addEffect` 晚一个实体阶段（同一刻内）。箭不触发标靶、木按钮、振动或命中特效；未建模的载具、盾牌弹反和组队/PVP 规则也不参与命中。箭支持只关闭重力、仍保留碰撞的 `NoGravity`，但未实现独立的 no-physics 飞行分支。水体熄火按整格水平范围近似流体形状，流动水可能和官方不同；目前只对箭和扔出的蛋做这条判定。未同步受击者身上插着的箭数量。骷髅生成按现实本地日期判断万圣节；同类武器重装备后仍不强制重建正在运行的目标。骷髅装备掉率的抢夺取致因玩家命中时的主手（包括玩家拥有的箭）；尚不支持无法在本岛解析的致因玩家及自定义掉落附魔效果。精确模式当场落地命中，并行模式用本刻快照取首批碰撞候选，穿透后的重查发生在命令落地时、看到的是落地时刻的实体表，目标在同一刻移动或失效时可能不同。
+- **箭和骷髅的已知限制**：骷髅和流浪者 / 沼骸 / 焦骸变体都已建模并接进自然刷怪（见各节）；骷髅一支躲狼的 `AvoidEntityGoal`、拾取地上物品、副手药水箭当弹药仍未做（沿用骷髅现状，见「流浪者和沼骸」）。弩射烟花火箭已接入（见「烟花火箭」一节），`SHOT_CROSSBOW` 进度仍未触发。开火统计不写原版 `stats/<UUID>.json`（用它当准则的计分板目标会跟着加分）；玩家用物标志已同步，但没有官方开始使用时立即同步装备的专门路径。弓继承已接受的客户端位移（在地面时去掉竖直分量）；弩不继承。跨维度和载具上的射手位移未对拍。快速装填音效标志按玩家使用状态存放，不复现官方 `CrossbowItem` 共享实例的多玩家交错。药水箭连续插地 600 刻后按 `Arrow.tick` 褪色：广播实体事件 0，拾取物变回普通箭，颜色回到 -1；`inGroundTime` 不进存档，读档后重新计数，和官方一样。药水箭的瞬间效果（治疗 / 伤害）对生物当场结算，对玩家走延后的 `Effect::PlayerEffect`；`Effect` 落地比官方 `addEffect` 晚一个实体阶段（同一刻内）。箭不触发标靶、木按钮、振动或命中特效；未建模的载具和盾牌弹反不参与命中，但射手和目标都是玩家时按 `ServerPlayer.canHarmPlayer` 判 `pvp` 与同队友军伤害（这项还没和官方逐题对拍）。箭支持只关闭重力、仍保留碰撞的 `NoGravity`，但未实现独立的 no-physics 飞行分支。水体熄火按整格水平范围近似流体形状，流动水可能和官方不同；目前只对箭和扔出的蛋做这条判定。未同步受击者身上插着的箭数量。骷髅生成按现实本地日期判断万圣节；同类武器重装备后仍不强制重建正在运行的目标。骷髅装备掉率的抢夺取致因玩家命中时的主手（包括玩家拥有的箭）；尚不支持无法在本岛解析的致因玩家及自定义掉落附魔效果。精确模式当场落地命中，并行模式用本刻快照取首批碰撞候选，穿透后的重查发生在命令落地时、看到的是落地时刻的实体表，目标在同一刻移动或失效时可能不同。
 - **烟花火箭**：`FireworkRocketEntity` 实体已建模。对着方块右键在点击位置生成并扣一个物品；竖直发射的烟花每刻 x/z 乘 1.15、y 加 0.04 上升，斜射（弩 / 发射器）的烟花匀速直线飞，寿命 `lifetime = 10 * flight + nextInt(6) + nextInt(7)`（`flight` 是 `fireworks` 组件的飞行时长加一，无星为 1），第一刻放 `entity.firework_rocket.launch`，飞满寿命、命中实体或带星的撞到方块时 `explode`：广播实体事件 17（客户端粒子），带星（有 `firework_explosion`）时按 `5 + 星数 * 2` 点 `fireworks` 伤害类型伤 5 格内看得见的活体（`f * sqrt((5 - 距离) / 5)`，距离按 `Entity.distanceTo` 的 `f32` 计算，视线按 `COLLIDER` 射线检查，击退方向照 `calculateHorizontalHurtKnockbackDirection` 沿烟花指向目标的水平径向），附着的滑翔玩家先吃满额伤害。同步 `DATA_ID_FIREWORKS_ITEM` / `DATA_ATTACHED_TO_TARGET` / `DATA_SHOT_AT_ANGLE`，存档写 `Owner` / `LeftOwner` / `HasBeenShot` / `Life` / `LifeTime` / `FireworksItem` / `ShotAtAngle`。发射器照 `createDispenseConfig` 生成（`blockSource.center()` 外移 `0.5000099999997474`、力度 0.5、散布 1、事件 1004）。**滑翔加速**：对着空气右键（`FireworkRocketItem.use`）时若 `isFallFlying()` 就生成一枚附着在玩家身上的烟花（主人与 `DATA_ATTACHED_TO_TARGET` 都指向玩家、位置取玩家位置），扣一个物品（创造模式不扣）、记一次 `Stats.ITEM_USED`、返回 `SUCCESS`，不滑翔返回 `PASS`；滑翔时对着方块右键的 `useOn` 也按官方返回 `PASS`。附着烟花每刻按 `getHandHoldingItemAngle`（`calculateViewVector(0, yRot + (arm == RIGHT ? 80 : -80)) * 0.5`，索引 9 的 `OPTIONAL_UNSIGNED_INT` 同步给其它客户端）跟随玩家：`getMainArm()` 取 `client.main_hand`（左右手），`offhand = 副手是烟花 && 主手不是` 时取 `getOpposite()`，即右手主手 `+80°`、左手主手或只有副手拿烟花的右手玩家 `-80°`。按官方逐轴公式 `delta + look*0.1 + (look*1.5 - delta)*0.5` 给玩家加速度并把自己的速度同步成玩家的新速度，寿命到了照常爆炸。加速前先照官方顺序 `dropAllLeashConnections`（复用 `leash_knot::drop_all_leashed_to`，解开拴在玩家身上的生物），有解开的就播 `LEAD_BREAK`。服务端把这份速度写进玩家 `getDeltaMovement()`；玩家位移由客户端决定，但移动校验把它当 `expected` 读（官方判据 `moved - expected > 300 * packets`），客户端则靠同步的附着 id 在本地对同一个玩家施加同样的加速，两边才对得上。`mob-oracle --only firework` 覆盖竖直无星、带星炸牛、弩斜射撞墙、`firework_elytra` / `firework_elytra_left`（右手 / 左手玩家，逐刻比烟花位置 / 速度 / 朝向 / `life` / `lifetime` / 事件 17 / 玩家速度 / 随机源）五个场景与默认 / 带星两题存档往返（0 帧不一致；寿命、竖直加速、爆炸伤害、滑翔加速、附着偏移、主手判断六处 `--break-self-test` 都能抓到）。探针加一项：滑翔中右键烟花，其它客户端收到带附着 id 的实体元数据；单测覆盖滑翔生成、不滑翔不生成、创造不扣、使用统计、主手 / 副手 ±80° 四组合、解拴绳 + `LEAD_BREAK`，以及剪结 / 剪被拴生物 / 滑翔烟花三种路径各掉几根 `LEAD`。**官方 `dropLeash()` 已对齐**：每头被解开的生物按 `spawnAtLocation(ServerLevel, Items.LEAD)` 在自身位置、零偏移、默认拾取延迟掉一根 `LEAD`，清牵引数据、广播 `set_entity_link` 断链包并 `notifyLeasheeRemoved`；`removeLeash()` 与创造模式单绳解开不掉物品。`dropAllLeashConnections` 的三条路径（剪刀剪结、剪刀剪生物、滑翔烟花 `use`）都接上了 `GameEvent.SHEAR`：剪刀带玩家上下文，烟花按字节码发一条空源事件（任务书说 `null` 就不发，字节码没有 `player != null` 判断，按字节码实现）。单测分别数出剪结 2 根、剪被拴生物 2 根、滑翔烟花 1 根；`mob-oracle --only leash` 仍 0。**其余已知限制**：`CelebrateVillagersSurvivedRaid` 的庆祝烟花仍是只取随机数的占位，`Command::SpawnFireworkRocket` 是给 raid-1c 接真实生成的接口；`explode` 不发 `EXPLODE` 游戏事件（和 TNT / 苦力怕爆炸一致），发射音和爆炸声之外的音效、客户端粒子由客户端按事件 17 自己放；撞方块时 `state.entityInside` 的方块效果（营地火、炼药锅）没建模；`ProjectileDeflection`（盾牌弹反等）未接入。
 - `/summon minecraft:rabbit` 和兔子刷怪蛋生成兔子：按群系选品种（雪地白兔/白斑兔、沙漠金兔，其余棕/盐/黑），用自己的移动和跳跃控制一跳一跳地走，躲玩家（8 格）、狼（10 格）和敌对生物（4 格），会爬出细雪、啃成熟胡萝卜（`mobGriefing`），吃胡萝卜/金胡萝卜/蒲公英繁殖，幼崽按 1/20 取群系品种、否则随机继承父母一方。存档写 `RabbitType`、`MoreCarrotTicks`，网络同步品种和跳跃事件。`mob-oracle --only rabbit_` 11 个场景逐刻 0 不一致，`loot-oracle --entity-table minecraft:entities/rabbit` 0 不一致。
 - **兔子的已知限制**：杀手兔（品种 99）读写品种号，但不加护甲、攻击目标和名字，行为和普通兔子一样；「躲」的目标只认玩家、狼、僵尸/尸壳/骷髅（其余敌对生物还没有）；躲避取点用平台的 `sin`/`cos`，和 Java `Math.sin` 理论上可能差一位。
@@ -286,7 +453,7 @@ WebView2 的渲染进程不算在内。
   `knockback` 附魔 / `attack_knockback` 的额外击退并取消疾跑；锋利 / 亡灵杀手 /
   节肢杀手（及节肢杀手的缓慢）、火焰附加、武器耐久、伤害指示粒子和
   `player.attack.strong / weak / crit / sweep / knockback / nodamage` 音效都真的发到客户端。
-  PVP 按 `server.properties` 的 `pvp` 开关和官方 `canHarmPlayer` 处理（同队且队伍关掉 `friendlyFire` 时也打不到）；
+  PVP 按 `server.properties` 的 `pvp` 开关和官方 `canHarmPlayer` 处理（同队且队伍关掉 `friendlyFire` 时也打不到：照官方仍然出手、重置充能，只播 `nodamage`）；
   玩家目标的额外击退、火焰附加点燃、横扫波及都按官方对 `LivingEntity` 一视同仁，
   额外击退还照 `Player.causeExtraKnockback` 末尾的 `ServerPlayer.syncVelocity` 分支，
   速度包发出去之后恢复受击前的服务端速度。横扫伤害源沿用主攻击的
@@ -394,8 +561,22 @@ WebView2 的渲染进程不算在内。
   `entity_threads` 默认 0（精确模式），完整清单见 `docs/configuration.md`。
 - 玩家位置不再照单全收。一个 tick 里离本 tick 起点太远会拉回（`moved too quickly`），
   位移和方块碰撞对不上、或者新位置穿进实心方块也会拉回。生存和冒险模式悬空超过 80 tick
-  会按 `multiplayer.disconnect.flying` 断开。创造和旁观可以飞。`allow-flight` 已在
-  `server.properties` 里原样保留，但 Bamboo 还没实现这个键，按官方默认关闭。
+  会按 `multiplayer.disconnect.flying` 断开。创造和旁观可以飞。`server.properties` 的
+  `allow-flight=true` 关掉这条踢出（官方 `server.allowFlight()`；载具悬空的那一支 Bamboo 没有）。
+- `server.properties` 里和玩法有关的官方键已经接上（`docs/configuration.md` 有完整表格）：
+  `difficulty` 和 `gamemode` 每次启动都盖过存档里的难度和默认游戏模式（官方 `forceDifficulty` /
+  `initServer`）；`force-gamemode` 让进服的玩家一律用默认游戏模式，`/defaultgamemode` 同时切换在线玩家；
+  `hardcore` 只对全新世界生效，写进 `level.dat`，极限模式下难度固定 HARD、`login` 包带极限标志、
+  死亡重生后变成旁观模式；`spawn-protection` 是世界出生点周围的方形保护半径（OP 名单为空、
+  玩家是 OP 或半径不大于 0 时不保护），挡开始挖方块、对着方块右键、踩农田和踩海龟蛋；
+  `player-idle-timeout`、`enforce-whitelist`、`op-permission-level`、`enable-status`、
+  `chat-spam-threshold-seconds`、`command-spam-threshold-seconds` 也按官方生效。
+  **注意**：读配置文件启动（命令行版、桌面版）时默认游戏模式因此是官方的生存模式，不再是创造；
+  `ServerConfig::default()`（测试、对拍、压测的内置 `serve`）不读这些键，仍是创造模式、不设出生点保护。
+  已知限制：出生点保护还没接到水桶 / 玻璃瓶 / 刷怪蛋的射线落点、玩家射出的弹射物
+  （营火、紫颂花、饰纹陶罐、滴水石锥、TNT）、盔甲架和挂饰实体这几处 `mayInteract`；
+  `white-list` 键仍然不读（官方 26.3 的默认值是 `true`，接上会让现有服务器目录里所有非 OP 玩家进不来，
+  等用户决定），白名单开关还是只由 `/whitelist on|off` 在运行时改。
 - 世界边界按官方 26.3 做全了：中心、大小、渐变（lerp）、伤害量、安全区、警告时间、警告距离和
   绝对最大值都可调，`/worldborder` 的全部子命令、等级 2 权限、成功和失败消息照官方
   `WorldBorderCommand`。进服序列在官方 `PlayerList.sendLevelInfo` 的位置发 `initialize_border`，
@@ -442,7 +623,7 @@ WebView2 的渲染进程不算在内。
   `playEmptySound`：水桶和岩浆桶是 `BLOCKS`，生物桶是各自的 `emptySound` 和 `NEUTRAL`，都在方块中心、跳过玩家。
   鱼桶倒出水之后按 `MobBucketItem.checkExtraContent` 在落点生成 `FromBucket = true` 的鱼并叫一声；发射器倒鱼桶同样生成。
   美西螈现已建模，倒美西螈桶（含发射器）按 `MobBucketItem.spawn` 放出 `FromBucket = true` 的美西螈，`bucket_entity_data` 存花色 / 年龄 / 锁定标志；`BUCKET` 原因下 `finalizeSpawn` 直接返回，世界随机源只取朝向那一次 `nextFloat`。
-  蝌蚪 / 硫磺立方桶还没建模，只按官方 `EntityType.create` 的次数取随机数。硫磺立方桶不放方块，只放自己的倒出声。
+  蝌蚪桶已经和鱼桶、美西螈桶一样放出 `FromBucket` 的蝌蚪；硫磺立方桶倒出时还不生成硫磺方块怪，只按官方 `EntityType.create` 的次数取随机数。硫磺立方桶不放方块，只放自己的倒出声。
 - 方块音效：放下方块、开门和活板门、按钮和拉杆、栅栏门、音符盒（含头颅的自定义音效）、钟、唱片机（放入 1010、取出和拆掉 1011）、
   活塞伸出和收回、箱子、铜箱子、木桶、末影箱和潜影盒的开合、投掷器的 1000/1001/2000、空发射器的 1001、
   TNT 点燃（红石、打火石，以及火烧掉 TNT 时的 `prime`）、未氧化的铜傀儡雕像被斧头唤醒时的生成音效、炼药锅、桶、流体、营火和蜡烛、
@@ -528,7 +709,7 @@ WebView2 的渲染进程不算在内。
   关闭时和离线模式完全一样，握手地址里的 NUL 只是普通文本。
   配置是 `ServerConfig` 里的 `forwarding`（`Off`、`Legacy`、`Modern`）和 `forwarding_secret`；
   `Modern` 没有密钥时启动会退回 `Off`，桌面端的设置页里也能改。
-- 聊天，加入和离开消息。刷屏的玩家和官方一样会被踢。代码里按官方 `server.properties` 的 `chat-spam-threshold-seconds` 默认值（10）计算，不是游戏规则；这个键本身还没实现，改它暂时不起作用。
+- 聊天，加入和离开消息。刷屏的玩家和官方一样会被踢。阈值是 `server.properties` 的 `chat-spam-threshold-seconds` / `command-spam-threshold-seconds`（默认都是 10 秒，官方 `TickThrottler(20, 20 * 秒数)`，不大于 0 表示不踢），不是游戏规则。
   发送者不是全零 UUID 的聊天发 `player_chat`。没签名时签名位是空的，正文按 `PlayerChatMessage.unsigned`
   （时间是现在、盐是 0、已读列表是空的）。全零 UUID 的系统消息（不带签名的 `chat_command`）仍是 `disguised_chat`。
   不可信的广播日志带 `[Not Secure]`，格式和官方 `PlayerList.logChatMessage` 一样。
@@ -766,7 +947,7 @@ WebView2 的渲染进程不算在内。
   随机种子（`level-seed` 为空）用 `nanoTime ^ uniquifier` 近似官方 `RandomSupport`，进程内固定，
   只和官方「空种子 = 随机」的语义一致、不逐位比较。`normal` 世界的飞行压测已实跑：生成
   不占世界线程（`tick_total` p50 0.12–1.18 ms），但默认 4 线程在 6 个飞行玩家下会积压
-  区块（backlog 峰值 436、区块延迟数秒）；计算池默认仍取核数一半夹在 1..=4（不盲目调高，
+  区块（backlog 峰值 436、区块延迟数秒）；计算池默认当时取核数一半夹在 1..=4（2026-11-28 起是 2..=8）（不盲目调高，
   内存吃紧），部署可显式加大，换上真实地物/结构后要重量，见 `docs/worldgen.md`。
   下界和末地、非空 `BlendingData` 也没做；`Beardifier` 的非空密度路径已移植并逐位对拍（见下面 Beardifier 一条），
   `structure_starts` / `structure_references` 由 `terrain` 和 `feature` 阶段按纯函数重算，
@@ -794,8 +975,38 @@ WebView2 的渲染进程不算在内。
   `blockStateWriteRadius` 只由 `WorldGenRegion` 当作写入边界，不参与调度，Bamboo 的
   `features` 也只产出本区块纯增量、按固定顺序合并，Director 不再按它推迟相邻区块的派单。
   8 / 12 线程池空等下降约 20–35 个百分点，`features` 同时在途峰值从 5–7 升到 32–48；
-  量法、逐字节对照与吞吐矩阵见 `docs/performance-optimizations.md` 第 34 节。改动只换
+  量法、逐字节对照与吞吐矩阵见 `docs/performance-optimizations.md` 第 40 节。改动只换
   「同时在途的任务集合」，交付内容与改之前逐字节相同，新增计数仍在 `pipeline-bench` 下、默认关闭。
+- **区块流水线 S4 调度粒度（原型，已删除，2026-11-28）**：改法 A 的原型（整刻之间的空闲窗口里
+  收计算回执并续派下一波依赖任务）量完之后**已经从代码里删掉**（用户 2026-11-28 决定），
+  数字留在 [§34](docs/performance-optimizations.md#34-s4-调度粒度设计2026-11-28分支-cx-s4)
+  和 [§37](docs/performance-optimizations.md#37-d0-真实刻负载下的区块生成基准2026-11-28分支-cb-d-loadbench)
+  里，只作为和 Director 线程的对照：合成负载下空载吞吐 2.3–2.6×，但开刻晚到 p95 12–14 ms，
+  35 ms 负载下超期刻比基线还多。S0 的测量脚手架（`--s0 reply|paced`、`--paced-load-us`、
+  `--dump-entities`）和真实负载基准（`genload-*` 场景、`run-genload.sh`）都还在。
+- **Director 的推进方式 `director_mode = thread | tick`（服务端缺省 `thread`，2026-11-29 起）**：
+  `WorldConfig::director_mode` 是 D 方案唯一的开关，`bamboo.toml` 的 `director_mode`、
+  `bamboo-loadtest serve --director-mode`（这个基准参数缺省仍是 `tick`）和
+  `director_pipeline_bench --director-thread` 都能设。用户决定「开计算池时缺省 `thread`」；
+  §38.4 那次「岛的一刻 1–2 秒」随 cb-crash 的修复消失，重测见
+  [§39](docs/performance-optimizations.md#39-缺省改成-thread重测与对照2026-11-29分支-cb-d-integrate)。
+  `tick` 留作排查（怀疑区块加载 / 卸载的问题和 Director 线程有关时改成它对比），行为和字节与没有这个开关时相同，
+  不起线程。`thread` 起一条 Director 线程（世界线程用不到宿主的窗口里由它收回执、续派，
+  世界线程收回时按序重放外发簿），同时把完工组装派进计算池；没有计算池
+  （`chunk_worker_threads = 0`）时当作 `tick`。逐字节对照、合成负载和真实负载（`genload`）
+  下 `thread` 对 `tick` 的两张表见
+  [§38](docs/performance-optimizations.md#38-d-方案集成director_mode--tick--thread2026-11-28分支-cb-d-integrate)。
+  **已知限制**：① `thread` 下区块内容与线程数、回执到达时刻无关（导出逐字节相同），但区块
+  交付落在哪一刻取决于调度，和 `tick` 不逐刻相同。② 世界线程收回宿主要等 Director 线程放下
+  手里那一小批（最多 8 条回执），机器过载时这段等待会到毫秒级，数字见 §38、§39。③ 混合驱动的
+  `catch_up` 段不借出宿主（第一版）。④ `SPAWN_MOBS` 规则在组装任务**派发**那一刻读取并随
+  任务带走，规则切换的瞬间可能比 `tick` 早一次池往返，刷怪概率不变。⑤ D4（派岛前不等 Director 处理完本刻的票）
+  没做，是合并之后的下一步；D3 见上一条。⑥ 计算池的
+  缺省线程数（`chunk_worker_threads = 0`、真实地形的世界）从「核数一半夹在 1..=4」改成
+  「夹在 2..=8」（用户 2026-11-28 决定），内存占用随之上升，区块内容不变。⑦ 真实负载下
+  `thread` 每秒交付的区块更多，同一段时间里加载着的区块和实体也更多，所以在区块跟不上玩家的
+  场景里每刻的耗时比 `tick` 高（§39 的数字和站立对照）；这是多模拟了玩家附近本该加载的区块，
+  不是 Director 线程本身的开销。
 - **内存构成实测与结构模板压缩**（`op-memprof`，2026-11-21）：新增堆分析器
   `tools/mc-bamboo-memprof` —— 记账全局分配器按调用栈统计还活着的字节，再按归属汇总，
   另读 Windows 进程工作集、私有提交、堆与地址空间、线程栈；`run.sh` 固定种子 20261121、
@@ -918,14 +1129,16 @@ WebView2 的渲染进程不算在内。
   用官方平原表和公式地形（台阶、水、沙、树叶、草丛，四种光照）比对装饰随机源指纹、
   已建模动物的类型、坐标、朝向，以及区域随机源同步时的幼年、左撇子、农场动物的花色 / 羊毛颜色和叫声、
   马科的属性、变种、花色与力量；`mob-oracle --only gen_spawn_misc` 另对拍蘑菇岛与冰冻海洋的动物表，
-  `--only gen_spawn_panda` 对拍竹林，都比随机源指纹与每只动物的类型、坐标、朝向、幼年和左撇子。
+  `--only gen_spawn_panda` 对拍竹林，都比随机源指纹与每只动物的类型、坐标、朝向、幼年和左撇子；
+  `--only gen_spawn_turtle` 对拍沙滩（平地、台阶地形、暗光，以及 `y < seaLevel + 4` 边界两侧），
+  另比海龟 `finalizeSpawn` 记下的家方块（3300 例、553 只海龟 0 不一致）。`checkTurtleSpawnRules`
+  读的海平面是生成器的海平面（`WorldGenRegion.getSeaLevel()`），和运行时自然刷怪同一个值。
   **已知差异**：
   - 竹林的鹦鹉只模拟生成期放置，推进装饰随机源，不生成实体、不推进鹦鹉 `finalizeSpawn` 的区域随机源。因此同区块若先生成过鹦鹉，后续区域随机源上的属性仍可能偏离原版。
-  - 真正生成的有牛、猪、羊、鸡、兔子、狐狸、狼、马、驴、骡、羊驼、犰狳、山羊、青蛙、哞菇、北极熊、熊猫，
-    它们的 `finalizeSpawn` 都取区域随机源。
-    海龟、骆驼、炽足兽的放置规则还没翻译，抽到时停止这个
+  - 真正生成的有牛、猪、羊、鸡、兔子、狐狸、狼、马、驴、骡、羊驼、犰狳、山羊、青蛙、哞菇、北极熊、熊猫、
+    海龟，它们的 `finalizeSpawn` 都取区域随机源。
+    骆驼、炽足兽的放置规则还没翻译，抽到时停止这个
     区块的生成期刷怪（之后的取数没法对齐）。这些生物合进来后在 `natural_gen.rs` 的放置表里接上。
-    海龟虽然已经能在运行时自然生成，生成期这一支还没接。
   - 刷怪在世界线程的完工组装里跑，不在计算池的 `spawn` 阶段：那一刻计算线程还拿不到最终方块
     和光照。每个区块平均只取一两个随机数。
   - 中心区块外的格子按空气、无光照数据读（官方 `spawn` 只要求邻居到 `biomes`）；群系按纯函数
@@ -1504,7 +1717,7 @@ WebView2 的渲染进程不算在内。
   （`dust` 的颜色和缩放、`block` 的方块状态、`item` 的物品堆、颜色类、geyser、trail、vibration 等）。
   `item` 选项只支持 `id` 和 `count`，不支持数据组件；`vibration` 只支持 `block` 位置来源（官方也拒绝 entity 来源）。
   两个命令的世界坐标都取执行来源的位置（玩家脚底、控制台出生点），没有命令方块或 `/execute` 的来源偏移。
-  难度默认 `easy`（和官方专用服务器一致；`server.properties` 的 `difficulty` 键还没实现，按官方未实现的键原样保留、写回并列进启动日志），`/difficulty` 改完广播给所有人，进服时同步，运行值写进 `level.dat` 的 `difficulty_settings` 并在启动时读回。默认游戏模式是创造模式（官方专用服务器默认是生存；`gamemode` 已能在 `server.properties` 里读到，但 Bamboo 还没实现这个键）；`force-gamemode` 按官方默认关闭，`/defaultgamemode` 不改在线玩家的模式。`level-seed` 已实现：按官方 `WorldOptions.parseSeed` 解析，空串取进程内固定的随机种子，写进 `world_gen_settings.dat` 供重启沿用，`/seed` 报的是这一局的世界种子，`login` 里的哈希种子按官方 `BiomeManager.obfuscateSeed` 算。
+  难度默认 `easy`（和官方专用服务器一致），`/difficulty` 改完广播给所有人，进服时同步，运行值写进 `level.dat` 的 `difficulty_settings`；读配置文件启动时，`server.properties` 的 `difficulty` 每次启动都盖过存档里的值（官方 `forceDifficulty`，`/difficulty` 不写回这个文件，所以重启后回到文件里的难度），极限模式下一律是 HARD。默认游戏模式同理：`server.properties` 的 `gamemode`（官方默认生存）每次启动盖过存档，`/defaultgamemode` 只改运行值；不读配置文件的嵌入用法（测试、对拍、压测）默认仍是创造模式。`force-gamemode` 打开时 `/defaultgamemode` 同时切换所有在线玩家，进服的玩家也不看自己存档里的模式。`level-seed` 已实现：按官方 `WorldOptions.parseSeed` 解析，空串取进程内固定的随机种子，写进 `world_gen_settings.dat` 供重启沿用，`/seed` 报的是这一局的世界种子，`login` 里的哈希种子按官方 `BiomeManager.obfuscateSeed` 算。
   `/clone` 复制方块和方块实体数据，上限读 `max_block_modifications`；`/random` 按官方的种子规则共用 `mc-bamboo-loot` 的随机序列；`/enchant` 给主手物品写附魔组件；`/stopsound` 只给选中的玩家发包。`/loot` 的 `give`、`insert`、`replace`、`spawn` 和来源 `loot`、`mine` 可用；`spawn` 按官方 `dropInWorld` 生成带默认拾取延迟的物品实体，`kill`、`fish` 已在命令树里注册但执行时返回失败（这两个来源要实体掉落表和钓鱼参数，`command/loot.rs::need_entity` 明确拒绝；钓鱼系统本身和实体死亡掉落都已在游戏里接上）。
   `/execute` 按官方 `ExecuteCommand` 注册：`as`、`at`、`positioned`、`rotated`、`facing`、
   `align`、`anchored`、`in`、`on`、`summon`、
@@ -1587,15 +1800,15 @@ WebView2 的渲染进程不算在内。
   玩家加入、离开和重连按官方 `ServerBossEvent` 发 add/remove 包。命令反馈用官方翻译键，`send_command_feedback` 照旧管自己的系统消息。
   `/trigger <目标> [add|set <值>]` 照官方 `TriggerCommand`：不要权限等级，只有玩家能用；目标要是 `trigger` 准则，并且这名玩家的分数先被 `/scoreboard players enable` 解锁，用一次就重新上锁；补全只列出自己已解锁的目标。
   选择器的 `scores=` 和 `team=` 能查计分板；`/scoreboard players` 和 `/team join|leave` 里的选择器也能选非玩家实体，记分板名字是它的 UUID，选不到实体报 `argument.entity.notfound.entity`。
-  队伍规则接进了游戏逻辑：`friendlyFire` 关掉时同队玩家互相伤害不到（`ServerPlayer.hurtServer`、近战选目标、箭直接穿过队友，这几处同时也按 `pvp` 规则判；驯服的狼不打主人伤害不到的玩家）；`deathMessageVisibility` 照 `ServerPlayer.die` 决定玩家死亡消息发给谁（`always` 全服、`hideForOtherTeams` 只发给同队的其他人、`hideForOwnTeam` 只发给不在这一队的人、`never` 不发；死者自己的死亡界面不受影响，全局 `show_death_messages` 规则照旧先判）；`collisionRule` 照 `EntitySelector.pushableBy` 管生物推生物、推玩家和推矿车（矿车推实体原来就按它判）。`seeFriendlyInvisibles` 和 `nametagVisibility` 只有客户端用，随队伍包同步。
+  队伍规则接进了游戏逻辑：`friendlyFire` 关掉时同队玩家互相伤害不到（`ServerPlayer.hurtServer`；近战照官方仍出手、只播 `nodamage`；箭和长矛的刺击 / 冲锋直接穿过队友（`AbstractArrow` / `PiercingWeapon.canHitEntity`），这几处同时也按 `pvp` 规则判；驯服的狼不打主人伤害不到的玩家）；`Entity.doTeamsAllowDamage` 也管爆炸对实体的伤害（来源是 TNT / 苦力怕本体，击退照给）、史莱姆和河豚的接触伤害；死亡消息和 `player_combat_kill` 里的玩家名、生物名照 `Player` / `Entity.getDisplayName` 套上队伍的前后缀和颜色；船的推挤和拉生物上船照 `EntitySelector.pushableBy` 判 `collisionRule`；`deathMessageVisibility` 照 `ServerPlayer.die` 决定玩家死亡消息发给谁（`always` 全服、`hideForOtherTeams` 只发给同队的其他人、`hideForOwnTeam` 只发给不在这一队的人、`never` 不发；死者自己的死亡界面不受影响，全局 `show_death_messages` 规则照旧先判）；`collisionRule` 照 `EntitySelector.pushableBy` 管生物推生物、推玩家和推矿车（矿车推实体原来就按它判）。`seeFriendlyInvisibles` 和 `nametagVisibility` 只有客户端用，随队伍包同步。
   `mc-bamboo-vanilla scoreboard-oracle java` 在官方假世界里跑整条命令和 `ServerPlayer.awardStat` / `resetStat` / `awardKillScore` / `Player.killedEntity`、`Entity.doTeamsAllowDamage`、`EntitySelector.pushableBy`，逐题比反馈和整张计分板。
-  已知限制：统计和击杀的加分先记在玩家身上，到这一刻玩家阶段的末尾才一起交给主控写计分板（官方当场写），数值一致，但同一刻里 `set_score` 包的先后可能和官方不同；目标如果在同一刻里晚于加分才创建，这一刻里更早的加分也会算进去。`killedByTeam.<颜色>` 只给死掉的玩家记：官方对被玩家杀死的生物也按 UUID 记一条，生物移除时再清掉，Bamboo 不记；`Scoreboard.entityRemoved`（非玩家实体死亡后清掉它的分数和队伍成员）还没有实现，死掉的生物会留在队伍名单里。爆炸（`ServerExplosion` 里的 `doTeamsAllowDamage`）、史莱姆 / 河豚 / 末影龙的同队判定和船的推挤还没有接队伍规则；长矛刺击不会像官方那样把队友从候选里去掉，只是伤害落不下去；玩家之间的推挤在客户端。死亡消息里的玩家名还没有套队伍的前后缀和颜色。`/trigger` 在 `execute store` 里的返回值没有单独对拍。
+  已知限制：统计和击杀的加分先记在玩家身上，到这一刻玩家阶段的末尾才一起交给主控写计分板（官方当场写），数值一致，但同一刻里 `set_score` 包的先后可能和官方不同；目标如果在同一刻里晚于加分才创建，这一刻里更早的加分也会算进去。`killedByTeam.<颜色>` 只给死掉的玩家记：官方对被玩家杀死的生物也按 UUID 记一条，生物移除时再清掉，Bamboo 不记；`Scoreboard.entityRemoved`（非玩家实体死亡后清掉它的分数和队伍成员）还没有实现，死掉的生物会留在队伍名单里。末影龙没有建模，它的同队判定也就没有；玩家之间的推挤在客户端；船只推实体，不推玩家（原有限制）。有自定义名字的生物在死亡消息里仍原样用名字组件，不套队伍格式、不加悬停（原有写法）；死亡消息里攻击者的名字在受击时记下，之后改队伍不会反映出来（官方在死亡时取）。这几处队伍改动只有单元测试，没有官方对拍。`/trigger` 在 `execute store` 里的返回值没有单独对拍。
 - 服务器管理命令：`/op`、`/deop`、`/ban`、`/ban-ip`、`/banlist`、`/pardon`、`/pardon-ip`、`/whitelist`、`/stop`、`/setidletimeout`、`/transfer`、`/version`。
   命令树（节点名、参数解析器和属性、`executable`、权限）和官方数据生成器的 `commands.json` 逐节点一致，`/version` 要等级 2、`/stop` 要等级 4，其余要等级 3。
   四份名单文件在服务器目录（命令行版是当前目录或 `--server-dir` 指定的目录，桌面版是 APP 数据目录的 `server/`）：`ops.json`、`banned-players.json`、`banned-ips.json`、`whitelist.json`。启动时读一次，命令改完按官方 `StoredUserList.save` 的字段顺序写回（pretty-printed JSON 数组）；Bamboo 先写临时文件再改名，比官方直接覆盖安全。世界线程只持有内存里的权威副本，写盘和 `/whitelist reload` 的读盘在连接层的专门线程上，世界线程不做 IO。
-  `/op`、`/deop` 改完立刻给在线的当事人重发权限等级（`entity_event` 24–28）和他用得了的整棵命令树；`/op` 新加的等级按官方 `op-permission-level` 默认 4。`/ban` 和 `/ban-ip` 当场踢人，登录时按官方 `PlayerList.canPlayerLogin` 的顺序（玩家封禁 → 白名单 → IP 封禁）拒绝并给出带原因和到期时间的翻译文本；连接层检查完、世界线程处理 `Join` 时再按权威副本复查一次。封禁项里的 `created` 按官方 `yyyy-MM-dd HH:mm:ss Z` 写入，Bamboo 用 UTC；过期时间只按读入时解析出的毫秒值判断。
-  `/whitelist` 有 `on`、`off`、`add`、`remove`、`list`、`reload`。`reload` 的读盘在连接层线程上，结果下一 tick 才被世界线程采用（官方同步读盘后立刻生效，这是世界线程不做 IO 的代价）；成功消息在发出读盘请求时立刻回给命令来源。两个开关都按官方默认值：`white-list` 运行时由 `on|off` 改、重启恢复 false（官方会写回 `server.properties`；Bamboo 会原样保留这个文件里的 `white-list`，但目前不读它也不存档）；`enforce-whitelist` 官方默认 false，Bamboo 没有这个配置项，所以 `on` / `remove` / `reload` 默认不会踢在线玩家，踢人路径只在单元测试里注入开关覆盖。OP 不受白名单限制。
-  `/stop` 发 `commands.stop.stopping` 之后走现有关服流程，世界线程给所有玩家发 `multiplayer.disconnect.server_shutdown` 再退出，服务端随世界线程结束。`/setidletimeout` 的单位是分钟，0 关闭；空闲判断照官方 `ServerGamePacketListenerImpl.tick`，Bamboo 已解码且能对应的动作（聊天、命令、按键输入、玩家指令、挥手、换快捷栏、破坏、右键、容器点击和按钮、告示牌、客户端指令、位移）会重置 `lastActionTime`，官方另外那些 handler（攻击实体、交互、旁观者动作、放配方、书与笔等）还没接。
+  `/op`、`/deop` 改完立刻给在线的当事人重发权限等级（`entity_event` 24–28）和他用得了的整棵命令树；`/op` 新加的等级按 `server.properties` 的 `op-permission-level`（默认 4，夹在 0..=4）。`/ban` 和 `/ban-ip` 当场踢人，登录时按官方 `PlayerList.canPlayerLogin` 的顺序（玩家封禁 → 白名单 → IP 封禁）拒绝并给出带原因和到期时间的翻译文本；连接层检查完、世界线程处理 `Join` 时再按权威副本复查一次。封禁项里的 `created` 按官方 `yyyy-MM-dd HH:mm:ss Z` 写入，Bamboo 用 UTC；过期时间只按读入时解析出的毫秒值判断。
+  `/whitelist` 有 `on`、`off`、`add`、`remove`、`list`、`reload`。`reload` 的读盘在连接层线程上，结果下一 tick 才被世界线程采用（官方同步读盘后立刻生效，这是世界线程不做 IO 的代价）；成功消息在发出读盘请求时立刻回给命令来源。`white-list` 运行时由 `on|off` 改、重启恢复 false（官方会写回 `server.properties`；Bamboo 会原样保留这个文件里的 `white-list`，但不读它也不存档：官方 26.3 的默认值是 `true`，接上会把现有服务器目录里的非 OP 玩家全挡在外面，等用户决定）；`enforce-whitelist` 读 `server.properties`（官方默认 false），打开后 `on` / `remove` / `reload` 会踢掉不在名单上的在线玩家。OP 不受白名单限制。
+  `/stop` 发 `commands.stop.stopping` 之后走现有关服流程，世界线程给所有玩家发 `multiplayer.disconnect.server_shutdown` 再退出，服务端随世界线程结束。`/setidletimeout` 的单位是分钟，0 关闭，初值来自 `server.properties` 的 `player-idle-timeout`，命令改完写回这个文件（官方 `DedicatedServer.setPlayerIdleTimeout`；不读配置文件的嵌入用法不写）；空闲判断照官方 `ServerGamePacketListenerImpl.tick`，Bamboo 已解码且能对应的动作（聊天、命令、按键输入、玩家指令、挥手、换快捷栏、破坏、右键、容器点击和按钮、告示牌、客户端指令、位移）会重置 `lastActionTime`，官方另外那些 handler（攻击实体、交互、旁观者动作、放配方、书与笔等）还没接。
   `/transfer` 发 `ClientboundTransferPacket`（主机名、端口，默认 25565），`/version` 按官方 `VersionCommand.dumpVersion` 的行序打印；版本信息用 `mc-bamboo-data` 的常量，`series`、`build_time`、两个 `pack_version` 按 26.3 官方 `version.json` 固定，测试会读官方 jar 逐个对照。
   名字参数用官方 `GameProfileArgument`：`@` 开头按玩家选择器解析，在线玩家按名字解析；离线模式不在线的名字用官方 `UUIDUtil.createOfflinePlayerUUID`（`OfflinePlayer:<name>` 的 MD5）。正版模式按官方 `CachedUserNameToIdResolver` 维护一份「本次启动以来进过服的玩家 名字→UUID」缓存（`Join` 时记下，不写盘；官方会持久化到 `usercache.json`），在线玩家查不到时先查这份缓存，再查不到就按官方「查不到」报 `argument.player.unknown`（Bamboo 没有 Mojang 档案查询，也不从白名单猜 UUID）。`ban-ip` / `pardon-ip` 的 target 是 IP 或在线玩家名（用连接层报来的对端 IP）。
   `/save-all [flush]`、`/save-on`、`/save-off` 按官方消息和权限等级 4 实现，见「存档」一节

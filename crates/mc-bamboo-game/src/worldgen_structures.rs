@@ -103,6 +103,22 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 这条线程上真正跑过多少次 `create_structures`（缓存命中不算）。
+    ///
+    /// How many times this thread really ran `create_structures` (cache hits excluded).
+    static STARTS_GENERATED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// 测试用：这条线程上生成过多少个区块的结构起点。
+///
+/// For tests: how many chunks' structure starts this thread has generated.
+#[cfg(test)]
+pub(crate) fn starts_generated_on_this_thread() -> u64 {
+    STARTS_GENERATED.with(std::cell::Cell::get)
+}
+
 const STARTS_CACHE_CAP: usize = 1024;
 
 /// 全局 Beardifier 缓存的上限（所有计算线程共用一份）。
@@ -200,15 +216,51 @@ fn shared_structure(
     config: &WorldGenConfig,
     settings: &'static mc_bamboo_worldgen::settings::Settings,
 ) -> Result<SharedStructure, String> {
-    static CACHE: OnceLock<Mutex<HashMap<ThreadKey, SharedStructure>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = thread_key(config);
-    let mut cache = cache
+    shared_structure_cell(config)?
+        .get_or_init(|| build_shared_structure(config, settings))
+        .clone()
+}
+
+/// 一份配置的共享结构状态：建好以后不变。建的时候只占着这一格，不占整张表的锁，
+/// 别的线程可以不等它、直接问「好了没有」（[`shared_structure_if_ready`]）。
+///
+/// One config's shared structure state, immutable once built. Building holds
+/// only this cell, not the map lock, so other threads can ask whether it is
+/// ready without waiting ([`shared_structure_if_ready`]).
+type SharedStructureCell = Arc<OnceLock<Result<SharedStructure, String>>>;
+
+fn shared_structure_cell(config: &WorldGenConfig) -> Result<SharedStructureCell, String> {
+    static CACHE: OnceLock<Mutex<HashMap<ThreadKey, SharedStructureCell>>> = OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .map_err(|_| "structure state cache poisoned".to_owned())?;
-    if let Some(shared) = cache.get(&key) {
-        return Ok(shared.clone());
-    }
+    Ok(Arc::clone(cache.entry(thread_key(config)).or_default()))
+}
+
+/// 这份配置的共享结构状态建好了没有；没建好（或者正在别的线程上建）时返回 `None`，
+/// 不等。
+///
+/// The shared structure state of this config if it is already built; `None`
+/// while it is missing or being built on another thread. Never waits.
+fn shared_structure_if_ready(config: &WorldGenConfig) -> Option<SharedStructure> {
+    shared_structure_cell(config).ok()?.get()?.clone().ok()
+}
+
+/// 真正建一份共享结构状态：解析结构集和结构定义、过滤可能的结构集、算要塞环位置、
+/// 装模板池。要塞环要做上百次群系搜索，是整个世界生成里最贵的一次性工作（调试构建要
+/// 十几秒到一分钟），所以只能在后台预热线程或者计算线程上付，不能落在 tick 线程上。
+///
+/// Really build a shared structure state: parse the structure sets and
+/// definitions, filter the possible sets, place the stronghold rings and load the
+/// template pools. The rings take over a hundred biome searches, the most
+/// expensive one-off job in world generation (ten seconds to a minute in a debug
+/// build), so it must be paid on the warm-up thread or a compute thread, never on
+/// a tick thread.
+fn build_shared_structure(
+    config: &WorldGenConfig,
+    settings: &'static mc_bamboo_worldgen::settings::Settings,
+) -> Result<SharedStructure, String> {
     let worldgen = Worldgen::shared()?;
     let fixed = flat_biome(config)?;
     let preset = match fixed {
@@ -263,12 +315,137 @@ fn shared_structure(
             WorldStructureState::new(worldgen, config.seed, &mut resolver)?
         }
     };
-    let shared = SharedStructure {
+    Ok(SharedStructure {
         state: Arc::new(state),
         preset: Arc::new(preset),
-    };
-    cache.insert(key, shared.clone());
-    Ok(shared)
+    })
+}
+
+/// 把这份配置要用的全进程一次性状态先建好：解析世界生成数据、共享结构状态、共享的
+/// 地形生成器。建好以后任何线程第一次用结构阶段都只剩它自己的那点线程本地状态。
+///
+/// Build the process-wide one-off state this config needs up front: the parsed
+/// worldgen data, the shared structure state and the shared terrain generator.
+/// After this the first use of the structure stage on any thread only pays for
+/// its own small thread-local state.
+///
+/// 先建共享生成器、后建结构状态：tick 线程只看结构状态好了没有
+/// （[`structure_starts_if_ready`]），结构状态一好，它要的生成器也已经编好，不会在
+/// 生成器的锁上等一次编译。
+///
+/// The shared generator is built before the structure state: tick threads
+/// only check whether the structure state is ready
+/// ([`structure_starts_if_ready`]), so once it is, the generator they also need
+/// is already compiled and they never wait on its lock for a compilation.
+pub fn warm_up(config: &WorldGenConfig) -> Result<(), String> {
+    let settings_id = config
+        .level_type
+        .settings_id()
+        .unwrap_or("minecraft:overworld");
+    let worldgen = Worldgen::shared()?;
+    let settings = worldgen
+        .settings(settings_id)
+        .ok_or("missing noise settings")?;
+    if flat_biome(config)?.is_none() {
+        worldgen.shared_generator(settings_id, config.seed)?;
+    }
+    shared_structure(config, settings)?;
+    Ok(())
+}
+
+/// 在后台线程上跑 [`warm_up`]，开服时调用一次。官方也是在建世界时把要塞环位置交给
+/// 后台线程算（`ChunkGeneratorStructureState.ensureStructuresGenerated`），不让第一个
+/// 用到它的人等。预热没做完时：计算线程第一次生成会等它（和以前一样，只是不再重复
+/// 算）；tick 线程不等（见 [`structure_starts_if_ready`]）。
+///
+/// Run [`warm_up`] on a background thread, once at server start. Vanilla also
+/// hands the stronghold ring positions to a background thread when the level is
+/// created (`ChunkGeneratorStructureState.ensureStructuresGenerated`) instead of
+/// making the first user wait. Until it finishes, a compute thread's first
+/// generation waits for it (as before, but nothing is computed twice) and tick
+/// threads do not wait (see [`structure_starts_if_ready`]).
+pub fn warm_up_in_background(config: &WorldGenConfig) {
+    let config = config.clone();
+    let spawned = std::thread::Builder::new()
+        .name("bamboo-worldgen-warm-up".to_owned())
+        .spawn(move || {
+            #[cfg(test)]
+            if warm_up_gate::pass() {
+                return;
+            }
+            let started = std::time::Instant::now();
+            match warm_up(&config) {
+                Ok(()) => tracing::debug!(
+                    millis = started.elapsed().as_millis() as u64,
+                    "world generation state is warm"
+                ),
+                Err(error) => tracing::error!(%error, "could not warm up world generation"),
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not start the world generation warm-up thread");
+    }
+}
+
+/// 测试用：拦住后台预热线程的闸门，模拟「要塞环还在算」。闸门关着时预热线程停在
+/// 开头等；放开以后被拦过的线程直接结束，不再做真正的预热（测试不为它烧 CPU）。
+///
+/// For tests: a gate that holds the background warm-up thread, standing in for
+/// "the stronghold rings are still being placed". While it is held the warm-up
+/// thread waits at its start; once released, a thread that was held ends
+/// without doing the real warm-up (tests do not burn CPU on it).
+#[cfg(test)]
+pub(crate) mod warm_up_gate {
+    use std::sync::{Condvar, Mutex};
+
+    /// （闸门关着，正停在闸门前的预热线程数）。
+    ///
+    /// (Whether the gate is held, warm-up threads waiting at it.)
+    static GATE: Mutex<(bool, usize)> = Mutex::new((false, 0));
+    static OPENED: Condvar = Condvar::new();
+
+    pub(crate) fn hold() {
+        GATE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0 = true;
+    }
+
+    pub(crate) fn release() {
+        GATE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0 = false;
+        OPENED.notify_all();
+    }
+
+    /// 停在闸门前的预热线程数。
+    ///
+    /// How many warm-up threads are waiting at the gate.
+    pub(crate) fn waiting() -> usize {
+        GATE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+    }
+
+    /// 预热线程开头调用：闸门关着就等到放开。返回这条线程有没有被拦过。
+    ///
+    /// Called at the start of the warm-up thread: wait while the gate is held.
+    /// Returns whether this thread was held.
+    pub(super) fn pass() -> bool {
+        let mut gate = GATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !gate.0 {
+            return false;
+        }
+        gate.1 += 1;
+        while gate.0 {
+            gate = OPENED
+                .wait(gate)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        gate.1 -= 1;
+        true
+    }
 }
 
 fn with_thread<T>(
@@ -862,6 +1039,8 @@ pub fn structure_starts(
                 }
             };
             let empty = WorldStructureStarts::default();
+            #[cfg(test)]
+            STARTS_GENERATED.with(|count| count.set(count.get() + 1));
             create_structures(
                 &thread.state,
                 &thread.generator,
@@ -882,6 +1061,92 @@ pub fn structure_starts(
         thread.starts.insert(key, Arc::clone(&arc));
         Ok(arc)
     })
+}
+
+/// 同 [`structure_starts`]，但共享结构状态还没建好时返回 `None`，不等。给 tick 线程
+/// 用：它不能为一次性的全进程初始化卡住一刻。
+///
+/// Like [`structure_starts`], but `None` while the shared structure state is not
+/// built yet instead of waiting. For tick threads, which must not stall a tick on
+/// one-off process-wide initialisation.
+pub fn structure_starts_if_ready(
+    config: &WorldGenConfig,
+    x: i32,
+    z: i32,
+) -> Option<Arc<WorldStructureStarts>> {
+    if config.generate_structures {
+        shared_structure_if_ready(config)?;
+    }
+    structure_starts(config, x, z).ok()
+}
+
+/// 从一个已加载区块的 `structures` 标签里读结构 `structure` 的起点盒子（官方
+/// `ChunkAccess.getStartForStructure` 加 `StructureStart.isValid`）：没有这个起点、
+/// 或者起点没有结构件时返回 `None`。只解标签，不生成，也不用任何世界生成状态。
+///
+/// The boxes of `structure`'s start read from a loaded chunk's `structures` tag
+/// (vanilla `ChunkAccess.getStartForStructure` plus `StructureStart.isValid`):
+/// `None` when the start is missing or has no pieces. Only decodes the tag;
+/// nothing is generated and no world generation state is needed.
+pub(crate) fn start_boxes_from_tag(
+    tag: &Tag,
+    structure: &str,
+) -> Option<crate::structure_spawn::StartBoxes> {
+    let Tag::Compound(entries) = tag else {
+        return None;
+    };
+    let (_, Tag::Compound(starts)) = entries.iter().find(|(key, _)| key == "starts")? else {
+        return None;
+    };
+    let loaded = starts.iter().find_map(|(id, value)| {
+        // 和 `starts_from_tag` 同一条归一规则。
+        // The same normalisation as `starts_from_tag`.
+        let loaded = load_start(value)?;
+        let named = loaded.structure.starts_with("minecraft:");
+        let matches = if named {
+            loaded.structure == structure
+        } else {
+            structure.strip_prefix("minecraft:") == Some(id.as_str())
+        };
+        matches.then_some(loaded)
+    })?;
+    if loaded.pieces.is_empty() {
+        return None;
+    }
+    let union = mc_bamboo_worldgen::structure::start::BoundingBox::union(
+        loaded.pieces.iter().map(|piece| piece.bb),
+    );
+    let flat = |bb: mc_bamboo_worldgen::structure::start::BoundingBox| {
+        [bb.min_x, bb.min_y, bb.min_z, bb.max_x, bb.max_y, bb.max_z]
+    };
+    Some(crate::structure_spawn::StartBoxes {
+        union: flat(union),
+        pieces: loaded.pieces.iter().map(|piece| flat(piece.bb)).collect(),
+    })
+}
+
+/// 测试用：这份配置的共享结构状态建好了没有。
+///
+/// For tests: whether this config's shared structure state has been built.
+#[cfg(test)]
+pub(crate) fn structure_state_is_ready(config: &WorldGenConfig) -> bool {
+    shared_structure_if_ready(config).is_some()
+}
+
+/// 结构定义的 `terrain_adaptation` 是不是 `none` 以外的值（`Structure.adjustBoundingBox`
+/// 这时把起点的盒外扩 12）。和 `Structures::parse` 读的是同一个字段。
+///
+/// Whether the structure definition's `terrain_adaptation` is anything but
+/// `none` (`Structure.adjustBoundingBox` then inflates the start box by 12). The
+/// same field `Structures::parse` reads.
+pub(crate) fn adapts_terrain(structure: &str) -> bool {
+    Worldgen::shared()
+        .ok()
+        .and_then(|worldgen| worldgen.raw().get("structure"))
+        .and_then(|structures| structures.get(structure))
+        .and_then(|definition| definition.get("terrain_adaptation"))
+        .and_then(|value| value.as_str())
+        .is_some_and(|adaptation| adaptation != "none")
 }
 
 /// `ChunkStatus.STRUCTURE_REFERENCES`：半径 8 的 17×17 邻域，把有效起点且包围盒

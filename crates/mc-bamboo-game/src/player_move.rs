@@ -58,10 +58,6 @@ const SWIMMING_BODY: f64 = 0.6;
 /// The glide bounding-box height from `Avatar.POSES`.
 pub(crate) const FALL_FLYING_BODY: f64 = 0.6_f32 as f64;
 const HALF_WIDTH: f64 = 0.3;
-/// 专用服务器 `allow-flight` 的默认值。配置里没有这一项。
-///
-/// Dedicated `allow-flight`. The config has no field for it, so this is the default.
-const ALLOW_FLIGHT: bool = false;
 /// 客户端还没发 `player_loaded` 时，最多再等这么多 tick。
 ///
 /// How many ticks to keep ignoring movement before `player_loaded` arrives.
@@ -214,6 +210,26 @@ pub(crate) fn on_move_player(
     }
     let reported = position.unwrap_or(player.position());
     let (yaw, pitch) = rotation.unwrap_or((player.yaw, player.pitch));
+    // 官方 `handleMovePlayer` 最先查 `containsInvalidValues`，乘客也不例外。排在乘客分支
+    // 后面的话，乘客发来的 NaN 朝向会直接写进玩家。
+    //
+    // Vanilla `handleMovePlayer` checks `containsInvalidValues` before anything else,
+    // passengers included. Behind the passenger branch a NaN rotation from a passenger
+    // would be stored on the player.
+    if movement::invalid_position(reported, (yaw, pitch)) {
+        links.kick(id, &movement::invalid_movement());
+        return;
+    }
+    // 官方在分出乘客之前就数「这一个客户端刻里带位置的包」，第二个就断开。
+    // Vanilla counts position packets per client tick before it singles out
+    // passengers, and disconnects on the second.
+    if position.is_some() {
+        if player.motion.received_position_this_tick {
+            links.kick(id, &movement::invalid_movement());
+            return;
+        }
+        player.motion.received_position_this_tick = true;
+    }
     // 骑在载具上时位置由 `positionRider` 决定，移动包只用来更新朝向：官方的客户端
     // 这时发的是 `move_vehicle`，这里不接受 `move_player` 带来的位置。
     //
@@ -225,17 +241,6 @@ pub(crate) fn on_move_player(
             set_rotation(player, yaw, pitch);
         }
         return;
-    }
-    if movement::invalid_position(reported, (yaw, pitch)) {
-        links.kick(id, &movement::invalid_movement());
-        return;
-    }
-    if position.is_some() {
-        if player.motion.received_position_this_tick {
-            links.kick(id, &movement::invalid_movement());
-            return;
-        }
-        player.motion.received_position_this_tick = true;
     }
     if player.motion.tick_count == 0 {
         let here = player.position();
@@ -267,6 +272,7 @@ pub(crate) fn on_move_player(
             on_ground,
             horizontal_collision,
             check_speed: should_check_speed(player, &region.global.rules),
+            allow_flight: region.global.properties.allow_flight,
         },
         &sample,
         &border,
@@ -331,6 +337,7 @@ pub(crate) fn on_accept_teleportation(
             on_ground: false,
             horizontal_collision: false,
             check_speed: should_check_speed(player, &region.global.rules),
+            allow_flight: region.global.properties.allow_flight,
         },
         &sample,
         &border,
@@ -440,7 +447,7 @@ fn finish_player(region: &mut Region, id: PlayerId) {
     let kick = flying_tick(player);
     let name = player.name.clone();
     if kick {
-        warn!("{name} was kicked for floating too long!");
+        warn!(player = id.0, pos = ?here, "{name} was kicked for floating too long!");
         region
             .links
             .kick(id, &movement::translated("multiplayer.disconnect.flying"));
@@ -593,6 +600,10 @@ struct Attempt {
     on_ground: bool,
     horizontal_collision: bool,
     check_speed: bool,
+    /// 官方 `server.allowFlight()`，来自 `server.properties` 的 `allow-flight`。
+    ///
+    /// Official `server.allowFlight()`, from `allow-flight` in `server.properties`.
+    allow_flight: bool,
 }
 
 struct Change<'a> {
@@ -601,6 +612,7 @@ struct Change<'a> {
     pitch: f32,
     on_ground: bool,
     horizontal_collision: bool,
+    allow_flight: bool,
     blocks: &'a PlayerBlocks<'a>,
 }
 
@@ -619,6 +631,7 @@ fn apply_change(
         pitch: attempt.pitch,
         on_ground: attempt.on_ground,
         horizontal_collision: attempt.horizontal_collision,
+        allow_flight: attempt.allow_flight,
         blocks,
     };
     if reject_speed(player, &change, attempt.check_speed) {
@@ -663,7 +676,12 @@ fn apply_change(
     let spectator = player.game_mode == GameMode::Spectator;
     let fail = x_error > MOVED_WRONGLY && !creative && !spectator;
     if fail {
-        warn!("{} moved wrongly!", player.name);
+        warn!(
+            requested = ?change.target,
+            reached = ?end,
+            "{} moved wrongly!",
+            player.name
+        );
     }
     let old_box = movement_box(player);
     // 官方 `level.noCollision(player, oldAABB)` 是方块、实体、边界三样都不碰。
@@ -702,7 +720,13 @@ fn apply_change(
 
     player.set_position(grid, change.target);
     set_rotation(player, change.yaw, change.pitch);
-    player.motion.client_is_floating = floating_now(player, from_last.y, stands, change.blocks);
+    player.motion.client_is_floating = floating_now(
+        player,
+        from_last.y,
+        stands,
+        change.allow_flight,
+        change.blocks,
+    );
     player.on_ground = change.on_ground;
     player.motion.client_horizontal_collision = change.horizontal_collision;
     let client_delta = change.target.subtract(start);
@@ -827,6 +851,7 @@ fn reject_speed(player: &mut Player, change: &Change<'_>, check_speed: bool) -> 
     let limit = f64::from(limit * packets as f32);
     if moved - expected > limit {
         warn!(
+            from = ?player.motion.first_good,
             "{} moved too quickly! {},{},{}",
             player.name, offset.x, offset.y, offset.z
         );
@@ -939,12 +964,13 @@ fn floating_now(
     player: &Player,
     oy: f64,
     stands_on_something: bool,
+    allow_flight: bool,
     blocks: &PlayerBlocks<'_>,
 ) -> bool {
     oy >= -0.03125
         && !stands_on_something
         && player.game_mode != GameMode::Spectator
-        && !ALLOW_FLIGHT
+        && !allow_flight
         && !may_fly(player.game_mode)
         // `ServerGamePacketListenerImpl.handleMovePlayer`：漂浮效果期间
         // 不把悬空记成飞行，80 刻的飞行踢出因此不会误伤。

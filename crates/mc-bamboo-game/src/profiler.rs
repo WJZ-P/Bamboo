@@ -468,12 +468,17 @@ pub(crate) enum Metric {
     /// Hybrid drive: ticks an island dropped after falling more than 2
     /// seconds behind (one sample per drop).
     IslandDroppedTicks,
+    /// Director 线程独占交接：世界线程收回宿主时等待的时长（微秒，每次一条样本）。
+    ///
+    /// Director-thread exclusive handoff: how long the world thread waited to
+    /// recall the host (microseconds, one sample per recall).
+    DirectorRecallWaitUs,
     /// 因为落后太多而放弃追赶的次数，只有累计值，没有直方图。
     SkippedCatchUps,
 }
 
 impl Metric {
-    const ALL: [Self; 42] = [
+    const ALL: [Self; 43] = [
         Self::TickTotal,
         Self::TickStartLateness,
         Self::TickIntervalDeviation,
@@ -516,6 +521,7 @@ impl Metric {
         Self::IslandFallbackExecute,
         Self::IslandQueueWait,
         Self::IslandDroppedTicks,
+        Self::DirectorRecallWaitUs,
     ];
 
     fn name(self) -> &'static str {
@@ -562,6 +568,7 @@ impl Metric {
             Self::IslandFallbackExecute => "island_fallback_execute",
             Self::IslandQueueWait => "island_queue_wait",
             Self::IslandDroppedTicks => "island_dropped_ticks",
+            Self::DirectorRecallWaitUs => "director_recall_wait_us",
             Self::SkippedCatchUps => "skipped_catch_ups",
         }
     }
@@ -582,7 +589,7 @@ impl Metric {
             | Self::ComputeBacklog
             | Self::StorageCandidates
             | Self::StorageSnapshots => "chunks",
-            Self::ChunkLatencyUs => "us",
+            Self::ChunkLatencyUs | Self::DirectorRecallWaitUs => "us",
             Self::FlushBytes => "bytes",
             Self::IslandCount => "islands",
             Self::IslandTopologyWait | Self::IslandDroppedTicks => "ticks",
@@ -789,6 +796,13 @@ pub(crate) struct Profiler {
     /// 上一刻的实际起点。报告和 `begin_tick` 之间不分家，所以也在这里。
     previous_tick_start: Option<Instant>,
     ticks: u64,
+    /// 这一段报告里 `tick_total > 50 ms` 的刻数（标量，不从直方图近似）。
+    /// 供 D0 真实负载基准算「超期刻占比」：`ticks_over_50ms / ticks`。
+    ///
+    /// Count of ticks with `tick_total > 50 ms` in this report period (an exact
+    /// scalar, not a histogram approximation). For the D0 load benchmark's
+    /// "fraction of over-budget ticks": `ticks_over_50ms / ticks`.
+    ticks_over_50ms: u64,
     /// 世界线程取「现在」的地方；测试可以钉死并推进。
     clock: Clock,
     /// 没设环境变量时是 `None`：只累计、不打印。
@@ -855,6 +869,7 @@ impl Profiler {
             tick_start: now,
             previous_tick_start: None,
             ticks: 0,
+            ticks_over_50ms: 0,
             clock,
             report_interval: interval,
             last_report: now,
@@ -1161,6 +1176,10 @@ impl Profiler {
         self.phase_durations[phase as usize] = nanos;
         self.last_lap = now;
         crate::island_beacon::mark(phase);
+        // 惰性字段：缺省不输出；打开 trace 后逐段看到岛这一刻跑完了哪一段。
+        // Lazy field: off by default; at trace this shows each finished phase
+        // of an island tick. The field value is only computed when enabled.
+        tracing::trace!(phase = phase.name(), "island tick phase finished");
     }
 
     /// 从现在起重新计 `lap`，之前这段不归任何阶段。分离驱动的岛在 tick 线程上开跑、
@@ -1378,6 +1397,12 @@ impl Profiler {
         let elapsed = now.saturating_duration_since(self.tick_start);
         self.histogram_mut(Series::Metric(Metric::TickTotal))
             .record_duration(elapsed);
+        // D0 真实负载基准：精确累计超过 50 ms 预算的刻数（只有标量计数，不改行为）。
+        // D0 load benchmark: exact count of ticks over the 50 ms budget
+        // (a scalar only; no behaviour change).
+        if elapsed > Duration::from_millis(50) {
+            self.ticks_over_50ms = self.ticks_over_50ms.saturating_add(1);
+        }
         // 连接在别的任务里压缩共享帧，取走这段时间的累计增量记进 `compress_frame`。
         // 统计口径按世界线程的 tick 边界切分，和连接任务的唤醒时刻可能差一刻。
         // 先写进 `sub_totals`，和下面的其它子段一起只记一条样本。
@@ -1478,6 +1503,13 @@ impl Profiler {
             self.skipped_catch_ups,
             Metric::SkippedCatchUps.unit(),
         );
+        // D0：`tick_total > 50 ms` 的刻数；占比 = 本数 / 报告头的刻数。
+        // D0: count of ticks with `tick_total > 50 ms`; fraction = this / header ticks.
+        let _ = writeln!(
+            out,
+            "  {:<24} total={:<8} unit=ticks",
+            "ticks_over_50ms", self.ticks_over_50ms
+        );
         if let Some(stats) = &self.partition {
             out.push_str(&stats.borrow().report());
         }
@@ -1538,6 +1570,7 @@ impl Profiler {
         self.skipped_catch_ups = self
             .skipped_catch_ups
             .saturating_add(other.skipped_catch_ups);
+        self.ticks_over_50ms = self.ticks_over_50ms.saturating_add(other.ticks_over_50ms);
         self.ticks = self.ticks.saturating_add(other.ticks);
     }
 
@@ -1563,6 +1596,7 @@ impl Profiler {
             stats.borrow_mut().reset();
         }
         self.skipped_catch_ups = 0;
+        self.ticks_over_50ms = 0;
         self.chunks_this_tick = 0;
         self.ticks = 0;
         self.island_runs.clear();
@@ -1795,8 +1829,12 @@ mod tests {
         assert!(phases_at < first);
         assert_eq!(
             report.lines().count(),
-            2 + Phase::ALL.len() + 1 + Metric::ALL.len() + 1 + SubPhase::ALL.len() + 1
+            // 头两行、阶段、一行小标题、指标、`skipped_catch_ups`、`ticks_over_50ms`、子段和小标题。
+            // Two header lines, phases, a heading, metrics, `skipped_catch_ups`,
+            // `ticks_over_50ms`, then the sub-phases and their heading.
+            2 + Phase::ALL.len() + 1 + Metric::ALL.len() + 1 + 1 + SubPhase::ALL.len() + 1
         );
+        assert!(report.contains("ticks_over_50ms"));
     }
 
     #[test]

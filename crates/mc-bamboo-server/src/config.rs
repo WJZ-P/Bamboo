@@ -25,6 +25,21 @@ pub enum ForwardingMode {
     Modern,
 }
 
+/// Director 的推进方式：`thread`（服务端缺省：Director 线程 + 完工组装进计算池；没有
+/// 计算池时按 `tick`）或 `tick`（只在世界线程上按整刻推进，留作排查）。枚举本体和解析在
+/// `mc-bamboo-game`（[`WorldConfig::director_mode`] 直接用它，它自己的缺省仍是 `tick`）。
+/// `bamboo.toml` 的 `director_mode` 和 `bamboo-loadtest serve --director-mode` 都能设。
+///
+/// How the Director advances: `thread` (the server default: Director thread plus
+/// in-pool final assembly; treated as `tick` without a compute pool) or `tick`
+/// (advance on the world thread per tick only, kept for diagnosis). The enum and
+/// its parser live in `mc-bamboo-game` ([`WorldConfig::director_mode`] uses it
+/// directly; its own default stays `tick`). Set by `director_mode` in
+/// `bamboo.toml` or by `bamboo-loadtest serve --director-mode`.
+///
+/// [`WorldConfig::director_mode`]: mc_bamboo_game::WorldConfig::director_mode
+pub use mc_bamboo_game::DirectorMode;
+
 /// 服务端运行参数。
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -188,6 +203,29 @@ pub struct ServerConfig {
     /// built from `server.properties`); disabled for embedded use (tests, oracle, load
     /// tests, the desktop GUI) so they do not read the process stdin.
     pub console_enabled: bool,
+    /// 官方 `server.properties` 里归世界线程管的项（难度、默认游戏模式、出生点保护等）。
+    /// 缺省值保持嵌入用法原有的行为，读配置文件的启动方式用文件里的值。
+    ///
+    /// The `server.properties` entries the world thread owns (difficulty, default game
+    /// mode, spawn protection and so on). The default keeps embedded behaviour; a start
+    /// from config files uses the file's values.
+    pub properties: mc_bamboo_game::server_properties::ServerProperties,
+    /// 官方 `enable-status`：关掉后不回应服务器列表请求，直接断开。
+    ///
+    /// Official `enable-status`: when off, a server list request is closed without a reply.
+    pub enable_status: bool,
+    /// `server.properties` 所在的目录。`/setidletimeout` 这类会持久化的命令把新值写回
+    /// 这里；`None`（嵌入用法）不写。
+    ///
+    /// The directory holding `server.properties`. Commands that persist a value, such
+    /// as `/setidletimeout`, write it back there; `None` (embedded use) writes nothing.
+    pub properties_directory: Option<std::path::PathBuf>,
+    /// Director 的推进方式（`thread` | `tick`，缺省 `thread`；没有计算池时 `thread`
+    /// 按 `tick` 跑）：`bamboo.toml` 的 `director_mode`。
+    ///
+    /// How the Director advances (`thread` | `tick`, default `thread`, which runs
+    /// as `tick` without a compute pool): the `director_mode` key of `bamboo.toml`.
+    pub director_mode: DirectorMode,
 }
 
 impl Default for ServerConfig {
@@ -234,6 +272,10 @@ impl Default for ServerConfig {
             spawn_radius: None,
             broadcast_console_to_ops: true,
             console_enabled: false,
+            properties: mc_bamboo_game::server_properties::ServerProperties::default(),
+            enable_status: true,
+            properties_directory: None,
+            director_mode: DirectorMode::Thread,
         }
     }
 }

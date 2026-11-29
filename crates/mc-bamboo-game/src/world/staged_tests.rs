@@ -957,3 +957,58 @@ fn promotion_to_block_ticking_post_processes_the_swamp_hut() {
         .expect("table encodes");
     assert!(delivered.iter().chain(&reloaded).all(Vec::is_empty));
 }
+
+/// 开服时起的世界生成预热线程还没做完（这里用闸门拦住，相当于要塞环还在算）时关服：
+/// 世界线程照常存完、结束，不等预热线程。预热只填全进程只读缓存，不在关服路径上。
+///
+/// Shutdown while the world generation warm-up started at startup is still
+/// running (held at the gate here, as if the stronghold rings were still being
+/// placed): the world thread saves and ends as usual without waiting for it.
+/// The warm-up only fills process-wide read-only caches and is not on the
+/// shutdown path.
+#[test]
+fn shutdown_does_not_wait_for_the_worldgen_warm_up() {
+    use crate::{inbound::Inbound, worldgen_structures::warm_up_gate};
+
+    // 机器满载时调试构建开服（出生点搜索）也可能要几十秒；关服要是等预热，就永远
+    // 等不到，所以这个上限只是防挂死，不是性能断言。
+    // A debug start (the spawn search) can take tens of seconds on a loaded
+    // host; a shutdown that waited for the held warm-up would never end, so
+    // this limit only guards against a hang and is not a speed assertion.
+    const LIMIT: Duration = Duration::from_secs(300);
+    warm_up_gate::hold();
+    let (inbox, receiver) = crate::inbound::channel();
+    let (stopped, world_stopped) = std::sync::mpsc::channel();
+    let world_thread = std::thread::spawn(move || {
+        let config = WorldConfig {
+            view_distance: 2,
+            world_gen: WorldGenConfig {
+                seed: 2026112901,
+                level_type: LevelType::Normal,
+                ..WorldGenConfig::default()
+            },
+            warm_up_worldgen: true,
+            chunk_worker_threads: 1,
+            island_dead_timeout: Duration::from_secs(300),
+            ..WorldConfig::default()
+        };
+        World::new(config, receiver).run();
+        let _ = stopped.send(());
+    });
+    let started = Instant::now();
+    while warm_up_gate::waiting() == 0 && started.elapsed() < LIMIT {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let held = warm_up_gate::waiting();
+    inbox.send(Inbound::Shutdown).unwrap();
+    let result = world_stopped.recv_timeout(LIMIT);
+    let still_held = warm_up_gate::waiting();
+    warm_up_gate::release();
+    assert_eq!(held, 1, "the world never started the warm-up thread");
+    assert!(
+        result.is_ok(),
+        "the world thread did not stop while the warm-up was still running"
+    );
+    assert_eq!(still_held, 1, "the warm-up thread finished before shutdown");
+    world_thread.join().unwrap();
+}

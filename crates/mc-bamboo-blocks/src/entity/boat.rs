@@ -579,8 +579,20 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let can_board = !first_passenger_is_player(&boat);
     let mut push_targets = Vec::new();
     let mut board_targets = Vec::new();
+    // `EntitySelector.pushableBy(this)` 的队伍一半：船自己的队伍（按实体号导出的 UUID）
+    // 和对方的碰撞规则。上船和推挤用的是同一张名单，都要先过这一关。
+    // The team half of `EntitySelector.pushableBy(this)`: the boat's own team (by the
+    // UUID derived from its entity id) against the other's collision rule. Boarding and
+    // pushing share that list, so both pass this gate first.
+    let view = ctx.blocks();
+    let teams = super::mob::living::PushTeams::of_team(view, || {
+        view.entity_team(&crate::archive::entity_uuid(me.id).to_be_bytes())
+    });
     ctx.for_each_other_in(push_box, &mut |public| {
-        if public.removed || boat.passengers.contains(&public.uid) {
+        if public.removed
+            || boat.passengers.contains(&public.uid)
+            || !teams.allows_entity(public, view)
+        {
             return;
         }
         let other_box = public.bounding_box();

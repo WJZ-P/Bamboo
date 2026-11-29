@@ -21,11 +21,11 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    thread::{self, JoinHandle},
+    thread::{self, JoinHandle, Thread},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -195,6 +195,12 @@ pub struct ChunkIo {
     /// 异步栅栏的序号，和玩家写分开计数；回执原样带回用来配对等待的消息。
     /// Sequence number for async barriers; echoed to pair with waiting messages.
     next_barrier_seq: AtomicU64,
+    /// 可选的唤醒句柄：Director 线程模式下，IO 线程每寄出一条回执后 `unpark` 它。
+    /// 没设（缺省）时 IO 线程的行为和以前完全相同。
+    ///
+    /// Optional wake handle: in Director-thread mode the IO worker `unpark`s it
+    /// after sending one reply. Unset (default) leaves worker behaviour identical.
+    wake: Arc<OnceLock<Thread>>,
     /// IO 线程退出 / `send` 失败的标志。世界线程每刻据此按 R12 走关服流程。
     /// Set when the IO thread exits or a `send` fails; the world thread uses it
     /// each tick to trigger the R12 shutdown flow.
@@ -218,9 +224,13 @@ impl ChunkIo {
         let worker_dead = Arc::clone(&dead);
         let in_flight = Arc::new(AtomicUsize::new(0));
         let worker_in_flight = Arc::clone(&in_flight);
+        let wake = Arc::new(OnceLock::new());
+        let worker_wake = Arc::clone(&wake);
         let worker = thread::Builder::new()
             .name("bamboo-chunk-io".to_owned())
-            .spawn(move || worker_loop(layout, rx, tx, worker_dead, worker_in_flight))?;
+            .spawn(move || {
+                worker_loop(layout, rx, tx, worker_dead, worker_in_flight, worker_wake)
+            })?;
         Ok(Self {
             dir: dir.clone(),
             known,
@@ -230,6 +240,7 @@ impl ChunkIo {
             worker: Some(worker),
             next_player_seq: AtomicU64::new(1),
             next_barrier_seq: AtomicU64::new(1),
+            wake,
             dead,
             in_flight,
         })
@@ -248,6 +259,16 @@ impl ChunkIo {
                 false
             }
         }
+    }
+
+    /// 装上唤醒句柄（Director 线程模式）。IO 线程每寄出一条 `Reply` 后 `unpark` 它，
+    /// 让 Director 线程不必靠超时轮询就能在回执到达时醒来。没装过时为空操作。
+    ///
+    /// Install a wake handle (Director-thread mode). The IO worker `unpark`s it
+    /// after each `Reply` so the Director thread wakes on arrival without
+    /// timeout polling. A no-op when never installed.
+    pub fn set_wake(&self, thread: Thread) {
+        let _ = self.wake.set(thread);
     }
 
     /// 已入队但还没处理的请求数（F6 背压门限）。
@@ -722,8 +743,16 @@ fn worker_loop(
     tx: Sender<Reply>,
     dead: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
+    wake: Arc<OnceLock<Thread>>,
 ) {
     let _guard = DeathGuard(dead);
+    // 回执到了就唤醒 Director 线程；没装句柄时 `get()` 为空，什么都不做。
+    // Wake the Director thread once a reply is in; with no handle this is a no-op.
+    let notify = || {
+        if let Some(thread) = wake.get() {
+            thread.unpark();
+        }
+    };
     let mut cache = Cache::default();
     // 每个区块最新快照的 seq，用于丢掉还没落盘的旧快照。
     let mut latest: HashMap<ChunkPos, u64> = HashMap::new();
@@ -899,6 +928,7 @@ fn worker_loop(
             in_flight.fetch_sub(1, Ordering::SeqCst);
             for reply in outbox {
                 let _ = tx.send(reply);
+                notify();
             }
             if let Some((done, result)) = flushed {
                 let _ = done.send(result);
@@ -912,6 +942,7 @@ fn worker_loop(
     let _ = report_failures(&mut outbox, cache.sync_all(&dir), None, None);
     for reply in outbox {
         let _ = tx.send(reply);
+        notify();
     }
 }
 
@@ -925,69 +956,71 @@ type ReadResult = (
 
 fn read_one(cache: &mut Cache, dir: &WorldDir, pos: ChunkPos) -> ReadResult {
     let mut error = None;
-    let name = RegionPos::of(pos).file_name();
-    // 只读已经存在的区域文件：官方读盘不会凭空创建空的 .mca。
-    // Only read files that exist: official reads never create empty .mca files.
-    let chunk = if dir.region_dir().join(&name).exists() {
-        match cache.file(dir, 0, pos) {
-            Ok(region) => match region.read(pos, READ_LIMIT) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    error = Some(format!("region chunk {pos:?}: {e}"));
-                    None
-                }
-            },
-            Err(e) => {
-                error = Some(format!("open region {pos:?}: {e}"));
-                None
-            }
+    let chunk = match read_cell(cache, dir, 0, pos) {
+        Ok(bytes) => bytes,
+        Err(message) => {
+            error = Some(format!("region chunk {pos:?}: {message}"));
+            None
         }
-    } else {
-        None
     };
-    let entities = if dir.entities_dir().join(&name).exists() {
-        match cache.file(dir, 1, pos) {
-            Ok(region) => match region.read(pos, READ_LIMIT) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    if error.is_none() {
-                        error = Some(format!("entities {pos:?}: {e}"));
-                    }
-                    None
-                }
-            },
-            Err(e) => {
-                if error.is_none() {
-                    error = Some(format!("open entities {pos:?}: {e}"));
-                }
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let poi = if dir.poi_dir().join(&name).exists() {
-        match cache.file(dir, 2, pos) {
-            Ok(region) => match region.read(pos, READ_LIMIT) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    if error.is_none() {
-                        error = Some(format!("poi {pos:?}: {e}"));
-                    }
-                    None
-                }
-            },
-            Err(e) => {
-                if error.is_none() {
-                    error = Some(format!("open poi {pos:?}: {e}"));
-                }
-                None
-            }
-        }
-    } else {
-        None
-    };
+    // 官方 `EntityStorage.loadEntities` 和 `SectionStorage` 读坏了只报告、当成空，
+    // 区块本体照常加载。回执的 `error` 只表示区块本体读坏：世界线程收到它会把
+    // 整个区块当成缺失、从头生成，实体或 POI 那一格坏了不能连累方块数据。
+    // Official `EntityStorage.loadEntities` and `SectionStorage` report a bad
+    // read and go on with nothing. The reply's `error` only means the chunk
+    // itself is unreadable: the world thread then regenerates the whole chunk,
+    // so a broken entity or POI cell must not take the block data with it.
+    let entities = read_side_cell(cache, dir, 1, "entities", pos);
+    let poi = read_side_cell(cache, dir, 2, "poi", pos);
     (chunk, entities, poi, error)
+}
+
+/// 读某一类区域文件里的一格。只读已经存在的区域文件：官方读盘不会凭空创建空的 .mca。
+/// Read one cell from one kind of region file. Only existing files are read:
+/// official reads never create empty .mca files.
+fn read_cell(
+    cache: &mut Cache,
+    dir: &WorldDir,
+    kind: u8,
+    pos: ChunkPos,
+) -> Result<Option<Vec<u8>>, String> {
+    let directory = match kind {
+        0 => dir.region_dir(),
+        1 => dir.entities_dir(),
+        _ => dir.poi_dir(),
+    };
+    if !directory.join(RegionPos::of(pos).file_name()).exists() {
+        return Ok(None);
+    }
+    let region = cache
+        .file(dir, kind, pos)
+        .map_err(|error| format!("open: {error}"))?;
+    region
+        .read(pos, READ_LIMIT)
+        .map_err(|error| error.to_string())
+}
+
+/// 读实体或 POI 那一格；读坏了记一条 warn，当成这一格不存在。
+/// Read the entity or POI cell; a bad read is logged and treated as absent.
+fn read_side_cell(
+    cache: &mut Cache,
+    dir: &WorldDir,
+    kind: u8,
+    what: &str,
+    pos: ChunkPos,
+) -> Option<Vec<u8>> {
+    match read_cell(cache, dir, kind, pos) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::warn!(
+                x = pos.x,
+                z = pos.z,
+                %error,
+                "could not read chunk {what} data; loading the chunk without it"
+            );
+            None
+        }
+    }
 }
 
 /// 写 `region/`、`entities/` 和 `poi/` 三份，返回失败的 `(路径, 原因)`。
@@ -1149,6 +1182,81 @@ mod tests {
             replies.as_slice(),
             [Reply::Read { chunk: None, .. }]
         ));
+        io.close();
+    }
+
+    /// 把某个区域文件里一格的压缩 ID 改成 lz4（4），这一格从此读不出来。
+    /// Rewrite one cell's compression id to lz4 (4) so it can no longer be read.
+    fn break_cell(file: &Path, pos: ChunkPos) {
+        let mut bytes = fs::read(file).unwrap();
+        let index = (pos.x.rem_euclid(32) + pos.z.rem_euclid(32) * 32) as usize;
+        let offset = u32::from_be_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
+        let sector = (offset >> 8) as usize;
+        assert!(sector >= 2, "the cell exists");
+        bytes[sector * 4096 + 4] = 4;
+        fs::write(file, bytes).unwrap();
+    }
+
+    /// 官方 `EntityStorage.loadEntities` / `SectionStorage` 读坏了只报告、当成空，
+    /// 区块本体（`ChunkMap` 那一份）不受影响。实体或 POI 那一格坏了，方块数据
+    /// 必须照常交回，不能把整个区块当成读坏、重新生成盖掉玩家的建筑。
+    ///
+    /// Official `EntityStorage.loadEntities` / `SectionStorage` report a bad read
+    /// and continue with nothing; the chunk itself is unaffected. A broken entity
+    /// or POI cell must still return the block data instead of failing the whole
+    /// read, which would regenerate the chunk over the player's builds.
+    #[test]
+    fn a_broken_entity_or_poi_cell_does_not_hide_the_chunk() {
+        let tmp = TempDir::new("side-file-broken");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let entity_broken = ChunkPos::new(1, 2);
+        let poi_broken = ChunkPos::new(2, 2);
+        {
+            let mut io = ChunkIo::open(&dir).unwrap();
+            for pos in [entity_broken, poi_broken] {
+                io.submit_write_with_poi(
+                    pos,
+                    1,
+                    Some(b"chunk-nbt".to_vec()),
+                    Some(b"entity-nbt".to_vec()),
+                    Some(b"poi-nbt".to_vec()),
+                );
+            }
+            io.flush().unwrap();
+            io.close();
+        }
+        break_cell(&dir.entities_dir().join("r.0.0.mca"), entity_broken);
+        break_cell(&dir.poi_dir().join("r.0.0.mca"), poi_broken);
+
+        let mut io = ChunkIo::open(&dir).unwrap();
+        io.submit_read(entity_broken, 1, 0);
+        io.submit_read(poi_broken, 2, 0);
+        io.flush().unwrap();
+        let replies = collect(&io);
+        assert_eq!(
+            replies,
+            vec![
+                Reply::Read {
+                    pos: entity_broken,
+                    task_id: 1,
+                    generation: 0,
+                    chunk: Some(b"chunk-nbt".to_vec()),
+                    entities: None,
+                    poi: Some(b"poi-nbt".to_vec()),
+                    error: None,
+                },
+                Reply::Read {
+                    pos: poi_broken,
+                    task_id: 2,
+                    generation: 0,
+                    chunk: Some(b"chunk-nbt".to_vec()),
+                    entities: Some(b"entity-nbt".to_vec()),
+                    poi: None,
+                    error: None,
+                },
+            ]
+        );
         io.close();
     }
 

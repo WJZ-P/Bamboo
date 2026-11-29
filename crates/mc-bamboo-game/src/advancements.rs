@@ -456,6 +456,26 @@ pub(crate) fn tick(region: &mut Region) {
     }
 }
 
+/// 开服时在后台线程上解析内嵌的进度树（官方在开服加载数据包时就建好
+/// `ServerAdvancementManager`）。不预先解析的话，第一个进服的玩家要在世界线程上等它
+/// （[`join_state`]），调试构建里是好几秒。没解析完时进服照旧等同一个 `OnceLock`。
+///
+/// Parse the embedded advancement tree on a background thread at server start
+/// (vanilla builds `ServerAdvancementManager` while loading data packs at
+/// start). Otherwise the first player to join waits for it on the world thread
+/// ([`join_state`]), several seconds in a debug build. A join before it is done
+/// waits on the same `OnceLock` as before.
+pub fn warm_up_in_background() {
+    let spawned = std::thread::Builder::new()
+        .name("bamboo-advancements-warm-up".to_owned())
+        .spawn(|| {
+            AdvancementTree::global();
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not start the advancement warm-up thread");
+    }
+}
+
 /// 进服时从磁盘读出进度档案。连接层在 JoinRequest 里带进来。
 pub(crate) fn join_state(text: Option<&str>) -> PlayerAdvancements {
     PlayerAdvancements::from_file(AdvancementTree::global(), text)

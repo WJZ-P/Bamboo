@@ -156,18 +156,35 @@ impl ChunkCodec for InlineCodec {
         // `persisted_status` 交给 Director 决定从哪一步续跑。
         // Vanilla parses every non-full ProtoChunk and resumes from its status.
         let chunk_tag = parse_named(chunk_bytes)?;
-        let entities_tag = match &packed.entities {
-            Some(bytes) => Some(parse_named(bytes)?),
-            None => None,
-        };
+        // 官方 `EntityStorage.loadEntities` 读坏了只报告、当成空，区块本体照常加载。
+        // 实体 NBT 坏了不能让整个区块解码失败：那会从头生成、盖掉盘上的方块。
+        // Official `EntityStorage.loadEntities` reports a bad read and loads
+        // nothing; the chunk itself still loads. Broken entity NBT must not fail
+        // the whole decode, which would regenerate over the blocks on disk.
+        let entities_tag = packed.entities.as_deref().and_then(|bytes| {
+            parse_named(bytes)
+                .inspect_err(|error| {
+                    warn!(x = pos.x, z = pos.z, %error, "bad entity NBT; loading the chunk without entities");
+                })
+                .ok()
+        });
         let mut decoded = chunk_content::decode(pos, &chunk_tag, entities_tag.as_ref())
             .map_err(|e| e.to_string())?;
         for problem in &decoded.problems {
-            warn!(at = %problem.at, message = %problem.message, "chunk decode problem");
+            warn!(chunk = ?pos, at = %problem.at, message = %problem.message, "chunk decode problem");
         }
         if let Some(bytes) = &packed.poi {
-            let poi_tag = parse_named(bytes)?;
-            let (poi, version_changed) = decode_poi(&poi_tag);
+            // 官方 `SectionStorage` 读坏了记错误、当成没有数据；`decode_poi` 对
+            // 解不出来的标签同样返回空列并标记重写。
+            // Official `SectionStorage` logs a bad read and continues with no
+            // data; `decode_poi` likewise returns an empty column marked for rewrite.
+            let (poi, version_changed) = match parse_named(bytes) {
+                Ok(poi_tag) => decode_poi(&poi_tag),
+                Err(error) => {
+                    warn!(x = pos.x, z = pos.z, %error, "bad POI NBT; rebuilding POI for the chunk");
+                    (PoiColumn::default(), true)
+                }
+            };
             // 官方 `PackedChunk.versionChanged` 会给读到的每个段 `setDirty`；
             // 这里按区块标脏，让这次读盘后的第一份快照把新版本写回去。
             if version_changed {
@@ -281,6 +298,145 @@ mod tests {
         let back = codec.decode(pos, &old).unwrap();
         assert!(back.column.poi_version_changed());
         assert!(back.column.poi().sections[&-4].get(at).is_some());
+    }
+
+    /// 官方把实体（`EntityStorage`）和 POI（`SectionStorage`）分开读：读坏了只
+    /// 报告、当成空，区块本体照常加载。实体或 POI 的 NBT 坏了不能让整个区块
+    /// 解码失败——那会从头生成，把盘上的方块盖掉。
+    ///
+    /// Vanilla loads entities (`EntityStorage`) and POI (`SectionStorage`)
+    /// separately: a bad read is reported and treated as empty while the chunk
+    /// still loads. Broken entity or POI NBT must not fail the whole decode,
+    /// which would regenerate the chunk over the blocks on disk.
+    #[test]
+    fn broken_entity_or_poi_nbt_keeps_the_chunk_blocks() {
+        use mc_bamboo_data::blocks;
+
+        let pos = ChunkPos::new(0, 0);
+        let mut column = RegionColumn::from_template();
+        column
+            .column_mut()
+            .chunk_mut()
+            .set_block(4, -60, 7, blocks::DIAMOND_BLOCK);
+        let good = InlineCodec.encode(pos, &column).unwrap();
+        let wrong_version = named_bytes(&Tag::Compound(vec![
+            (
+                "DataVersion".to_owned(),
+                Tag::Int(mc_bamboo_data::version::DATA_VERSION - 1),
+            ),
+            ("Position".to_owned(), Tag::IntArray(vec![0, 0])),
+            ("Entities".to_owned(), Tag::List(Vec::new())),
+        ]));
+        type Blob = Option<Vec<u8>>;
+        let cases: [(&str, Blob, Blob); 3] = [
+            ("garbage entity bytes", Some(vec![0xff; 16]), None),
+            (
+                "entity file from another version",
+                Some(wrong_version),
+                None,
+            ),
+            ("garbage POI bytes", None, Some(vec![0xff; 16])),
+        ];
+        for (name, entities, poi) in cases {
+            let packed = PackedChunk {
+                chunk: good.chunk.clone(),
+                entities,
+                poi,
+            };
+            let decoded = InlineCodec
+                .decode(pos, &packed)
+                .unwrap_or_else(|error| panic!("{name}: the chunk must still load: {error}"));
+            assert_eq!(decoded.persisted_status, ChunkStatus::Full, "{name}");
+            assert_eq!(
+                decoded.column.column().chunk().block(4, -60, 7),
+                blocks::DIAMOND_BLOCK,
+                "{name}"
+            );
+        }
+    }
+
+    /// 读盘的区块改了方块再存：`Heightmaps` 要写当前的高度图，不能把读盘时的旧值
+    /// 原样写回。官方 `SerializableChunkData.copyOf` 每次都从活的 `Heightmap` 取
+    /// `getRawData()`。
+    ///
+    /// A chunk read from disk, changed and saved again must write its current
+    /// heightmaps, not the values it was loaded with. Vanilla
+    /// `SerializableChunkData.copyOf` always takes `getRawData()` from the live
+    /// heightmaps.
+    #[test]
+    fn a_reloaded_chunk_saves_its_current_heightmaps() {
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_world::chunk::HeightmapKind;
+
+        let pos = ChunkPos::new(0, 0);
+        let first = InlineCodec
+            .encode(pos, &RegionColumn::from_template())
+            .unwrap();
+        let mut loaded = InlineCodec.decode(pos, &first).unwrap().column;
+        loaded
+            .column_mut()
+            .chunk_mut()
+            .set_block(4, 100, 7, blocks::STONE);
+        let live = loaded
+            .column()
+            .chunk()
+            .heightmap_y(HeightmapKind::MotionBlocking, 4, 7);
+        assert_eq!(live, 101, "the live heightmap sees the new block");
+
+        let second = InlineCodec.encode(pos, &loaded).unwrap();
+        let again = InlineCodec.decode(pos, &second).unwrap().column;
+        assert_eq!(
+            again
+                .column()
+                .chunk()
+                .heightmap_y(HeightmapKind::MotionBlocking, 4, 7),
+            101,
+            "the saved heightmap must follow the block change"
+        );
+    }
+
+    /// 官方区块里 Bamboo 不解释的顶层键（`blending_data`、`UpgradeData`、
+    /// 半成品区块的 `carving_mask` 等）读进来再存要原样带回。
+    ///
+    /// Top-level keys Bamboo does not interpret (`blending_data`, `UpgradeData`,
+    /// a proto chunk's `carving_mask`, ...) must survive a load and save.
+    #[test]
+    fn uninterpreted_top_level_keys_survive_a_resave() {
+        let pos = ChunkPos::new(0, 0);
+        let first = InlineCodec
+            .encode(pos, &RegionColumn::from_template())
+            .unwrap();
+        let (_, mut entries) = read_named(
+            first.chunk.as_deref().unwrap(),
+            Accounter::uncompressed_quota(),
+        )
+        .unwrap();
+        let blending = Tag::Compound(vec![
+            ("min_section".to_owned(), Tag::Int(-4)),
+            ("max_section".to_owned(), Tag::Int(20)),
+        ]);
+        entries.push(("blending_data".to_owned(), blending.clone()));
+        entries.push(("carving_mask".to_owned(), Tag::LongArray(vec![7, 9])));
+        let edited = PackedChunk {
+            chunk: Some(named_bytes(&Tag::Compound(entries))),
+            entities: None,
+            poi: None,
+        };
+        let loaded = InlineCodec.decode(pos, &edited).unwrap().column;
+        let second = InlineCodec.encode(pos, &loaded).unwrap();
+        let (_, written) = read_named(
+            second.chunk.as_deref().unwrap(),
+            Accounter::uncompressed_quota(),
+        )
+        .unwrap();
+        let find = |key: &str| {
+            written
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(find("blending_data"), Some(blending));
+        assert_eq!(find("carving_mask"), Some(Tag::LongArray(vec![7, 9])));
     }
 
     #[test]

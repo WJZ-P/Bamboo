@@ -1225,8 +1225,11 @@ fn runtime_edits_keep_or_replace_rich_content() {
         ),
     ];
     let written = resave_after_with(&disk, |parts| {
-        // 唱片机：运行时容器表换了唱片（`Items` 是该层自己的键，官方不写）；
-        // 没有运行时表拥有 `RecordItem`，所以本测试也检查它不丢。
+        // 唱片机：运行时容器表换了唱片。容器表拥有 `RecordItem`（官方
+        // `JukeboxBlockEntity` 的键），所以存盘写新唱片，不写 `Items`。
+        // Jukebox: the runtime container table swaps the disc. The table owns
+        // `RecordItem` (vanilla `JukeboxBlockEntity`'s key), so the save writes the
+        // new disc and no `Items`.
         let jukebox = mc_bamboo_core::BlockPos::new(
             POS.x * 16 + position_of("minecraft:jukebox").0,
             -60,
@@ -1359,7 +1362,6 @@ fn runtime_edits_keep_or_replace_rich_content() {
         !command.iter().any(|(key, _)| key == "CustomName"),
         "the command block did not have a custom name on disk"
     );
-    // 运行时表不拥有的键：读盘内容不丢。
     let jukebox = by_id("minecraft:jukebox");
     assert_eq!(
         jukebox
@@ -1367,8 +1369,15 @@ fn runtime_edits_keep_or_replace_rich_content() {
             .find(|(key, _)| key == "RecordItem")
             .unwrap()
             .1,
-        record
+        encode_item(&ItemStack::new(mc_bamboo_data::items::MUSIC_DISC_CAT, 1)).unwrap(),
+        "the jukebox saves the disc the game swapped in"
     );
+    assert!(
+        !jukebox.iter().any(|(key, _)| key == "Items"),
+        "a jukebox has no Items key in vanilla"
+    );
+    // 运行时表不拥有的键：读盘内容不丢。
+    // Keys no runtime table owns keep their disk content.
     assert_eq!(
         jukebox
             .iter()
