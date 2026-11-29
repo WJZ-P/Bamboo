@@ -714,6 +714,42 @@ pub(super) fn breed(
 mod tests {
     use super::*;
 
+    /// `Sniffer.spawnChildFromBreeding` 放 `SNIFFER_EGG_PLOP`。精确驱动当场落地繁殖命令，
+    /// 那时嗅探兽的状态借在 tick 手里；这一声必须进 tick 手里那份的事件，不能落空。
+    ///
+    /// `Sniffer.spawnChildFromBreeding` plays `SNIFFER_EGG_PLOP`. The precise driver applies
+    /// the breed command at once while the sniffer's state is detached for its tick; the
+    /// sound must reach that detached state's events.
+    #[test]
+    fn a_bred_sniffer_plays_the_egg_plop_under_the_precise_driver() {
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = crate::World::new(&mut level, &mut ticks);
+        let mut entity =
+            Entity::by_mob_type(super::super::MobType::Sniffer, Vec3::new(0.5, 64.0, 0.5));
+        let partner: EntityUid = 12345;
+        let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, entity.id);
+        let plops = entity
+            .with_mob(|me, mob| {
+                mob.in_love = 600;
+                living::breed_with(me, mob, &mut ctx, partner);
+                mob.events
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event,
+                            super::super::MobEvent::Sound {
+                                sound: "minecraft:block.sniffer_egg.plop",
+                                ..
+                            }
+                        )
+                    })
+                    .count()
+            })
+            .unwrap();
+        assert_eq!(plops, 1);
+    }
+
     /// 四个活动、四个传感器，初始活动是 core + idle；五种新记忆都登记了。
     ///
     /// Four activities and four sensors, core + idle to begin with; all five new
