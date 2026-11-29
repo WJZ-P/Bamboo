@@ -387,10 +387,35 @@ fn global_writes_after_an_entity_fork_count_on_every_island() {
 /// primary island) — rather than the merged island running it all over again.
 #[test]
 fn a_merge_runs_a_pending_batch_only_for_the_side_that_had_not_run_it() {
+    merge_runs_a_pending_batch_once(false);
+}
+
+/// 同上，混合驱动 + 计算池 + Director 线程（服务端配置的缺省 `director_mode = thread`）。
+///
+/// The same under the hybrid drive with a compute pool and the Director thread (the
+/// server configuration's default `director_mode = thread`).
+#[test]
+fn a_merge_runs_a_pending_batch_once_with_the_director_thread() {
+    merge_runs_a_pending_batch_once(true);
+}
+
+fn merge_runs_a_pending_batch_once(director: bool) {
     use super::island_split_tests::{set_up, with_stack};
     use mc_bamboo_world::director::HOME_REGION;
-    with_stack(|| {
-        let mut scene = set_up(3, Harness::new_islands(2, 0));
+    with_stack(move || {
+        let root = std::env::temp_dir().join(format!(
+            "bamboo-merge-batch-{}-{director}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut scene = if director {
+            set_up(
+                3,
+                Harness::new_islands_hybrid_with_save(2, &root, 4, 4, true),
+            )
+        } else {
+            set_up(3, Harness::new_islands(2, 0))
+        };
         for _ in 0..3 {
             scene.server.tick();
         }
@@ -457,5 +482,6 @@ fn a_merge_runs_a_pending_batch_only_for_the_side_that_had_not_run_it() {
         );
         assert_eq!(score(&scene.server, "#later_seen"), Some(lagging_players));
         scene.server.shut_down();
+        let _ = std::fs::remove_dir_all(&root);
     });
 }

@@ -398,8 +398,16 @@ mod tests {
     /// per player each tick (`#acc` times 3, plus the player's number); the island in
     /// `stalled` gets stuck at tick 2 and catches up a tick later. Returns `#acc` once
     /// everything has caught up.
-    fn accumulate_with_stall(stalled: Option<usize>) -> (i32, usize) {
-        let mut scene = scene(61, 4);
+    fn accumulate_with_stall(stalled: Option<usize>, director: bool) -> (i32, usize) {
+        let root = std::env::temp_dir().join(format!(
+            "bamboo-held-writes-{}-{stalled:?}-{director}",
+            std::process::id()
+        ));
+        let mut scene = if director {
+            director_scene(61, &root)
+        } else {
+            scene(61, 4)
+        };
         for _ in 0..3 {
             scene.server.tick();
         }
@@ -458,6 +466,7 @@ mod tests {
         let acc = score(&scene, "#acc").expect("写过 `#acc`");
         scene.server.world.release_stalls_for_test();
         scene.server.shut_down();
+        let _ = std::fs::remove_dir_all(&root);
         (acc, ticks as usize)
     }
 
@@ -470,11 +479,52 @@ mod tests {
     #[test]
     fn non_commutative_island_writes_do_not_depend_on_which_island_is_late() {
         bounded(|| {
-            let on_time = accumulate_with_stall(None);
-            let second_late = accumulate_with_stall(Some(1));
-            let third_late = accumulate_with_stall(Some(2));
+            let on_time = accumulate_with_stall(None, false);
+            let second_late = accumulate_with_stall(Some(1), false);
+            let third_late = accumulate_with_stall(Some(2), false);
             assert_eq!(second_late, on_time, "第二个岛晚到");
             assert_eq!(third_late, on_time, "第三个岛晚到");
         });
+    }
+
+    /// 同上，Director 跑在自己的线程上（服务端配置的缺省 `director_mode = thread`）。
+    ///
+    /// The same with the Director on its own thread (the server configuration's default
+    /// `director_mode = thread`).
+    #[test]
+    fn non_commutative_island_writes_do_not_depend_on_which_island_is_late_with_the_director_thread()
+     {
+        bounded(|| {
+            let on_time = accumulate_with_stall(None, true);
+            let second_late = accumulate_with_stall(Some(1), true);
+            let third_late = accumulate_with_stall(Some(2), true);
+            assert_eq!(second_late, on_time, "第二个岛晚到");
+            assert_eq!(third_late, on_time, "第三个岛晚到");
+        });
+    }
+
+    /// 多岛 + 混合驱动 + 计算池 + Director 线程的场景，在途的生成和邮筒先排空。
+    ///
+    /// A multi-island + hybrid drive + compute pool + Director thread scene, with
+    /// in-flight generation and the postbox drained first.
+    pub(in crate::world) fn director_scene(
+        seed: u64,
+        root: &std::path::Path,
+    ) -> super::super::island_split_tests::Scene {
+        let _ = std::fs::remove_dir_all(root);
+        let mut scene = super::super::island_split_tests::set_up(
+            seed,
+            crate::world::tests::Harness::new_islands_hybrid_with_save(2, root, 4, 4, true),
+        );
+        let settled = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            scene.server.tick();
+            let host = &scene.server.world.master.host;
+            if host.compute_in_flight() == 0 && host.posted_len() == 0 {
+                break;
+            }
+            assert!(std::time::Instant::now() < settled, "60 秒内没有安定下来");
+        }
+        scene
     }
 }
