@@ -4483,6 +4483,9 @@ impl Schedule {
 #[path = "world/tests/compute_pool_tests.rs"]
 mod compute_pool_tests;
 #[cfg(test)]
+#[path = "world/tests/container_reload.rs"]
+mod container_reload;
+#[cfg(test)]
 #[path = "world/entity_player_tests.rs"]
 mod entity_player_tests;
 #[cfg(test)]
@@ -4535,6 +4538,9 @@ mod island_split_bench;
 mod island_split_tests;
 #[cfg(test)]
 mod loaded_tests;
+#[cfg(test)]
+#[path = "world/tests/named_block_reload.rs"]
+mod named_block_reload;
 #[cfg(test)]
 #[path = "world/player_death_tests.rs"]
 mod player_death_tests;
