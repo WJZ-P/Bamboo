@@ -7,7 +7,7 @@
 
 use mc_bamboo_data::registries::data_component_type as kinds;
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+use mc_bamboo_protocol::components::{ComponentValue, PatchEntry};
 
 use super::*;
 
@@ -43,11 +43,7 @@ fn place_station(fixture: &mut Fixture, state: u32, id: &str) -> BlockPos {
 }
 
 fn set_component(fixture: &mut Fixture, pos: BlockPos, kind: i32, value: ComponentValue) {
-    let mut patch = fixture
-        .region
-        .block_items
-        .remove(&pos)
-        .unwrap_or_else(ComponentPatch::new);
+    let mut patch = fixture.region.block_items.remove(&pos).unwrap_or_default();
     patch.put(kind, PatchEntry::Set(value));
     fixture.region.block_items.insert(pos, patch);
 }
