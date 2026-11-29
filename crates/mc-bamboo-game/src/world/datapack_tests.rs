@@ -374,3 +374,89 @@ fn global_writes_after_an_entity_fork_count_on_every_island() {
         }
     });
 }
+
+/// 两个岛合并时，一边还没跑、另一边已经跑过的计划事件批次（混合驱动下落后的岛在开头落地时
+/// 才收到批次，同一刻收包阶段挂票就可能把它并进家岛）：合并以后只该补上没跑过的那一边——
+/// 它的实体各一次、上下文无关的写不再留（它不是主岛），而不是让合起来的岛整个再跑一遍。
+///
+/// When two islands merge while one has not yet run a batch of scheduled events the
+/// other already ran (under the hybrid drive a lagging island receives the batch only
+/// when it lands at the start of a tick, and tickets in that tick's inbound phase may
+/// merge it into home): after the merge only the side that had not run it may catch up —
+/// once for each of its entities, without keeping the context-free writes (it is not the
+/// primary island) — rather than the merged island running it all over again.
+#[test]
+fn a_merge_runs_a_pending_batch_only_for_the_side_that_had_not_run_it() {
+    use super::island_split_tests::{set_up, with_stack};
+    use mc_bamboo_world::director::HOME_REGION;
+    with_stack(|| {
+        let mut scene = set_up(3, Harness::new_islands(2, 0));
+        for _ in 0..3 {
+            scene.server.tick();
+        }
+        scene.server.world.settle_islands();
+        assert!(scene.server.world.islands.several(), "场景要有好几个岛");
+        console(&mut scene.server, "scoreboard objectives add x dummy");
+        install(
+            &mut scene.server,
+            &[(
+                "a:later",
+                "scoreboard players add #later x 1\n\
+                 execute as @a run scoreboard players add #later_seen x 1",
+            )],
+            &[],
+        );
+        let functions: std::sync::Arc<[_]> = std::sync::Arc::from([std::sync::Arc::clone(
+            scene
+                .server
+                .global()
+                .packs
+                .data
+                .functions
+                .function("a:later")
+                .expect("刚装上"),
+        )]);
+        // 家岛（和别的岛）已经跑过这一批；只有这个岛还没跑。
+        // Home (and the other islands) already ran this batch; only this island has not.
+        let world = &mut scene.server.world;
+        let lagging = *world
+            .islands
+            .ids()
+            .iter()
+            .find(|&&id| {
+                id != HOME_REGION
+                    && !world
+                        .islands
+                        .get(id)
+                        .expect("在表里")
+                        .region
+                        .players
+                        .is_empty()
+            })
+            .expect("有一个不是家岛、有玩家的岛");
+        let region = &mut world.islands.get_mut(lagging).expect("在表里").region;
+        let lagging_players = region.players.len() as i32;
+        region.due_functions.push(crate::datapack::DueBatch {
+            seq: u64::MAX,
+            functions,
+            shared_done: false,
+        });
+        let partition = world.master.host.partition_mut().expect("多岛开着");
+        let ids = partition.island_ids();
+        for &id in &ids[1..] {
+            assert!(partition.force_merge(ids[0], id), "并进岛 {}", ids[0]);
+        }
+        world.master.host.take_partition_ops();
+        world.settle_islands();
+        assert_eq!(world.islands.len(), 1, "全部并成了一个岛");
+        scene.server.tick();
+        scene.server.tick();
+        assert_eq!(
+            score(&scene.server, "#later"),
+            None,
+            "上下文无关的写只算主岛那一份"
+        );
+        assert_eq!(score(&scene.server, "#later_seen"), Some(lagging_players));
+        scene.server.shut_down();
+    });
+}
