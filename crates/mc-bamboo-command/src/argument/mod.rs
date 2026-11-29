@@ -360,7 +360,7 @@ impl ArgumentType {
             Self::TeamColor => scoreboard::parse_team_color(reader),
             Self::CompoundTag => parse_compound_tag(reader),
             Self::Swizzle => parse_swizzle(reader),
-            Self::NbtPath => Ok(Value::String(reader.read_unquoted_string())),
+            Self::NbtPath => Ok(Value::String(read_nbt_path(reader))),
             Self::ResourceOrTag { registry } => parse_resource_or_tag(reader, registry),
             Self::Heightmap => {
                 let name = reader.read_unquoted_string();
@@ -463,6 +463,37 @@ fn parse_compound_tag(reader: &mut StringReader) -> Result<Value, ParseError> {
     }
     reader.set_cursor(start + used);
     Ok(Value::Nbt(tag))
+}
+
+/// 官方 `NbtPathArgument.parse` 读到顶层的空格为止：方括号（下标、`[]`、`[{…}]`）和花括号
+/// （复合标签筛选）里的空格、引号里的任何字符都属于路径。路径本身由 `NbtPath::parse` 在
+/// 执行时解析。
+///
+/// Official `NbtPathArgument.parse` reads up to the first space at the top level: spaces
+/// inside brackets (indexes, `[]`, `[{...}]`) and braces (compound filters) and any
+/// character inside quotes belong to the path. The path itself is parsed by
+/// `NbtPath::parse` at run time.
+fn read_nbt_path(reader: &mut StringReader) -> String {
+    let start = reader.cursor();
+    let mut depth = 0_usize;
+    let mut quote: Option<char> = None;
+    while reader.can_read() {
+        let character = reader.peek();
+        match quote {
+            Some(_) if character == '\\' && reader.can_read_n(2) => reader.skip(),
+            Some(open) if character == open => quote = None,
+            Some(_) => {}
+            None => match character {
+                '"' | '\'' => quote = Some(character),
+                '[' | '{' => depth += 1,
+                ']' | '}' => depth = depth.saturating_sub(1),
+                ' ' if depth == 0 => break,
+                _ => {}
+            },
+        }
+        reader.skip();
+    }
+    reader.slice(start, reader.cursor())
 }
 
 /// 官方 `ResourceArgument.parse`：读一个标识符，不在注册表里就报 `argument.resource.not_found`。
