@@ -102,20 +102,28 @@ pub(crate) fn report(region: &mut Region, id: PlayerId, input: &str, failure: &C
 }
 
 /// 官方 `Commands.finishParsing` 的第二行：灰色已输入部分可点击补全，剩下的红下划线。
+/// 结构照官方：空的灰色父组件带点击，省略号、已输入的那一截、剩下的部分和 `here` 依次是
+/// 它的子组件，空字符串不追加（`MutableComponent.append(String)`）。
 ///
 /// The second line from official `Commands.finishParsing`: the grey consumed text suggests
-/// the command, and the remainder is red and underlined.
+/// the command, and the remainder is red and underlined. The structure is official: an
+/// empty grey parent with the click whose children are the ellipsis, the consumed slice,
+/// the rest and `here` in order, empty strings not appended
+/// (`MutableComponent.append(String)`).
 fn context_line(input: &str, cursor: usize) -> Component {
     let chars: Vec<char> = input.chars().collect();
     let cursor = cursor.min(chars.len());
     let start = cursor.saturating_sub(10);
-    let mut shown: String = chars[start..cursor].iter().collect();
-    if cursor > 10 {
-        shown.insert_str(0, "...");
-    }
-    let mut line = Component::text(shown)
+    let shown: String = chars[start..cursor].iter().collect();
+    let mut line = Component::text("")
         .color(Color::Gray)
         .suggest_command(&format!("/{input}"));
+    if cursor > 10 {
+        line = line.extra(Component::text("..."));
+    }
+    if !shown.is_empty() {
+        line = line.extra(Component::text(shown));
+    }
     if cursor < chars.len() {
         let rest: String = chars[cursor..].iter().collect();
         line = line.extra(Component::text(rest).color(Color::Red).underlined());
