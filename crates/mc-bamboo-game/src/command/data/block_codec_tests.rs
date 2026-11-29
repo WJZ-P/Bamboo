@@ -327,3 +327,36 @@ fn official_keys_carried_only_by_the_preserved_entry_survive_a_merge() {
         assert!(field(&tag, key).is_some(), "{key} dropped: {tag:?}");
     }
 }
+
+#[test]
+fn a_bad_value_never_drops_the_live_block_entity() {
+    // `RecipesUsed` 的值不是数字：Bamboo 的读盘工厂整条报错。官方 `loadAdditional` 按
+    // `orElse(Map.of())` 只丢这一项，熔炉照常工作、物品还在。活方块实体被拿掉的话，
+    // 物品跟着消失，存盘再按默认值写成 `Items:[]`。
+    // A non-numeric `RecipesUsed` value fails Bamboo's whole disk factory. Vanilla
+    // `loadAdditional` drops only that map (`orElse(Map.of())`) and the furnace keeps
+    // working with its items. Losing the live entity would lose the items, and the save
+    // would then write the default `Items:[]`.
+    let (mut global, mut region, id) = world(blocks::FURNACE);
+    on_command(
+        &mut global,
+        &mut region,
+        id,
+        "data merge block 4 -60 6 {Items:[{Slot:0b,id:\"minecraft:coal_ore\",count:2}]}",
+        None,
+    );
+    assert!(region.block_entities.find_dyn(AT).is_some());
+    on_command(
+        &mut global,
+        &mut region,
+        id,
+        "data merge block 4 -60 6 {RecipesUsed:{\"minecraft:coal_from_smelting_coal_ore\":\"x\"}}",
+        None,
+    );
+    assert!(
+        region.block_entities.find_dyn(AT).is_some(),
+        "the furnace must stay live"
+    );
+    let tag = read(&global, &region);
+    assert_eq!(list_len(field(&tag, "Items")), Some(1), "{tag:?}");
+}
