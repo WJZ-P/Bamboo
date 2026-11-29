@@ -91,6 +91,8 @@ pub mod sheep;
 pub mod silverfish;
 pub mod skeleton;
 mod skeleton_drops;
+#[cfg(test)]
+mod spawn_sound_tests;
 pub mod skeleton_horse;
 pub mod slime;
 pub mod smooth_swim;
