@@ -135,6 +135,12 @@ public final class ExecuteOracle {
         "execute as @e[type=cow] store success score @s result run setblock 4 -60 6 stone ;; execute as @e[type=cow,scores={result=0}] run scoreboard players add #total result 1",
         "execute as @e[type=cow] at @s store result score @s result run setblock ~ ~ ~ stone ;; execute as @e[type=cow,scores={result=1}] run scoreboard players add #total result 1",
         "execute store success score #total result store result score @s result as @e[type=cow] run setblock 4 -60 6 stone",
+        // `run execute` 接着同一条链：内层每个分支回调外层 `store`，零个分支不回调
+        // `run execute` continues the chain: each inner branch calls the outer `store`, none means no call
+        "execute store success score #total result run execute as @e[type=cow] run setblock 4 -60 6 stone",
+        "execute store result score #total result run execute as @e[type=zombie] run setblock 4 -60 6 stone",
+        "execute store result score #total result run execute if entity @e[type=cow]",
+        "execute as @e[type=cow] store success score @s result run execute at @s run setblock ~ ~ ~ stone ;; execute as @e[type=cow,scores={result=1}] run scoreboard players add #total result 1",
         "execute store success score #total result unless entity @e[type=cow] run setblock 4 -60 6 stone",
         "execute store result storage minecraft:t v double 0.5 run setblock 4 -60 6 stone ;; execute store result score #total result run data get storage minecraft:t v 10",
         "execute store result storage minecraft:t v byte 300 run setblock 4 -60 6 stone ;; execute store result score #total result run data get storage minecraft:t v",
