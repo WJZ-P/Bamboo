@@ -207,8 +207,14 @@ fn spread_to(
     }
     // `beforeDestroyingBlock`：水让方块掉落成物品（`Block.dropResources`），岩浆冲掉方块时嘶一声。
     // `beforeDestroyingBlock`: water drops the block as items (`Block.dropResources`); lava fizzes.
+    //
+    // 水流进已有的水方块是最常见的情况。液体方块没有战利品表（`noLootTable`），
+    // `spawnAfterBreak` 也是空的，官方那次 `dropResources` 什么都不做，这里直接跳过。
+    // Water flowing into existing water is the common case. A liquid block has no loot table
+    // and an empty `spawnAfterBreak`, so vanilla's `dropResources` does nothing there; skip it.
     if !state.is_air() {
         match kind {
+            Fluid::Water if state.is_a(BlockAncestor::LiquidBlock) => {}
             Fluid::Water => world.drop_resources(state, pos),
             Fluid::Lava => world.level_event(1501, pos, 0),
         }
