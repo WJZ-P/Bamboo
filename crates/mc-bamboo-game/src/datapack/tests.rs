@@ -1238,3 +1238,34 @@ fn score_conditions_on_a_missing_score_fail() {
         );
     }
 }
+
+/// 官方 `DataCommands`：`/data` 的目标种类是 `get|merge|remove|modify` 后面那一个
+/// （`storage` / `entity` / `block`），`from` 后面的是来源。数据包最常见的
+/// `data modify storage … set from entity @s …` 写的是存储，不是实体。
+///
+/// Official `DataCommands`: the target kind of `/data` is the one right after
+/// `get|merge|remove|modify` (`storage` / `entity` / `block`); the one after `from` is the
+/// source. The most common data pack idiom `data modify storage ... set from entity @s
+/// ...` writes the storage, not the entity.
+#[test]
+fn data_modify_storage_from_an_entity_writes_the_storage() {
+    let mut world = harness(&[], &[]);
+    world.run("data modify storage a:s pos set from entity @s Pos");
+    let stored = match world.global.command_storage.get("a:s") {
+        mc_bamboo_nbt::Tag::Compound(entries) => entries
+            .iter()
+            .find(|(key, _)| key == "pos")
+            .map(|(_, value)| value.clone()),
+        _ => None,
+    };
+    assert!(
+        matches!(stored, Some(mc_bamboo_nbt::Tag::List(ref items)) if items.len() == 3),
+        "{stored:?}"
+    );
+    assert!(crate::command::data::targets_storage(
+        &crate::command::commands()
+            .graph
+            .parse("data modify storage a:s pos set from entity @s Pos", 2)
+            .expect("解析得了")
+    ));
+}
