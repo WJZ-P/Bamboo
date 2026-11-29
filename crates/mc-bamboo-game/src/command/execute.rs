@@ -256,11 +256,29 @@ fn execute(
             // Official `BuildContexts.execute`: after `return run` a plain `executes` runs
             // for the first source only and its result (0 on failure) is the frame's
             // return value.
+            // 每个来源的回调（`store`、外层 `store … run` 等着的结果）收下它的结果；失败是
+            // `onFailure`，也就是 (假, 0)（官方 `ExecutionCommandSource.resultConsumer`）。
+            // Each source's callback (`store`, or an outer `store ... run` waiting for the
+            // result) receives its result; a failure is `onFailure`, that is (false, 0)
+            // (official `ExecutionCommandSource.resultConsumer`).
             let count = if returning { 1 } else { contexts.len() };
+            let wants_result = exec::tail_mode().wants_result;
             for context in contexts.iter().take(count) {
                 let value = report_tail(region, parsed, step, *context, forked);
+                let (success, result) = (value.is_some(), value.unwrap_or(0));
+                let outcome = Outcome {
+                    returned: Some((result, i32::from(success))),
+                    bound: context.bound,
+                    ..Outcome::default()
+                };
+                for store in &stores {
+                    apply_store(port, region, source_id, parsed, store, outcome)?;
+                }
+                if wants_result {
+                    exec::set_result(TailResult::Returned(success, result));
+                }
                 if returning {
-                    exec::frame_return(region, value.is_some(), value.unwrap_or(0));
+                    exec::frame_return(region, success, result);
                 }
             }
             return Ok(());
