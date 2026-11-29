@@ -382,8 +382,15 @@ public final class Probe {
     private static final int SYNC_SUGGESTION_BASE = 1 << 30;
     /** 栅栏请求的文字：不是任何命令的前缀，回执是空列表。 */
     private static final String SYNC_SUGGESTION_TEXT = "/probe-sync";
-    /** 所有步骤都有时限，这是最后的保险：比如服务端不读 socket 时写操作会一直挂着。 */
-    private static final long WATCHDOG_MILLIS = 480_000;
+    /**
+     * 所有步骤都有时限，这是最后的保险：比如服务端不读 socket 时写操作会一直挂着。
+     * 空闲机器上整套约 3 分钟；等待按服务端 tick 计之后，机器很忙时会成倍拉长，所以留到 20 分钟。
+     *
+     * Every step has its own limit; this is the last resort, e.g. for a write that hangs because
+     * the server stopped reading. The whole probe takes about 3 minutes on an idle machine; with
+     * waits counting server ticks a busy machine stretches it several times, hence 20 minutes.
+     */
+    private static final long WATCHDOG_MILLIS = 1_200_000;
     private static final int READ_TIMEOUT_MILLIS = 5;
     /** 崩溃测试标记方块，位置由脚本给，主脚本不会碰这一格。 */
     private static BlockPos markerPos;
@@ -1970,15 +1977,13 @@ public final class Probe {
             Remote remote = observer.remote(actor);
             await("items: the other client sees the apple in the main hand",
                     () -> holds(remote, EquipmentSlot.MAINHAND, Items.APPLE, 1));
-            int before = observer.lastItemId;
+            int before = observer.itemIds.size();
             actor.send(new ServerboundPlayerActionPacket(
                     ServerboundPlayerActionPacket.Action.DROP_ITEM, BlockPos.ZERO, Direction.DOWN));
             await("items: the other client sees the dropped apple", 8_000,
-                    () -> observer.lastItemId != before
-                            && observer.remotes.containsKey(observer.lastItemId)
-                            && observer.remotes.get(observer.lastItemId).type == EntityTypes.ITEM);
-            Remote dropped = observer.remotes.get(observer.lastItemId);
-            int droppedId = observer.lastItemId;
+                    () -> addedApple(observer, before) >= 0);
+            int droppedId = addedApple(observer, before);
+            Remote dropped = observer.remotes.get(droppedId);
             check("items: add_entity data for an item is zero", dropped.data == 0);
             // 丢出的物品 40 刻后才能捡，时限按服务端 tick 算。
             // A thrown item can be picked up only after 40 ticks, so the limit counts server ticks.
@@ -2022,14 +2027,46 @@ public final class Probe {
             //
             // Walking back also picks up the stone. Creative mode then clears the inventory.
             // Later sections assume it is empty.
-            long clearDeadline = System.currentTimeMillis() + 2_000;
-            while (System.currentTimeMillis() < clearDeadline) {
-                for (int menuSlot = 1; menuSlot < 46; menuSlot++) {
-                    actor.send(new ServerboundSetCreativeModeSlotPacket(menuSlot, ItemStack.EMPTY));
+            // 每批等服务端处理完（tick 栅栏回来）再发下一批：每轮泵都发的话，服务端慢的时候
+            // 会排出几千个请求，超过连接上排队请求的上限被断开。
+            //
+            // Send the next batch only once the server has handled the previous one (the tick
+            // barrier is back). A batch per pump piles thousands of requests up behind a slow
+            // server, past the connection's limit on queued requests.
+            TickWait clearing = new TickWait(2_000);
+            int handled = actor.syncsSent();
+            while (!clearing.expired()) {
+                if (actor.syncsAnswered() >= handled && actor.syncsAnswered() == actor.syncsSent()) {
+                    for (int menuSlot = 1; menuSlot < 46; menuSlot++) {
+                        actor.send(new ServerboundSetCreativeModeSlotPacket(menuSlot, ItemStack.EMPTY));
+                    }
+                    actor.send(new ServerboundSetCarriedItemPacket(0));
+                    actor.syncIfIdle();
+                    handled = actor.syncsSent();
                 }
-                actor.send(new ServerboundSetCarriedItemPacket(0));
                 pumpAll();
             }
+        }
+
+        /**
+         * 第 {@code since} 个之后出现的物品里，元数据是苹果的那一个；还没有时返回 -1。
+         * 同一时间别处也会冒出物品（自然刷出的生物的掉落），不能只看最近一个。
+         *
+         * The first item after the {@code since}-th whose metadata is an apple, or -1 if none
+         * yet. Items appear elsewhere at the same time (drops of naturally spawned mobs), so the
+         * latest one is not enough.
+         */
+        private static int addedApple(Join client, int since) {
+            for (int index = since; index < client.itemIds.size(); index += 1) {
+                int id = client.itemIds.get(index);
+                Remote remote = client.remotes.get(id);
+                Map<Integer, Object> data = client.metadata.get(id);
+                if (remote != null && remote.type == EntityTypes.ITEM && data != null
+                        && data.values().stream().anyMatch(value -> value instanceof ItemStack stack && stack.is(Items.APPLE))) {
+                    return id;
+                }
+            }
+            return -1;
         }
 
         /**
@@ -2347,7 +2384,10 @@ public final class Probe {
             useOn(actor, Items.STONE, tnt, Direction.NORTH, Vec3.atCenterOf(tnt).add(0.0, 0.0, -0.5));
             BlockPos broken = tnt.north();
             await("tnt: the stone next to it is there", () -> observer.blocks.get(broken) != null && observer.blocks.get(broken).is(Blocks.STONE));
-            long started = System.currentTimeMillis();
+            // 按服务端的游戏刻量引信（时间包每 20 刻一个），机器忙时墙钟会拉长。
+            // Time the fuse in server game ticks (a time packet every 20 ticks); a busy machine
+            // stretches the wall clock.
+            long started = observer.gameTime;
             useOn(actor, Items.FLINT_AND_STEEL, tnt, Direction.UP, Vec3.upFromBottomCenterOf(tnt, 1.0));
             await("tnt: the observer sees the primed tnt", 10_000, () -> findEntity(observer, EntityTypes.TNT) != null);
             int tntId = findEntity(observer, EntityTypes.TNT);
@@ -2359,8 +2399,8 @@ public final class Probe {
             });
             await("tnt: the explosion breaks the stone", 20_000,
                     () -> Blocks.AIR.defaultBlockState().equals(observer.blocks.get(broken)));
-            long elapsed = System.currentTimeMillis() - started;
-            check("tnt: the explosion waits about 80 ticks", elapsed >= 2_000 && elapsed <= 20_000);
+            long elapsed = observer.gameTime - started;
+            check("tnt: the explosion waits about 80 ticks", started >= 0 && elapsed >= 40 && elapsed <= 400);
             await("tnt: the primed tnt is removed", 10_000, () -> !observer.remotes.containsKey(tntId));
             // 爆炸把这两格变回空气。后来的玩家只从区块第 0 段记录 y < -60 的空气，
             // 这里的空气和原来的空气分不出来，所以不记成改动。
@@ -3482,8 +3522,15 @@ public final class Probe {
         int takenItem = -1;
         int takenPlayer = -1;
         int takenAmount;
-        /** 最近一次出现的物品实体。 */
-        int lastItemId = -1;
+        /**
+         * 出现过的物品实体，按到达顺序。自然刷出的生物随时会掉东西，所以「最近一个」不一定是脚本丢的。
+         *
+         * Item entities in arrival order. Naturally spawned mobs drop things at any time, so the
+         * latest one is not necessarily the one the script dropped.
+         */
+        final List<Integer> itemIds = new ArrayList<>();
+        /** 最近一个时间包里的游戏刻数，服务端每 20 刻同步一次；还没收到时是 -1。 */
+        long gameTime = -1;
         int lastCowId = -1;
         /** 最近一次出现的烟花火箭实体。 */
         int lastFireworkId = -1;
@@ -4270,6 +4317,7 @@ public final class Probe {
         }
 
         private void onSetTime(ClientboundSetTimePacket packet) {
+            gameTime = packet.gameTime();
             // 登录只核对第一包。后面的 `/time` 会改主世界钟，也可能带上末地钟。
             //
             // Only the first packet is the login clock. Later `/time` changes it and may include the end clock.
@@ -4521,7 +4569,7 @@ public final class Probe {
                 check("cow: add_entity starts with no movement", packet.getMovement().equals(Vec3.ZERO));
             }
             if (item) {
-                lastItemId = packet.getId();
+                itemIds.add(packet.getId());
             }
             if (player) {
                 check("entity: add_entity comes after the tab entry", tab.containsKey(packet.getUUID()));
