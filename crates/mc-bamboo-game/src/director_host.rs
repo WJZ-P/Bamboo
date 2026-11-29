@@ -4272,4 +4272,57 @@ mod tests {
             host.cancelled_compute.len()
         );
     }
+
+    /// 回执已经从池子里收出来、暂存在 `early_replies` 里还没交给 Director（测试和基准等回执
+    /// 的路径）时，Director 取消了这个任务：它仍然要按「已取消」处理。池子这时已经不记得这个
+    /// 编号，只问池子的话这次取消就漏了，取消前已经跑完的解析 / 生成被当成正常结果交出去
+    /// （生成的半成品照样合并进来，再没人清）。
+    ///
+    /// A task whose reply was already taken from the pool and is buffered in
+    /// `early_replies`, not yet handed to the Director (the wait used by tests
+    /// and benchmarks), is cancelled by the Director: it must still be handled
+    /// as cancelled. The pool no longer knows the id at that point, so asking
+    /// only the pool would miss the cancel and hand a decode or generation that
+    /// finished before it over as a normal result (a generated partial would
+    /// be merged and never cleared).
+    #[test]
+    fn cancelling_a_task_whose_reply_is_buffered_still_counts() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        host.set_compute_threads(1);
+        let pos = ChunkPos::new(3, 4);
+        host.queue_compute(
+            5,
+            pos,
+            1,
+            ChunkWork::Decode {
+                bytes: vec![1, 2, 3],
+            },
+        );
+        host.submit_compute();
+        assert!(
+            host.wait_for_compute_reply(Duration::from_secs(60)),
+            "回执到了"
+        );
+        host.cancel_compute(5);
+        let events = host.collect_compute(None);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::TaskDone {
+                    id: 5,
+                    result: TaskResult::Cancelled,
+                    ..
+                }]
+            ),
+            "暂存着的回执被取消以后要按已取消交给 Director：{:?}",
+            events
+                .iter()
+                .map(|event| match event {
+                    Event::TaskDone { result, .. } =>
+                        format!("{result:?}").chars().take(60).collect(),
+                    _ => String::from("other"),
+                })
+                .collect::<Vec<String>>()
+        );
+    }
 }
