@@ -4230,6 +4230,9 @@ impl Schedule {
 #[path = "world/tests/compute_pool_tests.rs"]
 mod compute_pool_tests;
 #[cfg(test)]
+#[path = "world/tests/container_reload.rs"]
+mod container_reload;
+#[cfg(test)]
 #[path = "world/entity_player_tests.rs"]
 mod entity_player_tests;
 #[cfg(test)]
