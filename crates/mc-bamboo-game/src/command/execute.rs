@@ -88,6 +88,19 @@ impl Verdict {
         }
     }
 
+    /// 条件写在链尾、通过时命令的结果：数个数的 `if` 是个数（`blocks` 是比对通过的格数），
+    /// 别的都是 1（官方 `addConditional` / `createNumericConditionalHandler`）。
+    ///
+    /// The command result of a passing condition at the tail: the count for a counting
+    /// `if` (the matched block count for `blocks`), 1 otherwise (official
+    /// `addConditional` / `createNumericConditionalHandler`).
+    fn result(self, positive: bool) -> i32 {
+        match (self, positive) {
+            (Self::Count(count), true) | (Self::Region(Some(count)), true) => count,
+            _ => 1,
+        }
+    }
+
     /// 条件写在链尾（后面没有 `run`）时的反馈：成功消息，或者要报的错误。
     ///
     /// The feedback when the condition ends the command (no `run`): the success
@@ -238,8 +251,17 @@ fn execute(
             stores.push(step);
         }
         if tail.is_some_and(|tail| std::ptr::eq(tail, step)) {
-            for context in &contexts {
-                report_tail(region, parsed, step, *context, forked);
+            // 官方 `BuildContexts.execute`：`return run` 后面的普通 `executes` 只对第一个来源
+            // 执行，它的结果（失败时是 0）就是当前帧的返回值。
+            // Official `BuildContexts.execute`: after `return run` a plain `executes` runs
+            // for the first source only and its result (0 on failure) is the frame's
+            // return value.
+            let count = if returning { 1 } else { contexts.len() };
+            for context in contexts.iter().take(count) {
+                let value = report_tail(region, parsed, step, *context, forked);
+                if returning {
+                    exec::frame_return(region, value.is_some(), value.unwrap_or(0));
+                }
             }
             return Ok(());
         }
@@ -514,23 +536,34 @@ fn layer_branch<'a>(parsed: &'a ParsedCommand, step: &ChainStep) -> Option<&'a s
 ///
 /// The `executes` of an official condition node: success feedback when it passes,
 /// otherwise the error is reported to the source.
+///
+/// 返回命令的结果：通过时 `Some(1 或个数)`，失败（含出错）时 `None`。
+///
+/// Returns the command's result: `Some(1 or the count)` when it passes, `None` when it
+/// fails (errors included).
 fn report_tail(
     region: &mut Region,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
     forked: bool,
-) {
-    let outcome =
-        evaluate(region, parsed, step, context).and_then(|verdict| verdict.tail(step.kind == "if"));
+) -> Option<i32> {
+    let positive = step.kind == "if";
+    let outcome = evaluate(region, parsed, step, context)
+        .and_then(|verdict| Ok((verdict.tail(positive)?, verdict.result(positive))));
     let overridden = base_source(region, context);
     source::with_override(context.source, overridden, || match outcome {
-        Ok(message) => feedback::success(region, context.source, message, false),
-        Err(failure) if !forked => {
-            feedback::report(region, context.source, &parsed.input, &failure);
+        Ok((message, value)) => {
+            feedback::success(region, context.source, message, false);
+            Some(value)
         }
-        Err(_) => {}
-    });
+        Err(failure) => {
+            if !forked {
+                feedback::report(region, context.source, &parsed.input, &failure);
+            }
+            None
+        }
+    })
 }
 
 /// 这一步在官方树里是不是 `fork` 节点：`as`、`at`、所有 `if` / `unless`、`on`、
