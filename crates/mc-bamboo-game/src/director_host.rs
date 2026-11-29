@@ -1223,7 +1223,6 @@ impl DirectorHost {
     }
 
     /// `pos` 的盒子已经投进邮筒、等着岛下一刻开头收取。
-    #[cfg(test)]
     pub(crate) fn has_posted_delivery(&self, pos: ChunkPos) -> bool {
         self.posts
             .values()

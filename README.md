@@ -255,6 +255,39 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 `crates/mc-bamboo-game/src/region/content_snapshot.rs`、`crates/mc-bamboo-game/src/region/column.rs`
 的 `encode_loaded_column`；合并提交 `7e23929`、`be36ac3`、`1828b8c`）
 
+### 岛与世界生成运行时的已知限制（分支 `cb-crash`）
+
+- **天空光的数据层（「岛被判死」的根因，已修）**：邻居计数回到 0 的段不丢数据层（区块柱被
+  收走、换岛时保留从邻居照过来的光，见 `light/storage.rs` 的 `rebind_area`），这是 Bamboo
+  和官方不同的地方。官方 `SkyLightSectionStorage.createDataLayer` :93-112 在
+  `y < topSection` 时一直往上找有数据的段，靠的是上面一定有一段；Bamboo 里一段自己留下的那
+  一层可以正好是这一列最高的一层，照官方的写法永远找不完，岛的那一刻卡死在光照里
+  （debug、release 都一样），30 秒后被判死。现在只在这一列存着数据的范围里找，上面没有时
+  按「这一列最高的段」新建（开了光照全亮，否则全暗），和官方在不变量成立时走的分支相同。
+- 结构刷怪覆盖（官方 `ChunkGenerator.getMobsAt` :473-498 → `StructureManager.getAllStructuresAt`
+  :180-184 / `fillStartsForStructure` :71-79）读区块自带的 `structures` 标签里的引用和起点，
+  不再从种子重算 17×17 个区块，也不在岛的 tick 线程上首次构建全进程的结构状态（要塞环等，
+  debug 构建十几秒到一分钟）。开服时同步装好世界生成数据，结构状态由后台线程预热
+  （官方 `ChunkGeneratorStructureState.ensureStructuresGenerated` 也是交给后台）。和官方有三处
+  故意差异：① 位置所在区块没加载时官方同步加载它，Bamboo 回退群系刷怪表（不记进索引）；
+  ② 被引用区块没加载时官方同步加载到 `STRUCTURE_STARTS`，Bamboo 按种子重算那一个区块的
+  起点（和写标签用的是同一个纯函数）；③ ②需要的结构状态还在预热时，这一次查询回退群系表
+  且不记索引，预热好了再建。③只在「位置区块引用了带刷怪覆盖的结构、该起点区块此刻没加载、
+  而且开服后预热还没做完」同时成立时发生，这时选中的生物和世界随机源的取数可能和预热完成
+  后不同；种子地图、存档格式、网络协议不受影响。下界要塞的 `isInNetherFortressBounds` 分支
+  仍未建模（原有限制）。
+- 判死检查按墙上时间。主控两次判定相隔超过 1 秒时，这段间隔最多按 1 秒算进运行中岛的已跑
+  时长（进程被挂起、机器睡眠、主控和岛卡在同一把写日志的锁上时，恢复的瞬间不判死；主控只是
+  慢的时候真卡死的岛每次判定仍然记 1 秒，照样会被判死，只是晚一些）。官方 `ServerWatchdog`
+  直接比 `Util.getNanos()` 和下一刻时刻，不做这层扣除。
+- 判死时邮筒里「交付信还没取走就又要收回」的位置不算死岛丢掉的区块：盒子从未进过这个岛，
+  两封信都留着，同编号的新岛收信时把盒子原样退回；算成丢了会让新岛加载一个 Director 不知道
+  的区块。
+- `chunk_worker_threads = 0` 时读盘解码 / 生成 / 序列化在世界线程上同步做，交付和它的光照
+  收尾也在世界线程上；交付 / 收回有每刻预算（`MailBudget`，缺省各 64），解码、生成、光照
+  没有统一的每刻工作量上限。debug 构建里进服时世界线程有一次 1 到 3 秒的停顿（release 下
+  几十毫秒）。桌面 APP 建议把 `chunk_worker_threads` 设成大于 0（例如 2 到 4）。
+
 ## 现在能玩什么
 
 - **地图（第一、二期）**：照 26.3 字节码实现 `EmptyMapItem.use`、`MapItem`（`create` / `update` / `inventoryTick` / `useOn` / `onCraftedPostProcess`）、`MapItemSavedData`、`MapIndex` 与 `ClientboundMapItemDataPacket`（Play 客户端包 ID 52）。每个方块状态的 6 位 `MapColor.id`（0..=61）从官方 jar 导出并压缩进 `STATE_FACTS`。空地图右键按玩家所在方块坐标和比例网格对齐中心、经 `MapIndex` 分配递增 `map_id`（首个为 0）、非创造扣 1 个、记 `ITEM_USED` 统计、播 `ui.cartography_table.take_result`（音源 `PLAYERS`）并替换空手或放进背包 / 丢出。存档严格按 26.3 路径与 codec 写入全局 `data/minecraft/maps/last_id.dat` 与 `data/minecraft/maps/<id>.dat`（不是旧版 `idcounts.dat` / `map_<id>.dat`），含 `DataVersion`、GZIP 压缩 NBT、16384 字节 `colors`、`banners` 与 `frames`，接入启动读档与全量 / 自动 / 关服存盘。玩家每刻持有未锁定已填充地图时，主 / 副手槽逐列按 `HoldingPlayer.step` 采样地形坡度亮度、水深亮度、含水非完整支撑顶面方块替换（`getCorrectStateForFluidBlock`）、`MapColor.NONE` 向下跳过、`y <= minY` 兜底基岩与 `scale × scale` 众数（平票取首次出现）；`HoldingPlayer` 合并脏矩形并按 `tick % 5 == 0` 节流发送标记（含越界 `PLAYER_OFF_MAP` / `PLAYER_OFF_LIMITS`）。物品展示框放图前检查 `isTrackedCountOverLimit(256)` 超限返 `FAIL`，并在 `entity_tracking::sync` 中按实体自身 `ServerEntity.tickCount % 10 == 0`（从 0 起算）登记展示框绿标并向维度内玩家发包，移出或破坏展示框时核销标记。制图台接入真实 `MapStore` 预览并执行放大（`SCALE`）、锁定（`LOCK`，保留像素与旗帜并清空展示框标记）与复制（共享同一 `map_id`），在左键 / Shift / 快捷键 / 丢弃 / 创造中键克隆时剥离 `MAP_POST_PROCESSING` 并分配新 `map_id`，且按 `lastSoundTime` 同刻只播一次 `ui.cartography_table.take_result`。**对拍**：`mc-bamboo-vanilla map-oracle java` 用固定种子 `42` 的 8×9 真实生成区块（CARVERS）逐字节比对 `scale=0` 纯地形 16384 像素（含 2260 水像素）、`special0`（含水下置石半砖 / 玻璃 / 虚空基岩 / 水深）16384 像素、`scale=1` 16384 像素、`maps/0.dat` 与 `maps/last_id.dat` 双向官方 codec 往返，以及玩家持图行走（`scale=0` 20 刻、`scale=1` 10 刻增量脏矩形、锁定图 6 刻）每刻发出的 `ClientboundMapItemDataPacket` 精确线字节，全部 0 不一致；7 处对拍层改坏确认（`--break color|save|packet|fluid|banner-toggle|banner-check|map-extend`）均稳定报差异。第二期接上右键旗帜标记：手持已填充地图右键 `#minecraft:banners` 时按官方 `MapItem.useOn` → `MapItemSavedData.toggleBanner` 添加 / 取消标记（`MapBanner` 用 `banner-x,y,z` 作 id，颜色取旗帜底色、名字取方块实体 `CustomName`，锁定图也能切换，越界或追踪超 256 返回 `FAIL`），`MapItem.update` 在每根扫到的列上跑 `checkBanners`，旗帜被破坏 / 换方块 / 改色 / 改名时按官方时机移除标记并置脏；标记读写沿用第一期存档里的 `banners`，同步走 `getUpdatePacket` 与第一期多岛修好的 `Global` / `GlobalPort` 路径。工作台 3×3 `map_extending` 配方按官方 `MapExtendingRecipe.matches` 读地图存档查缩放等级（配方 crate 通过调用方传入的 `MapScaleLookup` 拿到 `scale`，不依赖 `Global`，只判 `scale < 4`，不检查 `locked`），`assemble` 用 `TransmuteRecipe.createWithOriginalComponents` 保留 `CustomName` 等原组件并写入 `MAP_POST_PROCESSING = SCALE`，取出时走 `MapItem.onCraftedPostProcess` 剥离该组件、分配新 `map_id` 并生成 `scaled()` 数据。`map-oracle java` 新增 3 组第二期对拍：带名红色旗帜连续两次右键（11 刻逐包字节、添加 / 取消后的官方 codec 存档 `banners`）、打掉蓝色墙旗帜后 `checkBanners` 的消失刻与 20 刻逐包字节、5 个 `map_extending` 配方用例（匹配 / 预览物品 / 后处理物品 / 新地图 `scale` / 中心 / `locked`）逐字节比对，全部 0 不一致；3 处第二期改坏确认（`--break banner-toggle` 漏名字、`--break banner-check` 漏消失、`--break map-extend` 误拒锁定图）均稳定报差异。**探险地图（本期）**：`ExplorationMapFunction`（`destination` / `decoration` / `zoom` / `search_radius` / `skip_existing_chunks`，缺省照官方 codec）接进 `mc-bamboo-loot` 求值，命中时写 `minecraft:map_id` 和 `minecraft:map_decorations`（`"+"` 键、结构绝对坐标、rotation 180）组件，找不到结构原样退回；`mc-bamboo-game` 的 `build_exploration_map` 按官方顺序做 `findNearestMapStructure`（复用结构集 / 环候选 / `StartContext.generate_start` 那套定位代码）、`MapItemSavedData.createFresh` + `MapItem.create` 分配 `map_id`、`renderBiomePreviewMap`（按 `#minecraft:water_on_map_outlines`）和 `addTargetDecoration`。制图师藏宝图交易在 26.3 是带 `exploration_map` `given_item_modifier` 的 `villager_trade` 数据，走现有 `trade.rs` 报价生成（新增可注入 `LevelView` 的 `add_offers_from_trade_set_with_level`）；地图名字取物品缺省 `item_name` 的翻译键，`ClientboundMapItemDataPacket` 的目标标记按官方 `addDecoration` 的缩放 / 夹取 / rotation 折算。**对拍**：`loot-oracle --explorer --seed 42`（沉船箱命中 / 未命中两种，比 27 槽位、`map_id` / `map_decorations` / 名字翻译键、RNG 尾值）、`trade-oracle --only cartographer`（161 例，含 21 个注入固定落点的制图师报价）、`map-oracle --explorer`（人造海岸 16384 预览像素 + 首个持图更新包里的目标标记）全部 0 不一致；三项都给假世界注入固定结构落点 `(1234, 0, -567)`，不验证真实种子上的结构坐标。**已知限制**：① 正式游戏里的容器解包和村民报价仍走默认返回 `Ok(None)` 的 `LevelView`，`build_exploration_map` 只在测试与世界侧入口存在、还没接到会改 `MapStore` 的主控世界线程——`LevelView::exploration_map(&self)` 不可变、`MapStore` 归主控所有、容器解包在岛线程用只读 `ChunkStore`，接通要改线程模型，按已确认的设计停下来交接；② `claimStructureAt` / 结构引用表未建模，`skip_existing_chunks` 不会排除已认领目标，定位用 `generate_start` 代替官方 `StructureManager.checkStructurePresence`；③ 官方目标标记只写物品 `map_decorations` 组件、玩家持图时 `tickCarriedBy` 才补进 saved data，Bamboo 在建图时就加进内存标记，而地图存档只存旗帜 / 展示框，重载后不恢复该标记；④ 官方是同步搜索，Bamboo 照做并用 `tracing::debug!` 记 `elapsed_ms`，本机 debug 构建（Idle 优先级、共享结构线程预热后）实测近距离命中约 2–102 ms、远距离 / 慢命中约 2.3–3.7 s，长时间会阻塞世界线程（官方有 `checkStructurePresence` 便宜预筛，Bamboo 每个候选都跑 `generate_start`）；⑤ 26.3 没有 `minecraft:map_color` 组件，相关颜色是 `renderBiomePreviewMap` 写的 `MapColor` 像素，共用 `mth::sin` 查表有已知末位平台差；下界天花板噪点采样与指针乱转仍未建模（Bamboo 只有主世界）。

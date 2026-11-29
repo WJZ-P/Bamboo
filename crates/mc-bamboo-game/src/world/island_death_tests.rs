@@ -634,3 +634,211 @@ fn a_really_stuck_thread_is_declared_dead() {
         scene.server.world.assert_island_invariants();
     });
 }
+
+/// 主控自己停住的那段时间不算进岛的已跑时长（进程被挂起、机器睡眠、主控和岛卡在同一把
+/// 写日志的锁上）：恢复以后岛不会立刻被判死；主控照常跑着、岛还是不回来，才判死。
+///
+/// Time during which the master itself was stopped (a suspended process, a
+/// sleeping machine, master and island blocked on the same log writer) does
+/// not count against a running island: it is not declared dead the moment
+/// everything resumes, only once the master has been running and the island
+/// still has not come back.
+#[test]
+fn time_the_master_itself_was_stopped_does_not_count_against_an_island() {
+    bounded(|| {
+        let mut scene = scene(341, 1);
+        for _ in 0..3 {
+            scene.server.tick();
+        }
+        prepare(&mut scene);
+        let victim = island_of_group(&mut scene, 1);
+        scene.server.world.stall_island(victim, 1, u64::MAX);
+        for _ in 0..3 {
+            let _ = tick_within(&mut scene.server, Duration::from_millis(40));
+        }
+        let by = overdue(&scene);
+        assert!(scene.server.world.age_island(victim, by));
+        scene.server.world.pretend_master_stopped(by);
+        for _ in 0..3 {
+            let _ = tick_within(&mut scene.server, Duration::from_millis(40));
+        }
+        assert!(
+            scene.server.world.master.hybrid.death.deaths.is_empty(),
+            "the island was declared dead for time the master was stopped"
+        );
+        assert!(scene.server.world.age_island(victim, by));
+        let wait_limit = Instant::now() + Duration::from_secs(60);
+        while scene.server.world.master.hybrid.death.deaths.is_empty() {
+            let _ = tick_within(&mut scene.server, Duration::from_millis(40));
+            assert!(
+                Instant::now() < wait_limit,
+                "a really stuck island must die"
+            );
+        }
+        scene.server.world.release_stalls_for_test();
+    });
+}
+
+/// 扣除不能把真的卡死藏起来：主控只是慢（两次判定总是相隔一秒半）的时候，卡死的岛每次
+/// 判定仍然记上一秒，到时限照样判死。整段间隔都扣掉的话它的已跑时长永远涨不上去。
+///
+/// The deduction cannot hide a real stall: with a master that is merely slow
+/// (its checks always a second and a half apart) a stuck island still accrues
+/// a second per check and dies at the limit. Deducting whole gaps would keep
+/// its running time from ever growing.
+#[test]
+fn a_slow_master_still_declares_a_stuck_island_dead() {
+    bounded(|| {
+        let mut scene = scene(341, 1);
+        for _ in 0..3 {
+            scene.server.tick();
+        }
+        prepare(&mut scene);
+        let victim = island_of_group(&mut scene, 1);
+        scene.server.world.master.island_dead_timeout = Duration::from_secs(5);
+        scene.server.world.stall_island(victim, 1, u64::MAX);
+        for _ in 0..3 {
+            let _ = tick_within(&mut scene.server, Duration::from_millis(40));
+        }
+        let gap = Duration::from_millis(1500);
+        let mut checks = 0;
+        while scene.server.world.master.hybrid.death.deaths.is_empty() {
+            assert!(checks < 12, "a stuck island outlived twelve slow checks");
+            // 一秒半过去了：岛多跑了一秒半，主控也隔了一秒半才来判定。
+            // A second and a half passes: for the island and between checks.
+            assert!(scene.server.world.age_island(victim, gap));
+            scene.server.world.pretend_master_stopped(gap);
+            let _ = tick_within(&mut scene.server, Duration::from_millis(40));
+            checks += 1;
+        }
+        scene.server.world.release_stalls_for_test();
+    });
+}
+
+/// 岛卡住期间投给它、没人取的盒子，票撤了以后又被要回（交付信和收回信都在主控的邮筒
+/// 里）：判死以后这个区块不能变成没人管的孤儿。照线程复查的复现场景走真的票和 Director。
+///
+/// A box posted to an island while it was stuck and never taken, then asked
+/// back because its ticket went away (both the delivery and the reclaim are
+/// still in the master's postbox): after the death this chunk must not become
+/// an orphan the Director knows nothing about. This walks the scenario of the
+/// threading review with real tickets and the real Director.
+#[test]
+fn a_box_still_posted_to_a_dead_island_does_not_become_an_orphan_chunk() {
+    bounded(|| {
+        let mut scene = scene(331, 4);
+        for _ in 0..3 {
+            scene.server.tick();
+        }
+        let victim = island_of_group(&mut scene, 1);
+        assert_ne!(victim, HOME_REGION, "第 1 组不在家岛上");
+        let center = scene.centers[1];
+        scene.server.world.master.host.set_reclaim_delay(2);
+        scene.server.world.stall_island(victim, 1, u64::MAX);
+        scene.server.tick();
+        assert!(!scene.server.world.islands.is_parked(victim), "卡住了");
+
+        // 它卡着的时候，它的 section 旁边多了一张强加载票：盒子投进邮筒，没人取。
+        // While it is stuck a forced ticket appears next to its sections: the
+        // box is posted and nobody takes it.
+        // 位置要同时满足两条：离所有的票够远（票撤掉以后等级掉出加载带，逗留到期就收回），
+        // 它的 5 × 5 加载范围又挨着这个岛的 section（分区器把它归给这个岛）。
+        // The position must be far enough from every ticket (once its own
+        // ticket goes, its level leaves the loading band and it is reclaimed
+        // after the delay), while its 5 x 5 loaded area still touches this
+        // island's sections (so the partitioner gives it to this island).
+        let extra = {
+            let world = &scene.server.world;
+            let partition = world.master.host.islands().expect("多岛开着");
+            let size = crate::island_partition::SECTION_SIZE;
+            let joins_victim = |at: ChunkPos| {
+                (-2..=2).any(|dx| {
+                    (-2..=2).any(|dz| {
+                        let section = crate::island_partition::SectionPos::of(ChunkPos::new(
+                            at.x + dx,
+                            at.z + dz,
+                        ));
+                        (-2..=2).any(|sx| {
+                            (-2..=2).any(|sz| {
+                                let near =
+                                    ChunkPos::new((section.x + sx) * size, (section.z + sz) * size);
+                                partition.island_of_chunk(near) == Some(victim)
+                            })
+                        })
+                    })
+                })
+            };
+            (10..=24)
+                .flat_map(|distance| {
+                    [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(dx, dz)| {
+                        ChunkPos::new(center.x + dx * distance, center.z + dz * distance)
+                    })
+                })
+                .find(|&at| {
+                    world.tickets().loading_level(at) > mc_bamboo_world::ticket::MAX_LEVEL
+                        && world
+                            .master
+                            .host
+                            .director()
+                            .owner_at(at)
+                            .is_none_or(|owner| !mc_bamboo_world::director::owner_is_held(owner))
+                        && joins_victim(at)
+                })
+                .expect("有一个离票够远、又挨着这个岛的位置")
+        };
+        scene.server.apply_ticket_for_test(TicketOp::Forced {
+            pos: extra,
+            forced: true,
+        });
+        for _ in 0..60 {
+            if scene.server.world.master.host.has_posted_delivery(extra) {
+                break;
+            }
+            scene.server.tick();
+        }
+        let host = &mut scene.server.world.master.host;
+        assert!(host.has_posted_delivery(extra), "盒子投进了邮筒");
+        assert_eq!(host.island_of(extra), Some(victim), "投给了卡住的岛");
+
+        // 票撤了：收回信也投进同一个邮筒，交付信还在。
+        // The ticket goes away: the reclaim is posted too, the delivery still is.
+        scene.server.apply_ticket_for_test(TicketOp::Forced {
+            pos: extra,
+            forced: false,
+        });
+        for _ in 0..60 {
+            let host = &scene.server.world.master.host;
+            if host.posted_reclaims(victim).contains(&extra) {
+                break;
+            }
+            scene.server.tick();
+        }
+        let host = &scene.server.world.master.host;
+        assert!(host.posted_reclaims(victim).contains(&extra), "收回信投了");
+        assert!(host.has_posted_delivery(extra), "交付信还没被取走");
+
+        // 判死。
+        // The verdict.
+        let by = scene.server.world.master.island_dead_timeout + Duration::from_secs(1);
+        assert!(scene.server.world.age_island(victim, by), "它在线程上跑着");
+        for _ in 0..6 {
+            scene.server.tick();
+        }
+        let world = &mut scene.server.world;
+        assert_eq!(world.master.hybrid.death.deaths.len(), 1, "判死了");
+        // 这个盒子要么没进任何岛，要么进了岛并且 Director 记着它在那个岛上。
+        // The box is either on no island, or on one the Director records it on.
+        let holder = world.islands.island_of_chunk(extra);
+        let owner = world.master.host.director().owner_at(extra);
+        assert!(
+            holder.is_none() || matches!(owner, Some(Owner::Region(id)) if Some(id) == holder),
+            "区块 {extra:?} 加载在岛 {holder:?} 上，Director 记的归属却是 {owner:?}"
+        );
+        assert!(
+            !world.master.host.has_posted_delivery(extra),
+            "the box was handed back, not left in the postbox"
+        );
+        world.assert_island_invariants();
+        scene.server.world.release_stalls_for_test();
+    });
+}
