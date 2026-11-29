@@ -1563,6 +1563,13 @@ pub enum Command {
         ///
         /// The axolotl father's variant (it is not in the table when this lands).
         father_axolotl: i32,
+        /// 嗅探兽这一窝经验球的数值（`mob_drops` 关着是 `None`）：tick 里已经取过，后面紧跟着
+        /// 的落蛋声音高也在 tick 里取，两次实体随机数的先后和官方一样。
+        ///
+        /// The sniffer's experience orb value (`None` with `mob_drops` off), already drawn in
+        /// the tick so the egg-plop pitch that follows can be drawn there too, keeping the
+        /// entity random order of vanilla.
+        sniffer_orb: Option<i32>,
     },
     /// `HurtByTargetGoal.alertOthers` 在狼身上：别的狼 `setTarget(target)`。
     ///
@@ -2460,6 +2467,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             father_cat,
             father_screaming,
             father_axolotl,
+            sniffer_orb,
         } => super::mob::living::apply_breed(
             me,
             partner,
@@ -2477,6 +2485,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 screaming: father_screaming,
                 genes: father_genes,
                 axolotl: father_axolotl,
+                sniffer_orb,
             },
             lover,
             world,

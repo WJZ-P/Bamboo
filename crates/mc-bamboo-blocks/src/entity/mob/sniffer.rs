@@ -686,9 +686,9 @@ pub(super) fn configure(mob: &mut Mob) {
 /// becomes 6000 and its love resets; an experience orb drops when `mob_drops` is on, and
 /// the egg-plop sound plays.
 pub(super) fn breed(
-    me: &mut Entity,
     partner: EntityUid,
     position: Vec3,
+    orb: Option<i32>,
     world: &mut crate::world::World,
 ) {
     world.with_entity_mut(partner, &mut |entity| {
@@ -697,17 +697,34 @@ pub(super) fn breed(
             living::set_age(me, mob, 6000);
         });
     });
-    if world.block_game_rules().mob_drops {
-        let xp = me.random.next_int_bounded(7) + 1;
+    if let Some(xp) = orb {
         world.spawn_entity(Entity::experience_orb(position, xp));
     }
     let egg = ItemStack::new(items::SNIFFER_EGG, 1);
     world.spawn_at_location(position, egg);
-    // `playSound(SNIFFER_EGG_PLOP, 1.0, (this.random.nextFloat() - this.random.nextFloat()) * 0.2 + 0.5)`。
+}
+
+/// `Sniffer.spawnChildFromBreeding` 里落在嗅探兽自己身上的两件事，在 tick 里做（精确驱动
+/// 当场落地时它的状态借在这里，落地那边改不到）：`finalizeSpawnChildFromBreeding` 的经验球
+/// `getRandom().nextInt(7) + 1`（`mob_drops` 开着才取），然后
+/// `playSound(SNIFFER_EGG_PLOP, 1.0, (random.nextFloat() - random.nextFloat()) * 0.2 + 0.5)`。
+/// 返回经验球数值，交给落地生成。
+///
+/// The two parts of `Sniffer.spawnChildFromBreeding` that land on the sniffer itself,
+/// done in the tick (when the precise driver commits at once its state is detached here
+/// and the commit cannot reach it): the orb of `finalizeSpawnChildFromBreeding`,
+/// `getRandom().nextInt(7) + 1` (drawn only with `mob_drops` on), then the egg plop with
+/// pitch `(random.nextFloat() - random.nextFloat()) * 0.2 + 0.5`. Returns the orb value
+/// for the commit to spawn.
+pub(super) fn breed_in_tick(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) -> Option<i32> {
+    let orb = ctx
+        .blocks()
+        .block_game_rules()
+        .mob_drops
+        .then(|| me.random.next_int_bounded(7) + 1);
     let pitch = (me.random.next_float() - me.random.next_float()) * 0.2 + 0.5;
-    me.with_mob(|me, mob| {
-        living::play_sound(me, mob, "minecraft:block.sniffer_egg.plop", 1.0, pitch);
-    });
+    living::play_sound(me, mob, "minecraft:block.sniffer_egg.plop", 1.0, pitch);
+    orb
 }
 
 #[cfg(test)]

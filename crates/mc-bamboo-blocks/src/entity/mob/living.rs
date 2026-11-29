@@ -2100,6 +2100,9 @@ pub(crate) fn breed_with(
     } else {
         mob.events.push(MobEvent::Hearts);
     }
+    let sniffer_orb = (mob.mob_type == super::MobType::Sniffer)
+        .then(|| super::sniffer::breed_in_tick(me, mob, ctx))
+        .flatten();
     ctx.emit(
         Command::BreedAnimals {
             variant: mob.variant,
@@ -2130,6 +2133,7 @@ pub(crate) fn breed_with(
             father_cat: mob.cat,
             father_screaming: mob.goat.screaming,
             father_axolotl: mob.axolotl.variant,
+            sniffer_orb,
         },
         me,
     );
@@ -4320,6 +4324,10 @@ pub(crate) struct BreedFather {
     ///
     /// The axolotl father's variant.
     pub(crate) axolotl: i32,
+    /// 嗅探兽在 tick 里取好的经验球数值。
+    ///
+    /// The sniffer's experience orb value, drawn in the tick.
+    pub(crate) sniffer_orb: Option<i32>,
 }
 /// `LivingEntity.dropAllDeathLoot` 的动物分支：战利品表、`Mob.dropCustomDeathLoot`
 /// 按槽位顺序掉装备（鞍），最后 `Animal.getBaseExperienceReward` 取 `1 + nextInt(3)`。
@@ -4399,7 +4407,7 @@ pub(crate) fn apply_breed(
     // `Sniffer.spawnChildFromBreeding`：不产幼崽，下一颗蛋。
     // `Sniffer.spawnChildFromBreeding`: no calf — it lays an egg.
     if kind == super::MobType::Sniffer {
-        super::sniffer::breed(me, partner, position, world);
+        super::sniffer::breed(partner, position, parent.sniffer_orb, world);
         return;
     }
     let mother = world.entity(partner).and_then(|entity| {
