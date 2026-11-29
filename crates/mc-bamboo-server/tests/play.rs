@@ -288,7 +288,14 @@ async fn shutdown_does_not_wait_for_a_client_that_never_reads() {
     let mut server = TestServer::start(world_for_stuck_clients()).await;
     let _stuck = server.join_without_reading("Stuck").await;
 
-    server.shutdown().await;
+    // 要防的是关服等满一个卡住客户端的 30 秒写超时；5 秒的通用上限在满载机器上的 debug
+    // 构建里不够（进服解析进度树、收回区块时的 debug 复核都要几秒），所以这里给 15 秒。
+    //
+    // What this guards against is shutdown waiting out the stuck client's full 30 s write
+    // timeout; the general 5 s deadline is too tight for a debug build on a loaded machine
+    // (parsing the advancement tree on join and the debug re-checks while reclaiming chunks
+    // take seconds), so this test allows 15 s.
+    server.shutdown_within(Duration::from_secs(15)).await;
 }
 
 #[tokio::test]
