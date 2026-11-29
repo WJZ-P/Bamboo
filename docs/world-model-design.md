@@ -284,10 +284,10 @@ region 是一个可以整个 move 的值，必须是 `Send`（R2）。它里面�
   开关关着时不起线程、不建外发簿、池 / IO 不装唤醒句柄，行为与盘上字节不变；开着时强制
   `assemble_in_pool`。逐字节、性能与已知限制见 `docs/performance-optimizations.md` §36。
   **现状（2026-11-28，集成分支 `cb-d-integrate`）**：上面两个开关合成一个
-  `WorldConfig::director_mode = tick | thread`（缺省 `tick`，`bamboo.toml` 里可设）。`thread` =
+  `WorldConfig::director_mode = tick | thread`（服务端缺省 `thread`，2026-11-29 起；`bamboo.toml` 里可设，`tick` 留作排查）。`thread` =
   Director 线程 + 完工组装进池，没有计算池时当作 `tick`；`assemble_in_pool` 不再单独暴露。
   `tick` 下世界线程的每刻收 / 派顺序没有变。改法 A 的子刻续派原型已删除。合成负载和真实负载
-  （`genload`）下 `thread` 对 `tick` 的数字见 §38。
+  （`genload`）下 `thread` 对 `tick` 的数字见 §38，改缺省前的重测见 §39。
 - **光照**：生成时的光照现在不存在（超平坦模板自带算好的光照）；运行时光照留在
   region 里（5.6）。M4 的 `initialize_light` / `light` 两个阶段作为普通 `Generate`
   阶段进池，只写中心、读半径 1 的邻居视图。
@@ -1065,8 +1065,9 @@ B 给 `World` 注入跨层回调在 `apply` 里跑命令，代价是闭包仍与
   开关统一成 `WorldConfig::director_mode = tick | thread`（缺省 `tick`，与 main 逐字节相同），
   改法 A 的原型删除。借出窗口的可达函数表、占位宿主检查（正式构建也生效，源码扫描测试守着
   每个入口）和「真实一刻里在借出窗口判死 / 关服」的测试都在；`thread` 在真实负载下的第一份
-  数字、收回等待表和已知限制见 `docs/performance-optimizations.md` §38。**仍缺省 `tick`**；
-  D3、D4 没做。
+  数字、收回等待表和已知限制见 `docs/performance-optimizations.md` §38。2026-11-29 合进 cb-crash
+  （自然刷怪不再在岛线程上现算结构索引）后重测，三档真实负载吞吐都高于 `tick` 和 A、35 ms 合成档
+  不超期，**服务端缺省改成 `thread`**（没有计算池时按 `tick`），见 §39；D3、D4 没做。
 
 （2026-11-14 按实现更新：第 16 节第 3 步、`docs/m3-storage.md` 第 14 节、`docs/performance-optimizations.md` 7g / 7i / 第 9 节、`docs/redstone-cache-design.md` §12–14、`docs/worldgen.md`「还没做」、`crates/mc-bamboo-game/src/director_host.rs` 的 `save_loaded_dirty` / `snapshot_loaded`、`crates/mc-bamboo-game/src/region/content_snapshot.rs`；合并提交 `1828b8c`、`1a0dee9`、`082a7c9`、`afaf4bb`、`672cb97`、`fa91b84`、`8baec27`、`df82a78`、`e6f8d6e`、`edce3ab`、`ae76868`）
 

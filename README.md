@@ -149,7 +149,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 下一刻开头经信箱收回、按距离排序交付；没接世界目录（测试、对拍、压测）仍是当刻同步走
 超平坦模板，停放表命中的写盘途中盒子也是同步快路径。NBT 解析 / 序列化默认在世界线程
 由 `InlineCodec` 内联做，`bamboo.toml` 里 `chunk_worker_threads ≥ 1` 时交给常驻计算池
-（`Decode` / 每个 `Generate` 阶段 / `Save`；缺省不开的实验开关 `director_mode = thread` 还会把
+（`Decode` / 每个 `Generate` 阶段 / `Save`；`director_mode = thread`（开计算池时的缺省）还会把
 `Assemble` 的完工组装与生成期刷怪移进池子），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
 一次全量（只写改过的），`ChunkMap.saveChunksEagerly` 每刻最多给 20 个改过的区块
 拍快照交给 IO 线程，单区块 10 秒（200 刻）冷却；卸载的快照另走一条有上限的匀速队列。
@@ -957,11 +957,13 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   里，只作为和 Director 线程的对照：合成负载下空载吞吐 2.3–2.6×，但开刻晚到 p95 12–14 ms，
   35 ms 负载下超期刻比基线还多。S0 的测量脚手架（`--s0 reply|paced`、`--paced-load-us`、
   `--dump-entities`）和真实负载基准（`genload-*` 场景、`run-genload.sh`）都还在。
-- **Director 的推进方式 `director_mode = tick | thread`（缺省 `tick`，2026-11-28 集成）**：
+- **Director 的推进方式 `director_mode = thread | tick`（服务端缺省 `thread`，2026-11-29 起）**：
   `WorldConfig::director_mode` 是 D 方案唯一的开关，`bamboo.toml` 的 `director_mode`、
-  `bamboo-loadtest serve --director-mode` 和 `director_pipeline_bench --director-thread` 都能设。
-  **用户已决定「开计算池时缺省 `thread`」，但 `thread` 在真实负载下没有达到验收目标
-  （岛的一刻被自然刷怪拖到 1–2 秒，见 §38.4），所以缺省暂时仍是 `tick`，修好那一处再改。**`tick` 的行为和字节与没有这个开关时相同，
+  `bamboo-loadtest serve --director-mode`（这个基准参数缺省仍是 `tick`）和
+  `director_pipeline_bench --director-thread` 都能设。用户决定「开计算池时缺省 `thread`」；
+  §38.4 那次「岛的一刻 1–2 秒」随 cb-crash 的修复消失，重测见
+  [§39](docs/performance-optimizations.md#39-缺省改成-thread重测与对照2026-11-29分支-cb-d-integrate)。
+  `tick` 留作排查（怀疑区块加载 / 卸载的问题和 Director 线程有关时改成它对比），行为和字节与没有这个开关时相同，
   不起线程。`thread` 起一条 Director 线程（世界线程用不到宿主的窗口里由它收回执、续派，
   世界线程收回时按序重放外发簿），同时把完工组装派进计算池；没有计算池
   （`chunk_worker_threads = 0`）时当作 `tick`。逐字节对照、合成负载和真实负载（`genload`）
@@ -969,12 +971,15 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   [§38](docs/performance-optimizations.md#38-d-方案集成director_mode--tick--thread2026-11-28分支-cb-d-integrate)。
   **已知限制**：① `thread` 下区块内容与线程数、回执到达时刻无关（导出逐字节相同），但区块
   交付落在哪一刻取决于调度，和 `tick` 不逐刻相同。② 世界线程收回宿主要等 Director 线程放下
-  手里那一小批（最多 8 条回执），机器过载时这段等待会到毫秒级，数字见 §38。③ 混合驱动的
+  手里那一小批（最多 8 条回执），机器过载时这段等待会到毫秒级，数字见 §38、§39。③ 混合驱动的
   `catch_up` 段不借出宿主（第一版）。④ `SPAWN_MOBS` 规则在组装任务**派发**那一刻读取并随
   任务带走，规则切换的瞬间可能比 `tick` 早一次池往返，刷怪概率不变。⑤ D3（`features` 写
   范围互斥）和 D4（派岛前不等 Director 处理完本刻的票）没做，D4 是合并之后的下一步。⑥ 计算池的
   缺省线程数（`chunk_worker_threads = 0`、真实地形的世界）从「核数一半夹在 1..=4」改成
-  「夹在 2..=8」（用户 2026-11-28 决定），内存占用随之上升，区块内容不变。
+  「夹在 2..=8」（用户 2026-11-28 决定），内存占用随之上升，区块内容不变。⑦ 真实负载下
+  `thread` 每秒交付的区块更多，同一段时间里加载着的区块和实体也更多，所以在区块跟不上玩家的
+  场景里每刻的耗时比 `tick` 高（§39 的数字和站立对照）；这是多模拟了玩家附近本该加载的区块，
+  不是 Director 线程本身的开销。
 - **内存构成实测与结构模板压缩**（`op-memprof`，2026-11-21）：新增堆分析器
   `tools/mc-bamboo-memprof` —— 记账全局分配器按调用栈统计还活着的字节，再按归属汇总，
   另读 Windows 进程工作集、私有提交、堆与地址空间、线程栈；`run.sh` 固定种子 20261121、
