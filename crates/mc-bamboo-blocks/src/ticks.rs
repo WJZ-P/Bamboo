@@ -761,6 +761,15 @@ impl BlockTicks {
     ///
     /// `can_tick` 是调用方从 [`crate::Level::chunk_ticks_blocks`] 拿来的判断。
     pub(crate) fn collect_due(&mut self, now: i64, can_tick: &ChunkTickCheck<'_>) {
+        // 时钟往前走了：上一刻的「本刻 tick 过」再也不会等于现在的时刻，全部丢掉。
+        // 记录留到这里才清，是因为玩家的包在拨时钟之前处理，那时还要看上一刻的记录。
+        //
+        // The clock moved on: last tick's "ticked this tick" records can never match again.
+        // They are kept until here because player packets are handled before the clock
+        // advances and still read them.
+        if now != self.now {
+            self.ticked_entities.clear();
+        }
         self.now = now;
         self.blocks.collect_due(now, can_tick);
     }
@@ -1204,6 +1213,28 @@ mod tests {
         ticks.collect_due(now, &all_chunks_tick);
         ticks.collect_due_fluids(&all_chunks_tick);
         std::iter::from_fn(|| ticks.next_fluid_due()).collect()
+    }
+
+    /// 「这一格的方块实体本刻 tick 过」只在当刻有用。飞行器每一刻都在新的位置上留下记录，
+    /// 时钟往前走了以后这些记录必须清掉，不然表会一直长。
+    ///
+    /// "This cell's block entity ticked this tick" only matters within that tick. A flying
+    /// machine leaves a record at a new position every tick; once the clock moves on they must
+    /// go, or the table grows without bound.
+    #[test]
+    fn records_of_block_entity_ticks_do_not_outlive_their_tick() {
+        let mut ticks = BlockTicks::new();
+        for now in 1..=1_000 {
+            drain(&mut ticks, now);
+            let pos = BlockPos::new(now as i32, 64, 0);
+            ticks.note_block_entity_tick(pos);
+            assert!(ticks.entity_ticked_this_tick(pos));
+        }
+        // 最后一刻的记录要留到下一刻开始：玩家的包在时钟往前拨之前处理。
+        // The last tick's record stays until the next tick starts: player packets are handled
+        // before the clock advances.
+        assert!(ticks.entity_ticked_this_tick(BlockPos::new(1_000, 64, 0)));
+        assert_eq!(ticks.ticked_entities.len(), 1);
     }
 
     #[test]

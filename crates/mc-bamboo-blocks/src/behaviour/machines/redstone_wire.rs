@@ -382,6 +382,9 @@ impl Behaviour for RedstoneWire {
         if state.can_survive(world, pos) {
             update_power_strength(state, world, pos);
         } else {
+            // 官方先 `dropResources` 再 `removeBlock`。
+            // Vanilla calls `dropResources` before `removeBlock`.
+            world.drop_resources(state, pos);
             world.remove_block(pos);
         }
     }

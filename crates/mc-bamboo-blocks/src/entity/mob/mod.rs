@@ -97,6 +97,8 @@ pub mod smooth_swim;
 pub mod sniffer;
 pub mod snow_golem;
 pub mod spawn;
+#[cfg(test)]
+mod spawn_sound_tests;
 pub mod spellcaster;
 pub mod spider;
 pub mod squid;
@@ -1002,6 +1004,17 @@ impl MobType {
             )
     }
 
+    /// `getSoundSource()` 是不是 HOSTILE：`Monster` 一支和史莱姆、幻翼、硫磺方块怪是，
+    /// 其余缺省 NEUTRAL。尸壳骆驼（`Camel` 的子类）和僵尸鹦鹉螺（`AbstractNautilus`）
+    /// 虽然算敌对，叫声来源仍是 NEUTRAL。
+    ///
+    /// Whether `getSoundSource()` is HOSTILE: `Monster` subclasses plus slimes, phantoms and
+    /// sulfur cubes; everything else keeps NEUTRAL. Camel husks (a `Camel`) and zombie nautili
+    /// (an `AbstractNautilus`) count as enemies but still sound NEUTRAL.
+    pub const fn sound_is_hostile(self) -> bool {
+        self.is_enemy() && !matches!(self, Self::CamelHusk | Self::ZombieNautilus)
+    }
+
     /// `EntityType.getCategory()` 的消失距离。牛是 `CREATURE`（32），
     /// 僵尸是 `MONSTER`（128 / 32）。
     pub fn despawn_distance(self) -> i32 {
@@ -1512,7 +1525,9 @@ impl MobType {
             | Self::Nautilus
             | Self::ZombieNautilus
             | Self::CopperGolem => None,
-            Self::Creaking => None,
+            // `Creaking.getAmbientSound`：激活时是 null，由 `living::ambient_voice` 拦掉。
+            // `Creaking.getAmbientSound` is null while active; `living::ambient_voice` filters it.
+            Self::Creaking => Some("minecraft:entity.creaking.ambient"),
 
             // `Sniffer.getAmbientSound`：挖掘 / 搜寻时不叫，见 `sniffer::ambient_voice`。
             // `Sniffer.getAmbientSound`: silent while digging or searching; see

@@ -81,9 +81,12 @@ impl Behaviour for Leaves {
         world.set_block_and_update(pos, updated);
     }
 
-    /// 离原木太远、又不是玩家放的叶子消失。官方先掉落物品，这个世界没有掉落物。
+    /// 离原木太远、又不是玩家放的叶子消失。官方先 `dropResources` 再 `removeBlock`。
+    ///
+    /// Leaves too far from a log that no player placed decay: `dropResources`, then `removeBlock`.
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         if !state.get(PERSISTENT) && state.get(DISTANCE) == DECAY_DISTANCE {
+            world.drop_resources(state, pos);
             world.remove_block(pos);
         }
     }

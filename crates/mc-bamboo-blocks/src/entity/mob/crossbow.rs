@@ -220,7 +220,7 @@ fn on_use_tick(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
             volume: 1.0,
             pitch,
             position: me.position,
-            hostile: mob.mob_type.is_enemy(),
+            hostile: mob.mob_type.sound_is_hostile(),
             seed: None,
         });
     }
@@ -550,7 +550,7 @@ fn perform_shooting(
             volume: 1.0,
             pitch,
             position: me.position,
-            hostile: mob.mob_type.is_enemy(),
+            hostile: mob.mob_type.sound_is_hostile(),
             seed: None,
         });
         if hurt_weapon(mob, ctx, hand) {

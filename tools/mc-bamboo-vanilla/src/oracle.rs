@@ -934,6 +934,13 @@ fn sound_variant_prefixes(mob: &str) -> &'static [&'static str] {
         "cat" => &["cat_royal", "baby_cat"],
         "chicken" => &["chicken_picky"],
         "cow" => &["cow_moody"],
+        // 哞菇是 `AbstractCow`，叫声取牛的声音变体。
+        // A mooshroom is an `AbstractCow` and calls with the cow sound variants.
+        "mooshroom" => &["cow", "cow_moody"],
+        // 行商羊驼和洞穴蜘蛛没覆写叫声，用父类羊驼、蜘蛛的音效。
+        // Trader llamas and cave spiders keep their parent llama and spider sounds.
+        "trader_llama" => &["llama"],
+        "cave_spider" => &["spider"],
         "pig" => &["pig_mini", "pig_big"],
         "wolf" => &[
             "wolf_puglin",
@@ -959,8 +966,12 @@ fn sound_variant_prefixes(mob: &str) -> &'static [&'static str] {
 /// seeds entity randoms from the island's seed source. Only the pitch is relaxed: the sound,
 /// position, volume, source and excluded flag still have to match, which keeps the check
 /// that the mob really did call out on spawn.
-fn spawned_sound_matches(official: &SoundPlay, ours: &SoundPlay) -> bool {
-    official.0 == ours.0
+///
+/// 狼的 `pant` / `ambient` 两个名字见 [`same_spawn_sound_name`]。
+///
+/// A wolf's `pant` / `ambient` names: see [`same_spawn_sound_name`].
+fn spawned_sound_matches(official: &SoundPlay, ours: &SoundPlay, entity: &str) -> bool {
+    same_spawn_sound_name(official.0, ours.0, entity)
         && official.1 == ours.1
         && official.2 == ours.2
         && official.3 == ours.3
@@ -1026,14 +1037,57 @@ fn sounds_match(case: &Case, names: &Names, official: &[SoundPlay], ours: &[Soun
     let Some(entity) = spawned_mob_entity(case, names) else {
         return official == ours;
     };
+    spawn_sounds_match(&entity, official, ours)
+}
+
+/// 生成了 `entity` 这只生物的题里，两边的声音列表算不算一样。
+///
+/// Whether the two sound lists match in a case that spawned `entity`.
+///
+/// 刚放出来的蝙蝠是倒挂的，`Bat.getAmbientSound` 用实体随机源决定叫不叫，两边先去掉这一声。
+/// A fresh bat is resting and `Bat.getAmbientSound` decides with the entity random whether to
+/// call, so that call is dropped from both sides first.
+fn spawn_sounds_match(entity: &str, official: &[SoundPlay], ours: &[SoundPlay]) -> bool {
+    let keep = |sound: &&SoundPlay| entity != "minecraft:bat" || !spawned_mob_sound(sound, entity);
+    let official: Vec<&SoundPlay> = official.iter().filter(keep).collect();
+    let ours: Vec<&SoundPlay> = ours.iter().filter(keep).collect();
     official.len() == ours.len()
-        && official.iter().zip(ours).all(|(a, b)| {
-            if spawned_mob_sound(a, &entity) && spawned_mob_sound(b, &entity) {
-                spawned_sound_matches(a, b)
+        && official.iter().zip(&ours).all(|(a, b)| {
+            if spawned_mob_sound(a, entity) && spawned_mob_sound(b, entity) {
+                spawned_sound_matches(a, b, entity)
             } else {
                 a == b
             }
         })
+}
+
+/// 狼的 `getAmbientSound`：没生气时三次里一次是 `pant`（驯服又残血是 `whine`），其余是
+/// `ambient`，取的是实体随机源。同一个声音变体族里这两个名字互相算对。
+///
+/// A wolf's `getAmbientSound`: when not angry, one time in three it pants (or whines when tame
+/// and hurt), otherwise it calls `ambient`, using the entity random. Within one sound-variant
+/// family those two names match each other.
+fn same_spawn_sound_name(official: i32, ours: i32, entity: &str) -> bool {
+    if official == ours {
+        return true;
+    }
+    if entity != "minecraft:wolf" {
+        return false;
+    }
+    let name = |id: i32| {
+        usize::try_from(id)
+            .ok()
+            .and_then(|index| mc_bamboo_data::sounds::SOUND_EVENTS.get(index))
+            .map(|event| event.name)
+    };
+    let (Some(a), Some(b)) = (name(official), name(ours)) else {
+        return false;
+    };
+    let family_and_call = |name: &'static str| {
+        let (family, call) = name.rsplit_once('.')?;
+        matches!(call, "ambient" | "pant").then_some(family)
+    };
+    matches!((family_and_call(a), family_and_call(b)), (Some(x), Some(y)) if x == y)
 }
 
 /// 骨粉在这些方块上能不能用、成不成功都要读树和巨型蘑菇的地物配置。只比类本身，
@@ -1987,6 +2041,79 @@ mod tests {
         assert!(!spawned_mob_sound(&skipped_entity, "minecraft:armadillo"));
     }
 
+    /// 哞菇、行商羊驼、洞穴蜘蛛的叫声借用牛、羊驼、蜘蛛的音效名，音高同样来自不确定的
+    /// 实体随机源。
+    ///
+    /// Mooshrooms, trader llamas and cave spiders use cow, llama and spider sound names; their
+    /// pitch also comes from the unseeded entity random.
+    #[test]
+    fn borrowed_sound_names_count_as_the_spawned_mobs_own_sound() {
+        let sound = |name: &str| play(name, 0.0, 1.0, 1.0, sounds::NEUTRAL, false);
+        for (entity, name) in [
+            ("minecraft:mooshroom", "minecraft:entity.cow.ambient"),
+            ("minecraft:mooshroom", "minecraft:entity.cow_moody.ambient"),
+            ("minecraft:trader_llama", "minecraft:entity.llama.ambient"),
+            ("minecraft:cave_spider", "minecraft:entity.spider.ambient"),
+        ] {
+            assert!(spawned_mob_sound(&sound(name), entity), "{entity} {name}");
+        }
+        assert!(!spawned_mob_sound(
+            &sound("minecraft:entity.cow.ambient"),
+            "minecraft:trader_llama"
+        ));
+    }
+
+    /// 狼的 `getAmbientSound` 用实体随机源三选一：`pant` 或 `ambient`。同一族里这两个名字
+    /// 互相算对；换了族、或者换成别的声音照样不对。
+    ///
+    /// A wolf's `getAmbientSound` picks `pant` or `ambient` with the entity random. Within one
+    /// family the two names match each other; another family or another sound still differs.
+    #[test]
+    fn a_spawned_wolf_may_pant_or_call() {
+        let sound = |name: &str, pitch: f32| play(name, 0.0, 0.4, pitch, sounds::NEUTRAL, false);
+        let call = sound("minecraft:entity.wolf_angry.ambient", 0.8);
+        let pant = sound("minecraft:entity.wolf_angry.pant", 1.0);
+        let other = sound("minecraft:entity.wolf_big.pant", 1.0);
+        let growl = sound("minecraft:entity.wolf_angry.growl", 1.0);
+        let wolf = "minecraft:wolf";
+        assert!(spawn_sounds_match(wolf, &[call], &[pant]));
+        assert!(spawn_sounds_match(wolf, &[pant], &[call]));
+        assert!(!spawn_sounds_match(wolf, &[call], &[other]));
+        assert!(!spawn_sounds_match(wolf, &[call], &[growl]));
+        assert!(!spawn_sounds_match("minecraft:cow", &[call], &[pant]));
+    }
+
+    /// 刚放出来的蝙蝠是倒挂的，`getAmbientSound` 四次里三次是 null，取的是实体随机源：
+    /// 有没有这一声两边都可能不同，别的声音照比。
+    ///
+    /// A fresh bat is resting, so `getAmbientSound` is null three times in four with the entity
+    /// random: either side may or may not have the call. Other sounds are still compared.
+    #[test]
+    fn a_spawned_bat_may_stay_quiet() {
+        let call = play(
+            "minecraft:entity.bat.ambient",
+            0.0,
+            0.1,
+            0.98,
+            sounds::NEUTRAL,
+            false,
+        );
+        let click = play(
+            "minecraft:block.wooden_button.click_on",
+            0.0,
+            0.3,
+            0.6,
+            sounds::BLOCKS,
+            false,
+        );
+        let bat = "minecraft:bat";
+        assert!(spawn_sounds_match(bat, &[call], &[]));
+        assert!(spawn_sounds_match(bat, &[], &[call]));
+        assert!(spawn_sounds_match(bat, &[click, call], &[click]));
+        assert!(!spawn_sounds_match(bat, &[click], &[]));
+        assert!(!spawn_sounds_match("minecraft:cow", &[call], &[]));
+    }
+
     #[test]
     fn sound_variant_families_count_as_the_spawned_mobs_own_sound() {
         let sound = |name: &str| play(name, 0.0, 1.0, 1.0, sounds::NEUTRAL, false);
@@ -2050,9 +2177,17 @@ mod tests {
         let name = "minecraft:entity.cat_royal.stray_ambient";
         let first = play(name, -22.5, 1.0, 0.937, sounds::NEUTRAL, false);
         let other_pitch = play(name, -22.5, 1.0, 1.138, sounds::NEUTRAL, false);
-        assert!(spawned_sound_matches(&first, &other_pitch));
+        assert!(spawned_sound_matches(
+            &first,
+            &other_pitch,
+            "minecraft:armadillo"
+        ));
         let other_position = play(name, -21.5, 1.0, 0.937, sounds::NEUTRAL, false);
-        assert!(!spawned_sound_matches(&first, &other_position));
+        assert!(!spawned_sound_matches(
+            &first,
+            &other_position,
+            "minecraft:armadillo"
+        ));
     }
 
     #[test]
@@ -2075,7 +2210,11 @@ mod tests {
             sounds::NEUTRAL,
             false,
         );
-        assert!(spawned_sound_matches(&first, &other_pitch));
+        assert!(spawned_sound_matches(
+            &first,
+            &other_pitch,
+            "minecraft:armadillo"
+        ));
         for different in [
             play(
                 "minecraft:entity.chicken.ambient",
@@ -2119,7 +2258,7 @@ mod tests {
             ),
         ] {
             assert!(
-                !spawned_sound_matches(&first, &different),
+                !spawned_sound_matches(&first, &different, "minecraft:armadillo"),
                 "音高之外有一项不同就必须算不一致"
             );
         }

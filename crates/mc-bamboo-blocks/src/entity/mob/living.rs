@@ -930,6 +930,9 @@ fn ambient_voice(me: &Entity, mob: &Mob) -> Option<&'static str> {
             super::nautilus::ambient_voice(kind, mob.is_baby(), me.in_water)
         }
         super::MobType::Turtle if me.in_water || !me.on_ground || mob.is_baby() => None,
+        // `Creaking.getAmbientSound`：激活时是 null。
+        // `Creaking.getAmbientSound`: null while active.
+        super::MobType::Creaking if mob.creaking.active => None,
         // `Dolphin.getAmbientSound`：水里 / 水外两种。
         // `Dolphin.getAmbientSound`: water / land variants.
         super::MobType::Dolphin => Some(super::dolphin::ambient_voice(me.in_water)),
@@ -1211,7 +1214,7 @@ pub(crate) fn play_sound(me: &Entity, mob: &mut Mob, sound: &'static str, volume
         volume,
         pitch,
         position: me.position,
-        hostile: mob.mob_type.is_enemy(),
+        hostile: mob.mob_type.sound_is_hostile(),
         seed: None,
     });
 }
@@ -1288,14 +1291,14 @@ pub(crate) fn play_ambient_sound(me: &mut Entity, mob: &mut Mob) {
     ) {
         return;
     }
+    // 和每刻那一声走同一个 `getAmbientSound`（鹦鹉螺分水下 / 岸上、激活的嘎枝不叫）。
+    // The same `getAmbientSound` as the per-tick call (nautili by water / land, an active
+    // creaking stays quiet).
+    let Some(sound) = ambient_voice(me, mob) else {
+        return;
+    };
     let pitch = voice_pitch(me, mob);
-    play_sound(
-        me,
-        mob,
-        ambient_sound(mob, me.in_water),
-        sound_volume(mob),
-        pitch,
-    );
+    play_sound(me, mob, sound, sound_volume(mob), pitch);
 }
 
 /// `getSoundVolume()`：史莱姆按大小算，其余按类型。

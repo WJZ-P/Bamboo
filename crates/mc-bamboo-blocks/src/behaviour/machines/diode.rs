@@ -337,6 +337,9 @@ impl Behaviour for Diode {
             check_tick_on_neighbor(state, world, pos);
             return;
         }
+        // 官方先 `dropResources` 再 `removeBlock`。
+        // Vanilla calls `dropResources` before `removeBlock`.
+        world.drop_resources(state, pos);
         world.remove_block(pos);
         for direction in Direction::ALL {
             world.update_neighbors_at(pos.relative(direction), state.block());

@@ -1183,6 +1183,10 @@ fn settle(
             run_scheduled_ticks(level, ticks, now)
         };
         outcome.effects.extend(settled.effects);
+        // settle 里发射器倒出的生物桶同样 `playAmbientSound`，那一声也在实体行上。
+        // A mob bucket a dispenser pours while settling also calls `playAmbientSound`, and that
+        // sound sits on the entity row too.
+        append_mob_sounds(level, outcome);
     }
 }
 
