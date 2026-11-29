@@ -4787,6 +4787,55 @@ mod tests {
         );
     }
 
+    /// Director 线程的小批收回执（`collect_compute_capped`）把超出这一批的回执留在
+    /// `early_replies` 里，下一批再交。留着的那条在这期间被取消，同样要按「已取消」交给
+    /// Director：这条路径在正式运行里每刻都走（缺省 `director_mode = thread`）。
+    ///
+    /// The Director thread's small-batch collection (`collect_compute_capped`)
+    /// leaves the replies beyond one batch in `early_replies` for the next.
+    /// One of them cancelled meanwhile must also reach the Director as
+    /// cancelled: production takes this path every tick (the default
+    /// `director_mode = thread`).
+    #[test]
+    fn cancelling_a_reply_left_over_by_a_capped_batch_still_counts() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        host.set_compute_threads(1);
+        for id in [5, 6] {
+            host.queue_compute(
+                id,
+                ChunkPos::new(id as i32, 0),
+                1,
+                ChunkWork::Decode {
+                    bytes: vec![1, 2, 3],
+                },
+            );
+        }
+        host.submit_compute();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while host.early_replies.len() < 2 && Instant::now() < deadline {
+            let pool = host.pool.as_mut().expect("计算池起来了");
+            if let Some(reply) = pool.recv_timeout(Duration::from_millis(50)) {
+                host.early_replies.push(reply);
+            }
+        }
+        assert_eq!(host.early_replies.len(), 2, "两条回执都到了");
+        let first = host.collect_compute_capped(1);
+        assert_eq!(first.len(), 1, "这一批只交一条");
+        host.cancel_compute(6);
+        let rest = host.collect_compute_capped(1);
+        assert!(
+            matches!(
+                rest.as_slice(),
+                [Event::TaskDone {
+                    id: 6,
+                    result: TaskResult::Cancelled,
+                    ..
+                }]
+            ),
+            "留到下一批的回执被取消以后要按已取消交给 Director"
+        );
+    }
+
     /// 回执已经从池子里收出来、暂存在 `early_replies` 里还没交给 Director（测试和基准等回执
     /// 的路径）时，Director 取消了这个任务：它仍然要按「已取消」处理。池子这时已经不记得这个
     /// 编号，只问池子的话这次取消就漏了，取消前已经跑完的解析 / 生成被当成正常结果交出去
