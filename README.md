@@ -1859,9 +1859,8 @@ WebView2 的渲染进程不算在内。
 - **战利品表 / 谓词 / 物品修饰器覆盖的已知限制**：
   - 包里的文件在换代时不解析，第一次用到时才解析；解析不了的表在用到的地方按「没有这张表」处理（不掉东西），
     官方是重载时记错误并换成空表。只检查是不是合法 JSON。
-  - `execute if predicate <名字>` 和 `/item modify ... <名字>` 仍然不认数据包里的名字（命令参数在解析期就报
-    `argument.resource_or_id.no_such_element`）；只有战利品表里按名字引用的条件 / 函数会解析到数据包里的
-    谓词 / 修饰器。内联写法不受影响。
+  - `execute if predicate <名字>` 认数据包里的谓词（命令解析期按名字查，`mc_bamboo_command::resources`；加载线程
+    编译函数时按新一代的名字查）。Bamboo 没有 `/item` 命令，所以 `/item modify … <名字>` 还没有。
   - `LevelView::loot_table_tag`（`tags/loot_table`）没接：战利品表注册表不在可覆盖标签的 15 个注册表里。
   - 覆盖层是进程里的一份，换代时整份换掉并清掉按名字缓存的解析结果；调用方手里已经拿着的 `Arc<LootTable>`
     用完为止。数据包盖掉的表不再和官方 `loot-oracle` 对拍（对拍的是内置表）。

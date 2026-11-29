@@ -197,11 +197,15 @@ fn load(repository: &Repository, selected: &[String], permission: u8, id: u64) -
     let resources = ResourceManager::new(packs);
     let tags = tag_overrides::build(&resources);
     let tables = table_overrides::build(&resources);
-    // 官方先装好标签再编译函数：函数里的 `#标签` 参数在编译时就按这一代解析。
-    // The official server loads the tags before it compiles functions: `#tag` arguments
-    // inside a function resolve against this generation at compile time.
+    // 官方先装好标签和可重载注册表再编译函数：函数里的 `#标签` 参数和 `if predicate <名字>`
+    // 在编译时就按这一代解析。
+    // The official server loads the tags and the reloadable registries before it compiles
+    // functions: `#tag` arguments and `if predicate <name>` inside a function resolve
+    // against this generation at compile time.
     let functions = mc_bamboo_data::tag_set::with_pending_tags(tags.as_ref(), || {
-        FunctionLibrary::load(&resources, permission)
+        mc_bamboo_command::resources::with_pending_predicates(predicate_names(&tables), || {
+            FunctionLibrary::load(&resources, permission)
+        })
     });
     DataGeneration {
         id,
@@ -222,8 +226,19 @@ fn apply_tables(
 ) {
     if current != new {
         mc_bamboo_loot::overlay::install(new.clone());
+        mc_bamboo_command::resources::install_predicates(predicate_names(new));
         current.clone_from(new);
     }
+}
+
+/// 一代覆盖层里的谓词名，给命令解析查（见 `mc_bamboo_command::resources`）。
+///
+/// The predicate names of one generation's overlay, for the command parser (see
+/// `mc_bamboo_command::resources`).
+fn predicate_names(
+    overlay: &mc_bamboo_loot::overlay::Overlay,
+) -> Option<mc_bamboo_command::resources::Names> {
+    (!overlay.predicates.is_empty()).then(|| Arc::new(overlay.predicates.keys().cloned().collect()))
 }
 
 /// 让一代数据的标签生效（见 `mc_bamboo_data::tag_set`）。和现在生效的那一份相同时什么

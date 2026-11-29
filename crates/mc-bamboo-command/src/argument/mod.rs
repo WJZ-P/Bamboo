@@ -541,16 +541,25 @@ fn parse_resource_or_tag(reader: &mut StringReader, registry: &str) -> Result<Va
 
 /// 官方 `ResourceOrIdArgument.lootPredicate`：先试标识符，不行再读一个内联 SNBT 值。
 ///
-/// Bamboo 没有数据包谓词注册表，原版数据包里也没有内置谓词，所以引用形式一律报
-/// `argument.resource_or_id.no_such_element`；内联值存成 `Value::Nbt`，执行时再解码。
+/// 原版数据里没有内置谓词，名字只能来自数据包（[`crate::resources`]）：有这个名字时存成
+/// 字符串标签 `Value::Nbt(Tag::String)`，执行时按名字引用解码（和战利品表里按名字引用的
+/// 条件同一条路）；没有时报 `argument.resource_or_id.no_such_element`。内联值存成
+/// `Value::Nbt`，执行时再解码。
 ///
 /// Official `ResourceOrIdArgument.lootPredicate`: an identifier first, otherwise one inline
-/// SNBT value. Bamboo has no data-pack predicate registry and vanilla ships no built-in
-/// predicates, so a reference always fails with `argument.resource_or_id.no_such_element`.
-/// The inline value is kept as `Value::Nbt` and decoded when the command runs.
+/// SNBT value. Vanilla ships no built-in predicates, so names come from data packs only
+/// ([`crate::resources`]): a known name is kept as a string tag `Value::Nbt(Tag::String)`
+/// and decoded as a by-name reference when the command runs (the same path as a condition
+/// referenced by name inside a loot table); an unknown one fails with
+/// `argument.resource_or_id.no_such_element`. An inline value is kept as `Value::Nbt` and
+/// decoded when the command runs.
 fn parse_loot_predicate(reader: &mut StringReader) -> Result<Value, ParseError> {
     let start = reader.cursor();
     if let Ok(id) = Identifier::read_non_empty(reader) {
+        let name = id.to_registry_name();
+        if crate::resources::has_predicate(&name) {
+            return Ok(Value::Nbt(mc_bamboo_nbt::Tag::String(name)));
+        }
         // 错误位置在标识符后面（官方 `createWithContext(reader)`）。
         // The error position is after the identifier (official `createWithContext(reader)`).
         return Err(ParseError::with_args(
