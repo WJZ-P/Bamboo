@@ -389,7 +389,8 @@ import sun.misc.Unsafe;
  *     random-loop:<调用点>   极端的随机数让官方代码取了十万次以上。
  *     random-positional:<调用点>  官方要一个按位置派生的随机源，目前没有出现过。
  *     explosion:<调用点>     走到了 level.explode，比如主世界用重生锚。
- *     worldgen:<调用点>      走到了世界生成，比如骨粉催熟树苗。
+ *     worldgen:<调用点>      走到了 Bamboo 不当场放的世界生成，比如骨粉让菌长成巨型菌。树苗、杜鹃、蘑菇、草方块、苔藓块和
+ *                            菌岩的调用点拿到生成器照常跑，见 FakeChunkSource。
  *     impossible:<调用点>    残缺的多格结构让官方代码读了别的方块没有的属性，真实世界到不了这种状态。
  *     untick:<类名>          flow 题往后跑时要执行 --untick 里的类的计划刻。
  *     exception:<类名>       官方代码抛了别的异常。这是假世界的 bug，正常的运行里不该有，异常的栈写在 stderr。
@@ -440,7 +441,8 @@ import sun.misc.Unsafe;
  *     固定题    随机题之外另有几道固定场景的题：活塞（推出、收回、粘性收回、粘液块分支、推不动、打掉火把）按
  *               settle = 1..4 各出一遍，漏斗和投掷器按 settle = 1、9、40、100 各出一遍，合成器按 settle = 0、1、7
  *               各出一遍（合成成功、吐进容器、吐到空气、剩余物、比较器读数这些路径随机题很难碰到）。
- *               它们排在随机题的号段后面，id 分别从 1000000、2000000、3000000 开始。
+ *               它们排在随机题的号段后面，id 分别从 1000000、2000000、3000000 开始。树苗、杜鹃、蘑菇、草方块、苔藓块
+ *               和菌岩当场放地物的固定题从 9000000 开始，要真的长出来的题按题号跑官方代码挑出，见 treeScenarios。
  *     连锁      Level.setBlock 和 LevelChunk.setBlockState 按官方写的，包括 onPlace、affectNeighborsAfterRemoval、
  *               updateNeighborsAt、updateNeighbourShapes，邻居队列是真正的 CollectingNeighborUpdater，
  *               链长限制是 header 里的 maxChainedUpdates。
@@ -3485,6 +3487,19 @@ public final class BlockOracle {
                         boneMeal(c, TREE_CELL);
                     }), GREW);
                 }
+            }
+            // 旁边一列脚手架：树叶长到它边上，updateShapeAtEdge 对形状外那一侧也跑 updateShape，脚手架借此排下计划刻。
+            // A column of scaffolding beside the sapling: leaves grow next to it, and the updateShape that
+            // updateShapeAtEdge runs on the far side of each face makes the scaffolding schedule a tick.
+            for (Block sapling : List.of(Blocks.OAK_SAPLING, Blocks.BIRCH_SAPLING)) {
+                add.accept(new Scenario(Kind.USE, sapling, Items.BONE_MEAL, c -> {
+                    saplingGround(c, sapling);
+                    c.put(TREE_CELL, grown(sapling));
+                    for (int dy = 0; dy <= 9; dy++) {
+                        c.put(TREE_CELL.offset(3, dy, 0), Blocks.SCAFFOLDING.defaultBlockState());
+                    }
+                    boneMeal(c, TREE_CELL);
+                }), GREW);
             }
             // 长不下：头上两格是石头，树放不下，树苗原样放回去（resetSaplings，标志 260）。
             // No room: stone two blocks up, the tree fails and the saplings go back (resetSaplings, flags 260).
