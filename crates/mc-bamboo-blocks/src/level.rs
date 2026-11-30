@@ -3097,6 +3097,12 @@ pub enum Effect {
     /// `Player.awardStat(Identifier)`: add one to this player's custom stat (a projectile's
     /// owner hitting a target or ringing a bell).
     AwardCustomStat { player: EntityUid, stat: i32 },
+    /// `LivingEntity.extinguishFire` 落到一名玩家身上（水瓶溅到）：着火且活着才灭火、
+    /// 出灭火声。
+    ///
+    /// `LivingEntity.extinguishFire` on a player (splashed with water): only a burning,
+    /// living player is put out, with the extinguish sound.
+    ExtinguishPlayer { target: EntityUid },
     /// `ElderGuardian.customServerAiStep`：只给挂上挖掘疲劳的那名玩家发
     /// `GUARDIAN_ELDER_EFFECT` 游戏事件包。
     ///

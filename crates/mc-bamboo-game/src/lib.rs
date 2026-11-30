@@ -131,6 +131,7 @@ mod player_grid;
 pub mod player_health;
 pub mod player_hurt;
 mod player_move;
+pub mod player_potion;
 pub mod player_respawn;
 mod player_save;
 mod player_shoulder;

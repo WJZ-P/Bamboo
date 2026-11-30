@@ -2132,7 +2132,25 @@ fn snap_of(entity: Entity) -> OfficialEntity {
         EntityKind::Arrow(_) => ("arrow".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::LlamaSpit(_) => ("llama_spit".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::Egg(_) => ("egg".to_owned(), -1, -1, -1, 0, -1, -1, -1),
-        EntityKind::SplashPotion(_) => ("splash_potion".to_owned(), -1, -1, -1, 0, -1, -1, -1),
+        EntityKind::SplashPotion(potion) => (
+            match potion.variant {
+                mc_bamboo_blocks::entity::splash_potion::PotionVariant::Splash => "splash_potion",
+                mc_bamboo_blocks::entity::splash_potion::PotionVariant::Lingering => {
+                    "lingering_potion"
+                }
+            }
+            .to_owned(),
+            -1,
+            -1,
+            -1,
+            0,
+            -1,
+            -1,
+            -1,
+        ),
+        EntityKind::AreaEffectCloud(_) => {
+            ("area_effect_cloud".to_owned(), -1, -1, -1, 0, -1, -1, -1)
+        }
         EntityKind::Mob(_) => ("mob".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::LightningBolt(_) => ("lightning_bolt".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::OminousItemSpawner(_) => {

@@ -110,6 +110,7 @@ fn summon(
         "minecraft:spawner_minecart"
             | "minecraft:command_block_minecart"
             | "minecraft:falling_block"
+            | "minecraft:area_effect_cloud"
     ) {
         return summon_archived(region, id, &entity, position, nbt);
     }
@@ -181,12 +182,12 @@ pub(crate) fn spawn_for_execute(
     Ok(World::new(&mut level, ticks).spawn_entity(entity))
 }
 
-/// 不是生物、按存档读出来的实体：两种功能矿车和下落方块（`TileEntityData`、
-/// `BlockState`、`Time` 这些键照读盘规则）。成功反馈带它的 `getDisplayName()`。
+/// 不是生物、按存档读出来的实体：两种功能矿车、下落方块和区域效果云（`TileEntityData`、
+/// `BlockState`、`Time`、`Radius` 这些键照读盘规则）。成功反馈带它的 `getDisplayName()`。
 ///
-/// Non-mob entities read like a save: the two functional minecarts and the falling block
-/// (`TileEntityData`, `BlockState`, `Time` follow the load rules). The success feedback
-/// carries its `getDisplayName()`.
+/// Non-mob entities read like a save: the two functional minecarts, the falling block and
+/// the area effect cloud (`TileEntityData`, `BlockState`, `Time`, `Radius` and the rest follow
+/// the load rules). The success feedback carries its `getDisplayName()`.
 fn summon_archived(
     region: &mut Region,
     id: PlayerId,

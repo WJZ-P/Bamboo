@@ -111,6 +111,7 @@ fn origin(region: &Region, kind: &EntityKind) -> Option<Target> {
         EntityKind::LlamaSpit(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::Egg(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::SplashPotion(entity) => (entity.owner, entity.owner_uuid),
+        EntityKind::AreaEffectCloud(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::EvokerFangs(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::WindCharge(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::WitherSkull(entity) => (entity.owner, entity.owner_uuid),

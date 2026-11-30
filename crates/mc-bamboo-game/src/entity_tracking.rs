@@ -653,6 +653,13 @@ impl TrackedEntity {
                     10 => EntityData::ItemFrameRotation(0),
                     _ => continue,
                 },
+                None if matches!(snapshot.data, KindData::AreaEffectCloud(_)) => match index {
+                    8 => EntityData::CloudRadius(
+                        mc_bamboo_blocks::entity::area_effect_cloud::DEFAULT_RADIUS,
+                    ),
+                    9 => EntityData::CloudWaiting(false),
+                    _ => continue,
+                },
                 None if matches!(snapshot.data, KindData::FishingHook(_)) => match index {
                     8 => EntityData::FishingHookedEntity(0),
                     9 => EntityData::FishingBiting(false),
@@ -945,6 +952,10 @@ pub enum KindData {
     ItemFrame(mc_bamboo_blocks::entity::hanging::ItemFramePublic),
     Egg(Box<mc_bamboo_blocks::entity::thrown_egg::EggPublic>),
     SplashPotion(Box<mc_bamboo_blocks::entity::splash_potion::SplashPotionPublic>),
+    /// 区域效果云：半径、等待标志和粒子三项元数据。
+    ///
+    /// An area effect cloud: radius, waiting flag and particle metadata.
+    AreaEffectCloud(Box<mc_bamboo_blocks::entity::area_effect_cloud::AreaEffectCloudPublic>),
     /// 唤魔者尖牙：没有自己的元数据。
     ///
     /// Evoker fangs, with no metadata of its own.
@@ -1052,6 +1063,7 @@ impl Snapshot {
             | KindData::LeashKnot
             | KindData::EvokerFangs
             | KindData::Minecart(_)
+            | KindData::AreaEffectCloud(_)
             | KindData::EyeOfEnder(_) => 0,
         }
     }
@@ -1076,6 +1088,7 @@ impl KindData {
             KindPublic::LlamaSpit(spit) => Self::LlamaSpit(*spit),
             KindPublic::Egg(egg) => Self::Egg(egg.clone()),
             KindPublic::SplashPotion(potion) => Self::SplashPotion(potion.clone()),
+            KindPublic::AreaEffectCloud(cloud) => Self::AreaEffectCloud(cloud.clone()),
             KindPublic::LightningBolt(_) => Self::LightningBolt,
             KindPublic::OminousItemSpawner(stack) => Self::OminousItemSpawner(stack.clone()),
             KindPublic::WindCharge(charge) => Self::WindCharge(*charge),
@@ -1131,6 +1144,7 @@ impl KindData {
             | Self::LlamaSpit(_)
             | Self::Egg(_)
             | Self::SplashPotion(_)
+            | Self::AreaEffectCloud(_)
             | Self::LightningBolt
             | Self::LeashKnot
             | Self::EvokerFangs
@@ -1160,6 +1174,7 @@ impl KindData {
             | Self::LlamaSpit(_)
             | Self::Egg(_)
             | Self::SplashPotion(_)
+            | Self::AreaEffectCloud(_)
             | Self::LightningBolt
             | Self::LeashKnot
             | Self::EvokerFangs
@@ -1182,6 +1197,7 @@ impl KindData {
             Self::LlamaSpit(spit) => Some(spit.uuid),
             Self::Egg(egg) => Some(egg.uuid),
             Self::SplashPotion(potion) => Some(potion.uuid),
+            Self::AreaEffectCloud(cloud) => Some(cloud.uuid),
             Self::WindCharge(charge) => Some(charge.uuid),
             Self::WitherSkull(skull) => Some(skull.uuid),
             Self::FireworkRocket(firework) => Some(firework.uuid),
@@ -1251,6 +1267,22 @@ impl KindData {
                 } else {
                     Vec::new()
                 }
+            }
+            // `AreaEffectCloud`：半径不是 3、在等待时才发；粒子每次 `updateParticle` 都是
+            // 新的 `ColorParticleOption`（没有 `equals`），所以总算非默认值。
+            // `AreaEffectCloud`: the radius unless 3 and the waiting flag when set; the
+            // particle is a fresh `ColorParticleOption` (no `equals`) after every
+            // `updateParticle`, so it always counts as non-default.
+            Self::AreaEffectCloud(cloud) => {
+                let mut data = Vec::new();
+                if cloud.radius != mc_bamboo_blocks::entity::area_effect_cloud::DEFAULT_RADIUS {
+                    data.push(EntityData::CloudRadius(cloud.radius));
+                }
+                if cloud.waiting {
+                    data.push(EntityData::CloudWaiting(true));
+                }
+                data.push(EntityData::CloudParticle(cloud_particle_bytes(cloud)));
+                data
             }
             Self::Painting(painting) => {
                 let mut data = Vec::new();
@@ -1452,6 +1484,34 @@ impl KindData {
             }
         }
     }
+}
+
+/// `DATA_PARTICLE` 的 `ParticleTypes.STREAM_CODEC` 字节：自定义粒子编得出来就用它，
+/// 否则是药水颜色的 `entity_effect`。
+///
+/// The `ParticleTypes.STREAM_CODEC` bytes of `DATA_PARTICLE`: the custom particle when it
+/// encodes, else `entity_effect` in the potion colour.
+fn cloud_particle_bytes(
+    cloud: &mc_bamboo_blocks::entity::area_effect_cloud::AreaEffectCloudPublic,
+) -> Vec<u8> {
+    use mc_bamboo_blocks::entity::area_effect_cloud::CloudParticle;
+
+    let color = match &cloud.particle {
+        CloudParticle::Custom(tag) => {
+            if let Some(bytes) = mc_bamboo_command::argument::particle::encode_particle_tag(tag) {
+                return bytes;
+            }
+            cloud.color
+        }
+        CloudParticle::Effect(color) => *color,
+    };
+    let mut out = Vec::new();
+    mc_bamboo_protocol::codec::write_varint(
+        &mut out,
+        mc_bamboo_data::registries::particle_type::ENTITY_EFFECT,
+    );
+    out.extend_from_slice(&color.to_be_bytes());
+    out
 }
 
 fn vehicle_name_data(name: Option<&mc_bamboo_nbt::Tag>, visible: bool) -> Vec<EntityData> {

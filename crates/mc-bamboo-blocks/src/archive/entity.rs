@@ -10,6 +10,7 @@ use mc_bamboo_data::{blocks, registries::entity_type as kinds};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{components::archive::slots, item::ItemStack};
 
+mod area_effect_cloud;
 mod arrow;
 mod egg;
 mod spit;
@@ -45,6 +46,7 @@ pub fn entity_uuid_of(row: &crate::entity::EntityRow) -> [u8; 16] {
         crate::entity::KindPublic::LlamaSpit(spit) => spit.uuid,
         crate::entity::KindPublic::Egg(egg) => egg.uuid,
         crate::entity::KindPublic::SplashPotion(potion) => potion.uuid,
+        crate::entity::KindPublic::AreaEffectCloud(cloud) => cloud.uuid,
         crate::entity::KindPublic::FireworkRocket(firework) => firework.uuid,
         crate::entity::KindPublic::FishingHook(hook) => hook.uuid,
         crate::entity::KindPublic::Painting(painting) => painting.uuid,
@@ -84,7 +86,8 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindPublic::Arrow(arrow) => arrow.variant.entity_type(),
         crate::entity::KindPublic::LlamaSpit(_) => kinds::LLAMA_SPIT,
         crate::entity::KindPublic::Egg(egg) => egg.kind.entity_type(),
-        crate::entity::KindPublic::SplashPotion(_) => kinds::SPLASH_POTION,
+        crate::entity::KindPublic::SplashPotion(potion) => potion.variant.entity_type(),
+        crate::entity::KindPublic::AreaEffectCloud(_) => kinds::AREA_EFFECT_CLOUD,
         // 官方闪电与钓鱼浮漂不写进存档（`EntityType.canSerialize` / `noSave` 为假），这里不导出它们。
         // Vanilla lightning bolts and fishing hooks are not serialized (`noSave()`); skip them.
         crate::entity::KindPublic::LightningBolt(_) | crate::entity::KindPublic::FishingHook(_) => {
@@ -149,6 +152,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindPublic::LlamaSpit(spit) => uuid_tag(&spit.uuid),
         crate::entity::KindPublic::Egg(egg) => uuid_tag(&egg.uuid),
         crate::entity::KindPublic::SplashPotion(potion) => uuid_tag(&potion.uuid),
+        crate::entity::KindPublic::AreaEffectCloud(cloud) => uuid_tag(&cloud.uuid),
         crate::entity::KindPublic::WitherSkull(skull) => uuid_tag(&skull.uuid),
         crate::entity::KindPublic::FireworkRocket(firework) => uuid_tag(&firework.uuid),
         crate::entity::KindPublic::Painting(painting) => uuid_tag(&painting.uuid),
@@ -283,6 +287,12 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 return Err(Error::new("mismatched splash potion entity halves"));
             };
             splash_potion::write(saved, &mut out)?;
+        }
+        crate::entity::KindPublic::AreaEffectCloud(_) => {
+            let crate::entity::KindState::AreaEffectCloud(saved) = &state.kind else {
+                return Err(Error::new("mismatched area effect cloud entity halves"));
+            };
+            area_effect_cloud::write(saved, state.tick_count, &mut out)?;
         }
         crate::entity::KindPublic::EvokerFangs => {
             let crate::entity::KindState::EvokerFangs(saved) = &state.kind else {
@@ -669,8 +679,25 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 rotation[1],
                 crate::entity::thrown_egg::ThrowableKind::EnderPearl,
             ))),
-            "minecraft:splash_potion" => {
-                EntityKind::SplashPotion(Box::new(splash_potion::read(tag, rotation[1])))
+            "minecraft:experience_bottle" => EntityKind::Egg(Box::new(egg::read(
+                tag,
+                rotation[1],
+                crate::entity::thrown_egg::ThrowableKind::ExperienceBottle,
+            ))),
+            "minecraft:splash_potion" => EntityKind::SplashPotion(Box::new(splash_potion::read(
+                tag,
+                rotation[1],
+                crate::entity::splash_potion::PotionVariant::Splash,
+            ))),
+            "minecraft:lingering_potion" => {
+                EntityKind::SplashPotion(Box::new(splash_potion::read(
+                    tag,
+                    rotation[1],
+                    crate::entity::splash_potion::PotionVariant::Lingering,
+                )))
+            }
+            "minecraft:area_effect_cloud" => {
+                EntityKind::AreaEffectCloud(Box::new(area_effect_cloud::read(tag)))
             }
             "minecraft:falling_block" => {
                 let block = match tag::field(tag, "BlockState") {
@@ -909,6 +936,11 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         // `HasTicked` loads into `Entity.firstTick`, as vanilla does.
         EntityKind::Minecart(_) => {
             entity.first_tick = tag::bool_or(tag, "HasTicked", false);
+        }
+        // `AreaEffectCloud.readAdditionalSaveData`：`Age` 读进 `tickCount`。
+        // `AreaEffectCloud.readAdditionalSaveData`: `Age` loads into `tickCount`.
+        EntityKind::AreaEffectCloud(_) => {
+            entity.tick_count = tag::int_or(tag, "Age", 0);
         }
         _ => {}
     }

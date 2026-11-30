@@ -34,6 +34,10 @@ pub enum ThrowableKind {
     ///
     /// `ThrownEnderpearl`: shared flight, teleport the owner on impact.
     EnderPearl,
+    /// `ThrownExperienceBottle`：重力 0.07，命中时撒经验球。
+    ///
+    /// `ThrownExperienceBottle`: gravity 0.07, scatters experience orbs on impact.
+    ExperienceBottle,
 }
 
 impl ThrowableKind {
@@ -43,6 +47,7 @@ impl ThrowableKind {
             Self::Egg => mc_bamboo_data::registries::entity_type::EGG,
             Self::Snowball => mc_bamboo_data::registries::entity_type::SNOWBALL,
             Self::EnderPearl => mc_bamboo_data::registries::entity_type::ENDER_PEARL,
+            Self::ExperienceBottle => mc_bamboo_data::registries::entity_type::EXPERIENCE_BOTTLE,
         }
     }
 
@@ -54,6 +59,17 @@ impl ThrowableKind {
             Self::Egg => mc_bamboo_data::items::EGG,
             Self::Snowball => mc_bamboo_data::items::SNOWBALL,
             Self::EnderPearl => mc_bamboo_data::items::ENDER_PEARL,
+            Self::ExperienceBottle => mc_bamboo_data::items::EXPERIENCE_BOTTLE,
+        }
+    }
+
+    /// `getDefaultGravity()`：`ThrowableItemProjectile` 是 0.03，附魔之瓶覆写成 0.07。
+    ///
+    /// `getDefaultGravity()`: 0.03 for `ThrowableItemProjectile`, 0.07 for experience bottles.
+    pub const fn gravity(self) -> f64 {
+        match self {
+            Self::ExperienceBottle => 0.07,
+            Self::Egg | Self::Snowball | Self::EnderPearl => 0.03,
         }
     }
 }
@@ -291,7 +307,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     // `handleFirstTickBubbleColumn` 没有建模，见 README 已知限制。
     // `handleFirstTickBubbleColumn` is not modelled; see the README limitations.
     if !egg.no_gravity {
-        me.delta = me.delta.add(Vec3::new(0.0, -0.03, 0.0));
+        me.delta = me.delta.add(Vec3::new(0.0, -egg.kind.gravity(), 0.0));
     }
     let inertia = if me.in_water { 0.8_f32 } else { 0.99_f32 };
     me.delta = me.delta.scale(f64::from(inertia));
@@ -487,6 +503,11 @@ pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
         me.removed = true;
         return;
     }
+    if kind == ThrowableKind::ExperienceBottle {
+        experience_bottle_impact(me, world, hit);
+        me.removed = true;
+        return;
+    }
     match hit.target {
         EggTarget::Mob(uid) => {
             world.hurt_mob(uid, damage_source(me, world), 0.0);
@@ -653,6 +674,32 @@ fn spawn_endermite(world: &mut World<'_>, owner: super::ctx::PlayerView) {
     });
     mite.old_position = owner.position;
     world.add_prepared_entity(mite);
+}
+
+/// `ThrownExperienceBottle.onHit`：`super.onHit`（不覆写 `onHitEntity`，方块命中走
+/// `onProjectileHit`，都发 `PROJECTILE_LAND`），再在瓶子所在格发 2002（颜色 -13083194）和
+/// 不静音时的 1053，按瓶子自己的随机源取 `3 + nextInt(5) + nextInt(5)` 点经验，从命中点
+/// 朝方块面法线（打中实体时朝速度反方向）撒经验球。不广播实体事件 3。
+///
+/// `ThrownExperienceBottle.onHit`: `super.onHit` (no `onHitEntity` override; a block hit
+/// runs `onProjectileHit`; both post `PROJECTILE_LAND`), then level events 2002 (colour
+/// -13083194) and, unless silent, 1053 at the bottle's cell, draw `3 + nextInt(5) +
+/// nextInt(5)` experience from the bottle's own random and scatter orbs from the hit point
+/// along the face normal (against the velocity for an entity hit). No entity event 3.
+fn experience_bottle_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
+    land(me, world, hit);
+    let pos = me.block_position();
+    world.level_event(2002, pos, -13_083_194);
+    world.level_event(1053, pos, 0);
+    let amount = 3 + me.random.next_int_bounded(5) + me.random.next_int_bounded(5);
+    let direction = match hit.block {
+        Some(block) => {
+            let (x, y, z) = block.face.normal();
+            Vec3::new(f64::from(x), f64::from(y), f64::from(z))
+        }
+        None => me.delta.scale(-1.0),
+    };
+    super::orb::award_with_direction(world, hit.location, direction, amount);
 }
 
 /// `Snowball.onHitEntity`：`hurt(thrown(this, owner), blaze ? 3 : 0)`。

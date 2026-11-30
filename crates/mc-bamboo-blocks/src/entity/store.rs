@@ -190,6 +190,10 @@ pub enum KindPublic {
     ///
     /// A thrown splash potion.
     SplashPotion(Box<super::splash_potion::SplashPotionPublic>),
+    /// 区域效果云：同步要的半径、等待标志和粒子。
+    ///
+    /// An area effect cloud: the synced radius, waiting flag and particle.
+    AreaEffectCloud(Box<super::area_effect_cloud::AreaEffectCloudPublic>),
     /// 矿车：种类、乘客名单和同步数据。
     ///
     /// A minecart: its kind, passenger list and synced data.
@@ -210,7 +214,8 @@ impl KindPublic {
             Self::Arrow(arrow) => arrow.variant.entity_type(),
             Self::LlamaSpit(_) => mc_bamboo_data::registries::entity_type::LLAMA_SPIT,
             Self::Egg(egg) => egg.kind.entity_type(),
-            Self::SplashPotion(_) => mc_bamboo_data::registries::entity_type::SPLASH_POTION,
+            Self::SplashPotion(potion) => potion.variant.entity_type(),
+            Self::AreaEffectCloud(_) => mc_bamboo_data::registries::entity_type::AREA_EFFECT_CLOUD,
             Self::LightningBolt(_) => mc_bamboo_data::registries::entity_type::LIGHTNING_BOLT,
             Self::EvokerFangs => mc_bamboo_data::registries::entity_type::EVOKER_FANGS,
             Self::OminousItemSpawner(_) => {
@@ -234,6 +239,9 @@ impl KindPublic {
         }
         if let Self::LeashKnot { .. } = self {
             return (0.375, 0.5);
+        }
+        if let Self::AreaEffectCloud(cloud) = self {
+            return (cloud.radius * 2.0, super::area_effect_cloud::HEIGHT);
         }
         let facts = &entity_types::FACTS[self.entity_type() as usize];
         (facts.width, facts.height)
@@ -321,6 +329,10 @@ pub enum KindState {
     LlamaSpit(Box<super::spit::LlamaSpit>),
     Egg(Box<super::thrown_egg::ThrownEgg>),
     SplashPotion(Box<super::splash_potion::SplashPotion>),
+    /// 区域效果云的全部状态。
+    ///
+    /// The full area-effect-cloud state.
+    AreaEffectCloud(Box<super::area_effect_cloud::AreaEffectCloud>),
     /// 矿车的全部状态。
     ///
     /// The full state of a minecart.
@@ -508,6 +520,9 @@ impl EntityRow {
             (KindPublic::SplashPotion(_), KindState::SplashPotion(potion)) => {
                 EntityKind::SplashPotion(potion)
             }
+            (KindPublic::AreaEffectCloud(_), KindState::AreaEffectCloud(cloud)) => {
+                EntityKind::AreaEffectCloud(cloud)
+            }
             (KindPublic::LightningBolt(_), KindState::LightningBolt(bolt)) => {
                 EntityKind::LightningBolt(Box::new(bolt))
             }
@@ -634,6 +649,10 @@ impl Entity {
             EntityKind::SplashPotion(potion) => (
                 KindPublic::SplashPotion(Box::new(potion.public(self.remaining_fire_ticks))),
                 KindState::SplashPotion(potion),
+            ),
+            EntityKind::AreaEffectCloud(cloud) => (
+                KindPublic::AreaEffectCloud(Box::new(cloud.public())),
+                KindState::AreaEffectCloud(cloud),
             ),
             EntityKind::LightningBolt(bolt) => (
                 KindPublic::LightningBolt((*bolt).clone()),
@@ -1414,6 +1433,9 @@ impl EntityStore {
         }
         if let EntityKind::SplashPotion(potion) = &mut entity.kind {
             potion.uuid = super::mob::insecure_uuid(&mut entity.random);
+        }
+        if let EntityKind::AreaEffectCloud(cloud) = &mut entity.kind {
+            cloud.uuid = super::mob::insecure_uuid(&mut entity.random);
         }
         if let EntityKind::FireworkRocket(firework) = &mut entity.kind {
             firework.uuid = super::mob::insecure_uuid(&mut entity.random);

@@ -3623,6 +3623,15 @@ pub(super) fn living_hurt_server(
             super::enderman::dodge_projectile(me, mob, ctx);
             return false;
         }
+        // `Enderman.hurtServer`：直接实体是投掷药水时走 `hurtWithCleanWater`（只有水瓶真打），
+        // 然后照样连试 64 次传送。
+        // `Enderman.hurtServer`: a thrown potion as the direct entity goes through
+        // `hurtWithCleanWater` (only water hurts), then up to 64 teleport attempts.
+        if let Some(water) = source.thrown_potion {
+            let hurt = water && hurt_living(me, mob, ctx, source, amount);
+            super::enderman::dodge_projectile(me, mob, ctx);
+            return hurt;
+        }
         let result = hurt_living(me, mob, ctx, source, amount);
         super::enderman::after_hurt(me, mob, ctx, source);
         return result;

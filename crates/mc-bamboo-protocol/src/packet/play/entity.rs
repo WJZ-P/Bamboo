@@ -49,6 +49,10 @@ const SERIALIZER_DIRECTION: i32 = 12;
 const SERIALIZER_OPTIONAL_LIVING_ENTITY_REFERENCE: i32 = 13;
 const SERIALIZER_BLOCK_STATE: i32 = 14;
 const SERIALIZER_OPTIONAL_BLOCK_STATE: i32 = 15;
+/// `EntityDataSerializers.PARTICLE`：注册顺序里的第 17 个。
+///
+/// `EntityDataSerializers.PARTICLE`, the seventeenth `registerSerializer` call.
+const SERIALIZER_PARTICLE: i32 = 16;
 /// `EntityDataSerializers.PARTICLES`：注册顺序里的第 18 个。
 const SERIALIZER_PARTICLES: i32 = 17;
 /// `EntityDataSerializers.OPTIONAL_UNSIGNED_INT`，注册顺序第 20 个（ID 19）。
@@ -214,6 +218,20 @@ pub enum EntityData {
     ///
     /// index 9, BOOLEAN. `FishingHook.DATA_BITING`: a fish is biting the bobber.
     FishingBiting(bool),
+    /// index 8，FLOAT。`AreaEffectCloud.DATA_RADIUS`。
+    ///
+    /// index 8, FLOAT. `AreaEffectCloud.DATA_RADIUS`.
+    CloudRadius(f32),
+    /// index 9，BOOLEAN。`AreaEffectCloud.DATA_WAITING`。
+    ///
+    /// index 9, BOOLEAN. `AreaEffectCloud.DATA_WAITING`.
+    CloudWaiting(bool),
+    /// index 10，PARTICLE。`AreaEffectCloud.DATA_PARTICLE`：`ParticleTypes.STREAM_CODEC`
+    /// 编好的字节（VarInt 类型 ID 加选项）。
+    ///
+    /// index 10, PARTICLE. `AreaEffectCloud.DATA_PARTICLE`: bytes already encoded by
+    /// `ParticleTypes.STREAM_CODEC` (a VarInt type id plus options).
+    CloudParticle(Vec<u8>),
     /// index 8，BOOLEAN。`WitherSkull.DATA_DANGEROUS`（蓝色危险头）。
     ///
     /// index 8, BOOLEAN. `WitherSkull.DATA_DANGEROUS` (blue dangerous skull).
@@ -678,6 +696,7 @@ impl EntityData {
             | Self::LivingFlags(_)
             | Self::ExperienceValue(_)
             | Self::WitherSkullDangerous(_)
+            | Self::CloudRadius(_)
             | Self::HangingDirection(_)
             | Self::FishingHookedEntity(_) => 8,
             Self::ArrowFlags(_) => mc_bamboo_data::entity_types::ARROW_FLAGS,
@@ -696,8 +715,10 @@ impl EntityData {
             | Self::FireworksAttached(_)
             | Self::ItemFrameItem(_)
             | Self::PaintingVariant(_)
+            | Self::CloudWaiting(_)
             | Self::FishingBiting(_) => 9,
             Self::EffectParticles(_)
+            | Self::CloudParticle(_)
             | Self::FireworksShotAtAngle(_)
             | Self::ItemFrameRotation(_) => 10,
             Self::EffectAmbience(_) => 11,
@@ -1024,9 +1045,17 @@ impl EntityData {
                 write_data_header(out, 10, SERIALIZER_BOOLEAN);
                 write_bool(out, *value);
             }
-            Self::WitherSkullDangerous(value) => {
+            Self::WitherSkullDangerous(value) | Self::CloudWaiting(value) => {
                 write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
                 write_bool(out, *value);
+            }
+            Self::CloudRadius(value) => {
+                write_data_header(out, self.index(), SERIALIZER_FLOAT);
+                write_f32(out, *value);
+            }
+            Self::CloudParticle(bytes) => {
+                write_data_header(out, self.index(), SERIALIZER_PARTICLE);
+                out.extend_from_slice(bytes);
             }
             Self::SleepingPos(pos) => {
                 write_data_header(out, 14, SERIALIZER_OPTIONAL_BLOCK_POS);

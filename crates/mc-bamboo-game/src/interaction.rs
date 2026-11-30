@@ -1083,6 +1083,12 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     player.health.health = (player.health.health + amount).min(max);
                 }
             }
+            Effect::ExtinguishPlayer { target } => {
+                crate::player_environment::extinguish_fire(
+                    region,
+                    crate::inbound::PlayerId(target),
+                );
+            }
             Effect::AwardCustomStat { player, stat } => {
                 crate::item_use_stats::award_custom(
                     region,
@@ -1941,6 +1947,14 @@ pub(crate) fn on_use_item_with_maps(
     // `EggItem.use`：扔出鸡蛋，返回 `SUCCESS`。
     // `EggItem.use`: throw the egg and return `SUCCESS`.
     if crate::player_egg::throw(region, id, hand) {
+        swing(region, id, hand, InteractionResult::Success);
+        return;
+    }
+    // `ThrowablePotionItem.use` / `ExperienceBottleItem.use`：扔出喷溅 / 滞留药水或附魔之瓶，
+    // 返回 `SUCCESS`。
+    // `ThrowablePotionItem.use` / `ExperienceBottleItem.use`: throw a splash / lingering potion
+    // or a bottle o' enchanting and return `SUCCESS`.
+    if crate::player_potion::throw(region, id, hand) {
         swing(region, id, hand, InteractionResult::Success);
         return;
     }

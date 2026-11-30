@@ -114,7 +114,7 @@ pub(crate) fn throw(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
 /// `itemStack.consume(1, player)`：有无限材料（创造模式）时不扣。
 ///
 /// `itemStack.consume(1, player)`: nothing is taken with infinite materials.
-fn consume_one(region: &mut Region, id: PlayerId, hand: Hand) {
+pub(crate) fn consume_one(region: &mut Region, id: PlayerId, hand: Hand) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };

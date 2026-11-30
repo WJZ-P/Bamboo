@@ -9,6 +9,7 @@
 //! They tick after scheduled ticks and random ticks. Vanilla ticks entities before
 //! block entities; those already ran inside the scheduled-tick step.
 
+pub mod area_effect_cloud;
 pub mod arrow;
 pub mod boat;
 pub mod ctx;
@@ -281,6 +282,10 @@ pub enum EntityKind {
     ///
     /// A thrown splash potion.
     SplashPotion(Box<splash_potion::SplashPotion>),
+    /// 区域效果云，`AreaEffectCloud`。
+    ///
+    /// An area effect cloud, vanilla `AreaEffectCloud`.
+    AreaEffectCloud(Box<area_effect_cloud::AreaEffectCloud>),
     /// 闪电，`LightningBolt`。
     ///
     /// A lightning bolt, vanilla `LightningBolt`.
@@ -342,7 +347,8 @@ impl EntityKind {
             Self::Arrow(arrow) => arrow.variant.entity_type(),
             Self::LlamaSpit(_) => mc_bamboo_data::registries::entity_type::LLAMA_SPIT,
             Self::Egg(egg) => egg.kind.entity_type(),
-            Self::SplashPotion(_) => mc_bamboo_data::registries::entity_type::SPLASH_POTION,
+            Self::SplashPotion(potion) => potion.variant.entity_type(),
+            Self::AreaEffectCloud(_) => mc_bamboo_data::registries::entity_type::AREA_EFFECT_CLOUD,
             Self::LightningBolt(_) => mc_bamboo_data::registries::entity_type::LIGHTNING_BOLT,
             Self::EvokerFangs(_) => mc_bamboo_data::registries::entity_type::EVOKER_FANGS,
             Self::OminousItemSpawner(_) => {
@@ -366,6 +372,9 @@ impl EntityKind {
         }
         if let Self::LeashKnot(_) = self {
             return (0.375, 0.5);
+        }
+        if let Self::AreaEffectCloud(cloud) = self {
+            return cloud.dimensions();
         }
         let facts = &entity_types::FACTS[self.entity_type() as usize];
         (facts.width, facts.height)
@@ -625,6 +634,7 @@ impl Entity {
             EntityKind::LlamaSpit(_) => spit::tick(self, ctx),
             EntityKind::Egg(_) => thrown_egg::tick(self, ctx),
             EntityKind::SplashPotion(_) => splash_potion::tick(self, ctx),
+            EntityKind::AreaEffectCloud(_) => area_effect_cloud::tick(self, ctx),
             EntityKind::LightningBolt(_) => lightning::tick(self, ctx),
             EntityKind::EvokerFangs(_) => evoker_fangs::tick(self, ctx),
             EntityKind::OminousItemSpawner(_) => {

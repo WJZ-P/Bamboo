@@ -793,6 +793,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::KillScore { .. } => 45,
         Effect::FallingBlockData { .. } => 46,
         Effect::AwardCustomStat { .. } => 47,
+        Effect::ExtinguishPlayer { .. } => 48,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -942,6 +943,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             player.hash(&mut hasher);
             stat.hash(&mut hasher);
         }
+        Effect::ExtinguishPlayer { target } => target.hash(&mut hasher),
         Effect::GuardianElderEffect { target, silent } => {
             target.hash(&mut hasher);
             silent.hash(&mut hasher);

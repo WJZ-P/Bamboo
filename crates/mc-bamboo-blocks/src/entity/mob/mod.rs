@@ -2054,6 +2054,18 @@ impl MobType {
         matches!(self, Self::Warden)
     }
 
+    /// `LivingEntity.isSensitiveToWater()`：末影人、烈焰人、炽足兽和雪傀儡覆写成真。
+    ///
+    /// `LivingEntity.isSensitiveToWater()`: true for endermen, blazes, striders and snow
+    /// golems.
+    pub fn is_sensitive_to_water(self) -> bool {
+        use mc_bamboo_data::registries::entity_type as ids;
+        matches!(
+            self.entity_type(),
+            ids::ENDERMAN | ids::BLAZE | ids::STRIDER | ids::SNOW_GOLEM
+        )
+    }
+
     /// `LivingEntity.getMaxAirSupply()`：海豚 4800、美西螈 6000，其余 300。
     ///
     /// `LivingEntity.getMaxAirSupply()`: 4800 for dolphins, 6000 for axolotls, 300 otherwise.
@@ -2786,6 +2798,13 @@ pub struct DamageSource {
     /// falling block is the exception, being both direct and causing entity
     /// (`DamageSources.source(type, entity)`), and must not become `lastHurtByMob`.
     pub causing_living: bool,
+    /// 直接实体是 `AbstractThrownPotion` 时，药水在不在 `hurts_water_sensitive_entities`
+    /// 标签里；不是投掷药水时为 `None`。末影人按它走 `hurtWithCleanWater`。
+    ///
+    /// When the direct entity is an `AbstractThrownPotion`, whether its potion is in
+    /// `hurts_water_sensitive_entities`; `None` otherwise. Endermen route it through
+    /// `hurtWithCleanWater`.
+    pub thrown_potion: Option<bool>,
 }
 
 impl DamageSource {
@@ -2814,6 +2833,7 @@ impl DamageSource {
             villager_conversion_roll: None,
             attacker_is_zombie: false,
             causing_living: true,
+            thrown_potion: None,
         }
     }
 
@@ -2952,6 +2972,7 @@ impl DamageSource {
             villager_conversion_roll: None,
             attacker_is_zombie: false,
             causing_living: true,
+            thrown_potion: None,
         }
     }
 

@@ -7,7 +7,7 @@
 //! the potion's effects are handed to nearby mobs and players with distance falloff, then
 //! level event 2002 or 2007 plays and the potion disappears.
 
-use mc_bamboo_core::{Aabb, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, Vec3};
 use mc_bamboo_data::registries::mob_effect;
 use mc_bamboo_protocol::item::ItemStack;
 
@@ -28,12 +28,61 @@ pub const SPLASH_RANGE: f64 = 4.0;
 /// `AbstractThrownPotion.getDefaultGravity()`.
 const GRAVITY: f64 = 0.05;
 
-/// 喷溅药水自己的字段，和 `ThrownEgg` 一样，只多了药水物品本身。
+/// `AbstractThrownPotion` 的两个子类。
 ///
-/// The splash potion fields; like `ThrownEgg` plus the potion item.
+/// The two `AbstractThrownPotion` subclasses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PotionVariant {
+    /// `ThrownSplashPotion`。
+    #[default]
+    Splash,
+    /// `ThrownLingeringPotion`：落地留一朵区域效果云。
+    ///
+    /// `ThrownLingeringPotion`: leaves an area effect cloud.
+    Lingering,
+}
+
+impl PotionVariant {
+    /// 扔的是哪种瓶子：滞留药水生成 `ThrownLingeringPotion`，其余是喷溅。
+    ///
+    /// Which bottle was thrown: a lingering potion makes `ThrownLingeringPotion`.
+    pub const fn of_item(item: i32) -> Self {
+        if item == mc_bamboo_data::items::LINGERING_POTION {
+            Self::Lingering
+        } else {
+            Self::Splash
+        }
+    }
+
+    /// 官方实体类型 ID。
+    ///
+    /// The vanilla entity type id.
+    pub const fn entity_type(self) -> i32 {
+        match self {
+            Self::Splash => mc_bamboo_data::registries::entity_type::SPLASH_POTION,
+            Self::Lingering => mc_bamboo_data::registries::entity_type::LINGERING_POTION,
+        }
+    }
+
+    /// `getDefaultItem()`。
+    pub const fn default_item(self) -> i32 {
+        match self {
+            Self::Splash => mc_bamboo_data::items::SPLASH_POTION,
+            Self::Lingering => mc_bamboo_data::items::LINGERING_POTION,
+        }
+    }
+}
+
+/// 喷溅 / 滞留药水自己的字段，和 `ThrownEgg` 一样，只多了药水物品本身。
+///
+/// The thrown potion fields; like `ThrownEgg` plus the potion item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SplashPotion {
     pub uuid: [u8; 16],
+    /// 喷溅还是滞留。
+    ///
+    /// Splash or lingering.
+    pub variant: PotionVariant,
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
     pub item: ItemStack,
@@ -46,10 +95,13 @@ pub struct SplashPotion {
 }
 
 impl SplashPotion {
-    /// `ThrowableItemProjectile.setItem(stack)`。
+    /// `ThrowableItemProjectile.setItem(stack)`；种类按瓶子定。
+    ///
+    /// `ThrowableItemProjectile.setItem(stack)`; the variant follows the bottle.
     pub fn new(stack: &ItemStack) -> Self {
         Self {
             uuid: [0; 16],
+            variant: PotionVariant::of_item(stack.item),
             owner: None,
             owner_uuid: None,
             item: crate::container::copy_with_count(stack, 1),
@@ -65,6 +117,7 @@ impl SplashPotion {
     pub(crate) fn public(&self, remaining_fire_ticks: i32) -> SplashPotionPublic {
         SplashPotionPublic {
             uuid: self.uuid,
+            variant: self.variant,
             owner: self.owner,
             x_rot: self.x_rot,
             item: self.item.clone(),
@@ -82,6 +135,7 @@ impl SplashPotion {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SplashPotionPublic {
     pub uuid: [u8; 16],
+    pub variant: PotionVariant,
     pub owner: Option<EntityUid>,
     pub x_rot: f32,
     pub item: ItemStack,
@@ -224,7 +278,10 @@ enum SplashTarget {
     Block,
     Mob(EntityUid),
     Player(EntityUid),
-    Other,
+    /// TNT 和下落方块。
+    ///
+    /// Primed TNT and falling blocks.
+    Other(EntityUid),
 }
 
 /// `ProjectileUtil.getHitResultOnMoveVector`。
@@ -278,7 +335,7 @@ fn find_hit(
                 consider(other.uid, bb, SplashTarget::Mob(other.uid));
             }
             KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. } => {
-                consider(other.uid, bb, SplashTarget::Other);
+                consider(other.uid, bb, SplashTarget::Other(other.uid));
             }
             _ => {}
         }
@@ -342,13 +399,18 @@ fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
     }
 }
 
-/// `AbstractThrownPotion.onHit`：先按药水组件把效果分给周围，再按有没有瞬间效果选
+/// `AbstractThrownPotion.onHit`：`super.onHit`（方块命中走 `onProjectileHit`，水瓶再浇灭
+/// 命中格周围的火），`affectEntitiesAround`（水瓶伤水敏感生物、灭火、给美西螈补水），
+/// 有效果时 `onHitAsPotion`（喷溅按距离分效果，滞留留一朵云），再按有没有瞬间效果选
 /// 2007 / 2002 和 1054 / 1053 号世界事件，最后消失。官方 `AbstractThrownPotion` 不覆写
 /// `onHitEntity`，命中实体时不打额外的 0 点投掷伤害。
 ///
-/// `AbstractThrownPotion.onHit`: hand the potion effects to the surroundings, emit level
-/// events 2007/1054 or 2002/1053 depending on instant effects, then discard. Vanilla
-/// `AbstractThrownPotion` does not override `onHitEntity`, so there is no extra 0-damage hit.
+/// `AbstractThrownPotion.onHit`: `super.onHit` (a block hit runs `onProjectileHit` and water
+/// douses fire around the struck cell), `affectEntitiesAround` (water hurts water-sensitive
+/// mobs, puts out fire and rehydrates axolotls), `onHitAsPotion` when there are effects
+/// (splash hands them out by distance, lingering leaves a cloud), level events 2007/1054 or
+/// 2002/1053 depending on instant effects, then discard. Vanilla `AbstractThrownPotion` does
+/// not override `onHitEntity`, so there is no extra 0-damage hit.
 pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: SplashHit) {
     // `hitTargetOrDeflectSelf`：目标是会弹回投射物的生物（旋风人）时先弹回，不造成
     // 伤害、继续飞行；`SplashPotionImpact` 命令在这刻 tick 末尾处理，随机源状态一致。
@@ -361,39 +423,52 @@ pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: SplashHit) {
         return;
     };
     let owner = potion.owner;
-    // `super.onHit`：`AbstractThrownPotion` 不覆写 `onHitEntity`；方块命中先走
-    // `BlockState.onProjectileHit`。两条分支最后都发 `PROJECTILE_LAND`。
-    // `super.onHit`: `AbstractThrownPotion` does not override `onHitEntity`; a block hit runs
-    // `BlockState.onProjectileHit` first. Both branches end with `PROJECTILE_LAND`.
+    let variant = potion.variant;
+    let stack = potion.item.clone();
+    let base = base_potion(&stack);
+    // `super.onHit`：方块命中先 `Projectile.onHitBlock`（→ `onProjectileHit`），再是
+    // `AbstractThrownPotion.onHitBlock` 的浇火；两条分支最后都发 `PROJECTILE_LAND`。
+    // `super.onHit`: a block hit runs `Projectile.onHitBlock` (→ `onProjectileHit`), then the
+    // dousing of `AbstractThrownPotion.onHitBlock`; both branches end with `PROJECTILE_LAND`.
     match hit.block {
         Some(block) => {
             super::throwable_hit::hit_block(me, world, block, owner);
+            if potion_in_tag(base, "minecraft:douses_fire") {
+                let relative = block.pos.relative(block.face);
+                douse_fire(me, world, relative, owner);
+                douse_fire(me, world, relative.relative(block.face.opposite()), owner);
+                for direction in mc_bamboo_core::Direction::HORIZONTAL {
+                    douse_fire(me, world, relative.relative(direction), owner);
+                }
+            }
             super::throwable_hit::land_on_block(me, world, block, owner);
         }
         None => super::throwable_hit::land_on_entity(me, world, hit.location, owner),
     }
-    let EntityKind::SplashPotion(potion) = &me.kind else {
-        return;
-    };
-    let stack = potion.item.clone();
+    affect_entities_around(me, world, base);
     let (effects, duration_scale) = super::arrow::potion_raw_effects_and_scale(&stack);
     let instant = super::arrow::potion_has_instant(&stack);
     let color = super::arrow::potion_contents_color(&stack);
     let silent = false;
-    let box_now = me.bounding_box();
-    let dx = hit.location.x - me.position.x;
-    let dy = hit.location.y - me.position.y;
-    let dz = hit.location.z - me.position.z;
-    let moved = Aabb::new(
-        box_now.min_x + dx,
-        box_now.min_y + dy,
-        box_now.min_z + dz,
-        box_now.max_x + dx,
-        box_now.max_y + dy,
-        box_now.max_z + dz,
-    );
     if !effects.is_empty() {
-        apply_splash(me, world, moved, &effects, duration_scale);
+        match variant {
+            PotionVariant::Splash => {
+                let box_now = me.bounding_box();
+                let dx = hit.location.x - me.position.x;
+                let dy = hit.location.y - me.position.y;
+                let dz = hit.location.z - me.position.z;
+                let moved = Aabb::new(
+                    box_now.min_x + dx,
+                    box_now.min_y + dy,
+                    box_now.min_z + dz,
+                    box_now.max_x + dx,
+                    box_now.max_y + dy,
+                    box_now.max_z + dz,
+                );
+                apply_splash(me, world, moved, &effects, duration_scale);
+            }
+            PotionVariant::Lingering => spawn_lingering_cloud(me, world, hit, &stack, owner),
+        }
     }
     let pos = me.block_position();
     world.push_effect(Effect::LevelEvent {
@@ -411,6 +486,224 @@ pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: SplashHit) {
         });
     }
     me.removed = true;
+}
+
+/// 物品 `potion_contents` 里的基础药水（含物品默认值）。
+///
+/// The base potion in the item's `potion_contents`, item defaults included.
+fn base_potion(stack: &ItemStack) -> Option<i32> {
+    use mc_bamboo_protocol::components::{ComponentValue, defaults};
+
+    let patch = stack.patch();
+    match defaults::resolve(
+        stack.item,
+        &patch,
+        mc_bamboo_data::registries::data_component_type::POTION_CONTENTS,
+    ) {
+        Some(ComponentValue::PotionContents { potion, .. }) => *potion,
+        _ => None,
+    }
+}
+
+/// `PotionContents.is(tag)`：有基础药水且它在这个药水标签里。
+///
+/// `PotionContents.is(tag)`: a base potion that is in this potion tag.
+fn potion_in_tag(potion: Option<i32>, tag: &str) -> bool {
+    potion.is_some_and(|id| {
+        mc_bamboo_data::tag_set::active_tags().in_tag("minecraft:potion", tag, id)
+    })
+}
+
+/// `AbstractThrownPotion.douseFire`：火方块直接破坏（不掉落，药水是破坏者）；点着的蜡烛 /
+/// 蜡烛蛋糕 `extinguish(null, ...)`；点着的营火发 1009、以主人为源 `CampfireBlock.douse`
+/// （`BLOCK_CHANGE`），再熄掉。
+///
+/// `AbstractThrownPotion.douseFire`: a fire block is destroyed without drops (the potion
+/// breaks it); a lit candle or candle cake goes through `extinguish(null, ...)`; a lit
+/// campfire gets level event 1009, `CampfireBlock.douse` with the owner as source
+/// (`BLOCK_CHANGE`), then is put out.
+fn douse_fire(me: &Entity, world: &mut World<'_>, pos: BlockPos, owner: Option<EntityUid>) {
+    use crate::state::LIT;
+    use mc_bamboo_data::tags::block_tags;
+
+    let state = world.block_state(pos);
+    if state.is_tagged(block_tags::FIRE) {
+        world.destroy_block_by(pos, false, 512, Some(me.id));
+    } else if crate::behaviour::misc::candle::is_lit(state) {
+        crate::behaviour::misc::candle::extinguish(state, world, pos, None);
+    } else if state.has(LIT) && state.is_tagged(block_tags::CAMPFIRES) && state.get(LIT) {
+        world.level_event(1009, pos, 0);
+        let is_player =
+            owner.is_some_and(|uid| world.player_views().iter().any(|player| player.uid == uid));
+        world.game_event(
+            crate::game_event::GameEvent::BlockChange,
+            crate::world::block_center_public(pos),
+            crate::game_event::dispatch::EventContext {
+                source_entity: owner,
+                source_player: owner.filter(|_| is_player),
+                ..Default::default()
+            },
+        );
+        world.set_block_and_update(pos, state.with(LIT, false));
+    }
+}
+
+/// `AbstractThrownPotion.affectEntitiesAround`：水瓶对碰撞盒外扩 (4, 2, 4) 里水敏感或着火的
+/// 活体，在距离平方小于 16 时打 1 点 `indirectMagic`（水敏感的）、灭火（着火且活着的）；
+/// 再给盒子里的美西螈补水。
+///
+/// `AbstractThrownPotion.affectEntitiesAround`: water hits water-sensitive or burning living
+/// entities in the box inflated by (4, 2, 4) within squared distance 16 with one point of
+/// `indirectMagic` (sensitive ones) and puts out the burning living ones; then axolotls in
+/// the box are rehydrated.
+fn affect_entities_around(me: &Entity, world: &mut World<'_>, potion: Option<i32>) {
+    let hurts = potion_in_tag(potion, "minecraft:hurts_water_sensitive_entities");
+    let extinguishes = potion_in_tag(potion, "minecraft:extinguishes_entities");
+    let area = me.bounding_box().inflate(4.0, 2.0, 4.0);
+    if hurts || extinguishes {
+        // `getEntitiesOfClass(LivingEntity, area, WATER_SENSITIVE_OR_ON_FIRE)`：先收齐名单。
+        // `getEntitiesOfClass(LivingEntity, area, WATER_SENSITIVE_OR_ON_FIRE)`: list first.
+        let mut mobs = Vec::new();
+        world
+            .level()
+            .for_each_entity_in_section_order(area, &mut |other| {
+                if let KindPublic::Mob(mob) = &other.kind
+                    && !other.removed
+                {
+                    mobs.push((other.uid, other.position, mob.mob_type));
+                }
+            });
+        let mut list = Vec::new();
+        for (uid, position, mob_type) in mobs {
+            let on_fire = world
+                .entity(uid)
+                .is_some_and(|entity| entity.remaining_fire_ticks > 0 && !mob_type.fire_immune());
+            if mob_type.is_sensitive_to_water() || on_fire {
+                list.push((uid, position, mob_type));
+            }
+        }
+        let mut players = Vec::new();
+        world.level().for_each_player(&mut |player| {
+            if super::arrow::player_box(player).intersects(area) {
+                players.push((player.uid, player.position));
+            }
+        });
+        let source = indirect_magic_source(me, world);
+        for (uid, position, mob_type) in list {
+            if me.position.distance_to_sqr(position) >= SPLASH_RANGE * SPLASH_RANGE {
+                continue;
+            }
+            if hurts && mob_type.is_sensitive_to_water() {
+                world.hurt_mob(uid, source, 1.0);
+            }
+            if extinguishes {
+                extinguish_mob(world, uid);
+            }
+        }
+        // 玩家不水敏感；着火、活着才由游戏层灭火。
+        // Players are not water-sensitive; the game layer puts out a burning, living one.
+        if extinguishes {
+            for (uid, position) in players {
+                if me.position.distance_to_sqr(position) < SPLASH_RANGE * SPLASH_RANGE {
+                    world.push_effect(Effect::ExtinguishPlayer { target: uid });
+                }
+            }
+        }
+    }
+    if potion_in_tag(potion, "minecraft:rehydrates_axolotls") {
+        let mut axolotls = Vec::new();
+        world
+            .level()
+            .for_each_entity_in_section_order(area, &mut |other| {
+                if let KindPublic::Mob(mob) = &other.kind
+                    && mob.mob_type == super::mob::MobType::Axolotl
+                    && !other.removed
+                {
+                    axolotls.push(other.uid);
+                }
+            });
+        for uid in axolotls {
+            world.with_entity_mut(uid, &mut |entity| {
+                if let Some(mob) = entity.kind.mob_mut() {
+                    // `Axolotl.rehydrate`：`min(airSupply + 1800, 6000)`。
+                    mob.air_supply = (mob.air_supply + 1800).min(mob.mob_type.max_air_supply());
+                }
+            });
+        }
+    }
+}
+
+/// `LivingEntity.extinguishFire`（着火、活着才做）：用生物自己的随机源取音高放灭火声，
+/// 然后 `clearFire`。
+///
+/// `LivingEntity.extinguishFire` on a burning, living mob: the extinguish sound with a
+/// pitch from the mob's own random, then `clearFire`.
+fn extinguish_mob(world: &mut World<'_>, uid: EntityUid) {
+    let mut sound = None;
+    world.with_entity_mut(uid, &mut |entity| {
+        let Some(mob) = entity.kind.mob() else {
+            return;
+        };
+        let alive = mob.health > 0.0 && !entity.removed;
+        if !alive || entity.remaining_fire_ticks <= 0 || mob.mob_type.fire_immune() {
+            return;
+        }
+        let hostile = mob.mob_type.sound_is_hostile();
+        let pitch = 1.6 + (entity.random.next_float() - entity.random.next_float()) * 0.4;
+        sound = Some((entity.position, hostile, pitch));
+        entity.remaining_fire_ticks = entity.remaining_fire_ticks.min(0);
+    });
+    if let Some((position, hostile, pitch)) = sound {
+        world.play_sound(
+            position,
+            mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.extinguish_fire"),
+            if hostile {
+                mc_bamboo_data::sounds::HOSTILE
+            } else {
+                mc_bamboo_data::sounds::NEUTRAL
+            },
+            0.7,
+            pitch,
+            false,
+        );
+    }
+}
+
+/// `ThrownLingeringPotion.onHitAsPotion`：打中实体时云放在被打的实体脚下，否则放在药水
+/// 位置；主人是活体才记。
+///
+/// `ThrownLingeringPotion.onHitAsPotion`: the cloud sits at the struck entity's feet, or at
+/// the potion otherwise; the owner is kept only when living.
+fn spawn_lingering_cloud(
+    me: &Entity,
+    world: &mut World<'_>,
+    hit: SplashHit,
+    stack: &ItemStack,
+    owner: Option<EntityUid>,
+) {
+    let position = match hit.target {
+        SplashTarget::Mob(uid) | SplashTarget::Other(uid) => world
+            .level()
+            .entity_public(uid)
+            .map_or(me.position, |public| public.position),
+        SplashTarget::Player(uid) => world
+            .player_views()
+            .iter()
+            .find(|player| player.uid == uid)
+            .map_or(me.position, |player| player.position),
+        SplashTarget::Block => me.position,
+    };
+    let owner_uuid = match &me.kind {
+        EntityKind::SplashPotion(potion) => potion.owner_uuid,
+        _ => None,
+    };
+    let living_owner = super::throwable_hit::owner_is_living(world, owner);
+    let cloud = super::area_effect_cloud::lingering(
+        stack,
+        owner.filter(|_| living_owner),
+        owner_uuid.filter(|_| living_owner),
+    );
+    world.spawn_entity(super::area_effect_cloud::entity(position, cloud));
 }
 
 /// `DamageSources.indirectMagic(this, getOwner())`：击退方向用 `position`（`AbstractThrownPotion`
@@ -448,6 +741,10 @@ fn indirect_magic_source(me: &Entity, world: &World<'_>) -> DamageSource {
         scale_when_non_player: owner_mob
             .as_ref()
             .is_some_and(|owner| matches!(owner.kind, KindPublic::Mob(_))),
+        thrown_potion: Some(potion_in_tag(
+            base_potion(&potion.item),
+            "minecraft:hurts_water_sensitive_entities",
+        )),
         ..DamageSource::environment(DamageKind::IndirectMagic)
     }
 }
@@ -564,7 +861,7 @@ fn splash_scale(potion_box: Aabb, bounds: Aabb, margin: f64) -> Option<f64> {
 /// The mob branch of `ThrownSplashPotion.onHitAsPotion`: `HealOrHarmMobEffect` rounds
 /// `(int)(scale * base + 0.5)` and inverts undead; other effects scale duration with
 /// `scale * duration * durationScale + 0.5` and skip durations within twenty ticks.
-fn apply_to_mob(
+pub(super) fn apply_to_mob(
     world: &mut World<'_>,
     uid: EntityUid,
     inverted: bool,
@@ -617,7 +914,7 @@ fn apply_to_mob(
 ///
 /// The same resolution for players: instant health heals by the scaled integer amount,
 /// instant damage hurts with `indirectMagic`, and non-instant effects scale duration.
-fn apply_to_player(
+pub(super) fn apply_to_player(
     world: &mut World<'_>,
     uid: EntityUid,
     effect: &EffectInstance,
