@@ -396,6 +396,13 @@ pub(crate) fn apply_mode(
             param: mode.id() as f32,
         },
     );
+    // `ServerPlayer.setGameMode`：发完 `CHANGE_GAME_MODE`，除了旁观模式都 `setCamera(this)`，
+    // 然后才 `onUpdateAbilities`。
+    // `ServerPlayer.setGameMode`: after `CHANGE_GAME_MODE`, every mode but spectator calls
+    // `setCamera(this)` before `onUpdateAbilities`.
+    if protocol != GameMode::Spectator {
+        crate::camera::set_camera(region, target, None);
+    }
     region.links.send(target, &abilities);
     // 切模式后按新游戏模式重建属性（创造模式触及距离），立即同步变化的脏属性。
     // Rebuild attributes for the new game mode and immediately sync dirty changes.

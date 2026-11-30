@@ -240,6 +240,11 @@ pub(crate) struct Player {
     /// `Entity.tags`: used by `/tag` and the `tag=` selector, kept in official `HashSet`
     /// iteration order and saved with the player.
     pub(crate) tags: Vec<String>,
+    /// `ServerPlayer.camera`：旁观者附身的实体（玩家 ID 或实体 uid）；`None` 是自己。不存档。
+    ///
+    /// `ServerPlayer.camera`: the entity a spectator possesses (a player id or an entity
+    /// uid); `None` is the player itself. Not saved.
+    pub(crate) camera: Option<i32>,
     /// 这一刻累计的饥饿消耗，`player_exhaustion::flush` 在 tick 末尾写入。
     pub(crate) pending_exhaustion: f32,
     /// `ServerPlayer.lastSentHealth` / `lastSentFood` / `lastFoodSaturationZero` 的合并快照。
@@ -398,6 +403,7 @@ impl Player {
             saved_ender_pearls: Vec::new(),
             carried_save: crate::player_save::CarriedSave::default(),
             tags: Vec::new(),
+            camera: None,
             pending_exhaustion: 0.0,
             health_sync: crate::player_hurt::HealthSync::INITIAL,
             in_combat: false,

@@ -462,6 +462,24 @@ impl ClientboundPacket for PlayerRotation {
     }
 }
 
+/// 官方 `ClientboundSetCameraPacket`：客户端的镜头附到这个实体上（旁观者附身，`/spectate`）；
+/// 实体是玩家自己时回到自己身上。
+///
+/// Official `ClientboundSetCameraPacket`: the client's camera attaches to this entity (a
+/// spectator possessing it, `/spectate`); the player's own id brings it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetCamera {
+    pub entity_id: i32,
+}
+
+impl ClientboundPacket for SetCamera {
+    const ID: i32 = clientbound::SET_CAMERA;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.entity_id);
+    }
+}
+
 /// 官方 `EntityAnchorArgument.Anchor`，按枚举序号上线。
 ///
 /// Official `EntityAnchorArgument.Anchor`, sent by ordinal.
@@ -789,6 +807,12 @@ impl ClientboundPacket for AwardStats<'_> {
 mod tests {
     use super::*;
     use crate::packet::test_util::{body, frame, hex};
+
+    /// `ClientboundSetCameraPacket.write`：只有一个 VarInt 实体 ID。
+    #[test]
+    fn set_camera_writes_the_entity_id() {
+        assert_eq!(body(&SetCamera { entity_id: 300 }), [0xac, 0x02]);
+    }
 
     /// `ClientboundPlayerRotationPacket.STREAM_CODEC`：float、bool、float、bool。
     #[test]

@@ -92,6 +92,7 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("rotate", CommandClass::Island),
     ("swing", CommandClass::Island),
     ("attribute", CommandClass::Island),
+    ("spectate", CommandClass::Island),
     ("damage", CommandClass::Island),
     ("effect", CommandClass::Island),
     ("teleport", CommandClass::CrossIsland),
@@ -205,6 +206,7 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("rotate", CommandScope::World),
     ("swing", CommandScope::World),
     ("attribute", CommandScope::World),
+    ("spectate", CommandScope::World),
     ("damage", CommandScope::World),
     ("effect", CommandScope::World),
     ("teleport", CommandScope::World),
@@ -293,10 +295,10 @@ mod tests {
         // Plus `/trigger`.
         // 再加上 `/stopwatch`、`/function`、`/return`、`/schedule`、`/datapack`、`/reload`。
         // Plus `/stopwatch`, `/function`, `/return`, `/schedule`, `/datapack` and `/reload`.
-        // 再加上 `/tag`、`/teammsg`、`/tm`、`/rotate`、`/swing` 和 `/attribute`。
-        // Plus `/tag`, `/teammsg`, `/tm`, `/rotate`, `/swing` and `/attribute`.
-        assert_eq!(roots.len(), 74);
-        assert_eq!(CLASSES.len(), 74);
+        // 再加上 `/tag`、`/teammsg`、`/tm`、`/rotate`、`/swing`、`/attribute` 和 `/spectate`。
+        // Plus `/tag`, `/teammsg`, `/tm`, `/rotate`, `/swing`, `/attribute` and `/spectate`.
+        assert_eq!(roots.len(), 75);
+        assert_eq!(CLASSES.len(), 75);
         // 每个顶层字面量都定了范围（计划 4.5），不多不少。
         // Every root literal has a scope (plan 4.5), no more and no fewer.
         let scoped: BTreeSet<&str> = SCOPES.iter().map(|(name, _)| *name).collect();

@@ -10,8 +10,8 @@ use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, attribute, blocks, bossbar, clone,
     damage, data, datapack, datapack_suggestions, effect, enchant, execute, experience, function,
     gamerule, items, kill, loot, particle, players, playsound, random, ride, rotate, save,
-    scoreboard, stopsound, stopwatch, summon, swing, tag, team, teleport, text, time, title,
-    trigger, weather, world_border, world_settings,
+    scoreboard, spectate, stopsound, stopwatch, summon, swing, tag, team, teleport, text, time,
+    title, trigger, weather, world_border, world_settings,
 };
 
 struct Builder {
@@ -164,6 +164,7 @@ pub(crate) fn build() -> Commands {
     register_rotate(&mut builder, root);
     register_swing(&mut builder, root);
     register_attribute(&mut builder, root);
+    register_spectate(&mut builder, root);
     Commands {
         graph: builder.graph,
         actions: builder.actions,
@@ -2385,6 +2386,26 @@ fn register_attribute(builder: &mut Builder, root: usize) {
     builder.run_island(id, attribute::modifier_get);
     let scale = builder.argument(id, "scale", double(), 0);
     builder.run_island(scale, attribute::modifier_get);
+}
+
+/// 官方 `SpectateCommand.register`：`spectate [<target> [<player>]]`。
+///
+/// Official `SpectateCommand.register`: `spectate [<target> [<player>]]`.
+fn register_spectate(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "spectate", permission::GAMEMASTERS);
+    builder.run_island(command, spectate::spectate);
+    let target = builder.argument(command, "target", entity_argument(), 0);
+    builder.run_island(target, spectate::spectate);
+    let player = builder.argument(
+        target,
+        "player",
+        ArgumentType::Entity {
+            single: true,
+            players_only: true,
+        },
+        0,
+    );
+    builder.run_island(player, spectate::spectate);
 }
 
 fn entity_argument() -> ArgumentType {

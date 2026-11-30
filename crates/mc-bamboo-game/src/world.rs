@@ -4378,6 +4378,10 @@ fn run_island_simulation(
     // after the vehicle; this runs after the entity phase and before the player's
     // own tick.
     crate::riding::tick(region);
+    // `ServerPlayer.tick` 的镜头一段：附身的旁观者跟着镜头实体这一刻的位置走。
+    // The camera part of `ServerPlayer.tick`: a possessing spectator follows the camera
+    // entity's position for this tick.
+    crate::camera::tick(region);
     if island.entity_threads == 0 {
         region.profiler.lap(Phase::Entities);
     }

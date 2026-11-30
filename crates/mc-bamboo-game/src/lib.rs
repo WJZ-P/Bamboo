@@ -40,6 +40,7 @@ mod block_items;
 #[doc(hidden)]
 pub mod boat_facts;
 mod book;
+mod camera;
 mod campfire;
 mod chat;
 mod chunk_assemble;

@@ -64,6 +64,7 @@ mod scoreboard;
 pub(crate) mod select;
 pub(crate) mod slots;
 pub(crate) mod source;
+mod spectate;
 mod stopsound;
 pub(crate) mod stopwatch;
 mod structure_predicate;
@@ -73,7 +74,7 @@ mod tag;
 mod team;
 mod teleport;
 
-pub(crate) use teleport::{place_player, place_player_at_respawn};
+pub(crate) use teleport::{place_player, place_player_at_respawn, snap_player};
 mod nbt_visitor;
 mod text;
 mod time;

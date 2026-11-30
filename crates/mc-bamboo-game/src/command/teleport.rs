@@ -296,6 +296,10 @@ enum RotationPlan {
 fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: RotationPlan) {
     match target {
         Target::Player(id) => {
+            // `ServerPlayer.teleportTo(..., setCamera = true)`：被传送的旁观者先回到自己的镜头。
+            // `ServerPlayer.teleportTo(..., setCamera = true)`: a teleported spectator first
+            // gets its own camera back.
+            crate::camera::set_camera(region, id, None);
             crate::riding::remove_vehicle(region, id);
             move_player(region, id, absolute, plan);
         }
@@ -572,6 +576,27 @@ pub(crate) fn place_player(region: &mut Region, id: PlayerId, absolute: Vec3) {
         id,
         absolute,
         RotationPlan::Keep { position_bits: 0 },
+    );
+}
+
+/// 官方 `ServerPlayer.teleportTo(level, x, y, z, Set.of(), yRot, xRot, false)`：绝对坐标、
+/// 绝对朝向的一次传送，不下车、不换镜头。`ServerPlayer.setCamera` 用它。
+///
+/// Official `ServerPlayer.teleportTo(level, x, y, z, Set.of(), yRot, xRot, false)`: one
+/// teleport with absolute coordinates and rotation, without dismounting or changing the
+/// camera. `ServerPlayer.setCamera` uses it.
+pub(crate) fn snap_player(region: &mut Region, id: PlayerId, absolute: Vec3, yaw: f32, pitch: f32) {
+    move_player(
+        region,
+        id,
+        absolute,
+        RotationPlan::Exact {
+            bits: 0,
+            packet_yaw: yaw,
+            packet_pitch: pitch,
+            stored_yaw: yaw,
+            stored_pitch: pitch,
+        },
     );
 }
 
