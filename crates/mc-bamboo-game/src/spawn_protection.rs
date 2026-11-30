@@ -33,7 +33,8 @@ pub(crate) fn protects(region: &Region, id: PlayerId, pos: BlockPos) -> bool {
         region.global.has_ops,
         is_op,
         region.global.properties.spawn_protection,
-        region.global.spawn.pos,
+        // `DedicatedServer.isUnderSpawnProtection` 读 `level.getRespawnData()`。
+        region.effective_spawn().pos,
         pos,
     )
 }

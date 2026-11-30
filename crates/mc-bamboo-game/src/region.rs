@@ -67,6 +67,24 @@ pub(crate) use island_split::IslandPart;
 pub(crate) use island_split::{IslandIdentity, IslandRandom};
 
 pub(crate) const DIMENSION: &str = "minecraft:overworld";
+impl Region {
+    /// `ServerLevel.getRespawnData()`：`MinecraftServer` 按世界边界调整过的世界出生点
+    /// （[`crate::spawn_landing::border_adjusted_spawn`]）。出生点保护、自然刷怪离出生点的
+    /// 距离、重生和发给客户端的出生点包都用它；进服找落点用存档里的原值。
+    ///
+    /// `ServerLevel.getRespawnData()`: the world spawn adjusted to the world border by
+    /// `MinecraftServer` ([`crate::spawn_landing::border_adjusted_spawn`]). Spawn
+    /// protection, the natural-spawn distance to spawn, respawning and the spawn packet
+    /// use it; the join landing search uses the saved value.
+    pub(crate) fn effective_spawn(&self) -> RespawnData {
+        crate::spawn_landing::border_adjusted_spawn(
+            &self.chunks,
+            &self.global.world_border,
+            self.global.spawn,
+        )
+    }
+}
+
 /// 区块还没就绪时的临时位置：`PlayerSpawnFinder.fixupSpawnHeight` 那一段的高度，
 /// 只用于登记玩家和挂票，不发位置包、不是最终落点。进服 / 重生的最终位置
 /// 统一由 [`crate::spawn_landing::landing`] 算。
@@ -915,7 +933,7 @@ impl Region {
         // `player_position` when chunks are ready; otherwise use a temporary
         // position and let `finish_pending` complete it after ticket delivery.
         let (position, ready) = if new_player {
-            match crate::spawn_landing::landing(self, None, None, false) {
+            match crate::spawn_landing::landing(self, None, None, false, true) {
                 Ok((landing, _)) => (landing.position, true),
                 Err(crate::spawn_landing::NotReady) => (temporary_position(self), false),
             }
@@ -987,8 +1005,10 @@ impl Region {
     /// 时间、时钟、出生点、天气和边界都读岛上的全局快照。
     /// Time, clock, spawn, weather and the border come from the island's global snapshot.
     pub(crate) fn start_loading_chunks(&mut self, id: PlayerId) {
-        let (time, world_spawn, weather) =
-            (self.global.time, self.global.spawn, self.global.weather);
+        // `PlayerList.sendLevelInfo` 发的是 `level.getRespawnData()`：按边界调整过的出生点。
+        // `PlayerList.sendLevelInfo` sends `level.getRespawnData()`, the border-adjusted spawn.
+        let world_spawn = self.effective_spawn();
+        let (time, weather) = (self.global.time, self.global.weather);
         let clocks = self.global.clocks();
         let border = &self.global.world_border;
         self.links.send(
