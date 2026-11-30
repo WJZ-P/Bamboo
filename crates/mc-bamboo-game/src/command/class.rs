@@ -287,8 +287,10 @@ mod tests {
         // Plus `/trigger`.
         // 再加上 `/stopwatch`、`/function`、`/return`、`/schedule`、`/datapack`、`/reload`。
         // Plus `/stopwatch`, `/function`, `/return`, `/schedule`, `/datapack` and `/reload`.
-        assert_eq!(roots.len(), 68);
-        assert_eq!(CLASSES.len(), 68);
+        // 再加上 `/locate`、`/place` 和 `/fillbiome`。
+        // Plus `/locate`, `/place` and `/fillbiome`.
+        assert_eq!(roots.len(), 71);
+        assert_eq!(CLASSES.len(), 71);
         // 每个顶层字面量都定了范围（计划 4.5），不多不少。
         // Every root literal has a scope (plan 4.5), no more and no fewer.
         let scoped: BTreeSet<&str> = SCOPES.iter().map(|(name, _)| *name).collect();
