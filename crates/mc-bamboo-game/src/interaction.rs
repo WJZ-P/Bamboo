@@ -2118,6 +2118,9 @@ mod tests;
 #[cfg(test)]
 mod consume_tests;
 
+#[cfg(test)]
+mod exhaustion_tests;
+
 /// `ServerGamePacketListenerImpl.handleInteract`：官方先校验实体存在、世界边界和够距，
 /// 再按 `Player.interactOn` 的顺序用请求的手试一次，没成功再试另一只手。
 ///
