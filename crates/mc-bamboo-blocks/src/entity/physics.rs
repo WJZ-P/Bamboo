@@ -628,14 +628,12 @@ impl Entity {
         }
     }
 
-    /// `entityInside`：只有蜘蛛网和细雪对这两个实体有影响。
+    /// `entityInside` 里只改实体自己的部分：蜘蛛网和细雪。压力板和绊线另外交回去。
     ///
     /// 细雪在实体水平移动时还会消耗一个世界随机来生成粒子，那个不在范围里。
     fn block_inside(&mut self, state: BlockState) {
-        if state.is_a(BlockAncestor::WebBlock) {
-            self.make_stuck_in_block(Vec3::new(0.25, f64::from(0.05_f32), 0.25));
-        } else if state.is_a(BlockAncestor::PowderSnowBlock) {
-            self.make_stuck_in_block(Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32)));
+        if let Some(multiplier) = stuck_multiplier(state) {
+            self.make_stuck_in_block(multiplier);
         }
     }
 
@@ -928,21 +926,20 @@ pub fn enclosed_in_air(bounds: Aabb, mut block_at: impl FnMut(BlockPos) -> Block
     true
 }
 
-/// `checkInsideBlocks` 里蜘蛛网和细雪的 `makeStuckInBlock`。最后一个碰到的乘数留下来。
+/// `checkInsideBlocks` 访问到、实体确实在里面的格子，按访问顺序，每格一次，带着访问时的状态。
 ///
-/// 压力板、绊线和甜浆果丛的 `entityInside` 没有接。碰到蜘蛛网或细雪时摔落距离要清掉。
+/// 玩家的 `applyEffectsFromBlocks` 用它：调用方逐格分发 `entityInside`（蜘蛛网、细雪、甜浆果丛
+/// 的 `makeStuckInBlock`，甜浆果丛的伤害，压力板和绊线）。
 ///
-/// `makeStuckInBlock` for cobwebs and powder snow inside `checkInsideBlocks`. The last multiplier wins.
-///
-/// `entityInside` for pressure plates, tripwires, and sweet berry bushes is not wired.
-/// Touching a cobweb or powder snow clears the fall distance.
-pub fn stuck_speed(
+/// The cells `checkInsideBlocks` finds the entity inside, in visit order, once each, with the state
+/// read at the visit. The player's `applyEffectsFromBlocks` dispatches `entityInside` per cell.
+pub fn inside_cells(
     segments: &[TravelSegment],
     mut box_at: impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     mut block_at: impl FnMut(BlockPos) -> BlockState,
-) -> Option<Vec3> {
-    let mut inside = InsideBlocks::default();
+) -> Vec<(BlockPos, BlockState)> {
+    let mut inside = Vec::new();
     for segment in segments {
         let mut pos = segment.from;
         let delta = segment.to.subtract(segment.from);
@@ -953,7 +950,7 @@ pub fn stuck_speed(
                     let axis_move = axis_component(delta, axis);
                     if axis_move != 0.0 {
                         let to = offset_along(pos, axis, axis_move);
-                        max_iterations -= stuck_between(
+                        max_iterations -= inside_between(
                             pos,
                             to,
                             &mut box_at,
@@ -967,7 +964,7 @@ pub fn stuck_speed(
                 }
             }
             _ => {
-                max_iterations -= stuck_between(
+                max_iterations -= inside_between(
                     segment.from,
                     segment.to,
                     &mut box_at,
@@ -979,7 +976,7 @@ pub fn stuck_speed(
             }
         }
         if max_iterations <= 0 {
-            stuck_between(
+            inside_between(
                 segment.to,
                 segment.to,
                 &mut box_at,
@@ -990,25 +987,16 @@ pub fn stuck_speed(
             );
         }
     }
-    inside.multiplier
+    inside
 }
 
-/// 这一段位移里已经数过的方块，以及最后一个卡住乘数。
-///
-/// Blocks already counted on this move, and the last stuck multiplier.
-#[derive(Default)]
-struct InsideBlocks {
-    visited: Vec<BlockPos>,
-    multiplier: Option<Vec3>,
-}
-
-fn stuck_between(
+fn inside_between(
     from: Vec3,
     to: Vec3,
     box_at: &mut impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     block_at: &mut impl FnMut(BlockPos) -> BlockState,
-    inside: &mut InsideBlocks,
+    inside: &mut Vec<(BlockPos, BlockState)>,
     max_iterations: i32,
 ) -> i32 {
     let deflated = box_at(to).deflate(1.0e-5, 1.0e-5, 1.0e-5);
@@ -1026,11 +1014,8 @@ fn stuck_between(
         let bounds = box_at(from);
         let inside_block = shape::is_unit_cube(&inside_boxes)
             || bounds.collided_along_vector(to.subtract(from), &world_boxes(&inside_boxes, pos));
-        if inside_block && !inside.visited.contains(&pos) {
-            inside.visited.push(pos);
-            if let Some(multiplier) = stuck_multiplier(state) {
-                inside.multiplier = Some(multiplier);
-            }
+        if inside_block && !inside.iter().any(|(seen, _)| *seen == pos) {
+            inside.push((pos, state));
         }
         true
     };
@@ -1038,7 +1023,10 @@ fn stuck_between(
     iterations
 }
 
-fn stuck_multiplier(state: BlockState) -> Option<Vec3> {
+/// 蜘蛛网和细雪 `entityInside` 里 `makeStuckInBlock` 的乘数。
+///
+/// The `makeStuckInBlock` multiplier from a cobweb's or powder snow's `entityInside`.
+pub fn stuck_multiplier(state: BlockState) -> Option<Vec3> {
     if state.is_a(BlockAncestor::WebBlock) {
         Some(Vec3::new(0.25, f64::from(0.05_f32), 0.25))
     } else if state.is_a(BlockAncestor::PowderSnowBlock) {

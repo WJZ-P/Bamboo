@@ -473,9 +473,6 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     let in_water_eye = eye_state.fluid().is_tagged(fluid_tags::WATER);
     let bubble = eye_state.is(blocks::BUBBLE_COLUMN);
     let in_cactus = body.iter().any(|(state, _)| state.is(blocks::CACTUS));
-    let in_berry = body
-        .iter()
-        .any(|(state, _)| state.is(blocks::SWEET_BERRY_BUSH));
     let in_powder = body.iter().any(|(state, _)| state.is(blocks::POWDER_SNOW));
     let on_magma = player.on_ground && below_state.is(blocks::MAGMA_BLOCK);
 
@@ -571,7 +568,8 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     if in_powder && frozen >= 40 && frozen % 40 == 0 && region.global.difficulty as i32 != 0 {
         hurt(region, id, DamageKind::Freeze, 1.0);
     }
-    // 卡墙 / 仙人掌 / 甜浆果 / 岩浆块：都在 `Entity.checkInsideBlocks` 里。
+    // 卡墙 / 仙人掌 / 岩浆块。甜浆果丛的伤害要看位移，在 `player_move` 的
+    // `applyEffectsFromBlocks` 里逐格分发。
     if in_wall {
         // `ServerPlayer.onInsideBlock`：每刻在方块里都触发 ENTER_BLOCK。
         let block = mc_bamboo_data::blocks::BLOCKS
@@ -588,9 +586,6 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     }
     if in_cactus {
         hurt(region, id, DamageKind::Cactus, 1.0);
-    }
-    if in_berry {
-        hurt(region, id, DamageKind::SweetBerryBush, 1.0);
     }
     if on_magma {
         hurt(region, id, DamageKind::HotFloor, 1.0);

@@ -415,20 +415,16 @@ fn finish_player(region: &mut Region, id: PlayerId) {
         }
     }
     let pending = {
-        let Some(player) = region.players.get(&id) else {
+        let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        player.motion.pending_inside.clone()
+        std::mem::take(&mut player.motion.pending_inside)
     };
-    let stuck = inside_stuck(region, id, &pending);
+    let cells = inside_cells(region, id, &pending);
+    apply_inside_cells(region, id, cells);
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    player.motion.pending_inside.clear();
-    if let Some(multiplier) = stuck {
-        player.motion.stuck_speed = multiplier;
-        player.motion.fall_distance = 0.0;
-    }
     if player.motion.client_loaded_timeout > 0 {
         player.motion.client_loaded_timeout -= 1;
     }
@@ -543,11 +539,18 @@ fn glide_velocity(player: &Player, prior: Vec3) -> Vec3 {
     )
 }
 
-fn inside_stuck(region: &Region, id: PlayerId, pending: &[TravelSegment]) -> Option<Vec3> {
+/// 这一刻记下的移动段里，`checkInsideBlocks` 访问到、玩家确实在里面的格子。
+fn inside_cells(
+    region: &Region,
+    id: PlayerId,
+    pending: &[TravelSegment],
+) -> Vec<(BlockPos, BlockState)> {
     if pending.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let player = region.players.get(&id)?;
+    let Some(player) = region.players.get(&id) else {
+        return Vec::new();
+    };
     let template = movement_box(player);
     let origin = player.position();
     let context = EntityContext {
@@ -558,7 +561,7 @@ fn inside_stuck(region: &Region, id: PlayerId, pending: &[TravelSegment]) -> Opt
         placement: false,
         powder_snow_walkable: wears_leather_boots(player),
     };
-    entity::stuck_speed(
+    entity::inside_cells(
         pending,
         |feet| {
             let delta = feet.subtract(origin);
@@ -567,6 +570,88 @@ fn inside_stuck(region: &Region, id: PlayerId, pending: &[TravelSegment]) -> Opt
         context,
         &mut |pos| block_state(&region.chunks, pos),
     )
+}
+
+/// `Player.makeStuckInBlock`：飞着的玩家不被卡住；否则清摔落距离、换乘数。
+fn make_stuck_in_block(player: &mut Player, multiplier: Vec3) {
+    if !player.sync.flying {
+        player.motion.fall_distance = 0.0;
+        player.motion.stuck_speed = multiplier;
+    }
+}
+
+/// `SweetBerryBushBlock.entityInside` 的伤害条件：长过第 0 级，`getKnownMovement()`
+/// 水平上动了，并且有一个轴的位移不小于 `0.003F`。玩家的 `isClientAuthoritative()` 恒真，
+/// 读的是客户端报的位移。
+fn berry_bush_pricks(state: BlockState, known_movement: Vec3) -> bool {
+    let threshold = f64::from(0.003_f32);
+    state.try_get(mc_bamboo_blocks::state::AGE_3).unwrap_or(0) != 0
+        && known_movement.x * known_movement.x + known_movement.z * known_movement.z > 0.0
+        && (known_movement.x.abs() >= threshold || known_movement.z.abs() >= threshold)
+}
+
+/// 玩家的 `applyEffectsFromBlocks`：按 `checkInsideBlocks` 的访问顺序逐格分发 `entityInside`。
+///
+/// 旁观者 `noPhysics`，整段跳过；玩家死了就停（官方的 `isAlive()` 检查）。蜘蛛网、细雪、
+/// 甜浆果丛的减速和甜浆果丛的伤害在这里，压力板和绊线交给方块层。
+///
+/// The player's `applyEffectsFromBlocks`: dispatch `entityInside` cell by cell in visit order.
+fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, BlockState)>) {
+    for (pos, state) in cells {
+        let Some(player) = region.players.get_mut(&id) else {
+            return;
+        };
+        if player.game_mode == GameMode::Spectator || player.dead || player.health.health <= 0.0 {
+            return;
+        }
+        if let Some(multiplier) = entity::stuck_multiplier(state) {
+            make_stuck_in_block(player, multiplier);
+        } else if state.is(blocks::SWEET_BERRY_BUSH) {
+            make_stuck_in_block(
+                player,
+                Vec3::new(f64::from(0.8_f32), 0.75, f64::from(0.8_f32)),
+            );
+            if berry_bush_pricks(state, player.motion.known_movement) {
+                crate::player_hurt::hurt_player(
+                    region,
+                    id,
+                    DamageSource::environment(DamageKind::SweetBerryBush),
+                    1.0,
+                    &mut None,
+                );
+            }
+        } else if mc_bamboo_blocks::behaviour::entity_inside::writes_world(state) {
+            let entity = inside_entity(player, id);
+            let effects = {
+                let (mut level, ticks) = region.block_level();
+                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                mc_bamboo_blocks::behaviour::entity_inside::entity_inside(
+                    &mut world, pos, state, &entity,
+                );
+                world.into_effects()
+            };
+            crate::interaction::send_effects(region, Some(id), &effects);
+        }
+    }
+}
+
+/// 压力板、绊线眼里的这名玩家：活的、不忽略方块触发，碰撞盒是移动之后的位置。
+fn inside_entity(
+    player: &Player,
+    id: PlayerId,
+) -> mc_bamboo_blocks::behaviour::entity_inside::InsideEntity {
+    mc_bamboo_blocks::behaviour::entity_inside::InsideEntity {
+        uid: id.0,
+        bounds: movement_box(player),
+        living: true,
+        ignores_triggers: false,
+        context: mc_bamboo_blocks::game_event::dispatch::EventContext {
+            sneaking: player.sync.shift_key_down,
+            source_player: Some(id.0),
+            source_entity: Some(id.0),
+            ..Default::default()
+        },
+    }
 }
 
 fn flying_tick(player: &mut Player) -> bool {
@@ -1425,6 +1510,31 @@ pub struct MoveReplayReport {
     pub exhaustion: f32,
     /// 落地场景的方块状态和每个收件人的原始出站包。
     pub landing: Option<MoveLandingReport>,
+    /// 碰方块场景每一步之后的方块状态、计划刻和信号。
+    pub inside: Option<MoveInsideReport>,
+}
+
+/// 碰方块场景（压力板、绊线、甜浆果丛）每一步之后的观察，按样本方块的顺序。
+///
+/// Per-step observations of an inside-block case, in the order of the sample blocks.
+#[derive(Debug, Default)]
+pub struct MoveInsideReport {
+    /// 方块状态 ID。
+    pub states: Vec<Vec<u32>>,
+    /// 这一格有没有排着当前方块的计划刻（`hasScheduledTick`）。
+    pub ticks: Vec<Vec<bool>>,
+    /// `getBestNeighborSignal`。
+    pub signals: Vec<Vec<i32>>,
+}
+
+/// 回放的三种做法。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplayMode {
+    Plain,
+    /// 落地场景：抓包，结束时补发血量和方块变化。值是 `fallDamage` 规则。
+    Landing(bool),
+    /// 碰方块场景：同样抓包；服务端刻先跑到期的计划刻、广播方块变化，每一步记下观察。
+    Inside,
 }
 
 /// 落地场景的实测方块与包体。
@@ -1439,16 +1549,49 @@ pub struct MoveLandingReport {
 ///
 /// Replays a move sequence in the official order: packets first, then the server tick epilogue.
 pub fn replay_movement(sample: &MoveReplay) -> MoveReplayReport {
-    replay_moves(sample, None)
+    replay_moves(sample, ReplayMode::Plain)
 }
 
 /// 重放落地场景，并记录落地玩家和观察者实际收到的包。
 /// Replays a landing scene and captures packets received by the falling player and observer.
 pub fn replay_landing(sample: &MoveReplay, fall_damage: bool) -> MoveReplayReport {
-    replay_moves(sample, Some(fall_damage))
+    replay_moves(sample, ReplayMode::Landing(fall_damage))
 }
 
-fn replay_moves(sample: &MoveReplay, landing_fall_damage: Option<bool>) -> MoveReplayReport {
+/// 重放碰方块场景：服务端刻里先跑到期的计划刻、广播方块变化，再收尾玩家的这一刻
+/// （`applyEffectsFromBlocks`）；每一步之后记下样本方块的状态、计划刻和信号，并抓包。
+///
+/// Replays an inside-block scene: each server tick runs the due block ticks and broadcasts
+/// changes before finishing the player's tick; records the sample blocks after every step.
+pub fn replay_inside(sample: &MoveReplay) -> MoveReplayReport {
+    replay_moves(sample, ReplayMode::Inside)
+}
+
+/// 样本方块此刻的状态、计划刻和信号。
+fn observe_inside(region: &mut Region, sample: &MoveReplay, report: &mut MoveInsideReport) {
+    let mut states = Vec::new();
+    let mut ticks = Vec::new();
+    let mut signals = Vec::new();
+    let (mut level, block_ticks) = region.block_level();
+    let world = mc_bamboo_blocks::World::new(&mut level, block_ticks);
+    for (pos, _) in &sample.blocks {
+        let state = world.block_state(*pos);
+        states.push(state.0);
+        ticks.push(world.has_scheduled_tick(*pos, state.block()));
+        signals.push(world.best_neighbor_signal(*pos));
+    }
+    report.states.push(states);
+    report.ticks.push(ticks);
+    report.signals.push(signals);
+}
+
+fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
+    let landing_fall_damage = match mode {
+        ReplayMode::Plain => None,
+        ReplayMode::Landing(fall_damage) => Some(fall_damage),
+        ReplayMode::Inside => Some(true),
+    };
+    let mut inside = (mode == ReplayMode::Inside).then(MoveInsideReport::default);
     let mut region = Region::new(8, 20, false);
     let sink = ReplaySink::default();
     let id = PlayerId(1);
@@ -1570,9 +1713,16 @@ fn replay_moves(sample: &MoveReplay, landing_fall_damage: Option<bool>) -> MoveR
             MoveReplayPacket::TickEnd => on_client_tick_end(&mut region, id),
             MoveReplayPacket::ServerTick => {
                 region.advance_tick();
+                if inside.is_some() {
+                    crate::interaction::run_block_ticks(&mut region);
+                    crate::chunk_broadcast::broadcast_changes(&mut region);
+                }
                 crate::player_glide::tick(&mut region);
                 finish_tick(&mut region);
             }
+        }
+        if let Some(report) = &mut inside {
+            observe_inside(&mut region, sample, report);
         }
     }
     if landing_observer.is_some() {
@@ -1607,6 +1757,7 @@ fn replay_moves(sample: &MoveReplay, landing_fall_damage: Option<bool>) -> MoveR
             player_packets: sink.packets(),
             observer_packets: observer.packets(),
         }),
+        inside,
     }
 }
 
@@ -1707,5 +1858,155 @@ mod exhaustion_tests {
         assert_eq!(exhaust(blocks::WATER, eye, false, true), 0.0);
         // 改坏确认：眼睛在水里时按普通地面疾跑算会变成 0.1。
         assert_ne!(exhaust(blocks::WATER, eye, true, false), 0.1);
+    }
+}
+
+#[cfg(test)]
+mod inside_tests {
+    use mc_bamboo_blocks::state::{AGE_3, POWERED};
+    use mc_bamboo_data::blocks;
+
+    use super::*;
+
+    const PLATE: BlockPos = BlockPos::new(0, 79, 0);
+
+    fn step(z: f64) -> [MoveReplayPacket; 3] {
+        [
+            MoveReplayPacket::Move {
+                position: Some(Vec3::new(0.5, 79.0, z)),
+                rotation: None,
+                on_ground: true,
+                horizontal_collision: false,
+            },
+            MoveReplayPacket::TickEnd,
+            MoveReplayPacket::ServerTick,
+        ]
+    }
+
+    fn idle(ticks: usize) -> Vec<MoveReplayPacket> {
+        (0..ticks)
+            .flat_map(|_| [MoveReplayPacket::TickEnd, MoveReplayPacket::ServerTick])
+            .collect()
+    }
+
+    fn sample(mode: GameMode, center: u32, packets: Vec<MoveReplayPacket>) -> MoveReplay {
+        let mut blocks = vec![(PLATE, center)];
+        for z in -2..=2 {
+            blocks.push((BlockPos::new(0, 78, z), blocks::STONE));
+        }
+        MoveReplay {
+            mode,
+            shift: false,
+            sprint: false,
+            flying: false,
+            loaded: true,
+            blocks,
+            start: Vec3::new(0.5, 79.0, -0.31),
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+            boots: false,
+            effects: Vec::new(),
+            packets,
+        }
+    }
+
+    fn walk_on_and_off() -> Vec<MoveReplayPacket> {
+        let mut packets = Vec::from(step(0.5));
+        packets.extend(idle(2));
+        packets.extend(step(1.31));
+        packets.extend(idle(24));
+        packets
+    }
+
+    fn plate_column(report: &MoveReplayReport) -> Vec<bool> {
+        let inside = report.inside.as_ref().expect("inside observations");
+        inside
+            .states
+            .iter()
+            .map(|row| mc_bamboo_blocks::BlockState(row[0]).get(POWERED))
+            .collect()
+    }
+
+    #[test]
+    fn a_player_presses_a_wooden_plate_until_the_recheck_after_they_leave() {
+        let report = replay_inside(&sample(
+            GameMode::Survival,
+            blocks::OAK_PRESSURE_PLATE,
+            walk_on_and_off(),
+        ));
+        let pressed = plate_column(&report);
+        // 第 1 个服务端刻（下标 2）按下；第 k 个服务端刻在下标 2k + 1（k ≥ 4）。
+        // 第 4 个服务端刻已经走开，第 21 个（按下后 20 刻）复查时弹起，下标 43。
+        assert!(!pressed[1] && pressed[2], "{pressed:?}");
+        assert!(!pressed.last().copied().unwrap_or(true), "{pressed:?}");
+        let last_pressed = pressed.iter().rposition(|&on| on).expect("was pressed");
+        assert_eq!(last_pressed + 1, 2 * 21 + 1, "{pressed:?}");
+    }
+
+    #[test]
+    fn spectators_never_press_a_plate() {
+        let report = replay_inside(&sample(
+            GameMode::Spectator,
+            blocks::OAK_PRESSURE_PLATE,
+            walk_on_and_off(),
+        ));
+        assert!(plate_column(&report).iter().all(|&on| !on));
+    }
+
+    #[test]
+    fn a_grown_bush_pricks_only_when_the_client_reported_movement() {
+        let grown = mc_bamboo_blocks::BlockState(blocks::SWEET_BERRY_BUSH).with(AGE_3, 1);
+        let young = mc_bamboo_blocks::BlockState(blocks::SWEET_BERRY_BUSH).with(AGE_3, 0);
+        let walking = Vec3::new(0.0, 0.0, 0.2);
+        assert!(berry_bush_pricks(grown, walking));
+        assert!(!berry_bush_pricks(young, walking));
+        assert!(!berry_bush_pricks(grown, Vec3::default()));
+        // 两个轴都小于 0.003F 不算动。
+        assert!(!berry_bush_pricks(grown, Vec3::new(0.002, 0.0, 0.002)));
+        assert!(berry_bush_pricks(
+            grown,
+            Vec3::new(0.003_f32.into(), 0.0, 0.0)
+        ));
+        // 只有竖直位移也不算。
+        assert!(!berry_bush_pricks(grown, Vec3::new(0.0, 0.5, 0.0)));
+    }
+
+    #[test]
+    fn walking_into_a_grown_bush_hurts_once_and_slows_the_player() {
+        let mut packets = Vec::from(step(0.3));
+        packets.extend(idle(3));
+        let grown = mc_bamboo_blocks::BlockState(blocks::SWEET_BERRY_BUSH)
+            .with(AGE_3, 3)
+            .0;
+        let report = replay_inside(&sample(GameMode::Survival, grown, packets));
+        assert_eq!(report.health, 19.0);
+        let young = replay_inside(&sample(GameMode::Survival, blocks::SWEET_BERRY_BUSH, {
+            let mut packets = Vec::from(step(0.3));
+            packets.extend(idle(3));
+            packets
+        }));
+        assert_eq!(young.health, 20.0);
+    }
+
+    #[test]
+    fn flying_players_are_not_stuck() {
+        let mut player = Player::new(
+            PlayerId(1),
+            Uuid::nil(),
+            "Flyer".to_owned(),
+            GameMode::Creative,
+            ClientInformation::default(),
+            Vec3::default(),
+        );
+        player.motion.fall_distance = 3.0;
+        player.sync.flying = true;
+        make_stuck_in_block(&mut player, Vec3::new(0.25, 0.05, 0.25));
+        assert_eq!(player.motion.stuck_speed, Vec3::default());
+        assert_eq!(player.motion.fall_distance, 3.0);
+        player.sync.flying = false;
+        make_stuck_in_block(&mut player, Vec3::new(0.25, 0.05, 0.25));
+        assert_eq!(player.motion.stuck_speed, Vec3::new(0.25, 0.05, 0.25));
+        assert_eq!(player.motion.fall_distance, 0.0);
     }
 }
