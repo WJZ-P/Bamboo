@@ -24,12 +24,13 @@ use crate::{
     Worldgen,
     aquifer::Aquifer,
     beardifier::Beardifier,
-    biome::MultiNoiseBiomeSource,
+    biome::BiomeSource,
     biome_manager::BiomeManager,
     biome_region::{BiomeGetter, ChunkBiomes, RegionBiomes},
     carver::Carvers,
     climate::TargetPoint,
     density::{self, FunctionRegistry, NoiseRegistry, Ref},
+    dimension::{BiomeSourceKind, Dimension},
     material::MaterialRules,
     math::{java_floor_div, quart_to_block},
     sampler::{Compiler, Context, Sampler},
@@ -77,7 +78,15 @@ pub struct Generator<'a> {
     flat_columns: Option<(&'static str, i32, i32)>,
     worldgen: &'a Worldgen,
     settings: &'a Settings,
-    biomes: &'a MultiNoiseBiomeSource,
+    biomes: BiomeSource<'a>,
+    /// 区块（`ProtoChunk`）的最低方块和高度，来自 `DimensionType`。主世界和噪声设置
+    /// 一样；下界、末地的噪声只有 128 格，区块却有 256 格。
+    ///
+    /// The chunk's (`ProtoChunk`) lowest block and height, from `DimensionType`. Equal
+    /// to the noise settings in the overworld; the nether and end noise is 128 tall
+    /// while their chunks are 256 tall.
+    level_min_y: i32,
+    level_height: i32,
     router: crate::settings::Samplers,
     aquifer: Option<AquiferFunctions>,
     /// `RandomState.getOrCreateRandomFactory("minecraft:aquifer")`。
@@ -125,8 +134,15 @@ impl<'a> Generator<'a> {
         Self::with_settings(worldgen, OVERWORLD_SETTINGS, OVERWORLD_PRESET, seed)
     }
 
-    /// 按 ID 取一套设置。这一步只支持有 `aquifers` 的维度（主世界和放大化），
-    /// 下界和末地还没做。
+    /// 按 ID 取一套噪声设置和一个多噪声预设，区块高度和噪声设置一样。
+    ///
+    /// 主世界的三种预设（普通、巨型群系、放大化）都走这里。按维度生成（区块高度来自
+    /// `DimensionType`、末地用 `TheEndBiomeSource`）用 [`Self::for_dimension`]。
+    ///
+    /// A noise settings ID plus a multi-noise preset, with the chunk as tall as the noise
+    /// settings. The three overworld presets (normal, large biomes, amplified) use this;
+    /// per-dimension generation (chunk height from `DimensionType`, `TheEndBiomeSource`
+    /// for the end) uses [`Self::for_dimension`].
     pub fn with_settings(
         worldgen: &'a Worldgen,
         settings_id: &str,
@@ -139,6 +155,64 @@ impl<'a> Generator<'a> {
         let biomes = worldgen
             .preset(preset)
             .ok_or_else(|| format!("unknown biome preset {preset}"))?;
+        Self::build(
+            worldgen,
+            settings_id,
+            BiomeSource::MultiNoise(biomes),
+            (settings.min_y, settings.height),
+            seed,
+        )
+    }
+
+    /// 照 `WorldPresets$Bootstrap` 建某个维度 `LevelStem` 的生成器：噪声设置、群系源
+    /// 和区块高度（`DimensionType`）都按维度取。主世界和 [`Self::new`] 逐位相同。
+    ///
+    /// Build the generator of one dimension's `LevelStem` as `WorldPresets$Bootstrap`
+    /// does: noise settings, biome source and chunk height (`DimensionType`) all follow
+    /// the dimension. The overworld is bit-identical to [`Self::new`].
+    pub fn for_dimension(
+        worldgen: &'a Worldgen,
+        dimension: Dimension,
+        seed: i64,
+    ) -> Result<Self, String> {
+        let biomes = match dimension.biome_source() {
+            BiomeSourceKind::MultiNoise(preset) => BiomeSource::MultiNoise(
+                worldgen
+                    .preset(preset)
+                    .ok_or_else(|| format!("unknown biome preset {preset}"))?,
+            ),
+            BiomeSourceKind::TheEnd => BiomeSource::TheEnd(worldgen.end_biomes()),
+        };
+        let kind = dimension.dimension_type();
+        Self::build(
+            worldgen,
+            dimension.noise_settings(),
+            biomes,
+            (kind.min_y, kind.height),
+            seed,
+        )
+    }
+
+    fn build(
+        worldgen: &'a Worldgen,
+        settings_id: &str,
+        biomes: BiomeSource<'a>,
+        (level_min_y, level_height): (i32, i32),
+        seed: i64,
+    ) -> Result<Self, String> {
+        let settings = worldgen
+            .settings(settings_id)
+            .ok_or_else(|| format!("unknown noise settings {settings_id}"))?;
+        if settings.min_y < level_min_y
+            || settings.min_y + settings.height > level_min_y + level_height
+            || level_height % 16 != 0
+        {
+            return Err(format!(
+                "noise settings {settings_id} ({}..{}) do not fit the chunk ({level_min_y}+{level_height})",
+                settings.min_y,
+                settings.min_y + settings.height
+            ));
+        }
         let raw = parse_settings(worldgen, settings_id)?;
         let mut compiler = Compiler::new(seed, settings.legacy_random_source);
 
@@ -198,6 +272,8 @@ impl<'a> Generator<'a> {
             worldgen,
             settings,
             biomes,
+            level_min_y,
+            level_height,
             router,
             aquifer,
             aquifer_random,
@@ -221,8 +297,20 @@ impl<'a> Generator<'a> {
     /// 供诊断和对拍用的群系来源：等价于 `BiomeManager::new(preset, seed)`。
     ///
     /// A biome source for diagnostics and oracles; equals `BiomeManager::new(preset, seed)`.
-    pub fn biome_source(&self) -> &MultiNoiseBiomeSource {
+    pub fn biome_source(&self) -> BiomeSource<'a> {
         self.biomes
+    }
+
+    /// 区块的最低方块（`DimensionType.minY`）。
+    /// The chunk's lowest block (`DimensionType.minY`).
+    pub fn level_min_y(&self) -> i32 {
+        self.level_min_y
+    }
+
+    /// 区块高度（`DimensionType.height`）。
+    /// The chunk height (`DimensionType.height`).
+    pub fn level_height(&self) -> i32 {
+        self.level_height
     }
 
     /// 路由采样器（六条气候函数在这里）。
@@ -246,7 +334,7 @@ impl<'a> Generator<'a> {
         Ok(ChunkBiomes::new(
             chunk_x,
             chunk_z,
-            self.settings.min_y,
+            self.level_min_y,
             sections,
         ))
     }
@@ -291,11 +379,21 @@ impl<'a> Generator<'a> {
     /// 返回每个 section 的 64 个 quart 格（下标 `y*16 + z*4 + x`）的群系注册表 ID。
     pub fn biomes(&self, chunk_x: i32, chunk_z: i32) -> Result<Vec<Vec<u32>>, String> {
         crate::perf::mark(crate::perf::Phase::Biomes);
-        let min_y = self.settings.min_y;
-        let height = self.settings.height;
+        // 群系格填满整个区块（`DimensionType` 的高度），不是噪声设置那一截。
+        // Biome cells cover the whole chunk (`DimensionType` height), not just the noise.
+        let min_y = self.level_min_y;
+        let height = self.level_height;
         let sections = (height / 16) as usize;
         let quart_y = java_floor_div(min_y, 4);
         let quart_height = height / 4;
+        let source = match self.biomes {
+            BiomeSource::MultiNoise(source) => source,
+            BiomeSource::TheEnd(end) => {
+                let result = self.end_biomes(end, chunk_x, chunk_z, quart_y, sections);
+                crate::perf::pause();
+                return result;
+            }
+        };
         // 官方 `createResolverForChunk` 用 (4, height/4, 4)、步长都是 4 的一块体积。
         let volume = Volume::new(
             (4, quart_height, 4),
@@ -338,7 +436,7 @@ impl<'a> Generator<'a> {
                             columns[4][index],
                             columns[5][index],
                         ]);
-                        cells.push(biome_id(self.biomes.biome(target))?);
+                        cells.push(biome_id(source.biome(target))?);
                     }
                 }
             }
@@ -348,6 +446,45 @@ impl<'a> Generator<'a> {
             context.release(column);
         }
         crate::perf::pause();
+        Ok(result)
+    }
+
+    /// 末地的 `ChunkStatus.BIOMES`：`TheEndBiomeSource` 没覆写 `createResolverForChunk`，
+    /// 走默认的 `createResolver`，逐格单点问 `erosion`。上下文和官方 `doCreateBiomes`
+    /// 一样开缓存，顺序照 `fillBiomesFromNoise`（段从下到上，段内 x、y、z）。
+    ///
+    /// The end's `ChunkStatus.BIOMES`: `TheEndBiomeSource` keeps the default
+    /// `createResolverForChunk`, i.e. `createResolver`, asking `erosion` one point per
+    /// cell. The context has caches enabled like vanilla `doCreateBiomes`, and the order
+    /// follows `fillBiomesFromNoise` (sections bottom-up, x, y, z inside).
+    fn end_biomes(
+        &self,
+        end: &crate::biome::TheEndBiomeSource,
+        chunk_x: i32,
+        chunk_z: i32,
+        quart_y: i32,
+        sections: usize,
+    ) -> Result<Vec<Vec<u32>>, String> {
+        let mut context = Context::new(self.cache_count);
+        let quart_x = java_floor_div(chunk_x * 16, 4);
+        let quart_z = java_floor_div(chunk_z * 16, 4);
+        let mut result = Vec::with_capacity(sections);
+        for section_y in 0..sections {
+            let mut cells = Vec::with_capacity(64);
+            for x in 0..4 {
+                for y in 0..4 {
+                    for z in 0..4 {
+                        let quart = (quart_x + x, quart_y + section_y as i32 * 4 + y, quart_z + z);
+                        cells.push(biome_id(end.biome(
+                            &self.router.erosion,
+                            &mut context,
+                            quart,
+                        ))?);
+                    }
+                }
+            }
+            result.push(cells);
+        }
         Ok(result)
     }
 
@@ -587,6 +724,22 @@ impl<'a> Generator<'a> {
             )?;
         }
         crate::perf::pause();
+        // 噪声设置比区块矮时（下界、末地），噪声那一截之外的段全是空气：官方 `doFill`
+        // 只写噪声体积里的格子，地表规则和雕刻器也只在 `WorldGenerationContext` 范围内。
+        // When the noise is shorter than the chunk (nether, end), every section outside
+        // it stays air: vanilla `doFill` only writes inside the noise volume, and surface
+        // rules and carvers stay inside the `WorldGenerationContext`.
+        let below = (min_y - self.level_min_y) as usize;
+        let above = (self.level_min_y + self.level_height - (min_y + height)) as usize;
+        let layers = if below == 0 && above == 0 {
+            layers
+        } else {
+            let mut padded = Vec::with_capacity(self.level_height as usize);
+            padded.extend(std::iter::repeat_with(|| vec![self.empty; 256]).take(below));
+            padded.extend(layers);
+            padded.extend(std::iter::repeat_with(|| vec![self.empty; 256]).take(above));
+            padded
+        };
         Ok(TerrainOutput {
             blocks: layers,
             post_processing,
@@ -873,6 +1026,24 @@ impl<'a> Generator<'a> {
         if let Some((biome, _, _)) = self.flat_columns {
             return Ok(vec![biome.to_owned(); count.max(0) as usize]);
         }
+        let source = match self.biomes {
+            BiomeSource::MultiNoise(source) => source,
+            // `TheEndBiomeSource` 没有成批路径，`createResolverForChunk` 就是单点。
+            // `TheEndBiomeSource` has no batch path; its chunk resolver is single-point.
+            BiomeSource::TheEnd(end) => {
+                let mut context = Context::new(self.cache_count);
+                return Ok((min_quart_y..=max_quart_y)
+                    .map(|quart_y| {
+                        end.biome(
+                            &self.router.erosion,
+                            &mut context,
+                            (quart_x, quart_y, quart_z),
+                        )
+                        .to_owned()
+                    })
+                    .collect());
+            }
+        };
         let volume = Volume::new(
             (1, count, 1),
             (
@@ -907,7 +1078,7 @@ impl<'a> Generator<'a> {
                 columns[4][index],
                 columns[5][index],
             ]);
-            names.push(self.biomes.biome(target).to_owned());
+            names.push(source.biome(target).to_owned());
         }
         for column in columns {
             context.release(column);
@@ -932,8 +1103,8 @@ impl<'a> Generator<'a> {
     /// `ChunkAccess.getNoiseBiome(quartX, quartY, quartZ)`: clamp the quart y into the
     /// chunk height, then ask the biome source.
     pub fn region_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
-        let min = self.settings.min_y >> 2;
-        let max = ((self.settings.min_y + self.settings.height) >> 2) - 1;
+        let min = self.level_min_y >> 2;
+        let max = ((self.level_min_y + self.level_height) >> 2) - 1;
         let quart_y = quart_y.clamp(min, max);
         let mut context = Context::new(self.cache_count);
         crate::biome_manager::BiomeManager::new(self.biomes, self.seed).noise_biome(
@@ -956,17 +1127,17 @@ impl<'a> Generator<'a> {
     ) -> Option<((i32, i32, i32), u32)> {
         if !self
             .biomes
-            .parameters()
-            .entries()
-            .any(|(_, name)| biome_id(name).is_ok_and(&matches))
+            .possible_biomes()
+            .into_iter()
+            .any(|name| biome_id(name).is_ok_and(&matches))
         {
             return None;
         }
         const HORIZONTAL_STEP: i32 = 32;
         const VERTICAL_STEP: i32 = 64;
         const RADIUS: i32 = 6400 / HORIZONTAL_STEP;
-        let min_y = self.settings.min_y + 1;
-        let max_y = self.settings.min_y + self.settings.height;
+        let min_y = self.level_min_y + 1;
+        let max_y = self.level_min_y + self.level_height;
         let y = origin.1.clamp(min_y, max_y);
         let heights: Vec<i32> = std::iter::once(y)
             .chain((1..=(max_y - min_y) / VERTICAL_STEP).flat_map(|n| {
@@ -1012,6 +1183,12 @@ impl<'a> Generator<'a> {
     /// single-point biome queries mutate it, and chunk arrival order varies.
     pub fn reset_biome_state(&self) {
         self.biomes.reset();
+    }
+
+    /// 这个生成器的维度参数里，区块高度的那两项：`(min_y, height)`。
+    /// The chunk-height pair of this generator: `(min_y, height)`.
+    pub fn level_bounds(&self) -> (i32, i32) {
+        (self.level_min_y, self.level_height)
     }
 
     /// `ChunkStatus.FEATURES`：`ChunkGenerator.applyBiomeDecoration`。

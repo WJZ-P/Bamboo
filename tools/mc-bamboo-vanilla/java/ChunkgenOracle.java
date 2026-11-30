@@ -134,9 +134,9 @@ final class FeatureLevelHandler implements InvocationHandler {
             BiomeResolver uncachedBiomeResolver, RandomState randomState,
             StructureChunkGrid structureGrid,
             net.minecraft.server.level.ServerLevel serverLevel) {
-        this(center, seed, LevelHeightAccessor.create(settings.noiseSettings().minY(),
-                settings.noiseSettings().height()), settings.seaLevel(), chunks, registries,
-                biomeManager, uncachedBiomeResolver, randomState, structureGrid, serverLevel);
+        this(center, seed, ChunkgenOracle.levelHeight(settings), settings.seaLevel(), chunks,
+                registries, biomeManager, uncachedBiomeResolver, randomState, structureGrid,
+                serverLevel);
     }
 
     FeatureLevelHandler(ChunkPos center, long seed, LevelHeightAccessor dimensions, int seaLevel,
@@ -716,6 +716,25 @@ public final class ChunkgenOracle {
     private ChunkgenOracle() {
     }
 
+    /**
+     * `--dimension` 给定时区块的高度（`DimensionType` 的 minY / height）；没给时为 null，
+     * 区块和噪声设置一样高（旧的 `--settings` 行为）。一个进程只跑一个维度。
+     *
+     * <p>The chunk height under `--dimension` (`DimensionType` minY / height); null
+     * without it, keeping the chunk as tall as the noise settings (the old `--settings`
+     * behaviour). One process runs one dimension.
+     */
+    private static LevelHeightAccessor LEVEL_HEIGHT;
+
+    /** 区块（`ProtoChunk` / `WorldGenRegion`）的高度。 */
+    static LevelHeightAccessor levelHeight(NoiseGeneratorSettings settings) {
+        if (LEVEL_HEIGHT != null) {
+            return LEVEL_HEIGHT;
+        }
+        return LevelHeightAccessor.create(settings.noiseSettings().minY(),
+                settings.noiseSettings().height());
+    }
+
     public static void main(String[] args) {
         PrintStream log = System.err;
         try {
@@ -778,7 +797,7 @@ public final class ChunkgenOracle {
     private record Options(int seeds, int chunks, long salt, int through, int stepsMask,
             String featureAllowList, boolean realPath, String settings,
             Integer forcedX, Integer forcedZ, int scan, boolean structures, Long forcedSeed,
-            Path chunksFile, String mergeOrders, boolean lightPipeline) {
+            Path chunksFile, String mergeOrders, boolean lightPipeline, String dimension) {
         static final int ALL_STEPS = (1 << 11) - 1;
 
         static Options parse(String[] args) {
@@ -819,12 +838,27 @@ public final class ChunkgenOracle {
             // 输出中心柱逐格光照和这批方块状态 ID。
             // Emit the official center-column light over the post-FEATURES 3x3.
             boolean lightPipeline = false;
+            // `--dimension overworld|nether|end`：照 `WorldPresets$Bootstrap` 建这个维度的
+            // `LevelStem` 生成器（末地是 `TheEndBiomeSource`），区块高度取 `DimensionType`。
+            // `--dimension overworld|nether|end`: build the dimension's `LevelStem`
+            // generator as `WorldPresets$Bootstrap` does (the end uses
+            // `TheEndBiomeSource`), with the chunk height from `DimensionType`.
+            String dimension = null;
             for (int i = 0; i < args.length; i++) {
                 switch (args[i]) {
                     case "--seeds" -> seeds = Integer.parseInt(args[++i]);
                     case "--chunks" -> chunks = Integer.parseInt(args[++i]);
                     case "--salt" -> salt = Long.parseLong(args[++i]);
                     case "--settings" -> settings = args[++i];
+                    case "--dimension" -> {
+                        dimension = args[++i];
+                        settings = switch (dimension) {
+                            case "overworld" -> "overworld";
+                            case "nether" -> "nether";
+                            case "end" -> "end";
+                            default -> throw new IllegalArgumentException("unknown dimension " + dimension);
+                        };
+                    }
                     case "--through" -> {
                         String value = args[++i];
                         through = switch (value) {
@@ -867,7 +901,7 @@ public final class ChunkgenOracle {
             }
             return new Options(seeds, chunks, salt, through, stepsMask, featureAllowList, realPath, settings,
                     forcedX, forcedZ, scan, structures, forcedSeed, chunksFile, mergeOrders,
-                    lightPipeline);
+                    lightPipeline, dimension);
         }
     }
 
@@ -1038,7 +1072,22 @@ public final class ChunkgenOracle {
             // `nether` switches the biome preset; the overworld variants all share
             // minecraft:overworld.
             boolean nether = "minecraft:nether".equals(settingsId);
-            String preset = nether ? "minecraft:nether" : "minecraft:overworld";
+            String dimension = this.options.dimension();
+            boolean theEnd = "end".equals(dimension);
+            String preset = theEnd ? "minecraft:the_end"
+                    : nether ? "minecraft:nether" : "minecraft:overworld";
+            // `--dimension`：区块高度和光照开关取官方注册表里的 `DimensionType`。
+            // `--dimension`: chunk height and light switches from the registry's `DimensionType`.
+            net.minecraft.world.level.dimension.DimensionType dimensionType = null;
+            if (dimension != null) {
+                var key = switch (dimension) {
+                    case "nether" -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.NETHER;
+                    case "end" -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.END;
+                    default -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.OVERWORLD;
+                };
+                dimensionType = this.registries.lookupOrThrow(Registries.DIMENSION_TYPE).getValue(key);
+                LEVEL_HEIGHT = LevelHeightAccessor.create(dimensionType.minY(), dimensionType.height());
+            }
             JsonObject header = new JsonObject();
             header.addProperty("type", "header");
             header.addProperty("version", SharedConstants.getCurrentVersion().id());
@@ -1052,15 +1101,29 @@ public final class ChunkgenOracle {
             header.addProperty("steps", this.options.stepsMask());
             header.addProperty("structures", this.options.structures());
             header.addProperty("lightPipeline", this.options.lightPipeline());
+            if (dimension != null) {
+                header.addProperty("dimension", dimension);
+                header.addProperty("levelMinY", dimensionType.minY());
+                header.addProperty("levelHeight", dimensionType.height());
+                header.addProperty("hasSkyLight", dimensionType.hasSkyLight());
+                header.addProperty("hasCeiling", dimensionType.hasCeiling());
+            }
             write(header);
 
+            // 照 `WorldPresets$Bootstrap`：末地是 `TheEndBiomeSource.create(biomes)`，
+            // 其余是多噪声预设。
+            // As `WorldPresets$Bootstrap`: `TheEndBiomeSource.create(biomes)` for the end,
+            // a multi-noise preset otherwise.
+            BiomeSource biomeSource = theEnd
+                    ? net.minecraft.world.level.biome.TheEndBiomeSource.create(
+                            registries.lookupOrThrow(Registries.BIOME))
+                    : MultiNoiseBiomeSource.createFromPreset(
+                            registries.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                                    .getOrThrow(nether
+                                            ? MultiNoiseBiomeSourceParameterLists.NETHER
+                                            : MultiNoiseBiomeSourceParameterLists.OVERWORLD));
             NoiseBasedChunkGenerator generator =
-                    new NoiseBasedChunkGenerator(
-                            MultiNoiseBiomeSource.createFromPreset(
-                                    registries.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
-                                            .getOrThrow(nether
-                                                    ? MultiNoiseBiomeSourceParameterLists.NETHER
-                                                    : MultiNoiseBiomeSourceParameterLists.OVERWORLD)),
+                    new NoiseBasedChunkGenerator(biomeSource,
                             this.settings.wrapAsHolder(generatorSettings));
             // featuresPerStep 是 memoized supplier，第一次 get() 会按注册表此刻的
             // BiomeGenerationSettings.features() 排全局顺序。必须在两个诊断过滤之前
@@ -2926,8 +2989,7 @@ public final class ChunkgenOracle {
         }
 
         private ProtoChunk newChunk(ChunkPos pos, NoiseGeneratorSettings generatorSettings) {
-            LevelHeightAccessor height = LevelHeightAccessor.create(
-                    generatorSettings.noiseSettings().minY(), generatorSettings.noiseSettings().height());
+            LevelHeightAccessor height = levelHeight(generatorSettings);
             return new ProtoChunk(
                     pos, UpgradeData.EMPTY, height, PalettedContainerFactory.create(this.registries), null);
         }

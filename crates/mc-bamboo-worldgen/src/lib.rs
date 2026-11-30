@@ -41,6 +41,7 @@ pub mod carver;
 pub mod chunk;
 pub mod climate;
 pub mod density;
+pub mod dimension;
 pub mod feature;
 pub mod interval;
 pub mod material;

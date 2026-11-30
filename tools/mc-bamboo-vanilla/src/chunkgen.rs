@@ -19,6 +19,7 @@ use mc_bamboo_data::{block_by_name, registries, version};
 use mc_bamboo_worldgen::{
     Worldgen,
     chunk::{Generator, Stage},
+    dimension::Dimension,
     feature::state::state_from_official_name,
     feature::{FeatureChunks, Heightmaps, world::prime_heightmaps},
 };
@@ -27,6 +28,7 @@ use serde::Deserialize;
 use crate::oracle::collect_log;
 
 const USAGE: &str = "usage: chunkgen <java> [--seeds N] [--chunks N] [--salt S] \
+     [--dimension overworld|nether|end] \
      [--through STAGE] [--steps 6] [--types ID,ID | --feature-types IDS] [--ore-only] [--show N] \
      [--chunk X Z] [--scan N] [--break-self-test] \
      (--chunk X Z + --scan N = contiguous grid centered on X,Z)";
@@ -48,6 +50,14 @@ enum Line {
         #[serde(rename = "seaLevel")]
         sea_level: i32,
         through: Option<i32>,
+        /// `--dimension` 时官方 `DimensionType` 的区块高度；没给时区块和噪声设置一样高。
+        /// The official `DimensionType` chunk height under `--dimension`; absent, the
+        /// chunk is as tall as the noise settings.
+        dimension: Option<String>,
+        #[serde(rename = "levelMinY")]
+        level_min_y: Option<i32>,
+        #[serde(rename = "levelHeight")]
+        level_height: Option<i32>,
     },
     /// 一个区块的群系：24 段，每段 64 个 quart 格，顺序 x、y、z。
     Biomes {
@@ -210,6 +220,18 @@ impl Options {
                     let value = args.next().ok_or(USAGE)?;
                     options.show = Some(value.parse().map_err(|_| USAGE)?);
                 }
+                // `--dimension` 同样只转发：Java 侧在 header 里报维度和区块高度。
+                // `--dimension` is forwarded too; Java reports the dimension and the chunk
+                // height in the header.
+                "--dimension" => {
+                    let value = args.next().ok_or(USAGE)?;
+                    if Dimension::parse(value).is_none() {
+                        return Err(USAGE.to_owned());
+                    }
+                    options
+                        .forwarded
+                        .extend(["--dimension".to_owned(), (*value).to_owned()]);
+                }
                 // `--settings` 只转发给 Java 侧；Rust 侧靠 header 里的 settings / preset
                 // 反查自己的 `Settings`，不需要提前知道。
                 // `--settings` is forwarded only; Rust looks its own `Settings` up from the
@@ -266,6 +288,13 @@ struct Report<'a> {
     /// dimension.
     min_y: i32,
     height: i32,
+    /// header 里的维度；`Some` 时生成器照 `LevelStem` 建（[`Generator::for_dimension`]），
+    /// `min_y` / `height` 是区块（`DimensionType`）的高度。
+    ///
+    /// The header's dimension; when `Some` the generator follows the `LevelStem`
+    /// ([`Generator::for_dimension`]) and `min_y` / `height` are the chunk
+    /// (`DimensionType`) height.
+    dimension: Option<Dimension>,
     biomes: u64,
     blocks: Vec<u64>,
     features_blocks: u64,
@@ -305,6 +334,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         preset: "minecraft:overworld".to_owned(),
         min_y: -64,
         height: 384,
+        dimension: None,
         biomes: 0,
         blocks: vec![0; Stage::Carvers as usize + 1],
         features_blocks: 0,
@@ -354,6 +384,9 @@ impl Report<'_> {
                     height,
                     sea_level,
                     through,
+                    dimension,
+                    level_min_y,
+                    level_height,
                 } => {
                     if self.through_set
                         && let Some(reported) = through
@@ -387,7 +420,10 @@ impl Report<'_> {
                     // Only the two exported biome presets are accepted; `minecraft:nether`
                     // uses the nether multi_noise preset, the overworld variants share
                     // overworld.
-                    if preset != "minecraft:overworld" && preset != "minecraft:nether" {
+                    if preset != "minecraft:overworld"
+                        && preset != "minecraft:nether"
+                        && preset != "minecraft:the_end"
+                    {
                         return Err(format!("unexpected preset {preset}"));
                     }
                     let ours = self
@@ -407,6 +443,27 @@ impl Report<'_> {
                     self.preset = preset.clone();
                     self.min_y = min_y;
                     self.height = height;
+                    if let Some(name) = dimension {
+                        let dimension = Dimension::parse(&name)
+                            .ok_or_else(|| format!("unknown dimension {name}"))?;
+                        if dimension.noise_settings() != settings {
+                            return Err(format!(
+                                "dimension {name} uses {settings}, bamboo expects {}",
+                                dimension.noise_settings()
+                            ));
+                        }
+                        let kind = dimension.dimension_type();
+                        let official = (level_min_y, level_height);
+                        if official != (Some(kind.min_y), Some(kind.height)) {
+                            return Err(format!(
+                                "dimension {name} chunk height: official {official:?}, bamboo {}+{}",
+                                kind.min_y, kind.height
+                            ));
+                        }
+                        self.dimension = Some(dimension);
+                        self.min_y = kind.min_y;
+                        self.height = kind.height;
+                    }
                 }
                 Line::Biomes {
                     seed,
@@ -453,8 +510,12 @@ impl Report<'_> {
 
     fn generator(&mut self, seed: i64) -> Result<&Generator<'_>, String> {
         if !self.generators.contains_key(&seed) {
-            let generator =
-                Generator::with_settings(self.worldgen, &self.settings, &self.preset, seed)?;
+            let generator = match self.dimension {
+                Some(dimension) => Generator::for_dimension(self.worldgen, dimension, seed)?,
+                None => {
+                    Generator::with_settings(self.worldgen, &self.settings, &self.preset, seed)?
+                }
+            };
             self.generators.insert(seed, generator);
         }
         Ok(self.generators.get(&seed).expect("刚插进去"))
@@ -637,7 +698,7 @@ impl Report<'_> {
                 self.mismatch(format!(
                     "features seed {seed} chunk ({x},{z}) ({dx},{dz}): {} blocks vs {}",
                     chunk.blocks.len(),
-                    384 * 256
+                    self.height as usize * 256
                 ));
                 return;
             }

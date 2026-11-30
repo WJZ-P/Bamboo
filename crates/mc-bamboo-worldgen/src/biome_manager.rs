@@ -1,7 +1,7 @@
 //! 官方 `BiomeManager`：用世界种子混淆过的 zoom 种子，对 quart 格做八角插值。
 //!
 //! 地表规则的 `biomeGetter`（`BiomeManager::getBiome`）和雕刻器选群系都走这里。
-//! 不启动服务端、不读存档，只用 [`MultiNoiseBiomeSource`] 在 quart 格上直接问。
+//! 不启动服务端、不读存档，只用群系源（[`BiomeSource`]）在 quart 格上直接问。
 //!
 //! 对拍里两边都用「全部群系」做 `possibleBiomes`，正式接进游戏时要换成周围
 //! 3×3 区块群系调色板的并集（那是 `BiomeCondition` 的静态优化，不影响逐格判定）。
@@ -10,7 +10,7 @@ use mc_bamboo_data::registries::{biome, fluid};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    biome::MultiNoiseBiomeSource,
+    biome::BiomeSource,
     biome_temperature::BiomeClimate,
     climate::{Sampler, TargetPoint},
     math::{java_floor_div, quart_to_block},
@@ -34,7 +34,7 @@ pub fn obfuscate_seed(seed: i64) -> i64 {
 
 /// `BiomeManager` 的纯计算部分。
 pub struct BiomeManager<'a> {
-    source: &'a MultiNoiseBiomeSource,
+    source: BiomeSource<'a>,
     seed: i64,
 }
 
@@ -104,11 +104,21 @@ impl ClimateCache {
 }
 
 impl<'a> BiomeManager<'a> {
-    pub fn new(source: &'a MultiNoiseBiomeSource, world_seed: i64) -> Self {
+    /// `source` 可以是 `&MultiNoiseBiomeSource`、`&TheEndBiomeSource` 或 [`BiomeSource`]。
+    ///
+    /// `source` may be a `&MultiNoiseBiomeSource`, a `&TheEndBiomeSource` or a
+    /// [`BiomeSource`].
+    pub fn new(source: impl Into<BiomeSource<'a>>, world_seed: i64) -> Self {
         Self {
-            source,
+            source: source.into(),
             seed: obfuscate_seed(world_seed),
         }
+    }
+
+    /// 群系源本身。
+    /// The biome source itself.
+    pub fn source(&self) -> BiomeSource<'a> {
+        self.source
     }
 
     /// `getBiome(x, y, z)` 的带缓存版本，气候参数走 `cache`。
@@ -124,11 +134,17 @@ impl<'a> BiomeManager<'a> {
         cache: Option<&mut ClimateCache>,
     ) -> u32 {
         let quart = self.fiddled_corner(x, y, z);
+        let source = match self.source {
+            BiomeSource::MultiNoise(source) => source,
+            BiomeSource::TheEnd(_) => {
+                return self.noise_biome(samplers, context, quart.0, quart.1, quart.2);
+            }
+        };
         let target = match cache {
             Some(cache) => cache.climate(samplers, context, quart.0, quart.1, quart.2),
             None => climate_at(samplers, context, quart.0, quart.1, quart.2),
         };
-        biome_id(self.source.biome(target))
+        biome_id(source.biome(target))
     }
 
     /// `getNoiseBiome(quartX, quartY, quartZ)` 的带缓存版本。
@@ -141,8 +157,14 @@ impl<'a> BiomeManager<'a> {
         quart_z: i32,
         cache: &mut ClimateCache,
     ) -> u32 {
+        let source = match self.source {
+            BiomeSource::MultiNoise(source) => source,
+            BiomeSource::TheEnd(_) => {
+                return self.noise_biome(samplers, context, quart_x, quart_y, quart_z);
+            }
+        };
         let target = cache.climate(samplers, context, quart_x, quart_y, quart_z);
-        biome_id(self.source.biome(target))
+        biome_id(source.biome(target))
     }
 
     /// `getBiome(x, y, z)`：返回群系注册表 ID。
@@ -158,8 +180,7 @@ impl<'a> BiomeManager<'a> {
         z: i32,
     ) -> u32 {
         let (cx, cy, cz) = self.fiddled_corner(x, y, z);
-        let target = climate_at(samplers, context, cx, cy, cz);
-        biome_id(self.source.biome(target))
+        self.noise_biome(samplers, context, cx, cy, cz)
     }
 
     /// `BiomeManager.getBiome` 的八角插值：按 `biomeZoomSeed` 选出最近的 quart 角。
@@ -176,8 +197,19 @@ impl<'a> BiomeManager<'a> {
         quart_y: i32,
         quart_z: i32,
     ) -> u32 {
-        let target = climate_at(samplers, context, quart_x, quart_y, quart_z);
-        biome_id(self.source.biome(target))
+        match self.source {
+            BiomeSource::MultiNoise(source) => {
+                let target = climate_at(samplers, context, quart_x, quart_y, quart_z);
+                biome_id(source.biome(target))
+            }
+            // `TheEndBiomeSource.getNoiseBiome` 只问 `erosion`，而且问的是区块中心附近
+            // 的固定点，不是这个 quart 格本身。
+            // `TheEndBiomeSource.getNoiseBiome` only asks `erosion`, and at a fixed
+            // point near the chunk centre rather than at this quart cell.
+            BiomeSource::TheEnd(source) => {
+                biome_id(source.biome(&samplers.erosion, context, (quart_x, quart_y, quart_z)))
+            }
+        }
     }
 }
 
