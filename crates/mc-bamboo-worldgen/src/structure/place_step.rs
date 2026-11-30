@@ -86,6 +86,7 @@ pub const PLACEABLE_TYPES: &[&str] = &[
     "minecraft:swamp_hut",
     "minecraft:buried_treasure",
     "minecraft:ruined_portal",
+    "minecraft:fortress",
 ];
 
 /// 一次 `features` 调用里要放的结构（按 step 分组的输入 + 汇聚的统计）。
@@ -763,6 +764,7 @@ fn layout_kind(type_id: &str) -> Option<&'static str> {
         "minecraft:swamp_hut" => "swamp_hut",
         "minecraft:buried_treasure" => "buried_treasure",
         "minecraft:ruined_portal" => "ruined_portal",
+        "minecraft:fortress" => "fortress",
         _ => return None,
     })
 }
@@ -808,6 +810,10 @@ fn place_layout_piece(
         }
         "mineshaft" | "stronghold" | "monument" | "mansion" => {
             place_code_piece(&mut adapter, piece, kind, chunk_bb, random)?;
+            Ok(None)
+        }
+        "fortress" => {
+            pieces::nether_fortress_place::post_process(piece, &mut adapter, chunk_bb, random)?;
             Ok(None)
         }
         "desert_pyramid" | "jungle_temple" | "swamp_hut" | "buried_treasure" | "ruined_portal" => {

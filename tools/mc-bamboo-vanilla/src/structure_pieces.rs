@@ -13,7 +13,10 @@
 
 use std::{fs, path::Path, process::Command};
 
-use mc_bamboo_worldgen::structure::pieces::{self, Piece};
+use mc_bamboo_worldgen::{
+    dimension::Dimension,
+    structure::pieces::{self, Piece},
+};
 
 /// 覆盖原点、负坐标、远处坐标的种子。
 const SEEDS: [i64; 6] = [0, 1, -1, 42, 12_345_678_901, -98_765_432_123];
@@ -42,8 +45,13 @@ struct Query {
     arg: i32,
 }
 
-pub fn run(mut command: Command, queries_path: &Path, _options: &[&str]) -> Result<(), String> {
-    let queries = build_queries();
+pub fn run(mut command: Command, queries_path: &Path, options: &[&str]) -> Result<(), String> {
+    let dimension = parse_dimension(options)?;
+    let queries = match dimension {
+        Dimension::Overworld => build_queries(),
+        Dimension::Nether => build_nether_queries(),
+        Dimension::End => build_end_queries(),
+    };
     write_queries(queries_path, &queries)?;
 
     // 内存紧，给这个 java 对拍进程设上限（JVM 选项经 JAVA_TOOL_OPTIONS 生效）。
@@ -62,6 +70,73 @@ pub fn run(mut command: Command, queries_path: &Path, _options: &[&str]) -> Resu
         ));
     }
     compare(&queries, &String::from_utf8_lossy(&output.stdout))
+}
+
+/// `--dimension overworld|nether|end`：缺省主世界（原有题目不变）。
+///
+/// `--dimension overworld|nether|end`, defaulting to the overworld (unchanged queries).
+fn parse_dimension(options: &[&str]) -> Result<Dimension, String> {
+    let mut dimension = Dimension::Overworld;
+    let mut index = 0;
+    while index < options.len() {
+        match options[index] {
+            "--dimension" => {
+                let value = options
+                    .get(index + 1)
+                    .ok_or("--dimension needs overworld|nether|end")?;
+                dimension =
+                    Dimension::parse(value).ok_or_else(|| format!("unknown dimension {value}"))?;
+                index += 2;
+            }
+            other => return Err(format!("unknown structure-pieces option {other}")),
+        }
+    }
+    Ok(dimension)
+}
+
+/// 下界：要塞布局不看地形，种子 × 区块网格（含负坐标和远处坐标）。
+///
+/// The nether: fortress layouts ignore terrain, so seeds × a chunk grid (negative and
+/// far coordinates included).
+fn build_nether_queries() -> Vec<Query> {
+    let mut queries = Vec::new();
+    for &seed in &SEEDS {
+        for &(cx, cz) in &CHUNKS {
+            for (dx, dz) in [(0, 0), (3, -5), (-7, 2), (11, 13)] {
+                queries.push(Query {
+                    kind: "nether_fortress",
+                    seed,
+                    cx: cx + dx,
+                    cz: cz + dz,
+                    arg: 0,
+                });
+            }
+        }
+    }
+    queries
+}
+
+/// 末地：末地城布局的起点高度由地形喂入（`getLowestYIn5by5BoxOffset7Blocks`），
+/// 这里给几档常见高度。
+///
+/// The end: the end city start height comes from terrain
+/// (`getLowestYIn5by5BoxOffset7Blocks`); a few typical heights are fed in here.
+fn build_end_queries() -> Vec<Query> {
+    let mut queries = Vec::new();
+    for &seed in &SEEDS {
+        for &(cx, cz) in &CHUNKS {
+            for start_y in [60, 64, 75] {
+                queries.push(Query {
+                    kind: "end_city",
+                    seed,
+                    cx,
+                    cz,
+                    arg: start_y,
+                });
+            }
+        }
+    }
+    queries
 }
 
 fn build_queries() -> Vec<Query> {
@@ -181,6 +256,7 @@ fn rust_lines(q: &Query) -> Result<Vec<String>, String> {
         "stronghold" => pieces::stronghold::generate(q.seed, q.cx, q.cz),
         "ocean_monument" => pieces::ocean_monument::generate(q.seed, q.cx, q.cz),
         "woodland_mansion" => pieces::woodland_mansion::generate(q.seed, q.cx, q.cz, q.arg)?,
+        "nether_fortress" => pieces::nether_fortress::generate(q.seed, q.cx, q.cz),
         other => return Err(format!("no Rust layout for kind {other}")),
     };
     Ok(pieces.iter().map(Piece::canonical_line).collect())
