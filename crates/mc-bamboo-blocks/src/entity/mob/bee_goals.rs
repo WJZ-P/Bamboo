@@ -1239,7 +1239,8 @@ pub fn apply_enter_hive(
         {
             entity.set_saved_flower_pos(Some(flower));
         }
-        entity.store(occupant)
+        entity.store(occupant);
+        true
     });
     if stored == Some(true) {
         world.play_sound(

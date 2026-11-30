@@ -26,6 +26,7 @@ pub mod dispense;
 pub mod dispenser;
 pub mod durability;
 pub mod entity;
+pub mod features;
 pub mod fluid;
 pub mod game_event;
 pub mod gamerules;

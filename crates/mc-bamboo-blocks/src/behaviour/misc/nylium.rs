@@ -1,11 +1,18 @@
 //! `NyliumBlock`、`NetherrackBlock`：被盖住的菌岩退回下界岩，骨粉让下界岩长出旁边的菌岩。
 //!
-//! 骨粉在菌岩上长下界植物要世界生成的地物，不做。
+//! 骨粉在菌岩上当场放世界生成的地物 `nylium_bonemeal`，长出菌索、菌和下界苗。
+//!
+//! `NyliumBlock`, `NetherrackBlock`: covered nylium turns back into netherrack, and bone meal
+//! spreads nearby nylium onto netherrack. Bone meal on nylium places the worldgen feature
+//! `nylium_bonemeal` on the spot: roots, fungi and sprouts.
 
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{blocks, tags::block_tags};
 
-use crate::{behaviour::Behaviour, state::BlockState, world::World};
+use crate::{behaviour::Behaviour, features, state::BlockState, world::World};
+
+/// `NetherFeatures.NYLIUM_BONEMEAL`。
+const NYLIUM_BONEMEAL: &str = "minecraft:nylium_bonemeal";
 
 /// 挡光到这个程度（官方的 `getMaxLightLevel`）菌岩就活不下去。
 const MAX_LIGHT: i32 = 15;
@@ -19,6 +26,28 @@ impl Behaviour for Nylium {
         let above = world.block_state(pos.above());
         if above.light_dampening_from_plain_block_below() >= MAX_LIGHT {
             world.set_block_and_update(pos, BlockState(blocks::NETHERRACK));
+        }
+    }
+
+    /// 上面是空气，而且还在世界里。
+    ///
+    /// The cell above is air and inside the world.
+    fn is_valid_bonemeal_target(&self, _state: BlockState, world: &World, pos: BlockPos) -> bool {
+        world.block_state(pos.above()).is_air() && world.is_inside_build_height(pos.y + 1)
+    }
+
+    fn is_bonemeal_success(&self, _state: BlockState, _world: &World, _pos: BlockPos) -> bool {
+        true
+    }
+
+    /// `NyliumBlock.performBonemeal`：上面一格在世界里时放 `nylium_bonemeal`。
+    ///
+    /// `NyliumBlock.performBonemeal`: place `nylium_bonemeal` when the cell above is inside
+    /// the world.
+    fn perform_bonemeal(&self, _state: BlockState, world: &mut World, pos: BlockPos) {
+        let above = pos.above();
+        if world.is_inside_build_height(above.y) && features::has_feature(NYLIUM_BONEMEAL) {
+            features::place_feature(world, NYLIUM_BONEMEAL, above);
         }
     }
 }

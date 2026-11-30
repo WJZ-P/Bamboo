@@ -58,6 +58,17 @@ pub trait BlockAccess {
     /// `blockEntity.loadWithComponents(nbt)`: record the block-entity nbt at the
     /// position. The default drops it; only `FeatureWorld` collects it.
     fn set_block_entity(&mut self, _x: i32, _y: i32, _z: i32, _nbt: &mc_bamboo_nbt::Tag) {}
+
+    /// 实时世界自己跑 `updateShapeAtEdge` 的一个面（真的方块行为、真的计划刻、
+    /// `level.getRandom()`），返回 `true`；别的实现返回 `false`，由这里的假世界跑。
+    ///
+    /// A live level runs one face of `updateShapeAtEdge` itself (real block behaviour,
+    /// real scheduled ticks, `level.getRandom()`) and returns `true`; other
+    /// implementations return `false` and the stand-in level here runs it.
+    fn live_update_face(&mut self, _cell: Pos, _direction: Direction) -> bool {
+        false
+    }
+
     fn min_y(&self) -> i32;
     fn max_y(&self) -> i32;
 }
@@ -73,6 +84,14 @@ impl BlockAccess for FeatureWorld<'_> {
 
     fn set_block_entity(&mut self, x: i32, y: i32, z: i32, nbt: &mc_bamboo_nbt::Tag) {
         FeatureWorld::set_block_entity(self, x, y, z, nbt);
+    }
+
+    fn live_update_face(&mut self, cell: Pos, direction: Direction) -> bool {
+        let Some(live) = self.live_level() else {
+            return false;
+        };
+        live.update_face(cell, direction);
+        true
     }
 
     fn min_y(&self) -> i32 {
@@ -330,10 +349,10 @@ pub fn update_shape_at_edge(
                         (min.0 + x, min.1 + y, min.2 + z)
                     };
                     let full = c != c_size && shape.contains(&cell(c));
-                    if !last_full && full {
+                    if !last_full && full && !level.world.live_update_face(cell(c), negative) {
                         update_face(&mut level, cell(c), negative);
                     }
-                    if last_full && !full {
+                    if last_full && !full && !level.world.live_update_face(cell(c - 1), positive) {
                         update_face(&mut level, cell(c - 1), positive);
                     }
                     last_full = full;
