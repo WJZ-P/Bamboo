@@ -188,8 +188,18 @@ pub fn writes_world(state: BlockState) -> bool {
 /// `state.entityInside(level, pos, entity, ...)` 写世界的那部分。`state` 是
 /// `checkInsideBlocks` 访问这一格时读到的状态。
 ///
+/// 执行时重读这一格：官方是访问时当场调用，读到的就是当前状态；并行驱动把命令攒到落地阶段，
+/// 前面的命令可能已经拆掉或改过这一格，换了方块就不再执行，同一种方块用当前状态。
+///
 /// The world-writing part of `state.entityInside`; `state` is what `checkInsideBlocks` read.
+/// The cell is read again here: vanilla calls it on the spot, while the parallel driver may
+/// apply it after other commands changed the cell, so a different block is skipped.
 pub fn entity_inside(world: &mut World, pos: BlockPos, state: BlockState, entity: &InsideEntity) {
+    let current = world.block_state(pos);
+    if !current.is_same_block(state) {
+        return;
+    }
+    let state = current;
     if state.is_a(BlockAncestor::BasePressurePlateBlock) {
         super::attached::pressure_plate::entity_inside(state, world, pos, entity);
     } else if state.is_a(BlockAncestor::TripWireBlock) {
@@ -205,6 +215,44 @@ pub(crate) fn center(pos: BlockPos) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 落地时这一格已经不是压力板了（并行驱动里前面的命令拆了它）：什么也不写。
+    #[test]
+    fn a_cell_that_changed_block_is_left_alone() {
+        use mc_bamboo_data::blocks;
+
+        use crate::{BlockTicks, testing::TestLevel};
+
+        let pos = BlockPos::new(0, 64, 0);
+        let mut level = TestLevel::new();
+        level.set(pos.below(), BlockState(blocks::STONE));
+        let mut ticks = BlockTicks::new();
+        let entity = InsideEntity {
+            uid: 7,
+            bounds: Aabb::new(0.2, 64.0, 0.2, 0.8, 65.8, 0.8),
+            living: true,
+            ignores_triggers: false,
+            context: EventContext::default(),
+        };
+        let mut world = World::new(&mut level, &mut ticks);
+        entity_inside(
+            &mut world,
+            pos,
+            BlockState(blocks::OAK_PRESSURE_PLATE),
+            &entity,
+        );
+        assert!(world.block_state(pos).is_air());
+        drop(world);
+        level.set(pos, BlockState(blocks::OAK_PRESSURE_PLATE));
+        let mut world = World::new(&mut level, &mut ticks);
+        entity_inside(
+            &mut world,
+            pos,
+            BlockState(blocks::OAK_PRESSURE_PLATE),
+            &entity,
+        );
+        assert!(world.block_state(pos).get(crate::state::POWERED));
+    }
 
     #[test]
     fn bats_and_marker_stands_ignore_block_triggers() {

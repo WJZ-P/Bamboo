@@ -69,7 +69,8 @@ impl Behaviour for Button {
         InteractionResult::Success
     }
 
-    /// `checkPressed`。官方还要看按钮上有没有箭，这个世界没有实体，到时间就弹回来。
+    /// `checkPressed`。官方还要看按钮上有没有箭（`entityInside` 里箭按下木按钮），
+    /// 那部分还没接，到时间就弹回来。
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         if state.get(POWERED) {
             world.set_block_and_update(pos, state.with(POWERED, false));
