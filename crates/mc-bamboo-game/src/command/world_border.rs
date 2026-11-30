@@ -308,7 +308,7 @@ fn format_seconds(ticks: i64) -> String {
 /// ties to even, while Java's `Formatter` uses HALF_UP on the double's shortest
 /// decimal representation: `2.675` prints `"2.68"` in Java but `"2.67"` in Rust,
 /// and `1.25` with `%.1f` is `"1.3"`. Round the shortest decimal string HALF_UP.
-fn format_fixed(value: f64, digits: usize) -> String {
+pub(crate) fn format_fixed(value: f64, digits: usize) -> String {
     let text = format!("{value}");
     let (negative, unsigned) = text
         .strip_prefix('-')

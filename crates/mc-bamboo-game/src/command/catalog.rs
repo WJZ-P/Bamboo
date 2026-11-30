@@ -10,8 +10,8 @@ use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, attribute, blocks, bossbar, clone,
     damage, data, datapack, datapack_suggestions, effect, enchant, execute, experience, function,
     gamerule, items, kill, loot, particle, players, playsound, random, ride, rotate, save,
-    scoreboard, spectate, stopsound, stopwatch, summon, swing, tag, team, teleport, text, time,
-    title, trigger, weather, world_border, world_settings,
+    scoreboard, spectate, spread, stopsound, stopwatch, summon, swing, tag, team, teleport, text,
+    time, title, trigger, weather, world_border, world_settings,
 };
 
 struct Builder {
@@ -165,6 +165,7 @@ pub(crate) fn build() -> Commands {
     register_swing(&mut builder, root);
     register_attribute(&mut builder, root);
     register_spectate(&mut builder, root);
+    register_spreadplayers(&mut builder, root);
     Commands {
         graph: builder.graph,
         actions: builder.actions,
@@ -2406,6 +2407,50 @@ fn register_spectate(builder: &mut Builder, root: usize) {
         0,
     );
     builder.run_island(player, spectate::spectate);
+}
+
+/// 官方 `SpreadPlayersCommand.register`：`<center> <spreadDistance> <maxRange>` 之后是
+/// `<respectTeams> <targets>` 或 `under <maxHeight> <respectTeams> <targets>`。
+///
+/// Official `SpreadPlayersCommand.register`: after `<center> <spreadDistance> <maxRange>`
+/// come `<respectTeams> <targets>` or `under <maxHeight> <respectTeams> <targets>`.
+fn register_spreadplayers(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "spreadplayers", permission::GAMEMASTERS);
+    let center = builder.argument(command, "center", ArgumentType::Vec2, 0);
+    let distance = builder.argument(
+        center,
+        "spreadDistance",
+        ArgumentType::Float {
+            min: 0.0,
+            max: f32::MAX,
+        },
+        0,
+    );
+    let range = builder.argument(
+        distance,
+        "maxRange",
+        ArgumentType::Float {
+            min: 1.0,
+            max: f32::MAX,
+        },
+        0,
+    );
+    let teams = builder.argument(range, "respectTeams", ArgumentType::Bool, 0);
+    let targets = builder.argument(teams, "targets", entities_argument(), 0);
+    builder.run_island(targets, spread::spreadplayers);
+    let under = builder.literal(range, "under", 0);
+    let height = builder.argument(
+        under,
+        "maxHeight",
+        ArgumentType::Integer {
+            min: i32::MIN,
+            max: i32::MAX,
+        },
+        0,
+    );
+    let teams = builder.argument(height, "respectTeams", ArgumentType::Bool, 0);
+    let targets = builder.argument(teams, "targets", entities_argument(), 0);
+    builder.run_island(targets, spread::spreadplayers);
 }
 
 fn entity_argument() -> ArgumentType {

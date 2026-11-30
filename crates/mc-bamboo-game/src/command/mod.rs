@@ -65,6 +65,7 @@ pub(crate) mod select;
 pub(crate) mod slots;
 pub(crate) mod source;
 mod spectate;
+mod spread;
 mod stopsound;
 pub(crate) mod stopwatch;
 mod structure_predicate;
@@ -74,7 +75,10 @@ mod tag;
 mod team;
 mod teleport;
 
-pub(crate) use teleport::{place_player, place_player_at_respawn, snap_player};
+pub(crate) use teleport::{
+    place_player, place_player_at_respawn, snap_player, teleport_keeping_rotation,
+};
+pub(crate) use world_border::format_fixed as java_fixed;
 mod nbt_visitor;
 mod text;
 mod time;

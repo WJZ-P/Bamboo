@@ -56,6 +56,7 @@ const ROOTS: &[&str] = &[
     "swing",
     "attribute",
     "spectate",
+    "spreadplayers",
 ];
 
 /// 从官方报告里取一个根节点。
