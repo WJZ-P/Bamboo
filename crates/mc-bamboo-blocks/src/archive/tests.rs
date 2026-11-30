@@ -199,7 +199,10 @@ fn block_state_codec_handles_properties() {
 fn a_loaded_anvil_hurts_entities_by_default() {
     for (block, hurts) in [("minecraft:anvil", true), ("minecraft:sand", false)] {
         let tag = Tag::Compound(vec![
-            ("id".to_owned(), Tag::String("minecraft:falling_block".to_owned())),
+            (
+                "id".to_owned(),
+                Tag::String("minecraft:falling_block".to_owned()),
+            ),
             ("BlockState".to_owned(), Tag::String(block.to_owned())),
             (
                 "Pos".to_owned(),
