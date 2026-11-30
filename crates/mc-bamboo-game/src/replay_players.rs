@@ -105,16 +105,22 @@ impl ReplayPlayers {
             .collect()
     }
 
-    /// 生物打一名玩家。`attacker` 是打人的生物这一刻的公开数据。
+    /// 生物打一名玩家。`attacker` 是打人的生物这一刻的公开数据。`level_random` 是对拍
+    /// 假世界的 `level.random`：盔甲的耐久附魔从它取数。
+    ///
+    /// A mob hits a player. `attacker` is the mob's public data this tick; `level_random`
+    /// is the oracle world's `level.random`, which armour durability enchantments draw from.
     pub fn hurt(
         &mut self,
         target: EntityUid,
         source: DamageSource,
         amount: f32,
         attacker: Option<&EntityPublic>,
+        level_random: &mc_bamboo_blocks::LevelRandom,
     ) -> PlayerHurtNow {
         let mut parts = self.region.hurt_parts();
         parts.attacker = attacker;
+        parts.level_random = level_random;
         let (hurt, death_drops) =
             crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount);
         PlayerHurtNow { hurt, death_drops }

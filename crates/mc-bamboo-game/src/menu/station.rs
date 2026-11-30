@@ -78,6 +78,13 @@ pub(crate) struct InventoryCursor {
     quickcraft_status: i32,
     quickcraft_type: i32,
     quickcraft_slots: Vec<usize>,
+    /// 服务端改了、还没发给客户端的物品栏槽位，按槽号记位。盔甲受击扣耐久时标记，
+    /// 玩家 tick 里没开别的菜单时统一发出去（官方 `inventoryMenu.broadcastChanges`）。
+    ///
+    /// Inventory slots the server changed but has not sent yet, one bit per slot. Armour
+    /// durability marks them on hurt; the player tick sends them while no other menu is
+    /// open (vanilla `inventoryMenu.broadcastChanges`).
+    pending_sync: u64,
 }
 
 impl InventoryCursor {
@@ -93,12 +100,52 @@ impl InventoryCursor {
             quickcraft_status: 0,
             quickcraft_type: 0,
             quickcraft_slots: Vec::new(),
+            pending_sync: 0,
         }
     }
 
     fn force_slot(&mut self, slot: usize, stack: &ItemStack) {
         if let Some(remote) = self.remote_slots.get_mut(slot) {
             remote.force(stack);
+        }
+        if slot < INVENTORY_SLOTS {
+            self.pending_sync &= !(1_u64 << slot);
+        }
+    }
+}
+
+/// 记下这一格改了、等玩家 tick 再发。
+///
+/// Note that this slot changed; the player tick sends it.
+pub(crate) fn mark_inventory_slot(player: &mut Player, slot: usize) {
+    if slot < INVENTORY_SLOTS {
+        player.inventory_cursor.pending_sync |= 1_u64 << slot;
+    }
+}
+
+/// 官方 `ServerPlayer.tick` 的 `containerMenu.broadcastChanges()` 落在物品栏菜单上的那一半：
+/// 没开别的菜单的玩家，把标记过的槽一格一格发出去。开着别的菜单时留着，等关了菜单、
+/// 物品栏菜单重新当家时再发。
+///
+/// The inventory-menu half of `containerMenu.broadcastChanges()` in vanilla
+/// `ServerPlayer.tick`: for a player with no other menu open, send each marked slot. With
+/// another menu open they wait until it closes and the inventory menu is current again.
+pub(crate) fn broadcast_pending_inventory_slots(region: &mut Region) {
+    let Region {
+        players,
+        menus,
+        links,
+        ..
+    } = region;
+    for (id, player) in players.iter_mut() {
+        let pending = player.inventory_cursor.pending_sync;
+        if pending == 0 || menus.contains_key(id) {
+            continue;
+        }
+        for slot in 0..INVENTORY_SLOTS {
+            if pending & (1_u64 << slot) != 0 {
+                crate::inventory::send_slot(player, links, slot);
+            }
         }
     }
 }

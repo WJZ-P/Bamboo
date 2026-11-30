@@ -142,6 +142,10 @@ pub(crate) struct HurtParts<'a> {
     pub players: &'a mut BTreeMap<PlayerId, Player>,
     pub links: &'a mut Links,
     pub sound_seeds: &'a LevelRandom,
+    /// `Level.random`：盔甲受击时耐久附魔从这里取数。
+    ///
+    /// `Level.random`: armour durability enchantments draw from it on hurt.
+    pub level_random: &'a LevelRandom,
     pub entities: &'a mut Entities,
     pub difficulty: i32,
     pub rules: &'a GameRuleSet,
@@ -169,6 +173,7 @@ impl Region {
             players: &mut self.players,
             links: &mut self.links,
             sound_seeds: &self.sound_seed_generator,
+            level_random: &self.random,
             entities: &mut self.entities,
             difficulty: self.global.difficulty as i32,
             rules: &self.global.rules,
@@ -405,6 +410,13 @@ fn hurt_player_damage(
     {
         return (false, None);
     }
+    // `hurtHelmet` / `hurtArmor` 扣装备耐久，坏掉的那件不再算进下面的护甲和保护附魔。
+    // `hurtHelmet` / `hurtArmor` spend equipment durability; a broken piece no longer counts
+    // towards the armour and protection below.
+    let helmet = crate::player_armor::hurt_equipment(parts, id, &source, amount);
+    let Some(player) = parts.players.get_mut(&id) else {
+        return (false, None);
+    };
     let position = player.position();
     let max_health = crate::player_effects::max_health(player);
     let armor = {
@@ -432,16 +444,9 @@ fn hurt_player_damage(
             .amplifier(mc_bamboo_data::registries::mob_effect::RESISTANCE);
         armor
     };
-    // `LivingEntity.hurtServer` 的 `DAMAGES_HELMET`：头上有任何东西就乘 0.75。
-    // 官方这里还会 `Player.hurtHelmet` 扣头盔耐久；玩家盔甲受击扣耐久（`hurtArmor`）
-    // 整体还没做，头盔这一份也一起留着。
-    // `DAMAGES_HELMET` in `LivingEntity.hurtServer`: anything on the head scales by 0.75.
-    // Vanilla also spends helmet durability in `Player.hurtHelmet`; armour durability on
-    // hurt (`hurtArmor`) is not modelled yet, and the helmet share waits with it.
-    let helmet = player
-        .inventory
-        .equipment(mc_bamboo_protocol::packet::play::EquipmentSlot::Head)
-        .is_some_and(|stack| !stack.is_empty());
+    // `LivingEntity.hurtServer` 的 `DAMAGES_HELMET`：扣头盔之前头上有任何东西就乘 0.75。
+    // `DAMAGES_HELMET` in `LivingEntity.hurtServer`: anything on the head before the helmet
+    // is spent scales the hit by 0.75.
     let (outcome, hurt_yaw, sync, saturation) = {
         let outcome = player.health.hurt(
             amount, source, difficulty, armor, position, max_health, helmet,

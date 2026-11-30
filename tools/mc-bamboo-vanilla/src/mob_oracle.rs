@@ -1596,7 +1596,7 @@ impl Level for MobLevel {
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     ) -> Option<mc_bamboo_blocks::PlayerHurtNow> {
         let game = self.game.as_mut()?;
-        let mut outcome = game.hurt(target, source, amount, attacker);
+        let mut outcome = game.hurt(target, source, amount, attacker, &self.random);
         if self.wrong_was_hurt {
             outcome.hurt = true;
         }

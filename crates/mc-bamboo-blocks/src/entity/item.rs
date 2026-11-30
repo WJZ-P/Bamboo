@@ -705,6 +705,14 @@ impl DamageKind {
 ///
 /// `ItemStack.canBeHurtBy`: a `damage_resistant` set that contains the damage type blocks it.
 fn can_be_hurt_by(stack: &ItemStack, kind: DamageKind) -> bool {
+    can_be_hurt_by_type(stack, kind.name())
+}
+
+/// 同 [`can_be_hurt_by`]，伤害类型按 `minecraft:damage_type` 的名字给。
+///
+/// Same as [`can_be_hurt_by`], with the damage type given by its `minecraft:damage_type`
+/// name.
+pub(crate) fn can_be_hurt_by_type(stack: &ItemStack, damage_type: &str) -> bool {
     let Ok(patch) = ComponentPatch::from_opaque(stack) else {
         return true;
     };
@@ -715,7 +723,7 @@ fn can_be_hurt_by(stack: &ItemStack, kind: DamageKind) -> bool {
     ) else {
         return true;
     };
-    !holder_contains(set, damage_type_id(kind.name()))
+    !holder_contains(set, damage_type_id(damage_type))
 }
 
 fn holder_contains(set: &HolderSet, id: i32) -> bool {
