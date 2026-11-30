@@ -761,7 +761,7 @@ impl Level for RegionLevel<'_> {
             self.block_items.remove(&pos);
         }
         if written {
-            crate::command_block::forget_if_replaced(self.command_blocks, pos, state);
+            crate::command_block::forget_if_replaced(self.command_blocks, pos, previous, state);
         }
         // 官方 `Level.setBlock` 只在 `UPDATE_CLIENTS` 时才 `sendBlockUpdated`，
         // 活塞的移动方块用 `UPDATE_INVISIBLE` 写，客户端会自己播放动画。
@@ -1441,6 +1441,29 @@ impl Level for RegionLevel<'_> {
         self.dirty.mark(pos.chunk());
         self.notify_container(pos);
         self.containers.remove(&pos);
+    }
+
+    fn command_block(&self, pos: BlockPos) -> Option<mc_bamboo_blocks::CommandBlockFlags> {
+        let state = BlockState(self.chunks.block(pos)?);
+        crate::command_block::flags_at(self.command_blocks, state, pos)
+    }
+
+    fn set_command_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        let state = mc_bamboo_blocks::level::Level::block_state(self, pos);
+        if !crate::command_block::is_command_block(state) {
+            return;
+        }
+        crate::command_block::record_mut(self.command_blocks, pos, state).set_powered(powered);
+        self.dirty.mark(pos.chunk());
+    }
+
+    fn set_command_block_condition_met(&mut self, pos: BlockPos, met: bool) {
+        let state = mc_bamboo_blocks::level::Level::block_state(self, pos);
+        if !crate::command_block::is_command_block(state) {
+            return;
+        }
+        crate::command_block::record_mut(self.command_blocks, pos, state).set_condition_met(met);
+        self.dirty.mark(pos.chunk());
     }
 
     /// `BlockEntity.preRemoveSideEffects` 掉落的是这一格方块实体自己的槽位表，

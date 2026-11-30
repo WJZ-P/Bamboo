@@ -682,6 +682,46 @@ B 给 `World` 注入跨层回调在 `apply` 里跑命令，代价是闭包仍与
 `UpdateLastExecution` 都在 `perform` 里读执行时的值；官方 `BaseCommandBlock.performCommand`
 读的是 `activateMinecart` 那一刻矿车携带的值。
 
+#### 8.8.1 命令方块（方块）：在计划刻阶段当场执行
+
+方块形态的命令方块和矿车不同：官方在计划刻阶段执行（`ServerLevel.tick` 的
+`blockTicks.tick` → `ServerLevel.tickBlock` → `CommandBlock.tick` → `execute` /
+`executeChain` → `BaseCommandBlock.performCommand`），这一段在 Bamboo 里是一条串行的
+出队循环，有天然的插入点，所以照官方时机做了，不延迟：
+
+- 方块层（`mc_bamboo_blocks::run_due_ticks_until_command` / `resume_due_ticks`）收好这一刻
+  到期的方块计划刻，按顺序跑，碰到「这一格还是排刻的那个命令方块」的那一条就停下，把它
+  （已出队）交回；游戏层 `interaction::run_block_ticks` 放掉 `World`，拿整份 `Region` 和
+  `GlobalPort` 当场跑 `command_block::tick`，再调 `resume_due_ticks` 接着跑剩下的，最后一段
+  把流体刻也跑掉。同一刻排在后面的计划刻读得到命令的改动，和官方一致（`execute-oracle`
+  的 `same_tick_removal` 题：同一刻到期的两个命令方块，前一个拆掉后一个，后一个不跑；
+  `same_tick_later_tick_sees_command` 题：同一刻排在命令方块后面的仙人掌计划刻看得到命令拆掉的
+  石头。把命令方块改成等这一刻的计划刻跑完再执行，后一题就报差异）。
+- 通电（`neighborChanged` → `setPoweredAndUpdate`）、`markConditionMet`、排刻和比较器读数
+  留在方块层，经 `Level::command_block` 读写游戏层的命令方块表；命令方块那一条不进红石缓存的
+  触发（读类 `K_COMMAND_BLOCK` 不在白名单里）。
+- 快路径：`resume_due_ticks` 先扫一遍取出的到期刻的方块 ID（三个整数比较），没有命令方块就
+  走原来的整段（和 `run_due_ticks` 同一份 `due_ticks::<false>` 单态化代码，一个 `World`，
+  不逐条检查）；有才走逐条先比方块 ID 的那一版（`STOP = true`）。多出来的只有每段一次的
+  方块 ID 扫描。实测（release，`command_block::tests::scheduled_tick_benchmark`，两份一模一样的
+  场景各用一条驱动齐步走、每刻各自计时，谁先跑每刻轮换；合 main `416b6b0e` 之后的最后一轮）：
+  - 64×64 对侦测器（奇数刻约 8192 条方块计划刻，偶数刻没有），3×400 刻：改前 2.1643 s、改后
+    2.1725 s（+0.38%），奇数刻中位数 3.147 ms 对 3.131 ms（−0.50%）。前几轮同一场景是 +0.02%、
+    +0.20%、+0.31%。
+  - 400 个水源每 32 刻放下 / 拿走（流体计划刻为主），640 刻：改前 39.69 s、改后 40.05 s（+0.91%）；
+    前几轮是 +0.99%、+0.17%，两边对调（改后放在第一边）是 −0.07%。同一条驱动放两边的 A/A 对照是
+    −0.06%、−0.04%。流体刻那段两边跑的是同一份代码，波动和机器上同时在编译的其他任务有关。
+  - 每刻都有一个自动循环命令方块到期时，逐段驱动比没有它多 +0.58%（偶数刻中位数 125 ns →
+    7.7 µs，大部分是那条 `scoreboard` 命令本身）。
+- 多岛排队端口（`GlobalPort::Queued`，岛在自己的线程上跑计划刻）：本岛类命令当场执行；
+  全局类命令走 `command::run_compiled`，和岛上跑的函数一样连同绑定的来源（方块中心、朝向、
+  `island_bound`）排给主控，在岛上算成功（`SuccessCount` 加一）。主控交回时执行，那时已经不在
+  这个命令方块的输出捕获里：这条命令的输出不进 `LastOutput`、不广播给 OP，执行失败也不会把
+  `SuccessCount` 改回去；只碰计分板 / 命令存储的命令先在岛的快照上试做，同一刻后面的命令读得到，
+  其余（`time`、`gamerule`、`weather` 等）刻末才落地，同一刻里后面的计划刻读不到。单岛
+  （缺省）和精确模式（对拍、探针）走 `GlobalPort::Direct`，逐位按官方。这条差异记在 README。
+- `LastExecution` 用岛的时钟（和命令方块矿车一样），精确模式下等于 `GameTime`。
+
 ---
 
 ## 9. 红石热点优化（“JIT”）
@@ -1041,6 +1081,8 @@ B 给 `World` 注入跨层回调在 `apply` 里跑命令，代价是闭包仍与
 - 红石触发的命中率实验（9.7）和机器缓存（9.3）：**都做完**（`bec0707`、`docs/redstone-cache-design.md` §12–14）。第一版引擎、第二版确定性工作量门槛、第三版活塞门和方块实体 tick 重放已合入；`bamboo.toml` 的 `redstone_cache` 默认关，正式配置下九台机器只有红石线阵列划算。数字见 `docs/performance-optimizations.md` 7h / 7i。
 - 换全局分配器、换压缩后端，实测后决定：**没做**。
 - 世界生成的噪声阶段（`ae76868`）：纯函数和区块级 `chunkgen` oracle 做完，群系 quart 格和 `doFill` 的方块逐位对拍。地表规则、雕刻器（`docs/worldgen.md`）和接进 Director 流水线（本轮，`docs/worldgen.md`「接进游戏」）都已做完，`gen-world` 对拍 0 不一致；第二轮已把多阶段邻居视图 + `features`（矿石）接进 Director（`docs/worldgen.md`「第二轮」，`gen-world --through features` 0 不一致）；结构、生成时光照、其余地物类型还没接。
+- 命令方块（方块）的执行时机（8.8.1）：**照官方在计划刻阶段当场执行**，游戏层分段驱动计划刻；
+  多岛排队端口下全局类命令排给主控、岛上算成功，是已知差异。
 - 命令方块矿车命令的执行时机（8.8）：**没做，按设计约束保留延迟执行**。本轮对照 26.3 复核后确认挪回官方时机要改 tick 顺序、第 8 节写入规则和并行线程模型；**用户 2026-11-28 决定保留延迟执行**；复核又确认「矿车被移除则整条跳过命令」「执行时重读命令文本」两条次生差异，细节见 8.8，已知差异记在 README。
 - S4 调度粒度（5.3.1 的派活节奏）：**原型量完后已删除（2026-11-28 集成，用户决定）**，下面是当时的记录。
   **设计 + 默认关闭的原型实测做完（2026-11-28，分支 `cx-s4`）**，

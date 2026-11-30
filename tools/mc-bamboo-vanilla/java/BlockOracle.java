@@ -235,7 +235,9 @@ import net.minecraft.world.level.entity.LevelEntityGetter;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.gamerules.GameRule;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.levelgen.FlatLevelSource;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -387,7 +389,8 @@ import sun.misc.Unsafe;
  *     random-loop:<调用点>   极端的随机数让官方代码取了十万次以上。
  *     random-positional:<调用点>  官方要一个按位置派生的随机源，目前没有出现过。
  *     explosion:<调用点>     走到了 level.explode，比如主世界用重生锚。
- *     worldgen:<调用点>      走到了世界生成，比如骨粉催熟树苗。
+ *     worldgen:<调用点>      走到了 Bamboo 不当场放的世界生成，比如骨粉让菌长成巨型菌。树苗、杜鹃、蘑菇、草方块、苔藓块和
+ *                            菌岩的调用点拿到生成器照常跑，见 FakeChunkSource。
  *     impossible:<调用点>    残缺的多格结构让官方代码读了别的方块没有的属性，真实世界到不了这种状态。
  *     untick:<类名>          flow 题往后跑时要执行 --untick 里的类的计划刻。
  *     exception:<类名>       官方代码抛了别的异常。这是假世界的 bug，正常的运行里不该有，异常的栈写在 stderr。
@@ -438,7 +441,8 @@ import sun.misc.Unsafe;
  *     固定题    随机题之外另有几道固定场景的题：活塞（推出、收回、粘性收回、粘液块分支、推不动、打掉火把）按
  *               settle = 1..4 各出一遍，漏斗和投掷器按 settle = 1、9、40、100 各出一遍，合成器按 settle = 0、1、7
  *               各出一遍（合成成功、吐进容器、吐到空气、剩余物、比较器读数这些路径随机题很难碰到）。
- *               它们排在随机题的号段后面，id 分别从 1000000、2000000、3000000 开始。
+ *               它们排在随机题的号段后面，id 分别从 1000000、2000000、3000000 开始。树苗、杜鹃、蘑菇、草方块、苔藓块
+ *               和菌岩当场放地物的固定题从 9000000 开始，要真的长出来的题按题号跑官方代码挑出，见 treeScenarios。
  *     连锁      Level.setBlock 和 LevelChunk.setBlockState 按官方写的，包括 onPlace、affectNeighborsAfterRemoval、
  *               updateNeighborsAt、updateNeighbourShapes，邻居队列是真正的 CollectingNeighborUpdater，
  *               链长限制是 header 里的 maxChainedUpdates。
@@ -898,6 +902,9 @@ public final class BlockOracle {
             this.overworld = registries.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.OVERWORLD);
             this.plains = registries.lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
             this.biomes = new BiomeManager((x, y, z) -> plains, 0L);
+            // 树苗、骨粉放地物时官方把它传给 `Feature.place`；能到的地物都不读它，给一个平原的超平坦。
+            // Saplings and bone meal hand it to `Feature.place`; no reachable feature reads it.
+            this.chunkSource.generator = new FlatLevelSource(new FlatLevelGeneratorSettings(Optional.empty(), plains, List.of()));
             this.damageSources = new DamageSources(registries);
             this.server = FakeServer.create(managers, gameRules);
             this.scoreboard = new ServerScoreboard(server);
@@ -1064,15 +1071,33 @@ public final class BlockOracle {
         }
     }
 
-    /** 走到世界生成或者要真正的区块时排除，这些都在 Bamboo 的范围外。 */
+    /**
+     * 走到世界生成或者要真正的区块时排除，这些都在 Bamboo 的范围外。树苗、杜鹃、蘑菇、草方块、苔藓块和菌岩在随机刻
+     * 和骨粉里当场放地物，Bamboo 也照做，这几个调用点拿到一个生成器接着跑；巨型菌、自然刷怪这些照旧排除。
+     *
+     * <p>World generation and real chunks are out of scope. Saplings, azaleas, mushrooms, grass, moss and nylium
+     * place features on the spot from random ticks and bone meal, which Bamboo does too, so those call sites get
+     * a generator; huge fungi and natural spawning stay excluded.
+     */
     private static final class FakeChunkSource extends ServerChunkCache {
+        /** 调用 getGenerator 的官方类（简单名），这些可以放地物。 */
+        private static final Set<String> FEATURE_GROWERS = Set.of("SaplingBlock", "AzaleaBlock", "MushroomBlock",
+                "GrassBlock", "BonemealableFeaturePlacerBlock", "NyliumBlock");
+
+        private ChunkGenerator generator;
+
         private FakeChunkSource() {
             super(null, null, null, null, null, null, 0, 0, false, null);
         }
 
         @Override
         public ChunkGenerator getGenerator() {
-            throw new SkipCase("worldgen:" + OracleRandom.callSite());
+            String site = OracleRandom.callSite();
+            int dot = site.indexOf('.');
+            if (dot > 0 && FEATURE_GROWERS.contains(site.substring(0, dot))) {
+                return generator;
+            }
+            throw new SkipCase("worldgen:" + site);
         }
 
         @Override
@@ -2745,6 +2770,8 @@ public final class BlockOracle {
         final boolean analogContent;
         final List<String> gained;
         boolean touchedRandom;
+        /** 世界随机源这题取了几次数，长树固定题找题时用。 */
+        int levelDraws;
         /** `LegacyRandomSource` 跑完这题之后的种子，和 Bamboo 的 `LevelRandom::source().seed()` 对。 */
         long randomSeed;
 
@@ -3363,6 +3390,249 @@ public final class BlockOracle {
                 cases.add(c);
             }
             return cases;
+        }
+
+        /** 长树固定题的树苗在这一格，地面在下面一层。 */
+        private static final BlockPos TREE_CELL = new BlockPos(0, 64, 0);
+
+        /**
+         * 一道长树固定题：场景，和要找的结果。{@code wanted} 不是空的时候，从当前题号起一题一题跑官方代码，
+         * 留下第一个结果满足它的（比如真的长出了树），见 {@link Runner#treeCases}。
+         *
+         * <p>One fixed tree case: the scene and the outcome to look for. When {@code wanted} is set, the official
+         * code runs id by id and the first case whose outcome satisfies it is kept (a tree really grew, say).
+         */
+        private record TreeScenario(Scenario scenario, Predicate<Outcome> wanted) {
+        }
+
+        private static final Predicate<Outcome> GREW = outcome -> outcome.changes.size() > 3;
+        private static final Predicate<Outcome> BEE_NEST =
+                outcome -> outcome.changes.values().stream().anyMatch(state -> state.is(Blocks.BEE_NEST));
+        /** 骨粉成功、树也真的试着长了（取了好几个数），但是一格都没变：长不下，树苗放回去了。 */
+        private static final Predicate<Outcome> RESET =
+                outcome -> outcome.changes.isEmpty() && outcome.levelDraws > 4;
+
+        /**
+         * 树苗、杜鹃、蘑菇、草方块、苔藓块和菌岩当场放地物的固定题：每种树苗骨粉和随机刻、2×2 大树四个角、旁边有花、
+         * 长出蜂巢、长不下、泡水的胎生苗、杜鹃、两种蘑菇、草方块、两种苔藓块和两种菌岩。比方块、计划刻、事件和
+         * {@code level.random} 最后的种子。
+         *
+         * <p>Fixed cases for saplings, azaleas, mushrooms, grass, moss and nylium placing features on the spot:
+         * bone meal and random ticks on every sapling, all four corners of the 2x2 trees, flowers nearby, a bee
+         * nest, no room to grow, a waterlogged propagule, azaleas, both mushrooms, grass, both moss blocks and both
+         * nylia. Blocks, scheduled ticks, events and the final {@code level.random} seed are compared.
+         */
+        List<TreeScenario> treeScenarios() {
+            List<TreeScenario> scenarios = new ArrayList<>();
+            BiConsumer<Scenario, Predicate<Outcome>> add =
+                    (scenario, wanted) -> scenarios.add(new TreeScenario(scenario, wanted));
+            List<Block> singles = List.of(Blocks.OAK_SAPLING, Blocks.SPRUCE_SAPLING, Blocks.BIRCH_SAPLING,
+                    Blocks.JUNGLE_SAPLING, Blocks.ACACIA_SAPLING, Blocks.CHERRY_SAPLING, Blocks.POPLAR_SAPLING,
+                    Blocks.MANGROVE_PROPAGULE);
+            List<Block> megas = List.of(Blocks.SPRUCE_SAPLING, Blocks.JUNGLE_SAPLING, Blocks.DARK_OAK_SAPLING,
+                    Blocks.PALE_OAK_SAPLING);
+            for (Block sapling : singles) {
+                for (int k = 0; k < 2; k++) {
+                    add.accept(new Scenario(Kind.USE, sapling, Items.BONE_MEAL, c -> {
+                        saplingGround(c, sapling);
+                        c.put(TREE_CELL, grown(sapling));
+                        boneMeal(c, TREE_CELL);
+                    }), GREW);
+                }
+                add.accept(new Scenario(Kind.RANDOM, sapling, null, c -> {
+                    saplingGround(c, sapling);
+                    c.put(TREE_CELL, grown(sapling));
+                    randomTickAt(c, TREE_CELL);
+                }), GREW);
+            }
+            int[][] corners = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+            for (Block sapling : megas) {
+                for (int[] corner : corners) {
+                    add.accept(new Scenario(Kind.USE, sapling, Items.BONE_MEAL, c -> {
+                        saplingGround(c, sapling);
+                        twoByTwo(c, sapling);
+                        boneMeal(c, TREE_CELL.offset(corner[0], 0, corner[1]));
+                    }), GREW);
+                }
+                add.accept(new Scenario(Kind.RANDOM, sapling, null, c -> {
+                    saplingGround(c, sapling);
+                    twoByTwo(c, sapling);
+                    randomTickAt(c, TREE_CELL.offset(1, 0, 1));
+                }), GREW);
+            }
+            for (Block sapling : List.of(Blocks.OAK_SAPLING, Blocks.BIRCH_SAPLING, Blocks.CHERRY_SAPLING)) {
+                for (Predicate<Outcome> wanted : List.of(GREW, BEE_NEST)) {
+                    add.accept(new Scenario(Kind.USE, sapling, Items.BONE_MEAL, c -> {
+                        saplingGround(c, sapling);
+                        c.put(TREE_CELL, grown(sapling));
+                        c.put(TREE_CELL.offset(2, 0, -1), Blocks.POPPY.defaultBlockState());
+                        boneMeal(c, TREE_CELL);
+                    }), wanted);
+                }
+            }
+            for (Block azalea : List.of(Blocks.AZALEA, Blocks.FLOWERING_AZALEA)) {
+                for (int k = 0; k < 2; k++) {
+                    add.accept(new Scenario(Kind.USE, azalea, Items.BONE_MEAL, c -> {
+                        groundOf(c, Blocks.MOSS_BLOCK, 0, 4);
+                        c.put(TREE_CELL, azalea.defaultBlockState());
+                        boneMeal(c, TREE_CELL);
+                    }), GREW);
+                }
+            }
+            for (Block mushroom : List.of(Blocks.BROWN_MUSHROOM, Blocks.RED_MUSHROOM)) {
+                for (int k = 0; k < 2; k++) {
+                    add.accept(new Scenario(Kind.USE, mushroom, Items.BONE_MEAL, c -> {
+                        groundOf(c, Blocks.MYCELIUM, 0, 4);
+                        c.put(TREE_CELL, mushroom.defaultBlockState());
+                        boneMeal(c, TREE_CELL);
+                    }), GREW);
+                }
+            }
+            // 旁边一列脚手架：树叶长到它边上，updateShapeAtEdge 对形状外那一侧也跑 updateShape，脚手架借此排下计划刻。
+            // A column of scaffolding beside the sapling: leaves grow next to it, and the updateShape that
+            // updateShapeAtEdge runs on the far side of each face makes the scaffolding schedule a tick.
+            for (Block sapling : List.of(Blocks.OAK_SAPLING, Blocks.BIRCH_SAPLING)) {
+                add.accept(new Scenario(Kind.USE, sapling, Items.BONE_MEAL, c -> {
+                    saplingGround(c, sapling);
+                    c.put(TREE_CELL, grown(sapling));
+                    for (int dy = 0; dy <= 9; dy++) {
+                        c.put(TREE_CELL.offset(3, dy, 0), Blocks.SCAFFOLDING.defaultBlockState());
+                    }
+                    boneMeal(c, TREE_CELL);
+                }), GREW);
+            }
+            // 长不下：头上两格是石头，树放不下，树苗原样放回去（resetSaplings，标志 260）。
+            // No room: stone two blocks up, the tree fails and the saplings go back (resetSaplings, flags 260).
+            add.accept(new Scenario(Kind.USE, Blocks.OAK_SAPLING, Items.BONE_MEAL, c -> {
+                saplingGround(c, Blocks.OAK_SAPLING);
+                c.put(TREE_CELL, grown(Blocks.OAK_SAPLING));
+                c.put(TREE_CELL.above(2), Blocks.STONE.defaultBlockState());
+                boneMeal(c, TREE_CELL);
+            }), RESET);
+            add.accept(new Scenario(Kind.USE, Blocks.SPRUCE_SAPLING, Items.BONE_MEAL, c -> {
+                saplingGround(c, Blocks.SPRUCE_SAPLING);
+                twoByTwo(c, Blocks.SPRUCE_SAPLING);
+                c.put(TREE_CELL.offset(1, 3, 1), Blocks.STONE.defaultBlockState());
+                boneMeal(c, TREE_CELL);
+            }), RESET);
+            // 泡在水里的胎生苗：拿走时留下水（removeSapling 换成流体方块）。
+            // A waterlogged propagule: removing it leaves water (removeSapling writes the fluid block).
+            add.accept(new Scenario(Kind.USE, Blocks.MANGROVE_PROPAGULE, Items.BONE_MEAL, c -> {
+                saplingGround(c, Blocks.MANGROVE_PROPAGULE);
+                for (int dx = -1; dx <= 1; dx++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        c.put(TREE_CELL.offset(dx, 0, dz), Blocks.WATER.defaultBlockState());
+                    }
+                }
+                c.put(TREE_CELL, grown(Blocks.MANGROVE_PROPAGULE).setValue(BlockStateProperties.WATERLOGGED, true));
+                boneMeal(c, TREE_CELL);
+            }), GREW);
+            // 草方块：骨粉在附近长草和平原的花；旁边已经有草时偶尔长高，石头挡住时那一次放弃。
+            // Grass: bone meal grows grass and the plains flowers around; existing grass sometimes grows
+            // tall, and stone in the way gives up that try.
+            for (int k = 0; k < 3; k++) {
+                int variant = k;
+                add.accept(new Scenario(Kind.USE, Blocks.GRASS_BLOCK, Items.BONE_MEAL, c -> {
+                    groundOf(c, Blocks.GRASS_BLOCK, 0, 7);
+                    if (variant >= 1) {
+                        for (int dx = -2; dx <= 2; dx++) {
+                            c.put(TREE_CELL.offset(dx, 0, 1), Blocks.SHORT_GRASS.defaultBlockState());
+                        }
+                    }
+                    if (variant == 2) {
+                        c.put(TREE_CELL.offset(1, 0, -1), Blocks.STONE.defaultBlockState());
+                        c.put(TREE_CELL.offset(-2, 1, -1), Blocks.STONE.defaultBlockState());
+                        c.put(TREE_CELL.offset(3, -1, 2), Blocks.DIRT.defaultBlockState());
+                    }
+                    boneMeal(c, TREE_CELL.below());
+                }), GREW);
+            }
+            // 苔藓块、苍白苔藓块：在上面一格放植被斑块；菌岩：放 nylium_bonemeal。
+            // Moss and pale moss blocks place a vegetation patch above; nylium places nylium_bonemeal.
+            for (Block moss : List.of(Blocks.MOSS_BLOCK, Blocks.PALE_MOSS_BLOCK)) {
+                for (int k = 0; k < 2; k++) {
+                    add.accept(new Scenario(Kind.USE, moss, Items.BONE_MEAL, c -> {
+                        groundOf(c, Blocks.STONE, 0, 4);
+                        c.put(TREE_CELL.below(), moss.defaultBlockState());
+                        boneMeal(c, TREE_CELL.below());
+                    }), GREW);
+                }
+            }
+            for (Block nylium : List.of(Blocks.CRIMSON_NYLIUM, Blocks.WARPED_NYLIUM)) {
+                for (int k = 0; k < 2; k++) {
+                    add.accept(new Scenario(Kind.USE, nylium, Items.BONE_MEAL, c -> {
+                        groundOf(c, nylium, 0, 3);
+                        boneMeal(c, TREE_CELL.below());
+                    }), GREW);
+                }
+            }
+            // 第一步只是 stage 加一；单棵深色橡树苗不能用骨粉（要 2×2）。
+            // The first step only bumps stage; a lone dark oak sapling takes no bone meal (it needs a 2x2).
+            add.accept(new Scenario(Kind.USE, Blocks.OAK_SAPLING, Items.BONE_MEAL, c -> {
+                saplingGround(c, Blocks.OAK_SAPLING);
+                c.put(TREE_CELL, Blocks.OAK_SAPLING.defaultBlockState());
+                boneMeal(c, TREE_CELL);
+            }), null);
+            add.accept(new Scenario(Kind.USE, Blocks.DARK_OAK_SAPLING, Items.BONE_MEAL, c -> {
+                saplingGround(c, Blocks.DARK_OAK_SAPLING);
+                c.put(TREE_CELL, grown(Blocks.DARK_OAK_SAPLING));
+                boneMeal(c, TREE_CELL);
+            }), null);
+            return scenarios;
+        }
+
+        private static BlockState grown(Block sapling) {
+            return sapling.defaultBlockState().setValue(BlockStateProperties.STAGE, 1);
+        }
+
+        /**
+         * 树苗下面的地：红树胎生苗是两层泥巴再垫一层石头（根穿过泥巴往下长，碰到石头才停），别的是草方块。
+         *
+         * <p>The ground under the sapling: two layers of mud on stone for the propagule (its roots grow down
+         * through mud and stop at the stone), grass blocks for the rest.
+         */
+        private static void saplingGround(Case c, Block sapling) {
+            if (sapling == Blocks.MANGROVE_PROPAGULE) {
+                groundOf(c, Blocks.MUD, 0, 4);
+                groundOf(c, Blocks.MUD, -1, 4);
+                groundOf(c, Blocks.STONE, -2, 4);
+            } else {
+                groundOf(c, Blocks.GRASS_BLOCK, 0, 4);
+            }
+        }
+
+        /** {@code TREE_CELL} 下面 {@code 1 - dy} 层铺一块 (2r+2)×(2r+2) 的地，2×2 也在中间。 */
+        private static void groundOf(Case c, Block block, int dy, int radius) {
+            for (int dx = -radius; dx <= radius + 1; dx++) {
+                for (int dz = -radius; dz <= radius + 1; dz++) {
+                    c.put(TREE_CELL.offset(dx, dy - 1, dz), block.defaultBlockState());
+                }
+            }
+        }
+
+        private static void twoByTwo(Case c, Block sapling) {
+            for (int dx = 0; dx <= 1; dx++) {
+                for (int dz = 0; dz <= 1; dz++) {
+                    c.put(TREE_CELL.offset(dx, 0, dz), grown(sapling));
+                }
+            }
+        }
+
+        /** 站远一点，拿骨粉点 {@code pos} 的顶面。 */
+        private static void boneMeal(Case c, BlockPos pos) {
+            c.main = Items.BONE_MEAL;
+            c.hand = InteractionHand.MAIN_HAND;
+            c.hit = new BlockHitResult(new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5), Direction.UP, pos, false);
+            c.actor = new Vec3(pos.getX() + 0.5, pos.getY(), pos.getZ() + 12.5);
+            c.yaw = 180.0F;
+            c.pitch = 0.0F;
+        }
+
+        private static void randomTickAt(Case c, BlockPos pos) {
+            c.target = pos;
+            c.actor = new Vec3(pos.getX() + 0.5, pos.getY(), pos.getZ() + 12.5);
+            c.yaw = 180.0F;
+            c.pitch = 0.0F;
         }
 
         List<Case> pistonCases(int base) {
@@ -5162,6 +5432,53 @@ public final class BlockOracle {
         private static final int ARMOR_STAND_CASE_BASE = 7_000_000;
         /** 教程级红石机器固定题的 id 从这里开始。 */
         private static final int MACHINE_CASE_BASE = 8_000_000;
+        /** 树苗、杜鹃、蘑菇长树的固定题的 id 从这里开始。 */
+        private static final int TREE_CASE_BASE = 9_000_000;
+        /**
+         * 找题时题号每次跳这么多。世界随机源的种子是 `seed * 31 + id`，相邻种子的头几个数几乎一样
+         * （`java.util.Random` 的老毛病），跳一个大素数才能换到不一样的随机数。
+         *
+         * <p>The id step while searching. The world seed is `seed * 31 + id`, and neighbouring seeds give almost the
+         * same first draws (an old `java.util.Random` trait), so a large prime step is needed for different draws.
+         */
+        private static final int TREE_ID_STEP = 7_919;
+        /** 一道题最多试这么多个题号，找不到就留最后一个。 */
+        private static final int TREE_MAX_TRIES = 500;
+
+        /**
+         * 给长树固定题编号：要找结果的题从当前题号起按 {@link #TREE_ID_STEP} 一个个试，跑官方代码，留下第一个结果
+         * 满足条件的；不用找的直接用当前题号。题号只和 --seed、场景顺序有关，--case 能重现。
+         *
+         * <p>Number the fixed tree cases: a case with a wanted outcome tries ids {@link #TREE_ID_STEP} apart from the
+         * current one, runs the official code and keeps the first whose outcome matches; the others take the current
+         * id. Ids depend only on --seed and the scenario order, so --case reproduces them.
+         */
+        private List<Case> treeCases(List<Generator.TreeScenario> scenarios) {
+            List<Case> cases = new ArrayList<>();
+            int id = TREE_CASE_BASE;
+            for (Generator.TreeScenario tree : scenarios) {
+                Generator.Scenario scenario = tree.scenario();
+                for (int tries = 0; ; tries++) {
+                    Case c = new Case(id, scenario.kind(), new Subject(scenario.subject(), scenario.item()), generator.height);
+                    scenario.setup().accept(c);
+                    id += TREE_ID_STEP;
+                    if (tree.wanted() == null || tries + 1 >= TREE_MAX_TRIES) {
+                        cases.add(c);
+                        break;
+                    }
+                    try {
+                        if (tree.wanted().test(answer(c))) {
+                            cases.add(c);
+                            break;
+                        }
+                    } catch (RuntimeException e) {
+                        // 这个题号跳过了（skip），换下一个。
+                        // This id was skipped; try the next one.
+                    }
+                }
+            }
+            return cases;
+        }
 
         void run() throws IOException {
             long start = System.nanoTime();
@@ -5174,6 +5491,11 @@ public final class BlockOracle {
             List<Case> golemCases = generator.golemCases(GOLEM_CASE_BASE);
             List<Case> machineCases = generator.machineCases(MACHINE_CASE_BASE);
             boolean single = options.single >= 0;
+            boolean trees = single ? options.single >= TREE_CASE_BASE : includesTreeCases();
+            List<Case> treeCases = new ArrayList<>();
+            if (trees) {
+                treeCases.addAll(treeCases(generator.treeScenarios()));
+            }
             boolean pistons = single ? options.single >= PISTON_CASE_BASE && options.single < HOPPER_CASE_BASE
                     : includesPistonCases();
             boolean hoppers = single ? options.single >= HOPPER_CASE_BASE && options.single < CRAFTER_CASE_BASE
@@ -5189,7 +5511,8 @@ public final class BlockOracle {
             boolean golems = single ? options.single >= GOLEM_CASE_BASE
                     && options.single < ARMOR_STAND_CASE_BASE
                     : options.only == null || Subjects.matches(options.only, Blocks.CARVED_PUMPKIN);
-            boolean machines = single ? options.single >= MACHINE_CASE_BASE : includesMachineCases();
+            boolean machines = single ? options.single >= MACHINE_CASE_BASE && options.single < TREE_CASE_BASE
+                    : includesMachineCases();
             boolean armorStands = single ? options.single >= ARMOR_STAND_CASE_BASE
                     && options.single < MACHINE_CASE_BASE
                     : options.only == null || Subjects.matches(options.only, Blocks.DISPENSER);
@@ -5203,6 +5526,7 @@ public final class BlockOracle {
                     + (golems ? golemCases.size() : 0)
                     + (armorStands ? armorStandCases.size() : 0)
                     + (machines ? machineCases.size() : 0)
+                    + treeCases.size()
                     + mines.size());            int first = Math.max(options.single, 0);
             int end = single && options.single < PISTON_CASE_BASE ? options.single + 1 : options.cases;
             for (int id = 0; id < end; id++) {
@@ -5268,6 +5592,11 @@ public final class BlockOracle {
                     }
                 }
             }
+            for (Case c : treeCases) {
+                if (!single || c.id == options.single) {
+                    runBuilt(c, statsOf(c.subject));
+                }
+            }
             for (MineSpec spec : mines) {
                 writeMine(spec);            }
             writeEnd();
@@ -5286,6 +5615,23 @@ public final class BlockOracle {
             }
             for (Block block : List.of(Blocks.OBSERVER, Blocks.REPEATER, Blocks.COMPARATOR, Blocks.REDSTONE_WIRE,
                     Blocks.PISTON, Blocks.STICKY_PISTON, Blocks.HOPPER)) {
+                if (Subjects.matches(options.only, block)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** --only 点名的是树苗、杜鹃、蘑菇、草方块、苔藓块、菌岩或者它们的类时，长树和骨粉地物的固定题也要跑。 */
+        private boolean includesTreeCases() {
+            if (options.only == null) {
+                return true;
+            }
+            for (Block block : List.of(Blocks.OAK_SAPLING, Blocks.MANGROVE_PROPAGULE, Blocks.AZALEA,
+                    Blocks.FLOWERING_AZALEA, Blocks.BROWN_MUSHROOM, Blocks.RED_MUSHROOM, Blocks.SPRUCE_SAPLING,
+                    Blocks.BIRCH_SAPLING, Blocks.JUNGLE_SAPLING, Blocks.ACACIA_SAPLING, Blocks.CHERRY_SAPLING,
+                    Blocks.DARK_OAK_SAPLING, Blocks.PALE_OAK_SAPLING, Blocks.POPLAR_SAPLING, Blocks.GRASS_BLOCK,
+                    Blocks.MOSS_BLOCK, Blocks.PALE_MOSS_BLOCK, Blocks.CRIMSON_NYLIUM, Blocks.WARPED_NYLIUM)) {
                 if (Subjects.matches(options.only, block)) {
                     return true;
                 }
@@ -5548,6 +5894,7 @@ public final class BlockOracle {
             OracleRandom entityRandom = new OracleRandom(OracleRandom.Mode.SEEDED, -seed);
             Outcome outcome = execute(c, levelRandom, entityRandom);
             outcome.touchedRandom = levelRandom.draws > 0 || entityRandom.draws > 0;
+            outcome.levelDraws = levelRandom.draws;
             outcome.randomSeed = levelRandom.legacySeed();
             if (entityRandom.draws > 0) {
                 List<OracleRandom> variants = List.of(new OracleRandom(OracleRandom.Mode.LOW, 0),

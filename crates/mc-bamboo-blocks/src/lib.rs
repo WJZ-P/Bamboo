@@ -26,6 +26,7 @@ pub mod dispense;
 pub mod dispenser;
 pub mod durability;
 pub mod entity;
+pub mod features;
 pub mod fluid;
 pub mod game_event;
 pub mod gamerules;
@@ -62,6 +63,15 @@ pub use behaviour::machines::{
     CampfireEntity, PistonMoving, ShulkerBoxEntity, ShulkerStatus, open_lid_box, reset_lectern,
     signal_lectern_page,
 };
+/// 命令方块里不碰命令的那一半，游戏层跑 `CommandBlock.tick` 时用。
+///
+/// The command-free half of command blocks, used by the game layer's `CommandBlock.tick`.
+pub mod command_block {
+    pub use crate::behaviour::machines::{
+        CommandMode, command_mode, is_command_block, is_conditional, mark_condition_met,
+        schedule_command_tick, set_powered_and_update,
+    };
+}
 pub use behaviour::misc::turtle_egg::player_destroy;
 pub use block_entity::{BlockEntities, BlockEntity, BlockEvent, BlockEvents, ChunkBlockEntities};
 pub use container::{Combined, Container, ShulkerSlots, Slots, redstone_signal};
@@ -75,19 +85,19 @@ pub use entity::{
 pub use gamerules::{BlockGameRules, apply_text, block_drops_allowed};
 pub use hopper::HopperEntity;
 pub use interact::{
-    InteractionResult, Outcome, attack, destroy_block, run_action_block_ticks,
-    run_block_entity_tick, run_block_entity_tick_with_cache, run_block_event_phase,
-    run_block_event_phase_with_cache, run_due_ticks, run_due_ticks_with_cache, run_entity_tick,
-    run_scheduled_ticks, run_scheduled_ticks_with_cache, use_item, use_item_on,
-    use_item_on_checked, use_item_on_checked_with_stack, use_item_on_with_stack,
-    use_item_with_stack,
+    CommandBlockTick, InteractionResult, Outcome, attack, destroy_block, resume_due_ticks,
+    run_action_block_ticks, run_block_entity_tick, run_block_entity_tick_with_cache,
+    run_block_event_phase, run_block_event_phase_with_cache, run_due_ticks,
+    run_due_ticks_until_command, run_due_ticks_with_cache, run_entity_tick, run_scheduled_ticks,
+    run_scheduled_ticks_with_cache, use_item, use_item_on, use_item_on_checked,
+    use_item_on_checked_with_stack, use_item_on_with_stack, use_item_with_stack,
 };
 pub use item_exchange::{ItemExchange, wash_dyed_color};
 pub use item_use::{StickSelect, debug_stick_select};
 pub use level::{
-    ArchiveRedstone, BedProblem, ChunkRedstone, Effect, EntityTables, LecternFacts, Level,
-    LevelEntities, LevelSideState, LevelTables, Observation, PlayerDeathDrops, PlayerHurtNow,
-    RedstoneEntry, RedstoneMemory, Trigger, custom_sound_name, intern_custom_sound,
+    ArchiveRedstone, BedProblem, ChunkRedstone, CommandBlockFlags, Effect, EntityTables,
+    LecternFacts, Level, LevelEntities, LevelSideState, LevelTables, Observation, PlayerDeathDrops,
+    PlayerHurtNow, RedstoneEntry, RedstoneMemory, Trigger, custom_sound_name, intern_custom_sound,
     monster_prevents_rest_in,
 };
 pub use machine_container::entity_container_items;

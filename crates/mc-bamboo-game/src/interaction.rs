@@ -102,20 +102,39 @@ pub(crate) struct UseItemOn {
 /// 计划刻队列的时钟由岛的时钟驱动（岛的实施计划第 6 节第 3 步），不再读世界时间；
 /// 岛建立时两者相同、每刻同步加一，所以精确模式下取到的数和原来逐位相同。
 ///
+/// 命令方块的计划刻（`CommandBlock.tick`）要跑整条命令，方块层碰不到命令框架：方块层跑到它
+/// 就停下交回，这里当场执行（[`crate::command_block::tick`]），再接着跑剩下的。所以命令和官方
+/// 在同一时刻执行，同一刻排在后面的计划刻看得到它的改动。到期列表里没有命令方块时方块层
+/// 一次跑完，和原来一样。
+///
 /// The scheduled-tick clock is driven by the island clock, not the world time;
 /// they start equal and advance together, so exact mode sees the same values.
-pub(crate) fn run_block_ticks(region: &mut Region) {
+///
+/// A command block's scheduled tick (`CommandBlock.tick`) runs a whole command the block layer
+/// cannot reach: the block layer stops there and hands it back, it runs here on the spot
+/// ([`crate::command_block::tick`]), then the rest continues. The command thus runs at the
+/// official moment and later scheduled ticks of the same game tick see its changes. With no
+/// command block due the block layer runs everything in one pass, as before.
+pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
     let now = region.tick.game_time();
-    if region.redstone_cache.config().enabled {
-        let (mut level, ticks, cache) = region.block_level_with_cache();
-        let outcome =
-            mc_bamboo_blocks::run_due_ticks_with_cache(&mut level, ticks, now, Some(cache));
+    let cached = region.redstone_cache.config().enabled;
+    let mut first = true;
+    loop {
+        let (outcome, stop) = {
+            let (mut level, ticks, cache) = region.block_level_with_cache();
+            let cache = cached.then_some(cache);
+            if std::mem::take(&mut first) {
+                mc_bamboo_blocks::run_due_ticks_until_command(&mut level, ticks, now, cache)
+            } else {
+                mc_bamboo_blocks::resume_due_ticks(&mut level, ticks, now, cache)
+            }
+        };
         send_effects(region, None, &outcome.effects);
-        return;
+        let Some(due) = stop else {
+            return;
+        };
+        crate::command_block::tick(port, region, due.pos, due.state);
     }
-    let (mut level, ticks) = region.block_level();
-    let outcome = mc_bamboo_blocks::run_due_ticks(&mut level, ticks, now);
-    send_effects(region, None, &outcome.effects);
 }
 
 /// `ServerLevel.runBlockEvents`：随机刻之后、实体之前。
@@ -1672,13 +1691,16 @@ fn use_held_item(
             .players
             .get(&id)
             .map(|player| player.inventory.held(packet.hand).clone());
+        let has_block_entity_data = stack
+            .as_ref()
+            .is_some_and(crate::command_block::has_block_entity_data);
         if let Some(stack) = stack {
             block_items::apply(region, placed, id, &stack);
         }
         // `CommandBlock.setPlacedBy`。`/setblock` 不走这里。
         //
         // `CommandBlock.setPlacedBy`. `/setblock` does not come through here.
-        crate::command_block::on_placed(region, placed);
+        crate::command_block::on_placed(region, placed, has_block_entity_data);
         // 官方 `PlacedBlockTrigger` / `ItemUsedOnLocationTrigger`：放置成功时按
         // 放下的方块、位置与手持物品触发。
         let block = region
@@ -2076,10 +2098,13 @@ pub(crate) fn on_use_item_with_maps(
             .players
             .get(&id)
             .map(|player| player.inventory.held(hand).clone());
+        let has_block_entity_data = stack
+            .as_ref()
+            .is_some_and(crate::command_block::has_block_entity_data);
         if let Some(stack) = stack {
             block_items::apply(region, placed, id, &stack);
         }
-        crate::command_block::on_placed(region, placed);
+        crate::command_block::on_placed(region, placed, has_block_entity_data);
     }
     send_effects(region, Some(id), &outcome.effects);
     // 方块层 `Item.use` 路径记下的换物品：船和刷怪蛋成功时 `consume(1, player)`（生存模式

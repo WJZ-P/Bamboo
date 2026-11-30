@@ -1,4 +1,5 @@
 //! `SnowyBlock`、`GrassBlock`、`MyceliumBlock`，后两个的父类 `SpreadingSnowyBlock` 只多了随机刻。
+//! 草方块还能用骨粉：在附近长草和这个群系的花，花草是世界生成的地物，当场放。
 
 use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{Block, blocks, tags::block_tags};
@@ -9,6 +10,7 @@ use crate::{
         common::{default_state, field_block},
     },
     context::PlaceContext,
+    features,
     state::{BlockState, LAYERS, SNOWY},
     world::World,
 };
@@ -59,7 +61,6 @@ impl Behaviour for Snowy {
 }
 
 /// `SpreadingSnowyBlock`：草方块和菌丝。被盖住时退回泥土，够亮时往附近的泥土上蔓延。
-/// 骨粉在草方块上长花草要世界生成的地物，不做。
 pub(super) struct SpreadingSnowy;
 
 /// `canStayAlive`：上面是一层雪、或者透光，而且没有泡在满格的流体里。
@@ -125,6 +126,123 @@ impl Behaviour for SpreadingSnowy {
             world.set_block_and_update(pos, base);
         } else if world.max_local_raw_brightness(pos.above()) >= SPREAD_MIN_BRIGHTNESS {
             Self::spread(state, world, pos, base);
+        }
+    }
+}
+
+/// `GrassBlock.performBonemeal` 试多少次。
+const GRASS_BONEMEAL_ATTEMPTS: i32 = 128;
+/// 每过这么多次多走一步，越往后长得越远。
+const GRASS_ATTEMPTS_PER_STEP: i32 = 16;
+/// `placeBonemealEffect`：已经是草时这个概率让它长高（官方是 float 比较）。
+const GROW_TALL_GRASS_CHANCE: f32 = 0.1;
+/// `placeBonemealEffect`：这个概率长群系的花，否则长草（float 比较）。
+const PLACE_FLOWER_CHANCE: f32 = 0.125;
+/// `VegetationPlacements.GRASS_BONEMEAL`。
+const GRASS_BONEMEAL: &str = "minecraft:grass_bonemeal";
+
+/// `GrassBlock`：`SpreadingSnowyBlock` 加上骨粉。
+///
+/// `GrassBlock`: `SpreadingSnowyBlock` plus bone meal.
+pub(super) struct Grass;
+
+impl Grass {
+    /// `stopBonemealSpread`：下面不是草方块，或者这一格的碰撞箱是整格。
+    ///
+    /// `stopBonemealSpread`: the block below is not this grass block, or this cell's
+    /// collision shape is a full block.
+    fn stops_spread(state: BlockState, world: &World, pos: BlockPos) -> bool {
+        !world.block_state(pos.below()).is_same_block(state)
+            || world.block_state(pos).is_collision_shape_full_block()
+    }
+
+    /// `placeBonemealEffect`：已经是草时偶尔长高；空气里八分之一长这个群系的花，其余长草。
+    ///
+    /// `placeBonemealEffect`: existing short grass sometimes grows tall; in air one in
+    /// eight grows a flower of this biome, the rest grow grass.
+    fn place_effect(world: &mut World, pos: BlockPos) {
+        let current = world.block_state(pos);
+        if current.is(blocks::SHORT_GRASS)
+            && world.random().next_float() < GROW_TALL_GRASS_CHANCE
+            && current.is_valid_bonemeal_target(world, pos)
+        {
+            current.perform_bonemeal(world, pos);
+        }
+        if !current.is_air() || !world.is_inside_build_height(pos.y) {
+            return;
+        }
+        if world.random().next_float() < PLACE_FLOWER_CHANCE {
+            let flowers = features::bone_meal_flowers(world.biome_id(pos));
+            if flowers.is_empty() {
+                return;
+            }
+            // `Util.getRandom(list, random)`：`nextInt(size)`。
+            let index = world.random().next_int(flowers.len() as i32) as usize;
+            features::place_feature(world, &flowers[index], pos);
+        } else {
+            features::place_placed_feature(world, GRASS_BONEMEAL, pos);
+        }
+    }
+}
+
+impl Behaviour for Grass {
+    fn state_for_placement(
+        &self,
+        block: &'static Block,
+        ctx: &PlaceContext,
+        world: &World,
+    ) -> Option<BlockState> {
+        SpreadingSnowy.state_for_placement(block, ctx, world)
+    }
+
+    fn update_shape(
+        &self,
+        state: BlockState,
+        world: &mut World,
+        pos: BlockPos,
+        direction: Direction,
+        neighbor_pos: BlockPos,
+        neighbor: BlockState,
+    ) -> BlockState {
+        SpreadingSnowy.update_shape(state, world, pos, direction, neighbor_pos, neighbor)
+    }
+
+    fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
+        SpreadingSnowy.random_tick(state, world, pos);
+    }
+
+    /// 上面是空气，而且还在世界里。不取随机数。
+    ///
+    /// The cell above is air and inside the world. No draws.
+    fn is_valid_bonemeal_target(&self, _state: BlockState, world: &World, pos: BlockPos) -> bool {
+        world.block_state(pos.above()).is_air() && world.is_inside_build_height(pos.y + 1)
+    }
+
+    fn is_bonemeal_success(&self, _state: BlockState, _world: &World, _pos: BlockPos) -> bool {
+        true
+    }
+
+    /// `GrassBlock.performBonemeal`：从上面一格出发试 128 次，第 `i` 次随机走 `i / 16` 步，
+    /// 走出草地或撞上整格方块就放弃这一次，走完在那一格放草或花。
+    ///
+    /// `GrassBlock.performBonemeal`: 128 tries from the cell above; try `i` takes `i / 16`
+    /// random steps, gives up on leaving the grass or hitting a full block, and otherwise
+    /// places grass or a flower where it ends.
+    fn perform_bonemeal(&self, state: BlockState, world: &mut World, pos: BlockPos) {
+        let above = pos.above();
+        'attempts: for attempt in 0..GRASS_BONEMEAL_ATTEMPTS {
+            let mut target = above;
+            for _ in 0..attempt / GRASS_ATTEMPTS_PER_STEP {
+                let random = world.random();
+                let dx = random.next_int_between_inclusive(-1, 1);
+                let dy = random.next_int_between_inclusive(-1, 1) * random.next_int(3) / 2;
+                let dz = random.next_int_between_inclusive(-1, 1);
+                target = target.offset(dx, dy, dz);
+                if Self::stops_spread(state, world, target) {
+                    continue 'attempts;
+                }
+            }
+            Self::place_effect(world, target);
         }
     }
 }

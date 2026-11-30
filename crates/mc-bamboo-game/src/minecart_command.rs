@@ -1,68 +1,17 @@
 //! 命令方块矿车的编辑与激活，执行共用世界的命令树。
 //! Command minecart editing and activation through the shared command dispatcher.
 
-use std::cell::RefCell;
-
 use mc_bamboo_blocks::entity::{EntityKind, EntityUid, minecart::CommandActivation};
 use mc_bamboo_protocol::text::Component;
 
 use crate::{
+    base_command_block::{self, Owner},
     command::{self, source},
     global::Global,
     global_port::GlobalPort,
     inbound::PlayerId,
     region::Region,
 };
-
-struct Output {
-    id: PlayerId,
-    track_output: bool,
-    last: Option<Component>,
-    successes: i32,
-}
-
-thread_local! {
-    static OUTPUT: RefCell<Option<Output>> = const { RefCell::new(None) };
-}
-
-/// 检查来源是不是正在执行的命令矿车。 / Whether the source is the running cart.
-pub(crate) fn tracks_output(id: PlayerId) -> Option<bool> {
-    OUTPUT.with(|output| {
-        output
-            .borrow()
-            .as_ref()
-            .filter(|output| output.id == id)
-            .map(|output| output.track_output)
-    })
-}
-
-/// 拦截命令来源的系统消息。 / Accept system messages sent to the cart source.
-pub(crate) fn capture_output(id: PlayerId, message: &Component) -> bool {
-    OUTPUT.with(|output| {
-        let mut output = output.borrow_mut();
-        let Some(output) = output.as_mut().filter(|output| output.id == id) else {
-            return false;
-        };
-        if output.track_output {
-            let stamp = chrono::Local::now().format("%H:%M:%S");
-            output.last = Some(Component::text(format!("[{stamp}] ")).extra(message.clone()));
-        }
-        true
-    })
-}
-
-/// 统计命令执行成功的分支。 / Count successful command branches.
-pub(crate) fn record_success(id: PlayerId) {
-    OUTPUT.with(|output| {
-        if let Some(output) = output
-            .borrow_mut()
-            .as_mut()
-            .filter(|output| output.id == id)
-        {
-            output.successes = output.successes.wrapping_add(1);
-        }
-    });
-}
 
 /// 命令来源按矿车实体显示名字。 / The command source uses the cart's display name.
 pub(crate) fn display_name(region: &Region, id: PlayerId) -> Component {
@@ -141,7 +90,7 @@ pub(crate) fn perform(global: &mut Global, region: &mut Region, activation: Comm
             if entity.removed || base.last_execution == activation.game_time {
                 return None;
             }
-            if base.command.eq_ignore_ascii_case("Searge") {
+            if base_command_block::is_searge(&base.command) {
                 base.last_output = Some(Component::text("#itzlipofutzli"));
                 base.success_count = 1;
                 return None;
@@ -172,18 +121,9 @@ pub(crate) fn perform(global: &mut Global, region: &mut Region, activation: Comm
         entity: Some(source::Entity::World(activation.entity)),
         island_bound: true,
     };
-    let previous = OUTPUT.replace(Some(Output {
-        id,
-        track_output,
-        last: None,
-        successes: 0,
-    }));
-    source::with_override(id, source, || {
+    let output = base_command_block::capture(id, Owner::Minecart, track_output, source, || {
         command::run_prefixed(&mut GlobalPort::Direct(global), region, id, &line);
     });
-    let Some(output) = OUTPUT.replace(previous) else {
-        return;
-    };
     region.entities.with_mut(activation.entity, |entity| {
         if let EntityKind::Minecart(cart) = &mut entity.kind
             && let Some(base) = &mut cart.command_block

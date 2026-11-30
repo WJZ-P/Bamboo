@@ -31,6 +31,7 @@ pub mod java_long_set;
 pub mod java_set;
 pub mod lake;
 pub mod large_dripstone;
+pub mod live;
 pub mod monster_room;
 pub mod mossy_carpet;
 pub mod multiface;
