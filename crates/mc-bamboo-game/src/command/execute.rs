@@ -839,7 +839,7 @@ fn run_action(
         false
     } else {
         if leaf {
-            crate::minecart_command::record_success(context.source);
+            crate::base_command_block::record_success(context.source);
         }
         true
     }

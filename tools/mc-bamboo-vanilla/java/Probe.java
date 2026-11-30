@@ -3103,6 +3103,28 @@ public final class Probe {
             await("commands: msg shows the incoming whisper",
                     () -> observer.chats.stream().anyMatch(text -> text.contains("whispers to you: ping")));
 
+            // 命令方块：`/setblock` 放一个脉冲命令方块，`/data merge` 写上 `say`，旁边放红石块通电，
+            // 下一刻的计划刻里执行，两名玩家都收到以 `@` 署名的聊天。
+            //
+            // Command block: place an impulse command block with `/setblock`, write a `say` into
+            // it with `/data merge`, power it with a redstone block next to it; the next scheduled
+            // tick runs it and both players receive the chat signed `@`.
+            BlockPos commandBlock = new BlockPos(10, -59, 4);
+            actor.send(new ServerboundChatCommandPacket("setblock 10 -59 4 command_block"));
+            await("command block: setblock places it", () -> actor.blocks.get(commandBlock) != null
+                    && actor.blocks.get(commandBlock).is(Blocks.COMMAND_BLOCK));
+            actor.send(new ServerboundChatCommandPacket(
+                    "data merge block 10 -59 4 {Command:\"say from a command block\"}"));
+            await("command block: data merge writes the command",
+                    () -> containsText(actor, "Modified block data of 10, -59, 4"));
+            actor.send(new ServerboundChatCommandPacket("setblock 11 -59 4 redstone_block"));
+            await("command block: a powered say reaches both players",
+                    () -> actor.chats.stream().anyMatch(text -> text.contains("[@] from a command block"))
+                            && observer.chats.stream().anyMatch(text -> text.contains("[@] from a command block")));
+            actor.send(new ServerboundChatCommandPacket("fill 10 -59 4 11 -59 4 air"));
+            await("command block: the test blocks are cleared", () -> actor.blocks.get(commandBlock) != null
+                    && actor.blocks.get(commandBlock).isAir());
+
             actor.send(new ServerboundChatCommandPacket("list"));
             await("commands: list counts the three players", () -> containsText(actor, "There are 3 of a max of"));
             actor.send(new ServerboundChatCommandPacket("help gamemode"));

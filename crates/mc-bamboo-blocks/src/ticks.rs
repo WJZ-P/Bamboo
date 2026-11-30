@@ -779,6 +779,14 @@ impl BlockTicks {
         self.blocks.next_due()
     }
 
+    /// 这一刻已经取出、还没跑的方块计划刻里，有没有一条的方块 ID 让 `matches` 为真。
+    ///
+    /// Whether any block tick taken out for this tick and not yet run has a block id for
+    /// which `matches` holds.
+    pub(crate) fn due_blocks_any(&self, matches: impl Fn(usize) -> bool) -> bool {
+        self.blocks.running.iter().any(|&(_, block)| matches(block))
+    }
+
     /// 方块的刻都跑完以后，取出这一刻到期的流体计划刻。
     pub(crate) fn collect_due_fluids(&mut self, can_tick: &ChunkTickCheck<'_>) {
         self.fluids.collect_due(self.now, can_tick);

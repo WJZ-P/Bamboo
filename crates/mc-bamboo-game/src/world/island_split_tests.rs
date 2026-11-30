@@ -435,7 +435,7 @@ pub(super) fn furnish_with_sand(
     );
     let command = at(center, 4, Y, 9);
     region.chunks.set_block(command, blocks::COMMAND_BLOCK);
-    crate::command_block::on_placed(region, command);
+    crate::command_block::on_placed(region, command, false);
     region
         .redstone
         .set_comparator_output(at(center, 7, Y, 9), 5 + salt);

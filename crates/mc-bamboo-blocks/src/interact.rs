@@ -405,7 +405,7 @@ pub fn run_scheduled_ticks_with_cache(
         // 缓存驱动默认不记账，只有确认划算的触发点才临时打开。
         recorder.set_record_mode(crate::level::RecordMode::Off);
         let mut world = World::in_world_tick(&mut recorder, ticks);
-        run_block_ticks_cached(&mut world, cache, now);
+        run_block_ticks_cached::<false>(&mut world, cache, now);
         // 流体刻不进第一版缓存；保持 Off，避免为它付记账开销。
         world.set_record_mode(crate::level::RecordMode::Off);
         world.collect_due_fluids();
@@ -451,17 +451,7 @@ pub fn run_due_ticks_with_cache(
     }
     let can_tick = |chunk| level.chunk_ticks_blocks(chunk);
     ticks.collect_due(now, &can_tick);
-    let mut recorder = crate::recording::Recording::new(level);
-    recorder.set_tick(now);
-    recorder.set_record_mode(crate::level::RecordMode::Off);
-    let mut world = World::in_world_tick(&mut recorder, ticks);
-    run_block_ticks_cached(&mut world, cache, now);
-    world.set_record_mode(crate::level::RecordMode::Off);
-    world.collect_due_fluids();
-    while let Some((pos, fluid)) = world.ticks_mut().next_fluid_due() {
-        fluid::tick(&mut world, pos, fluid);
-    }
-    outcome_from(world, InteractionResult::Pass, false)
+    due_ticks_cached::<false>(level, ticks, now, cache).0
 }
 
 /// 游戏循环方块事件这一段，带缓存。
@@ -485,9 +475,21 @@ pub fn run_block_event_phase_with_cache(
     outcome_from(world, InteractionResult::Pass, false)
 }
 
-/// 到期的方块计划刻，带缓存的驱动循环。
-fn run_block_ticks_cached(world: &mut World, cache: &mut RedstoneCache, now: i64) {
+/// 到期的方块计划刻，带缓存的驱动循环。`STOP` 为真时碰到命令方块那一条就停下交回
+/// （已出队），它不进缓存触发，见 [`run_due_ticks_until_command`]。
+///
+/// The cached driver loop for due block ticks. With `STOP`, it stops at a command block's
+/// tick and hands it back (already dequeued) outside any cache trigger, see
+/// [`run_due_ticks_until_command`].
+fn run_block_ticks_cached<const STOP: bool>(
+    world: &mut World,
+    cache: &mut RedstoneCache,
+    now: i64,
+) -> Option<CommandBlockTick> {
     while let Some((pos, block)) = world.ticks_mut().next_due() {
+        if STOP && let Some(state) = command_block_due(world, pos, block) {
+            return Some(CommandBlockTick { pos, state });
+        }
         let trigger = crate::level::Trigger::ScheduledTick { pos, kind: block };
         run_cached_trigger(world, cache, trigger, now, Default::default(), |world| {
             let state = world.block_state(pos);
@@ -496,6 +498,59 @@ fn run_block_ticks_cached(world: &mut World, cache: &mut RedstoneCache, now: i64
             }
         });
     }
+    None
+}
+
+/// `ServerLevel.tickBlock` 的前半：排刻的是命令方块、这一格现在还是那个方块时给出状态。
+/// 先比方块 ID，不是命令方块的刻不多读一次方块。
+///
+/// The first half of `ServerLevel.tickBlock`: the state when the tick was scheduled for a
+/// command block and the cell still holds that block. The block id is compared first, so other
+/// ticks do not read the cell an extra time.
+fn command_block_due(world: &World, pos: BlockPos, block: usize) -> Option<BlockState> {
+    if !CommandBlockIds::get().contains(block) {
+        return None;
+    }
+    let state = world.block_state(pos);
+    (state.block_id() == block).then_some(state)
+}
+
+/// 三种命令方块的方块 ID，计划刻队列里存的就是它。
+///
+/// The block ids of the three command blocks, as stored in the tick queue.
+#[derive(Clone, Copy)]
+struct CommandBlockIds([usize; 3]);
+
+impl CommandBlockIds {
+    fn get() -> Self {
+        static IDS: std::sync::OnceLock<CommandBlockIds> = std::sync::OnceLock::new();
+        *IDS.get_or_init(|| {
+            Self(
+                [
+                    mc_bamboo_data::blocks::COMMAND_BLOCK,
+                    mc_bamboo_data::blocks::REPEATING_COMMAND_BLOCK,
+                    mc_bamboo_data::blocks::CHAIN_COMMAND_BLOCK,
+                ]
+                .map(|state| BlockState(state).block_id()),
+            )
+        })
+    }
+
+    fn contains(self, block: usize) -> bool {
+        self.0.contains(&block)
+    }
+}
+
+/// 计划刻驱动交回的命令方块刻：这一条已经出队，`state` 是这一格现在的状态（官方
+/// `ServerLevel.tickBlock` 已经确认它还是排刻的那个方块）。调用方照 `CommandBlock.tick` 跑它。
+///
+/// A command block tick handed back by the tick driver: already dequeued, with `state` the
+/// cell's current state (official `ServerLevel.tickBlock` has checked it is still the scheduled
+/// block). The caller runs it as `CommandBlock.tick`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandBlockTick {
+    pub pos: BlockPos,
+    pub state: BlockState,
 }
 
 /// 方块事件阶段，带缓存的驱动循环。
@@ -531,6 +586,117 @@ fn run_block_events_cached(world: &mut World, cache: &mut RedstoneCache, now: i6
     world.reschedule_block_events(reschedule);
 }
 
+/// [`run_due_ticks`] / [`run_due_ticks_with_cache`] 的分段版，给要当场执行命令方块的游戏层用：
+/// 收这一刻到期的方块计划刻，按顺序跑，碰到命令方块那一条就停下交回（官方 `CommandBlock.tick`
+/// 要跑整条命令，方块层碰不到命令框架）。调用方跑完它再调 [`resume_due_ticks`]，直到不再交回；
+/// 最后一段把流体刻也跑掉。
+///
+/// 到期列表里没有命令方块时直接走原来的整段（同一个 `World`，不逐条检查），和
+/// [`run_due_ticks`] / [`run_due_ticks_with_cache`] 逐位相同、一样快。`cache` 有并且不在休眠时
+/// 走带缓存的驱动，命令方块那一条不进缓存触发。
+///
+/// The segmented form of [`run_due_ticks`] / [`run_due_ticks_with_cache`] for a game layer that
+/// runs command blocks on the spot: collect this tick's due block ticks, run them in order and
+/// stop at a command block's tick, handing it back (official `CommandBlock.tick` runs a whole
+/// command the block layer cannot reach). The caller runs it and calls [`resume_due_ticks`]
+/// until nothing is handed back; the last segment also runs the fluid ticks.
+///
+/// With no command block among the due ticks this is the original single pass (one `World`, no
+/// per-tick check), identical to and as fast as [`run_due_ticks`] / [`run_due_ticks_with_cache`].
+/// With a cache that is not dormant the cached driver runs, and the command block tick stays
+/// outside any cache trigger.
+pub fn run_due_ticks_until_command(
+    level: &mut dyn Level,
+    ticks: &mut BlockTicks,
+    now: i64,
+    cache: Option<&mut RedstoneCache>,
+) -> (Outcome, Option<CommandBlockTick>) {
+    let can_tick = |chunk| level.chunk_ticks_blocks(chunk);
+    ticks.collect_due(now, &can_tick);
+    resume_due_ticks(level, ticks, now, cache)
+}
+
+/// 交回的命令方块刻跑完以后，接着跑这一刻剩下的方块计划刻，见 [`run_due_ticks_until_command`]。
+///
+/// After a handed-back command block tick has run, continue with the rest of this tick's
+/// block ticks, see [`run_due_ticks_until_command`].
+pub fn resume_due_ticks(
+    level: &mut dyn Level,
+    ticks: &mut BlockTicks,
+    now: i64,
+    cache: Option<&mut RedstoneCache>,
+) -> (Outcome, Option<CommandBlockTick>) {
+    let ids = CommandBlockIds::get();
+    let commands_due = ticks.due_blocks_any(|block| ids.contains(block));
+    if let Some(cache) = cache
+        && !cache.dormant(now)
+    {
+        return if commands_due {
+            due_ticks_cached::<true>(level, ticks, now, cache)
+        } else {
+            due_ticks_cached::<false>(level, ticks, now, cache)
+        };
+    }
+    if commands_due {
+        due_ticks::<true>(level, ticks)
+    } else {
+        due_ticks::<false>(level, ticks)
+    }
+}
+
+/// 取出的方块计划刻跑完（`STOP` 时碰到命令方块就停），然后收流体刻跑完。
+///
+/// Run the collected block ticks (stopping at a command block with `STOP`), then collect and
+/// run the fluid ticks.
+fn due_ticks<const STOP: bool>(
+    level: &mut dyn Level,
+    ticks: &mut BlockTicks,
+) -> (Outcome, Option<CommandBlockTick>) {
+    let mut world = World::in_world_tick(level, ticks);
+    if let Some(stop) = run_block_ticks_until::<STOP>(&mut world) {
+        return (
+            outcome_from(world, InteractionResult::Pass, false),
+            Some(stop),
+        );
+    }
+    world.collect_due_fluids();
+    while let Some((pos, fluid)) = world.ticks_mut().next_fluid_due() {
+        world.begin_fluid_trigger(pos, fluid);
+        fluid::tick(&mut world, pos, fluid);
+        world.end_trigger();
+    }
+    (outcome_from(world, InteractionResult::Pass, false), None)
+}
+
+/// [`due_ticks`] 的带缓存版本。
+///
+/// The cached form of [`due_ticks`].
+fn due_ticks_cached<const STOP: bool>(
+    level: &mut dyn Level,
+    ticks: &mut BlockTicks,
+    now: i64,
+    cache: &mut RedstoneCache,
+) -> (Outcome, Option<CommandBlockTick>) {
+    let mut recorder = crate::recording::Recording::new(level);
+    recorder.set_tick(now);
+    // 缓存驱动默认不记账，只有确认划算的触发点才临时打开。
+    recorder.set_record_mode(crate::level::RecordMode::Off);
+    let mut world = World::in_world_tick(&mut recorder, ticks);
+    if let Some(stop) = run_block_ticks_cached::<STOP>(&mut world, cache, now) {
+        return (
+            outcome_from(world, InteractionResult::Pass, false),
+            Some(stop),
+        );
+    }
+    // 流体刻不进第一版缓存；保持 Off，避免为它付记账开销。
+    world.set_record_mode(crate::level::RecordMode::Off);
+    world.collect_due_fluids();
+    while let Some((pos, fluid)) = world.ticks_mut().next_fluid_due() {
+        fluid::tick(&mut world, pos, fluid);
+    }
+    (outcome_from(world, InteractionResult::Pass, false), None)
+}
+
 /// `ServerLevel.tick` 开头的两段：到期的方块刻，然后到期的流体刻。`handlingTick` 为真。
 ///
 /// 游戏循环按官方顺序分几步调用：[`run_due_ticks`]、随机刻（[`tick_chunk`](crate::tick_chunk)）、
@@ -545,15 +711,7 @@ fn run_block_events_cached(world: &mut World, cache: &mut RedstoneCache, now: i6
 pub fn run_due_ticks(level: &mut dyn Level, ticks: &mut BlockTicks, now: i64) -> Outcome {
     let can_tick = |chunk| level.chunk_ticks_blocks(chunk);
     ticks.collect_due(now, &can_tick);
-    let mut world = World::in_world_tick(level, ticks);
-    run_block_ticks(&mut world);
-    world.collect_due_fluids();
-    while let Some((pos, fluid)) = world.ticks_mut().next_fluid_due() {
-        world.begin_fluid_trigger(pos, fluid);
-        fluid::tick(&mut world, pos, fluid);
-        world.end_trigger();
-    }
-    outcome_from(world, InteractionResult::Pass, false)
+    due_ticks::<false>(level, ticks).0
 }
 
 /// `ServerLevel.runBlockEvents`：在随机刻之后、实体之前，`handlingTick` 仍为真。
@@ -643,7 +801,18 @@ pub fn run_entity_tick(level: &mut dyn Level, ticks: &mut BlockTicks) -> Outcome
 
 /// 到期的方块计划刻，`ServerLevel.tick` 和 tick 题的动作都用这一段。
 fn run_block_ticks(world: &mut World) {
+    run_block_ticks_until::<false>(world);
+}
+
+/// 到期的方块计划刻。`STOP` 为真时碰到命令方块那一条就停下交回（已出队）。
+///
+/// Due block ticks. With `STOP`, stop at a command block's tick and hand it back (already
+/// dequeued).
+fn run_block_ticks_until<const STOP: bool>(world: &mut World) -> Option<CommandBlockTick> {
     while let Some((pos, block)) = world.ticks_mut().next_due() {
+        if STOP && let Some(state) = command_block_due(world, pos, block) {
+            return Some(CommandBlockTick { pos, state });
+        }
         world.begin_scheduled_trigger(pos, block);
         let state = world.block_state(pos);
         if state.block_id() == block {
@@ -651,6 +820,7 @@ fn run_block_ticks(world: &mut World) {
         }
         world.end_trigger();
     }
+    None
 }
 
 pub(crate) fn finish(world: World, result: InteractionResult) -> Outcome {
