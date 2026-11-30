@@ -377,6 +377,39 @@ mod tests {
         );
     }
 
+    /// 玩家 tick 之前先点了一下物品栏：物品栏菜单按远程槽整体同步时已经把扣过耐久的
+    /// 盔甲发出去了，玩家 tick 不再重发。
+    ///
+    /// An inventory click before the player tick syncs the whole inventory menu against its
+    /// remote copy, damaged armour included, so the player tick does not send it again.
+    #[test]
+    fn an_inventory_click_takes_over_the_pending_slots() {
+        let (mut region, id, sink) = fixture(&iron_set(0));
+        crate::player_hurt::hurt_player(&mut region, id, zombie_hit(), 10.0, &mut None);
+        packets(&mut region, &sink);
+        let state_id = region.players[&id].inventory.state_id();
+        crate::menu::on_click_default(
+            &mut region,
+            id,
+            crate::menu::ClickPacket {
+                container_id: 0,
+                state_id,
+                slot: 20,
+                button: 0,
+                input: mc_bamboo_protocol::packet::play::ContainerInput::Pickup,
+                changed_slots: Default::default(),
+                carried: mc_bamboo_protocol::packet::play::HashedStack::Empty,
+            },
+        );
+        let clicked = packets(&mut region, &sink)
+            .into_iter()
+            .filter(|(packet, _)| *packet == clientbound::CONTAINER_SET_SLOT)
+            .count();
+        assert_eq!(clicked, 4, "the click syncs the four damaged pieces");
+        crate::menu::tick(&mut region);
+        assert!(packets(&mut region, &sink).is_empty());
+    }
+
     /// 快坏的胸甲一碰就碎：数量归零、清空槽位、广播 50 号事件、记 `broken`。
     /// 同一击后面的护甲值不再算它，扣的血和根本没穿胸甲一样。
     ///

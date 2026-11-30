@@ -649,6 +649,11 @@ impl Station {
         cursor.quickcraft_status = self.quickcraft_status;
         cursor.quickcraft_type = self.quickcraft_type;
         cursor.quickcraft_slots.clone_from(&self.quickcraft_slots);
+        // 物品栏菜单刚按远程槽整体同步过（`broadcastChanges` 或 `sendAllDataToRemote`），
+        // 标记过的槽也一并发出去了，不再等玩家 tick 重发。
+        // The inventory menu has just synced every slot against its remote copy, marked
+        // slots included, so the player tick must not send them again.
+        cursor.pending_sync = 0;
     }
 
     fn load_player(&mut self, slots: &[ItemStack], selected: u8) {
