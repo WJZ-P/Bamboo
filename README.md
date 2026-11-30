@@ -811,6 +811,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   放方块组的咔哒声和 `BLOCK_ACTIVATE` / `BLOCK_DEACTIVATE` 游戏事件，按下期间每 20 刻（测重 10 刻）重数一次。
   绊线被不忽略方块触发的实体碰到时按下并通知两头的钩子，每 10 刻按线的形状重数，弹起时再排一个 1 刻的计划刻；
   钩子的四种声音都带官方的游戏事件，剪刀剪线先置 `disarmed` 再发 `SHEAR`。
+  对拍：`mob-oracle --only pressure_plate` 6 个逐刻场景（猪站石质压力板、物品先后落到轻质 / 重质测重压力板上
+  信号按个数换档、箭插在木质压力板上、矿车停在木质 / 石质压力板上）逐刻比压力板状态、计划刻、脚下的信号、
+  实体位置和方块音效，0 不一致；`oracle java` 也不再排除压力板和绊线的计划刻（没有实体时到期复查弹起）。
   音符盒上面是头颅时按官方 `NoteBlock.getCustomSoundId` 读头颅的 `note_block_sound`：有音效才发声，
   并消耗一个随机数，声音按 `SoundEvent.createVariableRangeEvent` 内联进音效包（`Effect` 仍是 `Copy`，名字记在下标表里）；
   没有音效就什么都不做，也不碰随机源。音符粒子仍靠方块事件，官方客户端在自己的 `triggerEvent` 里放。
@@ -884,8 +887,11 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   服务端 tick 结束时按官方 `checkInsideBlocks` 的访问顺序逐格分发 `entityInside`：蜘蛛网、细雪和甜浆果丛
   套上卡住的速度并清掉摔落距离（飞行中的玩家不卡，`Player.makeStuckInBlock`）；长过第 0 级的甜浆果丛在
   客户端报的位移有一个轴不小于 0.003 时扎 1 点；压力板和绊线照官方被踩下。旁观者整段跳过。
-  对拍：`move-oracle` 的 `inside_` 场景（木 / 石 / 轻质 / 重质压力板走上走下、旁观者、穿过绊线、
-  甜浆果丛两种年龄）逐步比方块状态、计划刻、信号、玩家和观察者收到的包。
+  这一刻没有移动包时照官方补原地那一段，站着不动也检查脚下。
+  对拍：`move-oracle` 的 `inside_` 场景（站在压力板上不动、木 / 石 / 轻质 / 重质压力板走上走下、旁观者、
+  穿过绊线、踩中剪过的 `disarmed` 线、甜浆果丛两种年龄）逐步比方块状态、计划刻、信号、玩家和观察者收到的包。
+  已知差异：Bamboo 不给别的玩家放玩家的脚步声（官方 `applyMovementEmissionAndPlaySound`），
+  这些场景把水平总位移压在 1.6 格以内，官方也不放。
   终末之诗、每 200 tick 补发脚下方块、载具移动都没做。
 - 世界边界还有几处没接：玩家生命值和伤害系统已建模，但官方 `LivingEntity.baseTick` 里的
   边界伤害（`damageSources().outOfBorder()`）不结算，`damage amount` / `damage buffer` 只存起来、

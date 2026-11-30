@@ -494,6 +494,12 @@ fn inside_coverage(name: &str, official: &Inside, health: Option<f32>) -> Option
                 && !first_changed(2)
                 && !first_changed(4)
         }
+        // 踩中解除的那一格：钩子不触发，整条线断开（钩子的状态最后和开头不同）。
+        "inside_tripwire_disarmed" => {
+            first_changed(0)
+                && official.states.first().map(|row| row[0])
+                    != official.states.last().map(|row| row[0])
+        }
         "inside_berry_bush_age_3" => health.is_some_and(|health| health < 20.0),
         "inside_berry_bush_age_0" => health == Some(20.0),
         _ if name.starts_with("inside_plate_") => pressed_and_released(official, 0),

@@ -369,6 +369,12 @@ pub(crate) fn on_player_loaded(region: &mut Region, id: PlayerId) {
 ///
 /// End of one server tick: the load timeout, inside-block effects, flying, and the next tick's origin.
 pub(crate) fn finish_tick(region: &mut Region) {
+    finish_tick_with(region, true);
+}
+
+/// 同 [`finish_tick`]；`inside` 为假时不分发方块内效果。对拍样本开场那一刻用它：
+/// 官方夹具直接从第一刻之后开始，那一刻的 `applyEffectsFromBlocks` 没跑。
+fn finish_tick_with(region: &mut Region, inside: bool) {
     let ids: Vec<PlayerId> = region
         .players
         .iter()
@@ -376,7 +382,7 @@ pub(crate) fn finish_tick(region: &mut Region) {
         .map(|(&id, _)| id)
         .collect();
     for id in ids {
-        finish_player(region, id);
+        finish_player(region, id, inside);
     }
 }
 
@@ -400,7 +406,7 @@ pub(crate) fn place_player(region: &mut Region, id: PlayerId, position: Vec3) {
     player.motion.received_position_this_tick = false;
 }
 
-fn finish_player(region: &mut Region, id: PlayerId) {
+fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     {
         let Region {
             players,
@@ -420,8 +426,10 @@ fn finish_player(region: &mut Region, id: PlayerId) {
         };
         std::mem::take(&mut player.motion.pending_inside)
     };
-    let cells = inside_cells(region, id, &pending);
-    apply_inside_cells(region, id, cells);
+    if inside {
+        let cells = inside_cells(region, id, &pending);
+        apply_inside_cells(region, id, cells);
+    }
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -540,19 +548,32 @@ fn glide_velocity(player: &Player, prior: Vec3) -> Vec3 {
 }
 
 /// 这一刻记下的移动段里，`checkInsideBlocks` 访问到、玩家确实在里面的格子。
+///
+/// 这一刻没有移动时官方补一段 `oldPosition() → position()`；玩家的 `xOld` 在实体 tick 时
+/// 已经记成当前位置，所以就是原地那一段，站着不动也照样检查脚下。
+///
+/// Without movement this tick vanilla adds `oldPosition() → position()`, which for a player is
+/// the current position on both ends, so a standing player still checks its cells.
 fn inside_cells(
     region: &Region,
     id: PlayerId,
     pending: &[TravelSegment],
 ) -> Vec<(BlockPos, BlockState)> {
-    if pending.is_empty() {
-        return Vec::new();
-    }
     let Some(player) = region.players.get(&id) else {
         return Vec::new();
     };
     let template = movement_box(player);
     let origin = player.position();
+    let standing = [TravelSegment {
+        from: origin,
+        to: origin,
+        original: None,
+    }];
+    let pending = if pending.is_empty() {
+        &standing[..]
+    } else {
+        pending
+    };
     let context = EntityContext {
         fall_distance: player.motion.fall_distance,
         bottom: origin.y,
@@ -1636,7 +1657,7 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
     //
     // Official `tickCount` leaves 0 after the first `tickPlayer`. The sample starts there.
     region.advance_tick();
-    finish_tick(&mut region);
+    finish_tick_with(&mut region, false);
 
     let landing_observer = landing_fall_damage.map(|fall_damage| {
         std::sync::Arc::make_mut(&mut region.global.rules).set_saved(

@@ -592,6 +592,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("wind_charge")) {
                 cases += playWindCharge(official, out, only);
             }
+            if (only == null || only.startsWith("pressure_plate")) {
+                cases += playPressurePlates(official, out, only);
+            }
             if (only == null || only.startsWith("firework")) {
                 cases += playFirework(official, out, only);
                 if (only == null || "firework_save".startsWith(only)) {
@@ -12817,6 +12820,166 @@ public final class MobOracle {
      * 风弹逐刻对拍：固定起点和速度，逐刻比位置 / 速度 / 朝向 / 消失 /
      * 3021 之类的世界事件 / 场景方块 / 挨着的生物血量和速度 / 世界随机源。
      */
+    /**
+     * 实体踩压力板：猪站在石质压力板上、三件物品先后落到测重压力板上、箭插在木质压力板上、
+     * 矿车停在木质 / 石质压力板上。每刻先跑到期的方块计划刻（官方 `ServerLevel.tick` 的顺序），
+     * 再按生成顺序 tick 实体；逐刻记下压力板的状态、有没有排着计划刻、`getBestNeighborSignal`、
+     * 实体位置和方块音效（只收 `BLOCKS` 音源）。
+     *
+     * Entities on pressure plates. Each tick runs the due block ticks first, then the entities
+     * in spawn order; every tick records the plate, its scheduled tick, the neighbour signal,
+     * the entity positions and the block-sourced sounds.
+     */
+    private static int playPressurePlates(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("pressure_plate_pig_stone", "pressure_plate_items_light",
+                "pressure_plate_items_heavy", "pressure_plate_arrow_oak",
+                "pressure_plate_minecart_oak", "pressure_plate_minecart_stone")) {
+            if (only != null && !name.startsWith(only)) continue;
+            FakeLevel level = FakeLevel.create(official);
+            ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+            level.nextId = FIRST_ID;
+            level.spawned = new ArrayList<>();
+            level.tracked = new ArrayList<>();
+            level.soundLog = new ArrayList<>();
+            level.getRandom().setSeed(1L);
+            level.gameTime = START_TIME;
+            for (int x = -4; x <= 4; x++) {
+                for (int z = -4; z <= 4; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            BlockPos plate = new BlockPos(0, 64, 0);
+            BlockState plateState = switch (name) {
+                case "pressure_plate_pig_stone", "pressure_plate_minecart_stone" ->
+                        Blocks.STONE_PRESSURE_PLATE.defaultBlockState();
+                case "pressure_plate_items_light" -> Blocks.LIGHT_WEIGHTED_PRESSURE_PLATE.defaultBlockState();
+                case "pressure_plate_items_heavy" -> Blocks.HEAVY_WEIGHTED_PRESSURE_PLATE.defaultBlockState();
+                default -> Blocks.OAK_PRESSURE_PLATE.defaultBlockState();
+            };
+            level.blocks.put(plate.asLong(), plateState);
+            String blocks = blockArray(level.blocks);
+            // 计划刻要有区块容器，官方 `scheduleTick` 找不到容器会静默丢弃。
+            level.getBlockTicks().addContainer(new net.minecraft.world.level.ChunkPos(0, 0),
+                    new net.minecraft.world.ticks.LevelChunkTicks<>());
+            // 生成清单：`[种类, x, y, z, dx, dy, dz, 生成刻, 拿走刻]`，种类 0 猪、1 物品、2 箭、3 矿车。
+            List<double[]> spawns = new ArrayList<>();
+            int ticks = 40;
+            switch (name) {
+                case "pressure_plate_pig_stone" -> spawns.add(new double[] {0, 0.5, 64.0, 0.5, 0, 0, 0, 0, 8});
+                case "pressure_plate_items_light", "pressure_plate_items_heavy" -> {
+                    spawns.add(new double[] {1, 0.5, 64.3, 0.5, 0, 0, 0, 0, -1, BuiltInRegistries.ITEM.getId(Items.STICK)});
+                    spawns.add(new double[] {1, 0.4, 64.3, 0.6, 0, 0, 0, 0, -1, BuiltInRegistries.ITEM.getId(Items.BONE)});
+                    spawns.add(new double[] {1, 0.6, 64.3, 0.4, 0, 0, 0, 0, -1, BuiltInRegistries.ITEM.getId(Items.FEATHER)});
+                    spawns.add(new double[] {1, 0.5, 64.6, 0.5, 0, 0, 0, 14, -1, BuiltInRegistries.ITEM.getId(Items.STRING)});
+                    ticks = 45;
+                }
+                case "pressure_plate_arrow_oak" -> {
+                    spawns.add(new double[] {2, 0.5, 66.0, 0.5, 0, -0.6, 0, 0, 30});
+                    ticks = 60;
+                }
+                default -> spawns.add(new double[] {3, 0.5, 64.0, 0.5, 0, 0, 0, 0, 6});
+            }
+            Entity[] entities = new Entity[spawns.size()];
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 0; tick <= ticks; tick++) {
+                if (tick > 0) {
+                    level.gameTime++;
+                    level.soundLog.clear();
+                    level.getBlockTicks().tick(level.gameTime, Integer.MAX_VALUE, (pos, block) -> {
+                        BlockState state = level.getBlockState(pos);
+                        if (state.is(block)) {
+                            state.tick(level, pos, level.getRandom());
+                        }
+                    });
+                }
+                for (int i = 0; i < spawns.size(); i++) {
+                    double[] spawn = spawns.get(i);
+                    if ((int) spawn[7] != tick) continue;
+                    Entity entity = switch ((int) spawn[0]) {
+                        case 0 -> {
+                            var pig = EntityTypes.PIG.create(level, EntitySpawnReason.COMMAND);
+                            pig.setNoAi(true);
+                            pig.setPersistenceRequired();
+                            yield pig;
+                        }
+                        case 1 -> new net.minecraft.world.entity.item.ItemEntity(level, spawn[1], spawn[2], spawn[3],
+                                new ItemStack(BuiltInRegistries.ITEM.byId((int) spawn[9])), 0.0, 0.0, 0.0);
+                        case 2 -> new net.minecraft.world.entity.projectile.arrow.Arrow(level, spawn[1], spawn[2],
+                                spawn[3], new ItemStack(Items.ARROW), null);
+                        default -> new net.minecraft.world.entity.vehicle.minecart.Minecart(
+                                EntityTypes.MINECART, level);
+                    };
+                    setRandom(entity, 11L + i);
+                    entity.setUUID(new UUID(0L, 1L + i));
+                    entity.setId(FIRST_ID + i);
+                    entity.snapTo(spawn[1], spawn[2], spawn[3], 0.0F, 0.0F);
+                    entity.setDeltaMovement(spawn[4], spawn[5], spawn[6]);
+                    if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                        item.setPickUpDelay(40);
+                    }
+                    entities[i] = entity;
+                    level.tracked.add(entity);
+                }
+                if (tick > 0) {
+                    for (Entity entity : new ArrayList<>(level.tracked)) {
+                        if (entity.isRemoved()) continue;
+                        if (entity instanceof Mob mob) mob.checkDespawn();
+                        entity.commonTick();
+                        entity.tick();
+                    }
+                    for (int i = 0; i < spawns.size(); i++) {
+                        if ((int) spawns.get(i)[8] == tick && entities[i] != null) {
+                            entities[i].discard();
+                        }
+                    }
+                    level.tracked.removeIf(Entity::isRemoved);
+                }
+                if (tick > 0) frames.append(',');
+                BlockState current = level.getBlockState(plate);
+                frames.append("{\"plate\":").append(Block.getId(current))
+                        .append(",\"scheduled\":").append(level.getBlockTicks().hasScheduledTick(plate, current.getBlock()))
+                        .append(",\"signal\":").append(level.getBestNeighborSignal(plate.below()))
+                        .append(",\"entities\":[");
+                for (int i = 0; i < entities.length; i++) {
+                    if (i > 0) frames.append(',');
+                    Entity entity = entities[i];
+                    if (entity == null || entity.isRemoved()) {
+                        frames.append("[0,0,0,1]");
+                    } else {
+                        frames.append('[').append(Double.doubleToRawLongBits(entity.getX())).append(',')
+                                .append(Double.doubleToRawLongBits(entity.getY())).append(',')
+                                .append(Double.doubleToRawLongBits(entity.getZ())).append(",0]");
+                    }
+                }
+                frames.append("],\"sounds\":[");
+                boolean firstSound = true;
+                for (long[] sound : level.soundLog) {
+                    if (sound[1] != net.minecraft.sounds.SoundSource.BLOCKS.ordinal()) continue;
+                    if (!firstSound) frames.append(',');
+                    firstSound = false;
+                    frames.append(Arrays.toString(sound).replace(" ", ""));
+                }
+                frames.append("]}");
+            }
+            frames.append(']');
+            StringBuilder spawnJson = new StringBuilder("[");
+            for (int i = 0; i < spawns.size(); i++) {
+                if (i > 0) spawnJson.append(',');
+                double[] spawn = spawns.get(i);
+                spawnJson.append(Arrays.toString(Arrays.copyOf(spawn, 10)).replace(" ", ""));
+            }
+            spawnJson.append(']');
+            out.write("{\"type\":\"pressurePlate\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                    + ",\"blocks\":" + blocks + ",\"spawns\":" + spawnJson
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+            cases++;
+        }
+        return cases;
+    }
+
     private static int playWindCharge(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (String name : List.of("wind_charge_block", "wind_charge_mob")) {

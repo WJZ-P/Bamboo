@@ -396,6 +396,7 @@ public final class MovementOracle {
         BlockState stone = Blocks.STONE.defaultBlockState();
         // 压力板在 (0, 79, 0)，玩家从南边走上去，站几刻，再走下去等复查弹起。
         String[][] plates = {
+            {"inside_plate_standing", "oak"},
             {"inside_plate_oak", "oak"},
             {"inside_plate_stone", "stone"},
             {"inside_plate_light", "light"},
@@ -413,18 +414,23 @@ public final class MovementOracle {
             blocks.add(new Placed(new BlockPos(0, 79, 0), state));
             floor(blocks, -1, 1, -2, 2, stone);
             List<Step> steps = new ArrayList<>();
+            // `inside_plate_standing`：一开始就站在压力板上，不发移动包也要踩下去。
+            boolean standing = plate[0].endsWith("standing");
             idle(steps, 1);
-            steps.addAll(walk(new Vec3(0.5, 79.0, 0.5)));
+            if (!standing) {
+                steps.addAll(walk(new Vec3(0.5, 79.0, 0.5)));
+            }
             idle(steps, 3);
             steps.addAll(walk(new Vec3(0.5, 79.0, 1.31)));
             idle(steps, 24);
             GameType mode = plate[0].endsWith("spectator") ? GameType.SPECTATOR : GameType.SURVIVAL;
             play(official, out, plate[0], mode, false, false, false, true,
-                    new Vec3(0.5, 79.0, -0.31), true, blocks, steps);
+                    new Vec3(0.5, 79.0, standing ? 0.5 : -0.31), true, blocks, steps);
             count++;
         }
         // 绊线：两头钩子 (0, 79, 0) 朝东、(4, 79, 0) 朝西，中间三格线。玩家沿 z 穿过 x = 2 那一格。
-        {
+        // `_disarmed`：中间那一格是剪刀剪过的 `disarmed` 线，踩下去钩子不触发、整条线断开。
+        for (boolean disarmed : new boolean[] {false, true}) {
             List<Placed> blocks = new ArrayList<>();
             BlockState hook = Blocks.TRIPWIRE_HOOK.defaultBlockState()
                     .setValue(net.minecraft.world.level.block.TripWireHookBlock.ATTACHED, true);
@@ -439,7 +445,9 @@ public final class MovementOracle {
                     .setValue(net.minecraft.world.level.block.TripWireBlock.EAST, true)
                     .setValue(net.minecraft.world.level.block.TripWireBlock.WEST, true);
             for (int x = 1; x <= 3; x++) {
-                blocks.add(new Placed(new BlockPos(x, 79, 0), wire));
+                blocks.add(new Placed(new BlockPos(x, 79, 0), x == 2 && disarmed
+                        ? wire.setValue(net.minecraft.world.level.block.TripWireBlock.DISARMED, true)
+                        : wire));
             }
             blocks.add(new Placed(new BlockPos(-1, 79, 0), stone));
             blocks.add(new Placed(new BlockPos(5, 79, 0), stone));
@@ -449,7 +457,8 @@ public final class MovementOracle {
             steps.addAll(walk(new Vec3(2.5, 79.0, 0.5)));
             steps.addAll(walk(new Vec3(2.5, 79.0, 1.31)));
             idle(steps, 14);
-            play(official, out, "inside_tripwire", GameType.SURVIVAL, false, false, false, true,
+            play(official, out, disarmed ? "inside_tripwire_disarmed" : "inside_tripwire",
+                    GameType.SURVIVAL, false, false, false, true,
                     new Vec3(2.5, 79.0, -0.31), true, blocks, steps);
             count++;
         }
@@ -915,6 +924,9 @@ public final class MovementOracle {
         if (inside) {
             // `LivingEntity.aiStep` 末尾的 `applyEffectsFromBlocks()`：这一刻 `handleMovePlayer`
             // 记下的位移逐格分发 `entityInside`。
+            // 实体 tick（`ServerLevel.tickNonPassenger`）先 `setOldPosAndRot`，玩家的 `doTick`
+            // 在那之后：没有移动的一刻，`applyEffectsFromBlocks` 补的是原地那一段。
+            player.setOldPosAndRot();
             Method apply = Entity.class.getDeclaredMethod("applyEffectsFromBlocks");
             apply.setAccessible(true);
             apply.invoke(player);
