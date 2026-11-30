@@ -32,6 +32,7 @@ pub mod advancement_triggers;
 pub mod advancements;
 #[cfg(test)]
 mod alloc_count;
+mod base_command_block;
 #[doc(hidden)]
 pub mod bench;
 mod block_drops;

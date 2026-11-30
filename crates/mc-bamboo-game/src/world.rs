@@ -4344,7 +4344,13 @@ fn run_island_simulation(
         .profiler
         .begin_chunk_phase(ChunkPhase::ScheduledTicks);
     region.profiler.begin_partition_phase();
-    interaction::run_block_ticks(region);
+    {
+        let mut port = match (port_mode, global.as_deref_mut()) {
+            (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
+            _ => GlobalPort::Queued(&mut island.effects),
+        };
+        interaction::run_block_ticks(&mut port, region);
+    }
     region.profiler.end_partition_phase();
     region.profiler.end_chunk_phase();
     region.profiler.lap(Phase::ScheduledTicks);

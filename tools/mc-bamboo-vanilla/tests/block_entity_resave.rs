@@ -902,6 +902,8 @@ fn runtime_edits_win_over_the_disk_entry() {
             powered: true,
             condition_met: true,
             update_last_execution: false,
+            last_output: None,
+            last_execution: -1,
         };
         parts.command_blocks.insert(
             command,
@@ -1323,6 +1325,8 @@ fn runtime_edits_keep_or_replace_rich_content() {
                     powered: false,
                     condition_met: false,
                     update_last_execution: true,
+                    last_output: None,
+                    last_execution: -1,
                 },
             ),
         );

@@ -696,18 +696,25 @@ fn write_game_fields(
         && let Some(data) = parts.command_block(pos)
     {
         let data = data.archive();
-        put_string(entry, "Command", data.command);
+        put_string(entry, "Command", data.command.clone());
         put_int(entry, "SuccessCount", data.success_count);
         put_bool(entry, "TrackOutput", data.track_output);
         put_bool(entry, "UpdateLastExecution", data.update_last_execution);
         put_bool(entry, "powered", data.powered);
         put_bool(entry, "conditionMet", data.condition_met);
         put_bool(entry, "auto", data.automatic);
+        // `BaseCommandBlock.save` 按 `TrackOutput` / `UpdateLastExecution` 决定写不写这两个键。
+        // `BaseCommandBlock.save` writes these two keys depending on `TrackOutput` /
+        // `UpdateLastExecution`.
+        match data.saved_last_output() {
+            Some(output) => entry.put("LastOutput", output.tag().clone()),
+            None => drop_key(entry, "LastOutput"),
+        }
+        match data.saved_last_execution() {
+            Some(last) => entry.put("LastExecution", Tag::Long(last)),
+            None => drop_key(entry, "LastExecution"),
+        }
     }
-    // `LastOutput` / `LastExecution` 由 `archive::resave::command_block` 按
-    // 官方条件写回（没有运行时表拥有它们），不能在这里删掉。
-    // Those two keys have no runtime owner; the archive resave codec writes
-    // them conditionally and they must not be dropped here.
     // 讲台上的书。
     if id == "minecraft:lectern" {
         if let Some(book) = parts.book(pos) {
@@ -1116,6 +1123,9 @@ fn read_game_fields(
                 powered: boolean(tag, "powered", false),
                 condition_met: boolean(tag, "conditionMet", false),
                 update_last_execution: boolean(tag, "UpdateLastExecution", true),
+                last_output: field(tag, "LastOutput")
+                    .and_then(mc_bamboo_protocol::components::text::checked_component),
+                last_execution: mc_bamboo_blocks::archive::tag::long_or(tag, "LastExecution", -1),
             },
         ));
     }
