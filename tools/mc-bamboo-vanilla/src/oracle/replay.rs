@@ -1391,7 +1391,10 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::VibrationParticle { .. }
             | Effect::Particles { .. } => None,
             Effect::Firework { .. } => None,
-            Effect::BoatBubbleEvent { .. } | Effect::RunMinecartCommand(_) | Effect::EntityEvent { .. } => None,
+            Effect::BoatBubbleEvent { .. }
+            | Effect::RunMinecartCommand(_)
+            | Effect::EntityEvent { .. }
+            | Effect::FallingBlockData { .. } => None,
             Effect::ConduitChanged { .. } => None,
         })
         .collect()
@@ -1533,6 +1536,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::Firework { .. }
             | Effect::BoatBubbleEvent { .. }
             | Effect::RunMinecartCommand(_)
+            | Effect::FallingBlockData { .. }
             | Effect::EntityEvent { .. }
             | Effect::ConduitChanged { .. } => {}
         }

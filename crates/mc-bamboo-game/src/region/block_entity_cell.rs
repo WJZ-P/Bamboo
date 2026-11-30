@@ -183,6 +183,48 @@ pub(crate) fn write(region: &mut Region, pos: BlockPos, tag: &Tag) -> Result<(),
     Ok(())
 }
 
+/// 官方 `FallingBlockEntity.tick` 落地放好方块之后的那一段：这一格方块实体
+/// `saveWithoutMetadata`，`blockData` 的每个顶层键拷贝过去覆盖（`CompoundTag.put`，
+/// 不深合并），再整条 `loadWithComponents`，最后 `setChanged`（存档脏标记，再给
+/// 比较器发 `updateNeighbourForOutputSignal`）。这一格没有方块实体时什么也不做；
+/// 解码失败时官方只记日志，这一格保持原样，`setChanged` 照走。
+///
+/// The part of vanilla `FallingBlockEntity.tick` after the block is placed: the cell's
+/// `saveWithoutMetadata`, every top-level key of `blockData` copied over it
+/// (`CompoundTag.put`, no deep merge), the whole tag through `loadWithComponents`, then
+/// `setChanged` (save dirty mark and `updateNeighbourForOutputSignal` for comparators).
+/// Nothing happens without a block entity; on a decode failure vanilla only logs, the
+/// cell stays as it was and `setChanged` still runs.
+pub(crate) fn merge_falling_block_data(region: &mut Region, pos: BlockPos, data: &Tag) {
+    let Tag::Compound(incoming) = data else {
+        return;
+    };
+    let Ok(Tag::Compound(mut entries)) = read(region, pos) else {
+        return;
+    };
+    // `saveWithoutMetadata`：不带 `id` 和坐标。
+    // `saveWithoutMetadata`: without `id` and the coordinates.
+    entries.retain(|(key, _)| !METADATA.contains(&key.as_str()));
+    for (key, value) in incoming {
+        match entries.iter_mut().find(|(existing, _)| existing == key) {
+            Some(entry) => entry.1 = value.clone(),
+            None => entries.push((key.clone(), value.clone())),
+        }
+    }
+    let _ = write(region, pos, &Tag::Compound(entries));
+    region.dirty.mark(pos.chunk());
+    let state = BlockState(region.chunks.block(pos).unwrap_or(0));
+    if !state.is_air() {
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.update_neighbour_for_output_signal(pos, state.block());
+            world.into_effects()
+        };
+        crate::interaction::send_effects(region, None, &effects);
+    }
+}
+
 /// 这一格原样保留的读盘条目，类型不符的不算。
 /// The preserved disk entry of this cell, ignoring one with another type.
 fn preserved(region: &Region, pos: BlockPos) -> Option<&Tag> {

@@ -173,6 +173,7 @@ public final class EntityOracle {
             cases += dripstoneTip(official, out);
             cases += anvilCrack(official, out);
             cases += fallingDrops(official, out);
+            cases += fallingOnMobs(official, out);
             cases += tntInAir(official, out);
             cases += tntOnEgg(official, out);
             cases += tntBreaksStone(official, out);
@@ -407,6 +408,93 @@ public final class EntityOracle {
         } finally {
             official.gameRules.set(GameRules.ENTITY_DROPS, true, null);
         }
+    }
+
+    /**
+     * 下落方块砸到一头不动的牛：铁砧从不同高度、带头盔、砸死，尖端滴水石。逐刻比较牛的
+     * 血量、受伤计时、死亡计时、位置和速度（击退），以及铁砧的状态、裂开或摔碎。
+     *
+     * <p>A falling block lands on a still cow: anvils from several heights, a helmet, a kill,
+     * and a pointed dripstone tip. Every tick compares the cow's health, hurt and death
+     * timers, position and velocity (knockback), plus the anvil's state, crack or break.
+     */
+    private static int fallingOnMobs(Official official, Writer out) throws Exception {
+        BlockState anvil = Blocks.ANVIL.defaultBlockState();
+        BlockState tip = Blocks.POINTED_DRIPSTONE
+                .defaultBlockState()
+                .setValue(SpeleothemBlock.TIP_DIRECTION, Direction.DOWN)
+                .setValue(SpeleothemBlock.THICKNESS, SpeleothemThickness.TIP);
+        int cases = 0;
+        cases += fallingOnMob(official, out, "anvil_on_cow_low", anvil, 67, new float[] {2.0F, 40.0F}, 1L, null, 30);
+        cases += fallingOnMob(official, out, "anvil_on_cow", anvil, 68, new float[] {2.0F, 40.0F}, 1L, null, 30);
+        cases += fallingOnMob(official, out, "anvil_on_cow_helmet", anvil, 68, new float[] {2.0F, 40.0F}, 1L,
+                new ItemStack(Items.IRON_HELMET), 30);
+        cases += fallingOnMob(official, out, "anvil_kills_cow", anvil, 80, new float[] {2.0F, 40.0F}, 1L, null, 60);
+        cases += fallingOnMob(official, out, "anvil_cracks_on_cow", anvil, 80, new float[] {2.0F, 40.0F},
+                crackingSeed(official), null, 60);
+        cases += fallingOnMob(official, out, "dripstone_on_cow", tip, 67, new float[] {6.0F, 40.0F}, 1L, null, 30);
+        cases += fallingOnMob(official, out, "dripstone_on_cow_helmet", tip, 67, new float[] {6.0F, 40.0F}, 1L,
+                new ItemStack(Items.LEATHER_HELMET), 30);
+        cases += fallingOnMob(official, out, "sand_on_cow", Blocks.SAND.defaultBlockState(), 68, new float[] {2.0F, 40.0F},
+                1L, null, 30);
+        return cases;
+    }
+
+    private static int fallingOnMob(
+            Official official,
+            Writer out,
+            String name,
+            BlockState state,
+            int y,
+            float[] hurts,
+            long entitySeed,
+            ItemStack head,
+            int ticks)
+            throws Exception {
+        Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 1; z++) {
+                blocks.put(BlockPos.asLong(x, 64, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        blocks.put(BlockPos.asLong(0, y, 0), state);
+        Scene scene = Scene.start(official, "falling", state, 0, y, 0, blocks, 1L, entitySeed, hurts, null, FIRST_ITEM_ID);
+        double mobX = 0.7;
+        double mobZ = 0.6;
+        var cow = EntityTypes.COW.create(scene.level, EntitySpawnReason.COMMAND);
+        scene.level.addFreshEntity(cow);
+        cow.setNoAi(true);
+        cow.setPos(mobX, 65.0, mobZ);
+        setRandom(cow, scene.level.entitySeed(cow.getId()));
+        if (head != null) {
+            cow.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, head);
+        }
+        scene.active.add(cow);
+        scene.level.fresh.clear();
+        scene.level.tracked = scene.active;
+        StringBuilder steps = new StringBuilder();
+        steps.append('[');
+        scene.writeStep(steps);
+        for (int tick = 0; tick < ticks; tick++) {
+            steps.append(',');
+            scene.tick();
+            scene.writeStep(steps);
+        }
+        steps.append(']');
+        out.write("{\"type\":\"case\",\"name\":\"" + name + "\",\"kind\":\"falling\",\"state\":" + Block.getId(state));
+        out.write(",\"x\":0,\"y\":" + y + ",\"z\":0");
+        out.write(",\"levelSeed\":1,\"entitySeed\":" + entitySeed);
+        out.write(",\"firstEntityId\":" + FIRST_ITEM_ID);
+        out.write(",\"hurts\":[" + hurts[0] + "," + hurts[1] + "],\"fuse\":null");
+        out.write(",\"mob\":{\"type\":" + BuiltInRegistries.ENTITY_TYPE.getId(EntityTypes.COW)
+                + ",\"x\":" + mobX + ",\"y\":65.0,\"z\":" + mobZ
+                + ",\"head\":" + (head == null ? -1 : BuiltInRegistries.ITEM.getId(head.getItem())) + "}");
+        out.write(",\"blocks\":");
+        writeBlocks(out, blocks);
+        out.write(",\"steps\":");
+        out.write(steps.toString());
+        out.write("}\n");
+        return 1;
     }
 
     private static int tntInAir(Official official, Writer out) throws Exception {
@@ -2438,6 +2526,13 @@ public final class EntityOracle {
         out.append(",\"age\":").append(age);
         out.append(",\"pickup\":").append(pickup);
         out.append(",\"health\":").append(health);
+        if (entity instanceof net.minecraft.world.entity.LivingEntity living) {
+            // 生物的血量按 `float` 原始位比，受伤和死亡计时一起比。
+            // A living entity's health compares as raw `float` bits, with its hurt and death timers.
+            out.append(",\"mobHealth\":").append(Float.floatToRawIntBits(living.getHealth()));
+            out.append(",\"hurtTime\":").append(living.hurtTime);
+            out.append(",\"deathTime\":").append(living.deathTime);
+        }
         if (entity instanceof AbstractBoat boat) {
             out.append(",\"entityType\":").append(BuiltInRegistries.ENTITY_TYPE.getId(boat.getType()));
             // 官方构造时 `status` 还是 null，第一次 tick 才判成 IN_AIR(4)。Bamboo 的初值就是 IN_AIR。
@@ -2900,6 +2995,9 @@ public final class EntityOracle {
             set(ServerLevel.class, level, "players", new ArrayList<ServerPlayer>());
             set(ServerLevel.class, level, "server", official.server);
             set(ServerLevel.class, level, "chunkSource", level.chunkSource);
+            // 生物死透后 `LivingEntity.onRemoval` 要从路标管理器里摘掉自己。
+            // `LivingEntity.onRemoval` untracks a dead mob from the waypoint manager.
+            put(level, ServerLevel.class, "waypointManager", new net.minecraft.server.waypoints.ServerWaypointManager());
             if (official.attributes != null) {
                 set(ServerLevel.class, level, "environmentAttributes", official.attributes);
             }

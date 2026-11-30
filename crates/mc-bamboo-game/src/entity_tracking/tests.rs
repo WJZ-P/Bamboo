@@ -298,6 +298,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
                 hurt_entities: false,
                 fall_damage_per_distance: 0.0,
                 fall_damage_max: 40,
+                block_data: None,
             }),
         ),
         _ => (

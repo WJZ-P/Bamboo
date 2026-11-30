@@ -320,14 +320,19 @@ pub fn hurt(
         armor,
         MAX_HEALTH,
         armor_effectiveness,
+        false,
     )
 }
 
 /// 同 [`hurt`]，但血量上限由调用方从 `Attributes.MAX_HEALTH` 传入，
 /// 避免生命提升或修改最大生命属性时受伤把血量截断回 20。
+/// `helmet` 是 `LivingEntity.hurtServer` 的 `DAMAGES_HELMET` 分支：伤害在头盔标签里、
+/// 头上又有东西时，难度缩放之后、冷却判定之前乘 0.75。
 ///
 /// Same as [`hurt`], clamping the resulting health to the caller's resolved
-/// `MAX_HEALTH` instead of the default 20.
+/// `MAX_HEALTH` instead of the default 20. `helmet` is the `DAMAGES_HELMET` branch of
+/// `LivingEntity.hurtServer`: a helmet-tagged hit with anything on the head is scaled
+/// by 0.75 after difficulty scaling and before the cooldown check.
 #[allow(
     clippy::too_many_arguments,
     reason = "the vanilla hurt path takes all these fields"
@@ -347,12 +352,16 @@ pub fn hurt_with_max_health(
     armor: ArmorValues,
     max_health: f32,
     armor_effectiveness: f32,
+    helmet: bool,
 ) -> Option<HurtOutcome> {
     let scaled = scale_by_difficulty(amount, difficulty, scales);
     if scaled == 0.0 || health <= 0.0 {
         return None;
     }
     let mut amount = if amount < 0.0 { 0.0 } else { scaled };
+    if helmet {
+        amount *= 0.75;
+    }
     if amount.is_nan() || amount.is_infinite() {
         amount = f32::MAX;
     }

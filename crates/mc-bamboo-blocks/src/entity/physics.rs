@@ -383,7 +383,7 @@ impl Entity {
                 ctx.emit(Command::LandOnHoney { source }, self);
             }
             if let Some((distance, _, _)) = landing::fall_damage(state, self.fall_distance, false) {
-                self.cause_fall_damage(distance);
+                self.cause_fall_damage(ctx, distance);
             }
             landing::hit_ground(self, ctx, state);
         }

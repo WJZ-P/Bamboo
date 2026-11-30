@@ -143,6 +143,20 @@ struct MinecartAnimal {
     z: f64,
 }
 
+/// 下落方块题里被砸的那头生物。`head` 是头上物品的注册表 ID，-1 表示空着。
+///
+/// The mob a falling-block case drops onto. `head` is the registry id of the head
+/// item, -1 when empty.
+#[derive(Debug, Deserialize)]
+struct FallingTarget {
+    #[serde(rename = "type")]
+    entity_type: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    head: i32,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Case {
@@ -226,6 +240,11 @@ struct Case {
     extras: Vec<ExtraItem>,
     minecart_animal: Option<MinecartAnimal>,
     minecart_hopper_source: Option<[i32; 5]>,
+    /// 下落方块砸生物的题：一头不动（`NoAI`）的生物和它头上的物品。
+    ///
+    /// Falling-on-mob cases: one still (`NoAI`) mob and what it wears on the head.
+    #[serde(default)]
+    mob: Option<FallingTarget>,
     #[serde(default)]
     hopper: bool,
     /// 这一题里固定的移动活塞方块实体。官方场景不 tick 它们，形状每刻一样。
@@ -373,6 +392,14 @@ struct OfficialEntity {
     pickup: i32,
     #[serde(default = "unknown_item")]
     health: i32,
+    /// 活体才有：血量的 `float` 原始位和死亡计时；受伤计时和船共用 `hurtTime`。
+    ///
+    /// Living entities only: raw `float` bits of the health and the death timer; the
+    /// hurt timer shares `hurtTime` with boats.
+    #[serde(default = "unknown_item")]
+    mob_health: i32,
+    #[serde(default = "unknown_item")]
+    death_time: i32,
     /// 船场景才有：状态、伤害、朝向、流体字段、乘客和 27 格物品栏。
     #[serde(default = "unknown_item")]
     entity_type: i32,
@@ -823,6 +850,11 @@ impl Report {
                 }
             });
         }
+        if let Some(target) = &case.mob
+            && !self.spawn_falling_target(&mut world, case, target)
+        {
+            return;
+        }
         if case.steps.is_empty() {
             self.mismatch(format!("{}: no steps", case.name));
             return;
@@ -852,6 +884,16 @@ impl Report {
             {
                 item.stack.count = item.stack.count.saturating_add(1);
             }
+            // 砸死的牛按官方战利品表掉东西、给经验；那些不在这批题的比较范围里。
+            // A killed cow drops loot and experience; those are outside these cases.
+            if case.mob.is_some() {
+                ticked.retain(|entity| {
+                    matches!(
+                        entity.kind,
+                        EntityKind::FallingBlock(_) | EntityKind::Mob(_)
+                    )
+                });
+            }
             // 旧的下落方块和 TNT 题只比那两种实体；新的掉落物题带 `compareDrops`。
             // Older falling-block and TNT cases compared only those two kinds; the new
             // drop cases opt into comparing the spawned item entities.
@@ -873,6 +915,34 @@ impl Report {
                 return;
             }
         }
+    }
+
+    /// 下落方块题里那头不动的生物：照官方场景关掉 AI，戴上头上的物品。
+    ///
+    /// The still mob of a falling-block case: AI off as in the official scene, with its
+    /// head item.
+    fn spawn_falling_target(
+        &mut self,
+        world: &mut World,
+        case: &Case,
+        target: &FallingTarget,
+    ) -> bool {
+        use mc_bamboo_blocks::entity::mob::MobType;
+        use mc_bamboo_protocol::packet::play::EquipmentSlot;
+        let Some(kind) = MobType::by_entity_type(target.entity_type) else {
+            self.mismatch(format!("{}: unknown mob type", case.name));
+            return false;
+        };
+        let mut mob = Entity::by_mob_type(kind, Vec3::new(target.x, target.y, target.z));
+        mob.with_mob(|_, mob| {
+            mob.no_ai = true;
+            if target.head >= 0 {
+                mob.equipment
+                    .set(EquipmentSlot::Head, ItemStack::new(target.head, 1));
+            }
+        });
+        world.spawn_entity(mob);
+        true
     }
 
     fn compare_step(
@@ -1050,6 +1120,8 @@ impl Report {
                 official.health, ours.health
             ));
         }
+        self.field(&place, "mobHealth", official.mob_health, ours.mob_health);
+        self.field(&place, "deathTime", official.death_time, ours.death_time);
         self.field(&place, "entityType", official.entity_type, ours.entity_type);
         self.field(&place, "status", official.status, ours.status);
         self.field(&place, "hurtTime", official.hurt_time, ours.hurt_time);
@@ -1953,6 +2025,9 @@ fn boat_snapshot(entity: &Entity) -> BoatSnapshot {
             result.paddle1 = boat.paddle_positions[1].to_bits() as i32;
             result.passengers = boat.passengers.clone();
         }
+        EntityKind::Mob(mob) => {
+            result.hurt_time = mob.hurt_time;
+        }
         EntityKind::Minecart(cart) => {
             result.entity_type = cart.entity_type;
             result.passengers = cart.passengers.clone();
@@ -1971,6 +2046,10 @@ fn boat_snapshot(entity: &Entity) -> BoatSnapshot {
 
 fn snap_of(entity: Entity) -> OfficialEntity {
     let boat = boat_snapshot(&entity);
+    let (mob_health, death_time) = match &entity.kind {
+        EntityKind::Mob(mob) => (mob.health.to_bits() as i32, mob.death_time),
+        _ => (-1, -1),
+    };
     let (kind, block, fuse, item, count, age, pickup, health) = match entity.kind {
         EntityKind::FallingBlock(data) => (
             "falling".to_owned(),
@@ -2067,6 +2146,8 @@ fn snap_of(entity: Entity) -> OfficialEntity {
         age,
         pickup,
         health,
+        mob_health,
+        death_time,
         entity_type: boat.entity_type,
         status: boat.status,
         hurt_time: boat.hurt_time,

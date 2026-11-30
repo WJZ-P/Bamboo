@@ -432,10 +432,20 @@ fn hurt_player_damage(
             .amplifier(mc_bamboo_data::registries::mob_effect::RESISTANCE);
         armor
     };
+    // `LivingEntity.hurtServer` 的 `DAMAGES_HELMET`：头上有任何东西就乘 0.75。
+    // 官方这里还会 `Player.hurtHelmet` 扣头盔耐久；玩家盔甲受击扣耐久（`hurtArmor`）
+    // 整体还没做，头盔这一份也一起留着。
+    // `DAMAGES_HELMET` in `LivingEntity.hurtServer`: anything on the head scales by 0.75.
+    // Vanilla also spends helmet durability in `Player.hurtHelmet`; armour durability on
+    // hurt (`hurtArmor`) is not modelled yet, and the helmet share waits with it.
+    let helmet = player
+        .inventory
+        .equipment(mc_bamboo_protocol::packet::play::EquipmentSlot::Head)
+        .is_some_and(|stack| !stack.is_empty());
     let (outcome, hurt_yaw, sync, saturation) = {
-        let outcome = player
-            .health
-            .hurt(amount, source, difficulty, armor, position, max_health);
+        let outcome = player.health.hurt(
+            amount, source, difficulty, armor, position, max_health, helmet,
+        );
         let Some(outcome) = outcome else {
             return (false, None);
         };

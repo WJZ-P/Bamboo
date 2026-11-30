@@ -2792,6 +2792,17 @@ pub fn monster_prevents_rest_in<L: Level + ?Sized>(level: &L, pos: BlockPos) -> 
 pub enum Effect {
     /// 激活铁轨要求游戏层执行矿车命令。 / An activator rail requests a cart command.
     RunMinecartCommand(crate::entity::minecart::CommandActivation),
+    /// 带 `TileEntityData` 的下落方块落地放好了方块：游戏层把这一格方块实体
+    /// `saveWithoutMetadata` 的结果按顶层键用 `data` 覆盖，再整条 `loadWithComponents`，
+    /// 最后 `setChanged`。
+    ///
+    /// A falling block with `TileEntityData` placed its block: the game layer overwrites
+    /// the top-level keys of this cell's `saveWithoutMetadata` with `data`, loads the
+    /// whole tag with `loadWithComponents`, then calls `setChanged`.
+    FallingBlockData {
+        pos: BlockPos,
+        data: Box<mc_bamboo_nbt::Tag>,
+    },
     /// 向正在跟踪的玩家同步实体事件。 / Send an entity event to its viewers.
     EntityEvent { entity: EntityUid, event: u8 },
     /// `AbstractBoat.tickBubbleColumn`：给跟踪者广播实体事件，并甩下载具的乘客。
