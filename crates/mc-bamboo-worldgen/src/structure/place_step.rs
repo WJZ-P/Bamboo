@@ -365,7 +365,6 @@ pub fn place_command_jigsaw(
         reference,
         random,
         feature_ctx: Some(context),
-        live_level: true,
     };
     place_pool_element(world, &piece.element, &inputs)
 }
@@ -441,7 +440,6 @@ fn place_start(
                     reference: reference.unwrap_or(piece.position),
                     random: options.random,
                     feature_ctx: options.feature_ctx,
-                    live_level: options.live_level,
                 };
                 place_pool_element(world, &piece.element, &inputs)?;
                 *stats
@@ -586,7 +584,6 @@ struct JigsawPlaceInputs<'a> {
     /// `StructureStart.placeInChunk` 传下来的同一个随机源。
     random: &'a WorldgenRandom,
     feature_ctx: Option<&'a FeaturePlacementContext<'a>>,
-    live_level: bool,
 }
 
 fn place_pool_element(
@@ -749,9 +746,12 @@ fn place_single_pool_element(
         Some(inputs.random),
         world,
     )?;
-    if inputs.live_level {
-        world.template_entities.extend(placed.entities);
-    }
+    // 模板实体（村民、堡垒遗迹的猪灵 / 疣猪兽……）随放置交出去；创建实体、`finalizeSpawn`
+    // 和归属区块由调用方按 `PlacedEntity` 做。
+    // Template entities (villagers, bastion piglins / hoglins, ...) are handed out with
+    // the placement; creating them, `finalizeSpawn` and chunk ownership are up to the
+    // caller.
+    world.template_entities.extend(placed.entities);
     Ok(())
 }
 

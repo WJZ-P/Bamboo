@@ -384,6 +384,10 @@ struct Stats {
     /// 比较过的生成期实体（下界 / 末地）。
     /// Generation-time entities compared (nether / end).
     entities: u64,
+    /// 下界生成期刷怪比较过的区块数和放下的生物数。
+    /// Nether world-generation spawning: chunks compared and mobs placed.
+    gen_spawn_chunks: u64,
+    gen_spawns: u64,
     heightmap_columns: u64,
     heightmap_words: u64,
     mismatches: Vec<String>,
@@ -847,7 +851,13 @@ impl Report {
             ));
         }
         if let Some(dimension) = self.dimension {
-            return self.on_dimension_features(dimension, (seed, x, z), chunks);
+            let gen_spawn = match (value.get("genSpawn"), value.get("genSpawnRandom")) {
+                (Some(rows), Some(random)) => {
+                    Some((rows, random.as_i64().ok_or("genSpawnRandom is not a long")?))
+                }
+                _ => None,
+            };
+            return self.on_dimension_features(dimension, (seed, x, z), chunks, gen_spawn);
         }
 
         let mut config = game_config_for_features(self.level_type, seed);
@@ -1084,6 +1094,7 @@ impl Report {
         dimension: Dimension,
         (seed, x, z): (i64, i32, i32),
         chunks: &[Value],
+        value_gen_spawn: Option<(&Value, i64)>,
     ) -> Result<(), String> {
         let ore_only = ["minecraft:ore".to_owned()];
         let selectors: Option<Vec<String>> = match &self.feature_types {
@@ -1143,6 +1154,26 @@ impl Report {
                 "{} features seed {seed} ({x},{z}): bamboo reported unsupported features",
                 dimension.name()
             ));
+        }
+        if let Some(official) = value_gen_spawn {
+            if !self.structure_worlds.contains_key(&seed) {
+                self.dimension_generator(dimension, seed)?;
+            }
+            let generator = match self.structure_worlds.get(&seed) {
+                Some(world) => world.generator(),
+                None => self
+                    .generators
+                    .get(&seed)
+                    .ok_or("missing dimension generator")?,
+            };
+            compare_gen_spawn(
+                &mut self.stats,
+                (seed, x, z),
+                official,
+                generator,
+                dimension,
+                &result.blocks[4],
+            )?;
         }
         if break_self_test {
             result.blocks[0][0][0] = mc_bamboo_data::blocks::LAVA;
@@ -1472,6 +1503,8 @@ impl Report {
             block_entities,
             post_processing,
             entities,
+            gen_spawn_chunks,
+            gen_spawns,
             heightmap_columns,
             heightmap_words,
             mismatches,
@@ -1483,7 +1516,7 @@ impl Report {
         println!(
             "gen-world: {chunks} chunks, {biome_cells} quart cells, {blocks} blocks, \
              {block_entities} block entities, {post_processing} post-processing entries, \
-             {entities} entities, \
+             {entities} entities, {gen_spawns} generation spawns in {gen_spawn_chunks} chunks, \
              {heightmap_columns} heightmap columns, \
              {heightmap_words} heightmap words, \
              {coverage_rows} structure rows / {java_pieces} official pieces, \
@@ -2096,6 +2129,13 @@ fn compare_entities(
                 row[4].as_str().unwrap_or("?"),
                 row[5].as_str().unwrap_or("?")
             ),
+            other if row.len() == 5 => format!(
+                "{other} {} {} {} {}",
+                number(&row[1])?,
+                number(&row[2])?,
+                number(&row[3])?,
+                number(&row[4])? as f32
+            ),
             other => format!("{other} (not modelled)"),
         };
         want.push(text);
@@ -2144,6 +2184,27 @@ fn compare_entities(
             }
         });
     }
+    for entity in &result.template_entities {
+        // `WorldGenRegion.addFreshEntity` 按实体位置 `getBlockX/Z` 归属区块。
+        // `WorldGenRegion.addFreshEntity` files by the entity's `getBlockX/Z`.
+        if (entity.x.floor() as i32) >> 4 != chunk_x || (entity.z.floor() as i32) >> 4 != chunk_z {
+            continue;
+        }
+        let id = match &entity.tag {
+            mc_bamboo_nbt::Tag::Compound(entries) => entries
+                .iter()
+                .find_map(|(key, value)| match (key.as_str(), value) {
+                    ("id", mc_bamboo_nbt::Tag::String(id)) => Some(id.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "?".to_owned()),
+            _ => "?".to_owned(),
+        };
+        ours.push(format!(
+            "{id} {} {} {} {}",
+            entity.x, entity.y, entity.z, entity.y_rot
+        ));
+    }
     want.sort();
     ours.sort();
     if want == ours {
@@ -2152,6 +2213,76 @@ fn compare_entities(
         stats.mismatches.push(format!(
             "entities seed {seed} ({chunk_x},{chunk_z}): official {want:?}, game {ours:?}"
         ));
+    }
+    Ok(())
+}
+
+/// 下界生成期刷怪：官方每行 `[类型, x, y, z, yRot]` 加结束时随机源的下一个 long，
+/// Bamboo 用 [`mc_bamboo_worldgen::gen_spawn`] 在同一份中心方块上复算。
+///
+/// Nether world-generation spawning: the official rows `[type, x, y, z, yRot]` plus the
+/// random's next long, recomputed by [`mc_bamboo_worldgen::gen_spawn`] on the same
+/// centre blocks.
+fn compare_gen_spawn(
+    stats: &mut Stats,
+    (seed, x, z): (i64, i32, i32),
+    (official, official_random): (&Value, i64),
+    generator: &Generator<'_>,
+    dimension: Dimension,
+    blocks: &[Vec<u32>],
+) -> Result<(), String> {
+    use mc_bamboo_worldgen::gen_spawn;
+    let rows = official.as_array().ok_or("genSpawn is not an array")?;
+    let mut want = Vec::new();
+    for row in rows {
+        let row = row.as_array().ok_or("bad genSpawn row")?;
+        let number = |index: usize| -> Result<f64, String> {
+            row.get(index)
+                .and_then(Value::as_f64)
+                .ok_or_else(|| "bad genSpawn number".to_owned())
+        };
+        want.push(format!(
+            "{} {} {} {} {}",
+            row.first().and_then(Value::as_str).unwrap_or("?"),
+            number(1)?,
+            number(2)?,
+            number(3)?,
+            number(4)? as f32
+        ));
+    }
+    let (min_y, _) = generator.level_bounds();
+    let chunk = gen_spawn::SpawnChunk {
+        chunk_x: x,
+        chunk_z: z,
+        min_y,
+        blocks,
+    };
+    let random = gen_spawn::decoration_random(generator, &chunk);
+    let spawned = gen_spawn::spawn_original_mobs_with(generator, dimension, &chunk, &random)?;
+    let ours: Vec<String> = spawned
+        .iter()
+        .map(|mob| {
+            format!(
+                "{} {} {} {} {}",
+                registries::entity_type::NAMES
+                    .get(mob.entity_type as usize)
+                    .copied()
+                    .unwrap_or("?"),
+                mob.x,
+                mob.y,
+                mob.z,
+                mob.y_rot
+            )
+        })
+        .collect();
+    let our_random = random.next_long();
+    if ours != want || our_random != official_random {
+        stats.mismatches.push(format!(
+            "gen spawn seed {seed} ({x},{z}): official {want:?} / {official_random}, game {ours:?} / {our_random}"
+        ));
+    } else {
+        stats.gen_spawns += want.len() as u64;
+        stats.gen_spawn_chunks += 1;
     }
     Ok(())
 }

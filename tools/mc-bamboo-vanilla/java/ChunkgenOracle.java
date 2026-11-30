@@ -136,6 +136,12 @@ final class FeatureLevelHandler implements InvocationHandler {
      * not record them (its inert entities carry no readable state).
      */
     final List<JsonArray> entities = new ArrayList<>();
+    /** 生成期刷怪对拍时为真：`environmentAttributes()` 返回真实的属性系统。 */
+    boolean realAttributes;
+    private net.minecraft.world.attribute.EnvironmentAttributeSystem attributes;
+    /** `WorldGenRegion.getWorldBorder()`：生成期就是缺省的世界边界。 */
+    private final net.minecraft.world.level.border.WorldBorder worldBorder =
+            new net.minecraft.world.level.border.WorldBorder();
 
     /**
      * 把一个生成期实体记成可比的一行：末影水晶（位置、朝向、光束目标、无敌）、潜影贝
@@ -159,6 +165,14 @@ final class FeatureLevelHandler implements InvocationHandler {
             row.add(crystal.beam == null ? "-" : crystal.beam.getX() + "," + crystal.beam.getY()
                     + "," + crystal.beam.getZ());
             row.add(crystal.invulnerable);
+        } else if (entity instanceof ChunkgenOracle.Oracle.InertStrider strider) {
+            row.add(Math.floorDiv((int) Math.floor(strider.snapX), 16));
+            row.add(Math.floorDiv((int) Math.floor(strider.snapZ), 16));
+            row.add("minecraft:strider");
+            row.add(strider.snapX);
+            row.add(strider.snapY);
+            row.add(strider.snapZ);
+            row.add(strider.snapYRot);
         } else if (entity instanceof ChunkgenOracle.Oracle.InertShulker shulker) {
             row.add(Math.floorDiv((int) Math.floor(shulker.posX), 16));
             row.add(Math.floorDiv((int) Math.floor(shulker.posZ), 16));
@@ -176,6 +190,17 @@ final class FeatureLevelHandler implements InvocationHandler {
             row.add(at.getZ());
             row.add(frame.getDirection().getSerializedName());
             row.add(BuiltInRegistries.ITEM.getKey(frame.getItem().getItem()).toString());
+        } else if (entity instanceof net.minecraft.world.entity.Entity real
+                && real.getType() != null) {
+            // 真的构造出来的实体（堡垒遗迹模板里的猪灵 / 疣猪兽）：类型、位置、朝向。
+            // A really constructed entity (bastion template piglins / hoglins).
+            row.add(Math.floorDiv(real.getBlockX(), 16));
+            row.add(Math.floorDiv(real.getBlockZ(), 16));
+            row.add(BuiltInRegistries.ENTITY_TYPE.getKey(real.getType()).toString());
+            row.add(real.getX());
+            row.add(real.getY());
+            row.add(real.getZ());
+            row.add(real.getYRot());
         } else {
             row.add(0);
             row.add(0);
@@ -478,7 +503,15 @@ final class FeatureLevelHandler implements InvocationHandler {
                 recordEntity(args[0]);
                 return null;
             case "getCurrentDifficultyAt":
-                return null;
+                // 下界 / 末地：堡垒遗迹模板里的猪灵等实体会跑 `finalizeSpawn`，要一个难度。
+                // 难度只影响装备 / 附魔这些实体细节（不在比较项里）。主世界保持原样。
+                // Nether / end: bastion template mobs run `finalizeSpawn` and need a
+                // difficulty; it only shapes equipment details, which are not compared.
+                if (ChunkgenOracle.levelKeyPath().equals("overworld")) {
+                    return null;
+                }
+                return new net.minecraft.world.DifficultyInstance(
+                        net.minecraft.world.Difficulty.NORMAL, 0L, 0L, 0.0F);
             case "isClientSide":
                 return false;
             case "isStateAtPosition": {
@@ -586,8 +619,45 @@ final class FeatureLevelHandler implements InvocationHandler {
                 // `Block.pushEntitiesUp` (from sculk vein spreading) calls it.
                 return java.util.Collections.emptyList();
             case "environmentAttributes":
-                // 放置路径只有流体刻延迟读它，不影响写方块。
+                // 放置路径只有流体刻延迟读它，不影响写方块。生成期刷怪对拍要真的刷怪表和概率：
+                // 照 `WorldGenRegion` 构造器用 `addStaticLayers(region)` 建一份。
+                // Placement only reads it for fluid tick delays. The generation-spawn
+                // oracle needs the real spawn tables and odds: build one with
+                // `addStaticLayers(region)` like the `WorldGenRegion` constructor.
+                if (this.realAttributes) {
+                    if (this.attributes == null) {
+                        this.attributes = net.minecraft.world.attribute.EnvironmentAttributeSystem
+                                .builder()
+                                .addStaticLayers((net.minecraft.world.level.LevelAccessor) proxy)
+                                .build();
+                    }
+                    return this.attributes;
+                }
                 return net.minecraft.world.attribute.EnvironmentAttributeReader.EMPTY;
+            case "dimensionType":
+                return this.registries.lookupOrThrow(Registries.DIMENSION_TYPE).getValue(
+                        switch (ChunkgenOracle.levelKeyPath()) {
+                            case "the_nether" -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.NETHER;
+                            case "the_end" -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.END;
+                            default -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.OVERWORLD;
+                        });
+            case "getWorldBorder":
+                return this.worldBorder;
+            case "getChunkForCollisions":
+                return chunk((Integer) args[0], (Integer) args[1]).chunk();
+            case "getEntityCollisions":
+                return java.util.Collections.emptyList();
+            case "noCollision":
+            case "noBlockCollision":
+            case "noEntityCollision":
+            case "noBorderCollision":
+            case "getBlockCollisions":
+            case "getBlockCollisionsFromContext":
+            case "isUnobstructed":
+                // `CollisionGetter` / `EntityGetter` 的缺省实现原样跑（代理不会自动转发缺省方法）。
+                // Run the `CollisionGetter` / `EntityGetter` default bodies as they are
+                // (a proxy does not forward default methods by itself).
+                return InvocationHandler.invokeDefault(proxy, method, args);
             case "getCenter":
                 return this.center;
             case "toString":
@@ -2086,6 +2156,7 @@ public final class ChunkgenOracle {
             line.addProperty("beardifier",
                     !Beardifier.forStructuresInChunk(structures, pos).equals(Beardifier.EMPTY));
             line.add("centerRefs", centerRefNames(structureGrid.chunk(pos, pos.x(), pos.z())));
+            addGenSpawn(line, level, handler, chunks[4].chunk(), seed, pos);
             write(line);
             // 覆盖统计：中心区块的起点 / 引用 / 每种结构的结构件数，供 Rust 侧
             // 和游戏侧 `game_features_with_mask` 的放置次数对账。
@@ -2380,7 +2451,48 @@ public final class ChunkgenOracle {
             line.add("chunks", results);
             // 过渡期：某个 step 没跑就明确标出来，最终验收必须 steps == 全部 11 步。
             line.addProperty("steps", this.options.stepsMask());
+            addGenSpawn(line, level, handler, chunks[4].chunk(), seed, pos);
             write(line);
+        }
+
+        /**
+         * 下界：在中心区块跑完 FEATURES 的方块上调官方
+         * `NaturalSpawner.spawnMobsForChunkGeneration`（随机源照 `spawnOriginalMobs`：
+         * `WorldgenRandom(LegacyRandomSource)` 加 `setDecorationSeed`），输出放下的炽足兽和
+         * 结束时随机源的下一个 long。`MOTION_BLOCKING_NO_LEAVES` 先按最终方块重算，
+         * 和 `SPAWN` 阶段区块的 FINAL 高度图一致。
+         *
+         * <p>The nether: run vanilla `NaturalSpawner.spawnMobsForChunkGeneration` on the
+         * centre chunk after FEATURES (random as in `spawnOriginalMobs`) and emit the placed
+         * striders plus the random's next long. `MOTION_BLOCKING_NO_LEAVES` is re-primed
+         * from the final blocks like the FINAL heightmap at `SPAWN`.
+         */
+        private void addGenSpawn(JsonObject line, WorldGenLevel level, FeatureLevelHandler handler,
+                ProtoChunk center, long seed, ChunkPos pos) {
+            if (!"the_nether".equals(levelKeyPath())) {
+                return;
+            }
+            Heightmap.primeHeightmaps(center,
+                    java.util.EnumSet.of(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES));
+            int before = handler.entities.size();
+            handler.realAttributes = true;
+            net.minecraft.world.level.levelgen.WorldgenRandom random =
+                    new net.minecraft.world.level.levelgen.WorldgenRandom(
+                            new net.minecraft.world.level.levelgen.LegacyRandomSource(0L));
+            random.setDecorationSeed(seed, pos.getMinBlockX(), pos.getMinBlockZ());
+            net.minecraft.world.level.NaturalSpawner.spawnMobsForChunkGeneration(level,
+                    pos.getWorldPosition().atY(level.getMaxY()), pos, random);
+            handler.realAttributes = false;
+            JsonArray spawned = new JsonArray();
+            for (JsonArray row : handler.entities.subList(before, handler.entities.size())) {
+                JsonArray copy = new JsonArray();
+                for (int i = 2; i < row.size(); i++) {
+                    copy.add(row.get(i));
+                }
+                spawned.add(copy);
+            }
+            line.add("genSpawn", spawned);
+            line.addProperty("genSpawnRandom", random.nextLong());
         }
 
         /** 一个区块跑到 CARVERS 的结果，加上 primed 高度图。 */
@@ -2760,6 +2872,54 @@ public final class ChunkgenOracle {
         }
 
         /**
+         * 下界生成期刷怪的炽足兽：不跑构造器，记下 `snapTo`。`checkSpawnObstruction` 在没有
+         * 实体的生成期区域里恒真；`finalizeSpawn` 读的是区域随机源（骑手 / 幼年 / 属性），
+         * 本对拍只比放置，这里直接返回。
+         *
+         * <p>The nether generation-spawn strider: no constructor, keeps `snapTo`.
+         * `checkSpawnObstruction` is always true in an entity-free generation region;
+         * `finalizeSpawn` reads the region random (jockey / baby / attributes) and this
+         * oracle only compares placement, so it returns straight away.
+         */
+        static final class InertStrider extends net.minecraft.world.entity.monster.Strider {
+            double snapX;
+            double snapY;
+            double snapZ;
+            float snapYRot;
+
+            private InertStrider() {
+                super(null, null);
+            }
+
+            @Override
+            public void snapTo(double x, double y, double z, float yRot, float xRot) {
+                this.snapX = x;
+                this.snapY = y;
+                this.snapZ = z;
+                this.snapYRot = yRot;
+            }
+
+            @Override
+            public BlockPos blockPosition() {
+                return BlockPos.containing(this.snapX, this.snapY, this.snapZ);
+            }
+
+            @Override
+            public boolean checkSpawnObstruction(net.minecraft.world.level.LevelReader level) {
+                return true;
+            }
+
+            @Override
+            public net.minecraft.world.entity.SpawnGroupData finalizeSpawn(
+                    net.minecraft.world.level.ServerLevelAccessor level,
+                    net.minecraft.world.DifficultyInstance difficulty,
+                    net.minecraft.world.entity.EntitySpawnReason reason,
+                    net.minecraft.world.entity.SpawnGroupData groupData) {
+                return groupData;
+            }
+        }
+
+        /**
          * 末地城 `Sentry` 标记的潜影贝：不跑构造器，记下 `setPos` 的位置。
          *
          * <p>The end city `Sentry` shulker: no constructor, keeps the `setPos` position.
@@ -3061,13 +3221,18 @@ public final class ChunkgenOracle {
                                 .newInstance(fakeLevel, generator, this.templates, null, null, null);
                 putFinal(chunkMap, net.minecraft.server.level.ChunkMap.class,
                         "worldGenContext", worldGenContext);
-                // 末地城船上的物品展示框走真实构造器：`Entity.<init>` 要
-                // `ServerLevel.getNextEntityId()` → `ChunkMap.hasEntityWithId`，给它一张空表。
-                // The end city ship's item frame runs its real constructor:
-                // `Entity.<init>` asks `ServerLevel.getNextEntityId()` →
-                // `ChunkMap.hasEntityWithId`, so give it an empty map.
-                putFinal(chunkMap, net.minecraft.server.level.ChunkMap.class, "entityMap",
-                        new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
+                // 下界 / 末地：末地城船上的物品展示框和堡垒遗迹模板里的猪灵走真实构造器，
+                // `Entity.<init>` 要 `ServerLevel.getNextEntityId()` →
+                // `ChunkMap.hasEntityWithId`，给它一张空表。主世界不装（那边模板实体构造失败
+                // 被 `createEntityIgnoreException` 吞掉，保持原样）。
+                // Nether / end: the end city item frame and the bastion template piglins run
+                // their real constructors, so `ChunkMap.hasEntityWithId` gets an empty map.
+                // The overworld keeps the old behaviour.
+                boolean realEntities = !levelKeyPath().equals("overworld");
+                if (realEntities) {
+                    putFinal(chunkMap, net.minecraft.server.level.ChunkMap.class, "entityMap",
+                            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
+                }
                 // `ItemFrame.setItem` 还会放一声音效：`Level.playSound` 取
                 // `soundSeedGenerator.nextLong()`，`ServerLevel.playSeededSound` 再交给
                 // `PlayerList.broadcast`。音效不影响区块内容，给一个空玩家表让它照常返回。
@@ -3075,13 +3240,16 @@ public final class ChunkgenOracle {
                 // `soundSeedGenerator.nextLong()` and `ServerLevel.playSeededSound` hands it to
                 // `PlayerList.broadcast`. Sounds do not touch chunk content; an empty player
                 // list lets it return normally.
-                putFinal(fakeLevel, net.minecraft.world.level.Level.class, "soundSeedGenerator",
-                        net.minecraft.util.RandomSource.create(0L));
-                Object playerList = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
-                putFinal(playerList, net.minecraft.server.players.PlayerList.class, "players",
-                        new ArrayList<>());
-                setField(net.minecraft.server.MinecraftServer.class, server, "playerList",
-                        playerList);
+                if (realEntities) {
+                    putFinal(fakeLevel, net.minecraft.world.level.Level.class,
+                            "soundSeedGenerator", net.minecraft.util.RandomSource.create(0L));
+                    Object playerList =
+                            allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
+                    putFinal(playerList, net.minecraft.server.players.PlayerList.class, "players",
+                            new ArrayList<>());
+                    setField(net.minecraft.server.MinecraftServer.class, server, "playerList",
+                            playerList);
+                }
                 putFinal(chunkSource, net.minecraft.server.level.ServerChunkCache.class,
                         "chunkMap", chunkMap);
                 putFinal(fakeLevel, net.minecraft.server.level.ServerLevel.class,
@@ -3107,6 +3275,14 @@ public final class ChunkgenOracle {
                         InertEndCrystal.class);
                 installInertMob(net.minecraft.world.entity.EntityTypes.SHULKER,
                         InertShulker.class);
+                installInertMob(net.minecraft.world.entity.EntityTypes.STRIDER,
+                        InertStrider.class);
+                // `spawnMobsForChunkGeneration` 先查 `SPAWN_MOBS`：给服务端一份缺省规则。
+                // `spawnMobsForChunkGeneration` checks `SPAWN_MOBS` first: give the server
+                // the default rules.
+                setField(net.minecraft.server.MinecraftServer.class, server, "gameRules",
+                        new net.minecraft.world.level.gamerules.GameRules(
+                                net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS));
                 return (net.minecraft.server.level.ServerLevel) fakeLevel;
             } catch (Exception error) {
                 throw new IllegalStateException("cannot stub generation-time entities", error);
