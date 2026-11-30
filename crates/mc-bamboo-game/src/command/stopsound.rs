@@ -85,6 +85,9 @@ pub(crate) fn stop_sound(
         (None, None) => Component::translate("commands.stopsound.success.sourceless.any", []),
     };
     feedback::success(region, id, message, true);
+    // 官方 `stopSound` 返回目标数。
+    // Official `stopSound` returns the number of targets.
+    feedback::set_count(targets.len());
     Ok(())
 }
 

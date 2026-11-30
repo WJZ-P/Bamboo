@@ -104,7 +104,46 @@ pub(crate) fn kill(
         ),
     };
     feedback::success(region, id, message, true);
+    // 官方 `KillCommand.kill` 对每个目标 `track` 一次，返回目标数。
+    // Official `KillCommand.kill` tracks each target once and returns the count.
+    feedback::set_count(targets.len());
     Ok(())
+}
+
+/// 实体在命令反馈里的显示名（官方 `Entity.getDisplayName()`）：玩家是名字，起了名的生物是
+/// 自定义名，其余是 `entity.minecraft.<类型>` 翻译键；查不到实体时用 `name`。
+///
+/// An entity's display name in command feedback (official `Entity.getDisplayName()`):
+/// the player name, a mob's custom name, otherwise the `entity.minecraft.<type>`
+/// translation key; `name` when the entity cannot be found.
+pub(crate) fn display(
+    region: &Region,
+    target: Target,
+    name: Option<String>,
+) -> Option<TranslateArg> {
+    let fallback = || name.map(|text| Component::text(text).into());
+    match target {
+        Target::Player(id) => region
+            .players
+            .get(&id)
+            .map(|player| Component::text(player.name.clone()).into())
+            .or_else(fallback),
+        Target::World(uid) => {
+            let Some(public) = region.entities.public_at(uid) else {
+                return fallback();
+            };
+            if let KindPublic::Mob(mob) = &public.kind
+                && let Some(tag) = &mob.custom_name
+            {
+                return Some(Component::trusted(tag.clone()).into());
+            }
+            let key = mc_bamboo_data::registries::entity_type::NAMES
+                .get(public.kind.entity_type() as usize)
+                .map(|name| name.replace("minecraft:", "entity.minecraft."))
+                .unwrap_or_else(|| "entity.minecraft.cow".to_owned());
+            Some(Component::translate(key, []).into())
+        }
+    }
 }
 
 fn kill_one(world: &mut World<'_>, target: Target, action: Option<bool>) {

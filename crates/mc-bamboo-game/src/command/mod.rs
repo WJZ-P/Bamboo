@@ -45,14 +45,17 @@ mod enchant;
 pub(crate) mod execute;
 mod experience;
 pub(crate) mod feedback;
+mod fillbiome;
 pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;
 mod items;
 mod kill;
+mod locate;
 mod looking_at;
 mod loot;
 mod particle;
+mod place;
 mod players;
 mod playsound;
 pub(crate) mod predicate_view;
@@ -88,6 +91,10 @@ mod title;
 mod trigger;
 mod weather;
 mod world_border;
+#[cfg(feature = "oracle-samples")]
+mod worldgen_replay;
+#[cfg(feature = "oracle-samples")]
+pub use worldgen_replay::replay_worldgen_command;
 mod world_settings;
 
 #[cfg(test)]
@@ -416,10 +423,18 @@ fn run_queued(
         })?;
     }
     if !island_only && crate::datapack::exec::keeps_global(region, source) {
+        // 只排队、岛上没跑过的命令，返回值要等主控跑完才知道：链尾挂着 `store` 时记下编号，
+        // `store` 的写回跟着交给主控（`execute::Outcome::pending`）。
+        // A command that is only queued has no result until the master runs it: with a
+        // `store` on the tail, record a token so the write-back follows it to the master
+        // (`execute::Outcome::pending`).
+        let token = (local.is_none() && crate::datapack::exec::tail_mode().wants_result)
+            .then(feedback::mark_pending);
         queue.push(GlobalEffect::Deferred {
             bound: crate::datapack::exec::Bound::current(region, source),
             command: crate::datapack::exec::share(parsed),
             action,
+            token,
         });
     }
     Ok(())
@@ -820,9 +835,13 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::ContextFloatProvider
         | ArgumentType::ItemSlots
         | ArgumentType::SwingAnimation
-        | ArgumentType::ColumnPos => ArgumentProperties::None,
-        ArgumentType::ResourceOrTag { registry } => ArgumentProperties::Registry(registry),
-        ArgumentType::ResourceKey { registry } => ArgumentProperties::Registry(registry),
+        | ArgumentType::ColumnPos
+        | ArgumentType::TemplateRotation
+        | ArgumentType::TemplateMirror
+        | ArgumentType::Feature => ArgumentProperties::None,
+        ArgumentType::ResourceOrTag { registry }
+        | ArgumentType::ResourceOrTagKey { registry }
+        | ArgumentType::ResourceKey { registry } => ArgumentProperties::Registry(registry),
     }
 }
 

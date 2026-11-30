@@ -247,6 +247,9 @@ fn fill(
         mc_bamboo_protocol::text::Component::translate("commands.fill.success", [count.into()]),
         true,
     );
+    // 官方 `fillBlocks` 返回改动的方块数。
+    // Official `fillBlocks` returns the number of blocks changed.
+    feedback::set_result(count);
     Ok(())
 }
 
@@ -389,6 +392,27 @@ pub(crate) fn loaded(world: &World, pos: BlockPos) -> Result<(), CommandFail> {
         return Err(fail("argument.pos.outofworld"));
     }
     Ok(())
+}
+
+/// 官方 `BlockPosArgument.getLoadedBlockPos`：先查 `level.hasChunkAt`（没加载报
+/// `argument.pos.unloaded`），再查 `level.isInWorldBounds`（水平 ±3000 万或高度出界报
+/// `argument.pos.outofworld`）。
+///
+/// Official `BlockPosArgument.getLoadedBlockPos`: first `level.hasChunkAt`
+/// (`argument.pos.unloaded`), then `level.isInWorldBounds` (horizontal ±30M or build
+/// height → `argument.pos.outofworld`).
+pub(super) fn loaded_block(region: &Region, pos: BlockPos) -> Result<BlockPos, CommandFail> {
+    if !region.chunks.is_loaded(pos.chunk()) {
+        return Err(fail("argument.pos.unloaded"));
+    }
+    if outside_horizontal_bounds(pos) || region.chunks.block(pos).is_none() {
+        return Err(fail("argument.pos.outofworld"));
+    }
+    Ok(pos)
+}
+
+pub(super) fn outside_horizontal_bounds(pos: BlockPos) -> bool {
+    !(-30_000_000..30_000_000).contains(&pos.x) || !(-30_000_000..30_000_000).contains(&pos.z)
 }
 
 pub(crate) fn required_block_pos(

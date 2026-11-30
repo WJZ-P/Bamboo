@@ -74,6 +74,12 @@ pub struct BlockGameRules {
     ///
     /// `GameRules.SPAWNER_BLOCKS_WORK`: whether spawners work.
     pub spawner_blocks_work: bool,
+    /// `GameRules.PROJECTILES_CAN_BREAK_BLOCKS`：`Projectile.mayBreak` 读它（打碎紫颂花、饰纹
+    /// 陶罐和滴水石锥）。
+    ///
+    /// `GameRules.PROJECTILES_CAN_BREAK_BLOCKS`, read by `Projectile.mayBreak` (breaking
+    /// chorus flowers, decorated pots and pointed dripstone).
+    pub projectiles_can_break_blocks: bool,
     /// `GameRules.MAX_ENTITY_CRAMMING`：`pushEntities` 的挤压伤害上限。
     pub max_entity_cramming: i32,
     /// Bamboo 的 `max_entity_collisions`：每只生物每刻最多处理几次推挤。
@@ -133,6 +139,7 @@ impl BlockGameRules {
             mob_explosion_drop_decay: bool_default(gamerules::MOB_EXPLOSION_DROP_DECAY),
             block_explosion_drop_decay: bool_default(gamerules::BLOCK_EXPLOSION_DROP_DECAY),
             spawner_blocks_work: bool_default(gamerules::SPAWNER_BLOCKS_WORK),
+            projectiles_can_break_blocks: bool_default(gamerules::PROJECTILES_CAN_BREAK_BLOCKS),
             max_entity_cramming: int_default(gamerules::MAX_ENTITY_CRAMMING),
             max_entity_collisions: 0,
             mob_throttle_distance: 0,
@@ -235,6 +242,7 @@ fn assign_bool(rules: &mut BlockGameRules, name: &str, value: bool) {
         "mob_explosion_drop_decay" => rules.mob_explosion_drop_decay = value,
         "block_explosion_drop_decay" => rules.block_explosion_drop_decay = value,
         "spawner_blocks_work" => rules.spawner_blocks_work = value,
+        "projectiles_can_break_blocks" => rules.projectiles_can_break_blocks = value,
         _ => {}
     }
 }

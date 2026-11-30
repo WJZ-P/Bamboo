@@ -1049,7 +1049,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         come_off_track(me, &cart, ctx);
     }
     let detectors = detector_rails(ctx.blocks(), me);
-    me.apply_effects_from_blocks(ctx.blocks());
+    let inside = me.apply_effects_from_blocks(ctx.blocks());
     cart.pitch = 0.0;
 
     let dx = me.old_position.x - me.position.x;
@@ -1072,10 +1072,11 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if let Some(activation) = command_activation {
         ctx.emit(Command::ActivateMinecartCommand(activation), me);
     }
-    // `DetectorRailBlock.checkPressed`：归还 `EntityKind::Minecart` 后再触发，
-    // 这样 `check_detector_rail` 能认出正在 tick 的矿车自己。
-    // Trigger `DetectorRailBlock.checkPressed` after restoring `EntityKind::Minecart`
-    // so `check_detector_rail` recognizes the ticking cart itself.
+    // 压力板、绊线和 `DetectorRailBlock.checkPressed` 都在归还 `EntityKind::Minecart`
+    // 之后再触发，这样数实体时认得出正在 tick 的矿车自己。
+    // Plates, tripwires and `DetectorRailBlock.checkPressed` run after restoring
+    // `EntityKind::Minecart` so the counts recognize the ticking cart itself.
+    inside.emit(me, ctx);
     for at in detectors {
         ctx.emit(Command::MinecartDetectorRail { pos: at }, me);
     }

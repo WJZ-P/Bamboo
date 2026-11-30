@@ -556,6 +556,10 @@ fn finalize_spawn_in_group(
         super::phantom::finalize_spawn(entity, world.random());
         return;
     }
+    if matches!(kind, MobType::IronGolem | MobType::SnowGolem) {
+        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        return;
+    }
     // 蝙蝠没有自己的 `finalizeSpawn`，和苦力怕一样只有 `Mob.finalizeSpawn`。
     // Bats have no `finalizeSpawn` of their own: just `Mob.finalizeSpawn`, as creepers.
     if matches!(

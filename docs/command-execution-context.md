@@ -112,7 +112,7 @@ Context {
   之后分叉出去的分支都继承它。每个分支跑完链尾命令各回调一次（官方
   `ContextChain.runExecutable`）：成功是 `(true, 返回值)`，抛错是 `(false, 0)`，所以
   分叉前的 `store` 是最后一个分支写入赢、失败分支写 0，分叉后的 `store` 每个分支写自己的目标。
-  返回值由命令经 `feedback::set_result` 给出（`/trigger`、`/stopwatch query`、`/data get`），
+  返回值由命令经 `feedback::set_result` / `set_count` 给出（每条命令的值见第 4.1 节），
   没给时按 1；链尾条件通过时返回个数（数个数的 `if`、`if blocks`）或 1。
   数据目标按 `(int|short|byte|long|float)(v * scale)` 或 `double` 构造数值标签，写不进去时照官方吞掉。
   同一分支上多层 `store` 外层先回调。
@@ -123,9 +123,88 @@ Context {
   当场真写，写到计分板、Boss 栏、命令存储的先写进岛自己的快照（同一刻后面的命令读得到），再把「链、`store`
   那一步、这个分支的 `(success, result)`」作为 `GlobalEffect::Store` 交给主控；主控以 `store` 那一层的来源重新解
   目标、在权威副本上写（`apply_queued_store`），按 `keeps_global` 只留一份。岛上看不到 Boss 栏，存不存在由主控查。
+  链尾是只交给主控、岛上没跑过的全局类命令（`time`、`weather`、`gamerule`、`bossbar`、`worldborder` 等）时，岛上没有它的
+  返回值：`run_queued` 给这条 `GlobalEffect::Deferred` 分一个 token，分支的 `Outcome.pending` 记下它，岛上什么都不写
+  （本岛方块 / 实体数据目标也交给主控）；主控跑 `Deferred` 时记下（token, 成败, 返回值），紧跟着的 `Store` 对上 token 就用
+  这份真实结果写。同岛同刻的写按 `HeldKey`（刻, 岛, 序号）连续落地，中间不会插进别的岛的写；岛自己开头重放排着的写时
+  没有主控结果，待定的 `Store` 跳过。
 - `run` 的结果回传：链尾每个分支的动作照常发自己的成功/失败反馈，
   执行器把它折算成 `(result, success)` 交给最近一层 `store`；没有 `store` 时丢弃。
   链上没有 `run` 时整条命令不执行（`command.unknown.command`）。
+
+### 4.1 各命令的返回值
+
+照 26.3 各 `*Command` 类的字节码。成功 = `Command.run` 正常返回（回调 `(true, 返回值)`），失败 = 抛
+`CommandSyntaxException`（回调 `(false, 0)`）。「tracker」= `CommandResponseTracker`：`track(e, v)` 累加 `totalValue`，
+`sendFeedback` 返回 `totalValue`；`track(e)` 记 1，`track(e, bool)` 记 1 / 0；带 onZero 错误的在个数为 0 时抛。
+
+| 命令 | 分支 → 返回值 |
+|---|---|
+| advancement grant/revoke | tracker：每个（玩家×进度）`Action.perform` 为真记 1（grant：没完成就补完；revoke：有进度就撤）；criterion 形式按玩家记；0 时抛 |
+| ban | 新封人数，0 抛 |
+| ban-ip | `getPlayersWithAddress(ip).size()`（被踢人数，可为 0） |
+| banlist [ips/players] | 条目数（空名单也是 0，成功） |
+| bossbar add/remove | 操作后 Boss 栏总数 |
+| bossbar list | 个数 |
+| bossbar get value/max/visible/players | value / max / 1或0 / 在线玩家数 |
+| bossbar set value/max | 新值；set players → 改后在线玩家数；set name/color/style/visible → 0 |
+| clear | tracker 和：清掉（maxCount=0 时数到）的物品数，0 抛 |
+| clone | 复制的方块数，0 抛 |
+| damage | 1（`hurtServer` 假时抛 invulnerable） |
+| data get | 见原实现（数值 / 列表长度 / 字符串长度 / `floor(v*scale)`）；merge 1；remove 删除数；modify 改动数 |
+| datapack enable/disable | 改后选中包数；list = enabled+available；list enabled/available = 各自条数；create 1（Bamboo 报错） |
+| defaultgamemode | `enforceGameTypeForPlayers` 真正切换的人数（不强制时 0） |
+| deop / op / pardon / whitelist add/remove | 改动人数，0 抛 |
+| difficulty | 查询 → `getId()`；设置 → 0 |
+| effect give / clear [effect] | tracker：真正加上 / 去掉效果的实体数，0 抛 |
+| enchant | 附魔成功的实体数，0 抛 |
+| execute | 由链上分支回调，见 `docs/command-execution-context.md` |
+| experience add / set | 目标人数（set points 只数成功的）；query → 值 |
+| fill | 改动方块数，0 抛 |
+| function | 函数返回值（`TailResult`，原实现） |
+| gamemode | 真正切换的人数（可为 0，不抛） |
+| gamerule query / set | `getCommandResult`：布尔 1/0，整数原值 |
+| give | 玩家数（每名 track 一次） |
+| help | `getSmartUsage` 条数 |
+| kick | 踢掉人数（专用服务器上 = 目标数） |
+| kill | 目标数 |
+| list | 在线人数 |
+| loot | tracker：每送达一堆记 1（give 每名玩家各算、replace 每写一格、insert 每次成功分配、spawn 每堆）；single/multiple 按送达次数选 |
+| me / say | 1 |
+| msg / tell / w | 目标数 |
+| pardon-ip | 1 |
+| particle | 真正收到的玩家数，0 抛 |
+| playsound | 真正发了包的玩家数，0 抛 |
+| random value/roll | 抽到的数；reset 单条 1，reset * → `clear()` 清掉的条数 |
+| reload | 0 |
+| return | 原实现 |
+| ride mount/dismount | 1 |
+| save-all/save-on/save-off/stop/version | 1 |
+| schedule function | `floorMod(到期刻, Integer.MAX_VALUE)`；schedule clear → 取消条数，0 抛 |
+| scoreboard objectives add/remove | 操作后计分项总数；list → 个数；setdisplay → 0；modify (displayname/rendertype/displayautoupdate/numberformat) → 0 |
+| scoreboard players set/add/remove | tracker 和：每个持有者写后分数相加（int 回绕） |
+| scoreboard players get | 分数；不存在抛 |
+| scoreboard players list [holder] | 被追踪名字数 / 该持有者分数条数 |
+| scoreboard players reset / display name / display numberformat | 持有者数 |
+| scoreboard players enable | 真正解锁的个数，0 抛 |
+| scoreboard players operation | 每个目标算后分数之和 |
+| seed | `(int) seed` |
+| setblock | 1 |
+| setidletimeout | 分钟数 |
+| setworldspawn | 1 |
+| spawnpoint | 目标数 |
+| stopsound | 目标数 |
+| stopwatch create/restart/remove | 1；query → `(int)(秒 * scale)` |
+| summon | 1 |
+| team add/remove | 操作后队伍总数；empty → 移出人数（0 抛）；join/leave → 真正变化人数（不抛）；list → 队伍数 / 成员数；modify prefix/suffix → 1；其余 modify → 0 |
+| teleport/tp | 目标数 |
+| tellraw | 目标数 |
+| time set | 设定值；add / set 标记 → `wrapTime(总刻)`；query gametime/time/timeline/repetitions → `wrapTime(值)`；pause/resume/rate → 1；`wrapTime(t) = toIntExact(t % Integer.MAX_VALUE)` |
+| title (clear/reset/times/title/subtitle/actionbar) | 目标数 |
+| transfer | 目标数 |
+| trigger | 原实现 |
+| weather clear/rain/thunder | 写下的时长参数（没写是 -1，不是抽到的随机时长） |
+| worldborder get | `floor(size + 0.5)`；set/add → `(int)(新 - 旧)`；center → 0；damage amount/buffer → `(int)` 参数；warning distance/time → 参数 |
 
 ## 5. 多岛
 
@@ -138,10 +217,12 @@ Context {
 ## 6. 对拍
 
 `tools/mc-bamboo-vanilla execute-oracle` 用官方 `Commands.performCommand`
-在假世界里跑 189 条命令（`/execute`、`/data`、`/effect`、`/trigger`、`if predicate` 乘客题）；假世界补全了 `ServerLevel` 的实体 getter、
+在假世界里跑 283 条命令（`/execute`、`/data`、`/effect`、`/trigger`、`if predicate` 乘客题，以及 65 道把 22 条命令的
+返回值经 `execute store result|success` 写进计分板的题，含失败分支）；假世界补全了 `ServerLevel` 的实体 getter、
 `ChunkMap` 和真正的牛实体，所以 `as @e[type=cow]`、`at @e`、`if entity @e[...]`
 真的会选出牛并分叉；`execute summon` / `location_check.structures` 需要的实体管理器和
-`structureManager()` 也在假世界里补了桩。记录：
+`structureManager()` 也在假世界里补了桩；返回值题要的空玩家名单、Boss 栏表、每题一份新的游戏规则、计划刻、伤害来源、
+游戏事件派发器、通知管理器、玩家的装备和方块坐标也补上了。记录：
 
 - 每条反馈的 `TranslatableContents` 翻译键和参数，递归展开子组件；
 - 方块表、玩家位置、计分板分数这些**副作用**；

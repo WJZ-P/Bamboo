@@ -148,8 +148,36 @@ pub enum ArgumentType {
     ///
     /// Official `NbtPathArgument`: parses the path text; evaluated at run time.
     NbtPath,
-    /// 官方 `ResourceOrTagArgument`（本命令树里只用于生物群系）。
+    /// 官方 `ResourceOrTagArgument`：解析时验证注册表条目或标签。
+    ///
+    /// Official `ResourceOrTagArgument`: validates an entry or tag while parsing.
     ResourceOrTag {
+        registry: &'static str,
+    },
+    /// 官方 `FeatureArgument`：注册地物或内联定义。
+    ///
+    /// Vanilla's `FeatureArgument`: a registered feature or an inline definition.
+    Feature,
+    /// 官方 `ResourceKeyArgument`：解析时只读标识符，执行时再查注册表（`/place` 查结构和
+    /// 模板池，`/recipe` 查配方）。
+    ///
+    /// Vanilla's `ResourceKeyArgument`: parsing only reads the identifier and the registry
+    /// lookup happens when run (`/place` looks up structures and pools, `/recipe` recipes).
+    ResourceKey {
+        registry: &'static str,
+    },
+    /// 官方 `TemplateRotationArgument`。
+    ///
+    /// Vanilla's `TemplateRotationArgument`.
+    TemplateRotation,
+    /// 官方 `TemplateMirrorArgument`。
+    ///
+    /// Vanilla's `TemplateMirrorArgument`.
+    TemplateMirror,
+    /// 官方 `ResourceOrTagKeyArgument`：执行时再查注册表。
+    ///
+    /// Official `ResourceOrTagKeyArgument`: registry lookup is deferred until execution.
+    ResourceOrTagKey {
         registry: &'static str,
     },
     /// 官方 `HeightmapTypeArgument`：只允许世界生成后保留的高度图。
@@ -181,13 +209,6 @@ pub enum ArgumentType {
     ///
     /// Official `ColumnPosArgument`: two integer horizontal coordinates, a [`Value::Vec2`].
     ColumnPos,
-    /// 官方 `ResourceKeyArgument`：一个注册表键，解析时只读标识符，执行时再查（`/recipe` 查配方）。
-    ///
-    /// Official `ResourceKeyArgument`: a registry key; parsing only reads the identifier and
-    /// the lookup happens when run (`/recipe` looks up recipes).
-    ResourceKey {
-        registry: &'static str,
-    },
 }
 
 /// 官方 `SwingAnimationType` 的三个名字，按枚举顺序（补全也按这个顺序）。
@@ -239,6 +260,11 @@ impl ArgumentType {
             Self::Swizzle => "minecraft:swizzle",
             Self::NbtPath => "minecraft:nbt_path",
             Self::ResourceOrTag { .. } => "minecraft:resource_or_tag",
+            Self::ResourceOrTagKey { .. } => "minecraft:resource_or_tag_key",
+            Self::TemplateRotation => "minecraft:template_rotation",
+            Self::TemplateMirror => "minecraft:template_mirror",
+            Self::Feature => "minecraft:feature",
+            Self::ResourceKey { .. } => "minecraft:resource_key",
             Self::Heightmap => "minecraft:heightmap",
             Self::SlotSource => "minecraft:slot_source",
             Self::LootPredicate => "minecraft:loot_predicate",
@@ -250,7 +276,6 @@ impl ArgumentType {
             Self::ItemSlots => "minecraft:item_slots",
             Self::SwingAnimation => "minecraft:swing_animation",
             Self::ColumnPos => "minecraft:column_pos",
-            Self::ResourceKey { .. } => "minecraft:resource_key",
         }
     }
 
@@ -298,6 +323,11 @@ impl ArgumentType {
             Self::Swizzle => registry::SWIZZLE,
             Self::NbtPath => registry::NBT_PATH,
             Self::ResourceOrTag { .. } => registry::RESOURCE_OR_TAG,
+            Self::ResourceOrTagKey { .. } => registry::RESOURCE_OR_TAG_KEY,
+            Self::TemplateRotation => registry::TEMPLATE_ROTATION,
+            Self::TemplateMirror => registry::TEMPLATE_MIRROR,
+            Self::Feature => registry::FEATURE,
+            Self::ResourceKey { .. } => registry::RESOURCE_KEY,
             Self::Heightmap => registry::HEIGHTMAP,
             Self::SlotSource => registry::SLOT_SOURCE,
             Self::LootPredicate => registry::LOOT_PREDICATE,
@@ -309,7 +339,6 @@ impl ArgumentType {
             Self::ItemSlots => registry::ITEM_SLOTS,
             Self::SwingAnimation => registry::SWING_ANIMATION,
             Self::ColumnPos => registry::COLUMN_POS,
-            Self::ResourceKey { .. } => registry::RESOURCE_KEY,
         }
     }
 
@@ -388,6 +417,11 @@ impl ArgumentType {
             Self::Swizzle => parse_swizzle(reader),
             Self::NbtPath => Ok(Value::String(read_nbt_path(reader))),
             Self::ResourceOrTag { registry } => parse_resource_or_tag(reader, registry),
+            Self::ResourceOrTagKey { .. } => parse_resource_or_tag_key(reader),
+            Self::TemplateRotation => parse_enum(reader, TEMPLATE_ROTATIONS),
+            Self::TemplateMirror => parse_enum(reader, TEMPLATE_MIRRORS),
+            Self::Feature => parse_feature(reader),
+            Self::ResourceKey { .. } => parse_resource_location(reader),
             Self::Heightmap => {
                 let name = reader.read_unquoted_string();
                 if !mc_bamboo_data::heightmaps::TYPES
@@ -408,7 +442,6 @@ impl ArgumentType {
             }
             Self::ItemSlots => Ok(Value::String(reader.read_unquoted_string())),
             Self::ColumnPos => coordinates::parse_column_pos(reader),
-            Self::ResourceKey { .. } => parse_resource_location(reader),
             Self::SwingAnimation => {
                 // 官方 `SwingAnimationArgument.parse`：读不带引号的词，认不出时
                 // `createWithContext`，游标停在词尾。
@@ -450,6 +483,38 @@ impl ArgumentType {
                 for entry in entries {
                     suggest_identifier(entry, lower, out);
                 }
+            }
+            Self::ResourceOrTag { registry } => suggest_resource_or_tag(registry, lower, out),
+            Self::ResourceOrTagKey {
+                registry: "minecraft:worldgen/structure",
+            } => {
+                suggest_structures(lower, out);
+                for (name, _) in mc_bamboo_data::structure_map_tags::STRUCTURE_TAGS {
+                    suggest_tag(name, lower, out);
+                }
+            }
+            Self::TemplateRotation => suggest_all(TEMPLATE_ROTATIONS, lower, out),
+            Self::TemplateMirror => suggest_all(TEMPLATE_MIRRORS, lower, out),
+            Self::Feature => {
+                if let Ok(data) = mc_bamboo_worldgen::Worldgen::shared() {
+                    for name in data.features().names() {
+                        suggest_identifier(name, lower, out);
+                    }
+                }
+            }
+            Self::ResourceKey {
+                registry: "minecraft:worldgen/template_pool",
+            } => {
+                if let Ok(data) = mc_bamboo_worldgen::Worldgen::shared() {
+                    for name in data.template_pools().names() {
+                        suggest_identifier(name, lower, out);
+                    }
+                }
+            }
+            Self::ResourceKey {
+                registry: "minecraft:worldgen/structure",
+            } => {
+                suggest_structures(lower, out);
             }
             Self::Criteria => scoreboard::suggest_criteria(lower, out),
             Self::Operation => scoreboard::suggest_operations(lower, out),
@@ -604,7 +669,11 @@ fn parse_resource_or_tag(reader: &mut StringReader, registry: &str) -> Result<Va
             .find(|group| group.registry == registry)
             .is_some_and(|group| group.tags.iter().any(|tag| tag.name == name))
     } else {
-        registry_entries(registry).is_some_and(|entries| entries.contains(&name.as_str()))
+        if registry == "minecraft:point_of_interest_type" {
+            mc_bamboo_data::poi::poi_type_id(&name).is_some()
+        } else {
+            registry_entries(registry).is_some_and(|entries| entries.contains(&name.as_str()))
+        }
     };
     if !found {
         let key = if is_tag {
@@ -786,6 +855,95 @@ fn registry_entries(registry: &str) -> Option<&'static [&'static str]> {
         .iter()
         .find(|synced| synced.name == registry)
         .map(|synced| synced.entries)
+}
+
+fn parse_resource_or_tag_key(reader: &mut StringReader) -> Result<Value, ParseError> {
+    if !reader.can_read() || reader.peek() != '#' {
+        return parse_resource_location(reader);
+    }
+    let start = reader.cursor();
+    reader.skip();
+    match Identifier::read(reader) {
+        Ok(id) => Ok(Value::String(format!("#{}", id.to_registry_name()))),
+        Err(error) => {
+            reader.set_cursor(start);
+            Err(error)
+        }
+    }
+}
+
+fn parse_feature(reader: &mut StringReader) -> Result<Value, ParseError> {
+    let start = reader.cursor();
+    if let Ok(id) = Identifier::read_non_empty(reader) {
+        let name = id.to_registry_name();
+        if mc_bamboo_worldgen::Worldgen::shared()
+            .is_ok_and(|data| data.features().feature_id(&name).is_some())
+        {
+            return Ok(Value::String(name));
+        }
+        return Err(ParseError::with_args(
+            "argument.resource_or_id.no_such_element",
+            [
+                ErrorArg::Text(name),
+                ErrorArg::Text("minecraft:worldgen/feature".into()),
+            ],
+        ));
+    }
+    reader.set_cursor(start);
+    parse_nbt_tag(reader)
+}
+
+fn suggest_structures(lower: &str, out: &mut Vec<String>) {
+    if let Some(structures) = mc_bamboo_worldgen::Worldgen::shared()
+        .ok()
+        .and_then(|data| data.raw().get("structure"))
+        .and_then(|structures| structures.as_object())
+    {
+        for name in structures.keys() {
+            suggest_identifier(name, lower, out);
+        }
+    }
+}
+
+const TEMPLATE_ROTATIONS: &[&str] = &["none", "clockwise_90", "180", "counterclockwise_90"];
+const TEMPLATE_MIRRORS: &[&str] = &["none", "left_right", "front_back"];
+
+fn parse_enum(reader: &mut StringReader, names: &[&str]) -> Result<Value, ParseError> {
+    let name = reader.read_unquoted_string();
+    if names.contains(&name.as_str()) {
+        Ok(Value::String(name))
+    } else {
+        Err(ParseError::text("argument.enum.invalid", name))
+    }
+}
+
+fn suggest_resource_or_tag(registry: &str, lower: &str, out: &mut Vec<String>) {
+    if registry == "minecraft:point_of_interest_type" {
+        for poi in mc_bamboo_data::poi::POI_TYPES {
+            suggest_identifier(&format!("minecraft:{}", poi.name), lower, out);
+        }
+    } else if let Some(entries) = registry_entries(registry) {
+        for entry in entries {
+            suggest_identifier(entry, lower, out);
+        }
+    }
+    if let Some(group) = mc_bamboo_data::tag_set::parse_tags()
+        .groups
+        .iter()
+        .find(|group| group.registry == registry)
+    {
+        for tag in group.tags {
+            suggest_tag(tag.name, lower, out);
+        }
+    }
+}
+
+fn suggest_tag(name: &str, lower: &str, out: &mut Vec<String>) {
+    let start = out.len();
+    suggest_identifier(name, lower.strip_prefix('#').unwrap_or(lower), out);
+    for suggestion in &mut out[start..] {
+        suggestion.insert(0, '#');
+    }
 }
 
 /// 官方 `SharedSuggestionProvider.filterResources`：没有冒号时命名空间和路径都能匹配。

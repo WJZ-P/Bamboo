@@ -971,10 +971,21 @@ fn entity_inside(
     mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
     state: BlockState,
-    _pos: BlockPos,
+    pos: BlockPos,
     collector: &mut Collector,
 ) {
-    if state.is(blocks::CACTUS) {
+    if crate::behaviour::entity_inside::writes_world(state) {
+        // 压力板、绊线：官方当场改方块，这里当场发出去。
+        // Pressure plates and tripwires write the world right away, as in vanilla.
+        let entity = crate::behaviour::entity_inside::InsideEntity::of_mob(me, mob);
+        ctx.emit(
+            super::super::ctx::Command::EntityInsideBlocks {
+                cells: vec![(pos, state)],
+                entity,
+            },
+            me,
+        );
+    } else if state.is(blocks::CACTUS) {
         living::hurt_server(
             me,
             mob,

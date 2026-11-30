@@ -47,11 +47,11 @@ pub(crate) fn weather(
     let Some(kind) = kind else {
         return Err(fail("command.failed"));
     };
-    let duration = parsed
+    let requested = parsed
         .get("duration")
         .and_then(Value::as_time)
         .unwrap_or(-1);
-    let duration = if duration == -1 {
+    let duration = if requested == -1 {
         let (min, max) = match kind {
             Kind::Clear => RAIN_DELAY,
             Kind::Rain => RAIN_DURATION,
@@ -62,7 +62,7 @@ pub(crate) fn weather(
         let random = global.weather_random.as_ref().unwrap_or(&region.random);
         RandomSource::next_int_between_inclusive(random.source(), min, max)
     } else {
-        duration
+        requested
     };
     let mut state = global.state().weather;
     match kind {
@@ -98,6 +98,11 @@ pub(crate) fn weather(
         Kind::Thunder => "commands.weather.set.thunder",
     };
     feedback::success(region, id, Component::translate(key, []), true);
+    // 官方 `setClear` / `setRain` / `setThunder` 返回写下的时长参数；没写时长时是 -1，
+    // 不是随机抽到的时长。
+    // Official `setClear` / `setRain` / `setThunder` return the duration argument; -1
+    // when none was given, not the randomly drawn duration.
+    feedback::set_result(requested);
     Ok(())
 }
 

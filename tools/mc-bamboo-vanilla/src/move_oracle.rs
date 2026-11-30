@@ -15,7 +15,9 @@ use std::{
 
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::version;
-use mc_bamboo_game::{MoveReplay, MoveReplayPacket, replay_landing, replay_movement};
+use mc_bamboo_game::{
+    MoveReplay, MoveReplayPacket, replay_inside, replay_landing, replay_movement,
+};
 use mc_bamboo_protocol::packet::play::GameMode;
 use serde::Deserialize;
 
@@ -89,6 +91,9 @@ struct Case {
     #[serde(rename = "glideHealthBits")]
     glide_health_bits: Option<i32>,
     landing: Option<Landing>,
+    /// 碰方块场景（`inside_`）每一步之后的方块状态、计划刻和信号。
+    #[serde(default)]
+    inside: Option<Inside>,
     mode: String,
     shift: bool,
     sprint: bool,
@@ -115,6 +120,13 @@ struct Landing {
     blocks: Vec<u32>,
     player_packets: Vec<String>,
     observer_packets: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Inside {
+    states: Vec<Vec<u32>>,
+    ticks: Vec<Vec<bool>>,
+    signals: Vec<Vec<i32>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -250,7 +262,9 @@ impl Report {
                 .map(replay_packet)
                 .collect::<Result<Vec<_>, _>>()?,
         };
-        let report = if let Some(landing) = &case.landing {
+        let report = if case.inside.is_some() {
+            replay_inside(&sample)
+        } else if let Some(landing) = &case.landing {
             replay_landing(&sample, landing.fall_damage)
         } else {
             replay_movement(&sample)
@@ -291,6 +305,9 @@ impl Report {
                 report.fall_flying,
                 report.health,
             ));
+        }
+        if case.name.starts_with("inside_") {
+            self.compare_inside(case, &report)?;
         }
         if case.name.starts_with("landing_") && case.landing.is_none() {
             return Err(format!(
@@ -346,6 +363,77 @@ impl Report {
         Ok(())
     }
 
+    /// 碰方块场景：每一步之后的方块状态、计划刻、信号逐项比，不一致只报第一步。
+    fn compare_inside(
+        &mut self,
+        case: &Case,
+        report: &mc_bamboo_game::MoveReplayReport,
+    ) -> Result<(), String> {
+        let official = case
+            .inside
+            .as_ref()
+            .ok_or_else(|| format!("{} has no official inside observations", case.name))?;
+        let ours = report
+            .inside
+            .as_ref()
+            .ok_or_else(|| format!("{} has no replay inside observations", case.name))?;
+        let health = case
+            .landing
+            .as_ref()
+            .map(|landing| f32::from_bits(landing.health_bits as u32));
+        if let Some(error) = inside_coverage(&case.name, official, health) {
+            self.mismatches.push(error);
+        }
+        for (what, same, steps) in [
+            (
+                "states",
+                official.states == ours.states,
+                official.states.len().max(ours.states.len()),
+            ),
+            (
+                "ticks",
+                official.ticks == ours.ticks,
+                official.ticks.len().max(ours.ticks.len()),
+            ),
+            (
+                "signals",
+                official.signals == ours.signals,
+                official.signals.len().max(ours.signals.len()),
+            ),
+        ] {
+            if same {
+                continue;
+            }
+            let first = (0..steps)
+                .find(|&step| match what {
+                    "states" => official.states.get(step) != ours.states.get(step),
+                    "ticks" => official.ticks.get(step) != ours.ticks.get(step),
+                    _ => official.signals.get(step) != ours.signals.get(step),
+                })
+                .unwrap_or(0);
+            let show = |rows: String| rows;
+            let (theirs, mine) = match what {
+                "states" => (
+                    show(format!("{:?}", official.states.get(first))),
+                    show(format!("{:?}", ours.states.get(first))),
+                ),
+                "ticks" => (
+                    show(format!("{:?}", official.ticks.get(first))),
+                    show(format!("{:?}", ours.ticks.get(first))),
+                ),
+                _ => (
+                    show(format!("{:?}", official.signals.get(first))),
+                    show(format!("{:?}", ours.signals.get(first))),
+                ),
+            };
+            self.mismatches.push(format!(
+                "{} {what} at step {first}: official {theirs}, bamboo {mine}",
+                case.name
+            ));
+        }
+        Ok(())
+    }
+
     fn finish(self) -> Result<(), String> {
         if !self.ended {
             return Err(format!(
@@ -371,6 +459,53 @@ impl Report {
             ))
         }
     }
+}
+
+/// 第 `index` 格在官方逐步状态里先变了、最后又回到原样。
+fn pressed_and_released(official: &Inside, index: usize) -> bool {
+    let column: Vec<u32> = official
+        .states
+        .iter()
+        .filter_map(|row| row.get(index).copied())
+        .collect();
+    match (column.first(), column.last()) {
+        (Some(first), Some(last)) => first == last && column.iter().any(|state| state != first),
+        _ => false,
+    }
+}
+
+/// 碰方块场景的覆盖检查：官方那一侧确实发生了场景想测的事。
+///
+/// Coverage checks for the inside-block scenes: the official side did what the scene is for.
+fn inside_coverage(name: &str, official: &Inside, health: Option<f32>) -> Option<String> {
+    let first_changed = |index: usize| {
+        official
+            .states
+            .iter()
+            .any(|row| row.get(index) != official.states.first().and_then(|row| row.get(index)))
+    };
+    let ok = match name {
+        "inside_plate_spectator" => !first_changed(0),
+        // 样本方块顺序：两个钩子、三格线；玩家只踩中间那一格。
+        "inside_tripwire" => {
+            pressed_and_released(official, 0)
+                && pressed_and_released(official, 1)
+                && pressed_and_released(official, 3)
+                && !first_changed(2)
+                && !first_changed(4)
+        }
+        // 踩中解除的那一格：钩子不触发，整条线断开（钩子的状态最后和开头不同）。
+        "inside_tripwire_disarmed" => {
+            first_changed(0)
+                && official.states.first().map(|row| row[0])
+                    != official.states.last().map(|row| row[0])
+        }
+        "inside_berry_bush_age_3" => health.is_some_and(|health| health < 20.0),
+        "inside_berry_bush_age_0" => health == Some(20.0),
+        _ if name.starts_with("inside_plate_") => pressed_and_released(official, 0),
+        _ => true,
+    };
+    (!ok).then(|| format!("{name}: the official run did not exercise the scene"))
 }
 
 fn game_mode(name: &str) -> Result<GameMode, String> {

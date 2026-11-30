@@ -209,7 +209,7 @@ impl Entity {
             && (me.tick_count + me.id).rem_euclid(REST_TICKS) != 0;
         if resting {
             if !no_physics {
-                me.apply_effects_from_blocks(ctx.blocks());
+                me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
                 Self::item_hazards(me, ctx);
             }
         } else {
@@ -226,7 +226,7 @@ impl Entity {
                 me.move_entity(ctx, movement);
             }
             if !no_physics {
-                me.apply_effects_from_blocks(ctx.blocks());
+                me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
                 Self::item_hazards(me, ctx);
             }
             let mut ground = AIR_DRAG;

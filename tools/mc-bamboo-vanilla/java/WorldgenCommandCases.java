@@ -1,0 +1,429 @@
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import java.io.Writer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.commands.CommandSource;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
+import net.minecraft.network.chat.contents.PlainTextContents;
+import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.server.level.ChunkMap;
+import net.minecraft.server.level.PlayerMap;
+import net.minecraft.server.packs.resources.CloseableResourceManager;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ai.village.poi.PoiManager;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.storage.ChunkIOErrorReporter;
+import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
+import net.minecraft.world.level.levelgen.FlatLevelSource;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.WorldGenSettings;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.level.levelgen.structure.StructureCheck;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
+import net.minecraft.world.level.storage.LevelStorageSource;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.ticks.LevelTicks;
+import net.minecraft.world.ticks.ScheduledTick;
+
+/** Run the registered world-generation commands against in-process level fixtures. */
+final class WorldgenCommandCases {
+    private static final long RANDOM_SEED = 48152L;
+    private static final Vec3[] ORIGINS = {
+        new Vec3(8.75, 66.25, -17.75),
+        new Vec3(-623.25, -91.5, 1417.5),
+        new Vec3(2036.5, 197.5, -1590.5),
+    };
+    private static final long[] SEEDS = {0L, 12345L, -7331L};
+
+    static void run(Writer out, ExecuteOracle.Official official, CloseableResourceManager resources)
+            throws Exception {
+        Path temp = Files.createTempDirectory(Path.of(".."), "worldgen-commands-");
+        try (var save = LevelStorageSource.createDefault(temp).createAccess("fixtures")) {
+            var templates = new StructureTemplateManager(
+                    resources, save, DataFixers.getDataFixer(), BuiltInRegistries.BLOCK);
+            var biomes = official.registries.lookupOrThrow(Registries.BIOME);
+            var structures = official.registries.lookupOrThrow(Registries.STRUCTURE);
+            for (int i = 0; i < SEEDS.length; ++i) {
+                var fixture = new Fixture(official, templates, SEEDS[i], false);
+                for (var structure : structures.keySet().stream().sorted().toList()) {
+                    fixture.emit(out, ORIGINS[i], "locate structure " + structure);
+                }
+                for (String tag : List.of("village", "dolphin_located", "missing")) {
+                    fixture.emit(out, ORIGINS[i], "locate structure #" + tag);
+                }
+                for (var biome : biomes.keySet().stream().sorted().toList()) {
+                    fixture.emit(out, ORIGINS[i], "locate biome " + biome);
+                }
+                fixture.emit(out, ORIGINS[i], "locate biome #is_forest");
+            }
+
+            poiCases(out, official, templates, temp);
+
+            String[] flatCases = {
+                "locate biome plains",
+                "locate biome desert",
+                "fillbiome -1 -58 -1 19 -49 18 desert replace #is_overworld",
+                "fillbiome 7 -60 11 -5 -54 -3 forest replace desert",
+                "fillbiome 0 -64 0 100 256 100 forest",
+                "place feature pile_hay 7 -60 10",
+                "place feature forest_rock -1 -60 -1",
+                "place feature {type:'minecraft:simple_block',to_place:{id:'minecraft:stone'}} 0 -60 0",
+                "place template village/plains/houses/plains_small_house_1 2 -60 3 none none 1 417 strict",
+                "place template village/plains/houses/plains_small_house_1 -1 -59 4 clockwise_90 front_back 0.72 1234 strict",
+                "place template village/plains/houses/plains_small_house_1 1 -60 3 180 left_right 0.83 -222",
+                "place jigsaw village/plains/town_centers minecraft:bottom 1 3 -60 4",
+                "place jigsaw village/plains/town_centers minecraft:bottom 2 -7 -60 -11",
+                "place jigsaw village/plains/town_centers minecraft:missing 1 3 -60 4",
+                "place structure shipwreck_beached -3 -60 -5",
+                "place structure igloo 0 -60 0",
+            };
+            for (String command : flatCases) {
+                new Fixture(official, templates, 12345L, true)
+                        .emit(out, new Vec3(8.5, -66, 8.5), command);
+            }
+        } finally {
+            try (var files = Files.walk(temp)) {
+                for (Path path : files.sorted(Comparator.reverseOrder()).toList()) {
+                    Files.delete(path);
+                }
+            }
+        }
+    }
+
+    private static void poiCases(Writer out, ExecuteOracle.Official official,
+            StructureTemplateManager templates, Path temp) throws Exception {
+        var poiFixture = new Fixture(official, templates, 0, true);
+        var poiType = official.registries.lookupOrThrow(Registries.POINT_OF_INTEREST_TYPE);
+        var info = new RegionStorageInfo("fixtures", Level.OVERWORLD, "poi");
+        try (var poi = new PoiManager(info, temp.resolve("poi"), DataFixers.getDataFixer(),
+                false, official.registries, new ChunkIOErrorReporter() {
+                    public void reportChunkLoadFailure(Throwable error, RegionStorageInfo ignored, ChunkPos pos) {
+                        throw new IllegalStateException(error);
+                    }
+                    public void reportChunkSaveFailure(Throwable error, RegionStorageInfo ignored, ChunkPos pos) {
+                        throw new IllegalStateException(error);
+                    }
+                }, poiFixture.level)) {
+            poiFixture.level.poi = poi;
+            for (var entry : poiType.listElements().toList()) {
+                int i = poiType.getId(entry.value());
+                poi.add(new BlockPos(6 + i * 4, -58 + i % 4 * 8, 13 + i % 3 * 8), entry);
+                poi.add(new BlockPos(-17 - i * 4, 44, -24), entry);
+            }
+            for (var entry : poiType.keySet().stream().sorted().toList()) {
+                poiFixture.emit(out, new Vec3(3, -60, 3), "locate poi " + entry);
+                poiFixture.emit(out, new Vec3(-10, 70, -22), "locate poi " + entry);
+            }
+            poiFixture.emit(out, new Vec3(3, -60, 3), "locate poi #village");
+            poiFixture.emit(out, new Vec3(292, -60, -290), "locate poi #bee_home");
+        }
+    }
+
+    private static final class Fixture {
+        final ExecuteOracle.Official official;
+        final ExecuteOracle.Scene scene;
+        final WorldgenLevel level;
+        final long seed;
+        final boolean flat;
+
+        @SuppressWarnings("deprecation")
+        Fixture(ExecuteOracle.Official official, StructureTemplateManager templates, long seed,
+                boolean flat) throws Exception {
+            this.official = official;
+            this.seed = seed;
+            this.flat = flat;
+            level = ExecuteOracle.allocate(WorldgenLevel.class);
+            var cache = ExecuteOracle.allocate(GenerationCache.class);
+            scene = new ExecuteOracle.Scene(official, false, level, cache);
+            var access = official.registries;
+            var options = new WorldOptions(seed, true, false);
+            var settings = new WorldGenSettings(options, WorldPresets.createNormalWorldDimensions(access));
+            official.server.commandWorldgen = settings;
+            cache.generator = flat
+                    ? new FlatLevelSource(FlatLevelGeneratorSettings.getDefault(
+                            access.lookupOrThrow(Registries.BIOME),
+                            access.lookupOrThrow(Registries.STRUCTURE_SET),
+                            access.lookupOrThrow(Registries.PLACED_FEATURE)))
+                    : settings.dimensions().overworld();
+            var noises = access.lookupOrThrow(Registries.NOISE);
+            var noiseSettings = access.lookupOrThrow(Registries.NOISE_SETTINGS)
+                    .getOrThrow(NoiseGeneratorSettings.OVERWORLD).value();
+            cache.randomState = RandomState.create(noises, seed, noiseSettings);
+            cache.state = cache.generator.createState(
+                    access.lookupOrThrow(Registries.STRUCTURE_SET), cache.randomState, seed);
+            level.setEnvironmentAttributes(
+                    net.minecraft.world.attribute.EnvironmentAttributeSystem.builder().addStaticLayers(level).build());
+            level.assets = templates;
+            level.random = RandomSource.create(RANDOM_SEED);
+            level.blockEntities = new Long2ObjectOpenHashMap<>();
+            level.blockTicks = new FixtureTicks<>();
+            level.fluidTicks = new FixtureTicks<>();
+            var check = new StructureCheck((pos, visitor) -> CompletableFuture.completedFuture(null),
+                    access, templates, Level.OVERWORLD, cache.generator, cache.randomState,
+                    level, cache.generator.getBiomeSource(), seed, DataFixers.getDataFixer());
+            level.structureCheck = check;
+            level.manager = new StructureManager(level, options, check);
+            ExecuteOracle.set(ChunkMap.class, cache.chunkMap, "playerMap", new PlayerMap());
+        }
+
+        void emit(Writer out, Vec3 origin, String line) throws Exception {
+            var feedback = new Feedback();
+            int[] result = {0};
+            boolean[] success = {false};
+            var source = scene.source.withPosition(origin).withSource(feedback).withCallback((ok, value) -> {
+                result[0] = value;
+                success[0] = ok;
+            });
+            official.commands.performCommand(official.commands.getDispatcher().parse(line, source), line);
+            JsonObject row = new JsonObject();
+            row.addProperty("seed", seed);
+            row.addProperty("flat", flat);
+            row.add("origin", array(origin.x, origin.y, origin.z));
+            row.addProperty("line", line);
+            row.addProperty("value", result[0]);
+            row.addProperty("success", success[0]);
+            row.add("feedback", feedback.messages);
+            row.add("coordinates_style", feedback.positionStyle);
+            if (line.startsWith("fillbiome ")) {
+                row.add("biomes", level.biomes());
+            }
+            if (line.startsWith("place ")) {
+                row.add("blocks", level.blocks());
+                row.add("block_entities", level.blockEntities());
+            }
+            out.write(row.toString());
+            out.write('\n');
+        }
+    }
+
+    private static JsonArray array(Number... values) {
+        JsonArray out = new JsonArray();
+        for (Number value : values) {
+            out.add(value);
+        }
+        return out;
+    }
+
+    private static String decompose(Component component) {
+        var out = new StringBuilder();
+        switch (component.getContents()) {
+            case TranslatableContents contents -> {
+                out.append("T[").append(contents.getKey()).append(']');
+                for (Object arg : contents.getArgs()) {
+                    out.append('{');
+                    switch (arg) {
+                        case Component child -> out.append(decompose(child));
+                        case PlainTextContents text -> out.append("L[").append(text.text()).append(']');
+                        case String text -> out.append("L[").append(text).append(']');
+                        default -> out.append("S[").append(String.valueOf(arg)).append(']');
+                    }
+                    out.append('}');
+                }
+            }
+            case PlainTextContents text -> out.append("L[").append(text.text()).append(']');
+            default -> out.append("C[").append(component.getContents().getClass().getSimpleName()).append(']');
+        }
+        for (Component child : component.getSiblings()) {
+            out.append('+').append(decompose(child));
+        }
+        return out.toString();
+    }
+
+    private static final class Feedback implements CommandSource {
+        final JsonArray messages = new JsonArray();
+        final JsonArray positionStyle = new JsonArray();
+
+        public void sendSystemMessage(Component message) {
+            messages.add(decompose(message));
+            captureStyle(message);
+        }
+
+        private void captureStyle(Component message) {
+            if (message.getStyle().getClickEvent() instanceof ClickEvent.SuggestCommand click
+                    && click.command().startsWith("/tp @s ")) {
+                positionStyle.add(message.getStyle().getColor().serialize());
+                positionStyle.add("suggest_command");
+                positionStyle.add(click.command());
+                var hover = (HoverEvent.ShowText) message.getStyle().getHoverEvent();
+                positionStyle.add("show_text");
+                positionStyle.add(decompose(hover.value()));
+            }
+            if (message.getContents() instanceof TranslatableContents tr) {
+                for (Object arg : tr.getArgs()) {
+                    if (arg instanceof Component component) captureStyle(component);
+                }
+            }
+            for (Component child : message.getSiblings()) captureStyle(child);
+        }
+
+        public boolean acceptsSuccess() { return true; }
+        public boolean acceptsFailure() { return true; }
+        public boolean shouldInformAdmins() { return false; }
+    }
+
+    private static final class GenerationCache extends ExecuteOracle.FakeChunkCache {
+        ChunkGenerator generator;
+        ChunkGeneratorStructureState state;
+        RandomState randomState;
+
+        @Override public ChunkGenerator getGenerator() { return generator; }
+        @Override public ChunkGeneratorStructureState getGeneratorState() { return state; }
+        @Override public RandomState randomState() { return randomState; }
+    }
+
+    private static final class FixtureTicks<T> extends LevelTicks<T> {
+        private final List<ScheduledTick<T>> ticks = new java.util.ArrayList<>();
+
+        FixtureTicks() { super(ignored -> false); }
+
+        @Override public void schedule(ScheduledTick<T> tick) { ticks.add(tick); }
+    }
+
+    private static final class WorldgenLevel extends ExecuteOracle.FakeLevel {
+        StructureTemplateManager assets;
+        StructureManager manager;
+        StructureCheck structureCheck;
+        RandomSource random;
+        PoiManager poi;
+        LevelTicks<Block> blockTicks;
+        LevelTicks<net.minecraft.world.level.material.Fluid> fluidTicks;
+        Long2ObjectOpenHashMap<BlockEntity> blockEntities;
+
+        @Override public StructureTemplateManager getStructureTemplateManager() { return assets; }
+        @Override public StructureManager structureManager() { return manager; }
+        @Override public RandomSource getRandom() { return random; }
+        @Override public PoiManager getPoiManager() { return poi; }
+        @Override public LevelTicks<Block> getBlockTicks() { return blockTicks; }
+        @Override public LevelTicks<net.minecraft.world.level.material.Fluid> getFluidTicks() { return fluidTicks; }
+        @Override public void blockEntityChanged(BlockPos pos) {}
+        @Override public boolean addFreshEntity(Entity entity) { return tracked.add(entity); }
+
+        private BlockState initial(BlockPos pos) {
+            return switch (pos.getY()) {
+                case -64 -> Blocks.BEDROCK.defaultBlockState();
+                case -63, -62 -> Blocks.DIRT.defaultBlockState();
+                case -61 -> Blocks.GRASS_BLOCK.defaultBlockState();
+                default -> Blocks.AIR.defaultBlockState();
+            };
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return blocks.getOrDefault(pos.asLong(), initial(pos));
+        }
+
+        @Override
+        public int getHeight(Heightmap.Types type, int x, int z) {
+            var pos = new BlockPos.MutableBlockPos();
+            for (int y = getMaxY(); y >= getMinY(); --y) {
+                if (type.isOpaque().test(getBlockState(pos.set(x, y, z)))) return y + 1;
+            }
+            return getMinY();
+        }
+
+        @Override
+        public boolean setBlock(BlockPos pos, BlockState state, int flags, int recursion) {
+            if (isOutsideBuildHeight(pos) || getBlockState(pos) == state) return false;
+            var previous = getBlockState(pos);
+            blocks.put(pos.asLong(), state);
+            if (previous.getBlock() != state.getBlock()) {
+                blockEntities.remove(pos.asLong());
+                if (state.getBlock() instanceof EntityBlock entityBlock) {
+                    var entity = entityBlock.newBlockEntity(pos.immutable(), state);
+                    if (entity != null) {
+                        entity.setLevel(this);
+                        blockEntities.put(pos.asLong(), entity);
+                    }
+                }
+            }
+            return true;
+        }
+
+        @Override public BlockEntity getBlockEntity(BlockPos pos) { return blockEntities.get(pos.asLong()); }
+
+        @Override
+        public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean load) {
+            if (status == ChunkStatus.STRUCTURE_STARTS) {
+                var pos = new ChunkPos(x, z);
+                var chunk = new ProtoChunk(pos, UpgradeData.EMPTY, this,
+                        PalettedContainerFactory.create(registryAccess()), null);
+                var cache = (GenerationCache) getChunkSource();
+                cache.generator.createStructures(registryAccess(), cache.state, manager, chunk, assets,
+                        Level.OVERWORLD);
+                structureCheck.onStructureLoad(pos, chunk.getAllStarts());
+                return chunk;
+            }
+            return super.getChunk(x, z, status, load);
+        }
+
+        JsonArray blocks() {
+            JsonArray out = new JsonArray();
+            for (long key : blocks.keySet().longStream().sorted().toArray()) {
+                BlockState state = blocks.get(key);
+                if (state != initial(BlockPos.of(key))) {
+                    out.add(array(key, Block.getId(state)));
+                }
+            }
+            return out;
+        }
+
+        JsonArray blockEntities() {
+            JsonArray out = new JsonArray();
+            for (long key : blockEntities.keySet().longStream().sorted().toArray()) {
+                JsonArray row = new JsonArray();
+                row.add(key);
+                row.add(blockEntities.get(key).saveWithFullMetadata(registryAccess()).toString());
+                out.add(row);
+            }
+            return out;
+        }
+
+        JsonArray biomes() {
+            JsonArray out = new JsonArray();
+            var registry = registryAccess().lookupOrThrow(Registries.BIOME);
+            for (int z = -1; z <= 1; z++) {
+                for (int x = -1; x <= 1; x++) {
+                    var chunk = getChunk(x, z);
+                    for (int y = getMinY() >> 2; y <= getMaxY() >> 2; y++) {
+                        for (int qz = 0; qz < 4; qz++) {
+                            for (int qx = 0; qx < 4; qx++) {
+                                out.add(registry.getId(chunk.getNoiseBiome(qx, y, qz).value()));
+                            }
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+    }
+}

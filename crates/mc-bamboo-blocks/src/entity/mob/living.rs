@@ -3649,6 +3649,18 @@ fn hurt_living(
     }
     mob.no_action_time = 0;
     let mut amount = if amount < 0.0 { 0.0 } else { amount };
+    // `DAMAGES_HELMET`（下落的铁砧、方块、钟乳石）：头上有任何东西都先 `hurtHelmet`
+    // （生物的是空方法）再乘 0.75，在冷却判定之前。
+    // `DAMAGES_HELMET` (falling anvils, blocks and stalactites): with anything on the head,
+    // `hurtHelmet` (a no-op for mobs) and then 0.75, before the cooldown check.
+    if source.kind.damages_helmet()
+        && !mob
+            .equipment
+            .get(mc_bamboo_protocol::packet::play::EquipmentSlot::Head)
+            .is_empty()
+    {
+        amount *= 0.75;
+    }
     if amount.is_nan() || amount.is_infinite() {
         amount = f32::MAX;
     }
@@ -3669,7 +3681,9 @@ fn hurt_living(
         mob.hurt_time = mob.hurt_duration;
         true
     };
-    if let Some(attacker) = source.attacker {
+    // `resolveMobResponsibleForDamage` 只认 `LivingEntity`：下落方块不记仇。
+    // `resolveMobResponsibleForDamage` only takes a `LivingEntity`: no grudge on a falling block.
+    if let Some(attacker) = source.living_attacker() {
         // `resolveMobResponsibleForDamage`：`#no_anger`（山羊冲撞）不记仇。
         // `resolveMobResponsibleForDamage`: `#no_anger` (a goat ram) leaves no grudge.
         if !source.kind.no_anger() {

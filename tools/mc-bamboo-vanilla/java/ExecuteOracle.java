@@ -425,6 +425,84 @@ public final class ExecuteOracle {
         "spreadplayers 100 -40 3 8 under 100 false @e[type=cow] ;; execute as @e[type=cow] store result score @s result run data get entity @s Pos[2] 10 ;; execute as @e[type=cow] run scoreboard players operation #total result += @s result",
         "fill -2 -55 -2 2 -55 2 stone strict ;; spreadplayers 0 0 1 4 false @e[type=cow]",
         "fill -2 -55 -2 2 -55 2 stone strict ;; spreadplayers 0 0 1 4 false @e[type=cow] ;; execute as @e[type=cow] at @s if block ~ ~-1 ~ stone run scoreboard players add #total result 1",
+        // 各命令的真实返回值交给 `execute store result|success`（官方 `Command.run` 的 int；
+        // 抛错的分支 success 写 0）。The real `Command.run` result of each command flows
+        // into `execute store result|success`; a branch that throws stores 0 for success.
+        // scoreboard
+        "execute store result score #total result run scoreboard players set #a result 7",
+        "execute store result score #total result run scoreboard players add @e[type=cow] result 3",
+        "scoreboard players set #a result 5 ;; execute store result score #total result run scoreboard players remove #a result 2",
+        "scoreboard players set #a result 5 ;; execute store result score #total result run scoreboard players get #a result",
+        "execute store success score #total result run scoreboard players get #missing result",
+        "scoreboard players set #a result 6 ;; scoreboard players set #b result 4 ;; execute store result score #total result run scoreboard players operation #a result *= #b result",
+        "scoreboard players set #a result 6 ;; execute store result score #total result run scoreboard players reset #a",
+        "execute store result score #total result run scoreboard objectives add extra dummy",
+        "execute store result score #total result run scoreboard objectives list",
+        "execute store success score #total result run scoreboard objectives modify result displayname \"R\"",
+        "execute store result score #total result run scoreboard objectives modify result displayname \"R\"",
+        "execute store success score #total result run scoreboard objectives add result dummy",
+        "execute store success score #total result run scoreboard objectives setdisplay sidebar result",
+        "execute store result score #total result run scoreboard objectives setdisplay sidebar result",
+        "execute store result score #total result run scoreboard players list",
+        "scoreboard objectives add t trigger ;; execute store result score #total result run scoreboard players enable @s t",
+        "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store success score #total result run scoreboard players enable @s t",
+        "execute store result score #total result run scoreboard players display name #total result \"X\"",
+        // team
+        "execute store result score #total result run team add red",
+        "team add red ;; execute store result score #total result run team list",
+        "team add red ;; execute store result score #total result run team join red @e[type=cow]",
+        "team add red ;; execute store result score #total result run team modify red prefix \"p\"",
+        "team add red ;; execute store result score #total result run team modify red color blue",
+        "team add red ;; execute store success score #total result run team modify red color blue",
+        "team add red ;; execute store success score #total result run team empty red",
+        "team add red ;; team join red @e[type=cow] ;; execute store result score #total result run team empty red",
+        // effect
+        "execute store result score #total result run effect give @e[type=cow] minecraft:speed 10",
+        "execute store success score #total result run effect clear @s",
+        "effect give @s minecraft:speed 30 ;; execute store result score #total result run effect clear @s minecraft:speed",
+        // blocks
+        "setblock 4 -60 6 stone ;; execute store success score #total result run setblock 4 -60 6 stone",
+        "execute store result score #total result run fill 0 -60 0 1 -60 1 stone",
+        "fill 0 -60 0 1 -60 1 stone ;; execute store success score #total result run fill 0 -60 0 1 -60 1 stone",
+        "fill 0 -60 0 1 -60 1 stone ;; execute store result score #total result run clone 0 -60 0 1 -60 1 4 -60 4",
+        // gamerule
+        "execute store result score #total result run gamerule max_entity_cramming",
+        "execute store result score #total result run gamerule keep_inventory",
+        "execute store result score #total result run gamerule max_entity_cramming 30",
+        "execute store success score #total result run gamerule max_entity_cramming 24",
+        // experience
+        "execute store result score #total result run experience add @s 5 levels",
+        "experience add @s 3 levels ;; execute store result score #total result run experience query @s levels",
+        "execute store success score #total result run experience set @s 100 points",
+        "execute store result score #total result run experience set @s 3 points",
+        // players
+        "execute store result score #total result run gamemode creative @s",
+        "execute store success score #total result run gamemode creative @s",
+        "execute store success score #total result run enchant @s minecraft:sharpness",
+        "execute store result score #total result run title @s actionbar \"hi\"",
+        "execute store result score #total result run title @s clear",
+        "execute store result score #total result run playsound minecraft:block.stone.break master @s",
+        "execute store result score #total result run stopsound @s",
+        "execute store result score #total result run particle minecraft:flame 8.5 -60 8.5 0 0 0 0 1 force @s",
+        "execute store result score #total result run spawnpoint @s 1 -60 1",
+        // entities
+        "execute store result score #total result run tp @e[type=cow] @s",
+        "execute store result score #total result run summon minecraft:pig 1 -60 1",
+        "execute store result score #total result run damage @e[type=cow,limit=1,sort=nearest] 1",
+        "execute store success score #total result run ride @s dismount",
+        "execute store success score #total result run random value 5..5",
+        // bossbar
+        "execute store result score #total result run bossbar add minecraft:b \"B\"",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar get b max",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar set b value 40",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar set b color red",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar get b visible",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar set b players @s",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar list",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar remove b",
+        "execute store success score #total result run bossbar get nope value",
+        // time
+        "execute store result score #total result run time query gametime",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */
@@ -530,7 +608,8 @@ public final class ExecuteOracle {
     private static void run(String[] args, PrintStream log) throws Exception {
         boolean advancementMode = args.length == 1 && args[0].equals("advancements");
         boolean scoreboardMode = args.length == 1 && args[0].equals("scoreboard");
-        if (args.length != 0 && !advancementMode && !scoreboardMode) {
+        boolean worldgenMode = args.length == 1 && args[0].equals("worldgen");
+        if (args.length != 0 && !advancementMode && !scoreboardMode && !worldgenMode) {
             throw new IllegalArgumentException("unexpected arguments");
         }
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
@@ -552,6 +631,8 @@ public final class ExecuteOracle {
                 for (String line : ADVANCEMENT_CASES) {
                     emitAdvancement(out, official, line);
                 }
+            } else if (worldgenMode) {
+                WorldgenCommandCases.run(out, official, resources);
             } else if (scoreboardMode) {
                 for (String line : SCOREBOARD_CASES) {
                     emitScoreboard(out, official, line);
@@ -884,6 +965,11 @@ public final class ExecuteOracle {
     }
 
     private static void emit(Writer out, Official official, String line) throws Exception {
+        // 每题一份新的游戏规则：`/gamerule` 的返回值题会改规则，不能漏到下一题。
+        // Fresh game rules per case: the `/gamerule` result cases change rules, which must
+        // not leak into the next case.
+        set(FakeServer.class, official.server, "rules",
+                new GameRules(FeatureFlags.DEFAULT_FLAGS));
         Scene scene = new Scene(official, false);
         // `/teammsg` 从玩家名单里找收件人，队伍命令会 `broadcastAll`：名单里只有这名玩家。
         // `/teammsg` finds recipients in the player list and team commands `broadcastAll`:
@@ -975,7 +1061,7 @@ public final class ExecuteOracle {
     }
 
     /** 递归展开 `Component`：翻译键 + 参数，字面文本，子组件；不查语言表。 */
-    private static String decompose(Component component) {
+    static String decompose(Component component) {
         StringBuilder out = new StringBuilder();
         decomposeInto(component, out);
         return out.toString();
@@ -1050,7 +1136,7 @@ public final class ExecuteOracle {
     }
 
     /** 一个玩家、两头牛、一个空的方块表和一个计分板目标。 */
-    private static final class Scene {
+    static final class Scene {
         final Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
         final List<Entity> tracked = new ArrayList<>();
         final ServerScoreboard board;
@@ -1069,8 +1155,12 @@ public final class ExecuteOracle {
          * the effect particle list, and the type mismatch fails the whole command.
          */
         Scene(Official official, boolean forAdvancements) throws Exception {
-            level = allocate(FakeLevel.class);
-            FakeLevel fake = (FakeLevel) level;
+            this(official, forAdvancements, allocate(FakeLevel.class), allocate(FakeChunkCache.class));
+        }
+
+        Scene(Official official, boolean forAdvancements, FakeLevel fake, FakeChunkCache chunkCache)
+                throws Exception {
+            level = fake;
             fake.blocks = blocks;
             fake.tracked = tracked;
             fake.nextId = 1;
@@ -1088,6 +1178,18 @@ public final class ExecuteOracle {
             // 不跑邻居更新（假世界没有邻域方块表）。
             set(ServerLevel.class, level, "server", official.server);
             set(ServerLevel.class, level, "players", new ArrayList<ServerPlayer>());
+            // `/clone` 要搬计划刻（`getBlockTicks().copyAreaFrom`），`/damage` 要
+            // `damageSources()`；Unsafe 分配的世界里这几个 final 字段是 null。
+            // `/clone` copies scheduled ticks (`getBlockTicks().copyAreaFrom`) and `/damage`
+            // needs `damageSources()`; these final fields are null on the Unsafe-allocated level.
+            set(ServerLevel.class, level, "blockTicks",
+                    new net.minecraft.world.ticks.LevelTicks<>(chunk -> true));
+            set(ServerLevel.class, level, "fluidTicks",
+                    new net.minecraft.world.ticks.LevelTicks<>(chunk -> true));
+            set(Level.class, level, "damageSources",
+                    new net.minecraft.world.damagesource.DamageSources(official.registries));
+            set(ServerLevel.class, level, "gameEventDispatcher",
+                    new net.minecraft.world.level.gameevent.GameEventDispatcher(level));
             board = new ServerScoreboard(official.server);
             official.server.sharedScoreboard = board;
             official.server.currentLevel = level;
@@ -1095,6 +1197,14 @@ public final class ExecuteOracle {
             set(net.minecraft.world.level.storage.SavedDataStorage.class, saved, "cache",
                     new java.util.HashMap<>());
             official.server.stopwatches = FakeServer.emptyStopwatches();
+            official.server.bossEvents = new net.minecraft.server.bossevents.CustomBossEvents();
+            // 队伍、显示位和 Boss 栏命令会 `getPlayerList().broadcastAll`：给一个没有玩家的名单。
+            // Team, display-slot and boss-bar commands call `getPlayerList().broadcastAll`:
+            // give them an empty list.
+            var playerList = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
+            set(net.minecraft.server.players.PlayerList.class, playerList, "players",
+                    new ArrayList<ServerPlayer>());
+            official.server.setPlayerList(playerList);
             official.server.commandStorage =
                     new net.minecraft.world.level.storage.CommandStorage(
                             (net.minecraft.world.level.storage.SavedDataStorage) saved);
@@ -1106,7 +1216,6 @@ public final class ExecuteOracle {
             var chunkMap = allocate(net.minecraft.server.level.ChunkMap.class);
             set(net.minecraft.server.level.ChunkMap.class, chunkMap, "entityMap",
                     new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
-            FakeChunkCache chunkCache = allocate(FakeChunkCache.class);
             chunkCache.owner = fake;
             fake.chunkSource = chunkCache;
             set(net.minecraft.server.level.ServerChunkCache.class, fake.chunkSource, "chunkMap", chunkMap);
@@ -1166,8 +1275,13 @@ public final class ExecuteOracle {
             set(ServerCommonPacketListenerImpl.class, connection, "connection",
                     new Connection(PacketFlow.CLIENTBOUND));
             set(ServerPlayer.class, player, "connection", connection);
+            // 物品栏和 `LivingEntity.equipment` 共用一份装备（`/enchant` 读主手）。
+            // The inventory and `LivingEntity.equipment` share one equipment (`/enchant`
+            // reads the main hand).
+            var equipment = new net.minecraft.world.entity.EntityEquipment();
+            set(LivingEntity.class, player, "equipment", equipment);
             set(net.minecraft.world.entity.player.Player.class, player, "inventory",
-                    new net.minecraft.world.entity.player.Inventory(player, new net.minecraft.world.entity.EntityEquipment()));
+                    new net.minecraft.world.entity.player.Inventory(player, equipment));
             var inventoryMenu = UNSAFE.allocateInstance(
                     net.minecraft.world.inventory.InventoryMenu.class);
             set(net.minecraft.world.entity.player.Player.class, player, "inventoryMenu",
@@ -1186,6 +1300,10 @@ public final class ExecuteOracle {
             set(Entity.class, player, "id", 1);
             set(Entity.class, player, "level", level);
             set(Entity.class, player, "position", new Vec3(8.5, -60.0, 8.5));
+            // `ServerLevel.sendParticles` 读 `blockPosition()`；只设 `position` 字段时它是 null。
+            // `ServerLevel.sendParticles` reads `blockPosition()`, which stays null when only
+            // the `position` field is set.
+            set(Entity.class, player, "blockPosition", new BlockPos(8, -60, 8));
             player.setUUID(java.util.UUID.fromString("00000000-0000-0000-0000-000000000001"));
             // Unsafe 分配的玩家没跑字段初始化：`/tag` 要 `Entity.tags`，`/recipe` 要配方书。
             // The Unsafe-allocated player skipped field initialisers: `/tag` needs
@@ -1265,7 +1383,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static final class Official {
+    static final class Official {
         final net.minecraft.core.RegistryAccess registries;
         final Holder<DimensionType> overworld;
         final FakeServer server;
@@ -1278,6 +1396,10 @@ public final class ExecuteOracle {
                     .getOrThrow(BuiltinDimensionTypes.OVERWORLD);
             this.server = allocate(FakeServer.class);
             set(FakeServer.class, server, "managers", managers);
+            // `GameRules.set` 通知 `notificationManager().onGameRuleChanged`。
+            // `GameRules.set` notifies `notificationManager().onGameRuleChanged`.
+            set(MinecraftServer.class, server, "notificationManager",
+                    new net.minecraft.server.notifications.NotificationManager());
             set(FakeServer.class, server, "rules", rules);
             this.commands = managers.getCommands();
         }
@@ -1304,7 +1426,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static final class FakeServer extends DedicatedServer {
+    static final class FakeServer extends DedicatedServer {
         ReloadableServerResources managers;
         GameRules rules;
         ServerScoreboard sharedScoreboard;
@@ -1312,6 +1434,14 @@ public final class ExecuteOracle {
         net.minecraft.world.level.storage.CommandStorage commandStorage;
         net.minecraft.world.Stopwatches stopwatches;
         net.minecraft.world.level.storage.WorldData worldData;
+        /** 每题一张新的 Boss 栏表（`/bossbar` 的返回值题用）。One fresh table per case. */
+        net.minecraft.server.bossevents.CustomBossEvents bossEvents;
+        net.minecraft.world.level.levelgen.WorldGenSettings commandWorldgen;
+
+        @Override
+        public net.minecraft.world.level.levelgen.WorldGenSettings getWorldGenSettings() {
+            return commandWorldgen != null ? commandWorldgen : super.getWorldGenSettings();
+        }
 
         private FakeServer() {
             super(null, null, null, null, null, null, null, null, null, null);
@@ -1358,6 +1488,11 @@ public final class ExecuteOracle {
         }
 
         @Override
+        public net.minecraft.server.bossevents.CustomBossEvents getCustomBossEvents() {
+            return bossEvents;
+        }
+
+        @Override
         public net.minecraft.world.level.storage.WorldData getWorldData() {
             return null;
         }
@@ -1396,10 +1531,10 @@ public final class ExecuteOracle {
     }
 
     /** `if loaded` 和 `Level.isLoaded` 要问的区块源：区块都在，状态是 ENTITY_TICKING。 */
-    private static final class FakeChunkCache extends net.minecraft.server.level.ServerChunkCache {
+    static class FakeChunkCache extends net.minecraft.server.level.ServerChunkCache {
         FakeLevel owner;
 
-        private FakeChunkCache() {
+        FakeChunkCache() {
             super(null, null, null, null, null, null, 0, 0, false, null);
         }
 
@@ -1414,7 +1549,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static final class FakeLevel extends ServerLevel {
+    static class FakeLevel extends ServerLevel {
         Long2ObjectOpenHashMap<BlockState> blocks;
         List<Entity> tracked;
         ServerScoreboard board;
@@ -1428,7 +1563,7 @@ public final class ExecuteOracle {
         // Unsafe-allocated instances skip field initializers; build on first use.
         LevelData fixedLevelData;
 
-        private FakeLevel() {
+        FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
         }
 
@@ -1700,7 +1835,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static void setStatic(Class<?> owner, String name, Object value) {
+    static void setStatic(Class<?> owner, String name, Object value) {
         try {
             Field field = owner.getDeclaredField(name);
             field.setAccessible(true);
@@ -1720,7 +1855,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static void set(Class<?> owner, Object target, String name, Object value) {
+    static void set(Class<?> owner, Object target, String name, Object value) {
         try {
             Field field = owner.getDeclaredField(name);
             field.setAccessible(true);
@@ -1731,7 +1866,7 @@ public final class ExecuteOracle {
     }
 
     @SuppressWarnings("unchecked")
-    private static <T> T allocate(Class<T> type) {
+    static <T> T allocate(Class<T> type) {
         try {
             return (T) UNSAFE.allocateInstance(type);
         } catch (InstantiationException error) {

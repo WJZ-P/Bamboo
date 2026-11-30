@@ -412,14 +412,25 @@ pub(crate) fn return_run(
     if !custom {
         exec::increment_cost();
     }
+    feedback::take_result();
     let outcome = exec::with_tail_mode(mode, || {
         command::run_compiled(port, region, id, tail, action)
     });
-    // `function`、`return`、`execute` 自己把结果交给帧；普通命令的结果在这里交。
+    // `return run` 的帧当场就要返回值；只交给主控的全局类命令在岛上仍按 1 算（已知差异）。
+    // The frame of `return run` needs its value now; a global command only handed to the
+    // master still counts as 1 on the island (a known difference).
+    feedback::take_pending();
+    // `function`、`return`、`execute` 自己把结果交给帧；普通命令的结果在这里交：成功时是
+    // 命令自己的返回值（没给时按 1），抛错时是 `(false, 0)`（官方 `ContextChain.runExecutable`）。
     // `function`, `return` and `execute` hand their result to the frame themselves; a
-    // plain command's result is handed over here.
+    // plain command's result is handed over here: its own return value on success (1 when
+    // it gave none) and `(false, 0)` on an exception (official `ContextChain.runExecutable`).
     if !custom {
-        exec::frame_return(region, outcome.is_ok(), i32::from(outcome.is_ok()));
+        let result = feedback::take_result();
+        match &outcome {
+            Ok(()) => exec::frame_return(region, true, result.unwrap_or(1)),
+            Err(_) => exec::frame_return(region, false, 0),
+        }
     }
     outcome
 }
@@ -488,6 +499,9 @@ fn schedule_function(
     queue.schedule(&schedule_id, tick_time, callback);
     let message = Component::translate(key, [named.name.into(), time.into(), tick_time.into()]);
     feedback::success(region, id, message, true);
+    // 官方 `ScheduleCommand.schedule` 返回 `Math.floorMod(到期刻, Integer.MAX_VALUE)`。
+    // Official `ScheduleCommand.schedule` returns `Math.floorMod(due tick, Integer.MAX_VALUE)`.
+    feedback::set_result(tick_time.rem_euclid(i64::from(i32::MAX)) as i32);
     Ok(())
 }
 
@@ -517,6 +531,9 @@ pub(crate) fn schedule_clear(
         [(count as i32).into(), name.into()],
     );
     feedback::success(region, id, message, true);
+    // 官方 `ScheduleCommand.remove` 返回取消的计划数。
+    // Official `ScheduleCommand.remove` returns the number of schedules removed.
+    feedback::set_count(count);
     Ok(())
 }
 

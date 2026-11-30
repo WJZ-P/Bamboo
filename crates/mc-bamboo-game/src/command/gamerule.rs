@@ -43,6 +43,7 @@ pub(crate) fn query(
         Component::translate("commands.gamerule.query", [name.into(), value.into()]),
         false,
     );
+    feedback::set_result(global.rules().command_result(index));
     Ok(())
 }
 
@@ -70,6 +71,9 @@ pub(crate) fn set(
                 Component::translate("commands.gamerule.set", [name.into(), value.into()]),
                 true,
             );
+            // 官方 `setRule` 返回 `getCommandResult(新值)`。
+            // Official `setRule` returns `getCommandResult(new value)`.
+            feedback::set_result(global.rules().command_result(index));
             Ok(())
         }
         Assignment::Unchanged(value) => Err(fail_with(

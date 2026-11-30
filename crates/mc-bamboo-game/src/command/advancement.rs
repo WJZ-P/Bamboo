@@ -241,14 +241,21 @@ fn apply_inner(
                 .map(|(name, _)| name.clone())
                 .filter(|name| criterion.as_ref().is_none_or(|only| only == name))
                 .collect();
+            // 官方 `Action.perform` 按「玩家 × 进度」计数：这一项有任何判据变了就算一次
+            // （`performCriterion` 只有一个判据，也就是按玩家计）。
+            // Official `Action.perform` counts per (player, advancement): one whenever any
+            // criterion of it changed (`performCriterion` has a single criterion, so it
+            // counts per player).
+            let mut changed = false;
             for name in names {
                 if grant {
-                    if state.award(tree, index, &name) {
-                        count += 1;
-                    }
-                } else if state.revoke(tree, index, &name) {
-                    count += 1;
+                    changed |= state.award(tree, index, &name);
+                } else {
+                    changed |= state.revoke(tree, index, &name);
                 }
+            }
+            if changed {
+                count += 1;
             }
         }
         player.advancements = state;
@@ -274,6 +281,9 @@ fn apply_inner(
         ],
     );
     feedback::success(region, source, message, true);
+    // 官方 `perform` / `performCriterion` 返回上面数出来的 `totalValue`。
+    // Official `perform` / `performCriterion` return the `totalValue` counted above.
+    feedback::set_count(count);
     Ok(())
 }
 

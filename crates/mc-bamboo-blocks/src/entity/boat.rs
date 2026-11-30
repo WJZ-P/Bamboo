@@ -536,9 +536,9 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         boat.delta_rotation = 0.0;
     }
 
+    me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
+    me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
     let view = ctx.blocks();
-    me.apply_effects_from_blocks(view);
-    me.apply_effects_from_blocks(view);
     detect_bubble_column(&mut boat, me, view);
     // 官方 `Entity.baseTick` 的岩浆 / 火：每刻调一次 `hurtServer`
     // （岩浆 4.0、火 1.0），伤害累计到阈值就破坏并掉物品。

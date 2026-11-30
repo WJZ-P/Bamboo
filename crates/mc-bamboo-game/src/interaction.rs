@@ -763,6 +763,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             // `markUpdated` 的 `sendBlockUpdated`：方块没变，广播阶段照样重发这一格。
             Effect::SignChanged { pos } => region.block_changes.changed.push(pos),
+            Effect::FallingBlockData { pos, ref data } => {
+                crate::region::block_entity_cell::merge_falling_block_data(region, pos, data);
+            }
             Effect::SignWaxed { pos } => {
                 let event = LevelEvent::wax_on_sign(pos);
                 send_level_event(region, None, pos, &event);
@@ -2078,11 +2081,12 @@ pub(crate) fn on_use_item_with_maps(
         crate::command_block::on_placed(region, placed);
     }
     send_effects(region, Some(id), &outcome.effects);
-    // 船放置成功时 `ItemStack.consume(1, player)`：生存模式减一个。方块层的
-    // `Item.use` 路径只有船会记 `item_exchange`。
+    // 方块层 `Item.use` 路径记下的换物品：船和刷怪蛋成功时 `consume(1, player)`（生存模式
+    // 减一个），玻璃瓶装水是 `ItemUtils.createFilledResult`。
     //
-    // A successful boat placement consumes one item in survival. The boat is
-    // the only `Item.use` path that records an `item_exchange` in the block layer.
+    // The hand change recorded on the block layer's `Item.use` paths: a successful boat
+    // or spawn egg `consume(1, player)` (one fewer in survival), and a filled glass bottle
+    // `ItemUtils.createFilledResult`.
     if let Some(exchange) = &outcome.item_exchange {
         crate::inventory::apply_item_exchange(region, id, hand, exchange);
     }

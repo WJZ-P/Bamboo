@@ -473,11 +473,20 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     let in_water_eye = eye_state.fluid().is_tagged(fluid_tags::WATER);
     let bubble = eye_state.is(blocks::BUBBLE_COLUMN);
     let in_cactus = body.iter().any(|(state, _)| state.is(blocks::CACTUS));
-    let in_berry = body
-        .iter()
-        .any(|(state, _)| state.is(blocks::SWEET_BERRY_BUSH));
     let in_powder = body.iter().any(|(state, _)| state.is(blocks::POWDER_SNOW));
     let on_magma = player.on_ground && below_state.is(blocks::MAGMA_BLOCK);
+    // `LivingEntity.baseTick`：`isInWall()` 时扣 `inWall`，否则只有玩家才看世界边界。
+    // `LivingEntity.baseTick`: `isInWall()` takes `inWall`; otherwise only players check
+    // the world border.
+    let border_damage = if in_wall {
+        None
+    } else {
+        outside_border_damage(
+            &region.global.world_border,
+            position,
+            f64::from(player.height()),
+        )
+    };
 
     // `Entity.baseTick`：着火每 20 刻 1 点 `on_fire`，岩浆里不重复扣。
     if fire > 0 && fire % FIRE_TICKS_PER_SECOND == 0 && !in_lava {
@@ -502,6 +511,11 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     if in_fire {
         hurt(region, id, DamageKind::InFire, 1.0);
         ignite_for_ticks(region, id, 8 * FIRE_TICKS_PER_SECOND);
+    }
+    // 边界伤害在 `Entity.baseTick` 之后、氧气之前。
+    // The border damage comes after `Entity.baseTick` and before the air supply.
+    if let Some(amount) = border_damage {
+        hurt(region, id, DamageKind::OutsideBorder, amount);
     }
     // `LivingEntity.baseTick`：眼睛在水里且不是气泡柱时减氧气；
     // `MobEffectUtil.hasWaterBreathing` 包含水下呼吸 / 潮涌能量 / 鹦鹉螺之息；
@@ -571,7 +585,8 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     if in_powder && frozen >= 40 && frozen % 40 == 0 && region.global.difficulty as i32 != 0 {
         hurt(region, id, DamageKind::Freeze, 1.0);
     }
-    // 卡墙 / 仙人掌 / 甜浆果 / 岩浆块：都在 `Entity.checkInsideBlocks` 里。
+    // 卡墙 / 仙人掌 / 岩浆块。甜浆果丛的伤害要看位移，在 `player_move` 的
+    // `applyEffectsFromBlocks` 里逐格分发。
     if in_wall {
         // `ServerPlayer.onInsideBlock`：每刻在方块里都触发 ENTER_BLOCK。
         let block = mc_bamboo_data::blocks::BLOCKS
@@ -589,12 +604,40 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     if in_cactus {
         hurt(region, id, DamageKind::Cactus, 1.0);
     }
-    if in_berry {
-        hurt(region, id, DamageKind::SweetBerryBush, 1.0);
-    }
     if on_magma {
         hurt(region, id, DamageKind::HotFloor, 1.0);
     }
+}
+
+/// `LivingEntity.baseTick` 里玩家的边界伤害：碰撞盒不在边界里
+/// （`isWithinBounds(getBoundingBox())`），`getDistanceToBorder(this) + getSafeZone()`
+/// 为负，且每格伤害大于 0 时，伤害是 `max(1, floor(-距离 * 每格伤害))`。
+///
+/// The player border damage in `LivingEntity.baseTick`: with the bounding box outside
+/// the border (`isWithinBounds(getBoundingBox())`), `getDistanceToBorder(this) +
+/// getSafeZone()` negative and a positive per-block damage, the damage is
+/// `max(1, floor(-distance * per_block))`.
+pub(crate) fn outside_border_damage(
+    border: &mc_bamboo_blocks::WorldBorder,
+    position: Vec3,
+    height: f64,
+) -> Option<f32> {
+    let half = crate::player::HALF_WIDTH;
+    let bounds = Aabb::new(
+        position.x - half,
+        position.y,
+        position.z - half,
+        position.x + half,
+        position.y + height,
+        position.z + half,
+    );
+    if border.is_within_bounds_aabb(bounds) {
+        return None;
+    }
+    let distance = border.distance_to_border(position.x, position.z) + border.safe_zone();
+    let per_block = border.damage_per_block();
+    (distance < 0.0 && per_block > 0.0)
+        .then(|| mc_bamboo_core::mth::floor(-distance * per_block).max(1) as f32)
 }
 
 fn hurt(region: &mut Region, id: PlayerId, kind: DamageKind, amount: f32) {

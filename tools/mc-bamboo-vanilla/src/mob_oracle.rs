@@ -74,6 +74,7 @@ mod patrol_spawn;
 mod phantom;
 mod pig_ride;
 mod pillager;
+mod pressure_plate;
 mod projectile;
 mod raid;
 mod sculk_catalyst;
@@ -256,6 +257,7 @@ enum Line {
     Nautilus(Box<nautilus::NautilusCase>),
     AxolotlBreed(water_mob::AxolotlBreedCase),
     WindCharge(Box<wind_charge::WindChargeCase>),
+    PressurePlate(Box<pressure_plate::PressurePlateCase>),
     Firework(Box<firework::FireworkCase>),
     FireworkSave(firework::FireworkSaveCase),
     Fishing(Box<fishing::FishingCase>),
@@ -2505,6 +2507,7 @@ impl Report {
                 Line::Nautilus(case) => self.replay_nautilus(&case),
                 Line::AxolotlBreed(case) => self.replay_axolotl_breed(&case),
                 Line::WindCharge(case) => self.replay_wind_charge(&case),
+                Line::PressurePlate(case) => self.replay_pressure_plate(&case),
                 Line::Firework(case) => self.replay_firework(&case),
                 Line::FireworkSave(case) => self.replay_firework_save(&case),
                 Line::Fishing(case) => self.replay_fishing(&case),
@@ -4941,6 +4944,7 @@ impl Report {
             fall: setup.fall,
             y: f64::from_bits(setup.y as u64),
             difficulty: setup.difficulty,
+            border: setup.border,
             break_fire: matches!(self.break_test.as_deref(), Some("env_fire")),
             break_air: matches!(self.break_test.as_deref(), Some("env_air")),
             break_fall: matches!(self.break_test.as_deref(), Some("env_fall")),
@@ -5351,6 +5355,11 @@ struct EnvScene {
     fall: i32,
     difficulty: i32,
     y: i64,
+    /// 边界场景的 `[centerX, centerZ, size, damagePerBlock, safeZone]`，别的场景没有。
+    ///
+    /// `[centerX, centerZ, size, damagePerBlock, safeZone]` of a border scene; absent otherwise.
+    #[serde(default)]
+    border: Option<[f64; 5]>,
 }
 
 /// Java 一侧 `envStepJson` 的逐刻状态。

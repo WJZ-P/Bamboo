@@ -33,7 +33,7 @@ mod rail;
 mod redstone_torch;
 mod redstone_wire;
 pub mod spawner;
-mod tripwire;
+pub(crate) mod tripwire;
 mod workstations;
 
 pub use self::brewing::BrewingStandEntity;

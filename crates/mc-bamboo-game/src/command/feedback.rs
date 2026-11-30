@@ -30,6 +30,43 @@ pub(crate) fn set_result(value: i32) {
     COMMAND_RESULT.with(|cell| cell.set(Some(value)));
 }
 
+thread_local! {
+    /// 排队端口上，链尾这条全局类命令只交给了主控、岛上拿不到它的返回值时，记下交给主控的那条
+    /// `Deferred` 的编号；`/execute store` 据此把写回也交给主控，等主控跑完用真实结果写。
+    ///
+    /// On the queued port, when the tail global command was only handed to the master and
+    /// its result is unknown on the island, the token of the `Deferred` handed over;
+    /// `/execute store` then hands its write-back to the master too, which writes the real
+    /// result after running the command.
+    static PENDING: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// 给一条只交给主控的链尾命令分配编号，并记下「返回值待定」。
+///
+/// Allocate a token for a tail command handed only to the master and mark its result as
+/// pending.
+pub(crate) fn mark_pending() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    PENDING.with(|cell| cell.set(Some(token)));
+    token
+}
+
+/// 取走并清空「返回值待定」的编号。
+///
+/// Take and clear the pending-result token.
+pub(crate) fn take_pending() -> Option<u64> {
+    PENDING.with(Cell::take)
+}
+
+/// 把一个计数当返回值（官方这些地方都是 `int` 计数，不会真的超过 `i32`）。
+///
+/// Record a count as the return value (the official code counts in `int` here, so it
+/// never actually exceeds `i32`).
+pub(crate) fn set_count(count: usize) {
+    set_result(i32::try_from(count).unwrap_or(i32::MAX));
+}
+
 /// 取走并清空当前命令的返回值；没有命令显式设置时由调用方回退到「成功为 1」。
 ///
 /// Take and clear the current command's result; callers fall back to "1 on success"

@@ -124,6 +124,10 @@ pub(crate) fn run(
         "commands.playsound.success.multiple",
         Some(sound_argument(&name)),
     );
+    // 官方 `playSound` 只对真正发了声音包的玩家 `track`，返回这个数。
+    // Official `playSound` tracks only players the sound packet was sent to and returns
+    // that count.
+    crate::command::feedback::set_count(delivered.len());
     Ok(())
 }
 

@@ -225,6 +225,21 @@ impl Level for RegionLevel<'_> {
         self.world_border.clone()
     }
 
+    /// 官方 `isUnderSpawnProtection`：只有玩家受保护，别的实体 ID 不在玩家表里，恒为假。
+    ///
+    /// Official `isUnderSpawnProtection`: only players are protected; any other entity id
+    /// is not in the player table and is never protected.
+    fn spawn_protected(&self, player: mc_bamboo_blocks::entity::EntityUid, pos: BlockPos) -> bool {
+        self.players.contains_key(&PlayerId(player))
+            && crate::spawn_protection::protects_in(
+                self.chunks,
+                self.loot_global,
+                self.players,
+                PlayerId(player),
+                pos,
+            )
+    }
+
     fn chunk_ticks_blocks(&self, chunk: ChunkPos) -> bool {
         self.tick_levels.chunk_ticks_blocks(chunk)
     }
@@ -1621,7 +1636,9 @@ impl Level for RegionLevel<'_> {
             found.or_else(|| {
                 source.attacker_type.map(|kind| {
                     let mut view = mc_bamboo_loot::EntityView::new(kind);
-                    view.is_living = true;
+                    // 砸死生物的下落方块不是活体。
+                    // A falling block that killed the mob is not living.
+                    view.is_living = source.causing_living;
                     view
                 })
             })

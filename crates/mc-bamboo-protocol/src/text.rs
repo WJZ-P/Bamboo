@@ -35,6 +35,21 @@ impl Component {
         Self(Tag::Compound(entries))
     }
 
+    /// 构造保留参数类型的翻译组件，混合列表由 NBT 写入器按官方规则打包。
+    ///
+    /// Preserve each translation argument's type, with mixed lists packed by the NBT encoder.
+    pub fn translate_typed(
+        key: impl Into<String>,
+        args: impl IntoIterator<Item = TranslateArg>,
+    ) -> Self {
+        let mut entries = vec![("translate".to_owned(), Tag::String(key.into()))];
+        let args: Vec<_> = args.into_iter().map(TranslateArg::into_tag).collect();
+        if !args.is_empty() {
+            entries.push(("with".to_owned(), Tag::List(args)));
+        }
+        Self(Tag::Compound(entries))
+    }
+
     /// 设置颜色。子组件和翻译参数会继承它。
     pub fn color(self, color: Color) -> Self {
         self.with_entry("color", Tag::String(color.name().to_owned()))

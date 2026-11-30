@@ -146,6 +146,9 @@ pub(crate) fn set_time(
         ),
         true,
     );
+    // 官方 `setTotalTicks` 返回设定的刻数。
+    // Official `setTotalTicks` returns the ticks it set.
+    feedback::set_result(ticks);
     Ok(())
 }
 
@@ -172,6 +175,9 @@ pub(crate) fn add_time(
         ),
         true,
     );
+    // 官方 `addTime` 返回加完以后的总刻数（`wrapTime`）。
+    // Official `addTime` returns the total ticks afterwards (`wrapTime`).
+    feedback::set_result(wrap_time(total));
     Ok(())
 }
 
@@ -190,7 +196,7 @@ pub(crate) fn set_marker(
             [marker_name.into(), name.into()],
         ));
     };
-    {
+    let total = {
         let clock = clock_mut(global, name)?;
         if occurs_at(clock.total_ticks, marker.ticks) {
             return Err(fail_with(
@@ -199,7 +205,8 @@ pub(crate) fn set_marker(
             ));
         }
         clock.set_total_ticks(resolve_marker(clock.total_ticks, marker.ticks));
-    }
+        clock.total_ticks
+    };
     publish(global, region, name);
     feedback::success(
         region,
@@ -210,6 +217,9 @@ pub(crate) fn set_marker(
         ),
         true,
     );
+    // 官方 `setTimeToTimeMarker` 返回跳到标记以后的总刻数。
+    // Official `setTimeToTimeMarker` returns the total ticks after moving to the marker.
+    feedback::set_result(wrap_time(total));
     Ok(())
 }
 
@@ -262,6 +272,9 @@ pub(crate) fn set_rate(
         ),
         true,
     );
+    // 官方 `setRate` 返回 1。
+    // Official `setRate` returns 1.
+    feedback::set_result(1);
     Ok(())
 }
 
@@ -282,6 +295,7 @@ pub(crate) fn query_time(
         ),
         false,
     );
+    feedback::set_result(wrap_time(total));
     Ok(())
 }
 
@@ -298,6 +312,7 @@ pub(crate) fn query_gametime(
         Component::translate("commands.time.query.gametime", [global.time().0.into()]),
         false,
     );
+    feedback::set_result(wrap_time(global.time().0));
     Ok(())
 }
 
@@ -321,6 +336,7 @@ pub(crate) fn query_timeline(
         ),
         false,
     );
+    feedback::set_result(wrap_time(current));
     Ok(())
 }
 
@@ -347,6 +363,7 @@ pub(crate) fn query_repetition(
         ),
         false,
     );
+    feedback::set_result(count);
     Ok(())
 }
 
@@ -402,6 +419,9 @@ fn set_paused(
         Component::translate(key, [TranslateArg::from(name)]),
         true,
     );
+    // 官方 `setPaused` 返回 1。
+    // Official `setPaused` returns 1.
+    feedback::set_result(1);
     Ok(())
 }
 
@@ -459,6 +479,14 @@ fn required_text<'a>(parsed: &'a ParsedCommand, name: &str) -> Result<&'a str, C
 /// 官方 `ClockTimeMarker.occursAt`，这些标记都有 24000 的周期。
 ///
 /// Official `ClockTimeMarker.occursAt`. These markers all have a period of 24000.
+/// 官方 `TimeCommand.wrapTime`：`Math.toIntExact(ticks % Integer.MAX_VALUE)`（余数随被除数的符号）。
+///
+/// Official `TimeCommand.wrapTime`: `Math.toIntExact(ticks % Integer.MAX_VALUE)` (the
+/// remainder takes the dividend's sign).
+fn wrap_time(ticks: i64) -> i32 {
+    (ticks % i64::from(i32::MAX)) as i32
+}
+
 fn occurs_at(total: i64, ticks: i64) -> bool {
     ticks == total.rem_euclid(DAY_PERIOD)
 }

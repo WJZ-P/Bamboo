@@ -105,6 +105,9 @@ pub(crate) fn run(
         Component::translate("commands.particle.success", [particle.name.as_str().into()]),
         true,
     );
+    // 官方 `sendParticles` 返回真正收到粒子的玩家数。
+    // Official `sendParticles` returns how many players actually received the particles.
+    crate::command::feedback::set_count(delivered);
     Ok(())
 }
 

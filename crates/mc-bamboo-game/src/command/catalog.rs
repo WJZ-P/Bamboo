@@ -14,7 +14,7 @@ use crate::command::{
     teleport, text, time, title, trigger, weather, world_border, world_settings,
 };
 
-struct Builder {
+pub(super) struct Builder {
     graph: CommandGraph,
     actions: Vec<Option<Action>>,
     rules: Vec<Option<u16>>,
@@ -29,13 +29,19 @@ impl Builder {
         }
     }
 
-    fn literal(&mut self, parent: usize, name: &str, requires: u8) -> usize {
+    pub(super) fn literal(&mut self, parent: usize, name: &str, requires: u8) -> usize {
         let id = self.graph.literal(parent, name, requires);
         self.ensure(id);
         id
     }
 
-    fn argument(&mut self, parent: usize, name: &str, kind: ArgumentType, requires: u8) -> usize {
+    pub(super) fn argument(
+        &mut self,
+        parent: usize,
+        name: &str,
+        kind: ArgumentType,
+        requires: u8,
+    ) -> usize {
         let id = self.graph.argument(parent, name, kind, requires);
         self.ensure(id);
         id
@@ -51,7 +57,7 @@ impl Builder {
     /// 只动本岛或可能跨岛的命令（4.4）。
     ///
     /// An island-local or possibly cross-island command (4.4).
-    fn run_island(&mut self, node: usize, action: IslandFn) -> usize {
+    pub(super) fn run_island(&mut self, node: usize, action: IslandFn) -> usize {
         self.set_action(node, Action::Island(action))
     }
 
@@ -115,6 +121,7 @@ pub(crate) fn build() -> Commands {
     register_clear(&mut builder, root);
     register_me(&mut builder, root);
     register_fill(&mut builder, root);
+    super::fillbiome::register(&mut builder, root);
     register_gamemode(&mut builder, root);
     register_gamerule(&mut builder, root);
     register_give(&mut builder, root);
@@ -122,9 +129,11 @@ pub(crate) fn build() -> Commands {
     register_kick(&mut builder, root);
     register_kill(&mut builder, root);
     register_list(&mut builder, root);
+    super::locate::register(&mut builder, root);
     register_playsound(&mut builder, root);
     register_msg(&mut builder, root);
     register_particle(&mut builder, root);
+    super::place::register(&mut builder, root);
     register_say(&mut builder, root);
     register_scoreboard(&mut builder, root);
     register_setblock(&mut builder, root);

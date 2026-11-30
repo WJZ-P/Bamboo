@@ -95,6 +95,9 @@ pub(crate) fn give(
         )
     };
     feedback::success(region, id, message, true);
+    // 官方 `giveItem` 对每名玩家 `track` 一次，返回玩家数。
+    // Official `giveItem` tracks each player once and returns the player count.
+    feedback::set_count(targets.len());
     Ok(())
 }
 
@@ -154,6 +157,9 @@ pub(crate) fn clear(
     }
     let message = clear_success(region, counting, only_nonzero, nonzero, total);
     feedback::success(region, id, message, true);
+    // 官方 `clearInventory` 返回清掉（`maxCount` 为 0 时是数到）的物品总数。
+    // Official `clearInventory` returns the total items cleared (counted when `maxCount` is 0).
+    feedback::set_result(total);
     Ok(())
 }
 

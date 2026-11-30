@@ -587,7 +587,7 @@ pub(super) fn after_actually_hurt(me: &mut Entity, mob: &mut Mob, source: &super
     if mob.no_ai || mob.is_dead_or_dying() {
         return;
     }
-    if source.attacker.is_some() {
+    if source.living_attacker().is_some() {
         let panicking = mob.is_panicking();
         if let Some(brain) = mob.brain.as_mut() {
             brain.memories.set_with_ttl(

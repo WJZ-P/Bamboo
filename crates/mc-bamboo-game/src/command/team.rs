@@ -123,6 +123,9 @@ pub(crate) fn list(
             false,
         );
     }
+    // 官方 `listTeams` 返回队伍数。
+    // Official `listTeams` returns the number of teams.
+    feedback::set_count(count);
     Ok(())
 }
 
@@ -157,6 +160,9 @@ pub(crate) fn list_members(
             false,
         );
     }
+    // 官方 `listMembers` 返回成员数。
+    // Official `listMembers` returns the number of members.
+    feedback::set_count(members.len());
     Ok(())
 }
 
@@ -186,6 +192,9 @@ pub(crate) fn add(
         args([shown.into()]),
         true,
     );
+    // 官方 `createTeam` 返回加完以后的队伍总数。
+    // Official `createTeam` returns the number of teams after adding this one.
+    feedback::set_count(global.scoreboard().team_count());
     Ok(())
 }
 
@@ -205,6 +214,9 @@ pub(crate) fn remove(
         args([shown.into()]),
         true,
     );
+    // 官方 `deleteTeam` 返回删掉以后剩下的队伍数。
+    // Official `deleteTeam` returns the number of teams left.
+    feedback::set_count(global.scoreboard().team_count());
     Ok(())
 }
 
@@ -230,6 +242,9 @@ pub(crate) fn empty(
         args([(removed.len() as i32).into(), shown.into()]),
         true,
     );
+    // 官方 `emptyTeam` 返回移出的成员数。
+    // Official `emptyTeam` returns the number of members removed.
+    feedback::set_count(removed.len());
     Ok(())
 }
 
@@ -274,6 +289,9 @@ pub(crate) fn join(
             true,
         );
     }
+    // 官方 `joinTeam` 返回真正加进去的人数（`track(holder, bool)` 的和）。
+    // Official `joinTeam` returns how many holders actually joined (the sum of `track(holder, bool)`).
+    feedback::set_result(changed);
     Ok(())
 }
 
@@ -312,6 +330,9 @@ pub(crate) fn leave(
             true,
         );
     }
+    // 官方 `leaveTeam` 返回真正离开的人数。
+    // Official `leaveTeam` returns how many holders actually left.
+    feedback::set_result(changed);
     Ok(())
 }
 
@@ -341,6 +362,9 @@ pub(crate) fn display_name(
         args([shown.into()]),
         true,
     );
+    // 官方 `setDisplayName` 成功也返回 0。
+    // Official `setDisplayName` returns 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -362,6 +386,9 @@ pub(crate) fn prefix(
         args([text.into()]),
         false,
     );
+    // 官方 `setPrefix` 返回 1。
+    // Official `setPrefix` returns 1.
+    feedback::set_result(1);
     Ok(())
 }
 
@@ -383,6 +410,9 @@ pub(crate) fn suffix(
         args([text.into()]),
         false,
     );
+    // 官方 `setSuffix` 返回 1。
+    // Official `setSuffix` returns 1.
+    feedback::set_result(1);
     Ok(())
 }
 
@@ -420,6 +450,9 @@ pub(crate) fn color(
             true,
         ),
     }
+    // 官方 `setColor` 成功也返回 0。
+    // Official `setColor` returns 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -484,6 +517,9 @@ fn flag(
         "commands.team.option.seeFriendlyInvisibles.disabled"
     };
     ok(region, id, key, args([shown.into()]), true);
+    // 官方 `setFriendlyFire` / `setFriendlySight` 成功也返回 0。
+    // Official `setFriendlyFire` / `setFriendlySight` return 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -572,6 +608,9 @@ fn visibility_change(
         args([shown.into(), Component::translate(label, []).into()]),
         true,
     );
+    // 官方 `setNameTagVisibility` / `setDeathMessageVisibility` 成功也返回 0。
+    // Official `setNameTagVisibility` / `setDeathMessageVisibility` return 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -675,6 +714,9 @@ fn collision_change(
         args([shown.into(), Component::translate(label, []).into()]),
         true,
     );
+    // 官方 `setCollision` 成功也返回 0。
+    // Official `setCollision` returns 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 

@@ -44,9 +44,15 @@ pub(crate) fn gamemode(
         vec![id]
     };
     let protocol = protocol_mode(mode);
+    let mut changed = 0;
     for target in targets {
-        apply_mode(port, region, id, target, mode, protocol);
+        if apply_mode(port, region, id, target, mode, protocol) {
+            changed += 1;
+        }
     }
+    // 官方 `GameModeCommand.setMode` 返回真正切换了模式的玩家数。
+    // Official `GameModeCommand.setMode` returns how many players actually changed mode.
+    feedback::set_result(changed);
     Ok(())
 }
 
@@ -101,6 +107,9 @@ pub(crate) fn msg(
     let targets = select::players(region, id, level_of(region, id), selector)?;
     let raw = required_message(parsed, "message")?;
     let rendered = render(region, id, raw)?;
+    // 官方 `MsgCommand.sendMessage` 返回目标数。
+    // Official `MsgCommand.sendMessage` returns the number of targets.
+    feedback::set_count(targets.len());
     let source_name = player_name(region, id);
     let sender = Component::text(source_name);
     let signed = crate::secure_chat::take_argument(region, id, "message");
@@ -268,6 +277,9 @@ pub(crate) fn list(
         ),
         false,
     );
+    // 官方 `ListPlayersCommand.format` 返回在线玩家数。
+    // Official `ListPlayersCommand.format` returns the online player count.
+    feedback::set_count(region.players.len());
     Ok(())
 }
 
@@ -285,6 +297,10 @@ pub(crate) fn kick(
     } else {
         Component::translate("multiplayer.disconnect.kicked", [])
     };
+    // 官方 `kickPlayers` 返回踢掉的人数（专用服务器没有单人游戏的房主可跳过）。
+    // Official `kickPlayers` returns how many players were kicked (a dedicated server has
+    // no singleplayer owner to skip).
+    feedback::set_count(targets.len());
     for target in targets {
         let name = Component::text(player_name(region, target));
         region.links.kick(target, &reason);
@@ -318,7 +334,11 @@ pub(crate) fn help(
     } else {
         (graph.root(), "/".to_owned())
     };
-    for line in graph.smart_usage(node, level) {
+    let usage = graph.smart_usage(node, level);
+    // 官方 `HelpCommand` 返回 `getSmartUsage` 的条数。
+    // Official `HelpCommand` returns the number of `getSmartUsage` entries.
+    feedback::set_count(usage.len());
+    for line in usage {
         feedback::success(
             region,
             id,
@@ -347,6 +367,11 @@ pub(crate) fn change_own_mode(
     apply_mode(port, region, id, id, mode, protocol);
 }
 
+/// 切换一名玩家的游戏模式（官方 `GameModeCommand.setGameMode`），模式没变时什么都不做，
+/// 返回假。
+///
+/// Switch one player's game mode (official `GameModeCommand.setGameMode`); nothing happens
+/// and false is returned when the mode is already the same.
 pub(crate) fn apply_mode(
     port: &mut GlobalPort<'_>,
     region: &mut Region,
@@ -354,13 +379,13 @@ pub(crate) fn apply_mode(
     target: PlayerId,
     mode: CommandMode,
     protocol: GameMode,
-) {
+) -> bool {
     let (near, was_flying, name) = {
         let Some(player) = region.players.get(&target) else {
-            return;
+            return false;
         };
         if player.game_mode == protocol {
-            return;
+            return false;
         }
         (
             near_ground(&region.chunks, player),
@@ -448,6 +473,7 @@ pub(crate) fn apply_mode(
             true,
         );
     }
+    true
 }
 
 /// 官方 `Entity.isInRangeOfGround` 的近似：已经着地，或者脚下一格不是空气。

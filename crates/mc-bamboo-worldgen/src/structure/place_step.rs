@@ -220,6 +220,7 @@ pub struct PlaceOptions<'a> {
     pub skip_type: Option<&'a str>,
     /// `FeaturePoolElement` 的地物上下文。
     pub feature_ctx: Option<&'a FeaturePlacementContext<'a>>,
+    live_level: bool,
 }
 
 /// 放置阶段看到的结构件集合。
@@ -289,6 +290,7 @@ pub fn place_step(
         processor_lists,
         skip_type,
         feature_ctx,
+        live_level: false,
     };
     let mut local_index = 0_i32;
     for group in structures {
@@ -299,10 +301,70 @@ pub fn place_step(
         random.set_feature_seed(decoration_seed, local_index, step as i32);
         local_index += 1;
         for start in group.starts {
-            place_start(world, input, start, &mut stats, options)?;
+            place_start(world, input, start, &mut stats, options, None)?;
         }
     }
     Ok(stats)
+}
+
+/// 以实时世界的随机源和区块范围放置一个命令起点。
+///
+/// Place a command start with the live level's random source and chunk bounds.
+pub fn place_command_start(
+    world: &mut FeatureWorld<'_>,
+    input: &FeatureChunks,
+    start: &StartInput,
+    layout: &mut [Piece],
+    random: &WorldgenRandom,
+    processor_lists: &ProcessorLists,
+    context: &FeaturePlacementContext<'_>,
+) -> Result<(), String> {
+    let mut stats = PlaceStats::default();
+    place_start(
+        world,
+        input,
+        start,
+        &mut stats,
+        PlaceOptions {
+            seed: world.seed,
+            random,
+            processor_lists,
+            skip_type: None,
+            feature_ctx: Some(context),
+            live_level: true,
+        },
+        Some(layout),
+    )?;
+    if stats.unsupported_pieces > 0 {
+        return Err(format!("unsupported structure {}", start.structure));
+    }
+    Ok(())
+}
+
+/// `generateJigsaw` 在无限包围盒内放置单个拼图件。
+///
+/// `generateJigsaw` places each jigsaw piece without a clipping box.
+pub fn place_command_jigsaw(
+    world: &mut FeatureWorld<'_>,
+    piece: &jigsaw::Piece,
+    reference: (i32, i32, i32),
+    random: &WorldgenRandom,
+    processor_lists: &ProcessorLists,
+    context: &FeaturePlacementContext<'_>,
+) -> Result<(), String> {
+    let bounds = [i32::MIN, i32::MIN, i32::MIN, i32::MAX, i32::MAX, i32::MAX];
+    let inputs = JigsawPlaceInputs {
+        seed: world.seed,
+        chunk_bb: &bounds,
+        processor_lists,
+        position: piece.position,
+        rotation: piece.rotation.index() as u32,
+        reference,
+        random,
+        feature_ctx: Some(context),
+        live_level: true,
+    };
+    place_pool_element(world, &piece.element, &inputs)
 }
 
 /// `ChunkGenerator.getWritableArea(chunk)`：`FEATURES` 阶段传给 `placeInChunk` 的盒。
@@ -332,13 +394,26 @@ fn place_start(
     start: &StartInput,
     stats: &mut PlaceStats,
     options: PlaceOptions<'_>,
+    mut placed_layout: Option<&mut [Piece]>,
 ) -> Result<(), String> {
     if options.skip_type == Some(start.type_id.as_str()) {
         return Ok(());
     }
-    let chunk_bb = writable_area(input);
+    let mut chunk_bb = writable_area(input);
+    if options.live_level {
+        chunk_bb[1] -= 1;
+        chunk_bb[4] += 1;
+    }
     match &start.pieces {
         StartPieces::Jigsaw(pieces) => {
+            let reference = pieces.first().filter(|_| options.live_level).map(|piece| {
+                let bb = piece.bounding_box;
+                (
+                    bb.min_x + (bb.max_x - bb.min_x + 1) / 2,
+                    bb.min_y,
+                    bb.min_z + (bb.max_z - bb.min_z + 1) / 2,
+                )
+            });
             for piece in pieces {
                 if !jigsaw_intersects(piece, &chunk_bb) {
                     continue;
@@ -348,15 +423,18 @@ fn place_start(
                     continue;
                 }
                 let before = world.write_count;
-                place_jigsaw_piece(
-                    world,
-                    options.seed,
-                    piece,
-                    &chunk_bb,
-                    options.random,
-                    options.processor_lists,
-                    options.feature_ctx,
-                )?;
+                let inputs = JigsawPlaceInputs {
+                    seed: options.seed,
+                    chunk_bb: &chunk_bb,
+                    processor_lists: options.processor_lists,
+                    position: piece.position,
+                    rotation: piece.rotation.index() as u32,
+                    reference: reference.unwrap_or(piece.position),
+                    random: options.random,
+                    feature_ctx: options.feature_ctx,
+                    live_level: options.live_level,
+                };
+                place_pool_element(world, &piece.element, &inputs)?;
                 *stats
                     .placed_pieces
                     .entry(start.type_id.clone())
@@ -406,7 +484,11 @@ fn place_start(
                     &mut level,
                     chunk_bb,
                     sea_level,
-                    &place_random,
+                    if options.live_level {
+                        options.random
+                    } else {
+                        &place_random
+                    },
                 );
                 *stats
                     .placed_pieces
@@ -419,13 +501,17 @@ fn place_start(
                 return Ok(());
             }
             let mut pyramid_after: Option<post_process::pyramid_after::PyramidAfterData> = None;
-            for piece in pieces {
-                if !intersects(&piece.bb, &chunk_bb) {
+            for (index, original) in pieces.iter().enumerate() {
+                let updated = placed_layout
+                    .as_deref_mut()
+                    .and_then(|pieces| pieces.get_mut(index));
+                let bb = updated.as_ref().map_or(original.bb, |piece| piece.bb);
+                if !intersects(&bb, &chunk_bb) {
                     continue;
                 }
                 let before = world.write_count;
                 if let Some(data) =
-                    place_layout_piece(world, piece, kind, &chunk_bb, options.random)?
+                    place_layout_piece(world, original, updated, kind, &chunk_bb, options.random)?
                 {
                     pyramid_after = Some(data);
                 }
@@ -479,39 +565,6 @@ fn jigsaw_intersects(piece: &jigsaw::Piece, chunk_bb: &[i32; 6]) -> bool {
     intersects(&bb, chunk_bb)
 }
 
-/// 一个 jigsaw 结构件：`StructurePoolElement.place`。
-///
-/// `ListPoolElement.place` 按列表顺序逐个调子元素的 `place`
-/// （官方字节码就是一次顺序遍历，不做随机选择）；`EmptyPoolElement` 什么都不写；
-/// `FeaturePoolElement` 交给地物系统，本轮只写方块所以跳过。
-/// `SinglePoolElement.place` 走 `StructureTemplate.placeInWorld`。
-///
-/// One jigsaw piece: `StructurePoolElement.place`. `ListPoolElement` calls
-/// `place` on each child in order, `EmptyPoolElement` writes nothing, and
-/// `FeaturePoolElement` delegates to the feature system (outside block scope).
-fn place_jigsaw_piece(
-    world: &mut FeatureWorld<'_>,
-    seed: i64,
-    piece: &jigsaw::Piece,
-    chunk_bb: &[i32; 6],
-    random: &WorldgenRandom,
-    processor_lists: &ProcessorLists,
-    feature_ctx: Option<&FeaturePlacementContext<'_>>,
-) -> Result<(), String> {
-    let inputs = JigsawPlaceInputs {
-        seed,
-        chunk_bb,
-        processor_lists,
-        position: piece.position,
-        rotation: piece.rotation.index() as u32,
-        random,
-        feature_ctx,
-    };
-    place_pool_element(world, &piece.element, &inputs)?;
-    let _ = random;
-    Ok(())
-}
-
 /// 递归 `place_pool_element` 时不变的调用上下文。
 /// Shared context for a recursive `place_pool_element` call.
 struct JigsawPlaceInputs<'a> {
@@ -520,9 +573,11 @@ struct JigsawPlaceInputs<'a> {
     processor_lists: &'a ProcessorLists,
     position: (i32, i32, i32),
     rotation: u32,
+    reference: (i32, i32, i32),
     /// `StructureStart.placeInChunk` 传下来的同一个随机源。
     random: &'a WorldgenRandom,
     feature_ctx: Option<&'a FeaturePlacementContext<'a>>,
+    live_level: bool,
 }
 
 fn place_pool_element(
@@ -654,7 +709,7 @@ fn place_single_pool_element(
     };
     let settings = ProcessorPlaceSettings {
         piece_position: inputs.position,
-        reference_pos: inputs.position,
+        reference_pos: inputs.reference,
         chunk_bb: Some(crate::structure::BoundingBox {
             min_x: inputs.chunk_bb[0],
             min_y: inputs.chunk_bb[1],
@@ -673,7 +728,7 @@ fn place_single_pool_element(
     // Vanilla's `StructureTemplate.placeInWorld` draws `nextLong()` from the same
     // `WorldgenRandom` handed to `StructureStart.placeInChunk`. A separate `bare`
     // source shifts the random stream for every later `FeaturePoolElement`.
-    jigsaw::place::place_piece(
+    let placed = jigsaw::place::place_piece(
         &template,
         inputs.position,
         &chain,
@@ -685,6 +740,9 @@ fn place_single_pool_element(
         Some(inputs.random),
         world,
     )?;
+    if inputs.live_level {
+        world.template_entities.extend(placed.entities);
+    }
     Ok(())
 }
 
@@ -712,6 +770,7 @@ fn layout_kind(type_id: &str) -> Option<&'static str> {
 fn place_layout_piece(
     world: &mut FeatureWorld<'_>,
     piece: &Piece,
+    updated: Option<&mut Piece>,
     kind: &str,
     chunk_bb: &[i32; 6],
     random: &WorldgenRandom,
@@ -727,13 +786,17 @@ fn place_layout_piece(
     };
     match kind {
         "igloo" | "shipwreck" | "ocean_ruin" => {
-            let mut piece = piece.clone();
+            let mut scratch;
+            let piece = if let Some(updated) = updated {
+                updated
+            } else {
+                scratch = piece.clone();
+                &mut scratch
+            };
             match kind {
-                "igloo" => post_process::igloo::igloo(world, &mut piece, *chunk_bb, random)?,
-                "shipwreck" => {
-                    post_process::shipwreck::shipwreck(world, &mut piece, *chunk_bb, random)?
-                }
-                _ => post_process::ocean_ruin::ocean_ruin(world, &mut piece, *chunk_bb, random)?,
+                "igloo" => post_process::igloo::igloo(world, piece, *chunk_bb, random)?,
+                "shipwreck" => post_process::shipwreck::shipwreck(world, piece, *chunk_bb, random)?,
+                _ => post_process::ocean_ruin::ocean_ruin(world, piece, *chunk_bb, random)?,
             };
             // 这三种 `postProcess` 已经直接写进 `FeatureWorld`（`outcome.writes` 只是日志）。
             // 不能再按日志重放一遍：重放里的 `BARRIER` → 方块实体方块会再走一次

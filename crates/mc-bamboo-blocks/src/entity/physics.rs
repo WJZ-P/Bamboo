@@ -23,6 +23,7 @@ use mc_bamboo_data::{
 
 use crate::{
     WorldBorder,
+    behaviour::entity_inside,
     entity::{
         Entity, EntityKind, Movement, axis_component,
         ctx::{BlockView, Command, EntityCtx},
@@ -383,7 +384,7 @@ impl Entity {
                 ctx.emit(Command::LandOnHoney { source }, self);
             }
             if let Some((distance, _, _)) = landing::fall_damage(state, self.fall_distance, false) {
-                self.cause_fall_damage(distance);
+                self.cause_fall_damage(ctx, distance);
             }
             landing::hit_ground(self, ctx, state);
         }
@@ -454,9 +455,11 @@ impl Entity {
     }
 
     /// `applyEffectsFromBlocks()`：把这一 tick 的移动整理成段，再看穿过了哪些方块。
-    pub(crate) fn apply_effects_from_blocks(&mut self, world: &dyn BlockView) {
+    ///
+    /// 碰到的压力板和绊线要写世界，交回给调用方紧接着发出去，见 [`InsideTriggers`]。
+    pub(crate) fn apply_effects_from_blocks(&mut self, world: &dyn BlockView) -> InsideTriggers {
         if self.removed {
-            return;
+            return InsideTriggers::default();
         }
         self.final_movements.clear();
         self.final_movements.append(&mut self.movement_this_tick);
@@ -480,14 +483,19 @@ impl Entity {
         }
         // `stepOn` 是台阶上方的方块给实体施加的效果，这两个实体用不到。
         let movements = std::mem::take(&mut self.final_movements);
-        self.check_inside_blocks(world, &movements);
+        let triggers = self.check_inside_blocks(world, &movements);
         self.final_movements = movements;
+        triggers
     }
 
     /// 弹射物逐段调用 `applyEffectsFromBlocks(from, to)`，不重走已处理的位移。
     ///
     /// Apply projectile block effects for just this segment, without replaying earlier movement.
-    pub(crate) fn apply_effects_along(&mut self, world: &dyn BlockView, from: Vec3) {
+    pub(crate) fn apply_effects_along(
+        &mut self,
+        world: &dyn BlockView,
+        from: Vec3,
+    ) -> InsideTriggers {
         self.check_inside_blocks(
             world,
             &[Movement {
@@ -495,13 +503,18 @@ impl Entity {
                 to: self.position,
                 original: None,
             }],
-        );
+        )
     }
 
     /// `checkInsideBlocks`：按轴把每段移动拆开，逐个方块看实体有没有穿过去。
-    fn check_inside_blocks(&mut self, world: &dyn BlockView, movements: &[Movement]) {
+    fn check_inside_blocks(
+        &mut self,
+        world: &dyn BlockView,
+        movements: &[Movement],
+    ) -> InsideTriggers {
+        let mut triggers = InsideTriggers::default();
         if self.removed {
-            return;
+            return triggers;
         }
         let mut visited: Vec<BlockPos> = Vec::new();
         for movement in movements {
@@ -518,7 +531,7 @@ impl Entity {
                                 world,
                                 pos,
                                 to,
-                                &mut visited,
+                                (&mut visited, &mut triggers),
                                 max_iterations,
                             );
                             pos = to;
@@ -530,15 +543,22 @@ impl Entity {
                         world,
                         movement.from,
                         movement.to,
-                        &mut visited,
+                        (&mut visited, &mut triggers),
                         16,
                     );
                 }
             }
             if max_iterations <= 0 {
-                self.check_inside_between(world, movement.to, movement.to, &mut visited, 1);
+                self.check_inside_between(
+                    world,
+                    movement.to,
+                    movement.to,
+                    (&mut visited, &mut triggers),
+                    1,
+                );
             }
         }
+        triggers
     }
 
     /// `checkInsideBlocks(from, to, ...)`：一段直线移动，返回访问道的最后一个迭代号。
@@ -547,7 +567,7 @@ impl Entity {
         world: &dyn BlockView,
         from: Vec3,
         to: Vec3,
-        visited: &mut Vec<BlockPos>,
+        (visited, triggers): (&mut Vec<BlockPos>, &mut InsideTriggers),
         max_iterations: i32,
     ) -> i32 {
         let deflated = self
@@ -569,6 +589,9 @@ impl Entity {
             if inside_block && !visited.contains(&pos) {
                 visited.push(pos);
                 self.block_inside(state);
+                if entity_inside::writes_world(state) {
+                    triggers.cells.push((pos, state));
+                }
             }
             if self.remaining_fire_ticks > 0
                 && matches!(
@@ -605,14 +628,12 @@ impl Entity {
         }
     }
 
-    /// `entityInside`：只有蜘蛛网和细雪对这两个实体有影响。
+    /// `entityInside` 里只改实体自己的部分：蜘蛛网和细雪。压力板和绊线另外交回去。
     ///
     /// 细雪在实体水平移动时还会消耗一个世界随机来生成粒子，那个不在范围里。
     fn block_inside(&mut self, state: BlockState) {
-        if state.is_a(BlockAncestor::WebBlock) {
-            self.make_stuck_in_block(Vec3::new(0.25, f64::from(0.05_f32), 0.25));
-        } else if state.is_a(BlockAncestor::PowderSnowBlock) {
-            self.make_stuck_in_block(Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32)));
+        if let Some(multiplier) = stuck_multiplier(state) {
+            self.make_stuck_in_block(multiplier);
         }
     }
 
@@ -632,6 +653,54 @@ impl Entity {
     fn collided_with_shape_moving_from(&self, from: Vec3, to: Vec3, aabbs: &[Aabb]) -> bool {
         let bounds = self.make_bounding_box_at(from);
         bounds.collided_along_vector(to.subtract(from), aabbs)
+    }
+}
+
+/// `checkInsideBlocks` 碰到的、`entityInside` 要写世界的格子（压力板、绊线），按访问顺序，
+/// 带着访问时读到的状态。
+///
+/// 通用实体的 `checkInsideBlocks` 只拿得到只读的方块视图，所以先记下来，调用方在
+/// `applyEffectsFromBlocks` 之后紧接着发出去。和官方逐格当场调用的差别只在于：同一次
+/// 移动里前一格的连锁改了后一格时，后一格用的仍是访问时的状态。
+///
+/// Cells whose `entityInside` writes the world (pressure plates, tripwires), in visit order with
+/// the state read at the visit. Plain entities only see a read-only view while they walk the
+/// cells, so callers send these right after `applyEffectsFromBlocks`.
+#[must_use = "压力板和绊线要由调用方发出去"]
+#[derive(Debug, Default)]
+pub(crate) struct InsideTriggers {
+    cells: Vec<(BlockPos, BlockState)>,
+}
+
+impl InsideTriggers {
+    /// 用 `ctx` 发出去。矿车要在 `kind` 放回之后调用。
+    ///
+    /// Send through `ctx`. A minecart calls this after its `kind` is back.
+    pub(crate) fn emit(self, me: &mut Entity, ctx: &mut dyn EntityCtx) {
+        if self.cells.is_empty() {
+            return;
+        }
+        let entity = entity_inside::InsideEntity::of_entity(me);
+        ctx.emit(
+            Command::EntityInsideBlocks {
+                cells: self.cells,
+                entity,
+            },
+            me,
+        );
+    }
+
+    /// 已经在落地阶段、手里有 `World` 时直接执行。
+    ///
+    /// Run directly when the caller already holds the `World`.
+    pub(crate) fn apply(self, me: &Entity, world: &mut world::World) {
+        if self.cells.is_empty() {
+            return;
+        }
+        let entity = entity_inside::InsideEntity::of_entity(me);
+        for (pos, state) in self.cells {
+            entity_inside::entity_inside(world, pos, state, &entity);
+        }
     }
 }
 
@@ -857,21 +926,20 @@ pub fn enclosed_in_air(bounds: Aabb, mut block_at: impl FnMut(BlockPos) -> Block
     true
 }
 
-/// `checkInsideBlocks` 里蜘蛛网和细雪的 `makeStuckInBlock`。最后一个碰到的乘数留下来。
+/// `checkInsideBlocks` 访问到、实体确实在里面的格子，按访问顺序，每格一次，带着访问时的状态。
 ///
-/// 压力板、绊线和甜浆果丛的 `entityInside` 没有接。碰到蜘蛛网或细雪时摔落距离要清掉。
+/// 玩家的 `applyEffectsFromBlocks` 用它：调用方逐格分发 `entityInside`（蜘蛛网、细雪、甜浆果丛
+/// 的 `makeStuckInBlock`，甜浆果丛的伤害，压力板和绊线）。
 ///
-/// `makeStuckInBlock` for cobwebs and powder snow inside `checkInsideBlocks`. The last multiplier wins.
-///
-/// `entityInside` for pressure plates, tripwires, and sweet berry bushes is not wired.
-/// Touching a cobweb or powder snow clears the fall distance.
-pub fn stuck_speed(
+/// The cells `checkInsideBlocks` finds the entity inside, in visit order, once each, with the state
+/// read at the visit. The player's `applyEffectsFromBlocks` dispatches `entityInside` per cell.
+pub fn inside_cells(
     segments: &[TravelSegment],
     mut box_at: impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     mut block_at: impl FnMut(BlockPos) -> BlockState,
-) -> Option<Vec3> {
-    let mut inside = InsideBlocks::default();
+) -> Vec<(BlockPos, BlockState)> {
+    let mut inside = Vec::new();
     for segment in segments {
         let mut pos = segment.from;
         let delta = segment.to.subtract(segment.from);
@@ -882,7 +950,7 @@ pub fn stuck_speed(
                     let axis_move = axis_component(delta, axis);
                     if axis_move != 0.0 {
                         let to = offset_along(pos, axis, axis_move);
-                        max_iterations -= stuck_between(
+                        max_iterations -= inside_between(
                             pos,
                             to,
                             &mut box_at,
@@ -896,7 +964,7 @@ pub fn stuck_speed(
                 }
             }
             _ => {
-                max_iterations -= stuck_between(
+                max_iterations -= inside_between(
                     segment.from,
                     segment.to,
                     &mut box_at,
@@ -908,7 +976,7 @@ pub fn stuck_speed(
             }
         }
         if max_iterations <= 0 {
-            stuck_between(
+            inside_between(
                 segment.to,
                 segment.to,
                 &mut box_at,
@@ -919,25 +987,16 @@ pub fn stuck_speed(
             );
         }
     }
-    inside.multiplier
+    inside
 }
 
-/// 这一段位移里已经数过的方块，以及最后一个卡住乘数。
-///
-/// Blocks already counted on this move, and the last stuck multiplier.
-#[derive(Default)]
-struct InsideBlocks {
-    visited: Vec<BlockPos>,
-    multiplier: Option<Vec3>,
-}
-
-fn stuck_between(
+fn inside_between(
     from: Vec3,
     to: Vec3,
     box_at: &mut impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     block_at: &mut impl FnMut(BlockPos) -> BlockState,
-    inside: &mut InsideBlocks,
+    inside: &mut Vec<(BlockPos, BlockState)>,
     max_iterations: i32,
 ) -> i32 {
     let deflated = box_at(to).deflate(1.0e-5, 1.0e-5, 1.0e-5);
@@ -955,11 +1014,8 @@ fn stuck_between(
         let bounds = box_at(from);
         let inside_block = shape::is_unit_cube(&inside_boxes)
             || bounds.collided_along_vector(to.subtract(from), &world_boxes(&inside_boxes, pos));
-        if inside_block && !inside.visited.contains(&pos) {
-            inside.visited.push(pos);
-            if let Some(multiplier) = stuck_multiplier(state) {
-                inside.multiplier = Some(multiplier);
-            }
+        if inside_block && !inside.iter().any(|(seen, _)| *seen == pos) {
+            inside.push((pos, state));
         }
         true
     };
@@ -967,7 +1023,10 @@ fn stuck_between(
     iterations
 }
 
-fn stuck_multiplier(state: BlockState) -> Option<Vec3> {
+/// 蜘蛛网和细雪 `entityInside` 里 `makeStuckInBlock` 的乘数。
+///
+/// The `makeStuckInBlock` multiplier from a cobweb's or powder snow's `entityInside`.
+pub fn stuck_multiplier(state: BlockState) -> Option<Vec3> {
     if state.is_a(BlockAncestor::WebBlock) {
         Some(Vec3::new(0.25, f64::from(0.05_f32), 0.25))
     } else if state.is_a(BlockAncestor::PowderSnowBlock) {

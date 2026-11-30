@@ -145,8 +145,8 @@ pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let before_y = me.delta.y;
     let movement = me.delta;
     me.move_entity(ctx, movement);
+    me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
     let view = ctx.blocks();
-    me.apply_effects_from_blocks(view);
     let mut drag = AIR_DRAG;
     if me.on_ground {
         // `getBlockPosBelowThatAffectsMyMovement` 用 0.999999F 的偏移。

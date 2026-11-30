@@ -36,6 +36,9 @@ pub(crate) fn query_difficulty(
         ),
         false,
     );
+    // 官方返回难度的 `getId()`。
+    // Official returns the difficulty's `getId()`.
+    feedback::set_result(global.state().difficulty as i32);
     Ok(())
 }
 
@@ -68,6 +71,9 @@ pub(crate) fn set_difficulty(
         ),
         true,
     );
+    // 官方 `setDifficulty` 成功也返回 0。
+    // Official `setDifficulty` returns 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -80,7 +86,8 @@ pub(crate) fn seed(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let _ = parsed;
-    let text = global.state().seed.to_string();
+    let seed = global.state().seed;
+    let text = seed.to_string();
     feedback::success(
         region,
         id,
@@ -90,6 +97,9 @@ pub(crate) fn seed(
         ),
         false,
     );
+    // 官方返回 `(int) seed`（`l2i` 截低 32 位）。
+    // Official returns `(int) seed` (`l2i` keeps the low 32 bits).
+    feedback::set_result(seed as i32);
     Ok(())
 }
 
@@ -109,19 +119,26 @@ pub(crate) fn default_gamemode(
     };
     let protocol = players::protocol_mode(mode);
     global.state_mut().default_game_mode = protocol;
+    // 官方 `enforceGameTypeForPlayers` 返回真正切换了模式的在线玩家数；没开
+    // `force-gamemode` 时是 0。
+    // Official `enforceGameTypeForPlayers` returns how many online players actually
+    // switched; 0 without `force-gamemode`.
+    let mut changed = 0;
     if global.properties.force_game_mode {
         let online: Vec<PlayerId> = region.players.keys().copied().collect();
         for target in online {
             // 主控上的全局类命令，经直接实现写 Tab 名单。
             // A global command on the master: the tab list goes through the direct port.
-            players::apply_mode(
+            if players::apply_mode(
                 &mut GlobalPort::Direct(global),
                 region,
                 target,
                 target,
                 mode,
                 protocol,
-            );
+            ) {
+                changed += 1;
+            }
         }
     }
     let name = Component::translate(format!("gameMode.{}", mode.name()), []);
@@ -131,6 +148,7 @@ pub(crate) fn default_gamemode(
         Component::translate("commands.defaultgamemode.success", [name.into()]),
         true,
     );
+    feedback::set_result(changed);
     Ok(())
 }
 
@@ -190,6 +208,7 @@ pub(crate) fn set_world_spawn(
         Component::translate("commands.setworldspawn.success", spawn_args(spawn)),
         true,
     );
+    feedback::set_result(1);
     Ok(())
 }
 
@@ -232,6 +251,9 @@ pub(crate) fn spawnpoint(
     let mut all = args.to_vec();
     all.push(last);
     feedback::success(region, id, Component::translate(key, all), true);
+    // 官方 `SetSpawnCommand.setSpawn` 对每个目标 `track` 一次，返回目标数。
+    // Official `SetSpawnCommand.setSpawn` tracks each target once and returns the count.
+    feedback::set_count(targets.len());
     Ok(())
 }
 

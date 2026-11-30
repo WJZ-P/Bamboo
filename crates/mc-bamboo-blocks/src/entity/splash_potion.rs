@@ -183,9 +183,10 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let hit = find_hit(me, ctx, owner, left_owner);
     me.position = hit.map_or_else(|| me.position.add(me.delta), |hit| hit.location);
     update_rotation(me);
-    me.apply_effects_along(blocks, me.old_position);
+    let triggers = me.apply_effects_along(blocks, me.old_position);
     check_left_owner(me, ctx, owner);
     base_tick(me, blocks);
+    triggers.emit(me, ctx);
     if let Some(hit) = hit
         && !me.removed
     {

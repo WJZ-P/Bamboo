@@ -1,7 +1,7 @@
 //! `TripWireBlock`。
 //!
-//! 世界里看不到实体，线不会被踩下，`tick` 和 `checkPressed` 不做。
-//! 线放下和拿走时要告诉两头的钩子，钩子再改整条线的 `attached`，这部分是方块状态。
+//! 线放下和拿走时要告诉两头的钩子，钩子再改整条线的 `attached`。实体碰到线走
+//! `entityInside`（见 [`crate::behaviour::entity_inside`]），按下之后靠计划刻复查线上还有没有实体。
 
 use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{Block, items};
@@ -11,11 +11,17 @@ use crate::{
         Behaviour, Plain,
         attached::tripwire_hook::{WIRE_DIST_MAX, WireSource, calculate_state},
         common::{default_state, field_block, pipe_property},
+        entity_inside::{InsideEntity, count_entities},
     },
     context::{Actor, PlaceContext},
+    game_event::{GameEvent, dispatch::EventContext},
+    shape::{self, Aabb},
     state::{BlockState, DISARMED, HORIZONTAL_FACING, POWERED},
     world::{UPDATE_NONE, World},
 };
+
+/// `RECHECK_PERIOD`：线被踩下后隔这么多刻复查一次。
+const RECHECK_PERIOD: i32 = 10;
 
 /// `TripWireBlock`。
 pub(super) struct TripWire;
@@ -49,6 +55,66 @@ fn update_source(state: BlockState, world: &mut World, pos: BlockPos) {
             }
         }
     }
+}
+
+/// `state.getShape(level, pos).bounds().move(pos)`：连上时是 `column(16, 1, 2.5)`，
+/// 没连上时是 `column(16, 0, 8)`，都是一个盒子。
+fn shape_bounds(state: BlockState, pos: BlockPos) -> Aabb {
+    let boxes = shape::outline_boxes(state, pos);
+    let mut parts = boxes.iter().copied();
+    let first = parts
+        .next()
+        .unwrap_or(Aabb::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+    parts
+        .fold(first, |bounds, part| {
+            Aabb::new(
+                bounds.min_x.min(part.min_x),
+                bounds.min_y.min(part.min_y),
+                bounds.min_z.min(part.min_z),
+                bounds.max_x.max(part.max_x),
+                bounds.max_y.max(part.max_y),
+                bounds.max_z.max(part.max_z),
+            )
+        })
+        .at(pos)
+}
+
+/// `checkPressed(level, pos, entities)`。`pressed` 是列表里有没有不忽略方块触发的实体。
+fn check_pressed_with(world: &mut World, pos: BlockPos, pressed: bool) {
+    let mut state = world.block_state(pos);
+    let was_pressed = state.get(POWERED);
+    if pressed != was_pressed {
+        state = state.with(POWERED, pressed);
+        world.set_block_and_update(pos, state);
+        update_source(state, world, pos);
+    }
+    if pressed {
+        world.schedule_tick(pos, state.block(), RECHECK_PERIOD);
+    } else if was_pressed {
+        // 26.3 弹起时再排一个 1 刻的计划刻，这一刻里 `entityInside` 不会再踩下去。
+        world.schedule_tick(pos, state.block(), 1);
+    }
+}
+
+/// `checkPressed(level, pos)`：计划刻复查，数线的形状里所有不是旁观者的实体。
+fn check_pressed(world: &mut World, pos: BlockPos) {
+    let state = world.block_state(pos);
+    let area = shape_bounds(state, pos);
+    let pressed = count_entities(world, area, None, |entity| !entity.ignores_triggers) > 0;
+    check_pressed_with(world, pos, pressed);
+}
+
+/// `entityInside`：没按下、也没排着计划刻时，只看碰到的这一个实体。
+pub(crate) fn entity_inside(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+    entity: &InsideEntity,
+) {
+    if state.get(POWERED) || world.has_scheduled_tick(pos, state.block()) {
+        return;
+    }
+    check_pressed_with(world, pos, !entity.ignores_triggers);
 }
 
 impl Behaviour for TripWire {
@@ -99,7 +165,7 @@ impl Behaviour for TripWire {
         update_source(state.with(POWERED, true), world, pos);
     }
 
-    /// 用剪刀剪线时不触发钩子，线要先变成解除状态。
+    /// 用剪刀剪线时不触发钩子，线要先变成解除状态，再发 `SHEAR` 游戏事件。
     fn player_will_destroy(
         &self,
         state: BlockState,
@@ -109,8 +175,25 @@ impl Behaviour for TripWire {
     ) -> BlockState {
         if player.main_hand == items::SHEARS {
             world.set_block(pos, state.with(DISARMED, true), UPDATE_NONE);
+            world.game_event(
+                GameEvent::Shear,
+                crate::world::block_center_public(pos),
+                EventContext {
+                    sneaking: player.secondary_use,
+                    source_player: Some(player.uid),
+                    source_entity: Some(player.uid),
+                    ..Default::default()
+                },
+            );
         }
         Plain.player_will_destroy(state, world, pos, player)
+    }
+
+    /// 计划刻：重读这一格，还按着才复查。
+    fn tick(&self, _state: BlockState, world: &mut World, pos: BlockPos) {
+        if world.block_state(pos).try_get(POWERED) == Some(true) {
+            check_pressed(world, pos);
+        }
     }
 }
 
@@ -181,6 +264,68 @@ mod tests {
             assert!(!level.get(hook).get(POWERED), "{hook:?}");
         }
         assert!(!level.get(WIRES[1]).get(ATTACHED));
+    }
+
+    fn pig_on(pos: BlockPos) -> crate::entity::Entity {
+        let mut pig = crate::entity::Entity::by_mob_type(
+            crate::entity::mob::MobType::Pig,
+            mc_bamboo_core::Vec3::new(f64::from(pos.x) + 0.5, f64::from(pos.y), 0.5),
+        );
+        if let Some(mob) = pig.kind.mob_mut() {
+            mob.no_ai = true;
+        }
+        pig
+    }
+
+    /// 猪走上线：线和两头的钩子一起按下，线排 10 刻复查；猪走了以后复查松开，再排 1 刻。
+    #[test]
+    fn a_mob_on_the_wire_fires_both_hooks_until_the_recheck_finds_it_gone() {
+        let mut level = finished_line();
+        level.set(WIRES[0].below(), BlockState(blocks::STONE));
+        let mut ticks = BlockTicks::new();
+        {
+            let mut world = crate::World::new(&mut level, &mut ticks);
+            world.spawn_entity(pig_on(WIRES[0]));
+            world.tick_entities();
+        }
+        assert!(level.get(WIRES[0]).get(POWERED));
+        assert!(!level.get(WIRES[1]).get(POWERED));
+        for hook in [WEST_HOOK, EAST_HOOK] {
+            assert!(level.get(hook).get(POWERED), "{hook:?}");
+        }
+        let wire = BlockState(blocks::TRIPWIRE).block_id();
+        assert!(ticks.has_scheduled_tick(WIRES[0], wire));
+
+        for id in level.entities().ids() {
+            level.entities_mut_for_test().remove(id);
+        }
+        crate::run_scheduled_ticks(&mut level, &mut ticks, 10);
+        assert!(!level.get(WIRES[0]).get(POWERED));
+        assert!(ticks.has_scheduled_tick(WIRES[0], wire));
+        // 钩子跟着弹起（线复查时通知过它们，它们自己的复查也到期了）。
+        for now in 11..=20 {
+            crate::run_scheduled_ticks(&mut level, &mut ticks, now);
+        }
+        for hook in [WEST_HOOK, EAST_HOOK] {
+            assert!(!level.get(hook).get(POWERED), "{hook:?}");
+        }
+    }
+
+    /// 剪刀剪线：线先变成 `disarmed`，再发 `SHEAR` 游戏事件。
+    #[test]
+    fn shears_disarm_the_wire_before_it_is_removed() {
+        let mut level = finished_line();
+        let state = level.get(WIRES[0]);
+        let mut ticks = BlockTicks::new();
+        let mut world = crate::World::new(&mut level, &mut ticks);
+        let returned = TripWire.player_will_destroy(
+            state,
+            &mut world,
+            WIRES[0],
+            &actor_holding(items::SHEARS),
+        );
+        assert_eq!(returned, state);
+        assert!(world.block_state(WIRES[0]).get(DISARMED));
     }
 
     /// 只有朝着这段线的钩子才算数。

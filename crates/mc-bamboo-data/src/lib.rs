@@ -74,24 +74,33 @@ pub fn biome_is_water_on_map_outlines(id: i32) -> bool {
         .is_some_and(|tag| tag.ids.contains(&id))
 }
 
-/// 把 `exploration_map` 的 `destination` 展开成结构名列表。
+/// 把结构名或标签展开为按标签成员顺序去重的名字列表。
 ///
-/// `#标签` 查官方 `tags/worldgen/structure` 的导出表，单个结构名原样返回。
-/// 标签里若再嵌套标签本实现不递归（26.3 的地图标签都是单层）。
-///
-/// Expand an `exploration_map` destination into structure names. A `#tag`
-/// looks up the exported official `tags/worldgen/structure` table; a single
-/// structure name is returned as-is. Nested tags are not expanded (the 26.3
-/// map tags are all single-level).
+/// Expand a structure name or tag into structure names, deduplicated in tag order.
 pub fn expand_structure_map_destination(destination: &str) -> Option<Vec<String>> {
-    if let Some(tag) = destination.strip_prefix('#') {
-        generated::structure_map_tags::STRUCTURE_TAGS
-            .iter()
-            .find(|(name, _)| *name == tag)
-            .map(|(_, values)| values.iter().map(|value| (*value).to_owned()).collect())
-    } else {
-        Some(vec![destination.to_owned()])
+    fn expand(
+        name: &str,
+        visited: &mut std::collections::HashSet<String>,
+        out: &mut Vec<String>,
+    ) -> Option<()> {
+        if !visited.insert(name.to_owned()) {
+            return Some(());
+        }
+        if let Some(tag) = name.strip_prefix('#') {
+            let (_, members) = generated::structure_map_tags::STRUCTURE_TAGS
+                .iter()
+                .find(|(name, _)| *name == tag)?;
+            for member in *members {
+                expand(member, visited, out)?;
+            }
+        } else {
+            out.push(name.to_owned());
+        }
+        Some(())
     }
+    let mut out = Vec::new();
+    expand(destination, &mut std::collections::HashSet::new(), &mut out)?;
+    Some(out)
 }
 
 /// `states::STATE_FACTS` 里每一位的含义。全部用 `EmptyBlockGetter` 在 `BlockPos.ZERO` 读取。

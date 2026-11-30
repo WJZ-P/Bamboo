@@ -791,12 +791,17 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EntityEvent { .. } => 43,
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
+        Effect::FallingBlockData { .. } => 46,
     };
     tag.hash(&mut hasher);
     match *effect {
         Effect::PlayerShoulder { player, ref tag } => {
             player.hash(&mut hasher);
             format!("{tag:?}").hash(&mut hasher);
+        }
+        Effect::FallingBlockData { pos, ref data } => {
+            pos.hash(&mut hasher);
+            format!("{data:?}").hash(&mut hasher);
         }
         Effect::Destroyed {
             pos,
@@ -1804,6 +1809,15 @@ impl Level for Recording<'_> {
         let value = self.level.any_player_close_enough_to(pos, max_distance);
         self.read(Some(pos), K_PLAYER_NEAR, (max_distance, value));
         value
+    }
+
+    /// 玩家名单算「碰了实体」：压力板、绊线的计划刻要数站在上面的玩家，不能缓存。
+    ///
+    /// The player list counts as touching entities: plate and tripwire ticks count the
+    /// players standing on them, so such triggers are not cached.
+    fn for_each_player(&self, visit: &mut dyn FnMut(&crate::entity::ctx::PlayerView)) {
+        self.note_entities(5);
+        self.level.for_each_player(visit);
     }
 
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32 {

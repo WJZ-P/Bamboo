@@ -758,7 +758,12 @@ fn write_item_list(
     pos: BlockPos,
     game: &ContainerEntry,
 ) {
+    // 战利品表还没展开时官方 `saveAdditional` 只写 `LootTable`：原样保留的条目里的
+    // `Items`（比如和 `LootTable` 一起写进来的那份）也不能带出去。
+    // While a loot table is pending vanilla `saveAdditional` writes only `LootTable`:
+    // an `Items` in the preserved entry (say, written together with it) must not leak.
     if game.loot_table.is_some() {
+        drop_key(entry, "Items");
         return;
     }
     let slots: Vec<_> = game

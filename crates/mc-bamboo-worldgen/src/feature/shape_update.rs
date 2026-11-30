@@ -40,6 +40,18 @@ pub trait BlockAccess {
     ///
     /// `level.setBlock(pos, state, flags)`, returning whether the block was written.
     fn set_block(&mut self, x: i32, y: i32, z: i32, state: u32) -> bool;
+    /// 带显式更新标志的写入，供实时世界的模板放置使用。
+    ///
+    /// Write with explicit update flags when placing templates in a live level.
+    fn set_block_with_flags(&mut self, x: i32, y: i32, z: i32, state: u32, _flags: u32) -> bool {
+        self.set_block(x, y, z, state)
+    }
+
+    /// 模板形状更新后的 `Level.updateNeighborsAt`。
+    ///
+    /// `Level.updateNeighborsAt` after template shape updates.
+    fn update_neighbors(&mut self, _x: i32, _y: i32, _z: i32, _state: u32) {}
+
     /// `blockEntity.loadWithComponents(nbt)`：记下该位置的方块实体 nbt。默认丢弃，
     /// 只有真正在收集方块实体的调用方（`FeatureWorld`）需要实现。
     ///

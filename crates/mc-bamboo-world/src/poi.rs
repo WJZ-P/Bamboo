@@ -748,9 +748,9 @@ impl PoiStore {
                     continue;
                 };
                 for record in section.find(predicate, occupancy) {
-                    let dx = (record.pos.x - center.x).abs();
-                    let dz = (record.pos.z - center.z).abs();
-                    if dx <= radius && dz <= radius {
+                    let dx = record.pos.x.abs_diff(center.x);
+                    let dz = record.pos.z.abs_diff(center.z);
+                    if radius >= 0 && dx <= radius as u32 && dz <= radius as u32 {
                         out.push(record.clone());
                     }
                 }

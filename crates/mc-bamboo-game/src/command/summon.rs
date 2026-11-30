@@ -107,9 +107,11 @@ fn summon(
     }
     if matches!(
         entity.as_str(),
-        "minecraft:spawner_minecart" | "minecraft:command_block_minecart"
+        "minecraft:spawner_minecart"
+            | "minecraft:command_block_minecart"
+            | "minecraft:falling_block"
     ) {
-        return summon_minecart(region, id, &entity, position, nbt);
+        return summon_archived(region, id, &entity, position, nbt);
     }
     let Some(kind) = MobType::by_name(&entity) else {
         return Err(fail("commands.summon.failed"));
@@ -179,7 +181,13 @@ pub(crate) fn spawn_for_execute(
     Ok(World::new(&mut level, ticks).spawn_entity(entity))
 }
 
-fn summon_minecart(
+/// 不是生物、按存档读出来的实体：两种功能矿车和下落方块（`TileEntityData`、
+/// `BlockState`、`Time` 这些键照读盘规则）。成功反馈带它的 `getDisplayName()`。
+///
+/// Non-mob entities read like a save: the two functional minecarts and the falling block
+/// (`TileEntityData`, `BlockState`, `Time` follow the load rules). The success feedback
+/// carries its `getDisplayName()`.
+fn summon_archived(
     region: &mut Region,
     id: PlayerId,
     entity_type: &str,

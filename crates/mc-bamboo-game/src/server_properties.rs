@@ -70,6 +70,13 @@ pub struct ServerProperties {
     /// `command-spam-threshold-seconds`: the command spam threshold in seconds; 0 or less
     /// never kicks.
     pub command_spam_threshold_seconds: i32,
+    /// `max-world-size`：夹到 1..=29999984，开服时设成每个维度世界边界的绝对最大值
+    /// （官方 `MinecraftServer.createLevels` 的 `setAbsoluteMaxSize`）。
+    ///
+    /// `max-world-size`: clamped to 1..=29999984 and set as every dimension's world
+    /// border absolute maximum at startup (`setAbsoluteMaxSize` in vanilla
+    /// `MinecraftServer.createLevels`).
+    pub max_world_size: i32,
 }
 
 impl Default for ServerProperties {
@@ -86,6 +93,7 @@ impl Default for ServerProperties {
             op_permission_level: 4,
             chat_spam_threshold_seconds: 10,
             command_spam_threshold_seconds: 10,
+            max_world_size: mc_bamboo_blocks::world_border::ABSOLUTE_MAX_SIZE,
         }
     }
 }
@@ -199,6 +207,12 @@ pub(crate) fn apply_at_startup(
     }
     global.admin.idle_timeout_minutes = properties.player_idle_timeout;
     global.admin.enforce_whitelist = properties.enforce_whitelist;
+    // 存档里的边界已经读回来了：官方也是先建好维度（读 `world_border.dat`），再设绝对最大值。
+    // The saved border is already restored: vanilla also creates the level (reading
+    // `world_border.dat`) before setting the absolute maximum.
+    global
+        .world_border_mut()
+        .set_absolute_max_size(properties.max_world_size);
     global.properties = *properties;
 }
 
@@ -267,6 +281,23 @@ mod tests {
         assert_eq!(global.admin.idle_timeout_minutes, 5);
         assert!(global.admin.enforce_whitelist);
         assert_eq!(global.properties.op_permission_level, 2);
+    }
+
+    /// `max-world-size` 成为世界边界的绝对最大值：大到超出它的边界被夹回来。
+    ///
+    /// `max-world-size` becomes the border's absolute maximum: a larger border is clamped.
+    #[test]
+    fn max_world_size_caps_the_border() {
+        let mut global = Global::default();
+        let properties = ServerProperties {
+            max_world_size: 1000,
+            ..ServerProperties::default()
+        };
+        apply_at_startup(&mut global, &properties, false);
+        let border = global.world_border();
+        assert_eq!(border.absolute_max_size(), 1000);
+        assert_eq!(border.max_x(), 1000.0);
+        assert_eq!(border.min_z(), -1000.0);
     }
 
     #[test]

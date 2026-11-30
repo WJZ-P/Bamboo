@@ -35,6 +35,7 @@ mod menu;
 mod nylium;
 mod portal;
 mod potent_sulfur;
+pub mod projectile_hit;
 mod pumpkin;
 mod redstone;
 mod redstone_ore;

@@ -143,6 +143,53 @@ pub(crate) struct Outcome {
     /// ([`source::Source::island_bound`]): if so this island keeps a `store` into global
     /// state.
     bound: bool,
+    /// 链尾命令只交给了主控、岛上不知道结果时那条 `Deferred` 的编号（排队端口）：岛上不写，
+    /// 写回交给主控，用主控跑出来的真实结果（[`record_deferred`]）。
+    ///
+    /// The token of the `Deferred` when the tail command was only handed to the master
+    /// and its result is unknown on the island (queued port): the island writes nothing
+    /// and the write-back goes to the master, which uses the real result
+    /// ([`record_deferred`]).
+    pending: Option<u64>,
+}
+
+thread_local! {
+    /// 主控刚跑完的、带编号的那条 `Deferred` 的结果。同岛同刻的写按 `HeldKey` 连续落地，
+    /// 它后面紧跟着同一个分支的 `Store`。
+    ///
+    /// The result of the tokened `Deferred` the master just ran. Writes of one island and
+    /// tick land consecutively in `HeldKey` order, so the `Store` of the same branch
+    /// follows right after it.
+    static DEFERRED: std::cell::Cell<Option<(u64, bool, i32)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// 主控记下一条带编号的 `Deferred` 的真实结果。
+///
+/// The master records the real result of a tokened `Deferred`.
+pub(crate) fn record_deferred(token: u64, success: bool, result: i32) {
+    DEFERRED.with(|cell| cell.set(Some((token, success, result))));
+}
+
+impl Outcome {
+    /// 写回要用的结果：待定的换成主控记下的真实结果；还没有（岛自己重放排着的写时）就是
+    /// `None`，这一次不写。
+    ///
+    /// The outcome to write back: a pending one is replaced by the real result the master
+    /// recorded; `None` while there is none yet (an island replaying its held writes), and
+    /// nothing is written then.
+    fn resolved(self) -> Option<Self> {
+        let Some(token) = self.pending else {
+            return Some(self);
+        };
+        let (recorded, success, result) = DEFERRED.with(std::cell::Cell::get)?;
+        (recorded == token).then_some(Self {
+            success,
+            result,
+            pending: None,
+            ..self
+        })
+    }
 }
 
 /// 一条绑到来源上的 `store`：官方 `storeValue` / `storeData` 用 `withCallback` 挂到来源上的
@@ -286,6 +333,9 @@ pub(crate) fn apply_queued_store(
     let Some(store) = parsed.chain.get(step as usize) else {
         return;
     };
+    let Some(outcome) = outcome.resolved() else {
+        return;
+    };
     let base = context_source(region, source_id);
     let context = Context {
         source: source_id,
@@ -406,6 +456,7 @@ fn run_chain(
                     success: value.is_some(),
                     result: value.unwrap_or(0),
                     bound: branch.context.bound,
+                    pending: None,
                 };
                 for store in &branch.stores {
                     deliver_store(port, region, source_id, parsed, store, outcome);
@@ -577,6 +628,7 @@ fn run_chain(
         }
         exec::take_result();
         feedback::take_result();
+        feedback::take_pending();
         let ran = source::with_override(context.source, overridden, || {
             exec::with_tail_mode(mode, || {
                 run_action(port, region, context, line, tail, forked)
@@ -601,6 +653,7 @@ fn run_chain(
             success,
             result,
             bound: context.bound,
+            pending: feedback::take_pending(),
         };
         for store in &branch.stores {
             deliver_store(port, region, source_id, parsed, store, outcome);
@@ -859,7 +912,7 @@ fn apply_step(
                 .find(|kind| kind.name.eq_ignore_ascii_case(heightmap))
                 .and_then(mc_bamboo_world::chunk::HeightmapKind::of_type)
                 .ok_or_else(|| fail("command.failed"))?;
-            let height = if outside_horizontal_bounds(pos) {
+            let height = if super::blocks::outside_horizontal_bounds(pos) {
                 crate::spawn_landing::search_from(region).level_flags().1 + 1
             } else {
                 region
@@ -1039,32 +1092,11 @@ fn conditional(
     Ok(Some(vec![context]))
 }
 
-/// 官方 `BlockPosArgument.getLoadedBlockPos`：先查 `level.hasChunkAt`（没加载报
-/// `argument.pos.unloaded`），再查 `level.isInWorldBounds`（水平 ±3000 万或高度出界报
-/// `argument.pos.outofworld`）。
-///
-/// Official `BlockPosArgument.getLoadedBlockPos`: first `level.hasChunkAt`
-/// (`argument.pos.unloaded`), then `level.isInWorldBounds` (horizontal ±30M or build
-/// height → `argument.pos.outofworld`).
-fn loaded_block(region: &Region, pos: BlockPos) -> Result<BlockPos, CommandFail> {
-    if !region.chunks.is_loaded(pos.chunk()) {
-        return Err(fail("argument.pos.unloaded"));
-    }
-    if outside_horizontal_bounds(pos) || region.chunks.block(pos).is_none() {
-        return Err(fail("argument.pos.outofworld"));
-    }
-    Ok(pos)
-}
-
-fn outside_horizontal_bounds(pos: BlockPos) -> bool {
-    !(-30_000_000..30_000_000).contains(&pos.x) || !(-30_000_000..30_000_000).contains(&pos.z)
-}
-
 /// `if biome <pos> <biome>`：`ResourceOrTagArgument.Result.test(level.getBiome(pos))`。
 ///
 /// `if biome <pos> <biome>`: `ResourceOrTagArgument.Result.test(level.getBiome(pos))`.
 fn biome_matches(region: &Region, pos: BlockPos, wanted: &str) -> Result<bool, CommandFail> {
-    let pos = loaded_block(region, pos)?;
+    let pos = super::blocks::loaded_block(region, pos)?;
     let biome = predicate_view::biome_at(region, pos).ok_or_else(|| fail("command.failed"))?;
     Ok(match wanted.strip_prefix('#') {
         Some(tag) => mc_bamboo_loot::tag_ids("minecraft:worldgen/biome", tag)
@@ -1227,7 +1259,7 @@ fn slots_condition(
             total = total.wrapping_add(count(&view));
         }
     } else if Value::as_block_pos(source).is_some() {
-        let pos = loaded_block(region, block(region, Some(source), context)?)?;
+        let pos = super::blocks::loaded_block(region, block(region, Some(source), context)?)?;
         total = count(&crate::command::slots::block_slots(
             region,
             pos,
@@ -1504,11 +1536,18 @@ fn deliver_store(
         &store.target,
         StoreTarget::Data { source, .. } if matches!(source.kind, Kind::Block | Kind::Entity)
     );
-    crate::global::with_shadow(region, !local, |global, region| {
-        apply_binding(global, region, store, outcome);
-    });
-    if local {
-        return;
+    // 结果待定（链尾命令只交给了主控）时岛上什么都不写，连本岛的方块 / 实体数据目标也交给
+    // 主控，等它用真实结果写。
+    // With a pending result (the tail was only handed to the master) the island writes
+    // nothing, and even block / entity data targets of this island go to the master to be
+    // written with the real result.
+    if outcome.pending.is_none() {
+        crate::global::with_shadow(region, !local, |global, region| {
+            apply_binding(global, region, store, outcome);
+        });
+        if local {
+            return;
+        }
     }
     // 主控重新解目标时要的是 `store` 那一层的来源。
     // The master resolves the target again from the source of the `store` layer.
@@ -2329,6 +2368,63 @@ mod tests {
         );
         crate::global_port::apply_all(&mut global, &mut region, queue);
         assert_eq!(global.command_storage.get("minecraft:t"), stored);
+    }
+
+    /// 排队端口上链尾是只交给主控的全局类命令（`weather`、`time query`）：岛上拿不到返回值，
+    /// `store` 不在岛上写，交给主控用主控跑出来的真实返回值写（不是隐含的 1）。
+    ///
+    /// On the queued port with a tail global command that is only handed to the master
+    /// (`weather`, `time query`): the island has no result, so `store` writes nothing on
+    /// the island and the master writes the real result it ran (not the implicit 1).
+    #[test]
+    fn a_queued_tail_stores_the_result_the_master_runs() {
+        let (mut global, mut region, id) = world_with("Kitten", 4);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "scoreboard objectives add result dummy",
+            None,
+        );
+        for (line, expected) in [
+            (
+                "execute store result score #weather result run weather clear 123",
+                123,
+            ),
+            (
+                "execute store result score #time result run time query gametime",
+                0,
+            ),
+            (
+                "execute store success score #rain result run weather rain",
+                1,
+            ),
+        ] {
+            let holder = line.split_whitespace().nth(4).unwrap_or_default();
+            let parsed = commands()
+                .graph
+                .parse(line, 4)
+                .unwrap_or_else(|_| panic!("{line} parses"));
+            let mut queue = Vec::new();
+            let outcome = execute(
+                &mut GlobalPort::Queued(&mut queue),
+                &mut region,
+                id,
+                &parsed,
+            );
+            assert!(outcome.is_ok(), "{line}");
+            assert_eq!(
+                region.global.scoreboard.score_value(holder, "result"),
+                None,
+                "{line}: the island cannot know the result"
+            );
+            crate::global_port::apply_all(&mut global, &mut region, queue);
+            assert_eq!(
+                global.scoreboard().score_value(holder, "result"),
+                Some(expected),
+                "{line}"
+            );
+        }
     }
 
     /// `store` 写在分叉之后，`@s` 按每头牛自己解：第一头 1，第二头 0。

@@ -893,6 +893,18 @@ fn attack_inner(
     else {
         return;
     };
+    // `Player.cannotAttack` → `ArmorStand.skipAttackInteraction`：盔甲架所在那一格受出生点
+    // 保护（`level.mayInteract(player, blockPosition())`）时整次攻击跳过。世界边界已经在
+    // `resolve_target` 里看过。
+    // `Player.cannotAttack` → `ArmorStand.skipAttackInteraction`: the whole attack is
+    // skipped when the armor stand's cell is spawn protected
+    // (`level.mayInteract(player, blockPosition())`). `resolve_target` already checked
+    // the world border.
+    if target.entity_type == mc_bamboo_data::registries::entity_type::ARMOR_STAND
+        && crate::spawn_protection::protects(region, id, BlockPos::containing(target.position))
+    {
+        return;
+    }
     let request = AttackRequest {
         id,
         entity_id,
@@ -971,11 +983,16 @@ fn try_attack_hanging(
     }
     let creative = game_mode == GameMode::Creative;
     let range = attack_range(held, entity_reach);
+    // `skipAttackInteraction` 的 `level.mayInteract(player, pos)`：挂着的那一格受出生点保护
+    // 或在世界边界外时这一下什么都不做。
+    // `skipAttackInteraction`'s `level.mayInteract(player, pos)`: when the attached cell is
+    // spawn protected or outside the world border the hit does nothing.
     if !region
         .global
         .world_border
         .is_within_bounds_pos(BlockPos::containing(public.position))
         || !region.global.world_border.is_within_bounds_pos(attach_pos)
+        || crate::spawn_protection::protects(region, id, attach_pos)
         || !range.is_in_range(eye, public.bounding_box(), ATTACK_RANGE_BUFFER, creative)
     {
         return true;

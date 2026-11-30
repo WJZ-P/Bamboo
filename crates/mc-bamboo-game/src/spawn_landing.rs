@@ -510,8 +510,10 @@ fn fixup_spawn_height(
     Ok(BlockPos::new(start.x, y + 1, start.z))
 }
 
-/// `Region` 上取一次搜索输入。
-/// Collect a search's inputs from a `Region`.
+/// `Region` 上取一次搜索输入，世界出生点用存档里的那一份（进服的 `PrepareSpawnTask`
+/// 读 `ServerLevelData.getRespawnData()`，不按边界调整）。
+/// Collect a search's inputs from a `Region`, with the saved world spawn (joining reads
+/// `ServerLevelData.getRespawnData()` in `PrepareSpawnTask`, unadjusted).
 pub(crate) fn search_from(region: &crate::region::Region) -> Search<'_> {
     Search {
         chunks: &region.chunks,
@@ -521,6 +523,56 @@ pub(crate) fn search_from(region: &crate::region::Region) -> Search<'_> {
         spawn: region.global.spawn,
         default_game_mode: region.global.default_game_mode,
     }
+}
+
+/// 进服用存档里的出生点；重生走 `TeleportTransition.createDefault` /
+/// `missingRespawnBlock`，读的是 `ServerLevel.getRespawnData()`，即按边界调整过的那份。
+///
+/// Joining uses the saved spawn; respawning goes through
+/// `TeleportTransition.createDefault` / `missingRespawnBlock`, which read
+/// `ServerLevel.getRespawnData()`, the border-adjusted one.
+pub(crate) fn search_for(region: &crate::region::Region, join: bool) -> Search<'_> {
+    let mut search = search_from(region);
+    if !join {
+        search.spawn = border_adjusted_spawn(&region.chunks, search.border, search.spawn);
+    }
+    search
+}
+
+/// 官方 `Level.getWorldBorderAdjustedRespawnData`：出生点那一格在边界里就原样用，
+/// 否则换到边界中心那一列 `getHeightmapPos(MOTION_BLOCKING, containing(cx, 0, cz))`，
+/// 朝向不变。`MinecraftServer.updateEffectiveRespawnData` 每刻在 `levels` 之前算一次，
+/// `ServerLevel.getRespawnData()` 给的就是它。列所在区块没加载时官方 `Level.getHeight`
+/// 给 `getMinY()`。边界中心不会超出 ±29999984，`getHeight` 里 ±3000 万之外的海平面分支走不到。
+///
+/// Vanilla `Level.getWorldBorderAdjustedRespawnData`: a spawn inside the border is used
+/// as is; otherwise it moves to `getHeightmapPos(MOTION_BLOCKING, containing(cx, 0,
+/// cz))` at the border centre, keeping the angles. `MinecraftServer
+/// .updateEffectiveRespawnData` computes it every tick before `levels`, and
+/// `ServerLevel.getRespawnData()` returns it. With the column's chunk unloaded vanilla
+/// `Level.getHeight` gives `getMinY()`. The centre never exceeds ±29999984, so the
+/// sea-level branch beyond ±30 000 000 in `getHeight` is unreachable.
+pub(crate) fn border_adjusted_spawn(
+    chunks: &ChunkStore,
+    border: &mc_bamboo_blocks::WorldBorder,
+    spawn: RespawnData,
+) -> RespawnData {
+    if border.is_within_bounds_pos(spawn.pos) {
+        return spawn;
+    }
+    let x = mc_bamboo_core::mth::floor(border.center_x());
+    let z = mc_bamboo_core::mth::floor(border.center_z());
+    let chunk = ChunkPos::new(x >> 4, z >> 4);
+    let y = if chunks.is_loaded(chunk) {
+        chunks.chunk(chunk).heightmap_y(
+            HeightmapKind::MotionBlocking,
+            (x & 15) as usize,
+            (z & 15) as usize,
+        )
+    } else {
+        MIN_Y
+    };
+    RespawnData::of(BlockPos::new(x, y, z), spawn.yaw, spawn.pitch)
 }
 
 /// 官方 `PlayerSpawnFinder.findSpawn` 里实际生效的半径（搜索失败时给调用方挂票用）。
@@ -569,6 +621,7 @@ pub(crate) fn landing(
     personal: Option<RespawnData>,
     seed: Option<i64>,
     allow_partial: bool,
+    join: bool,
 ) -> Result<(Landing, bool), NotReady> {
     if let Some(personal) = personal
         && forced_personal_ready(region, personal)
@@ -596,7 +649,7 @@ pub(crate) fn landing(
     }
     // 个人点存在但方块不允许、或根本没有个人点：世界出生点 + `findSpawn`。
     // A blocked personal spawn, or no personal spawn: world spawn + `findSpawn`.
-    let search = search_from(region);
+    let search = search_for(region, join);
     let landing = find_spawn_impl(&search, seed, allow_partial)?;
     Ok((landing, personal.is_some()))
 }
@@ -699,7 +752,7 @@ pub(crate) fn finish_pending(region: &mut crate::region::Region) {
             continue;
         };
         let landing = {
-            let search = search_from(region);
+            let search = search_for(region, pending.join);
             let radius = search_radius(&search);
             let ready = search.level_type.is_flat()
                 || covered_chunks(&search, radius)
@@ -720,7 +773,7 @@ pub(crate) fn finish_pending(region: &mut crate::region::Region) {
                     "spawn landing timed out; using the search over loaded chunks"
                 );
             }
-            match landing(region, pending.personal, None, !ready) {
+            match landing(region, pending.personal, None, !ready, pending.join) {
                 Ok((landing, _)) => landing,
                 Err(NotReady) => {
                     // 超时后仍有未加载列：不拿兜底位置当最终落点，继续等下一刻。
@@ -816,6 +869,31 @@ mod tests {
             spawn: RespawnData::of(spawn, 0.0, 0.0),
             default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Creative,
         }
+    }
+
+    /// `getWorldBorderAdjustedRespawnData`：边界里的出生点不动；在边界外就换到边界中心
+    /// 那一列 `MOTION_BLOCKING` 的高度（超平坦的草上面一格），朝向保留；那一列没加载时
+    /// 高度是 `getMinY()`。
+    ///
+    /// `getWorldBorderAdjustedRespawnData`: a spawn inside the border stays; outside, it
+    /// moves to the `MOTION_BLOCKING` height of the border centre column (one above the
+    /// flat grass) with its angles; an unloaded column gives `getMinY()`.
+    #[test]
+    fn a_spawn_outside_the_border_moves_to_the_centre_column() {
+        let chunks = ChunkStore::flat();
+        let mut border = WorldBorder::default();
+        let spawn = RespawnData::of(BlockPos::new(8, 70, 8), 45.0, 10.0);
+        assert_eq!(border_adjusted_spawn(&chunks, &border, spawn), spawn);
+        let _ = border.set_center(100.7, -40.2);
+        let _ = border.set_size(16.0);
+        let adjusted = border_adjusted_spawn(&chunks, &border, spawn);
+        assert_eq!(adjusted.pos, BlockPos::new(100, -60, -41));
+        assert_eq!((adjusted.yaw, adjusted.pitch), (45.0, 10.0));
+        let unloaded = ChunkStore::loaded();
+        assert_eq!(
+            border_adjusted_spawn(&unloaded, &border, spawn).pos,
+            BlockPos::new(100, MIN_Y, -41)
+        );
     }
 
     #[test]
