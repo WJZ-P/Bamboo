@@ -51,6 +51,24 @@ enum Line {
     SpawnerMinecart(Box<SpawnerMinecart>),
     NamedVehicle(Box<NamedVehicle>),
     DispenserBoat(DispenserBoat),
+    FallingBlockData(Box<FallingBlockData>),
+}
+
+/// 带 `TileEntityData` 的下落方块（照 `/summon` 读出来）落地以后：放下的方块状态、
+/// 新方块实体 `saveWithFullMetadata` 的 SNBT，以及下落方块有没有消失。
+///
+/// A falling block with `TileEntityData` (loaded the way `/summon` does) after landing:
+/// the placed state, the SNBT of the new block entity's `saveWithFullMetadata`, and
+/// whether the falling block is gone.
+#[derive(Debug, Deserialize)]
+struct FallingBlockData {
+    name: String,
+    summon: String,
+    land: [i32; 3],
+    state: u32,
+    removed: bool,
+    nbt: Option<String>,
+    blocks: Vec<[i32; 4]>,
 }
 
 /// 官方 `BoatDispenseItemBehavior` 生成的一艘船：类型、精确位置、朝向、名字和存档 NBT。
@@ -704,6 +722,10 @@ impl Report {
                 Line::DispenserBoat(scene) => {
                     self.cases += 1;
                     self.replay_dispenser_boat(&scene)?;
+                }
+                Line::FallingBlockData(scene) => {
+                    self.cases += 1;
+                    self.replay_falling_block_data(&scene)?;
                 }
                 Line::End(end) => {
                     self.ended = true;
@@ -1583,6 +1605,41 @@ impl Report {
                 .map(|(message, name)| (canonical_tag(message), canonical_tag(name)))
                 .collect();
             self.field(&at, "chat", chat, got_chat);
+        }
+        Ok(())
+    }
+
+    /// 用游戏层的 `/summon`、实体阶段和方块实体编解码重放，整棵树按排好键序的
+    /// NBT 字节逐字节比较。
+    ///
+    /// Replays through the game layer's `/summon`, entity phase and block-entity codec,
+    /// and compares the whole tree as NBT bytes with sorted keys.
+    fn replay_falling_block_data(&mut self, scene: &FallingBlockData) -> Result<(), String> {
+        self.steps += 1;
+        let (state, nbt, removed) =
+            mc_bamboo_game::replay_falling_block_data(&scene.summon, &scene.blocks, scene.land);
+        let at = format!("falling block data {}", scene.name);
+        self.field(&at, "state", scene.state, state);
+        self.field(&at, "removed", scene.removed, removed);
+        let want = scene
+            .nbt
+            .as_deref()
+            .map(mc_bamboo_nbt::parse_snbt)
+            .transpose()
+            .map_err(|error| format!("{at}: {error:?}"))?;
+        let bytes = |tag: &Option<Tag>| {
+            tag.as_ref().map(|tag| {
+                let mut out = Vec::new();
+                canonical_tag(tag).write_named("", &mut out);
+                out
+            })
+        };
+        if bytes(&want) != bytes(&nbt) {
+            self.mismatch(format!(
+                "{at}: block entity: official {:?}, bamboo {:?}",
+                want.as_ref().map(canonical_tag),
+                nbt.as_ref().map(canonical_tag)
+            ));
         }
         Ok(())
     }

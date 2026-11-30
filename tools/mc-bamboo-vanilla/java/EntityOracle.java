@@ -174,6 +174,7 @@ public final class EntityOracle {
             cases += anvilCrack(official, out);
             cases += fallingDrops(official, out);
             cases += fallingOnMobs(official, out);
+            cases += fallingBlockData(official, out);
             cases += tntInAir(official, out);
             cases += tntOnEgg(official, out);
             cases += tntBreaksStone(official, out);
@@ -438,6 +439,92 @@ public final class EntityOracle {
         cases += fallingOnMob(official, out, "sand_on_cow", Blocks.SAND.defaultBlockState(), 68, new float[] {2.0F, 40.0F},
                 1L, null, 30);
         return cases;
+    }
+
+    /**
+     * 带 `TileEntityData` 的下落方块照 `/summon` 的路子读出来，落地后比较放下的方块和新方块
+     * 实体 `saveWithFullMetadata` 的整棵树。
+     *
+     * <p>A falling block with `TileEntityData`, loaded the way `/summon` does; after landing
+     * the placed block and the whole `saveWithFullMetadata` tree of the new block entity are
+     * compared.
+     */
+    private static int fallingBlockData(Official official, Writer out) throws Exception {
+        int cases = 0;
+        cases += blockDataCase(official, out, "chest_items",
+                "{BlockState:{id:\"minecraft:chest\",properties:{facing:\"east\"}},"
+                        + "TileEntityData:{Items:[{Slot:0b,id:\"minecraft:diamond\",count:3},"
+                        + "{Slot:13b,id:\"minecraft:stick\",count:1}],CustomName:\"Treasure\"}}");
+        cases += blockDataCase(official, out, "chest_name_only",
+                "{BlockState:\"minecraft:chest\","
+                        + "TileEntityData:{CustomName:{text:\"Box\",color:\"red\"}}}");
+        cases += blockDataCase(official, out, "barrel_loot_table",
+                "{BlockState:{id:\"minecraft:barrel\",properties:{facing:\"up\"}},"
+                        + "TileEntityData:{LootTable:\"minecraft:chests/simple_dungeon\",LootTableSeed:42L}}");
+        cases += blockDataCase(official, out, "furnace_progress",
+                "{BlockState:{id:\"minecraft:furnace\",properties:{facing:\"south\"}},"
+                        + "TileEntityData:{cooking_time_spent:5s,cooking_total_time:200s,"
+                        + "Items:[{Slot:0b,id:\"minecraft:iron_ore\",count:2}]}}");
+        cases += blockDataCase(official, out, "sign_text",
+                "{BlockState:{id:\"minecraft:oak_sign\",properties:{rotation:\"4\"}},"
+                        + "TileEntityData:{front_text:{messages:[\"Hi\",\"\",\"\",\"there\"],"
+                        + "color:\"blue\",has_glowing_text:1b},is_waxed:1b}}");
+        // 顶层覆盖：`front_text` 整个换成只有颜色的那份，不和默认文字深合并。
+        // Top-level overwrite: `front_text` is replaced by the colour-only one, not deep-merged.
+        cases += blockDataCase(official, out, "sign_partial_text",
+                "{BlockState:\"minecraft:oak_sign\",TileEntityData:{front_text:{color:\"red\"}}}");
+        // 放下的方块没有方块实体：`blockData` 不起作用。
+        // The placed block has no block entity: `blockData` does nothing.
+        cases += blockDataCase(official, out, "sand_ignores_data",
+                "{BlockState:\"minecraft:sand\",TileEntityData:{Items:[]}}");
+        return cases;
+    }
+
+    private static int blockDataCase(Official official, Writer out, String name, String snbt) throws Exception {
+        Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 1; z++) {
+                blocks.put(BlockPos.asLong(x, 64, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        FakeLevel level = FakeLevel.create(official, 1L);
+        level.nextId = FIRST_ITEM_ID;
+        level.firstId = FIRST_ITEM_ID;
+        level.blocks.putAll(blocks);
+        level.createBlockEntities = true;
+        // `SummonCommand.createEntity`：拷一份 nbt、补上 `id`，`loadEntityRecursive` 读出来后
+        // `snapTo` 到命令里的坐标，再 `tryAddFreshEntityWithPassengers`。
+        // `SummonCommand.createEntity`: copy the nbt, add `id`, load it with
+        // `loadEntityRecursive`, `snapTo` the command position, then add it.
+        net.minecraft.nbt.CompoundTag tag = net.minecraft.nbt.TagParser.parseCompoundFully(snbt);
+        tag.putString("id", "minecraft:falling_block");
+        Entity entity = EntityType.loadEntityRecursive(
+                tag,
+                level,
+                new net.minecraft.world.entity.EntitySpawnRequest(EntitySpawnReason.COMMAND, false),
+                loaded -> {
+                    loaded.snapTo(0.5, 70.0, 0.5, loaded.getYRot(), loaded.getXRot());
+                    return loaded;
+                });
+        if (entity == null || !level.tryAddFreshEntityWithPassengers(entity)) {
+            throw new IllegalStateException(name + ": the falling block did not load");
+        }
+        Scene scene = new Scene(level);
+        scene.active.addAll(level.fresh);
+        level.fresh.clear();
+        level.tracked = scene.active;
+        for (int tick = 0; tick < 40 && !entity.isRemoved(); tick++) {
+            scene.tick();
+        }
+        BlockPos land = new BlockPos(0, 65, 0);
+        BlockEntity placed = level.getBlockEntity(land);
+        String nbt = placed == null ? "null" : jsonString(placed.saveWithFullMetadata(official.registries).toString());
+        out.write("{\"type\":\"fallingBlockData\",\"name\":\"" + name + "\",\"summon\":" + jsonString(snbt));
+        out.write(",\"land\":[0,65,0],\"state\":" + Block.getId(level.getBlockState(land)));
+        out.write(",\"removed\":" + entity.isRemoved() + ",\"nbt\":" + nbt + ",\"blocks\":");
+        writeBlocks(out, blocks);
+        out.write("}\n");
+        return 1;
     }
 
     private static int fallingOnMob(
@@ -2935,6 +3022,13 @@ public final class EntityOracle {
         /** 这个场景第一个实体的 ID：Bamboo 的种子源从它起按生成先后取数。 */
         private int firstId = 1;
         private FluidChunk fluidChunk;
+        /**
+         * 方块实体题才开：`setBlock` 照 `LevelChunk.setBlockState` 给新方块建方块实体。
+         *
+         * <p>Only the block-entity cases turn this on: `setBlock` creates the block entity of
+         * the new block as `LevelChunk.setBlockState` does.
+         */
+        boolean createBlockEntities;
 
         /**
          * Bamboo 的岛实体种子源：种子源从 {@code ENTITY_RANDOM_SEED} 开始，第 k 个生成的实体
@@ -3050,6 +3144,22 @@ public final class EntityOracle {
             }
             if ((flags & 512) == 0) {
                 state.onPlace(this, pos, old, movedByPiston);
+            }
+            if (createBlockEntities) {
+                BlockEntity existing = blockEntities.get(pos.asLong());
+                if (existing != null && !existing.isValidBlockState(state)) {
+                    blockEntities.remove(pos.asLong());
+                    existing = null;
+                }
+                if (existing == null
+                        && state.hasBlockEntity()
+                        && state.getBlock() instanceof net.minecraft.world.level.block.EntityBlock entityBlock) {
+                    BlockEntity created = entityBlock.newBlockEntity(pos, state);
+                    if (created != null) {
+                        created.setLevel(this);
+                        blockEntities.put(pos.asLong(), created);
+                    }
+                }
             }
             if (getBlockState(pos) == state && (flags & 1) != 0) {
                 updateNeighborsAt(pos, old.getBlock());

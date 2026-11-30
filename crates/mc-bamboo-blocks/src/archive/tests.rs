@@ -190,6 +190,56 @@ fn block_state_codec_handles_properties() {
     );
 }
 
+/// 26.3 的 `BlockState.CODEC` 写 `{id, properties}`；旧的 `{Name, Properties}` 也读得回来。
+///
+/// The 26.3 `BlockState.CODEC` writes `{id, properties}`; the old `{Name, Properties}` still reads.
+#[test]
+fn block_state_codec_uses_the_26_3_keys() {
+    let state = BlockState(blocks::OAK_LOG).with(AXIS, mc_bamboo_core::Axis::X);
+    let tag = tag::encode_block_state(state);
+    assert_eq!(
+        tag,
+        Tag::Compound(vec![
+            ("id".to_owned(), Tag::String("minecraft:oak_log".to_owned())),
+            (
+                "properties".to_owned(),
+                Tag::Compound(vec![("axis".to_owned(), Tag::String("x".to_owned()))]),
+            ),
+        ])
+    );
+    let legacy = Tag::Compound(vec![
+        (
+            "Name".to_owned(),
+            Tag::String("minecraft:oak_log".to_owned()),
+        ),
+        (
+            "Properties".to_owned(),
+            Tag::Compound(vec![("axis".to_owned(), Tag::String("x".to_owned()))]),
+        ),
+    ]);
+    assert_eq!(tag::decode_block_state(&legacy).unwrap(), state);
+    // 缺的属性和不认识的值都取默认状态里的值（这里 `waterlogged` 默认是 false）。
+    // Missing properties and unknown values take the default state's value.
+    let partial = Tag::Compound(vec![
+        ("id".to_owned(), Tag::String("minecraft:chest".to_owned())),
+        (
+            "properties".to_owned(),
+            Tag::Compound(vec![
+                ("facing".to_owned(), Tag::String("east".to_owned())),
+                ("type".to_owned(), Tag::String("sideways".to_owned())),
+            ]),
+        ),
+    ]);
+    let chest = tag::decode_block_state(&partial).unwrap();
+    assert_eq!(
+        chest,
+        BlockState(blocks::CHEST).with(
+            crate::state::HORIZONTAL_FACING,
+            mc_bamboo_core::Direction::East
+        )
+    );
+}
+
 #[test]
 fn saved_ticks_round_trip_and_clamp_large_delays() {
     let mut ticks = ChunkTicks::empty();

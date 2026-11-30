@@ -8,6 +8,26 @@ use mc_bamboo_protocol::text::Component;
 use crate::scoreboard::Scoreboard;
 
 pub(crate) fn of(scoreboard: &Scoreboard, public: &EntityPublic) -> Option<Component> {
+    // `FallingBlockEntity.getTypeName`：`entity.minecraft.falling_block_type`，参数是方块名
+    // （`Block.getName`，即 `block.minecraft.<名字>`）。
+    // `FallingBlockEntity.getTypeName`: `entity.minecraft.falling_block_type` with the block
+    // name (`Block.getName`, i.e. `block.minecraft.<name>`) as its argument.
+    if let KindPublic::FallingBlock { state, .. } = &public.kind {
+        let block = Component::translate(
+            state.block().name.replace("minecraft:", "block.minecraft."),
+            [],
+        );
+        let name = Component::translate(
+            "entity.minecraft.falling_block_type",
+            [mc_bamboo_protocol::text::TranslateArg::from(block)],
+        );
+        return Some(styled(
+            scoreboard,
+            public.uid,
+            "minecraft:falling_block",
+            name,
+        ));
+    }
     let name = match &public.kind {
         KindPublic::Boat(boat) => boat.custom_name.as_ref(),
         KindPublic::Minecart(cart) => cart.custom_name.as_ref(),

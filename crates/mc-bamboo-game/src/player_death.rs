@@ -197,51 +197,6 @@ fn localized_death_message(
     translation(&key, args)
 }
 
-/// 下落方块的 `Entity.getDisplayName()`：`getTypeName()` 是
-/// `entity.minecraft.falling_block_type`，参数是方块名；外层照常加悬停和 insertion。
-/// 砸死玩家的死亡消息第二个参数就是它（`death.attack.anvil` 之类只显示第一个）。
-///
-/// A falling block's `Entity.getDisplayName()`: `getTypeName()` is
-/// `entity.minecraft.falling_block_type` with the block name as argument, wrapped in
-/// the usual hover and insertion. It is the second argument of the death message
-/// (`death.attack.anvil` and friends only show the first).
-fn falling_block_name(state: mc_bamboo_blocks::BlockState, uid: i32) -> Component {
-    use mc_bamboo_nbt::Tag;
-    let block = state.block().name.replace("minecraft:", "block.minecraft.");
-    let name = Tag::Compound(vec![
-        (
-            "translate".to_owned(),
-            Tag::String("entity.minecraft.falling_block_type".to_owned()),
-        ),
-        (
-            "with".to_owned(),
-            Tag::List(vec![Tag::Compound(vec![(
-                "translate".to_owned(),
-                Tag::String(block),
-            )])]),
-        ),
-    ]);
-    let uuid = mc_bamboo_blocks::archive::entity_uuid(uid).to_be_bytes();
-    let Tag::IntArray(ints) = mc_bamboo_blocks::archive::entity_uuid_tag(uid) else {
-        unreachable!("entity_uuid_tag 总是整数数组");
-    };
-    let hover = Tag::Compound(vec![
-        ("name".to_owned(), name.clone()),
-        ("action".to_owned(), Tag::String("show_entity".to_owned())),
-        (
-            "id".to_owned(),
-            Tag::String("minecraft:falling_block".to_owned()),
-        ),
-        ("uuid".to_owned(), Tag::IntArray(ints)),
-    ]);
-    let Tag::Compound(mut entries) = name else {
-        unreachable!("上面刚建的复合标签");
-    };
-    entries.insert(0, ("hover_event".to_owned(), hover));
-    entries.insert(0, ("insertion".to_owned(), Tag::String(uuid_text(&uuid))));
-    Component::trusted(Tag::Compound(entries))
-}
-
 /// 官方 `CombatTracker.getMostSignificantFall`：按摔落距离（>5）选最显著的一次，
 /// 否则按 `fallLocation` 非空且 damage 最大的那次（damage 也要 >5）。
 /// `ALWAYS_MOST_SIGNIFICANT_FALL` 是 `Float.MAX`，26.3 的建模种类里没有。
@@ -926,8 +881,13 @@ fn attacker_name(
     {
         return Some(Component::trusted(tag.clone()));
     }
-    if let mc_bamboo_blocks::entity::KindPublic::FallingBlock { state, .. } = &public.kind {
-        return Some(falling_block_name(*state, public.uid));
+    // 下落方块砸死人：第二个参数是它的 `getDisplayName()`。
+    // Killed by a falling block: the second argument is its `getDisplayName()`.
+    if matches!(
+        public.kind,
+        mc_bamboo_blocks::entity::KindPublic::FallingBlock { .. }
+    ) {
+        return crate::vehicle_display_name::of(board, public);
     }
     // 官方 `Entity.getDisplayName()` 对生物给的富文本组件：
     // insertion 是 UUID 文本，hover 里 name 又是同一段翻译组件。

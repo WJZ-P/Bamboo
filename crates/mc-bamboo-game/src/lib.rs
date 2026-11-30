@@ -100,6 +100,8 @@ mod stats;
 mod vehicle_display_name;
 #[cfg(feature = "oracle-samples")]
 pub use minecart_command::{CommandMinecartSample, replay_command_minecart};
+#[cfg(feature = "oracle-samples")]
+pub use region::block_entity_cell::replay_falling_block_data;
 pub mod exploration_map;
 mod movement;
 mod natural_spawn;
