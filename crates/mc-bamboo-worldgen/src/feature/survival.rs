@@ -105,9 +105,14 @@ pub fn supports(state: u32) -> bool {
 }
 
 /// 官方 `BlockState.canSurvive(level, pos)`。只在 [`supports`] 为真时调用。
+/// 实时世界直接问方块自己的判定（亮度、群系这些都是真的）。
 ///
 /// Official `BlockState.canSurvive(level, pos)`. Call only when [`supports`] is true.
+/// A live level asks the block's own check (real light, real biome).
 pub fn can_survive(state: u32, world: &FeatureWorld<'_>, pos: Pos) -> bool {
+    if let Some(survives) = world.live_can_survive(state, pos.0, pos.1, pos.2) {
+        return survives;
+    }
     let below = world.get_block(pos.0, pos.1 - 1, pos.2);
     match classify(state) {
         Some(Kind::Default) => true,

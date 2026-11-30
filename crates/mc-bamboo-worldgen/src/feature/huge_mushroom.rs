@@ -56,6 +56,13 @@ impl HugeMushroomFeature {
         })
     }
 
+    /// `HugeMushroomFeatureConfiguration.foliageRadius`，缺省 2。
+    ///
+    /// `HugeMushroomFeatureConfiguration.foliageRadius`, 2 by default.
+    pub fn foliage_radius(&self) -> i32 {
+        self.foliage_radius
+    }
+
     /// 官方 `AbstractHugeMushroomFeature.place`。
     ///
     /// Official `AbstractHugeMushroomFeature.place`.

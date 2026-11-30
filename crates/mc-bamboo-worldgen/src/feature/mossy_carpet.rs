@@ -36,6 +36,11 @@ const HORIZONTAL: [(Direction, &str); 4] = [
     (Direction::West, "west"),
 ];
 
+/// `placeAt(level, pos, random, 2)` 的标志：只发给客户端。
+///
+/// The flags of `placeAt(level, pos, random, 2)`: clients only.
+const PLACE_FLAGS: u32 = 2;
+
 /// `WallSide` 的三个取值，`ordinal` 和导出数据的属性值顺序一致。
 /// The three `WallSide` values; the ordinal matches the exported property order.
 const NONE: &str = "none";
@@ -237,18 +242,18 @@ impl MossyCarpet {
         // 用 world 的只读视图算，算完再写。
         // Compute the base layer, write it, then compute the topper.
         let adjusted = self.updated_state(world, self.default, pos, true);
-        world.set_block_with_heightmaps(pos.0, pos.1, pos.2, adjusted);
+        world.set_block_flags(pos.0, pos.1, pos.2, adjusted, PLACE_FLAGS);
 
         let mut side_survival = || random.next_boolean();
         let topper = self.topper_with_side_chance(world, pos, &mut side_survival);
         if topper == self.air {
             return true;
         }
-        world.set_block_with_heightmaps(pos.0, pos.1 + 1, pos.2, topper);
+        world.set_block_flags(pos.0, pos.1 + 1, pos.2, topper, PLACE_FLAGS);
         // `getUpdatedState(adjustedCarpetLayer, level, pos, true)` 再放一次下层。
         // Recompute and write the base layer once more.
         let updated = self.updated_state(world, adjusted, pos, true);
-        world.set_block_with_heightmaps(pos.0, pos.1, pos.2, updated);
+        world.set_block_flags(pos.0, pos.1, pos.2, updated, PLACE_FLAGS);
         true
     }
 }

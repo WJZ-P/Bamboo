@@ -819,7 +819,6 @@ fn case_exclusion(case: &Case, block: &Block, names: &Names) -> Result<Option<Ru
         Kind::Place | Kind::Use if clicks_comparator_with_analog_input(case) => {
             Some(Rule::AnalogInput)
         }
-        Kind::Place | Kind::Use if bone_meals_a_feature_plant(case) => Some(Rule::Worldgen),
         Kind::Tick => tick_exclusion(block),
         Kind::Random => random_tick_exclusion(block),
         Kind::Explode => None,
@@ -1088,20 +1087,6 @@ fn same_spawn_sound_name(official: i32, ours: i32, entity: &str) -> bool {
     matches!((family_and_call(a), family_and_call(b)), (Some(x), Some(y)) if x == y)
 }
 
-/// 骨粉在这些方块上能不能用、成不成功都要读树和巨型蘑菇的地物配置。只比类本身，
-/// 红树胎生苗是 `SaplingBlock` 的子类，它的骨粉不用地物，照常比较。
-const BONE_MEAL_NEEDS_FEATURES: [BlockClass; 3] = [
-    BlockClass::SaplingBlock,
-    BlockClass::AzaleaBlock,
-    BlockClass::MushroomBlock,
-];
-
-/// 拿着骨粉点上面这些方块。
-fn bone_meals_a_feature_plant(case: &Case) -> bool {
-    case.action.item_class == "BoneMealItem"
-        && BONE_MEAL_NEEDS_FEATURES.contains(&scene_state(case, case.action.target()).class())
-}
-
 /// 目标格上的方块是 `GameMasterBlock`。
 ///
 /// The block on the target cell is a `GameMasterBlock`.
@@ -1349,15 +1334,14 @@ fn sound_name(id: i32) -> Option<&'static str> {
         .map(|event| event.name)
 }
 
-/// 骨粉从发射器打到要世界生成的方块上。树、蘑菇、菌、草方块和苔藓都不比较。
+/// 骨粉从发射器打到要世界生成的方块上。菌、草方块和苔藓都不比较；树苗、杜鹃和蘑菇
+/// 当场放地物，照常比较。
 ///
-/// Bone meal from a dispenser hit a block that needs world generation. Trees, mushrooms,
-/// fungi, grass blocks and moss are not compared.
+/// Bone meal from a dispenser hit a block that needs world generation. Fungi, grass
+/// blocks and moss are not compared; saplings, azaleas and mushrooms place their
+/// features on the spot and are compared.
 fn dispenser_bonemeals_a_feature(case: &Case) -> bool {
     const FEATURES: &[BlockClass] = &[
-        BlockClass::SaplingBlock,
-        BlockClass::AzaleaBlock,
-        BlockClass::MushroomBlock,
         BlockClass::NetherFungusBlock,
         BlockClass::GrassBlock,
         BlockClass::MyceliumBlock,
@@ -1432,6 +1416,33 @@ fn crafter_tick_ran(case: &Case) -> bool {
         || case.outcome.ran.iter().any(|id| id == "minecraft:crafter")
 }
 
+/// 放世界生成地物的方块：树苗、红树胎生苗、杜鹃和蘑菇。
+///
+/// Blocks that place world-generation features: saplings, mangrove propagules, azaleas
+/// and mushrooms.
+const FEATURE_GROWERS: [BlockClass; 4] = [
+    BlockClass::SaplingBlock,
+    BlockClass::MangrovePropaguleBlock,
+    BlockClass::AzaleaBlock,
+    BlockClass::MushroomBlock,
+];
+
+/// 这题的主角会当场放地物（骨粉或随机刻），逐位比较 `level.random` 最后的种子：
+/// 树、巨型蘑菇取多少个数都在里面，少取一个都会发现。
+///
+/// The subject places a feature on the spot (bone meal or a random tick), so the final
+/// `level.random` seed is compared bit for bit: every draw of the tree or huge mushroom
+/// is in it, and one missing draw shows.
+fn grows_a_feature(case: &Case, names: &Names) -> Result<bool, String> {
+    let grower = FEATURE_GROWERS.contains(&names.block(&case.block)?.class);
+    Ok(grower
+        && match case.action.kind {
+            Kind::Use => case.action.item_class == "BoneMealItem",
+            Kind::Random | Kind::Chunk => true,
+            _ => false,
+        })
+}
+
 /// 比较一道题，`Mismatch::is_empty` 表示一致。
 fn compare(
     case: &Case,
@@ -1461,7 +1472,9 @@ fn compare(
         ticks: !same_queues(&official, &ours),
         compared_ticks: (official, ours),
         gained: answer.gained != replayed.gained,
-        random: (compares_dispenser_seed(case) || crafter_tick_ran(case))
+        random: (compares_dispenser_seed(case)
+            || crafter_tick_ran(case)
+            || grows_a_feature(case, names)?)
             && answer
                 .random_seed
                 .is_some_and(|seed| seed != replayed.random_seed),

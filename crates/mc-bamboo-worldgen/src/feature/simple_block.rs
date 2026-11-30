@@ -22,9 +22,19 @@ use super::{state::with_property, state_provider::StateProvider, survival, world
 
 type Pos = (i32, i32, i32);
 
+/// `setBlock(pos, state, 2)`：只发给客户端，不通知邻居。
+///
+/// `setBlock(pos, state, 2)`: clients only, no neighbour updates.
+const PLACE_FLAGS: u32 = 2;
+
 /// 已解析、已确认能逐块对拍的 `SimpleBlockFeature`。
 pub struct SimpleBlockFeature {
     provider: StateProvider,
+    /// `schedule_tick`：放完给这一格的方块排一个 1 刻的计划刻（苍白花园的闭眼花）。
+    ///
+    /// `schedule_tick`: schedule a one-tick block tick at the cell after placing (the pale
+    /// garden's closed eyeblossom).
+    schedule_tick: bool,
 }
 
 impl SimpleBlockFeature {
@@ -39,7 +49,12 @@ impl SimpleBlockFeature {
         config: &'a Value,
         lookup: &dyn Fn(&str) -> Option<&'a Value>,
     ) -> Option<Self> {
-        let to_place = config.as_object()?.get("to_place")?;
+        let object = config.as_object()?;
+        let to_place = object.get("to_place")?;
+        let schedule_tick = object
+            .get("schedule_tick")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let provider = StateProvider::parse_with(to_place, lookup)?;
         if !provider.supported() {
             return None;
@@ -51,7 +66,10 @@ impl SimpleBlockFeature {
         {
             return None;
         }
-        Some(Self { provider })
+        Some(Self {
+            provider,
+            schedule_tick,
+        })
     }
 
     /// 官方 `SimpleBlockFeature.place` 的单个候选位置：`getOptionalState`（typed provider
@@ -73,16 +91,23 @@ impl SimpleBlockFeature {
             return false;
         }
         if survival::is_double_plant(state) {
-            self.place_at(world, pos, state)
+            if !self.place_at(world, pos, state) {
+                return false;
+            }
         } else if let Some(carpet) = super::mossy_carpet::MossyCarpet::parse(state) {
             // `stateToPlace.getBlock() instanceof MossyCarpetBlock` →
             // `MossyCarpetBlock.placeAt(level, origin, level.getRandom(), 2)`。
             // `MossyCarpetBlock` goes through `placeAt` with `level.getRandom()`.
-            carpet.place_at(world, region_random, pos)
+            carpet.place_at(world, region_random, pos);
         } else {
-            world.set_block_with_heightmaps(pos.0, pos.1, pos.2, state);
-            true
+            world.set_block_flags(pos.0, pos.1, pos.2, state, PLACE_FLAGS);
         }
+        // `scheduleTick(origin, level.getBlockState(origin).getBlock(), 1)`。
+        if self.schedule_tick {
+            let placed = world.get_block(pos.0, pos.1, pos.2);
+            world.schedule_tick(pos.0, pos.1, pos.2, placed, 1);
+        }
+        true
     }
 
     /// `DoublePlantBlock.placeAt(level, state, lowerPos, 2)`：先照官方检查上一格能否
@@ -112,8 +137,8 @@ impl SimpleBlockFeature {
         let upper = with_property(state, "half", "upper").unwrap_or(state);
         let lower = copy_waterlogged_from(world, (x, y, z), lower);
         let upper = copy_waterlogged_from(world, (x, y + 1, z), upper);
-        world.set_block_with_heightmaps(x, y, z, lower);
-        world.set_block_with_heightmaps(x, y + 1, z, upper);
+        world.set_block_flags(x, y, z, lower, PLACE_FLAGS);
+        world.set_block_flags(x, y + 1, z, upper, PLACE_FLAGS);
         true
     }
 }

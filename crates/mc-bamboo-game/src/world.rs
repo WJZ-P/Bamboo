@@ -746,6 +746,17 @@ impl World {
         // `ServerLevel.isFlat()`, `ChunkGenerator.getSeaLevel()` and the landing
         // search all read this from the published snapshot (a save wins).
         global.world_gen = world_gen.clone();
+        // 树苗长树、骨粉催草方块这些在随机刻里当场放世界生成的地物（官方
+        // `TreeGrower.growTree` / `Feature.place`），方块层通过这个放置器调世界生成层。
+        // 地物表很小，开服时就解析好，第一棵树不用在 tick 线程上等它。
+        // Saplings growing trees and bone meal on grass place world-generation features
+        // on the spot (vanilla `TreeGrower.growTree` / `Feature.place`); block logic
+        // reaches the worldgen crate through this placer. The feature tables are small and
+        // parsed at startup so the first tree does not wait for them on a tick thread.
+        mc_bamboo_worldgen::feature::live::install();
+        if config.warm_up_worldgen {
+            mc_bamboo_worldgen::feature::live::warm_up();
+        }
         // 官方建世界时也把要塞环位置交给后台线程算；这里一并把解析好的世界生成数据和
         // 共享生成器建好，第一个用到它们的线程（尤其是岛的 tick 线程）不用再付这笔钱。
         // Vanilla also hands the stronghold rings to a background thread when the
