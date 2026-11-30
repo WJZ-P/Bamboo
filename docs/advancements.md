@@ -1,7 +1,8 @@
 # 进度系统（advancements）第一期
 
 对应官方 26.3（`protocol 777`，`DataVersion 5023`）。本文写设计和已知差异；
-配方书是第二期，本期只留接口。
+配方书是第二期，本期只留接口；服务器端配方书的状态和 `recipeBook` 存档后来随 `/recipe`
+（分支 `commands-small`）先做了，网络包仍是第二期。
 
 ## 模块边界
 
@@ -64,8 +65,9 @@
   任务书写「每 20 刻」是旧版本行为），`location` 每 20 刻触发一次。
   第一个玩家 tick 的 `recipes/decorations/crafting_table` 的无条件
   `unlock_right_away` 判据因此会完成，首包跟着带上它。
-- **奖励**：经验照官方 `giveExperiencePoints`；`recipes` 记进玩家的已知配方集合并随
-  进度档案存档（配方书网络包是第二期）；`loot` / `function` 见已知差异。
+- **奖励**：经验照官方 `giveExperiencePoints`；`recipes` 照 `ServerPlayer.awardRecipesByKey`
+  记进玩家的配方书（`crate::recipe_book`，存进玩家文件的 `recipeBook`，新配方触发
+  `recipe_unlocked`；配方书网络包是第二期）；`loot` / `function` 见已知差异。
 - **公告**：`chat.type.advancement.task/goal/challenge`，受规则
   `minecraft:show_advancement_messages` 控制，走逐玩家的跨岛广播。
 - **命令**：`/advancement grant|revoke <目标> only|from|through|until|everything
@@ -186,8 +188,8 @@
   判定题，判据 JSON 仍全部能解析。
 - **`function` 奖励**：Bamboo 没有函数系统，留到第二期。内置 26.3 定义里没有
   function 奖励。
-- **配方书**：奖励里的配方集合目前写在进度档案里；官方的 `recipeBook` 字段在
-  玩家 NBT，第二期配方书会一起对齐。
+- **配方书**：奖励的配方和 `/recipe` 共用玩家的服务器端配方书，存进玩家 NBT 的
+  `recipeBook`（官方 `ServerRecipeBook.Packed.CODEC`）；配方书的网络包还没发。
 - **统计、遥测事件**：`sends_telemetry_event` 照官方编码进包，但服务端不上报遥测。
 - **命令执行对拍的范围**：假玩家的物品栏 / 实体数据只初始化到能跑
   `/advancement` 的程度，`grant @s everything` 会走到配方奖励里更深的字段，
@@ -200,7 +202,7 @@
 
 - `ClientboundRecipeBookAddPacket` / `RemovePacket` / `SettingsPacket`、
   `ServerboundRecipeBook*` 包；
-- 把奖励配方写进玩家 NBT 的 `recipeBook`（`recipes`、`toBeDisplayed`、
-  `isFilteringCraftable`、`isGuiOpen`、`isSmeltingFilteringCraftable` 等字段）；
-- `/recipe` 命令、`place_recipe`、合成界面里已知 / 可合成 / 新配方的显示与红点；
+- ~~把奖励配方写进玩家 NBT 的 `recipeBook`~~（分支 `commands-small` 已做：`recipes`、
+  `toBeDisplayed` 和读进来的开关原样带着）；
+- ~~`/recipe` 命令~~（同上已做）、`place_recipe`、合成界面里已知 / 可合成 / 新配方的显示与红点；
 - 补齐 `recipe_crafted` 的配方输入条件和 `recipe_unlocked` 的解锁时机。
