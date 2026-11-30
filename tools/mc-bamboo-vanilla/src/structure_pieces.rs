@@ -257,6 +257,15 @@ fn rust_lines(q: &Query) -> Result<Vec<String>, String> {
         "ocean_monument" => pieces::ocean_monument::generate(q.seed, q.cx, q.cz),
         "woodland_mansion" => pieces::woodland_mansion::generate(q.seed, q.cx, q.cz, q.arg)?,
         "nether_fortress" => pieces::nether_fortress::generate(q.seed, q.cx, q.cz),
+        "end_city" => {
+            let random = pieces::make_random(q.seed, q.cx, q.cz);
+            let rotation = random.next_int(4);
+            mc_bamboo_worldgen::structure::templated::end_city::start_house_tower(
+                (q.cx * 16 + 7, q.arg, q.cz * 16 + 7),
+                rotation,
+                &random,
+            )?
+        }
         other => return Err(format!("no Rust layout for kind {other}")),
     };
     Ok(pieces.iter().map(Piece::canonical_line).collect())

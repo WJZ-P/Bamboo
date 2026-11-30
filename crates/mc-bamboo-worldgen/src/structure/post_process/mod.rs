@@ -17,6 +17,7 @@ use crate::{
     structure::piece_place::{box_is_inside, reorient_with},
 };
 
+pub mod end_city;
 pub mod igloo;
 pub mod jungle_temple;
 pub mod nether_fossil;

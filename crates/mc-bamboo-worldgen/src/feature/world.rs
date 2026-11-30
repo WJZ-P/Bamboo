@@ -75,6 +75,9 @@ pub struct FeatureWorld<'a> {
     /// 模板中待交给实时世界初始化的实体。
     /// Template entities awaiting initialization in the live level.
     pub template_entities: Vec<crate::structure::jigsaw::place::PlacedEntity>,
+    /// 生成期放进世界的非生物实体，按调用顺序。
+    /// Non-mob entities added during generation, in call order.
+    pub object_entities: Vec<super::GeneratedObjectEntity>,
     /// 维度有没有天空光（`DimensionType.hasSkyLight`）。只影响 FEATURES 阶段的亮度查询：
     /// 见 [`Self::features_raw_brightness`]。
     ///
@@ -120,6 +123,7 @@ impl<'a> FeatureWorld<'a> {
                 .collect(),
             entities: Vec::new(),
             template_entities: Vec::new(),
+            object_entities: Vec::new(),
             has_skylight: true,
             generation: super::provider::WorldGenerationContext {
                 min_y: input.min_y,
@@ -193,6 +197,7 @@ impl<'a> FeatureWorld<'a> {
             post_processing: self.post_processing,
             entities: self.entities,
             template_entities: self.template_entities,
+            object_entities: self.object_entities,
             extra_blocks: self
                 .extra_blocks
                 .into_iter()

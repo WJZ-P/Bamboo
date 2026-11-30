@@ -88,6 +88,7 @@ pub const PLACEABLE_TYPES: &[&str] = &[
     "minecraft:ruined_portal",
     "minecraft:fortress",
     "minecraft:nether_fossil",
+    "minecraft:end_city",
 ];
 
 /// 一次 `features` 调用里要放的结构（按 step 分组的输入 + 汇聚的统计）。
@@ -773,6 +774,7 @@ fn layout_kind(type_id: &str) -> Option<&'static str> {
         "minecraft:ruined_portal" => "ruined_portal",
         "minecraft:fortress" => "fortress",
         "minecraft:nether_fossil" => "nether_fossil",
+        "minecraft:end_city" => "end_city",
         _ => return None,
     })
 }
@@ -818,6 +820,10 @@ fn place_layout_piece(
         }
         "mineshaft" | "stronghold" | "monument" | "mansion" => {
             place_code_piece(&mut adapter, piece, kind, chunk_bb, random)?;
+            Ok(None)
+        }
+        "end_city" => {
+            post_process::end_city::end_city(world, piece, *chunk_bb, random)?;
             Ok(None)
         }
         "nether_fossil" => {

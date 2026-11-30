@@ -131,6 +131,7 @@ public final class StructurePiecesOracle {
                 case "ocean_monument" -> oceanMonument(seed, cx, cz);
                 case "woodland_mansion" -> woodlandMansion(seed, cx, cz, arg);
                 case "nether_fortress" -> netherFortress(seed, cx, cz);
+                case "end_city" -> endCity(seed, cx, cz, arg);
                 default -> throw new IllegalArgumentException("unknown kind " + kind);
             };
             out.append("Q ").append(kind).append(' ').append(seed).append(' ').append(cx)
@@ -273,6 +274,25 @@ public final class StructurePiecesOracle {
             throw new IllegalStateException("cannot run NetherFortressStructure.generatePieces", e);
         }
         return builder.build().pieces().stream().map(StructurePiecesOracle::dump).collect(Collectors.toList());
+    }
+
+    /**
+     * `EndCityStructure.findGenerationPoint` 的取数顺序（先 `Rotation.getRandom`）加
+     * `EndCityPieces.startHouseTower`；起点高度由地形喂入。
+     *
+     * <p>The `EndCityStructure.findGenerationPoint` draw order (`Rotation.getRandom` first)
+     * plus `EndCityPieces.startHouseTower`; the start height is fed in.
+     */
+    private static List<String> endCity(long seed, int cx, int cz, int startY) {
+        WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(0L));
+        random.setLargeFeatureSeed(seed, cx, cz);
+        Rotation rotation = Rotation.getRandom(random);
+        ChunkPos chunkPos = new ChunkPos(cx, cz);
+        BlockPos start = new BlockPos(chunkPos.getBlockX(7), startY, chunkPos.getBlockZ(7));
+        List<StructurePiece> pieces = new ArrayList<>();
+        net.minecraft.world.level.levelgen.structure.structures.EndCityPieces.startHouseTower(
+                templateManager(), start, rotation, pieces, random);
+        return pieces.stream().map(StructurePiecesOracle::dump).collect(Collectors.toList());
     }
 
     /** 把一个结构件按统一格式 dump 成一行。 */

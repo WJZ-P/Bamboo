@@ -127,6 +127,77 @@ final class FeatureLevelHandler implements InvocationHandler {
     long countedWrites;
     /** 同上，记下落进目标区块的 setBlock 位置（`BlockPos.asLong`）。 */
     final java.util.Set<Long> touchedInTarget = new HashSet<>();
+    /**
+     * 下界 / 末地对拍记下的生成期实体：`[区块 x, 区块 z, 描述...]`，按 `addFreshEntity`
+     * 调用顺序。主世界不记（那边的惰性实体没有可读的状态）。
+     *
+     * <p>Generation-time entities recorded for the nether / end oracles as
+     * `[chunk x, chunk z, description...]` in `addFreshEntity` order. The overworld does
+     * not record them (its inert entities carry no readable state).
+     */
+    final List<JsonArray> entities = new ArrayList<>();
+
+    /**
+     * 把一个生成期实体记成可比的一行：末影水晶（位置、朝向、光束目标、无敌）、潜影贝
+     * （位置）、物品展示框（挂点、朝向、物品）。
+     *
+     * <p>Record one generation-time entity as a comparable row.
+     */
+    private void recordEntity(Object entity) {
+        if (ChunkgenOracle.levelKeyPath().equals("overworld")) {
+            return;
+        }
+        JsonArray row = new JsonArray();
+        if (entity instanceof ChunkgenOracle.Oracle.InertEndCrystal crystal) {
+            row.add(Math.floorDiv((int) Math.floor(crystal.snapX), 16));
+            row.add(Math.floorDiv((int) Math.floor(crystal.snapZ), 16));
+            row.add("minecraft:end_crystal");
+            row.add(crystal.snapX);
+            row.add(crystal.snapY);
+            row.add(crystal.snapZ);
+            row.add(crystal.snapYRot);
+            row.add(crystal.beam == null ? "-" : crystal.beam.getX() + "," + crystal.beam.getY()
+                    + "," + crystal.beam.getZ());
+            row.add(crystal.invulnerable);
+        } else if (entity instanceof ChunkgenOracle.Oracle.InertShulker shulker) {
+            row.add(Math.floorDiv((int) Math.floor(shulker.posX), 16));
+            row.add(Math.floorDiv((int) Math.floor(shulker.posZ), 16));
+            row.add("minecraft:shulker");
+            row.add(shulker.posX);
+            row.add(shulker.posY);
+            row.add(shulker.posZ);
+        } else if (entity instanceof net.minecraft.world.entity.decoration.ItemFrame frame) {
+            BlockPos at = frame.getPos();
+            row.add(Math.floorDiv(frame.getBlockX(), 16));
+            row.add(Math.floorDiv(frame.getBlockZ(), 16));
+            row.add("minecraft:item_frame");
+            row.add(at.getX());
+            row.add(at.getY());
+            row.add(at.getZ());
+            row.add(frame.getDirection().getSerializedName());
+            row.add(BuiltInRegistries.ITEM.getKey(frame.getItem().getItem()).toString());
+        } else {
+            row.add(0);
+            row.add(0);
+            row.add("unknown:" + entity.getClass().getName());
+        }
+        this.entities.add(row);
+    }
+
+    /** 落在区块 `(x, z)` 里的生成期实体。 The generation-time entities in chunk `(x, z)`. */
+    JsonArray entitiesIn(int x, int z) {
+        JsonArray out = new JsonArray();
+        for (JsonArray row : this.entities) {
+            if (row.get(0).getAsInt() == x && row.get(1).getAsInt() == z) {
+                JsonArray copy = new JsonArray();
+                for (int i = 2; i < row.size(); i++) {
+                    copy.add(row.get(i));
+                }
+                out.add(copy);
+            }
+        }
+        return out;
+    }
 
 
     FeatureLevelHandler(ChunkPos center, long seed, NoiseGeneratorSettings settings,
@@ -401,8 +472,11 @@ final class FeatureLevelHandler implements InvocationHandler {
                 // `WorldGenRegion.getLevel()` 返回 ServerLevel；生成期实体要用它。
                 return this.serverLevel;
             case "addFreshEntity":
+                recordEntity(args[0]);
                 return Boolean.TRUE;
             case "addFreshEntityWithPassengers":
+                recordEntity(args[0]);
+                return null;
             case "getCurrentDifficultyAt":
                 return null;
             case "isClientSide":
@@ -1017,7 +1091,7 @@ public final class ChunkgenOracle {
         }
     }
 
-    private static final class Oracle {
+    static final class Oracle {
         private final RegistryAccess registries;
         /** 带结构模式要按官方方式加载 `.nbt` 模板（不启动服务端、不读存档）。 */
         private final CloseableResourceManager resources;
@@ -1997,6 +2071,7 @@ public final class ChunkgenOracle {
                     addBlocks(entry, chunks[index].chunk());
                     addBlockEntities(entry, chunks[index].chunk());
                     entry.add("postProcessingTerrain", terrainPost[index]);
+                    entry.add("entities", handler.entitiesIn(pos.x() + dx, pos.z() + dz));
                     results.add(entry);
                 }
             }
@@ -2293,6 +2368,7 @@ public final class ChunkgenOracle {
                     addBlocks(entry, chunks[index].chunk());
                     addBlockEntities(entry, chunks[index].chunk());
                     entry.add("postProcessingTerrain", terrainPost[index]);
+                    entry.add("entities", handler.entitiesIn(pos.x() + dx, pos.z() + dz));
                     results.add(entry);
                 }
             }
@@ -2646,11 +2722,14 @@ public final class ChunkgenOracle {
                     });
         }
 
-        private static final class InertEndCrystal
+        static final class InertEndCrystal
                 extends net.minecraft.world.entity.boss.enderdragon.EndCrystal {
-            private double snapX;
-            private double snapY;
-            private double snapZ;
+            double snapX;
+            double snapY;
+            double snapZ;
+            float snapYRot;
+            BlockPos beam;
+            boolean invulnerable;
 
             private InertEndCrystal() {
                 super(null, null);
@@ -2658,6 +2737,12 @@ public final class ChunkgenOracle {
 
             @Override
             public void setBeamTarget(BlockPos target) {
+                this.beam = target;
+            }
+
+            @Override
+            public void setPermanentlyInvulnerable(boolean invulnerable) {
+                this.invulnerable = invulnerable;
             }
 
             @Override
@@ -2665,11 +2750,34 @@ public final class ChunkgenOracle {
                 this.snapX = x;
                 this.snapY = y;
                 this.snapZ = z;
+                this.snapYRot = yRot;
             }
 
             @Override
             public BlockPos blockPosition() {
                 return BlockPos.containing(this.snapX, this.snapY, this.snapZ);
+            }
+        }
+
+        /**
+         * 末地城 `Sentry` 标记的潜影贝：不跑构造器，记下 `setPos` 的位置。
+         *
+         * <p>The end city `Sentry` shulker: no constructor, keeps the `setPos` position.
+         */
+        static final class InertShulker extends net.minecraft.world.entity.monster.Shulker {
+            double posX;
+            double posY;
+            double posZ;
+
+            private InertShulker() {
+                super(null, null);
+            }
+
+            @Override
+            public void setPos(double x, double y, double z) {
+                this.posX = x;
+                this.posY = y;
+                this.posZ = z;
             }
         }
 
@@ -2953,6 +3061,27 @@ public final class ChunkgenOracle {
                                 .newInstance(fakeLevel, generator, this.templates, null, null, null);
                 putFinal(chunkMap, net.minecraft.server.level.ChunkMap.class,
                         "worldGenContext", worldGenContext);
+                // 末地城船上的物品展示框走真实构造器：`Entity.<init>` 要
+                // `ServerLevel.getNextEntityId()` → `ChunkMap.hasEntityWithId`，给它一张空表。
+                // The end city ship's item frame runs its real constructor:
+                // `Entity.<init>` asks `ServerLevel.getNextEntityId()` →
+                // `ChunkMap.hasEntityWithId`, so give it an empty map.
+                putFinal(chunkMap, net.minecraft.server.level.ChunkMap.class, "entityMap",
+                        new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
+                // `ItemFrame.setItem` 还会放一声音效：`Level.playSound` 取
+                // `soundSeedGenerator.nextLong()`，`ServerLevel.playSeededSound` 再交给
+                // `PlayerList.broadcast`。音效不影响区块内容，给一个空玩家表让它照常返回。
+                // `ItemFrame.setItem` also plays a sound: `Level.playSound` draws
+                // `soundSeedGenerator.nextLong()` and `ServerLevel.playSeededSound` hands it to
+                // `PlayerList.broadcast`. Sounds do not touch chunk content; an empty player
+                // list lets it return normally.
+                putFinal(fakeLevel, net.minecraft.world.level.Level.class, "soundSeedGenerator",
+                        net.minecraft.util.RandomSource.create(0L));
+                Object playerList = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
+                putFinal(playerList, net.minecraft.server.players.PlayerList.class, "players",
+                        new ArrayList<>());
+                setField(net.minecraft.server.MinecraftServer.class, server, "playerList",
+                        playerList);
                 putFinal(chunkSource, net.minecraft.server.level.ServerChunkCache.class,
                         "chunkMap", chunkMap);
                 putFinal(fakeLevel, net.minecraft.server.level.ServerLevel.class,
@@ -2976,6 +3105,8 @@ public final class ChunkgenOracle {
                 // at its `blockPosition()`, so the inert instance keeps the `snapTo` position.
                 installInertMob(net.minecraft.world.entity.EntityTypes.END_CRYSTAL,
                         InertEndCrystal.class);
+                installInertMob(net.minecraft.world.entity.EntityTypes.SHULKER,
+                        InertShulker.class);
                 return (net.minecraft.server.level.ServerLevel) fakeLevel;
             } catch (Exception error) {
                 throw new IllegalStateException("cannot stub generation-time entities", error);

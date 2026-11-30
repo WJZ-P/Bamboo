@@ -599,7 +599,8 @@ mod tests {
     }
 }
 
-/// `dimension-starts --dimension nether|end --seeds A,B --radius R [--out PATH] [--per-start N]`：
+/// `dimension-starts --dimension nether|end --seeds A,B --radius R [--center X,Z] [--out PATH]
+/// [--per-start N]`：
 /// 列出下界 / 末地 `[-R, R]²` 区块里的全部结构起点，并把每个起点碰到的区块挑几个写进
 /// `--chunks-file` 能读的 `seed cx cz` 文件，给 `gen-world --structures` 定点对拍。
 ///
@@ -612,6 +613,7 @@ pub fn starts_cli(options: &[&str]) -> Result<(), String> {
     let mut radius = 16;
     let mut out: Option<String> = None;
     let mut per_start = 3_usize;
+    let mut center = (0, 0);
     let mut index = 0;
     while index < options.len() {
         let value = options.get(index + 1).copied();
@@ -628,6 +630,13 @@ pub fn starts_cli(options: &[&str]) -> Result<(), String> {
             }
             ("--radius", Some(value)) => radius = value.parse().map_err(|_| "bad --radius")?,
             ("--out", Some(value)) => out = Some(value.to_owned()),
+            ("--center", Some(value)) => {
+                let (x, z) = value.split_once(',').ok_or("--center needs X,Z")?;
+                center = (
+                    x.trim().parse().map_err(|_| "bad --center")?,
+                    z.trim().parse().map_err(|_| "bad --center")?,
+                );
+            }
             ("--per-start", Some(value)) => {
                 per_start = value.parse().map_err(|_| "bad --per-start")?;
             }
@@ -640,8 +649,39 @@ pub fn starts_cli(options: &[&str]) -> Result<(), String> {
     for &seed in &seeds {
         let generator = Generator::for_dimension(worldgen, dimension, seed)?;
         let world = StructureWorld::new(worldgen, &generator, dimension)?;
-        for cx in -radius..=radius {
-            for cz in -radius..=radius {
+        if std::env::var_os("DIMENSION_STARTS_DEBUG").is_some() {
+            let names: Vec<&str> = world
+                .state()
+                .sets
+                .sets()
+                .iter()
+                .map(|set| set.name.as_str())
+                .collect();
+            println!("seed {seed}: structure sets {names:?}");
+            for cx in center.0 - radius..=center.0 + radius {
+                for cz in center.1 - radius..=center.1 + radius {
+                    for set in world.state().sets.sets().iter() {
+                        if world
+                            .state()
+                            .sets
+                            .is_structure_chunk(&set.name, seed, cx, cz)
+                        {
+                            let x = cx * 16 + 7;
+                            let z = cz * 16 + 7;
+                            let height = generator.first_occupied_height(x, z)?;
+                            let names = generator.column_biome_names(x >> 2, z >> 2, -1, 63)?;
+                            println!(
+                                "  candidate {} ({cx},{cz}) height {height} biomes {:?}",
+                                set.name,
+                                names.first()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for cx in center.0 - radius..=center.0 + radius {
+            for cz in center.1 - radius..=center.1 + radius {
                 let starts = world.starts(cx, cz)?;
                 for (name, start) in &starts.by_structure {
                     let bb = start.bounding_box();

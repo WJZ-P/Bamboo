@@ -381,6 +381,9 @@ struct Stats {
     /// 比较过的 `PostProcessing` packed short 条数。
     /// Packed-short entries compared in `PostProcessing`.
     post_processing: u64,
+    /// 比较过的生成期实体（下界 / 末地）。
+    /// Generation-time entities compared (nether / end).
+    entities: u64,
     heightmap_columns: u64,
     heightmap_words: u64,
     mismatches: Vec<String>,
@@ -1198,6 +1201,12 @@ impl Report {
                 min_y,
                 (height / 16) as usize,
             )?;
+            compare_entities(
+                &mut self.stats,
+                (seed, x + dx, z + dz),
+                chunk.get("entities"),
+                &result,
+            )?;
         }
         Ok(())
     }
@@ -1462,6 +1471,7 @@ impl Report {
             blocks,
             block_entities,
             post_processing,
+            entities,
             heightmap_columns,
             heightmap_words,
             mismatches,
@@ -1473,6 +1483,7 @@ impl Report {
         println!(
             "gen-world: {chunks} chunks, {biome_cells} quart cells, {blocks} blocks, \
              {block_entities} block entities, {post_processing} post-processing entries, \
+             {entities} entities, \
              {heightmap_columns} heightmap columns, \
              {heightmap_words} heightmap words, \
              {coverage_rows} structure rows / {java_pieces} official pieces, \
@@ -2026,6 +2037,120 @@ fn compare_block_entities(
     for (pos, got) in &ours {
         stats.mismatches.push(format!(
             "block entity seed {seed} ({chunk_x},{chunk_z}) at {pos:?}: official missing, game {got:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// 比较一个区块的生成期实体（下界 / 末地）：官方每行是 `[类型, ...]`，游戏侧是
+/// `FeatureResult::entities`（生物）和 `object_entities`（物品展示框、末影水晶）。两边都
+/// 化成同一种文本行再按多重集合比，实体归属看方块坐标所在的区块。
+///
+/// Compare one chunk's generation-time entities (nether / end): the official rows are
+/// `[type, ...]`, the game side holds `FeatureResult::entities` (mobs) and
+/// `object_entities` (item frames, end crystals). Both become the same text rows and are
+/// compared as multisets; ownership follows the block position's chunk.
+fn compare_entities(
+    stats: &mut Stats,
+    (seed, chunk_x, chunk_z): (i64, i32, i32),
+    official: Option<&Value>,
+    result: &mc_bamboo_worldgen::feature::FeatureResult,
+) -> Result<(), String> {
+    let Some(official) = official else {
+        return Ok(());
+    };
+    let rows = official.as_array().ok_or("entities is not an array")?;
+    let number = |value: &Value| -> Result<f64, String> {
+        value
+            .as_f64()
+            .ok_or_else(|| format!("bad entity number {value}"))
+    };
+    let mut want: Vec<String> = Vec::new();
+    for row in rows {
+        let row = row.as_array().ok_or("bad entity row")?;
+        let kind = row
+            .first()
+            .and_then(Value::as_str)
+            .ok_or("entity row has no type")?;
+        let text = match kind {
+            "minecraft:end_crystal" => format!(
+                "{kind} {} {} {} {} {} {}",
+                number(&row[1])?,
+                number(&row[2])?,
+                number(&row[3])?,
+                number(&row[4])? as f32,
+                row[5].as_str().unwrap_or("?"),
+                row[6].as_bool().unwrap_or(false)
+            ),
+            "minecraft:shulker" => format!(
+                "{kind} {} {} {}",
+                number(&row[1])?,
+                number(&row[2])?,
+                number(&row[3])?
+            ),
+            "minecraft:item_frame" => format!(
+                "{kind} {} {} {} {} {}",
+                number(&row[1])?,
+                number(&row[2])?,
+                number(&row[3])?,
+                row[4].as_str().unwrap_or("?"),
+                row[5].as_str().unwrap_or("?")
+            ),
+            other => format!("{other} (not modelled)"),
+        };
+        want.push(text);
+    }
+    let mut ours: Vec<String> = Vec::new();
+    for entity in &result.entities {
+        let (x, y, z) = entity.pos;
+        if x >> 4 != chunk_x || z >> 4 != chunk_z {
+            continue;
+        }
+        let name = registries::entity_type::NAMES
+            .get(entity.entity_type as usize)
+            .copied()
+            .unwrap_or("?");
+        ours.push(format!(
+            "{name} {} {} {}",
+            f64::from(x) + 0.5,
+            f64::from(y),
+            f64::from(z) + 0.5
+        ));
+    }
+    for entity in &result.object_entities {
+        let (bx, _, bz) = entity.block_pos();
+        if bx >> 4 != chunk_x || bz >> 4 != chunk_z {
+            continue;
+        }
+        ours.push(match entity {
+            mc_bamboo_worldgen::feature::GeneratedObjectEntity::EndCrystal {
+                x,
+                y,
+                z,
+                y_rot,
+                beam_target,
+                invulnerable,
+            } => format!(
+                "minecraft:end_crystal {x} {y} {z} {y_rot} {} {invulnerable}",
+                beam_target.map_or("-".to_owned(), |(bx, by, bz)| format!("{bx},{by},{bz}"))
+            ),
+            mc_bamboo_worldgen::feature::GeneratedObjectEntity::ItemFrame { pos, facing, item } => {
+                format!(
+                    "minecraft:item_frame {} {} {} {facing} {item}",
+                    f64::from(pos.0),
+                    f64::from(pos.1),
+                    f64::from(pos.2)
+                )
+            }
+        });
+    }
+    want.sort();
+    ours.sort();
+    if want == ours {
+        stats.entities += want.len() as u64;
+    } else {
+        stats.mismatches.push(format!(
+            "entities seed {seed} ({chunk_x},{chunk_z}): official {want:?}, game {ours:?}"
         ));
     }
     Ok(())

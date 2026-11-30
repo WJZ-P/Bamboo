@@ -636,6 +636,12 @@ impl StartContext<'_> {
                 (cx * 16, 64, cz * 16),
                 StartPieces::Layout(pieces::nether_fortress::generate(seed, cx, cz)),
             ),
+            "minecraft:end_city" => {
+                match templated::end_city::generate(self.generator, seed, cx, cz, allowed)? {
+                    Some(start) => (true, start.stub, StartPieces::Layout(start.pieces)),
+                    None => (false, (0, 0, 0), StartPieces::Sparse(Vec::new())),
+                }
+            }
             "minecraft:nether_fossil" => {
                 let height = crate::feature::provider::HeightProvider::parse(
                     def.raw
