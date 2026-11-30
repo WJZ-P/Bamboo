@@ -61,6 +61,13 @@ pub(crate) enum GlobalEffect {
         bound: crate::datapack::exec::Bound,
         command: crate::datapack::exec::SharedCommand,
         action: CommandFn,
+        /// 链尾挂着 `store`、岛上没跑过这条命令时的编号：主控跑完记下真实结果，给后面
+        /// `pending` 相同的 [`GlobalEffect::Store`] 用。
+        ///
+        /// The token when the tail carries a `store` and the island did not run the
+        /// command: the master records the real result after running it, for the
+        /// following [`GlobalEffect::Store`] with the same `pending`.
+        token: Option<u64>,
     },
     /// 岛上跑的 `/execute store` 的写回：命令、是它链上第几步、链尾的结果。
     ///
@@ -182,6 +189,7 @@ pub(crate) enum FunctionWrite {
         bound: crate::datapack::exec::Bound,
         command: crate::datapack::exec::SharedCommand,
         action: CommandFn,
+        token: Option<u64>,
     },
     Store {
         bound: crate::datapack::exec::Bound,
@@ -210,10 +218,12 @@ impl FunctionWrite {
                 bound,
                 command,
                 action,
+                token,
             } => Some(Self::Deferred {
                 bound,
                 command,
                 action,
+                token,
             }),
             GlobalEffect::Store {
                 bound,
@@ -239,10 +249,12 @@ impl FunctionWrite {
                 bound,
                 command,
                 action,
+                token,
             } => GlobalEffect::Deferred {
                 bound,
                 command,
                 action,
+                token,
             },
             Self::Store {
                 bound,
@@ -273,6 +285,7 @@ impl FunctionWrite {
                 bound,
                 command,
                 action,
+                ..
             } => {
                 let parsed = command.parsed();
                 if crate::command::replays_on_snapshot(parsed) {
@@ -418,13 +431,30 @@ fn apply_on_master(global: &mut Global, region: &mut Region, effect: GlobalEffec
             bound,
             command,
             action,
+            token,
         } => {
             let parsed = command.parsed();
+            feedback::take_result();
             // 来源在函数里是静默的，错误不会显示；玩家敲的 `/execute` 链尾照常报。
             // Inside functions the source is silent and errors show nothing; the tail of
             // a typed `/execute` reports as usual.
-            if let Err(failure) = bound.enter(|| action(global, region, bound.id, parsed)) {
-                bound.enter(|| feedback::report(region, bound.id, &parsed.input, &failure));
+            let success = match bound.enter(|| action(global, region, bound.id, parsed)) {
+                Ok(()) => true,
+                Err(failure) => {
+                    bound.enter(|| feedback::report(region, bound.id, &parsed.input, &failure));
+                    false
+                }
+            };
+            // 岛上的 `store` 在等这条命令的真实结果（`execute::Outcome::pending`）。
+            // An island `store` is waiting for this command's real result
+            // (`execute::Outcome::pending`).
+            let result = feedback::take_result();
+            if let Some(token) = token {
+                crate::command::execute::record_deferred(
+                    token,
+                    success,
+                    if success { result.unwrap_or(1) } else { 0 },
+                );
             }
             // 后面排着的命令可能读岛上的快照：只动计分板 / 命令存储的换引用就够，别的整份
             // 发布。

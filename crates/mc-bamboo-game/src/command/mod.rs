@@ -402,10 +402,18 @@ fn run_queued(
         })?;
     }
     if !island_only && crate::datapack::exec::keeps_global(region, source) {
+        // 只排队、岛上没跑过的命令，返回值要等主控跑完才知道：链尾挂着 `store` 时记下编号，
+        // `store` 的写回跟着交给主控（`execute::Outcome::pending`）。
+        // A command that is only queued has no result until the master runs it: with a
+        // `store` on the tail, record a token so the write-back follows it to the master
+        // (`execute::Outcome::pending`).
+        let token = (local.is_none() && crate::datapack::exec::tail_mode().wants_result)
+            .then(feedback::mark_pending);
         queue.push(GlobalEffect::Deferred {
             bound: crate::datapack::exec::Bound::current(region, source),
             command: crate::datapack::exec::share(parsed),
             action,
+            token,
         });
     }
     Ok(())

@@ -416,6 +416,10 @@ pub(crate) fn return_run(
     let outcome = exec::with_tail_mode(mode, || {
         command::run_compiled(port, region, id, tail, action)
     });
+    // `return run` 的帧当场就要返回值；只交给主控的全局类命令在岛上仍按 1 算（已知差异）。
+    // The frame of `return run` needs its value now; a global command only handed to the
+    // master still counts as 1 on the island (a known difference).
+    feedback::take_pending();
     // `function`、`return`、`execute` 自己把结果交给帧；普通命令的结果在这里交：成功时是
     // 命令自己的返回值（没给时按 1），抛错时是 `(false, 0)`（官方 `ContextChain.runExecutable`）。
     // `function`, `return` and `execute` hand their result to the frame themselves; a
