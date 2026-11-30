@@ -116,6 +116,18 @@ pub fn decode(tag: &Tag) -> Result<u32, String> {
     Ok(state)
 }
 
+/// 这一项是不是以前 Bamboo 写的旧键名：有 `Name`、没有 `id`。[`decode`] 读得出来，
+/// 官方 26.3 读不出来，所以读到这种项的存档要重新写一遍。
+///
+/// Whether the entry uses the old Bamboo keys (`Name` without `id`). [`decode`] reads it but
+/// vanilla 26.3 cannot, so data holding such entries should be written again.
+pub fn uses_legacy_keys(tag: &Tag) -> bool {
+    matches!(
+        (field(tag, ID_TAG), field(tag, LEGACY_ID_TAG)),
+        (None, Some(Tag::String(_)))
+    )
+}
+
 /// 一个状态的全部属性取值，按官方 `StateDefinition` 的顺序。
 ///
 /// Every property value of a state, in `StateDefinition` order.
@@ -217,12 +229,16 @@ mod tests {
             ("Properties", compound(&[("axis", string("x"))])),
         ]);
         assert_eq!(decode(&legacy), Ok(log_x));
+        assert!(uses_legacy_keys(&legacy));
+        assert!(!uses_legacy_keys(&encode(log_x).unwrap()));
+        assert!(!uses_legacy_keys(&string("minecraft:oak_log")));
         let both = compound(&[
             ("Name", string("minecraft:stone")),
             ("id", string("minecraft:oak_log")),
             ("properties", compound(&[("axis", string("x"))])),
         ]);
         assert_eq!(decode(&both), Ok(log_x));
+        assert!(!uses_legacy_keys(&both));
         // 有 `id` 时只看小写的 `properties`。
         let mixed = compound(&[
             ("id", string("minecraft:oak_log")),

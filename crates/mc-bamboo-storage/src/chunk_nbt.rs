@@ -134,6 +134,13 @@ pub struct DecodedChunk {
     pub preserved: Vec<(String, Tag)>,
     /// 编码时给 `block_entity_extra` 的原始方块实体条目（按位置）。
     pub block_entity_raw: Vec<Vec<(String, Tag)>>,
+    /// 方块调色板里有以前 Bamboo 写的 `{ Name, Properties }` 项。读得出来，但官方 26.3
+    /// 读不了，调用方应当把这个区块标成待存，下次存盘换成新写法。
+    ///
+    /// A block palette holds old Bamboo `{ Name, Properties }` entries. They read fine here
+    /// but vanilla 26.3 cannot read them, so the caller should mark the chunk unsaved and
+    /// let the next save rewrite it.
+    pub legacy_block_states: bool,
 }
 
 impl DecodedChunk {
@@ -903,6 +910,7 @@ pub fn decode(root: &Tag) -> Result<DecodedChunk, ChunkNbtError> {
         ..Default::default()
     };
     let section_list = as_list(field(root, "sections"), "sections")?;
+    let mut legacy_block_states = false;
     for tag in &section_list {
         let y = match field(tag, "Y") {
             Some(Tag::Byte(value)) => i32::from(*value),
@@ -919,7 +927,10 @@ pub fn decode(root: &Tag) -> Result<DecodedChunk, ChunkNbtError> {
         if (MIN_SECTION..=MAX_SECTION).contains(&y) {
             let index = (y - MIN_SECTION) as usize;
             let (palette, data) = match field(tag, "block_states") {
-                Some(tag) => read_container(tag, false)?,
+                Some(tag) => {
+                    legacy_block_states |= has_legacy_palette_entries(tag);
+                    read_container(tag, false)?
+                }
                 None => (vec![blocks::AIR], Vec::new()),
             };
             let (biomes, biome_data) = match field(tag, "biomes") {
@@ -1093,7 +1104,18 @@ pub fn decode(root: &Tag) -> Result<DecodedChunk, ChunkNbtError> {
         heightmaps: heightmaps_raw,
         preserved,
         block_entity_raw,
+        legacy_block_states,
     })
+}
+
+/// 一个方块调色板容器里有没有以前 Bamboo 写的旧键名项。
+///
+/// Whether a block palette container holds entries with the old Bamboo keys.
+fn has_legacy_palette_entries(container: &Tag) -> bool {
+    matches!(
+        field(container, "palette"),
+        Some(Tag::List(entries)) if entries.iter().any(block_state_nbt::uses_legacy_keys)
+    )
 }
 
 fn parts_archive_meta(
@@ -1403,6 +1425,7 @@ mod tests {
         });
         assert!(compound_entries >= states.len() - 3, "{compound_entries}");
         let decoded = decode(&tag).expect("解码成功");
+        assert!(!decoded.legacy_block_states);
         for (index, &state) in states.iter().enumerate() {
             let (x, y, z) = (index % 16, -40 + index as i32 / 256, index / 16 % 16);
             assert_eq!(decoded.column.chunk().block(x, y, z), state, "{index}");
@@ -1423,6 +1446,7 @@ mod tests {
         });
         assert_eq!(legacy, compound_entries);
         let old = decode(&tag).expect("旧写法能读");
+        assert!(old.legacy_block_states, "旧写法要标出来，调用方好安排重写");
         for (index, &state) in states.iter().enumerate() {
             let (x, y, z) = (index % 16, -40 + index as i32 / 256, index / 16 % 16);
             assert_eq!(old.column.chunk().block(x, y, z), state, "{index}");

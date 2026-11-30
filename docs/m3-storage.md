@@ -241,8 +241,10 @@ S1（`ChunkStorage` trait）、S2（Linear 可选项）、S4 的两线程方案�
 26.3 的键名是小写的 `id` / `properties`（`StateHolder.ID_TAG` / `PROPERTIES_TAG`）；
 DataVersion 5006 之前是 `Name` / `Properties`，官方读老存档时由 `BlockStateFieldNamesFix`
 改名，DataVersion 已经是当前版本的数据**不再跑这个修复器**。早期 Bamboo 在 DataVersion 5023
-的区块里写的是 `{ Name, Properties }`，官方读到会解析失败；现在写新键名，读的时候两种都认，
-旧世界被 Bamboo 重新保存一遍后官方就能读。读法照官方的宽松规则：`properties` 不是复合标签
+的区块里写的是 `{ Name, Properties }`，官方读到会解析失败；现在写新键名，读的时候两种都认。
+读到旧键名的区块（`chunk_nbt::DecodedChunk::legacy_block_states`）交付进 region 时标脏，
+下一次存盘（定时保存、`save-all`、卸载或关服）换成新写法，所以旧世界被新版 Bamboo 加载过的
+区块会自愈；从没加载过的区块盘上仍是旧写法。读法照官方的宽松规则：`properties` 不是复合标签
 当作没写，某个属性缺了、值不认识或不是字符串都取默认状态的值。编解码在
 `mc_bamboo_protocol::block_state_nbt`，区块调色板和实体、方块实体里的方块状态共用。
 Bamboo 存的是状态 ID，靠 `mc-bamboo-data` 的 `blocks::BLOCKS`（`name`、`first_state`、
