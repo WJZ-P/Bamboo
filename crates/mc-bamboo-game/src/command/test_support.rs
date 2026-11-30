@@ -71,6 +71,10 @@ pub(crate) struct Scene {
     pub(crate) global: Global,
     pub(crate) region: Region,
     pub(crate) players: Vec<(PlayerId, Sink)>,
+    /// 上一条命令之后每名玩家收到的帧（包 ID, 负载）。
+    ///
+    /// The frames (packet id, body) each player received from the last command.
+    pub(crate) received: Vec<Vec<(i32, Vec<u8>)>>,
 }
 
 impl Scene {
@@ -104,10 +108,12 @@ impl Scene {
             region.links.add(id, Box::new(sink.clone()));
             players.push((id, sink));
         }
+        let received = vec![Vec::new(); players.len()];
         Self {
             global: Global::default(),
             region,
             players,
+            received,
         }
     }
 
@@ -115,10 +121,12 @@ impl Scene {
         self.players[index].0
     }
 
-    /// 以第 `index` 名玩家跑一条命令，返回（这名玩家收到的系统消息, 命令的返回值）。
+    /// 以第 `index` 名玩家跑一条命令，返回（这名玩家收到的系统消息, 命令的返回值）。每名玩家
+    /// 收到的全部帧留在 [`Scene::received`] 里。
     ///
     /// Run one command as player `index`; returns (the system messages that player
-    /// received, the command's return value).
+    /// received, the command's return value). Every player's frames stay in
+    /// [`Scene::received`].
     pub(crate) fn run_as(&mut self, index: usize, command: &str) -> (Vec<String>, Option<i32>) {
         let id = self.id(index);
         feedback::take_result();
@@ -128,6 +136,11 @@ impl Scene {
         crate::command::on_command(&mut self.global, &mut self.region, id, command, None);
         let result = feedback::take_result();
         self.region.links.flush();
+        self.received = self
+            .players
+            .iter()
+            .map(|(_, sink)| sink.take_frames())
+            .collect();
         (self.messages(index), result)
     }
 
@@ -138,20 +151,62 @@ impl Scene {
         self.run_as(0, command)
     }
 
-    /// 第 `index` 名玩家收到的系统消息（取走）。
+    /// 上一条命令之后第 `index` 名玩家收到的系统消息。
     ///
-    /// The system messages player `index` received (taken).
+    /// The system messages player `index` received from the last command.
     pub(crate) fn messages(&self, index: usize) -> Vec<String> {
-        self.players[index]
-            .1
-            .take_frames()
-            .into_iter()
-            .filter(|(id, _)| *id == SystemChat::ID)
-            .filter_map(|(_, body)| {
+        self.packets(index, SystemChat::ID)
+            .filter_map(|body| {
                 let mut nbt =
-                    mc_bamboo_nbt::Reader::new(&body, mc_bamboo_nbt::Accounter::unlimited());
+                    mc_bamboo_nbt::Reader::new(body, mc_bamboo_nbt::Accounter::unlimited());
                 let tag = nbt.tag().ok()?;
                 Some(describe(&tag))
+            })
+            .collect()
+    }
+
+    /// 上一条命令之后第 `index` 名玩家收到的某种包的负载。
+    ///
+    /// The bodies of one packet kind player `index` received from the last command.
+    pub(crate) fn packets(&self, index: usize, packet: i32) -> impl Iterator<Item = &[u8]> {
+        self.received[index]
+            .iter()
+            .filter(move |(id, _)| *id == packet)
+            .map(|(_, body)| body.as_slice())
+    }
+
+    /// 上一条命令之后第 `index` 名玩家收到的 `disguised_chat`：（消息, 聊天类型, 名字, 目标名）。
+    ///
+    /// The `disguised_chat` packets player `index` received from the last command:
+    /// (message, chat type, name, target name).
+    pub(crate) fn disguised_chats(
+        &self,
+        index: usize,
+    ) -> Vec<(String, i32, String, Option<String>)> {
+        use mc_bamboo_protocol::packet::play::DisguisedChat;
+        self.packets(index, <DisguisedChat<'_> as ClientboundPacket>::ID)
+            .filter_map(|body| {
+                let mut nbt =
+                    mc_bamboo_nbt::Reader::new(body, mc_bamboo_nbt::Accounter::unlimited());
+                let message = describe(&nbt.tag().ok()?);
+                let mut reader = Reader::new(&body[nbt.read()..]);
+                let chat_type = reader.varint().ok()? - 1;
+                let rest = reader.remaining();
+                let mut nbt =
+                    mc_bamboo_nbt::Reader::new(rest, mc_bamboo_nbt::Accounter::unlimited());
+                let name = describe(&nbt.tag().ok()?);
+                let rest = &rest[nbt.read()..];
+                let target = match rest.first() {
+                    Some(1) => {
+                        let mut nbt = mc_bamboo_nbt::Reader::new(
+                            &rest[1..],
+                            mc_bamboo_nbt::Accounter::unlimited(),
+                        );
+                        Some(describe(&nbt.tag().ok()?))
+                    }
+                    _ => None,
+                };
+                Some((message, chat_type, name, target))
             })
             .collect()
     }

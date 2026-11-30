@@ -102,6 +102,8 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("msg", CommandClass::CrossIsland),
     ("tell", CommandClass::CrossIsland),
     ("w", CommandClass::CrossIsland),
+    ("teammsg", CommandClass::CrossIsland),
+    ("tm", CommandClass::CrossIsland),
     ("me", CommandClass::CrossIsland),
     ("say", CommandClass::CrossIsland),
     ("advancement", CommandClass::CrossIsland),
@@ -209,6 +211,8 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("msg", CommandScope::Players),
     ("tell", CommandScope::Players),
     ("w", CommandScope::Players),
+    ("teammsg", CommandScope::Players),
+    ("tm", CommandScope::Players),
     ("me", CommandScope::Players),
     ("say", CommandScope::Players),
     ("advancement", CommandScope::Players),
@@ -283,10 +287,10 @@ mod tests {
         // Plus `/trigger`.
         // 再加上 `/stopwatch`、`/function`、`/return`、`/schedule`、`/datapack`、`/reload`。
         // Plus `/stopwatch`, `/function`, `/return`, `/schedule`, `/datapack` and `/reload`.
-        // 再加上 `/tag`。
-        // Plus `/tag`.
-        assert_eq!(roots.len(), 69);
-        assert_eq!(CLASSES.len(), 69);
+        // 再加上 `/tag`、`/teammsg` 和 `/tm`。
+        // Plus `/tag`, `/teammsg` and `/tm`.
+        assert_eq!(roots.len(), 71);
+        assert_eq!(CLASSES.len(), 71);
         // 每个顶层字面量都定了范围（计划 4.5），不多不少。
         // Every root literal has a scope (plan 4.5), no more and no fewer.
         let scoped: BTreeSet<&str> = SCOPES.iter().map(|(name, _)| *name).collect();

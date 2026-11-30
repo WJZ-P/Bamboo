@@ -50,6 +50,8 @@ const ROOTS: &[&str] = &[
     "datapack",
     "reload",
     "tag",
+    "teammsg",
+    "tm",
 ];
 
 /// 从官方报告里取一个根节点。

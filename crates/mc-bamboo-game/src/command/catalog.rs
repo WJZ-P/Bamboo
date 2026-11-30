@@ -160,6 +160,7 @@ pub(crate) fn build() -> Commands {
     register_datapack(&mut builder, root);
     register_reload(&mut builder, root);
     register_tag(&mut builder, root);
+    register_teammsg(&mut builder, root);
     Commands {
         graph: builder.graph,
         actions: builder.actions,
@@ -621,6 +622,18 @@ fn register_msg(builder: &mut Builder, root: usize) {
     builder.graph.redirect(tell, msg);
     let whisper = builder.literal(root, "w", permission::ALL);
     builder.graph.redirect(whisper, msg);
+}
+
+/// 官方 `TeamMsgCommand.register`：`teammsg <message>`，`tm` 重定向过去；不要求权限。
+///
+/// Official `TeamMsgCommand.register`: `teammsg <message>` with `tm` redirecting to it;
+/// no permission required.
+fn register_teammsg(builder: &mut Builder, root: usize) {
+    let teammsg = builder.literal(root, "teammsg", permission::ALL);
+    let message = builder.argument(teammsg, "message", ArgumentType::Message, 0);
+    builder.run_island(message, players::teammsg);
+    let tm = builder.literal(root, "tm", permission::ALL);
+    builder.graph.redirect(tm, teammsg);
 }
 
 /// `PlaySoundCommand.register`：`sound` 用 `ResourceLocationArgument` 加

@@ -136,15 +136,18 @@ pub(crate) fn of(region: &Region, id: PlayerId) -> Source {
     }
 }
 
-/// 官方 `CommandSourceStack.getEntityOrException`：没有实体时报
-/// `permissions.requires.player`。无参 `/kill` 和 `@s` 用它。
+/// 官方 `CommandSourceStack.getEntityOrException`：没有实体时报 `ERROR_NOT_ENTITY`
+/// （`permissions.requires.entity`；`permissions.requires.player` 是 `getPlayerOrException`
+/// 的）。无参 `/kill`、`/tp <目的地>`、`/teammsg` 用它。
 ///
-/// Official `CommandSourceStack.getEntityOrException`: `permissions.requires.player`
-/// when the source has no entity. Used by bare `/kill` and `@s`.
+/// Official `CommandSourceStack.getEntityOrException`: `ERROR_NOT_ENTITY`
+/// (`permissions.requires.entity`; `permissions.requires.player` belongs to
+/// `getPlayerOrException`) when the source has no entity. Used by bare `/kill`,
+/// `/tp <destination>` and `/teammsg`.
 pub(crate) fn entity_or_exception(source: Source) -> Result<Entity, CommandFail> {
     source
         .entity
-        .ok_or_else(|| fail("permissions.requires.player"))
+        .ok_or_else(|| fail("permissions.requires.entity"))
 }
 
 /// 世界坐标从脚底位置起算；只有局部坐标应用 `EntityAnchorArgument.Anchor`。
