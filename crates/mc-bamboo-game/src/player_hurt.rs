@@ -581,7 +581,10 @@ fn broadcast_damage_event(parts: &mut HurtParts<'_>, id: PlayerId, source: &Dama
 /// `CombatTracker.recordDamage`：造成者是非玩家生物时，`ServerPlayer.onEnterCombat`
 /// 给玩家自己发一个没有包体的 `player_combat_enter`。
 fn send_player_combat_enter(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSource) {
-    let living_source = source.attacker.is_some()
+    // `CombatTracker.shouldEnterCombat`：`getEntity() instanceof LivingEntity`，下落方块不算。
+    // `CombatTracker.shouldEnterCombat`: `getEntity() instanceof LivingEntity`; a falling
+    // block does not count.
+    let living_source = source.living_attacker().is_some()
         && (source.kind != mc_bamboo_blocks::entity::mob::DamageKind::Arrow
             || source.attacker_is_player
             || source.scale_when_non_player);
@@ -1040,6 +1043,70 @@ mod mob_hit_tests {
         assert_eq!(player.health.health, 17.0);
         assert_eq!(player.environment.remaining_fire_ticks, 37);
         assert_eq!(player.environment.ticks_frozen, 0);
+    }
+
+    /// 铁砧砸到生存玩家：在实体阶段当场结算 `falling_anvil`，头上戴着东西乘 0.75，
+    /// 不进战斗状态（造成者不是活体），也不记成 `lastHurtByMob`；创造玩家不在
+    /// `NO_CREATIVE_OR_SPECTATOR` 里，不受伤。
+    ///
+    /// An anvil lands on survival players: `falling_anvil` is applied during the entity
+    /// phase, scaled by 0.75 with something on the head, without entering combat (the cause
+    /// is not living) or becoming `lastHurtByMob`; a creative player is filtered out by
+    /// `NO_CREATIVE_OR_SPECTATOR`.
+    #[test]
+    fn a_falling_anvil_hurts_survival_players_only() {
+        let mut hurt = Vec::new();
+        for (mode, helmet) in [
+            (GameMode::Survival, false),
+            (GameMode::Survival, true),
+            (GameMode::Creative, false),
+        ] {
+            let mut region = Region::new(2, 20, false);
+            region.global.difficulty = crate::world_state::Difficulty::Normal;
+            let id = PlayerId(1);
+            region.insert_player(Player::new(
+                id,
+                Uuid::nil(),
+                "Test".to_owned(),
+                mode,
+                ClientInformation::default(),
+                Vec3::new(0.7, -60.0, 0.6),
+            ));
+            let player = region.players.get_mut(&id).unwrap();
+            if helmet {
+                *player
+                    .inventory
+                    .equipment_mut(mc_bamboo_protocol::packet::play::EquipmentSlot::Head)
+                    .unwrap() =
+                    mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::STONE, 1);
+            }
+            {
+                let (mut level, ticks) = region.block_level();
+                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                let anvil = world.spawn_falling_block(
+                    mc_bamboo_core::BlockPos::new(0, -50, 0),
+                    mc_bamboo_blocks::BlockState(mc_bamboo_data::blocks::ANVIL),
+                );
+                world.with_entity_mut(anvil, &mut |entity| entity.set_hurts_entities(2.0, 40));
+            }
+            for tick in 1..=40 {
+                region.start_clock(crate::global::GameTime(tick));
+                crate::interaction::run_entity_ticks(0, &mut region, None);
+            }
+            let player = &region.players[&id];
+            assert!(!player.in_combat, "{mode:?}");
+            assert_eq!(
+                player
+                    .combat_memory
+                    .view(player.entity_ticks)
+                    .last_hurt_by_mob,
+                None
+            );
+            hurt.push(20.0 - player.health.health);
+        }
+        assert!(hurt[0] > 0.0, "the anvil hits: {hurt:?}");
+        assert_eq!(hurt[1], hurt[0] * 0.75, "{hurt:?}");
+        assert_eq!(hurt[2], 0.0, "{hurt:?}");
     }
 
     /// 精确驱动的世界当场落地：第一下打中，同一刻的第二下落在无敌帧里返回假，

@@ -1621,7 +1621,9 @@ impl Level for RegionLevel<'_> {
             found.or_else(|| {
                 source.attacker_type.map(|kind| {
                     let mut view = mc_bamboo_loot::EntityView::new(kind);
-                    view.is_living = true;
+                    // 砸死生物的下落方块不是活体。
+                    // A falling block that killed the mob is not living.
+                    view.is_living = source.causing_living;
                     view
                 })
             })
