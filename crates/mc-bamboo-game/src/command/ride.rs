@@ -15,7 +15,7 @@ use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::{
     command::{
-        feedback::{self, CommandFail, fail},
+        feedback::{self, CommandFail, fail, fail_with},
         select::{self, Target},
         source,
     },
@@ -62,18 +62,29 @@ pub(crate) fn ride(
         if let Target::Player(_) = vehicle {
             return Err(fail("commands.ride.mount.failure.cant_ride_players"));
         }
-        let already = match target {
+        let current = match target {
             Target::Player(player) => region
                 .players
                 .get(&player)
-                .is_some_and(|p| p.riding.is_passenger()),
+                .filter(|p| p.riding.is_passenger())
+                .and_then(|p| p.riding.vehicle),
             Target::World(uid) => region
                 .entities
                 .public_at(uid)
-                .is_some_and(|public| public.vehicle.is_some()),
+                .and_then(|public| public.vehicle),
         };
-        if already {
-            return Err(fail("commands.ride.already_riding"));
+        // 官方 `ERROR_ALREADY_RIDING.create(目标名, 现在的载具名)`。
+        // Official `ERROR_ALREADY_RIDING.create(target name, current vehicle name)`.
+        if let Some(current) = current {
+            return Err(fail_with(
+                "commands.ride.already_riding",
+                [
+                    display(region, target),
+                    display(region, Target::World(current)),
+                ]
+                .into_iter()
+                .flatten(),
+            ));
         }
         let vehicle_uid = match vehicle {
             Target::World(uid) => uid,
@@ -83,7 +94,12 @@ pub(crate) fn ride(
             return Err(fail("commands.ride.mount.failure.loop"));
         }
         if !force_mount(region, target, vehicle_uid) {
-            return Err(fail("commands.ride.mount.failure.generic"));
+            return Err(fail_with(
+                "commands.ride.mount.failure.generic",
+                [display(region, target), display(region, vehicle)]
+                    .into_iter()
+                    .flatten(),
+            ));
         }
         feedback::success(
             region,
@@ -105,8 +121,13 @@ pub(crate) fn ride(
                 .public_at(uid)
                 .and_then(|public| public.vehicle),
         };
+        // 官方 `ERROR_NOT_RIDING.create(目标名)`。
+        // Official `ERROR_NOT_RIDING.create(target name)`.
         let Some(vehicle) = riding else {
-            return Err(fail("commands.ride.not_riding"));
+            return Err(fail_with(
+                "commands.ride.not_riding",
+                display(region, target),
+            ));
         };
         force_dismount(region, target, vehicle);
         let vehicle_name = region

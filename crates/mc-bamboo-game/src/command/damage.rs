@@ -81,9 +81,12 @@ pub(crate) fn damage(
     let mut success = 0;
     let mut last_name = None;
     for target in targets {
-        last_name = source::entity_name(region, target)
-            .map(|text| Component::text(text).into())
-            .or(last_name);
+        // 官方 `target.getDisplayName()`：没起名的生物是 `entity.minecraft.<类型>` 翻译键。
+        // Official `target.getDisplayName()`: an unnamed mob is the
+        // `entity.minecraft.<type>` translation key.
+        last_name =
+            crate::command::kill::display(region, target, source::entity_name(region, target))
+                .or(last_name);
         match target {
             Target::Player(player) => {
                 let mut random = Some(

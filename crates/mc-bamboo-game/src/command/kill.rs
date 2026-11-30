@@ -109,7 +109,17 @@ pub(crate) fn kill(
     Ok(())
 }
 
-fn display(region: &Region, target: Target, name: Option<String>) -> Option<TranslateArg> {
+/// 实体在命令反馈里的显示名（官方 `Entity.getDisplayName()`）：玩家是名字，起了名的生物是
+/// 自定义名，其余是 `entity.minecraft.<类型>` 翻译键；查不到实体时用 `name`。
+///
+/// An entity's display name in command feedback (official `Entity.getDisplayName()`):
+/// the player name, a mob's custom name, otherwise the `entity.minecraft.<type>`
+/// translation key; `name` when the entity cannot be found.
+pub(crate) fn display(
+    region: &Region,
+    target: Target,
+    name: Option<String>,
+) -> Option<TranslateArg> {
     let fallback = || name.map(|text| Component::text(text).into());
     match target {
         Target::Player(id) => region
