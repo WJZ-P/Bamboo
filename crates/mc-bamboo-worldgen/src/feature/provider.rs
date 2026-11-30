@@ -31,6 +31,9 @@ pub enum VerticalAnchor {
     Absolute(i32),
     AboveBottom(i32),
     BelowTop(i32),
+    /// `VerticalAnchor.RelativeToSeaLevel`：`seaLevel + offset`。
+    /// `VerticalAnchor.RelativeToSeaLevel`: `seaLevel + offset`.
+    RelativeToSeaLevel(i32),
 }
 
 impl VerticalAnchor {
@@ -57,6 +60,9 @@ impl VerticalAnchor {
         if let Some(offset) = one("below_top")? {
             return Ok(Self::BelowTop(offset));
         }
+        if let Some(offset) = one("relative_to_sea_level")? {
+            return Ok(Self::RelativeToSeaLevel(offset));
+        }
         Err("unknown vertical anchor".to_owned())
     }
 
@@ -66,6 +72,7 @@ impl VerticalAnchor {
             Self::Absolute(y) => y,
             Self::AboveBottom(offset) => context.min_gen_y() + offset,
             Self::BelowTop(offset) => context.gen_depth() - 1 + context.min_gen_y() - offset,
+            Self::RelativeToSeaLevel(offset) => context.sea_level + offset,
         }
     }
 }

@@ -41,12 +41,14 @@
   静态优化会影响 `BiomeCondition.compile`，到时要再对拍一次。
 
 主世界用官方默认的 `minecraft:overworld` 设置和 `minecraft:overworld` 群系预设。
-下界 / 末地的 `noise_settings`、`minecraft:nether` 多噪声预设和五群系末地源已经导出，
-`worldgen` 数学对拍覆盖三个维度；`chunkgen --settings nether|end --through carvers`
-也能逐方块比到 CARVERS（Java 侧末地的 `preset` 仍是 `minecraft:overworld`）。
-无 `aquifers` 的 `Aquifer.createDisabled` 路径已实现；真正按官方维度生成还需要
-`TheEndBiomeSource` 的区块级对拍、下界 / 末地专属地物与结构，见
-[`docs/worldgen-remaining.md`](worldgen-remaining.md) §4.1。
+下界 / 末地照 `WorldPresets$Bootstrap` 用 `Generator::for_dimension`（`mc_bamboo_worldgen::dimension`）
+建：下界是 `minecraft:nether` 噪声设置 + 下界多噪声预设，末地是 `minecraft:end` 噪声设置 +
+`TheEndBiomeSource`。区块高度取 `DimensionType`（两者都是 `0..256`），噪声只到 128 格，
+`doFill` 只填下半截；地物用各自 `LevelStem` 群系源排出的 `featuresPerStep`。这条纯函数路径
+跑到 FEATURES 和生成期光照，`chunkgen` / `gen-world` / `gen-light` / `light-pipeline` /
+`feature-merge` 的 `--dimension nether|end` 逐方块、逐群系、逐高度图、逐光照对拍 0 不一致；
+**还没接进运行时**，结构也没做，见 README「下界和末地的生成」一条。旧的
+`chunkgen --settings nether|end` 保留（区块和噪声一样高），新对拍请用 `--dimension`。
 
 ## 纯函数与求值路径
 

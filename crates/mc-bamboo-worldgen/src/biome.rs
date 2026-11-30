@@ -97,6 +97,83 @@ impl TheEndBiomeSource {
         let erosion = &router.samplers.erosion;
         self.biome(erosion, &mut router.context, quart)
     }
+
+    /// `collectPossibleBiomes` 的顺序：中心、高地、中地、小岛、荒地。
+    ///
+    /// `collectPossibleBiomes` order: centre, highlands, midlands, islands, barrens.
+    pub fn possible_biomes(&self) -> [&str; 5] {
+        [
+            &self.end,
+            &self.highlands,
+            &self.midlands,
+            &self.islands,
+            &self.barrens,
+        ]
+    }
+}
+
+/// 一个维度生成器的群系源：主世界和下界是多噪声预设，末地是 `TheEndBiomeSource`。
+///
+/// 只是两个借用的标签联合，`Copy`；按值传。
+///
+/// A dimension generator's biome source: a multi-noise preset for the overworld and
+/// the nether, `TheEndBiomeSource` for the end. A tagged pair of borrows, `Copy`.
+#[derive(Debug, Clone, Copy)]
+pub enum BiomeSource<'a> {
+    MultiNoise(&'a MultiNoiseBiomeSource),
+    TheEnd(&'a TheEndBiomeSource),
+}
+
+impl<'a> From<&'a MultiNoiseBiomeSource> for BiomeSource<'a> {
+    fn from(source: &'a MultiNoiseBiomeSource) -> Self {
+        Self::MultiNoise(source)
+    }
+}
+
+impl<'a> From<&'a TheEndBiomeSource> for BiomeSource<'a> {
+    fn from(source: &'a TheEndBiomeSource) -> Self {
+        Self::TheEnd(source)
+    }
+}
+
+impl<'a> BiomeSource<'a> {
+    /// 多噪声预设；末地返回 `None`。
+    ///
+    /// The multi-noise preset; `None` for the end.
+    pub fn multi_noise(self) -> Option<&'a MultiNoiseBiomeSource> {
+        match self {
+            Self::MultiNoise(source) => Some(source),
+            Self::TheEnd(_) => None,
+        }
+    }
+
+    /// 清掉多噪声 R 树的 `lastResult`；末地没有这份状态。
+    ///
+    /// Clear the multi-noise R-tree `lastResult`; the end has no such state.
+    pub fn reset(self) {
+        if let Self::MultiNoise(source) = self {
+            source.reset();
+        }
+    }
+
+    /// `BiomeSource.possibleBiomes()`：多噪声按参数表顺序去重，末地五个固定群系。
+    ///
+    /// `BiomeSource.possibleBiomes()`: the parameter list deduplicated in order for
+    /// multi-noise, the five fixed biomes for the end.
+    pub fn possible_biomes(self) -> Vec<&'a str> {
+        match self {
+            Self::MultiNoise(source) => {
+                let mut names: Vec<&'a str> = Vec::new();
+                for (_, name) in source.parameters().entries() {
+                    if !names.contains(&name.as_str()) {
+                        names.push(name.as_str());
+                    }
+                }
+                names
+            }
+            Self::TheEnd(source) => source.possible_biomes().to_vec(),
+        }
+    }
 }
 
 #[cfg(test)]

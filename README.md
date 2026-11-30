@@ -921,6 +921,48 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - 区块级的 `chunkgen` 对拍：官方在 JVM 里用 `ChunkGenerator` / `RandomState` / `ProtoChunk`
   生成同一个主世界区块到 `BIOMES` / `NOISE` / `SURFACE` / `CARVERS`，逐格比较群系和方块，
   0 不一致（命令和耗时见 `docs/worldgen.md`）。含水层、成批密度求值和官方 sampler 缓存也已移植。
+- **下界和末地的生成（纯函数，分支 `nether-end-gen`）**：`mc_bamboo_worldgen::dimension` 照
+  `WorldPresets$Bootstrap` / `DimensionTypes.bootstrap` 描述三个维度，`Generator::for_dimension`
+  建对应 `LevelStem` 的生成器：下界是 `minecraft:nether` 噪声设置 + 下界多噪声预设（下界荒地、
+  灵魂沙峡谷、绯红森林、诡异森林、玄武岩三角洲），末地是 `minecraft:end` 噪声设置（含末地岛密度
+  函数）+ `TheEndBiomeSource`（中心 64 区块内恒为末地，外圈按 `erosion` 单点分带）。区块高度取
+  `DimensionType`（两者都是 `0..256`），噪声只到 128 格，`doFill` 只填下半截；地表规则（基岩顶底、
+  岩浆海）、`nether_cave` 雕刻器照旧数据驱动。地物按各自 `LevelStem` 群系源排出的
+  `featuresPerStep`（导出成 `features_per_step_nether` / `_end`）跑，新移植的类型：
+  `random_neighbor_spread`（荧石、垂泪藤的疣块）、`netherrack_replace_blobs`、`delta_feature`、
+  `stepped_column_cluster`（玄武岩柱群）、`huge_fungus`、`projected_random_patchy_square` 和
+  玄武岩柱的 `cap_feature`、`end_spike`（`getSpikesForLevel` 的种子洗牌、铁栏杆笼、水晶的朝向取数、
+  基岩和火）、`end_island`、`chorus_plant`（`ChorusFlowerBlock.generatePlant`）、`end_gateway`
+  （含出口方块实体）、`end_platform` 和 `fixed_placement`，以及 `height_range` 方块谓词、
+  `relative_to_sea_level` 锚点、火 / 灵魂火 / 下界根菌芽的存活判定；FEATURES 阶段下界没有天空光
+  引擎，亮度为 0，蘑菇改看下面是不是 `isSolidRender`。生成期光照：26.3 的下界没有天空光，**末地有**
+  天空光（`DimensionType.hasSkyLight = true`）。主世界的结果和性能不变：生成入口按维度参数化后，`wg-perf --seeds 3 --chunks 8`（5 个群系、
+  每块 3 遍、`--skip-aux`）改前 / 改后交替两轮，整块墙钟中位数改前 17.744 / 17.065 ms、改后
+  16.730 / 16.590 ms，`biomes` 阶段 2.197 / 2.144 → 2.117 / 2.129 ms，在噪声范围内。
+  **对拍**（`--dimension nether|end`，缺省 overworld，主世界旧题不变；Java 侧照官方 `LevelStem` 建
+  生成器、`ProtoChunk` 按 `DimensionType` 高度）：`chunkgen --through carvers --seeds 6 --chunks 36 --salt 987654321`
+  下界 / 末地各 216 区块（每块 256 格高：群系 221184 格，NOISE / SURFACE / CARVERS 各 14155776 格）；
+  `chunkgen --through features --seeds 6 --chunks 24 --salt 7` 各 144 个中心（9 宫格 84934656 格，
+  五个下界群系、五个末地群系都覆盖到，诡异森林最少，15 个区块）；`gen-world --seeds 6 --chunks 24 --salt 7`
+  各 144 区块（群系、方块、六张高度图 221184 列、四张 FINAL 高度图打包位流 21312 个 long）和
+  `--through features --all-features` 各 144 个中心（方块实体、按区块高度分段的 `PostProcessing`，
+  下界 779 条）；末地另用 `--chunks-file` 定点比 44 个黑曜石柱 / 出生平台中心和 12 个返回折跃门中心
+  （11 个折跃门方块实体）；`gen-light --scenes 12` 各 1572864 格；`light-pipeline` 各 4 个场景
+  （官方 FEATURES 后的 3×3 方块 2359296 格，中心柱天空光 / 方块光各 262144 格，分别用官方方块和
+  Bamboo 自己合出的 3×3 算一遍）；`feature-merge` 各 4 个目标（逐来源写集、新标记、方块实体，再合成
+  整块 262144 格）。全部 0 不一致。
+  改坏确认在生产代码里做了 6 处（末地群系分带阈值、下界 FEATURES 亮度、黑曜石柱半径、巨型菌粗柄
+  概率、三角洲岩浆边概率、荧石邻居计数），对应对拍都报不一致。
+  **已知限制**：① **还没接进运行时**，游戏层仍只有主世界，玩家现在进不了下界和末地；多维度运行时
+  （tick、存盘、传送门）是另一条线。② 下界要塞、堡垒遗迹、下界化石、下界的废弃传送门、末地城这些
+  结构没做（起点都不生成），`gen-world --dimension` 不接受 `--structures`。③ 末影水晶只照官方取一次
+  朝向随机数，实体本身没有交给区块；末影龙战斗、返回传送门、出生平台的运行时初始化不在生成里。
+  ④ 下界 / 末地的生成期刷怪（含 `hasCeiling` 的取顶）没做。⑤ 光照对拍里，Bamboo 侧把 256 格高的
+  区块底对齐垫进主世界光引擎的 `-64..320` 帧（上面补空气）来算，这只在对拍工具里；接进运行时要把
+  光引擎按维度参数化。⑥ FEATURES 阶段的亮度按「邻居都还没点光」算（和主世界现有假设一致），官方
+  真实服务器上邻居先点亮时蘑菇存活可能不同，这是官方自身的生成顺序依赖。⑦ 游戏层的
+  `gen-world` / `light-pipeline` / `feature-merge` 主世界题调的是游戏流水线；下界 / 末地题因为没有
+  游戏流水线，Bamboo 侧直接调 `mc-bamboo-worldgen` 的同一条真实服务端路径（`dimension_gen.rs`）。
 - **接进游戏**（`docs/worldgen.md`「接进游戏」）：`server.properties` 的 `level-seed` /
   `level-type` / `generator-settings` / `generate-structures` 生效，认 `normal` / `flat` /
   `large_biomes` / `amplified`；`World::build` 对非 flat 世界用 `PipelineKind::Staged` 按
@@ -1051,7 +1093,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   不占世界线程（`tick_total` p50 0.12–1.18 ms），但默认 4 线程在 6 个飞行玩家下会积压
   区块（backlog 峰值 436、区块延迟数秒）；计算池默认当时取核数一半夹在 1..=4（2026-11-28 起是 2..=8）（不盲目调高，
   内存吃紧），部署可显式加大，换上真实地物/结构后要重量，见 `docs/worldgen.md`。
-  下界和末地、非空 `BlendingData` 也没做；`Beardifier` 的非空密度路径已移植并逐位对拍（见下面 Beardifier 一条），
+  非空 `BlendingData` 也没做（下界和末地的纯函数生成见上面一条，还没接进运行时）；`Beardifier` 的非空密度路径已移植并逐位对拍（见下面 Beardifier 一条），
   `structure_starts` / `structure_references` 由 `terrain` 和 `feature` 阶段按纯函数重算，
   `generate_terrain_stage` 把真实 Beardifier 注进 `finalDensity`（见上面「结构生成」一条）。
   按区块分格插值（官方 `interpolated` 的成批求值）

@@ -10,6 +10,11 @@
 //! `--break-carvers` 把游戏流水线的光照输入故意退回 CARVERS：树林、萤石、灯笼、
 //! 结构光源附近必须报不一致，否则这批坐标没覆盖到会改光的地物。
 //!
+//! `--dimension nether|end`：Java 侧按 `DimensionType` 的高度和天空光开关跑官方光引擎；
+//! 游戏层还没有这两个维度，Bamboo 侧用 `dimension_gen::post_features_3x3` 按同一口径
+//! 合出 3×3 FEATURES 方块，光照借主世界光引擎算：区块高度 256 的方块底对齐垫进
+//! `-64..320` 的帧里（上面补空气，光走不到那么高），下界没有天空光，天空光整列为 0。
+//!
 //! `light-pipeline`: whole-chunk generation-time light oracle. Vanilla runs the
 //! center 3x3 through FEATURES and then through its official `LevelLightEngine`
 //! (`initializeLight` + `light`), emitting the post-FEATURES block state ids and
@@ -47,7 +52,8 @@ use serde_json::Value;
 use crate::oracle::collect_log;
 
 const USAGE: &str = "usage: light-pipeline <java> [--seeds N] [--chunks N] [--salt S] \
-     [--structures] [--target SEED X Z]... [--show N] [--break-carvers]";
+     [--structures] [--dimension overworld|nether|end] [--target SEED X Z]... [--show N] \
+     [--break-carvers]";
 const DEFAULT_SHOW: usize = 8;
 /// 一柱逐格数 `y × x × z`。 Cells per column.
 const CELLS: usize = WORLD_HEIGHT as usize * 256;
@@ -61,6 +67,8 @@ struct Options {
     targets: Vec<(i64, i32, i32)>,
     show: usize,
     break_carvers: bool,
+    /// `--dimension nether|end`；主世界为 `None`。
+    dimension: Option<mc_bamboo_worldgen::dimension::Dimension>,
 }
 
 impl Options {
@@ -71,6 +79,7 @@ impl Options {
             targets: Vec::new(),
             show: DEFAULT_SHOW,
             break_carvers: false,
+            dimension: None,
         };
         let mut args = args.iter();
         while let Some(&arg) = args.next() {
@@ -98,6 +107,14 @@ impl Options {
                     options.targets.push((seed, x, z));
                 }
                 "--break-carvers" => options.break_carvers = true,
+                "--dimension" => {
+                    use mc_bamboo_worldgen::dimension::Dimension;
+                    let dimension = Dimension::parse(args.next().ok_or(USAGE)?).ok_or(USAGE)?;
+                    options
+                        .forwarded
+                        .extend(["--dimension".to_owned(), dimension.name().to_owned()]);
+                    options.dimension = (dimension != Dimension::Overworld).then_some(dimension);
+                }
                 _ => return Err(USAGE.to_owned()),
             }
         }
@@ -122,6 +139,22 @@ struct Stats {
 /// at `ChunkgenOracle.java`.
 pub fn run(mut command: Command, queries_path: &Path, args: &[&str]) -> Result<(), String> {
     let options = Options::parse(args)?;
+    if options.dimension.is_some() && (options.structures || options.break_carvers) {
+        return Err(
+            "--dimension nether|end supports neither --structures nor --break-carvers yet"
+                .to_owned(),
+        );
+    }
+    // 下界：荧石和岩浆多的区块；末地：黑曜石柱顶的火、出生平台、返回折跃门。
+    // Nether: chunks rich in glowstone and lava; end: spike-top fire, the spawn
+    // platform and a return gateway.
+    let dimension_queries: &[(i64, i32, i32)] = match options.dimension {
+        Some(mc_bamboo_worldgen::dimension::Dimension::Nether) => {
+            &[(0, 0, 0), (1, 8, -13), (42, -3, 5), (2026, 100, 100)]
+        }
+        Some(_) => &[(0, 2, 0), (42, -3, -1), (0, 6, 0), (1, 89, 4)],
+        None => &[],
+    };
     // 默认查询：树林 / 发光地衣 / 矿石区；带结构组换成光源结构。
     // 有些结构（如沙漠神殿 (42,-375,-22)）的结构件写会撞上别的结构件，
     // 官方调度与 README 记录的「固定先后、先写的赢」本来就可能不同；
@@ -142,7 +175,11 @@ pub fn run(mut command: Command, queries_path: &Path, args: &[&str]) -> Result<(
             (0, 0, 0),
         ]
     };
-    let targets = if options.targets.is_empty() {
+    let targets = if !options.targets.is_empty() {
+        options.targets.clone()
+    } else if options.dimension.is_some() {
+        dimension_queries.to_vec()
+    } else if options.targets.is_empty() {
         default_queries.to_vec()
     } else {
         options.targets.clone()
@@ -239,6 +276,24 @@ impl Report<'_> {
                 version::PROTOCOL_VERSION
             ));
         }
+        if let Some(dimension) = self.options.dimension {
+            let settings = mc_bamboo_worldgen::Worldgen::shared()?
+                .settings(dimension.noise_settings())
+                .ok_or("missing noise settings")?;
+            if get_i64("minY")? != i64::from(settings.min_y)
+                || get_i64("height")? != i64::from(settings.height)
+                || value.get("lightPipeline").and_then(Value::as_bool) != Some(true)
+            {
+                return Err("light-pipeline dimension or mode mismatch".to_owned());
+            }
+            crate::dimension_gen::check_level_height(
+                dimension,
+                value.get("levelMinY").and_then(Value::as_i64),
+                value.get("levelHeight").and_then(Value::as_i64),
+            )?;
+            self.header_ok = true;
+            return Ok(());
+        }
         if get_i64("minY")? != i64::from(MIN_Y)
             || get_i64("height")? != i64::from(WORLD_HEIGHT)
             || value.get("lightPipeline").and_then(Value::as_bool) != Some(true)
@@ -262,6 +317,9 @@ impl Report<'_> {
         let (seed, x, z) = (get("seed")?, get("x")? as i32, get("z")? as i32);
         if value.get("structures").and_then(Value::as_bool) != Some(self.options.structures) {
             return Err(format!("seed {seed} ({x},{z}): structures flag mismatch"));
+        }
+        if let Some(dimension) = self.options.dimension {
+            return self.on_dimension_scene(dimension, value, (seed, x, z));
         }
         if get("minY")? != i64::from(MIN_Y)
             || get("height")? != i64::from(WORLD_HEIGHT)
@@ -378,6 +436,7 @@ impl Report<'_> {
             z,
             layer: "",
             exact: None,
+            min_y: MIN_Y,
         };
         compare_layer(
             &mut self.stats,
@@ -446,6 +505,143 @@ impl Report<'_> {
             &official_block,
             &game_block,
         );
+        self.stats.scenes += 1;
+        Ok(())
+    }
+
+    /// `--dimension nether|end` 的一条题：官方 3×3 FEATURES 方块和中心柱光照，
+    /// Bamboo 侧按同一口径合方块，再用垫高到主世界帧的光引擎算光。
+    ///
+    /// One `--dimension nether|end` scene: the official 3×3 post-FEATURES blocks and
+    /// centre-column light against Bamboo's merged blocks and the light engine run in
+    /// the padded overworld frame.
+    fn on_dimension_scene(
+        &mut self,
+        dimension: mc_bamboo_worldgen::dimension::Dimension,
+        value: &Value,
+        (seed, x, z): (i64, i32, i32),
+    ) -> Result<(), String> {
+        let kind = dimension.dimension_type();
+        let cells = kind.height as usize * 256;
+        let get = |key: &str| value.get(key).and_then(Value::as_i64);
+        if get("minY") != Some(i64::from(kind.min_y))
+            || get("height") != Some(i64::from(kind.height))
+            || get("cells") != Some(cells as i64)
+        {
+            return Err(format!("seed {seed} ({x},{z}): dimension mismatch"));
+        }
+        let palette = int_array(value, "palette")?;
+        let chunks = value
+            .get("chunks")
+            .and_then(Value::as_array)
+            .ok_or("lightscene line missing chunks")?;
+        if chunks.len() != 9 {
+            return Err(format!(
+                "seed {seed} ({x},{z}): {} chunks vs 9",
+                chunks.len()
+            ));
+        }
+        let official_sky = byte_array(value, "sky")?;
+        let official_block = byte_array(value, "block")?;
+        if official_sky.len() != cells || official_block.len() != cells {
+            return Err(format!("seed {seed} ({x},{z}): sky/block length mismatch"));
+        }
+        let mut emitters = 0_u64;
+        let mut official: Vec<Vec<Vec<u32>>> = Vec::with_capacity(9);
+        for (grid, chunk) in chunks.iter().enumerate() {
+            let dz = grid as i32 / 3 - 1;
+            let dx = grid as i32 % 3 - 1;
+            if chunk.get("dx").and_then(Value::as_i64) != Some(i64::from(dx))
+                || chunk.get("dz").and_then(Value::as_i64) != Some(i64::from(dz))
+            {
+                return Err(format!("seed {seed} ({x},{z}) grid {grid}: dx/dz mismatch"));
+            }
+            let indices = int_array(chunk, "blocks")?;
+            if indices.len() != cells {
+                return Err(format!(
+                    "seed {seed} ({x},{z}) grid {grid}: bad block count"
+                ));
+            }
+            let mut layers = vec![vec![0_u32; 256]; kind.height as usize];
+            for (cell, &id) in indices.iter().enumerate() {
+                let state = *palette
+                    .get(id as usize)
+                    .ok_or_else(|| format!("palette index {id} out of range"))?;
+                if mc_bamboo_data::light_emission(state) > 0 {
+                    emitters += 1;
+                }
+                layers[cell / 256][cell % 256] = state;
+            }
+            official.push(layers);
+        }
+        self.scene_keys.insert((seed, x, z), emitters);
+
+        // 0. Bamboo 按同一口径合出的 3×3 FEATURES 方块逐格对官方。
+        // 0. Bamboo's merged 3x3 post-FEATURES blocks against the official ones.
+        let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
+        let generator =
+            mc_bamboo_worldgen::chunk::Generator::for_dimension(worldgen, dimension, seed)?;
+        let ours = crate::dimension_gen::post_features_3x3(&generator, x, z)
+            .map_err(|error| format!("seed {seed} ({x},{z}): post-features: {error}"))?;
+        for (grid, (want, have)) in official.iter().zip(&ours).enumerate() {
+            let dz = grid as i32 / 3 - 1;
+            let dx = grid as i32 % 3 - 1;
+            for (y, (want, have)) in want.iter().zip(have).enumerate() {
+                for (cell, (&want, &have)) in want.iter().zip(have).enumerate() {
+                    self.stats.block_cells += 1;
+                    if want == have || self.stats.mismatches.len() >= 20_000 {
+                        continue;
+                    }
+                    self.stats.mismatches.push(format!(
+                        "seed {seed} ({x},{z}) {} blocks ({dx},{dz}) at ({},{},{}): official {want}, bamboo {have}",
+                        dimension.name(),
+                        cell / 16,
+                        y as i32 + kind.min_y,
+                        cell % 16
+                    ));
+                }
+            }
+        }
+
+        // 1. 官方方块 → 光引擎；2. Bamboo 自己的方块 → 光引擎。
+        // 1. Official blocks → engine; 2. Bamboo's own blocks → engine.
+        let base = Compare {
+            pipeline: false,
+            seed,
+            x,
+            z,
+            layer: "",
+            exact: None,
+            min_y: kind.min_y,
+        };
+        for (pipeline, blocks) in [(false, &official), (true, &ours)] {
+            let (sky, block) = crate::dimension_gen::dimension_light(dimension, x, z, blocks)?;
+            let (sky_name, block_name) = if pipeline {
+                ("pipeline sky", "pipeline block")
+            } else {
+                ("engine sky", "engine block")
+            };
+            compare_layer(
+                &mut self.stats,
+                Compare {
+                    pipeline,
+                    layer: sky_name,
+                    ..base
+                },
+                &official_sky,
+                &sky,
+            );
+            compare_layer(
+                &mut self.stats,
+                Compare {
+                    pipeline,
+                    layer: block_name,
+                    ..base
+                },
+                &official_block,
+                &block,
+            );
+        }
         self.stats.scenes += 1;
         Ok(())
     }
@@ -571,6 +767,8 @@ struct Compare<'a> {
     z: i32,
     layer: &'a str,
     exact: Option<&'a [u8]>,
+    /// 区块最低格，报错文案里的 y 用它。 The chunk's lowest block, for messages.
+    min_y: i32,
 }
 
 /// 逐格比较一层光。 Compare one light layer cell by cell.
@@ -587,7 +785,7 @@ fn compare_layer(stats: &mut Stats, at: Compare<'_>, official: &[u8], bamboo: &[
         if at.pipeline {
             stats.pipeline_light_diffs += 1;
         }
-        let y = cell as i32 / 256 + MIN_Y;
+        let y = cell as i32 / 256 + at.min_y;
         let lx = (cell % 256) / 16;
         let lz = cell % 16;
         let detail = || {
@@ -687,6 +885,7 @@ mod tests {
                 z: 0,
                 layer: "sky",
                 exact: None,
+                min_y: MIN_Y,
             },
             &official,
             &official,
@@ -705,6 +904,7 @@ mod tests {
                 z: 0,
                 layer: "sky",
                 exact: None,
+                min_y: MIN_Y,
             },
             &official,
             &broken,

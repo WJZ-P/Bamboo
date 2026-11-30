@@ -382,7 +382,13 @@ vs 游戏 LIGHT」的整块 oracle，重跑 `gen-light` 和 `structure-e2e`。
 
 ## 4. 下界和末地
 
-### 4.1 生成本身 — **部分（数学层做完，真维度生成没做）**
+### 4.1 生成本身 — **部分（纯函数到 FEATURES 和光照做完并对拍，结构和运行时没做）**
+
+> 2026-11-30 更新（分支 `nether-end-gen`）：`Generator::for_dimension` 照 `LevelStem` 建下界 / 末地
+> 生成器（`TheEndBiomeSource`、`DimensionType` 的 `0..256` 区块高度），下界 / 末地全部地物类型已移植，
+> `chunkgen` / `gen-world` / `gen-light` / `light-pipeline` / `feature-merge` 的 `--dimension nether|end`
+> 0 不一致，题量见 README「下界和末地的生成」。下面这段是改之前的记录；结构（要塞、堡垒遗迹、
+> 下界化石、下界废弃传送门、末地城）和接进运行时仍没做。
 
 **已经在代码里、有对拍的**：
 - `crates/mc-bamboo-data/src/generated/worldgen.json` 导出 7 套 `noise_settings`

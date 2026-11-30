@@ -100,6 +100,12 @@ pub enum Modifier {
     /// `RandomlySelectedPlacement`: pick one with `Util.getRandom(placements, random)` and
     /// recurse into its `modify` (consumes one `nextInt(len)`).
     RandomlySelected(Vec<Modifier>),
+    /// `FixedPlacement`：固定的方块坐标，只放行和 origin 同一区块的那些（不取随机数）。
+    /// 末地的 `end_platform` 用它。
+    ///
+    /// `FixedPlacement`: fixed block positions, forwarding only those in the origin's
+    /// chunk (no random). The end's `end_platform` uses it.
+    Fixed(Vec<Pos>),
     /// 已解析但尚未移植的修饰器；命中时置 `unsupported`，让对拍跳过这个区块。
     ///
     /// A parsed modifier that is still unported; hitting one marks the chunk unsupported.
@@ -280,6 +286,30 @@ impl Modifier {
                     return Err("randomly_selected needs at least one placement".to_owned());
                 }
                 Self::RandomlySelected(placements)
+            }
+            // 缺 `positions` 的配置不是合法的 `FixedPlacement`，按未移植处理。
+            // A config without `positions` is not a valid `FixedPlacement`; unsupported.
+            "minecraft:fixed_placement" => {
+                match object.get("positions").and_then(Value::as_array) {
+                    Some(items) => {
+                        let mut positions = Vec::with_capacity(items.len());
+                        for item in items {
+                            let coords = item
+                                .as_array()
+                                .filter(|coords| coords.len() == 3)
+                                .ok_or("fixed_placement position must be [x, y, z]")?;
+                            let at = |index: usize| -> Result<i32, String> {
+                                coords[index]
+                                    .as_i64()
+                                    .map(|value| value as i32)
+                                    .ok_or_else(|| "fixed_placement coordinate".to_owned())
+                            };
+                            positions.push((at(0)?, at(1)?, at(2)?));
+                        }
+                        Self::Fixed(positions)
+                    }
+                    None => Self::Unsupported(kind.to_owned()),
+                }
             }
             _ => Self::Unsupported(kind.to_owned()),
         })
@@ -544,6 +574,13 @@ fn modify(
         Modifier::RandomlySelected(placements) => {
             let index = random.next_int(placements.len() as i32) as usize;
             modify(&placements[index], ctx, random, pos, out);
+        }
+        Modifier::Fixed(positions) => {
+            for &fixed in positions {
+                if fixed.0 >> 4 == x >> 4 && fixed.2 >> 4 == z >> 4 {
+                    out.push(fixed);
+                }
+            }
         }
         Modifier::Unsupported(_) => {}
     }

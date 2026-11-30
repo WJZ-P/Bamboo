@@ -165,6 +165,8 @@ mod command_oracle;
 #[cfg(feature = "oracle")]
 mod components;
 #[cfg(feature = "oracle")]
+mod dimension_gen;
+#[cfg(feature = "oracle")]
 mod entity_oracle;
 #[cfg(feature = "oracle")]
 mod execute_oracle;

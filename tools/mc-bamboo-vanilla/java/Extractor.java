@@ -2045,6 +2045,10 @@ public final class Extractor {
                         BlockStateProvider.DIRECT_CODEC));
         worldgen.add("biome_features", biomeFeatures(registries));
         worldgen.add("features_per_step", featuresPerStep(registries));
+        // 下界和末地各自的群系源排出来的全局顺序（`WorldPresets$Bootstrap` 的两个 LevelStem）。
+        // The global order sorted over the nether and end stems' own biome sources.
+        worldgen.add("features_per_step_nether", dimensionFeaturesPerStep(registries, false));
+        worldgen.add("features_per_step_end", dimensionFeaturesPerStep(registries, true));
         worldgen.add("multi_noise_presets", multiNoisePresets(registries));
         worldgen.add("end_biomes", endBiomes());
         worldgen.add("structure_set",
@@ -2102,6 +2106,45 @@ public final class Extractor {
             throw new IllegalStateException("unexpected overworld possibleBiomes count: "
                     + possibleBiomes + ", expected " + EXPECTED_OVERWORLD_POSSIBLE_BIOMES);
         }
+        return stepFeatures(generator, placed, true);
+    }
+
+    /**
+     * 下界 / 末地 `LevelStem` 生成器的 `featuresPerStep`：照 `WorldPresets$Bootstrap`，
+     * 下界是 `MultiNoiseBiomeSource.createFromPreset(NETHER)`，末地是
+     * `TheEndBiomeSource.create(biomes)`。FeatureSorter 只看群系源的 possibleBiomes。
+     *
+     * <p>`featuresPerStep` of the nether / end `LevelStem` generator, built as
+     * `WorldPresets$Bootstrap` does; FeatureSorter only looks at the biome source's
+     * possibleBiomes.
+     */
+    private static JsonArray dimensionFeaturesPerStep(RegistryAccess registries, boolean end) {
+        Registry<NoiseGeneratorSettings> settings = registries.lookupOrThrow(Registries.NOISE_SETTINGS);
+        Registry<PlacedFeature> placed = registries.lookupOrThrow(Registries.PLACED_FEATURE);
+        net.minecraft.world.level.biome.BiomeSource source = end
+                ? net.minecraft.world.level.biome.TheEndBiomeSource.create(
+                        registries.lookupOrThrow(Registries.BIOME))
+                : MultiNoiseBiomeSource.createFromPreset(
+                        registries.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+                                .getOrThrow(MultiNoiseBiomeSourceParameterLists.NETHER));
+        ChunkGenerator generator = new NoiseBasedChunkGenerator(source,
+                settings.wrapAsHolder(settings.getValue(
+                        Identifier.withDefaultNamespace(end ? "end" : "nether"))));
+        int possibleBiomes = generator.getBiomeSource().possibleBiomes().size();
+        if (possibleBiomes != 5) {
+            throw new IllegalStateException("unexpected " + (end ? "end" : "nether")
+                    + " possibleBiomes count: " + possibleBiomes + ", expected 5");
+        }
+        // 下界群系最多只有 10 步，`FeatureSorter` 排出来的列表也只有 10 项；
+        // `applyBiomeDecoration` 对越界的 step 只放结构、不跑地物。
+        // Nether biomes have at most 10 steps, so the sorted list has 10 entries;
+        // `applyBiomeDecoration` only places structures for steps past its end.
+        return stepFeatures(generator, placed, false);
+    }
+
+    /** 从生成器的 `featuresPerStep` supplier 读出每步的 placed feature 名字。 */
+    private static JsonArray stepFeatures(ChunkGenerator generator, Registry<PlacedFeature> placed,
+            boolean allSteps) {
         Object rawSupplier;
         try {
             rawSupplier = readField(ChunkGenerator.class, "featuresPerStep", generator);
@@ -2112,7 +2155,8 @@ public final class Extractor {
         java.util.function.Supplier<List<FeatureSorter.StepFeatureData>> supplier =
                 (java.util.function.Supplier<List<FeatureSorter.StepFeatureData>>) rawSupplier;
         List<FeatureSorter.StepFeatureData> steps = supplier.get();
-        if (steps.size() != GenerationStep.Decoration.values().length) {
+        int stepCount = GenerationStep.Decoration.values().length;
+        if (allSteps ? steps.size() != stepCount : steps.size() > stepCount) {
             throw new IllegalStateException("unexpected featuresPerStep size " + steps.size());
         }
         JsonArray result = new JsonArray();

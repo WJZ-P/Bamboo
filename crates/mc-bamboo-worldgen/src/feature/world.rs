@@ -103,6 +103,20 @@ pub struct FeatureWorld<'a> {
     /// The live level in live mode; the chunk tables above are empty and every read and
     /// write goes through it.
     live: Option<Box<dyn LiveLevel + 'a>>,
+    /// 维度有没有天空光（`DimensionType.hasSkyLight`）。只影响 FEATURES 阶段的亮度查询：
+    /// 见 [`Self::features_raw_brightness`]。
+    ///
+    /// Whether the dimension has sky light (`DimensionType.hasSkyLight`); only the
+    /// FEATURES-stage brightness query depends on it, see
+    /// [`Self::features_raw_brightness`].
+    has_skylight: bool,
+    /// `WorldGenerationContext.of(level)`：生成器的高度范围（下界、末地只到 128 格），
+    /// 不是区块高度。`HeightRangePredicate` 一类按它解析 `VerticalAnchor`。
+    ///
+    /// `WorldGenerationContext.of(level)`: the generator's height range (128 blocks in
+    /// the nether and end), not the chunk height. `HeightRangePredicate` and friends
+    /// resolve `VerticalAnchor`s against it.
+    generation: super::provider::WorldGenerationContext,
 }
 
 /// 实时模式不用的 3×3 群系格。
@@ -140,7 +154,44 @@ impl<'a> FeatureWorld<'a> {
             entities: Vec::new(),
             template_entities: Vec::new(),
             live: None,
+            has_skylight: true,
+            generation: super::provider::WorldGenerationContext {
+                min_y: input.min_y,
+                height: input.height,
+                sea_level,
+            },
         })
+    }
+
+    /// 设置 `WorldGenerationContext`；缺省等于区块高度和海平面（主世界两者相同）。
+    ///
+    /// Set the `WorldGenerationContext`; defaults to the chunk height and sea level
+    /// (identical in the overworld).
+    pub fn set_generation(&mut self, generation: super::provider::WorldGenerationContext) {
+        self.generation = generation;
+    }
+
+    /// `WorldGenerationContext.of(level)`。
+    pub fn generation(&self) -> super::provider::WorldGenerationContext {
+        self.generation
+    }
+
+    /// 设置维度有没有天空光；缺省有（主世界、末地）。
+    ///
+    /// Set whether the dimension has sky light; defaults to yes (overworld, end).
+    pub fn set_has_skylight(&mut self, has_skylight: bool) {
+        self.has_skylight = has_skylight;
+    }
+
+    /// FEATURES 阶段的 `getRawBrightness(pos, 0)`：区块还没跑光照，方块光恒为 0；
+    /// 有天空光的维度天空光引擎在这一列没有数据时返回 15，没有天空光的维度（下界）
+    /// `LevelLightEngine` 的天空光引擎是 null，返回 0。
+    ///
+    /// `getRawBrightness(pos, 0)` during FEATURES: no light has run yet, so block light is
+    /// 0; with sky light the sky engine returns 15 for a column without data, and in a
+    /// dimension without sky light (the nether) the sky engine is null, giving 0.
+    pub fn features_raw_brightness(&self) -> i32 {
+        if self.has_skylight { 15 } else { 0 }
     }
 
     /// 实时模式：读写都转给 `level`，`min_y` / `height` / `sea_level` / `seed` 是那个世界的。
@@ -176,6 +227,12 @@ impl<'a> FeatureWorld<'a> {
             entities: Vec::new(),
             template_entities: Vec::new(),
             live: Some(level),
+            has_skylight: true,
+            generation: super::provider::WorldGenerationContext {
+                min_y,
+                height,
+                sea_level,
+            },
         }
     }
 

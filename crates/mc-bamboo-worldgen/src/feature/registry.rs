@@ -60,6 +60,13 @@ pub struct Registry {
     /// The main loop asks for every biome/feature pair; a linear scan of
     /// `steps[step]` there was quadratic.
     step_indices: Vec<HashMap<u32, u32>>,
+    /// 下界、末地 `LevelStem` 生成器各自的 `featuresPerStep`（按它们自己的群系源排），
+    /// 补齐到 11 步，带反查表。下标 0 是下界、1 是末地。
+    ///
+    /// The nether and end `LevelStem` generators' own `featuresPerStep` (sorted over
+    /// their biome sources), padded to 11 steps, with reverse tables. Index 0 is the
+    /// nether, 1 the end.
+    dimension_steps: [StepTables; 2],
     /// `block_state_provider` 注册表（`Holder<BlockStateProvider>` 的字符串引用）。
     ///
     /// The `block_state_provider` registry behind `Holder<BlockStateProvider>` strings.
@@ -68,6 +75,10 @@ pub struct Registry {
 
 /// `placed` 里的下标。
 pub type PlacedFeatureId = u32;
+
+/// 一份 `featuresPerStep`（每步的全局顺序）和它的每步反查表。
+/// One `featuresPerStep` (per-step global order) with its per-step reverse tables.
+type StepTables = (Vec<Vec<u32>>, Vec<HashMap<u32, u32>>);
 
 impl Registry {
     /// 从 `worldgen.json` 的顶层对象解析。
@@ -169,36 +180,27 @@ impl Registry {
             biome_features.push(parsed_steps);
         }
 
-        let mut steps = Vec::with_capacity(steps_value.len());
-        for (index, step) in steps_value.iter().enumerate() {
-            let entries = step
-                .as_array()
-                .ok_or_else(|| format!("features_per_step[{index}] is not an array"))?;
-            let mut ids = Vec::with_capacity(entries.len());
-            for entry in entries {
-                let name = entry
-                    .as_str()
-                    .ok_or_else(|| format!("features_per_step[{index}] has a non-string entry"))?;
-                let id = *placed_ids
-                    .get(name)
-                    .ok_or_else(|| format!("features_per_step references unknown {name}"))?;
-                ids.push(id as u32);
+        let steps = parse_steps(steps_value, &placed_ids, "features_per_step")?;
+        let step_indices = reverse_tables(&steps);
+        // 下界 / 末地的全局顺序：官方列表可以短于 11 步（下界最多 10 步），
+        // `applyBiomeDecoration` 对越界的 step 不跑地物，补空列表等价。
+        // The nether / end order may be shorter than 11 steps (the nether has at most
+        // 10); `applyBiomeDecoration` runs no features past its end, so padding with
+        // empty steps is equivalent.
+        let dimension_steps = ["features_per_step_nether", "features_per_step_end"].map(|key| {
+            let mut steps = match root.get(key).and_then(Value::as_array) {
+                Some(value) => parse_steps(value, &placed_ids, key)?,
+                None => return Err(format!("missing {key}")),
+            };
+            if steps.len() > crate::feature::DECORATION_STEPS {
+                return Err(format!("{key} has {} steps", steps.len()));
             }
-            steps.push(ids);
-        }
-        // 同一个 placed id 在一步里只出现一次；若数据里重复，保留第一次，
-        // 和原来的 `position()` 语义一致。
-        // A placed id appears once per step; keep the first, matching `position()`.
-        let step_indices: Vec<HashMap<u32, u32>> = steps
-            .iter()
-            .map(|globals| {
-                let mut map = HashMap::with_capacity(globals.len());
-                for (index, &id) in globals.iter().enumerate() {
-                    map.entry(id).or_insert(index as u32);
-                }
-                map
-            })
-            .collect();
+            steps.resize_with(crate::feature::DECORATION_STEPS, Vec::new);
+            let indices = reverse_tables(&steps);
+            Ok((steps, indices))
+        });
+        let [nether_steps, end_steps] = dimension_steps;
+        let dimension_steps = [nether_steps?, end_steps?];
 
         Ok(Self {
             features,
@@ -209,6 +211,7 @@ impl Registry {
             biome_ids,
             steps,
             step_indices,
+            dimension_steps,
             // 缺这个键时保持空表：旧版 `worldgen.json` 仍能加载，字符串 provider 会被
             // 当成不支持，行为和以前一致。
             // Keep an empty table when the key is missing: an older `worldgen.json` still
@@ -270,6 +273,36 @@ impl Registry {
         self.step_indices.get(step)?.get(&placed).copied()
     }
 
+    /// 某个维度生成器的每步全局顺序：主世界就是 [`Self::steps`]，下界和末地按各自的
+    /// 群系源排。
+    ///
+    /// The per-step global order of one dimension's generator: [`Self::steps`] for the
+    /// overworld, the nether and end sorted over their own biome sources.
+    pub fn steps_for(&self, dimension: crate::dimension::Dimension) -> &[Vec<u32>] {
+        match dimension {
+            crate::dimension::Dimension::Overworld => &self.steps,
+            crate::dimension::Dimension::Nether => &self.dimension_steps[0].0,
+            crate::dimension::Dimension::End => &self.dimension_steps[1].0,
+        }
+    }
+
+    /// [`Self::step_index`] 的按维度版本。
+    ///
+    /// The per-dimension [`Self::step_index`].
+    pub fn step_index_for(
+        &self,
+        dimension: crate::dimension::Dimension,
+        step: usize,
+        placed: u32,
+    ) -> Option<u32> {
+        let tables = match dimension {
+            crate::dimension::Dimension::Overworld => &self.step_indices,
+            crate::dimension::Dimension::Nether => &self.dimension_steps[0].1,
+            crate::dimension::Dimension::End => &self.dimension_steps[1].1,
+        };
+        tables.get(step)?.get(&placed).copied()
+    }
+
     /// 某个群系某个 step 的 placed feature 名字列表。
     pub fn biome_features(&self, biome_id: u32, step: usize) -> &[String] {
         static EMPTY: Vec<String> = Vec::new();
@@ -294,6 +327,53 @@ impl Registry {
             .get(biome_id as usize)
             .is_some_and(|steps| steps.iter().any(|step| step.iter().any(|n| n == name)))
     }
+}
+
+/// 解析一份 `features_per_step`：每步一列 placed feature 名字，换成 `placed` 下标。
+///
+/// Parse one `features_per_step`: per step, a list of placed feature names turned into
+/// `placed` indices.
+fn parse_steps(
+    value: &[Value],
+    placed_ids: &HashMap<String, usize>,
+    key: &str,
+) -> Result<Vec<Vec<u32>>, String> {
+    let mut steps = Vec::with_capacity(value.len());
+    for (index, step) in value.iter().enumerate() {
+        let entries = step
+            .as_array()
+            .ok_or_else(|| format!("{key}[{index}] is not an array"))?;
+        let mut ids = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let name = entry
+                .as_str()
+                .ok_or_else(|| format!("{key}[{index}] has a non-string entry"))?;
+            let id = *placed_ids
+                .get(name)
+                .ok_or_else(|| format!("{key} references unknown {name}"))?;
+            ids.push(id as u32);
+        }
+        steps.push(ids);
+    }
+    Ok(steps)
+}
+
+/// 每步「placed id → 全局 index」的反查表。同一个 placed id 在一步里只出现一次；
+/// 若数据里重复，保留第一次，和原来的 `position()` 语义一致。
+///
+/// Per-step reverse tables (placed id -> global index). A placed id appears once per
+/// step; keep the first, matching `position()`.
+fn reverse_tables(steps: &[Vec<u32>]) -> Vec<HashMap<u32, u32>> {
+    steps
+        .iter()
+        .map(|globals| {
+            let mut map = HashMap::with_capacity(globals.len());
+            for (index, &id) in globals.iter().enumerate() {
+                map.entry(id).or_insert(index as u32);
+            }
+            map
+        })
+        .collect()
 }
 
 fn object_field<'a>(
