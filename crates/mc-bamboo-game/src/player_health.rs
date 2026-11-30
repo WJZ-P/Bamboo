@@ -225,6 +225,38 @@ impl PlayerHealth {
         rules::armor_values(equipment)
     }
 
+    /// 这一击走到冷却判定为止的结果，和 [`Self::hurt`] 同一组前置判据。盔甲和头盔扣耐久
+    /// 在真正结算之前按它取量。`helmet`：头上有东西；`blocked`：盾牌挡下的量
+    /// （[`crate::player_shield::apply_item_blocking`]，在扣头盔和盔甲之前）。
+    ///
+    /// How far this hit gets up to the cooldown check, behind the same guards as
+    /// [`Self::hurt`]. Armour and helmet durability take their amounts from it before the
+    /// hit is applied. `helmet`: something is worn on the head; `blocked`: the shield's
+    /// share, taken before the helmet and armour are spent.
+    pub fn hurt_gate(
+        &self,
+        amount: f32,
+        source: &mc_bamboo_blocks::entity::mob::DamageSource,
+        difficulty: DifficultyId,
+        helmet: bool,
+        blocked: f32,
+    ) -> Option<rules::HurtGate> {
+        if self.is_dead_or_dying() || self.invulnerable_time > 0 {
+            return None;
+        }
+        rules::hurt_gate(
+            amount,
+            source.kind,
+            difficulty,
+            source.scales_with_difficulty(),
+            self.health,
+            self.damage_cooldown,
+            self.last_hurt,
+            helmet && source.kind.damages_helmet(),
+            blocked,
+        )
+    }
+
     /// 一次完整受伤。返回状态的增量，包和击退由调用方按 `HurtOutcome` 发。
     /// `helmet`：头上有东西（`DAMAGES_HELMET` 的伤害乘 0.75）。
     ///

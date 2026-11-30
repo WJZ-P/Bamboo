@@ -142,6 +142,11 @@ pub(crate) struct HurtParts<'a> {
     pub players: &'a mut BTreeMap<PlayerId, Player>,
     pub links: &'a mut Links,
     pub sound_seeds: &'a LevelRandom,
+    /// `Level.random`：盔甲和盾牌受击时耐久附魔、盾牌的格挡音 / 破盾音音高从这里取数。
+    ///
+    /// `Level.random`: armour and shield durability enchantments and the shield's block /
+    /// disable sound pitches draw from it.
+    pub level_random: &'a LevelRandom,
     pub entities: &'a mut Entities,
     pub difficulty: i32,
     pub rules: &'a GameRuleSet,
@@ -160,11 +165,6 @@ pub(crate) struct HurtParts<'a> {
     ///
     /// When the region is split, this borrows the queued advancement events.
     pub pending_triggers: Option<&'a mut Vec<crate::advancement_triggers::PendingEvent>>,
-    /// 世界随机源 `level.random`：盾牌的格挡音 / 破盾音音高和耐久附魔从它取数。
-    ///
-    /// The level random: the shield's block / disable sound pitches and durability
-    /// enchantments draw from it.
-    pub level_random: &'a LevelRandom,
     /// 这一下被盾牌挡下、要交还给攻击者 `blockedByItem` 的事实（劫掠兽）。
     /// 受伤链路写，[`hurt_player_by_mob`] 读走。
     ///
@@ -180,6 +180,7 @@ impl Region {
             players: &mut self.players,
             links: &mut self.links,
             sound_seeds: &self.sound_seed_generator,
+            level_random: &self.random,
             entities: &mut self.entities,
             difficulty: self.global.difficulty as i32,
             rules: &self.global.rules,
@@ -187,7 +188,6 @@ impl Region {
             attacker: None,
             defer_health: false,
             pending_triggers: Some(&mut self.pending_triggers),
-            level_random: &self.random,
             item_blocked: None,
         }
     }
@@ -426,6 +426,24 @@ fn hurt_player_damage(
     {
         return (false, None);
     }
+    // `Player.hurtServer` 缩放之后、`LivingEntity.hurtServer` 扣头盔和盔甲之前的
+    // `applyItemBlocking`：举起的盾先挡，挡下的量从伤害里减掉。
+    // `applyItemBlocking` between `Player.hurtServer`'s scaling and the helmet and armour
+    // in `LivingEntity.hurtServer`: a raised shield takes its share first.
+    let dealt = dealt_amount(player, &source, difficulty, amount);
+    let blocking = match dealt {
+        Some(dealt) => crate::player_shield::apply_item_blocking(parts, id, &source, dealt),
+        None => crate::player_shield::Blocking::default(),
+    };
+    parts.item_blocked = blocking.attacker;
+    // `hurtHelmet` / `hurtArmor` 扣装备耐久，坏掉的那件不再算进下面的护甲和保护附魔。
+    // 量都是格挡之后的。
+    // `hurtHelmet` / `hurtArmor` spend equipment durability; a broken piece no longer counts
+    // towards the armour and protection below. Both take the amount after blocking.
+    let helmet = crate::player_armor::hurt_equipment(parts, id, &source, amount, blocking.blocked);
+    let Some(player) = parts.players.get_mut(&id) else {
+        return (false, None);
+    };
     let position = player.position();
     let max_health = crate::player_effects::max_health(player);
     let armor = {
@@ -453,29 +471,9 @@ fn hurt_player_damage(
             .amplifier(mc_bamboo_data::registries::mob_effect::RESISTANCE);
         armor
     };
-    // `LivingEntity.hurtServer` 的 `DAMAGES_HELMET`：头上有任何东西就乘 0.75。
-    // 官方这里还会 `Player.hurtHelmet` 扣头盔耐久；玩家盔甲受击扣耐久（`hurtArmor`）
-    // 整体还没做，头盔这一份也一起留着。
-    // `DAMAGES_HELMET` in `LivingEntity.hurtServer`: anything on the head scales by 0.75.
-    // Vanilla also spends helmet durability in `Player.hurtHelmet`; armour durability on
-    // hurt (`hurtArmor`) is not modelled yet, and the helmet share waits with it.
-    let helmet = player
-        .inventory
-        .equipment(mc_bamboo_protocol::packet::play::EquipmentSlot::Head)
-        .is_some_and(|stack| !stack.is_empty());
-    // `Player.hurtServer` 缩放之后、`LivingEntity.hurtServer` 结算之前的
-    // `applyItemBlocking`：举起的盾先挡，挡下的量从伤害里减掉。
-    // `applyItemBlocking` between `Player.hurtServer`'s scaling and the damage in
-    // `LivingEntity.hurtServer`: a raised shield takes its share first.
-    let dealt = dealt_amount(player, &source, difficulty, amount);
-    let blocking = match dealt {
-        Some(dealt) => crate::player_shield::apply_item_blocking(parts, id, &source, dealt),
-        None => crate::player_shield::Blocking::default(),
-    };
-    parts.item_blocked = blocking.attacker;
-    let Some(player) = parts.players.get_mut(&id) else {
-        return (false, None);
-    };
+    // `LivingEntity.hurtServer` 的 `DAMAGES_HELMET`：扣头盔之前头上有任何东西就乘 0.75。
+    // `DAMAGES_HELMET` in `LivingEntity.hurtServer`: anything on the head before the helmet
+    // is spent scales the hit by 0.75.
     let (outcome, hurt_yaw, sync, saturation) = {
         let outcome = player.health.hurt_blocked(
             amount,

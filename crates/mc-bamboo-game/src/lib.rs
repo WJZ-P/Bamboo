@@ -113,6 +113,7 @@ mod patrol_spawn;
 mod phantom_spawn;
 pub mod pig_riding;
 mod player;
+mod player_armor;
 mod player_attack;
 mod player_attributes;
 mod player_auto_spin;

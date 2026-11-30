@@ -45,6 +45,12 @@ pub enum ItemExchange {
     ///
     /// `ItemStack.consumeAndReturn(1, player)`: survival mode removes one from the held stack.
     Shrink,
+    /// `SolidBucketItem.useOn` 的 `BucketItem.getEmptySuccessItem`：生存模式手里换成一个新的
+    /// 空桶（`consume` 之后剩下的也不要了），创造模式不动。
+    ///
+    /// `BucketItem.getEmptySuccessItem` in `SolidBucketItem.useOn`: survival mode replaces the
+    /// hand with a fresh empty bucket (whatever `consume` left is dropped), creative keeps it.
+    EmptyBucket,
 }
 
 /// 官方 `PotionContents.createItemStack(Items.POTION, Potions.WATER)`。

@@ -224,6 +224,7 @@ public final class MachineOracle {
             frames.add(frame(level, slotsOf(entity), dataOfValues(access)));
         }
         run.add("ticks", frames);
+        run.add("savedRecipes", savedRecipes(entity));
         if (take) {
             run.addProperty("beforeTake", seedOf(level.random));
             level.fresh.clear();
@@ -233,6 +234,24 @@ public final class MachineOracle {
             run.add("afterOrbs", orbArray(level.fresh));
         }
         return run;
+    }
+
+    /**
+     * 存盘里的 `RecipesUsed`（`saveWithoutMetadata`）：配方 ID 和次数，按 ID 排好。
+     *
+     * The saved `RecipesUsed` (`saveWithoutMetadata`): recipe ids and counts, sorted by id.
+     */
+    private static JsonArray savedRecipes(AbstractFurnaceBlockEntity entity) {
+        net.minecraft.nbt.CompoundTag used = entity.saveWithoutMetadata(REGISTRIES)
+                .getCompoundOrEmpty("RecipesUsed");
+        JsonArray out = new JsonArray();
+        for (String id : new java.util.TreeSet<>(used.keySet())) {
+            JsonArray row = new JsonArray();
+            row.add(id);
+            row.add(used.getIntOr(id, -1));
+            out.add(row);
+        }
+        return out;
     }
 
     /** 把 `addFreshEntity` 收下的经验球写成 `[value, count, x, y, z]`（坐标是原始位）。 */

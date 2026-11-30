@@ -169,6 +169,11 @@ struct Run {
     /// 直接塞进 `recipesUsed` 的配方（名字、次数）。
     #[serde(default)]
     recipes: Vec<(String, i32)>,
+    /// 逐刻跑完之后存盘里的 `RecipesUsed`（配方 ID、次数，按 ID 排好）。熔炉一类才有。
+    ///
+    /// The saved `RecipesUsed` after the ticks (recipe id, count, sorted by id). Furnaces only.
+    #[serde(default, rename = "savedRecipes")]
+    saved_recipes: Option<Vec<(String, i32)>>,
     /// 砂轮题：两件物品的非诅咒附魔 `min_cost` 之和。
     #[serde(default, rename = "xpSumInput")]
     xp_sum_input: i32,
@@ -421,6 +426,33 @@ impl Machine {
                 .collect();
             entity.set_archive_values(entity.speed_multiplier(), used);
         }
+    }
+
+    /// 存盘里的 `RecipesUsed`，按配方 ID 排好。
+    ///
+    /// The saved `RecipesUsed`, sorted by recipe id.
+    fn saved_recipes(&self) -> Option<Vec<(String, i32)>> {
+        let Self::Furnace(entity) = self else {
+            return None;
+        };
+        let fields =
+            mc_bamboo_blocks::archive::block_entity::write_block_entity_additional(entity).ok()?;
+        let entries = fields
+            .into_iter()
+            .find(|(key, _)| key == "RecipesUsed")
+            .and_then(|(_, value)| match value {
+                Tag::Compound(entries) => Some(entries),
+                _ => None,
+            })?;
+        let mut used: Vec<(String, i32)> = entries
+            .into_iter()
+            .map(|(id, count)| match count {
+                Tag::Int(count) => (id, count),
+                _ => (id, -1),
+            })
+            .collect();
+        used.sort();
+        Some(used)
     }
 
     fn award(&mut self, world: &mut World) {
@@ -1185,6 +1217,15 @@ fn replay(run: &Run, ticks: &mut usize, mismatches: &mut Vec<String>) -> Result<
         if mismatches.len() > 40 {
             return Ok(());
         }
+    }
+    if let Some(expected) = &run.saved_recipes
+        && machine.saved_recipes().as_ref() != Some(expected)
+    {
+        mismatches.push(format!(
+            "{} saved RecipesUsed {:?} != {expected:?}",
+            run.kind,
+            machine.saved_recipes()
+        ));
     }
     if let Some(before) = run.before_take {
         let label = format!("{} before take", run.kind);

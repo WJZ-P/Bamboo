@@ -208,7 +208,11 @@ impl SaveSession {
             game_rules: read_saved_data(&dir, "minecraft:game_rules"),
             world_border: read_saved_data_at(&dir.world_border_dat()),
             world_clocks: read_saved_data(&dir, "minecraft:world_clocks"),
-            raids: read_saved_data(&dir, "minecraft:raids")
+            // 先读维度 `data/` 下的新位置；没有再读旧版误写的全局位置，下次存盘写到新位置。
+            // Prefer the per-dimension file; fall back to the old global location
+            // older builds wrote, and the next save writes the new location.
+            raids: read_saved_data_at(&dir.raids_dat())
+                .or_else(|| read_saved_data_at(&dir.legacy_raids_dat()))
                 .map(|tag| mc_bamboo_blocks::entity::raid::Raids::from_tag(&tag))
                 .unwrap_or_default(),
             maps: read_maps(&dir),
@@ -425,10 +429,11 @@ impl SaveSession {
             backup: None,
             bytes: encode_saved_data(&self.world_gen_tag())?,
         });
-        // `Raids.TYPE` 的文件 id 是 `minecraft:raids`，每岛的袭击汇总成一份。
-        // `Raids.TYPE` uses `minecraft:raids`; every island's raids are rolled up.
+        // `Raids.TYPE` 存在维度的 `data/minecraft/raids.dat`，每岛的袭击汇总成一份。
+        // `Raids.TYPE` lives in the dimension's `data/minecraft/raids.dat`; every
+        // island's raids are rolled up.
         files.push(EncodedFile {
-            path: self.dir.saved_data("minecraft:raids"),
+            path: self.dir.raids_dat(),
             backup: None,
             bytes: encode_saved_data(&crate::save_data::raids_tag(islands))?,
         });

@@ -1125,6 +1125,7 @@ impl Level for RegionLevel<'_> {
             players: &mut *self.players,
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,
+            level_random: self.random,
             entities: &mut *self.entities,
             difficulty: self.difficulty as i32,
             rules: side.rules,
@@ -1132,7 +1133,6 @@ impl Level for RegionLevel<'_> {
             attacker,
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
-            level_random: self.random,
             item_blocked: None,
         };
         Some(crate::player_hurt::hurt_player_by_mob(
@@ -1157,6 +1157,7 @@ impl Level for RegionLevel<'_> {
             players: &mut *self.players,
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,
+            level_random: self.random,
             entities: &mut *self.entities,
             difficulty: self.difficulty as i32,
             rules: side.rules,
@@ -1164,7 +1165,6 @@ impl Level for RegionLevel<'_> {
             attacker: None,
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
-            level_random: self.random,
             item_blocked: None,
         };
         Some(
@@ -1195,6 +1195,7 @@ impl Level for RegionLevel<'_> {
             players: &mut *self.players,
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,
+            level_random: self.random,
             entities: &mut *self.entities,
             difficulty: self.difficulty as i32,
             rules: side.rules,
@@ -1202,7 +1203,6 @@ impl Level for RegionLevel<'_> {
             attacker: None,
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
-            level_random: self.random,
             item_blocked: None,
         };
         crate::player_hurt::knock_back_player(&mut parts, PlayerId(target), strength, direction);
@@ -1221,6 +1221,7 @@ impl Level for RegionLevel<'_> {
             players: &mut *self.players,
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,
+            level_random: self.random,
             entities: &mut *self.entities,
             difficulty: self.difficulty as i32,
             rules: side.rules,
@@ -1228,7 +1229,6 @@ impl Level for RegionLevel<'_> {
             attacker: None,
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
-            level_random: self.random,
             item_blocked: None,
         };
         crate::player_hurt::push_player(&mut parts, PlayerId(target), push);

@@ -1749,6 +1749,9 @@ pub(crate) fn tick(region: &mut Region) {
             close_menu(region, id);
         }
     }
+    // 没开别的菜单的玩家，当前菜单就是物品栏菜单。
+    // With no other menu open, the inventory menu is the current one.
+    station::broadcast_pending_inventory_slots(region);
 }
 
 /// 官方 `Container.stillValidBlockEntity` 和 `PlayerEnderChestContainer.stillValid`。
