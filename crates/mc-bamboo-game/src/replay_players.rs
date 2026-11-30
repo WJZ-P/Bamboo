@@ -510,6 +510,61 @@ impl ReplayPlayers {
         self.region.players[&PlayerId(target)].motion.delta
     }
 
+    /// 给玩家穿上一件装备，再像官方 `detectEquipmentUpdates` 那样把它的修饰符刷进属性表。
+    ///
+    /// Put one piece of equipment on the player, then refresh the attribute table from it
+    /// like vanilla `detectEquipmentUpdates`.
+    pub fn equip(
+        &mut self,
+        target: EntityUid,
+        slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+        stack: ItemStack,
+    ) {
+        let Some(player) = self.region.players.get_mut(&PlayerId(target)) else {
+            return;
+        };
+        if let Some(cell) = player.inventory.equipment_mut(slot) {
+            *cell = stack;
+        }
+        crate::player_attributes::rebuild_player(player, false);
+    }
+
+    /// 逐刻比对的盔甲状态：脚、腿、胸、头四格各 [物品 ID, 耐久损耗, 数量]（空槽全 0），
+    /// 最后是护甲属性值的位。
+    ///
+    /// The per-tick armour state: feet, legs, chest and head as [item id, damage, count]
+    /// (all zero when empty), then the bits of the armour attribute.
+    pub fn armor_state(&self, target: EntityUid) -> [i64; 13] {
+        use mc_bamboo_protocol::packet::play::EquipmentSlot;
+        let mut state = [0_i64; 13];
+        let Some(player) = self.region.players.get(&PlayerId(target)) else {
+            return state;
+        };
+        for (index, slot) in [
+            EquipmentSlot::Feet,
+            EquipmentSlot::Legs,
+            EquipmentSlot::Chest,
+            EquipmentSlot::Head,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(stack) = player.inventory.equipment(slot)
+                && !stack.is_empty()
+            {
+                state[index * 3] = i64::from(stack.item);
+                state[index * 3 + 1] =
+                    i64::from(mc_bamboo_blocks::durability::damage_of(stack).unwrap_or(0));
+                state[index * 3 + 2] = i64::from(stack.count);
+            }
+        }
+        state[12] = player
+            .attributes
+            .value(mc_bamboo_data::registries::attribute::ARMOR)
+            .to_bits() as i64;
+        state
+    }
+
     /// 逐刻比对的玩家状态：血量位、受伤冷却、受伤动画、是否死亡、着火刻数。
     pub fn state(&self, target: EntityUid) -> [i64; 5] {
         self.region
