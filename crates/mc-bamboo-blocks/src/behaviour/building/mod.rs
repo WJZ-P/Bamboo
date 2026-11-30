@@ -32,7 +32,7 @@ use self::{
     iron_bars::IronBars,
     pillar::{Chain, RotatedPillar},
     slab::Slab,
-    snowy::{Snowy, SpreadingSnowy},
+    snowy::{Grass, Snowy, SpreadingSnowy},
     stairs::Stair,
     trapdoor::TrapDoor,
     wall::Wall,
@@ -56,7 +56,8 @@ pub(super) fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
         C::FenceBlock => Some(&Fence),
         C::FenceGateBlock => Some(&FenceGate),
         C::GlazedTerracottaBlock => Some(&GlazedTerracotta),
-        C::GrassBlock | C::MyceliumBlock => Some(&SpreadingSnowy),
+        C::GrassBlock => Some(&Grass),
+        C::MyceliumBlock => Some(&SpreadingSnowy),
         C::SnowyBlock => Some(&Snowy),
         C::HugeMushroomBlock => Some(&HugeMushroom),
         C::IronBarsBlock | C::StainedGlassPaneBlock | C::WeatheringCopperBarsBlock => {

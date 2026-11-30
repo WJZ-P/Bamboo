@@ -1070,16 +1070,17 @@ public final class BlockOracle {
     }
 
     /**
-     * 走到世界生成或者要真正的区块时排除，这些都在 Bamboo 的范围外。树苗、杜鹃、蘑菇在随机刻和骨粉里当场放地物，
-     * Bamboo 也照做，这几个调用点拿到一个生成器接着跑；巨型菌、自然刷怪这些照旧排除。
+     * 走到世界生成或者要真正的区块时排除，这些都在 Bamboo 的范围外。树苗、杜鹃、蘑菇、草方块、苔藓块和菌岩在随机刻
+     * 和骨粉里当场放地物，Bamboo 也照做，这几个调用点拿到一个生成器接着跑；巨型菌、自然刷怪这些照旧排除。
      *
-     * <p>World generation and real chunks are out of scope. Saplings, azaleas and mushrooms place features
-     * on the spot from random ticks and bone meal, which Bamboo does too, so those call sites get a generator;
-     * huge fungi and natural spawning stay excluded.
+     * <p>World generation and real chunks are out of scope. Saplings, azaleas, mushrooms, grass, moss and nylium
+     * place features on the spot from random ticks and bone meal, which Bamboo does too, so those call sites get
+     * a generator; huge fungi and natural spawning stay excluded.
      */
     private static final class FakeChunkSource extends ServerChunkCache {
         /** 调用 getGenerator 的官方类（简单名），这些可以放地物。 */
-        private static final Set<String> FEATURE_GROWERS = Set.of("SaplingBlock", "AzaleaBlock", "MushroomBlock");
+        private static final Set<String> FEATURE_GROWERS = Set.of("SaplingBlock", "AzaleaBlock", "MushroomBlock",
+                "GrassBlock", "BonemealableFeaturePlacerBlock", "NyliumBlock");
 
         private ChunkGenerator generator;
 
@@ -3410,13 +3411,14 @@ public final class BlockOracle {
                 outcome -> outcome.changes.isEmpty() && outcome.levelDraws > 4;
 
         /**
-         * 树苗、杜鹃、蘑菇当场放地物的固定题：每种树苗骨粉和随机刻、2×2 大树四个角、旁边有花、长出蜂巢、长不下、
-         * 泡水的胎生苗、杜鹃和两种蘑菇。比方块、计划刻、事件和 {@code level.random} 最后的种子。
+         * 树苗、杜鹃、蘑菇、草方块、苔藓块和菌岩当场放地物的固定题：每种树苗骨粉和随机刻、2×2 大树四个角、旁边有花、
+         * 长出蜂巢、长不下、泡水的胎生苗、杜鹃、两种蘑菇、草方块、两种苔藓块和两种菌岩。比方块、计划刻、事件和
+         * {@code level.random} 最后的种子。
          *
-         * <p>Fixed cases for saplings, azaleas and mushrooms placing features on the spot: bone meal and random
-         * ticks on every sapling, all four corners of the 2x2 trees, flowers nearby, a bee nest, no room to grow,
-         * a waterlogged propagule, azaleas and both mushrooms. Blocks, scheduled ticks, events and the final
-         * {@code level.random} seed are compared.
+         * <p>Fixed cases for saplings, azaleas, mushrooms, grass, moss and nylium placing features on the spot:
+         * bone meal and random ticks on every sapling, all four corners of the 2x2 trees, flowers nearby, a bee
+         * nest, no room to grow, a waterlogged propagule, azaleas, both mushrooms, grass, both moss blocks and both
+         * nylia. Blocks, scheduled ticks, events and the final {@code level.random} seed are compared.
          */
         List<TreeScenario> treeScenarios() {
             List<TreeScenario> scenarios = new ArrayList<>();
@@ -3510,6 +3512,45 @@ public final class BlockOracle {
                 c.put(TREE_CELL, grown(Blocks.MANGROVE_PROPAGULE).setValue(BlockStateProperties.WATERLOGGED, true));
                 boneMeal(c, TREE_CELL);
             }), GREW);
+            // 草方块：骨粉在附近长草和平原的花；旁边已经有草时偶尔长高，石头挡住时那一次放弃。
+            // Grass: bone meal grows grass and the plains flowers around; existing grass sometimes grows
+            // tall, and stone in the way gives up that try.
+            for (int k = 0; k < 3; k++) {
+                int variant = k;
+                add.accept(new Scenario(Kind.USE, Blocks.GRASS_BLOCK, Items.BONE_MEAL, c -> {
+                    groundOf(c, Blocks.GRASS_BLOCK, 0, 7);
+                    if (variant >= 1) {
+                        for (int dx = -2; dx <= 2; dx++) {
+                            c.put(TREE_CELL.offset(dx, 0, 1), Blocks.SHORT_GRASS.defaultBlockState());
+                        }
+                    }
+                    if (variant == 2) {
+                        c.put(TREE_CELL.offset(1, 0, -1), Blocks.STONE.defaultBlockState());
+                        c.put(TREE_CELL.offset(-2, 1, -1), Blocks.STONE.defaultBlockState());
+                        c.put(TREE_CELL.offset(3, -1, 2), Blocks.DIRT.defaultBlockState());
+                    }
+                    boneMeal(c, TREE_CELL.below());
+                }), GREW);
+            }
+            // 苔藓块、苍白苔藓块：在上面一格放植被斑块；菌岩：放 nylium_bonemeal。
+            // Moss and pale moss blocks place a vegetation patch above; nylium places nylium_bonemeal.
+            for (Block moss : List.of(Blocks.MOSS_BLOCK, Blocks.PALE_MOSS_BLOCK)) {
+                for (int k = 0; k < 2; k++) {
+                    add.accept(new Scenario(Kind.USE, moss, Items.BONE_MEAL, c -> {
+                        groundOf(c, Blocks.STONE, 0, 4);
+                        c.put(TREE_CELL.below(), moss.defaultBlockState());
+                        boneMeal(c, TREE_CELL.below());
+                    }), GREW);
+                }
+            }
+            for (Block nylium : List.of(Blocks.CRIMSON_NYLIUM, Blocks.WARPED_NYLIUM)) {
+                for (int k = 0; k < 2; k++) {
+                    add.accept(new Scenario(Kind.USE, nylium, Items.BONE_MEAL, c -> {
+                        groundOf(c, nylium, 0, 3);
+                        boneMeal(c, TREE_CELL.below());
+                    }), GREW);
+                }
+            }
             // 第一步只是 stage 加一；单棵深色橡树苗不能用骨粉（要 2×2）。
             // The first step only bumps stage; a lone dark oak sapling takes no bone meal (it needs a 2x2).
             add.accept(new Scenario(Kind.USE, Blocks.OAK_SAPLING, Items.BONE_MEAL, c -> {
@@ -5566,7 +5607,7 @@ public final class BlockOracle {
             return false;
         }
 
-        /** --only 点名的是树苗、杜鹃、蘑菇或者它们的类时，长树的固定题也要跑。 */
+        /** --only 点名的是树苗、杜鹃、蘑菇、草方块、苔藓块、菌岩或者它们的类时，长树和骨粉地物的固定题也要跑。 */
         private boolean includesTreeCases() {
             if (options.only == null) {
                 return true;
@@ -5574,7 +5615,8 @@ public final class BlockOracle {
             for (Block block : List.of(Blocks.OAK_SAPLING, Blocks.MANGROVE_PROPAGULE, Blocks.AZALEA,
                     Blocks.FLOWERING_AZALEA, Blocks.BROWN_MUSHROOM, Blocks.RED_MUSHROOM, Blocks.SPRUCE_SAPLING,
                     Blocks.BIRCH_SAPLING, Blocks.JUNGLE_SAPLING, Blocks.ACACIA_SAPLING, Blocks.CHERRY_SAPLING,
-                    Blocks.DARK_OAK_SAPLING, Blocks.PALE_OAK_SAPLING, Blocks.POPLAR_SAPLING)) {
+                    Blocks.DARK_OAK_SAPLING, Blocks.PALE_OAK_SAPLING, Blocks.POPLAR_SAPLING, Blocks.GRASS_BLOCK,
+                    Blocks.MOSS_BLOCK, Blocks.PALE_MOSS_BLOCK, Blocks.CRIMSON_NYLIUM, Blocks.WARPED_NYLIUM)) {
                 if (Subjects.matches(options.only, block)) {
                     return true;
                 }

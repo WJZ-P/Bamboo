@@ -101,3 +101,18 @@ pub(crate) fn has_feature(feature: &str) -> bool {
 pub(crate) fn place_feature(world: &mut World, feature: &str, origin: BlockPos) -> bool {
     feature_placer().is_some_and(|placer| placer.place_feature(world, feature, origin))
 }
+
+/// `PlacedFeature.place`；注册表里没有时什么都不做，不取随机数。
+///
+/// `PlacedFeature.place`; nothing happens and nothing is drawn when the entry is missing.
+pub(crate) fn place_placed_feature(world: &mut World, placed: &str, origin: BlockPos) -> bool {
+    feature_placer().is_some_and(|placer| placer.place_placed_feature(world, placed, origin))
+}
+
+/// 这个群系里骨粉能长的花，见 [`FeaturePlacer::bone_meal_flowers`]；没装放置器时是空的。
+///
+/// The flowers bone meal can grow in this biome, see [`FeaturePlacer::bone_meal_flowers`];
+/// empty without an installed placer.
+pub(crate) fn bone_meal_flowers(biome: i32) -> &'static [String] {
+    feature_placer().map_or(&[], |placer| placer.bone_meal_flowers(biome))
+}

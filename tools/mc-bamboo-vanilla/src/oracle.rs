@@ -35,8 +35,7 @@ use std::{
 };
 
 use mc_bamboo_blocks::{
-    BlockState, behaviour::is_ported, state::FACING, state::HORIZONTAL_FACING,
-    world::MAX_CHAINED_NEIGHBOR_UPDATES,
+    BlockState, behaviour::is_ported, state::HORIZONTAL_FACING, world::MAX_CHAINED_NEIGHBOR_UPDATES,
 };
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{
@@ -144,7 +143,8 @@ impl Rule {
                 "case: explosions are out of scope (respawn anchor in the overworld)"
             }
             Self::Worldgen => {
-                "case: world generation is out of scope (trees, huge mushrooms, bone meal on grass)"
+                "case: the official code reached world generation Bamboo does not place live \
+                 (huge fungi, natural spawning)"
             }
             Self::ImpossibleScene => {
                 "case: a half of a broken structure made the official code throw"
@@ -804,9 +804,6 @@ fn case_exclusion(case: &Case, block: &Block, names: &Names) -> Result<Option<Ru
     if dispenser_dispenses(case) {
         return Ok(Some(Rule::Dispensing));
     }
-    if dispenser_bonemeals_a_feature(case) {
-        return Ok(Some(Rule::Worldgen));
-    }
     if fires_a_vault_event(case) {
         return Ok(Some(Rule::BlockEntityEvent));
     }
@@ -1334,32 +1331,6 @@ fn sound_name(id: i32) -> Option<&'static str> {
         .map(|event| event.name)
 }
 
-/// 骨粉从发射器打到要世界生成的方块上。菌、草方块和苔藓都不比较；树苗、杜鹃和蘑菇
-/// 当场放地物，照常比较。
-///
-/// Bone meal from a dispenser hit a block that needs world generation. Fungi, grass
-/// blocks and moss are not compared; saplings, azaleas and mushrooms place their
-/// features on the spot and are compared.
-fn dispenser_bonemeals_a_feature(case: &Case) -> bool {
-    const FEATURES: &[BlockClass] = &[
-        BlockClass::NetherFungusBlock,
-        BlockClass::GrassBlock,
-        BlockClass::MyceliumBlock,
-        BlockClass::BonemealableFeaturePlacerBlock,
-    ];
-    dispenser_positions(case).iter().any(|&pos| {
-        if !dispenser_lost(case, pos, "minecraft:bone_meal") {
-            return false;
-        }
-        let Some(dispenser) = known_scene_state(case, pos) else {
-            return false;
-        };
-        let facing = dispenser.get(FACING);
-        known_scene_state(case, pos.relative(facing))
-            .is_some_and(|front| FEATURES.contains(&front.class()))
-    })
-}
-
 /// 这题的世界随机源要和官方对上：主角是发射器，而且它真的动过。
 ///
 /// This case compares `level.random`: the subject is a dispenser, and it actually fired.
@@ -1416,15 +1387,18 @@ fn crafter_tick_ran(case: &Case) -> bool {
         || case.outcome.ran.iter().any(|id| id == "minecraft:crafter")
 }
 
-/// 放世界生成地物的方块：树苗、红树胎生苗、杜鹃和蘑菇。
+/// 放世界生成地物的方块：树苗、红树胎生苗、杜鹃、蘑菇、草方块、苔藓块和菌岩。
 ///
-/// Blocks that place world-generation features: saplings, mangrove propagules, azaleas
-/// and mushrooms.
-const FEATURE_GROWERS: [BlockClass; 4] = [
+/// Blocks that place world-generation features: saplings, mangrove propagules, azaleas,
+/// mushrooms, grass, moss and nylium.
+const FEATURE_GROWERS: [BlockClass; 7] = [
     BlockClass::SaplingBlock,
     BlockClass::MangrovePropaguleBlock,
     BlockClass::AzaleaBlock,
     BlockClass::MushroomBlock,
+    BlockClass::GrassBlock,
+    BlockClass::BonemealableFeaturePlacerBlock,
+    BlockClass::NyliumBlock,
 ];
 
 /// 这题的主角会当场放地物（骨粉或随机刻），逐位比较 `level.random` 最后的种子：

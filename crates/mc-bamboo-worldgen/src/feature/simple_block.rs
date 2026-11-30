@@ -49,6 +49,25 @@ impl SimpleBlockFeature {
         config: &'a Value,
         lookup: &dyn Fn(&str) -> Option<&'a Value>,
     ) -> Option<Self> {
+        let feature = Self::parse_live(config, lookup)?;
+        feature
+            .provider
+            .possible_states()
+            .iter()
+            .all(|&state| survival::supports(state))
+            .then_some(feature)
+    }
+
+    /// 实时世界用的解析：存活判定问方块自己（见 [`survival::can_survive`]），不要求这里
+    /// 移植过，比如菌岩骨粉放的菌索、菌和下界苗。
+    ///
+    /// The parse used on a live level: survival asks the block itself (see
+    /// [`survival::can_survive`]), so it need not be ported here, e.g. the roots, fungi and
+    /// sprouts that bone meal on nylium places.
+    pub fn parse_live<'a>(
+        config: &'a Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Option<Self> {
         let object = config.as_object()?;
         let to_place = object.get("to_place")?;
         let schedule_tick = object
@@ -57,13 +76,6 @@ impl SimpleBlockFeature {
             .unwrap_or(false);
         let provider = StateProvider::parse_with(to_place, lookup)?;
         if !provider.supported() {
-            return None;
-        }
-        if !provider
-            .possible_states()
-            .iter()
-            .all(|&state| survival::supports(state))
-        {
             return None;
         }
         Some(Self {

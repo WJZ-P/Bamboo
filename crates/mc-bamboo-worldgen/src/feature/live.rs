@@ -51,7 +51,7 @@ use crate::random::{Random, WorldgenRandom};
 
 use super::{
     composition::place_placed,
-    dispatch::parse_leaf,
+    dispatch::parse_live_leaf,
     huge_mushroom::HugeMushroomFeature,
     placement::{PlaceOutcome, PlacementEnv},
     provider::WorldGenerationContext,
@@ -243,7 +243,9 @@ fn is_ported(registry: &Registry, name: &str) -> bool {
         | "minecraft:random_boolean_selector"
         | "minecraft:sequence"
         | "minecraft:no_op" => true,
-        _ => parse_leaf(&kind, config, &|provider| registry.state_provider(provider)).is_some(),
+        _ => {
+            parse_live_leaf(&kind, config, &|provider| registry.state_provider(provider)).is_some()
+        }
     }
 }
 
