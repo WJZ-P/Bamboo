@@ -30,13 +30,14 @@ use mc_bamboo_worldgen::{
     climate::{ParameterList, ParameterPoint},
     settings::SeededRouter,
     structure::{
-        References, SaveStart,
+        References, SaveStart, StructureSetEntry,
         pipeline::{
             StartPieces, WorldStructureStart, WorldStructureStarts, WorldStructureState,
             create_structures,
         },
         placement::Placement,
         save::{self, load_start},
+        selection_sequence,
         start::StructureStarts,
         structure_references, structures_tag,
     },
@@ -84,6 +85,7 @@ struct StructureThread {
     /// worlds override the constant columns and keep one per thread.
     generator: std::sync::Arc<chunk::Generator<'static>>,
     starts: StartsCache,
+    locate_starts: HashMap<(usize, i32, i32), Option<String>>,
     /// 每个中心区块的引用结果，纯函数缓存：`features` / `terrain` / 对拍入口
     /// 会反复问同一个中心，重算 17×17 起点很贵。
     /// Per-centre references cache: features/terrain/oracles repeatedly ask the
@@ -168,6 +170,7 @@ pub fn clear_structure_cache() {
     STRUCTURE_THREADS.with(|cache| {
         for thread in cache.borrow_mut().values_mut() {
             thread.starts.clear();
+            thread.locate_starts.clear();
             thread.references.clear();
         }
     });
@@ -495,6 +498,7 @@ fn with_thread<T>(
                 settings,
                 generator,
                 starts: HashMap::new(),
+                locate_starts: HashMap::new(),
                 references: HashMap::new(),
             });
         }
@@ -803,24 +807,26 @@ pub(crate) fn locate_structure<'a>(
     max_search_radius: i32,
     loaded: impl Fn(mc_bamboo_core::ChunkPos) -> Option<Option<&'a Tag>>,
 ) -> Option<(mc_bamboo_core::BlockPos, String)> {
-    if !config.generate_structures || destination.is_empty() {
+    if !config.generate_structures
+        || destination.is_empty()
+        || origin.x.unsigned_abs() > i32::MAX as u32 / 2
+        || origin.z.unsigned_abs() > i32::MAX as u32 / 2
+    {
         return None;
     }
     let result = with_thread(config, |thread| {
-        let mut scans: Vec<(&str, Vec<&str>, &Placement)> = Vec::new();
         let state = Arc::clone(&thread.state);
-        let sets = state.sets.sets();
+        let mut scans: Vec<(usize, &StructureSetEntry, Vec<&str>)> = Vec::new();
         for structure in destination {
-            for set in sets.iter().filter(|set| {
+            for (index, set) in state.sets.sets().iter().enumerate().filter(|(_, set)| {
                 set.structures
                     .iter()
                     .any(|entry| &entry.structure == structure)
             }) {
-                if let Some((_, names, _)) = scans.iter_mut().find(|(name, _, _)| *name == set.name)
-                {
+                if let Some((_, _, names)) = scans.iter_mut().find(|(id, _, _)| *id == index) {
                     names.push(structure.as_str());
                 } else {
-                    scans.push((set.name.as_str(), vec![structure.as_str()], &set.placement));
+                    scans.push((index, set, vec![structure.as_str()]));
                 }
             }
         }
@@ -828,70 +834,89 @@ pub(crate) fn locate_structure<'a>(
             return Ok(None);
         }
 
-        let dims = {
-            let s = thread.settings;
-            if config.level_type.is_flat() {
-                (
-                    mc_bamboo_world::MIN_Y,
-                    mc_bamboo_world::WORLD_HEIGHT,
-                    mc_bamboo_worldgen::feature::flat::SEA_LEVEL,
-                )
-            } else {
-                (s.min_y, s.height, s.sea_level)
-            }
-        };
+        let dims = command_dimensions(config, thread.settings);
         let seed = thread.state.seed;
         let mut best = None;
         let mut best_dist = f64::MAX;
+        let key = thread_key(config);
 
         let find_start = |thread: &mut StructureThread,
+                          index: usize,
+                          set: &StructureSetEntry,
                           structures: &[&str],
                           chunk: (i32, i32)|
          -> Result<Option<(i32, i32, String)>, String> {
             let pos = mc_bamboo_core::ChunkPos::new(chunk.0, chunk.1);
-            let disk;
-            let tag = if let Some(tag) = loaded(pos) {
-                tag
-            } else {
-                disk = DISK_STRUCTURES.with(|map| {
-                    map.borrow()
-                        .get(&(thread_key(config), chunk.0, chunk.1))
-                        .cloned()
-                });
-                if disk.is_none() {
-                    let starts = if let Some(starts) = thread.starts.get(&chunk) {
-                        Arc::clone(starts)
-                    } else {
-                        thread.preset.reset();
-                        thread.router.reset_context();
-                        thread.generator.reset_biome_state();
-                        let starts = Arc::new(create_structures(
-                            &thread.state,
-                            &thread.generator,
-                            &mut thread.router,
-                            &thread.preset,
-                            dims,
-                            chunk,
-                            &WorldStructureStarts::default(),
-                        )?);
-                        if thread.starts.len() >= STARTS_CACHE_CAP {
-                            thread.starts.clear();
-                            thread.references.clear();
-                        }
-                        thread.starts.insert(chunk, Arc::clone(&starts));
-                        starts
-                    };
-                    return Ok(structures.iter().find_map(|name| {
-                        let start = starts.get(name)?;
-                        start
-                            .is_valid()
-                            .then(|| (start.chunk_x, start.chunk_z, (*name).to_owned()))
-                    }));
-                }
-                disk.as_ref()
+            if let Some(tag) = loaded(pos) {
+                return Ok(tag.and_then(|tag| saved_structure_at(tag, structures)));
+            }
+            let disk = DISK_STRUCTURES
+                .with(|map| map.borrow().get(&(key.clone(), chunk.0, chunk.1)).cloned());
+            if let Some(tag) = disk {
+                return Ok(saved_structure_at(&tag, structures));
+            }
+            if let Some(starts) = thread.starts.get(&chunk) {
+                return Ok(structures.iter().find_map(|name| {
+                    let start = starts.get(name)?;
+                    start
+                        .is_valid()
+                        .then(|| (start.chunk_x, start.chunk_z, (*name).to_owned()))
+                }));
+            }
+            let cache_key = (index, chunk.0, chunk.1);
+            if let Some(found) = thread.locate_starts.get(&cache_key) {
+                return Ok(found
+                    .as_ref()
+                    .filter(|name| structures.contains(&name.as_str()))
+                    .map(|name| (chunk.0, chunk.1, name.clone())));
+            }
+            if !state
+                .sets
+                .is_structure_chunk(&set.name, seed, chunk.0, chunk.1)
+            {
+                return Ok(None);
+            }
+
+            // 起点命中取决于本结构集内第一个生成成功的成员。
+            // A start is the first successfully generated member of this structure set.
+            thread.preset.reset();
+            thread.router.reset_context();
+            thread.generator.reset_biome_state();
+            let mut resolver = mc_bamboo_worldgen::structure::rings::BiomeResolver {
+                router: &mut thread.router,
+                source: &thread.preset,
             };
-            let start = tag.and_then(|tag| saved_structure_at(tag, structures));
-            Ok(start)
+            let context = mc_bamboo_worldgen::structure::pipeline::StartContext {
+                generator: &thread.generator,
+                state: &state,
+                dims,
+            };
+            if structures.len() < set.structures.len()
+                && !structures
+                    .iter()
+                    .any(|name| context.could_locate_start(&mut resolver, name, chunk))
+            {
+                return Ok(None);
+            }
+            let mut found = None;
+            for name in selection_sequence(&set.structures, seed, chunk.0, chunk.1) {
+                if context
+                    .generate_start(&mut resolver, &name, chunk)?
+                    .is_some()
+                {
+                    found = Some(name);
+                    break;
+                }
+            }
+            let hit = found
+                .as_ref()
+                .filter(|name| structures.contains(&name.as_str()))
+                .map(|name| (chunk.0, chunk.1, name.clone()));
+            if thread.locate_starts.len() >= 16_384 {
+                thread.locate_starts.clear();
+            }
+            thread.locate_starts.insert(cache_key, found);
+            Ok(hit)
         };
 
         fn dist_sqr(pos: mc_bamboo_core::BlockPos, origin: mc_bamboo_core::BlockPos) -> f64 {
@@ -913,11 +938,11 @@ pub(crate) fn locate_structure<'a>(
         // `(cx*16+8, 32, cz*16+8)` 的距离平方，只对更近的候选校验起点。
         // 1. Concentric rings: walk the ring list in vanilla order, comparing probe
         // squared distances and validating starts only for closer candidates.
-        for (name, structures, placement) in &scans {
-            let Placement::ConcentricRings(rings) = placement else {
+        for (index, set, structures) in &scans {
+            let Placement::ConcentricRings(rings) = &set.placement else {
                 continue;
             };
-            let Some(positions) = state.sets.ring_positions(name) else {
+            let Some(positions) = state.sets.ring_positions(&set.name) else {
                 continue;
             };
             // 拷成自有列表再借用 `thread`，避开和 `thread.state` 的借用冲突。
@@ -934,7 +959,7 @@ pub(crate) fn locate_structure<'a>(
                 if local.is_some() && dist >= local_dist {
                     continue;
                 }
-                if let Some((x, z, name)) = find_start(thread, structures, (cx, cz))? {
+                if let Some((x, z, name)) = find_start(thread, *index, set, structures, (cx, cz))? {
                     local = Some((locate(x, z, offset), name));
                     local_dist = dist;
                 }
@@ -956,8 +981,8 @@ pub(crate) fn locate_structure<'a>(
         // placements at a radius, return the nearest found so far if any hit.
         let spreads: Vec<_> = scans
             .iter()
-            .filter_map(|(_, structures, placement)| match placement {
-                Placement::RandomSpread(spread) => Some((spread, structures)),
+            .filter_map(|(index, set, structures)| match &set.placement {
+                Placement::RandomSpread(spread) => Some((index, set, spread, structures)),
                 _ => None,
             })
             .collect();
@@ -966,7 +991,7 @@ pub(crate) fn locate_structure<'a>(
             let cz0 = origin.z.div_euclid(16);
             for radius in 0..=max_search_radius {
                 let mut found = false;
-                for (spread, structures) in &spreads {
+                for (index, set, spread, structures) in &spreads {
                     let spacing = spread.spacing;
                     let mut hit = None;
                     'edges: for x in -radius..=radius {
@@ -981,7 +1006,9 @@ pub(crate) fn locate_structure<'a>(
                                 cx0 + spacing * x,
                                 cz0 + spacing * z,
                             );
-                            if let Some((x, z, name)) = find_start(thread, structures, (tx, tz))? {
+                            if let Some((x, z, name)) =
+                                find_start(thread, **index, set, structures, (tx, tz))?
+                            {
                                 hit = Some((locate(x, z, spread.common.locate_offset), name));
                                 break 'edges;
                             }

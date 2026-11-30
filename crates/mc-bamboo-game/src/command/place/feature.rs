@@ -75,7 +75,7 @@ fn place_feature(
         } else {
             generator.settings().sea_level
         };
-        let mut world = FeatureWorld::new(&input, sea_level, config.seed)?;
+        let world = FeatureWorld::new(&input, sea_level, config.seed)?;
         let zoom = obfuscate_seed(config.seed);
         let mut context = Context::uncached();
         let manager = BiomeManager::new(generator.biome_source(), config.seed);
@@ -104,16 +104,18 @@ fn place_feature(
             region_random: random.source(),
         };
         let BlockPos { x, y, z } = pos;
-        let outcome = place_placed(
-            registry,
-            &definition,
-            &[],
-            &mut world,
-            &mut env,
-            &random,
-            (x, y, z),
-        );
-        Ok((world.finish(!outcome.supported), outcome))
+        Ok(snapshot::with_live_chunks(region, world, |mut world| {
+            let outcome = place_placed(
+                registry,
+                &definition,
+                &[],
+                &mut world,
+                &mut env,
+                &random,
+                (x, y, z),
+            );
+            (world.finish(!outcome.supported), outcome)
+        }))
     })
     .map_err(|_| fail("commands.place.feature.failed"))?;
     snapshot::restore_random(region, &random);
@@ -132,8 +134,14 @@ fn place_feature(
 
 fn valid_inline_feature(feature: &serde_json::Value) -> bool {
     let kind = feature.get("type").and_then(serde_json::Value::as_str);
-    let provider = feature
-        .pointer("/config/to_place/type")
-        .and_then(serde_json::Value::as_str);
-    kind == Some("minecraft:simple_block") && provider == Some("minecraft:simple_state_provider")
+    kind == Some("minecraft:simple_block")
+        && feature.get("to_place").is_some_and(|provider| {
+            let state = match provider.get("type").and_then(serde_json::Value::as_str) {
+                Some("minecraft:simple") => provider.get("state"),
+                None if provider.get("id").is_some() => Some(provider),
+                _ => None,
+            };
+            state
+                .is_some_and(|state| mc_bamboo_worldgen::feature::state::parse_state(state).is_ok())
+        })
 }

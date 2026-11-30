@@ -143,6 +143,12 @@ pub struct FeatureResult {
     /// Entities placed into chunks by structure pieces during world generation
     /// (`addFreshEntityWithPassengers`), in call order.
     pub entities: Vec<GeneratedEntity>,
+    /// 实时拼图放置产生的模板实体。
+    /// Template entities placed by live jigsaw placement.
+    pub template_entities: Vec<crate::structure::jigsaw::place::PlacedEntity>,
+    /// 命令对 3×3 之外已加载区块的改动。
+    /// Command updates to loaded chunks outside the 3×3 area.
+    pub extra_blocks: Vec<(i32, i32, i32, u32)>,
     /// 本区块涉及了未移植的地物 / 修饰器 / 谓词，对拍时不参与逐方块比较。
     pub unsupported: bool,
 }

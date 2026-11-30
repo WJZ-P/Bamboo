@@ -16,7 +16,7 @@ use super::{
     GlobalPort,
     blocks::{block_position, loaded_block, required_block_pos},
     catalog::Builder,
-    feedback::{self, CommandFail, fail, fail_with},
+    feedback::{self, CommandFail, fail},
     source,
 };
 
@@ -72,10 +72,13 @@ fn fill_biomes(
         * (i64::from(max.z - min.z) + 1);
     let limit = region.global.block_rules.max_block_modifications;
     if volume > i64::from(limit) {
-        return Err(fail_with(
-            "commands.fillbiome.toobig",
-            [limit.into(), volume.into()],
-        ));
+        return Err(CommandFail {
+            message: Component::translate_typed(
+                "commands.fillbiome.toobig",
+                [limit.into(), volume.into()],
+            ),
+            cursor: None,
+        });
     }
     let biome = parsed
         .get("biome")

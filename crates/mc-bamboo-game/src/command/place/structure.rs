@@ -108,6 +108,10 @@ fn place_structure(
             StartPieces::Sparse(_) => return Err(failure()),
         },
     };
+    let mut layout = match &input.pieces {
+        place_step::StartPieces::Layout(pieces) => pieces.clone(),
+        _ => Vec::new(),
+    };
     let lists = worldgen_features::processor_lists().map_err(|_| failure())?;
     for z in from.z..=to.z {
         for x in from.x..=to.x {
@@ -116,6 +120,7 @@ fn place_structure(
                     world,
                     ctx.feature_chunks,
                     &input,
+                    &mut layout,
                     random,
                     lists,
                     ctx,
@@ -204,7 +209,7 @@ fn run_placement(
         let sea_level = flat
             .as_ref()
             .map_or(generator.settings().sea_level, |_| SEA_LEVEL);
-        let mut world = FeatureWorld::new(&input, sea_level, config.seed)?;
+        let world = FeatureWorld::new(&input, sea_level, config.seed)?;
         let manager = BiomeManager::new(generator.biome_source(), config.seed);
         let ctx = FeaturePlacementContext {
             registry: generator.feature_registry(),
@@ -219,8 +224,10 @@ fn run_placement(
             region_random: random.source(),
             feature_chunks: &input,
         };
-        let outcome = place(&mut world, &ctx, &random);
-        Ok((world.finish(outcome.is_err()), outcome))
+        Ok(snapshot::with_live_chunks(region, world, |mut world| {
+            let outcome = place(&mut world, &ctx, &random);
+            (world.finish(outcome.is_err()), outcome)
+        }))
     })?;
     snapshot::restore_random(region, &random);
     snapshot::apply(region, id, &input, result);

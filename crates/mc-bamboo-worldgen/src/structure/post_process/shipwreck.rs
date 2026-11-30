@@ -28,12 +28,6 @@ const PIVOT: (i32, i32) = (4, 15);
 /// `ShipwreckPieces.NUMBER_OF_BLOCKS_ALLOWED_IN_WORLD_GEN_REGION`.
 const MAX_TEMPLATE_SIZE: i32 = 32;
 
-/// `ShipwreckPieces.MARKERS_TO_LOOT` 的三个 marker 名（战利品表本身只取随机数）。
-///
-/// The three marker names of `ShipwreckPieces.MARKERS_TO_LOOT` (the loot table itself only
-/// draws a random number).
-const MARKERS: [&str; 3] = ["map_chest", "treasure_chest", "supply_chest"];
-
 /// `ShipwreckPiece.makeSettings(rotation)`。
 ///
 /// `ShipwreckPiece.makeSettings(rotation)`.
@@ -148,9 +142,13 @@ fn handle_data_marker(
     metadata: &str,
     pos: (i32, i32, i32),
 ) {
-    if MARKERS.contains(&metadata) {
-        context.seed_loot_table((pos.0, pos.1 - 1, pos.2));
-    }
+    let table = match metadata {
+        "map_chest" => "minecraft:chests/shipwreck_map",
+        "treasure_chest" => "minecraft:chests/shipwreck_treasure",
+        "supply_chest" => "minecraft:chests/shipwreck_supply",
+        _ => return,
+    };
+    context.set_chest_loot_table((pos.0, pos.1 - 1, pos.2), table);
 }
 
 fn extra_int(piece: &Piece, key: &str) -> Option<i32> {

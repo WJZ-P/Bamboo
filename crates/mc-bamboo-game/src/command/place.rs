@@ -71,7 +71,7 @@ fn report(region: &mut Region, id: PlayerId, key: &str, name: Option<&str>, pos:
         name.map(TranslateArg::from)
             .into_iter()
             .chain([pos.x.into(), pos.y.into(), pos.z.into()]);
-    feedback::success(region, id, Component::translate(key, args), true);
+    feedback::success(region, id, Component::translate_typed(key, args), true);
     feedback::set_result(1);
 }
 

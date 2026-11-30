@@ -4,7 +4,14 @@
 
 use std::{sync::OnceLock, time::Instant};
 
-use mc_bamboo_blocks::{World, archive::entity::read_entity_tree, entity::ChunkEntities};
+use mc_bamboo_blocks::{
+    World,
+    archive::entity::read_entity_tree,
+    entity::{
+        ChunkEntities,
+        mob::spawn::{SpawnReason, finalize_spawn},
+    },
+};
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value};
 use mc_bamboo_data::{block_of_state, blocks, structures::ENTRIES};
 use mc_bamboo_nbt::Tag;
@@ -134,7 +141,7 @@ fn place(
     place_in_world(&mut level, &template, pos_tuple, &settings, &random)
         .ok_or_else(|| fail("commands.place.template.failed"))?;
     for entity in place_entities(&template, pos_tuple, mirror as u32, rotation as u32, None) {
-        spawn_entity(region, entity);
+        spawn_entity(region, entity, false);
     }
     report(
         region,
@@ -154,7 +161,7 @@ fn random_seed(seed: i32) -> i64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as i64
 }
 
-fn spawn_entity(region: &mut Region, entity: PlacedEntity) {
+pub(super) fn spawn_entity(region: &mut Region, entity: PlacedEntity, finalize: bool) {
     let (x, y, z) = entity.block_pos;
     let chunk = BlockPos::new(x, y, z).chunk();
     if !region.chunks.is_loaded(chunk) {
@@ -173,7 +180,16 @@ fn spawn_entity(region: &mut Region, entity: PlacedEntity) {
         "UUID".into(),
         Tag::IntArray([96, 64, 32, 0].map(|shift| (uuid >> shift) as i32).to_vec()),
     ));
-    if let Ok(Some(rows)) = read_entity_tree(&Tag::Compound(fields), &mut 0) {
+    if let Ok(Some(mut rows)) = read_entity_tree(&Tag::Compound(fields), &mut 0) {
+        if finalize && !rows.is_empty() {
+            let mut root = rows.remove(0).into_entity();
+            if let Some(kind) = root.kind.mob().map(|mob| mob.mob_type) {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                finalize_spawn(&mut world, kind, &mut root, SpawnReason::Structure);
+            }
+            rows.insert(0, root.split());
+        }
         region
             .entities
             .insert_chunk(ChunkEntities::from_parts(rows, Vec::new()));

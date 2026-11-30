@@ -253,6 +253,7 @@ pub struct WorldStructureState {
     pub pools: Arc<TemplatePools>,
     pub seed: i64,
     flat_order: Option<Vec<String>>,
+    possible_biomes: HashSet<String>,
 }
 
 impl WorldStructureState {
@@ -369,6 +370,10 @@ impl WorldStructureState {
             pools: worldgen.template_pools().clone(),
             seed,
             flat_order,
+            possible_biomes: possible
+                .into_iter()
+                .map(|id| BIOME_CLIMATES[id as usize].name.to_owned())
+                .collect(),
         })
     }
 
@@ -436,7 +441,48 @@ impl StartContext<'_> {
             return Ok(None);
         };
         let allowed = allowed_biome_names(def)?;
+        if allowed.is_disjoint(&self.state.possible_biomes) {
+            return Ok(None);
+        }
         self.generate_start_with_biomes(resolver, def, chunk, &allowed)
+    }
+
+    /// 放置前检查群系和中心拼图是否允许生成起点。
+    ///
+    /// Check the biome and center jigsaw piece before generating a locate candidate.
+    pub fn could_locate_start(
+        &self,
+        resolver: &mut BiomeResolver<'_>,
+        structure_id: &str,
+        chunk: (i32, i32),
+    ) -> bool {
+        let Some(def) = self.state.structures.get(structure_id) else {
+            return false;
+        };
+        let Ok(allowed) = allowed_biome_names(def) else {
+            return false;
+        };
+        if allowed.is_disjoint(&self.state.possible_biomes) {
+            return false;
+        }
+        let Some(config) = self.state.jigsaw.get(structure_id) else {
+            return true;
+        };
+        jigsaw::center_piece(
+            config,
+            &self.state.pools,
+            self.generator,
+            &allowed,
+            self.dims,
+            self.state.seed,
+            chunk,
+        )
+        .is_ok_and(|point| {
+            point.is_some_and(|point| {
+                let (x, y, z) = point.position;
+                is_valid_biome_at(resolver, x, y, z, &allowed)
+            })
+        })
     }
 
     /// `PlaceCommand.placeStructure` 单独生成起点，允许任何群系。

@@ -10,7 +10,7 @@ use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
 use mc_bamboo_data::{blocks, registries};
 use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT, chunk::HeightmapKind};
 use mc_bamboo_worldgen::{
-    feature::{FeatureChunks, FeatureResult, Heightmaps},
+    feature::{FeatureChunks, FeatureResult, Heightmaps, world::FeatureWorld},
     random::{Random, WorldgenRandom},
 };
 
@@ -67,6 +67,37 @@ pub(super) fn read(region: &Region, center: ChunkPos) -> FeatureChunks {
     }
 }
 
+/// 向实时区块查询放置快照之外的高度。
+///
+/// Read the height from a live chunk outside the placement snapshot.
+fn height(
+    region: &Region,
+    kind: mc_bamboo_worldgen::feature::world::HeightmapKind,
+    x: i32,
+    z: i32,
+) -> i32 {
+    use mc_bamboo_worldgen::feature::world::HeightmapKind as Source;
+    let kind = match kind {
+        Source::WorldSurface | Source::WorldSurfaceWg => HeightmapKind::WorldSurface,
+        Source::OceanFloor | Source::OceanFloorWg => HeightmapKind::OceanFloor,
+        Source::MotionBlocking => HeightmapKind::MotionBlocking,
+        Source::MotionBlockingNoLeaves => HeightmapKind::MotionBlockingNoLeaves,
+    };
+    region.chunks.column_height(kind, x, z).unwrap_or(MIN_Y)
+}
+
+/// 以当前区块的方块和高度图补全生成视图。
+/// Back the generation view with live block and height reads.
+pub(super) fn with_live_chunks<'a, T>(
+    region: &Region,
+    world: FeatureWorld<'a>,
+    place: impl FnOnce(FeatureWorld<'_>) -> T,
+) -> T {
+    let height = |kind, x, z| height(region, kind, x, z);
+    let block = |x, y, z| region.chunks.block(BlockPos::new(x, y, z));
+    place(world.with_live_chunks(&height, &block))
+}
+
 fn chunk_at(center: ChunkPos, index: usize) -> ChunkPos {
     ChunkPos::new(
         center.x + (index % 3) as i32 - 1,
@@ -107,6 +138,10 @@ pub(super) fn apply(
                 }
             }
         }
+        for (x, y, z, state) in result.extra_blocks {
+            let pos = BlockPos::new(x, y, z);
+            world.set_block(pos, BlockState(state), UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE);
+        }
         for (x, y, z) in result.post_processing {
             let pos = BlockPos::new(x, y, z);
             let state = world.block_state(pos);
@@ -123,6 +158,9 @@ pub(super) fn apply(
         if let Err(error) = crate::region::block_entity_cell::write(region, pos, &nbt) {
             tracing::debug!(?pos, ?error, "could not install generated block entity");
         }
+    }
+    for entity in result.template_entities {
+        super::template::spawn_entity(region, entity, true);
     }
     for descriptor in result.entities {
         let Some(kind) =

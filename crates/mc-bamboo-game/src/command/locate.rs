@@ -193,18 +193,18 @@ fn show_result(
     } else {
         "~".into()
     };
-    let coords = Component::translate(
+    let coords = Component::translate_typed(
         "chat.coordinates",
         [pos.x.into(), y.as_str().into(), pos.z.into()],
     );
-    let coords = Component::translate("chat.square_brackets", [coords.into()])
+    let coords = Component::translate_typed("chat.square_brackets", [coords.into()])
         .color(Color::Green)
         .suggest_command(&format!("/tp @s {} {y} {}", pos.x, pos.z))
-        .hover_show_text(Component::translate("chat.coordinates.tooltip", []));
+        .hover_show_text(Component::translate_typed("chat.coordinates.tooltip", []));
     feedback::success(
         region,
         source,
-        Component::translate(key, [name.as_str().into(), coords.into(), distance.into()]),
+        Component::translate_typed(key, [name.as_str().into(), coords.into(), distance.into()]),
         false,
     );
     tracing::info!("Locating element {name} took {} ms", elapsed.as_millis());
