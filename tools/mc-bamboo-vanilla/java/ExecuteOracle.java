@@ -336,6 +336,94 @@ public final class ExecuteOracle {
         // 实体子谓词 minecraft:slots（牛的空主手）
         "execute as @e[type=cow,limit=1,sort=nearest] if predicate {type:\"entity_properties\",entity:\"this\",predicate:{slots:{\"weapon.mainhand\":{}}}} run setblock 4 -60 6 stone",
         "execute as @e[type=cow,limit=1,sort=nearest] if predicate {type:\"entity_properties\",entity:\"this\",predicate:{slots:{\"weapon.mainhand\":{items:\"minecraft:stone\"}}}} run setblock 4 -60 6 stone",
+        // /tag：加删、重复、选择器 tag=、返回值、列表（排序）、非生物实体
+        "tag @s add vip",
+        "tag @s add vip ;; tag @s add vip",
+        "tag @s remove vip",
+        "tag @s add vip ;; tag @s remove vip",
+        "tag @e[type=cow] add herd",
+        "tag @e[type=cow] add herd ;; execute as @e[type=cow,tag=herd] at @s run setblock ~ ~ ~ stone",
+        "tag @e[type=cow,limit=1,sort=nearest] add herd ;; execute as @e[type=cow,tag=!herd] at @s run setblock ~ ~ ~ stone",
+        "tag @e[type=cow] add herd ;; execute store result score #total result run tag @e[type=cow] remove herd",
+        "tag @e[type=cow,limit=1,sort=furthest] add herd ;; execute store result score #total result run tag @e[type=cow] add herd",
+        "execute if entity @s[tag=] run setblock 4 -60 6 stone",
+        "tag @s add vip ;; execute if entity @s[tag=] run setblock 4 -60 6 stone",
+        "execute if entity @s[tag=!] run setblock 4 -60 6 stone",
+        "tag @s add vip ;; execute if entity @s[tag=!] run setblock 4 -60 6 stone",
+        "tag @s add b ;; tag @s add a ;; tag @s add c ;; tag @s list",
+        "tag @s add b ;; tag @s add a ;; execute store result score #total result run tag @s list",
+        "tag @e[type=cow] list",
+        "tag @e[type=cow] add herd ;; tag @e[type=cow,limit=1,sort=nearest] add calf ;; execute store result score #total result run tag @e[type=cow] list",
+        "summon minecraft:command_block_minecart 4 -60 6 ;; tag @e[type=command_block_minecart] add m ;; execute if entity @e[type=command_block_minecart,tag=m] run setblock 4 -60 6 stone",
+        "summon minecraft:pig 4 -60 6 {Tags:[\"b\",\"a\",\"b\"]} ;; tag @e[type=pig] list",
+        // /attribute：取值、倍数、基础值、修饰符、各种失败
+        "execute store result score #total result run attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health get",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:movement_speed get 1000",
+        "execute store result score #total result run attribute @e[type=cow,limit=1,sort=nearest] minecraft:movement_speed base get 1000",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health base set 30 ;; execute store result score #total result run attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health base get",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health base set 30",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health base set 30 ;; attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health base reset",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:armor modifier add bamboo:plate 4 add_value",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:armor modifier add bamboo:plate 4 add_value ;; execute store result score #total result run attribute @e[type=cow,limit=1,sort=nearest] minecraft:armor get",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:armor modifier add bamboo:plate 4 add_value ;; attribute @e[type=cow,limit=1,sort=nearest] minecraft:armor modifier add bamboo:plate 1 add_value",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health modifier add bamboo:m 0.5 add_multiplied_base ;; execute store result score #total result run attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health get 10",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health modifier add bamboo:m 1 add_multiplied_total ;; execute store result score #total result run attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health get",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health modifier add bamboo:m 2 add_value ;; execute store result score #total result run attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health modifier value get bamboo:m 3",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health modifier add bamboo:m 2 add_value ;; attribute @e[type=cow,limit=1,sort=nearest] minecraft:max_health modifier remove bamboo:m",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:armor modifier remove bamboo:none",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:armor modifier value get bamboo:none",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:block_interaction_range get",
+        "attribute @e[type=cow,limit=1,sort=nearest] minecraft:block_interaction_range base reset",
+        "execute store result score #total result run attribute @s minecraft:max_health get",
+        "summon minecraft:command_block_minecart 4 -60 6 ;; attribute @e[type=command_block_minecart,limit=1] minecraft:max_health get",
+        // /rotate：绝对、相对、看向坐标、看向实体、多目标报错
+        "rotate @s 90 45",
+        "rotate @s 90 45 ;; execute if entity @s[y_rotation=89..91,x_rotation=44..46] run setblock 4 -60 6 stone",
+        "rotate @s ~10 ~-5 ;; execute if entity @s[y_rotation=9..11,x_rotation=-6..-4] run setblock 4 -60 6 stone",
+        "rotate @s 0 120 ;; execute if entity @s[x_rotation=89..91] run setblock 4 -60 6 stone",
+        "rotate @s facing 8.5 -60 20 ;; execute if entity @s[y_rotation=-1..1,x_rotation=-1..1] run setblock 4 -60 6 stone",
+        "rotate @e[type=cow,limit=1,sort=nearest] facing 4.5 -60 6.5 ;; execute as @e[type=cow,limit=1,sort=nearest] at @s rotated as @s run setblock ^ ^ ^2 stone",
+        "rotate @e[type=cow,limit=1,sort=nearest] facing entity @e[type=cow,limit=1,sort=furthest] ;; execute as @e[type=cow,limit=1,sort=nearest] if entity @s[y_rotation=134..136] run setblock 4 -60 6 stone",
+        "execute store result score #total result run rotate @e[type=cow,limit=1,sort=nearest] 10 10",
+        "rotate @e[type=cow] 10 10",
+        // /swing：多目标、指定手和动作、来源实体、非生物
+        "swing @e[type=cow]",
+        "execute store result score #total result run swing @e[type=cow] offhand stab 3",
+        "execute as @e[type=cow,limit=1,sort=nearest] run swing",
+        "swing @e[type=cow,limit=1,sort=nearest] mainhand none",
+        "summon minecraft:command_block_minecart 4 -60 6 ;; swing @e[type=command_block_minecart]",
+        // /spectate：玩家不在旁观模式、附身自己
+        "spectate @e[type=cow,limit=1,sort=nearest]",
+        "spectate @s",
+        "spectate",
+        // /teammsg /tm：没有队伍、有队伍时的收件人数
+        "teammsg hello",
+        "team add red ;; team join red @s ;; execute store result score #total result run teammsg hello",
+        "team add red ;; team join red @s ;; execute store result score #total result run tm hello",
+        // /recipe：给、收回、全部、特殊配方、实体谓词 recipes
+        "recipe give @s minecraft:oak_planks",
+        "recipe give @s minecraft:oak_planks ;; recipe give @s minecraft:oak_planks",
+        "recipe take @s minecraft:oak_planks",
+        "recipe give @s minecraft:oak_planks ;; execute store result score #total result run recipe take @s *",
+        "execute store result score #total result run recipe give @s *",
+        "execute store result score #total result run recipe give @s minecraft:map_cloning",
+        "recipe give @s minecraft:repair_item",
+        "recipe give @s minecraft:no_such_recipe",
+        "recipe give @s minecraft:oak_planks ;; execute if predicate {type:\"entity_properties\",entity:\"this\",predicate:{\"type_specific/player\":{recipes:{\"minecraft:oak_planks\":true}}}} run setblock 4 -60 6 stone",
+        "execute if predicate {type:\"entity_properties\",entity:\"this\",predicate:{\"type_specific/player\":{recipes:{\"minecraft:oak_planks\":true}}}} run setblock 4 -60 6 stone",
+        // /spreadplayers：固定线程随机种子；超平坦地面、高台、水面、队伍、失败
+        "spreadplayers 0 0 1 10 false @e[type=cow]",
+        "spreadplayers 0 0 2 30 false @e[type=cow]",
+        "spreadplayers 0 0 1 10 true @e[type=cow]",
+        "spreadplayers 100 -40 3 8 under 100 false @e[type=cow]",
+        "spreadplayers 0 0 50 1 false @e[type=cow]",
+        "spreadplayers 0 0 1 10 under -100 false @e[type=cow]",
+        "fill -12 -61 -12 12 -61 12 water strict ;; spreadplayers 0 0 1 10 false @e[type=cow]",
+        "fill -12 -61 -12 12 -61 12 water strict ;; fill 3 -61 3 3 -61 3 stone strict ;; spreadplayers 0 0 1 10 false @e[type=cow]",
+        "spreadplayers 0 0 1 10 under -62 false @e[type=cow]",
+        "spreadplayers 0 0 1 10 false @e[type=cow] ;; execute as @e[type=cow] store result score @s result run data get entity @s Pos[0] 10 ;; execute as @e[type=cow] run scoreboard players operation #total result += @s result",
+        "fill -2 -55 -2 2 -55 2 stone strict ;; spreadplayers 0 0 1 4 false @e[type=cow]",
+        "fill -2 -55 -2 2 -55 2 stone strict ;; spreadplayers 0 0 1 4 false @e[type=cow] ;; execute as @e[type=cow] at @s if block ~ ~-1 ~ stone run scoreboard players add #total result 1",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */
@@ -701,8 +789,108 @@ public final class ExecuteOracle {
         return String.join(";", entries);
     }
 
+    /** `/spreadplayers` 两边固定的随机种子，和 Rust 侧 `replay_execute` 一致。 */
+    private static final long SPREAD_SEED = 0x5eedL;
+
+    /**
+     * 跑一条命令；`spreadplayers` 开头的改走 {@link #spreadPlayersPinned}。
+     *
+     * Run one command; one starting with `spreadplayers` goes through
+     * {@link #spreadPlayersPinned} instead.
+     */
+    private static void perform(Official official, CommandSourceStack source, String command)
+            throws Exception {
+        if (command.startsWith("spreadplayers ")) {
+            try {
+                spreadPlayersPinned(official, source, command);
+            } catch (com.mojang.brigadier.exceptions.CommandSyntaxException error) {
+                source.sendFailure(net.minecraft.network.chat.ComponentUtils.fromMessage(
+                        error.getRawMessage()));
+            }
+            return;
+        }
+        official.commands.performCommand(
+                official.commands.getDispatcher().parse(command, source), command);
+    }
+
+    /**
+     * `/spreadplayers` 用 `RandomSource.createThreadLocalInstance()`，种子是 Netty
+     * `ThreadLocalRandom.current().nextLong()`；Netty 4.2 每次 `current()` 都新建一个，种子里有
+     * `System.nanoTime()`，没法固定。这里用官方解析器解出同样的参数，按 `spreadPlayers` 的字节码
+     * 顺序直接调官方的 `createInitialPositions` / `spreadPositions` / `setPlayerPositions`，
+     * 只把随机源换成种子固定的 `SingleThreadedRandomSource`。
+     *
+     * `/spreadplayers` uses `RandomSource.createThreadLocalInstance()`, seeded by Netty's
+     * `ThreadLocalRandom.current().nextLong()`; Netty 4.2 builds a new one on every
+     * `current()` with `System.nanoTime()` in the seed, so it cannot be pinned. Parse the
+     * same arguments with the official parser and call the official `createInitialPositions`
+     * / `spreadPositions` / `setPlayerPositions` in `spreadPlayers`' bytecode order, with a
+     * `SingleThreadedRandomSource` of a fixed seed as the only change.
+     */
+    private static void spreadPlayersPinned(Official official, CommandSourceStack source,
+            String command) throws Exception {
+        var context = official.commands.getDispatcher().parse(command, source).getContext()
+                .build(command);
+        Vec2 center = net.minecraft.commands.arguments.coordinates.Vec2Argument.getVec2(context, "center");
+        float spreadDistance = com.mojang.brigadier.arguments.FloatArgumentType.getFloat(context, "spreadDistance");
+        float maxRange = com.mojang.brigadier.arguments.FloatArgumentType.getFloat(context, "maxRange");
+        boolean respectTeams = com.mojang.brigadier.arguments.BoolArgumentType.getBool(context, "respectTeams");
+        var targets = net.minecraft.commands.arguments.EntityArgument.getEntities(context, "targets");
+        ServerLevel level = source.getLevel();
+        int maxHeight = context.getNodes().stream().anyMatch(node -> node.getNode().getName().equals("maxHeight"))
+                ? com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(context, "maxHeight")
+                : level.getMaxY() + 1;
+        Class<?> owner = net.minecraft.server.commands.SpreadPlayersCommand.class;
+        int minY = level.getMinY();
+        if (maxHeight < minY) {
+            var invalid = owner.getDeclaredField("ERROR_INVALID_MAX_HEIGHT");
+            invalid.setAccessible(true);
+            throw ((com.mojang.brigadier.exceptions.Dynamic2CommandExceptionType) invalid.get(null))
+                    .create(maxHeight, minY);
+        }
+        var random = new net.minecraft.world.level.levelgen.SingleThreadedRandomSource(SPREAD_SEED);
+        double minX = (double) (center.x - maxRange);
+        double minZ = (double) (center.y - maxRange);
+        double maxX = (double) (center.x + maxRange);
+        double maxZ = (double) (center.y + maxRange);
+        var teams = owner.getDeclaredMethod("getNumberOfTeams", java.util.Collection.class);
+        teams.setAccessible(true);
+        int count = respectTeams ? (int) teams.invoke(null, targets) : targets.size();
+        Class<?> position = Class.forName("net.minecraft.server.commands.SpreadPlayersCommand$Position");
+        Class<?> positions = java.lang.reflect.Array.newInstance(position, 0).getClass();
+        var create = owner.getDeclaredMethod("createInitialPositions", net.minecraft.util.RandomSource.class,
+                int.class, double.class, double.class, double.class, double.class);
+        create.setAccessible(true);
+        Object points = create.invoke(null, random, count, minX, minZ, maxX, maxZ);
+        var spread = owner.getDeclaredMethod("spreadPositions", Vec2.class, double.class, ServerLevel.class,
+                net.minecraft.util.RandomSource.class, double.class, double.class, double.class, double.class,
+                int.class, positions, boolean.class);
+        spread.setAccessible(true);
+        try {
+            spread.invoke(null, center, (double) spreadDistance, level, random, minX, minZ, maxX, maxZ,
+                    maxHeight, points, respectTeams);
+        } catch (java.lang.reflect.InvocationTargetException error) {
+            throw (Exception) error.getCause();
+        }
+        var place = owner.getDeclaredMethod("setPlayerPositions", java.util.Collection.class, ServerLevel.class,
+                positions, int.class, boolean.class);
+        place.setAccessible(true);
+        double distance = (double) place.invoke(null, targets, level, points, maxHeight, respectTeams);
+        int length = java.lang.reflect.Array.getLength(points);
+        source.sendSuccess(() -> Component.translatable(
+                "commands.spreadplayers.success." + (respectTeams ? "teams" : "entities"),
+                length, center.x, center.y, String.format(java.util.Locale.ROOT, "%.2f", distance)), true);
+    }
+
     private static void emit(Writer out, Official official, String line) throws Exception {
         Scene scene = new Scene(official, false);
+        // `/teammsg` 从玩家名单里找收件人，队伍命令会 `broadcastAll`：名单里只有这名玩家。
+        // `/teammsg` finds recipients in the player list and team commands `broadcastAll`:
+        // the list holds just this player.
+        var list = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
+        set(net.minecraft.server.players.PlayerList.class, list, "players",
+                new ArrayList<ServerPlayer>(List.of(scene.player)));
+        official.server.setPlayerList(list);
         // ` ;; ` 隔开的最后一段是被比较的命令，前面每一段都是准备命令。
         // The last ` ;; `-separated part is the measured command; every earlier part is setup.
         String[] parts = line.split(" ;; ");
@@ -710,8 +898,7 @@ public final class ExecuteOracle {
         CommandSourceStack source = scene.source;
         for (int i = 0; i + 1 < parts.length; i++) {
             try {
-                official.commands.performCommand(
-                        official.commands.getDispatcher().parse(parts[i], source), parts[i]);
+                perform(official, source, parts[i]);
             } catch (Throwable ignored) {
             }
         }
@@ -726,8 +913,7 @@ public final class ExecuteOracle {
             setStatic(SharedConstants.class, "IS_RUNNING_IN_IDE", true);
         }
         try {
-            official.commands.performCommand(
-                    official.commands.getDispatcher().parse(command, measured), command);
+            perform(official, measured, command);
         } catch (Throwable error) {
             feedback.add("L[throw:" + error.getClass().getSimpleName() + "]");
             if (DEBUG) {
@@ -803,10 +989,16 @@ public final class ExecuteOracle {
             // Bamboo 的 `Component.translate` 用 NBT 列表存参数，混合类型时
             // `unify_elements` 会把数字转成 `{text:"n"}`；这里对混合参数做
             // 同样的归一化，纯数字参数（如 `commands.setblock.success`）仍按 S[]。
+            // 字符串参数在 Bamboo 里也是文本，所以「字符串 + 数字」同样算混合
+            // （如 `commands.tag.add.success.multiple` 的标签名和个数）。
+            // A string argument is text in Bamboo too, so "string + number" counts as
+            // mixed as well (e.g. the tag name and count of
+            // `commands.tag.add.success.multiple`).
             boolean hasComponent = false;
             boolean hasPlain = false;
             for (Object arg : args) {
-                if (arg instanceof Component || arg instanceof net.minecraft.network.chat.contents.PlainTextContents) {
+                if (arg instanceof Component || arg instanceof net.minecraft.network.chat.contents.PlainTextContents
+                        || arg instanceof String) {
                     hasComponent = true;
                 } else {
                     hasPlain = true;
@@ -994,6 +1186,24 @@ public final class ExecuteOracle {
             set(Entity.class, player, "level", level);
             set(Entity.class, player, "position", new Vec3(8.5, -60.0, 8.5));
             player.setUUID(java.util.UUID.fromString("00000000-0000-0000-0000-000000000001"));
+            // Unsafe 分配的玩家没跑字段初始化：`/tag` 要 `Entity.tags`，`/recipe` 要配方书。
+            // The Unsafe-allocated player skipped field initialisers: `/tag` needs
+            // `Entity.tags` and `/recipe` needs the recipe book.
+            set(Entity.class, player, "tags", new java.util.HashSet<String>());
+            // `/rotate` 的 `forceSetRotation` 会碰插值器：按玩家自己的 `createInterpolationHandler` 建。
+            // `/rotate`'s `forceSetRotation` touches the interpolation handler: build it with
+            // the player's own `createInterpolationHandler`.
+            var interpolation = Entity.class.getDeclaredMethod("createInterpolationHandler");
+            interpolation.setAccessible(true);
+            set(Entity.class, player, "interpolationHandler", interpolation.invoke(player));
+            // `PositionMoveRotation.of` 读 `getKnownMovement()`，玩家给的是 `lastKnownClientMovement`。
+            // `PositionMoveRotation.of` reads `getKnownMovement()`, which for a player is
+            // `lastKnownClientMovement`.
+            set(Entity.class, player, "deltaMovement", Vec3.ZERO);
+            set(ServerPlayer.class, player, "lastKnownClientMovement", Vec3.ZERO);
+            set(ServerPlayer.class, player, "recipeBook", new net.minecraft.stats.ServerRecipeBook(
+                    (key, output) -> official.server.getRecipeManager()
+                            .listDisplaysForRecipe(key, output)));
             level.players().add(player);
             tracked.add(player);
             for (int i = 0; i < 2; i++) {
@@ -1223,7 +1433,25 @@ public final class ExecuteOracle {
 
         @Override
         public BlockState getBlockState(BlockPos pos) {
-            return blocks.getOrDefault(pos.asLong(), Blocks.AIR.defaultBlockState());
+            BlockState edited = blocks.get(pos.asLong());
+            return edited != null ? edited : flatLayer(pos.getY());
+        }
+
+        /**
+         * 没改过的位置是默认超平坦：-64 基岩、-63 和 -62 泥土、-61 草方块，再往上是空气；
+         * 和 `getHeight` 的 -60 以及 Rust 侧 `replay_execute` 的无限超平坦区块一致。
+         *
+         * Unedited positions are the default superflat: bedrock at -64, dirt at -63 and -62,
+         * grass at -61, air above; consistent with `getHeight`'s -60 and the infinite flat
+         * chunks of the Rust-side `replay_execute`.
+         */
+        private static BlockState flatLayer(int y) {
+            return switch (y) {
+                case -64 -> Blocks.BEDROCK.defaultBlockState();
+                case -63, -62 -> Blocks.DIRT.defaultBlockState();
+                case -61 -> Blocks.GRASS_BLOCK.defaultBlockState();
+                default -> Blocks.AIR.defaultBlockState();
+            };
         }
 
         @Override
@@ -1259,7 +1487,7 @@ public final class ExecuteOracle {
             // Official `Level.setBlock` returns false when the state does not change, which is
             // what makes `/setblock` report `commands.setblock.failed`.
             BlockState previous = blocks.put(pos.asLong(), state);
-            return state != (previous == null ? Blocks.AIR.defaultBlockState() : previous);
+            return state != (previous == null ? flatLayer(pos.getY()) : previous);
         }
 
         @Override

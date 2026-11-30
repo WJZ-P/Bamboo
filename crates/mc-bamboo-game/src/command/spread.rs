@@ -46,47 +46,34 @@ const MAX_ITERATION_COUNT: i32 = 10_000;
 const FAR: f64 = f32::MAX as f64;
 
 thread_local! {
-    /// 对拍和测试固定的 `ThreadLocalRandom` 内部种子（`Thread.threadLocalRandomSeed`）；
-    /// 没设时每次用不同的种子。
+    /// 对拍和测试固定的随机种子（`SingleThreadedRandomSource` 的种子）；没设时每次用不同的种子。
     ///
-    /// The `ThreadLocalRandom` internal seed (`Thread.threadLocalRandomSeed`) pinned by
-    /// oracles and tests; when unset each run uses a different seed.
+    /// The random seed (of the `SingleThreadedRandomSource`) pinned by oracles and tests;
+    /// when unset each run uses a different seed.
     static PINNED: Cell<Option<i64>> = const { Cell::new(None) };
 }
 
-/// 固定下一次 `/spreadplayers` 的 `ThreadLocalRandom` 内部种子（对拍用）。
+/// 固定下一次 `/spreadplayers` 的随机种子（对拍和测试用）。
 ///
-/// Pin the `ThreadLocalRandom` internal seed of the next `/spreadplayers` (for oracles).
+/// Pin the random seed of the next `/spreadplayers` (for oracles and tests).
 #[cfg(any(test, feature = "oracle-samples"))]
-pub(crate) fn pin_thread_seed(seed: i64) {
+pub(crate) fn pin_random_seed(seed: i64) {
     PINNED.with(|cell| cell.set(Some(seed)));
 }
 
-/// `ThreadLocalRandom.mix64`。
-///
-/// `ThreadLocalRandom.mix64`.
-fn mix64(mut z: u64) -> u64 {
-    z = (z ^ (z >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
-    z = (z ^ (z >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-    z ^ (z >> 33)
-}
-
 /// 官方 `RandomSource.createThreadLocalInstance()`：`new SingleThreadedRandomSource(
-/// ThreadLocalRandom.current().nextLong())`。固定了内部种子时按 `nextLong` = `mix64(种子 +
-/// GAMMA)` 算出来。
+/// io.netty.util.internal.ThreadLocalRandom.current().nextLong())`。Netty 4.2 每次 `current()`
+/// 都新建一个，种子来自一个全局计数器和 `System.nanoTime()`，所以官方每次都不一样；这里也
+/// 每次换一个种子。
 ///
 /// Official `RandomSource.createThreadLocalInstance()`: `new SingleThreadedRandomSource(
-/// ThreadLocalRandom.current().nextLong())`. With a pinned internal seed `nextLong` is
-/// `mix64(seed + GAMMA)`.
+/// io.netty.util.internal.ThreadLocalRandom.current().nextLong())`. Netty 4.2 builds a new
+/// one on every `current()`, seeded from a global counter and `System.nanoTime()`, so
+/// vanilla differs every time; so does this.
 fn thread_local_random() -> JavaRandom {
-    // 本机 JDK 25 实测：`nextSeed()` 每次给 `threadLocalRandomSeed` 加 0x9e3779b97f4a7c1b。
-    // Measured on the local JDK 25: `nextSeed()` adds 0x9e3779b97f4a7c1b to
-    // `threadLocalRandomSeed` each time.
-    const GAMMA: u64 = 0x9e37_79b9_7f4a_7c1b;
-    let seed = match PINNED.with(Cell::take) {
-        Some(state) => mix64((state as u64).wrapping_add(GAMMA)) as i64,
-        None => crate::spawn_landing::thread_local_seed(),
-    };
+    let seed = PINNED
+        .with(Cell::take)
+        .unwrap_or_else(crate::spawn_landing::thread_local_seed);
     JavaRandom::new(seed)
 }
 

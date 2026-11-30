@@ -20,7 +20,7 @@ fn positions(scene: &Scene) -> Vec<(f64, f64, f64)> {
 #[test]
 fn targets_land_on_block_centres_inside_the_square_and_apart() {
     let mut scene = Scene::new(&[("Kitten", 2), ("Mochi", 0), ("Latte", 0)]);
-    super::pin_thread_seed(12345);
+    super::pin_random_seed(12345);
     let (messages, result) = scene.run("spreadplayers 0 0 4 20 false @a");
     assert_eq!(result, Some(3));
     assert_eq!(messages.len(), 1, "{messages:?}");
@@ -45,7 +45,7 @@ fn targets_land_on_block_centres_inside_the_square_and_apart() {
     }
     // 同一个固定种子跑两次，落点一样。
     // The same pinned seed lands the same way twice.
-    super::pin_thread_seed(12345);
+    super::pin_random_seed(12345);
     scene.run("spreadplayers 0 0 4 20 false @a");
     assert_eq!(positions(&scene), landed);
 }
@@ -56,7 +56,7 @@ fn teams_share_one_point() {
     scene.run("team add red");
     scene.run("team join red Kitten");
     scene.run("team join red Mochi");
-    super::pin_thread_seed(7);
+    super::pin_random_seed(7);
     let (messages, result) = scene.run("spreadplayers 100 -50 2 10 true @a");
     assert_eq!(result, Some(2));
     assert!(
@@ -80,7 +80,7 @@ fn an_impossible_spread_and_a_low_height_fail() {
     );
     // 三个点挤在 3×3 的方块里，互相至少隔 50 格：10000 轮也放不下。
     // Three points in a 3×3 square at least 50 blocks apart never fit in 10000 rounds.
-    super::pin_thread_seed(1);
+    super::pin_random_seed(1);
     let (messages, result) = scene.run("spreadplayers 0 0 50 1 false @a");
     assert_eq!(result, None);
     assert!(
@@ -89,7 +89,7 @@ fn an_impossible_spread_and_a_low_height_fail() {
     );
     // 落脚高度在地面以下：地面那格高于 maxHeight，站不住。
     // A landing height below the surface: the surface block is above maxHeight, so unsafe.
-    super::pin_thread_seed(1);
+    super::pin_random_seed(1);
     let (messages, _) = scene.run(&format!(
         "spreadplayers 0 0 1 5 under {} false @s",
         flat::surface_y() - 1
@@ -112,21 +112,24 @@ fn spreadplayers_needs_level_two() {
 }
 
 #[test]
-fn the_seed_chain_matches_thread_local_random() {
-    // JVM 里实测：`threadLocalRandomSeed` 设成 0 和 12345 时 `ThreadLocalRandom.nextLong()`
-    // 分别是下面两个数，`new SingleThreadedRandomSource(第二个).nextDouble()` 是 0.2645…。
-    // Measured in the JVM: with `threadLocalRandomSeed` at 0 and 12345,
-    // `ThreadLocalRandom.nextLong()` gives these two numbers, and
-    // `new SingleThreadedRandomSource(second).nextDouble()` is 0.2645….
-    const GAMMA: u64 = 0x9e37_79b9_7f4a_7c1b;
-    assert_eq!(super::mix64(GAMMA) as i64, 2_267_549_787_120_298_850);
+fn initial_positions_match_create_initial_positions() {
+    // JVM 里实测：`createInitialPositions(new SingleThreadedRandomSource(0x5eed), 2, -9.5, -9.5,
+    // 10.5, 10.5)` 的两个点，和之后的一个 `nextDouble()`。
+    // Measured in the JVM: the two points of `createInitialPositions(new
+    // SingleThreadedRandomSource(0x5eed), 2, -9.5, -9.5, 10.5, 10.5)` and the next
+    // `nextDouble()`.
+    super::pin_random_seed(0x5eed);
+    let mut random = super::thread_local_random();
+    let mut points = [super::Position::default(); 2];
+    for point in &mut points {
+        point.randomize(&mut random, -9.5, -9.5, 10.5, 10.5);
+    }
     assert_eq!(
-        super::mix64(12345_u64.wrapping_add(GAMMA)) as i64,
-        8_438_686_933_466_716_851
+        [(points[0].x, points[0].z), (points[1].x, points[1].z)],
+        [
+            (4.055_200_947_291_482, 1.980_068_884_890_498),
+            (2.984_035_438_573_331, 6.836_998_573_675_356)
+        ]
     );
-    super::pin_thread_seed(12345);
-    assert_eq!(
-        super::thread_local_random().next_double(),
-        0.264_597_345_197_780_33
-    );
+    assert_eq!(random.next_double(), 0.163_843_116_830_425_4);
 }

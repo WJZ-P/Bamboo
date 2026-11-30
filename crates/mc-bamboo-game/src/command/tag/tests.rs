@@ -189,6 +189,23 @@ fn tagged_entities_are_selected_and_saved() {
 }
 
 #[test]
+fn an_empty_tag_option_matches_entities_without_tags() {
+    // 官方 `EntitySelectorOptions` 的 `tag`：`tag=` 在标签集合为空时成立，`tag=!` 反过来。
+    // Official `EntitySelectorOptions` `tag`: `tag=` holds when the tag set is empty,
+    // `tag=!` the reverse.
+    let mut scene = Scene::new(&[("Kitten", 2)]);
+    let matches = |scene: &mut Scene, selector: &str| {
+        let (messages, _) = scene.run(&format!("tag {selector} list"));
+        messages != ["argument.entity.notfound.entity"]
+    };
+    assert!(matches(&mut scene, "@s[tag=]"));
+    assert!(!matches(&mut scene, "@s[tag=!]"));
+    scene.run("tag @s add vip");
+    assert!(!matches(&mut scene, "@s[tag=]"));
+    assert!(matches(&mut scene, "@s[tag=!]"));
+}
+
+#[test]
 fn tags_keep_the_official_hash_set_order_through_a_save() {
     let mut scene = Scene::new(&[("Kitten", 2)]);
     // `"b".hashCode() = 98`、`"a".hashCode() = 97`，16 个桶时 `a` 在 1 号、`b` 在 2 号。

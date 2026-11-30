@@ -67,7 +67,7 @@ pub(crate) mod select;
 pub(crate) mod slots;
 pub(crate) mod source;
 mod spectate;
-mod spread;
+pub(crate) mod spread;
 mod stopsound;
 pub(crate) mod stopwatch;
 mod structure_predicate;

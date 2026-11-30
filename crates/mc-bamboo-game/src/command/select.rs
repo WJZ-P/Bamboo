@@ -483,11 +483,12 @@ fn matches(
         }
     }
     for (tag, inverted) in &selector.tag_filters {
-        // 官方 `Entity.entityTags()`：空字符串判断标签集合是否为空，否则查集合里有没有它。
-        // Official `Entity.entityTags()`: the empty string tests whether the set
-        // is empty; any other value is looked up in the set.
+        // 官方 `EntitySelectorOptions` 的 `tag`：空字符串在标签集合为空时成立（`tag=!` 反过来），
+        // 否则查集合里有没有它。
+        // Official `EntitySelectorOptions` `tag`: the empty string holds when the tag set
+        // is empty (`tag=!` the reverse); any other value is looked up in the set.
         let has = if tag.is_empty() {
-            !facts.tags.is_empty()
+            facts.tags.is_empty()
         } else {
             facts.tags.iter().any(|entry| entry == tag)
         };

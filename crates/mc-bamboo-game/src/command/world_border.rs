@@ -309,6 +309,14 @@ fn format_seconds(ticks: i64) -> String {
 /// decimal representation: `2.675` prints `"2.68"` in Java but `"2.67"` in Rust,
 /// and `1.25` with `%.1f` is `"1.3"`. Round the shortest decimal string HALF_UP.
 pub(crate) fn format_fixed(value: f64, digits: usize) -> String {
+    // Java `Formatter` 的 `%f` 把非有限值写成 `NaN` / `Infinity` / `-Infinity`。
+    // Java `Formatter` `%f` writes non-finite values as `NaN` / `Infinity` / `-Infinity`.
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+    }
     let text = format!("{value}");
     let (negative, unsigned) = text
         .strip_prefix('-')
@@ -518,6 +526,9 @@ mod tests {
             (59_999_968.0, 0, "59999968"),
             (59_999_968.5, 0, "59999969"),
             (1e-7, 2, "0.00"),
+            (f64::INFINITY, 2, "Infinity"),
+            (f64::NEG_INFINITY, 2, "-Infinity"),
+            (f64::NAN, 2, "NaN"),
         ];
         for &(value, digits, expected) in cases {
             assert_eq!(format_fixed(value, digits), expected, "{value} %.{digits}f");

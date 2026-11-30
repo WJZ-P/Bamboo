@@ -821,16 +821,10 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         mob.no_gravity = tag::bool_or(tag, "NoGravity", false);
         mob.glowing = tag::bool_or(tag, "Glowing", false);
         mob.ticks_frozen = tag::int_or(tag, "TicksFrozen", 0);
-        mob.tags = match tag::field(tag, "Tags") {
-            Some(Tag::List(values)) => values
-                .iter()
-                .filter_map(|value| match value {
-                    Tag::String(text) => Some(text.clone()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        // `Entity.load`：`Tags` 逐个加进 `HashSet`，按它的遍历顺序、去重。
+        // `Entity.load`: `Tags` go into a `HashSet` one by one, in its iteration order and
+        // deduplicated.
+        mob.tags = crate::archive::entity::read_tags(tag);
         // `AbstractCubeMob.readAdditionalSaveData`：`setSize(Size + 1, false)` 在
         // `super.readAdditionalSaveData` 之前，后面读到的 `attributes` 和 `Health` 盖在它上面。
         // `AbstractCubeMob.readAdditionalSaveData`: `setSize(Size + 1, false)` runs ahead of

@@ -1112,12 +1112,24 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
         Some((setups, measured)) => (setups, measured),
         None => ("", line),
     };
+    // `/spreadplayers` 的随机种子官方每次都不一样：两边都固定成同一个数（Java 侧见
+    // `ExecuteOracle.spreadPlayersPinned`）。
+    // Vanilla's `/spreadplayers` seed differs every run: both sides pin the same number
+    // (Java side: `ExecuteOracle.spreadPlayersPinned`).
+    const SPREAD_SEED: i64 = 0x5eed;
+    let pin = |part: &str| {
+        if part.starts_with("spreadplayers ") {
+            command::spread::pin_random_seed(SPREAD_SEED);
+        }
+    };
     for setup in setups.split(" ;; ").filter(|setup| !setup.is_empty()) {
+        pin(setup);
         command::on_command_public(&mut global, &mut region, id, setup);
         global.publish(&mut region);
         region.links.flush();
     }
     let mut feedback = Vec::new();
+    pin(measured);
     command::on_command_public_feedback(&mut global, &mut region, id, measured, &mut feedback);
     region.links.flush();
     // 设了 `EXECUTE_ORACLE_TRACE` 时打出反馈原文，和 Java 侧的同名开关对着看。

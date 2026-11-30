@@ -815,23 +815,24 @@ fn shoulder_tag(entries: &[(String, Tag)], key: &str) -> Option<Tag> {
     }
 }
 
-/// `Entity.load` 的 `Tags`：`Codec.STRING.listOf()` 读出来逐个加进集合；不是列表时按空，
-/// 列表里不是字符串的元素丢掉（`resultOrPartial`）。
+/// `Entity.load` 的 `Tags`：`Codec.STRING.listOf()` 读出来逐个加进 `HashSet`（按它的遍历顺序
+/// 排、去重）；不是列表时按空，列表里不是字符串的元素丢掉（`resultOrPartial`）。
 ///
-/// `Tags` in `Entity.load`: `Codec.STRING.listOf()` added to the set one by one; a non-list
-/// reads as empty and non-string elements are dropped (`resultOrPartial`).
+/// `Tags` in `Entity.load`: `Codec.STRING.listOf()` added to the `HashSet` one by one (in
+/// its iteration order, deduplicated); a non-list reads as empty and non-string elements
+/// are dropped (`resultOrPartial`).
 fn decode_tags(tag: Option<&Tag>) -> Vec<String> {
-    let mut tags: Vec<String> = Vec::new();
-    if let Some(Tag::List(values)) = tag {
-        for value in values {
-            if let Tag::String(text) = value
-                && !tags.contains(text)
-            {
-                tags.push(text.clone());
-            }
-        }
-    }
-    tags
+    let Some(Tag::List(values)) = tag else {
+        return Vec::new();
+    };
+    let strings = values
+        .iter()
+        .filter_map(|value| match value {
+            Tag::String(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    mc_bamboo_protocol::components::java_hash::hash_set_order(strings)
 }
 
 fn decode_abilities(tag: &Tag) -> Result<Abilities, PlayerDataError> {

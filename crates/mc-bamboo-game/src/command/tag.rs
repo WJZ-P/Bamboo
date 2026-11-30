@@ -13,7 +13,7 @@ use std::cell::RefCell;
 
 use mc_bamboo_command::{ParsedCommand, Value, argument::matches_sub_str};
 use mc_bamboo_protocol::{
-    components::java_hash::iteration_order,
+    components::java_hash::hash_set_order,
     text::{Component, TranslateArg},
 };
 
@@ -104,9 +104,7 @@ pub(crate) fn would_add(tags: &[String], name: &str) -> bool {
 /// Add `name` to a tag list kept in `HashSet` order; the caller checked [`would_add`].
 pub(crate) fn insert(tags: &mut Vec<String>, name: &str) {
     tags.push(name.to_owned());
-    let order = iteration_order(tags);
-    let mut taken: Vec<Option<String>> = std::mem::take(tags).into_iter().map(Some).collect();
-    tags.extend(order.into_iter().filter_map(|index| taken[index].take()));
+    *tags = hash_set_order(std::mem::take(tags));
 }
 
 fn add_or_remove(
