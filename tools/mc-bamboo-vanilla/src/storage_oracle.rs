@@ -412,6 +412,7 @@ fn run_cases(
     // 3b. 带属性的非默认方块状态，两个方向都比到每一格。
     // 3b. Non-default block states, checked cell by cell in both directions.
     check_block_state_palettes(stdin, lines, report)?;
+    check_lenient_palette_entries(stdin, lines, report)?;
 
     // 4. 三种压缩的内置／外置区块，双向对拍。
     // 4. Cross-read inline and external chunks with all three compression modes.
@@ -702,6 +703,305 @@ fn check_block_state_palettes(
         }
     }
     Ok(())
+}
+
+/// 一种改写过的调色板项：原状态、怎么改、期望读成什么。
+///
+/// One rewritten palette entry: the original state, the edit, and the expected result.
+struct LenientCase {
+    label: &'static str,
+    state: u32,
+    edit: fn(&mut Vec<(String, Tag)>),
+    expected: u32,
+}
+
+/// 方块默认状态上改几个属性（取值是规范写法）。
+///
+/// The block's default state with some properties set to canonical values.
+fn state_with(default: u32, properties: &[(&str, &str)]) -> Result<u32, String> {
+    properties
+        .iter()
+        .try_fold(
+            mc_bamboo_blocks::BlockState(default),
+            |state, (name, value)| {
+                state
+                    .try_with_text(name, value)
+                    .ok_or_else(|| format!("no {name}={value} on state {default}"))
+            },
+        )
+        .map(|state| state.0)
+}
+
+/// 调色板项里某个属性的值换掉；`None` 表示删掉这个属性。
+///
+/// Replace (or with `None`, remove) one property of a palette entry.
+fn set_property(entry: &mut [(String, Tag)], name: &str, value: Option<Tag>) {
+    let Some(properties) = entry
+        .iter_mut()
+        .find_map(|(key, properties)| match properties {
+            Tag::Compound(properties) if key == "properties" => Some(properties),
+            _ => None,
+        })
+    else {
+        return;
+    };
+    properties.retain(|(key, _)| key != name);
+    if let Some(value) = value {
+        properties.push((name.to_owned(), value));
+    }
+}
+
+fn text(value: &str) -> Tag {
+    Tag::String(value.to_owned())
+}
+
+/// 官方 `BlockState.CODEC` 的宽松读法：每段只放一个非默认状态，把它的调色板项改成手写
+/// 数据里会出现的样子（整数带前导零或正号、超出范围、缺属性、枚举值不认识、值不是字符串、
+/// 多余的键、没有命名空间、`properties` 不是复合标签），官方和 Bamboo 读出来的每一格必须
+/// 相同，并且等于期望的状态；官方严格解码也不能报错（这些都是 `orElseGet` 取默认值）。
+///
+/// The lenient side of `BlockState.CODEC`: one non-default state per section, its palette
+/// entry rewritten the way hand-edited data might be (leading zero or plus sign on an
+/// integer, out of range, missing property, unknown enum value, non-string value, extra
+/// key, no namespace, non-compound `properties`). Vanilla and Bamboo must agree on every
+/// cell and match the expected state, and the strict official decode must not report errors.
+fn check_lenient_palette_entries(
+    stdin: &mut impl Write,
+    lines: &mut impl Iterator<Item = Result<String, std::io::Error>>,
+    report: &mut Report,
+) -> Result<(), String> {
+    let wheat = |age: &str| state_with(blocks::WHEAT, &[("age", age)]);
+    let stairs = |properties: &[(&str, &str)]| state_with(blocks::OAK_STAIRS, properties);
+    let log = |axis: &str| state_with(blocks::OAK_LOG, &[("axis", axis)]);
+    let wire = |power: &str| state_with(blocks::REDSTONE_WIRE, &[("power", power)]);
+    let cases = [
+        LenientCase {
+            label: "integer with a leading zero",
+            state: wheat("7")?,
+            edit: |entry| set_property(entry, "age", Some(text("07"))),
+            expected: wheat("7")?,
+        },
+        LenientCase {
+            label: "integer with a plus sign",
+            state: wheat("5")?,
+            edit: |entry| set_property(entry, "age", Some(text("+5"))),
+            expected: wheat("5")?,
+        },
+        LenientCase {
+            label: "integer out of range",
+            state: wheat("7")?,
+            edit: |entry| set_property(entry, "age", Some(text("8"))),
+            expected: blocks::WHEAT,
+        },
+        LenientCase {
+            label: "integer with a space",
+            state: wheat("3")?,
+            edit: |entry| set_property(entry, "age", Some(text(" 3"))),
+            expected: blocks::WHEAT,
+        },
+        LenientCase {
+            label: "zero-padded redstone power",
+            state: wire("9")?,
+            edit: |entry| set_property(entry, "power", Some(text("009"))),
+            expected: wire("9")?,
+        },
+        LenientCase {
+            label: "missing property",
+            state: log("x")?,
+            edit: |entry| set_property(entry, "axis", None),
+            expected: blocks::OAK_LOG,
+        },
+        LenientCase {
+            label: "enum value in the wrong case",
+            state: log("z")?,
+            edit: |entry| set_property(entry, "axis", Some(text("Z"))),
+            expected: blocks::OAK_LOG,
+        },
+        LenientCase {
+            label: "unknown enum value",
+            state: stairs(&[("facing", "east"), ("half", "top")])?,
+            edit: |entry| set_property(entry, "facing", Some(text("up"))),
+            expected: stairs(&[("half", "top")])?,
+        },
+        LenientCase {
+            label: "non-string enum value",
+            state: stairs(&[("facing", "east"), ("half", "top")])?,
+            edit: |entry| set_property(entry, "half", Some(Tag::Byte(1))),
+            expected: stairs(&[("facing", "east")])?,
+        },
+        LenientCase {
+            label: "boolean written as a byte",
+            state: stairs(&[("facing", "west"), ("waterlogged", "true")])?,
+            edit: |entry| set_property(entry, "waterlogged", Some(Tag::Byte(1))),
+            expected: stairs(&[("facing", "west")])?,
+        },
+        LenientCase {
+            label: "extra property key",
+            state: wire("15")?,
+            edit: |entry| set_property(entry, "bogus", Some(text("x"))),
+            expected: wire("15")?,
+        },
+        LenientCase {
+            label: "name without a namespace",
+            state: stairs(&[("facing", "east")])?,
+            edit: |entry| {
+                for (key, value) in entry.iter_mut() {
+                    if key == "id" {
+                        *value = text("oak_stairs");
+                    }
+                }
+            },
+            expected: stairs(&[("facing", "east")])?,
+        },
+        LenientCase {
+            label: "properties that are not a compound",
+            state: stairs(&[("facing", "east")])?,
+            edit: |entry| {
+                for (key, value) in entry.iter_mut() {
+                    if key == "properties" {
+                        *value = text("facing=east");
+                    }
+                }
+            },
+            expected: blocks::OAK_STAIRS,
+        },
+    ];
+
+    // 第 i 个题放在第 i 段的第 0 格，其余是空气，调色板里只有这一个复合项。
+    // Case i sits in cell 0 of section i; everything else is air, so each palette has
+    // exactly one compound entry.
+    let mut cells = vec![blocks::AIR; SECTION_COUNT * SECTION_CELLS];
+    let mut expected = cells.clone();
+    for (index, case) in cases.iter().enumerate() {
+        cells[index * SECTION_CELLS] = case.state;
+        expected[index * SECTION_CELLS] = case.expected;
+    }
+    let column = column_from_cells(&cells)?;
+    let options = ChunkEncodeExtra {
+        chunk_pos: ChunkPos::new(4, -2),
+        ..Default::default()
+    };
+    let bytes = encode_bytes(&column, &options).map_err(|error| error.to_string())?;
+    let mut root = decode_nbt(&bytes)?;
+    let mut edited = 0;
+    for (index, case) in cases.iter().enumerate() {
+        let y = (MIN_Y / 16) as i8 + index as i8;
+        let entries = section_palette_compounds(&mut root, y);
+        report.check(
+            entries.len() == 1,
+            format!(
+                "lenient {}: section {y} has {} compound palette entries, want 1",
+                case.label,
+                entries.len()
+            ),
+        );
+        for entry in entries {
+            (case.edit)(entry);
+            edited += 1;
+        }
+    }
+    let mut edited_bytes = Vec::new();
+    mc_bamboo_nbt::write_named("", &root, &mut edited_bytes);
+
+    let answer = ask(
+        stdin,
+        lines,
+        json!({"command": "chunk-read", "nbt": encode_b64(&edited_bytes),
+               "includeCanonical": false, "states": true}),
+    )?;
+    report.check(
+        answer.palette_errors.is_empty(),
+        format!(
+            "lenient: official codecs reported {} errors, first: {:?}",
+            answer.palette_errors.len(),
+            answer.palette_errors.first()
+        ),
+    );
+    let bamboo = decode_bytes(&edited_bytes).map_err(|error| error.to_string())?;
+    let bamboo_cells = cells_of(&bamboo.column);
+    for (index, case) in cases.iter().enumerate() {
+        let slot = index * SECTION_CELLS;
+        let official = answer
+            .states
+            .iter()
+            .find(|section| section.y == MIN_Y / 16 + index as i32)
+            .and_then(|section| section.ids.first().copied());
+        report.check(
+            official == Some(case.expected),
+            format!(
+                "lenient {}: vanilla read {official:?}, expected {}",
+                case.label, case.expected
+            ),
+        );
+        report.check(
+            bamboo_cells[slot] == case.expected,
+            format!(
+                "lenient {}: Bamboo read {}, expected {}",
+                case.label, bamboo_cells[slot], case.expected
+            ),
+        );
+    }
+    let (vanilla_differs, first) = differing_cells(&expected, &answer.states);
+    report.check(
+        vanilla_differs == 0,
+        format!("lenient: {vanilla_differs} cells differ in the official read, first {first:?}"),
+    );
+    let bamboo_differs = bamboo_cells
+        .iter()
+        .zip(&expected)
+        .filter(|(a, b)| a != b)
+        .count();
+    report.check(
+        bamboo_differs == 0,
+        format!("lenient: {bamboo_differs} cells differ in the Bamboo read"),
+    );
+    println!(
+        "lenient palette entries: cases={}, edited_entries={edited}, official_errors={}",
+        cases.len(),
+        answer.palette_errors.len()
+    );
+    Ok(())
+}
+
+/// 第 `y` 段方块调色板里的复合项。
+///
+/// The compound entries of section `y`'s block palette.
+fn section_palette_compounds(root: &mut Tag, y: i8) -> Vec<&mut Vec<(String, Tag)>> {
+    let mut out = Vec::new();
+    let Tag::Compound(entries) = root else {
+        return out;
+    };
+    for (key, value) in entries.iter_mut() {
+        let (true, Tag::List(sections)) = (key == "sections", value) else {
+            continue;
+        };
+        for section in sections {
+            let Tag::Compound(fields) = section else {
+                continue;
+            };
+            if !fields
+                .iter()
+                .any(|(name, value)| name == "Y" && *value == Tag::Byte(y))
+            {
+                continue;
+            }
+            for (name, container) in fields.iter_mut() {
+                let (true, Tag::Compound(container)) = (name == "block_states", container) else {
+                    continue;
+                };
+                for (name, palette) in container.iter_mut() {
+                    let (true, Tag::List(items)) = (name == "palette", palette) else {
+                        continue;
+                    };
+                    out.extend(items.iter_mut().filter_map(|item| match item {
+                        Tag::Compound(state) => Some(state),
+                        _ => None,
+                    }));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 35723 个状态各占一格，从最低段的第 0 格往上依次排，剩下的是空气。

@@ -18,7 +18,7 @@
 //! saves wrote those keys next to DataVersion 5023, which vanilla cannot read, so reading
 //! accepts both and writing always uses the new keys.
 
-use mc_bamboo_data::{Block, block_by_name, block_of_state, blocks};
+use mc_bamboo_data::{Block, block_by_name, block_of_state};
 use mc_bamboo_nbt::Tag;
 
 /// 官方 `StateHolder.ID_TAG`。
@@ -54,8 +54,9 @@ pub fn encode(state: u32) -> Option<Tag> {
 ///
 /// 和官方一样宽松：`properties` 不是复合标签就当没写（默认状态）；某个属性缺了、值不认识
 /// 或者不是字符串，就取默认状态里的那个值（`StateDefinition.appendPropertyCodec` 的
-/// `fieldOf(name).orElseGet(...)`）；多出来的键不管。注册名没有命名空间时补
-/// `minecraft:`（`Identifier.CODEC`）。方块不认识、形状不对才报错。
+/// `fieldOf(name).orElseGet(...)`）；多出来的键不管。值按 `Property.getValue` 读，整数属性
+/// 的 `"07"` 就是 7。注册名没有命名空间时补 `minecraft:`（`Identifier.CODEC`）。方块不认识、
+/// 形状不对才报错。
 ///
 /// Decode like `BlockState.CODEC`: a bare registry name or `{ id, properties }`; the old
 /// Bamboo `{ Name, Properties }` is accepted too (`id` wins when both exist). Missing,
@@ -79,10 +80,19 @@ pub fn decode(tag: &Tag) -> Result<u32, String> {
                 .flatten()
         })
         .ok_or_else(|| format!("unknown block {name}"))?;
+    Ok(with_properties(block, properties))
+}
+
+/// `FULL_CODEC` 已经认出方块之后的那一半：在默认状态上按 `properties` 改属性，规则同
+/// [`decode`]。给已经自己解析好注册名的调用方用（比如粒子参数）。
+///
+/// The half of `FULL_CODEC` after the block is known: apply `properties` to the default state
+/// with the same lenient rules as [`decode`]. For callers that resolve the name themselves.
+pub fn with_properties(block: &'static Block, properties: Option<&Tag>) -> u32 {
     // `lenientOptionalFieldOf("properties")`：不是复合标签就当没写，用默认状态。
     // `lenientOptionalFieldOf("properties")`: anything but a compound counts as absent.
     let Some(Tag::Compound(properties)) = properties else {
-        return Ok(block.default_state);
+        return block.default_state;
     };
     let mut offset = 0u32;
     let mut stride = state_span(block);
@@ -101,19 +111,13 @@ pub fn decode(tag: &Tag) -> Result<u32, String> {
             .map(|(_, value)| value);
         let index = match value {
             Some(Tag::String(value)) => property
-                .values
-                .iter()
-                .position(|candidate| candidate == value)
+                .value_index(value)
                 .map_or(default_index, |index| index as u32),
             _ => default_index,
         };
         offset += index * stride;
     }
-    let state = block.first_state + offset;
-    if state >= blocks::TOTAL_STATES {
-        return Err(format!("block {name} state {state} is out of range"));
-    }
-    Ok(state)
+    block.first_state + offset
 }
 
 /// 这一项是不是以前 Bamboo 写的旧键名：有 `Name`、没有 `id`。[`decode`] 读得出来，
@@ -170,7 +174,7 @@ fn field<'a>(tag: &'a Tag, key: &str) -> Option<&'a Tag> {
 
 #[cfg(test)]
 mod tests {
-    use mc_bamboo_data::{block_id_of_state, state_count};
+    use mc_bamboo_data::{block_id_of_state, blocks, state_count};
 
     use super::*;
 
@@ -285,6 +289,18 @@ mod tests {
         );
         assert_eq!(decode(&string("stone")), Ok(blocks::STONE));
         assert_eq!(block_id_of_state(east), block_id_of_state(default));
+
+        // 整数属性按 `Integer.parseInt` 读；超出范围取默认值。
+        // Integer properties go through `Integer.parseInt`; out of range takes the default.
+        let wheat = |age: &str| {
+            decode(&compound(&[
+                ("id", string("minecraft:wheat")),
+                ("properties", compound(&[("age", string(age))])),
+            ]))
+        };
+        assert_eq!(wheat("07"), Ok(blocks::WHEAT + 7));
+        assert_eq!(wheat("+3"), Ok(blocks::WHEAT + 3));
+        assert_eq!(wheat("8"), Ok(blocks::WHEAT));
     }
 
     #[test]
