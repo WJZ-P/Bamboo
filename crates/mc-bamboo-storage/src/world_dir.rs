@@ -210,6 +210,23 @@ impl WorldDir {
         self.dimension_data_dir().join("chunk_tickets.dat")
     }
 
+    /// 主世界的 `raids.dat`。官方 `ServerLevel` 构造器从本维度的
+    /// `getDataStorage()`（`ServerChunkCache` 的 `dataFolder`）取 `Raids.TYPE`，
+    /// 所以袭击按维度存，不在全局 `data/` 下。
+    /// The overworld `raids.dat`. The official `ServerLevel` constructor takes
+    /// `Raids.TYPE` from its own `getDataStorage()` (the `ServerChunkCache`
+    /// `dataFolder`), so raids are stored per dimension, not under global `data/`.
+    pub fn raids_dat(&self) -> PathBuf {
+        self.dimension_data_dir().join("raids.dat")
+    }
+
+    /// 旧版 Bamboo 误写在全局 `data/minecraft/raids.dat` 的位置；只在新位置没有文件时读。
+    /// Where older Bamboo builds wrote `raids.dat` by mistake (global `data/`);
+    /// read only when the per-dimension file is absent.
+    pub fn legacy_raids_dat(&self) -> PathBuf {
+        self.saved_data("minecraft:raids")
+    }
+
     /// 按 26.3 布局建好所有目录。可重复调用。
     pub fn create_layout(&self) -> io::Result<()> {
         for dir in [
@@ -789,6 +806,18 @@ mod tests {
             dir.chunk_tickets(),
             tmp.0
                 .join("dimensions/minecraft/overworld/data/minecraft/chunk_tickets.dat")
+        );
+        // 袭击按维度存（官方 `ServerLevel` 构造器取本维度的 `getDataStorage()`）。
+        // Raids are per dimension (the official `ServerLevel` constructor uses
+        // its own `getDataStorage()`).
+        assert_eq!(
+            dir.raids_dat(),
+            tmp.0
+                .join("dimensions/minecraft/overworld/data/minecraft/raids.dat")
+        );
+        assert_eq!(
+            dir.legacy_raids_dat(),
+            tmp.0.join("data/minecraft/raids.dat")
         );
     }
 

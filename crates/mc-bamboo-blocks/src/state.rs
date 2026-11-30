@@ -92,13 +92,15 @@ impl BlockState {
         Some(slot.def.values[slot.current_index(self)])
     }
 
-    /// 按序列化名改属性。没有这个属性或这个值时返回 `None`。
+    /// 按序列化名改属性。没有这个属性或这个值时返回 `None`。值按官方 `Property.getValue`
+    /// 读，整数属性的 `"07"` 就是 7。
     ///
-    /// Sets a property by its serialized names. Returns `None` when the property or the value is missing.
+    /// Sets a property by its serialized names. Returns `None` when the property or the value
+    /// is missing. Values are read like `Property.getValue`, so `"07"` is 7 for an integer.
     #[must_use]
     pub fn try_with_text(self, name: &str, value: &str) -> Option<Self> {
         let slot = PropertySlot::find(self, name)?;
-        let target = slot.def.values.iter().position(|&text| text == value)?;
+        let target = slot.def.value_index(value)?;
         Some(slot.with_index(self, target))
     }
 

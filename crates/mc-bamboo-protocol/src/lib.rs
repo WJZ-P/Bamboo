@@ -3,6 +3,7 @@
 //! 这个 crate 只和字节打交道，不碰 socket，所以可以直接拿字节切片做测试，
 //! 也能被任何传输层复用。
 
+pub mod block_state_nbt;
 pub mod codec;
 pub mod components;
 mod stack_hop;

@@ -1,5 +1,5 @@
 //! `level.dat` 的运行时字段、`data/minecraft/game_rules.dat`、
-//! `data/minecraft/raids.dat` 和
+//! 主世界维度 `data/` 下的 `raids.dat` 和
 //! `dimensions/minecraft/overworld/data/minecraft/world_border.dat` 的编解码。
 //!
 //! 这一层只做「运行时状态 ⇄ NBT 复合标签」的翻译，不碰世界目录（读写在
@@ -15,7 +15,7 @@
 //!
 //! Translation between runtime state and the NBT compounds for `level.dat`,
 //! `data/minecraft/game_rules.dat`, `data/minecraft/world_clocks.dat`,
-//! `data/minecraft/raids.dat` and the overworld `world_border.dat`.
+//! the overworld's per-dimension `raids.dat` and `world_border.dat`.
 //! This layer only maps state to NBT; file IO lives in `SaveSession` and
 //! `mc-bamboo-storage`. Layout follows the 26.3 official codecs.
 

@@ -143,6 +143,20 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 `dimensions/minecraft/overworld/data/minecraft/chunk_tickets.dat`。
 `ServerConfig.world_dir` 为 `None` 时不落盘（单元测试、oracle、压测都走这条路）。
 
+方块状态照 26.3 的 `BlockState.CODEC` 写：默认状态写裸注册名，其它状态写
+`{ id, properties: { 全部属性 } }`（DataVersion 5006 起的小写键，`DataVersion` 写 5023，
+官方读时不会再跑 `BlockStateFieldNamesFix`）。区块调色板和实体、方块实体里的方块状态
+（下落方块、末影人手上的方块、矿车显示方块、移动中的活塞等）共用
+`mc_bamboo_protocol::block_state_nbt` 这一份编解码。读的时候照官方的宽松规则：属性缺了、
+值不认识或不是字符串都取默认状态的值，整数属性按 `Integer.parseInt` 读（`"07"` 是 7），
+没有命名空间补 `minecraft:`；以前 Bamboo 写的 `{ Name, Properties }` 也认。读到旧写法的
+区块交付进世界时标脏，下一次存盘换成新写法。结构模板 `.nbt` 的调色板（官方
+`NbtUtils.writeBlockState`，总是 `{ id, properties }`）新旧两种都读，Bamboo 不写模板。
+`mc-bamboo-vanilla storage` 用官方 `SerializableChunkData` 和容器 codec 逐段严格解码、逐格比对：
+35723 个状态各一格的区块、带树和各种朝向 / 含水 / 红石线方块的真实地形区块、13 种手改过的
+调色板项，Bamboo 写官方读、官方写 Bamboo 读都 0 差异；`structure-templates` 用官方
+`NbtUtils.readBlockState` 比对 1511 个内置模板的调色板状态。
+
 一条 IO 线程负责区域文件的压缩和读写；世界线程绝不等待 IO：启动时扫一遍区域文件头，
 得到「盘上有哪些区块」的内存集合（写盘时更新）。**带世界目录时所有区块都走同一条异步读
 流水线**：盘上有数据就发异步读、盘上没有时 IO 线程回 `chunk: None`，两种来源的结果都在
@@ -176,7 +190,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 `server.properties` 再起 `bamboo`，`--loaded` 模式先建档再重启跑两遍完整 probe。
 探针收尾让管理员执行 `/stop` 正常关服，脚本等服务端自己退出（最多 60 秒）当作一项
 检查，再查 `level.dat` / 玩家数据 / 区域文件都在、并用 `mc-bamboo-vanilla world-dir`
-让官方 codec 读一遍世界目录；没自己退出才 `kill -9` 并判失败。缺省配置下新世界和
+让官方 codec 读一遍世界目录（区块调色板逐段严格解码，官方 `parse` 自己对调色板错误只记日志，
+这里有错就判失败）；没自己退出才 `kill -9` 并判失败。缺省配置下新世界和
 `--loaded` 两遍都报 779/779。仓库里不留世界目录。
 
 （2026-11-14 按实现更新：`docs/m3-storage.md` 第 14 节、`docs/world-model-design.md` 5.3.1、
@@ -196,6 +211,15 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 
 - 只做 Anvil。Linear、lz4（压缩 ID 4）、自定义压缩（ID 127）、老布局转换都不做；
   读到老布局（世界根有 `region/`）当空世界并写日志（Q1/Q2/Q8）。
+- 2026-11-30 之前的 Bamboo 把区块调色板里的非默认状态写成 `{ Name, Properties }`，和
+  `DataVersion` 5023 写在一起，官方 26.3 读不出来：它不报错也不拒绝打开，只记日志、用部分
+  结果继续，于是这些区块里每个非默认状态的方块（树叶、楼梯、横放的原木、台阶、含水方块、红石线……）
+  都会读错（`storage` 对拍里旧写法的 34437 / 2038 个非默认格子全错）。新版 Bamboo 能读这种
+  旧区块，并在区块加载时标脏、下一次存盘换成新写法；**从没被新版 Bamboo 加载过的区块盘上还是
+  旧写法**，没有批量升级工具。要把旧 Bamboo 世界交给官方服务端，先用新版 Bamboo 把要保留的
+  区域都加载一遍并正常存盘。实体和方块实体里的方块状态（下落方块、末影人手上的方块、矿车
+  显示方块等）更早就改成了新写法、读时新旧都认；再早存下、之后没再存过的实体文件里可能还有
+  旧写法，读到它们不会触发标脏，只在所在区块因为别的原因重存时一起换掉。
 - 不逐次强制刷盘：写盘在 IO 线程异步做，关服才 `sync_all`（Q4）。`kill -9` 崩溃最多丢
   最近还没匀速轮到的脏改动和没落完的快照；`/save-off` 期间不写盘也不卸载。
   方块实体里不存档的运行态（容器开合人数、告示牌编辑中的玩家）改了不标脏；
@@ -237,7 +261,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   世界时钟 / 导出的超平坦默认值常量用官方 codec 对拍（`saved-data` 子命令）。
   天气、计划事件、自定义 Boss 栏、末影龙战斗这些没建模的
   saved data 不写文件（官方 `computeIfAbsent` 会自己造默认值）；`/weather` 不写存档。
-  流浪商人的 `data/minecraft/wandering_trader.dat`、袭击的 `data/minecraft/raids.dat`、
+  流浪商人的 `data/minecraft/wandering_trader.dat`、袭击的 `dimensions/minecraft/overworld/data/minecraft/raids.dat`（官方按维度存；旧版误写在全局 `data/` 的文件仍能读回）、
   地图的 `data/minecraft/maps/*.dat` 和 `/data` 的 `command_storage.dat` 都已按官方 codec
   写读（见 `save_data.rs` 与「流浪商人」「袭击」「地图」几节）。
   `chunk_tickets.dat` 写空 `tickets` 列表（无 `/forceload`）。

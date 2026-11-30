@@ -4790,6 +4790,9 @@ mod island_split_bench;
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
 #[cfg(test)]
+#[path = "world/tests/legacy_palette.rs"]
+mod legacy_palette;
+#[cfg(test)]
 mod loaded_tests;
 #[cfg(test)]
 #[path = "world/tests/named_block_reload.rs"]
