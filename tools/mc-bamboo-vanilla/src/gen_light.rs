@@ -9,6 +9,9 @@
 //!
 //! `--break-self-test` 故意改坏 Bamboo 的一格光，确认比较器会报不一致。
 //!
+//! `--dimension nether|end`：Java 侧按官方 `DimensionType` 的高度和天空光开关造场景、
+//! 跑光引擎；Bamboo 侧用 `dimension_gen::dimension_light`（垫进主世界帧，下界天空光为 0）。
+//!
 //! `gen-light`: compare Bamboo's generation-time light against the official
 //! `LevelLightEngine` cell by cell. `GenLightOracle.java` drives the official
 //! `initializeLight` + `light` steps over a deterministic 3×3 synthetic scene and
@@ -40,8 +43,8 @@ use serde_json::Value;
 
 use crate::oracle::collect_log;
 
-const USAGE: &str =
-    "usage: gen-light <java> [--scenes N] [--seed S] [--show N] [--break-self-test]";
+const USAGE: &str = "usage: gen-light <java> [--scenes N] [--seed S] [--show N] \
+     [--dimension overworld|nether|end] [--break-self-test]";
 const DEFAULT_SHOW: usize = 8;
 /// 一柱逐格数 `y × x × z`。 Cells per column.
 const CELLS: usize = WORLD_HEIGHT as usize * 256;
@@ -55,6 +58,8 @@ struct Options {
     /// 故意改坏 Bamboo 的一格光，确认对拍会报不一致（自检）。
     /// Corrupt one Bamboo light cell to verify the oracle fails (self-test).
     break_self_test: bool,
+    /// `--dimension nether|end`；主世界为 `None`。
+    dimension: Option<mc_bamboo_worldgen::dimension::Dimension>,
 }
 
 impl Options {
@@ -63,6 +68,7 @@ impl Options {
             forwarded: Vec::new(),
             show: DEFAULT_SHOW,
             break_self_test: false,
+            dimension: None,
         };
         let mut args = args.iter();
         while let Some(&arg) = args.next() {
@@ -77,6 +83,14 @@ impl Options {
                     options.show = args.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
                 }
                 "--break-self-test" => options.break_self_test = true,
+                "--dimension" => {
+                    use mc_bamboo_worldgen::dimension::Dimension;
+                    let dimension = Dimension::parse(args.next().ok_or(USAGE)?).ok_or(USAGE)?;
+                    options
+                        .forwarded
+                        .extend(["--dimension".to_owned(), dimension.name().to_owned()]);
+                    options.dimension = (dimension != Dimension::Overworld).then_some(dimension);
+                }
                 _ => return Err(USAGE.to_owned()),
             }
         }
@@ -112,6 +126,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         break_self_test: options.break_self_test,
         header_ok: false,
         official_checks: 0,
+        dimension: options.dimension,
     };
     let read = report.read_lines(BufReader::new(stdout));
     if read.is_err() {
@@ -134,6 +149,7 @@ struct Report {
     break_self_test: bool,
     header_ok: bool,
     official_checks: u64,
+    dimension: Option<mc_bamboo_worldgen::dimension::Dimension>,
 }
 
 impl Report {
@@ -183,9 +199,22 @@ impl Report {
                 version::PROTOCOL_VERSION
             ));
         }
-        if get_i64("minY")? != i64::from(MIN_Y)
-            || get_i64("height")? != i64::from(WORLD_HEIGHT)
-            || get_i64("cells")? != CELLS as i64
+        let (min_y, height) = match self.dimension {
+            Some(dimension) => {
+                let kind = dimension.dimension_type();
+                if value.get("hasSkyLight").and_then(Value::as_bool) != Some(kind.has_skylight) {
+                    return Err(format!(
+                        "gen-light {} sky light flag differs",
+                        dimension.name()
+                    ));
+                }
+                (kind.min_y, kind.height)
+            }
+            None => (MIN_Y, WORLD_HEIGHT),
+        };
+        if get_i64("minY")? != i64::from(min_y)
+            || get_i64("height")? != i64::from(height)
+            || get_i64("cells")? != i64::from(height) * 256
         {
             return Err("gen-light dimension mismatch between oracle and bamboo".to_owned());
         }
@@ -199,6 +228,9 @@ impl Report {
     /// One scene: build `Chunk`s from the official 9-chunk state ids, run
     /// generation-time light, and compare the center column cell by cell.
     fn on_genlight(&mut self, value: &Value) -> Result<(), String> {
+        if let Some(dimension) = self.dimension {
+            return self.on_dimension_genlight(dimension, value);
+        }
         let index = value.get("index").and_then(Value::as_u64).unwrap_or(0);
         let palette = int_array(value, "palette")?;
         let chunks = value
@@ -266,6 +298,76 @@ impl Report {
         }
         self.stats.scenes += 1;
 
+        compare_layer(
+            &mut self.stats,
+            index,
+            "sky",
+            &official_sky,
+            &sky,
+            self.show,
+        );
+        compare_layer(
+            &mut self.stats,
+            index,
+            "block",
+            &official_block,
+            &block,
+            self.show,
+        );
+        Ok(())
+    }
+
+    /// `--dimension nether|end` 的一道题：同样的 9 宫格方块，光照走 `dimension_light`。
+    ///
+    /// One `--dimension nether|end` scene: the same 3×3 blocks, light through
+    /// `dimension_light`.
+    fn on_dimension_genlight(
+        &mut self,
+        dimension: mc_bamboo_worldgen::dimension::Dimension,
+        value: &Value,
+    ) -> Result<(), String> {
+        let index = value.get("index").and_then(Value::as_u64).unwrap_or(0);
+        let kind = dimension.dimension_type();
+        let cells = kind.height as usize * 256;
+        let palette = int_array(value, "palette")?;
+        let chunks = value
+            .get("chunks")
+            .and_then(Value::as_array)
+            .ok_or("genlight line missing chunks")?;
+        if chunks.len() != 9 {
+            return Err(format!("genlight {index}: {} chunks vs 9", chunks.len()));
+        }
+        let official_sky = byte_array(value, "sky")?;
+        let official_block = byte_array(value, "block")?;
+        if official_sky.len() != cells || official_block.len() != cells {
+            return Err(format!("genlight {index}: sky/block length differs"));
+        }
+        let mut blocks = Vec::with_capacity(9);
+        for (grid, chunk) in chunks.iter().enumerate() {
+            let dz = grid as i32 / 3 - 1;
+            let dx = grid as i32 % 3 - 1;
+            if chunk.get("dx").and_then(Value::as_i64) != Some(i64::from(dx))
+                || chunk.get("dz").and_then(Value::as_i64) != Some(i64::from(dz))
+            {
+                return Err(format!("genlight {index} grid {grid}: dx/dz mismatch"));
+            }
+            let indices = int_array(chunk, "blocks")?;
+            if indices.len() != cells {
+                return Err(format!("genlight {index} grid {grid}: bad block count"));
+            }
+            let mut layers = vec![vec![0_u32; 256]; kind.height as usize];
+            for (cell, &id) in indices.iter().enumerate() {
+                layers[cell / 256][cell % 256] = *palette
+                    .get(id as usize)
+                    .ok_or_else(|| format!("palette index {id} out of range"))?;
+            }
+            blocks.push(layers);
+        }
+        let (mut sky, block) = crate::dimension_gen::dimension_light(dimension, 0, 0, &blocks)?;
+        if self.break_self_test {
+            sky[0] ^= 1;
+        }
+        self.stats.scenes += 1;
         compare_layer(
             &mut self.stats,
             index,

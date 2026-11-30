@@ -16,11 +16,25 @@
 
 use std::collections::BTreeMap;
 
+use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
+use mc_bamboo_data::registries;
+use mc_bamboo_game::{
+    region::RegionColumn,
+    worldgen::{GeneratedChunk, build_region_column},
+};
+use mc_bamboo_world::{
+    MIN_Y, SECTION_COUNT, WORLD_HEIGHT,
+    column::{ChunkColumn, ChunkColumnParts},
+    light::generate::{GeneratedLight, generate_light_from_layers},
+};
 use mc_bamboo_worldgen::{
     chunk::{Generator, Stage},
     dimension::Dimension,
     feature::{FeatureChunks, FeatureResult, Heightmaps, world::prime_heightmaps},
 };
+
+/// 一个 quart 群系段的格子数。 Cells per biome section.
+const BIOME_CELLS: usize = 64;
 
 /// 一个区块到 CARVERS 的结果（真实服务端路径）。
 ///
@@ -94,6 +108,103 @@ pub fn feature_input(generator: &Generator<'_>, x: i32, z: i32) -> Result<Featur
         heights: heights.try_into().map_err(|_| "9 chunks")?,
         post_processing: post_processing.try_into().map_err(|_| "9 chunks")?,
     })
+}
+
+/// 中心 3×3 跑完 FEATURES 的方块：25 个来源中心各在干净的 3×3 CARVERS 上跑一次
+/// `applyBiomeDecoration`，记下它写进中心 3×3 每格的变化，再按游戏完工组装的固定先后
+/// （目标自己最先，其余 slot 升序，同格先写的赢）落到干净地形上。和
+/// `ChunkgenOracle.writeLightPipeline` 同一个口径。
+///
+/// The centre 3×3 after FEATURES: each of the 25 source centres runs
+/// `applyBiomeDecoration` on a clean 3×3 of CARVERS chunks, its changes to the centre
+/// 3×3 are recorded, then applied over the clean terrain in the game's fixed assembly
+/// order (the target first, then ascending slots, first writer wins), exactly like
+/// `ChunkgenOracle.writeLightPipeline`.
+pub fn post_features_3x3(
+    generator: &Generator<'_>,
+    x: i32,
+    z: i32,
+) -> Result<Vec<Vec<Vec<u32>>>, String> {
+    const RADIUS: i32 = 3;
+    const SIZE: i32 = RADIUS * 2 + 1;
+    let (min_y, height) = generator.level_bounds();
+    let mut area = Vec::with_capacity((SIZE * SIZE) as usize);
+    for dz in -RADIUS..=RADIUS {
+        for dx in -RADIUS..=RADIUS {
+            area.push(carvers_chunk(generator, x + dx, z + dz)?);
+        }
+    }
+    let at = |dx: i32, dz: i32| ((dz + RADIUS) * SIZE + dx + RADIUS) as usize;
+    // [目标][来源 slot] → (层, 格, 状态)。
+    // [target][source slot] → (layer, cell, state).
+    let mut writes: Vec<Vec<Vec<(usize, usize, u32)>>> = vec![vec![Vec::new(); 9]; 9];
+    for sz in -2..=2 {
+        for sx in -2..=2 {
+            let mut blocks = Vec::with_capacity(9);
+            let mut biomes = Vec::with_capacity(9);
+            let mut heights = Vec::with_capacity(9);
+            let mut post = Vec::with_capacity(9);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let chunk = &area[at(sx + dx, sz + dz)];
+                    blocks.push(chunk.blocks.clone());
+                    biomes.push(chunk.biomes.clone());
+                    heights.push(chunk.heights);
+                    post.push(chunk.post_processing.clone());
+                }
+            }
+            let input = FeatureChunks {
+                center_x: x + sx,
+                center_z: z + sz,
+                min_y,
+                height,
+                blocks: blocks.try_into().map_err(|_| "9 chunks")?,
+                biomes: biomes.try_into().map_err(|_| "9 chunks")?,
+                heights: heights.try_into().map_err(|_| "9 chunks")?,
+                post_processing: post.try_into().map_err(|_| "9 chunks")?,
+            };
+            let result = generator.features(&input, (1 << 11) - 1, None)?;
+            if result.unsupported {
+                return Err(format!(
+                    "source ({},{}) reported unsupported features",
+                    x + sx,
+                    z + sz
+                ));
+            }
+            for (view, after) in result.blocks.iter().enumerate() {
+                let tdx = sx + view as i32 % 3 - 1;
+                let tdz = sz + view as i32 / 3 - 1;
+                if tdx.abs() > 1 || tdz.abs() > 1 {
+                    continue;
+                }
+                let target = ((tdz + 1) * 3 + tdx + 1) as usize;
+                let slot = ((sz - tdz + 1) * 3 + (sx - tdx + 1)) as usize;
+                let clean = &area[at(tdx, tdz)].blocks;
+                for (layer, (after, before)) in after.iter().zip(clean).enumerate() {
+                    for (cell, (&after, &before)) in after.iter().zip(before).enumerate() {
+                        if after != before {
+                            writes[target][slot].push((layer, cell, after));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(9);
+    for (target, slots) in writes.iter().enumerate() {
+        let tdx = target as i32 % 3 - 1;
+        let tdz = target as i32 / 3 - 1;
+        let mut blocks = area[at(tdx, tdz)].blocks.clone();
+        // 反向应用，让「中心 4 最先，其余 slot 升序」的先写者留下。
+        // Apply in reverse so the first writer (centre 4, then ascending slots) stays.
+        for slot in [8, 7, 6, 5, 3, 2, 1, 0, 4] {
+            for &(layer, cell, state) in &slots[slot] {
+                blocks[layer][cell] = state;
+            }
+        }
+        out.push(blocks);
+    }
+    Ok(out)
 }
 
 /// 六张高度图的逐列 `getFirstAvailable`，下标按官方 `Heightmap.getIndex(x, z) = x + z*16`。
@@ -192,6 +303,96 @@ pub fn header_preset(dimension: Dimension) -> &'static str {
         Dimension::Nether => "minecraft:nether",
         Dimension::End => "minecraft:the_end",
     }
+}
+
+/// 下界 / 末地的生成期光照：区块（`0..256`）底对齐垫进主世界光引擎的 `-64..320` 帧，
+/// 上面补空气（地物不会在那么高的地方放光源，光走不过 15 格），算完只取下面那一截；
+/// 没有天空光的维度天空光整列为 0（官方 `LevelLightEngine` 的天空光引擎是 null）。
+///
+/// Nether / end generation light: the chunk (`0..256`) is bottom-aligned inside the
+/// overworld light engine's `-64..320` frame with air above (no feature puts a light
+/// source that high and light travels at most 15 blocks), and only the lower slice is
+/// read back. Without sky light the sky layer is all 0 (vanilla's sky engine is null).
+pub fn dimension_light(
+    dimension: mc_bamboo_worldgen::dimension::Dimension,
+    x: i32,
+    z: i32,
+    blocks: &[Vec<Vec<u32>>],
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let kind = dimension.dimension_type();
+    if kind.height > WORLD_HEIGHT {
+        return Err(format!(
+            "{} is taller than the light frame",
+            dimension.name()
+        ));
+    }
+    let pad = |layers: &[Vec<u32>]| -> Vec<Vec<u32>> {
+        let mut padded = layers.to_vec();
+        padded.resize_with(WORLD_HEIGHT as usize, || {
+            vec![mc_bamboo_data::blocks::AIR; 256]
+        });
+        padded
+    };
+    let padded: Vec<Vec<Vec<u32>>> = blocks.iter().map(|layers| pad(layers)).collect();
+    let columns: Vec<(ChunkPos, &[Vec<u32>])> = padded
+        .iter()
+        .enumerate()
+        .map(|(grid, layers)| {
+            let dz = grid as i32 / 3 - 1;
+            let dx = grid as i32 % 3 - 1;
+            (ChunkPos::new(x + dx, z + dz), layers.as_slice())
+        })
+        .collect();
+    let light = generate_light_from_layers(ChunkPos::new(x, z), &columns)
+        .map_err(|error| format!("{} ({x},{z}): engine: {error}", dimension.name()))?;
+    let center = GeneratedChunk {
+        blocks: padded[4].clone(),
+        biomes: vec![vec![registries::biome::PLAINS as u32; BIOME_CELLS]; SECTION_COUNT],
+        heightmaps: Default::default(),
+        post_processing: Vec::new(),
+        block_entities: Vec::new(),
+        entities: Vec::new(),
+    };
+    let region = build_region_column(&center)
+        .map_err(|error| format!("{} ({x},{z}): column: {error}", dimension.name()))?;
+    let (mut sky, mut block) = light_cells(&region, &light)?;
+    let cells = kind.height as usize * 256;
+    sky.truncate(cells);
+    block.truncate(cells);
+    if !kind.has_skylight {
+        sky.fill(0);
+    }
+    Ok((sky, block))
+}
+
+/// 把 `GeneratedLight` 装进真正的 `ChunkColumn`（走官方 `None` 段天空光回退），
+/// 读出整柱逐格天空光 / 方块光（主世界帧，`y` 从 `MIN_Y` 起）。
+///
+/// Install `GeneratedLight` into a real `ChunkColumn` (vanilla's `None`-section sky
+/// fallback) and read the whole column's per-cell sky / block light (overworld frame,
+/// `y` from `MIN_Y`).
+fn light_cells(
+    center: &RegionColumn,
+    light: &GeneratedLight,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut parts = ChunkColumnParts::read_from(center.parts().column);
+    parts.light = [light.sky.clone(), light.block.clone()];
+    parts.light_on = true;
+    let column = ChunkColumn::from_parts(parts)
+        .map_err(|error| format!("cannot install generated light: {error}"))?;
+    let cells = WORLD_HEIGHT as usize * 256;
+    let mut sky = Vec::with_capacity(cells);
+    let mut block = Vec::with_capacity(cells);
+    for y in MIN_Y..MIN_Y + WORLD_HEIGHT {
+        for x in 0..16 {
+            for z in 0..16 {
+                let at = BlockPos::new(x, y, z);
+                sky.push(column.light_value(LightLayer::Sky, at));
+                block.push(column.light_value(LightLayer::Block, at));
+            }
+        }
+    }
+    Ok((sky, block))
 }
 
 #[cfg(test)]

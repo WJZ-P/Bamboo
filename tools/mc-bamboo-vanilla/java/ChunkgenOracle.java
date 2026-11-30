@@ -1349,8 +1349,12 @@ public final class ChunkgenOracle {
             for (int i = 0; i < area.length; i++) {
                 clean[i] = AreaSnapshot.take(area[i].chunk());
             }
-            int height = generatorSettings.noiseSettings().height();
-            int minY = generatorSettings.noiseSettings().minY();
+            // 按区块（`DimensionType`）的高度比写入：下界 / 末地的区块比噪声高。
+            // Diff over the chunk (`DimensionType`) height; nether / end chunks are taller
+            // than their noise.
+            LevelHeightAccessor chunkHeight = levelHeight(generatorSettings);
+            int height = chunkHeight.getHeight();
+            int minY = chunkHeight.getMinY();
             int cells = height * 256;
             // [目标 3×3 格][来源 slot] → (cell 下标, 状态 ID) 的列表。
             List<List<List<int[]>>> perTarget = new ArrayList<>();
@@ -1438,7 +1442,7 @@ public final class ChunkgenOracle {
                 }
             }
             LightWorld world = new LightWorld(pos, window,
-                    PalettedContainerFactory.create(this.registries));
+                    PalettedContainerFactory.create(this.registries), chunkHeight, HAS_SKY_LIGHT);
             JsonObject line = world.line(seed, pos.x(), pos.z(), structures);
             line.addProperty("type", "lightscene");
             line.addProperty("steps", this.options.stepsMask());
@@ -3333,15 +3337,16 @@ public final class ChunkgenOracle {
 
     /** 官方生成期光照的 7×7 假世界：中心 3×3 是 FEATURES 后的 ProtoChunk，外圈全空气。 */
     private static final class LightWorld implements LightChunkGetter {
-        /** 每柱逐格数：y(384) × x(16) × z(16)。 */
-        private static final int CELLS = 384 * 16 * 16;
         /** 光引擎要 3×3 外再两圈全空气，网格 7×7，中心下标 3。 */
         private static final int RADIUS = 3;
         private static final int GRID = RADIUS * 2 + 1;
         private static final int CENTER = RADIUS;
-        private static final int MIN_Y = -64;
-        private static final int HEIGHT = 384;
         private static final int TASKS_PER_BATCH = 1000;
+        /** 区块最低格和高度（`DimensionType`；主世界 -64 / 384）。 */
+        private final int MIN_Y;
+        private final int HEIGHT;
+        /** 每柱逐格数：y × x(16) × z(16)。 */
+        private final int CELLS;
 
         private final Map<Long, ProtoChunk> chunks = new HashMap<>();
         private final BatchedLightEngine engine;
@@ -3374,9 +3379,15 @@ public final class ChunkgenOracle {
         };
         long checks;
 
-        LightWorld(ChunkPos center, ProtoChunk[][] window, PalettedContainerFactory containers) {
+        LightWorld(ChunkPos center, ProtoChunk[][] window, PalettedContainerFactory containers,
+                LevelHeightAccessor dimension, boolean hasSkyLight) {
+            this.MIN_Y = dimension.getMinY();
+            this.HEIGHT = dimension.getHeight();
+            this.CELLS = this.HEIGHT * 16 * 16;
             this.containers = containers;
-            engine = new BatchedLightEngine(this);
+            // `ThreadedLevelLightEngine` 按 `DimensionType.hasSkyLight()` 决定有没有天空光引擎。
+            // `ThreadedLevelLightEngine` gets a sky engine only with `hasSkyLight()`.
+            engine = new BatchedLightEngine(this, hasSkyLight);
             for (int gx = 0; gx < GRID; gx++) {
                 for (int gz = 0; gz < GRID; gz++) {
                     int cx = center.x() + gx - CENTER;
@@ -3525,8 +3536,8 @@ public final class ChunkgenOracle {
     private static final class BatchedLightEngine extends LevelLightEngine {
         private final List<Runnable> tasks = new ArrayList<>();
 
-        BatchedLightEngine(LightChunkGetter chunks) {
-            super(chunks, true, true);
+        BatchedLightEngine(LightChunkGetter chunks, boolean hasSkyLight) {
+            super(chunks, true, hasSkyLight);
         }
 
         @Override

@@ -75,11 +75,18 @@ import net.minecraft.world.level.material.Fluids;
  * header, genlight per scene, end.
  */
 public final class GenLightOracle {
-    private static final int MIN_Y = -64;
-    private static final int HEIGHT = 384;
     private static final int WIDTH = 16;
-    /** 每柱逐格数：y(384) × x(16) × z(16)。 Cells per column. */
-    private static final int CELLS = HEIGHT * WIDTH * WIDTH;
+    /**
+     * 区块最低格和高度：缺省主世界 -64 / 384，`--dimension` 时取官方 `DimensionType`。
+     * The chunk's lowest block and height: the overworld's -64 / 384 by default, the
+     * official `DimensionType` under `--dimension`.
+     */
+    private static int MIN_Y = -64;
+    private static int HEIGHT = 384;
+    /** 每柱逐格数：y × x(16) × z(16)。 Cells per column. */
+    private static int CELLS = HEIGHT * WIDTH * WIDTH;
+    /** `DimensionType.hasSkyLight()`；下界没有天空光引擎。 No sky engine in the nether. */
+    private static boolean HAS_SKY_LIGHT = true;
     /** 5×5 邻域，中心 (0,0) 在下标 2。 5×5 neighbourhood, (0,0) at index 2. */
     private static final int RADIUS = 2;
     private static final int GRID = RADIUS * 2 + 1;
@@ -118,6 +125,20 @@ public final class GenLightOracle {
                         new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected());
                 Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8), OUTPUT_BUFFER)) {
             RegistryAccess.Frozen registries = loadRegistries(resources).compositeAccess();
+            if (options.dimension() != null) {
+                var key = switch (options.dimension()) {
+                    case "nether" -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.NETHER;
+                    case "end" -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.END;
+                    case "overworld" -> net.minecraft.world.level.dimension.BuiltinDimensionTypes.OVERWORLD;
+                    default -> throw new IllegalArgumentException("unknown dimension " + options.dimension());
+                };
+                var type = registries.lookupOrThrow(
+                        net.minecraft.core.registries.Registries.DIMENSION_TYPE).getValue(key);
+                MIN_Y = type.minY();
+                HEIGHT = type.height();
+                CELLS = HEIGHT * WIDTH * WIDTH;
+                HAS_SKY_LIGHT = type.hasSkyLight();
+            }
             PalettedContainerFactory containers = PalettedContainerFactory.create(registries);
             new Oracle(containers, options, out).run();
         }
@@ -137,18 +158,20 @@ public final class GenLightOracle {
         return initial.replaceFrom(RegistryLayer.WORLD, world);
     }
 
-    private record Options(int scenes, long seed) {
+    private record Options(int scenes, long seed, String dimension) {
         static Options parse(String[] args) {
             int scenes = 4;
             long seed = 1;
+            String dimension = null;
             for (int i = 0; i < args.length; i++) {
                 switch (args[i]) {
                     case "--scenes" -> scenes = Integer.parseInt(args[++i]);
                     case "--seed" -> seed = Long.parseLong(args[++i]);
+                    case "--dimension" -> dimension = args[++i];
                     default -> throw new IllegalArgumentException("unknown option " + args[i]);
                 }
             }
-            return new Options(scenes, seed);
+            return new Options(scenes, seed, dimension);
         }
     }
 
@@ -200,6 +223,7 @@ public final class GenLightOracle {
             header.addProperty("minY", MIN_Y);
             header.addProperty("height", HEIGHT);
             header.addProperty("cells", CELLS);
+            header.addProperty("hasSkyLight", HAS_SKY_LIGHT);
             write(header);
 
             for (int index = 0; index < options.scenes(); index++) {
@@ -462,7 +486,7 @@ public final class GenLightOracle {
         private final List<Runnable> tasks = new ArrayList<>();
 
         BatchedLightEngine(LightChunkGetter chunks) {
-            super(chunks, true, true);
+            super(chunks, true, HAS_SKY_LIGHT);
         }
 
         @Override
