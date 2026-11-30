@@ -666,6 +666,7 @@ fn inside_entity(
         bounds: movement_box(player),
         living: true,
         ignores_triggers: false,
+        arrow: false,
         context: mc_bamboo_blocks::game_event::dispatch::EventContext {
             sneaking: player.sync.shift_key_down,
             source_player: Some(id.0),

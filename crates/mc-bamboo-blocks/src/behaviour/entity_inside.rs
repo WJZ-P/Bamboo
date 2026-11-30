@@ -1,4 +1,5 @@
-//! 会写世界的 `entityInside`：压力板（`BasePressurePlateBlock`）和绊线（`TripWireBlock`）。
+//! 会写世界的 `entityInside`：压力板（`BasePressurePlateBlock`）、绊线（`TripWireBlock`）和
+//! 能被箭按下的按钮（`ButtonBlock`）。
 //!
 //! 官方在 `Entity.checkInsideBlocks` 里逐格当场调用 `entityInside`。蜘蛛网、细雪、甜浆果丛
 //! 这些只改实体自己的效果留在三条实体路径里（通用实体、生物、玩家）；这里的两种要改方块、
@@ -36,6 +37,11 @@ pub struct InsideEntity {
     pub living: bool,
     /// `isIgnoringBlockTriggers()`。
     pub ignores_triggers: bool,
+    /// `instanceof AbstractArrow`（箭、光灵箭、三叉戟）：木按钮只认它。
+    ///
+    /// `instanceof AbstractArrow` (arrows, spectral arrows, tridents): wooden buttons only
+    /// count these.
+    pub arrow: bool,
     /// 压力板 `gameEvent(entity, ...)` 的 `GameEvent.Context.of(entity)`。
     pub context: EventContext,
 }
@@ -58,6 +64,7 @@ impl InsideEntity {
             bounds: me.bounding_box(),
             living: false,
             ignores_triggers: matches!(me.kind, EntityKind::OminousItemSpawner(_)),
+            arrow: matches!(me.kind, EntityKind::Arrow(_)),
             context: EventContext {
                 source_entity: Some(me.id),
                 dampens_vibrations: dampens,
@@ -75,6 +82,7 @@ impl InsideEntity {
             bounds: me.bounding_box(),
             living: true,
             ignores_triggers: mob_ignores_block_triggers(mob.mob_type, mob.armor_stand.is_marker()),
+            arrow: false,
             context: EventContext {
                 source_entity: Some(me.id),
                 // `Warden.dampensVibrations()` 恒真。
@@ -182,7 +190,9 @@ pub(crate) fn count_entities(
 ///
 /// Whether this state's `entityInside` writes the world; entity paths only report these cells.
 pub fn writes_world(state: BlockState) -> bool {
-    state.is_a(BlockAncestor::BasePressurePlateBlock) || state.is_a(BlockAncestor::TripWireBlock)
+    state.is_a(BlockAncestor::BasePressurePlateBlock)
+        || state.is_a(BlockAncestor::TripWireBlock)
+        || state.is_a(BlockAncestor::ButtonBlock)
 }
 
 /// `state.entityInside(level, pos, entity, ...)` 写世界的那部分。`state` 是
@@ -204,6 +214,8 @@ pub fn entity_inside(world: &mut World, pos: BlockPos, state: BlockState, entity
         super::attached::pressure_plate::entity_inside(state, world, pos, entity);
     } else if state.is_a(BlockAncestor::TripWireBlock) {
         super::machines::tripwire::entity_inside(state, world, pos, entity);
+    } else if state.is_a(BlockAncestor::ButtonBlock) {
+        super::attached::button_entity_inside(state, world, pos, entity);
     }
 }
 
@@ -232,6 +244,7 @@ mod tests {
             bounds: Aabb::new(0.2, 64.0, 0.2, 0.8, 65.8, 0.8),
             living: true,
             ignores_triggers: false,
+            arrow: false,
             context: EventContext::default(),
         };
         let mut world = World::new(&mut level, &mut ticks);
