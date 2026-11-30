@@ -31,6 +31,7 @@ pub(crate) const CASES: &[&str] = &[
     "chain_needs_power",
     "failed_command_comparator",
     "same_tick_removal",
+    "same_tick_later_tick_sees_command",
     "searge",
     "untracked_output",
     "command_blocks_disabled",

@@ -199,6 +199,17 @@ final class CommandBlockCases {
                         + " ;; data merge block 2 -60 14 {Command:\"scoreboard players add #total result 1\"}"
                         + " ;; @1 setblock 2 -60 13 redstone_block",
                 new int[][] {{2, -60, 12}}, new int[][] {{2, -60, 14}}, NONE),
+        // 同一刻里排在命令方块后面的计划刻读得到命令的改动：同一个包阶段里先给命令方块通电、
+        // 再让仙人掌旁边多一块石头（仙人掌排 1 刻后检查能不能活），命令把石头拆掉，仙人掌的刻
+        // 在同一刻里跑在后面，看到石头已经没了，活下来。
+        new Case("same_tick_later_tick_sees_command", 2,
+                "setblock 6 -61 12 sand"
+                        + " ;; setblock 6 -60 12 cactus"
+                        + " ;; setblock 2 -60 12 command_block[facing=east]"
+                        + " ;; data merge block 2 -60 12 {Command:\"setblock 7 -60 12 air\"}"
+                        + " ;; @1 setblock 1 -60 12 redstone_block"
+                        + " ;; @1 setblock 7 -60 12 stone",
+                new int[][] {{2, -60, 12}}, new int[][] {{6, -60, 12}, {7, -60, 12}}, NONE),
         // `Searge` 彩蛋。
         new Case("searge", 2,
                 "setblock 2 -60 12 command_block[facing=east]"

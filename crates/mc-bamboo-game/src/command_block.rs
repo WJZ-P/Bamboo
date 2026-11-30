@@ -150,15 +150,20 @@ impl CommandBlockData {
         self.condition_met = met;
     }
 
-    /// `saveCustomOnly`：`BaseCommandBlock.save` 再加三个布尔。没有自定义名。
+    /// `saveCustomOnly`：`BaseCommandBlock.save` 再加三个布尔。自定义名（放下时从物品的
+    /// `custom_name` 来，存在 `block_items` 里）有才写。
     ///
-    /// `saveCustomOnly`: `BaseCommandBlock.save` plus the three booleans, without a custom name.
-    fn network_tag(&self) -> Vec<u8> {
+    /// `saveCustomOnly`: `BaseCommandBlock.save` plus the three booleans. The custom name (from
+    /// the placed item's `custom_name`, kept in `block_items`) is written only when present.
+    fn network_tag(&self, custom_name: Option<&Component>) -> Vec<u8> {
         let mut fields = vec![
             ("Command".to_owned(), Tag::String(self.command.clone())),
             ("SuccessCount".to_owned(), Tag::Int(self.success_count)),
-            ("TrackOutput".to_owned(), Tag::Byte(byte(self.track_output))),
         ];
+        if let Some(name) = custom_name {
+            fields.push(("CustomName".to_owned(), name.tag().clone()));
+        }
+        fields.push(("TrackOutput".to_owned(), Tag::Byte(byte(self.track_output))));
         if self.track_output
             && let Some(output) = &self.last_output
         {
@@ -322,7 +327,8 @@ pub(crate) fn open(region: &mut Region, id: PlayerId, pos: BlockPos) {
     if !is_command_block(state) {
         return;
     }
-    let bytes = record_at(region, pos, state).network_tag();
+    let name = crate::block_items::custom_name(region, pos).cloned();
+    let bytes = record_at(region, pos, state).network_tag(name.as_ref());
     region.links.send(
         id,
         &BlockEntityData {
