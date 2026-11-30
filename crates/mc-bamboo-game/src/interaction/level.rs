@@ -1414,18 +1414,20 @@ impl Level for RegionLevel<'_> {
     }
 
     fn set_command_block_powered(&mut self, pos: BlockPos, powered: bool) {
-        if self.command_block(pos).is_none() {
+        let state = mc_bamboo_blocks::level::Level::block_state(self, pos);
+        if !crate::command_block::is_command_block(state) {
             return;
         }
-        crate::command_block::record_mut(self.command_blocks, pos).set_powered(powered);
+        crate::command_block::record_mut(self.command_blocks, pos, state).set_powered(powered);
         self.dirty.mark(pos.chunk());
     }
 
     fn set_command_block_condition_met(&mut self, pos: BlockPos, met: bool) {
-        if self.command_block(pos).is_none() {
+        let state = mc_bamboo_blocks::level::Level::block_state(self, pos);
+        if !crate::command_block::is_command_block(state) {
             return;
         }
-        crate::command_block::record_mut(self.command_blocks, pos).set_condition_met(met);
+        crate::command_block::record_mut(self.command_blocks, pos, state).set_condition_met(met);
         self.dirty.mark(pos.chunk());
     }
 

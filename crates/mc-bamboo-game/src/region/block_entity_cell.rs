@@ -173,7 +173,12 @@ pub(crate) fn write(region: &mut Region, pos: BlockPos, tag: &Tag) -> Result<(),
     }
     let mut problems = Vec::new();
     let decoded = decode_block_entity(name, pos, state, &incoming, &mut problems);
+    let was_automatic = crate::command_block::automatic_at(region, pos);
     install(region, pos, name, &incoming, decoded);
+    // 命令方块的 `loadAdditional` 在世界里还会 `setAutomatic`，见 `command_block::after_load`。
+    // A command block's `loadAdditional` also runs `setAutomatic` in a world, see
+    // `command_block::after_load`.
+    crate::command_block::after_load(region, pos, was_automatic);
     // 整条新标签成为原样保留的条目：存盘和下一次读按 D9 合并，建模的键由运行时状态覆盖。
     // The whole new tag becomes the preserved entry; saves and later reads merge it
     // under D9, with modeled keys overridden by the runtime state.

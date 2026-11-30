@@ -33,8 +33,13 @@ use mc_bamboo_protocol::{
 };
 use tracing::warn;
 
+#[cfg(feature = "oracle-samples")]
+mod oracle;
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "oracle-samples")]
+pub use oracle::{CommandBlockFields, CommandBlockSample, replay_command_blocks};
 
 use crate::{
     base_command_block::{self, BLOCK_SOURCE, Owner},
@@ -104,16 +109,18 @@ impl CommandBlockData {
         }
     }
 
-    /// `CommandBlockEntity` 构造函数的字段：`trackOutput` 和 `updateLastExecution` 为真，
-    /// 其余是假、空或 -1。
+    /// `CommandBlock.newBlockEntity` 新建的实体：构造函数里 `trackOutput` 和
+    /// `updateLastExecution` 为真，其余是假、空或 -1；随后 `setAutomatic(this.automatic)`，
+    /// 连锁型是真（这时还没有世界，不排刻）。
     ///
-    /// The fields of a freshly constructed `CommandBlockEntity`: `trackOutput` and
-    /// `updateLastExecution` are true, the rest false, empty or -1.
-    fn fresh() -> Self {
+    /// The entity `CommandBlock.newBlockEntity` creates: the constructor sets `trackOutput` and
+    /// `updateLastExecution`, the rest is false, empty or -1; then `setAutomatic(this.automatic)`,
+    /// true for the chain block (no world yet, so nothing is scheduled).
+    pub(crate) fn fresh(state: BlockState) -> Self {
         Self {
             command: String::new(),
             track_output: true,
-            automatic: false,
+            automatic: state.is(blocks::CHAIN_COMMAND_BLOCK),
             success_count: 0,
             powered: false,
             condition_met: false,
@@ -239,7 +246,7 @@ pub(crate) fn flags_at(
         return None;
     }
     Some(command_blocks.get(&pos).map_or_else(
-        || CommandBlockData::fresh().flags(),
+        || CommandBlockData::fresh(state).flags(),
         CommandBlockData::flags,
     ))
 }
@@ -250,8 +257,16 @@ pub(crate) fn flags_at(
 pub(crate) fn record_mut(
     command_blocks: &mut crate::pos_map::PosMap<CommandBlockData>,
     pos: BlockPos,
+    state: BlockState,
 ) -> &mut CommandBlockData {
-    command_blocks.get_or_insert_with(pos, CommandBlockData::fresh)
+    command_blocks.get_or_insert_with(pos, || CommandBlockData::fresh(state))
+}
+
+/// 这一格的记录，没有时按这个方块新建（`state` 是这一格现在的状态）。
+///
+/// This cell's record, created for this block when missing (`state` is the cell's state).
+fn record_at(region: &mut Region, pos: BlockPos, state: BlockState) -> &mut CommandBlockData {
+    record_mut(&mut region.command_blocks, pos, state)
 }
 
 /// `ItemStack.has(BLOCK_ENTITY_DATA)`：物品（含原型）带不带方块实体数据，`setPlacedBy` 看它。
@@ -283,9 +298,7 @@ pub(crate) fn on_placed(region: &mut Region, pos: BlockPos, has_block_entity_dat
         return;
     }
     let track_output = region.global.send_command_feedback;
-    region
-        .command_blocks
-        .get_or_insert_with(pos, CommandBlockData::fresh);
+    record_at(region, pos, state);
     region.dirty.mark(pos.chunk());
     if !has_block_entity_data {
         if let Some(record) = region.command_blocks.get_mut(&pos) {
@@ -309,10 +322,7 @@ pub(crate) fn open(region: &mut Region, id: PlayerId, pos: BlockPos) {
     if !is_command_block(state) {
         return;
     }
-    let bytes = region
-        .command_blocks
-        .get_or_insert_with(pos, CommandBlockData::fresh)
-        .network_tag();
+    let bytes = record_at(region, pos, state).network_tag();
     region.links.send(
         id,
         &BlockEntityData {
@@ -370,10 +380,7 @@ pub(crate) fn on_set(region: &mut Region, id: PlayerId, edit: CommandBlockEdit) 
     let old_mode = command_mode(current);
     let facing = current.property_text("facing").unwrap_or("north");
     let next = state_for(mode, facing, conditional);
-    let kept = region
-        .command_blocks
-        .get_or_insert_with(pos, CommandBlockData::fresh)
-        .clone();
+    let kept = record_at(region, pos, current).clone();
     if next != current {
         // 官方 `setBlock(..., 2)`，也就是 `UPDATE_CLIENTS`；换了种类时区块里新建的方块实体
         // 再被 `setBlockEntity` 换回旧的那个。
@@ -453,6 +460,49 @@ fn set_automatic(region: &mut Region, pos: BlockPos, automatic: bool) {
     }
 }
 
+/// 世界里的 `CommandBlockEntity.loadAdditional`（`/data merge block`、`/place` 的结构这些，
+/// 读盘时没有世界，不走这里）：最后的 `setAutomatic(auto)` 从假变成真、没通电、不是连锁型时
+/// 排刻；随后 `BlockDataAccessor.setData` 的 `setChanged` 让比较器重读。`was_automatic` 是
+/// 读之前的 `auto`。
+///
+/// `CommandBlockEntity.loadAdditional` inside a world (`/data merge block`, `/place`
+/// templates; a disk load has no world and does not come here): its final
+/// `setAutomatic(auto)` schedules a tick when going from false to true, unpowered and not a
+/// chain block; then the `setChanged` of `BlockDataAccessor.setData` lets comparators re-read.
+/// `was_automatic` is `auto` before the load.
+pub(crate) fn after_load(region: &mut Region, pos: BlockPos, was_automatic: bool) {
+    let Some(state) = state_at(region, pos) else {
+        return;
+    };
+    if !is_command_block(state) {
+        return;
+    }
+    let Some(record) = region.command_blocks.get(&pos) else {
+        return;
+    };
+    if !was_automatic
+        && record.automatic
+        && !record.powered
+        && command_mode(state) != CommandMode::Sequence
+    {
+        with_packet_world(region, |world| schedule_command_tick(world, pos));
+    }
+    with_packet_world(region, |world| {
+        world.update_neighbour_for_output_signal(pos, state.block());
+    });
+}
+
+/// 读之前的 `auto`，给 [`after_load`]。没有记录时按刚建好的实体（连锁型是真）。
+///
+/// `auto` before a load, for [`after_load`]; a missing record is a fresh entity (true for the
+/// chain block).
+pub(crate) fn automatic_at(region: &Region, pos: BlockPos) -> bool {
+    match region.command_blocks.get(&pos) {
+        Some(record) => record.automatic,
+        None => state_at(region, pos).is_some_and(|state| state.is(blocks::CHAIN_COMMAND_BLOCK)),
+    }
+}
+
 /// `CommandBlockEntity.onModeSwitch`：变成循环型且通电或自动时 `scheduleTick()`。
 ///
 /// `CommandBlockEntity.onModeSwitch`: once repeating, powered or automatic, `scheduleTick()`.
@@ -480,9 +530,7 @@ pub(crate) fn tick(
     pos: BlockPos,
     state: BlockState,
 ) {
-    let record = region
-        .command_blocks
-        .get_or_insert_with(pos, CommandBlockData::fresh);
+    let record = record_at(region, pos, state);
     let has_command = !record.command.is_empty();
     let was_condition_met = record.condition_met;
     let before = record.flags();
@@ -574,10 +622,7 @@ fn execute_chain(
         if !next.is(blocks::CHAIN_COMMAND_BLOCK) {
             break;
         }
-        let flags = region
-            .command_blocks
-            .get_or_insert_with(at, CommandBlockData::fresh)
-            .flags();
+        let flags = record_at(region, at, next).flags();
         if flags.powered || flags.automatic {
             let met = with_world(region, |world| mark_condition_met(world, at));
             if met {
@@ -610,9 +655,10 @@ fn perform_command(port: &mut GlobalPort<'_>, region: &mut Region, pos: BlockPos
     let now = region.tick.game_time();
     let enabled = region.global.command_blocks_work;
     region.dirty.mark(pos.chunk());
-    let record = region
-        .command_blocks
-        .get_or_insert_with(pos, CommandBlockData::fresh);
+    let Some(state) = state_at(region, pos) else {
+        return false;
+    };
+    let record = record_at(region, pos, state);
     if record.last_execution == now {
         return false;
     }

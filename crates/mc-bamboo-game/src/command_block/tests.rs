@@ -678,13 +678,20 @@ fn a_command_runs_before_later_ticks_of_the_same_game_tick() {
 }
 
 /// 计划刻阶段改前改后的耗时：改前是原来的整段驱动（`run_due_ticks`），改后是逐段驱动
-/// （`interaction::run_block_ticks`）。同一个二进制里交替跑，取中位数。
+/// （`interaction::run_block_ticks`）。两个一模一样的场景各用一条驱动齐步走，每刻各自计时。
+///
+/// - 侦测器：64×64 对，奇数刻约 8192 条方块计划刻，偶数刻没有；按奇偶取中位数。
+/// - 水：400 个水源每 32 刻放下 / 拿走一次，水一直在铺开或退回，流体计划刻为主。
+/// - 命令方块：两边都是改后的驱动，一边多一个每刻都到期的自动循环命令方块，看到期列表里
+///   有命令方块时多花多少（含这条命令本身）。
 ///
 /// 跑法：`cargo test --release -p mc-bamboo-game --lib command_block::tests::scheduled_tick_benchmark -- --ignored --nocapture`
 ///
 /// The scheduled-tick phase before and after: before is the original single-pass driver
-/// (`run_due_ticks`), after is the segmented driver (`interaction::run_block_ticks`). Both run
-/// alternately in one binary and the median is reported.
+/// (`run_due_ticks`), after is the segmented driver (`interaction::run_block_ticks`). Two
+/// identical scenes, one driver each, advance in lockstep and each tick is timed: observers
+/// (about 8192 block ticks on odd ticks), water toggled every 32 ticks (fluid ticks), and the
+/// segmented driver with and without a command block due every tick.
 #[test]
 #[ignore = "benchmark, run in release with --ignored --nocapture"]
 fn scheduled_tick_benchmark() {
@@ -693,19 +700,13 @@ fn scheduled_tick_benchmark() {
     use mc_bamboo_blocks::{BlockState, World, state::FACING};
     use mc_bamboo_core::Direction;
 
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Scenario {
-        /// 64×64 对互相盯着的侦测器，每刻几千条方块计划刻。
-        Observers,
-        /// 同上，外加一个每刻都到期的自动循环命令方块：每刻都走逐条检查的那条路。
-        ObserversWithCommandBlock,
-        /// 400 个水源在平地上铺开的前 40 刻：流体计划刻为主。
-        Water,
-    }
+    const SOURCES: i32 = 20;
 
-    fn build(scenario: Scenario) -> Scene {
+    /// 64×64 对互相盯着的侦测器：奇数刻约 8192 条方块计划刻，偶数刻没有。
+    /// 64×64 pairs of observers watching each other: about 8192 block ticks on odd ticks.
+    fn observers(with_command_block: bool) -> Scene {
         let mut scene = scene();
-        if scenario == Scenario::ObserversWithCommandBlock {
+        if with_command_block {
             scene.run("setblock 2 -60 2 repeating_command_block[facing=east]");
             edit(
                 &mut scene,
@@ -718,28 +719,30 @@ fn scheduled_tick_benchmark() {
         let region = &mut scene.region;
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        match scenario {
-            Scenario::Observers | Scenario::ObserversWithCommandBlock => {
-                let observer = |facing| BlockState(blocks::OBSERVER).with(FACING, facing);
-                for row in 0..64 {
-                    for pair in 0..64 {
-                        let west = BlockPos::new(16 + pair * 3, Y, 16 + row * 2);
-                        world.set_block(west, observer(Direction::East), 3);
-                        world.set_block(west.east(), observer(Direction::West), 3);
-                    }
-                }
-            }
-            Scenario::Water => {
-                for row in 0..20 {
-                    for column in 0..20 {
-                        let pos = BlockPos::new(16 + column * 17, Y, 16 + row * 17);
-                        world.set_block(pos, BlockState(blocks::WATER), 3);
-                    }
-                }
+        let observer = |facing| BlockState(blocks::OBSERVER).with(FACING, facing);
+        for row in 0..64 {
+            for pair in 0..64 {
+                let west = BlockPos::new(16 + pair * 3, Y, 16 + row * 2);
+                world.set_block(west, observer(Direction::East), 3);
+                world.set_block(west.east(), observer(Direction::West), 3);
             }
         }
         drop(world);
         scene
+    }
+
+    /// 400 个水源全放下或全拿走（不计时）。
+    /// Place or remove all 400 water sources (untimed).
+    fn toggle_water(scene: &mut Scene, place: bool) {
+        let region = &mut scene.region;
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        let state = BlockState(if place { blocks::WATER } else { blocks::AIR });
+        for row in 0..SOURCES {
+            for column in 0..SOURCES {
+                world.set_block(BlockPos::new(16 + column * 17, Y, 16 + row * 17), state, 3);
+            }
+        }
     }
 
     fn original(scene: &mut Scene) {
@@ -755,47 +758,152 @@ fn scheduled_tick_benchmark() {
         tick(scene);
     }
 
-    let (warmup, measured, rounds) = (20, 40, 7);
-    for scenario in [
-        Scenario::Observers,
-        Scenario::ObserversWithCommandBlock,
-        Scenario::Water,
-    ] {
-        let mut samples: [Vec<Duration>; 2] = [Vec::new(), Vec::new()];
-        let mut pending = 0;
-        for _ in 0..rounds {
-            for (index, run) in [original as fn(&mut Scene), segmented]
-                .into_iter()
-                .enumerate()
-            {
-                let mut scene = build(scenario);
-                let skip = if scenario == Scenario::Water {
-                    0
-                } else {
-                    warmup
-                };
-                for _ in 0..skip {
-                    run(&mut scene);
+    fn timed(run: fn(&mut Scene), scene: &mut Scene) -> Duration {
+        let start = Instant::now();
+        run(scene);
+        start.elapsed()
+    }
+
+    fn median(samples: &mut [Duration]) -> Duration {
+        samples.sort();
+        samples[samples.len() / 2]
+    }
+
+    fn change(after: Duration, before: Duration) -> String {
+        format!(
+            "{:+.2}%",
+            (after.as_secs_f64() / before.as_secs_f64() - 1.0) * 100.0
+        )
+    }
+
+    /// 两个一模一样的场景各用一条驱动，逐刻齐步走（每刻两边都跑一次，谁先跑每刻轮换），
+    /// 每刻两边各自计时：两边每刻的活一样多，机器忙闲的漂移两边一起吃。
+    /// 返回 [边][这一刻是第几刻 % 2] 的样本。
+    ///
+    /// Two identical scenes, one driver each, advanced in lockstep (both run every tick and the
+    /// one going first alternates); each side is timed every tick, so both do the same work per
+    /// tick and drift in machine load hits both. Returns samples by [side][tick % 2].
+    type Side = (Scene, fn(&mut Scene));
+
+    fn lockstep(
+        mut sides: [Side; 2],
+        warmup: usize,
+        measured: usize,
+        mut between: impl FnMut(usize, &mut Scene),
+    ) -> ([[Vec<Duration>; 2]; 2], [Scene; 2]) {
+        let mut samples: [[Vec<Duration>; 2]; 2] = Default::default();
+        for step in 0..warmup + measured {
+            for (scene, _) in &mut sides {
+                between(step, scene);
+            }
+            let order = if step % 2 == 0 { [0, 1] } else { [1, 0] };
+            for side in order {
+                let (scene, run) = &mut sides[side];
+                let elapsed = timed(*run, scene);
+                if step >= warmup {
+                    samples[side][step % 2].push(elapsed);
                 }
-                pending = scene.region.block_ticks.pending().count()
-                    + scene.region.block_ticks.pending_fluids().count();
-                let start = Instant::now();
-                for _ in 0..measured {
-                    run(&mut scene);
-                }
-                samples[index].push(start.elapsed() / measured);
             }
         }
-        let median = |samples: &mut Vec<Duration>| {
-            samples.sort();
-            samples[samples.len() / 2]
-        };
-        let before = median(&mut samples[0]);
-        let after = median(&mut samples[1]);
+        let [(first, _), (second, _)] = sides;
+        (samples, [first, second])
+    }
+
+    fn report(name: &str, labels: [&str; 2], samples: &mut [[Vec<Duration>; 2]; 2]) {
+        let [first, second] = samples;
+        for (parity, (first, second)) in first.iter_mut().zip(second.iter_mut()).enumerate() {
+            let before = median(first);
+            let after = median(second);
+            eprintln!(
+                "{name}, {} ticks: median {} {before:?}, {} {after:?} ({})",
+                if parity == 0 { "even" } else { "odd" },
+                labels[0],
+                labels[1],
+                change(after, before)
+            );
+        }
+        let total = |samples: &[Vec<Duration>; 2]| samples.iter().flatten().sum::<Duration>();
+        let (before, after) = (total(&samples[0]), total(&samples[1]));
         eprintln!(
-            "{scenario:?}: pending ~{pending}, before {before:?}/tick, after {after:?}/tick, \
-             change {:+.2}%",
-            (after.as_secs_f64() / before.as_secs_f64() - 1.0) * 100.0
+            "{name}, all ticks: total {} {before:?}, {} {after:?} ({})",
+            labels[0],
+            labels[1],
+            change(after, before)
         );
     }
+
+    // 侦测器：改前 / 改后两条驱动齐步走，三组。
+    // Observers: the drivers before and after in lockstep, three times.
+    let mut samples: [[Vec<Duration>; 2]; 2] = Default::default();
+    for _ in 0..3 {
+        let (run, _) = lockstep(
+            [(observers(false), original), (observers(false), segmented)],
+            20,
+            400,
+            |_, _| {},
+        );
+        for side in 0..2 {
+            for parity in 0..2 {
+                samples[side][parity].extend(&run[side][parity]);
+            }
+        }
+    }
+    let pending = observers(false).region.block_ticks.pending().count();
+    report(
+        &format!("observers ({pending} pending at start)"),
+        ["before", "after"],
+        &mut samples,
+    );
+
+    // 水：同上，每 32 刻两边一起放下 / 拿走水源（不计时）；前两个周期有区块生成和光照这些
+    // 一次性的活，不计。
+    // Water: as above, both sides place / remove the sources every 32 ticks (untimed); the
+    // first two cycles carry one-off chunk and light work and are not counted.
+    let water_sides: [fn(&mut Scene); 2] = match std::env::var("BENCH_WATER_SIDES").as_deref() {
+        // 同一条驱动放两边，看齐步走本身的偏差有多大。
+        // The same driver on both sides, to see how much bias the lockstep itself has.
+        Ok("aa") => [original, original],
+        Ok("swapped") => [segmented, original],
+        _ => [original, segmented],
+    };
+    let (mut samples, scenes) = lockstep(
+        [(scene(), water_sides[0]), (scene(), water_sides[1])],
+        128,
+        640,
+        |step, scene| {
+            if step % 32 == 0 {
+                toggle_water(scene, step % 64 == 0);
+            }
+        },
+    );
+    assert_eq!(
+        scenes[0].region.block_ticks.pending_fluids().count(),
+        scenes[1].region.block_ticks.pending_fluids().count(),
+        "both sides did the same work"
+    );
+    report("water (400 sources)", ["before", "after"], &mut samples);
+
+    // 命令方块：两边都是改后的驱动，一边多一个每刻都到期的自动循环命令方块。
+    // Command block: the segmented driver on both sides, one with a command block due every tick.
+    let mut samples: [[Vec<Duration>; 2]; 2] = Default::default();
+    for _ in 0..3 {
+        let (run, mut scenes) = lockstep(
+            [(observers(false), segmented), (observers(true), segmented)],
+            20,
+            400,
+            |_, _| {},
+        );
+        let ran = total(&mut scenes[1]);
+        assert_eq!(ran, 420, "the command block ran every tick");
+        for side in 0..2 {
+            for parity in 0..2 {
+                samples[side][parity].extend(&run[side][parity]);
+            }
+        }
+    }
+    report(
+        "observers plus a due command block",
+        ["without", "with"],
+        &mut samples,
+    );
 }

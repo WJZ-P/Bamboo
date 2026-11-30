@@ -691,10 +691,20 @@ fn write_game_fields(
     if let Some(patch) = parts.block_item(pos) {
         write_component_fields(entry, problems, id, pos, patch);
     }
-    // 命令方块。
-    if id == "minecraft:command_block"
-        && let Some(data) = parts.command_block(pos)
-    {
+    // 命令方块。没有记录的（`/setblock`、`/fill` 放下以后没碰过）就是 `newBlockEntity`
+    // 新建的那个实体。
+    // Command blocks. One without a record (placed by `/setblock` or `/fill` and never
+    // touched since) is the entity `newBlockEntity` creates.
+    if id == "minecraft:command_block" {
+        let fresh;
+        let data = match parts.command_block(pos) {
+            Some(data) => data,
+            None => {
+                let (x, z) = (pos.x.rem_euclid(16) as usize, pos.z.rem_euclid(16) as usize);
+                fresh = CommandBlockData::fresh(BlockState(parts.chunk().block(x, pos.y, z)));
+                &fresh
+            }
+        };
         let data = data.archive();
         put_string(entry, "Command", data.command.clone());
         put_int(entry, "SuccessCount", data.success_count);
