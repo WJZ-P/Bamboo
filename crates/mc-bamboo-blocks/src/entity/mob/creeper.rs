@@ -177,11 +177,12 @@ pub(super) fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     }
 }
 
-/// `Creeper.explodeCreeper`：带电时威力翻倍，置 `dead`，爆炸，然后自己消失。
-/// 滞留药水云和死亡时触发的效果没有建模。
+/// `Creeper.explodeCreeper`：带电时威力翻倍，置 `dead`，爆炸，身上有效果就留一朵
+/// 区域效果云（`spawnLingeringCloud`），然后自己消失。死亡时触发的效果没有建模。
 ///
-/// `Creeper.explodeCreeper`: doubled power when powered, set `dead`, explode, discard.
-/// The lingering cloud and on-death effect triggers are not modelled.
+/// `Creeper.explodeCreeper`: doubled power when powered, set `dead`, explode, leave an area
+/// effect cloud when it has effects (`spawnLingeringCloud`), discard. On-death effect
+/// triggers are not modelled.
 fn explode(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let multiplier = if mob.creeper.powered { 2.0_f32 } else { 1.0 };
     mob.dead = true;
@@ -198,6 +199,17 @@ fn explode(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         },
         me,
     );
+    let effects: Vec<_> = mob.effects.iter().cloned().collect();
+    if !effects.is_empty() {
+        let cloud = crate::entity::area_effect_cloud::creeper(&effects);
+        ctx.emit(
+            Command::SpawnAreaEffectCloud(Box::new(crate::entity::area_effect_cloud::entity(
+                me.position,
+                cloud,
+            ))),
+            me,
+        );
+    }
     me.discard();
 }
 

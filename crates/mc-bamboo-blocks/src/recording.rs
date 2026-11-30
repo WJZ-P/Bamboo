@@ -799,6 +799,9 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
         Effect::FallingBlockData { .. } => 46,
+        Effect::AwardCustomStat { .. } => 47,
+        Effect::ExtinguishPlayer { .. } => 48,
+        Effect::TargetBlockHit { .. } => 49,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -943,6 +946,24 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::HealPlayer { target, amount } => {
             target.hash(&mut hasher);
             amount.to_bits().hash(&mut hasher);
+        }
+        Effect::AwardCustomStat { player, stat } => {
+            player.hash(&mut hasher);
+            stat.hash(&mut hasher);
+        }
+        Effect::ExtinguishPlayer { target } => target.hash(&mut hasher),
+        Effect::TargetBlockHit {
+            player,
+            projectile,
+            position,
+            signal,
+        } => {
+            player.hash(&mut hasher);
+            projectile.hash(&mut hasher);
+            position.x.to_bits().hash(&mut hasher);
+            position.y.to_bits().hash(&mut hasher);
+            position.z.to_bits().hash(&mut hasher);
+            signal.hash(&mut hasher);
         }
         Effect::GuardianElderEffect { target, silent } => {
             target.hash(&mut hasher);

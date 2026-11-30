@@ -222,9 +222,72 @@ public final class EntityOracle {
             cases += boatAnimalBoard(official, out);
             cases += boatFacts(official, out);
             cases += dispenserBoat(official, out);
+            cases += saveRoundTrips(official, out);
             out.write("{\"type\":\"end\",\"cases\":" + cases + "}\n");
             out.flush();
         }
+    }
+
+    /**
+     * 区域效果云和小火球的存档往返：照字段把官方实体填满，`save`（带 `id`）→ `load` 到新实体 →
+     * 再 `save`，两份都写出来；Bamboo 读第一份、再写，逐键比较。
+     *
+     * Save round trips for the area effect cloud and the small fireball: fill the vanilla
+     * entity, `save` (with `id`), `load` into a fresh one and `save` again; Bamboo reads the
+     * first save and writes it back, compared key by key.
+     */
+    private static int saveRoundTrips(Official official, Writer out) throws Exception {
+        FakeLevel level = FakeLevel.create(official, 1L);
+        int cases = 0;
+        for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball")) {
+            net.minecraft.world.entity.Entity entity;
+            if (name.equals("small_fireball")) {
+                var fireball = new net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball(
+                        level, 1.5, 70.25, -3.5, new Vec3(0.3, -0.1, 0.2));
+                fireball.setItem(new ItemStack(Items.FIRE_CHARGE));
+                fireball.setOwner(null);
+                entity = fireball;
+            } else {
+                var cloud = new net.minecraft.world.entity.AreaEffectCloud(level, 1.5, 70.25, -3.5);
+                if (name.equals("area_effect_cloud_full")) {
+                    cloud.setRadius(2.75F);
+                    cloud.setRadiusOnUse(-0.5F);
+                    cloud.setRadiusPerTick(-0.0125F);
+                    cloud.setDuration(300);
+                    cloud.setWaitTime(10);
+                    cloud.setDurationOnUse(-7);
+                    cloud.setPotionDurationScale(0.25F);
+                    cloud.setPotionContents(new net.minecraft.world.item.alchemy.PotionContents(
+                            java.util.Optional.of(net.minecraft.world.item.alchemy.Potions.POISON),
+                            java.util.Optional.of(0x123456), List.of(new net.minecraft.world.effect.MobEffectInstance(
+                                    net.minecraft.world.effect.MobEffects.SPEED, 200, 1)),
+                            java.util.Optional.empty()));
+                    cloud.setCustomParticle(net.minecraft.core.particles.ParticleTypes.FLAME);
+                    var owner = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+                    owner.setUUID(new UUID(5L, 6L));
+                    cloud.setOwner(owner);
+                    cloud.tickCount = 42;
+                }
+                entity = cloud;
+            }
+            entity.setUUID(new UUID(11L, 12L));
+            entity.setYRot(37.0F);
+            var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                    net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+            entity.save(output);
+            String nbt = output.buildResult().toString();
+            var copy = entity.getType().create(level, EntitySpawnReason.LOAD);
+            copy.load(net.minecraft.world.level.storage.TagValueInput.create(
+                    net.minecraft.util.ProblemReporter.DISCARDING, official.registries, output.buildResult()));
+            var again = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                    net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+            copy.save(again);
+            out.write("{\"type\":\"saveRoundTrip\",\"name\":" + jsonString(name)
+                    + ",\"nbt\":" + jsonString(nbt)
+                    + ",\"reloaded\":" + jsonString(again.buildResult().toString()) + "}\n");
+            cases++;
+        }
+        return cases;
     }
 
     private static int sandOnStone(Official official, Writer out) throws Exception {

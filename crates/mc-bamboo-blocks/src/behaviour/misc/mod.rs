@@ -7,7 +7,7 @@
 mod amethyst;
 pub mod beacon;
 mod cake;
-mod candle;
+pub(crate) mod candle;
 mod cauldron;
 mod composter;
 pub mod conduit_entity;

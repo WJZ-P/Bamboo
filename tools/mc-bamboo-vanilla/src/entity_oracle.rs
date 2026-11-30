@@ -52,6 +52,19 @@ enum Line {
     NamedVehicle(Box<NamedVehicle>),
     DispenserBoat(DispenserBoat),
     FallingBlockData(Box<FallingBlockData>),
+    SaveRoundTrip(Box<SaveRoundTrip>),
+}
+
+/// 官方实体 `save` 的 NBT 和 `load` 再 `save` 的 NBT；Bamboo 读第一份再写，逐键比较。
+///
+/// A vanilla entity's `save` NBT and its `load`-then-`save` NBT; Bamboo reads the first and
+/// writes it back, compared key by key.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveRoundTrip {
+    name: String,
+    nbt: String,
+    reloaded: String,
 }
 
 /// 带 `TileEntityData` 的下落方块（照 `/summon` 读出来）落地以后：放下的方块状态、
@@ -702,6 +715,10 @@ impl Report {
             match parsed {
                 Line::Header(header) => self.check_header(&header)?,
                 Line::Case(case) => self.replay(&case),
+                Line::SaveRoundTrip(case) => {
+                    self.cases += 1;
+                    self.replay_save_round_trip(&case);
+                }
                 Line::BoatFacts(facts) => {
                     self.boat_facts = true;
                     self.cases += 1;
@@ -1466,6 +1483,60 @@ impl Report {
     ///
     /// Compare all four boat facts: translation key, random overlap pick and
     /// landing doubles by raw bits, and the full chest-boat NBT tree.
+    fn replay_save_round_trip(&mut self, case: &SaveRoundTrip) {
+        let (official, reloaded) = match (
+            mc_bamboo_nbt::parse_snbt(&case.nbt),
+            mc_bamboo_nbt::parse_snbt(&case.reloaded),
+        ) {
+            (Ok(official), Ok(reloaded)) => (official, reloaded),
+            other => {
+                self.mismatch(format!("{}: SNBT does not parse: {other:?}", case.name));
+                return;
+            }
+        };
+        let ours = mc_bamboo_blocks::archive::read_entity(&official, 1)
+            .map_err(|error| format!("{error:?}"))
+            .and_then(|row| row.ok_or_else(|| "unknown id".to_owned()))
+            .and_then(|row| {
+                mc_bamboo_blocks::archive::write_entity(&row).map_err(|error| format!("{error:?}"))
+            });
+        let ours = match ours {
+            Ok(tag) => tag,
+            Err(error) => {
+                self.mismatch(format!("{}: bamboo round trip failed: {error}", case.name));
+                return;
+            }
+        };
+        let expected = canonical_tag(&reloaded);
+        let actual = canonical_tag(&ours);
+        let Tag::Compound(entries) = &expected else {
+            self.mismatch(format!("{}: official save is not a compound", case.name));
+            return;
+        };
+        for (key, _) in entries {
+            self.steps += 1;
+            let want = save_field(&expected, key);
+            let got = save_field(&actual, key);
+            if want != got {
+                self.mismatch(format!(
+                    "{} NBT {key}: official {want:?}, bamboo {got:?}",
+                    case.name
+                ));
+            }
+        }
+        if let Tag::Compound(ours) = &actual {
+            for (key, _) in ours {
+                if save_field(&expected, key).is_none() {
+                    self.mismatch(format!(
+                        "{} NBT {key}: bamboo writes an extra key",
+                        case.name
+                    ));
+                }
+            }
+        }
+        println!("{}: save round trip compared", case.name);
+    }
+
     fn replay_boat_facts(&mut self, facts: &BoatFacts) {
         let official = match mc_bamboo_nbt::parse_snbt(&facts.nbt) {
             Ok(tag) => tag,
@@ -2132,7 +2203,26 @@ fn snap_of(entity: Entity) -> OfficialEntity {
         EntityKind::Arrow(_) => ("arrow".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::LlamaSpit(_) => ("llama_spit".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::Egg(_) => ("egg".to_owned(), -1, -1, -1, 0, -1, -1, -1),
-        EntityKind::SplashPotion(_) => ("splash_potion".to_owned(), -1, -1, -1, 0, -1, -1, -1),
+        EntityKind::SplashPotion(potion) => (
+            match potion.variant {
+                mc_bamboo_blocks::entity::splash_potion::PotionVariant::Splash => "splash_potion",
+                mc_bamboo_blocks::entity::splash_potion::PotionVariant::Lingering => {
+                    "lingering_potion"
+                }
+            }
+            .to_owned(),
+            -1,
+            -1,
+            -1,
+            0,
+            -1,
+            -1,
+            -1,
+        ),
+        EntityKind::SmallFireball(_) => ("small_fireball".to_owned(), -1, -1, -1, 0, -1, -1, -1),
+        EntityKind::AreaEffectCloud(_) => {
+            ("area_effect_cloud".to_owned(), -1, -1, -1, 0, -1, -1, -1)
+        }
         EntityKind::Mob(_) => ("mob".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::LightningBolt(_) => ("lightning_bolt".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::OminousItemSpawner(_) => {

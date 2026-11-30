@@ -750,7 +750,9 @@ fn hurt_sound_name(source: &DamageSource) -> &'static str {
         mc_bamboo_blocks::entity::mob::DamageKind::OnFire
         | mc_bamboo_blocks::entity::mob::DamageKind::InFire
         | mc_bamboo_blocks::entity::mob::DamageKind::Lava
-        | mc_bamboo_blocks::entity::mob::DamageKind::HotFloor => {
+        | mc_bamboo_blocks::entity::mob::DamageKind::HotFloor
+        | mc_bamboo_blocks::entity::mob::DamageKind::Fireball
+        | mc_bamboo_blocks::entity::mob::DamageKind::UnattributedFireball => {
             "minecraft:entity.player.hurt_on_fire"
         }
         mc_bamboo_blocks::entity::mob::DamageKind::SweetBerryBush => {

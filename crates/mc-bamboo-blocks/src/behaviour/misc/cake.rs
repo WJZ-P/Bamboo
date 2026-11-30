@@ -168,7 +168,7 @@ impl Behaviour for CandleCake {
             return InteractionResult::Pass;
         }
         if candle_hit(ctx) && ctx.hand_is_empty() && state.get(LIT) {
-            extinguish(state, world, ctx.clicked_pos());
+            extinguish(state, world, ctx.clicked_pos(), Some(ctx.actor.uid));
             return InteractionResult::Success;
         }
         Plain.use_item_on(state, world, ctx)

@@ -211,6 +211,13 @@ fn spawn_projectile(world: &mut World<'_>, facts: &SpawnerTick) {
             world.spawn_splash_shot(&shot);
         }
         items::WIND_CHARGE => {
+            // `WindChargeItem.asProjectile` 先用世界随机源取构造方向（随后被 `shoot` 覆盖）。
+            // `WindChargeItem.asProjectile` draws the constructor direction from the level
+            // random first (then `shoot` overrides it).
+            let _ = super::small_fireball::charge_direction(
+                world.random(),
+                mc_bamboo_core::Direction::Down,
+            );
             let shot = super::wind_charge::WindChargeShot {
                 position: facts.position,
                 direction,
@@ -222,10 +229,25 @@ fn spawn_projectile(world: &mut World<'_>, facts: &SpawnerTick) {
             };
             world.spawn_wind_charge_shot(&shot);
         }
-        items::EGG | items::SNOWBALL | items::ENDER_PEARL => {
+        items::FIRE_CHARGE => {
+            let shot = super::small_fireball::FireballShot {
+                position: facts.position,
+                direction: super::small_fireball::charge_direction(
+                    world.random(),
+                    mc_bamboo_core::Direction::Down,
+                ),
+                shoot: Some((direction, power, uncertainty)),
+                owner: None,
+                owner_uuid: None,
+                item: stack.clone(),
+            };
+            world.spawn_small_fireball(&shot);
+        }
+        items::EGG | items::SNOWBALL | items::ENDER_PEARL | items::EXPERIENCE_BOTTLE => {
             let projectile = match stack.item {
                 items::SNOWBALL => super::thrown_egg::ThrowableKind::Snowball,
                 items::ENDER_PEARL => super::thrown_egg::ThrowableKind::EnderPearl,
+                items::EXPERIENCE_BOTTLE => super::thrown_egg::ThrowableKind::ExperienceBottle,
                 _ => super::thrown_egg::ThrowableKind::Egg,
             };
             let shot = super::thrown_egg::EggShot {
@@ -241,8 +263,6 @@ fn spawn_projectile(world: &mut World<'_>, facts: &SpawnerTick) {
             };
             world.spawn_egg_shot(&shot);
         }
-        // 火焰弹（`SmallFireball`）和附魔之瓶（`ThrownExperienceBottle`）尚未建模，
-        // 官方在这里分别射出这两枚投射物，Bamboo 按普通掉落物处理（README 有记录）。
         _ => {
             world.spawn_entity(Entity::ground_item(facts.position, stack.clone()));
         }

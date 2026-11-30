@@ -1850,6 +1850,10 @@ mod tests {
     #[test]
     fn bell_ring_notifies_villagers_within_32_blocks() {
         let mut level = TestLevel::new();
+        level.set(
+            BlockPos::new(0, 64, 0),
+            crate::BlockState(mc_bamboo_data::blocks::BELL),
+        );
         let mut ticks = BlockTicks::default();
         ticks.set_time(555);
         let mut world = World::new(&mut level, &mut ticks);
@@ -1867,7 +1871,12 @@ mod tests {
             None,
         )
         .unwrap();
-        crate::behaviour::attached::bell::ring(&mut world, BlockPos::new(0, 64, 0));
+        crate::behaviour::attached::bell::ring(
+            &mut world,
+            BlockPos::new(0, 64, 0),
+            None,
+            crate::behaviour::attached::bell::Ringer::default(),
+        );
         let near_heard = world.entity(near).and_then(|e| {
             e.kind
                 .mob()

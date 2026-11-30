@@ -1159,10 +1159,29 @@ pub(super) fn deflect_off_target(me: &mut Entity, world: &mut World<'_>, uid: En
     true
 }
 
+/// `hitTargetOrDeflectSelf`：目标会弹回时弹回（不算命中）；否则 `Projectile.onHit` 的实体分支，
+/// `onHitEntity` 之后在接触点发 `PROJECTILE_LAND`（源是箭，带主人）。返回这一批还要不要接着打。
+///
+/// `hitTargetOrDeflectSelf`: a deflecting target bounces the arrow (no hit); otherwise the
+/// entity branch of `Projectile.onHit` posts `PROJECTILE_LAND` at the contact after
+/// `onHitEntity` (sourced from the arrow, with its owner). Returns whether the batch goes on.
 fn hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) -> bool {
     if deflect_off_target(me, world, hit.uid) {
         return false;
     }
+    let goes_on = on_hit_entity(me, world, hit);
+    let owner = match &me.kind {
+        EntityKind::Arrow(arrow) => arrow.owner,
+        _ => None,
+    };
+    super::throwable_hit::land_on_entity(me, world, hit.contact, owner);
+    goes_on
+}
+
+/// `AbstractArrow.onHitEntity`（三叉戟走 `ThrownTrident.onHitEntity`）。
+///
+/// `AbstractArrow.onHitEntity` (tridents take `ThrownTrident.onHitEntity`).
+fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) -> bool {
     let EntityKind::Arrow(arrow) = &me.kind else {
         return false;
     };
@@ -1648,15 +1667,32 @@ pub(crate) fn potion_color_of(stack: &mc_bamboo_protocol::item::ItemStack) -> i3
     else {
         return -1;
     };
-    if let Some(color) = custom_color {
-        return *color;
-    }
-    if potion.is_none() && custom_effects.is_empty() && custom_name.is_none() {
+    if custom_color.is_none()
+        && potion.is_none()
+        && custom_effects.is_empty()
+        && custom_name.is_none()
+    {
         return -1;
+    }
+    contents_color(*potion, *custom_color, custom_effects)
+}
+
+/// `PotionContents.getColor()`（`getColorOr(-13083194)`）：自定义色，或按等级对可见效果
+/// 求加权平均，没有可见效果时是 -13083194。
+///
+/// `PotionContents.getColor()` (`getColorOr(-13083194)`): the custom colour, or a weighted
+/// mean of the visible effects, or -13083194 when none is visible.
+pub(crate) fn contents_color(
+    potion: Option<i32>,
+    custom_color: Option<i32>,
+    custom_effects: &[mc_bamboo_protocol::components::value::MobEffectInstance],
+) -> i32 {
+    if let Some(color) = custom_color {
+        return color;
     }
     let mut totals = [0; 3];
     let mut weight = 0;
-    for effect in potion_effect_instances(stack)
+    for effect in contents_effects(potion, custom_effects, 1.0)
         .into_iter()
         .filter(|effect| effect.visible)
     {
@@ -1675,6 +1711,45 @@ pub(crate) fn potion_color_of(stack: &mc_bamboo_protocol::item::ItemStack) -> i3
     }
     let [r, g, b] = totals.map(|sum| sum / weight);
     (0xff00_0000_u32 as i32) | (r << 16) | (g << 8) | b
+}
+
+/// `PotionContents.forEachEffect(consumer, scale)`：先基础药水的效果，再自定义效果，时长都按
+/// `withScaledDuration(scale)` 缩放。
+///
+/// `PotionContents.forEachEffect(consumer, scale)`: the base potion's effects, then the custom
+/// ones, each through `withScaledDuration(scale)`.
+pub(crate) fn contents_effects(
+    potion: Option<i32>,
+    custom_effects: &[mc_bamboo_protocol::components::value::MobEffectInstance],
+    scale: f32,
+) -> Vec<crate::entity::mob::effects::EffectInstance> {
+    use crate::entity::mob::effects::EffectInstance;
+
+    let mut out = Vec::new();
+    if let Some(potion) = potion
+        && let Some(effects) = mc_bamboo_data::potions::effects(potion)
+    {
+        for &(effect, duration, amplifier) in effects {
+            out.push(EffectInstance::with_amplifier(
+                effect,
+                scaled_duration(duration, scale),
+                amplifier,
+            ));
+        }
+    }
+    for instance in custom_effects {
+        let details = &instance.details;
+        let mut effect = EffectInstance::with_flags(
+            instance.effect,
+            scaled_duration(details.duration, scale),
+            details.amplifier,
+            details.ambient,
+            details.show_particles,
+        );
+        effect.show_icon = details.show_icon;
+        out.push(effect);
+    }
+    out
 }
 
 /// `Potion.hasInstantEffects()`：基础药水里有没有瞬时效果。
@@ -1761,7 +1836,6 @@ pub(crate) fn potion_raw_effects_and_scale(
 pub(crate) fn potion_effect_instances(
     stack: &mc_bamboo_protocol::item::ItemStack,
 ) -> Vec<crate::entity::mob::effects::EffectInstance> {
-    use crate::entity::mob::effects::EffectInstance;
     use mc_bamboo_data::registries::data_component_type as kinds;
     use mc_bamboo_protocol::components::{ComponentValue, defaults};
 
@@ -1778,31 +1852,7 @@ pub(crate) fn potion_effect_instances(
         Some(ComponentValue::PotionDurationScale(scale)) => *scale,
         _ => 1.0,
     };
-    let mut out = Vec::new();
-    if let Some(potion) = potion
-        && let Some(effects) = mc_bamboo_data::potions::effects(*potion)
-    {
-        for &(effect, duration, amplifier) in effects {
-            out.push(EffectInstance::with_amplifier(
-                effect,
-                scaled_duration(duration, scale),
-                amplifier,
-            ));
-        }
-    }
-    for instance in custom_effects {
-        let details = &instance.details;
-        let mut effect = EffectInstance::with_flags(
-            instance.effect,
-            scaled_duration(details.duration, scale),
-            details.amplifier,
-            details.ambient,
-            details.show_particles,
-        );
-        effect.show_icon = details.show_icon;
-        out.push(effect);
-    }
-    out
+    contents_effects(*potion, custom_effects, scale)
 }
 
 /// `MobEffectInstance.withScaledDuration`：无限时长和 0 不缩放，其余至少 1 刻。
@@ -1909,6 +1959,10 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
         owner_living,
         delta: me.delta,
         trident: arrow.variant.is_trident(),
+        arrow: true,
+        face: hit.face,
+        location: hit.location,
+        position: me.position,
     };
     crate::behaviour::misc::projectile_hit::on_projectile_hit(world, hit.pos, &projectile);
     let EntityKind::Arrow(arrow) = &mut me.kind else {
@@ -1946,14 +2000,13 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
     play_hit_sound(me, world);
     // `Projectile.onHit` 的 BLOCK 分支：`gameEvent(PROJECTILE_LAND, 命中格心,
     // Context.of(projectile, 命中格的状态))`。
-    world.game_event(
-        crate::game_event::GameEvent::ProjectileLand,
-        crate::world::block_center_public(hit.pos),
-        crate::game_event::dispatch::EventContext {
-            affected_state: Some(world.block_state(hit.pos)),
-            ..Default::default()
-        },
-    );
+    // The BLOCK branch of `Projectile.onHit`: `gameEvent(PROJECTILE_LAND, cell centre,
+    // Context.of(projectile, the cell's state))`.
+    let owner = match &me.kind {
+        EntityKind::Arrow(arrow) => arrow.owner,
+        _ => None,
+    };
+    super::throwable_hit::land_on_block(me, world, hit, owner);
 }
 
 fn play_hit_sound(me: &mut Entity, world: &mut World<'_>) {

@@ -32,7 +32,7 @@ fn connected_direction(state: BlockState) -> Direction {
 }
 
 /// `isProperHit`：钟的侧面才敲得响，挂法决定了是哪两面。
-fn is_proper_hit(state: BlockState, clicked: Direction, click_y: f64) -> bool {
+pub(crate) fn is_proper_hit(state: BlockState, clicked: Direction, click_y: f64) -> bool {
     if clicked.axis() == Axis::Y || click_y > f64::from(MAX_RING_HEIGHT) {
         return false;
     }
@@ -44,12 +44,32 @@ fn is_proper_hit(state: BlockState, clicked: Direction, click_y: f64) -> bool {
     }
 }
 
-/// `attemptToRing` / `BellBlockEntity.updateEntities`：敲钟发声并通知 32 格内活着的
-/// 带大脑生物写 `HEARD_BELL_TIME`。
+/// 谁敲的钟：`attemptToRing` 的 `entity`，`BLOCK_CHANGE` 的源。
 ///
-/// `attemptToRing` / `BellBlockEntity.updateEntities`: plays the bell sound and sets
-/// `HEARD_BELL_TIME` on alive brained mobs within 32 blocks of the bell center.
-pub fn ring(world: &mut World, pos: BlockPos) {
+/// Who rang the bell: `attemptToRing`'s `entity`, the source of `BLOCK_CHANGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Ringer {
+    pub entity: Option<crate::entity::EntityUid>,
+    pub player: bool,
+}
+
+/// `attemptToRing(entity, level, pos, direction)` / `BellBlockEntity.updateEntities`：
+/// `BellBlockEntity.onHit` 排方块事件（1，方向；没给方向时用钟的朝向），敲钟发声，通知 32 格内
+/// 活着的带大脑生物写 `HEARD_BELL_TIME`，最后以敲钟者为源发 `BLOCK_CHANGE`。
+///
+/// `attemptToRing(entity, level, pos, direction)` / `BellBlockEntity.updateEntities`:
+/// `BellBlockEntity.onHit` queues block event (1, direction; the bell's facing when none is
+/// given), plays the sound, sets `HEARD_BELL_TIME` on alive brained mobs within 32 blocks,
+/// then posts `BLOCK_CHANGE` with the ringer as source.
+pub fn ring(world: &mut World, pos: BlockPos, direction: Option<Direction>, ringer: Ringer) {
+    let state = world.block_state(pos);
+    // `be instanceof BellBlockEntity`：这一格已经不是钟时什么都不做。
+    // `be instanceof BellBlockEntity`: nothing happens once this cell is no longer a bell.
+    if !state.is(mc_bamboo_data::blocks::BELL) {
+        return;
+    }
+    let direction = direction.unwrap_or_else(|| state.get(HORIZONTAL_FACING));
+    world.block_event(pos, state.block(), 1, direction.id());
     world.play_block_sound(pos, sound_event("minecraft:block.bell.use"), 2.0, 1.0);
     let now = world.game_time();
     let area = mc_bamboo_core::Aabb::new(
@@ -89,6 +109,15 @@ pub fn ring(world: &mut World, pos: BlockPos) {
             });
         });
     }
+    world.game_event(
+        crate::game_event::GameEvent::BlockChange,
+        crate::world::block_center_public(pos),
+        crate::game_event::dispatch::EventContext {
+            source_entity: ringer.entity,
+            source_player: ringer.entity.filter(|_| ringer.player),
+            ..Default::default()
+        },
+    );
 }
 
 /// 点在顶面或者底面：立在地上或者挂在天花板上。
@@ -224,10 +253,24 @@ impl Behaviour for Bell {
         if signal != state.get(POWERED) {
             if signal {
                 // 官方先敲钟再改状态。
-                ring(world, pos);
+                ring(world, pos, None, Ringer::default());
             }
             world.set_block_and_update(pos, state.with(POWERED, signal));
         }
+    }
+
+    /// `BellBlockEntity.triggerEvent`：事件 1 是摇晃，只改客户端动画。
+    ///
+    /// `BellBlockEntity.triggerEvent`: event 1 is the swing, a client animation only.
+    fn trigger_event(
+        &self,
+        _state: BlockState,
+        _world: &mut World,
+        _pos: BlockPos,
+        param_a: i32,
+        _param_b: i32,
+    ) -> bool {
+        param_a == 1
     }
 
     fn use_without_item(
@@ -238,7 +281,15 @@ impl Behaviour for Bell {
     ) -> InteractionResult {
         let click_y = ctx.click_location().y - f64::from(ctx.clicked_pos().y);
         if is_proper_hit(state, ctx.clicked_face(), click_y) {
-            ring(world, ctx.clicked_pos());
+            ring(
+                world,
+                ctx.clicked_pos(),
+                Some(ctx.clicked_face()),
+                Ringer {
+                    entity: Some(ctx.actor.uid),
+                    player: true,
+                },
+            );
             InteractionResult::Success
         } else {
             InteractionResult::Pass

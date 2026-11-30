@@ -124,7 +124,7 @@
 | `fall_from_height` | 已接 | `player_environment::on_land`：落地时按下落距离与起点 y 触发 |
 | `thrown_item_picked_up_by_player` | 已接 | `drops::pickup_before_entities`：玩家收下掉落物时触发 |
 | `summoned_entity` | 已接 | `Effect::SummonedEntity`：南瓜图案生成铁 / 雪 / 铜傀儡（5 格）、凋灵头图案（50 格） |
-| `target_hit` | 不做 | 标靶方块 / 红石信号强度系统 Bamboo 没有建模 |
+| `target_hit` | 已接 | `Effect::TargetBlockHit`：玩家的弹射物打中标靶时带信号强度和弹射物（实体谓词支持 `minecraft:entity_type` 与 `minecraft:distance`，原点是玩家） |
 | `enter_block` | 已接 | `player_environment::tick_player`：卡在方块里时传方块状态 |
 | `filled_bucket` | 已接 | `Effect::FilledBucket` / `MobInteraction::filled_bucket`：装流体与装生物桶 |
 | `crafter_recipe_crafted` | 已接 | `Effect::CrafterCrafted`：合成器吐出产物时给 17³ 内玩家 |
@@ -158,8 +158,9 @@
 `Effect::BredAnimals` / `SummonedEntity` / `KilledByArrow` / `CrafterCrafted`
 把借用被拆开的事件带回 `send_effects`，其余用 `HurtParts::pending_triggers`
 或直接 `record`，统一由 `Region::pending_triggers` 的 `drain` 在玩家 tick 末尾派发。
-`used_totem`（不死图腾）与 `target_hit`（标靶方块）改列「不做」：Bamboo 没有
-对应的判定系统，只保留判据解析。
+`used_totem`（不死图腾）列「不做」：Bamboo 没有对应的判定系统，只保留判据解析。
+`target_hit` 在弹射物打方块走 `onProjectileHit` 之后接上：`TargetBlock.onProjectileHit`
+给玩家主人记统计后发 `Effect::TargetBlockHit`。
 
 `advancement-trigger-oracle java` 用官方 `ServerAdvancementManager` 里
 `Criterion.CODEC` 解析出的**真实触发器实例**，在 JVM 内的假世界、假物品栏和

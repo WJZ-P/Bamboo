@@ -6,6 +6,7 @@
 mod banner;
 pub mod bell;
 mod button;
+pub(crate) use button::entity_inside as button_entity_inside;
 mod chiseled_bookshelf;
 mod hanging_sign;
 mod ladder;

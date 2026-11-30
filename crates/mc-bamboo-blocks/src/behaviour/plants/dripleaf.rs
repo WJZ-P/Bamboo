@@ -34,9 +34,21 @@ fn delay_until_next_tilt(tilt: Tilt) -> i32 {
     }
 }
 
-/// `setTilt`。
+/// `setTilt`：换状态（标志 2），新倾角 `causesVibration`（除了 `UNSTABLE` 都是）且变了时发
+/// 一条无源的 `BLOCK_CHANGE`。
+///
+/// `setTilt`: set the state (flag 2), then post a sourceless `BLOCK_CHANGE` when the new tilt
+/// `causesVibration` (all but `UNSTABLE`) and differs from the old one.
 fn set_tilt(state: BlockState, world: &mut World, pos: BlockPos, tilt: Tilt) {
+    let old = state.get(TILT);
     world.set_block(pos, state.with(TILT, tilt), UPDATE_CLIENTS);
+    if tilt != Tilt::Unstable && tilt != old {
+        world.game_event(
+            crate::game_event::GameEvent::BlockChange,
+            crate::world::block_center_public(pos),
+            crate::game_event::dispatch::EventContext::default(),
+        );
+    }
 }
 
 /// `playTiltSound`：音高由 `Mth.randomBetween` 从世界随机源取，取的这个数后面的随机刻和计划刻都要用。
@@ -60,6 +72,21 @@ fn set_tilt_and_schedule_tick(
     if delay != NO_TICK {
         world.schedule_tick(pos, state.block(), delay);
     }
+}
+
+/// `BigDripleafBlock.onProjectileHit`：不管原来倒没倒，直接 `setTiltAndScheduleTick(FULL,
+/// TILT_DOWN)`。
+///
+/// `BigDripleafBlock.onProjectileHit`: whatever the current tilt, go straight to
+/// `setTiltAndScheduleTick(FULL, TILT_DOWN)`.
+pub(crate) fn tilt_full_by_projectile(state: BlockState, world: &mut World, pos: BlockPos) {
+    set_tilt_and_schedule_tick(
+        state,
+        world,
+        pos,
+        Tilt::Full,
+        "minecraft:block.big_dripleaf.tilt_down",
+    );
 }
 
 /// `resetTilt`：原来是倾斜的才响，已经水平的不响。

@@ -21,6 +21,10 @@ use super::{
 };
 /// `LIFETIME`。
 const LIFETIME: i32 = 6000;
+/// `ExperienceOrb.getDefaultGravity()`：0.03，不是 `Entity` 的 0.04。
+///
+/// `ExperienceOrb.getDefaultGravity()`: 0.03, not the `Entity` default of 0.04.
+const GRAVITY: f64 = 0.03;
 /// `getAirDrag()` 的 `0.98F`。
 const AIR_DRAG: f32 = 0.98;
 /// `MAX_FOLLOW_DIST` 是 8；官方还用 64 判断已跟随的玩家有没有走远。
@@ -65,18 +69,154 @@ pub fn finish_spawn(me: &mut Entity, motion: Vec3) {
     me.delta = velocity;
 }
 
-/// `Entity.spawnAtLocation` 之外的另一条生成路径：`ExperienceOrb.award`。
+/// `ExperienceOrb.award`：`awardWithDirection(level, pos, Vec3.ZERO, amount)`。
 ///
-/// 每次拆出的球先取一次 `level.random.nextInt(40)` 找可合并的旧球；没有旧球时，
-/// 新球的构造函数取实体自己的四个随机数。
-///
-/// `ExperienceOrb.award` splits the amount into orbs. Each split draws one
-/// `level.random.nextInt(40)`; an orb that cannot merge draws four numbers from
-/// its own random source in [`finish_spawn`].
+/// `ExperienceOrb.award`: `awardWithDirection(level, pos, Vec3.ZERO, amount)`.
 pub fn award(world: &mut crate::world::World, position: Vec3, amount: i32) {
-    for value in award_values(world.random(), amount) {
-        let entity = Entity::experience_orb(position, value);
-        world.spawn_entity(entity);
+    award_with_direction(world, position, Vec3::default(), amount);
+}
+
+/// `ExperienceOrb.awardWithDirection`：按 [`experience_value`] 一颗颗拆，每颗先
+/// `tryMergeToExisting`（取一次 `level.random.nextInt(40)`，并进 1×1×1 盒子里 ID 余数对得上、
+/// 同值、没被移除的第一颗旧球），并不进去才构造新球：实体自己的四个随机数，速度和 `direction`
+/// 反向时翻过来，位置沿 `direction` 推出半个尺寸，卡在方块里时 `unstuckIfPossible`。
+///
+/// `ExperienceOrb.awardWithDirection`: split by [`experience_value`]; each orb first tries
+/// `tryMergeToExisting` (one `level.random.nextInt(40)`, merging into the first live orb of
+/// the same value in a 1×1×1 box whose id matches modulo 40), and only otherwise builds a
+/// new orb: four draws from its own random, the velocity flipped against `direction`, the
+/// position pushed half a size along it and `unstuckIfPossible` when inside blocks.
+pub fn award_with_direction(
+    world: &mut crate::world::World,
+    position: Vec3,
+    direction: Vec3,
+    amount: i32,
+) {
+    let mut left = amount;
+    // 这一次刚生成的球还在待加入名单里，范围查询看不到，单独记下（官方立刻就能并进去）。
+    // Orbs spawned by this call are still pending and invisible to area queries; vanilla
+    // sees them at once, so they are tracked here.
+    let mut spawned = Vec::new();
+    while left > 0 {
+        let value = experience_value(left);
+        left -= value;
+        if try_merge_to_existing(world, position, value, &spawned) {
+            continue;
+        }
+        let mut orb = world.prepare_entity(Entity::experience_orb(position, value));
+        push_along(&mut orb, direction);
+        if !world
+            .block_collisions(orb.bounding_box(), orb.collision_context())
+            .is_empty()
+        {
+            unstuck_if_possible(&mut orb, &*world);
+        }
+        spawned.push(world.add_prepared_entity(orb));
+    }
+}
+
+/// `ExperienceOrb.tryMergeToExisting`。
+fn try_merge_to_existing(
+    world: &mut crate::world::World,
+    position: Vec3,
+    value: i32,
+    spawned: &[EntityUid],
+) -> bool {
+    let area = mc_bamboo_core::Aabb::new(
+        position.x - 0.5,
+        position.y - 0.5,
+        position.z - 0.5,
+        position.x + 0.5,
+        position.y + 0.5,
+        position.z + 0.5,
+    );
+    let roll = world.random().next_int(40);
+    // `canMerge(orb, roll, value)`：Java 的 `%` 余数跟被除数同号，但只比是不是 0。
+    // `canMerge(orb, roll, value)`: only whether the remainder is zero matters.
+    let matches = |uid: EntityUid, orb_value: i32, removed: bool| {
+        !removed && (uid - roll) % 40 == 0 && orb_value == value
+    };
+    let mut target = None;
+    world
+        .level()
+        .for_each_entity_in_section_order(area, &mut |other| {
+            if target.is_none()
+                && let super::KindPublic::ExperienceOrb { value: orb_value } = other.kind
+                && matches(other.uid, orb_value, other.removed)
+            {
+                target = Some(other.uid);
+            }
+        });
+    if target.is_none() {
+        target = spawned.iter().copied().find(|&uid| {
+            let mut hit = false;
+            world.with_entity_mut(uid, &mut |entity| {
+                if let EntityKind::ExperienceOrb(orb) = &entity.kind {
+                    hit = entity.bounding_box().intersects(area)
+                        && matches(entity.id, orb.value, entity.removed);
+                }
+            });
+            hit
+        });
+    }
+    let Some(uid) = target else {
+        return false;
+    };
+    world.with_entity_mut(uid, &mut |entity| {
+        if let EntityKind::ExperienceOrb(orb) = &mut entity.kind {
+            orb.count += 1;
+            orb.age = 0;
+        }
+    })
+}
+
+/// 构造函数里跟 `motion` 有关的那一段，在 [`finish_spawn`]（`Vec3.ZERO`）之后补上：速度和
+/// `motion` 反向时翻转，位置沿 `motion` 推出半个包围盒平均边长。
+///
+/// The `motion` part of the constructor, applied after [`finish_spawn`] with `Vec3.ZERO`:
+/// flip the velocity when it points against `motion` and push the position half the mean
+/// box size along it.
+fn push_along(me: &mut Entity, motion: Vec3) {
+    if motion.length_sqr() <= 0.0 {
+        return;
+    }
+    let velocity = me.delta;
+    let dot = motion.x * velocity.x + motion.y * velocity.y + motion.z * velocity.z;
+    if dot < 0.0 {
+        me.delta = velocity.scale(-1.0);
+    }
+    let box_ = me.bounding_box();
+    let size = (box_.size(Axis::X) + box_.size(Axis::Y) + box_.size(Axis::Z)) / 3.0;
+    me.position = me.position.add(motion.normalize().scale(size * 0.5));
+    me.old_position = me.position;
+}
+
+/// `ExperienceOrb.unstuckIfPossible(size)`：以碰撞盒中心为首选点，在边长 `size` 的盒子里
+/// `findFreePosition`，找得到就挪过去。
+///
+/// `ExperienceOrb.unstuckIfPossible(size)`: `findFreePosition` within a cube of side `size`
+/// around the box centre and move there when found.
+fn unstuck_if_possible(me: &mut Entity, view: &dyn BlockView) {
+    let box_ = me.bounding_box();
+    let size = (box_.size(Axis::X) + box_.size(Axis::Y) + box_.size(Axis::Z)) / 3.0;
+    let (width, height) = me.dimensions;
+    let center = me
+        .position
+        .add(Vec3::new(0.0, f64::from(height) / 2.0, 0.0));
+    let allowed = mc_bamboo_core::Aabb::new(
+        center.x - size / 2.0,
+        center.y - size / 2.0,
+        center.z - size / 2.0,
+        center.x + size / 2.0,
+        center.y + size / 2.0,
+        center.z + size / 2.0,
+    );
+    let sizes = [f64::from(width), f64::from(height), f64::from(width)];
+    if let Some(free) =
+        super::resize::find_free_position(view, me.collision_context(), allowed, center, sizes)
+    {
+        me.position = free.add(Vec3::new(0.0, -f64::from(height) / 2.0, 0.0));
+        me.old_position = me.position;
     }
 }
 
@@ -130,7 +270,7 @@ pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if eye_in_water(me, view) {
         set_underwater_movement(me);
     } else if !collides {
-        me.apply_gravity();
+        me.delta = me.delta.add(Vec3::new(0.0, -GRAVITY, 0.0));
     }
     if view
         .fluid_state(me.block_position())
@@ -155,7 +295,7 @@ pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     me.delta = me.delta.scale(f64::from(drag));
     // 官方的条件是 `beforeY >= -getGravity()` 时不弹；这里只处理弹的那一支。
-    if me.vertical_collision_below && before_y < -0.04 {
+    if me.vertical_collision_below && before_y < -GRAVITY {
         me.delta = Vec3::new(me.delta.x, -before_y * 0.4, me.delta.z);
     }
     let EntityKind::ExperienceOrb(orb) = &mut me.kind else {

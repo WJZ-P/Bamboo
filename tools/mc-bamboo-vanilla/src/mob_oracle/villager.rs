@@ -1339,6 +1339,8 @@ impl Report {
                     mc_bamboo_blocks::behaviour::attached::bell::ring(
                         &mut world,
                         BlockPos::new(6, 64, 0),
+                        None,
+                        mc_bamboo_blocks::behaviour::attached::bell::Ringer::default(),
                     );
                 }
 
