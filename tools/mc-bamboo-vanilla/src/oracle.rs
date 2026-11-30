@@ -171,9 +171,8 @@ impl Rule {
                  and primed TNT need entities, projectiles, vibrations or lightning"
             }
             Self::Dispensing => {
-                "scope: a dispenser fired an unsupported projectile (1002 without arrow loss, or 1004/1018/1051) or a spawn \
-                 egg left the dispenser. Armour stands, primed TNT, other dispenser shots and \
-                 crafters that crafted are all compared item by item"
+                "scope: a spawn egg left the dispenser. Projectiles, armour stands, primed TNT, \
+                 other dispenser shots and crafters that crafted are all compared item by item"
             }
             Self::DaylightTimer => {
                 "scope: daylight detectors follow the sun in a block entity ticker that does not run"
@@ -1262,49 +1261,13 @@ fn plays_primed_tnt(case: &Case) -> bool {
         .any(|sound| sound_name(sound.0) == Some("minecraft:entity.tnt.primed"))
 }
 
-/// 未实现的弹射物和刷怪蛋仍排除；盔甲架、箭和点燃的 TNT 照常比较。
-/// 盔甲架的发射器行为已建模（`DispenseItemBehavior$1`），生成实体、扣物品、取一次随机数。
+/// 刷怪蛋离开发射器的题仍排除；弹射物（箭、蛋、雪球、药水、附魔之瓶、烟花、火焰弹、风弹）、
+/// 盔甲架和点燃的 TNT 都已建模，照常比较。
 ///
-/// Keep unsupported projectiles and spawn eggs excluded; compare armour stands, arrows and
-/// primed TNT. The armour-stand dispenser behaviour is modelled (`DispenseItemBehavior$1`):
-/// it spawns the entity, shrinks the stack and draws one random value.
+/// Spawn eggs leaving a dispenser stay excluded; projectiles (arrows, eggs, snowballs,
+/// potions, bottles o' enchanting, fireworks, fire charges, wind charges), armour stands and
+/// primed TNT are modelled and compared.
 fn dispenser_dispenses(case: &Case) -> bool {
-    let projectile = case.outcome.level_events.iter().any(|event| {
-        let pos = BlockPos::new(event.1, event.2, event.3);
-        if !is_dispenser_at(case, pos) {
-            return false;
-        }
-        if SPECIAL_PROJECTILE_EVENTS.contains(&event.0) {
-            return true;
-        }
-        if event.0 != NORMAL_PROJECTILE_EVENT {
-            return false;
-        }
-        let shots = case
-            .outcome
-            .level_events
-            .iter()
-            .filter(|other| {
-                (other.0, other.1, other.2, other.3) == (event.0, event.1, event.2, event.3)
-            })
-            .count() as i32;
-        let arrows_lost: i32 = [
-            "minecraft:arrow",
-            "minecraft:tipped_arrow",
-            "minecraft:spectral_arrow",
-        ]
-        .into_iter()
-        .map(|item| {
-            (stack_count(&case.contents, pos, item)
-                - stack_count(&case.outcome.contents, pos, item))
-            .max(0)
-        })
-        .sum();
-        shots > arrows_lost
-    });
-    if projectile {
-        return true;
-    }
     dispenser_positions(case).iter().any(|&pos| {
         case.contents.iter().any(|stack| {
             stack.pos() == pos
@@ -1314,12 +1277,14 @@ fn dispenser_dispenses(case: &Case) -> bool {
     })
 }
 
-/// 这一格的发射器发过 1000、1001 或 1002，或者它的物品变少了。
+/// 这一格的发射器发过 1000、1001、1002 或非默认的发射事件，或者它的物品变少了。
 ///
-/// This dispenser played 1000, 1001 or 1002, or its items got smaller.
+/// This dispenser played 1000, 1001, 1002 or a non-default dispense event, or its items got
+/// smaller.
 fn dispenser_shot_at(case: &Case, pos: BlockPos) -> bool {
     let event = case.outcome.level_events.iter().any(|event| {
-        matches!(event.0, 1000 | 1001 | NORMAL_PROJECTILE_EVENT)
+        (matches!(event.0, 1000 | 1001 | NORMAL_PROJECTILE_EVENT)
+            || SPECIAL_PROJECTILE_EVENTS.contains(&event.0))
             && BlockPos::new(event.1, event.2, event.3) == pos
     });
     event || total_at(case, pos) > total_after(case, pos)

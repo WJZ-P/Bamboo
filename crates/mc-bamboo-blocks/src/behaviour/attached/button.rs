@@ -104,9 +104,24 @@ fn first_arrow(
     pos: BlockPos,
     ticking: Option<&InsideEntity>,
 ) -> Option<EntityUid> {
-    let boxes = crate::shape::outline_boxes(state, pos);
+    // `outline_boxes` 给的是格内坐标，`bounds().move(pos)` 要挪到世界坐标。
+    // `outline_boxes` is cell-local; `bounds().move(pos)` moves it into world space.
+    let (dx, dy, dz) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    let boxes: Vec<Aabb> = crate::shape::outline_boxes(state, pos)
+        .iter()
+        .map(|part| {
+            Aabb::new(
+                part.min_x + dx,
+                part.min_y + dy,
+                part.min_z + dz,
+                part.max_x + dx,
+                part.max_y + dy,
+                part.max_z + dz,
+            )
+        })
+        .collect();
     let mut area: Option<Aabb> = None;
-    for part in boxes.iter() {
+    for part in &boxes {
         area = Some(area.map_or(*part, |area| {
             Aabb::new(
                 area.min_x.min(part.min_x),
@@ -229,13 +244,15 @@ mod tests {
 
     const BUTTON: BlockPos = BlockPos::new(0, 64, 0);
 
-    /// 按钮选中框的中心，箭就放在这里。
+    /// 按钮选中框（世界坐标）的中心，箭就放在这里。
+    ///
+    /// The centre of the button's outline in world space, where the arrow goes.
     fn centre(state: BlockState) -> Vec3 {
         let part = crate::shape::outline_boxes(state, BUTTON)[0];
         Vec3::new(
-            (part.min_x + part.max_x) / 2.0,
-            (part.min_y + part.max_y) / 2.0,
-            (part.min_z + part.max_z) / 2.0,
+            (part.min_x + part.max_x) / 2.0 + f64::from(BUTTON.x),
+            (part.min_y + part.max_y) / 2.0 + f64::from(BUTTON.y),
+            (part.min_z + part.max_z) / 2.0 + f64::from(BUTTON.z),
         )
     }
 
@@ -337,5 +354,48 @@ mod tests {
                 "minecraft:block.wooden_button.click_off"
             ))]
         );
+    }
+}
+
+#[cfg(test)]
+mod flight_tests {
+    use mc_bamboo_core::{BlockPos, Direction, Vec3};
+    use mc_bamboo_data::blocks;
+
+    use crate::{
+        BlockState, BlockTicks,
+        entity::{Entity, EntityKind},
+        state::{ATTACH_FACE, AttachFace, HORIZONTAL_FACING, POWERED},
+        testing::TestLevel,
+        world::World,
+    };
+
+    /// 一支箭飞过木按钮那一格、插进后面的墙：按钮被按下。
+    ///
+    /// An arrow flying through a wooden button's cell into the wall behind presses it.
+    #[test]
+    fn an_arrow_stuck_in_the_wall_behind_presses_the_button() {
+        let button = BlockPos::new(1, 64, 0);
+        let mut level = TestLevel::new();
+        level.set(BlockPos::new(2, 64, 0), BlockState(blocks::STONE));
+        level.set(
+            button,
+            BlockState(blocks::OAK_BUTTON)
+                .with(ATTACH_FACE, AttachFace::Wall)
+                .with(HORIZONTAL_FACING, Direction::West),
+        );
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut arrow = Entity::arrow(Vec3::new(0.5, 64.5, 0.5));
+        arrow.delta = Vec3::new(1.0, 0.0, 0.0);
+        let id = world.spawn_entity(arrow);
+        world.tick_entities();
+        assert!(!world.block_state(button).get(POWERED));
+        world.tick_entities();
+        assert!(matches!(
+            world.entity(id).map(|entity| entity.kind),
+            Some(EntityKind::Arrow(arrow)) if arrow.in_ground
+        ));
+        assert!(world.block_state(button).get(POWERED));
     }
 }

@@ -21,6 +21,10 @@ use super::{
 };
 /// `LIFETIME`。
 const LIFETIME: i32 = 6000;
+/// `ExperienceOrb.getDefaultGravity()`：0.03，不是 `Entity` 的 0.04。
+///
+/// `ExperienceOrb.getDefaultGravity()`: 0.03, not the `Entity` default of 0.04.
+const GRAVITY: f64 = 0.03;
 /// `getAirDrag()` 的 `0.98F`。
 const AIR_DRAG: f32 = 0.98;
 /// `MAX_FOLLOW_DIST` 是 8；官方还用 64 判断已跟随的玩家有没有走远。
@@ -266,7 +270,7 @@ pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if eye_in_water(me, view) {
         set_underwater_movement(me);
     } else if !collides {
-        me.apply_gravity();
+        me.delta = me.delta.add(Vec3::new(0.0, -GRAVITY, 0.0));
     }
     if view
         .fluid_state(me.block_position())
@@ -291,7 +295,7 @@ pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     me.delta = me.delta.scale(f64::from(drag));
     // 官方的条件是 `beforeY >= -getGravity()` 时不弹；这里只处理弹的那一支。
-    if me.vertical_collision_below && before_y < -0.04 {
+    if me.vertical_collision_below && before_y < -GRAVITY {
         me.delta = Vec3::new(me.delta.x, -before_y * 0.4, me.delta.z);
     }
     let EntityKind::ExperienceOrb(orb) = &mut me.kind else {
