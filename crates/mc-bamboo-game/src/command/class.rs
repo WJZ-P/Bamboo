@@ -112,6 +112,7 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("me", CommandClass::CrossIsland),
     ("say", CommandClass::CrossIsland),
     ("advancement", CommandClass::CrossIsland),
+    ("recipe", CommandClass::CrossIsland),
     // 函数、计划事件和数据包的状态都在主控上。`return run` 和 `/execute run` 一样重定向到
     // 整棵树。
     // Functions, scheduled events and data pack state live on the master. `return run`
@@ -229,6 +230,7 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("me", CommandScope::Players),
     ("say", CommandScope::Players),
     ("advancement", CommandScope::Players),
+    ("recipe", CommandScope::Players),
     // 函数里可以是任何命令，所以要整个世界；排计划、管数据包只动全局状态。
     // A function may hold any command, so it needs the whole world; scheduling and pack
     // management only touch global state.
@@ -302,11 +304,11 @@ mod tests {
         // 再加上 `/stopwatch`、`/function`、`/return`、`/schedule`、`/datapack`、`/reload`。
         // Plus `/stopwatch`, `/function`, `/return`, `/schedule`, `/datapack` and `/reload`.
         // 再加上 `/tag`、`/teammsg`、`/tm`、`/rotate`、`/swing`、`/attribute`、`/spectate`、
-        // `/spreadplayers` 和 `/forceload`。
+        // `/spreadplayers`、`/forceload` 和 `/recipe`。
         // Plus `/tag`, `/teammsg`, `/tm`, `/rotate`, `/swing`, `/attribute`, `/spectate`,
-        // `/spreadplayers` and `/forceload`.
-        assert_eq!(roots.len(), 77);
-        assert_eq!(CLASSES.len(), 77);
+        // `/spreadplayers`, `/forceload` and `/recipe`.
+        assert_eq!(roots.len(), 78);
+        assert_eq!(CLASSES.len(), 78);
         // 每个顶层字面量都定了范围（计划 4.5），不多不少。
         // Every root literal has a scope (plan 4.5), no more and no fewer.
         let scoped: BTreeSet<&str> = SCOPES.iter().map(|(name, _)| *name).collect();

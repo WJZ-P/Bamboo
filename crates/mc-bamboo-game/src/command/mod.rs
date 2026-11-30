@@ -57,6 +57,7 @@ mod players;
 mod playsound;
 pub(crate) mod predicate_view;
 mod random;
+mod recipe;
 mod response;
 mod ride;
 mod rotate;
@@ -821,6 +822,7 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::SwingAnimation
         | ArgumentType::ColumnPos => ArgumentProperties::None,
         ArgumentType::ResourceOrTag { registry } => ArgumentProperties::Registry(registry),
+        ArgumentType::ResourceKey { registry } => ArgumentProperties::Registry(registry),
     }
 }
 

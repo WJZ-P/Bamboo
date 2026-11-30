@@ -141,6 +141,7 @@ mod profiler;
 pub mod raid;
 #[cfg(not(feature = "oracle-samples"))]
 mod raid;
+mod recipe_book;
 pub mod region;
 #[cfg(feature = "oracle-samples")]
 mod replay_players;

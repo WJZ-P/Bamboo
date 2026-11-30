@@ -46,8 +46,6 @@ pub(crate) struct PlayerAdvancements {
     pub first_packet: bool,
     /// 官方 `lastSelectedTab`。
     pub selected_tab: Option<usize>,
-    /// 已完成但还没发过公告的显示进度；奖励在 `award` 当场发。
-    pub known_recipes: BTreeSet<String>,
     /// 首个玩家 tick 的无条件进度是否已经处理过。
     pub automatic_done: bool,
 }
@@ -78,7 +76,6 @@ impl Default for PlayerAdvancements {
             listeners: Listeners::default(),
             first_packet: true,
             selected_tab: None,
-            known_recipes: BTreeSet::new(),
             automatic_done: false,
         }
     }

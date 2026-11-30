@@ -725,7 +725,7 @@ impl LevelView for CommandLevel<'_> {
             .players
             .values()
             .find(|candidate| candidate.name == player)?;
-        Some(player.advancements.known_recipes.contains(recipe))
+        Some(player.recipe_book.contains(recipe))
     }
 
     fn player_advancement(&self, player: &str, id: &str) -> Option<Option<AdvancementView>> {

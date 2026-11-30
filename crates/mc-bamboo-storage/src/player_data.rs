@@ -153,6 +153,13 @@ pub struct PlayerData {
     pub shoulder_right: Option<Tag>,
     pub abilities: Abilities,
     pub seen_credits: bool,
+    /// `ServerPlayer` 的 `recipeBook`（`ServerRecipeBook.Packed.CODEC`）：整条复合标签由游戏层
+    /// 构造和解析，本层原样读写。`None` 表示不写这个键（官方总是写，游戏层每次存盘都给）。
+    ///
+    /// `ServerPlayer`'s `recipeBook` (`ServerRecipeBook.Packed.CODEC`): the game layer builds
+    /// and parses the compound; this layer reads and writes it verbatim. `None` omits the
+    /// key (vanilla always writes it, and the game layer supplies it on every save).
+    pub recipe_book: Option<Tag>,
     pub spawn_extra_particles_on_fall: bool,
     /// `ServerPlayer` 的 `warden_spawn_tracker`：监守者警告等级，`WardenSpawnTracker.CODEC`
     /// 的三个字段，官方总是写这个键。
@@ -382,6 +389,7 @@ impl Default for PlayerData {
             shoulder_right: None,
             abilities: Abilities::default(),
             seen_credits: false,
+            recipe_book: None,
             spawn_extra_particles_on_fall: false,
             warden_spawn_tracker: WardenSpawnTracker::default(),
             problems: Vec::new(),
@@ -439,6 +447,7 @@ const KNOWN_KEYS: &[&str] = &[
     "playerGameType",
     "previousPlayerGameType",
     "seenCredits",
+    "recipeBook",
     "spawn_extra_particles_on_fall",
     "warden_spawn_tracker",
 ];
@@ -613,6 +622,9 @@ impl PlayerData {
             "seenCredits",
             Tag::Byte(i8::from(self.seen_credits)),
         );
+        if let Some(book) = &self.recipe_book {
+            push(&mut root, "recipeBook", book.clone());
+        }
         push(
             &mut root,
             "spawn_extra_particles_on_fall",
@@ -700,6 +712,12 @@ impl PlayerData {
             None => None,
         };
         data.seen_credits = opt_bool(entries, "seenCredits", false)?;
+        // `ValueInput.read("recipeBook", Packed.CODEC)`：不是复合标签按没有处理。
+        // `ValueInput.read("recipeBook", Packed.CODEC)`: a non-compound reads as absent.
+        data.recipe_book = match field_of(entries, "recipeBook") {
+            Some(tag @ Tag::Compound(_)) => Some(tag.clone()),
+            _ => None,
+        };
         data.spawn_extra_particles_on_fall =
             opt_bool(entries, "spawn_extra_particles_on_fall", false)?;
         data.warden_spawn_tracker =

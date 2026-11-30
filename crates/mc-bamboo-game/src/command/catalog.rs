@@ -9,9 +9,9 @@ use mc_bamboo_data::gamerules::{GameRuleDef, GameRuleKind, RULES};
 use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, attribute, blocks, bossbar, clone,
     damage, data, datapack, datapack_suggestions, effect, enchant, execute, experience, forceload,
-    function, gamerule, items, kill, loot, particle, players, playsound, random, ride, rotate,
-    save, scoreboard, spectate, spread, stopsound, stopwatch, summon, swing, tag, team, teleport,
-    text, time, title, trigger, weather, world_border, world_settings,
+    function, gamerule, items, kill, loot, particle, players, playsound, random, recipe, ride,
+    rotate, save, scoreboard, spectate, spread, stopsound, stopwatch, summon, swing, tag, team,
+    teleport, text, time, title, trigger, weather, world_border, world_settings,
 };
 
 struct Builder {
@@ -167,6 +167,7 @@ pub(crate) fn build() -> Commands {
     register_spectate(&mut builder, root);
     register_spreadplayers(&mut builder, root);
     register_forceload(&mut builder, root);
+    register_recipe(&mut builder, root);
     Commands {
         graph: builder.graph,
         actions: builder.actions,
@@ -2478,6 +2479,30 @@ fn register_forceload(builder: &mut Builder, root: usize) {
     builder.run(query, forceload::list);
     let pos = builder.argument(query, "pos", ArgumentType::ColumnPos, 0);
     builder.run(pos, forceload::query);
+}
+
+/// 官方 `RecipeCommand.register`：`give|take <targets> <recipe>|*`。
+///
+/// Official `RecipeCommand.register`: `give|take <targets> <recipe>|*`.
+fn register_recipe(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "recipe", permission::GAMEMASTERS);
+    for (name, action) in [
+        ("give", recipe::give as IslandFn),
+        ("take", recipe::take as IslandFn),
+    ] {
+        let literal = builder.literal(command, name, 0);
+        let targets = builder.argument(literal, "targets", players_argument(), 0);
+        let key = builder.argument(
+            targets,
+            "recipe",
+            ArgumentType::ResourceKey {
+                registry: "minecraft:recipe",
+            },
+            0,
+        );
+        builder.run_island(key, action);
+        builder.bind_island(targets, "*", action);
+    }
 }
 
 fn entity_argument() -> ArgumentType {

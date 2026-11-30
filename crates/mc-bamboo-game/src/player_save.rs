@@ -109,6 +109,9 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
     });
     player.carried_save.write(&mut data);
     data.tags.clone_from(&player.tags);
+    // `ServerPlayer.addAdditionalSaveData`：总是写 `recipeBook`。
+    // `ServerPlayer.addAdditionalSaveData`: `recipeBook` is always written.
+    data.recipe_book = Some(player.recipe_book.to_tag());
     data.fall_flying = player.sync.is_fall_flying();
     player.health.save(&mut data);
     player.environment.save(&mut data);
@@ -266,6 +269,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     };
     player.score = data.score;
     player.tags.clone_from(&data.tags);
+    player.recipe_book = crate::recipe_book::RecipeBook::from_tag(data.recipe_book.as_ref());
     player.last_death_location = data
         .last_death_location
         .as_ref()

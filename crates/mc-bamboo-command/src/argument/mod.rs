@@ -181,6 +181,13 @@ pub enum ArgumentType {
     ///
     /// Official `ColumnPosArgument`: two integer horizontal coordinates, a [`Value::Vec2`].
     ColumnPos,
+    /// 官方 `ResourceKeyArgument`：一个注册表键，解析时只读标识符，执行时再查（`/recipe` 查配方）。
+    ///
+    /// Official `ResourceKeyArgument`: a registry key; parsing only reads the identifier and
+    /// the lookup happens when run (`/recipe` looks up recipes).
+    ResourceKey {
+        registry: &'static str,
+    },
 }
 
 /// 官方 `SwingAnimationType` 的三个名字，按枚举顺序（补全也按这个顺序）。
@@ -243,6 +250,7 @@ impl ArgumentType {
             Self::ItemSlots => "minecraft:item_slots",
             Self::SwingAnimation => "minecraft:swing_animation",
             Self::ColumnPos => "minecraft:column_pos",
+            Self::ResourceKey { .. } => "minecraft:resource_key",
         }
     }
 
@@ -301,6 +309,7 @@ impl ArgumentType {
             Self::ItemSlots => registry::ITEM_SLOTS,
             Self::SwingAnimation => registry::SWING_ANIMATION,
             Self::ColumnPos => registry::COLUMN_POS,
+            Self::ResourceKey { .. } => registry::RESOURCE_KEY,
         }
     }
 
@@ -399,6 +408,7 @@ impl ArgumentType {
             }
             Self::ItemSlots => Ok(Value::String(reader.read_unquoted_string())),
             Self::ColumnPos => coordinates::parse_column_pos(reader),
+            Self::ResourceKey { .. } => parse_resource_location(reader),
             Self::SwingAnimation => {
                 // 官方 `SwingAnimationArgument.parse`：读不带引号的词，认不出时
                 // `createWithContext`，游标停在词尾。
@@ -447,6 +457,19 @@ impl ArgumentType {
             Self::TeamColor => scoreboard::suggest_colors(lower, out),
             Self::ScoreHolder { .. } => scoreboard::suggest_holders(lower, player_names, out),
             Self::SwingAnimation => suggest_all(&SWING_ANIMATIONS, lower, out),
+            // `ResourceKeyArgument.listSuggestions` 带 `/recipe` 的 `LEARNABLE_RECIPE` 过滤：
+            // 配方注册表客户端没有，补全回到服务端来做。
+            // `ResourceKeyArgument.listSuggestions` with `/recipe`'s `LEARNABLE_RECIPE`
+            // filter: the client lacks the recipe registry, so the server suggests.
+            Self::ResourceKey {
+                registry: "minecraft:recipe",
+            } => {
+                for recipe in mc_bamboo_data::recipes::RECIPES {
+                    if recipe.kind.is_learnable() {
+                        suggest_identifier(recipe.id, lower, out);
+                    }
+                }
+            }
             _ => {}
         }
     }
