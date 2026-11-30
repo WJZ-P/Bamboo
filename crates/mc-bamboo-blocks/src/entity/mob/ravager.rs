@@ -228,6 +228,14 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     }
     if mob.ravager.stunned_tick > 0 {
         mob.ravager.stunned_tick -= 1;
+        // `stunEffect`：服务端也取 `nextInt(6)`，抽中 0 再为粒子位置取两次 `nextDouble`
+        // （`Level.addParticle` 在服务端什么也不做）。
+        // `stunEffect`: the server also draws `nextInt(6)` and, on 0, two `nextDouble`s
+        // for the particle position (`Level.addParticle` is a no-op on the server).
+        if me.random.next_int_bounded(6) == 0 {
+            me.random.next_double();
+            me.random.next_double();
+        }
         if mob.ravager.stunned_tick == 0 {
             living::play_sound(me, mob, "minecraft:entity.ravager.roar", 1.0, 1.0);
             mob.ravager.roar_tick = 20;

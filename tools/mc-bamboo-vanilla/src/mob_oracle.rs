@@ -79,6 +79,7 @@ mod projectile;
 mod raid;
 mod sculk_catalyst;
 mod sculk_sensor;
+mod shield;
 mod shot;
 mod skeleton_death;
 mod skeleton_spawn;
@@ -547,6 +548,18 @@ struct Case {
     /// 每刻 0 号玩家自己收到的那几种包（受伤动画、战斗进出、死亡界面、血量）。
     #[serde(default)]
     zombie_player_packets: Option<Vec<Vec<String>>>,
+    /// 盾牌 / 图腾场景：0 号玩家副手物品、开场已举刻数（-1 不举，更小的负数是那一刻才举）、
+    /// 0 号生物主手物品。
+    ///
+    /// Shield / totem scenes: player 0's off-hand item, ticks already raised at the start
+    /// (-1 not raised, a lower negative raises at that tick), mob 0's main-hand item.
+    #[serde(default)]
+    shield_setup: Option<[i32; 3]>,
+    /// 盾牌 / 图腾场景逐刻的 `[[玩家], [0 号生物], ...]`，见 `ShieldScenes.state`。
+    ///
+    /// Per-tick `[[player], [mob 0], ...]` of the shield / totem scenes.
+    #[serde(default)]
+    shield_states: Option<Vec<Vec<Vec<i64>>>>,
     /// TNT 场景：{x, y, z} 方块坐标，TNT 生成在方块底心。
     #[serde(default)]
     tnt: Option<[i32; 3]>,
@@ -1036,6 +1049,8 @@ fn zombie_style(name: &str) -> bool {
         "pillager_",
         "drowned_",
         "skeleton_horse_",
+        "shield_",
+        "totem_",
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))
@@ -1596,11 +1611,24 @@ impl Level for MobLevel {
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     ) -> Option<mc_bamboo_blocks::PlayerHurtNow> {
         let game = self.game.as_mut()?;
-        let mut outcome = game.hurt(target, source, amount, attacker);
+        // 官方假世界里生物和玩家共用同一个 `level.random`：盾牌的音高从它取数。
+        // The official fake level shares one `level.random`; the shield's pitches draw from it.
+        let mut outcome =
+            game.hurt_with_level_random(target, source, amount, attacker, &self.random);
         if self.wrong_was_hurt {
             outcome.hurt = true;
         }
         Some(outcome)
+    }
+
+    fn apply_item_blocking_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        source: DamageSource,
+        amount: f32,
+    ) -> Option<f32> {
+        let game = self.game.as_mut()?;
+        Some(game.apply_item_blocking(target, source, amount, &self.random))
     }
 
     fn push_player_now(
@@ -3104,6 +3132,9 @@ impl Report {
             // Turn `mobGriefing` off by scene name, like `MobOracle.play`.
             level.rules.mob_griefing = false;
         }
+        if let (Some(game), Some(player)) = (level.game.as_mut(), case.players.first()) {
+            shield::setup_player(case.shield_setup, game, player.id);
+        }
         if matches!(break_test, Some("zombie_egg")) {
             // 改坏确认：关掉 `mobGriefing`，海龟蛋既不会被踩坏也不会被啄碎。
             level.rules.mob_griefing = false;
@@ -3257,6 +3288,7 @@ impl Report {
                             }
                         }
                         pillager::setup(&case.name, index, mob);
+                        shield::setup_mob(case.shield_setup, index, mob);
                         if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Illusioner {
                             // `IllusionerScenes.setup`：幻术师主手要一把弓，`RangedBowAttackGoal`
                             // 才射得出去（`finalizeSpawn` 不跑，两边都手动装备）。
@@ -3639,6 +3671,9 @@ impl Report {
             }
             if let Some(game) = level.game.as_mut() {
                 game.tick_cooldowns();
+                if let Some(player) = case.players.first() {
+                    shield::tick_player(case.shield_setup, game, player.id, index);
+                }
             }
             brain::set_sprint(&mut level.players, case.sprint, index as i32);
             let mut ours_interactions = Vec::new();
@@ -4141,6 +4176,11 @@ impl Report {
     /// 真实玩家的僵尸场景：比 0 号玩家的状态和它自己收到的那几种包。
     fn compare_zombie_player(&mut self, case: &Case, level: &mut MobLevel, index: usize) {
         const SELF_PACKETS: [u8; 7] = [36, 43, 67, 68, 69, 106, 135];
+        // 盾牌 / 图腾场景另外比冷却包和玩家自己的实体事件。
+        // Shield / totem scenes also compare cooldown packets and the player's own events.
+        const SHIELD_PACKETS: [u8; 2] = [22, 34];
+        let shield_scene = case.shield_setup.is_some();
+        self.compare_shield(case, level, index);
         let (Some(game), Some(player)) = (level.game.as_mut(), case.players.first()) else {
             return;
         };
@@ -4151,7 +4191,11 @@ impl Report {
         let ours: Vec<Vec<u8>> = game
             .take_packets(player.id)
             .into_iter()
-            .filter(|body| body.first().is_some_and(|id| SELF_PACKETS.contains(id)))
+            .filter(|body| {
+                body.first().is_some_and(|id| {
+                    SELF_PACKETS.contains(id) || (shield_scene && SHIELD_PACKETS.contains(id))
+                })
+            })
             .collect();
         if let Some(states) = &case.zombie_player_states
             && let Some(expected) = states.get(index)
@@ -4175,6 +4219,36 @@ impl Report {
                 &ours,
                 expected,
             );
+        }
+    }
+
+    /// 盾牌 / 图腾场景：比 0 号玩家和每只生物的盾牌状态（见 `ShieldScenes.state`）。
+    ///
+    /// Shield / totem scenes: compare player 0's and every mob's shield state.
+    fn compare_shield(&mut self, case: &Case, level: &MobLevel, index: usize) {
+        let (Some(states), Some(player)) = (&case.shield_states, case.players.first()) else {
+            return;
+        };
+        let Some(expected) = states.get(index) else {
+            return;
+        };
+        let mut ours = vec![
+            level
+                .game
+                .as_ref()
+                .map_or_else(Vec::new, |game| game.shield_state(player.id)),
+        ];
+        for mob in 0..expected.len().saturating_sub(1) {
+            let uid = case.first_id + mob as i32;
+            ours.push(level.entities.get(uid).map_or_else(Vec::new, |entity| {
+                entity.kind.mob().map_or_else(Vec::new, shield::mob_state)
+            }));
+        }
+        if &ours != expected && self.mismatches.len() < self.show {
+            self.mismatches.push(format!(
+                "{} tick {index} shield: official {expected:?} bamboo {ours:?}",
+                case.name
+            ));
         }
     }
 

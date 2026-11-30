@@ -20,6 +20,22 @@ pub enum CooldownKey {
     Group(String),
 }
 
+impl CooldownKey {
+    /// `ClientboundCooldownPacket` 里的冷却组名：显式组原样，否则是物品的注册名。
+    ///
+    /// The group name in `ClientboundCooldownPacket`: an explicit group as is, else the
+    /// item's registry name.
+    pub fn group_name(&self) -> String {
+        match self {
+            Self::Group(name) => name.clone(),
+            Self::Item(item) => mc_bamboo_data::items::ITEMS
+                .get(*item as usize)
+                .map_or("minecraft:air", |item| item.name)
+                .to_owned(),
+        }
+    }
+}
+
 /// 一个玩家身上的物品冷却。所有倒计时都是相对刻数，跟着玩家整行搬岛。
 ///
 /// One player's item cooldowns. All times are relative ticks, so the whole row
@@ -46,10 +62,30 @@ impl ItemCooldowns {
             .insert(key, self.tick_count.saturating_add(ticks));
     }
 
-    /// `tick()`：时钟加一，到点的条目移除。
-    pub fn tick(&mut self) {
+    /// `tick()`：时钟加一，到点的条目移除。返回这一刻结束的冷却
+    /// （`ServerItemCooldowns.onCooldownEnded` 要给它们各发一个 0 刻的冷却包）。
+    ///
+    /// `tick()`: advance the clock and drop expired entries. Returns the cooldowns that
+    /// ended this tick (`ServerItemCooldowns.onCooldownEnded` sends a zero-tick packet each).
+    pub fn tick(&mut self) -> Vec<CooldownKey> {
         self.tick_count = self.tick_count.saturating_add(1);
-        self.cooldowns.retain(|_, end| *end > self.tick_count);
+        let mut ended = Vec::new();
+        self.cooldowns.retain(|key, end| {
+            let keep = *end > self.tick_count;
+            if !keep {
+                ended.push(key.clone());
+            }
+            keep
+        });
+        ended
+    }
+
+    /// 还剩多少刻（`endTime - tickCount`），没有冷却时是 0。
+    ///
+    /// Ticks left (`endTime - tickCount`), or 0 without a cooldown.
+    pub fn remaining(&self, item: i32, group: Option<&str>) -> i32 {
+        self.end_time(item, group)
+            .map_or(0, |end| (end - self.tick_count).max(0))
     }
 
     fn end_time(&self, item: i32, group: Option<&str>) -> Option<i32> {

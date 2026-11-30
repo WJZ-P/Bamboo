@@ -300,12 +300,12 @@ fn disable(
     let stack = player.inventory.held(hand).clone();
     let (_, group) = crate::ender_pearl::use_cooldown(&stack);
     player.cooldowns.add(stack.item, group.as_deref(), ticks);
-    let group = group.unwrap_or_else(|| {
-        mc_bamboo_data::items::ITEMS
-            .get(stack.item as usize)
-            .map_or("minecraft:air", |item| item.name)
-            .to_owned()
-    });
+    let group = group
+        .map_or(
+            crate::item_cooldowns::CooldownKey::Item(stack.item),
+            crate::item_cooldowns::CooldownKey::Group,
+        )
+        .group_name();
     // `LivingEntity.stopUsingItem`。
     player.weapon_use = None;
     player.sync.metadata_dirty = true;
