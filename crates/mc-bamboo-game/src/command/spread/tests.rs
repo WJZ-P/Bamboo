@@ -125,5 +125,8 @@ fn the_seed_chain_matches_thread_local_random() {
         8_438_686_933_466_716_851
     );
     super::pin_thread_seed(12345);
-    assert_eq!(super::thread_local_random().next_double(), 0.264_597_345_197_780_33);
+    assert_eq!(
+        super::thread_local_random().next_double(),
+        0.264_597_345_197_780_33
+    );
 }

@@ -177,6 +177,10 @@ pub enum ArgumentType {
     ///
     /// Official `SwingAnimationArgument`: `none` / `whack` / `stab`; the value is the name.
     SwingAnimation,
+    /// 官方 `ColumnPosArgument`：两个整数水平坐标，结果是 [`Value::Vec2`]。
+    ///
+    /// Official `ColumnPosArgument`: two integer horizontal coordinates, a [`Value::Vec2`].
+    ColumnPos,
 }
 
 /// 官方 `SwingAnimationType` 的三个名字，按枚举顺序（补全也按这个顺序）。
@@ -238,6 +242,7 @@ impl ArgumentType {
             Self::ContextFloatProvider => "minecraft:context_float_provider",
             Self::ItemSlots => "minecraft:item_slots",
             Self::SwingAnimation => "minecraft:swing_animation",
+            Self::ColumnPos => "minecraft:column_pos",
         }
     }
 
@@ -295,6 +300,7 @@ impl ArgumentType {
             Self::ContextFloatProvider => registry::CONTEXT_FLOAT_PROVIDER,
             Self::ItemSlots => registry::ITEM_SLOTS,
             Self::SwingAnimation => registry::SWING_ANIMATION,
+            Self::ColumnPos => registry::COLUMN_POS,
         }
     }
 
@@ -392,6 +398,7 @@ impl ArgumentType {
                 Ok(Value::String(reader.read_unquoted_string()))
             }
             Self::ItemSlots => Ok(Value::String(reader.read_unquoted_string())),
+            Self::ColumnPos => coordinates::parse_column_pos(reader),
             Self::SwingAnimation => {
                 // 官方 `SwingAnimationArgument.parse`：读不带引号的词，认不出时
                 // `createWithContext`，游标停在词尾。
@@ -962,6 +969,31 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.key, "argument.entity.selector.not_allowed");
         assert_eq!(reader.cursor(), 0);
+    }
+
+    #[test]
+    fn column_positions_take_two_integer_world_coordinates() {
+        assert_eq!(ArgumentType::ColumnPos.parser_id(), 9);
+        let mut reader = StringReader::new("~1 -20 rest");
+        let Value::Vec2([x, z]) = ArgumentType::ColumnPos.parse(&mut reader).unwrap() else {
+            panic!("a column position is a Vec2");
+        };
+        assert!(x.relative && x.value == 1.0);
+        assert!(!z.relative && z.value == -20.0);
+        assert_eq!(reader.remaining(), " rest");
+        // 整数坐标不加 0.5，也不认小数。
+        // Integer coordinates are not centred and reject decimals.
+        let mut reader = StringReader::new("1.5 2");
+        assert!(ArgumentType::ColumnPos.parse(&mut reader).is_err());
+        let mut reader = StringReader::new("7");
+        let error = ArgumentType::ColumnPos.parse(&mut reader).unwrap_err();
+        assert_eq!(error.key, "argument.pos2d.incomplete");
+        assert_eq!(reader.cursor(), 0);
+        let mut reader = StringReader::new("^ ^");
+        assert_eq!(
+            ArgumentType::ColumnPos.parse(&mut reader).unwrap_err().key,
+            "argument.pos.mixed"
+        );
     }
 
     #[test]

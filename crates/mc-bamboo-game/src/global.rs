@@ -255,6 +255,18 @@ pub(crate) struct Global {
     pub(crate) admin_messages: Option<std::sync::mpsc::Sender<crate::admin::AdminMessage>>,
     /// 命令压进来的存档请求，由 `World` 在 tick 里消费（命令动作不碰 IO）。
     pub(crate) save_requests: Vec<crate::save_session::SaveCommand>,
+    /// `/forceload` 强制加载的区块，官方 `TicketStorage.chunksWithForcedTickets`（只看主世界）。
+    /// 票本身在 Director 的票表里；这一份是命令查询和存档 `chunk_tickets.dat` 用的权威副本。
+    ///
+    /// The chunks `/forceload` keeps loaded, official `TicketStorage.chunksWithForcedTickets`
+    /// (overworld only). The tickets themselves live in the Director's table; this is the
+    /// authoritative copy for command queries and the `chunk_tickets.dat` save.
+    pub(crate) forced_chunks: std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
+    /// 改了强制加载以后要交给 Director 的票操作；世界线程每刻收走（命令动作不碰票表）。
+    ///
+    /// Ticket operations for the Director after a force-load change; the world thread
+    /// collects them every tick (command actions never touch the ticket table).
+    pub(crate) ticket_requests: Vec<mc_bamboo_world::director::TicketOp>,
     /// 自动保存开关的权威镜像（命令改它，`World` 同步到存档会话）。
     pub(crate) save_auto: bool,
     /// 官方 `CommandStorage`：`/data storage` 的全服 NBT。不写存档。
@@ -409,6 +421,8 @@ impl Default for Global {
             admin: crate::admin::AdminState::default(),
             admin_messages: None,
             save_requests: Vec::new(),
+            forced_chunks: std::collections::BTreeSet::new(),
+            ticket_requests: Vec::new(),
             save_auto: true,
             command_storage: crate::command::data_source::CommandStorage::default(),
             stopwatches: crate::command::stopwatch::Stopwatches::default(),

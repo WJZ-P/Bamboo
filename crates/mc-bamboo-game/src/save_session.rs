@@ -216,6 +216,7 @@ impl SaveSession {
             command_storage: read_command_storage(&dir),
             stopwatches: read_saved_data(&dir, "minecraft:stopwatches"),
             scheduled_events: read_saved_data(&dir, "minecraft:scheduled_events"),
+            chunk_tickets: read_saved_data_at(&dir.chunk_tickets()),
         };
         let loaded_level = matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback);
         // 世界生成设置（种子 + 维度生成器）存在 `data/` 里；有存档就以存档为准，
@@ -434,7 +435,7 @@ impl SaveSession {
         files.push(EncodedFile {
             path: self.dir.chunk_tickets(),
             backup: None,
-            bytes: Self::chunk_tickets_bytes()?,
+            bytes: encode_saved_data(&crate::save_data::chunk_tickets_tag(&global.forced_chunks))?,
         });
         // 官方 `CommandStorage.Container.CODEC`：每个命名空间一份
         // `data/<ns>/command_storage.dat`，`set()` 标脏，官方只在
@@ -493,15 +494,6 @@ impl SaveSession {
             )?;
         }
         Ok(())
-    }
-
-    /// 官方 `TicketStorage.TYPE` 的空内容：目前没有带存盘标志的票，
-    /// 写一个合法的空列表，让官方服务端能直接读。
-    fn chunk_tickets_bytes() -> io::Result<Vec<u8>> {
-        encode_saved_data(&Tag::Compound(vec![(
-            "tickets".to_owned(),
-            Tag::List(Vec::new()),
-        )]))
     }
 
     /// 释放 `session.lock`。关服路径最后一步调用；出错也只记日志，不让进程挂死。

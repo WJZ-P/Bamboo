@@ -45,6 +45,7 @@ mod enchant;
 pub(crate) mod execute;
 mod experience;
 pub(crate) mod feedback;
+pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;
 mod items;
@@ -817,7 +818,8 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::ContextIntProvider
         | ArgumentType::ContextFloatProvider
         | ArgumentType::ItemSlots
-        | ArgumentType::SwingAnimation => ArgumentProperties::None,
+        | ArgumentType::SwingAnimation
+        | ArgumentType::ColumnPos => ArgumentProperties::None,
         ArgumentType::ResourceOrTag { registry } => ArgumentProperties::Registry(registry),
     }
 }

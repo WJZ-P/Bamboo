@@ -119,6 +119,9 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("function", CommandClass::CrossIsland),
     ("return", CommandClass::CrossIsland),
     ("schedule", CommandClass::Global),
+    // 强制加载的区块集合全服一份、在主控上，票交给主控的 Director。
+    // The force-loaded set is one per server on the master; tickets go to its Director.
+    ("forceload", CommandClass::Global),
     ("datapack", CommandClass::Global),
     ("reload", CommandClass::Global),
 ];
@@ -232,6 +235,7 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("function", CommandScope::World),
     ("return", CommandScope::World),
     ("schedule", CommandScope::Players),
+    ("forceload", CommandScope::Players),
     ("datapack", CommandScope::Players),
     ("reload", CommandScope::Players),
 ];
@@ -297,12 +301,12 @@ mod tests {
         // Plus `/trigger`.
         // 再加上 `/stopwatch`、`/function`、`/return`、`/schedule`、`/datapack`、`/reload`。
         // Plus `/stopwatch`, `/function`, `/return`, `/schedule`, `/datapack` and `/reload`.
-        // 再加上 `/tag`、`/teammsg`、`/tm`、`/rotate`、`/swing`、`/attribute`、`/spectate` 和
-        // `/spreadplayers`。
-        // Plus `/tag`, `/teammsg`, `/tm`, `/rotate`, `/swing`, `/attribute`, `/spectate` and
-        // `/spreadplayers`.
-        assert_eq!(roots.len(), 76);
-        assert_eq!(CLASSES.len(), 76);
+        // 再加上 `/tag`、`/teammsg`、`/tm`、`/rotate`、`/swing`、`/attribute`、`/spectate`、
+        // `/spreadplayers` 和 `/forceload`。
+        // Plus `/tag`, `/teammsg`, `/tm`, `/rotate`, `/swing`, `/attribute`, `/spectate`,
+        // `/spreadplayers` and `/forceload`.
+        assert_eq!(roots.len(), 77);
+        assert_eq!(CLASSES.len(), 77);
         // 每个顶层字面量都定了范围（计划 4.5），不多不少。
         // Every root literal has a scope (plan 4.5), no more and no fewer.
         let scoped: BTreeSet<&str> = SCOPES.iter().map(|(name, _)| *name).collect();

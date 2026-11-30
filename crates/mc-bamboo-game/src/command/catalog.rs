@@ -8,10 +8,10 @@ use mc_bamboo_data::gamerules::{GameRuleDef, GameRuleKind, RULES};
 
 use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, attribute, blocks, bossbar, clone,
-    damage, data, datapack, datapack_suggestions, effect, enchant, execute, experience, function,
-    gamerule, items, kill, loot, particle, players, playsound, random, ride, rotate, save,
-    scoreboard, spectate, spread, stopsound, stopwatch, summon, swing, tag, team, teleport, text,
-    time, title, trigger, weather, world_border, world_settings,
+    damage, data, datapack, datapack_suggestions, effect, enchant, execute, experience, forceload,
+    function, gamerule, items, kill, loot, particle, players, playsound, random, ride, rotate,
+    save, scoreboard, spectate, spread, stopsound, stopwatch, summon, swing, tag, team, teleport,
+    text, time, title, trigger, weather, world_border, world_settings,
 };
 
 struct Builder {
@@ -166,6 +166,7 @@ pub(crate) fn build() -> Commands {
     register_attribute(&mut builder, root);
     register_spectate(&mut builder, root);
     register_spreadplayers(&mut builder, root);
+    register_forceload(&mut builder, root);
     Commands {
         graph: builder.graph,
         actions: builder.actions,
@@ -2451,6 +2452,32 @@ fn register_spreadplayers(builder: &mut Builder, root: usize) {
     let teams = builder.argument(height, "respectTeams", ArgumentType::Bool, 0);
     let targets = builder.argument(teams, "targets", entities_argument(), 0);
     builder.run_island(targets, spread::spreadplayers);
+}
+
+/// 官方 `ForceLoadCommand.register`：`add <from> [to]`、`remove <from> [to] | all`、
+/// `query [pos]`。
+///
+/// Official `ForceLoadCommand.register`: `add <from> [to]`, `remove <from> [to] | all` and
+/// `query [pos]`.
+fn register_forceload(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "forceload", permission::GAMEMASTERS);
+    for (name, action) in [
+        ("add", forceload::add as CommandFn),
+        ("remove", forceload::remove as CommandFn),
+    ] {
+        let literal = builder.literal(command, name, 0);
+        let from = builder.argument(literal, "from", ArgumentType::ColumnPos, 0);
+        builder.run(from, action);
+        let to = builder.argument(from, "to", ArgumentType::ColumnPos, 0);
+        builder.run(to, action);
+        if name == "remove" {
+            builder.bind_literal(literal, "all", forceload::remove_all);
+        }
+    }
+    let query = builder.literal(command, "query", 0);
+    builder.run(query, forceload::list);
+    let pos = builder.argument(query, "pos", ArgumentType::ColumnPos, 0);
+    builder.run(pos, forceload::query);
 }
 
 fn entity_argument() -> ArgumentType {

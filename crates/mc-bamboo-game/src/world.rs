@@ -2007,6 +2007,7 @@ impl World {
         // 它的耗时记进 `inbox`，不进后面三个方块侧阶段。默认配置下这里是空操作。
         self.run_bench_hooks();
         self.consume_save_commands();
+        self.consume_ticket_requests();
         self.sync_player_tickets();
         // 这一刻玩家票刚挂上；区块在下一段的 Director 步进里交付。
         // 已交付 / 新交付的候选区块就绪后，`Region::advance_tick` 与邮筒
@@ -3091,6 +3092,17 @@ impl World {
             player.item_use_stats.counter = crate::stats::join_state(request_stats.as_deref());
         }
         Ok(())
+    }
+
+    /// 消费 `/forceload`（和开服读回的 `chunk_tickets.dat`）压进来的票操作，交给 Director。
+    ///
+    /// Hand the ticket operations queued by `/forceload` (and by the `chunk_tickets.dat`
+    /// loaded at startup) to the Director.
+    fn consume_ticket_requests(&mut self) {
+        let ops = std::mem::take(&mut self.master.global.ticket_requests);
+        if !ops.is_empty() {
+            self.apply_ticket_ops(ops);
+        }
     }
 
     /// 消费 `save-all` / `save-on` / `save-off` 压进来的请求（命令动作不碰 IO）。
