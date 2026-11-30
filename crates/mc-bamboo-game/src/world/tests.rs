@@ -657,6 +657,28 @@ impl Harness {
         let _ = self.world.master.global.set_spawn(spawn);
     }
 
+    /// 打开出生点保护：`spawn-protection` 设成 `radius`，OP 名单里放一个不在线的 OP（官方
+    /// 名单为空时不保护）；进服的测试玩家都不是 OP。全局快照当场重发。
+    ///
+    /// Turn spawn protection on: `spawn-protection` becomes `radius` and an offline op
+    /// goes on the op list (vanilla does not protect with an empty list); the test
+    /// players are not ops. The global snapshot is republished at once.
+    pub(crate) fn protect_spawn(&mut self, radius: i32) {
+        let global = &mut self.world.master.global;
+        global.properties.spawn_protection = radius;
+        global.admin.ops.insert(
+            Uuid::from_u128(0x5ba3),
+            crate::admin::OpListEntry {
+                name: "Absent".to_owned(),
+                entry: crate::admin::OpEntry {
+                    level: 4,
+                    bypasses_player_limit: false,
+                },
+            },
+        );
+        global.publish(&mut self.world.islands.region);
+    }
+
     pub(crate) fn request(&self, client: &Client, request: PlayRequest) {
         let in_flight = InFlight::acquire(&self.in_flight, QUOTA).expect("测试不会用完配额");
         self.send_player_message(

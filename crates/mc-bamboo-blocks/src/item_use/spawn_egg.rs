@@ -1,28 +1,130 @@
-//! 刷怪蛋的 `useOn`：`EntityType.spawn` 走 [`crate::entity::mob::spawn`]。
+//! 刷怪蛋的 `useOn` 和 `use`：`EntityType.spawn` 走 [`crate::entity::mob::spawn`]。
+
+use mc_bamboo_core::Hand;
+use mc_bamboo_data::{BlockAncestor, items};
 
 use crate::{
     behaviour::{machines::spawner::SpawnerBlockEntity, trial_spawner::TrialSpawnerBlockEntity},
-    context::UseContext,
+    context::{Actor, UseContext},
     entity::mob::{MobType, spawn},
     interact::InteractionResult,
     state::{TRIAL_SPAWNER_STATE, TrialSpawnerState},
-    world::World,
+    world::{ClipFluid, World},
 };
 
-/// 牛的刷怪蛋。官方 `SpawnEggItem.useOn` 在 `mayUseItemAt` 通过之后调
-/// `spawnMob`，成功时消耗一个物品。
+/// 已建模的刷怪蛋会生成哪种生物（官方 `SpawnEggItem.getType` 的默认类型；物品上的
+/// `entity_data` 改类型还没接）。
 ///
-/// A cow spawn egg. Vanilla's `SpawnEggItem.useOn` calls `spawnMob` after
-/// `mayUseItemAt` passes and consumes one item on success.
-pub(super) fn cow(world: &mut World, ctx: &UseContext) -> InteractionResult {
-    use_egg(world, ctx, MobType::Cow)
+/// Which mob a modelled spawn egg spawns (the default type of official
+/// `SpawnEggItem.getType`; an `entity_data` override on the item is not wired yet).
+pub(crate) fn mob_of(item: i32) -> Option<MobType> {
+    Some(match item {
+        items::COW_SPAWN_EGG => MobType::Cow,
+        items::POLAR_BEAR_SPAWN_EGG => MobType::PolarBear,
+        items::MOOSHROOM_SPAWN_EGG => MobType::Mooshroom,
+        items::OCELOT_SPAWN_EGG => MobType::Ocelot,
+        items::CAT_SPAWN_EGG => MobType::Cat,
+        items::RABBIT_SPAWN_EGG => MobType::Rabbit,
+        items::FOX_SPAWN_EGG => MobType::Fox,
+        items::WOLF_SPAWN_EGG => MobType::Wolf,
+        items::HORSE_SPAWN_EGG => MobType::Horse,
+        items::DONKEY_SPAWN_EGG => MobType::Donkey,
+        items::MULE_SPAWN_EGG => MobType::Mule,
+        items::LLAMA_SPAWN_EGG => MobType::Llama,
+        items::ARMADILLO_SPAWN_EGG => MobType::Armadillo,
+        items::GOAT_SPAWN_EGG => MobType::Goat,
+        items::FROG_SPAWN_EGG => MobType::Frog,
+        items::TADPOLE_SPAWN_EGG => MobType::Tadpole,
+        items::BAT_SPAWN_EGG => MobType::Bat,
+        items::PHANTOM_SPAWN_EGG => MobType::Phantom,
+        items::PIG_SPAWN_EGG => MobType::Pig,
+        items::SHEEP_SPAWN_EGG => MobType::Sheep,
+        items::CHICKEN_SPAWN_EGG => MobType::Chicken,
+        items::SQUID_SPAWN_EGG => MobType::Squid,
+        items::GLOW_SQUID_SPAWN_EGG => MobType::GlowSquid,
+        items::COD_SPAWN_EGG => MobType::Cod,
+        items::SALMON_SPAWN_EGG => MobType::Salmon,
+        items::TROPICAL_FISH_SPAWN_EGG => MobType::TropicalFish,
+        items::PUFFERFISH_SPAWN_EGG => MobType::Pufferfish,
+        items::VILLAGER_SPAWN_EGG => MobType::Villager,
+        items::WANDERING_TRADER_SPAWN_EGG => MobType::WanderingTrader,
+        items::TRADER_LLAMA_SPAWN_EGG => MobType::TraderLlama,
+        items::ZOMBIE_SPAWN_EGG => MobType::Zombie,
+        items::SKELETON_SPAWN_EGG => MobType::Skeleton,
+        items::CREEPER_SPAWN_EGG => MobType::Creeper,
+        items::HUSK_SPAWN_EGG => MobType::Husk,
+        items::PARCHED_SPAWN_EGG => MobType::Parched,
+        items::CAMEL_HUSK_SPAWN_EGG => MobType::CamelHusk,
+        items::STRAY_SPAWN_EGG => MobType::Stray,
+        items::BOGGED_SPAWN_EGG => MobType::Bogged,
+        items::SLIME_SPAWN_EGG => MobType::Slime,
+        items::DROWNED_SPAWN_EGG => MobType::Drowned,
+        items::GUARDIAN_SPAWN_EGG => MobType::Guardian,
+        items::ELDER_GUARDIAN_SPAWN_EGG => MobType::ElderGuardian,
+        items::CREAKING_SPAWN_EGG => MobType::Creaking,
+        items::SULFUR_CUBE_SPAWN_EGG => MobType::SulfurCube,
+        items::NAUTILUS_SPAWN_EGG => MobType::Nautilus,
+        items::ZOMBIE_NAUTILUS_SPAWN_EGG => MobType::ZombieNautilus,
+        items::WITCH_SPAWN_EGG => MobType::Witch,
+        items::PILLAGER_SPAWN_EGG => MobType::Pillager,
+        items::VINDICATOR_SPAWN_EGG => MobType::Vindicator,
+        items::RAVAGER_SPAWN_EGG => MobType::Ravager,
+        items::SPIDER_SPAWN_EGG => MobType::Spider,
+        items::ENDERMAN_SPAWN_EGG => MobType::Enderman,
+        items::CAVE_SPIDER_SPAWN_EGG => MobType::CaveSpider,
+        _ => return None,
+    })
 }
 
-/// 僵尸 / 尸壳刷怪蛋走同一个 `useOn` 入口。
-pub(super) fn monster(world: &mut World, ctx: &UseContext, kind: MobType) -> InteractionResult {
-    use_egg(world, ctx, kind)
+/// 物品是已建模的刷怪蛋时的 `SpawnEggItem.useOn`。
+///
+/// `SpawnEggItem.useOn` for a modelled spawn egg.
+pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
+    match mob_of(ctx.item) {
+        Some(kind) => use_egg(world, ctx, kind),
+        None => InteractionResult::Pass,
+    }
 }
 
+/// 官方 `SpawnEggItem.use`：对着空气用时从眼睛看出去，只停在流体源头上。没碰到方块是
+/// `PASS`；碰到的不是流体方块也是 `PASS`；`level.mayInteract(player, pos)`（出生点保护和
+/// 世界边界）不过是 `FAIL`；否则在那一格按 `(false, false)` 生成（不往下找落脚处）。
+/// 物品不是已建模的刷怪蛋时返回 `None`。`mayUseItemAt` 和水桶一样按真处理。
+///
+/// Official `SpawnEggItem.use`: used in the air it looks from the eyes and stops only on
+/// fluid sources. No block hit is `PASS`; a hit that is not a liquid block is `PASS`
+/// too; failing `level.mayInteract(player, pos)` (spawn protection and the world border)
+/// is `FAIL`; otherwise the mob spawns in that cell with `(false, false)` (no search
+/// for footing). `None` when the item is not a modelled spawn egg. `mayUseItemAt` is
+/// taken as true, as for buckets.
+pub(crate) fn use_in_air(
+    world: &mut World,
+    actor: &Actor,
+    hand: Hand,
+) -> Option<InteractionResult> {
+    let kind = mob_of(actor.item_in(hand))?;
+    let (from, to) = actor.view_segment();
+    let Some(hit) = world.clip(from, to, ClipFluid::SourceOnly, actor.main_hand) else {
+        return Some(InteractionResult::Pass);
+    };
+    let pos = hit.pos;
+    if !world.block_state(pos).is_a(BlockAncestor::LiquidBlock) {
+        return Some(InteractionResult::Pass);
+    }
+    if !world.player_may_interact(actor.uid, pos) {
+        return Some(InteractionResult::Fail);
+    }
+    spawn::spawn_egg(world, kind, pos, false, false, None);
+    // `SpawnEggItem.spawnMob` 的 `itemStack.consume(1, null)`：生存模式减一个。
+    // `SpawnEggItem.spawnMob`'s `itemStack.consume(1, null)`: shrink in survival.
+    world.set_item_exchange(crate::item_exchange::ItemExchange::Shrink);
+    Some(InteractionResult::Success)
+}
+
+/// 官方 `SpawnEggItem.useOn`：`mayUseItemAt` 通过之后调 `spawnMob`，成功时消耗一个物品。
+///
+/// Vanilla's `SpawnEggItem.useOn` calls `spawnMob` after `mayUseItemAt` passes and
+/// consumes one item on success.
 pub(super) fn use_egg(world: &mut World, ctx: &UseContext, kind: MobType) -> InteractionResult {
     let clicked = ctx.clicked_pos();
     let face = ctx.clicked_face();
@@ -271,8 +373,8 @@ mod tests {
     }
 
     /// `SpawnEggItem.use` 对着水面用 `(false, false)`：不做下落扫描，实体直接落在
-    /// 射线命中那一格的格底。Bamboo 目前还没接这条 `Item.use` 路径，这里验证
-    /// `spawn_egg` 的两个标志位不会被混淆。
+    /// 射线命中那一格的格底（入口是 [`use_in_air`]），这里验证 `spawn_egg` 的两个标志位
+    /// 不会被混淆。
     #[test]
     fn the_water_surface_pair_places_at_the_cell_bottom() {
         let pos = BlockPos::new(3, 64, 5);

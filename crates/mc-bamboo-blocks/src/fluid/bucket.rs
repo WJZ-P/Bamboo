@@ -94,8 +94,11 @@ pub(crate) fn use_bucket(
         return InteractionResult::Pass;
     };
     let pos = hit.pos;
-    // `mayInteract`：没有出生点保护，只看世界边界。创造模式的 `mayUseItemAt` 总是真。
-    if !world.is_within_world_border(pos) {
+    // `level.mayInteract(player, pos)`：出生点保护和世界边界。创造模式的 `mayUseItemAt`
+    // 总是真。
+    // `level.mayInteract(player, pos)`: spawn protection and the world border. Creative
+    // `mayUseItemAt` is always true.
+    if !world.player_may_interact(actor.uid, pos) {
         return InteractionResult::Fail;
     }
     let clicked = world.block_state(pos);

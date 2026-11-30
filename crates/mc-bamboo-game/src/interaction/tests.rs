@@ -1703,6 +1703,24 @@ pub(super) fn use_looking_down(server: &mut Harness, client: &Client, item: i32)
     server.tick();
 }
 
+/// 官方 `BucketItem.use` 的 `level.mayInteract(player, pos)`：视线落点受出生点保护时
+/// `FAIL`，水倒不出来。
+///
+/// Official `BucketItem.use` checks `level.mayInteract(player, pos)`: a ray target under
+/// spawn protection fails and no water is poured.
+#[test]
+fn a_bucket_cannot_pour_under_spawn_protection() {
+    let (mut server, client) = settled();
+    server.protect_spawn(16);
+    use_looking_down(&mut server, &client, items::WATER_BUCKET);
+    assert_eq!(block_at(&mut server, ABOVE), Some(blocks::AIR));
+    assert!(
+        block_frames(&client)
+            .iter()
+            .all(|frame| *frame != update(ABOVE, blocks::WATER))
+    );
+}
+
 #[test]
 fn a_water_bucket_pours_a_source_that_flows_on_later_ticks() {
     let (mut server, client) = settled();
@@ -2693,6 +2711,96 @@ fn adventure_mode_can_break_does_not_allow_placing() {
     assert_eq!(block_at(&mut server, ABOVE), Some(blocks::AIR));
 }
 
+/// 生存模式的玩家浮在 `GROUND` 正上方、`ABOVE` 是一格水源，拿着 `item` 往下用一下；
+/// `protected` 时先打开出生点保护。返回用完以后主手的物品堆、实体数和物品栏里的药水数。
+///
+/// A survival player floats above `GROUND` with a water source at `ABOVE` and uses
+/// `item` looking down; with `protected` spawn protection is on first. Returns the held
+/// stack, the entity count and the number of potions in the inventory afterwards.
+fn use_survival_at_water(item: i32, protected: bool) -> (ItemStack, usize, usize) {
+    let (mut server, client) = settled();
+    if protected {
+        server.protect_spawn(16);
+    }
+    server.region().chunks.set_block(ABOVE, blocks::WATER);
+    move_player(&mut server, &client, 11.5, -59.0, 8.5);
+    {
+        let player = server.region().players.get_mut(&client.id).unwrap();
+        let slot = player.inventory.hand_slot(Hand::Main);
+        player.inventory.slots[slot] = ItemStack::new(item, 2);
+        player.game_mode = GameMode::Survival;
+    }
+    server.tick();
+    client.take_frames();
+    server.request(
+        &client,
+        PlayRequest::UseItem {
+            hand: Hand::Main,
+            sequence: 1,
+            yaw: 0.0,
+            pitch: 90.0,
+        },
+    );
+    server.tick();
+    server.tick();
+    let inventory = &server.player(&client).inventory;
+    let held = inventory.held(Hand::Main).clone();
+    let potions = inventory
+        .slots
+        .iter()
+        .filter(|slot| slot.item == items::POTION)
+        .count();
+    let entities = server.region().entities.iter().count();
+    (held, entities, potions)
+}
+
+/// 官方 `BottleItem.use`：玻璃瓶对着水源用，生存模式减一个瓶子、多一瓶水。
+///
+/// Official `BottleItem.use`: a glass bottle used at a water source loses one bottle
+/// and gains a water bottle in survival.
+#[test]
+fn a_glass_bottle_fills_from_a_water_source() {
+    let (held, _, potions) = use_survival_at_water(items::GLASS_BOTTLE, false);
+    assert_eq!(held.item, items::GLASS_BOTTLE);
+    assert_eq!(held.count, 1, "one bottle was filled");
+    assert_eq!(potions, 1, "the water bottle went into the inventory");
+}
+
+/// 官方 `BottleItem.use` 的 `level.mayInteract(player, pos)`：水源受出生点保护时 `PASS`，
+/// 瓶子不变。
+///
+/// Official `BottleItem.use` checks `level.mayInteract(player, pos)`: a protected water
+/// source is a `PASS` and the bottle stays.
+#[test]
+fn a_glass_bottle_cannot_fill_under_spawn_protection() {
+    let (held, _, potions) = use_survival_at_water(items::GLASS_BOTTLE, true);
+    assert_eq!(held, ItemStack::new(items::GLASS_BOTTLE, 2));
+    assert_eq!(potions, 0);
+}
+
+/// 官方 `SpawnEggItem.use`：刷怪蛋对着水面用，在水里生成一头牛，生存模式消耗一个。
+///
+/// Official `SpawnEggItem.use`: a spawn egg used at the water surface spawns a cow in
+/// the water and consumes one egg in survival.
+#[test]
+fn a_spawn_egg_used_at_water_spawns_in_the_water() {
+    let (held, entities, _) = use_survival_at_water(items::COW_SPAWN_EGG, false);
+    assert_eq!(held, ItemStack::new(items::COW_SPAWN_EGG, 1));
+    assert_eq!(entities, 1);
+}
+
+/// 官方 `SpawnEggItem.use` 的 `level.mayInteract(player, pos)`：水面受出生点保护时
+/// `FAIL`，不生成、不消耗。
+///
+/// Official `SpawnEggItem.use` checks `level.mayInteract(player, pos)`: a protected water
+/// surface fails, spawning and consuming nothing.
+#[test]
+fn a_spawn_egg_cannot_spawn_at_water_under_spawn_protection() {
+    let (held, entities, _) = use_survival_at_water(items::COW_SPAWN_EGG, true);
+    assert_eq!(held, ItemStack::new(items::COW_SPAWN_EGG, 2));
+    assert_eq!(entities, 0);
+}
+
 /// 牛的刷怪蛋：右键地面生成一头牛，生存模式消耗一个，之后的同步会把它发给客户端。
 #[test]
 fn a_cow_spawn_egg_places_a_cow_and_consumes_the_egg() {
@@ -3035,6 +3143,88 @@ fn placing_interacting_and_punching_painting_and_item_frame() {
         server.region().entities.iter().any(
             |e| matches!(&e.kind, EntityKind::Item(i) if i.stack.item == items::GLOW_ITEM_FRAME)
         )
+    );
+}
+
+/// 生存模式的玩家对 (11.5, -59, 8.5) 的盔甲架连打两下；`protected` 时先打开出生点保护。
+/// 返回盔甲架还在不在。
+///
+/// A survival player punches the armor stand at (11.5, -59, 8.5) twice; with
+/// `protected` spawn protection is on first. Returns whether the stand is still there.
+fn punch_armor_stand_twice(protected: bool) -> bool {
+    let (mut server, client) = settled();
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    if protected {
+        server.protect_spawn(16);
+    }
+    let uid = server
+        .region()
+        .entities
+        .spawn(mc_bamboo_blocks::entity::Entity::by_mob_type(
+            mc_bamboo_blocks::entity::mob::MobType::ArmorStand,
+            Vec3::new(11.5, -59.0, 8.5),
+        ));
+    crate::player_attack::on_attack(server.region(), client.id, uid);
+    crate::player_attack::on_attack(server.region(), client.id, uid);
+    server.tick();
+    server
+        .region()
+        .entities
+        .get(uid)
+        .is_some_and(|entity| !entity.removed)
+}
+
+/// 官方 `ArmorStand.skipAttackInteraction`：盔甲架那一格受出生点保护时玩家打不动它；
+/// 不受保护时生存模式连打两下打掉。
+///
+/// Official `ArmorStand.skipAttackInteraction`: a player cannot hit an armor stand on a
+/// spawn-protected cell; unprotected, two quick survival punches break it.
+#[test]
+fn an_armor_stand_under_spawn_protection_ignores_punches() {
+    assert!(
+        !punch_armor_stand_twice(false),
+        "two punches break the stand"
+    );
+    assert!(punch_armor_stand_twice(true), "a protected stand stays");
+}
+
+/// 官方 `BlockAttachedEntity.skipAttackInteraction`：挂着的那一格受出生点保护时，左键打不掉
+/// 画。
+///
+/// Official `BlockAttachedEntity.skipAttackInteraction`: a painting on a spawn-protected
+/// cell cannot be punched off.
+#[test]
+fn a_painting_under_spawn_protection_cannot_be_punched_off() {
+    use mc_bamboo_blocks::entity::EntityKind;
+
+    let (mut server, client) = settled();
+    for y in -60..=-59 {
+        for z in 8..=9 {
+            server
+                .region()
+                .chunks
+                .set_block(BlockPos::new(10, y, z), blocks::STONE);
+        }
+    }
+    hold(&server, &client, items::PAINTING);
+    server.tick();
+    server.request(
+        &client,
+        use_item_on(Hand::Main, BlockPos::new(10, -60, 8), Direction::West, 1),
+    );
+    server.tick();
+    let painting_id = server
+        .region()
+        .entities
+        .iter()
+        .find_map(|e| matches!(e.kind, EntityKind::Painting(_)).then_some(e.id))
+        .expect("painting spawned");
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    server.protect_spawn(16);
+    crate::player_attack::on_attack(server.region(), client.id, painting_id);
+    assert!(
+        server.region().entities.get(painting_id).is_some(),
+        "a protected painting stays"
     );
 }
 

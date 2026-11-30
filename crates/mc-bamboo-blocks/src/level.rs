@@ -1077,6 +1077,16 @@ pub trait Level: LevelSideState + LevelEntities {
         crate::weather::BlockWeather::CLEAR
     }
 
+    /// 官方 `MinecraftServer.isUnderSpawnProtection(level, pos, player)`：这名玩家在 `pos`
+    /// 是不是受出生点保护。默认不保护；游戏层按 `spawn-protection`、OP 名单和出生点覆盖。
+    ///
+    /// Official `MinecraftServer.isUnderSpawnProtection(level, pos, player)`: whether
+    /// this player is spawn protected at `pos`. Nothing is protected by default; the game
+    /// layer overrides it from `spawn-protection`, the op list and the world spawn.
+    fn spawn_protected(&self, _player: crate::entity::EntityUid, _pos: BlockPos) -> bool {
+        false
+    }
+
     /// `Level.getWorldBorder()`：这一维度的世界边界。默认是官方默认边界，权威副本
     /// 在世界线程的 `Global` 上，游戏层和实体的只读视图各覆盖一份快照。
     ///

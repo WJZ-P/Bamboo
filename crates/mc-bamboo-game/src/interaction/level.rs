@@ -225,6 +225,20 @@ impl Level for RegionLevel<'_> {
         self.world_border.clone()
     }
 
+    /// 官方 `isUnderSpawnProtection`：只有玩家受保护，别的实体 ID 不在玩家表里，恒为假。
+    ///
+    /// Official `isUnderSpawnProtection`: only players are protected; any other entity id
+    /// is not in the player table and is never protected.
+    fn spawn_protected(&self, player: mc_bamboo_blocks::entity::EntityUid, pos: BlockPos) -> bool {
+        self.players.contains_key(&PlayerId(player))
+            && crate::spawn_protection::protects_in(
+                self.loot_global,
+                self.players,
+                PlayerId(player),
+                pos,
+            )
+    }
+
     fn chunk_ticks_blocks(&self, chunk: ChunkPos) -> bool {
         self.tick_levels.chunk_ticks_blocks(chunk)
     }
