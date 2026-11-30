@@ -396,6 +396,23 @@ pub enum PropertyKind {
     Enum { ordinals: &'static [u16] },
 }
 
+impl PropertyDef {
+    /// 把文本读成这个属性的取值下标，照官方 `Property.getValue(String)`：整数属性
+    /// （`IntegerProperty`）先 `Integer.parseInt`（`"07"`、`"+7"` 都是 7），再看在不在
+    /// `min..=max`；布尔和枚举属性按名字精确匹配。读不出来返回 `None`。
+    ///
+    /// Read text as an index into [`Self::values`] like vanilla `Property.getValue(String)`:
+    /// an `IntegerProperty` goes through `Integer.parseInt` (`"07"` and `"+7"` are 7) and a
+    /// range check; booleans and enums match the name exactly.
+    pub fn value_index(&self, text: &str) -> Option<usize> {
+        let position = |name: &str| self.values.iter().position(|value| *value == name);
+        match self.kind {
+            PropertyKind::Integer { .. } => position(&text.parse::<i32>().ok()?.to_string()),
+            PropertyKind::Boolean | PropertyKind::Enum { .. } => position(text),
+        }
+    }
+}
+
 /// 一个构造参数或者只读方法的结果，名字和官方的字段名相同，方法名后面带括号。
 ///
 /// 记录类型的字段展开成多项：`type.canOpenByHand`、`type.setType.name`。
@@ -1125,6 +1142,34 @@ pub fn entity_type_tag(name: &str) -> Option<&'static [i32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `IntegerProperty.getValue` 用 `Integer.parseInt`：前导零和正负号都认，空白、小数、
+    /// 超出范围不认；布尔和枚举只认原名。
+    #[test]
+    fn property_values_parse_like_vanilla() {
+        let wheat = block_of_state(blocks::WHEAT).expect("wheat");
+        let age = &wheat.properties[0];
+        assert_eq!(age.name, "age");
+        assert!(matches!(age.kind, PropertyKind::Integer { min: 0, max: 7 }));
+        for (text, index) in [
+            ("7", Some(7)),
+            ("07", Some(7)),
+            ("+7", Some(7)),
+            ("-0", Some(0)),
+        ] {
+            assert_eq!(age.value_index(text), index, "{text}");
+        }
+        for text in ["8", "-1", " 7", "7.0", "", "+", "seven", "99999999999"] {
+            assert_eq!(age.value_index(text), None, "{text}");
+        }
+        let stairs = block_of_state(blocks::OAK_STAIRS).expect("stairs");
+        let facing = &stairs.properties[0];
+        let waterlogged = stairs.properties.last().expect("waterlogged");
+        assert_eq!(facing.value_index("east"), Some(3));
+        assert_eq!(facing.value_index("East"), None);
+        assert_eq!(waterlogged.value_index("false"), Some(1));
+        assert_eq!(waterlogged.value_index("0"), None);
+    }
 
     /// 同步属性表按名字排序，且每个名字都是真实存在的属性。改坏确认：把表里的
     /// `attack_damage`（官方不同步）加进来，或者漏掉一项，这里都会失败。
