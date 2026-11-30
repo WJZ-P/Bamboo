@@ -9,10 +9,9 @@
 //! `block_ticks` / `fluid_ticks` 列表交给 [`ChunkEncodeExtra`]，原样合并进条目。
 
 use mc_bamboo_core::{ChunkPos, sign::SignContent};
-use mc_bamboo_data::{
-    block_by_name, block_id_of_state, block_of_state, blocks, registries, state_count, version,
-};
+use mc_bamboo_data::{blocks, registries, version};
 use mc_bamboo_nbt::{Accounter, FileError, Tag, read_named, write_named};
+use mc_bamboo_protocol::block_state_nbt;
 use mc_bamboo_world::{
     MIN_Y, SECTION_COUNT,
     chunk::HeightmapKind,
@@ -257,120 +256,25 @@ fn as_byte_array(tag: &Tag, key: &str) -> Result<Vec<i8>, ChunkNbtError> {
     }
 }
 
-/// 把一个状态 ID 写成磁盘调色板里的 `{ Name, Properties }`。
+/// 把一个状态 ID 写成磁盘调色板项。官方调色板用 `BlockState.CODEC`：默认状态写裸注册名，
+/// 其它状态写 `{ id, properties }`，见 [`block_state_nbt`]。
+///
+/// One disk palette entry. Vanilla palettes use `BlockState.CODEC`: a bare registry name for
+/// the default state, `{ id, properties }` otherwise (see [`block_state_nbt`]).
 fn state_palette_entry(state: u32) -> Result<Tag, ChunkNbtError> {
-    let block = block_of_state(state)
-        .ok_or_else(|| ChunkNbtError::Malformed(format!("unknown block state id {state}")))?;
-    let id = block_id_of_state(state)
-        .ok_or_else(|| ChunkNbtError::Malformed(format!("unknown block state id {state}")))?;
-    let mut properties = Vec::new();
-    let mut offset = state - block.first_state;
-    let count = state_count(id);
-    let mut remaining = count;
-    for property in block.properties {
-        let choices = property.values.len() as u32;
-        remaining /= choices;
-        let index = (offset / remaining) as usize;
-        offset %= remaining;
-        let value = property.values.get(index).ok_or_else(|| {
-            ChunkNbtError::Malformed(format!(
-                "block {} property {} has no value {index}",
-                block.name, property.name
-            ))
-        })?;
-        put(
-            &mut properties,
-            property.name,
-            Tag::String((*value).to_owned()),
-        );
-    }
-    // 官方 `BlockState.CODEC` 对「默认状态」写成裸字符串，非默认状态写成
-    // `{ Name: "...", Properties: { ... } }`，属性一律是字符串。
-    if state == block.default_state {
-        return Ok(Tag::String(block.name.to_owned()));
-    }
-    let mut entries = Vec::with_capacity(2);
-    put(&mut entries, "Name", Tag::String(block.name.to_owned()));
-    if !properties.is_empty() {
-        put(&mut entries, "Properties", compound(properties));
-    }
-    Ok(compound(entries))
+    block_state_nbt::encode(state)
+        .ok_or_else(|| ChunkNbtError::Malformed(format!("unknown block state id {state}")))
 }
 
-/// 把磁盘调色板里的 `{ Name, Properties }` 还原成状态 ID。
+/// 把磁盘调色板项还原成状态 ID。新写法 `{ id, properties }` 和以前 Bamboo 写过的
+/// `{ Name, Properties }` 都认，属性缺了或值不认识按官方的宽松规则取默认值。
+///
+/// Read a disk palette entry. Both `{ id, properties }` and the `{ Name, Properties }` older
+/// Bamboo saves wrote are accepted; missing or unknown property values take the default like
+/// vanilla does.
 fn parse_state_palette_entry(tag: &Tag) -> Result<u32, ChunkNbtError> {
-    // 官方 `BlockState.CODEC` 对没有属性的方块写成裸字符串。
-    let (name, properties_tag) = match tag {
-        Tag::String(value) => (value.as_str(), None),
-        Tag::Compound(_) => (
-            as_string(field(tag, "Name"), "palette entry Name")?,
-            field(tag, "Properties"),
-        ),
-        _ => {
-            return Err(ChunkNbtError::Malformed(
-                "palette entry must be a string or a compound tag".to_owned(),
-            ));
-        }
-    };
-    let block = block_by_name(name)
-        .ok_or_else(|| ChunkNbtError::Malformed(format!("unknown block {name}")))?;
-    let id = block_id_of_state(block.first_state)
-        .ok_or_else(|| ChunkNbtError::Malformed(format!("block {name} has no states")))?;
-    if properties_tag.is_none() {
-        return Ok(block.default_state);
-    }
-    let count = state_count(id);
-    let properties: &[(String, Tag)] = match properties_tag {
-        Some(Tag::Compound(entries)) => entries,
-        Some(_) => {
-            return Err(ChunkNbtError::Malformed(
-                "palette entry Properties must be a compound".to_owned(),
-            ));
-        }
-        None => &[],
-    };
-    let mut offset = 0u32;
-    let mut remaining = count;
-    for property in block.properties {
-        let choices = property.values.len() as u32;
-        remaining /= choices;
-        let key = property.name;
-        let value = properties
-            .iter()
-            .rev()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value);
-        let index = match value {
-            None => 0,
-            Some(Tag::String(value)) => property
-                .values
-                .iter()
-                .position(|candidate| *candidate == value)
-                .ok_or_else(|| {
-                    ChunkNbtError::Malformed(format!(
-                        "unknown value {value:?} for {name} property {key}"
-                    ))
-                })? as u32,
-            Some(_) => {
-                return Err(ChunkNbtError::Malformed(format!(
-                    "property {key} must be a string"
-                )));
-            }
-        };
-        if index >= choices {
-            return Err(ChunkNbtError::Malformed(format!(
-                "property {key} has no value {index}"
-            )));
-        }
-        offset += index * remaining;
-    }
-    let state = block.first_state + offset;
-    if state >= blocks::TOTAL_STATES {
-        return Err(ChunkNbtError::Malformed(format!(
-            "block {name} state {state} is out of range"
-        )));
-    }
-    Ok(state)
+    block_state_nbt::decode(tag)
+        .map_err(|error| ChunkNbtError::Malformed(format!("palette entry: {error}")))
 }
 
 fn biome_palette_entry(id: u32) -> Result<Tag, ChunkNbtError> {
@@ -1419,6 +1323,118 @@ mod tests {
             let again = encode_bytes(&decoded.column, &decoded.extra()).expect("再编码成功");
             assert_eq!(bytes, again, "种子 {seed} 的往返字节不相同");
         }
+    }
+
+    /// 每个调色板项按 `f` 改写，返回改过的项数。
+    fn rewrite_palette_entries(root: &mut Tag, f: &dyn Fn(&mut Tag) -> bool) -> usize {
+        let mut changed = 0;
+        let Tag::Compound(entries) = root else {
+            return 0;
+        };
+        for (key, value) in entries.iter_mut() {
+            let (Some(Tag::List(sections)), "sections") = (Some(&mut *value), key.as_str()) else {
+                continue;
+            };
+            for section in sections.iter_mut() {
+                let Tag::Compound(fields) = section else {
+                    continue;
+                };
+                for (name, states) in fields.iter_mut() {
+                    let Tag::Compound(container) = states else {
+                        continue;
+                    };
+                    if name != "block_states" {
+                        continue;
+                    }
+                    for (name, palette) in container.iter_mut() {
+                        let Tag::List(items) = palette else {
+                            continue;
+                        };
+                        if name != "palette" {
+                            continue;
+                        }
+                        for item in items.iter_mut() {
+                            changed += usize::from(f(item));
+                        }
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// 带属性的非默认状态：楼梯、红石线、原木各个朝向。写盘用 26.3 的 `{ id, properties }`，
+    /// 以前写过的 `{ Name, Properties }` 也读得回同样的方块。
+    ///
+    /// Non-default states are written as 26.3 `{ id, properties }`, and the old
+    /// `{ Name, Properties }` entries still decode to the same blocks.
+    #[test]
+    fn non_default_states_use_the_26_3_palette_keys() {
+        let mut store = ChunkStore::flat();
+        let mut states = Vec::new();
+        for block in [blocks::OAK_STAIRS, blocks::REDSTONE_WIRE, blocks::OAK_LOG] {
+            let id = mc_bamboo_data::block_id_of_state(block).unwrap();
+            let first = mc_bamboo_data::blocks::BLOCKS[id].first_state;
+            states.extend(first..first + mc_bamboo_data::state_count(id).min(200));
+        }
+        for (index, &state) in states.iter().enumerate() {
+            let pos = BlockPos::new(
+                index as i32 % 16,
+                -40 + index as i32 / 256,
+                index as i32 / 16 % 16,
+            );
+            store.set_block(pos, state);
+        }
+        store.finish_light_updates();
+        let column = store.take_column(ChunkPos::new(0, 0)).expect("光照算完了");
+        let mut tag = encode(&column, &extra(ChunkPos::new(3, -9))).expect("编码成功");
+
+        let compound_entries = rewrite_palette_entries(&mut tag, &|item| {
+            let Tag::Compound(entries) = item else {
+                return false;
+            };
+            assert!(
+                entries
+                    .iter()
+                    .all(|(key, _)| key == "id" || key == "properties"),
+                "{entries:?}"
+            );
+            true
+        });
+        assert!(compound_entries >= states.len() - 3, "{compound_entries}");
+        let decoded = decode(&tag).expect("解码成功");
+        for (index, &state) in states.iter().enumerate() {
+            let (x, y, z) = (index % 16, -40 + index as i32 / 256, index / 16 % 16);
+            assert_eq!(decoded.column.chunk().block(x, y, z), state, "{index}");
+        }
+
+        let legacy = rewrite_palette_entries(&mut tag, &|item| {
+            let Tag::Compound(entries) = item else {
+                return false;
+            };
+            for (key, _) in entries.iter_mut() {
+                *key = match key.as_str() {
+                    "id" => "Name".to_owned(),
+                    "properties" => "Properties".to_owned(),
+                    other => other.to_owned(),
+                };
+            }
+            true
+        });
+        assert_eq!(legacy, compound_entries);
+        let old = decode(&tag).expect("旧写法能读");
+        for (index, &state) in states.iter().enumerate() {
+            let (x, y, z) = (index % 16, -40 + index as i32 / 256, index / 16 % 16);
+            assert_eq!(old.column.chunk().block(x, y, z), state, "{index}");
+        }
+        // 读进来再写，换成新写法。
+        let again = encode(&old.column, &old.extra()).expect("再编码成功");
+        let mut again = again;
+        let rewritten = rewrite_palette_entries(&mut again, &|item| {
+            matches!(item, Tag::Compound(entries)
+                if entries.iter().all(|(key, _)| key == "id" || key == "properties"))
+        });
+        assert_eq!(rewritten, compound_entries);
     }
 
     #[test]
