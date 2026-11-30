@@ -42,7 +42,9 @@ impl CombatMemory {
             mc_bamboo_data::damage_type_id(source.kind.name())
                 .is_some_and(|id| damage_type_tagged(tag, id))
         };
-        if let Some(attacker) = source.attacker
+        // `resolveMobResponsibleForDamage` 只认 `LivingEntity`：砸人的下落方块不算。
+        // `resolveMobResponsibleForDamage` only takes a `LivingEntity`, not a falling block.
+        if let Some(attacker) = source.living_attacker()
             && !tagged("minecraft:no_anger")
         {
             self.last_hurt_by_mob = Some(attacker);

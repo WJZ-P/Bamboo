@@ -37,7 +37,7 @@ const CROUCHING_EYE_HEIGHT: f64 = 1.27;
 const STANDING_HEIGHT: f64 = 1.8;
 const CROUCHING_HEIGHT: f64 = 1.5;
 /// 碰撞盒宽度的一半。
-const HALF_WIDTH: f64 = 0.3;
+pub(crate) const HALF_WIDTH: f64 = 0.3;
 
 /// 世界里的一名玩家。
 pub(crate) struct Player {

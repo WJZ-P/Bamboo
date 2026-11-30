@@ -652,9 +652,17 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   闪电第一刻引火、激活避雷针、除铜锈，之后逐刻对附近实体 `thunderHit`（苦力怕带电），再跑全部区块的 `tickChunk`。
   晴天路径仍与官方逐位相同；方块 oracle 默认跑晴天、下雨、打雷三批题。`isRainingAt` 按真实天空光、MOTION_BLOCKING 高度图和区块里的群系调色板算，群系温度和降水类型由 `mc-bamboo-worldgen` 用官方 `Biome.getTemperature` 的算法算出（含固定种子的噪声），不写死平原。
 - 下落方块和点燃的 TNT：沙子、砂砾、铁砧、混凝土粉末、滴水石这类方块到了计划刻会变成实体往下掉，
-  落地再放回方块，铁砧按摔落距离可能裂开。打火石、火焰弹、火和红石信号会把 TNT 点成引信 80 刻的实体。
+  落地再放回方块，铁砧按摔落距离可能裂开。铁砧和尖端滴水石落地时照官方 `FallingBlockEntity.causeFallDamage`
+  砸盒子相交的活体（生物，以及不是创造 / 旁观的玩家）：伤害 `min(floor(ceil(摔落 - 1) * 每格伤害), 上限)`，
+  种类是 `falling_anvil` / `falling_stalactite` / `falling_block`，下落方块自己是直接实体和造成者，被砸的
+  朝远离它的方向击退、不记仇也不进战斗，头上戴着任何东西伤害乘 0.75；铁砧裂开的骰子在砸完之后掷。
+  `/summon minecraft:falling_block` 读 `BlockState`、`Time`、`TileEntityData` 这些键（`BlockState` 是 26.3 的
+  `{id, properties}` 写法），带 `TileEntityData` 的落地放好方块之后，把它按顶层键覆盖到新方块实体的
+  `saveWithoutMetadata` 上，再按读盘规则整条读回。打火石、火焰弹、火和红石信号会把 TNT 点成引信 80 刻的实体。
   爆炸按官方射线和抗爆性破坏方块，会掉东西的方块按战利品表生成物品，并连锁点燃别的 TNT。位置、速度和落地结果用官方
-  `FallingBlockEntity.tick` 和 `PrimedTnt.tick` 逐刻逐位对比。
+  `FallingBlockEntity.tick` 和 `PrimedTnt.tick` 逐刻逐位对比；铁砧 / 滴水石 / 沙子砸到不动的牛逐刻比血量、
+  受伤和死亡计时、击退和铁砧的裂开 / 摔碎，带 `TileEntityData` 的箱子、木桶、熔炉、告示牌落地后的方块实体
+  按排好键序的 NBT 字节整棵比较。
 - 骨粉：作物、瓜茎、甜浆果、可可和海带按官方成功率和生长量催熟，创造模式不消耗。
 - 运行时光照引擎和官方一样：屋顶下面的天空光从四边漏进来，玻璃透光，树叶和水减弱光，半砖、楼梯这些方块按形状挡光，
   火把、萤石、岩浆这些方块发光。区块包带着真实的天空光和方块光，光照变化按官方的规则发给玩家。
@@ -892,7 +900,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   玩家互相穿身，±3.0E7 的坐标夹取仍在（`Level.isInWorldBoundsHorizontal`，和世界边界是两件事）。
   没加载的区块仍用超平坦模板，官方那里没有碰撞。玩家的移动包落地时按支撑方块分发 `fallOn`，
   结算伤害、音效、游戏事件和踩踏。床按方块属性折减下落距离，耕地变成泥土时会发相对传送以抬高玩家。
-  世界边界的伤害也不结算，见下一条。
+  世界边界外的伤害见下一条。
   服务端 tick 结束时按官方 `checkInsideBlocks` 的访问顺序逐格分发 `entityInside`：蜘蛛网、细雪和甜浆果丛
   套上卡住的速度并清掉摔落距离（飞行中的玩家不卡，`Player.makeStuckInBlock`）；长过第 0 级的甜浆果丛在
   客户端报的位移有一个轴不小于 0.003 时扎 1 点；压力板和绊线照官方被踩下。旁观者整段跳过。
@@ -902,12 +910,15 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   已知差异：Bamboo 不给别的玩家放玩家的脚步声（官方 `applyMovementEmissionAndPlaySound`），
   这些场景把水平总位移压在 1.6 格以内，官方也不放。
   终末之诗、每 200 tick 补发脚下方块、载具移动都没做。
-- 世界边界还有几处没接：玩家生命值和伤害系统已建模，但官方 `LivingEntity.baseTick` 里的
-  边界伤害（`damageSources().outOfBorder()`）不结算，`damage amount` / `damage buffer` 只存起来、
-  跟着 `initialize_border` 发给客户端；`max-world-size` 没读，绝对最大值固定 29999984。
-  重生点和传送不按官方 `getWorldBorderAdjustedRespawnData`、`PortalForcer`、
-  `LivingEntity.randomTeleport` 夹进边界（死亡重生走自己的 `PlayerList.respawn` 等价路径，
-  但没有下界传送门和随机传送）；
+- 世界边界的伤害照官方 `LivingEntity.baseTick` 结算：只有玩家（字节码判 `instanceof Player`，生物不受边界
+  伤害），碰撞盒不在边界里、`getDistanceToBorder + safeZone` 为负、每格伤害大于 0 时扣
+  `max(1, floor(-距离 * 每格伤害))` 的 `outside_border`；卡在墙里那一刻只扣 `in_wall`。`mob-oracle --only env_border`
+  逐刻比血量、受伤计时和包。`server.properties` 的 `max-world-size` 读进来夹到 1..=29999984，开服时在读回
+  `world_border.dat` 之后设成绝对最大值。世界出生点在边界外时照 `getWorldBorderAdjustedRespawnData` 换到边界
+  中心那一列的 `MOTION_BLOCKING` 高度（那一列没加载时是 `getMinY()`）：进服 / 重生发的出生点包、重生找落点、
+  出生点保护和自然刷怪离出生点的距离都读调整过的那份，进服找落点照 `PrepareSpawnTask` 读存档里的原值；
+  官方每刻在 `levels` 之前算一次缓存起来，Bamboo 在用到时现算。还没接的：`PortalForcer`（没有下界传送门）、
+  `LivingEntity.randomTeleport`（紫颂果的随机传送没做，末影人的传送照官方夹进边界）；
   `canSpawnEntitiesInChunk`、刷怪和生物 AI 里的边界判断用不上。
   边界状态写进官方按维度存放的 `dimensions/minecraft/overworld/data/minecraft/world_border.dat`
   （`export_settings` / `restore`，`restore` 传存档里的游戏时间），启动时读回，编码和官方
@@ -1558,7 +1569,10 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   落地失败的两条路径先 `discard` 再 `callOnBrokenAfterFall`，超时和掉出世界那一条不调用它。
   物品实体按自己的随机源取朝向和初速度，拾取延迟 10；`entity-oracle` 逐刻比较它的位置、速度、物品和随机数。
   `time > 100 && 出界 || time > 600` 是官方的超时条件，`/gamerule entity_drops false` 能挡住这三个分支。
-  砸到实体的伤害没做（铁砧和滴水石的伤害标记照官方记着，只是不结算）。下落方块不走传送门，落地不恢复方块实体数据。
+  砸到实体的伤害和落地恢复 `TileEntityData` 见上面「下落方块和点燃的 TNT」。下落方块不走传送门；
+  玩家头盔受击扣耐久（`Player.hurtHelmet`）和盔甲受击扣耐久一样还没做，只做了 0.75 的减伤；
+  落地时官方马上给跟踪者补的 `block_update` 和 `add_transient_block` 两个包没发，方块变化走这一刻末尾的广播。
+  合并方块实体数据在实体阶段之后的效果里做，同一刻排在后面的实体看到的还是合并前的方块实体。
   铁砧落地发 1031，摔碎发 1029；滴水石摔碎发 1045，硫磺尖刺发 1052；刷子方块摔碎在碰撞盒中心发 2001。
   点燃的 TNT 播放 `entity.tnt.primed` 并生成实体。它不走传送门，也不被水推动。爆炸会打到地上的物品，
   也按官方 `hurtEntities` 伤害生物和玩家（伤害类型 `explosion`，生物按爆炸击退抗性被推开，玩家那份击退

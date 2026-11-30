@@ -2349,6 +2349,33 @@ pub enum DamageKind {
     /// A firework rocket blast, `minecraft:fireworks`. exhaustion 0.1,
     /// message_id `fireworks`, scaling `when_caused_by_living_non_player`.
     Fireworks,
+    /// 下落的铁砧砸中，`minecraft:falling_anvil`（`DamageSources.anvil`）。数据文件里
+    /// exhaustion 0.1、message_id `anvil`，在 `#damages_helmet` 和 `#bypasses_shield` 里。
+    ///
+    /// A falling anvil hit, `minecraft:falling_anvil` (`DamageSources.anvil`).
+    /// exhaustion 0.1, message_id `anvil`, in `#damages_helmet` and `#bypasses_shield`.
+    FallingAnvil,
+    /// 别的下落方块砸中，`minecraft:falling_block`。exhaustion 0.1、message_id
+    /// `fallingBlock`，在 `#damages_helmet` 里。
+    ///
+    /// Any other falling block, `minecraft:falling_block`. exhaustion 0.1,
+    /// message_id `fallingBlock`, in `#damages_helmet`.
+    FallingBlock,
+    /// 下落的钟乳石（滴水石锥、硫磺尖刺）砸中，`minecraft:falling_stalactite`。
+    /// exhaustion 0.1、message_id `fallingStalactite`，在 `#damages_helmet` 和
+    /// `#bypasses_shield` 里。
+    ///
+    /// A falling stalactite (pointed dripstone, sulfur spike),
+    /// `minecraft:falling_stalactite`. exhaustion 0.1, message_id
+    /// `fallingStalactite`, in `#damages_helmet` and `#bypasses_shield`.
+    FallingStalactite,
+    /// 站在世界边界外，`minecraft:outside_border`（`DamageSources.outOfBorder`）。
+    /// exhaustion 0、message_id `outsideBorder`，绕过护甲、没有击退。
+    ///
+    /// Standing outside the world border, `minecraft:outside_border`
+    /// (`DamageSources.outOfBorder`). exhaustion 0, message_id `outsideBorder`,
+    /// bypasses armour and has no knockback.
+    OutsideBorder,
 }
 
 impl DamageKind {
@@ -2397,6 +2424,10 @@ impl DamageKind {
             Self::Mace => "minecraft:mace_smash",
             Self::Spear => "minecraft:spear",
             Self::Fireworks => "minecraft:fireworks",
+            Self::FallingAnvil => "minecraft:falling_anvil",
+            Self::FallingBlock => "minecraft:falling_block",
+            Self::FallingStalactite => "minecraft:falling_stalactite",
+            Self::OutsideBorder => "minecraft:outside_border",
         }
     }
 
@@ -2466,6 +2497,10 @@ impl DamageKind {
             Self::Mace => "mace_smash",
             Self::Spear => "spear",
             Self::Fireworks => "fireworks",
+            Self::FallingAnvil => "anvil",
+            Self::FallingBlock => "fallingBlock",
+            Self::FallingStalactite => "fallingStalactite",
+            Self::OutsideBorder => "outsideBorder",
         }
     }
 
@@ -2515,6 +2550,10 @@ impl DamageKind {
             Self::Mace,
             Self::Spear,
             Self::Fireworks,
+            Self::FallingAnvil,
+            Self::FallingBlock,
+            Self::FallingStalactite,
+            Self::OutsideBorder,
         ];
         all.into_iter()
             .find(|kind| kind.name().strip_prefix("minecraft:") == Some(name))
@@ -2528,6 +2567,14 @@ impl DamageKind {
     /// `#bypasses_armor`。
     pub fn bypasses_armor(self) -> bool {
         self.in_tag("minecraft:bypasses_armor")
+    }
+
+    /// `#damages_helmet`：`LivingEntity.hurtServer` 在头上有东西时 `hurtHelmet` 并把伤害乘 0.75。
+    ///
+    /// `#damages_helmet`: with anything on the head, `LivingEntity.hurtServer` calls
+    /// `hurtHelmet` and scales the damage by 0.75.
+    pub fn damages_helmet(self) -> bool {
+        self.in_tag("minecraft:damages_helmet")
     }
 
     /// `#bypasses_effects`：抗性效果和保护附魔都不生效。
@@ -2630,7 +2677,10 @@ impl DamageKind {
             | Self::WitherSkull
             | Self::Mace
             | Self::Spear
-            | Self::Fireworks => TENTH,
+            | Self::Fireworks
+            | Self::FallingAnvil
+            | Self::FallingBlock
+            | Self::FallingStalactite => TENTH,
             _ => 0.0,
         }
     }
@@ -2728,6 +2778,14 @@ pub struct DamageSource {
     /// Whether the attacker of `Zombie.killedEntity` is a zombie. Callers fill it
     /// for external damage sources (arrows, players, commands).
     pub attacker_is_zombie: bool,
+    /// `getEntity()` 是不是 `LivingEntity`。几乎所有带造成者的伤害都是；下落方块
+    /// 是例外：它自己既是直接实体又是造成者（`DamageSources.source(type, entity)`），
+    /// 受害者不能把它记成 `lastHurtByMob`。
+    ///
+    /// Whether `getEntity()` is a `LivingEntity`. Almost every caused damage is; a
+    /// falling block is the exception, being both direct and causing entity
+    /// (`DamageSources.source(type, entity)`), and must not become `lastHurtByMob`.
+    pub causing_living: bool,
 }
 
 impl DamageSource {
@@ -2755,6 +2813,36 @@ impl DamageSource {
             attacker_type: None,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
+            causing_living: true,
+        }
+    }
+
+    /// `DamageSources.anvil` / `fallingBlock` / `fallingStalactite`：下落方块自己既是
+    /// 直接实体又是造成者，来源位置是它这一刻的位置。造成者不是活体，所以不缩放难度。
+    ///
+    /// `DamageSources.anvil` / `fallingBlock` / `fallingStalactite`: the falling block is
+    /// both direct and causing entity, and the source position is where it is now. The
+    /// cause is not living, so difficulty does not scale it.
+    pub const fn falling_block(kind: DamageKind, uid: EntityUid, position: Vec3) -> Self {
+        let mut source = Self::environment(kind);
+        source.attacker = Some(uid);
+        source.direct = Some(uid);
+        source.position = Some(position);
+        source.attacker_type = Some(mc_bamboo_data::registries::entity_type::FALLING_BLOCK);
+        source.causing_living = false;
+        source
+    }
+
+    /// `getEntity()`，但只在它是 `LivingEntity` 时给出（`resolveMobResponsibleForDamage`
+    /// 这类 `instanceof LivingEntity` 的地方用）。
+    ///
+    /// `getEntity()`, but only when it is a `LivingEntity` (for the
+    /// `instanceof LivingEntity` checks such as `resolveMobResponsibleForDamage`).
+    pub const fn living_attacker(&self) -> Option<EntityUid> {
+        if self.causing_living {
+            self.attacker
+        } else {
+            None
         }
     }
 
@@ -2863,6 +2951,7 @@ impl DamageSource {
             attacker_type: None,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
+            causing_living: true,
         }
     }
 

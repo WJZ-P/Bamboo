@@ -1223,6 +1223,8 @@ public final class MobOracle {
         /** 场景里每格方块的种类：0 空 / 1 火 / 2 岩浆 / 3 水 / 4 仙人掌 /
          *  5 甜浆果 / 6 岩浆块 / 7 细雪 / 8 石头（卡墙）/ 9 气泡柱。 */
         int envBlock;
+        /** 边界伤害场景的世界边界：`{centerX, centerZ, size, damagePerBlock, safeZone}`。 */
+        double[] envBorder;
         /** S4 吃东西场景：`playConsume` 用官方 `startUsingItem` /
          * `updateUsingItem` / `finishUsingItem`。主手物品 ID。 */
         boolean consumeScene;
@@ -1757,6 +1759,12 @@ public final class MobOracle {
             envBlock = block;
             envSetup = new int[] {fire, air, frozen, fall, difficulty};
             this.difficulty = difficulty;
+            return this;
+        }
+
+        /** 边界伤害场景：把世界边界缩到玩家外面。 */
+        Scene border(double centerX, double centerZ, double size, double damagePerBlock, double safeZone) {
+            envBorder = new double[] {centerX, centerZ, size, damagePerBlock, safeZone};
             return this;
         }
 
@@ -5786,6 +5794,20 @@ public final class MobOracle {
             scenes.add(envBase("env_in_wall", 20, 8, 0, 300, 0, 0, 2));
             scenes.add(envBase("env_void", 20, 0, 0, 300, 0, 0, 2).envVoid());
             scenes.add(envBase("env_fall_4", 12, 0, 0, 300, 0, 4, 2));
+            // ---- 世界边界外的伤害（`LivingEntity.baseTick`，只有玩家） ----
+            // ---- Damage outside the world border (`LivingEntity.baseTick`, players only) ----
+            scenes.add(envBase("env_border_outside", 40, 0, 0, 300, 0, 0, 2)
+                    .border(10.0, 0.0, 4.0, 0.2, 5.0));
+            scenes.add(envBase("env_border_heavy", 30, 0, 0, 300, 0, 0, 2)
+                    .border(10.0, 0.0, 4.0, 1.0, 3.0));
+            scenes.add(envBase("env_border_edge", 25, 0, 0, 300, 0, 0, 2)
+                    .border(2.6, 0.0, 4.0, 0.2, 0.0));
+            scenes.add(envBase("env_border_safe_zone", 15, 0, 0, 300, 0, 0, 2)
+                    .border(10.0, 0.0, 4.0, 1.0, 10.0));
+            scenes.add(envBase("env_border_no_damage", 15, 0, 0, 300, 0, 0, 2)
+                    .border(10.0, 0.0, 4.0, 0.0, 0.0));
+            scenes.add(envBase("env_border_in_wall", 25, 8, 0, 300, 0, 0, 2)
+                    .border(10.0, 0.0, 4.0, 1.0, 3.0));
             // ---- S4：吃东西 / 喝东西 ----
             scenes.add(consumeBase("consume_bread", 40, itemId(Items.BREAD), 10));
             scenes.add(consumeBase("consume_milk", 40, itemId(Items.MILK_BUCKET), 20));
@@ -23401,6 +23423,29 @@ public final class MobOracle {
             steps.add(new ArrayList<>());
             packets.add(new ArrayList<>());
         }
+        // 边界场景改的是所有场景共用的那个 `WorldBorder`，跑完要改回去。
+        // Border scenes change the `WorldBorder` shared by every scene; restore it afterwards.
+        var border = official.border;
+        double[] savedBorder = {border.getCenterX(), border.getCenterZ(), border.getSize(),
+                border.getDamagePerBlock(), border.getSafeZone()};
+        if (scene.envBorder != null) {
+            border.setCenter(scene.envBorder[0], scene.envBorder[1]);
+            border.setSize(scene.envBorder[2]);
+            border.setDamagePerBlock(scene.envBorder[3]);
+            border.setSafeZone(scene.envBorder[4]);
+        }
+        try {
+            playEnvTicks(official, out, scene, all, level, at, steps, packets);
+        } finally {
+            border.setCenter(savedBorder[0], savedBorder[1]);
+            border.setSize(savedBorder[2]);
+            border.setDamagePerBlock(savedBorder[3]);
+            border.setSafeZone(savedBorder[4]);
+        }
+    }
+
+    private static void playEnvTicks(Official official, Writer out, Scene scene, Bytes all, FakeLevel level,
+            double[] at, List<List<String>> steps, List<List<String>> packets) throws Exception {
         GameProfile profile = new GameProfile(new UUID(1L, 2L), "Oracle0");
         LifePlayer player = new LifePlayer(official.server, level, profile,
                 ClientInformation.createDefault(), level);
@@ -23505,6 +23550,11 @@ public final class MobOracle {
         line.append(",\"fall\":").append(scene.envSetup[3]);
         line.append(",\"difficulty\":").append(scene.difficulty);
         line.append(",\"y\":").append(Double.doubleToRawLongBits(at[1]));
+        if (scene.envBorder != null) {
+            line.append(",\"border\":[").append(scene.envBorder[0]).append(',').append(scene.envBorder[1])
+                    .append(',').append(scene.envBorder[2]).append(',').append(scene.envBorder[3])
+                    .append(',').append(scene.envBorder[4]).append(']');
+        }
         line.append("}}\n");
         out.write(line.toString());
         out.flush();

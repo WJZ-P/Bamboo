@@ -21,6 +21,7 @@ use mc_bamboo_protocol::{
     packet::play::SystemChat,
     text::{Color, Component},
 };
+use mc_bamboo_world::store::ChunkStore;
 
 use std::collections::BTreeMap;
 
@@ -36,14 +37,15 @@ use crate::{global::GlobalView, inbound::PlayerId, player::Player, region::Regio
 /// with an empty op list, for an operator, or with a radius of 0 or less; otherwise
 /// compare the Chebyshev distance to the spawn (X and Z only) with the radius.
 pub(crate) fn protects(region: &Region, id: PlayerId, pos: BlockPos) -> bool {
-    protects_in(&region.global, &region.players, id, pos)
+    protects_in(&region.chunks, &region.global, &region.players, id, pos)
 }
 
-/// [`protects`] 的拆开版本：方块层的 `RegionLevel` 只借得到快照和玩家表。
+/// [`protects`] 的拆开版本：方块层的 `RegionLevel` 只借得到区块、快照和玩家表。
 ///
-/// [`protects`] split up: the block layer's `RegionLevel` only borrows the snapshot and
-/// the player table.
+/// [`protects`] split up: the block layer's `RegionLevel` only borrows the chunks, the
+/// snapshot and the player table.
 pub(crate) fn protects_in(
+    chunks: &ChunkStore,
     global: &GlobalView,
     players: &BTreeMap<PlayerId, Player>,
     id: PlayerId,
@@ -54,7 +56,11 @@ pub(crate) fn protects_in(
         global.has_ops,
         is_op,
         global.properties.spawn_protection,
-        global.spawn.pos,
+        // `DedicatedServer.isUnderSpawnProtection` 读 `level.getRespawnData()`，即按世界边界
+        // 调整过的出生点。
+        // `DedicatedServer.isUnderSpawnProtection` reads `level.getRespawnData()`, the spawn
+        // adjusted to the world border.
+        crate::spawn_landing::border_adjusted_spawn(chunks, &global.world_border, global.spawn).pos,
         pos,
     )
 }

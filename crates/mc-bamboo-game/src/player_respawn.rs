@@ -175,7 +175,11 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
     let time = region.global.time;
     let clocks = region.global.clocks();
     let advance_time = region.global.time_advances();
-    let world_spawn = region.global.spawn;
+    // `PlayerList.respawn` 的出生点包和 `sendLevelInfo` 都发 `level.getRespawnData()`：
+    // 按边界调整过的那份。
+    // The spawn packets of `PlayerList.respawn` and `sendLevelInfo` both carry
+    // `level.getRespawnData()`, the border-adjusted spawn.
+    let world_spawn = region.effective_spawn();
     let (is_flat, sea_level) = crate::spawn_landing::search_from(region).level_flags();
     // 官方 `findRespawnAndUseSpawnBlock`：强制个人点的两格不能重生就回退到
     // 世界出生点 + `PlayerSpawnFinder.findSpawn`，并发 NO_RESPAWN_BLOCK_AVAILABLE。
@@ -188,7 +192,7 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
         player.respawn = None;
     }
     let (position, spawn, ready) =
-        match crate::spawn_landing::landing(region, personal, None, false) {
+        match crate::spawn_landing::landing(region, personal, None, false, false) {
             Ok((landing, _)) => (
                 landing.position,
                 RespawnData::of(
@@ -204,7 +208,7 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
             ),
             Err(crate::spawn_landing::NotReady) => (
                 crate::region::temporary_position(region),
-                region.global.spawn,
+                world_spawn,
                 false,
             ),
         };

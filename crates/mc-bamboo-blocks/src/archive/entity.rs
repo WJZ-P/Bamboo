@@ -177,6 +177,11 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 Tag::Float(saved.fall_damage_per_distance),
             );
             put(&mut out, "FallHurtMax", Tag::Int(saved.fall_damage_max));
+            // 官方 `addAdditionalSaveData`：`blockData` 非空才写，键序在 `CancelDrop` 之前。
+            // Vanilla writes `TileEntityData` only when `blockData` is set, before `CancelDrop`.
+            if let Some(data) = &saved.block_data {
+                put(&mut out, "TileEntityData", (**data).clone());
+            }
             put(
                 &mut out,
                 "CancelDrop",
@@ -673,10 +678,22 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 );
                 falling.time = tag::int_or(tag, "Time", 0);
                 falling.drop_item = tag::bool_or(tag, "DropItem", true);
-                falling.hurt_entities = tag::bool_or(tag, "HurtEntities", false);
+                // `getBooleanOr("HurtEntities", blockState.is(BlockTags.ANVIL))`：铁砧缺省会砸实体。
+                // `getBooleanOr("HurtEntities", blockState.is(BlockTags.ANVIL))`: anvils hurt by default.
+                falling.hurt_entities = tag::bool_or(
+                    tag,
+                    "HurtEntities",
+                    block.is_tagged(mc_bamboo_data::tags::block_tags::ANVIL),
+                );
                 falling.fall_damage_per_distance = tag::float_or(tag, "FallHurtAmount", 0.0);
                 falling.fall_damage_max = tag::int_or(tag, "FallHurtMax", 40);
                 falling.cancel_drop = tag::bool_or(tag, "CancelDrop", false);
+                // `CompoundTag.CODEC`：不是复合标签就读不到，当作没有。
+                // `CompoundTag.CODEC`: anything but a compound reads as absent.
+                falling.block_data = match tag::field(tag, "TileEntityData") {
+                    Some(data @ Tag::Compound(_)) => Some(Box::new(data.clone())),
+                    _ => None,
+                };
                 EntityKind::FallingBlock(falling)
             }
             "minecraft:tnt" => EntityKind::Tnt(PrimedTnt {

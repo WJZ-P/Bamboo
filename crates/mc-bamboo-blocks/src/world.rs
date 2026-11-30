@@ -5601,6 +5601,7 @@ mod tests {
                 | Effect::VibrationParticle { .. }
                 | Effect::Firework { .. }
                 | Effect::RunMinecartCommand(_)
+                | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::BoatBubbleEvent { .. } => None,
             })

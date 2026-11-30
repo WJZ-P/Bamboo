@@ -881,6 +881,14 @@ fn attacker_name(
     {
         return Some(Component::trusted(tag.clone()));
     }
+    // 下落方块砸死人：第二个参数是它的 `getDisplayName()`。
+    // Killed by a falling block: the second argument is its `getDisplayName()`.
+    if matches!(
+        public.kind,
+        mc_bamboo_blocks::entity::KindPublic::FallingBlock { .. }
+    ) {
+        return crate::vehicle_display_name::of(board, public);
+    }
     // 官方 `Entity.getDisplayName()` 对生物给的富文本组件：
     // insertion 是 UUID 文本，hover 里 name 又是同一段翻译组件。
     let key = mc_bamboo_data::registries::entity_type::NAMES

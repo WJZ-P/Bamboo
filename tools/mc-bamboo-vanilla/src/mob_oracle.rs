@@ -4944,6 +4944,7 @@ impl Report {
             fall: setup.fall,
             y: f64::from_bits(setup.y as u64),
             difficulty: setup.difficulty,
+            border: setup.border,
             break_fire: matches!(self.break_test.as_deref(), Some("env_fire")),
             break_air: matches!(self.break_test.as_deref(), Some("env_air")),
             break_fall: matches!(self.break_test.as_deref(), Some("env_fall")),
@@ -5354,6 +5355,11 @@ struct EnvScene {
     fall: i32,
     difficulty: i32,
     y: i64,
+    /// 边界场景的 `[centerX, centerZ, size, damagePerBlock, safeZone]`，别的场景没有。
+    ///
+    /// `[centerX, centerZ, size, damagePerBlock, safeZone]` of a border scene; absent otherwise.
+    #[serde(default)]
+    border: Option<[f64; 5]>,
 }
 
 /// Java 一侧 `envStepJson` 的逐刻状态。

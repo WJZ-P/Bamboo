@@ -556,11 +556,20 @@ pub fn decode_sign_content(tag: &Tag) -> SignContent {
 
 fn parse_sign_text(tag: &Tag) -> mc_bamboo_core::sign::SignText {
     let mut text = mc_bamboo_core::sign::SignText::EMPTY;
-    if let Some(Tag::List(lines)) = field(tag, "messages") {
-        for (index, line) in lines.iter().enumerate().take(4) {
-            if let Tag::String(value) = line {
-                text.messages[index] = value.clone();
-            }
+    // `SignText.DIRECT_CODEC`：`messages` 是必填的四行（`listOf(4, 4)`），缺了或行数不对
+    // 整面都解不出来，`SignBlockEntity` 换成空白的那一面，颜色和发光也不留。
+    // `SignText.DIRECT_CODEC`: `messages` is a required list of four lines
+    // (`listOf(4, 4)`); without it, or with another length, the whole side fails and
+    // `SignBlockEntity` falls back to a blank side, colour and glow included.
+    let Some(Tag::List(lines)) = field(tag, "messages") else {
+        return text;
+    };
+    if lines.len() != 4 {
+        return text;
+    }
+    for (index, line) in lines.iter().enumerate() {
+        if let Tag::String(value) = line {
+            text.messages[index] = value.clone();
         }
     }
     if let Some(Tag::String(color)) = field(tag, "color") {

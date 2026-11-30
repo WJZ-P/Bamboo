@@ -763,6 +763,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             // `markUpdated` 的 `sendBlockUpdated`：方块没变，广播阶段照样重发这一格。
             Effect::SignChanged { pos } => region.block_changes.changed.push(pos),
+            Effect::FallingBlockData { pos, ref data } => {
+                crate::region::block_entity_cell::merge_falling_block_data(region, pos, data);
+            }
             Effect::SignWaxed { pos } => {
                 let event = LevelEvent::wax_on_sign(pos);
                 send_level_event(region, None, pos, &event);

@@ -70,6 +70,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `op-permission-level` | 整数 | `4` | `/op` 新建条目的权限等级，夹在 0..=4（官方 `PermissionLevel.byId` 的 CLAMP）；不是整数用 4 |
 | `chat-spam-threshold-seconds` | 整数（秒） | `10` | 聊天刷屏阈值：每条消息加 20、每刻减 1，累计到 `20 × 秒数` 就踢；不大于 0 表示不踢。OP 不踢 |
 | `command-spam-threshold-seconds` | 整数（秒） | `10` | 命令刷屏阈值，算法同上 |
+| `max-world-size` | 整数 | `29999984` | 世界边界的绝对最大值（`absoluteMaxSize`），读进来夹到 1..=29999984、写回夹过的值，坏值用默认。开服时在读回 `world_border.dat` 之后设上（官方 `MinecraftServer.createLevels` 的 `setAbsoluteMaxSize`），会跟着 `initialize_border` 发给客户端 |
 
 读配置文件启动时这些键一律生效，所以**命令行版和桌面版新开的服务器默认是生存模式**
 （官方默认），不再是创造模式；想要创造模式就写 `gamemode=creative`。
@@ -117,10 +118,10 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 27 个（代码里的
-`IMPLEMENTED`），还没实现的共 **42 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 28 个（代码里的
+`IMPLEMENTED`），还没实现的共 **41 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 42 个。
+读到时按未知键原样保留，不算进这 41 个。
 
 按原因分组：
 
@@ -132,7 +133,6 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
     要接上得同时改票据表、自然刷怪半径和进服包。
   - `entity-broadcast-range-percentage`：实体跟踪范围按实体类型的 `clientTrackingRange` 算，
     没有乘这个百分比。
-  - `max-world-size`：世界边界的 `absoluteMaxSize` 固定 29999984。
   - `max-chained-neighbor-updates`：邻居更新链上限固定 1000000（官方默认值）。
   - `hide-online-players`：服务器列表回应里本来就没有玩家样本。
   - `accepts-transfers`：transfer 握手一律拒绝。

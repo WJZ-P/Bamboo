@@ -221,6 +221,14 @@ impl PlayerHealth {
     }
 
     /// 一次完整受伤。返回状态的增量，包和击退由调用方按 `HurtOutcome` 发。
+    /// `helmet`：头上有东西（`DAMAGES_HELMET` 的伤害乘 0.75）。
+    ///
+    /// One full hurt. `helmet`: something is worn on the head (`DAMAGES_HELMET` damage
+    /// is scaled by 0.75).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the vanilla hurt path takes all these fields"
+    )]
     pub fn hurt(
         &mut self,
         amount: f32,
@@ -229,6 +237,7 @@ impl PlayerHealth {
         armor: ArmorValues,
         position: Vec3,
         max_health: f32,
+        helmet: bool,
     ) -> Option<HurtOutcome> {
         if self.is_dead_or_dying() || self.invulnerable_time > 0 {
             return None;
@@ -248,6 +257,7 @@ impl PlayerHealth {
             armor,
             max_health,
             source.armor_effectiveness,
+            helmet && source.kind.damages_helmet(),
         )?;
         self.health = outcome.health;
         self.absorption = outcome.absorption;
@@ -335,6 +345,7 @@ mod tests {
                 ArmorValues::default(),
                 Vec3::default(),
                 rules::MAX_HEALTH,
+                false,
             )
             .unwrap();
         assert_eq!(outcome.health, 15.0, "第一下 5 点全额");
@@ -352,6 +363,7 @@ mod tests {
                 ArmorValues::default(),
                 Vec3::default(),
                 rules::MAX_HEALTH,
+                false,
             )
             .unwrap();
         // cooldown 20 > 10，6 > lastHurt 5 → 只补 1 点，总伤害 6 点。
@@ -372,7 +384,8 @@ mod tests {
                     2,
                     ArmorValues::default(),
                     Vec3::default(),
-                    rules::MAX_HEALTH
+                    rules::MAX_HEALTH,
+                    false
                 )
                 .is_none()
         );

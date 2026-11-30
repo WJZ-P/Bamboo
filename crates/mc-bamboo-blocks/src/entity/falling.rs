@@ -16,10 +16,12 @@ use crate::{
     behaviour::common::is_free,
     context::PlaceContext,
     entity::{
-        Entity, EntityKind, FallingBlock,
-        ctx::{Command, EntityCtx, LandFacts},
+        Entity, EntityKind, FallingBlock, KindPublic,
+        ctx::{Command, EntityCtx, LandFacts, PlayerView},
+        mob::{DamageKind, DamageSource},
         physics,
     },
+    shape::Aabb,
     state::{BlockState, HORIZONTAL_FACING, WATERLOGGED},
     world::World,
 };
@@ -82,7 +84,7 @@ pub(crate) fn tick_falling_block(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         if !current_state.is(blocks::MOVING_PISTON) {
             ctx.emit(
                 Command::LandFallingBlock {
-                    data,
+                    data: data.clone(),
                     entity_drops,
                     land: LandFacts {
                         pos,
@@ -146,9 +148,22 @@ pub(crate) fn land_falling_block(
         }
         if world.set_block_and_update(pos, placed) {
             data.state = placed;
+            let block_data = data.block_data.clone();
             me.kind = EntityKind::FallingBlock(data);
             me.discard();
-            crate::behaviour::misc::falling::on_land(world, pos, data.state, current_state);
+            crate::behaviour::misc::falling::on_land(world, pos, placed, current_state);
+            // `blockData != null && blockState.hasBlockEntity()`：方块实体在游戏层按存档
+            // 编解码读写，合并交给它（`saveWithoutMetadata` → 顶层覆盖 → `loadWithComponents`）。
+            // `blockData != null && blockState.hasBlockEntity()`: block entities are read and
+            // written through the save codec in the game layer, which does the merge.
+            if let Some(block_data) = block_data
+                && placed.has_block_entity()
+            {
+                world.push_effect(crate::Effect::FallingBlockData {
+                    pos,
+                    data: block_data,
+                });
+            }
         } else if data.drop_item && entity_drops {
             // 放不回去：先丢掉实体，再 `callOnBrokenAfterFall`，再生成掉落。
             let center = bounding_box_center(me);
@@ -175,16 +190,30 @@ fn spawn_falling_drop(me: &Entity, world: &mut World, state: BlockState) {
 }
 
 impl Entity {
-    /// `FallingBlockEntity.causeFallDamage`。砸到实体的伤害不在范围里，但铁砧会摔裂，
-    /// 所以伤害数值和那一颗骰子照官方算。
+    /// `FallingBlockEntity.causeFallDamage`：先砸中盒子里的活体，再给铁砧掷那一颗
+    /// 裂开的骰子。
+    ///
+    /// 伤害是 `min(floor(ceil(摔落 - 1) * 每格伤害), 上限)`，在 `float` 上乘。
+    /// 被砸的是盒子相交、活着、不是创造 / 旁观玩家的活体
+    /// （`NO_CREATIVE_OR_SPECTATOR.and(LIVING_ENTITY_STILL_ALIVE)`），生物按 uid 升序在前，
+    /// 玩家在后；每一下都是一次完整的 `hurt`，精确驱动当场落地。
     ///
     /// 返回的永远是假：官方这个方法最后也是 `return false`，下落方块自己不受伤。
     ///
-    /// Entity damage is out of scope, but an anvil can crack, so the damage value and that one roll follow vanilla.
+    /// `FallingBlockEntity.causeFallDamage`: hurt the living entities in the box first, then
+    /// roll the one die that may crack an anvil.
     ///
-    /// This always returns false: vanilla's method also ends with `return false`. A falling block does not hurt itself.
+    /// The damage is `min(floor(ceil(fall - 1) * per_distance), max)`, multiplied as `float`.
+    /// Victims are living entities whose box intersects, alive, and not creative or
+    /// spectator players (`NO_CREATIVE_OR_SPECTATOR.and(LIVING_ENTITY_STILL_ALIVE)`), mobs
+    /// in ascending uid first, then players; each hit is a full `hurt`, applied on the
+    /// spot by the precise driver.
+    ///
+    /// This always returns false: vanilla's method also ends with `return false`. A falling
+    /// block does not hurt itself.
     pub(crate) fn falling_block_cause_fall_damage(
         &mut self,
+        ctx: &mut dyn EntityCtx,
         mut data: FallingBlock,
         fall_distance: f64,
     ) -> bool {
@@ -197,11 +226,12 @@ impl Entity {
         }
         // 官方这里是 `fallDistanceInt * fallDamagePerDistance`，在 `float` 上乘。
         let damage = mth::floor(f64::from(distance as f32 * data.fall_damage_per_distance))
-            .min(data.fall_damage_max);
+            .min(data.fall_damage_max) as f32;
+        self.hurt_entities_below(ctx, &data, damage);
         // 骰子只在既是铁砧、伤害又大于零的时候掷。
         // The roll happens only for an anvil whose fall damage is above zero.
         if data.state.is_tagged(block_tags::ANVIL)
-            && damage > 0
+            && damage > 0.0
             && self.random.next_float() < 0.05_f32 + distance as f32 * 0.05_f32
         {
             match anvil_damage(data.state) {
@@ -214,6 +244,62 @@ impl Entity {
         }
         self.kind = EntityKind::FallingBlock(data);
         false
+    }
+
+    /// `level.getEntities(this, getBoundingBox(), predicate).forEach(e -> e.hurt(source, damage))`。
+    ///
+    /// 伤害种类照 `Fallable.getFallDamageSource`：铁砧 `anvil`、滴水石锥和硫磺尖刺
+    /// `fallingStalactite`，其余 `fallingBlock`。下落方块自己是直接实体和造成者，
+    /// 击退方向从它这一刻的位置算。
+    ///
+    /// The damage kind follows `Fallable.getFallDamageSource`: `anvil` for anvils,
+    /// `fallingStalactite` for pointed dripstone and sulfur spikes, `fallingBlock`
+    /// otherwise. The falling block is both direct and causing entity, and knockback
+    /// points away from where it is now.
+    fn hurt_entities_below(&mut self, ctx: &mut dyn EntityCtx, data: &FallingBlock, damage: f32) {
+        let source =
+            DamageSource::falling_block(fall_damage_kind(data.state), self.id, self.position);
+        let bounds = self.bounding_box();
+        let mut mobs = Vec::new();
+        ctx.for_each_other_in(bounds, &mut |other| {
+            if !other.removed
+                && let KindPublic::Mob(mob) = &other.kind
+                && mob.health > 0.0
+            {
+                mobs.push(other.uid);
+            }
+        });
+        let mut players = Vec::new();
+        ctx.blocks().for_each_player(&mut |player| {
+            if player.alive
+                && !player.creative
+                && !player.spectator
+                && player_bounds(player).intersects(bounds)
+            {
+                players.push(player.uid);
+            }
+        });
+        for target in mobs {
+            ctx.emit(
+                Command::HurtMob {
+                    target,
+                    source,
+                    amount: damage,
+                    on_hit: None,
+                },
+                self,
+            );
+        }
+        for target in players {
+            ctx.emit(
+                Command::HurtPlayer {
+                    target,
+                    source,
+                    amount: damage,
+                },
+                self,
+            );
+        }
     }
 
     /// 落地那一格能不能换成这个方块。
@@ -246,6 +332,37 @@ fn bounding_box_center(entity: &Entity) -> Vec3 {
         (bounds.min_x + bounds.max_x) * 0.5,
         (bounds.min_y + bounds.max_y) * 0.5,
         (bounds.min_z + bounds.max_z) * 0.5,
+    )
+}
+
+/// `Fallable.getFallDamageSource`：`AnvilBlock` 和 `SpeleothemBlock` 覆写了它，
+/// 别的方块用接口默认的 `fallingBlock`（不是 `Fallable` 的方块走同一个）。
+///
+/// `Fallable.getFallDamageSource`: `AnvilBlock` and `SpeleothemBlock` override it,
+/// everything else uses the interface default `fallingBlock` (as do non-`Fallable` blocks).
+fn fall_damage_kind(state: BlockState) -> DamageKind {
+    if state.is_a(BlockAncestor::AnvilBlock) {
+        DamageKind::FallingAnvil
+    } else if state.is_a(BlockAncestor::SpeleothemBlock) {
+        DamageKind::FallingStalactite
+    } else {
+        DamageKind::FallingBlock
+    }
+}
+
+/// 玩家视图的 `Entity.getBoundingBox()`：宽高取自视图（随姿势变）。
+///
+/// A player's `getBoundingBox()`, with the width and height of the view (they follow the pose).
+fn player_bounds(player: &PlayerView) -> Aabb {
+    let half = f64::from(player.width) / 2.0;
+    let feet = player.position;
+    Aabb::new(
+        feet.x - half,
+        feet.y,
+        feet.z - half,
+        feet.x + half,
+        feet.y + f64::from(player.height),
+        feet.z + half,
     )
 }
 
@@ -322,6 +439,68 @@ mod tests {
                 assert_eq!(items[0].pickup_delay, 10);
             }
         }
+    }
+
+    /// 一只不动的牛站在 `GROUND` 上面，铁砧从 `drop_y` 掉下来砸它。返回牛最后的血量和
+    /// 它记下的 `lastHurtByMob`。
+    ///
+    /// A still cow stands on `GROUND` and an anvil drops onto it from `drop_y`. Returns the
+    /// cow's final health and its `lastHurtByMob`.
+    fn anvil_on_cow(drop_y: i32, helmet: bool, hurts: bool) -> (f32, Option<i32>, i32) {
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_protocol::packet::play::EquipmentSlot;
+        let mut level = TestLevel::new();
+        level.set(GROUND, BlockState(blocks::STONE));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut cow = crate::entity::Entity::cow(Vec3::new(0.7, 65.0, 0.6));
+        if let Some(mob) = cow.kind.mob_mut() {
+            mob.no_ai = true;
+            if helmet {
+                mob.equipment
+                    .set(EquipmentSlot::Head, ItemStack::new(items::STONE, 1));
+            }
+        }
+        let cow = world.spawn_entity(cow);
+        let anvil =
+            world.spawn_falling_block(BlockPos::new(0, drop_y, 0), BlockState(blocks::ANVIL));
+        if hurts {
+            world.with_entity_mut(anvil, &mut |entity| entity.set_hurts_entities(2.0, 40));
+        }
+        for _ in 0..40 {
+            world.tick_entities();
+            if world.entity(anvil).is_none() {
+                break;
+            }
+        }
+        let cow = world.entity(cow).expect("the cow survives");
+        let mob = cow.kind.mob().expect("a mob");
+        (mob.health, mob.last_hurt_by_mob, mob.hurt_time)
+    }
+
+    /// `causeFallDamage` 砸中盒子相交的活体，下落方块不是活体，不记仇。
+    ///
+    /// `causeFallDamage` hurts the living entity whose box intersects; a falling block is
+    /// not living and leaves no grudge.
+    #[test]
+    fn a_falling_anvil_hurts_the_mob_below() {
+        let (health, grudge, hurt_time) = anvil_on_cow(68, false, true);
+        assert!(health < 10.0, "health {health}");
+        assert!(health > 0.0, "health {health}");
+        assert_eq!(grudge, None);
+        assert!(hurt_time > 0);
+        let (untouched, _, _) = anvil_on_cow(68, false, false);
+        assert_eq!(untouched, 10.0, "no setHurtsEntities, no damage");
+    }
+
+    /// `DAMAGES_HELMET`：头上有任何东西，伤害乘 0.75。
+    ///
+    /// `DAMAGES_HELMET`: anything on the head scales the damage by 0.75.
+    #[test]
+    fn something_on_the_head_takes_a_quarter_off() {
+        let (bare, _, _) = anvil_on_cow(68, false, true);
+        let (covered, _, _) = anvil_on_cow(68, true, true);
+        assert_eq!((10.0 - bare) * 0.75, 10.0 - covered);
     }
 
     /// 超过 600 刻时按同一条规则生成掉落物，不调用 `onBrokenAfterFall`。

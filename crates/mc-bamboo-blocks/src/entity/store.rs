@@ -328,7 +328,7 @@ pub enum KindState {
 }
 
 /// `FallingBlockEntity` 里别人不读的字段。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FallingBlockState {
     pub time: i32,
     pub drop_item: bool,
@@ -336,6 +336,8 @@ pub struct FallingBlockState {
     pub hurt_entities: bool,
     pub fall_damage_per_distance: f32,
     pub fall_damage_max: i32,
+    /// `blockData`（`TileEntityData`）。
+    pub block_data: Option<Box<mc_bamboo_nbt::Tag>>,
 }
 
 /// `ItemEntity` 里别人不读的字段。
@@ -449,6 +451,7 @@ impl EntityRow {
                     hurt_entities: private.hurt_entities,
                     fall_damage_per_distance: private.fall_damage_per_distance,
                     fall_damage_max: private.fall_damage_max,
+                    block_data: private.block_data,
                 })
             }
             (KindPublic::Tnt { fuse }, KindState::Tnt) => {
@@ -567,6 +570,7 @@ impl Entity {
                     hurt_entities: data.hurt_entities,
                     fall_damage_per_distance: data.fall_damage_per_distance,
                     fall_damage_max: data.fall_damage_max,
+                    block_data: data.block_data,
                 }),
             ),
             EntityKind::Tnt(data) => (KindPublic::Tnt { fuse: data.fuse }, KindState::Tnt),

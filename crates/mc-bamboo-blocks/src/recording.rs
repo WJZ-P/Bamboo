@@ -791,12 +791,17 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EntityEvent { .. } => 43,
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
+        Effect::FallingBlockData { .. } => 46,
     };
     tag.hash(&mut hasher);
     match *effect {
         Effect::PlayerShoulder { player, ref tag } => {
             player.hash(&mut hasher);
             format!("{tag:?}").hash(&mut hasher);
+        }
+        Effect::FallingBlockData { pos, ref data } => {
+            pos.hash(&mut hasher);
+            format!("{data:?}").hash(&mut hasher);
         }
         Effect::Destroyed {
             pos,

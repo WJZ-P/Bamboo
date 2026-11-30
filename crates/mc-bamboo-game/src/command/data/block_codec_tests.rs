@@ -436,3 +436,40 @@ fn a_merge_on_an_emptied_chest_does_not_bring_old_items_back() {
             .is_none_or(|entry| entry.slots.iter().all(|stack| stack.is_empty()))
     );
 }
+
+/// `/summon falling_block` 带 `TileEntityData`：落地放下箱子之后，物品和名字进了新箱子，
+/// 默认的 `Items` 被顶层覆盖掉，命令反馈照常成功。
+///
+/// `/summon falling_block` with `TileEntityData`: once the chest lands, the items and
+/// the name are in the new chest, the default `Items` is overwritten at the top level,
+/// and the command reports success.
+#[test]
+fn a_summoned_falling_chest_lands_with_its_tile_entity_data() {
+    let (mut global, mut region, id) = world_with("Kitten", 2);
+    let feedback = run(
+        &mut global,
+        &mut region,
+        id,
+        "summon minecraft:falling_block 4.5 -55 6.5 {BlockState:{id:\"minecraft:chest\",\
+         properties:{facing:\"east\"}},TileEntityData:{CustomName:\"Loot\",\
+         Items:[{Slot:3b,id:\"minecraft:diamond\",count:2}]}}",
+    );
+    assert_eq!(feedback, ["commands.summon.success"]);
+    for tick in 1..=30 {
+        region.start_clock(crate::global::GameTime(tick));
+        crate::interaction::run_entity_ticks(0, &mut region, None);
+    }
+    assert!(
+        region
+            .chunks
+            .block(AT)
+            .is_some_and(|state| { mc_bamboo_blocks::BlockState(state).is(blocks::CHEST) }),
+        "the chest landed at {AT:?}"
+    );
+    let tag = read(&global, &region);
+    assert_eq!(
+        field(&tag, "CustomName"),
+        Some(&Tag::String("Loot".to_owned()))
+    );
+    assert_eq!(list_len(field(&tag, "Items")), Some(1));
+}

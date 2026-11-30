@@ -80,7 +80,7 @@ pub const FIRST_ENTITY_ID: i32 = 1 << 24;
 pub const ENTITY_RANDOM_SEED: i64 = 0x0DDB_1A5E_5BAD_5EED;
 
 /// 下落的方块，对应 `FallingBlockEntity`。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FallingBlock {
     pub state: BlockState,
     /// `DATA_START_POS`：从哪一格掉下来的，客户端用它决定破坏粒子。
@@ -95,11 +95,21 @@ pub struct FallingBlock {
     ///
     /// `cancelDrop`: the block is not placed. Vanilla still calls `callOnBrokenAfterFall`.
     pub cancel_drop: bool,
-    /// `hurtEntities`、`fallDamagePerDistance`、`fallDamageMax`：砸到实体的伤害不在范围里，
-    /// 但铁砧靠它决定要不要裂开，所以照官方算。
+    /// `hurtEntities`、`fallDamagePerDistance`、`fallDamageMax`：落地时砸下面的活体，
+    /// 铁砧也靠它决定要不要裂开。
+    ///
+    /// `hurtEntities`, `fallDamagePerDistance`, `fallDamageMax`: the living entities below
+    /// are hurt on landing, and an anvil reads them before rolling to crack.
     pub hurt_entities: bool,
     pub fall_damage_per_distance: f32,
     pub fall_damage_max: i32,
+    /// `blockData`（存档键 `TileEntityData`）：落地放下方块后浅合并进新方块实体。
+    /// 只来自 NBT（`/summon`、读盘），`FallingBlockEntity.fall` 不取方块实体。
+    ///
+    /// `blockData` (save key `TileEntityData`): shallow-merged into the new block entity
+    /// after landing. It only comes from NBT (`/summon`, loading); `fall` never captures
+    /// a block entity.
+    pub block_data: Option<Box<mc_bamboo_nbt::Tag>>,
 }
 
 impl FallingBlock {
@@ -113,6 +123,7 @@ impl FallingBlock {
             hurt_entities: false,
             fall_damage_per_distance: 0.0,
             fall_damage_max: 40,
+            block_data: None,
         }
     }
 
@@ -865,14 +876,23 @@ impl Entity {
         self.removed = true;
     }
 
-    /// `causeFallDamage`。这两个实体都不受伤，但下落方块会覆写它：铁砧摔下来可能裂开。
-    /// TNT 用的是基类实现，它只扣实体自己的血，这里没有生命值，所以直接跳过。
-    pub(crate) fn cause_fall_damage(&mut self, fall_distance: f64) -> bool {
+    /// `causeFallDamage`。这两个实体都不受伤，但下落方块会覆写它：砸下面的实体，
+    /// 铁砧摔下来可能裂开。TNT 用的是基类实现，它只扣实体自己的血，这里没有生命值，
+    /// 所以直接跳过。
+    ///
+    /// `causeFallDamage`. Neither entity takes damage itself, but a falling block overrides
+    /// it to hurt the entities below and to crack an anvil. TNT keeps the base version,
+    /// which only hurts the entity itself; it has no health here, so it is skipped.
+    pub(crate) fn cause_fall_damage(
+        &mut self,
+        ctx: &mut dyn ctx::EntityCtx,
+        fall_distance: f64,
+    ) -> bool {
         let EntityKind::FallingBlock(data) = &self.kind else {
             return false;
         };
-        let data = *data;
-        self.falling_block_cause_fall_damage(data, fall_distance)
+        let data = data.clone();
+        self.falling_block_cause_fall_damage(ctx, data, fall_distance)
     }
 }
 

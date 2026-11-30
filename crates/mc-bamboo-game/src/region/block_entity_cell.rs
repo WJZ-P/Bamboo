@@ -183,6 +183,69 @@ pub(crate) fn write(region: &mut Region, pos: BlockPos, tag: &Tag) -> Result<(),
     Ok(())
 }
 
+/// 官方 `FallingBlockEntity.tick` 落地放好方块之后的那一段：这一格方块实体
+/// `saveWithoutMetadata`，`blockData` 的每个顶层键拷贝过去覆盖（`CompoundTag.put`，
+/// 不深合并），再整条 `loadWithComponents`，最后 `setChanged`（存档脏标记，再给
+/// 比较器发 `updateNeighbourForOutputSignal`）。这一格没有方块实体时什么也不做；
+/// 解码失败时官方只记日志，这一格保持原样，`setChanged` 照走。
+///
+/// The part of vanilla `FallingBlockEntity.tick` after the block is placed: the cell's
+/// `saveWithoutMetadata`, every top-level key of `blockData` copied over it
+/// (`CompoundTag.put`, no deep merge), the whole tag through `loadWithComponents`, then
+/// `setChanged` (save dirty mark and `updateNeighbourForOutputSignal` for comparators).
+/// Nothing happens without a block entity; on a decode failure vanilla only logs, the
+/// cell stays as it was and `setChanged` still runs.
+pub(crate) fn merge_falling_block_data(region: &mut Region, pos: BlockPos, data: &Tag) {
+    let Tag::Compound(incoming) = data else {
+        return;
+    };
+    let Ok(Tag::Compound(mut entries)) = read(region, pos) else {
+        return;
+    };
+    // `saveWithoutMetadata`：不带 `id` 和坐标。
+    // `saveWithoutMetadata`: without `id` and the coordinates.
+    entries.retain(|(key, _)| !METADATA.contains(&key.as_str()));
+    for (key, value) in incoming {
+        match entries.iter_mut().find(|(existing, _)| existing == key) {
+            Some(entry) => entry.1 = value.clone(),
+            None => entries.push((key.clone(), value.clone())),
+        }
+    }
+    let _ = write(region, pos, &Tag::Compound(entries));
+    region.dirty.mark(pos.chunk());
+    let state = BlockState(region.chunks.block(pos).unwrap_or(0));
+    // 只有旁边真有比较器时才通知：比较器读容器会先解包战利品表，没有比较器时官方
+    // 不读，`LootTable` 要原样留着。
+    // Notify only when a comparator is really there: its read unpacks the loot table,
+    // and without one vanilla reads nothing, so `LootTable` stays as it is.
+    if !state.is_air() && comparator_watches(region, pos) {
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.update_neighbour_for_output_signal(pos, state.block());
+            world.into_effects()
+        };
+        crate::interaction::send_effects(region, None, &effects);
+    }
+}
+
+/// `updateNeighbourForOutputSignal` 会通知到的比较器：水平四个方向紧挨着的，或者隔着
+/// 一格红石导体的。
+///
+/// The comparators `updateNeighbourForOutputSignal` reaches: directly beside in the four
+/// horizontal directions, or one block further behind a redstone conductor.
+fn comparator_watches(region: &Region, pos: BlockPos) -> bool {
+    use mc_bamboo_core::Direction;
+    let at = |pos: BlockPos| BlockState(region.chunks.block(pos).unwrap_or(0));
+    Direction::HORIZONTAL.into_iter().any(|direction| {
+        let next = pos.relative(direction);
+        let state = at(next);
+        state.is(mc_bamboo_data::blocks::COMPARATOR)
+            || (state.is_redstone_conductor()
+                && at(next.relative(direction)).is(mc_bamboo_data::blocks::COMPARATOR))
+    })
+}
+
 /// 这一格原样保留的读盘条目，类型不符的不算。
 /// The preserved disk entry of this cell, ignoring one with another type.
 fn preserved(region: &Region, pos: BlockPos) -> Option<&Tag> {
@@ -313,4 +376,80 @@ fn refresh_client(region: &mut Region, pos: BlockPos, name: &str) {
             region.block_changes.changed.push(pos);
         }
     }
+}
+
+/// 供 `entity-oracle` 对拍：在只有一层石头的小世界里用 `/summon` 生成一个下落方块
+/// （`nbt` 是命令里的 NBT 原文），一刻一刻跑实体阶段直到它没了，返回 `land` 那一格的
+/// 方块状态和方块实体 `saveWithFullMetadata`（没有方块实体时是 `None`），以及下落方块
+/// 是否已经消失。
+///
+/// For the `entity-oracle` comparison: summon a falling block with `/summon` (`nbt` is
+/// the command's NBT text) above a single stone layer, run the entity phase tick by tick
+/// until it is gone, and return the block state at `land`, its block entity's
+/// `saveWithFullMetadata` (`None` without one), and whether the falling block is gone.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_falling_block_data(
+    nbt: &str,
+    blocks: &[[i32; 4]],
+    land: [i32; 3],
+) -> (u32, Option<Tag>, bool) {
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+
+    use crate::{
+        global::{GameTime, Global},
+        inbound::PlayerId,
+        player::Player,
+    };
+
+    let mut region = Region::new(2, 20, false);
+    let mut global = Global::default();
+    global.publish(&mut region);
+    let id = PlayerId(1);
+    let mut player = Player::new(
+        id,
+        uuid::Uuid::from_u128(1),
+        "Witness".to_owned(),
+        GameMode::Creative,
+        ClientInformation::default(),
+        Vec3::new(8.5, 64.0, 8.5),
+    );
+    player.permission_level = mc_bamboo_command::permission::GAMEMASTERS;
+    region.insert_player(player);
+    region
+        .links
+        .add(id, Box::new(crate::boat_facts::Capture::default()));
+    for &[x, y, z, state] in blocks {
+        region
+            .chunks
+            .set_block(BlockPos::new(x, y, z), state as u32);
+    }
+    crate::command::on_command_public(
+        &mut global,
+        &mut region,
+        id,
+        &format!("summon minecraft:falling_block 0.5 70 0.5 {nbt}"),
+    );
+    region.links.flush();
+    let falling = |region: &Region| {
+        region.entities.ids().into_iter().any(|uid| {
+            region.entities.public_at(uid).is_some_and(|public| {
+                matches!(
+                    public.kind,
+                    mc_bamboo_blocks::entity::KindPublic::FallingBlock { .. }
+                )
+            })
+        })
+    };
+    for tick in 1..=40 {
+        if !falling(&region) {
+            break;
+        }
+        region.start_clock(GameTime(tick));
+        crate::interaction::run_entity_ticks(0, &mut region, None);
+        region.links.flush();
+    }
+    let pos = BlockPos::new(land[0], land[1], land[2]);
+    let state = region.chunks.block(pos).unwrap_or(0);
+    (state, read(&region, pos).ok(), !falling(&region))
 }
