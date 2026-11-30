@@ -190,6 +190,32 @@ fn block_state_codec_handles_properties() {
     );
 }
 
+/// `FallingBlockEntity.readAdditionalSaveData`：没写 `HurtEntities` 时铁砧默认砸实体，
+/// 别的方块不砸。
+///
+/// `FallingBlockEntity.readAdditionalSaveData`: without `HurtEntities` an anvil hurts by
+/// default and other blocks do not.
+#[test]
+fn a_loaded_anvil_hurts_entities_by_default() {
+    for (block, hurts) in [("minecraft:anvil", true), ("minecraft:sand", false)] {
+        let tag = Tag::Compound(vec![
+            ("id".to_owned(), Tag::String("minecraft:falling_block".to_owned())),
+            ("BlockState".to_owned(), Tag::String(block.to_owned())),
+            (
+                "Pos".to_owned(),
+                Tag::List(vec![Tag::Double(0.5), Tag::Double(70.0), Tag::Double(0.5)]),
+            ),
+        ]);
+        let row = crate::archive::read_entity(&tag, 1 << 24)
+            .unwrap()
+            .expect("a falling block");
+        let EntityKind::FallingBlock(falling) = row.into_entity().kind else {
+            panic!("{block}: not a falling block");
+        };
+        assert_eq!(falling.hurt_entities, hurts, "{block}");
+    }
+}
+
 /// 26.3 的 `BlockState.CODEC` 写 `{id, properties}`；旧的 `{Name, Properties}` 也读得回来。
 ///
 /// The 26.3 `BlockState.CODEC` writes `{id, properties}`; the old `{Name, Properties}` still reads.

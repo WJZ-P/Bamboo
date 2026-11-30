@@ -678,7 +678,13 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 );
                 falling.time = tag::int_or(tag, "Time", 0);
                 falling.drop_item = tag::bool_or(tag, "DropItem", true);
-                falling.hurt_entities = tag::bool_or(tag, "HurtEntities", false);
+                // `getBooleanOr("HurtEntities", blockState.is(BlockTags.ANVIL))`：铁砧缺省会砸实体。
+                // `getBooleanOr("HurtEntities", blockState.is(BlockTags.ANVIL))`: anvils hurt by default.
+                falling.hurt_entities = tag::bool_or(
+                    tag,
+                    "HurtEntities",
+                    block.is_tagged(mc_bamboo_data::tags::block_tags::ANVIL),
+                );
                 falling.fall_damage_per_distance = tag::float_or(tag, "FallHurtAmount", 0.0);
                 falling.fall_damage_max = tag::int_or(tag, "FallHurtMax", 40);
                 falling.cancel_drop = tag::bool_or(tag, "CancelDrop", false);
