@@ -390,6 +390,10 @@ struct Stats {
     /// 带结构对拍里 Java 侧报告的结构件总数。
     /// Total structure pieces reported by the Java oracle.
     java_pieces: u64,
+    /// `--dimension` 时区块的最低格（报错文案里的 y 用它）；`None` 是主世界的 `MIN_Y`。
+    /// The chunk's lowest block under `--dimension`, for messages; `None` is the
+    /// overworld's `MIN_Y`.
+    level_min_y: Option<i32>,
 }
 
 /// 启动官方进程，一边读一边把收到的线和游戏侧生成结果比较。
@@ -606,6 +610,7 @@ impl Report {
         // only in NoiseGeneratorSettings; the header settings must match the level type.
         let (settings_id, preset) = match self.dimension {
             Some(dimension) => {
+                self.stats.level_min_y = Some(dimension.dimension_type().min_y);
                 crate::dimension_gen::check_level_height(
                     dimension,
                     value.get("levelMinY").and_then(Value::as_i64),
@@ -699,12 +704,14 @@ impl Report {
         dimension: Dimension,
         seed: i64,
     ) -> Result<&Generator<'static>, String> {
-        if !self.generators.contains_key(&seed) {
-            let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
-            self.generators
-                .insert(seed, Generator::for_dimension(worldgen, dimension, seed)?);
-        }
-        Ok(self.generators.get(&seed).expect("just inserted"))
+        let generator = match self.generators.entry(seed) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
+                entry.insert(Generator::for_dimension(worldgen, dimension, seed)?)
+            }
+        };
+        Ok(generator)
     }
 
     fn on_carvers(&mut self, value: &Value) -> Result<(), String> {
@@ -1378,6 +1385,7 @@ impl Report {
             break_writes,
             coverage_rows,
             java_pieces,
+            level_min_y: _,
         } = self.stats;
         println!(
             "gen-world: {chunks} chunks, {biome_cells} quart cells, {blocks} blocks, \
@@ -1973,7 +1981,7 @@ fn compare_indices(
         if official != bamboo {
             stats.mismatches.push(format!(
                 "blocks seed {seed} ({x},{z}) y {} x {} z {}: official {official}, game {bamboo}",
-                index as i32 / 256 - 64,
+                index as i32 / 256 + stats.level_min_y.unwrap_or(mc_bamboo_world::MIN_Y),
                 (index % 256) / 16,
                 index % 16
             ));

@@ -66,7 +66,7 @@ pub struct Registry {
     /// The nether and end `LevelStem` generators' own `featuresPerStep` (sorted over
     /// their biome sources), padded to 11 steps, with reverse tables. Index 0 is the
     /// nether, 1 the end.
-    dimension_steps: [(Vec<Vec<u32>>, Vec<HashMap<u32, u32>>); 2],
+    dimension_steps: [StepTables; 2],
     /// `block_state_provider` 注册表（`Holder<BlockStateProvider>` 的字符串引用）。
     ///
     /// The `block_state_provider` registry behind `Holder<BlockStateProvider>` strings.
@@ -75,6 +75,10 @@ pub struct Registry {
 
 /// `placed` 里的下标。
 pub type PlacedFeatureId = u32;
+
+/// 一份 `featuresPerStep`（每步的全局顺序）和它的每步反查表。
+/// One `featuresPerStep` (per-step global order) with its per-step reverse tables.
+type StepTables = (Vec<Vec<u32>>, Vec<HashMap<u32, u32>>);
 
 impl Registry {
     /// 从 `worldgen.json` 的顶层对象解析。
