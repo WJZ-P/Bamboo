@@ -86,6 +86,8 @@ public final class SavedDataOracle {
         try {
             if (args.length > 0 && args[0].equals("scheduled")) {
                 runScheduled(args, log);
+            } else if (args.length > 0 && args[0].equals("tickets")) {
+                runTickets(args, log);
             } else {
                 run(args, log);
             }
@@ -152,6 +154,80 @@ public final class SavedDataOracle {
 
         JsonObject result = new JsonObject();
         result.add("events", events);
+        try (Writer out = new OutputStreamWriter(stdout, StandardCharsets.UTF_8)) {
+            out.write(result.toString());
+            out.flush();
+        }
+    }
+
+    /**
+     * 用官方 `TicketStorage.CODEC` 双向对拍 `chunk_tickets.dat`：解码 Bamboo 写出的文件、重新编码，
+     * 报告每张票（排好序）；再让官方 `TicketStorage.updateChunkForced` 强制几个区块、编码写出一份
+     * 给 Bamboo 读，空的 `TicketStorage` 也编码一份。票在官方列表里按 fastutil 哈希表的顺序排，
+     * 所以都按集合比。
+     *
+     * Round-trip `chunk_tickets.dat` through the official `TicketStorage.CODEC`: decode and
+     * re-encode Bamboo's file and report every ticket (sorted); then have the official
+     * `TicketStorage.updateChunkForced` force a few chunks and encode a file for Bamboo to
+     * read, plus an empty `TicketStorage`. Vanilla lists tickets in fastutil hash-map order,
+     * so everything is compared as sets.
+     */
+    private static void runTickets(String[] args, PrintStream log) throws Exception {
+        if (args.length < 3) {
+            throw new IllegalArgumentException(
+                    "usage: SavedDataOracle tickets <bamboo chunk_tickets.dat> <official out .dat>");
+        }
+        System.setOut(log);
+        FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+
+        CompoundTag root = NbtIo.readCompressed(Path.of(args[1]), NbtAccounter.unlimitedHeap());
+        Tag data = root.get("data");
+        if (data == null) {
+            throw new IllegalStateException("chunk_tickets.dat has no data tag");
+        }
+        var parsed = net.minecraft.world.level.TicketStorage.CODEC.parse(NbtOps.INSTANCE, data).getOrThrow();
+        CompoundTag reencoded = (CompoundTag) net.minecraft.world.level.TicketStorage.CODEC
+                .encodeStart(NbtOps.INSTANCE, parsed).getOrThrow();
+        List<String> tickets = new ArrayList<>();
+        for (Tag raw : reencoded.getListOrEmpty("tickets")) {
+            CompoundTag ticket = (CompoundTag) raw;
+            int[] pos = ticket.getIntArray("chunk_pos").orElse(new int[2]);
+            tickets.add(pos[0] + "," + pos[1] + "," + ticket.getIntOr("level", -1) + ","
+                    + ticket.getStringOr("type", ""));
+        }
+        java.util.Collections.sort(tickets);
+        // 读回后激活，官方 `getForceLoadedChunks` 认出的强制区块。
+        // After activation, the forced chunks official `getForceLoadedChunks` recognises.
+        parsed.activateAllDeactivatedTickets();
+        List<String> forced = new ArrayList<>();
+        for (long packed : parsed.getForceLoadedChunks()) {
+            var pos = net.minecraft.world.level.ChunkPos.unpack(packed);
+            forced.add(pos.x() + "," + pos.z());
+        }
+        java.util.Collections.sort(forced);
+
+        var official = new net.minecraft.world.level.TicketStorage();
+        for (int[] pos : new int[][] {{0, 0}, {-1, 0}, {5, -9}, {-123456, 654321}, {5, -9}}) {
+            official.updateChunkForced(new net.minecraft.world.level.ChunkPos(pos[0], pos[1]), true);
+        }
+        official.updateChunkForced(new net.minecraft.world.level.ChunkPos(-1, 0), false);
+        CompoundTag outRoot = new CompoundTag();
+        outRoot.put("data", net.minecraft.world.level.TicketStorage.CODEC
+                .encodeStart(NbtOps.INSTANCE, official).getOrThrow());
+        NbtIo.writeCompressed(outRoot, Path.of(args[2]));
+        Tag empty = net.minecraft.world.level.TicketStorage.CODEC
+                .encodeStart(NbtOps.INSTANCE, new net.minecraft.world.level.TicketStorage()).getOrThrow();
+
+        JsonObject result = new JsonObject();
+        JsonArray ticketArray = new JsonArray();
+        tickets.forEach(ticketArray::add);
+        result.add("tickets", ticketArray);
+        JsonArray forcedArray = new JsonArray();
+        forced.forEach(forcedArray::add);
+        result.add("forced", forcedArray);
+        result.addProperty("empty", empty.toString());
         try (Writer out = new OutputStreamWriter(stdout, StandardCharsets.UTF_8)) {
             out.write(result.toString());
             out.flush();

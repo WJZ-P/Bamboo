@@ -228,6 +228,110 @@ fn decode_scheduled(
     serde_json::from_str(&text).map_err(|error| format!("bad oracle JSON {text:?}: {error}"))
 }
 
+/// 官方 `TicketStorage.CODEC` 对 Bamboo 的 `chunk_tickets.dat` 的报告。
+///
+/// The official `TicketStorage.CODEC` report on Bamboo's `chunk_tickets.dat`.
+#[derive(Debug, Deserialize)]
+struct TicketReport {
+    tickets: Vec<String>,
+    forced: Vec<String>,
+    empty: String,
+}
+
+/// `chunk_tickets.dat` 双向对拍：官方解码 Bamboo 写出的强制票（每张票的区块、等级、类型和
+/// `getForceLoadedChunks` 都要对上），Bamboo 读回官方 `updateChunkForced` 写出的文件；空表两边都是
+/// `{}`。官方列表是哈希表顺序，都按集合比。
+///
+/// Bidirectional chunk_tickets.dat check: the official codec decodes Bamboo's forced
+/// tickets (each ticket's chunk, level and type plus `getForceLoadedChunks` must match),
+/// and Bamboo reads back the file official `updateChunkForced` wrote; both sides write `{}`
+/// when empty. Vanilla lists are in hash-map order, so everything compares as sets.
+fn check_chunk_tickets(java: &str, dir: &Path) -> Result<(), String> {
+    let forced = [(0, 0), (1, 0), (-1, -1), (31, -7), (-100_000, 250_000)];
+    let bamboo_path = dir.join("chunk_tickets.dat");
+    let official_path = dir.join("official_chunk_tickets.dat");
+    write_saved_data_at(&bamboo_path, &mc_bamboo_game::chunk_tickets_sample(&forced))
+        .map_err(|error| format!("cannot write chunk_tickets.dat: {error}"))?;
+    let output = crate::official_program(java, SOURCE)?
+        .arg("tickets")
+        .arg(&bamboo_path)
+        .arg(&official_path)
+        .output()
+        .map_err(|error| format!("cannot run java: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "official TicketStorage.CODEC rejected chunk_tickets.dat: {}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let text = String::from_utf8(output.stdout)
+        .map_err(|error| format!("official oracle stdout is not UTF-8: {error}"))?;
+    let report: TicketReport = serde_json::from_str(&text)
+        .map_err(|error| format!("bad oracle JSON {text:?}: {error}"))?;
+    let mut expected_tickets: Vec<String> = forced
+        .iter()
+        .map(|(x, z)| format!("{x},{z},31,minecraft:forced"))
+        .collect();
+    expected_tickets.sort();
+    let mut expected_forced: Vec<String> = forced.iter().map(|(x, z)| format!("{x},{z}")).collect();
+    expected_forced.sort();
+    if report.tickets != expected_tickets || report.forced != expected_forced {
+        return Err(format!(
+            "official decoded chunk_tickets.dat differs: {:?} / {:?}, expected {expected_tickets:?} / {expected_forced:?}",
+            report.tickets, report.forced
+        ));
+    }
+    // 空的 `TicketStorage` 官方写 `{}`（`tickets` 键省略），Bamboo 也是。
+    // An empty `TicketStorage` is `{}` in vanilla (no `tickets` key), and in Bamboo too.
+    if report.empty != "{}"
+        || mc_bamboo_game::chunk_tickets_sample(&[]) != Tag::Compound(Vec::new())
+    {
+        return Err(format!(
+            "empty chunk_tickets.dat differs: official {}",
+            report.empty
+        ));
+    }
+    // Bamboo 读回官方写出的强制区块：（0,0）（5,-9）（-123456,654321），（-1,0）又撤掉了。
+    // Bamboo reads back the official forced chunks: (0,0) (5,-9) (-123456,654321); (-1,0)
+    // was removed again.
+    let official = read_saved_data_at(&official_path)
+        .ok_or("official chunk_tickets.dat missing or unreadable")?;
+    let mut restored = mc_bamboo_game::chunk_tickets_forced(&official);
+    restored.sort_unstable();
+    let mut wanted = vec![(0, 0), (5, -9), (-123_456, 654_321)];
+    wanted.sort_unstable();
+    if restored != wanted {
+        return Err(format!(
+            "Bamboo restored {restored:?} from the official chunk_tickets.dat, expected {wanted:?}"
+        ));
+    }
+    // 再按 Bamboo 写回：和官方文件按集合相等（列表顺序不比）。
+    // Written back by Bamboo, it equals the official file as a set (list order aside).
+    let again = mc_bamboo_game::chunk_tickets_sample(&restored);
+    let tickets = |tag: &Tag| -> Vec<String> {
+        let list = match tag {
+            Tag::Compound(entries) => entries
+                .iter()
+                .find(|(key, _)| key == "tickets")
+                .map(|(_, value)| value),
+            _ => None,
+        };
+        let mut out: Vec<String> = match list {
+            Some(Tag::List(items)) => items.iter().map(|item| format!("{item:?}")).collect(),
+            _ => Vec::new(),
+        };
+        out.sort();
+        out
+    };
+    if tickets(&again) != tickets(&official) {
+        return Err(format!(
+            "Bamboo's chunk_tickets.dat write-back differs from the official one: {again:?} vs {official:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// NBT 复合标签是无序 map：按键比较值，忽略键的物理顺序。存档格式对拍要按语义比，
 /// 不能直接用 `Tag` 的 `PartialEq`（它把 Compound 当有序序列）；官方 `CompoundTag`
 /// 的键顺序由内部 map 的迭代决定，逐字节追它没有意义。
@@ -675,9 +779,13 @@ pub fn run(java: &str) -> Result<(), String> {
     // 5. Bidirectional scheduled_events.dat comparison.
     check_scheduled_events(java, &dir)?;
 
+    // 6. chunk_tickets.dat（`/forceload`）双向对拍。
+    // 6. Bidirectional chunk_tickets.dat (`/forceload`) comparison.
+    check_chunk_tickets(java, &dir)?;
+
     let _ = fs::remove_dir_all(&dir);
     println!(
-        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat and the flat and three noise world_gen_settings.dat match the official codecs; broken keys, broken raid status and broken noise generator rejected"
+        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat and the flat and three noise world_gen_settings.dat match the official codecs; broken keys, broken raid status and broken noise generator rejected"
     );
     Ok(())
 }

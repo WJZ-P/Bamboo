@@ -929,6 +929,41 @@ fn check_player_fields(report: &mut Report, name: &str, data: &PlayerData, field
             expected_pearls
         ),
     );
+    // `Entity.load` 的 `Tags`：官方读进 `HashSet` 以后的遍历顺序就是 Bamboo 存的顺序。
+    // `Tags` of `Entity.load`: the official `HashSet` iteration order after reading is the
+    // order Bamboo keeps.
+    report.check(
+        get("tags") == json!(data.tags),
+        format!(
+            "{name}: Tags official={} bamboo={:?}",
+            get("tags"),
+            data.tags
+        ),
+    );
+    // `recipeBook`：两个配方集合按排好序比，开关按官方写回的样子比（见 Java 侧说明）。
+    // `recipeBook`: both recipe sets compared sorted, the flags as vanilla writes them back
+    // (see the Java side).
+    match &data.recipe_book {
+        Some(book) => {
+            let (known, highlight, settings) = recipe_book_parts(book);
+            report.check(
+                get("recipe_known") == json!(known)
+                    && get("recipe_highlight") == json!(highlight)
+                    && get("recipe_settings") == canonical_tag(&settings),
+                format!(
+                    "{name}: recipeBook official={} {} {} bamboo={known:?} {highlight:?} {}",
+                    get("recipe_known"),
+                    get("recipe_highlight"),
+                    get("recipe_settings"),
+                    canonical_tag(&settings)
+                ),
+            );
+        }
+        None => report.check(
+            get("recipe_known") == Value::Null,
+            format!("{name}: recipeBook must be absent"),
+        ),
+    }
     // `ServerPlayer.saveParentVehicle` / `loadAndSpawnParentVehicle`：官方按
     // `ValueInput.child("RootVehicle")` 读回，整条标签和 `Entity` 子树逐键一致。
     match &data.root_vehicle {
@@ -1364,6 +1399,46 @@ fn player_cases() -> Vec<(String, PlayerData)> {
         ));
     }
 
+    // `/tag` 的标签（13 个，`HashSet` 扩到 32 个桶）和 `/recipe` 的配方书。
+    // `/tag` tags (13 of them, so the `HashSet` grows to 32 buckets) and the `/recipe` book.
+    let mut tagged = cases[0].1.clone();
+    tagged.tags = mc_bamboo_protocol::components::java_hash::hash_set_order(
+        [
+            "vip",
+            "builder",
+            "a",
+            "Zeta",
+            "red_team",
+            "x1",
+            "x2",
+            "x3",
+            "spawn",
+            "afk",
+            "muted",
+            "q",
+            "longer.tag-name+1",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    );
+    tagged.recipe_book = Some(Tag::Compound(vec![
+        (
+            "recipes".into(),
+            Tag::List(vec![
+                Tag::String("minecraft:oak_planks".into()),
+                Tag::String("minecraft:crafting_table".into()),
+                Tag::String("minecraft:stick".into()),
+            ]),
+        ),
+        (
+            "toBeDisplayed".into(),
+            Tag::List(vec![Tag::String("minecraft:stick".into())]),
+        ),
+        ("isGuiOpen".into(), Tag::Byte(1)),
+        ("isFurnaceFilteringCraftable".into(), Tag::Byte(1)),
+    ]));
+    cases.push(("player tags and recipe book".into(), tagged));
+
     let mut frozen = cases[0].1.clone();
     frozen.fire = 200;
     frozen.air = 137;
@@ -1513,6 +1588,38 @@ fn root_vehicle_tag(nested: bool) -> Tag {
     ])
 }
 
+/// `recipeBook` 拆成排好序的已知配方、待高亮配方和其余的开关。
+///
+/// Split `recipeBook` into the sorted known recipes, the sorted highlighted recipes and
+/// the remaining flags.
+fn recipe_book_parts(book: &Tag) -> (Vec<String>, Vec<String>, Tag) {
+    let ids = |key: &str| -> Vec<String> {
+        let mut out: Vec<String> = match field(book, key) {
+            Some(Tag::List(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    Tag::String(id) => Some(id.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        out.sort();
+        out
+    };
+    let settings = match book {
+        Tag::Compound(entries) => Tag::Compound(
+            entries
+                .iter()
+                .filter(|(key, _)| key != "recipes" && key != "toBeDisplayed")
+                .cloned()
+                .collect(),
+        ),
+        _ => Tag::Compound(Vec::new()),
+    };
+    (ids("recipes"), ids("toBeDisplayed"), settings)
+}
+
 fn player_spec(data: &PlayerData) -> Value {
     let abilities = json!({
         "invulnerable": data.abilities.invulnerable,
@@ -1607,6 +1714,19 @@ fn player_spec(data: &PlayerData) -> Value {
     }
     if !data.preserved.is_empty() {
         spec["unknown_tag"] = json!("keep");
+    }
+    if !data.tags.is_empty() {
+        spec["tags"] = json!(data.tags);
+    }
+    if let Some(book) = &data.recipe_book {
+        let (known, highlight, _) = recipe_book_parts(book);
+        let flag = |key: &str| matches!(field(book, key), Some(Tag::Byte(value)) if *value != 0);
+        spec["recipe_book"] = json!({
+            "known": known,
+            "highlight": highlight,
+            "crafting_open": flag("isGuiOpen"),
+            "furnace_filtering": flag("isFurnaceFilteringCraftable"),
+        });
     }
     if let Some(Tag::List(attrs)) = &data.attributes {
         let rows: Vec<Value> = attrs

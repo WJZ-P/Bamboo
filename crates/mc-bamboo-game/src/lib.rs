@@ -852,6 +852,33 @@ pub fn scheduled_events_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::T
     TimerQueue::from_tag(tag).to_tag()
 }
 
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：这些区块被 `/forceload` 时 Bamboo 写出的
+/// `chunk_tickets.dat` 的 `data` 复合标签。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the `data` compound of the
+/// `chunk_tickets.dat` Bamboo writes with these chunks force-loaded. Gated behind
+/// `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn chunk_tickets_sample(forced: &[(i32, i32)]) -> mc_bamboo_nbt::Tag {
+    let set = forced
+        .iter()
+        .map(|&(x, z)| mc_bamboo_core::ChunkPos::new(x, z))
+        .collect();
+    save_data::chunk_tickets_tag(&set)
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：Bamboo 启动时从 `chunk_tickets.dat` 恢复的强制区块。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the forced chunks Bamboo restores
+/// from `chunk_tickets.dat` at startup.
+#[cfg(feature = "oracle-samples")]
+pub fn chunk_tickets_forced(tag: &mc_bamboo_nbt::Tag) -> Vec<(i32, i32)> {
+    save_data::parse_chunk_tickets(tag)
+        .into_iter()
+        .map(|pos| (pos.x, pos.z))
+        .collect()
+}
+
 /// 供 `mc-bamboo-vanilla saved-data` 对拍：返回 Bamboo 编码器给这份配置写出的
 /// `world_gen_settings.dat` 的 `data` 复合标签，让官方 `WorldGenSettings.CODEC` 复核
 /// 噪声生成器的形状。只在 `oracle-samples` feature 下编进库里。
