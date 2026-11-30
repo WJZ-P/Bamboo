@@ -13,6 +13,7 @@ pub mod block_column;
 pub mod block_pile;
 pub mod block_predicate;
 pub mod blue_ice;
+pub mod chorus_plant;
 pub mod composition;
 pub mod coral;
 pub mod delta;
@@ -21,6 +22,10 @@ pub mod dispatch;
 #[cfg(test)]
 pub mod dripstone_probe;
 pub mod dripstone_utils;
+pub mod end_gateway;
+pub mod end_island;
+pub mod end_platform;
+pub mod end_spike;
 pub mod flat;
 pub mod fossil;
 pub mod freeze_top_layer;

@@ -28,7 +28,7 @@ use serde::Deserialize;
 use crate::oracle::collect_log;
 
 const USAGE: &str = "usage: chunkgen <java> [--seeds N] [--chunks N] [--salt S] \
-     [--dimension overworld|nether|end] \
+     [--dimension overworld|nether|end] [--chunks-file PATH] \
      [--through STAGE] [--steps 6] [--types ID,ID | --feature-types IDS] [--ore-only] [--show N] \
      [--chunk X Z] [--scan N] [--break-self-test] \
      (--chunk X Z + --scan N = contiguous grid centered on X,Z)";
@@ -261,6 +261,15 @@ impl Options {
                     options
                         .forwarded
                         .extend(["--scan".to_owned(), (*value).to_owned()]);
+                }
+                // `--chunks-file`：每行「种子 x z」，Java 侧按文件出题（定点复现稀有地物）。
+                // `--chunks-file`: one "seed x z" per line, read by the Java side (pins
+                // chunks with rare features).
+                "--chunks-file" => {
+                    let value = args.next().ok_or(USAGE)?;
+                    options
+                        .forwarded
+                        .extend(["--chunks-file".to_owned(), (*value).to_owned()]);
                 }
                 "--break-self-test" => options.break_self_test = true,
                 _ => return Err(USAGE.to_owned()),

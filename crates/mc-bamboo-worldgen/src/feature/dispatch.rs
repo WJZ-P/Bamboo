@@ -99,6 +99,16 @@ pub enum Leaf {
     HugeFungus(Box<super::huge_fungus::HugeFungusFeature>),
     /// `ProjectedRandomPatchySquare`（`projected_random_patchy_square`）。
     ProjectedRandomPatchySquare(super::patchy_square::ProjectedRandomPatchySquare),
+    /// `EndSpikeFeature`（`end_spike`）：末地中心的黑曜石柱。
+    EndSpike(super::end_spike::EndSpikeFeature),
+    /// `EndIslandFeature`（`end_island`）。
+    EndIsland,
+    /// `ChorusPlantFeature`（`chorus_plant`）。
+    ChorusPlant,
+    /// `EndGatewayFeature`（`end_gateway`）。
+    EndGateway(super::end_gateway::EndGatewayFeature),
+    /// `EndPlatformFeature`（`end_platform`）。
+    EndPlatform,
 }
 
 impl Leaf {
@@ -190,6 +200,13 @@ pub fn parse_leaf<'a>(
         "minecraft:projected_random_patchy_square" => Leaf::ProjectedRandomPatchySquare(
             super::patchy_square::ProjectedRandomPatchySquare::parse(config, lookup)?,
         ),
+        "minecraft:end_spike" => Leaf::EndSpike(super::end_spike::EndSpikeFeature::parse(config)?),
+        "minecraft:end_island" => Leaf::EndIsland,
+        "minecraft:chorus_plant" => Leaf::ChorusPlant,
+        "minecraft:end_gateway" => {
+            Leaf::EndGateway(super::end_gateway::EndGatewayFeature::parse(config)?)
+        }
+        "minecraft:end_platform" => Leaf::EndPlatform,
         _ => return None,
     };
     leaf.is_supported().then_some(leaf)
@@ -253,6 +270,11 @@ pub fn place_leaf<'r>(
             feature.place(world, random, pos, gen_depth)
         }
         Leaf::ProjectedRandomPatchySquare(feature) => feature.place(world, random, pos),
+        Leaf::EndSpike(feature) => feature.place(world, random, pos),
+        Leaf::EndIsland => super::end_island::place(world, random, pos),
+        Leaf::ChorusPlant => super::chorus_plant::place(world, random, pos),
+        Leaf::EndGateway(feature) => feature.place(world, pos),
+        Leaf::EndPlatform => super::end_platform::place(world, pos),
     };
     PlaceOutcome {
         supported: true,

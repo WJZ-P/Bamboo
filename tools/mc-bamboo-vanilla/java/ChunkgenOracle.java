@@ -2626,6 +2626,33 @@ public final class ChunkgenOracle {
                     });
         }
 
+        private static final class InertEndCrystal
+                extends net.minecraft.world.entity.boss.enderdragon.EndCrystal {
+            private double snapX;
+            private double snapY;
+            private double snapZ;
+
+            private InertEndCrystal() {
+                super(null, null);
+            }
+
+            @Override
+            public void setBeamTarget(BlockPos target) {
+            }
+
+            @Override
+            public void snapTo(double x, double y, double z, float yRot, float xRot) {
+                this.snapX = x;
+                this.snapY = y;
+                this.snapZ = z;
+            }
+
+            @Override
+            public BlockPos blockPosition() {
+                return BlockPos.containing(this.snapX, this.snapY, this.snapZ);
+            }
+        }
+
         private static final class InertWitch
                 extends net.minecraft.world.entity.monster.Witch {
             private InertWitch() {
@@ -2923,6 +2950,12 @@ public final class ChunkgenOracle {
                 installInertMob(net.minecraft.world.entity.EntityTypes.ALLAY, InertAllay.class);
                 installInertMob(net.minecraft.world.entity.EntityTypes.DROWNED,
                         InertDrowned.class);
+                // 末地黑曜石柱顶的水晶：`EndSpikeFeature.placeSpike` 要它的 `blockPosition()`
+                // 放基岩和火，惰性实例记下 `snapTo` 的坐标。
+                // The end spike crystal: `EndSpikeFeature.placeSpike` places bedrock and fire
+                // at its `blockPosition()`, so the inert instance keeps the `snapTo` position.
+                installInertMob(net.minecraft.world.entity.EntityTypes.END_CRYSTAL,
+                        InertEndCrystal.class);
                 return (net.minecraft.server.level.ServerLevel) fakeLevel;
             } catch (Exception error) {
                 throw new IllegalStateException("cannot stub generation-time entities", error);
