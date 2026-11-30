@@ -24,9 +24,9 @@ use std::cell::{Cell, RefCell};
 
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_world::store::ChunkStore;
-use mc_bamboo_worldgen::biome_manager;
+use mc_bamboo_worldgen::{biome::MultiNoiseBiomeSource, biome_manager};
 
-use crate::world_options::WorldGenConfig;
+use crate::world_options::{LevelType, WorldGenConfig};
 
 thread_local! {
     /// 上一次算过的 `(世界种子, obfuscateSeed)`。SHA-256 一次几百纳秒，查群系的热路径不能
@@ -45,6 +45,20 @@ thread_local! {
     /// neighbouring cells; a hit skips nine LCG steps per corner.
     static CORNERS: RefCell<biome_manager::CornerCache> =
         const { RefCell::new(biome_manager::CornerCache::new()) };
+
+    /// `getUncachedNoiseBiome` 查的那份群系参数表：R 树和生成用的共用，`lastResult` 自己
+    /// 一份、跨查询保留。官方 R 树的 `lastResult` 是按线程的 `ThreadLocal`，区块生成在工作
+    /// 线程上推进它，主线程上只有这类单点查询推进它；平局时选哪一条取决于这串历史，所以
+    /// 这里既不和生成共用槽，也不每次清零。按 `(种子, 世界类型)` 存。
+    ///
+    /// The parameter list `getUncachedNoiseBiome` searches: the R-tree is shared with
+    /// generation, the `lastResult` is its own and persists across queries. Vanilla's
+    /// `lastResult` is a per-thread `ThreadLocal`; generation advances it on worker threads
+    /// while only such single-point queries advance it on the main thread, and ties depend
+    /// on that history, so the slot is neither shared with generation nor reset per query.
+    /// Keyed by `(seed, level type)`.
+    static UNCACHED_SOURCES: RefCell<Vec<(i64, LevelType, MultiNoiseBiomeSource)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
@@ -151,9 +165,39 @@ pub fn uncached_noise_biome(
         return config.flat.biome;
     }
     crate::worldgen::with_generator(config, |generator| {
-        Ok(generator.uncached_noise_biome(quart_x, quart_y, quart_z))
+        UNCACHED_SOURCES.with(|sources| {
+            let mut sources = sources.borrow_mut();
+            let key = (config.seed, config.level_type);
+            let index = match sources
+                .iter()
+                .position(|(seed, level, _)| (*seed, *level) == key)
+            {
+                Some(index) => index,
+                None => {
+                    sources.push((key.0, key.1, generator.biome_source().fork()));
+                    sources.len() - 1
+                }
+            };
+            Ok(generator.uncached_noise_biome_in(&sources[index].2, quart_x, quart_y, quart_z))
+        })
     })
     .unwrap_or(mc_bamboo_data::registries::biome::PLAINS as u32)
+}
+
+/// 对拍用：清掉这个线程上 `getUncachedNoiseBiome` 那份 R 树的 `lastResult`，让两边从同一个
+/// 起点按同样的顺序查。
+///
+/// For oracles: clear this thread's `lastResult` of the `getUncachedNoiseBiome` R-tree so
+/// both sides query in the same order from the same start.
+#[doc(hidden)]
+pub fn reset_uncached_biome_state(config: &WorldGenConfig) {
+    UNCACHED_SOURCES.with(|sources| {
+        for (seed, level, source) in sources.borrow().iter() {
+            if (*seed, *level) == (config.seed, config.level_type) {
+                source.reset();
+            }
+        }
+    });
 }
 
 /// 对拍和基准用：按正式流水线的 `biomes` 阶段（[`crate::worldgen::generate_biomes`] →
@@ -186,7 +230,6 @@ mod tests {
     use mc_bamboo_data::registries::biome;
 
     use super::*;
-    use crate::world_options::LevelType;
 
     fn normal(seed: i64) -> WorldGenConfig {
         WorldGenConfig {
@@ -266,25 +309,40 @@ mod tests {
             .into_iter()
             .flat_map(|y| columns.iter().map(move |&(x, z)| (x, y, z)))
             .collect();
-        let expected: Vec<(u32, u32)> = crate::worldgen::with_generator(&config, |generator| {
+        let inside = |&(x, _, z): &(i32, i32, i32)| x >> 2 == loaded.x && z >> 2 == loaded.z;
+        // 区块里的答案夹高度；外面的答案按查询顺序走一份从空状态开始的 R 树（官方
+        // `lastResult` 只被这些单点查询推进）。
+        // Inside answers are clamped; outside answers walk an R-tree state starting empty
+        // in query order (vanilla's `lastResult` only advances on these single queries).
+        let clamped: Vec<u32> = crate::worldgen::with_generator(&config, |generator| {
             Ok(quarts
                 .iter()
-                .map(|&(x, y, z)| {
-                    (
-                        generator.region_noise_biome(x, y, z),
-                        generator.uncached_noise_biome(x, y, z),
-                    )
-                })
+                .filter(|quart| inside(quart))
+                .map(|&(x, y, z)| generator.region_noise_biome(x, y, z))
+                .collect())
+        })
+        .unwrap();
+        let unclamped: Vec<u32> = crate::worldgen::with_generator(&config, |generator| {
+            Ok(quarts
+                .iter()
+                .filter(|quart| !inside(quart))
+                .map(|&(x, y, z)| generator.uncached_noise_biome(x, y, z))
                 .collect())
         })
         .unwrap();
         let store = generated_biome_store(&config, &[loaded]).unwrap();
         let biomes = LevelBiomes::new(&store, &config);
-        for (&(x, y, z), &(clamped, unclamped)) in quarts.iter().zip(&expected) {
-            let inside = x >> 2 == loaded.x && z >> 2 == loaded.z;
+        reset_uncached_biome_state(&config);
+        let (mut clamped, mut unclamped) = (clamped.into_iter(), unclamped.into_iter());
+        for &(x, y, z) in &quarts {
+            let inside = inside(&(x, y, z));
             let ours = biomes.noise_biome(x, y, z);
-            let wanted = if inside { clamped } else { unclamped };
-            assert_eq!(ours, wanted, "quart ({x}, {y}, {z})");
+            let wanted = if inside {
+                clamped.next()
+            } else {
+                unclamped.next()
+            };
+            assert_eq!(Some(ours), wanted, "quart ({x}, {y}, {z})");
             assert_eq!(
                 store.noise_biome(x, y, z).is_some(),
                 inside,
