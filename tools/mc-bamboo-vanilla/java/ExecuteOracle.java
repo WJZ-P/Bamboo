@@ -441,7 +441,8 @@ public final class ExecuteOracle {
     private static void run(String[] args, PrintStream log) throws Exception {
         boolean advancementMode = args.length == 1 && args[0].equals("advancements");
         boolean scoreboardMode = args.length == 1 && args[0].equals("scoreboard");
-        if (args.length != 0 && !advancementMode && !scoreboardMode) {
+        boolean worldgenMode = args.length == 1 && args[0].equals("worldgen");
+        if (args.length != 0 && !advancementMode && !scoreboardMode && !worldgenMode) {
             throw new IllegalArgumentException("unexpected arguments");
         }
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
@@ -463,6 +464,8 @@ public final class ExecuteOracle {
                 for (String line : ADVANCEMENT_CASES) {
                     emitAdvancement(out, official, line);
                 }
+            } else if (worldgenMode) {
+                WorldgenCommandCases.run(out, official, resources);
             } else if (scoreboardMode) {
                 for (String line : SCOREBOARD_CASES) {
                     emitScoreboard(out, official, line);
@@ -788,7 +791,7 @@ public final class ExecuteOracle {
     }
 
     /** 递归展开 `Component`：翻译键 + 参数，字面文本，子组件；不查语言表。 */
-    private static String decompose(Component component) {
+    static String decompose(Component component) {
         StringBuilder out = new StringBuilder();
         decomposeInto(component, out);
         return out.toString();
@@ -857,7 +860,7 @@ public final class ExecuteOracle {
     }
 
     /** 一个玩家、两头牛、一个空的方块表和一个计分板目标。 */
-    private static final class Scene {
+    static final class Scene {
         final Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
         final List<Entity> tracked = new ArrayList<>();
         final ServerScoreboard board;
@@ -876,8 +879,12 @@ public final class ExecuteOracle {
          * the effect particle list, and the type mismatch fails the whole command.
          */
         Scene(Official official, boolean forAdvancements) throws Exception {
-            level = allocate(FakeLevel.class);
-            FakeLevel fake = (FakeLevel) level;
+            this(official, forAdvancements, allocate(FakeLevel.class), allocate(FakeChunkCache.class));
+        }
+
+        Scene(Official official, boolean forAdvancements, FakeLevel fake, FakeChunkCache chunkCache)
+                throws Exception {
+            level = fake;
             fake.blocks = blocks;
             fake.tracked = tracked;
             fake.nextId = 1;
@@ -913,7 +920,6 @@ public final class ExecuteOracle {
             var chunkMap = allocate(net.minecraft.server.level.ChunkMap.class);
             set(net.minecraft.server.level.ChunkMap.class, chunkMap, "entityMap",
                     new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
-            FakeChunkCache chunkCache = allocate(FakeChunkCache.class);
             chunkCache.owner = fake;
             fake.chunkSource = chunkCache;
             set(net.minecraft.server.level.ServerChunkCache.class, fake.chunkSource, "chunkMap", chunkMap);
@@ -1054,7 +1060,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static final class Official {
+    static final class Official {
         final net.minecraft.core.RegistryAccess registries;
         final Holder<DimensionType> overworld;
         final FakeServer server;
@@ -1093,7 +1099,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static final class FakeServer extends DedicatedServer {
+    static final class FakeServer extends DedicatedServer {
         ReloadableServerResources managers;
         GameRules rules;
         ServerScoreboard sharedScoreboard;
@@ -1101,6 +1107,12 @@ public final class ExecuteOracle {
         net.minecraft.world.level.storage.CommandStorage commandStorage;
         net.minecraft.world.Stopwatches stopwatches;
         net.minecraft.world.level.storage.WorldData worldData;
+        net.minecraft.world.level.levelgen.WorldGenSettings commandWorldgen;
+
+        @Override
+        public net.minecraft.world.level.levelgen.WorldGenSettings getWorldGenSettings() {
+            return commandWorldgen != null ? commandWorldgen : super.getWorldGenSettings();
+        }
 
         private FakeServer() {
             super(null, null, null, null, null, null, null, null, null, null);
@@ -1185,10 +1197,10 @@ public final class ExecuteOracle {
     }
 
     /** `if loaded` 和 `Level.isLoaded` 要问的区块源：区块都在，状态是 ENTITY_TICKING。 */
-    private static final class FakeChunkCache extends net.minecraft.server.level.ServerChunkCache {
+    static class FakeChunkCache extends net.minecraft.server.level.ServerChunkCache {
         FakeLevel owner;
 
-        private FakeChunkCache() {
+        FakeChunkCache() {
             super(null, null, null, null, null, null, 0, 0, false, null);
         }
 
@@ -1203,7 +1215,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static final class FakeLevel extends ServerLevel {
+    static class FakeLevel extends ServerLevel {
         Long2ObjectOpenHashMap<BlockState> blocks;
         List<Entity> tracked;
         ServerScoreboard board;
@@ -1217,7 +1229,7 @@ public final class ExecuteOracle {
         // Unsafe-allocated instances skip field initializers; build on first use.
         LevelData fixedLevelData;
 
-        private FakeLevel() {
+        FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
         }
 
@@ -1471,7 +1483,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static void setStatic(Class<?> owner, String name, Object value) {
+    static void setStatic(Class<?> owner, String name, Object value) {
         try {
             Field field = owner.getDeclaredField(name);
             field.setAccessible(true);
@@ -1491,7 +1503,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static void set(Class<?> owner, Object target, String name, Object value) {
+    static void set(Class<?> owner, Object target, String name, Object value) {
         try {
             Field field = owner.getDeclaredField(name);
             field.setAccessible(true);
@@ -1502,7 +1514,7 @@ public final class ExecuteOracle {
     }
 
     @SuppressWarnings("unchecked")
-    private static <T> T allocate(Class<T> type) {
+    static <T> T allocate(Class<T> type) {
         try {
             return (T) UNSAFE.allocateInstance(type);
         } catch (InstantiationException error) {

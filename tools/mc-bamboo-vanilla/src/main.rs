@@ -165,6 +165,9 @@ mod components;
 mod entity_oracle;
 #[cfg(feature = "oracle")]
 mod execute_oracle;
+#[cfg(feature = "oracle")]
+mod worldgen_command_cases;
+
 mod extract;
 #[cfg(feature = "oracle")]
 mod feature_merge;
@@ -422,6 +425,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla components <java 路径> [--show N]
       mc-bamboo-vanilla command-oracle <java 路径> [--show N] [--break-self-test]
       mc-bamboo-vanilla execute-oracle <java 路径> [--show N] [--break-self-test]
+      mc-bamboo-vanilla worldgen-command-oracle <java 路径> [--fixture <jsonl>]
       mc-bamboo-vanilla scoreboard-oracle <java 路径> [--show N] [--break NAME]
       mc-bamboo-vanilla predicate-oracle <java 路径> [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
@@ -517,6 +521,9 @@ fn run() -> Result<(), String> {
         ["components", java, ref options @ ..] => components(java, options),
         ["command-oracle", java, ref options @ ..] => command_oracle_cli(java, options),
         ["execute-oracle", java, ref options @ ..] => execute_oracle_cli(java, options),
+        ["worldgen-command-oracle", java, ref options @ ..] => {
+            worldgen_command_oracle_cli(java, options)
+        }
         ["scoreboard-oracle", java, ref options @ ..] => scoreboard_oracle_cli(java, options),
         ["predicate-oracle", java, ref options @ ..] => predicate_oracle(java, options),
         ["recipe-oracle", java, ref options @ ..] => recipe_oracle(java, options),
@@ -757,6 +764,16 @@ fn menu(java: &str, options: &[&str]) -> Result<(), String> {
 #[cfg(feature = "oracle")]
 fn machine(java: &str, options: &[&str]) -> Result<(), String> {
     machine::run(official_program(java, MACHINE_SOURCE)?, options)
+}
+
+#[cfg(feature = "oracle")]
+fn worldgen_command_oracle_cli(java: &str, options: &[&str]) -> Result<(), String> {
+    worldgen_command_cases::run(official_program(java, EXECUTE_ORACLE_SOURCE)?, options)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn worldgen_command_oracle_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 
 #[cfg(feature = "oracle")]

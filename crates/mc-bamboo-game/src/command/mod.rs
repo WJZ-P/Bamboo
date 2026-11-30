@@ -79,6 +79,10 @@ mod title;
 mod trigger;
 mod weather;
 mod world_border;
+#[cfg(feature = "oracle-samples")]
+mod worldgen_replay;
+#[cfg(feature = "oracle-samples")]
+pub use worldgen_replay::replay_worldgen_command;
 mod world_settings;
 
 #[cfg(test)]
