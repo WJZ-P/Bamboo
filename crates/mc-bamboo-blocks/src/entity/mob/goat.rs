@@ -1275,11 +1275,11 @@ fn impact_sound(mob: &Mob) -> &'static str {
     }
 }
 
-/// 撞到活体：`noAggroMobAttack` 伤害，再按速度和药水算力道击退。
-/// （`applyItemBlocking` 的盾牌减半 Bamboo 还没有。）
+/// 撞到活体：`noAggroMobAttack` 伤害，再按速度和药水算力道击退（玩家举盾挡下时
+/// 减半，见 [`apply_ram_hit`]）。
 ///
 /// Hitting a living entity: `noAggroMobAttack` damage, then a knockback scaled by speed
-/// and potion levels. (Shield blocking, which halves it, is not in Bamboo yet.)
+/// and potion levels (halved when a player's shield blocks, see [`apply_ram_hit`]).
 fn ram_entity(direction: Vec3, cx: &mut Cx, target: &LivingView) {
     let damage = cx.mob.attributes.value(attribute::ATTACK_DAMAGE) as f32;
     let mut source =
@@ -1327,6 +1327,22 @@ pub(crate) fn apply_ram_hit(
 ) {
     if player {
         living::apply_hurt_player(world, me, target, source, amount);
+        // `RamTarget.tick`：伤害之外再拿 `mobAttack(goat)` 单独问一次
+        // `applyItemBlocking(level, source, attackDamage)`，挡下了击退力道乘 0.5。
+        // `RamTarget.tick`: besides the damage, ask `applyItemBlocking` once more with
+        // `mobAttack(goat)` and the attack damage; a block halves the knockback.
+        let mut blocking =
+            DamageSource::environment(DamageKind::MobAttack).with_non_player_cause(true);
+        blocking.attacker = source.attacker;
+        blocking.direct = source.direct;
+        blocking.attacker_uuid = source.attacker_uuid;
+        blocking.attacker_type = Some(mc_bamboo_data::registries::entity_type::GOAT);
+        blocking.position = source.position;
+        let strength = if world.apply_item_blocking_player(target, blocking, amount) > 0.0 {
+            strength * 0.5
+        } else {
+            strength
+        };
         world.knock_back_player(target, strength, (dx, dz));
         return;
     }

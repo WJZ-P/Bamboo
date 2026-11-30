@@ -7029,7 +7029,7 @@ pub(super) fn within_melee_range(
     }
     // `getAttackBoundingBox` 只在水平方向膨胀（`inflate(reach, 0, reach)`）。
     // `getAttackBoundingBox` only grows horizontally (`inflate(reach, 0, reach)`).
-    let ours = crate::shape::Aabb::new(
+    let mut ours = crate::shape::Aabb::new(
         min_x - reach,
         me.position.y,
         min_z - reach,
@@ -7037,6 +7037,18 @@ pub(super) fn within_melee_range(
         me.position.y + f64::from(height),
         max_z + reach,
     );
+    // `Ravager.getAttackBoundingBox`：在 `super` 之后水平各收 0.05（`deflate(0.05, 0, 0.05)`）。
+    // `Ravager.getAttackBoundingBox`: `deflate(0.05, 0, 0.05)` after `super`.
+    if mob.mob_type == super::MobType::Ravager {
+        ours = crate::shape::Aabb::new(
+            ours.min_x + 0.05,
+            ours.min_y,
+            ours.min_z + 0.05,
+            ours.max_x - 0.05,
+            ours.max_y,
+            ours.max_z - 0.05,
+        );
+    }
     ours.intersects(target.hitbox)
 }
 

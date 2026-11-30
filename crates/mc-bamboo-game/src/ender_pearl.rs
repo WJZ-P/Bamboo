@@ -69,12 +69,28 @@ pub(crate) fn on_cooldown(player: &crate::player::Player, stack: &ItemStack) -> 
         .is_on_cooldown(stack.item, group.as_deref())
 }
 
-/// `ItemStack.use` 成功后 `UseCooldown.apply`：给玩家挂上冷却。
-pub(crate) fn apply_cooldown(player: &mut crate::player::Player, stack: &ItemStack) {
+/// `ItemStack.use` 成功后 `UseCooldown.apply`：给玩家挂上冷却。返回
+/// `ServerItemCooldowns.onCooldownStarted` 要发的冷却包。
+///
+/// `UseCooldown.apply` after a successful `ItemStack.use`. Returns the packet
+/// `ServerItemCooldowns.onCooldownStarted` sends.
+pub(crate) fn apply_cooldown(
+    player: &mut crate::player::Player,
+    stack: &ItemStack,
+) -> Option<mc_bamboo_protocol::packet::play::Cooldown> {
     let (ticks, group) = use_cooldown(stack);
-    if ticks > 0 {
-        player.cooldowns.add(stack.item, group.as_deref(), ticks);
+    if ticks <= 0 {
+        return None;
     }
+    player.cooldowns.add(stack.item, group.as_deref(), ticks);
+    let key = group.map_or(
+        crate::item_cooldowns::CooldownKey::Item(stack.item),
+        crate::item_cooldowns::CooldownKey::Group,
+    );
+    Some(mc_bamboo_protocol::packet::play::Cooldown {
+        group: key.group_name(),
+        duration: ticks,
+    })
 }
 
 /// 玩家扔出一枚珍珠，注册到他的 `enderPearls` 集合里。
@@ -337,8 +353,18 @@ pub(crate) fn refresh_snapshot(region: &mut Region, id: PlayerId) {
 /// table, and snapshot the in-flight pearl NBT on the player (save encoding is
 /// a pure function of `&Player`).
 pub(crate) fn tick(region: &mut Region) {
-    for player in region.players.values_mut() {
-        player.cooldowns.tick();
+    for (id, player) in &mut region.players {
+        // `ServerItemCooldowns.onCooldownEnded`：到点的冷却各发一个 0 刻的冷却包。
+        // `ServerItemCooldowns.onCooldownEnded`: a zero-tick packet per ended cooldown.
+        for ended in player.cooldowns.tick() {
+            region.links.send(
+                *id,
+                &mc_bamboo_protocol::packet::play::Cooldown {
+                    group: ended.group_name(),
+                    duration: 0,
+                },
+            );
+        }
     }
     let ids: Vec<PlayerId> = region.players.keys().copied().collect();
     for id in &ids {

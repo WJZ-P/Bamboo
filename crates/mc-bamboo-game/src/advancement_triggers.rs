@@ -50,6 +50,7 @@ pub const CONNECTED_TRIGGERS: &[&str] = &[
     "minecraft:fishing_rod_hooked",
     "minecraft:used_ender_eye",
     "minecraft:construct_beacon",
+    "minecraft:used_totem",
 ];
 
 /// 借用被拆开的地方（实体 tick、`HurtParts`）只压一条事件，玩家 tick 末尾统一 dispatch。
@@ -240,6 +241,11 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
         // 下面这一组是本期新接的入口。
         "minecraft:enchanted_item" => {
             known_conditions(&["item", "levels"]) && matches_item_field(conditions, payload)
+        }
+        // `UsedTotemTrigger`：只有一个物品谓词，比用掉的那件。
+        // `UsedTotemTrigger`: a single item predicate against the item used.
+        "minecraft:used_totem" => {
+            known_conditions(&["item"]) && matches_item_field(conditions, payload)
         }
         "minecraft:item_durability_changed" => {
             known_conditions(&["item", "durability", "delta"])
@@ -784,11 +790,11 @@ mod tests {
         let tree = AdvancementTree::global();
         let set: std::collections::BTreeSet<&str> = CONNECTED_TRIGGERS.iter().copied().collect();
         assert_eq!(set.len(), CONNECTED_TRIGGERS.len());
-        assert_eq!(CONNECTED_TRIGGERS.len(), 36);
+        assert_eq!(CONNECTED_TRIGGERS.len(), 37);
         for trigger in CONNECTED_TRIGGERS {
             assert!(tree.triggers.contains(trigger), "{trigger} 不在注册表里");
         }
-        assert!(!CONNECTED_TRIGGERS.contains(&"minecraft:used_totem"));
+        assert!(CONNECTED_TRIGGERS.contains(&"minecraft:used_totem"));
         assert!(!CONNECTED_TRIGGERS.contains(&"minecraft:target_hit"));
     }
 

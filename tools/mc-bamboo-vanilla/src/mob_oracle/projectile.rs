@@ -82,6 +82,11 @@ struct ProjectileFrame {
     targets: Option<[i32; 2]>,
     effect_target: Option<[i32; 2]>,
     player_motion: Option<[i64; 3]>,
+    /// 骷髅射盾场景：举盾玩家的盾牌状态，同 `ShieldScenes.state`（只有玩家那一行）。
+    ///
+    /// The skeleton-vs-shield scene: the shield-raising player's state, as
+    /// `ShieldScenes.state` (just the player row).
+    shield: Option<Vec<Vec<i64>>>,
     /// 本刻的熄火音效：x/y/z 的原始位、音量、音高、声源序号。
     ///
     /// Extinguish sounds this tick: raw x/y/z bits, volume, pitch, and source ordinal.
@@ -1005,6 +1010,16 @@ impl Report {
         if case.owner_spectator() && !break_owner {
             level.game.as_mut().unwrap().set_spectator(case.player_id);
         }
+        // 骷髅射盾：朝西面对骷髅，副手举盾已过 5 刻延迟（同官方一侧）。
+        // Skeleton vs shield: face west at the skeleton with the off-hand shield raised
+        // past its five-tick delay, as on the official side.
+        let shield_target = case.name == "skeleton_bow_shield";
+        if shield_target {
+            let game = level.game.as_mut().unwrap();
+            game.face(case.player_id, 90.0);
+            game.set_off_hand(case.player_id, mc_bamboo_data::items::SHIELD);
+            game.raise_off_hand(case.player_id, 5);
+        }
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         case.spawn(
@@ -1067,6 +1082,9 @@ impl Report {
                     });
                 }
                 level.game.as_mut().unwrap().tick_cooldowns();
+                if shield_target {
+                    level.game.as_mut().unwrap().shield_tick();
+                }
                 ticks.set_time(1000 + tick as i64);
                 let mut world = World::new(&mut level, &mut ticks);
                 if case.shears() && (tick == 3 || tick == 6) {
@@ -1153,6 +1171,15 @@ impl Report {
                     .arrow_target_thermal(case.player_id);
                 if actual != thermal {
                     self.mismatch(format!("{} tick {tick} player fire/frozen: official {thermal:?}, bamboo {actual:?}", case.name));
+                }
+            }
+            if let Some(theirs) = &expected.shield {
+                let ours = vec![level.game.as_ref().unwrap().shield_state(case.player_id)];
+                if &ours != theirs {
+                    self.mismatch(format!(
+                        "{} tick {tick} shield: official {theirs:?}, bamboo {ours:?}",
+                        case.name
+                    ));
                 }
             }
             if let Some(theirs) = expected.player_motion {

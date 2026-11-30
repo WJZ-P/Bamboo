@@ -51,17 +51,20 @@ const ARMOR_SLOTS: [EquipmentSlot; 4] = [
 ];
 
 /// 按官方顺序扣这一击的头盔和盔甲耐久。返回扣之前头上有没有东西：官方先看这个再扣头盔，
-/// 头盔当场坏掉这一击也照样乘 0.75。`amount` 是格挡之后进 `hurtServer` 后半段的量。
+/// 头盔当场坏掉这一击也照样乘 0.75。`amount` 是进 `hurtServer` 的原始量，`blocked` 是
+/// 举起的盾在难度缩放之后挡下的量（`applyItemBlocking` 排在扣头盔和盔甲之前）。
 ///
 /// Spends this hit's helmet and armour durability in vanilla order. Returns whether
 /// something was on the head beforehand: vanilla checks that before spending the helmet, so
-/// the hit is still scaled by 0.75 when the helmet breaks on the spot. `amount` is what
-/// reaches the rest of `hurtServer` after blocking.
+/// the hit is still scaled by 0.75 when the helmet breaks on the spot. `amount` is the raw
+/// amount entering `hurtServer`; `blocked` is what a raised shield took after difficulty
+/// scaling (`applyItemBlocking` runs before the helmet and armour are spent).
 pub(crate) fn hurt_equipment(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     source: &DamageSource,
     amount: f32,
+    blocked: f32,
 ) -> bool {
     let Some(player) = parts.players.get(&id) else {
         return false;
@@ -72,7 +75,7 @@ pub(crate) fn hurt_equipment(
         .is_some_and(|stack| !stack.is_empty());
     let Some(gate) = player
         .health
-        .hurt_gate(amount, source, parts.difficulty, head_worn)
+        .hurt_gate(amount, source, parts.difficulty, head_worn, blocked)
     else {
         return head_worn;
     };

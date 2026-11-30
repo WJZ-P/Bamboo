@@ -1292,6 +1292,16 @@ fn plan_attack(
     {
         source = source.with_weapon(weapon);
     }
+    // `getSecondsToDisableBlocking`：主手武器就是 `getActiveItem()`（没在用物品，或者
+    // 用的就是主手）时，它的 `weapon` 组件能打掉对方举起的盾。
+    // `getSecondsToDisableBlocking`: when the main-hand weapon is `getActiveItem()`
+    // (nothing in use, or the main hand itself), its `weapon` component can knock a
+    // raised shield down.
+    source.disable_blocking_seconds = if active_is_off_hand(&region.players[&id]) {
+        0.0
+    } else {
+        mc_bamboo_blocks::shield::weapon_disable_seconds(held)
+    };
     // `MaceItem.getItemDamageSource`：下砸时伤害类型换成 `minecraft:mace_smash`。
     if smash {
         source.kind = mc_bamboo_blocks::entity::mob::DamageKind::Mace;
@@ -1635,6 +1645,18 @@ fn player_target(region: &Region, entity_id: i32) -> bool {
 /// 玩家打玩家走 `hurt_player_from_mob` 的同一条精确落地路径。
 ///
 /// Player-on-player damage uses the same precise `hurt_player_from_mob` path.
+/// `getActiveItem()` 是副手那件：正在用的物品在副手。
+///
+/// `getActiveItem()` is the off-hand stack: the item in use is in the off hand.
+fn active_is_off_hand(player: &crate::player::Player) -> bool {
+    player
+        .weapon_use
+        .as_ref()
+        .map(|using| using.hand)
+        .or(player.use_item.as_ref().map(|using| using.hand))
+        == Some(Hand::Off)
+}
+
 fn hurt_player_target(
     world: &mut World<'_>,
     entity_id: i32,

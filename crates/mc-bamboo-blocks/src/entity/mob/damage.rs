@@ -277,6 +277,10 @@ pub struct HurtOutcome {
     pub hurt_duration: i32,
     /// 击退方向（相对目标的 dx、dz），需要击退时由调用方用源位置算。
     pub knockback: bool,
+    /// 盾牌挡掉的量（`applyItemBlocking`），没举盾时是 0。
+    ///
+    /// The amount the shield took (`applyItemBlocking`); zero without a raised shield.
+    pub blocked: f32,
 }
 
 /// 官方 `Player.hurtServer` → `LivingEntity.hurtServer` → `Player.actuallyHurt`
@@ -355,14 +359,16 @@ pub struct HurtGate {
 }
 
 /// `Player.hurtServer` 的难度缩放和 `LivingEntity.hurtServer` 到冷却判定为止的那一段：
-/// 缩放后是 0 或已经死了返回 `None`；负数当 0；`helmet` 时记下头盔量再乘 0.75；NaN 和无穷
-/// 收成 `Float.MAX_VALUE`；冷却里的一击只有比 `lastHurt` 大才放过，量是差值。
+/// 缩放后是 0 或已经死了返回 `None`；负数当 0；减掉盾牌挡下的 `blocked`
+/// （`applyItemBlocking`）；`helmet` 时记下头盔量再乘 0.75；NaN 和无穷收成
+/// `Float.MAX_VALUE`；冷却里的一击只有比 `lastHurt` 大才放过，量是差值。
 ///
 /// `Player.hurtServer`'s difficulty scaling and `LivingEntity.hurtServer` up to the cooldown
 /// check: `None` when the scaled amount is zero or the entity is dead; negatives become
-/// zero; with `helmet` the helmet amount is recorded and the damage scaled by 0.75; NaN and
-/// infinity become `Float.MAX_VALUE`; inside the cooldown a hit passes only when it beats
-/// `lastHurt`, and then only the difference is applied.
+/// zero; the shield's `blocked` share (`applyItemBlocking`) comes off; with `helmet` the
+/// helmet amount is recorded and the damage scaled by 0.75; NaN and infinity become
+/// `Float.MAX_VALUE`; inside the cooldown a hit passes only when it beats `lastHurt`, and
+/// then only the difference is applied.
 #[allow(
     clippy::too_many_arguments,
     reason = "the vanilla hurt path takes all these fields"
@@ -376,12 +382,14 @@ pub fn hurt_gate(
     damage_cooldown: i32,
     last_hurt: f32,
     helmet: bool,
+    blocked: f32,
 ) -> Option<HurtGate> {
     let scaled = scale_by_difficulty(amount, difficulty, scales);
     if scaled == 0.0 || health <= 0.0 {
         return None;
     }
     let mut amount = if amount < 0.0 { 0.0 } else { scaled };
+    amount -= blocked;
     let helmet_amount = helmet.then_some(amount);
     if helmet {
         amount *= 0.75;
@@ -435,6 +443,59 @@ pub fn hurt_with_max_health(
     armor_effectiveness: f32,
     helmet: bool,
 ) -> Option<HurtOutcome> {
+    hurt_blocked(
+        amount,
+        kind,
+        difficulty,
+        scales,
+        health,
+        absorption,
+        exhaustion,
+        damage_cooldown,
+        last_hurt,
+        hurt_time,
+        hurt_duration,
+        armor,
+        max_health,
+        armor_effectiveness,
+        helmet,
+        0.0,
+    )
+}
+
+/// 同 [`hurt_with_max_health`]，多一个盾牌挡掉的量 `blocked`
+/// （`LivingEntity.applyItemBlocking` 的返回值，已经夹在 `[0, 缩放后的伤害]` 里）。
+/// 官方在难度缩放之后、头盔之前 `amount -= blocked`；挡下的量大于 0 又全部挡完时
+/// 不击退（`dealDefaultKnockback` 那一支的 `!(blocked && amount <= 0)`），但无敌帧、
+/// 受伤动画计时和 `lastHurt` 照常记下。
+///
+/// Same as [`hurt_with_max_health`] with the shield's share `blocked` (the
+/// `LivingEntity.applyItemBlocking` result, already clamped to `[0, scaled amount]`).
+/// Vanilla subtracts it after difficulty scaling and before the helmet factor; a hit
+/// that is blocked completely deals no knockback, yet still sets the cooldown, the hurt
+/// timer and `lastHurt`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the vanilla hurt path takes all these fields"
+)]
+pub fn hurt_blocked(
+    amount: f32,
+    kind: DamageKind,
+    difficulty: DifficultyId,
+    scales: bool,
+    health: f32,
+    absorption: f32,
+    exhaustion: f32,
+    damage_cooldown: i32,
+    last_hurt: f32,
+    hurt_time: i32,
+    hurt_duration: i32,
+    armor: ArmorValues,
+    max_health: f32,
+    armor_effectiveness: f32,
+    helmet: bool,
+    blocked: f32,
+) -> Option<HurtOutcome> {
     let gate = hurt_gate(
         amount,
         kind,
@@ -444,10 +505,12 @@ pub fn hurt_with_max_health(
         damage_cooldown,
         last_hurt,
         helmet,
+        blocked,
     )?;
     let applied = gate.applied?;
     let full_hit = gate.full_hit;
     let amount = gate.amount;
+    let shield_blocked = blocked > 0.0;
     let (reduced, resisted) = armor.reduce_parts(applied, kind, armor_effectiveness);
     let reduced = reduced.max(0.0);
     let (damage, new_absorption) = absorb(reduced, absorption);
@@ -477,7 +540,8 @@ pub fn hurt_with_max_health(
         } else {
             hurt_duration
         },
-        knockback: full_hit && !kind.no_knockback(),
+        knockback: full_hit && !kind.no_knockback() && !(shield_blocked && amount <= 0.0),
+        blocked,
     })
 }
 
