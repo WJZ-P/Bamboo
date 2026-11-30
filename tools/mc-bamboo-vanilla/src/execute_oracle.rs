@@ -4,6 +4,7 @@
 //! 跑固定脚本，输出每条命令以后的方块、计分板和「翻译键 + 参数 + 子组件」。
 //! 展开的反馈；Rust 侧用 `mc-bamboo-game::replay_execute` 在同样的小世界里重放并逐项比较。
 //! `--break-self-test` 改坏一项副作用；`--break-group NAME` 按类别改坏一个字段。
+//! 命令方块的逐刻对拍也在这里（`command_block_oracle`），`--command-blocks-only` 只跑那一段。
 //!
 //! `execute-oracle`: compare whole `/execute` commands by side effects and
 //! feedback. `--break-self-test` deliberately corrupts one effect.
@@ -12,8 +13,7 @@ use std::process::Command;
 
 use serde_json::Value as Json;
 
-const USAGE: &str =
-    "usage: execute-oracle <java> [--show N] [--break-self-test] [--break-group NAME]";
+const USAGE: &str = "usage: execute-oracle <java> [--show N] [--break-self-test] [--break-group NAME] [--command-blocks-only]";
 
 /// 一类改坏确认：名字、命中这类场景的判定、要改坏的字段下标。
 type BreakGroup = (&'static str, fn(&str) -> bool, usize);
@@ -502,6 +502,9 @@ struct Options {
     show: usize,
     break_self_test: bool,
     break_group: Option<String>,
+    /// 只跑命令方块那一段（Java 侧 `commandblocks` 模式）。
+    /// Only the command block part (the Java side's `commandblocks` mode).
+    command_blocks_only: bool,
 }
 
 impl Options {
@@ -510,6 +513,7 @@ impl Options {
             show: 8,
             break_self_test: false,
             break_group: None,
+            command_blocks_only: false,
         };
         let mut args = args.iter();
         while let Some(&arg) = args.next() {
@@ -518,6 +522,7 @@ impl Options {
                     options.show = args.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
                 }
                 "--break-self-test" => options.break_self_test = true,
+                "--command-blocks-only" => options.command_blocks_only = true,
                 "--break-group" => {
                     options.break_group = Some((*args.next().ok_or(USAGE)?).to_owned());
                 }
@@ -530,6 +535,9 @@ impl Options {
 
 pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let options = Options::parse(args)?;
+    if options.command_blocks_only {
+        command.arg("commandblocks");
+    }
     let output = command
         .output()
         .map_err(|error| format!("cannot run java: {error}"))?;
@@ -549,6 +557,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let text = String::from_utf8(output.stdout)
         .map_err(|error| format!("oracle stdout is not UTF-8: {error}"))?;
     let mut cases = 0usize;
+    let mut command_block_cases = Vec::new();
     let mut mismatches = Vec::new();
     for line in text
         .lines()
@@ -587,24 +596,41 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                     mismatches.push(format!("{input}: java {expected:?}, rust {ours:?}"));
                 }
             }
+            Some("command_block_case") => {
+                let (name, mismatch) = crate::command_block_oracle::compare(&value)?;
+                mismatches.extend(mismatch);
+                command_block_cases.push(name);
+            }
             Some("end") => {}
             other => return Err(format!("unexpected oracle line type {other:?}")),
         }
     }
-    for scenario in SCENARIOS {
-        if !text.contains(&format!("\"input\":{}", quoted(scenario))) {
-            return Err(format!("oracle did not emit scenario {scenario}"));
+    if !options.command_blocks_only {
+        for scenario in SCENARIOS {
+            if !text.contains(&format!("\"input\":{}", quoted(scenario))) {
+                return Err(format!("oracle did not emit scenario {scenario}"));
+            }
+        }
+    }
+    for name in crate::command_block_oracle::CASES {
+        if !command_block_cases.iter().any(|emitted| emitted == name) {
+            return Err(format!("oracle did not emit command block case {name}"));
         }
     }
     for mismatch in mismatches.iter().take(options.show) {
         println!("{mismatch}");
     }
+    let command_blocks = command_block_cases.len();
     if mismatches.is_empty() {
-        println!("execute-oracle: {cases} commands, all side effects and feedback matched");
+        println!(
+            "execute-oracle: {cases} commands and {command_blocks} command block cases, \
+             all side effects and feedback matched"
+        );
         Ok(())
     } else {
         Err(format!(
-            "execute-oracle: {} mismatch(es) in {cases} commands",
+            "execute-oracle: {} mismatch(es) in {cases} commands and {command_blocks} command \
+             block cases",
             mismatches.len()
         ))
     }

@@ -1266,6 +1266,32 @@ pub trait Level: LevelSideState + LevelEntities {
         0
     }
 
+    /// 这一格 `CommandBlockEntity` 的红石相关字段。这一格不是命令方块、或者世界没有命令方块表时
+    /// 是 `None`（官方 `getBlockEntity(pos) instanceof CommandBlockEntity` 不成立）。
+    ///
+    /// The redstone-facing fields of this cell's `CommandBlockEntity`. `None` when the cell is
+    /// not a command block or the world keeps no command block table (official
+    /// `getBlockEntity(pos) instanceof CommandBlockEntity` fails).
+    fn command_block(&self, pos: BlockPos) -> Option<CommandBlockFlags> {
+        let _ = pos;
+        None
+    }
+
+    /// `CommandBlockEntity.setPowered`。这一格不是命令方块时什么也不做。
+    ///
+    /// `CommandBlockEntity.setPowered`; does nothing when the cell is not a command block.
+    fn set_command_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        let _ = (pos, powered);
+    }
+
+    /// 写 `CommandBlockEntity.conditionMet`（`markConditionMet` 的结果）。不是命令方块时什么也不做。
+    ///
+    /// Write `CommandBlockEntity.conditionMet` (what `markConditionMet` computed); does nothing
+    /// when the cell is not a command block.
+    fn set_command_block_condition_met(&mut self, pos: BlockPos, met: bool) {
+        let _ = (pos, met);
+    }
+
     /// `ChestBlockEntity.openersCounter.openCount`：这一刻有几个 `ContainerUser`
     /// 开着这个箱子。铜傀儡排队判定读它；没有容器表时返回 0。
     ///
@@ -2139,6 +2165,19 @@ impl RedstoneMemory {
             self.by_chunk.remove(&chunk);
         }
     }
+}
+
+/// 方块层要读的 `CommandBlockEntity` 字段：`powered`、`auto`、`conditionMet` 和
+/// `BaseCommandBlock.successCount`。命令文本、输出这些只有游戏层用。
+///
+/// The `CommandBlockEntity` fields the block layer reads: `powered`, `auto`, `conditionMet`
+/// and `BaseCommandBlock.successCount`. The command text and output stay in the game layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandBlockFlags {
+    pub powered: bool,
+    pub automatic: bool,
+    pub condition_met: bool,
+    pub success_count: i32,
 }
 
 /// 讲台比较器要的三项，对应 `LecternBlockEntity` 的 `page`、`pageCount` 和 `hasBook()`。

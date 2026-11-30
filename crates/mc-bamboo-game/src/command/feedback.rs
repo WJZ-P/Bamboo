@@ -234,7 +234,7 @@ fn plain_text(content: &Component) -> String {
 }
 
 pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component) {
-    if crate::minecart_command::capture_output(id, content) {
+    if crate::base_command_block::capture_output(id, content) {
         return;
     }
     if console::is_console(id) {
@@ -279,7 +279,7 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
     if send_own {
         send_system(region, source, &message);
     }
-    let command_cart = crate::minecart_command::tracks_output(source);
+    let command_cart = crate::base_command_block::tracks_output(source);
     let should_broadcast = broadcast
         && if console {
             region.broadcast_console_to_ops
@@ -298,7 +298,7 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
     let name = if console {
         Component::text(console::NAME)
     } else if command_cart.is_some() {
-        crate::minecart_command::display_name(region, source)
+        crate::base_command_block::display_name(region, source)
     } else {
         match region.players.get(&source) {
             Some(player) => Component::text(player.name.clone()),

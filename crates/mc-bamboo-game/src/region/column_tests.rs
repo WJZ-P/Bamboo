@@ -171,7 +171,7 @@ fn empty_command_block() -> CommandBlockData {
     // 字段私有，用一次真实 placement 路径造出默认值。
     let mut region = Region::new(2, 20, false);
     region.chunks.set_block(COMMAND, blocks::COMMAND_BLOCK);
-    crate::command_block::on_placed(&mut region, COMMAND);
+    crate::command_block::on_placed(&mut region, COMMAND, false);
     region.command_blocks.remove(&COMMAND).unwrap()
 }
 
