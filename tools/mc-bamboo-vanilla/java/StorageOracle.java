@@ -163,10 +163,17 @@ public final class StorageOracle {
                 case "chunk-read" -> {
                     byte[] bytes = Base64.getDecoder().decode(request.get("nbt").getAsString());
                     CompoundTag root = NbtIo.read(new DataInputStream(new ByteArrayInputStream(bytes)));
+                    // 先按官方 codec 严格解每一段：`SerializableChunkData.parse` 用
+                    // `promotePartial` 只记日志，调色板项解析失败时不一定抛异常。
+                    // Strict per-section decode first: `parse` only logs partial results.
+                    response.add("paletteErrors", strictPaletteErrors(root));
                     SerializableChunkData parsed = SerializableChunkData.parse(height, containers, root);
                     if (parsed == null) {
                         response.addProperty("error", "official parse returned null");
                         break;
+                    }
+                    if (request.has("states") && request.get("states").getAsBoolean()) {
+                        response.add("states", stateDump(parsed));
                     }
                     CompoundTag written = parsed.write();
                     boolean includeCanonical = !request.has("includeCanonical")
@@ -183,6 +190,14 @@ public final class StorageOracle {
                     CompoundTag generated = makeChunk(request);
                     response.addProperty("nbt", encode(generated));
                     response.add("canonical", canonical(generated));
+                }
+                case "chunk-from-states" -> {
+                    // 官方从状态 ID 造区块再 `write()`，交给 Bamboo 读：方向和 chunk-read 相反。
+                    // Vanilla builds a chunk from state ids and writes it for Bamboo to read.
+                    CompoundTag generated = makeStateChunk(request);
+                    response.addProperty("nbt", encode(generated));
+                    response.add("canonical", canonical(generated));
+                    response.add("paletteErrors", strictPaletteErrors(generated));
                 }
                 case "region-write" -> {
                     Path dir = Path.of(request.get("dir").getAsString());
@@ -343,6 +358,9 @@ public final class StorageOracle {
                                 }
                                 CompoundTag tag = NbtIo.read(stream);
                                 if (kind.equals("region")) {
+                                    for (var message : strictPaletteErrors(tag)) {
+                                        errors.add("region " + pos + ": " + message.getAsString());
+                                    }
                                     SerializableChunkData parsed = SerializableChunkData.parse(height, containers, tag);
                                     if (parsed == null) {
                                         errors.add("SerializableChunkData.parse returned null for " + pos);
@@ -651,6 +669,19 @@ public final class StorageOracle {
                         sky == null ? null : new net.minecraft.world.level.chunk.DataLayer(sky)));
             }
 
+            CompoundTag blank = new CompoundTag();
+            blank.putString("id", "minecraft:chest");
+            blank.putInt("x", x * 16 + 3);
+            blank.putInt("y", -60);
+            blank.putInt("z", z * 16 + 5);
+            blank.put("Items", new net.minecraft.nbt.ListTag());
+            return assemble(pos, sections, request.get("lightOn").getAsBoolean(),
+                    request.get("blockEntities").getAsBoolean() ? List.of(blank) : List.of());
+        }
+
+        /** 用官方 `SerializableChunkData` 把各段拼成完工区块再 `write()`。 */
+        private CompoundTag assemble(ChunkPos pos, List<SerializableChunkData.SectionData> sections,
+                boolean lightOn, List<CompoundTag> blockEntities) {
             Map<Heightmap.Types, long[]> heightmaps = new LinkedHashMap<>();
             for (Heightmap.Types type : Heightmap.Types.values()) {
                 if (type.sendToClient()) {
@@ -664,12 +695,6 @@ public final class StorageOracle {
             CompoundTag structures = new CompoundTag();
             structures.put("starts", new CompoundTag());
             structures.put("References", new CompoundTag());
-            CompoundTag blank = new CompoundTag();
-            blank.putString("id", "minecraft:chest");
-            blank.putInt("x", x * 16 + 3);
-            blank.putInt("y", -60);
-            blank.putInt("z", z * 16 + 5);
-            blank.put("Items", new net.minecraft.nbt.ListTag());
 
             SerializableChunkData data = new SerializableChunkData(
                     containers,
@@ -684,12 +709,95 @@ public final class StorageOracle {
                     heightmaps,
                     new net.minecraft.world.level.chunk.ChunkAccess.PackedTicks(List.of(), List.of()),
                     new it.unimi.dsi.fastutil.shorts.ShortList[height.getSectionsCount()],
-                    request.get("lightOn").getAsBoolean(),
+                    lightOn,
                     sections,
                     List.of(),
-                    request.get("blockEntities").getAsBoolean() ? List.of(blank) : List.of(),
+                    blockEntities,
                     structures);
             return data.write();
+        }
+
+        /**
+         * 用官方 `blockStatesContainerCodec` / `biomeContainerCodec` 逐段严格解码，
+         * 返回所有错误信息（含只解出部分结果的）。`SerializableChunkData.parse` 用
+         * `promotePartial` 把这类错误只写进日志，这里要把它们当成失败。
+         *
+         * Strictly decode every section with the official container codecs and return
+         * every error, partial results included; `parse` would only log them.
+         */
+        private JsonArray strictPaletteErrors(CompoundTag root) {
+            JsonArray errors = new JsonArray();
+            for (Tag entry : root.getListOrEmpty("sections")) {
+                if (!(entry instanceof CompoundTag section)) {
+                    continue;
+                }
+                int y = section.getByteOr("Y", (byte) 0);
+                section.getCompound("block_states").ifPresent(tag -> containers.blockStatesContainerCodec()
+                        .parse(NbtOps.INSTANCE, tag)
+                        .error()
+                        .ifPresent(error -> errors.add("section " + y + " block_states: " + error.message())));
+                section.getCompound("biomes").ifPresent(tag -> containers.biomeContainerCodec()
+                        .parse(NbtOps.INSTANCE, tag)
+                        .error()
+                        .ifPresent(error -> errors.add("section " + y + " biomes: " + error.message())));
+            }
+            return errors;
+        }
+
+        /**
+         * 官方解出来的每个方块段：`{y, ids}`，`ids` 是 4096 个
+         * `Block.BLOCK_STATE_REGISTRY` 状态 ID，下标 `(y << 8) | (z << 4) | x`。
+         *
+         * Every block section vanilla parsed as `{y, ids}`; 4096 registry state ids indexed
+         * `(y << 8) | (z << 4) | x`.
+         */
+        private JsonArray stateDump(SerializableChunkData parsed) {
+            JsonArray sections = new JsonArray();
+            for (SerializableChunkData.SectionData section : parsed.sectionData()) {
+                if (section.chunkSection() == null) {
+                    continue;
+                }
+                JsonArray ids = new JsonArray();
+                for (int index = 0; index < 4096; index++) {
+                    BlockState state = section.chunkSection().getBlockState(index & 15, index >> 8, (index >> 4) & 15);
+                    ids.add(net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY.getId(state));
+                }
+                JsonObject out = new JsonObject();
+                out.addProperty("y", section.y());
+                out.add("ids", ids);
+                sections.add(out);
+            }
+            return sections;
+        }
+
+        /**
+         * 按题目给的状态 ID 造一个完工区块：`sections` 是 `{y, ids}`，`ids` 是 4096 个
+         * 状态 ID，下标同 {@link #stateDump}；没给的段全是空气。不带光照和方块实体。
+         *
+         * Build a full chunk from `{y, ids}` sections (same index order as `stateDump`);
+         * missing sections are air. No light, no block entities.
+         */
+        private CompoundTag makeStateChunk(JsonObject request) {
+            ChunkPos pos = new ChunkPos(request.get("x").getAsInt(), request.get("z").getAsInt());
+            Map<Integer, JsonArray> wanted = new LinkedHashMap<>();
+            for (var entry : request.getAsJsonArray("sections")) {
+                JsonObject spec = entry.getAsJsonObject();
+                wanted.put(spec.get("y").getAsInt(), spec.getAsJsonArray("ids"));
+            }
+            List<SerializableChunkData.SectionData> sections = new ArrayList<>();
+            for (int y = height.getMinSectionY(); y <= height.getMaxSectionY(); y++) {
+                LevelChunkSection section = new LevelChunkSection(containers);
+                JsonArray ids = wanted.get(y);
+                if (ids != null) {
+                    for (int index = 0; index < 4096; index++) {
+                        BlockState state = net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY
+                                .byId(ids.get(index).getAsInt());
+                        section.setBlockState(index & 15, index >> 8, (index >> 4) & 15, state, false);
+                    }
+                }
+                sections.add(new SerializableChunkData.SectionData(y, section, null, null));
+            }
+            return assemble(pos, sections, false, List.of());
         }
 
         private JsonObject sectionSpec(JsonObject request, int y) {

@@ -170,52 +170,7 @@ public final class ResumeWorldOracle {
             };
         }
 
-        /**
-         * 官方 codec 在这一版把带属性的状态写成 {@code {"": "id", "Name": ...}} 形态
-         * （见字节码的 dispatch codec），Bamboo 的 chunk_nbt 按存档格式读
-         * {@code Name} / {@code Properties}。这里按官方 codec 的输出补出标准键，
-         * 不改方块数据：把复合调色板项里空键的注册名搬到 Name，并保留属性。
-         *
-         * Normalize official codec palette entries to the 26.3 disk shape with
-         * explicit Name/Properties keys; block data is unchanged.
-         */
-        private static void normalizeStatePalette(CompoundTag tag) {
-            if (!(tag.get("block_states") instanceof CompoundTag blockStates)) { return; }
-            if (!(blockStates.get("palette") instanceof net.minecraft.nbt.ListTag palette)) { return; }
-            for (int i = 0; i < palette.size(); i++) {
-                if (!(palette.get(i) instanceof CompoundTag entry)) { continue; }
-                if (entry.contains("Name")) { continue; }
-                String name = entry.getStringOr("Name", "");
-                if (name.isEmpty()) {
-                    name = entry.getStringOr("id", "");
-                }
-                if (name.isEmpty()) {
-                    for (String key : entry.keySet()) {
-                        if (!(entry.get(key) instanceof net.minecraft.nbt.StringTag)) { continue; }
-                        String candidate = entry.getStringOr(key, "");
-                        if (candidate.startsWith("minecraft:")) {
-                            name = candidate;
-                            break;
-                        }
-                    }
-                }
-                if (!name.isEmpty()) { entry.putString("Name", name); }
-                // 这一版官方 codec 用小写 `properties`；存档格式用 `Properties`。
-                // The 26.3 codec uses lowercase `properties`; disk uses `Properties`.
-                if (!entry.contains("Properties") && entry.get("properties") instanceof net.minecraft.nbt.Tag lower) {
-                    entry.put("Properties", lower.copy());
-                }
-            }
-        }
-
         private static byte[] encode(CompoundTag tag) throws Exception {
-            if (tag.get("sections") instanceof net.minecraft.nbt.ListTag sections) {
-                for (int i = 0; i < sections.size(); i++) {
-                    if (sections.get(i) instanceof CompoundTag section) {
-                        normalizeStatePalette(section);
-                    }
-                }
-            }
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             NbtIo.write(tag, new DataOutputStream(buffer));
             return buffer.toByteArray();
@@ -340,12 +295,11 @@ public final class ResumeWorldOracle {
         }
 
         /**
-         * `BlockState.toString()` → 状态 ID。用官方 {@code BlockState.CODEC} 解析
-         * `{"id": "...", "Properties": {...}}`，属性和 ID 都按官方注册表走，
+         * `BlockState.toString()` → 状态 ID。属性和 ID 都按官方注册表走，
          * 不用手写的属性字符串解析器（避免漏掉 axis / facing 等属性）。
          *
-         * Parse `BlockState.toString()` via the official `BlockState.CODEC` so
-         * every property and state id comes from the official registry.
+         * Parse `BlockState.toString()` with the official block registry and
+         * property lookups so every property and state id comes from vanilla.
          */
         private int parseState(String text) {
             String body = text.startsWith("Block{") ? text.substring(6) : text;

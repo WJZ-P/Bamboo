@@ -293,6 +293,23 @@ mod tests {
         assert_eq!(state("minecraft:stone").properties.len(), 0);
     }
 
+    /// 官方 `BlockStateParser.setValue` 用 `Property.getValue`：整数属性按 `Integer.parseInt`
+    /// 读，`age=07` 和 `age=+7` 都是 7；超出范围还是 `argument.block.property.invalid`。
+    #[test]
+    fn integer_property_values_parse_like_vanilla() {
+        for text in ["wheat[age=07]", "wheat[age=+7]"] {
+            assert_eq!(state(text).state.property_text("age"), Some("7"), "{text}");
+        }
+        assert_eq!(
+            block_error("wheat[age=8]").key,
+            "argument.block.property.invalid"
+        );
+        assert_eq!(
+            block_error("oak_stairs[waterlogged=TRUE]").key,
+            "argument.block.property.invalid"
+        );
+    }
+
     #[test]
     fn properties_are_applied_in_order() {
         let input = state("oak_stairs[facing=east,half=top,waterlogged=true]");

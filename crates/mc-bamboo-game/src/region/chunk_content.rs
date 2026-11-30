@@ -484,8 +484,10 @@ pub fn decode(pos: ChunkPos, chunk: &Tag, entities: Option<&Tag>) -> Result<Deco
     rows.sort_by_key(|row| row.public.uid);
     parts.entities = ChunkEntities::from_parts(rows, preserved_entities);
 
+    let mut column = RegionColumn::from_parts(parts);
+    column.set_legacy_block_states(decoded.legacy_block_states);
     Ok(DecodedChunk {
-        column: RegionColumn::from_parts(parts),
+        column,
         problems,
         persisted_status: decoded.persisted_status,
     })
