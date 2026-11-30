@@ -10,7 +10,7 @@ A Minecraft server written from scratch in Rust
 
 </div>
 
-> 项目处于早期阶段。多名玩家已经能用 Minecraft 26.3 进入同一个世界，走动、互相看见、放置和破坏方块、在生存模式里按方块硬度和工具挖方块、在告示牌上写字、用书与笔写字并署名、阅读成书、把书放到讲台上翻页、让活塞推方块、打开箱子、聊天。新世界默认 `normal`（和官方一样的噪声地形：群系、地表、洞穴峡谷），`level-type=flat` 可切回超平坦；terrain / 地物 / 结构阶段的纯函数已接进 Director 流水线并逐方块对拍 0 不一致；**自然刷怪只覆盖已建模的生物**（`MobType::ALL` 的 78 种，见「自然生成」一节；群系刷怪表里其它条目仍占权重但不生成），它们也能用命令和刷怪蛋生成。放置方块仍然不扣物品；上鞍、刷怪蛋等会在生存模式扣一个（往讲台上放书也是例外：生存模式扣一本，创造模式不扣）。生存和冒险模式挖掉方块会按战利品表掉在地上，地上的物品能捡起来，按 Q 能丢出来。有 Anvil 存档：关服再开，改过的区块、方块实体、计划刻、已实现的实体、玩家位置和物品栏都还在，官方服务端能接着读这个世界目录（见「存档」一节和下面的已知限制）。服务器目录里的 `server.properties` / `bamboo.toml` 可以调视距、线程数、红石缓存、区块计算池，以及 `level-seed` / `level-type` / `generator-settings` / `generate-structures` 四个世界生成键；世界目录按 `level-name` 放在服务器目录下。
+> 项目处于早期阶段。多名玩家已经能用 Minecraft 26.3 进入同一个世界，走动、互相看见、放置和破坏方块、在生存模式里按方块硬度和工具挖方块、在告示牌上写字、用书与笔写字并署名、阅读成书、把书放到讲台上翻页、让活塞推方块、打开箱子、聊天。新世界默认 `normal`（和官方一样的噪声地形：群系、地表、洞穴峡谷），`level-type=flat` 可切回超平坦；terrain / 地物 / 结构阶段的纯函数已接进 Director 流水线并逐方块对拍 0 不一致；**自然刷怪只覆盖已建模的生物**（`MobType::ALL` 的 78 种，见「自然生成」一节；群系刷怪表里其它条目仍占权重但不生成），它们也能用命令和刷怪蛋生成。放置方块照官方 `BlockItem.place` 末尾的 `consume` 在生存和冒险模式扣一个（台阶合并、多放一根蜡烛 / 一个海泡菜、双格方块都只扣一个，细雪桶放下换回空桶），创造模式不扣；上鞍、刷怪蛋、往讲台上放书也在生存模式扣。挖掉方块走 `Block.playerDestroy` 的那条路（工具对、会掉落）照官方耗 0.005 饥饿。生存和冒险模式挖掉方块会按战利品表掉在地上，地上的物品能捡起来，按 Q 能丢出来。有 Anvil 存档：关服再开，改过的区块、方块实体、计划刻、已实现的实体、玩家位置和物品栏都还在，官方服务端能接着读这个世界目录（见「存档」一节和下面的已知限制）。服务器目录里的 `server.properties` / `bamboo.toml` 可以调视距、线程数、红石缓存、区块计算池，以及 `level-seed` / `level-type` / `generator-settings` / `generate-structures` 四个世界生成键；世界目录按 `level-name` 放在服务器目录下。
 
 ## 运行
 
@@ -143,6 +143,20 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 `dimensions/minecraft/overworld/data/minecraft/chunk_tickets.dat`。
 `ServerConfig.world_dir` 为 `None` 时不落盘（单元测试、oracle、压测都走这条路）。
 
+方块状态照 26.3 的 `BlockState.CODEC` 写：默认状态写裸注册名，其它状态写
+`{ id, properties: { 全部属性 } }`（DataVersion 5006 起的小写键，`DataVersion` 写 5023，
+官方读时不会再跑 `BlockStateFieldNamesFix`）。区块调色板和实体、方块实体里的方块状态
+（下落方块、末影人手上的方块、矿车显示方块、移动中的活塞等）共用
+`mc_bamboo_protocol::block_state_nbt` 这一份编解码。读的时候照官方的宽松规则：属性缺了、
+值不认识或不是字符串都取默认状态的值，整数属性按 `Integer.parseInt` 读（`"07"` 是 7），
+没有命名空间补 `minecraft:`；以前 Bamboo 写的 `{ Name, Properties }` 也认。读到旧写法的
+区块交付进世界时标脏，下一次存盘换成新写法。结构模板 `.nbt` 的调色板（官方
+`NbtUtils.writeBlockState`，总是 `{ id, properties }`）新旧两种都读，Bamboo 不写模板。
+`mc-bamboo-vanilla storage` 用官方 `SerializableChunkData` 和容器 codec 逐段严格解码、逐格比对：
+35723 个状态各一格的区块、带树和各种朝向 / 含水 / 红石线方块的真实地形区块、13 种手改过的
+调色板项，Bamboo 写官方读、官方写 Bamboo 读都 0 差异；`structure-templates` 用官方
+`NbtUtils.readBlockState` 比对 1511 个内置模板的调色板状态。
+
 一条 IO 线程负责区域文件的压缩和读写；世界线程绝不等待 IO：启动时扫一遍区域文件头，
 得到「盘上有哪些区块」的内存集合（写盘时更新）。**带世界目录时所有区块都走同一条异步读
 流水线**：盘上有数据就发异步读、盘上没有时 IO 线程回 `chunk: None`，两种来源的结果都在
@@ -176,7 +190,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 `server.properties` 再起 `bamboo`，`--loaded` 模式先建档再重启跑两遍完整 probe。
 探针收尾让管理员执行 `/stop` 正常关服，脚本等服务端自己退出（最多 60 秒）当作一项
 检查，再查 `level.dat` / 玩家数据 / 区域文件都在、并用 `mc-bamboo-vanilla world-dir`
-让官方 codec 读一遍世界目录；没自己退出才 `kill -9` 并判失败。缺省配置下新世界和
+让官方 codec 读一遍世界目录（区块调色板逐段严格解码，官方 `parse` 自己对调色板错误只记日志，
+这里有错就判失败）；没自己退出才 `kill -9` 并判失败。缺省配置下新世界和
 `--loaded` 两遍都报 779/779。仓库里不留世界目录。
 
 （2026-11-14 按实现更新：`docs/m3-storage.md` 第 14 节、`docs/world-model-design.md` 5.3.1、
@@ -196,6 +211,15 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 
 - 只做 Anvil。Linear、lz4（压缩 ID 4）、自定义压缩（ID 127）、老布局转换都不做；
   读到老布局（世界根有 `region/`）当空世界并写日志（Q1/Q2/Q8）。
+- 2026-11-30 之前的 Bamboo 把区块调色板里的非默认状态写成 `{ Name, Properties }`，和
+  `DataVersion` 5023 写在一起，官方 26.3 读不出来：它不报错也不拒绝打开，只记日志、用部分
+  结果继续，于是这些区块里每个非默认状态的方块（树叶、楼梯、横放的原木、台阶、含水方块、红石线……）
+  都会读错（`storage` 对拍里旧写法的 34437 / 2038 个非默认格子全错）。新版 Bamboo 能读这种
+  旧区块，并在区块加载时标脏、下一次存盘换成新写法；**从没被新版 Bamboo 加载过的区块盘上还是
+  旧写法**，没有批量升级工具。要把旧 Bamboo 世界交给官方服务端，先用新版 Bamboo 把要保留的
+  区域都加载一遍并正常存盘。实体和方块实体里的方块状态（下落方块、末影人手上的方块、矿车
+  显示方块等）更早就改成了新写法、读时新旧都认；再早存下、之后没再存过的实体文件里可能还有
+  旧写法，读到它们不会触发标脏，只在所在区块因为别的原因重存时一起换掉。
 - 不逐次强制刷盘：写盘在 IO 线程异步做，关服才 `sync_all`（Q4）。`kill -9` 崩溃最多丢
   最近还没匀速轮到的脏改动和没落完的快照；`/save-off` 期间不写盘也不卸载。
   方块实体里不存档的运行态（容器开合人数、告示牌编辑中的玩家）改了不标脏；
@@ -237,7 +261,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   世界时钟 / 导出的超平坦默认值常量用官方 codec 对拍（`saved-data` 子命令）。
   天气、计划事件、自定义 Boss 栏、末影龙战斗这些没建模的
   saved data 不写文件（官方 `computeIfAbsent` 会自己造默认值）；`/weather` 不写存档。
-  流浪商人的 `data/minecraft/wandering_trader.dat`、袭击的 `data/minecraft/raids.dat`、
+  流浪商人的 `data/minecraft/wandering_trader.dat`、袭击的 `dimensions/minecraft/overworld/data/minecraft/raids.dat`（官方按维度存；旧版误写在全局 `data/` 的文件仍能读回）、
   地图的 `data/minecraft/maps/*.dat` 和 `/data` 的 `command_storage.dat` 都已按官方 codec
   写读（见 `save_data.rs` 与「流浪商人」「袭击」「地图」几节）。
   `chunk_tickets.dat` 写空 `tickets` 列表（无 `/forceload`）。
@@ -1570,7 +1594,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   物品实体按自己的随机源取朝向和初速度，拾取延迟 10；`entity-oracle` 逐刻比较它的位置、速度、物品和随机数。
   `time > 100 && 出界 || time > 600` 是官方的超时条件，`/gamerule entity_drops false` 能挡住这三个分支。
   砸到实体的伤害和落地恢复 `TileEntityData` 见上面「下落方块和点燃的 TNT」。下落方块不走传送门；
-  玩家头盔受击扣耐久（`Player.hurtHelmet`）和盔甲受击扣耐久一样还没做，只做了 0.75 的减伤；
+  砸到戴着东西的头：先用乘 0.75 之前的量扣头盔耐久（`Player.hurtHelmet`，冷却挡下的一击也扣），再乘 0.75，
+  盔甲那一份和别的受伤一样按 `hurtArmor` 扣；
   落地时官方马上给跟踪者补的 `block_update` 和 `add_transient_block` 两个包没发，方块变化走这一刻末尾的广播。
   合并方块实体数据在实体阶段之后的效果里做，同一刻排在后面的实体看到的还是合并前的方块实体。
   铁砧落地发 1031，摔碎发 1029；滴水石摔碎发 1045，硫磺尖刺发 1052；刷子方块摔碎在碰撞盒中心发 2001。
@@ -1696,7 +1721,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `copy_components` 的 `block_entity` 来源把容器内容、自定义名、锁、战利品表、旗帜图案和陶罐纹样带回掉落物。
   掉落上由战利品函数写出的组件
   经统一的 `JSON → NBT → 组件补丁` 转换写进物品堆，解不开的单项丢掉并记警告；`/loot` 和开箱填充也用这一份转换。
-  盔甲受伤、打实体、钓竿和盾牌也不扣耐久；弓和弩射出一发扣一点，滑翔装备每 20 刻扣一点，创造模式免耐久消耗。实体死亡已按战利品表掉落，开箱也已经接上（见下一段）。
+  打实体、钓竿和盾牌不扣耐久；玩家受伤时头盔和盔甲照官方扣（见下），弓和弩射出一发扣一点，滑翔装备每 20 刻扣一点，创造模式免耐久消耗。实体死亡已按战利品表掉落，开箱也已经接上（见下一段）。
   矿石、幽匿这类方块破坏时官方 `spawnAfterBreak` 还会按 `xpRange` 生成经验球并取一份随机数，
   这里没有经验球，也不取这份随机数（`Level::spawn_after_break_random` 只留了钩子）。
   冒险模式按官方 `Player.blockActionRestricted` 判定：主手的 `can_break` 能匹配这一格才挖得动；放置按官方
@@ -1744,7 +1769,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   还没接的差异是天空、雾和云的颜色变化（客户端自己算颜色）。`spawn_mobs` / `spawn_monsters` 等
   刷怪规则、难度对伤害的缩放、`pvp` / `natural_health_regeneration` / `keep_inventory` 等规则都已接到
   对应系统，`limited_crafting` 目前只广播给客户端、还没限制合成。
-  生存和冒险会改模式和能力。挖掘和工具右键会扣耐久；弓和弩射出一发扣一点；滑翔装备每 20 刻扣一点；盔甲、近战武器、钓竿和盾牌不扣。饥饿值已经建模但挖掘不扣饥饿值。`/give` 多出来的物品会消失（没有捡起音效）。`/clear` 不清创造模式光标。`/time` 能改主世界和末地的钟；进服 / 重生按官方 `sendLevelInfo` 发两份时钟的整表同步，`/time` 和 `/gamerule advance_time` 各发单独 / 整表更新，每 20 刻再发一次只带 `gameTime` 的空表同步；这个周期按官方 `MinecraftServer.tickCount`
+  生存和冒险会改模式和能力。挖掘和工具右键会扣耐久；弓和弩射出一发扣一点；滑翔装备每 20 刻扣一点；近战武器、钓竿和盾牌不扣。玩家受伤扣盔甲耐久：`#damages_helmet` 的伤害（下落方块、铁砧、滴水石锥）头上有东西时先用乘 0.75 之前的量扣头盔，不绕过护甲的伤害通过冷却判定后再按脚、腿、胸、头扣全套（`Player.hurtArmor` → `doHurtEquipment`），每件扣 `(int) max(1, 伤害 / 4)`，要 `equippable.damage_on_hurt`、能损耗、`damage_resistant` 不挡；耐久附魔从世界随机源取数，创造模式不扣。坏掉的那件广播 49–52 号实体事件、当场撤掉属性修饰符（同一击后面的护甲值和保护附魔就不算它）、靴子停掉 location 效果、记 `broken` 统计；变了的盔甲槽在玩家 tick 随物品栏菜单的同步发出去，开着别的菜单时等关了再发。别的生物盔甲受击不扣（官方只有玩家、狼铠和马铠覆盖了 `hurtArmor`）。`mob-oracle --only zombie_armor` 逐刻比僵尸打穿铁甲 / 快坏的皮甲 / 带耐久和保护附魔的钻石甲 / 鞘翅南瓜混搭 / 海龟壳，以及铁砧砸头盔（含砸碎）的盔甲槽、护甲值、血量和世界随机源，0 不一致。挖掉方块耗 0.005 饥饿（见上）。`/give` 多出来的物品会消失（没有捡起音效）。`/clear` 不清创造模式光标。`/time` 能改主世界和末地的钟；进服 / 重生按官方 `sendLevelInfo` 发两份时钟的整表同步，`/time` 和 `/gamerule advance_time` 各发单独 / 整表更新，每 20 刻再发一次只带 `gameTime` 的空表同步；这个周期按官方 `MinecraftServer.tickCount`
   （每次开服从 0 数起、不存档）计，不用存档里接着走的 `gameTime`，读档开服时相位才对。
   包里带的 `gameTime` 仍是这一刻 `tickTime` 加一之前的值。发给客户端的流速在时钟暂停或
   `advance_time` 为假时是 0，客户端不会自己把时间往前推。
@@ -1993,7 +2018,12 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   熔炉格子的 `setItem` 只有原料格换成另一种物品才通知比较器，`removeItem` 拿走东西才通知，漏斗把吸不走的燃料或产物放回去不再次通知。
   方块 oracle 不跑熔炉和酿造台的 ticker，和官方假世界一样。
   燃料时间来自物品的 `cooking_fuel` 组件（26.3 没有 `FuelValues` 这张表）。
-  取出烧炼产物时按官方 `createExperience` 从世界随机源取数，但不生成经验球，溢出的物品也不掉到地上。
+  每烧成一件记一次配方（存档 `RecipesUsed`，配方 ID → 次数）。取出烧炼产物时按官方 `awardUsedRecipesAndPopExperience`：
+  每条配方 `次数 × 经验` 取整、小数部分按世界随机源的 `nextFloat` 进位，在玩家脚下按 `ExperienceOrb.award` 拆成经验球；
+  再把这些配方记进玩家的服务端配方书（新配方触发 `recipe_unlocked`；`recipe_book_add` 包还没发，客户端界面不跟着变），逐条触发 `recipe_crafted`（带熔炉的三格），最后清空。
+  熔炉被挖掉时在方块中心给经验，不解锁配方；漏斗抽走产物不给。多条配方时官方按身份哈希表的顺序取数，
+  Bamboo 按烧成的先后，经验球的取数顺序可能不同。溢出的物品不掉到地上。
+  `machine` 对拍比烧完之后存盘里的 `RecipesUsed`、取出时的经验球和世界随机源。
   菜单把格子写回熔炉或酿造台之后通知一次比较器（官方是每个格子的 `setChanged`，这里合并到写完）。
   架子的玩家交换把物品写进三格，但不改玩家物品栏：手上的物品被复制进架子，换下来的物品不回到背包。
   通红石时快捷栏只建模第 0 格，其余当成空的。没有架子的 `gameEvent`、`sendBlockUpdated` 和音效。

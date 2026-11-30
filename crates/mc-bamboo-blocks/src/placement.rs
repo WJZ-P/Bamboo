@@ -23,6 +23,7 @@ use crate::{
     },
     context::{Actor, BlockHit, PlaceContext, UseContext},
     interact::InteractionResult,
+    item_exchange::ItemExchange,
     shape::CollisionContext,
     state::BlockState,
     world::{ClipFluid, UPDATE_ALL_IMMEDIATE, UPDATE_KNOWN_SHAPE, World, miss},
@@ -71,6 +72,14 @@ fn block_item_use_on(world: &mut World, item: &Item, ctx: UseContext) -> Interac
     let place_ctx = PlaceContext::new(ctx, world);
     let result = place(world, item, place_ctx, true);
     if result.consumes_action() {
+        // `SolidBucketItem.useOn`：放成功后 `setItemInHand(BucketItem.getEmptySuccessItem)`，
+        // 生存模式换成新的空桶，创造模式原样。
+        //
+        // `SolidBucketItem.useOn`: after a successful place, `setItemInHand(getEmptySuccessItem)`
+        // swaps in a fresh empty bucket in survival and keeps the stack in creative.
+        if item.kind == ItemKind::SolidBucket {
+            world.set_item_exchange(ItemExchange::EmptyBucket);
+        }
         return result;
     }
     // 官方放置失败后的 `Item.use`：能吃的方块物品开始吃。创造模式总能吃，结果是 `CONSUME`。
@@ -103,16 +112,14 @@ pub(crate) fn place_from_dispenser(
 
 /// `BlockItem.place`。
 ///
-/// `except_initiator` 为真时跳过动手的玩家。发射器的上下文没有玩家，传假。
+/// `by_player` 为真时是玩家放的：放置音效跳过这名玩家，最后 `consume(1, player)` 扣一个
+/// （记成 [`ItemExchange::Shrink`]，创造模式由游戏层跳过）。发射器的上下文没有玩家，传假，
+/// 数量由调用方自己减。
 ///
-/// When `except_initiator` is set, the player who placed the block is skipped. A dispenser has
-/// no player, so it passes false.
-fn place(
-    world: &mut World,
-    item: &Item,
-    ctx: PlaceContext,
-    except_initiator: bool,
-) -> InteractionResult {
+/// When `by_player` is set a player placed the block: the place sound skips them and the final
+/// `consume(1, player)` takes one (recorded as [`ItemExchange::Shrink`]; the game layer skips
+/// it in creative). A dispenser has no player, passes false and shrinks the stack itself.
+fn place(world: &mut World, item: &Item, ctx: PlaceContext, by_player: bool) -> InteractionResult {
     if !ctx.can_place(world) {
         return InteractionResult::Fail;
     }
@@ -146,7 +153,7 @@ fn place(
     });
     let volume = (sound_type.volume + 1.0) / 2.0;
     let pitch = sound_type.pitch * 0.8;
-    if except_initiator {
+    if by_player {
         world.play_block_sound_except(pos, sound, volume, pitch);
     } else {
         world.play_block_sound(pos, sound, volume, pitch);
@@ -160,6 +167,15 @@ fn place(
             ..Default::default()
         },
     );
+    // `itemStack.consume(1, player)`：放下的方块不论是新放、合并台阶还是叠蜡烛都扣一个。
+    // 物品栏由游戏层改，组件在那之前已经搬进方块实体。
+    //
+    // `itemStack.consume(1, player)`: a new block, a merged slab or another candle all take
+    // one. The game layer edits the inventory after the components have moved into the block
+    // entity.
+    if by_player {
+        world.set_item_exchange(ItemExchange::Shrink);
+    }
     InteractionResult::Success
 }
 

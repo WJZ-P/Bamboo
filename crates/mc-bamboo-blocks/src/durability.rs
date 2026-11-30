@@ -525,6 +525,83 @@ pub fn hurt_equipment(stack: &mut ItemStack, amount: i32, random: &LegacyRandom)
     false
 }
 
+/// 一件装备受击后的耐久变化：`applyDamage` 之前和之后的耐久值，以及有没有坏掉。
+///
+/// One equipment piece's durability change on hurt: the damage before and after
+/// `applyDamage`, and whether it broke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EquipmentDamage {
+    pub before: i32,
+    pub after: i32,
+    /// 坏了：数量已经减一（`shrink(1)`），调用方发破损事件、记 `broken` 统计。
+    ///
+    /// Broke: the count already dropped by one (`shrink(1)`); the caller sends the break
+    /// event and awards the `broken` stat.
+    pub broke: bool,
+}
+
+/// `LivingEntity.doHurtEquipment` 开头那一句：`amount <= 0` 时什么也不扣，否则每件扣
+/// `(int) Math.max(1.0F, amount / 4.0F)`。
+///
+/// The head of `LivingEntity.doHurtEquipment`: nothing when `amount <= 0`, otherwise each
+/// piece takes `(int) Math.max(1.0F, amount / 4.0F)`.
+pub fn equipment_damage(amount: f32) -> Option<i32> {
+    // Java 的 `<= 0` 对 NaN 为假，NaN 落到 `Math.max` 里得 NaN，`(int)` 之后是 0。
+    // Java's `<= 0` is false for NaN; `Math.max` then gives NaN and `(int)` makes it 0.
+    if amount <= 0.0 {
+        return None;
+    }
+    Some(mc_bamboo_core::mth::java_max_f32(1.0, amount / 4.0) as i32)
+}
+
+/// `LivingEntity.doHurtEquipment` 里的一件：带 `equippable` 且 `damage_on_hurt`、能损耗、
+/// `canBeHurtBy(source)` 时 `hurtAndBreak(damage, owner, slot)`。玩家穿着时创造模式在附魔
+/// 取数之前返回（`processDurabilityChange` 的 `hasInfiniteMaterials`），耐久附魔从 `random`
+/// （`level.random`）取数。没扣时返回 `None`。
+///
+/// One piece in `LivingEntity.doHurtEquipment`: with `equippable` and `damage_on_hurt`, a
+/// damageable stack and `canBeHurtBy(source)`, `hurtAndBreak(damage, owner, slot)`. On a
+/// player, creative returns before the enchantment draws (`hasInfiniteMaterials` in
+/// `processDurabilityChange`); durability enchantments draw from `random` (`level.random`).
+/// Returns `None` when nothing was spent.
+pub fn hurt_equipment_on_damage(
+    stack: &mut ItemStack,
+    damage: i32,
+    kind: crate::entity::mob::DamageKind,
+    random: &LegacyRandom,
+    infinite_materials: bool,
+) -> Option<EquipmentDamage> {
+    if stack.is_empty() {
+        return None;
+    }
+    let patch = ComponentPatch::from_opaque(stack).ok()?;
+    let damage_on_hurt = matches!(
+        defaults::resolve(stack.item, &patch, kinds::EQUIPPABLE),
+        Some(ComponentValue::Equippable(equippable)) if equippable.damage_on_hurt
+    );
+    if !damage_on_hurt
+        || !is_damageable(stack.item, &patch)
+        || !crate::entity::item::can_be_hurt_by_type(stack, kind.name())
+    {
+        return None;
+    }
+    let spent = durability_change(stack.item, &patch, damage, random, infinite_materials);
+    if spent == 0 {
+        return None;
+    }
+    let before = damage_value(stack.item, &patch);
+    let broke = write_damage(stack, before.wrapping_add(spent));
+    let after = damage_of(stack).unwrap_or(before);
+    if broke {
+        stack.count -= 1;
+    }
+    Some(EquipmentDamage {
+        before,
+        after,
+        broke,
+    })
+}
+
 /// `getDamageValue`。
 fn damage_value(item: i32, patch: &ComponentPatch) -> i32 {
     let damage = component_int(item, patch, kinds::DAMAGE).unwrap_or(0);

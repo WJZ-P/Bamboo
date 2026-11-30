@@ -468,6 +468,7 @@ fn apply_interrupt(case: &GuardianCase, level: &mut MobLevel, player_uid: i32) {
                     DamageSource::environment(DamageKind::Generic),
                     100.0,
                     None,
+                    &level.random,
                 );
             }
             if let Some(player) = level.players.first_mut() {

@@ -427,10 +427,12 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
     if !matches!(snapshot.game_mode, GameMode::Creative | GameMode::Spectator)
         && block_mining::is_correct_for_drops(broken.0, snapshot.actor.main_hand)
     {
-        // `Block.playerDestroy`：先 `awardStat(Stats.BLOCK_MINED.get(this))`，再掉落。
+        // `Block.playerDestroy`：先 `awardStat(Stats.BLOCK_MINED.get(this))`，再
+        // `causeFoodExhaustion(0.005f)`，最后掉落。覆盖它的蜂巢、高草、冰和海龟蛋都先调 super。
         //
-        // `Block.playerDestroy`: `awardStat(Stats.BLOCK_MINED.get(this))` first, then
-        // the drops.
+        // `Block.playerDestroy`: `awardStat(Stats.BLOCK_MINED.get(this))`, then
+        // `causeFoodExhaustion(0.005f)`, then the drops. The hive, tall plant, ice and turtle
+        // egg overrides all call super first.
         if let Some(block) = mc_bamboo_data::block_id_of_state(broken.0) {
             crate::item_use_stats::award_stat(
                 region,
@@ -439,6 +441,7 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
                 1,
             );
         }
+        crate::player_exhaustion::add_in(region, snapshot.id, crate::player_exhaustion::MINE);
         crate::block_drops::drop_broken_block(region, broken, pos, snapshot.id, block_entity);
         // `Block.playerDestroy` 里方块自己的那一步，官方在战利品之后调。
         // 海龟蛋靠这一步放回少一枚的方块，并留下碎蛋声和 2001 事件。
