@@ -48,6 +48,7 @@ fn main() {
             commands::get_snapshot,
             commands::start_server,
             commands::stop_server,
+            commands::send_command,
             commands::load_settings,
             commands::save_settings,
             commands::default_settings,

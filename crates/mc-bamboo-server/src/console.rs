@@ -56,7 +56,7 @@ fn run(inbox: InboundSender) {
 /// Turn one console line into a world-thread message; `false` means the world thread
 /// has ended. Empty lines are skipped and trailing `\r` / `\n` are removed (official
 /// `BufferedReader.readLine` also strips the terminator).
-fn handle_line(inbox: &InboundSender, line: &str) -> bool {
+pub(crate) fn handle_line(inbox: &InboundSender, line: &str) -> bool {
     let command = line.trim_end_matches(['\r', '\n']);
     if command.is_empty() {
         return true;

@@ -37,6 +37,15 @@ pub async fn stop_server(
     Ok(controller.stop(&app).await)
 }
 
+/// 把一行命令交给服务器控制台执行，权限和命令行版的终端一样；输出走日志。
+#[tauri::command]
+pub async fn send_command(
+    controller: State<'_, ServerController>,
+    command: String,
+) -> Result<(), String> {
+    controller.send_command(&command).await
+}
+
 #[tauri::command]
 pub fn load_settings(app: AppHandle) -> Result<ServerSettings, String> {
     settings::load(&app)
