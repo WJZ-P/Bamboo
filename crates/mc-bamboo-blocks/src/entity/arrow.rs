@@ -1159,10 +1159,29 @@ pub(super) fn deflect_off_target(me: &mut Entity, world: &mut World<'_>, uid: En
     true
 }
 
+/// `hitTargetOrDeflectSelf`：目标会弹回时弹回（不算命中）；否则 `Projectile.onHit` 的实体分支，
+/// `onHitEntity` 之后在接触点发 `PROJECTILE_LAND`（源是箭，带主人）。返回这一批还要不要接着打。
+///
+/// `hitTargetOrDeflectSelf`: a deflecting target bounces the arrow (no hit); otherwise the
+/// entity branch of `Projectile.onHit` posts `PROJECTILE_LAND` at the contact after
+/// `onHitEntity` (sourced from the arrow, with its owner). Returns whether the batch goes on.
 fn hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) -> bool {
     if deflect_off_target(me, world, hit.uid) {
         return false;
     }
+    let goes_on = on_hit_entity(me, world, hit);
+    let owner = match &me.kind {
+        EntityKind::Arrow(arrow) => arrow.owner,
+        _ => None,
+    };
+    super::throwable_hit::land_on_entity(me, world, hit.contact, owner);
+    goes_on
+}
+
+/// `AbstractArrow.onHitEntity`（三叉戟走 `ThrownTrident.onHitEntity`）。
+///
+/// `AbstractArrow.onHitEntity` (tridents take `ThrownTrident.onHitEntity`).
+fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) -> bool {
     let EntityKind::Arrow(arrow) = &me.kind else {
         return false;
     };
@@ -1940,6 +1959,7 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
         arrow: true,
         face: hit.face,
         location: hit.location,
+        position: me.position,
     };
     crate::behaviour::misc::projectile_hit::on_projectile_hit(world, hit.pos, &projectile);
     let EntityKind::Arrow(arrow) = &mut me.kind else {
@@ -1977,14 +1997,13 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
     play_hit_sound(me, world);
     // `Projectile.onHit` 的 BLOCK 分支：`gameEvent(PROJECTILE_LAND, 命中格心,
     // Context.of(projectile, 命中格的状态))`。
-    world.game_event(
-        crate::game_event::GameEvent::ProjectileLand,
-        crate::world::block_center_public(hit.pos),
-        crate::game_event::dispatch::EventContext {
-            affected_state: Some(world.block_state(hit.pos)),
-            ..Default::default()
-        },
-    );
+    // The BLOCK branch of `Projectile.onHit`: `gameEvent(PROJECTILE_LAND, cell centre,
+    // Context.of(projectile, the cell's state))`.
+    let owner = match &me.kind {
+        EntityKind::Arrow(arrow) => arrow.owner,
+        _ => None,
+    };
+    super::throwable_hit::land_on_block(me, world, hit, owner);
 }
 
 fn play_hit_sound(me: &mut Entity, world: &mut World<'_>) {

@@ -50,6 +50,7 @@ pub const CONNECTED_TRIGGERS: &[&str] = &[
     "minecraft:fishing_rod_hooked",
     "minecraft:used_ender_eye",
     "minecraft:construct_beacon",
+    "minecraft:target_hit",
 ];
 
 /// 借用被拆开的地方（实体 tick、`HurtParts`）只压一条事件，玩家 tick 末尾统一 dispatch。
@@ -349,6 +350,18 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
                     payload.get("distance_sqr").and_then(Value::as_f64),
                 )
         }
+        // `TargetBlockTrigger`：信号强度满足 `signal_strength` 整数区间，弹射物满足
+        // `projectile` 实体谓词（上下文原点是玩家）。
+        // `TargetBlockTrigger`: the signal meets `signal_strength` and the projectile meets the
+        // `projectile` entity predicate (the context origin is the player).
+        "minecraft:target_hit" => {
+            known_conditions(&["signal_strength", "projectile"])
+                && min_max_matches(
+                    fields.get("signal_strength"),
+                    payload.get("signal_strength"),
+                )
+                && entity_field_matches(conditions, payload, "projectile")
+        }
         // `ConstructBeaconTrigger`：塔层数满足 `level` 整数区间（精确值或 min/max）。
         "minecraft:construct_beacon" => {
             known_conditions(&["level"])
@@ -613,12 +626,34 @@ fn entity_predicate_matches(expected: &Value, actual: Option<&Value>) -> bool {
         // 事件里没给实体、条件也没写子谓词时只要求事件带着这个实体。
         return !actual_type.is_empty();
     };
-    if let Some(wanted) = predicate.get("minecraft:entity_type") {
-        let wanted = wanted.as_str().unwrap_or("");
-        return wanted == actual_type;
-    }
-    // 没有建模的子谓词（花色、位置、骑乘等）一律不匹配。
-    predicate.as_object().is_some_and(|map| map.is_empty())
+    let Some(map) = predicate.as_object() else {
+        return false;
+    };
+    map.iter().all(|(key, wanted)| match key.as_str() {
+        "minecraft:entity_type" => wanted.as_str().unwrap_or("") == actual_type,
+        "minecraft:distance" => distance_matches(wanted, actual.get("distance")),
+        // 没有建模的子谓词（花色、位置、骑乘等）一律不匹配。
+        // Unmodelled sub-predicates (variants, location, riding, ...) never match.
+        _ => false,
+    })
+}
+
+/// `DistancePredicate`：`x` / `y` / `z` 比坐标差的绝对值，`horizontal` / `absolute` 按平方比
+/// （`matchesSqr`）。事件里要先算好原点到实体的这几项。
+///
+/// `DistancePredicate`: `x` / `y` / `z` compare absolute coordinate differences,
+/// `horizontal` / `absolute` compare squares (`matchesSqr`). The event carries those values
+/// from the origin to the entity.
+fn distance_matches(expected: &Value, actual: Option<&Value>) -> bool {
+    let Some(actual) = actual else {
+        return false;
+    };
+    let value = |key: &str| actual.get(key).and_then(Value::as_f64);
+    ["x", "y", "z"]
+        .into_iter()
+        .all(|axis| bound_matches(expected.get(axis), value(axis)))
+        && bound_sqr_matches(expected.get("horizontal"), value("horizontal_sqr"))
+        && bound_sqr_matches(expected.get("absolute"), value("absolute_sqr"))
 }
 
 /// 条件里的 `entity` 是实体谓词，事件里同名字段给出被比较的实体。
@@ -750,12 +785,48 @@ mod tests {
         let tree = AdvancementTree::global();
         let set: std::collections::BTreeSet<&str> = CONNECTED_TRIGGERS.iter().copied().collect();
         assert_eq!(set.len(), CONNECTED_TRIGGERS.len());
-        assert_eq!(CONNECTED_TRIGGERS.len(), 36);
+        assert_eq!(CONNECTED_TRIGGERS.len(), 37);
         for trigger in CONNECTED_TRIGGERS {
             assert!(tree.triggers.contains(trigger), "{trigger} 不在注册表里");
         }
         assert!(!CONNECTED_TRIGGERS.contains(&"minecraft:used_totem"));
-        assert!(!CONNECTED_TRIGGERS.contains(&"minecraft:target_hit"));
+    }
+
+    /// `adventure/bullseye`：信号 15，弹射物离玩家水平距离至少 30。
+    ///
+    /// `adventure/bullseye`: signal 15 and the projectile at least 30 blocks away horizontally.
+    #[test]
+    fn target_hit_checks_the_signal_and_the_projectile_distance() {
+        let conditions = serde_json::json!({
+            "projectile": {"type": "minecraft:entity_properties", "entity": "this",
+                           "predicate": {"minecraft:distance": {"horizontal": {"min": 30.0}}}},
+            "signal_strength": 15
+        });
+        let event = |signal: i32, horizontal: f64| {
+            serde_json::json!({
+                "signal_strength": signal,
+                "projectile": {"type": "minecraft:arrow", "distance": {
+                    "x": horizontal, "y": 0.0, "z": 0.0,
+                    "horizontal_sqr": horizontal * horizontal,
+                    "absolute_sqr": horizontal * horizontal,
+                }},
+            })
+        };
+        assert!(matches(
+            "minecraft:target_hit",
+            &event(15, 31.0),
+            &conditions
+        ));
+        assert!(!matches(
+            "minecraft:target_hit",
+            &event(15, 29.0),
+            &conditions
+        ));
+        assert!(!matches(
+            "minecraft:target_hit",
+            &event(14, 31.0),
+            &conditions
+        ));
     }
 
     #[test]

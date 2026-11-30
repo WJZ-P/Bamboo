@@ -92,6 +92,10 @@ pub struct ProjectileHit {
     ///
     /// `BlockHitResult.getLocation()`: the hit point.
     pub location: Vec3,
+    /// 弹射物这一刻的位置（`TARGET_BLOCK_HIT` 的实体谓词按它量距离）。
+    ///
+    /// The projectile's position now (the `TARGET_BLOCK_HIT` entity predicate measures from it).
+    pub position: Vec3,
 }
 
 /// 弹射物 `hit` 打中 `pos`（官方 `Projectile.onHitBlock` → `BlockState.onProjectileHit`）。
@@ -124,8 +128,17 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
         // `BellBlock.onProjectileHit` → `onHit(level, state, hit, player owner, true)`.
         let click_y = hit.location.y - f64::from(pos.y);
         if crate::behaviour::attached::bell::is_proper_hit(state, hit.face, click_y) {
-            crate::behaviour::attached::bell::ring(world, pos);
-            if let Some(player) = owner_player(world, hit) {
+            let player = owner_player(world, hit);
+            crate::behaviour::attached::bell::ring(
+                world,
+                pos,
+                Some(hit.face),
+                crate::behaviour::attached::bell::Ringer {
+                    entity: player,
+                    player: player.is_some(),
+                },
+            );
+            if let Some(player) = player {
                 world.push_effect(Effect::AwardCustomStat {
                     player,
                     stat: custom_stat::BELL_RING,
@@ -184,13 +197,13 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
 }
 
 /// `TargetBlock.onProjectileHit` → `updateRedstoneOutput`：这一格还没有排着自己的计划刻时，
-/// 按 `getRedstoneStrength` 写 `power` 并排 20（箭）或 8 刻后清零。主人是玩家时记 `target_hit`。
-/// `CriteriaTriggers.TARGET_BLOCK_HIT` 进度触发没有接。
+/// 按 `getRedstoneStrength` 写 `power` 并排 20（箭）或 8 刻后清零。主人是玩家时记 `target_hit`，
+/// 再触发 `CriteriaTriggers.TARGET_BLOCK_HIT`（信号强度照算出来的值，不管写没写进去）。
 ///
 /// `TargetBlock.onProjectileHit` → `updateRedstoneOutput`: unless the block already has its
 /// own tick scheduled, write `getRedstoneStrength` into `power` and schedule the reset 20
-/// (arrows) or 8 ticks later. A player owner gets `target_hit`; the
-/// `TARGET_BLOCK_HIT` advancement trigger is not wired.
+/// (arrows) or 8 ticks later. A player owner gets `target_hit`, then
+/// `CriteriaTriggers.TARGET_BLOCK_HIT` fires with the computed strength, written or not.
 fn target_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) {
     let state = world.block_state(pos);
     let strength = target_strength(hit.face, hit.location);
@@ -207,6 +220,12 @@ fn target_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) {
         world.push_effect(Effect::AwardCustomStat {
             player,
             stat: custom_stat::TARGET_HIT,
+        });
+        world.push_effect(Effect::TargetBlockHit {
+            player,
+            projectile: hit.entity_type,
+            position: hit.position,
+            signal: strength,
         });
     }
 }
@@ -311,6 +330,7 @@ mod tests {
             ),
             face: mc_bamboo_core::Direction::Up,
             location: Vec3::new(2.5, 65.0, 3.5),
+            position: Vec3::new(2.5, 65.0, 3.5),
         }
     }
 

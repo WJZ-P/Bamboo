@@ -1083,6 +1083,43 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     player.health.health = (player.health.health + amount).min(max);
                 }
             }
+            Effect::TargetBlockHit {
+                player,
+                projectile,
+                position,
+                signal,
+            } => {
+                let id = crate::inbound::PlayerId(player);
+                if let Some(origin) = region.players.get(&id).map(|player| player.position()) {
+                    let name = mc_bamboo_data::registries::entity_type::NAMES
+                        .get(projectile as usize)
+                        .copied()
+                        .unwrap_or("");
+                    let (dx, dy, dz) = (
+                        origin.x - position.x,
+                        origin.y - position.y,
+                        origin.z - position.z,
+                    );
+                    crate::advancement_triggers::record(
+                        region,
+                        id,
+                        "minecraft:target_hit",
+                        serde_json::json!({
+                            "signal_strength": signal,
+                            "projectile": {
+                                "type": name,
+                                "distance": {
+                                    "x": dx.abs(),
+                                    "y": dy.abs(),
+                                    "z": dz.abs(),
+                                    "horizontal_sqr": dx * dx + dz * dz,
+                                    "absolute_sqr": dx * dx + dy * dy + dz * dz,
+                                },
+                            },
+                        }),
+                    );
+                }
+            }
             Effect::ExtinguishPlayer { target } => {
                 crate::player_environment::extinguish_fire(
                     region,

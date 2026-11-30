@@ -3103,6 +3103,17 @@ pub enum Effect {
     /// `LivingEntity.extinguishFire` on a player (splashed with water): only a burning,
     /// living player is put out, with the extinguish sound.
     ExtinguishPlayer { target: EntityUid },
+    /// `CriteriaTriggers.TARGET_BLOCK_HIT.trigger(player, projectile, location, signal)`：
+    /// 玩家的弹射物打中标靶。`position` 是弹射物这一刻的位置。
+    ///
+    /// `CriteriaTriggers.TARGET_BLOCK_HIT`: a player's projectile hit a target block.
+    /// `position` is the projectile's position at the hit.
+    TargetBlockHit {
+        player: EntityUid,
+        projectile: i32,
+        position: mc_bamboo_core::Vec3,
+        signal: i32,
+    },
     /// `ElderGuardian.customServerAiStep`：只给挂上挖掘疲劳的那名玩家发
     /// `GUARDIAN_ELDER_EFFECT` 游戏事件包。
     ///

@@ -5600,6 +5600,7 @@ mod tests {
                 | Effect::HealPlayer { .. }
                 | Effect::AwardCustomStat { .. }
                 | Effect::ExtinguishPlayer { .. }
+                | Effect::TargetBlockHit { .. }
                 | Effect::SleepInBed { .. }
                 | Effect::BredAnimals { .. }
                 | Effect::SummonedEntity { .. }

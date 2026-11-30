@@ -53,6 +53,7 @@ pub(crate) fn hit_block(
         arrow: false,
         face: hit.face,
         location: hit.location,
+        position: me.position,
     };
     on_projectile_hit(world, hit.pos, &projectile);
 }

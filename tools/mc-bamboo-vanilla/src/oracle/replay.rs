@@ -1372,6 +1372,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::HealPlayer { .. }
             | Effect::AwardCustomStat { .. }
             | Effect::ExtinguishPlayer { .. }
+            | Effect::TargetBlockHit { .. }
             | Effect::SleepInBed { .. }
             // 进度触发器的记账效应不属于方块题，游戏层单独处理。
             | Effect::BredAnimals { .. }
@@ -1520,6 +1521,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::HealPlayer { .. }
             | Effect::AwardCustomStat { .. }
             | Effect::ExtinguishPlayer { .. }
+            | Effect::TargetBlockHit { .. }
             | Effect::SleepInBed { .. }
             | Effect::BredAnimals { .. }
             | Effect::SummonedEntity { .. }

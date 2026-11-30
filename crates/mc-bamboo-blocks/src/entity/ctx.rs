@@ -2600,7 +2600,15 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::GlobalLevelEvent { event, pos, data } => {
             world.push_effect(crate::Effect::GlobalLevelEvent { event, pos, data });
         }
-        Command::RingBell { pos } => crate::behaviour::attached::bell::ring(world, pos),
+        Command::RingBell { pos } => crate::behaviour::attached::bell::ring(
+            world,
+            pos,
+            None,
+            crate::behaviour::attached::bell::Ringer {
+                entity: Some(me.id),
+                player: false,
+            },
+        ),
         Command::SpawnFirework {
             position,
             item,
