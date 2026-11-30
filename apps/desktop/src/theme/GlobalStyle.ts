@@ -20,14 +20,17 @@ export const GlobalStyle = createGlobalStyle`
 
   body {
     overflow: hidden;
-    background: ${({ theme }) => theme.color.page};
+    background: ${({ theme }) => theme.color.void};
     color: ${({ theme }) => theme.color.text};
     font-family: ${({ theme }) => theme.font.family};
     font-size: ${({ theme }) => theme.font.body};
     line-height: 1.5;
     image-rendering: pixelated;
     -webkit-font-smoothing: none;
+    font-smooth: never;
+    text-rendering: optimizeSpeed;
     user-select: none;
+    cursor: default;
   }
 
   button, input, select, textarea {
@@ -35,8 +38,22 @@ export const GlobalStyle = createGlobalStyle`
     color: inherit;
   }
 
-  img {
+  button {
+    cursor: pointer;
+  }
+
+  img, canvas, svg {
     image-rendering: pixelated;
+  }
+
+  h1, h2, h3, p {
+    margin: 0;
+    font-weight: 400;
+  }
+
+  ::selection {
+    background: ${({ theme }) => theme.color.bamboo.face};
+    color: #ffffff;
   }
 
   ::-webkit-scrollbar {
@@ -45,13 +62,23 @@ export const GlobalStyle = createGlobalStyle`
   }
 
   ::-webkit-scrollbar-track {
-    background: ${({ theme }) => theme.color.sunkenShade};
+    background: rgba(0, 0, 0, 0.4);
+    box-shadow: inset 2px 0 0 0 rgba(0, 0, 0, 0.5);
   }
 
   ::-webkit-scrollbar-thumb {
-    background: ${({ theme }) => theme.color.stone.light};
+    border: 2px solid ${({ theme }) => theme.color.ink};
+    background: ${({ theme }) => theme.color.stone.face};
     box-shadow:
-      inset 2px 2px 0 0 ${({ theme }) => theme.color.panel},
+      inset 2px 2px 0 0 ${({ theme }) => theme.color.stone.light},
       inset -2px -2px 0 0 ${({ theme }) => theme.color.stone.dark};
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #858585;
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
   }
 `;
