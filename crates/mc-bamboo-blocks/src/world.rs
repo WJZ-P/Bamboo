@@ -1785,6 +1785,26 @@ impl<'a> World<'a> {
         self.level.container_signal(pos)
     }
 
+    /// 这一格命令方块实体的红石相关字段，见 [`Level::command_block`]。
+    ///
+    /// This cell's command block fields, see [`Level::command_block`].
+    pub fn command_block(&self, pos: BlockPos) -> Option<crate::level::CommandBlockFlags> {
+        self.note_access(pos, false);
+        self.level.command_block(pos)
+    }
+
+    /// `CommandBlockEntity.setPowered`，见 [`Level::set_command_block_powered`]。
+    pub(crate) fn set_command_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.note_access(pos, true);
+        self.level.set_command_block_powered(pos, powered);
+    }
+
+    /// 写 `conditionMet`，见 [`Level::set_command_block_condition_met`]。
+    pub(crate) fn set_command_block_condition_met(&mut self, pos: BlockPos, met: bool) {
+        self.note_access(pos, true);
+        self.level.set_command_block_condition_met(pos, met);
+    }
+
     /// 这一格容器背后的方块位置，见 [`Level::container_positions`]。
     pub(crate) fn container_positions(&self, pos: BlockPos) -> Vec<BlockPos> {
         self.note_access(pos, false);

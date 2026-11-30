@@ -32,6 +32,7 @@ pub mod advancement_triggers;
 pub mod advancements;
 #[cfg(test)]
 mod alloc_count;
+mod base_command_block;
 #[doc(hidden)]
 pub mod bench;
 mod block_drops;
@@ -99,6 +100,8 @@ mod minecart_command;
 pub mod pipeline_bench;
 mod stats;
 mod vehicle_display_name;
+#[cfg(feature = "oracle-samples")]
+pub use command_block::{CommandBlockFields, CommandBlockSample, replay_command_blocks};
 #[cfg(feature = "oracle-samples")]
 pub use minecart_command::{CommandMinecartSample, replay_command_minecart};
 #[cfg(feature = "oracle-samples")]
