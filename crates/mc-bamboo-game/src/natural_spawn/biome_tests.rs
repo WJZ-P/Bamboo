@@ -54,9 +54,10 @@ fn ocean_chunks_spawn_squid_and_fish_from_the_ocean_tables() {
         assert!(squid, "the ocean water-creature table has squid");
     }
 
+    // 发光鱿鱼不算：平原的地下水生表里也有它。
+    // Glow squid do not count: plains' underground water table has them too.
     let water = [
         entity_type::SQUID,
-        entity_type::GLOW_SQUID,
         entity_type::COD,
         entity_type::SALMON,
         entity_type::DOLPHIN,
