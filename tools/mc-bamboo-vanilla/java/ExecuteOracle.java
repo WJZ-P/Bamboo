@@ -422,6 +422,7 @@ public final class ExecuteOracle {
         "fill -12 -61 -12 12 -61 12 water strict ;; fill 3 -61 3 3 -61 3 stone strict ;; spreadplayers 0 0 1 10 false @e[type=cow]",
         "spreadplayers 0 0 1 10 under -62 false @e[type=cow]",
         "spreadplayers 0 0 1 10 false @e[type=cow] ;; execute as @e[type=cow] store result score @s result run data get entity @s Pos[0] 10 ;; execute as @e[type=cow] run scoreboard players operation #total result += @s result",
+        "spreadplayers 100 -40 3 8 under 100 false @e[type=cow] ;; execute as @e[type=cow] store result score @s result run data get entity @s Pos[2] 10 ;; execute as @e[type=cow] run scoreboard players operation #total result += @s result",
         "fill -2 -55 -2 2 -55 2 stone strict ;; spreadplayers 0 0 1 4 false @e[type=cow]",
         "fill -2 -55 -2 2 -55 2 stone strict ;; spreadplayers 0 0 1 4 false @e[type=cow] ;; execute as @e[type=cow] at @s if block ~ ~-1 ~ stone run scoreboard players add #total result 1",
     };

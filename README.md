@@ -1821,7 +1821,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   （官方 `TicketStorage.CODEC`，空表写 `{}`），启动时读回。`/spectate` 照官方 `ServerPlayer.setCamera` 发
   `set_camera`，每刻跟着镜头实体走、潜行或实体死亡时退出；顺带照 `ServerPlayer.broadcastToPlayer` 改了玩家配对：
   旁观者只对旁观者可见，附身别人的旁观者看不到别的玩家。
-  对拍：`execute-oracle` 加了 80 条整命令题（标签增删列和 `tag=`、属性取值 / 基础值 / 修饰符、朝向后用选择器和
+  对拍：`execute-oracle` 加了 81 条整命令题（标签增删列和 `tag=`、属性取值 / 基础值 / 修饰符、朝向后用选择器和
   `^ ^ ^` 验证、挥手、旁观、队伍消息的收件人数、配方书和 `recipes` 谓词、`/spreadplayers` 在平地 / 高台 / 水面 /
   队伍 / 失败时的落点和平均距离），新增改坏组 `tag`、`attribute`、`rotate`、`recipe`、`spreadplayers`、
   `spread_landing`；`player-data` 加了标签和配方书的双向题；`saved-data` 加了 `chunk_tickets.dat` 的双向题。
@@ -1869,8 +1869,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   决定反馈要不要广播给在线 OP，反馈打进日志（官方 `MinecraftServer.sendSystemMessage`）。
   `/stop` 走同一条关服流程，所以控制台 `stop` 和客户端 `/stop` 都能正常关服并存盘。
   已知限制：Bamboo 没有语言文件，日志里保留翻译键（如 `commands.stop.stopping`）加参数，
-  不解析成英文；控制台来源不是世界里的实体，无参 `/kill`、只收玩家的 `@s` 等按官方报
-  `permissions.requires.player`；坐标类命令以世界出生点方块的左下角为执行位置（官方
+  不解析成英文；控制台来源不是世界里的实体，无参 `/kill` 这类要实体的命令按官方报
+  `permissions.requires.entity`，只收玩家的 `@s` 等报 `permissions.requires.player`；坐标类命令以世界出生点方块的左下角为执行位置（官方
   `MinecraftServer.createCommandSourceStack`），绝对坐标照用、`~` / `^` 也从这个位置算；
   桌面端是 GUI，不起读 stdin 的线程；
   Windows 后台起的原生进程没有可用 stdin，控制台线程读到 EOF 就退出，`tools/probe.sh`
