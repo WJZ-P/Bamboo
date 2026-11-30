@@ -1,0 +1,301 @@
+//! 游戏层的 `Level.getBiome(pos)`：官方 `LevelReader.getBiome` → `BiomeManager.getBiome`
+//! → `LevelReader.getNoiseBiome` 这一整条路。
+//!
+//! - `BiomeManager` 的种子是 `BiomeManager.obfuscateSeed(世界种子)`（`MinecraftServer.createLevels`
+//!   传给 `ServerLevel` 构造器，再由 `Level` 构造器交给 `new BiomeManager(this, seed)`）；
+//!   八角插值复用 `mc_bamboo_worldgen::biome_manager::fiddled_corner`。
+//! - 选出的 quart 角交给 `LevelReader.getNoiseBiome`：`getChunk(qx >> 2, qz >> 2, BIOMES, false)`
+//!   拿得到区块就读区块的群系调色板（quart y 夹进世界高度），拿不到就走
+//!   `ServerLevel.getUncachedNoiseBiome`，直接问群系源（**不**夹高度）。
+//! - 不做全分辨率的环境属性（`SNOW_GOLEM_MELTS`、`CAN_PILLAGER_PATROL_SPAWN`）走
+//!   `BiomeManager.getNoiseBiomeAtPosition`：不插值，直接取这一格所在的 quart，同样经过
+//!   `getNoiseBiome`。
+//!
+//! The game-side `Level.getBiome(pos)`: the whole vanilla path `LevelReader.getBiome` →
+//! `BiomeManager.getBiome` → `LevelReader.getNoiseBiome`. The zoom seed is
+//! `BiomeManager.obfuscateSeed(world seed)`; the octant interpolation reuses
+//! `fiddled_corner`. The chosen quart goes to `getNoiseBiome`: a chunk obtainable with
+//! `getChunk(qx >> 2, qz >> 2, BIOMES, false)` answers from its biome palette (quart y
+//! clamped into the world), otherwise `ServerLevel.getUncachedNoiseBiome` asks the biome
+//! source directly (no clamp). Environment attributes without full-resolution biomes go
+//! through `getNoiseBiomeAtPosition`: no interpolation, the quart containing the cell.
+
+use std::cell::Cell;
+
+use mc_bamboo_core::BlockPos;
+use mc_bamboo_world::store::ChunkStore;
+use mc_bamboo_worldgen::biome_manager;
+
+use crate::world_options::WorldGenConfig;
+
+thread_local! {
+    /// 上一次算过的 `(世界种子, obfuscateSeed)`。SHA-256 一次几百纳秒，查群系的热路径不能
+    /// 每次算；一个进程里同时只有一个世界种子，单条缓存就够。
+    ///
+    /// The last `(world seed, obfuscateSeed)` computed. SHA-256 costs hundreds of
+    /// nanoseconds, too much for the hot biome path; a process runs one world seed at a
+    /// time, so a single entry suffices.
+    static ZOOM_SEED: Cell<Option<(i64, i64)>> = const { Cell::new(None) };
+}
+
+/// `BiomeManager.obfuscateSeed(seed)`，按线程记住上一次的结果。
+///
+/// `BiomeManager.obfuscateSeed(seed)`, remembering the last result per thread.
+pub fn zoom_seed(seed: i64) -> i64 {
+    ZOOM_SEED.with(|cell| match cell.get() {
+        Some((cached, zoom)) if cached == seed => zoom,
+        _ => {
+            let zoom = biome_manager::obfuscate_seed(seed);
+            cell.set(Some((seed, zoom)));
+            zoom
+        }
+    })
+}
+
+/// 一个维度的群系查询：区块表加上世界生成参数（种子、群系源）。
+///
+/// Biome queries for one dimension: the chunk table plus the world-generation
+/// parameters (seed, biome source).
+#[derive(Clone, Copy)]
+pub struct LevelBiomes<'a> {
+    chunks: &'a ChunkStore,
+    world_gen: &'a WorldGenConfig,
+    zoom_seed: i64,
+}
+
+impl<'a> LevelBiomes<'a> {
+    pub fn new(chunks: &'a ChunkStore, world_gen: &'a WorldGenConfig) -> Self {
+        Self::with_zoom_seed(chunks, world_gen, zoom_seed(world_gen.seed))
+    }
+
+    /// 调用方已经有 `obfuscateSeed` 的结果时用这个，省一次线程本地读。
+    ///
+    /// For callers that already hold the `obfuscateSeed` result.
+    pub fn with_zoom_seed(
+        chunks: &'a ChunkStore,
+        world_gen: &'a WorldGenConfig,
+        zoom_seed: i64,
+    ) -> Self {
+        Self {
+            chunks,
+            world_gen,
+            zoom_seed,
+        }
+    }
+
+    /// `Level.getBiome(pos)` 的群系注册表 ID。
+    ///
+    /// The registry id of `Level.getBiome(pos)`.
+    pub fn biome(&self, pos: BlockPos) -> u32 {
+        let (quart_x, quart_y, quart_z) =
+            biome_manager::fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z);
+        self.noise_biome(quart_x, quart_y, quart_z)
+    }
+
+    /// `LevelReader.getNoiseBiome(quartX, quartY, quartZ)`。
+    pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
+        match self.chunks.noise_biome(quart_x, quart_y, quart_z) {
+            Some(id) => id,
+            None => uncached_noise_biome(self.world_gen, quart_x, quart_y, quart_z),
+        }
+    }
+
+    /// `BiomeManager.getNoiseBiomeAtPosition(pos)`：这一格所在的 quart，不插值。
+    ///
+    /// `BiomeManager.getNoiseBiomeAtPosition(pos)`: the quart containing the cell, no
+    /// interpolation.
+    pub fn noise_biome_at(&self, pos: BlockPos) -> u32 {
+        self.noise_biome(pos.x >> 2, pos.y >> 2, pos.z >> 2)
+    }
+}
+
+/// `ServerLevel.getUncachedNoiseBiome`：直接问这一局的群系源。超平坦是固定群系；噪声世界
+/// 在这个线程的生成器上算气候参数再查表，quart y 不夹。
+///
+/// `ServerLevel.getUncachedNoiseBiome`: ask this session's biome source directly. Superflat
+/// has a fixed biome; noise worlds sample the climate on this thread's generator and look
+/// the parameter list up, without clamping the quart y.
+pub fn uncached_noise_biome(
+    config: &WorldGenConfig,
+    quart_x: i32,
+    quart_y: i32,
+    quart_z: i32,
+) -> u32 {
+    if config.level_type.is_flat() {
+        return config.flat.biome;
+    }
+    crate::worldgen::with_generator(config, |generator| {
+        Ok(generator.uncached_noise_biome(quart_x, quart_y, quart_z))
+    })
+    .unwrap_or(mc_bamboo_data::registries::biome::PLAINS as u32)
+}
+
+/// 对拍和基准用：按正式流水线的 `biomes` 阶段（[`crate::worldgen::generate_biomes`] →
+/// [`crate::worldgen::build_region_column`]）生成这些区块，装进一张已加载模式的区块表。
+/// 不在表里的位置就是「没加载」。
+///
+/// For oracles and benchmarks: generate these chunks through the production `biomes`
+/// stage and install them into a loaded-mode chunk table. Positions not in the table are
+/// "not loaded".
+#[doc(hidden)]
+pub fn generated_biome_store(
+    config: &WorldGenConfig,
+    chunks: &[mc_bamboo_core::ChunkPos],
+) -> Result<ChunkStore, String> {
+    let mut store = ChunkStore::loaded();
+    for &pos in chunks {
+        let generated = crate::worldgen::generate_biomes(config, pos.x, pos.z)?;
+        let column = crate::worldgen::build_region_column(&generated)?;
+        store.mark_loaded(pos);
+        store
+            .insert_column(pos, Box::new(column.chunk_column().clone()))
+            .map_err(|_| format!("chunk {pos:?} could not be installed while light is pending"))?;
+    }
+    Ok(store)
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_core::ChunkPos;
+    use mc_bamboo_data::registries::biome;
+
+    use super::*;
+    use crate::world_options::LevelType;
+
+    fn normal(seed: i64) -> WorldGenConfig {
+        WorldGenConfig {
+            seed,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        }
+    }
+
+    #[test]
+    fn the_zoom_seed_is_the_obfuscated_world_seed() {
+        for seed in [0, -1, 20_261_130, i64::MIN] {
+            assert_eq!(zoom_seed(seed), biome_manager::obfuscate_seed(seed));
+            // 第二次读缓存，答案不变。 / The cached second read agrees.
+            assert_eq!(zoom_seed(seed), biome_manager::obfuscate_seed(seed));
+        }
+    }
+
+    /// 已加载区块里的 `getBiome` 和 `WorldGenRegion` 那条路（同一套插值、同样夹高度、
+    /// 群系源直接算）逐格一致：区块调色板就是生成器在这些 quart 上的答案。
+    ///
+    /// `getBiome` over loaded chunks matches the `WorldGenRegion` path (same
+    /// interpolation, same clamp, the biome source answering directly) cell by cell.
+    #[test]
+    fn loaded_chunks_answer_like_the_world_gen_region() {
+        let config = normal(20_261_130);
+        let center = ChunkPos::new(-60, 20);
+        let chunks: Vec<_> = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dz| ChunkPos::new(center.x + dx, center.z + dz)))
+            .collect();
+        let store = generated_biome_store(&config, &chunks).unwrap();
+        let biomes = LevelBiomes::new(&store, &config);
+        crate::worldgen::with_generator(&config, |generator| {
+            for y in [-70, -64, -61, 0, 61, 62, 63, 64, 65, 200, 319, 320, 330] {
+                for x in (center.x * 16..center.x * 16 + 16).step_by(3) {
+                    for z in (center.z * 16..center.z * 16 + 16).step_by(5) {
+                        let pos = BlockPos::new(x, y, z);
+                        assert_eq!(
+                            biomes.biome(pos),
+                            generator.region_biome(x, y, z),
+                            "{pos:?}"
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 区块没加载时问群系源（不夹高度），区块在的时候读调色板（夹进世界）。主世界的
+    /// `depth` 是 `y_clamped_gradient`，世界外的气候和边界上一样，所以两条路在这片
+    /// 采样里答案相同；这里核对的是每一格走了哪条路。（`with_generator` 不能重入，
+    /// 期望值先在外面算好。）
+    ///
+    /// Without the chunk the biome source answers (no clamp); with it the palette
+    /// answers (clamped). The overworld `depth` is a `y_clamped_gradient`, so climate
+    /// outside the world equals the boundary's and both paths agree here; this checks
+    /// which path each cell takes. (`with_generator` is not re-entrant, so the
+    /// expected values are computed first.)
+    #[test]
+    fn unloaded_chunks_ask_the_biome_source_without_clamping() {
+        let config = normal(20_261_130);
+        let loaded = ChunkPos::new(0, 0);
+        // 加载区块附近逐格，外面每 4 个 quart 取一个；高度含世界上下界两边。
+        // Every quart near the loaded chunk, every fourth farther out; heights straddle
+        // both world limits.
+        let columns: Vec<(i32, i32)> = (-8..8)
+            .flat_map(|x| (-8..8).map(move |z| (x, z)))
+            .chain(
+                (-96..96)
+                    .step_by(4)
+                    .flat_map(|x| (-96..96).step_by(4).map(move |z| (x, z))),
+            )
+            .collect();
+        let quarts: Vec<(i32, i32, i32)> = [-60, -40, -20, -17, -16, 0, 16, 79, 80, 100, 200]
+            .into_iter()
+            .flat_map(|y| columns.iter().map(move |&(x, z)| (x, y, z)))
+            .collect();
+        let expected: Vec<(u32, u32)> = crate::worldgen::with_generator(&config, |generator| {
+            Ok(quarts
+                .iter()
+                .map(|&(x, y, z)| {
+                    (
+                        generator.region_noise_biome(x, y, z),
+                        generator.uncached_noise_biome(x, y, z),
+                    )
+                })
+                .collect())
+        })
+        .unwrap();
+        let store = generated_biome_store(&config, &[loaded]).unwrap();
+        let biomes = LevelBiomes::new(&store, &config);
+        for (&(x, y, z), &(clamped, unclamped)) in quarts.iter().zip(&expected) {
+            let inside = x >> 2 == loaded.x && z >> 2 == loaded.z;
+            let ours = biomes.noise_biome(x, y, z);
+            let wanted = if inside { clamped } else { unclamped };
+            assert_eq!(ours, wanted, "quart ({x}, {y}, {z})");
+            assert_eq!(
+                store.noise_biome(x, y, z).is_some(),
+                inside,
+                "quart ({x}, {y}, {z})"
+            );
+        }
+    }
+
+    /// 超平坦的群系源是固定群系：没加载的区块也回答预设里的群系。
+    ///
+    /// Superflat's biome source is fixed: unloaded chunks answer the preset biome.
+    #[test]
+    fn superflat_answers_its_fixed_biome_everywhere() {
+        let mut config = WorldGenConfig::default();
+        config.flat.biome = biome::DESERT as u32;
+        let store = ChunkStore::loaded();
+        let biomes = LevelBiomes::new(&store, &config);
+        for pos in [BlockPos::new(0, -64, 0), BlockPos::new(-1000, 500, 77)] {
+            assert_eq!(biomes.biome(pos), biome::DESERT as u32);
+            assert_eq!(biomes.noise_biome_at(pos), biome::DESERT as u32);
+        }
+    }
+
+    /// `getNoiseBiomeAtPosition` 不插值：就是这一格所在的 quart。
+    ///
+    /// `getNoiseBiomeAtPosition` does not interpolate: the quart containing the cell.
+    #[test]
+    fn noise_biome_at_reads_the_containing_quart() {
+        let config = normal(7);
+        let store = generated_biome_store(&config, &[ChunkPos::new(0, 0)]).unwrap();
+        let biomes = LevelBiomes::new(&store, &config);
+        for (x, y, z) in [(0, 64, 0), (5, -64, 13), (15, 319, 15), (8, 400, 3)] {
+            let pos = BlockPos::new(x, y, z);
+            assert_eq!(
+                biomes.noise_biome_at(pos),
+                store.noise_biome(x >> 2, y >> 2, z >> 2).unwrap()
+            );
+        }
+    }
+}

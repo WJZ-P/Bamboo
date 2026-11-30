@@ -165,6 +165,17 @@ impl Level for ShapeLevel<'_> {
         &self.random
     }
 
+    /// 形状更新从不问群系；按平原回答。
+    ///
+    /// Shape updates never ask for biomes; answer plains.
+    fn biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
+    fn noise_biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
     fn is_randomly_ticking_section(&self, _chunk: ChunkPos, _section_y: i32) -> bool {
         false
     }

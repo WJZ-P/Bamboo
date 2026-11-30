@@ -23,7 +23,7 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::GameMode,
 };
-use mc_bamboo_world::{MIN_Y, flat, poi::PoiStore, store::ChunkStore};
+use mc_bamboo_world::{MIN_Y, poi::PoiStore, store::ChunkStore};
 
 use super::{BlockChanges, MAX_Y};
 use crate::{
@@ -204,6 +204,14 @@ impl RegionLevel<'_> {
     /// before the break. Other break paths leave it empty.
     pub(crate) fn set_break_tool(&mut self, tool: mc_bamboo_protocol::item::ItemStack) {
         self.break_tool = tool;
+    }
+
+    /// 这一维度的群系查询（`Level.getBiome` / `getNoiseBiome`），读的是同一份区块表。
+    ///
+    /// This dimension's biome queries (`Level.getBiome` / `getNoiseBiome`) over the same
+    /// chunk table.
+    fn biomes(&self) -> crate::biome_lookup::LevelBiomes<'_> {
+        crate::biome_lookup::LevelBiomes::new(self.chunks, self.world_gen)
     }
 
     /// 这一格（以及双箱另一半）的容器内容可能变了：叫醒关注它的睡眠方块实体。
@@ -959,8 +967,13 @@ impl Level for RegionLevel<'_> {
     /// `EnvironmentAttributes.CAN_PILLAGER_PATROL_SPAWN`: the biome attribute (mushroom
     /// fields disables it) combined with the `EARLY_GAME` timeline (no patrols before
     /// overworld-clock tick 120000).
+    ///
+    /// 这个属性不是全分辨率群系：官方按 `getNoiseBiomeAtPosition` 取这一格所在 quart。
+    ///
+    /// Not a full-resolution attribute: vanilla takes the quart via
+    /// `getNoiseBiomeAtPosition`.
     fn can_pillager_patrol_spawn(&self, pos: BlockPos) -> bool {
-        let biome = self.chunks.biome_at(pos).unwrap_or(0) as i32;
+        let biome = self.noise_biome_id(pos);
         mc_bamboo_blocks::entity::mob::patrol::can_patrol_spawn_at(self.clock_ticks, biome)
     }
 
@@ -1280,26 +1293,35 @@ impl Level for RegionLevel<'_> {
             .unwrap_or(mc_bamboo_world::MIN_Y)
     }
 
-    /// 群系注册表 ID 来自区块的调色板，温度按官方 `Biome.getTemperature` 算。
+    /// 群系取 `Level.getBiome(pos)`，温度按官方 `Biome.getTemperature` 和这一维度的海平面算。
+    ///
+    /// The biome is `Level.getBiome(pos)`; the temperature follows vanilla
+    /// `Biome.getTemperature` with this dimension's sea level.
     fn precipitation_facts(&self, pos: BlockPos) -> mc_bamboo_blocks::PrecipitationFacts {
-        use mc_bamboo_worldgen::biome_temperature as biome;
-        let id = self.chunks.biome_at(pos).unwrap_or(0) as i32;
-        let climate = biome::BiomeClimate::of(id);
-        let warm = climate.warm_enough_to_rain(pos.x, pos.y, pos.z, flat::SEA_LEVEL);
-        mc_bamboo_blocks::PrecipitationFacts {
-            precipitation: match biome::precipitation_at(
-                climate,
-                pos.x,
-                pos.y,
-                pos.z,
-                flat::SEA_LEVEL,
-            ) {
-                biome::Precipitation::None => mc_bamboo_blocks::Precipitation::None,
-                biome::Precipitation::Rain => mc_bamboo_blocks::Precipitation::Rain,
-                biome::Precipitation::Snow => mc_bamboo_blocks::Precipitation::Snow,
-            },
-            warm_enough_to_rain: warm,
-        }
+        self.precipitation_facts_from(pos, pos)
+    }
+
+    fn precipitation_facts_from(
+        &self,
+        biome_pos: BlockPos,
+        pos: BlockPos,
+    ) -> mc_bamboo_blocks::PrecipitationFacts {
+        crate::entity_view::precipitation_facts(self.biome_id(biome_pos), pos, self.sea_level)
+    }
+
+    /// `Level.getBiome(pos)`：八角插值选 quart，读区块调色板，没加载的区块问群系源。
+    ///
+    /// `Level.getBiome(pos)`: pick the quart by octant interpolation, read the chunk
+    /// palette, and ask the biome source for an unloaded chunk.
+    fn biome_id(&self, pos: BlockPos) -> i32 {
+        self.biomes().biome(pos) as i32
+    }
+
+    /// `BiomeManager.getNoiseBiomeAtPosition(pos)`：这一格所在的 quart。
+    ///
+    /// `BiomeManager.getNoiseBiomeAtPosition(pos)`: the quart containing the cell.
+    fn noise_biome_id(&self, pos: BlockPos) -> i32 {
+        self.biomes().noise_biome_at(pos) as i32
     }
 
     /// `getBlockContainer`：方块是容器时给它建一张槽位表。双箱按 `CompoundContainer`

@@ -1534,11 +1534,13 @@ fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Thrott
     // `HappyGhast.aiStep` after `super.aiStep()`: heal on the cloud / precipitation
     // period.
     if mob.mob_type == super::MobType::HappyGhast {
-        // `continuousHeal`：`isInClouds()` 或所在群系会降水时每 20 刻回血。
-        // `continuousHeal`: heal every 20 ticks in clouds or a precipitating biome.
+        // `continuousHeal`：`isInClouds()` 或 `precipitationAt(blockPosition) != NONE`
+        // （淋着雨雪）时每 20 刻回血。
+        // `continuousHeal`: heal every 20 ticks in clouds or under rain / snow
+        // (`precipitationAt(blockPosition) != NONE`).
         let view = ctx.blocks();
         let fast = view.is_in_clouds(me.position.y, me.dimensions.1)
-            || view.biome_precipitates(me.block_position());
+            || view.precipitates_at(me.block_position());
         super::happy_ghast::continuous_heal(me, mob, fast);
     }
 }

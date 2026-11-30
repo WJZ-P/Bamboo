@@ -1508,6 +1508,13 @@ impl Level for MobLevel {
             })
     }
 
+    /// 夹具的群系处处相同，quart 查询和插值查询是同一个答案。
+    ///
+    /// The fixture biome is uniform, so the quart and the interpolated query agree.
+    fn noise_biome_id(&self, pos: BlockPos) -> i32 {
+        self.biome_id(pos)
+    }
+
     fn natural_spawn_table(
         &self,
         pos: BlockPos,

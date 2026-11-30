@@ -46,7 +46,10 @@ fn center() -> ChunkPos {
         .ok()
         .and_then(|raw| {
             let (x, z) = raw.split_once(',')?;
-            Some(ChunkPos::new(x.trim().parse().ok()?, z.trim().parse().ok()?))
+            Some(ChunkPos::new(
+                x.trim().parse().ok()?,
+                z.trim().parse().ok()?,
+            ))
         })
         .unwrap_or(ChunkPos::new(0, 0))
 }
@@ -102,7 +105,11 @@ pub(super) fn add_player(region: &mut Region, center: ChunkPos) {
 }
 
 fn clear_entities(region: &mut Region) -> usize {
-    let uids: Vec<_> = region.entities.iter_public().map(|entity| entity.uid).collect();
+    let uids: Vec<_> = region
+        .entities
+        .iter_public()
+        .map(|entity| entity.uid)
+        .collect();
     for &uid in &uids {
         region.entities.remove(uid);
     }

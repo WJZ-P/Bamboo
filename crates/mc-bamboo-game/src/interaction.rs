@@ -376,6 +376,7 @@ pub(crate) fn parallel_entity_ticks(
         };
         let view = crate::entity_view::EntityBlockView::new(crate::entity_view::ReadOnlyWorld {
             chunks,
+            biomes: crate::biome_lookup::LevelBiomes::new(chunks, &global.world_gen),
             poi,
             tick_levels,
             facts,

@@ -631,6 +631,17 @@ impl Level for OracleLevel {
         &self.random
     }
 
+    /// 官方假世界处处是平原。
+    ///
+    /// The vanilla fake world is plains everywhere.
+    fn biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
+    fn noise_biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
     /// 官方 `FakePlayer` 先加进世界，再加旁观者。格子都是空的，主副手用题目里的物品。
     ///
     /// Official adds the `FakePlayer` first, then bystanders. Armour slots start empty.

@@ -235,6 +235,8 @@ fn chunk_square(center: ChunkPos, radius: i32) -> impl Iterator<Item = ChunkPos>
 }
 
 #[cfg(test)]
+mod biome_tests;
+#[cfg(test)]
 mod stage_bench;
 
 #[cfg(test)]

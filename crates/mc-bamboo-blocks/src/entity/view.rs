@@ -696,6 +696,17 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         self.0.precipitation_facts(pos).precipitation == Precipitation::Rain
     }
 
+    fn precipitates_at(&self, pos: BlockPos) -> bool {
+        let facts = self.0.facts();
+        if !facts.weather.is_raining() || !self.can_see_sky(pos) {
+            return false;
+        }
+        if self.0.heightmap_y(pos) > pos.y {
+            return false;
+        }
+        self.0.precipitation_facts(pos).precipitation != Precipitation::None
+    }
+
     fn is_thundering(&self) -> bool {
         self.0.facts().weather.is_thundering()
     }

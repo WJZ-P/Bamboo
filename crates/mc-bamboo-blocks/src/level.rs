@@ -1157,12 +1157,41 @@ pub trait Level: LevelSideState + LevelEntities {
         crate::weather::PrecipitationFacts::PLAINS
     }
 
-    /// 这一格的群系注册表 ID（`level.getBiome(pos)`），生物按群系挑花色用。默认平原（测试用）。
+    /// 群系取自 `biome_pos`、温度和降水按 `pos` 算的降水条件。官方
+    /// `ServerLevel.tickPrecipitation` 只在高度图那一格问一次 `getBiome`，再拿这一个群系去算
+    /// 下面一格的 `shouldFreeze` / `getPrecipitationAt`。默认按 `pos` 自己的群系，给群系处处
+    /// 相同的夹具用；真实世界覆盖它。
     ///
-    /// The biome registry id at this cell, for mob variants. Plains by default.
-    fn biome_id(&self, _pos: BlockPos) -> i32 {
-        mc_bamboo_data::registries::biome::PLAINS
+    /// Precipitation facts with the biome taken at `biome_pos` and temperature at `pos`.
+    /// Vanilla `ServerLevel.tickPrecipitation` asks `getBiome` once at the heightmap cell and
+    /// uses that one biome for the cell below. Defaults to `pos`'s own biome for fixtures
+    /// with a uniform biome; real worlds override it.
+    fn precipitation_facts_from(
+        &self,
+        _biome_pos: BlockPos,
+        pos: BlockPos,
+    ) -> crate::weather::PrecipitationFacts {
+        self.precipitation_facts(pos)
     }
+
+    /// 这一格的群系注册表 ID，官方 `Level.getBiome(pos)`（八角插值）。自然刷怪的群系表、
+    /// 生物按群系挑花色、流浪商人等都读它。没有缺省实现：每个世界都必须说清楚自己的群系，
+    /// 夹具显式返回自己的固定群系。
+    ///
+    /// The biome registry id at this cell, vanilla `Level.getBiome(pos)` (octant
+    /// interpolated). Natural spawn tables, biome mob variants, the wandering trader and so
+    /// on read it. No default: every level must state its biomes; fixtures return their
+    /// fixed biome explicitly.
+    fn biome_id(&self, pos: BlockPos) -> i32;
+
+    /// 这一格所在 quart 的群系注册表 ID，官方 `BiomeManager.getNoiseBiomeAtPosition(pos)`
+    /// （不插值）。不做全分辨率的环境属性（`SNOW_GOLEM_MELTS`、`CAN_PILLAGER_PATROL_SPAWN`）
+    /// 读它。同样没有缺省实现。
+    ///
+    /// The biome registry id of the quart containing this cell, vanilla
+    /// `BiomeManager.getNoiseBiomeAtPosition(pos)` (no interpolation). Environment
+    /// attributes without full-resolution biomes read it. No default either.
+    fn noise_biome_id(&self, pos: BlockPos) -> i32;
 
     /// 官方 `ServerLevel.findLightningRod`：在 POI 里按 `LIGHTNING_ROD` 类型、
     /// `ANY` 占用口径、半径 `radius` 取最近的一根，再用 `WORLD_SURFACE - 1`
@@ -1645,14 +1674,16 @@ pub trait Level: LevelSideState + LevelEntities {
         crate::sky::baby_villager_activity(self.clock_ticks())
     }
 
-    /// `EnvironmentAttributes.SNOW_GOLEM_MELTS`：按这一格的群系查生成的表。
+    /// `EnvironmentAttributes.SNOW_GOLEM_MELTS`：这个属性不是全分辨率群系，官方按
+    /// `getNoiseBiomeAtPosition` 取这一格所在 quart 的群系，再查生成的表。
     /// 夹具可以覆盖它，模拟热群系或下界。
     ///
-    /// `EnvironmentAttributes.SNOW_GOLEM_MELTS`, looked up from the generated
-    /// biome table. Oracles can override it for hot biomes or the Nether.
+    /// `EnvironmentAttributes.SNOW_GOLEM_MELTS`: not a full-resolution attribute, so
+    /// vanilla reads the quart biome via `getNoiseBiomeAtPosition`, then the generated
+    /// table. Oracles can override it for hot biomes or the Nether.
     fn snow_golem_melts(&self, pos: BlockPos) -> bool {
         mc_bamboo_data::spawning::SNOW_GOLEM_MELTS
-            .get(usize::try_from(self.biome_id(pos)).unwrap_or(usize::MAX))
+            .get(usize::try_from(self.noise_biome_id(pos)).unwrap_or(usize::MAX))
             .copied()
             .unwrap_or(false)
     }
