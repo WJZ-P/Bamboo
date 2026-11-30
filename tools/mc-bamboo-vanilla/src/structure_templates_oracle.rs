@@ -15,7 +15,7 @@ use std::{collections::HashSet, fs, path::Path, process::Command};
 
 use mc_bamboo_data::structures as blob;
 use mc_bamboo_nbt::{Accounter, Compression, Tag, read_compressed};
-use mc_bamboo_worldgen::structure::template::StructureTemplate;
+use mc_bamboo_worldgen::structure::{template::StructureTemplate, template_place::state_of};
 
 use crate::structure_templates;
 
@@ -68,12 +68,17 @@ fn compare(stdout: &str) -> Result<(), String> {
     let mut mismatches = 0usize;
     let mut byte_mismatches = 0usize;
     let mut first: Option<(String, String, String)> = None;
+    let mut non_default = 0usize;
     for line in stdout.lines() {
         let id = line.split('\t').next().unwrap_or("");
         if id.is_empty() {
             continue;
         }
         seen.insert(id.to_owned());
+        non_default += line
+            .rsplit_once(";Nd=")
+            .and_then(|(_, count)| count.parse::<usize>().ok())
+            .unwrap_or(0);
         if line.contains("X=0") {
             byte_mismatches += 1;
         }
@@ -103,7 +108,9 @@ fn compare(stdout: &str) -> Result<(), String> {
         ));
     }
     println!(
-        "structure-templates: {total} templates, all NBT trees, counts and byte checks identical"
+        "structure-templates: {total} templates, all NBT trees, counts, byte checks and palette \
+         states identical ({non_default} non-default palette entries resolved by \
+         NbtUtils.readBlockState)"
     );
     Ok(())
 }
@@ -119,8 +126,9 @@ fn expected_line(id: &str) -> Result<String, String> {
     let hash = fnv(&norm_compound(&root));
     let template = StructureTemplate::parse(bytes)?;
     let palette_entries = template.palettes.first().map_or(0, Vec::len);
+    let (states, non_default) = palette_states(&template)?;
     let counts = format!(
-        "S={},{},{};P={};Pe={};B={};E={};J={}",
+        "S={},{},{};P={};Pe={};B={};E={};J={};St={states:x};Nd={non_default}",
         template.size.0,
         template.size.1,
         template.size.2,
@@ -131,6 +139,33 @@ fn expected_line(id: &str) -> Result<String, String> {
         template.palette_jigsaws.first().map_or(0, Vec::len)
     );
     Ok(format!("{id}\tX=1\t{hash:x}\t{counts}"))
+}
+
+/// 每个调色板项用生产代码（`template_place::state_of`）换成状态 ID，和官方
+/// `NbtUtils.readBlockState` 同样按调色板、项的顺序取哈希，另数非默认状态。生产代码
+/// 认不出的项记成 −1，和官方任何状态 ID 都不同，差异会显形。
+///
+/// Resolve every palette entry with production code (`template_place::state_of`), hash the
+/// ids the way the Java side hashes `NbtUtils.readBlockState`, and count non-default ones.
+/// An entry production code cannot resolve is hashed as -1 so it shows up as a mismatch.
+fn palette_states(template: &StructureTemplate) -> Result<(u64, usize), String> {
+    let mut ids = String::new();
+    let mut non_default = 0;
+    for palette in &template.palettes {
+        for entry in palette {
+            match state_of(entry) {
+                Some(state) => {
+                    ids.push_str(&state.to_string());
+                    let block = mc_bamboo_data::block_of_state(state).ok_or("bad state")?;
+                    non_default += usize::from(block.default_state != state);
+                }
+                None => ids.push_str("-1"),
+            }
+            ids.push(',');
+        }
+        ids.push('|');
+    }
+    Ok((fnv(&ids), non_default))
 }
 
 /// 官方 `NbtIo` 和 `read_compressed` 两边都用这套规范化：键排序、浮点用位模式。

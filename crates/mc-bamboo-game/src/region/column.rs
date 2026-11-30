@@ -86,6 +86,13 @@ pub struct RegionColumn {
     /// 盘上的 POI `DataVersion` 不是当前版本：交付时按官方
     /// `PackedChunk.versionChanged` 给这一列标脏。
     poi_version_changed: bool,
+    /// 盘上的方块调色板是以前 Bamboo 的 `{ Name, Properties }` 写法（官方 26.3 读不了）：
+    /// 交付时给这一列标脏，下次存盘换成新写法。
+    ///
+    /// The on-disk block palette uses the old Bamboo `{ Name, Properties }` keys, which
+    /// vanilla 26.3 cannot read: the column is marked dirty on delivery so the next save
+    /// rewrites it.
+    legacy_block_states: bool,
 }
 
 /// 组装盒子之前攒齐的几张表。`ChunkBlockEntities` / `ChunkRedstone` 没有 `Default`，
@@ -120,6 +127,7 @@ impl Parts {
             entities: self.entities.expect("实体盒子已经取出"),
             poi: self.poi,
             poi_version_changed: self.poi_version_changed,
+            legacy_block_states: false,
         })
     }
 }
@@ -321,6 +329,7 @@ impl RegionColumn {
             entities: ChunkEntities::default(),
             poi: PoiColumn::default(),
             poi_version_changed: false,
+            legacy_block_states: false,
         }
     }
 
@@ -338,6 +347,7 @@ impl RegionColumn {
             entities: parts.entities,
             poi: parts.poi,
             poi_version_changed: parts.poi_version_changed,
+            legacy_block_states: false,
         })
     }
 
@@ -387,6 +397,7 @@ impl RegionColumn {
         // 必须原样带回，否则读盘后村庄判定会丢掉所有已登记的 POI。
         self.poi = source.poi;
         self.poi_version_changed = source.poi_version_changed;
+        self.legacy_block_states = source.legacy_block_states;
     }
 
     /// 生成期刷怪的结果放进这个盒子（官方 `ProtoChunk.addEntity`）。和读盘的行一样，
@@ -430,6 +441,13 @@ impl RegionColumn {
     /// `Region` 放进区块时读这个标志，按区块标脏。
     pub fn poi_version_changed(&self) -> bool {
         self.poi_version_changed
+    }
+
+    /// 读盘时调色板是旧写法：交付时标脏，下次存盘重写。
+    ///
+    /// The disk palette used the old keys: mark dirty on delivery so the next save rewrites it.
+    pub fn set_legacy_block_states(&mut self, legacy: bool) {
+        self.legacy_block_states = legacy;
     }
 
     /// 读盘解码把这一列的 POI 段装进盒子（同 `adopt_upper_content` 的路径）。
@@ -747,6 +765,7 @@ impl Region {
             entities,
             poi,
             poi_version_changed,
+            legacy_block_states,
         } = *column;
         #[cfg(feature = "pipeline-bench")]
         let storage_measure =
@@ -758,6 +777,12 @@ impl Region {
         self.poi.install_column(pos, poi);
         if poi_version_changed {
             self.poi.mark_dirty(pos);
+        }
+        // 旧写法的调色板读得出来但官方读不了：标脏，下次存盘换成 `{ id, properties }`。
+        // Old palette keys read fine but not in vanilla: mark dirty so the next save
+        // writes `{ id, properties }`.
+        if legacy_block_states {
+            self.dirty.mark(pos);
         }
         self.profiler.end_sub();
 

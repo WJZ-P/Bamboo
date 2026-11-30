@@ -3,8 +3,8 @@
 //! 复合标签用 `Vec<(String, Tag)>` 保序，同一键名取最后一个（官方 `HashMap` 的行为）。
 //! 官方 `ValueInput.getIntOr` 等读法接受任意数值标签，按 Java 的数值转换取值；这里照做。
 
-use mc_bamboo_data::{block_by_name, block_id_of_state, blocks, state_count};
 use mc_bamboo_nbt::Tag;
+use mc_bamboo_protocol::block_state_nbt;
 
 use crate::BlockState;
 
@@ -235,41 +235,18 @@ pub fn with_defaults(raw: &Tag, modeled: Vec<(String, Tag)>, omit: &[&str]) -> V
     out
 }
 
-/// 官方 26.3 的 `BlockState.CODEC`：`Codec.either(注册名, FULL_CODEC)`。默认状态写成
-/// 裸注册名字符串，其它状态写成 `{ id, properties: { ... } }`（`StateHolder.codec`
-/// 按 `id` 分派，属性键是小写的 `properties`），属性值都是字符串。
+/// 官方 26.3 的 `BlockState.CODEC`：默认状态写成裸注册名字符串，其它状态写成
+/// `{ id, properties: { ... } }`。规则在 [`mc_bamboo_protocol::block_state_nbt`]，
+/// 区块调色板也用它。
 ///
-/// The 26.3 `BlockState.CODEC`: `Codec.either(name, FULL_CODEC)`. The default state is
-/// a bare registry name; any other state is `{ id, properties: { ... } }`
-/// (`StateHolder.codec` dispatches on `id`; the key is lower-case `properties`), with
-/// string values.
+/// The 26.3 `BlockState.CODEC`: the default state is a bare registry name, any other state
+/// is `{ id, properties: { ... } }`. The rules live in
+/// [`mc_bamboo_protocol::block_state_nbt`], shared with chunk palettes.
 pub fn encode_block_state(state: BlockState) -> Tag {
-    let block = &blocks::BLOCKS[state.block_id()];
-    if state.0 == block.default_state {
-        return Tag::String(block.name.to_owned());
-    }
-    let mut properties = Vec::new();
-    let mut offset = state.0 - block.first_state;
-    let mut remaining = state_count(state.block_id());
-    for property in block.properties {
-        let choices = property.values.len() as u32;
-        remaining /= choices;
-        let index = (offset / remaining) as usize;
-        offset %= remaining;
-        if let Some(value) = property.values.get(index) {
-            put(
-                &mut properties,
-                property.name,
-                Tag::String((*value).to_owned()),
-            );
-        }
-    }
-    let mut entries = Vec::with_capacity(2);
-    put(&mut entries, "id", Tag::String(block.name.to_owned()));
-    if !properties.is_empty() {
-        put(&mut entries, "properties", compound(properties));
-    }
-    compound(entries)
+    // 状态 ID 都来自生成表，查不到只可能是内部错误，写成空气不让存档整个失败。
+    // State ids come from the generated table; an unknown one is an internal bug and is
+    // written as air rather than failing the whole save.
+    block_state_nbt::encode(state.0).unwrap_or_else(|| Tag::String("minecraft:air".to_owned()))
 }
 
 /// 官方 `BlockState.CODEC` 的读法：裸注册名，或者 `{ id, properties }`。
@@ -281,55 +258,7 @@ pub fn encode_block_state(state: BlockState) -> Tag {
 /// rejects); those are accepted too so falling blocks and carried blocks in old saves
 /// survive. Bad data returns an [`Error`].
 pub fn decode_block_state(tag: &Tag) -> Result<BlockState> {
-    let (name, properties_tag) = match tag {
-        Tag::String(value) => (value.as_str(), None),
-        Tag::Compound(_) => match (field(tag, "id"), field(tag, "Name")) {
-            (Some(Tag::String(value)), _) => (value.as_str(), field(tag, "properties")),
-            (None, Some(Tag::String(value))) => (value.as_str(), field(tag, "Properties")),
-            _ => return Err(Error::new("block state has no id")),
-        },
-        _ => return Err(Error::new("block state must be a string or a compound")),
-    };
-    let block = block_by_name(name).ok_or_else(|| Error::new(format!("unknown block {name}")))?;
-    let id = block_id_of_state(block.first_state)
-        .ok_or_else(|| Error::new(format!("block {name} has no states")))?;
-    // `lenientOptionalFieldOf("properties")`：不是复合标签就当没写，用默认状态。
-    // `lenientOptionalFieldOf("properties")`: anything but a compound counts as absent.
-    let Some(Tag::Compound(properties)) = properties_tag else {
-        return Ok(BlockState(block.default_state));
-    };
-    let count = state_count(id);
-    let mut offset = 0u32;
-    let mut remaining = count;
-    let mut default_offset = block.default_state - block.first_state;
-    for property in block.properties {
-        let choices = property.values.len() as u32;
-        remaining /= choices;
-        let default_index = default_offset / remaining;
-        default_offset %= remaining;
-        let value = properties
-            .iter()
-            .rev()
-            .find(|(key, _)| key == property.name)
-            .map(|(_, value)| value);
-        // `StateDefinition.appendPropertyCodec`：`fieldOf(name).orElseGet(默认状态的值)`，
-        // 缺这一项、值不认识或者不是字符串都用默认状态里的那个值。
-        // `StateDefinition.appendPropertyCodec`: `fieldOf(name).orElseGet(default value)`;
-        // a missing, unknown or non-string value takes the default state's value.
-        let index = match value {
-            Some(Tag::String(value)) => property
-                .values
-                .iter()
-                .position(|candidate| *candidate == value)
-                .map_or(default_index, |index| index as u32),
-            _ => default_index,
-        };
-        offset += index * remaining;
-    }
-    let state = block.first_state + offset;
-    (state < blocks::TOTAL_STATES)
-        .then_some(BlockState(state))
-        .ok_or_else(|| Error::new(format!("block {name} state {state} is out of range")))
+    block_state_nbt::decode(tag).map(BlockState).map_err(Error)
 }
 
 /// 从原样保留的条目里去掉一组键，交给调用方重建。
