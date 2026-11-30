@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { startLogStream } from "./state/logStore";
 import { startMetricsStream } from "./state/metricsStore";
-import { installStoneTexture } from "./theme/stoneTexture";
+import { installTextures } from "./theme/textures";
 
 // 浏览器预览：开发模式下页面不在 Tauri 里时，先装上假后端再启动界面。
 // `import.meta.env.DEV` 在生产构建里是常量 false，整段连同假数据模块都会被摇掉。
@@ -16,7 +16,7 @@ if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
   installMock();
 }
 
-installStoneTexture();
+installTextures();
 void startLogStream();
 void startMetricsStream();
 

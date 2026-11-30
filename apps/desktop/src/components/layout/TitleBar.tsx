@@ -1,55 +1,127 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect, useState } from "react";
 import styled from "styled-components";
 
-import icon from "../../assets/icon.png";
-import { useServer } from "../../state/ServerContext";
-import { raisedBevel } from "../../theme/bevel";
-import { CloseIcon, MaximizeIcon, MinimizeIcon, StatusLamp } from "../pixel";
+import { Glyph, type GlyphName, Item } from "../../art/Pix";
+import { usePref } from "../../state/prefs";
+import { type ServerPhase, useServer } from "../../state/ServerContext";
+import { textShadow } from "../../theme/mixins";
+import { StatusLamp } from "../ui";
 
 const Bar = styled.header`
+  position: relative;
+  z-index: 20;
   display: flex;
   flex: none;
   align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding-left: 10px;
-  border-bottom: 4px solid ${({ theme }) => theme.color.black};
-  background: ${({ theme }) => theme.color.stone.dark};
-  ${({ theme }) => raisedBevel(theme.color.stone.base, "#222222", 2)}
+  gap: 10px;
+  height: ${({ theme }) => theme.layout.titleBar}px;
+  padding-left: 6px;
+  border-bottom: 2px solid ${({ theme }) => theme.color.ink};
+  background-color: #26262b;
+  background-image: var(--tex-deepslate);
+  background-size: 32px 32px;
+  box-shadow:
+    inset 0 2px 0 0 rgba(255, 255, 255, 0.12),
+    inset 0 -2px 0 0 rgba(0, 0, 0, 0.45),
+    0 4px 0 0 rgba(0, 0, 0, 0.3);
 `;
 
-const Logo = styled.img`
-  width: 20px;
-  height: 20px;
+const Brand = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  ${textShadow()}
+`;
+
+const Sub = styled.span`
+  color: ${({ theme }) => theme.color.textFaint};
+`;
+
+const Grow = styled.div`
+  flex: 1;
+  align-self: stretch;
+`;
+
+const Status = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  padding: 0 10px 0 12px;
+  border: 2px solid ${({ theme }) => theme.color.ink};
+  background: rgba(0, 0, 0, 0.42);
+  box-shadow:
+    inset 2px 2px 0 0 rgba(0, 0, 0, 0.5),
+    inset -2px -2px 0 0 rgba(255, 255, 255, 0.08);
+  color: ${({ theme }) => theme.color.textDim};
+  white-space: nowrap;
   pointer-events: none;
 `;
 
-const Name = styled.span`
-  flex: 1;
-  text-shadow: 2px 2px 0 ${({ theme }) => theme.color.black};
+const Strong = styled.span`
+  color: ${({ theme }) => theme.color.text};
+`;
+
+/** 标题栏上的小按钮：暂停或者继续背景世界的动画。 */
+const BackdropButton = styled.button`
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 2px solid ${({ theme }) => theme.color.ink};
+  background: rgba(0, 0, 0, 0.42);
+  box-shadow:
+    inset 2px 2px 0 0 rgba(255, 255, 255, 0.12),
+    inset -2px -2px 0 0 rgba(0, 0, 0, 0.5);
+  color: ${({ theme }) => theme.color.textDim};
+
+  &:hover {
+    border-color: #ffffff;
+    color: #ffffff;
+  }
+
+  &:focus-visible {
+    outline: 2px solid ${({ theme }) => theme.color.gold};
+    outline-offset: 2px;
+  }
 `;
 
 /** 单独放一层，窗口按钮之间才不会带上标题栏的间距。 */
 const WindowControls = styled.div`
   display: flex;
   align-self: stretch;
+  margin-left: 2px;
 `;
 
 const WindowButton = styled.button<{ $danger?: boolean }>`
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
+  width: 46px;
   padding: 0;
   border: 0;
-  border-left: 2px solid ${({ theme }) => theme.color.black};
+  border-left: 2px solid rgba(0, 0, 0, 0.55);
   background: none;
-  color: ${({ theme }) => theme.color.text};
-  cursor: pointer;
+  color: ${({ theme }) => theme.color.textDim};
 
   &:hover {
-    background: ${({ theme, $danger }) =>
-      $danger ? theme.color.redstone.base : theme.color.stone.base};
+    background-color: ${({ theme, $danger }) => ($danger ? theme.color.redstone.face : theme.color.stone.face)};
+    background-image: var(--tex-${({ $danger }) => ($danger ? "redstone" : "stone")});
+    background-size: 32px 32px;
+    box-shadow:
+      inset 2px 2px 0 0 rgba(255, 255, 255, 0.3),
+      inset -2px -2px 0 0 rgba(0, 0, 0, 0.4);
+    color: #ffffff;
+  }
+
+  &:active {
+    box-shadow:
+      inset 2px 2px 0 0 rgba(0, 0, 0, 0.4),
+      inset -2px -2px 0 0 rgba(255, 255, 255, 0.2);
   }
 
   &:focus-visible {
@@ -58,26 +130,82 @@ const WindowButton = styled.button<{ $danger?: boolean }>`
   }
 `;
 
+const PHASE_TEXT: Record<ServerPhase, string> = {
+  stopped: "已停止",
+  starting: "启动中",
+  running: "运行中",
+  stopping: "停止中",
+};
+
+const lampOf = (phase: ServerPhase) =>
+  phase === "running" ? "on" : phase === "stopped" ? "off" : "busy";
+
 /** 自绘标题栏。`data-tauri-drag-region` 让这块区域可以拖动窗口。 */
 export function TitleBar() {
-  const { snapshot } = useServer();
-  const appWindow = getCurrentWindow();
+  const { snapshot, phase } = useServer();
+  const [maximized, setMaximized] = useState(false);
+  const [backdrop, setBackdrop] = usePref("bamboo.backdrop", ["live", "still"] as const);
+
+  // 窗口对象要在组件里取：模块顶层调用会早于浏览器预览的假后端装好。
+  useEffect(() => {
+    const appWindow = getCurrentWindow();
+    let disposed = false;
+    const refresh = () =>
+      appWindow
+        .isMaximized()
+        .then((value) => !disposed && setMaximized(Boolean(value)))
+        .catch(() => {});
+    refresh();
+    const unlisten = appWindow.onResized(refresh).catch(() => null);
+    return () => {
+      disposed = true;
+      void unlisten.then((stop) => stop?.());
+    };
+  }, []);
+
+  const buttons: { label: string; glyph: GlyphName; danger?: boolean; run: () => void }[] = [
+    { label: "最小化", glyph: "minimize", run: () => void getCurrentWindow().minimize() },
+    {
+      label: maximized ? "还原" : "最大化",
+      glyph: maximized ? "restore" : "maximize",
+      run: () => void getCurrentWindow().toggleMaximize(),
+    },
+    { label: "关闭", glyph: "close", danger: true, run: () => void getCurrentWindow().close() },
+  ];
 
   return (
     <Bar data-tauri-drag-region>
-      <Logo src={icon} alt="" />
-      <Name data-tauri-drag-region>Bamboo</Name>
-      <StatusLamp $on={snapshot?.running ?? false} />
+      <Brand>
+        <Item name="bamboo" scale={2} />
+        <span>Bamboo</span>
+        <Sub>服务器控制台</Sub>
+      </Brand>
+      <Grow data-tauri-drag-region />
+      <BackdropButton
+        type="button"
+        aria-pressed={backdrop === "live"}
+        aria-label="动态背景"
+        title={backdrop === "live" ? "背景世界在动，点一下让它停住（更省电）" : "背景世界停住了，点一下让它动起来"}
+        onClick={() => setBackdrop(backdrop === "live" ? "still" : "live")}
+      >
+        <Glyph name={backdrop === "live" ? "pause" : "play"} />
+      </BackdropButton>
+      <Status>
+        <StatusLamp $state={lampOf(phase)} />
+        <Strong>{PHASE_TEXT[phase]}</Strong>
+        {phase === "running" && snapshot?.address && <span>{snapshot.address}</span>}
+        {phase === "running" && (
+          <span>
+            {snapshot?.players.length ?? 0}/{snapshot?.maxPlayers ?? 0} 人
+          </span>
+        )}
+      </Status>
       <WindowControls>
-        <WindowButton type="button" aria-label="最小化" onClick={() => appWindow.minimize()}>
-          <MinimizeIcon />
-        </WindowButton>
-        <WindowButton type="button" aria-label="最大化" onClick={() => appWindow.toggleMaximize()}>
-          <MaximizeIcon />
-        </WindowButton>
-        <WindowButton $danger type="button" aria-label="关闭" onClick={() => appWindow.close()}>
-          <CloseIcon />
-        </WindowButton>
+        {buttons.map(({ label, glyph, danger, run }) => (
+          <WindowButton key={glyph} type="button" aria-label={label} title={label} $danger={danger} onClick={run}>
+            <Glyph name={glyph} />
+          </WindowButton>
+        ))}
       </WindowControls>
     </Bar>
   );

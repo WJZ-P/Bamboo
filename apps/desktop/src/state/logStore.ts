@@ -1,6 +1,7 @@
 import { type LogLine, onLogBatch, recentLogs } from "../api/bamboo";
 
-const MAX_LINES = 1000;
+/** 界面最多留这么多行；列表是虚拟滚动的，行数多不影响渲染。 */
+export const MAX_LINES = 10_000;
 
 let lines: LogLine[] = [];
 const listeners = new Set<() => void>();
@@ -12,12 +13,13 @@ function append(batch: LogLine[]) {
   if (fresh.length === 0) {
     return;
   }
-  lines = [...lines, ...fresh].slice(-MAX_LINES);
+  const next = lines.concat(fresh);
+  lines = next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
   listeners.forEach((listener) => listener());
 }
 
 /**
- * 日志放在 React 之外，只有控制台页面会订阅。
+ * 日志放在 React 之外，只有显示日志的组件会订阅。
  * 日志是高频数据，放进顶层 state 会让整棵组件树跟着重渲染。
  */
 export const logStore = {

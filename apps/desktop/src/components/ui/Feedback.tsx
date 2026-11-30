@@ -1,0 +1,331 @@
+import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import styled, { css, keyframes } from "styled-components";
+
+import { avatarOf } from "../../art/avatar";
+import { Item } from "../../art/Pix";
+import { type Toast, toastStore } from "../../state/toastStore";
+import { textShadow } from "../../theme/mixins";
+import { Button } from "./Button";
+import { Container, Slot } from "./Panel";
+
+// ---------------------------------------------------------------- 状态灯
+
+const breathe = keyframes`
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 0.9; }
+`;
+
+const blink = keyframes`
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.25; }
+`;
+
+type LampState = "on" | "off" | "busy";
+
+const LAMP = {
+  on: { face: "#7fe04f", light: "#d6ffb8", halo: "rgba(127, 224, 79, 0.55)" },
+  off: { face: "#6a3a36", light: "#8f5a52", halo: "transparent" },
+  busy: { face: "#ffd83d", light: "#fff3a0", halo: "rgba(255, 216, 61, 0.5)" },
+} as const;
+
+/**
+ * 方形的红石灯。亮着时外面一圈光晕慢慢呼吸（只动透明度），忙的时候整盏灯快闪。
+ * A square lamp: its halo breathes while on (opacity only) and the lamp blinks when busy.
+ */
+export const StatusLamp = styled.span<{ $state: LampState; $size?: number }>`
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: ${({ $size = 12 }) => $size}px;
+  height: ${({ $size = 12 }) => $size}px;
+  border: 2px solid ${({ theme }) => theme.color.ink};
+  background: ${({ $state }) => LAMP[$state].face};
+  box-shadow: inset 2px 2px 0 0 ${({ $state }) => LAMP[$state].light};
+  ${({ $state }) =>
+    $state === "busy" &&
+    css`
+      animation: ${blink} 0.5s steps(1) infinite;
+    `}
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+    border: 2px solid ${({ $state }) => LAMP[$state].halo};
+    ${({ $state }) =>
+      $state === "on" &&
+      css`
+        animation: ${breathe} 2s ease-in-out infinite;
+      `}
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+
+    &::after {
+      animation: none;
+      opacity: 0.6;
+    }
+  }
+`;
+
+// ---------------------------------------------------------------- 滚动的数字
+
+const Reel = styled.span`
+  display: inline-block;
+  height: 1.25em;
+  overflow: hidden;
+  line-height: 1.25;
+  vertical-align: bottom;
+`;
+
+const Strip = styled.span`
+  display: flex;
+  flex-direction: column;
+  transition: transform 180ms ${({ theme }) => theme.motion.ease};
+  will-change: transform;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+`;
+
+const DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
+/**
+ * 像里程表一样逐位滚动的数字：每一位是一条 0 到 9 的竖带，换数字时整条上下滑（只动
+ * `transform`）。不是数字的字符原样显示。
+ */
+export function Odometer({ text }: { text: string }) {
+  return (
+    <span aria-label={text} role="text" style={{ whiteSpace: "nowrap" }}>
+      {[...text].map((char, index) => {
+        const digit = DIGITS.indexOf(char);
+        if (digit < 0) {
+          return (
+            <span key={index} aria-hidden>
+              {char}
+            </span>
+          );
+        }
+        return (
+          <Reel key={index} aria-hidden>
+            <Strip style={{ transform: `translateY(${-digit * 1.25}em)` }}>
+              {DIGITS.map((value) => (
+                <span key={value}>{value}</span>
+              ))}
+            </Strip>
+          </Reel>
+        );
+      })}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------- 提示条
+
+const slideIn = keyframes`
+  from {
+    opacity: 0;
+    transform: translate3d(48px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+`;
+
+const slideOut = keyframes`
+  to {
+    opacity: 0;
+    transform: translate3d(48px, 0, 0);
+  }
+`;
+
+const ToastStack = styled.div`
+  position: absolute;
+  top: ${({ theme }) => theme.layout.titleBar + 12}px;
+  right: 14px;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+`;
+
+const TOAST_TITLE = { info: "#ffffff", success: "#ffd83d", error: "#ff7a6a" } as const;
+
+const ToastCard = styled.div<{ $leaving?: boolean; $kind: Toast["kind"] }>`
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 340px;
+  padding: 10px 12px;
+  border: 2px solid ${({ theme }) => theme.color.ink};
+  background-color: #1c1c22;
+  background-image: var(--tex-deepslate);
+  background-size: 32px 32px;
+  box-shadow:
+    inset 2px 2px 0 0 rgba(255, 255, 255, 0.16),
+    inset -2px -2px 0 0 rgba(0, 0, 0, 0.5),
+    inset 0 0 0 4px ${({ $kind }) => ($kind === "error" ? "rgba(216, 56, 44, 0.55)" : "transparent")},
+    4px 4px 0 0 rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  animation: ${({ $leaving }) => ($leaving ? slideOut : slideIn)}
+    ${({ $leaving }) => ($leaving ? "140ms ease-in forwards" : "220ms cubic-bezier(0.16, 1, 0.3, 1)")};
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+`;
+
+const ToastText = styled.div`
+  flex: 1;
+  min-width: 0;
+  padding-top: 2px;
+`;
+
+const ToastTitle = styled.div<{ $kind: Toast["kind"] }>`
+  color: ${({ $kind }) => TOAST_TITLE[$kind]};
+  line-height: 24px;
+  ${textShadow()}
+`;
+
+const ToastBody = styled.div`
+  color: ${({ theme }) => theme.color.text};
+  line-height: 22px;
+  overflow-wrap: anywhere;
+  user-select: text;
+`;
+
+const ToastActions = styled.div`
+  margin-top: 8px;
+`;
+
+/** 右上角的提示条，样子像游戏里弹出来的成就条：左边一个物品格，右边标题和正文。 */
+export function Toasts() {
+  const toasts = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot);
+  return (
+    <ToastStack>
+      {toasts.map((toast) => (
+        <ToastCard
+          key={toast.id}
+          $kind={toast.kind}
+          $leaving={toast.leaving}
+          role={toast.kind === "error" ? "alert" : "status"}
+        >
+          <Slot $size={44} $dark>
+            {toast.avatar ? (
+              <img src={avatarOf(toast.avatar)} alt="" width={32} height={32} />
+            ) : (
+              <Item name={toast.icon ?? "bamboo"} />
+            )}
+          </Slot>
+          <ToastText>
+            <ToastTitle $kind={toast.kind}>{toast.title}</ToastTitle>
+            {toast.body && <ToastBody>{toast.body}</ToastBody>}
+            {toast.kind === "error" && (
+              <ToastActions>
+                <Button type="button" $size="small" onClick={() => toastStore.dismiss(toast.id)}>
+                  知道了
+                </Button>
+              </ToastActions>
+            )}
+          </ToastText>
+        </ToastCard>
+      ))}
+    </ToastStack>
+  );
+}
+
+// ---------------------------------------------------------------- 弹窗
+
+const fade = keyframes`
+  from { opacity: 0; }
+  to { opacity: 1; }
+`;
+
+const pop = keyframes`
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+`;
+
+const Overlay = styled.div`
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 56px 24px 24px;
+  background: rgba(4, 5, 10, 0.72);
+  animation: ${fade} 160ms ease-out;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+`;
+
+const Dialog = styled(Container)`
+  display: flex;
+  flex-direction: column;
+  width: min(600px, 100%);
+  max-height: 100%;
+  animation: ${pop} 200ms ${({ theme }) => theme.motion.easeOut};
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+`;
+
+interface ModalProps {
+  labelledBy: string;
+  onClose: () => void;
+  children: ReactNode;
+}
+
+/** 浅灰「容器」样子的确认弹窗。Esc 或者点外面关闭，打开时焦点落到弹窗里。 */
+export function Modal({ labelledBy, onClose, children }: ModalProps) {
+  const dialogRef = useRef<HTMLElement>(null);
+  // 调用方每次渲染都会给一个新的 onClose，放进 ref 里，免得弹窗开着时反复抢焦点。
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    dialogRef.current?.querySelector<HTMLElement>("button")?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        closeRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      previous?.focus();
+    };
+  }, []);
+
+  return createPortal(
+    <Overlay
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <Dialog ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={labelledBy}>
+        {children}
+      </Dialog>
+    </Overlay>,
+    document.body,
+  );
+}

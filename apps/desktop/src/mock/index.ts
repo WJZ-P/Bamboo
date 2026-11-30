@@ -8,6 +8,7 @@
  * - `state=running`：一打开就是运行中；
  * - `players=12`：开场在线人数；
  * - `flood=200`：每秒额外灌这么多行日志，用来压虚拟滚动；
+ * - `loglevel=trace`：开场的日志级别，带上 DEBUG / TRACE 行；
  * - `fail=1`：点启动会失败，用来看错误提示；
  * - `quiet=1`：不自动进出玩家、不刷日志，截图时画面稳定。
  *
@@ -31,7 +32,7 @@ import type {
 
 const GAME_VERSION = "26.3";
 const PROTOCOL_VERSION = 777;
-const RECENT_LOGS = 1000;
+const RECENT_LOGS = 10_000;
 const RECENT_METRICS = 60;
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
@@ -339,6 +340,65 @@ function sample(timestampMs: number): MetricsSample {
   };
 }
 
+/** 控制台命令：照真实后端先回显一行，再仿几条常用命令的输出。 */
+function runCommand(line: string) {
+  if (!running) {
+    throw "服务器没有在运行，命令发不出去";
+  }
+  const text = line.trim().replace(/^\//, "");
+  if (text.length === 0) {
+    throw "命令是空的";
+  }
+  log("INFO", "bamboo_desktop::console", `> ${text}`);
+  const [name, ...rest] = text.split(/\s+/);
+  const argument = rest.join(" ");
+  window.setTimeout(() => {
+    switch (name) {
+      case "list":
+        log(
+          "INFO",
+          "mc_bamboo_command",
+          `There are ${players.length} of a max of ${settings.maxPlayers} players online: ${players.map((player) => player.name).join(", ")}`,
+        );
+        break;
+      case "say":
+        log("INFO", "mc_bamboo_server::chat", `[Server] ${argument}`);
+        break;
+      case "kick":
+        if (players.some((player) => player.name === rest[0])) {
+          log("INFO", "mc_bamboo_command", `Kicked ${rest[0]}: Kicked by an operator`);
+          leave(rest[0]);
+        } else {
+          log("ERROR", "mc_bamboo_command", "No player was found");
+        }
+        break;
+      case "stop":
+        stop();
+        break;
+      case "save-all":
+        log("INFO", "mc_bamboo_world::save", "Saving the game (this may take a moment!)");
+        log("INFO", "mc_bamboo_world::save", "Saved the game");
+        break;
+      case "seed":
+        log("INFO", "mc_bamboo_command", "Seed: [-4172144997902289642]");
+        break;
+      case "help":
+        log("INFO", "mc_bamboo_command", "/help [<command>]");
+        log("INFO", "mc_bamboo_command", "/list [uuids]");
+        log("INFO", "mc_bamboo_command", "/say <message>");
+        log("INFO", "mc_bamboo_command", "/stop");
+        break;
+      default:
+        log(
+          "ERROR",
+          "mc_bamboo_command",
+          `Unknown or incomplete command, see below for error\n${text}<--[HERE]`,
+        );
+    }
+  }, 60);
+  return null;
+}
+
 function command(name: string, payload: unknown): unknown {
   const args = (payload ?? {}) as Record<string, unknown>;
   switch (name) {
@@ -359,6 +419,8 @@ function command(name: string, payload: unknown): unknown {
       return PRESETS;
     case "merge_performance_preset":
       return { ...(args.saved as ServerSettings), ...(args.preset as PerformancePreset) };
+    case "send_command":
+      return runCommand(String(args.command ?? ""));
     case "recent_logs":
       return [...recentLogs];
     case "recent_metrics":
@@ -375,6 +437,10 @@ export function installMock() {
   mockIPC(command, { shouldMockEvents: true });
 
   const quiet = params.has("quiet");
+  const level = params.get("loglevel");
+  if (level === "debug" || level === "trace") {
+    settings = { ...settings, logLevel: level };
+  }
   const flood = numberParam("flood", 0);
 
   // 开场先补满 60 秒的曲线，免得图表空着。

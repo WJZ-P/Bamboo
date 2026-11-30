@@ -9,7 +9,7 @@ import {
 } from "react";
 import styled from "styled-components";
 
-import { raisedBevel } from "../../theme/bevel";
+import { focusRing } from "../../theme/mixins";
 
 /**
  * 上下两栏，中间一根可以拖的分隔条。
@@ -49,42 +49,41 @@ const Pane = styled.div`
   display: flex;
   flex-direction: column;
   min-height: 0;
-  overflow: hidden;
 `;
 
-/** 分隔条：石头色的凸起横条，中间三道握把；悬停稍亮，按住再亮一档。 */
+/** 分隔条：一条窄窄的石头横杠，中间三颗握点；悬停和拖动时描边变白。 */
 const Bar = styled.div<{ $dragging: boolean }>`
   position: relative;
   flex: none;
   height: ${BAR}px;
-  margin: 2px 0;
+  margin: 4px 0;
+  border: 2px solid ${({ theme, $dragging }) => ($dragging ? "#ffffff" : theme.color.ink)};
+  background-color: ${({ theme }) => theme.color.stone.face};
+  background-image: var(--tex-stone);
+  background-size: 32px 32px;
+  box-shadow:
+    inset 0 2px 0 0 rgba(255, 255, 255, 0.34),
+    inset 0 -2px 0 0 rgba(0, 0, 0, 0.42);
   cursor: row-resize;
   touch-action: none;
-  background: ${({ theme, $dragging }) => ($dragging ? theme.color.stone.light : theme.color.stone.base)};
-  border: 2px solid ${({ theme }) => theme.color.black};
-  ${({ theme }) => raisedBevel(theme.color.stone.light, theme.color.stone.dark, 2)}
+  ${focusRing}
 
   &:hover {
-    filter: brightness(1.12);
-  }
-
-  &:focus-visible {
-    outline: 2px solid ${({ theme }) => theme.color.panelLight};
-    outline-offset: 2px;
+    border-color: #ffffff;
   }
 
   &::after {
     content: "";
     position: absolute;
-    top: 50%;
+    top: 2px;
     left: 50%;
-    width: 36px;
-    height: 2px;
-    transform: translate(-50%, -3px);
-    background: ${({ theme }) => theme.color.stone.dark};
+    width: 4px;
+    height: 4px;
+    margin-left: -2px;
+    background: #2c2c33;
     box-shadow:
-      0 2px 0 ${({ theme }) => theme.color.stone.light},
-      0 4px 0 ${({ theme }) => theme.color.stone.dark};
+      -10px 0 0 #2c2c33,
+      10px 0 0 #2c2c33;
   }
 `;
 
@@ -106,15 +105,7 @@ const writeRatio = (key: string, value: number) => {
   }
 };
 
-export function PixelSplit({
-  top,
-  bottom,
-  storageKey,
-  defaultRatio,
-  minTop,
-  minBottom,
-  label,
-}: Props) {
+export function Split({ top, bottom, storageKey, defaultRatio, minTop, minBottom, label }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [ratio, setRatio] = useState(() => readRatio(storageKey, defaultRatio));
   const [height, setHeight] = useState(0);
@@ -129,7 +120,7 @@ export function PixelSplit({
     return () => observer.disconnect();
   }, []);
 
-  const space = Math.max(0, height - BAR - 4);
+  const space = Math.max(0, height - BAR - 8);
 
   /** 把想要的上栏像素高度换成比例，并按阈值吸附到收起。 */
   const apply = useCallback(
@@ -176,7 +167,8 @@ export function PixelSplit({
     writeRatio(storageKey, defaultRatio);
   };
 
-  const topPixels = Math.round(ratio * space);
+  // 取偶数，上栏的边才落在 2px 的像素网格上。
+  const topPixels = Math.round((ratio * space) / 2) * 2;
   return (
     <Root ref={rootRef}>
       <Pane
