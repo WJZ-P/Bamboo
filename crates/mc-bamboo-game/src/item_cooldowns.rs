@@ -83,6 +83,7 @@ impl ItemCooldowns {
     /// 还剩多少刻（`endTime - tickCount`），没有冷却时是 0。
     ///
     /// Ticks left (`endTime - tickCount`), or 0 without a cooldown.
+    #[cfg(any(test, feature = "oracle-samples"))]
     pub fn remaining(&self, item: i32, group: Option<&str>) -> i32 {
         self.end_time(item, group)
             .map_or(0, |end| (end - self.tick_count).max(0))
