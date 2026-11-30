@@ -31,6 +31,7 @@ pub mod shoulder;
 pub mod spit;
 pub mod splash_potion;
 pub mod store;
+mod throwable_hit;
 pub mod thrown_egg;
 pub mod view;
 pub mod wind_charge;

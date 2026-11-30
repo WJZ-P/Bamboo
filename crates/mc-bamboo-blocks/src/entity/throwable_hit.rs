@@ -1,0 +1,104 @@
+//! `Projectile.onHit` 里各种弹射物共用的两段：方块分支的 `onHitBlock`（→
+//! `BlockState.onProjectileHit`）和收尾的 `PROJECTILE_LAND` 游戏事件。箭、光灵箭和三叉戟自己在
+//! `arrow.rs` 里走同一个 [`on_projectile_hit`]；这里给鸡蛋、雪球、末影珍珠、药水、附魔之瓶和
+//! 风弹用。
+//!
+//! The two pieces of `Projectile.onHit` shared by every projectile: the block branch's
+//! `onHitBlock` (→ `BlockState.onProjectileHit`) and the closing `PROJECTILE_LAND` game event.
+//! Arrows, spectral arrows and tridents call the same [`on_projectile_hit`] from `arrow.rs`;
+//! this module serves eggs, snowballs, ender pearls, potions, experience bottles and wind
+//! charges.
+
+use mc_bamboo_core::Vec3;
+
+use super::{Entity, EntityKind, EntityUid};
+use crate::{
+    behaviour::misc::projectile_hit::{ProjectileHit, on_projectile_hit},
+    context::BlockHit,
+    game_event::{GameEvent, dispatch::EventContext},
+    world::World,
+};
+
+/// 主人是不是活体：玩家或者生物（`TntBlock.prime` 的点燃者只收 `LivingEntity`）。
+///
+/// Whether the owner is living: a player or a mob (`TntBlock.prime` only takes a
+/// `LivingEntity` igniter).
+pub(crate) fn owner_is_living(world: &World<'_>, owner: Option<EntityUid>) -> bool {
+    owner.is_some_and(|uid| {
+        world.player_views().iter().any(|player| player.uid == uid)
+            || world
+                .entity(uid)
+                .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_)))
+    })
+}
+
+/// `Projectile.onHitBlock`：让被打中的方块按 `BlockState.onProjectileHit` 反应。`me` 是这一刻
+/// 命中时的弹射物（速度、着火都按这时的值）。
+///
+/// `Projectile.onHitBlock`: let the struck block react through `BlockState.onProjectileHit`.
+/// `me` is the projectile as it is at the hit (velocity and fire as of now).
+pub(crate) fn hit_block(
+    me: &Entity,
+    world: &mut World<'_>,
+    hit: BlockHit,
+    owner: Option<EntityUid>,
+) {
+    let projectile = ProjectileHit {
+        entity_type: me.kind.entity_type(),
+        on_fire: me.remaining_fire_ticks > 0,
+        owner,
+        owner_living: owner_is_living(world, owner),
+        delta: me.delta,
+        trident: false,
+        arrow: false,
+        face: hit.face,
+        location: hit.location,
+    };
+    on_projectile_hit(world, hit.pos, &projectile);
+}
+
+/// `Projectile.onHit` 方块分支末尾的 `gameEvent(PROJECTILE_LAND, pos, Context.of(this,
+/// getBlockState(pos)))`：位置是命中格的中心，状态是方块反应之后的那一格。
+///
+/// The block branch's closing `gameEvent(PROJECTILE_LAND, pos, Context.of(this,
+/// getBlockState(pos)))`: at the struck cell's centre, with the state after the block reacted.
+pub(crate) fn land_on_block(
+    me: &Entity,
+    world: &mut World<'_>,
+    hit: BlockHit,
+    owner: Option<EntityUid>,
+) {
+    let state = world.block_state(hit.pos);
+    world.game_event(
+        GameEvent::ProjectileLand,
+        crate::world::block_center_public(hit.pos),
+        EventContext {
+            affected_state: Some(state),
+            source_entity: Some(me.id),
+            projectile_owner: owner,
+            ..EventContext::default()
+        },
+    );
+}
+
+/// `Projectile.onHit` 实体分支末尾的 `gameEvent(PROJECTILE_LAND, hit.getLocation(),
+/// Context.of(this, null))`。
+///
+/// The entity branch's closing `gameEvent(PROJECTILE_LAND, hit.getLocation(),
+/// Context.of(this, null))`.
+pub(crate) fn land_on_entity(
+    me: &Entity,
+    world: &mut World<'_>,
+    location: Vec3,
+    owner: Option<EntityUid>,
+) {
+    world.game_event(
+        GameEvent::ProjectileLand,
+        location,
+        EventContext {
+            source_entity: Some(me.id),
+            projectile_owner: owner,
+            ..EventContext::default()
+        },
+    );
+}

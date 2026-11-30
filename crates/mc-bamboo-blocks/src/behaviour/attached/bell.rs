@@ -32,7 +32,7 @@ fn connected_direction(state: BlockState) -> Direction {
 }
 
 /// `isProperHit`：钟的侧面才敲得响，挂法决定了是哪两面。
-fn is_proper_hit(state: BlockState, clicked: Direction, click_y: f64) -> bool {
+pub(crate) fn is_proper_hit(state: BlockState, clicked: Direction, click_y: f64) -> bool {
     if clicked.axis() == Axis::Y || click_y > f64::from(MAX_RING_HEIGHT) {
         return false;
     }

@@ -3091,6 +3091,12 @@ pub enum Effect {
     ///
     /// A splash healing potion heals a player by a distance-scaled amount.
     HealPlayer { target: EntityUid, amount: f32 },
+    /// `Player.awardStat(Identifier)`：给这名玩家的自定义统计加一（弹射物的主人打中标靶、
+    /// 敲响钟）。
+    ///
+    /// `Player.awardStat(Identifier)`: add one to this player's custom stat (a projectile's
+    /// owner hitting a target or ringing a bell).
+    AwardCustomStat { player: EntityUid, stat: i32 },
     /// `ElderGuardian.customServerAiStep`：只给挂上挖掘疲劳的那名玩家发
     /// `GUARDIAN_ELDER_EFFECT` 游戏事件包。
     ///

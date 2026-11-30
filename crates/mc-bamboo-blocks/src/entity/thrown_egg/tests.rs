@@ -356,3 +356,31 @@ fn burning_egg_extinguishes_when_crossing_water_into_dry_air() {
     assert_eq!(egg.remaining_fire_ticks, 0);
     assert_eq!(egg.random.state(), expected.state());
 }
+
+/// 雪球打中标靶走 `BlockState.onProjectileHit`：正中面心出 15 级信号、排 8 刻的复位；之后
+/// 发一条 `PROJECTILE_LAND`（这里没有监听者，只看信号）。
+///
+/// A snowball hitting a target goes through `BlockState.onProjectileHit`: a dead-centre
+/// hit gives a signal of 15 and schedules the reset 8 ticks later.
+#[test]
+fn a_snowball_hitting_a_target_powers_it() {
+    let target = BlockPos::new(0, 63, 0);
+    let mut level = crate::testing::TestLevel::new();
+    level.set(target, BlockState(blocks::TARGET));
+    let mut ticks = crate::BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let mut snowball = Entity::thrown_egg(&EggShot {
+        item: ItemStack::new(items::SNOWBALL, 16),
+        projectile: ThrowableKind::Snowball,
+        ..shot(Vec3::new(0.5, 64.5, 0.5))
+    });
+    snowball.delta = Vec3::new(0.0, -1.0, 0.0);
+    let id = world.spawn_entity(snowball);
+    world.tick_entities();
+    assert!(
+        world.entity(id).is_none(),
+        "the snowball breaks on the target"
+    );
+    assert_eq!(world.block_state(target).get(crate::state::POWER), 15);
+    assert!(world.has_scheduled_tick(target, BlockState(blocks::TARGET).block()));
+}

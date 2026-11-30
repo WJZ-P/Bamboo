@@ -1083,6 +1083,14 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     player.health.health = (player.health.health + amount).min(max);
                 }
             }
+            Effect::AwardCustomStat { player, stat } => {
+                crate::item_use_stats::award_custom(
+                    region,
+                    crate::inbound::PlayerId(player),
+                    stat,
+                    1,
+                );
+            }
             Effect::GuardianElderEffect { target, silent } => {
                 use mc_bamboo_protocol::packet::play::GameEvent;
                 let packet = GameEvent {

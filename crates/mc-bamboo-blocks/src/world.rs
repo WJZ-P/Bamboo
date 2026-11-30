@@ -5582,6 +5582,7 @@ mod tests {
                 | Effect::DestroyProgress { .. }
                 | Effect::PlayerEffect { .. }
                 | Effect::HealPlayer { .. }
+                | Effect::AwardCustomStat { .. }
                 | Effect::SleepInBed { .. }
                 | Effect::BredAnimals { .. }
                 | Effect::SummonedEntity { .. }

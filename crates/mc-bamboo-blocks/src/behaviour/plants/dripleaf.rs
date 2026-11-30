@@ -62,6 +62,21 @@ fn set_tilt_and_schedule_tick(
     }
 }
 
+/// `BigDripleafBlock.onProjectileHit`：不管原来倒没倒，直接 `setTiltAndScheduleTick(FULL,
+/// TILT_DOWN)`。
+///
+/// `BigDripleafBlock.onProjectileHit`: whatever the current tilt, go straight to
+/// `setTiltAndScheduleTick(FULL, TILT_DOWN)`.
+pub(crate) fn tilt_full_by_projectile(state: BlockState, world: &mut World, pos: BlockPos) {
+    set_tilt_and_schedule_tick(
+        state,
+        world,
+        pos,
+        Tilt::Full,
+        "minecraft:block.big_dripleaf.tilt_down",
+    );
+}
+
 /// `resetTilt`：原来是倾斜的才响，已经水平的不响。
 fn reset_tilt(state: BlockState, world: &mut World, pos: BlockPos) {
     let previous = state.get(TILT);

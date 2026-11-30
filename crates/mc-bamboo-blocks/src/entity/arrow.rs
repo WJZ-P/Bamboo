@@ -1906,6 +1906,9 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
         owner_living,
         delta: me.delta,
         trident: arrow.variant.is_trident(),
+        arrow: true,
+        face: hit.face,
+        location: hit.location,
     };
     crate::behaviour::misc::projectile_hit::on_projectile_hit(world, hit.pos, &projectile);
     let EntityKind::Arrow(arrow) = &mut me.kind else {

@@ -213,6 +213,10 @@ fn update_rotation(me: &mut Entity) {
 pub struct SplashHit {
     target: SplashTarget,
     location: Vec3,
+    /// 方块命中时的 `BlockHitResult`（含世界边界）。
+    ///
+    /// The `BlockHitResult` of a block hit (the world border included).
+    block: Option<crate::context::BlockHit>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,7 +260,11 @@ fn find_hit(
             let distance = from.distance_to_sqr(location);
             if distance < nearest {
                 nearest = distance;
-                best = Some(SplashHit { target, location });
+                best = Some(SplashHit {
+                    target,
+                    location,
+                    block: None,
+                });
             }
         }
     };
@@ -285,6 +293,7 @@ fn find_hit(
         block.map(|hit| SplashHit {
             target: SplashTarget::Block,
             location: hit.location,
+            block: Some(hit),
         })
     })
 }
@@ -347,6 +356,21 @@ pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: SplashHit) {
         && super::arrow::deflect_off_target(me, world, uid)
     {
         return;
+    }
+    let EntityKind::SplashPotion(potion) = &me.kind else {
+        return;
+    };
+    let owner = potion.owner;
+    // `super.onHit`：`AbstractThrownPotion` 不覆写 `onHitEntity`；方块命中先走
+    // `BlockState.onProjectileHit`。两条分支最后都发 `PROJECTILE_LAND`。
+    // `super.onHit`: `AbstractThrownPotion` does not override `onHitEntity`; a block hit runs
+    // `BlockState.onProjectileHit` first. Both branches end with `PROJECTILE_LAND`.
+    match hit.block {
+        Some(block) => {
+            super::throwable_hit::hit_block(me, world, block, owner);
+            super::throwable_hit::land_on_block(me, world, block, owner);
+        }
+        None => super::throwable_hit::land_on_entity(me, world, hit.location, owner),
     }
     let EntityKind::SplashPotion(potion) = &me.kind else {
         return;
