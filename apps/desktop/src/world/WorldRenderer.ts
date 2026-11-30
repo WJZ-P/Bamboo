@@ -67,25 +67,32 @@ const UNIFORMS = [
 
 type UniformName = (typeof UNIFORMS)[number];
 
-function compile(gl: WebGL2RenderingContext, type: number, source: string) {
+function createShader(gl: WebGL2RenderingContext, type: number, source: string) {
   const shader = gl.createShader(type);
   if (!shader) {
     throw new Error("创建着色器失败");
   }
   gl.shaderSource(shader, source);
   gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(shader) ?? "";
-    gl.deleteShader(shader);
-    throw new Error(`着色器编译失败：${log}`);
-  }
   return shader;
+}
+
+interface WorldEvents {
+  /** 着色器编译好、第一帧画出来了。 */
+  onReady: () => void;
+  /** 着色器编译或链接失败，调用方应该退回静态背景。 */
+  onFail: (reason: unknown) => void;
 }
 
 export class WorldRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
+  private readonly events: WorldEvents;
   private program: WebGLProgram | null = null;
+  private shaders: WebGLShader[] = [];
+  /** 着色器还在后台编译，编译完之前不画。 */
+  private compiling = true;
+  private announced = false;
   private texture: WebGLTexture | null = null;
   private buffer: WebGLBuffer | null = null;
   private vertexArray: WebGLVertexArrayObject | null = null;
@@ -121,8 +128,11 @@ export class WorldRenderer {
   private slowFrames = 0;
   private sampledFrames = 0;
 
-  /** 拿不到 WebGL2 或者着色器编译不过时直接抛错，由调用方退回静态背景。 */
-  constructor(canvas: HTMLCanvasElement, initialDay: number) {
+  /**
+   * 拿不到 WebGL2 时直接抛错。着色器在后台编译（有 `KHR_parallel_shader_compile` 时不卡
+   * 主线程），结果通过 `events` 通知：成功后画出第一帧调 `onReady`，失败调 `onFail`。
+   */
+  constructor(canvas: HTMLCanvasElement, initialDay: number, events: WorldEvents) {
     const gl = canvas.getContext("webgl2", {
       alpha: false,
       antialias: false,
@@ -136,6 +146,7 @@ export class WorldRenderer {
     }
     this.canvas = canvas;
     this.gl = gl;
+    this.events = events;
     this.day = this.dayFrom = this.dayTo = initialDay;
     this.setUp();
     canvas.addEventListener("webglcontextlost", this.onContextLost);
@@ -145,8 +156,8 @@ export class WorldRenderer {
 
   private setUp() {
     const { gl } = this;
-    const vertex = compile(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
-    const fragment = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
+    const vertex = createShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
+    const fragment = createShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
     const program = gl.createProgram();
     if (!program) {
       throw new Error("创建着色器程序失败");
@@ -155,17 +166,9 @@ export class WorldRenderer {
     gl.attachShader(program, fragment);
     gl.bindAttribLocation(program, 0, "aPosition");
     gl.linkProgram(program);
-    gl.deleteShader(vertex);
-    gl.deleteShader(fragment);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      const log = gl.getProgramInfoLog(program) ?? "";
-      gl.deleteProgram(program);
-      throw new Error(`着色器链接失败：${log}`);
-    }
     this.program = program;
-    for (const name of UNIFORMS) {
-      this.uniforms[name] = gl.getUniformLocation(program, name);
-    }
+    this.shaders = [vertex, fragment];
+    this.compiling = true;
 
     // 一个盖住整个画面的大三角形。
     this.vertexArray = gl.createVertexArray();
@@ -196,11 +199,39 @@ export class WorldRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
 
-    gl.useProgram(program);
-    gl.uniform1i(this.uniforms.uTerrain, 0);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     this.dirty = true;
+  }
+
+  /**
+   * 看着色器编译完没有。编译完就查结果、取 uniform 的位置；失败时抛错。
+   * 没有并行编译扩展时，第一次查询会一直等到编译结束。
+   */
+  private finishCompiling() {
+    const { gl, program } = this;
+    if (!program) {
+      return false;
+    }
+    const parallel = gl.getExtension("KHR_parallel_shader_compile");
+    if (parallel && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) {
+      return false;
+    }
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const log = [gl.getProgramInfoLog(program), ...this.shaders.map((shader) => gl.getShaderInfoLog(shader))]
+        .filter(Boolean)
+        .join("\n");
+      throw new Error(`着色器编译失败：${log}`);
+    }
+    this.shaders.forEach((shader) => gl.deleteShader(shader));
+    this.shaders = [];
+    for (const name of UNIFORMS) {
+      this.uniforms[name] = gl.getUniformLocation(program, name);
+    }
+    gl.useProgram(program);
+    gl.uniform1i(this.uniforms.uTerrain, 0);
+    this.compiling = false;
+    return true;
   }
 
   private readonly onContextLost = (event: Event) => {
@@ -306,6 +337,7 @@ export class WorldRenderer {
     this.canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
     const { gl } = this;
     // 不主动丢弃上下文：同一张画布再建渲染器时拿到的还是这个上下文。
+    this.shaders.forEach((shader) => gl.deleteShader(shader));
     gl.deleteProgram(this.program);
     gl.deleteTexture(this.texture);
     gl.deleteBuffer(this.buffer);
@@ -331,6 +363,17 @@ export class WorldRenderer {
     this.lastTick = now;
     if (this.hidden || this.lost || this.cssWidth === 0) {
       return;
+    }
+    if (this.compiling) {
+      try {
+        if (!this.finishCompiling()) {
+          return;
+        }
+      } catch (reason) {
+        this.dispose();
+        this.events.onFail(reason);
+        return;
+      }
     }
 
     const transitioning = this.dayStart >= 0;
@@ -363,6 +406,10 @@ export class WorldRenderer {
     }
     this.dirty = false;
     this.draw();
+    if (!this.announced) {
+      this.announced = true;
+      this.events.onReady();
+    }
   };
 
   /** 全速模式下连续掉帧就降档：先放大像素，最后封顶 30 帧。 */

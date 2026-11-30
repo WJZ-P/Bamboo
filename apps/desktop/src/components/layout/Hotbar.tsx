@@ -3,6 +3,7 @@ import styled from "styled-components";
 import { Item, type ItemName } from "../../art/Pix";
 import { PAGES, type PageId, useNav } from "../../state/nav";
 import { useServer } from "../../state/ServerContext";
+import { useSettingsDraft } from "../../state/SettingsDraft";
 import { textShadow } from "../../theme/mixins";
 
 const SLOT = 60;
@@ -109,6 +110,17 @@ const Count = styled.span`
   ${textShadow("#1c1c22")}
 `;
 
+/** 格子右上角的金色方点：设置页有改了还没保存的项。 */
+const Unsaved = styled.span`
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  background: ${({ theme }) => theme.color.gold};
+  box-shadow: 2px 2px 0 0 rgba(0, 0, 0, 0.7);
+`;
+
 /** 左上角的数字键提示。 */
 const Key = styled.span`
   position: absolute;
@@ -148,6 +160,7 @@ const ICONS: Record<PageId, ItemName | "head" | "grass"> = {
 export function Hotbar() {
   const { page, go } = useNav();
   const { snapshot } = useServer();
+  const { unsaved } = useSettingsDraft();
   const index = PAGES.findIndex(({ id }) => id === page);
   const online = snapshot?.running ? snapshot.players.length : 0;
 
@@ -167,6 +180,9 @@ export function Hotbar() {
               <Key aria-hidden>{position + 1}</Key>
               <Item name={ICONS[id]} scale={3} />
               {id === "players" && online > 0 && <Count aria-label={`${online} 人在线`}>{online}</Count>}
+              {id === "settings" && unsaved > 0 && (
+                <Unsaved role="img" aria-label={`${unsaved} 项设置还没保存`} title={`${unsaved} 项设置还没保存`} />
+              )}
             </Cell>
             <Label>{label}</Label>
           </Entry>

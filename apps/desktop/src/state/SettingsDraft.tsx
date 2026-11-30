@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import type { ServerSettings } from "../api/bamboo";
+import { FIELDS } from "../settings/fields";
 import { useServer } from "./ServerContext";
 
 type Editing = Partial<Record<keyof ServerSettings, string>>;
@@ -18,6 +19,8 @@ interface SettingsDraftValue {
   draft: ServerSettings | null;
   /** 数字输入框正在编辑的原文，只在当前这一轮编辑里盖住草稿的数值。 */
   editing: Editing;
+  /** 草稿里有几项和已保存的设置不一样。 */
+  unsaved: number;
   setValue: <K extends keyof ServerSettings>(key: K, value: ServerSettings[K]) => void;
   /** 数字输入框。原文留着，这样 `-` 这种半成品不会被马上吞掉。 */
   setNumberText: (key: keyof ServerSettings, text: string) => void;
@@ -73,9 +76,14 @@ export function SettingsDraftProvider({ children }: { children: ReactNode }) {
 
   const settle = useCallback(() => setEditing({}), []);
 
+  const unsaved = useMemo(
+    () => (draft && settings ? FIELDS.filter((field) => draft[field.key] !== settings[field.key]).length : 0),
+    [draft, settings],
+  );
+
   const value = useMemo(
-    () => ({ draft, editing, setValue, setNumberText, replace, patch, settle }),
-    [draft, editing, setValue, setNumberText, replace, patch, settle],
+    () => ({ draft, editing, unsaved, setValue, setNumberText, replace, patch, settle }),
+    [draft, editing, unsaved, setValue, setNumberText, replace, patch, settle],
   );
   return <SettingsDraftContext.Provider value={value}>{children}</SettingsDraftContext.Provider>;
 }

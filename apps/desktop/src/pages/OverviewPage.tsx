@@ -145,6 +145,7 @@ const AddressText = styled.code`
 const Tiles = styled.div`
   display: grid;
   flex: none;
+  container-type: inline-size;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
   ${enter(1)}
@@ -165,6 +166,13 @@ const Tile = styled.div`
   /* 图标要压在垫底的小曲线上面。 */
   & > svg {
     position: relative;
+  }
+
+  /* 窗口窄的时候六格挤不下图标，只留文字。 */
+  @container (max-width: 990px) {
+    & > svg {
+      display: none;
+    }
   }
 `;
 

@@ -22,12 +22,19 @@ const Frame = styled.div`
   pointer-events: none;
 `;
 
-const Canvas = styled.canvas`
+/** 第一帧画出来之前是透明的，画好了再淡入，不会先闪一下黑屏。 */
+const Canvas = styled.canvas<{ $ready: boolean }>`
   position: absolute;
   top: 0;
   left: 0;
   display: block;
   image-rendering: pixelated;
+  opacity: ${({ $ready }) => ($ready ? 1 : 0)};
+  transition: opacity 500ms ease-out;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
 `;
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
@@ -43,6 +50,7 @@ export function WorldBackdrop({ day, mode }: WorldBackdropProps) {
   const fallbackRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<WorldRenderer | null>(null);
   const [fallback, setFallback] = useState(false);
+  const [ready, setReady] = useState(false);
   const [reduced, setReduced] = useState(() => window.matchMedia(REDUCED_MOTION).matches);
   const dayRef = useRef(day);
   dayRef.current = day;
@@ -63,12 +71,15 @@ export function WorldBackdrop({ day, mode }: WorldBackdropProps) {
     if (!frame || !canvas) {
       return;
     }
-    let renderer: WorldRenderer;
-    try {
-      renderer = new WorldRenderer(canvas, dayRef.current);
-    } catch (reason) {
+    const fail = (reason: unknown) => {
       console.warn("背景世界退回静态画面：", reason);
       setFallback(true);
+    };
+    let renderer: WorldRenderer;
+    try {
+      renderer = new WorldRenderer(canvas, dayRef.current, { onReady: () => setReady(true), onFail: fail });
+    } catch (reason) {
+      fail(reason);
       return;
     }
     rendererRef.current = renderer;
@@ -124,7 +135,7 @@ export function WorldBackdrop({ day, mode }: WorldBackdropProps) {
 
   return (
     <Frame ref={frameRef} aria-hidden>
-      {fallback ? <Canvas ref={fallbackRef} /> : <Canvas ref={canvasRef} />}
+      {fallback ? <Canvas ref={fallbackRef} $ready /> : <Canvas ref={canvasRef} $ready={ready} />}
     </Frame>
   );
 }
