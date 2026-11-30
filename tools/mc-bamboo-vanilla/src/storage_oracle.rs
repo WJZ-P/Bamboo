@@ -19,7 +19,7 @@ use mc_bamboo_storage::{
     anvil::{RegionCompression, RegionPos, open_region},
     chunk_nbt::{ChunkEncodeExtra, decode_bytes, encode_bytes, field},
 };
-use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT, store::ChunkStore};
+use mc_bamboo_world::{MIN_Y, SECTION_COUNT, WORLD_HEIGHT, store::ChunkStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -52,6 +52,20 @@ struct Response {
     chunks: Vec<RegionChunk>,
     #[serde(default)]
     status: Option<String>,
+    /// 官方容器 codec 严格解码每一段时报的错（`parse` 自己只记日志）。
+    #[serde(default)]
+    #[serde(rename = "paletteErrors")]
+    palette_errors: Vec<String>,
+    /// 官方解出来的每个方块段的状态 ID（请求带 `states: true` 时才有）。
+    #[serde(default)]
+    states: Vec<SectionStates>,
+}
+
+/// 一个方块段的 4096 个状态 ID，下标 `(y << 8) | (z << 4) | x`。
+#[derive(Debug, Deserialize)]
+struct SectionStates {
+    y: i32,
+    ids: Vec<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -296,6 +310,13 @@ fn run_cases(
             format!("{label}: official parse did not report a full chunk"),
         );
         report.check(
+            answer.palette_errors.is_empty(),
+            format!(
+                "{label}: official container codecs rejected Bamboo data: {:?}",
+                answer.palette_errors
+            ),
+        );
+        report.check(
             answer.original.as_ref() == answer.written.as_ref(),
             format!("{label}: official parse -> write changed the NBT content"),
         );
@@ -387,6 +408,10 @@ fn run_cases(
             }
         }
     }
+
+    // 3b. 带属性的非默认方块状态，两个方向都比到每一格。
+    // 3b. Non-default block states, checked cell by cell in both directions.
+    check_block_state_palettes(stdin, lines, report)?;
 
     // 4. 三种压缩的内置／外置区块，双向对拍。
     // 4. Cross-read inline and external chunks with all three compression modes.
@@ -505,6 +530,411 @@ fn run_cases(
     }
 
     Ok(())
+}
+
+/// 一柱的全部方块，下标 `段 * 4096 + ((y << 8) | (z << 4) | x)`，从世界最低段往上。
+///
+/// Every block of a column, indexed `section * 4096 + ((y << 8) | (z << 4) | x)`.
+type ColumnCells = Vec<u32>;
+
+const SECTION_CELLS: usize = 4096;
+
+/// 区块调色板里的方块状态（`BlockState.CODEC`）：Bamboo 写、官方读，官方写、Bamboo 读，
+/// 以前 Bamboo 写的 `{ Name, Properties }` 还能读。三个区块：
+///
+/// - `every-state`：35723 个状态每个一格，覆盖全部非默认状态；
+/// - `terrain`：真实噪声地形跑完全部地物（树、草、花、矿……），上面再摆一层楼梯、
+///   台阶、含水方块、红石线、朝向方块；
+/// - `rich-1`：上面已有的随机区块，只有默认状态，作对照。
+///
+/// 每一格都比状态 ID，同时要求官方容器 codec 严格解码不报任何错（`parse` 本身对
+/// 调色板错误只写日志、用部分结果继续）。
+///
+/// Block states in chunk palettes (`BlockState.CODEC`) in both directions, plus old
+/// Bamboo `{ Name, Properties }` palettes. Every cell is compared by state id and the
+/// official container codecs must decode every section strictly without errors.
+fn check_block_state_palettes(
+    stdin: &mut impl Write,
+    lines: &mut impl Iterator<Item = Result<String, std::io::Error>>,
+    report: &mut Report,
+) -> Result<(), String> {
+    let terrain = terrain_with_showcase()?;
+    let cases: [(&str, ColumnCells); 2] =
+        [("every-state", every_state_cells()), ("terrain", terrain)];
+    for (label, cells) in &cases {
+        let column = column_from_cells(cells)?;
+        let non_default = cells
+            .iter()
+            .filter(|&&state| {
+                mc_bamboo_data::block_of_state(state)
+                    .is_some_and(|block| block.default_state != state)
+            })
+            .count();
+        report.check(
+            non_default > 0,
+            format!("{label}: the case has no non-default states"),
+        );
+        let options = ChunkEncodeExtra {
+            chunk_pos: ChunkPos::new(-6, 11),
+            ..Default::default()
+        };
+        let bytes = encode_bytes(&column, &options).map_err(|error| error.to_string())?;
+
+        // Bamboo 写、官方读：严格解码无错，每一格的状态 ID 相同，`write()` 回来内容不变。
+        // Bamboo writes, vanilla reads: no strict-decode errors, same id in every cell.
+        let answer = ask(
+            stdin,
+            lines,
+            json!({"command": "chunk-read", "nbt": encode_b64(&bytes), "states": true}),
+        )?;
+        report.check(
+            answer.palette_errors.is_empty(),
+            format!(
+                "{label}: official codecs rejected {} Bamboo sections, first: {:?}",
+                answer.palette_errors.len(),
+                answer.palette_errors.first()
+            ),
+        );
+        report.check(
+            answer.original.as_ref() == answer.written.as_ref(),
+            format!("{label}: official parse -> write changed the NBT content"),
+        );
+        let differing = differing_cells(cells, &answer.states);
+        report.check(
+            differing.0 == 0,
+            format!(
+                "{label}: {} cells differ after the official parse, first {:?}",
+                differing.0, differing.1
+            ),
+        );
+
+        // 官方再写出的字节，Bamboo 读回每一格都相同。
+        // Vanilla's rewrite reads back into the same cells in Bamboo.
+        let written = decode_b64(answer.written_nbt.as_deref().unwrap_or_default())?;
+        let decoded = decode_bytes(&written).map_err(|error| error.to_string())?;
+        let back = cells_of(&decoded.column);
+        let mismatched = back.iter().zip(cells).filter(|(a, b)| a != b).count();
+        report.check(
+            mismatched == 0,
+            format!("{label}: {mismatched} cells differ after official write -> Bamboo read"),
+        );
+
+        // 官方从同样的状态 ID 自己造区块写出来，Bamboo 读回每一格相同，再写出来和官方
+        // 写的内容按键一致（调色板项的形状也一样）。
+        // Vanilla builds the same cells from scratch; Bamboo reads them back and its
+        // rewrite matches vanilla's NBT key by key, palette entry shapes included.
+        let sections: Vec<Value> = cells
+            .chunks(SECTION_CELLS)
+            .enumerate()
+            .filter(|(_, ids)| ids.iter().any(|&id| id != blocks::AIR))
+            .map(|(index, ids)| json!({"y": index as i32 + MIN_Y / 16, "ids": ids}))
+            .collect();
+        let official = ask(
+            stdin,
+            lines,
+            json!({"command": "chunk-from-states", "x": -6, "z": 11, "sections": sections}),
+        )?;
+        report.check(
+            official.palette_errors.is_empty(),
+            format!("{label}: official chunk fails its own strict decode"),
+        );
+        let official_bytes = decode_b64(official.nbt.as_deref().unwrap_or_default())?;
+        let decoded = decode_bytes(&official_bytes).map_err(|error| error.to_string())?;
+        let back = cells_of(&decoded.column);
+        let mismatched = back.iter().zip(cells).filter(|(a, b)| a != b).count();
+        report.check(
+            mismatched == 0,
+            format!("{label}: {mismatched} cells differ after official build -> Bamboo read"),
+        );
+        let mut extra = decoded.extra();
+        extra.preserved.extend(decoded.unknown.clone());
+        let again = encode_bytes(&decoded.column, &extra).map_err(|error| error.to_string())?;
+        report.check(
+            official.canonical.as_ref() == Some(&canonical_tag(&decode_nbt(&again)?)),
+            format!("{label}: official chunk -> Bamboo -> bytes changed the content"),
+        );
+
+        // 以前 Bamboo 写的 `{ Name, Properties }`：官方不认（证明上面的检查抓得住），
+        // Bamboo 照样读回每一格，重新写盘换成官方认的写法。
+        // Old Bamboo `{ Name, Properties }` palettes: vanilla rejects them (so the checks
+        // above can fail), Bamboo still reads every cell and rewrites them in the 26.3 form.
+        let mut legacy = decode_nbt(&bytes)?;
+        let renamed = rename_palette_keys(&mut legacy);
+        report.check(
+            renamed > 0,
+            format!("{label}: no compound palette entries to rename"),
+        );
+        let mut legacy_bytes = Vec::new();
+        mc_bamboo_nbt::write_named("", &legacy, &mut legacy_bytes);
+        let rejected = ask(
+            stdin,
+            lines,
+            json!({"command": "chunk-read", "nbt": encode_b64(&legacy_bytes),
+                   "includeCanonical": false, "states": true}),
+        )?;
+        // 官方 `parse` 不抛异常，用部分结果继续：看它实际读错了多少格。
+        // Vanilla `parse` does not throw and keeps partial results: count the damage.
+        let damaged = differing_cells(cells, &rejected.states).0;
+        report.check(
+            !rejected.palette_errors.is_empty(),
+            format!("{label}: official codecs accepted the old Name/Properties palette"),
+        );
+        let old = decode_bytes(&legacy_bytes).map_err(|error| error.to_string())?;
+        let back = cells_of(&old.column);
+        let mismatched = back.iter().zip(cells).filter(|(a, b)| a != b).count();
+        report.check(
+            mismatched == 0,
+            format!("{label}: {mismatched} cells differ reading the old Bamboo palette"),
+        );
+        let resaved = encode_bytes(&old.column, &old.extra()).map_err(|error| error.to_string())?;
+        report.check(
+            resaved == bytes,
+            format!("{label}: re-saving an old Bamboo chunk did not give the 26.3 bytes"),
+        );
+        println!(
+            "block states {label}: cells={}, non_default={non_default}, renamed_entries={renamed}, \
+             official_errors_on_old_keys={}, official_cells_wrong_on_old_keys={damaged}",
+            cells.len(),
+            rejected.palette_errors.len()
+        );
+        if let Some(first) = rejected.palette_errors.first() {
+            println!("  old keys, first official error: {first:.160}");
+        }
+    }
+    Ok(())
+}
+
+/// 35723 个状态各占一格，从最低段的第 0 格往上依次排，剩下的是空气。
+fn every_state_cells() -> ColumnCells {
+    let mut cells = vec![blocks::AIR; SECTION_COUNT * SECTION_CELLS];
+    for state in 0..blocks::TOTAL_STATES {
+        cells[state as usize] = state;
+    }
+    cells
+}
+
+/// 一个跑完全部地物的真实噪声地形区块（种子 2026，取第一个树叶够多的区块），再在
+/// y = 200 往上摆一批带属性的方块：每种方块的全部状态（最多 400 个）依次铺开。
+///
+/// A real noise-terrain chunk with every feature placed (seed 2026, the first chunk with
+/// enough leaves), with a showcase of property-heavy blocks laid out from y = 200 up.
+fn terrain_with_showcase() -> Result<ColumnCells, String> {
+    use mc_bamboo_game::world_options::{LevelType, WorldGenConfig};
+    const ALL_STEPS: i32 = (1 << 11) - 1;
+    let config = WorldGenConfig {
+        seed: 2026,
+        level_type: LevelType::Normal,
+        generate_structures: false,
+        ..WorldGenConfig::default()
+    };
+    let mut found = None;
+    for (cx, cz) in [
+        (0, 0),
+        (3, -2),
+        (-5, 4),
+        (8, 8),
+        (-12, -7),
+        (20, 3),
+        (-30, 15),
+        (40, -40),
+    ] {
+        let result = mc_bamboo_game::worldgen_features::game_features_with_mask(
+            &config, cx, cz, None, ALL_STEPS,
+        )
+        .map_err(|error| format!("terrain ({cx}, {cz}): {error}"))?;
+        let layers = &result.blocks[mc_bamboo_worldgen::feature::CENTER];
+        let leaves = layers
+            .iter()
+            .flatten()
+            .filter(|&&state| {
+                mc_bamboo_data::block_of_state(state)
+                    .is_some_and(|block| block.name.ends_with("_leaves"))
+            })
+            .count();
+        if leaves >= 40 {
+            found = Some((cx, cz, layers.clone(), leaves));
+            break;
+        }
+    }
+    let (cx, cz, layers, leaves) = found.ok_or("no candidate chunk of seed 2026 has trees")?;
+    println!("block states terrain: seed 2026 chunk ({cx}, {cz}), {leaves} leaf blocks");
+    let mut cells = vec![blocks::AIR; SECTION_COUNT * SECTION_CELLS];
+    for (layer, row) in layers.iter().enumerate() {
+        let (section, local_y) = (layer / 16, layer % 16);
+        for x in 0..16 {
+            for z in 0..16 {
+                cells[section * SECTION_CELLS + (local_y << 8 | z << 4 | x)] = row[x * 16 + z];
+            }
+        }
+    }
+    let showcase = [
+        "minecraft:oak_stairs",
+        "minecraft:stone_brick_stairs",
+        "minecraft:oak_slab",
+        "minecraft:cobblestone_wall",
+        "minecraft:redstone_wire",
+        "minecraft:repeater",
+        "minecraft:comparator",
+        "minecraft:observer",
+        "minecraft:piston",
+        "minecraft:sticky_piston",
+        "minecraft:furnace",
+        "minecraft:chest",
+        "minecraft:oak_leaves",
+        "minecraft:oak_log",
+        "minecraft:oak_door",
+        "minecraft:oak_trapdoor",
+        "minecraft:oak_fence",
+        "minecraft:glass_pane",
+        "minecraft:lantern",
+        "minecraft:water",
+        "minecraft:wheat",
+        "minecraft:note_block",
+        "minecraft:rail",
+        "minecraft:ladder",
+    ];
+    let mut next = (200 - MIN_Y) as usize * 256;
+    for name in showcase {
+        let block =
+            mc_bamboo_data::block_by_name(name).ok_or_else(|| format!("no block {name}"))?;
+        let id = mc_bamboo_data::block_id_of_state(block.first_state).ok_or("block has no id")?;
+        let count = mc_bamboo_data::state_count(id).min(400);
+        for state in block.first_state..block.first_state + count {
+            let layer = next / 256;
+            let (x, z) = (next % 16, next / 16 % 16);
+            cells[layer / 16 * SECTION_CELLS + ((layer % 16) << 8 | z << 4 | x)] = state;
+            next += 1;
+        }
+    }
+    Ok(cells)
+}
+
+/// 按格子数组拼一个区块束：每段的调色板按首次出现的顺序，群系全是平原，不带光照。
+fn column_from_cells(cells: &[u32]) -> Result<Box<mc_bamboo_world::column::ChunkColumn>, String> {
+    use mc_bamboo_world::{
+        column::{ChunkColumn, ChunkColumnParts, SectionParts},
+        palette::{disk_bits, disk_data_len, write_disk_index},
+    };
+    let mut parts = ChunkColumnParts::default();
+    for section in cells.chunks(SECTION_CELLS) {
+        let mut palette: Vec<u32> = Vec::new();
+        let mut indices = Vec::with_capacity(SECTION_CELLS);
+        for &state in section {
+            let index = match palette.iter().position(|&known| known == state) {
+                Some(index) => index,
+                None => {
+                    palette.push(state);
+                    palette.len() - 1
+                }
+            };
+            indices.push(index as u32);
+        }
+        let bits = disk_bits(palette.len(), false);
+        let mut data = vec![0u64; disk_data_len(SECTION_CELLS, bits)];
+        if bits != 0 {
+            for (cell, &index) in indices.iter().enumerate() {
+                write_disk_index(&mut data, bits, cell, index);
+            }
+        }
+        parts.sections.push(SectionParts {
+            block_palette: palette,
+            block_data: data,
+            biome_palette: vec![mc_bamboo_data::registries::biome::PLAINS as u32],
+            biome_data: Vec::new(),
+        });
+    }
+    ChunkColumn::from_parts(parts)
+        .map(Box::new)
+        .map_err(|error| format!("cannot build the column: {error}"))
+}
+
+/// 区块束的全部方块，下标同 [`ColumnCells`]。
+fn cells_of(column: &mc_bamboo_world::column::ChunkColumn) -> ColumnCells {
+    let mut cells = vec![blocks::AIR; SECTION_COUNT * SECTION_CELLS];
+    for (index, cell) in cells.iter_mut().enumerate() {
+        let (section, local) = (index / SECTION_CELLS, index % SECTION_CELLS);
+        let y = MIN_Y + (section * 16 + (local >> 8)) as i32;
+        *cell = column.chunk().block(local & 15, y, local >> 4 & 15);
+    }
+    cells
+}
+
+/// 官方导出的段和期望的格子比：返回不同的格数和第一处 `(段 y, 下标, 期望, 官方)`。
+fn differing_cells(
+    cells: &[u32],
+    states: &[SectionStates],
+) -> (usize, Option<(i32, usize, u32, u32)>) {
+    let mut count = 0;
+    let mut first = None;
+    let mut seen = 0;
+    for section in states {
+        let Some(slot) = usize::try_from(section.y - MIN_Y / 16)
+            .ok()
+            .filter(|&slot| slot < SECTION_COUNT)
+        else {
+            count += section.ids.len();
+            continue;
+        };
+        seen += 1;
+        let expected = &cells[slot * SECTION_CELLS..(slot + 1) * SECTION_CELLS];
+        if section.ids.len() != SECTION_CELLS {
+            count += SECTION_CELLS;
+            continue;
+        }
+        for (index, (&want, &got)) in expected.iter().zip(&section.ids).enumerate() {
+            if want != got {
+                count += 1;
+                first.get_or_insert((section.y, index, want, got));
+            }
+        }
+    }
+    if seen != SECTION_COUNT {
+        count += (SECTION_COUNT - seen.min(SECTION_COUNT)) * SECTION_CELLS;
+    }
+    (count, first)
+}
+
+/// 把调色板里复合标签项的 `id` / `properties` 改回以前 Bamboo 写的 `Name` / `Properties`，
+/// 返回改了几项。
+fn rename_palette_keys(root: &mut Tag) -> usize {
+    let mut renamed = 0;
+    let Tag::Compound(entries) = root else {
+        return 0;
+    };
+    for (key, value) in entries.iter_mut() {
+        let (true, Tag::List(sections)) = (key == "sections", value) else {
+            continue;
+        };
+        for section in sections {
+            let Tag::Compound(fields) = section else {
+                continue;
+            };
+            for (name, container) in fields.iter_mut() {
+                let (true, Tag::Compound(container)) = (name == "block_states", container) else {
+                    continue;
+                };
+                for (name, palette) in container.iter_mut() {
+                    let (true, Tag::List(items)) = (name == "palette", palette) else {
+                        continue;
+                    };
+                    for item in items {
+                        let Tag::Compound(state) = item else {
+                            continue;
+                        };
+                        for (key, _) in state.iter_mut() {
+                            match key.as_str() {
+                                "id" => *key = "Name".to_owned(),
+                                "properties" => *key = "Properties".to_owned(),
+                                _ => {}
+                            }
+                        }
+                        renamed += 1;
+                    }
+                }
+            }
+        }
+    }
+    renamed
 }
 
 fn padded_full_chunk(pos: ChunkPos) -> Result<Vec<u8>, String> {
