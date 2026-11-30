@@ -9,9 +9,9 @@ use mc_bamboo_data::gamerules::{GameRuleDef, GameRuleKind, RULES};
 use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, blocks, bossbar, clone, damage,
     data, datapack, datapack_suggestions, effect, enchant, execute, experience, function, gamerule,
-    items, kill, loot, particle, players, playsound, random, ride, save, scoreboard, stopsound,
-    stopwatch, summon, tag, team, teleport, text, time, title, trigger, weather, world_border,
-    world_settings,
+    items, kill, loot, particle, players, playsound, random, ride, rotate, save, scoreboard,
+    stopsound, stopwatch, summon, tag, team, teleport, text, time, title, trigger, weather,
+    world_border, world_settings,
 };
 
 struct Builder {
@@ -161,6 +161,7 @@ pub(crate) fn build() -> Commands {
     register_reload(&mut builder, root);
     register_tag(&mut builder, root);
     register_teammsg(&mut builder, root);
+    register_rotate(&mut builder, root);
     Commands {
         graph: builder.graph,
         actions: builder.actions,
@@ -2270,6 +2271,26 @@ fn register_tag(builder: &mut Builder, root: usize) {
     builder.run_island(name, tag::remove);
     let list = builder.literal(targets, "list", 0);
     builder.run_island(list, tag::list);
+}
+
+/// 官方 `RotateCommand.register`：`<target> <rotation>`、`<target> facing <facingLocation>`、
+/// `<target> facing entity <facingEntity> [facingAnchor]`。
+///
+/// Official `RotateCommand.register`: `<target> <rotation>`, `<target> facing
+/// <facingLocation>` and `<target> facing entity <facingEntity> [facingAnchor]`.
+fn register_rotate(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "rotate", permission::GAMEMASTERS);
+    let target = builder.argument(command, "target", entity_argument(), 0);
+    let rotation = builder.argument(target, "rotation", ArgumentType::Rotation, 0);
+    builder.run_island(rotation, rotate::rotation);
+    let facing = builder.literal(target, "facing", 0);
+    let entity = builder.literal(facing, "entity", 0);
+    let facing_entity = builder.argument(entity, "facingEntity", entity_argument(), 0);
+    builder.run_island(facing_entity, rotate::facing_entity);
+    let anchor = builder.argument(facing_entity, "facingAnchor", ArgumentType::EntityAnchor, 0);
+    builder.run_island(anchor, rotate::facing_entity);
+    let location = builder.argument(facing, "facingLocation", ArgumentType::Vec3, 0);
+    builder.run_island(location, rotate::facing_location);
 }
 
 fn entity_argument() -> ArgumentType {

@@ -89,6 +89,7 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("kill", CommandClass::Island),
     ("ride", CommandClass::Island),
     ("tag", CommandClass::Island),
+    ("rotate", CommandClass::Island),
     ("damage", CommandClass::Island),
     ("effect", CommandClass::Island),
     ("teleport", CommandClass::CrossIsland),
@@ -199,6 +200,7 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("kill", CommandScope::World),
     ("ride", CommandScope::World),
     ("tag", CommandScope::World),
+    ("rotate", CommandScope::World),
     ("damage", CommandScope::World),
     ("effect", CommandScope::World),
     ("teleport", CommandScope::World),
@@ -287,10 +289,10 @@ mod tests {
         // Plus `/trigger`.
         // 再加上 `/stopwatch`、`/function`、`/return`、`/schedule`、`/datapack`、`/reload`。
         // Plus `/stopwatch`, `/function`, `/return`, `/schedule`, `/datapack` and `/reload`.
-        // 再加上 `/tag`、`/teammsg` 和 `/tm`。
-        // Plus `/tag`, `/teammsg` and `/tm`.
-        assert_eq!(roots.len(), 71);
-        assert_eq!(CLASSES.len(), 71);
+        // 再加上 `/tag`、`/teammsg`、`/tm` 和 `/rotate`。
+        // Plus `/tag`, `/teammsg`, `/tm` and `/rotate`.
+        assert_eq!(roots.len(), 72);
+        assert_eq!(CLASSES.len(), 72);
         // 每个顶层字面量都定了范围（计划 4.5），不多不少。
         // Every root literal has a scope (plan 4.5), no more and no fewer.
         let scoped: BTreeSet<&str> = SCOPES.iter().map(|(name, _)| *name).collect();

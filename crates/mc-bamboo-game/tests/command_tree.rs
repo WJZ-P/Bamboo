@@ -52,6 +52,7 @@ const ROOTS: &[&str] = &[
     "tag",
     "teammsg",
     "tm",
+    "rotate",
 ];
 
 /// 从官方报告里取一个根节点。

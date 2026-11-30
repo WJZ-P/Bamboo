@@ -57,6 +57,7 @@ pub(crate) mod predicate_view;
 mod random;
 mod response;
 mod ride;
+mod rotate;
 mod save;
 mod scoreboard;
 pub(crate) mod select;

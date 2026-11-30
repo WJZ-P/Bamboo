@@ -1743,7 +1743,10 @@ fn target_pose(region: &Region, target: Target) -> Option<(Vec3, f32, f32)> {
     }
 }
 
-fn eye_height(region: &Region, target: Target) -> f64 {
+/// 目标的眼高（`Entity.getEyeHeight()`）；`/rotate` 的锚点也用它。
+///
+/// The target's eye height (`Entity.getEyeHeight()`); `/rotate` anchors use it too.
+pub(crate) fn eye_height(region: &Region, target: Target) -> f64 {
     match target {
         Target::Player(id) => region
             .players
