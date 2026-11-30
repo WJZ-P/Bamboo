@@ -207,6 +207,98 @@ pub fn post_features_3x3(
     Ok(out)
 }
 
+/// 一个来源中心在干净 3×3 上跑 FEATURES 时写进目标区块的东西。
+///
+/// What one source centre writes into the target chunk when it runs FEATURES on a
+/// clean 3×3.
+pub struct SourceWrites {
+    /// 世界坐标和最终状态，每格一条。目标自己只记真正变了的格；邻居记所有
+    /// `setBlock` 过的格（和 `ChunkgenOracle.writeIsolatedFeatures` 的口径一致）。
+    ///
+    /// World positions with their final state, one per cell. The target itself lists
+    /// only changed cells; neighbours list every cell they `setBlock` (the
+    /// `ChunkgenOracle.writeIsolatedFeatures` convention).
+    pub writes: Vec<(i32, i32, i32, u32)>,
+    /// 新记进目标区块的 `PostProcessing`，按调用顺序。
+    /// New `PostProcessing` marks in the target, in call order.
+    pub marks: Vec<(i32, i32, i32)>,
+    /// 写进目标区块的方块实体。 Block entities written into the target.
+    pub block_entities: Vec<((i32, i32, i32), mc_bamboo_nbt::Tag)>,
+}
+
+/// 目标区块的 9 个来源（下标 `(dz+1)*3 + (dx+1)`，来源相对目标的偏移）各在干净的
+/// 3×3 CARVERS 上跑一遍 `applyBiomeDecoration`，收集写进目标的东西。
+///
+/// Run `applyBiomeDecoration` for each of the target's 9 sources (index
+/// `(dz+1)*3 + (dx+1)`, the source's offset from the target) on a clean 3×3 of
+/// CARVERS chunks and collect what lands in the target.
+pub fn source_writes_into(
+    generator: &Generator<'_>,
+    x: i32,
+    z: i32,
+) -> Result<Vec<SourceWrites>, String> {
+    let clean = carvers_chunk(generator, x, z)?.blocks;
+    let (min_y, _) = generator.level_bounds();
+    let mut out = Vec::with_capacity(9);
+    for slot in 0..9_i32 {
+        let (sdx, sdz) = (slot % 3 - 1, slot / 3 - 1);
+        let input = feature_input(generator, x + sdx, z + sdz)?;
+        let input_marks: usize = input.post_processing.iter().map(Vec::len).sum();
+        let result = generator.features(&input, (1 << 11) - 1, None)?;
+        if result.unsupported {
+            return Err(format!(
+                "source ({},{}) reported unsupported features",
+                x + sdx,
+                z + sdz
+            ));
+        }
+        // 目标在这个来源的 3×3 里的下标。 The target's index in this source's 3×3.
+        let view = ((1 - sdz) * 3 + (1 - sdx)) as usize;
+        let in_target = |wx: i32, wz: i32| wx >> 4 == x && wz >> 4 == z;
+        let writes = if slot == 4 {
+            let mut writes = Vec::new();
+            for (layer, (after, before)) in result.blocks[view].iter().zip(&clean).enumerate() {
+                for (cell, (&after, &before)) in after.iter().zip(before).enumerate() {
+                    if after != before {
+                        writes.push((
+                            x * 16 + (cell / 16) as i32,
+                            min_y + layer as i32,
+                            z * 16 + (cell % 16) as i32,
+                            after,
+                        ));
+                    }
+                }
+            }
+            writes
+        } else {
+            let mut last: BTreeMap<(i32, i32, i32), u32> = BTreeMap::new();
+            for &(wx, wy, wz, state) in &result.deltas[view] {
+                last.insert((wx, wy, wz), state);
+            }
+            last.into_iter()
+                .map(|((wx, wy, wz), state)| (wx, wy, wz, state))
+                .collect()
+        };
+        let marks = result.post_processing[input_marks..]
+            .iter()
+            .copied()
+            .filter(|&(wx, _, wz)| in_target(wx, wz))
+            .collect();
+        let block_entities = result
+            .block_entities
+            .iter()
+            .filter(|((wx, _, wz), _)| in_target(*wx, *wz))
+            .cloned()
+            .collect();
+        out.push(SourceWrites {
+            writes,
+            marks,
+            block_entities,
+        });
+    }
+    Ok(out)
+}
+
 /// 六张高度图的逐列 `getFirstAvailable`，下标按官方 `Heightmap.getIndex(x, z) = x + z*16`。
 ///
 /// The six heightmaps' per-column `getFirstAvailable`, indexed like vanilla

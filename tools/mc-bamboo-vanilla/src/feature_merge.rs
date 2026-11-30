@@ -28,6 +28,11 @@
 //!
 //! 完工后处理（`postProcessGeneration`）的严格对拍在 `post-process` 命令里。
 //!
+//! `--dimension nether|end`：游戏层还没有这两个维度、没有 Director 可交付，只跑
+//! `isolated`：Bamboo 侧用 `mc-bamboo-worldgen` 让 9 个来源各在干净 3×3 上跑一遍，
+//! 逐来源比写集、新 `PostProcessing` 标记和方块实体，再用游戏同一个
+//! `merge_feature_writes` 把两边的写各合一遍、逐格比合成的整块。
+//!
 //! `feature-merge`: whole-chunk oracle for merging neighbor feature spills. Vanilla
 //! runs `applyBiomeDecoration` on all 9 centers around C, either each on a clean
 //! view (`isolated`, merged here with the game's own `merge_feature_writes`; must
@@ -60,6 +65,7 @@ use serde_json::Value;
 use crate::oracle::collect_log;
 
 const USAGE: &str = "usage: feature-merge <java> [--structures] [--target SEED X Z]... \
+     [--dimension overworld|nether|end] \
      [--orders isolated,center-first,center-last] [--threads N] [--show N] \
      [--break-drop-neighbor DX DZ | --break-drop-neighbor-marks DX DZ | --break-largest-state | --break-drop-block-entities] \
      | --scan SEED X0 Z0 SIDE [--structures]";
@@ -97,6 +103,8 @@ const DEFAULT_STRUCTURE_TARGETS: &[(i64, i32, i32)] = &[
 #[derive(Debug)]
 struct Options {
     structures: bool,
+    /// `--dimension nether|end`；主世界为 `None`。
+    dimension: Option<mc_bamboo_worldgen::dimension::Dimension>,
     targets: Vec<(i64, i32, i32)>,
     orders: Vec<String>,
     threads: usize,
@@ -109,6 +117,7 @@ impl Options {
     fn parse(args: &[&str]) -> Result<Self, String> {
         let mut options = Self {
             structures: false,
+            dimension: None,
             targets: Vec::new(),
             orders: vec![
                 "isolated".to_owned(),
@@ -134,6 +143,12 @@ impl Options {
         while index < args.len() {
             match args[index] {
                 "--structures" => options.structures = true,
+                "--dimension" => {
+                    use mc_bamboo_worldgen::dimension::Dimension;
+                    let dimension =
+                        Dimension::parse(&next(&mut index)?).ok_or_else(|| USAGE.to_owned())?;
+                    options.dimension = (dimension != Dimension::Overworld).then_some(dimension);
+                }
                 "--target" => {
                     let seed = number(next(&mut index)?)?;
                     let x = number(next(&mut index)?)? as i32;
@@ -182,7 +197,14 @@ impl Options {
             index += 1;
         }
         if options.targets.is_empty() {
-            options.targets = if options.structures {
+            options.targets = if let Some(dimension) = options.dimension {
+                match dimension {
+                    mc_bamboo_worldgen::dimension::Dimension::Nether => {
+                        DEFAULT_NETHER_TARGETS.to_vec()
+                    }
+                    _ => DEFAULT_END_TARGETS.to_vec(),
+                }
+            } else if options.structures {
                 DEFAULT_STRUCTURE_TARGETS.to_vec()
             } else {
                 DEFAULT_TARGETS.to_vec()
@@ -219,6 +241,9 @@ fn category(state: u32) -> &'static str {
 
 pub fn run(command: Command, queries_path: &Path, args: &[&str]) -> Result<(), String> {
     let options = Options::parse(args)?;
+    if let Some(dimension) = options.dimension {
+        return run_dimension(command, queries_path, &options, dimension);
+    }
     if let Some(scan) = options.scan {
         return scan_targets(scan, options.structures);
     }
@@ -279,6 +304,354 @@ pub fn run(command: Command, queries_path: &Path, args: &[&str]) -> Result<(), S
         return Err(format!("ChunkgenOracle.java failed: {status}\n{log}"));
     }
     report.finish()
+}
+
+/// 下界的默认目标：下界荒地（(0,0)、(1,0)）、玄武岩三角洲和绯红森林里的邻居溢出。
+/// Default nether targets: nether wastes ((0,0), (1,0)) and spills in basalt deltas
+/// and the crimson forest.
+const DEFAULT_NETHER_TARGETS: &[(i64, i32, i32)] =
+    &[(0, 0, 0), (0, 1, 0), (1, 8, -13), (42, -3, 5)];
+/// 末地的默认目标：黑曜石柱、出生平台、返回折跃门和紫颂所在的区块。
+/// Default end targets: spike, spawn platform, return gateway and chorus chunks.
+const DEFAULT_END_TARGETS: &[(i64, i32, i32)] = &[(0, 2, 0), (0, 6, 0), (1, 89, 4), (0, 68, -5)];
+
+/// `--dimension nether|end`：只跑 `isolated`，Bamboo 侧走 `mc-bamboo-worldgen`。
+///
+/// `--dimension nether|end`: `isolated` only, Bamboo through `mc-bamboo-worldgen`.
+fn run_dimension(
+    mut command: Command,
+    queries_path: &Path,
+    options: &Options,
+    dimension: mc_bamboo_worldgen::dimension::Dimension,
+) -> Result<(), String> {
+    // 缺省三种先后时只跑 isolated；显式要别的先后、结构或改坏开关都不支持。
+    // With the default three orders only isolated runs; other orders, structures and
+    // break switches are unsupported.
+    let default_orders = options.orders == ["isolated", "center-first", "center-last"];
+    let isolated_only = options.orders == ["isolated"];
+    if options.structures || options.break_mode.is_some() || !(default_orders || isolated_only) {
+        return Err(
+            "--dimension nether|end only supports the isolated order without structures or \
+             break switches"
+                .to_owned(),
+        );
+    }
+    let mut text = String::new();
+    for (seed, x, z) in &options.targets {
+        text.push_str(&format!("{seed} {x} {z}\n"));
+    }
+    fs::write(queries_path, text)
+        .map_err(|error| format!("cannot write {}: {error}", queries_path.display()))?;
+    command.args(["--through", "features", "--merge-neighbors", "isolated"]);
+    command.arg("--chunks-file").arg(queries_path);
+    command.args(["--dimension", dimension.name()]);
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("cannot run java: {error}"))?;
+    let log = collect_log(&mut child)?;
+    let stdout = child.stdout.take().ok_or("java has no stdout")?;
+    let mut report = DimensionReport {
+        dimension,
+        show: options.show,
+        lines: 0,
+        cells: 0,
+        source_writes: [0; 9],
+        marks: [0; 9],
+        block_entities: 0,
+        mismatches: Vec::new(),
+    };
+    let read = report.read(BufReader::new(stdout));
+    if read.is_err() {
+        let _ = child.kill();
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("cannot wait for java: {error}"))?;
+    let log = log.recv().unwrap_or_default().join("\n");
+    read.map_err(|error| format!("{error}\n{log}"))?;
+    if !status.success() {
+        return Err(format!("ChunkgenOracle.java failed: {status}\n{log}"));
+    }
+    report.finish(options.targets.len())
+}
+
+/// `--dimension` 路径的统计。 Statistics of the `--dimension` path.
+struct DimensionReport {
+    dimension: mc_bamboo_worldgen::dimension::Dimension,
+    show: usize,
+    lines: usize,
+    cells: u64,
+    source_writes: [u64; 9],
+    marks: [u64; 9],
+    block_entities: u64,
+    mismatches: Vec<String>,
+}
+
+impl DimensionReport {
+    fn read(&mut self, source: BufReader<impl std::io::Read>) -> Result<(), String> {
+        for line in source.lines() {
+            let line = line.map_err(|error| format!("cannot read from java: {error}"))?;
+            let value: Value =
+                serde_json::from_str(&line).map_err(|error| format!("bad oracle line: {error}"))?;
+            match value.get("type").and_then(Value::as_str) {
+                Some("header") => crate::dimension_gen::check_level_height(
+                    self.dimension,
+                    value.get("levelMinY").and_then(Value::as_i64),
+                    value.get("levelHeight").and_then(Value::as_i64),
+                )?,
+                Some("isolated") => self.on_isolated(&value)?,
+                Some("biomes" | "end") => {}
+                other => return Err(format!("unexpected oracle line {other:?}")),
+            }
+        }
+        Ok(())
+    }
+
+    fn mismatch(&mut self, text: String) {
+        if self.mismatches.len() < 20_000 {
+            self.mismatches.push(text);
+        }
+    }
+
+    /// 一条 isolated 线：逐来源比写集、新标记、方块实体，再比合成的整块。
+    /// One isolated line: per-source writes, new marks and block entities, then the
+    /// merged chunk.
+    fn on_isolated(&mut self, value: &Value) -> Result<(), String> {
+        let get = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_i64)
+                .ok_or_else(|| format!("isolated line missing {key}"))
+        };
+        let (seed, x, z) = (get("seed")?, get("x")? as i32, get("z")? as i32);
+        if get("runs")? != 9 {
+            return Err(format!("seed {seed} ({x},{z}): not all 9 centers ran"));
+        }
+        let kind = self.dimension.dimension_type();
+        let (min_y, sections) = (kind.min_y, (kind.height / 16) as usize);
+        let baseline = official_blocks(value)?;
+        if baseline.len() != kind.height as usize * 256 {
+            return Err(format!("seed {seed} ({x},{z}): {} cells", baseline.len()));
+        }
+        let palette = value
+            .get("writePalette")
+            .and_then(Value::as_array)
+            .ok_or("isolated line missing writePalette")?
+            .iter()
+            .map(|name| state_from_official_name(name.as_str().unwrap_or("")))
+            .collect::<Result<Vec<u32>, String>>()?;
+        let list = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_array)
+                .filter(|list| list.len() == 9)
+                .ok_or_else(|| format!("isolated line needs 9 {key}"))
+        };
+        let (sources, marks, entity_sources) =
+            (list("sources")?, list("marks")?, list("blockEntities")?);
+
+        let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
+        let generator =
+            mc_bamboo_worldgen::chunk::Generator::for_dimension(worldgen, self.dimension, seed)?;
+        let ours = crate::dimension_gen::source_writes_into(&generator, x, z)?;
+        let cell_of = |wx: i32, wy: i32, wz: i32| {
+            ((wy - min_y) as usize * 16 + (wx - x * 16) as usize) * 16 + (wz - z * 16) as usize
+        };
+        let mut official_groups = Vec::with_capacity(9);
+        let mut our_groups = Vec::with_capacity(9);
+        for slot in 0..9 {
+            // 写集：官方 (cell, 调色板下标)；Bamboo 的世界坐标换成同样的 cell。
+            // Writes: vanilla (cell, palette index); Bamboo's world positions → cells.
+            let mut official: BTreeMap<usize, u32> = BTreeMap::new();
+            let mut deltas = Vec::new();
+            for write in sources[slot].as_array().ok_or("source is not an array")? {
+                let pair = write.as_array().ok_or("write is not a pair")?;
+                let cell = pair.first().and_then(Value::as_u64).ok_or("bad cell")? as usize;
+                let id = pair.get(1).and_then(Value::as_u64).ok_or("bad state")? as usize;
+                let state = *palette.get(id).ok_or("write state out of palette")?;
+                official.insert(cell, state);
+                let wy = min_y + (cell / 256) as i32;
+                deltas.push((
+                    x * 16 + ((cell / 16) % 16) as i32,
+                    wy,
+                    z * 16 + (cell % 16) as i32,
+                    state,
+                ));
+            }
+            let source = &ours[slot];
+            let mine: BTreeMap<usize, u32> = source
+                .writes
+                .iter()
+                .map(|&(wx, wy, wz, state)| (cell_of(wx, wy, wz), state))
+                .collect();
+            self.source_writes[slot] += official.len() as u64;
+            if official != mine {
+                let missing = official
+                    .iter()
+                    .filter(|(cell, state)| mine.get(cell) != Some(state))
+                    .count();
+                let extra = mine
+                    .keys()
+                    .filter(|cell| !official.contains_key(cell))
+                    .count();
+                self.mismatch(format!(
+                    "seed {seed} ({x},{z}) source {}: {missing} vanilla writes absent or \
+                     different, {extra} bamboo-only",
+                    offset_name(slot)
+                ));
+            }
+            // 新标记：按段打包后逐段比（段数随区块高度）。
+            // New marks: pack per section (count follows the chunk height) and compare.
+            let official_marks = packed_sections(Some(&marks[slot]))?;
+            let mut packed = vec![Vec::new(); sections];
+            for &(wx, wy, wz) in &source.marks {
+                if let Some(list) = packed.get_mut(((wy - min_y) >> 4) as usize) {
+                    list.push(((wx & 15) | ((wy & 15) << 4) | ((wz & 15) << 8)) as u16);
+                }
+            }
+            self.marks[slot] += official_marks.iter().map(Vec::len).sum::<usize>() as u64;
+            if official_marks != packed {
+                self.mismatch(format!(
+                    "seed {seed} ({x},{z}) source {}: PostProcessing marks differ \
+                     (vanilla {:?}, bamboo {:?})",
+                    offset_name(slot),
+                    official_marks.iter().map(Vec::len).collect::<Vec<_>>(),
+                    packed.iter().map(Vec::len).collect::<Vec<_>>()
+                ));
+            }
+            // 方块实体：只比真实数据的键（去掉 id / 坐标），DUMMY 只要求 Bamboo 也有一条。
+            // Block entities: compare the meaningful keys (no id / coordinates); a DUMMY
+            // only needs Bamboo to have an entry.
+            let official_entities = official_block_entities(&entity_sources[slot])?;
+            for (at, tag) in &official_entities {
+                self.block_entities += 1;
+                let mine = source
+                    .block_entities
+                    .iter()
+                    .rev()
+                    .find(|(pos, _)| pos == at);
+                let matches = match mine {
+                    None => false,
+                    Some(_) if is_dummy(tag) => true,
+                    Some((_, ours)) => meaningful_keys(ours) == meaningful_keys(tag),
+                };
+                if !matches {
+                    self.mismatch(format!(
+                        "seed {seed} ({x},{z}) source {} block entity at {at:?}: vanilla {}, \
+                         bamboo {:?}",
+                        offset_name(slot),
+                        tag.to_snbt(),
+                        mine.map(|(_, tag)| tag.to_snbt())
+                    ));
+                }
+            }
+            official_groups.push(FeatureWrites {
+                slot: slot as u8,
+                deltas,
+                marks: Vec::new(),
+                block_entities: official_entities,
+                entities: Vec::new(),
+            });
+            our_groups.push(FeatureWrites {
+                slot: slot as u8,
+                deltas: source.writes.clone(),
+                marks: Vec::new(),
+                block_entities: source.block_entities.clone(),
+                entities: Vec::new(),
+            });
+        }
+        // 两边各用游戏同一个合并函数合成整块，再逐格比。`merge_feature_writes` 按
+        // 主世界 `-64..320` 的帧取下标，把区块底对齐垫进去再取回。
+        // Merge both sides with the game's own function and compare cell by cell. The
+        // merge indexes the overworld `-64..320` frame, so pad the chunk into it.
+        let merged = |groups: Vec<FeatureWrites>| -> Vec<u32> {
+            let below = (min_y - mc_bamboo_world::MIN_Y) as usize;
+            let mut layers = vec![vec![0_u32; 256]; mc_bamboo_world::WORLD_HEIGHT as usize];
+            for (layer, cells) in baseline.chunks(256).enumerate() {
+                layers[below + layer].copy_from_slice(cells);
+            }
+            let mut chunk = GeneratedChunk {
+                blocks: layers,
+                biomes: Vec::new(),
+                heightmaps: Default::default(),
+                post_processing: Vec::new(),
+                block_entities: Vec::new(),
+                entities: Vec::new(),
+            };
+            merge_feature_writes(&mut chunk, groups);
+            chunk.blocks[below..below + kind.height as usize]
+                .iter()
+                .flatten()
+                .copied()
+                .collect()
+        };
+        let official = merged(official_groups);
+        let bamboo = merged(our_groups);
+        for (cell, (&want, &have)) in official.iter().zip(&bamboo).enumerate() {
+            self.cells += 1;
+            if want != have {
+                self.mismatch(format!(
+                    "seed {seed} ({x},{z}) merged at ({},{},{}): vanilla {}, bamboo {}",
+                    x * 16 + ((cell / 16) % 16) as i32,
+                    min_y + (cell / 256) as i32,
+                    z * 16 + (cell % 16) as i32,
+                    official_name(want),
+                    official_name(have)
+                ));
+            }
+        }
+        self.lines += 1;
+        Ok(())
+    }
+
+    fn finish(self, targets: usize) -> Result<(), String> {
+        println!(
+            "feature-merge {}: {} isolated lines, {} merged cells, vanilla writes by source {:?}, \
+             marks by source {:?}, {} block entities, {} mismatches",
+            self.dimension.name(),
+            self.lines,
+            self.cells,
+            self.source_writes,
+            self.marks,
+            self.block_entities,
+            self.mismatches.len()
+        );
+        if self.lines != targets {
+            return Err(format!(
+                "feature-merge: {} isolated lines for {targets} targets",
+                self.lines
+            ));
+        }
+        if !self.mismatches.is_empty() {
+            for text in self.mismatches.iter().take(self.show) {
+                println!("  {text}");
+            }
+            return Err(format!(
+                "feature-merge {}: {} mismatches",
+                self.dimension.name(),
+                self.mismatches.len()
+            ));
+        }
+        println!("feature-merge {}: 0 mismatches", self.dimension.name());
+        Ok(())
+    }
+}
+
+/// 方块实体去掉 `id` 和坐标后的键值（值写成 SNBT），排好序；`saveWithoutMetadata`
+/// 无条件写的空 `components` 也去掉（和 `gen-world` 的比较口径一致）。
+/// A block entity's entries without `id` and coordinates, values as SNBT, sorted; the
+/// empty `components` `saveWithoutMetadata` always writes is dropped too (as in
+/// `gen-world`).
+fn meaningful_keys(tag: &mc_bamboo_nbt::Tag) -> Vec<(String, String)> {
+    sorted_entries(tag)
+        .into_iter()
+        .filter(|(key, value)| {
+            !matches!(key.as_str(), "id" | "x" | "y" | "z")
+                && !(key == "components" && value == "{}")
+        })
+        .collect()
 }
 
 /// `(种子, x, z)` → Director 交付的整块方块。
