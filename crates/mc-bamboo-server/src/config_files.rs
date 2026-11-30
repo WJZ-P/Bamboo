@@ -117,6 +117,12 @@ const OFFICIAL_DEFAULTS: &[(&str, &str)] = &[
     ("white-list", r#"true"#),
 ];
 
+/// `max-world-size` 的默认值和上限，官方 `DedicatedServerProperties` 里的 29999984。
+///
+/// The default and upper bound of `max-world-size`, 29999984 in vanilla
+/// `DedicatedServerProperties`.
+const MAX_WORLD_SIZE: i32 = 29_999_984;
+
 /// `server.properties` 里 Bamboo 已经实现的键。
 const IMPLEMENTED: &[&str] = &[
     "online-mode",
@@ -146,6 +152,7 @@ const IMPLEMENTED: &[&str] = &[
     "enable-status",
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
+    "max-world-size",
 ];
 
 /// 启动日志里按写回原文比较默认值的官方键（见 [`ConfigFiles::non_defaults`]）。
@@ -165,6 +172,7 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enable-status",
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
+    "max-world-size",
 ];
 
 /// `bamboo.toml` 里的全部键。
@@ -893,6 +901,12 @@ pub struct OfficialConfig {
     ///
     /// `command-spam-threshold-seconds`: the command spam threshold in seconds.
     pub command_spam_threshold_seconds: i32,
+    /// `max-world-size`：世界边界的绝对最大值，读进来就夹到 1..=29999984（官方
+    /// `DedicatedServerProperties` 的 `Mth.clamp`），写回夹过的值。
+    ///
+    /// `max-world-size`: the world border's absolute maximum, clamped to 1..=29999984 on
+    /// read (`Mth.clamp` in vanilla `DedicatedServerProperties`) and written back clamped.
+    pub max_world_size: i32,
     /// 未实现或未知的键，按读入顺序保存原文，写回时原样输出。
     passthrough: Vec<(String, String)>,
 }
@@ -939,6 +953,7 @@ impl Default for OfficialConfig {
             command_spam_threshold_seconds: get("command-spam-threshold-seconds")
                 .parse()
                 .unwrap_or(10),
+            max_world_size: get("max-world-size").parse().unwrap_or(MAX_WORLD_SIZE),
             passthrough,
         }
     }
@@ -988,6 +1003,7 @@ impl OfficialConfig {
                 "enable-status" => self.enable_status.to_string(),
                 "chat-spam-threshold-seconds" => self.chat_spam_threshold_seconds.to_string(),
                 "command-spam-threshold-seconds" => self.command_spam_threshold_seconds.to_string(),
+                "max-world-size" => self.max_world_size.to_string(),
                 _ => continue,
             };
             out.push(((*key).to_owned(), value));
@@ -1066,6 +1082,14 @@ impl OfficialConfig {
                     config.command_spam_threshold_seconds =
                         parse_i32(&value, "command-spam-threshold-seconds", file, 10);
                 }
+                // `get("max-world-size", v -> Mth.clamp(v, 1, 29999984), 29999984)`：坏值用默认，
+                // 读到的值夹进范围。
+                // A bad value takes the default; a read value is clamped into range.
+                "max-world-size" => {
+                    config.max_world_size =
+                        parse_i32(&value, "max-world-size", file, MAX_WORLD_SIZE)
+                            .clamp(1, MAX_WORLD_SIZE);
+                }
                 _ => unreachable!("IMPLEMENTED 和 match 必须同步"),
             }
         }
@@ -1097,6 +1121,7 @@ impl OfficialConfig {
             op_permission_level: self.op_permission_level,
             chat_spam_threshold_seconds: self.chat_spam_threshold_seconds,
             command_spam_threshold_seconds: self.command_spam_threshold_seconds,
+            max_world_size: self.max_world_size,
         }
     }
 
@@ -1878,10 +1903,11 @@ mod tests {
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
         // 四个世界生成键和 broadcast-console-to-ops 是实现项（59 -> 54），之后又接上
-        // 难度、默认游戏模式等 12 个键，passthrough 减到 42。
+        // 难度、默认游戏模式等 12 个键和 max-world-size，passthrough 减到 41。
         // The four world-gen keys and broadcast-console-to-ops are implemented (59 -> 54);
-        // twelve more keys (difficulty, gamemode and so on) bring passthrough down to 42.
-        assert_eq!(defaults.official.passthrough.len(), 42);
+        // twelve more keys (difficulty, gamemode and so on) and max-world-size bring
+        // passthrough down to 41.
+        assert_eq!(defaults.official.passthrough.len(), 41);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -1976,7 +2002,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 42);
+        assert_eq!(loaded.unsupported_keys().len(), 41);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -2260,6 +2286,39 @@ mod tests {
         assert_eq!(loaded.official.game_mode, GameMode::Survival);
         assert_eq!(loaded.official.spawn_protection, 16);
         assert_eq!(loaded.official.op_permission_level, 4);
+    }
+
+    /// `max-world-size`：坏值用默认 29999984，读到的值夹到 1..=29999984，写回夹过的值，
+    /// 交给世界线程的属性里也是夹过的。
+    ///
+    /// `max-world-size`: a bad value takes the default 29999984, a read value is clamped
+    /// to 1..=29999984 and written back clamped, and the world thread gets it clamped too.
+    #[test]
+    fn max_world_size_is_clamped_like_vanilla() {
+        for (text, expected) in [
+            ("max-world-size=1000\n", 1000),
+            ("max-world-size=50000000\n", 29_999_984),
+            ("max-world-size=0\n", 1),
+            ("max-world-size=-7\n", 1),
+            ("max-world-size=wide\n", 29_999_984),
+        ] {
+            let dir = Temp::new();
+            fs::write(dir.path().join(PROPERTIES_FILE), text).unwrap();
+            let loaded = read(dir.path()).unwrap();
+            assert_eq!(loaded.official.max_world_size, expected, "{text}");
+            assert_eq!(
+                loaded.official.game_properties().max_world_size,
+                expected,
+                "{text}"
+            );
+            assert!(
+                loaded
+                    .official
+                    .to_properties()
+                    .contains(&format!("max-world-size={expected}\n")),
+                "{text}"
+            );
+        }
     }
 
     #[test]

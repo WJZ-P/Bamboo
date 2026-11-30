@@ -2659,6 +2659,11 @@ pub struct ReplayPlayerEnv {
     pub fall: i32,
     pub y: f64,
     pub difficulty: i32,
+    /// 世界边界 `[centerX, centerZ, size, damagePerBlock, safeZone]`；`None` 用默认边界。
+    ///
+    /// The world border `[centerX, centerZ, size, damagePerBlock, safeZone]`; `None`
+    /// keeps the default border.
+    pub border: Option<[f64; 5]>,
     /// 故意改坏：着火不扣血 / 氧气回满速度 / 摔落伤害公式。
     pub break_fire: bool,
     pub break_air: bool,
@@ -2741,6 +2746,13 @@ pub fn replay_player_env(scene: &ReplayPlayerEnv) -> (Vec<PlayerEnvStep>, Vec<Ve
         _ => blocks::AIR,
     };
     let mut region = region::Region::new(2, 20, false);
+    if let Some([x, z, size, damage, safe]) = scene.border {
+        let border = &mut region.global.world_border;
+        let _ = border.set_center(x, z);
+        let _ = border.set_size(size);
+        let _ = border.set_damage_per_block(damage);
+        let _ = border.set_safe_zone(safe);
+    }
     region.global.difficulty = match scene.difficulty {
         0 => world_state::Difficulty::Peaceful,
         1 => world_state::Difficulty::Easy,
