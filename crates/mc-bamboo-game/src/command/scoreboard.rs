@@ -241,6 +241,7 @@ pub(crate) fn objectives_list(
             false,
         );
     }
+    feedback::set_count(count);
     Ok(())
 }
 
@@ -274,6 +275,9 @@ pub(crate) fn objectives_add(
         args([name_component.into()]),
         true,
     );
+    // 官方 `addObjective` 返回加完以后的计分项总数。
+    // Official `addObjective` returns the number of objectives after adding this one.
+    feedback::set_count(global.scoreboard().objective_count());
     Ok(())
 }
 
@@ -303,6 +307,9 @@ pub(crate) fn objectives_remove(
         args([formatted.into()]),
         true,
     );
+    // 官方 `removeObjective` 返回移除后剩下的计分项数。
+    // Official `removeObjective` returns the number of objectives left.
+    feedback::set_count(global.scoreboard().objective_count());
     Ok(())
 }
 
@@ -354,6 +361,9 @@ pub(crate) fn objectives_setdisplay(
             true,
         ),
     }
+    // 官方 `setDisplaySlot` / `clearDisplaySlot` 成功也返回 0。
+    // Official `setDisplaySlot` / `clearDisplaySlot` return 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -378,6 +388,9 @@ pub(crate) fn objectives_displayname(
             true,
         );
     }
+    // 官方 `setDisplayName` 无论改没改都返回 0。
+    // Official `setDisplayName` returns 0 whether or not it changed anything.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -417,6 +430,9 @@ fn set_render(
             true,
         );
     }
+    // 官方 `setRenderType` 返回 0。
+    // Official `setRenderType` returns 0.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -443,6 +459,9 @@ pub(crate) fn objectives_autoupdate(
         };
         ok(region, id, key, args([name.into(), formatted.into()]), true);
     }
+    // 官方 `setDisplayAutoUpdate` 返回 0。
+    // Official `setDisplayAutoUpdate` returns 0.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -464,6 +483,9 @@ pub(crate) fn objectives_numberformat(
         "commands.scoreboard.objectives.modify.objectiveFormat.clear"
     };
     ok(region, id, key, args([name.into()]), true);
+    // 官方 `setObjectiveFormat` 返回 0。
+    // Official `setObjectiveFormat` returns 0.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -534,6 +556,7 @@ pub(crate) fn players_list(
             false,
         );
     }
+    feedback::set_count(names.len());
     Ok(())
 }
 
@@ -547,6 +570,9 @@ pub(crate) fn players_list_scores(
     let name = holder.first_name().to_owned();
     let display = display_for(global, region, &holder, &name);
     let lines = global.scoreboard().player_score_lines(&name);
+    // 官方 `listTrackedPlayerScores` 返回这个持有者的分数条数。
+    // Official `listTrackedPlayerScores` returns the number of the holder's scores.
+    let count = lines.len();
     if lines.is_empty() {
         ok(
             region,
@@ -573,6 +599,7 @@ pub(crate) fn players_list_scores(
             );
         }
     }
+    feedback::set_count(count);
     Ok(())
 }
 
@@ -606,6 +633,7 @@ pub(crate) fn players_get(
         ]),
         false,
     );
+    feedback::set_result(value);
     Ok(())
 }
 
@@ -738,6 +766,9 @@ fn write_score(
         values,
         true,
     );
+    // 官方 `CommandResponseTracker.totalValue`：每个持有者写完以后的分数相加（溢出回绕）。
+    // Official `CommandResponseTracker.totalValue`: the new scores of all holders added up (wrapping).
+    feedback::set_result(total_value);
     Ok(())
 }
 
@@ -827,6 +858,9 @@ pub(crate) fn players_reset(
             );
         }
     }
+    // 官方 `resetScore(s)` 对每个持有者 `track` 一次，返回持有者个数。
+    // Official `resetScore(s)` tracks each holder once and returns the holder count.
+    feedback::set_count(holders.len());
     Ok(())
 }
 
@@ -875,6 +909,7 @@ pub(crate) fn players_enable(
             true,
         );
     }
+    feedback::set_count(unlocked.len());
     Ok(())
 }
 
@@ -946,6 +981,9 @@ pub(crate) fn players_operation(
             true,
         );
     }
+    // 官方 `performOperation` 返回每个目标算完以后的分数之和。
+    // Official `performOperation` returns the sum of every target's resulting score.
+    feedback::set_result(response.total);
     Ok(())
 }
 
@@ -1017,6 +1055,9 @@ pub(crate) fn players_display_name(
             true,
         );
     }
+    // 官方 `setScoreDisplay` 返回持有者个数。
+    // Official `setScoreDisplay` returns the holder count.
+    feedback::set_count(holders.len());
     Ok(())
 }
 
@@ -1062,6 +1103,9 @@ pub(crate) fn players_display_numberformat(
         vec![(holders.len() as i32).into(), formatted.into()]
     };
     ok(region, id, key, values, true);
+    // 官方 `setScoreNumberFormat` 返回持有者个数。
+    // Official `setScoreNumberFormat` returns the holder count.
+    feedback::set_count(holders.len());
     Ok(())
 }
 

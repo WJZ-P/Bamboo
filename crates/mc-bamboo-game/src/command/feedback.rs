@@ -30,6 +30,14 @@ pub(crate) fn set_result(value: i32) {
     COMMAND_RESULT.with(|cell| cell.set(Some(value)));
 }
 
+/// 把一个计数当返回值（官方这些地方都是 `int` 计数，不会真的超过 `i32`）。
+///
+/// Record a count as the return value (the official code counts in `int` here, so it
+/// never actually exceeds `i32`).
+pub(crate) fn set_count(count: usize) {
+    set_result(i32::try_from(count).unwrap_or(i32::MAX));
+}
+
 /// 取走并清空当前命令的返回值；没有命令显式设置时由调用方回退到「成功为 1」。
 ///
 /// Take and clear the current command's result; callers fall back to "1 on success"

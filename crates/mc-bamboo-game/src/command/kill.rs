@@ -103,6 +103,9 @@ pub(crate) fn kill(
         ),
     };
     feedback::success(region, id, message, true);
+    // 官方 `KillCommand.kill` 对每个目标 `track` 一次，返回目标数。
+    // Official `KillCommand.kill` tracks each target once and returns the count.
+    feedback::set_count(targets.len());
     Ok(())
 }
 

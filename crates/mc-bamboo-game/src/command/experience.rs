@@ -223,6 +223,11 @@ fn respond(region: &mut Region, id: PlayerId, base: &str, amount: i32, targets: 
         Component::translate(key, [amount.into(), second]),
         true,
     );
+    // 官方 `addExperience` / `setExperience` 返回 `track` 下来的玩家数（`set points` 只数
+    // 成功的）。
+    // Official `addExperience` / `setExperience` return the tracked player count (only
+    // the successful ones for `set points`).
+    feedback::set_count(targets.len());
 }
 
 /// 官方 `queryExperience`：`sendSuccess` 不广播，参数依次是显示名和值。
@@ -241,6 +246,7 @@ fn query(region: &mut Region, id: PlayerId, target: PlayerId, key: &'static str,
         Component::translate(key, [name, value.into()]),
         false,
     );
+    feedback::set_result(value);
 }
 
 #[cfg(test)]

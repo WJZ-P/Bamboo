@@ -84,6 +84,9 @@ pub(crate) fn sample(
             false,
         );
     }
+    // 官方 `randomSample` 返回抽到的数。
+    // Official `randomSample` returns the drawn value.
+    feedback::set_result(value);
     Ok(())
 }
 
@@ -157,6 +160,10 @@ pub(crate) fn reset(
         Component::translate("commands.random.reset.all.success", [(count as i32).into()]),
         false,
     );
+    // 官方 `resetAllSequences*` 返回 `RandomSequences.clear()` 清掉的序列数。
+    // Official `resetAllSequences*` return how many sequences `RandomSequences.clear()`
+    // removed.
+    feedback::set_count(count);
     Ok(())
 }
 

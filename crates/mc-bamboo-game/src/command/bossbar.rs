@@ -68,6 +68,13 @@ fn bar(global: &Global, parsed: &ParsedCommand) -> Result<String, CommandFail> {
     Ok(id)
 }
 
+/// 现有的 Boss 栏个数（官方 `CustomBossEvents.getEvents().size()`）。
+///
+/// The number of bars (official `CustomBossEvents.getEvents().size()`).
+fn count(global: &Global) -> i32 {
+    i32::try_from(global.boss_bars().ids().len()).unwrap_or(i32::MAX)
+}
+
 fn shown(global: &Global, id: &str) -> Result<Component, CommandFail> {
     global
         .boss_bars()
@@ -97,6 +104,9 @@ pub(crate) fn add(
         args([shown.into()]),
         true,
     );
+    // 官方 `createBar` 返回创建后的 Boss 栏总数。
+    // Official `createBar` returns the number of bars after creating this one.
+    feedback::set_result(count(global));
     Ok(())
 }
 
@@ -116,6 +126,9 @@ pub(crate) fn remove(
         args([shown.into()]),
         true,
     );
+    // 官方 `removeBar` 返回移除后剩下的 Boss 栏数。
+    // Official `removeBar` returns the number of bars left after the removal.
+    feedback::set_result(count(global));
     Ok(())
 }
 
@@ -139,6 +152,9 @@ pub(crate) fn list(
             false,
         );
     }
+    // 官方 `listBars` 返回 Boss 栏个数。
+    // Official `listBars` returns the number of bars.
+    feedback::set_result(i32::try_from(count).unwrap_or(i32::MAX));
     Ok(())
 }
 
@@ -161,6 +177,7 @@ pub(crate) fn get_value(
         args([shown.into(), value.into()]),
         true,
     );
+    feedback::set_result(value);
     Ok(())
 }
 
@@ -183,6 +200,7 @@ pub(crate) fn get_max(
         args([shown.into(), max.into()]),
         true,
     );
+    feedback::set_result(max);
     Ok(())
 }
 
@@ -204,6 +222,9 @@ pub(crate) fn get_visible(
         "commands.bossbar.get.visible.hidden"
     };
     ok(region, id, key, args([shown.into()]), true);
+    // 官方 `getVisible`：显示时 1，隐藏时 0。
+    // Official `getVisible`: 1 when shown, 0 when hidden.
+    feedback::set_result(i32::from(visible));
     Ok(())
 }
 
@@ -237,6 +258,7 @@ pub(crate) fn get_players(
             true,
         );
     }
+    feedback::set_result(i32::try_from(names.len()).unwrap_or(i32::MAX));
     Ok(())
 }
 
@@ -259,6 +281,9 @@ pub(crate) fn set_name(
         args([shown.into()]),
         true,
     );
+    // 官方 `setName` 成功也返回 0。
+    // Official `setName` returns 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -281,6 +306,9 @@ pub(crate) fn set_color(
         args([shown.into()]),
         true,
     );
+    // 官方 `setColor` 成功也返回 0。
+    // Official `setColor` returns 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -303,6 +331,9 @@ pub(crate) fn set_style(
         args([shown.into()]),
         true,
     );
+    // 官方 `setStyle` 成功也返回 0。
+    // Official `setStyle` returns 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -325,6 +356,7 @@ pub(crate) fn set_value(
         args([shown.into(), value.into()]),
         true,
     );
+    feedback::set_result(value);
     Ok(())
 }
 
@@ -347,6 +379,7 @@ pub(crate) fn set_max(
         args([shown.into(), max.into()]),
         true,
     );
+    feedback::set_result(max);
     Ok(())
 }
 
@@ -376,6 +409,9 @@ pub(crate) fn set_visible(
         "commands.bossbar.set.visible.success.hidden"
     };
     ok(region, id, key, args([shown.into()]), true);
+    // 官方 `setVisible` 成功也返回 0。
+    // Official `setVisible` returns 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -453,6 +489,9 @@ pub(crate) fn set_players(
             true,
         );
     }
+    // 官方 `setPlayers` 返回改完以后栏里的在线玩家数。
+    // Official `setPlayers` returns the number of online players on the bar afterwards.
+    feedback::set_result(i32::try_from(online.len()).unwrap_or(i32::MAX));
     Ok(())
 }
 

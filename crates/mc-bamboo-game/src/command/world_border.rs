@@ -132,6 +132,9 @@ fn set_size(
             true,
         );
     }
+    // 官方 `setSize` 返回 `(int)(新尺寸 - 旧尺寸)`（`d2i`，越界饱和）。
+    // Official `setSize` returns `(int)(new size - old size)` (`d2i`, saturating).
+    feedback::set_result((distance - current) as i32);
     Ok(())
 }
 
@@ -173,6 +176,9 @@ pub(crate) fn center(
         ),
         true,
     );
+    // 官方 `setCenter` 成功也返回 0。
+    // Official `setCenter` returns 0 even on success.
+    feedback::set_result(0);
     Ok(())
 }
 
@@ -199,6 +205,9 @@ pub(crate) fn damage_amount(
         ),
         true,
     );
+    // 官方 `setDamageAmount` 返回 `(int)` 伤害量（`f2i`）。
+    // Official `setDamageAmount` returns the amount as `(int)` (`f2i`).
+    feedback::set_result(amount as i32);
     Ok(())
 }
 
@@ -223,6 +232,9 @@ pub(crate) fn damage_buffer(
         ),
         true,
     );
+    // 官方 `setDamageBuffer` 返回 `(int)` 缓冲距离（`f2i`）。
+    // Official `setDamageBuffer` returns the distance as `(int)` (`f2i`).
+    feedback::set_result(distance as i32);
     Ok(())
 }
 
@@ -239,6 +251,9 @@ pub(crate) fn get(
         Component::translate("commands.worldborder.get", [format_fixed(size, 0).into()]),
         false,
     );
+    // 官方 `getSize` 返回 `Mth.floor(size + 0.5)`。
+    // Official `getSize` returns `Mth.floor(size + 0.5)`.
+    feedback::set_result(mc_bamboo_core::mth::floor(size + 0.5));
     Ok(())
 }
 
@@ -263,6 +278,7 @@ pub(crate) fn warning_distance(
         ),
         true,
     );
+    feedback::set_result(distance);
     Ok(())
 }
 
@@ -287,6 +303,7 @@ pub(crate) fn warning_time(
         ),
         true,
     );
+    feedback::set_result(ticks);
     Ok(())
 }
 

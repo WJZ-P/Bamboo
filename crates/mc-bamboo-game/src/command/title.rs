@@ -146,6 +146,10 @@ pub(crate) fn run(
         }
     };
     report(region, id, &targets, keys);
+    // 官方 `sendPacketToPlayers` / `showTitle` 对每名玩家 `track` 一次，返回玩家数。
+    // Official `sendPacketToPlayers` / `showTitle` track each player once and return
+    // the count.
+    feedback::set_count(targets.len());
     Ok(())
 }
 

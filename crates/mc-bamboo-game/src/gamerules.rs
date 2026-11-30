@@ -192,6 +192,17 @@ impl GameRuleSet {
         self.values[index] = value;
     }
 
+    /// 官方 `GameRule.getCommandResult`：布尔规则真为 1、假为 0，整数规则就是值本身。
+    ///
+    /// Official `GameRule.getCommandResult`: 1 / 0 for a boolean rule, the value itself
+    /// for an integer rule.
+    pub(crate) fn command_result(&self, index: usize) -> i32 {
+        match self.values[index] {
+            Stored::Bool(value) => i32::from(value),
+            Stored::Int(value) => value,
+        }
+    }
+
     /// `GameRule.serialize`：布尔是 `true`/`false`，整数是十进制。
     pub(crate) fn serialize(&self, index: usize) -> String {
         match self.values[index] {
