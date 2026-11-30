@@ -78,6 +78,13 @@ pub(crate) struct InventoryCursor {
     quickcraft_status: i32,
     quickcraft_type: i32,
     quickcraft_slots: Vec<usize>,
+    /// 服务端改了、还没发给客户端的物品栏槽位，按槽号记位。盔甲受击扣耐久时标记，
+    /// 玩家 tick 里没开别的菜单时统一发出去（官方 `inventoryMenu.broadcastChanges`）。
+    ///
+    /// Inventory slots the server changed but has not sent yet, one bit per slot. Armour
+    /// durability marks them on hurt; the player tick sends them while no other menu is
+    /// open (vanilla `inventoryMenu.broadcastChanges`).
+    pending_sync: u64,
 }
 
 impl InventoryCursor {
@@ -93,12 +100,52 @@ impl InventoryCursor {
             quickcraft_status: 0,
             quickcraft_type: 0,
             quickcraft_slots: Vec::new(),
+            pending_sync: 0,
         }
     }
 
     fn force_slot(&mut self, slot: usize, stack: &ItemStack) {
         if let Some(remote) = self.remote_slots.get_mut(slot) {
             remote.force(stack);
+        }
+        if slot < INVENTORY_SLOTS {
+            self.pending_sync &= !(1_u64 << slot);
+        }
+    }
+}
+
+/// 记下这一格改了、等玩家 tick 再发。
+///
+/// Note that this slot changed; the player tick sends it.
+pub(crate) fn mark_inventory_slot(player: &mut Player, slot: usize) {
+    if slot < INVENTORY_SLOTS {
+        player.inventory_cursor.pending_sync |= 1_u64 << slot;
+    }
+}
+
+/// 官方 `ServerPlayer.tick` 的 `containerMenu.broadcastChanges()` 落在物品栏菜单上的那一半：
+/// 没开别的菜单的玩家，把标记过的槽一格一格发出去。开着别的菜单时留着，等关了菜单、
+/// 物品栏菜单重新当家时再发。
+///
+/// The inventory-menu half of `containerMenu.broadcastChanges()` in vanilla
+/// `ServerPlayer.tick`: for a player with no other menu open, send each marked slot. With
+/// another menu open they wait until it closes and the inventory menu is current again.
+pub(crate) fn broadcast_pending_inventory_slots(region: &mut Region) {
+    let Region {
+        players,
+        menus,
+        links,
+        ..
+    } = region;
+    for (id, player) in players.iter_mut() {
+        let pending = player.inventory_cursor.pending_sync;
+        if pending == 0 || menus.contains_key(id) {
+            continue;
+        }
+        for slot in 0..INVENTORY_SLOTS {
+            if pending & (1_u64 << slot) != 0 {
+                crate::inventory::send_slot(player, links, slot);
+            }
         }
     }
 }
@@ -602,6 +649,11 @@ impl Station {
         cursor.quickcraft_status = self.quickcraft_status;
         cursor.quickcraft_type = self.quickcraft_type;
         cursor.quickcraft_slots.clone_from(&self.quickcraft_slots);
+        // 物品栏菜单刚按远程槽整体同步过（`broadcastChanges` 或 `sendAllDataToRemote`），
+        // 标记过的槽也一并发出去了，不再等玩家 tick 重发。
+        // The inventory menu has just synced every slot against its remote copy, marked
+        // slots included, so the player tick must not send them again.
+        cursor.pending_sync = 0;
     }
 
     fn load_player(&mut self, slots: &[ItemStack], selected: u8) {
@@ -3128,24 +3180,34 @@ fn flush_machine(region: &mut Region, id: PlayerId, station: &mut Station) {
                 });
             let (mut level, ticks) = region.block_level();
             let mut world = World::new(&mut level, ticks);
-            let _ = world.with_block_entity::<FurnaceEntity, _>(pos, |entity, world| {
-                for slot in 0..3 {
-                    if set[slot] {
-                        entity.set_item(slot, stacks[slot].clone());
-                    } else if content[slot] {
-                        entity.write_item(slot, stacks[slot].clone());
+            let awarded = world
+                .with_block_entity::<FurnaceEntity, _>(pos, |entity, world| {
+                    for slot in 0..3 {
+                        if set[slot] {
+                            entity.set_item(slot, stacks[slot].clone());
+                        } else if content[slot] {
+                            entity.write_item(slot, stacks[slot].clone());
+                        }
                     }
-                }
-                for _ in 0..awards {
-                    entity.award_experience(world, position);
-                }
-            });
+                    (0..awards)
+                        .map(|_| {
+                            let recipes = entity.award_experience(world, position);
+                            (recipes, entity.items().clone())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             // 菜单格子的 `setChanged`。原料格的 `setItem` 自己也会通知，这里内容已经是最终的，合并成一次。
             //
             // A menu slot's `setChanged`. The input `setItem` notifies too; the slots are already
             // final, so this is the one comparator update.
             if touched {
                 notify_machine(&mut world, pos);
+            }
+            drop(world);
+            drop(level);
+            for (recipes, items) in awarded {
+                award_furnace_recipes(region, id, &recipes, &items);
             }
         }
         Kind::Brewing => {
@@ -3168,6 +3230,42 @@ fn flush_machine(region: &mut Region, id: PlayerId, station: &mut Station) {
             }
         }
         _ => {}
+    }
+}
+
+/// `awardUsedRecipesAndPopExperience` 在出完经验球之后的两步：`awardRecipes` 解锁这些配方，
+/// 再逐条 `triggerRecipeCrafted(recipe, items)`，`items` 是熔炉这时的三格。
+///
+/// The two steps of `awardUsedRecipesAndPopExperience` after the orbs: `awardRecipes`
+/// unlocks the recipes, then `triggerRecipeCrafted(recipe, items)` runs for each, with the
+/// furnace's three slots as `items`.
+fn award_furnace_recipes(
+    region: &mut Region,
+    id: PlayerId,
+    recipes: &[&'static str],
+    items: &[ItemStack],
+) {
+    let found: Vec<_> = recipes
+        .iter()
+        .filter_map(|recipe| crate::recipe_book::recipe(recipe))
+        .collect();
+    crate::recipe_book::add_recipes(region, id, found);
+    let ingredients: Vec<&str> = items
+        .iter()
+        .map(|stack| {
+            mc_bamboo_data::items::ITEMS
+                .get(stack.item as usize)
+                .filter(|_| !stack.is_empty())
+                .map_or("minecraft:air", |item| item.name)
+        })
+        .collect();
+    for recipe in recipes {
+        crate::advancement_triggers::fire(
+            region,
+            id,
+            "minecraft:recipe_crafted",
+            &serde_json::json!({ "recipe_id": recipe, "ingredients": ingredients }),
+        );
     }
 }
 

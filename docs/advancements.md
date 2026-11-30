@@ -98,8 +98,8 @@
 | `tick` | 已接 | `advancements::tick`，26.3 每刻 |
 | `location` | 已接 | `advancements::tick`，每 20 刻 |
 | `inventory_changed` | 已接 | `inventory::give_or_drop` 等物品栏变化 |
-| `recipe_unlocked` | 已接 | 配方解锁入口（框架已挂） |
-| `recipe_crafted` | 已接 | 合成结果入口（框架已挂） |
+| `recipe_unlocked` | 已接 | `recipe_book::add_recipes`：`/recipe`、进度奖励、取出熔炉产物 |
+| `recipe_crafted` | 已接 | 取出熔炉产物（`awardUsedRecipesAndPopExperience`），`recipe_id` 和 `ingredients` 照官方判；工作台合成还没接 |
 | `placed_block` | 已接 | `interaction::on_use_item_on` 放置成功 |
 | `item_used_on_block` | 已接 | `interaction::on_use_item_on` |
 | `any_block_use` | 已接 | `interaction::on_use_item_on` |
@@ -205,4 +205,4 @@
 - ~~把奖励配方写进玩家 NBT 的 `recipeBook`~~（分支 `commands-small` 已做：`recipes`、
   `toBeDisplayed` 和读进来的开关原样带着）；
 - ~~`/recipe` 命令~~（同上已做）、`place_recipe`、合成界面里已知 / 可合成 / 新配方的显示与红点；
-- 补齐 `recipe_crafted` 的配方输入条件和 `recipe_unlocked` 的解锁时机。
+- 工作台 / 合成格的 `recipe_crafted` 和合成时解锁配方（熔炉一类已在分支 `survival-basics` 接上）。
