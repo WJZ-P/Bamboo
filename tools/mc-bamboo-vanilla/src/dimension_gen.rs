@@ -28,9 +28,15 @@ use mc_bamboo_world::{
     light::generate::{GeneratedLight, generate_light_from_layers},
 };
 use mc_bamboo_worldgen::{
+    beardifier::Beardifier,
     chunk::{Generator, Stage},
     dimension::Dimension,
     feature::{FeatureChunks, FeatureResult, Heightmaps, world::prime_heightmaps},
+    structure::{
+        place_step::{PlaceStats, StructurePlacement},
+        processor::ProcessorLists,
+        world::StructureWorld,
+    },
 };
 
 /// 一个 quart 群系段的格子数。 Cells per biome section.
@@ -51,9 +57,28 @@ pub struct CarversChunk {
 /// Generate one chunk through CARVERS: build the 3×3 biome view first so the surface
 /// reads the stored biome cells.
 pub fn carvers_chunk(generator: &Generator<'_>, x: i32, z: i32) -> Result<CarversChunk, String> {
+    carvers_chunk_with(generator, x, z, None)
+}
+
+/// [`carvers_chunk`] 带上这个区块自己的 `Beardifier`（开结构时官方 `createNoiseChunk`
+/// 按本区块的引用造）。
+///
+/// [`carvers_chunk`] with the chunk's own `Beardifier` (with structures on, vanilla's
+/// `createNoiseChunk` builds it from the chunk's references).
+pub fn carvers_chunk_with(
+    generator: &Generator<'_>,
+    x: i32,
+    z: i32,
+    beardifier: Option<&Beardifier>,
+) -> Result<CarversChunk, String> {
     let region = generator.biome_region(x, z)?;
-    let terrain =
-        generator.terrain_with_region_and_post_processing(x, z, Stage::Carvers, None, &region)?;
+    let terrain = generator.terrain_with_region_and_post_processing(
+        x,
+        z,
+        Stage::Carvers,
+        beardifier,
+        &region,
+    )?;
     let (min_y, height) = generator.level_bounds();
     let heights = prime_heightmaps(&terrain.blocks, min_y, height);
     Ok(CarversChunk {
@@ -78,6 +103,78 @@ pub fn features(
 ) -> Result<FeatureResult, String> {
     let input = feature_input(generator, x, z)?;
     generator.features(&input, steps, allowed)
+}
+
+/// 开着结构的 `applyBiomeDecoration`：3×3 每格带自己的 `Beardifier` 跑到 CARVERS，
+/// 中心按 `References` 反查起点、每个 step 先放结构件再放地物。`skip_type` 是对拍改坏
+/// 确认用的「跳过一种结构类型」。
+///
+/// `applyBiomeDecoration` with structures: every cell of the 3×3 runs to CARVERS with
+/// its own `Beardifier`, the centre resolves its referenced starts and each step places
+/// structure pieces before features. `skip_type` drops one structure type for break
+/// confirmation.
+pub fn features_with_structures(
+    world: &StructureWorld<'_>,
+    x: i32,
+    z: i32,
+    steps: i32,
+    allowed: Option<&[String]>,
+    skip_type: Option<&str>,
+) -> Result<(FeatureResult, PlaceStats), String> {
+    let generator = world.generator();
+    let (min_y, height) = generator.level_bounds();
+    let mut blocks = Vec::with_capacity(9);
+    let mut biomes = Vec::with_capacity(9);
+    let mut heights = Vec::with_capacity(9);
+    let mut post_processing = Vec::with_capacity(9);
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let beardifier = world.beardifier(x + dx, z + dz)?;
+            let chunk = carvers_chunk_with(generator, x + dx, z + dz, beardifier.as_ref())?;
+            blocks.push(chunk.blocks);
+            biomes.push(chunk.biomes);
+            heights.push(chunk.heights);
+            post_processing.push(chunk.post_processing);
+        }
+    }
+    let input = FeatureChunks {
+        center_x: x,
+        center_z: z,
+        min_y,
+        height,
+        blocks: blocks.try_into().map_err(|_| "9 chunks")?,
+        biomes: biomes.try_into().map_err(|_| "9 chunks")?,
+        heights: heights.try_into().map_err(|_| "9 chunks")?,
+        post_processing: post_processing.try_into().map_err(|_| "9 chunks")?,
+    };
+    let groups = world.placement_groups(x, z)?;
+    let lists = processor_lists()?;
+    let mut placement =
+        StructurePlacement::new(groups.step_structures(), lists.clone(), generator.seed());
+    if let Some(skip) = skip_type {
+        placement.skip_type(skip);
+    }
+    let (result, stats) =
+        generator.features_with_structures(&input, steps, allowed, Some(&placement))?;
+    Ok((result, stats.unwrap_or_default()))
+}
+
+/// `processor_list` 注册表，全进程解析一次。
+/// The `processor_list` registry, parsed once per process.
+fn processor_lists() -> Result<&'static ProcessorLists, String> {
+    static LISTS: std::sync::OnceLock<Result<ProcessorLists, String>> = std::sync::OnceLock::new();
+    LISTS
+        .get_or_init(|| {
+            let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
+            ProcessorLists::parse(
+                worldgen
+                    .raw()
+                    .get("processor_list")
+                    .ok_or("missing processor_list")?,
+            )
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 /// `applyBiomeDecoration` 的输入：9 个 CARVERS 区块（`dz` 外、`dx` 内）。
@@ -500,4 +597,87 @@ mod tests {
         assert_eq!(words["WORLD_SURFACE"].len(), 37);
         assert!(words["WORLD_SURFACE"].iter().all(|&word| word == 0));
     }
+}
+
+/// `dimension-starts --dimension nether|end --seeds A,B --radius R [--out PATH] [--per-start N]`：
+/// 列出下界 / 末地 `[-R, R]²` 区块里的全部结构起点，并把每个起点碰到的区块挑几个写进
+/// `--chunks-file` 能读的 `seed cx cz` 文件，给 `gen-world --structures` 定点对拍。
+///
+/// List every structure start in the `[-R, R]²` chunks of the nether / end and write a
+/// few chunks touched by each start to a `seed cx cz` file readable by `--chunks-file`,
+/// so `gen-world --structures` can target them.
+pub fn starts_cli(options: &[&str]) -> Result<(), String> {
+    let mut dimension = Dimension::Nether;
+    let mut seeds: Vec<i64> = vec![0];
+    let mut radius = 16;
+    let mut out: Option<String> = None;
+    let mut per_start = 3_usize;
+    let mut index = 0;
+    while index < options.len() {
+        let value = options.get(index + 1).copied();
+        match (options[index], value) {
+            ("--dimension", Some(value)) => {
+                dimension =
+                    Dimension::parse(value).ok_or_else(|| format!("unknown dimension {value}"))?;
+            }
+            ("--seeds", Some(value)) => {
+                seeds = value
+                    .split(',')
+                    .map(|seed| seed.trim().parse::<i64>().map_err(|e| e.to_string()))
+                    .collect::<Result<_, _>>()?;
+            }
+            ("--radius", Some(value)) => radius = value.parse().map_err(|_| "bad --radius")?,
+            ("--out", Some(value)) => out = Some(value.to_owned()),
+            ("--per-start", Some(value)) => {
+                per_start = value.parse().map_err(|_| "bad --per-start")?;
+            }
+            (other, _) => return Err(format!("unknown dimension-starts option {other}")),
+        }
+        index += 2;
+    }
+    let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
+    let mut lines = Vec::new();
+    for &seed in &seeds {
+        let generator = Generator::for_dimension(worldgen, dimension, seed)?;
+        let world = StructureWorld::new(worldgen, &generator, dimension)?;
+        for cx in -radius..=radius {
+            for cz in -radius..=radius {
+                let starts = world.starts(cx, cz)?;
+                for (name, start) in &starts.by_structure {
+                    let bb = start.bounding_box();
+                    let pieces = match &start.pieces {
+                        mc_bamboo_worldgen::structure::pipeline::StartPieces::Layout(p) => p.len(),
+                        mc_bamboo_worldgen::structure::pipeline::StartPieces::Jigsaw(p) => p.len(),
+                        mc_bamboo_worldgen::structure::pipeline::StartPieces::Sparse(p) => p.len(),
+                    };
+                    println!(
+                        "{seed} {cx} {cz} {name} pieces={pieces} bb={},{},{}..{},{},{}",
+                        bb.min_x, bb.min_y, bb.min_z, bb.max_x, bb.max_y, bb.max_z
+                    );
+                    // 起点区块本身 + 包围盒里均匀挑几个区块。
+                    // The start chunk itself plus a few evenly spread chunks in the box.
+                    let mut picks = vec![(cx, cz)];
+                    let (x0, x1) = (bb.min_x >> 4, bb.max_x >> 4);
+                    let (z0, z1) = (bb.min_z >> 4, bb.max_z >> 4);
+                    for k in 1..per_start {
+                        let t = k as i32;
+                        let n = per_start as i32;
+                        picks.push((x0 + (x1 - x0) * t / n, z0 + (z1 - z0) * (n - t) / n));
+                    }
+                    for (px, pz) in picks {
+                        let line = format!("{seed} {px} {pz}");
+                        if !lines.contains(&line) {
+                            lines.push(line);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(path) = out {
+        std::fs::write(&path, lines.join("\n") + "\n")
+            .map_err(|error| format!("cannot write {path}: {error}"))?;
+        println!("wrote {} chunks to {path}", lines.len());
+    }
+    Ok(())
 }

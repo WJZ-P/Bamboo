@@ -40,6 +40,7 @@ use mc_bamboo_game::{
 };
 use mc_bamboo_worldgen::{
     chunk::Generator, dimension::Dimension, feature::state::state_from_official_name,
+    structure::world::StructureWorld,
 };
 use serde_json::Value;
 
@@ -330,18 +331,20 @@ impl Options {
         if options.dimension.is_some() && options.level_type != LevelType::Normal {
             return Err("--level-type only applies to the overworld".to_owned());
         }
-        // 下界 / 末地的结构是第二阶段，这里先拒绝，免得游戏侧结构流水线拿主世界数据冒充。
-        // Nether / end structures are a later phase; refuse rather than let the game's
-        // overworld structure pipeline stand in.
+        // 下界 / 末地的结构走 worldgen 的 `StructureWorld`（游戏层只有主世界）；逐类型
+        // 改坏 / 高度图改坏 / 地物覆盖统计仍只有主世界路径。
+        // Nether / end structures run through worldgen's `StructureWorld` (the game layer
+        // is overworld-only); the per-type / heightmap breaks and feature coverage remain
+        // overworld-only.
         if options.dimension.is_some()
-            && (options.structures
-                || options.break_type.is_some()
+            && (options.break_type.is_some()
                 || options.break_heightmap.is_some()
-                || options.coverage)
+                || options.coverage
+                || options.break_shape_check)
         {
             return Err(
-                "--dimension nether|end supports neither --structures nor the per-type \
-                 break / coverage switches yet"
+                "--dimension nether|end does not support the per-type / heightmap / shape-check \
+                 break switches or feature coverage"
                     .to_owned(),
             );
         }
@@ -456,6 +459,7 @@ pub fn run_with_queries(
         official_checks: 0,
         dimension: options.dimension,
         generators: HashMap::new(),
+        structure_worlds: HashMap::new(),
     };
     let read = report.read_lines(BufReader::new(stdout));
     if read.is_err() {
@@ -524,6 +528,17 @@ struct Report {
     dimension: Option<Dimension>,
     /// 按种子缓存的维度生成器（只在 `dimension` 为 `Some` 时用）。
     generators: HashMap<i64, Generator<'static>>,
+    /// 开结构时按种子缓存的维度结构状态（生成器泄漏成 `'static`，进程只活一次对拍）。
+    /// Per-seed dimension structure state in structures mode (the generator is leaked to
+    /// `'static`; the process lives for one comparison).
+    structure_worlds: HashMap<i64, StructureWorld<'static>>,
+}
+
+/// 覆盖行要比的起点和引用（游戏层或维度结构状态给出）。
+/// The starts and references a coverage line is compared against.
+struct CoverageData {
+    starts: mc_bamboo_worldgen::structure::pipeline::WorldStructureStarts,
+    references: mc_bamboo_worldgen::structure::References,
 }
 
 /// `--through features`、结构覆盖、结构件覆盖三条路径共用一份生成配置；
@@ -712,6 +727,25 @@ impl Report {
             }
         };
         Ok(generator)
+    }
+
+    /// 开结构时的维度结构状态，按种子缓存。
+    /// The dimension structure state in structures mode, cached per seed.
+    fn structure_world(
+        &mut self,
+        dimension: Dimension,
+        seed: i64,
+    ) -> Result<&StructureWorld<'static>, String> {
+        match self.structure_worlds.entry(seed) {
+            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
+                let generator: &'static Generator<'static> = Box::leak(Box::new(
+                    Generator::for_dimension(worldgen, dimension, seed)?,
+                ));
+                Ok(entry.insert(StructureWorld::new(worldgen, generator, dimension)?))
+            }
+        }
     }
 
     fn on_carvers(&mut self, value: &Value) -> Result<(), String> {
@@ -1056,17 +1090,51 @@ impl Report {
         };
         let steps = self.steps;
         let break_self_test = self.break_self_test;
-        let generator = self.dimension_generator(dimension, seed)?;
-        let (min_y, height) = generator.level_bounds();
-        let mut result =
-            crate::dimension_gen::features(generator, x, z, steps, selectors.as_deref()).map_err(
-                |error| {
-                    format!(
-                        "{} features seed {seed} ({x},{z}): {error}",
-                        dimension.name()
-                    )
-                },
-            )?;
+        let (mut result, (min_y, height)) = if self.structures {
+            let skip = self.break_structure.clone();
+            let world = self.structure_world(dimension, seed)?;
+            let bounds = world.generator().level_bounds();
+            let (result, stats) = crate::dimension_gen::features_with_structures(
+                world,
+                x,
+                z,
+                steps,
+                selectors.as_deref(),
+                skip.as_deref(),
+            )
+            .map_err(|error| {
+                format!(
+                    "{} features seed {seed} ({x},{z}): {error}",
+                    dimension.name()
+                )
+            })?;
+            if stats.unsupported_pieces > 0 {
+                return Err(format!(
+                    "{} features seed {seed} ({x},{z}): {} unsupported structure pieces",
+                    dimension.name(),
+                    stats.unsupported_pieces
+                ));
+            }
+            for (kind, pieces) in &stats.placed_pieces {
+                let blocks = stats.placed_blocks.get(kind).copied().unwrap_or(0);
+                let total = self.structure_totals.entry(kind.clone()).or_default();
+                total.0 += *pieces as u64;
+                total.1 += blocks as u64;
+            }
+            (result, bounds)
+        } else {
+            let generator = self.dimension_generator(dimension, seed)?;
+            let bounds = generator.level_bounds();
+            let result =
+                crate::dimension_gen::features(generator, x, z, steps, selectors.as_deref())
+                    .map_err(|error| {
+                        format!(
+                            "{} features seed {seed} ({x},{z}): {error}",
+                            dimension.name()
+                        )
+                    })?;
+            (result, bounds)
+        };
         if result.unsupported {
             return Err(format!(
                 "{} features seed {seed} ({x},{z}): bamboo reported unsupported features",
@@ -1142,9 +1210,24 @@ impl Report {
     /// so a block-only pass cannot hide missing structures.
     fn on_coverage(&mut self, value: &Value) -> Result<(), String> {
         let (seed, x, z) = line_key(value)?;
-        let config = game_config_for_features(self.level_type, seed);
-        let data = mc_bamboo_game::worldgen_structures::structure_data(&config, x, z)
-            .map_err(|error| format!("game structure_data failed for ({seed},{x},{z}): {error}"))?;
+        let data = if let Some(dimension) = self.dimension {
+            let world = self.structure_world(dimension, seed)?;
+            let starts = world.starts(x, z)?;
+            let references = world.references(x, z)?;
+            CoverageData {
+                starts: (*starts).clone(),
+                references,
+            }
+        } else {
+            let config = game_config_for_features(self.level_type, seed);
+            let data = mc_bamboo_game::worldgen_structures::structure_data(&config, x, z).map_err(
+                |error| format!("game structure_data failed for ({seed},{x},{z}): {error}"),
+            )?;
+            CoverageData {
+                starts: (*data.starts).clone(),
+                references: data.references,
+            }
+        };
         let mut want_starts: Vec<(String, usize)> = Vec::new();
         let mut total = 0_u64;
         for entry in value

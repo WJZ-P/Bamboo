@@ -734,6 +734,17 @@ public final class ChunkgenOracle {
     /** `--dimension` 的 `DimensionType.hasSkyLight()`；缺省有天空光。 */
     static boolean HAS_SKY_LIGHT = true;
 
+    /**
+     * `createStructures` 的维度键路径（`Level.OVERWORLD` / `NETHER` / `END`）；缺省主世界。
+     *
+     * <p>The dimension key path passed to `createStructures`; the overworld by default.
+     */
+    private static String LEVEL_KEY = "overworld";
+
+    static String levelKeyPath() {
+        return LEVEL_KEY;
+    }
+
     /** 区块（`ProtoChunk` / `WorldGenRegion`）的高度。 */
     static LevelHeightAccessor levelHeight(NoiseGeneratorSettings settings) {
         if (LEVEL_HEIGHT != null) {
@@ -953,7 +964,7 @@ public final class ChunkgenOracle {
                         oracle.registries.lookupOrThrow(Registries.STRUCTURE_SET), randomState, seed);
                 state.ensureStructuresGenerated();
                 var dimension = net.minecraft.resources.ResourceKey.create(Registries.DIMENSION,
-                        Identifier.withDefaultNamespace("overworld"));
+                        Identifier.withDefaultNamespace(levelKeyPath()));
                 for (ProtoChunk[] row : chunks) {
                     for (ProtoChunk chunk : row) {
                         var manager = new StructureManager(
@@ -1096,6 +1107,11 @@ public final class ChunkgenOracle {
                 dimensionType = this.registries.lookupOrThrow(Registries.DIMENSION_TYPE).getValue(key);
                 LEVEL_HEIGHT = LevelHeightAccessor.create(dimensionType.minY(), dimensionType.height());
                 HAS_SKY_LIGHT = dimensionType.hasSkyLight();
+                LEVEL_KEY = switch (dimension) {
+                    case "nether" -> "the_nether";
+                    case "end" -> "the_end";
+                    default -> "overworld";
+                };
             }
             JsonObject header = new JsonObject();
             header.addProperty("type", "header");
@@ -1292,7 +1308,7 @@ public final class ChunkgenOracle {
                         generator.createStructures(registries, structureState, manager, chunk,
                                 templates, net.minecraft.resources.ResourceKey.create(
                                         Registries.DIMENSION,
-                                        Identifier.withDefaultNamespace("overworld")));
+                                        Identifier.withDefaultNamespace(levelKeyPath())));
                     }
                 }
                 WorldGenLevel referenceRegion = referenceRegion(pos, structureGrid, registries);
@@ -1507,7 +1523,7 @@ public final class ChunkgenOracle {
                         generator.createStructures(registries, structureState, manager, chunk,
                                 templates, net.minecraft.resources.ResourceKey.create(
                                         net.minecraft.core.registries.Registries.DIMENSION,
-                                        Identifier.withDefaultNamespace("overworld")));
+                                        Identifier.withDefaultNamespace(levelKeyPath())));
                     }
                 }
                 WorldGenLevel referenceRegion = referenceRegion(pos, structureGrid, registries);
@@ -1894,7 +1910,7 @@ public final class ChunkgenOracle {
                     generator.createStructures(registries, structureState, manager, chunk,
                             templates, net.minecraft.resources.ResourceKey.create(
                                     net.minecraft.core.registries.Registries.DIMENSION,
-                                    Identifier.withDefaultNamespace("overworld")));
+                                    Identifier.withDefaultNamespace(levelKeyPath())));
                 }
             }
             // 2. STRUCTURE_REFERENCES：先给中心算，`applyBiomeDecoration` 和中心的
