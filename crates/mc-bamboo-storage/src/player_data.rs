@@ -78,6 +78,11 @@ pub struct PlayerData {
     pub on_ground: bool,
     pub invulnerable: bool,
     pub portal_cooldown: i32,
+    /// `Entity.tags`：`/tag` 加的标签，按官方 `HashSet` 的遍历顺序。空表时官方不写这个键。
+    ///
+    /// `Entity.tags`: the `/tag` tags in official `HashSet` iteration order. Vanilla
+    /// omits the key when the set is empty.
+    pub tags: Vec<String>,
     pub health: f32,
     pub hurt_time: i16,
     pub death_time: i16,
@@ -345,6 +350,7 @@ impl Default for PlayerData {
             on_ground: false,
             invulnerable: false,
             portal_cooldown: 0,
+            tags: Vec::new(),
             health: DEFAULT_HEALTH,
             hurt_time: 0,
             death_time: 0,
@@ -401,6 +407,7 @@ const KNOWN_KEYS: &[&str] = &[
     "Invulnerable",
     "PortalCooldown",
     "UUID",
+    "Tags",
     "Health",
     "HurtTime",
     "DeathTime",
@@ -512,6 +519,13 @@ impl PlayerData {
         );
         push(&mut root, "PortalCooldown", Tag::Int(self.portal_cooldown));
         push(&mut root, "UUID", Tag::IntArray(self.uuid.to_vec()));
+        if !self.tags.is_empty() {
+            push(
+                &mut root,
+                "Tags",
+                Tag::List(self.tags.iter().cloned().map(Tag::String).collect()),
+            );
+        }
         push(&mut root, "Health", zero_float(self.health));
         push(&mut root, "HurtTime", Tag::Short(self.hurt_time));
         push(&mut root, "DeathTime", Tag::Short(self.death_time));
@@ -642,6 +656,7 @@ impl PlayerData {
         data.on_ground = opt_bool(entries, "OnGround", false)?;
         data.invulnerable = opt_bool(entries, "Invulnerable", false)?;
         data.portal_cooldown = opt_int(entries, "PortalCooldown", 0)?;
+        data.tags = decode_tags(field_of(entries, "Tags"));
         data.health = opt_f32(entries, "Health", DEFAULT_HEALTH)?;
         data.hurt_time = opt_short(entries, "HurtTime", 0)?;
         data.death_time = opt_short(entries, "DeathTime", 0)?;
@@ -780,6 +795,25 @@ fn shoulder_tag(entries: &[(String, Tag)], key: &str) -> Option<Tag> {
         Some(tag @ Tag::Compound(inner)) if !inner.is_empty() => Some(tag.clone()),
         _ => None,
     }
+}
+
+/// `Entity.load` 的 `Tags`：`Codec.STRING.listOf()` 读出来逐个加进集合；不是列表时按空，
+/// 列表里不是字符串的元素丢掉（`resultOrPartial`）。
+///
+/// `Tags` in `Entity.load`: `Codec.STRING.listOf()` added to the set one by one; a non-list
+/// reads as empty and non-string elements are dropped (`resultOrPartial`).
+fn decode_tags(tag: Option<&Tag>) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    if let Some(Tag::List(values)) = tag {
+        for value in values {
+            if let Tag::String(text) = value
+                && !tags.contains(text)
+            {
+                tags.push(text.clone());
+            }
+        }
+    }
+    tags
 }
 
 fn decode_abilities(tag: &Tag) -> Result<Abilities, PlayerDataError> {

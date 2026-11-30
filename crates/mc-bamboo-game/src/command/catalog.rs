@@ -10,7 +10,7 @@ use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, blocks, bossbar, clone, damage,
     data, datapack, datapack_suggestions, effect, enchant, execute, experience, function, gamerule,
     items, kill, loot, particle, players, playsound, random, ride, save, scoreboard, stopsound,
-    stopwatch, summon, team, teleport, text, time, title, trigger, weather, world_border,
+    stopwatch, summon, tag, team, teleport, text, time, title, trigger, weather, world_border,
     world_settings,
 };
 
@@ -159,6 +159,7 @@ pub(crate) fn build() -> Commands {
     register_schedule(&mut builder, root);
     register_datapack(&mut builder, root);
     register_reload(&mut builder, root);
+    register_tag(&mut builder, root);
     Commands {
         graph: builder.graph,
         actions: builder.actions,
@@ -2236,6 +2237,26 @@ fn register_ride(builder: &mut Builder, root: usize) {
     let mount = builder.literal(target, "mount", 0);
     let vehicle = builder.argument(mount, "vehicle", entity_argument(), 0);
     builder.run_island(vehicle, ride::ride);
+}
+
+/// 官方 `TagCommand.register`：`<targets> add <name>` / `remove <name>` / `list`，`remove` 的
+/// 名字由服务端补全（目标身上已有的标签）。
+///
+/// Official `TagCommand.register`: `<targets> add <name>` / `remove <name>` / `list`; the
+/// `remove` name is suggested by the server (the targets' existing tags).
+fn register_tag(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "tag", permission::GAMEMASTERS);
+    let targets = builder.argument(command, "targets", entities_argument(), 0);
+    let word = || ArgumentType::String(StringKind::SingleWord);
+    let add = builder.literal(targets, "add", 0);
+    let name = builder.argument(add, "name", word(), 0);
+    builder.run_island(name, tag::add);
+    let remove = builder.literal(targets, "remove", 0);
+    let name = builder.argument(remove, "name", word(), 0);
+    ask_server(builder, name, tag::suggest_tags);
+    builder.run_island(name, tag::remove);
+    let list = builder.literal(targets, "list", 0);
+    builder.run_island(list, tag::list);
 }
 
 fn entity_argument() -> ArgumentType {

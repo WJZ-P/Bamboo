@@ -49,6 +49,7 @@ const ROOTS: &[&str] = &[
     "schedule",
     "datapack",
     "reload",
+    "tag",
 ];
 
 /// 从官方报告里取一个根节点。

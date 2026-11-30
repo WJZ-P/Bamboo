@@ -55,6 +55,7 @@ mod players;
 mod playsound;
 pub(crate) mod predicate_view;
 mod random;
+mod response;
 mod ride;
 mod save;
 mod scoreboard;
@@ -65,6 +66,7 @@ mod stopsound;
 pub(crate) mod stopwatch;
 mod structure_predicate;
 mod summon;
+mod tag;
 mod team;
 mod teleport;
 
@@ -80,6 +82,8 @@ mod world_settings;
 
 #[cfg(test)]
 mod parse_fuzz;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 use std::sync::OnceLock;
 
@@ -637,7 +641,9 @@ pub(crate) fn on_suggestion(
             // Data pack candidates arrive as a master-side snapshot; the island's
             // function pointers read it only for the duration of this computation.
             datapack_suggestions::while_suggesting(snapshot, || {
-                commands().graph.suggestions(body, cursor, level, &names)
+                tag::while_suggesting(region, id, body, || {
+                    commands().graph.suggestions(body, cursor, level, &names)
+                })
             })
         })
     };

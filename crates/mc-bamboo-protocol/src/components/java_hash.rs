@@ -33,7 +33,7 @@ const MIN_TREEIFY_CAPACITY: usize = 64;
 /// An existing key only replaces the value and stays put. A bin that grows past
 /// eight nodes at capacity 64 or more becomes a red-black tree. Component maps
 /// do not reach that, so this still walks the linked list.
-pub(crate) fn iteration_order(keys: &[String]) -> Vec<usize> {
+pub fn iteration_order(keys: &[String]) -> Vec<usize> {
     let mut map = StringMap::default();
     for (index, key) in keys.iter().enumerate() {
         map.put(key, index);

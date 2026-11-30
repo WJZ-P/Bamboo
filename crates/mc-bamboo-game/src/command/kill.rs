@@ -71,7 +71,8 @@ pub(crate) fn kill(
     let single = targets.len() == 1;
     let only = targets
         .first()
-        .and_then(|target| display(region, *target, source::entity_name(region, *target)));
+        .and_then(|target| source::display_name(region, *target))
+        .map(TranslateArg::from);
     let actions: Vec<Option<bool>> = targets
         .iter()
         .map(|target| match *target {
@@ -104,32 +105,6 @@ pub(crate) fn kill(
     };
     feedback::success(region, id, message, true);
     Ok(())
-}
-
-fn display(region: &Region, target: Target, name: Option<String>) -> Option<TranslateArg> {
-    let fallback = || name.map(|text| Component::text(text).into());
-    match target {
-        Target::Player(id) => region
-            .players
-            .get(&id)
-            .map(|player| Component::text(player.name.clone()).into())
-            .or_else(fallback),
-        Target::World(uid) => {
-            let Some(public) = region.entities.public_at(uid) else {
-                return fallback();
-            };
-            if let KindPublic::Mob(mob) = &public.kind
-                && let Some(tag) = &mob.custom_name
-            {
-                return Some(Component::trusted(tag.clone()).into());
-            }
-            let key = mc_bamboo_data::registries::entity_type::NAMES
-                .get(public.kind.entity_type() as usize)
-                .map(|name| name.replace("minecraft:", "entity.minecraft."))
-                .unwrap_or_else(|| "entity.minecraft.cow".to_owned());
-            Some(Component::translate(key, []).into())
-        }
-    }
 }
 
 fn kill_one(world: &mut World<'_>, target: Target, action: Option<bool>) {

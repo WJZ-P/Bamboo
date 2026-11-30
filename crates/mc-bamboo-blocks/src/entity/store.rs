@@ -368,6 +368,10 @@ pub struct EntityState {
     ///
     /// `Entity.boardingCooldown`, decremented in `baseTick` every tick; not saved.
     pub boarding_cooldown: i32,
+    /// 非生物实体的 `Entity.tags`，见 [`super::Entity::tags`]。
+    ///
+    /// `Entity.tags` of a non-mob entity, see [`super::Entity::tags`].
+    pub tags: Vec<String>,
 }
 
 /// 一行的两半。取出、放回和命令落地都用这个值。
@@ -435,6 +439,17 @@ impl EntityPublic {
 }
 
 impl EntityRow {
+    /// `Entity.entityTags()`：生物的在 `Mob` 里，别的实体在 [`EntityState::tags`]。
+    ///
+    /// `Entity.entityTags()`: a mob's live in its `Mob`, other entities' in
+    /// [`EntityState::tags`].
+    pub fn tags(&self) -> &[String] {
+        match &self.state.kind {
+            KindState::Mob(mob) => &mob.tags,
+            _ => &self.state.tags,
+        }
+    }
+
     /// 把一行拼成串行阶段用的完整快照。
     pub fn into_entity(self) -> Entity {
         let EntityRow { public, state } = self;
@@ -547,6 +562,7 @@ impl EntityRow {
             remaining_fire_ticks: state.remaining_fire_ticks,
             vehicle: public.vehicle,
             boarding_cooldown: state.boarding_cooldown,
+            tags: state.tags,
         }
     }
 }
@@ -690,6 +706,7 @@ impl Entity {
                 final_movements: self.final_movements,
                 random: self.random,
                 boarding_cooldown: self.boarding_cooldown,
+                tags: self.tags,
             },
         }
     }

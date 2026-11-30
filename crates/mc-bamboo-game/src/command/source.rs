@@ -202,6 +202,39 @@ pub(crate) fn entity_name(region: &Region, entity: Entity) -> Option<String> {
     }
 }
 
+/// 官方 `Entity.getDisplayName()` 拿来当翻译参数时的组件：玩家是名字，有自定义名字的生物
+/// 是那个名字，其余是实体类型的翻译键（`entity.minecraft.<名字>`）。实体不在这个岛上时
+/// 返回 `None`。
+///
+/// Official `Entity.getDisplayName()` as a translation argument: a player's name, a mob's
+/// custom name, otherwise the entity type's translation key (`entity.minecraft.<name>`).
+/// `None` when the entity is not on this island.
+pub(crate) fn display_name(
+    region: &Region,
+    entity: Entity,
+) -> Option<mc_bamboo_protocol::text::Component> {
+    use mc_bamboo_protocol::text::Component;
+    match entity {
+        Entity::Player(id) => region
+            .players
+            .get(&id)
+            .map(|player| Component::text(player.name.clone())),
+        Entity::World(uid) => {
+            let public = region.entities.public_at(uid)?;
+            if let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind
+                && let Some(tag) = &mob.custom_name
+            {
+                return Some(Component::trusted(tag.clone()));
+            }
+            let key = mc_bamboo_data::registries::entity_type::NAMES
+                .get(public.kind.entity_type() as usize)
+                .map(|name| name.replace("minecraft:", "entity.minecraft."))
+                .unwrap_or_else(|| "entity.minecraft.cow".to_owned());
+            Some(Component::translate(key, []))
+        }
+    }
+}
+
 /// 官方 `CommandSourceStack.getPosition`：控制台用出生点，玩家用脚底。
 pub(crate) fn position_of(region: &Region, id: PlayerId) -> Vec3 {
     of(region, id).position

@@ -108,6 +108,7 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         score: player.score,
     });
     player.carried_save.write(&mut data);
+    data.tags.clone_from(&player.tags);
     data.fall_flying = player.sync.is_fall_flying();
     player.health.save(&mut data);
     player.environment.save(&mut data);
@@ -264,6 +265,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         progress: data.xp_p,
     };
     player.score = data.score;
+    player.tags.clone_from(&data.tags);
     player.last_death_location = data
         .last_death_location
         .as_ref()

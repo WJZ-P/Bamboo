@@ -581,7 +581,7 @@ impl<'a> Facts<'a> {
                 plain_name: player.name.clone(),
                 entity_type: entity_type::PLAYER,
                 game_mode: Some(player.game_mode),
-                tags: &[],
+                tags: &player.tags,
                 pitch: player.pitch,
                 yaw: player.yaw,
                 bounding_box: player.bounding_box(),
@@ -590,12 +590,13 @@ impl<'a> Facts<'a> {
                 entity: None,
             }),
             (None, Some(public), row) => {
-                let (pitch, yaw, tags) = match &public.kind {
-                    mc_bamboo_blocks::entity::KindPublic::Mob(mob) => {
-                        (mob.x_rot, public.yaw, mob_tags(row))
-                    }
-                    _ => (0.0, public.yaw, &[][..]),
+                let (pitch, yaw) = match &public.kind {
+                    mc_bamboo_blocks::entity::KindPublic::Mob(mob) => (mob.x_rot, public.yaw),
+                    _ => (0.0, public.yaw),
                 };
+                // `Entity.entityTags()` 存在存档那一半；公开那一半没有带出来。
+                // `Entity.entityTags()` lives in the archive half, not the public half.
+                let tags = row.map_or(&[][..], mc_bamboo_blocks::entity::EntityRow::tags);
                 Some(Self {
                     // `Entity.getPlainTextName()`：没有自定义名字时用类型的翻译键。
                     // `Entity.getPlainTextName()`: the type's translation key when unnamed.
@@ -613,15 +614,6 @@ impl<'a> Facts<'a> {
             }
             (None, None, _) => None,
         }
-    }
-}
-
-fn mob_tags(row: Option<&mc_bamboo_blocks::entity::EntityRow>) -> &[String] {
-    // `Entity.entityTags()` 存在存档那一半；公开那一半没有带出来。
-    // `Entity.entityTags()` lives in the archive half, not the public half.
-    match row.map(|row| &row.state.kind) {
-        Some(mc_bamboo_blocks::entity::KindState::Mob(mob)) => &mob.tags,
-        _ => &[],
     }
 }
 
