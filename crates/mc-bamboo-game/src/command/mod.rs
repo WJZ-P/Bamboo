@@ -48,6 +48,7 @@ pub(crate) mod function;
 mod gamerule;
 mod items;
 mod kill;
+mod locate;
 mod looking_at;
 mod loot;
 mod particle;
@@ -801,7 +802,9 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::ContextIntProvider
         | ArgumentType::ContextFloatProvider
         | ArgumentType::ItemSlots => ArgumentProperties::None,
-        ArgumentType::ResourceOrTag { registry } => ArgumentProperties::Registry(registry),
+        ArgumentType::ResourceOrTag { registry } | ArgumentType::ResourceOrTagKey { registry } => {
+            ArgumentProperties::Registry(registry)
+        }
     }
 }
 

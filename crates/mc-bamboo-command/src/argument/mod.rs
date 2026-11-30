@@ -148,8 +148,16 @@ pub enum ArgumentType {
     ///
     /// Official `NbtPathArgument`: parses the path text; evaluated at run time.
     NbtPath,
-    /// 官方 `ResourceOrTagArgument`（本命令树里只用于生物群系）。
+    /// 官方 `ResourceOrTagArgument`：解析时验证注册表条目或标签。
+    ///
+    /// Official `ResourceOrTagArgument`: validates an entry or tag while parsing.
     ResourceOrTag {
+        registry: &'static str,
+    },
+    /// 官方 `ResourceOrTagKeyArgument`：执行时再查注册表。
+    ///
+    /// Official `ResourceOrTagKeyArgument`: registry lookup is deferred until execution.
+    ResourceOrTagKey {
         registry: &'static str,
     },
     /// 官方 `HeightmapTypeArgument`：只允许世界生成后保留的高度图。
@@ -219,6 +227,7 @@ impl ArgumentType {
             Self::Swizzle => "minecraft:swizzle",
             Self::NbtPath => "minecraft:nbt_path",
             Self::ResourceOrTag { .. } => "minecraft:resource_or_tag",
+            Self::ResourceOrTagKey { .. } => "minecraft:resource_or_tag_key",
             Self::Heightmap => "minecraft:heightmap",
             Self::SlotSource => "minecraft:slot_source",
             Self::LootPredicate => "minecraft:loot_predicate",
@@ -275,6 +284,7 @@ impl ArgumentType {
             Self::Swizzle => registry::SWIZZLE,
             Self::NbtPath => registry::NBT_PATH,
             Self::ResourceOrTag { .. } => registry::RESOURCE_OR_TAG,
+            Self::ResourceOrTagKey { .. } => registry::RESOURCE_OR_TAG_KEY,
             Self::Heightmap => registry::HEIGHTMAP,
             Self::SlotSource => registry::SLOT_SOURCE,
             Self::LootPredicate => registry::LOOT_PREDICATE,
@@ -362,6 +372,7 @@ impl ArgumentType {
             Self::Swizzle => parse_swizzle(reader),
             Self::NbtPath => Ok(Value::String(read_nbt_path(reader))),
             Self::ResourceOrTag { registry } => parse_resource_or_tag(reader, registry),
+            Self::ResourceOrTagKey { .. } => parse_resource_or_tag_key(reader),
             Self::Heightmap => {
                 let name = reader.read_unquoted_string();
                 if !mc_bamboo_data::heightmaps::TYPES
@@ -409,6 +420,14 @@ impl ArgumentType {
                 };
                 for entry in entries {
                     suggest_identifier(entry, lower, out);
+                }
+            }
+            Self::ResourceOrTag { registry } => suggest_resource_or_tag(registry, lower, out),
+            Self::ResourceOrTagKey {
+                registry: "minecraft:worldgen/structure",
+            } => {
+                for (name, _) in mc_bamboo_data::structure_map_tags::STRUCTURE_TAGS {
+                    suggest_tag(name, lower, out);
                 }
             }
             Self::Criteria => scoreboard::suggest_criteria(lower, out),
@@ -550,7 +569,11 @@ fn parse_resource_or_tag(reader: &mut StringReader, registry: &str) -> Result<Va
             .find(|group| group.registry == registry)
             .is_some_and(|group| group.tags.iter().any(|tag| tag.name == name))
     } else {
-        registry_entries(registry).is_some_and(|entries| entries.contains(&name.as_str()))
+        if registry == "minecraft:point_of_interest_type" {
+            mc_bamboo_data::poi::poi_type_id(&name).is_some()
+        } else {
+            registry_entries(registry).is_some_and(|entries| entries.contains(&name.as_str()))
+        }
     };
     if !found {
         let key = if is_tag {
@@ -727,6 +750,50 @@ fn registry_entries(registry: &str) -> Option<&'static [&'static str]> {
         .iter()
         .find(|synced| synced.name == registry)
         .map(|synced| synced.entries)
+}
+
+fn parse_resource_or_tag_key(reader: &mut StringReader) -> Result<Value, ParseError> {
+    if !reader.can_read() || reader.peek() != '#' {
+        return parse_resource_location(reader);
+    }
+    let start = reader.cursor();
+    reader.skip();
+    match Identifier::read(reader) {
+        Ok(id) => Ok(Value::String(format!("#{}", id.to_registry_name()))),
+        Err(error) => {
+            reader.set_cursor(start);
+            Err(error)
+        }
+    }
+}
+
+fn suggest_resource_or_tag(registry: &str, lower: &str, out: &mut Vec<String>) {
+    if registry == "minecraft:point_of_interest_type" {
+        for poi in mc_bamboo_data::poi::POI_TYPES {
+            suggest_identifier(&format!("minecraft:{}", poi.name), lower, out);
+        }
+    } else if let Some(entries) = registry_entries(registry) {
+        for entry in entries {
+            suggest_identifier(entry, lower, out);
+        }
+    }
+    if let Some(group) = mc_bamboo_data::tag_set::parse_tags()
+        .groups
+        .iter()
+        .find(|group| group.registry == registry)
+    {
+        for tag in group.tags {
+            suggest_tag(tag.name, lower, out);
+        }
+    }
+}
+
+fn suggest_tag(name: &str, lower: &str, out: &mut Vec<String>) {
+    let start = out.len();
+    suggest_identifier(name, lower.strip_prefix('#').unwrap_or(lower), out);
+    for suggestion in &mut out[start..] {
+        suggestion.insert(0, '#');
+    }
 }
 
 /// 官方 `SharedSuggestionProvider.filterResources`：没有冒号时命名空间和路径都能匹配。

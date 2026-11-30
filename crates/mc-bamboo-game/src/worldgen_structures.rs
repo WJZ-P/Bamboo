@@ -32,11 +32,10 @@ use mc_bamboo_worldgen::{
     structure::{
         References, SaveStart,
         pipeline::{
-            StartContext, StartPieces, WorldStructureStart, WorldStructureStarts,
-            WorldStructureState, create_structures,
+            StartPieces, WorldStructureStart, WorldStructureStarts, WorldStructureState,
+            create_structures,
         },
         placement::Placement,
-        rings::BiomeResolver,
         save::{self, load_start},
         start::StructureStarts,
         structure_references, structures_tag,
@@ -780,23 +779,9 @@ pub fn find_nearest_eye_of_ender_structure(
     result.ok().flatten()
 }
 
-/// `ServerLevel.findNearestMapStructure(HolderSet<Structure>, BlockPos, int, boolean)`：
-/// 26.3 把它转发给 `ChunkGenerator.findNearestMapStructure`。`destination` 是标签展开后的
-/// 结构名（`mc_bamboo_data::expand_structure_map_destination`），`create_reference` 对应
-/// `skip_existing_chunks`。同步搜索，和官方一致；耗时由调用方记录。
+/// `ServerLevel.findNearestMapStructure` 只给地图调用者返回坐标。
 ///
-/// `ServerLevel.findNearestMapStructure` forwards to
-/// `ChunkGenerator.findNearestMapStructure`. `destination` holds the expanded
-/// structure names; `create_reference` is `skip_existing_chunks`. This is a
-/// synchronous search like vanilla; the caller records the elapsed time.
-///
-/// 官方还用 `StructureManager.checkStructurePresence` / `addReference` 认领已生成的结构
-/// 起点（并给起点加引用）。Bamboo 没有结构引用表，这里改用 `generate_start` 判断该区块
-/// 能否生成有效起点；两者在「结构还没被生成过」时结果一致，差异记在 README 已知限制。
-///
-/// Vanilla also claims existing starts via `StructureManager.checkStructurePresence` /
-/// `addReference`. Bamboo has no reference table, so it validates with
-/// `generate_start` instead; the two agree when nothing has been generated yet.
+/// `ServerLevel.findNearestMapStructure` returns only the position to map callers.
 pub fn find_nearest_map_structure(
     config: &WorldGenConfig,
     destination: &[String],
@@ -804,30 +789,41 @@ pub fn find_nearest_map_structure(
     max_search_radius: i32,
     _create_reference: bool,
 ) -> Option<mc_bamboo_core::BlockPos> {
+    locate_structure(config, destination, origin, max_search_radius, |_| None).map(|(pos, _)| pos)
+}
+
+/// `ChunkGenerator.findNearestMapStructure` 返回定位点和实际命中的注册名。
+///
+/// `ChunkGenerator.findNearestMapStructure` returns the location and the
+/// registered name of the structure it found.
+pub(crate) fn locate_structure<'a>(
+    config: &WorldGenConfig,
+    destination: &[String],
+    origin: mc_bamboo_core::BlockPos,
+    max_search_radius: i32,
+    loaded: impl Fn(mc_bamboo_core::ChunkPos) -> Option<Option<&'a Tag>>,
+) -> Option<(mc_bamboo_core::BlockPos, String)> {
     if !config.generate_structures || destination.is_empty() {
         return None;
     }
     let result = with_thread(config, |thread| {
-        // `placementScans`：挑出含目标结构的结构集。官方按结构逐个查 placement，
-        // 这里反过来按结构集名字（BTreeMap）遍历，结果等价且顺序确定。
-        // `placementScans`: structure sets containing a wanted structure. Vanilla
-        // walks structures and looks up placements; we invert it over the sorted
-        // set registry, which is equivalent and deterministic.
-        let scans: Vec<(String, Vec<String>, Placement)> = thread
-            .state
-            .sets
-            .sets()
-            .iter()
-            .filter_map(|set| {
-                let matched: Vec<String> = set
-                    .structures
+        let mut scans: Vec<(&str, Vec<&str>, &Placement)> = Vec::new();
+        let state = Arc::clone(&thread.state);
+        let sets = state.sets.sets();
+        for structure in destination {
+            for set in sets.iter().filter(|set| {
+                set.structures
                     .iter()
-                    .filter(|entry| destination.iter().any(|d| d == &entry.structure))
-                    .map(|entry| entry.structure.clone())
-                    .collect();
-                (!matched.is_empty()).then_some((set.name.clone(), matched, set.placement.clone()))
-            })
-            .collect();
+                    .any(|entry| &entry.structure == structure)
+            }) {
+                if let Some((_, names, _)) = scans.iter_mut().find(|(name, _, _)| *name == set.name)
+                {
+                    names.push(structure.as_str());
+                } else {
+                    scans.push((set.name.as_str(), vec![structure.as_str()], &set.placement));
+                }
+            }
+        }
         if scans.is_empty() {
             return Ok(None);
         }
@@ -845,49 +841,72 @@ pub fn find_nearest_map_structure(
             }
         };
         let seed = thread.state.seed;
-        let mut best: Option<mc_bamboo_core::BlockPos> = None;
+        let mut best = None;
         let mut best_dist = f64::MAX;
 
-        // 校验某个候选区块能否生成目标结构里的任意一个有效起点。
-        // Check whether a candidate chunk generates a valid start for any wanted structure.
-        fn valid_start(
-            thread: &mut StructureThread,
-            dims: (i32, i32, i32),
-            structures: &[String],
-            chunk: (i32, i32),
-        ) -> Result<bool, String> {
-            thread.preset.reset();
-            thread.router.reset_context();
-            thread.generator.reset_biome_state();
-            let mut resolver = BiomeResolver {
-                router: &mut thread.router,
-                source: &thread.preset,
-            };
-            let context = StartContext {
-                generator: &thread.generator,
-                state: &thread.state,
-                dims,
-            };
-            for structure in structures {
-                let valid = context
-                    .generate_start(&mut resolver, structure.as_str(), chunk)?
-                    .is_some_and(|start| !start.pieces.is_empty());
-                if valid {
-                    return Ok(true);
+        let find_start = |thread: &mut StructureThread,
+                          structures: &[&str],
+                          chunk: (i32, i32)|
+         -> Result<Option<(i32, i32, String)>, String> {
+            let pos = mc_bamboo_core::ChunkPos::new(chunk.0, chunk.1);
+            let disk;
+            let tag = if let Some(tag) = loaded(pos) {
+                tag
+            } else {
+                disk = DISK_STRUCTURES.with(|map| {
+                    map.borrow()
+                        .get(&(thread_key(config), chunk.0, chunk.1))
+                        .cloned()
+                });
+                if disk.is_none() {
+                    let starts = if let Some(starts) = thread.starts.get(&chunk) {
+                        Arc::clone(starts)
+                    } else {
+                        thread.preset.reset();
+                        thread.router.reset_context();
+                        thread.generator.reset_biome_state();
+                        let starts = Arc::new(create_structures(
+                            &thread.state,
+                            &thread.generator,
+                            &mut thread.router,
+                            &thread.preset,
+                            dims,
+                            chunk,
+                            &WorldStructureStarts::default(),
+                        )?);
+                        if thread.starts.len() >= STARTS_CACHE_CAP {
+                            thread.starts.clear();
+                            thread.references.clear();
+                        }
+                        thread.starts.insert(chunk, Arc::clone(&starts));
+                        starts
+                    };
+                    return Ok(structures.iter().find_map(|name| {
+                        let start = starts.get(name)?;
+                        start
+                            .is_valid()
+                            .then(|| (start.chunk_x, start.chunk_z, (*name).to_owned()))
+                    }));
                 }
-            }
-            Ok(false)
-        }
+                disk.as_ref()
+            };
+            let start = tag.and_then(|tag| saved_structure_at(tag, structures));
+            Ok(start)
+        };
 
         fn dist_sqr(pos: mc_bamboo_core::BlockPos, origin: mc_bamboo_core::BlockPos) -> f64 {
-            let dx = f64::from(pos.x - origin.x);
-            let dy = f64::from(pos.y - origin.y);
-            let dz = f64::from(pos.z - origin.z);
+            let dx = f64::from(pos.x) - f64::from(origin.x);
+            let dy = f64::from(pos.y) - f64::from(origin.y);
+            let dz = f64::from(pos.z) - f64::from(origin.z);
             dx * dx + dy * dy + dz * dz
         }
 
         fn locate(cx: i32, cz: i32, offset: [i32; 3]) -> mc_bamboo_core::BlockPos {
-            mc_bamboo_core::BlockPos::new((cx << 4) + offset[0], offset[1], (cz << 4) + offset[2])
+            mc_bamboo_core::BlockPos::new(
+                (cx << 4).wrapping_add(offset[0]),
+                offset[1],
+                (cz << 4).wrapping_add(offset[2]),
+            )
         }
 
         // 1. 同心环放置：`getNearestGeneratedStructure(rings)` 按官方环顺序逐个比较
@@ -898,33 +917,33 @@ pub fn find_nearest_map_structure(
             let Placement::ConcentricRings(rings) = placement else {
                 continue;
             };
-            let Some(positions) = thread.state.sets.ring_positions(name.as_str()) else {
+            let Some(positions) = state.sets.ring_positions(name) else {
                 continue;
             };
             // 拷成自有列表再借用 `thread`，避开和 `thread.state` 的借用冲突。
             // Copy the ring list out before taking `&mut thread` in `valid_start`.
             let positions: Vec<(i32, i32)> = positions.to_vec();
             let offset = rings.common.locate_offset;
-            let mut local: Option<mc_bamboo_core::BlockPos> = None;
+            let mut local = None;
             let mut local_dist = f64::MAX;
             for &(cx, cz) in &positions {
-                let dx = f64::from((cx << 4) + 8 - origin.x);
-                let dy = f64::from(32 - origin.y);
-                let dz = f64::from((cz << 4) + 8 - origin.z);
+                let dx = f64::from((cx << 4) + 8) - f64::from(origin.x);
+                let dy = 32.0 - f64::from(origin.y);
+                let dz = f64::from((cz << 4) + 8) - f64::from(origin.z);
                 let dist = dx * dx + dy * dy + dz * dz;
                 if local.is_some() && dist >= local_dist {
                     continue;
                 }
-                if valid_start(thread, dims, structures, (cx, cz))? {
-                    local = Some(locate(cx, cz, offset));
+                if let Some((x, z, name)) = find_start(thread, structures, (cx, cz))? {
+                    local = Some((locate(x, z, offset), name));
                     local_dist = dist;
                 }
             }
-            if let Some(pos) = local {
+            if let Some((pos, name)) = local {
                 let dist = dist_sqr(pos, origin);
                 if dist < best_dist {
                     best_dist = dist;
-                    best = Some(pos);
+                    best = Some((pos, name));
                 }
             }
         }
@@ -935,13 +954,10 @@ pub fn find_nearest_map_structure(
         // 2. Random spread: scan sector edges radius by radius. Each placement uses
         // `getPotentialStructureChunk` and stops at its first hit; after all
         // placements at a radius, return the nearest found so far if any hit.
-        let spreads: Vec<(
-            mc_bamboo_worldgen::structure::placement::RandomSpread,
-            Vec<String>,
-        )> = scans
+        let spreads: Vec<_> = scans
             .iter()
             .filter_map(|(_, structures, placement)| match placement {
-                Placement::RandomSpread(spread) => Some((spread.clone(), structures.clone())),
+                Placement::RandomSpread(spread) => Some((spread, structures)),
                 _ => None,
             })
             .collect();
@@ -952,7 +968,7 @@ pub fn find_nearest_map_structure(
                 let mut found = false;
                 for (spread, structures) in &spreads {
                     let spacing = spread.spacing;
-                    let mut hit: Option<mc_bamboo_core::BlockPos> = None;
+                    let mut hit = None;
                     'edges: for x in -radius..=radius {
                         for z in -radius..=radius {
                             let x_edge = x == -radius || x == radius;
@@ -965,18 +981,18 @@ pub fn find_nearest_map_structure(
                                 cx0 + spacing * x,
                                 cz0 + spacing * z,
                             );
-                            if valid_start(thread, dims, structures, (tx, tz))? {
-                                hit = Some(locate(tx, tz, spread.common.locate_offset));
+                            if let Some((x, z, name)) = find_start(thread, structures, (tx, tz))? {
+                                hit = Some((locate(x, z, spread.common.locate_offset), name));
                                 break 'edges;
                             }
                         }
                     }
-                    if let Some(pos) = hit {
+                    if let Some((pos, name)) = hit {
                         found = true;
                         let dist = dist_sqr(pos, origin);
                         if dist < best_dist {
                             best_dist = dist;
-                            best = Some(pos);
+                            best = Some((pos, name));
                         }
                     }
                 }
@@ -988,6 +1004,21 @@ pub fn find_nearest_map_structure(
         Ok(best)
     });
     result.ok().flatten()
+}
+
+fn saved_structure_at(tag: &Tag, names: &[&str]) -> Option<(i32, i32, String)> {
+    let Tag::Compound(fields) = tag else {
+        return None;
+    };
+    let Tag::Compound(starts) = &fields.iter().find(|(key, _)| key == "starts")?.1 else {
+        return None;
+    };
+    names.iter().find_map(|name| {
+        let short = name.strip_prefix("minecraft:").unwrap_or(name);
+        let (_, tag) = starts.iter().find(|(id, _)| id == name || id == short)?;
+        let start = load_start(tag)?;
+        (!start.pieces.is_empty()).then(|| (start.chunk_x, start.chunk_z, (*name).to_owned()))
+    })
 }
 
 /// `ChunkStatus.STRUCTURE_STARTS`：`generate-structures=false` 时按官方跳过；
