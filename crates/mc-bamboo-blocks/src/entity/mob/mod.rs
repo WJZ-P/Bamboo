@@ -2324,6 +2324,18 @@ pub enum DamageKind {
     BadRespawnPoint,
     /// 风弹命中实体，`minecraft:wind_charge`。
     WindCharge,
+    /// 有主人的火球命中实体，`minecraft:fireball`：exhaustion 0.1、message_id `fireball`、
+    /// effects `burning`、scaling `when_caused_by_living_non_player`。
+    ///
+    /// An owned fireball hit, `minecraft:fireball`: exhaustion 0.1, message_id `fireball`,
+    /// effects `burning`, scaling `when_caused_by_living_non_player`.
+    Fireball,
+    /// 没有主人的火球（发射器射出的），`minecraft:unattributed_fireball`：message_id
+    /// `onFire`，其余同上。
+    ///
+    /// An unowned fireball (from a dispenser), `minecraft:unattributed_fireball`: message_id
+    /// `onFire`, otherwise as above.
+    UnattributedFireball,
     /// 凋灵之首命中实体，`minecraft:wither_skull`。数据文件里 exhaustion 0.1、
     /// message_id `witherSkull`、scaling `when_caused_by_living_non_player`。
     ///
@@ -2423,6 +2435,8 @@ impl DamageKind {
             Self::Magic => "minecraft:magic",
             Self::IndirectMagic => "minecraft:indirect_magic",
             Self::Wither => "minecraft:wither",
+            Self::Fireball => "minecraft:fireball",
+            Self::UnattributedFireball => "minecraft:unattributed_fireball",
             Self::WitherSkull => "minecraft:wither_skull",
             Self::Explosion => "minecraft:explosion",
             Self::DryOut => "minecraft:dry_out",
@@ -2496,6 +2510,8 @@ impl DamageKind {
             Self::Magic => "magic",
             Self::IndirectMagic => "indirectMagic",
             Self::Wither => "wither",
+            Self::Fireball => "fireball",
+            Self::UnattributedFireball => "onFire",
             Self::WitherSkull => "witherSkull",
             Self::Explosion => "explosion",
             Self::DryOut => "dryout",
@@ -2551,6 +2567,8 @@ impl DamageKind {
             Self::IndirectMagic,
             Self::Wither,
             Self::WitherSkull,
+            Self::Fireball,
+            Self::UnattributedFireball,
             Self::Explosion,
             Self::DryOut,
             Self::PlayerExplosion,

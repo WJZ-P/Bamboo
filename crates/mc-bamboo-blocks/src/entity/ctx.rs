@@ -1302,6 +1302,10 @@ pub enum Command {
     ///
     /// The every-five-ticks effect pass of `AreaEffectCloud.serverTick`.
     AreaEffectCloudApply,
+    /// 小火球这一刻命中了，落地时走 `hitTargetOrDeflectSelf` → `onHit`。
+    ///
+    /// The small fireball hit something this tick; lands through `hitTargetOrDeflectSelf`.
+    SmallFireballImpact(super::small_fireball::FireballHit),
     /// 生成一朵造好的区域效果云（苦力怕爆炸后的 `spawnLingeringCloud`）。
     ///
     /// Spawns a ready-made area effect cloud (a creeper's `spawnLingeringCloud`).
@@ -2289,6 +2293,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::SplashPotionImpact { hit } => super::splash_potion::impact(me, world, hit),
         Command::AreaEffectCloudApply => super::area_effect_cloud::apply(me, world),
+        Command::SmallFireballImpact(hit) => super::small_fireball::impact(me, world, hit),
         Command::SpawnAreaEffectCloud(cloud) => {
             world.spawn_entity(*cloud);
         }

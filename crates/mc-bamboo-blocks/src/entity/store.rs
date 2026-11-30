@@ -194,6 +194,10 @@ pub enum KindPublic {
     ///
     /// An area effect cloud: the synced radius, waiting flag and particle.
     AreaEffectCloud(Box<super::area_effect_cloud::AreaEffectCloudPublic>),
+    /// 小火球：同步要的 UUID、主人、物品、俯仰角和着火标志。
+    ///
+    /// A small fireball: the synced UUID, owner, item, pitch and burning flag.
+    SmallFireball(Box<super::small_fireball::SmallFireballPublic>),
     /// 矿车：种类、乘客名单和同步数据。
     ///
     /// A minecart: its kind, passenger list and synced data.
@@ -216,6 +220,7 @@ impl KindPublic {
             Self::Egg(egg) => egg.kind.entity_type(),
             Self::SplashPotion(potion) => potion.variant.entity_type(),
             Self::AreaEffectCloud(_) => mc_bamboo_data::registries::entity_type::AREA_EFFECT_CLOUD,
+            Self::SmallFireball(_) => mc_bamboo_data::registries::entity_type::SMALL_FIREBALL,
             Self::LightningBolt(_) => mc_bamboo_data::registries::entity_type::LIGHTNING_BOLT,
             Self::EvokerFangs => mc_bamboo_data::registries::entity_type::EVOKER_FANGS,
             Self::OminousItemSpawner(_) => {
@@ -333,6 +338,10 @@ pub enum KindState {
     ///
     /// The full area-effect-cloud state.
     AreaEffectCloud(Box<super::area_effect_cloud::AreaEffectCloud>),
+    /// 小火球的全部状态。
+    ///
+    /// The full small-fireball state.
+    SmallFireball(Box<super::small_fireball::SmallFireball>),
     /// 矿车的全部状态。
     ///
     /// The full state of a minecart.
@@ -523,6 +532,9 @@ impl EntityRow {
             (KindPublic::AreaEffectCloud(_), KindState::AreaEffectCloud(cloud)) => {
                 EntityKind::AreaEffectCloud(cloud)
             }
+            (KindPublic::SmallFireball(_), KindState::SmallFireball(fireball)) => {
+                EntityKind::SmallFireball(fireball)
+            }
             (KindPublic::LightningBolt(_), KindState::LightningBolt(bolt)) => {
                 EntityKind::LightningBolt(Box::new(bolt))
             }
@@ -653,6 +665,10 @@ impl Entity {
             EntityKind::AreaEffectCloud(cloud) => (
                 KindPublic::AreaEffectCloud(Box::new(cloud.public())),
                 KindState::AreaEffectCloud(cloud),
+            ),
+            EntityKind::SmallFireball(fireball) => (
+                KindPublic::SmallFireball(Box::new(fireball.public())),
+                KindState::SmallFireball(fireball),
             ),
             EntityKind::LightningBolt(bolt) => (
                 KindPublic::LightningBolt((*bolt).clone()),
@@ -1436,6 +1452,9 @@ impl EntityStore {
         }
         if let EntityKind::AreaEffectCloud(cloud) = &mut entity.kind {
             cloud.uuid = super::mob::insecure_uuid(&mut entity.random);
+        }
+        if let EntityKind::SmallFireball(fireball) = &mut entity.kind {
+            fireball.uuid = super::mob::insecure_uuid(&mut entity.random);
         }
         if let EntityKind::FireworkRocket(firework) = &mut entity.kind {
             firework.uuid = super::mob::insecure_uuid(&mut entity.random);

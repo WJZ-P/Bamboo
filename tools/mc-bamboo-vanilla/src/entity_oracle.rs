@@ -2148,6 +2148,7 @@ fn snap_of(entity: Entity) -> OfficialEntity {
             -1,
             -1,
         ),
+        EntityKind::SmallFireball(_) => ("small_fireball".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::AreaEffectCloud(_) => {
             ("area_effect_cloud".to_owned(), -1, -1, -1, 0, -1, -1, -1)
         }

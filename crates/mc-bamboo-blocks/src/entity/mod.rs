@@ -29,6 +29,7 @@ pub mod raid;
 pub mod random;
 pub mod riding;
 pub mod shoulder;
+pub mod small_fireball;
 pub mod spit;
 pub mod splash_potion;
 pub mod store;
@@ -286,6 +287,10 @@ pub enum EntityKind {
     ///
     /// An area effect cloud, vanilla `AreaEffectCloud`.
     AreaEffectCloud(Box<area_effect_cloud::AreaEffectCloud>),
+    /// 小火球，`SmallFireball`。
+    ///
+    /// A small fireball, vanilla `SmallFireball`.
+    SmallFireball(Box<small_fireball::SmallFireball>),
     /// 闪电，`LightningBolt`。
     ///
     /// A lightning bolt, vanilla `LightningBolt`.
@@ -349,6 +354,7 @@ impl EntityKind {
             Self::Egg(egg) => egg.kind.entity_type(),
             Self::SplashPotion(potion) => potion.variant.entity_type(),
             Self::AreaEffectCloud(_) => mc_bamboo_data::registries::entity_type::AREA_EFFECT_CLOUD,
+            Self::SmallFireball(_) => mc_bamboo_data::registries::entity_type::SMALL_FIREBALL,
             Self::LightningBolt(_) => mc_bamboo_data::registries::entity_type::LIGHTNING_BOLT,
             Self::EvokerFangs(_) => mc_bamboo_data::registries::entity_type::EVOKER_FANGS,
             Self::OminousItemSpawner(_) => {
@@ -635,6 +641,7 @@ impl Entity {
             EntityKind::Egg(_) => thrown_egg::tick(self, ctx),
             EntityKind::SplashPotion(_) => splash_potion::tick(self, ctx),
             EntityKind::AreaEffectCloud(_) => area_effect_cloud::tick(self, ctx),
+            EntityKind::SmallFireball(_) => small_fireball::tick(self, ctx),
             EntityKind::LightningBolt(_) => lightning::tick(self, ctx),
             EntityKind::EvokerFangs(_) => evoker_fangs::tick(self, ctx),
             EntityKind::OminousItemSpawner(_) => {
