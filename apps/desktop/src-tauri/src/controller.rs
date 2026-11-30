@@ -189,6 +189,33 @@ impl ServerController {
         emit_state(app, &snapshot);
         snapshot
     }
+
+    /// 把界面上输入的一行命令交给运行中的服务端，当成控制台输入执行。
+    /// 先在日志里回显一行 `> 命令`，界面和 `logs/latest.log` 里都看得到发过什么；
+    /// 命令自己的输出由世界线程打进日志。
+    ///
+    /// Run one line typed in the UI as server-console input. The line is echoed
+    /// to the log as `> command` first, so both the UI and `logs/latest.log` show
+    /// what was sent; the command's own feedback is logged by the world thread.
+    pub async fn send_command(&self, command: &str) -> Result<(), String> {
+        let command = command.trim();
+        if command.is_empty() {
+            return Err("命令是空的".to_owned());
+        }
+        if command.contains(['\r', '\n']) {
+            return Err("一次只能发一行命令".to_owned());
+        }
+        let running = self.running.lock().await;
+        let Some(server) = alive(&running) else {
+            return Err("服务器没有在运行，命令发不出去".to_owned());
+        };
+        info!("> {command}");
+        if server.handle.console_command(command) {
+            Ok(())
+        } else {
+            Err("服务器正在停止，命令没有送到".to_owned())
+        }
+    }
 }
 
 fn snapshot_of(running: Option<&RunningServer>) -> ServerSnapshot {
@@ -262,6 +289,33 @@ mod tests {
             server_task,
             watcher_task: async_runtime::spawn(async {}),
         }
+    }
+
+    #[test]
+    fn commands_are_refused_without_a_running_server() {
+        async_runtime::block_on(async {
+            let controller = ServerController::default();
+            assert!(controller.send_command("list").await.is_err());
+            assert!(controller.send_command("   ").await.is_err());
+
+            // 自己结束了的服务端也不算运行，命令同样发不出去。
+            let ended = async_runtime::spawn(async {});
+            while !ended.inner().is_finished() {
+                yield_now().await;
+            }
+            *controller.running.lock().await = Some(entry(ended).await);
+            assert!(controller.send_command("list").await.is_err());
+
+            // 多行输入不收：控制台一次只执行一行。
+            let (_keep_running, wait) = oneshot::channel::<()>();
+            *controller.running.lock().await = Some(
+                entry(async_runtime::spawn(async {
+                    let _ = wait.await;
+                }))
+                .await,
+            );
+            assert!(controller.send_command("say a\nstop").await.is_err());
+        });
     }
 
     #[test]

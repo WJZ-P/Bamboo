@@ -163,6 +163,14 @@ export const getSnapshot = () => invoke<ServerSnapshot>("get_snapshot");
 export const startServer = (settings: ServerSettings) =>
   invoke<ServerSnapshot>("start_server", { settings });
 export const stopServer = () => invoke<ServerSnapshot>("stop_server");
+/**
+ * 把一行命令交给服务器控制台执行，权限和命令行版的终端一样（4 级）。开头的 `/` 可有可无。
+ * 命令的输出走日志；服务器没在运行时报错。
+ *
+ * Run one line as a server console command, with the same permission (level 4) as the
+ * CLI terminal. A leading `/` is optional. Output arrives through the log.
+ */
+export const sendCommand = (command: string) => invoke<void>("send_command", { command });
 export const loadSettings = () => invoke<ServerSettings>("load_settings");
 export const saveSettings = (settings: ServerSettings) =>
   invoke<void>("save_settings", { settings });

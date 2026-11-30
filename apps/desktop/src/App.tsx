@@ -1,45 +1,86 @@
-import { useState } from "react";
-import styled, { ThemeProvider } from "styled-components";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import styled, { css, keyframes, ThemeProvider } from "styled-components";
 
-import { ErrorBanner } from "./components/ErrorBanner";
-import { type PageId, Sidebar } from "./components/layout/Sidebar";
+import { Hotbar } from "./components/layout/Hotbar";
 import { TitleBar } from "./components/layout/TitleBar";
+import { Toasts } from "./components/ui";
 import { ConsolePage } from "./pages/ConsolePage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PlayersPage } from "./pages/PlayersPage";
 import { SettingsPage } from "./pages/SettingsPage";
-import { ServerProvider } from "./state/ServerContext";
+import { NavContext, PAGES, type PageId } from "./state/nav";
+import { usePref } from "./state/prefs";
+import { ServerProvider, useServer } from "./state/ServerContext";
+import { SettingsDraftProvider } from "./state/SettingsDraft";
 import { GlobalStyle } from "./theme/GlobalStyle";
 import { theme } from "./theme/theme";
+import { WorldBackdrop } from "./world/WorldBackdrop";
 
 const Shell = styled.div`
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
-  border: 2px solid ${({ theme }) => theme.color.black};
+  overflow: hidden;
+  border: 2px solid ${({ theme }) => theme.color.ink};
 `;
 
-/** 石头纹理背景，四周压暗形成暗角。 */
-const Stage = styled.div`
+/** 压在世界上的一层暗色：总览页几乎不压，其它页压暗，让面板里的字好读。只变透明度。 */
+const Dim = styled.div<{ $strong: boolean }>`
+  position: absolute;
+  inset: 0;
+  background: rgba(5, 6, 12, 0.62);
+  opacity: ${({ $strong }) => ($strong ? 1 : 0)};
+  pointer-events: none;
+  transition: opacity 320ms ease-out;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+`;
+
+/** 四周一圈固定的暗角，再给左边的快捷栏垫一道暗色，图标才压得住亮的天空。 */
+const Vignette = styled.div`
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(0, 0, 0, 0.42) 0, rgba(0, 0, 0, 0) 150px),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.34) 40px, rgba(0, 0, 0, 0) 130px),
+    radial-gradient(ellipse at 55% 40%, rgba(0, 0, 0, 0) 45%, rgba(0, 0, 0, 0.4) 100%);
+  pointer-events: none;
+`;
+
+const Body = styled.div`
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
-  background:
-    radial-gradient(circle at center, transparent 30%, rgba(0, 0, 0, 0.7) 100%),
-    var(--stone-texture);
-  background-size:
-    auto,
-    96px 96px;
 `;
 
-const Content = styled.main`
+const exit = keyframes`
+  to {
+    opacity: 0;
+    transform: translate3d(0, calc(var(--enter-direction, 1) * -8px), 0);
+  }
+`;
+
+const Stage = styled.main<{ $leaving: boolean }>`
   display: flex;
   flex: 1;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
-  padding: 16px;
-  overflow: auto;
+  min-height: 0;
+  padding: 14px 18px 18px 2px;
+  ${({ $leaving }) =>
+    $leaving &&
+    css`
+      animation: ${exit} ${({ theme }) => theme.motion.exit} ease-in forwards;
+    `}
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
 `;
 
 const PAGE_VIEWS = {
@@ -49,24 +90,89 @@ const PAGE_VIEWS = {
   settings: SettingsPage,
 };
 
-export function App() {
-  const [page, setPage] = useState<PageId>("overview");
-  const PageView = PAGE_VIEWS[page];
+const EXIT_MS = 90;
 
+function Workspace() {
+  const { phase } = useServer();
+  const [page, setPage] = useState<PageId>("overview");
+  /** 真正画着的那一页：切页时旧页先退场，再换成新页。 */
+  const [shown, setShown] = useState<PageId>("overview");
+  const [direction, setDirection] = useState(1);
+  const [backdrop] = usePref("bamboo.backdrop", ["live", "still"] as const);
+  const timer = useRef(0);
+
+  const go = useCallback((next: PageId) => {
+    setPage((current) => {
+      if (next !== current) {
+        const from = PAGES.findIndex(({ id }) => id === current);
+        const to = PAGES.findIndex(({ id }) => id === next);
+        setDirection(to > from ? 1 : -1);
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (page === shown) {
+      return;
+    }
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    timer.current = window.setTimeout(() => setShown(page), reduced ? 0 : EXIT_MS);
+    return () => window.clearTimeout(timer.current);
+  }, [page, shown]);
+
+  // 数字键 1–4 切页；正在输入框里打字时不响应。
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        target?.closest("input, textarea, [contenteditable], [role='dialog'], [role='slider']")
+      ) {
+        return;
+      }
+      const index = ["1", "2", "3", "4"].indexOf(event.key);
+      if (index >= 0) {
+        go(PAGES[index].id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [go]);
+
+  const nav = useMemo(() => ({ page, go }), [page, go]);
+  const PageView = PAGE_VIEWS[shown];
+  const day = phase === "running" || phase === "starting" ? 1 : 0;
+
+  return (
+    <NavContext.Provider value={nav}>
+      <Shell>
+        <WorldBackdrop day={day} mode={backdrop === "still" ? "still" : page === "overview" ? "live" : "eco"} />
+        <Vignette />
+        <Dim $strong={page !== "overview"} />
+        <TitleBar />
+        <Body style={{ "--enter-direction": direction } as CSSProperties}>
+          <Hotbar />
+          <Stage key={shown} $leaving={page !== shown}>
+            <PageView />
+          </Stage>
+        </Body>
+        <Toasts />
+      </Shell>
+    </NavContext.Provider>
+  );
+}
+
+export function App() {
   return (
     <ThemeProvider theme={theme}>
       <GlobalStyle />
       <ServerProvider>
-        <Shell>
-          <TitleBar />
-          <Stage>
-            <Sidebar page={page} onSelect={setPage} />
-            <Content>
-              <ErrorBanner />
-              <PageView />
-            </Content>
-          </Stage>
-        </Shell>
+        <SettingsDraftProvider>
+          <Workspace />
+        </SettingsDraftProvider>
       </ServerProvider>
     </ThemeProvider>
   );

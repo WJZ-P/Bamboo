@@ -250,6 +250,18 @@ impl ServerHandle {
     pub fn force_stop(&self) {
         self.shared.force_stop.cancel();
     }
+
+    /// 把一行命令当成服务器控制台输入交给世界线程：和命令行版从 stdin 读到的一行走同一条路
+    /// （[`Inbound::ConsoleCommand`]），权限 4，输出打进日志。桌面端的命令输入栏用它。
+    /// 行尾的换行去掉，空行不发；世界线程已经结束时返回 `false`。
+    ///
+    /// Hand one line to the world thread as server-console input, the same path a
+    /// line read from stdin takes in the CLI: permission 4, feedback to the log.
+    /// The desktop command bar uses it. Trailing line terminators are removed and
+    /// an empty line sends nothing; `false` means the world thread has ended.
+    pub fn console_command(&self, line: &str) -> bool {
+        crate::console::handle_line(&self.shared.inbox, line)
+    }
 }
 
 /// 绑定好端口、等待运行的服务端。
@@ -1088,6 +1100,22 @@ mod tests {
         assert!(!server.shared.force_stop.is_cancelled());
         handle.force_stop();
         assert!(server.shared.force_stop.is_cancelled());
+    }
+
+    /// 桌面端的命令输入栏：句柄送进来的一行和 stdin 读到的一样交给世界线程。
+    /// The desktop command bar: a line sent through the handle reaches the world
+    /// thread just like one read from stdin.
+    #[tokio::test]
+    async fn console_commands_from_the_handle_reach_the_world_thread() {
+        let (server, _address) = test_server().await;
+        let handle = server.handle();
+        assert!(handle.console_command("say hi\n"));
+        assert!(matches!(
+            server.inbox.recv().unwrap().message,
+            Inbound::ConsoleCommand(command) if command == "say hi"
+        ));
+        drop(server);
+        assert!(!handle.console_command("list"));
     }
 
     /// 服务器列表响应里的在线人数。

@@ -1,67 +1,104 @@
-/** 全局设计变量。配色沿用 Minecraft 箱子 GUI 的灰色，主色取竹子的绿。 */
+/**
+ * 全局设计变量。
+ *
+ * 一个美术像素等于 2 个 CSS 像素（`unit`）：描边、斜面、间距都取 2 的倍数，材质瓦片和
+ * 图标按 2 倍或 3 倍整数放大。颜色都是自己挑的色值：墨色打底，石头灰做普通控件，
+ * 竹子绿是主色，红石红表示危险，金色给焦点和提醒，钻石青给内存曲线。
+ *
+ * Global design tokens. One art pixel is 2 CSS pixels; borders, bevels and spacing are
+ * multiples of 2 and tiles and icons scale by whole numbers.
+ */
 export const theme = {
+  unit: 2,
   color: {
-    page: "#131313",
-    text: "#e8e8e8",
-    textMuted: "#9a9a9a",
-    black: "#000000",
+    ink: "#000000",
+    /** 窗口最底下的颜色，背景世界还没画出来时露出的就是它。 */
+    void: "#07080d",
 
-    /** 箱子 GUI 风格的浅色面板。 */
-    panel: "#c6c6c6",
-    panelLight: "#ffffff",
-    panelShade: "#555555",
-    panelText: "#3f3f3f",
-    panelTextMuted: "#5f5f5f",
+    text: "#f6f6f2",
+    textDim: "#b9bcc8",
+    textFaint: "#8a8d9c",
+    /** 文字的硬投影，取文字亮度的四分之一。 */
+    textShadow: "#1c1c22",
 
-    /** 向内凹陷的深色区域。 */
-    sunken: "#101010",
-    sunkenShade: "#373737",
-    sunkenLight: "#8b8b8b",
+    /** 「屏幕」面：压在世界上的深色半透明面板。 */
+    screen: "rgba(12, 13, 20, 0.84)",
+    screenSolid: "#12131b",
+    screenLight: "rgba(255, 255, 255, 0.11)",
+    screenShade: "rgba(0, 0, 0, 0.5)",
+    /** 面板里再往下凹一层的区域：日志、数据格、输入框。 */
+    well: "rgba(0, 0, 0, 0.46)",
+    wellSolid: "#08090d",
+    rule: "rgba(255, 255, 255, 0.09)",
+    hover: "rgba(255, 255, 255, 0.07)",
 
-    /** 物品栏格子。 */
+    /** 「容器」面：浅灰的箱子面板，只给弹窗这类要抓住视线的东西用。 */
+    container: "#c6c6c6",
+    containerLight: "#ffffff",
+    containerShade: "#555555",
+    containerText: "#2c2c30",
+    containerTextDim: "#55555c",
     slot: "#8b8b8b",
+    slotShade: "#373737",
 
-    /** 输入框、下拉框、文本框的底色：深灰，比纯黑柔和。Input, select and textarea background. */
-    field: "#2b2b2b",
+    field: "#000000",
+    fieldBorder: "#a0a0a0",
 
-    bamboo: { base: "#3c8527", light: "#5eac44", dark: "#225313", shadow: "#1a3b11" },
-    stone: { base: "#555555", light: "#777777", dark: "#333333", shadow: "#000000" },
-    redstone: { base: "#a32424", light: "#d14a4a", dark: "#6b1212", shadow: "#3f0000" },
+    stone: { face: "#6f6f6f", light: "#a9a9a9", dark: "#3d3d3d", text: "#ffffff" },
+    bamboo: { face: "#3f8f27", light: "#84d455", dark: "#1d4f12", text: "#ffffff" },
+    redstone: { face: "#b3271d", light: "#f0695b", dark: "#5a100b", text: "#ffffff" },
 
-    gold: "#ffcc33",
-    online: "#6be04a",
-    offline: "#8a8a8a",
+    green: "#7fe04f",
+    greenDeep: "#3f8f27",
+    red: "#ff5a4a",
+    gold: "#ffd83d",
+    goldDeep: "#c8901c",
+    diamond: "#5fe3e8",
+    violet: "#b48cff",
+    offline: "#8a8d9c",
   },
-  /** 性能曲线。CPU 用竹子绿，整机用金色细线，内存用钻石青。 */
   chart: {
-    grid: "#2b2b2b",
-    cpu: "#5eac44",
-    cpuFill: "rgba(94, 172, 68, 0.35)",
-    system: "#ffcc33",
-    memory: "#7ec8e3",
-    memoryFill: "rgba(126, 200, 227, 0.3)",
+    grid: "rgba(255, 255, 255, 0.08)",
+    cpu: "#7fe04f",
+    cpuFill: "rgba(127, 224, 79, 0.30)",
+    system: "#ffd83d",
+    memory: "#5fe3e8",
+    memoryFill: "rgba(95, 227, 232, 0.28)",
   },
+  /** 日志级别的颜色，取聊天栏十六色里的五个。 */
   log: {
-    ERROR: "#ff6b6b",
-    WARN: "#ffcc33",
-    INFO: "#a7e38f",
-    DEBUG: "#7ec8e3",
-    TRACE: "#9a9a9a",
+    ERROR: "#ff5555",
+    WARN: "#ffaa00",
+    INFO: "#55ff55",
+    DEBUG: "#55ffff",
+    TRACE: "#aaaaaa",
   },
   font: {
-    family: `"Fusion Pixel", "Microsoft YaHei UI", monospace`,
+    family: `"Fusion Pixel", "Microsoft YaHei UI", "PingFang SC", monospace`,
     /**
      * 字体的原生点阵是 12px，整数倍最清晰；但 12px 在设置页这类大段文字里太小，用户要求放大，
-     * 所以正文和小字取 16px（边缘略软，换可读性）。
+     * 所以正文取 16px（边缘略软，换可读性）。标题和数字用 24 / 36 / 48 这些整数倍。
      * The font's native grid is 12px and integer multiples are sharpest, but 12px is too
-     * small for long text such as the settings page, so body and small text use 16px.
+     * small for long text, so body text is 16px; titles and numbers use whole multiples.
      */
-    small: "16px",
+    tiny: "12px",
     body: "16px",
-    /** 侧边栏导航。不是 12 的整数倍，边缘会略虚，但大小最合适。 */
-    nav: "18px",
     title: "24px",
     display: "36px",
+    hero: "48px",
+  },
+  motion: {
+    /** 位移类动画共用的缓动：出发快、收尾柔。 */
+    ease: "cubic-bezier(0.2, 0.9, 0.3, 1)",
+    easeOut: "cubic-bezier(0.16, 1, 0.3, 1)",
+    press: "60ms",
+    quick: "160ms",
+    enter: "240ms",
+    exit: "90ms",
+  },
+  layout: {
+    titleBar: 40,
+    hotbar: 92,
   },
 } as const;
 
