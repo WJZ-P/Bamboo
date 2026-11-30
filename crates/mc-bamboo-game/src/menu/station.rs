@@ -3175,24 +3175,34 @@ fn flush_machine(region: &mut Region, id: PlayerId, station: &mut Station) {
                 });
             let (mut level, ticks) = region.block_level();
             let mut world = World::new(&mut level, ticks);
-            let _ = world.with_block_entity::<FurnaceEntity, _>(pos, |entity, world| {
-                for slot in 0..3 {
-                    if set[slot] {
-                        entity.set_item(slot, stacks[slot].clone());
-                    } else if content[slot] {
-                        entity.write_item(slot, stacks[slot].clone());
+            let awarded = world
+                .with_block_entity::<FurnaceEntity, _>(pos, |entity, world| {
+                    for slot in 0..3 {
+                        if set[slot] {
+                            entity.set_item(slot, stacks[slot].clone());
+                        } else if content[slot] {
+                            entity.write_item(slot, stacks[slot].clone());
+                        }
                     }
-                }
-                for _ in 0..awards {
-                    entity.award_experience(world, position);
-                }
-            });
+                    (0..awards)
+                        .map(|_| {
+                            let recipes = entity.award_experience(world, position);
+                            (recipes, entity.items().clone())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             // 菜单格子的 `setChanged`。原料格的 `setItem` 自己也会通知，这里内容已经是最终的，合并成一次。
             //
             // A menu slot's `setChanged`. The input `setItem` notifies too; the slots are already
             // final, so this is the one comparator update.
             if touched {
                 notify_machine(&mut world, pos);
+            }
+            drop(world);
+            drop(level);
+            for (recipes, items) in awarded {
+                award_furnace_recipes(region, id, &recipes, &items);
             }
         }
         Kind::Brewing => {
@@ -3215,6 +3225,42 @@ fn flush_machine(region: &mut Region, id: PlayerId, station: &mut Station) {
             }
         }
         _ => {}
+    }
+}
+
+/// `awardUsedRecipesAndPopExperience` 在出完经验球之后的两步：`awardRecipes` 解锁这些配方，
+/// 再逐条 `triggerRecipeCrafted(recipe, items)`，`items` 是熔炉这时的三格。
+///
+/// The two steps of `awardUsedRecipesAndPopExperience` after the orbs: `awardRecipes`
+/// unlocks the recipes, then `triggerRecipeCrafted(recipe, items)` runs for each, with the
+/// furnace's three slots as `items`.
+fn award_furnace_recipes(
+    region: &mut Region,
+    id: PlayerId,
+    recipes: &[&'static str],
+    items: &[ItemStack],
+) {
+    let found: Vec<_> = recipes
+        .iter()
+        .filter_map(|recipe| crate::recipe_book::recipe(recipe))
+        .collect();
+    crate::recipe_book::add_recipes(region, id, found);
+    let ingredients: Vec<&str> = items
+        .iter()
+        .map(|stack| {
+            mc_bamboo_data::items::ITEMS
+                .get(stack.item as usize)
+                .filter(|_| !stack.is_empty())
+                .map_or("minecraft:air", |item| item.name)
+        })
+        .collect();
+    for recipe in recipes {
+        crate::advancement_triggers::fire(
+            region,
+            id,
+            "minecraft:recipe_crafted",
+            &serde_json::json!({ "recipe_id": recipe, "ingredients": ingredients }),
+        );
     }
 }
 

@@ -381,16 +381,21 @@ impl FurnaceEntity {
         }
     }
 
-    /// 官方 `getRecipesToAwardAndPopExperience`：每条统计过的配方给经验。
-    /// `position` 是官方传进来的球生成位置：取出成品时用玩家位置，方块被挖掉时
-    /// 用方块中心。
+    /// 官方 `getRecipesToAwardAndPopExperience`：每条统计过的配方给经验，返回这些配方的 ID，
+    /// 取出成品时玩家照它解锁配方、触发 `recipe_crafted`。统计随后清空（取出成品时是
+    /// `awardUsedRecipesAndPopExperience` 末尾的 `clear`，方块被挖掉时方块实体也没了）。
+    /// `position` 是官方传进来的球生成位置：取出成品时用玩家位置，方块被挖掉时用方块中心。
     ///
     /// Official `getRecipesToAwardAndPopExperience`: each used recipe grants
-    /// experience. `position` is where vanilla spawns the orbs: the player's
+    /// experience; returns those recipe ids, which the player unlocks and fires
+    /// `recipe_crafted` for when taking the result. The counts are then cleared (the `clear`
+    /// at the end of `awardUsedRecipesAndPopExperience` on a take; on a break the block
+    /// entity is gone anyway). `position` is where vanilla spawns the orbs: the player's
     /// position when taking the result, the block centre when the furnace breaks.
-    pub fn award_experience(&mut self, world: &mut World, position: Vec3) {
+    pub fn award_experience(&mut self, world: &mut World, position: Vec3) -> Vec<&'static str> {
         self.materialize(block_entity_clock().saturating_sub(1));
         let used = std::mem::take(&mut self.recipes_used);
+        let mut awarded = Vec::with_capacity(used.len());
         for (id, count) in used {
             let Some(recipe) = RecipeManager::global().recipe(id) else {
                 continue;
@@ -398,8 +403,10 @@ impl FurnaceEntity {
             let RecipeKind::Cooking { experience, .. } = recipe.kind else {
                 continue;
             };
+            awarded.push(recipe.id);
             create_experience(world, position, count, experience);
         }
+        awarded
     }
 
     /// 官方 `serverTick`。
@@ -622,7 +629,7 @@ impl BlockEntity for FurnaceEntity {
             f64::from(self.pos.y) + 0.5,
             f64::from(self.pos.z) + 0.5,
         );
-        self.award_experience(world, center);
+        let _ = self.award_experience(world, center);
     }
 
     fn as_any(&self) -> &dyn Any {
