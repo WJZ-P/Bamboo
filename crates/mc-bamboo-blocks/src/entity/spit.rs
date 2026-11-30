@@ -169,8 +169,10 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let movement = me.delta;
     match find_hit(me, ctx, movement) {
         Some(Hit::Entity(hit)) => ctx.emit(Command::SpitHit(hit), me),
-        // `onHitBlock`：服务端 `discard()`。`BlockState.onProjectileHit` 没有建模（箭也没有）。
-        // `onHitBlock` discards on the server. `BlockState.onProjectileHit` is not modelled.
+        // `onHitBlock`：服务端 `discard()`。口水这里还不调 `BlockState.onProjectileHit`
+        // （箭、三叉戟已经走 `behaviour::misc::projectile_hit`）。
+        // `onHitBlock` discards on the server. Spit does not call `BlockState.onProjectileHit`
+        // yet (arrows and tridents go through `behaviour::misc::projectile_hit`).
         Some(Hit::Block) => me.removed = true,
         None => {}
     }
