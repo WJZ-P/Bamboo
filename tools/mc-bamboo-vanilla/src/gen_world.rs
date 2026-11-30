@@ -11,6 +11,10 @@
 //! 结构起点 / 引用 / 结构件。光照、生成期刷怪不在这个对拍里，另见 `gen-light`。
 //! `--level-type` 把 `normal` / `large_biomes` / `amplified` 三种噪声世界逐个对拍，
 //! 每条路径（CARVERS、地物、结构覆盖）都必须用选中的同一份 settings。
+//! `--dimension nether|end` 让 Java 侧照 `LevelStem` 建下界 / 末地生成器；游戏层还
+//! 没有这两个维度，Bamboo 侧改用 `mc-bamboo-worldgen` 的同一条真实服务端路径
+//! （见 `dimension_gen`），比较项不变：群系、方块、六张高度图和打包位流、方块实体、
+//! `PostProcessing`。
 //!
 //! `gen-world`: compare vanilla generation against the SAME code the game runs.
 //! `ChunkgenOracle.java` emits quart biomes and blocks for a set of (seed, chunk)
@@ -34,13 +38,17 @@ use mc_bamboo_game::{
     world_options::{LevelType, WorldGenConfig},
     worldgen::GeneratedChunk,
 };
-use mc_bamboo_worldgen::feature::state::state_from_official_name;
+use mc_bamboo_worldgen::{
+    chunk::Generator, dimension::Dimension, feature::state::state_from_official_name,
+};
 use serde_json::Value;
 
 use crate::oracle::collect_log;
 
 const USAGE: &str = "usage: gen-world <java> [--seeds N] [--chunks N] [--salt S] [--chunk X Z] [--scan N] \
-     [--show N] [--level-type normal|large_biomes|amplified] [--break-self-test] \
+     [--chunks-file PATH] [--show N] [--level-type normal|large_biomes|amplified] \
+     [--dimension overworld|nether|end] \
+     [--break-self-test] \
      [--through features [--structures] [--feature-types IDS | --types IDS | --all-features] \
       [--steps MASK] [--coverage] [--break-type KIND] [--break-heightmap FIELD:COLUMN] \
       [--structure-types IDS] [--break-structure KIND] [--structure-coverage] \
@@ -100,6 +108,11 @@ struct Options {
     /// Break confirmation: suppress structure-piece `SHAPE_CHECK_BLOCKS` marks
     /// so the `PostProcessing` comparator must report missing entries.
     break_shape_check: bool,
+    /// `--dimension`：`Some(Nether | End)` 时 Bamboo 侧走 `dimension_gen`；
+    /// 主世界（缺省或显式 `overworld`）仍走游戏流水线。
+    /// `--dimension`: `Some(Nether | End)` routes Bamboo through `dimension_gen`;
+    /// the overworld (default or explicit) keeps the game pipeline.
+    dimension: Option<Dimension>,
 }
 
 impl Options {
@@ -127,11 +140,12 @@ impl Options {
             structure_coverage: false,
             break_structure: None,
             break_shape_check: false,
+            dimension: None,
         };
         let mut args = args.iter();
         while let Some(&arg) = args.next() {
             match arg {
-                "--seeds" | "--chunks" | "--salt" | "--scan" | "--seed" => {
+                "--seeds" | "--chunks" | "--salt" | "--scan" | "--seed" | "--chunks-file" => {
                     let value = args.next().ok_or(USAGE)?;
                     options
                         .forwarded
@@ -164,6 +178,16 @@ impl Options {
                         .extend(["--settings".to_owned(), settings.to_owned()]);
                 }
                 "--break-self-test" => options.break_self_test = true,
+                "--dimension" => {
+                    let value = args.next().ok_or(USAGE)?;
+                    let dimension = Dimension::parse(value).ok_or(USAGE)?;
+                    options
+                        .forwarded
+                        .extend(["--dimension".to_owned(), dimension.name().to_owned()]);
+                    if dimension != Dimension::Overworld {
+                        options.dimension = Some(dimension);
+                    }
+                }
                 // 地物白名单：转发给 Java，游戏侧用同一组字符串。
                 // Feature allow list: forwarded to Java; the game uses the same strings.
                 "--types" | "--feature-types" | "--steps" => {
@@ -303,6 +327,24 @@ impl Options {
                 _ => return Err(USAGE.to_owned()),
             }
         }
+        if options.dimension.is_some() && options.level_type != LevelType::Normal {
+            return Err("--level-type only applies to the overworld".to_owned());
+        }
+        // 下界 / 末地的结构是第二阶段，这里先拒绝，免得游戏侧结构流水线拿主世界数据冒充。
+        // Nether / end structures are a later phase; refuse rather than let the game's
+        // overworld structure pipeline stand in.
+        if options.dimension.is_some()
+            && (options.structures
+                || options.break_type.is_some()
+                || options.break_heightmap.is_some()
+                || options.coverage)
+        {
+            return Err(
+                "--dimension nether|end supports neither --structures nor the per-type \
+                 break / coverage switches yet"
+                    .to_owned(),
+            );
+        }
         if options.structures {
             options.forwarded.push("--structures".to_owned());
         }
@@ -408,6 +450,8 @@ pub fn run_with_queries(
         },
         header_ok: false,
         official_checks: 0,
+        dimension: options.dimension,
+        generators: HashMap::new(),
     };
     let read = report.read_lines(BufReader::new(stdout));
     if read.is_err() {
@@ -472,6 +516,10 @@ struct Report {
     feature_kinds: Vec<String>,
     header_ok: bool,
     official_checks: u64,
+    /// `--dimension nether|end`：Bamboo 侧走 `dimension_gen`。
+    dimension: Option<Dimension>,
+    /// 按种子缓存的维度生成器（只在 `dimension` 为 `Some` 时用）。
+    generators: HashMap<i64, Generator<'static>>,
 }
 
 /// `--through features`、结构覆盖、结构件覆盖三条路径共用一份生成配置；
@@ -556,14 +604,27 @@ impl Report {
         // header 里的 settings 必须等于这次对拍选的世界类型。
         // All three noise worlds share the minecraft:overworld biome preset and differ
         // only in NoiseGeneratorSettings; the header settings must match the level type.
-        let settings_id = self
-            .level_type
-            .settings_id()
-            .ok_or("flat has no noise settings")?;
-        if get_str("settings")? != settings_id || get_str("preset")? != "minecraft:overworld" {
-            return Err(format!(
-                "gen-world expects {settings_id} / minecraft:overworld"
-            ));
+        let (settings_id, preset) = match self.dimension {
+            Some(dimension) => {
+                crate::dimension_gen::check_level_height(
+                    dimension,
+                    value.get("levelMinY").and_then(Value::as_i64),
+                    value.get("levelHeight").and_then(Value::as_i64),
+                )?;
+                (
+                    dimension.noise_settings(),
+                    crate::dimension_gen::header_preset(dimension),
+                )
+            }
+            None => (
+                self.level_type
+                    .settings_id()
+                    .ok_or("flat has no noise settings")?,
+                "minecraft:overworld",
+            ),
+        };
+        if get_str("settings")? != settings_id || get_str("preset")? != preset {
+            return Err(format!("gen-world expects {settings_id} / {preset}"));
         }
         let min_y = get_i64("minY")?;
         let height = get_i64("height")?;
@@ -631,6 +692,21 @@ impl Report {
         Ok(())
     }
 
+    /// 维度生成器，按种子缓存。
+    /// The dimension generator, cached per seed.
+    fn dimension_generator(
+        &mut self,
+        dimension: Dimension,
+        seed: i64,
+    ) -> Result<&Generator<'static>, String> {
+        if !self.generators.contains_key(&seed) {
+            let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
+            self.generators
+                .insert(seed, Generator::for_dimension(worldgen, dimension, seed)?);
+        }
+        Ok(self.generators.get(&seed).expect("just inserted"))
+    }
+
     fn on_carvers(&mut self, value: &Value) -> Result<(), String> {
         let key = line_key(value)?;
         let (seed, x, z) = key;
@@ -638,6 +714,9 @@ impl Report {
             .pending_biomes
             .remove(&key)
             .ok_or_else(|| format!("carvers line for ({seed},{x},{z}) has no biomes line"))?;
+        if let Some(dimension) = self.dimension {
+            return self.on_dimension_carvers(dimension, value, key, &biomes);
+        }
         let palette = value
             .get("palette")
             .and_then(Value::as_array)
@@ -722,6 +801,9 @@ impl Report {
                 "features seed {seed} ({x},{z}): {} chunks vs 9",
                 chunks.len()
             ));
+        }
+        if let Some(dimension) = self.dimension {
+            return self.on_dimension_features(dimension, (seed, x, z), chunks);
         }
 
         let mut config = game_config_for_features(self.level_type, seed);
@@ -882,6 +964,164 @@ impl Report {
                 z + dz,
                 chunk.get("postProcessing"),
                 &result.post_processing,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `--dimension nether|end` 的 CARVERS：`dimension_gen` 生成，比群系、方块、六张高度图
+    /// 和四张 FINAL 高度图的打包位流。
+    ///
+    /// `--dimension nether|end` CARVERS: generate through `dimension_gen` and compare
+    /// biomes, blocks, the six heightmaps and the four FINAL heightmaps' packed words.
+    fn on_dimension_carvers(
+        &mut self,
+        dimension: Dimension,
+        value: &Value,
+        (seed, x, z): (i64, i32, i32),
+        biomes: &[Vec<String>],
+    ) -> Result<(), String> {
+        let palette = value
+            .get("palette")
+            .and_then(Value::as_array)
+            .ok_or("carvers line missing palette")?;
+        let block_indices = value
+            .get("blocks")
+            .and_then(Value::as_array)
+            .ok_or("carvers line missing blocks")?;
+        let break_self_test = self.break_self_test;
+        let generator = self.dimension_generator(dimension, seed)?;
+        let (min_y, height) = generator.level_bounds();
+        let mut chunk = crate::dimension_gen::carvers_chunk(generator, x, z)
+            .map_err(|error| format!("{} seed {seed} ({x},{z}): {error}", dimension.name()))?;
+        if break_self_test {
+            chunk.blocks[0][0] = mc_bamboo_data::blocks::LAVA;
+            chunk.heights.world_surface[0] += 1;
+        }
+        let generated = GeneratedChunk {
+            heightmaps: crate::dimension_gen::heightmap_columns(&chunk.heights),
+            blocks: chunk.blocks,
+            biomes: chunk.biomes,
+            post_processing: Vec::new(),
+            block_entities: Vec::new(),
+            entities: Vec::new(),
+        };
+        self.stats.chunks += 1;
+        compare_biomes(&mut self.stats, seed, x, z, biomes, &generated);
+        compare_blocks(
+            &mut self.stats,
+            seed,
+            x,
+            z,
+            palette,
+            block_indices,
+            &generated,
+        )?;
+        let columns = value
+            .get("heightmaps")
+            .and_then(Value::as_object)
+            .ok_or("carvers line missing heightmaps")?;
+        compare_heightmaps(&mut self.stats, seed, x, z, columns, &generated);
+        let words = value
+            .get("heightmap_words")
+            .and_then(Value::as_object)
+            .ok_or("carvers line missing heightmap_words")?;
+        let ours = crate::dimension_gen::final_heightmap_words(&chunk.heights, min_y, height);
+        compare_heightmap_words(&mut self.stats, seed, x, z, words, &ours);
+        Ok(())
+    }
+
+    /// `--dimension nether|end` 的 FEATURES：9 宫格逐方块、方块实体、`PostProcessing`。
+    ///
+    /// `--dimension nether|end` FEATURES: the 3×3 window block by block, block entities
+    /// and `PostProcessing`.
+    fn on_dimension_features(
+        &mut self,
+        dimension: Dimension,
+        (seed, x, z): (i64, i32, i32),
+        chunks: &[Value],
+    ) -> Result<(), String> {
+        let ore_only = ["minecraft:ore".to_owned()];
+        let selectors: Option<Vec<String>> = match &self.feature_types {
+            Some(list) if list.is_empty() => None,
+            Some(list) => Some(list.clone()),
+            None => Some(ore_only.to_vec()),
+        };
+        let steps = self.steps;
+        let break_self_test = self.break_self_test;
+        let generator = self.dimension_generator(dimension, seed)?;
+        let (min_y, height) = generator.level_bounds();
+        let mut result =
+            crate::dimension_gen::features(generator, x, z, steps, selectors.as_deref()).map_err(
+                |error| {
+                    format!(
+                        "{} features seed {seed} ({x},{z}): {error}",
+                        dimension.name()
+                    )
+                },
+            )?;
+        if result.unsupported {
+            return Err(format!(
+                "{} features seed {seed} ({x},{z}): bamboo reported unsupported features",
+                dimension.name()
+            ));
+        }
+        if break_self_test {
+            result.blocks[0][0][0] = mc_bamboo_data::blocks::LAVA;
+        }
+        self.stats.chunks += 1;
+        for (index, chunk) in chunks.iter().enumerate() {
+            let dz = index as i32 / 3 - 1;
+            let dx = index as i32 % 3 - 1;
+            let reported = (
+                chunk.get("dx").and_then(Value::as_i64),
+                chunk.get("dz").and_then(Value::as_i64),
+            );
+            if reported != (Some(i64::from(dx)), Some(i64::from(dz))) {
+                return Err(format!(
+                    "features seed {seed} ({x},{z}) index {index}: {reported:?} vs ({dx},{dz})"
+                ));
+            }
+            let palette = chunk
+                .get("palette")
+                .and_then(Value::as_array)
+                .ok_or("features chunk missing palette")?;
+            let indices = chunk
+                .get("blocks")
+                .and_then(Value::as_array)
+                .ok_or("features chunk missing blocks")?;
+            let generated = GeneratedChunk {
+                blocks: result.blocks[index].clone(),
+                biomes: Vec::new(),
+                heightmaps: Default::default(),
+                post_processing: Vec::new(),
+                block_entities: Vec::new(),
+                entities: Vec::new(),
+            };
+            compare_blocks_exact(
+                &mut self.stats,
+                seed,
+                x + dx,
+                z + dz,
+                palette,
+                indices,
+                &generated,
+            )?;
+            compare_block_entities(
+                &mut self.stats,
+                seed,
+                x + dx,
+                z + dz,
+                chunk.get("block_entities"),
+                &result.block_entities,
+            )?;
+            compare_post_processing_in(
+                &mut self.stats,
+                (seed, x + dx, z + dz),
+                chunk.get("postProcessing"),
+                &result.post_processing,
+                min_y,
+                (height / 16) as usize,
             )?;
         }
         Ok(())
@@ -1376,6 +1616,28 @@ fn compare_post_processing(
     official: Option<&Value>,
     game: &[(i32, i32, i32)],
 ) -> Result<(), String> {
+    compare_post_processing_in(
+        stats,
+        (seed, x, z),
+        official,
+        game,
+        mc_bamboo_world::MIN_Y,
+        mc_bamboo_world::SECTION_COUNT,
+    )
+}
+
+/// [`compare_post_processing`] 的按维度版本：段数和最低 y 跟着区块高度走。
+///
+/// The per-dimension [`compare_post_processing`]: section count and lowest y follow
+/// the chunk height.
+fn compare_post_processing_in(
+    stats: &mut Stats,
+    (seed, x, z): (i64, i32, i32),
+    official: Option<&Value>,
+    game: &[(i32, i32, i32)],
+    min_y: i32,
+    section_count: usize,
+) -> Result<(), String> {
     let Some(official) = official else {
         return Err(format!(
             "features seed {seed} ({x},{z}): oracle has no postProcessing"
@@ -1384,20 +1646,19 @@ fn compare_post_processing(
     let sections = official
         .as_array()
         .ok_or("postProcessing is not an array")?;
-    if sections.len() != mc_bamboo_world::SECTION_COUNT {
+    if sections.len() != section_count {
         return Err(format!(
-            "features seed {seed} ({x},{z}): {} postProcessing sections vs {}",
+            "features seed {seed} ({x},{z}): {} postProcessing sections vs {section_count}",
             sections.len(),
-            mc_bamboo_world::SECTION_COUNT
         ));
     }
-    let mut ours: Vec<Vec<u16>> = vec![Vec::new(); mc_bamboo_world::SECTION_COUNT];
+    let mut ours: Vec<Vec<u16>> = vec![Vec::new(); section_count];
     for &(wx, wy, wz) in game {
         if wx >> 4 != x || wz >> 4 != z {
             continue;
         }
-        let section = (wy - mc_bamboo_world::MIN_Y).div_euclid(16);
-        if !(0..mc_bamboo_world::SECTION_COUNT as i32).contains(&section) {
+        let section = (wy - min_y).div_euclid(16);
+        if !(0..section_count as i32).contains(&section) {
             continue;
         }
         let packed = ((wx & 15) | ((wy & 15) << 4) | ((wz & 15) << 8)) as u16;
