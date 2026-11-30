@@ -2141,6 +2141,9 @@ fn a_disconnect_drops_the_cursor_of_an_open_chest_on_the_ground() {
     server.tick();
     let feet = server.region().players[&client.id].position();
     let pos = BlockPos::new(feet.x as i32 + 1, flat::surface_y(), feet.z as i32);
+    // 已加载模式下区块要先真的加载，箱子才放得下。
+    // In loaded mode the chunk has to be loaded before the chest can go in.
+    server.ensure_loaded(&[pos.chunk()]);
     assert!(server.region().chunks.set_block(pos, blocks::CHEST));
     open_block(server.region(), client.id, pos);
     server
