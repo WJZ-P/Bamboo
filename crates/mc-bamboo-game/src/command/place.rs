@@ -2,6 +2,8 @@
 //!
 //! `/place` runs world-generation placement against the live level.
 
+mod feature;
+mod snapshot;
 mod template;
 
 use mc_bamboo_blocks::{
@@ -27,6 +29,7 @@ use super::{
 /// Register the placement branches of `/place`.
 pub(super) fn register(builder: &mut Builder, root: usize) {
     let place = builder.literal(root, "place", permission::GAMEMASTERS);
+    feature::register(builder, place);
     template::register(builder, place);
 }
 

@@ -805,10 +805,11 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::ContextFloatProvider
         | ArgumentType::ItemSlots
         | ArgumentType::TemplateRotation
-        | ArgumentType::TemplateMirror => ArgumentProperties::None,
-        ArgumentType::ResourceOrTag { registry } | ArgumentType::ResourceOrTagKey { registry } => {
-            ArgumentProperties::Registry(registry)
-        }
+        | ArgumentType::TemplateMirror
+        | ArgumentType::Feature => ArgumentProperties::None,
+        ArgumentType::ResourceOrTag { registry }
+        | ArgumentType::ResourceOrTagKey { registry }
+        | ArgumentType::ResourceKey { registry } => ArgumentProperties::Registry(registry),
     }
 }
 

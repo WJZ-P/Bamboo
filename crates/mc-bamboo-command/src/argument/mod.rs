@@ -154,6 +154,16 @@ pub enum ArgumentType {
     ResourceOrTag {
         registry: &'static str,
     },
+    /// 官方 `FeatureArgument`：注册地物或内联定义。
+    ///
+    /// Vanilla's `FeatureArgument`: a registered feature or an inline definition.
+    Feature,
+    /// 官方 `ResourceKeyArgument`，执行时查注册表。
+    ///
+    /// Vanilla's `ResourceKeyArgument`, resolved against the registry at execution.
+    ResourceKey {
+        registry: &'static str,
+    },
     /// 官方 `TemplateRotationArgument`。
     ///
     /// Vanilla's `TemplateRotationArgument`.
@@ -238,6 +248,8 @@ impl ArgumentType {
             Self::ResourceOrTagKey { .. } => "minecraft:resource_or_tag_key",
             Self::TemplateRotation => "minecraft:template_rotation",
             Self::TemplateMirror => "minecraft:template_mirror",
+            Self::Feature => "minecraft:feature",
+            Self::ResourceKey { .. } => "minecraft:resource_key",
             Self::Heightmap => "minecraft:heightmap",
             Self::SlotSource => "minecraft:slot_source",
             Self::LootPredicate => "minecraft:loot_predicate",
@@ -297,6 +309,8 @@ impl ArgumentType {
             Self::ResourceOrTagKey { .. } => registry::RESOURCE_OR_TAG_KEY,
             Self::TemplateRotation => registry::TEMPLATE_ROTATION,
             Self::TemplateMirror => registry::TEMPLATE_MIRROR,
+            Self::Feature => registry::FEATURE,
+            Self::ResourceKey { .. } => registry::RESOURCE_KEY,
             Self::Heightmap => registry::HEIGHTMAP,
             Self::SlotSource => registry::SLOT_SOURCE,
             Self::LootPredicate => registry::LOOT_PREDICATE,
@@ -387,6 +401,8 @@ impl ArgumentType {
             Self::ResourceOrTagKey { .. } => parse_resource_or_tag_key(reader),
             Self::TemplateRotation => parse_enum(reader, TEMPLATE_ROTATIONS),
             Self::TemplateMirror => parse_enum(reader, TEMPLATE_MIRRORS),
+            Self::Feature => parse_feature(reader),
+            Self::ResourceKey { .. } => parse_resource_location(reader),
             Self::Heightmap => {
                 let name = reader.read_unquoted_string();
                 if !mc_bamboo_data::heightmaps::TYPES
@@ -440,12 +456,34 @@ impl ArgumentType {
             Self::ResourceOrTagKey {
                 registry: "minecraft:worldgen/structure",
             } => {
+                suggest_structures(lower, out);
                 for (name, _) in mc_bamboo_data::structure_map_tags::STRUCTURE_TAGS {
                     suggest_tag(name, lower, out);
                 }
             }
             Self::TemplateRotation => suggest_all(TEMPLATE_ROTATIONS, lower, out),
             Self::TemplateMirror => suggest_all(TEMPLATE_MIRRORS, lower, out),
+            Self::Feature => {
+                if let Ok(data) = mc_bamboo_worldgen::Worldgen::shared() {
+                    for name in data.features().names() {
+                        suggest_identifier(name, lower, out);
+                    }
+                }
+            }
+            Self::ResourceKey {
+                registry: "minecraft:worldgen/template_pool",
+            } => {
+                if let Ok(data) = mc_bamboo_worldgen::Worldgen::shared() {
+                    for name in data.template_pools().names() {
+                        suggest_identifier(name, lower, out);
+                    }
+                }
+            }
+            Self::ResourceKey {
+                registry: "minecraft:worldgen/structure",
+            } => {
+                suggest_structures(lower, out);
+            }
             Self::Criteria => scoreboard::suggest_criteria(lower, out),
             Self::Operation => scoreboard::suggest_operations(lower, out),
             Self::DisplaySlot => scoreboard::suggest_slots(lower, out),
@@ -779,6 +817,39 @@ fn parse_resource_or_tag_key(reader: &mut StringReader) -> Result<Value, ParseEr
         Err(error) => {
             reader.set_cursor(start);
             Err(error)
+        }
+    }
+}
+
+fn parse_feature(reader: &mut StringReader) -> Result<Value, ParseError> {
+    let start = reader.cursor();
+    if let Ok(id) = Identifier::read_non_empty(reader) {
+        let name = id.to_registry_name();
+        if mc_bamboo_worldgen::Worldgen::shared()
+            .is_ok_and(|data| data.features().feature_id(&name).is_some())
+        {
+            return Ok(Value::String(name));
+        }
+        return Err(ParseError::with_args(
+            "argument.resource_or_id.no_such_element",
+            [
+                ErrorArg::Text(name),
+                ErrorArg::Text("minecraft:worldgen/feature".into()),
+            ],
+        ));
+    }
+    reader.set_cursor(start);
+    parse_nbt_tag(reader)
+}
+
+fn suggest_structures(lower: &str, out: &mut Vec<String>) {
+    if let Some(structures) = mc_bamboo_worldgen::Worldgen::shared()
+        .ok()
+        .and_then(|data| data.raw().get("structure"))
+        .and_then(|structures| structures.as_object())
+    {
+        for name in structures.keys() {
+            suggest_identifier(name, lower, out);
         }
     }
 }

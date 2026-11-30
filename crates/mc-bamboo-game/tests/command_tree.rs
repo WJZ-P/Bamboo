@@ -288,7 +288,7 @@ fn function_schedule_and_datapack_arguments_ask_the_server() {
 }
 
 #[test]
-fn place_template_subtree_matches_the_official_report() {
+fn place_subtrees_match_the_official_report() {
     let (graph, _) = mc_bamboo_game::test_commands();
     let place = graph
         .node(graph.root())
@@ -297,15 +297,17 @@ fn place_template_subtree_matches_the_official_report() {
         .copied()
         .find(|&id| child_key(&graph, id) == "place")
         .unwrap();
-    let template = graph
-        .node(place)
-        .children
-        .iter()
-        .copied()
-        .find(|&id| child_key(&graph, id) == "template")
-        .unwrap();
-    assert_eq!(
-        describe(&graph, template),
-        normalize(&official("place")["children"]["template"]),
-    );
+    for name in ["feature", "template"] {
+        let node = graph
+            .node(place)
+            .children
+            .iter()
+            .copied()
+            .find(|&id| child_key(&graph, id) == name)
+            .unwrap();
+        assert_eq!(
+            describe(&graph, node),
+            normalize(&official("place")["children"][name]),
+        );
+    }
 }
