@@ -247,6 +247,17 @@ pub(crate) fn with_light_data<R>(
     })
 }
 
+/// 编码 `chunks_biomes` 中一整列的群系容器。
+///
+/// Encode a column's biome containers for `chunks_biomes`.
+pub(crate) fn encode_biomes(chunk: &Chunk) -> Vec<u8> {
+    let mut out = Vec::new();
+    for section in chunk.sections() {
+        write_container(&mut out, section.biomes());
+    }
+    out
+}
+
 fn write_section(out: &mut Vec<u8>, section: &Section) {
     write_section_header(out, section.block_count(), section.fluid_count());
     write_container(out, section.blocks());

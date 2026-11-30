@@ -42,6 +42,7 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("setblock", CommandClass::Island),
     ("summon", CommandClass::Island),
     ("fill", CommandClass::Island),
+    ("fillbiome", CommandClass::Island),
     ("locate", CommandClass::Island),
     ("clone", CommandClass::Island),
     ("particle", CommandClass::Island),
@@ -150,6 +151,7 @@ pub(crate) enum CommandScope {
 pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("setblock", CommandScope::World),
     ("fill", CommandScope::World),
+    ("fillbiome", CommandScope::World),
     ("locate", CommandScope::World),
     ("clone", CommandScope::World),
     ("summon", CommandScope::World),

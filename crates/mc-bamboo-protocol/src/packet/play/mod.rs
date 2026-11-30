@@ -43,11 +43,12 @@ pub use title::*;
 use mc_bamboo_data::packets::play::clientbound;
 
 use super::ClientboundPacket;
-use mc_bamboo_core::BlockPos;
+use mc_bamboo_core::{BlockPos, ChunkPos};
 
 use crate::{
     codec::{
-        write_bool, write_f32, write_i32, write_i64, write_string, write_varint, write_varlong,
+        write_bool, write_byte_array, write_f32, write_i32, write_i64, write_string, write_varint,
+        write_varlong,
     },
     text::Component,
 };
@@ -639,6 +640,36 @@ impl ClientboundPacket for LevelChunkWithLight<'_> {
         out.extend_from_slice(&self.x.to_be_bytes());
         out.extend_from_slice(&self.z.to_be_bytes());
         out.extend_from_slice(self.body);
+    }
+}
+
+/// 单列的群系数据，按区块段从低到高连接调色板容器。
+///
+/// One chunk's biome palette containers, ordered from lowest to highest section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkBiomeData<'a> {
+    pub pos: ChunkPos,
+    pub data: &'a [u8],
+}
+
+/// 更新客户端已跟踪区块的群系。
+///
+/// Update biomes in chunks the client already tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunksBiomes<'a> {
+    pub chunks: &'a [ChunkBiomeData<'a>],
+}
+
+impl ClientboundPacket for ChunksBiomes<'_> {
+    const ID: i32 = clientbound::CHUNKS_BIOMES;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.chunks.len() as i32);
+        for chunk in self.chunks {
+            let pos = (i64::from(chunk.pos.z) << 32) | i64::from(chunk.pos.x as u32);
+            write_i64(out, pos);
+            write_byte_array(out, chunk.data);
+        }
     }
 }
 

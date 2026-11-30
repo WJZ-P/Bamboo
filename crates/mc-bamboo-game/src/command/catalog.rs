@@ -121,6 +121,7 @@ pub(crate) fn build() -> Commands {
     register_clear(&mut builder, root);
     register_me(&mut builder, root);
     register_fill(&mut builder, root);
+    super::fillbiome::register(&mut builder, root);
     register_gamemode(&mut builder, root);
     register_gamerule(&mut builder, root);
     register_give(&mut builder, root);

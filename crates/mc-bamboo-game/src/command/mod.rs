@@ -44,6 +44,7 @@ mod enchant;
 pub(crate) mod execute;
 mod experience;
 pub(crate) mod feedback;
+mod fillbiome;
 pub(crate) mod function;
 mod gamerule;
 mod items;

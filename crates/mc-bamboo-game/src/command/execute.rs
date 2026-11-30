@@ -859,7 +859,7 @@ fn apply_step(
                 .find(|kind| kind.name.eq_ignore_ascii_case(heightmap))
                 .and_then(mc_bamboo_world::chunk::HeightmapKind::of_type)
                 .ok_or_else(|| fail("command.failed"))?;
-            let height = if outside_horizontal_bounds(pos) {
+            let height = if super::blocks::outside_horizontal_bounds(pos) {
                 crate::spawn_landing::search_from(region).level_flags().1 + 1
             } else {
                 region
@@ -1039,32 +1039,11 @@ fn conditional(
     Ok(Some(vec![context]))
 }
 
-/// 官方 `BlockPosArgument.getLoadedBlockPos`：先查 `level.hasChunkAt`（没加载报
-/// `argument.pos.unloaded`），再查 `level.isInWorldBounds`（水平 ±3000 万或高度出界报
-/// `argument.pos.outofworld`）。
-///
-/// Official `BlockPosArgument.getLoadedBlockPos`: first `level.hasChunkAt`
-/// (`argument.pos.unloaded`), then `level.isInWorldBounds` (horizontal ±30M or build
-/// height → `argument.pos.outofworld`).
-fn loaded_block(region: &Region, pos: BlockPos) -> Result<BlockPos, CommandFail> {
-    if !region.chunks.is_loaded(pos.chunk()) {
-        return Err(fail("argument.pos.unloaded"));
-    }
-    if outside_horizontal_bounds(pos) || region.chunks.block(pos).is_none() {
-        return Err(fail("argument.pos.outofworld"));
-    }
-    Ok(pos)
-}
-
-fn outside_horizontal_bounds(pos: BlockPos) -> bool {
-    !(-30_000_000..30_000_000).contains(&pos.x) || !(-30_000_000..30_000_000).contains(&pos.z)
-}
-
 /// `if biome <pos> <biome>`：`ResourceOrTagArgument.Result.test(level.getBiome(pos))`。
 ///
 /// `if biome <pos> <biome>`: `ResourceOrTagArgument.Result.test(level.getBiome(pos))`.
 fn biome_matches(region: &Region, pos: BlockPos, wanted: &str) -> Result<bool, CommandFail> {
-    let pos = loaded_block(region, pos)?;
+    let pos = super::blocks::loaded_block(region, pos)?;
     let biome = predicate_view::biome_at(region, pos).ok_or_else(|| fail("command.failed"))?;
     Ok(match wanted.strip_prefix('#') {
         Some(tag) => mc_bamboo_loot::tag_ids("minecraft:worldgen/biome", tag)
@@ -1227,7 +1206,7 @@ fn slots_condition(
             total = total.wrapping_add(count(&view));
         }
     } else if Value::as_block_pos(source).is_some() {
-        let pos = loaded_block(region, block(region, Some(source), context)?)?;
+        let pos = super::blocks::loaded_block(region, block(region, Some(source), context)?)?;
         total = count(&crate::command::slots::block_slots(
             region,
             pos,

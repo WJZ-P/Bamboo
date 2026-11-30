@@ -14,6 +14,7 @@ const ROOTS: &[&str] = &[
     "clone",
     "defaultgamemode",
     "enchant",
+    "fillbiome",
     "loot",
     "locate",
     "random",
