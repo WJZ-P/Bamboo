@@ -17,7 +17,8 @@ import { HISTORY_LENGTH } from "../../state/metricsStore";
  */
 export interface Series {
   values: number[];
-  stroke: string;
+  /** 线的颜色；不给就只画面积，不描线。 */
+  stroke?: string;
   /** 有填充色时画成面积图，没有时只画线。 */
   fill?: string;
   /** 线画成虚线。 */
@@ -97,6 +98,9 @@ function draw(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number, se
       });
     }
 
+    if (!stroke) {
+      continue;
+    }
     context.fillStyle = stroke;
     tops.forEach((top, index) => {
       const left = xAt(offset + index);

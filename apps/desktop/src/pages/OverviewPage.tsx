@@ -201,7 +201,7 @@ const TileValue = styled.div<{ $color?: string }>`
 const TileChart = styled(PixelChart)`
   position: absolute;
   inset: 6px 2px 2px 2px;
-  opacity: 0.3;
+  opacity: 0.22;
 `;
 
 /** 经验条样子的容量条：亮的那段只用 `transform` 伸缩。 */
@@ -336,11 +336,9 @@ function MetricTiles() {
   const latest = samples.at(-1);
   const cpu = useMemo(() => samples.map((sample) => sample.processCpu), [samples]);
   const memory = useMemo(() => samples.map((sample) => sample.processMemory), [samples]);
-  const cpuSeries = useMemo(() => [{ values: cpu, stroke: theme.chart.cpu, fill: theme.chart.cpuFill }], [cpu]);
-  const memorySeries = useMemo(
-    () => [{ values: memory, stroke: theme.chart.memory, fill: theme.chart.memoryFill }],
-    [memory],
-  );
+  // 垫在数字底下的小图只画面积、不描线，免得一条亮线从数字中间穿过去。
+  const cpuSeries = useMemo(() => [{ values: cpu, fill: theme.chart.cpu }], [cpu]);
+  const memorySeries = useMemo(() => [{ values: memory, fill: theme.chart.memory }], [memory]);
   // 小图不按 100% 画，不然平时 CPU 只有几个百分点，曲线贴在底上看不出起伏。
   const cpuMax = Math.max(10, ...cpu) * 1.5;
 

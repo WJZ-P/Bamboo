@@ -76,10 +76,12 @@ export const Button = styled.button<ButtonProps>`
     transform: translateY(2px);
   }
 
+  /* 不能点的按钮：面压暗、字变灰、去掉投影，和游戏里灰掉的按钮一样。 */
   &:disabled {
-    color: #a0a0a0;
+    color: #b4b4ba;
+    text-shadow: none;
     cursor: not-allowed;
-    filter: saturate(0.35) brightness(0.62);
+    filter: saturate(0.3) brightness(0.6);
   }
 
   @media (prefers-reduced-motion: reduce) {

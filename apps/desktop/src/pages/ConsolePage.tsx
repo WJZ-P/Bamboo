@@ -248,21 +248,39 @@ const Toolbar = styled.div`
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
+  container-type: inline-size;
 
   /* 工具栏上的按钮和搜索框一样高。 */
   & > button {
     height: 36px;
     padding: 0 12px 2px;
   }
+
+  & > button[aria-label] {
+    width: 36px;
+    padding: 0 0 2px;
+  }
 `;
 
 const Spacer = styled.div`
   flex: 1;
+  min-width: 0;
 `;
 
+/** 搜索框能伸缩：工具栏挤的时候它先让地方。 */
+const SearchSlot = styled.div`
+  flex: 1 1 140px;
+  max-width: 220px;
+`;
+
+/** 行数是锦上添花的信息，工具栏窄的时候不显示。 */
 const Count = styled.span`
   color: ${({ theme }) => theme.color.textDim};
   white-space: nowrap;
+
+  @container (max-width: 1040px) {
+    display: none;
+  }
 `;
 
 function LogConsole() {
@@ -310,13 +328,14 @@ function LogConsole() {
             {label}
           </Button>
         ))}
-        <SearchBox value={search} label="搜索日志" placeholder="搜索日志" width={200} onChange={setSearch} />
+        <SearchSlot>
+          <SearchBox value={search} label="搜索日志" placeholder="搜索日志" onChange={setSearch} />
+        </SearchSlot>
         <Spacer />
         <Count>{filtered ? `${visibleLines.length} / ${lines.length} 行` : `${lines.length} 行`}</Count>
         <Switch checked={followTail} label="跟随最新" onChange={setFollowTail} />
-        <Button type="button" onClick={logStore.clear}>
+        <Button type="button" $square aria-label="清空日志" title="清空界面上的日志" onClick={logStore.clear}>
           <Glyph name="trash" />
-          清空
         </Button>
       </Toolbar>
       <LogView
