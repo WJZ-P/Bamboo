@@ -242,6 +242,94 @@ impl<'g> StructureWorld<'g> {
     }
 }
 
+impl StructureWorld<'_> {
+    /// `ChunkGenerator.getMobsAt` 的结构覆盖部分：`pos` 所在区块的每个引用结构，若有
+    /// `category` 的 `spawn_overrides`，就按 `bounding_box`（`piece` 看结构件盒，`structure`
+    /// 看整座起点的盒）逐个反查引用的起点；命中返回覆盖表，`None` 表示回退群系表。
+    /// 官方遍历 `getAllStructuresAt` 的 `HashMap`，这里按结构注册名的顺序（两个带同类覆盖
+    /// 的结构同时盖住一格时才看得出差别）。
+    ///
+    /// The structure part of `ChunkGenerator.getMobsAt`: for every structure referenced by
+    /// the chunk at `pos` with a `category` override, check the referenced starts by its
+    /// `bounding_box` (piece boxes for `piece`, the whole start box for `structure`); a hit
+    /// returns the override list, `None` falls back to the biome table. Vanilla walks the
+    /// `HashMap` from `getAllStructuresAt`; this walks registry-name order (only visible
+    /// when two overriding structures cover the same cell).
+    pub fn spawn_override_at(
+        &self,
+        category: mc_bamboo_data::spawning::MobCategory,
+        pos: (i32, i32, i32),
+    ) -> Result<Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]>, String> {
+        use mc_bamboo_data::spawning::{SpawnOverrideBox, structure_spawn_override_row};
+        let references = self.references(pos.0 >> 4, pos.2 >> 4)?;
+        for (structure, keys) in &references {
+            let Some(row) = structure_spawn_override_row(structure, category) else {
+                continue;
+            };
+            for &packed in keys {
+                let (sx, sz) = unpack(packed);
+                let starts = self.starts(sx, sz)?;
+                let Some(start) = starts.get(structure) else {
+                    continue;
+                };
+                let hit = match row.bounding {
+                    SpawnOverrideBox::Piece => start.pieces.has_piece_at(pos.0, pos.1, pos.2),
+                    SpawnOverrideBox::Structure => {
+                        start.bounding_box().contains(pos.0, pos.1, pos.2)
+                    }
+                };
+                if hit {
+                    return Ok(Some(row.spawns));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// `NaturalSpawner.isInNetherFortressBounds` 的结构那一半：`getStructureAt(pos, fortress)`，
+    /// 即 `pos` 所在段引用的要塞起点里，有没有整座包围盒盖住 `pos` 的。另一半（类别是
+    /// `MONSTER`、脚下是下界砖）由调用方看。
+    ///
+    /// The structure half of `NaturalSpawner.isInNetherFortressBounds`:
+    /// `getStructureAt(pos, fortress)`, i.e. whether a fortress start referenced by the
+    /// chunk covers `pos` with its whole box. The other half (`MONSTER` category, nether
+    /// bricks below) is the caller's.
+    pub fn is_in_fortress_bounds(&self, pos: (i32, i32, i32)) -> Result<bool, String> {
+        let references = self.references(pos.0 >> 4, pos.2 >> 4)?;
+        let Some(keys) = references.get(FORTRESS) else {
+            return Ok(false);
+        };
+        for &packed in keys {
+            let (sx, sz) = unpack(packed);
+            if self
+                .starts(sx, sz)?
+                .get(FORTRESS)
+                .is_some_and(|start| start.bounding_box().contains(pos.0, pos.1, pos.2))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// `BuiltinStructures.FORTRESS`。
+const FORTRESS: &str = "minecraft:fortress";
+
+/// `NetherFortressStructure.FORTRESS_ENEMIES`：要塞区域里刷的怪。字节码里的常量表和数据包
+/// 里要塞 `spawn_overrides.monster` 的内容一样（烈焰人 2–3 / 10、僵尸猪灵 4 / 5、凋灵骷髅
+/// 5 / 8、骷髅 5 / 2、岩浆怪 4 / 3），所以直接用数据包那一份。
+///
+/// `NetherFortressStructure.FORTRESS_ENEMIES`. The bytecode constant equals the data pack
+/// fortress `spawn_overrides.monster` list, so that list is reused.
+pub fn fortress_enemies() -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
+    mc_bamboo_data::spawning::structure_spawn_override(
+        FORTRESS,
+        mc_bamboo_data::spawning::MobCategory::Monster,
+    )
+    .unwrap_or(&[])
+}
+
 /// [`StructureWorld::placement_groups`] 的结果：自己持有起点，再借给
 /// [`place_step::StructurePlacement`]。
 ///
@@ -347,5 +435,61 @@ pub fn beardifier_input(
     StructureStartInput {
         terrain_adjustment: adjustment,
         pieces,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_bamboo_data::{registries::entity_type, spawning::MobCategory};
+
+    /// `FORTRESS_ENEMIES` 的五项和字节码常量一致。
+    /// The five `FORTRESS_ENEMIES` entries match the bytecode constant.
+    #[test]
+    fn fortress_enemies_match_the_bytecode() {
+        let list: Vec<(i32, i32, i32, i32)> = fortress_enemies()
+            .iter()
+            .map(|entry| (entry.entity_type, entry.weight, entry.min, entry.max))
+            .collect();
+        assert_eq!(
+            list,
+            vec![
+                (entity_type::BLAZE, 10, 2, 3),
+                (entity_type::ZOMBIFIED_PIGLIN, 5, 4, 4),
+                (entity_type::WITHER_SKELETON, 8, 5, 5),
+                (entity_type::SKELETON, 2, 5, 5),
+                (entity_type::MAGMA_CUBE, 3, 4, 4),
+            ]
+        );
+    }
+
+    /// 要塞的结构件里查得到 `monster` 覆盖，结构件外查不到。
+    /// The fortress `monster` override is found inside a piece and not outside.
+    #[test]
+    fn fortress_override_covers_its_pieces() {
+        let worldgen = crate::Worldgen::load().expect("worldgen data");
+        let generator = Generator::for_dimension(&worldgen, Dimension::Nether, 42).unwrap();
+        let world = StructureWorld::new(&worldgen, &generator, Dimension::Nether).unwrap();
+        let starts = world.starts(0, 0).unwrap();
+        let start = starts
+            .get(FORTRESS)
+            .expect("seed 42 has a fortress at (0, 0)");
+        let StartPieces::Layout(pieces) = &start.pieces else {
+            panic!("fortress pieces are layout pieces");
+        };
+        let bb = pieces[0].bb;
+        let inside = ((bb[0] + bb[3]) / 2, bb[1] + 1, (bb[2] + bb[5]) / 2);
+        let hit = world
+            .spawn_override_at(MobCategory::Monster, inside)
+            .unwrap()
+            .expect("the start piece is covered");
+        assert!(std::ptr::eq(hit, fortress_enemies()));
+        assert!(world.is_in_fortress_bounds(inside).unwrap());
+        assert!(
+            world
+                .spawn_override_at(MobCategory::Monster, (inside.0, 200, inside.2))
+                .unwrap()
+                .is_none()
+        );
     }
 }

@@ -395,8 +395,6 @@ mod tests {
     /// On a nether lava sea striders land on the lava surface.
     #[test]
     fn striders_land_on_a_lava_sea() {
-        let worldgen = crate::Worldgen::load().expect("worldgen data");
-        let generator = Generator::for_dimension(&worldgen, Dimension::Nether, 7).unwrap();
         let mut blocks = vec![vec![mc_bamboo_data::blocks::AIR; 256]; 256];
         for (y, layer) in blocks.iter_mut().enumerate() {
             let state = match y {
