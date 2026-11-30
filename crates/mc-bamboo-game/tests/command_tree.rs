@@ -54,6 +54,7 @@ const ROOTS: &[&str] = &[
     "tm",
     "rotate",
     "swing",
+    "attribute",
 ];
 
 /// 从官方报告里取一个根节点。

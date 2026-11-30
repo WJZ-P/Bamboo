@@ -7,11 +7,11 @@ use mc_bamboo_command::{ArgumentType, CommandGraph, StringKind, graph::SuggestFn
 use mc_bamboo_data::gamerules::{GameRuleDef, GameRuleKind, RULES};
 
 use crate::command::{
-    Action, CommandFn, Commands, IslandFn, admin, advancement, blocks, bossbar, clone, damage,
-    data, datapack, datapack_suggestions, effect, enchant, execute, experience, function, gamerule,
-    items, kill, loot, particle, players, playsound, random, ride, rotate, save, scoreboard,
-    stopsound, stopwatch, summon, swing, tag, team, teleport, text, time, title, trigger, weather,
-    world_border, world_settings,
+    Action, CommandFn, Commands, IslandFn, admin, advancement, attribute, blocks, bossbar, clone,
+    damage, data, datapack, datapack_suggestions, effect, enchant, execute, experience, function,
+    gamerule, items, kill, loot, particle, players, playsound, random, ride, rotate, save,
+    scoreboard, stopsound, stopwatch, summon, swing, tag, team, teleport, text, time, title,
+    trigger, weather, world_border, world_settings,
 };
 
 struct Builder {
@@ -163,6 +163,7 @@ pub(crate) fn build() -> Commands {
     register_teammsg(&mut builder, root);
     register_rotate(&mut builder, root);
     register_swing(&mut builder, root);
+    register_attribute(&mut builder, root);
     Commands {
         graph: builder.graph,
         actions: builder.actions,
@@ -2317,6 +2318,73 @@ fn register_swing(builder: &mut Builder, root: usize) {
             builder.argument(animation, "duration", ArgumentType::Time { minimum: 1 }, 0);
         builder.run_island(duration, action);
     }
+}
+
+/// 官方 `AttributeCommand.register`：`<target> <attribute>` 后面接 `get [scale]`、
+/// `base set <value> | get [scale] | reset`、`modifier add <id> <value> <运算> |
+/// remove <id> | value get <id> [scale]`；`remove` 和 `value get` 的修饰符 ID 由服务端补全。
+///
+/// Official `AttributeCommand.register`: after `<target> <attribute>` come `get [scale]`,
+/// `base set <value> | get [scale] | reset` and `modifier add <id> <value> <operation> |
+/// remove <id> | value get <id> [scale]`; the modifier ids of `remove` and `value get` are
+/// suggested by the server.
+fn register_attribute(builder: &mut Builder, root: usize) {
+    let double = || ArgumentType::Double {
+        min: -f64::MAX,
+        max: f64::MAX,
+    };
+    let command = builder.literal(root, "attribute", permission::GAMEMASTERS);
+    let target = builder.argument(command, "target", entity_argument(), 0);
+    let name = builder.argument(
+        target,
+        "attribute",
+        ArgumentType::Resource {
+            registry: "minecraft:attribute",
+        },
+        0,
+    );
+    let get = builder.literal(name, "get", 0);
+    builder.run_island(get, attribute::value);
+    let scale = builder.argument(get, "scale", double(), 0);
+    builder.run_island(scale, attribute::value);
+    let base = builder.literal(name, "base", 0);
+    let set = builder.literal(base, "set", 0);
+    let value = builder.argument(set, "value", double(), 0);
+    builder.run_island(value, attribute::base_set);
+    let get = builder.literal(base, "get", 0);
+    builder.run_island(get, attribute::base_get);
+    let scale = builder.argument(get, "scale", double(), 0);
+    builder.run_island(scale, attribute::base_get);
+    let reset = builder.literal(base, "reset", 0);
+    builder.run_island(reset, attribute::base_reset);
+    let modifier = builder.literal(name, "modifier", 0);
+    let add = builder.literal(modifier, "add", 0);
+    let id = builder.argument(add, "id", ArgumentType::ResourceLocation, 0);
+    let value = builder.argument(id, "value", double(), 0);
+    for (operation, action) in [
+        ("add_value", attribute::add_value as IslandFn),
+        (
+            "add_multiplied_base",
+            attribute::add_multiplied_base as IslandFn,
+        ),
+        (
+            "add_multiplied_total",
+            attribute::add_multiplied_total as IslandFn,
+        ),
+    ] {
+        builder.bind_island(value, operation, action);
+    }
+    let remove = builder.literal(modifier, "remove", 0);
+    let id = builder.argument(remove, "id", ArgumentType::ResourceLocation, 0);
+    ask_server(builder, id, attribute::suggest_modifiers);
+    builder.run_island(id, attribute::remove);
+    let value = builder.literal(modifier, "value", 0);
+    let get = builder.literal(value, "get", 0);
+    let id = builder.argument(get, "id", ArgumentType::ResourceLocation, 0);
+    ask_server(builder, id, attribute::suggest_modifiers);
+    builder.run_island(id, attribute::modifier_get);
+    let scale = builder.argument(id, "scale", double(), 0);
+    builder.run_island(scale, attribute::modifier_get);
 }
 
 fn entity_argument() -> ArgumentType {

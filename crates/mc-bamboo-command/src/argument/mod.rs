@@ -747,6 +747,11 @@ fn registry_entries(registry: &str) -> Option<&'static [&'static str]> {
     if registry == "minecraft:mob_effect" {
         return Some(mc_bamboo_data::registries::mob_effect::NAMES);
     }
+    // 属性注册表同样是内置的（`/attribute` 的参数要查它）。
+    // The attribute registry is built in as well, needed by `/attribute`.
+    if registry == "minecraft:attribute" {
+        return Some(mc_bamboo_data::registries::attribute::NAMES);
+    }
     mc_bamboo_data::registries::SYNCED_REGISTRIES
         .iter()
         .find(|synced| synced.name == registry)

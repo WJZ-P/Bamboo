@@ -26,6 +26,7 @@ pub(crate) fn may_use_root(line: &str, level: u8) -> bool {
 
 pub(crate) mod admin;
 pub(crate) mod advancement;
+mod attribute;
 mod blocks;
 pub(crate) mod borrow;
 mod bossbar;
@@ -644,7 +645,9 @@ pub(crate) fn on_suggestion(
             // function pointers read it only for the duration of this computation.
             datapack_suggestions::while_suggesting(snapshot, || {
                 tag::while_suggesting(region, id, body, || {
-                    commands().graph.suggestions(body, cursor, level, &names)
+                    attribute::while_suggesting(region, id, body, || {
+                        commands().graph.suggestions(body, cursor, level, &names)
+                    })
                 })
             })
         })
