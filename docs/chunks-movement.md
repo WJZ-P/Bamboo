@@ -539,7 +539,8 @@ Bamboo 世界线程的等价顺序：
 滑翔落地仍由移动包的 `doCheckFallDamage` 分支按摔落距离计算伤害。
 
 还缺激流、击退宽限、切维度、单人房主、非滑翔的 `LivingEntity.travel`、实体碰撞、
-`Block.fallOn`、压力板和绊线的 `entityInside`、`forceSendPlayerSupportBlocks`、终末之诗等分支。
+`Block.fallOn`、`forceSendPlayerSupportBlocks`、终末之诗等分支。玩家的 `applyEffectsFromBlocks`
+（蜘蛛网、细雪、甜浆果丛、压力板、绊线的 `entityInside`）在服务端 tick 收尾时按访问顺序逐格分发。
 `allow-flight` 固定使用官方默认值 false。
 
 区块坐标：`chunk_x = (x.floor() as i32) >> 4`，z 相同。来源：`Entity.setPosRaw`（`Mth.floor`）和 `SectionPos.blockToSectionCoord`。`>>` 是算术右移，所以 `x = -0.5` 落在区块 -1。clamp 之后的值都在 `i32` 范围内。

@@ -233,9 +233,7 @@ const OUT_OF_SCOPE_TICKS: &[(BlockAncestor, Rule)] = &[
     (BlockAncestor::DriedGhastBlock, Rule::TimerTick),
     (BlockAncestor::EyeblossomBlock, Rule::TimerTick),
     (BlockAncestor::CreakingHeartBlock, Rule::TimerTick),
-    (BlockAncestor::BasePressurePlateBlock, Rule::EntityTick),
     (BlockAncestor::DetectorRailBlock, Rule::EntityTick),
-    (BlockAncestor::TripWireBlock, Rule::EntityTick),
 ];
 
 /// 这条规则排除了哪些类的计划刻或者随机刻，打印排除表时用。

@@ -11,7 +11,7 @@ mod hanging_sign;
 mod ladder;
 mod lantern;
 mod lever;
-mod pressure_plate;
+pub(crate) mod pressure_plate;
 mod rod;
 mod shelf;
 mod sign;

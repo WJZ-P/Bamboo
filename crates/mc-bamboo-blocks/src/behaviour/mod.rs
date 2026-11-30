@@ -17,6 +17,8 @@
 pub mod attached;
 pub mod building;
 pub mod common;
+/// 会写世界的 `entityInside`：压力板和绊线。
+pub mod entity_inside;
 pub mod machines;
 pub mod misc;
 pub mod plants;

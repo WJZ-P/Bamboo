@@ -182,6 +182,7 @@ public final class MovementOracle {
             out.write("}\n");
             int count = 0;
             count += fixed(official, out);
+            count += inside(official, out);
             count += random(official, out, cases, seed);
             out.write("{\"type\":\"end\",\"cases\":" + count + "}\n");
             out.flush();
@@ -379,6 +380,136 @@ public final class MovementOracle {
         return 35;
     }
 
+    /**
+     * 玩家碰方块的 `entityInside`：压力板、绊线、甜浆果丛。服务端刻里先跑到期的计划刻、
+     * 广播方块变化，再跑玩家的 `applyEffectsFromBlocks`（官方 `LivingEntity.aiStep` 的末尾）。
+     *
+     * 水平总位移都压在 1.6 格以内：`moveDist` 不超过初始的 `nextStep`，官方不放脚步声，
+     * 音效种子和 Bamboo（不放玩家脚步声）对得上。
+     *
+     * Player `entityInside`: pressure plates, tripwires and sweet berry bushes. Each server tick
+     * runs the due block ticks and broadcasts changes before the player's `applyEffectsFromBlocks`.
+     * The horizontal travel stays under 1.6 blocks so vanilla plays no step sound.
+     */
+    private static int inside(Official official, Writer out) throws Exception {
+        int count = 0;
+        BlockState stone = Blocks.STONE.defaultBlockState();
+        // 压力板在 (0, 79, 0)，玩家从南边走上去，站几刻，再走下去等复查弹起。
+        String[][] plates = {
+            {"inside_plate_standing", "oak"},
+            {"inside_plate_oak", "oak"},
+            {"inside_plate_stone", "stone"},
+            {"inside_plate_light", "light"},
+            {"inside_plate_heavy", "heavy"},
+            {"inside_plate_spectator", "oak"},
+        };
+        for (String[] plate : plates) {
+            BlockState state = switch (plate[1]) {
+                case "stone" -> Blocks.STONE_PRESSURE_PLATE.defaultBlockState();
+                case "light" -> Blocks.LIGHT_WEIGHTED_PRESSURE_PLATE.defaultBlockState();
+                case "heavy" -> Blocks.HEAVY_WEIGHTED_PRESSURE_PLATE.defaultBlockState();
+                default -> Blocks.OAK_PRESSURE_PLATE.defaultBlockState();
+            };
+            List<Placed> blocks = new ArrayList<>();
+            blocks.add(new Placed(new BlockPos(0, 79, 0), state));
+            floor(blocks, -1, 1, -2, 2, stone);
+            List<Step> steps = new ArrayList<>();
+            // `inside_plate_standing`：一开始就站在压力板上，不发移动包也要踩下去。
+            boolean standing = plate[0].endsWith("standing");
+            idle(steps, 1);
+            if (!standing) {
+                steps.addAll(walk(new Vec3(0.5, 79.0, 0.5)));
+            }
+            idle(steps, 3);
+            steps.addAll(walk(new Vec3(0.5, 79.0, 1.31)));
+            idle(steps, 24);
+            GameType mode = plate[0].endsWith("spectator") ? GameType.SPECTATOR : GameType.SURVIVAL;
+            play(official, out, plate[0], mode, false, false, false, true,
+                    new Vec3(0.5, 79.0, standing ? 0.5 : -0.31), true, blocks, steps);
+            count++;
+        }
+        // 绊线：两头钩子 (0, 79, 0) 朝东、(4, 79, 0) 朝西，中间三格线。玩家沿 z 穿过 x = 2 那一格。
+        // `_disarmed`：中间那一格是剪刀剪过的 `disarmed` 线，踩下去钩子不触发、整条线断开。
+        for (boolean disarmed : new boolean[] {false, true}) {
+            List<Placed> blocks = new ArrayList<>();
+            BlockState hook = Blocks.TRIPWIRE_HOOK.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.TripWireHookBlock.ATTACHED, true);
+            blocks.add(new Placed(new BlockPos(0, 79, 0), hook.setValue(
+                    net.minecraft.world.level.block.TripWireHookBlock.FACING,
+                    net.minecraft.core.Direction.EAST)));
+            blocks.add(new Placed(new BlockPos(4, 79, 0), hook.setValue(
+                    net.minecraft.world.level.block.TripWireHookBlock.FACING,
+                    net.minecraft.core.Direction.WEST)));
+            BlockState wire = Blocks.TRIPWIRE.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.TripWireBlock.ATTACHED, true)
+                    .setValue(net.minecraft.world.level.block.TripWireBlock.EAST, true)
+                    .setValue(net.minecraft.world.level.block.TripWireBlock.WEST, true);
+            for (int x = 1; x <= 3; x++) {
+                blocks.add(new Placed(new BlockPos(x, 79, 0), x == 2 && disarmed
+                        ? wire.setValue(net.minecraft.world.level.block.TripWireBlock.DISARMED, true)
+                        : wire));
+            }
+            blocks.add(new Placed(new BlockPos(-1, 79, 0), stone));
+            blocks.add(new Placed(new BlockPos(5, 79, 0), stone));
+            floor(blocks, -1, 5, -2, 2, stone);
+            List<Step> steps = new ArrayList<>();
+            idle(steps, 1);
+            steps.addAll(walk(new Vec3(2.5, 79.0, 0.5)));
+            steps.addAll(walk(new Vec3(2.5, 79.0, 1.31)));
+            idle(steps, 14);
+            play(official, out, disarmed ? "inside_tripwire_disarmed" : "inside_tripwire",
+                    GameType.SURVIVAL, false, false, false, true,
+                    new Vec3(2.5, 79.0, -0.31), true, blocks, steps);
+            count++;
+        }
+        // 甜浆果丛 (0, 79, 0)：走进去扎一下；站着不扎；无敌时间里再动一下不扎；
+        // 无敌时间过了再动一下又扎。第 0 级只减速不扎。
+        for (int age : new int[] {3, 0}) {
+            List<Placed> blocks = new ArrayList<>();
+            blocks.add(new Placed(new BlockPos(0, 79, 0), Blocks.SWEET_BERRY_BUSH.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, age)));
+            blocks.add(new Placed(new BlockPos(0, 78, 0), Blocks.DIRT.defaultBlockState()));
+            floor(blocks, -1, 1, -2, 2, stone);
+            List<Step> steps = new ArrayList<>();
+            idle(steps, 1);
+            steps.addAll(walk(new Vec3(0.5, 79.0, 0.3)));
+            idle(steps, 3);
+            steps.addAll(walk(new Vec3(0.5, 79.0, 0.5)));
+            idle(steps, 20);
+            steps.addAll(walk(new Vec3(0.5, 79.0, 0.7)));
+            idle(steps, 2);
+            play(official, out, "inside_berry_bush_age_" + age, GameType.SURVIVAL, false, false,
+                    false, true, new Vec3(0.5, 79.0, -0.31), true, blocks, steps);
+            count++;
+        }
+        return count;
+    }
+
+    /** 一层石头地板，玩家走的路上都有东西站。 */
+    private static void floor(List<Placed> blocks, int x0, int x1, int z0, int z1, BlockState state) {
+        for (int x = x0; x <= x1; x++) {
+            for (int z = z0; z <= z1; z++) {
+                BlockPos pos = new BlockPos(x, 78, z);
+                if (blocks.stream().noneMatch(placed -> placed.pos.equals(pos))) {
+                    blocks.add(new Placed(pos, state));
+                }
+            }
+        }
+    }
+
+    /** 客户端的一刻：报一次站在地上的位置，刻末，服务端刻。 */
+    private static List<Step> walk(Vec3 target) {
+        return List.of(move(target, true), tickEnd(), serverTick());
+    }
+
+    /** 客户端站着不动的几刻：只有刻末，没有移动包。 */
+    private static void idle(List<Step> steps, int ticks) {
+        for (int i = 0; i < ticks; i++) {
+            steps.add(tickEnd());
+            steps.add(serverTick());
+        }
+    }
+
     private static void land(Official official, Writer out, BlockPos pos, String name,
             BlockState state, double distance, boolean shift) throws Exception {
         double top = state.is(Blocks.POWDER_SNOW)
@@ -503,6 +634,8 @@ public final class MovementOracle {
             throws Exception {
         session = new Session();
         boolean landing = name.startsWith("landing_");
+        boolean inside = name.startsWith("inside_");
+        boolean capture = landing || inside;
         FakeLevel level = FakeLevel.create(official);
         for (Placed placed : blocks) {
             level.blocks.put(placed.pos.asLong(), placed.state);
@@ -531,7 +664,7 @@ public final class MovementOracle {
         updatePose(player);
         player.noPhysics = player.isSpectator();
         RecordingListener listener = connect(official, player);
-        if (landing) {
+        if (capture) {
             player.setId(1);
             listener.capture = new PacketCapture(official.registries);
             ServerPlayer observer = new ServerPlayer(official.server, level,
@@ -547,7 +680,23 @@ public final class MovementOracle {
             put(Level.class, level, "random", RandomSource.create(1L));
             put(Level.class, level, "soundSeedGenerator", RandomSource.create(12345L));
         }
+        if (inside) {
+            // 计划刻要有区块容器才排得进去；实体查询要看得见两名玩家。
+            // Scheduled ticks need chunk containers; entity queries must see both players.
+            for (Placed placed : blocks) {
+                ChunkPos chunk = new ChunkPos(placed.pos.getX() >> 4, placed.pos.getZ() >> 4);
+                if (!level.tickedChunks.contains(chunk.pack())) {
+                    level.tickedChunks.add(chunk.pack());
+                    level.blockTicks.addContainer(chunk, new net.minecraft.world.ticks.LevelChunkTicks<>());
+                }
+            }
+            level.entityGetter = new PlayerEntities(level);
+        }
+        List<String> insideStates = new ArrayList<>();
+        List<String> insideTicks = new ArrayList<>();
+        List<String> insideSignals = new ArrayList<>();
         float initialHealth = player.getHealth();
+        session.sentHealth = initialHealth;
         setInt(listener, "tickCount", 1);
         setInt(listener, "clientLoadedTimeoutTimer", loaded ? 0 : 60);
         listener.resetPosition();
@@ -564,11 +713,21 @@ public final class MovementOracle {
                             player, ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
                 }
                 case "tickEnd" -> listener.handleClientTickEnd(ServerboundClientTickEndPacket.INSTANCE);
-                case "serverTick" -> serverTick(listener, player);
+                case "serverTick" -> {
+                    if (inside) {
+                        tickBlocks(level);
+                    }
+                    serverTick(listener, player, inside);
+                }
                 default -> throw new IllegalStateException(step.kind);
             }
+            if (inside) {
+                recordInside(level, blocks, insideStates, insideTicks, insideSignals);
+            }
         }
-        if (landing) {
+        if (inside) {
+            broadcastChanges(level);
+        } else if (landing) {
             // 正常的玩家刻和区块广播阶段在夹具里只补它们会发送的包。
             // The harness sends the packets from the usual health and chunk broadcast phases.
             if (player.getHealth() != initialHealth) {
@@ -594,7 +753,13 @@ public final class MovementOracle {
         if (packets.stream().anyMatch(step -> "startGlide".equals(step.kind))) {
             line.append(",\"glideHealthBits\":").append(Float.floatToRawIntBits(player.getHealth()));
         }
-        if (landing) {
+        if (inside) {
+            line.append(",\"inside\":{\"states\":[").append(String.join(",", insideStates))
+                    .append("],\"ticks\":[").append(String.join(",", insideTicks))
+                    .append("],\"signals\":[").append(String.join(",", insideSignals))
+                    .append("]}");
+        }
+        if (capture) {
             line.append(",\"landing\":{\"healthBits\":")
                     .append(Float.floatToRawIntBits(player.getHealth()));
             line.append(",\"fallDamage\":").append(official.gameRules.get(GameRules.FALL_DAMAGE));
@@ -665,7 +830,88 @@ public final class MovementOracle {
         method.invoke(player);
     }
 
+    /**
+     * 到期的方块计划刻，然后照 `ChunkHolder.broadcastChanges` 广播这一刻改过的方块。
+     * 官方 `ServerLevel.tick` 先跑计划刻、再广播，玩家的 `doTick` 在那之后。
+     */
+    private static void tickBlocks(FakeLevel level) {
+        level.gameTime++;
+        level.blockTicks.tick(level.gameTime, Integer.MAX_VALUE, (pos, block) -> {
+            BlockState state = level.getBlockState(pos);
+            if (state.is(block)) {
+                state.tick(level, pos, level.getRandom());
+            }
+        });
+        broadcastChanges(level);
+    }
+
+    /** `ChunkHolder.broadcastChanges`：一段只改一格发 block_update，改了几格发 section_blocks_update。 */
+    private static void broadcastChanges(FakeLevel level) {
+        if (level.changedBlocks.isEmpty()) {
+            return;
+        }
+        java.util.TreeMap<Long, java.util.TreeMap<Integer, it.unimi.dsi.fastutil.shorts.ShortOpenHashSet>> chunks =
+                new java.util.TreeMap<>();
+        for (BlockPos pos : level.changedBlocks) {
+            long chunk = ChunkPos.pack(pos.getX() >> 4, pos.getZ() >> 4);
+            chunks.computeIfAbsent(chunk, key -> new java.util.TreeMap<>())
+                    .computeIfAbsent(level.getSectionIndex(pos.getY()),
+                            key -> new it.unimi.dsi.fastutil.shorts.ShortOpenHashSet())
+                    .add(net.minecraft.core.SectionPos.sectionRelativePos(pos));
+        }
+        level.changedBlocks.clear();
+        for (var entry : chunks.entrySet()) {
+            int chunkX = ChunkPos.getX(entry.getKey());
+            int chunkZ = ChunkPos.getZ(entry.getKey());
+            net.minecraft.world.level.chunk.LevelChunk chunk =
+                    (net.minecraft.world.level.chunk.LevelChunk) level.getChunk(chunkX, chunkZ, ChunkStatus.FULL, true);
+            for (var section : entry.getValue().entrySet()) {
+                net.minecraft.core.SectionPos sectionPos = net.minecraft.core.SectionPos.of(
+                        chunkX, level.getSectionYFromSectionIndex(section.getKey()), chunkZ);
+                Packet<?> packet;
+                if (section.getValue().size() == 1) {
+                    BlockPos pos = sectionPos.relativeToBlockPos(section.getValue().iterator().nextShort());
+                    packet = new ClientboundBlockUpdatePacket(pos, level.getBlockState(pos));
+                } else {
+                    packet = new net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket(
+                            sectionPos, section.getValue(), chunk.getSection(section.getKey()));
+                }
+                for (ServerPlayer recipient : level.players()) {
+                    recipient.connection.send(packet);
+                }
+            }
+        }
+    }
+
+    /** 每一步之后：场景方块的状态、有没有排着自己的计划刻、`getBestNeighborSignal`。 */
+    private static void recordInside(FakeLevel level, List<Placed> blocks, List<String> states,
+            List<String> ticks, List<String> signals) {
+        StringBuilder state = new StringBuilder("[");
+        StringBuilder tick = new StringBuilder("[");
+        StringBuilder signal = new StringBuilder("[");
+        for (int i = 0; i < blocks.size(); i++) {
+            if (i > 0) {
+                state.append(',');
+                tick.append(',');
+                signal.append(',');
+            }
+            BlockPos pos = blocks.get(i).pos;
+            BlockState current = level.getBlockState(pos);
+            state.append(Block.getId(current));
+            tick.append(level.blockTicks.hasScheduledTick(pos, current.getBlock()));
+            signal.append(level.getBestNeighborSignal(pos));
+        }
+        states.add(state.append(']').toString());
+        ticks.add(tick.append(']').toString());
+        signals.add(signal.append(']').toString());
+    }
+
     private static void serverTick(RecordingListener listener, ServerPlayer player) throws Exception {
+        serverTick(listener, player, false);
+    }
+
+    private static void serverTick(RecordingListener listener, ServerPlayer player, boolean inside)
+            throws Exception {
         if (player.isFallFlying()) {
             Method updateGlide = LivingEntity.class.getDeclaredMethod("updateFallFlying");
             updateGlide.setAccessible(true);
@@ -675,6 +921,22 @@ public final class MovementOracle {
             }
         }
         updatePose(player);
+        if (inside) {
+            // `LivingEntity.aiStep` 末尾的 `applyEffectsFromBlocks()`：这一刻 `handleMovePlayer`
+            // 记下的位移逐格分发 `entityInside`。
+            // 实体 tick（`ServerLevel.tickNonPassenger`）先 `setOldPosAndRot`，玩家的 `doTick`
+            // 在那之后：没有移动的一刻，`applyEffectsFromBlocks` 补的是原地那一段。
+            player.setOldPosAndRot();
+            Method apply = Entity.class.getDeclaredMethod("applyEffectsFromBlocks");
+            apply.setAccessible(true);
+            apply.invoke(player);
+            // `ServerPlayer.doTick`：血量和上次发的不一样就补一包 set_health。
+            if (player.getHealth() != session.sentHealth) {
+                session.sentHealth = player.getHealth();
+                listener.send(new ClientboundSetHealthPacket(player.getHealth(),
+                        player.getFoodData().getFoodLevel(), player.getFoodData().getSaturationLevel()));
+            }
+        }
         // `LivingEntity.aiStep` 的缓降 / 漂浮分支：每刻清零 `fallDistance`。
         // 本样例不跑完整的 travel，所以单独补这一段，Bamboo 的 finish_tick 同样做。
         if (player.hasEffect(MobEffects.SLOW_FALLING) || player.hasEffect(MobEffects.LEVITATION)) {
@@ -745,6 +1007,8 @@ public final class MovementOracle {
     private static final class Session {
         int teleports;
         boolean kicked;
+        /** `inside_` 场景每个服务端刻按 `ServerPlayer.doTick` 补发血量时比较的上次血量。 */
+        float sentHealth;
     }
 
     private static final class PacketCapture {
@@ -1081,6 +1345,10 @@ public final class MovementOracle {
         private ServerScoreboard scoreboard;
         private LinkedHashSet<BlockPos> changedBlocks;
         private TickRateManager tickRate;
+        /** 只有 `inside_` 场景推进它；别的场景一直是 0，和原来的 `FixedLevelData` 一样。 */
+        private long gameTime;
+        private java.util.Set<Long> tickedChunks;
+        private LevelEntityGetter<Entity> entityGetter;
 
         private FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
@@ -1090,6 +1358,7 @@ public final class MovementOracle {
             FakeLevel level = allocate(FakeLevel.class);
             level.official = official;
             level.blocks = new Long2ObjectOpenHashMap<>();
+            level.tickedChunks = new java.util.HashSet<>();
             level.blockTicks = new LevelTicks<>(key -> true);
             level.fluidTicks = new LevelTicks<>(key -> true);
             level.chunkSource = allocate(StillChunks.class);
@@ -1325,11 +1594,71 @@ public final class MovementOracle {
 
         @Override
         protected LevelEntityGetter<Entity> getEntities() {
-            return EmptyEntities.INSTANCE;
+            return entityGetter != null ? entityGetter : EmptyEntities.INSTANCE;
+        }
+
+        @Override
+        public long getGameTime() {
+            return gameTime;
         }
 
         @Override
         public void updatePOIOnBlockStateChange(BlockPos pos, BlockState oldState, BlockState newState) {}
+    }
+
+    /** `inside_` 场景的实体表：世界里只有两名玩家。压力板的 `getEntitiesOfClass` 走这里。 */
+    private static final class PlayerEntities implements LevelEntityGetter<Entity> {
+        private final FakeLevel level;
+
+        PlayerEntities(FakeLevel level) {
+            this.level = level;
+        }
+
+        @Override
+        public Entity get(int id) {
+            for (ServerPlayer player : level.players()) {
+                if (player.getId() == id) return player;
+            }
+            return null;
+        }
+
+        @Override
+        public Entity get(UUID id) {
+            for (ServerPlayer player : level.players()) {
+                if (player.getUUID().equals(id)) return player;
+            }
+            return null;
+        }
+
+        @Override
+        public Iterable<Entity> getAll() {
+            return new ArrayList<>(level.players());
+        }
+
+        @Override
+        public <U extends Entity> void get(EntityTypeTest<Entity, U> type, AbortableIterationConsumer<U> consumer) {
+            for (ServerPlayer player : level.players()) {
+                U cast = type.tryCast(player);
+                if (cast != null && consumer.accept(cast).shouldAbort()) return;
+            }
+        }
+
+        @Override
+        public void get(AABB box, Consumer<Entity> output) {
+            for (ServerPlayer player : level.players()) {
+                if (player.getBoundingBox().intersects(box)) output.accept(player);
+            }
+        }
+
+        @Override
+        public <U extends Entity> void get(EntityTypeTest<Entity, U> type, AABB box, AbortableIterationConsumer<U> consumer) {
+            for (ServerPlayer player : level.players()) {
+                U cast = type.tryCast(player);
+                if (cast != null && player.getBoundingBox().intersects(box) && consumer.accept(cast).shouldAbort()) {
+                    return;
+                }
+            }
+        }
     }
 
     private static final class EmptyEntities implements LevelEntityGetter<Entity> {

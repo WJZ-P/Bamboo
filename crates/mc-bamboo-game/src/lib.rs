@@ -205,8 +205,8 @@ pub use menu::replay::{Replay, ReplayShape, ReplayWorld, Snapshot};
 pub use natural_spawn::spawning_chunk_candidates;
 pub use outgoing::{Outgoing, Segment, SharedFrames};
 pub use player_move::{
-    MoveLandingReport, MoveReplay, MoveReplayPacket, MoveReplayReport, replay_landing,
-    replay_movement,
+    MoveInsideReport, MoveLandingReport, MoveReplay, MoveReplayPacket, MoveReplayReport,
+    replay_inside, replay_landing, replay_movement,
 };
 pub use secure_chat::ServiceProfileKeys;
 pub use world::{

@@ -2118,6 +2118,15 @@ pub enum Command {
     MinecartDetectorRail {
         pos: BlockPos,
     },
+    /// `checkInsideBlocks` 里压力板、绊线的 `entityInside`：按访问顺序逐格执行。
+    /// 状态是访问时读到的那一份，`entity` 是这一刻移动之后的自己。
+    ///
+    /// The `entityInside` of pressure plates and tripwires met by `checkInsideBlocks`, run cell
+    /// by cell in visit order with the state read at the visit.
+    EntityInsideBlocks {
+        cells: Vec<(BlockPos, BlockState)>,
+        entity: crate::behaviour::entity_inside::InsideEntity,
+    },
     /// `MinecartTNT.explode`：半径随速度变化，且铁轨不参与破坏。
     ///
     /// `MinecartTNT.explode`: speed-dependent radius, with rails left intact.
@@ -2980,6 +2989,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::MinecartDetectorRail { pos } => {
             crate::behaviour::machines::check_detector_rail(world, pos, Some(me));
+        }
+        Command::EntityInsideBlocks { cells, entity } => {
+            for (pos, state) in cells {
+                crate::behaviour::entity_inside::entity_inside(world, pos, state, &entity);
+            }
         }
         Command::MinecartExplode {
             center,
