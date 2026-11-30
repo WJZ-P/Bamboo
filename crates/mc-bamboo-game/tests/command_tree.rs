@@ -286,3 +286,26 @@ fn function_schedule_and_datapack_arguments_ask_the_server() {
         vec!["existing", "existing", "name", "name"]
     );
 }
+
+#[test]
+fn place_template_subtree_matches_the_official_report() {
+    let (graph, _) = mc_bamboo_game::test_commands();
+    let place = graph
+        .node(graph.root())
+        .children
+        .iter()
+        .copied()
+        .find(|&id| child_key(&graph, id) == "place")
+        .unwrap();
+    let template = graph
+        .node(place)
+        .children
+        .iter()
+        .copied()
+        .find(|&id| child_key(&graph, id) == "template")
+        .unwrap();
+    assert_eq!(
+        describe(&graph, template),
+        normalize(&official("place")["children"]["template"]),
+    );
+}

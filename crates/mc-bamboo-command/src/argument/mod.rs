@@ -154,6 +154,14 @@ pub enum ArgumentType {
     ResourceOrTag {
         registry: &'static str,
     },
+    /// 官方 `TemplateRotationArgument`。
+    ///
+    /// Vanilla's `TemplateRotationArgument`.
+    TemplateRotation,
+    /// 官方 `TemplateMirrorArgument`。
+    ///
+    /// Vanilla's `TemplateMirrorArgument`.
+    TemplateMirror,
     /// 官方 `ResourceOrTagKeyArgument`：执行时再查注册表。
     ///
     /// Official `ResourceOrTagKeyArgument`: registry lookup is deferred until execution.
@@ -228,6 +236,8 @@ impl ArgumentType {
             Self::NbtPath => "minecraft:nbt_path",
             Self::ResourceOrTag { .. } => "minecraft:resource_or_tag",
             Self::ResourceOrTagKey { .. } => "minecraft:resource_or_tag_key",
+            Self::TemplateRotation => "minecraft:template_rotation",
+            Self::TemplateMirror => "minecraft:template_mirror",
             Self::Heightmap => "minecraft:heightmap",
             Self::SlotSource => "minecraft:slot_source",
             Self::LootPredicate => "minecraft:loot_predicate",
@@ -285,6 +295,8 @@ impl ArgumentType {
             Self::NbtPath => registry::NBT_PATH,
             Self::ResourceOrTag { .. } => registry::RESOURCE_OR_TAG,
             Self::ResourceOrTagKey { .. } => registry::RESOURCE_OR_TAG_KEY,
+            Self::TemplateRotation => registry::TEMPLATE_ROTATION,
+            Self::TemplateMirror => registry::TEMPLATE_MIRROR,
             Self::Heightmap => registry::HEIGHTMAP,
             Self::SlotSource => registry::SLOT_SOURCE,
             Self::LootPredicate => registry::LOOT_PREDICATE,
@@ -373,6 +385,8 @@ impl ArgumentType {
             Self::NbtPath => Ok(Value::String(read_nbt_path(reader))),
             Self::ResourceOrTag { registry } => parse_resource_or_tag(reader, registry),
             Self::ResourceOrTagKey { .. } => parse_resource_or_tag_key(reader),
+            Self::TemplateRotation => parse_enum(reader, TEMPLATE_ROTATIONS),
+            Self::TemplateMirror => parse_enum(reader, TEMPLATE_MIRRORS),
             Self::Heightmap => {
                 let name = reader.read_unquoted_string();
                 if !mc_bamboo_data::heightmaps::TYPES
@@ -430,6 +444,8 @@ impl ArgumentType {
                     suggest_tag(name, lower, out);
                 }
             }
+            Self::TemplateRotation => suggest_all(TEMPLATE_ROTATIONS, lower, out),
+            Self::TemplateMirror => suggest_all(TEMPLATE_MIRRORS, lower, out),
             Self::Criteria => scoreboard::suggest_criteria(lower, out),
             Self::Operation => scoreboard::suggest_operations(lower, out),
             Self::DisplaySlot => scoreboard::suggest_slots(lower, out),
@@ -764,6 +780,18 @@ fn parse_resource_or_tag_key(reader: &mut StringReader) -> Result<Value, ParseEr
             reader.set_cursor(start);
             Err(error)
         }
+    }
+}
+
+const TEMPLATE_ROTATIONS: &[&str] = &["none", "clockwise_90", "180", "counterclockwise_90"];
+const TEMPLATE_MIRRORS: &[&str] = &["none", "left_right", "front_back"];
+
+fn parse_enum(reader: &mut StringReader, names: &[&str]) -> Result<Value, ParseError> {
+    let name = reader.read_unquoted_string();
+    if names.contains(&name.as_str()) {
+        Ok(Value::String(name))
+    } else {
+        Err(ParseError::text("argument.enum.invalid", name))
     }
 }
 

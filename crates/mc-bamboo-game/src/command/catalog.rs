@@ -133,6 +133,7 @@ pub(crate) fn build() -> Commands {
     register_playsound(&mut builder, root);
     register_msg(&mut builder, root);
     register_particle(&mut builder, root);
+    super::place::register(&mut builder, root);
     register_say(&mut builder, root);
     register_scoreboard(&mut builder, root);
     register_setblock(&mut builder, root);

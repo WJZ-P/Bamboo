@@ -53,6 +53,7 @@ mod locate;
 mod looking_at;
 mod loot;
 mod particle;
+mod place;
 mod players;
 mod playsound;
 pub(crate) mod predicate_view;
@@ -802,7 +803,9 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::NbtTag
         | ArgumentType::ContextIntProvider
         | ArgumentType::ContextFloatProvider
-        | ArgumentType::ItemSlots => ArgumentProperties::None,
+        | ArgumentType::ItemSlots
+        | ArgumentType::TemplateRotation
+        | ArgumentType::TemplateMirror => ArgumentProperties::None,
         ArgumentType::ResourceOrTag { registry } | ArgumentType::ResourceOrTagKey { registry } => {
             ArgumentProperties::Registry(registry)
         }
