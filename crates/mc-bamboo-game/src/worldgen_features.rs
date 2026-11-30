@@ -325,7 +325,7 @@ pub(crate) fn run_features(
 /// `processor_list` depends only on the bundled data version, not on the seed,
 /// world type or chunk position. Parse it once from the shared `Worldgen` and
 /// borrow the resulting table during structure placement.
-fn processor_lists() -> Result<&'static ProcessorLists, String> {
+pub(crate) fn processor_lists() -> Result<&'static ProcessorLists, String> {
     static LISTS: OnceLock<Result<ProcessorLists, String>> = OnceLock::new();
     LISTS
         .get_or_init(|| {

@@ -17,6 +17,7 @@ const ROOTS: &[&str] = &[
     "fillbiome",
     "loot",
     "locate",
+    "place",
     "random",
     "difficulty",
     "scoreboard",
@@ -187,7 +188,8 @@ fn argument_properties(kind: &ArgumentType) -> Option<Value> {
         ArgumentType::Time { minimum } => serde_json::json!({"min": minimum}),
         ArgumentType::Resource { registry }
         | ArgumentType::ResourceOrTag { registry }
-        | ArgumentType::ResourceOrTagKey { registry } => {
+        | ArgumentType::ResourceOrTagKey { registry }
+        | ArgumentType::ResourceKey { registry } => {
             serde_json::json!({"registry": registry})
         }
         ArgumentType::ScoreHolder { multiple } => {
@@ -285,29 +287,4 @@ fn function_schedule_and_datapack_arguments_ask_the_server() {
         asking(&graph, literal(&graph, "datapack")),
         vec!["existing", "existing", "name", "name"]
     );
-}
-
-#[test]
-fn place_subtrees_match_the_official_report() {
-    let (graph, _) = mc_bamboo_game::test_commands();
-    let place = graph
-        .node(graph.root())
-        .children
-        .iter()
-        .copied()
-        .find(|&id| child_key(&graph, id) == "place")
-        .unwrap();
-    for name in ["feature", "template"] {
-        let node = graph
-            .node(place)
-            .children
-            .iter()
-            .copied()
-            .find(|&id| child_key(&graph, id) == name)
-            .unwrap();
-        assert_eq!(
-            describe(&graph, node),
-            normalize(&official("place")["children"][name]),
-        );
-    }
 }

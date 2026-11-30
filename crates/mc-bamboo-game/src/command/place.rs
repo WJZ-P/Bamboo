@@ -4,6 +4,7 @@
 
 mod feature;
 mod snapshot;
+mod structure;
 mod template;
 
 use mc_bamboo_blocks::{
@@ -30,6 +31,7 @@ use super::{
 pub(super) fn register(builder: &mut Builder, root: usize) {
     let place = builder.literal(root, "place", permission::GAMEMASTERS);
     feature::register(builder, place);
+    structure::register(builder, place);
     template::register(builder, place);
 }
 

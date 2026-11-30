@@ -436,6 +436,36 @@ impl StartContext<'_> {
             return Ok(None);
         };
         let allowed = allowed_biome_names(def)?;
+        self.generate_start_with_biomes(resolver, def, chunk, &allowed)
+    }
+
+    /// `PlaceCommand.placeStructure` 单独生成起点，允许任何群系。
+    ///
+    /// Generate one command structure start, allowing any biome.
+    pub fn generate_command_start(
+        &self,
+        resolver: &mut BiomeResolver<'_>,
+        structure_id: &str,
+        chunk: (i32, i32),
+    ) -> Result<Option<GeneratedStart>, String> {
+        let Some(def) = self.state.structures.get(structure_id) else {
+            return Ok(None);
+        };
+        let allowed = mc_bamboo_data::registries::biome::NAMES
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect();
+        self.generate_start_with_biomes(resolver, def, chunk, &allowed)
+    }
+
+    fn generate_start_with_biomes(
+        &self,
+        resolver: &mut BiomeResolver<'_>,
+        def: &StructureDef,
+        chunk: (i32, i32),
+        allowed: &HashSet<String>,
+    ) -> Result<Option<GeneratedStart>, String> {
+        let structure_id = def.name.as_str();
         let (min_y, height, sea_level) = self.dims;
         let seed = self.state.seed;
         let (cx, cz) = chunk;
@@ -450,7 +480,7 @@ impl StartContext<'_> {
                     config,
                     &self.state.pools,
                     self.generator,
-                    &allowed,
+                    allowed,
                     (min_y, height, sea_level),
                     seed,
                     chunk,
@@ -467,7 +497,7 @@ impl StartContext<'_> {
             | "minecraft:ocean_monument"
             | "minecraft:mansion"
             | "minecraft:woodland_mansion" => {
-                self.code_built_start(structure_id, site, resolver, &allowed)?
+                self.code_built_start(structure_id, site, resolver, allowed)?
             }
             // `SinglePieceStructure`（沙漠 / 丛林神殿）：整列群系 + 四角最低高度 >= 海平面
             // 才放行，起点仍取中心列 WORLD_SURFACE_WG 高度。
@@ -477,29 +507,29 @@ impl StartContext<'_> {
                 } else {
                     (12, 15)
                 };
-                self.single_piece_start(structure_id, chunk, &allowed, (width, depth), |_| {
+                self.single_piece_start(structure_id, chunk, allowed, (width, depth), |_| {
                     single::generate(single_kind(structure_id), seed, cx, cz)
                 })?
             }
-            "minecraft:swamp_hut" => self.on_top_start(chunk, &allowed, false, |_| {
+            "minecraft:swamp_hut" => self.on_top_start(chunk, allowed, false, |_| {
                 single::generate("swamp_hut", seed, cx, cz)
             })?,
-            "minecraft:buried_treasure" => self.on_top_start(chunk, &allowed, true, |_| {
+            "minecraft:buried_treasure" => self.on_top_start(chunk, allowed, true, |_| {
                 single::generate("buried_treasure", seed, cx, cz)
             })?,
-            "minecraft:igloo" => self.on_top_start(chunk, &allowed, false, |_| {
+            "minecraft:igloo" => self.on_top_start(chunk, allowed, false, |_| {
                 templated::igloo::generate(seed, cx, cz)
             })?,
             "minecraft:shipwreck" | "minecraft:shipwreck_beached" => {
                 let beached = structure_id == "minecraft:shipwreck_beached";
                 // 沙滩用 WORLD_SURFACE_WG，海里用 OCEAN_FLOOR_WG。
-                self.on_top_start(chunk, &allowed, !beached, |_| {
+                self.on_top_start(chunk, allowed, !beached, |_| {
                     templated::shipwreck::generate(seed, cx, cz, beached)
                 })?
             }
             "minecraft:ocean_ruin_cold" | "minecraft:ocean_ruin_warm" | "minecraft:ocean_ruin" => {
                 let config = templated::ocean_ruin::Config::parse(&def.raw)?;
-                self.on_top_start(chunk, &allowed, true, |_| {
+                self.on_top_start(chunk, allowed, true, |_| {
                     templated::ocean_ruin::generate(seed, cx, cz, config)
                 })?
             }
@@ -528,7 +558,7 @@ impl StartContext<'_> {
             return Ok(None);
         }
         // `findValidGenerationPoint` 最后一道门：stub 的单点 quart 群系。
-        if !is_valid_biome_at(resolver, stub.0, stub.1, stub.2, &allowed) {
+        if !is_valid_biome_at(resolver, stub.0, stub.1, stub.2, allowed) {
             return Ok(None);
         }
         Ok(Some(GeneratedStart {

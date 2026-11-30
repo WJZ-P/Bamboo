@@ -1021,6 +1021,79 @@ fn saved_structure_at(tag: &Tag, names: &[&str]) -> Option<(i32, i32, String)> {
     })
 }
 
+/// 按命令语义生成指定区块起点，不做结构集频率和群系过滤。
+///
+/// Generate the commanded start in the given chunk with no placement frequency
+/// or biome filter.
+pub(crate) fn command_start(
+    config: &WorldGenConfig,
+    id: &str,
+    chunk: mc_bamboo_core::ChunkPos,
+) -> Result<Option<WorldStructureStart>, String> {
+    with_thread(config, |thread| {
+        let Some(def) = thread.state.structures.get(id) else {
+            return Ok(None);
+        };
+        thread.preset.reset();
+        thread.router.reset_context();
+        thread.generator.reset_biome_state();
+        let context = mc_bamboo_worldgen::structure::pipeline::StartContext {
+            generator: &thread.generator,
+            state: &thread.state,
+            dims: command_dimensions(config, thread.settings),
+        };
+        let mut resolver = mc_bamboo_worldgen::structure::rings::BiomeResolver {
+            router: &mut thread.router,
+            source: &thread.preset,
+        };
+        Ok(context
+            .generate_command_start(&mut resolver, id, (chunk.x, chunk.z))?
+            .map(|start| WorldStructureStart {
+                structure: start.structure,
+                chunk_x: chunk.x,
+                chunk_z: chunk.z,
+                references: 0,
+                pieces: start.pieces,
+                terrain_adaptation: def.terrain_adaptation != "none",
+            }))
+    })
+}
+
+/// 从指定方块起点组装命令拼图件。
+///
+/// Assemble the command's jigsaw pieces at an exact block position.
+pub(crate) fn command_jigsaw(
+    config: &WorldGenConfig,
+    layout: &mc_bamboo_worldgen::structure::jigsaw::JigsawConfig,
+    pos: mc_bamboo_core::BlockPos,
+) -> Result<Option<mc_bamboo_worldgen::structure::jigsaw::StructurePieces>, String> {
+    with_thread(config, |thread| {
+        mc_bamboo_worldgen::structure::jigsaw::add_command_pieces(
+            layout,
+            &thread.state.pools,
+            &thread.generator,
+            command_dimensions(config, thread.settings),
+            config.seed,
+            (pos.x, pos.y, pos.z),
+        )
+    })
+}
+
+fn command_dimensions(
+    config: &WorldGenConfig,
+    settings: &mc_bamboo_worldgen::settings::Settings,
+) -> (i32, i32, i32) {
+    if config.level_type.is_flat() {
+        (
+            mc_bamboo_world::MIN_Y,
+            mc_bamboo_world::WORLD_HEIGHT,
+            mc_bamboo_worldgen::feature::flat::SEA_LEVEL,
+        )
+    } else {
+        (settings.min_y, settings.height, settings.sea_level)
+    }
+}
+
 /// `ChunkStatus.STRUCTURE_STARTS`：`generate-structures=false` 时按官方跳过；
 /// 读盘带 `structures` 键时优先从存档恢复，否则按 `createStructures` 纯函数生成。
 ///
