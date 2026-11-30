@@ -10,7 +10,7 @@ use mc_bamboo_data::{
     tags::{block_tags, fluid_tags},
 };
 
-use super::can_spread;
+use super::{can_spread, tree_grower};
 use crate::{
     behaviour::{
         Behaviour, Plain,
@@ -20,6 +20,7 @@ use crate::{
         },
     },
     context::{PlaceContext, UseContext},
+    features,
     interact::InteractionResult,
     state::{
         AGE_3, AGE_4, BlockState, DOUBLE_BLOCK_HALF, DoubleBlockHalf, FluidState, HANGING, STAGE,
@@ -44,6 +45,12 @@ const SAPLING_GROWTH_CHANCE: i32 = 7;
 const SAPLING_BONEMEAL_CHANCE: f64 = 0.45;
 /// `NetherFungusBlock.isBonemealSuccess` 的概率。
 const FUNGUS_BONEMEAL_CHANCE: f64 = 0.4;
+/// `MushroomBlock.isBonemealSuccess` 的概率，也是拿 `nextFloat()` 和 double 比。
+const MUSHROOM_BONEMEAL_CHANCE: f64 = 0.4;
+/// `MushroomBlock.isValidBonemealTarget`：巨型蘑菇的高度按 `4 + foliageRadius` 算。
+const HUGE_MUSHROOM_HEADROOM: i32 = 4;
+/// `AzaleaBlock.isValidBonemealTarget`：最矮的杜鹃树上面再留两格。
+const AZALEA_HEADROOM: i32 = 2;
 /// `advanceTree` 写 `stage` 的标记：`UPDATE_NONE`。
 const SAPLING_STAGE_FLAGS: u32 = UPDATE_NONE;
 /// `SweetBerryBushBlock.MAX_AGE`。
@@ -201,15 +208,22 @@ impl Behaviour for NetherFungus {
     }
 }
 
-/// `SaplingBlock.advanceTree`：第一步只是 `stage` 加一，第二步长成树要世界生成，这里不做。
+/// `SaplingBlock.advanceTree`：第一步只是 `stage` 加一，第二步当场长成树（`TreeGrower.growTree`）。
+///
+/// `SaplingBlock.advanceTree`: the first step only bumps `stage`; the second grows the tree
+/// on the spot (`TreeGrower.growTree`).
 fn advance_tree(state: BlockState, world: &mut World, pos: BlockPos) {
     if state.get(STAGE) == 0 {
         world.set_block(pos, state.cycle(STAGE), SAPLING_STAGE_FLAGS);
+    } else if let Some(grower) = tree_grower::of(state) {
+        grower.grow_tree(world, pos, state);
     }
 }
 
-/// `SaplingBlock`：长成树要世界生成的地物，骨粉判断能不能长也要用树的配置，都不做。
-/// 随机刻的第一步不用地物，照官方做。
+/// `SaplingBlock`：随机刻和骨粉一步步长成树，树是世界生成的地物，见 [`tree_grower`]。
+///
+/// `SaplingBlock`: random ticks and bone meal grow it step by step into a tree, a
+/// world-generation feature, see [`tree_grower`].
 pub(super) struct Sapling;
 
 impl Behaviour for Sapling {
@@ -236,13 +250,105 @@ impl Behaviour for Sapling {
             advance_tree(state, world, pos);
         }
     }
+
+    /// `TreeGrower.canGrow`（取两次 `level.random`），再看最矮的那种树放不放得下。
+    ///
+    /// `TreeGrower.canGrow` (two `level.random` draws), then whether the shortest tree fits.
+    fn is_valid_bonemeal_target(&self, state: BlockState, world: &World, pos: BlockPos) -> bool {
+        let Some(grower) = tree_grower::of(state) else {
+            return false;
+        };
+        if !grower.can_grow(world, pos, state) {
+            return false;
+        }
+        let height = grower.minimum_height().unwrap_or(0);
+        world.is_inside_build_height(pos.y + height)
+    }
+
+    /// 官方拿 `level.getRandom().nextFloat()` 和 double 的 0.45 比。
+    fn is_bonemeal_success(&self, _state: BlockState, world: &World, _pos: BlockPos) -> bool {
+        f64::from(world.random().next_float()) < SAPLING_BONEMEAL_CHANCE
+    }
+
+    fn perform_bonemeal(&self, state: BlockState, world: &mut World, pos: BlockPos) {
+        advance_tree(state, world, pos);
+    }
 }
 
-/// `MushroomBlock`：亮的地方只能长在菌丝这类方块上，暗的地方会往旁边蔓延。
-/// 骨粉长成巨型蘑菇要世界生成的地物，不做。
+/// `AzaleaBlock`：骨粉当场长成杜鹃树，`TreeGrower.AZALEA`。
+///
+/// `AzaleaBlock`: bone meal grows an azalea tree on the spot, `TreeGrower.AZALEA`.
+pub(super) struct Azalea;
+
+impl Behaviour for Azalea {
+    fn can_survive(&self, state: BlockState, world: &World, pos: BlockPos) -> bool {
+        Vegetation.can_survive(state, world, pos)
+    }
+
+    fn update_shape(
+        &self,
+        state: BlockState,
+        world: &mut World,
+        pos: BlockPos,
+        _direction: Direction,
+        _neighbor_pos: BlockPos,
+        _neighbor: BlockState,
+    ) -> BlockState {
+        vegetation_update_shape(state, world, pos)
+    }
+
+    /// 最矮的杜鹃树再高两格放得下，上面一格没有流体。不取随机数。
+    ///
+    /// The shortest azalea tree plus two fits, and the cell above holds no fluid. No draws.
+    fn is_valid_bonemeal_target(&self, _state: BlockState, world: &World, pos: BlockPos) -> bool {
+        let height = tree_grower::AZALEA.minimum_height().unwrap_or(0);
+        world.is_inside_build_height(pos.y + height + AZALEA_HEADROOM)
+            && world.fluid_state(pos.above()).is_empty()
+    }
+
+    /// 官方拿 `level.getRandom().nextFloat()` 和 double 的 0.45 比。
+    fn is_bonemeal_success(&self, _state: BlockState, world: &World, _pos: BlockPos) -> bool {
+        f64::from(world.random().next_float()) < SAPLING_BONEMEAL_CHANCE
+    }
+
+    fn perform_bonemeal(&self, state: BlockState, world: &mut World, pos: BlockPos) {
+        tree_grower::AZALEA.grow_tree(world, pos, state);
+    }
+}
+
+/// `MushroomBlock`：亮的地方只能长在菌丝这类方块上，暗的地方会往旁边蔓延，
+/// 骨粉当场长成巨型蘑菇（世界生成的地物）。
+///
+/// `MushroomBlock`: needs mycelium-like ground in bright places, spreads in dark ones, and
+/// bone meal grows a huge mushroom (a world-generation feature) on the spot.
 pub(super) struct Mushroom;
 
 impl Mushroom {
+    /// `MushroomBlock.feature`：`Blocks` 里构造时传进去的巨型蘑菇。
+    fn feature(state: BlockState) -> Option<&'static str> {
+        match state.block().name {
+            "minecraft:brown_mushroom" => Some("minecraft:huge_brown_mushroom"),
+            "minecraft:red_mushroom" => Some("minecraft:huge_red_mushroom"),
+            _ => None,
+        }
+    }
+
+    /// `MushroomBlock.growMushroom`：先拿走蘑菇（换成流体方块，`removeBlock`），放不下就放回去。
+    ///
+    /// `MushroomBlock.growMushroom`: remove the mushroom first (`removeBlock`, leaving the
+    /// fluid), and put it back when the huge mushroom does not fit.
+    fn grow(state: BlockState, world: &mut World, pos: BlockPos) -> bool {
+        let Some(feature) = Self::feature(state).filter(|&name| features::has_feature(name)) else {
+            return false;
+        };
+        world.remove_block(pos);
+        if features::place_feature(world, feature, pos) {
+            return true;
+        }
+        world.set_block_and_update(pos, state);
+        false
+    }
+
     /// `pos.offset(nextInt(3) - 1, nextInt(2) - nextInt(2), nextInt(3) - 1)`。
     fn random_offset(world: &World, pos: BlockPos) -> BlockPos {
         let random = world.random();
@@ -294,6 +400,27 @@ impl Behaviour for Mushroom {
         if Self::can_spread_to(state, world, target) {
             world.set_block(target, state, UPDATE_CLIENTS);
         }
+    }
+
+    /// 地物是巨型蘑菇，`4 + foliageRadius` 格高也在世界里。
+    ///
+    /// The feature is a huge mushroom and `4 + foliageRadius` blocks up is still in the world.
+    fn is_valid_bonemeal_target(&self, state: BlockState, world: &World, pos: BlockPos) -> bool {
+        let radius = Self::feature(state)
+            .filter(|&name| features::has_feature(name))
+            .and_then(|name| features::feature_placer()?.huge_mushroom_foliage_radius(name));
+        radius.is_some_and(|radius| {
+            world.is_inside_build_height(pos.y + HUGE_MUSHROOM_HEADROOM + radius)
+        })
+    }
+
+    /// 官方拿传进来的 `level.random` 的 `nextFloat()` 和 double 的 0.4 比。
+    fn is_bonemeal_success(&self, _state: BlockState, world: &World, _pos: BlockPos) -> bool {
+        f64::from(world.random().next_float()) < MUSHROOM_BONEMEAL_CHANCE
+    }
+
+    fn perform_bonemeal(&self, state: BlockState, world: &mut World, pos: BlockPos) {
+        Self::grow(state, world, pos);
     }
 }
 

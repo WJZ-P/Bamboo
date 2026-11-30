@@ -693,6 +693,13 @@ const K_WORLD_BORDER: u8 = 34;
 ///
 /// The read made when a comparator queries an item frame behind a solid block.
 const K_ITEM_FRAME_SIGNAL: u8 = 35;
+/// 读写命令方块实体的红石相关字段。它们在游戏层的表里，缓存的写回放不了，
+/// 不在白名单里，碰到的触发不进运行时缓存。
+///
+/// A read or write of a command block entity's redstone fields. They live in the game
+/// layer's table and cache replay cannot write them, so the kind is not whitelisted and
+/// a trigger touching them is never cached.
+const K_COMMAND_BLOCK: u8 = 36;
 
 /// 精确键和效果键用的 128 位哈希，算法固定，跨进程可比。
 struct StableHasher {
@@ -1995,6 +2002,43 @@ impl Level for Recording<'_> {
             (value, hash_slots(&self.level.slots_at(pos))),
         );
         value
+    }
+
+    fn command_block(&self, pos: BlockPos) -> Option<crate::level::CommandBlockFlags> {
+        let value = self.level.command_block(pos);
+        self.read(
+            Some(pos),
+            K_COMMAND_BLOCK,
+            value.map(|flags| {
+                (
+                    flags.powered,
+                    flags.automatic,
+                    flags.condition_met,
+                    flags.success_count,
+                )
+            }),
+        );
+        value
+    }
+
+    fn set_command_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.reject_runtime();
+        self.write(Write::BlockEntity {
+            pos,
+            kind: K_COMMAND_BLOCK,
+            value: stable_hash(&(0_u8, powered)),
+        });
+        self.level.set_command_block_powered(pos, powered);
+    }
+
+    fn set_command_block_condition_met(&mut self, pos: BlockPos, met: bool) {
+        self.reject_runtime();
+        self.write(Write::BlockEntity {
+            pos,
+            kind: K_COMMAND_BLOCK,
+            value: stable_hash(&(1_u8, met)),
+        });
+        self.level.set_command_block_condition_met(pos, met);
     }
 
     fn container_positions(&self, pos: BlockPos) -> Vec<BlockPos> {

@@ -317,7 +317,7 @@ pub(crate) fn run(
         .and_then(|action| *action)
     {
         Some(Action::Island(action)) => match action(port, region, source, &parsed) {
-            Ok(()) if parsed.chain.is_empty() => crate::minecart_command::record_success(source),
+            Ok(()) if parsed.chain.is_empty() => crate::base_command_block::record_success(source),
             Ok(()) => {}
             Err(failure) => feedback::report(region, source, command, &failure),
         },
@@ -489,6 +489,51 @@ pub(crate) fn run_prefixed(
     let command = line.strip_prefix('/').unwrap_or(line);
     match commands().graph.parse(command, source::level(region, id)) {
         Ok(parsed) => run(port, region, id, command, parsed),
+        Err(failure) => feedback::report(
+            region,
+            id,
+            command,
+            &feedback::fail_parse(command, &failure.error, failure.cursor),
+        ),
+    }
+}
+
+/// 命令方块的 `Commands.performPrefixedCommand`。直接端口下和 [`run_prefixed`] 一样。
+/// 排队端口（多岛，岛在自己的线程上跑计划刻）下全局类命令走 [`run_compiled`]：和岛上跑函数
+/// 一样连同绑定的来源（方块中心、朝向）排给主控，岛上算成功；`run` 的
+/// `GlobalEffect::Command` 不带来源，主控那时已经找不到这个命令方块了。
+///
+/// A command block's `Commands.performPrefixedCommand`. Under the direct port this is
+/// [`run_prefixed`]. Under the queued port (several islands, each running its scheduled ticks on
+/// its own thread) a global command goes through [`run_compiled`]: like a function run on an
+/// island it is handed to the master together with the bound source (block centre and facing)
+/// and counts as a success on the island; `run`'s `GlobalEffect::Command` carries no source, and
+/// by then the master could no longer find the command block.
+pub(crate) fn run_block_command(
+    port: &mut GlobalPort<'_>,
+    region: &mut Region,
+    id: PlayerId,
+    line: &str,
+) {
+    if matches!(port, GlobalPort::Direct(_)) {
+        run_prefixed(port, region, id, line);
+        return;
+    }
+    let command = line.strip_prefix('/').unwrap_or(line);
+    match commands().graph.parse(command, source::level(region, id)) {
+        Ok(parsed) => {
+            let action = commands()
+                .actions
+                .get(parsed.action)
+                .and_then(|action| *action);
+            match run_compiled(port, region, id, &parsed, action) {
+                Ok(()) if parsed.chain.is_empty() => {
+                    crate::base_command_block::record_success(id);
+                }
+                Ok(()) => {}
+                Err(failure) => feedback::report(region, id, command, &failure),
+            }
+        }
         Err(failure) => feedback::report(
             region,
             id,

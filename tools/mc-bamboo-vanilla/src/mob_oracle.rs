@@ -74,6 +74,7 @@ mod patrol_spawn;
 mod phantom;
 mod pig_ride;
 mod pillager;
+mod player_armor;
 mod pressure_plate;
 mod projectile;
 mod raid;
@@ -551,6 +552,26 @@ struct Case {
     /// 每刻 0 号玩家自己收到的那几种包（受伤动画、战斗进出、死亡界面、血量）。
     #[serde(default)]
     zombie_player_packets: Option<Vec<Vec<String>>>,
+    /// 盔甲场景：0 号玩家身上的盔甲（槽 0 脚 1 腿 2 胸 3 头、物品、耐久损耗、耐久附魔、
+    /// 保护附魔），见 [`player_armor`]。
+    ///
+    /// Armour scenes: player 0's armour (slot 0 feet / 1 legs / 2 chest / 3 head, item,
+    /// damage, unbreaking, protection); see [`player_armor`].
+    #[serde(default)]
+    player_armor: Vec<[i32; 5]>,
+    /// 盔甲场景：每刻 0 号玩家四个盔甲槽的 (物品, 耐久损耗, 数量) 和护甲属性值的位。
+    ///
+    /// Armour scenes: player 0's four armour slots (item, damage, count) and the armour
+    /// attribute bits, per tick.
+    #[serde(default)]
+    zombie_player_armor: Option<Vec<[i64; 13]>>,
+    /// 盔甲场景：开局下落的铁砧所在格和它的实体随机种子。
+    ///
+    /// Armour scenes: the cell of the falling anvil and its entity random seed.
+    #[serde(default)]
+    anvil: Option<[i32; 3]>,
+    #[serde(default)]
+    anvil_seed: i64,
     /// TNT 场景：{x, y, z} 方块坐标，TNT 生成在方块底心。
     #[serde(default)]
     tnt: Option<[i32; 3]>,
@@ -1600,7 +1621,7 @@ impl Level for MobLevel {
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     ) -> Option<mc_bamboo_blocks::PlayerHurtNow> {
         let game = self.game.as_mut()?;
-        let mut outcome = game.hurt(target, source, amount, attacker);
+        let mut outcome = game.hurt(target, source, amount, attacker, &self.random);
         if self.wrong_was_hurt {
             outcome.hurt = true;
         }
@@ -3093,6 +3114,7 @@ impl Report {
             shoulder: Default::default(),
             raid: case.raid.map(raid_view_from),
         };
+        player_armor::equip(case, &mut level);
         for &[x, y, z, state] in &case.blocks {
             level
                 .blocks
@@ -3521,6 +3543,7 @@ impl Report {
                 let angle = world.random().next_double();
                 tnt_id = Some(world.spawn_entity(Entity::primed_tnt(position, angle)));
             }
+            player_armor::spawn_anvil(case, &mut world);
             // 队长捡旗场景：一件灾厄旗帜掉落物，零速度、立即可捡，和 Java 侧
             // `new ItemEntity(..., banner, 0, 0, 0)` + `setNoPickUpDelay()` 对齐。
             if let Some(bits) = case.banner {
@@ -3569,6 +3592,7 @@ impl Report {
         }
         self.compare(&case.name, 0, &ours, first);
         self.compare_zombie_player(case, &mut level, 0);
+        self.compare_player_armor(case, &level, 0);
         self.compare_tnt(case, &level, 0, tnt_id);
         // 场景开始时的牛也算「刚生成」，但它们在 tick 0 已经建过同步状态，
         // 不该出现在后面逐刻的新实体比对里。
@@ -4008,6 +4032,7 @@ impl Report {
             self.compare(&case.name, index, &ours, expected);
             self.compare_blocks(case, &level, index);
             self.compare_zombie_player(case, &mut level, index);
+            self.compare_player_armor(case, &level, index);
             self.compare_tnt(case, &level, index, tnt_id);
             if let Some(expected) = case.level_events.as_ref().and_then(|all| all.get(index)) {
                 let ours: Vec<[i32; 6]> = tick_effects

@@ -1382,6 +1382,14 @@ public final class MobOracle {
         /** 僵尸场景：每只生物头上戴的东西（`null` 是空）和它的初始耐久损耗。 */
         Item helmet;
         int helmetDamage;
+        /**
+         * 盔甲场景：0 号玩家身上的盔甲，每件 {槽（0 脚、1 腿、2 胸、3 头）, 物品 ID, 耐久损耗,
+         * 耐久附魔等级, 保护附魔等级}。见 {@link ArmorScenes}。
+         */
+        final List<int[]> playerArmor = new ArrayList<>();
+        /** 盔甲场景：开局在这一格放一个下落的铁砧（`setHurtsEntities(2.0F, 40)`），null 是没有。 */
+        int[] anvilBlock;
+        long anvilSeed;
         /** 攻击场景：目标牛（0 号）胸口穿的盔甲，0 是空（破甲对拍用）。 */
         int targetChest;
         /** 苦力怕场景：第 0 位带电，第 1 位已点燃。 */
@@ -3296,6 +3304,192 @@ public final class MobOracle {
      * 狼场景：野狼闲逛、追兔子、骨头驯服 + 染项圈 + 喂肉 + 起身、主人在远处时跟随和瞬移、
      * 被打后反击并呼叫同伴、湿身抖水、幼崽。
      */
+    /**
+     * 玩家盔甲耐久场景（借 `zombie_` 前缀走多生物路径，玩家走真实的受伤链路）：僵尸打穿不同
+     * 盔甲的玩家，下落的铁砧砸戴头盔的玩家。官方 `Player.hurtHelmet` / `hurtArmor` →
+     * `doHurtEquipment` 在受伤链路里自己跑，这里只穿上盔甲、逐刻记 0 号玩家四个盔甲槽的
+     * 物品、耐久损耗、数量和护甲属性值（坏掉的那件当场撤掉修饰符）。
+     *
+     * Player armour durability scenes (on the multi-mob path via the `zombie_` prefix, with
+     * real player damage): a zombie hits players in different armour, and a falling anvil
+     * lands on a helmeted player. Vanilla's `Player.hurtHelmet` / `hurtArmor` →
+     * `doHurtEquipment` run inside the hurt path; this only dresses the player and records,
+     * per tick, player 0's four armour slots (item, damage, count) and the armour attribute
+     * (a broken piece drops its modifiers on the spot).
+     */
+    static final class ArmorScenes {
+        static final net.minecraft.world.entity.EquipmentSlot[] SLOTS = {
+                net.minecraft.world.entity.EquipmentSlot.FEET,
+                net.minecraft.world.entity.EquipmentSlot.LEGS,
+                net.minecraft.world.entity.EquipmentSlot.CHEST,
+                net.minecraft.world.entity.EquipmentSlot.HEAD};
+
+        static void add(List<Scene> scenes) {
+            // 整套铁甲：僵尸每下 3 点，每件扣 `(int) max(1, 3 / 4)` = 1。
+            // A full iron set: each 3-point zombie hit spends 1 on every piece.
+            Scene iron = zombieHits("zombie_armor_iron", 2, 23L);
+            piece(iron, 0, Items.IRON_BOOTS, 0, 0, 0);
+            piece(iron, 1, Items.IRON_LEGGINGS, 0, 0, 0);
+            piece(iron, 2, Items.IRON_CHESTPLATE, 0, 0, 0);
+            piece(iron, 3, Items.IRON_HELMET, 0, 0, 0);
+            scenes.add(iron);
+            // 快坏的皮甲：靴子第一下就碎、胸甲第二下碎，同一击后面的护甲值就不算它们了。
+            // Worn-out leather: the boots break on the first hit and the chestplate on the
+            // second; the rest of each hit no longer counts their armour.
+            Scene worn = zombieHits("zombie_armor_breaks", 3, 23L);
+            piece(worn, 0, Items.LEATHER_BOOTS, maxDamage(Items.LEATHER_BOOTS) - 1, 0, 0);
+            piece(worn, 2, Items.LEATHER_CHESTPLATE, maxDamage(Items.LEATHER_CHESTPLATE) - 2, 0, 0);
+            piece(worn, 3, Items.LEATHER_HELMET, 0, 0, 0);
+            scenes.add(worn);
+            // 耐久附魔从 `level.random` 取数，保护附魔算在减伤里；快坏的头盔看运气。
+            // Unbreaking draws from `level.random` and protection counts towards the
+            // reduction; whether the worn helmet breaks is up to the draws.
+            Scene unbreaking = zombieHits("zombie_armor_unbreaking", 3, 29L);
+            piece(unbreaking, 0, Items.DIAMOND_BOOTS, 0, 1, 0);
+            piece(unbreaking, 1, Items.DIAMOND_LEGGINGS, 0, 0, 4);
+            piece(unbreaking, 2, Items.DIAMOND_CHESTPLATE, 0, 3, 2);
+            piece(unbreaking, 3, Items.DIAMOND_HELMET, maxDamage(Items.DIAMOND_HELMET) - 3, 3, 0);
+            scenes.add(unbreaking);
+            // 鞘翅的 `damage_on_hurt` 是假，雕刻南瓜不能损耗；海龟壳和下界合金照扣。
+            // An elytra has `damage_on_hurt` false and a carved pumpkin is not damageable;
+            // the turtle shell and netherite are spent as usual.
+            Scene mixed = zombieHits("zombie_armor_mixed", 2, 23L);
+            piece(mixed, 0, Items.NETHERITE_BOOTS, 5, 0, 0);
+            piece(mixed, 1, Items.CHAINMAIL_LEGGINGS, 0, 2, 0);
+            piece(mixed, 2, Items.ELYTRA, 0, 0, 0);
+            piece(mixed, 3, Items.CARVED_PUMPKIN, 0, 0, 0);
+            scenes.add(mixed);
+            Scene turtle = zombieHits("zombie_armor_turtle", 2, 23L);
+            piece(turtle, 3, Items.TURTLE_HELMET, 0, 0, 0);
+            scenes.add(turtle);
+            // 铁砧砸头：先用乘 0.75 之前的量扣头盔，再用乘过的量扣全套（头盔再扣一次）。
+            // An anvil on the head: the helmet takes the amount before the 0.75 scale, then
+            // the whole set takes the scaled amount (the helmet once more).
+            Scene anvil = anvilScene("zombie_armor_anvil");
+            piece(anvil, 0, Items.IRON_BOOTS, 0, 0, 0);
+            piece(anvil, 3, Items.IRON_HELMET, 0, 0, 0);
+            scenes.add(anvil);
+            // 快坏的皮头盔被铁砧砸碎：这一击照样乘 0.75，后面盔甲那一份头上已经空了。
+            // A worn leather helmet shatters under the anvil: the hit is still scaled by
+            // 0.75, and the armour share then finds an empty head.
+            Scene shatter = anvilScene("zombie_armor_anvil_breaks");
+            piece(shatter, 3, Items.LEATHER_HELMET, maxDamage(Items.LEATHER_HELMET) - 3, 0, 0);
+            piece(shatter, 1, Items.GOLDEN_LEGGINGS, 0, 3, 0);
+            scenes.add(shatter);
+        }
+
+        private static Scene zombieHits(String name, int difficulty, long seed) {
+            Scene scene = new Scene(name).ticks(240).difficulty(difficulty);
+            scene.monstersBurn = false;
+            scene.realPlayers = true;
+            Scenes.ground(scene, 12);
+            scene.mob(1, 0.5, 64.0, 0.5, 0.0F, seed, 0);
+            scene.player(2.5, 64.0, 0.5, Items.AIR);
+            return scene;
+        }
+
+        /** 铁砧从 12 格高处落到玩家头上；远处一头牛逐刻带出世界随机源。 */
+        private static Scene anvilScene(String name) {
+            Scene scene = new Scene(name).ticks(60).difficulty(2);
+            scene.monstersBurn = false;
+            scene.realPlayers = true;
+            Scenes.ground(scene, 12);
+            scene.mob(0, 10.5, 64.0, 10.5, 0.0F, 31L, 0);
+            scene.player(0.5, 64.0, 0.5, Items.AIR);
+            scene.anvilBlock = new int[] {0, 76, 0};
+            scene.anvilSeed = 37L;
+            return scene;
+        }
+
+        private static int maxDamage(Item item) {
+            return new ItemStack(item).getMaxDamage();
+        }
+
+        private static void piece(Scene scene, int slot, Item item, int damage, int unbreaking,
+                int protection) {
+            scene.playerArmor.add(new int[] {
+                    slot, BuiltInRegistries.ITEM.getId(item), damage, unbreaking, protection});
+        }
+
+        /** 给 0 号玩家穿上场景的盔甲，再照 `baseTick` 的 `detectEquipmentUpdates` 刷进属性表。 */
+        static void equip(Official official, Scene scene, ServerPlayer player) throws Exception {
+            if (scene.playerArmor.isEmpty()) {
+                return;
+            }
+            var enchantments = official.registries.lookupOrThrow(Registries.ENCHANTMENT);
+            for (int[] piece : scene.playerArmor) {
+                ItemStack stack = new ItemStack(Item.byId(piece[1]));
+                if (piece[2] != 0) stack.setDamageValue(piece[2]);
+                if (piece[3] > 0) {
+                    stack.enchant(enchantments.getOrThrow(
+                            net.minecraft.world.item.enchantment.Enchantments.UNBREAKING), piece[3]);
+                }
+                if (piece[4] > 0) {
+                    stack.enchant(enchantments.getOrThrow(
+                            net.minecraft.world.item.enchantment.Enchantments.PROTECTION), piece[4]);
+                }
+                player.setItemSlot(SLOTS[piece[0]], stack);
+            }
+            java.lang.reflect.Method detect = LivingEntity.class.getDeclaredMethod("detectEquipmentUpdates");
+            detect.setAccessible(true);
+            detect.invoke(player);
+        }
+
+        /** `FallingBlockEntity.fall` + `AnvilBlock.falling` 的 `setHurtsEntities(2.0F, 40)`。 */
+        static net.minecraft.world.entity.item.FallingBlockEntity spawnAnvil(Scene scene, FakeLevel level,
+                int id) throws Exception {
+            if (scene.anvilBlock == null) {
+                return null;
+            }
+            var anvil = net.minecraft.world.entity.item.FallingBlockEntity.fall(level,
+                    new BlockPos(scene.anvilBlock[0], scene.anvilBlock[1], scene.anvilBlock[2]),
+                    Blocks.ANVIL.defaultBlockState());
+            anvil.setHurtsEntities(2.0F, 40);
+            anvil.setId(id);
+            setRandom(anvil, scene.anvilSeed);
+            level.tracked.add(anvil);
+            return anvil;
+        }
+
+        /** 一刻的盔甲状态：四个槽各 {物品 ID, 耐久损耗, 数量}（空槽全 0），再加护甲属性值的位。 */
+        static void step(Scene scene, ServerPlayer player, StringBuilder out, boolean first) {
+            if (scene.playerArmor.isEmpty()) {
+                return;
+            }
+            if (!first) out.append(',');
+            out.append('[');
+            for (net.minecraft.world.entity.EquipmentSlot slot : SLOTS) {
+                ItemStack stack = player.getItemBySlot(slot);
+                if (stack.isEmpty()) {
+                    out.append("0,0,0,");
+                } else {
+                    out.append(BuiltInRegistries.ITEM.getId(stack.getItem())).append(',')
+                            .append(stack.getDamageValue()).append(',')
+                            .append(stack.getCount()).append(',');
+                }
+            }
+            out.append(Double.doubleToRawLongBits(player.getAttributeValue(
+                    net.minecraft.world.entity.ai.attributes.Attributes.ARMOR)));
+            out.append(']');
+        }
+
+        /** 场景必须真的扣过耐久：至少一件变了；铁砧场景的铁砧必须落地。 */
+        static void check(Scene scene, ServerPlayer player,
+                net.minecraft.world.entity.item.FallingBlockEntity anvil) {
+            if (scene.playerArmor.isEmpty()) {
+                return;
+            }
+            boolean spent = false;
+            for (int[] piece : scene.playerArmor) {
+                ItemStack stack = player.getItemBySlot(SLOTS[piece[0]]);
+                if (stack.isEmpty() || stack.getDamageValue() != piece[2]) spent = true;
+            }
+            if (!spent || (anvil != null && !anvil.isRemoved())) {
+                throw new IllegalStateException(scene.name + " never spent armour durability");
+            }
+        }
+    }
+
     static final class WolfScenes {
         static void add(List<Scene> scenes) {
             int bone = BuiltInRegistries.ITEM.getId(Items.BONE);
@@ -5735,6 +5929,7 @@ public final class MobOracle {
             PillagerScenes.add(scenes);
             RaidScenes.add(scenes);
             SpellScenes.add(scenes);
+            ArmorScenes.add(scenes);
             Scene witch = new Scene("witch_drink_fire").ticks(140).difficulty(2).fire(200);
             ground(witch, 16);
             witch.mob(51, 0.5, 64.0, 0.5, 0.0F, 503L, 0);
@@ -22550,6 +22745,9 @@ public final class MobOracle {
             if (scene.realPlayers) {
                 player.setHealth(scene.playerHealth);
             }
+            if (i == 0) {
+                ArmorScenes.equip(official, scene, player);
+            }
             // `ServerPlayer.isInvulnerableTo` 会读 `connection.hasClientLoaded()`；
             // 僵尸近战必须有一个连接桩，包字节本身在这个场景里不比。
             Bytes sink = new Bytes(official.registries);
@@ -22821,6 +23019,10 @@ public final class MobOracle {
             setRandom(tntEntity, scene.tntSeed);
             level.tracked.add(tntEntity);
         }
+        // 盔甲场景：下落的铁砧，ID 同样排在所有生物之后。
+        // Armour scenes: a falling anvil, also numbered after every mob.
+        var anvilEntity = ArmorScenes.spawnAnvil(scene, level, FIRST_ID + mobs.size());
+        StringBuilder armorSteps = new StringBuilder();
         StringBuilder line = new StringBuilder(1 << 18);
         line.append("{\"type\":\"case\",\"name\":").append(jsonString(scene.name));
         line.append(",\"firstId\":").append(FIRST_ID);
@@ -22971,6 +23173,7 @@ public final class MobOracle {
         if (scene.realPlayers) {
             zombiePlayerStep(players.get(0), zombieSinks.get(0), playerStates, playerPackets,
                     lastSentHealth, true, scene.name.startsWith("zombie_husk_hunger_"));
+            ArmorScenes.step(scene, players.get(0), armorSteps, true);
         }
         String sleepResult = "";
         boolean llamaTargetedWolf = false;
@@ -23080,6 +23283,9 @@ public final class MobOracle {
             if (tntEntity != null && !tntEntity.isRemoved()) {
                 tntEntity.tick();
             }
+            if (anvilEntity != null && !anvilEntity.isRemoved()) {
+                anvilEntity.tick();
+            }
             // 唤魔者尖牙：按生成顺序每刻 tick，倒计时到 0 广播 4 号事件、到 -8 伤附近实体、寿命尽移除。
             for (var fangs : new java.util.ArrayList<>(fangsList)) {
                 if (fangs.isRemoved()) continue;
@@ -23184,6 +23390,7 @@ public final class MobOracle {
             if (scene.realPlayers) {
                 zombiePlayerStep(players.get(0), zombieSinks.get(0), playerStates, playerPackets,
                         lastSentHealth, false, scene.name.startsWith("zombie_husk_hunger_"));
+                ArmorScenes.step(scene, players.get(0), armorSteps, false);
             }
             // 对拍到驯服或甩人的那一刻。后续骑手落点和玩家移动不属于这个生物目标。
             // Compare through taming or ejection; later rider placement is outside the goal.
@@ -23310,6 +23517,23 @@ public final class MobOracle {
         if (scene.realPlayers) {
             line.append(",\"zombiePlayerStates\":").append(playerStates).append(']');
             line.append(",\"zombiePlayerPackets\":").append(playerPackets).append(']');
+        }
+        if (!scene.playerArmor.isEmpty()) {
+            ArmorScenes.check(scene, players.get(0), anvilEntity);
+            line.append(",\"playerArmor\":[");
+            for (int i = 0; i < scene.playerArmor.size(); i++) {
+                if (i > 0) line.append(',');
+                int[] piece = scene.playerArmor.get(i);
+                line.append('[').append(piece[0]).append(',').append(piece[1]).append(',')
+                        .append(piece[2]).append(',').append(piece[3]).append(',')
+                        .append(piece[4]).append(']');
+            }
+            line.append("],\"zombiePlayerArmor\":[").append(armorSteps).append(']');
+        }
+        if (scene.anvilBlock != null) {
+            line.append(",\"anvil\":[").append(scene.anvilBlock[0]).append(',')
+                    .append(scene.anvilBlock[1]).append(',').append(scene.anvilBlock[2])
+                    .append("],\"anvilSeed\":").append(scene.anvilSeed);
         }
         if (tntEntity != null) {
             line.append(",\"tntSteps\":[").append(tntSteps).append(']');

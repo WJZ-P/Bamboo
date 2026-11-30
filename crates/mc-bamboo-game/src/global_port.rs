@@ -420,7 +420,7 @@ fn apply_on_master(global: &mut Global, region: &mut Region, effect: GlobalEffec
         } => {
             match action(global, region, source, &parsed) {
                 Ok(()) if parsed.chain.is_empty() => {
-                    crate::minecart_command::record_success(source)
+                    crate::base_command_block::record_success(source)
                 }
                 Ok(()) => {}
                 Err(failure) => feedback::report(region, source, &command, &failure),

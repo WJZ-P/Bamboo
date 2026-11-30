@@ -10,7 +10,7 @@ A Minecraft server written from scratch in Rust
 
 </div>
 
-> 项目处于早期阶段。多名玩家已经能用 Minecraft 26.3 进入同一个世界，走动、互相看见、放置和破坏方块、在生存模式里按方块硬度和工具挖方块、在告示牌上写字、用书与笔写字并署名、阅读成书、把书放到讲台上翻页、让活塞推方块、打开箱子、聊天。新世界默认 `normal`（和官方一样的噪声地形：群系、地表、洞穴峡谷），`level-type=flat` 可切回超平坦；terrain / 地物 / 结构阶段的纯函数已接进 Director 流水线并逐方块对拍 0 不一致；**自然刷怪只覆盖已建模的生物**（`MobType::ALL` 的 78 种，见「自然生成」一节；群系刷怪表里其它条目仍占权重但不生成），它们也能用命令和刷怪蛋生成。放置方块仍然不扣物品；上鞍、刷怪蛋等会在生存模式扣一个（往讲台上放书也是例外：生存模式扣一本，创造模式不扣）。生存和冒险模式挖掉方块会按战利品表掉在地上，地上的物品能捡起来，按 Q 能丢出来。有 Anvil 存档：关服再开，改过的区块、方块实体、计划刻、已实现的实体、玩家位置和物品栏都还在，官方服务端能接着读这个世界目录（见「存档」一节和下面的已知限制）。服务器目录里的 `server.properties` / `bamboo.toml` 可以调视距、线程数、红石缓存、区块计算池，以及 `level-seed` / `level-type` / `generator-settings` / `generate-structures` 四个世界生成键；世界目录按 `level-name` 放在服务器目录下。
+> 项目处于早期阶段。多名玩家已经能用 Minecraft 26.3 进入同一个世界，走动、互相看见、放置和破坏方块、在生存模式里按方块硬度和工具挖方块、在告示牌上写字、用书与笔写字并署名、阅读成书、把书放到讲台上翻页、让活塞推方块、打开箱子、聊天。新世界默认 `normal`（和官方一样的噪声地形：群系、地表、洞穴峡谷），`level-type=flat` 可切回超平坦；terrain / 地物 / 结构阶段的纯函数已接进 Director 流水线并逐方块对拍 0 不一致；**自然刷怪只覆盖已建模的生物**（`MobType::ALL` 的 78 种，见「自然生成」一节；群系刷怪表里其它条目仍占权重但不生成），它们也能用命令和刷怪蛋生成。放置方块照官方 `BlockItem.place` 末尾的 `consume` 在生存和冒险模式扣一个（台阶合并、多放一根蜡烛 / 一个海泡菜、双格方块都只扣一个，细雪桶放下换回空桶），创造模式不扣；上鞍、刷怪蛋、往讲台上放书也在生存模式扣。挖掉方块走 `Block.playerDestroy` 的那条路（工具对、会掉落）照官方耗 0.005 饥饿。生存和冒险模式挖掉方块会按战利品表掉在地上，地上的物品能捡起来，按 Q 能丢出来。有 Anvil 存档：关服再开，改过的区块、方块实体、计划刻、已实现的实体、玩家位置和物品栏都还在，官方服务端能接着读这个世界目录（见「存档」一节和下面的已知限制）。服务器目录里的 `server.properties` / `bamboo.toml` 可以调视距、线程数、红石缓存、区块计算池，以及 `level-seed` / `level-type` / `generator-settings` / `generate-structures` 四个世界生成键；世界目录按 `level-name` 放在服务器目录下。
 
 ## 运行
 
@@ -143,6 +143,20 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 `dimensions/minecraft/overworld/data/minecraft/chunk_tickets.dat`。
 `ServerConfig.world_dir` 为 `None` 时不落盘（单元测试、oracle、压测都走这条路）。
 
+方块状态照 26.3 的 `BlockState.CODEC` 写：默认状态写裸注册名，其它状态写
+`{ id, properties: { 全部属性 } }`（DataVersion 5006 起的小写键，`DataVersion` 写 5023，
+官方读时不会再跑 `BlockStateFieldNamesFix`）。区块调色板和实体、方块实体里的方块状态
+（下落方块、末影人手上的方块、矿车显示方块、移动中的活塞等）共用
+`mc_bamboo_protocol::block_state_nbt` 这一份编解码。读的时候照官方的宽松规则：属性缺了、
+值不认识或不是字符串都取默认状态的值，整数属性按 `Integer.parseInt` 读（`"07"` 是 7），
+没有命名空间补 `minecraft:`；以前 Bamboo 写的 `{ Name, Properties }` 也认。读到旧写法的
+区块交付进世界时标脏，下一次存盘换成新写法。结构模板 `.nbt` 的调色板（官方
+`NbtUtils.writeBlockState`，总是 `{ id, properties }`）新旧两种都读，Bamboo 不写模板。
+`mc-bamboo-vanilla storage` 用官方 `SerializableChunkData` 和容器 codec 逐段严格解码、逐格比对：
+35723 个状态各一格的区块、带树和各种朝向 / 含水 / 红石线方块的真实地形区块、13 种手改过的
+调色板项，Bamboo 写官方读、官方写 Bamboo 读都 0 差异；`structure-templates` 用官方
+`NbtUtils.readBlockState` 比对 1511 个内置模板的调色板状态。
+
 一条 IO 线程负责区域文件的压缩和读写；世界线程绝不等待 IO：启动时扫一遍区域文件头，
 得到「盘上有哪些区块」的内存集合（写盘时更新）。**带世界目录时所有区块都走同一条异步读
 流水线**：盘上有数据就发异步读、盘上没有时 IO 线程回 `chunk: None`，两种来源的结果都在
@@ -176,7 +190,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 `server.properties` 再起 `bamboo`，`--loaded` 模式先建档再重启跑两遍完整 probe。
 探针收尾让管理员执行 `/stop` 正常关服，脚本等服务端自己退出（最多 60 秒）当作一项
 检查，再查 `level.dat` / 玩家数据 / 区域文件都在、并用 `mc-bamboo-vanilla world-dir`
-让官方 codec 读一遍世界目录；没自己退出才 `kill -9` 并判失败。缺省配置下新世界和
+让官方 codec 读一遍世界目录（区块调色板逐段严格解码，官方 `parse` 自己对调色板错误只记日志，
+这里有错就判失败）；没自己退出才 `kill -9` 并判失败。缺省配置下新世界和
 `--loaded` 两遍都报 779/779。仓库里不留世界目录。
 
 （2026-11-14 按实现更新：`docs/m3-storage.md` 第 14 节、`docs/world-model-design.md` 5.3.1、
@@ -196,6 +211,15 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 
 - 只做 Anvil。Linear、lz4（压缩 ID 4）、自定义压缩（ID 127）、老布局转换都不做；
   读到老布局（世界根有 `region/`）当空世界并写日志（Q1/Q2/Q8）。
+- 2026-11-30 之前的 Bamboo 把区块调色板里的非默认状态写成 `{ Name, Properties }`，和
+  `DataVersion` 5023 写在一起，官方 26.3 读不出来：它不报错也不拒绝打开，只记日志、用部分
+  结果继续，于是这些区块里每个非默认状态的方块（树叶、楼梯、横放的原木、台阶、含水方块、红石线……）
+  都会读错（`storage` 对拍里旧写法的 34437 / 2038 个非默认格子全错）。新版 Bamboo 能读这种
+  旧区块，并在区块加载时标脏、下一次存盘换成新写法；**从没被新版 Bamboo 加载过的区块盘上还是
+  旧写法**，没有批量升级工具。要把旧 Bamboo 世界交给官方服务端，先用新版 Bamboo 把要保留的
+  区域都加载一遍并正常存盘。实体和方块实体里的方块状态（下落方块、末影人手上的方块、矿车
+  显示方块等）更早就改成了新写法、读时新旧都认；再早存下、之后没再存过的实体文件里可能还有
+  旧写法，读到它们不会触发标脏，只在所在区块因为别的原因重存时一起换掉。
 - 不逐次强制刷盘：写盘在 IO 线程异步做，关服才 `sync_all`（Q4）。`kill -9` 崩溃最多丢
   最近还没匀速轮到的脏改动和没落完的快照；`/save-off` 期间不写盘也不卸载。
   方块实体里不存档的运行态（容器开合人数、告示牌编辑中的玩家）改了不标脏；
@@ -237,7 +261,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   世界时钟 / 导出的超平坦默认值常量用官方 codec 对拍（`saved-data` 子命令）。
   天气、计划事件、自定义 Boss 栏、末影龙战斗这些没建模的
   saved data 不写文件（官方 `computeIfAbsent` 会自己造默认值）；`/weather` 不写存档。
-  流浪商人的 `data/minecraft/wandering_trader.dat`、袭击的 `data/minecraft/raids.dat`、
+  流浪商人的 `data/minecraft/wandering_trader.dat`、袭击的 `dimensions/minecraft/overworld/data/minecraft/raids.dat`（官方按维度存；旧版误写在全局 `data/` 的文件仍能读回）、
   地图的 `data/minecraft/maps/*.dat` 和 `/data` 的 `command_storage.dat` 都已按官方 codec
   写读（见 `save_data.rs` 与「流浪商人」「袭击」「地图」几节）。
   `chunk_tickets.dat` 写空 `tickets` 列表（无 `/forceload`）。
@@ -342,7 +366,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 
 - **地图（第一、二期）**：照 26.3 字节码实现 `EmptyMapItem.use`、`MapItem`（`create` / `update` / `inventoryTick` / `useOn` / `onCraftedPostProcess`）、`MapItemSavedData`、`MapIndex` 与 `ClientboundMapItemDataPacket`（Play 客户端包 ID 52）。每个方块状态的 6 位 `MapColor.id`（0..=61）从官方 jar 导出并压缩进 `STATE_FACTS`。空地图右键按玩家所在方块坐标和比例网格对齐中心、经 `MapIndex` 分配递增 `map_id`（首个为 0）、非创造扣 1 个、记 `ITEM_USED` 统计、播 `ui.cartography_table.take_result`（音源 `PLAYERS`）并替换空手或放进背包 / 丢出。存档严格按 26.3 路径与 codec 写入全局 `data/minecraft/maps/last_id.dat` 与 `data/minecraft/maps/<id>.dat`（不是旧版 `idcounts.dat` / `map_<id>.dat`），含 `DataVersion`、GZIP 压缩 NBT、16384 字节 `colors`、`banners` 与 `frames`，接入启动读档与全量 / 自动 / 关服存盘。玩家每刻持有未锁定已填充地图时，主 / 副手槽逐列按 `HoldingPlayer.step` 采样地形坡度亮度、水深亮度、含水非完整支撑顶面方块替换（`getCorrectStateForFluidBlock`）、`MapColor.NONE` 向下跳过、`y <= minY` 兜底基岩与 `scale × scale` 众数（平票取首次出现）；`HoldingPlayer` 合并脏矩形并按 `tick % 5 == 0` 节流发送标记（含越界 `PLAYER_OFF_MAP` / `PLAYER_OFF_LIMITS`）。物品展示框放图前检查 `isTrackedCountOverLimit(256)` 超限返 `FAIL`，并在 `entity_tracking::sync` 中按实体自身 `ServerEntity.tickCount % 10 == 0`（从 0 起算）登记展示框绿标并向维度内玩家发包，移出或破坏展示框时核销标记。制图台接入真实 `MapStore` 预览并执行放大（`SCALE`）、锁定（`LOCK`，保留像素与旗帜并清空展示框标记）与复制（共享同一 `map_id`），在左键 / Shift / 快捷键 / 丢弃 / 创造中键克隆时剥离 `MAP_POST_PROCESSING` 并分配新 `map_id`，且按 `lastSoundTime` 同刻只播一次 `ui.cartography_table.take_result`。**对拍**：`mc-bamboo-vanilla map-oracle java` 用固定种子 `42` 的 8×9 真实生成区块（CARVERS）逐字节比对 `scale=0` 纯地形 16384 像素（含 2260 水像素）、`special0`（含水下置石半砖 / 玻璃 / 虚空基岩 / 水深）16384 像素、`scale=1` 16384 像素、`maps/0.dat` 与 `maps/last_id.dat` 双向官方 codec 往返，以及玩家持图行走（`scale=0` 20 刻、`scale=1` 10 刻增量脏矩形、锁定图 6 刻）每刻发出的 `ClientboundMapItemDataPacket` 精确线字节，全部 0 不一致；7 处对拍层改坏确认（`--break color|save|packet|fluid|banner-toggle|banner-check|map-extend`）均稳定报差异。第二期接上右键旗帜标记：手持已填充地图右键 `#minecraft:banners` 时按官方 `MapItem.useOn` → `MapItemSavedData.toggleBanner` 添加 / 取消标记（`MapBanner` 用 `banner-x,y,z` 作 id，颜色取旗帜底色、名字取方块实体 `CustomName`，锁定图也能切换，越界或追踪超 256 返回 `FAIL`），`MapItem.update` 在每根扫到的列上跑 `checkBanners`，旗帜被破坏 / 换方块 / 改色 / 改名时按官方时机移除标记并置脏；标记读写沿用第一期存档里的 `banners`，同步走 `getUpdatePacket` 与第一期多岛修好的 `Global` / `GlobalPort` 路径。工作台 3×3 `map_extending` 配方按官方 `MapExtendingRecipe.matches` 读地图存档查缩放等级（配方 crate 通过调用方传入的 `MapScaleLookup` 拿到 `scale`，不依赖 `Global`，只判 `scale < 4`，不检查 `locked`），`assemble` 用 `TransmuteRecipe.createWithOriginalComponents` 保留 `CustomName` 等原组件并写入 `MAP_POST_PROCESSING = SCALE`，取出时走 `MapItem.onCraftedPostProcess` 剥离该组件、分配新 `map_id` 并生成 `scaled()` 数据。`map-oracle java` 新增 3 组第二期对拍：带名红色旗帜连续两次右键（11 刻逐包字节、添加 / 取消后的官方 codec 存档 `banners`）、打掉蓝色墙旗帜后 `checkBanners` 的消失刻与 20 刻逐包字节、5 个 `map_extending` 配方用例（匹配 / 预览物品 / 后处理物品 / 新地图 `scale` / 中心 / `locked`）逐字节比对，全部 0 不一致；3 处第二期改坏确认（`--break banner-toggle` 漏名字、`--break banner-check` 漏消失、`--break map-extend` 误拒锁定图）均稳定报差异。**探险地图（本期）**：`ExplorationMapFunction`（`destination` / `decoration` / `zoom` / `search_radius` / `skip_existing_chunks`，缺省照官方 codec）接进 `mc-bamboo-loot` 求值，命中时写 `minecraft:map_id` 和 `minecraft:map_decorations`（`"+"` 键、结构绝对坐标、rotation 180）组件，找不到结构原样退回；`mc-bamboo-game` 的 `build_exploration_map` 按官方顺序做 `findNearestMapStructure`（复用结构集 / 环候选 / `StartContext.generate_start` 那套定位代码）、`MapItemSavedData.createFresh` + `MapItem.create` 分配 `map_id`、`renderBiomePreviewMap`（按 `#minecraft:water_on_map_outlines`）和 `addTargetDecoration`。制图师藏宝图交易在 26.3 是带 `exploration_map` `given_item_modifier` 的 `villager_trade` 数据，走现有 `trade.rs` 报价生成（新增可注入 `LevelView` 的 `add_offers_from_trade_set_with_level`）；地图名字取物品缺省 `item_name` 的翻译键，`ClientboundMapItemDataPacket` 的目标标记按官方 `addDecoration` 的缩放 / 夹取 / rotation 折算。**对拍**：`loot-oracle --explorer --seed 42`（沉船箱命中 / 未命中两种，比 27 槽位、`map_id` / `map_decorations` / 名字翻译键、RNG 尾值）、`trade-oracle --only cartographer`（161 例，含 21 个注入固定落点的制图师报价）、`map-oracle --explorer`（人造海岸 16384 预览像素 + 首个持图更新包里的目标标记）全部 0 不一致；三项都给假世界注入固定结构落点 `(1234, 0, -567)`，不验证真实种子上的结构坐标。**已知限制**：① 正式游戏里的容器解包和村民报价仍走默认返回 `Ok(None)` 的 `LevelView`，`build_exploration_map` 只在测试与世界侧入口存在、还没接到会改 `MapStore` 的主控世界线程——`LevelView::exploration_map(&self)` 不可变、`MapStore` 归主控所有、容器解包在岛线程用只读 `ChunkStore`，接通要改线程模型，按已确认的设计停下来交接；② `claimStructureAt` / 结构引用表未建模，`skip_existing_chunks` 不会排除已认领目标，定位用 `generate_start` 代替官方 `StructureManager.checkStructurePresence`；③ 官方目标标记只写物品 `map_decorations` 组件、玩家持图时 `tickCarriedBy` 才补进 saved data，Bamboo 在建图时就加进内存标记，而地图存档只存旗帜 / 展示框，重载后不恢复该标记；④ 官方是同步搜索，Bamboo 照做并用 `tracing::debug!` 记 `elapsed_ms`，本机 debug 构建（Idle 优先级、共享结构线程预热后）实测近距离命中约 2–102 ms、远距离 / 慢命中约 2.3–3.7 s，长时间会阻塞世界线程（官方有 `checkStructurePresence` 便宜预筛，Bamboo 每个候选都跑 `generate_start`）；⑤ 26.3 没有 `minecraft:map_color` 组件，相关颜色是 `renderBiomePreviewMap` 写的 `MapColor` 像素，共用 `mth::sin` 查表有已知末位平台差；下界天花板噪点采样与指针乱转仍未建模（Bamboo 只有主世界）。
 - **矿车**：按 26.3 缺省的 `OldMinecartBehavior` 实现 10 种铁轨形状、斜坡、过弯、出轨、动力铁轨的加速和制动、实体碰撞推挤，以及普通矿车高速时自动搭载符合条件的非玩家实体。普通矿车可右键上车、潜行下车，方向按键轻推低速矿车并解除未通电动力铁轨的制动。玩家和发射器都能用矿车物品放置实体。运输矿车和漏斗矿车分别有 27 格和 5 格，共用实体容器菜单、战利品表解包和破坏掉落。方块漏斗能向运输船和容器矿车送出物品，也能从中抽取。漏斗矿车可以隔完整方块吸取上方的物品实体。动力矿车投煤加 3600 刻燃料，上限 32000 刻。TNT 矿车可由激活铁轨点燃，也会因高速撞击爆炸。受伤累计超过 40 时破坏，创造模式可直接移除。
-  - 激活铁轨会逐出普通矿车乘客、切换漏斗矿车的吸取状态、点燃 TNT 矿车的 80 刻引信，并以 4 刻冷却触发命令方块矿车执行命令。探测铁轨输出 15，每 20 刻重检，比较器优先读取命令方块矿车的 `SuccessCount`，其次读取容器矿车的满度。命令、输出和成功次数可存档，命令和输出会同步。刷怪笼矿车复用方块刷怪笼的刷怪逻辑，按矿车的位置刷怪。
+  - 激活铁轨会逐出普通矿车乘客、切换漏斗矿车的吸取状态、点燃 TNT 矿车的 80 刻引信，并以 4 刻冷却触发命令方块矿车执行命令。探测铁轨输出 15，每 20 刻重检，比较器优先读取命令方块矿车的 `SuccessCount`，其次读取容器矿车的满度。命令、输出和成功次数可存档，命令和输出会同步。输出捕获和成功计数和方块形态的命令方块共用（`base_command_block.rs`），`Searge` 彩蛋按 Java `equalsIgnoreCase` 比较。刷怪笼矿车复用方块刷怪笼的刷怪逻辑，按矿车的位置刷怪。
   - 船与矿车从放置物品继承自定义名字，存档并同步名字与可见性。运输船、运输矿车和漏斗矿车的菜单使用实体显示名，破坏后掉落的载具物品保留名字。
   - 实体对拍覆盖 12 个矿车逐刻运动、铁轨、容器、TNT 和燃料场景，并比较推牛、载猪、方块漏斗向运输矿车送货、激活铁轨触发命令、刷怪笼矿车刷怪，以及命名运输船和运输矿车的标题、存档、同步与掉落。实验特性 `minecart_improvements` 的 `NewMinecartBehavior` 尚未移植。
   - **命令方块矿车命令的执行时机（已知限制）**：官方 `OldMinecartBehavior.tick` 在 `moveAlongTrack` 之后、仍是矿车自己这一刻里调 `MinecartCommandBlock.activateMinecart`（`ACTIVATION_DELAY = 4` 的 `tickCount - lastActivated >= 4` 冷却，命中后 `lastActivated = tickCount`），后者当场调 `BaseCommandBlock.performCommand(ServerLevel)` 走 `Commands.performPrefixedCommand`：命令来源位置是矿车移动后的 `position()`，命令改写的方块、新生成的实体、传送当刻就能被 `entityTickList` 里排在它之后 tick 的实体看到，命令自己读到的也是矿车这一刻中途的世界。Bamboo 在 `minecart::tick`（`crates/mc-bamboo-blocks/src/entity/minecart.rs`）里只按官方当场生成 `CommandActivation`（位置、朝向、`game_time`）并 `emit` 成 `Command::ActivateMinecartCommand`；落地阶段（精确驱动 `apply`，并行驱动 `commit`）只把它转成 `Effect::RunMinecartCommand`，等整个实体阶段（`run_entity_ticks`）跑完才由主控经 `GlobalEffect::RunMinecartCommand` → `minecart_command::perform` → `command::run_prefixed` 执行（直接模式在 `riding::tick` 和方块实体阶段之前执行；排队模式不在此处执行）。因此同一刻里 `entityTickList` 排在矿车之后 tick 的实体看不到命令这一刻的改动，命令读到的也是全实体阶段结束之后的世界；多岛排队的 `GlobalPort::Queued` 还会再晚到主控应用那一步。此外 `minecart_command::perform` 到执行时才按 UID 重新取出命令方块：矿车在激活之后、延迟执行之前被同刻稍后的实体移除时，Bamboo 会整条跳过命令（不只是晚执行），官方 `MinecartCommandBlock.activateMinecart` 当场执行的命令不受后续移除影响；激活也没快照命令文本和 `TrackOutput`，执行时读的是当时的值。这不是移动逻辑的 bug：`mc-bamboo-blocks` 的实体 tick 不能反向依赖 `mc-bamboo-game` 的命令框架，`run_entity_tick` / 并行 `compute` 又把 `Region` 整份借进 `World`（`region.rs::entity_level`），拿不到 `perform` 要的 `&mut Region` + `&mut Global`；`docs/world-model-design.md` 第 8 节的「算阶段只读、对外写走缓冲 `Command`、按 uid 顺序落地」也不允许实体在逐刻里跑整条游戏层命令，并行驱动更没有逐实体的插入点。把执行挪回官方时机会改动 tick 顺序、实体写入规则和线程模型，按设计约束保留现状并列为已知差异。现有 `entity-oracle` 的 `command_minecart` 场景只比矿车自己的命令字段、输出、成功次数和比较器信号，没有同刻交错的第二只实体，不受这条差异影响；要补 `setblock` / `summon` / `tp` 与第二只同刻移动实体交错的场景，需要先解决上面的架构问题。本轮对照 26.3 的 `OldMinecartBehavior.tick` / `MinecartCommandBlock.activateMinecart` / `BaseCommandBlock.performCommand` / `EntityTickList.forEach` 逐行复核，确认把执行挪回移动途中必然改动 `docs/world-model-design.md` 第 8 节的写入规则、tick 顺序与并行线程模型，按设计约束维持延迟执行、不改行为；用户 2026-11-28 决定保留延迟执行；官方顺序、Bamboo 顺序、可选方案与代价见 `docs/world-model-design.md` 8.8，交错场景因此不做。
@@ -684,7 +708,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - 随机刻：模拟距离内的区块每 tick 按官方 `ServerLevel.tickChunk` 的顺序挑方块。每个区块段挑几格由游戏规则 `random_tick_speed` 决定，默认 3。单个区块内的取数顺序和官方逐位相同；
   多个区块之间官方按哈希顺序遍历，Bamboo 按坐标顺序，每个区块拿到的数不同，机会相同。
   作物和瓜茎长大、甘蔗和仙人掌长高、竹子长节、海带和下界藤蔓生长、洞穴藤蔓结浆果、甜浆果和可可成熟、下界疣、
-  草方块和菌丝长草、菌岩蔓延、树叶枯萎、耕地变干变湿、铜氧化、紫水晶芽长大、钟乳石生长、冰和雪融化、
+  树苗长成树（`SaplingBlock.advanceTree` 第二步当场放树）、草方块和菌丝长草、菌岩蔓延、树叶枯萎、耕地变干变湿、铜氧化、紫水晶芽长大、钟乳石生长、冰和雪融化、
   红石矿熄灭、珊瑚死亡、火蔓延和熄灭、岩浆点燃附近能烧的方块都按官方逻辑。火能不能蔓延读 `fire_spread_radius_around_player`（默认 128，`-1` 表示不看玩家距离）。藤蔓蔓延读 `spread_vines`，关掉时不取那次 `nextInt(4)`。
   天气也接进了随机刻：下雨时 `tickChunk` 掷中的那一格按官方 `tickPrecipitation` 结冰、积雪（读 `max_snow_accumulation_height`）、让炼药锅接雨接雪；
   打雷时先对所有区块跑官方 `tickThunder` 的 `nextInt(100000)`，命中后按高度图 / 避雷针 POI /
@@ -704,6 +728,24 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   受伤和死亡计时、击退和铁砧的裂开 / 摔碎，带 `TileEntityData` 的箱子、木桶、熔炉、告示牌落地后的方块实体
   按排好键序的 NBT 字节整棵比较。
 - 骨粉：作物、瓜茎、甜浆果、可可和海带按官方成功率和生长量催熟，创造模式不消耗。
+  树苗（九种，含 26.3 的杨树）、红树胎生苗和杜鹃长成树，蘑菇长成巨型蘑菇，草方块在附近长草和这个群系的花，
+  苔藓块 / 苍白苔藓块长植被斑块，菌岩长菌索、菌和下界苗：这些都是当场放世界生成的地物，见下面「当场放地物」。
+- **当场放地物**：官方在随机刻和骨粉里直接拿 `ServerLevel` 当 `WorldGenLevel` 调
+  `TreeGrower.growTree` / `Feature.place`，随机源就是 `level.random`。Bamboo 照做：方块层
+  （`mc-bamboo-blocks::features`）只定义 `FeaturePlacer`，世界生成层的 `feature::live::LivePlacer`
+  实现它，游戏层和对拍工具启动时装上。`FeatureWorld` 的实时模式把读写转给正在跑的世界，写方块带官方
+  调用点的标志（树 19、`updateShapeAtEdge` 写回 2、`simple_block` / 双高植物 / 苔藓地毯 / 植被斑块地面 /
+  方块柱 2、巨型蘑菇 3），`onPlace`、邻居更新和树叶 `updateShape` 排的计划刻都当场跑；地物取数接着
+  `level.random`，同一刻后面的随机刻接着用。`TreeGrower` 照 26.3 的三张加权表（普通树、2×2 大树、旁边有花
+  时的树）：2×2 的找法和四格顺序、`canGrow` 的两次取数、长不下时 `resetSaplings` 放回、泡水的胎生苗拿走时
+  留下水、生成的蜂巢装 2–3 只蜂都照字节码。草方块的花来自群系的 `getBoneMealFeatures`（地物标签
+  `#can_spawn_from_bone_meal` 按 `PlacedFeature.getFeatures` 展开）。地物表第一次用到时才从嵌着的数据里
+  解析（只解析地物几张表，开服预热时顺带解析），没有树长的时候随机刻没有任何额外开销。
+  已知限制：① 地物写到没加载的区块时官方会同步加载它，Bamboo 读到 `void_air`、写不进去（随机刻只在
+  周围已加载的区块里跑、骨粉在玩家身边，树又最多伸出十几格，实际很难碰到；岛和岛之间隔着没加载的区块，
+  也不会写进别的岛）；② 实时世界不记 `markPosForPostProcessing`（官方记进 `LevelChunk`、重新加载才处理），
+  能到这里的地物都不走它；③ 游戏里的 `Level::biome_id` 还是缺省的平原，草方块骨粉的花在游戏里按平原的列表挑
+  （方块 oracle 的假世界本来就是平原）；④ 巨型菌（`huge_fungus`）还没移植，菌用骨粉成功时什么都不长。
 - 运行时光照引擎和官方一样：屋顶下面的天空光从四边漏进来，玻璃透光，树叶和水减弱光，半砖、楼梯这些方块按形状挡光，
   火把、萤石、岩浆这些方块发光。区块包带着真实的天空光和方块光，光照变化按官方的规则发给玩家。
   作物、蘑菇和阳光传感器看的是真实亮度，阳光传感器只看天空光。光照引擎和官方逐格对比验证。
@@ -1595,7 +1637,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   **`freeze_top_layer` 的已知前提**：features 阶段没有生成期光照，官方
   `Biome.shouldFreeze` / `shouldSnow` 里的 `getBrightness(BLOCK) < 10` 恒成立；
   Rust 侧不查亮度，`ChunkgenOracle` 的代理把方块光返回 0、天空光返回 15。
-- 红石的已知差异：发射器射箭、药水箭和光灵箭时生成真的箭实体，事件是 1002；烟花火箭也生成真的烟花实体，事件是 1004；雪球、蛋（含蓝蛋、棕蛋）、喷溅药水、滞留药水和附魔之瓶照 `ProjectileDispenseBehavior` 生成真的投掷物（药水和附魔之瓶的散布 ×0.5、力度 ×1.25），事件 1002；火焰弹先用世界随机源取三个 `triangle` 定构造方向，在发射器外一格生成小火球，力度 1、散布 6.6666665，事件 1018；风弹同样取那三个数、生成真的风弹，事件 1051（`mob-oracle --only thrown_dispense`：七例逐位比弹射物、剩余物品和世界随机源）。方块 oracle 不再因为这些弹射物事件排除整题。默认抛出和余料都生成真的物品实体。发射器会按铁轨位置生成矿车。船可放置时只扣物品，无法放置时走默认抛出。带 `entity_data` 的刷怪蛋留在槽里，当作生成失败，数量变少的整题不比较（盔甲架已真的生成实体并逐项比较）。TNT 物品在 `tnt_explodes` 为真时生成点燃的 TNT 并播放 `entity.tnt.primed`，数量减一；规则为假时物品留着、发 1001，不取朝向。打火石点着 TNT 方块时走 `TntBlock.prime` 再 `removeBlock` 再扣耐久。这些题比较方块、声音、容器和 `level.random`。点燃的 TNT 实体本身不进比较，方块 oracle 也不 tick 它。同一题里如果还有弹射物事件或刷怪蛋离开发射器，仍按那些原因整题排除。鱼桶倒水后会生成鱼，但方块 oracle 的假世界不 tick 实体，生物自己的环境音不进比较。倒成功后仍取官方 `EntityType.create` 的一次 `nextFloat`，以及 `Mob.finalizeSpawn` 的 `triangle` 和一次 `nextFloat`。美西螈在 `BUCKET` 原因下 `finalizeSpawn` 直接返回，只取朝向那一次。热带鱼再按 `nextFloat() < 0.9` 取常见变种或随机花纹。硫磺立方桶不放方块，生成用的随机数同样照取。剪刀收满蜜的蜂巢按 `minecraft:harvest/beehive` 掉 3 个蜜脾，战利品表走自己的 `random_sequence`，不碰 `level.random`；`Block.popResource` 为这一组取 3 次位置偏移，生成物品实体。桶倒进可替换方块时，官方 `destroyBlock` 会先在方块还在时按 `getDrops` 一组一组 `popResource`，再换成流体方块；方块 oracle 把那些表换成空表，两边都不取数，也不生成物品。骨粉催树苗、杜鹃、蘑菇、菌、草方块、菌丝和要地物的方块时整题不比较。默认抛出和塞不回发射器的余料都生成物品实体。速度按官方 `spawnItem`：先取一个 `nextDouble` 算 `pow`，X、Z 的均值是朝向步长乘 `pow`，Y 是 0.2，再取三个 `triangle` 的六个 double；这套随机数只取一次。打火石和剪刀的耐久走通用 `hurtAndBreak`，耐久附魔用 `level.random`。玩家没有身体和鞍这两格。骷髅头、僵尸头、苦力怕头、龙首和猪灵头不放方块，只试着穿到前方的人身上。合成器按官方逻辑合成并吐出产物，朝空气吐出的东西按 `DefaultDispenseItemBehavior.spawnItem` 生成真的物品实体（精度 6），成就和地图的后处理也没做。方块 oracle 给合成器加了固定场景的题，合成成功的题逐项比较方块状态、容器内容、等级事件和世界随机源最后的种子；合成器到期时如果官方没有合成成功，只发失败事件 1050，这一声照常比较。漏斗把同一件物品搬进搬出不算合成。投掷器朝空气抛出的物品生成物品实体；压力板、探测铁轨、绊线和绊线钩要实体触发，方块 oracle 的假世界不 tick 实体，只比没有实体时到期的复查（弹起）；标靶、幽匿感测体、避雷针要弹射物、振动或雷击才触发；阳光探测器不随时间变化，只在右键时按当前天空光算；方块 oracle 默认正午，另有 `--clock-ticks 18000` 的夜晚批。唱片机放进唱片后立刻算在放（`ownSignal` 为 15），但不跑官方的歌曲计时：假世界也不登记唱片机的 ticker，所以不抽每 20 刻的 `nextInt(4)`，歌也不会放到结束。宝库只在官方结果里出现宝库方块实体的声音或状态事件 3015–3017 时整题不比较，没触发的宝库照常比较。
+- 红石的已知差异：发射器射箭、药水箭和光灵箭时生成真的箭实体，事件是 1002；烟花火箭也生成真的烟花实体，事件是 1004；雪球、蛋（含蓝蛋、棕蛋）、喷溅药水、滞留药水和附魔之瓶照 `ProjectileDispenseBehavior` 生成真的投掷物（药水和附魔之瓶的散布 ×0.5、力度 ×1.25），事件 1002；火焰弹先用世界随机源取三个 `triangle` 定构造方向，在发射器外一格生成小火球，力度 1、散布 6.6666665，事件 1018；风弹同样取那三个数、生成真的风弹，事件 1051（`mob-oracle --only thrown_dispense`：七例逐位比弹射物、剩余物品和世界随机源）。方块 oracle 不再因为这些弹射物事件排除整题。默认抛出和余料都生成真的物品实体。发射器会按铁轨位置生成矿车。船可放置时只扣物品，无法放置时走默认抛出。带 `entity_data` 的刷怪蛋留在槽里，当作生成失败，数量变少的整题不比较（盔甲架已真的生成实体并逐项比较）。TNT 物品在 `tnt_explodes` 为真时生成点燃的 TNT 并播放 `entity.tnt.primed`，数量减一；规则为假时物品留着、发 1001，不取朝向。打火石点着 TNT 方块时走 `TntBlock.prime` 再 `removeBlock` 再扣耐久。这些题比较方块、声音、容器和 `level.random`。点燃的 TNT 实体本身不进比较，方块 oracle 也不 tick 它。同一题里如果还有弹射物事件或刷怪蛋离开发射器，仍按那些原因整题排除。鱼桶倒水后会生成鱼，但方块 oracle 的假世界不 tick 实体，生物自己的环境音不进比较。倒成功后仍取官方 `EntityType.create` 的一次 `nextFloat`，以及 `Mob.finalizeSpawn` 的 `triangle` 和一次 `nextFloat`。美西螈在 `BUCKET` 原因下 `finalizeSpawn` 直接返回，只取朝向那一次。热带鱼再按 `nextFloat() < 0.9` 取常见变种或随机花纹。硫磺立方桶不放方块，生成用的随机数同样照取。剪刀收满蜜的蜂巢按 `minecraft:harvest/beehive` 掉 3 个蜜脾，战利品表走自己的 `random_sequence`，不碰 `level.random`；`Block.popResource` 为这一组取 3 次位置偏移，生成物品实体。桶倒进可替换方块时，官方 `destroyBlock` 会先在方块还在时按 `getDrops` 一组一组 `popResource`，再换成流体方块；方块 oracle 把那些表换成空表，两边都不取数，也不生成物品。骨粉让菌长巨型菌时（官方代码走到 `getGenerator`）整题不比较；树苗、杜鹃、蘑菇、草方块、苔藓块和菌岩当场放地物，照常比较，还逐位比较 `level.random` 最后的种子。默认抛出和塞不回发射器的余料都生成物品实体。速度按官方 `spawnItem`：先取一个 `nextDouble` 算 `pow`，X、Z 的均值是朝向步长乘 `pow`，Y 是 0.2，再取三个 `triangle` 的六个 double；这套随机数只取一次。打火石和剪刀的耐久走通用 `hurtAndBreak`，耐久附魔用 `level.random`。玩家没有身体和鞍这两格。骷髅头、僵尸头、苦力怕头、龙首和猪灵头不放方块，只试着穿到前方的人身上。合成器按官方逻辑合成并吐出产物，朝空气吐出的东西按 `DefaultDispenseItemBehavior.spawnItem` 生成真的物品实体（精度 6），成就和地图的后处理也没做。方块 oracle 给合成器加了固定场景的题，合成成功的题逐项比较方块状态、容器内容、等级事件和世界随机源最后的种子；合成器到期时如果官方没有合成成功，只发失败事件 1050，这一声照常比较。漏斗把同一件物品搬进搬出不算合成。投掷器朝空气抛出的物品生成物品实体；压力板、探测铁轨、绊线和绊线钩要实体触发，方块 oracle 的假世界不 tick 实体，只比没有实体时到期的复查（弹起）；标靶、幽匿感测体、避雷针要弹射物、振动或雷击才触发；阳光探测器不随时间变化，只在右键时按当前天空光算；方块 oracle 默认正午，另有 `--clock-ticks 18000` 的夜晚批。唱片机放进唱片后立刻算在放（`ownSignal` 为 15），但不跑官方的歌曲计时：假世界也不登记唱片机的 ticker，所以不抽每 20 刻的 `nextInt(4)`，歌也不会放到结束。宝库只在官方结果里出现宝库方块实体的声音或状态事件 3015–3017 时整题不比较，没触发的宝库照常比较。
 - 活塞不推实体，也不推动玩家。下落方块和点燃的 TNT 已经在世界里，但官方 `PistonMovingBlockEntity` 的
   `moveCollidedEntities`、`moveStuckEntities`、`fixEntityWithinPistonBase` 三段没实现：掉落物、下落方块
   和点燃的 TNT 不会被活塞推动，也不会被粘液块、蜂蜜块带着走。移动中的活塞按方块实体算出的形状挡住实体；
@@ -1610,7 +1652,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   物品实体按自己的随机源取朝向和初速度，拾取延迟 10；`entity-oracle` 逐刻比较它的位置、速度、物品和随机数。
   `time > 100 && 出界 || time > 600` 是官方的超时条件，`/gamerule entity_drops false` 能挡住这三个分支。
   砸到实体的伤害和落地恢复 `TileEntityData` 见上面「下落方块和点燃的 TNT」。下落方块不走传送门；
-  玩家头盔受击扣耐久（`Player.hurtHelmet`）和盔甲受击扣耐久一样还没做，只做了 0.75 的减伤；
+  砸到戴着东西的头：先用乘 0.75 之前的量扣头盔耐久（`Player.hurtHelmet`，冷却挡下的一击也扣），再乘 0.75，
+  盔甲那一份和别的受伤一样按 `hurtArmor` 扣；
   落地时官方马上给跟踪者补的 `block_update` 和 `add_transient_block` 两个包没发，方块变化走这一刻末尾的广播。
   合并方块实体数据在实体阶段之后的效果里做，同一刻排在后面的实体看到的还是合并前的方块实体。
   铁砧落地发 1031，摔碎发 1029；滴水石摔碎发 1045，硫磺尖刺发 1052；刷子方块摔碎在碰撞盒中心发 2001。
@@ -1726,7 +1769,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   这些操作里官方有的方块音效已经接上，`BlockTransformer` 的粒子也在。锄头翻生根泥土会按面掉一根垂根，剪刀刻南瓜掉 4 个种子，剪刀剪满蜜的蜂巢掉 3 个蜜脾。
   玻璃瓶对着满蜜的蜂巢即使创造模式也消耗一个，手里空了就换成蜜瓶，否则放进背包，放不下就按 `Player.drop` 丢掉；不放蜜蜂、不检查营火的烟，也不记统计。
   要生成实体、改世界生成或者看物品组件的物品还不能用：
-  骨粉不能让树苗长成树、不能催大型蘑菇和草方块上的植物，刷怪蛋、拴绳放不出来，水瓶不能把泥土变成泥巴，
+  骨粉不能让菌长成巨型菌，刷怪蛋、拴绳放不出来，水瓶不能把泥土变成泥巴，
   刷子只吃掉点击。世界生成决定的方块（紫颂花生长）和要生成实体（嗅探兽蛋、青蛙卵）的随机刻也不做；海龟蛋的随机刻会推进 `HATCH` 并在第三阶段孵出小海龟。
 - 生存模式的挖掘有进度、裂纹和工具耐久。硬度不是 0 时按 `tool` 的 `damage_per_block` 扣，剪刀不看硬度、剪火不扣。
   创造模式不扣。冒险模式挖得动的时候照样扣，旁观模式挖不动。耐久用完物品减一，并发实体事件。
@@ -1736,7 +1779,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `copy_components` 的 `block_entity` 来源把容器内容、自定义名、锁、战利品表、旗帜图案和陶罐纹样带回掉落物。
   掉落上由战利品函数写出的组件
   经统一的 `JSON → NBT → 组件补丁` 转换写进物品堆，解不开的单项丢掉并记警告；`/loot` 和开箱填充也用这一份转换。
-  盔甲受伤、打实体、钓竿和盾牌也不扣耐久；弓和弩射出一发扣一点，滑翔装备每 20 刻扣一点，创造模式免耐久消耗。实体死亡已按战利品表掉落，开箱也已经接上（见下一段）。
+  打实体、钓竿和盾牌不扣耐久；玩家受伤时头盔和盔甲照官方扣（见下），弓和弩射出一发扣一点，滑翔装备每 20 刻扣一点，创造模式免耐久消耗。实体死亡已按战利品表掉落，开箱也已经接上（见下一段）。
   矿石、幽匿这类方块破坏时官方 `spawnAfterBreak` 还会按 `xpRange` 生成经验球并取一份随机数，
   这里没有经验球，也不取这份随机数（`Level::spawn_after_break_random` 只留了钩子）。
   冒险模式按官方 `Player.blockActionRestricted` 判定：主手的 `can_break` 能匹配这一格才挖得动；放置按官方
@@ -1748,7 +1791,20 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   没有 `container.spectatorCantOpen`。
   矿石点亮、龙蛋传送和音符盒发声这些方块 `attack` 已经按官方逻辑执行。音符盒的声音在方块事件里算好后发成音效包，
   音符粒子由方块事件交给客户端。头颅的自定义音效按 `createVariableRangeEvent` 内联发送。
-- 命令方块、结构方块、拼图方块和测试方块只有 `canUseGameMasterBlocks`（创造模式的瞬间破坏，并且权限等级至少 2）才能放。命令方块能打开编辑界面并保存命令、模式和条件，不执行，重启后记录消失。调试棒同样要这个权限：左键切换属性，右键改值。权限来自 `ops.json`，`/op` 和 `/deop` 能在运行中改名单。
+- 命令方块、结构方块、拼图方块和测试方块只有 `canUseGameMasterBlocks`（创造模式的瞬间破坏，并且权限等级至少 2）才能放。调试棒同样要这个权限：左键切换属性，右键改值。权限来自 `ops.json`，`/op` 和 `/deop` 能在运行中改名单。
+- **命令方块（分支 `command-blocks`）**：照 26.3 字节码（`CommandBlock`、`CommandBlockEntity`、`BaseCommandBlock`、`handleSetCommandBlock`）实现编辑和执行。
+  - 脉冲型在红石信号的上升沿排 1 刻，到期执行一次；循环型通电或自动时每刻执行；连锁型沿朝向一格格传下去，最多 `max_command_sequence_length` 格（缺省 65536），通电或自动的才跑，同一刻已经跑过的那一格（`LastExecution` 等于这一刻）让整条停下，`UpdateLastExecution` 关掉时绕回来的连锁一直跑到上限。条件型看身后那一格命令方块的 `SuccessCount > 0`，不满足时自己的 `SuccessCount` 清零、不跑。自动（`auto`）由编辑界面和 `/data merge block` 设置（从假变真、没通电、不是连锁型时排第一刻）；连锁型的新方块实体本来就是自动的（`newBlockEntity` 里 `setAutomatic(true)`），`/setblock` 放下的也一样。
+  - `SuccessCount` 是命令结果回调里成功的次数，比较器读它；`LastOutput` 是最后一条发给来源的消息，前面加本地时间 `[HH:mm:ss] `；`TrackOutput` 关掉时来源是 `CommandSource.NULL`，不记输出也不广播。游戏规则 `command_block_output` 为真、跟踪输出、`send_command_feedback` 也为真时，成功反馈以灰色斜体 `chat.type.admin` 发给其他 OP。`Searge` 彩蛋照官方（Java `equalsIgnoreCase`，`ſearge` 也算）。输出捕获和成功计数和命令方块矿车共用一份（`base_command_block.rs`）。
+  - 开关只看游戏规则 `command_blocks_work`（缺省开）：26.3 的 `server.properties` 没有 `enable-command-block` 这个键，jar 里也搜不到，`ServerLevel.isCommandBlockEnabled` 只读这条规则，Bamboo 也不认这个键。规则关掉时命令不跑、`SuccessCount` 清零、`LastExecution` 照记，编辑界面回 `advMode.setCommand.disabled`。
+  - 存档：`Command`、`SuccessCount`、`TrackOutput`、`LastOutput`（跟踪输出时）、`UpdateLastExecution`、`LastExecution`（不是 -1 时）、`powered`、`conditionMet`、`auto` 随区块存盘，卸载重载后状态还在。编辑界面改命令（`setCommand` 里的 `setChanged`）标脏区块并让比较器重读。`/setblock` 把一种命令方块换成另一种时是新的空方块实体（官方 `LevelChunk.setBlockState`），编辑界面换种类时留着旧的。
+  - **执行时机**：和官方一样在计划刻阶段当场执行（`ServerLevel.tickBlock` → `CommandBlock.tick`）。方块层碰不到游戏层的命令框架，计划刻由游戏层分段驱动：方块层跑到到期的命令方块那一条就停下交回，游戏层当场执行，再接着跑剩下的，同一刻排在后面的计划刻看得到命令的改动。到期列表里没有命令方块时方块层一次跑完，和以前一样，实测改前改后在噪声以内（数字见 `docs/world-model-design.md` 8.8.1）。命令方块矿车仍是延后执行，见上面矿车一节。
+  - 对拍：`execute-oracle` 里 18 道命令方块题逐刻比方块、`#total` 分数、每个命令方块的 `SuccessCount` / `LastOutput`（时间戳抹掉）/ `powered` / `conditionMet` / `auto` / `LastExecution` 和比较器读数（脉冲、条件连锁成功和失败、循环、自动、条件型循环、超长连锁、连锁绕回、不记 `LastExecution` 的绕回、`/setblock` 的连锁型自带自动、连锁要通电、失败命令和比较器、同一刻拆掉后一个、同一刻排在后面的仙人掌计划刻看得到命令拆掉的石头、`Searge`、不跟踪输出、规则关掉、`/say`），`--command-blocks-only` 只跑这一段。改坏确认：条件型不看身后的 `SuccessCount`、去掉「同一刻只跑一次」、命令方块改成等这一刻的计划刻跑完再执行、`tick` 末尾不更新比较器、连锁多跑一格，五处都在对拍里报出差异。探针缺省配置里有一项：`/setblock` 放脉冲命令方块、`/data merge` 写 `say`、放红石块通电，两名玩家都收到 `[@]` 署名的聊天。
+  - **已知差异**：
+    - 多岛排队端口（`GlobalPort::Queued`，岛在自己的线程上跑计划刻）下，命令方块里的全局类命令（`time`、`gamerule`、`weather`、`scoreboard`、`team` 等）和岛上跑的函数一样，连同绑定的来源排给主控，在岛上算成功（`SuccessCount` 加一）；主控交回时才执行，那时已经不在这个命令方块的输出捕获里：这条命令的输出不进 `LastOutput`、不广播给 OP，执行失败也不会把 `SuccessCount` 改回去；只碰计分板 / 命令存储的先在岛的快照上试做，同一刻后面的命令读得到，其余的刻末才落地，同一刻里后面的计划刻读不到。单岛（缺省）和精确模式走直接端口，逐位按官方。见 `docs/world-model-design.md` 8.8.1。
+    - `LastExecution` 用岛的时钟，精确模式下等于世界的 `GameTime`；多岛合并后可能差一个平移。
+    - `/clone` 复制自动的命令方块时，官方 `loadWithComponents` 里的 `setAutomatic` 会排第一刻；Bamboo 直接抄记录、不排刻，要再通电或编辑一次。
+    - 物品上的 `block_entity_data` 按非管理员不写进命令方块（见下面组件一节）；`setPlacedBy` 仍照官方按物品有没有这个组件决定要不要按 `send_command_feedback` 设 `TrackOutput`、设自动。
+    - 命令执行期间用 `/data get block` 读这个命令方块，看到的 `SuccessCount` / `LastOutput` 是执行前的值（官方回调当场改字段），和命令方块矿车相同。
 - 书与笔可以写字和署名，成书写回物品栏，并经当前打开的菜单同步。右键成书会发 `open_book`。
   没有聊天过滤，成书不带 `filtered` 文本。选择器、计分板和 NBT 解析不了，页面留原文，仍然标成 `resolved`。
   页面解析后 JSON 超过 32767 时官方会解析失败、不广播格子；这里一律当成解析成功并广播。
@@ -1784,7 +1840,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   还没接的差异是天空、雾和云的颜色变化（客户端自己算颜色）。`spawn_mobs` / `spawn_monsters` 等
   刷怪规则、难度对伤害的缩放、`pvp` / `natural_health_regeneration` / `keep_inventory` 等规则都已接到
   对应系统，`limited_crafting` 目前只广播给客户端、还没限制合成。
-  生存和冒险会改模式和能力。挖掘和工具右键会扣耐久；弓和弩射出一发扣一点；滑翔装备每 20 刻扣一点；盔甲、近战武器、钓竿和盾牌不扣。饥饿值已经建模但挖掘不扣饥饿值。`/give` 多出来的物品会消失（没有捡起音效）。`/clear` 不清创造模式光标。`/time` 能改主世界和末地的钟；进服 / 重生按官方 `sendLevelInfo` 发两份时钟的整表同步，`/time` 和 `/gamerule advance_time` 各发单独 / 整表更新，每 20 刻再发一次只带 `gameTime` 的空表同步；这个周期按官方 `MinecraftServer.tickCount`
+  生存和冒险会改模式和能力。挖掘和工具右键会扣耐久；弓和弩射出一发扣一点；滑翔装备每 20 刻扣一点；近战武器、钓竿和盾牌不扣。玩家受伤扣盔甲耐久：`#damages_helmet` 的伤害（下落方块、铁砧、滴水石锥）头上有东西时先用乘 0.75 之前的量扣头盔，不绕过护甲的伤害通过冷却判定后再按脚、腿、胸、头扣全套（`Player.hurtArmor` → `doHurtEquipment`），每件扣 `(int) max(1, 伤害 / 4)`，要 `equippable.damage_on_hurt`、能损耗、`damage_resistant` 不挡；耐久附魔从世界随机源取数，创造模式不扣。坏掉的那件广播 49–52 号实体事件、当场撤掉属性修饰符（同一击后面的护甲值和保护附魔就不算它）、靴子停掉 location 效果、记 `broken` 统计；变了的盔甲槽在玩家 tick 随物品栏菜单的同步发出去，开着别的菜单时等关了再发。别的生物盔甲受击不扣（官方只有玩家、狼铠和马铠覆盖了 `hurtArmor`）。`mob-oracle --only zombie_armor` 逐刻比僵尸打穿铁甲 / 快坏的皮甲 / 带耐久和保护附魔的钻石甲 / 鞘翅南瓜混搭 / 海龟壳，以及铁砧砸头盔（含砸碎）的盔甲槽、护甲值、血量和世界随机源，0 不一致。挖掉方块耗 0.005 饥饿（见上）。`/give` 多出来的物品会消失（没有捡起音效）。`/clear` 不清创造模式光标。`/time` 能改主世界和末地的钟；进服 / 重生按官方 `sendLevelInfo` 发两份时钟的整表同步，`/time` 和 `/gamerule advance_time` 各发单独 / 整表更新，每 20 刻再发一次只带 `gameTime` 的空表同步；这个周期按官方 `MinecraftServer.tickCount`
   （每次开服从 0 数起、不存档）计，不用存档里接着走的 `gameTime`，读档开服时相位才对。
   包里带的 `gameTime` 仍是这一刻 `tickTime` 加一之前的值。发给客户端的流速在时钟暂停或
   `advance_time` 为假时是 0，客户端不会自己把时间往前推。
@@ -2033,7 +2089,12 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   熔炉格子的 `setItem` 只有原料格换成另一种物品才通知比较器，`removeItem` 拿走东西才通知，漏斗把吸不走的燃料或产物放回去不再次通知。
   方块 oracle 不跑熔炉和酿造台的 ticker，和官方假世界一样。
   燃料时间来自物品的 `cooking_fuel` 组件（26.3 没有 `FuelValues` 这张表）。
-  取出烧炼产物时按官方 `createExperience` 从世界随机源取数，但不生成经验球，溢出的物品也不掉到地上。
+  每烧成一件记一次配方（存档 `RecipesUsed`，配方 ID → 次数）。取出烧炼产物时按官方 `awardUsedRecipesAndPopExperience`：
+  每条配方 `次数 × 经验` 取整、小数部分按世界随机源的 `nextFloat` 进位，在玩家脚下按 `ExperienceOrb.award` 拆成经验球；
+  再把这些配方记进玩家的服务端配方书（新配方触发 `recipe_unlocked`；`recipe_book_add` 包还没发，客户端界面不跟着变），逐条触发 `recipe_crafted`（带熔炉的三格），最后清空。
+  熔炉被挖掉时在方块中心给经验，不解锁配方；漏斗抽走产物不给。多条配方时官方按身份哈希表的顺序取数，
+  Bamboo 按烧成的先后，经验球的取数顺序可能不同。溢出的物品不掉到地上。
+  `machine` 对拍比烧完之后存盘里的 `RecipesUsed`、取出时的经验球和世界随机源。
   菜单把格子写回熔炉或酿造台之后通知一次比较器（官方是每个格子的 `setChanged`，这里合并到写完）。
   架子的玩家交换把物品写进三格，但不改玩家物品栏：手上的物品被复制进架子，换下来的物品不回到背包。
   通红石时快捷栏只建模第 0 格，其余当成空的。没有架子的 `gameEvent`、`sendBlockUpdated` 和音效。
@@ -2429,6 +2490,11 @@ session server 顶替 Mojang，让官方客户端代码走完加密登录，全�
 ```bash
 cargo run --release -p mc-bamboo-vanilla -- oracle <java 路径> [--cases N] [--only <方块或类名>] [--weather clear|rain|thunder] [--clock-ticks N]
 ```
+
+树苗、杜鹃、蘑菇、草方块、苔藓块和菌岩当场放地物另有一组固定题（题号从 9,000,000 起）：每种树苗的骨粉和
+随机刻、四种 2×2 大树的四个角、旁边有花、长出蜂巢、长不下、泡水的胎生苗、两种杜鹃、两种蘑菇、草方块、两种
+苔藓块和两种菌岩。要「真的长出来」的题由 `BlockOracle.java` 按题号跑官方代码挑出（相邻种子头几个随机数几乎
+一样，题号按 7919 跳），这些题和随机题里这几类方块的骨粉 / 随机刻都逐位比较 `level.random` 最后的种子。
 
 时钟和天色单独用官方 26.3 的类逐刻对拍：`clock-oracle` 覆盖一整个昼夜循环、
 雨、雷暴、渐变中的雨、`/time set` 跳变、`advance_time` 关闭、非整数流速和暂停，

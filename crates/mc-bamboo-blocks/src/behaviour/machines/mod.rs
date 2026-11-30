@@ -38,6 +38,10 @@ mod workstations;
 
 pub use self::brewing::BrewingStandEntity;
 pub use self::campfire_entity::CampfireEntity;
+pub use self::command_block::{
+    CommandMode, command_mode, is_command_block, is_conditional, mark_condition_met,
+    schedule_command_tick, set_powered_and_update,
+};
 pub use self::containers::{ShulkerBoxEntity, ShulkerStatus, open_lid_box};
 pub(crate) use self::containers::{apply_shulker_neighbor_updates, open_support_shape};
 pub use self::cooking::FurnaceEntity;

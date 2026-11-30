@@ -92,7 +92,7 @@ use self::{
     sculk::{CalibratedSculkSensor, SculkCatalyst, SculkSensor, SculkShrieker},
     sea_pickle::SeaPickle,
     snow::{PowderSnow, SnowLayer},
-    soil::{DirtPath, Farmland, RootedDirt},
+    soil::{BonemealFeaturePlacer, DirtPath, Farmland, RootedDirt},
     speleothem::Speleothem,
     sponge::Sponge,
     test_block::TestBlock,
@@ -183,13 +183,12 @@ pub(super) fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
         C::NetherrackBlock => Some(&Netherrack),
         C::NyliumBlock => Some(&Nylium),
         C::RootedDirtBlock => Some(&RootedDirt),
+        C::BonemealableFeaturePlacerBlock => Some(&BonemealFeaturePlacer),
         C::WeatheringCopperFullBlock => Some(&WeatheringCopperFull),
         // 官方这些类不覆盖 `Behaviour` 的任何方法，只有形状或者和范围无关的东西。
-        // `BonemealableFeaturePlacerBlock`（苔藓块）的骨粉要世界生成的地物，不做。
         C::AirBlock
         | C::AmethystBlock
         | C::Block
-        | C::BonemealableFeaturePlacerBlock
         | C::CryingObsidianBlock
         | C::DropExperienceBlock
         | C::EndGatewayBlock

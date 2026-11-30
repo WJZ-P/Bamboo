@@ -3,8 +3,8 @@
 //!
 //! 一个文件放一组官方类，文件头写着里面有哪些类。这里只有分派和几个类共用的小函数。
 //!
-//! 生长都在随机刻和骨粉里，随机数和官方逐位相同。要世界生成的地物才能长的不做：树苗长成树、
-//! 巨型蘑菇和菌类、骨粉催熟草方块和杜鹃，见 [`vegetation`] 和 oracle 的排除表。
+//! 生长都在随机刻和骨粉里，随机数和官方逐位相同。树苗、杜鹃长成树和蘑菇长成巨型蘑菇当场放
+//! 世界生成的地物，见 [`tree_grower`] 和 [`crate::features`]；巨型菌的地物还没移植，不长。
 
 mod bamboo;
 mod cactus;
@@ -22,6 +22,7 @@ mod hanging_roots;
 mod multiface;
 mod segmented;
 mod sugar_cane;
+mod tree_grower;
 mod vegetation;
 mod vine;
 
@@ -44,8 +45,8 @@ use self::{
     segmented::{FlowerBed, LeafLitter},
     sugar_cane::SugarCane,
     vegetation::{
-        MangrovePropagule, Mushroom, NetherFungus, NetherWart, Sapling, Seagrass, SweetBerryBush,
-        Vegetation,
+        Azalea, MangrovePropagule, Mushroom, NetherFungus, NetherWart, Sapling, Seagrass,
+        SweetBerryBush, Vegetation,
     },
     vine::Vine,
 };
@@ -61,8 +62,8 @@ pub(super) fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
 
     match class {
         C::AttachedStemBlock => Some(&AttachedStem),
-        C::AzaleaBlock
-        | C::CactusFlowerBlock
+        C::AzaleaBlock => Some(&Azalea),
+        C::CactusFlowerBlock
         | C::DryVegetationBlock
         | C::EyeblossomBlock
         | C::FlowerBlock

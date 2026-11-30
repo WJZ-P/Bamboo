@@ -207,7 +207,6 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
         // 只用事件里的一个 id / 方块 / 物品名字；`location` 那种位置谓词没建模。
         "minecraft:slept_in_bed"
         | "minecraft:effects_changed"
-        | "minecraft:recipe_crafted"
         | "minecraft:using_item"
         | "minecraft:recipe_unlocked"
         | "minecraft:placed_block"
@@ -216,6 +215,10 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
             known_conditions(&[
                 "item", "recipe", "recipes", "block", "blocks", "id", "location", "biome",
             ]) && matches_item_or_id(conditions, payload)
+        }
+        "minecraft:recipe_crafted" => {
+            known_conditions(&["recipe_id", "ingredients"])
+                && recipe_crafted_matches(fields, payload)
         }
         "minecraft:inventory_changed" => oracle_inventory_changed(conditions, payload),
         "minecraft:location" => location_matches(conditions, payload),
@@ -393,6 +396,37 @@ fn matches_item_or_id(conditions: &Value, payload: &Value) -> bool {
             return false;
         };
         expected == actual || item_predicate_matches(expected, Some(actual))
+    })
+}
+
+/// `RecipeCraftedTrigger.TriggerInstance.matches`：配方 ID 相同；`ingredients` 里每条物品谓词
+/// 各自吃掉一件还没被别的谓词用过的物品。
+///
+/// `RecipeCraftedTrigger.TriggerInstance.matches`: the recipe id is equal, and every item
+/// predicate in `ingredients` consumes one item no earlier predicate has taken.
+fn recipe_crafted_matches(fields: &serde_json::Map<String, Value>, payload: &Value) -> bool {
+    if fields
+        .get("recipe_id")
+        .is_some_and(|expected| Some(expected) != payload.get("recipe_id"))
+    {
+        return false;
+    }
+    let Some(predicates) = fields.get("ingredients") else {
+        return true;
+    };
+    let Some(predicates) = predicates.as_array() else {
+        return false;
+    };
+    let mut items: Vec<&Value> = payload
+        .get("ingredients")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().collect())
+        .unwrap_or_default();
+    predicates.iter().all(|predicate| {
+        let found = items
+            .iter()
+            .position(|item| item_predicate_matches(predicate, Some(item)));
+        found.map(|index| items.remove(index)).is_some()
     })
 }
 
@@ -842,6 +876,33 @@ mod tests {
         assert!(item_predicates_match(&conditions, &[stack.clone()]));
         stack.item = mc_bamboo_data::items::STONE;
         assert!(!item_predicates_match(&conditions, &[stack]));
+    }
+
+    /// `recipe_crafted`：配方 ID 要相同，`ingredients` 每条谓词各吃掉一件不同的物品。
+    ///
+    /// `recipe_crafted`: the recipe id must match and each `ingredients` predicate takes a
+    /// different item.
+    #[test]
+    fn recipe_crafted_matches_the_recipe_and_consumes_ingredients() {
+        let payload = serde_json::json!({
+            "recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron",
+            "ingredients": ["minecraft:raw_iron", "minecraft:coal", "minecraft:iron_ingot"],
+        });
+        let recipe =
+            serde_json::json!({"recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron"});
+        assert!(matches("minecraft:recipe_crafted", &payload, &recipe));
+        let other = serde_json::json!({"recipe_id": "minecraft:glass"});
+        assert!(!matches("minecraft:recipe_crafted", &payload, &other));
+        let one_coal = serde_json::json!({
+            "recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron",
+            "ingredients": [{"items": "minecraft:coal"}],
+        });
+        assert!(matches("minecraft:recipe_crafted", &payload, &one_coal));
+        let two_coal = serde_json::json!({
+            "recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron",
+            "ingredients": [{"items": "minecraft:coal"}, {"items": "minecraft:coal"}],
+        });
+        assert!(!matches("minecraft:recipe_crafted", &payload, &two_coal));
     }
 
     #[test]

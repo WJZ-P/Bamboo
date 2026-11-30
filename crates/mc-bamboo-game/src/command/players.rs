@@ -559,8 +559,8 @@ fn broadcast_chat(
     chat_type: i32,
     target: Option<&Component>,
 ) {
-    let name = if crate::minecart_command::tracks_output(sender).is_some() {
-        crate::minecart_command::display_name(region, sender)
+    let name = if crate::base_command_block::tracks_output(sender).is_some() {
+        crate::base_command_block::display_name(region, sender)
     } else {
         Component::text(player_name(region, sender))
     };

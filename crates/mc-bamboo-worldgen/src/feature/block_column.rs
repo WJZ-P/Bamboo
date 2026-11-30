@@ -122,7 +122,9 @@ impl BlockColumnFeature {
                 else {
                     continue;
                 };
-                world.set_block_with_heightmaps(place_pos.0, place_pos.1, place_pos.2, state);
+                // `level.setBlock(placePos, state, 2)`。
+                // `level.setBlock(placePos, state, 2)`.
+                world.set_block_flags(place_pos.0, place_pos.1, place_pos.2, state, 2);
                 place_pos = (place_pos.0 + dx, place_pos.1 + dy, place_pos.2 + dz);
             }
         }

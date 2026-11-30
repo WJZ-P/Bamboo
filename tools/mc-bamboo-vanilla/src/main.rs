@@ -16,8 +16,9 @@
 //!     让官方容器菜单跑随机点击，用 mc-bamboo-game 重放，逐槽、逐个 state_id 比较
 //! mc-bamboo-vanilla command-oracle <java 路径> [--show N] [--break-self-test]
 //!     把实体选择器的解析、过滤和排序交给官方 `EntitySelectorParser` 对拍
-//! mc-bamboo-vanilla execute-oracle <java 路径> [--show N] [--break-self-test]
-//!     用官方 `Commands` 跑整条命令（/execute、/data、/effect），比较方块、分数、NBT 和反馈
+//! mc-bamboo-vanilla execute-oracle <java 路径> [--show N] [--break-self-test] [--command-blocks-only]
+//!     用官方 `Commands` 跑整条命令（/execute、/data、/effect），比较方块、分数、NBT 和反馈；
+//!     再逐刻对拍命令方块（脉冲 / 循环 / 连锁、条件、自动、比较器）
 //!     Run complete commands through vanilla `Commands` and compare blocks, scores, NBT and feedback.
 //! mc-bamboo-vanilla scoreboard-oracle <java 路径> [--show N] [--break NAME]
 //!     用官方 `Commands` 跑 /trigger、统计和击杀准则、队伍规则共 52 题，比较反馈和整张计分板
@@ -157,6 +158,8 @@ mod chunk_content_oracle;
 mod chunkgen;
 #[cfg(feature = "oracle")]
 mod clock_oracle;
+#[cfg(feature = "oracle")]
+mod command_block_oracle;
 #[cfg(feature = "oracle")]
 mod command_oracle;
 #[cfg(feature = "oracle")]
@@ -424,7 +427,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla menu <java 路径> [--cases N] [--seed S] [--case I] [--show N]
       mc-bamboo-vanilla components <java 路径> [--show N]
       mc-bamboo-vanilla command-oracle <java 路径> [--show N] [--break-self-test]
-      mc-bamboo-vanilla execute-oracle <java 路径> [--show N] [--break-self-test]
+      mc-bamboo-vanilla execute-oracle <java 路径> [--show N] [--break-self-test] [--command-blocks-only]
       mc-bamboo-vanilla worldgen-command-oracle <java 路径> [--fixture <jsonl>]
       mc-bamboo-vanilla scoreboard-oracle <java 路径> [--show N] [--break NAME]
       mc-bamboo-vanilla predicate-oracle <java 路径> [--cases N] [--seed S] [--show N]
@@ -493,6 +496,11 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    // 方块层的树苗、骨粉要放世界生成的地物；和游戏层一样在开头装上放置器。
+    // Saplings and bone meal in the block crate place worldgen features; install the
+    // placer up front, as the game does.
+    #[cfg(feature = "oracle")]
+    mc_bamboo_worldgen::feature::live::install();
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {

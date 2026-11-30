@@ -324,6 +324,87 @@ pub fn hurt(
     )
 }
 
+/// `hurtServer` 从难度缩放到冷却判定那一段的结果，盔甲和头盔扣耐久按它取量。
+///
+/// What `hurtServer` has decided between difficulty scaling and the cooldown check; armour
+/// and helmet durability take their amounts from it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HurtGate {
+    /// `hurtHelmet(source, amount)` 收到的量：伤害在 `#damages_helmet` 里、头上又有东西时
+    /// 才有，是乘 0.75 之前的量。被冷却挡下的一击也照样扣头盔。
+    ///
+    /// The amount `hurtHelmet(source, amount)` receives: present only for a
+    /// `#damages_helmet` hit with something on the head, taken before the 0.75 scale. A hit
+    /// the cooldown rejects still spends the helmet.
+    pub helmet: Option<f32>,
+    /// 乘过 0.75、NaN 和无穷收成 `Float.MAX_VALUE` 之后的量，也就是新的 `lastHurt`。
+    ///
+    /// The amount after the 0.75 scale and the NaN / infinity clamp, i.e. the new
+    /// `lastHurt`.
+    pub amount: f32,
+    /// 通过冷却判定、交给 `actuallyHurt` 的量（满额或 `amount - lastHurt`），`hurtArmor`
+    /// 用它。被冷却挡下时是 `None`。
+    ///
+    /// The amount handed to `actuallyHurt` once past the cooldown (the full amount or
+    /// `amount - lastHurt`), which `hurtArmor` uses. `None` when the cooldown rejects it.
+    pub applied: Option<f32>,
+    /// 完整受击（不在冷却里，或伤害绕过冷却）。
+    ///
+    /// A full hit (outside the cooldown, or the damage bypasses it).
+    pub full_hit: bool,
+}
+
+/// `Player.hurtServer` 的难度缩放和 `LivingEntity.hurtServer` 到冷却判定为止的那一段：
+/// 缩放后是 0 或已经死了返回 `None`；负数当 0；`helmet` 时记下头盔量再乘 0.75；NaN 和无穷
+/// 收成 `Float.MAX_VALUE`；冷却里的一击只有比 `lastHurt` 大才放过，量是差值。
+///
+/// `Player.hurtServer`'s difficulty scaling and `LivingEntity.hurtServer` up to the cooldown
+/// check: `None` when the scaled amount is zero or the entity is dead; negatives become
+/// zero; with `helmet` the helmet amount is recorded and the damage scaled by 0.75; NaN and
+/// infinity become `Float.MAX_VALUE`; inside the cooldown a hit passes only when it beats
+/// `lastHurt`, and then only the difference is applied.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the vanilla hurt path takes all these fields"
+)]
+pub fn hurt_gate(
+    amount: f32,
+    kind: DamageKind,
+    difficulty: DifficultyId,
+    scales: bool,
+    health: f32,
+    damage_cooldown: i32,
+    last_hurt: f32,
+    helmet: bool,
+) -> Option<HurtGate> {
+    let scaled = scale_by_difficulty(amount, difficulty, scales);
+    if scaled == 0.0 || health <= 0.0 {
+        return None;
+    }
+    let mut amount = if amount < 0.0 { 0.0 } else { scaled };
+    let helmet_amount = helmet.then_some(amount);
+    if helmet {
+        amount *= 0.75;
+    }
+    if amount.is_nan() || amount.is_infinite() {
+        amount = f32::MAX;
+    }
+    let cooldown_hit = damage_cooldown > 10 && !kind.bypasses_cooldown();
+    let applied = if !cooldown_hit {
+        Some(amount)
+    } else if amount <= last_hurt {
+        None
+    } else {
+        Some(amount - last_hurt)
+    };
+    Some(HurtGate {
+        helmet: helmet_amount,
+        amount,
+        applied,
+        full_hit: !cooldown_hit,
+    })
+}
+
 /// 同 [`hurt`]，但血量上限由调用方从 `Attributes.MAX_HEALTH` 传入，
 /// 避免生命提升或修改最大生命属性时受伤把血量截断回 20。
 /// `helmet` 是 `LivingEntity.hurtServer` 的 `DAMAGES_HELMET` 分支：伤害在头盔标签里、
@@ -354,23 +435,19 @@ pub fn hurt_with_max_health(
     armor_effectiveness: f32,
     helmet: bool,
 ) -> Option<HurtOutcome> {
-    let scaled = scale_by_difficulty(amount, difficulty, scales);
-    if scaled == 0.0 || health <= 0.0 {
-        return None;
-    }
-    let mut amount = if amount < 0.0 { 0.0 } else { scaled };
-    if helmet {
-        amount *= 0.75;
-    }
-    if amount.is_nan() || amount.is_infinite() {
-        amount = f32::MAX;
-    }
-    let cooldown_hit = damage_cooldown > 10 && !kind.bypasses_cooldown();
-    if cooldown_hit && amount <= last_hurt {
-        return None;
-    }
-    let full_hit = !cooldown_hit;
-    let applied = if full_hit { amount } else { amount - last_hurt };
+    let gate = hurt_gate(
+        amount,
+        kind,
+        difficulty,
+        scales,
+        health,
+        damage_cooldown,
+        last_hurt,
+        helmet,
+    )?;
+    let applied = gate.applied?;
+    let full_hit = gate.full_hit;
+    let amount = gate.amount;
     let (reduced, resisted) = armor.reduce_parts(applied, kind, armor_effectiveness);
     let reduced = reduced.max(0.0);
     let (damage, new_absorption) = absorb(reduced, absorption);

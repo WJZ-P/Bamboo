@@ -609,7 +609,9 @@ public final class ExecuteOracle {
         boolean advancementMode = args.length == 1 && args[0].equals("advancements");
         boolean scoreboardMode = args.length == 1 && args[0].equals("scoreboard");
         boolean worldgenMode = args.length == 1 && args[0].equals("worldgen");
-        if (args.length != 0 && !advancementMode && !scoreboardMode && !worldgenMode) {
+        boolean commandBlockMode = args.length == 1 && args[0].equals("commandblocks");
+        if (args.length != 0 && !advancementMode && !scoreboardMode && !worldgenMode
+                && !commandBlockMode) {
             throw new IllegalArgumentException("unexpected arguments");
         }
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
@@ -633,6 +635,8 @@ public final class ExecuteOracle {
                 }
             } else if (worldgenMode) {
                 WorldgenCommandCases.run(out, official, resources);
+            } else if (commandBlockMode) {
+                CommandBlockCases.run(out, official);
             } else if (scoreboardMode) {
                 for (String line : SCOREBOARD_CASES) {
                     emitScoreboard(out, official, line);
@@ -641,6 +645,10 @@ public final class ExecuteOracle {
                 for (String line : SCENARIOS) {
                     emit(out, official, line);
                 }
+                // 命令方块也在这里对拍（`CommandBlockCases`），行类型是 `command_block_case`。
+                // Command blocks are compared here too (`CommandBlockCases`), as
+                // `command_block_case` lines.
+                CommandBlockCases.run(out, official);
             }
             out.write("{\"type\":\"end\"}\n");
             out.flush();
@@ -1450,6 +1458,12 @@ public final class ExecuteOracle {
         @Override
         public GameRules getGameRules() {
             return rules;
+        }
+
+        /** 命令方块（`BaseCommandBlock.performCommand`）从服务端取命令树。 */
+        @Override
+        public Commands getCommands() {
+            return managers.getCommands();
         }
 
         @Override

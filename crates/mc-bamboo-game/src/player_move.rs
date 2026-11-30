@@ -1736,7 +1736,13 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
             MoveReplayPacket::ServerTick => {
                 region.advance_tick();
                 if inside.is_some() {
-                    crate::interaction::run_block_ticks(&mut region);
+                    // 移动重放里没有命令方块，全局类命令无处可去：排队端口收下就丢。
+                    // Movement replays hold no command blocks; a queued port is enough.
+                    let mut effects = Vec::new();
+                    crate::interaction::run_block_ticks(
+                        &mut crate::global_port::GlobalPort::Queued(&mut effects),
+                        &mut region,
+                    );
                     crate::chunk_broadcast::broadcast_changes(&mut region);
                 }
                 crate::player_glide::tick(&mut region);

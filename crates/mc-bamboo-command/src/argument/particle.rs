@@ -11,8 +11,9 @@ use mc_bamboo_blocks::BlockState;
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{block_by_name, item_by_name, registries::particle_type};
 use mc_bamboo_nbt::{Tag, parse_snbt_argument};
-use mc_bamboo_protocol::components::{
-    ComponentPatch, archive::stack::decode_patch, stack::ItemStackTemplate,
+use mc_bamboo_protocol::{
+    block_state_nbt,
+    components::{ComponentPatch, archive::stack::decode_patch, stack::ItemStackTemplate},
 };
 
 use crate::{
@@ -159,21 +160,31 @@ fn encode_options(id: i32, entries: &[(String, Tag)]) -> Result<Vec<u8>, String>
     Ok(out)
 }
 
+/// `BlockParticleOption` 的 `block_state`：`BlockState.CODEC`（裸注册名是默认状态，
+/// `{ id, properties }` 带属性，属性读不出来取默认值），裸名再走一遍 `BLOCK.byNameCodec()`
+/// 的备选，结果一样。存档里旧的 `{ Name, Properties }` 键官方这里不认。
+///
+/// `block_state` of a `BlockParticleOption`: `BlockState.CODEC` (a bare name is the default
+/// state, `{ id, properties }` carries properties with the lenient defaults), with
+/// `BLOCK.byNameCodec()` as an alternative that gives the same result. The old
+/// `{ Name, Properties }` keys are not accepted here.
 fn block_state(entries: &[(String, Tag)]) -> Result<BlockState, String> {
     let tag = field(entries, "block_state").ok_or("No key block_state")?;
-    let name = match tag {
-        Tag::String(text) => text.clone(),
+    let (name, properties) = match tag {
+        Tag::String(text) => (text, None),
         Tag::Compound(parts) => match field(parts, "id") {
-            Some(Tag::String(text)) => text.clone(),
+            Some(Tag::String(text)) => (text, field(parts, "properties")),
             _ => return Err("No key id".into()),
         },
         _ => return Err("block_state is not a block".into()),
     };
-    let name = Identifier::parse(&name)
+    let name = Identifier::parse(name)
         .ok_or("invalid block id")?
         .to_registry_name();
     let block = block_by_name(&name).ok_or("unknown block")?;
-    Ok(BlockState(block.default_state))
+    Ok(BlockState(block_state_nbt::with_properties(
+        block, properties,
+    )))
 }
 
 fn write_item(entries: &[(String, Tag)], out: &mut Vec<u8>) -> Result<(), String> {
@@ -455,6 +466,49 @@ mod tests {
         assert_eq!(parse("flame{unused:1}").bytes, vec![0x27]);
     }
 
+    /// `block_state` 走 `BlockState.CODEC`：`{ id, properties }` 的属性要带上，读不出来的
+    /// 属性取默认值，整数属性按 `Integer.parseInt` 读；旧的 `Name` 键不认。
+    #[test]
+    fn block_state_options_keep_their_properties() {
+        let state_bytes = |state: u32| {
+            let mut out = vec![0x01];
+            write_varint(&mut out, state as i32);
+            out
+        };
+        let stairs = mc_bamboo_data::block_of_state(mc_bamboo_data::blocks::OAK_STAIRS).unwrap();
+        // 朝东（facing 第 4 个值）、其余默认：下半、直、不含水。
+        // East (the fourth facing value), the rest default: bottom, straight, not waterlogged.
+        let span: u32 = stairs.properties[1..]
+            .iter()
+            .map(|property| property.values.len() as u32)
+            .product();
+        let default_offset = mc_bamboo_data::blocks::OAK_STAIRS - stairs.first_state;
+        let east = stairs.first_state + 3 * span + default_offset % span;
+        assert_eq!(
+            parse("block{block_state:{id:oak_stairs,properties:{facing:east}}}").bytes,
+            state_bytes(east)
+        );
+        assert_eq!(
+            parse("block{block_state:{id:\"minecraft:oak_stairs\",properties:{facing:east,half:sideways,bogus:1}}}")
+                .bytes,
+            state_bytes(east)
+        );
+        assert_eq!(
+            parse("falling_dust{block_state:{id:wheat,properties:{age:\"07\"}}}").bytes,
+            {
+                let mut out = vec![0x24];
+                write_varint(&mut out, mc_bamboo_data::blocks::WHEAT as i32 + 7);
+                out
+            }
+        );
+        assert_eq!(
+            parse("block{block_state:{id:oak_stairs,properties:\"facing=east\"}}").bytes,
+            state_bytes(mc_bamboo_data::blocks::OAK_STAIRS)
+        );
+        let mut reader = StringReader::new("block{block_state:{Name:stone}}");
+        assert!(parse_particle(&mut reader).is_err());
+    }
+
     #[test]
     fn options_match_the_official_stream_codec() {
         assert_eq!(
@@ -462,6 +516,10 @@ mod tests {
             vec![0x15, 0xff, 0xff, 0x00, 0x00, 0x3f, 0x80, 0x00, 0x00]
         );
         assert_eq!(parse("block{block_state:stone}").bytes, vec![0x01, 0x01]);
+        assert_eq!(
+            parse("block{block_state:{id:stone}}").bytes,
+            vec![0x01, 0x01]
+        );
         assert_eq!(
             parse("item{item:stone}").bytes,
             vec![0x39, 0x01, 0x01, 0x00, 0x00]

@@ -260,6 +260,13 @@ impl Inventory {
                 }
                 ItemStack::empty()
             }
+            ItemExchange::EmptyBucket => {
+                if !creative {
+                    let slot = self.hand_slot(hand);
+                    self.slots[slot] = ItemStack::new(mc_bamboo_data::items::BUCKET, 1);
+                }
+                ItemStack::empty()
+            }
         };
         let changed = self
             .slots
