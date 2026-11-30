@@ -10,7 +10,7 @@ use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, blocks, bossbar, clone, damage,
     data, datapack, datapack_suggestions, effect, enchant, execute, experience, function, gamerule,
     items, kill, loot, particle, players, playsound, random, ride, rotate, save, scoreboard,
-    stopsound, stopwatch, summon, tag, team, teleport, text, time, title, trigger, weather,
+    stopsound, stopwatch, summon, swing, tag, team, teleport, text, time, title, trigger, weather,
     world_border, world_settings,
 };
 
@@ -162,6 +162,7 @@ pub(crate) fn build() -> Commands {
     register_tag(&mut builder, root);
     register_teammsg(&mut builder, root);
     register_rotate(&mut builder, root);
+    register_swing(&mut builder, root);
     Commands {
         graph: builder.graph,
         actions: builder.actions,
@@ -2291,6 +2292,31 @@ fn register_rotate(builder: &mut Builder, root: usize) {
     builder.run_island(anchor, rotate::facing_entity);
     let location = builder.argument(facing, "facingLocation", ArgumentType::Vec3, 0);
     builder.run_island(location, rotate::facing_location);
+}
+
+/// 官方 `SwingCommand.register`：`swing`（自己、主手）、`<targets>`（主手）、
+/// `<targets> mainhand|offhand [animation [duration]]`，时长最少 1 刻。
+///
+/// Official `SwingCommand.register`: `swing` (self, main hand), `<targets>` (main hand)
+/// and `<targets> mainhand|offhand [animation [duration]]` with a duration of at least
+/// one tick.
+fn register_swing(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "swing", permission::GAMEMASTERS);
+    builder.run_island(command, swing::main_hand);
+    let targets = builder.argument(command, "targets", entities_argument(), 0);
+    builder.run_island(targets, swing::main_hand);
+    for (name, action) in [
+        ("mainhand", swing::main_hand as IslandFn),
+        ("offhand", swing::off_hand as IslandFn),
+    ] {
+        let hand = builder.literal(targets, name, 0);
+        builder.run_island(hand, action);
+        let animation = builder.argument(hand, "animation", ArgumentType::SwingAnimation, 0);
+        builder.run_island(animation, action);
+        let duration =
+            builder.argument(animation, "duration", ArgumentType::Time { minimum: 1 }, 0);
+        builder.run_island(duration, action);
+    }
 }
 
 fn entity_argument() -> ArgumentType {

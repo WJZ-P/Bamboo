@@ -67,6 +67,7 @@ mod stopsound;
 pub(crate) mod stopwatch;
 mod structure_predicate;
 mod summon;
+mod swing;
 mod tag;
 mod team;
 mod teleport;
@@ -807,7 +808,8 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::NbtTag
         | ArgumentType::ContextIntProvider
         | ArgumentType::ContextFloatProvider
-        | ArgumentType::ItemSlots => ArgumentProperties::None,
+        | ArgumentType::ItemSlots
+        | ArgumentType::SwingAnimation => ArgumentProperties::None,
         ArgumentType::ResourceOrTag { registry } => ArgumentProperties::Registry(registry),
     }
 }

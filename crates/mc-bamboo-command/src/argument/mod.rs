@@ -173,7 +173,16 @@ pub enum ArgumentType {
     ContextFloatProvider,
     /// 官方 `ItemSlotsArgument`（`/data modify` 的 compute 用不到，树里预留）。
     ItemSlots,
+    /// 官方 `SwingAnimationArgument`：`none` / `whack` / `stab`，结果是名字字符串。
+    ///
+    /// Official `SwingAnimationArgument`: `none` / `whack` / `stab`; the value is the name.
+    SwingAnimation,
 }
+
+/// 官方 `SwingAnimationType` 的三个名字，按枚举顺序（补全也按这个顺序）。
+///
+/// The three official `SwingAnimationType` names in enum order (suggestions follow it).
+pub const SWING_ANIMATIONS: [&str; 3] = ["none", "whack", "stab"];
 
 impl ArgumentType {
     /// 官方注册表里的参数类型名。版本相关的数字 ID 在 `mc-bamboo-data` 里。
@@ -228,6 +237,7 @@ impl ArgumentType {
             Self::ContextIntProvider => "minecraft:context_int_provider",
             Self::ContextFloatProvider => "minecraft:context_float_provider",
             Self::ItemSlots => "minecraft:item_slots",
+            Self::SwingAnimation => "minecraft:swing_animation",
         }
     }
 
@@ -284,6 +294,7 @@ impl ArgumentType {
             Self::ContextIntProvider => registry::CONTEXT_INT_PROVIDER,
             Self::ContextFloatProvider => registry::CONTEXT_FLOAT_PROVIDER,
             Self::ItemSlots => registry::ITEM_SLOTS,
+            Self::SwingAnimation => registry::SWING_ANIMATION,
         }
     }
 
@@ -381,6 +392,18 @@ impl ArgumentType {
                 Ok(Value::String(reader.read_unquoted_string()))
             }
             Self::ItemSlots => Ok(Value::String(reader.read_unquoted_string())),
+            Self::SwingAnimation => {
+                // 官方 `SwingAnimationArgument.parse`：读不带引号的词，认不出时
+                // `createWithContext`，游标停在词尾。
+                // Official `SwingAnimationArgument.parse`: read an unquoted word; an unknown
+                // one fails through `createWithContext` with the cursor after the word.
+                let name = reader.read_unquoted_string();
+                if SWING_ANIMATIONS.contains(&name.as_str()) {
+                    Ok(Value::String(name))
+                } else {
+                    Err(ParseError::text("argument.swing_animation.invalid", name))
+                }
+            }
         }
     }
 
@@ -416,6 +439,7 @@ impl ArgumentType {
             Self::DisplaySlot => scoreboard::suggest_slots(lower, out),
             Self::TeamColor => scoreboard::suggest_colors(lower, out),
             Self::ScoreHolder { .. } => scoreboard::suggest_holders(lower, player_names, out),
+            Self::SwingAnimation => suggest_all(&SWING_ANIMATIONS, lower, out),
             _ => {}
         }
     }
@@ -933,6 +957,25 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.key, "argument.entity.selector.not_allowed");
         assert_eq!(reader.cursor(), 0);
+    }
+
+    #[test]
+    fn swing_animations_parse_by_name_and_keep_the_cursor_after_a_bad_word() {
+        assert_eq!(ArgumentType::SwingAnimation.parser_id(), 60);
+        let mut reader = StringReader::new("stab 5");
+        assert_eq!(
+            ArgumentType::SwingAnimation.parse(&mut reader).unwrap(),
+            Value::String("stab".to_owned())
+        );
+        assert_eq!(reader.remaining(), " 5");
+        let mut reader = StringReader::new("poke");
+        let error = ArgumentType::SwingAnimation.parse(&mut reader).unwrap_err();
+        assert_eq!(error.key, "argument.swing_animation.invalid");
+        assert_eq!(error.args, [crate::ErrorArg::Text("poke".into())]);
+        assert_eq!(reader.cursor(), 4);
+        let mut out = Vec::new();
+        ArgumentType::SwingAnimation.suggest("", &[], &mut out);
+        assert_eq!(out, SWING_ANIMATIONS);
     }
 
     #[test]
