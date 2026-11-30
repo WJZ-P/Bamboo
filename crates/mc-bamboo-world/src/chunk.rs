@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use mc_bamboo_core::{
+    BlockPos,
     section_hash::{cell_hash, empty_section_hash, section_hash},
     sign::SignContent,
 };
@@ -1062,6 +1063,50 @@ impl Chunk {
             .position(|&candidate| candidate == kind)
             .expect("HeightmapKind::ALL 里有每一种高度图");
         MIN_Y + self.heightmaps[position].columns[Heightmap::index(x, z)] as i32
+    }
+
+    /// 按 `LevelChunkSection.fillBiomesFromNoise` 的顺序重建群系容器。
+    ///
+    /// Rebuild biome containers in `LevelChunkSection.fillBiomesFromNoise` order.
+    pub(crate) fn resolve_biomes(
+        &self,
+        resolve: impl Fn(BlockPos, u32) -> u32,
+    ) -> (Vec<PalettedContainer>, i32) {
+        let mut changed = 0;
+        let mut palettes = Vec::with_capacity(self.sections.len());
+        for (section_index, section) in self.sections.iter().enumerate() {
+            let old = section.biomes();
+            let first = match old.palette() {
+                PaletteView::Single(id) => id,
+                PaletteView::Indirect(ids) => ids[0],
+                PaletteView::Global => 0,
+            };
+            let mut new = PalettedContainer::biomes(first);
+            let base_y = MIN_Y + section_index as i32 * 16;
+            for x in 0..4 {
+                for y in 0..4 {
+                    for z in 0..4 {
+                        let index = y * 16 + z * 4 + x;
+                        let cell = BlockPos::new(x as i32 * 4, base_y + y as i32 * 4, z as i32 * 4);
+                        let previous = old.get(index);
+                        let biome = resolve(cell, previous);
+                        changed += i32::from(previous != biome);
+                        new.set(index, biome);
+                    }
+                }
+            }
+            palettes.push(new);
+        }
+        (palettes, changed)
+    }
+
+    /// 安装已重建的群系容器。
+    ///
+    /// Install rebuilt biome containers.
+    pub(crate) fn set_biome_palettes(&mut self, palettes: Vec<PalettedContainer>) {
+        for (section, biome) in self.sections.iter_mut().zip(palettes) {
+            section.biomes = biome;
+        }
     }
 
     /// 这一格所在 quart 位置的群系注册表 ID，读区块段的群系调色板。

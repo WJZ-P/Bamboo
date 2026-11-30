@@ -413,6 +413,24 @@ impl ChunkStore {
         )
     }
 
+    /// 改写已加载区块的群系，并返回改变的 quart 格数。
+    ///
+    /// Replace biomes in a loaded chunk and return the number of changed quart cells.
+    pub fn resolve_biomes(&mut self, pos: ChunkPos, resolve: impl Fn(BlockPos, u32) -> u32) -> i32 {
+        let Some(chunk) = self.loaded_chunk(pos) else {
+            return 0;
+        };
+        let (palettes, changed) =
+            chunk.resolve_biomes(|cell, id| resolve(cell.offset(pos.x << 4, 0, pos.z << 4), id));
+        if changed > 0 {
+            self.edited
+                .chunk_mut(pos, &self.template)
+                .set_biome_palettes(palettes);
+            self.mark_changed(pos);
+        }
+        changed
+    }
+
     /// `LevelChunkSection.maybeHas(PoiTypes::hasPoi)` 的等价查询：这一段的调色板里
     /// 有没有能匹配 POI 的方块状态。全局 ID 形式没有调色板，保守返回 `true`。
     /// 区块没加载或段越界时返回 `false`。

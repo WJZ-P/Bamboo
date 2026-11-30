@@ -945,6 +945,58 @@ impl<'a> Generator<'a> {
         )
     }
 
+    /// `BiomeSource.findClosestBiome3d` 的噪声群系搜索，按水平螺旋和交错高度顺序。
+    ///
+    /// Noise-biome search in `BiomeSource.findClosestBiome3d` order: horizontal
+    /// spiral, with alternating heights at each point.
+    pub fn find_closest_biome_3d(
+        &self,
+        origin: (i32, i32, i32),
+        matches: impl Fn(u32) -> bool,
+    ) -> Option<((i32, i32, i32), u32)> {
+        if !self
+            .biomes
+            .parameters()
+            .entries()
+            .any(|(_, name)| biome_id(name).is_ok_and(&matches))
+        {
+            return None;
+        }
+        const HORIZONTAL_STEP: i32 = 32;
+        const VERTICAL_STEP: i32 = 64;
+        const RADIUS: i32 = 6400 / HORIZONTAL_STEP;
+        let min_y = self.settings.min_y + 1;
+        let max_y = self.settings.min_y + self.settings.height;
+        let y = origin.1.clamp(min_y, max_y);
+        let heights: Vec<i32> = std::iter::once(y)
+            .chain((1..=(max_y - min_y) / VERTICAL_STEP).flat_map(|n| {
+                let delta = n * VERTICAL_STEP;
+                [y + delta, y - delta]
+            }))
+            .filter(|y| (min_y..=max_y).contains(y))
+            .collect();
+        let offsets = std::iter::once((0, 0)).chain((1..=RADIUS).flat_map(|r| {
+            (1 - r..=r)
+                .map(move |z| (r, z))
+                .chain((-r..r).rev().map(move |x| (x, r)))
+                .chain((-r..r).rev().map(move |z| (-r, z)))
+                .chain((1 - r..=r).map(move |x| (x, -r)))
+        }));
+        let mut context = Context::new(self.cache_count);
+        let manager = BiomeManager::new(self.biomes, self.seed);
+        for (dx, dz) in offsets {
+            let x = origin.0.wrapping_add(dx * HORIZONTAL_STEP);
+            let z = origin.2.wrapping_add(dz * HORIZONTAL_STEP);
+            for &y in &heights {
+                let biome = manager.noise_biome(&self.router, &mut context, x >> 2, y >> 2, z >> 2);
+                if matches(biome) {
+                    return Some(((x, y, z), biome));
+                }
+            }
+        }
+        None
+    }
+
     /// `WorldGenRegion.random`：`worldgen_region_random` 在中心区块世界原点（y = 0）取的源。
     ///
     /// `WorldGenRegion.random`: the `worldgen_region_random` source at the center chunk's

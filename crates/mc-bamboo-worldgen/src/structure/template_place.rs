@@ -19,6 +19,13 @@
 //! order, the processor pipeline and the final `mirror` → `rotate` state transform are
 //! copied step by step from 26.3.
 
+use mc_bamboo_blocks::{
+    LegacyRandom,
+    world::{
+        UPDATE_CLIENTS, UPDATE_INVISIBLE, UPDATE_KNOWN_SHAPE, UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS,
+        UPDATE_SKIP_ON_PLACE, UPDATE_SUPPRESS_DROPS,
+    },
+};
 use mc_bamboo_data::{blocks, facts, state_facts};
 
 use crate::{
@@ -176,6 +183,8 @@ pub struct PlaceSettings {
     /// The world seed used by the `CappedProcessor` random (vanilla reads
     /// `level.getLevel().getSeed()`); `None` means 0.
     pub world_seed: Option<i64>,
+    known_shape: bool,
+    random: Option<LegacyRandom>,
 }
 
 impl PlaceSettings {
@@ -188,6 +197,8 @@ impl PlaceSettings {
             processors: Vec::new(),
             chunk_bb: None,
             world_seed: None,
+            known_shape: false,
+            random: None,
         }
     }
 
@@ -206,6 +217,18 @@ impl PlaceSettings {
 
     pub fn with_liquid(mut self, liquid: LiquidSettings) -> Self {
         self.liquid = liquid;
+        self
+    }
+
+    /// `/place template` 的形状标志和完整度随机源。
+    ///
+    /// The shape flag and integrity random source used by `/place template`.
+    pub fn with_command_settings(mut self, strict: bool, integrity: f32, seed: i64) -> Self {
+        self.known_shape = strict;
+        if integrity < 1.0 {
+            self.processors.push(Processor::Rot(integrity));
+            self.random = Some(LegacyRandom::new(seed));
+        }
         self
     }
 
@@ -292,7 +315,11 @@ pub fn place_in_world(
     if template.palettes.is_empty() {
         return None;
     }
-    let palette = template.palette_index(position)?;
+    let palette = if let Some(random) = &settings.random {
+        random.next_int(template.palettes.len() as i32) as usize
+    } else {
+        template.palette_index(position)?
+    };
     let mut writes = Vec::new();
     let mut block_entities = Vec::new();
     let blocks = ordered_blocks(template, palette);
@@ -403,7 +430,14 @@ pub fn place_in_world(
             // `level.setBlock(blockPos, Blocks.BARRIER, 820)`：给方块实体占位。
             // `level.setBlock(blockPos, Blocks.BARRIER, 820)`: a placeholder for the
             // block entity.
-            write(world, pos, blocks::BARRIER, &mut writes);
+            let flags = UPDATE_INVISIBLE
+                | UPDATE_KNOWN_SHAPE
+                | UPDATE_SUPPRESS_DROPS
+                | UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS
+                | UPDATE_SKIP_ON_PLACE;
+            if world.set_block_with_flags(pos.0, pos.1, pos.2, blocks::BARRIER, flags) {
+                writes.push((pos.0, pos.1, pos.2, blocks::BARRIER));
+            }
         }
         if !write(world, pos, state, &mut writes) {
             continue;
@@ -450,7 +484,7 @@ pub fn place_in_world(
     // `updateShapeAtEdge`：对写入形状的每个外表面，让两侧方块各做一次 `updateShape`。
     // `updateShapeAtEdge`: run `updateShape` on both sides of every outer face of the
     // written shape.
-    if !placed_positions.is_empty() {
+    if !settings.known_shape && !placed_positions.is_empty() {
         let shape: std::collections::HashSet<(i32, i32, i32)> =
             placed_positions.iter().copied().collect();
         let min = (
@@ -471,9 +505,18 @@ pub fn place_in_world(
         for pos in &placed_positions {
             let state = world.get_block(pos.0, pos.1, pos.2);
             let new_state = crate::feature::shape_update::update_from_neighbour_shapes(world, *pos);
-            if new_state != state {
-                write(world, *pos, new_state, &mut writes);
+            if new_state != state
+                && world.set_block_with_flags(
+                    pos.0,
+                    pos.1,
+                    pos.2,
+                    new_state,
+                    UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE,
+                )
+            {
+                writes.push((pos.0, pos.1, pos.2, new_state));
             }
+            world.update_neighbors(pos.0, pos.1, pos.2, new_state);
         }
     }
     Some(Placed {
@@ -1185,8 +1228,11 @@ impl Processor {
             Processor::Rot(integrity) => {
                 // `settings.getRandom(processedBlockInfo.pos())`：按世界位置派生，和
                 // `getRandomPalette` 用同一套种子。
-                let random = position_random(pos);
-                if random.next_float() <= *integrity {
+                let roll = settings.random.as_ref().map_or_else(
+                    || position_random(pos).next_float(),
+                    LegacyRandom::next_float,
+                );
+                if roll <= *integrity {
                     Some(state)
                 } else {
                     None

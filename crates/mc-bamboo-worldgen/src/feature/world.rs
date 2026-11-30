@@ -3,6 +3,8 @@
 //! 读写范围照 `WorldGenRegion`（`writeRadius = 1`）：3×3 之外的写直接丢弃，
 //! 读超出会抛错（对拍时那意味着地物访问了我们没准备的区块）。
 
+use std::collections::BTreeMap;
+
 use mc_bamboo_data::{facts, state_facts};
 
 use super::{CENTER, ChunkBlocks, FeatureChunks, FeatureResult, Heightmaps, heightmap::is_opaque};
@@ -13,7 +15,12 @@ use super::{CENTER, ChunkBlocks, FeatureChunks, FeatureResult, Heightmaps, heigh
 /// `FeatureResult`.
 pub type BlockEntityList = Vec<((i32, i32, i32), mc_bamboo_nbt::Tag)>;
 
+type HeightFallback<'a> = &'a dyn Fn(HeightmapKind, i32, i32) -> i32;
+type BlockFallback<'a> = &'a dyn Fn(i32, i32, i32) -> Option<u32>;
+
 /// 3×3 世界生成空间的读写接口。
+///
+/// Read and write view of a 3×3 world generation area.
 pub struct FeatureWorld<'a> {
     pub center_x: i32,
     pub center_z: i32,
@@ -39,6 +46,9 @@ pub struct FeatureWorld<'a> {
     /// FINAL types incrementally via `Heightmap.update`; later features read the
     /// updated values.
     pub heights: [Heightmaps; 9],
+    height_fallback: Option<HeightFallback<'a>>,
+    block_fallback: Option<BlockFallback<'a>>,
+    extra_blocks: BTreeMap<(i32, i32, i32), u32>,
     /// 8 个邻居的写增量，中心不记（中心直接交回 `blocks[4]`）。
     pub deltas: [Vec<(i32, i32, i32, u32)>; 9],
     /// 累计的 `setBlock` 次数，结构放置统计用它算每种结构写过的方块数。
@@ -62,6 +72,9 @@ pub struct FeatureWorld<'a> {
     ///
     /// Entities added by structure pieces during generation, in call order.
     pub entities: Vec<super::GeneratedEntity>,
+    /// 模板中待交给实时世界初始化的实体。
+    /// Template entities awaiting initialization in the live level.
+    pub template_entities: Vec<crate::structure::jigsaw::place::PlacedEntity>,
 }
 
 impl<'a> FeatureWorld<'a> {
@@ -80,6 +93,9 @@ impl<'a> FeatureWorld<'a> {
             blocks: input.blocks.clone(),
             biomes: &input.biomes,
             heights: input.heights,
+            height_fallback: None,
+            block_fallback: None,
+            extra_blocks: BTreeMap::new(),
             deltas: empty(),
             write_count: 0,
             block_entities: Vec::new(),
@@ -89,7 +105,21 @@ impl<'a> FeatureWorld<'a> {
                 .flat_map(|chunk| chunk.iter().copied())
                 .collect(),
             entities: Vec::new(),
+            template_entities: Vec::new(),
         })
+    }
+
+    /// 运行时放置可访问视图外已加载的区块。
+    ///
+    /// Let command placement access loaded chunks outside the view.
+    pub fn with_live_chunks(
+        mut self,
+        height: HeightFallback<'a>,
+        block: BlockFallback<'a>,
+    ) -> Self {
+        self.height_fallback = Some(height);
+        self.block_fallback = Some(block);
+        self
     }
 
     /// 交出结果。写增量里每一格只留最后一次写：一次地物运行可能把同一格写好几次
@@ -111,6 +141,12 @@ impl<'a> FeatureWorld<'a> {
             block_entities: self.block_entities,
             post_processing: self.post_processing,
             entities: self.entities,
+            template_entities: self.template_entities,
+            extra_blocks: self
+                .extra_blocks
+                .into_iter()
+                .map(|((x, z, y), state)| (x, y, z, state))
+                .collect(),
             unsupported,
         }
     }
@@ -135,7 +171,7 @@ impl<'a> FeatureWorld<'a> {
         if !(self.min_y..self.min_y + self.height).contains(&y) {
             return;
         }
-        if self.index_of(x >> 4, z >> 4).is_some() {
+        if self.can_write(x, y, z) {
             self.post_processing.push((x, y, z));
         }
     }
@@ -192,6 +228,8 @@ impl<'a> FeatureWorld<'a> {
     pub fn get_block(&self, x: i32, y: i32, z: i32) -> u32 {
         self.block_index(x, y, z)
             .map(|(chunk, index)| self.blocks[chunk][index / 256][index % 256])
+            .or_else(|| self.extra_blocks.get(&(x, z, y)).copied())
+            .or_else(|| self.block_fallback.and_then(|block| block(x, y, z)))
             .unwrap_or(mc_bamboo_data::blocks::AIR)
     }
 
@@ -201,6 +239,9 @@ impl<'a> FeatureWorld<'a> {
             return false;
         }
         self.index_of(x >> 4, z >> 4).is_some()
+            || self
+                .block_fallback
+                .is_some_and(|block| block(x, y, z).is_some())
     }
 
     /// `WorldGenRegion.setBlock`：`ensureCanWrite` + `ChunkAccess.setBlockState`。
@@ -209,7 +250,7 @@ impl<'a> FeatureWorld<'a> {
     /// 不触发 `ChunkAccess` 的高度图更新，所以这里也不更新 `heights`。
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: u32) -> bool {
         let Some((chunk, index)) = self.block_index(x, y, z) else {
-            return false;
+            return self.set_extra_block(x, y, z, state);
         };
         self.drop_block_entity_if_replaced(x, y, z, chunk, index, state);
         self.blocks[chunk][index / 256][index % 256] = state;
@@ -217,6 +258,19 @@ impl<'a> FeatureWorld<'a> {
         if chunk != CENTER {
             self.deltas[chunk].push((x, y, z, state));
         }
+        true
+    }
+
+    fn set_extra_block(&mut self, x: i32, y: i32, z: i32, state: u32) -> bool {
+        if !self.can_write(x, y, z) {
+            return false;
+        }
+        let previous = self.get_block(x, y, z);
+        if previous != state {
+            self.block_entities.retain(|(pos, _)| *pos != (x, y, z));
+            self.extra_blocks.insert((x, z, y), state);
+        }
+        self.write_count += 1;
         true
     }
 
@@ -291,14 +345,8 @@ impl<'a> FeatureWorld<'a> {
     }
 
     fn set_block_inner(&mut self, x: i32, y: i32, z: i32, state: u32, post_process: bool) -> bool {
-        let Some((chunk, index)) = self.block_index(x, y, z) else {
+        if !self.set_block(x, y, z, state) {
             return false;
-        };
-        self.drop_block_entity_if_replaced(x, y, z, chunk, index, state);
-        self.blocks[chunk][index / 256][index % 256] = state;
-        self.write_count += 1;
-        if chunk != CENTER {
-            self.deltas[chunk].push((x, y, z, state));
         }
         // `WorldGenRegion.setBlock`：`flags & 16 == 0` 时把新状态的
         // `getPostProcessPos` 记进 PostProcessing。26.3 里只有四个方块设了它：
@@ -323,16 +371,31 @@ impl<'a> FeatureWorld<'a> {
         }
         // 两个不相交的字段借用：`blocks` 只读（向下重扫要用），`heights` 可变。
         // Disjoint field borrows: `blocks` shared (for the downward rescan), `heights` mutable.
-        let blocks = &self.blocks[chunk];
-        let heights = &mut self.heights[chunk];
-        super::heightmap::update(heights, blocks, self.min_y, x, y, z, state);
+        if let Some(chunk) = self.index_of(x >> 4, z >> 4) {
+            let blocks = &self.blocks[chunk];
+            let heights = &mut self.heights[chunk];
+            super::heightmap::update(heights, blocks, self.min_y, x, y, z, state);
+        }
         true
     }
 
     /// `WorldGenRegion.getHeight(type, x, z)` = `ChunkAccess.getHeight + 1`。
     pub fn get_height(&self, kind: HeightmapKind, x: i32, z: i32) -> i32 {
         let Some(index) = self.index_of(x >> 4, z >> 4) else {
-            return self.min_y;
+            let height = self
+                .height_fallback
+                .map_or(self.min_y, |height| height(kind, x, z));
+            let Some((&(_, _, y), _)) = self
+                .extra_blocks
+                .range((x, z, i32::MIN)..=(x, z, i32::MAX))
+                .next_back()
+            else {
+                return height;
+            };
+            return (self.min_y..=y.max(height - 1))
+                .rev()
+                .find(|&y| is_opaque(self.get_block(x, y, z), kind))
+                .map_or(self.min_y, |y| y + 1);
         };
         let column = (x & 15) as usize * 16 + (z & 15) as usize;
         let heights = &self.heights[index];

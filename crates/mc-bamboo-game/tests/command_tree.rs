@@ -14,7 +14,10 @@ const ROOTS: &[&str] = &[
     "clone",
     "defaultgamemode",
     "enchant",
+    "fillbiome",
     "loot",
+    "locate",
+    "place",
     "random",
     "difficulty",
     "scoreboard",
@@ -183,7 +186,10 @@ fn argument_properties(kind: &ArgumentType) -> Option<Value> {
             "amount": if single { "single" } else { "multiple" },
         }),
         ArgumentType::Time { minimum } => serde_json::json!({"min": minimum}),
-        ArgumentType::Resource { registry } | ArgumentType::ResourceOrTag { registry } => {
+        ArgumentType::Resource { registry }
+        | ArgumentType::ResourceOrTag { registry }
+        | ArgumentType::ResourceOrTagKey { registry }
+        | ArgumentType::ResourceKey { registry } => {
             serde_json::json!({"registry": registry})
         }
         ArgumentType::ScoreHolder { multiple } => {

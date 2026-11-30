@@ -237,6 +237,13 @@ impl Registry {
         self.features.get(id)
     }
 
+    /// 注册的地物名。
+    ///
+    /// Registered feature names.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.features.iter().map(|feature| feature.name.as_str())
+    }
+
     pub fn feature_id(&self, name: &str) -> Option<usize> {
         self.feature_ids.get(name).copied()
     }

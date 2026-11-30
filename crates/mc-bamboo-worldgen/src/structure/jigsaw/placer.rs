@@ -210,6 +210,46 @@ pub fn add_pieces(
     else {
         return Ok(None);
     };
+    expand_pieces(point, config, pools, generator, dims, &random).map(Some)
+}
+
+/// `JigsawPlacement.generateJigsaw` 的布局阶段，使用指定的方块坐标。
+///
+/// Layout phase of `JigsawPlacement.generateJigsaw` at an explicit block position.
+pub fn add_command_pieces(
+    config: &JigsawConfig,
+    pools: &TemplatePools,
+    generator: &Generator<'_>,
+    dims: (i32, i32, i32),
+    seed: i64,
+    position: (i32, i32, i32),
+) -> Result<Option<StructurePieces>, String> {
+    let random = WorldgenRandom::new(Random::Legacy(LegacyRandom::new(0)));
+    random.set_large_feature_seed(seed, position.0 >> 4, position.2 >> 4);
+    let Some(point) = super::center_piece_at(
+        config,
+        pools,
+        generator,
+        &HashSet::new(),
+        dims,
+        position,
+        seed,
+        &random,
+    )?
+    else {
+        return Ok(None);
+    };
+    expand_pieces(point, config, pools, generator, dims, &random).map(Some)
+}
+
+fn expand_pieces(
+    point: super::GenerationPoint,
+    config: &JigsawConfig,
+    pools: &TemplatePools,
+    generator: &Generator<'_>,
+    dims: (i32, i32, i32),
+    random: &WorldgenRandom,
+) -> Result<StructurePieces, String> {
     let center = point.center;
     let liquid_settings = LiquidSettings::parse(&config.liquid_settings)?;
     let mut pieces = vec![Piece {
@@ -253,7 +293,7 @@ pub fn add_pieces(
         let mut placer = Placer {
             pools,
             generator,
-            random: &random,
+            random,
             config,
             aliases: &aliases,
             liquid_settings,
@@ -267,10 +307,10 @@ pub fn add_pieces(
         pieces = placer.pieces;
     }
 
-    Ok(Some(StructurePieces {
+    Ok(StructurePieces {
         position: point.position,
         pieces,
-    }))
+    })
 }
 
 impl<'a> Placer<'a> {

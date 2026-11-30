@@ -44,13 +44,16 @@ mod enchant;
 pub(crate) mod execute;
 mod experience;
 pub(crate) mod feedback;
+mod fillbiome;
 pub(crate) mod function;
 mod gamerule;
 mod items;
 mod kill;
+mod locate;
 mod looking_at;
 mod loot;
 mod particle;
+mod place;
 mod players;
 mod playsound;
 pub(crate) mod predicate_view;
@@ -76,6 +79,10 @@ mod title;
 mod trigger;
 mod weather;
 mod world_border;
+#[cfg(feature = "oracle-samples")]
+mod worldgen_replay;
+#[cfg(feature = "oracle-samples")]
+pub use worldgen_replay::replay_worldgen_command;
 mod world_settings;
 
 #[cfg(test)]
@@ -808,8 +815,13 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::NbtTag
         | ArgumentType::ContextIntProvider
         | ArgumentType::ContextFloatProvider
-        | ArgumentType::ItemSlots => ArgumentProperties::None,
-        ArgumentType::ResourceOrTag { registry } => ArgumentProperties::Registry(registry),
+        | ArgumentType::ItemSlots
+        | ArgumentType::TemplateRotation
+        | ArgumentType::TemplateMirror
+        | ArgumentType::Feature => ArgumentProperties::None,
+        ArgumentType::ResourceOrTag { registry }
+        | ArgumentType::ResourceOrTagKey { registry }
+        | ArgumentType::ResourceKey { registry } => ArgumentProperties::Registry(registry),
     }
 }
 

@@ -25,7 +25,9 @@ pub mod shapes;
 pub use alias::PoolAliasLookup;
 pub use config::{HeightProvider, JigsawConfig, JigsawStructures, WorldGenerationContext};
 pub use element::{JigsawBlock, PoolElement, Projection, can_attach};
-pub use placer::{Junction, LiquidSettings, Piece, StructurePieces, add_pieces};
+pub use placer::{
+    Junction, LiquidSettings, Piece, StructurePieces, add_command_pieces, add_pieces,
+};
 pub use pool::{TemplatePool, TemplatePools};
 pub use rotation::{Rotation, shuffle, shuffled_copy};
 
@@ -108,16 +110,34 @@ pub fn center_piece_with_random(
     seed: i64,
     random: &WorldgenRandom,
 ) -> Result<Option<GenerationPoint>, String> {
-    let (cx, cz) = chunk;
     let (min_y, height, sea_level) = dims;
     let context = WorldGenerationContext {
         min_y,
         height,
         sea_level,
     };
-
     let height_value = config.start_height.sample(random, &context);
-    let position = (cx * 16, height_value, cz * 16);
+    let position = (chunk.0 * 16, height_value, chunk.1 * 16);
+    center_piece_at(
+        config, pools, generator, allowed, dims, position, seed, random,
+    )
+}
+
+/// 在命令指定的方块坐标上定位中心件。
+///
+/// Anchor the center piece at the command's exact block position.
+#[allow(clippy::too_many_arguments)]
+fn center_piece_at(
+    config: &JigsawConfig,
+    pools: &TemplatePools,
+    generator: &Generator<'_>,
+    allowed: &HashSet<String>,
+    dims: (i32, i32, i32),
+    position: (i32, i32, i32),
+    seed: i64,
+    random: &WorldgenRandom,
+) -> Result<Option<GenerationPoint>, String> {
+    let (min_y, height, _) = dims;
     let center_rotation = Rotation::get_random(random);
 
     // `PoolAliasLookup.create(poolAliases, startPos, seed)`：`startPos` 是刚 sample 出的

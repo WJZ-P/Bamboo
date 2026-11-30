@@ -1934,6 +1934,7 @@ dependencies = [
  "mc-bamboo-data",
  "mc-bamboo-nbt",
  "mc-bamboo-protocol",
+ "mc-bamboo-worldgen",
  "uuid",
 ]
 
