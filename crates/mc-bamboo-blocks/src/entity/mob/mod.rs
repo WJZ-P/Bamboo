@@ -2786,6 +2786,21 @@ pub struct DamageSource {
     /// falling block is the exception, being both direct and causing entity
     /// (`DamageSources.source(type, entity)`), and must not become `lastHurtByMob`.
     pub causing_living: bool,
+    /// 攻击者 `getSecondsToDisableBlocking()`：主手武器的 `weapon` 组件
+    /// `disable_blocking_for_seconds`（主手就是 `getActiveItem()` 时才算）。
+    /// 打中举盾的玩家时 `Player.blockUsingItem` 读它让盾牌进冷却；伤害可能延后落地，
+    /// 所以在出手时就算好随伤害带着。
+    ///
+    /// The attacker's `getSecondsToDisableBlocking()`: the main-hand `weapon`
+    /// component's `disable_blocking_for_seconds`, counted only when the main hand is
+    /// the active item. `Player.blockUsingItem` reads it to put a raised shield on
+    /// cooldown; damage may land later, so it is computed when the blow is struck.
+    pub disable_blocking_seconds: f32,
+    /// 直接实体是穿透等级大于 0 的箭：`applyItemBlocking` 对它直接返回 0，盾牌挡不住。
+    ///
+    /// The direct entity is an arrow with a positive pierce level: `applyItemBlocking`
+    /// returns 0 for it, so a shield cannot stop it.
+    pub direct_piercing: bool,
 }
 
 impl DamageSource {
@@ -2814,6 +2829,8 @@ impl DamageSource {
             villager_conversion_roll: None,
             attacker_is_zombie: false,
             causing_living: true,
+            disable_blocking_seconds: 0.0,
+            direct_piercing: false,
         }
     }
 
@@ -2952,6 +2969,8 @@ impl DamageSource {
             villager_conversion_roll: None,
             attacker_is_zombie: false,
             causing_living: true,
+            disable_blocking_seconds: 0.0,
+            direct_piercing: false,
         }
     }
 

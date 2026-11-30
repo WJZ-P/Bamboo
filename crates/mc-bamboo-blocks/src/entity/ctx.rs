@@ -1139,6 +1139,23 @@ pub trait EntityCtx {
         );
         true
     }
+
+    /// 同 [`EntityCtx::hurt_player`]，另外交回玩家举盾挡下时要给攻击者
+    /// `blockedByItem` 的事实。并行驱动拿不到挡没挡（已知差异），一律是 `None`。
+    ///
+    /// Like [`EntityCtx::hurt_player`], also returning what the attacker's
+    /// `blockedByItem` needs when the player's shield stopped the blow. The parallel
+    /// driver cannot know (a known difference) and always reports `None`.
+    fn hurt_player_blocked(
+        &mut self,
+        target: EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+        me: &mut Entity,
+        attacker: &EntityPublic,
+    ) -> (bool, Option<crate::level::ItemBlocked>) {
+        (self.hurt_player(target, source, amount, me, attacker), None)
+    }
 }
 
 /// 下落方块「算」阶段得到的落地判定事实，随命令带进落地阶段。
@@ -3124,6 +3141,18 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         // 打人的生物正被驱动拿在手里，不在表里；把它这一刻的公开数据带过去。
         self.world
             .hurt_player_from_mob(target, source, amount, Some(attacker))
+    }
+
+    fn hurt_player_blocked(
+        &mut self,
+        target: EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+        _me: &mut Entity,
+        attacker: &EntityPublic,
+    ) -> (bool, Option<crate::level::ItemBlocked>) {
+        self.world
+            .hurt_player_blocked(target, source, amount, Some(attacker))
     }
 }
 

@@ -45,7 +45,7 @@ pub(crate) struct WeaponUse {
 }
 
 impl WeaponUse {
-    fn new(hand: Hand, item: i32) -> Self {
+    pub(crate) fn new(hand: Hand, item: i32) -> Self {
         Self {
             hand,
             item,
@@ -58,7 +58,7 @@ impl WeaponUse {
     /// `getTicksUsingItem`。
     ///
     /// Vanilla's `getTicksUsingItem`.
-    fn time_held(&self) -> i32 {
+    pub(crate) fn time_held(&self) -> i32 {
         USE_DURATION - self.remaining
     }
 }

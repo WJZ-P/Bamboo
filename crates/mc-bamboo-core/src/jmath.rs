@@ -1,4 +1,4 @@
-//! `java.lang.Math` 的 `sin` / `cos` / `atan2`，逐位对得上 JVM 的结果。
+//! `java.lang.Math` 的 `sin` / `cos` / `atan2` / `acos`，逐位对得上 JVM 的结果。
 //!
 //! `Math.atan2` 不是 HotSpot 的内建函数，走的是 `StrictMath`（fdlibm 的 Java 移植），这里
 //! 照 fdlibm 的 `e_atan2.c` / `s_atan.c` 逐步移植。`Math.sin` / `Math.cos` 在 x86-64 上是
@@ -299,6 +299,69 @@ pub fn atan2(y: f64, x: f64) -> f64 {
     }
 }
 
+/// fdlibm `e_acos.c` 的有理逼近系数（`pS0..pS5` / `qS1..qS4`）。
+const ACOS_P: [u64; 6] = [
+    0x3FC5_5555_5555_5555,
+    0xBFD4_D612_03EB_6F7D,
+    0x3FC9_C155_0E88_4455,
+    0xBFA4_8228_B568_8F3B,
+    0x3F49_EFE0_7501_B288,
+    0x3F02_3DE1_0DFD_F709,
+];
+const ACOS_Q: [u64; 4] = [
+    0xC003_3A27_1C8A_2D4B,
+    0x4000_2AE5_9C59_8AC8,
+    0xBFE6_066C_1B8D_0159,
+    0x3FB3_B8C5_B12E_9282,
+];
+
+/// `R(z) = p(z) / q(z)`，`acos` 三支共用。
+fn acos_ratio(z: f64) -> f64 {
+    let [p0, p1, p2, p3, p4, p5] = ACOS_P.map(f64::from_bits);
+    let [q1, q2, q3, q4] = ACOS_Q.map(f64::from_bits);
+    let p = z * (p0 + z * (p1 + z * (p2 + z * (p3 + z * (p4 + z * p5)))));
+    let q = 1.0 + z * (q1 + z * (q2 + z * (q3 + z * q4)));
+    p / q
+}
+
+/// `Math.acos`：HotSpot 没有内建，委托给 `StrictMath.acos`，即 fdlibm `__ieee754_acos`。
+///
+/// `Math.acos`: not a HotSpot intrinsic; it delegates to `StrictMath.acos`, fdlibm's
+/// `__ieee754_acos`.
+pub fn acos(x: f64) -> f64 {
+    let pi = f64::from_bits(0x4009_21FB_5444_2D18);
+    let pio2_hi = f64::from_bits(0x3FF9_21FB_5444_2D18);
+    let pio2_lo = f64::from_bits(0x3C91_A626_3314_5C07);
+    let hx = high_word(x);
+    let ix = hx & 0x7fff_ffff;
+    if ix >= 0x3ff0_0000 {
+        if (ix - 0x3ff0_0000) as u32 | low_word(x) == 0 {
+            return if hx > 0 { 0.0 } else { pi + 2.0 * pio2_lo };
+        }
+        // fdlibm 写的是 `(x-x)/(x-x)`：|x| > 1 或 NaN 都得 NaN。
+        return f64::NAN;
+    }
+    if ix < 0x3fe0_0000 {
+        if ix <= 0x3c60_0000 {
+            return pio2_hi + pio2_lo;
+        }
+        let r = acos_ratio(x * x);
+        return pio2_hi - (x - (pio2_lo - x * r));
+    }
+    if hx < 0 {
+        let z = (1.0 + x) * 0.5;
+        let s = z.sqrt();
+        let w = acos_ratio(z) * s - pio2_lo;
+        return pi - 2.0 * (s + w);
+    }
+    let z = (1.0 - x) * 0.5;
+    let s = z.sqrt();
+    let df = f64::from_bits(s.to_bits() & 0xFFFF_FFFF_0000_0000);
+    let c = (z - df * df) / (s + df);
+    let w = acos_ratio(z) * s + c;
+    2.0 * (df + w)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +371,31 @@ mod tests {
     ///
     /// Samples reported by the official JVM (OpenJDK 26, x86-64): each line holds the bit
     /// patterns of `x sin(x) cos(x) y z atan2(y, z)`.
+    /// 官方 JVM 的 `Math.acos` 样本：每行是 `x acos(x)` 的位模式，含 ±1、±0.5、|x|>1 和 NaN。
+    ///
+    /// The official JVM's `Math.acos` samples: each line holds the bits of `x acos(x)`,
+    /// including ±1, ±0.5, |x| > 1 and NaN.
+    #[test]
+    fn acos_matches_the_jvm_samples() {
+        let mut checked = 0;
+        for line in include_str!("jmath_acos_vectors.txt").lines() {
+            let bits: Vec<u64> = line
+                .split(' ')
+                .map(|token| token.trim().parse::<i64>().expect("位模式") as u64)
+                .collect();
+            let x = f64::from_bits(bits[0]);
+            let expected = f64::from_bits(bits[1]);
+            let mine = acos(x);
+            if expected.is_nan() {
+                assert!(mine.is_nan(), "acos({x})");
+            } else {
+                assert_eq!(mine.to_bits(), bits[1], "acos({x})");
+            }
+            checked += 1;
+        }
+        assert!(checked >= 300);
+    }
+
     #[test]
     fn matches_the_jvm_samples() {
         let mut checked = 0;

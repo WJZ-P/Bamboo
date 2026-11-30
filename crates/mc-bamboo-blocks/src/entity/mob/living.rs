@@ -1181,6 +1181,16 @@ pub fn add_effect(mob: &mut Mob, instance: super::effects::EffectInstance) -> bo
     if events.attributes_changed {
         mob.effects.rebuild_attributes(&mut mob.attributes);
     }
+    // `AbsorptionMobEffect.onEffectStarted`：在属性修饰符挂上之后
+    // `setAbsorptionAmount(max(现有, 4 * (等级 + 1)))`，夹到 `MAX_ABSORPTION`。
+    // `AbsorptionMobEffect.onEffectStarted`: after the attribute modifiers are in,
+    // `setAbsorptionAmount(max(current, 4 * (amplifier + 1)))`, clamped to `MAX_ABSORPTION`.
+    for tick in &events.actions {
+        if let super::effects::EffectAction::Absorption(amount) = tick.action {
+            let max = mob.attributes.value(attribute::MAX_ABSORPTION) as f32;
+            mob.absorption = mth::clamp_f32(mth::java_max_f32(mob.absorption, amount), 0.0, max);
+        }
+    }
     !events.changes.is_empty()
 }
 
@@ -3722,12 +3732,17 @@ fn hurt_living(
         }
     }
     if mob.is_dead_or_dying() {
-        if full_hit {
-            let pitch = voice_pitch(me, mob);
-            let sound = voice_of(mob, Voice::Death, me.in_water);
-            play_sound(me, mob, sound, sound_volume(mob), pitch);
+        // `checkTotemDeathProtection`：手里的不死图腾救下来时既不放死亡音也不死。
+        // `checkTotemDeathProtection`: a totem in hand saves the mob, with neither the
+        // death sound nor `die`.
+        if !check_totem_death_protection(me, mob, &source) {
+            if full_hit {
+                let pitch = voice_pitch(me, mob);
+                let sound = voice_of(mob, Voice::Death, me.in_water);
+                play_sound(me, mob, sound, sound_volume(mob), pitch);
+            }
+            die(me, mob, ctx, source);
         }
-        die(me, mob, ctx, source);
     } else if full_hit {
         // `Mob.playHurtSound`：先重置叫声计时，再取音高；狼铠吸收时换成铠甲受伤声。
         mob.ambient_sound_time = -if mob.mob_type == super::MobType::HappyGhast {
@@ -3749,6 +3764,91 @@ fn hurt_living(
         super::equine::after_hurt(me, mob);
     }
     true
+}
+
+/// `LivingEntity.checkTotemDeathProtection`：`#bypasses_invulnerability` 的伤害救不了；
+/// 先主手后副手找带 `death_protection` 的物品，找到就扣一个，血量设成 1，按组件跑
+/// 死亡效果（不死图腾：清空效果、按概率挂再生 / 伤害吸收 / 抗火），最后广播 35 号
+/// 实体事件。
+///
+/// `LivingEntity.checkTotemDeathProtection`: `#bypasses_invulnerability` damage cannot
+/// be survived; otherwise the first `death_protection` item in the main then the off
+/// hand loses one, health becomes 1, its death effects run (the totem clears effects
+/// and adds regeneration, absorption and fire resistance) and entity event 35 goes out.
+pub(crate) fn check_totem_death_protection(
+    me: &mut Entity,
+    mob: &mut Mob,
+    source: &DamageSource,
+) -> bool {
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+    if source.kind.bypasses_invulnerability() {
+        return false;
+    }
+    let mut effects = None;
+    for slot in [EquipmentSlot::MainHand, EquipmentSlot::OffHand] {
+        let stack = mob.equipment.get(slot);
+        if let Some(found) = crate::shield::death_protection(stack) {
+            let mut rest = stack.clone();
+            rest.count -= 1;
+            if rest.count <= 0 {
+                rest = mc_bamboo_protocol::item::ItemStack::empty();
+            }
+            mob.equipment.set(slot, rest);
+            effects = Some(found);
+            break;
+        }
+    }
+    let Some(effects) = effects else {
+        return false;
+    };
+    let max = mob.attributes.value(attribute::MAX_HEALTH) as f32;
+    mob.health = mth::clamp_f32(1.0, 0.0, max);
+    for effect in &effects {
+        apply_consume_effect(me, mob, effect);
+    }
+    mob.events.push(MobEvent::EntityEvent { event: 35 });
+    true
+}
+
+/// `ConsumeEffect.apply` 落到生物身上：图腾用到的清空效果和按概率挂效果。
+/// `ApplyStatusEffectsConsumeEffect` 不管概率多少都先取一次实体随机数。
+///
+/// `ConsumeEffect.apply` on a mob: the effect clearing and probabilistic effects a
+/// totem uses. `ApplyStatusEffectsConsumeEffect` always draws one entity random first,
+/// whatever the probability.
+fn apply_consume_effect(
+    me: &mut Entity,
+    mob: &mut Mob,
+    effect: &mc_bamboo_protocol::components::value::ConsumeEffect,
+) {
+    use mc_bamboo_protocol::components::value::ConsumeEffect;
+    match effect {
+        ConsumeEffect::ClearAllEffects => {
+            clear_effects(mob);
+        }
+        ConsumeEffect::ApplyEffects {
+            effects,
+            probability,
+        } => {
+            if me.random.next_float() >= *probability {
+                return;
+            }
+            for instance in effects {
+                let mut added = super::effects::EffectInstance::with_flags(
+                    instance.effect,
+                    instance.details.duration,
+                    instance.details.amplifier,
+                    instance.details.ambient,
+                    instance.details.show_particles,
+                );
+                added.show_icon = instance.details.show_icon;
+                add_effect(mob, added);
+            }
+        }
+        ConsumeEffect::RemoveEffects { .. }
+        | ConsumeEffect::PlaySound { .. }
+        | ConsumeEffect::TeleportRandomly { .. } => {}
+    }
 }
 
 /// 物种覆写的 `actuallyHurt` 在 `super` 之后的那部分。
@@ -3888,6 +3988,15 @@ pub(crate) fn do_hurt_target(
     if super::tame::is_tamable(mob.mob_type) && mob.tame.is_tame() {
         source.owner_credit = mob.tame.owner;
     }
+    // `getSecondsToDisableBlocking`：生物不在用物品时 `getActiveItem()` 就是主手，
+    // 主手武器的 `weapon` 组件决定能不能打掉举起的盾（卫道士的斧头）。
+    // `getSecondsToDisableBlocking`: a mob not using an item has its main hand as the
+    // active item, so the main-hand `weapon` decides whether a raised shield is knocked
+    // down (a vindicator's axe).
+    source.disable_blocking_seconds = crate::shield::weapon_disable_seconds(
+        mob.equipment
+            .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand),
+    );
     // 玩家在 `for_each_player` 里；查不到（已离岛/死亡）就当作没打中。
     let is_player = {
         let mut found = false;
@@ -3904,7 +4013,17 @@ pub(crate) fn do_hurt_target(
             whole.kind = crate::entity::EntityKind::Mob(Box::new(mob.clone()));
             whole.split().public
         };
-        let hurt = ctx.hurt_player(target, source, amount, me, &attacker);
+        let (hurt, blocked) = ctx.hurt_player_blocked(target, source, amount, me, &attacker);
+        // 玩家举盾挡下时 `applyItemBlocking` 里调攻击者的 `blockedByItem`：劫掠兽眩晕
+        // 或强击退（基类的「部分格挡把举盾者拉过来」由游戏层当场做完）。
+        // When the player's shield stops the blow, `applyItemBlocking` calls the
+        // attacker's `blockedByItem`: the ravager stuns or knocks back (the base
+        // partial-block pull is applied by the game layer at once).
+        if let Some(blocked) = blocked
+            && mob.mob_type == super::MobType::Ravager
+        {
+            super::ravager::blocked_by_item(me, mob, ctx, blocked);
+        }
         // `Mob.doHurtTarget` → `LivingEntity.causeExtraKnockback`：ATTACK_KNOCKBACK / 2
         // 大于 0 且这一下打中时，先按攻击者朝向给受害者补一次 `knockback`，再把
         // 攻击者自己的水平速度压到 0.6 倍（监守者 / 劫掠兽是 1.5）。

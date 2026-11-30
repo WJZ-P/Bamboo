@@ -142,9 +142,10 @@ pub(crate) struct HurtParts<'a> {
     pub players: &'a mut BTreeMap<PlayerId, Player>,
     pub links: &'a mut Links,
     pub sound_seeds: &'a LevelRandom,
-    /// `Level.random`：盔甲受击时耐久附魔从这里取数。
+    /// `Level.random`：盔甲和盾牌受击时耐久附魔、盾牌的格挡音 / 破盾音音高从这里取数。
     ///
-    /// `Level.random`: armour durability enchantments draw from it on hurt.
+    /// `Level.random`: armour and shield durability enchantments and the shield's block /
+    /// disable sound pitches draw from it.
     pub level_random: &'a LevelRandom,
     pub entities: &'a mut Entities,
     pub difficulty: i32,
@@ -164,6 +165,12 @@ pub(crate) struct HurtParts<'a> {
     ///
     /// When the region is split, this borrows the queued advancement events.
     pub pending_triggers: Option<&'a mut Vec<crate::advancement_triggers::PendingEvent>>,
+    /// 这一下被盾牌挡下、要交还给攻击者 `blockedByItem` 的事实（劫掠兽）。
+    /// 受伤链路写，[`hurt_player_by_mob`] 读走。
+    ///
+    /// What the attacker's `blockedByItem` (a ravager) needs when the shield stopped
+    /// this blow; written by the hurt path and taken by [`hurt_player_by_mob`].
+    pub item_blocked: Option<mc_bamboo_blocks::ItemBlocked>,
 }
 
 impl Region {
@@ -181,6 +188,7 @@ impl Region {
             attacker: None,
             defer_health: false,
             pending_triggers: Some(&mut self.pending_triggers),
+            item_blocked: None,
         }
     }
 }
@@ -214,18 +222,26 @@ pub(crate) fn hurt_player_by_mob(
     id: PlayerId,
     source: DamageSource,
     amount: f32,
-) -> (bool, Option<PlayerDeathDrops>) {
+) -> mc_bamboo_blocks::PlayerHurtNow {
     let mut random = parts.players.get(&id).map(|player| player.random);
     let defer = std::mem::replace(&mut parts.defer_health, true);
-    let (hurt, drops) = hurt_player_in(parts, id, source, amount, &mut random);
+    parts.item_blocked = None;
+    let (hurt, death_drops) = hurt_player_in(parts, id, source, amount, &mut random);
     parts.defer_health = defer;
-    if hurt && let (Some(state), Some(player)) = (random, parts.players.get_mut(&id)) {
+    // 举盾完全挡下时 `hurtServer` 返回假，但不死图腾这类效果也可能取过数，副本总要写回。
+    // A fully blocked hit returns false, yet the copy may have been drawn from, so it is
+    // always written back.
+    if let (Some(state), Some(player)) = (random, parts.players.get_mut(&id)) {
         player.random = state;
     }
     if hurt && source.arrow_punch > 0 {
         apply_arrow_push(parts, id, &source);
     }
-    (hurt, drops)
+    mc_bamboo_blocks::PlayerHurtNow {
+        hurt,
+        death_drops,
+        blocked: parts.item_blocked.take(),
+    }
 }
 
 /// 玩家的击退抗性：直接从属性表读 `Attributes.KNOCKBACK_RESISTANCE`。
@@ -410,10 +426,21 @@ fn hurt_player_damage(
     {
         return (false, None);
     }
+    // `Player.hurtServer` 缩放之后、`LivingEntity.hurtServer` 扣头盔和盔甲之前的
+    // `applyItemBlocking`：举起的盾先挡，挡下的量从伤害里减掉。
+    // `applyItemBlocking` between `Player.hurtServer`'s scaling and the helmet and armour
+    // in `LivingEntity.hurtServer`: a raised shield takes its share first.
+    let dealt = dealt_amount(player, &source, difficulty, amount);
+    let blocking = match dealt {
+        Some(dealt) => crate::player_shield::apply_item_blocking(parts, id, &source, dealt),
+        None => crate::player_shield::Blocking::default(),
+    };
+    parts.item_blocked = blocking.attacker;
     // `hurtHelmet` / `hurtArmor` 扣装备耐久，坏掉的那件不再算进下面的护甲和保护附魔。
+    // 量都是格挡之后的。
     // `hurtHelmet` / `hurtArmor` spend equipment durability; a broken piece no longer counts
-    // towards the armour and protection below.
-    let helmet = crate::player_armor::hurt_equipment(parts, id, &source, amount);
+    // towards the armour and protection below. Both take the amount after blocking.
+    let helmet = crate::player_armor::hurt_equipment(parts, id, &source, amount, blocking.blocked);
     let Some(player) = parts.players.get_mut(&id) else {
         return (false, None);
     };
@@ -448,8 +475,15 @@ fn hurt_player_damage(
     // `DAMAGES_HELMET` in `LivingEntity.hurtServer`: anything on the head before the helmet
     // is spent scales the hit by 0.75.
     let (outcome, hurt_yaw, sync, saturation) = {
-        let outcome = player.health.hurt(
-            amount, source, difficulty, armor, position, max_health, helmet,
+        let outcome = player.health.hurt_blocked(
+            amount,
+            source,
+            difficulty,
+            armor,
+            position,
+            max_health,
+            helmet,
+            blocking.blocked,
         );
         let Some(outcome) = outcome else {
             return (false, None);
@@ -468,6 +502,14 @@ fn hurt_player_damage(
             player.health.food.saturation,
         )
     };
+    let shield_blocked = blocking.blocked > 0.0;
+    // `isDeadOrDying()` 之后先问不死图腾，救下来就既不放死亡音也不死。
+    // After `isDeadOrDying()` the totem is asked first; a save means no death sound or death.
+    let dying_now = parts
+        .players
+        .get(&id)
+        .is_some_and(|player| player.health.health <= 0.0 && !player.dead);
+    let mut saved = false;
     if outcome.full_hit {
         // 官方 `Player.actuallyHurt` 在吸收之后 `amount == 0` 就提前 return：
         // 没有 `CombatTracker.recordDamage`，也没有饥饿消耗。
@@ -475,62 +517,82 @@ fn hurt_player_damage(
         if outcome.damage > 0.0 {
             send_player_combat_enter(parts, id, &source);
         }
-        broadcast_damage_event(parts, id, &source);
+        // 盾牌挡下了：`BlocksAttacks.onBlocked` 的格挡音代替 `broadcastDamageEvent`。
+        // A blocked hit plays the shield's block sound instead of `broadcastDamageEvent`.
+        match blocking.shield.as_ref() {
+            Some(shield) if shield_blocked => crate::player_shield::on_blocked(parts, id, shield),
+            _ => broadcast_damage_event(parts, id, &source),
+        }
         // 官方 `dealDefaultKnockback` 里 `indicateDamage` 先发 hurt_animation，
-        // 之后才播死亡 / 受伤音效。
+        // 之后才播死亡 / 受伤音效；挡下的那一下击退照推，但不 `indicateDamage`。
         if outcome.knockback {
             let player = parts.players.get_mut(&id).expect("玩家刚才还在");
             knockback(player, &source, position, random);
-            parts.links.send(
-                id,
-                &HurtAnimation {
-                    entity_id: id.0,
-                    yaw: hurt_yaw,
-                },
-            );
+            if !shield_blocked {
+                parts.links.send(
+                    id,
+                    &HurtAnimation {
+                        entity_id: id.0,
+                        yaw: hurt_yaw,
+                    },
+                );
+            }
         }
         // `LivingEntity.hurtServer` 在 `isDeadOrDying()` 时播 `getDeathSound()`
-        // （玩家的 `entity.player.death`），否则播受伤音效。
-        let dying = parts
-            .players
-            .get(&id)
-            .is_some_and(|player| player.health.health <= 0.0);
-        if dying {
-            play_sound(parts, id, "minecraft:entity.player.death", position);
+        // （玩家的 `entity.player.death`），否则播受伤音效（完全挡下也照放）。
+        if dying_now {
+            saved = crate::player_totem::check(parts, id, &source, random);
+            if !saved {
+                play_sound(parts, id, "minecraft:entity.player.death", position);
+            }
         } else {
             play_hurt_sound(parts, id, &source, position);
         }
+    } else if dying_now {
+        saved = crate::player_totem::check(parts, id, &source, random);
     }
     // 官方 `Player.actuallyHurt` 对完整受击和冷却期内的部分受击都写
     // `CombatTracker.recordDamage`、设置击杀归属，只要真正扣了血。
     if outcome.damage > 0.0 {
         crate::player_death::record_combat(parts, id, &source, outcome.damage);
-        // `LivingEntity.hurtServer` 里玩家实际受伤时触发 ENTITY_HURT_PLAYER。
-        let attack_type = source.kind.name();
-        let projectile = matches!(
-            source.kind,
-            mc_bamboo_blocks::entity::mob::DamageKind::Arrow
-        );
-        if let Some(events) = parts.pending_triggers.as_deref_mut() {
-            events.push(crate::advancement_triggers::PendingEvent {
-                player: id,
-                trigger: "minecraft:entity_hurt_player",
-                payload: serde_json::json!({
-                    "damage": {
-                        "blocked": !outcome.full_hit,
-                        "projectile": projectile,
-                        "type": attack_type,
-                        "dealt": amount,
-                        "taken": outcome.damage,
-                    },
-                }),
-            });
-        }
     }
-    let dying = parts
-        .players
-        .get(&id)
-        .is_some_and(|player| player.health.health <= 0.0 && !player.dead);
+    // `LivingEntity.hurtServer`：没被前面的判据拦下的每一下都触发 ENTITY_HURT_PLAYER；
+    // `dealt` 是缩放后的原始量，`taken` 是盾牌和头盔之后、护甲之前的量，`blocked` 是
+    // 盾牌挡下了东西。之后挡下的量按十分之一记 `DAMAGE_BLOCKED_BY_SHIELD`。
+    // `LivingEntity.hurtServer` fires ENTITY_HURT_PLAYER for every hit that got past the
+    // early checks: `dealt` is the scaled amount, `taken` the amount after the shield
+    // and helmet but before armour, `blocked` whether the shield took anything. The
+    // blocked share then goes to `DAMAGE_BLOCKED_BY_SHIELD` in tenths.
+    let attack_type = source.kind.name();
+    let projectile = matches!(
+        source.kind,
+        mc_bamboo_blocks::entity::mob::DamageKind::Arrow
+    );
+    if let Some(events) = parts.pending_triggers.as_deref_mut() {
+        events.push(crate::advancement_triggers::PendingEvent {
+            player: id,
+            trigger: "minecraft:entity_hurt_player",
+            payload: serde_json::json!({
+                "damage": {
+                    "blocked": shield_blocked,
+                    "projectile": projectile,
+                    "type": attack_type,
+                    "dealt": dealt.unwrap_or(0.0),
+                    "taken": outcome.last_hurt,
+                },
+            }),
+        });
+    }
+    if shield_blocked
+        && blocking.blocked < 3.402_823_5e37
+        && let Some(player) = parts.players.get_mut(&id)
+    {
+        player.item_use_stats.award_custom(
+            mc_bamboo_data::registries::custom_stat::DAMAGE_BLOCKED_BY_SHIELD,
+            crate::stats::damage::tenths(blocking.blocked),
+        );
+    }
+    let dying = dying_now && !saved;
     // 官方 `ServerPlayer.doTick` 在 `die` 之后才补 `set_health`；
     // 死亡流程里的 player_combat_kill / system_chat / entity_event 必须排前面。
     let send_health = |parts: &mut HurtParts<'_>| {
@@ -565,7 +627,38 @@ fn hurt_player_damage(
     if !parts.defer_health {
         send_health(parts);
     }
-    (true, drops)
+    // `LivingEntity.hurtServer` 的返回值是 `!blocked || amount > 0`：完全挡下的一下
+    // 算没打中（箭会弹开，生物的近战后效不触发）。
+    // `LivingEntity.hurtServer` returns `!blocked || amount > 0`: a fully blocked blow
+    // is a miss (arrows bounce, melee follow-ups do not run).
+    (!shield_blocked || outcome.last_hurt > 0.0, drops)
+}
+
+/// `Player.hurtServer` 的难度缩放和 `LivingEntity.hurtServer` 开头那几道判据之后
+/// 进入 `applyItemBlocking` 的量；这一下在那之前就会被拒（死了、无敌、缩放成 0）时
+/// 是 `None`。
+///
+/// The amount `applyItemBlocking` sees after `Player.hurtServer`'s difficulty scaling
+/// and the early checks of `LivingEntity.hurtServer`; `None` when the hit is rejected
+/// before that (dead, invulnerable, scaled to zero).
+fn dealt_amount(
+    player: &Player,
+    source: &DamageSource,
+    difficulty: i32,
+    amount: f32,
+) -> Option<f32> {
+    if player.health.is_dead_or_dying() || player.health.invulnerable_time > 0 {
+        return None;
+    }
+    let scaled = mc_bamboo_blocks::entity::mob::damage::scale_by_difficulty(
+        amount,
+        difficulty,
+        source.scales_with_difficulty(),
+    );
+    if scaled == 0.0 {
+        return None;
+    }
+    Some(if amount < 0.0 { 0.0 } else { scaled })
 }
 
 /// `ServerLevel.broadcastDamageEvent`：`damage_event` 发给跟踪者（含自己）。
@@ -694,7 +787,7 @@ fn frame_from_body(body: &[u8]) -> Vec<u8> {
 }
 
 /// 官方 `ChunkMap.sendToTrackingPlayersAndSelf`：观察者是 `seen_by` 加自己。
-fn send_to_tracking_and_self(parts: &mut HurtParts<'_>, id: PlayerId, packet: &[u8]) {
+pub(crate) fn send_to_tracking_and_self(parts: &mut HurtParts<'_>, id: PlayerId, packet: &[u8]) {
     let viewers: Vec<PlayerId> = parts
         .players
         .get(&id)
@@ -707,10 +800,15 @@ fn send_to_tracking_and_self(parts: &mut HurtParts<'_>, id: PlayerId, packet: &[
 }
 
 /// 把官方 `getHurtDir()` 的偏角写进 `HurtAnimation` 包。
-/// 官方在 `ServerPlayer.indicateDamage` 里把 `atan2(dz, dx)` 的角度减去 `yRot`，
-/// `Player.hurt` 已经存好这个值。
+/// 官方 `ServerPlayer.indicateDamage` 是 `(float) (atan2(dz, dx) * 57.29… - (double) yRot)`：
+/// 减朝向在 `double` 上做完才转 `float`，朝向不是 0 时和先转 `float` 再减差一个末位。
+///
+/// The `getHurtDir()` angle for the `HurtAnimation` packet. Vanilla's
+/// `ServerPlayer.indicateDamage` is `(float) (atan2(dz, dx) * 57.29… - (double) yRot)`: the
+/// yaw is subtracted in `double` before narrowing, which differs in the last bit from a
+/// `float` subtraction once the yaw is not zero.
 pub(crate) fn hurt_yaw(player: &Player) -> f32 {
-    player.health.hurt_dir - player.yaw
+    (player.health.hurt_dir - f64::from(player.yaw)) as f32
 }
 
 /// `LivingEntity.knockback`：0.4 强度，方向是来源位置减玩家位置。

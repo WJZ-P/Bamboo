@@ -106,10 +106,11 @@ impl ReplayPlayers {
     }
 
     /// 生物打一名玩家。`attacker` 是打人的生物这一刻的公开数据。`level_random` 是对拍
-    /// 假世界的 `level.random`：盔甲的耐久附魔从它取数。
+    /// 假世界的 `level.random`：盔甲和盾牌的耐久附魔、盾牌的音高从它取数。
     ///
     /// A mob hits a player. `attacker` is the mob's public data this tick; `level_random`
-    /// is the oracle world's `level.random`, which armour durability enchantments draw from.
+    /// is the oracle world's `level.random`, which armour and shield durability
+    /// enchantments and the shield's pitches draw from.
     pub fn hurt(
         &mut self,
         target: EntityUid,
@@ -121,9 +122,122 @@ impl ReplayPlayers {
         let mut parts = self.region.hurt_parts();
         parts.attacker = attacker;
         parts.level_random = level_random;
-        let (hurt, death_drops) =
-            crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount);
-        PlayerHurtNow { hurt, death_drops }
+        crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount)
+    }
+
+    /// 山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`），返回挡下的量。
+    ///
+    /// A goat ram asking the shield on its own; returns the blocked amount.
+    pub fn apply_item_blocking(
+        &mut self,
+        target: EntityUid,
+        source: DamageSource,
+        amount: f32,
+        level_random: &mc_bamboo_blocks::LevelRandom,
+    ) -> f32 {
+        let mut parts = self.region.hurt_parts();
+        parts.level_random = level_random;
+        crate::player_shield::apply_item_blocking(&mut parts, PlayerId(target), &source, amount)
+            .blocked
+    }
+
+    /// 让玩家朝 `yaw`（身体和头一起），举盾的格挡角度读头的朝向。
+    ///
+    /// Face the player towards `yaw` (body and head); the shield angle reads the head yaw.
+    pub fn face(&mut self, target: EntityUid, yaw: f32) {
+        if let Some(player) = self.region.players.get_mut(&PlayerId(target)) {
+            player.yaw = yaw;
+            player.head_yaw = yaw;
+        }
+    }
+
+    /// 盾牌 / 图腾场景：给玩家副手放一件物品。
+    ///
+    /// Shield / totem scenes: put an item in the player's off hand.
+    pub fn set_off_hand(&mut self, target: EntityUid, item: i32) {
+        if let Some(player) = self.region.players.get_mut(&PlayerId(target)) {
+            player.inventory.slots[crate::inventory::OFF_HAND] = if item == 0 {
+                ItemStack::empty()
+            } else {
+                ItemStack::new(item, 1)
+            };
+        }
+    }
+
+    /// 走正式入口举起副手的盾（`Item.use` 的 `BLOCKS_ATTACKS` 一支），再把已举刻数
+    /// 拨到 `held`（`useItemRemaining = 72000 - held`）。
+    ///
+    /// Raise the off-hand shield through the production entry, then set the ticks held
+    /// to `held` (`useItemRemaining = 72000 - held`).
+    pub fn raise_off_hand(&mut self, target: EntityUid, held: i32) {
+        let id = PlayerId(target);
+        crate::player_shield::start(&mut self.region, id, Hand::Off);
+        if let Some(player) = self.region.players.get_mut(&id)
+            && let Some(using) = player.weapon_use.as_mut()
+        {
+            using.remaining = 72_000 - held;
+        }
+    }
+
+    /// 盾牌场景的玩家阶段：使用物品的倒计时（`updateUsingItem`，盾牌没有 `onUseTick`）
+    /// 和 `ItemCooldowns.tick()`（到点的冷却发 0 刻冷却包），和正式驱动同一个入口。
+    ///
+    /// The shield scenes' player phase: the use countdown (`updateUsingItem`; a shield
+    /// has no `onUseTick`) and `ItemCooldowns.tick()` through the production entries.
+    pub fn shield_tick(&mut self) {
+        crate::player_weapon::tick(&mut self.region);
+        crate::ender_pearl::tick(&mut self.region);
+    }
+
+    /// 盾牌 / 图腾场景逐刻比的玩家状态：血量位、吸收位、随机源、在用物品、哪只手、
+    /// 剩余刻数、主手（物品、数量、耐久损耗）、副手、盾牌冷却剩余、竖直速度位，
+    /// 后面接效果（ID、时长、等级）。
+    ///
+    /// The per-tick player state of the shield / totem scenes: health and absorption
+    /// bits, random, item in use, hand, remaining ticks, main and off hand (item, count,
+    /// damage), shield cooldown left, vertical velocity bits, then effects (id, duration,
+    /// level).
+    pub fn shield_state(&self, target: EntityUid) -> Vec<i64> {
+        let Some(player) = self.region.players.get(&PlayerId(target)) else {
+            return Vec::new();
+        };
+        let stack = |hand: Hand| {
+            let held = player.inventory.held(hand);
+            if held.is_empty() {
+                [0, 0, 0]
+            } else {
+                [
+                    i64::from(held.item),
+                    i64::from(held.count),
+                    i64::from(mc_bamboo_blocks::durability::damage_of(held).unwrap_or(0)),
+                ]
+            }
+        };
+        let using = player.weapon_use.as_ref();
+        let mut out = vec![
+            i64::from(player.health.health.to_bits() as i32),
+            i64::from(player.health.absorption.to_bits() as i32),
+            player.random.state(),
+            i64::from(using.is_some()),
+            i64::from(using.is_some_and(|using| using.hand == Hand::Off)),
+            i64::from(using.map_or(0, |using| using.remaining)),
+        ];
+        out.extend(stack(Hand::Main));
+        out.extend(stack(Hand::Off));
+        out.push(i64::from(
+            player
+                .cooldowns
+                .remaining(mc_bamboo_data::items::SHIELD, None),
+        ));
+        out.push(player.motion.delta.y.to_bits() as i64);
+        for effect in player.effects.entries() {
+            out.extend([
+                i64::from(effect.effect),
+                i64::from(effect.duration),
+                i64::from(effect.amplifier),
+            ]);
+        }
+        out
     }
 
     /// 音波命中给玩家的速度冲量：`Entity.push(dx, dy, dz)`。

@@ -1029,13 +1029,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 // （`RegionLevel::hurt_player_now`）。并行驱动按实体顺序把意图收进
                 // effects 逐个走正式入口，算阶段已经按「打中」取过数（性能模式差异）。
                 let id = crate::inbound::PlayerId(target);
-                let (_, drops) = crate::player_hurt::hurt_player_by_mob(
+                let outcome = crate::player_hurt::hurt_player_by_mob(
                     &mut region.hurt_parts(),
                     id,
                     source,
                     amount,
                 );
-                if let Some(drops) = drops {
+                if let Some(drops) = outcome.death_drops {
                     let (mut level, ticks) = region.block_level();
                     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
                     world.spawn_player_death_drops(&drops);
@@ -1945,6 +1945,11 @@ pub(crate) fn on_use_item_with_maps(
         }
     }
     if crate::player_consume::start(region, id, hand) {
+        return;
+    }
+    // `Item.use` 的 `BLOCKS_ATTACKS` 一支：举盾（冷却中什么也不做）。
+    // The `BLOCKS_ATTACKS` branch of `Item.use`: raise the shield (nothing while on cooldown).
+    if crate::player_shield::start(region, id, hand) {
         return;
     }
     // `BowItem.use` / `CrossbowItem.use`：拉弓、装填，或者射出手里已经装好的弩。

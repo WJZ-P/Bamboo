@@ -412,6 +412,8 @@ public final class Probe {
     private static final int METADATA_HEALTH = 9;
     /** 烟花火箭 `DATA_ATTACHED_TO_TARGET`：index 9 的 OPTIONAL_UNSIGNED_INT。 */
     private static final int METADATA_FIREWORKS_ATTACHED = 9;
+    /** `LivingEntity.DATA_LIVING_ENTITY_FLAGS`：index 8 的字节，位 1 是正在使用物品。 */
+    private static final int METADATA_LIVING_FLAGS = 8;
     private static final int METADATA_MAIN_HAND = 15;
     private static final int METADATA_SKIN_PARTS = 16;
     private static final byte FLAG_SHIFT = 0x02;
@@ -921,6 +923,7 @@ public final class Probe {
             // 会记 `ITEM_USED.FIREWORK_ROCKET`，若放在前面会让「统计为空」的断言
             // 读到这项统计。单独成段，滑翔右键后其它客户端收到带附着 id 的元数据。
             section("firework boost", () -> fireworkBoost(kitten, mochi));
+            section("shield raise", () -> shieldRaise(kitten, mochi));
             section("tool durability", () -> toolDurability(kitten, mochi));
             section("world entities", () -> worldEntities(kitten, mochi));
             section("books", () -> books(kitten));
@@ -1506,6 +1509,26 @@ public final class Probe {
             actor.send(new ServerboundSetCreativeModeSlotPacket(6, ItemStack.EMPTY));
             await("firework: the elytra comes off",
                     () -> isEmpty(observer.remote(actor), EquipmentSlot.CHEST));
+        }
+
+        /** 举盾：右键之后其它客户端收到「正在使用物品」的生物标志位，松手后清掉。 */
+        private void shieldRaise(Join actor, Join observer) throws IOException {
+            actor.send(new ServerboundSetCreativeModeSlotPacket(
+                    HOTBAR_START + 3, new ItemStack(Items.SHIELD)));
+            actor.send(new ServerboundSetCarriedItemPacket(3));
+            // 创造模式改槽没有回包；先让服务端把栏位处理完再发 use_item。
+            pumpFor(SETTLE_MILLIS);
+            actor.send(new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, actor.nextSequence(), 0.0f, 0.0f));
+            await("shield: " + observer.player + " sees " + actor.player + " raise the shield",
+                    () -> Byte.valueOf((byte) 1).equals(dataValue(observer, actor, METADATA_LIVING_FLAGS)));
+            actor.send(new ServerboundPlayerActionPacket(
+                    ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM, BlockPos.ZERO, Direction.DOWN));
+            await("shield: " + observer.player + " sees " + actor.player + " lower the shield",
+                    () -> Byte.valueOf((byte) 0).equals(dataValue(observer, actor, METADATA_LIVING_FLAGS)));
+            // 复位：换回第一格、清掉盾牌，别影响后面的用例。
+            actor.send(new ServerboundSetCarriedItemPacket(0));
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 3, ItemStack.EMPTY));
+            pumpFor(SETTLE_MILLIS);
         }
 
         private void swing(Join actor, Join observer) throws IOException {

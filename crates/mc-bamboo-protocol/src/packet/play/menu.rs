@@ -4,7 +4,7 @@ use mc_bamboo_core::Hand;
 use mc_bamboo_data::packets::play::clientbound;
 
 use crate::{
-    codec::{write_bool, write_i16, write_varint},
+    codec::{write_bool, write_i16, write_string, write_varint},
     item::ItemStack,
     merchant::MerchantOffer,
     packet::ClientboundPacket,
@@ -164,10 +164,46 @@ impl ClientboundPacket for SetPlayerInventory<'_> {
     }
 }
 
+/// 物品冷却开始或结束，官方 `ClientboundCooldownPacket`：冷却组（`use_cooldown` 的
+/// `cooldown_group`，没有时是物品的注册名）和刻数，0 表示冷却结束。
+///
+/// An item cooldown started or ended (`ClientboundCooldownPacket`): the cooldown group
+/// (the `use_cooldown` group, else the item's registry name) and the duration in ticks;
+/// zero ends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cooldown {
+    pub group: String,
+    pub duration: i32,
+}
+
+impl ClientboundPacket for Cooldown {
+    const ID: i32 = clientbound::COOLDOWN;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_string(out, &self.group);
+        write_varint(out, self.duration);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::packet::test_util::{body, hex};
+
+    /// 冷却组是 Identifier（字符串），刻数是 VarInt。
+    ///
+    /// The group is an identifier string; the duration is a VarInt.
+    #[test]
+    fn cooldown_matches_the_packet_layout() {
+        let packet = Cooldown {
+            group: "minecraft:shield".to_owned(),
+            duration: 100,
+        };
+        assert_eq!(
+            body(&packet),
+            hex("10 6d 69 6e 65 63 72 61 66 74 3a 73 68 69 65 6c 64 64")
+        );
+    }
 
     #[test]
     fn open_screen_matches_the_packet_layout() {
