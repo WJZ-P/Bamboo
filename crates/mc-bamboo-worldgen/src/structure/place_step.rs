@@ -87,6 +87,7 @@ pub const PLACEABLE_TYPES: &[&str] = &[
     "minecraft:buried_treasure",
     "minecraft:ruined_portal",
     "minecraft:fortress",
+    "minecraft:nether_fossil",
 ];
 
 /// 一次 `features` 调用里要放的结构（按 step 分组的输入 + 汇聚的统计）。
@@ -407,7 +408,13 @@ fn place_start(
     }
     match &start.pieces {
         StartPieces::Jigsaw(pieces) => {
-            let reference = pieces.first().filter(|_| options.live_level).map(|piece| {
+            // `StructureStart.placeInChunk`：`referencePos` 是第一件包围盒的中心 X/Z 加它的
+            // `minY`，所有结构件共用；`AxisAlignedLinearPosTest`（堡垒遗迹的 `high_rampart`）
+            // 按它算距离。
+            // `StructureStart.placeInChunk`: `referencePos` is the first piece's box centre
+            // X/Z at its `minY`, shared by every piece; `AxisAlignedLinearPosTest` (the
+            // bastion's `high_rampart`) measures distances from it.
+            let reference = pieces.first().map(|piece| {
                 let bb = piece.bounding_box;
                 (
                     bb.min_x + (bb.max_x - bb.min_x + 1) / 2,
@@ -765,6 +772,7 @@ fn layout_kind(type_id: &str) -> Option<&'static str> {
         "minecraft:buried_treasure" => "buried_treasure",
         "minecraft:ruined_portal" => "ruined_portal",
         "minecraft:fortress" => "fortress",
+        "minecraft:nether_fossil" => "nether_fossil",
         _ => return None,
     })
 }
@@ -810,6 +818,11 @@ fn place_layout_piece(
         }
         "mineshaft" | "stronghold" | "monument" | "mansion" => {
             place_code_piece(&mut adapter, piece, kind, chunk_bb, random)?;
+            Ok(None)
+        }
+        "nether_fossil" => {
+            let seed = world.seed;
+            post_process::nether_fossil::nether_fossil(world, piece, *chunk_bb, random, seed)?;
             Ok(None)
         }
         "fortress" => {

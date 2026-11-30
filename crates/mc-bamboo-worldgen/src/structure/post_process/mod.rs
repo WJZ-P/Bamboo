@@ -19,6 +19,7 @@ use crate::{
 
 pub mod igloo;
 pub mod jungle_temple;
+pub mod nether_fossil;
 pub mod ocean_ruin;
 pub mod pyramid;
 pub mod pyramid_after;

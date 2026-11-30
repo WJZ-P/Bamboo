@@ -636,6 +636,17 @@ impl StartContext<'_> {
                 (cx * 16, 64, cz * 16),
                 StartPieces::Layout(pieces::nether_fortress::generate(seed, cx, cz)),
             ),
+            "minecraft:nether_fossil" => {
+                let height = crate::feature::provider::HeightProvider::parse(
+                    def.raw
+                        .get("height")
+                        .ok_or("nether fossil structure has no height")?,
+                )?;
+                match templated::nether_fossil::generate(self.generator, seed, cx, cz, height)? {
+                    Some(start) => (true, start.stub, StartPieces::Layout(start.pieces)),
+                    None => (false, (0, 0, 0), StartPieces::Sparse(Vec::new())),
+                }
+            }
             _ => (false, (0, 0, 0), StartPieces::Sparse(Vec::new())),
         };
         if !present || pieces.is_empty() {
