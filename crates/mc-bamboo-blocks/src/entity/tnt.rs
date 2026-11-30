@@ -18,7 +18,7 @@ pub(crate) fn tick_tnt(me: &mut Entity, mut data: PrimedTnt, ctx: &mut dyn Entit
     me.apply_gravity();
     let movement = me.delta;
     me.move_entity(ctx, movement);
-    me.apply_effects_from_blocks(ctx.blocks());
+    me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
     me.delta = me.delta.scale(physics::air_drag());
     if me.on_ground {
         me.delta = me.delta.multiply(0.7, -0.5, 0.7);

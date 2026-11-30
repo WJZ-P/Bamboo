@@ -1,0 +1,216 @@
+//! 会写世界的 `entityInside`：压力板（`BasePressurePlateBlock`）和绊线（`TripWireBlock`）。
+//!
+//! 官方在 `Entity.checkInsideBlocks` 里逐格当场调用 `entityInside`。蜘蛛网、细雪、甜浆果丛
+//! 这些只改实体自己的效果留在三条实体路径里（通用实体、生物、玩家）；这里的两种要改方块、
+//! 排计划刻、数范围里的实体，所以三条路径都把触发它们的实体描述成 [`InsideEntity`] 交过来。
+//!
+//! Block `entityInside` overrides that write the world: pressure plates and tripwires. The three
+//! entity paths (plain entities, mobs, players) hand the touching entity over as an
+//! [`InsideEntity`]; effects that only change the entity itself stay on those paths.
+
+use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_data::BlockAncestor;
+
+use crate::{
+    entity::{
+        Entity, EntityKind, EntityUid, KindPublic,
+        mob::{Mob, MobType},
+    },
+    game_event::dispatch::EventContext,
+    shape::Aabb,
+    state::BlockState,
+    world::World,
+};
+
+/// 触发 `entityInside` 的那个实体。正在 tick 的实体已经离开实体表（玩家在玩家表里），
+/// 数范围里的实体时按 `uid` 去掉表里的那一份，再单独把它算进去。
+///
+/// The entity whose `entityInside` runs. A ticking entity is out of the entity table, so the
+/// counts skip its `uid` in the tables and add it from here instead.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InsideEntity {
+    pub uid: EntityUid,
+    /// `getBoundingBox()`，移动之后的位置。
+    pub bounds: Aabb,
+    /// `instanceof LivingEntity`：石质压力板只认它。
+    pub living: bool,
+    /// `isIgnoringBlockTriggers()`。
+    pub ignores_triggers: bool,
+    /// 压力板 `gameEvent(entity, ...)` 的 `GameEvent.Context.of(entity)`。
+    pub context: EventContext,
+}
+
+impl InsideEntity {
+    /// 生物之外的实体。矿车在 tick 时 `kind` 被临时换掉，调用方要在放回之后再取。
+    ///
+    /// Anything but a mob. A minecart's `kind` is swapped out while it ticks, so callers take
+    /// this after putting it back.
+    pub fn of_entity(me: &Entity) -> Self {
+        if let EntityKind::Mob(mob) = &me.kind {
+            return Self::of_mob(me, mob);
+        }
+        let dampens = match &me.kind {
+            EntityKind::Item(item) => item_dampens_vibrations(item.stack.item),
+            _ => false,
+        };
+        Self {
+            uid: me.id,
+            bounds: me.bounding_box(),
+            living: false,
+            ignores_triggers: matches!(me.kind, EntityKind::OminousItemSpawner(_)),
+            context: EventContext {
+                source_entity: Some(me.id),
+                dampens_vibrations: dampens,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// 生物：tick 期间 `me.kind` 是占位的，种类从取出来的 `mob` 读。
+    ///
+    /// A mob: `me.kind` is a placeholder while it ticks, so the kind comes from `mob`.
+    pub fn of_mob(me: &Entity, mob: &Mob) -> Self {
+        Self {
+            uid: me.id,
+            bounds: me.bounding_box(),
+            living: true,
+            ignores_triggers: mob_ignores_block_triggers(mob.mob_type, mob.armor_stand.is_marker()),
+            context: EventContext {
+                source_entity: Some(me.id),
+                // `Warden.dampensVibrations()` 恒真。
+                dampens_vibrations: matches!(mob.mob_type, MobType::Warden),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+/// 物品实体的 `dampensVibrations()`：物品在 `#dampens_vibrations` 里。
+fn item_dampens_vibrations(item: i32) -> bool {
+    crate::state::item_is_tagged(item, mc_bamboo_data::tags::item_tags::DAMPENS_VIBRATIONS)
+}
+
+/// 生物的 `isIgnoringBlockTriggers()`：蝙蝠恒真，盔甲架看 `isMarker()`。
+const fn mob_ignores_block_triggers(mob_type: MobType, marker: bool) -> bool {
+    matches!(mob_type, MobType::Bat) || (matches!(mob_type, MobType::ArmorStand) && marker)
+}
+
+/// 数实体时每个候选的两条事实。
+///
+/// The two facts each counted candidate carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Candidate {
+    pub living: bool,
+    pub ignores_triggers: bool,
+}
+
+fn public_candidate(kind: &KindPublic) -> Candidate {
+    match kind {
+        KindPublic::Mob(mob) => Candidate {
+            living: true,
+            ignores_triggers: mob_ignores_block_triggers(mob.mob_type, mob.armor_stand.is_marker()),
+        },
+        KindPublic::OminousItemSpawner(_) => Candidate {
+            living: false,
+            ignores_triggers: true,
+        },
+        _ => Candidate {
+            living: false,
+            ignores_triggers: false,
+        },
+    }
+}
+
+/// `Level.getEntities(null, area, NO_SPECTATORS)` 里满足 `keep` 的个数。
+///
+/// 实体表、玩家表和正在 tick 的那个实体各算一次；两张表里和它同 `uid` 的不算。
+/// 末影龙的分体不在主世界，不管。
+///
+/// How many of `Level.getEntities(null, area, NO_SPECTATORS)` pass `keep`. The entity table,
+/// the players and the ticking entity are each counted; table rows with its `uid` are skipped.
+pub(crate) fn count_entities(
+    world: &World,
+    area: Aabb,
+    ticking: Option<&InsideEntity>,
+    keep: impl Fn(Candidate) -> bool,
+) -> usize {
+    let skip = ticking.map(|entity| entity.uid);
+    let mut count = 0;
+    world.level().for_each_entity_in(area, &mut |public| {
+        if Some(public.uid) != skip
+            && !public.removed
+            && public.bounding_box().intersects(area)
+            && keep(public_candidate(&public.kind))
+        {
+            count += 1;
+        }
+    });
+    world.level().for_each_player(&mut |player| {
+        if Some(player.uid) == skip || player.spectator {
+            return;
+        }
+        let half = f64::from(player.width) / 2.0;
+        let bounds = Aabb::new(
+            player.position.x - half,
+            player.position.y,
+            player.position.z - half,
+            player.position.x + half,
+            player.position.y + f64::from(player.height),
+            player.position.z + half,
+        );
+        let candidate = Candidate {
+            living: true,
+            ignores_triggers: false,
+        };
+        if bounds.intersects(area) && keep(candidate) {
+            count += 1;
+        }
+    });
+    if let Some(entity) = ticking {
+        let candidate = Candidate {
+            living: entity.living,
+            ignores_triggers: entity.ignores_triggers,
+        };
+        if entity.bounds.intersects(area) && keep(candidate) {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// 这个状态的 `entityInside` 会不会写世界。实体路径只为这些格子交出 [`InsideEntity`]。
+///
+/// Whether this state's `entityInside` writes the world; entity paths only report these cells.
+pub fn writes_world(state: BlockState) -> bool {
+    state.is_a(BlockAncestor::BasePressurePlateBlock) || state.is_a(BlockAncestor::TripWireBlock)
+}
+
+/// `state.entityInside(level, pos, entity, ...)` 写世界的那部分。`state` 是
+/// `checkInsideBlocks` 访问这一格时读到的状态。
+///
+/// The world-writing part of `state.entityInside`; `state` is what `checkInsideBlocks` read.
+pub fn entity_inside(world: &mut World, pos: BlockPos, state: BlockState, entity: &InsideEntity) {
+    if state.is_a(BlockAncestor::BasePressurePlateBlock) {
+        super::attached::pressure_plate::entity_inside(state, world, pos, entity);
+    } else if state.is_a(BlockAncestor::TripWireBlock) {
+        super::machines::tripwire::entity_inside(state, world, pos, entity);
+    }
+}
+
+/// 方块中心，`gameEvent(entity, event, pos)` 的位置。
+pub(crate) fn center(pos: BlockPos) -> Vec3 {
+    crate::world::block_center_public(pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bats_and_marker_stands_ignore_block_triggers() {
+        assert!(mob_ignores_block_triggers(MobType::Bat, false));
+        assert!(mob_ignores_block_triggers(MobType::ArmorStand, true));
+        assert!(!mob_ignores_block_triggers(MobType::ArmorStand, false));
+        assert!(!mob_ignores_block_triggers(MobType::Pig, true));
+    }
+}

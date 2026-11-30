@@ -681,10 +681,12 @@ fn tick_or_check_ground(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
         }
         arrow.in_ground_time += 1;
         fade_exposed_potion(arrow);
-        if !me.removed
-            && let Some(pitch) = projectile_travel_effects(me, blocks, position)
-        {
-            ctx.emit(Command::ProjectileExtinguished { pitch }, me);
+        if !me.removed {
+            let (pitch, triggers) = projectile_travel_effects(me, blocks, position);
+            triggers.emit(me, ctx);
+            if let Some(pitch) = pitch {
+                ctx.emit(Command::ProjectileExtinguished { pitch }, me);
+            }
         }
         true
     } else {
@@ -807,7 +809,9 @@ fn fly(me: &mut Entity, ctx: &mut dyn EntityCtx, movement: Vec3) {
     let hits = find_targets(me, ctx, end);
     if hits.is_empty() && block_hit.is_none() {
         me.position = end;
-        if let Some(pitch) = projectile_travel_effects(me, blocks, position) {
+        let (pitch, triggers) = projectile_travel_effects(me, blocks, position);
+        triggers.emit(me, ctx);
+        if let Some(pitch) = pitch {
             ctx.emit(Command::ProjectileExtinguished { pitch }, me);
         }
         finish_flight(me, ctx.blocks());
@@ -1051,7 +1055,9 @@ pub(super) fn impact(
     while !me.removed {
         let from = me.position;
         me.position = hits.first().map_or(end, |hit| hit.contact);
-        if let Some(pitch) = projectile_travel_effects(me, world, from) {
+        let (pitch, triggers) = projectile_travel_effects(me, world, from);
+        triggers.apply(me, world);
+        if let Some(pitch) = pitch {
             play_extinguished_sound(me, world, pitch);
         }
         if me.removed {
@@ -1085,17 +1091,23 @@ pub(super) fn impact(
     finish_flight(me, world);
 }
 
+/// `applyEffectsFromBlocks(from, to)`：返回灭火声的音高，和碰到的压力板 / 绊线。
+/// 官方先在 `checkInsideBlocks` 里踩压力板，再放灭火声，调用方照这个顺序发。
+///
+/// Returns the extinguish pitch and the plates / tripwires touched; vanilla steps on the
+/// plates inside `checkInsideBlocks` before the extinguish sound, and callers keep that order.
 pub(super) fn projectile_travel_effects(
     me: &mut Entity,
     blocks: &dyn BlockView,
     from: Vec3,
-) -> Option<f32> {
+) -> (Option<f32>, super::physics::InsideTriggers) {
     let burning = me.remaining_fire_ticks > 0;
-    me.apply_effects_along(blocks, from);
+    let triggers = me.apply_effects_along(blocks, from);
     // Entity.playEntityOnFireExtinguishedSound 使用本实体的随机源。
     // Entity.playEntityOnFireExtinguishedSound uses the entity's own random stream.
-    (burning && me.remaining_fire_ticks <= 0)
-        .then(|| 1.6 + (me.random.next_float() - me.random.next_float()) * 0.4)
+    let pitch = (burning && me.remaining_fire_ticks <= 0)
+        .then(|| 1.6 + (me.random.next_float() - me.random.next_float()) * 0.4);
+    (pitch, triggers)
 }
 
 pub(super) fn play_extinguished_sound(me: &Entity, world: &mut World<'_>, pitch: f32) {

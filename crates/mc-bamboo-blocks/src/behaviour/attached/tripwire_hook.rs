@@ -9,6 +9,7 @@ use crate::{
         common::{default_state, has_sturdy_wall, lost_wall_support, wall_state_for_placement},
     },
     context::{Actor, PlaceContext},
+    game_event::{GameEvent, dispatch::EventContext},
     state::{ATTACHED, BlockState, DISARMED, HORIZONTAL_FACING, POWERED},
     world::World,
 };
@@ -84,7 +85,8 @@ fn notify_neighbors(block: &'static Block, world: &mut World, pos: BlockPos, dir
     world.update_neighbors_at(pos.relative(front), block);
 }
 
-/// `emitState`：四个分支互斥。只有断开时的音高要从世界随机源取，取的这个数后面的随机刻还要用。
+/// `emitState`：四个分支互斥，各发一个音效和一个没有源实体的游戏事件。
+/// 只有断开时的音高要从世界随机源取，取的这个数后面的随机刻还要用。
 fn emit_state(
     world: &mut World,
     pos: BlockPos,
@@ -93,36 +95,40 @@ fn emit_state(
     was_attached: bool,
     was_powered: bool,
 ) {
-    if powered && !was_powered {
-        world.play_block_sound(
-            pos,
-            sound_event("minecraft:block.tripwire.click_on"),
-            0.4,
+    let (sound, pitch, event) = if powered && !was_powered {
+        (
+            "minecraft:block.tripwire.click_on",
             0.6,
-        );
+            GameEvent::BlockActivate,
+        )
     } else if !powered && was_powered {
-        world.play_block_sound(
-            pos,
-            sound_event("minecraft:block.tripwire.click_off"),
-            0.4,
+        (
+            "minecraft:block.tripwire.click_off",
             0.5,
-        );
+            GameEvent::BlockDeactivate,
+        )
     } else if attached && !was_attached {
-        world.play_block_sound(
-            pos,
-            sound_event("minecraft:block.tripwire.attach"),
-            0.4,
+        (
+            "minecraft:block.tripwire.attach",
             0.7,
-        );
+            GameEvent::BlockAttach,
+        )
     } else if !attached && was_attached {
         let pitch = 1.2 / (world.random().next_float() * 0.2 + 0.9);
-        world.play_block_sound(
-            pos,
-            sound_event("minecraft:block.tripwire.detach"),
-            0.4,
+        (
+            "minecraft:block.tripwire.detach",
             pitch,
-        );
-    }
+            GameEvent::BlockDetach,
+        )
+    } else {
+        return;
+    };
+    world.play_block_sound(pos, sound_event(sound), 0.4, pitch);
+    world.game_event(
+        event,
+        crate::world::block_center_public(pos),
+        EventContext::default(),
+    );
 }
 
 /// `calculateState` 最后的循环：钩子的连接变了，路上的绊线跟着变。
