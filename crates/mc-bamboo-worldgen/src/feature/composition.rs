@@ -21,7 +21,6 @@ use super::{
     dispatch::{parse_leaf, place_leaf},
     freeze_top_layer,
     placement::{Modifier, PlaceOutcome, PlacementEnv, place_candidates},
-    provider::WorldGenerationContext,
     registry::Registry,
     run::resolve_feature,
     tree::decorator::Recursion,
@@ -218,11 +217,7 @@ fn place_feature<'a>(
         let recursion = Recursion {
             registry,
             region_random: env.region_random,
-            generation: WorldGenerationContext {
-                min_y: world.min_y,
-                height: world.height,
-                sea_level: world.sea_level,
-            },
+            generation: world.generation(),
         };
         return place_leaf(
             &leaf,
@@ -285,6 +280,32 @@ fn place_feature<'a>(
             return PlaceOutcome::unsupported();
         };
         return claw.place(registry, world, env, random, pos);
+    }
+    // `SingleBlockPillarFeature`：柱子放完，在回退一格的位置递归放 `cap_feature`
+    // （`PlacedFeature.place`，不查群系）。
+    //
+    // `SingleBlockPillarFeature`: after the pillar, place `cap_feature` one step back
+    // (`PlacedFeature.place`, no biome check).
+    if kind == "minecraft:single_block_pillar" {
+        let Some(pillar) = super::single_block_pillar::SingleBlockPillarFeature::parse(config)
+        else {
+            return PlaceOutcome::unsupported();
+        };
+        let end = pillar.place(world, random, pos);
+        let Some(cap) = config.get("cap_feature") else {
+            return PlaceOutcome {
+                supported: true,
+                placed: true,
+            };
+        };
+        let Some(child) = Child::parse(cap) else {
+            return PlaceOutcome::unsupported();
+        };
+        let outcome = place_child(&child, registry, world, env, random, end);
+        return PlaceOutcome {
+            supported: outcome.supported,
+            placed: true,
+        };
     }
     // `NoOpFeature`：`MapCodec.unit`，`place` 恒返回 true、不取随机数、不写方块。
     //

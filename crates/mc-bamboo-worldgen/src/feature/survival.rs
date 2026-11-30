@@ -93,6 +93,16 @@ enum Kind {
     /// A hanging mangrove propagule: the block above is in the
     /// `supports_hanging_mangrove_propagule` tag.
     HangingPropagule,
+    /// `FireBlock.canSurvive`：下面 `isFaceSturdy(UP)`，或六个邻居里有能烧的方块
+    /// （`getIgniteOdds > 0`，含水的不算）。
+    ///
+    /// `FireBlock.canSurvive`: a sturdy UP face below, or any of the six neighbours can
+    /// burn (`getIgniteOdds > 0`, waterlogged blocks excluded).
+    Fire,
+    /// `SoulFireBlock.canSurvive`：下面在 `soul_fire_base_blocks` 里。
+    ///
+    /// `SoulFireBlock.canSurvive`: the block below is in `soul_fire_base_blocks`.
+    SoulFire,
 }
 
 /// 这个状态的存活判定是否已移植。未移植时调用方要把整个 placed feature 标 unsupported，
@@ -160,6 +170,22 @@ pub fn can_survive(state: u32, world: &FeatureWorld<'_>, pos: Pos) -> bool {
             block_tag("minecraft:supports_hanging_mangrove_propagule")
                 .is_some_and(|ids| ids.contains(&id))
         }
+        Some(Kind::Fire) => {
+            if state_facts(below) & (1u64 << (facts::STURDY_FULL + 1)) != 0 {
+                return true;
+            }
+            [
+                (0, -1, 0),
+                (0, 1, 0),
+                (0, 0, -1),
+                (0, 0, 1),
+                (-1, 0, 0),
+                (1, 0, 0),
+            ]
+            .into_iter()
+            .any(|(dx, dy, dz)| can_burn(world.get_block(pos.0 + dx, pos.1 + dy, pos.2 + dz)))
+        }
+        Some(Kind::SoulFire) => in_block_tag(below, "minecraft:soul_fire_base_blocks"),
         None => false,
     }
 }
@@ -418,9 +444,28 @@ fn mushroom_can_survive(world: &FeatureWorld<'_>, pos: Pos) -> bool {
     if in_block_tag(below, "minecraft:overrides_mushroom_light_requirement") {
         return true;
     }
-    // `getRawBrightness(pos, 0)` 在 FEATURES 阶段恒为 15，`< 13` 永不成立。
-    // `getRawBrightness(pos, 0)` is always 15 during FEATURES, so `< 13` never holds.
-    false
+    // 有天空光的维度 `getRawBrightness(pos, 0)` 在 FEATURES 阶段恒为 15，`< 13` 永不成立；
+    // 下界没有天空光引擎、方块光也还没算，亮度恒为 0，这时看 `mayPlaceOn`，
+    // 也就是下面那格 `isSolidRender()`。
+    // With sky light `getRawBrightness(pos, 0)` is always 15 during FEATURES, so `< 13`
+    // never holds. The nether has no sky light engine and no block light yet, so the
+    // brightness is 0 and `mayPlaceOn` decides: `isSolidRender()` below.
+    world.features_raw_brightness() < 13 && state_facts(below) & facts::SOLID_RENDER != 0
+}
+
+/// `FireBlock.canBurn`：`getIgniteOdds(state) > 0`，含水的方块恒为 0。
+///
+/// `FireBlock.canBurn`: `getIgniteOdds(state) > 0`; waterlogged blocks are always 0.
+fn can_burn(state: u32) -> bool {
+    if with_property(state, "waterlogged", "true") == Some(state) {
+        return false;
+    }
+    let Some(block) = block_id_of_state(state) else {
+        return false;
+    };
+    mc_bamboo_data::block_maps::FIRE_ODDS
+        .iter()
+        .any(|&(id, ignite, _)| id == block as i32 && ignite > 0)
 }
 
 /// `BlockState.isAir()`，跳过方块标签查询。
@@ -570,6 +615,24 @@ fn classify(state: u32) -> Option<Kind> {
         BlockClass::CarpetBlock => Kind::Carpet,
         BlockClass::MushroomBlock => Kind::Mushroom,
         BlockClass::MossyCarpetBlock => Kind::MossyCarpet,
+        BlockClass::FireBlock => Kind::Fire,
+        BlockClass::SoulFireBlock => Kind::SoulFire,
+        // 下界的根和菌：`mayPlaceOn` 是构造时给的支撑标签，`Blocks` 里按方块名配：
+        // 绯红 / 诡异的根配 `supports_*_roots`，菌配 `supports_*_fungus`。
+        // Nether roots and fungi: `mayPlaceOn` is the support tag passed to the
+        // constructor, named after the block in `Blocks`.
+        BlockClass::NetherRootsBlock | BlockClass::NetherFungusBlock => {
+            match block_of_state(state)?.name {
+                "minecraft:crimson_roots" => Kind::Vegetation("minecraft:supports_crimson_roots"),
+                "minecraft:warped_roots" => Kind::Vegetation("minecraft:supports_warped_roots"),
+                "minecraft:crimson_fungus" => {
+                    Kind::Vegetation("minecraft:supports_crimson_fungus")
+                }
+                "minecraft:warped_fungus" => Kind::Vegetation("minecraft:supports_warped_fungus"),
+                _ => return None,
+            }
+        }
+        BlockClass::NetherSproutsBlock => Kind::Vegetation("minecraft:supports_nether_sprouts"),
         // 苔藓地毯等仍覆写了 canSurvive/mayPlaceOn，本轮明确不支持。
         // Mossy carpet still overrides canSurvive/mayPlaceOn: unported.
         _ => return None,

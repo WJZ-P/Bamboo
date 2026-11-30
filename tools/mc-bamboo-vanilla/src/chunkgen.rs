@@ -295,6 +295,9 @@ struct Report<'a> {
     /// ([`Generator::for_dimension`]) and `min_y` / `height` are the chunk
     /// (`DimensionType`) height.
     dimension: Option<Dimension>,
+    /// 按维度对拍时，每个区块出现过的群系（按区块计数），报告覆盖面用。
+    /// Per-dimension runs: how many chunks contained each biome, for coverage.
+    biome_chunks: std::collections::BTreeMap<String, u64>,
     biomes: u64,
     blocks: Vec<u64>,
     features_blocks: u64,
@@ -335,6 +338,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         min_y: -64,
         height: 384,
         dimension: None,
+        biome_chunks: std::collections::BTreeMap::new(),
         biomes: 0,
         blocks: vec![0; Stage::Carvers as usize + 1],
         features_blocks: 0,
@@ -522,6 +526,14 @@ impl Report<'_> {
     }
 
     fn compare_biomes(&mut self, seed: i64, x: i32, z: i32, sections: &[Vec<String>]) {
+        if self.dimension.is_some() {
+            let mut seen: Vec<&String> = sections.iter().flatten().collect();
+            seen.sort_unstable();
+            seen.dedup();
+            for name in seen {
+                *self.biome_chunks.entry(name.clone()).or_default() += 1;
+            }
+        }
         let ours = match self
             .generator(seed)
             .and_then(|generator| generator.biomes(x, z))
@@ -840,6 +852,18 @@ impl Report<'_> {
             println!(
                 "features: {} centers, compared shape of {} blocks in 9-chunk windows, {} skipped",
                 self.features_chunks, self.features_blocks, self.skipped_chunks
+            );
+        }
+        if let Some(dimension) = self.dimension {
+            let census: Vec<String> = self
+                .biome_chunks
+                .iter()
+                .map(|(name, count)| format!("{name} {count}"))
+                .collect();
+            println!(
+                "{} biomes by chunk: {}",
+                dimension.name(),
+                census.join(", ")
             );
         }
         if !self.ended {

@@ -25,6 +25,11 @@ pub struct FeatureContext<'a> {
     pub biomes: &'a BiomeManager<'a>,
     pub settings: &'a Settings,
     pub seed: i64,
+    /// 生成器的维度：决定用哪份 `featuresPerStep`（每个 `LevelStem` 按自己的群系源排）。
+    ///
+    /// The generator's dimension: picks the `featuresPerStep` (each `LevelStem` sorts
+    /// over its own biome source).
+    pub dimension: crate::dimension::Dimension,
     pub flat: Option<&'a super::flat::FlatDecoration<'a>>,
     /// 只跑这些 step；`(1<<11)-1` 表示全部。过渡期诊断用。
     pub steps_mask: i32,
@@ -84,6 +89,8 @@ pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<Featu
         |flat| flat.generation(input),
     );
     let mut world = FeatureWorld::new(input, generation.sea_level, ctx.seed)?;
+    world.set_has_skylight(ctx.dimension.dimension_type().has_skylight);
+    world.set_generation(generation);
     let origin = (input.center_x * 16, input.min_y, input.center_z * 16);
     // BiomeManager 的 resolver 是 createUncachedResolver(state)：官方用
     // SamplerContext.EMPTY_UNCACHED，单点求值不记忆缓存。这里不能用带缓存的
@@ -95,7 +102,9 @@ pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<Featu
     // recompute a SHA-256 for every placed feature.
     let zoom_seed = crate::biome_manager::obfuscate_seed(ctx.seed);
     let biomes = &input.biomes;
-    let min_y = ctx.settings.min_y;
+    // 群系格按区块（`DimensionType`）的高度存，不是噪声设置那一截。
+    // Biome cells follow the chunk (`DimensionType`) height, not the noise settings.
+    let min_y = input.min_y;
     let center_x = input.center_x;
     let center_z = input.center_z;
     let mut biome_at = |x: i32, y: i32, z: i32| -> u32 {
@@ -148,7 +157,7 @@ pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<Featu
             flat_features = flat.features_at(ctx.registry, step)?;
             flat_features.as_slice()
         } else {
-            &ctx.registry.steps()[step]
+            &ctx.registry.steps_for(ctx.dimension)[step]
         };
         // 418-561：IntArraySet indices，遍历并集里的每个群系的 features[step]，
         // 把每个 placed feature 换成 featuresPerStep[step] 的全局 index。
@@ -208,7 +217,7 @@ pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<Featu
                     // order: `features_per_step` is sorted over the overworld biome set only
                     // (see `Extractor.featuresPerStep`), so nether and end entries land here.
                     // Skipping silently would report a false "0 mismatches".
-                    if let Some(index) = ctx.registry.step_index(step, id) {
+                    if let Some(index) = ctx.registry.step_index_for(ctx.dimension, step, id) {
                         indices.push(index);
                     } else {
                         unsupported = true;

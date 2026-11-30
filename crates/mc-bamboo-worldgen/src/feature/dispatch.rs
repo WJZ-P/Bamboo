@@ -85,6 +85,20 @@ pub enum Leaf {
     UnderwaterMagma(UnderwaterMagmaFeature),
     Vines(VinesFeature),
     VoidStartPlatform,
+    // 下面是下界 / 末地的地物，追加在末尾，不动上面的条目。
+    // Nether / end features below, appended without touching the entries above.
+    /// `RandomNeighborSpreadFeature`：荧石簇、垂泪藤的疣块。
+    RandomNeighborSpread(super::random_neighbor_spread::RandomNeighborSpreadFeature),
+    /// `ReplaceBlobsFeature`（`netherrack_replace_blobs`）。
+    ReplaceBlobs(super::replace_blobs::ReplaceBlobsFeature),
+    /// `DeltaFeature`（`delta_feature`）。
+    Delta(super::delta::DeltaFeature),
+    /// `SteppedColumnClusterFeature`（`stepped_column_cluster`）：玄武岩柱群。
+    SteppedColumnCluster(Box<super::stepped_column_cluster::SteppedColumnClusterFeature>),
+    /// `HugeFungusFeature`（`huge_fungus`）。
+    HugeFungus(Box<super::huge_fungus::HugeFungusFeature>),
+    /// `ProjectedRandomPatchySquare`（`projected_random_patchy_square`）。
+    ProjectedRandomPatchySquare(super::patchy_square::ProjectedRandomPatchySquare),
 }
 
 impl Leaf {
@@ -160,6 +174,22 @@ pub fn parse_leaf<'a>(
         }
         "minecraft:vines" => Leaf::Vines(VinesFeature::parse(config)?),
         "minecraft:void_start_platform" => Leaf::VoidStartPlatform,
+        "minecraft:random_neighbor_spread" => Leaf::RandomNeighborSpread(
+            super::random_neighbor_spread::RandomNeighborSpreadFeature::parse(config, lookup)?,
+        ),
+        "minecraft:netherrack_replace_blobs" => {
+            Leaf::ReplaceBlobs(super::replace_blobs::ReplaceBlobsFeature::parse(config)?)
+        }
+        "minecraft:delta_feature" => Leaf::Delta(super::delta::DeltaFeature::parse(config)?),
+        "minecraft:stepped_column_cluster" => Leaf::SteppedColumnCluster(Box::new(
+            super::stepped_column_cluster::SteppedColumnClusterFeature::parse(config, lookup)?,
+        )),
+        "minecraft:huge_fungus" => Leaf::HugeFungus(Box::new(
+            super::huge_fungus::HugeFungusFeature::parse(config)?,
+        )),
+        "minecraft:projected_random_patchy_square" => Leaf::ProjectedRandomPatchySquare(
+            super::patchy_square::ProjectedRandomPatchySquare::parse(config, lookup)?,
+        ),
         _ => return None,
     };
     leaf.is_supported().then_some(leaf)
@@ -210,6 +240,19 @@ pub fn place_leaf<'r>(
         Leaf::UnderwaterMagma(feature) => underwater_magma::place(feature, world, random, pos),
         Leaf::Vines(feature) => feature.place(world, random, pos),
         Leaf::VoidStartPlatform => super::flat::place_void_platform(world, pos),
+        Leaf::RandomNeighborSpread(feature) => feature.place(world, random, pos),
+        Leaf::ReplaceBlobs(feature) => feature.place(world, random, pos),
+        Leaf::Delta(feature) => feature.place(world, random, pos),
+        Leaf::SteppedColumnCluster(feature) => feature.place(world, random, pos),
+        // `ChunkGenerator.getGenDepth()` 就是噪声设置的高度，和 `WorldGenerationContext`
+        // 的高度相同（区块总比噪声高）。
+        // `ChunkGenerator.getGenDepth()` is the noise height, equal to the
+        // `WorldGenerationContext` height (chunks are never shorter than the noise).
+        Leaf::HugeFungus(feature) => {
+            let gen_depth = world.generation().height;
+            feature.place(world, random, pos, gen_depth)
+        }
+        Leaf::ProjectedRandomPatchySquare(feature) => feature.place(world, random, pos),
     };
     PlaceOutcome {
         supported: true,

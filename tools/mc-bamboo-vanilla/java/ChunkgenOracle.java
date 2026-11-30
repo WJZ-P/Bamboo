@@ -434,12 +434,17 @@ final class FeatureLevelHandler implements InvocationHandler {
                 // （还没跑 light 阶段，整片区域都当露天）。
                 // The fake world has no light engine: block light is 0 during the feature
                 // stage and sky light is 15 (light has not run, everything is open sky).
+                // 没有天空光的维度（下界）`LevelLightEngine` 的天空光引擎是 null，
+                // `getRawBrightness` 和 `getBrightness(SKY)` 都是 0。
+                // Without sky light (the nether) the sky engine is null, so both
+                // `getRawBrightness` and `getBrightness(SKY)` are 0.
+                int sky = ChunkgenOracle.HAS_SKY_LIGHT ? 15 : 0;
                 if (args[0] instanceof net.minecraft.world.level.LightLayer layer) {
-                    return layer == net.minecraft.world.level.LightLayer.SKY ? 15 : 0;
+                    return layer == net.minecraft.world.level.LightLayer.SKY ? sky : 0;
                 }
-                return 15;
+                return sky;
             case "canSeeSky":
-                return true;
+                return ChunkgenOracle.HAS_SKY_LIGHT;
             case "getLightEngine":
                 throw new UnsupportedOperationException("getLightEngine is not available here");
             case "getBlockEntity": {
@@ -725,6 +730,9 @@ public final class ChunkgenOracle {
      * behaviour). One process runs one dimension.
      */
     private static LevelHeightAccessor LEVEL_HEIGHT;
+
+    /** `--dimension` 的 `DimensionType.hasSkyLight()`；缺省有天空光。 */
+    static boolean HAS_SKY_LIGHT = true;
 
     /** 区块（`ProtoChunk` / `WorldGenRegion`）的高度。 */
     static LevelHeightAccessor levelHeight(NoiseGeneratorSettings settings) {
@@ -1087,6 +1095,7 @@ public final class ChunkgenOracle {
                 };
                 dimensionType = this.registries.lookupOrThrow(Registries.DIMENSION_TYPE).getValue(key);
                 LEVEL_HEIGHT = LevelHeightAccessor.create(dimensionType.minY(), dimensionType.height());
+                HAS_SKY_LIGHT = dimensionType.hasSkyLight();
             }
             JsonObject header = new JsonObject();
             header.addProperty("type", "header");

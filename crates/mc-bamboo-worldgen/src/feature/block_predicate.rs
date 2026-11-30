@@ -70,6 +70,15 @@ pub enum BlockPredicate {
         offset: [i32; 3],
         fluids: Vec<i32>,
     },
+    /// `HeightRangePredicate`：`origin` 的 y 在两个 `VerticalAnchor` 之间（含端点），
+    /// 锚点按 `WorldGenerationContext.of(level)` 解析。不看 offset。
+    ///
+    /// `HeightRangePredicate`: the y of `origin` lies between two `VerticalAnchor`s
+    /// (inclusive), resolved against `WorldGenerationContext.of(level)`. No offset.
+    HeightRange {
+        min: super::provider::VerticalAnchor,
+        max: super::provider::VerticalAnchor,
+    },
     /// 未移植的谓词类型（含存活判定未移植的 would_survive）。
     ///
     /// Unported predicate kind (including would_survive with an unported state).
@@ -154,6 +163,18 @@ impl BlockPredicate {
                 };
                 Self::MatchingFluids { offset, fluids }
             }
+            "minecraft:height_range" => {
+                let anchor = |name: &str| {
+                    object
+                        .get(name)
+                        .and_then(|value| super::provider::VerticalAnchor::parse(value).ok())
+                };
+                let (Some(min), Some(max)) = (anchor("min_inclusive"), anchor("max_inclusive"))
+                else {
+                    return Self::Unsupported;
+                };
+                Self::HeightRange { min, max }
+            }
             _ => Self::Unsupported,
         }
     }
@@ -231,6 +252,10 @@ impl BlockPredicate {
                 let fluid = state_fluid(state_at(world, pos, offset)).fluid;
                 fluids.contains(&fluid)
             }
+            Self::HeightRange { min, max } => {
+                let context = world.generation();
+                pos.1 >= min.resolve(context) && pos.1 <= max.resolve(context)
+            }
             // `is_supported` 保证这个分支不会被求值。
             // `is_supported` guarantees this branch is never evaluated.
             Self::Unsupported => false,
@@ -282,7 +307,7 @@ fn parse_offset_value(value: &Value) -> Option<[i32; 3]> {
 /// `HolderSet<Block>`：单个方块名、`#tag`，或它们的数组。名字解析成方块注册表 ID。
 ///
 /// `HolderSet<Block>`: a block name, a `#tag`, or an array of them, resolved to IDs.
-fn parse_blocks(value: Option<&Value>) -> Option<Vec<i32>> {
+pub(super) fn parse_blocks(value: Option<&Value>) -> Option<Vec<i32>> {
     let mut result = Vec::new();
     match value? {
         Value::String(name) => push_block(name, &mut result)?,

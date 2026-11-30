@@ -1,14 +1,13 @@
 //! `SingleBlockPillarFeature`：沿竖直方向连续放同一处方块。
 //!
-//! **已知限制**：`cap_feature`（顶盖）还没接——它要递归走 `PlacedFeature.place`，
-//! 需要 `PlacementEnv`，而当前叶子接口不传。带 `cap_feature` 的配置解析时返回
-//! `None`（标 unsupported）。26.3 里只有 `minecraft:basalt_pillar` 带它，
-//! 那条在下界群系，不在本轮主世界对拍范围。
+//! `cap_feature`（顶盖）要递归走 `PlacedFeature.place`，需要注册表和 `PlacementEnv`，
+//! 所以这个类型不走叶子分派，由 `composition::place_feature` 先调 [`SingleBlockPillarFeature::place`]
+//! 拿到柱顶位置，再在那里放顶盖。26.3 里只有下界的 `minecraft:basalt_pillar` 带它。
 //!
-//! **Known limit**: `cap_feature` is not wired yet; it needs a recursive
-//! `PlacedFeature.place` with a `PlacementEnv` that the leaf interface does not carry.
-//! Configs with `cap_feature` parse to `None` (unsupported). Only
-//! `minecraft:basalt_pillar` uses it in 26.3, and that lives in nether biomes.
+//! `cap_feature` recurses into `PlacedFeature.place` and needs the registry and a
+//! `PlacementEnv`, so this type bypasses the leaf dispatch: `composition::place_feature`
+//! calls [`SingleBlockPillarFeature::place`] for the end position and places the cap
+//! there. Only the nether's `minecraft:basalt_pillar` uses it in 26.3.
 //!
 //! 官方 `SingleBlockPillarFeature.place`：从 `origin` 起朝 `direction`（`up` 或 `down`）
 //! 逐格放，条件是 `canReplace.test(level, pos) && random.nextFloat() < chanceToContinue`
@@ -60,11 +59,6 @@ impl SingleBlockPillarFeature {
         if !can_replace.is_supported() {
             return None;
         }
-        // 带 `cap_feature` 的配置还没移植（见模块文档）。
-        // Configs with a `cap_feature` stay unported (see the module docs).
-        if object.contains_key("cap_feature") {
-            return None;
-        }
         Some(Self {
             block,
             can_replace,
@@ -78,13 +72,9 @@ impl SingleBlockPillarFeature {
 
     /// 官方 `SingleBlockPillarFeature.place`：一个候选位置。
     ///
-    /// Official `SingleBlockPillarFeature.place` at one candidate.
-    pub fn place(
-        &self,
-        world: &mut FeatureWorld<'_>,
-        random: &WorldgenRandom,
-        origin: Pos,
-    ) -> bool {
+    /// Official `SingleBlockPillarFeature.place` at one candidate. Returns the position
+    /// one step back from where the loop stopped: where `cap_feature` goes.
+    pub fn place(&self, world: &mut FeatureWorld<'_>, random: &WorldgenRandom, origin: Pos) -> Pos {
         let mut pos = origin;
         while self.can_replace.test(world, pos)
             && random.next_float() < self.chance_to_continue
@@ -96,12 +86,9 @@ impl SingleBlockPillarFeature {
             world.set_block_with_heightmaps(pos.0, pos.1, pos.2, state);
             pos = step(pos, self.up);
         }
-        // 官方这里会回退一格并放 `cap_feature`；`cap_feature` 未移植，
-        // 所以带它的配置根本不会走到这里（`parse` 返回 None）。
-        // The official code steps back one block and places `cap_feature`; that is
-        // unported, so such configs never reach here (`parse` returns None).
-        let _ = step(pos, !self.up);
-        true
+        // 官方回退一格，`cap_feature` 在那里放（由调用方递归）。
+        // Vanilla steps back one block; the caller places `cap_feature` there.
+        step(pos, !self.up)
     }
 }
 
@@ -129,9 +116,11 @@ mod tests {
         // `basalt_pillar` 顶层是 overlay，子项才是 single_block_pillar。
         let inner = &config["features"][0]["feature"];
         assert_eq!(inner["type"], "minecraft:single_block_pillar");
-        // `basalt_pillar` 带 `cap_feature`，本轮标 unsupported。
-        // `basalt_pillar` carries a `cap_feature`, so it stays unsupported for now.
-        assert!(SingleBlockPillarFeature::parse(inner).is_none());
+        // `basalt_pillar` 带 `cap_feature`，柱子本身照样能解析，顶盖由调用方递归放。
+        // `basalt_pillar` carries a `cap_feature`; the pillar itself parses and the
+        // caller places the cap.
+        assert!(inner.get("cap_feature").is_some());
+        assert!(SingleBlockPillarFeature::parse(inner).is_some());
         let plain: Value = json!({
             "block": {"id": "minecraft:basalt"},
             "can_replace": {"tag": "minecraft:air", "type": "minecraft:matching_block_tag"},

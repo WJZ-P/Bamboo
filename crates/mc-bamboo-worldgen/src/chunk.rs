@@ -87,6 +87,9 @@ pub struct Generator<'a> {
     /// while their chunks are 256 tall.
     level_min_y: i32,
     level_height: i32,
+    /// 地物用哪个维度的 `featuresPerStep`。
+    /// Which dimension's `featuresPerStep` the features use.
+    feature_dimension: Dimension,
     router: crate::settings::Samplers,
     aquifer: Option<AquiferFunctions>,
     /// `RandomState.getOrCreateRandomFactory("minecraft:aquifer")`。
@@ -155,11 +158,20 @@ impl<'a> Generator<'a> {
         let biomes = worldgen
             .preset(preset)
             .ok_or_else(|| format!("unknown biome preset {preset}"))?;
+        // 旧的 `--settings nether` 路径（区块和噪声一样高）也按下界预设取地物顺序。
+        // The legacy `--settings nether` path (chunk as tall as the noise) still takes
+        // the nether feature order from the nether preset.
+        let feature_dimension = if preset == "minecraft:nether" {
+            Dimension::Nether
+        } else {
+            Dimension::Overworld
+        };
         Self::build(
             worldgen,
             settings_id,
             BiomeSource::MultiNoise(biomes),
             (settings.min_y, settings.height),
+            feature_dimension,
             seed,
         )
     }
@@ -189,6 +201,7 @@ impl<'a> Generator<'a> {
             dimension.noise_settings(),
             biomes,
             (kind.min_y, kind.height),
+            dimension,
             seed,
         )
     }
@@ -198,6 +211,7 @@ impl<'a> Generator<'a> {
         settings_id: &str,
         biomes: BiomeSource<'a>,
         (level_min_y, level_height): (i32, i32),
+        feature_dimension: Dimension,
         seed: i64,
     ) -> Result<Self, String> {
         let settings = worldgen
@@ -274,6 +288,7 @@ impl<'a> Generator<'a> {
             biomes,
             level_min_y,
             level_height,
+            feature_dimension,
             router,
             aquifer,
             aquifer_random,
@@ -1285,6 +1300,7 @@ impl<'a> Generator<'a> {
             biomes: &biomes,
             settings: self.settings,
             seed: self.seed,
+            dimension: self.feature_dimension,
             steps_mask,
             allowed_kinds,
             region_random: &region_random,
