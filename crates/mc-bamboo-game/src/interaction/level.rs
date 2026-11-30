@@ -84,6 +84,12 @@ pub(crate) struct RegionLevel<'a> {
     /// This session's world-generation parameters, used to recompute structure starts
     /// for the structure spawn override.
     pub(crate) world_gen: &'a crate::world_options::WorldGenConfig,
+    /// `BiomeManager.obfuscateSeed(world_gen.seed)`，建这个世界时算一次，查群系时不再碰
+    /// 线程本地缓存。
+    ///
+    /// `BiomeManager.obfuscateSeed(world_gen.seed)`, computed once when this level is
+    /// built so biome queries skip the thread-local cache.
+    pub(crate) biome_zoom_seed: i64,
     /// 按岛的结构刷怪索引，`Level::structure_spawn_override` 只有 `&self`，
     /// 所以用 `RefCell` 在第一次查询时填进这一区块的拍平行。
     ///
@@ -211,7 +217,11 @@ impl RegionLevel<'_> {
     /// This dimension's biome queries (`Level.getBiome` / `getNoiseBiome`) over the same
     /// chunk table.
     fn biomes(&self) -> crate::biome_lookup::LevelBiomes<'_> {
-        crate::biome_lookup::LevelBiomes::new(self.chunks, self.world_gen)
+        crate::biome_lookup::LevelBiomes::with_zoom_seed(
+            self.chunks,
+            self.world_gen,
+            self.biome_zoom_seed,
+        )
     }
 
     /// 这一格（以及双箱另一半）的容器内容可能变了：叫醒关注它的睡眠方块实体。

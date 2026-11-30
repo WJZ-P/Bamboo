@@ -198,6 +198,101 @@ fn natural_spawn_stage_timing() {
     println!(
         "natural spawn stage: median of medians {:.1?}, median p90 {:.1?}, {spawned_total} mobs spawned",
         percentile(&medians, 0.5),
-        percentile(&p90s, 0.5)
+        percentile(&p90s, 0.5),
+    );
+    lookup_timing(&mut region, center);
+}
+
+/// 单次查询的耗时：先录 20 刻自然刷怪真实问到的位置，再把这串位置反复重放，分别量
+/// 八角插值（原版本 / 起点 quart 缓存）、整条 `RegionLevel::biome_id` 和改前直接读 quart
+/// 格的 `ChunkStore::biome_at`。每项跑 9 次取最小。
+///
+/// Per-query cost: record the positions 20 ticks of natural spawning really ask, replay
+/// them repeatedly and time the octant interpolation (plain / base-quart cache), the whole
+/// `RegionLevel::biome_id` and the pre-change direct quart read. Minimum of 9 runs each.
+fn lookup_timing(region: &mut Region, center: ChunkPos) {
+    use mc_bamboo_blocks::Level;
+    use mc_bamboo_worldgen::biome_manager::{CornerCache, fiddled_corner};
+    let _ = center;
+    crate::biome_lookup::BIOME_TRACE.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
+    for _ in 0..20 {
+        region.tick = region.tick.plus(1);
+        super::tick(region);
+        clear_entities(region);
+    }
+    let trace = crate::biome_lookup::BIOME_TRACE
+        .with(|trace| trace.borrow_mut().take())
+        .unwrap_or_default();
+    let zoom = crate::biome_lookup::zoom_seed(region.global.world_gen.seed);
+    let reps = 200;
+    let time = |f: &mut dyn FnMut() -> i64| {
+        let mut best = Duration::MAX;
+        let mut sum = 0;
+        for _ in 0..9 {
+            let started = Instant::now();
+            for _ in 0..reps {
+                sum += f();
+            }
+            best = best.min(started.elapsed());
+        }
+        (best.as_nanos() as f64 / (reps * trace.len()) as f64, sum)
+    };
+    let (plain, a) = time(&mut || {
+        trace
+            .iter()
+            .map(|pos| i64::from(fiddled_corner(zoom, pos.x, pos.y, pos.z).0))
+            .sum()
+    });
+    let mut cache = CornerCache::new();
+    let (cached, b) = time(&mut || {
+        trace
+            .iter()
+            .map(|pos| i64::from(cache.fiddled_corner(zoom, pos.x, pos.y, pos.z).0))
+            .sum()
+    });
+    assert_eq!(a, b, "the cache changed an answer");
+    let (level, _) = region.block_level();
+    let (full, _) = time(&mut || {
+        trace
+            .iter()
+            .map(|&pos| i64::from(level.biome_id(pos)))
+            .sum()
+    });
+    let (plain_full, _) = time(&mut || {
+        trace
+            .iter()
+            .map(|pos| {
+                let (x, y, z) = fiddled_corner(zoom, pos.x, pos.y, pos.z);
+                i64::from(level.chunks.noise_biome(x, y, z).unwrap_or(0))
+            })
+            .sum()
+    });
+    let (quart, _) = time(&mut || {
+        trace
+            .iter()
+            .map(|&pos| i64::from(level.chunks.biome_at(pos).unwrap_or(0)))
+            .sum()
+    });
+    // 测试构建里 `LevelBiomes::biome` 每次还要看一眼录制开关（正式构建没有这一步），单独量出来。
+    // Test builds also check the recording switch on every `biome` call (production does
+    // not); time it on its own.
+    let (switch, _) = time(&mut || {
+        trace
+            .iter()
+            .map(|_| {
+                i64::from(
+                    crate::biome_lookup::BIOME_TRACE
+                        .with(|trace| trace.try_borrow().is_ok_and(|t| t.is_some())),
+                )
+            })
+            .sum()
+    });
+    println!(
+        "per query over {} recorded lookups ({:.0} per tick): fiddled_corner {plain:.1} ns, \
+         cached {cached:.1} ns, RegionLevel::biome_id {full:.1} ns (test-only switch {switch:.1} ns, \
+         uncached interpolation + palette {plain_full:.1} ns), \
+         direct quart read {quart:.1} ns",
+        trace.len(),
+        trace.len() as f64 / 20.0
     );
 }

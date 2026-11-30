@@ -20,7 +20,7 @@
 //! source directly (no clamp). Environment attributes without full-resolution biomes go
 //! through `getNoiseBiomeAtPosition`: no interpolation, the quart containing the cell.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_world::store::ChunkStore;
@@ -36,6 +36,24 @@ thread_local! {
     /// nanoseconds, too much for the hot biome path; a process runs one world seed at a
     /// time, so a single entry suffices.
     static ZOOM_SEED: Cell<Option<(i64, i64)>> = const { Cell::new(None) };
+
+    /// 八角插值的起点 quart 缓存（见 [`biome_manager::CornerCache`]），答案和不缓存时逐位相同。
+    /// 自然刷怪一刻要问上千次群系，大多落在相邻几格，命中时省掉每个角九次线性同余。
+    ///
+    /// The base-quart cache of the octant interpolation, bit-identical to the uncached
+    /// answer. Natural spawning asks biomes a thousand times a tick, mostly at
+    /// neighbouring cells; a hit skips nine LCG steps per corner.
+    static CORNERS: RefCell<biome_manager::CornerCache> =
+        const { RefCell::new(biome_manager::CornerCache::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 基准打开时记下每次 `getBiome` 的位置，用真实的刷怪查询序列量单次耗时。
+    ///
+    /// When the benchmark turns it on, records every `getBiome` position so the
+    /// per-query cost is measured on the real spawn query sequence.
+    pub(crate) static BIOME_TRACE: RefCell<Option<Vec<BlockPos>>> = const { RefCell::new(None) };
 }
 
 /// `BiomeManager.obfuscateSeed(seed)`，按线程记住上一次的结果。
@@ -87,8 +105,16 @@ impl<'a> LevelBiomes<'a> {
     ///
     /// The registry id of `Level.getBiome(pos)`.
     pub fn biome(&self, pos: BlockPos) -> u32 {
-        let (quart_x, quart_y, quart_z) =
-            biome_manager::fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z);
+        #[cfg(test)]
+        BIOME_TRACE.with(|trace| {
+            if let Some(trace) = trace.borrow_mut().as_mut() {
+                trace.push(pos);
+            }
+        });
+        let (quart_x, quart_y, quart_z) = CORNERS.with(|corners| match corners.try_borrow_mut() {
+            Ok(mut corners) => corners.fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z),
+            Err(_) => biome_manager::fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z),
+        });
         self.noise_biome(quart_x, quart_y, quart_z)
     }
 

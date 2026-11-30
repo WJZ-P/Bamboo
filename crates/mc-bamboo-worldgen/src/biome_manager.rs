@@ -318,6 +318,182 @@ pub fn climate_sampler<'a>(samplers: &'a crate::settings::Samplers) -> Sampler<'
     }
 }
 
+#[cfg(test)]
+/// 一个 quart 角的三条扰动（`getFiddledDistance` 里的 `d0`、`d1`、`d2`）。只和种子、角的
+/// quart 坐标有关，和要查的那一格在角里的位置无关。
+///
+/// The three fiddles of one quart corner (`d0`, `d1`, `d2` in `getFiddledDistance`). They
+/// depend only on the seed and the corner's quart coordinates, not on the queried cell.
+fn corner_fiddles(seed: i64, x: i32, y: i32, z: i32) -> [f64; 3] {
+    let mut value = seed;
+    for coordinate in [x, y, z, x, y, z] {
+        value = lcg_next(value, i64::from(coordinate));
+    }
+    let dx = fiddle(value);
+    value = lcg_next(value, seed);
+    let dy = fiddle(value);
+    value = lcg_next(value, seed);
+    let dz = fiddle(value);
+    [dx, dy, dz]
+}
+
+/// 一个起点 quart 的八个角的扰动，按 [`fiddled_corner`] 的角顺序（x 外、y 中、z 内，
+/// 先低后高）。线性同余的前三步只看 x、x y、x y z，同一个前缀的角共用，结果和逐角调用
+/// [`corner_fiddles`] 逐位相同。
+///
+/// The fiddles of a base quart's eight corners, in [`fiddled_corner`]'s order (x outer,
+/// y middle, z inner, low before high). The first three LCG steps only see x, x y and
+/// x y z, so corners sharing a prefix share those steps; bit-identical to calling
+/// [`corner_fiddles`] per corner.
+fn cell_fiddles(seed: i64, quart_x: i32, quart_y: i32, quart_z: i32) -> [[f64; 3]; 8] {
+    let mut fiddles = [[0.0; 3]; 8];
+    for (step_x, x) in [quart_x, quart_x + 1].into_iter().enumerate() {
+        let after_x = lcg_next(seed, i64::from(x));
+        for (step_y, y) in [quart_y, quart_y + 1].into_iter().enumerate() {
+            let after_y = lcg_next(after_x, i64::from(y));
+            for (step_z, z) in [quart_z, quart_z + 1].into_iter().enumerate() {
+                let mut value = lcg_next(after_y, i64::from(z));
+                for coordinate in [x, y, z] {
+                    value = lcg_next(value, i64::from(coordinate));
+                }
+                let dx = fiddle(value);
+                value = lcg_next(value, seed);
+                let dy = fiddle(value);
+                value = lcg_next(value, seed);
+                let dz = fiddle(value);
+                fiddles[step_x * 4 + step_y * 2 + step_z] = [dx, dy, dz];
+            }
+        }
+    }
+    fiddles
+}
+
+/// 缓存多少个起点 quart。2 的幂。
+/// How many base quarts are cached. A power of two.
+const CORNER_CACHE_SLOTS: usize = 64;
+
+/// 还没算过这个格内位置。 / This in-cell position has not been computed yet.
+const UNKNOWN_CORNER: u8 = u8::MAX;
+
+#[derive(Debug, Clone, Copy)]
+struct CornerSlot {
+    /// `(种子, 起点 quart)`；`None` 表示空槽。 / `(seed, base quart)`; `None` is empty.
+    key: Option<(i64, i32, i32, i32)>,
+    /// 八个角的扰动，角的顺序和 [`fiddled_corner`] 一样。
+    /// The eight corners' fiddles, in [`fiddled_corner`]'s corner order.
+    fiddles: [[f64; 3]; 8],
+    /// 这一格在起点 quart 里的 64 个位置各自选中的角；[`UNKNOWN_CORNER`] 表示还没算。
+    /// The corner chosen for each of the 64 in-cell positions; [`UNKNOWN_CORNER`] if not
+    /// computed yet.
+    chosen: [u8; 64],
+}
+
+/// [`fiddled_corner`] 的带缓存版本，答案逐位相同。
+///
+/// 八角插值的大头是每个角九次线性同余和三次扰动，而这些只取决于种子和起点 quart
+/// （`(x - 2) >> 2` 这一组）；选哪个角只再取决于这一格在起点 quart 里的位置
+/// （`(x - 2) & 3` 这一组，共 64 种）。自然刷怪在同一高度、相邻几格反复问群系，起点 quart
+/// 大多相同，所以按起点 quart 记下八个角的扰动和每个格内位置选中的角。没算过的格内位置照
+/// 原来的算式、比较顺序和「严格小于才换」现算一次。
+///
+/// A cached [`fiddled_corner`] with bit-identical answers. Most of the octant
+/// interpolation is nine LCG steps and three fiddles per corner, which depend only on the
+/// seed and the base quart (`(x - 2) >> 2`); the chosen corner additionally depends only
+/// on the in-cell position (`(x - 2) & 3`, 64 cases). Natural spawning asks neighbouring
+/// cells at one height over and over, mostly sharing the base quart, so the corners'
+/// fiddles and each in-cell position's choice are remembered per base quart. A position
+/// not seen yet is computed with the original formula, order and strict "less than".
+#[derive(Debug, Clone)]
+pub struct CornerCache {
+    slots: [CornerSlot; CORNER_CACHE_SLOTS],
+}
+
+impl Default for CornerCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CornerCache {
+    /// 空表。`const`：线程本地变量可以常量初始化，访问时不用检查懒初始化。
+    ///
+    /// An empty table. `const`, so a thread-local can be constant-initialised and skip
+    /// the lazy-initialisation check on access.
+    pub const fn new() -> Self {
+        const EMPTY: CornerSlot = CornerSlot {
+            key: None,
+            fiddles: [[0.0; 3]; 8],
+            chosen: [UNKNOWN_CORNER; 64],
+        };
+        Self {
+            slots: [EMPTY; CORNER_CACHE_SLOTS],
+        }
+    }
+
+    /// 同 [`fiddled_corner`]。 / Same as [`fiddled_corner`].
+    pub fn fiddled_corner(&mut self, zoom_seed: i64, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+        let quart_x = java_floor_div(x.wrapping_sub(2), 4);
+        let quart_y = java_floor_div(y.wrapping_sub(2), 4);
+        let quart_z = java_floor_div(z.wrapping_sub(2), 4);
+        let (inner_x, inner_y, inner_z) = (
+            x.wrapping_sub(2) & 3,
+            y.wrapping_sub(2) & 3,
+            z.wrapping_sub(2) & 3,
+        );
+
+        let hash = (quart_x as u32).wrapping_mul(0x9E37_79B1)
+            ^ (quart_y as u32).wrapping_mul(0x85EB_CA77)
+            ^ (quart_z as u32).wrapping_mul(0xC2B2_AE3D);
+        let slot = &mut self.slots[(hash >> 26) as usize & (CORNER_CACHE_SLOTS - 1)];
+        let key = (zoom_seed, quart_x, quart_y, quart_z);
+        if slot.key != Some(key) {
+            slot.fiddles = cell_fiddles(zoom_seed, quart_x, quart_y, quart_z);
+            slot.chosen = [UNKNOWN_CORNER; 64];
+            slot.key = Some(key);
+        }
+
+        let inner = (inner_x * 16 + inner_y * 4 + inner_z) as usize;
+        if slot.chosen[inner] == UNKNOWN_CORNER {
+            let fraction_x = inner_x as f64 / 4.0;
+            let fraction_y = inner_y as f64 / 4.0;
+            let fraction_z = inner_z as f64 / 4.0;
+            let mut best = 0_u8;
+            let mut best_distance = f64::INFINITY;
+            for (corner, &[dx, dy, dz]) in slot.fiddles.iter().enumerate() {
+                let fx = if corner & 4 == 0 {
+                    fraction_x
+                } else {
+                    fraction_x - 1.0
+                };
+                let fy = if corner & 2 == 0 {
+                    fraction_y
+                } else {
+                    fraction_y - 1.0
+                };
+                let fz = if corner & 1 == 0 {
+                    fraction_z
+                } else {
+                    fraction_z - 1.0
+                };
+                // 和 `fiddled_distance` 同一个算式。 / The same formula as `fiddled_distance`.
+                let distance =
+                    (fx + dx) * (fx + dx) + (fy + dy) * (fy + dy) + (fz + dz) * (fz + dz);
+                if distance < best_distance {
+                    best = corner as u8;
+                    best_distance = distance;
+                }
+            }
+            slot.chosen[inner] = best;
+        }
+        let best = slot.chosen[inner];
+        (
+            if best & 4 == 0 { quart_x } else { quart_x + 1 },
+            if best & 2 == 0 { quart_y } else { quart_y + 1 },
+            if best & 1 == 0 { quart_z } else { quart_z + 1 },
+        )
+    }
+}
+
 /// 让 `DensitySampler` 在这个模块里可见，方便上面的类型别名。
 #[allow(dead_code)]
 type _DensitySampler = DensitySampler;
@@ -330,5 +506,68 @@ mod tests {
     fn obfuscate_seed_matches_guava() {
         // Guava `Hashing.sha256().hashLong(0).asLong()`。
         assert_eq!(obfuscate_seed(0), 0x7A_0B_81_A1_F5_70_55_AF_u64 as i64);
+    }
+
+    /// 共用前缀算出的八个角和逐角算的一样。 / Shared-prefix corners match per-corner ones.
+    #[test]
+    fn cell_fiddles_match_per_corner_fiddles() {
+        for seed in [0_i64, -1, 20_261_130, i64::MAX] {
+            let seed = obfuscate_seed(seed);
+            for (x, y, z) in [
+                (0, 0, 0),
+                (-1, 15, 7),
+                (7_499_999, -17, -7_499_999),
+                (3, 80, -4),
+            ] {
+                let all = cell_fiddles(seed, x, y, z);
+                for (corner, fiddles) in all.iter().enumerate() {
+                    let cx = x + i32::from(corner & 4 != 0);
+                    let cy = y + i32::from(corner & 2 != 0);
+                    let cz = z + i32::from(corner & 1 != 0);
+                    assert_eq!(*fiddles, corner_fiddles(seed, cx, cy, cz));
+                }
+            }
+        }
+    }
+
+    /// 带缓存的八角插值和原版本逐格一致：多个种子轮流用同一张表（槽位冲突、种子切换都要
+    /// 走到），坐标含负数、quart 边界两侧和世界边界附近的大坐标。
+    ///
+    /// The cached interpolation matches the original cell by cell: several seeds share one
+    /// table (slot collisions and seed switches), coordinates include negatives, both sides
+    /// of quart borders and large values near the world border.
+    #[test]
+    fn the_corner_cache_matches_the_uncached_interpolation() {
+        let mut cache = CornerCache::new();
+        let seeds = [0_i64, -1, 20_261_130, i64::MIN, 1_234_567_890_123_456_789];
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..200_000 {
+            let seed = obfuscate_seed(seeds[round % seeds.len()]);
+            let raw = next();
+            let (x, y, z) = if round % 3 == 0 {
+                (
+                    29_999_000 + (raw % 2_000) as i32 - 1_000,
+                    (raw >> 16) as i32 % 512 - 128,
+                    -29_999_000 + ((raw >> 32) % 2_000) as i32,
+                )
+            } else {
+                (
+                    (raw % 97) as i32 - 48,
+                    ((raw >> 16) % 450) as i32 - 100,
+                    ((raw >> 32) % 97) as i32 - 48,
+                )
+            };
+            assert_eq!(
+                cache.fiddled_corner(seed, x, y, z),
+                fiddled_corner(seed, x, y, z),
+                "seed {seed} at ({x}, {y}, {z})"
+            );
+        }
     }
 }
