@@ -154,6 +154,16 @@ impl ReplayPlayers {
             .blocked
     }
 
+    /// 让玩家朝 `yaw`（身体和头一起），举盾的格挡角度读头的朝向。
+    ///
+    /// Face the player towards `yaw` (body and head); the shield angle reads the head yaw.
+    pub fn face(&mut self, target: EntityUid, yaw: f32) {
+        if let Some(player) = self.region.players.get_mut(&PlayerId(target)) {
+            player.yaw = yaw;
+            player.head_yaw = yaw;
+        }
+    }
+
     /// 盾牌 / 图腾场景：给玩家副手放一件物品。
     ///
     /// Shield / totem scenes: put an item in the player's off hand.

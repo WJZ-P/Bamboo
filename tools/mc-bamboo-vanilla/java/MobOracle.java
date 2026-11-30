@@ -338,7 +338,7 @@ public final class MobOracle {
                     "arrow_no_gravity", "arrow_despawn", "arrow_flame_hit", "arrow_flame_rejected",
                     "arrow_piercing_hit", "arrow_piercing_rejected",
                     "arrow_water_crossing", "arrow_water_after_pierce", "arrow_tipped_hit", "arrow_tipped_fade", "arrow_spectral_hit", "arrow_power_punch_hit",
-                    "skeleton_bow_normal", "skeleton_bow_hard",
+                    "skeleton_bow_normal", "skeleton_bow_hard", "skeleton_bow_shield",
                     "stray_bow_normal", "bogged_bow_normal", "bogged_bow_hard",
                     "parched_bow_normal", "parched_bow_hard",
                     "skeleton_freeze", "bogged_shear",
@@ -10812,6 +10812,10 @@ public final class MobOracle {
         // are shared with the skeletons.
         boolean pillager = name.startsWith("pillager_crossbow");
         boolean skeleton = name.startsWith("skeleton_") || stray || bogged || parched || pillager;
+        // 骷髅射举盾的玩家：箭整下被挡、按 `REVERSE` 弹开，盾牌扣耐久。
+        // A skeleton shoots a player holding up a shield: blocked arrows bounce back
+        // (`REVERSE`) and wear the shield.
+        boolean shieldTarget = name.equals("skeleton_bow_shield");
         boolean wall = name.equals("arrow_hits_wall");
         boolean overlap = name.equals("arrow_block_overlaps_flight");
         boolean noGravity = name.equals("arrow_no_gravity");
@@ -10939,13 +10943,29 @@ public final class MobOracle {
         ServerPlayer player = new ServerPlayer(official.server, world,
                 new GameProfile(new UUID(1L, 2L), "ArrowOracle"), ClientInformation.createDefault());
         player.setId(playerId);
-        double playerX = (effectHit || channeling) ? 18.5 : skeleton ? 11.5
+        // 骷髅射盾：近一点，箭走得平，从正面撞进玩家的包围盒（11 格远的箭从头顶落进去，
+        // 落点在玩家中心后面，盾牌不挡）。
+        // Skeleton vs shield: closer, so arrows fly flat into the front of the box (from
+        // 11 blocks they drop through the top behind the player's centre and miss the shield).
+        double playerX = shieldTarget ? 5.5 : (effectHit || channeling) ? 18.5 : skeleton ? 11.5
                 : (waterTail || piercing) ? 2.0 : hasWall ? 18.5 : 6.5;
         player.setPos(playerX, 64.0, 0.5);
         setRandom(player, ENTITY_RANDOM_SEED);
         player.setYRot(0.0F);
         player.setYHeadRot(0.0F);
         player.setYBodyRot(0.0F);
+        if (shieldTarget) {
+            // 朝西（yaw 90，视线 -X）面对骷髅，副手举盾已过 5 刻延迟。
+            // Face west (yaw 90, looking along -X) at the skeleton with the off-hand
+            // shield raised past its five-tick delay.
+            player.setYRot(90.0F);
+            player.setYHeadRot(90.0F);
+            player.setYBodyRot(90.0F);
+            player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.SHIELD));
+            player.startUsingItem(InteractionHand.OFF_HAND);
+            putInt(LivingEntity.class, player, "useItemRemaining",
+                    player.getUseItem().getUseDuration(player) - 5);
+        }
         if (flame) {
             player.setRemainingFireTicks(37);
             player.setTicksFrozen(80);
@@ -11218,6 +11238,15 @@ public final class MobOracle {
                 }
                 if (player.damageCooldownTime > 0) player.damageCooldownTime--;
                 if (player.hurtTime > 0) player.hurtTime--;
+                if (shieldTarget) {
+                    // 玩家不 tick：举盾倒计时和物品冷却手动推进（同 `ShieldScenes.tickPlayer`）。
+                    // Players do not tick: advance the raised shield and cooldowns by hand.
+                    if (player.isUsingItem()) {
+                        putInt(LivingEntity.class, player, "useItemRemaining",
+                                getInt(LivingEntity.class, player, "useItemRemaining") - 1);
+                    }
+                    player.getCooldowns().tick();
+                }
                 if (shooter != null) {
                     shooter.checkDespawn();
                     shooter.commonTick();
@@ -11396,6 +11425,11 @@ public final class MobOracle {
                             .append(']');
                 }
             }
+            if (shieldTarget) {
+                // 举盾的玩家：和 `ShieldScenes.state` 同一份状态（这里没有生物列）。
+                // The shield-raising player: the same state as `ShieldScenes.state` (no mob rows).
+                frames.append(",\"shield\":").append(ShieldScenes.state(List.of(), player));
+            }
             if (enchanted) {
                 Vec3 delta = player.getDeltaMovement();
                 frames.append(",\"playerMotion\":[")
@@ -11426,6 +11460,7 @@ public final class MobOracle {
         if (name.equals("arrow_hits_player") && player.getHealth() == 20.0F
                 || hasWall && embeds == 0 || overlap && embeds != ticks - 1
                 || skeleton && !passive && arrows.size() < 2
+                || shieldTarget && player.getItemInHand(InteractionHand.OFF_HAND).getDamageValue() == 0
                 || freeze && (conversions != 1 || shooter.getType() != EntityTypes.STRAY
                         || !shooter.getMainHandItem().is(Items.BOW))
                 || shear && (sheared != 1 || !((net.minecraft.world.entity.monster.skeleton.Bogged) shooter).isSheared())
@@ -11433,7 +11468,11 @@ public final class MobOracle {
                 || parched && !player.hasEffect(MobEffects.WEAKNESS)
                 || despawn && (embeds < 2 || !arrows.getFirst().isRemoved())
                 || fade && (puffs[0] != 1 || ((net.minecraft.world.entity.projectile.arrow.Arrow) arrows.getFirst()).getColor() != -1)) {
-            throw new IllegalStateException("projectile scenario failed to exercise " + name);
+            throw new IllegalStateException("projectile scenario failed to exercise " + name
+                    + " arrows=" + arrows.size() + " health=" + player.getHealth()
+                    + " shieldDamage=" + player.getItemInHand(InteractionHand.OFF_HAND).getDamageValue()
+                    + " using=" + player.isUsingItem() + " head=" + player.getYHeadRot()
+                    + " blocking=" + player.getItemBlockingWith() + " remaining=" + player.getUseItemRemainingTicks());
         }
         // 死亡 / 旁观主人必须掉出一件拾取物；下线主人外层短路，一件都不能掉。
         // A dead / spectator owner must drop the pickup; an offline owner

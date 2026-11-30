@@ -802,10 +802,15 @@ pub(crate) fn send_to_tracking_and_self(parts: &mut HurtParts<'_>, id: PlayerId,
 }
 
 /// 把官方 `getHurtDir()` 的偏角写进 `HurtAnimation` 包。
-/// 官方在 `ServerPlayer.indicateDamage` 里把 `atan2(dz, dx)` 的角度减去 `yRot`，
-/// `Player.hurt` 已经存好这个值。
+/// 官方 `ServerPlayer.indicateDamage` 是 `(float) (atan2(dz, dx) * 57.29… - (double) yRot)`：
+/// 减朝向在 `double` 上做完才转 `float`，朝向不是 0 时和先转 `float` 再减差一个末位。
+///
+/// The `getHurtDir()` angle for the `HurtAnimation` packet. Vanilla's
+/// `ServerPlayer.indicateDamage` is `(float) (atan2(dz, dx) * 57.29… - (double) yRot)`: the
+/// yaw is subtracted in `double` before narrowing, which differs in the last bit from a
+/// `float` subtraction once the yaw is not zero.
 pub(crate) fn hurt_yaw(player: &Player) -> f32 {
-    player.health.hurt_dir - player.yaw
+    (player.health.hurt_dir - f64::from(player.yaw)) as f32
 }
 
 /// `LivingEntity.knockback`：0.4 强度，方向是来源位置减玩家位置。

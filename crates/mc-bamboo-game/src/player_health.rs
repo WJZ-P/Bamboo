@@ -58,8 +58,13 @@ pub(crate) struct PlayerHealth {
     pub food: FoodData,
     /// 上次受伤的伤害种类（不含攻击者），`lastDamageSource`。
     pub last_damage_source: Option<mc_bamboo_blocks::entity::mob::DamageKind>,
-    /// 上次受伤的方向，用于受伤动画的 `yaw`。
-    pub hurt_dir: f32,
+    /// 上次受伤的方向 `atan2(dz, dx) * 57.2957763671875`（`double`，还没减朝向），
+    /// 受伤动画的 `yaw` 由 [`crate::player_hurt::hurt_yaw`] 在 `double` 上减朝向再转 `float`。
+    ///
+    /// The last hurt direction `atan2(dz, dx) * 57.2957763671875` as a `double`, before the
+    /// yaw is subtracted; [`crate::player_hurt::hurt_yaw`] subtracts it in `double` and
+    /// narrows to `float` for the hurt animation.
+    pub hurt_dir: f64,
 }
 
 impl Default for PlayerHealth {
@@ -299,7 +304,7 @@ impl PlayerHealth {
             // ServerPlayer.indicateDamage：同一击退方向先取 atan2(dz, dx)，再减玩家朝向。
             // ServerPlayer.indicateDamage takes atan2(dz, dx) of the knockback direction.
             // 官方 `Mth.atan2` 再乘 `57.2957763671875d`（常量，不是 180/PI）。
-            self.hurt_dir = (mc_bamboo_core::mth::atan2(dz, dx) * 57.295_776_367_187_5_f64) as f32;
+            self.hurt_dir = mc_bamboo_core::mth::atan2(dz, dx) * 57.295_776_367_187_5_f64;
         }
         Some(outcome)
     }
