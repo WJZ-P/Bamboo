@@ -438,8 +438,11 @@ pub(crate) fn apply(me: &mut Entity, world: &mut World<'_>) {
                 candidates.push(Victim::Mob(other.uid, other.position));
             }
         });
+    // `getEntitiesOfClass(LivingEntity, box)` 缺省带 `NO_SPECTATORS`。
+    // `getEntitiesOfClass(LivingEntity, box)` applies `NO_SPECTATORS` by default.
     world.level().for_each_player(&mut |player| {
-        if player.alive && super::arrow::player_box(player).intersects(area) {
+        if player.alive && !player.spectator && super::arrow::player_box(player).intersects(area)
+        {
             candidates.push(Victim::Player(player.uid, player.position));
         }
     });
