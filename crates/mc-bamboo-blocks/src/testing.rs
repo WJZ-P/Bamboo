@@ -92,6 +92,10 @@ pub(crate) struct TestLevel {
     ///
     /// The PVP flag in `ServerPlayer.canHarmPlayer`, on by default.
     pub(crate) pvp: bool,
+    /// 对每名玩家都受出生点保护的格子（[`Level::spawn_protected`]）。
+    ///
+    /// Cells under spawn protection for every player ([`Level::spawn_protected`]).
+    pub(crate) spawn_protected: HashSet<BlockPos>,
 }
 
 impl TestLevel {
@@ -127,6 +131,7 @@ impl TestLevel {
             poi: PoiStore::new(),
             teams_allow_damage: None,
             pvp: true,
+            spawn_protected: HashSet::new(),
         }
     }
 
@@ -309,6 +314,10 @@ impl Level for TestLevel {
 
     fn world_border(&self) -> crate::WorldBorder {
         self.border.clone()
+    }
+
+    fn spawn_protected(&self, _player: crate::entity::EntityUid, pos: BlockPos) -> bool {
+        self.spawn_protected.contains(&pos)
     }
 
     fn chunk_ticks_blocks(&self, chunk: ChunkPos) -> bool {
