@@ -40,6 +40,7 @@ mod block_items;
 #[doc(hidden)]
 pub mod boat_facts;
 mod book;
+mod camera;
 mod campfire;
 mod chat;
 mod chunk_assemble;
@@ -142,6 +143,7 @@ mod profiler;
 pub mod raid;
 #[cfg(not(feature = "oracle-samples"))]
 mod raid;
+mod recipe_book;
 pub mod region;
 #[cfg(feature = "oracle-samples")]
 mod replay_players;
@@ -852,6 +854,33 @@ pub fn scheduled_events_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::T
     TimerQueue::from_tag(tag).to_tag()
 }
 
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：这些区块被 `/forceload` 时 Bamboo 写出的
+/// `chunk_tickets.dat` 的 `data` 复合标签。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the `data` compound of the
+/// `chunk_tickets.dat` Bamboo writes with these chunks force-loaded. Gated behind
+/// `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn chunk_tickets_sample(forced: &[(i32, i32)]) -> mc_bamboo_nbt::Tag {
+    let set = forced
+        .iter()
+        .map(|&(x, z)| mc_bamboo_core::ChunkPos::new(x, z))
+        .collect();
+    save_data::chunk_tickets_tag(&set)
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：Bamboo 启动时从 `chunk_tickets.dat` 恢复的强制区块。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the forced chunks Bamboo restores
+/// from `chunk_tickets.dat` at startup.
+#[cfg(feature = "oracle-samples")]
+pub fn chunk_tickets_forced(tag: &mc_bamboo_nbt::Tag) -> Vec<(i32, i32)> {
+    save_data::parse_chunk_tickets(tag)
+        .into_iter()
+        .map(|pos| (pos.x, pos.z))
+        .collect()
+}
+
 /// 供 `mc-bamboo-vanilla saved-data` 对拍：返回 Bamboo 编码器给这份配置写出的
 /// `world_gen_settings.dat` 的 `data` 复合标签，让官方 `WorldGenSettings.CODEC` 复核
 /// 噪声生成器的形状。只在 `oracle-samples` feature 下编进库里。
@@ -1112,12 +1141,24 @@ pub fn replay_execute(line: &str) -> [i32; 7] {
         Some((setups, measured)) => (setups, measured),
         None => ("", line),
     };
+    // `/spreadplayers` 的随机种子官方每次都不一样：两边都固定成同一个数（Java 侧见
+    // `ExecuteOracle.spreadPlayersPinned`）。
+    // Vanilla's `/spreadplayers` seed differs every run: both sides pin the same number
+    // (Java side: `ExecuteOracle.spreadPlayersPinned`).
+    const SPREAD_SEED: i64 = 0x5eed;
+    let pin = |part: &str| {
+        if part.starts_with("spreadplayers ") {
+            command::spread::pin_random_seed(SPREAD_SEED);
+        }
+    };
     for setup in setups.split(" ;; ").filter(|setup| !setup.is_empty()) {
+        pin(setup);
         command::on_command_public(&mut global, &mut region, id, setup);
         global.publish(&mut region);
         region.links.flush();
     }
     let mut feedback = Vec::new();
+    pin(measured);
     command::on_command_public_feedback(&mut global, &mut region, id, measured, &mut feedback);
     region.links.flush();
     // 设了 `EXECUTE_ORACLE_TRACE` 时打出反馈原文，和 Java 侧的同名开关对着看。

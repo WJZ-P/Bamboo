@@ -42,12 +42,10 @@ pub(crate) fn grant(region: &mut Region, player: PlayerId, index: usize) {
             }
         }
     }
-    if !rewards.recipes.is_empty()
-        && let Some(player) = region.players.get_mut(&player)
-    {
-        for recipe in &rewards.recipes {
-            player.advancements.known_recipes.insert(recipe.clone());
-        }
+    // `AdvancementRewards.grant` → `ServerPlayer.awardRecipesByKey`：进配方书。
+    // `AdvancementRewards.grant` → `ServerPlayer.awardRecipesByKey`: into the recipe book.
+    if !rewards.recipes.is_empty() {
+        crate::recipe_book::award_by_key(region, player, &rewards.recipes);
     }
     // Bamboo 没有函数系统：官方的 `function` 奖励在这里跳过，见文档。
     crate::advancements::announce(region, player, index);

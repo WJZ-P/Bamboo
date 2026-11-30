@@ -373,9 +373,21 @@ fn viewer_changes(region: &Region, target: &Player) -> Option<ViewerChanges> {
 /// `viewer` 的客户端现在应该有 `target` 这个实体。没有滞后区间，条件一不成立就移除。
 /// 范围看观察者的视距，所以不对称：A 看得到 B 时 B 不一定看得到 A。
 ///
-/// 官方还要看旁观模式。M2 全员创造模式，这一项总是成立。
+/// 旁观模式照官方 `ServerPlayer.broadcastToPlayer`：旁观的观察者只看得见镜头在自己身上的
+/// 玩家；不是旁观的观察者看不见旁观者。
+///
+/// Spectator mode follows official `ServerPlayer.broadcastToPlayer`: a spectating viewer
+/// sees only players whose camera is on themselves; a non-spectating viewer never sees a
+/// spectator.
 fn is_visible(viewer: &Player, target: &Player, server_view_distance: i32) -> bool {
     if viewer.id == target.id {
+        return false;
+    }
+    if viewer.game_mode == GameMode::Spectator {
+        if target.camera.is_some() {
+            return false;
+        }
+    } else if target.game_mode == GameMode::Spectator {
         return false;
     }
     let range = visible_range(viewer.view_distance(server_view_distance));

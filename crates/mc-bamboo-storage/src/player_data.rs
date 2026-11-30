@@ -78,6 +78,11 @@ pub struct PlayerData {
     pub on_ground: bool,
     pub invulnerable: bool,
     pub portal_cooldown: i32,
+    /// `Entity.tags`：`/tag` 加的标签，按官方 `HashSet` 的遍历顺序。空表时官方不写这个键。
+    ///
+    /// `Entity.tags`: the `/tag` tags in official `HashSet` iteration order. Vanilla
+    /// omits the key when the set is empty.
+    pub tags: Vec<String>,
     pub health: f32,
     pub hurt_time: i16,
     pub death_time: i16,
@@ -148,6 +153,13 @@ pub struct PlayerData {
     pub shoulder_right: Option<Tag>,
     pub abilities: Abilities,
     pub seen_credits: bool,
+    /// `ServerPlayer` 的 `recipeBook`（`ServerRecipeBook.Packed.CODEC`）：整条复合标签由游戏层
+    /// 构造和解析，本层原样读写。`None` 表示不写这个键（官方总是写，游戏层每次存盘都给）。
+    ///
+    /// `ServerPlayer`'s `recipeBook` (`ServerRecipeBook.Packed.CODEC`): the game layer builds
+    /// and parses the compound; this layer reads and writes it verbatim. `None` omits the
+    /// key (vanilla always writes it, and the game layer supplies it on every save).
+    pub recipe_book: Option<Tag>,
     pub spawn_extra_particles_on_fall: bool,
     /// `ServerPlayer` 的 `warden_spawn_tracker`：监守者警告等级，`WardenSpawnTracker.CODEC`
     /// 的三个字段，官方总是写这个键。
@@ -345,6 +357,7 @@ impl Default for PlayerData {
             on_ground: false,
             invulnerable: false,
             portal_cooldown: 0,
+            tags: Vec::new(),
             health: DEFAULT_HEALTH,
             hurt_time: 0,
             death_time: 0,
@@ -376,6 +389,7 @@ impl Default for PlayerData {
             shoulder_right: None,
             abilities: Abilities::default(),
             seen_credits: false,
+            recipe_book: None,
             spawn_extra_particles_on_fall: false,
             warden_spawn_tracker: WardenSpawnTracker::default(),
             problems: Vec::new(),
@@ -401,6 +415,7 @@ const KNOWN_KEYS: &[&str] = &[
     "Invulnerable",
     "PortalCooldown",
     "UUID",
+    "Tags",
     "Health",
     "HurtTime",
     "DeathTime",
@@ -432,6 +447,7 @@ const KNOWN_KEYS: &[&str] = &[
     "playerGameType",
     "previousPlayerGameType",
     "seenCredits",
+    "recipeBook",
     "spawn_extra_particles_on_fall",
     "warden_spawn_tracker",
 ];
@@ -512,6 +528,13 @@ impl PlayerData {
         );
         push(&mut root, "PortalCooldown", Tag::Int(self.portal_cooldown));
         push(&mut root, "UUID", Tag::IntArray(self.uuid.to_vec()));
+        if !self.tags.is_empty() {
+            push(
+                &mut root,
+                "Tags",
+                Tag::List(self.tags.iter().cloned().map(Tag::String).collect()),
+            );
+        }
         push(&mut root, "Health", zero_float(self.health));
         push(&mut root, "HurtTime", Tag::Short(self.hurt_time));
         push(&mut root, "DeathTime", Tag::Short(self.death_time));
@@ -599,6 +622,9 @@ impl PlayerData {
             "seenCredits",
             Tag::Byte(i8::from(self.seen_credits)),
         );
+        if let Some(book) = &self.recipe_book {
+            push(&mut root, "recipeBook", book.clone());
+        }
         push(
             &mut root,
             "spawn_extra_particles_on_fall",
@@ -642,6 +668,7 @@ impl PlayerData {
         data.on_ground = opt_bool(entries, "OnGround", false)?;
         data.invulnerable = opt_bool(entries, "Invulnerable", false)?;
         data.portal_cooldown = opt_int(entries, "PortalCooldown", 0)?;
+        data.tags = decode_tags(field_of(entries, "Tags"));
         data.health = opt_f32(entries, "Health", DEFAULT_HEALTH)?;
         data.hurt_time = opt_short(entries, "HurtTime", 0)?;
         data.death_time = opt_short(entries, "DeathTime", 0)?;
@@ -685,6 +712,12 @@ impl PlayerData {
             None => None,
         };
         data.seen_credits = opt_bool(entries, "seenCredits", false)?;
+        // `ValueInput.read("recipeBook", Packed.CODEC)`：不是复合标签按没有处理。
+        // `ValueInput.read("recipeBook", Packed.CODEC)`: a non-compound reads as absent.
+        data.recipe_book = match field_of(entries, "recipeBook") {
+            Some(tag @ Tag::Compound(_)) => Some(tag.clone()),
+            _ => None,
+        };
         data.spawn_extra_particles_on_fall =
             opt_bool(entries, "spawn_extra_particles_on_fall", false)?;
         data.warden_spawn_tracker =
@@ -780,6 +813,26 @@ fn shoulder_tag(entries: &[(String, Tag)], key: &str) -> Option<Tag> {
         Some(tag @ Tag::Compound(inner)) if !inner.is_empty() => Some(tag.clone()),
         _ => None,
     }
+}
+
+/// `Entity.load` 的 `Tags`：`Codec.STRING.listOf()` 读出来逐个加进 `HashSet`（按它的遍历顺序
+/// 排、去重）；不是列表时按空，列表里不是字符串的元素丢掉（`resultOrPartial`）。
+///
+/// `Tags` in `Entity.load`: `Codec.STRING.listOf()` added to the `HashSet` one by one (in
+/// its iteration order, deduplicated); a non-list reads as empty and non-string elements
+/// are dropped (`resultOrPartial`).
+fn decode_tags(tag: Option<&Tag>) -> Vec<String> {
+    let Some(Tag::List(values)) = tag else {
+        return Vec::new();
+    };
+    let strings = values
+        .iter()
+        .filter_map(|value| match value {
+            Tag::String(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    mc_bamboo_protocol::components::java_hash::hash_set_order(strings)
 }
 
 fn decode_abilities(tag: &Tag) -> Result<Abilities, PlayerDataError> {

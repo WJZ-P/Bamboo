@@ -158,9 +158,11 @@ pub enum ArgumentType {
     ///
     /// Vanilla's `FeatureArgument`: a registered feature or an inline definition.
     Feature,
-    /// 官方 `ResourceKeyArgument`，执行时查注册表。
+    /// 官方 `ResourceKeyArgument`：解析时只读标识符，执行时再查注册表（`/place` 查结构和
+    /// 模板池，`/recipe` 查配方）。
     ///
-    /// Vanilla's `ResourceKeyArgument`, resolved against the registry at execution.
+    /// Vanilla's `ResourceKeyArgument`: parsing only reads the identifier and the registry
+    /// lookup happens when run (`/place` looks up structures and pools, `/recipe` recipes).
     ResourceKey {
         registry: &'static str,
     },
@@ -199,7 +201,20 @@ pub enum ArgumentType {
     ContextFloatProvider,
     /// 官方 `ItemSlotsArgument`（`/data modify` 的 compute 用不到，树里预留）。
     ItemSlots,
+    /// 官方 `SwingAnimationArgument`：`none` / `whack` / `stab`，结果是名字字符串。
+    ///
+    /// Official `SwingAnimationArgument`: `none` / `whack` / `stab`; the value is the name.
+    SwingAnimation,
+    /// 官方 `ColumnPosArgument`：两个整数水平坐标，结果是 [`Value::Vec2`]。
+    ///
+    /// Official `ColumnPosArgument`: two integer horizontal coordinates, a [`Value::Vec2`].
+    ColumnPos,
 }
+
+/// 官方 `SwingAnimationType` 的三个名字，按枚举顺序（补全也按这个顺序）。
+///
+/// The three official `SwingAnimationType` names in enum order (suggestions follow it).
+pub const SWING_ANIMATIONS: [&str; 3] = ["none", "whack", "stab"];
 
 impl ArgumentType {
     /// 官方注册表里的参数类型名。版本相关的数字 ID 在 `mc-bamboo-data` 里。
@@ -259,6 +274,8 @@ impl ArgumentType {
             Self::ContextIntProvider => "minecraft:context_int_provider",
             Self::ContextFloatProvider => "minecraft:context_float_provider",
             Self::ItemSlots => "minecraft:item_slots",
+            Self::SwingAnimation => "minecraft:swing_animation",
+            Self::ColumnPos => "minecraft:column_pos",
         }
     }
 
@@ -320,6 +337,8 @@ impl ArgumentType {
             Self::ContextIntProvider => registry::CONTEXT_INT_PROVIDER,
             Self::ContextFloatProvider => registry::CONTEXT_FLOAT_PROVIDER,
             Self::ItemSlots => registry::ITEM_SLOTS,
+            Self::SwingAnimation => registry::SWING_ANIMATION,
+            Self::ColumnPos => registry::COLUMN_POS,
         }
     }
 
@@ -422,6 +441,19 @@ impl ArgumentType {
                 Ok(Value::String(reader.read_unquoted_string()))
             }
             Self::ItemSlots => Ok(Value::String(reader.read_unquoted_string())),
+            Self::ColumnPos => coordinates::parse_column_pos(reader),
+            Self::SwingAnimation => {
+                // 官方 `SwingAnimationArgument.parse`：读不带引号的词，认不出时
+                // `createWithContext`，游标停在词尾。
+                // Official `SwingAnimationArgument.parse`: read an unquoted word; an unknown
+                // one fails through `createWithContext` with the cursor after the word.
+                let name = reader.read_unquoted_string();
+                if SWING_ANIMATIONS.contains(&name.as_str()) {
+                    Ok(Value::String(name))
+                } else {
+                    Err(ParseError::text("argument.swing_animation.invalid", name))
+                }
+            }
         }
     }
 
@@ -489,6 +521,20 @@ impl ArgumentType {
             Self::DisplaySlot => scoreboard::suggest_slots(lower, out),
             Self::TeamColor => scoreboard::suggest_colors(lower, out),
             Self::ScoreHolder { .. } => scoreboard::suggest_holders(lower, player_names, out),
+            Self::SwingAnimation => suggest_all(&SWING_ANIMATIONS, lower, out),
+            // `ResourceKeyArgument.listSuggestions` 带 `/recipe` 的 `LEARNABLE_RECIPE` 过滤：
+            // 配方注册表客户端没有，补全回到服务端来做。
+            // `ResourceKeyArgument.listSuggestions` with `/recipe`'s `LEARNABLE_RECIPE`
+            // filter: the client lacks the recipe registry, so the server suggests.
+            Self::ResourceKey {
+                registry: "minecraft:recipe",
+            } => {
+                for recipe in mc_bamboo_data::recipes::RECIPES {
+                    if recipe.kind.is_learnable() {
+                        suggest_identifier(recipe.id, lower, out);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -800,6 +846,11 @@ fn registry_entries(registry: &str) -> Option<&'static [&'static str]> {
     if registry == "minecraft:mob_effect" {
         return Some(mc_bamboo_data::registries::mob_effect::NAMES);
     }
+    // 属性注册表同样是内置的（`/attribute` 的参数要查它）。
+    // The attribute registry is built in as well, needed by `/attribute`.
+    if registry == "minecraft:attribute" {
+        return Some(mc_bamboo_data::registries::attribute::NAMES);
+    }
     mc_bamboo_data::registries::SYNCED_REGISTRIES
         .iter()
         .find(|synced| synced.name == registry)
@@ -1099,6 +1150,50 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.key, "argument.entity.selector.not_allowed");
         assert_eq!(reader.cursor(), 0);
+    }
+
+    #[test]
+    fn column_positions_take_two_integer_world_coordinates() {
+        assert_eq!(ArgumentType::ColumnPos.parser_id(), 9);
+        let mut reader = StringReader::new("~1 -20 rest");
+        let Value::Vec2([x, z]) = ArgumentType::ColumnPos.parse(&mut reader).unwrap() else {
+            panic!("a column position is a Vec2");
+        };
+        assert!(x.relative && x.value == 1.0);
+        assert!(!z.relative && z.value == -20.0);
+        assert_eq!(reader.remaining(), " rest");
+        // 整数坐标不加 0.5，也不认小数。
+        // Integer coordinates are not centred and reject decimals.
+        let mut reader = StringReader::new("1.5 2");
+        assert!(ArgumentType::ColumnPos.parse(&mut reader).is_err());
+        let mut reader = StringReader::new("7");
+        let error = ArgumentType::ColumnPos.parse(&mut reader).unwrap_err();
+        assert_eq!(error.key, "argument.pos2d.incomplete");
+        assert_eq!(reader.cursor(), 0);
+        let mut reader = StringReader::new("^ ^");
+        assert_eq!(
+            ArgumentType::ColumnPos.parse(&mut reader).unwrap_err().key,
+            "argument.pos.mixed"
+        );
+    }
+
+    #[test]
+    fn swing_animations_parse_by_name_and_keep_the_cursor_after_a_bad_word() {
+        assert_eq!(ArgumentType::SwingAnimation.parser_id(), 60);
+        let mut reader = StringReader::new("stab 5");
+        assert_eq!(
+            ArgumentType::SwingAnimation.parse(&mut reader).unwrap(),
+            Value::String("stab".to_owned())
+        );
+        assert_eq!(reader.remaining(), " 5");
+        let mut reader = StringReader::new("poke");
+        let error = ArgumentType::SwingAnimation.parse(&mut reader).unwrap_err();
+        assert_eq!(error.key, "argument.swing_animation.invalid");
+        assert_eq!(error.args, [crate::ErrorArg::Text("poke".into())]);
+        assert_eq!(reader.cursor(), 4);
+        let mut out = Vec::new();
+        ArgumentType::SwingAnimation.suggest("", &[], &mut out);
+        assert_eq!(out, SWING_ANIMATIONS);
     }
 
     #[test]

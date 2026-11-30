@@ -559,6 +559,31 @@ public final class PlayerDataOracle {
             fields.addProperty("ender_pearl_count",
                     input.childrenListOrEmpty("ender_pearls").stream().count());
             fields.add("ender_pearls", Oracle.canonical(original.getListOrEmpty("ender_pearls")));
+            // `Entity.load`：`Tags` 经官方 `TAG_LIST_CODEC` 读出来加进一个新的 `HashSet`；
+            // 按集合的遍历顺序比。
+            // `Entity.load`: `Tags` read through the official `TAG_LIST_CODEC` into a fresh
+            // `HashSet`; compared in the set's iteration order.
+            var tags = new java.util.HashSet<String>();
+            input.read("Tags", entityTagCodec()).ifPresent(tags::addAll);
+            JsonArray tagArray = new JsonArray();
+            tags.forEach(tagArray::add);
+            fields.add("tags", tagArray);
+            // `ServerPlayer.readAdditionalSaveData`：`recipeBook` 经 `ServerRecipeBook.Packed.CODEC`
+            // 读。官方的两个配方集合是按对象身份的哈希集合，写出的顺序每次运行都不同，所以按排好序的
+            // 集合比；开关按 `RecipeBookSettings.MAP_CODEC` 写回来比。
+            // `ServerPlayer.readAdditionalSaveData`: `recipeBook` reads through
+            // `ServerRecipeBook.Packed.CODEC`. Vanilla's two recipe sets are identity hash sets
+            // whose written order changes between runs, so they are compared as sorted sets;
+            // the flags are written back through `RecipeBookSettings.MAP_CODEC`.
+            input.read("recipeBook", net.minecraft.stats.ServerRecipeBook.Packed.CODEC).ifPresent(packed -> {
+                fields.add("recipe_known", sortedKeys(packed.known()));
+                fields.add("recipe_highlight", sortedKeys(packed.highlight()));
+                CompoundTag settings = (CompoundTag) net.minecraft.stats.ServerRecipeBook.Packed.CODEC
+                        .encodeStart(ops(), packed).getOrThrow();
+                settings.remove("recipes");
+                settings.remove("toBeDisplayed");
+                fields.add("recipe_settings", canonical(settings));
+            });
             // `ServerPlayer.loadAndSpawnParentVehicle` 读的是
             // `ValueInput.child("RootVehicle")`；这里比官方读回的整条标签。
             input.child("RootVehicle").ifPresent(child -> {
@@ -637,6 +662,19 @@ public final class PlayerDataOracle {
                     input.read("warden_spawn_tracker",
                             net.minecraft.world.entity.monster.warden.WardenSpawnTracker.CODEC)
                             .orElseGet(net.minecraft.world.entity.monster.warden.WardenSpawnTracker::new));
+            // `Entity.saveWithoutId`：标签不空才写 `Tags`，是 `List.copyOf(tags)`（`HashSet` 顺序）。
+            // `Entity.saveWithoutId`: `Tags` only when not empty, as `List.copyOf(tags)` (`HashSet`
+            // order).
+            var tags = new java.util.HashSet<String>();
+            input.read("Tags", entityTagCodec()).ifPresent(tags::addAll);
+            if (!tags.isEmpty()) {
+                putCodec(tag, "Tags", entityTagCodec(), List.copyOf(tags));
+            }
+            // `recipeBook` 照 `Packed.CODEC` 读写一遍（集合顺序见 `playerFields` 的说明）。
+            // `recipeBook` goes through `Packed.CODEC` once (set order: see `playerFields`).
+            input.read("recipeBook", net.minecraft.stats.ServerRecipeBook.Packed.CODEC)
+                    .ifPresent(packed -> putCodec(tag, "recipeBook",
+                            net.minecraft.stats.ServerRecipeBook.Packed.CODEC, packed));
             tag.putInt("DataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
             // 官方读时忽略的键，Bamboo 会原样保留：官方的写回里也把它们带上，方便按键比较。
             for (String key : original.keySet()) {
@@ -645,6 +683,31 @@ public final class PlayerDataOracle {
                 }
             }
             return tag;
+        }
+
+        /** 官方 `Entity.TAG_LIST_CODEC`（`Codec.STRING.sizeLimitedListOf(1024)`）。 */
+        @SuppressWarnings("unchecked")
+        private static com.mojang.serialization.Codec<List<String>> entityTagCodec() {
+            try {
+                var field = net.minecraft.world.entity.Entity.class.getDeclaredField("TAG_LIST_CODEC");
+                field.setAccessible(true);
+                return (com.mojang.serialization.Codec<List<String>>) field.get(null);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException(error);
+            }
+        }
+
+        private static net.minecraft.resources.ResourceKey<net.minecraft.world.item.crafting.Recipe<?>> recipeKey(
+                String id) {
+            return net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.RECIPE,
+                    net.minecraft.resources.Identifier.parse(id));
+        }
+
+        private static JsonArray sortedKeys(
+                List<net.minecraft.resources.ResourceKey<net.minecraft.world.item.crafting.Recipe<?>>> keys) {
+            JsonArray out = new JsonArray();
+            keys.stream().map(key -> key.identifier().toString()).sorted().forEach(out::add);
+            return out;
         }
 
         private List<ItemStackWithSlot> inventoryOf(ValueInput input, String name) {
@@ -811,6 +874,46 @@ public final class PlayerDataOracle {
             // Bamboo 写出，官方的 `ValueInput.child` 读回后逐键比较。
             if (spec.has("root_vehicle")) {
                 tag.put("RootVehicle", readNbt(spec.get("root_vehicle").getAsString()));
+            }
+            // `Entity.saveWithoutId` 的 `Tags`：标签先进 `HashSet`，再按 `List.copyOf` 写出。
+            // `Tags` of `Entity.saveWithoutId`: the tags go into a `HashSet`, then out as
+            // `List.copyOf`.
+            if (spec.has("tags")) {
+                var tags = new java.util.HashSet<String>();
+                for (var element : spec.getAsJsonArray("tags")) {
+                    tags.add(element.getAsString());
+                }
+                if (!tags.isEmpty()) {
+                    putCodec(tag, "Tags", entityTagCodec(), List.copyOf(tags));
+                }
+            }
+            // `ServerPlayer.addAdditionalSaveData` 的 `recipeBook`：官方 `ServerRecipeBook` 学会这些配方、
+            // 打开两个开关，再 `pack()` 经 `Packed.CODEC` 写出。
+            // `recipeBook` of `ServerPlayer.addAdditionalSaveData`: an official
+            // `ServerRecipeBook` learns these recipes and turns two flags on, then `pack()`s
+            // through `Packed.CODEC`.
+            if (spec.has("recipe_book")) {
+                JsonObject book = spec.getAsJsonObject("recipe_book");
+                var recipes = new net.minecraft.stats.ServerRecipeBook((key, output) -> {});
+                for (var element : book.getAsJsonArray("known")) {
+                    recipes.add(recipeKey(element.getAsString()));
+                }
+                // `addHighlight` 是私有的，直接往 `highlight` 集合里放。
+                // `addHighlight` is private; put straight into the `highlight` set.
+                var highlightField = net.minecraft.stats.ServerRecipeBook.class.getDeclaredField("highlight");
+                highlightField.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                var highlight = (java.util.Set<net.minecraft.resources.ResourceKey<net.minecraft.world.item.crafting.Recipe<?>>>)
+                        highlightField.get(recipes);
+                for (var element : book.getAsJsonArray("highlight")) {
+                    highlight.add(recipeKey(element.getAsString()));
+                }
+                recipes.setOpen(net.minecraft.world.inventory.RecipeBookType.CRAFTING,
+                        book.get("crafting_open").getAsBoolean());
+                recipes.setFiltering(net.minecraft.world.inventory.RecipeBookType.FURNACE,
+                        book.get("furnace_filtering").getAsBoolean());
+                putCodec(tag, "recipeBook", net.minecraft.stats.ServerRecipeBook.Packed.CODEC,
+                        recipes.pack());
             }
             return tag;
         }

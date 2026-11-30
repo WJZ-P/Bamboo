@@ -157,6 +157,15 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         _ => entity_uuid_tag(public.uid),
     };
     put(&mut out, "UUID", uuid);
+    // `Entity.saveWithoutId`：标签集合非空才写 `Tags`，顺序就是集合的遍历顺序。
+    // `Entity.saveWithoutId`: `Tags` only when the set is non-empty, in iteration order.
+    if !state.tags.is_empty() {
+        put(
+            &mut out,
+            "Tags",
+            Tag::List(state.tags.iter().cloned().map(Tag::String).collect()),
+        );
+    }
 
     match &public.kind {
         crate::entity::KindPublic::FallingBlock { state: block, .. } => {
@@ -882,6 +891,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         remaining_fire_ticks: i32::from(tag::short_or(tag, "Fire", 0)),
         vehicle: None,
         boarding_cooldown: 0,
+        tags: read_tags(tag),
     };
     // 读盘不是新建实体：朝向按 `Rotation` 还原，不再取构造时的随机数，
     // `bob_offs` 这类官方不存的视觉量保持构造器默认值。
@@ -903,6 +913,25 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         _ => {}
     }
     Ok(Some(entity.split()))
+}
+
+/// `Entity.load` 的 `Tags`：清空后逐个加进 `HashSet`（按它的遍历顺序排、去重），不是字符串的
+/// 元素跳过。
+///
+/// `Tags` in `Entity.load`: cleared, then each string added to the `HashSet` (in its
+/// iteration order, deduplicated); non-string elements are skipped.
+pub(crate) fn read_tags(tag: &Tag) -> Vec<String> {
+    let Some(Tag::List(values)) = tag::field(tag, "Tags") else {
+        return Vec::new();
+    };
+    let strings = values
+        .iter()
+        .filter_map(|value| match value {
+            Tag::String(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    mc_bamboo_protocol::components::java_hash::hash_set_order(strings)
 }
 
 /// `BlockAttachedEntity.readAdditionalSaveData`：读 `block_pos`，且必须满足

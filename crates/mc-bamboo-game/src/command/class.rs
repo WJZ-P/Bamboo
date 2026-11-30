@@ -91,6 +91,12 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("random", CommandClass::Global),
     ("kill", CommandClass::Island),
     ("ride", CommandClass::Island),
+    ("tag", CommandClass::Island),
+    ("rotate", CommandClass::Island),
+    ("swing", CommandClass::Island),
+    ("attribute", CommandClass::Island),
+    ("spectate", CommandClass::Island),
+    ("spreadplayers", CommandClass::Island),
     ("damage", CommandClass::Island),
     ("effect", CommandClass::Island),
     ("teleport", CommandClass::CrossIsland),
@@ -104,9 +110,12 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("msg", CommandClass::CrossIsland),
     ("tell", CommandClass::CrossIsland),
     ("w", CommandClass::CrossIsland),
+    ("teammsg", CommandClass::CrossIsland),
+    ("tm", CommandClass::CrossIsland),
     ("me", CommandClass::CrossIsland),
     ("say", CommandClass::CrossIsland),
     ("advancement", CommandClass::CrossIsland),
+    ("recipe", CommandClass::CrossIsland),
     // 函数、计划事件和数据包的状态都在主控上。`return run` 和 `/execute run` 一样重定向到
     // 整棵树。
     // Functions, scheduled events and data pack state live on the master. `return run`
@@ -114,6 +123,9 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("function", CommandClass::CrossIsland),
     ("return", CommandClass::CrossIsland),
     ("schedule", CommandClass::Global),
+    // 强制加载的区块集合全服一份、在主控上，票交给主控的 Director。
+    // The force-loaded set is one per server on the master; tickets go to its Director.
+    ("forceload", CommandClass::Global),
     ("datapack", CommandClass::Global),
     ("reload", CommandClass::Global),
 ];
@@ -201,6 +213,12 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("random", CommandScope::Players),
     ("kill", CommandScope::World),
     ("ride", CommandScope::World),
+    ("tag", CommandScope::World),
+    ("rotate", CommandScope::World),
+    ("swing", CommandScope::World),
+    ("attribute", CommandScope::World),
+    ("spectate", CommandScope::World),
+    ("spreadplayers", CommandScope::World),
     ("damage", CommandScope::World),
     ("effect", CommandScope::World),
     ("teleport", CommandScope::World),
@@ -213,15 +231,19 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("msg", CommandScope::Players),
     ("tell", CommandScope::Players),
     ("w", CommandScope::Players),
+    ("teammsg", CommandScope::Players),
+    ("tm", CommandScope::Players),
     ("me", CommandScope::Players),
     ("say", CommandScope::Players),
     ("advancement", CommandScope::Players),
+    ("recipe", CommandScope::Players),
     // 函数里可以是任何命令，所以要整个世界；排计划、管数据包只动全局状态。
     // A function may hold any command, so it needs the whole world; scheduling and pack
     // management only touch global state.
     ("function", CommandScope::World),
     ("return", CommandScope::World),
     ("schedule", CommandScope::Players),
+    ("forceload", CommandScope::Players),
     ("datapack", CommandScope::Players),
     ("reload", CommandScope::Players),
 ];
@@ -287,10 +309,12 @@ mod tests {
         // Plus `/trigger`.
         // 再加上 `/stopwatch`、`/function`、`/return`、`/schedule`、`/datapack`、`/reload`。
         // Plus `/stopwatch`, `/function`, `/return`, `/schedule`, `/datapack` and `/reload`.
-        // 再加上 `/locate`、`/place` 和 `/fillbiome`。
-        // Plus `/locate`, `/place` and `/fillbiome`.
-        assert_eq!(roots.len(), 71);
-        assert_eq!(CLASSES.len(), 71);
+        // 再加上 `/tag`、`/teammsg`、`/tm`、`/rotate`、`/swing`、`/attribute`、`/spectate`、
+        // `/spreadplayers`、`/forceload`、`/recipe`，以及 `/locate`、`/place` 和 `/fillbiome`。
+        // Plus `/tag`, `/teammsg`, `/tm`, `/rotate`, `/swing`, `/attribute`, `/spectate`,
+        // `/spreadplayers`, `/forceload`, `/recipe`, `/locate`, `/place` and `/fillbiome`.
+        assert_eq!(roots.len(), 81);
+        assert_eq!(CLASSES.len(), 81);
         // 每个顶层字面量都定了范围（计划 4.5），不多不少。
         // Every root literal has a scope (plan 4.5), no more and no fewer.
         let scoped: BTreeSet<&str> = SCOPES.iter().map(|(name, _)| *name).collect();

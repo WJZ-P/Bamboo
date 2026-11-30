@@ -33,12 +33,26 @@ const MIN_TREEIFY_CAPACITY: usize = 64;
 /// An existing key only replaces the value and stays put. A bin that grows past
 /// eight nodes at capacity 64 or more becomes a red-black tree. Component maps
 /// do not reach that, so this still walks the linked list.
-pub(crate) fn iteration_order(keys: &[String]) -> Vec<usize> {
+pub fn iteration_order(keys: &[String]) -> Vec<usize> {
     let mut map = StringMap::default();
     for (index, key) in keys.iter().enumerate() {
         map.put(key, index);
     }
     map.iter().collect()
+}
+
+/// 按顺序 `add` 进一个新的 Java `HashSet<String>` 以后的遍历顺序：重复的只留一个
+/// （实体标签 `Entity.tags` 读档时的 `addAll`）。
+///
+/// The iteration order of a fresh Java `HashSet<String>` after `add`ing `values` in order;
+/// duplicates collapse to one (the `addAll` of `Entity.tags` on load).
+pub fn hash_set_order(values: Vec<String>) -> Vec<String> {
+    let order = iteration_order(&values);
+    let mut taken: Vec<Option<String>> = values.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .filter_map(|index| taken.get_mut(index).and_then(Option::take))
+        .collect()
 }
 
 /// 把复合标签的键按「当前顺序就是 `put` 顺序」重排成 `HashMap` 的遍历顺序。
@@ -189,6 +203,17 @@ fn spread(key: &str) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use super::hash_set_order;
+
+    #[test]
+    fn hash_set_order_drops_duplicates_and_follows_buckets() {
+        let values = ["b", "a", "b", "c"].map(str::to_owned).to_vec();
+        // "a" / "b" / "c" 的哈希是 97 / 98 / 99，16 个桶里按桶号排。
+        // The hashes of "a" / "b" / "c" are 97 / 98 / 99, ordered by bucket out of 16.
+        assert_eq!(hash_set_order(values), ["a", "b", "c"]);
+        assert!(hash_set_order(Vec::new()).is_empty());
+    }
+
     use super::iteration_order;
 
     /// 答案来自真的 `java.util.HashMap`（Java 26）。

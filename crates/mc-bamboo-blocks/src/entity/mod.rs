@@ -461,6 +461,14 @@ pub struct Entity {
     ///
     /// `Entity.boardingCooldown`: 60 ticks after dismounting before another mount.
     pub boarding_cooldown: i32,
+    /// `Entity.tags`（`/tag` 和选择器 `tag=`），按官方 `HashSet` 的遍历顺序存。生物的标签在
+    /// [`mob::Mob::tags`] 里，这一份只给别的实体用；读写都走 [`Entity::tags`] /
+    /// [`Entity::tags_mut`]。
+    ///
+    /// `Entity.tags` (`/tag` and the `tag=` selector), kept in the official `HashSet`
+    /// iteration order. A mob's tags live in [`mob::Mob::tags`]; this copy serves the
+    /// other entities. Go through [`Entity::tags`] / [`Entity::tags_mut`].
+    pub tags: Vec<String>,
 }
 
 impl Entity {
@@ -495,6 +503,27 @@ impl Entity {
             remaining_fire_ticks: 0,
             vehicle: None,
             boarding_cooldown: 0,
+            tags: Vec::new(),
+        }
+    }
+
+    /// `Entity.entityTags()`：生物读 [`mob::Mob::tags`]，别的实体读自己的一份。
+    ///
+    /// `Entity.entityTags()`: a mob reads [`mob::Mob::tags`]; other entities their own copy.
+    pub fn tags(&self) -> &[String] {
+        match &self.kind {
+            EntityKind::Mob(mob) => &mob.tags,
+            _ => &self.tags,
+        }
+    }
+
+    /// [`Entity::tags`] 的可变版本。
+    ///
+    /// The mutable form of [`Entity::tags`].
+    pub fn tags_mut(&mut self) -> &mut Vec<String> {
+        match &mut self.kind {
+            EntityKind::Mob(mob) => &mut mob.tags,
+            _ => &mut self.tags,
         }
     }
 

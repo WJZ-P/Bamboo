@@ -52,6 +52,16 @@ const ROOTS: &[&str] = &[
     "schedule",
     "datapack",
     "reload",
+    "tag",
+    "teammsg",
+    "tm",
+    "rotate",
+    "swing",
+    "attribute",
+    "spectate",
+    "spreadplayers",
+    "forceload",
+    "recipe",
 ];
 
 /// 从官方报告里取一个根节点。

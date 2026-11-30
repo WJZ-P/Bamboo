@@ -168,6 +168,28 @@ pub fn parse_vec2(reader: &mut StringReader) -> Result<Value, ParseError> {
     Err(ParseError::new("argument.pos2d.incomplete"))
 }
 
+/// 官方 `ColumnPosArgument.parse`：两个整数世界坐标 `x z`（可以带 `~`，不认 `^`），结果同
+/// `Vec2` 的形状，执行时按来源位置解开再向下取整。少一个坐标时回到开头报
+/// `argument.pos2d.incomplete`。
+///
+/// Official `ColumnPosArgument.parse`: two integer world coordinates `x z` (`~` allowed,
+/// `^` not), shaped like a `Vec2`, resolved against the source and floored when run. A
+/// missing coordinate rewinds and reports `argument.pos2d.incomplete`.
+pub fn parse_column_pos(reader: &mut StringReader) -> Result<Value, ParseError> {
+    let start = reader.cursor();
+    if !reader.can_read() {
+        return Err(ParseError::new("argument.pos2d.incomplete"));
+    }
+    let x = parse_world_int(reader)?;
+    if reader.can_read() && reader.peek() == ' ' {
+        reader.skip();
+        let z = parse_world_int(reader)?;
+        return Ok(Value::Vec2([x, z]));
+    }
+    reader.set_cursor(start);
+    Err(ParseError::new("argument.pos2d.incomplete"))
+}
+
 /// `BlockPosArgument.blockPos()`。
 pub fn parse_block_pos(reader: &mut StringReader) -> Result<Value, ParseError> {
     if reader.can_read() && reader.peek() == LOCAL_PREFIX {

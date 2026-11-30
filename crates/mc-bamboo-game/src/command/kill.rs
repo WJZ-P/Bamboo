@@ -71,7 +71,8 @@ pub(crate) fn kill(
     let single = targets.len() == 1;
     let only = targets
         .first()
-        .and_then(|target| display(region, *target, source::entity_name(region, *target)));
+        .and_then(|target| source::display_name(region, *target))
+        .map(TranslateArg::from);
     let actions: Vec<Option<bool>> = targets
         .iter()
         .map(|target| match *target {

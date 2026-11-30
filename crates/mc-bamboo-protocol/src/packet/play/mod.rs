@@ -439,6 +439,88 @@ impl ClientboundPacket for PlayerPosition {
     }
 }
 
+/// 官方 `ClientboundPlayerRotationPacket`：`Entity.forceSetRotation`（`/rotate`）改玩家朝向。
+/// 标了相对的角是增量。
+///
+/// Official `ClientboundPlayerRotationPacket`: `Entity.forceSetRotation` (`/rotate`) turns
+/// the player. A relative angle is a delta.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerRotation {
+    pub yaw: f32,
+    pub relative_yaw: bool,
+    pub pitch: f32,
+    pub relative_pitch: bool,
+}
+
+impl ClientboundPacket for PlayerRotation {
+    const ID: i32 = clientbound::PLAYER_ROTATION;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_f32(out, self.yaw);
+        write_bool(out, self.relative_yaw);
+        write_f32(out, self.pitch);
+        write_bool(out, self.relative_pitch);
+    }
+}
+
+/// 官方 `ClientboundSetCameraPacket`：客户端的镜头附到这个实体上（旁观者附身，`/spectate`）；
+/// 实体是玩家自己时回到自己身上。
+///
+/// Official `ClientboundSetCameraPacket`: the client's camera attaches to this entity (a
+/// spectator possessing it, `/spectate`); the player's own id brings it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetCamera {
+    pub entity_id: i32,
+}
+
+impl ClientboundPacket for SetCamera {
+    const ID: i32 = clientbound::SET_CAMERA;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.entity_id);
+    }
+}
+
+/// 官方 `EntityAnchorArgument.Anchor`，按枚举序号上线。
+///
+/// Official `EntityAnchorArgument.Anchor`, sent by ordinal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookAnchor {
+    Feet = 0,
+    Eyes = 1,
+}
+
+/// 官方 `ClientboundPlayerLookAtPacket`：让玩家从自己的 `from` 锚点看向一点；看实体时另带
+/// 实体 ID 和它身上的锚点，坐标是服务端按那个锚点算好的位置。
+///
+/// Official `ClientboundPlayerLookAtPacket`: the player looks from its own `from` anchor at a
+/// point; when looking at an entity the entity id and its anchor follow, and the
+/// coordinates are the position the server computed from that anchor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerLookAt {
+    pub from: LookAnchor,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub entity: Option<(i32, LookAnchor)>,
+}
+
+impl ClientboundPacket for PlayerLookAt {
+    const ID: i32 = clientbound::PLAYER_LOOK_AT;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.from as i32);
+        for coordinate in [self.x, self.y, self.z] {
+            out.extend_from_slice(&coordinate.to_be_bytes());
+        }
+        write_bool(out, self.entity.is_some());
+        if let Some((entity, anchor)) = self.entity {
+            write_varint(out, entity);
+            write_varint(out, anchor as i32);
+        }
+    }
+}
+
 /// `ClockNetworkState` 的一项：注册名对应的 `totalTicks` / `partialTick` / `rate`。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClockState {
@@ -756,6 +838,58 @@ impl ClientboundPacket for AwardStats<'_> {
 mod tests {
     use super::*;
     use crate::packet::test_util::{body, frame, hex};
+
+    /// `ClientboundSetCameraPacket.write`：只有一个 VarInt 实体 ID。
+    #[test]
+    fn set_camera_writes_the_entity_id() {
+        assert_eq!(body(&SetCamera { entity_id: 300 }), [0xac, 0x02]);
+    }
+
+    /// `ClientboundPlayerRotationPacket.STREAM_CODEC`：float、bool、float、bool。
+    #[test]
+    fn player_rotation_writes_two_angles_with_their_relative_flags() {
+        let packet = PlayerRotation {
+            yaw: 90.0,
+            relative_yaw: true,
+            pitch: -45.5,
+            relative_pitch: false,
+        };
+        let mut expected = 90.0_f32.to_be_bytes().to_vec();
+        expected.push(1);
+        expected.extend_from_slice(&(-45.5_f32).to_be_bytes());
+        expected.push(0);
+        assert_eq!(body(&packet), expected);
+    }
+
+    /// `ClientboundPlayerLookAtPacket.write`：起点锚点、三个 double、看不看实体；看实体时
+    /// 再写实体 ID 和终点锚点。
+    #[test]
+    fn player_look_at_writes_the_entity_part_only_when_looking_at_one() {
+        let point = PlayerLookAt {
+            from: LookAnchor::Eyes,
+            x: 1.5,
+            y: -60.0,
+            z: 2.25,
+            entity: None,
+        };
+        let mut expected = vec![1];
+        for value in [1.5_f64, -60.0, 2.25] {
+            expected.extend_from_slice(&value.to_be_bytes());
+        }
+        expected.push(0);
+        assert_eq!(body(&point), expected);
+        let at_entity = PlayerLookAt {
+            entity: Some((300, LookAnchor::Feet)),
+            from: LookAnchor::Feet,
+            ..point
+        };
+        let mut expected = vec![0];
+        for value in [1.5_f64, -60.0, 2.25] {
+            expected.extend_from_slice(&value.to_be_bytes());
+        }
+        expected.extend_from_slice(&[1, 0xac, 0x02, 0]);
+        assert_eq!(body(&at_entity), expected);
+    }
 
     /// 26.3 的 `set_time` 是一张时钟表：空表是周期同步，两项是进服整表。
     #[test]

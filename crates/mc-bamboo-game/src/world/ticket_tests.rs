@@ -123,3 +123,46 @@ fn forced_tickets_are_persistent() {
     server.apply_ticket_for_test(TicketOp::Forced { pos, forced: false });
     assert!(!server.tickets().forced_chunks().contains(&pos));
 }
+
+/// `/forceload add` 经世界线程变成 Director 票表里的 `forced` 票，`remove` 撤掉；存档写进
+/// `chunk_tickets.dat`，重开以后票和查询结果都还在。
+///
+/// `/forceload add` becomes a `forced` ticket in the Director's table through the world
+/// thread and `remove` takes it away; the save goes to `chunk_tickets.dat`, and after a
+/// restart both the ticket and the query result are back.
+#[test]
+fn forceload_reaches_the_ticket_table_and_survives_a_restart() {
+    let root = std::env::temp_dir().join(format!("bamboo-forceload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let console = |server: &mut Harness, line: &str| {
+        server
+            .inbox_sender()
+            .send(crate::inbound::Inbound::ConsoleCommand(line.to_owned()))
+            .expect("世界还在收消息");
+        server.tick();
+        server.tick();
+    };
+    let pos = ChunkPos::new(9, -3);
+    let mut server = Harness::new_loaded_with_save(2, &root);
+    console(&mut server, "forceload add 150 -40");
+    assert!(server.tickets().forced_chunks().contains(&pos));
+    assert_eq!(server.tickets().loading_level(pos), 31);
+    console(&mut server, "forceload add 0 0");
+    console(&mut server, "forceload remove 0 0");
+    assert_eq!(server.tickets().forced_chunks(), [pos]);
+    console(&mut server, "save-all");
+    server.shut_down();
+    drop(server);
+    let saved = mc_bamboo_storage::world_dir::read_saved_data_at(
+        &mc_bamboo_storage::world_dir::WorldDir::new(&root).chunk_tickets(),
+    )
+    .expect("chunk_tickets.dat 写了");
+    assert_eq!(crate::save_data::parse_chunk_tickets(&saved), [pos]);
+
+    let mut server = Harness::new_loaded_with_save(2, &root);
+    server.tick();
+    assert_eq!(server.tickets().forced_chunks(), [pos]);
+    assert!(server.global().forced_chunks.contains(&pos));
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&root);
+}

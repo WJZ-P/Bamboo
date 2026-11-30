@@ -7,11 +7,11 @@ use mc_bamboo_command::{ArgumentType, CommandGraph, StringKind, graph::SuggestFn
 use mc_bamboo_data::gamerules::{GameRuleDef, GameRuleKind, RULES};
 
 use crate::command::{
-    Action, CommandFn, Commands, IslandFn, admin, advancement, blocks, bossbar, clone, damage,
-    data, datapack, datapack_suggestions, effect, enchant, execute, experience, function, gamerule,
-    items, kill, loot, particle, players, playsound, random, ride, save, scoreboard, stopsound,
-    stopwatch, summon, team, teleport, text, time, title, trigger, weather, world_border,
-    world_settings,
+    Action, CommandFn, Commands, IslandFn, admin, advancement, attribute, blocks, bossbar, clone,
+    damage, data, datapack, datapack_suggestions, effect, enchant, execute, experience, forceload,
+    function, gamerule, items, kill, loot, particle, players, playsound, random, recipe, ride,
+    rotate, save, scoreboard, spectate, spread, stopsound, stopwatch, summon, swing, tag, team,
+    teleport, text, time, title, trigger, weather, world_border, world_settings,
 };
 
 pub(super) struct Builder {
@@ -168,6 +168,15 @@ pub(crate) fn build() -> Commands {
     register_schedule(&mut builder, root);
     register_datapack(&mut builder, root);
     register_reload(&mut builder, root);
+    register_tag(&mut builder, root);
+    register_teammsg(&mut builder, root);
+    register_rotate(&mut builder, root);
+    register_swing(&mut builder, root);
+    register_attribute(&mut builder, root);
+    register_spectate(&mut builder, root);
+    register_spreadplayers(&mut builder, root);
+    register_forceload(&mut builder, root);
+    register_recipe(&mut builder, root);
     Commands {
         graph: builder.graph,
         actions: builder.actions,
@@ -629,6 +638,18 @@ fn register_msg(builder: &mut Builder, root: usize) {
     builder.graph.redirect(tell, msg);
     let whisper = builder.literal(root, "w", permission::ALL);
     builder.graph.redirect(whisper, msg);
+}
+
+/// 官方 `TeamMsgCommand.register`：`teammsg <message>`，`tm` 重定向过去；不要求权限。
+///
+/// Official `TeamMsgCommand.register`: `teammsg <message>` with `tm` redirecting to it;
+/// no permission required.
+fn register_teammsg(builder: &mut Builder, root: usize) {
+    let teammsg = builder.literal(root, "teammsg", permission::ALL);
+    let message = builder.argument(teammsg, "message", ArgumentType::Message, 0);
+    builder.run_island(message, players::teammsg);
+    let tm = builder.literal(root, "tm", permission::ALL);
+    builder.graph.redirect(tm, teammsg);
 }
 
 /// `PlaySoundCommand.register`：`sound` 用 `ResourceLocationArgument` 加
@@ -2245,6 +2266,252 @@ fn register_ride(builder: &mut Builder, root: usize) {
     let mount = builder.literal(target, "mount", 0);
     let vehicle = builder.argument(mount, "vehicle", entity_argument(), 0);
     builder.run_island(vehicle, ride::ride);
+}
+
+/// 官方 `TagCommand.register`：`<targets> add <name>` / `remove <name>` / `list`，`remove` 的
+/// 名字由服务端补全（目标身上已有的标签）。
+///
+/// Official `TagCommand.register`: `<targets> add <name>` / `remove <name>` / `list`; the
+/// `remove` name is suggested by the server (the targets' existing tags).
+fn register_tag(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "tag", permission::GAMEMASTERS);
+    let targets = builder.argument(command, "targets", entities_argument(), 0);
+    let word = || ArgumentType::String(StringKind::SingleWord);
+    let add = builder.literal(targets, "add", 0);
+    let name = builder.argument(add, "name", word(), 0);
+    builder.run_island(name, tag::add);
+    let remove = builder.literal(targets, "remove", 0);
+    let name = builder.argument(remove, "name", word(), 0);
+    ask_server(builder, name, tag::suggest_tags);
+    builder.run_island(name, tag::remove);
+    let list = builder.literal(targets, "list", 0);
+    builder.run_island(list, tag::list);
+}
+
+/// 官方 `RotateCommand.register`：`<target> <rotation>`、`<target> facing <facingLocation>`、
+/// `<target> facing entity <facingEntity> [facingAnchor]`。
+///
+/// Official `RotateCommand.register`: `<target> <rotation>`, `<target> facing
+/// <facingLocation>` and `<target> facing entity <facingEntity> [facingAnchor]`.
+fn register_rotate(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "rotate", permission::GAMEMASTERS);
+    let target = builder.argument(command, "target", entity_argument(), 0);
+    let rotation = builder.argument(target, "rotation", ArgumentType::Rotation, 0);
+    builder.run_island(rotation, rotate::rotation);
+    let facing = builder.literal(target, "facing", 0);
+    let entity = builder.literal(facing, "entity", 0);
+    let facing_entity = builder.argument(entity, "facingEntity", entity_argument(), 0);
+    builder.run_island(facing_entity, rotate::facing_entity);
+    let anchor = builder.argument(facing_entity, "facingAnchor", ArgumentType::EntityAnchor, 0);
+    builder.run_island(anchor, rotate::facing_entity);
+    let location = builder.argument(facing, "facingLocation", ArgumentType::Vec3, 0);
+    builder.run_island(location, rotate::facing_location);
+}
+
+/// 官方 `SwingCommand.register`：`swing`（自己、主手）、`<targets>`（主手）、
+/// `<targets> mainhand|offhand [animation [duration]]`，时长最少 1 刻。
+///
+/// Official `SwingCommand.register`: `swing` (self, main hand), `<targets>` (main hand)
+/// and `<targets> mainhand|offhand [animation [duration]]` with a duration of at least
+/// one tick.
+fn register_swing(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "swing", permission::GAMEMASTERS);
+    builder.run_island(command, swing::main_hand);
+    let targets = builder.argument(command, "targets", entities_argument(), 0);
+    builder.run_island(targets, swing::main_hand);
+    for (name, action) in [
+        ("mainhand", swing::main_hand as IslandFn),
+        ("offhand", swing::off_hand as IslandFn),
+    ] {
+        let hand = builder.literal(targets, name, 0);
+        builder.run_island(hand, action);
+        let animation = builder.argument(hand, "animation", ArgumentType::SwingAnimation, 0);
+        builder.run_island(animation, action);
+        let duration =
+            builder.argument(animation, "duration", ArgumentType::Time { minimum: 1 }, 0);
+        builder.run_island(duration, action);
+    }
+}
+
+/// 官方 `AttributeCommand.register`：`<target> <attribute>` 后面接 `get [scale]`、
+/// `base set <value> | get [scale] | reset`、`modifier add <id> <value> <运算> |
+/// remove <id> | value get <id> [scale]`；`remove` 和 `value get` 的修饰符 ID 由服务端补全。
+///
+/// Official `AttributeCommand.register`: after `<target> <attribute>` come `get [scale]`,
+/// `base set <value> | get [scale] | reset` and `modifier add <id> <value> <operation> |
+/// remove <id> | value get <id> [scale]`; the modifier ids of `remove` and `value get` are
+/// suggested by the server.
+fn register_attribute(builder: &mut Builder, root: usize) {
+    let double = || ArgumentType::Double {
+        min: -f64::MAX,
+        max: f64::MAX,
+    };
+    let command = builder.literal(root, "attribute", permission::GAMEMASTERS);
+    let target = builder.argument(command, "target", entity_argument(), 0);
+    let name = builder.argument(
+        target,
+        "attribute",
+        ArgumentType::Resource {
+            registry: "minecraft:attribute",
+        },
+        0,
+    );
+    let get = builder.literal(name, "get", 0);
+    builder.run_island(get, attribute::value);
+    let scale = builder.argument(get, "scale", double(), 0);
+    builder.run_island(scale, attribute::value);
+    let base = builder.literal(name, "base", 0);
+    let set = builder.literal(base, "set", 0);
+    let value = builder.argument(set, "value", double(), 0);
+    builder.run_island(value, attribute::base_set);
+    let get = builder.literal(base, "get", 0);
+    builder.run_island(get, attribute::base_get);
+    let scale = builder.argument(get, "scale", double(), 0);
+    builder.run_island(scale, attribute::base_get);
+    let reset = builder.literal(base, "reset", 0);
+    builder.run_island(reset, attribute::base_reset);
+    let modifier = builder.literal(name, "modifier", 0);
+    let add = builder.literal(modifier, "add", 0);
+    let id = builder.argument(add, "id", ArgumentType::ResourceLocation, 0);
+    let value = builder.argument(id, "value", double(), 0);
+    for (operation, action) in [
+        ("add_value", attribute::add_value as IslandFn),
+        (
+            "add_multiplied_base",
+            attribute::add_multiplied_base as IslandFn,
+        ),
+        (
+            "add_multiplied_total",
+            attribute::add_multiplied_total as IslandFn,
+        ),
+    ] {
+        builder.bind_island(value, operation, action);
+    }
+    let remove = builder.literal(modifier, "remove", 0);
+    let id = builder.argument(remove, "id", ArgumentType::ResourceLocation, 0);
+    ask_server(builder, id, attribute::suggest_modifiers);
+    builder.run_island(id, attribute::remove);
+    let value = builder.literal(modifier, "value", 0);
+    let get = builder.literal(value, "get", 0);
+    let id = builder.argument(get, "id", ArgumentType::ResourceLocation, 0);
+    ask_server(builder, id, attribute::suggest_modifiers);
+    builder.run_island(id, attribute::modifier_get);
+    let scale = builder.argument(id, "scale", double(), 0);
+    builder.run_island(scale, attribute::modifier_get);
+}
+
+/// 官方 `SpectateCommand.register`：`spectate [<target> [<player>]]`。
+///
+/// Official `SpectateCommand.register`: `spectate [<target> [<player>]]`.
+fn register_spectate(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "spectate", permission::GAMEMASTERS);
+    builder.run_island(command, spectate::spectate);
+    let target = builder.argument(command, "target", entity_argument(), 0);
+    builder.run_island(target, spectate::spectate);
+    let player = builder.argument(
+        target,
+        "player",
+        ArgumentType::Entity {
+            single: true,
+            players_only: true,
+        },
+        0,
+    );
+    builder.run_island(player, spectate::spectate);
+}
+
+/// 官方 `SpreadPlayersCommand.register`：`<center> <spreadDistance> <maxRange>` 之后是
+/// `<respectTeams> <targets>` 或 `under <maxHeight> <respectTeams> <targets>`。
+///
+/// Official `SpreadPlayersCommand.register`: after `<center> <spreadDistance> <maxRange>`
+/// come `<respectTeams> <targets>` or `under <maxHeight> <respectTeams> <targets>`.
+fn register_spreadplayers(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "spreadplayers", permission::GAMEMASTERS);
+    let center = builder.argument(command, "center", ArgumentType::Vec2, 0);
+    let distance = builder.argument(
+        center,
+        "spreadDistance",
+        ArgumentType::Float {
+            min: 0.0,
+            max: f32::MAX,
+        },
+        0,
+    );
+    let range = builder.argument(
+        distance,
+        "maxRange",
+        ArgumentType::Float {
+            min: 1.0,
+            max: f32::MAX,
+        },
+        0,
+    );
+    let teams = builder.argument(range, "respectTeams", ArgumentType::Bool, 0);
+    let targets = builder.argument(teams, "targets", entities_argument(), 0);
+    builder.run_island(targets, spread::spreadplayers);
+    let under = builder.literal(range, "under", 0);
+    let height = builder.argument(
+        under,
+        "maxHeight",
+        ArgumentType::Integer {
+            min: i32::MIN,
+            max: i32::MAX,
+        },
+        0,
+    );
+    let teams = builder.argument(height, "respectTeams", ArgumentType::Bool, 0);
+    let targets = builder.argument(teams, "targets", entities_argument(), 0);
+    builder.run_island(targets, spread::spreadplayers);
+}
+
+/// 官方 `ForceLoadCommand.register`：`add <from> [to]`、`remove <from> [to] | all`、
+/// `query [pos]`。
+///
+/// Official `ForceLoadCommand.register`: `add <from> [to]`, `remove <from> [to] | all` and
+/// `query [pos]`.
+fn register_forceload(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "forceload", permission::GAMEMASTERS);
+    for (name, action) in [
+        ("add", forceload::add as CommandFn),
+        ("remove", forceload::remove as CommandFn),
+    ] {
+        let literal = builder.literal(command, name, 0);
+        let from = builder.argument(literal, "from", ArgumentType::ColumnPos, 0);
+        builder.run(from, action);
+        let to = builder.argument(from, "to", ArgumentType::ColumnPos, 0);
+        builder.run(to, action);
+        if name == "remove" {
+            builder.bind_literal(literal, "all", forceload::remove_all);
+        }
+    }
+    let query = builder.literal(command, "query", 0);
+    builder.run(query, forceload::list);
+    let pos = builder.argument(query, "pos", ArgumentType::ColumnPos, 0);
+    builder.run(pos, forceload::query);
+}
+
+/// 官方 `RecipeCommand.register`：`give|take <targets> <recipe>|*`。
+///
+/// Official `RecipeCommand.register`: `give|take <targets> <recipe>|*`.
+fn register_recipe(builder: &mut Builder, root: usize) {
+    let command = builder.literal(root, "recipe", permission::GAMEMASTERS);
+    for (name, action) in [
+        ("give", recipe::give as IslandFn),
+        ("take", recipe::take as IslandFn),
+    ] {
+        let literal = builder.literal(command, name, 0);
+        let targets = builder.argument(literal, "targets", players_argument(), 0);
+        let key = builder.argument(
+            targets,
+            "recipe",
+            ArgumentType::ResourceKey {
+                registry: "minecraft:recipe",
+            },
+            0,
+        );
+        builder.run_island(key, action);
+        builder.bind_island(targets, "*", action);
+    }
 }
 
 fn entity_argument() -> ArgumentType {

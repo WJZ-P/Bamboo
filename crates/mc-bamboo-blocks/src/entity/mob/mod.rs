@@ -3666,9 +3666,14 @@ impl Mob {
         Self::new(MobType::Cow)
     }
 
-    /// 按类型构造。牛的属性/目标/导航一条不改，其它类型只换这三张表。
-    pub fn new(mob_type: MobType) -> Self {
-        let attributes = match mob_type {
+    /// 这种生物的 `AttributeSupplier`（`EntityType` 注册时的 `createAttributes()`）：新建实体的
+    /// 属性表，也是 `/attribute ... base reset` 回到的缺省基础值。
+    ///
+    /// This mob type's `AttributeSupplier` (`createAttributes()` registered with the
+    /// `EntityType`): the attribute table of a new entity, and the default bases
+    /// `/attribute ... base reset` returns to.
+    pub fn default_attributes(mob_type: MobType) -> Attributes {
+        match mob_type {
             MobType::Cow | MobType::Mooshroom => Attributes::cow(),
             MobType::Rabbit => rabbit::attributes(),
             MobType::Fox => fox::attributes(),
@@ -3740,7 +3745,12 @@ impl Mob {
             MobType::ArmorStand => Attributes::armor_stand(),
             MobType::Wither => wither::attributes(),
             kind => equine::attributes(kind),
-        };
+        }
+    }
+
+    /// 按类型构造。牛的属性/目标/导航一条不改，其它类型只换这三张表。
+    pub fn new(mob_type: MobType) -> Self {
+        let attributes = Self::default_attributes(mob_type);
         let follow_range = attributes.base(mc_bamboo_data::registries::attribute::FOLLOW_RANGE);
         let mut navigation = Navigation::new(follow_range);
         if mob_type == MobType::Drowned {

@@ -13,7 +13,7 @@ use mc_bamboo_protocol::{
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
-        select,
+        select, source,
     },
     global::Global,
     global_port::{GlobalEffect, GlobalPort},
@@ -143,6 +143,96 @@ pub(crate) fn msg(
             },
         );
     }
+    Ok(())
+}
+
+/// 官方 `TeamMsgCommand`：来源实体所在队伍的全部在线玩家（加上来源自己）各收一条
+/// `team_msg_command_incoming`，来源玩家自己收 `outgoing`；目标名是带「点击补全 `/teammsg`」
+/// 样式的队伍显示名。来源不在队伍里报 `commands.teammsg.failed.noteam`，返回收件人数。
+///
+/// Official `TeamMsgCommand`: every online player of the source entity's team (plus the
+/// source itself) receives `team_msg_command_incoming`, the source player `outgoing`; the
+/// target name is the team display name styled to suggest `/teammsg`. A source outside any
+/// team fails with `commands.teammsg.failed.noteam`; the result is the recipient count.
+pub(crate) fn teammsg(
+    port: &mut GlobalPort<'_>,
+    region: &mut Region,
+    id: PlayerId,
+    parsed: &ParsedCommand,
+) -> Result<(), CommandFail> {
+    let _ = port;
+    let entity = source::entity_or_exception(source::of(region, id))?;
+    let board = std::sync::Arc::clone(&region.global.scoreboard);
+    let holder = match entity {
+        select::Target::Player(player) => region.players.get(&player).map(|p| p.name.clone()),
+        select::Target::World(uid) => region
+            .entities
+            .public_at(uid)
+            .map(crate::scoreboard::entity_holder),
+    };
+    let Some(team) = holder.as_deref().and_then(|holder| board.team_of(holder)) else {
+        return Err(fail("commands.teammsg.failed.noteam"));
+    };
+    // `PlayerList.getPlayers()` 里是来源自己或者 `getTeam()` 是同一支队伍的玩家。
+    // Players from `PlayerList.getPlayers()` that are the source or share its `getTeam()`.
+    let recipients: Vec<PlayerId> = region
+        .players
+        .iter()
+        .filter(|(player, data)| {
+            entity == select::Target::Player(**player) || board.team_of(&data.name) == Some(team)
+        })
+        .map(|(player, _)| *player)
+        .collect();
+    if !recipients.is_empty() {
+        let raw = required_message(parsed, "message")?;
+        let rendered = render(region, id, raw)?;
+        let team_name = board
+            .formatted_team(team)
+            .unwrap_or_else(|| Component::text(team))
+            .hover_show_text(Component::translate("chat.type.team.hover", []))
+            .suggest_command("/teammsg");
+        // `ChatType.bind(key, source)`：名字是 `CommandSourceStack.getDisplayName()`。
+        // `ChatType.bind(key, source)`: the name is `CommandSourceStack.getDisplayName()`.
+        let sender = match entity {
+            select::Target::Player(player) => region.players.get(&player).map_or_else(
+                || Component::text(""),
+                |data| {
+                    crate::player_death::player_display_name(
+                        &board,
+                        &data.name,
+                        *data.uuid.as_bytes(),
+                    )
+                },
+            ),
+            select::Target::World(_) => {
+                source::display_name(region, entity).unwrap_or_else(|| Component::text(""))
+            }
+        };
+        let signed = crate::secure_chat::take_argument(region, id, "message");
+        let unsigned = signed.as_ref().and_then(|message| {
+            (message.content != rendered).then(|| Component::text(rendered.clone()))
+        });
+        for &recipient in &recipients {
+            let chat_type = if entity == select::Target::Player(recipient) {
+                chat_type::TEAM_MSG_COMMAND_OUTGOING
+            } else {
+                chat_type::TEAM_MSG_COMMAND_INCOMING
+            };
+            deliver_one(
+                region,
+                recipient,
+                signed.as_ref(),
+                &DirectChat {
+                    rendered: &rendered,
+                    unsigned: unsigned.as_ref(),
+                    chat_type,
+                    name: &sender,
+                    target: Some(&team_name),
+                },
+            );
+        }
+    }
+    feedback::set_result(i32::try_from(recipients.len()).unwrap_or(i32::MAX));
     Ok(())
 }
 
@@ -331,6 +421,13 @@ pub(crate) fn apply_mode(
             param: mode.id() as f32,
         },
     );
+    // `ServerPlayer.setGameMode`：发完 `CHANGE_GAME_MODE`，除了旁观模式都 `setCamera(this)`，
+    // 然后才 `onUpdateAbilities`。
+    // `ServerPlayer.setGameMode`: after `CHANGE_GAME_MODE`, every mode but spectator calls
+    // `setCamera(this)` before `onUpdateAbilities`.
+    if protocol != GameMode::Spectator {
+        crate::camera::set_camera(region, target, None);
+    }
     region.links.send(target, &abilities);
     // 切模式后按新游戏模式重建属性（创造模式触及距离），立即同步变化的脏属性。
     // Rebuild attributes for the new game mode and immediately sync dirty changes.
@@ -600,3 +697,6 @@ fn player_name(region: &Region, id: PlayerId) -> String {
         .map(|player| player.name.clone())
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod teammsg_tests;

@@ -26,6 +26,7 @@ pub(crate) fn may_use_root(line: &str, level: u8) -> bool {
 
 pub(crate) mod admin;
 pub(crate) mod advancement;
+mod attribute;
 mod blocks;
 pub(crate) mod borrow;
 mod bossbar;
@@ -45,6 +46,7 @@ pub(crate) mod execute;
 mod experience;
 pub(crate) mod feedback;
 mod fillbiome;
+pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;
 mod items;
@@ -58,20 +60,30 @@ mod players;
 mod playsound;
 pub(crate) mod predicate_view;
 mod random;
+mod recipe;
+mod response;
 mod ride;
+mod rotate;
 mod save;
 mod scoreboard;
 pub(crate) mod select;
 pub(crate) mod slots;
 pub(crate) mod source;
+mod spectate;
+pub(crate) mod spread;
 mod stopsound;
 pub(crate) mod stopwatch;
 mod structure_predicate;
 mod summon;
+mod swing;
+mod tag;
 mod team;
 mod teleport;
 
-pub(crate) use teleport::{place_player, place_player_at_respawn};
+pub(crate) use teleport::{
+    place_player, place_player_at_respawn, snap_player, teleport_keeping_rotation,
+};
+pub(crate) use world_border::format_fixed as java_fixed;
 mod nbt_visitor;
 mod text;
 mod time;
@@ -87,6 +99,8 @@ mod world_settings;
 
 #[cfg(test)]
 mod parse_fuzz;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 use std::sync::OnceLock;
 
@@ -652,7 +666,11 @@ pub(crate) fn on_suggestion(
             // Data pack candidates arrive as a master-side snapshot; the island's
             // function pointers read it only for the duration of this computation.
             datapack_suggestions::while_suggesting(snapshot, || {
-                commands().graph.suggestions(body, cursor, level, &names)
+                tag::while_suggesting(region, id, body, || {
+                    attribute::while_suggesting(region, id, body, || {
+                        commands().graph.suggestions(body, cursor, level, &names)
+                    })
+                })
             })
         })
     };
@@ -816,6 +834,8 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::ContextIntProvider
         | ArgumentType::ContextFloatProvider
         | ArgumentType::ItemSlots
+        | ArgumentType::SwingAnimation
+        | ArgumentType::ColumnPos
         | ArgumentType::TemplateRotation
         | ArgumentType::TemplateMirror
         | ArgumentType::Feature => ArgumentProperties::None,

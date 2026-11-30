@@ -235,6 +235,21 @@ pub(crate) struct Player {
     /// Saved content loaded from disk that has no runtime model (respawn point,
     /// recipe book, ...), written back verbatim by the next save.
     pub(crate) carried_save: crate::player_save::CarriedSave,
+    /// `Entity.tags`：`/tag` 和选择器 `tag=` 用，按官方 `HashSet` 的遍历顺序存，随存档走。
+    ///
+    /// `Entity.tags`: used by `/tag` and the `tag=` selector, kept in official `HashSet`
+    /// iteration order and saved with the player.
+    pub(crate) tags: Vec<String>,
+    /// `ServerPlayer.camera`：旁观者附身的实体（玩家 ID 或实体 uid）；`None` 是自己。不存档。
+    ///
+    /// `ServerPlayer.camera`: the entity a spectator possesses (a player id or an entity
+    /// uid); `None` is the player itself. Not saved.
+    pub(crate) camera: Option<i32>,
+    /// 官方 `ServerPlayer.recipeBook`：已知配方和待高亮配方，随存档走。
+    ///
+    /// Official `ServerPlayer.recipeBook`: known and highlighted recipes, saved with the
+    /// player.
+    pub(crate) recipe_book: crate::recipe_book::RecipeBook,
     /// 这一刻累计的饥饿消耗，`player_exhaustion::flush` 在 tick 末尾写入。
     pub(crate) pending_exhaustion: f32,
     /// `ServerPlayer.lastSentHealth` / `lastSentFood` / `lastFoodSaturationZero` 的合并快照。
@@ -392,6 +407,9 @@ impl Player {
             fishing: None,
             saved_ender_pearls: Vec::new(),
             carried_save: crate::player_save::CarriedSave::default(),
+            tags: Vec::new(),
+            camera: None,
+            recipe_book: crate::recipe_book::RecipeBook::default(),
             pending_exhaustion: 0.0,
             health_sync: crate::player_hurt::HealthSync::INITIAL,
             in_combat: false,

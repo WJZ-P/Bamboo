@@ -329,7 +329,7 @@ fn find_spawn_impl(
 /// Vanilla's `RandomSource.createThreadLocalInstance()` uses
 /// `ThreadLocalRandom.current().nextLong()`. A process-wide monotonic counter
 /// plus the clock keeps successive searches distinct without sharing world RNG.
-fn thread_local_seed() -> i64 {
+pub(crate) fn thread_local_seed() -> i64 {
     use std::{
         sync::atomic::{AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},

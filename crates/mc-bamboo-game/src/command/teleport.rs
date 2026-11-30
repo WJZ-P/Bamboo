@@ -302,6 +302,10 @@ enum RotationPlan {
 fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: RotationPlan) {
     match target {
         Target::Player(id) => {
+            // `ServerPlayer.teleportTo(..., setCamera = true)`：被传送的旁观者先回到自己的镜头。
+            // `ServerPlayer.teleportTo(..., setCamera = true)`: a teleported spectator first
+            // gets its own camera back.
+            crate::camera::set_camera(region, id, None);
             crate::riding::remove_vehicle(region, id);
             move_player(region, id, absolute, plan);
         }
@@ -578,6 +582,59 @@ pub(crate) fn place_player(region: &mut Region, id: PlayerId, absolute: Vec3) {
         id,
         absolute,
         RotationPlan::Keep { position_bits: 0 },
+    );
+}
+
+/// 官方 `Entity.teleportTo(level, x, y, z, Set.of(), getYRot(), getXRot(), true)`：绝对坐标、
+/// 保留目标自己的朝向（玩家先回到自己的镜头、先下车）。`/spreadplayers` 用它。
+///
+/// Official `Entity.teleportTo(level, x, y, z, Set.of(), getYRot(), getXRot(), true)`:
+/// absolute coordinates keeping the target's own rotation (a player first gets its own
+/// camera back and dismounts). `/spreadplayers` uses it.
+pub(crate) fn teleport_keeping_rotation(region: &mut Region, target: Target, absolute: Vec3) {
+    let plan = match target {
+        Target::Player(id) => match region.players.get(&id) {
+            Some(player) => RotationPlan::Exact {
+                bits: 0,
+                packet_yaw: player.yaw,
+                packet_pitch: player.pitch,
+                stored_yaw: player.yaw,
+                stored_pitch: player.pitch,
+            },
+            None => return,
+        },
+        // 实体走绝对朝向那条路，乘客照 `teleportSameDimension` 一起带过去。
+        // Entities take the absolute-rotation path so passengers come along as
+        // `teleportSameDimension` does.
+        Target::World(uid) => match region.entities.public_at(uid) {
+            Some(public) => {
+                let (yaw, pitch) = entity_rotation(public);
+                RotationPlan::Absolute { yaw, pitch }
+            }
+            None => return,
+        },
+    };
+    move_target(region, target, absolute, plan);
+}
+
+/// 官方 `ServerPlayer.teleportTo(level, x, y, z, Set.of(), yRot, xRot, false)`：绝对坐标、
+/// 绝对朝向的一次传送，不下车、不换镜头。`ServerPlayer.setCamera` 用它。
+///
+/// Official `ServerPlayer.teleportTo(level, x, y, z, Set.of(), yRot, xRot, false)`: one
+/// teleport with absolute coordinates and rotation, without dismounting or changing the
+/// camera. `ServerPlayer.setCamera` uses it.
+pub(crate) fn snap_player(region: &mut Region, id: PlayerId, absolute: Vec3, yaw: f32, pitch: f32) {
+    move_player(
+        region,
+        id,
+        absolute,
+        RotationPlan::Exact {
+            bits: 0,
+            packet_yaw: yaw,
+            packet_pitch: pitch,
+            stored_yaw: yaw,
+            stored_pitch: pitch,
+        },
     );
 }
 

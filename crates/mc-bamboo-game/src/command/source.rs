@@ -136,15 +136,18 @@ pub(crate) fn of(region: &Region, id: PlayerId) -> Source {
     }
 }
 
-/// 官方 `CommandSourceStack.getEntityOrException`：没有实体时报
-/// `permissions.requires.player`。无参 `/kill` 和 `@s` 用它。
+/// 官方 `CommandSourceStack.getEntityOrException`：没有实体时报 `ERROR_NOT_ENTITY`
+/// （`permissions.requires.entity`；`permissions.requires.player` 是 `getPlayerOrException`
+/// 的）。无参 `/kill`、`/tp <目的地>`、`/teammsg` 用它。
 ///
-/// Official `CommandSourceStack.getEntityOrException`: `permissions.requires.player`
-/// when the source has no entity. Used by bare `/kill` and `@s`.
+/// Official `CommandSourceStack.getEntityOrException`: `ERROR_NOT_ENTITY`
+/// (`permissions.requires.entity`; `permissions.requires.player` belongs to
+/// `getPlayerOrException`) when the source has no entity. Used by bare `/kill`,
+/// `/tp <destination>` and `/teammsg`.
 pub(crate) fn entity_or_exception(source: Source) -> Result<Entity, CommandFail> {
     source
         .entity
-        .ok_or_else(|| fail("permissions.requires.player"))
+        .ok_or_else(|| fail("permissions.requires.entity"))
 }
 
 /// 世界坐标从脚底位置起算；只有局部坐标应用 `EntityAnchorArgument.Anchor`。
@@ -198,6 +201,39 @@ pub(crate) fn entity_name(region: &Region, entity: Entity) -> Option<String> {
             mc_bamboo_data::registries::entity_type::NAMES
                 .get(public.kind.entity_type() as usize)
                 .map(|name| name.strip_prefix("minecraft:").unwrap_or(name).to_owned())
+        }
+    }
+}
+
+/// 官方 `Entity.getDisplayName()` 拿来当翻译参数时的组件：玩家是名字，有自定义名字的生物
+/// 是那个名字，其余是实体类型的翻译键（`entity.minecraft.<名字>`）。实体不在这个岛上时
+/// 返回 `None`。
+///
+/// Official `Entity.getDisplayName()` as a translation argument: a player's name, a mob's
+/// custom name, otherwise the entity type's translation key (`entity.minecraft.<name>`).
+/// `None` when the entity is not on this island.
+pub(crate) fn display_name(
+    region: &Region,
+    entity: Entity,
+) -> Option<mc_bamboo_protocol::text::Component> {
+    use mc_bamboo_protocol::text::Component;
+    match entity {
+        Entity::Player(id) => region
+            .players
+            .get(&id)
+            .map(|player| Component::text(player.name.clone())),
+        Entity::World(uid) => {
+            let public = region.entities.public_at(uid)?;
+            if let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind
+                && let Some(tag) = &mob.custom_name
+            {
+                return Some(Component::trusted(tag.clone()));
+            }
+            let key = mc_bamboo_data::registries::entity_type::NAMES
+                .get(public.kind.entity_type() as usize)
+                .map(|name| name.replace("minecraft:", "entity.minecraft."))
+                .unwrap_or_else(|| "entity.minecraft.cow".to_owned());
+            Some(Component::translate(key, []))
         }
     }
 }

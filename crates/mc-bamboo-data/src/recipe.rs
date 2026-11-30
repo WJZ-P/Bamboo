@@ -274,6 +274,27 @@ pub enum RecipeKind {
 }
 
 impl RecipeKind {
+    /// 官方 `!Recipe.isSpecial()`：能进配方书的配方。动态合成（烟花、旗帜复制、修复……）和
+    /// 酿造是特殊配方。
+    ///
+    /// Official `!Recipe.isSpecial()`: recipes that can enter the recipe book. Dynamic
+    /// crafting (fireworks, banner copying, repair, ...) and brewing are special.
+    pub const fn is_learnable(&self) -> bool {
+        !matches!(
+            self,
+            Self::Brewing { .. }
+                | Self::FireworkRocket { .. }
+                | Self::FireworkStar { .. }
+                | Self::FireworkStarFade { .. }
+                | Self::MapExtending { .. }
+                | Self::BannerDuplicate { .. }
+                | Self::BookCloning { .. }
+                | Self::ShieldDecoration { .. }
+                | Self::RepairItem
+                | Self::DecoratedPot { .. }
+        )
+    }
+
     /// 对应官方的 `Recipe.getType()`。
     pub fn recipe_type(&self) -> RecipeType {
         match self {
