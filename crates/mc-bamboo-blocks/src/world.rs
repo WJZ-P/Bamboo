@@ -760,12 +760,27 @@ impl<'a> World<'a> {
         amount: f32,
         attacker: Option<&crate::entity::EntityPublic>,
     ) -> bool {
+        self.hurt_player_blocked(target, source, amount, attacker).0
+    }
+
+    /// 同 [`World::hurt_player_from_mob`]，另外交回玩家举盾挡下时要给攻击者
+    /// `blockedByItem` 的事实（只有当场落地的精确驱动才有）。
+    ///
+    /// Like [`World::hurt_player_from_mob`], also returning what the attacker's
+    /// `blockedByItem` needs when the player's shield stopped the blow (precise driver only).
+    pub fn hurt_player_blocked(
+        &mut self,
+        target: crate::entity::EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+        attacker: Option<&crate::entity::EntityPublic>,
+    ) -> (bool, Option<crate::level::ItemBlocked>) {
         match self.level.hurt_player_now(target, source, amount, attacker) {
             Some(outcome) => {
                 if let Some(drops) = &outcome.death_drops {
                     self.spawn_player_death_drops(drops);
                 }
-                outcome.hurt
+                (outcome.hurt, outcome.blocked)
             }
             None => {
                 self.push_effect(Effect::HurtPlayer {
@@ -773,9 +788,25 @@ impl<'a> World<'a> {
                     source,
                     amount,
                 });
-                true
+                (true, None)
             }
         }
+    }
+
+    /// `LivingEntity.applyItemBlocking` 对玩家：精确驱动当场问盾牌，返回挡下的量；
+    /// 别的驱动按没挡算。
+    ///
+    /// `LivingEntity.applyItemBlocking` on a player: the precise driver asks the shield
+    /// at once and returns the blocked amount; other drivers count it as unblocked.
+    pub fn apply_item_blocking_player(
+        &mut self,
+        target: crate::entity::EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+    ) -> f32 {
+        self.level
+            .apply_item_blocking_now(target, source, amount)
+            .unwrap_or(0.0)
     }
 
     /// 山羊冲撞把玩家撞开（`LivingEntity.knockback`）：只有精确驱动能当场做。

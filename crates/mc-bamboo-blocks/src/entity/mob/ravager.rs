@@ -297,7 +297,12 @@ fn roar(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     });
     for player in players {
         let attacker = me.clone().split().public;
-        ctx.hurt_player(player.uid, source, 6.0, me, &attacker);
+        // 咆哮那一刻 `roarTick` 是 10，挡下了也不眩晕（`blockedByItem` 只在 0 时动作）。
+        // `roarTick` is 10 while roaring, so a blocked roar never stuns.
+        let (_, blocked) = ctx.hurt_player_blocked(player.uid, source, 6.0, me, &attacker);
+        if let Some(blocked) = blocked {
+            blocked_by_item(me, mob, ctx, blocked);
+        }
     }
     mob.events.push(MobEvent::EntityEvent { event: 69 });
 }
@@ -320,6 +325,59 @@ fn strong_knockback(me: &mut Entity, _mob: &Mob, ctx: &mut dyn EntityCtx, target
         },
         me,
     );
+}
+
+/// `Ravager.blockedByItem`：被举起的盾挡下时，`roarTick == 0` 才有反应——
+/// `nextDouble() < 0.5` 眩晕 40 刻（`entity.ravager.stunned`、39 号实体事件、举盾者
+/// `push(劫掠兽)` 两边各推开一点），否则把举盾者强击退。不看是不是整下挡住。
+///
+/// `Ravager.blockedByItem`: only with `roarTick == 0`. Half the time
+/// (`nextDouble() < 0.5`) the ravager is stunned for 40 ticks (the stunned sound,
+/// entity event 39, and the blocker's `push(ravager)` nudging both apart); otherwise
+/// the blocker gets the strong knockback. Whether the block was full does not matter.
+pub(super) fn blocked_by_item(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    blocked: crate::level::ItemBlocked,
+) {
+    if mob.ravager.roar_tick != 0 {
+        return;
+    }
+    if me.random.next_double() < 0.5 {
+        mob.ravager.stunned_tick = 40;
+        living::play_sound(me, mob, "minecraft:entity.ravager.stunned", 1.0, 1.0);
+        mob.events.push(MobEvent::EntityEvent { event: 39 });
+        // `blocker.push(ravager)`：`Entity.push(Entity)`，举盾者推 `-d`，劫掠兽推 `+d`。
+        // `blocker.push(ravager)`: `Entity.push(Entity)` moves the blocker by `-d` and
+        // the ravager by `+d`.
+        if let Some((dx, dz)) = living::push_amount(blocked.blocker_position, me.position) {
+            ctx.emit(
+                Command::SonicBoomPush {
+                    target: blocked.blocker,
+                    player: true,
+                    push: Vec3::new(-dx, 0.0, -dz),
+                },
+                me,
+            );
+            if !mob.is_vehicle() && living::is_alive(me, mob) {
+                me.delta = me.delta.add(Vec3::new(dx, 0.0, dz));
+                mob.needs_sync = true;
+            }
+        }
+    } else {
+        let dx = blocked.blocker_position.x - me.position.x;
+        let dz = blocked.blocker_position.z - me.position.z;
+        let d = (dx * dx + dz * dz).max(0.001);
+        ctx.emit(
+            Command::SonicBoomPush {
+                target: blocked.blocker,
+                player: true,
+                push: Vec3::new(dx / d * 4.0, 0.2, dz / d * 4.0),
+            },
+            me,
+        );
+    }
 }
 
 /// `Ravager.doHurtTarget` 在 `super.doHurtTarget()` 之前的那段：`attackTick = 10`、

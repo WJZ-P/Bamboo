@@ -1782,6 +1782,23 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
+    /// 精确驱动当场对玩家调一次 `LivingEntity.applyItemBlocking(level, source, amount)`
+    /// （山羊冲撞在伤害之外单独问一次盾牌，挡下了就把击退减半）。返回挡下的量；
+    /// `None` 表示这一层做不到，按没挡算。
+    ///
+    /// Calls `LivingEntity.applyItemBlocking(level, source, amount)` on a player at once
+    /// in the precise driver (a goat ram asks the shield separately from the damage and
+    /// halves the knockback when it blocks). Returns the blocked amount; `None` means
+    /// this level cannot, which counts as not blocked.
+    fn apply_item_blocking_now(
+        &mut self,
+        _target: crate::entity::EntityUid,
+        _source: crate::entity::mob::DamageSource,
+        _amount: f32,
+    ) -> Option<f32> {
+        None
+    }
+
     /// 精确驱动当场把玩家放到 `position`（末影珍珠的 `ServerPlayer.teleport` 落点）。
     /// `false` 表示这一层做不到，调用方改成延后的 [`Effect::EnderPearlTeleport`]。
     ///
@@ -2761,6 +2778,31 @@ pub struct PlayerHurtNow {
     pub hurt: bool,
     /// 这一下把玩家打死时，`ServerPlayer.die` 要在世界里生成的掉落。
     pub death_drops: Option<PlayerDeathDrops>,
+    /// 玩家举盾挡下了这一下、要交给攻击者 `blockedByItem` 的事实；没挡或攻击者
+    /// 没有自己的覆写时是 `None`。
+    ///
+    /// What the attacker's `blockedByItem` needs when the player's raised shield
+    /// stopped the blow; `None` when nothing was blocked or the attacker has no override.
+    pub blocked: Option<ItemBlocked>,
+}
+
+/// `LivingEntity.blockUsingItem` 交给攻击者 `blockedByItem(blocker, source, amount, full)`
+/// 的参数。劫掠兽这类覆写了 `blockedByItem` 的攻击者正在自己的 tick 里，由它读这份
+/// 事实落地眩晕或强击退。
+///
+/// The arguments `LivingEntity.blockUsingItem` passes to the attacker's
+/// `blockedByItem(blocker, source, amount, full)`. An attacker that overrides it (a
+/// ravager) is mid-tick and applies its stun or strong knockback from these facts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ItemBlocked {
+    /// 举盾的人。 / The blocker.
+    pub blocker: crate::entity::EntityUid,
+    /// 举盾的人挨打时的位置。 / The blocker's position when hit.
+    pub blocker_position: mc_bamboo_core::Vec3,
+    /// 这一下的伤害量。 / The blow's damage.
+    pub amount: f32,
+    /// `blocked >= amount`：整下都挡住了。 / The whole blow was blocked.
+    pub full: bool,
 }
 
 /// `Player.dropEquipment` + `LivingEntity.dropExperience`：死亡那一刻要生成的物品和经验。

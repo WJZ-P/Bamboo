@@ -115,9 +115,43 @@ impl ReplayPlayers {
     ) -> PlayerHurtNow {
         let mut parts = self.region.hurt_parts();
         parts.attacker = attacker;
-        let (hurt, death_drops) =
-            crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount);
-        PlayerHurtNow { hurt, death_drops }
+        crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount)
+    }
+
+    /// 同 [`ReplayPlayers::hurt`]，盾牌的音高和耐久附魔改从夹具的世界随机源取数
+    /// （官方假世界里生物和玩家共用同一个 `level.random`）。
+    ///
+    /// Like [`ReplayPlayers::hurt`], drawing the shield's pitches and durability rolls
+    /// from the fixture's level random (the official fake level shares one `level.random`
+    /// between mobs and players).
+    pub fn hurt_with_level_random(
+        &mut self,
+        target: EntityUid,
+        source: DamageSource,
+        amount: f32,
+        attacker: Option<&EntityPublic>,
+        level_random: &mc_bamboo_blocks::LevelRandom,
+    ) -> PlayerHurtNow {
+        let mut parts = self.region.hurt_parts();
+        parts.attacker = attacker;
+        parts.level_random = level_random;
+        crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount)
+    }
+
+    /// 山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`），返回挡下的量。
+    ///
+    /// A goat ram asking the shield on its own; returns the blocked amount.
+    pub fn apply_item_blocking(
+        &mut self,
+        target: EntityUid,
+        source: DamageSource,
+        amount: f32,
+        level_random: &mc_bamboo_blocks::LevelRandom,
+    ) -> f32 {
+        let mut parts = self.region.hurt_parts();
+        parts.level_random = level_random;
+        crate::player_shield::apply_item_blocking(&mut parts, PlayerId(target), &source, amount)
+            .blocked
     }
 
     /// 音波命中给玩家的速度冲量：`Entity.push(dx, dy, dz)`。

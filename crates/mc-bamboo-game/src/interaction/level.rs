@@ -1132,10 +1132,50 @@ impl Level for RegionLevel<'_> {
             attacker,
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
+            level_random: self.random,
+            item_blocked: None,
         };
-        let (hurt, death_drops) =
-            crate::player_hurt::hurt_player_by_mob(&mut parts, PlayerId(target), source, amount);
-        Some(mc_bamboo_blocks::PlayerHurtNow { hurt, death_drops })
+        Some(crate::player_hurt::hurt_player_by_mob(
+            &mut parts,
+            PlayerId(target),
+            source,
+            amount,
+        ))
+    }
+
+    /// 精确驱动里山羊冲撞单独问一次盾牌（`LivingEntity.applyItemBlocking`）。
+    ///
+    /// A goat ram asking the shield on its own in the precise driver.
+    fn apply_item_blocking_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        source: mc_bamboo_blocks::entity::mob::DamageSource,
+        amount: f32,
+    ) -> Option<f32> {
+        let side = self.player_side.as_mut()?;
+        let mut parts = crate::player_hurt::HurtParts {
+            players: &mut *self.players,
+            links: &mut *side.links,
+            sound_seeds: side.sound_seeds,
+            entities: &mut *self.entities,
+            difficulty: self.difficulty as i32,
+            rules: side.rules,
+            scoreboard: self.scoreboard,
+            attacker: None,
+            defer_health: true,
+            pending_triggers: Some(side.pending_triggers),
+            level_random: self.random,
+            item_blocked: None,
+        };
+        Some(
+            crate::player_shield::apply_item_blocking(
+                &mut parts,
+                PlayerId(target),
+                &source,
+                amount,
+            )
+            .blocked,
+        )
     }
 
     /// 精确驱动里山羊把玩家撞开：和受伤入口同一组借用，当场改速度、发速度包。
@@ -1162,6 +1202,8 @@ impl Level for RegionLevel<'_> {
             attacker: None,
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
+            level_random: self.random,
+            item_blocked: None,
         };
         crate::player_hurt::knock_back_player(&mut parts, PlayerId(target), strength, direction);
         true
@@ -1186,6 +1228,8 @@ impl Level for RegionLevel<'_> {
             attacker: None,
             defer_health: true,
             pending_triggers: Some(side.pending_triggers),
+            level_random: self.random,
+            item_blocked: None,
         };
         crate::player_hurt::push_player(&mut parts, PlayerId(target), push);
         true

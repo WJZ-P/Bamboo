@@ -229,6 +229,7 @@ impl PlayerHealth {
         clippy::too_many_arguments,
         reason = "the vanilla hurt path takes all these fields"
     )]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn hurt(
         &mut self,
         amount: f32,
@@ -239,10 +240,34 @@ impl PlayerHealth {
         max_health: f32,
         helmet: bool,
     ) -> Option<HurtOutcome> {
+        self.hurt_blocked(
+            amount, source, difficulty, armor, position, max_health, helmet, 0.0,
+        )
+    }
+
+    /// 同 [`PlayerHealth::hurt`]，多一个盾牌挡下的量 `blocked`
+    /// （[`crate::player_shield::apply_item_blocking`] 的结果）。
+    ///
+    /// Like [`PlayerHealth::hurt`] with the shield's share `blocked`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the vanilla hurt path takes all these fields"
+    )]
+    pub fn hurt_blocked(
+        &mut self,
+        amount: f32,
+        source: mc_bamboo_blocks::entity::mob::DamageSource,
+        difficulty: DifficultyId,
+        armor: ArmorValues,
+        position: Vec3,
+        max_health: f32,
+        helmet: bool,
+        blocked: f32,
+    ) -> Option<HurtOutcome> {
         if self.is_dead_or_dying() || self.invulnerable_time > 0 {
             return None;
         }
-        let outcome = rules::hurt_with_max_health(
+        let outcome = rules::hurt_blocked(
             amount,
             source.kind,
             difficulty,
@@ -258,6 +283,7 @@ impl PlayerHealth {
             max_health,
             source.armor_effectiveness,
             helmet && source.kind.damages_helmet(),
+            blocked,
         )?;
         self.health = outcome.health;
         self.absorption = outcome.absorption;
