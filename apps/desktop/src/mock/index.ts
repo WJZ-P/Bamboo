@@ -1,0 +1,448 @@
+/**
+ * 浏览器预览用的假后端，只在开发模式、而且页面不在 Tauri 里时由 `main.tsx` 动态加载，
+ * 生产包里没有这个文件。
+ *
+ * 它接管 Tauri 的 IPC：`invoke` 的每个命令在这里应答，四个事件按真实后端的节奏推送
+ * （状态、玩家进出、每秒一次的性能采样、成批的日志）。地址栏参数可以调场景：
+ *
+ * - `state=running`：一打开就是运行中；
+ * - `players=12`：开场在线人数；
+ * - `flood=200`：每秒额外灌这么多行日志，用来压虚拟滚动；
+ * - `fail=1`：点启动会失败，用来看错误提示；
+ * - `quiet=1`：不自动进出玩家、不刷日志，截图时画面稳定。
+ *
+ * A fake backend for previewing in a plain browser. `main.tsx` loads it only in
+ * development and only outside Tauri, so it never reaches the production bundle.
+ */
+
+import { emit } from "@tauri-apps/api/event";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+
+import type {
+  LogLevel,
+  LogLine,
+  MetricsSample,
+  PerformancePreset,
+  PerformancePresets,
+  PlayerView,
+  ServerSettings,
+  ServerSnapshot,
+} from "../api/bamboo";
+
+const GAME_VERSION = "26.3";
+const PROTOCOL_VERSION = 777;
+const RECENT_LOGS = 1000;
+const RECENT_METRICS = 60;
+const MIB = 1024 ** 2;
+const GIB = 1024 ** 3;
+
+const params = new URLSearchParams(window.location.search);
+const numberParam = (name: string, fallback: number) => {
+  const value = Number(params.get(name));
+  return params.has(name) && Number.isFinite(value) ? value : fallback;
+};
+
+const DEFAULTS: ServerSettings = {
+  serverDirectory: "/Users/steve/Library/Application Support/com.wjz.bamboo/server",
+  host: "0.0.0.0",
+  port: 25565,
+  levelName: "world",
+  motd: "A Minecraft Server",
+  maxPlayers: 20,
+  viewDistance: 10,
+  prePlayTimeoutSeconds: 30,
+  maxPrePlayConnections: 256,
+  keepAliveSeconds: 15,
+  compressionThreshold: 256,
+  onlineMode: true,
+  preventProxyConnections: false,
+  enforceSecureProfile: true,
+  forwarding: "off",
+  forwardingSecret: "",
+  levelSeed: "",
+  levelType: "normal",
+  generateStructures: true,
+  generatorSettings: "{}",
+  entityThreads: 0,
+  maxEntityCollisions: 0,
+  mobThrottleDistance: 0,
+  mobSleepDistance: 0,
+  mobWakeupsScale: 1,
+  mobPathfindingPhase: false,
+  mobPathfindingBudget: 0,
+  mobPathfindingFailCooldown: false,
+  villagerLobotomize: false,
+  villagerLobotomizeInterval: 100,
+  villagerLobotomizeWaitTradeLock: true,
+  villagerSleepBrainInterval: 0,
+  redstoneCache: false,
+  chunkWorkerThreads: 0,
+  worldgenTerrainCacheMb: 256,
+  worldgenFeatureCacheMb: 64,
+  worldgenCacheIdleSeconds: 30,
+  deliveriesPerTick: 64,
+  reclaimsPerTick: 64,
+  islandThreads: 0,
+  islands: false,
+  logLevel: "info",
+  logFileLevel: "",
+  logFilter: "",
+};
+
+const CPU_COUNT = navigator.hardwareConcurrency || 8;
+
+const PRESETS: PerformancePresets = {
+  recommended: {
+    entityThreads: CPU_COUNT,
+    maxEntityCollisions: 8,
+    mobThrottleDistance: 32,
+    mobSleepDistance: 64,
+    mobWakeupsScale: 1,
+    mobPathfindingPhase: true,
+    mobPathfindingBudget: 65536,
+    mobPathfindingFailCooldown: true,
+    villagerLobotomize: true,
+    villagerLobotomizeInterval: 100,
+    villagerLobotomizeWaitTradeLock: true,
+    villagerSleepBrainInterval: 5,
+  },
+  exact: {
+    entityThreads: 0,
+    maxEntityCollisions: 0,
+    mobThrottleDistance: 0,
+    mobSleepDistance: 0,
+    mobWakeupsScale: 1,
+    mobPathfindingPhase: false,
+    mobPathfindingBudget: 0,
+    mobPathfindingFailCooldown: false,
+    villagerLobotomize: false,
+    villagerLobotomizeInterval: 100,
+    villagerLobotomizeWaitTradeLock: true,
+    villagerSleepBrainInterval: 0,
+  },
+};
+
+const NAMES = [
+  "Zhuzi",
+  "PandaRoll",
+  "Lapis_Lin",
+  "OakLog42",
+  "Miner_Wu",
+  "EnderTea",
+  "RedstoneLi",
+  "Bao_Zi",
+  "SkyBridge",
+  "Mooncake",
+  "TorchBug",
+  "FernGully",
+  "Cobble_Q",
+  "NightOwl_7",
+  "DeepslateDan",
+  "MossyMeng",
+  "Kelp_Forest",
+  "AmethystYu",
+  "GlowSquid9",
+  "HoneyBlock",
+  "IronGolem_X",
+  "Sapling",
+  "QuartzQi",
+  "Wheat_Farm",
+];
+
+/** 固定种子的伪随机数：同一个名字每次都得到同一个 UUID。 */
+function seeded(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+}
+
+function uuidFor(name: string) {
+  let seed = 2166136261;
+  for (const char of name) {
+    seed = Math.imul(seed ^ char.charCodeAt(0), 16777619);
+  }
+  const random = seeded(seed);
+  const hex = (count: number) =>
+    Array.from({ length: count }, () => Math.floor(random() * 16).toString(16)).join("");
+  return `${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`;
+}
+
+const pick = <T>(items: readonly T[]) => items[Math.floor(Math.random() * items.length)];
+
+// ---------------------------------------------------------------- 状态
+
+let settings: ServerSettings = { ...DEFAULTS };
+let running = false;
+let startedAtMs: number | null = null;
+let players: PlayerView[] = [];
+let nextLogId = 1;
+const recentLogs: LogLine[] = [];
+let pendingLogs: LogLine[] = [];
+const recentMetrics: MetricsSample[] = [];
+let cpu = 0.4;
+let memory = 96 * MIB;
+
+const snapshot = (): ServerSnapshot => ({
+  running,
+  address: running ? `${settings.host === "0.0.0.0" ? "127.0.0.1" : settings.host}:${settings.port}` : null,
+  startedAtMs,
+  maxPlayers: running ? settings.maxPlayers : null,
+  players,
+  gameVersion: GAME_VERSION,
+  protocolVersion: PROTOCOL_VERSION,
+});
+
+function log(level: LogLevel, target: string, message: string) {
+  const line: LogLine = { id: nextLogId, timestampMs: Date.now(), level, target, message };
+  nextLogId += 1;
+  recentLogs.push(line);
+  if (recentLogs.length > RECENT_LOGS) {
+    recentLogs.shift();
+  }
+  pendingLogs.push(line);
+}
+
+function join(name?: string) {
+  const free = NAMES.filter((candidate) => players.every((player) => player.name !== candidate));
+  const chosen = name ?? (free.length > 0 ? pick(free) : null);
+  if (!running || !chosen || players.length >= settings.maxPlayers) {
+    return;
+  }
+  const player = { name: chosen, uuid: uuidFor(chosen) };
+  players = [...players, player];
+  log("INFO", "mc_bamboo_server::login", `UUID of player ${player.name} is ${player.uuid}`);
+  log("INFO", "mc_bamboo_server::players", `${player.name} joined the game`);
+  void emit("bamboo://players", players);
+}
+
+function leave(name?: string) {
+  const player = name ? players.find((candidate) => candidate.name === name) : pick(players);
+  if (!player) {
+    return;
+  }
+  players = players.filter((candidate) => candidate !== player);
+  log("INFO", "mc_bamboo_server::players", `${player.name} left the game`);
+  void emit("bamboo://players", players);
+}
+
+const CHATTER: readonly (() => [LogLevel, string, string])[] = [
+  () => ["INFO", "mc_bamboo_world::save", "Saving the world: 3 dimensions, 412 dirty chunks"],
+  () => ["INFO", "mc_bamboo_world::save", "World saved in 38 ms"],
+  () => [
+    "INFO",
+    "mc_bamboo_server::chat",
+    `<${pick(players)?.name ?? "Server"}> ${pick(["有人看到我的镐子吗", "gg", "下界门修好了", "谁家的牛跑出来了", "今晚打末影龙？", "竹子长得真快"])}`,
+  ],
+  () => [
+    "INFO",
+    "mc_bamboo_command",
+    `[${pick(players)?.name ?? "Server"}: Set the time to ${pick([1000, 6000, 13000])}]`,
+  ],
+  () => [
+    "WARN",
+    "mc_bamboo_server::tick",
+    `Can't keep up! Is the server overloaded? Running ${2000 + Math.floor(Math.random() * 900)}ms or ${40 + Math.floor(Math.random() * 18)} ticks behind`,
+  ],
+  () => [
+    "WARN",
+    "mc_bamboo_server::connection",
+    `${pick(players)?.name ?? "Player"} moved too quickly! ${(Math.random() * 12).toFixed(2)},${(Math.random() * 3).toFixed(2)},${(Math.random() * 12).toFixed(2)}`,
+  ],
+  () => [
+    "DEBUG",
+    "mc_bamboo_worldgen::cache",
+    `terrain cache ${Math.floor(Math.random() * 200)} MiB / 256 MiB, feature cache ${Math.floor(Math.random() * 60)} MiB / 64 MiB`,
+  ],
+  () => [
+    "DEBUG",
+    "mc_bamboo_world::chunks",
+    `loaded ${Math.floor(Math.random() * 40)} chunks, unloaded ${Math.floor(Math.random() * 40)}, ${800 + Math.floor(Math.random() * 300)} in memory`,
+  ],
+  () => ["TRACE", "mc_bamboo_protocol::codec", `keep-alive round trip ${Math.floor(Math.random() * 60)} ms`],
+  () => [
+    "ERROR",
+    "mc_bamboo_server::connection",
+    `Connection from 203.0.113.${Math.floor(Math.random() * 250)}:${40000 + Math.floor(Math.random() * 9000)} dropped: Internal Exception: io error: connection reset by peer (os error 54) while reading packet 0x1d in state Play; the client had been sending movement packets for 18 seconds before the socket closed`,
+  ],
+];
+
+function chatter() {
+  const levels: LogLevel[] =
+    settings.logLevel === "trace"
+      ? ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"]
+      : settings.logLevel === "debug"
+        ? ["ERROR", "WARN", "INFO", "DEBUG"]
+        : ["ERROR", "WARN", "INFO"];
+  const [level, target, message] = pick(CHATTER)();
+  if (levels.includes(level)) {
+    log(level, target, message);
+  }
+}
+
+async function start(next: ServerSettings): Promise<ServerSnapshot> {
+  settings = { ...next };
+  await new Promise((resolve) => window.setTimeout(resolve, 900));
+  if (params.has("fail") || next.port === 1) {
+    log("ERROR", "bamboo_desktop::controller", `failed to bind ${next.host}:${next.port}`);
+    throw `监听 ${next.host}:${next.port} 失败：Address already in use (os error 48)`;
+  }
+  running = true;
+  startedAtMs = Date.now();
+  const address = snapshot().address;
+  log("INFO", "mc_bamboo_server", `Starting Bamboo for Minecraft ${GAME_VERSION} (protocol ${PROTOCOL_VERSION})`);
+  log("INFO", "mc_bamboo_data", "Loaded 1482 recipes, 1601 advancements, 1326 loot tables");
+  log("INFO", "mc_bamboo_world", `Preparing level "${next.levelName}"`);
+  log("INFO", "mc_bamboo_world", "Preparing spawn area: 100%");
+  log("INFO", "mc_bamboo_server", `Bamboo is listening on ${address} for Minecraft ${GAME_VERSION}`);
+  if (!next.onlineMode) {
+    log("WARN", "mc_bamboo_server", "The server is running in offline mode: player names are not verified");
+  }
+  void emit("bamboo://state", snapshot());
+  return snapshot();
+}
+
+function stop(): ServerSnapshot {
+  if (running) {
+    log("INFO", "mc_bamboo_server", "Stopping the server");
+    log("INFO", "mc_bamboo_world::save", "Saving the world: 3 dimensions, 96 dirty chunks");
+    log("INFO", "mc_bamboo_server", "Bamboo stopped");
+  }
+  running = false;
+  startedAtMs = null;
+  players = [];
+  void emit("bamboo://state", snapshot());
+  return snapshot();
+}
+
+function sample(timestampMs: number): MetricsSample {
+  // CPU 随机游走，人越多越高；内存慢慢涨，偶尔像回收一样掉一截。
+  const target = running ? 2.5 + players.length * 0.9 : 0.3;
+  cpu = Math.max(0.1, cpu + (target - cpu) * 0.25 + (Math.random() - 0.5) * (running ? 2.4 : 0.3));
+  if (running && Math.random() < 0.06) {
+    cpu += 6 + Math.random() * 10;
+  }
+  const memoryTarget = running ? (620 + players.length * 46) * MIB : 96 * MIB;
+  memory += (memoryTarget - memory) * 0.12 + (Math.random() - 0.3) * 6 * MIB;
+  if (running && Math.random() < 0.04) {
+    memory *= 0.86;
+  }
+  return {
+    timestampMs,
+    processCpu: Math.min(100, cpu),
+    systemCpu: Math.min(100, cpu + 9 + Math.random() * 6),
+    processMemory: Math.max(64 * MIB, memory),
+    systemMemoryUsed: 20.4 * GIB + memory,
+    systemMemoryTotal: 32 * GIB,
+    cpuCount: CPU_COUNT,
+  };
+}
+
+function command(name: string, payload: unknown): unknown {
+  const args = (payload ?? {}) as Record<string, unknown>;
+  switch (name) {
+    case "get_snapshot":
+      return snapshot();
+    case "start_server":
+      return start(args.settings as ServerSettings);
+    case "stop_server":
+      return stop();
+    case "load_settings":
+      return { ...settings };
+    case "save_settings":
+      settings = { ...(args.settings as ServerSettings) };
+      return null;
+    case "default_settings":
+      return { ...DEFAULTS };
+    case "performance_presets":
+      return PRESETS;
+    case "merge_performance_preset":
+      return { ...(args.saved as ServerSettings), ...(args.preset as PerformancePreset) };
+    case "recent_logs":
+      return [...recentLogs];
+    case "recent_metrics":
+      return [...recentMetrics];
+    default:
+      // 窗口最小化、关闭这类命令在浏览器里没有意义，记一笔就算了。
+      console.info(`[假后端] 忽略命令 ${name}`, payload);
+      return null;
+  }
+}
+
+export function installMock() {
+  mockWindows("main");
+  mockIPC(command, { shouldMockEvents: true });
+
+  const quiet = params.has("quiet");
+  const flood = numberParam("flood", 0);
+
+  // 开场先补满 60 秒的曲线，免得图表空着。
+  const now = Date.now();
+  if (params.get("state") === "running") {
+    running = true;
+    startedAtMs = now - 1000 * numberParam("uptime", 3725);
+    const count = Math.min(NAMES.length, numberParam("players", 5));
+    players = NAMES.slice(0, count).map((name) => ({ name, uuid: uuidFor(name) }));
+    log("INFO", "mc_bamboo_server", `Starting Bamboo for Minecraft ${GAME_VERSION} (protocol ${PROTOCOL_VERSION})`);
+    log("INFO", "mc_bamboo_data", "Loaded 1482 recipes, 1601 advancements, 1326 loot tables");
+    log("INFO", "mc_bamboo_world", 'Preparing level "world"');
+    log("INFO", "mc_bamboo_server", `Bamboo is listening on 127.0.0.1:25565 for Minecraft ${GAME_VERSION}`);
+    for (const player of players) {
+      log("INFO", "mc_bamboo_server::players", `${player.name} joined the game`);
+    }
+    for (let index = 0; index < 30; index += 1) {
+      chatter();
+    }
+    cpu = 6;
+    memory = 700 * MIB;
+  }
+  for (let second = RECENT_METRICS; second > 0; second -= 1) {
+    recentMetrics.push(sample(now - second * 1000));
+  }
+  pendingLogs = [];
+
+  window.setInterval(() => {
+    const next = sample(Date.now());
+    recentMetrics.push(next);
+    if (recentMetrics.length > RECENT_METRICS) {
+      recentMetrics.shift();
+    }
+    void emit("bamboo://metrics", next);
+  }, 1000);
+
+  // 和真实后端一样每 100 毫秒把攒下的日志发一批。
+  window.setInterval(() => {
+    if (flood > 0 && running) {
+      for (let index = 0; index < flood / 10; index += 1) {
+        chatter();
+      }
+    }
+    if (pendingLogs.length > 0) {
+      const batch = pendingLogs;
+      pendingLogs = [];
+      void emit("bamboo://log", batch);
+    }
+  }, 100);
+
+  if (!quiet) {
+    window.setInterval(() => {
+      if (!running) {
+        return;
+      }
+      const roll = Math.random();
+      if (roll < 0.22) {
+        join();
+      } else if (roll < 0.34 && players.length > 2) {
+        leave();
+      } else if (roll < 0.8) {
+        chatter();
+      }
+    }, 1700);
+  }
+
+  // 在浏览器控制台里手动摆场景用。
+  Object.assign(window, {
+    bambooMock: { join, leave, log, chatter, start: () => start(settings), stop },
+  });
+}

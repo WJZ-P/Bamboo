@@ -58,11 +58,10 @@ const WindowButton = styled.button<{ $danger?: boolean }>`
   }
 `;
 
-const appWindow = getCurrentWindow();
-
 /** 自绘标题栏。`data-tauri-drag-region` 让这块区域可以拖动窗口。 */
 export function TitleBar() {
   const { snapshot } = useServer();
+  const appWindow = getCurrentWindow();
 
   return (
     <Bar data-tauri-drag-region>
