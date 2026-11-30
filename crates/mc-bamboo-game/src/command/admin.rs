@@ -369,6 +369,9 @@ pub(crate) fn op(
         return Err(fail("commands.op.failed"));
     }
     region.admin_changes.ops = true;
+    // 官方 `opPlayers` 返回新加的 OP 数。
+    // Official `opPlayers` returns the number of players newly opped.
+    feedback::set_result(changed);
     Ok(())
 }
 
@@ -401,6 +404,9 @@ pub(crate) fn deop(
     }
     region.admin_changes.ops = true;
     kick_unlisted(global, region);
+    // 官方 `deopPlayers` 返回撤掉的 OP 数。
+    // Official `deopPlayers` returns the number of players deopped.
+    feedback::set_result(changed);
     Ok(())
 }
 
@@ -448,6 +454,9 @@ pub(crate) fn ban(
         return Err(fail("commands.ban.failed"));
     }
     region.admin_changes.player_bans = true;
+    // 官方 `banPlayers` 返回新封的人数。
+    // Official `banPlayers` returns the number of players newly banned.
+    feedback::set_result(changed);
     Ok(())
 }
 
@@ -549,9 +558,13 @@ pub(crate) fn ban_ip(
         );
     }
     let reason = Component::translate("multiplayer.disconnect.ip_banned", []);
+    let affected_count = affected.len();
     for target in affected {
         region.links.kick(target, &reason);
     }
+    // 官方 `banIp` 返回这个地址上的在线玩家数（被踢掉的人数）。
+    // Official `banIp` returns the number of online players on that address (the ones kicked).
+    feedback::set_count(affected_count);
     Ok(())
 }
 
@@ -626,6 +639,7 @@ fn show_banlist(
             ));
         }
     }
+    let entries_count = entries.len();
     if entries.is_empty() {
         feedback::success(
             region,
@@ -655,6 +669,9 @@ fn show_banlist(
             );
         }
     }
+    // 官方 `showList` 返回名单条数。
+    // Official `showList` returns the number of entries.
+    feedback::set_count(entries_count);
     Ok(())
 }
 
@@ -685,6 +702,9 @@ pub(crate) fn pardon(
         return Err(fail("commands.pardon.failed"));
     }
     region.admin_changes.player_bans = true;
+    // 官方 `pardonPlayers` 返回解封的人数。
+    // Official `pardonPlayers` returns the number of players pardoned.
+    feedback::set_result(changed);
     Ok(())
 }
 
@@ -786,6 +806,9 @@ pub(crate) fn whitelist_add(
         return Err(fail("commands.whitelist.add.failed"));
     }
     region.admin_changes.whitelist = true;
+    // 官方 `addPlayers` 返回新加进白名单的人数。
+    // Official `addPlayers` returns the number of players newly whitelisted.
+    feedback::set_result(changed);
     Ok(())
 }
 
@@ -817,6 +840,9 @@ pub(crate) fn whitelist_remove(
     }
     region.admin_changes.whitelist = true;
     kick_unlisted(global, region);
+    // 官方 `removePlayers` 返回移出白名单的人数。
+    // Official `removePlayers` returns the number of players removed.
+    feedback::set_result(changed);
     Ok(())
 }
 
@@ -854,6 +880,9 @@ pub(crate) fn whitelist_list(
             false,
         );
     }
+    // 官方 `showList` 返回白名单人数。
+    // Official `showList` returns the number of whitelisted names.
+    feedback::set_count(names.len());
     Ok(())
 }
 
@@ -923,6 +952,9 @@ pub(crate) fn set_idle_timeout(
         Component::translate("commands.setidletimeout.success.disabled", [])
     };
     feedback::success(region, id, message, true);
+    // 官方 `setIdleTimeout` 返回设定的分钟数。
+    // Official `setIdleTimeout` returns the minutes set.
+    feedback::set_result(minutes);
     Ok(())
 }
 
@@ -973,6 +1005,9 @@ pub(crate) fn transfer(
         )
     };
     feedback::success(region, id, message, true);
+    // 官方 `transfer` 对每名玩家 `track` 一次，返回人数。
+    // Official `transfer` tracks each player once and returns the count.
+    feedback::set_count(targets.len());
     Ok(())
 }
 

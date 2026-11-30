@@ -94,6 +94,10 @@ fn report(
         Component::translate(multiple, multiple_args)
     };
     feedback::success(region, source, message, true);
+    // 官方 `giveEffect` / `clearEffect(s)` 返回真正加上 / 清掉效果的实体数。
+    // Official `giveEffect` / `clearEffect(s)` return how many entities actually gained
+    // or lost an effect.
+    feedback::set_count(successes);
     Ok(())
 }
 

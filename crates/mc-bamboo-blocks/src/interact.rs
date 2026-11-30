@@ -208,7 +208,7 @@ pub fn use_item(
     } else {
         match Bucket::of(held) {
             Some(bucket) => bucket::use_bucket(&mut world, actor, hand, bucket, None),
-            None => placement::use_in_air(&mut world, actor, hand),
+            None => use_other_in_air(&mut world, actor, hand),
         }
     };
     outcome_with_source(world, result, false, awards)
@@ -234,20 +234,37 @@ pub fn use_item_with_stack(
     } else {
         match Bucket::of(held) {
             Some(bucket) => bucket::use_bucket(&mut world, actor, hand, bucket, Some(stack)),
-            None => placement::use_in_air(&mut world, actor, hand),
+            None => use_other_in_air(&mut world, actor, hand),
         }
     };
     outcome_with_source(world, result, false, awards)
 }
 
-/// 对着空气用物品时，成功会记 `ITEM_USED` 的只有船和桶（`BoatItem.use`、`BucketItem.use`）。
-/// 睡莲这类 `PlaceOnWaterBlockItem.use` 直接调 `BlockItem.useOn`，不经过 `ItemStack.useOn`。
+/// 船和桶以外对着空气用的物品：玻璃瓶（`BottleItem.use`）、刷怪蛋（`SpawnEggItem.use`），
+/// 其余是睡莲这类 `PlaceOnWaterBlockItem.use`。
 ///
-/// Of the items used in the air, only boats and buckets award `ITEM_USED` on success
-/// (`BoatItem.use`, `BucketItem.use`). `PlaceOnWaterBlockItem.use` such as the lily pad
-/// calls `BlockItem.useOn` directly and never reaches `ItemStack.useOn`.
+/// Items other than boats and buckets used in the air: the glass bottle
+/// (`BottleItem.use`), spawn eggs (`SpawnEggItem.use`), and otherwise
+/// `PlaceOnWaterBlockItem.use` such as the lily pad.
+fn use_other_in_air(world: &mut World, actor: &Actor, hand: Hand) -> InteractionResult {
+    crate::item_use::bottle::use_in_air(world, actor, hand)
+        .or_else(|| crate::item_use::spawn_egg::use_in_air(world, actor, hand))
+        .unwrap_or_else(|| placement::use_in_air(world, actor, hand))
+}
+
+/// 对着空气用物品时，成功会记 `ITEM_USED` 的是船、桶、玻璃瓶和刷怪蛋（`BoatItem.use`、
+/// `BucketItem.use`、`BottleItem.turnBottleIntoItem`、`SpawnEggItem.use`）。睡莲这类
+/// `PlaceOnWaterBlockItem.use` 直接调 `BlockItem.useOn`，不经过 `ItemStack.useOn`。
+///
+/// Of the items used in the air, boats, buckets, glass bottles and spawn eggs award
+/// `ITEM_USED` on success (`BoatItem.use`, `BucketItem.use`,
+/// `BottleItem.turnBottleIntoItem`, `SpawnEggItem.use`). `PlaceOnWaterBlockItem.use` such
+/// as the lily pad calls `BlockItem.useOn` directly and never reaches `ItemStack.useOn`.
 fn awards_item_used_in_air(held: i32) -> bool {
-    crate::entity::boat::entity_type_for_item(held).is_some() || Bucket::of(held).is_some()
+    crate::entity::boat::entity_type_for_item(held).is_some()
+        || Bucket::of(held).is_some()
+        || held == mc_bamboo_data::items::GLASS_BOTTLE
+        || crate::item_use::spawn_egg::mob_of(held).is_some()
 }
 
 /// `state.attack(level, pos, player)`：生存模式开始挖时打的那一下。

@@ -76,6 +76,9 @@ fn enable_with(
         [datapack::chat_link(&pack, true).into()],
     );
     feedback::success(region, id, message, true);
+    // 官方 `enablePack` 返回启用后选中的包数。
+    // Official `enablePack` returns the number of selected packs afterwards.
+    feedback::set_count(selected.len());
     let source = Bound::current(region, id);
     global
         .packs
@@ -184,6 +187,9 @@ pub(crate) fn disable(
         [datapack::chat_link(&pack, true).into()],
     );
     feedback::success(region, id, message, true);
+    // 官方 `disablePack` 返回停用后选中的包数。
+    // Official `disablePack` returns the number of selected packs afterwards.
+    feedback::set_count(selected.len());
     let source = Bound::current(region, id);
     global
         .packs
@@ -197,7 +203,7 @@ pub(crate) fn disable(
 /// Official `listEnabledPacks`. The official code rereads the disk with
 /// `repository.reload()` first; Bamboo's world thread does no disk IO, so this lists the
 /// last discovery (`/reload` rediscovers).
-fn list_enabled_message(global: &Global) -> Component {
+fn list_enabled_message(global: &Global) -> (Component, usize) {
     let packs: Vec<Component> = global
         .packs
         .selection()
@@ -205,12 +211,19 @@ fn list_enabled_message(global: &Global) -> Component {
         .filter_map(|id| global.packs.repository.pack(id))
         .map(|pack| datapack::chat_link(pack, true))
         .collect();
+    let count = packs.len();
     if packs.is_empty() {
-        return Component::translate("commands.datapack.list.enabled.none", []);
+        return (
+            Component::translate("commands.datapack.list.enabled.none", []),
+            count,
+        );
     }
-    Component::translate(
-        "commands.datapack.list.enabled.success",
-        [(packs.len() as i32).into(), format_list(packs).into()],
+    (
+        Component::translate(
+            "commands.datapack.list.enabled.success",
+            [(count as i32).into(), format_list(packs).into()],
+        ),
+        count,
     )
 }
 
@@ -218,19 +231,26 @@ fn list_enabled_message(global: &Global) -> Component {
 ///
 /// Official `listAvailablePacks`: packs that are not selected and whose requested feature
 /// flags are all enabled.
-fn list_available_message(global: &Global) -> Component {
+fn list_available_message(global: &Global) -> (Component, usize) {
     let repository = &global.packs.repository;
     let packs: Vec<Component> = repository
         .available()
         .filter(|pack| !global.packs.is_selected(&pack.id) && pack.features_enabled())
         .map(|pack| datapack::chat_link(pack, false))
         .collect();
+    let count = packs.len();
     if packs.is_empty() {
-        return Component::translate("commands.datapack.list.available.none", []);
+        return (
+            Component::translate("commands.datapack.list.available.none", []),
+            count,
+        );
     }
-    Component::translate(
-        "commands.datapack.list.available.success",
-        [(packs.len() as i32).into(), format_list(packs).into()],
+    (
+        Component::translate(
+            "commands.datapack.list.available.success",
+            [(count as i32).into(), format_list(packs).into()],
+        ),
+        count,
     )
 }
 
@@ -240,8 +260,13 @@ pub(crate) fn list(
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    feedback::success(region, id, list_enabled_message(global), false);
-    feedback::success(region, id, list_available_message(global), false);
+    let (enabled, enabled_count) = list_enabled_message(global);
+    feedback::success(region, id, enabled, false);
+    let (available, available_count) = list_available_message(global);
+    feedback::success(region, id, available, false);
+    // 官方 `listPacks` 返回两个列表的条数之和。
+    // Official `listPacks` returns the sum of both list sizes.
+    feedback::set_count(enabled_count + available_count);
     Ok(())
 }
 
@@ -251,7 +276,9 @@ pub(crate) fn list_available(
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    feedback::success(region, id, list_available_message(global), false);
+    let (message, count) = list_available_message(global);
+    feedback::success(region, id, message, false);
+    feedback::set_count(count);
     Ok(())
 }
 
@@ -261,7 +288,9 @@ pub(crate) fn list_enabled(
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    feedback::success(region, id, list_enabled_message(global), false);
+    let (message, count) = list_enabled_message(global);
+    feedback::success(region, id, message, false);
+    feedback::set_count(count);
     Ok(())
 }
 
@@ -305,6 +334,9 @@ pub(crate) fn reload(
         Component::translate("commands.reload.success", []),
         true,
     );
+    // 官方 `ReloadCommand` 成功也返回 0。
+    // Official `ReloadCommand` returns 0 even on success.
+    feedback::set_result(0);
     let source = Bound::current(region, id);
     global
         .packs

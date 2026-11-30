@@ -1367,6 +1367,16 @@ impl<'a> World<'a> {
         self.world_border().is_within_bounds_pos(pos)
     }
 
+    /// 官方 `ServerLevel.mayInteract(player, pos)`：玩家不受出生点保护、`pos` 也在世界边界
+    /// 里面才能动这一格。`player` 是玩家的实体 ID。
+    ///
+    /// Official `ServerLevel.mayInteract(player, pos)`: a player may touch `pos` only when
+    /// not spawn protected there and `pos` is inside the world border. `player` is the
+    /// player's entity id.
+    pub fn player_may_interact(&self, player: crate::entity::EntityUid, pos: BlockPos) -> bool {
+        !self.level.spawn_protected(player, pos) && self.is_within_world_border(pos)
+    }
+
     /// 这一格的方块实体本刻是不是已经 tick 过，见 [`BlockTicks::entity_ticked_this_tick`]。
     pub fn entity_ticked_this_tick(&self, pos: BlockPos) -> bool {
         self.ticks.entity_ticked_this_tick(pos)

@@ -336,6 +336,84 @@ public final class ExecuteOracle {
         // 实体子谓词 minecraft:slots（牛的空主手）
         "execute as @e[type=cow,limit=1,sort=nearest] if predicate {type:\"entity_properties\",entity:\"this\",predicate:{slots:{\"weapon.mainhand\":{}}}} run setblock 4 -60 6 stone",
         "execute as @e[type=cow,limit=1,sort=nearest] if predicate {type:\"entity_properties\",entity:\"this\",predicate:{slots:{\"weapon.mainhand\":{items:\"minecraft:stone\"}}}} run setblock 4 -60 6 stone",
+        // 各命令的真实返回值交给 `execute store result|success`（官方 `Command.run` 的 int；
+        // 抛错的分支 success 写 0）。The real `Command.run` result of each command flows
+        // into `execute store result|success`; a branch that throws stores 0 for success.
+        // scoreboard
+        "execute store result score #total result run scoreboard players set #a result 7",
+        "execute store result score #total result run scoreboard players add @e[type=cow] result 3",
+        "scoreboard players set #a result 5 ;; execute store result score #total result run scoreboard players remove #a result 2",
+        "scoreboard players set #a result 5 ;; execute store result score #total result run scoreboard players get #a result",
+        "execute store success score #total result run scoreboard players get #missing result",
+        "scoreboard players set #a result 6 ;; scoreboard players set #b result 4 ;; execute store result score #total result run scoreboard players operation #a result *= #b result",
+        "scoreboard players set #a result 6 ;; execute store result score #total result run scoreboard players reset #a",
+        "execute store result score #total result run scoreboard objectives add extra dummy",
+        "execute store result score #total result run scoreboard objectives list",
+        "execute store success score #total result run scoreboard objectives modify result displayname \"R\"",
+        "execute store result score #total result run scoreboard objectives modify result displayname \"R\"",
+        "execute store success score #total result run scoreboard objectives add result dummy",
+        "execute store success score #total result run scoreboard objectives setdisplay sidebar result",
+        "execute store result score #total result run scoreboard objectives setdisplay sidebar result",
+        "execute store result score #total result run scoreboard players list",
+        "scoreboard objectives add t trigger ;; execute store result score #total result run scoreboard players enable @s t",
+        "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store success score #total result run scoreboard players enable @s t",
+        "execute store result score #total result run scoreboard players display name #total result \"X\"",
+        // team
+        "execute store result score #total result run team add red",
+        "team add red ;; execute store result score #total result run team list",
+        "team add red ;; execute store result score #total result run team join red @e[type=cow]",
+        "team add red ;; execute store result score #total result run team modify red prefix \"p\"",
+        "team add red ;; execute store result score #total result run team modify red color blue",
+        "team add red ;; execute store success score #total result run team modify red color blue",
+        "team add red ;; execute store success score #total result run team empty red",
+        "team add red ;; team join red @e[type=cow] ;; execute store result score #total result run team empty red",
+        // effect
+        "execute store result score #total result run effect give @e[type=cow] minecraft:speed 10",
+        "execute store success score #total result run effect clear @s",
+        "effect give @s minecraft:speed 30 ;; execute store result score #total result run effect clear @s minecraft:speed",
+        // blocks
+        "setblock 4 -60 6 stone ;; execute store success score #total result run setblock 4 -60 6 stone",
+        "execute store result score #total result run fill 0 -60 0 1 -60 1 stone",
+        "fill 0 -60 0 1 -60 1 stone ;; execute store success score #total result run fill 0 -60 0 1 -60 1 stone",
+        "fill 0 -60 0 1 -60 1 stone ;; execute store result score #total result run clone 0 -60 0 1 -60 1 4 -60 4",
+        // gamerule
+        "execute store result score #total result run gamerule max_entity_cramming",
+        "execute store result score #total result run gamerule keep_inventory",
+        "execute store result score #total result run gamerule max_entity_cramming 30",
+        "execute store success score #total result run gamerule max_entity_cramming 24",
+        // experience
+        "execute store result score #total result run experience add @s 5 levels",
+        "experience add @s 3 levels ;; execute store result score #total result run experience query @s levels",
+        "execute store success score #total result run experience set @s 100 points",
+        "execute store result score #total result run experience set @s 3 points",
+        // players
+        "execute store result score #total result run gamemode creative @s",
+        "execute store success score #total result run gamemode creative @s",
+        "execute store success score #total result run enchant @s minecraft:sharpness",
+        "execute store result score #total result run title @s actionbar \"hi\"",
+        "execute store result score #total result run title @s clear",
+        "execute store result score #total result run playsound minecraft:block.stone.break master @s",
+        "execute store result score #total result run stopsound @s",
+        "execute store result score #total result run particle minecraft:flame 8.5 -60 8.5 0 0 0 0 1 force @s",
+        "execute store result score #total result run spawnpoint @s 1 -60 1",
+        // entities
+        "execute store result score #total result run tp @e[type=cow] @s",
+        "execute store result score #total result run summon minecraft:pig 1 -60 1",
+        "execute store result score #total result run damage @e[type=cow,limit=1,sort=nearest] 1",
+        "execute store success score #total result run ride @s dismount",
+        "execute store success score #total result run random value 5..5",
+        // bossbar
+        "execute store result score #total result run bossbar add minecraft:b \"B\"",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar get b max",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar set b value 40",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar set b color red",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar get b visible",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar set b players @s",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar list",
+        "bossbar add b \"B\" ;; execute store result score #total result run bossbar remove b",
+        "execute store success score #total result run bossbar get nope value",
+        // time
+        "execute store result score #total result run time query gametime",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */
@@ -702,6 +780,11 @@ public final class ExecuteOracle {
     }
 
     private static void emit(Writer out, Official official, String line) throws Exception {
+        // 每题一份新的游戏规则：`/gamerule` 的返回值题会改规则，不能漏到下一题。
+        // Fresh game rules per case: the `/gamerule` result cases change rules, which must
+        // not leak into the next case.
+        set(FakeServer.class, official.server, "rules",
+                new GameRules(FeatureFlags.DEFAULT_FLAGS));
         Scene scene = new Scene(official, false);
         // ` ;; ` 隔开的最后一段是被比较的命令，前面每一段都是准备命令。
         // The last ` ;; `-separated part is the measured command; every earlier part is setup.
@@ -895,6 +978,18 @@ public final class ExecuteOracle {
             // 不跑邻居更新（假世界没有邻域方块表）。
             set(ServerLevel.class, level, "server", official.server);
             set(ServerLevel.class, level, "players", new ArrayList<ServerPlayer>());
+            // `/clone` 要搬计划刻（`getBlockTicks().copyAreaFrom`），`/damage` 要
+            // `damageSources()`；Unsafe 分配的世界里这几个 final 字段是 null。
+            // `/clone` copies scheduled ticks (`getBlockTicks().copyAreaFrom`) and `/damage`
+            // needs `damageSources()`; these final fields are null on the Unsafe-allocated level.
+            set(ServerLevel.class, level, "blockTicks",
+                    new net.minecraft.world.ticks.LevelTicks<>(chunk -> true));
+            set(ServerLevel.class, level, "fluidTicks",
+                    new net.minecraft.world.ticks.LevelTicks<>(chunk -> true));
+            set(Level.class, level, "damageSources",
+                    new net.minecraft.world.damagesource.DamageSources(official.registries));
+            set(ServerLevel.class, level, "gameEventDispatcher",
+                    new net.minecraft.world.level.gameevent.GameEventDispatcher(level));
             board = new ServerScoreboard(official.server);
             official.server.sharedScoreboard = board;
             official.server.currentLevel = level;
@@ -902,6 +997,14 @@ public final class ExecuteOracle {
             set(net.minecraft.world.level.storage.SavedDataStorage.class, saved, "cache",
                     new java.util.HashMap<>());
             official.server.stopwatches = FakeServer.emptyStopwatches();
+            official.server.bossEvents = new net.minecraft.server.bossevents.CustomBossEvents();
+            // 队伍、显示位和 Boss 栏命令会 `getPlayerList().broadcastAll`：给一个没有玩家的名单。
+            // Team, display-slot and boss-bar commands call `getPlayerList().broadcastAll`:
+            // give them an empty list.
+            var playerList = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
+            set(net.minecraft.server.players.PlayerList.class, playerList, "players",
+                    new ArrayList<ServerPlayer>());
+            official.server.setPlayerList(playerList);
             official.server.commandStorage =
                     new net.minecraft.world.level.storage.CommandStorage(
                             (net.minecraft.world.level.storage.SavedDataStorage) saved);
@@ -973,8 +1076,13 @@ public final class ExecuteOracle {
             set(ServerCommonPacketListenerImpl.class, connection, "connection",
                     new Connection(PacketFlow.CLIENTBOUND));
             set(ServerPlayer.class, player, "connection", connection);
+            // 物品栏和 `LivingEntity.equipment` 共用一份装备（`/enchant` 读主手）。
+            // The inventory and `LivingEntity.equipment` share one equipment (`/enchant`
+            // reads the main hand).
+            var equipment = new net.minecraft.world.entity.EntityEquipment();
+            set(LivingEntity.class, player, "equipment", equipment);
             set(net.minecraft.world.entity.player.Player.class, player, "inventory",
-                    new net.minecraft.world.entity.player.Inventory(player, new net.minecraft.world.entity.EntityEquipment()));
+                    new net.minecraft.world.entity.player.Inventory(player, equipment));
             var inventoryMenu = UNSAFE.allocateInstance(
                     net.minecraft.world.inventory.InventoryMenu.class);
             set(net.minecraft.world.entity.player.Player.class, player, "inventoryMenu",
@@ -993,6 +1101,10 @@ public final class ExecuteOracle {
             set(Entity.class, player, "id", 1);
             set(Entity.class, player, "level", level);
             set(Entity.class, player, "position", new Vec3(8.5, -60.0, 8.5));
+            // `ServerLevel.sendParticles` 读 `blockPosition()`；只设 `position` 字段时它是 null。
+            // `ServerLevel.sendParticles` reads `blockPosition()`, which stays null when only
+            // the `position` field is set.
+            set(Entity.class, player, "blockPosition", new BlockPos(8, -60, 8));
             player.setUUID(java.util.UUID.fromString("00000000-0000-0000-0000-000000000001"));
             level.players().add(player);
             tracked.add(player);
@@ -1067,6 +1179,10 @@ public final class ExecuteOracle {
                     .getOrThrow(BuiltinDimensionTypes.OVERWORLD);
             this.server = allocate(FakeServer.class);
             set(FakeServer.class, server, "managers", managers);
+            // `GameRules.set` 通知 `notificationManager().onGameRuleChanged`。
+            // `GameRules.set` notifies `notificationManager().onGameRuleChanged`.
+            set(MinecraftServer.class, server, "notificationManager",
+                    new net.minecraft.server.notifications.NotificationManager());
             set(FakeServer.class, server, "rules", rules);
             this.commands = managers.getCommands();
         }
@@ -1101,6 +1217,8 @@ public final class ExecuteOracle {
         net.minecraft.world.level.storage.CommandStorage commandStorage;
         net.minecraft.world.Stopwatches stopwatches;
         net.minecraft.world.level.storage.WorldData worldData;
+        /** 每题一张新的 Boss 栏表（`/bossbar` 的返回值题用）。One fresh table per case. */
+        net.minecraft.server.bossevents.CustomBossEvents bossEvents;
 
         private FakeServer() {
             super(null, null, null, null, null, null, null, null, null, null);
@@ -1144,6 +1262,11 @@ public final class ExecuteOracle {
         @Override
         public net.minecraft.world.level.storage.CommandStorage getCommandStorage() {
             return commandStorage;
+        }
+
+        @Override
+        public net.minecraft.server.bossevents.CustomBossEvents getCustomBossEvents() {
+            return bossEvents;
         }
 
         @Override

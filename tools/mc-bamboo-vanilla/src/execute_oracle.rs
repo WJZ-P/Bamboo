@@ -314,6 +314,85 @@ const SCENARIOS: &[&str] = &[
     // 实体子谓词 minecraft:slots（牛的空主手）
     "execute as @e[type=cow,limit=1,sort=nearest] if predicate {type:\"entity_properties\",entity:\"this\",predicate:{slots:{\"weapon.mainhand\":{}}}} run setblock 4 -60 6 stone",
     "execute as @e[type=cow,limit=1,sort=nearest] if predicate {type:\"entity_properties\",entity:\"this\",predicate:{slots:{\"weapon.mainhand\":{items:\"minecraft:stone\"}}}} run setblock 4 -60 6 stone",
+    // 各命令的真实返回值交给 `execute store result|success`（官方 `Command.run` 的 int；
+    // 抛错的分支 success 写 0）。
+    // The real `Command.run` result of each command flows into `execute store
+    // result|success`; a branch that throws stores 0 for success.
+    // scoreboard
+    "execute store result score #total result run scoreboard players set #a result 7",
+    "execute store result score #total result run scoreboard players add @e[type=cow] result 3",
+    "scoreboard players set #a result 5 ;; execute store result score #total result run scoreboard players remove #a result 2",
+    "scoreboard players set #a result 5 ;; execute store result score #total result run scoreboard players get #a result",
+    "execute store success score #total result run scoreboard players get #missing result",
+    "scoreboard players set #a result 6 ;; scoreboard players set #b result 4 ;; execute store result score #total result run scoreboard players operation #a result *= #b result",
+    "scoreboard players set #a result 6 ;; execute store result score #total result run scoreboard players reset #a",
+    "execute store result score #total result run scoreboard objectives add extra dummy",
+    "execute store result score #total result run scoreboard objectives list",
+    "execute store success score #total result run scoreboard objectives modify result displayname \"R\"",
+    "execute store result score #total result run scoreboard objectives modify result displayname \"R\"",
+    "execute store success score #total result run scoreboard objectives add result dummy",
+    "execute store success score #total result run scoreboard objectives setdisplay sidebar result",
+    "execute store result score #total result run scoreboard objectives setdisplay sidebar result",
+    "execute store result score #total result run scoreboard players list",
+    "scoreboard objectives add t trigger ;; execute store result score #total result run scoreboard players enable @s t",
+    "scoreboard objectives add t trigger ;; scoreboard players enable @s t ;; execute store success score #total result run scoreboard players enable @s t",
+    "execute store result score #total result run scoreboard players display name #total result \"X\"",
+    // team
+    "execute store result score #total result run team add red",
+    "team add red ;; execute store result score #total result run team list",
+    "team add red ;; execute store result score #total result run team join red @e[type=cow]",
+    "team add red ;; execute store result score #total result run team modify red prefix \"p\"",
+    "team add red ;; execute store result score #total result run team modify red color blue",
+    "team add red ;; execute store success score #total result run team modify red color blue",
+    "team add red ;; execute store success score #total result run team empty red",
+    "team add red ;; team join red @e[type=cow] ;; execute store result score #total result run team empty red",
+    // effect
+    "execute store result score #total result run effect give @e[type=cow] minecraft:speed 10",
+    "execute store success score #total result run effect clear @s",
+    "effect give @s minecraft:speed 30 ;; execute store result score #total result run effect clear @s minecraft:speed",
+    // blocks
+    "setblock 4 -60 6 stone ;; execute store success score #total result run setblock 4 -60 6 stone",
+    "execute store result score #total result run fill 0 -60 0 1 -60 1 stone",
+    "fill 0 -60 0 1 -60 1 stone ;; execute store success score #total result run fill 0 -60 0 1 -60 1 stone",
+    "fill 0 -60 0 1 -60 1 stone ;; execute store result score #total result run clone 0 -60 0 1 -60 1 4 -60 4",
+    // gamerule
+    "execute store result score #total result run gamerule max_entity_cramming",
+    "execute store result score #total result run gamerule keep_inventory",
+    "execute store result score #total result run gamerule max_entity_cramming 30",
+    "execute store success score #total result run gamerule max_entity_cramming 24",
+    // experience
+    "execute store result score #total result run experience add @s 5 levels",
+    "experience add @s 3 levels ;; execute store result score #total result run experience query @s levels",
+    "execute store success score #total result run experience set @s 100 points",
+    "execute store result score #total result run experience set @s 3 points",
+    // players
+    "execute store result score #total result run gamemode creative @s",
+    "execute store success score #total result run gamemode creative @s",
+    "execute store success score #total result run enchant @s minecraft:sharpness",
+    "execute store result score #total result run title @s actionbar \"hi\"",
+    "execute store result score #total result run title @s clear",
+    "execute store result score #total result run playsound minecraft:block.stone.break master @s",
+    "execute store result score #total result run stopsound @s",
+    "execute store result score #total result run particle minecraft:flame 8.5 -60 8.5 0 0 0 0 1 force @s",
+    "execute store result score #total result run spawnpoint @s 1 -60 1",
+    // entities
+    "execute store result score #total result run tp @e[type=cow] @s",
+    "execute store result score #total result run summon minecraft:pig 1 -60 1",
+    "execute store result score #total result run damage @e[type=cow,limit=1,sort=nearest] 1",
+    "execute store success score #total result run ride @s dismount",
+    "execute store success score #total result run random value 5..5",
+    // bossbar
+    "execute store result score #total result run bossbar add minecraft:b \"B\"",
+    "bossbar add b \"B\" ;; execute store result score #total result run bossbar get b max",
+    "bossbar add b \"B\" ;; execute store result score #total result run bossbar set b value 40",
+    "bossbar add b \"B\" ;; execute store result score #total result run bossbar set b color red",
+    "bossbar add b \"B\" ;; execute store result score #total result run bossbar get b visible",
+    "bossbar add b \"B\" ;; execute store result score #total result run bossbar set b players @s",
+    "bossbar add b \"B\" ;; execute store result score #total result run bossbar list",
+    "bossbar add b \"B\" ;; execute store result score #total result run bossbar remove b",
+    "execute store success score #total result run bossbar get nope value",
+    // time
+    "execute store result score #total result run time query gametime",
 ];
 
 #[derive(Debug)]

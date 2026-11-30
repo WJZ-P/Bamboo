@@ -577,6 +577,9 @@ pub(crate) fn tellraw(
         .ok_or_else(|| fail("command.failed"))?;
     let targets = select::players(region, id, level_of(region, id), selector)?;
     let raw = component(parsed, "message")?;
+    // 官方 `TellRawCommand` 每发给一名玩家计一次，返回玩家数。
+    // Official `TellRawCommand` counts each player it sends to and returns the count.
+    feedback::set_count(targets.len());
     for target in targets {
         let target_uuid = region
             .players

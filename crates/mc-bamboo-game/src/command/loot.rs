@@ -18,7 +18,10 @@ use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::blocks;
 use mc_bamboo_loot::{LootParams, LootStack, LootTable, Position};
-use mc_bamboo_protocol::{item::ItemStack, text::Component};
+use mc_bamboo_protocol::{
+    item::ItemStack,
+    text::{Component, TranslateArg},
+};
 
 use crate::{
     command::{
@@ -149,7 +152,12 @@ fn loot_command(
         &request,
         source_position,
     )?;
-    let count: i32 = stacks.iter().map(|stack| stack.count).sum();
+    // 官方 `CommandResponseTracker<ItemStack>`：每送达一堆 `track` 一次（给玩家时每名玩家各算，
+    // 替换槽位时每写一格算一次），返回值就是这个总数。
+    // Official `CommandResponseTracker<ItemStack>`: one `track` per delivered stack (each
+    // player counts separately for `give`, each written slot for `replace`); the return
+    // value is that total.
+    let mut delivered = Delivered::default();
     match request.target {
         Target::Give => {
             let selector = parsed
@@ -159,10 +167,13 @@ fn loot_command(
             let targets = select::players(region, id, players::level_of(region, id), selector)?;
             for target in targets {
                 if let Some(player) = region.players.get_mut(&target) {
-                    for stack in &stacks {
-                        player
+                    for (index, stack) in stacks.iter().enumerate() {
+                        if player
                             .inventory
-                            .add(crate::loot_stacks::loot_stack(stack), true);
+                            .add(crate::loot_stacks::loot_stack(stack), true)
+                        {
+                            delivered.track(index);
+                        }
                     }
                 }
             }
@@ -179,7 +190,7 @@ fn loot_command(
                 }
                 _ => None,
             };
-            distribute_container(region, pos, &stacks, slots)?;
+            distribute_container(region, pos, &stacks, slots, &mut delivered)?;
         }
         Target::ReplaceEntity => {
             let selector = parsed
@@ -207,33 +218,65 @@ fn loot_command(
                             } else {
                                 ItemStack::empty()
                             };
+                            delivered.track(offset);
                         }
                     }
                 }
             }
         }
-        Target::Spawn => spawn_items(region, drop_position, &stacks),
+        Target::Spawn => {
+            spawn_items(region, drop_position, &stacks);
+            for index in 0..stacks.len() {
+                delivered.track(index);
+            }
+        }
     }
-    // 官方 `CommandResponseTracker`：产物只有一堆时用 single（数量 + 物品名），
-    // 其余用 multiple（总数量）；有表名时两个变体再带上表名。
+    // 官方 `CommandResponseTracker.dispatch`：恰好送达一堆时用 single（这一堆的数量 + 物品名），
+    // 其余用 multiple（送达的堆数）；有表名时两个变体再带上表名。
+    // Official `CommandResponseTracker.dispatch`: exactly one delivered stack uses single
+    // (that stack's count and name), anything else multiple (the delivered count); with a
+    // table name both variants also carry it.
     let name = parsed.get("loot_table").and_then(Value::as_str);
-    let single = stacks.len() == 1;
-    let key = match (name, single) {
+    let only = delivered.only.filter(|_| delivered.count == 1);
+    let key = match (name, only.is_some()) {
         (Some(_), true) => "commands.drop.success.single_with_table",
         (Some(_), false) => "commands.drop.success.multiple_with_table",
         (None, true) => "commands.drop.success.single",
         (None, false) => "commands.drop.success.multiple",
     };
-    let mut args = vec![count.into()];
-    if single {
-        let only = &stacks[0];
-        args.push(Component::text(item_name(only.item)).into());
+    let mut args = Vec::new();
+    match only.and_then(|index| stacks.get(index)) {
+        Some(stack) => {
+            args.push(stack.count.into());
+            args.push(Component::text(item_name(stack.item)).into());
+        }
+        None => args.push(TranslateArg::from(delivered.count)),
     }
     if let Some(name) = name {
         args.push(Component::text(name).into());
     }
     feedback::success(region, id, Component::translate(key, args), false);
+    feedback::set_result(delivered.count);
     Ok(())
+}
+
+/// 送达的物品堆（官方 `LootCommand` 里的 `CommandResponseTracker<ItemStack>`）：`count` 是
+/// `track` 的次数，`only` 是只送达过一次时那一堆的下标。
+///
+/// The delivered stacks (official `CommandResponseTracker<ItemStack>` in `LootCommand`):
+/// `count` is the number of `track` calls and `only` the index of the stack when exactly
+/// one was delivered.
+#[derive(Default)]
+struct Delivered {
+    count: i32,
+    only: Option<usize>,
+}
+
+impl Delivered {
+    fn track(&mut self, index: usize) {
+        self.count = self.count.wrapping_add(1);
+        self.only = (self.count == 1).then_some(index);
+    }
 }
 
 /// `ItemStack.getHoverName` 的文本。物品组件的译名还没接，用注册表短名。
@@ -377,6 +420,7 @@ fn distribute_container(
     pos: BlockPos,
     stacks: &[LootStack],
     slots: Option<(i32, usize)>,
+    delivered: &mut Delivered,
 ) -> Result<(), CommandFail> {
     let state = region
         .chunks
@@ -391,6 +435,7 @@ fn distribute_container(
     for (offset, stack) in stacks.iter().take(limit).enumerate() {
         if let Some(slot) = entry.slots.get_mut(start + offset) {
             *slot = crate::loot_stacks::loot_stack(stack);
+            delivered.track(offset);
         }
     }
     Ok(())

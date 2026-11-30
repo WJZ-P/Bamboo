@@ -137,6 +137,9 @@ fn teleport_to_entity(
         )
     };
     feedback::success(region, source, message, true);
+    // 官方 `teleportToEntity` 对每个目标 `track` 一次，返回目标数。
+    // Official `teleportToEntity` tracks each target once and returns the count.
+    feedback::set_count(targets.len());
     Ok(())
 }
 
@@ -213,6 +216,9 @@ fn teleport_to_location(
         )
     };
     feedback::success(region, source, message, true);
+    // 官方 `teleportToPos` 对每个目标 `track` 一次，返回目标数。
+    // Official `teleportToPos` tracks each target once and returns the count.
+    feedback::set_count(targets.len());
     Ok(())
 }
 

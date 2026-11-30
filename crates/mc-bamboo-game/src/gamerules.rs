@@ -155,6 +155,7 @@ impl GameRuleSet {
             mob_explosion_drop_decay: self.bool(gamerules::MOB_EXPLOSION_DROP_DECAY),
             block_explosion_drop_decay: self.bool(gamerules::BLOCK_EXPLOSION_DROP_DECAY),
             spawner_blocks_work: self.bool(gamerules::SPAWNER_BLOCKS_WORK),
+            projectiles_can_break_blocks: self.bool(gamerules::PROJECTILES_CAN_BREAK_BLOCKS),
             max_entity_cramming: self.int(gamerules::MAX_ENTITY_CRAMMING),
             max_entity_collisions: 0,
             mob_throttle_distance: 0,
@@ -190,6 +191,17 @@ impl GameRuleSet {
     /// decoded successfully; a bad entry invalidates the whole file instead.
     pub(crate) fn set_saved(&mut self, index: usize, value: Stored) {
         self.values[index] = value;
+    }
+
+    /// 官方 `GameRule.getCommandResult`：布尔规则真为 1、假为 0，整数规则就是值本身。
+    ///
+    /// Official `GameRule.getCommandResult`: 1 / 0 for a boolean rule, the value itself
+    /// for an integer rule.
+    pub(crate) fn command_result(&self, index: usize) -> i32 {
+        match self.values[index] {
+            Stored::Bool(value) => i32::from(value),
+            Stored::Int(value) => value,
+        }
     }
 
     /// `GameRule.serialize`：布尔是 `true`/`false`，整数是十进制。

@@ -247,6 +247,9 @@ fn fill(
         mc_bamboo_protocol::text::Component::translate("commands.fill.success", [count.into()]),
         true,
     );
+    // 官方 `fillBlocks` 返回改动的方块数。
+    // Official `fillBlocks` returns the number of blocks changed.
+    feedback::set_result(count);
     Ok(())
 }
 

@@ -170,6 +170,9 @@ pub(crate) fn enchant(
         )
     };
     feedback::success(region, id, message, true);
+    // 官方 `EnchantCommand.enchant` 返回附魔成功的实体数。
+    // Official `EnchantCommand.enchant` returns how many entities were enchanted.
+    feedback::set_count(changed);
     Ok(())
 }
 

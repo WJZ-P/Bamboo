@@ -365,6 +365,9 @@ fn clone_command(
         Component::translate("commands.clone.success", [count.into()]),
         true,
     );
+    // 官方 `CloneCommands.clone` 返回复制的方块数。
+    // Official `CloneCommands.clone` returns the number of blocks cloned.
+    feedback::set_result(count);
     Ok(())
 }
 
