@@ -25,6 +25,7 @@ use serde_json::Value;
 use crate::{
     Worldgen,
     chunk::Generator,
+    dimension::{BiomeSourceKind, Dimension},
     settings::SeededRouter,
     structure::{
         BoundingBox, StructureDef, StructureStart, StructureStarts, Structures,
@@ -267,7 +268,23 @@ impl WorldStructureState {
         seed: i64,
         resolver: &mut BiomeResolver<'_>,
     ) -> Result<Self, String> {
-        Self::build(worldgen, seed, resolver, None)
+        Self::build(worldgen, seed, resolver, None, Dimension::Overworld)
+    }
+
+    /// 按维度建：`possibleStructureSets` 用这个维度 `LevelStem` 群系源的
+    /// `possibleBiomes()` 过滤（下界多噪声预设、末地五群系）。主世界和 [`Self::new`]
+    /// 完全一样。
+    ///
+    /// Build for one dimension: `possibleStructureSets` filters by the `possibleBiomes()`
+    /// of that `LevelStem`'s biome source (the nether preset, the five end biomes). The
+    /// overworld is identical to [`Self::new`].
+    pub fn for_dimension(
+        worldgen: &Worldgen,
+        dimension: Dimension,
+        seed: i64,
+        resolver: &mut BiomeResolver<'_>,
+    ) -> Result<Self, String> {
+        Self::build(worldgen, seed, resolver, None, dimension)
     }
 
     pub fn new_flat(
@@ -277,7 +294,13 @@ impl WorldStructureState {
         biome: &str,
         overrides: Option<&[String]>,
     ) -> Result<Self, String> {
-        Self::build(worldgen, seed, resolver, Some((biome, overrides)))
+        Self::build(
+            worldgen,
+            seed,
+            resolver,
+            Some((biome, overrides)),
+            Dimension::Overworld,
+        )
     }
 
     fn build(
@@ -285,6 +308,7 @@ impl WorldStructureState {
         seed: i64,
         resolver: &mut BiomeResolver<'_>,
         flat: Option<(&str, Option<&[String]>)>,
+        dimension: Dimension,
     ) -> Result<Self, String> {
         let raw = worldgen.raw();
         let all_sets = crate::structure::StructureSets::parse(
@@ -301,15 +325,22 @@ impl WorldStructureState {
                 .into_iter()
                 .collect()
         } else {
-            worldgen
-                .preset("minecraft:overworld")
-                .ok_or("missing overworld preset")?
-                .parameters()
-                .entries()
-                .filter_map(|(_, name)| {
+            let names: Vec<&str> = match dimension.biome_source() {
+                BiomeSourceKind::MultiNoise(preset) => worldgen
+                    .preset(preset)
+                    .ok_or_else(|| format!("missing {preset} preset"))?
+                    .parameters()
+                    .entries()
+                    .map(|(_, name)| name.as_str())
+                    .collect(),
+                BiomeSourceKind::TheEnd => worldgen.end_biomes().possible_biomes().to_vec(),
+            };
+            names
+                .into_iter()
+                .filter_map(|name| {
                     BIOME_CLIMATES
                         .iter()
-                        .position(|biome| biome.name == *name)
+                        .position(|biome| biome.name == name)
                         .map(|id| id as i32)
                 })
                 .collect()
@@ -596,8 +627,32 @@ impl StartContext<'_> {
                 )?;
                 (true, portal.origin, StartPieces::Layout(portal.pieces))
             }
-            // 主世界 `possibleStructureSets` 过滤后剩下的纯下界 / 末地结构集
-            // （fortress / end_city / bastion_remnant / nether_fossil）不会有起点。
+            // `NetherFortressStructure.findGenerationPoint`：起点固定在区块西北角 y=64，
+            // 不看地形；结构件见 `pieces::nether_fortress`。
+            // `NetherFortressStructure.findGenerationPoint`: the stub is the chunk's
+            // north-west corner at y=64, terrain-independent.
+            "minecraft:fortress" => (
+                true,
+                (cx * 16, 64, cz * 16),
+                StartPieces::Layout(pieces::nether_fortress::generate(seed, cx, cz)),
+            ),
+            "minecraft:end_city" => {
+                match templated::end_city::generate(self.generator, seed, cx, cz, allowed)? {
+                    Some(start) => (true, start.stub, StartPieces::Layout(start.pieces)),
+                    None => (false, (0, 0, 0), StartPieces::Sparse(Vec::new())),
+                }
+            }
+            "minecraft:nether_fossil" => {
+                let height = crate::feature::provider::HeightProvider::parse(
+                    def.raw
+                        .get("height")
+                        .ok_or("nether fossil structure has no height")?,
+                )?;
+                match templated::nether_fossil::generate(self.generator, seed, cx, cz, height)? {
+                    Some(start) => (true, start.stub, StartPieces::Layout(start.pieces)),
+                    None => (false, (0, 0, 0), StartPieces::Sparse(Vec::new())),
+                }
+            }
             _ => (false, (0, 0, 0), StartPieces::Sparse(Vec::new())),
         };
         if !present || pieces.is_empty() {
@@ -741,7 +796,7 @@ pub fn create_structures(
     state: &WorldStructureState,
     generator: &Generator<'_>,
     router: &mut SeededRouter,
-    preset: &crate::biome::MultiNoiseBiomeSource,
+    preset: &dyn crate::structure::rings::NoiseBiomeLookup,
     dims: (i32, i32, i32),
     chunk: (i32, i32),
     existing: &WorldStructureStarts,

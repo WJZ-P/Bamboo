@@ -43,6 +43,7 @@ pub mod climate;
 pub mod density;
 pub mod dimension;
 pub mod feature;
+pub mod gen_spawn;
 pub mod interval;
 pub mod material;
 pub mod math;

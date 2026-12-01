@@ -700,6 +700,12 @@ const K_ITEM_FRAME_SIGNAL: u8 = 35;
 /// layer's table and cache replay cannot write them, so the kind is not whitelisted and
 /// a trigger touching them is never cached.
 const K_COMMAND_BLOCK: u8 = 36;
+/// 群系查询（`getBiome` / `getNoiseBiomeAtPosition`）。不在缓存白名单里：读了群系的
+/// 触发不进运行时缓存。
+///
+/// A biome query (`getBiome` / `getNoiseBiomeAtPosition`). Not on the cache whitelist:
+/// triggers that read biomes stay out of the runtime cache.
+const K_BIOME: u8 = 37;
 
 /// 精确键和效果键用的 128 位哈希，算法固定，跨进程可比。
 struct StableHasher {
@@ -1965,6 +1971,32 @@ impl Level for Recording<'_> {
             K_PRECIPITATION,
             (value.precipitation as u8, value.warm_enough_to_rain),
         );
+        value
+    }
+
+    fn precipitation_facts_from(&self, biome_pos: BlockPos, pos: BlockPos) -> PrecipitationFacts {
+        let value = self.level.precipitation_facts_from(biome_pos, pos);
+        self.read(
+            Some(pos),
+            K_PRECIPITATION,
+            (
+                biome_pos,
+                value.precipitation as u8,
+                value.warm_enough_to_rain,
+            ),
+        );
+        value
+    }
+
+    fn biome_id(&self, pos: BlockPos) -> i32 {
+        let value = self.level.biome_id(pos);
+        self.read(Some(pos), K_BIOME, (0_u8, value));
+        value
+    }
+
+    fn noise_biome_id(&self, pos: BlockPos) -> i32 {
+        let value = self.level.noise_biome_id(pos);
+        self.read(Some(pos), K_BIOME, (1_u8, value));
         value
     }
 

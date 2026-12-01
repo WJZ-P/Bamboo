@@ -96,6 +96,10 @@ fn spikes_for_key(key: i64) -> Vec<EndSpike> {
 /// A parsed `EndSpikeFeature`; empty `spikes` means "derive them from the seed".
 pub struct EndSpikeFeature {
     spikes: Vec<EndSpike>,
+    /// `crystal_invulnerable`，缺省 false。 `crystal_invulnerable`, default false.
+    crystal_invulnerable: bool,
+    /// `crystal_beam_target`，缺省没有。 `crystal_beam_target`, absent by default.
+    crystal_beam_target: Option<(i32, i32, i32)>,
 }
 
 impl EndSpikeFeature {
@@ -105,6 +109,18 @@ impl EndSpikeFeature {
         // 要逐项解析。
         // Crystal invulnerability / beam target only affect the entity; listed spikes
         // must be parsed one by one.
+        let crystal_invulnerable = object
+            .get("crystal_invulnerable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let crystal_beam_target = match object.get("crystal_beam_target") {
+            Some(Value::Array(values)) if values.len() == 3 => {
+                let at = |index: usize| values[index].as_i64().map(|value| value as i32);
+                Some((at(0)?, at(1)?, at(2)?))
+            }
+            Some(_) => return None,
+            None => None,
+        };
         let mut spikes = Vec::new();
         for spike in object.get("spikes")?.as_array()? {
             let spike = spike.as_object()?;
@@ -125,7 +141,11 @@ impl EndSpikeFeature {
                     .unwrap_or(false),
             });
         }
-        Some(Self { spikes })
+        Some(Self {
+            spikes,
+            crystal_invulnerable,
+            crystal_beam_target,
+        })
     }
 
     /// 官方 `place`，恒返回 true。
@@ -144,7 +164,7 @@ impl EndSpikeFeature {
         };
         for spike in spikes {
             if spike.is_center_within_chunk(origin) {
-                place_spike(world, random, &spike);
+                place_spike(world, random, &spike, self);
             }
         }
         true
@@ -152,7 +172,12 @@ impl EndSpikeFeature {
 }
 
 /// `EndSpikeFeature.placeSpike`。
-fn place_spike(world: &mut FeatureWorld<'_>, random: &WorldgenRandom, spike: &EndSpike) {
+fn place_spike(
+    world: &mut FeatureWorld<'_>,
+    random: &WorldgenRandom,
+    spike: &EndSpike,
+    config: &EndSpikeFeature,
+) {
     let state = |name: &str| block_by_name(name).map_or(0, |block| block.default_state);
     let obsidian = state("minecraft:obsidian");
     let air = mc_bamboo_data::blocks::AIR;
@@ -208,11 +233,22 @@ fn place_spike(world: &mut FeatureWorld<'_>, random: &WorldgenRandom, spike: &En
             }
         }
     }
-    // `EntityType.END_CRYSTAL.create` → `snapTo(cx + 0.5, height + 1, cz + 0.5,
-    // nextFloat() * 360, 0)`；实体本身由调用方另行生成，方块只看脚下基岩和火。
-    // The crystal entity's yaw takes one `nextFloat()`; the blocks are bedrock under it
-    // and fire in its cell.
-    let _yaw = random.next_float() * 360.0;
+    // `EntityType.END_CRYSTAL.create` → `setBeamTarget` / `setPermanentlyInvulnerable`
+    // → `snapTo(cx + 0.5, height + 1, cz + 0.5, nextFloat() * 360, 0)` →
+    // `addFreshEntity`；脚下放基岩，所在格放火。
+    // `EntityType.END_CRYSTAL.create` → `setBeamTarget` / `setPermanentlyInvulnerable`
+    // → `snapTo(...)` → `addFreshEntity`; bedrock below, fire in its cell.
+    let y_rot = random.next_float() * 360.0;
+    world
+        .object_entities
+        .push(super::GeneratedObjectEntity::EndCrystal {
+            x: f64::from(spike.center_x) + 0.5,
+            y: f64::from(spike.height + 1),
+            z: f64::from(spike.center_z) + 0.5,
+            y_rot,
+            beam_target: config.crystal_beam_target,
+            invulnerable: config.crystal_invulnerable,
+        });
     let crystal = (spike.center_x, spike.height + 1, spike.center_z);
     world.set_block_with_heightmaps(
         crystal.0,

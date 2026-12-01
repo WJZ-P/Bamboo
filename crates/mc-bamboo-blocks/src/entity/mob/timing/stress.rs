@@ -464,6 +464,11 @@ impl Level for StressLevel {
             })
             .unwrap_or(registries::biome::PLAINS as u32) as i32
     }
+    /// 压测只存 quart 格、不做插值，两种查询读同一张表。
+    /// The bench stores quart cells without interpolation; both queries read the table.
+    fn noise_biome_id(&self, pos: BlockPos) -> i32 {
+        self.biome_id(pos)
+    }
     /// `ChunkGenerator.getMobsAt`：按这一格的真群系查官方刷怪表（未建模的种类
     /// 仍参加抽签，权重和取数顺序不变）。
     fn natural_spawn_table(

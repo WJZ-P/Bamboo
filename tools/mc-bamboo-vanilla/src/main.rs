@@ -125,6 +125,12 @@
 //! mc-bamboo-vanilla natural-spawn <java 路径> [--show N] [--break-self-test]
 //!     对每个群系的每个 MobCategory 用固定种子重放官方的加权刷怪选择和组大小
 //!     Replay vanilla weighted spawn picks, group sizes and the chunk shuffle per seed.
+//! mc-bamboo-vanilla biome-lookup <java 路径> [--seeds N] [--windows N] [--salt S] [--show N]
+//!                                [--level-type normal|large_biomes|amplified] [--break-self-test]
+//!     游戏层的 `Level.getBiome` 和官方 `ServerLevel.getBiome` 逐格对拍（群系交界、区块边界、
+//!     世界上下界、区块没加载）
+//!     Compare the game-side `Level.getBiome` with vanilla `ServerLevel.getBiome` cell by
+//!     cell (biome borders, chunk edges, world height limits, unloaded chunks).
 //! mc-bamboo-vanilla flat-world <java 路径> [--show N] [--break-self-test]
 //!     把 generator-settings 的五个字段和超平坦地形逐方块对拍官方 FlatLevelSource
 //!     Compare the five generator-settings fields and flat terrain block-by-block
@@ -152,6 +158,8 @@ mod advancement_oracle;
 mod advancement_trigger_oracle;
 #[cfg(feature = "oracle")]
 mod beard;
+#[cfg(feature = "oracle")]
+mod biome_lookup;
 #[cfg(feature = "oracle")]
 mod chunk_content_oracle;
 #[cfg(feature = "oracle")]
@@ -399,6 +407,8 @@ const MOB_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/MobOracle.java";
 #[cfg(feature = "oracle")]
 const NATURAL_SPAWN_SOURCE: &str = "tools/mc-bamboo-vanilla/java/NaturalSpawnOracle.java";
 #[cfg(feature = "oracle")]
+const BIOME_LOOKUP_SOURCE: &str = "tools/mc-bamboo-vanilla/java/BiomeLookupOracle.java";
+#[cfg(feature = "oracle")]
 const PATH_TYPE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PathTypeOracle.java";
 #[cfg(feature = "oracle")]
 const STORAGE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/StorageOracle.java";
@@ -446,6 +456,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla jigsaw <java 路径>
       mc-bamboo-vanilla spawn <java 路径> [--seeds N] [--salt S] [--show N] [--level-type normal|large_biomes|amplified] [--break-self-test]
       mc-bamboo-vanilla natural-spawn <java 路径> [--show N] [--break-self-test]
+      mc-bamboo-vanilla biome-lookup <java 路径> [--seeds N] [--windows N] [--salt S] [--show N] [--level-type normal|large_biomes|amplified] [--break-self-test]
       mc-bamboo-vanilla flat-world <java 路径> [--show N] [--break-self-test]
       mc-bamboo-vanilla beard <java 路径> [--through noise|surface|carvers] [--break-self-test]
       mc-bamboo-vanilla gen-light <java 路径> [--scenes N] [--seed S] [--show N] [--break-self-test]
@@ -545,6 +556,8 @@ fn run() -> Result<(), String> {
         ["gen-world", java, ref options @ ..] => gen_world_cli(java, options),
         ["long-set", java, ref options @ ..] => long_set_cli(java, options),
         ["structure-e2e", java, ref options @ ..] => structure_e2e_cli(java, options),
+        #[cfg(feature = "oracle")]
+        ["dimension-starts", ref options @ ..] => dimension_gen::starts_cli(options),
         ["resume-world", java, ref options @ ..] => resume_world_cli(java, options),
         ["feature-merge", java, ref options @ ..] => feature_merge_cli(java, options),
         ["post-process", java, ref options @ ..] => post_process_cli(java, options),
@@ -555,6 +568,7 @@ fn run() -> Result<(), String> {
         ["jigsaw", java, ref options @ ..] => jigsaw_cli(java, options),
         ["spawn", java, ref options @ ..] => spawn_cli(java, options),
         ["natural-spawn", java, ref options @ ..] => natural_spawn_cli(java, options),
+        ["biome-lookup", java, ref options @ ..] => biome_lookup_cli(java, options),
         ["flat-world", java, ref options @ ..] => flat_world_cli(java, options),
         ["beard", java, ref options @ ..] => beard_cli(java, options),
         ["gen-light", java, ref options @ ..] => gen_light_cli(java, options),
@@ -1143,6 +1157,11 @@ fn natural_spawn_cli(java: &str, options: &[&str]) -> Result<(), String> {
 }
 
 #[cfg(feature = "oracle")]
+fn biome_lookup_cli(java: &str, options: &[&str]) -> Result<(), String> {
+    biome_lookup::run(official_program(java, BIOME_LOOKUP_SOURCE)?, options)
+}
+
+#[cfg(feature = "oracle")]
 fn flat_world_cli(java: &str, options: &[&str]) -> Result<(), String> {
     flat_world::run(official_program(java, FLAT_WORLD_SOURCE)?, options)
 }
@@ -1508,6 +1527,11 @@ fn spawn_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
 
 #[cfg(not(feature = "oracle"))]
 fn natural_spawn_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
+}
+
+#[cfg(not(feature = "oracle"))]
+fn biome_lookup_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
     Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 

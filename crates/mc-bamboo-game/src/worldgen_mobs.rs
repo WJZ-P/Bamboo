@@ -263,6 +263,14 @@ impl Level for GenSpawnLevel<'_> {
         self.generator.region_biome(pos.x, pos.y, pos.z) as i32
     }
 
+    /// `getNoiseBiomeAtPosition`：这一格所在 quart，同样夹进区块高度。
+    ///
+    /// `getNoiseBiomeAtPosition`: the quart containing the cell, clamped the same way.
+    fn noise_biome_id(&self, pos: BlockPos) -> i32 {
+        self.generator
+            .region_noise_biome(pos.x >> 2, pos.y >> 2, pos.z >> 2) as i32
+    }
+
     fn sign(&self, _pos: BlockPos) -> Option<SignContent> {
         None
     }
