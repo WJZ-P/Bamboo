@@ -266,7 +266,7 @@ import sun.misc.Unsafe;
  * 运行（工作目录和 classpath 与 Probe.java 相同，Java 25 或更新）：
  *
  *     java -cp <target/vanilla 下全部 jar> BlockOracle.java [--seed S] [--cases N] [--only X] [--avoid A,B] [--untick A,B] [--case I]
- *                 [--explain] [--weather clear|rain|thunder] [--clock-ticks N]
+ *                 [--explain] [--weather clear|rain|thunder] [--clock-ticks N] [--dimension overworld|the_nether|the_end]
  *
  *     --seed S    默认 1。参数相同时两次运行的输出逐字节相同。
  *     --cases N   题目总数，默认 10000。题目在 place、use、destroy、tick、flow、item 之间按 3:3:1:1:1:1 轮转，方块和物品也是
@@ -291,6 +291,10 @@ import sun.misc.Unsafe;
  *     --clock-ticks 主世界时钟的整数刻；假世界用官方 `Level.updateSkyBrightness` 在此时刻
  *                 算出 getSkyDarken()，并让亮度相关的随机刻 / 阳光探测器读到它。header 多一个
  *                 clockTicks 字段，Rust 侧从同一份公式重放。默认 6000（正午，天色不暗）。
+ *     --dimension 假世界的维度，默认 overworld（也认 nether、end 和带 minecraft: 的写法）。假世界的
+ *                 DimensionType、维度键、高度和环境属性的维度层都换成那个维度的；没有天气的维度只能配
+ *                 --weather clear。不是主世界时 header 多一个 dimension 字段。维度规则的固定题（见三节）
+ *                 在每个维度都跑，同一组场景在下界、末地的结果和主世界不同。
  *
  * JDK 26 启动时会警告修改了 final 字段，这是给假世界补字段造成的，没有影响。加 --enable-final-field-mutation=ALL-UNNAMED 能消除，
  * 这个选项 Java 25 不认识，所以启动命令里没有加。
@@ -441,7 +445,9 @@ import sun.misc.Unsafe;
  *     固定题    随机题之外另有几道固定场景的题：活塞（推出、收回、粘性收回、粘液块分支、推不动、打掉火把）按
  *               settle = 1..4 各出一遍，漏斗和投掷器按 settle = 1、9、40、100 各出一遍，合成器按 settle = 0、1、7
  *               各出一遍（合成成功、吐进容器、吐到空气、剩余物、比较器读数这些路径随机题很难碰到）。
- *               它们排在随机题的号段后面，id 分别从 1000000、2000000、3000000 开始。树苗、杜鹃、蘑菇、草方块、苔藓块
+ *               它们排在随机题的号段后面，id 分别从 1000000、2000000、3000000 开始。维度规则的固定题（水桶、
+ *               岩浆流、床、草垫床、重生锚、火、冰、湿海绵、泥巴滴水）从 2000000000 开始，这些题里的爆炸
+ *               真的跑官方的 ServerLevel.explode，不写 skip。树苗、杜鹃、蘑菇、草方块、苔藓块
  *               和菌岩当场放地物的固定题从 9000000 开始，要真的长出来的题按题号跑官方代码挑出，见 treeScenarios。
  *     连锁      Level.setBlock 和 LevelChunk.setBlockState 按官方写的，包括 onPlace、affectNeighborsAfterRemoval、
  *               updateNeighborsAt、updateNeighbourShapes，邻居队列是真正的 CollectingNeighborUpdater，
@@ -522,6 +528,7 @@ public final class BlockOracle {
                         new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected());
                 Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8), OUTPUT_BUFFER)) {
             Official official = Official.load(resources);
+            official.useDimension(options.dimension);
             official.weather = options.weather;
             official.clockTicks = options.clockTicks;
             official.skyDarkenValue = official.skyDarken(
@@ -778,10 +785,10 @@ public final class BlockOracle {
     }
 
     private record Options(long seed, int cases, String only, Set<String> avoid, Set<String> untick, Set<String> unrandom, int single,
-            boolean explain, Map<String, String> rules, String weather, int clockTicks) {
+            boolean explain, Map<String, String> rules, String weather, int clockTicks, String dimension) {
         private static final String USAGE = "usage: BlockOracle [--seed S] [--cases N] [--only <block id, item id or class>] [--avoid <classes>]"
                 + " [--untick <classes>] [--unrandom <classes>] [--case I] [--explain] [--rule name=value]"
-                + " [--weather clear|rain|thunder] [--clock-ticks N]";
+                + " [--weather clear|rain|thunder] [--clock-ticks N] [--dimension overworld|the_nether|the_end]";
 
         static Options parse(String[] args) {
             long seed = 1;
@@ -795,6 +802,7 @@ public final class BlockOracle {
             Map<String, String> rules = new LinkedHashMap<>();
             String weather = "clear";
             int clockTicks = NOON_TICKS;
+            String dimension = "minecraft:overworld";
             for (int i = 0; i < args.length; i++) {
                 switch (args[i]) {
                     case "--seed" -> seed = Long.parseLong(value(args, ++i));
@@ -807,6 +815,7 @@ public final class BlockOracle {
                     case "--explain" -> explain = true;
                     case "--weather" -> weather = value(args, ++i);
                     case "--clock-ticks" -> clockTicks = Integer.parseInt(value(args, ++i));
+                    case "--dimension" -> dimension = dimensionKey(value(args, ++i));
                     case "--rule" -> {
                         String pair = value(args, ++i);
                         int split = pair.indexOf('=');
@@ -821,7 +830,26 @@ public final class BlockOracle {
             if (!List.of("clear", "rain", "thunder").contains(weather)) {
                 throw new IllegalArgumentException(USAGE);
             }
-            return new Options(seed, cases, only, avoid, untick, unrandom, single, explain, rules, weather, clockTicks);
+            // 官方 `ServerLevel.advanceWeatherCycle` 只在 `canHaveWeather()` 的维度推进雨量，下界和末地永远是晴天。
+            if (!dimension.equals("minecraft:overworld") && !weather.equals("clear")) {
+                throw new IllegalArgumentException("--dimension " + dimension + " has no weather: " + USAGE);
+            }
+            return new Options(seed, cases, only, avoid, untick, unrandom, single, explain, rules, weather, clockTicks, dimension);
+        }
+
+        /** `--dimension` 的写法：可以省掉命名空间，nether、end 是简写。 */
+        private static String dimensionKey(String text) {
+            String path = text.startsWith("minecraft:") ? text.substring("minecraft:".length()) : text;
+            return switch (path) {
+                case "overworld" -> "minecraft:overworld";
+                case "nether", "the_nether" -> "minecraft:the_nether";
+                case "end", "the_end" -> "minecraft:the_end";
+                default -> throw new IllegalArgumentException(USAGE);
+            };
+        }
+
+        boolean overworld() {
+            return dimension.equals("minecraft:overworld");
         }
 
         private static String value(String[] args, int index) {
@@ -846,6 +874,9 @@ public final class BlockOracle {
     private static final class Official {
         final RegistryAccess registries;
         final Holder<DimensionType> overworld;
+        /** 假世界的维度类型和维度键，`--dimension` 换。 */
+        Holder<DimensionType> dimensionType;
+        ResourceKey<Level> dimensionKey = Level.OVERWORLD;
         final Holder<Biome> plains;
         final BiomeManager biomes;
         final DamageSources damageSources;
@@ -873,19 +904,23 @@ public final class BlockOracle {
         /** 按官方环境属性系统在给定时钟刻算出的 `getSkyDarken()`。 */
         int skyDarken(float rain, float thunder) {
             EnvironmentAttributeSystem.Builder builder = EnvironmentAttributeSystem.builder()
-                    .addConstantLayer(overworld.value().attributes());
+                    .addConstantLayer(dimensionType.value().attributes());
             ClockManager clocks = clock -> new ClockInstance() {
                 public long totalTicks() { return clockTicks; }
                 public float partialTick() { return 0.0F; }
                 public float rate() { return 1.0F; }
                 public boolean isPaused() { return false; }
             };
-            for (Holder<net.minecraft.world.timeline.Timeline> timeline : overworld.value().timelines()) {
+            for (Holder<net.minecraft.world.timeline.Timeline> timeline : dimensionType.value().timelines()) {
                 builder.addTimelineLayer(timeline, clocks);
             }
             // 天气层只在有天气的维度加；题目里的 rain / thunder 是稳定值。
             EnvironmentAttributeSystem built = builder.build();
             float level = built.getDimensionValue(EnvironmentAttributes.SKY_LIGHT_LEVEL);
+            DimensionType type = dimensionType.value();
+            if (!type.hasSkyLight() || type.hasCeiling() || dimensionKey == Level.END) {
+                return (int) (15.0F - Mth.clamp(level, 0.0F, 15.0F));
+            }
             float t = thunder * rain;
             float r = rain - t;
             if (r > 0.0F) {
@@ -900,6 +935,7 @@ public final class BlockOracle {
         private Official(ReloadableServerResources managers) {
             this.registries = (RegistryAccess) managers.fullRegistries().lookup();
             this.overworld = registries.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.OVERWORLD);
+            this.dimensionType = overworld;
             this.plains = registries.lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
             this.biomes = new BiomeManager((x, y, z) -> plains, 0L);
             // 树苗、骨粉放地物时官方把它传给 `Feature.place`；能到的地物都不读它，给一个平原的超平坦。
@@ -958,10 +994,21 @@ public final class BlockOracle {
             managers.getRecipeManager().finalizeRecipeLoading(FeatureFlags.DEFAULT_FLAGS);
 
             Official official = new Official(managers);
-            FakeLevel sample = FakeLevel.create(official, new OracleRandom(OracleRandom.Mode.LOW, 0));
-            // 只有维度和生物群系这两层。时间线和天气依赖时钟，假世界永远是白天的晴天。
-            official.attributes = EnvironmentAttributeSystem.builder().addStaticLayers(sample).build();
+            official.useDimension("minecraft:overworld");
             return official;
+        }
+
+        /**
+         * 换成 `key` 这个维度：维度类型和维度键写进之后建的每个假世界，环境属性按它的维度层重建。
+         * 只有维度和生物群系这两层。时间线和天气依赖时钟，假世界永远是白天的晴天。
+         */
+        void useDimension(String key) {
+            dimensionKey = ResourceKey.create(Registries.DIMENSION, Identifier.parse(key));
+            ResourceKey<DimensionType> typeKey = dimensionKey == Level.NETHER ? BuiltinDimensionTypes.NETHER
+                    : dimensionKey == Level.END ? BuiltinDimensionTypes.END : BuiltinDimensionTypes.OVERWORLD;
+            dimensionType = registries.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(typeKey);
+            FakeLevel sample = FakeLevel.create(this, new OracleRandom(OracleRandom.Mode.LOW, 0));
+            attributes = EnvironmentAttributeSystem.builder().addStaticLayers(sample).build();
         }
     }
 
@@ -1566,6 +1613,8 @@ public final class BlockOracle {
         /** 新实体的种子源，和 Bamboo 的实体种子源同起点（见 reseedPainting）。 */
         /** Seed source for newly added entities, aligned with Bamboo's (see reseedPainting). */
         private RandomSource entitySeeds;
+        /** 这一题的爆炸真的跑官方代码（维度规则的固定题），否则写 skip。 */
+        private boolean liveExplosions;
 
         private FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
@@ -1600,8 +1649,8 @@ public final class BlockOracle {
             set(Level.class, level, "neighborUpdater", new CollectingNeighborUpdater(level, MAX_CHAINED_UPDATES));
             set(Level.class, level, "random", random);
             set(Level.class, level, "soundSeedGenerator", official.soundSeeds);
-            set(Level.class, level, "dimensionTypeRegistration", official.overworld);
-            set(Level.class, level, "dimension", Level.OVERWORLD);
+            set(Level.class, level, "dimensionTypeRegistration", official.dimensionType);
+            set(Level.class, level, "dimension", official.dimensionKey);
             set(Level.class, level, "registryAccess", official.registries);
             set(Level.class, level, "damageSources", official.damageSources);
             set(ServerLevel.class, level, "players", new ArrayList<ServerPlayer>());
@@ -2245,6 +2294,11 @@ public final class BlockOracle {
                 double z, float r, boolean fire, Level.ExplosionInteraction interactionType, ParticleOptions smallExplosionParticles,
                 ParticleOptions largeExplosionParticles, WeightedList<ExplosionParticleInfo> blockParticles,
                 Holder<SoundEvent> explosionSound) {
+            if (liveExplosions) {
+                super.explode(source, damageSource, damageCalculator, x, y, z, r, fire, interactionType, smallExplosionParticles,
+                        largeExplosionParticles, blockParticles, explosionSound);
+                return;
+            }
             throw new SkipCase("explosion:" + OracleRandom.callSite());
         }
 
@@ -2900,6 +2954,8 @@ public final class BlockOracle {
         int steps;
         /** chunk 题的 tickSpeed：每个区块段挑几格。 */
         int speed;
+        /** 维度规则的固定题：爆炸真的跑，不排除。 */
+        boolean liveExplosions;
 
         Case(int id, Kind kind, Subject subject, Height height) {
             this.id = id;
@@ -3353,6 +3409,114 @@ public final class BlockOracle {
          * {@code --case} 也能单独重现。
          */
         /** 三种傀儡图案：雪、铁、被挡住腿的铁，还有铜块。 */
+        /**
+         * 维度规则的固定题：同一组场景在 --dimension 给的维度里跑。主世界和下界、末地分别走
+         * `WATER_EVAPORATES`、`FAST_LAVA`、`BED_RULE`、`STRAW_BED_RULE`、`RESPAWN_ANCHOR_WORKS`、
+         * `infiniburn` 的两边。床和重生锚的爆炸真的跑；地面是黑曜石，炸不动，只放火。
+         *
+         * <p>Fixed dimension-rule cases: the same scenes in whichever dimension --dimension picks, covering both
+         * sides of each rule. Bed and anchor explosions really run over an obsidian floor that only catches fire.
+         */
+        List<Case> dimensionCases(int base) {
+            BlockPos cell = new BlockPos(0, 64, 0);
+            List<Scenario> scenarios = List.of(
+                    // 水桶看着石头倒：下界只有熄火声和烟。
+                    new Scenario(Kind.ITEM, Blocks.WATER, Items.WATER_BUCKET, c -> {
+                        c.put(cell.below(), Blocks.STONE.defaultBlockState());
+                        c.main = Items.WATER_BUCKET;
+                        c.target = cell.below();
+                        c.actor = new Vec3(0.5, 65.0, 0.5);
+                        c.yaw = 0.0F;
+                        c.pitch = 90.0F;
+                    }),
+                    // 岩浆源在 19×19 的石头地板上往外流 60 刻：下界 10 刻一格、每格少 1。
+                    new Scenario(Kind.FLOW, Blocks.LAVA, Items.LAVA_BUCKET, c -> {
+                        floor(c, cell.below(), 9, Blocks.STONE);
+                        c.put(cell, Blocks.LAVA.defaultBlockState());
+                        c.target = cell;
+                        c.steps = 60;
+                        c.actor = new Vec3(0.5, 64.0, 12.5);
+                        c.yaw = 180.0F;
+                    }),
+                    // 空手点床尾：主世界白天睡不着，下界、末地拆床爆炸。
+                    new Scenario(Kind.USE, Blocks.BED.red(), Items.AIR, c -> bedOnObsidian(c, cell, Blocks.BED.red())),
+                    // 草垫床：下界、末地只是碎掉。
+                    new Scenario(Kind.USE, Blocks.STRAW_BED, Items.AIR, c -> bedOnObsidian(c, cell, Blocks.STRAW_BED)),
+                    // 空手点充了两格的重生锚：下界设重生点，主世界和末地爆炸。
+                    new Scenario(Kind.USE, Blocks.RESPAWN_ANCHOR, Items.AIR, c -> {
+                        floor(c, cell.below(), 2, Blocks.OBSIDIAN);
+                        c.put(cell, Blocks.RESPAWN_ANCHOR.defaultBlockState()
+                                .setValue(BlockStateProperties.RESPAWN_ANCHOR_CHARGES, 2));
+                        c.hit = new BlockHitResult(new Vec3(0.5, 65.0, 0.5), Direction.UP, cell, false);
+                        c.actor = new Vec3(0.5, 64.0, -1.5);
+                        c.liveExplosions = true;
+                    }),
+                    // 老火在基岩上：只有末地的 infiniburn 有基岩。
+                    new Scenario(Kind.TICK, Blocks.FIRE, Items.FLINT_AND_STEEL, c -> fireOn(c, cell, Blocks.BEDROCK)),
+                    // 老火在地狱岩上：三个维度的 infiniburn 都有地狱岩。
+                    new Scenario(Kind.TICK, Blocks.FIRE, Items.FLINT_AND_STEEL, c -> fireOn(c, cell, Blocks.NETHERRACK)),
+                    // 亮处的冰随机刻：主世界化成水，下界直接没了。
+                    new Scenario(Kind.RANDOM, Blocks.ICE, Items.ICE, c -> {
+                        c.put(cell.below(), Blocks.STONE.defaultBlockState());
+                        c.put(cell, Blocks.ICE.defaultBlockState());
+                        randomTickAt(c, cell);
+                    }),
+                    // 放湿海绵：下界马上变干。
+                    new Scenario(Kind.PLACE, Blocks.WET_SPONGE, Items.WET_SPONGE, c -> {
+                        c.put(cell.below(), Blocks.STONE.defaultBlockState());
+                        placeOnTop(c, cell.below(), Items.WET_SPONGE);
+                    }),
+                    // 泥巴下面的钟乳石对着空炼药锅：下界的泥巴不滴水。
+                    new Scenario(Kind.TICK, Blocks.CAULDRON, Items.CAULDRON, c -> {
+                        c.put(cell.below(), Blocks.STONE.defaultBlockState());
+                        c.put(cell, Blocks.CAULDRON.defaultBlockState());
+                        c.put(cell.above(3), Blocks.MUD.defaultBlockState());
+                        c.put(cell.above(2), Blocks.POINTED_DRIPSTONE.defaultBlockState()
+                                .setValue(BlockStateProperties.VERTICAL_DIRECTION, Direction.DOWN));
+                        c.target = cell;
+                        c.actor = new Vec3(0.5, 64.0, 12.5);
+                        c.yaw = 180.0F;
+                    }));
+            List<Case> cases = new ArrayList<>();
+            for (Scenario scenario : scenarios) {
+                Case c = new Case(base + cases.size(), scenario.kind(),
+                        new Subject(scenario.subject(), scenario.item()), height);
+                scenario.setup().accept(c);
+                cases.add(c);
+            }
+            return cases;
+        }
+
+        /** 以 `center` 为中心、边长 `2 * radius + 1` 的一层地板。 */
+        private static void floor(Case c, BlockPos center, int radius, Block block) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    c.put(center.offset(dx, 0, dz), block.defaultBlockState());
+                }
+            }
+        }
+
+        /** 床尾在 `foot`、朝南，床头在南边一格，下面一片黑曜石；站在北边空手点床尾。 */
+        private static void bedOnObsidian(Case c, BlockPos foot, Block bed) {
+            floor(c, foot.below(), 2, Blocks.OBSIDIAN);
+            BlockState state = bed.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.SOUTH);
+            c.put(foot, state.setValue(BlockStateProperties.BED_PART, BedPart.FOOT));
+            c.put(foot.south(), state.setValue(BlockStateProperties.BED_PART, BedPart.HEAD));
+            c.hit = new BlockHitResult(new Vec3(foot.getX() + 0.5, foot.getY() + 0.5625, foot.getZ() + 0.5), Direction.UP, foot,
+                    false);
+            c.actor = new Vec3(foot.getX() + 0.5, foot.getY(), foot.getZ() - 1.5);
+            c.liveExplosions = true;
+        }
+
+        /** 最老的火（age 15）在 `base` 上，周围没有能烧的；跑一次火的计划刻。 */
+        private static void fireOn(Case c, BlockPos cell, Block base) {
+            c.put(cell.below(), base.defaultBlockState());
+            c.put(cell, Blocks.FIRE.defaultBlockState().setValue(BlockStateProperties.AGE_15, 15));
+            c.target = cell;
+            c.actor = new Vec3(cell.getX() + 0.5, cell.getY(), cell.getZ() + 12.5);
+            c.yaw = 180.0F;
+        }
+
         List<Case> golemCases(int base) {
             BlockPos top = new BlockPos(0, 64, 0);
             BlockPos body = top.below();
@@ -5434,6 +5598,8 @@ public final class BlockOracle {
         private static final int MACHINE_CASE_BASE = 8_000_000;
         /** 树苗、杜鹃、蘑菇长树的固定题的 id 从这里开始。 */
         private static final int TREE_CASE_BASE = 9_000_000;
+        /** 维度规则的固定题的 id 从这里开始，远在长树题按 {@link #TREE_ID_STEP} 找题能走到的号段之外。 */
+        private static final int DIMENSION_CASE_BASE = 2_000_000_000;
         /**
          * 找题时题号每次跳这么多。世界随机源的种子是 `seed * 31 + id`，相邻种子的头几个数几乎一样
          * （`java.util.Random` 的老毛病），跳一个大素数才能换到不一样的随机数。
@@ -5491,7 +5657,16 @@ public final class BlockOracle {
             List<Case> golemCases = generator.golemCases(GOLEM_CASE_BASE);
             List<Case> machineCases = generator.machineCases(MACHINE_CASE_BASE);
             boolean single = options.single >= 0;
-            boolean trees = single ? options.single >= TREE_CASE_BASE : includesTreeCases();
+            List<Case> dimensionCases = new ArrayList<>();
+            for (Case c : generator.dimensionCases(DIMENSION_CASE_BASE)) {
+                boolean wanted = single ? c.id == options.single
+                        : options.only == null || Subjects.matches(options.only, c.subject);
+                if (wanted) {
+                    dimensionCases.add(c);
+                }
+            }
+            boolean trees = single ? options.single >= TREE_CASE_BASE && options.single < DIMENSION_CASE_BASE
+                    : includesTreeCases();
             List<Case> treeCases = new ArrayList<>();
             if (trees) {
                 treeCases.addAll(treeCases(generator.treeScenarios()));
@@ -5527,6 +5702,7 @@ public final class BlockOracle {
                     + (armorStands ? armorStandCases.size() : 0)
                     + (machines ? machineCases.size() : 0)
                     + treeCases.size()
+                    + dimensionCases.size()
                     + mines.size());            int first = Math.max(options.single, 0);
             int end = single && options.single < PISTON_CASE_BASE ? options.single + 1 : options.cases;
             for (int id = 0; id < end; id++) {
@@ -5596,6 +5772,9 @@ public final class BlockOracle {
                 if (!single || c.id == options.single) {
                     runBuilt(c, statsOf(c.subject));
                 }
+            }
+            for (Case c : dimensionCases) {
+                runBuilt(c, statsOf(c.subject));
             }
             for (MineSpec spec : mines) {
                 writeMine(spec);            }
@@ -5946,6 +6125,7 @@ public final class BlockOracle {
 
         private Outcome execute(Case c, OracleRandom levelRandom, OracleRandom entityRandom) {
             FakeLevel level = FakeLevel.create(official, levelRandom);
+            level.liveExplosions = c.liveExplosions;
             level.seedPositions(new LegacyRandomSource(~caseSeed(c)).nextInt());
             level.load(c.scene, c.contents);
             FakePlayer actor = FakePlayer.create(level, official, entityRandom, 1, c.actor, c.yaw, c.pitch, c.sneak);
@@ -6060,6 +6240,9 @@ public final class BlockOracle {
             line.append(",\"minY\":").append(generator.height.min).append(",\"maxY\":").append(generator.height.max);
             line.append(",\"weather\":\"").append(options.weather).append('"');
             line.append(",\"clockTicks\":").append(options.clockTicks);
+            if (!options.overworld()) {
+                line.append(",\"dimension\":\"").append(options.dimension).append('"');
+            }
             line.append(",\"skyDarken\":").append(official.skyDarkenValue);
             line.append(",\"blockBrightness\":").append(official.blockBrightness);
             if (!options.rules.isEmpty()) {

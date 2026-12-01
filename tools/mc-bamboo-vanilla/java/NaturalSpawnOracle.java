@@ -7,6 +7,8 @@
 //
 // 一行 JSON：`{"type":"pick","biome":"minecraft:plains","category":"creature","picks":[[type,count],...],"seed":N}`
 // 或 `{"type":"shuffle","size":8,"order":[...],"seed":N}`。
+// `{"type":"dark",...}` 是三个维度的 `Monster.isDarkEnoughToSpawn`：天空光、方块光、天色、雷暴的组合
+// 在官方各自的 `DimensionType.monsterSettings` 下的结果和取完数后的随机数指纹。
 //
 // Natural-spawn weighted selection and group size, without a server, a save or the
 // EULA. For every biome and `MobCategory`, run vanilla `WeightedList.getRandom`
@@ -62,6 +64,11 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.MobSpawnSettings;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.phys.Vec3;
 import sun.misc.Unsafe;
 
@@ -120,6 +127,7 @@ public final class NaturalSpawnOracle {
             }
             writeStructureOverrideCases(out, registries);
             writePositionCases(out);
+            writeDarkCases(out, registries);
             out.flush();
         }
     }
@@ -172,6 +180,96 @@ public final class NaturalSpawnOracle {
                 row.addProperty("close", (double) distance.invoke(null, chunk.pos, player) < 16384.0);
                 out.write(row + "\n");
             }
+        }
+    }
+
+    /**
+     * `Monster.isDarkEnoughToSpawn` 在三个维度的 `MonsterSettings` 下：亮度和雷暴由假世界直接给，
+     * 随机源是 `RandomSource.create(seed)`。
+     *
+     * `Monster.isDarkEnoughToSpawn` under the three dimensions' `MonsterSettings`, with the
+     * light levels and thunder supplied by a fake level and a seeded random source.
+     */
+    private static void writeDarkCases(Writer out, RegistryAccess.Frozen registries) throws Exception {
+        Field singleton = Unsafe.class.getDeclaredField("theUnsafe");
+        singleton.setAccessible(true);
+        Unsafe unsafe = (Unsafe) singleton.get(null);
+        DarkLevel level = (DarkLevel) unsafe.allocateInstance(DarkLevel.class);
+        Registry<DimensionType> types = registries.lookupOrThrow(Registries.DIMENSION_TYPE);
+        List<ResourceKey<DimensionType>> keys =
+                List.of(BuiltinDimensionTypes.OVERWORLD, BuiltinDimensionTypes.NETHER, BuiltinDimensionTypes.END);
+        BlockPos pos = new BlockPos(0, 64, 0);
+        for (ResourceKey<DimensionType> key : keys) {
+            level.type = types.getValue(key);
+            for (int sky : new int[]{0, 7, 15}) {
+                for (int block : new int[]{0, 1, 7, 8, 15}) {
+                    for (int darken : new int[]{0, 11}) {
+                        for (boolean thundering : new boolean[]{false, true}) {
+                            level.sky = sky;
+                            level.block = block;
+                            level.darken = darken;
+                            level.thundering = thundering;
+                            for (long seed : SEEDS) {
+                                RandomSource random = RandomSource.create(seed);
+                                boolean dark = Monster.isDarkEnoughToSpawn(level, pos, random);
+                                JsonObject row = new JsonObject();
+                                row.addProperty("type", "dark");
+                                row.addProperty("dimension", key.identifier().toString());
+                                row.addProperty("sky", sky);
+                                row.addProperty("block", block);
+                                row.addProperty("darken", darken);
+                                row.addProperty("thundering", thundering);
+                                row.addProperty("seed", seed);
+                                row.addProperty("dark", dark);
+                                row.addProperty("after", seedAfter(random));
+                                out.write(row + "\n");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static final class DarkLevel extends ServerLevel {
+        private DimensionType type;
+        private int sky;
+        private int block;
+        private int darken;
+        private boolean thundering;
+
+        private DarkLevel() {
+            super(null, null, null, null, null, null, false, 0L, null, false);
+        }
+
+        @Override
+        public DimensionType dimensionType() {
+            return type;
+        }
+
+        @Override
+        public int getBrightness(LightLayer layer, BlockPos pos) {
+            return layer == LightLayer.SKY ? sky : block;
+        }
+
+        @Override
+        public int getMaxLocalRawBrightness(BlockPos pos) {
+            return getMaxLocalRawBrightness(pos, darken);
+        }
+
+        @Override
+        public int getMaxLocalRawBrightness(BlockPos pos, int amount) {
+            return Math.max(block, sky - amount);
+        }
+
+        @Override
+        public boolean isThundering() {
+            return thundering;
+        }
+
+        @Override
+        public ServerLevel getLevel() {
+            return this;
         }
     }
 

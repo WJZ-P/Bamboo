@@ -86,6 +86,25 @@ pub struct Header {
     /// and in older batches without this field.
     #[serde(default = "default_block_brightness")]
     pub block_brightness: i32,
+    /// 假世界的维度键（`--dimension`）。主世界批和旧题面没有这一项。
+    ///
+    /// The fake level's dimension key (`--dimension`). Overworld batches and older
+    /// batches omit it.
+    #[serde(default)]
+    pub dimension: Option<String>,
+}
+
+impl Header {
+    /// 这批题的维度事实表；不认识的维度键是错误。
+    ///
+    /// The batch's dimension facts; an unknown key is an error.
+    pub fn dimension(&self) -> Result<&'static mc_bamboo_data::dimension::DimensionFacts, String> {
+        match &self.dimension {
+            None => Ok(&mc_bamboo_data::dimension::OVERWORLD),
+            Some(key) => mc_bamboo_data::dimension::DimensionFacts::by_key(key)
+                .ok_or_else(|| format!("unknown oracle dimension {key}")),
+        }
+    }
 }
 
 fn default_block_brightness() -> i32 {

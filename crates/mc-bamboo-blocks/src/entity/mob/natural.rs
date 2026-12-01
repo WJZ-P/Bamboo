@@ -1036,20 +1036,41 @@ pub(super) fn bright_spawn_rules(
 /// has block-light limit 0 and test `uniform(0, 7)`, the Nether limit 15 (block light is
 /// not read) and constant 7, the End limit 0 and constant 15. Constants draw nothing.
 pub(crate) fn is_dark_enough_to_spawn(world: &World, pos: BlockPos) -> bool {
-    let random = world.random();
-    if world.brightness(LightLayer::Sky, pos) > random.next_int(32) {
+    dark_enough_to_spawn(
+        world.dimension(),
+        world.random(),
+        || world.brightness(LightLayer::Sky, pos),
+        || world.brightness(LightLayer::Block, pos),
+        || {
+            if world.is_thundering() {
+                world.max_local_raw_brightness_with(pos, 10)
+            } else {
+                world.max_local_raw_brightness(pos)
+            }
+        },
+    )
+}
+
+/// [`is_dark_enough_to_spawn`] 的规则部分：三个亮度按官方的先后才读（短路时后面的不读），
+/// `raw` 是 `getMaxLocalRawBrightness`（雷暴时天色按 10 算）。自然刷怪对拍直接调它。
+///
+/// The rule part of [`is_dark_enough_to_spawn`]. The three light readings are taken lazily
+/// in vanilla order; `raw` is `getMaxLocalRawBrightness` (darkened by 10 in a thunderstorm).
+pub fn dark_enough_to_spawn(
+    dimension: &mc_bamboo_data::dimension::DimensionFacts,
+    random: &crate::random::LegacyRandom,
+    sky: impl FnOnce() -> i32,
+    block: impl FnOnce() -> i32,
+    raw: impl FnOnce() -> i32,
+) -> bool {
+    if sky() > random.next_int(32) {
         return false;
     }
-    let dimension = world.dimension();
     let limit = dimension.monster_spawn_block_light_limit;
-    if limit < 15 && world.brightness(LightLayer::Block, pos) > limit {
+    if limit < 15 && block() > limit {
         return false;
     }
-    let brightness = if world.is_thundering() {
-        world.max_local_raw_brightness_with(pos, 10)
-    } else {
-        world.max_local_raw_brightness(pos)
-    };
+    let brightness = raw();
     // `IntProvider.sample(random)`：`UniformInt` 是 `Mth.randomBetweenInclusive`。
     let threshold = match dimension.monster_spawn_light {
         LightTest::Constant(value) => value,

@@ -356,12 +356,17 @@ pub trait BlockView {
         192.0
     }
 
-    /// `Entity.isInClouds()`：云的颜色 alpha 不为 0，且实体从脚底到头顶跨过
+    /// `Entity.isInClouds()`：云的颜色 alpha 不为 0（只有主世界），且实体从脚底到头顶跨过
     /// `[cloudHeight, cloudHeight + 4]`。快乐恶魂据此选快 / 慢回血周期。
     ///
     /// `Entity.isInClouds()`: non-zero cloud colour alpha and an entity spanning
     /// `[cloudHeight, cloudHeight + 4]`. Happy ghasts use it to pick the heal period.
     fn is_in_clouds(&self, y: f64, height: f32) -> bool {
+        // `CLOUD_COLOR` 的缺省值全透明，只有主世界的维度层给了不透明的云色；下界、末地没有云。
+        // The `CLOUD_COLOR` default is transparent; only the overworld layer sets an opaque one.
+        if self.dimension().dim != mc_bamboo_data::dimension::DimId::Overworld {
+            return false;
+        }
         let cloud = f64::from(self.cloud_height());
         y + f64::from(height) >= cloud && y <= cloud + 4.0
     }
