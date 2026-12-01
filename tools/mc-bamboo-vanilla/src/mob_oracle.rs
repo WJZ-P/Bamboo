@@ -74,6 +74,7 @@ mod ominous_item_spawner;
 mod patrol_spawn;
 mod phantom;
 mod pig_ride;
+mod piglin;
 mod pillager;
 mod player_armor;
 mod pressure_plate;
@@ -83,11 +84,13 @@ mod sculk_catalyst;
 mod sculk_sensor;
 mod shield;
 mod shot;
+mod shulker;
 mod skeleton_death;
 mod skeleton_spawn;
 mod small_mob;
 mod spawner;
 mod squid;
+mod strider_spawn;
 mod structure_spawn;
 mod sulfur_cube;
 mod thrown_scene;
@@ -195,6 +198,9 @@ enum Line {
     PigMount(pig_ride::MountCase),
     PigBoost(pig_ride::BoostCase),
     PigDismount(pig_ride::DismountCase),
+    StriderMount(pig_ride::MountCase),
+    StriderBoost(pig_ride::BoostCase),
+    StriderDismount(pig_ride::DismountCase),
     LlamaSpit(Box<llama_spit::LlamaSpitCase>),
     Leash(Box<leash::LeashCase>),
     HappyGhast(Box<happy_ghast::HappyGhastCase>),
@@ -248,6 +254,7 @@ enum Line {
     ZombieVillager(zombie_villager::Case),
     ZombieVillagerSave(zombie_villager::SaveCase),
     HuskJockey(husk_jockey::Case),
+    StriderSpawn(strider_spawn::Case),
     VillagerBrain(Box<villager::VillagerBrainCase>),
     VillagerPoi(Box<villager::VillagerPoiCase>),
     VillagerPhase4(Box<villager::VillagerPhase4Case>),
@@ -292,6 +299,7 @@ enum Line {
     WitherDestroy(Box<wither::WitherDestroyCase>),
     Breeze(Box<breeze::BreezeCase>),
     NetherMob(Box<nether_mob::NetherMobCase>),
+    ShulkerScene(Box<shulker::ShulkerCase>),
     Allay(Box<allay::AllayCase>),
     AllaySave(allay::AllaySaveCase),
     ArmorStandSave(armor_stand::ArmorStandSaveCase),
@@ -438,6 +446,12 @@ struct Case {
     /// 队长捡旗场景：开局放一件灾厄旗帜掉落物的位置（f64 位模式）。
     #[serde(default)]
     banner: Option<[i64; 3]>,
+    /// 猪灵场景：开局一堆金锭掉落物（x、y、z 的 f64 位模式和数量）。
+    #[serde(default)]
+    gold_drop: Option<[i64; 4]>,
+    /// 猪灵场景：（刻、玩家下标、要不要视线）这一刻 `angerNearbyPiglins`。
+    #[serde(default)]
+    piglin_anger: Option<[i32; 3]>,
     /// 开局把生物放在地面上，躲开首刻寻路的 onGround 门槛。
     #[serde(default)]
     on_ground: bool,
@@ -1075,12 +1089,14 @@ fn zombie_style(name: &str) -> bool {
         "magma_cube_",
         "wither_skeleton_",
         "zombified_piglin_",
+        "piglin_",
         "witch_drink_",
         "pillager_",
         "drowned_",
         "skeleton_horse_",
         "shield_",
         "totem_",
+        "strider_",
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))
@@ -2541,6 +2557,9 @@ impl Report {
                 Line::PigMount(case) => self.replay_pig_mount(&case),
                 Line::PigBoost(case) => self.replay_pig_boost(&case),
                 Line::PigDismount(case) => self.replay_pig_dismount(&case),
+                Line::StriderMount(case) => self.replay_strider_mount(&case),
+                Line::StriderBoost(case) => self.replay_strider_boost(&case),
+                Line::StriderDismount(case) => self.replay_strider_dismount(&case),
                 Line::Egg(case) => self.replay_egg(&case),
                 Line::EggThrow(case) => self.replay_egg_throw(&case),
                 Line::EggDispense(case) => self.replay_egg_dispense(&case),
@@ -2579,6 +2598,7 @@ impl Report {
                 Line::ZombieVillager(case) => self.replay_zombie_villager(&case),
                 Line::ZombieVillagerSave(case) => self.replay_zombie_villager_save(&case),
                 Line::HuskJockey(case) => self.replay_husk_jockey(&case),
+                Line::StriderSpawn(case) => self.replay_strider_spawn(&case),
                 Line::VillagerBrain(case) => self.replay_villager_brain(&case),
                 Line::VillagerPoi(case) => self.replay_villager_poi(&case),
                 Line::VillagerPhase4(case) => self.replay_villager_phase4(&case),
@@ -2623,6 +2643,7 @@ impl Report {
                 Line::WitherDestroy(case) => self.replay_wither_destroy(&case),
                 Line::Breeze(case) => self.replay_breeze(&case),
                 Line::NetherMob(case) => self.replay_nether_mob(&case),
+                Line::ShulkerScene(case) => self.replay_shulker(&case),
                 Line::Allay(case) => self.replay_allay(&case),
                 Line::AllaySave(case) => self.replay_allay_save(&case),
                 Line::ArmorStandSave(case) => self.replay_armor_stand_save(&case),
@@ -2738,6 +2759,7 @@ impl Report {
                 health: 20.0,
                 look_direction: Vec3::view_vector(0.0, 0.0),
                 gaze_disguise: false,
+                piglin_safe_armor: false,
                 alive: true,
                 spectator: false,
                 creative: false,
@@ -3107,6 +3129,7 @@ impl Report {
                         f32::from_bits(player.pitch as u32),
                     ),
                     gaze_disguise: false,
+                    piglin_safe_armor: false,
                     alive: true,
                     spectator: false,
                     game_mode: 0,
@@ -3258,6 +3281,8 @@ impl Report {
                     90 => mc_bamboo_blocks::entity::mob::MobType::MagmaCube,
                     91 => mc_bamboo_blocks::entity::mob::MobType::WitherSkeleton,
                     92 => mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin,
+                    93 => mc_bamboo_blocks::entity::mob::MobType::Piglin,
+                    94 => mc_bamboo_blocks::entity::mob::MobType::PiglinBrute,
                     51 => mc_bamboo_blocks::entity::mob::MobType::Witch,
                     52 => mc_bamboo_blocks::entity::mob::MobType::Drowned,
                     53 => mc_bamboo_blocks::entity::mob::MobType::Pillager,
@@ -3270,6 +3295,9 @@ impl Report {
                     60 => mc_bamboo_blocks::entity::mob::MobType::Turtle,
                     61 => mc_bamboo_blocks::entity::mob::MobType::Parched,
                     62 => mc_bamboo_blocks::entity::mob::MobType::CamelHusk,
+                    // 130 炽足兽（下界生物各占一段编号，避开 90 段）。
+                    // 130 strider (each nether batch has its own range, clear of the 90s).
+                    130 => mc_bamboo_blocks::entity::mob::MobType::Strider,
                     _ => mc_bamboo_blocks::entity::mob::MobType::Cow,
                 };
                 // 幼年标志和破门是僵尸一系专属的起始状态。
@@ -3368,6 +3396,7 @@ impl Report {
                                 4.0,
                             );
                         }
+                        piglin::setup(cow.age, BlockPos::containing(position), mob);
                         if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin {
                             // `ZombifiedPiglin.populateDefaultEquipmentSlots` 常见的那把金剑。
                             // The usual golden sword of
@@ -3468,7 +3497,14 @@ impl Report {
                         // For tadpoles the age column is their own `Tadpole.age`.
                         entity.with_mob(|_, mob| mob.tadpole_age = cow.age);
                     }
-                    if cow.age != 0 && !slime && !tadpole {
+                    // 猪灵的「年龄」那一列是装备位，`piglin::setup` 已经处理过。
+                    // A piglin's age column holds equipment bits, handled in `piglin::setup`.
+                    let piglin_bits = matches!(
+                        kind,
+                        mc_bamboo_blocks::entity::mob::MobType::Piglin
+                            | mc_bamboo_blocks::entity::mob::MobType::PiglinBrute
+                    );
+                    if cow.age != 0 && !slime && !tadpole && !piglin_bits {
                         // 牛按 `AgeableMob` 的负年龄判幼年；僵尸场景沿用
                         // Java 一侧的 `setBaby(age != 0)`，正数也表示幼年。
                         let baby = zombie_kind || cow.age < 0;
@@ -3589,6 +3625,7 @@ impl Report {
                         }
                     });
                 }
+                world.with_entity_mut(id, &mut piglin::fix_baby_dimensions);
                 ids.push(id);
             }
             // 骑乘场景：官方 `startRiding` 之后，0 号生物身上坐着这名玩家。
@@ -3647,6 +3684,7 @@ impl Report {
                 let item = Entity::ground_item_with_delta(position, stack, Vec3::default());
                 world.spawn_entity(item);
             }
+            piglin::spawn_gold(case.gold_drop, &mut world);
         }
         // 官方一侧每个玩家构造都从实体表取一个号（之后 `setId` 覆盖成 `FIRST_ID + 1024`），
         // Bamboo 的玩家不进实体表，所以跳过同样数量的号，让后面生成的实体（恼鬼、尖牙、
@@ -3851,6 +3889,13 @@ impl Report {
                         item: if after.is_empty() { 0 } else { after.item },
                         count: after.count,
                     });
+                }
+                // 猪灵场景：这一刻玩家开箱子 / 挖金块（`PiglinAi.angerNearbyPiglins`）。
+                // Piglin scenes: the player opens a chest or mines gold on this tick.
+                if let Some([tick, player, sight]) = case.piglin_anger
+                    && tick as usize == index
+                {
+                    piglin::anger(&mut world, case.players[player as usize].id, sight != 0);
                 }
                 if case.name.starts_with("slime_") || case.name.starts_with("magma_cube_") {
                     touch_slimes(&mut world, &ids, &case.players);
@@ -4100,6 +4145,16 @@ impl Report {
                     &ours_spawns,
                     &expected_spawns[index],
                 );
+            }
+            // 猪灵场景：官方假世界的 `addFreshEntity` 不把新实体放进实体表，猪灵的
+            // `NearestItemSensor` 看不见扔出来的东西和玩家死亡掉落，僵尸化变成的僵尸猪灵
+            // 也从不 tick；这边记完生成就丢掉。
+            // Piglin scenes: vanilla's fake level keeps new entities out of its entity
+            // list, so the piglin's `NearestItemSensor` never sees thrown items or player
+            // death drops and the zombified piglins from zombification never tick; discard
+            // them here once the spawn is recorded.
+            if case.name.starts_with("piglin_") {
+                piglin::discard_born(&mut level, &mut ticks, &spawn_public);
             }
             if let Some(expected) = &case.cube_splits
                 && let Some(expected) = expected.get(index)
@@ -6767,6 +6822,7 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             }
         ),
         MobType::Chicken => format!("{}|egg{}", mob.variant.name(), mob.egg_time),
+        MobType::Piglin | MobType::PiglinBrute => piglin::state(mob),
         // 僵尸猪灵：持久愤怒结束时刻、愤怒对象、第一声叫声倒数、叫同伴间隔、是否带生气加速。
         // Zombified piglins: anger end time, anger target, first angry sound countdown, alert
         // interval and the attack speed boost.
@@ -6845,6 +6901,18 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
         MobType::Spider | MobType::CaveSpider => {
             mc_bamboo_blocks::entity::mob::spider::describe(mob)
         }
+        // 炽足兽：发抖、加速总时长、有没有上鞍、移速（带发抖修饰符）的原始位。
+        // Striders: shivering, the boost duration, saddled, and the speed (with the
+        // shivering modifier) as raw bits.
+        MobType::Strider => format!(
+            "strider:{}|{}|{}|{}",
+            u8::from(mob.strider_suffocating),
+            mob.pig_steering.boost_time_total,
+            u8::from(mc_bamboo_blocks::entity::mob::strider::is_saddled(mob)),
+            mob.attributes
+                .value(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED)
+                .to_bits() as i64,
+        ),
         _ => mob.variant.name().to_owned(),
     }
 }
@@ -6888,7 +6956,7 @@ fn farm_sound(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
         MobType::Pig => mob.pig_sound_variant.name().to_owned(),
         MobType::Chicken => mob.chicken_sound_variant.name().to_owned(),
         MobType::Cat => mob.cat.sound_variant_name().to_owned(),
-        MobType::Parrot => String::new(),
+        MobType::Parrot | MobType::Strider => String::new(),
         MobType::Sheep
         | MobType::Mooshroom
         | MobType::PolarBear

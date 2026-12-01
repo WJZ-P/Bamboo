@@ -494,6 +494,11 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     } else if !mob.passengers.is_empty() {
         return;
     }
+    // `Strider.canAddPassenger`：没有乘客，且眼睛不在岩浆里。
+    // `Strider.canAddPassenger`: no passenger and the eyes out of lava.
+    if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Strider && mob.eye_in_lava {
+        return;
+    }
     let (yaw, pitch, position) = (public.yaw, mob.x_rot, public.position);
     let (box_width, box_height) = public.kind.dimensions();
     let Some(player) = region.players.get(&id) else {
@@ -839,6 +844,16 @@ pub(crate) fn dismount(region: &mut Region, id: PlayerId) {
         //
         // Pigs have no dismount of their own and use `Animal`'s eight-neighbour version;
         // equines use `AbstractHorse`'s.
+        if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Strider {
+            return Some(dismount::strider_dismount_location(
+                &region.chunks,
+                &region.global.world_border,
+                player,
+                public.position,
+                f64::from(width),
+                f64::from(height),
+            ));
+        }
         if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Pig {
             return Some(dismount::animal_dismount_location(
                 &region.chunks,
@@ -1148,11 +1163,18 @@ pub(crate) fn set_paddle(region: &mut Region, id: PlayerId, left: bool, right: b
 /// additionally needs this player as first passenger holding a carrot on a stick in
 /// either hand.
 pub(crate) fn controls_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) -> bool {
-    let holds_stick = region.players.get(&id).is_some_and(|player| {
-        [Hand::Main, Hand::Off].into_iter().any(|hand| {
-            player.inventory.held(hand).item == mc_bamboo_data::items::CARROT_ON_A_STICK
+    let holds = |item: i32| {
+        region.players.get(&id).is_some_and(|player| {
+            [Hand::Main, Hand::Off]
+                .into_iter()
+                .any(|hand| player.inventory.held(hand).item == item)
         })
-    });
+    };
+    let holds_stick = holds(mc_bamboo_data::items::CARROT_ON_A_STICK);
+    // `Strider.getControllingPassenger`：上鞍、第一位乘客、任一只手拿诡异菌钓竿。
+    // `Strider.getControllingPassenger`: saddled, first passenger, a warped fungus on a
+    // stick in either hand.
+    let holds_fungus_stick = holds(mc_bamboo_data::items::WARPED_FUNGUS_ON_A_STICK);
     let first_passenger = passengers(region, vehicle).first() == Some(&id.0);
     // `AbstractBoat.getControllingPassenger`：第一乘客是玩家时就是他；
     // `AbstractMinecart` 没有覆写 `getControllingPassenger()`，始终返回 null（服务端权威）。
@@ -1175,6 +1197,10 @@ pub(crate) fn controls_vehicle(region: &mut Region, id: PlayerId, vehicle: Entit
                     mc_bamboo_blocks::entity::mob::pig::is_saddled(mob)
                         && first_passenger
                         && holds_stick
+                } else if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Strider {
+                    mc_bamboo_blocks::entity::mob::strider::is_saddled(mob)
+                        && first_passenger
+                        && holds_fungus_stick
                 } else if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::HappyGhast {
                     // `HappyGhast.getControllingPassenger`：穿了挽具、不在悬停超时、
                     // 第一位乘客是玩家。
@@ -1304,7 +1330,13 @@ pub(crate) fn on_move_vehicle(
     // simulates the vehicle; the server only validates here.
     let start = public.position;
     let old_box = public.bounding_box();
-    let context = vehicle_context(start);
+    // 炽足兽的 `CollisionContext.of(vehicle)` 能站在岩浆源上（`canStandOnFluid`）。
+    // A strider's `CollisionContext.of(vehicle)` stands on lava sources (`canStandOnFluid`).
+    let stands_on_lava = matches!(
+        &public.kind,
+        KindPublic::Mob(mob) if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Strider
+    );
+    let context = vehicle_context(start, stands_on_lava);
     let blocks = crate::player_move::PlayerBlocks::new(&region.chunks, &region.block_entities);
     let border = region.global.world_border.clone();
     let swept = start.add(sweep_movement(
@@ -1387,7 +1419,7 @@ fn set_pose(entity: &mut mc_bamboo_blocks::entity::Entity, position: Vec3, yaw: 
 ///
 /// The vehicle's collision context, vanilla `CollisionContext.of(vehicle)`. Equines
 /// never sneak, so `isDescending()` is false, and they are not powder-snow walkable.
-fn vehicle_context(position: Vec3) -> CollisionContext {
+fn vehicle_context(position: Vec3, stands_on_lava: bool) -> CollisionContext {
     CollisionContext::Entity(EntityContext {
         fall_distance: 0.0,
         bottom: position.y,
@@ -1395,6 +1427,7 @@ fn vehicle_context(position: Vec3) -> CollisionContext {
         descending: false,
         placement: false,
         powder_snow_walkable: false,
+        stands_on_lava,
     })
 }
 

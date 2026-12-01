@@ -13,6 +13,7 @@ use mc_bamboo_protocol::{components::archive::slots, item::ItemStack};
 mod area_effect_cloud;
 mod arrow;
 mod egg;
+mod shulker_bullet;
 mod spit;
 mod splash_potion;
 
@@ -44,6 +45,7 @@ pub fn entity_uuid_of(row: &crate::entity::EntityRow) -> [u8; 16] {
         crate::entity::KindPublic::Mob(mob) => mob.uuid,
         crate::entity::KindPublic::Arrow(arrow) => arrow.uuid,
         crate::entity::KindPublic::LlamaSpit(spit) => spit.uuid,
+        crate::entity::KindPublic::ShulkerBullet(bullet) => bullet.uuid,
         crate::entity::KindPublic::Egg(egg) => egg.uuid,
         crate::entity::KindPublic::SplashPotion(potion) => potion.uuid,
         crate::entity::KindPublic::AreaEffectCloud(cloud) => cloud.uuid,
@@ -104,6 +106,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
             crate::entity::wind_charge::WindChargeVariant::Breeze => kinds::BREEZE_WIND_CHARGE,
         },
         crate::entity::KindPublic::WitherSkull(_) => kinds::WITHER_SKULL,
+        crate::entity::KindPublic::ShulkerBullet(_) => kinds::SHULKER_BULLET,
         crate::entity::KindPublic::Boat(boat) => boat.entity_type,
         crate::entity::KindPublic::FireworkRocket(_) => kinds::FIREWORK_ROCKET,
         crate::entity::KindPublic::Minecart(cart) => cart.entity_type,
@@ -133,6 +136,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 crate::entity::KindPublic::SplashPotion(potion) => potion.x_rot,
                 crate::entity::KindPublic::WindCharge(charge) => charge.pitch,
                 crate::entity::KindPublic::WitherSkull(skull) => skull.pitch,
+                crate::entity::KindPublic::ShulkerBullet(bullet) => bullet.pitch,
                 crate::entity::KindPublic::SmallFireball(fireball) => fireball.pitch,
                 crate::entity::KindPublic::LargeFireball(fireball) => fireball.pitch,
                 crate::entity::KindPublic::FireworkRocket(firework) => firework.pitch,
@@ -162,6 +166,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindPublic::SmallFireball(fireball) => uuid_tag(&fireball.uuid),
         crate::entity::KindPublic::LargeFireball(fireball) => uuid_tag(&fireball.uuid),
         crate::entity::KindPublic::WitherSkull(skull) => uuid_tag(&skull.uuid),
+        crate::entity::KindPublic::ShulkerBullet(bullet) => uuid_tag(&bullet.uuid),
         crate::entity::KindPublic::FireworkRocket(firework) => uuid_tag(&firework.uuid),
         crate::entity::KindPublic::Painting(painting) => uuid_tag(&painting.uuid),
         crate::entity::KindPublic::ItemFrame(frame) => uuid_tag(&frame.uuid),
@@ -283,6 +288,12 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 return Err(Error::new("mismatched llama spit entity halves"));
             };
             spit::write(saved, &mut out);
+        }
+        crate::entity::KindPublic::ShulkerBullet(_) => {
+            let crate::entity::KindState::ShulkerBullet(saved) = &state.kind else {
+                return Err(Error::new("mismatched shulker bullet entity halves"));
+            };
+            shulker_bullet::write(saved, &mut out);
         }
         crate::entity::KindPublic::Egg(_) => {
             let crate::entity::KindState::Egg(saved) = &state.kind else {
@@ -662,6 +673,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         id: uid,
         // `split` 不读尺寸，拼回来时按 `kind` 重算。
         dimensions: (0.0, 0.0),
+        box_override: None,
         kind: match id {
             "minecraft:arrow" => EntityKind::Arrow(Box::new(arrow::read(
                 tag,
@@ -679,6 +691,9 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 crate::entity::arrow::ArrowVariant::Trident,
             ))),
             "minecraft:llama_spit" => EntityKind::LlamaSpit(Box::new(spit::read(tag, rotation[1]))),
+            "minecraft:shulker_bullet" => {
+                EntityKind::ShulkerBullet(Box::new(shulker_bullet::read(tag, rotation[1])))
+            }
             "minecraft:evoker_fangs" => EntityKind::EvokerFangs(Box::new(
                 super::super::entity::evoker_fangs::EvokerFangs::new(
                     tag::int_or(tag, "Warmup", 0),

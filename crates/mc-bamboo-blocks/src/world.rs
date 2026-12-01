@@ -394,6 +394,12 @@ pub struct World<'a> {
     partition_enabled: bool,
     /// `finalizeSpawn` 里排队的骑士坐骑/骑手，生成入口在实体进表后落地。
     jockeys: Vec<crate::entity::mob::spawn::JockeyRequest>,
+    /// 在父实体的 `finalizeSpawn` 里已经造好、跑完 `finalizeSpawn` 的骑手（炽足兽的
+    /// 小炽足兽和僵尸猪灵），父实体进表后再进表并骑上去。
+    ///
+    /// Riders already built and finalized inside the parent's `finalizeSpawn` (the
+    /// strider's baby strider and zombified piglin); they join and mount after the parent.
+    ready_riders: Vec<crate::entity::Entity>,
     /// 鸡骑士第一支找到的已有载具。
     existing_jockey_vehicle: Option<EntityUid>,
     /// `Husk.finalizeSpawn` 排队的「尸壳 + 焦骸骑尸壳骆驼」三人组。
@@ -496,6 +502,15 @@ where
     let z_max = mth::floor(box_.max_z + shape::EPSILON) + 1;
     let mut collisions = Vec::new();
     let blocks = blocks.borrow_mut();
+    // 能站在岩浆上的实体（炽足兽）：岩浆源在空上下文里没有形状，按实体另算；
+    // 整段跳过也要关掉，岩浆段在段表里是「没有碰撞」。
+    // An entity that stands on lava (the strider): lava sources have no shape in the
+    // empty context, so they are checked per entity, and whole-section skipping is off
+    // because a lava-only section has "no collision" in the section table.
+    let lava_floor = match context {
+        CollisionContext::Entity(entity) if entity.stands_on_lava => Some(entity),
+        _ => None,
+    };
     for z in z_min..=z_max {
         for y in y_min..=y_max {
             // 扫描盒覆盖一整段 16³ 时，问一次段里有没有可能产生碰撞形状。
@@ -518,6 +533,7 @@ where
                     && from_y + 15 <= y_max
                     && z_min <= from_z
                     && from_z + 15 <= z_max
+                    && lava_floor.is_none()
                     && !has_collision(section_x, section_y, section_z)
                 {
                     continue;
@@ -535,6 +551,29 @@ where
                     // 空形状在官方的所有上下文里都不产生碰撞，也不会超大或变成移动活塞。
                     // Empty states produce no collision in any official context, are never
                     // oversized and are never moving pistons.
+                    // `LiquidBlock.getCollisionShape`：岩浆源对炽足兽是 `column(16, 0, 8)`，
+                    // 不伸出本格，所以只有内部格子要看（和普通小形状一样）；别的岩浆格没有形状。
+                    // `LiquidBlock.getCollisionShape`: a lava source is `column(16, 0, 8)` for
+                    // striders, inside its cell, so only interior cells count; other lava
+                    // cells have no shape.
+                    if let Some(entity) = lava_floor
+                        && state.is(blocks::LAVA)
+                    {
+                        if corner == 0
+                            && entity.lava_floor(state, pos, (blocks.block_at)(pos.above()))
+                        {
+                            let floor = shape::moved(
+                                &[shape::LAVA_FLOOR],
+                                f64::from(x),
+                                f64::from(y),
+                                f64::from(z),
+                            );
+                            if shape::join_is_not_empty(&floor, &[box_], shape::BooleanOp::And) {
+                                collisions.push((pos, floor));
+                            }
+                        }
+                        continue;
+                    }
                     if kind == CollisionShapeKind::Empty {
                         continue;
                     }
@@ -675,6 +714,7 @@ impl<'a> World<'a> {
             content_writes: 0,
             partition_enabled,
             jockeys: Vec::new(),
+            ready_riders: Vec::new(),
             existing_jockey_vehicle: None,
             husk_jockey: false,
             dropped_skull_creepers: Vec::new(),
@@ -2496,6 +2536,15 @@ impl<'a> World<'a> {
         self.jockeys.push(request);
     }
 
+    /// 记下一个已经造好并跑完 `finalizeSpawn` 的骑手，由 [`Self::finish_jockeys`]
+    /// 在父实体进表后放进世界并骑上去。
+    ///
+    /// Record a rider already built and finalized; [`Self::finish_jockeys`] adds it and
+    /// mounts it once the parent is in the table.
+    pub(crate) fn queue_ready_rider(&mut self, rider: crate::entity::Entity) {
+        self.ready_riders.push(rider);
+    }
+
     /// `ServerLevelAccessor.getEntitiesOfClass(Chicken.class, box, ENTITY_NOT_BEING_RIDDEN)`
     /// 的只读近似：按 uid 升序返回范围内没人骑的鸡。供鸡骑士的第一支判定用。
     ///
@@ -2556,6 +2605,15 @@ impl<'a> World<'a> {
         let requests = std::mem::take(&mut self.jockeys);
         let husk_jockey = std::mem::take(&mut self.husk_jockey);
         let mut added = Vec::with_capacity(requests.len());
+        // `Mob.startRiding(vehicle, true, false)` 之后由 `addFreshEntityWithPassengers`
+        // 跟着父实体进世界。
+        // After `Mob.startRiding(vehicle, true, false)`, `addFreshEntityWithPassengers`
+        // brings them in with the parent.
+        for rider in std::mem::take(&mut self.ready_riders) {
+            let uid = self.add_prepared_entity(rider);
+            added.push(uid);
+            self.start_riding(uid, root);
+        }
         if husk_jockey {
             added.extend(self.finish_husk_jockey(root));
         }
@@ -4269,6 +4327,35 @@ impl<'a> World<'a> {
         };
         self.level.put_entity(entity);
         hurt
+    }
+
+    /// 外力带碰撞地挪一个实体（潜影贝开壳的 `entity.move(MoverType.SHULKER, movement)`）。
+    /// 生物走 `Entity.move` 的生物版，掉落物、经验球、下落方块和 TNT 走普通版；
+    /// 别的种类不挪。
+    ///
+    /// Move an entity by an outside force with collisions (the shulker lid's
+    /// `entity.move(MoverType.SHULKER, movement)`). Mobs use the living `Entity.move`;
+    /// items, orbs, falling blocks and TNT the plain one; other kinds stay put.
+    pub fn move_entity_by(&mut self, id: i32, movement: Vec3) {
+        let Some(mut entity) = self.level.take_entity(id) else {
+            return;
+        };
+        {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
+            match entity.kind {
+                crate::entity::EntityKind::Mob(_) => {
+                    entity.with_mob(|me, mob| {
+                        crate::entity::mob::motion::move_living(me, mob, &mut ctx, movement);
+                    });
+                }
+                crate::entity::EntityKind::Item(_)
+                | crate::entity::EntityKind::ExperienceOrb(_)
+                | crate::entity::EntityKind::FallingBlock(_)
+                | crate::entity::EntityKind::Tnt(_) => entity.move_entity(&mut ctx, movement),
+                _ => {}
+            }
+        }
+        self.level.put_entity(entity);
     }
 
     /// `Player.interactOn` 里的 `Entity.interact`：对一头生物跑右键交互。
@@ -6305,6 +6392,7 @@ mod tests {
                 placement: false,
                 falling_block: false,
                 powder_snow_walkable: false,
+                stands_on_lava: false,
                 descending: false,
             }),
         ] {

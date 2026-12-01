@@ -921,7 +921,7 @@ pub(in crate::entity::mob) fn tick_conversion(
         Command::ConvertMob {
             from: Box::new(mob.clone()),
             to: MobType::Zoglin,
-            level_event: 0,
+            level_event: super::conversion::NO_LEVEL_EVENT,
             zombie_attributes: false,
         },
         me,

@@ -77,6 +77,7 @@ pub(crate) fn mob_of(item: i32) -> Option<MobType> {
         items::SPIDER_SPAWN_EGG => MobType::Spider,
         items::ENDERMAN_SPAWN_EGG => MobType::Enderman,
         items::CAVE_SPIDER_SPAWN_EGG => MobType::CaveSpider,
+        items::STRIDER_SPAWN_EGG => MobType::Strider,
         _ => return None,
     })
 }

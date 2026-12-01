@@ -483,6 +483,18 @@ pub(crate) fn spawn_y_offset(
 
 /// `Entity.snapTo(x, y, z, yRot, xRot)`：位置、朝向、上一刻的位置和朝向一起设。
 pub(crate) fn snap_to(entity: &mut Entity, pos: Vec3, y_rot: f32, x_rot: f32) {
+    // `Shulker.setPos`：不是乘客时钉到方块中心。
+    // `Shulker.setPos`: pinned to the block centre unless riding.
+    let pos = if entity.vehicle.is_none()
+        && entity
+            .kind
+            .mob()
+            .is_some_and(|mob| mob.mob_type == MobType::Shulker)
+    {
+        super::shulker::snap(pos)
+    } else {
+        pos
+    };
     entity.position = pos;
     entity.old_position = pos;
     entity.y_rot = y_rot;
@@ -505,6 +517,19 @@ pub fn finalize_spawn(world: &mut World, kind: MobType, entity: &mut Entity, rea
     finalize_spawn_in_group(world, kind, entity, reason, &mut group);
 }
 
+/// 带组数据的 `finalizeSpawn`，原因由调用方给（骑手按 `JOCKEY`）。
+///
+/// `finalizeSpawn` with group data and a caller-given reason (`JOCKEY` for riders).
+pub(crate) fn finalize_spawn_with_reason(
+    world: &mut World,
+    kind: MobType,
+    entity: &mut Entity,
+    reason: SpawnReason,
+    group: &mut Option<SpawnGroup>,
+) {
+    finalize_spawn_in_group(world, kind, entity, reason, group);
+}
+
 /// `finalizeSpawn` 的自然生成入口：组数据在一组的多个个体之间共享。
 ///
 /// The natural-spawn entry of `finalizeSpawn`: the group data is shared by every mob
@@ -519,7 +544,7 @@ pub fn finalize_spawn_with_group(
 }
 
 /// `AgeableMob.getBabyStartAge()`。
-pub(super) const BABY_START_AGE: i32 = -24000;
+pub(crate) const BABY_START_AGE: i32 = -24000;
 
 fn finalize_spawn_in_group(
     world: &mut World,
@@ -573,6 +598,13 @@ fn finalize_spawn_in_group(
         return;
     }
     if matches!(kind, MobType::IronGolem | MobType::SnowGolem) {
+        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        return;
+    }
+    // `Shulker.finalizeSpawn`：朝向清零、头跟着，再走 `Mob.finalizeSpawn`。
+    // `Shulker.finalizeSpawn`: zero the facing and head, then `Mob.finalizeSpawn`.
+    if kind == MobType::Shulker {
+        super::shulker::finalize_spawn(entity);
         entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
         return;
     }
@@ -661,6 +693,10 @@ fn finalize_spawn_in_group(
         super::pillager::finalize_spawn(world, entity, reason);
         return;
     }
+    if super::piglin::is_piglin(kind) {
+        super::piglin::finalize_spawn(world, kind, entity, reason);
+        return;
+    }
     if matches!(
         kind,
         MobType::Vindicator | MobType::Ravager | MobType::Evoker | MobType::Illusioner
@@ -699,6 +735,10 @@ fn finalize_spawn_in_group(
     }
     if matches!(kind, MobType::Hoglin | MobType::Zoglin) {
         super::hoglin::finalize_spawn(entity, world.random(), group);
+        return;
+    }
+    if kind == MobType::Strider {
+        super::strider::finalize_spawn(world, entity, group);
         return;
     }
     let biome = world.biome_id(entity.block_position());

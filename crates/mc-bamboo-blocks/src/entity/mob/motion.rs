@@ -18,7 +18,10 @@ use crate::{
         ctx::{BlockView, Command, EntityCtx},
         item::{apply_current, flow_vector, fluid_box},
         landing,
-        physics::{for_each_block_intersected_between, offset_along, sweep_movement, world_boxes},
+        physics::{
+            for_each_block_intersected_between, offset_along, sweep_movement_with_colliders,
+            world_boxes,
+        },
         with_axis,
     },
     shape,
@@ -58,9 +61,12 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
         me.stuck_speed_multiplier = Vec3::default();
         me.delta = Vec3::default();
     }
+    // 潜影贝是硬碰撞体：`Entity.collide` 把扫过范围里的潜影贝碰撞箱和方块一起算。
+    // Shulkers are hard colliders: `Entity.collide` adds their boxes in the swept area.
+    let colliders = super::shulker::movement_colliders(ctx, me.id, me.bounding_box(), delta);
     let collided = {
         let view = ctx.blocks();
-        sweep_movement(
+        sweep_movement_with_colliders(
             delta,
             me.bounding_box(),
             living::max_up_step(mob),
@@ -71,7 +77,7 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
                 piston_at: |pos| view.moving_piston_shape(pos),
                 shulker_at: |pos| view.shulker_box_shape(pos),
             },
-            &view.world_border(),
+            (&view.world_border(), &colliders),
         )
     };
     let length = collided.length_sqr();
@@ -153,6 +159,12 @@ fn check_fall_damage(
     // 空覆写跳过整个入口，连累计距离与补流体状态也一起跳过。
     // An empty override skips distance bookkeeping and the extra fluid update.
     if mob.mob_type.ignores_fall_damage_check() {
+        return;
+    }
+    // `Strider.checkFallDamage`：在岩浆里只 `resetFallDistance()`，不走父类。
+    // `Strider.checkFallDamage`: in lava it only calls `resetFallDistance()`.
+    if mob.mob_type == super::MobType::Strider && living::is_in_lava(me, mob) {
+        me.reset_fall_distance();
         return;
     }
     if !me.in_water {
@@ -452,6 +464,9 @@ fn movement_emission(
 fn next_step_value(mob: &Mob) -> f32 {
     if super::turtle::is_turtle(mob.mob_type) {
         super::turtle::next_step(mob.move_dist)
+    } else if mob.mob_type == super::MobType::Strider {
+        // `Strider.nextStep`：`moveDist + 0.6F`。
+        mob.move_dist + 0.6
     } else {
         (mob.move_dist as i32 + 1) as f32
     }
@@ -484,6 +499,11 @@ fn step_effects(
             1.0,
             1.0,
         );
+    } else if play_sound && mob.mob_type == super::MobType::Strider {
+        // `Strider.playStepSound`：在岩浆里 `strider.step_lava`，否则 `strider.step`，音量 1。
+        // `Strider.playStepSound`: `strider.step_lava` in lava, else `strider.step`, volume 1.
+        let sound = super::strider::step_sound(living::is_in_lava(me, mob));
+        super::living::play_sound(me, mob, sound, 1.0, 1.0);
     } else if play_sound && mob.mob_type.is_slime_like() {
         // 史莱姆没有覆写 `playStepSound`：放脚下方块的脚步声，音量乘 0.15。
         // Slimes do not override `playStepSound`: the block's own step sound at 0.15 volume.
@@ -973,6 +993,7 @@ fn entity_context(me: &Entity, mob: &Mob) -> shape::EntityContext {
         descending: false,
         placement: false,
         powder_snow_walkable: mob.walks_on_powder_snow(),
+        stands_on_lava: mob.mob_type == super::MobType::Strider,
     }
 }
 

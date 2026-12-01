@@ -308,8 +308,15 @@ pub(super) fn equip_saddle(
     mob.equipment.set(slot, saddle);
     mob.equipment.set_drop_chance(slot, GUARANTEED_DROP_CHANCE);
     if me.tick_count > 0 && !mob.silent {
+        // `getEquipSound(SADDLE)`：猪是 `PIG_SADDLE`，炽足兽是 `STRIDER_SADDLE`。
+        // `getEquipSound(SADDLE)`: `PIG_SADDLE` for pigs, `STRIDER_SADDLE` for striders.
+        let sound = if mob.mob_type == MobType::Strider {
+            "minecraft:entity.strider.saddle"
+        } else {
+            "minecraft:entity.pig.saddle"
+        };
         mob.events.push(super::MobEvent::Sound {
-            sound: "minecraft:entity.pig.saddle",
+            sound,
             volume: 1.0,
             pitch: 1.0,
             position: me.position,

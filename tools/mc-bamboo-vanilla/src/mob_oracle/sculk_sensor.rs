@@ -75,6 +75,7 @@ fn shrieker_player(pos: BlockPos) -> mc_bamboo_blocks::entity::ctx::PlayerView {
         health: 20.0,
         look_direction: mc_bamboo_core::Vec3::view_vector(0.0, 0.0),
         gaze_disguise: false,
+        piglin_safe_armor: false,
         alive: true,
         spectator: false,
         game_mode: 0,

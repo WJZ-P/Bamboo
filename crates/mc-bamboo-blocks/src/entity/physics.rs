@@ -129,6 +129,9 @@ pub fn on_pos(
 impl Entity {
     /// `makeBoundingBox(position)`：实体在某个位置的碰撞盒。
     pub fn make_bounding_box_at(&self, position: Vec3) -> Aabb {
+        if let Some((direction, peek)) = self.box_override {
+            return super::mob::shulker::progress_aabb(1.0, direction, peek, position);
+        }
         let (width, height) = self.dimensions;
         let half = f64::from(width / 2.0);
         let height = f64::from(height);
@@ -151,11 +154,12 @@ impl Entity {
             descending: false,
             placement: false,
             powder_snow_walkable: false,
+            stands_on_lava: false,
         })
     }
 
     /// 生物的 `CollisionContext.of(entity)`：生物在 tick 里是拆出来的，
-    /// 要单独带上能不能在细雪上走。
+    /// 要单独带上能不能在细雪上走、能不能站在岩浆上。
     ///
     /// `CollisionContext.of(entity)` for a mob. The mob is detached while it
     /// ticks, so whether it walks on powder snow is passed in separately.
@@ -163,6 +167,7 @@ impl Entity {
         match self.collision_context() {
             CollisionContext::Entity(mut context) => {
                 context.powder_snow_walkable = mob.walks_on_powder_snow();
+                context.stands_on_lava = mob.mob_type == super::mob::MobType::Strider;
                 CollisionContext::Entity(context)
             }
             other => other,
@@ -181,7 +186,11 @@ impl Entity {
 
     /// `Entity.move`：先按轴解算碰撞，再落地判定、摔落伤害、反弹，最后按方块速度系数收尾。
     pub(crate) fn move_entity(&mut self, ctx: &mut dyn EntityCtx, movement: Vec3) {
-        self.move_entity_with_colliders(ctx, movement, &[]);
+        // 潜影贝是硬碰撞体，掉落物、经验球这些也会落在它上面。
+        // Shulkers are hard colliders: items, orbs and the like land on them too.
+        let colliders =
+            super::mob::shulker::movement_colliders(ctx, self.id, self.bounding_box(), movement);
+        self.move_entity_with_colliders(ctx, movement, &colliders);
     }
 
     pub(super) fn move_entity_with_colliders(
@@ -646,6 +655,7 @@ impl Entity {
             descending: false,
             placement: false,
             powder_snow_walkable: false,
+            stands_on_lava: false,
         }
     }
 
@@ -1534,6 +1544,7 @@ mod step_tests {
             descending: false,
             placement: false,
             powder_snow_walkable: false,
+            stands_on_lava: false,
         })
     }
 

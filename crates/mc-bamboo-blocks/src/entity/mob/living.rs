@@ -90,6 +90,12 @@ pub(crate) fn with_mob<R>(
 
 fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: ThrottlePlan) {
     timing::span!(Other);
+    // `Shulker.getDeltaMovement()` 恒为 0：别人塞进来的速度（爆炸、风弹）一概不算。
+    // `Shulker.getDeltaMovement()` is always zero: velocity pushed in by others
+    // (explosions, wind charges) never counts.
+    if mob.mob_type == super::MobType::Shulker {
+        me.delta = Vec3::default();
+    }
     // `Silverfish.tick` / `Endermite.tick` 在 `super.tick()` 之前把身体朝向设成头朝向。
     // `Silverfish.tick` / `Endermite.tick` set the body rotation before `super.tick()`.
     if matches!(
@@ -155,6 +161,11 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     if mob.mob_type == super::MobType::Breeze {
         super::breeze::tick(me, mob);
     }
+    // `Strider.tick` 在 `super.tick()` 之前：开心 / 逃跑的叫声和发抖。
+    // `Strider.tick` before `super.tick()`: the happy / retreat sounds and shivering.
+    if mob.mob_type == super::MobType::Strider {
+        super::strider::tick_before(me, mob, ctx);
+    }
     // `Vex.tick` 在 `super.tick()` 之前把 `noPhysics` 打开，穿墙飞行。
     // `Vex.tick` enables `noPhysics` ahead of `super.tick()` so it phases through blocks.
     if mob.mob_type == super::MobType::Vex {
@@ -166,7 +177,11 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     // `aiStep` 之前。生物里只有弩走这条路。
     // `LivingEntity.tick`: `updatingUsingItem()` right after `super.tick()`, ahead of the
     // equipment diff and `aiStep`. Among mobs only the crossbow uses it.
-    if mob.mob_type == super::MobType::Pillager && !me.removed {
+    if matches!(
+        mob.mob_type,
+        super::MobType::Pillager | super::MobType::Piglin
+    ) && !me.removed
+    {
         super::crossbow::use_tick(me, mob, ctx);
     }
     // `WanderingTrader` 的 `UseItemGoal` 走同一条 `updatingUsingItem()`。
@@ -281,6 +296,13 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     if mob.mob_type.is_cube_mob() {
         super::slime::after_tick(me, mob);
     }
+    // `Strider.tick` 结尾的 `floatStrider()`，在 `super.tick()`（含 `Mob.tick` 的控制
+    // 标志）之后。
+    // `floatStrider()` at the end of `Strider.tick`, after `super.tick()` (including
+    // `Mob.tick`'s control flags).
+    if mob.mob_type == super::MobType::Strider && !me.removed {
+        super::strider::float(me, mob, ctx.blocks());
+    }
     // `PolarBear.tick` 在 `super.tick()` 之后：吼叫冷却和持久愤怒。
     // `PolarBear.tick` after `super.tick()`: the growl cooldown and persistent anger.
     if mob.mob_type == super::MobType::PolarBear {
@@ -374,6 +396,14 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
             super::vex::tick_after(me, mob, ctx);
         } else {
             mob.no_physics = false;
+        }
+    }
+    // `Shulker.tick` 在 `super.tick()` 之后：贴面检查和开合。速度恒为 0。
+    // `Shulker.tick` after `super.tick()`: the face check and the lid. Velocity stays 0.
+    if mob.mob_type == super::MobType::Shulker {
+        me.delta = Vec3::default();
+        if !me.removed {
+            super::shulker::tick_after(me, mob, ctx);
         }
     }
 }
@@ -922,6 +952,22 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             if mob.mob_type == super::MobType::Bat && super::bat::ambient_is_muted(me, mob) {
                 return;
             }
+            // `AbstractPiglin.playAmbientSound`：只有闲逛（`PiglinAi.isIdle`）时才叫，
+            // 不叫就不取音高。
+            // `AbstractPiglin.playAmbientSound`: only calls while idle (`PiglinAi.isIdle`),
+            // and draws no pitch otherwise.
+            if matches!(
+                mob.mob_type,
+                super::MobType::Piglin | super::MobType::PiglinBrute
+            ) && !super::piglin_ai::is_idle(mob)
+            {
+                return;
+            }
+            // `Shulker.playAmbientSound`：关着壳时整个跳过，不取音高。
+            // `Shulker.playAmbientSound`: skipped while shut, with no pitch draws.
+            if mob.mob_type == super::MobType::Shulker && mob.shulker.is_closed() {
+                return;
+            }
             // `Entity.makeSound` 遇到空的叫声直接返回，也不取音高的两个随机数。
             // `Entity.makeSound` returns on a null sound without drawing the pitch.
             // 疣猪兽的叫声要看所在维度会不会僵尸化，从这里把视图带进去。
@@ -961,6 +1007,9 @@ fn ambient_voice(me: &Entity, mob: &Mob) -> Option<&'static str> {
         // `Creaking.getAmbientSound`：激活时是 null。
         // `Creaking.getAmbientSound`: null while active.
         super::MobType::Creaking if mob.creaking.active => None,
+        // `Strider.getAmbientSound`：惊慌或被诱惑时是 null。
+        // `Strider.getAmbientSound`: null while panicking or tempted.
+        super::MobType::Strider if super::strider::ambient_silenced(mob) => None,
         // `Dolphin.getAmbientSound`：水里 / 水外两种。
         // `Dolphin.getAmbientSound`: water / land variants.
         super::MobType::Dolphin => Some(super::dolphin::ambient_voice(me.in_water)),
@@ -1011,6 +1060,14 @@ fn ambient_voice(me: &Entity, mob: &Mob) -> Option<&'static str> {
 /// Ambient, hurt and death sounds: equines by kind and age, others by type,
 /// cows by their sound variant.
 fn voice_of(mob: &Mob, voice: Voice, in_water: bool) -> &'static str {
+    // `Shulker.getHurtSound`：关着时是 `SHULKER_HURT_CLOSED`。
+    // `Shulker.getHurtSound`: `SHULKER_HURT_CLOSED` while shut.
+    if mob.mob_type == super::MobType::Shulker
+        && matches!(voice, Voice::Hurt)
+        && mob.shulker.is_closed()
+    {
+        return "minecraft:entity.shulker.hurt_closed";
+    }
     // 铜傀儡的受伤 / 死亡音按氧化等级换，环境音恒无。
     // A copper golem's hurt / death sounds depend on its oxidation stage; no ambient.
     if mob.mob_type == super::MobType::CopperGolem {
@@ -1284,6 +1341,16 @@ pub(crate) fn play_ambient_sound(me: &mut Entity, mob: &mut Mob) {
     {
         return;
     }
+    // `AbstractPiglin.playAmbientSound`：只有在闲逛（`IDLE`）时才出声。
+    // `AbstractPiglin.playAmbientSound`: only makes a sound while idle (`IDLE`).
+    if super::piglin::is_piglin(mob.mob_type) && !super::piglin_ai::is_idle(mob) {
+        return;
+    }
+    // `Shulker.playAmbientSound`：关着时整个跳过，不取音高。
+    // `Shulker.playAmbientSound`: skipped entirely while shut, drawing no pitch.
+    if mob.mob_type == super::MobType::Shulker && mob.shulker.is_closed() {
+        return;
+    }
     if mob.mob_type == super::MobType::Breeze {
         // `Breeze.playAmbientSound` 覆写：`playLocalSound` 服务端空操作，不取音高。
         // `Breeze.playAmbientSound` is overridden to `playLocalSound`, a server-side
@@ -1382,6 +1449,9 @@ fn ambient_sound(mob: &Mob, in_water: bool) -> &'static str {
         // `Warden.getAmbientSound()` picks by anger level (null poses are filtered above).
         super::MobType::Warden => mob.warden.anger_level().ambient_sound(),
         super::MobType::Allay => super::allay::ambient_sound(mob),
+        super::MobType::Piglin | super::MobType::PiglinBrute => {
+            super::piglin::ambient_sound(mob).unwrap_or("minecraft:entity.piglin.ambient")
+        }
         super::MobType::Goat => super::goat::voice(mob, Voice::Ambient),
         super::MobType::Enderman if mob.enderman.creepy => "minecraft:entity.enderman.scream",
         super::MobType::Pig => mob.pig_sound_variant.ambient(mob.is_baby()),
@@ -1739,7 +1809,9 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         // `move_vehicle` decides the position.
         if mob.mob_type.is_equine() {
             super::equine::tick_ridden(me, mob, yaw, pitch);
-        } else if mob.mob_type == super::MobType::Pig {
+        } else if matches!(mob.mob_type, super::MobType::Pig | super::MobType::Strider) {
+            // `Strider.tickRidden` 和 `Pig.tickRidden` 一样：照骑手转向，再 `tickBoost`。
+            // `Strider.tickRidden` matches `Pig.tickRidden`: face the rider, then `tickBoost`.
             super::pig::tick_ridden(me, mob, yaw, pitch);
         } else if super::nautilus::is_nautilus(mob.mob_type) {
             super::nautilus_ai::ridden_rotation(me, mob, yaw, pitch);
@@ -1766,6 +1838,14 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             super::allay::travel(me, mob, ctx, input);
         } else if mob.mob_type == super::MobType::Phantom {
             super::phantom::travel(me, mob, ctx, input);
+        } else if mob.mob_type == super::MobType::Shulker {
+            // `Shulker.getDeltaMovement()` 恒为 0、`setDeltaMovement` 是空方法：
+            // `travel` 里能留下来的只有一次 `move(SELF, ZERO)`。
+            // `Shulker.getDeltaMovement()` is always zero and `setDeltaMovement` is empty,
+            // so all `travel` leaves is one `move(SELF, ZERO)`.
+            me.delta = Vec3::default();
+            motion::move_living(me, mob, ctx, Vec3::default());
+            me.delta = Vec3::default();
         } else if super::squid::is_squid(mob.mob_type) {
             // `Squid.travel`：只有 `move(SELF, deltaMovement)`。
             // `Squid.travel` is a bare `move(SELF, deltaMovement)`.
@@ -1968,6 +2048,49 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 let mut taken = stack.clone();
                 let leftover = mob.villager.inventory.add_item(stack);
                 taken.count -= leftover.count;
+                ctx.emit(
+                    crate::entity::ctx::Command::VillagerPickUpItem { item, taken },
+                    me,
+                );
+            }
+        }
+    }
+    // `Mob.aiStep` 的捡东西那一段：猪灵（`PiglinAi.pickUpItem`）和蛮兵（只捡金斧）。
+    // 每捡一件，猪灵自己的状态当场就变（副手、背包、记忆），下一件再重新判断。
+    // The same `Mob.aiStep` pickup loop for piglins (`PiglinAi.pickUpItem`) and brutes
+    // (golden axes only). Each pickup changes the piglin at once (off hand, inventory,
+    // memories), so the next item is judged again.
+    if super::piglin::is_piglin(mob.mob_type)
+        && mob.can_pick_up_loot
+        && is_alive(me, mob)
+        && !mob.dead
+        && ctx.blocks().block_game_rules().mob_griefing
+    {
+        let griefing = true;
+        let mut items = Vec::new();
+        ctx.for_each_other_in(me.bounding_box().inflate(1.0, 0.0, 1.0), &mut |other| {
+            if other.removed {
+                return;
+            }
+            if let KindPublic::Item {
+                stack,
+                pickup_delay,
+                ..
+            } = &other.kind
+                && !stack.is_empty()
+                && *pickup_delay <= 0
+            {
+                items.push((other.uid, stack.clone()));
+            }
+        });
+        for (item, stack) in items {
+            if !super::piglin_ai::wants_to_pick_up(mob, None, &stack, griefing) {
+                continue;
+            }
+            let count = super::piglin_ai::pick_up_item(me, mob, ctx, &stack);
+            if count > 0 {
+                let mut taken = stack.clone();
+                taken.count = count;
                 ctx.emit(
                     crate::entity::ctx::Command::VillagerPickUpItem { item, taken },
                     me,
@@ -2316,6 +2439,12 @@ fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     if plan.decisions_run {
         tick_brains(me, mob, ctx, plan.decision_gap);
     }
+    // `AbstractPiglin.customServerAiStep` 的转化计时：大脑之后，每刻都走（不是决策）。
+    // The `AbstractPiglin.customServerAiStep` conversion timer: after the brain, every
+    // tick (it is not a decision).
+    if super::piglin::is_piglin(mob.mob_type) && !me.removed {
+        super::piglin::tick_conversion(me, mob, ctx);
+    }
     // `WitherBoss.customServerAiStep`：无敌期 / 爆炸 / 破坏方块 / 回血 / Boss 血条，
     // 每刻都跑，不随目标降频跳过。
     //
@@ -2457,6 +2586,10 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 /// 大脑（含传感器）和 `customServerAiStep` 里那一支专属决策。照官方在 `navigation.tick`
 /// 之后调用；降频时和目标一起跳过，导航沿已有路径、移动 / 视线 / 跳跃控制仍每刻照跑。
 fn tick_brains(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, decision_gap: i64) {
+    if super::piglin::is_piglin(mob.mob_type) {
+        // `Piglin.customServerAiStep` / `PiglinBrute.customServerAiStep`：大脑和活动。
+        super::piglin_ai::custom_server_ai_step(me, mob, ctx, decision_gap);
+    }
     if mob.mob_type == super::MobType::Armadillo {
         super::armadillo::custom_server_ai_step(me, mob, ctx);
     }
@@ -2679,6 +2812,10 @@ pub(crate) fn look_control_tick_public(me: &mut Entity, mob: &mut Mob) {
 
 /// `LookControl.tick`。
 fn look_control_tick(me: &mut Entity, mob: &mut Mob) {
+    if mob.mob_type == super::MobType::Shulker {
+        super::shulker::look_control_tick(me, mob);
+        return;
+    }
     let reset_x_rot = mob.mob_type != super::MobType::Fox || super::fox::resets_x_rot(mob);
     look_control_tick_with(me, mob, reset_x_rot);
 }
@@ -2741,7 +2878,9 @@ fn max_head_y_rot(mob: &Mob) -> f32 {
 /// `BodyRotationControl.clientTick`; skipped entirely for a scared armadillo and
 /// for a camel that `refuseToMove()` (`CamelBodyRotationControl`).
 fn body_rotation_tick(me: &Entity, mob: &mut Mob, time: i64) {
-    if super::armadillo::is_scared(mob) {
+    // `ShulkerBodyRotationControl.clientTick` 是空方法。
+    // `ShulkerBodyRotationControl.clientTick` is empty.
+    if super::armadillo::is_scared(mob) || mob.mob_type == super::MobType::Shulker {
         return;
     }
     if mob.mob_type == super::MobType::Phantom {
@@ -2872,7 +3011,13 @@ fn travel(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mut input: Ve
     if mob.mob_type.is_camel() {
         super::camel::travel(me, mob, ctx.blocks().game_time(), &mut input);
     }
-    let in_liquid = is_in_liquid(me, mob);
+    // `LivingEntity.shouldTravelInFluid`：`canStandOnFluid(脚下格的流体)` 为真时按空中走
+    // （炽足兽在岩浆里）。
+    // `LivingEntity.shouldTravelInFluid`: `canStandOnFluid(fluid at the feet)` travels as in
+    // air (a strider in lava).
+    let in_liquid = is_in_liquid(me, mob)
+        && !(mob.mob_type == super::MobType::Strider
+            && ctx.blocks().fluid_state(me.block_position()).is_lava());
     let levitation = mob.effects.amplifier(mob_effect::LEVITATION);
     if in_liquid {
         // `Drowned.travelInWater` 覆写只在眼睛也进水、且想游的时候接管。
@@ -3415,6 +3560,10 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     // keep the other mob's public state.
     let iron_golem = mob.mob_type == super::MobType::IronGolem;
     let mut golem_pushed = Vec::new();
+    // `Shulker.push(Entity)` 是空方法：推到潜影贝时两边都不动，但它照样占名额、算挤压。
+    // `Shulker.push(Entity)` is empty: pushing a shulker moves neither side, though it
+    // still takes a slot and counts towards cramming.
+    let mut immovable = Vec::new();
     // 官方 `EntitySelector.pushableBy(this)` 的队伍碰撞规则。绝大多数世界没有队伍限制
     // 碰撞，这时一个队伍都不查。
     //
@@ -3438,6 +3587,9 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             && root_vehicle(other.uid, other.vehicle, ctx) != my_root
             && teams.allows_entity(other, ctx.blocks())
         {
+            if public.mob_type == super::MobType::Shulker {
+                immovable.push(other.uid);
+            }
             others.push((other.uid, other.position));
             if iron_golem {
                 golem_pushed.push((other.uid, public.as_ref().clone()));
@@ -3542,9 +3694,31 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         }
         handled += 1;
     }
+    let shulker = mob.mob_type == super::MobType::Shulker;
     for (uid, position) in others {
         if handled >= remaining {
             break;
+        }
+        if immovable.contains(&uid) {
+            handled += 1;
+            continue;
+        }
+        if shulker {
+            // 潜影贝推别人时 `Entity.push(Entity)` 的自己那一半只剩 `needsSync`。
+            // When a shulker pushes, its own half of `Entity.push(Entity)` is just `needsSync`.
+            if pushable_self && push_amount(position, me.position).is_some() {
+                mob.needs_sync = true;
+            }
+            ctx.emit(
+                Command::PushMob {
+                    other: uid,
+                    from: position,
+                    self_pushable: false,
+                },
+                me,
+            );
+            handled += 1;
+            continue;
         }
         ctx.emit(
             Command::PushMob {
@@ -3562,6 +3736,9 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         mob.needs_sync = true;
     }
     mob.push_count = (tick, used.saturating_add(handled));
+    if shulker {
+        me.delta = Vec3::default();
+    }
 }
 
 /// `Entity.push(Entity)` 的数学部分：返回推开的水平量。
@@ -3681,6 +3858,11 @@ pub(crate) fn hurt_server(
         );
         return true;
     }
+    // `Shulker.hurtServer`：关着时箭打不动，受伤后瞬移或被潜影弹打中时复制。
+    // `Shulker.hurtServer`: arrows bounce off while shut; a hit may teleport or duplicate.
+    if mob.mob_type == super::MobType::Shulker {
+        return super::shulker::hurt_server(me, mob, ctx, source, amount);
+    }
     // `Silverfish.hurtServer`：无敌判定之后先唤醒附近虫蚀方块里的同伴。
     // `Silverfish.hurtServer`: after the invulnerability check, wake nearby friends.
     if mob.mob_type == super::MobType::Silverfish && !is_invulnerable_to(me, mob, &source) {
@@ -3720,6 +3902,17 @@ pub(crate) fn hurt_server(
         let hurt = living_hurt_server(me, mob, ctx, source, amount);
         if hurt && source.living_attacker().is_some() {
             super::hoglin_ai::after_hurt(me, mob, ctx, &source);
+        }
+        return hurt;
+    }
+    // `Piglin.hurtServer` / `PiglinBrute.hurtServer`：真受了伤、来源实体是活物时
+    // `wasHurtBy`。
+    // `Piglin.hurtServer` / `PiglinBrute.hurtServer`: `wasHurtBy` when the hit lands and
+    // the source entity is living.
+    if super::piglin::is_piglin(mob.mob_type) {
+        let hurt = living_hurt_server(me, mob, ctx, source, amount);
+        if hurt && let Some(attacker) = source.attacker {
+            super::piglin_ai::was_hurt_by(me, mob, ctx, attacker);
         }
         return hurt;
     }
@@ -4092,6 +4285,11 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
         dz = (me.random.next_double() - me.random.next_double()) * 0.01;
     }
     let push = Vec3::new(dx, 0.0, dz).normalize().scale(strength);
+    // `Shulker.setDeltaMovement` 是空方法：取过随机数、置过 `needsSync`，速度仍是 0。
+    // `Shulker.setDeltaMovement` is empty: the draws and `needsSync` stay, the velocity is 0.
+    if mob.mob_type == super::MobType::Shulker {
+        return;
+    }
     me.delta = Vec3::new(
         delta.x / 2.0 - push.x,
         if me.on_ground {
@@ -4655,13 +4853,13 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         }
         return;
     }
-    // 幻翼和恶魂不是 `Monster`，但经验是构造函数里固定的 5，走下面怪物那一支。
-    // Phantoms and ghasts are not `Monster`s, yet their fixed 5 experience takes the
-    // monster branch.
+    // 幻翼、恶魂和潜影贝不是 `Monster`，但经验是构造函数里固定的 5，走下面怪物那一支。
+    // Phantoms, ghasts and shulkers are not `Monster`s, yet their fixed 5 experience
+    // takes the monster branch.
     if !mob.mob_type.is_monster()
         && !matches!(
             mob.mob_type,
-            super::MobType::Phantom | super::MobType::Ghast
+            super::MobType::Phantom | super::MobType::Ghast | super::MobType::Shulker
         )
     {
         mob.events.push(MobEvent::Death);
@@ -4677,7 +4875,10 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         return;
     }
     // `Monster.xpReward=5`，幼年 `Zombie.getBaseExperienceReward` 乘 2.5。
-    let base = if adult {
+    // `Piglin.getBaseExperienceReward` 直接返回 `xpReward`：幼年不加倍，装备也不加。
+    // `Piglin.getBaseExperienceReward` returns `xpReward` as is: no baby factor and no
+    // equipment bonus.
+    let base = if adult || mob.mob_type == super::MobType::Piglin {
         mob.mob_type.xp_reward()
     } else {
         (f64::from(mob.mob_type.xp_reward()) * 2.5) as i32
@@ -4695,9 +4896,14 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         // items): `Mob.dropCustomDeathLoot` drops equipment by slot, then
         // `Mob.getBaseExperienceReward` adds experience per remaining item (drawn only when
         // experience is actually awarded).
-        if mob.mob_type.is_zombie() {
+        if mob.mob_type.is_zombie() || super::piglin::is_piglin(mob.mob_type) {
             super::skeleton_drops::drop_equipment(me, mob, ctx, source, by_player);
-            if experience > 0 {
+            // `Piglin.dropCustomDeathLoot`：装备之后背包逐件 `spawnAtLocation`。
+            // `Piglin.dropCustomDeathLoot`: after the equipment, each inventory stack.
+            if mob.mob_type == super::MobType::Piglin {
+                super::piglin::drop_inventory_on_death(me, mob, ctx);
+            }
+            if experience > 0 && mob.mob_type != super::MobType::Piglin {
                 experience += super::skeleton_drops::equipment_experience(mob, &mut me.random);
             }
         }
@@ -4946,7 +5152,10 @@ pub(crate) fn apply_breed(
         | super::MobType::Mooshroom
         | super::MobType::Ocelot
         | super::MobType::Armadillo
-        | super::MobType::Goat => {}
+        | super::MobType::Goat
+        // `Strider.getBreedOffspring` 只是 `EntityTypes.STRIDER.create`，没有花纹可选。
+        // `Strider.getBreedOffspring` is a bare `EntityTypes.STRIDER.create` with no variant.
+        | super::MobType::Strider => {}
         // 美西螈先赌 1/1200 的稀有蓝，没中才用 `nextBoolean` 取父母之一。
         // The axolotl rolls 1/1200 for the rare blue first, then one `nextBoolean`
         // picks a parent.
@@ -5139,7 +5348,9 @@ pub(crate) fn apply_push(
     };
     let other_pushable = !target.removed
         && match &target.kind {
-            EntityKind::Mob(mob) => mob.health > 0.0,
+            // `Shulker.setDeltaMovement` 是空方法，船推到它时只有船自己动。
+            // `Shulker.setDeltaMovement` is empty; a boat pushing it only moves itself.
+            EntityKind::Mob(mob) => mob.health > 0.0 && mob.mob_type != super::MobType::Shulker,
             // `AbstractBoat.isPushable()` 为真；`Entity.push` 里 `!other.isVehicle()`，
             // 所以有乘客的船不被推，空船会被推开。
             EntityKind::Boat(boat) => boat.passengers.is_empty(),

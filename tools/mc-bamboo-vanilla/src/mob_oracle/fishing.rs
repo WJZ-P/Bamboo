@@ -145,6 +145,7 @@ impl FishingCase {
             health: 20.0,
             look_direction: Vec3::new(0.0, 0.0, 1.0),
             gaze_disguise: false,
+            piglin_safe_armor: false,
             alive: true,
             spectator: false,
             creative: false,

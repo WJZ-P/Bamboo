@@ -373,6 +373,7 @@ impl FireworkElytraCase {
                 health: 20.0,
                 look_direction: Vec3::view_vector(self.yaw, self.pitch),
                 gaze_disguise: false,
+                piglin_safe_armor: false,
                 alive: true,
                 spectator: false,
                 creative: false,

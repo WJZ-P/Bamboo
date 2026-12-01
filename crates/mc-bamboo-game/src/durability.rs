@@ -83,15 +83,22 @@ pub(crate) fn run<R>(
     result
 }
 
-/// `FoodOnAStickItem.use` 的 `ItemStack.hurtAndConvertOnBreak`：扣 7 点耐久；
-/// 物品用坏时按官方 `transmuteCopyIgnoreEmpty(FISHING_ROD, 1)` 保留组件，
-/// 再把新钓竿的 `DAMAGE` 设为 0，交回给这次动作替换手里的物品堆。
+/// `FoodOnAStickItem.use` 的 `ItemStack.hurtAndConvertOnBreak`：扣 `consumeItemDamage`
+/// 点耐久（胡萝卜钓竿 7、诡异菌钓竿 1）；物品用坏时按官方
+/// `transmuteCopyIgnoreEmpty(FISHING_ROD, 1)` 保留组件，再把新钓竿的 `DAMAGE` 设为 0，
+/// 交回给这次动作替换手里的物品堆。
 ///
-/// `FoodOnAStickItem.use`'s `ItemStack.hurtAndConvertOnBreak`: spend seven
-/// durability points. On break, `transmuteCopyIgnoreEmpty(FISHING_ROD, 1)`
-/// carries the components over and resets the new rod's damage to zero; the
-/// returned stack replaces the held one.
-pub(crate) fn hurt_and_convert_on_break(region: &mut Region, id: PlayerId, hand: Hand) {
+/// `FoodOnAStickItem.use`'s `ItemStack.hurtAndConvertOnBreak`: spend
+/// `consumeItemDamage` durability points (7 for the carrot, 1 for the warped fungus
+/// on a stick). On break, `transmuteCopyIgnoreEmpty(FISHING_ROD, 1)` carries the
+/// components over and resets the new rod's damage to zero; the returned stack
+/// replaces the held one.
+pub(crate) fn hurt_and_convert_on_break(
+    region: &mut Region,
+    id: PlayerId,
+    hand: Hand,
+    amount: i32,
+) {
     // `ServerPlayerGameMode.useItem` 在 `ItemStack.use` 之后才把变换过的物品堆
     // 放回手上；这里同样先让 `run` 把破损状态和破损事件落地，再写变换结果。
     //
@@ -101,7 +108,7 @@ pub(crate) fn hurt_and_convert_on_break(region: &mut Region, id: PlayerId, hand:
     let replacement = run(region, id, hand, |region| {
         let (mut level, ticks) = region.block_level();
         let world = World::new(&mut level, ticks);
-        mc_bamboo_blocks::durability::hurt_hand(&world, hand, 7);
+        mc_bamboo_blocks::durability::hurt_hand(&world, hand, amount);
         mc_bamboo_blocks::durability::active_hand(hand).and_then(|stack| {
             stack.is_empty().then(|| {
                 let mut rod = stack.clone();

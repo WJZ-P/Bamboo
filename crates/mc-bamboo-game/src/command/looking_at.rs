@@ -77,6 +77,7 @@ fn collision_context(region: &Region, id: PlayerId) -> Option<CollisionContext> 
         descending: player.sync.is_crouching(),
         placement: false,
         powder_snow_walkable: false,
+        stands_on_lava: false,
     }))
 }
 

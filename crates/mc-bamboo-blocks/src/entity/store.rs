@@ -165,6 +165,10 @@ pub enum KindPublic {
     ///
     /// A wither skull: the synced UUID, owner, dangerous flag and pitch.
     WitherSkull(super::wither_skull::WitherSkullPublic),
+    /// 潜影弹：同步要的 UUID、主人、俯仰角和 `needsSync`。
+    ///
+    /// A shulker bullet: the synced UUID, owner, pitch and `needsSync`.
+    ShulkerBullet(super::shulker_bullet::ShulkerBulletPublic),
     /// 烟花火箭：同步要的 UUID、主人、俯仰角和物品堆。
     FireworkRocket(super::firework_rocket::FireworkRocketPublic),
     /// 钓鱼浮漂：同步要的 UUID、主人、俯仰角、被钩实体与咬钩标记。
@@ -233,6 +237,7 @@ impl KindPublic {
             }
             Self::WindCharge(charge) => charge.variant.entity_type(),
             Self::WitherSkull(_) => mc_bamboo_data::registries::entity_type::WITHER_SKULL,
+            Self::ShulkerBullet(_) => mc_bamboo_data::registries::entity_type::SHULKER_BULLET,
             Self::FireworkRocket(_) => mc_bamboo_data::registries::entity_type::FIREWORK_ROCKET,
             Self::FishingHook(_) => mc_bamboo_data::registries::entity_type::FISHING_BOBBER,
             Self::EyeOfEnder(_) => mc_bamboo_data::registries::entity_type::EYE_OF_ENDER,
@@ -295,7 +300,15 @@ impl KindPublic {
 /// shulkers, ...). `AbstractBoat` overrides it to true, so a boat blocks
 /// `CollisionGetter.noCollision(AABB)`.
 pub fn is_hard_colliding(public: &EntityPublic) -> bool {
-    matches!(&public.kind, KindPublic::Boat(_))
+    match &public.kind {
+        KindPublic::Boat(_) => true,
+        // `Shulker.canBeCollidedWith` 是 `isAlive()`。
+        // `Shulker.canBeCollidedWith` is `isAlive()`.
+        KindPublic::Mob(mob) => {
+            mob.mob_type == super::mob::MobType::Shulker && !public.removed && mob.is_alive()
+        }
+        _ => false,
+    }
 }
 
 /// 只有自己读写、种类特有的部分。
@@ -325,6 +338,10 @@ pub enum KindState {
     ///
     /// The full wither-skull state.
     WitherSkull(Box<super::wither_skull::WitherSkull>),
+    /// 潜影弹的全部状态。
+    ///
+    /// The full shulker-bullet state.
+    ShulkerBullet(Box<super::shulker_bullet::ShulkerBullet>),
     /// 烟花火箭的全部状态。
     FireworkRocket(Box<super::firework_rocket::FireworkRocket>),
     /// 钓鱼浮漂的全部状态。
@@ -419,6 +436,10 @@ impl EntityPublic {
         match &self.kind {
             KindPublic::Painting(p) => p.bounding_box(),
             KindPublic::ItemFrame(f) => f.bounding_box(),
+            KindPublic::Mob(mob) if mob.mob_type == super::mob::MobType::Shulker => {
+                let (direction, peek) = mob.shulker.box_override();
+                super::mob::shulker::progress_aabb(1.0, direction, peek, self.position)
+            }
             _ => {
                 let (width, height) = self.kind.dimensions();
                 let half = f64::from(width / 2.0);
@@ -562,6 +583,9 @@ impl EntityRow {
             (KindPublic::WitherSkull(_), KindState::WitherSkull(skull)) => {
                 EntityKind::WitherSkull(skull)
             }
+            (KindPublic::ShulkerBullet(_), KindState::ShulkerBullet(bullet)) => {
+                EntityKind::ShulkerBullet(bullet)
+            }
             (KindPublic::FireworkRocket(_), KindState::FireworkRocket(firework)) => {
                 EntityKind::FireworkRocket(firework)
             }
@@ -576,10 +600,12 @@ impl EntityRow {
             _ => unreachable!("mismatched public and private entity halves"),
         };
         let dimensions = kind.dimensions();
+        let box_override = kind.box_override();
         Entity {
             id: public.uid,
             kind,
             dimensions,
+            box_override,
             position: public.position,
             delta: public.delta,
             old_position: state.old_position,
@@ -704,6 +730,10 @@ impl Entity {
             EntityKind::WitherSkull(skull) => (
                 KindPublic::WitherSkull(skull.public()),
                 KindState::WitherSkull(skull),
+            ),
+            EntityKind::ShulkerBullet(bullet) => (
+                KindPublic::ShulkerBullet(bullet.public()),
+                KindState::ShulkerBullet(bullet),
             ),
             EntityKind::FireworkRocket(firework) => (
                 KindPublic::FireworkRocket(firework.public()),
@@ -1195,11 +1225,19 @@ impl EntityStore {
         }
     }
 
-    /// 硬碰撞实体的 uid，按 uid 升序。现在恒为空。
+    /// 硬碰撞实体（船、活着的潜影贝）的 uid，按 uid 升序。
     ///
-    /// Uids of hard-colliding entities, in ascending order. Empty today.
+    /// Uids of hard-colliding entities (boats, living shulkers), in ascending order.
     pub fn hard_colliding_uids(&self) -> impl Iterator<Item = EntityUid> + '_ {
         self.hard_colliding.iter().copied()
+    }
+
+    /// 表里有没有硬碰撞实体。没有时实体移动不用查别人的碰撞箱。
+    ///
+    /// Whether the table holds any hard collider. Without one, entity movement
+    /// skips the collider query entirely.
+    pub fn has_hard_colliders(&self) -> bool {
+        !self.hard_colliding.is_empty()
     }
 
     /// 这两个子索引是不是和主表一致；调试构建和单测用它守住 O(1) 的取放路径。
@@ -1541,6 +1579,13 @@ impl EntityStore {
         }
         if let EntityKind::LlamaSpit(spit) = &mut entity.kind {
             spit.uuid = super::mob::insecure_uuid(&mut entity.random);
+        }
+        // `Entity.<init>` 用实体自己的随机源取 UUID，排在 `ShulkerBullet` 构造里的
+        // `selectNextMoveDirection` 之前。
+        // `Entity.<init>` draws the UUID from the entity's own random, ahead of the
+        // `selectNextMoveDirection` in the `ShulkerBullet` constructor.
+        if let EntityKind::ShulkerBullet(bullet) = &mut entity.kind {
+            bullet.uuid = super::mob::insecure_uuid(&mut entity.random);
         }
         if let EntityKind::Egg(egg) = &mut entity.kind {
             egg.uuid = super::mob::insecure_uuid(&mut entity.random);
