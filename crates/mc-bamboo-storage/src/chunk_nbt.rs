@@ -9,14 +9,15 @@
 //! `block_ticks` / `fluid_ticks` 列表交给 [`ChunkEncodeExtra`]，原样合并进条目。
 
 use mc_bamboo_core::{ChunkPos, sign::SignContent};
+use mc_bamboo_data::dimension::DimensionFacts;
 use mc_bamboo_data::{blocks, registries, version};
 use mc_bamboo_nbt::{Accounter, FileError, Tag, read_named, write_named};
 use mc_bamboo_protocol::block_state_nbt;
 use mc_bamboo_world::{
-    MIN_Y, SECTION_COUNT,
+    LevelHeight,
     chunk::HeightmapKind,
     column::{ChunkColumn, ChunkColumnParts, SectionParts},
-    light::{DataLayer, LAYER_BYTES, LIGHT_SECTION_COUNT, MIN_LIGHT_SECTION},
+    light::{DataLayer, LAYER_BYTES},
     palette::{
         BIOMES_PER_SECTION, BLOCKS_PER_SECTION, disk_bits, disk_data_len, packed_capacity,
         read_disk_index,
@@ -24,10 +25,6 @@ use mc_bamboo_world::{
     ticket::ChunkStatus,
 };
 
-/// 主世界最低的方块段，官方 `getMinSectionY`。
-const MIN_SECTION: i32 = MIN_Y / 16;
-/// 最高（含）的方块段，官方 `getMaxSectionY`。
-const MAX_SECTION: i32 = MIN_SECTION + SECTION_COUNT as i32 - 1;
 /// 官方的默认结构数据。
 const EMPTY_STRUCTURES: [(&str, Tag); 2] = [
     ("starts", Tag::Compound(Vec::new())),
@@ -619,15 +616,18 @@ fn write_block_entity(
     Ok(compound(entries))
 }
 
-/// 把一个区块束编码成带名字的根标签。
+/// 把一个区块束编码成带名字的根标签。段的范围跟区块束的世界高度；没有天空光的维度
+/// 区块束里没有天空光，照官方 `SerializableChunkData.copyOf` 一段 `SkyLight` 都不写。
 pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag, ChunkNbtError> {
     let parts = ChunkColumnParts::read_from(column);
+    let height = parts.height;
+    let (min_section, max_section) = (height.min_section_y(), height.max_section_y());
     let archive = column.chunk().archive();
     let light_on = column.light_on();
     let mut root = Vec::new();
     put(&mut root, "DataVersion", Tag::Int(version::DATA_VERSION));
     put(&mut root, "xPos", Tag::Int(extra.chunk_pos.x));
-    put(&mut root, "yPos", Tag::Int(MIN_SECTION));
+    put(&mut root, "yPos", Tag::Int(min_section));
     put(&mut root, "zPos", Tag::Int(extra.chunk_pos.z));
     put(&mut root, "LastUpdate", Tag::Long(extra.last_update));
     put(&mut root, "InhabitedTime", Tag::Long(extra.inhabited_time));
@@ -638,13 +638,13 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
     let status = extra.status.unwrap_or(ChunkStatus::Full);
     put(&mut root, "Status", Tag::String(status.disk_name()));
 
-    let mut sections = Vec::with_capacity(LIGHT_SECTION_COUNT);
-    for slot in 0..LIGHT_SECTION_COUNT {
-        let section_y = MIN_LIGHT_SECTION + slot as i32;
+    let mut sections = Vec::with_capacity(height.light_section_count());
+    for slot in 0..height.light_section_count() {
+        let section_y = height.min_light_section() + slot as i32;
         let mut entry = Vec::new();
-        let block_section = (MIN_SECTION..=MAX_SECTION)
+        let block_section = (min_section..=max_section)
             .contains(&section_y)
-            .then(|| &parts.sections[(section_y - MIN_SECTION) as usize]);
+            .then(|| &parts.sections[(section_y - min_section) as usize]);
         if let Some(section) = block_section {
             put(
                 &mut entry,
@@ -682,7 +682,7 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
             );
         }
         // 官方 `copyOf`：有方块段、或者有光照数据时产出一项。
-        // 主世界 24 个方块段一定写，光照段 -5 和 20 只有真有光照时才写。
+        // 方块段（主世界 24 个）一定写，上下多出来的光照段（主世界 -5 和 20）只有真有光照时才写。
         if block_section.is_some()
             || entry
                 .iter()
@@ -744,7 +744,7 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
         .post_processing
         .clone()
         .or_else(|| archive.post_processing.clone())
-        .unwrap_or_else(|| Tag::List((0..SECTION_COUNT).map(|_| Tag::List(Vec::new())).collect()));
+        .unwrap_or_else(|| empty_post_processing(height));
     put(&mut root, "PostProcessing", post_processing);
 
     // 当前的一张最终高度图。
@@ -856,19 +856,62 @@ pub fn encode_bytes(
     Ok(out)
 }
 
-/// 从未压缩的 NBT 字节读成一个区块束和透传片段。
+/// 没有内容的 `PostProcessing`：每个方块段一个空列表。
+fn empty_post_processing(height: LevelHeight) -> Tag {
+    Tag::List(
+        (0..height.section_count())
+            .map(|_| Tag::List(Vec::new()))
+            .collect(),
+    )
+}
+
+/// 从未压缩的 NBT 字节读成一个主世界的区块束和透传片段。
 pub fn decode_bytes(bytes: &[u8]) -> Result<DecodedChunk, ChunkNbtError> {
+    decode_bytes_in(bytes, LevelHeight::OVERWORLD, true)
+}
+
+/// 从未压缩的 NBT 字节读成一个区块束和透传片段，世界高度和天空光见 [`decode_in`]。
+///
+/// Read uncompressed NBT bytes into a column; see [`decode_in`] for the shape.
+pub fn decode_bytes_in(
+    bytes: &[u8],
+    height: LevelHeight,
+    has_skylight: bool,
+) -> Result<DecodedChunk, ChunkNbtError> {
     let (name, entries) = read_named(bytes, Accounter::uncompressed_quota())?;
     if !name.is_empty() {
         return Err(ChunkNbtError::Malformed(format!(
             "chunk NBT root name is {name:?}, expected an empty string"
         )));
     }
-    decode(&compound(entries))
+    decode_in(&compound(entries), height, has_skylight)
 }
 
-/// 从根复合标签读成一个区块束和透传片段。
+/// 从根复合标签读成一个主世界的区块束和透传片段。
 pub fn decode(root: &Tag) -> Result<DecodedChunk, ChunkNbtError> {
+    decode_in(root, LevelHeight::OVERWORLD, true)
+}
+
+/// 按维度事实表的世界高度和天空光读，见 [`decode_in`]。
+///
+/// Decode for a dimension, shaped by its fact table; see [`decode_in`].
+pub fn decode_for(root: &Tag, facts: &DimensionFacts) -> Result<DecodedChunk, ChunkNbtError> {
+    decode_in(root, LevelHeight::of(facts), facts.has_skylight)
+}
+
+/// 从根复合标签读成一个 `height` 高的维度的区块束和透传片段，官方
+/// `SerializableChunkData.parse` + `read`：只有世界高度里的段读方块和群系；
+/// `has_skylight` 为假时盘上的 `SkyLight` 不用（官方 `read` 看 `hasSkyLight`）。
+///
+/// Decode a column of a dimension `height` tall, vanilla
+/// `SerializableChunkData.parse` + `read`: only sections inside the world read
+/// blocks and biomes; without sky light the stored `SkyLight` is ignored.
+pub fn decode_in(
+    root: &Tag,
+    height: LevelHeight,
+    has_skylight: bool,
+) -> Result<DecodedChunk, ChunkNbtError> {
+    let (min_section, max_section) = (height.min_section_y(), height.max_section_y());
     let Tag::Compound(entries) = root else {
         return Err(ChunkNbtError::Malformed(
             "chunk NBT root must be a compound tag".to_owned(),
@@ -904,10 +947,10 @@ pub fn decode(root: &Tag) -> Result<DecodedChunk, ChunkNbtError> {
                 biome_palette: vec![registries::biome::PLAINS as u32],
                 biome_data: Vec::new(),
             };
-            SECTION_COUNT
+            height.section_count()
         ],
         light_on,
-        ..Default::default()
+        ..ChunkColumnParts::empty_in(height, has_skylight)
     };
     let section_list = as_list(field(root, "sections"), "sections")?;
     let mut legacy_block_states = false;
@@ -918,14 +961,14 @@ pub fn decode(root: &Tag) -> Result<DecodedChunk, ChunkNbtError> {
                 return Err(ChunkNbtError::Malformed("section has no Y byte".to_owned()));
             }
         };
-        let slot = usize::try_from(y - MIN_LIGHT_SECTION)
+        let slot = usize::try_from(y - height.min_light_section())
             .ok()
-            .filter(|&slot| slot < LIGHT_SECTION_COUNT)
+            .filter(|&slot| slot < height.light_section_count())
             .ok_or_else(|| {
                 ChunkNbtError::Malformed(format!("section Y {y} is outside the light range"))
             })?;
-        if (MIN_SECTION..=MAX_SECTION).contains(&y) {
-            let index = (y - MIN_SECTION) as usize;
+        if (min_section..=max_section).contains(&y) {
+            let index = (y - min_section) as usize;
             let (palette, data) = match field(tag, "block_states") {
                 Some(tag) => {
                     legacy_block_states |= has_legacy_palette_entries(tag);
@@ -945,6 +988,10 @@ pub fn decode(root: &Tag) -> Result<DecodedChunk, ChunkNbtError> {
             };
         }
         for (key, layer) in [("BlockLight", 1usize), ("SkyLight", 0usize)] {
+            if layer == 0 && !has_skylight {
+                // 官方 `read` 在没有天空光的维度里不用盘上的 `SkyLight`。
+                continue;
+            }
             if let Some(tag) = field(tag, key) {
                 parts.light[layer][slot] = Some(read_light(tag, key)?);
             }
@@ -1017,7 +1064,7 @@ pub fn decode(root: &Tag) -> Result<DecodedChunk, ChunkNbtError> {
     });
     let post_processing = field(root, "PostProcessing")
         .cloned()
-        .unwrap_or_else(|| Tag::List((0..SECTION_COUNT).map(|_| Tag::List(Vec::new())).collect()));
+        .unwrap_or_else(|| empty_post_processing(height));
 
     let preserved: Vec<(String, Tag)> = entries
         .iter()

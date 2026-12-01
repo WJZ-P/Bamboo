@@ -11,9 +11,9 @@
 //! 结构光源附近必须报不一致，否则这批坐标没覆盖到会改光的地物。
 //!
 //! `--dimension nether|end`：Java 侧按 `DimensionType` 的高度和天空光开关跑官方光引擎；
-//! 游戏层还没有这两个维度，Bamboo 侧用 `dimension_gen::post_features_3x3` 按同一口径
-//! 合出 3×3 FEATURES 方块，光照借主世界光引擎算：区块高度 256 的方块底对齐垫进
-//! `-64..320` 的帧里（上面补空气，光走不到那么高），下界没有天空光，天空光整列为 0。
+//! 游戏层还没接上这两个维度的生成流水线，Bamboo 侧用 `dimension_gen::post_features_3x3`
+//! 按同一口径合出 3×3 FEATURES 方块，光照用按维度高度参数化的光引擎直接在 `0..256` 上算；
+//! 下界和官方一样不建天空光引擎，天空光逐格读成 0。
 //!
 //! `light-pipeline`: whole-chunk generation-time light oracle. Vanilla runs the
 //! center 3x3 through FEATURES and then through its official `LevelLightEngine`
@@ -510,11 +510,11 @@ impl Report<'_> {
     }
 
     /// `--dimension nether|end` 的一条题：官方 3×3 FEATURES 方块和中心柱光照，
-    /// Bamboo 侧按同一口径合方块，再用垫高到主世界帧的光引擎算光。
+    /// Bamboo 侧按同一口径合方块，再用按维度高度参数化的光引擎算光。
     ///
     /// One `--dimension nether|end` scene: the official 3×3 post-FEATURES blocks and
-    /// centre-column light against Bamboo's merged blocks and the light engine run in
-    /// the padded overworld frame.
+    /// centre-column light against Bamboo's merged blocks and the height-parameterised
+    /// light engine.
     fn on_dimension_scene(
         &mut self,
         dimension: mc_bamboo_worldgen::dimension::Dimension,

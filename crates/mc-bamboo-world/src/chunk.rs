@@ -1,4 +1,5 @@
-//! 区块：16×384×16 的方块柱，由 24 个区块段组成。
+//! 区块：16 格宽的方块柱，按世界高度（[`LevelHeight`]）分成若干 16³ 区块段。
+//! 主世界是 16×384×16、24 段；下界和末地是 16×256×16、16 段。
 
 use std::collections::BTreeMap;
 
@@ -14,7 +15,7 @@ use mc_bamboo_data::{
 use mc_bamboo_nbt::Tag;
 
 use crate::{
-    MIN_Y, SECTION_COUNT, SECTION_SIZE, WORLD_HEIGHT,
+    LevelHeight, SECTION_SIZE,
     light::{SkyLightSources, sources::updated_lowest_source},
     palette::{PaletteView, PalettedContainer, pack_values},
 };
@@ -93,17 +94,18 @@ impl Heightmap {
     /// 还没有方块的高度图，每列都在世界底部。
     const EMPTY: Self = Self { columns: [0; 256] };
 
-    /// 从磁盘上的 9 位一项、按字对齐的 long 数组还原。坏数据一律报错。
-    fn from_words(words: &[u64]) -> Result<Self, ColumnPartsError> {
+    /// 从磁盘上的按字对齐的 long 数组还原，每项 [`heightmap_bits`] 位。坏数据一律报错。
+    fn from_words(words: &[u64], height: LevelHeight) -> Result<Self, ColumnPartsError> {
+        let bits = heightmap_bits(height);
         let mut columns = [0u32; 256];
         for (index, column) in columns.iter_mut().enumerate() {
-            let per_word = 64 / HEIGHTMAP_BITS as usize;
-            let shift = (index % per_word) * HEIGHTMAP_BITS as usize;
+            let per_word = 64 / bits as usize;
+            let shift = (index % per_word) * bits as usize;
             let Some(&word) = words.get(index / per_word) else {
                 return Err(ColumnPartsError::BadHeightmap);
             };
-            let value = (word >> shift) & ((1 << HEIGHTMAP_BITS) - 1);
-            if value > WORLD_HEIGHT as u64 {
+            let value = (word >> shift) & ((1 << bits) - 1);
+            if value > height.height() as u64 {
                 return Err(ColumnPartsError::BadHeightmap);
             }
             *column = value as u32;
@@ -115,62 +117,66 @@ impl Heightmap {
         x + z * 16
     }
 
-    /// 官方的 `Heightmap.update`：`(x, y, z)` 换成了 `state`。
+    /// 官方的 `Heightmap.update`：`(x, y, z)` 换成了 `state`。`min_y` 是世界最低的一层。
+    #[allow(clippy::too_many_arguments)]
     fn update(
         &mut self,
         kind: HeightmapKind,
         sections: &[Section],
+        min_y: i32,
         x: usize,
         y: i32,
         z: usize,
         state: u32,
     ) {
         let index = Self::index(x, z);
-        let first_available = self.columns[index] as i32 + MIN_Y;
+        let first_available = self.columns[index] as i32 + min_y;
         if y <= first_available - 2 {
             return;
         }
 
         if kind.is_opaque(state) {
             if y >= first_available {
-                self.set_height(index, y + 1);
+                self.set_height(index, y + 1 - min_y);
             }
         } else if first_available - 1 == y {
             // 移走了这一列最高的地面，往下找下一格。方块已经写进区块段了。
-            for found in (MIN_Y..y).rev() {
-                if kind.is_opaque(section_block(sections, x, found, z)) {
-                    self.set_height(index, found + 1);
+            for found in (min_y..y).rev() {
+                if kind.is_opaque(section_block(sections, min_y, x, found, z)) {
+                    self.set_height(index, found + 1 - min_y);
                     return;
                 }
             }
-            self.set_height(index, MIN_Y);
+            self.set_height(index, 0);
         }
     }
 
-    fn set_height(&mut self, index: usize, height: i32) {
-        self.columns[index] = (height - MIN_Y) as u32;
+    /// 写一列：`offset` 是地面上面一格相对世界底部的高度。
+    fn set_height(&mut self, index: usize, offset: i32) {
+        self.columns[index] = offset as u32;
     }
 }
 
 /// 区块段里 `(x, y, z)` 的方块。`y` 是世界高度，调用前保证在世界里。
-fn section_block(sections: &[Section], x: usize, y: i32, z: usize) -> u32 {
-    let offset = (y - MIN_Y) as usize;
+fn section_block(sections: &[Section], min_y: i32, x: usize, y: i32, z: usize) -> u32 {
+    let offset = (y - min_y) as usize;
     sections[offset / SECTION_SIZE as usize].block(x, offset % SECTION_SIZE as usize, z)
 }
 
-/// 高度图每列占的位数，官方 `Mth.ceillog2(getHeight() + 1)`。
-const fn heightmap_bits() -> u8 {
+/// 高度图每列占的位数，官方 `Mth.ceillog2(getHeight() + 1)`。主世界和 256 高的维度都是 9。
+///
+/// Bits per heightmap column, vanilla `Mth.ceillog2(getHeight() + 1)`; 9 for
+/// both the overworld and the 256-high dimensions.
+pub(crate) const fn heightmap_bits(height: LevelHeight) -> u8 {
     let mut bits = 0;
-    while (1 << bits) < WORLD_HEIGHT as u32 + 1 {
+    while (1u32 << bits) < height.height() as u32 + 1 {
         bits += 1;
     }
     bits
 }
 
-const HEIGHTMAP_BITS: u8 = heightmap_bits();
-
 /// 区块段里哪些位置有方块实体。只有调色板里可能有带方块实体的状态时才扫那一段。
-fn find_block_entities(sections: &[Section]) -> BTreeMap<(i32, usize, usize), i32> {
+fn find_block_entities(sections: &[Section], min_y: i32) -> BTreeMap<(i32, usize, usize), i32> {
     let mut found = BTreeMap::new();
     for (index, section) in sections.iter().enumerate() {
         let candidates: Vec<u32> = match section.blocks().palette() {
@@ -192,7 +198,7 @@ fn find_block_entities(sections: &[Section]) -> BTreeMap<(i32, usize, usize), i3
         if !needs_scan {
             continue;
         }
-        let section_y = MIN_Y + index as i32 * SECTION_SIZE;
+        let section_y = min_y + index as i32 * SECTION_SIZE;
         for y in 0..SECTION_SIZE as usize {
             for z in 0..16 {
                 for x in 0..16 {
@@ -592,10 +598,24 @@ impl ChunkArchiveMeta {
     }
 }
 
+/// 读写区块时高度超出了世界：调用方没先检查，是程序错误。
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn outside_world(y: i32) -> ! {
+    panic!("高度 {y} 超出了世界范围")
+}
+
 /// 一个区块。
 #[derive(Debug, Clone)]
 pub struct Chunk {
     sections: Vec<Section>,
+    /// 这个区块所在维度的世界高度，`sections` 的长度就是它的段数。和区块段指针挨着放，
+    /// 读方块时一起读到。
+    ///
+    /// The world height of this chunk's dimension; `sections` has exactly its
+    /// section count. Kept next to the section pointer so a block read loads both.
+    height: LevelHeight,
     /// 哪些区块段里有会随机刻的方块：第 i 位对应 `sections[i]`。
     ///
     /// 它完全由 `sections` 决定，单独存一份是为了随机刻每刻问「这个区块要 tick 哪几段」时
@@ -625,10 +645,18 @@ pub struct Chunk {
 }
 
 impl Chunk {
-    /// 创建一个全是空气的区块。天空光源表要等 [`initialize_light_sources`](Self::initialize_light_sources) 才算。
+    /// 创建一个全是空气的主世界区块。天空光源表要等 [`initialize_light_sources`](Self::initialize_light_sources) 才算。
     pub fn empty(biome: u32) -> Self {
+        Self::empty_in(LevelHeight::OVERWORLD, biome)
+    }
+
+    /// 创建一个全是空气、高度是 `height` 的区块。
+    ///
+    /// An all-air chunk of the given world height.
+    pub fn empty_in(height: LevelHeight, biome: u32) -> Self {
         Self {
-            sections: vec![Section::empty(biome); SECTION_COUNT],
+            sections: vec![Section::empty(biome); height.section_count()],
+            height,
             random_ticking_sections: 0,
             heightmaps: Box::new([Heightmap::EMPTY; HeightmapKind::ALL.len()]),
             block_entities: BTreeMap::new(),
@@ -636,30 +664,38 @@ impl Chunk {
             update_tags: BTreeMap::new(),
             preserved_block_entities: BTreeMap::new(),
             archive: ChunkArchiveMeta::default(),
-            sky_light_sources: Box::default(),
+            sky_light_sources: Box::new(SkyLightSources::new(height)),
         }
     }
 
-    /// 从磁盘上重新建好的区块段组装区块。
+    /// 这个区块所在维度的世界高度。
+    #[inline]
+    pub fn height(&self) -> LevelHeight {
+        self.height
+    }
+
+    /// 从磁盘上重新建好的区块段组装区块，段数要和 `height` 一致。
     ///
     /// 计数和方块实体表在段的构造里按官方 `recalcBlockCounts` 的方式算好了；
     /// 这里只在有高度图缺失时按方块重算（官方读盘对缺失的高度图也是重算）。
     /// 方块实体表由段里的调色板决定，只有可能有方块实体时才扫那一段。
     pub(crate) fn from_sections(
+        height: LevelHeight,
         sections: Vec<Section>,
         heightmaps: &[Option<Vec<u64>>; HeightmapKind::ALL.len()],
     ) -> Result<Self, ColumnPartsError> {
-        if sections.len() != SECTION_COUNT {
+        if sections.len() != height.section_count() {
             return Err(ColumnPartsError::WrongSectionCount {
-                expected: SECTION_COUNT,
+                expected: height.section_count(),
                 actual: sections.len(),
             });
         }
+        let min_y = height.min_y();
         let all_given = heightmaps.iter().all(Option::is_some);
         let mut maps = [Heightmap::EMPTY; HeightmapKind::ALL.len()];
         if !all_given {
             for (index, section) in sections.iter().enumerate() {
-                let section_y = MIN_Y + index as i32 * SECTION_SIZE;
+                let section_y = min_y + index as i32 * SECTION_SIZE;
                 for y in 0..SECTION_SIZE as usize {
                     for z in 0..16 {
                         for x in 0..16 {
@@ -668,6 +704,7 @@ impl Chunk {
                                 heightmap.update(
                                     kind,
                                     &sections,
+                                    min_y,
                                     x,
                                     section_y + y as i32,
                                     z,
@@ -685,21 +722,22 @@ impl Chunk {
                     .iter()
                     .position(|&candidate| candidate == kind)
                     .expect("HeightmapKind::ALL 里有每一种高度图");
-                maps[position] = Heightmap::from_words(words)?;
+                maps[position] = Heightmap::from_words(words, height)?;
             }
         }
-        let block_entities = find_block_entities(&sections);
+        let block_entities = find_block_entities(&sections, min_y);
         let random_ticking_sections = random_ticking_mask(&sections);
         let mut chunk = Self {
             random_ticking_sections,
             sections,
+            height,
             heightmaps: Box::new(maps),
             block_entities,
             signs: BTreeMap::new(),
             update_tags: BTreeMap::new(),
             preserved_block_entities: BTreeMap::new(),
             archive: ChunkArchiveMeta::default(),
-            sky_light_sources: Box::default(),
+            sky_light_sources: Box::new(SkyLightSources::new(height)),
         };
         chunk.initialize_light_sources();
         Ok(chunk)
@@ -707,24 +745,25 @@ impl Chunk {
 
     /// 只给生成期光照用的区块：从世界生成的逐层方块直接建段，只算光引擎要读的东西。
     ///
-    /// `layers` 是自下而上 [`WORLD_HEIGHT`] 层，每层 256 格、下标 `x * 16 + z`。段的方块、
+    /// `layers` 是自下而上 `height.height()` 层，每层 256 格、下标 `x * 16 + z`。段的方块、
     /// 计数、哈希和天空光源表都和 [`from_sections`](Self::from_sections) 读盘组装的一样；
     /// 全是空气的段直接用空段。高度图、方块实体表和生物群系不填（光引擎不读），
     /// 所以这个区块不能交给世界或写盘。
     ///
     /// A chunk for generation-time light only: build sections straight from the
     /// worldgen block layers and compute only what the light engine reads.
-    /// `layers` holds [`WORLD_HEIGHT`] layers bottom-up, 256 cells each indexed
+    /// `layers` holds `height.height()` layers bottom-up, 256 cells each indexed
     /// `x * 16 + z`. Section blocks, counts, hashes and sky-light sources equal
     /// the disk assembly in [`from_sections`](Self::from_sections); all-air
     /// sections use the empty section. Heightmaps, block entities and biomes are
     /// left empty (the light engine does not read them), so this chunk must
     /// never reach the world or disk.
-    pub(crate) fn for_light(layers: &[Vec<u32>]) -> Result<Self, String> {
-        if layers.len() != WORLD_HEIGHT as usize || layers.iter().any(|layer| layer.len() != 256) {
+    pub(crate) fn for_light(height: LevelHeight, layers: &[Vec<u32>]) -> Result<Self, String> {
+        if layers.len() != height.height() as usize || layers.iter().any(|layer| layer.len() != 256)
+        {
             return Err("generated chunk has the wrong number of layers or cells".to_owned());
         }
-        let mut sections = Vec::with_capacity(SECTION_COUNT);
+        let mut sections = Vec::with_capacity(height.section_count());
         let mut values = [blocks::AIR; 4096];
         for section_layers in layers.as_chunks::<{ SECTION_SIZE as usize }>().0 {
             if section_layers
@@ -748,13 +787,14 @@ impl Chunk {
         let mut chunk = Self {
             random_ticking_sections,
             sections,
+            height,
             heightmaps: Box::new([Heightmap::EMPTY; HeightmapKind::ALL.len()]),
             block_entities: BTreeMap::new(),
             signs: BTreeMap::new(),
             update_tags: BTreeMap::new(),
             preserved_block_entities: BTreeMap::new(),
             archive: ChunkArchiveMeta::default(),
-            sky_light_sources: Box::default(),
+            sky_light_sources: Box::new(SkyLightSources::new(height)),
         };
         chunk.initialize_light_sources();
         Ok(chunk)
@@ -768,7 +808,7 @@ impl Chunk {
         z: usize,
         content: SignContent,
     ) -> Result<(), ColumnPartsError> {
-        if x >= 16 || z >= 16 || !(MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&y) {
+        if x >= 16 || z >= 16 || !self.height.contains(y) {
             return Err(ColumnPartsError::BadPosition { x, y, z });
         }
         self.signs.insert((y, z, x), content);
@@ -783,7 +823,7 @@ impl Chunk {
         z: usize,
         tag: Vec<u8>,
     ) -> Result<(), ColumnPartsError> {
-        if x >= 16 || z >= 16 || !(MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&y) {
+        if x >= 16 || z >= 16 || !self.height.contains(y) {
             return Err(ColumnPartsError::BadPosition { x, y, z });
         }
         self.update_tags.insert((y, z, x), tag);
@@ -804,7 +844,7 @@ impl Chunk {
     /// section be skipped. The global-ID form has no palette and conservatively
     /// returns `true`.
     pub fn section_has_any_collision(&self, section_y: i32) -> bool {
-        let index = usize::try_from(section_y - (MIN_Y >> 4)).ok();
+        let index = self.height.section_index(section_y);
         let Some(section) = index.and_then(|index| self.sections.get(index)) else {
             return true;
         };
@@ -816,7 +856,7 @@ impl Chunk {
     /// `section_y` 是 `pos.y >> 4` 的整段方块状态哈希，红石缓存的段哈希键读它。
     /// 不在世界高度内时返回 `None`；只在内存里，不进存档。
     pub fn section_hash(&self, section_y: i32) -> Option<u128> {
-        let index = usize::try_from(section_y - (MIN_Y >> 4)).ok()?;
+        let index = self.height.section_index(section_y)?;
         Some(self.sections.get(index)?.block_hash())
     }
 
@@ -839,7 +879,7 @@ impl Chunk {
 
     /// 和 [`block`](Self::block) 相同，但世界外是空气，官方 `LevelChunk.getBlockState` 的做法。
     pub fn block_or_air(&self, x: usize, y: i32, z: usize) -> u32 {
-        if (MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&y) {
+        if self.height.contains(y) {
             self.block(x, y, z)
         } else {
             blocks::AIR
@@ -848,7 +888,7 @@ impl Chunk {
 
     /// 这一高度所在的区块段只有空气。
     pub fn is_section_empty(&self, y: i32) -> bool {
-        self.sections[Self::locate(y).0].is_empty()
+        self.section_at(y).0.is_empty()
     }
 
     /// 区块里的方块实体，按高度、z、x 升序。
@@ -907,7 +947,7 @@ impl Chunk {
         kind: i32,
         tag: Tag,
     ) -> Result<(), ColumnPartsError> {
-        if x >= 16 || z >= 16 || !(MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&y) {
+        if x >= 16 || z >= 16 || !self.height.contains(y) {
             return Err(ColumnPartsError::BadPosition { x, y, z });
         }
         let key = (y, z, x);
@@ -964,17 +1004,32 @@ impl Chunk {
         };
     }
 
-    /// 把世界高度拆成区块段下标和段内高度。
-    fn locate(y: i32) -> (usize, usize) {
-        let offset = y - MIN_Y;
-        assert!(
-            (0..WORLD_HEIGHT).contains(&offset),
-            "高度 {y} 超出了世界范围"
-        );
-        (
-            (offset / SECTION_SIZE) as usize,
-            (offset % SECTION_SIZE) as usize,
-        )
+    /// 把世界高度拆成区块段下标和段内高度。超出世界时 panic。
+    ///
+    /// 段下标只查一次界：低于世界的高度相减以后按无符号数是个很大的数，和高于世界的一样
+    /// 落在 `sections` 外面。
+    ///
+    /// Split a world height into a section index and the height inside it;
+    /// panics outside the world. One bounds check covers both ends: below the
+    /// world the unsigned offset is huge and lands past `sections` too.
+    #[inline]
+    fn locate(&self, y: i32) -> (usize, usize) {
+        let offset = y.wrapping_sub(self.height.min_y()) as u32;
+        let index = (offset >> 4) as usize;
+        if index >= self.sections.len() {
+            outside_world(y);
+        }
+        (index, (offset & 15) as usize)
+    }
+
+    /// 这一高度所在的区块段和段内高度。超出世界时 panic。
+    #[inline]
+    fn section_at(&self, y: i32) -> (&Section, usize) {
+        let offset = y.wrapping_sub(self.height.min_y()) as u32;
+        let Some(section) = self.sections.get((offset >> 4) as usize) else {
+            outside_world(y);
+        };
+        (section, (offset & 15) as usize)
     }
 
     /// 哪些区块段里有会随机刻的方块或流体（官方 `LevelChunkSection.isRandomlyTicking`）：
@@ -991,9 +1046,10 @@ impl Chunk {
     }
 
     /// 读取方块状态。`x` 和 `z` 是区块内坐标，`y` 是世界高度。
+    #[inline]
     pub fn block(&self, x: usize, y: i32, z: usize) -> u32 {
-        let (section, local_y) = Self::locate(y);
-        self.sections[section].block(x, local_y, z)
+        let (section, local_y) = self.section_at(y);
+        section.block(x, local_y, z)
     }
 
     /// 设置方块状态。`x` 和 `z` 是区块内坐标，`y` 是世界高度。
@@ -1002,7 +1058,7 @@ impl Chunk {
     /// 旋转、含水这些状态变化不影响告示牌上的字。
     pub fn set_block(&mut self, x: usize, y: i32, z: usize, state: u32) {
         let previous = self.block(x, y, z);
-        let (section, local_y) = Self::locate(y);
+        let (section, local_y) = self.locate(y);
         self.sections[section].set_block(x, local_y, z, state);
         let bit = 1 << section;
         if self.sections[section].is_randomly_ticking() {
@@ -1011,8 +1067,9 @@ impl Chunk {
             self.random_ticking_sections &= !bit;
         }
         // 官方 `LevelChunk.setBlockState`：区块段先写，再用新状态更新每一张高度图。
+        let min_y = self.height.min_y();
         for (kind, heightmap) in HeightmapKind::ALL.into_iter().zip(&mut self.heightmaps) {
-            heightmap.update(kind, &self.sections, x, y, z, state);
+            heightmap.update(kind, &self.sections, min_y, x, y, z, state);
         }
 
         let key = (y, z, x);
@@ -1036,12 +1093,13 @@ impl Chunk {
         }
     }
 
-    /// 这一列最高方块上方第一格的高度。整列都是空气时返回 [`MIN_Y`]。
+    /// 这一列最高方块上方第一格的高度。整列都是空气时返回世界最低的一层。
     pub fn surface_y(&self, x: usize, z: usize) -> i32 {
-        (MIN_Y..MIN_Y + WORLD_HEIGHT)
+        let height = self.height;
+        (height.min_y()..height.top_y())
             .rev()
             .find(|&y| self.block(x, y, z) != blocks::AIR)
-            .map_or(MIN_Y, |y| y + 1)
+            .map_or(height.min_y(), |y| y + 1)
     }
 
     /// 编码一种高度图：每列存地面上面一格相对世界底部的高度，下标顺序是 z、x。
@@ -1052,7 +1110,7 @@ impl Chunk {
             .expect("HeightmapKind::ALL 里有每一种高度图");
         pack_values(
             self.heightmaps[position].columns.into_iter(),
-            HEIGHTMAP_BITS,
+            heightmap_bits(self.height),
         )
     }
 
@@ -1062,7 +1120,7 @@ impl Chunk {
             .iter()
             .position(|&candidate| candidate == kind)
             .expect("HeightmapKind::ALL 里有每一种高度图");
-        MIN_Y + self.heightmaps[position].columns[Heightmap::index(x, z)] as i32
+        self.height.min_y() + self.heightmaps[position].columns[Heightmap::index(x, z)] as i32
     }
 
     /// 按 `LevelChunkSection.fillBiomesFromNoise` 的顺序重建群系容器。
@@ -1082,7 +1140,7 @@ impl Chunk {
                 PaletteView::Global => 0,
             };
             let mut new = PalettedContainer::biomes(first);
-            let base_y = MIN_Y + section_index as i32 * 16;
+            let base_y = self.height.min_y() + section_index as i32 * 16;
             for x in 0..4 {
                 for y in 0..4 {
                     for z in 0..4 {
@@ -1111,12 +1169,12 @@ impl Chunk {
 
     /// 这一格所在 quart 位置的群系注册表 ID，读区块段的群系调色板。
     pub fn biome_at(&self, x: usize, y: i32, z: usize) -> u32 {
-        let (section, _) = Self::locate(y);
+        let (section, local_y) = self.section_at(y);
         let quart_x = (x / 4) & 3;
-        let quart_y = ((y - MIN_Y) / 4) as usize & 3;
+        let quart_y = local_y / 4;
         let quart_z = (z / 4) & 3;
         let index = quart_y * 16 + quart_z * 4 + quart_x;
-        self.sections[section].biomes().get(index)
+        section.biomes().get(index)
     }
 
     /// `ChunkAccess.getNoiseBiome(quartX, quartY, quartZ)`：quart y 先夹进区块的高度，
@@ -1126,8 +1184,8 @@ impl Chunk {
     /// chunk height, then read that section's biome palette. Only the low two bits of
     /// the quart x / z are used (the cell within the chunk).
     pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
-        let min = MIN_Y >> 2;
-        let max = min + (WORLD_HEIGHT >> 2) - 1;
+        let min = self.height.min_y() >> 2;
+        let max = min + (self.height.height() >> 2) - 1;
         let quart_y = quart_y.clamp(min, max) - min;
         let section = (quart_y >> 2) as usize;
         let index =
@@ -1141,6 +1199,9 @@ mod tests {
     use mc_bamboo_data::registries::block_entity_type;
 
     use super::*;
+    use crate::{MIN_Y, WORLD_HEIGHT};
+
+    const HEIGHTMAP_BITS: u8 = heightmap_bits(LevelHeight::OVERWORLD);
 
     #[test]
     fn places_blocks_in_the_right_section() {
@@ -1445,7 +1506,7 @@ mod tests {
             let y = MIN_Y + ((seed >> 32) as i32).rem_euclid(WORLD_HEIGHT);
             let state = (seed >> 48) as u32 % 96;
             chunk.set_block(x, y, z, state);
-            let (index, _) = Chunk::locate(y);
+            let (index, _) = chunk.locate(y);
             let section = &chunk.sections()[index];
             let expected = section.count_dangerous_path_neighbors();
             assert_eq!(section.dangerous_path_neighbor_count(), expected);
@@ -1460,8 +1521,12 @@ mod tests {
         source.set_block(3, MIN_Y + 2, 4, blocks::STONE);
         source.set_block(15, MIN_Y + 15, 15, blocks::CACTUS);
         source.set_block(8, 0, 8, blocks::WATER);
-        let rebuilt = Chunk::from_sections(source.sections().to_vec(), &[None, None, None, None])
-            .expect("读盘组装");
+        let rebuilt = Chunk::from_sections(
+            LevelHeight::OVERWORLD,
+            source.sections().to_vec(),
+            &[None, None, None, None],
+        )
+        .expect("读盘组装");
         for (index, section) in rebuilt.sections().iter().enumerate() {
             assert_eq!(
                 section.dangerous_path_neighbor_count(),
@@ -1477,7 +1542,7 @@ mod tests {
         for layer in layers.iter_mut().skip(16).take(16) {
             layer.fill(blocks::STONE);
         }
-        let light = Chunk::for_light(&layers).expect("生成期光照区块");
+        let light = Chunk::for_light(LevelHeight::OVERWORLD, &layers).expect("生成期光照区块");
         assert_eq!(light.sections()[0].dangerous_path_neighbor_count(), 4096);
         assert_eq!(light.sections()[1].dangerous_path_neighbor_count(), 0);
         assert!(light.sections()[1].is_safe_path_neighbor());
@@ -1488,7 +1553,7 @@ mod tests {
     fn ignoring_a_dangerous_write_would_not_match_the_full_recount() {
         let mut chunk = Chunk::empty(0);
         chunk.set_block(2, MIN_Y + 3, 5, blocks::CACTUS);
-        let (index, _) = Chunk::locate(MIN_Y + 3);
+        let (index, _) = chunk.locate(MIN_Y + 3);
         let before = chunk.sections()[index].dangerous_path_neighbor_count();
         assert_eq!(before, 1);
         assert_eq!(chunk.sections()[index].count_dangerous_path_neighbors(), 1);
@@ -1517,7 +1582,7 @@ mod tests {
             let y = MIN_Y + ((seed >> 32) as i32).rem_euclid(WORLD_HEIGHT);
             let state = (seed >> 48) as u32 % 64;
             chunk.set_block(x, y, z, state);
-            let (section, local_y) = Chunk::locate(y);
+            let (section, local_y) = chunk.locate(y);
             let expected = section_hash(|cx, cy, cz| {
                 let world_y = MIN_Y + section as i32 * SECTION_SIZE + cy as i32;
                 chunk.block(cx, world_y, cz)
@@ -1534,8 +1599,12 @@ mod tests {
         let mut source = Chunk::empty(0);
         source.set_block(3, MIN_Y + 2, 4, blocks::STONE);
         source.set_block(15, MIN_Y + 15, 15, blocks::DIRT);
-        let rebuilt = Chunk::from_sections(source.sections().to_vec(), &[None, None, None, None])
-            .expect("读盘组装");
+        let rebuilt = Chunk::from_sections(
+            LevelHeight::OVERWORLD,
+            source.sections().to_vec(),
+            &[None, None, None, None],
+        )
+        .expect("读盘组装");
         for (index, section) in rebuilt.sections().iter().enumerate() {
             assert_eq!(
                 section.block_hash(),

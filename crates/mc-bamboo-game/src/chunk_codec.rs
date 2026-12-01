@@ -14,10 +14,12 @@
 //! with [`PackedChunk`]; on disk they remain three official files.
 
 use mc_bamboo_core::ChunkPos;
+use mc_bamboo_data::dimension::DimensionFacts;
 use mc_bamboo_nbt::{Accounter, Tag, read_named, write_named};
 use mc_bamboo_storage::poi_nbt::{self, PoiChunk};
 use mc_bamboo_world::{
-    poi::{MAX_SECTION_Y, MIN_SECTION_Y, PoiColumn, PoiSection},
+    LevelHeight,
+    poi::{PoiColumn, PoiSection},
     ticket::ChunkStatus,
 };
 use tracing::warn;
@@ -127,19 +129,36 @@ pub(crate) fn encode_parts(pos: ChunkPos, parts: &impl EncodeParts) -> Result<Pa
 }
 
 /// POI 段编成 `SectionStorage.writeChunk` 的根标签字节。空列返回 `None`。
+///
+/// 段按 y 升序写。列里只有世界高度里的段（`PoiStore` 按世界高度取列，读盘时也按世界高度
+/// 筛过），所以直接按表里的顺序写，不用再知道世界高度。
+///
+/// Sections are written by ascending y. A column only holds sections inside
+/// the world (`PoiStore` takes columns by world height and decoding filters by
+/// it), so the map order is enough without knowing the height.
 fn encode_poi(poi: Option<&PoiColumn>) -> Option<Vec<u8>> {
     let poi = poi?;
     if poi.is_empty() {
         return None;
     }
-    let sections: Vec<(i32, &PoiSection)> = (MIN_SECTION_Y..=MAX_SECTION_Y)
-        .filter_map(|y| poi.sections.get(&y).map(|section| (y, section)))
+    let sections: Vec<(i32, &PoiSection)> = poi
+        .sections
+        .iter()
+        .map(|(&y, section)| (y, section))
         .collect();
     Some(named_bytes(&poi_nbt::encode(&sections)))
 }
 
-/// 内联执行器：直接在调用它的线程上跑完编码/解码。
+/// 内联执行器：直接在调用它的线程上跑完编码/解码。主世界。
 pub struct InlineCodec;
+
+/// 一个维度的内联执行器：解码按这个维度的世界高度和天空光（官方 `SerializableChunkData.parse`
+/// 拿 `LevelHeightAccessor`、`read` 看 `hasSkyLight`）。编码和 [`InlineCodec`] 相同：
+/// 区块束自己带着世界高度。
+///
+/// The inline codec for one dimension: decoding follows its world height and
+/// sky light. Encoding equals [`InlineCodec`]; a column carries its height.
+pub struct DimensionCodec(pub &'static DimensionFacts);
 
 impl ChunkCodec for InlineCodec {
     fn encode(&self, pos: ChunkPos, column: &RegionColumn) -> Result<PackedChunk, String> {
@@ -147,65 +166,86 @@ impl ChunkCodec for InlineCodec {
     }
 
     fn decode(&self, pos: ChunkPos, packed: &PackedChunk) -> Result<DecodedColumn, String> {
-        let chunk_bytes = packed
-            .chunk
-            .as_deref()
-            .ok_or_else(|| "missing chunk NBT".to_owned())?;
-        // `chunk_content::decode` → `chunk_nbt::decode` 会检查 DataVersion；
-        // 非 full 的 ProtoChunk 也按盘上的方块 / 群系 / 高度图 / 光照读回来，
-        // `persisted_status` 交给 Director 决定从哪一步续跑。
-        // Vanilla parses every non-full ProtoChunk and resumes from its status.
-        let chunk_tag = parse_named(chunk_bytes)?;
-        // 官方 `EntityStorage.loadEntities` 读坏了只报告、当成空，区块本体照常加载。
-        // 实体 NBT 坏了不能让整个区块解码失败：那会从头生成、盖掉盘上的方块。
-        // Official `EntityStorage.loadEntities` reports a bad read and loads
-        // nothing; the chunk itself still loads. Broken entity NBT must not fail
-        // the whole decode, which would regenerate over the blocks on disk.
-        let entities_tag = packed.entities.as_deref().and_then(|bytes| {
-            parse_named(bytes)
-                .inspect_err(|error| {
-                    warn!(x = pos.x, z = pos.z, %error, "bad entity NBT; loading the chunk without entities");
-                })
-                .ok()
-        });
-        let mut decoded = chunk_content::decode(pos, &chunk_tag, entities_tag.as_ref())
-            .map_err(|e| e.to_string())?;
-        for problem in &decoded.problems {
-            warn!(chunk = ?pos, at = %problem.at, message = %problem.message, "chunk decode problem");
-        }
-        if let Some(bytes) = &packed.poi {
-            // 官方 `SectionStorage` 读坏了记错误、当成没有数据；`decode_poi` 对
-            // 解不出来的标签同样返回空列并标记重写。
-            // Official `SectionStorage` logs a bad read and continues with no
-            // data; `decode_poi` likewise returns an empty column marked for rewrite.
-            let (poi, version_changed) = match parse_named(bytes) {
-                Ok(poi_tag) => decode_poi(&poi_tag),
-                Err(error) => {
-                    warn!(x = pos.x, z = pos.z, %error, "bad POI NBT; rebuilding POI for the chunk");
-                    (PoiColumn::default(), true)
-                }
-            };
-            // 官方 `PackedChunk.versionChanged` 会给读到的每个段 `setDirty`；
-            // 这里按区块标脏，让这次读盘后的第一份快照把新版本写回去。
-            if version_changed {
-                decoded.column.set_poi_version_changed(true);
-            }
-            decoded.column.set_poi(poi);
-        }
-        Ok(DecodedColumn {
-            column: decoded.column,
-            persisted_status: decoded.persisted_status,
-        })
+        decode_packed(pos, packed, LevelHeight::OVERWORLD, true)
     }
+}
+
+impl ChunkCodec for DimensionCodec {
+    fn encode(&self, pos: ChunkPos, column: &RegionColumn) -> Result<PackedChunk, String> {
+        encode_parts(pos, column)
+    }
+
+    fn decode(&self, pos: ChunkPos, packed: &PackedChunk) -> Result<DecodedColumn, String> {
+        decode_packed(pos, packed, LevelHeight::of(self.0), self.0.has_skylight)
+    }
+}
+
+/// 两种执行器共用的解码：区块、实体、POI 三份 NBT 字节按世界高度和天空光读成盒子。
+fn decode_packed(
+    pos: ChunkPos,
+    packed: &PackedChunk,
+    height: LevelHeight,
+    has_skylight: bool,
+) -> Result<DecodedColumn, String> {
+    let chunk_bytes = packed
+        .chunk
+        .as_deref()
+        .ok_or_else(|| "missing chunk NBT".to_owned())?;
+    // `chunk_content::decode` → `chunk_nbt::decode` 会检查 DataVersion；
+    // 非 full 的 ProtoChunk 也按盘上的方块 / 群系 / 高度图 / 光照读回来，
+    // `persisted_status` 交给 Director 决定从哪一步续跑。
+    // Vanilla parses every non-full ProtoChunk and resumes from its status.
+    let chunk_tag = parse_named(chunk_bytes)?;
+    // 官方 `EntityStorage.loadEntities` 读坏了只报告、当成空，区块本体照常加载。
+    // 实体 NBT 坏了不能让整个区块解码失败：那会从头生成、盖掉盘上的方块。
+    // Official `EntityStorage.loadEntities` reports a bad read and loads
+    // nothing; the chunk itself still loads. Broken entity NBT must not fail
+    // the whole decode, which would regenerate over the blocks on disk.
+    let entities_tag = packed.entities.as_deref().and_then(|bytes| {
+        parse_named(bytes)
+            .inspect_err(|error| {
+                warn!(x = pos.x, z = pos.z, %error, "bad entity NBT; loading the chunk without entities");
+            })
+            .ok()
+    });
+    let mut decoded =
+        chunk_content::decode_in(pos, &chunk_tag, entities_tag.as_ref(), height, has_skylight)
+            .map_err(|e| e.to_string())?;
+    for problem in &decoded.problems {
+        warn!(chunk = ?pos, at = %problem.at, message = %problem.message, "chunk decode problem");
+    }
+    if let Some(bytes) = &packed.poi {
+        // 官方 `SectionStorage` 读坏了记错误、当成没有数据；`decode_poi` 对
+        // 解不出来的标签同样返回空列并标记重写。
+        // Official `SectionStorage` logs a bad read and continues with no
+        // data; `decode_poi` likewise returns an empty column marked for rewrite.
+        let (poi, version_changed) = match parse_named(bytes) {
+            Ok(poi_tag) => decode_poi(&poi_tag, height),
+            Err(error) => {
+                warn!(x = pos.x, z = pos.z, %error, "bad POI NBT; rebuilding POI for the chunk");
+                (PoiColumn::default(), true)
+            }
+        };
+        // 官方 `PackedChunk.versionChanged` 会给读到的每个段 `setDirty`；
+        // 这里按区块标脏，让这次读盘后的第一份快照把新版本写回去。
+        if version_changed {
+            decoded.column.set_poi_version_changed(true);
+        }
+        decoded.column.set_poi(poi);
+    }
+    Ok(DecodedColumn {
+        column: decoded.column,
+        persisted_status: decoded.persisted_status,
+    })
 }
 
 /// 读回 `poi/` 的根标签。坏数据按官方 `PackedChunk.parse` 处理：读不出来的
 /// 段就当不存在（`Optional.empty()`），随后 `checkConsistencyWithBlocks` 重建。
-fn decode_poi(tag: &Tag) -> (PoiColumn, bool) {
+fn decode_poi(tag: &Tag, height: LevelHeight) -> (PoiColumn, bool) {
     let Ok(PoiChunk {
         sections,
         version_changed,
-    }) = poi_nbt::decode(tag)
+    }) = poi_nbt::decode_in(tag, height)
     else {
         return (PoiColumn::default(), true);
     };

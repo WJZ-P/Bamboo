@@ -25,16 +25,18 @@ use std::collections::BTreeMap;
 
 use mc_bamboo_core::{ChunkPos, LightLayer};
 
-use crate::{chunk::Chunk, store::ChunkMap};
+use crate::{LevelHeight, chunk::Chunk, store::ChunkMap};
 
 use super::{Chunks, DataLayer, Engines, LightColumn, LightStorage};
 
-/// 生成期算出的一柱光照：天空光、方块光各 [`super::LIGHT_SECTION_COUNT`] 段，
-/// `None` 表示官方不存这一段（`DataLayer::Filled(0)` 和它是两回事）。
+/// 生成期算出的一柱光照：天空光、方块光各 [`LevelHeight::light_section_count`] 段
+/// （主世界 26 段），`None` 表示官方不存这一段（`DataLayer::Filled(0)` 和它是两回事）。
+/// 没有天空光的维度天空光全是 `None`。
 ///
 /// Generation-time light for one column: sky and block layers, each
-/// `LIGHT_SECTION_COUNT` sections; `None` means vanilla stores no data layer
-/// for that section (distinct from `DataLayer::Filled(0)`).
+/// `light_section_count` sections (26 in the overworld); `None` means vanilla
+/// stores no data layer for that section (distinct from `DataLayer::Filled(0)`).
+/// Without sky light every sky section is `None`.
 #[derive(Debug, Clone)]
 pub struct GeneratedLight {
     pub sky: Vec<Option<DataLayer>>,
@@ -52,12 +54,30 @@ pub struct GeneratedLight {
 /// `center`; every [`Chunk`] must have its sky-light sources computed
 /// (`ChunkColumn::from_parts` does this). Pure: no world state, deterministic.
 pub fn generate_light(center: ChunkPos, chunks: &BTreeMap<ChunkPos, Chunk>) -> GeneratedLight {
-    light_of(center, chunks.clone())
+    light_of(center, chunks.clone(), LevelHeight::OVERWORLD, true)
+}
+
+/// 和 [`generate_light`] 相同，但区块是 `height` 高的维度里的，`has_skylight` 为假时
+/// 和官方一样不算天空光（天空光全是 `None`）。每个区块的高度都必须是 `height`。
+///
+/// Like [`generate_light`] for chunks of a dimension `height` tall; without sky
+/// light (`has_skylight` false) no sky light is computed, like vanilla. Every
+/// chunk must have this height.
+pub fn generate_light_in(
+    center: ChunkPos,
+    chunks: &BTreeMap<ChunkPos, Chunk>,
+    height: LevelHeight,
+    has_skylight: bool,
+) -> Result<GeneratedLight, String> {
+    if chunks.values().any(|chunk| chunk.height() != height) {
+        return Err("a chunk has a different world height".to_owned());
+    }
+    Ok(light_of(center, chunks.clone(), height, has_skylight))
 }
 
 /// 和 [`generate_light`] 相同，但直接读世界生成的逐层方块，不先组装完整的 [`Chunk`]。
 ///
-/// 每一项是一个区块的位置和它自下而上 [`crate::WORLD_HEIGHT`] 层方块（每层 256 格、
+/// 每一项是一个区块的位置和它自下而上 [`crate::WORLD_HEIGHT`] 层主世界方块（每层 256 格、
 /// 下标 `x * 16 + z`，即 `GeneratedChunk.blocks` 的布局）。光引擎只读段方块、段计数和
 /// 天空光源表，这里只建这些（[`Chunk::for_light`]），省掉调色板往返、四张高度图和
 /// 方块实体扫描；同一份方块的结果和 [`generate_light`] 逐位相同。
@@ -74,30 +94,53 @@ pub fn generate_light_from_layers(
     center: ChunkPos,
     columns: &[(ChunkPos, &[Vec<u32>])],
 ) -> Result<GeneratedLight, String> {
-    let mut chunks = BTreeMap::new();
-    for &(pos, layers) in columns {
-        chunks.insert(pos, Chunk::for_light(layers)?);
-    }
-    Ok(light_of(center, chunks))
+    generate_light_from_layers_in(center, columns, LevelHeight::OVERWORLD, true)
 }
 
-/// 两个入口共用的计算；`chunks` 按位置顺序装进 `ChunkMap`，遍历顺序因此和入口无关。
+/// 和 [`generate_light_from_layers`] 相同，但方块是 `height` 高的维度里的（每柱
+/// `height.height()` 层），`has_skylight` 为假时不算天空光。下界和末地的生成期光照走这里。
 ///
-/// Shared core of both entry points; `chunks` enters the `ChunkMap` in position
+/// Like [`generate_light_from_layers`] for a dimension `height` tall (each
+/// column has `height.height()` layers); no sky light when `has_skylight` is
+/// false. Nether and end generation light goes through here.
+pub fn generate_light_from_layers_in(
+    center: ChunkPos,
+    columns: &[(ChunkPos, &[Vec<u32>])],
+    height: LevelHeight,
+    has_skylight: bool,
+) -> Result<GeneratedLight, String> {
+    let mut chunks = BTreeMap::new();
+    for &(pos, layers) in columns {
+        chunks.insert(pos, Chunk::for_light(height, layers)?);
+    }
+    Ok(light_of(center, chunks, height, has_skylight))
+}
+
+/// 几个入口共用的计算；`chunks` 按位置顺序装进 `ChunkMap`，遍历顺序因此和入口无关。
+///
+/// Shared core of the entry points; `chunks` enters the `ChunkMap` in position
 /// order, so the iteration order does not depend on the entry point.
-fn light_of(center: ChunkPos, chunks: BTreeMap<ChunkPos, Chunk>) -> GeneratedLight {
+fn light_of(
+    center: ChunkPos,
+    chunks: BTreeMap<ChunkPos, Chunk>,
+    height: LevelHeight,
+    has_skylight: bool,
+) -> GeneratedLight {
     // 视图之外读成全空气：`Chunk::empty` 的天空光源表默认就是「整列都通到天」。
     // Positions outside the view read as all-air; `Chunk::empty` already has a
     // default sky-source table meaning "open sky for the whole column".
-    let air = Chunk::empty(0);
+    let air = Chunk::empty_in(height, 0);
     let mut edited: ChunkMap<Chunk> = ChunkMap::default();
     for (pos, chunk) in chunks {
         edited.insert(pos, chunk);
     }
     let view = Chunks::new(&air, &edited);
 
-    let empty = |layer| LightStorage::new(layer, LightColumn::empty(), i32::MAX);
-    let mut engines = Engines::new(empty(LightLayer::Sky), empty(LightLayer::Block));
+    let empty = |layer| LightStorage::new(layer, LightColumn::empty(), i32::MAX, height);
+    let mut engines = Engines::new(
+        has_skylight.then(|| empty(LightLayer::Sky)),
+        empty(LightLayer::Block),
+    );
 
     // `ChunkStatusTasks.initializeLight`：登记每个区块里非空段的状态。
     // Register every non-empty section's state, like `initializeLight`.
@@ -110,13 +153,20 @@ fn light_of(center: ChunkPos, chunks: BTreeMap<ChunkPos, Chunk>) -> GeneratedLig
     // `light`: propagate sources (block then sky), then drain the queue.
     let positions: Vec<ChunkPos> = edited.keys().copied().collect();
     for pos in positions {
-        engines.block.propagate_light_sources(view, pos);
-        engines.sky.propagate_light_sources(view, pos);
+        engines.propagate_light_sources(view, pos);
     }
     engines.run_light_updates(view);
 
-    let sky = engines.sky.storage.column_at(center).lit().into_layers();
-    let block = engines.block.storage.column_at(center).lit().into_layers();
+    let sky = match &engines.sky {
+        Some(sky) => sky.storage.column_at(center).lit().into_layers(height),
+        None => vec![None; height.light_section_count()],
+    };
+    let block = engines
+        .block
+        .storage
+        .column_at(center)
+        .lit()
+        .into_layers(height);
     GeneratedLight { sky, block }
 }
 

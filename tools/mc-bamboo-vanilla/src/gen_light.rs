@@ -10,7 +10,8 @@
 //! `--break-self-test` 故意改坏 Bamboo 的一格光，确认比较器会报不一致。
 //!
 //! `--dimension nether|end`：Java 侧按官方 `DimensionType` 的高度和天空光开关造场景、
-//! 跑光引擎；Bamboo 侧用 `dimension_gen::dimension_light`（垫进主世界帧，下界天空光为 0）。
+//! 跑光引擎；Bamboo 侧用 `dimension_gen::dimension_light`（按维度高度参数化的光引擎直接算，
+//! 下界不建天空光、逐格读成 0）。
 //!
 //! `gen-light`: compare Bamboo's generation-time light against the official
 //! `LevelLightEngine` cell by cell. `GenLightOracle.java` drives the official
