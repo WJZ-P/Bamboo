@@ -174,7 +174,8 @@ impl Position {
         // Above the world everything is air (`VOID_AIR`), so a search starting very high
         // jumps straight to the world top with the same result; `maxHeight + 1` wraps like
         // vanilla.
-        let top = i64::from(mc_bamboo_world::MIN_Y + mc_bamboo_world::WORLD_HEIGHT);
+        let height = region.chunks.height();
+        let top = i64::from(height.top_y());
         let x = self.x.floor() as i32;
         let z = self.z.floor() as i32;
         let air = |y: i64| match i32::try_from(y) {
@@ -190,7 +191,7 @@ impl Position {
             above = true;
             here = true;
         }
-        while y > i64::from(mc_bamboo_world::MIN_Y) {
+        while y > i64::from(height.min_y()) {
             y -= 1;
             let below = air(y);
             if !below && here && above {
@@ -392,7 +393,7 @@ pub(crate) fn spreadplayers(
     let max_height = parsed
         .get("maxHeight")
         .and_then(Value::as_integer)
-        .unwrap_or(mc_bamboo_world::MIN_Y + mc_bamboo_world::WORLD_HEIGHT);
+        .unwrap_or(region.chunks.height().top_y());
     let teams = parsed
         .get("respectTeams")
         .and_then(Value::as_bool)
@@ -402,10 +403,11 @@ pub(crate) fn spreadplayers(
         .and_then(Value::as_entity)
         .ok_or_else(|| fail("command.failed"))?;
     let targets = select::targets(region, id, source::level(region, id), selector)?;
-    if max_height < mc_bamboo_world::MIN_Y {
+    let min_y = region.chunks.height().min_y();
+    if max_height < min_y {
         return Err(fail_with(
             "commands.spreadplayers.failed.invalid.height",
-            [max_height.into(), mc_bamboo_world::MIN_Y.into()],
+            [max_height.into(), min_y.into()],
         ));
     }
     let mut random = thread_local_random();

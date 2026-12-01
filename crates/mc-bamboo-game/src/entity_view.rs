@@ -295,7 +295,7 @@ impl BlockSource for ReadOnlyWorld<'_> {
     fn heightmap_y(&self, pos: BlockPos) -> i32 {
         self.chunks
             .heightmap_y(pos)
-            .unwrap_or(mc_bamboo_world::MIN_Y - 1)
+            .unwrap_or(self.chunks.height().min_y() - 1)
     }
 
     /// `SNOW_GOLEM_MELTS` 不是全分辨率属性：取这一格所在 quart 的群系。

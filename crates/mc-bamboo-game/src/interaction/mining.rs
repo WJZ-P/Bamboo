@@ -20,8 +20,8 @@ use mc_bamboo_protocol::packet::play::{
 use tracing::{debug, warn};
 
 use super::{
-    MAX_Y, REACH_BUFFER, actor_of, adventure, rules, send_current_block, send_effects,
-    send_level_event, within_block_interaction_range,
+    REACH_BUFFER, actor_of, adventure, rules, send_current_block, send_effects, send_level_event,
+    within_block_interaction_range,
 };
 use crate::{
     durability, inbound::PlayerId, links::encode_frames, player_attributes::MiningInputs,
@@ -186,7 +186,7 @@ pub(crate) fn handle_block_break_action(
         store(region, snapshot);
         return;
     }
-    if pos.y > MAX_Y {
+    if pos.y > region.chunks.height().max_y() {
         // 官方直接发 `new ClientboundBlockUpdatePacket(pos, getBlockState(pos))`，
         // 世界外读出来是 `void_air`；世界外的格子 `send_current_block` 会跳过，所以这里直接发。
         region.links.send(

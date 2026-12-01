@@ -8,7 +8,7 @@ use super::{
     engine::{LightEngine, PULL_LIGHT_IN_ENTRY, entry},
     properties::{emission, is_empty_shape, opacity, shape_occludes},
 };
-use crate::{MIN_Y, SECTION_SIZE, chunk::Chunk};
+use crate::{SECTION_SIZE, chunk::Chunk};
 
 impl LightEngine {
     /// `getEmission`：光照没打开的区块柱里方块不发光。
@@ -143,7 +143,7 @@ impl LightEngine {
             if !section.maybe_has(|state| emission(state) != 0) {
                 continue;
             }
-            let bottom = MIN_Y + index as i32 * SECTION_SIZE;
+            let bottom = chunk.height().min_y() + index as i32 * SECTION_SIZE;
             for y in bottom..bottom + SECTION_SIZE {
                 self.enqueue_emitters_in_layer(chunk, pos, y);
             }

@@ -23,9 +23,9 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::GameMode,
 };
-use mc_bamboo_world::{MIN_Y, poi::PoiStore, store::ChunkStore};
+use mc_bamboo_world::{poi::PoiStore, store::ChunkStore};
 
-use super::{BlockChanges, MAX_Y};
+use super::BlockChanges;
 use crate::{
     container::{ContainerEntry, ContainerKind},
     inbound::PlayerId,
@@ -818,11 +818,11 @@ impl Level for RegionLevel<'_> {
     }
 
     fn min_y(&self) -> i32 {
-        MIN_Y
+        self.chunks.height().min_y()
     }
 
     fn max_y(&self) -> i32 {
-        MAX_Y
+        self.chunks.height().max_y()
     }
 
     fn sea_level(&self) -> i32 {
@@ -1335,7 +1335,7 @@ impl Level for RegionLevel<'_> {
     fn heightmap_y(&self, pos: BlockPos) -> i32 {
         self.chunks
             .heightmap_y(pos)
-            .unwrap_or(mc_bamboo_world::MIN_Y - 1)
+            .unwrap_or(self.chunks.height().min_y() - 1)
     }
 
     /// `getHeight(WORLD_SURFACE, pos)`：读区块里算好的世界表面高度图。
@@ -1344,7 +1344,7 @@ impl Level for RegionLevel<'_> {
     fn world_surface_y(&self, pos: BlockPos) -> i32 {
         self.chunks
             .world_surface_y(pos)
-            .unwrap_or(mc_bamboo_world::MIN_Y)
+            .unwrap_or(self.chunks.height().min_y())
     }
 
     /// 群系取 `Level.getBiome(pos)`，温度按官方 `Biome.getTemperature` 和这一维度的海平面算。

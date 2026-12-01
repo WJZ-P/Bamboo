@@ -1,14 +1,14 @@
 //! 下界 / 末地对拍共用的 Bamboo 侧生成：直接调 `mc-bamboo-worldgen` 的纯函数。
 //!
-//! 游戏层（`mc-bamboo-game`）现在只有主世界，区块高度、高度图、光照都按
-//! `-64..320` 写死，所以 `--dimension nether|end` 的对拍不走游戏流水线，而是用
+//! 游戏层（`mc-bamboo-game`）还没接上这两个维度的生成流水线，所以
+//! `--dimension nether|end` 的对拍不走游戏流水线，而是用
 //! [`Generator::for_dimension`] 跑和游戏同一条「真实服务端路径」：3×3 群系视图、
 //! CARVERS、primed 高度图、`applyBiomeDecoration`。接进运行时之后，这些对拍应改成
 //! 调游戏侧的同一份代码。
 //!
 //! Bamboo-side generation shared by the nether / end oracles, calling the
-//! `mc-bamboo-worldgen` pure functions directly. The game layer is overworld-only
-//! today (chunk height, heightmaps and light hard-code `-64..320`), so the
+//! `mc-bamboo-worldgen` pure functions directly. The game layer has no generation
+//! pipeline for these dimensions yet, so the
 //! `--dimension nether|end` oracles run the same real-server path through
 //! [`Generator::for_dimension`]: the 3×3 biome view, CARVERS, primed heightmaps and
 //! `applyBiomeDecoration`. Once dimensions are wired into the runtime these oracles
@@ -18,14 +18,10 @@ use std::collections::BTreeMap;
 
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
 use mc_bamboo_data::registries;
-use mc_bamboo_game::{
-    region::RegionColumn,
-    worldgen::{GeneratedChunk, build_region_column},
-};
 use mc_bamboo_world::{
-    MIN_Y, SECTION_COUNT, WORLD_HEIGHT,
-    column::{ChunkColumn, ChunkColumnParts},
-    light::generate::{GeneratedLight, generate_light_from_layers},
+    LevelHeight,
+    column::{ChunkColumn, ChunkColumnParts, SectionParts},
+    light::generate::{GeneratedLight, generate_light_from_layers_in},
 };
 use mc_bamboo_worldgen::{
     beardifier::Beardifier,
@@ -38,9 +34,6 @@ use mc_bamboo_worldgen::{
         world::StructureWorld,
     },
 };
-
-/// 一个 quart 群系段的格子数。 Cells per biome section.
-const BIOME_CELLS: usize = 64;
 
 /// 一个区块到 CARVERS 的结果（真实服务端路径）。
 ///
@@ -494,14 +487,14 @@ pub fn header_preset(dimension: Dimension) -> &'static str {
     }
 }
 
-/// 下界 / 末地的生成期光照：区块（`0..256`）底对齐垫进主世界光引擎的 `-64..320` 帧，
-/// 上面补空气（地物不会在那么高的地方放光源，光走不过 15 格），算完只取下面那一截；
-/// 没有天空光的维度天空光整列为 0（官方 `LevelLightEngine` 的天空光引擎是 null）。
+/// 下界 / 末地的生成期光照：用按世界高度参数化的光引擎直接在这个维度的高度（`0..256`）
+/// 上算，没有天空光的维度和官方一样不建天空光引擎（天空光一段都不存，逐格读出来是 0）。
+/// 返回中心柱逐格的天空光 / 方块光，`y` 从这个维度的 `min_y` 起。
 ///
-/// Nether / end generation light: the chunk (`0..256`) is bottom-aligned inside the
-/// overworld light engine's `-64..320` frame with air above (no feature puts a light
-/// source that high and light travels at most 15 blocks), and only the lower slice is
-/// read back. Without sky light the sky layer is all 0 (vanilla's sky engine is null).
+/// Nether / end generation light, computed by the height-parameterised light engine
+/// directly at the dimension's own height (`0..256`). Without sky light no sky engine
+/// is built, like vanilla (no sky section is stored; every cell reads 0). Returns the
+/// center column's per-cell sky / block light, `y` from the dimension's `min_y`.
 pub fn dimension_light(
     dimension: mc_bamboo_worldgen::dimension::Dimension,
     x: i32,
@@ -509,21 +502,8 @@ pub fn dimension_light(
     blocks: &[Vec<Vec<u32>>],
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     let kind = dimension.dimension_type();
-    if kind.height > WORLD_HEIGHT {
-        return Err(format!(
-            "{} is taller than the light frame",
-            dimension.name()
-        ));
-    }
-    let pad = |layers: &[Vec<u32>]| -> Vec<Vec<u32>> {
-        let mut padded = layers.to_vec();
-        padded.resize_with(WORLD_HEIGHT as usize, || {
-            vec![mc_bamboo_data::blocks::AIR; 256]
-        });
-        padded
-    };
-    let padded: Vec<Vec<Vec<u32>>> = blocks.iter().map(|layers| pad(layers)).collect();
-    let columns: Vec<(ChunkPos, &[Vec<u32>])> = padded
+    let height = LevelHeight::new(kind.min_y, kind.height);
+    let columns: Vec<(ChunkPos, &[Vec<u32>])> = blocks
         .iter()
         .enumerate()
         .map(|(grid, layers)| {
@@ -532,47 +512,50 @@ pub fn dimension_light(
             (ChunkPos::new(x + dx, z + dz), layers.as_slice())
         })
         .collect();
-    let light = generate_light_from_layers(ChunkPos::new(x, z), &columns)
-        .map_err(|error| format!("{} ({x},{z}): engine: {error}", dimension.name()))?;
-    let center = GeneratedChunk {
-        blocks: padded[4].clone(),
-        biomes: vec![vec![registries::biome::PLAINS as u32; BIOME_CELLS]; SECTION_COUNT],
-        heightmaps: Default::default(),
-        post_processing: Vec::new(),
-        block_entities: Vec::new(),
-        entities: Vec::new(),
-    };
-    let region = build_region_column(&center)
-        .map_err(|error| format!("{} ({x},{z}): column: {error}", dimension.name()))?;
-    let (mut sky, mut block) = light_cells(&region, &light)?;
-    let cells = kind.height as usize * 256;
-    sky.truncate(cells);
-    block.truncate(cells);
-    if !kind.has_skylight {
-        sky.fill(0);
+    let light =
+        generate_light_from_layers_in(ChunkPos::new(x, z), &columns, height, kind.has_skylight)
+            .map_err(|error| format!("{} ({x},{z}): engine: {error}", dimension.name()))?;
+    if !kind.has_skylight && light.sky.iter().any(Option::is_some) {
+        return Err(format!(
+            "{} ({x},{z}): sky light stored without a sky light engine",
+            dimension.name()
+        ));
     }
-    Ok((sky, block))
+    light_cells(height, kind.has_skylight, &light)
+        .map_err(|error| format!("{} ({x},{z}): column: {error}", dimension.name()))
 }
 
-/// 把 `GeneratedLight` 装进真正的 `ChunkColumn`（走官方 `None` 段天空光回退），
-/// 读出整柱逐格天空光 / 方块光（主世界帧，`y` 从 `MIN_Y` 起）。
+/// 把 `GeneratedLight` 装进这个维度高度的 `ChunkColumn`（走官方 `None` 段天空光回退，
+/// 没有天空光时读成 0），读出整柱逐格天空光 / 方块光，`y` 从 `min_y` 起。逐格读光照
+/// 只看光照段，所以方块段用全空气。
 ///
-/// Install `GeneratedLight` into a real `ChunkColumn` (vanilla's `None`-section sky
-/// fallback) and read the whole column's per-cell sky / block light (overworld frame,
-/// `y` from `MIN_Y`).
+/// Install `GeneratedLight` into a `ChunkColumn` of the dimension's height (vanilla's
+/// `None`-section sky fallback; 0 without sky light) and read every cell's sky / block
+/// light, `y` from `min_y`. Reading light only looks at the light sections, so the
+/// block sections are all air.
 fn light_cells(
-    center: &RegionColumn,
+    height: LevelHeight,
+    has_skylight: bool,
     light: &GeneratedLight,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
-    let mut parts = ChunkColumnParts::read_from(center.parts().column);
+    let mut parts = ChunkColumnParts::empty_in(height, has_skylight);
+    parts.sections = vec![
+        SectionParts {
+            block_palette: vec![mc_bamboo_data::blocks::AIR],
+            block_data: Vec::new(),
+            biome_palette: vec![registries::biome::PLAINS as u32],
+            biome_data: Vec::new(),
+        };
+        height.section_count()
+    ];
     parts.light = [light.sky.clone(), light.block.clone()];
     parts.light_on = true;
     let column = ChunkColumn::from_parts(parts)
         .map_err(|error| format!("cannot install generated light: {error}"))?;
-    let cells = WORLD_HEIGHT as usize * 256;
+    let cells = height.height() as usize * 256;
     let mut sky = Vec::with_capacity(cells);
     let mut block = Vec::with_capacity(cells);
-    for y in MIN_Y..MIN_Y + WORLD_HEIGHT {
+    for y in height.min_y()..height.top_y() {
         for x in 0..16 {
             for z in 0..16 {
                 let at = BlockPos::new(x, y, z);

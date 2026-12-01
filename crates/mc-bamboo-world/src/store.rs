@@ -15,7 +15,7 @@ use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, sign::SignContent};
 use mc_bamboo_data::{block_of_state, facts, registries::block_entity_type, state_facts};
 
 use crate::{
-    MIN_Y, WORLD_HEIGHT,
+    LevelHeight,
     chunk::{Chunk, HeightmapKind, Section},
     column::{ChunkColumn, LightPending},
     flat,
@@ -121,10 +121,19 @@ impl PristineMark {
 }
 
 impl ChunkStore {
-    /// 用 `template` 作为所有没改过的区块的内容，并算好它的光照。
-    pub fn new(mut template: Chunk) -> Self {
+    /// 用 `template` 作为所有没改过的区块的内容，并算好它的光照。世界高度跟 `template`，有天空光。
+    pub fn new(template: Chunk) -> Self {
+        Self::new_in(template, true)
+    }
+
+    /// 和 [`new`](Self::new) 一样，`has_skylight` 为假时（官方 `DimensionType.hasSkyLight`）
+    /// 不建天空光：天空光读成 0，不存也不发。
+    ///
+    /// Like [`new`](Self::new); without sky light (`has_skylight` false) no sky
+    /// light is built: it reads as 0 and is neither stored nor sent.
+    pub fn new_in(mut template: Chunk, has_skylight: bool) -> Self {
         template.initialize_light_sources();
-        let light = LevelLight::for_template(&template);
+        let light = LevelLight::for_template(&template, has_skylight);
         Self {
             template,
             edited: EditedChunks::default(),
@@ -147,11 +156,53 @@ impl ChunkStore {
     /// 和无限模式的区别在光照存储：没加载的位置没有光照柱，方块变化引起的邻居计数
     /// 更新不会给它建柱；加载进来时由 `rebind_area` 按当时的方块重算。
     pub fn loaded() -> Self {
-        let mut store = Self::new(flat::generate_chunk());
+        Self::into_loaded(Self::new(flat::generate_chunk()))
+    }
+
+    /// 已加载模式的一个维度：世界高度 `height`，`has_skylight` 指定有没有天空光。
+    /// 主世界（−64..320、有天空光）和 [`loaded`](Self::loaded) 完全相同；别的高度用全空气的
+    /// 模板（已加载模式下没加载的位置不读模板）。
+    ///
+    /// Loaded mode for one dimension. The overworld shape is exactly
+    /// [`loaded`](Self::loaded); other heights use an all-air template (loaded
+    /// mode never reads the template for unloaded positions).
+    pub fn loaded_in(height: LevelHeight, has_skylight: bool) -> Self {
+        if height == LevelHeight::OVERWORLD && has_skylight {
+            return Self::loaded();
+        }
+        let template = Chunk::empty_in(height, mc_bamboo_data::registries::biome::PLAINS as u32);
+        Self::into_loaded(Self::new_in(template, has_skylight))
+    }
+
+    /// 已加载模式的一个维度，高度和天空光照维度事实表。
+    ///
+    /// Loaded mode for a dimension, shaped by its fact table.
+    pub fn loaded_for(facts: &mc_bamboo_data::dimension::DimensionFacts) -> Self {
+        Self::loaded_in(LevelHeight::of(facts), facts.has_skylight)
+    }
+
+    fn into_loaded(mut store: Self) -> Self {
         store.loaded = Some(HashSet::default());
         store.light.set_loaded(Some(HashSet::default()));
         store.pristine.clear();
         store
+    }
+
+    /// 世界高度。
+    #[inline]
+    pub fn height(&self) -> LevelHeight {
+        self.template.height()
+    }
+
+    /// 这一层在世界高度里。
+    #[inline]
+    fn is_inside_world(&self, y: i32) -> bool {
+        self.template.height().contains(y)
+    }
+
+    /// 这个维度有没有天空光。
+    pub fn has_skylight(&self) -> bool {
+        self.light.has_skylight()
     }
 
     /// 是不是已加载模式。
@@ -363,20 +414,41 @@ impl ChunkStore {
 
     /// 读取方块状态。高度超出世界、或者已加载模式下这个区块没加载时返回 `None`。
     /// 坐标可以直接来自客户端。
+    ///
+    /// 这是整个服务端最热的读，强制内联：世界高度变成字段以后，不强制时编译器在
+    /// `block_read_cost` 里不再内联它，一次读多出约 2 ns 的调用开销（量过，见
+    /// `docs/performance-optimizations.md` 第 41 节）。
+    ///
+    /// The hottest read of the server, force-inlined: with the world height as a
+    /// field the compiler stopped inlining it in `block_read_cost`, adding about
+    /// 2 ns of call overhead per read (measured, see section 41 of
+    /// `docs/performance-optimizations.md`).
+    #[inline(always)]
     pub fn block(&self, pos: BlockPos) -> Option<u32> {
-        if !is_inside_world(pos.y) {
-            return None;
-        }
+        // 离世界底部的层数先按区块表自己的高度算好、查好界：这一步和查区块表互不依赖，
+        // 读区块时就不用再等区块里的高度，读方块的依赖链和高度是常量时一样长。
+        // The offset from the world bottom comes from the store's own height,
+        // independent of the chunk lookup, so the read does not wait on the
+        // chunk's height and the dependency chain is as short as with a constant.
+        let offset = self.world_offset(pos.y)?;
         Some(
             self.loaded_chunk(pos.chunk())?
-                .block(local(pos.x), pos.y, local(pos.z)),
+                .block_at_offset(local(pos.x), offset, local(pos.z)),
         )
+    }
+
+    /// `y` 离世界底部的层数，世界外是 `None`。
+    #[inline]
+    fn world_offset(&self, y: i32) -> Option<u32> {
+        let height = self.template.height();
+        let offset = y.wrapping_sub(height.min_y()) as u32;
+        (offset < height.height() as u32).then_some(offset)
     }
 
     /// `getHeightmapPos(MOTION_BLOCKING, pos).getY()`，读区块里一直维护着的高度图。
     /// 高度超出世界时返回 `None`。
     pub fn heightmap_y(&self, pos: BlockPos) -> Option<i32> {
-        if !is_inside_world(pos.y) {
+        if !self.is_inside_world(pos.y) {
             return None;
         }
         self.column_height(HeightmapKind::MotionBlocking, pos.x, pos.z)
@@ -404,7 +476,7 @@ impl ChunkStore {
 
     /// 这一格所在 quart 位置的群系注册表 ID。高度超出世界时返回 `None`。
     pub fn biome_at(&self, pos: BlockPos) -> Option<u32> {
-        if !is_inside_world(pos.y) {
+        if !self.is_inside_world(pos.y) {
             return None;
         }
         Some(
@@ -456,9 +528,8 @@ impl ChunkStore {
             return false;
         }
         let chunk = self.edited.get(&pos).unwrap_or(&self.template);
-        let index = match usize::try_from(section_y - (MIN_Y >> 4)) {
-            Ok(index) => index,
-            Err(_) => return false,
+        let Some(index) = chunk.height().section_index(section_y) else {
+            return false;
         };
         let Some(section) = chunk.sections().get(index) else {
             return false;
@@ -486,8 +557,9 @@ impl ChunkStore {
             return false;
         }
         let chunk = self.edited.get(&pos).unwrap_or(&self.template);
-        usize::try_from(section_y - (MIN_Y >> 4))
-            .ok()
+        chunk
+            .height()
+            .section_index(section_y)
             .and_then(|index| chunk.sections().get(index))
             .is_some_and(Section::is_randomly_ticking)
     }
@@ -553,7 +625,7 @@ impl ChunkStore {
     /// 告示牌方块还没写过字时返回空白内容：官方也是按状态临时建一个空的方块实体。
     /// 不是告示牌方块时返回 `None`。
     pub fn sign(&self, pos: BlockPos) -> Option<SignContent> {
-        if !is_inside_world(pos.y) || !self.is_loaded(pos.chunk()) {
+        if !self.is_inside_world(pos.y) || !self.is_loaded(pos.chunk()) {
             return None;
         }
         let (x, z) = (local(pos.x), local(pos.z));
@@ -566,7 +638,7 @@ impl ChunkStore {
 
     /// 改写告示牌内容。这一格不是告示牌方块时什么也不做，返回 `false`。
     pub fn set_sign(&mut self, pos: BlockPos, content: SignContent) -> bool {
-        if !is_inside_world(pos.y) || !self.is_loaded(pos.chunk()) {
+        if !self.is_inside_world(pos.y) || !self.is_loaded(pos.chunk()) {
             return false;
         }
         let (x, z) = (local(pos.x), local(pos.z));
@@ -583,7 +655,7 @@ impl ChunkStore {
     /// 内容由 `mc-bamboo-game` 算好写进来：这一层不认识物品组件，只负责跟着方块存和丢。
     /// 告示牌不走这里，它的内容在 [`sign`](Self::sign)。
     pub fn update_tag(&self, pos: BlockPos) -> Option<&[u8]> {
-        if !is_inside_world(pos.y) || !self.is_loaded(pos.chunk()) {
+        if !self.is_inside_world(pos.y) || !self.is_loaded(pos.chunk()) {
             return None;
         }
         self.chunk(pos.chunk())
@@ -594,7 +666,7 @@ impl ChunkStore {
     ///
     /// 这一格没有方块实体时什么也不做，返回 `false`。
     pub fn set_update_tag(&mut self, pos: BlockPos, tag: Option<Vec<u8>>) -> bool {
-        if !is_inside_world(pos.y) || !self.is_loaded(pos.chunk()) {
+        if !self.is_inside_world(pos.y) || !self.is_loaded(pos.chunk()) {
             return false;
         }
         let (x, z) = (local(pos.x), local(pos.z));
@@ -618,7 +690,7 @@ impl ChunkStore {
     /// Replace the preserved block entity entry of this cell (the one a save merges
     /// after a `/data block` write). Does nothing and returns `false` without a block entity.
     pub fn set_preserved_block_entity(&mut self, pos: BlockPos, tag: mc_bamboo_nbt::Tag) -> bool {
-        if !is_inside_world(pos.y) || !self.is_loaded(pos.chunk()) {
+        if !self.is_inside_world(pos.y) || !self.is_loaded(pos.chunk()) {
             return false;
         }
         let (x, z) = (local(pos.x), local(pos.z));
@@ -699,10 +771,10 @@ impl ChunkStore {
     /// `getBrightness`：一格的天空光或者方块光。
     pub fn light_value(&self, layer: LightLayer, pos: BlockPos) -> u8 {
         if !self.is_loaded(pos.chunk()) {
-            // 没加载的位置读成超平坦稳态的值：天空光 15、方块光 0。
+            // 没加载的位置读成超平坦稳态的值：天空光 15、方块光 0。没有天空光的维度天空光是 0。
             return match layer {
-                LightLayer::Sky => 15,
-                LightLayer::Block => 0,
+                LightLayer::Sky if self.light.has_skylight() => 15,
+                LightLayer::Sky | LightLayer::Block => 0,
             };
         }
         self.light.light_value(layer, pos)
@@ -746,7 +818,12 @@ impl ChunkStore {
             .copied()
             .unwrap_or(PristineMark::TEMPLATE);
         let pristine = mark.from_generator && mark.revision == self.revision(pos);
-        Some(crate::column::ChunkColumn::new(chunk, light, pristine))
+        Some(crate::column::ChunkColumn::new(
+            chunk,
+            light,
+            pristine,
+            self.light.has_skylight(),
+        ))
     }
 
     /// 把 `pos` 这个区块整个拿走。之后这个位置读起来和没改过的区块一样（模板）。
@@ -789,7 +866,13 @@ impl ChunkStore {
         } = self;
         engine.rebind_area(pos, Self::chunks_view(template, edited, loaded.as_ref()));
         self.edited.bump_revision(pos);
-        Ok(Box::new(ChunkColumn::new(chunk, column_light, pristine)))
+        let has_skylight = self.light.has_skylight();
+        Ok(Box::new(ChunkColumn::new(
+            chunk,
+            column_light,
+            pristine,
+            has_skylight,
+        )))
     }
 
     /// 把一个区块束放到 `pos`。这个位置原来的内容被整个换掉。
@@ -812,6 +895,14 @@ impl ChunkStore {
         if !self.light.ready_to_move_columns() {
             return Err((LightPending, column));
         }
+        // 盒子只能放回同一种维度：高度不同时段号对不上，天空光有无不同时光照对不上。
+        // 这是调用方的程序错误（维度没对上），不是坏数据。
+        // A box only fits a store of the same shape; a mismatch is a caller bug.
+        assert!(
+            column.chunk().height() == self.height()
+                && column.has_skylight() == self.light.has_skylight(),
+            "区块束和区块表不是同一种维度"
+        );
         let from_generator = column.untouched();
         let (chunk, column_light) = column.into_parts();
         let inhabited = chunk.archive().inhabited_time;
@@ -972,6 +1063,10 @@ impl ChunkStore {
         if !self.ready_to_split() || !other.ready_to_split() {
             return Err((LightPending, Box::new(other)));
         }
+        assert!(
+            self.height() == other.height() && self.has_skylight() == other.has_skylight(),
+            "不同维度的区块表不能合并"
+        );
         let mine = self.loaded.as_ref().expect("已加载模式");
         let theirs = other.loaded.as_ref().expect("已加载模式");
         for &pos in theirs {
@@ -1021,10 +1116,6 @@ const NEIGHBOURS: [(i32, i32); 8] = [
     (1, 1),
 ];
 
-const fn is_inside_world(y: i32) -> bool {
-    y >= MIN_Y && y < MIN_Y + WORLD_HEIGHT
-}
-
 /// `isAir`。
 fn is_air(state: u32) -> bool {
     state_facts(state) & facts::AIR != 0
@@ -1044,12 +1135,15 @@ const fn local(coordinate: i32) -> usize {
 }
 
 #[cfg(test)]
+mod height_tests;
+#[cfg(test)]
 mod loaded_tests;
 #[cfg(test)]
 mod tests {
     use mc_bamboo_data::blocks;
 
     use super::*;
+    use crate::MIN_Y;
 
     #[test]
     fn untouched_chunks_read_the_template() {

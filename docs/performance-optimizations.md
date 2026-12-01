@@ -6004,3 +6004,68 @@ cb-d3-review；8 / 12 线程 × reply / paced × 3 轮，每轮 before / after �
   after 相同，也和 §38 的前缀相同。`quota_deferrals` / `skip_limit_hits` 全部为 0。
 - 收回等待 p99 after 多数在 56–512 µs，有一轮 12 线程 Reply 到 1.5 ms（before 36–288 µs）：
   一个窗口里能收的回执更多了，单次 `async_pump` 的小批更满。只是单轮读数，没有深究。
+
+## 41. 世界高度参数化：读方块、光照、区块编码、`wg-perf` 前后对比（2026-12-01，分支 `dim-d1`）
+
+多维度 S1（`.deps/reviews/dimension-design-1130.md` 2.5 节）把 `MIN_Y` / `WORLD_HEIGHT` /
+`SECTION_COUNT` / `LIGHT_SECTION_COUNT` 这些编译期常量换成区块、区块表、光照存储、POI 表各带的
+`LevelHeight`。热路径上 `(y - MIN_Y) >> 4` 从常量变成读字段，设计稿要求必须量，退化超过 1%
+就按高度单态化。
+
+### 41.1 口径
+
+before = main `704b9596`（把这个分支改过的文件 `git checkout origin/main --` 回去编），after =
+`eb79934a`。四项基准各编一份 release 二进制留着，交替跑：
+
+```sh
+cargo test --release -p mc-bamboo-world --lib block_read_cost -- --ignored --nocapture
+cargo run --release -p mc-bamboo-world --example light_cost
+cargo test --release -p mc-bamboo-game send_cost -- --ignored --nocapture
+./target/release/mc-bamboo-vanilla wg-perf --seeds 1 --chunks 4 \
+    --biomes minecraft:plains,minecraft:forest --repeat 2 --skip-aux
+```
+
+测量时机器上同时跑着十来个工作树的编译和对拍，负载 60–120，墙钟同一个二进制两轮能差
+一倍以上。所以主要看 `/usr/bin/time -l` 的 **instructions retired**（同样的工作量每次几乎
+一样，不受别的进程影响），墙钟和 cycles 只取多轮交替的最小值 / 中位数作旁证。
+
+### 41.2 第一版的两处退化和改法
+
+1. **读方块慢了约 20%**（`block_read_cost` 交替 6 轮、每轮 3 次取最小，无限模式 7.19 →
+   9.36 ms、已加载 7.29 → 8.66 ms）。先把离世界底部的层数改成按区块表自己的高度、在查区块
+   之前算好查好界（和查区块表互不依赖，读区块时不用等区块里的高度），仍是 7.48 → 8.82 /
+   7.05 → 8.55 ms。反汇编看到基准循环里 `ChunkStore::block` 不再内联（before 0 处调用，
+   after 4 处 `bl`）：高度从常量变成字段后函数体变了，编译器的内联取舍跟着变。再给
+   `ChunkStore::block` 标 `#[inline(always)]` 以后不比 before 慢（下面 41.3）。
+2. **光照多跑了 2.5% 的指令**（`light_cost` 169.0 → 173.2 G）。逐个试：段号换算改回常量
+   168.7 G，说明全是它；把段范围在光照存储里预先算成字段仍有 171.7 G（+1.6%，字段读不出
+   循环）。最后的做法是让光照柱的数组在各个维度都按主世界的段号框排（−5 到 20），0..256 的
+   维度用其中的 −1 到 16：段号换算又是减一个常数，和维度无关，不用为两种高度各编一份引擎。
+   顺带把天空光源表的「整列通到世界底下」从 `minY - 1` 换成一个比任何世界都低的常数，表里
+   不用再存高度。
+
+### 41.3 结果
+
+instructions retired，两轮（G）：
+
+| 基准 | before | after | 差 |
+|---|---|---|---|
+| `block_read_cost`（含建 2209 个区块的准备） | 25.397 / 25.379 | 25.310 / 25.323 | −0.3% |
+| `light_cost` | 168.940 / 168.999 | 168.951 / 168.976 | 0.0% |
+| `send_cost`（含盖 81 间房子） | 7.308 / 7.410 | 7.337 / 7.429 | +0.3%（两轮之间本身差 1.4%） |
+| `wg-perf`（2 群系 × 4 区块 × 2 遍） | 42.968 / 43.163 | 43.017 / 43.192 | +0.1% |
+
+旁证：
+
+- `block_read_cost` 6 轮交替、每轮 5 次（ms，最小 / 中位）：无限模式 7.276 / 8.960 → 6.750 /
+  8.073，已加载 7.156 / 8.798 → 6.456 / 8.593。`ChunkStore::block` 现在在跨 crate 的调用点也能
+  内联（以前没有 `#[inline]`，游戏层每次读都是一次函数调用）。
+- `light_cost` 6 轮交替的 cycles（G，最小 / 中位）：24.31 / 25.08 → 24.39 / 24.55。
+- `send_cost` 包体编码 6 轮最小 4.380 → 4.280 µs/区块。
+
+所以没有做按高度的单态化：两处退化找到原因后分别消掉了，剩下的差都在测量噪声里。
+
+### 41.4 复现
+
+`target/agent-tmp/` 下的脚本只在工作树里，命令就是 41.1 的四条；指令数用
+`/usr/bin/time -l <命令> 2>&1 | grep 'instructions retired'`。

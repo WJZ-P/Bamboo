@@ -13,9 +13,9 @@ use mc_bamboo_data::{blocks, registries::biome};
 use mc_bamboo_nbt::Tag;
 
 use crate::{
-    SECTION_COUNT,
+    LevelHeight, MAX_LIGHT_SECTION_COUNT,
     chunk::{Chunk, ChunkArchiveMeta, HeightmapKind, Section},
-    light::{DataLayer, LIGHT_SECTION_COUNT, LightColumn, MIN_LIGHT_SECTION, SectionPos},
+    light::{DataLayer, LightColumn, SectionPos, frame_slot},
     palette::{PackedError, PalettedContainer},
 };
 
@@ -58,11 +58,16 @@ pub struct PristineParts(ChunkColumnParts);
 /// 段数、调色板长度、打包数组长度、状态 ID、坐标越界都会返回 [`ColumnPartsError`]。
 #[derive(Debug, Clone)]
 pub struct ChunkColumnParts {
-    /// 24 个方块段，从世界最低段往上。
+    /// 这个区块所在维度的世界高度，缺省是主世界。
+    pub height: LevelHeight,
+    /// 这个维度有没有天空光（官方 `DimensionType.hasSkyLight`），缺省有。没有时
+    /// [`light`](Self::light) 里的天空光必须全是 `None`。
+    pub has_skylight: bool,
+    /// 方块段（主世界 24 段），从世界最低段往上。
     pub sections: Vec<SectionParts>,
     /// 四种高度图，和 [`HeightmapKind::ALL`] 一一对应；`None` 时从方块重算。
     pub heightmaps: [Option<Vec<u64>>; HeightmapKind::ALL.len()],
-    /// 26 个光照段，从 [`MIN_LIGHT_SECTION`] 往上，天空光在前、方块光在后。
+    /// 光照段（主世界 26 段），从 [`LevelHeight::min_light_section`] 往上，天空光在前、方块光在后。
     /// `None` 表示官方没存这一段的光照，和 `DataLayer::Filled(0)` 不同。
     pub light: [Vec<Option<DataLayer>>; 2],
     /// `isLightOn`。
@@ -92,16 +97,31 @@ pub enum ColumnPartsError {
     UnknownBiome(u32),
     #[error("heightmap words cannot describe 256 columns")]
     BadHeightmap,
+    #[error("sky light given for a dimension without sky light")]
+    UnexpectedSkyLight,
     #[error("position ({x}, {y}, {z}) is outside the chunk")]
     BadPosition { x: usize, y: i32, z: usize },
 }
 
 impl Default for ChunkColumnParts {
+    /// 主世界的空部件：没有方块段，光照段全是 `None`。
     fn default() -> Self {
+        Self::empty_in(LevelHeight::OVERWORLD, true)
+    }
+}
+
+impl ChunkColumnParts {
+    /// `height` 高、`has_skylight` 指定有没有天空光的空部件：没有方块段，光照段全是 `None`。
+    ///
+    /// Empty parts for a dimension of the given height and sky light: no block
+    /// sections, every light section `None`.
+    pub fn empty_in(height: LevelHeight, has_skylight: bool) -> Self {
         Self {
+            height,
+            has_skylight,
             sections: Vec::new(),
             heightmaps: std::array::from_fn(|_| None),
-            light: std::array::from_fn(|_| vec![None; LIGHT_SECTION_COUNT]),
+            light: std::array::from_fn(|_| vec![None; height.light_section_count()]),
             light_on: false,
             signs: Vec::new(),
             update_tags: Vec::new(),
@@ -109,9 +129,7 @@ impl Default for ChunkColumnParts {
             archive: ChunkArchiveMeta::default(),
         }
     }
-}
 
-impl ChunkColumnParts {
     /// 从现有的区块束读出全部内容，字段和 [`ChunkColumn::from_parts`] 的输入一一对应。
     pub fn read_from(column: &ChunkColumn) -> Self {
         let sections = column
@@ -131,18 +149,19 @@ impl ChunkColumnParts {
             .collect();
         let heightmaps =
             std::array::from_fn(|index| Some(column.chunk.heightmap(HeightmapKind::ALL[index])));
+        let height = column.chunk.height();
         let light = std::array::from_fn(|layer_index| {
             let layer = if layer_index == 0 {
                 LightLayer::Sky
             } else {
                 LightLayer::Block
             };
-            (0..LIGHT_SECTION_COUNT)
+            (0..height.light_section_count())
                 .map(|slot| {
                     column
                         .section(
                             layer,
-                            SectionPos::new(0, MIN_LIGHT_SECTION + slot as i32, 0),
+                            SectionPos::new(0, height.min_light_section() + slot as i32, 0),
                         )
                         .cloned()
                 })
@@ -164,10 +183,12 @@ impl ChunkColumnParts {
             .map(|(x, y, z, kind, tag)| (x, y, z, kind, tag.clone()))
             .collect();
         Self {
+            height,
+            has_skylight: column.has_skylight,
             sections,
             heightmaps,
             light,
-            light_on: column.sky.light_on(),
+            light_on: column.light_on(),
             signs,
             update_tags,
             preserved_block_entities,
@@ -183,13 +204,15 @@ impl ChunkColumnParts {
 #[derive(Debug, Clone)]
 pub struct ChunkColumn {
     chunk: Chunk,
-    /// 这一柱的天空光，含每段的状态和“光照已打开”。
+    /// 这一柱的天空光，含每段的状态和“光照已打开”。没有天空光的维度里什么都不存。
     sky: LightColumn,
     /// 这一柱的方块光。
     block: LightColumn,
     /// 从生成器出来之后有没有被写过。放进 [`ChunkStore`](super::store::ChunkStore)
     /// 时按版本号维护，取出来时直接读这个标记，不必再逐项比较内容。
     untouched: bool,
+    /// 这个维度有没有天空光。没有时天空光一律读成 0。
+    has_skylight: bool,
 }
 
 impl ChunkColumn {
@@ -203,21 +226,25 @@ impl ChunkColumn {
     /// 光照的 `sectionStates` 只按「这一柱」重建：跨到相邻区块柱的邻居计数这里
     /// 看不到，放进 `ChunkStore` 时由 `insert_column` 按目标世界的方块重新登记。
     pub fn from_parts(parts: ChunkColumnParts) -> Result<Self, ColumnPartsError> {
-        if parts.sections.len() != SECTION_COUNT {
+        let height = parts.height;
+        if parts.sections.len() != height.section_count() {
             return Err(ColumnPartsError::WrongSectionCount {
-                expected: SECTION_COUNT,
+                expected: height.section_count(),
                 actual: parts.sections.len(),
             });
         }
         for layer in &parts.light {
-            if layer.len() != LIGHT_SECTION_COUNT {
+            if layer.len() != height.light_section_count() {
                 return Err(ColumnPartsError::WrongLightSectionCount {
-                    expected: LIGHT_SECTION_COUNT,
+                    expected: height.light_section_count(),
                     actual: layer.len(),
                 });
             }
         }
-        let mut sections = Vec::with_capacity(SECTION_COUNT);
+        if !parts.has_skylight && parts.light[0].iter().any(Option::is_some) {
+            return Err(ColumnPartsError::UnexpectedSkyLight);
+        }
+        let mut sections = Vec::with_capacity(height.section_count());
         for section in parts.sections {
             for &state in &section.block_palette {
                 if state >= blocks::TOTAL_STATES {
@@ -235,7 +262,7 @@ impl ChunkColumn {
                 PalettedContainer::from_biomes_disk(section.biome_palette, section.biome_data)?;
             sections.push(Section::from_disk(blocks, biomes));
         }
-        let mut chunk = Chunk::from_sections(sections, &parts.heightmaps)?;
+        let mut chunk = Chunk::from_sections(height, sections, &parts.heightmaps)?;
         for (x, y, z, content) in parts.signs {
             chunk.put_sign(x, y, z, content)?;
         }
@@ -246,14 +273,20 @@ impl ChunkColumn {
             chunk.put_preserved_block_entity(x, y, z, kind, tag)?;
         }
         chunk.set_archive(parts.archive);
-        let mut has_blocks = [false; LIGHT_SECTION_COUNT];
+        // 光照柱的数组按共用的段号框排（见 `LightColumn`），这个世界的光照段从
+        // `first_light` 开始，方块段再往上一格。
+        let first_light =
+            frame_slot(height.min_light_section()).expect("世界高度在光照柱的段号框里");
+        let mut has_blocks = [false; MAX_LIGHT_SECTION_COUNT];
         for (index, section) in chunk.sections().iter().enumerate() {
-            has_blocks[index + 1] = !section.is_empty();
+            has_blocks[first_light + 1 + index] = !section.is_empty();
         }
         let columns = parts.light.map(|layers| {
-            let array: [Option<DataLayer>; LIGHT_SECTION_COUNT] = layers
-                .try_into()
-                .unwrap_or_else(|_| unreachable!("上面已经校验过光照段数"));
+            let mut array: [Option<DataLayer>; MAX_LIGHT_SECTION_COUNT] =
+                [const { None }; MAX_LIGHT_SECTION_COUNT];
+            for (slot, layer) in array[first_light..].iter_mut().zip(layers) {
+                *slot = layer;
+            }
             LightColumn::from_layers(array, &has_blocks, parts.light_on)
         });
         let [sky, block] = columns;
@@ -263,15 +296,22 @@ impl ChunkColumn {
             block,
             // 读盘/解码得到的盒子不知道它是不是生成器原样，宁可当改过。
             untouched: false,
+            has_skylight: parts.has_skylight,
         })
     }
 
-    pub(super) fn new(chunk: Chunk, [sky, block]: [LightColumn; 2], untouched: bool) -> Self {
+    pub(super) fn new(
+        chunk: Chunk,
+        [sky, block]: [LightColumn; 2],
+        untouched: bool,
+        has_skylight: bool,
+    ) -> Self {
         Self {
             chunk,
             sky,
             block,
             untouched,
+            has_skylight,
         }
     }
 
@@ -297,6 +337,11 @@ impl ChunkColumn {
 
     pub(super) fn into_parts(self) -> (Chunk, [LightColumn; 2]) {
         (self.chunk, [self.sky, self.block])
+    }
+
+    /// 这个维度有没有天空光。
+    pub fn has_skylight(&self) -> bool {
+        self.has_skylight
     }
 
     /// 这个区块的方块、高度图、方块实体类型、告示牌、update tag 和天空光源。
@@ -353,15 +398,18 @@ impl ChunkColumn {
 
     /// `getDataLayerData`：一个光照段存的数据，没存时是 `None`。
     /// `section` 是段坐标，其中 x、z 是这个区块的位置，y 以段为单位，范围见
-    /// [`MIN_LIGHT_SECTION`](crate::light::MIN_LIGHT_SECTION)。
+    /// [`LevelHeight::min_light_section`]。
     pub fn section(&self, layer: LightLayer, section: SectionPos) -> Option<&DataLayer> {
         self.column(layer).layer(section.y)
     }
 
     /// `getLightValue`：这一柱里一格的天空光或者方块光。
     /// `pos` 是区块内坐标：x、z 在 0 到 15，y 是世界高度。
-    /// 天空光在没存光照的段里读上面最近一段的最底一层。
+    /// 天空光在没存光照的段里读上面最近一段的最底一层；没有天空光的维度天空光是 0。
     pub fn light_value(&self, layer: LightLayer, pos: BlockPos) -> u8 {
+        if layer == LightLayer::Sky && !self.has_skylight {
+            return 0;
+        }
         self.column(layer).light_value(
             layer,
             pos.y >> 4,
@@ -377,8 +425,9 @@ impl ChunkColumn {
     }
 
     /// `isLightOn`：这一柱的光照算完了没有，对应区块 NBT 里的 `isLightOn`。
+    /// 两层的开关总是一起开（没有天空光时天空光那一柱跟着方块光），读方块光的。
     pub fn light_on(&self) -> bool {
-        self.sky.light_on()
+        self.block.light_on()
     }
 
     fn column(&self, layer: LightLayer) -> &LightColumn {

@@ -19,8 +19,9 @@ use mc_bamboo_protocol::packet::{
     play::LevelChunkWithLight,
 };
 use mc_bamboo_world::{
+    MAX_LIGHT_SECTION_COUNT,
     chunk::{Chunk, HeightmapKind, Section},
-    light::{LIGHT_SECTION_COUNT, LevelLight, MIN_LIGHT_SECTION, SectionPos},
+    light::{LevelLight, SectionPos},
     palette::{PaletteView, PalettedContainer},
     store::ChunkStore,
 };
@@ -31,8 +32,9 @@ use crate::{outgoing::SharedFrames, profiler::Profiler, sign};
 
 /// 方块和光照都没改过的区块共用模板的编码，随便取一个还没改过的位置编出来就行。
 const TEMPLATE_POS: ChunkPos = ChunkPos::new(0, 0);
-/// 光照段全选：区块包带上全部 26 段。
-const ALL_SECTIONS: u32 = (1 << LIGHT_SECTION_COUNT) - 1;
+/// 光照段全选：区块包带上这个世界的全部光照段（主世界 26 段）。只选世界里有的段，
+/// 多出来的位在 [`LightSections::collect`] 里按世界高度截掉。
+const ALL_SECTIONS: u32 = (1 << MAX_LIGHT_SECTION_COUNT) - 1;
 
 /// 一个区块此刻的内容。没改过的区块共用 `template_body`，改过的从 `cache` 拿。
 pub(crate) fn chunk_body<'a>(
@@ -195,7 +197,9 @@ pub(crate) struct LightSections<'a> {
 }
 
 impl<'a> LightSections<'a> {
-    /// `selected` 的第 n 位选中第 n 段。不存光照的段两个掩码里都没有，空数据只标在空掩码里。
+    /// `selected` 的第 n 位选中从这个世界最低的光照段数起的第 n 段，只看世界的光照段范围
+    /// （官方 `getMinLightSection` 起 `getLightSectionCount` 段）。不存光照的段两个掩码里都没有，
+    /// 空数据只标在空掩码里。没有天空光的维度天空光一段都不存，两个掩码都是空的。
     pub(crate) fn collect(
         light: &'a LevelLight,
         layer: LightLayer,
@@ -207,11 +211,12 @@ impl<'a> LightSections<'a> {
             empty_mask: 0,
             updates: Vec::new(),
         };
-        for index in 0..LIGHT_SECTION_COUNT {
+        let height = light.height();
+        for index in 0..height.light_section_count() {
             if selected & 1 << index == 0 {
                 continue;
             }
-            let section = SectionPos::new(pos.x, MIN_LIGHT_SECTION + index as i32, pos.z);
+            let section = SectionPos::new(pos.x, height.min_light_section() + index as i32, pos.z);
             match light.section(layer, section) {
                 None => {}
                 Some(data) if data.is_empty() => sections.empty_mask |= 1 << index,
@@ -344,6 +349,51 @@ mod tests {
         assert_eq!((sky.mask, sky.empty_mask), (0b110, 0b001));
         assert_eq!((block.mask, block.empty_mask), (0, 0b111));
         assert_eq!(sky.updates.len(), 2);
+    }
+
+    /// 下界和末地的区块包：光照段按这个维度的 18 段（-1 到 16）收，掩码不会越出这个范围；
+    /// 下界没有天空光，天空光两个掩码都是空的、不带数据（官方 `ClientboundLightUpdatePacketData`
+    /// 读到的天空光数据全是 null），末地照常带。
+    #[test]
+    fn low_dimension_chunks_send_their_own_light_sections() {
+        use mc_bamboo_data::dimension::{END, NETHER};
+        use mc_bamboo_world::{LevelHeight, chunk::Chunk};
+
+        for facts in [&NETHER, &END] {
+            let height = LevelHeight::of(facts);
+            let mut store = ChunkStore::new_in(Chunk::empty_in(height, 0), facts.has_skylight);
+            for x in 0..16 {
+                for z in 0..16 {
+                    store.set_block(BlockPos::new(x, 255, z), blocks::BEDROCK);
+                }
+            }
+            store.set_block(BlockPos::new(3, 63, 3), blocks::NETHERRACK);
+            store.set_block(BlockPos::new(3, 64, 3), blocks::GLOWSTONE);
+            store.finish_light_updates();
+            let pos = ChunkPos::new(0, 0);
+            assert_eq!(store.chunk(pos).sections().len(), 16);
+            let sky = LightSections::collect(store.light(), LightLayer::Sky, pos, ALL_SECTIONS);
+            let block = LightSections::collect(store.light(), LightLayer::Block, pos, ALL_SECTIONS);
+            let outside = |mask: u64| mask >> height.light_section_count();
+            // 萤石在第 4 段（光照段第 5 位），光照得到它和下面一段（地板那一层）；再往上下
+            // 一段离得超过 15 格，存着但全是 0。
+            assert_eq!(block.mask, 0b11 << 4, "{}", facts.key);
+            assert_ne!(block.empty_mask & 1 << 6, 0);
+            assert_eq!(outside(block.empty_mask), 0);
+            if facts.has_skylight {
+                assert_ne!(sky.mask | sky.empty_mask, 0);
+                assert_eq!(outside(sky.mask | sky.empty_mask), 0);
+                // 顶上的基岩段（第 15 段，第 16 位）和它上面一段（第 17 位）都存着天空光。
+                assert_ne!(sky.mask & 1 << 17, 0);
+            } else {
+                assert_eq!((sky.mask, sky.empty_mask), (0, 0));
+                assert!(sky.updates.is_empty());
+            }
+            // 区块包照常编得出来，和缓存里的一样。
+            let body = encode_chunk(&store, pos);
+            let mut cache = ChunkCache::default();
+            assert_eq!(*cache.body(&store, pos), *body);
+        }
     }
 
     #[test]

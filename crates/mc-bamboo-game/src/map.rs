@@ -35,7 +35,7 @@ use mc_bamboo_protocol::{
     packet::play::{GameMode, MapDecoration, MapItemData, MapPatch},
     text::Component,
 };
-use mc_bamboo_world::{MIN_Y, store::ChunkStore};
+use mc_bamboo_world::store::ChunkStore;
 
 use crate::{
     global::Global,
@@ -1662,6 +1662,7 @@ fn sample_colors_with_step<S>(
     mut write_pixel: impl FnMut(&mut S, usize, usize, u8) -> bool,
 ) {
     let scale: i32 = 1 << scale_shift;
+    let min_y = chunks.height().min_y();
     // Java `Mth.floor(x - centerX) / scale + 64`：整数除法向零截断，与 Rust `/` 一致。
     let px = (player_x - f64::from(center_x)).floor() as i32 / scale + HALF_MAP_SIZE;
     let pz = (player_z - f64::from(center_z)).floor() as i32 / scale + HALF_MAP_SIZE;
@@ -1707,21 +1708,21 @@ fn sample_colors_with_step<S>(
                 for oz in 0..scale {
                     let bx = world_x + ox;
                     let bz = world_z + oz;
-                    let Some(mut y) = chunks.world_surface_y(BlockPos::new(bx, MIN_Y, bz)) else {
+                    let Some(mut y) = chunks.world_surface_y(BlockPos::new(bx, min_y, bz)) else {
                         continue;
                     };
                     let mut state: u32;
-                    if y > MIN_Y {
+                    if y > min_y {
                         loop {
                             y -= 1;
                             state = chunks
                                 .block(BlockPos::new(bx, y, bz))
                                 .unwrap_or(blocks::AIR);
-                            if state_map_color(state) != map_color::NONE || y <= MIN_Y {
+                            if state_map_color(state) != map_color::NONE || y <= min_y {
                                 break;
                             }
                         }
-                        if y > MIN_Y && state_fluid(state).fluid != fluid_reg::EMPTY {
+                        if y > min_y && state_fluid(state).fluid != fluid_reg::EMPTY {
                             let mut y2 = y - 1;
                             loop {
                                 let state2 = chunks
@@ -1729,7 +1730,7 @@ fn sample_colors_with_step<S>(
                                     .unwrap_or(blocks::AIR);
                                 y2 -= 1;
                                 water_depth += 1;
-                                if y2 <= MIN_Y || state_fluid(state2).fluid == fluid_reg::EMPTY {
+                                if y2 <= min_y || state_fluid(state2).fluid == fluid_reg::EMPTY {
                                     break;
                                 }
                             }

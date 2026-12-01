@@ -11,13 +11,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_data::poi::{self, POI_TYPES, for_state};
 
-use crate::{MIN_Y, WORLD_HEIGHT, light::SectionPos, ticket::ChunkHasherBuilder};
+use crate::{LevelHeight, MIN_Y, WORLD_HEIGHT, light::SectionPos, ticket::ChunkHasherBuilder};
 
 /// 官方 `PoiManager.MAX_VILLAGE_DISTANCE`：村庄距离超过 6 段就是「不在村庄里」。
 pub const MAX_VILLAGE_DISTANCE: i32 = 6;
 /// `DistanceTracker` 的缺省级别（7 = 不可达）。
 pub const NO_VILLAGE_LEVEL: i32 = MAX_VILLAGE_DISTANCE + 1;
-/// 最低 / 最高区块段（含端点，官方 `LevelHeightAccessor.getMinSectionY/getMaxSectionY`）。
+/// 主世界最低 / 最高区块段（含端点，官方 `LevelHeightAccessor.getMinSectionY/getMaxSectionY`）。
+/// 别的维度读 [`PoiStore::height`]。
 pub const MIN_SECTION_Y: i32 = MIN_Y >> 4;
 pub const MAX_SECTION_Y: i32 = (MIN_Y + WORLD_HEIGHT - 1) >> 4;
 
@@ -466,11 +467,34 @@ pub struct PoiStore {
     /// `poi-oracle` 的「漏维护计数」改坏自检置位：关掉计数与距离表维护，
     /// 用来确认对拍能抓到这类漏维护。生产路径恒为 false。
     village_count_disabled: bool,
+    /// 世界高度，决定一列有哪些段。缺省是主世界。
+    height: LevelHeight,
 }
 
 impl PoiStore {
+    /// 主世界的 POI 表。
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 世界高度是 `height` 的 POI 表。
+    ///
+    /// A POI table for a world of the given height.
+    pub fn with_height(height: LevelHeight) -> Self {
+        Self {
+            height,
+            ..Self::default()
+        }
+    }
+
+    /// 世界高度。
+    pub fn height(&self) -> LevelHeight {
+        self.height
+    }
+
+    /// 一列的全部段号（含端点）。
+    fn section_range(&self) -> std::ops::RangeInclusive<i32> {
+        self.height.min_section_y()..=self.height.max_section_y()
     }
 
     /// 这个区块的 POI 数据有没有从盘上装载过（含「盘上没有」）。
@@ -481,7 +505,7 @@ impl PoiStore {
     /// 标记一个区块已经处理过盘上的数据；`None` 表示盘上没有 / 读坏了。
     /// 先把这个位置原有的段全部清掉，再按 `column` 装新的（岛合并 / 放入盒子用）。
     pub fn install_chunk(&mut self, pos: ChunkPos, column: Option<Vec<(i32, PoiSection)>>) {
-        for y in MIN_SECTION_Y..=MAX_SECTION_Y {
+        for y in self.section_range() {
             self.sections.remove(&(pos.x, y, pos.z));
         }
         self.loaded_chunks.insert(pos);
@@ -492,7 +516,7 @@ impl PoiStore {
                 }
             }
             None => {
-                for y in MIN_SECTION_Y..=MAX_SECTION_Y {
+                for y in self.section_range() {
                     self.sections.insert((pos.x, y, pos.z), None);
                 }
             }
@@ -508,7 +532,7 @@ impl PoiStore {
     /// 卸载：把这一列上所有已加载段取出来（存盘用），并从表里丢掉。
     pub fn take_column(&mut self, pos: ChunkPos) -> PoiColumn {
         let mut out = PoiColumn::default();
-        for y in MIN_SECTION_Y..=MAX_SECTION_Y {
+        for y in self.section_range() {
             if let Some(Some(section)) = self.sections.remove(&(pos.x, y, pos.z)) {
                 out.sections.insert(y, section);
             } else {
@@ -523,9 +547,9 @@ impl PoiStore {
 
     /// 岛拆分 / 合岛：按区块整批搬段、脏标记和已装载登记。
     pub fn split_off(&mut self, chunks: &BTreeSet<ChunkPos>) -> Self {
-        let mut out = Self::new();
+        let mut out = Self::with_height(self.height);
         for &pos in chunks {
-            for y in MIN_SECTION_Y..=MAX_SECTION_Y {
+            for y in self.section_range() {
                 if let Some(section) = self.sections.remove(&(pos.x, y, pos.z)) {
                     out.sections.insert((pos.x, y, pos.z), section);
                 }
@@ -544,6 +568,7 @@ impl PoiStore {
 
     /// [`Self::split_off`] 的逆操作。
     pub fn absorb(&mut self, other: Self) {
+        debug_assert_eq!(self.height, other.height, "不同维度的 POI 表不能合并");
         self.sections.extend(other.sections);
         self.dirty.extend(other.dirty);
         self.loaded_chunks.extend(other.loaded_chunks);
@@ -607,7 +632,7 @@ impl PoiStore {
 
     /// 编出一个区块的 `poi/` 根标签所需的全部段（按 y 升序、只含 `Some` 段）。
     pub fn column_sections(&self, pos: ChunkPos) -> Vec<(i32, &PoiSection)> {
-        (MIN_SECTION_Y..=MAX_SECTION_Y)
+        self.section_range()
             .filter_map(|y| {
                 self.sections
                     .get(&(pos.x, y, pos.z))
@@ -629,7 +654,7 @@ impl PoiStore {
 
     /// `getOrCreate(long)`：没有段就造一个空段并标脏。越界返回 `None`，不 panic。
     pub fn get_or_create(&mut self, pos: SectionPos) -> Option<&mut PoiSection> {
-        if !(MIN_SECTION_Y..=MAX_SECTION_Y).contains(&pos.y) {
+        if !self.section_range().contains(&pos.y) {
             return None;
         }
         let key = section_key(pos);
@@ -743,7 +768,7 @@ impl PoiStore {
         let chunk = ChunkPos::new(center.x >> 4, center.z >> 4);
         let mut out = Vec::new();
         for &chunk_pos in &chunk_range_closed(chunk, extent) {
-            for y in MIN_SECTION_Y..=MAX_SECTION_Y {
+            for y in self.section_range() {
                 let Some(Some(section)) = self.sections.get(&(chunk_pos.x, y, chunk_pos.z)) else {
                     continue;
                 };
@@ -909,7 +934,7 @@ impl PoiStore {
         block_at: impl Fn(BlockPos) -> Option<u32>,
         pos: ChunkPos,
     ) {
-        for y in MIN_SECTION_Y..=MAX_SECTION_Y {
+        for y in self.section_range() {
             let section_pos = SectionPos::new(pos.x, y, pos.z);
             let key = section_key(section_pos);
             let (needs_scan, invalid_loaded) = match self.sections.get(&key) {
