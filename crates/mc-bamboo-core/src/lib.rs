@@ -2,6 +2,7 @@
 //!
 //! 协议层和世界层互不依赖，但都要表达“世界里的一个位置”，所以这些类型放在它们下面。
 
+pub mod dimension;
 pub mod jmath;
 pub mod mth;
 pub mod profile;
@@ -10,6 +11,7 @@ pub mod sign;
 
 mod shape;
 
+pub use dimension::{DimId, PerDim};
 pub use shape::Aabb;
 
 /// 方块坐标。

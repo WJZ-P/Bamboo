@@ -154,7 +154,8 @@ fn forceload_reaches_the_ticket_table_and_survives_a_restart() {
     server.shut_down();
     drop(server);
     let saved = mc_bamboo_storage::world_dir::read_saved_data_at(
-        &mc_bamboo_storage::world_dir::WorldDir::new(&root).chunk_tickets(),
+        &mc_bamboo_storage::world_dir::WorldDir::new(&root)
+            .chunk_tickets(mc_bamboo_core::DimId::Overworld),
     )
     .expect("chunk_tickets.dat 写了");
     assert_eq!(crate::save_data::parse_chunk_tickets(&saved), [pos]);

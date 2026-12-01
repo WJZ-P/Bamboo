@@ -371,7 +371,7 @@ fn verify_world_dir(work_dir: &Path, java: &str, cases: &[Case]) -> Result<(), S
     world
         .create_layout()
         .map_err(|e| format!("cannot create world layout: {e}"))?;
-    let region_dir = world.region_dir();
+    let region_dir = world.region_dir(mc_bamboo_core::DimId::Overworld);
     let template = ChunkColumn::from_template();
 
     let region_path = region_dir.join(RegionPos::of(ChunkPos::new(0, 0)).file_name());

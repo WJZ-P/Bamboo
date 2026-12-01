@@ -206,12 +206,14 @@ impl SaveSession {
         // official `computeIfAbsent`.
         let startup = StartupData {
             game_rules: read_saved_data(&dir, "minecraft:game_rules"),
-            world_border: read_saved_data_at(&dir.world_border_dat()),
+            world_border: read_saved_data_at(
+                &dir.world_border_dat(mc_bamboo_core::DimId::Overworld),
+            ),
             world_clocks: read_saved_data(&dir, "minecraft:world_clocks"),
             // 先读维度 `data/` 下的新位置；没有再读旧版误写的全局位置，下次存盘写到新位置。
             // Prefer the per-dimension file; fall back to the old global location
             // older builds wrote, and the next save writes the new location.
-            raids: read_saved_data_at(&dir.raids_dat())
+            raids: read_saved_data_at(&dir.raids_dat(mc_bamboo_core::DimId::Overworld))
                 .or_else(|| read_saved_data_at(&dir.legacy_raids_dat()))
                 .map(|tag| mc_bamboo_blocks::entity::raid::Raids::from_tag(&tag))
                 .unwrap_or_default(),
@@ -220,7 +222,7 @@ impl SaveSession {
             command_storage: read_command_storage(&dir),
             stopwatches: read_saved_data(&dir, "minecraft:stopwatches"),
             scheduled_events: read_saved_data(&dir, "minecraft:scheduled_events"),
-            chunk_tickets: read_saved_data_at(&dir.chunk_tickets()),
+            chunk_tickets: read_saved_data_at(&dir.chunk_tickets(mc_bamboo_core::DimId::Overworld)),
         };
         let loaded_level = matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback);
         // 世界生成设置（种子 + 维度生成器）存在 `data/` 里；有存档就以存档为准，
@@ -368,7 +370,7 @@ impl SaveSession {
             ))?,
         });
         files.push(EncodedFile {
-            path: self.dir.world_border_dat(),
+            path: self.dir.world_border_dat(mc_bamboo_core::DimId::Overworld),
             backup: None,
             bytes: encode_saved_data(&crate::save_data::world_border_tag(
                 &global.world_border().export_settings(),
@@ -433,12 +435,12 @@ impl SaveSession {
         // `Raids.TYPE` lives in the dimension's `data/minecraft/raids.dat`; every
         // island's raids are rolled up.
         files.push(EncodedFile {
-            path: self.dir.raids_dat(),
+            path: self.dir.raids_dat(mc_bamboo_core::DimId::Overworld),
             backup: None,
             bytes: encode_saved_data(&crate::save_data::raids_tag(islands))?,
         });
         files.push(EncodedFile {
-            path: self.dir.chunk_tickets(),
+            path: self.dir.chunk_tickets(mc_bamboo_core::DimId::Overworld),
             backup: None,
             bytes: encode_saved_data(&crate::save_data::chunk_tickets_tag(&global.forced_chunks))?,
         });
@@ -587,16 +589,31 @@ mod tests {
         let (mut session, source) = SaveSession::open(&tmp.0).unwrap();
         assert_eq!(source, LevelSource::Fresh);
         assert!(!session.dir().level_dat().exists());
-        assert!(session.dir().region_dir().is_dir());
+        assert!(
+            session
+                .dir()
+                .region_dir(mc_bamboo_core::DimId::Overworld)
+                .is_dir()
+        );
         // 补 10：全新世界不写任何 saved data 空文件。
         assert!(!session.dir().saved_data("minecraft:game_rules").exists());
         assert!(!session.dir().saved_data("minecraft:weather").exists());
         session.save_all(&Global::default(), 456).unwrap();
         assert!(session.dir().level_dat().exists());
-        assert!(session.dir().chunk_tickets().exists());
+        assert!(
+            session
+                .dir()
+                .chunk_tickets(mc_bamboo_core::DimId::Overworld)
+                .exists()
+        );
         // 游戏规则和世界边界都写成官方 codec 的独立文件。
         assert!(session.dir().saved_data("minecraft:game_rules").exists());
-        assert!(session.dir().world_border_dat().exists());
+        assert!(
+            session
+                .dir()
+                .world_border_dat(mc_bamboo_core::DimId::Overworld)
+                .exists()
+        );
         session.close();
         // 释放锁之后可以再打开。
         assert!(SaveSession::open(&tmp.0).is_ok());
@@ -626,9 +643,10 @@ mod tests {
             "game rules bytes must be handed over"
         );
         assert!(
-            files
-                .iter()
-                .any(|f| f.path == session.dir().world_border_dat()),
+            files.iter().any(|f| f.path
+                == session
+                    .dir()
+                    .world_border_dat(mc_bamboo_core::DimId::Overworld)),
             "world border bytes must be handed over"
         );
         // 编码之后磁盘上仍然没有 level.dat：写是 IO 线程稍后做的。
@@ -759,8 +777,12 @@ mod tests {
         ));
         global.state_mut().default_game_mode = GameMode::Survival;
         global.state_mut().difficulty = crate::world_state::Difficulty::Hard;
-        global.state_mut().spawn =
-            crate::world_state::RespawnData::of(BlockPos::new(100, 70, -200), 45.0, 20.0);
+        global.state_mut().spawn = crate::world_state::RespawnData::of(
+            mc_bamboo_core::DimId::Overworld,
+            BlockPos::new(100, 70, -200),
+            45.0,
+            20.0,
+        );
         let border = global.world_border_mut();
         let _ = border.set_center(12.0, -8.0);
         let _ = border.set_size(321.0);

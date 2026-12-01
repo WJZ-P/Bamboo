@@ -328,6 +328,7 @@ public final class Extractor {
             root.add("jukeboxSongs", jukeboxSongs(layers.compositeAccess()));
             root.add("worldgen", worldgen(layers.compositeAccess()));
             root.add("mobSpawns", mobSpawns(layers.compositeAccess()));
+            root.add("dimensions", dimensions(layers.compositeAccess()));
             root.add("gameRules", gameRules());
             // 这一步会加载服务端资源，物品的默认组件要绑定上去才读得到，放在最后。
             JsonArray itemComponents = new JsonArray();
@@ -2168,6 +2169,116 @@ public final class Extractor {
             result.add(entries);
         }
         return result;
+    }
+
+    /**
+     * 三个原版维度的事实表：`minecraft:normal` 世界预设里 `LevelStem` 的 `DimensionType` 字段、
+     * 维度层的游戏性环境属性（缺省值叠上 `DimensionType.attributes()`）和生成器的
+     * `getSeaLevel()`，按 主世界 → 下界 → 末地 排列。浮点数按原始位导出。
+     *
+     * The three vanilla dimensions: the `DimensionType` of each `LevelStem` in the
+     * `minecraft:normal` world preset, the dimension layer of the gameplay environment
+     * attributes, and the generator's `getSeaLevel()`. Floats are exported as raw bits.
+     */
+    private static JsonArray dimensions(RegistryAccess registries) {
+        Registry<net.minecraft.world.level.dimension.DimensionType> types =
+                registries.lookupOrThrow(Registries.DIMENSION_TYPE);
+        net.minecraft.world.level.levelgen.WorldDimensions normal = registries
+                .lookupOrThrow(Registries.WORLD_PRESET)
+                .getValueOrThrow(net.minecraft.world.level.levelgen.presets.WorldPresets.NORMAL)
+                .createWorldDimensions();
+        JsonArray result = new JsonArray();
+        for (ResourceKey<net.minecraft.world.level.dimension.LevelStem> key : List.of(
+                net.minecraft.world.level.dimension.LevelStem.OVERWORLD,
+                net.minecraft.world.level.dimension.LevelStem.NETHER,
+                net.minecraft.world.level.dimension.LevelStem.END)) {
+            net.minecraft.world.level.dimension.LevelStem stem = normal.get(key).orElseThrow();
+            net.minecraft.world.level.dimension.DimensionType type = stem.type().value();
+            JsonObject entry = new JsonObject();
+            entry.addProperty("key", key.identifier().toString());
+            entry.addProperty("type", stem.type().unwrapKey().orElseThrow().identifier().toString());
+            entry.addProperty("typeId", types.getId(type));
+            entry.addProperty("hasFixedTime", type.hasFixedTime());
+            entry.addProperty("hasSkylight", type.hasSkyLight());
+            entry.addProperty("hasCeiling", type.hasCeiling());
+            entry.addProperty("hasEnderDragonFight", type.hasEnderDragonFight());
+            entry.addProperty("coordinateScale", Double.doubleToRawLongBits(type.coordinateScale()));
+            entry.addProperty("minY", type.minY());
+            entry.addProperty("height", type.height());
+            entry.addProperty("logicalHeight", type.logicalHeight());
+            entry.addProperty("infiniburn", type.infiniburn().unwrapKey().orElseThrow().location().toString());
+            entry.addProperty("ambientLight", Integer.toUnsignedLong(Float.floatToRawIntBits(type.ambientLight())));
+            entry.add("monsterSpawnLight", dimensionLightTest(type.monsterSpawnLightTest()));
+            entry.addProperty("monsterSpawnBlockLightLimit", type.monsterSpawnBlockLightLimit());
+            entry.addProperty("skybox", type.skybox().getSerializedName());
+            entry.addProperty("cardinalLight", type.cardinalLightType().getSerializedName());
+            entry.addProperty("timelines", type.timelines().unwrapKey().orElseThrow().location().toString());
+            type.defaultClock().ifPresent(clock ->
+                    entry.addProperty("defaultClock", clock.unwrapKey().orElseThrow().identifier().toString()));
+            entry.addProperty("seaLevel", stem.generator().getSeaLevel());
+            entry.add("attributes", dimensionAttributes(type.attributes()));
+            result.add(entry);
+        }
+        return result;
+    }
+
+    /** 维度类型用到的两种 `IntProvider`；别的类型直接报错。 */
+    private static JsonObject dimensionLightTest(IntProvider provider) {
+        JsonObject test = new JsonObject();
+        if (provider instanceof ConstantInt constant) {
+            test.addProperty("constant", constant.value());
+        } else if (provider instanceof UniformInt uniform) {
+            test.addProperty("min", uniform.minInclusive());
+            test.addProperty("max", uniform.maxInclusive());
+        } else {
+            throw new IllegalStateException("unexpected monster spawn light test " + provider);
+        }
+        return test;
+    }
+
+    /** 维度层的游戏性环境属性：缺省值叠上维度类型的属性表。 */
+    private static JsonObject dimensionAttributes(net.minecraft.world.attribute.EnvironmentAttributeMap map) {
+        JsonObject attributes = new JsonObject();
+        attributes.add("bedRule", bedRule(map.applyModifier(EnvironmentAttributes.BED_RULE,
+                EnvironmentAttributes.BED_RULE.defaultValue())));
+        attributes.add("strawBedRule", bedRule(map.applyModifier(EnvironmentAttributes.STRAW_BED_RULE,
+                EnvironmentAttributes.STRAW_BED_RULE.defaultValue())));
+        java.util.Map<String, net.minecraft.world.attribute.EnvironmentAttribute<Boolean>> flags =
+                new java.util.LinkedHashMap<>();
+        flags.put("respawnAnchorWorks", EnvironmentAttributes.RESPAWN_ANCHOR_WORKS);
+        flags.put("waterEvaporates", EnvironmentAttributes.WATER_EVAPORATES);
+        flags.put("fastLava", EnvironmentAttributes.FAST_LAVA);
+        flags.put("piglinsZombify", EnvironmentAttributes.PIGLINS_ZOMBIFY);
+        flags.put("canStartRaid", EnvironmentAttributes.CAN_START_RAID);
+        flags.put("snowGolemMelts", EnvironmentAttributes.SNOW_GOLEM_MELTS);
+        flags.put("netherPortalSpawnsPiglin", EnvironmentAttributes.NETHER_PORTAL_SPAWNS_PIGLINS);
+        flags.put("increasedFireBurnout", EnvironmentAttributes.INCREASED_FIRE_BURNOUT);
+        flags.forEach((name, attribute) ->
+                attributes.addProperty(name, map.applyModifier(attribute, attribute.defaultValue())));
+        float skyLight = map.applyModifier(EnvironmentAttributes.SKY_LIGHT_LEVEL,
+                EnvironmentAttributes.SKY_LIGHT_LEVEL.defaultValue());
+        attributes.addProperty("skyLightLevel", Integer.toUnsignedLong(Float.floatToRawIntBits(skyLight)));
+        return attributes;
+    }
+
+    /** `BedRule`；提示只认不带参数的翻译键，别的写法直接报错。 */
+    private static JsonObject bedRule(net.minecraft.world.attribute.BedRule rule) {
+        JsonObject object = new JsonObject();
+        object.addProperty("canSleep", rule.canSleep().getSerializedName());
+        object.addProperty("canSetSpawn", rule.canSetSpawn().getSerializedName());
+        object.addProperty("destroyOnUse", rule.destroyOnUse());
+        object.addProperty("destroyOnLeave", rule.destroyOnLeave());
+        rule.errorMessage().ifPresent(message -> {
+            if (!(message.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents translatable)
+                    || translatable.getArgs().length != 0
+                    || translatable.getFallback() != null
+                    || !message.getSiblings().isEmpty()
+                    || !message.getStyle().isEmpty()) {
+                throw new IllegalStateException("unexpected bed rule message " + message);
+            }
+            object.addProperty("errorMessage", translatable.getKey());
+        });
+        return object;
     }
 
     /**

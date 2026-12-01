@@ -425,9 +425,9 @@ pub fn run(java: &str) -> Result<(), String> {
         .create_layout()
         .map_err(|error| format!("cannot create check dir: {error}"))?;
     let game_rules_path = world.saved_data("minecraft:game_rules");
-    let world_border_path = world.world_border_dat();
+    let world_border_path = world.world_border_dat(mc_bamboo_core::DimId::Overworld);
     let world_clocks_path = world.saved_data("minecraft:world_clocks");
-    let raids_path = world.raids_dat();
+    let raids_path = world.raids_dat(mc_bamboo_core::DimId::Overworld);
     let world_gen_path = world.saved_data("minecraft:world_gen_settings");
     let wandering_trader_path = world.saved_data("minecraft:wandering_trader");
     write_saved_data_at(&game_rules_path, &game_rules_tag)

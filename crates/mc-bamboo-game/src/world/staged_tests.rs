@@ -317,8 +317,9 @@ fn promoted_corrupt_column_regenerates_like_a_missing_column() {
         let dir = WorldDir::new(&temp.0);
         dir.create_layout().unwrap();
         let mut file = RegionFile::open(
-            dir.region_dir().join("r.0.0.mca"),
-            dir.region_dir(),
+            dir.region_dir(mc_bamboo_core::DimId::Overworld)
+                .join("r.0.0.mca"),
+            dir.region_dir(mc_bamboo_core::DimId::Overworld),
             RegionCompression::Zlib,
         )
         .unwrap();
@@ -357,7 +358,7 @@ fn compare_failed_external_column(corrupt_stream: bool) {
     let temp = super::tests::D6TempDir::new("missing-external-staged");
     let dir = WorldDir::new(&temp.0);
     dir.create_layout().unwrap();
-    let region = dir.region_dir();
+    let region = dir.region_dir(mc_bamboo_core::DimId::Overworld);
     let compression = if corrupt_stream {
         RegionCompression::Zlib
     } else {

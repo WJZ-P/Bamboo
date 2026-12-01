@@ -1453,15 +1453,7 @@ pub(crate) fn use_empty_map(
         Some(store) => store,
         None => Arc::make_mut(&mut region.global.maps),
     };
-    let filled = create_map(
-        store,
-        block_x,
-        block_z,
-        0,
-        true,
-        false,
-        crate::region::DIMENSION,
-    );
+    let filled = create_map(store, block_x, block_z, 0, true, false, region.facts.key);
 
     // 5. 手里空了就地放进手里，否则进背包 / 丢地上。
     if hand_now_empty {
@@ -1974,7 +1966,7 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
         return;
     }
     let game_time = region.tick.game_time();
-    let dimension = crate::region::DIMENSION;
+    let dimension = region.facts.key;
 
     // 1. 收集本岛仍装着地图的展示框，找出本岛已加载区块中已移除/已取出的展示框标记。
     let mut framed_maps: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();

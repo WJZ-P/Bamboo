@@ -29,7 +29,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use mc_bamboo_core::ChunkPos;
+use mc_bamboo_core::{ChunkPos, DimId};
 
 use crate::{
     anvil::{RegionCompression, RegionFile, RegionPos, open_region},
@@ -258,11 +258,13 @@ pub struct ChunkIo {
 impl ChunkIo {
     /// 起一条 IO 线程。`dir` 的布局由调用方（`SaveSession`）预先建好。
     pub fn open(dir: &WorldDir) -> io::Result<Self> {
-        fs::create_dir_all(dir.region_dir())?;
-        fs::create_dir_all(dir.entities_dir())?;
-        fs::create_dir_all(dir.poi_dir())?;
+        fs::create_dir_all(dir.region_dir(DimId::Overworld))?;
+        fs::create_dir_all(dir.entities_dir(DimId::Overworld))?;
+        fs::create_dir_all(dir.poi_dir(DimId::Overworld))?;
         let layout = dir.clone();
-        let known = Arc::new(Mutex::new(scan_existing_chunks(&dir.region_dir())));
+        let known = Arc::new(Mutex::new(scan_existing_chunks(
+            &dir.region_dir(DimId::Overworld),
+        )));
         let (requests, rx) = mpsc::channel::<Request>();
         let (tx, results) = mpsc::channel::<Reply>();
         let dead = Arc::new(AtomicBool::new(false));
@@ -676,9 +678,9 @@ impl Cache {
                 }
             }
             let directory = match kind {
-                0 => dir.region_dir(),
-                1 => dir.entities_dir(),
-                _ => dir.poi_dir(),
+                0 => dir.region_dir(DimId::Overworld),
+                1 => dir.entities_dir(DimId::Overworld),
+                _ => dir.poi_dir(DimId::Overworld),
             };
             let region = open_region(&directory, key.1, RegionCompression::Zlib)
                 .map_err(|e| io::Error::other(e.to_string()))?;
@@ -695,9 +697,9 @@ impl Cache {
         for ((kind, region_pos), region) in &mut self.files {
             if let Err(error) = region.sync() {
                 let directory = match *kind {
-                    0 => dir.region_dir(),
-                    1 => dir.entities_dir(),
-                    _ => dir.poi_dir(),
+                    0 => dir.region_dir(DimId::Overworld),
+                    1 => dir.entities_dir(DimId::Overworld),
+                    _ => dir.poi_dir(DimId::Overworld),
                 };
                 failures.push((
                     directory.join(region_pos.file_name()).display().to_string(),
@@ -1078,9 +1080,9 @@ fn read_cell(
     pos: ChunkPos,
 ) -> Result<Option<Vec<u8>>, String> {
     let directory = match kind {
-        0 => dir.region_dir(),
-        1 => dir.entities_dir(),
-        _ => dir.poi_dir(),
+        0 => dir.region_dir(DimId::Overworld),
+        1 => dir.entities_dir(DimId::Overworld),
+        _ => dir.poi_dir(DimId::Overworld),
     };
     if !directory.join(RegionPos::of(pos).file_name()).exists() {
         return Ok(None);
@@ -1139,9 +1141,9 @@ fn write_one(
             CellWrite::Write(bytes) => Some(bytes.as_slice()),
         };
         let directory = match kind {
-            0 => dir.region_dir(),
-            1 => dir.entities_dir(),
-            _ => dir.poi_dir(),
+            0 => dir.region_dir(DimId::Overworld),
+            1 => dir.entities_dir(DimId::Overworld),
+            _ => dir.poi_dir(DimId::Overworld),
         };
         let path = directory.join(RegionPos::of(pos).file_name());
         match cache.file(dir, kind, pos) {
@@ -1210,7 +1212,7 @@ mod tests {
         }
         {
             let mut region = open_region(
-                dir.region_dir(),
+                dir.region_dir(DimId::Overworld),
                 crate::anvil::RegionPos::of(pos),
                 RegionCompression::Zlib,
             )
@@ -1220,10 +1222,10 @@ mod tests {
             assert!(region.has_chunk(pos));
         }
         assert!(
-            dir.region_dir().join("c.5.6.mcc").exists(),
+            dir.region_dir(DimId::Overworld).join("c.5.6.mcc").exists(),
             "确实写出了外置文件"
         );
-        let known = scan_existing_chunks(&dir.region_dir());
+        let known = scan_existing_chunks(&dir.region_dir(DimId::Overworld));
         assert!(known.contains(&pos), "启动扫描必须认出 .mcc 外置区块");
         // 真的能读回来。
         let mut io = ChunkIo::open(&dir).unwrap();
@@ -1324,8 +1326,11 @@ mod tests {
             io.flush().unwrap();
             io.close();
         }
-        break_cell(&dir.entities_dir().join("r.0.0.mca"), entity_broken);
-        break_cell(&dir.poi_dir().join("r.0.0.mca"), poi_broken);
+        break_cell(
+            &dir.entities_dir(DimId::Overworld).join("r.0.0.mca"),
+            entity_broken,
+        );
+        break_cell(&dir.poi_dir(DimId::Overworld).join("r.0.0.mca"), poi_broken);
 
         let mut io = ChunkIo::open(&dir).unwrap();
         io.submit_read(entity_broken, 1, 0);
@@ -1384,7 +1389,7 @@ mod tests {
         reopened.flush().unwrap();
         let _ = collect(&reopened);
         assert!(
-            !dir.region_dir()
+            !dir.region_dir(DimId::Overworld)
                 .join(RegionPos::of(untouched).file_name())
                 .exists()
         );
@@ -1574,7 +1579,9 @@ mod tests {
                 assert!(matches!(
                     read, Some(Reply::Read { chunk: Some(bytes), error: None, .. }) if bytes == &expected[slot]
                 ));
-                let external = dir.region_dir().join(format!("c.{}.{}.mcc", pos.x, pos.z));
+                let external = dir
+                    .region_dir(DimId::Overworld)
+                    .join(format!("c.{}.{}.mcc", pos.x, pos.z));
                 assert_eq!(external.exists(), (wave + slot).is_multiple_of(2));
             }
         }
@@ -1691,7 +1698,9 @@ mod tests {
         ready.recv().expect("worker 到达暂停点");
         let pos = ChunkPos::new(7, 8);
         io.submit_write(pos, 1, Some(b"later".to_vec()), None);
-        let region = dir.region_dir().join(RegionPos::of(pos).file_name());
+        let region = dir
+            .region_dir(DimId::Overworld)
+            .join(RegionPos::of(pos).file_name());
         assert!(!region.exists(), "暂停期间 worker 不该碰磁盘");
         assert_eq!(io.in_flight_requests(), 2, "暂停的请求和写都还在计数里");
         release.send(()).expect("放行 worker");
@@ -1731,7 +1740,11 @@ mod tests {
             .filter(|r| matches!(r, Reply::Written { .. }))
             .collect();
         assert_eq!(written.len(), 1, "一次写只有一条成功回执");
-        assert!(dir.poi_dir().join(RegionPos::of(pos).file_name()).exists());
+        assert!(
+            dir.poi_dir(DimId::Overworld)
+                .join(RegionPos::of(pos).file_name())
+                .exists()
+        );
 
         io.submit_read(pos, 9, 2);
         io.flush().unwrap();
@@ -1813,7 +1826,10 @@ mod tests {
         let pos = ChunkPos::new(5, -3);
         // 把 region/ 和 entities/ 换成普通文件，open_region 必然失败。
         // Replace the region directories with files so open_region must fail.
-        for directory in [dir.region_dir(), dir.entities_dir()] {
+        for directory in [
+            dir.region_dir(DimId::Overworld),
+            dir.entities_dir(DimId::Overworld),
+        ] {
             fs::remove_dir(&directory).unwrap();
             fs::write(&directory, b"not a directory").unwrap();
         }

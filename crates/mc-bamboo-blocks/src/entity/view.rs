@@ -86,6 +86,14 @@ pub trait BlockSource: Sync {
         0
     }
 
+    /// 所在维度的事实表，同 `Level::dimension`。没有维度的视图按主世界。
+    ///
+    /// The dimension's fact table, as `Level::dimension`. Views without one use
+    /// the overworld.
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        &mc_bamboo_data::dimension::OVERWORLD
+    }
+
     /// `EnvironmentAttributes.SNOW_GOLEM_MELTS`：按这一格的群系回答。
     /// 没有群系表的视图按主世界缺省（假）。
     ///
@@ -663,6 +671,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn sea_level(&self) -> i32 {
         self.0.facts().sea_level
+    }
+
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        self.0.dimension()
     }
 
     fn motion_blocking_y(&self, pos: BlockPos) -> i32 {

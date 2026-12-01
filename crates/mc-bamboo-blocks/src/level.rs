@@ -936,6 +936,16 @@ pub trait Level: LevelSideState + LevelEntities {
         63
     }
 
+    /// 这个世界所在维度的事实表：`Level.dimension()`、`dimensionType()` 和维度层的环境属性。
+    /// 缺省是主世界；包着别的 `Level` 的实现（录制层等）要转发。
+    ///
+    /// The fact table of this level's dimension: `Level.dimension()`,
+    /// `dimensionType()` and the dimension layer of the environment attributes.
+    /// Defaults to the overworld; wrappers around another `Level` must forward.
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        &mc_bamboo_data::dimension::OVERWORLD
+    }
+
     /// `Level.random` 和 `randValue`，方块逻辑的随机数都从这里取。
     fn random(&self) -> &LevelRandom;
 

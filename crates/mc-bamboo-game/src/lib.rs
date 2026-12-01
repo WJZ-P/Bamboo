@@ -993,6 +993,7 @@ pub fn spawn_landing_sample(scene: &ReplaySpawnLanding) -> SpawnLandingSample {
     let border = WorldBorder::default();
     let level_type = world_options::LevelType::Flat;
     let spawn = crate::world_state::RespawnData::of(
+        mc_bamboo_core::DimId::Overworld,
         BlockPos::new(scene.spawn[0], scene.spawn[1], scene.spawn[2]),
         0.0,
         0.0,
@@ -1007,9 +1008,14 @@ pub fn spawn_landing_sample(scene: &ReplaySpawnLanding) -> SpawnLandingSample {
             chunks.set_block(pos, state as u32);
         }
     }
-    let personal = scene
-        .personal
-        .map(|[x, y, z]| crate::world_state::RespawnData::of(BlockPos::new(x, y, z), 0.0, 0.0));
+    let personal = scene.personal.map(|[x, y, z]| {
+        crate::world_state::RespawnData::of(
+            mc_bamboo_core::DimId::Overworld,
+            BlockPos::new(x, y, z),
+            0.0,
+            0.0,
+        )
+    });
     let search = spawn_landing::Search {
         chunks: &chunks,
         rules: &rules,
