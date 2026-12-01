@@ -4620,9 +4620,13 @@ public final class MobOracle {
             breed.interact(3, 0, 0, fungus, 0);
             breed.interact(3, 1, 0, fungus, 0);
             scenes.add(breed);
-            Scene dead = new Scene("strider_saddle_death").ticks(60).drops().packets();
+            // 死亡掉落走动物那条驱动（`lava_strider_` 前缀）：僵尸式驱动在伤害那一步之后清掉
+            // 新生成的实体，掉落进不了 `spawns`。
+            // Death drops run on the animal driver (the `lava_strider_` prefix): the
+            // zombie-style driver clears fresh entities after the hurt step.
+            Scene dead = new Scene("lava_strider_saddle_death").ticks(60).drops().packets();
             ground(dead, 8);
-            dead.mob(130, 0.5, 64.0, 0.5, 0.0F, 4501L, 0);
+            dead.cow(0.5, 64.0, 0.5, 0.0F, 4501L);
             dead.player(1.5, 64.0, 0.5, Items.AIR);
             dead.interact(3, 0, 0, saddle, 0);
             dead.hurts.add(new double[] {20, 0, 30.0, 0});
@@ -7271,6 +7275,16 @@ public final class MobOracle {
                 .flatMap(java.util.List::stream).noneMatch(json -> json.contains("\"value\":-24000")))) {
             throw new IllegalStateException(scene.name + " never bred");
         }
+        // 上鞍后被打死：线和必掉的鞍都要掉出来。
+        // Killed after saddling: both string and the guaranteed saddle must drop.
+        if (scene.name.equals("lava_strider_saddle_death")) {
+            String all = spawns == null ? "" : spawns.toString();
+            int string = BuiltInRegistries.ITEM.getId(Items.STRING);
+            int saddle = BuiltInRegistries.ITEM.getId(Items.SADDLE);
+            if (!all.contains("\"item\":" + string + ",") || !all.contains("\"item\":" + saddle + ",")) {
+                throw new IllegalStateException(scene.name + " drops: " + all);
+            }
+        }
         line.append(",\"spawns\":");
         appendSpawns(line, spawns);
         if (blockSteps != null) {
@@ -9605,15 +9619,6 @@ public final class MobOracle {
                                     && goal.getGoal() instanceof net.minecraft.world.entity.ai.goal.TemptGoal))
                     && first.position().distanceTo(new Vec3(start[0], start[1], start[2])) < 2.0) {
                 throw new IllegalStateException(scene.name + " was never tempted");
-            }
-            // 这条驱动在伤害那一步之后清空新生成的实体，死亡掉落不进 `spawns`；战利品表和必掉的鞍
-            // 分别由 `loot-oracle --entity-table` 和 `pig_saddle_death` 的同一条装备掉落路径比。
-            // This driver clears fresh entities after the hurt step, so death drops never reach
-            // `spawns`; the loot table and the guaranteed saddle are compared by `loot-oracle
-            // --entity-table` and the shared equipment-drop path of `pig_saddle_death`.
-            if (scene.name.equals("strider_saddle_death")
-                    && (!first.isDeadOrDying() || !first.isSaddled() && first.getHealth() > 0.0F)) {
-                throw new IllegalStateException(scene.name + " never died: hp=" + first.getHealth());
             }
             if (scene.name.startsWith("strider_jockey_")) {
                 boolean land = scene.name.endsWith("_land");
@@ -26537,6 +26542,9 @@ public final class MobOracle {
 
     /** 花纹列：羊是颜色加剪毛标记，鸡再带下蛋计时。 */
     private static String farmVariant(Animal animal) throws Exception {
+        if (animal instanceof net.minecraft.world.entity.monster.Strider strider) {
+            return StriderChecks.state(strider);
+        }
         if (animal instanceof net.minecraft.world.entity.animal.parrot.Parrot parrot) {
             return "t" + (parrot.isTame() ? 1 : 0)
                     + "|o" + (parrot.isOrderedToSit() ? 1 : 0)
@@ -26752,7 +26760,8 @@ public final class MobOracle {
                 || animal instanceof net.minecraft.world.entity.animal.panda.Panda
                 || animal instanceof net.minecraft.world.entity.animal.feline.Ocelot
                 || animal instanceof net.minecraft.world.entity.animal.parrot.Parrot
-                || animal instanceof net.minecraft.world.entity.animal.wolf.Wolf) {
+                || animal instanceof net.minecraft.world.entity.animal.wolf.Wolf
+                || animal instanceof net.minecraft.world.entity.monster.Strider) {
             return "";
         }
         Method sound = animal.getClass().getDeclaredMethod("getSoundVariant");
