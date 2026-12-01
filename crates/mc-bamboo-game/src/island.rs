@@ -98,6 +98,20 @@ pub(crate) fn into_dimension(region: &mut Region, dim: DimId) {
         region.chunks.loaded_count().unwrap_or(0) == 0 && region.players.is_empty(),
         "只能改空岛的维度"
     );
+    relabel_dimension(region, dim);
+}
+
+/// 把一个没有区块的 `Region` 改成维度 `dim`：维度事实表、区块表、POI 表按这个维度重建。
+/// 建岛和换维度搬玩家的小岛（只装玩家、不带区块）都用它。
+///
+/// Relabel a chunkless `Region` to dimension `dim`, rebuilding the fact
+/// table, chunk table and POI table for it. Used when an island is created
+/// and for the one-player carrier of a dimension change.
+pub(crate) fn relabel_dimension(region: &mut Region, dim: DimId) {
+    debug_assert!(
+        region.chunks.loaded_count().unwrap_or(0) == 0,
+        "只能改没有区块的岛的维度"
+    );
     region.dim = dim;
     region.facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
     // 区块表和 POI 表按这个维度的世界高度和天空光重建（空岛，没有内容要搬）。
