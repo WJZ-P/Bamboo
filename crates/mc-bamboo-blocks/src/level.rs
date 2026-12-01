@@ -849,7 +849,12 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
     }
 
     fn take_entity(&mut self, uid: EntityUid) -> Option<Entity> {
-        self.entities_table_mut().take(uid)
+        let entity = self.entities_table_mut().take(uid)?;
+        // 取出时也标一次：实体放回时可能已经换了区块，原来那个区块的实体也变了。
+        // Mark on take too: by the time it is put back the entity may have
+        // left this chunk, whose entity list then changed as well.
+        self.mark_chunk_dirty(entity.block_position().chunk());
+        Some(entity)
     }
 
     fn put_entity(&mut self, entity: Entity) {
@@ -879,6 +884,15 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
         public: Vec<crate::entity::EntityPublic>,
         state: Vec<crate::entity::EntityState>,
     ) {
+        // 并行驱动的发布等于一批取出再放回：新旧两个区块都标脏。
+        // Publishing is a batch of take-and-put: mark both the old and the new chunk.
+        for row in &public {
+            if let Some(old) = self.entities_table().public_at(row.uid) {
+                let old = old.chunk_position();
+                self.mark_chunk_dirty(old);
+            }
+            self.mark_chunk_dirty(row.chunk_position());
+        }
         self.entities_table_mut().publish_rows(rows, public, state);
     }
 

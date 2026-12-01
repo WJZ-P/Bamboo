@@ -199,8 +199,11 @@ impl EntityTables for RegionLevel<'_> {
         self.entities
     }
 
+    /// 实体改动只记进实体那一份的集合：官方实体不在区块里，实体动了不会让区块变脏。
+    /// Entity changes only go to the entity-file set: vanilla entities live
+    /// outside the chunk, so an entity change never makes the chunk dirty.
     fn mark_chunk_dirty(&mut self, pos: ChunkPos) {
-        self.dirty.mark(pos);
+        self.dirty.mark_entities(pos);
     }
 }
 

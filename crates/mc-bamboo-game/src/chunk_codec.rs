@@ -126,6 +126,22 @@ pub(crate) fn encode_parts(pos: ChunkPos, parts: &impl EncodeParts) -> Result<Pa
     })
 }
 
+/// 只编实体那一份（`entities/` 里的一格）的字节；没有实体时是 `None`（删掉这一格）。
+/// 和整柱编码的实体那一份逐字节相同。
+///
+/// Encode only the entity file (one `entities/` cell); `None` when there are
+/// no entities (delete the cell). Byte-identical to the entity part of a
+/// whole-chunk encode.
+pub(crate) fn encode_entities(
+    pos: ChunkPos,
+    entities: &mc_bamboo_blocks::entity::ChunkEntities,
+) -> Option<Vec<u8>> {
+    let mut problems = Vec::new();
+    chunk_content::encode_entity_file(pos, entities.rows(), entities.preserved(), &mut problems)
+        .as_ref()
+        .map(named_bytes)
+}
+
 /// POI 段编成 `SectionStorage.writeChunk` 的根标签字节。空列返回 `None`。
 fn encode_poi(poi: Option<&PoiColumn>) -> Option<Vec<u8>> {
     let poi = poi?;

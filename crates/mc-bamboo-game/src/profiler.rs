@@ -386,6 +386,10 @@ pub(crate) enum Metric {
     ///
     /// Uncompressed NBT bytes of the chunk write requests handed to IO this tick.
     StorageWriteBytes,
+    /// 这一刻实体存盘轮只编实体那一份的区块数。
+    ///
+    /// Chunks whose entity file alone the entity-save round encoded this tick.
+    StorageEntitySnapshots,
     /// 分离驱动（岛的实施计划第 7 步）：主控线程这一刻自己干活的时间（整刻减去等岛交回）。
     MasterBusy,
     /// 分离驱动：岛这一刻在 tick 线程上跑的时间。
@@ -487,7 +491,7 @@ pub(crate) enum Metric {
 }
 
 impl Metric {
-    const ALL: [Self; 45] = [
+    const ALL: [Self; 46] = [
         Self::TickTotal,
         Self::TickStartLateness,
         Self::TickIntervalDeviation,
@@ -508,6 +512,7 @@ impl Metric {
         Self::StorageSnapshots,
         Self::StorageWrites,
         Self::StorageWriteBytes,
+        Self::StorageEntitySnapshots,
         Self::MasterBusy,
         Self::IslandBusy,
         Self::IslandHandoff,
@@ -557,6 +562,7 @@ impl Metric {
             Self::StorageSnapshots => "storage_snapshots",
             Self::StorageWrites => "storage_writes",
             Self::StorageWriteBytes => "storage_write_bytes",
+            Self::StorageEntitySnapshots => "storage_entity_snapshots",
             Self::MasterBusy => "master_busy",
             Self::IslandBusy => "island_busy",
             Self::IslandHandoff => "island_handoff",
@@ -602,7 +608,8 @@ impl Metric {
             | Self::ComputeBacklog
             | Self::StorageCandidates
             | Self::StorageSnapshots
-            | Self::StorageWrites => "chunks",
+            | Self::StorageWrites
+            | Self::StorageEntitySnapshots => "chunks",
             Self::ChunkLatencyUs | Self::DirectorRecallWaitUs => "us",
             Self::FlushBytes | Self::StorageWriteBytes => "bytes",
             Self::IslandCount => "islands",

@@ -48,6 +48,50 @@ const CACHE_LIMIT: usize = 256;
 /// thread exit instead of waiting forever. A timeout is reported as `Err`.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 一次区块写里某一份文件（`region/`、`entities/`、`poi/` 之一）怎么处理。
+///
+/// How one chunk write treats one of the three files (`region/`,
+/// `entities/` or `poi/`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CellWrite {
+    /// 这一份不动：盘上是什么还是什么。
+    /// Leave this file alone.
+    Keep,
+    /// 删掉这一格。
+    /// Delete this cell.
+    Delete,
+    /// 写这些未压缩的 NBT 字节。
+    /// Write these uncompressed NBT bytes.
+    Write(Vec<u8>),
+}
+
+impl CellWrite {
+    /// 老接口的写法：`None` 表示删掉这一格。
+    /// The older convention: `None` deletes the cell.
+    pub fn from_option(bytes: Option<Vec<u8>>) -> Self {
+        bytes.map_or(Self::Delete, Self::Write)
+    }
+
+    /// 未压缩的字节数（不动和删除是 0）。
+    /// Uncompressed byte count (0 for keep and delete).
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Write(bytes) => bytes.len(),
+            Self::Keep | Self::Delete => 0,
+        }
+    }
+
+    /// 没有要写的字节（不动或删除）。
+    /// No bytes to write (keep or delete).
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn is_keep(&self) -> bool {
+        matches!(self, Self::Keep)
+    }
+}
+
 /// 世界线程发给 IO 线程的请求。
 enum Request {
     Read {
@@ -55,13 +99,12 @@ enum Request {
         task_id: u64,
         generation: u64,
     },
+    /// 三份文件按 `region/`、`entities/`、`poi/` 的顺序各自处理。
+    /// The three files in `region/`, `entities/`, `poi/` order.
     Write {
         pos: ChunkPos,
         seq: u64,
-        chunk: Option<Vec<u8>>,
-        entities: Option<Vec<u8>>,
-        /// `poi/r.X.Z.mca` 里的这一格；`None` 表示删掉这一格。
-        poi: Option<Vec<u8>>,
+        cells: [CellWrite; 3],
         timestamp: i32,
     },
     /// 某个区块有了更新的快照：丢掉还没落盘的旧 seq。
@@ -132,13 +175,15 @@ pub enum Reply {
         error: Option<String>,
     },
     /// 一次写已经落盘，世界线程可以丢掉对应的写盘途中缓冲，并按 `present`
-    /// 把 `known` 置成盘上真实状态（写成功之前不许当成盘上有）。
+    /// 把 `known` 置成盘上真实状态（写成功之前不许当成盘上有）。`present` 为
+    /// `None` 表示这次没碰 `region/` 那一份（只写了实体或 POI）。
     /// A write landed: the world thread drops the in-progress buffer and updates
     /// `known` to the true on-disk state. `known` must not be set before success.
+    /// `present` is `None` when this write left the `region/` cell alone.
     Written {
         pos: ChunkPos,
         seq: u64,
-        present: bool,
+        present: Option<bool>,
     },
     /// 一份玩家存档已经落盘（成功或失败），世界线程据此结束这次"待写"。
     /// A player save finished (ok or not); the world thread ends that pending write.
@@ -384,20 +429,43 @@ impl ChunkIo {
         entities: Option<Vec<u8>>,
         poi: Option<Vec<u8>>,
     ) {
-        self.inflight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(pos)
-            .or_default()
-            .insert(seq);
+        self.submit_cells(
+            pos,
+            seq,
+            [
+                CellWrite::from_option(chunk),
+                CellWrite::from_option(entities),
+                CellWrite::from_option(poi),
+            ],
+        );
+    }
+
+    /// 三份文件各自「不动 / 删除 / 写」的区块写，顺序是 `region/`、`entities/`、`poi/`。
+    /// 同一区块同一份文件只认最新的 seq：较新的写只顶掉较旧的写里它自己也碰的那几份。
+    /// 只有碰 `region/` 的写才登记在途（[`Self::has_chunk`] 只关心那一份）。
+    ///
+    /// A chunk write with keep / delete / write per file, in `region/`,
+    /// `entities/`, `poi/` order. Per chunk and file only the newest seq
+    /// counts: a newer write supersedes only the files it touches itself.
+    /// Only writes that touch `region/` are registered in flight
+    /// ([`Self::has_chunk`] only cares about that file).
+    pub fn submit_cells(&self, pos: ChunkPos, seq: u64, cells: [CellWrite; 3]) {
+        let touches_chunk = !cells[0].is_keep();
+        if touches_chunk {
+            self.inflight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(pos)
+                .or_default()
+                .insert(seq);
+        }
         if !self.send_request(Request::Write {
             pos,
             seq,
-            chunk,
-            entities,
-            poi,
+            cells,
             timestamp: unix_seconds(),
-        }) {
+        }) && touches_chunk
+        {
             // 通道断了：这次写根本没入队，撤掉刚登记的在途标记。
             self.drop_inflight(pos, Some(seq));
         }
@@ -754,8 +822,12 @@ fn worker_loop(
         }
     };
     let mut cache = Cache::default();
-    // 每个区块最新快照的 seq，用于丢掉还没落盘的旧快照。
-    let mut latest: HashMap<ChunkPos, u64> = HashMap::new();
+    // 每个区块每份文件最新快照的 seq，用于丢掉还没落盘的旧快照（只写实体的较新快照
+    // 不能顶掉较旧快照里的方块和 POI）。
+    // The newest seq per chunk and file, to drop older snapshots not yet
+    // written (a newer entity-only snapshot must not drop an older one's
+    // blocks and POI).
+    let mut latest: HashMap<(ChunkPos, usize), u64> = HashMap::new();
     // 当前窗口里的失败只属于「下一道栅栏」：每道栅栏之后清零。
     // 每个 `/save-all` 请求排自己的栅栏，中间夹别的栅栏不会错位（中 9）。
     // Failures in this window belong to the next barrier; reset right after it.
@@ -784,12 +856,26 @@ fn worker_loop(
         for (_, release) in &pauses {
             let _ = release.recv();
         }
+        let mut note_latest = |pos: ChunkPos, kind: usize, seq: u64| {
+            let current = latest.entry((pos, kind)).or_insert(seq);
+            if seq > *current {
+                *current = seq;
+            }
+        };
         for request in &batch {
             match request {
-                Request::Write { pos, seq, .. } | Request::DropSnapshot { pos, seq } => {
-                    let current = latest.entry(*pos).or_insert(*seq);
-                    if *seq > *current {
-                        *current = *seq;
+                Request::Write {
+                    pos, seq, cells, ..
+                } => {
+                    for (kind, cell) in cells.iter().enumerate() {
+                        if !cell.is_keep() {
+                            note_latest(*pos, kind, *seq);
+                        }
+                    }
+                }
+                Request::DropSnapshot { pos, seq } => {
+                    for kind in 0..3 {
+                        note_latest(*pos, kind, *seq);
                     }
                 }
                 _ => {}
@@ -837,24 +923,31 @@ fn worker_loop(
                 Request::Write {
                     pos,
                     seq,
-                    chunk,
-                    entities,
-                    poi,
+                    cells,
                     timestamp,
                 } => {
-                    if latest.get(&pos) == Some(&seq) {
-                        let present = chunk.is_some();
-                        let failures =
-                            write_one(&mut cache, &dir, pos, chunk, entities, poi, timestamp);
-                        // 只有两份都写成功才回 Written；失败绝不谎报成功。
+                    // 每份文件只在自己是最新 seq 时写；一份都轮不到就整条跳过。
+                    // Each file is written only when this is its newest seq; a
+                    // request with none left is skipped entirely.
+                    let live: [bool; 3] = std::array::from_fn(|kind| {
+                        !cells[kind].is_keep() && latest.get(&(pos, kind)) == Some(&seq)
+                    });
+                    if live.iter().any(|&live| live) {
+                        let present = live[0].then(|| matches!(cells[0], CellWrite::Write(_)));
+                        let failures = write_one(&mut cache, &dir, pos, &cells, live, timestamp);
+                        // 只有要写的几份都写成功才回 Written；失败绝不谎报成功。
                         if failures.is_empty() {
                             outbox.push(Reply::Written { pos, seq, present });
                         } else if report_failures(&mut outbox, failures, Some(pos), Some(seq)) {
                             failed_since_barrier = true;
                         }
                         // 写成功或失败都算处理完，清掉去重记账（F6）。
-                        // Success or failure, the dedup entry is done (F6).
-                        latest.remove(&pos);
+                        // Success or failure, the dedup entries are done (F6).
+                        for (kind, &live) in live.iter().enumerate() {
+                            if live {
+                                latest.remove(&(pos, kind));
+                            }
+                        }
                     }
                 }
                 Request::DropSnapshot { .. } => {}
@@ -1023,23 +1116,28 @@ fn read_side_cell(
     }
 }
 
-/// 写 `region/`、`entities/` 和 `poi/` 三份，返回失败的 `(路径, 原因)`。
-/// Write the `region/`, `entities/` and `poi/` files; return `(path, reason)` failures.
+/// 写 `region/`、`entities/` 和 `poi/` 里 `live` 标出的几份，返回失败的 `(路径, 原因)`。
+/// Write the `live` ones of the `region/`, `entities/` and `poi/` files;
+/// return `(path, reason)` failures.
 fn write_one(
     cache: &mut Cache,
     dir: &WorldDir,
     pos: ChunkPos,
-    chunk: Option<Vec<u8>>,
-    entities: Option<Vec<u8>>,
-    poi: Option<Vec<u8>>,
+    cells: &[CellWrite; 3],
+    live: [bool; 3],
     timestamp: i32,
 ) -> Vec<(String, String)> {
     let mut failures = Vec::new();
-    for (kind, data) in [
-        (0u8, chunk.as_deref()),
-        (1u8, entities.as_deref()),
-        (2u8, poi.as_deref()),
-    ] {
+    for (index, cell) in cells.iter().enumerate() {
+        if !live[index] {
+            continue;
+        }
+        let kind = index as u8;
+        let data = match cell {
+            CellWrite::Keep => continue,
+            CellWrite::Delete => None,
+            CellWrite::Write(bytes) => Some(bytes.as_slice()),
+        };
         let directory = match kind {
             0 => dir.region_dir(),
             1 => dir.entities_dir(),
@@ -1293,6 +1391,117 @@ mod tests {
         reopened.close();
     }
 
+    /// 只写实体的较新快照只顶掉较旧快照里的实体那一份：同一批里的整柱旧快照照样写
+    /// 方块和 POI；反过来较新的整柱快照把较旧的只写实体快照整条顶掉。不动的那一份
+    /// 盘上保持原样，回执里 `present` 为 `None`。
+    ///
+    /// A newer entity-only snapshot supersedes only the entity file of an
+    /// older one: an older full snapshot in the same batch still writes its
+    /// blocks and POI. A newer full snapshot supersedes an older entity-only
+    /// one entirely. Kept files stay as they are; the ack's `present` is `None`.
+    #[test]
+    fn per_file_writes_supersede_only_the_files_they_touch() {
+        let tmp = TempDir::new("per-file");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let pos = ChunkPos::new(3, -2);
+        let read_back = |io: &ChunkIo, task: u64| {
+            io.submit_read(pos, task, 0);
+            io.flush().unwrap();
+            collect(io)
+                .into_iter()
+                .find_map(|reply| match reply {
+                    Reply::Read {
+                        chunk,
+                        entities,
+                        poi,
+                        ..
+                    } => Some((chunk, entities, poi)),
+                    _ => None,
+                })
+                .expect("读回执")
+        };
+        let mut io = ChunkIo::open(&dir).unwrap();
+        // 同一批：较旧的整柱 + 较新的只写实体。
+        let (ready, release) = io.pause_for_test();
+        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        io.submit_write_with_poi(
+            pos,
+            1,
+            Some(b"chunk-1".to_vec()),
+            Some(b"entities-1".to_vec()),
+            Some(b"poi-1".to_vec()),
+        );
+        io.submit_cells(
+            pos,
+            2,
+            [
+                CellWrite::Keep,
+                CellWrite::Write(b"entities-2".to_vec()),
+                CellWrite::Keep,
+            ],
+        );
+        release.send(()).unwrap();
+        io.flush().unwrap();
+        let replies = collect(&io);
+        assert!(replies.contains(&Reply::Written {
+            pos,
+            seq: 1,
+            present: Some(true),
+        }));
+        assert!(replies.contains(&Reply::Written {
+            pos,
+            seq: 2,
+            present: None,
+        }));
+        assert_eq!(
+            read_back(&io, 1),
+            (
+                Some(b"chunk-1".to_vec()),
+                Some(b"entities-2".to_vec()),
+                Some(b"poi-1".to_vec())
+            )
+        );
+        // 只删实体那一格，方块和 POI 不动。
+        io.submit_cells(
+            pos,
+            3,
+            [CellWrite::Keep, CellWrite::Delete, CellWrite::Keep],
+        );
+        assert_eq!(
+            read_back(&io, 2),
+            (Some(b"chunk-1".to_vec()), None, Some(b"poi-1".to_vec()))
+        );
+        // 同一批：较旧的只写实体被较新的整柱整条顶掉，不回执。
+        let (ready, release) = io.pause_for_test();
+        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        io.submit_cells(
+            pos,
+            4,
+            [
+                CellWrite::Keep,
+                CellWrite::Write(b"entities-4".to_vec()),
+                CellWrite::Keep,
+            ],
+        );
+        io.submit_write_with_poi(pos, 5, Some(b"chunk-5".to_vec()), None, None);
+        release.send(()).unwrap();
+        io.flush().unwrap();
+        let replies = collect(&io);
+        assert!(
+            !replies
+                .iter()
+                .any(|reply| matches!(reply, Reply::Written { seq: 4, .. }))
+        );
+        assert!(replies.contains(&Reply::Written {
+            pos,
+            seq: 5,
+            present: Some(true),
+        }));
+        assert_eq!(read_back(&io, 3), (Some(b"chunk-5".to_vec()), None, None));
+        io.close();
+    }
+
     #[test]
     fn batched_overwrites_keep_latest_inline_and_external_chunks() {
         let tmp = TempDir::new("mixed-overwrites");
@@ -1357,7 +1566,7 @@ mod tests {
                 assert!(replies.contains(&Reply::Written {
                     pos,
                     seq: wave as u64 * 5 + 5,
-                    present: true,
+                    present: Some(true),
                 }));
                 let read = replies
                     .iter()
@@ -1493,7 +1702,7 @@ mod tests {
             vec![Reply::Written {
                 pos,
                 seq: 1,
-                present: true,
+                present: Some(true),
             }]
         );
         assert!(region.exists(), "放行后写真的落盘");

@@ -949,6 +949,50 @@ fn neighbour_light_makes_a_column_not_pristine() {
     );
 }
 
+/// 实体改动只等实体存盘轮、不让区块变脏；所以收回时还欠一次实体存盘的盒子，哪怕实体
+/// 都走光了、方块也没动，也不能当原样丢掉，否则盘上的旧实体会回来。卸载之后标记清掉。
+///
+/// Entity changes wait for the entity-save round without dirtying the chunk,
+/// so a box that still owes an entity save at reclaim is never pristine, even
+/// with every entity gone and the blocks untouched; otherwise the stale
+/// entities on disk would come back. The mark is cleared by the unload.
+#[test]
+fn a_column_owing_an_entity_save_is_not_pristine() {
+    use mc_bamboo_blocks::{World, entity::Entity};
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_world::director::ChunkBundle;
+
+    let mut server = harness();
+    settle_light(server.region());
+    let uid = {
+        let (mut level, ticks) = server.region().block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.spawn_entity(Entity::cow(Vec3::new(4.5, f64::from(Y), 4.5)))
+    };
+    server.region().entities.remove(uid);
+    assert!(server.region().dirty.entity_marks().contains(&CHUNK));
+    let column = server
+        .region()
+        .take_columns(&[CHUNK].into_iter().collect())
+        .expect("前提满足")
+        .remove(&CHUNK)
+        .expect("区块盒子在");
+    assert!(
+        !column.is_pristine(),
+        "还欠实体存盘的盒子必须写盘，不能用模板重新生成"
+    );
+    assert!(
+        !server.region().dirty.entity_marks().contains(&CHUNK),
+        "卸载清掉标记"
+    );
+    // 没写盘就回来了：照样欠着。
+    server
+        .region()
+        .insert_column(CHUNK, column)
+        .expect("前提满足");
+    assert!(server.region().dirty.entity_marks().contains(&CHUNK));
+}
+
 /// 进程内「放方块、存盘、重启、读回」：走真实的区域文件、玩家文件和 level.dat，
 /// 验证方块、方块实体、计划刻、三种实体、玩家位置和物品栏都读回一致。
 /// In-process place / save / restart / read-back through real region, player and

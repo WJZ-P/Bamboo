@@ -1231,6 +1231,7 @@ fn leaving_any_class_behind_on_a_split_is_reported() {
                 pos: inside,
                 revision,
                 result: None,
+                entities_only: false,
             });
             island.save_report.changes = Some(crate::island::SaveChanges {
                 changed: vec![crate::island::ChangedChunk {

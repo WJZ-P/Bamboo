@@ -43,7 +43,7 @@ use crate::{
     global_port::GlobalEffect,
     island_partition::SectionPos,
     profiler::{Metric, SubPhase},
-    region::{Region, RegionColumn},
+    region::{Region, RegionColumn, dirty::EntitySaves},
 };
 
 /// 收回的积压大了之后，每刻收掉其中的这么多分之一。
@@ -1807,6 +1807,7 @@ impl Island {
             remark,
             encode,
             metrics,
+            entities,
             #[cfg(test)]
             verify,
             ..
@@ -1814,6 +1815,14 @@ impl Island {
         let region = &mut self.region;
         for pos in remark {
             region.chunks.mark_changed(pos);
+        }
+        // 先定下这一次要单编实体的区块：整柱名单里的不用单编（整柱快照里有实体那一份）。
+        // Settle this pass's entity-only chunks first; those on the whole-chunk
+        // list are skipped (the whole snapshot carries their entities).
+        let mut rounds = region.dirty.take_entity_saves(entities);
+        if !rounds.is_empty() && !encode.is_empty() {
+            let whole: std::collections::HashSet<ChunkPos> = encode.iter().copied().collect();
+            rounds.retain(|pos| !whole.contains(pos));
         }
         #[cfg(test)]
         {
@@ -1831,19 +1840,53 @@ impl Island {
                 .record(Metric::StorageCandidates, candidates);
             region.profiler.record(Metric::StorageSnapshots, snapshots);
         }
-        encode
+        let mut out: Vec<Encoded> = encode
             .into_iter()
             .map(|pos| {
                 region.profiler.start_sub(SubPhase::StorageEncode);
                 let result = region.encode_loaded_column(pos);
                 region.profiler.end_sub();
+                if matches!(result, Some(Ok(_))) {
+                    // 整柱快照里已经有实体那一份，这一轮不用再单编。
+                    region.dirty.entity_round_done(pos);
+                }
                 Encoded {
                     pos,
                     revision: region.chunks.revision(pos),
                     result,
+                    entities_only: false,
                 }
             })
-            .collect()
+            .collect();
+        // 实体存盘轮：只编实体那一份。没加载的跳过（卸载时整柱写过了）。
+        // Entity-save round: encode the entity file only. Unloaded chunks are
+        // skipped (their unload wrote the whole chunk).
+        let mut snapshots = 0;
+        for pos in rounds {
+            region.profiler.start_sub(SubPhase::StorageEncode);
+            let bytes = region.encode_loaded_entities(pos);
+            region.profiler.end_sub();
+            let Some(bytes) = bytes else {
+                continue;
+            };
+            snapshots += 1;
+            out.push(Encoded {
+                pos,
+                revision: region.chunks.revision(pos),
+                result: Some(Ok(PackedChunk {
+                    chunk: None,
+                    entities: bytes,
+                    poi: None,
+                })),
+                entities_only: true,
+            });
+        }
+        if entities != EntitySaves::None {
+            region
+                .profiler
+                .record(Metric::StorageEntitySnapshots, snapshots);
+        }
+        out
     }
 
     /// 分离驱动下这一刻末尾的存盘：照上次交回时的名单编码，再按名单要求把新的改动
@@ -1874,6 +1917,7 @@ impl SavePlan {
             .into_iter()
             .partition(inside);
         self.encode = kept;
+        // 实体存盘轮由各岛自己的集合推进：两边照同一个口径做。
         #[cfg(test)]
         let verify = {
             let (verify, kept) = std::mem::take(&mut self.verify)
@@ -1887,6 +1931,7 @@ impl SavePlan {
             encode,
             metrics: None,
             drain: self.drain,
+            entities: self.entities,
             #[cfg(test)]
             verify,
         }
@@ -1900,6 +1945,7 @@ impl SavePlan {
         self.encode.extend(other.encode);
         self.metrics = self.metrics.or(other.metrics);
         self.drain |= other.drain;
+        self.entities = self.entities.max(other.entities);
         #[cfg(test)]
         self.verify.extend(other.verify);
     }
@@ -1957,6 +2003,9 @@ pub(crate) struct SavePlan {
     pub(crate) metrics: Option<(u64, u64)>,
     /// 编完之后要不要把新的改动交回来（分离驱动；齐步由主控当场要）。
     pub(crate) drain: bool,
+    /// 实体存盘轮这一次怎么推进（各岛按自己的实体改动集合做）。
+    /// How this pass advances the entity-save round (each island on its own set).
+    pub(crate) entities: EntitySaves,
     /// 测试专用：主控判成「没改过」的已存区块和它们存时的版本号，岛复核没漏标脏。
     #[cfg(test)]
     pub(crate) verify: Vec<(ChunkPos, ChunkRevision)>,
@@ -1984,6 +2033,10 @@ pub(crate) struct Encoded {
     pub(crate) pos: ChunkPos,
     pub(crate) revision: ChunkRevision,
     pub(crate) result: Option<Result<PackedChunk, String>>,
+    /// 实体存盘轮的快照：只有实体那一份有意义，方块和 POI 盘上保持不动。
+    /// An entity-save round snapshot: only the entity file counts; blocks and
+    /// POI on disk stay as they are.
+    pub(crate) entities_only: bool,
 }
 
 /// 岛交回的存盘报告。

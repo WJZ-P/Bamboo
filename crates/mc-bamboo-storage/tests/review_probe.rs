@@ -123,7 +123,7 @@ fn two_writes_in_one_batch_only_the_newest_is_acked() {
         vec![Reply::Written {
             pos: fresh,
             seq: 11,
-            present: true,
+            present: Some(true),
         }],
         "同批旧写既不能回成功也不能回失败，磁盘只留最新快照"
     );
