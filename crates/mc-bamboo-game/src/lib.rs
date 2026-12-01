@@ -1742,6 +1742,8 @@ pub struct ReplayPlayerLife {
     pub credit_hurt_tick: i32,
     /// 致死那一刻注入的 `Motion.fall_distance`。
     pub death_fall_distance: f32,
+    /// 官方假世界 `Level.random` 的种子（缺省 1）；经验球合并的 `nextInt(40)` 从它取。
+    pub level_random_seed: i64,
     /// 故意改坏：击杀归属过期时间（改成一个很大的值）。
     pub break_credit_expiry: bool,
     /// 故意改坏：经验公式、keepInventory、消失诅咒、重生包顺序、回血间隔。
@@ -1859,6 +1861,23 @@ pub fn replay_player_life(
 
     let id = inbound::PlayerId(1 << 24);
     let mut region = region::Region::new(2, 20, false);
+    // 官方假世界的 `Level.random` 是 `RandomSource.create(1)`（场景可以换种子）。死亡掉
+    // 经验时 `ExperienceOrb.tryMergeToExisting` 每颗取一次 `nextInt(40)`，`Region::new`
+    // 的纳秒种子会让同值的两颗球偶尔并成一颗，对拍结果就不确定。
+    //
+    // The official fake world's `Level.random` is `RandomSource.create(1)` unless the
+    // scene picks another seed. Each death orb draws `nextInt(40)` in
+    // `ExperienceOrb.tryMergeToExisting`; the nanosecond seed of `Region::new` would
+    // merge two equal orbs now and then.
+    region.random = mc_bamboo_blocks::LevelRandom::new(scene.level_random_seed);
+    // 官方假世界的玩家在构造时取走 `FIRST_ID`（`Level.getNextEntityId`），攻击者牛、
+    // 掉落物和经验球从下一位起；合并看 `(id - roll) % 40`，ID 要逐位对上。
+    //
+    // The official player takes `FIRST_ID` at construction; the attacker cow,
+    // drops and orbs follow. Merging tests `(id - roll) % 40`, so ids must line up.
+    region.use_entity_ids(mc_bamboo_blocks::EntityIds::starting_at(
+        mc_bamboo_blocks::entity::FIRST_ENTITY_ID + 1,
+    ));
     let mut player = player::Player::new(
         id,
         Uuid::from_u128(0x0000_0000_0000_0001_0000_0000_0000_0002),
@@ -1956,13 +1975,9 @@ pub fn replay_player_life(
     global.publish(&mut region);
     region.sound_seed_generator = mc_bamboo_blocks::LevelRandom::new(12345);
 
-    // 攻击者牛：只作伤害来源的实体，不进实体表（和 Java 假世界一致）。
-    // Java 假世界里玩家占 FIRST_ID，攻击者牛是 FIRST_ID+1；先生成一头不用的
-    // 牛把 ID 推到那一位，再生成真正作伤害来源的牛。
+    // 攻击者牛：只作伤害来源的实体。Java 假世界里玩家占 FIRST_ID，攻击者牛是
+    // FIRST_ID+1，正好是上面实体号的起点。
     let attacker_uid = if scene.death_attacker || scene.credit_hurt_tick >= 0 {
-        let _ = region
-            .entities
-            .spawn(Entity::cow(Vec3::new(20.5, 64.0, 0.5)));
         let uid = region
             .entities
             .spawn(Entity::cow(Vec3::new(2.5, 64.0, 0.5)));
