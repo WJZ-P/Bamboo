@@ -707,11 +707,9 @@ pub enum TargetType {
     /// The llama's `LlamaAttackWolfGoal`: untamed wolves.
     Wolf,
     /// 行商羊驼的 `NearestAttackableTargetGoal<Zombie>`，选择器排除僵尸猪灵。
-    /// Bamboo 没有僵尸猪灵，只匹配 `MobType::is_zombie()`。
     ///
     /// The trader llama's `NearestAttackableTargetGoal<Zombie>`, whose selector
-    /// excludes zombified piglins; Bamboo has no zombified piglin and matches
-    /// `MobType::is_zombie()`.
+    /// excludes zombified piglins.
     Zombie,
     /// 行商羊驼的 `NearestAttackableTargetGoal<AbstractIllager>`。
     /// Bamboo 只建模卫道士和掠夺者。
@@ -2793,10 +2791,12 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                     nearest_mob_target(me, mob, ctx, super::fox_goals::is_small_prey)
                 }
                 TargetType::Wolf => nearest_wild_wolf_target(me, mob, ctx),
-                // 行商羊驼的僵尸目标，选择器排除僵尸猪灵（Bamboo 没有僵尸猪灵）。
+                // 行商羊驼的僵尸目标，选择器排除僵尸猪灵。
                 // The trader llama's zombie target; the selector excludes zombified
-                // piglins, which Bamboo does not model.
-                TargetType::Zombie => nearest_mob_target(me, mob, ctx, |kind| kind.is_zombie()),
+                // piglins.
+                TargetType::Zombie => nearest_mob_target(me, mob, ctx, |kind| {
+                    kind.is_zombie() && kind != super::MobType::ZombifiedPiglin
+                }),
                 // 行商羊驼的灾厄村民目标；Bamboo 只建模卫道士和掠夺者。
                 // The trader llama's illager target; Bamboo models vindicators and pillagers.
                 TargetType::Illager => nearest_mob_target(me, mob, ctx, |kind| {
@@ -3832,8 +3832,17 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             unseen_ticks,
         } => {
             *timestamp = mob.last_hurt_by_mob_timestamp;
+            let had_target = combat_target(mob, ctx).is_some();
+            super::zombified_piglin::before_set_target(me, mob, had_target, mob.last_hurt_by_mob);
             super::enderman::set_target(me, mob, mob.last_hurt_by_mob);
             *unseen_ticks = 0;
+            // 僵尸一支的 `HurtByTargetGoal(...).setAlertOthers(...)`：叫同类（僵尸叫除了僵尸猪灵
+            // 以外的僵尸子类，别的种类只叫自己）。
+            // The zombie branch's `HurtByTargetGoal(...).setAlertOthers(...)`: alert kin (a
+            // zombie alerts its subclasses except zombified piglins; others only themselves).
+            if mob.mob_type.is_zombie() {
+                super::zombified_piglin::hurt_by_alert_others(me, mob, ctx);
+            }
             // `PolarBearHurtByTargetGoal.start`：幼崽叫来成年北极熊，自己当场 `stop()`。
             // `PolarBearHurtByTargetGoal.start`: a cub alerts the adults and stops at once.
             if mob.mob_type == super::MobType::PolarBear && mob.is_baby() {
@@ -3903,6 +3912,8 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             unseen_ticks,
             ..
         } => {
+            let had_target = combat_target(mob, ctx).is_some();
+            super::zombified_piglin::before_set_target(me, mob, had_target, *found);
             super::enderman::set_target(me, mob, *found);
             *unseen_ticks = 0;
         }

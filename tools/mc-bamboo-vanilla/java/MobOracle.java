@@ -2171,6 +2171,77 @@ public final class MobOracle {
         }
     }
 
+    /**
+     * 僵尸猪灵场景的有效性检查和状态列：闲逛时谁也不恨；挨打的真的打到玩家而玩家还活着；
+     * 群体愤怒里该被叫的都在恨玩家（远处那只经转述），平台上那只没被叫；打僵尸时僵尸猪灵
+     * 都不生气、尸壳被叫；掉落里真有金粒。
+     *
+     * <p>Validity checks and the state column of the zombified-piglin scenes: strolling
+     * ones hate nobody; the hit one really hurts the player, who is still alive; in group
+     * anger every called one hates the player (the far one second hand) and the one on the
+     * platform was never called; hitting a zombie leaves the zombified piglins calm and
+     * calls the husk; the drops really contain gold nuggets.
+     */
+    static final class ZombifiedPiglinChecks {
+        static final net.minecraft.resources.Identifier ATTACKING =
+                net.minecraft.resources.Identifier.withDefaultNamespace("attacking");
+
+        /** 持久愤怒结束时刻、愤怒对象、第一声叫声倒数、叫同伴间隔、是否带生气加速。 */
+        static String state(net.minecraft.world.entity.monster.zombie.ZombifiedPiglin piglin) throws Exception {
+            var target = piglin.getPersistentAngerTarget();
+            var speed = piglin.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED);
+            return "zp:" + piglin.getPersistentAngerEndTime()
+                    + "|" + (target == null ? "-" : target.getUUID().toString())
+                    + "|" + getInt(net.minecraft.world.entity.monster.zombie.ZombifiedPiglin.class, piglin, "playFirstAngerSoundIn")
+                    + "|" + getInt(net.minecraft.world.entity.monster.zombie.ZombifiedPiglin.class, piglin, "ticksUntilNextAlert")
+                    + "|" + (speed.hasModifier(ATTACKING) ? 1 : 0);
+        }
+
+        static boolean angry(Mob mob) {
+            return mob instanceof net.minecraft.world.entity.monster.zombie.ZombifiedPiglin piglin
+                    && piglin.getPersistentAngerTarget() != null;
+        }
+
+        static void check(Scene scene, java.util.List<Mob> mobs, java.util.List<ServerPlayer> players,
+                List<List<String>> spawns) {
+            if (!scene.name.startsWith("zombified_piglin_")) return;
+            ServerPlayer player = players.getFirst();
+            if (scene.name.equals("zombified_piglin_stroll") && mobs.stream().anyMatch(ZombifiedPiglinChecks::angry)) {
+                throw new IllegalStateException(scene.name + " got angry");
+            }
+            if (scene.name.startsWith("zombified_piglin_anger_")
+                    && !(player.getHealth() < scene.playerHealth && player.getHealth() > 0.0F)) {
+                throw new IllegalStateException(scene.name + " player health " + player.getHealth());
+            }
+            if (scene.name.equals("zombified_piglin_group")) {
+                for (int i = 0; i < 5; i++) {
+                    if (!angry(mobs.get(i))) {
+                        Mob mob = mobs.get(i);
+                        throw new IllegalStateException(scene.name + " mob " + i + " never got angry: pos="
+                                + mob.position() + " target=" + (mob.getTargetUnchecked() == null ? -1 : mob.getTargetUnchecked().getId())
+                                + " hurtBy=" + (mob.getLastHurtByMob() == null ? -1 : mob.getLastHurtByMob().getId())
+                                + " hp=" + mob.getHealth() + " player=" + player.position() + " php=" + player.getHealth());
+                    }
+                }
+                if (angry(mobs.get(5)) || !(player.getHealth() > 0.0F)) {
+                    throw new IllegalStateException(scene.name + " platform mob angry or player dead");
+                }
+            }
+            if (scene.name.equals("zombified_piglin_zombie_hit")
+                    && (angry(mobs.get(1)) || angry(mobs.get(2)) || mobs.get(3).getTarget() == null)) {
+                throw new IllegalStateException(scene.name + " alerted the wrong kin");
+            }
+            if (scene.name.equals("zombified_piglin_loot")) {
+                int nugget = BuiltInRegistries.ITEM.getId(Items.GOLD_NUGGET);
+                boolean dropped = spawns != null && spawns.stream().flatMap(java.util.List::stream)
+                        .anyMatch(json -> json.contains("\"item\":" + nugget + ","));
+                if (!dropped) {
+                    throw new IllegalStateException(scene.name + " never dropped a gold nugget");
+                }
+            }
+        }
+    }
+
     static final class BrainOracle {
         static void addScenes(List<Scene> scenes) {
             int spiderEye = BuiltInRegistries.ITEM.getId(Items.SPIDER_EYE);
@@ -5185,6 +5256,88 @@ public final class MobOracle {
             scenes.add(skull);
         }
 
+        /**
+         * 僵尸猪灵场景（生物种类 92，主手金剑，「年龄」那一列非零是幼年）：不惹它时只闲逛（玩家站在
+         * 旁边也不打）；被玩家打了以后记仇追打（状态列里有持久愤怒、第一声生气叫声的倒数、叫同伴的
+         * 间隔和生气加速）；群体愤怒（被打的那只经 `HurtByTargetGoal` 叫跟随距离以内的同类，之后每
+         * 4–6 秒再叫一次，远处那只要等别人转述；竖直 10 格以外平台上那只始终不知道）；玩家打僵尸
+         * 不惊动僵尸猪灵；被玩家连杀的掉落（有成年也有幼年）。场景都在玩家被打死以前结束：假世界
+         * 没有玩家死亡，官方 `playerDied` 会让它们消气。
+         *
+         * Zombified-piglin scenes (mob kind 92 with a golden sword; a non-zero age column makes
+         * a baby): left alone they only stroll, even next to a player; hit by a player they
+         * hold the grudge and fight (the state column carries the persistent anger, the first
+         * angry sound countdown, the alert interval and the attack speed boost); group anger
+         * (the hit one alerts kin within follow range through `HurtByTargetGoal`, then again
+         * every 4–6 seconds, so the far one only hears it second hand while the one on a
+         * platform more than 10 blocks up never does); hitting a zombie leaves them calm; and
+         * the drops of a row of player kills, adults and babies. Every scene ends before the
+         * player could die: the fake world has no player death, and vanilla `playerDied`
+         * would calm them down.
+         */
+        static void zombifiedPiglinScenes(List<Scene> scenes) {
+            Scene stroll = new Scene("zombified_piglin_stroll").ticks(400).difficulty(2);
+            ground(stroll, 16);
+            stroll.mob(92, 0.5, 64.0, 0.5, 30.0F, 3101L, 0);
+            stroll.mob(92, -4.5, 64.0, 3.5, 200.0F, 3103L, 1);
+            stroll.player(3.5, 64.0, 0.5, Items.AIR);
+            scenes.add(stroll);
+            for (int difficulty : new int[] {1, 2}) {
+                // 普通难度一下 5 点，四下就死，所以短一些。
+                // On normal four hits of 5 kill the player, so that scene is shorter.
+                Scene anger = new Scene("zombified_piglin_anger_" + difficulty)
+                        .ticks(difficulty == 1 ? 110 : 75).difficulty(difficulty);
+                anger.realPlayers = true;
+                ground(anger, 16);
+                anger.mob(92, 0.5, 64.0, 0.5, 0.0F, 3111L + difficulty, 0);
+                anger.player(4.5, 64.0, 2.5, Items.AIR);
+                anger.hurts.add(new double[] {5, 0, 1.0, 0});
+                scenes.add(anger);
+            }
+            // 玩家站在 30 格外：被打的那只和它叫来的同伴要走一阵才到，期间每只各自数叫同伴的间隔。
+            // The player stands 30 blocks away: the hit one and the kin it called take a while
+            // to arrive, each counting its own alert interval on the way.
+            Scene group = new Scene("zombified_piglin_group").ticks(160).difficulty(2);
+            group.realPlayers = true;
+            ground(group, 48);
+            group.fill(-6, 77, -30, 6, 77, -18, STONE);
+            group.mob(92, 0.5, 64.0, 0.5, 0.0F, 3201L, 0);
+            group.mob(92, 6.5, 64.0, -3.5, 90.0F, 3203L, 0);
+            group.mob(92, -8.5, 64.0, 5.5, 180.0F, 3205L, 1);
+            group.mob(92, 20.5, 64.0, 12.5, 0.0F, 3207L, 0);
+            group.mob(92, 44.5, 64.0, 0.5, 0.0F, 3209L, 0);
+            group.mob(92, 0.5, 78.0, -23.5, 0.0F, 3211L, 0);
+            group.player(0.5, 64.0, 30.5, Items.AIR);
+            group.hurts.add(new double[] {5, 0, 1.0, 0});
+            scenes.add(group);
+            // 打的是僵尸：僵尸的 `setAlertOthers(ZombifiedPiglin.class)` 跳过僵尸猪灵，尸壳照样被叫。
+            // A zombie is hit: the zombie's `setAlertOthers(ZombifiedPiglin.class)` skips the
+            // zombified piglins, while the husk is still called.
+            Scene zombie = new Scene("zombified_piglin_zombie_hit").ticks(80).difficulty(2);
+            zombie.realPlayers = true;
+            zombie.monstersBurn = false;
+            ground(zombie, 30);
+            zombie.mob(1, 0.5, 64.0, 0.5, 0.0F, 3301L, 0);
+            zombie.mob(92, 4.5, 64.0, -2.5, 0.0F, 3303L, 0);
+            zombie.mob(92, -5.5, 64.0, 3.5, 0.0F, 3305L, 1);
+            zombie.mob(2, -3.5, 64.0, -6.5, 0.0F, 3307L, 0);
+            zombie.player(0.5, 64.0, 26.5, Items.AIR);
+            zombie.hurts.add(new double[] {5, 0, 1.0, 0});
+            scenes.add(zombie);
+            // 和凋灵骷髅一样每两刻打死一只、隔三格、玩家在远处；每五只里一只幼年。
+            // Like the wither skeletons: one kill every two ticks, three blocks apart, the
+            // player far away; one in five is a baby.
+            Scene loot = new Scene("zombified_piglin_loot").ticks(84).difficulty(2).drops();
+            ground(loot, 30);
+            for (int i = 0; i < 40; i++) {
+                loot.mob(92, -10.5 + (i % 8) * 3.0, 64.0, -6.5 + (i / 8) * 3.0, 0.0F, 3401L + i,
+                        i % 5 == 4 ? 1 : 0);
+                loot.hurts.add(new double[] {2 + 2 * i, i, 100.0, 0});
+            }
+            loot.player(0.5, 64.0, 28.5, Items.AIR);
+            scenes.add(loot);
+        }
+
         static net.minecraft.world.item.Item dye(String color) {
             return BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.withDefaultNamespace(color + "_dye"));
         }
@@ -6334,6 +6487,7 @@ public final class MobOracle {
             slimeScenes(scenes);
             magmaCubeScenes(scenes);
             witherSkeletonScenes(scenes);
+            zombifiedPiglinScenes(scenes);
             PillagerScenes.add(scenes);
             RaidScenes.add(scenes);
             SpellScenes.add(scenes);
@@ -6669,6 +6823,7 @@ public final class MobOracle {
                 || scene.name.startsWith("goat_") || scene.name.startsWith("slime_")
                 || scene.name.startsWith("magma_cube_")
                 || scene.name.startsWith("wither_skeleton_")
+                || scene.name.startsWith("zombified_piglin_")
                 || scene.name.startsWith("frog_") || scene.name.startsWith("tadpole_")
                 || scene.name.startsWith("camel_") || scene.name.startsWith("sniffer_")
                 || scene.name.startsWith("witch_drink_") || scene.name.startsWith("drowned_")
@@ -23337,6 +23492,10 @@ public final class MobOracle {
                 // 91 凋灵骷髅：下面给它石剑和攻击力 4。
                 // 91 wither skeleton: given a stone sword and attack 4 below.
                 case 91 -> new net.minecraft.world.entity.monster.skeleton.WitherSkeleton(EntityTypes.WITHER_SKELETON, level);
+                // 92 僵尸猪灵：下面给它金剑；「年龄」那一列非零是幼年，和僵尸一样。
+                // 92 zombified piglin: given a golden sword below; a non-zero age column
+                // makes a baby, as for zombies.
+                case 92 -> new net.minecraft.world.entity.monster.zombie.ZombifiedPiglin(EntityTypes.ZOMBIFIED_PIGLIN, level);
                 case 51 -> new net.minecraft.world.entity.monster.Witch(EntityTypes.WITCH, level);
                 case 52 -> new net.minecraft.world.entity.monster.zombie.Drowned(EntityTypes.DROWNED, level);
                 case 53 -> new net.minecraft.world.entity.monster.illager.Pillager(EntityTypes.PILLAGER, level);
@@ -23482,6 +23641,14 @@ public final class MobOracle {
                         new ItemStack(Items.STONE_SWORD));
                 witherSkeleton.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE)
                         .setBaseValue(4.0);
+            }
+            if (mob instanceof net.minecraft.world.entity.monster.zombie.ZombifiedPiglin piglin) {
+                // `ZombifiedPiglin.populateDefaultEquipmentSlots` 常见的那把金剑（两边都不跑
+                // `finalizeSpawn`）。
+                // The usual golden sword of `ZombifiedPiglin.populateDefaultEquipmentSlots`
+                // (neither side runs `finalizeSpawn`).
+                piglin.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack(Items.GOLDEN_SWORD));
             }
             if (mob instanceof net.minecraft.world.entity.monster.illager.Illusioner illusioner) {
                 // 幻术师主手一把弓，`RangedBowAttackGoal` 才射得出去（两边都不跑 `finalizeSpawn`）。
@@ -24029,6 +24196,7 @@ public final class MobOracle {
         }
         MagmaCubeChecks.check(scene, mobs, players, spawns);
         WitherSkeletonChecks.check(scene, mobs, players, spawns);
+        ZombifiedPiglinChecks.check(scene, mobs, players, spawns);
         if (scene.name.equals("witch_drink_fire")) {
             Mob witch = mobs.getFirst();
             if (!witch.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE) || witch.getHealth() != 26.0F) {
@@ -24311,6 +24479,9 @@ public final class MobOracle {
                 out.append(",\"var\":\"").append(RaidScenes.state(mob)).append("\",\"snd\":\"minecraft:classic\"");
             } else if (mob instanceof PolarBear bear) {
                 out.append(",\"var\":\"").append(bearState(bear)).append("\",\"snd\":\"\"");
+            } else if (mob instanceof net.minecraft.world.entity.monster.zombie.ZombifiedPiglin piglin) {
+                out.append(",\"var\":\"").append(ZombifiedPiglinChecks.state(piglin))
+                        .append("\",\"snd\":\"minecraft:classic\"");
             } else {
                 out.append(",\"var\":\"").append(caseVariant(mob)).append('"');
                 out.append(",\"snd\":\"").append(caseSound(mob)).append('"');

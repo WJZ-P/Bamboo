@@ -885,6 +885,14 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
                 super::wolf::play_ambient_sound(me, mob, ctx.blocks().game_time());
                 return;
             }
+            if mob.mob_type == super::MobType::ZombifiedPiglin {
+                // `ZombifiedPiglin.getAmbientSound` 按愤怒选叫声。
+                // `ZombifiedPiglin.getAmbientSound` picks by anger.
+                let sound = super::zombified_piglin::ambient_sound(mob, ctx.blocks().game_time());
+                let pitch = voice_pitch(me, mob);
+                play_sound(me, mob, sound, sound_volume(mob), pitch);
+                return;
+            }
             if mob.mob_type == super::MobType::Cat {
                 super::cat::play_ambient_sound(me, mob);
                 return;
@@ -2390,6 +2398,9 @@ fn tick_brains(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, decision
     }
     if mob.mob_type == super::MobType::Bee {
         super::bee::custom_server_ai_step(me, mob, ctx);
+    }
+    if mob.mob_type == super::MobType::ZombifiedPiglin {
+        super::zombified_piglin::custom_server_ai_step(me, mob, ctx);
     }
     if mob.mob_type == super::MobType::Ocelot {
         super::ocelot::custom_server_ai_step(mob);
@@ -4482,13 +4493,25 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
     } else {
         (f64::from(mob.mob_type.xp_reward()) * 2.5) as i32
     };
-    let experience = if by_player && drops { base } else { 0 };
+    let mut experience = if by_player && drops { base } else { 0 };
     mob.events.push(MobEvent::Death);
     if drops {
         ctx.emit(
             Command::DropMobLoot(super::MobDeathLoot::new(me, mob, source)),
             me,
         );
+        // 僵尸一支（僵尸猪灵的金剑、生成时的盔甲、捡来的东西）：`Mob.dropCustomDeathLoot`
+        // 按槽位掉装备，`Mob.getBaseExperienceReward` 再给剩下的每件加经验（只在真给经验时取数）。
+        // The zombie branch (a zombified piglin's golden sword, spawn armour, picked-up
+        // items): `Mob.dropCustomDeathLoot` drops equipment by slot, then
+        // `Mob.getBaseExperienceReward` adds experience per remaining item (drawn only when
+        // experience is actually awarded).
+        if mob.mob_type.is_zombie() {
+            super::skeleton_drops::drop_equipment(me, mob, ctx, source, by_player);
+            if experience > 0 {
+                experience += super::skeleton_drops::equipment_experience(mob, &mut me.random);
+            }
+        }
         // `WitherBoss.dropCustomDeathLoot`：战利品表是空的，额外掉一颗下界之星。
         // `WitherBoss.dropCustomDeathLoot`: the loot table is empty; drop a nether star.
         if mob.mob_type == super::MobType::Wither {

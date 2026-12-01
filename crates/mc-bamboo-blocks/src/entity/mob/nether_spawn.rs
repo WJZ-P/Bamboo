@@ -53,10 +53,12 @@ pub struct SpawnPlacement {
 /// The `SpawnPlacements` registration of these nether mobs; `None` for other kinds.
 pub const fn spawn_placement(kind: MobType) -> Option<SpawnPlacement> {
     match kind {
-        MobType::MagmaCube | MobType::WitherSkeleton => Some(SpawnPlacement {
-            placement: PlacementType::OnGround,
-            heightmap: PlacementHeightmap::MotionBlockingNoLeaves,
-        }),
+        MobType::MagmaCube | MobType::WitherSkeleton | MobType::ZombifiedPiglin => {
+            Some(SpawnPlacement {
+                placement: PlacementType::OnGround,
+                heightmap: PlacementHeightmap::MotionBlockingNoLeaves,
+            })
+        }
         _ => None,
     }
 }

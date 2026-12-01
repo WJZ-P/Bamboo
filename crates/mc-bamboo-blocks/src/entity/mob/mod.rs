@@ -129,6 +129,7 @@ pub mod wolf;
 pub mod wolf_goals;
 mod zombie_spawn;
 pub mod zombie_villager;
+pub mod zombified_piglin;
 
 use mc_bamboo_core::{BlockPos, Vec3};
 
@@ -330,13 +331,19 @@ pub enum MobType {
     /// The `WitherSkeleton`: an `AbstractSkeleton` with a stone sword whose hits wither,
     /// fire immune, dropping wither skeleton skulls.
     WitherSkeleton,
+    /// 僵尸猪灵，`ZombifiedPiglin`：`Zombie` 一支，同时是中立生物（`NeutralMob`）——挨打才
+    /// 生气、叫上附近的同类，拿金剑、不怕火。
+    ///
+    /// The `ZombifiedPiglin`: a `Zombie` that is also a `NeutralMob` — angered by hits, it
+    /// alerts nearby kin; it holds a golden sword and is fire immune.
+    ZombifiedPiglin,
 }
 
 impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 80] = [
+    pub const ALL: [Self; 81] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -417,6 +424,7 @@ impl MobType {
         Self::Wither,
         Self::MagmaCube,
         Self::WitherSkeleton,
+        Self::ZombifiedPiglin,
     ];
 
     /// 注册表 ID。
@@ -504,6 +512,7 @@ impl MobType {
             Self::Wither => ids::WITHER,
             Self::MagmaCube => ids::MAGMA_CUBE,
             Self::WitherSkeleton => ids::WITHER_SKELETON,
+            Self::ZombifiedPiglin => ids::ZOMBIFIED_PIGLIN,
         }
     }
 
@@ -591,6 +600,7 @@ impl MobType {
             Self::Wither => "minecraft:wither",
             Self::MagmaCube => "minecraft:magma_cube",
             Self::WitherSkeleton => "minecraft:wither_skeleton",
+            Self::ZombifiedPiglin => "minecraft:zombified_piglin",
         }
     }
 
@@ -789,6 +799,11 @@ impl MobType {
                 (0.6, 1.95, 1.74)
             }
             (Self::ZombieVillager, true) => (0.49, 0.98, 0.67),
+            // `EntityTypes.ZOMBIFIED_PIGLIN`：`sized(0.6F, 1.95F).eyeHeight(1.79F)`；幼年用
+            // `ZombifiedPiglin.BABY_DIMENSIONS`：`scalable(0.49F, 0.98F).withEyeHeight(0.78F)`。
+            // `EntityTypes.ZOMBIFIED_PIGLIN` and `ZombifiedPiglin.BABY_DIMENSIONS`.
+            (Self::ZombifiedPiglin, false) => (0.6, 1.95, 1.79),
+            (Self::ZombifiedPiglin, true) => (0.49, 0.98, 0.78),
             // `Zombie.BABY_DIMENSIONS`：`scalable(0.49F, 0.98F).withEyeHeight(0.775F)`。
             (Self::Zombie | Self::Husk | Self::Drowned, true) => (0.49, 0.98, 0.775),
             // `EntityTypes.WITCH`：`sized(0.6F, 1.95F).eyeHeight(1.62F)`。
@@ -851,6 +866,7 @@ impl MobType {
                 | Self::Husk
                 | Self::Drowned
                 | Self::ZombieVillager
+                | Self::ZombifiedPiglin
                 | Self::Witch
                 | Self::Pillager
                 | Self::Vindicator
@@ -898,7 +914,11 @@ impl MobType {
     pub const fn is_zombie(self) -> bool {
         matches!(
             self,
-            Self::Zombie | Self::Husk | Self::Drowned | Self::ZombieVillager
+            Self::Zombie
+                | Self::Husk
+                | Self::Drowned
+                | Self::ZombieVillager
+                | Self::ZombifiedPiglin
         )
     }
 
@@ -1422,6 +1442,7 @@ impl MobType {
             Self::Wither => "minecraft:entities/wither",
             Self::MagmaCube => "minecraft:entities/magma_cube",
             Self::WitherSkeleton => "minecraft:entities/wither_skeleton",
+            Self::ZombifiedPiglin => "minecraft:entities/zombified_piglin",
         }
     }
 
@@ -1617,6 +1638,11 @@ impl MobType {
             // `AbstractCubeMob` keeps the null `Mob.getAmbientSound`.
             Self::MagmaCube => None,
             Self::WitherSkeleton => Some("minecraft:entity.wither_skeleton.ambient"),
+            // `ZombifiedPiglin.getAmbientSound()`：生气时是 `angry`，由 `living::ambient_voice`
+            // 按愤怒分派。
+            // `ZombifiedPiglin.getAmbientSound()`: `angry` while angry, picked by
+            // `living::ambient_voice`.
+            Self::ZombifiedPiglin => Some("minecraft:entity.zombified_piglin.ambient"),
         }
     }
 
@@ -1700,6 +1726,7 @@ impl MobType {
             // Magma cubes pick by size; see [`slime::hurt_sound`].
             Self::MagmaCube => None,
             Self::WitherSkeleton => Some("minecraft:entity.wither_skeleton.hurt"),
+            Self::ZombifiedPiglin => Some("minecraft:entity.zombified_piglin.hurt"),
         }
     }
 
@@ -1780,6 +1807,7 @@ impl MobType {
             Self::Wither => Some("minecraft:entity.wither.death"),
             Self::MagmaCube => None,
             Self::WitherSkeleton => Some("minecraft:entity.wither_skeleton.death"),
+            Self::ZombifiedPiglin => Some("minecraft:entity.zombified_piglin.death"),
         }
     }
 
@@ -1881,6 +1909,9 @@ impl MobType {
             // `AbstractCubeMob` keeps the block step sound.
             Self::MagmaCube => None,
             Self::WitherSkeleton => Some("minecraft:entity.wither_skeleton.step"),
+            // `ZombifiedPiglin` 不覆写 `getStepSound`，用 `Zombie` 的。
+            // `ZombifiedPiglin` keeps `Zombie.getStepSound`.
+            Self::ZombifiedPiglin => Some("minecraft:entity.zombie.step"),
         }
     }
 
@@ -1972,6 +2003,7 @@ impl MobType {
             Self::Wither => items::WITHER_SPAWN_EGG,
             Self::MagmaCube => items::MAGMA_CUBE_SPAWN_EGG,
             Self::WitherSkeleton => items::WITHER_SKELETON_SPAWN_EGG,
+            Self::ZombifiedPiglin => items::ZOMBIFIED_PIGLIN_SPAWN_EGG,
         }
     }
 
@@ -2058,6 +2090,7 @@ impl MobType {
             Self::Wither => "entity.minecraft.wither",
             Self::MagmaCube => "entity.minecraft.magma_cube",
             Self::WitherSkeleton => "entity.minecraft.wither_skeleton",
+            Self::ZombifiedPiglin => "entity.minecraft.zombified_piglin",
         }
     }
 
@@ -2132,7 +2165,12 @@ impl MobType {
     pub const fn fire_immune(self) -> bool {
         matches!(
             self,
-            Self::Warden | Self::Vex | Self::Wither | Self::MagmaCube | Self::WitherSkeleton
+            Self::Warden
+                | Self::Vex
+                | Self::Wither
+                | Self::MagmaCube
+                | Self::WitherSkeleton
+                | Self::ZombifiedPiglin
         )
     }
 
@@ -3541,6 +3579,11 @@ pub struct Mob {
     ///
     /// Persistent anger of neutral mobs (`NeutralMob`); polar bears use it.
     pub anger: neutral::Anger,
+    /// 僵尸猪灵的两个计时：第一声生气叫声和下一次叫同伴。相对刻数，不存档。
+    ///
+    /// The zombified piglin's two countdowns: the first angry sound and the next alert.
+    /// Relative ticks, not saved.
+    pub zombified_piglin: zombified_piglin::ZombifiedPiglinState,
     /// 苦力怕的膨胀、引信、带电和点燃状态；别的生物恒为缺省值。全是相对计数，随实体行搬岛。
     ///
     /// Creeper swell, fuse, powered and ignited state; default for other mobs. Relative
@@ -3865,6 +3908,7 @@ impl Mob {
             MobType::Spider => spider::attributes(MobType::Spider),
             MobType::CaveSpider => spider::attributes(MobType::CaveSpider),
             MobType::Zombie | MobType::Husk | MobType::ZombieVillager => Attributes::zombie(),
+            MobType::ZombifiedPiglin => zombified_piglin::attributes(),
             MobType::Drowned => drowned::attributes(),
             MobType::Witch => witch::attributes(),
             MobType::Pillager => pillager::attributes(),
@@ -4004,6 +4048,7 @@ impl Mob {
             MobType::Zombie | MobType::Husk | MobType::ZombieVillager => {
                 GoalSelector::zombie(&mut navigation)
             }
+            MobType::ZombifiedPiglin => zombified_piglin::goals(),
             MobType::Drowned => drowned::goals(&mut navigation),
             MobType::Witch => witch::goals(&mut navigation),
             MobType::Pillager => pillager::goals(&mut navigation),
@@ -4151,6 +4196,7 @@ impl Mob {
             MobType::Zombie | MobType::Husk | MobType::ZombieVillager => {
                 GoalSelector::zombie_targets()
             }
+            MobType::ZombifiedPiglin => zombified_piglin::targets(),
             MobType::Slime | MobType::MagmaCube => slime::targets(),
             MobType::SulfurCube => GoalSelector::default(),
             MobType::Creaking => GoalSelector::from_goals(vec![goals::WrappedGoal {
@@ -4283,9 +4329,10 @@ impl Mob {
                 // 劫掠兽必须在 `is_monster` 分支之前单列，否则树叶代价是 -1。
                 // Ravagers must precede the `is_monster` arm or the leaf malus stays -1.
                 MobType::Ravager => ravager::malus(),
-                // `WitherSkeleton` 构造函数：`setPathfindingMalus(LAVA, 8.0F)`。
-                // The `WitherSkeleton` constructor: `setPathfindingMalus(LAVA, 8.0F)`.
-                MobType::WitherSkeleton => {
+                // `WitherSkeleton` / `ZombifiedPiglin` 构造函数：`setPathfindingMalus(LAVA, 8.0F)`。
+                // The `WitherSkeleton` / `ZombifiedPiglin` constructors:
+                // `setPathfindingMalus(LAVA, 8.0F)`.
+                MobType::WitherSkeleton | MobType::ZombifiedPiglin => {
                     let mut malus = Malus::monster();
                     malus.set(mc_bamboo_data::PathType::Lava, 8.0);
                     malus
@@ -4398,6 +4445,7 @@ impl Mob {
             cat: cat::Cat::default(),
             parrot: parrot::Parrot::default(),
             anger: neutral::Anger::default(),
+            zombified_piglin: zombified_piglin::ZombifiedPiglinState::default(),
             creeper: creeper::CreeperState::default(),
             spider: spider::SpiderState::default(),
             enderman: enderman::EndermanState::default(),
@@ -4928,6 +4976,11 @@ pub struct MobPublic {
     ///
     /// The raw target uid; read by the vex's `VexCopyOwnerTargetGoal`.
     pub target: Option<EntityUid>,
+    /// 中立生物的持久愤怒对象（`NeutralMob.getPersistentAngerTarget()` 的 UUID）。
+    ///
+    /// A neutral mob's persistent anger target (the UUID of
+    /// `NeutralMob.getPersistentAngerTarget()`).
+    pub anger_target: Option<[u8; 16]>,
     /// 狼的元数据：讨食、项圈、仇恨结束时刻、品种、叫声。
     ///
     /// The wolf metadata: interested, collar, anger end, variant, sound variant.
@@ -5239,6 +5292,7 @@ impl MobPublic {
             owner: mob.tame.owner,
             has_target: mob.target.is_some(),
             target: mob.target,
+            anger_target: mob.anger.target,
             wolf_interested: mob.wolf.interested,
             wolf_collar: mob.wolf.collar,
             wolf_anger_end_time: mob.wolf.anger_end_time,

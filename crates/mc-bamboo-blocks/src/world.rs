@@ -2889,8 +2889,8 @@ impl<'a> World<'a> {
     ///
     /// The monster check in `ServerPlayer.startSleepInBed`; see
     /// [`Level::monster_prevents_rest`].
-    pub fn monster_prevents_rest(&self, pos: BlockPos) -> bool {
-        self.level.monster_prevents_rest(pos)
+    pub fn monster_prevents_rest(&self, pos: BlockPos, player: [u8; 16]) -> bool {
+        self.level.monster_prevents_rest(pos, player)
     }
 
     /// `getSignal`：`pos` 这一格朝 `direction` 输出多强的信号。

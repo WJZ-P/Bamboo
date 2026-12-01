@@ -2052,6 +2052,16 @@ pub enum Command {
         others: Vec<EntityUid>,
         enemy: EntityUid,
     },
+    /// 僵尸一支的 `HurtByTargetGoal.alertOthers` 和 `ZombifiedPiglin.alertOthers`：
+    /// 这些同伴里此刻还没有目标的 `setTarget(enemy)`（僵尸猪灵的 `setTarget` 会抽计时）。
+    ///
+    /// The zombie-branch `HurtByTargetGoal.alertOthers` and `ZombifiedPiglin.alertOthers`:
+    /// each of these kin still without a target runs `setTarget(enemy)` (a zombified
+    /// piglin's `setTarget` draws its timers).
+    AlertZombies {
+        others: Vec<EntityUid>,
+        enemy: EntityUid,
+    },
     /// `Panda.pickUpItem`：主手已在 tick 内放上 `taken`；落地时吃掉地上那堆，
     /// 地上已经没了或数量变了时按落地这一刻的状态改回主手。
     ///
@@ -2777,6 +2787,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::AlertMobs { others, enemy } => {
             super::mob::polar_bear::apply_alert(world, &others, enemy);
+        }
+        Command::AlertZombies { others, enemy } => {
+            super::mob::zombified_piglin::apply_alert(world, &others, enemy);
         }
         Command::PickUpItem { item, taken } => {
             super::mob::panda::apply_pick_up(world, item, &taken, me);

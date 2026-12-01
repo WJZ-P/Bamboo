@@ -1072,6 +1072,7 @@ fn zombie_style(name: &str) -> bool {
         "slime_",
         "magma_cube_",
         "wither_skeleton_",
+        "zombified_piglin_",
         "witch_drink_",
         "pillager_",
         "drowned_",
@@ -1844,11 +1845,11 @@ impl Level for MobLevel {
             .unwrap_or(self.facts.inhabited_time)
     }
 
-    fn monster_prevents_rest(&self, pos: BlockPos) -> bool {
+    fn monster_prevents_rest(&self, pos: BlockPos, player: [u8; 16]) -> bool {
         if self.ignore_bed_monsters {
             return false;
         }
-        mc_bamboo_blocks::monster_prevents_rest_in(self, pos)
+        mc_bamboo_blocks::monster_prevents_rest_in(self, pos, player)
     }
 
     fn bees_stay_in_hive(&self) -> bool {
@@ -3241,6 +3242,7 @@ impl Report {
                     50 => mc_bamboo_blocks::entity::mob::MobType::Slime,
                     90 => mc_bamboo_blocks::entity::mob::MobType::MagmaCube,
                     91 => mc_bamboo_blocks::entity::mob::MobType::WitherSkeleton,
+                    92 => mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin,
                     51 => mc_bamboo_blocks::entity::mob::MobType::Witch,
                     52 => mc_bamboo_blocks::entity::mob::MobType::Drowned,
                     53 => mc_bamboo_blocks::entity::mob::MobType::Pillager,
@@ -3261,6 +3263,7 @@ impl Report {
                     kind,
                     mc_bamboo_blocks::entity::mob::MobType::Zombie
                         | mc_bamboo_blocks::entity::mob::MobType::Husk
+                        | mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin
                 );
                 let id = world.spawn_entity(Entity::by_mob_type(kind, position));
                 world.with_entity_mut(id, &mut |entity| {
@@ -3348,6 +3351,15 @@ impl Report {
                             mob.attributes.set_base(
                                 mc_bamboo_data::registries::attribute::ATTACK_DAMAGE,
                                 4.0,
+                            );
+                        }
+                        if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin {
+                            // `ZombifiedPiglin.populateDefaultEquipmentSlots` 常见的那把金剑。
+                            // The usual golden sword of
+                            // `ZombifiedPiglin.populateDefaultEquipmentSlots`.
+                            mob.equipment.set(
+                                mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                                ItemStack::new(mc_bamboo_data::items::GOLDEN_SWORD, 1),
                             );
                         }
                         if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Illusioner {
@@ -6739,6 +6751,23 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             }
         ),
         MobType::Chicken => format!("{}|egg{}", mob.variant.name(), mob.egg_time),
+        // 僵尸猪灵：持久愤怒结束时刻、愤怒对象、第一声叫声倒数、叫同伴间隔、是否带生气加速。
+        // Zombified piglins: anger end time, anger target, first angry sound countdown, alert
+        // interval and the attack speed boost.
+        MobType::ZombifiedPiglin => format!(
+            "zp:{}|{}|{}|{}|{}",
+            mob.anger.end_time,
+            mob.anger
+                .target
+                .map_or_else(|| "-".to_owned(), |uuid| uuid_text(&uuid)),
+            mob.zombified_piglin.play_first_anger_sound_in,
+            mob.zombified_piglin.ticks_until_next_alert,
+            u8::from(
+                mob.attributes
+                    .get(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED)
+                    .is_some_and(|speed| speed.modifier("minecraft:attacking").is_some())
+            ),
+        ),
         MobType::PolarBear => format!(
             "s{}|w{}|e{}|t{}",
             u8::from(mob.polar_bear.standing),

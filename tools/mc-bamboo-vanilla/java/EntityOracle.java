@@ -240,9 +240,29 @@ public final class EntityOracle {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
         for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
-                "magma_cube_small", "magma_cube_big", "wither_skeleton")) {
+                "magma_cube_small", "magma_cube_big", "wither_skeleton",
+                "zombified_piglin_angry", "zombified_piglin_baby")) {
             net.minecraft.world.entity.Entity entity;
-            if (name.equals("wither_skeleton")) {
+            if (name.startsWith("zombified_piglin_")) {
+                // 僵尸猪灵：金剑、僵尸那一层的键，以及 `NeutralMob` 的 `anger_end_time` /
+                // `angry_at`；幼年那只不生气，存档里没有这两个键。
+                // Zombified piglins: the golden sword, the zombie-layer keys and the
+                // `NeutralMob` `anger_end_time` / `angry_at`; the calm baby saves neither.
+                var piglin = new net.minecraft.world.entity.monster.zombie.ZombifiedPiglin(
+                        EntityTypes.ZOMBIFIED_PIGLIN, level);
+                piglin.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack(Items.GOLDEN_SWORD));
+                piglin.setPos(1.5, 70.25, -3.5);
+                if (name.endsWith("_baby")) {
+                    piglin.setBaby(true);
+                } else {
+                    piglin.setPersistentAngerEndTime(12345L);
+                    piglin.setPersistentAngerTarget(
+                            net.minecraft.world.entity.EntityReference.of(new UUID(21L, 22L)));
+                    piglin.setHealth(9.5F);
+                }
+                entity = piglin;
+            } else if (name.equals("wither_skeleton")) {
                 // 凋灵骷髅：`finalizeSpawn` 给的石剑和攻击力 4，带凋零效果（它免疫，挂不上）和
                 // 着火刻数（防火，存的是原值）。
                 // A wither skeleton with the stone sword and attack 4 of `finalizeSpawn`.
@@ -3148,6 +3168,16 @@ public final class EntityOracle {
         @Override
         public long getGameTime() {
             return gameTime;
+        }
+
+        // `NeutralMob.readPersistentAngerSaveData` 按 `angry_at` 去找实体；假世界没有服务器的
+        // 维度表，按「没找到」处理：愤怒对象留着 UUID、原样写回，只有 `Mob.target` 是空的。
+        // `NeutralMob.readPersistentAngerSaveData` looks `angry_at` up; the fake world has no
+        // server dimension map, so model "not found": the anger target keeps its UUID and is
+        // written back, only `Mob.target` stays empty.
+        @Override
+        public Entity getEntityInAnyDimension(UUID uuid) {
+            return null;
         }
 
         private FakeLevel() {

@@ -29,8 +29,26 @@ pub(super) fn drop_on_death(
         Command::DropMobLoot(super::MobDeathLoot::new(me, mob, source)),
         me,
     );
-    // Mob.dropCustomDeathLoot 在计算经验以前移除掉落装备。
-    // Mob.dropCustomDeathLoot clears successfully dropped slots before computing XP.
+    drop_equipment(me, mob, ctx, source, player_kill);
+    if player_kill {
+        let experience = mob.mob_type.xp_reward() + equipment_experience(mob, &mut me.random);
+        ctx.emit(Command::AwardDeathExperience { amount: experience }, me);
+    }
+}
+
+/// `Mob.dropCustomDeathLoot` 的装备那一段：按槽位顺序各抽一次，掉了的槽位当场清空，
+/// 所以之后算经验时不再计入。骷髅一支清空槽位时还会 `reassessWeaponGoal`。
+///
+/// The equipment part of `Mob.dropCustomDeathLoot`: one draw per slot in order, and a
+/// dropped slot is cleared at once, so the experience computed afterwards no longer counts
+/// it. On the skeleton branch clearing a slot also runs `reassessWeaponGoal`.
+pub(super) fn drop_equipment(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    source: DamageSource,
+    player_kill: bool,
+) {
     let looting = if source.attacker_is_player {
         source.looting_level
     } else {
@@ -45,18 +63,16 @@ pub(super) fn drop_on_death(
             &mut me.random,
         ) {
             ctx.emit(Command::DropItem { stack }, me);
-            // `setItemSlot(slot, EMPTY)` → `AbstractSkeleton.onEquipItem` →
-            // `reassessWeaponGoal`：正在跑的近战 / 弓目标当场停下。
-            // `setItemSlot(slot, EMPTY)` → `AbstractSkeleton.onEquipItem` →
-            // `reassessWeaponGoal`: the running melee / bow goal stops at once.
-            let mut goals = std::mem::take(&mut mob.goals);
-            goals.reset_skeleton_weapon(me, mob, ctx);
-            mob.goals = goals;
+            if mob.mob_type.is_skeleton() {
+                // `setItemSlot(slot, EMPTY)` → `AbstractSkeleton.onEquipItem` →
+                // `reassessWeaponGoal`：正在跑的近战 / 弓目标当场停下。
+                // `setItemSlot(slot, EMPTY)` → `AbstractSkeleton.onEquipItem` →
+                // `reassessWeaponGoal`: the running melee / bow goal stops at once.
+                let mut goals = std::mem::take(&mut mob.goals);
+                goals.reset_skeleton_weapon(me, mob, ctx);
+                mob.goals = goals;
+            }
         }
-    }
-    if player_kill {
-        let experience = experience_reward(mob, &mut me.random);
-        ctx.emit(Command::AwardDeathExperience { amount: experience }, me);
     }
 }
 
@@ -105,9 +121,14 @@ fn damage_drop(stack: &mut ItemStack, random: &mut JavaRandom) {
     (stack.added, stack.removed) = patch.to_opaque();
 }
 
-fn experience_reward(mob: &Mob, random: &mut JavaRandom) -> i32 {
+/// `Mob.getBaseExperienceReward` 在 `xpReward > 0` 时给每件还穿着、掉落概率不超过 1 的
+/// 装备加 `1 + nextInt(3)`；这里只算加的那部分。
+///
+/// `Mob.getBaseExperienceReward` adds `1 + nextInt(3)` for every item still worn with a
+/// drop chance of at most 1 when `xpReward > 0`; this returns only the added part.
+pub(super) fn equipment_experience(mob: &Mob, random: &mut JavaRandom) -> i32 {
     let equipment = &mob.equipment;
-    let mut reward = mob.mob_type.xp_reward();
+    let mut reward = 0;
     for slot in SLOTS {
         if !equipment.get(slot).is_empty() && equipment.drop_chance(slot) <= 1.0 {
             reward += 1 + random.next_int_bounded(3);

@@ -60,6 +60,7 @@ pub(crate) fn mob_of(item: i32) -> Option<MobType> {
         items::SLIME_SPAWN_EGG => MobType::Slime,
         items::MAGMA_CUBE_SPAWN_EGG => MobType::MagmaCube,
         items::WITHER_SKELETON_SPAWN_EGG => MobType::WitherSkeleton,
+        items::ZOMBIFIED_PIGLIN_SPAWN_EGG => MobType::ZombifiedPiglin,
         items::DROWNED_SPAWN_EGG => MobType::Drowned,
         items::GUARDIAN_SPAWN_EGG => MobType::Guardian,
         items::ELDER_GUARDIAN_SPAWN_EGG => MobType::ElderGuardian,

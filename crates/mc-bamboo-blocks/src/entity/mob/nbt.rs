@@ -683,6 +683,12 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
             afflicted,
         );
     }
+    // `ZombifiedPiglin.addAdditionalSaveData`：僵尸那一层之后 `addPersistentAngerSaveData`。
+    // `ZombifiedPiglin.addAdditionalSaveData`: `addPersistentAngerSaveData` after the zombie
+    // layer.
+    if mob.mob_type == MobType::ZombifiedPiglin {
+        super::neutral::write_nbt(mob, &mut out);
+    }
     if mob.mob_type == MobType::Creeper {
         super::creeper::write_nbt(mob, &mut out);
     }
@@ -1219,6 +1225,9 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
                 super::drowned::IN_WATER_TIME_KEY,
             );
             mob.drowned_converting = mob.drown_conversion.converting;
+        }
+        if mob.mob_type == MobType::ZombifiedPiglin {
+            super::neutral::read_nbt(mob, tag);
         }
         if mob.mob_type == MobType::Creeper {
             super::creeper::read_nbt(mob, tag);

@@ -830,6 +830,13 @@ pub(super) fn check_spawn_rules(
         MobType::MagmaCube => {
             super::nether_spawn::check_magma_cube_spawn_rules(world.level().difficulty_id())
         }
+        // `ZombifiedPiglin.checkZombifiedPiglinSpawnRules`：非和平、脚下不是下界疣块。
+        // `ZombifiedPiglin.checkZombifiedPiglinSpawnRules`: not peaceful, no nether wart
+        // block below.
+        MobType::ZombifiedPiglin => super::zombified_piglin::check_spawn_rules(
+            world.level().difficulty_id(),
+            world.block_state(BlockPos::new(pos.x, pos.y - 1, pos.z)),
+        ),
         MobType::Bat => super::bat::check_spawn_rules(world, pos),
         // 幻翼登记的是 `Mob::checkMobSpawnRules`；它不在群系刷怪表里，靠 `PhantomSpawner`。
         // Phantoms register `Mob::checkMobSpawnRules`; they are in no biome table and
