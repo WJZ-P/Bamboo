@@ -339,10 +339,6 @@ pub fn spawn_dispenser_egg(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "官方 EntityType.spawn 的参数就是这几个"
-)]
 /// `EntityType.spawn(level, pos, reason)`：不往下落（`shouldOffsetY` 假），摆在格子中心、
 /// 随机朝向，`finalizeSpawn` 之后加进世界（连同骑手 / 坐骑）。
 ///
@@ -358,6 +354,10 @@ pub fn spawn_type_at(
     spawn_egg_with(world, kind, pos, false, false, None, reason, None)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "官方 EntityType.spawn 的参数就是这几个"
+)]
 fn spawn_egg_with(
     world: &mut World,
     kind: MobType,
