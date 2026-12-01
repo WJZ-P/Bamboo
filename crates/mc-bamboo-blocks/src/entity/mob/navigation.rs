@@ -87,6 +87,10 @@ pub struct Navigation {
     ///
     /// `WallClimberNavigation`: after the path ends, push straight at `path_to_position`.
     pub wall_climber: bool,
+    /// `Strider.StriderPathNavigation.isStableDestination`：这一格是岩浆也算稳定落点。
+    ///
+    /// `Strider.StriderPathNavigation.isStableDestination`: a lava cell is stable too.
+    pub lava_stable: bool,
     /// `WallClimberNavigation.pathToPosition`。
     pub path_to_position: Option<BlockPos>,
     /// 独立寻路阶段（开关打开时）的挂起请求 / 下一刻结果 / 待办动作。
@@ -130,6 +134,7 @@ impl Navigation {
             is_stuck: false,
             required_path_length: 16.0,
             wall_climber: false,
+            lava_stable: false,
             path_to_position: None,
             pending_request: None,
             replay: None,
@@ -764,7 +769,8 @@ impl Navigation {
         if self.water().is_some() {
             !view.block_state(pos).is_solid_render()
         } else {
-            Self::is_stable_destination(view, pos)
+            (self.lava_stable && view.block_state(pos).is(mc_bamboo_data::blocks::LAVA))
+                || Self::is_stable_destination(view, pos)
         }
     }
 }

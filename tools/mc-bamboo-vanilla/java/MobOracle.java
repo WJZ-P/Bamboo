@@ -360,6 +360,9 @@ public final class MobOracle {
                 playRiptide(official, out, name);
                 cases++;
             }
+            if (only == null || "strider_ride".startsWith(only)) {
+                cases += playStriderRide(official, out);
+            }
             if (only == null || "pig_ride".startsWith(only)) {
                 cases += playPigRide(official, out);
             }
@@ -685,6 +688,9 @@ public final class MobOracle {
             if (only == null || "husk_jockey".startsWith(only)) {
                 cases += playHuskJockey(official, out, only);
             }
+            if (only == null || "strider_spawn".startsWith(only) || only.startsWith("strider_spawn")) {
+                cases += playStriderSpawn(official, out, only);
+            }
             if (only == null || "skeleton_death".startsWith(only)) {
                 cases += playSkeletonDeaths(official, out);
             }
@@ -789,6 +795,9 @@ public final class MobOracle {
             }
             if (only == null || only.startsWith("nether_")) {
                 cases += playNetherMobs(official, out, only);
+            }
+            if (only == null || only.startsWith("shulker_")) {
+                cases += playShulkerScenes(official, out, only);
             }
             if (only == null || only.startsWith("allay")) {
                 cases += playAllay(official, out, only);
@@ -1357,6 +1366,10 @@ public final class MobOracle {
             return this;
         }
 
+        /** 猪灵场景：开局放一堆金锭掉落物 {x, y, z, 数量}；null 是没有。 */
+        double[] goldDrop;
+        /** 猪灵场景：{刻, 玩家下标, 要不要视线 1/0}，这一刻 `PiglinAi.angerNearbyPiglins`。 */
+        int[] piglinAnger;
         /** 队长捡旗场景：开局放一件灾厄旗帜掉落物。 */
         double[] banner;
         Scene banner(double x, double y, double z) {
@@ -2034,6 +2047,9 @@ public final class MobOracle {
     // This method calls farmVariant, which declares throws Exception, so it must declare it too;
     // without it the whole single-file mob-oracle source fails to compile. Do not revert this in merges.
     static String caseVariant(Mob mob) throws Exception {
+        if (mob instanceof net.minecraft.world.entity.monster.Strider strider) {
+            return StriderChecks.state(strider);
+        }
         if (mob instanceof Sheep || mob instanceof Chicken
                 || mob instanceof net.minecraft.world.entity.animal.feline.Ocelot
                 || mob instanceof net.minecraft.world.entity.animal.feline.Cat) {
@@ -2081,6 +2097,7 @@ public final class MobOracle {
             return farmSound((Animal) mob);
         }
         if (mob instanceof net.minecraft.world.entity.animal.parrot.Parrot) return "";
+        if (mob instanceof net.minecraft.world.entity.monster.Strider) return "";
         return "minecraft:classic";
     }
 
@@ -2241,6 +2258,255 @@ public final class MobOracle {
                 if (!dropped) {
                     throw new IllegalStateException(scene.name + " never dropped a gold nugget");
                 }
+            }
+        }
+    }
+
+
+    /**
+     * 猪灵和猪灵蛮兵的场景（生物种类 93 猪灵、94 蛮兵）。「年龄」那一列按位：1 幼年，2 拿弩，
+     * 4 空手，8 不免疫僵尸化（其余场景都免疫，免得 300 刻后变成僵尸猪灵）；猪灵缺省拿金剑，
+     * 蛮兵一律金斧并把出生点记成 `HOME`。两边都不跑 `finalizeSpawn`。
+     *
+     * <p>Piglin and piglin brute scenes (mob kinds 93 and 94). The age column is a bit set:
+     * 1 baby, 2 crossbow, 4 empty-handed, 8 not immune to zombification (every other scene
+     * is immune so nothing converts after 300 ticks); piglins hold a golden sword by
+     * default, brutes always a golden axe with `HOME` at their spawn block. Neither side
+     * runs `finalizeSpawn`.
+     */
+    static final class PiglinScenes {
+        static void add(List<Scene> scenes) {
+            int goldHelmet = BuiltInRegistries.ITEM.getId(Items.GOLDEN_HELMET);
+            int goldIngot = BuiltInRegistries.ITEM.getId(Items.GOLD_INGOT);
+            // 没人的时候闲逛：成年的和幼年的各一只。
+            // Idling with nobody around: one adult and one baby.
+            Scene idle = new Scene("piglin_idle").ticks(400).difficulty(2);
+            Scenes.ground(idle, 16);
+            idle.mob(93, 0.5, 64.0, 0.5, 0.0F, 4101L, 0);
+            idle.mob(93, -3.5, 64.0, 2.5, 90.0F, 4103L, 1);
+            scenes.add(idle);
+            // 穿金头盔的玩家在旁边：不打，只看着他。
+            // A player in a golden helmet nearby: no attack, only looking.
+            Scene gold = new Scene("piglin_gold_armor").ticks(200).difficulty(2);
+            gold.realPlayers = true;
+            Scenes.ground(gold, 16);
+            gold.mob(93, 0.5, 64.0, 0.5, 0.0F, 4111L, 0);
+            gold.player(3.5, 64.0, 0.5, Items.AIR);
+            gold.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            scenes.add(gold);
+            // 没穿金甲的玩家：拿金剑的猪灵追上去砍。
+            // A player without gold: the sword piglin chases and hits.
+            Scene attack = new Scene("piglin_attack").ticks(120).difficulty(2);
+            attack.realPlayers = true;
+            Scenes.ground(attack, 16);
+            attack.mob(93, 0.5, 64.0, 0.5, 0.0F, 4121L, 0);
+            attack.player(5.5, 64.0, 0.5, Items.AIR);
+            scenes.add(attack);
+            // 拿弩的猪灵：玩家在 5 格内先往后退（`BackUpIfTooClose`），进了射程就装填。官方的箭
+            // 随机源不带种子，场景在第一箭射出之前结束。
+            // A crossbow piglin backs up from a player within 5 blocks (`BackUpIfTooClose`) and
+            // charges once in range. Vanilla arrows are unseeded, so the scene ends before the
+            // first shot.
+            Scene crossbow = new Scene("piglin_crossbow_charge").ticks(40).difficulty(2);
+            crossbow.realPlayers = true;
+            Scenes.ground(crossbow, 16);
+            crossbow.mob(93, 0.5, 64.0, 0.5, 0.0F, 4125L, 2);
+            crossbow.player(4.5, 64.0, 0.5, Items.AIR);
+            scenes.add(crossbow);
+            // 地上一堆金锭：看见、走过去捡一个、拿在副手看 119 刻，然后朝玩家扔出换来的东西。
+            // A stack of gold ingots: seen, walked to, one picked up and admired in the off
+            // hand for 119 ticks, then the barter is thrown toward the player.
+            Scene drop = new Scene("piglin_barter_drop").ticks(260).difficulty(2).drops();
+            drop.realPlayers = true;
+            Scenes.ground(drop, 16);
+            drop.mob(93, 0.5, 64.0, 0.5, 0.0F, 4131L, 4);
+            drop.player(-3.5, 64.0, 0.5, Items.AIR);
+            drop.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            drop.goldDrop = new double[] {3.5, 64.0, 2.5, 1};
+            scenes.add(drop);
+            // 玩家拿金锭右键：收下一个开始看，看完把换来的东西扔给玩家。
+            // The player right-clicks with a gold ingot: one is taken and admired, then the
+            // barter is thrown to the player.
+            Scene give = new Scene("piglin_barter_interact").ticks(200).difficulty(2).drops();
+            give.realPlayers = true;
+            Scenes.ground(give, 16);
+            give.mob(93, 0.5, 64.0, 0.5, 0.0F, 4141L, 0);
+            give.player(2.5, 64.0, 0.5, Items.AIR);
+            give.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            give.interactions.add(new int[] {5, 0, 0, goldIngot, 0});
+            scenes.add(give);
+            // 穿金甲的玩家开箱子：附近闲逛的猪灵照样记仇来砍。
+            // A gold-wearing player opens a chest: nearby idle piglins still turn on them.
+            Scene chest = new Scene("piglin_chest_anger").ticks(90).difficulty(2);
+            chest.realPlayers = true;
+            Scenes.ground(chest, 16);
+            chest.mob(93, 0.5, 64.0, 0.5, 0.0F, 4151L, 0);
+            chest.mob(93, -2.5, 64.0, 3.5, 0.0F, 4153L, 0);
+            chest.player(4.5, 64.0, 1.5, Items.AIR);
+            chest.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            chest.piglinAnger = new int[] {50, 0, 1};
+            scenes.add(chest);
+            // 穿金甲的玩家打了一只：它记仇并叫上旁边的同伴。
+            // A gold-wearing player hits one: it holds a grudge and calls its companion.
+            Scene hurt = new Scene("piglin_hurt_group").ticks(110).difficulty(2);
+            hurt.realPlayers = true;
+            Scenes.ground(hurt, 16);
+            hurt.mob(93, 0.5, 64.0, 0.5, 0.0F, 4161L, 0);
+            hurt.mob(93, -3.5, 64.0, 2.5, 0.0F, 4163L, 0);
+            hurt.player(3.5, 64.0, 0.5, Items.AIR);
+            hurt.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            // 第 50 刻才打：两个传感器（活物表、猪灵专属）都各扫过两遍，`NEARBY_ADULT_PIGLINS`
+            // 里才一定有同伴可叫。
+            // Hit on tick 50: both sensors (living entities, piglin specific) have scanned
+            // twice, so `NEARBY_ADULT_PIGLINS` surely lists the companion.
+            hurt.hurts.add(new double[] {50, 0, 1.0, 0});
+            scenes.add(hurt);
+            // 蛮兵不管金甲，见了玩家就砍；没有玩家时在家附近转。
+            // Brutes ignore gold and attack the player; with nobody around they stay near home.
+            Scene brute = new Scene("piglin_brute_attack").ticks(120).difficulty(2);
+            brute.realPlayers = true;
+            Scenes.ground(brute, 16);
+            brute.mob(94, 0.5, 64.0, 0.5, 0.0F, 4171L, 0);
+            brute.player(5.5, 64.0, 0.5, Items.AIR);
+            brute.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            scenes.add(brute);
+            Scene home = new Scene("piglin_brute_home").ticks(400).difficulty(2);
+            Scenes.ground(home, 16);
+            home.mob(94, 0.5, 64.0, 0.5, 0.0F, 4181L, 0);
+            scenes.add(home);
+            // 主世界里待满 300 刻：变成带反胃的僵尸猪灵（幼年变幼年）。
+            // 300 ticks in the overworld: a zombified piglin with nausea (a baby stays a baby).
+            Scene zombify = new Scene("piglin_zombify").ticks(320).difficulty(2);
+            Scenes.ground(zombify, 16);
+            zombify.mob(93, 0.5, 64.0, 0.5, 0.0F, 4191L, 8);
+            zombify.mob(93, -3.5, 64.0, 2.5, 0.0F, 4193L, 9);
+            scenes.add(zombify);
+            // 被玩家连杀的掉落：成年拿金剑、拿弩、空手，幼年，蛮兵。
+            // Drops of a row of player kills: sword, crossbow and empty-handed adults,
+            // babies and brutes.
+            Scene loot = new Scene("piglin_loot").ticks(64).difficulty(2).drops();
+            Scenes.ground(loot, 30);
+            for (int i = 0; i < 30; i++) {
+                int kind = i % 6 == 5 ? 94 : 93;
+                int bits = switch (i % 6) {
+                    case 1 -> 2;
+                    case 2 -> 4;
+                    case 3 -> 1;
+                    default -> 0;
+                };
+                loot.mob(kind, -10.5 + (i % 8) * 3.0, 64.0, -6.5 + (i / 8) * 3.0, 0.0F, 4201L + i, bits);
+                loot.hurts.add(new double[] {2 + 2 * i, i, 100.0, 0});
+            }
+            loot.player(0.5, 64.0, 28.5, Items.AIR);
+            scenes.add(loot);
+        }
+
+        static void setup(Scene scene, int index, Mob mob, FakeLevel level) throws Exception {
+            if (!(mob instanceof net.minecraft.world.entity.monster.piglin.AbstractPiglin piglin)) return;
+            int bits = scene.cowAges.get(index);
+            if ((bits & 8) == 0) piglin.setImmuneToZombification(true);
+            if (piglin instanceof net.minecraft.world.entity.monster.piglin.PiglinBrute brute) {
+                brute.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack(Items.GOLDEN_AXE));
+                brute.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.HOME,
+                        net.minecraft.core.GlobalPos.of(level.dimension(), brute.blockPosition()));
+                return;
+            }
+            var p = (net.minecraft.world.entity.monster.piglin.Piglin) piglin;
+            if ((bits & 1) != 0) p.setBaby(true);
+            if ((bits & 1) == 0 && (bits & 4) == 0) {
+                p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack((bits & 2) != 0 ? Items.CROSSBOW : Items.GOLDEN_SWORD));
+            }
+        }
+
+        /** 免疫、在主世界的刻数、跳舞、装弩、幼年、副手、主手、背包。 */
+        static String state(net.minecraft.world.entity.monster.piglin.AbstractPiglin piglin) throws Exception {
+            java.lang.reflect.Method immune = net.minecraft.world.entity.monster.piglin.AbstractPiglin.class
+                    .getDeclaredMethod("isImmuneToZombification");
+            immune.setAccessible(true);
+            StringBuilder out = new StringBuilder("piglin:");
+            out.append(immune.invoke(piglin)).append(':')
+                    .append(getInt(net.minecraft.world.entity.monster.piglin.AbstractPiglin.class, piglin,
+                            "timeInOverworld"));
+            ItemStack off = piglin.getOffhandItem();
+            ItemStack main = piglin.getMainHandItem();
+            if (piglin instanceof net.minecraft.world.entity.monster.piglin.Piglin p) {
+                java.lang.reflect.Method charging = net.minecraft.world.entity.monster.piglin.Piglin.class
+                        .getDeclaredMethod("isChargingCrossbow");
+                charging.setAccessible(true);
+                out.append(':').append(p.isDancing()).append(':').append(charging.invoke(p))
+                        .append(':').append(p.isBaby());
+                out.append(':').append(itemText(off)).append(':').append(itemText(main)).append(':');
+                var inventory = p.getInventory();
+                boolean first = true;
+                for (int i = 0; i < inventory.getContainerSize(); i++) {
+                    ItemStack stack = inventory.getItem(i);
+                    if (stack.isEmpty()) continue;
+                    if (!first) out.append(';');
+                    first = false;
+                    out.append(itemText(stack));
+                }
+            } else {
+                out.append(":false:false:false:").append(itemText(off)).append(':').append(itemText(main))
+                        .append(':');
+            }
+            return out.toString();
+        }
+
+        static String itemText(ItemStack stack) {
+            return stack.isEmpty() ? "-" : BuiltInRegistries.ITEM.getId(stack.getItem()) + "x" + stack.getCount();
+        }
+
+        /** 记着仇，或者已经把仇人打死正在庆祝（打死以后 `angry_at` 会被抹掉）。 */
+        static boolean angryAtPlayer(Mob mob) {
+            var brain = mob.getBrain();
+            return brain.hasMemoryValue(net.minecraft.world.entity.ai.memory.MemoryModuleType.ANGRY_AT)
+                    || brain.hasMemoryValue(net.minecraft.world.entity.ai.memory.MemoryModuleType.CELEBRATE_LOCATION);
+        }
+
+        /** 有效性：场景真的走到了要测的东西。 */
+        static void check(Scene scene, java.util.List<Mob> mobs, java.util.List<ServerPlayer> players,
+                List<List<String>> spawns) {
+            if (!scene.name.startsWith("piglin_")) return;
+            String name = scene.name;
+            if (name.equals("piglin_gold_armor") && players.getFirst().getHealth() < scene.playerHealth) {
+                throw new IllegalStateException(name + " hurt the gold-wearing player");
+            }
+            if ((name.equals("piglin_attack") || name.equals("piglin_chest_anger")
+                    || name.equals("piglin_hurt_group") || name.equals("piglin_brute_attack"))
+                    && !(players.getFirst().getHealth() < scene.playerHealth)) {
+                throw new IllegalStateException(name + " never hurt the player");
+            }
+            if ((name.equals("piglin_chest_anger") || name.equals("piglin_hurt_group"))
+                    && !(angryAtPlayer(mobs.get(0)) && angryAtPlayer(mobs.get(1)))) {
+                throw new IllegalStateException(name + " did not anger both piglins: "
+                        + mobs.stream().map(mob -> {
+                            try {
+                                return mob.position() + " " + BrainOracle.dump(mob);
+                            } catch (Exception error) {
+                                return error.toString();
+                            }
+                        }).toList());
+            }
+            if (name.startsWith("piglin_barter_")) {
+                int gold = BuiltInRegistries.ITEM.getId(Items.GOLD_INGOT);
+                if (!(mobs.get(0) instanceof net.minecraft.world.entity.monster.piglin.Piglin p)
+                        || !p.getOffhandItem().isEmpty()) {
+                    throw new IllegalStateException(name + " never finished admiring");
+                }
+                boolean thrown = spawns != null && spawns.stream().flatMap(java.util.List::stream)
+                        .anyMatch(json -> json.contains("\"item\":") && !json.contains("\"item\":" + gold + ","));
+                if (spawns != null && !thrown) {
+                    throw new IllegalStateException(name + " never threw a barter");
+                }
+            }
+            if (name.equals("piglin_zombify") && !mobs.stream().allMatch(Entity::isRemoved)) {
+                throw new IllegalStateException(name + " did not convert");
+            }
+            if (name.equals("piglin_brute_home")
+                    && mobs.getFirst().position().distanceToSqr(0.5, 64.0, 0.5) > 400.0) {
+                throw new IllegalStateException(name + " wandered off home");
             }
         }
     }
@@ -3881,7 +4147,10 @@ public final class MobOracle {
         /** 场景必须真的扣过耐久：至少一件变了；铁砧场景的铁砧必须落地。 */
         static void check(Scene scene, ServerPlayer player,
                 net.minecraft.world.entity.item.FallingBlockEntity anvil) {
-            if (scene.playerArmor.isEmpty()) {
+            // 猪灵场景的金头盔只是让玩家「穿着金甲」，不一定挨打，见 `PiglinScenes.check`。
+            // The piglin scenes' golden helmet only makes the player gold-wearing; they need
+            // not be hit, see `PiglinScenes.check`.
+            if (scene.playerArmor.isEmpty() || scene.name.startsWith("piglin_")) {
                 return;
             }
             boolean spent = false;
@@ -4700,6 +4969,104 @@ public final class MobOracle {
         }
 
         /** 末影人：注视激怒、白天传送、淋雨、搬方块、躲箭。 */
+        /**
+         * 炽足兽场景（生物种类 130）：岩浆湖上闲逛（站在岩浆面上、不发抖）；岸上发抖、
+         * 走回岩浆（`StriderGoToLavaGoal`）；被打以后惊慌逃开；拿诡异菌的玩家诱惑、喂食求爱
+         * 和繁殖；上鞍后被打死的掉落（线和必掉的鞍）；小炽足兽骑在大的身上（骑在不发抖的
+         * 炽足兽上不发抖）；着火当场熄灭。
+         *
+         * Strider scenes (mob kind 130): strolling on a lava lake (standing on the surface,
+         * not shivering); shivering on the shore and walking back to lava
+         * (`StriderGoToLavaGoal`); panicking after a hit; tempting, feeding and breeding with
+         * warped fungus; the drops of a saddled strider killed by a player (string and the
+         * guaranteed saddle); a baby riding an adult (no shivering on a warm strider); fire
+         * cleared at once.
+         */
+        static void striderScenes(List<Scene> scenes) {
+            int fungus = BuiltInRegistries.ITEM.getId(Items.WARPED_FUNGUS);
+            int saddle = BuiltInRegistries.ITEM.getId(Items.SADDLE);
+            for (long seed : new long[] {11L, 23L}) {
+                Scene stroll = new Scene("strider_lava_stroll_" + seed).ticks(400);
+                ground(stroll, 16);
+                stroll.fill(-9, 63, -9, 9, 63, 9, LAVA);
+                stroll.mob(130, 0.5, 63.5, 0.5, 0.0F, 4101L + seed, 0);
+                stroll.player(20.5, 64.0, 0.5, Items.AIR);
+                scenes.add(stroll);
+            }
+            for (long seed : new long[] {13L, 29L}) {
+                // 岸上发抖（同步位和移速修饰符逐刻比），找到 8 格内的岩浆走回去。
+                // Shivering on the shore (the synced flag and speed modifier compared each
+                // tick), then back to lava found within eight blocks.
+                Scene shiver = new Scene("strider_shiver_" + seed).ticks(400).packets();
+                ground(shiver, 16);
+                shiver.fill(3, 63, -3, 9, 63, 3, LAVA);
+                shiver.mob(130, -3.5, 64.0, 0.5, 90.0F, 4201L + seed, 0);
+                shiver.player(-20.5, 64.0, 0.5, Items.AIR);
+                scenes.add(shiver);
+            }
+            Scene hurt = new Scene("strider_hurt").ticks(200).packets();
+            ground(hurt, 16);
+            hurt.fill(-9, 63, -9, 9, 63, 9, LAVA);
+            hurt.mob(130, 0.5, 63.5, 0.5, 0.0F, 4301L, 0);
+            hurt.player(10.5, 64.0, 0.5, Items.AIR);
+            hurt.hurts.add(new double[] {5, 0, 2.0, 0});
+            scenes.add(hurt);
+            // 拿诡异菌的玩家站在岸上：大的被诱惑（偶尔开心地叫），小的跟着大的。
+            // A player with warped fungus on the shore: the adults are tempted (with the odd
+            // happy sound) and the baby follows an adult.
+            Scene tempt = new Scene("strider_tempt").ticks(300).packets();
+            ground(tempt, 16);
+            tempt.fill(-9, 63, -9, 6, 63, 9, LAVA);
+            tempt.mob(130, 0.5, 63.5, 0.5, 0.0F, 4401L, 0);
+            tempt.mob(130, 1.5, 63.5, 2.5, 90.0F, 4403L, 0);
+            tempt.mob(130, -3.5, 63.5, -2.5, 0.0F, 4405L, -24000);
+            tempt.player(8.5, 64.0, 0.5, Items.WARPED_FUNGUS);
+            scenes.add(tempt);
+            // 喂两只大的进入求爱，生出一只小炽足兽。繁殖走动物那条驱动（`lava_strider_` 前缀）：
+            // 它按 ID 排新实体、和 Bamboo 一样数实体号，新生的小炽足兽能接着逐刻比。
+            // Feeding two adults breeds a baby. Breeding runs on the animal driver (the
+            // `lava_strider_` prefix), which sorts new entities by id and numbers them like
+            // Bamboo, so the newborn keeps being compared tick by tick.
+            Scene breed = new Scene("lava_strider_breed").ticks(300).drops().packets();
+            ground(breed, 16);
+            breed.fill(-9, 63, -9, 6, 63, 9, LAVA);
+            breed.cow(0.5, 63.5, 0.5, 0.0F, 4401L);
+            breed.cow(1.5, 63.5, 2.5, 90.0F, 4403L);
+            breed.player(8.5, 64.0, 0.5, Items.WARPED_FUNGUS);
+            breed.interact(3, 0, 0, fungus, 0);
+            breed.interact(3, 1, 0, fungus, 0);
+            scenes.add(breed);
+            // 死亡掉落走动物那条驱动（`lava_strider_` 前缀）：僵尸式驱动在伤害那一步之后清掉
+            // 新生成的实体，掉落进不了 `spawns`。
+            // Death drops run on the animal driver (the `lava_strider_` prefix): the
+            // zombie-style driver clears fresh entities after the hurt step.
+            Scene dead = new Scene("lava_strider_saddle_death").ticks(60).drops().packets();
+            ground(dead, 8);
+            dead.cow(0.5, 64.0, 0.5, 0.0F, 4501L);
+            dead.player(1.5, 64.0, 0.5, Items.AIR);
+            dead.interact(3, 0, 0, saddle, 0);
+            dead.hurts.add(new double[] {20, 0, 30.0, 0});
+            scenes.add(dead);
+            // 小炽足兽骑在大的身上：在岩浆上两只都不发抖，在岸上两只都发抖。
+            // A baby riding an adult: neither shivers on lava, both shiver on land.
+            for (int land = 0; land < 2; land++) {
+                Scene ride = new Scene("strider_jockey_" + (land == 1 ? "land" : "lava")).ticks(200).packets();
+                ground(ride, 16);
+                if (land == 0) ride.fill(-9, 63, -9, 9, 63, 9, LAVA);
+                double y = land == 1 ? 64.0 : 63.5;
+                ride.mob(130, 0.5, y, 0.5, 0.0F, 4601L + land, 0);
+                ride.mob(130, 0.5, y, 0.5, 0.0F, 4603L + land, -24000);
+                ride.player(20.5, 64.0, 0.5, Items.AIR);
+                ride.ride(1, 0);
+                scenes.add(ride);
+            }
+            Scene fire = new Scene("strider_fire").ticks(40).fire(200).packets();
+            ground(fire, 8);
+            fire.mob(130, 0.5, 64.0, 0.5, 0.0F, 4701L, 0);
+            fire.player(6.5, 64.0, 0.5, Items.AIR);
+            scenes.add(fire);
+        }
+
         static void endermanScenes(List<Scene> scenes) {
             BlockState bedrock = Blocks.BEDROCK.defaultBlockState();
             BlockState dirt = Blocks.DIRT.defaultBlockState();
@@ -5441,6 +5808,7 @@ public final class MobOracle {
             spiderScenes(scenes);
             ridingScenes(scenes);
             endermanScenes(scenes);
+            striderScenes(scenes);
             {
                 Scene pig = new Scene("pig_rod_tempt").ticks(80);
                 ground(pig, 12);
@@ -6543,6 +6911,7 @@ public final class MobOracle {
             magmaCubeScenes(scenes);
             witherSkeletonScenes(scenes);
             zombifiedPiglinScenes(scenes);
+            PiglinScenes.add(scenes);
             PillagerScenes.add(scenes);
             RaidScenes.add(scenes);
             SpellScenes.add(scenes);
@@ -6879,6 +7248,7 @@ public final class MobOracle {
                 || scene.name.startsWith("magma_cube_")
                 || scene.name.startsWith("wither_skeleton_")
                 || scene.name.startsWith("zombified_piglin_")
+                || scene.name.startsWith("piglin_")
                 || scene.name.startsWith("frog_") || scene.name.startsWith("tadpole_")
                 || scene.name.startsWith("camel_") || scene.name.startsWith("sniffer_")
                 || scene.name.startsWith("witch_drink_") || scene.name.startsWith("drowned_")
@@ -6889,6 +7259,7 @@ public final class MobOracle {
                 || scene.name.startsWith("evoker_") || scene.name.startsWith("vex_")
                 || scene.name.startsWith("illusioner_")
                 || scene.name.startsWith("raid_mob_")
+                || scene.name.startsWith("strider_")
                 || ShieldScenes.is(scene)) {
             playZombie(official, out, scene);
             return;
@@ -7530,6 +7901,23 @@ public final class MobOracle {
         appendPackets(line, packets);
         line.append(",\"syncFlags\":");
         appendPackets(line, syncFlags);
+        // 炽足兽繁殖场景必须真的生出小炽足兽，防止种子退化成只是闲逛。
+        // The strider breeding scene must really produce a baby, so a seed cannot
+        // degrade into idling.
+        if (scene.name.equals("lava_strider_breed") && (spawns == null || spawns.stream()
+                .flatMap(java.util.List::stream).noneMatch(json -> json.contains("\"value\":-24000")))) {
+            throw new IllegalStateException(scene.name + " never bred");
+        }
+        // 上鞍后被打死：线和必掉的鞍都要掉出来。
+        // Killed after saddling: both string and the guaranteed saddle must drop.
+        if (scene.name.equals("lava_strider_saddle_death")) {
+            String all = spawns == null ? "" : spawns.toString();
+            int string = BuiltInRegistries.ITEM.getId(Items.STRING);
+            int saddle = BuiltInRegistries.ITEM.getId(Items.SADDLE);
+            if (!all.contains("\"item\":" + string + ",") || !all.contains("\"item\":" + saddle + ",")) {
+                throw new IllegalStateException(scene.name + " drops: " + all);
+            }
+        }
         line.append(",\"spawns\":");
         appendSpawns(line, spawns);
         if (blockSteps != null) {
@@ -9839,6 +10227,234 @@ public final class MobOracle {
             }
         }
         return cases;
+    }
+
+    /**
+     * 炽足兽场景的有效性检查和状态列：岩浆上闲逛的一直站在岩浆面上、不发抖、真的走动过；
+     * 岸上那只最后回到岩浆里、不再发抖；挨打的真的惊慌过；繁殖真的生出了小炽足兽；死亡的
+     * 掉了线和鞍；骑在岩浆上的两只都不发抖、岸上的都发抖；着火的没掉血也没留火。
+     *
+     * <p>Validity checks and the state column of the strider scenes.
+     */
+    static final class StriderChecks {
+        /** 发抖、加速总时长、有没有上鞍、移速原始位，和 Bamboo 的 `farm_variant` 一致。 */
+        static String state(net.minecraft.world.entity.monster.Strider strider) {
+            @SuppressWarnings("unchecked")
+            var boost = (net.minecraft.network.syncher.EntityDataAccessor<Integer>) readStatic(
+                    net.minecraft.world.entity.monster.Strider.class, "DATA_BOOST_TIME");
+            return "strider:" + (strider.isSuffocating() ? 1 : 0)
+                    + "|" + strider.getEntityData().get(boost)
+                    + "|" + (strider.isSaddled() ? 1 : 0)
+                    + "|" + Double.doubleToRawLongBits(strider.getAttributeValue(
+                            net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED));
+        }
+
+        static void check(Scene scene, java.util.List<Mob> mobs, List<List<String>> spawns) {
+            if (!scene.name.startsWith("strider_")) return;
+            var first = (net.minecraft.world.entity.monster.Strider) mobs.getFirst();
+            double[] start = scene.cows.getFirst();
+            if (scene.name.startsWith("strider_lava_stroll_")) {
+                double moved = Math.abs(first.getX() - start[0]) + Math.abs(first.getZ() - start[2]);
+                if (first.isSuffocating() || first.getY() != 63.5 || moved < 1.0) {
+                    throw new IllegalStateException(scene.name + " left the lava surface: y=" + first.getY()
+                            + " moved=" + moved + " shivering=" + first.isSuffocating());
+                }
+            }
+            if (scene.name.startsWith("strider_shiver_") && (first.isSuffocating() || !first.isInLava())) {
+                throw new IllegalStateException(scene.name + " never got back to lava: " + first.position());
+            }
+            if (scene.name.equals("strider_hurt") && first.getHealth() >= first.getMaxHealth()) {
+                throw new IllegalStateException(scene.name + " was never hurt");
+            }
+            if (scene.name.equals("strider_tempt")
+                    && !mobs.stream().anyMatch(mob -> mob instanceof net.minecraft.world.entity.monster.Strider s
+                            && s.getGoalSelector().getAvailableGoals().stream().anyMatch(goal -> goal.isRunning()
+                                    && goal.getGoal() instanceof net.minecraft.world.entity.ai.goal.TemptGoal))
+                    && first.position().distanceTo(new Vec3(start[0], start[1], start[2])) < 2.0) {
+                throw new IllegalStateException(scene.name + " was never tempted");
+            }
+            if (scene.name.startsWith("strider_jockey_")) {
+                boolean land = scene.name.endsWith("_land");
+                var baby = (net.minecraft.world.entity.monster.Strider) mobs.get(1);
+                if (baby.getVehicle() != first || first.isSuffocating() != land || baby.isSuffocating() != land) {
+                    throw new IllegalStateException(scene.name + " riding/shivering wrong: adult="
+                            + first.isSuffocating() + " baby=" + baby.isSuffocating());
+                }
+            }
+            if (scene.name.equals("strider_fire")
+                    && (first.getRemainingFireTicks() != 0 || first.getHealth() < first.getMaxHealth())) {
+                throw new IllegalStateException(scene.name + " burned");
+            }
+        }
+    }
+
+    /**
+     * 炽足兽的骑乘：右键骑上去（`Player.interactOn`）、诡异菌钓竿加速（`ItemStack.use`，再反射调
+     * `Strider.tickRidden` / `getRiddenSpeed` 逐刻比，发抖和不发抖各一组）、下车落点
+     * （`getDismountLocationForPassenger`，周围摆墙、岩浆、坑和低天花板，玩家朝向各不相同）。
+     * 写出来的行和猪的同一种格式。
+     *
+     * <p>Strider riding: mounting through `Player.interactOn`, warped-fungus-on-a-stick boosts
+     * through `ItemStack.use` plus reflective `Strider.tickRidden` / `getRiddenSpeed` per tick
+     * (shivering and not), and the dismount spot through `getDismountLocationForPassenger`
+     * around walls, lava, pits and low ceilings for several rider yaws. The lines share the
+     * pig format.
+     */
+    private static int playStriderRide(Official official, Writer out) throws Exception {
+        int cases = 0;
+        List<Item> items = List.of(Items.AIR, Items.WARPED_FUNGUS_ON_A_STICK, Items.WARPED_FUNGUS,
+                Items.SADDLE, Items.STICK, Items.SHEARS, Items.CARROT_ON_A_STICK);
+        for (int setup = 0; setup < 3; setup++) {
+            for (int itemIndex = 0; itemIndex < items.size(); itemIndex++) {
+                for (int sneak = 0; sneak < 2; sneak++) {
+                    long seed = 41000L + setup * 100L + itemIndex * 3L + sneak;
+                    FakeLevel world = pigWorld(official);
+                    var strider = newStrider(world, setup != 1, setup == 2, seed);
+                    ServerPlayer player = pigPlayer(official, world);
+                    player.setShiftKeyDown(sneak == 1);
+                    player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(items.get(itemIndex)));
+                    var result = player.interactOn(strider, InteractionHand.MAIN_HAND, strider.position());
+                    String swing = result instanceof net.minecraft.world.InteractionResult.Success success
+                            ? success.swingSource().name() : "PASS";
+                    var saddle = strider.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.SADDLE);
+                    out.write("{\"type\":\"striderMount\",\"setup\":" + setup
+                            + ",\"item\":" + BuiltInRegistries.ITEM.getId(items.get(itemIndex))
+                            + ",\"sneak\":" + (sneak == 1) + ",\"seed\":" + seed
+                            + ",\"swing\":\"" + swing + "\""
+                            + ",\"count\":" + player.getItemInHand(InteractionHand.MAIN_HAND).getCount()
+                            + ",\"vehicle\":" + (player.getVehicle() == strider)
+                            + ",\"controller\":" + (strider.getControllingPassenger() == player)
+                            + ",\"saddle\":" + (saddle.isEmpty() ? 0 : BuiltInRegistries.ITEM.getId(saddle.getItem()))
+                            + ",\"pigSeed\":" + randomSeed(strider) + "}\n");
+                    cases++;
+                }
+            }
+        }
+        @SuppressWarnings("unchecked")
+        var boostData = (net.minecraft.network.syncher.EntityDataAccessor<Integer>) readStatic(
+                net.minecraft.world.entity.monster.Strider.class, "DATA_BOOST_TIME");
+        var tickRidden = net.minecraft.world.entity.monster.Strider.class.getDeclaredMethod("tickRidden",
+                net.minecraft.world.entity.player.Player.class, Vec3.class);
+        tickRidden.setAccessible(true);
+        var riddenSpeed = net.minecraft.world.entity.monster.Strider.class.getDeclaredMethod("getRiddenSpeed",
+                net.minecraft.world.entity.player.Player.class);
+        riddenSpeed.setAccessible(true);
+        var used = net.minecraft.stats.Stats.ITEM_USED.get(Items.WARPED_FUNGUS_ON_A_STICK);
+        for (int shivering = 0; shivering < 2; shivering++) {
+            for (int damage : new int[] {0, 40, 98, 99}) {
+                long seed = 42000L + damage + shivering * 500L;
+                FakeLevel world = pigWorld(official);
+                var strider = newStrider(world, true, false, seed);
+                strider.setSuffocating(shivering == 1);
+                ServerPlayer player = pigPlayer(official, world);
+                ItemStack rod = new ItemStack(Items.WARPED_FUNGUS_ON_A_STICK);
+                rod.setDamageValue(damage);
+                player.setItemInHand(InteractionHand.MAIN_HAND, rod);
+                player.interactOn(strider, InteractionHand.MAIN_HAND, strider.position());
+                if (player.getVehicle() != strider) throw new IllegalStateException("strider boost: no mount");
+                StringBuilder uses = new StringBuilder();
+                for (int use = 0; use < 2; use++) {
+                    ItemStack stack = player.getItemInHand(InteractionHand.MAIN_HAND);
+                    if (!stack.is(Items.WARPED_FUNGUS_ON_A_STICK)) break;
+                    int usedBefore = player.getStats().getValue(used);
+                    var result = stack.use(world, player, InteractionHand.MAIN_HAND);
+                    if (result instanceof net.minecraft.world.InteractionResult.Success success
+                            && success.heldItemTransformedTo() != null) {
+                        player.setItemInHand(InteractionHand.MAIN_HAND, success.heldItemTransformedTo());
+                    }
+                    ItemStack held = player.getItemInHand(InteractionHand.MAIN_HAND);
+                    if (uses.length() > 0) uses.append(',');
+                    uses.append("{\"boosted\":").append(result instanceof net.minecraft.world.InteractionResult.Success)
+                            .append(",\"item\":").append(BuiltInRegistries.ITEM.getId(held.getItem()))
+                            .append(",\"damage\":").append(held.getDamageValue())
+                            .append(",\"count\":").append(held.getCount())
+                            .append(",\"boostTime\":").append(strider.getEntityData().get(boostData))
+                            .append(",\"itemUsed\":").append(player.getStats().getValue(used) - usedBefore)
+                            .append(",\"seed\":").append(randomSeed(strider)).append('}');
+                }
+                int total = strider.getEntityData().get(boostData);
+                StringBuilder ticks = new StringBuilder();
+                for (int t = 0; t < Math.max(0, total + 3); t++) {
+                    float yaw = -170.0F + 7.0F * t;
+                    float pitch = (float) ((t % 90) - 45);
+                    player.setYRot(yaw);
+                    player.setXRot(pitch);
+                    tickRidden.invoke(strider, player, Vec3.ZERO);
+                    float speed = (Float) riddenSpeed.invoke(strider, player);
+                    if (t > 0) ticks.append(',');
+                    ticks.append('[').append(Float.floatToRawIntBits(speed))
+                            .append(',').append(Float.floatToRawIntBits(strider.getYRot()))
+                            .append(',').append(Float.floatToRawIntBits(strider.getXRot()))
+                            .append(',').append(Float.floatToRawIntBits(strider.yBodyRot))
+                            .append(',').append(Float.floatToRawIntBits(strider.yHeadRot))
+                            .append(',').append(Float.floatToRawIntBits(strider.yRotO)).append(']');
+                }
+                out.write("{\"type\":\"striderBoost\",\"damage\":" + damage + ",\"shivering\":" + (shivering == 1)
+                        + ",\"seed\":" + seed + ",\"uses\":[" + uses + "],\"ticks\":[" + ticks + "]}\n");
+                cases++;
+            }
+        }
+        float[] yaws = {0.0F, 90.0F, 37.0F, -135.0F, 180.0F};
+        for (int layout = 0; layout < 6; layout++) {
+            for (float yaw : yaws) {
+                FakeLevel world = pigWorld(official);
+                for (int x = -4; x <= 4; x++) {
+                    for (int z = -4; z <= 4; z++) {
+                        for (int y = -63; y <= -61; y++) {
+                            world.blocks.put(BlockPos.asLong(x, y, z), Blocks.STONE.defaultBlockState());
+                        }
+                    }
+                }
+                for (int x = -2; x <= 2; x++) {
+                    for (int z = -2; z <= 2; z++) {
+                        if (x == 0 && z == 0) continue;
+                        switch (layout) {
+                            case 1 -> {
+                                for (int y = -60; y <= -58; y++) {
+                                    world.blocks.put(BlockPos.asLong(x, y, z), Blocks.STONE.defaultBlockState());
+                                }
+                            }
+                            case 2 -> world.blocks.put(BlockPos.asLong(x, -61, z), Blocks.LAVA.defaultBlockState());
+                            case 3 -> world.blocks.remove(BlockPos.asLong(x, -61, z));
+                            case 4 -> world.blocks.put(BlockPos.asLong(x, -58, z), Blocks.STONE.defaultBlockState());
+                            case 5 -> {
+                                if (x <= 0) {
+                                    for (int y = -60; y <= -57; y++) {
+                                        world.blocks.put(BlockPos.asLong(x, y, z), Blocks.STONE.defaultBlockState());
+                                    }
+                                }
+                            }
+                            default -> { }
+                        }
+                    }
+                }
+                var strider = newStrider(world, true, false, 1L);
+                strider.setPos(0.5, -60.0, 0.5);
+                strider.setYRot(90.0F);
+                ServerPlayer player = pigPlayer(official, world);
+                player.setPos(0.5, -60.0, 0.5);
+                player.setYRot(yaw);
+                Vec3 spot = strider.getDismountLocationForPassenger(player);
+                out.write("{\"type\":\"striderDismount\",\"layout\":" + layout
+                        + ",\"yaw\":" + Float.floatToRawIntBits(yaw)
+                        + ",\"spot\":[" + Double.doubleToRawLongBits(spot.x) + ","
+                        + Double.doubleToRawLongBits(spot.y) + "," + Double.doubleToRawLongBits(spot.z) + "]}\n");
+                cases++;
+            }
+        }
+        return cases;
+    }
+
+    private static net.minecraft.world.entity.monster.Strider newStrider(FakeLevel world, boolean saddled,
+            boolean baby, long seed) {
+        var strider = (net.minecraft.world.entity.monster.Strider) EntityTypes.STRIDER.create(world,
+                EntitySpawnReason.COMMAND);
+        strider.setPos(0.5, 64.0, 0.5);
+        if (saddled) strider.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
+        if (baby) strider.setAge(-24000);
+        setRandom(strider, seed);
+        putBoolean(Entity.class, strider, "firstTick", false);
+        return strider;
     }
 
     private static FakeLevel pigWorld(Official official) {
@@ -17148,6 +17764,91 @@ public final class MobOracle {
      * never retries the mount; `_blocked` scenes put glass overhead so the
      * `noCollision` check fails.
      */
+    /**
+     * 炽足兽 `finalizeSpawn` 的两种骑手：在一排世界种子上直接调官方 `Strider.finalizeSpawn(NATURAL, null)`
+     * 再 `addFreshEntityWithPassengers`，比世界随机源末态和生成的实体表（种类、位置、朝向、
+     * 血量、主手、幼年、鞍、跟随距离（带随机加成）、左撇子、载具种类）。种子挑了几个分别落在
+     * 僵尸猪灵骑手（1/30）、小炽足兽骑手（1/10）和都没中的分支上，另有一个关掉 `spawnMonsters`。
+     *
+     * <p>The two riders of `Strider.finalizeSpawn`: call the official
+     * `Strider.finalizeSpawn(NATURAL, null)` and `addFreshEntityWithPassengers` over a set of
+     * level seeds, comparing the final level random and the spawned entity table.
+     */
+    private static int playStriderSpawn(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        java.util.List<long[]> picks = new java.util.ArrayList<>();
+        int piglins = 0, babies = 0, plain = 0;
+        for (long seed = 0; seed < 4000 && (piglins < 4 || babies < 4 || plain < 4); seed++) {
+            var probe = new net.minecraft.world.level.levelgen.LegacyRandomSource(seed);
+            boolean piglin = probe.nextInt(30) == 0;
+            boolean baby = !piglin && probe.nextInt(10) == 0;
+            if (piglin && piglins < 4) { picks.add(new long[] {seed, 1}); piglins++; }
+            else if (baby && babies < 4) { picks.add(new long[] {seed, 1}); babies++; }
+            else if (!piglin && !baby && plain < 4) { picks.add(new long[] {seed, 1}); plain++; }
+        }
+        // 关掉 `spawnMonsters` 时 1/30 那一支不造僵尸猪灵，改去抽 1/10。
+        // With `spawnMonsters` off the 1/30 branch builds no zombified piglin and falls to 1/10.
+        for (long[] pick : new java.util.ArrayList<>(picks)) {
+            var probe = new net.minecraft.world.level.levelgen.LegacyRandomSource(pick[0]);
+            if (probe.nextInt(30) == 0) { picks.add(new long[] {pick[0], 0}); break; }
+        }
+        boolean previous = official.gameRules.get(GameRules.SPAWN_MONSTERS);
+        try {
+            for (long[] pick : picks) {
+                long seed = pick[0];
+                boolean monsters = pick[1] == 1;
+                String name = "strider_spawn_" + seed + (monsters ? "" : "_no_monsters");
+                if (only != null && !name.startsWith(only) && !"strider_spawn".startsWith(only)) continue;
+                setRule(official, GameRules.SPAWN_MONSTERS, monsters);
+                FakeLevel world = FakeLevel.create(official);
+                world.getRandom().setSeed(seed);
+                world.spawnDifficulty = new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
+                world.spawned = new ArrayList<>();
+                var json = new JsonObject();
+                json.addProperty("initialSeed", levelSeed(world));
+                var strider = (net.minecraft.world.entity.monster.Strider)
+                        EntityTypes.STRIDER.create(world, EntitySpawnReason.NATURAL);
+                strider.snapTo(0.5, 63.5, 0.5, 30.0F, 0.0F);
+                strider.setUUID(new UUID(0L, 1L));
+                strider.finalizeSpawn(world, world.spawnDifficulty, EntitySpawnReason.NATURAL, null);
+                world.addFreshEntityWithPassengers(strider);
+                var rows = new JsonArray();
+                for (Entity entity : world.spawned) {
+                    var row = new JsonArray();
+                    row.add(BuiltInRegistries.ENTITY_TYPE.getId(entity.getType()));
+                    row.add(Double.doubleToRawLongBits(entity.getX()));
+                    row.add(Double.doubleToRawLongBits(entity.getY()));
+                    row.add(Double.doubleToRawLongBits(entity.getZ()));
+                    row.add(Float.floatToRawIntBits(entity.getYRot()));
+                    var mob = (Mob) entity;
+                    row.add(Float.floatToRawIntBits(mob.getHealth()));
+                    row.add(BuiltInRegistries.ITEM.getId(mob.getMainHandItem().getItem()));
+                    row.add(mob.isBaby() ? 1 : 0);
+                    row.add(BuiltInRegistries.ITEM.getId(
+                            mob.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.SADDLE).getItem()));
+                    row.add(Double.doubleToRawLongBits(mob.getAttributeValue(
+                            net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE)));
+                    row.add(mob.isLeftHanded() ? 1 : 0);
+                    row.add(entity.getVehicle() == null ? -1
+                            : BuiltInRegistries.ENTITY_TYPE.getId(entity.getVehicle().getType()));
+                    rows.add(row);
+                }
+                json.addProperty("type", "striderSpawn");
+                json.addProperty("name", name);
+                json.addProperty("seed", seed);
+                json.addProperty("monsters", monsters);
+                json.addProperty("worldSeed", levelSeed(world));
+                json.add("rows", rows);
+                out.write(json + "\n");
+                cases++;
+            }
+        } finally {
+            setRule(official, GameRules.SPAWN_MONSTERS, previous);
+        }
+        out.flush();
+        return cases;
+    }
+
     private static int playHuskJockey(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (long seed : new long[] {0L, 1L, 2L, 7L, 42L, 12345L, -1L}) {
@@ -19493,7 +20194,11 @@ public final class MobOracle {
             "nether_blaze_melee", "nether_blaze_water", "nether_blaze_kill",
             "nether_ghast_idle", "nether_ghast_player", "nether_ghast_player_no_grief",
             "nether_ghast_deflect", "nether_ghast_kill", "nether_fireball_cow",
-            "nether_fireball_cow_no_grief");
+            "nether_fireball_cow_no_grief",
+            "nether_hoglin_idle_11", "nether_hoglin_idle_23", "nether_hoglin_player",
+            "nether_hoglin_baby_player", "nether_hoglin_repellent", "nether_hoglin_zombify",
+            "nether_hoglin_retaliate", "nether_hoglin_kill", "nether_zoglin_cow",
+            "nether_hoglin_baby_flee", "nether_zoglin_player", "nether_zoglin_kill");
 
     /**
      * 一个下界生物场景。场景实体是 `[种类, x, y, z, dx, dy, dz, 种子, 参数]`：种类 0 牛（无 AI，
@@ -19516,6 +20221,7 @@ public final class MobOracle {
         level.injectedMonstersBurn = false;
         level.levelEvents = new ArrayList<>();
         level.netherScene = true;
+        level.indexOrbsAtOnce = name.contains("hoglin") || name.contains("zoglin");
         level.getRandom().setSeed(1L);
         level.gameTime = START_TIME;
         for (int x = -12; x <= 12; x++) {
@@ -19595,6 +20301,88 @@ public final class MobOracle {
                 spawns.add(new double[] {3, 0.5, 64.5, 0.5, 1.0, 0.0, 0.0, 242, 1});
                 ticks = 60;
             }
+            case "nether_hoglin_idle_11", "nether_hoglin_idle_23" -> {
+                // 一半绯红菌岩：随机漫步的落点偏爱它。
+                // Half crimson nylium, which the stroll prefers.
+                for (int x = 0; x <= 12; x++) {
+                    for (int z = -12; z <= 12; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.CRIMSON_NYLIUM.defaultBlockState());
+                    }
+                }
+                long seed = name.endsWith("_11") ? 11 : 23;
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 300 + seed, 2});
+                ticks = 300;
+            }
+            case "nether_hoglin_player" -> {
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 311, 0});
+                playerSpec = new double[] {6.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 200;
+            }
+            case "nether_hoglin_baby_player" -> {
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 321, 1});
+                spawns.add(new double[] {4, 0.5, 64.0, -4.5, 0, 0, 0, 322, 0});
+                playerSpec = new double[] {5.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 160;
+            }
+            case "nether_hoglin_repellent" -> {
+                // 诡异菌在 4 格外：疣猪兽被安抚、不打人，还会走开。
+                // A warped fungus four blocks away: pacified, no attack, and it walks off.
+                level.blocks.put(BlockPos.asLong(4, 63, 0), Blocks.WARPED_NYLIUM.defaultBlockState());
+                level.blocks.put(BlockPos.asLong(4, 64, 0), Blocks.WARPED_FUNGUS.defaultBlockState());
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 331, 0});
+                playerSpec = new double[] {-5.5, 64.0, 0.5, 270.0, 0.0};
+                ticks = 240;
+            }
+            case "nether_hoglin_zombify" -> {
+                // 主世界：第 301 刻变成僵尸疣猪兽，带 200 刻反胃。
+                // The overworld: a zoglin with 200 ticks of nausea on tick 301.
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 341, 0});
+                ticks = 340;
+            }
+            case "nether_hoglin_retaliate" -> {
+                // 僵尸疣猪兽打旁边的成年疣猪兽：挨打的还手并叫同伴一起打，互相顶飞。
+                // A zoglin attacks the adult hoglin next to it: the victim fights back and
+                // calls the other adult; they throw each other.
+                spawns.add(new double[] {5, 0.5, 64.0, 0.5, 0, 0, 0, 351, 0});
+                spawns.add(new double[] {4, 2.5, 64.0, 0.5, 0, 0, 0, 352, 2});
+                spawns.add(new double[] {4, 2.5, 64.0, 4.5, 0, 0, 0, 353, 2});
+                spawns.add(new double[] {4, -7.5, 64.0, 4.5, 0, 0, 0, 354, 3});
+                ticks = 200;
+            }
+            case "nether_hoglin_baby_flee" -> {
+                // 小疣猪兽挨僵尸疣猪兽打，进 AVOID 跑开。
+                // A baby hoglin hit by a zoglin enters AVOID and runs off.
+                spawns.add(new double[] {5, 0.5, 64.0, 0.5, 0, 0, 0, 355, 0});
+                spawns.add(new double[] {4, 2.5, 64.0, 0.5, 0, 0, 0, 356, 3});
+                ticks = 160;
+            }
+            case "nether_hoglin_kill" -> {
+                // 成年的掉猪排和皮革，着火的掉熟猪排，幼年的只掉 3 点经验。
+                // Adults drop porkchops and leather, a burning one cooked porkchops, the baby
+                // only 3 experience.
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 361, 2});
+                spawns.add(new double[] {4, 0.5, 64.0, 4.5, 0, 0, 0, 362, 6});
+                spawns.add(new double[] {4, 0.5, 64.0, -4.5, 0, 0, 0, 363, 3});
+                playerSpec = new double[] {3.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 40;
+            }
+            case "nether_zoglin_cow" -> {
+                spawns.add(new double[] {5, 0.5, 64.0, 0.5, 0, 0, 0, 371, 0});
+                spawns.add(new double[] {0, 5.5, 64.0, 0.5, 0, 0, 0, 372, 0});
+                ticks = 160;
+            }
+            case "nether_zoglin_player" -> {
+                spawns.add(new double[] {5, 0.5, 64.0, 0.5, 0, 0, 0, 381, 0});
+                spawns.add(new double[] {5, 0.5, 64.0, 4.5, 0, 0, 0, 382, 1});
+                playerSpec = new double[] {6.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 200;
+            }
+            case "nether_zoglin_kill" -> {
+                spawns.add(new double[] {5, 0.5, 64.0, 0.5, 0, 0, 0, 391, 0});
+                spawns.add(new double[] {5, 0.5, 64.0, 4.5, 0, 0, 0, 392, 1});
+                playerSpec = new double[] {3.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 40;
+            }
             case "nether_blaze_kill" -> {
                 // 战利品表的随机序列按表名固定：第一只烈焰人掉 0 根烈焰棒，第二只才掉。
                 // The loot sequence is fixed per table name: the first blaze drops no rod.
@@ -19624,12 +20412,15 @@ public final class MobOracle {
         List<Entity> all = new ArrayList<>();
         List<Entity> ticking = new ArrayList<>();
         net.minecraft.world.entity.monster.Blaze firstBlaze = null;
+        List<String> sensorJson = new ArrayList<>();
         for (int i = 0; i < spawns.size(); i++) {
             double[] s = spawns.get(i);
             Entity entity = switch ((int) s[0]) {
                 case 0 -> EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
                 case 1 -> EntityTypes.BLAZE.create(level, EntitySpawnReason.COMMAND);
                 case 2 -> EntityTypes.GHAST.create(level, EntitySpawnReason.COMMAND);
+                case 4 -> EntityTypes.HOGLIN.create(level, EntitySpawnReason.COMMAND);
+                case 5 -> EntityTypes.ZOGLIN.create(level, EntitySpawnReason.COMMAND);
                 default -> new net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball(
                         EntityTypes.FIREBALL, level);
             };
@@ -19646,6 +20437,27 @@ public final class MobOracle {
             }
             if (entity instanceof net.minecraft.world.entity.animal.cow.Cow cow) {
                 cow.setNoAi(true);
+            }
+            // 疣猪兽 / 僵尸疣猪兽的参数位：1 幼年，2 免疫僵尸化，4 着火 100 刻。
+            // Hoglin / zoglin parameter bits: 1 baby, 2 immune to zombification, 4 burning.
+            if (entity instanceof net.minecraft.world.entity.monster.hoglin.Hoglin hoglin) {
+                int param = (int) s[8];
+                if ((param & 1) != 0) hoglin.setBaby(true);
+                hoglin.setImmuneToZombification((param & 2) != 0);
+                if ((param & 4) != 0) hoglin.setRemainingFireTicks(100);
+            }
+            if (entity instanceof net.minecraft.world.entity.monster.Zoglin zoglin && ((int) s[8] & 1) != 0) {
+                zoglin.setBaby(true);
+            }
+            // 大脑：构造时的传感器延迟按场景种子重抽并报给 Bamboo，洗牌按设好种子后的状态重设。
+            // Brains: the constructor sensor delays are redrawn from the scene seed and
+            // reported to Bamboo; the shuffles are reseeded from the seeded state.
+            if (entity instanceof Mob mob && !mob.getBrain().isBrainDead()) {
+                BrainOracle.redrawConstructionTimers(mob, (long) s[7]);
+                BrainOracle.reseedShuffles(mob, randomSeed(mob));
+                sensorJson.add(BrainOracle.sensorDelays(mob));
+            } else {
+                sensorJson.add("[]");
             }
             if (entity instanceof net.minecraft.world.entity.monster.Blaze blaze && firstBlaze == null) {
                 firstBlaze = blaze;
@@ -19675,10 +20487,13 @@ public final class MobOracle {
                     if (player.damageCooldownTime > 0) player.damageCooldownTime--;
                     if (player.hurtTime > 0) player.hurtTime--;
                 }
-                if ((name.equals("nether_blaze_kill") || name.equals("nether_ghast_kill")) && tick == 1) {
+                if ((name.equals("nether_blaze_kill") || name.equals("nether_ghast_kill")
+                        || name.equals("nether_hoglin_kill") || name.equals("nether_zoglin_kill")) && tick == 1) {
                     for (Entity entity : new ArrayList<>(ticking)) {
                         if (entity instanceof net.minecraft.world.entity.monster.Blaze
-                                || entity instanceof net.minecraft.world.entity.monster.Ghast) {
+                                || entity instanceof net.minecraft.world.entity.monster.Ghast
+                                || entity instanceof net.minecraft.world.entity.monster.hoglin.Hoglin
+                                || entity instanceof net.minecraft.world.entity.monster.Zoglin) {
                             entity.hurtServer(level, level.damageSources().playerAttack(player), 100.0F);
                         }
                     }
@@ -19711,7 +20526,7 @@ public final class MobOracle {
                 for (Entity entity : level.spawned) {
                     all.add(entity);
                     ticking.add(entity);
-                    level.tracked.add(entity);
+                    if (!level.tracked.contains(entity)) level.tracked.add(entity);
                 }
                 level.spawned.clear();
                 for (Entity entity : new ArrayList<>(ticking)) {
@@ -19726,7 +20541,7 @@ public final class MobOracle {
                 for (Entity entity : level.spawned) {
                     all.add(entity);
                     ticking.add(entity);
-                    level.tracked.add(entity);
+                    if (!level.tracked.contains(entity)) level.tracked.add(entity);
                 }
                 level.spawned.clear();
                 frames.append(',');
@@ -19737,10 +20552,30 @@ public final class MobOracle {
                 if (i > 0) frames.append(',');
                 frames.append(Arrays.toString(netherRow(all.get(i))).replace(" ", ""));
             }
+            frames.append("],\"brains\":[");
+            boolean firstBrain = true;
+            for (Entity entity : all) {
+                if (entity.isRemoved() || !(entity instanceof Mob mob) || mob.getBrain().isBrainDead()) continue;
+                if (!firstBrain) frames.append(',');
+                firstBrain = false;
+                frames.append('[').append(entity.getId()).append(',')
+                        .append(jsonString(BrainOracle.dump(mob))).append(']');
+            }
             frames.append("],\"player\":");
             if (player != null) {
                 frames.append('[').append(Float.floatToRawIntBits(player.getHealth())).append(',')
-                        .append(player.getRemainingFireTicks()).append(']');
+                        .append(player.getRemainingFireTicks());
+                // 疣猪兽场景还比玩家速度（顶飞）。烈焰人 / 恶魂场景不比：生物打玩家的击退
+                // 那一侧还有已知差异，见 README。
+                // Hoglin scenes also compare the player's velocity (the throw). Blaze / ghast
+                // scenes do not: the knockback of mob hits on players still differs there.
+                if (name.contains("hoglin") || name.contains("zoglin")) {
+                    Vec3 motion = player.getDeltaMovement();
+                    frames.append(',').append(Double.doubleToRawLongBits(motion.x))
+                            .append(',').append(Double.doubleToRawLongBits(motion.y))
+                            .append(',').append(Double.doubleToRawLongBits(motion.z));
+                }
+                frames.append(']');
             } else {
                 frames.append("[]");
             }
@@ -19764,6 +20599,7 @@ public final class MobOracle {
                 + ",\"blocks\":" + blocks + ",\"spawns\":" + spawnJson
                 + ",\"player\":" + (playerSpec == null ? "[]" : Arrays.toString(playerSpec).replace(" ", ""))
                 + ",\"punch\":" + Arrays.toString(punch).replace(" ", "")
+                + ",\"sensors\":[" + String.join(",", sensorJson) + "]"
                 + ",\"frames\":" + frames + "}\n");
         out.flush();
         setRule(official, GameRules.MOB_GRIEFING, previousGrief);
@@ -19819,6 +20655,392 @@ public final class MobOracle {
             row[16] = Double.doubleToRawLongBits(fireball.accelerationPower);
             row[17] = getInt(net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball.class, fireball,
                     "explosionPower");
+        } else if (e instanceof net.minecraft.world.entity.monster.hoglin.Hoglin hoglin) {
+            // 攻击动画、在主世界的刻数、标志（1 攻击中、2 幼年、4 免疫僵尸化）。
+            // Attack animation, time in the overworld, flags (1 aggressive, 2 baby, 4 immune).
+            row[15] = hoglin.getAttackAnimationRemainingTicks();
+            row[16] = getInt(net.minecraft.world.entity.monster.hoglin.Hoglin.class, hoglin, "timeInOverworld");
+            row[17] = (hoglin.isAggressive() ? 1 : 0) | (hoglin.isBaby() ? 2 : 0)
+                    | (hoglin.getEntityData().get((net.minecraft.network.syncher.EntityDataAccessor<Boolean>)
+                            readStatic(net.minecraft.world.entity.monster.hoglin.Hoglin.class,
+                                    "DATA_IMMUNE_TO_ZOMBIFICATION")) ? 4 : 0);
+        } else if (e instanceof net.minecraft.world.entity.monster.Zoglin zoglin) {
+            row[15] = zoglin.getAttackAnimationRemainingTicks();
+            row[16] = zoglin.hasEffect(net.minecraft.world.effect.MobEffects.NAUSEA)
+                    ? zoglin.getEffect(net.minecraft.world.effect.MobEffects.NAUSEA).getDuration() : 0;
+            row[17] = (zoglin.isAggressive() ? 1 : 0) | (zoglin.isBaby() ? 2 : 0);
+        } else if (e instanceof net.minecraft.world.entity.item.ItemEntity item) {
+            row[15] = BuiltInRegistries.ITEM.getId(item.getItem().getItem());
+            row[16] = item.getItem().getCount();
+        } else if (e instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+            row[15] = orb.getValue();
+            row[16] = getInt(net.minecraft.world.entity.ExperienceOrb.class, orb, "count");
+        }
+        return row;
+    }
+
+    /**
+     * 潜影贝和潜影弹的逐刻对拍。场景实体按 ID 顺序逐刻 `checkDespawn` + `commonTick` + `tick`，
+     * 新生成的实体（潜影弹、复制出来的潜影贝、掉落物、经验球）下一刻才动；场景动作（玩家打、
+     * 箭打、拆方块、放一发潜影弹）在实体 tick 之前。每刻比全部实体的位置 / 速度 / 朝向 / 血量 /
+     * 随机源和各自的字段、玩家的血量和效果、世界事件和世界随机源。
+     *
+     * Tick-by-tick shulker and shulker bullet scenes. Scene entities run `checkDespawn` +
+     * `commonTick` + `tick` in id order; new entities (bullets, duplicated shulkers, drops,
+     * orbs) start the next tick. Scene actions (player hits, arrow hits, removing a block,
+     * firing a bullet) run before the entity ticks. Each tick compares every entity's position,
+     * velocity, rotation, health, random and own fields, the player's health and effects,
+     * level events and the level random.
+     */
+    private static int playShulkerScenes(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : SHULKER_SCENES) {
+            if (only != null && !name.startsWith(only)) continue;
+            playShulkerScene(official, out, name);
+            cases++;
+        }
+        return cases;
+    }
+
+    private static final List<String> SHULKER_SCENES = List.of(
+            "shulker_idle", "shulker_attack", "shulker_wall", "shulker_hurt", "shulker_teleport",
+            "shulker_duplicate", "shulker_peaceful", "shulker_push");
+
+    /**
+     * 一个潜影贝场景。实体是 `[种类, x, y, z, 种子, 开合]`：种类 0 潜影贝、1 没有 AI 的牛。
+     * 玩家是 `[x, y, z, yaw, pitch]`。动作是 `[刻, 类型, 甲, 乙, 丙, 丁]`：类型 0 玩家打第甲只
+     * （乙点伤害），1 箭打第甲只（乙点伤害，箭速度朝 -x），2 拆掉 (甲, 乙, 丙) 那一格，3 第甲只
+     * 潜影贝朝第乙只（-1 是玩家）放一发潜影弹。
+     *
+     * One shulker scene. Spawns are `[kind, x, y, z, seed, peek]`: kind 0 a shulker, 1 a
+     * no-AI cow. The player is `[x, y, z, yaw, pitch]`. Actions are `[tick, type, a, b, c, d]`:
+     * type 0 the player hits spawn a (b damage), 1 an arrow hits spawn a (b damage, arrow moving
+     * towards -x), 2 removes the block (a, b, c), 3 shulker a fires a bullet at spawn b (-1 is
+     * the player).
+     */
+    private static void playShulkerScene(Official official, Writer out, String name) throws Exception {
+        official.server.sequences = new RandomSequences();
+        FakeLevel level = FakeLevel.create(official);
+        ((TickingLevelData) level.levelData).difficulty =
+                name.equals("shulker_peaceful") ? Difficulty.PEACEFUL : Difficulty.NORMAL;
+        level.injectedBrightOutside = false;
+        level.injectedMonstersBurn = false;
+        level.levelEvents = new ArrayList<>();
+        level.shulkerScene = true;
+        level.getRandom().setSeed(1L);
+        level.gameTime = START_TIME;
+        for (int x = -12; x <= 12; x++) {
+            for (int z = -12; z <= 12; z++) {
+                level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        double[] playerSpec = null;
+        List<double[]> spawns = new ArrayList<>();
+        List<int[]> actions = new ArrayList<>();
+        int ticks = 200;
+        switch (name) {
+            case "shulker_idle" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 301, 0});
+                ticks = 400;
+            }
+            case "shulker_attack" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 311, 0});
+                playerSpec = new double[] {8.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 260;
+            }
+            case "shulker_wall" -> {
+                level.blocks.put(BlockPos.asLong(1, 67, 0), Blocks.STONE.defaultBlockState());
+                spawns.add(new double[] {0, 0.3, 67.2, 0.7, 321, 0});
+                playerSpec = new double[] {0.5, 64.0, 7.5, 180.0, 0.0};
+                ticks = 260;
+            }
+            case "shulker_hurt" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 331, 0});
+                playerSpec = new double[] {3.5, 64.0, 0.5, 90.0, 0.0};
+                actions.add(new int[] {1, 0, 0, 6, 0, 0});
+                actions.add(new int[] {2, 1, 0, 4, 0, 0});
+                actions.add(new int[] {40, 1, 0, 4, 0, 0});
+                actions.add(new int[] {60, 0, 0, 7, 0, 0});
+                actions.add(new int[] {80, 0, 0, 7, 0, 0});
+                actions.add(new int[] {100, 0, 0, 7, 0, 0});
+                actions.add(new int[] {130, 0, 0, 30, 0, 0});
+                ticks = 160;
+            }
+            case "shulker_teleport" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 341, 0});
+                actions.add(new int[] {5, 2, 0, 63, 0, 0});
+                ticks = 120;
+            }
+            case "shulker_duplicate" -> {
+                // 每隔三层一块石板：上下两层空气都贴得住（贴下面或贴上面），瞬移几乎总能成功。
+                // A stone slab every third layer: both air layers between them can be attached
+                // to (down or up), so the teleport almost always succeeds.
+                for (int y = 57; y <= 69; y += 3) {
+                    for (int x = -12; x <= 12; x++) {
+                        for (int z = -12; z <= 12; z++) {
+                            level.blocks.put(BlockPos.asLong(x, y, z), Blocks.STONE.defaultBlockState());
+                        }
+                    }
+                }
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 351, 100});
+                spawns.add(new double[] {0, 6.5, 64.0, 0.5, 352, 0});
+                actions.add(new int[] {1, 3, 1, 0, 0, 0});
+                actions.add(new int[] {60, 3, 1, 0, 0, 0});
+                ticks = 160;
+            }
+            case "shulker_peaceful" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 361, 0});
+                spawns.add(new double[] {0, 6.5, 64.0, 0.5, 362, 0});
+                playerSpec = new double[] {3.5, 64.0, 3.5, 90.0, 0.0};
+                actions.add(new int[] {1, 3, 1, -1, 0, 0});
+                ticks = 80;
+            }
+            case "shulker_push" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 371, 0});
+                spawns.add(new double[] {1, 0.5, 65.0, 0.5, 372, 0});
+                playerSpec = new double[] {6.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 120;
+            }
+            default -> throw new IllegalArgumentException(name);
+        }
+        String blocks = blockArray(level.blocks);
+        ServerPlayer player = null;
+        if (playerSpec != null) {
+            player = pigPlayer(official, level);
+            player.setId(FIRST_ID + 1024);
+            player.setPos(playerSpec[0], playerSpec[1], playerSpec[2]);
+            player.setYRot((float) playerSpec[3]);
+            player.setXRot((float) playerSpec[4]);
+            player.setYHeadRot((float) playerSpec[3]);
+            player.setYBodyRot((float) playerSpec[3]);
+            setRandom(player, ENTITY_RANDOM_SEED);
+            level.playersList().add(player);
+            level.tracked.add(player);
+        }
+        level.nextId = FIRST_ID;
+        List<Entity> all = new ArrayList<>();
+        List<Entity> ticking = new ArrayList<>();
+        @SuppressWarnings("unchecked")
+        net.minecraft.network.syncher.EntityDataAccessor<Byte> peekId = (net.minecraft.network.syncher.EntityDataAccessor<Byte>) readField(
+                net.minecraft.world.entity.monster.Shulker.class, null, "DATA_PEEK_ID");
+        for (int i = 0; i < spawns.size(); i++) {
+            double[] s = spawns.get(i);
+            Entity entity = (int) s[0] == 0
+                    ? EntityTypes.SHULKER.create(level, EntitySpawnReason.COMMAND)
+                    : EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+            level.entitySeeds.nextLong();
+            setRandom(entity, (long) s[4]);
+            entity.setUUID(new UUID(0L, 1L + i));
+            entity.setId(FIRST_ID + i);
+            entity.snapTo(s[1], s[2], s[3], 0.0F, 0.0F);
+            Mob mob = (Mob) entity;
+            mob.setYHeadRot(0.0F);
+            mob.setYBodyRot(0.0F);
+            mob.setPersistenceRequired();
+            if (entity instanceof net.minecraft.world.entity.animal.cow.Cow cow) {
+                cow.setNoAi(true);
+            }
+            if (s[5] != 0) {
+                entity.getEntityData().set(peekId, (byte) s[5]);
+            }
+            all.add(entity);
+            ticking.add(entity);
+            level.tracked.add(entity);
+        }
+        level.nextId = FIRST_ID + spawns.size();
+        StringBuilder frames = new StringBuilder("[");
+        for (int tick = 0; tick <= ticks; tick++) {
+            if (tick > 0) {
+                level.gameTime++;
+                if (player != null) {
+                    if (player.damageCooldownTime > 0) player.damageCooldownTime--;
+                    if (player.hurtTime > 0) player.hurtTime--;
+                }
+                for (int[] action : actions) {
+                    if (action[0] != tick) continue;
+                    switch (action[1]) {
+                        case 0 -> all.get(action[2]).hurtServer(level,
+                                level.damageSources().playerAttack(player), action[3]);
+                        case 1 -> {
+                            int keep = level.nextId;
+                            net.minecraft.world.entity.projectile.arrow.Arrow arrow =
+                                    new net.minecraft.world.entity.projectile.arrow.Arrow(EntityTypes.ARROW, level);
+                            level.nextId = keep;
+                            Entity victim = all.get(action[2]);
+                            arrow.setPos(victim.getX() + 2.0, victim.getY() + 0.5, victim.getZ());
+                            arrow.setDeltaMovement(-1.0, 0.0, 0.0);
+                            victim.hurtServer(level, level.damageSources().arrow(arrow, player), action[3]);
+                        }
+                        case 2 -> {
+                            level.blocks.put(BlockPos.asLong(action[2], action[3], action[4]),
+                                    Blocks.AIR.defaultBlockState());
+                            level.chunkCache.clear();
+                        }
+                        default -> {
+                            var shooter = (net.minecraft.world.entity.monster.Shulker) all.get(action[2]);
+                            Entity target = action[3] < 0 ? player : all.get(action[3]);
+                            level.addFreshEntity(new net.minecraft.world.entity.projectile.ShulkerBullet(
+                                    level, shooter, target, shooter.getAttachFace().getAxis()));
+                        }
+                    }
+                }
+                for (Entity entity : level.spawned) {
+                    all.add(entity);
+                    ticking.add(entity);
+                    level.tracked.add(entity);
+                }
+                level.spawned.clear();
+                for (Entity entity : new ArrayList<>(ticking)) {
+                    if (entity.isRemoved()) continue;
+                    entity.checkDespawn();
+                    if (entity.isRemoved()) continue;
+                    entity.commonTick();
+                    entity.tick();
+                }
+                ticking.removeIf(Entity::isRemoved);
+                level.tracked.removeIf(Entity::isRemoved);
+                for (Entity entity : level.spawned) {
+                    all.add(entity);
+                    ticking.add(entity);
+                    level.tracked.add(entity);
+                }
+                level.spawned.clear();
+                frames.append(',');
+            }
+            all.sort(java.util.Comparator.comparingInt(Entity::getId));
+            frames.append("{\"entities\":[");
+            for (int i = 0; i < all.size(); i++) {
+                if (i > 0) frames.append(',');
+                frames.append(Arrays.toString(shulkerRow(level, all.get(i))).replace(" ", ""));
+            }
+            frames.append("],\"player\":");
+            if (player != null) {
+                List<long[]> effects = new ArrayList<>();
+                for (MobEffectInstance effect : player.getActiveEffects()) {
+                    effects.add(new long[] {BuiltInRegistries.MOB_EFFECT.getId(effect.getEffect().value()),
+                            effect.getDuration(), effect.getAmplifier()});
+                }
+                effects.sort(java.util.Comparator.comparingLong(row -> row[0]));
+                frames.append('[').append(Float.floatToRawIntBits(player.getHealth()));
+                for (long[] effect : effects) {
+                    frames.append(',').append(effect[0]).append(',').append(effect[1]).append(',').append(effect[2]);
+                }
+                frames.append(']');
+            } else {
+                frames.append("[]");
+            }
+            frames.append(",\"events\":").append(level.levelEvents.stream().map(Arrays::toString)
+                    .map(text -> text.replace(" ", ""))
+                    .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+            level.levelEvents.clear();
+            frames.append(",\"seed\":").append(randomSeed(level.getRandom())).append('}');
+        }
+        frames.append(']');
+        StringBuilder spawnJson = new StringBuilder("[");
+        for (int i = 0; i < spawns.size(); i++) {
+            if (i > 0) spawnJson.append(',');
+            spawnJson.append(Arrays.toString(spawns.get(i)).replace(" ", ""));
+        }
+        spawnJson.append(']');
+        StringBuilder actionJson = new StringBuilder("[");
+        for (int i = 0; i < actions.size(); i++) {
+            if (i > 0) actionJson.append(',');
+            actionJson.append(Arrays.toString(actions.get(i)).replace(" ", ""));
+        }
+        actionJson.append(']');
+        out.write("{\"type\":\"shulkerScene\",\"name\":" + jsonString(name)
+                + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                + ",\"peaceful\":" + name.equals("shulker_peaceful")
+                + ",\"blocks\":" + blocks
+                + ",\"spawns\":" + spawnJson
+                + ",\"actions\":" + actionJson
+                + ",\"player\":" + (playerSpec == null ? "[]" : Arrays.toString(playerSpec).replace(" ", ""))
+                + ",\"frames\":" + frames + "}\n");
+        out.flush();
+    }
+
+    /**
+     * 潜影贝场景里一个实体的一行：`[ID, 种类, 已移除, x, y, z, dx, dy, dz, yRot, xRot, yHeadRot,
+     * 血量位, 着火刻数, 随机源, 15..22]`。潜影贝的 15..22 是贴面、开合原始值、颜色、开合插值位、
+     * 目标 ID、护甲位、身体朝向位、跑着的目标；潜影弹是主人、目标、方向、剩余步数、目标速度三项、
+     * 是否离开主人；掉落物是物品和数量；经验球是经验值和数量。
+     *
+     * One entity row of a shulker scene; columns 15-22 depend on the kind.
+     */
+    private static long[] shulkerRow(FakeLevel level, Entity e) throws Exception {
+        long[] row = new long[23];
+        row[0] = e.getId();
+        row[1] = BuiltInRegistries.ENTITY_TYPE.getId(e.getType());
+        if (e.isRemoved()) {
+            row[2] = 1;
+            return row;
+        }
+        row[3] = Double.doubleToRawLongBits(e.getX());
+        row[4] = Double.doubleToRawLongBits(e.getY());
+        row[5] = Double.doubleToRawLongBits(e.getZ());
+        Vec3 delta = e.getDeltaMovement();
+        row[6] = Double.doubleToRawLongBits(delta.x);
+        row[7] = Double.doubleToRawLongBits(delta.y);
+        row[8] = Double.doubleToRawLongBits(delta.z);
+        row[9] = Float.floatToRawIntBits(e.getYRot());
+        row[10] = Float.floatToRawIntBits(e.getXRot());
+        row[11] = Float.floatToRawIntBits(e.getYHeadRot());
+        if (e instanceof LivingEntity living) {
+            row[12] = Float.floatToRawIntBits(living.getHealth());
+        }
+        row[13] = e.getRemainingFireTicks();
+        row[14] = randomSeed(e);
+        if (e instanceof net.minecraft.world.entity.monster.Shulker shulker) {
+            @SuppressWarnings("unchecked")
+            net.minecraft.network.syncher.EntityDataAccessor<Byte> peekId = (net.minecraft.network.syncher.EntityDataAccessor<Byte>) readField(
+                    net.minecraft.world.entity.monster.Shulker.class, null, "DATA_PEEK_ID");
+            @SuppressWarnings("unchecked")
+            net.minecraft.network.syncher.EntityDataAccessor<Byte> colorId = (net.minecraft.network.syncher.EntityDataAccessor<Byte>) readField(
+                    net.minecraft.world.entity.monster.Shulker.class, null, "DATA_COLOR_ID");
+            row[15] = shulker.getAttachFace().get3DDataValue();
+            row[16] = shulker.getEntityData().get(peekId);
+            row[17] = shulker.getEntityData().get(colorId);
+            row[18] = Float.floatToRawIntBits(getFloat(net.minecraft.world.entity.monster.Shulker.class,
+                    shulker, "currentPeekAmount"));
+            row[19] = shulker.getTarget() == null ? -1 : shulker.getTarget().getId();
+            row[20] = Double.doubleToRawLongBits(shulker.getAttributeValue(
+                    net.minecraft.world.entity.ai.attributes.Attributes.ARMOR));
+            row[21] = Float.floatToRawIntBits(shulker.yBodyRot);
+            long goals = 0;
+            var goalSelector = (net.minecraft.world.entity.ai.goal.GoalSelector) readField(Mob.class, shulker,
+                    "goalSelector");
+            var targetSelector = (net.minecraft.world.entity.ai.goal.GoalSelector) readField(Mob.class, shulker,
+                    "targetSelector");
+            for (var wrapped : goalSelector.getAvailableGoals()) {
+                if (wrapped.isRunning()) goals |= 1L << wrapped.getPriority();
+            }
+            for (var wrapped : targetSelector.getAvailableGoals()) {
+                if (wrapped.isRunning()) goals |= 1L << (16 + wrapped.getPriority());
+            }
+            row[22] = goals;
+        } else if (e instanceof net.minecraft.world.entity.projectile.ShulkerBullet bullet) {
+            row[15] = bullet.getOwner() == null ? -1 : bullet.getOwner().getId();
+            Object reference = readField(net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet,
+                    "finalTarget");
+            if (reference == null) {
+                row[16] = -1;
+            } else {
+                @SuppressWarnings("unchecked")
+                Entity target = net.minecraft.world.entity.EntityReference.getEntity(
+                        (net.minecraft.world.entity.EntityReference<Entity>) reference, level);
+                row[16] = target == null ? -2 : target.getId();
+            }
+            Direction direction = (Direction) readField(net.minecraft.world.entity.projectile.ShulkerBullet.class,
+                    bullet, "currentMoveDirection");
+            row[17] = direction == null ? -1 : direction.get3DDataValue();
+            row[18] = getInt(net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet, "flightSteps");
+            row[19] = Double.doubleToRawLongBits((double) readField(
+                    net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet, "targetDeltaX"));
+            row[20] = Double.doubleToRawLongBits((double) readField(
+                    net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet, "targetDeltaY"));
+            row[21] = Double.doubleToRawLongBits((double) readField(
+                    net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet, "targetDeltaZ"));
+            row[22] = getBoolean(net.minecraft.world.entity.projectile.Projectile.class, bullet, "leftOwner") ? 1 : 0;
         } else if (e instanceof net.minecraft.world.entity.item.ItemEntity item) {
             row[15] = BuiltInRegistries.ITEM.getId(item.getItem().getItem());
             row[16] = item.getItem().getCount();
@@ -23775,7 +24997,8 @@ public final class MobOracle {
         // Orb merging tests `(id - nextInt(40)) % 40`, so an off-by-one id merges differently.
         boolean netherIds = scene.name.startsWith("magma_cube_")
                 || scene.name.startsWith("wither_skeleton_")
-                || scene.name.startsWith("zombified_piglin_");
+                || scene.name.startsWith("zombified_piglin_")
+                || scene.name.startsWith("piglin_");
         int idsBeforePlayers = level.nextId;
         // `drops()` 场景逐刻比新生成的掉落物、经验球和幼崽（挖出的种子、繁殖下的蛋）。
         // `drops()` scenes compare freshly spawned items/orbs/calves (dug-up seeds, laid eggs).
@@ -23937,6 +25160,11 @@ public final class MobOracle {
                 // 92 zombified piglin: given a golden sword below; a non-zero age column
                 // makes a baby, as for zombies.
                 case 92 -> new net.minecraft.world.entity.monster.zombie.ZombifiedPiglin(EntityTypes.ZOMBIFIED_PIGLIN, level);
+                // 93 猪灵、94 猪灵蛮兵：「年龄」那一列按位带幼年 / 武器 / 不免疫僵尸化，见 `PiglinScenes`。
+                // 93 piglin, 94 piglin brute: the age column carries baby / weapon / not
+                // immune bits, see `PiglinScenes`.
+                case 93 -> new net.minecraft.world.entity.monster.piglin.Piglin(EntityTypes.PIGLIN, level);
+                case 94 -> new net.minecraft.world.entity.monster.piglin.PiglinBrute(EntityTypes.PIGLIN_BRUTE, level);
                 case 51 -> new net.minecraft.world.entity.monster.Witch(EntityTypes.WITCH, level);
                 case 52 -> new net.minecraft.world.entity.monster.zombie.Drowned(EntityTypes.DROWNED, level);
                 case 53 -> new net.minecraft.world.entity.monster.illager.Pillager(EntityTypes.PILLAGER, level);
@@ -23961,6 +25189,9 @@ public final class MobOracle {
                 // 61 parched, 62 camel husk.
                 case 61 -> new net.minecraft.world.entity.monster.skeleton.Parched(EntityTypes.PARCHED, level);
                 case 62 -> new net.minecraft.world.entity.animal.camel.CamelHusk(EntityTypes.CAMEL_HUSK, level);
+                // 130 炽足兽（下界生物各占一段编号，避开 90 段）。
+                // 130 strider (each nether batch has its own range, clear of the 90s).
+                case 130 -> new net.minecraft.world.entity.monster.Strider(EntityTypes.STRIDER, level);
                 // 63 唤魔者、64 恼鬼、65 幻术师：唤魔者 / 恼鬼照普通构造，幻术师覆写
                 // `performRangedAttack` 给箭换种（见 `OracleIllusioner`）。
                 // 63 evoker, 64 vex, 65 illusioner: the evoker and vex use plain
@@ -24100,10 +25331,20 @@ public final class MobOracle {
                         new ItemStack(Items.BOW));
             }
             RaidScenes.setup(scene, i, mob, level);
+            PiglinScenes.setup(scene, i, mob, level);
             // `Mob.finalizeSpawn` 的取数顺序按官方；场景关掉时和 Bamboo 的
             // 显式构造（不跑 finalize）一致。
             mobs.add(mob);
             level.tracked.add(mob);
+        }
+        if (scene.goldDrop != null) {
+            // 猪灵场景：一堆金锭掉落物，零速度、立刻可捡。
+            // Piglin scenes: a stack of gold ingots, motionless and pickable at once.
+            var dropped = new net.minecraft.world.entity.item.ItemEntity(level, scene.goldDrop[0],
+                    scene.goldDrop[1], scene.goldDrop[2],
+                    new ItemStack(Items.GOLD_INGOT, (int) scene.goldDrop[3]), 0.0, 0.0, 0.0);
+            dropped.setNoPickUpDelay();
+            level.tracked.add(dropped);
         }
         if (scene.banner != null) {
             // 队长捡旗场景：一件灾厄旗帜掉落物，零速度、立刻可捡。
@@ -24242,6 +25483,14 @@ public final class MobOracle {
             line.append('[').append(at[0]).append(',').append(at[1]).append(',').append(at[2]).append(']');
         }
         line.append(']');
+        line.append(",\"goldDrop\":").append(scene.goldDrop == null ? "null"
+                : "[" + Double.doubleToRawLongBits(scene.goldDrop[0]) + ","
+                        + Double.doubleToRawLongBits(scene.goldDrop[1]) + ","
+                        + Double.doubleToRawLongBits(scene.goldDrop[2]) + ","
+                        + (int) scene.goldDrop[3] + "]");
+        line.append(",\"piglinAnger\":").append(scene.piglinAnger == null ? "null"
+                : "[" + scene.piglinAnger[0] + "," + scene.piglinAnger[1] + ","
+                        + scene.piglinAnger[2] + "]");
         line.append(",\"banner\":").append(scene.banner == null ? "null"
                 : "[" + Double.doubleToRawLongBits(scene.banner[0]) + ","
                         + Double.doubleToRawLongBits(scene.banner[1]) + ","
@@ -24348,11 +25597,19 @@ public final class MobOracle {
                 // Tadpoles are not `Animal`s; their own `mobInteract` is public.
                 if (mobs.get(action[1]) instanceof net.minecraft.world.entity.animal.frog.Tadpole tadpole) {
                     tadpole.mobInteract(actor, InteractionHand.MAIN_HAND);
+                } else if (mobs.get(action[1]) instanceof net.minecraft.world.entity.monster.piglin.Piglin piglin) {
+                    piglin.mobInteract(actor, InteractionHand.MAIN_HAND);
                 } else {
                     ((net.minecraft.world.entity.animal.Animal) mobs.get(action[1])).mobInteract(actor, InteractionHand.MAIN_HAND);
                 }
                 // 交互完换回场景给的那件，Bamboo 一侧的玩家视图手里一直是它。
                 actor.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(scene.playerItems.get(action[2])));
+            }
+            // 猪灵场景：这一刻玩家开箱子 / 挖金块，`PiglinAi.angerNearbyPiglins`。
+            // Piglin scenes: the player opens a chest or mines gold on this tick.
+            if (scene.piglinAnger != null && scene.piglinAnger[0] == tick) {
+                net.minecraft.world.entity.monster.piglin.PiglinAi.angerNearbyPiglins(level,
+                        players.get(scene.piglinAnger[1]), scene.piglinAnger[2] != 0);
             }
             // 玩家打死生物时死亡掉落当场生成（`LivingEntity.die` → `dropAllDeathLoot`）；
             // Bamboo 一侧这一刻的新生实体也算上它们，所以在打之前清空。
@@ -24619,6 +25876,7 @@ public final class MobOracle {
         }
         line.append("]");
         PillagerScenes.check(scene, mobs);
+        StriderChecks.check(scene, mobs, spawns);
         // 挖掘场景必须真的走完闭环并掉出种子，防止种子变化让场景退化成纯闲逛。
         // Dig scenes must actually finish the loop and drop a seed, so a seed change
         // cannot silently degrade the scene into pure idling.
@@ -24641,6 +25899,7 @@ public final class MobOracle {
         MagmaCubeChecks.check(scene, mobs, players, spawns);
         WitherSkeletonChecks.check(scene, mobs, players, spawns);
         ZombifiedPiglinChecks.check(scene, mobs, players, spawns);
+        PiglinScenes.check(scene, mobs, players, spawns);
         if (scene.name.equals("witch_drink_fire")) {
             Mob witch = mobs.getFirst();
             if (!witch.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE) || witch.getHealth() != 26.0F) {
@@ -24925,6 +26184,9 @@ public final class MobOracle {
                 out.append(",\"var\":\"").append(bearState(bear)).append("\",\"snd\":\"\"");
             } else if (mob instanceof net.minecraft.world.entity.monster.zombie.ZombifiedPiglin piglin) {
                 out.append(",\"var\":\"").append(ZombifiedPiglinChecks.state(piglin))
+                        .append("\",\"snd\":\"minecraft:classic\"");
+            } else if (mob instanceof net.minecraft.world.entity.monster.piglin.AbstractPiglin piglin) {
+                out.append(",\"var\":\"").append(PiglinScenes.state(piglin))
                         .append("\",\"snd\":\"minecraft:classic\"");
             } else {
                 out.append(",\"var\":\"").append(caseVariant(mob)).append('"');
@@ -26536,6 +27798,7 @@ public final class MobOracle {
         if (scene.startsWith("ocelot_")) return EntityTypes.OCELOT;
         if (scene.startsWith("cat_")) return EntityTypes.CAT;
         if (scene.startsWith("parrot_")) return EntityTypes.PARROT;
+        if (scene.startsWith("lava_strider_")) return EntityTypes.STRIDER;
         return EntityTypes.COW;
     }
 
@@ -26554,6 +27817,7 @@ public final class MobOracle {
         if (scene.startsWith("ocelot_")) return 21;
         if (scene.startsWith("cat_")) return 22;
         if (scene.startsWith("parrot_")) return 23;
+        if (scene.startsWith("lava_strider_")) return 130;
         return 0;
     }
 
@@ -26632,6 +27896,9 @@ public final class MobOracle {
 
     /** 花纹列：羊是颜色加剪毛标记，鸡再带下蛋计时。 */
     private static String farmVariant(Animal animal) throws Exception {
+        if (animal instanceof net.minecraft.world.entity.monster.Strider strider) {
+            return StriderChecks.state(strider);
+        }
         if (animal instanceof net.minecraft.world.entity.animal.parrot.Parrot parrot) {
             return "t" + (parrot.isTame() ? 1 : 0)
                     + "|o" + (parrot.isOrderedToSit() ? 1 : 0)
@@ -26847,7 +28114,8 @@ public final class MobOracle {
                 || animal instanceof net.minecraft.world.entity.animal.panda.Panda
                 || animal instanceof net.minecraft.world.entity.animal.feline.Ocelot
                 || animal instanceof net.minecraft.world.entity.animal.parrot.Parrot
-                || animal instanceof net.minecraft.world.entity.animal.wolf.Wolf) {
+                || animal instanceof net.minecraft.world.entity.animal.wolf.Wolf
+                || animal instanceof net.minecraft.world.entity.monster.Strider) {
             return "";
         }
         Method sound = animal.getClass().getDeclaredMethod("getSoundVariant");
@@ -29376,6 +30644,86 @@ public final class MobOracle {
                     orb.setYRot(random.nextFloat() * 360.0F);
                     orb.setDeltaMovement((random.nextDouble() * 0.2 - 0.1) * 2.0, random.nextDouble() * 0.2 * 2.0,
                             (random.nextDouble() * 0.2 - 0.1) * 2.0);
+                    // 真世界里 `addFreshEntity` 当场入表，同一次 `ExperienceOrb.award` 后面的球
+                    // 能合并进它（`tryMergeToExisting`）；场景循环之后再统一入表就合不上了。
+                    // A real level indexes it at once, so later orbs of the same
+                    // `ExperienceOrb.award` can merge into it (`tryMergeToExisting`); deferring
+                    // it to the scene loop would miss that.
+                    if (indexOrbsAtOnce) tracked.add(orb);
+                } else if (entity instanceof Mob mob && !mob.getBrain().isBrainDead()) {
+                    // 大脑生物（疣猪兽变出来的僵尸疣猪兽）：照 Bamboo `prepare_entity` 的构造取数——
+                    // UUID、朝向（只留给头，身体朝向转化时已经抄过）、洗牌种子、传感器延迟。
+                    // Brain mobs (a zoglin converted from a hoglin): replay Bamboo's
+                    // `prepare_entity` constructor draws — UUID, facing (kept only on the head; the
+                    // body facing was copied by the conversion), shuffle seeds, sensor delays.
+                    setRandom(mob, entitySeeds.nextLong());
+                    RandomSource random = mob.getRandom();
+                    mob.setUUID(Mth.createInsecureUUID(random));
+                    mob.setYHeadRot(random.nextFloat() * (float) (Math.PI * 2));
+                    try {
+                        BrainOracle.reseedShuffles(mob, randomSeed(mob));
+                        java.lang.reflect.Field sensorsField =
+                                net.minecraft.world.entity.ai.Brain.class.getDeclaredField("sensors");
+                        sensorsField.setAccessible(true);
+                        for (Object sensor : ((java.util.Map<?, ?>) sensorsField.get(mob.getBrain())).values()) {
+                            ((net.minecraft.world.entity.ai.sensing.Sensor<?>) sensor).randomlyDelayStart(random);
+                        }
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                } else {
+                    setRandom(entity, entitySeeds.nextLong());
+                }
+            }
+            // 潜影贝场景：潜影弹照 Bamboo `prepare_entity` 换种、抽 UUID，再重跑构造里的
+            // `selectNextMoveDirection`（方向先设回 UP）；复制出来的潜影贝换种后重放构造的 UUID
+            // 和朝向；掉落物和经验球照下界场景重放构造取数。
+            // Shulker scenes: a bullet is reseeded like Bamboo's `prepare_entity`, draws its
+            // UUID and reruns the constructor's `selectNextMoveDirection` (heading reset to UP);
+            // a duplicated shulker replays its constructor UUID and facing; drops and orbs replay
+            // their constructor draws like the nether scenes.
+            if (shulkerScene) {
+                if (entity instanceof net.minecraft.world.entity.projectile.ShulkerBullet bullet) {
+                    setRandom(bullet, entitySeeds.nextLong());
+                    bullet.setUUID(Mth.createInsecureUUID(bullet.getRandom()));
+                    Object reference = readField(net.minecraft.world.entity.projectile.ShulkerBullet.class,
+                            bullet, "finalTarget");
+                    @SuppressWarnings("unchecked")
+                    Entity target = reference == null ? null : net.minecraft.world.entity.EntityReference.getEntity(
+                            (net.minecraft.world.entity.EntityReference<Entity>) reference, this);
+                    Direction.Axis axis = bullet.getOwner() instanceof net.minecraft.world.entity.monster.Shulker owner
+                            ? owner.getAttachFace().getAxis() : null;
+                    put(net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet, "currentMoveDirection",
+                            Direction.UP);
+                    try {
+                        var select = net.minecraft.world.entity.projectile.ShulkerBullet.class.getDeclaredMethod(
+                                "selectNextMoveDirection", Direction.Axis.class, Entity.class);
+                        select.setAccessible(true);
+                        select.invoke(bullet, axis, target);
+                    } catch (ReflectiveOperationException error) {
+                        throw new IllegalStateException(error);
+                    }
+                } else if (entity instanceof net.minecraft.world.entity.monster.Shulker shulker) {
+                    setRandom(shulker, entitySeeds.nextLong());
+                    RandomSource random = shulker.getRandom();
+                    shulker.setUUID(Mth.createInsecureUUID(random));
+                    float yRot = random.nextFloat() * 6.2831855F;
+                    shulker.setYRot(yRot);
+                    shulker.yRotO = yRot;
+                    shulker.setYHeadRot(yRot);
+                    shulker.yHeadRotO = yRot;
+                } else if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                    setRandom(item, entitySeeds.nextLong());
+                    RandomSource r = item.getRandom();
+                    r.nextFloat();
+                    item.setYRot(r.nextFloat() * 360.0F);
+                    item.setDeltaMovement(r.nextDouble() * 0.2 - 0.1, 0.2, r.nextDouble() * 0.2 - 0.1);
+                } else if (entity instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+                    setRandom(orb, entitySeeds.nextLong());
+                    RandomSource random = orb.getRandom();
+                    orb.setYRot(random.nextFloat() * 360.0F);
+                    orb.setDeltaMovement((random.nextDouble() * 0.2 - 0.1) * 2.0, random.nextDouble() * 0.2 * 2.0,
+                            (random.nextDouble() * 0.2 - 0.1) * 2.0);
                 } else {
                     setRandom(entity, entitySeeds.nextLong());
                 }
@@ -29733,6 +31081,17 @@ public final class MobOracle {
          * `onPlace` the fake level otherwise skips (`FireBlock` schedules with the level random).
          */
         boolean netherScene;
+        /**
+         * 疣猪兽场景：新经验球当场入表（真世界的 `addFreshEntity` 就是这样），同一次
+         * `ExperienceOrb.award` 后面的球才合得进去。烈焰人 / 恶魂场景仍在场景循环里统一入表。
+         *
+         * Hoglin scenes: new orbs are indexed at once, as a real `addFreshEntity` does, so later
+         * orbs of the same `ExperienceOrb.award` can merge into them. Blaze / ghast scenes keep
+         * indexing them in the scene loop.
+         */
+        boolean indexOrbsAtOnce;
+        /** 潜影贝场景：潜影弹、复制的潜影贝、掉落物和经验球按 Bamboo 的 `prepare_entity` 换种。 */
+        boolean shulkerScene;
 
         @Override
         public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(

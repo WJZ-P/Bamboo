@@ -251,6 +251,7 @@ impl GuardianCase {
                         health: f32::from_bits(setup.health as u32),
                         look_direction: Vec3::default(),
                         gaze_disguise: false,
+                        piglin_safe_armor: false,
                         alive: true,
                         spectator: setup.game_mode == 3,
                         game_mode: self

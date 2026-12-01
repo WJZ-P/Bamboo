@@ -3128,6 +3128,11 @@ impl Level for Recording<'_> {
             .knock_back_player_now(target, strength, direction)
     }
 
+    fn player_knockback_resistance_now(&self, target: EntityUid) -> Option<f64> {
+        self.note_entities(44);
+        self.level.player_knockback_resistance_now(target)
+    }
+
     fn push_player_now(&mut self, target: EntityUid, push: mc_bamboo_core::Vec3) -> bool {
         self.note_entities(36);
         self.level.push_player_now(target, push)

@@ -84,6 +84,21 @@ const SERIALIZER_HUMANOID_ARM: i32 = 42;
 pub const HAPPY_GHAST_LEASH_HOLDER: u8 = 18;
 pub const HAPPY_GHAST_STAYS_STILL: u8 = 19;
 
+/// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION`：`Animal` 的 `DATA_BABY_ID`(16) / `AGE_LOCKED`(17)
+/// 之后的第一项，BOOLEAN。
+///
+/// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION`: the first boolean after the `Animal`'s
+/// `DATA_BABY_ID` (16) / `AGE_LOCKED` (17).
+pub const HOGLIN_IMMUNE_TO_ZOMBIFICATION: u8 = 18;
+
+/// `Strider.DATA_BOOST_TIME`（INT）和 `DATA_SUFFOCATING`（BOOLEAN）：
+/// `Animal` 的 16、17 之后依次是 18、19。
+///
+/// `Strider.DATA_BOOST_TIME` (INT) and `DATA_SUFFOCATING` (BOOLEAN): 18 and 19 after
+/// `Animal`'s 16 and 17.
+pub const STRIDER_BOOST_TIME: u8 = 18;
+pub const STRIDER_SUFFOCATING: u8 = 19;
+
 /// `Blaze.DATA_FLAGS_ID`（BYTE）：`Mob` 的 15 之后第一项。
 ///
 /// `Blaze.DATA_FLAGS_ID` (BYTE): the first item after `Mob`'s 15.
@@ -93,6 +108,15 @@ pub const BLAZE_FLAGS: u8 = 16;
 ///
 /// `Ghast.DATA_IS_CHARGING` (BOOLEAN): the first item after `Mob`'s 15.
 pub const GHAST_IS_CHARGING: u8 = 16;
+
+/// `Shulker.DATA_ATTACH_FACE_ID`（DIRECTION）/ `DATA_PEEK_ID`（BYTE）/ `DATA_COLOR_ID`
+/// （BYTE）：`AbstractGolem` 没有自己的项，`Mob` 的 15 之后依次是 16、17、18。
+///
+/// `Shulker.DATA_ATTACH_FACE_ID` (DIRECTION) / `DATA_PEEK_ID` (BYTE) /
+/// `DATA_COLOR_ID` (BYTE): `AbstractGolem` adds none, so after `Mob`'s 15 come 16-18.
+pub const SHULKER_ATTACH_FACE: u8 = 16;
+pub const SHULKER_PEEK: u8 = 17;
+pub const SHULKER_COLOR: u8 = 18;
 
 /// `set_entity_data` 的结束标记。
 const ENTITY_DATA_END: u8 = 0xff;
@@ -308,6 +332,16 @@ pub enum EntityData {
     ///
     /// index 16, INT. `Warden.CLIENT_ANGER_LEVEL` (`getActiveAnger()`).
     ClientAngerLevel(i32),
+    /// BOOLEAN。猪灵一系的同步布尔：16 `AbstractPiglin.DATA_IMMUNE_TO_ZOMBIFICATION`，
+    /// 猪灵的 17 `DATA_BABY_ID`、18 `DATA_IS_CHARGING_CROSSBOW`、19 `DATA_IS_DANCING`。
+    ///
+    /// BOOLEAN. The piglin family's synced flags: 16
+    /// `AbstractPiglin.DATA_IMMUNE_TO_ZOMBIFICATION`, and the piglin's 17 `DATA_BABY_ID`,
+    /// 18 `DATA_IS_CHARGING_CROSSBOW` and 19 `DATA_IS_DANCING`.
+    PiglinFlag {
+        index: u8,
+        value: bool,
+    },
     /// index 16，BOOLEAN。`Allay.DATA_DANCING`。
     AllayDancing(bool),
     /// index 17，BOOLEAN。`Allay.DATA_CAN_DUPLICATE`。
@@ -327,6 +361,14 @@ pub enum EntityData {
     PigBoostTime(i32),
     PigVariant(i32),
     PigSoundVariant(i32),
+    /// `Strider.DATA_BOOST_TIME`（INT，index 18，缺省 0）。
+    ///
+    /// `Strider.DATA_BOOST_TIME` (INT, index 18, 0 by default).
+    StriderBoostTime(i32),
+    /// `Strider.DATA_SUFFOCATING`（BOOLEAN，index 19，缺省假）。
+    ///
+    /// `Strider.DATA_SUFFOCATING` (BOOLEAN, index 19, false by default).
+    StriderSuffocating(bool),
     /// `Sheep.DATA_WOOL_ID`（BYTE）：低 4 位颜色，第 5 位已剪毛。
     ///
     /// `Sheep.DATA_WOOL_ID` (BYTE): colour in the low four bits, bit 4 when sheared.
@@ -355,6 +397,10 @@ pub enum EntityData {
     GoatScreaming(bool),
     GoatLeftHorn(bool),
     GoatRightHorn(bool),
+    /// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION`（缺省假）。
+    ///
+    /// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION` (false by default).
+    HoglinImmuneToZombification(bool),
     /// `Frog.DATA_VARIANT_ID`：`frog_variant` 注册表里的网络 ID。
     ///
     /// `Frog.DATA_VARIANT_ID`: the network id in the `frog_variant` registry.
@@ -624,6 +670,18 @@ pub enum EntityData {
     ///
     /// `Ghast.DATA_IS_CHARGING` (BOOLEAN, index 16, false by default).
     GhastCharging(bool),
+    /// `Shulker.DATA_ATTACH_FACE_ID`（DIRECTION，index 16，缺省 `Down`）。
+    ///
+    /// `Shulker.DATA_ATTACH_FACE_ID` (DIRECTION, index 16, `Down` by default).
+    ShulkerAttachFace(Direction),
+    /// `Shulker.DATA_PEEK_ID`（BYTE，index 17，缺省 0）。
+    ///
+    /// `Shulker.DATA_PEEK_ID` (BYTE, index 17, 0 by default).
+    ShulkerPeek(i8),
+    /// `Shulker.DATA_COLOR_ID`（BYTE，index 18，缺省 16 = 没染色）。
+    ///
+    /// `Shulker.DATA_COLOR_ID` (BYTE, index 18, 16 = undyed by default).
+    ShulkerColor(i8),
     /// `Creaking.CAN_MOVE`（BOOLEAN，索引 16，缺省 true）。
     CreakingCanMove(bool),
     /// `Creaking.IS_ACTIVE`（BOOLEAN，索引 17，缺省 false）。
@@ -690,6 +748,7 @@ impl EntityData {
     /// The metadata index; used to compare entries and to keep pairing order.
     pub const fn index(&self) -> u8 {
         match self {
+            Self::PiglinFlag { index, .. } => *index,
             Self::SharedFlags(_) => 0,
             Self::AirSupply(_) => 1,
             Self::CustomName(_) | Self::NoCustomName => 2,
@@ -787,6 +846,8 @@ impl EntityData {
             Self::PigBoostTime(_) => mc_bamboo_data::entity_types::PIG_BOOST_TIME,
             Self::PigVariant(_) => mc_bamboo_data::entity_types::PIG_VARIANT,
             Self::PigSoundVariant(_) => mc_bamboo_data::entity_types::PIG_SOUND_VARIANT,
+            Self::StriderBoostTime(_) => STRIDER_BOOST_TIME,
+            Self::StriderSuffocating(_) => STRIDER_SUFFOCATING,
             Self::SheepWool(_) => mc_bamboo_data::entity_types::SHEEP_WOOL,
             Self::CubeMobSize(_) => mc_bamboo_data::entity_types::CUBE_MOB_SIZE,
             Self::SulfurCubeMaxFuse(_) => mc_bamboo_data::entity_types::SULFUR_CUBE_MAX_FUSE,
@@ -801,6 +862,7 @@ impl EntityData {
             Self::GoatScreaming(_) => mc_bamboo_data::entity_types::GOAT_SCREAMING,
             Self::GoatLeftHorn(_) => mc_bamboo_data::entity_types::GOAT_LEFT_HORN,
             Self::GoatRightHorn(_) => mc_bamboo_data::entity_types::GOAT_RIGHT_HORN,
+            Self::HoglinImmuneToZombification(_) => HOGLIN_IMMUNE_TO_ZOMBIFICATION,
             Self::FrogVariant(_) => mc_bamboo_data::entity_types::FROG_VARIANT,
             Self::FrogTongueTarget(_) => mc_bamboo_data::entity_types::FROG_TONGUE_TARGET,
             Self::SnifferState(_) => mc_bamboo_data::entity_types::SNIFFER_STATE,
@@ -851,6 +913,9 @@ impl EntityData {
             Self::HappyGhastStaysStill(_) => HAPPY_GHAST_STAYS_STILL,
             Self::BlazeFlags(_) => BLAZE_FLAGS,
             Self::GhastCharging(_) => GHAST_IS_CHARGING,
+            Self::ShulkerAttachFace(_) => SHULKER_ATTACH_FACE,
+            Self::ShulkerPeek(_) => SHULKER_PEEK,
+            Self::ShulkerColor(_) => SHULKER_COLOR,
             Self::CreakingCanMove(_) => mc_bamboo_data::entity_types::CREAKING_CAN_MOVE,
             Self::CreakingActive(_) => mc_bamboo_data::entity_types::CREAKING_IS_ACTIVE,
             Self::CreakingTearingDown(_) => mc_bamboo_data::entity_types::CREAKING_IS_TEARING_DOWN,
@@ -976,12 +1041,17 @@ impl EntityData {
                 write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
                 out.push(u8::from(*value));
             }
+            Self::PiglinFlag { value, .. } => {
+                write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
+                out.push(u8::from(*value));
+            }
             Self::ArrowInGround(value)
             | Self::TridentFoil(value)
             | Self::HorseChest(value)
             | Self::GoatScreaming(value)
             | Self::GoatLeftHorn(value)
-            | Self::GoatRightHorn(value) => {
+            | Self::GoatRightHorn(value)
+            | Self::HoglinImmuneToZombification(value) => {
                 write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
                 out.push(u8::from(*value));
             }
@@ -1188,6 +1258,14 @@ impl EntityData {
                 };
                 write_data_header(out, self.index(), serializer);
                 write_varint(out, *value);
+            }
+            Self::StriderBoostTime(value) => {
+                write_data_header(out, self.index(), SERIALIZER_INT);
+                write_varint(out, *value);
+            }
+            Self::StriderSuffocating(flag) => {
+                write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
+                write_bool(out, *flag);
             }
             Self::SheepWool(wool) => {
                 write_data_header(out, self.index(), SERIALIZER_BYTE);
@@ -1443,9 +1521,13 @@ impl EntityData {
                 write_data_header(out, self.index(), SERIALIZER_BYTE);
                 out.push(*flags);
             }
-            Self::HangingDirection(direction) => {
+            Self::HangingDirection(direction) | Self::ShulkerAttachFace(direction) => {
                 write_data_header(out, self.index(), SERIALIZER_DIRECTION);
                 write_varint(out, direction.id());
+            }
+            Self::ShulkerPeek(value) | Self::ShulkerColor(value) => {
+                write_data_header(out, self.index(), SERIALIZER_BYTE);
+                out.push(*value as u8);
             }
             Self::ItemFrameItem(stack) => {
                 write_data_header(out, self.index(), SERIALIZER_ITEM_STACK);

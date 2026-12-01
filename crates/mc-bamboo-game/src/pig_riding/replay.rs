@@ -7,7 +7,7 @@ use mc_bamboo_blocks::{
     durability::{damage_of, set_damage_value},
     entity::{
         Entity, JavaRandom,
-        mob::{MobType, interact, pig},
+        mob::{MobType, interact, pig, strider},
     },
 };
 use mc_bamboo_core::{BlockPos, Hand, Vec3};
@@ -56,6 +56,17 @@ pub struct ReplayPigMount {
 ///
 /// A player right-clicks a pig: `setup` 0 saddled adult, 1 unsaddled adult, 2 saddled baby.
 pub fn replay_pig_mount(setup: i32, item: i32, sneak: bool, seed: i64) -> ReplayPigMount {
+    replay_mount(MobType::Pig, setup, item, sneak, seed)
+}
+
+/// 玩家对一只炽足兽右键，`setup` 和猪的一样。
+///
+/// A player right-clicks a strider; `setup` as for pigs.
+pub fn replay_strider_mount(setup: i32, item: i32, sneak: bool, seed: i64) -> ReplayPigMount {
+    replay_mount(MobType::Strider, setup, item, sneak, seed)
+}
+
+fn replay_mount(kind: MobType, setup: i32, item: i32, sneak: bool, seed: i64) -> ReplayPigMount {
     use mc_bamboo_blocks::InteractionResult;
     let mut region = Region::new(2, 20, false);
     let id = PlayerId(1);
@@ -69,7 +80,7 @@ pub fn replay_pig_mount(setup: i32, item: i32, sneak: bool, seed: i64) -> Replay
     let slot = player.inventory.hand_slot(Hand::Main);
     player.inventory.slots[slot] = held.clone();
     region.insert_player(player);
-    let mut entity = Entity::by_mob_type(MobType::Pig, Vec3::new(0.5, 64.0, 0.5));
+    let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
     entity.with_mob(|_, mob| {
         if setup != 1 {
             mob.equipment
@@ -176,18 +187,48 @@ pub type ReplayPigTick = [i32; 6];
 /// second only while it is still a carrot on a stick), then `total + 3` `tickRidden`
 /// calls with fixed player rotations.
 pub fn replay_pig_boost(damage: i32, seed: i64) -> (Vec<ReplayPigUse>, Vec<ReplayPigTick>) {
+    replay_boost(MobType::Pig, damage, false, seed)
+}
+
+/// 骑着上鞍的炽足兽、手持带 `damage` 点磨损的诡异菌钓竿，其余和猪一样；`shivering`
+/// 时炽足兽先 `setSuffocating(true)`。
+///
+/// Riding a saddled strider with a warped fungus on a stick worn by `damage`, otherwise
+/// as for pigs; with `shivering` the strider first calls `setSuffocating(true)`.
+pub fn replay_strider_boost(
+    damage: i32,
+    shivering: bool,
+    seed: i64,
+) -> (Vec<ReplayPigUse>, Vec<ReplayPigTick>) {
+    replay_boost(MobType::Strider, damage, shivering, seed)
+}
+
+fn replay_boost(
+    kind: MobType,
+    damage: i32,
+    shivering: bool,
+    seed: i64,
+) -> (Vec<ReplayPigUse>, Vec<ReplayPigTick>) {
+    let stick = if kind == MobType::Strider {
+        items::WARPED_FUNGUS_ON_A_STICK
+    } else {
+        items::CARROT_ON_A_STICK
+    };
     let mut region = Region::new(2, 20, false);
     let id = PlayerId(1);
     let mut player = new_player(Vec3::new(0.5, 64.0, 0.5));
-    let mut held = ItemStack::new(items::CARROT_ON_A_STICK, 1);
+    let mut held = ItemStack::new(stick, 1);
     set_damage_value(&mut held, damage);
     let slot = player.inventory.hand_slot(Hand::Main);
     player.inventory.slots[slot] = held;
     region.insert_player(player);
-    let mut entity = Entity::by_mob_type(MobType::Pig, Vec3::new(0.5, 64.0, 0.5));
+    let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
     entity.with_mob(|_, mob| {
         mob.equipment
             .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
+        if shivering {
+            strider::set_suffocating(mob, true);
+        }
     });
     let pig_id = region.entities.spawn(entity);
     // 生成时实体表会重新给种子，对拍要的是场景给的种子。
@@ -202,7 +243,7 @@ pub fn replay_pig_boost(damage: i32, seed: i64) -> (Vec<ReplayPigUse>, Vec<Repla
     mount(&mut region, id, pig_id);
     let mut uses = Vec::new();
     for _ in 0..2 {
-        if region.players[&id].inventory.held(Hand::Main).item != items::CARROT_ON_A_STICK {
+        if region.players[&id].inventory.held(Hand::Main).item != stick {
             break;
         }
         let before = pig_state(&mut region, pig_id);
@@ -213,7 +254,7 @@ pub fn replay_pig_boost(damage: i32, seed: i64) -> (Vec<ReplayPigUse>, Vec<Repla
             .item_use_stats
             .take_dirty()
             .into_iter()
-            .filter(|(item, _)| *item == items::CARROT_ON_A_STICK)
+            .filter(|(item, _)| *item == stick)
             .map(|(_, count)| count)
             .sum();
         let held = player.inventory.held(Hand::Main);
@@ -237,7 +278,11 @@ pub fn replay_pig_boost(damage: i32, seed: i64) -> (Vec<ReplayPigUse>, Vec<Repla
             .with_mut(pig_id, |entity| {
                 entity.with_mob(|me, mob| {
                     pig::tick_ridden(me, mob, yaw, pitch);
-                    let speed = pig::ridden_speed(0.25, &mob.pig_steering);
+                    let speed = if kind == MobType::Strider {
+                        strider::ridden_speed(mob)
+                    } else {
+                        pig::ridden_speed(0.25, &mob.pig_steering)
+                    };
                     [
                         speed.to_bits() as i32,
                         me.y_rot.to_bits() as i32,
@@ -318,6 +363,79 @@ pub fn replay_pig_dismount(layout_id: i32, yaw: f32) -> Option<[i64; 3]> {
         .entities
         .with_mut(pig_id, |entity| entity.y_rot = yaw);
     mount(&mut region, id, pig_id);
+    crate::riding::dismount(&mut region, id);
+    let spot = region.players.get(&id)?.position();
+    Some([
+        spot.x.to_bits() as i64,
+        spot.y.to_bits() as i64,
+        spot.z.to_bits() as i64,
+    ])
+}
+
+/// 炽足兽周围的方块：0 空地、1 一圈三格高石墙、2 一圈岩浆、3 一圈坑、4 一圈两格高的
+/// 天花板、5 -x 一侧四格高的石墙。范围是周围两圈。
+///
+/// Blocks around the strider: 0 open, 1 a three-high ring wall, 2 a ring of lava, 3 a
+/// ring of pits, 4 a ceiling two blocks up, 5 a four-high wall on the -x side. Two rings.
+fn strider_layout(chunks: &mut ChunkStore, layout: i32) {
+    for x in -2..=2 {
+        for z in -2..=2 {
+            if x == 0 && z == 0 {
+                continue;
+            }
+            match layout {
+                1 => {
+                    for y in -60..=-58 {
+                        chunks.set_block(BlockPos::new(x, y, z), blocks::STONE);
+                    }
+                }
+                2 => {
+                    chunks.set_block(BlockPos::new(x, -61, z), blocks::LAVA);
+                }
+                3 => {
+                    chunks.set_block(BlockPos::new(x, -61, z), blocks::AIR);
+                }
+                4 => {
+                    chunks.set_block(BlockPos::new(x, -58, z), blocks::STONE);
+                }
+                5 if x <= 0 => {
+                    for y in -60..=-57 {
+                        chunks.set_block(BlockPos::new(x, y, z), blocks::STONE);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// 上鞍的炽足兽（朝向 90°）站在超平坦地面上，朝向 `yaw` 的玩家从它背上下来的落点原始位。
+///
+/// Raw bits of where a player facing `yaw` lands when dismounting a saddled strider
+/// (facing 90°) on flat ground.
+pub fn replay_strider_dismount(layout_id: i32, yaw: f32) -> Option<[i64; 3]> {
+    let mut region = Region::new(2, 20, false);
+    region.use_infinite_flat_chunks();
+    strider_layout(&mut region.chunks, layout_id);
+    let id = PlayerId(1);
+    let position = Vec3::new(0.5, -60.0, 0.5);
+    let mut player = new_player(position);
+    player.yaw = yaw;
+    region.insert_player(player);
+    let mut entity = Entity::by_mob_type(MobType::Strider, position);
+    entity.y_rot = 90.0;
+    entity.with_mob(|_, mob| {
+        mob.equipment
+            .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
+    });
+    let strider_id = region.entities.spawn(entity);
+    region
+        .entities
+        .with_mut(strider_id, |entity| entity.y_rot = 90.0);
+    mount(&mut region, id, strider_id);
+    if let Some(player) = region.players.get_mut(&id) {
+        player.yaw = yaw;
+    }
     crate::riding::dismount(&mut region, id);
     let spot = region.players.get(&id)?.position();
     Some([

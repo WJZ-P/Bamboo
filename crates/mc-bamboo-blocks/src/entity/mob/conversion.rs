@@ -111,6 +111,11 @@ const FREEZE_TICKS: i32 = 140;
 const STRAY_CONVERSION_TICKS: i32 = 300;
 const SKELETON_CONVERTED_TO_STRAY: i32 = 1048;
 pub(super) const STRAY_CONVERSION_KEY: &str = "StrayConversionTime";
+
+/// 不发世界事件的转化（猪灵、疣猪兽转化只播自己的音效，没有 `levelEvent`）。
+///
+/// A conversion without a level event (piglins and hoglins only play their own sound).
+pub(super) const NO_LEVEL_EVENT: i32 = -1;
 pub(super) const FREEZING_KEY: &str = "FreezingTime";
 
 /// `Skeleton.tick` 开头的 `freezingTracker.tick()`。`isInPowderSnow` 是上一刻方块效果留下
@@ -196,6 +201,22 @@ pub(crate) fn apply_convert(
             // `ConversionPlayer` (gossip is not modelled yet).
             super::zombie_villager::after_cure(me, mob);
         }
+        // `Hoglin.finishConversion` 和 `AbstractPiglin.finishConversion` 的
+        // `AfterConversion`：新的僵尸疣猪兽 / 僵尸猪灵带 200 刻反胃。
+        // The `AfterConversion` of `Hoglin.finishConversion` and
+        // `AbstractPiglin.finishConversion`: the new zoglin or zombified piglin gets 200
+        // ticks of nausea.
+        if (from.mob_type == MobType::Hoglin && to == MobType::Zoglin)
+            || super::piglin::is_piglin(from.mob_type)
+        {
+            let _ = living::add_effect(
+                mob,
+                super::effects::EffectInstance::new(
+                    mc_bamboo_data::registries::mob_effect::NAUSEA,
+                    200,
+                ),
+            );
+        }
     });
     if zombie_attributes {
         // 僵尸的 `postConversionStep`：`converted.handleAttributes(specialMultiplier,
@@ -245,7 +266,7 @@ pub(crate) fn apply_convert(
     }
     let pos = entity.block_position();
     world.add_prepared_entity(entity);
-    if !from.silent {
+    if !from.silent && level_event != NO_LEVEL_EVENT {
         world.push_effect(crate::Effect::LevelEvent {
             event: level_event,
             pos,

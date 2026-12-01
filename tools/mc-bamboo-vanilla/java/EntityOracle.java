@@ -240,9 +240,106 @@ public final class EntityOracle {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
         for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
-                "blaze", "ghast", "fireball", "magma_cube_small", "magma_cube_big", "wither_skeleton", "zombified_piglin_angry", "zombified_piglin_baby")) {
+                "blaze", "ghast", "fireball", "magma_cube_small", "magma_cube_big", "wither_skeleton", "zombified_piglin_angry", "zombified_piglin_baby",
+                "hoglin", "hoglin_baby", "zoglin", "zoglin_baby", "piglin_full", "piglin_baby", "piglin_brute",
+                "strider_saddled", "strider_baby", "shulker", "shulker_plain", "shulker_bullet")) {
             net.minecraft.world.entity.Entity entity;
-            if (name.equals("ghast")) {
+            if (name.startsWith("piglin_")) {
+                entity = piglinForSave(level, name);
+            } else if (name.startsWith("hoglin")) {
+                // 疣猪兽：`IsImmuneToZombification`、`TimeInOverworld`、`CannotBeHunted` 三个键，
+                // 加 `Animal` / `AgeableMob` 的年龄和求爱，和空的大脑记忆。
+                // A hoglin: its three keys plus the `Animal` / `AgeableMob` age and love, and
+                // the empty brain memories.
+                var hoglin = EntityTypes.HOGLIN.create(level, EntitySpawnReason.COMMAND);
+                hoglin.snapTo(1.5, 70.25, -3.5, 37.0F, 12.5F);
+                hoglin.setHealth(23.5F);
+                hoglin.setImmuneToZombification(true);
+                hoglin.setTimeInOverworld(120);
+                if (name.equals("hoglin_baby")) {
+                    hoglin.setBaby(true);
+                } else {
+                    var tag = new net.minecraft.nbt.CompoundTag();
+                    tag.putBoolean("CannotBeHunted", true);
+                    tag.putInt("InLove", 37);
+                    hoglin.load(net.minecraft.world.level.storage.TagValueInput.create(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries,
+                            mergeSave(official, hoglin, tag)));
+                }
+                entity = hoglin;
+            } else if (name.startsWith("zoglin")) {
+                // 僵尸疣猪兽只存 `IsBaby`；幼年的攻击力基础值是 0.5（属性里看得到）。
+                // A zoglin saves only `IsBaby`; a baby's attack damage base is 0.5 (seen in
+                // the attributes).
+                var zoglin = EntityTypes.ZOGLIN.create(level, EntitySpawnReason.COMMAND);
+                zoglin.snapTo(1.5, 70.25, -3.5, 37.0F, 12.5F);
+                zoglin.setHealth(31.0F);
+                zoglin.setBaby(name.equals("zoglin_baby"));
+                zoglin.setPersistenceRequired();
+                entity = zoglin;
+            } else if (name.startsWith("strider_")) {
+                // 炽足兽没有自己的存档字段：鞍走 `Mob` 的 `equipment` 和 `drop_chances`，
+                // 幼年走 `AgeableMob` 的 `Age` / `ForcedAge` / `AgeLocked`，发抖和加速时长都不存。
+                // Striders save nothing of their own: the saddle goes through `Mob`'s
+                // `equipment` and `drop_chances`, the baby through `AgeableMob`'s `Age` /
+                // `ForcedAge` / `AgeLocked`; shivering and the boost time are not saved.
+                var strider = EntityTypes.STRIDER.create(level, EntitySpawnReason.COMMAND);
+                strider.snapTo(1.5, 63.5, -3.5, 37.0F, 12.5F);
+                strider.setHealth(13.5F);
+                strider.setDeltaMovement(0.1, -0.2, 0.05);
+                strider.setSuffocating(true);
+                if (name.equals("strider_saddled")) {
+                    strider.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
+                    strider.setGuaranteedDrop(net.minecraft.world.entity.EquipmentSlot.SADDLE);
+                    strider.setPersistenceRequired();
+                    strider.boost();
+                } else {
+                    strider.setAge(-1200);
+                }
+                entity = strider;
+            } else if (name.equals("shulker") || name.equals("shulker_plain")) {
+                // 潜影贝存 `AttachFace`（字节）、`Peek`、`Color`；关过一次壳的还带着「盖着」
+                // 护甲修饰。位置在 `snapTo` 里钉到方块中心。
+                // A shulker saves `AttachFace` (a byte), `Peek` and `Color`; one that has shut
+                // once carries the covered armour modifier. `snapTo` pins it to the block centre.
+                var shulker = EntityTypes.SHULKER.create(level, EntitySpawnReason.COMMAND);
+                shulker.snapTo(1.3, 70.4, -3.6, 37.0F, 12.5F);
+                shulker.setHealth(13.5F);
+                shulker.setPersistenceRequired();
+                if (name.equals("shulker")) {
+                    var close = net.minecraft.world.entity.monster.Shulker.class.getDeclaredMethod(
+                            "setRawPeekAmount", int.class);
+                    close.setAccessible(true);
+                    close.invoke(shulker, 0);
+                    var tag = new net.minecraft.nbt.CompoundTag();
+                    tag.putByte("AttachFace", (byte) 5);
+                    tag.putByte("Peek", (byte) 30);
+                    tag.putByte("Color", (byte) 4);
+                    shulker.load(net.minecraft.world.level.storage.TagValueInput.create(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries,
+                            mergeSave(official, shulker, tag)));
+                }
+                entity = shulker;
+            } else if (name.equals("shulker_bullet")) {
+                // 潜影弹：`Projectile` 的键再加 `Target`、`Dir`、`Steps`、`TXD` / `TYD` / `TZD`。
+                // The shulker bullet: the `Projectile` keys plus `Target`, `Dir`, `Steps` and
+                // `TXD` / `TYD` / `TZD`.
+                var bullet = new net.minecraft.world.entity.projectile.ShulkerBullet(
+                        EntityTypes.SHULKER_BULLET, level);
+                bullet.snapTo(1.5, 70.25, -3.5, 0.0F, 0.0F);
+                bullet.setDeltaMovement(0.1, -0.05, 0.12);
+                var tag = new net.minecraft.nbt.CompoundTag();
+                tag.putInt("Steps", 30);
+                tag.putDouble("TXD", 0.1);
+                tag.putDouble("TYD", -0.05);
+                tag.putDouble("TZD", 0.125);
+                tag.putByte("Dir", (byte) 3);
+                tag.putIntArray("Target", new int[] {0, 7, 0, 9});
+                bullet.load(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries,
+                        mergeSave(official, bullet, tag)));
+                entity = bullet;
+            } else if (name.equals("ghast")) {
                 // 恶魂自己只存 `ExplosionPower`（字节）。
                 // A ghast saves only its own `ExplosionPower` (a byte).
                 var ghast = EntityTypes.GHAST.create(level, EntitySpawnReason.COMMAND);
@@ -371,6 +468,59 @@ public final class EntityOracle {
             cases++;
         }
         return cases;
+    }
+
+    /**
+     * 猪灵 / 蛮兵的存档用例：`IsImmuneToZombification`、`TimeInOverworld`，猪灵的 `IsBaby`、
+     * `CannotHunt`、背包，以及进存档的大脑记忆（`admiring_item`、`angry_at`、`hunted_recently`、
+     * `universal_anger`、`admiring_disabled`，蛮兵的 `home`），带过期时间。
+     *
+     * <p>Piglin / brute save cases: `IsImmuneToZombification`, `TimeInOverworld`, the piglin's
+     * `IsBaby`, `CannotHunt` and inventory, and the saved brain memories with their expiry.
+     */
+    private static net.minecraft.world.entity.Entity piglinForSave(FakeLevel level, String name)
+            throws Exception {
+        if (name.equals("piglin_brute")) {
+            var brute = new net.minecraft.world.entity.monster.piglin.PiglinBrute(EntityTypes.PIGLIN_BRUTE, level);
+            brute.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new ItemStack(Items.GOLDEN_AXE));
+            brute.setPos(1.5, 70.25, -3.5);
+            brute.setHealth(31.5F);
+            brute.setTimeInOverworld(17);
+            brute.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.HOME,
+                    net.minecraft.core.GlobalPos.of(net.minecraft.world.level.Level.NETHER, new BlockPos(3, 70, -4)));
+            brute.getBrain().setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.ANGRY_AT,
+                    new UUID(21L, 22L), 480L);
+            return brute;
+        }
+        var piglin = new net.minecraft.world.entity.monster.piglin.Piglin(EntityTypes.PIGLIN, level);
+        piglin.setPos(1.5, 70.25, -3.5);
+        if (name.equals("piglin_baby")) {
+            piglin.setBaby(true);
+            return piglin;
+        }
+        piglin.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new ItemStack(Items.CROSSBOW));
+        piglin.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.GOLD_INGOT));
+        piglin.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, new ItemStack(Items.GOLDEN_HELMET));
+        piglin.setImmuneToZombification(true);
+        piglin.setTimeInOverworld(42);
+        java.lang.reflect.Method cannotHunt = net.minecraft.world.entity.monster.piglin.Piglin.class
+                .getDeclaredMethod("setCannotHunt", boolean.class);
+        cannotHunt.setAccessible(true);
+        cannotHunt.invoke(piglin, true);
+        piglin.getInventory().addItem(new ItemStack(Items.GOLD_NUGGET, 9));
+        piglin.getInventory().addItem(new ItemStack(Items.IRON_SWORD));
+        piglin.setHealth(11.0F);
+        var brain = piglin.getBrain();
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.ADMIRING_ITEM, true, 77L);
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.ANGRY_AT,
+                new UUID(21L, 22L), 512L);
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.HUNTED_RECENTLY, true, 1500L);
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.UNIVERSAL_ANGER, true, 300L);
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.ADMIRING_DISABLED, true, 90L);
+        // 不进存档的记忆：存档里不该出现。
+        // A memory without a codec: it must not appear in the save.
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.ATE_RECENTLY, true, 200L);
+        return piglin;
     }
 
     /** 实体当前的存档再盖上几个键，给 `load` 用（只为设私有字段）。 */

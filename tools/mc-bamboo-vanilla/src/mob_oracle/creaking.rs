@@ -110,6 +110,7 @@ fn gaze_player(name: &str) -> PlayerView {
         health: 20.0,
         look_direction: Vec3::view_vector(90.0, 0.0),
         gaze_disguise: false,
+        piglin_safe_armor: false,
         alive: true,
         spectator: false,
         game_mode: 0,

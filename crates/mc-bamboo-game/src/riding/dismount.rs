@@ -143,6 +143,7 @@ pub(crate) fn dismount_location(
         descending: player.sync.shift_key_down,
         placement: false,
         powder_snow_walkable: false,
+        stands_on_lava: false,
     });
     let mut state_at = |pos: BlockPos| BlockState(chunks.block(pos).unwrap_or(blocks::VOID_AIR));
     // `getDismountLocationInDirection` 的搜索上限：载具顶再高 0.75。
@@ -217,6 +218,7 @@ pub(crate) fn boat_dismount_location(
         descending: player.sync.shift_key_down,
         placement: false,
         powder_snow_walkable: false,
+        stands_on_lava: false,
     });
     boat_dismount_location_generic(
         chunks,
@@ -256,6 +258,7 @@ pub(crate) fn boat_dismount_location_for_mob(
         descending: false,
         placement: false,
         powder_snow_walkable: false,
+        stands_on_lava: false,
     });
     let poses = [(passenger_width, passenger_height)];
     boat_dismount_location_generic(
@@ -375,6 +378,7 @@ pub(crate) fn animal_dismount_location(
         descending: player.sync.shift_key_down,
         placement: false,
         powder_snow_walkable: false,
+        stands_on_lava: false,
     });
     let mut state_at = |pos: BlockPos| BlockState(chunks.block(pos).unwrap_or(blocks::VOID_AIR));
     let base = BlockPos::containing(vehicle_position);
@@ -401,6 +405,78 @@ pub(crate) fn animal_dismount_location(
         vehicle_position.y + vehicle_height,
         vehicle_position.z,
     )
+}
+
+/// 官方 `Strider.getDismountLocationForPassenger`：沿乘客朝向、左右 22.5° 和 45° 五个
+/// 方向（`getCollisionHorizontalEscapeVector(bbWidth, passengerWidth, passengerYRot ± …)`）
+/// 从包围盒顶往下逐格收集到 `minY - 0.5`（`LinkedHashSet` 去重、保持顺序），跳过岩浆格，
+/// 地面高度合法时在格子中心按三种姿势试 `DismountHelper.canDismountTo`；都不行落在
+/// `(x, bb.maxY, z)`。
+///
+/// Vanilla `Strider.getDismountLocationForPassenger`: five directions (the passenger's
+/// yaw, ±22.5° and ±45°) give columns collected from the box top down to `minY - 0.5`
+/// (deduplicated in order like the `LinkedHashSet`); lava cells are skipped, and a valid
+/// floor is tried at the cell centre for each of the three poses. Otherwise the
+/// passenger lands at `(x, bb.maxY, z)`.
+pub(crate) fn strider_dismount_location(
+    chunks: &ChunkStore,
+    border: &WorldBorder,
+    player: &Player,
+    vehicle_position: Vec3,
+    vehicle_width: f64,
+    vehicle_height: f64,
+) -> Vec3 {
+    let context = CollisionContext::Entity(EntityContext {
+        fall_distance: player.motion.fall_distance,
+        bottom: player.position().y,
+        falling_block: false,
+        descending: player.sync.shift_key_down,
+        placement: false,
+        powder_snow_walkable: false,
+        stands_on_lava: false,
+    });
+    let mut state_at = |pos: BlockPos| BlockState(chunks.block(pos).unwrap_or(blocks::VOID_AIR));
+    let max_y = vehicle_position.y + vehicle_height;
+    let min_y = vehicle_position.y - 0.5;
+    let yaw = player.yaw;
+    let mut cells: Vec<BlockPos> = Vec::new();
+    for degrees in [yaw, yaw - 22.5, yaw + 22.5, yaw - 45.0, yaw + 45.0] {
+        let escape = escape_vector(vehicle_width, PLAYER_POSES[0].0, degrees);
+        let mut pos = BlockPos::containing(Vec3::new(
+            vehicle_position.x + escape.x,
+            max_y,
+            vehicle_position.z + escape.z,
+        ));
+        let mut y = max_y;
+        while y > min_y {
+            if !cells.contains(&pos) {
+                cells.push(pos);
+            }
+            pos = pos.below();
+            y -= 1.0;
+        }
+    }
+    for pos in cells {
+        if state_at(pos).fluid().is_lava() {
+            continue;
+        }
+        let floor = block_floor_height(&mut state_at, pos);
+        if !floor_valid(floor) {
+            continue;
+        }
+        let location = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + floor,
+            f64::from(pos.z) + 0.5,
+        );
+        for &(width, height) in &PLAYER_POSES {
+            let bounds = pose_bounds(width, height, location);
+            if !collides(&mut state_at, context, bounds) && border.is_within_bounds_aabb(bounds) {
+                return location;
+            }
+        }
+    }
+    Vec3::new(vehicle_position.x, max_y, vehicle_position.z)
 }
 
 /// `DismountHelper.nonClimbableShape` 过滤可攀爬方块后的碰撞最高点。
@@ -476,6 +552,7 @@ pub(crate) fn minecart_dismount_location(
         descending: player.sync.shift_key_down,
         placement: false,
         powder_snow_walkable: false,
+        stands_on_lava: false,
     });
     let mut state_at = |pos: BlockPos| BlockState(chunks.block(pos).unwrap_or(blocks::VOID_AIR));
     let origin = BlockPos::containing(vehicle_position);

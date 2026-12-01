@@ -75,9 +75,37 @@ pub struct EntityContext {
     /// `canEntityWalkOnPowderSnow`：实体类型在 `powder_snow_walkable_mobs` 里，或者脚上
     /// 穿着皮革靴。现有三种实体都不是，玩家按脚槽的装备填。
     pub powder_snow_walkable: bool,
+    /// `LivingEntity.canStandOnFluid(岩浆)`：炽足兽。岩浆源方块对它有
+    /// `getLiquidCollisionShape()`（`Block.column(16, 0, 8)`）那么高的碰撞形状，
+    /// 由 [`crate::world`] 的碰撞收集按上一格的流体判定。
+    ///
+    /// `LivingEntity.canStandOnFluid(lava)`: striders. Lava source blocks give them a
+    /// collision shape as tall as `getLiquidCollisionShape()` (`Block.column(16, 0, 8)`);
+    /// the collision walk in [`crate::world`] checks the fluid above.
+    pub stands_on_lava: bool,
 }
 
+/// `Strider.getLiquidCollisionShape()`：`Block.column(16, 0, 8)`。
+///
+/// `Strider.getLiquidCollisionShape()`: `Block.column(16, 0, 8)`.
+pub const LAVA_FLOOR: Aabb = Aabb::new(0.0, 0.0, 0.0, 1.0, 0.5, 1.0);
+
 impl EntityContext {
+    /// `LiquidBlock.getCollisionShape` 对能站在岩浆上的实体：岩浆源（`LEVEL == 0`）、
+    /// 实体底面在 [`LAVA_FLOOR`] 顶上（`isAbove`），且上一格的流体不是岩浆
+    /// （`canStandOnFluid` 的 `!above.isSame(current)`）。
+    ///
+    /// `LiquidBlock.getCollisionShape` for an entity that stands on lava: a lava source
+    /// (`LEVEL == 0`), the entity bottom above [`LAVA_FLOOR`] (`isAbove`), and no lava
+    /// in the cell above (`!above.isSame(current)` in `canStandOnFluid`).
+    pub fn lava_floor(&self, state: BlockState, pos: BlockPos, above: BlockState) -> bool {
+        self.stands_on_lava
+            && state.is(blocks::LAVA)
+            && state.fluid().is_source()
+            && self.is_above(&[LAVA_FLOOR], pos)
+            && !above.fluid().is_lava()
+    }
+
     /// `EntityCollisionContext.isAbove`。
     fn is_above(&self, shape: &[Aabb], pos: BlockPos) -> bool {
         let max = shape
@@ -706,6 +734,7 @@ mod tests {
             descending: false,
             placement: false,
             powder_snow_walkable: false,
+            stands_on_lava: false,
         };
         let pos = BlockPos::new(3, 4, 5);
         let inside = |state: u32| entity_inside_boxes(BlockState(state), pos, entity);

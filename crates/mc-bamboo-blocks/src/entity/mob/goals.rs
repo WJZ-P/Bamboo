@@ -67,6 +67,10 @@ pub enum Goal {
     ///
     /// The phantom's own goals.
     Phantom(super::phantom::PhantomGoal),
+    /// 潜影贝自己的目标（`ShulkerAttackGoal` / `ShulkerPeekGoal`）。
+    ///
+    /// The shulker's own goals (`ShulkerAttackGoal` / `ShulkerPeekGoal`).
+    Shulker(super::shulker::ShulkerGoal),
     /// 可驯服动物共用的目标（坐下、跟随主人、保护主人）。
     ///
     /// The shared tamable-animal goals.
@@ -114,6 +118,10 @@ pub enum Goal {
     Parrot(super::parrot::ParrotGoal),
     /// 蜜蜂自己的目标（官方 `Bee` 的内部子类）。
     Bee(super::bee_goals::BeeGoal),
+    /// 炽足兽自己的目标（`Strider.StriderGoToLavaGoal`）。
+    ///
+    /// The strider's own goal (`Strider.StriderGoToLavaGoal`).
+    Strider(super::strider::StriderGoal),
     /// `LeapAtTargetGoal`：离目标 2 到 4 格、站在地上时扑过去。
     ///
     /// `LeapAtTargetGoal`: leap at a target 2 to 4 blocks away.
@@ -760,12 +768,16 @@ pub enum TargetType {
     /// `LIVING_ENTITY_SELECTOR`: excludes `#wither_friends` (undead) and picks
     /// attackable living entities (mobs and players).
     WitherPrey,
-    /// 凋灵骷髅的 `NearestAttackableTargetGoal<AbstractPiglin>`：猪灵和猪灵蛮兵还没建模，
-    /// 只照官方取 `randomInterval` 的随机数，搜不到目标。
+    /// `Shulker.ShulkerDefenseAttackGoal`：有队伍时找 `instanceof Enemy` 的生物，搜索区
+    /// 在贴面的轴上只放宽 4 格。
+    ///
+    /// `Shulker.ShulkerDefenseAttackGoal`: with a team, look for `instanceof Enemy`
+    /// mobs; the search area only reaches 4 blocks along the attached face's axis.
+    ShulkerDefense,
+    /// 凋灵骷髅的 `NearestAttackableTargetGoal<AbstractPiglin>`：猪灵和猪灵蛮兵。
     ///
     /// The wither skeleton's `NearestAttackableTargetGoal<AbstractPiglin>`: piglins and
-    /// piglin brutes are not modelled yet, so it draws the `randomInterval` roll like
-    /// vanilla and never finds a target.
+    /// piglin brutes.
     AbstractPiglin,
 }
 
@@ -887,6 +899,7 @@ impl Goal {
             | Self::Swim { .. } => &[Flag::Move],
             Self::Fox(goal) => goal.flags(),
             Self::Phantom(goal) => goal.flags(),
+            Self::Shulker(goal) => goal.flags(),
             Self::Tame(goal) => goal.flags(),
             Self::Wolf(goal) => goal.flags(),
             Self::Raider(goal) => goal.flags(),
@@ -897,6 +910,7 @@ impl Goal {
             Self::Illusioner(goal) => goal.flags(),
             Self::Dolphin(goal) => goal.flags(),
             Self::Cat(goal) => goal.flags(),
+            Self::Strider(goal) => goal.flags(),
             Self::Parrot(goal) => goal.flags(),
             Self::Bee(goal) => goal.flags(),
             Self::Breed { .. }
@@ -1009,10 +1023,16 @@ impl Goal {
         if let Self::Cat(goal) = self {
             return goal.every_tick();
         }
+        if let Self::Strider(goal) = self {
+            return goal.every_tick();
+        }
         if let Self::Parrot(goal) = self {
             return goal.every_tick();
         }
         if let Self::Bee(goal) = self {
+            return goal.every_tick();
+        }
+        if let Self::Shulker(goal) = self {
             return goal.every_tick();
         }
         // 字节码逐个核过 `Goal.requiresUpdateEveryTick`：
@@ -1095,6 +1115,7 @@ impl Goal {
             Self::Swell { .. } => "SwellGoal",
             Self::Fox(goal) => goal.name(),
             Self::Phantom(goal) => goal.name(),
+            Self::Shulker(goal) => goal.name(),
             Self::Tame(goal) => goal.name(),
             Self::Wolf(goal) => goal.name(),
             Self::Raider(goal) => goal.name(),
@@ -1105,6 +1126,7 @@ impl Goal {
             Self::Illusioner(goal) => goal.name(),
             Self::Dolphin(goal) => goal.name(),
             Self::Cat(goal) => goal.name(),
+            Self::Strider(goal) => goal.name(),
             Self::Parrot(goal) => goal.name(),
             Self::Bee(goal) => goal.name(),
             Self::LeapAtTarget { .. } => "LeapAtTargetGoal",
@@ -1172,6 +1194,19 @@ impl Goal {
     /// depend on the mob kind.
     pub fn name_for(&self, mob_type: super::MobType) -> &'static str {
         use super::MobType;
+        if mob_type == MobType::Shulker {
+            return match self {
+                Self::NearestAttackableTarget {
+                    kind: TargetType::Player,
+                    ..
+                } => "ShulkerNearestAttackGoal",
+                Self::NearestAttackableTarget {
+                    kind: TargetType::ShulkerDefense,
+                    ..
+                } => "ShulkerDefenseAttackGoal",
+                _ => self.name(),
+            };
+        }
         if mob_type == MobType::Panda {
             return match self {
                 Self::Panic { .. } => "PandaPanicGoal",
@@ -2270,6 +2305,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         }
         Goal::Fox(goal) => goal.can_use(me, mob, ctx),
         Goal::Phantom(goal) => goal.can_use(me, mob, ctx),
+        Goal::Shulker(goal) => goal.can_use(me, mob, ctx),
         Goal::Tame(goal) => goal.can_use(me, mob, ctx),
         Goal::Wolf(goal) => goal.can_use(me, mob, ctx),
         Goal::Raider(goal) => goal.can_use(me, mob, ctx),
@@ -2280,6 +2316,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         Goal::Illusioner(goal) => goal.can_use(me, mob, ctx),
         Goal::Dolphin(goal) => goal.can_use(me, mob, ctx),
         Goal::Cat(goal) => goal.can_use(me, mob, ctx),
+        Goal::Strider(goal) => goal.can_use(me, mob, ctx),
         Goal::Parrot(goal) => goal.can_use(me, mob, ctx),
         Goal::Bee(goal) => goal.can_use(me, mob, ctx),
         Goal::LeapAtTarget { .. } => leap_can_use(me, mob, ctx),
@@ -2697,6 +2734,18 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                                 )
                             })
                             && target_by_uid(mob, ctx, uid).is_some()
+                    } else if mob.mob_type == super::MobType::Shulker {
+                        // `new HurtByTargetGoal(this, this.getClass())`：不报复别的潜影贝。
+                        //
+                        // `new HurtByTargetGoal(this, this.getClass())`: other shulkers are
+                        // never retaliated against.
+                        !ctx.other(uid).is_some_and(|other| {
+                            matches!(
+                                &other.kind,
+                                KindPublic::Mob(other_mob)
+                                    if other_mob.mob_type == super::MobType::Shulker
+                            )
+                        }) && target_by_uid(mob, ctx, uid).is_some()
                     } else {
                         !(mob.mob_type.uses_target_memory()
                             || mob.mob_type == super::MobType::PolarBear)
@@ -2801,6 +2850,20 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             if *light_gate && light_dependent_magic(me, mob, ctx) >= 0.5 {
                 return false;
             }
+            // `ShulkerNearestAttackGoal.canUse`：和平难度在取数之前就返回。
+            // `ShulkerNearestAttackGoal.canUse`: peaceful returns before any draw.
+            if mob.mob_type == super::MobType::Shulker
+                && *kind == TargetType::Player
+                && ctx.blocks().difficulty() == 0
+            {
+                return false;
+            }
+            // `ShulkerDefenseAttackGoal.canUse`：没有队伍时在取数之前就返回。
+            // `ShulkerDefenseAttackGoal.canUse`: no team returns before any draw.
+            if *kind == TargetType::ShulkerDefense && living::mob_team(mob, ctx.blocks()).is_none()
+            {
+                return false;
+            }
             // 官方先按 `randomInterval` 取数，再按类型找目标。缺实体的目标
             // 虽跳过搜索，取数次数必须和官方一致，否则随机源会错开。
             if *interval > 0 && me.random.next_int_bounded(*interval) != 0 {
@@ -2881,9 +2944,12 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 // `LIVING_ENTITY_SELECTOR`：不打亡灵，生物和玩家一起排名。
                 // `LIVING_ENTITY_SELECTOR`: exclude undead, rank mobs and players together.
                 TargetType::WitherPrey => nearest_wither_prey(me, mob, ctx),
-                // `AbstractPiglin`：猪灵一族还没建模，没有能匹配的生物。
-                // `AbstractPiglin`: the piglin family is not modelled, so nothing matches.
-                TargetType::AbstractPiglin => nearest_mob_target(me, mob, ctx, |_| false),
+                TargetType::ShulkerDefense => super::shulker::nearest_defense_target(me, mob, ctx),
+                // `AbstractPiglin`：猪灵和猪灵蛮兵。
+                // `AbstractPiglin`: piglins and piglin brutes.
+                TargetType::AbstractPiglin => {
+                    nearest_mob_target(me, mob, ctx, super::piglin::is_piglin)
+                }
                 TargetType::Player | TargetType::GuardedPlayer | TargetType::AngerPlayer => {
                     nearest_attackable(me, mob, ctx, *kind)
                 }
@@ -3183,6 +3249,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         }
         Goal::Fox(goal) => goal.can_continue(me, mob, ctx),
         Goal::Phantom(goal) => goal.can_continue(me, mob, ctx),
+        Goal::Shulker(goal) => goal.can_continue(me, mob, ctx),
         Goal::Tame(goal) => goal.can_continue(me, mob, ctx),
         Goal::Wolf(goal) => goal.can_continue(me, mob, ctx),
         Goal::Raider(goal) => goal.can_continue(me, mob, ctx),
@@ -3193,6 +3260,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::Illusioner(goal) => goal.can_continue(me, mob, ctx),
         Goal::Dolphin(goal) => goal.can_continue(me, mob, ctx),
         Goal::Cat(goal) => goal.can_continue(me, mob, ctx),
+        Goal::Strider(goal) => goal.can_continue(me, mob, ctx),
         Goal::Parrot(goal) => goal.can_continue(me, mob, ctx),
         Goal::Bee(goal) => goal.can_continue(me, mob, ctx),
         Goal::LeapAtTarget { .. } => !me.on_ground,
@@ -3628,6 +3696,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         Goal::Avoid(avoid) => avoid.start(me, mob, ctx),
         Goal::Fox(goal) => goal.start(me, mob, ctx),
         Goal::Phantom(goal) => goal.start(me, mob, ctx),
+        Goal::Shulker(goal) => goal.start(me, mob, ctx),
         Goal::Tame(goal) => goal.start(me, mob, ctx),
         Goal::Wolf(goal) => goal.start(me, mob, ctx),
         Goal::Raider(goal) => goal.start(me, mob, ctx),
@@ -3638,6 +3707,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         Goal::Illusioner(goal) => goal.start(me, mob, ctx),
         Goal::Dolphin(goal) => goal.start(me, mob, ctx),
         Goal::Cat(goal) => goal.start(me, mob, ctx),
+        Goal::Strider(goal) => goal.start(me, mob, ctx),
         Goal::Parrot(goal) => goal.start(me, mob, ctx),
         Goal::Bee(goal) => goal.start(me, mob, ctx),
         Goal::LeapAtTarget { yd } => leap_start(me, mob, ctx, *yd),
@@ -3896,6 +3966,11 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             ) {
                 super::raider::alert_same_kind(me, mob, ctx);
             }
+            // `Shulker` 的 `HurtByTargetGoal(...).setAlertOthers()`：叫附近的潜影贝。
+            // The shulker's `HurtByTargetGoal(...).setAlertOthers()` calls nearby shulkers.
+            if mob.mob_type == super::MobType::Shulker {
+                super::raider::alert_same_kind(me, mob, ctx);
+            }
         }
         // `HurtByTargetGoal.start` 再 `TargetGoal.start`：`unseenTicks` 清零。
         // `HurtByTargetGoal.start`, then `TargetGoal.start` clears `unseenTicks`.
@@ -4033,6 +4108,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::Avoid(avoid) => avoid.stop(),
         Goal::Fox(goal) => goal.stop_with_world(me, mob, ctx),
         Goal::Phantom(goal) => goal.stop(me, mob, ctx),
+        Goal::Shulker(goal) => goal.stop(me, mob, ctx),
         Goal::Tame(goal) => goal.stop(mob),
         Goal::Wolf(goal) => goal.stop(mob),
         Goal::Raider(goal) => goal.stop(me, mob, ctx),
@@ -4043,6 +4119,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::Illusioner(goal) => goal.stop(me, mob, ctx),
         Goal::Dolphin(goal) => goal.stop(me, mob, ctx),
         Goal::Cat(goal) => goal.stop(mob),
+        Goal::Strider(_) => {}
         Goal::Parrot(goal) => goal.stop(mob),
         Goal::Bee(goal) => goal.stop(me, mob, ctx),
         Goal::LeapAtTarget { .. } => {}
@@ -4550,9 +4627,16 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             if !player.alive {
                 return;
             }
+            // 潜影贝的 `LookAtPlayerGoal(..., onlyHorizontal = true)` 看自己眼睛的高度。
+            // The shulker's `LookAtPlayerGoal(..., onlyHorizontal = true)` keeps its own eye height.
+            let y = if mob.mob_type == super::MobType::Shulker {
+                living::eye_y(me, mob)
+            } else {
+                player.eye_y()
+            };
             mob.look.set_look_at(
                 player.position.x,
-                player.eye_y(),
+                y,
                 player.position.z,
                 super::control::HEAD_ROT_SPEED as f32,
                 max_head_x_rot(mob),
@@ -4689,6 +4773,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::Avoid(avoid) => avoid.tick(me, mob, ctx),
         Goal::Fox(goal) => goal.tick(me, mob, ctx),
         Goal::Phantom(goal) => goal.tick(me, mob, ctx),
+        Goal::Shulker(goal) => goal.tick(me, mob, ctx),
         Goal::Tame(goal) => goal.tick(me, mob, ctx),
         Goal::Wolf(goal) => goal.tick(me, mob, ctx),
         Goal::Raider(goal) => goal.tick(me, mob, ctx),
@@ -4699,6 +4784,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::Illusioner(goal) => goal.tick(me, mob, ctx),
         Goal::Dolphin(goal) => goal.tick(me, mob, ctx),
         Goal::Cat(goal) => goal.tick(me, mob, ctx),
+        Goal::Strider(goal) => goal.tick(me, mob, ctx),
         Goal::Parrot(goal) => goal.tick(me, mob, ctx),
         Goal::Bee(goal) => goal.tick(me, mob, ctx),
         // `TamableAnimalPanicGoal.tick`：能走向主人且离得远时先瞬移过去。
@@ -5588,6 +5674,15 @@ pub(super) fn nearest_tempting_player(
         let follows = [player.main_hand, player.off_hand].into_iter().any(|item| {
             if steering_item {
                 item == mc_bamboo_data::items::CARROT_ON_A_STICK
+            } else if mob.mob_type == super::MobType::Strider {
+                // `Strider.registerGoals` 的诱惑谓词是 `#strider_tempt_items`（诡异菌和
+                // 诡异菌钓竿），不是 `isFood`。
+                // The strider's tempt predicate is `#strider_tempt_items` (warped fungus
+                // and the warped fungus on a stick), not `isFood`.
+                crate::state::item_is_tagged(
+                    item,
+                    mc_bamboo_data::tags::item_tags::STRIDER_TEMPT_ITEMS,
+                )
             } else if mob.mob_type.is_camel() {
                 // 骆驼是马科，但 `TemptingSensor` 用 `Camel.isFood`（`#camel_food`），
                 // 不是马科的 `TemptGoal` 那张表。
@@ -5921,6 +6016,11 @@ pub(super) fn walk_target_value(mob: &Mob, view: &dyn BlockView, pos: BlockPos) 
     if mob.mob_type == super::MobType::Turtle {
         return super::turtle::walk_target_value(mob, view, pos);
     }
+    // `Hoglin.getWalkTargetValue`：避开驱避物、偏爱绯红菌岩。
+    // `Hoglin.getWalkTargetValue`: shun repellents, prefer crimson nylium.
+    if mob.mob_type == super::MobType::Hoglin {
+        return super::hoglin::walk_target_value(mob, view, pos);
+    }
     // `Silverfish.getWalkTargetValue`：脚下是宿主方块给 10，否则走怪物那一支。
     // `Silverfish.getWalkTargetValue`: ten over a host block, else the monster branch.
     if mob.mob_type == super::MobType::Silverfish
@@ -5948,6 +6048,9 @@ pub(super) fn walk_target_value(mob: &Mob, view: &dyn BlockView, pos: BlockPos) 
     }
     if mob.mob_type == super::MobType::Mooshroom {
         return super::mooshroom::walk_target_value(view, pos);
+    }
+    if mob.mob_type == super::MobType::Strider {
+        return super::strider::walk_target_value(mob, view, pos);
     }
     // 不是 `Animal` 的生物、以及把 `getWalkTargetValue` 覆写成 0 的美西螈，用
     // `PathfinderMob.getWalkTargetValue` 的缺省值 0。
@@ -6575,6 +6678,10 @@ pub(crate) fn max_head_x_rot(mob: &Mob) -> f32 {
         // `Guardian.getMaxHeadXRot()` = 180。
         // `Guardian.getMaxHeadXRot()` = 180.
         180.0
+    } else if mob.mob_type == super::MobType::Shulker {
+        // `Shulker.getMaxHeadXRot()` = 180。
+        // `Shulker.getMaxHeadXRot()` = 180.
+        super::shulker::MAX_HEAD_ROT
     } else {
         super::control::MAX_HEAD_X_ROT as f32
     }

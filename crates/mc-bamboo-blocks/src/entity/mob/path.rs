@@ -923,7 +923,19 @@ impl<'a> Search<'a> {
         let containing =
             |y: i32| BlockPos::new(mth::floor(mob.position.x), y, mth::floor(mob.position.z));
         let mut state = self.state(containing(y));
-        if self.flags.can_float && mob.in_floatable_fluid {
+        // `mob.canStandOnFluid(fluid)`（炽足兽站在岩浆上）：往上越过岩浆，起点是最上面
+        // 那格岩浆。
+        // `mob.canStandOnFluid(fluid)` (a strider on lava): climb through the lava and start
+        // on the topmost lava cell.
+        let stands_on_lava =
+            matches!(mob.context, CollisionContext::Entity(entity) if entity.stands_on_lava);
+        if stands_on_lava && state.fluid().is_lava() {
+            while state.fluid().is_lava() {
+                y += 1;
+                state = self.state(containing(y));
+            }
+            y -= 1;
+        } else if self.flags.can_float && mob.in_floatable_fluid {
             while state.fluid().is_tagged(fluid_tags::ENTITY_FLOATABLE) {
                 y += 1;
                 state = self.state(containing(y));

@@ -641,6 +641,14 @@ fn spawn_placement_ok(world: &World, kind: MobType, pos: BlockPos) -> bool {
     if kind == MobType::Drowned || kind.spawns_in_water() {
         return super::water::in_water_position_ok(world, pos);
     }
+    // 炽足兽登记的是 `SpawnPlacementTypes.IN_LAVA`。
+    // The strider is registered with `SpawnPlacementTypes.IN_LAVA`.
+    if kind == MobType::Strider {
+        return super::strider::in_lava_position_ok(
+            world.world_border().is_within_bounds_pos(pos),
+            world.fluid_state(pos),
+        );
+    }
     // 狐狸和幻翼注册的是 `NO_RESTRICTIONS`，位置恒可用。
     // Foxes and phantoms are registered with `NO_RESTRICTIONS`, which accepts every position.
     matches!(kind, MobType::Fox | MobType::Phantom)
@@ -819,6 +827,9 @@ pub(super) fn check_spawn_rules(
         // 蝌蚪没有登记 `SpawnPlacements`：没有规则，恒真。
         // Tadpoles have no `SpawnPlacements` entry: no rule, always true.
         MobType::Tadpole => true,
+        // `Strider.checkStriderSpawnRules`：岩浆柱上面是空气。
+        // `Strider.checkStriderSpawnRules`: air above the lava column.
+        MobType::Strider => super::strider::check_spawn_rules(|at| world.block_state(at), pos),
         MobType::Cow
         | MobType::Pig
         | MobType::Sheep
@@ -887,6 +898,15 @@ pub(super) fn check_spawn_rules(
             world.level().difficulty_id(),
             world.block_state(BlockPos::new(pos.x, pos.y - 1, pos.z)),
         ),
+        // `Piglin.checkPiglinSpawnRules`：脚下不是下界疣块。蛮兵没有登记 `SpawnPlacements`，
+        // 缺省放行（它只从堡垒遗迹的结构模板里来）。
+        // `Piglin.checkPiglinSpawnRules`: no nether wart block below. Brutes have no
+        // `SpawnPlacements` entry and pass by default (they only come from bastion
+        // templates).
+        MobType::Piglin => super::piglin::check_spawn_rules(
+            world.block_state(BlockPos::new(pos.x, pos.y - 1, pos.z)),
+        ),
+        MobType::PiglinBrute => true,
         MobType::Bat => super::bat::check_spawn_rules(world, pos),
         // 幻翼登记的是 `Mob::checkMobSpawnRules`；它不在群系刷怪表里，靠 `PhantomSpawner`。
         // Phantoms register `Mob::checkMobSpawnRules`; they are in no biome table and
@@ -916,6 +936,13 @@ pub(super) fn check_spawn_rules(
         // 监守者不在任何群系刷怪表里，也不登记 `SpawnPlacements`：只由尖啸体召唤。
         // Wardens appear in no biome spawn table and have no `SpawnPlacements` entry.
         MobType::Warden => true,
+        // `Hoglin.checkHoglinSpawnRules`：脚下不是下界疣块就行，不看亮度。
+        // `Hoglin.checkHoglinSpawnRules`: anything but a nether wart block below, any light.
+        MobType::Hoglin => super::hoglin::check_spawn_rules(world.block_state(pos.below())),
+        // 僵尸疣猪兽登记的是 `Monster::checkAnyLightMonsterSpawnRules`（和平难度在开头已挡掉）。
+        // Zoglins register `Monster::checkAnyLightMonsterSpawnRules` (peaceful is rejected
+        // at the top).
+        MobType::Zoglin => valid_mob_spawn_block(world, kind, pos),
         // 村民不在任何群系刷怪表里，只由结构 / 命令 / 刷怪蛋生成。
         // Villagers are in no biome spawn table; structures, commands and eggs make them.
         MobType::Villager => true,
@@ -983,6 +1010,9 @@ pub(super) fn check_spawn_rules(
             false,
             || valid_mob_spawn_block(world, kind, pos),
         ),
+        // 潜影贝只来自末地城的结构模板，不在群系刷怪表里。
+        // Shulkers only come from end city templates, not a biome spawn table.
+        MobType::Shulker => true,
     }
 }
 
@@ -1063,6 +1093,9 @@ pub(crate) fn check_spawn_obstruction(world: &World, entity: &Entity, kind: MobT
         // `AbstractNautilus.checkSpawnObstruction` 只查实体遮挡，不查液体。
         // `AbstractNautilus.checkSpawnObstruction` is `isUnobstructed` alone.
         || super::nautilus::is_nautilus(kind)
+        // `Strider.checkSpawnObstruction` 也只剩 `isUnobstructed`，岩浆里照样能生成。
+        // `Strider.checkSpawnObstruction` is `isUnobstructed` alone, so lava is fine.
+        || kind == MobType::Strider
         || !contains_any_liquid(world, bounds))
         && is_unobstructed_by_entities(world, bounds)
 }
@@ -1236,6 +1269,9 @@ fn is_valid_position_for_mob(
             // `AbstractNautilus.checkSpawnObstruction` 只查实体遮挡，不查液体。
             // `AbstractNautilus.checkSpawnObstruction` is `isUnobstructed` alone.
             || super::nautilus::is_nautilus(kind)
+            // `Strider.checkSpawnObstruction` 只查实体遮挡。
+            // `Strider.checkSpawnObstruction` checks entity obstruction only.
+            || kind == MobType::Strider
             || !contains_any_liquid(world, bounds))
         && is_unobstructed_by_entities(world, bounds)
 }
@@ -1493,6 +1529,7 @@ mod tests {
             health: 20.0,
             look_direction: Vec3::default(),
             gaze_disguise: false,
+            piglin_safe_armor: false,
             alive: true,
             spectator: false,
             game_mode: 0,

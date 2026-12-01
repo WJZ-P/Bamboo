@@ -548,6 +548,10 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         // `Allay.addAdditionalSaveData`：`Inventory` / `listener` / `DuplicationCooldown`。
         super::allay::write_nbt(mob, &mut out);
     }
+    if super::piglin::is_piglin(mob.mob_type) {
+        // `AbstractPiglin` / `Piglin.addAdditionalSaveData`。
+        super::piglin::write_nbt(mob, &mut out);
+    }
     if mob.mob_type == MobType::CopperGolem {
         // `CopperGolem.addAdditionalSaveData`：两个键无条件写出。
         // `CopperGolem.addAdditionalSaveData`: both keys are always written.
@@ -578,6 +582,11 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         // `WitherBoss.addAdditionalSaveData`：只多写一个 `Invul`。
         // `WitherBoss.addAdditionalSaveData`: writes only the `Invul` key.
         put(&mut out, "Invul", Tag::Int(mob.wither.invulnerable_ticks));
+    }
+    if mob.mob_type == MobType::Shulker {
+        // `Shulker.addAdditionalSaveData`：`AttachFace`、`Peek`、`Color`。
+        // `Shulker.addAdditionalSaveData`: `AttachFace`, `Peek` and `Color`.
+        super::shulker::write_nbt(mob, &mut out);
     }
     if mob.mob_type == MobType::Frog {
         // `Frog.addAdditionalSaveData`：`VariantUtils.writeVariant`。
@@ -626,6 +635,26 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
             Tag::Byte(i8::from(goat.right_horn)),
         );
     }
+    if mob.mob_type == MobType::Hoglin {
+        // `Hoglin.addAdditionalSaveData`。
+        // `Hoglin.addAdditionalSaveData`.
+        let hoglin = mob.hoglin;
+        put(
+            &mut out,
+            "IsImmuneToZombification",
+            Tag::Byte(i8::from(hoglin.immune_to_zombification)),
+        );
+        put(
+            &mut out,
+            "TimeInOverworld",
+            Tag::Int(hoglin.time_in_overworld),
+        );
+        put(
+            &mut out,
+            "CannotBeHunted",
+            Tag::Byte(i8::from(hoglin.cannot_be_hunted)),
+        );
+    }
     if mob.mob_type == MobType::Mooshroom {
         super::mooshroom::write_nbt(mob, &mut out);
     }
@@ -667,7 +696,12 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
     }
     super::equine::save(mob, &mut out)?;
     // ---- Zombie ----
-    if mob.mob_type.uses_baby_metadata() {
+    // `Zoglin.addAdditionalSaveData`：只有 `IsBaby`。
+    // `Zoglin.addAdditionalSaveData`: only `IsBaby`.
+    if mob.mob_type == MobType::Zoglin {
+        put(&mut out, "IsBaby", Tag::Byte(i8::from(mob.zombie_baby)));
+    }
+    if mob.mob_type.is_zombie() {
         put(&mut out, "IsBaby", Tag::Byte(i8::from(mob.zombie_baby)));
         put(
             &mut out,
@@ -801,7 +835,16 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
     }
     let loaded = entity.with_mob(|me, mob| {
         me.delta = Vec3::new(clip(motion[0]), clip(motion[1]), clip(motion[2]));
-        me.position = position;
+        // `Entity.load` 的 `reapplyPosition()` 走 `Shulker.setPos`：读进来就钉到方块中心
+        // （`setOldPosAndRot` 在它之前，旧位置留着读到的原值）。
+        // `Entity.load`'s `reapplyPosition()` goes through `Shulker.setPos`, pinning the
+        // loaded position to the block centre (`setOldPosAndRot` runs before it, so the
+        // old position keeps the raw value).
+        me.position = if mob.mob_type == MobType::Shulker {
+            super::shulker::snap(position)
+        } else {
+            position
+        };
         me.old_position = position;
         me.y_rot = rotation[0];
         me.fall_distance = tag::double_or(tag, "fall_distance", 0.0);
@@ -1058,6 +1101,10 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             // `Allay.readAdditionalSaveData`：背包、监听者、复制冷却。
             super::allay::read_nbt(mob, tag);
         }
+        if super::piglin::is_piglin(mob.mob_type) {
+            // `AbstractPiglin` / `Piglin.readAdditionalSaveData`。
+            super::piglin::read_nbt(me, mob, tag);
+        }
         if mob.mob_type == MobType::Warden {
             // `Warden.readAdditionalSaveData`：读不出的键回到缺省值，再同步客户端愤怒等级。
             // `Warden.readAdditionalSaveData`: unreadable keys fall back to defaults,
@@ -1075,6 +1122,12 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             // `WitherBoss.readAdditionalSaveData`：`Invul` 缺省 0。
             // `WitherBoss.readAdditionalSaveData`: `Invul` defaults to 0.
             mob.wither.invulnerable_ticks = tag::int_or(tag, "Invul", 0);
+        }
+        if mob.mob_type == MobType::Shulker {
+            // `Shulker.readAdditionalSaveData`：贴面、开合、颜色。
+            // `Shulker.readAdditionalSaveData`: face, lid and colour.
+            super::shulker::read_nbt(mob, tag);
+            super::shulker::sync_box(me, mob);
         }
         if mob.mob_type == MobType::SkeletonHorse
             && let Some(state) = mob.skeleton_horse.as_mut()
@@ -1095,6 +1148,14 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             mob.goat.screaming = tag::bool_or(tag, "IsScreamingGoat", false);
             mob.goat.left_horn = tag::bool_or(tag, "HasLeftHorn", true);
             mob.goat.right_horn = tag::bool_or(tag, "HasRightHorn", true);
+        }
+        if mob.mob_type == MobType::Hoglin {
+            // `Hoglin.readAdditionalSaveData`：三项缺省都是假 / 0。
+            // `Hoglin.readAdditionalSaveData`: all three default to false / 0.
+            mob.hoglin.immune_to_zombification =
+                tag::bool_or(tag, "IsImmuneToZombification", false);
+            mob.hoglin.time_in_overworld = tag::int_or(tag, "TimeInOverworld", 0);
+            mob.hoglin.cannot_be_hunted = tag::bool_or(tag, "CannotBeHunted", false);
         }
         if mob.mob_type == MobType::Mooshroom {
             super::mooshroom::read_nbt(mob, tag);
@@ -1221,6 +1282,8 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             let (width, height, eye) = mob.mob_type.dimensions(baby);
             me.dimensions = (width, height);
             mob.eye_height = eye;
+        }
+        if mob.mob_type.is_zombie() {
             mob.can_break_doors = tag::bool_or(tag, "CanBreakDoors", false);
             if mob.can_break_doors {
                 mob.navigation.flags.can_open_doors = true;

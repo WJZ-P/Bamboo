@@ -337,6 +337,13 @@ pub fn destroy_block(
             stack,
         );
     }
+    // `Block.playerWillDestroy`：`#guarded_by_piglins`（金块、金矿、箱子之类）被挖时，
+    // 附近闲逛的猪灵记恨这名玩家（不要求视线）。
+    // `Block.playerWillDestroy`: mining a `#guarded_by_piglins` block (gold blocks and
+    // ores, chests and the like) angers nearby idle piglins (no line of sight needed).
+    if state.is_tagged(mc_bamboo_data::tags::block_tags::GUARDED_BY_PIGLINS) {
+        crate::entity::mob::piglin_ai::anger_nearby_piglins(&mut world, actor.uid, false);
+    }
     let state = state.player_will_destroy(&mut world, pos, actor);
     if world.remove_block(pos) {
         state.destroy(&mut world, pos);
