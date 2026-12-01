@@ -35,6 +35,7 @@ mod alloc_count;
 mod base_command_block;
 #[doc(hidden)]
 pub mod bench;
+pub mod biome_lookup;
 mod block_drops;
 mod block_items;
 #[cfg(feature = "oracle-samples")]

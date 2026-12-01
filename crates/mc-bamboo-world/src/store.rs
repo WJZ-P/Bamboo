@@ -413,6 +413,20 @@ impl ChunkStore {
         )
     }
 
+    /// `LevelReader.getNoiseBiome` 的「区块在」那一支：`getChunk(qx >> 2, qz >> 2, BIOMES,
+    /// false)` 拿到区块就按 [`Chunk::noise_biome`] 读（quart y 夹进世界高度）。区块没加载时
+    /// 返回 `None`，由调用方走 `getUncachedNoiseBiome`。
+    ///
+    /// The loaded branch of `LevelReader.getNoiseBiome`: when the chunk exists, read it via
+    /// [`Chunk::noise_biome`] (quart y clamped into the world). `None` when the chunk is not
+    /// loaded; the caller then takes `getUncachedNoiseBiome`.
+    pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<u32> {
+        Some(
+            self.loaded_chunk(ChunkPos::new(quart_x >> 2, quart_z >> 2))?
+                .noise_biome(quart_x, quart_y, quart_z),
+        )
+    }
+
     /// 改写已加载区块的群系，并返回改变的 quart 格数。
     ///
     /// Replace biomes in a loaded chunk and return the number of changed quart cells.

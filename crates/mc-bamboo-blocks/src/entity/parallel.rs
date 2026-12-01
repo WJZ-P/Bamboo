@@ -696,6 +696,10 @@ impl BlockView for ParallelBlockView<'_> {
         self.inner.is_raining_at(pos)
     }
 
+    fn precipitates_at(&self, pos: BlockPos) -> bool {
+        self.inner.precipitates_at(pos)
+    }
+
     fn is_thundering(&self) -> bool {
         self.inner.is_thundering()
     }

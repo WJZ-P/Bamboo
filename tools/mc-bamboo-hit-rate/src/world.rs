@@ -214,6 +214,17 @@ impl Level for BenchLevel {
         &self.random
     }
 
+    /// 命中率基准的世界处处是平原。
+    ///
+    /// The hit-rate bench world is plains everywhere.
+    fn biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
+    fn noise_biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
     fn is_randomly_ticking_section(&self, _chunk: ChunkPos, _section_y: i32) -> bool {
         false
     }

@@ -320,12 +320,15 @@ pub trait BlockView {
         false
     }
 
-    /// `ServerLevel.precipitationAt(pos) != Biome.Precipitation.NONE`：
-    /// 快乐恶魂在会降水的群系里回血更快。没有群系表的视图按「不降水」。
+    /// `ServerLevel.precipitationAt(pos) != Biome.Precipitation.NONE`：正在下雨、看得见天、
+    /// 不低于 `MOTION_BLOCKING` 高度图，而且 `getBiome(pos)` 在这一格降水（雨或雪）。
+    /// 快乐恶魂淋着雨雪时回血更快。没有天气和群系数据的视图按「不降水」。
     ///
-    /// `ServerLevel.precipitationAt(pos) != Biome.Precipitation.NONE`: happy ghasts
-    /// heal faster where the biome precipitates. Views without biome data say no.
-    fn biome_precipitates(&self, _pos: BlockPos) -> bool {
+    /// `ServerLevel.precipitationAt(pos) != Biome.Precipitation.NONE`: raining, sky
+    /// visible, not below the `MOTION_BLOCKING` heightmap, and `getBiome(pos)` precipitates
+    /// (rain or snow) here. Happy ghasts heal faster under it. Views without weather and
+    /// biome data say no.
+    fn precipitates_at(&self, _pos: BlockPos) -> bool {
         false
     }
 
@@ -937,7 +940,15 @@ impl BlockView for World<'_> {
         self.level().is_raining_at(pos)
     }
 
-    fn biome_precipitates(&self, pos: BlockPos) -> bool {
+    fn precipitates_at(&self, pos: BlockPos) -> bool {
+        // `Level.precipitationAt`：先看天气、天空和高度图，最后才问群系。
+        // `Level.precipitationAt`: weather, sky and heightmap first, the biome last.
+        if !World::is_raining(self)
+            || !self.level().can_see_sky(pos)
+            || self.level().heightmap_y(pos) > pos.y
+        {
+            return false;
+        }
         self.level().precipitation_facts(pos).precipitation != crate::weather::Precipitation::None
     }
 

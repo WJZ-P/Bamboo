@@ -714,6 +714,17 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         self.0.precipitation_facts(pos).precipitation == Precipitation::Rain
     }
 
+    fn precipitates_at(&self, pos: BlockPos) -> bool {
+        let facts = self.0.facts();
+        if !facts.weather.is_raining() || !self.can_see_sky(pos) {
+            return false;
+        }
+        if self.0.heightmap_y(pos) > pos.y {
+            return false;
+        }
+        self.0.precipitation_facts(pos).precipitation != Precipitation::None
+    }
+
     fn is_thundering(&self) -> bool {
         self.0.facts().weather.is_thundering()
     }
@@ -808,5 +819,51 @@ impl BlockSource for FlatSource {
 
     fn facts(&self) -> ViewFacts {
         self.facts
+    }
+}
+
+#[cfg(test)]
+mod precipitation_tests {
+    use super::*;
+    use crate::{World, entity::ctx::BlockView, testing::TestLevel, ticks::BlockTicks};
+
+    /// `Level.precipitationAt(pos) != NONE`：要下雨、看得见天、不低于 `MOTION_BLOCKING`
+    /// 高度图，群系还得降水。精确世界和算阶段的只读视图答案一样；晴天和压在方块下面都不算。
+    ///
+    /// `Level.precipitationAt(pos) != NONE` needs rain, open sky, not being below the
+    /// `MOTION_BLOCKING` heightmap and a precipitating biome. The precise world and the
+    /// compute-phase view agree; clear weather and cells under a block do not count.
+    #[test]
+    fn precipitation_needs_rain_sky_and_the_heightmap() {
+        let rain = BlockWeather {
+            rain_level: 1.0,
+            thunder_level: 0.0,
+        };
+        for (weather, raining) in [(BlockWeather::CLEAR, false), (rain, true)] {
+            let view = SourceView::new(FlatSource {
+                floor_y: 0,
+                facts: ViewFacts {
+                    weather,
+                    ..ViewFacts::default()
+                },
+            });
+            let mut level = TestLevel::new();
+            level.weather = weather;
+            level.set(BlockPos::new(0, 0, 0), BlockState(blocks::STONE));
+            let mut ticks = BlockTicks::new();
+            let world = World::new(&mut level, &mut ticks);
+            for (pos, open) in [
+                (BlockPos::new(0, 1, 0), true),
+                (BlockPos::new(0, -1, 0), false),
+            ] {
+                let expected = raining && open;
+                assert_eq!(view.precipitates_at(pos), expected, "view at {pos:?}");
+                assert_eq!(
+                    BlockView::precipitates_at(&world, pos),
+                    expected,
+                    "world at {pos:?}"
+                );
+            }
+        }
     }
 }

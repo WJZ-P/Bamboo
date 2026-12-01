@@ -312,6 +312,17 @@ impl Level for MachineLevel {
         &self.random
     }
 
+    /// 官方假世界处处是平原。
+    ///
+    /// The vanilla fake world is plains everywhere.
+    fn biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
+    fn noise_biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
     fn is_randomly_ticking_section(&self, _chunk: ChunkPos, _section_y: i32) -> bool {
         false
     }

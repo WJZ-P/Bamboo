@@ -456,6 +456,17 @@ impl Level for TestLevel {
         &self.random
     }
 
+    /// 测试世界处处是平原。
+    ///
+    /// The test level is plains everywhere.
+    fn biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
+    fn noise_biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
     fn is_randomly_ticking_section(&self, chunk: ChunkPos, section_y: i32) -> bool {
         self.blocks.iter().any(|(pos, state)| {
             pos.chunk() == chunk

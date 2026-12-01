@@ -737,7 +737,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   打雷时先对所有区块跑官方 `tickThunder` 的 `nextInt(100000)`，命中后按高度图 / 避雷针 POI /
   附近活物选落点，生成闪电实体（按 `SPAWN_MOBS` 和区域难度还可能生成骷髅陷阱马），
   闪电第一刻引火、激活避雷针、除铜锈，之后逐刻对附近实体 `thunderHit`（苦力怕带电），再跑全部区块的 `tickChunk`。
-  晴天路径仍与官方逐位相同；方块 oracle 默认跑晴天、下雨、打雷三批题。`isRainingAt` 按真实天空光、MOTION_BLOCKING 高度图和区块里的群系调色板算，群系温度和降水类型由 `mc-bamboo-worldgen` 用官方 `Biome.getTemperature` 的算法算出（含固定种子的噪声），不写死平原。
+  晴天路径仍与官方逐位相同；方块 oracle 默认跑晴天、下雨、打雷三批题。`isRainingAt` 按真实天空光、MOTION_BLOCKING 高度图和 `Level.getBiome`（见下面「游戏里的群系查询」）算，`tickPrecipitation` 和官方一样只在高度图那一格问一次群系、拿它算下面一格结冰和炼药锅；群系温度和降水类型由 `mc-bamboo-worldgen` 用官方 `Biome.getTemperature` 的算法和这一维度的海平面算出（含固定种子的噪声），不写死平原。
 - 下落方块和点燃的 TNT：沙子、砂砾、铁砧、混凝土粉末、滴水石这类方块到了计划刻会变成实体往下掉，
   落地再放回方块，铁砧按摔落距离可能裂开。铁砧和尖端滴水石落地时照官方 `FallingBlockEntity.causeFallDamage`
   砸盒子相交的活体（生物，以及不是创造 / 旁观的玩家）：伤害 `min(floor(ceil(摔落 - 1) * 每格伤害), 上限)`，
@@ -767,8 +767,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   已知限制：① 地物写到没加载的区块时官方会同步加载它，Bamboo 读到 `void_air`、写不进去（随机刻只在
   周围已加载的区块里跑、骨粉在玩家身边，树又最多伸出十几格，实际很难碰到；岛和岛之间隔着没加载的区块，
   也不会写进别的岛）；② 实时世界不记 `markPosForPostProcessing`（官方记进 `LevelChunk`、重新加载才处理），
-  能到这里的地物都不走它；③ 游戏里的 `Level::biome_id` 还是缺省的平原，草方块骨粉的花在游戏里按平原的列表挑
-  （方块 oracle 的假世界本来就是平原）；④ 巨型菌（`huge_fungus`）还没移植，菌用骨粉成功时什么都不长。
+  能到这里的地物都不走它；③ 草方块骨粉的花按 `Level.getBiome` 取的真群系挑，方块 oracle 的假世界只有平原，
+  别的群系的花表没有逐方块对拍；④ 巨型菌（`huge_fungus`）还没移植，菌用骨粉成功时什么都不长。
 - 运行时光照引擎和官方一样：屋顶下面的天空光从四边漏进来，玻璃透光，树叶和水减弱光，半砖、楼梯这些方块按形状挡光，
   火把、萤石、岩浆这些方块发光。区块包带着真实的天空光和方块光，光照变化按官方的规则发给玩家。
   作物、蘑菇和阳光传感器看的是真实亮度，阳光传感器只看天空光。光照引擎和官方逐格对比验证。
@@ -1273,6 +1273,27 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `chunkgen --through features` 3545088 项、`structures`、`structure-rings` 全 0 不一致，
   见 `docs/profiling.md` §20.6。**已知限制**：共享生成器按 `(设置, 种子)` 常驻不回收；
   `SeededRouter` 自身仍有每线程一份采样器（约 146 KB），可以再共享但收益小。
+- **游戏里的群系查询**：方块层的 `Level::biome_id` 就是官方 `Level.getBiome(pos)`，没有缺省实现
+  （测试夹具显式返回自己的固定群系）。游戏层 `biome_lookup::LevelBiomes` 照字节码走
+  `BiomeManager.getBiome`：种子是 `BiomeManager.obfuscateSeed(世界种子)`，八角插值选 quart，再走
+  `LevelReader.getNoiseBiome`：区块在就读区块的群系调色板（quart y 夹进世界），区块没加载就像
+  `ServerLevel.getUncachedNoiseBiome` 一样直接问群系源（不夹高度）。精确驱动的 `RegionLevel`、并行驱动
+  的只读视图、生成期刷怪、`/execute if biome`、钓鱼战利品和「位置」进度都走这一份，所以自然刷怪的
+  群系表、按群系挑的变种（村民、兔子、青蛙、鱼、溺尸、史莱姆……）、流浪商人、降水和草方块骨粉都用
+  真群系。不是全分辨率群系的环境属性（`SNOW_GOLEM_MELTS`、`CAN_PILLAGER_PATROL_SPAWN`）照官方走
+  `getNoiseBiomeAtPosition`，取这一格所在的 quart、不插值；快乐恶魂按 `Level.precipitationAt`
+  （要下雨、看得见天、不低于高度图）决定回血快慢。性能：自然刷怪一刻要问 570–1740 次群系；
+  按起点 quart 缓存八个角的扰动和每个格内位置选中的角（答案逐位不变），一次查询约 32–37 ns，
+  不带缓存约 38–42 ns（release，真实刷怪查询序列重放）。**对拍**：`mc-bamboo-vanilla biome-lookup
+  java` 在官方生成的区块上用 Unsafe 造的 `ServerLevel` 问 `getBiome`，每个种子 3 个落在群系交界的
+  窗口（第 3 个在世界边界附近），5×5 区块挖掉两个洞、再往外 3 格，高度跨世界上下界和海平面；
+  normal / large_biomes / amplified 各 6 种子 7,854,552 格 0 不一致（其中约 160 万格走「区块没加载」，
+  约 19 万格插值选到的群系和这一格自己的 quart 不同）。**已知差异**：区块没加载时官方查群系参数表的
+  R 树，平局选哪条取决于这条线程之前的查询（`lastResult`）。Bamboo 给这条路单独一份按线程保留的
+  状态（不和生成共用、不每次清零），和官方主线程的行为一样，但两边之前问过的东西不同时平局结果可能
+  不同；对拍两边都从空状态按同样的顺序查。官方 `getChunk(..., BIOMES, false)` 对票等级够、还没生成
+  到 BIOMES 的区块会当场生成再读，Bamboo 把所有没加载的区块都当成没有，直接问群系源（新区块的
+  调色板就是群系源的答案，只有 `/fillbiome` 改过又卸载的区块会不同）。
 - **自然刷怪（本轮接入）**：`NaturalSpawner` 已照官方移植并接进岛的一刻，位置在随机刻之前
   （`ServerChunkCache.tickChunks` 先刷怪再跑随机刻）。群系刷怪表、`MobCategory` 上限和
   `spawn_cost` 由生成器从官方 `Biome` 的 `NATURAL_MOB_SPAWNS` 环境属性导出
@@ -1958,7 +1979,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   链尾的数值条件发 `pass_count` / `fail_count`；实体子谓词 `minecraft:slots`（`SlotsPredicate`）也接上。
   `on` 从已有实体状态查询八种关系；`summon` 复用 `/summon` 的生物初始化，
   `positioned over` 读取指定的四种运行时高度图。`anchored eyes` 在解析局部坐标时应用实体眼高。
-  `if biome` 现在走 `BiomeManager.getBiome` 的八角插值模糊取样，
+  `if biome` 走游戏里那份 `Level.getBiome`（八角插值，插值落到没加载的区块时问群系源，见「游戏里的群系查询」），
   `if loaded` 对齐 `FullChunkStatus.ENTITY_TICKING`，`getLoadedBlockPos` 补上水平 ±3000 万边界，
   非生物实体的 `scoreboard_name` 由实体 UUID 派生（不再让 `entity_scores` 报不支持），
   `CommandLevel` 接上天空可见、亮度、世界时钟和 `structures`（`StructureManager.getStructureWithPieceAt`，
