@@ -1330,10 +1330,7 @@ mod tests {
     fn teleport_difference_packs_three_bytes() {
         let from = BlockPos::new(0, 64, 0);
         assert_eq!(pack_difference(from, from), 0x08_08_08);
-        assert_eq!(
-            pack_difference(from, BlockPos::new(-8, 72, 3)),
-            (0 << 16) | (16 << 8) | 11
-        );
+        assert_eq!(pack_difference(from, BlockPos::new(-8, 72, 3)), 0x00_10_0b);
     }
 
     /// 贴在下面时看正东方是 -90 度，贴在西墙上看头顶正上方是 0 度。
