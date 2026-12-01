@@ -685,8 +685,12 @@ mod tests {
         nether.submit(1, 10, square(5));
         nether.submit(2, 30, square(7));
         overworld.cancel(1);
-        assert_eq!(overworld.queued(), 3, "两个提交方的任务在同一个队列里");
+        // 先放开占着线程的任务再断言：断言失败时线程不会卡在栅栏上、drop 等不回来。
+        // Release the gated job before asserting, so a failing assertion
+        // does not leave the worker stuck on the barrier and the drop hanging.
+        let queued = overworld.queued();
         gate.wait();
+        assert_eq!(queued, 3, "两个提交方的任务在同一个队列里");
         let mut order = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(60);
         while (overworld.in_flight() > 0 || nether.in_flight() > 0) && Instant::now() < deadline {
@@ -741,10 +745,14 @@ mod tests {
         end.submit(0, 0, square(2));
         end.submit(1, 0, square(3));
         overworld.submit(1, 5, square(4));
-        assert_eq!(overworld.queued(), 3);
+        let before = overworld.queued();
         drop(end);
-        assert_eq!(overworld.queued(), 1, "末地的两个任务跟着句柄走了");
+        let after = overworld.queued();
+        // 先放开占着线程的任务再断言（同上）。
+        // Release the gated job before asserting (as above).
         gate.wait();
+        assert_eq!(before, 3);
+        assert_eq!(after, 1, "末地的两个任务跟着句柄走了");
         let mut replies = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(60);
         while overworld.in_flight() > 0 && Instant::now() < deadline {
