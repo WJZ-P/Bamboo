@@ -65,6 +65,10 @@ pub(crate) fn run<R>(
             Hand::Main => &hands.main,
             Hand::Off => &hands.off,
         };
+        // `ItemDurabilityTrigger` 的 player 谓词（`ride_strider` 看载具）读玩家描述。
+        // The `ItemDurabilityTrigger` player predicate (`ride_strider` checks the vehicle)
+        // reads the player description.
+        let player = crate::advancement_triggers::player_descriptor(region, id);
         crate::advancement_triggers::record(
             region,
             id,
@@ -76,6 +80,7 @@ pub(crate) fn run<R>(
                     .unwrap_or("minecraft:air"),
                 "durability": after.unwrap_or(0),
                 "delta": delta,
+                "player": player,
             }),
         );
     }

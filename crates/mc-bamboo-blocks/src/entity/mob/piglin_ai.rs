@@ -6,19 +6,18 @@
 //! `SetWalkTargetAwayFrom`、`SetLookAndInteract`、`SetEntityLookTarget`）。还有看金子、
 //! 以物易物、被打之后的报复和群体愤怒（`angerNearbyPiglins` 也在这里）。
 //!
-//! 长矛三件套（`SpearApproach` / `SpearAttack` / `SpearRetreat`）和骑乘（`Mount`、
-//! `DismountOrSkipMounting`、骑乘时的看人闸门）先占位：登记一样的记忆和类名，但从不启动。
-//! 骑乘只在看见幼年疣猪兽后才会触发，疣猪兽合进来以后再接。
+//! 长矛三件套（`SpearApproach` / `SpearAttack` / `SpearRetreat`）先占位：登记一样的记忆和
+//! 类名，但从不启动。幼年猪灵骑幼年疣猪兽（`Mount`、`DismountOrSkipMounting`、骑着时的
+//! 看人闸门）照官方接上了。
 //!
 //! The piglin and piglin brute brains: vanilla `PiglinAi` / `PiglinBruteAi` activity
 //! tables, the two dedicated sensors, the six behaviour classes of the `piglin` package
 //! and the shared behaviours they use. Admiring gold, bartering, retaliation and group
 //! anger (including `angerNearbyPiglins`) live here as well.
 //!
-//! The spear trio and riding (`Mount`, `DismountOrSkipMounting`, the look gate while
-//! riding) are placeholders for now: they register the same memories and class names
-//! but never start. Riding only triggers after seeing a baby hoglin and is wired once
-//! hoglins land.
+//! The spear trio is a placeholder for now: it registers the same memories and class
+//! names but never starts. Baby piglins riding baby hoglins (`Mount`,
+//! `DismountOrSkipMounting`, the look gate while riding) follow vanilla.
 
 use mc_bamboo_core::{BlockPos, Vec3, mth};
 use mc_bamboo_data::{
@@ -288,7 +287,7 @@ fn retreat_activity() -> ActivityData {
     .erasing(vec![AvoidTarget])
 }
 
-/// `PiglinAi.initRideHoglinActivity`：`RIDE_TARGET` 进入和退出。骑乘三项先占位。
+/// `PiglinAi.initRideHoglinActivity`：`RIDE_TARGET` 进入和退出。
 fn ride_activity() -> ActivityData {
     ActivityData::sequential(
         Activity::Ride,
@@ -296,7 +295,10 @@ fn ride_activity() -> ActivityData {
         vec![
             piglin(Behavior::Mount),
             look_at(LookFilter::LovedItemPlayer, 8.0),
-            piglin(Behavior::RideLookGate),
+            piglin(Behavior::RideLookGate(Box::new(RideGateState {
+                random: JavaRandom::new(0),
+                order: [0, 1, 2, 3],
+            }))),
             piglin(Behavior::DismountOrSkipMounting),
         ],
     )
@@ -494,6 +496,24 @@ enum CrossbowStage {
     ReadyToAttack,
 }
 
+/// 骑乘活动里 `TriggerGate.triggerOneShuffled([看玩家、看猪灵、看谁都行（各 8 格）、
+/// triggerIf(真)])` 的状态。
+///
+/// The state of the ride activity's `TriggerGate.triggerOneShuffled([look at a player,
+/// a piglin, anyone (8 blocks each), triggerIf(true)])`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RideGateState {
+    /// `ShufflingList` 自己的随机源，`seed_shuffles` 按官方注册顺序播种。
+    ///
+    /// The `ShufflingList`'s own random, seeded by `seed_shuffles` in vanilla order.
+    pub random: JavaRandom,
+    /// `ShufflingList` 当前的表项顺序；官方 `shuffle()` 就地排序，顺序跨刻保留。
+    ///
+    /// The `ShufflingList`'s current entry order; vanilla sorts in place, so the order
+    /// persists across ticks.
+    pub order: [u8; 4],
+}
+
 /// 猪灵一系自己的行为。声明式（`BehaviorBuilder`）的在对拍里记 `OneShot`。
 ///
 /// The piglin family's own behaviours. Declarative (`BehaviorBuilder`) ones dump as
@@ -545,11 +565,11 @@ pub enum Behavior {
     GoToCelebrateLocation {
         dancing: bool,
     },
-    /// 占位：`Mount.create(0.8)`。
+    /// `Mount.create(0.8)`。
     Mount,
-    /// 占位：`sequence(triggerIf(isPassenger), TriggerGate.triggerOneShuffled(...))`。
-    RideLookGate,
-    /// 占位：`DismountOrSkipMounting.create(8, wantsToStopRiding)`。
+    /// `sequence(triggerIf(isPassenger), TriggerGate.triggerOneShuffled(...))`。
+    RideLookGate(Box<RideGateState>),
+    /// `DismountOrSkipMounting.create(8, wantsToStopRiding)`。
     DismountOrSkipMounting,
     /// 蛮兵：`StrollToPoi.create(HOME, 0.6, 2, 100)`。
     StrollToHome {
@@ -725,7 +745,7 @@ impl Behavior {
             Self::EraseAvoidTargetIfStopFleeing => REQ_ERASE_AVOID,
             Self::GoToCelebrateLocation { .. } => REQ_GO_CELEBRATE,
             Self::Mount => REQ_MOUNT,
-            Self::RideLookGate => &[],
+            Self::RideLookGate(_) => &[],
             Self::DismountOrSkipMounting => REQ_DISMOUNT,
             Self::StrollToHome { .. } => REQ_STROLL_TO_HOME,
             Self::StrollAroundHome { .. } => REQ_STROLL_AROUND_HOME,
@@ -837,17 +857,16 @@ impl Behavior {
                 let (close_enough, speed) = if *dancing { (4, 0.6) } else { (2, 1.0) };
                 go_to_target_location(cx, CelebrateLocation, close_enough, speed)
             }
+            Self::Mount => trigger_mount(cx),
+            Self::RideLookGate(state) => trigger_ride_look_gate(state, cx),
+            Self::DismountOrSkipMounting => trigger_dismount_or_skip_mounting(cx),
             Self::StrollToHome { next_ok_start } => {
                 super::villager_ai::trigger_stroll_to_poi(Home, 0.6, 2, 100, next_ok_start, cx)
             }
             Self::StrollAroundHome { next_ok_start } => {
                 super::villager_ai::trigger_stroll_around_poi(Home, 0.6, 5, next_ok_start, cx)
             }
-            Self::Spear(_)
-            | Self::CrossbowAttack(_)
-            | Self::Mount
-            | Self::RideLookGate
-            | Self::DismountOrSkipMounting => false,
+            Self::Spear(_) | Self::CrossbowAttack(_) => false,
         }
     }
 }
@@ -875,18 +894,21 @@ fn trigger_copy_memory(copy: &mut CopyMemory, cx: &mut Cx) -> bool {
     let passes = match copy {
         CopyMemory::BabyAvoidNemesis => cx.mob.is_baby(),
         CopyMemory::AvoidZombified => is_near_zombified(cx.me, cx.memories, &*cx.ctx),
-        // `lambda$babySometimesRideBabyHoglin$0`：幼年，且 `Ticker.tickDownAndCheck(level.random)`。
+        // `lambda$babySometimesRideBabyHoglin$0`：幼年，且 `Ticker.tickDownAndCheck(level.random)`：
+        // 倒计时是 0 就重抽（`sample - 1`）并返回假，否则减一、减到 0 才返回真。
+        // A baby, and `Ticker.tickDownAndCheck(level.random)`: a zero countdown redraws
+        // (`sample - 1`) and fails, otherwise it counts down and passes on reaching 0.
         CopyMemory::BabyRideBabyHoglin {
             ticks_until_next_start,
         } => {
             cx.mob.is_baby() && {
-                if *ticks_until_next_start > 0 {
-                    *ticks_until_next_start -= 1;
+                if *ticks_until_next_start == 0 {
+                    *ticks_until_next_start =
+                        sample_level(cx.ctx.blocks(), RIDE_START_INTERVAL) as i32 - 1;
                     false
                 } else {
-                    *ticks_until_next_start =
-                        sample_level(cx.ctx.blocks(), RIDE_START_INTERVAL) as i32;
-                    true
+                    *ticks_until_next_start -= 1;
+                    *ticks_until_next_start == 0
                 }
             }
         }
@@ -1382,6 +1404,205 @@ fn go_to_target_location(cx: &mut Cx, memory: MemoryType, close_enough: i32, spe
     true
 }
 
+// ---- 骑乘 / riding ----
+
+/// 载具（或骑乘目标）这一刻的样子：位置、`isAlive()`，是生物时再带上种类、幼年、
+/// `wasHurtRecently`（大脑里有 `HURT_BY`）和它自己有没有载具。
+///
+/// A vehicle (or ride target) this tick: position, `isAlive()`, and for mobs the type,
+/// baby flag, `wasHurtRecently` (a `HURT_BY` memory) and whether it rides something.
+struct RideFacts {
+    position: Vec3,
+    alive: bool,
+    mob: Option<(MobType, bool, bool, bool)>,
+}
+
+fn ride_facts(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<RideFacts> {
+    let mut facts = None;
+    ctx.with_other(uid, &mut |public| {
+        let mob = match &public.kind {
+            KindPublic::Mob(mob) => Some((
+                mob.mob_type,
+                mob.baby,
+                mob.piglin.hurt_recently,
+                public.vehicle.is_some(),
+            )),
+            _ => None,
+        };
+        // `LivingEntity.isAlive` 还要血量大于 0；别的实体只看有没有被移除。
+        // `LivingEntity.isAlive` also needs health above 0; other entities only check removal.
+        let alive = !public.removed
+            && match &public.kind {
+                KindPublic::Mob(mob) => mob.health > 0.0,
+                _ => true,
+            };
+        facts = Some(RideFacts {
+            position: public.position,
+            alive,
+            mob,
+        });
+    });
+    facts
+}
+
+/// `Piglin.getTopPassenger(vehicle, n)`：`n == 1` 或没有乘客就是它自己，否则顺着第一位
+/// 乘客往上找，`n - 1`。
+///
+/// `Piglin.getTopPassenger(vehicle, n)`: the vehicle itself when `n == 1` or it has no
+/// passengers, otherwise recurse into the first passenger with `n - 1`.
+fn top_passenger(ctx: &dyn EntityCtx, vehicle: EntityUid, depth: i32) -> EntityUid {
+    if depth == 1 {
+        return vehicle;
+    }
+    let mut first = None;
+    ctx.with_other(vehicle, &mut |public| {
+        if let KindPublic::Mob(mob) = &public.kind {
+            first = mob.passengers.first().copied();
+        }
+    });
+    first.map_or(vehicle, |first| top_passenger(ctx, first, depth - 1))
+}
+
+/// `Mount.create(0.8)`：已经是乘客就不管；离骑乘目标不到 1 格就骑上去（幼年猪灵骑疣猪兽时
+/// 照 `Piglin.startRiding` 换成最多往上数 3 层的那一位乘客），否则看着它、走过去。
+///
+/// `Mount.create(0.8)`: nothing while already a passenger; within 1 block of the ride
+/// target, mount it (a baby piglin onto a hoglin picks the passenger up to 3 levels up,
+/// as in `Piglin.startRiding`), otherwise look at it and walk over.
+fn trigger_mount(cx: &mut Cx) -> bool {
+    if cx.me.vehicle.is_some() {
+        return false;
+    }
+    let Some(ride) = cx.memories.entity(RideTarget) else {
+        return false;
+    };
+    let Some(facts) = ride_facts(&*cx.ctx, ride) else {
+        return false;
+    };
+    if facts.position.distance_to_sqr(cx.me.position) < 1.0 {
+        let hoglin = facts
+            .mob
+            .is_some_and(|(kind, ..)| kind.entity_type() == entity_type::HOGLIN);
+        let vehicle = if cx.mob.is_baby() && hoglin {
+            top_passenger(&*cx.ctx, ride, 3)
+        } else {
+            ride
+        };
+        cx.ctx.emit(Command::MobStartRiding { vehicle }, cx.me);
+    } else {
+        cx.memories
+            .set(LookTarget, MemoryValue::Look(entity_tracker(ride, true)));
+        cx.memories.set(
+            WalkTarget,
+            MemoryValue::Walk(WalkTarget::to_entity(ride, 0.8, 1)),
+        );
+    }
+    true
+}
+
+/// `sequence(triggerIf(isPassenger), TriggerGate.triggerOneShuffled(...))`：骑着的时候
+/// 把四项洗一遍，按顺序试，第一个成功的就停（最后一项恒成功）。不是乘客时整体失败。
+///
+/// `sequence(triggerIf(isPassenger), TriggerGate.triggerOneShuffled(...))`: while riding,
+/// shuffle the four entries and try them in order, stopping at the first success (the
+/// last always succeeds). Fails as a whole when not a passenger.
+fn trigger_ride_look_gate(state: &mut RideGateState, cx: &mut Cx) -> bool {
+    if cx.me.vehicle.is_none() {
+        return false;
+    }
+    // `ShufflingList.shuffle`：按当前顺序每项一次 `nextFloat`，权重 1 的键就是 `-r`，
+    // 稳定升序排序。
+    // `ShufflingList.shuffle`: one `nextFloat` per entry in the current order; with
+    // weight 1 the key is `-r`; stable ascending sort.
+    let mut keys = [0.0_f64; 4];
+    for &index in &state.order {
+        keys[usize::from(index)] = -f64::from(state.random.next_float());
+    }
+    state
+        .order
+        .sort_by(|&a, &b| keys[usize::from(a)].total_cmp(&keys[usize::from(b)]));
+    for index in state.order {
+        let fired = match index {
+            0 => gate_look_at(LookFilter::Player, cx),
+            1 => gate_look_at(LookFilter::Piglin, cx),
+            2 => gate_look_at(LookFilter::Any, cx),
+            _ => true,
+        };
+        if fired {
+            break;
+        }
+    }
+    true
+}
+
+/// 闸门里的 `SetEntityLookTarget.create(..., 8)`：先查它自己的记忆条件。
+///
+/// A gated `SetEntityLookTarget.create(..., 8)`: its own memory conditions come first.
+fn gate_look_at(filter: LookFilter, cx: &mut Cx) -> bool {
+    if cx.memories.has(LookTarget) || !cx.memories.has(NearestVisibleLivingEntities) {
+        return false;
+    }
+    trigger_look_at(filter, 8.0, cx)
+}
+
+/// `DismountOrSkipMounting.create(8, wantsToStopRiding)`：载具（没有就看骑乘目标）死了、
+/// 离开 8 格或者 `wantsToStopRiding`，就下来并忘掉骑乘目标。
+///
+/// `DismountOrSkipMounting.create(8, wantsToStopRiding)`: when the vehicle (else the ride
+/// target) is dead, 8 or more blocks away or `wantsToStopRiding` holds, get off and forget
+/// the ride target.
+fn trigger_dismount_or_skip_mounting(cx: &mut Cx) -> bool {
+    let Some(target) = cx.me.vehicle.or_else(|| cx.memories.entity(RideTarget)) else {
+        return false;
+    };
+    let facts = ride_facts(&*cx.ctx, target);
+    let valid = facts
+        .as_ref()
+        .is_some_and(|facts| facts.alive && facts.position.distance_to_sqr(cx.me.position) < 64.0);
+    if valid
+        && !facts
+            .as_ref()
+            .is_some_and(|facts| wants_to_stop_riding(cx, facts))
+    {
+        return false;
+    }
+    if cx.me.vehicle.is_some() {
+        cx.ctx.emit(Command::MobStopRiding, cx.me);
+    }
+    cx.memories.erase(RideTarget);
+    true
+}
+
+/// `PiglinAi.wantsToStopRiding`：载具是生物，且它不是幼年、死了、自己或它最近挨过打，
+/// 或者它是没骑在别的东西上的猪灵。
+///
+/// `PiglinAi.wantsToStopRiding`: the vehicle is a mob and it is not a baby, is dead,
+/// either of the two was hurt recently, or it is a piglin riding nothing.
+fn wants_to_stop_riding(cx: &Cx, vehicle: &RideFacts) -> bool {
+    let Some((kind, baby, hurt, riding)) = vehicle.mob else {
+        return false;
+    };
+    let me_hurt = cx.memories.has(HurtBy);
+    !baby || !vehicle.alive || me_hurt || hurt || (kind == MobType::Piglin && !riding)
+}
+
+/// `PiglinAi.isBabyRidingBaby`：自己是幼年，骑的是幼年猪灵或幼年疣猪兽。
+///
+/// `PiglinAi.isBabyRidingBaby`: a baby riding a baby piglin or a baby hoglin.
+fn is_baby_riding_baby(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
+    if !mob.is_baby() {
+        return false;
+    }
+    let Some(vehicle) = me.vehicle else {
+        return false;
+    };
+    ride_facts(ctx, vehicle)
+        .and_then(|facts| facts.mob)
+        .is_some_and(|(kind, baby, ..)| {
+            baby && (kind == MobType::Piglin || kind.entity_type() == entity_type::HOGLIN)
+        })
+}
+
 // ---- 弩 / crossbow ----
 
 /// `CrossbowAttack.checkExtraStartConditions`：拿着弩、目标看得见、在弩的射程里。
@@ -1687,11 +1908,71 @@ fn is_zombified_type(kind: Option<MobType>) -> bool {
 
 // ---- 目标与愤怒 / targets and anger ----
 
+thread_local! {
+    /// 受伤路径里正在 tick、不在实体表里的攻击者，按伤害来源补出来的样子（官方这时直接拿
+    /// 着攻击者对象）。只在 [`was_hurt_by`] 执行期间有值；同步落地的群体提醒也读它。
+    ///
+    /// The attacker on the hurt path when it is ticking and out of the entity table, rebuilt
+    /// from the damage source (vanilla holds the attacker object itself). Set only while
+    /// [`was_hurt_by`] runs; group alerts landing synchronously read it too.
+    static TICKING_ATTACKER: std::cell::Cell<Option<TargetInfo>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn ticking_attacker(uid: EntityUid) -> Option<TargetInfo> {
+    TICKING_ATTACKER
+        .with(std::cell::Cell::get)
+        .filter(|info| info.uid == uid)
+}
+
+/// 离开作用域时清掉 [`TICKING_ATTACKER`]。
+///
+/// Clears [`TICKING_ATTACKER`] when it goes out of scope.
+struct TickingAttackerGuard;
+
+impl Drop for TickingAttackerGuard {
+    fn drop(&mut self) {
+        TICKING_ATTACKER.with(|cell| cell.set(None));
+    }
+}
+
+/// 从伤害来源补出攻击者：类型、UUID、出手时的位置。
+///
+/// The attacker rebuilt from the damage source: type, UUID and position when it struck.
+fn attacker_from_source(
+    source: &super::DamageSource,
+    attacker: EntityUid,
+    me: &Entity,
+) -> Option<TargetInfo> {
+    let entity_type = match source.attacker_type {
+        Some(kind) => kind,
+        None if source.attacker_is_player => entity_type::PLAYER,
+        None => return None,
+    };
+    let position = source.position.unwrap_or(me.position);
+    let eye = MobType::by_entity_type(entity_type).map_or(0.0, |kind| kind.dimensions(false).2);
+    Some(TargetInfo {
+        uid: attacker,
+        uuid: source.attacker_uuid,
+        entity_type,
+        player: source.attacker_is_player,
+        position,
+        dead_or_dying: false,
+        removed: false,
+        spectator: false,
+        creative: source.creative_player,
+        invulnerable: false,
+        visibility: 1.0,
+        eye_y: position.y + f64::from(eye),
+    })
+}
+
 /// 一个实体当目标时需要的那几项。
 ///
 /// What a target needs to expose.
 #[derive(Debug, Clone, Copy)]
 struct TargetInfo {
+    uid: EntityUid,
     uuid: Option<[u8; 16]>,
     entity_type: i32,
     player: bool,
@@ -1713,6 +1994,7 @@ fn target_info(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<TargetInfo> {
         if let KindPublic::Mob(mob) = &public.kind {
             let (_, _, eye) = mob.mob_type.dimensions(mob.baby);
             found = Some(TargetInfo {
+                uid,
                 uuid: Some(mob.uuid),
                 entity_type: mob.mob_type.entity_type(),
                 player: false,
@@ -1730,7 +2012,9 @@ fn target_info(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<TargetInfo> {
     if found.is_some() {
         return found;
     }
-    let player = ctx.blocks().player_by_uid(uid)?;
+    let Some(player) = ctx.blocks().player_by_uid(uid) else {
+        return ticking_attacker(uid);
+    };
     let mut visibility = 1.0_f64;
     if player.sneaking {
         visibility *= 0.8;
@@ -1739,6 +2023,7 @@ fn target_info(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<TargetInfo> {
         visibility *= 0.7 * f64::from(mth::java_max_f32(player.armor_cover, 0.1));
     }
     Some(TargetInfo {
+        uid,
         uuid: player.uuid,
         entity_type: entity_type::PLAYER,
         player: true,
@@ -2409,9 +2694,20 @@ pub(super) fn was_hurt_by(
     mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
     attacker: EntityUid,
+    source: &super::DamageSource,
 ) {
-    let Some(info) = target_info(&*ctx, attacker) else {
-        return;
+    // 打它的生物正在自己的 tick 里出手、不在实体表里时，从伤害来源补出它。
+    // A mob striking during its own tick is out of the entity table; rebuild it from the
+    // damage source.
+    let (info, _guard) = match target_info(&*ctx, attacker) {
+        Some(info) => (info, None),
+        None => {
+            let Some(info) = attacker_from_source(source, attacker, me) else {
+                return;
+            };
+            TICKING_ATTACKER.with(|cell| cell.set(Some(info)));
+            (info, Some(TickingAttackerGuard))
+        }
     };
     let Some(mut brain) = mob.brain.take() else {
         return;
@@ -2644,7 +2940,9 @@ impl AlertTarget {
                 visibility: mth::clamp(visibility, 0.0, 10.0),
             });
         }
-        let entity = world.entity(uid)?;
+        let Some(entity) = world.entity(uid) else {
+            return ticking_attacker(uid).map(Self::from_info);
+        };
         let mob = entity.kind.mob()?;
         Some(Self {
             uid,
@@ -2658,6 +2956,24 @@ impl AlertTarget {
             invulnerable: mob.invulnerable,
             visibility: 1.0,
         })
+    }
+
+    /// 正在 tick 的攻击者（[`TICKING_ATTACKER`]）的那一份。
+    ///
+    /// The ticking attacker's view ([`TICKING_ATTACKER`]).
+    fn from_info(info: TargetInfo) -> Self {
+        Self {
+            uid: info.uid,
+            uuid: info.uuid,
+            entity_type: info.entity_type,
+            player: info.player,
+            position: info.position,
+            alive: !info.dead_or_dying && !info.removed,
+            spectator: info.spectator,
+            creative: info.creative,
+            invulnerable: info.invulnerable,
+            visibility: info.visibility,
+        }
     }
 
     fn by_uuid(world: &crate::World<'_>, uuid: [u8; 16]) -> Option<Self> {
@@ -2675,7 +2991,10 @@ impl AlertTarget {
                 return Self::read(world, id);
             }
         }
-        None
+        TICKING_ATTACKER
+            .with(std::cell::Cell::get)
+            .filter(|info| info.uuid == Some(uuid))
+            .map(Self::from_info)
     }
 }
 
@@ -3135,13 +3454,13 @@ pub(super) fn custom_server_ai_step(
     if mob.mob_type == MobType::PiglinBrute {
         update_brute_activity(me, mob, &mut brain, ctx);
     } else {
-        update_activity(me, mob, &mut brain, &*ctx);
+        update_activity(me, mob, &mut brain, ctx);
     }
     mob.brain = Some(brain);
 }
 
 /// `PiglinAi.updateActivity`。
-fn update_activity(me: &mut Entity, mob: &mut Mob, brain: &mut Brain, ctx: &dyn EntityCtx) {
+fn update_activity(me: &mut Entity, mob: &mut Mob, brain: &mut Brain, ctx: &mut dyn EntityCtx) {
     let before = brain.active_non_core_activity();
     brain.set_active_activity_to_first_valid(&[
         Activity::AdmireItem,
@@ -3158,12 +3477,15 @@ fn update_activity(me: &mut Entity, mob: &mut Mob, brain: &mut Brain, ctx: &dyn 
         let near_avoid = brain
             .memories
             .entity(AvoidTarget)
-            .and_then(|uid| target_info(ctx, uid))
+            .and_then(|uid| target_info(&*ctx, uid))
             .is_some_and(|info| me.position.distance_to_sqr(info.position) < 144.0);
         let sound = sound_for_activity(mob, &brain.memories, activity, near_avoid);
         living::make_sound(me, mob, sound);
     }
     mob.aggressive = brain.memories.has(AttackTarget);
+    if !brain.memories.has(RideTarget) && is_baby_riding_baby(me, mob, &*ctx) {
+        ctx.emit(Command::MobStopRiding, me);
+    }
     if !brain.memories.has(CelebrateLocation) {
         brain.memories.erase(Dancing);
     }

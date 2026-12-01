@@ -2542,6 +2542,7 @@ pub(crate) fn on_interact_entity_at(
             Hand::Main => main_held.clone(),
             Hand::Off => off_held.clone(),
         };
+        let held_name = item_name_of(held.item);
         let request = mc_bamboo_blocks::entity::mob::interact::MobInteractRequest {
             player_uid: id.0,
             player_uuid,
@@ -2578,6 +2579,21 @@ pub(crate) fn on_interact_entity_at(
         if !outcome.result.consumes_action() {
             continue;
         }
+        // `handleInteract` 的 `PLAYER_INTERACTED_WITH_ENTITY.trigger(player, 交互前手里那件的
+        // 拷贝, entity)`：交互成功就报。
+        // `handleInteract`'s `PLAYER_INTERACTED_WITH_ENTITY.trigger(player, a copy of the
+        // stack held before, entity)` once the interaction succeeds.
+        let payload = serde_json::json!({
+            "item": held_name,
+            "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
+            "player": crate::advancement_triggers::player_descriptor(region, id),
+        });
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:player_interacted_with_entity",
+            payload,
+        );
         // `TamableAnimal.tame` / `AbstractHorse.tameWithName`：交互里当场驯服成功。
         if outcome.tamed {
             let kind = region

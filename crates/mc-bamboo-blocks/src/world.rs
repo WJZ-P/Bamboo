@@ -2841,6 +2841,102 @@ impl<'a> World<'a> {
         });
     }
 
+    /// `LivingEntity.startRiding(vehicle)`（`force = false`）：骑手 `me` 正被驱动拿在手里。
+    /// 按 `Entity.startRiding` 的顺序：已经骑着它就算了；载具得是能存档的生物（玩家不行）；
+    /// 不能成环；`canRide`（冷却已过，生物不潜行）；`canAddPassenger`（载具现在没有乘客）。
+    /// 成功后挂上关系，在载具位置发 `ENTITY_MOUNT`。
+    ///
+    /// `LivingEntity.startRiding(vehicle)` with `force = false`, for a rider `me` held by the
+    /// driver. In `Entity.startRiding` order: already riding it fails; the vehicle must be a
+    /// serializable mob (not a player); no cycle; `canRide` (cooldown over, mobs never sneak);
+    /// `canAddPassenger` (no passengers yet). On success link both sides and post
+    /// `ENTITY_MOUNT` at the vehicle.
+    pub(crate) fn mob_start_riding(&mut self, me: &mut crate::entity::Entity, vehicle: EntityUid) {
+        if me.vehicle == Some(vehicle) {
+            return;
+        }
+        let Some(public) = self.level.entity_public(vehicle) else {
+            return;
+        };
+        let super::entity::KindPublic::Mob(mob) = &public.kind else {
+            return;
+        };
+        let mut at = public.vehicle;
+        while let Some(uid) = at {
+            if uid == me.id {
+                return;
+            }
+            at = self
+                .level
+                .entity_public(uid)
+                .and_then(|public| public.vehicle);
+        }
+        if me.boarding_cooldown > 0 || !mob.passengers.is_empty() {
+            return;
+        }
+        if me.vehicle.is_some() {
+            self.mob_stop_riding(me);
+        }
+        me.vehicle = Some(vehicle);
+        let passenger = me.id;
+        self.level.with_just_spawned(vehicle, &mut |entity| {
+            entity.with_mob(|_, mob| {
+                super::entity::riding::add_passenger(&mut mob.passengers, passenger, false);
+            });
+        });
+        self.game_event(
+            crate::game_event::GameEvent::EntityMount,
+            public.position,
+            crate::game_event::dispatch::EventContext {
+                source_entity: Some(passenger),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// `LivingEntity.stopRiding()`：骑手 `me` 正被驱动拿在手里。先 `Entity.removeVehicle`
+    /// （摘两边关系，载具的 `removePassenger` 给 60 刻冷却），再 `dismountVehicle`：载具还在
+    /// 且脚下不是传送门时落到载具的 `getDismountLocationForPassenger`（疣猪兽是
+    /// `Animal` 的 `DismountHelper` 版，别的用缺省的包围盒顶）。
+    ///
+    /// `LivingEntity.stopRiding()` for a rider `me` held by the driver: `Entity.removeVehicle`
+    /// (unlink both sides; the vehicle's `removePassenger` sets a 60-tick cooldown), then
+    /// `dismountVehicle`: with the vehicle still there and no portal under it, land at its
+    /// `getDismountLocationForPassenger` (the `Animal` `DismountHelper` version for hoglins,
+    /// the default box top otherwise).
+    pub(crate) fn mob_stop_riding(&mut self, me: &mut crate::entity::Entity) {
+        let Some(vehicle) = me.vehicle else {
+            return;
+        };
+        self.remove_passenger_from(vehicle, me.id);
+        let Some(public) = self.level.entity_public(vehicle) else {
+            super::entity::riding::dismount(me, None);
+            return;
+        };
+        let portal = self
+            .block_state(BlockPos::containing(public.position))
+            .is_tagged(mc_bamboo_data::tags::block_tags::PORTALS);
+        let location = match &public.kind {
+            super::entity::KindPublic::Mob(mob)
+                if !public.removed
+                    && !portal
+                    && !me.removed
+                    && mob.mob_type.entity_type()
+                        == mc_bamboo_data::registries::entity_type::HOGLIN =>
+            {
+                Some(super::entity::riding::animal_dismount_location(
+                    self, &public, me,
+                ))
+            }
+            _ => None,
+        };
+        if portal || me.removed {
+            super::entity::riding::dismount(me, None);
+            return;
+        }
+        super::entity::riding::stop_riding_at(me, &public, None, location);
+    }
+
     fn passenger_cooldown(&self, passenger: EntityUid) -> i32 {
         self.level
             .entity(passenger)

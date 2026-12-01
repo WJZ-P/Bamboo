@@ -20225,7 +20225,8 @@ public final class MobOracle {
             "nether_hoglin_idle_11", "nether_hoglin_idle_23", "nether_hoglin_player",
             "nether_hoglin_baby_player", "nether_hoglin_repellent", "nether_hoglin_zombify",
             "nether_hoglin_retaliate", "nether_hoglin_kill", "nether_zoglin_cow",
-            "nether_hoglin_baby_flee", "nether_zoglin_player", "nether_zoglin_kill");
+            "nether_hoglin_baby_flee", "nether_zoglin_player", "nether_zoglin_kill",
+            "nether_hoglin_piglin_hunt", "nether_hoglin_piglin_retreat", "nether_hoglin_piglin_ride");
 
     /**
      * 一个下界生物场景。场景实体是 `[种类, x, y, z, dx, dy, dz, 种子, 参数]`：种类 0 牛（无 AI，
@@ -20234,8 +20235,9 @@ public final class MobOracle {
      *
      * One nether scene. Spawns are `[kind, x, y, z, dx, dy, dz, seed, param]`: kind 0 a no-AI
      * cow (param 1 makes the first blaze target it), 1 a blaze, 2 a ghast, 3 an ownerless large
-     * fireball (velocity is the direction times 0.1, param is the explosion power). The player
-     * is `[x, y, z, yaw, pitch]`.
+     * fireball (velocity is the direction times 0.1, param is the explosion power), 4 a hoglin,
+     * 5 a zoglin, 6 a piglin (param bits: 1 baby, 2 golden sword, 4 not immune to
+     * zombification). The player is `[x, y, z, yaw, pitch]`.
      */
     private static void playNetherMob(Official official, Writer out, String name) throws Exception {
         boolean previousGrief = official.gameRules.get(GameRules.MOB_GRIEFING);
@@ -20267,6 +20269,16 @@ public final class MobOracle {
         double[] playerSpec = null;
         List<double[]> spawns = new ArrayList<>();
         int ticks = 120;
+        // 猪灵和疣猪兽的场景打得久、会顶飞，地面放大到 49×49，免得掉出去。
+        // Piglin and hoglin scenes run long and throw mobs around; widen the floor to 49x49
+        // so nobody falls off.
+        if (name.startsWith("nether_hoglin_piglin_")) {
+            for (int x = -24; x <= 24; x++) {
+                for (int z = -24; z <= 24; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+        }
         switch (name) {
             case "nether_blaze_idle" -> {
                 spawns.add(new double[] {1, 0.5, 64.0, 0.5, 0, 0, 0, 101, 0});
@@ -20410,6 +20422,45 @@ public final class MobOracle {
                 playerSpec = new double[] {3.5, 64.0, 0.5, 90.0, 0.0};
                 ticks = 40;
             }
+            case "nether_hoglin_piglin_hunt" -> {
+                // 两只拿金剑的成年猪灵去猎看得见的成年疣猪兽（旁边的小疣猪兽不是猎物），叫上同伴，
+                // 打死以后记下「刚猎过」并庆祝。
+                // Two sword piglins hunt the visible adult hoglin (the baby next to it is no
+                // prey), call each other, and once it dies remember the hunt and celebrate.
+                spawns.add(new double[] {6, 0.5, 64.0, 0.5, 0, 0, 0, 401, 2});
+                spawns.add(new double[] {6, -1.5, 64.0, 2.5, 0, 0, 0, 402, 2});
+                spawns.add(new double[] {4, 5.5, 64.0, 0.5, 0, 0, 0, 403, 2});
+                spawns.add(new double[] {4, 5.5, 64.0, 4.5, 0, 0, 0, 404, 3});
+                ticks = 400;
+            }
+            case "nether_hoglin_piglin_retreat" -> {
+                // 一只猪灵去猎三只成年疣猪兽里的一只：疣猪兽还手，比猪灵多，猪灵撤退。
+                // One piglin hunts one of three adult hoglins: they hit back, outnumber it, and
+                // it retreats.
+                spawns.add(new double[] {6, 0.5, 64.0, 0.5, 0, 0, 0, 411, 2});
+                spawns.add(new double[] {4, 5.5, 64.0, 0.5, 0, 0, 0, 412, 2});
+                spawns.add(new double[] {4, 5.5, 64.0, 3.5, 0, 0, 0, 413, 2});
+                spawns.add(new double[] {4, 5.5, 64.0, -2.5, 0, 0, 0, 414, 2});
+                ticks = 240;
+            }
+            case "nether_hoglin_piglin_ride" -> {
+                // 小猪灵过一阵子骑上小疣猪兽，骑够了再下来。两只关在 6×6 的围栏里：骑乘目标离开
+                // 8 格就会被 `DismountOrSkipMounting` 当场抹掉，放养时官方几乎骑不上。
+                // A baby piglin gets on the baby hoglin after a while and off again later. Both
+                // are penned in 6x6: a ride target beyond 8 blocks is dropped at once by
+                // `DismountOrSkipMounting`, so free-roaming vanilla babies rarely mount.
+                for (int x = -2; x <= 5; x++) {
+                    for (int z = -3; z <= 4; z++) {
+                        if (x == -2 || x == 5 || z == -3 || z == 4) {
+                            level.blocks.put(BlockPos.asLong(x, 64, z), Blocks.STONE.defaultBlockState());
+                            level.blocks.put(BlockPos.asLong(x, 65, z), Blocks.STONE.defaultBlockState());
+                        }
+                    }
+                }
+                spawns.add(new double[] {6, 0.5, 64.0, 0.5, 0, 0, 0, 421, 1});
+                spawns.add(new double[] {4, 2.5, 64.0, 0.5, 0, 0, 0, 422, 3});
+                ticks = 1500;
+            }
             case "nether_blaze_kill" -> {
                 // 战利品表的随机序列按表名固定：第一只烈焰人掉 0 根烈焰棒，第二只才掉。
                 // The loot sequence is fixed per table name: the first blaze drops no rod.
@@ -20448,6 +20499,7 @@ public final class MobOracle {
                 case 2 -> EntityTypes.GHAST.create(level, EntitySpawnReason.COMMAND);
                 case 4 -> EntityTypes.HOGLIN.create(level, EntitySpawnReason.COMMAND);
                 case 5 -> EntityTypes.ZOGLIN.create(level, EntitySpawnReason.COMMAND);
+                case 6 -> EntityTypes.PIGLIN.create(level, EntitySpawnReason.COMMAND);
                 default -> new net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball(
                         EntityTypes.FIREBALL, level);
             };
@@ -20475,6 +20527,17 @@ public final class MobOracle {
             }
             if (entity instanceof net.minecraft.world.entity.monster.Zoglin zoglin && ((int) s[8] & 1) != 0) {
                 zoglin.setBaby(true);
+            }
+            // 猪灵的参数位：1 幼年，2 主手金剑，4 不免疫僵尸化。
+            // Piglin parameter bits: 1 baby, 2 golden sword, 4 not immune to zombification.
+            if (entity instanceof net.minecraft.world.entity.monster.piglin.Piglin piglin) {
+                int param = (int) s[8];
+                if ((param & 1) != 0) piglin.setBaby(true);
+                if ((param & 2) != 0) {
+                    piglin.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                            new ItemStack(Items.GOLDEN_SWORD));
+                }
+                piglin.setImmuneToZombification((param & 4) == 0);
             }
             // 大脑：构造时的传感器延迟按场景种子重抽并报给 Bamboo，洗牌按设好种子后的状态重设。
             // Brains: the constructor sensor delays are redrawn from the scene seed and
@@ -20560,8 +20623,18 @@ public final class MobOracle {
                     if (entity.isRemoved()) continue;
                     if (entity instanceof Mob mob) mob.checkDespawn();
                     if (entity.isRemoved()) continue;
+                    // `ServerLevel.tick`：还骑着的乘客由载具带着 tick（`tickNonPassenger` /
+                    // `tickPassenger`），关系断了就先 `stopRiding`。
+                    // `ServerLevel.tick`: passengers still riding are ticked through their
+                    // vehicle (`tickNonPassenger` / `tickPassenger`); a broken link stops riding.
+                    Entity vehicle = entity.getVehicle();
+                    if (vehicle != null) {
+                        if (!vehicle.isRemoved() && vehicle.hasPassenger(entity)) continue;
+                        entity.stopRiding();
+                    }
                     entity.commonTick();
                     entity.tick();
+                    tickMobRiders(entity);
                 }
                 ticking.removeIf(Entity::isRemoved);
                 level.tracked.removeIf(Entity::isRemoved);
@@ -20691,6 +20764,18 @@ public final class MobOracle {
                     | (hoglin.getEntityData().get((net.minecraft.network.syncher.EntityDataAccessor<Boolean>)
                             readStatic(net.minecraft.world.entity.monster.hoglin.Hoglin.class,
                                     "DATA_IMMUNE_TO_ZOMBIFICATION")) ? 4 : 0);
+        } else if (e instanceof net.minecraft.world.entity.monster.piglin.Piglin piglin) {
+            // 载具 ID（没有是 -1）、主手物品、标志（1 攻击中、2 幼年、4 跳舞、8 免疫僵尸化）。
+            // Vehicle id (-1 for none), main-hand item, flags (1 aggressive, 2 baby, 4 dancing,
+            // 8 immune to zombification).
+            java.lang.reflect.Method immune = net.minecraft.world.entity.monster.piglin.AbstractPiglin.class
+                    .getDeclaredMethod("isImmuneToZombification");
+            immune.setAccessible(true);
+            row[15] = piglin.getVehicle() == null ? -1 : piglin.getVehicle().getId();
+            ItemStack main = piglin.getMainHandItem();
+            row[16] = main.isEmpty() ? 0 : BuiltInRegistries.ITEM.getId(main.getItem());
+            row[17] = (piglin.isAggressive() ? 1 : 0) | (piglin.isBaby() ? 2 : 0)
+                    | (piglin.isDancing() ? 4 : 0) | ((boolean) immune.invoke(piglin) ? 8 : 0);
         } else if (e instanceof net.minecraft.world.entity.monster.Zoglin zoglin) {
             row[15] = zoglin.getAttackAnimationRemainingTicks();
             row[16] = zoglin.hasEffect(net.minecraft.world.effect.MobEffects.NAUSEA)

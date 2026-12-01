@@ -81,6 +81,11 @@ pub struct PiglinPublic {
     /// `HUNTED_RECENTLY` holds a value (`StartHuntingHoglin.hasHuntedRecently` reads
     /// other piglins).
     pub hunted_recently: bool,
+    /// 大脑里有 `HURT_BY`（`PiglinAi.wasHurtRecently`）：骑着的猪灵读载具（疣猪兽或猪灵）的。
+    ///
+    /// The brain holds `HURT_BY` (`PiglinAi.wasHurtRecently`): a riding piglin reads its
+    /// vehicle's (a hoglin or a piglin).
+    pub hurt_recently: bool,
 }
 
 impl PiglinPublic {
@@ -92,6 +97,10 @@ impl PiglinPublic {
                 .brain
                 .as_ref()
                 .is_some_and(|brain| brain.memories.has(MemoryType::HuntedRecently)),
+            hurt_recently: mob
+                .brain
+                .as_ref()
+                .is_some_and(|brain| brain.memories.has(MemoryType::HurtBy)),
         }
     }
 }

@@ -54,6 +54,8 @@ pub const CONNECTED_TRIGGERS: &[&str] = &[
     "minecraft:target_hit",
     "minecraft:changed_dimension",
     "minecraft:nether_travel",
+    "minecraft:ride_entity_in_lava",
+    "minecraft:thrown_item_picked_up_by_entity",
 ];
 
 /// 借用被拆开的地方（实体 tick、`HurtParts`）只压一条事件，玩家 tick 末尾统一 dispatch。
@@ -172,19 +174,18 @@ pub(crate) fn fire(region: &mut Region, id: PlayerId, trigger: &str, payload: &V
 /// 一条事件能不能满足一个判据。`matches_trigger` 是它给对拍用的 JSON 版入口。
 ///
 /// 本层只认识 Bamboo 已有系统能表达的条件字段；出现没建模的字段一律不算匹配，
-/// 不白送判据。实体谓词里 `minecraft:entity_type` 按注册表名字比，其余子谓词
-/// （花色、位置、骑乘等）暂不建模。
+/// 不白送判据。实体谓词建模了类型、距离、载具、所在维度、`is_baby` 等标志和装备，
+/// 其余子谓词（花色、组件等）不建模。
 pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> bool {
     let empty = serde_json::Map::new();
     let fields = conditions.as_object().unwrap_or(&empty);
     let object = conditions.as_object();
-    // 全触发器共同的 `player` 谓词：官方在每个 TriggerInstance 里都检查它。
-    // Bamboo 只实现了「无条件」这一种，写了实体子谓词就判不匹配。
+    // 全触发器共同的 `player` 谓词：官方在每个 TriggerInstance 里都检查它。事件里要带
+    // 玩家描述（[`player_descriptor`]），没带或用到没建模的条件都判不匹配。
+    // The `player` predicate every trigger instance checks. The event must carry a player
+    // description ([`player_descriptor`]); without one, or with unmodelled conditions, it fails.
     if let Some(player) = fields.get("player")
-        && (player
-            .as_object()
-            .is_some_and(|map| map.len() > 1 || map.keys().any(|key| key != "type"))
-            || !entity_predicate_matches(player, payload.get("player")))
+        && condition_value(player, payload.get("player")) != Some(true)
     {
         return false;
     }
@@ -235,9 +236,30 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
                     .get("killing_blow")
                     .is_none_or(|blow| killing_blow_matches(blow, payload.get("killing_blow")))
         }
-        "minecraft:player_hurt_entity" | "minecraft:player_interacted_with_entity" => {
+        "minecraft:player_hurt_entity" => {
             known_conditions(&["entity", "victims", "source", "damage"])
                 && matches_entity(conditions, payload)
+        }
+        // `PlayerInteractTrigger` / `PickedUpItemTrigger`（生物捡起玩家扔的东西）：物品谓词
+        // 和对方实体的条件。
+        // `PlayerInteractTrigger` / `PickedUpItemTrigger` (a mob picking up what a player
+        // threw): the item predicate and the other entity's condition.
+        "minecraft:player_interacted_with_entity" | "minecraft:thrown_item_picked_up_by_entity" => {
+            known_conditions(&["item", "entity"])
+                && matches_item_field(conditions, payload)
+                && entity_field_matches(conditions, payload, "entity")
+        }
+        // `DistanceTrigger`（`ride_entity_in_lava`）：进岩浆时的位置到此刻位置的距离谓词；
+        // `start_position` 的位置谓词没建模。
+        // `DistanceTrigger` (`ride_entity_in_lava`): the distance predicate from where the
+        // vehicle entered lava to now; the `start_position` location predicate is unmodelled.
+        "minecraft:ride_entity_in_lava" => {
+            known_conditions(&["distance", "start_position"])
+                && !fields.contains_key("start_position")
+                && fields.get("distance").is_none_or(|expected| {
+                    distance_between(payload.get("start"), payload.get("end"))
+                        .is_some_and(|actual| distance_matches(expected, Some(&actual)))
+                })
         }
         // 交易：`TradeTrigger` 判据带结果物品谓词和村民实体谓词。
         "minecraft:villager_trade" => {
@@ -757,31 +779,245 @@ fn matches_entity(conditions: &Value, payload: &Value) -> bool {
     true
 }
 
-/// 26.3 的实体谓词字段：`{"type":"minecraft:entity_properties","predicate":{...}}`。
-/// 只实现了 `minecraft:entity_type`；事件里 `{"type":"minecraft:cow"}` 直接给出类型名。
+/// 26.3 的实体条件字段：`{"type":"minecraft:entity_properties","predicate":{...}}`，或者
+/// `inverted` / `any_of` / `all_of` 套着它。事件里的实体描述见 [`entity_predicate_value`]。
 fn entity_predicate_matches(expected: &Value, actual: Option<&Value>) -> bool {
-    let Some(actual) = actual else {
-        return false;
+    condition_value(expected, actual) == Some(true)
+}
+
+/// 一条 `LootItemCondition`（或条件数组，全部成立）对事件里的一个实体求值。`None` 表示用到了
+/// 没建模的条件或字段：调用方一律按不匹配处理，套在 `inverted` 里也不会翻成匹配。
+///
+/// Evaluates a `LootItemCondition` (or an array of them, all required) against one entity of
+/// the event. `None` means an unmodelled condition or field: callers treat it as a mismatch,
+/// and an `inverted` around it does not turn it into a match.
+fn condition_value(expected: &Value, actual: Option<&Value>) -> Option<bool> {
+    let all = |terms: &[Value]| {
+        terms.iter().try_fold(true, |all, term| {
+            Some(condition_value(term, actual)? && all)
+        })
     };
+    match expected {
+        Value::Array(terms) => all(terms),
+        Value::Object(map) => match map.get("type").and_then(Value::as_str) {
+            Some("minecraft:inverted") => condition_value(map.get("term")?, actual).map(|v| !v),
+            Some("minecraft:any_of") => map
+                .get("terms")?
+                .as_array()?
+                .iter()
+                .try_fold(false, |any, term| {
+                    Some(condition_value(term, actual)? || any)
+                }),
+            Some("minecraft:all_of") => all(map.get("terms")?.as_array()?),
+            Some("minecraft:entity_properties") => {
+                if map
+                    .get("entity")
+                    .and_then(Value::as_str)
+                    .is_some_and(|entity| entity != "this")
+                {
+                    return None;
+                }
+                let actual = actual.filter(|actual| !actual.is_null())?;
+                match map.get("predicate") {
+                    None => Some(true),
+                    Some(predicate) => entity_predicate_value(predicate, actual),
+                }
+            }
+            // 没写 `type` 的是直接给出的实体谓词（`EntityPredicate.ADVANCEMENT_CODEC` 的另一种写法）。
+            // Without `type` it is a bare entity predicate (the other `ADVANCEMENT_CODEC` form).
+            None => entity_predicate_value(expected, actual.filter(|actual| !actual.is_null())?),
+            Some(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// 26.3 的实体谓词（`minecraft:` 子谓词表）对一份实体描述求值。描述是 `{"type": 名字}`，
+/// 另可带 `dimension`（所在维度）、`flags`（`is_baby` 等）、`vehicle`（载具描述，`null` 是
+/// 没骑东西）、`equipment`（槽位名 → 物品名，空槽不写）和 `distance`；描述里没给的字段算没建模。
+///
+/// Evaluates a 26.3 entity predicate (the `minecraft:` sub-predicate map) against an entity
+/// description: `{"type": name}` plus optional `dimension`, `flags` (`is_baby` and so on),
+/// `vehicle` (a description, `null` when riding nothing), `equipment` (slot name to item
+/// name, empty slots left out) and `distance`. Fields missing from the description count as
+/// unmodelled.
+fn entity_predicate_value(predicate: &Value, actual: &Value) -> Option<bool> {
     let actual_type = actual
         .get("type")
         .and_then(Value::as_str)
         .or_else(|| actual.as_str())
         .unwrap_or("");
-    let Some(predicate) = expected.get("predicate") else {
-        // 事件里没给实体、条件也没写子谓词时只要求事件带着这个实体。
-        return !actual_type.is_empty();
+    let mut matched = true;
+    for (key, wanted) in predicate.as_object()? {
+        let ok = match key.as_str() {
+            "minecraft:entity_type" => {
+                let wanted = wanted.as_str()?;
+                if wanted.starts_with('#') {
+                    return None;
+                }
+                wanted == actual_type
+            }
+            "minecraft:distance" => distance_matches(wanted, actual.get("distance")),
+            "minecraft:vehicle" => match actual.get("vehicle")? {
+                Value::Null => false,
+                vehicle => entity_predicate_value(wanted, vehicle)?,
+            },
+            "minecraft:location" => {
+                let wanted = wanted.as_object()?;
+                if wanted.keys().any(|key| key != "dimension") {
+                    return None;
+                }
+                let dimension = actual.get("dimension")?.as_str()?;
+                wanted
+                    .get("dimension")
+                    .is_none_or(|expected| expected.as_str() == Some(dimension))
+            }
+            "minecraft:flags" => {
+                let flags = actual.get("flags")?;
+                let mut all = true;
+                for (flag, expected) in wanted.as_object()? {
+                    all &= flags.get(flag)?.as_bool()? == expected.as_bool()?;
+                }
+                all
+            }
+            "minecraft:equipment" => {
+                let equipment = actual.get("equipment")?;
+                let mut all = true;
+                for (slot, expected) in wanted.as_object()? {
+                    // 只认只写了 `items` 的物品谓词；空槽是空气，哪个物品谓词都不认。
+                    // Only `items`-only item predicates; an empty slot is air and matches none.
+                    if expected.as_object()?.keys().any(|key| key != "items") {
+                        return None;
+                    }
+                    let item = equipment
+                        .get(slot)
+                        .and_then(Value::as_str)
+                        .unwrap_or("minecraft:air");
+                    all &= item != "minecraft:air"
+                        && item_predicate_matches(expected, Some(&Value::from(item)));
+                }
+                all
+            }
+            _ => return None,
+        };
+        matched &= ok;
+    }
+    Some(matched)
+}
+
+/// `DistancePredicate.matches(起点, 终点)` 要的那几项：坐标差先转成 `float`，`x` / `y` / `z`
+/// 取绝对值，水平和三维距离的平方也在 `float` 里算。
+///
+/// The values `DistancePredicate.matches(start, end)` compares: the coordinate differences
+/// are narrowed to `float` first, `x` / `y` / `z` take their absolute values and the
+/// horizontal and 3D squared lengths are summed in `float`.
+fn distance_between(start: Option<&Value>, end: Option<&Value>) -> Option<Value> {
+    let coord = |value: Option<&Value>, index: usize| value?.get(index)?.as_f64();
+    let dx = (coord(start, 0)? - coord(end, 0)?) as f32;
+    let dy = (coord(start, 1)? - coord(end, 1)?) as f32;
+    let dz = (coord(start, 2)? - coord(end, 2)?) as f32;
+    Some(serde_json::json!({
+        "x": f64::from(dx.abs()),
+        "y": f64::from(dy.abs()),
+        "z": f64::from(dz.abs()),
+        "horizontal_sqr": f64::from(dx * dx + dz * dz),
+        "absolute_sqr": f64::from(dx * dx + dy * dy + dz * dz),
+    }))
+}
+
+/// 进度谓词看到的一名玩家：所在维度、载具（`null` 是没骑东西）、四个盔甲槽和两只手。
+///
+/// A player as advancement predicates see it: the dimension, the vehicle (`null` when riding
+/// nothing), the four armour slots and both hands.
+pub(crate) fn player_descriptor(region: &Region, id: PlayerId) -> Value {
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+    let Some(player) = region.players.get(&id) else {
+        return Value::Null;
     };
-    let Some(map) = predicate.as_object() else {
-        return false;
-    };
-    map.iter().all(|(key, wanted)| match key.as_str() {
-        "minecraft:entity_type" => wanted.as_str().unwrap_or("") == actual_type,
-        "minecraft:distance" => distance_matches(wanted, actual.get("distance")),
-        // 没有建模的子谓词（花色、位置、骑乘等）一律不匹配。
-        // Unmodelled sub-predicates (variants, location, riding, ...) never match.
-        _ => false,
+    let vehicle = player
+        .riding
+        .vehicle
+        .map_or(Value::Null, |uid| entity_descriptor(region, uid));
+    let mut equipment = serde_json::Map::new();
+    for (slot, name) in [
+        (EquipmentSlot::Head, "head"),
+        (EquipmentSlot::Chest, "chest"),
+        (EquipmentSlot::Legs, "legs"),
+        (EquipmentSlot::Feet, "feet"),
+        (EquipmentSlot::MainHand, "mainhand"),
+        (EquipmentSlot::OffHand, "offhand"),
+    ] {
+        if let Some(stack) = player.inventory.equipment(slot)
+            && !stack.is_empty()
+        {
+            equipment.insert(name.to_owned(), item_name(stack.item).into());
+        }
+    }
+    serde_json::json!({
+        "type": "minecraft:player",
+        "dimension": region.facts.key,
+        "flags": {"is_baby": false},
+        "vehicle": vehicle,
+        "equipment": equipment,
     })
+}
+
+/// 进度谓词看到的一个实体：类型、所在维度；生物再带 `is_baby`、装备和载具。
+///
+/// An entity as advancement predicates see it: type and dimension; mobs also carry
+/// `is_baby`, their equipment and their vehicle.
+pub(crate) fn entity_descriptor(region: &Region, uid: i32) -> Value {
+    use mc_bamboo_blocks::entity::KindPublic;
+    let Some(public) = region.entities.public_at(uid) else {
+        return Value::Null;
+    };
+    let name = mc_bamboo_data::registries::entity_type::NAMES
+        .get(public.kind.entity_type() as usize)
+        .copied()
+        .unwrap_or("");
+    let mut out = serde_json::json!({"type": name, "dimension": region.facts.key});
+    if let KindPublic::Mob(mob) = &public.kind {
+        let equipment: serde_json::Map<String, Value> = mob
+            .equipment
+            .iter()
+            .map(|(slot, stack)| (slot_name(*slot).to_owned(), item_name(stack.item).into()))
+            .collect();
+        out["flags"] = serde_json::json!({"is_baby": mob.baby});
+        out["equipment"] = Value::Object(equipment);
+        out["vehicle"] = public.vehicle.map_or(Value::Null, |vehicle| {
+            region
+                .entities
+                .public_at(vehicle)
+                .and_then(|public| {
+                    mc_bamboo_data::registries::entity_type::NAMES
+                        .get(public.kind.entity_type() as usize)
+                        .copied()
+                })
+                .map_or(Value::Null, |name| serde_json::json!({"type": name}))
+        });
+    }
+    out
+}
+
+fn item_name(item: i32) -> &'static str {
+    mc_bamboo_data::items::ITEMS
+        .get(item as usize)
+        .map_or("minecraft:air", |item| item.name)
+}
+
+/// `EquipmentSlot` 的序列化名字（`EquipmentSlot.byName` 的反向）。
+fn slot_name(slot: mc_bamboo_protocol::packet::play::EquipmentSlot) -> &'static str {
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+    match slot {
+        EquipmentSlot::MainHand => "mainhand",
+        EquipmentSlot::OffHand => "offhand",
+        EquipmentSlot::Feet => "feet",
+        EquipmentSlot::Legs => "legs",
+        EquipmentSlot::Chest => "chest",
+        EquipmentSlot::Head => "head",
+        EquipmentSlot::Body => "body",
+        EquipmentSlot::Saddle => "saddle",
+    }
 }
 
 /// `DistancePredicate`：`x` / `y` / `z` 比坐标差的绝对值，`horizontal` / `absolute` 按平方比
@@ -810,12 +1046,17 @@ fn entity_field_matches(conditions: &Value, payload: &Value, field: &str) -> boo
     entity_predicate_matches(expected, payload.get(field))
 }
 
-/// `PLAYER_KILLED_ENTITY` 的事件：`entity` 是被杀实体的类型名，`killing_blow` 是伤害类型、
-/// 直接实体和造成者的类型、`is_direct`。
+/// `PLAYER_KILLED_ENTITY` 的事件：`entity` 是被杀实体的类型名和所在维度，`killing_blow` 是
+/// 伤害类型、直接实体和造成者的类型、`is_direct`。
 ///
-/// The `PLAYER_KILLED_ENTITY` event: `entity` names the victim's type, `killing_blow`
-/// carries the damage type, the direct and causing entity types and `is_direct`.
-pub(crate) fn killed_entity_payload(victim: i32, blow: &mc_bamboo_blocks::KillingBlow) -> Value {
+/// The `PLAYER_KILLED_ENTITY` event: `entity` names the victim's type and dimension,
+/// `killing_blow` carries the damage type, the direct and causing entity types and
+/// `is_direct`.
+pub(crate) fn killed_entity_payload(
+    victim: i32,
+    dimension: &str,
+    blow: &mc_bamboo_blocks::KillingBlow,
+) -> Value {
     let name = |kind: i32| {
         mc_bamboo_data::registries::entity_type::NAMES
             .get(kind as usize)
@@ -826,7 +1067,7 @@ pub(crate) fn killed_entity_payload(victim: i32, blow: &mc_bamboo_blocks::Killin
         kind.map_or(Value::Null, |kind| serde_json::json!({"type": name(kind)}))
     };
     serde_json::json!({
-        "entity": {"type": name(victim)},
+        "entity": {"type": name(victim), "dimension": dimension},
         "killing_blow": {
             "type": blow.damage_type,
             "direct_entity": entity(blow.direct_type),
@@ -952,6 +1193,46 @@ pub(crate) fn trigger_location(region: &mut Region, player: PlayerId) {
     fire(region, player.id, "minecraft:location", &payload);
 }
 
+/// 官方 `ServerPlayer.trackEnteredOrExitedLavaOnVehicle`：载具在岩浆里时，第一刻记下玩家位置，
+/// 之后每刻拿它触发 `ride_entity_in_lava`；不骑了或载具出了岩浆就清掉。
+///
+/// Vanilla `ServerPlayer.trackEnteredOrExitedLavaOnVehicle`: while the vehicle is in lava,
+/// remember the player's position on the first tick and fire `ride_entity_in_lava` from it
+/// on later ticks; clear it once off the vehicle or out of lava.
+pub(crate) fn track_lava_vehicle(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let in_lava = player
+        .riding
+        .vehicle
+        .and_then(|uid| region.entities.public_at(uid))
+        .is_some_and(|public| {
+            matches!(&public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(mob) if mob.in_lava)
+        });
+    let position = player.position();
+    let mut entered = player.riding.entered_lava_on_vehicle_position;
+    if in_lava {
+        match entered {
+            None => entered = Some(position),
+            Some(start) => {
+                let payload = serde_json::json!({
+                    "start": [start.x, start.y, start.z],
+                    "end": [position.x, position.y, position.z],
+                    "player": player_descriptor(region, id),
+                });
+                record(region, id, "minecraft:ride_entity_in_lava", payload);
+            }
+        }
+    }
+    if entered.is_some() && !in_lava {
+        entered = None;
+    }
+    if let Some(player) = region.players.get_mut(&id) {
+        player.riding.entered_lava_on_vehicle_position = entered;
+    }
+}
+
 /// 玩家物品栏变化后调用，照官方 `InventoryChangedTrigger.trigger`。
 pub(crate) fn inventory_changed(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get(&id) else {
@@ -1009,7 +1290,7 @@ mod tests {
         let tree = AdvancementTree::global();
         let set: std::collections::BTreeSet<&str> = CONNECTED_TRIGGERS.iter().copied().collect();
         assert_eq!(set.len(), CONNECTED_TRIGGERS.len());
-        assert_eq!(CONNECTED_TRIGGERS.len(), 40);
+        assert_eq!(CONNECTED_TRIGGERS.len(), 42);
         for trigger in CONNECTED_TRIGGERS {
             assert!(tree.triggers.contains(trigger), "{trigger} 不在注册表里");
         }

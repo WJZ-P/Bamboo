@@ -212,6 +212,12 @@ fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
         // `EntityTypes.GHAST` 的 `passengerAttachments(4.0625F)`。
         // `EntityTypes.GHAST` registers `passengerAttachments(4.0625F)`.
         MobType::Ghast => (0.0, 4.0625, 0.0),
+        // `EntityTypes.PIGLIN` / `PIGLIN_BRUTE.passengerAttachments(2.0125F)`；幼年猪灵的
+        // `BABY_DIMENSIONS` 只定了 VEHICLE 点，乘客点回退到 (0, 高, 0)。
+        // `EntityTypes.PIGLIN` / `PIGLIN_BRUTE.passengerAttachments(2.0125F)`; the baby
+        // piglin's `BABY_DIMENSIONS` only sets the VEHICLE point, so its passenger point falls
+        // back to (0, height, 0).
+        MobType::Piglin | MobType::PiglinBrute if !mob.baby => (0.0, f64::from(2.0125_f32), 0.0),
         _ => (0.0, f64::from(height), 0.0),
     };
     // 除骆驼外，已建模的载具都只有一个附着点，`getClamped` 恒取 0 号。
@@ -263,8 +269,11 @@ fn vehicle_attachment(passenger: &EntityPublic) -> Vec3 {
         | MobType::Parched => 0.7_f32,
         // `EntityTypes.WITHER_SKELETON.ridingOffset(-0.875F)`。
         MobType::WitherSkeleton => 0.875_f32,
-        // `EntityTypes.ZOMBIFIED_PIGLIN.ridingOffset(-0.7F)`。
-        MobType::ZombifiedPiglin => 0.7_f32,
+        // `Piglin.BABY_DIMENSIONS` 的 VEHICLE 点 (0, 0.1875, 0)。
+        // The VEHICLE point of `Piglin.BABY_DIMENSIONS`.
+        MobType::Piglin if mob.baby => 0.1875_f32,
+        // `EntityTypes.ZOMBIFIED_PIGLIN` / `PIGLIN` / `PIGLIN_BRUTE.ridingOffset(-0.7F)`。
+        MobType::ZombifiedPiglin | MobType::Piglin | MobType::PiglinBrute => 0.7_f32,
         MobType::Pillager => 0.6_f32,
         MobType::Phantom => 0.125_f32,
         _ => 0.0,
@@ -342,6 +351,100 @@ pub fn dismount_location(vehicle: &EntityPublic) -> Vec3 {
         vehicle.bounding_box().max_y,
         vehicle.position.z,
     )
+}
+
+/// `Animal.getDismountLocationForPassenger` 的生物乘客版：按载具朝向
+/// （`Direction.fromYRot`）取 `DismountHelper.offsetsForDirection` 的八个相邻格（右、左、
+/// 后右、后左、前右、前左、后、前），乘客只有站立一种姿势（`LivingEntity.getDismountPoses`）；
+/// 地面高度合法（`getBlockFloorHeight` 有限且小于 1）、姿势包围盒放在格子中心那一高度上
+/// 不碰方块且在世界边界内就落在那里；都不行落在载具包围盒顶上。
+///
+/// `Animal.getDismountLocationForPassenger` for a mob passenger: facing
+/// `Direction.fromYRot`, try the eight `DismountHelper.offsetsForDirection` cells (right,
+/// left, back-right, back-left, front-right, front-left, back, front) with the single
+/// standing pose of `LivingEntity.getDismountPoses`; a valid floor (finite and below 1) whose
+/// pose box at the cell centre touches no block and stays inside the border wins.
+/// Otherwise land on top of the vehicle's box.
+pub(crate) fn animal_dismount_location(
+    world: &crate::World<'_>,
+    vehicle: &EntityPublic,
+    passenger: &crate::entity::Entity,
+) -> Vec3 {
+    // 水平方向的 2D 数据值：南 0、西 1、北 2、东 3；顺时针加一。
+    // Horizontal 2D data values: south 0, west 1, north 2, east 3; clockwise is plus one.
+    const STEPS: [(i32, i32); 4] = [(0, 1), (-1, 0), (0, -1), (1, 0)];
+    let facing = ((f64::from(vehicle.yaw) / 90.0 + 0.5).floor() as i64 & 3) as usize;
+    let front = STEPS[facing];
+    let right = STEPS[(facing + 1) & 3];
+    let left = (-right.0, -right.1);
+    let back = (-front.0, -front.1);
+    let add = |a: (i32, i32), b: (i32, i32)| (a.0 + b.0, a.1 + b.1);
+    let offsets = [
+        right,
+        left,
+        add(back, right),
+        add(back, left),
+        add(front, right),
+        add(front, left),
+        back,
+        front,
+    ];
+    let (width, height) = passenger.dimensions;
+    let half = f64::from(width / 2.0);
+    let context = passenger.collision_context();
+    let border = world.world_border();
+    let base = mc_bamboo_core::BlockPos::containing(vehicle.position);
+    for (dx, dz) in offsets {
+        let pos = mc_bamboo_core::BlockPos::new(base.x + dx, base.y, base.z + dz);
+        let floor = block_floor_height(world, pos);
+        if floor.is_infinite() || floor >= 1.0 {
+            continue;
+        }
+        let at = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + floor,
+            f64::from(pos.z) + 0.5,
+        );
+        let bounds = crate::shape::Aabb::new(
+            at.x - half,
+            at.y,
+            at.z - half,
+            at.x + half,
+            at.y + f64::from(height),
+            at.z + half,
+        );
+        let blocked = world
+            .block_collisions(bounds, context)
+            .iter()
+            .any(|(_, shapes)| !shapes.is_empty());
+        if !blocked && border.is_within_bounds_aabb(bounds) {
+            return at;
+        }
+    }
+    dismount_location(vehicle)
+}
+
+/// `BlockGetter.getBlockFloorHeight(pos)`：这一格的碰撞形状不空就是它的最高点；空的就看
+/// 下面一格，最高点不低于 1 时减 1，否则负无穷。
+///
+/// `BlockGetter.getBlockFloorHeight(pos)`: the top of this cell's collision shape when it is
+/// not empty; otherwise the cell below's top minus 1 when that is at least 1, else -inf.
+fn block_floor_height(world: &crate::World<'_>, pos: mc_bamboo_core::BlockPos) -> f64 {
+    let top = |pos: mc_bamboo_core::BlockPos| {
+        let boxes = crate::shape::collision_boxes(
+            world.block_state(pos),
+            pos,
+            crate::shape::CollisionContext::Empty,
+        );
+        (!boxes.is_empty()).then(|| boxes.iter().map(|part| part.max_y).fold(0.0, f64::max))
+    };
+    if let Some(y) = top(pos) {
+        return y;
+    }
+    match top(pos.below()) {
+        Some(below) if below >= 1.0 => below - 1.0,
+        _ => f64::NEG_INFINITY,
+    }
 }
 
 /// `LivingEntity.stopRiding()`：断关系后按载具是否已被移除决定落点。官方
@@ -498,6 +601,12 @@ pub(crate) fn sync_rider_body_rotation(rider: &mut Entity, vehicle: &Entity) {
     if vehicle_mob.mob_type == MobType::Strider
         && !(rider_mob.mob_type.is_skeleton() || rider_mob.mob_type == MobType::Drowned)
     {
+        return;
+    }
+    // 猪灵一系没有覆写 `rideTick`，骑疣猪兽（或叠在别的猪灵上）时保留自己的身体朝向。
+    // The piglin family has no `rideTick` override and keeps its own body yaw on a hoglin
+    // (or stacked on another piglin).
+    if super::mob::piglin::is_piglin(rider_mob.mob_type) {
         return;
     }
     if controls_vehicle(vehicle_mob, rider.id, rider_mob) {

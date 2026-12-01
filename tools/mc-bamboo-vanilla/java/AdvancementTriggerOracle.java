@@ -146,9 +146,40 @@ public final class AdvancementTriggerOracle {
         // 玩家击杀：被打回去的大火球打死恶魂（`return_to_sender`），近战打死恶魂，箭射死烈焰人。
         // Player kills: a ghast killed by its own fireball knocked back (`return_to_sender`),
         // a ghast killed in melee, and a blaze shot with an arrow.
-        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:ghast\"},\"killing_blow\":{\"type\":\"minecraft:fireball\",\"direct_entity\":{\"type\":\"minecraft:fireball\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":false}}",
-        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:ghast\"},\"killing_blow\":{\"type\":\"minecraft:player_attack\",\"direct_entity\":{\"type\":\"minecraft:player\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":true}}",
-        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:blaze\"},\"killing_blow\":{\"type\":\"minecraft:arrow\",\"direct_entity\":{\"type\":\"minecraft:arrow\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":false}}",
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:ghast\",\"dimension\":\"minecraft:the_nether\"},\"killing_blow\":{\"type\":\"minecraft:fireball\",\"direct_entity\":{\"type\":\"minecraft:fireball\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":false}}",
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:ghast\",\"dimension\":\"minecraft:the_nether\"},\"killing_blow\":{\"type\":\"minecraft:player_attack\",\"direct_entity\":{\"type\":\"minecraft:player\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":true}}",
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:blaze\",\"dimension\":\"minecraft:the_nether\"},\"killing_blow\":{\"type\":\"minecraft:arrow\",\"direct_entity\":{\"type\":\"minecraft:arrow\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":false}}",
+        // 主世界里打死恶魂（`uneasy_alliance` 判被杀实体所在维度）。
+        // A ghast killed in the overworld (`uneasy_alliance` checks the victim's dimension).
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:ghast\",\"dimension\":\"minecraft:overworld\"},\"killing_blow\":{\"type\":\"minecraft:player_attack\",\"direct_entity\":{\"type\":\"minecraft:player\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":true},\"player\":{\"dimension\":\"minecraft:overworld\"}}",
+        // 骑炽足兽时诡异菌钓竿掉耐久（`ride_strider` 判玩家的载具）；骑猪、不骑都不算。
+        // The warped fungus on a stick loses durability while riding a strider
+        // (`ride_strider` checks the player's vehicle); a pig or no vehicle does not count.
+        "minecraft:item_durability_changed|{\"item\":\"minecraft:warped_fungus_on_a_stick\",\"durability\":3,\"delta\":-1,\"player\":{\"vehicle\":{\"type\":\"minecraft:strider\"},\"dimension\":\"minecraft:the_nether\"}}",
+        "minecraft:item_durability_changed|{\"item\":\"minecraft:warped_fungus_on_a_stick\",\"durability\":3,\"delta\":-1,\"player\":{\"vehicle\":{\"type\":\"minecraft:pig\"},\"dimension\":\"minecraft:overworld\"}}",
+        "minecraft:item_durability_changed|{\"item\":\"minecraft:warped_fungus_on_a_stick\",\"durability\":3,\"delta\":-1,\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:overworld\"}}",
+        // 骑着载具在岩浆里走：`DistanceTrigger` 按起点和终点算水平距离，玩家要在主世界骑炽足兽。
+        // Riding through lava: `DistanceTrigger` measures the horizontal distance from start to
+        // end; the player must ride a strider in the overworld.
+        "minecraft:ride_entity_in_lava|{\"start\":[0.5,64.0,0.5],\"end\":[60.5,64.0,0.5],\"player\":{\"vehicle\":{\"type\":\"minecraft:strider\"},\"dimension\":\"minecraft:overworld\"}}",
+        "minecraft:ride_entity_in_lava|{\"start\":[0.5,64.0,0.5],\"end\":[35.85,70.0,35.85],\"player\":{\"vehicle\":{\"type\":\"minecraft:strider\"},\"dimension\":\"minecraft:overworld\"}}",
+        "minecraft:ride_entity_in_lava|{\"start\":[0.5,64.0,0.5],\"end\":[30.5,64.0,30.5],\"player\":{\"vehicle\":{\"type\":\"minecraft:strider\"},\"dimension\":\"minecraft:overworld\"}}",
+        "minecraft:ride_entity_in_lava|{\"start\":[0.5,64.0,0.5],\"end\":[60.5,64.0,0.5],\"player\":{\"vehicle\":{\"type\":\"minecraft:strider\"},\"dimension\":\"minecraft:the_nether\"}}",
+        // 生物捡起玩家扔的东西：成年猪灵捡金锭，玩家没穿金甲才算（`distract_piglin`）。
+        // A mob picks up what a player threw: an adult piglin and gold, only without gold armour
+        // on the player (`distract_piglin`).
+        "minecraft:thrown_item_picked_up_by_entity|{\"item\":\"minecraft:gold_ingot\",\"entity\":{\"type\":\"minecraft:piglin\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:the_nether\",\"equipment\":{}}}",
+        "minecraft:thrown_item_picked_up_by_entity|{\"item\":\"minecraft:gold_ingot\",\"entity\":{\"type\":\"minecraft:piglin\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:the_nether\",\"equipment\":{\"head\":\"minecraft:golden_helmet\"}}}",
+        "minecraft:thrown_item_picked_up_by_entity|{\"item\":\"minecraft:gold_ingot\",\"entity\":{\"type\":\"minecraft:piglin\",\"flags\":{\"is_baby\":true}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:the_nether\",\"equipment\":{}}}",
+        "minecraft:thrown_item_picked_up_by_entity|{\"item\":\"minecraft:stone\",\"entity\":{\"type\":\"minecraft:piglin\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:the_nether\",\"equipment\":{}}}",
+        // 玩家拿着东西右键生物：金锭给成年猪灵（`distract_piglin_directly`）、刷子刷犰狳、
+        // 火把花种子喂小嗅探兽。
+        // A player right-clicks a mob holding an item: gold to an adult piglin
+        // (`distract_piglin_directly`), a brush on an armadillo, torchflower seeds to a snifflet.
+        "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:gold_ingot\",\"entity\":{\"type\":\"minecraft:piglin\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:the_nether\",\"equipment\":{}}}",
+        "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:gold_ingot\",\"entity\":{\"type\":\"minecraft:piglin\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:the_nether\",\"equipment\":{\"feet\":\"minecraft:golden_boots\"}}}",
+        "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:brush\",\"entity\":{\"type\":\"minecraft:armadillo\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:overworld\",\"equipment\":{}}}",
+        "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:torchflower_seeds\",\"entity\":{\"type\":\"minecraft:sniffer\",\"flags\":{\"is_baby\":true}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:overworld\",\"equipment\":{}}}",
     };
 
     /** 事件里用到的实体类型名字 → 官方假世界里的空实体。 */
@@ -156,7 +187,11 @@ public final class AdvancementTriggerOracle {
     private static final Map<String, Item> ITEMS = new HashMap<>();
     private static final Map<String, BlockState> STATES = new HashMap<>();
     private static ServerLevel LEVEL;
+    /** 下界的假世界：实体 / 位置谓词的 `dimension` 按它判。 */
+    private static ServerLevel NETHER;
     private static ServerPlayer PLAYER;
+    /** 事件里 `"flags":{"is_baby":true}` 的实体：同类型的幼年假实体。 */
+    private static final Map<String, Entity> BABIES = new HashMap<>();
     private static ContextKeySet ENTITY_SET;
     private static HolderLookup.Provider REGISTRIES;
 
@@ -253,10 +288,14 @@ public final class AdvancementTriggerOracle {
         // `ServerLevel` 用 Unsafe 造空壳：LootParams.Builder 只保存它，实体谓词
         // 的 `entity_type` / `distance` 子谓词和 `LocationPredicate.matches` 会在
         // 下面按事件值替换；方块状态、维度、群系都不参与这组题。
-        LEVEL = (ServerLevel) UNSAFE.allocateInstance(ServerLevel.class);
+        LEVEL = (ServerLevel) UNSAFE.allocateInstance(OracleLevel.class);
+        NETHER = (ServerLevel) UNSAFE.allocateInstance(OracleLevel.class);
         PLAYER = (ServerPlayer) UNSAFE.allocateInstance(ServerPlayer.class);
         set(Entity.class, PLAYER, "level", LEVEL);
         set(Entity.class, PLAYER, "position", Vec3.ZERO);
+        set(Entity.class, PLAYER, "type", net.minecraft.world.entity.EntityTypes.PLAYER);
+        set(net.minecraft.world.entity.LivingEntity.class, PLAYER, "equipment",
+                new net.minecraft.world.entity.EntityEquipment());
         Object server = UNSAFE.allocateInstance(
                 net.minecraft.server.dedicated.DedicatedServer.class);
         set(net.minecraft.server.MinecraftServer.class, server, "debugSubscribers",
@@ -277,23 +316,41 @@ public final class AdvancementTriggerOracle {
                 (RegistryAccess) registries);
         set(net.minecraft.world.level.Level.class, LEVEL, "dimension",
                 net.minecraft.world.level.Level.OVERWORLD);
+        for (String name : new String[]{"server", "chunkSource"}) {
+            Field shared = ServerLevel.class.getDeclaredField(name);
+            shared.setAccessible(true);
+            set(ServerLevel.class, NETHER, name, shared.get(LEVEL));
+        }
+        set(net.minecraft.world.level.Level.class, NETHER, "registryAccess",
+                (RegistryAccess) registries);
+        set(net.minecraft.world.level.Level.class, NETHER, "dimension",
+                net.minecraft.world.level.Level.NETHER);
         ENTITY_SET = LootContextParamSets.ADVANCEMENT_ENTITY;
         for (String name : new String[]{"minecraft:cow", "minecraft:wolf", "minecraft:zombie",
                 "minecraft:phantom", "minecraft:pillager", "minecraft:iron_golem",
                 "minecraft:wither", "minecraft:allay", "minecraft:ghast", "minecraft:blaze",
-                "minecraft:fireball", "minecraft:player", "minecraft:arrow"}) {
+                "minecraft:fireball", "minecraft:player", "minecraft:arrow", "minecraft:piglin",
+                "minecraft:strider", "minecraft:pig", "minecraft:armadillo", "minecraft:sniffer"}) {
             EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(name));
-            Entity entity = new Cow(net.minecraft.world.entity.EntityTypes.COW, LEVEL);
-            set(Entity.class, entity, "type", type);
-            set(Entity.class, entity, "level", LEVEL);
-            set(Entity.class, entity, "position", Vec3.ZERO);
-            ENTITIES.put(name, entity);
+            for (boolean baby : new boolean[]{false, true}) {
+                Entity entity = new Cow(net.minecraft.world.entity.EntityTypes.COW, LEVEL);
+                set(Entity.class, entity, "type", type);
+                set(Entity.class, entity, "level", LEVEL);
+                set(Entity.class, entity, "position", Vec3.ZERO);
+                if (baby) {
+                    set(net.minecraft.world.entity.AgeableMob.class, entity, "age", -24000);
+                    BABIES.put(name, entity);
+                } else {
+                    ENTITIES.put(name, entity);
+                }
+            }
         }
         for (String name : new String[]{"minecraft:oak_log", "minecraft:stone", "minecraft:bread",
                 "minecraft:crafting_table", "minecraft:diamond_sword", "minecraft:crossbow",
                 "minecraft:bow", "minecraft:warped_fungus_on_a_stick", "minecraft:wheat",
                 "minecraft:cod_bucket", "minecraft:water_bucket", "minecraft:axolotl_bucket",
-                "minecraft:totem_of_undying"}) {
+                "minecraft:totem_of_undying", "minecraft:gold_ingot", "minecraft:golden_helmet",
+                "minecraft:golden_boots", "minecraft:brush", "minecraft:torchflower_seeds"}) {
             ITEMS.put(name, BuiltInRegistries.ITEM.getValue(Identifier.parse(name)));
         }
         STATES.put("minecraft:water", Blocks.WATER.defaultBlockState());
@@ -331,7 +388,19 @@ public final class AdvancementTriggerOracle {
                     return callBool(instance, "matches",
                             new Class<?>[]{ItemStack.class, int.class},
                             damaged, number(event, "delta").intValue())
-                            && playerConditionMatches(instance);
+                            && playerConditionMatches(instance, event);
+                case "minecraft:ride_entity_in_lava":
+                    return rideInLava(instance, event) && playerConditionMatches(instance, event);
+                case "minecraft:thrown_item_picked_up_by_entity":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ServerPlayer.class, ItemStack.class, LootContext.class},
+                            PLAYER, stack(event, "item"), contextOf(event, "entity"))
+                            && playerConditionMatches(instance, event);
+                case "minecraft:player_interacted_with_entity":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ItemStack.class, LootContext.class},
+                            stack(event, "item"), contextOf(event, "entity"))
+                            && playerConditionMatches(instance, event);
                 case "minecraft:filled_bucket":
                 case "minecraft:used_totem":
                     return callBool(instance, "matches",
@@ -356,7 +425,7 @@ public final class AdvancementTriggerOracle {
                 case "minecraft:entity_hurt_player":
                     return hurtPlayer(instance, event) && playerConditionMatches(instance);
                 case "minecraft:player_killed_entity":
-                    return playerConditionMatches(instance) && callBool(instance, "matches",
+                    return playerConditionMatches(instance, event) && callBool(instance, "matches",
                             new Class<?>[]{ServerPlayer.class, LootContext.class, DamageSource.class},
                             PLAYER, contextOf(event, "entity"),
                             killingBlow(event.getAsJsonObject("killing_blow")));
@@ -381,9 +450,89 @@ public final class AdvancementTriggerOracle {
                     return false;
             }
         } catch (Throwable error) {
-            // 假世界没法满足的谓词按「不匹配」处理；Rust 侧同一组规则。
+            // 假世界没法满足的谓词按「不匹配」处理；Rust 侧同一组规则。设了
+            // `ORACLE_TRACE` 时把异常打出来查假世界缺了什么。
+            // Predicates the fake world cannot satisfy count as no match, as on the Rust
+            // side. With `ORACLE_TRACE` set, print the exception to see what is missing.
+            String trace = System.getenv("ORACLE_TRACE");
+            if (trace != null) {
+                try (PrintStream file = new PrintStream(new FileOutputStream(trace, true))) {
+                    file.println(trigger + " " + payload);
+                    error.printStackTrace(file);
+                } catch (Exception ignored) {
+                    // 只是调试输出。 / Debug output only.
+                }
+            }
             return false;
         }
+    }
+
+    /**
+     * 带玩家描述的事件：按描述摆好假玩家（所在世界、载具、装备），再用官方
+     * `LootItemCondition.test` 判 player 谓词（上下文同 `EntityPredicate.createContext`）。
+     * 事件没写玩家时照旧：没有 player 谓词才算匹配。
+     *
+     * Events describing the player: set up the fake player (level, vehicle, equipment) and
+     * run the official `LootItemCondition.test` on the player predicate (the context of
+     * `EntityPredicate.createContext`). Without a player description the old rule holds: only
+     * criteria without a player predicate match.
+     */
+    private static boolean playerConditionMatches(Object instance, JsonObject event) throws Exception {
+        if (!event.has("player")) {
+            return playerConditionMatches(instance);
+        }
+        Optional<?> predicate = Optional.empty();
+        for (Class<?> type = instance.getClass(); type != null; type = type.getSuperclass()) {
+            for (Field field : type.getDeclaredFields()) {
+                if (!field.getName().equals("player")) continue;
+                field.setAccessible(true);
+                predicate = (Optional<?>) field.get(instance);
+            }
+        }
+        if (predicate.isEmpty()) {
+            return true;
+        }
+        JsonObject spec = event.getAsJsonObject("player");
+        ServerLevel level = levelOf(spec);
+        set(Entity.class, PLAYER, "level", level);
+        JsonElement vehicle = spec.get("vehicle");
+        set(Entity.class, PLAYER, "vehicle", vehicle == null || vehicle.isJsonNull() ? null
+                : ENTITIES.get(vehicle.getAsJsonObject().get("type").getAsString()));
+        var equipment = new net.minecraft.world.entity.EntityEquipment();
+        if (spec.has("equipment")) {
+            for (var entry : spec.getAsJsonObject("equipment").entrySet()) {
+                equipment.set(net.minecraft.world.entity.EquipmentSlot.byName(entry.getKey()),
+                        stack(entry.getValue().getAsString()));
+            }
+        }
+        set(net.minecraft.world.entity.LivingEntity.class, PLAYER, "equipment", equipment);
+        LootParams params = new LootParams.Builder(level)
+                .withParameter(LootContextParams.THIS_ENTITY, PLAYER)
+                .withParameter(LootContextParams.ORIGIN, PLAYER.position())
+                .create(ENTITY_SET);
+        // 26.3 的 player 字段是 `Optional<Holder<LootItemCondition>>`。
+        // In 26.3 the player field is an `Optional<Holder<LootItemCondition>>`.
+        Object condition = predicate.get() instanceof Holder<?> holder ? holder.value() : predicate.get();
+        Method test = condition.getClass().getMethod("test", LootContext.class);
+        test.setAccessible(true);
+        return (boolean) test.invoke(condition, context(params));
+    }
+
+    /** 描述里的 `dimension`：下界用 [NETHER]，其余用主世界。 */
+    private static ServerLevel levelOf(JsonObject spec) {
+        return spec.has("dimension") && spec.get("dimension").getAsString().equals("minecraft:the_nether")
+                ? NETHER : LEVEL;
+    }
+
+    /** `DistanceTrigger$TriggerInstance.matches(level, start, end)`：岩浆里骑乘的起点和此刻位置。 */
+    private static boolean rideInLava(Object instance, JsonObject event) throws Exception {
+        var start = event.getAsJsonArray("start");
+        var end = event.getAsJsonArray("end");
+        Method matches = instance.getClass().getMethod("matches", ServerLevel.class, Vec3.class, Vec3.class);
+        matches.setAccessible(true);
+        return (boolean) matches.invoke(instance, levelOf(event.getAsJsonObject("player")),
+                new Vec3(start.get(0).getAsDouble(), start.get(1).getAsDouble(), start.get(2).getAsDouble()),
+                new Vec3(end.get(0).getAsDouble(), end.get(1).getAsDouble(), end.get(2).getAsDouble()));
     }
 
     /** `ConsumeItemTrigger$TriggerInstance.matches` 只比物品谓词；player 谓词另算。 */
@@ -602,10 +751,24 @@ public final class AdvancementTriggerOracle {
         return field;
     }
 
-    /** `EntityPredicate.createContext(player, entity)` 的等价假上下文。 */
+    /**
+     * `EntityPredicate.createContext(player, entity)` 的等价假上下文。描述里的
+     * `flags.is_baby` 换成幼年假实体，`dimension` 选世界。
+     *
+     * The fake equivalent of `EntityPredicate.createContext(player, entity)`. A
+     * `flags.is_baby` description picks the baby fake entity and `dimension` the level.
+     */
     private static LootContext contextOf(JsonObject event, String key) throws Exception {
-        String name = event.getAsJsonObject(key).get("type").getAsString();
-        return contextOf(name);
+        JsonObject spec = event.getAsJsonObject(key);
+        String name = spec.get("type").getAsString();
+        boolean baby = spec.has("flags") && spec.getAsJsonObject("flags").has("is_baby")
+                && spec.getAsJsonObject("flags").get("is_baby").getAsBoolean();
+        Entity entity = (baby ? BABIES : ENTITIES).getOrDefault(name, ENTITIES.get("minecraft:cow"));
+        LootParams params = new LootParams.Builder(levelOf(spec))
+                .withParameter(LootContextParams.THIS_ENTITY, entity)
+                .withParameter(LootContextParams.ORIGIN, Vec3.ZERO)
+                .create(ENTITY_SET);
+        return context(params);
     }
 
     private static LootContext contextOf(String name) throws Exception {
@@ -751,6 +914,24 @@ public final class AdvancementTriggerOracle {
     private static void write(Writer out, JsonObject object) throws Exception {
         out.write(GSON.toJson(object).replace("\n", " "));
         out.write("\n");
+    }
+
+    /**
+     * 假世界：只覆写 `isLoaded`（位置谓词在判完维度后要问它），其余字段由 Unsafe 造的空壳补。
+     * 构造函数从不调用。
+     *
+     * The fake level: only `isLoaded` is overridden (location predicates ask after the
+     * dimension check); the Unsafe-allocated shell fills the rest. The constructor never runs.
+     */
+    private static final class OracleLevel extends ServerLevel {
+        private OracleLevel() {
+            super(null, null, null, null, null, null, false, 0L, null, false);
+        }
+
+        @Override
+        public boolean isLoaded(BlockPos pos) {
+            return true;
+        }
     }
 
     private static Unsafe loadUnsafe() {

@@ -952,14 +952,6 @@ fn attack_inner(
             wind_burst,
         );
     }
-    // `PlayerInteractTrigger`：玩家右键实体在 `interaction::on_interact_entity` 里报，
-    // 这里是左键攻击，报 `any_block_use` 之外的交互事件。
-    crate::advancement_triggers::record(
-        region,
-        id,
-        "minecraft:player_interacted_with_entity",
-        serde_json::json!({"entity": {"type": ""}}),
-    );
 }
 
 /// `BlockAttachedEntity.skipAttackInteraction`：玩家左键画 / 物品展示框时直接走

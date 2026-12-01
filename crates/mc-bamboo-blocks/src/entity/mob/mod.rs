@@ -5350,6 +5350,12 @@ pub struct MobPublic {
     ///
     /// `isEyeInFluid(LAVA)`: `Strider.canAddPassenger` needs the eyes out of lava.
     pub eye_in_lava: bool,
+    /// `isInLava()`：岩浆高度大于 0（第一刻恒假，由拆分处补上）。玩家骑着它时
+    /// `ride_entity_in_lava` 读它。
+    ///
+    /// `isInLava()`: lava height above 0 (always false on the first tick, applied where the
+    /// entity is split). `ride_entity_in_lava` reads it for the vehicle a player rides.
+    pub in_lava: bool,
     pub wool: u8,
     pub chicken_sound_variant: chicken::SoundVariant,
     /// `Armadillo.ARMADILLO_STATE` 的网络 ID。
@@ -5679,6 +5685,7 @@ impl MobPublic {
             pig_boost_time: mob.pig_steering.boost_time_total,
             strider_suffocating: mob.strider_suffocating,
             eye_in_lava: living::eye_in_fluid(mob, mc_bamboo_data::tags::fluid_tags::LAVA),
+            in_lava: living::fluid_height(mob, mc_bamboo_data::tags::fluid_tags::LAVA) > 0.0,
             wool: mob.wool,
             chicken_sound_variant: mob.chicken_sound_variant,
             armadillo_state: mob.armadillo.state.id(),

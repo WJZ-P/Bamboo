@@ -692,12 +692,10 @@ pub(crate) fn award_mob_kill(
                 .map(|(id, _)| *id)
         })
     {
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:player_killed_entity",
-            crate::advancement_triggers::killed_entity_payload(victim, &blow),
-        );
+        let mut payload =
+            crate::advancement_triggers::killed_entity_payload(victim, region.facts.key, &blow);
+        payload["player"] = crate::advancement_triggers::player_descriptor(region, id);
+        crate::advancement_triggers::record(region, id, "minecraft:player_killed_entity", payload);
     }
     let killer = credit.and_then(|uuid| {
         region
