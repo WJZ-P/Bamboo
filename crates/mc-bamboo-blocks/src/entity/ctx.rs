@@ -1323,6 +1323,10 @@ pub enum Command {
     ///
     /// The small fireball hit something this tick; lands through `hitTargetOrDeflectSelf`.
     SmallFireballImpact(super::small_fireball::FireballHit),
+    /// `BlazeAttackGoal` 射出一枚小火球。
+    ///
+    /// `BlazeAttackGoal` fires one small fireball.
+    ShootSmallFireball(Box<super::small_fireball::FireballShot>),
     /// 生成一朵造好的区域效果云（苦力怕爆炸后的 `spawnLingeringCloud`）。
     ///
     /// Spawns a ready-made area effect cloud (a creeper's `spawnLingeringCloud`).
@@ -2311,6 +2315,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::SplashPotionImpact { hit } => super::splash_potion::impact(me, world, hit),
         Command::AreaEffectCloudApply => super::area_effect_cloud::apply(me, world),
         Command::SmallFireballImpact(hit) => super::small_fireball::impact(me, world, hit),
+        Command::ShootSmallFireball(shot) => {
+            world.spawn_small_fireball(&shot);
+        }
         Command::SpawnAreaEffectCloud(cloud) => {
             world.spawn_entity(*cloud);
         }

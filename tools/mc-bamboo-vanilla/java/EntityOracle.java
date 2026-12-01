@@ -239,9 +239,19 @@ public final class EntityOracle {
     private static int saveRoundTrips(Official official, Writer out) throws Exception {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
-        for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball")) {
+        for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
+                "blaze")) {
             net.minecraft.world.entity.Entity entity;
-            if (name.equals("small_fireball")) {
+            if (name.equals("blaze")) {
+                // 烈焰人没有自己的存档字段：只比 `Mob` / `LivingEntity` 的通用键。
+                // Blazes save nothing of their own: only the `Mob` / `LivingEntity` keys.
+                var blaze = EntityTypes.BLAZE.create(level, EntitySpawnReason.COMMAND);
+                blaze.snapTo(1.5, 70.25, -3.5, 37.0F, 12.5F);
+                blaze.setHealth(13.5F);
+                blaze.setDeltaMovement(0.1, -0.2, 0.05);
+                blaze.setPersistenceRequired();
+                entity = blaze;
+            } else if (name.equals("small_fireball")) {
                 var fireball = new net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball(
                         level, 1.5, 70.25, -3.5, new Vec3(0.3, -0.1, 0.2));
                 fireball.setItem(new ItemStack(Items.FIRE_CHARGE));

@@ -22,6 +22,7 @@ pub mod axolotl;
 pub mod bat;
 pub mod bee;
 pub mod bee_goals;
+pub mod blaze;
 pub mod bogged;
 pub mod brain;
 pub mod breeze;
@@ -317,13 +318,17 @@ pub enum MobType {
     /// The `WitherBoss`: a three-headed flying boss with an invulnerability phase,
     /// a boss bar, wither-skull shots and half-health armour.
     Wither,
+    /// 烈焰人，`Blaze`：悬浮、三连小火球、怕水、防火。
+    ///
+    /// The `Blaze`: hovering, three-shot small fireballs, hurt by water, fire-immune.
+    Blaze,
 }
 
 impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 78] = [
+    pub const ALL: [Self; 79] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -402,6 +407,7 @@ impl MobType {
         Self::TraderLlama,
         Self::ArmorStand,
         Self::Wither,
+        Self::Blaze,
     ];
 
     /// 注册表 ID。
@@ -487,6 +493,7 @@ impl MobType {
             Self::TraderLlama => ids::TRADER_LLAMA,
             Self::ArmorStand => ids::ARMOR_STAND,
             Self::Wither => ids::WITHER,
+            Self::Blaze => ids::BLAZE,
         }
     }
 
@@ -572,6 +579,7 @@ impl MobType {
             Self::TraderLlama => "minecraft:trader_llama",
             Self::ArmorStand => "minecraft:armor_stand",
             Self::Wither => "minecraft:wither",
+            Self::Blaze => "minecraft:blaze",
         }
     }
 
@@ -808,6 +816,9 @@ impl MobType {
             (Self::Warden, _) => (0.9, 2.9, 2.9 * 0.85),
             // `EntityTypes.WITHER`：`sized(0.9F, 3.5F)`，未显式给眼高，取缺省 `height * 0.85F`。
             (Self::Wither, _) => (0.9, 3.5, 3.5 * 0.85),
+            // `EntityTypes.BLAZE`：`sized(0.6F, 1.8F)`，眼高取缺省的 `height * 0.85F`。
+            // `EntityTypes.BLAZE`: `sized(0.6F, 1.8F)` with the default eye height.
+            (Self::Blaze, _) => (0.6, 1.8, 1.8 * 0.85),
         }
     }
 
@@ -845,6 +856,7 @@ impl MobType {
                 | Self::Breeze
                 | Self::Warden
                 | Self::Wither
+                | Self::Blaze
         ) || self.is_skeleton()
     }
 
@@ -923,6 +935,7 @@ impl MobType {
                 | Self::Guardian
                 | Self::ElderGuardian
                 | Self::Creaking
+                | Self::Blaze
         ) || self.is_skeleton()
     }
 
@@ -968,6 +981,7 @@ impl MobType {
                 | Self::SulfurCube
                 | Self::Ocelot
                 | Self::Cat
+                | Self::Blaze
         )
     }
 
@@ -1247,9 +1261,11 @@ impl MobType {
         }
         // 守卫者构造函数里 `xpReward = 10`，覆盖 `Monster` 的 5。
         // The guardian constructor sets `xpReward = 10`, overriding the monster's 5.
+        // `Blaze` 构造函数里也是 `xpReward = 10`。
+        // The `Blaze` constructor sets `xpReward = 10` as well.
         if matches!(
             self,
-            Self::Guardian | Self::ElderGuardian | Self::Evoker | Self::Breeze
+            Self::Guardian | Self::ElderGuardian | Self::Evoker | Self::Breeze | Self::Blaze
         ) {
             return 10;
         }
@@ -1364,6 +1380,7 @@ impl MobType {
             // A broken armour stand drops fixed items, not a death loot table.
             Self::ArmorStand => "minecraft:entities/armor_stand",
             Self::Wither => "minecraft:entities/wither",
+            Self::Blaze => "minecraft:entities/blaze",
         }
     }
 
@@ -1555,6 +1572,7 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.ambient"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.ambient"),
+            Self::Blaze => Some("minecraft:entity.blaze.ambient"),
         }
     }
 
@@ -1634,6 +1652,7 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.hurt"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.hurt"),
+            Self::Blaze => Some("minecraft:entity.blaze.hurt"),
         }
     }
 
@@ -1712,6 +1731,7 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.death"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.death"),
+            Self::Blaze => Some("minecraft:entity.blaze.death"),
         }
     }
 
@@ -1809,6 +1829,9 @@ impl MobType {
             // 凋灵飞行，没有专属脚步声，也不在 `uses_block_step_sound` 列表里。
             // The wither flies: no dedicated step sound and no block step sound.
             Self::Wither => None,
+            // `Blaze` 没有覆写 `playStepSound`，走脚下方块的 `SoundType`。
+            // `Blaze` keeps the default `playStepSound` with the block's `SoundType`.
+            Self::Blaze => None,
         }
     }
 
@@ -1898,6 +1921,7 @@ impl MobType {
             // The armour stand has no spawn egg; air stands in for it.
             Self::ArmorStand => items::AIR,
             Self::Wither => items::WITHER_SPAWN_EGG,
+            Self::Blaze => items::BLAZE_SPAWN_EGG,
         }
     }
 
@@ -1982,6 +2006,7 @@ impl MobType {
             Self::TraderLlama => "entity.minecraft.trader_llama",
             Self::ArmorStand => "entity.minecraft.armor_stand",
             Self::Wither => "entity.minecraft.wither",
+            Self::Blaze => "entity.minecraft.blaze",
         }
     }
 
@@ -2051,7 +2076,7 @@ impl MobType {
     ///
     /// `EntityType.fireImmune()`: the warden's `Builder` calls `fireImmune()`.
     pub const fn fire_immune(self) -> bool {
-        matches!(self, Self::Warden)
+        matches!(self, Self::Warden | Self::Blaze)
     }
 
     /// `LivingEntity.isSensitiveToWater()`：末影人、烈焰人、炽足兽和雪傀儡覆写成真。
@@ -3594,6 +3619,11 @@ pub struct Mob {
     /// Wither-only state: the three heads' rotations, update timers and the boss-bar
     /// runtime state.
     pub wither: wither::Wither,
+    /// 烈焰人的悬浮高度差和蓄力位，见 [`blaze::BlazeState`]；别的生物是缺省值。
+    ///
+    /// The blaze's hover offset and charged bit, see [`blaze::BlazeState`]; default for
+    /// other mobs.
+    pub blaze: blaze::BlazeState,
     /// 骆驼的姿势状态机同步值和冲刺计时。
     ///
     /// The camel's pose state machine synced values and dash timer.
@@ -3802,6 +3832,7 @@ impl Mob {
             MobType::Allay => allay::attributes(),
             MobType::ArmorStand => Attributes::armor_stand(),
             MobType::Wither => wither::attributes(),
+            MobType::Blaze => blaze::attributes(),
             kind => equine::attributes(kind),
         }
     }
@@ -3956,6 +3987,7 @@ impl Mob {
             MobType::WanderingTrader => wandering_trader::goals(&mut navigation),
             MobType::TraderLlama => trader_llama::goals(&mut navigation),
             MobType::Wither => wither::goals(),
+            MobType::Blaze => blaze::goals(&mut navigation),
             kind => equine::goals(kind, &mut navigation),
         };
         if fish::is_fish(mob_type) {
@@ -4057,6 +4089,7 @@ impl Mob {
             MobType::WanderingTrader => GoalSelector::default(),
             MobType::TraderLlama => trader_llama::targets(),
             MobType::Wither => wither::target_goals(),
+            MobType::Blaze => blaze::targets(),
             kind => equine::targets(kind),
         };
         let health = attributes.value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
@@ -4162,6 +4195,9 @@ impl Mob {
                 // 劫掠兽必须在 `is_monster` 分支之前单列，否则树叶代价是 -1。
                 // Ravagers must precede the `is_monster` arm or the leaf malus stays -1.
                 MobType::Ravager => ravager::malus(),
+                // 烈焰人构造函数改了四项代价，必须在 `is_monster` 分支之前。
+                // The blaze constructor sets four maluses and must precede `is_monster`.
+                MobType::Blaze => blaze::malus(),
                 _ if mob_type.is_monster() => Malus::monster(),
                 MobType::Chicken => chicken::malus(),
                 MobType::Enderman => enderman::malus(),
@@ -4296,6 +4332,7 @@ impl Mob {
             wandering_trader: wandering_trader::WanderingTrader::default(),
             trader_llama: trader_llama::TraderLlama::default(),
             wither: wither::Wither::default(),
+            blaze: blaze::BlazeState::default(),
             events: Vec::new(),
             needs_sync: false,
             knockback_sync: false,
@@ -5071,6 +5108,10 @@ pub struct MobPublic {
     ///
     /// `Mob.getLastHurtByMobTimestamp()`, likewise.
     pub last_hurt_by_mob_timestamp: i32,
+    /// `Blaze.DATA_FLAGS_ID`（第 0 位是蓄力）。
+    ///
+    /// `Blaze.DATA_FLAGS_ID` (bit 0 is the charge).
+    pub blaze_flags: u8,
 }
 
 impl MobPublic {
@@ -5232,6 +5273,7 @@ impl MobPublic {
             wither_boss_uuid: mob.wither.boss_uuid,
             last_hurt_by_mob: mob.last_hurt_by_mob,
             last_hurt_by_mob_timestamp: mob.last_hurt_by_mob_timestamp,
+            blaze_flags: mob.blaze.flags(),
         }
     }
 

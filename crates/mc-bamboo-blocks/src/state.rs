@@ -242,6 +242,13 @@ impl BlockState {
         if self.fact(facts::VALID_SPAWN) {
             return true;
         }
+        // `Blocks.MAGMA_BLOCK` 的 `isValidSpawn` 是 `type.fireImmune()`；事实表按牛算，是假。
+        // `Blocks.MAGMA_BLOCK`'s `isValidSpawn` is `type.fireImmune()`; the fact table was
+        // computed for a cow and says false.
+        if self.0 == mc_bamboo_data::blocks::MAGMA_BLOCK {
+            return crate::entity::mob::MobType::by_entity_type(entity_type)
+                .is_some_and(crate::entity::mob::MobType::fire_immune);
+        }
         match entity_type {
             ids::OCELOT | ids::PARROT => self.is_tagged(mc_bamboo_data::tags::block_tags::LEAVES),
             ids::POLAR_BEAR => matches!(

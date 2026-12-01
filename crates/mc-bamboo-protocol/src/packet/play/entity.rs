@@ -84,6 +84,11 @@ const SERIALIZER_HUMANOID_ARM: i32 = 42;
 pub const HAPPY_GHAST_LEASH_HOLDER: u8 = 18;
 pub const HAPPY_GHAST_STAYS_STILL: u8 = 19;
 
+/// `Blaze.DATA_FLAGS_ID`（BYTE）：`Mob` 的 15 之后第一项。
+///
+/// `Blaze.DATA_FLAGS_ID` (BYTE): the first item after `Mob`'s 15.
+pub const BLAZE_FLAGS: u8 = 16;
+
 /// `set_entity_data` 的结束标记。
 const ENTITY_DATA_END: u8 = 0xff;
 
@@ -606,6 +611,10 @@ pub enum EntityData {
     ///
     /// `HappyGhast.STAYS_STILL` (BOOLEAN, index 19, false by default).
     HappyGhastStaysStill(bool),
+    /// `Blaze.DATA_FLAGS_ID`（BYTE，index 16，缺省 0，第 0 位是蓄力）。
+    ///
+    /// `Blaze.DATA_FLAGS_ID` (BYTE, index 16, default 0, bit 0 is the charge).
+    BlazeFlags(u8),
     /// `Creaking.CAN_MOVE`（BOOLEAN，索引 16，缺省 true）。
     CreakingCanMove(bool),
     /// `Creaking.IS_ACTIVE`（BOOLEAN，索引 17，缺省 false）。
@@ -831,6 +840,7 @@ impl EntityData {
             Self::GuardianAttackTarget(_) => mc_bamboo_data::entity_types::GUARDIAN_ATTACK_TARGET,
             Self::HappyGhastLeashHolder(_) => HAPPY_GHAST_LEASH_HOLDER,
             Self::HappyGhastStaysStill(_) => HAPPY_GHAST_STAYS_STILL,
+            Self::BlazeFlags(_) => BLAZE_FLAGS,
             Self::CreakingCanMove(_) => mc_bamboo_data::entity_types::CREAKING_CAN_MOVE,
             Self::CreakingActive(_) => mc_bamboo_data::entity_types::CREAKING_IS_ACTIVE,
             Self::CreakingTearingDown(_) => mc_bamboo_data::entity_types::CREAKING_IS_TEARING_DOWN,
@@ -1416,6 +1426,10 @@ impl EntityData {
             Self::HappyGhastLeashHolder(flag) | Self::HappyGhastStaysStill(flag) => {
                 write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
                 write_bool(out, *flag);
+            }
+            Self::BlazeFlags(flags) => {
+                write_data_header(out, self.index(), SERIALIZER_BYTE);
+                out.push(*flags);
             }
             Self::HangingDirection(direction) => {
                 write_data_header(out, self.index(), SERIALIZER_DIRECTION);

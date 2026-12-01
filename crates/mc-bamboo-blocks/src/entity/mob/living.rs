@@ -730,16 +730,22 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     mob.was_eye_in_water = eye_in_fluid(mob, fluid_tags::WATER);
     motion::update_fluid_interaction(me, mob, ctx.blocks());
     if me.remaining_fire_ticks > 0 {
-        if me.remaining_fire_ticks % 20 == 0 && !is_in_lava(me, mob) {
-            hurt_server(
-                me,
-                mob,
-                ctx,
-                DamageSource::environment(DamageKind::OnFire),
-                1.0,
-            );
+        // `Entity.baseTick`：防火的类型直接 `clearFire()`，不掉血也不倒数。
+        // `Entity.baseTick`: a fire-immune type just `clearFire()`s, no damage or countdown.
+        if mob.mob_type.fire_immune() {
+            me.remaining_fire_ticks = 0;
+        } else {
+            if me.remaining_fire_ticks % 20 == 0 && !is_in_lava(me, mob) {
+                hurt_server(
+                    me,
+                    mob,
+                    ctx,
+                    DamageSource::environment(DamageKind::OnFire),
+                    1.0,
+                );
+            }
+            me.remaining_fire_ticks -= 1;
         }
-        me.remaining_fire_ticks -= 1;
     }
     if is_in_lava(me, mob) {
         me.fall_distance *= 0.5;
@@ -1497,6 +1503,11 @@ fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Thrott
     if mob.mob_type == super::MobType::Wither {
         super::wither::ai_step_flight(me, mob, ctx);
     }
+    // `Blaze.aiStep`：下落减速在 `super.aiStep()` 之前。
+    // `Blaze.aiStep`: the fall damping runs before `super.aiStep()`.
+    if mob.mob_type == super::MobType::Blaze {
+        super::blaze::ai_step_before(me);
+    }
     animal_ai_step(me, mob, ctx, plan);
     // `WitherBoss.aiStep`：两个侧头朝各自目标转，在 `super.aiStep()` 之后。
     // `WitherBoss.aiStep`: the two side heads turn towards their targets after `super.aiStep()`.
@@ -1570,7 +1581,13 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         let view = ctx.blocks();
         let eye = BlockPos::containing(Vec3::new(me.position.x, eye_y(me, mob), me.position.z));
         let raw = view.max_local_raw_brightness(eye, view.sky_darken()) as f32 / 15.0;
-        let magic = raw / (4.0 - 3.0 * raw);
+        // `Blaze.getLightLevelDependentMagicValue()` 覆写成恒 1。
+        // `Blaze.getLightLevelDependentMagicValue()` is overridden to always be 1.
+        let magic = if mob.mob_type == super::MobType::Blaze {
+            super::blaze::LIGHT_LEVEL_DEPENDENT_MAGIC_VALUE
+        } else {
+            raw / (4.0 - 3.0 * raw)
+        };
         // `Raider.updateNoActionTime` 覆写成无条件加 2，不看亮度。
         // `Raider.updateNoActionTime` overrides it to an unconditional +2.
         if magic > 0.5 || mob.mob_type.is_raider() {
@@ -1755,12 +1772,22 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         }
     }
     if me.tick_count % 40 == 0 && mob.ticks_frozen >= 140 && can_freeze {
+        // `#freeze_hurts_extra_types`（炽足兽、烈焰人、岩浆怪）每次冻伤 5 点。
+        // `#freeze_hurts_extra_types` (striders, blazes, magma cubes) take 5 per hit.
+        let amount = if mob
+            .mob_type
+            .in_entity_tag("minecraft:freeze_hurts_extra_types")
+        {
+            5.0
+        } else {
+            1.0
+        };
         hurt_server(
             me,
             mob,
             ctx,
             DamageSource::environment(DamageKind::Freeze),
-            1.0,
+            amount,
         );
     }
     {
@@ -1809,7 +1836,12 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             );
         }
     }
-    if mob.mob_type == super::MobType::Enderman {
+    // 末影人和烈焰人都是 `isSensitiveToWater`：同一条 `isInWaterOrRain` 溺水伤害。
+    // Endermen and blazes are both `isSensitiveToWater`: the same `isInWaterOrRain` drown.
+    if matches!(
+        mob.mob_type,
+        super::MobType::Enderman | super::MobType::Blaze
+    ) {
         super::enderman::hurt_if_wet(me, mob, ctx);
     }
     // `Mob.aiStep` 在 `LivingEntity.aiStep` 之后跑 `BURN_IN_DAYLIGHT` → `burnUndead()`。
@@ -2243,6 +2275,11 @@ fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // healing / boss bar, every tick (not gated by decision throttling).
     if mob.mob_type == super::MobType::Wither {
         super::wither::custom_server_ai_step(me, mob, ctx);
+    }
+    // `Blaze.customServerAiStep`：悬浮高度差和往上提，每刻都跑。
+    // `Blaze.customServerAiStep`: the hover offset and the lift, every tick.
+    if mob.mob_type == super::MobType::Blaze {
+        super::blaze::custom_server_ai_step(me, mob, ctx);
     }
     // `Animal.customServerAiStep`。
     if mob.age != 0 {
@@ -3604,11 +3641,27 @@ pub(super) fn is_invulnerable_to(me: &Entity, mob: &Mob, source: &DamageSource) 
     let digging_invulnerable = mob.mob_type == super::MobType::Warden
         && mob.warden.pose.is_digging_or_emerging()
         && !source.kind.bypasses_invulnerability();
+    // `Entity.isInvulnerableToBase`：防火的类型不吃 `#is_fire` 的伤害。
+    // `Entity.isInvulnerableToBase`: fire-immune types ignore `#is_fire` damage.
+    let fire_immune = source.kind.is_fire() && mob.mob_type.fire_immune();
     me.removed
         || digging_invulnerable
+        || fire_immune
         || ((mob.invulnerable || mob.invulnerable_time > 0)
             && !source.kind.bypasses_invulnerability()
             && !source.creative_player)
+}
+
+/// `Entity.isOnFire()` 的服务端：防火的类型恒假，烈焰人看自己的蓄力位
+/// （`Blaze.isOnFire` 覆写成 `isCharged`），其余看剩余着火刻数。
+///
+/// Server-side `Entity.isOnFire()`: always false for fire-immune types, the charge bit
+/// for blazes (`Blaze.isOnFire` returns `isCharged`), the remaining fire ticks otherwise.
+pub(crate) fn is_on_fire(remaining_fire_ticks: i32, mob: &Mob) -> bool {
+    if mob.mob_type == super::MobType::Blaze {
+        return mob.blaze.charged;
+    }
+    !mob.mob_type.fire_immune() && remaining_fire_ticks > 0
 }
 
 /// `LivingEntity.hurtServer`。

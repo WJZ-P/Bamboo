@@ -142,6 +142,12 @@ pub struct FireballShot {
     pub owner: Option<EntityUid>,
     pub owner_uuid: Option<[u8; 16]>,
     pub item: ItemStack,
+    /// 带主人的构造器 `AbstractHurtingProjectile(type, owner, direction, level)` 末尾的
+    /// `setRot(owner.getYRot(), owner.getXRot())`；发射器那一支没有。
+    ///
+    /// The trailing `setRot(owner.getYRot(), owner.getXRot())` of the owner constructor
+    /// `AbstractHurtingProjectile(type, owner, direction, level)`; dispensers have none.
+    pub rotation: Option<(f32, f32)>,
 }
 
 /// `FireChargeItem.asProjectile` / `WindChargeItem.asProjectile` 的构造方向：世界随机源按
@@ -169,6 +175,14 @@ impl World<'_> {
         let entity = Entity::new(EntityKind::SmallFireball(Box::new(fireball)), shot.position);
         let mut entity = self.prepare_entity(entity);
         entity.delta = shot.direction.normalize().scale(DEFAULT_ACCELERATION_POWER);
+        // `Entity.setRot`：两个角都先 `% 360`。
+        // `Entity.setRot`: both angles go through `% 360` first.
+        if let Some((yaw, pitch)) = shot.rotation {
+            entity.y_rot = yaw % 360.0;
+            if let EntityKind::SmallFireball(fireball) = &mut entity.kind {
+                fireball.pitch = pitch % 360.0;
+            }
+        }
         if let Some((direction, power, uncertainty)) = shot.shoot {
             let spread = 0.0172275 * f64::from(uncertainty);
             let movement = direction

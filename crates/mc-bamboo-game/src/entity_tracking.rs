@@ -1892,6 +1892,11 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
             return EntityData::SpiderFlags(0);
         }
     }
+    if kind == mc_bamboo_blocks::entity::mob::MobType::Blaze
+        && index == mc_bamboo_protocol::packet::play::BLAZE_FLAGS
+    {
+        return EntityData::BlazeFlags(0);
+    }
     match (index, kind.uses_baby_metadata()) {
         (16, true) => EntityData::Baby(false),
         // 女巫的 index 17 是 `DATA_USING_ITEM`（BOOLEAN），不是僵尸的特殊类型。
@@ -2120,6 +2125,11 @@ fn monster_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> V
         // `Spider.DATA_FLAGS_ID`：缺省 0，攀爬位是第 0 位。
         // `Spider.DATA_FLAGS_ID`: default 0, bit 0 is climbing.
         out.push(EntityData::SpiderFlags(mob.spider_flags));
+    }
+    if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Blaze && mob.blaze_flags != 0 {
+        // `Blaze.DATA_FLAGS_ID`：缺省 0，蓄力位是第 0 位，客户端按它显示着火。
+        // `Blaze.DATA_FLAGS_ID`: default 0; bit 0 is the charge the client renders as fire.
+        out.push(EntityData::BlazeFlags(mob.blaze_flags));
     }
     out
 }
