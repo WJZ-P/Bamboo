@@ -57,83 +57,26 @@ export interface ServerSettings {
   generateStructures: boolean;
   /** 超平坦预设的 JSON 原文，只在 levelType 是 flat 时生效。 */
   generatorSettings: string;
+  /** 实体并行线程数：0 = 自动（按 CPU 核数），1 = 不并行，2 以上 = 线程数。 */
   entityThreads: number;
-  /** 每只生物每刻最多处理几次推挤，0 = 不限（精确模式）。 */
+  /** 每只生物每刻最多被推挤几次，0 = 不限（和官方一样）。 */
   maxEntityCollisions: number;
-  /** 三档降频的降频档起点（格），0 = 不启用。 */
+  /** 生物降频距离（格），0 = 不降频。 */
   mobThrottleDistance: number;
-  /** 三档降频的休眠档起点（格），0 = 不启用。 */
+  /** 生物休眠距离（格），0 = 不休眠。 */
   mobSleepDistance: number;
-  /** 休眠生物每刻唤醒名额的倍率，1 = Paper 缺省。 */
-  mobWakeupsScale: number;
-  /** 独立寻路阶段（实验）：结果晚一刻交给生物，转向最多慢 0.05 秒。 */
-  mobPathfindingPhase: boolean;
-  /** 每个岛每刻最多展开的 A* 节点数，0 = 65536。只在寻路阶段打开时生效。 */
-  mobPathfindingBudget: number;
-  /** 寻路失败冷却（实验）：连续失败的生物歇 2 秒再算。只在寻路阶段打开时生效。 */
-  mobPathfindingFailCooldown: boolean;
-  /** 被困村民降频（Purpur lobotomize）：四面受困的村民按间隔运行大脑。 */
-  villagerLobotomize: boolean;
-  /** 被困村民大脑运行间隔（刻），推荐 100。 */
-  villagerLobotomizeInterval: number;
-  /** 为真时只对已锁定交易（经验 > 0）的被困村民降频。 */
-  villagerLobotomizeWaitTradeLock: boolean;
-  /** 睡觉村民大脑运行间隔（刻），0 = 关闭，推荐 5。 */
-  villagerSleepBrainInterval: number;
-  /** 红石缓存（实验），设置页里可以开关。 */
-  redstoneCache: boolean;
+  /** 区块生成线程数，0 = 自动。 */
   chunkWorkerThreads: number;
-  /** 世界生成缓存：地形 / 地物上限（MiB）和空闲释放秒数。 */
-  worldgenTerrainCacheMb: number;
-  worldgenFeatureCacheMb: number;
-  worldgenCacheIdleSeconds: number;
-  deliveriesPerTick: number;
-  reclaimsPerTick: number;
-  islandThreads: number;
-  islands: boolean;
+  /** 自然刷怪按玩家算上限。 */
+  spawnPerPlayerCap: boolean;
   /**
-   * 控制台（终端和这个界面）的日志级别，写进 bamboo.toml 的 log_level；RUST_LOG 环境变量优先。
+   * 控制台（终端和这个界面）和 logs/latest.log 的日志级别，写进 bamboo.toml 的 log_level；
+   * RUST_LOG 环境变量优先。
    *
-   * The console (terminal and this UI) log level, written to log_level in
-   * bamboo.toml; the RUST_LOG environment variable takes priority.
+   * The console (terminal and this UI) and logs/latest.log level, written to
+   * log_level in bamboo.toml; the RUST_LOG environment variable takes priority.
    */
   logLevel: LogLevelName;
-  /**
-   * logs/latest.log 的级别，写进 bamboo.toml 的 log_file_level；空串表示和 logLevel 一样。
-   *
-   * The level of logs/latest.log, written to log_file_level in bamboo.toml;
-   * empty means the same as logLevel.
-   */
-  logFileLevel: LogLevelName | "";
-  /**
-   * 追加的 EnvFilter 指令，按模块细调级别，写进 bamboo.toml 的 log_filter。
-   *
-   * Extra EnvFilter directives for per-module levels, written to log_filter
-   * in bamboo.toml.
-   */
-  logFilter: string;
-}
-
-/** 一键性能模式的一组值，字段和 Rust 侧 `PerformancePreset` 一一对应。 */
-export interface PerformancePreset {
-  entityThreads: number;
-  maxEntityCollisions: number;
-  mobThrottleDistance: number;
-  mobSleepDistance: number;
-  mobWakeupsScale: number;
-  mobPathfindingPhase: boolean;
-  mobPathfindingBudget: number;
-  mobPathfindingFailCooldown: boolean;
-  villagerLobotomize: boolean;
-  villagerLobotomizeInterval: number;
-  villagerLobotomizeWaitTradeLock: boolean;
-  villagerSleepBrainInterval: number;
-}
-
-/** 推荐值和恢复原版精确模式的两套值，都由 Rust 侧集中定义。 */
-export interface PerformancePresets {
-  recommended: PerformancePreset;
-  exact: PerformancePreset;
 }
 
 export type LogLevel = "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE";
@@ -175,11 +118,6 @@ export const loadSettings = () => invoke<ServerSettings>("load_settings");
 export const saveSettings = (settings: ServerSettings) =>
   invoke<void>("save_settings", { settings });
 export const defaultSettings = () => invoke<ServerSettings>("default_settings");
-/** 一键性能模式的推荐值和恢复原版精确模式的值。 */
-export const performancePresets = () => invoke<PerformancePresets>("performance_presets");
-/** 以已保存的设置为基准套用预设，结果只改那八项；其它字段原样保留。 */
-export const mergePerformancePreset = (saved: ServerSettings, preset: PerformancePreset) =>
-  invoke<ServerSettings>("merge_performance_preset", { saved, preset });
 export const recentLogs = () => invoke<LogLine[]>("recent_logs");
 export const recentMetrics = () => invoke<MetricsSample[]>("recent_metrics");
 

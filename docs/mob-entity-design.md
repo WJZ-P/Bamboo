@@ -76,10 +76,10 @@ Paper 和 Folia 对寻路算法本身都没动。Folia 的刷怪上限每个区�
 
 先不做：特别长的路径跨多刻后台算（需要区块的只读快照）；群体流场。等实测证明预算不够再说。
 
-#### 4.1.1 独立寻路阶段（开关，缺省关）
+#### 4.1.1 独立寻路阶段（开关，2026-12-01 起缺省开）
 
 配置键 `mob_pathfinding_phase` / `mob_pathfinding_budget` /
-`mob_pathfinding_fail_cooldown`，都缺省关，不进存档、不同步客户端。关着时
+`mob_pathfinding_fail_cooldown`，2026-12-01 起缺省开（`bamboo.toml` 的高级项），不进存档、不同步客户端。关着时
 `create_path_to` 照官方当场同步算，所有调用点的语句顺序和官方一致；打开后：
 
 1. 算阶段里 `create_path_to` 把请求挂在 `Navigation.pending_request` 上并返回
@@ -259,18 +259,18 @@ Paper 和 Folia 对寻路算法本身都没动。Folia 的刷怪上限每个区�
 
 | 差异 | 玩家能感觉到什么 | 开关 |
 |---|---|---|
-| 寻路结果晚一刻 | 转向晚 50 毫秒 | 有，`bamboo.toml` 的 `mob_pathfinding_phase`，缺省 `false`（关，精确模式） |
+| 寻路结果晚一刻 | 转向晚 50 毫秒 | 有，`bamboo.toml` 的高级项 `mob_pathfinding_phase`，2026-12-01 起缺省 `true`（性能优先；对拍和探针显式关） |
 | 感知到的是本刻开始时的状态 | 无感 | 并行模型自带 |
-| 降频档 | 远处生物反应慢 0.1–0.2 秒 | 有，`bamboo.toml` 的 `mob_throttle_distance`，缺省 `0`（关，精确模式），推荐 32 |
-| 休眠档 | 远处生物基本不动；靠生物自己走进陷阱的农场变慢 | 有，`bamboo.toml` 的 `mob_sleep_distance`，缺省 `0`（关，精确模式），推荐 64 |
+| 降频档 | 远处生物反应慢 0.1–0.2 秒 | 有，`bamboo.toml` 的 `mob_throttle_distance`，2026-12-01 起缺省 `32`；`0` = 关（精确模式） |
+| 休眠档 | 远处生物基本不动；靠生物自己走进陷阱的农场变慢 | 有，`bamboo.toml` 的 `mob_sleep_distance`，2026-12-01 起缺省 `64`；`0` = 关（精确模式） |
 | 寻路预算用完后顺延 | 极端拥挤时个别生物多等几刻 | 有，`bamboo.toml` 的 `mob_pathfinding_budget`，缺省 `0`（用 65536） |
-| 寻路失败冷却 | 够不着的怪重试变稀 | 有，`bamboo.toml` 的 `mob_pathfinding_fail_cooldown`，缺省 `false` |
-| 挤压上限（`max_entity_collisions`） | 上百只挤一格时推力不完全：每只每刻只处理前 N 次推挤，被推的次数少了、挤成一团时散开得慢；`maxEntityCramming` 的挤压伤害规则照官方不变 | 有，`bamboo.toml` 的 `max_entity_collisions`，缺省 `0`（关，精确模式） |
+| 寻路失败冷却 | 够不着的怪重试变稀 | 有，`bamboo.toml` 的高级项 `mob_pathfinding_fail_cooldown`，2026-12-01 起缺省 `true` |
+| 挤压上限（`max_entity_collisions`） | 上百只挤一格时推力不完全：每只每刻只处理前 N 次推挤，被推的次数少了、挤成一团时散开得慢；`maxEntityCramming` 的挤压伤害规则照官方不变 | 有，`bamboo.toml` 的 `max_entity_collisions`，2026-12-01 起缺省 `8`；`0` = 关（精确模式） |
 | 刷怪上限按玩家算 | 多人时每人附近的怪更均匀 | 有 |
 
 **独立寻路阶段**（`mob_pathfinding_phase` / `mob_pathfinding_budget` /
-`mob_pathfinding_fail_cooldown`，三项缺省都是关）：关着时寻路照官方当场同步算，
-所有对拍和探针都跑在这一档。打开后的差异：转向晚一刻；同一刻同一只生物只算
+`mob_pathfinding_fail_cooldown`，2026-12-01 起缺省开，见 `docs/configuration.md`）：关着时寻路照官方当场同步算，
+所有对拍和探针都显式跑在这一档。打开后的差异：转向晚一刻；同一刻同一只生物只算
 最后一条请求；同一刻起点格、终点、体型、导航类型都相同的请求合并成一次搜索；
 预算按 `maxVisitedNodes * multiplier` 的**上界**累加（实际展开数不会超过它，
 所以永远不会超预算，但可能比实际需要更早顺延）；等待期间沿旧路径走；挂起
@@ -282,8 +282,8 @@ Paper 和 Folia 对寻路算法本身都没动。Folia 的刷怪上限每个区�
 `max_entity_collisions` 是 Paper 的 `collisions.maxEntityCollisions`（缺省 8）：
 `LivingEntity.pushEntities` 里每只生物每刻最多处理 N 次推挤，上限下推到范围查询，
 够数就停止枚举。它不是官方游戏规则，不改变 `maxEntityCramming` 的判定式
-（那个规则按**完整**的候选名单算伤害，见 4.4）。缺省关（`0`）= 官方行为、
-所有逐刻对拍和探针都跑在这一档；打开后每条 `PushMob` 命令数被截到 N，
+（那个规则按**完整**的候选名单算伤害，见 4.4）。`0` = 官方行为（2026-12-01 起缺省 8），
+所有逐刻对拍和探针都显式跑在这一档；打开后每条 `PushMob` 命令数被截到 N，
 串行的命令落地阶段是刷怪塔里唯一并行化救不了的热点（5.22.3）。
 计数按岛的刻号归零，精确和并行两种驱动行为一致，结果仍和线程数无关。
 

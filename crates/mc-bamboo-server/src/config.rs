@@ -41,6 +41,16 @@ pub enum ForwardingMode {
 pub use mc_bamboo_game::DirectorMode;
 
 /// 服务端运行参数。
+///
+/// [`ServerConfig::default()`] 是不读配置文件的嵌入用法（测试、对拍、压测）的缺省：生物和
+/// 实体各项（实体线程、推挤上限、降频 / 休眠、寻路阶段、村民降频）都是官方逐位一致的值。
+/// 命令行版和桌面版读 `bamboo.toml`，那边的缺省是性能优先，见
+/// `config_files::BambooConfig::default`。
+///
+/// Server run parameters. [`ServerConfig::default()`] is the embedded default
+/// (tests, oracles, load tests) that reads no file: every mob and entity knob
+/// is the bit-exact vanilla value. The CLI and the desktop read `bamboo.toml`,
+/// whose defaults are the performance values (`config_files::BambooConfig`).
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     /// 服务器列表里显示的介绍文字。

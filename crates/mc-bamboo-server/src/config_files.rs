@@ -21,7 +21,7 @@ use mc_bamboo_game::{
     MAX_ENTITY_THREADS, MAX_ISLAND_DEAD_SECONDS, MAX_ISLAND_THREADS, MAX_MAIL_BUDGET,
     MAX_MOB_DISTANCE, MAX_MOB_WAKEUPS_SCALE, MAX_PATHFINDING_BUDGET, MAX_VILLAGER_BRAIN_INTERVAL,
     MIN_ISLAND_DEAD_SECONDS, MailBudget, island_dead_seconds_from_env, island_threads_from_env,
-    islands_from_env, recommended_island_threads,
+    islands_from_env, recommended_entity_threads, recommended_island_threads,
     server_properties::{self, ServerProperties},
     world_options::WorldGenConfig,
     worldgen_cache::WorldgenCacheSettings,
@@ -175,19 +175,35 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "max-world-size",
 ];
 
-/// `bamboo.toml` 里的全部键。
-const BAMBOO_KEYS: &[&str] = &[
+/// `bamboo.toml` 里写出来、界面和文档里列出的项：开服的人看得懂、可能要改的那几项。
+/// 第一次启动只写这些；每次写回都写全。
+///
+/// The `bamboo.toml` keys that are written out and listed in the UI and the
+/// docs: the few a server owner understands and may want to change. A first
+/// start writes only these; every write-back writes all of them.
+const VISIBLE_KEYS: &[&str] = &[
+    "entity_threads",
+    "max_entity_collisions",
+    "mob_throttle_distance",
+    "mob_sleep_distance",
+    "chunk_worker_threads",
+    "spawn_per_player_cap",
     "pre_play_timeout_seconds",
     "max_pre_play_connections",
     "keep_alive_seconds",
     "forwarding",
     "forwarding_secret",
-    "auth_connect_timeout_seconds",
-    "auth_read_timeout_seconds",
-    "entity_threads",
-    "max_entity_collisions",
-    "mob_throttle_distance",
-    "mob_sleep_distance",
+    "log_level",
+];
+
+/// 高级项：首次启动不写进文件，界面和配置说明的表里也不列，缺省直接取性能值。文件里
+/// 手写了照样生效（排查问题用），写回时原样保留。
+///
+/// Advanced keys: a first start does not write them and neither the UI nor
+/// the configuration table lists them; their defaults are the performance
+/// values. A hand-written one still takes effect (for diagnosis) and is kept
+/// on write-back.
+const ADVANCED_KEYS: &[&str] = &[
     "mob_wakeups_scale",
     "mob_pathfinding_phase",
     "mob_pathfinding_budget",
@@ -197,23 +213,68 @@ const BAMBOO_KEYS: &[&str] = &[
     "villager_lobotomize_wait_trade_lock",
     "villager_sleep_brain_interval",
     "redstone_cache",
-    "chunk_worker_threads",
-    "director_mode",
-    "worldgen_terrain_cache_mb",
-    "worldgen_feature_cache_mb",
-    "worldgen_cache_idle_seconds",
-    "spawn_per_player_cap",
-    "deliveries_per_tick",
-    "reclaims_per_tick",
     "island_threads",
     "islands",
     "island_dead_seconds",
-    "log_level",
+    "director_mode",
+    "deliveries_per_tick",
+    "reclaims_per_tick",
+    "worldgen_terrain_cache_mb",
+    "worldgen_feature_cache_mb",
+    "worldgen_cache_idle_seconds",
+    "auth_connect_timeout_seconds",
+    "auth_read_timeout_seconds",
     "log_file_level",
     "log_filter",
 ];
 
-/// Bamboo 自己的配置项。每一项都对应 [`ServerConfig`] 里的一个字段。
+/// 老版本写出的 `bamboo.toml` 的第一行。老版本每次启动都把全部键连同缺省值写回，
+/// 分不出哪些是用户自己选的；见 [`forget_old_defaults`]。
+///
+/// The first line of a `bamboo.toml` written by an older version. Older
+/// versions wrote every key with its default on every start, so a chosen
+/// value cannot be told from a default one; see [`forget_old_defaults`].
+const OLD_HEADER: &str = "# Bamboo 服务端自己的配置。官方 server.properties 里的项不在这里。";
+
+/// 文件里手写了的高级项。写回时照样写出（值等于缺省也写），这样用户写过的值不会
+/// 被换掉。只是记账，不算配置的一部分：比较两份配置时不看它。
+///
+/// The advanced keys the file sets by hand. They are written back even when
+/// equal to the default, so a value the user wrote is never replaced. This is
+/// bookkeeping, not configuration: comparing two configurations ignores it.
+#[derive(Debug, Clone, Default)]
+pub struct WrittenAdvanced(BTreeSet<&'static str>);
+
+impl WrittenAdvanced {
+    /// 文件里有没有手写这一项。
+    ///
+    /// Whether the file sets this key by hand.
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.contains(key)
+    }
+
+    /// 手写了的高级项的键名，按字母序。
+    ///
+    /// The hand-written advanced keys, in alphabetical order.
+    pub fn keys(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.0.iter().copied()
+    }
+}
+
+impl PartialEq for WrittenAdvanced {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for WrittenAdvanced {}
+
+/// Bamboo 自己的配置项，按 `bamboo.toml` 里的写法存（`entity_threads = 0` 是「自动」）。
+/// 变成运行时的 [`ServerConfig`] 见 [`BambooConfig::apply_to`]。
+///
+/// Bamboo's own settings as `bamboo.toml` spells them (`entity_threads = 0`
+/// means automatic). [`BambooConfig::apply_to`] turns them into the runtime
+/// [`ServerConfig`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BambooConfig {
     /// 连接进入游戏之前可以停留的总时长。
@@ -226,102 +287,118 @@ pub struct BambooConfig {
     pub forwarding: ForwardingMode,
     /// Velocity 现代转发用的签名密钥。
     pub forwarding_secret: String,
-    /// 连接 session server 的时限。
+    /// 连接 session server 的时限（高级项）。
     pub auth_connect_timeout: Duration,
-    /// 等 session server 吐下一段字节的时限。
+    /// 等 session server 吐下一段字节的时限（高级项）。
     pub auth_read_timeout: Duration,
-    /// 实体阶段线程数。0 = 精确驱动（和官方逐位一致）；≥ 1 = 并行驱动（实验）。
-    pub entity_threads: usize,
-    /// 每只生物每刻最多处理几次推挤（0 = 不限，精确模式）。
+    /// 实体并行线程数：0 = 自动（[`recommended_entity_threads`]）；1 = 不并行（逐个落地的
+    /// 串行驱动，和官方逐位一致）；≥ 2 = 这么多条线程。
     ///
-    /// Per-mob per-tick push cap (0 = unlimited, exact mode).
+    /// Entity threads: 0 is automatic ([`recommended_entity_threads`]); 1 is
+    /// no parallelism (the serial driver, bit for bit vanilla); 2 or more is
+    /// that many threads.
+    pub entity_threads: usize,
+    /// 每只生物每刻最多处理几次推挤（缺省 8；0 = 不限，和官方一样）。
+    ///
+    /// Per-mob per-tick push cap (default 8; 0 = unlimited, like vanilla).
     pub max_entity_collisions: usize,
-    /// 三档降频的两个距离边界（0 = 关，精确模式）：降频档起点、休眠档起点。
+    /// 三档降频的两个距离边界（缺省 32 / 64；0 = 关）：降频档起点、休眠档起点。
+    ///
+    /// The two distance tiers (default 32 / 64; 0 = off): throttle and sleep.
     pub mob_throttle_distance: i32,
     pub mob_sleep_distance: i32,
-    /// 每刻唤醒名额的倍率（1 = Paper 的缺省值）。
+    /// 每刻唤醒名额的倍率（高级项，1 = Paper 的缺省值）。
     pub mob_wakeups_scale: usize,
-    /// 独立寻路阶段（实验，缺省关）和每岛每刻节点预算 / 失败冷却。
+    /// 独立寻路阶段和每岛每刻节点预算 / 失败冷却（高级项，缺省开 / 0 = 65536 / 开）。
     ///
-    /// The opt-in pathfinding phase, its per-island node budget, and the failure cooldown.
+    /// The pathfinding phase, its per-island node budget and the failure
+    /// cooldown (advanced; default on / 0 = 65536 / on).
     pub mob_pathfinding_phase: bool,
     pub mob_pathfinding_budget: u32,
     pub mob_pathfinding_fail_cooldown: bool,
-    /// 被困村民与睡觉村民大脑降频配置（缺省关）。
+    /// 被困村民与睡觉村民大脑降频（高级项，缺省开 / 100 刻 / 等交易锁定 / 5 刻）。
+    ///
+    /// Stuck and sleeping villager brain throttling (advanced; default on /
+    /// 100 ticks / wait for the trade lock / 5 ticks).
     pub villager_lobotomize: bool,
     pub villager_lobotomize_interval: i32,
     pub villager_lobotomize_wait_trade_lock: bool,
     pub villager_sleep_brain_interval: i32,
-    /// 红石缓存（实验）：结果和官方逐位一致，打开后对大型红石电路有效。默认关。
+    /// 红石缓存（高级项，实验，缺省关）：结果和官方逐位一致，对大型红石电路有效。
     pub redstone_cache: bool,
-    /// 区块计算池的线程数。0 = 内联执行器（默认）；≥ 1 = 常驻后台线程。
+    /// 区块计算池的线程数。0 = 自动（真实地形用核数一半，夹在 2 到 8；超平坦内联）。
     pub chunk_worker_threads: usize,
-    /// Director 的推进方式：`thread`（缺省；没有计算池时按 `tick`）或 `tick`（留作排查）。
+    /// Director 的推进方式（高级项）：`thread`（缺省；没有计算池时按 `tick`）或 `tick`。
     ///
-    /// How the Director advances: `thread` (default; runs as `tick` without a
-    /// compute pool) or `tick` (kept for diagnosis).
+    /// How the Director advances (advanced): `thread` (default; `tick` without
+    /// a compute pool) or `tick`.
     pub director_mode: DirectorMode,
-    /// 世界生成缓存：地形缓存上限、地物缓存上限（MiB）和空闲释放秒数。
+    /// 世界生成缓存（高级项）：地形缓存上限、地物缓存上限（MiB）和空闲释放秒数。
     /// 只影响内存和速度，不影响生成结果。
     ///
-    /// Worldgen caches: terrain and feature limits (MiB) and the idle-release
-    /// delay. They affect memory and speed, never the generated world.
+    /// Worldgen caches (advanced): terrain and feature limits (MiB) and the
+    /// idle-release delay. They affect memory and speed, never the world.
     pub worldgen_cache: WorldgenCacheSettings,
     /// 自然刷怪按玩家算上限（默认 true）；false 只剩官方的全局上限。
     ///
     /// Per-player natural spawn caps (default true); false keeps only the
     /// vanilla global cap.
     pub spawn_per_player_cap: bool,
-    /// Director 信箱每刻交付区块的个数上限，0 表示不限。
+    /// Director 信箱每刻交付区块的个数上限（高级项），0 表示不限。
     pub deliveries_per_tick: usize,
-    /// Director 信箱每刻收回区块的个数上限，0 表示不限。
+    /// Director 信箱每刻收回区块的个数上限（高级项），0 表示不限。
     pub reclaims_per_tick: usize,
-    /// 岛的 tick 线程数：0 = 齐步、内联（精确模式）；≥ 1 = 分离、和主控并行（默认逻辑核数的
-    /// 一半，夹在 2 到 8 之间，见 `mc_bamboo_game::recommended_island_threads`）。环境变量
+    /// 岛的 tick 线程数（高级项）：0 = 齐步、内联（精确模式）；≥ 1 = 分离、和主控并行。
+    /// 文件里没写时每次启动按这台机器算（[`recommended_island_threads`]）。环境变量
     /// `BAMBOO_ISLAND_THREADS` 在运行时盖过它，但不写回文件。
     ///
-    /// Island tick threads: 0 is lockstep, inline (exact mode); 1 or more is
-    /// detached, parallel to the master (default half the logical cores,
-    /// clamped to 2..=8, see `mc_bamboo_game::recommended_island_threads`).
-    /// `BAMBOO_ISLAND_THREADS` overrides it at run time but is never written
-    /// back to the file.
+    /// Island tick threads (advanced): 0 is lockstep, inline (exact mode); 1
+    /// or more is detached. Without a value in the file it is worked out for
+    /// this machine on every start ([`recommended_island_threads`]).
+    /// `BAMBOO_ISLAND_THREADS` overrides it at run time and is never written
+    /// back.
     pub island_threads: usize,
-    /// 多岛：`true`（默认）= 分区器把相距很远的玩家群拆成各自的岛；`false` = 整个世界一个
-    /// 岛（精确模式）。环境变量 `BAMBOO_ISLANDS` 在运行时盖过它，不写回文件。
+    /// 多岛（高级项）：`true`（默认）= 分区器把相距很远的玩家群拆成各自的岛；`false` =
+    /// 整个世界一个岛（精确模式）。环境变量 `BAMBOO_ISLANDS` 在运行时盖过它。
     ///
-    /// Multi-island mode: `true` (the default) lets the partitioner split
-    /// distant groups onto their own islands; `false` keeps the whole world
-    /// one island (exact mode). `BAMBOO_ISLANDS` overrides it at run time and
-    /// is never written back to the file.
+    /// Multi-island mode (advanced): `true` (the default) lets the partitioner
+    /// split distant groups onto their own islands; `false` keeps one island
+    /// (exact mode). `BAMBOO_ISLANDS` overrides it at run time.
     pub islands: bool,
-    /// 多岛的混合驱动下判死的时限：一个岛的同一刻在 tick 线程上连续跑超过这么久，它的
-    /// 玩家被断开、区块从上次存盘重新加载（默认 30 秒）。环境变量
-    /// `BAMBOO_ISLAND_DEAD_SECONDS` 在运行时盖过它，不写回文件。
+    /// 多岛的混合驱动下判死的时限（高级项，默认 30 秒）。环境变量
+    /// `BAMBOO_ISLAND_DEAD_SECONDS` 在运行时盖过它。
     ///
-    /// The dead-island timeout under the multi-island hybrid drive: an
-    /// island whose tick runs on its thread longer than this has its players
-    /// disconnected and its chunks reloaded from the last save (default 30
-    /// s). `BAMBOO_ISLAND_DEAD_SECONDS` overrides it at run time and is never
-    /// written back to the file.
+    /// The dead-island timeout under the hybrid drive (advanced, default 30
+    /// s). `BAMBOO_ISLAND_DEAD_SECONDS` overrides it at run time.
     pub island_dead_timeout: Duration,
     /// 全局日志级别（error/warn/info/debug/trace），缺省 info。`RUST_LOG` 优先。
     ///
     /// Global log level (error/warn/info/debug/trace), default info.
     /// `RUST_LOG` takes priority.
     pub log_level: String,
-    /// `logs/latest.log` 的级别，缺省空，表示跟 `log_level` 一样。`RUST_LOG` 优先。
+    /// `logs/latest.log` 的级别（高级项），缺省空，表示跟 `log_level` 一样。
     ///
-    /// Level of `logs/latest.log`; default empty, meaning the same as
-    /// `log_level`. `RUST_LOG` takes priority.
+    /// Level of `logs/latest.log` (advanced); default empty, meaning the same
+    /// as `log_level`.
     pub log_file_level: String,
-    /// 追加到级别上的 `EnvFilter` 指令（按模块细调），缺省空。
+    /// 追加到级别上的 `EnvFilter` 指令（高级项，按模块细调），缺省空。
     ///
-    /// Extra `EnvFilter` directives appended to the level (per-module tuning),
-    /// default empty.
+    /// Extra `EnvFilter` directives appended to the level (advanced,
+    /// per-module tuning), default empty.
     pub log_filter: String,
+    /// 文件里手写了的高级项，写回时保留。
+    ///
+    /// The advanced keys the file sets by hand, kept on write-back.
+    pub written_advanced: WrittenAdvanced,
 }
 
 impl Default for BambooConfig {
+    /// 缺省就是性能优先的值（用户 2026-12-01 定的准则）：玩家体感差距不大的不一致可以
+    /// 接受。和官方的差别见 README「缺省是性能优先」。
+    ///
+    /// The defaults are the performance values (user decision, 2026-12-01):
+    /// differences players hardly notice are accepted. README lists what
+    /// differs from vanilla.
     fn default() -> Self {
         let defaults = ServerConfig::default();
         Self {
@@ -332,20 +409,24 @@ impl Default for BambooConfig {
             forwarding_secret: defaults.forwarding_secret,
             auth_connect_timeout: defaults.auth_connect_timeout,
             auth_read_timeout: defaults.auth_read_timeout,
-            entity_threads: defaults.entity_threads,
-            max_entity_collisions: defaults.max_entity_collisions,
-            mob_throttle_distance: defaults.mob_throttle_distance,
-            mob_sleep_distance: defaults.mob_sleep_distance,
-            mob_wakeups_scale: defaults.mob_wakeups_scale,
-            mob_pathfinding_phase: false,
+            // 0 = 自动，按核数算，见 `recommended_entity_threads`。
+            // 0 = automatic, by core count; see `recommended_entity_threads`.
+            entity_threads: 0,
+            max_entity_collisions: 8,
+            mob_throttle_distance: 32,
+            mob_sleep_distance: 64,
+            mob_wakeups_scale: 1,
+            mob_pathfinding_phase: true,
+            // 0 = 65536 个节点。
+            // 0 = 65536 nodes.
             mob_pathfinding_budget: 0,
-            mob_pathfinding_fail_cooldown: false,
-            villager_lobotomize: defaults.villager_lobotomize,
-            villager_lobotomize_interval: defaults.villager_lobotomize_interval,
-            villager_lobotomize_wait_trade_lock: defaults.villager_lobotomize_wait_trade_lock,
-            villager_sleep_brain_interval: defaults.villager_sleep_brain_interval,
-            redstone_cache: defaults.redstone_cache,
-            chunk_worker_threads: defaults.chunk_worker_threads,
+            mob_pathfinding_fail_cooldown: true,
+            villager_lobotomize: true,
+            villager_lobotomize_interval: 100,
+            villager_lobotomize_wait_trade_lock: true,
+            villager_sleep_brain_interval: 5,
+            redstone_cache: false,
+            chunk_worker_threads: 0,
             director_mode: defaults.director_mode,
             worldgen_cache: defaults.worldgen_cache,
             spawn_per_player_cap: defaults.spawn_per_player_cap,
@@ -355,185 +436,283 @@ impl Default for BambooConfig {
             // The file default ignores the environment: the variable only
             // overrides at run time and must never be written back.
             island_threads: recommended_island_threads(),
-            // 文件里的缺省也不跟环境变量走，理由同上。
-            // The file default ignores the environment for the same reason.
             islands: DEFAULT_ISLANDS,
             island_dead_timeout: Duration::from_secs(DEFAULT_ISLAND_DEAD_SECONDS),
             log_level: "info".to_owned(),
             log_file_level: String::new(),
             log_filter: String::new(),
+            written_advanced: WrittenAdvanced::default(),
         }
     }
 }
 
 impl BambooConfig {
-    /// 每一项写一行中文注释，说明它是什么、默认值是多少。
-    fn to_toml(&self) -> String {
+    /// 把这些项放进运行时的 [`ServerConfig`]。`entity_threads = 0` 换成这台机器的自动值、
+    /// `1` 换成串行驱动；岛的三项先看环境变量（对拍、探针整进程切精确模式用）。
+    ///
+    /// Put these settings into the runtime [`ServerConfig`].
+    /// `entity_threads = 0` becomes this machine's automatic count and `1` the
+    /// serial driver; the three island keys yield to their environment
+    /// variables (oracles and probes put a whole process in exact mode).
+    pub fn apply_to(&self, config: &mut ServerConfig) {
+        config.pre_play_timeout = self.pre_play_timeout;
+        config.max_pre_play_connections = self.max_pre_play_connections;
+        config.keep_alive_interval = self.keep_alive_interval;
+        config.forwarding = self.forwarding;
+        config.forwarding_secret = self.forwarding_secret.clone();
+        config.auth_connect_timeout = self.auth_connect_timeout;
+        config.auth_read_timeout = self.auth_read_timeout;
+        config.entity_threads = self.resolved_entity_threads();
+        config.max_entity_collisions = self.max_entity_collisions;
+        config.mob_throttle_distance = self.mob_throttle_distance;
+        config.mob_sleep_distance = self.mob_sleep_distance;
+        config.mob_wakeups_scale = self.mob_wakeups_scale;
+        config.mob_pathfinding_phase = self.mob_pathfinding_phase;
+        config.mob_pathfinding_budget = self.mob_pathfinding_budget;
+        config.mob_pathfinding_fail_cooldown = self.mob_pathfinding_fail_cooldown;
+        config.villager_lobotomize = self.villager_lobotomize;
+        config.villager_lobotomize_interval = self.villager_lobotomize_interval;
+        config.villager_lobotomize_wait_trade_lock = self.villager_lobotomize_wait_trade_lock;
+        config.villager_sleep_brain_interval = self.villager_sleep_brain_interval;
+        config.redstone_cache = self.redstone_cache;
+        config.chunk_worker_threads = self.chunk_worker_threads;
+        config.director_mode = self.director_mode;
+        config.worldgen_cache = self.worldgen_cache;
+        config.spawn_per_player_cap = self.spawn_per_player_cap;
+        config.mail_budget = MailBudget {
+            deliveries: self.deliveries_per_tick,
+            reclaims: self.reclaims_per_tick,
+        };
+        config.island_threads = island_threads_from_env().unwrap_or(self.island_threads);
+        config.islands = islands_from_env().unwrap_or(self.islands);
+        config.island_dead_timeout =
+            island_dead_seconds_from_env().map_or(self.island_dead_timeout, Duration::from_secs);
+    }
+
+    /// 运行时真正用的实体线程数（[`ServerConfig::entity_threads`] 的写法：0 = 串行驱动）。
+    ///
+    /// The entity thread count actually used, in [`ServerConfig::entity_threads`]
+    /// terms (0 = the serial driver).
+    pub fn resolved_entity_threads(&self) -> usize {
+        match self.entity_threads {
+            0 => recommended_entity_threads(),
+            1 => 0,
+            threads => threads.min(MAX_ENTITY_THREADS),
+        }
+    }
+
+    /// 每个键在文件里的写法，按 [`VISIBLE_KEYS`]、[`ADVANCED_KEYS`] 的顺序。
+    ///
+    /// Every key as the file spells it, in [`VISIBLE_KEYS`] then
+    /// [`ADVANCED_KEYS`] order.
+    fn entries(&self) -> Vec<(&'static str, String)> {
         let forwarding = match self.forwarding {
             ForwardingMode::Off => "off",
             ForwardingMode::Legacy => "legacy",
             ForwardingMode::Modern => "modern",
         };
-        let secret = toml_string(&self.forwarding_secret);
-        format!(
+        vec![
+            ("entity_threads", self.entity_threads.to_string()),
+            (
+                "max_entity_collisions",
+                self.max_entity_collisions.to_string(),
+            ),
+            (
+                "mob_throttle_distance",
+                self.mob_throttle_distance.to_string(),
+            ),
+            ("mob_sleep_distance", self.mob_sleep_distance.to_string()),
+            (
+                "chunk_worker_threads",
+                self.chunk_worker_threads.to_string(),
+            ),
+            (
+                "spawn_per_player_cap",
+                self.spawn_per_player_cap.to_string(),
+            ),
+            (
+                "pre_play_timeout_seconds",
+                self.pre_play_timeout.as_secs().to_string(),
+            ),
+            (
+                "max_pre_play_connections",
+                self.max_pre_play_connections.to_string(),
+            ),
+            (
+                "keep_alive_seconds",
+                self.keep_alive_interval.as_secs().to_string(),
+            ),
+            ("forwarding", toml_string(forwarding)),
+            ("forwarding_secret", toml_string(&self.forwarding_secret)),
+            ("log_level", toml_string(&self.log_level)),
+            ("mob_wakeups_scale", self.mob_wakeups_scale.to_string()),
+            (
+                "mob_pathfinding_phase",
+                self.mob_pathfinding_phase.to_string(),
+            ),
+            (
+                "mob_pathfinding_budget",
+                self.mob_pathfinding_budget.to_string(),
+            ),
+            (
+                "mob_pathfinding_fail_cooldown",
+                self.mob_pathfinding_fail_cooldown.to_string(),
+            ),
+            ("villager_lobotomize", self.villager_lobotomize.to_string()),
+            (
+                "villager_lobotomize_interval",
+                self.villager_lobotomize_interval.to_string(),
+            ),
+            (
+                "villager_lobotomize_wait_trade_lock",
+                self.villager_lobotomize_wait_trade_lock.to_string(),
+            ),
+            (
+                "villager_sleep_brain_interval",
+                self.villager_sleep_brain_interval.to_string(),
+            ),
+            ("redstone_cache", self.redstone_cache.to_string()),
+            ("island_threads", self.island_threads.to_string()),
+            ("islands", self.islands.to_string()),
+            (
+                "island_dead_seconds",
+                self.island_dead_timeout.as_secs().to_string(),
+            ),
+            ("director_mode", toml_string(self.director_mode.name())),
+            ("deliveries_per_tick", self.deliveries_per_tick.to_string()),
+            ("reclaims_per_tick", self.reclaims_per_tick.to_string()),
+            (
+                "worldgen_terrain_cache_mb",
+                self.worldgen_cache.terrain_mb.to_string(),
+            ),
+            (
+                "worldgen_feature_cache_mb",
+                self.worldgen_cache.feature_mb.to_string(),
+            ),
+            (
+                "worldgen_cache_idle_seconds",
+                self.worldgen_cache.idle_seconds.to_string(),
+            ),
+            (
+                "auth_connect_timeout_seconds",
+                self.auth_connect_timeout.as_secs().to_string(),
+            ),
+            (
+                "auth_read_timeout_seconds",
+                self.auth_read_timeout.as_secs().to_string(),
+            ),
+            ("log_file_level", toml_string(&self.log_file_level)),
+            ("log_filter", toml_string(&self.log_filter)),
+        ]
+    }
+
+    /// 要写进文件的高级项：文件里手写了的，加上和缺省值不同的（代码里改过的）。
+    ///
+    /// The advanced keys to write: those the file sets by hand plus those that
+    /// differ from the default (changed in code).
+    fn advanced_to_write(&self) -> Vec<(&'static str, String)> {
+        let defaults: BTreeMap<&str, String> = Self::default().entries().into_iter().collect();
+        self.entries()
+            .into_iter()
+            .filter(|(key, value)| {
+                ADVANCED_KEYS.contains(key)
+                    && (self.written_advanced.contains(key) || defaults.get(key) != Some(value))
+            })
+            .collect()
+    }
+
+    /// 写成 `bamboo.toml`：保留可见的几项每一项一段中文说明；高级项只在文件里手写过
+    /// （或代码里改过）时才写，排在最后。
+    ///
+    /// Render `bamboo.toml`: each visible key with a short Chinese note; the
+    /// advanced keys only when the file set them by hand (or code changed
+    /// them), at the end.
+    fn to_toml(&self) -> String {
+        let value: BTreeMap<&str, String> = self.entries().into_iter().collect();
+        let mut out = format!(
             concat!(
-                "# Bamboo 服务端自己的配置。官方 server.properties 里的项不在这里。\n",
-                "# 改完要重启服务端才生效；值非法时只把那一项换成默认值并记一条警告。\n",
+                "# Bamboo 服务端自己的配置（官方 server.properties 里的项不在这里）。\n",
+                "# 缺省是性能优先：远处的生物降频、休眠，推挤有上限，实体并行算；和官方的差别见 README。\n",
+                "# 改完要重启服务端才生效；值非法时只把那一项换成缺省值并记一条警告。\n",
                 "\n",
-                "# 一个连接从握手到进入游戏的总时长，单位秒，默认 30。\n",
-                "pre_play_timeout_seconds = {}\n",
+                "# ---- 性能 ----\n",
                 "\n",
-                "# 同时处于握手、登录、配置阶段的连接上限，超出的连接直接丢弃，默认 1024。\n",
-                "max_pre_play_connections = {}\n",
-                "\n",
-                "# 发送心跳的间隔，单位秒，默认 15；必须小于客户端的 30 秒读取时限。\n",
-                "keep_alive_seconds = {}\n",
-                "\n",
-                "# 代理转发的模式：off（默认）/ legacy（BungeeCord）/ modern（Velocity）。\n",
-                "forwarding = \"{}\"\n",
-                "\n",
-                "# Velocity 现代转发的签名密钥，和代理 forwarding.secret 的内容相同，默认留空。\n",
-                "forwarding_secret = {}\n",
-                "\n",
-                "# 连接 Mojang session server 的时限，单位秒，默认 5。\n",
-                "auth_connect_timeout_seconds = {}\n",
-                "\n",
-                "# 等 session server 回下一段字节的时限，单位秒，默认 5。\n",
-                "auth_read_timeout_seconds = {}\n",
-                "\n",
-                "# 实体并行线程数（实验）：0 = 精确模式（默认，和官方逐位一致）；>= 1 = 性能模式。\n",
+                "# 实体并行线程数：0 = 自动（缺省，按这台电脑的 CPU 核数算，和区块生成线程加起来不超过核数）；\n",
+                "# 1 = 不并行，生物一个一个算，和官方逐位一致；2 以上 = 用这么多条线程。\n",
                 "entity_threads = {}\n",
                 "\n",
-                "# 每只生物每刻最多处理几次推挤（Paper 的 collisions.maxEntityCollisions）：\n",
-                "# 0 = 不限（默认，和官方逐位一致）；>= 1 = 够数就停止枚举，挤成一团时散开变慢。\n",
-                "# 不影响 maxEntityCramming 的挤压伤害规则。\n",
+                "# 每只生物每刻最多被推挤几次，缺省 8（和 Paper 一样）：挤成一团的生物散开得慢一点，\n",
+                "# 挤压伤害照旧。0 = 不限（和官方一样，刷怪塔里挤着很多生物时会很卡）。\n",
                 "max_entity_collisions = {}\n",
                 "\n",
-                "# 生物三档降频（按到最近玩家的水平距离，三项缺省都是关 = 官方逐位一致）：\n",
-                "# 降频档起点，推荐 32；0 = 不启用降频档。起点外感知 / 决策每 2-4 刻一次，\n",
-                "# 越远越稀；移动、物理、计时器每刻照跑，远处生物反应慢 0.1-0.2 秒。\n",
+                "# 生物降频距离，单位格，缺省 32：离最近的玩家超过这么远，生物每 2-4 刻才想一次\n",
+                "# 下一步做什么，反应慢 0.1-0.2 秒，走路和物理照常。0 = 不降频。\n",
                 "mob_throttle_distance = {}\n",
                 "\n",
-                "# 休眠档起点，推荐 64；0 = 不启用休眠档。起点外每刻只推进计时器，\n",
-                "# 每 20 刻完整 tick 一次但不主动走动，靠生物自己走进陷阱的农场会变慢。\n",
+                "# 生物休眠距离，单位格，缺省 64：离最近的玩家超过这么远，生物基本不动，每秒才完整\n",
+                "# 活动一次；靠生物自己走进陷阱的远处刷怪塔会变慢。0 = 不休眠。\n",
                 "mob_sleep_distance = {}\n",
                 "\n",
-                "# 休眠太久的生物每刻最多唤醒多少只的倍率：1 = Paper 缺省（动物 4 / 怪物 8 /\n",
-                "# 飞行怪物 8 / 其它 4 只每刻），0 按 1 算，合法范围 0..=16。\n",
-                "mob_wakeups_scale = {}\n",
-                "\n",
-                "# 独立寻路阶段（实验，缺省 false = 官方逐位一致）：请求挂起一刻，阶段末尾统一\n",
-                "# 去重、排优先级、按节点预算算，结果下一刻交给生物；转向晚 50 毫秒。\n",
-                "mob_pathfinding_phase = {}\n",
-                "\n",
-                "# 每个岛每刻最多展开的 A* 节点数，0 = 65536。超出的请求顺延，等得越久越先算。\n",
-                "mob_pathfinding_budget = {}\n",
-                "\n",
-                "# 寻路失败冷却（Paper 的数值）：连续失败超过 10 次后 40 刻内不再试。缺省 false。\n",
-                "mob_pathfinding_fail_cooldown = {}\n",
-                "\n",
-                "# 被困村民降频（照 Purpur 的 lobotomize，缺省 false = 官方逐位一致）：\n",
-                "# 四个水平邻格均不可通行时按间隔跑大脑；被打、遇敌、恐慌、交易、钟声立刻回每刻。\n",
-                "villager_lobotomize = {}\n",
-                "# 被困村民大脑运行间隔（刻），推荐 100，合法范围 1..=6000。\n",
-                "villager_lobotomize_interval = {}\n",
-                "# 为真时只对已锁定交易（xp > 0）的被困村民降频，推荐 true。\n",
-                "villager_lobotomize_wait_trade_lock = {}\n",
-                "# 睡觉村民大脑运行间隔（刻）：0 = 关（精确模式），推荐 5，合法范围 0..=6000。\n",
-                "villager_sleep_brain_interval = {}\n",
-                "\n",
-                "# 红石缓存（实验）：结果和官方逐位一致，打开后对大型红石电路有效。默认 false。\n",
-                "redstone_cache = {}\n",
-                "\n",
-                "# 区块计算池的线程数：0（默认）= 自动：真实地形的世界用逻辑核数的一半（夹在 2 到 8），\n",
-                "# 超平坦世界在世界线程上内联做；>= 1 = 交给这么多条常驻后台线程。\n",
-                "# 区块内容一样，只有到达的时刻可能不同。\n",
+                "# 区块生成线程数：0 = 自动（缺省，真实地形用 CPU 核数的一半，夹在 2 到 8；超平坦不用）；\n",
+                "# 1 以上 = 用这么多条线程。区块内容一样，只有到达的时刻可能不同。\n",
                 "chunk_worker_threads = {}\n",
                 "\n",
-                "# Director 的推进方式：\"thread\"（默认）= 另起一条 Director 线程在刻与刻之间继续派活，\n",
-                "# 并把区块的完工组装放进计算池（要有计算池，没有时按 tick）；\"tick\" = 只在世界线程上\n",
-                "# 按整刻推进，留作排查问题用。区块内容一样，只有到达的时刻不同。\n",
-                "director_mode = \"{}\"\n",
-                "\n",
-                "# 世界生成缓存（只影响内存和速度，不影响生成结果）。\n",
-                "# 地形缓存上限，单位 MiB，默认 128（0 到 4096；0 = 不缓存）。\n",
-                "worldgen_terrain_cache_mb = {}\n",
-                "# 地物结果缓存上限，单位 MiB，默认 64（0 到 1024；0 = 不缓存）。\n",
-                "worldgen_feature_cache_mb = {}\n",
-                "# 多少秒没有区块生成就清空这两份缓存，默认 30（0 到 3600；0 = 不清）。\n",
-                "worldgen_cache_idle_seconds = {}\n",
-                "\n",
-                "# 自然刷怪按玩家算上限（默认 true）：每名玩家附近的同类生物不超过官方上限；\n",
+                "# 自然刷怪按玩家算上限（缺省 true）：每名玩家附近的同类生物不超过官方上限；\n",
                 "# false = 只剩官方的全局上限（maxInstancesPerChunk * 刷怪区块数 / 289）。\n",
                 "spawn_per_player_cap = {}\n",
                 "\n",
-                "# Director 信箱每刻最多交付多少个区块，0 表示不限，默认 64。\n",
-                "deliveries_per_tick = {}\n",
+                "# ---- 连接 ----\n",
                 "\n",
-                "# Director 信箱每刻最多收回多少个区块，0 表示不限，默认 64。\n",
-                "reclaims_per_tick = {}\n",
+                "# 一个连接从握手到进入游戏的总时长，单位秒，缺省 30。\n",
+                "pre_play_timeout_seconds = {}\n",
                 "\n",
-                "# 岛的 tick 线程数：0 = 精确模式（岛在世界线程上跑，和官方逐位一致）；\n",
-                "# >= 1 = 岛在这么多条线程上和主控并行跑，区块交付晚一刻。默认是这台机器\n",
-                "# 逻辑核数的一半，夹在 2 到 8 之间（第一次启动时算好写在这里）；多岛时至少 2 条，\n",
-                "# 一个过载的岛才不会拖住别的岛。\n",
-                "island_threads = {}\n",
+                "# 同时处于握手、登录、配置阶段的连接上限，超出的连接直接丢弃，缺省 1024。\n",
+                "max_pre_play_connections = {}\n",
                 "\n",
-                "# 多岛：true = 相距很远的玩家群各自一个岛，并行跑（默认）；false = 整个世界一个岛\n",
-                "# （精确模式）。要求逐位一致的对拍和探针显式选 false。\n",
-                "islands = {}\n",
+                "# 发送心跳的间隔，单位秒，缺省 15；必须小于客户端的 30 秒读取时限。\n",
+                "keep_alive_seconds = {}\n",
                 "\n",
-                "# 多岛时一个岛卡死多久判为死岛，单位秒，默认 30（5 到 3600）：它上面的玩家被断开，\n",
-                "# 它的区块从上次存盘重新加载，之后的改动丢失。只在 islands = true 时有用。\n",
-                "island_dead_seconds = {}\n",
+                "# ---- 代理转发 ----\n",
                 "\n",
-                "# 控制台的日志级别：error / warn / info / debug / trace，默认 info。\n",
-                "# RUST_LOG 环境变量设了就盖过这里；改完要重启服务端才生效。\n",
-                "log_level = \"{}\"\n",
+                "# 代理转发的模式：off（缺省）/ legacy（BungeeCord）/ modern（Velocity）。\n",
+                "forwarding = {}\n",
                 "\n",
-                "# logs/latest.log 的日志级别，默认留空，表示和 log_level 一样。想让控制台保持 info、\n",
-                "# 文件里多记细节，就在这里写 \"debug\" 或 \"trace\"。RUST_LOG 优先。\n",
-                "log_file_level = \"{}\"\n",
+                "# Velocity 现代转发的签名密钥，和代理 forwarding.secret 的内容相同，缺省留空。\n",
+                "forwarding_secret = {}\n",
                 "\n",
-                "# 追加的 EnvFilter 指令，按模块细调级别，例如 \"mc_bamboo_game::director_host=trace\"，默认留空。\n",
-                "# 拼在上面两个级别后面，控制台和 logs/latest.log 都生效；RUST_LOG 优先。\n",
-                "log_filter = {}\n",
+                "# ---- 日志 ----\n",
+                "\n",
+                "# 控制台和 logs/latest.log 的日志级别：error / warn / info / debug / trace，缺省 info。\n",
+                "# RUST_LOG 环境变量设了就盖过这里。\n",
+                "log_level = {}\n",
             ),
-            self.pre_play_timeout.as_secs(),
-            self.max_pre_play_connections,
-            self.keep_alive_interval.as_secs(),
-            forwarding,
-            secret,
-            self.auth_connect_timeout.as_secs(),
-            self.auth_read_timeout.as_secs(),
-            self.entity_threads,
-            self.max_entity_collisions,
-            self.mob_throttle_distance,
-            self.mob_sleep_distance,
-            self.mob_wakeups_scale,
-            self.mob_pathfinding_phase,
-            self.mob_pathfinding_budget,
-            self.mob_pathfinding_fail_cooldown,
-            self.villager_lobotomize,
-            self.villager_lobotomize_interval,
-            self.villager_lobotomize_wait_trade_lock,
-            self.villager_sleep_brain_interval,
-            self.redstone_cache,
-            self.chunk_worker_threads,
-            self.director_mode.name(),
-            self.worldgen_cache.terrain_mb,
-            self.worldgen_cache.feature_mb,
-            self.worldgen_cache.idle_seconds,
-            self.spawn_per_player_cap,
-            self.deliveries_per_tick,
-            self.reclaims_per_tick,
-            self.island_threads,
-            self.islands,
-            self.island_dead_timeout.as_secs(),
-            self.log_level,
-            self.log_file_level,
-            toml_string(&self.log_filter),
-        )
+            value["entity_threads"],
+            value["max_entity_collisions"],
+            value["mob_throttle_distance"],
+            value["mob_sleep_distance"],
+            value["chunk_worker_threads"],
+            value["spawn_per_player_cap"],
+            value["pre_play_timeout_seconds"],
+            value["max_pre_play_connections"],
+            value["keep_alive_seconds"],
+            value["forwarding"],
+            value["forwarding_secret"],
+            value["log_level"],
+        );
+        let advanced = self.advanced_to_write();
+        if !advanced.is_empty() {
+            out.push_str(concat!(
+                "\n",
+                "# ---- 高级项 ----\n",
+                "\n",
+                "# 下面是文件里手写的排查用项，界面里没有；删掉一行就回到缺省值。\n",
+                "# 键名和缺省值见 docs/configuration.md 的「排查用的高级项」。\n",
+            ));
+            for (key, text) in advanced {
+                out.push_str(&format!("{key} = {text}\n"));
+            }
+        }
+        out
     }
 
     /// 从解析好的 TOML 表格逐键取值。语法已经检查过，坏的单个键只回落自己。
@@ -560,6 +739,13 @@ impl BambooConfig {
                 defaults.director_mode
             })
         };
+        let written_advanced = WrittenAdvanced(
+            ADVANCED_KEYS
+                .iter()
+                .copied()
+                .filter(|key| table.contains_key(*key))
+                .collect(),
+        );
         Self {
             pre_play_timeout: seconds("pre_play_timeout_seconds", defaults.pre_play_timeout),
             max_pre_play_connections: integer(
@@ -585,12 +771,19 @@ impl BambooConfig {
                 defaults.auth_connect_timeout,
             ),
             auth_read_timeout: seconds("auth_read_timeout_seconds", defaults.auth_read_timeout),
-            entity_threads: integer(table, "entity_threads", file, 0, 0, MAX_ENTITY_THREADS),
+            entity_threads: integer(
+                table,
+                "entity_threads",
+                file,
+                defaults.entity_threads,
+                0,
+                MAX_ENTITY_THREADS,
+            ),
             max_entity_collisions: integer(
                 table,
                 "max_entity_collisions",
                 file,
-                0,
+                defaults.max_entity_collisions,
                 0,
                 MAX_ENTITY_COLLISIONS,
             ),
@@ -598,26 +791,37 @@ impl BambooConfig {
                 table,
                 "mob_throttle_distance",
                 file,
-                0,
+                defaults.mob_throttle_distance as usize,
                 0,
                 MAX_MOB_DISTANCE,
             ) as i32,
-            mob_sleep_distance: integer(table, "mob_sleep_distance", file, 0, 0, MAX_MOB_DISTANCE)
-                as i32,
+            mob_sleep_distance: integer(
+                table,
+                "mob_sleep_distance",
+                file,
+                defaults.mob_sleep_distance as usize,
+                0,
+                MAX_MOB_DISTANCE,
+            ) as i32,
             mob_wakeups_scale: integer(
                 table,
                 "mob_wakeups_scale",
                 file,
-                1,
+                defaults.mob_wakeups_scale,
                 0,
                 MAX_MOB_WAKEUPS_SCALE,
             ),
-            mob_pathfinding_phase: boolean(table, "mob_pathfinding_phase", file, false),
+            mob_pathfinding_phase: boolean(
+                table,
+                "mob_pathfinding_phase",
+                file,
+                defaults.mob_pathfinding_phase,
+            ),
             mob_pathfinding_budget: integer(
                 table,
                 "mob_pathfinding_budget",
                 file,
-                0,
+                defaults.mob_pathfinding_budget as usize,
                 0,
                 MAX_PATHFINDING_BUDGET as usize,
             ) as u32,
@@ -625,7 +829,7 @@ impl BambooConfig {
                 table,
                 "mob_pathfinding_fail_cooldown",
                 file,
-                false,
+                defaults.mob_pathfinding_fail_cooldown,
             ),
             villager_lobotomize: boolean(
                 table,
@@ -655,7 +859,7 @@ impl BambooConfig {
                 0,
                 MAX_VILLAGER_BRAIN_INTERVAL as usize,
             ) as i32,
-            redstone_cache: boolean(table, "redstone_cache", file, false),
+            redstone_cache: boolean(table, "redstone_cache", file, defaults.redstone_cache),
             chunk_worker_threads: integer(
                 table,
                 "chunk_worker_threads",
@@ -708,6 +912,107 @@ impl BambooConfig {
             log_level: read_log_level(table, "log_level", file, "info"),
             log_file_level: read_log_level(table, "log_file_level", file, ""),
             log_filter: string(table, "log_filter", file, ""),
+            written_advanced,
+        }
+    }
+}
+
+/// 老版本写出的文件：去掉值等于老版本缺省值的键，让它们取现在的缺省（性能值）。
+///
+/// 老版本每次启动都把全部键连同缺省值写回文件，用户没碰过的项也一行不少，分不出是
+/// 自己选的还是程序写的。按「性能优先」的准则，值等于老版本缺省值的一律当成没写；
+/// 和老缺省不同的值是用户自己改的，照留。只认老版本的第一行注释，新版本写出的文件和
+/// 用户手写的文件都不碰。返回去掉的键。
+///
+/// A file written by an older version: drop the keys whose value equals that
+/// version's default so they take today's defaults (the performance values).
+/// Older versions wrote every key with its default on every start, so a value
+/// the user chose cannot be told from one the program wrote. Following the
+/// performance-first rule, a value equal to an old default counts as unset;
+/// a value that differs was changed by the user and stays. Only the old first
+/// comment line triggers this; files written by this version or by hand are
+/// left alone. Returns the dropped keys.
+fn forget_old_defaults(table: &mut Table) -> Vec<String> {
+    use OldDefault::{Flag, Int, Text};
+    let cache = WorldgenCacheSettings::default();
+    // 11-17 那一天岛线程的缺省是 1，之后是按核数算的值；director_mode 11-28 那一天缺省
+    // 是 tick，之后是 thread。
+    // Island threads defaulted to 1 for a day (11-17), then to the core-based
+    // value; director_mode defaulted to tick for a day (11-28), then thread.
+    let old = [
+        ("pre_play_timeout_seconds", Int(vec![30])),
+        ("max_pre_play_connections", Int(vec![1024])),
+        ("keep_alive_seconds", Int(vec![15])),
+        ("forwarding", Text(&["off"])),
+        ("forwarding_secret", Text(&[""])),
+        ("auth_connect_timeout_seconds", Int(vec![5])),
+        ("auth_read_timeout_seconds", Int(vec![5])),
+        ("entity_threads", Int(vec![0])),
+        ("max_entity_collisions", Int(vec![0])),
+        ("mob_throttle_distance", Int(vec![0])),
+        ("mob_sleep_distance", Int(vec![0])),
+        ("mob_wakeups_scale", Int(vec![1])),
+        ("mob_pathfinding_phase", Flag(false)),
+        ("mob_pathfinding_budget", Int(vec![0])),
+        ("mob_pathfinding_fail_cooldown", Flag(false)),
+        ("villager_lobotomize", Flag(false)),
+        ("villager_lobotomize_interval", Int(vec![100])),
+        ("villager_lobotomize_wait_trade_lock", Flag(true)),
+        ("villager_sleep_brain_interval", Int(vec![0])),
+        ("redstone_cache", Flag(false)),
+        ("chunk_worker_threads", Int(vec![0])),
+        ("director_mode", Text(&["thread", "tick"])),
+        (
+            "worldgen_terrain_cache_mb",
+            Int(vec![cache.terrain_mb as i64]),
+        ),
+        (
+            "worldgen_feature_cache_mb",
+            Int(vec![cache.feature_mb as i64]),
+        ),
+        (
+            "worldgen_cache_idle_seconds",
+            Int(vec![cache.idle_seconds as i64]),
+        ),
+        ("spawn_per_player_cap", Flag(true)),
+        ("deliveries_per_tick", Int(vec![64])),
+        ("reclaims_per_tick", Int(vec![64])),
+        (
+            "island_threads",
+            Int(vec![1, recommended_island_threads() as i64]),
+        ),
+        ("islands", Flag(true)),
+        ("island_dead_seconds", Int(vec![30])),
+        ("log_level", Text(&["info"])),
+        ("log_file_level", Text(&[""])),
+        ("log_filter", Text(&[""])),
+    ];
+    let mut dropped = Vec::new();
+    for (key, default) in &old {
+        if table.get(*key).is_some_and(|value| default.matches(value)) {
+            table.remove(*key);
+            dropped.push((*key).to_owned());
+        }
+    }
+    dropped
+}
+
+/// 老版本写进文件的缺省值（可能有几种，见 [`forget_old_defaults`]）。
+///
+/// A default an older version wrote to the file (possibly several, see
+/// [`forget_old_defaults`]).
+enum OldDefault {
+    Int(Vec<i64>),
+    Text(&'static [&'static str]),
+    Flag(bool),
+}
+
+impl OldDefault {
+    fn matches(&self, value: &Value) -> bool {
+        match self {
+            Self::Int(values) => value.as_integer().is_some_and(|v| values.contains(&v)),
+            Self::Text(values) => value.as_str().is_some_and(|v| values.contains(&v)),
+            Self::Flag(expected) => value.as_bool() == Some(*expected),
         }
     }
 }
@@ -1319,114 +1624,27 @@ impl ConfigFiles {
             motd: self.official.motd.clone(),
             max_players: self.official.max_players,
             view_distance: self.official.view_distance,
-            pre_play_timeout: self.bamboo.pre_play_timeout,
-            max_pre_play_connections: self.bamboo.max_pre_play_connections,
-            keep_alive_interval: self.bamboo.keep_alive_interval,
             compression_threshold: self.official.compression_threshold,
             online_mode: self.official.online_mode,
             prevent_proxy_connections: self.official.prevent_proxy_connections,
-            session_server_url: defaults.session_server_url,
-            auth_connect_timeout: self.bamboo.auth_connect_timeout,
-            auth_read_timeout: self.bamboo.auth_read_timeout,
             enforce_secure_profile: self.official.enforce_secure_profile,
-            forwarding: self.bamboo.forwarding,
-            forwarding_secret: self.bamboo.forwarding_secret.clone(),
             list_directory: directory.to_path_buf(),
             world_dir: Some(world_dir(directory, self)),
-            entity_threads: self.bamboo.entity_threads,
-            max_entity_collisions: self.bamboo.max_entity_collisions,
-            mob_throttle_distance: self.bamboo.mob_throttle_distance,
-            mob_sleep_distance: self.bamboo.mob_sleep_distance,
-            mob_wakeups_scale: self.bamboo.mob_wakeups_scale,
-            mob_pathfinding_phase: self.bamboo.mob_pathfinding_phase,
-            mob_pathfinding_budget: self.bamboo.mob_pathfinding_budget,
-            mob_pathfinding_fail_cooldown: self.bamboo.mob_pathfinding_fail_cooldown,
-            villager_lobotomize: self.bamboo.villager_lobotomize,
-            villager_lobotomize_interval: self.bamboo.villager_lobotomize_interval,
-            villager_lobotomize_wait_trade_lock: self.bamboo.villager_lobotomize_wait_trade_lock,
-            villager_sleep_brain_interval: self.bamboo.villager_sleep_brain_interval,
-            redstone_cache: self.bamboo.redstone_cache,
-            chunk_worker_threads: self.bamboo.chunk_worker_threads,
-            worldgen_cache: self.bamboo.worldgen_cache,
-            spawn_per_player_cap: self.bamboo.spawn_per_player_cap,
-            mail_budget: MailBudget {
-                deliveries: self.bamboo.deliveries_per_tick,
-                reclaims: self.bamboo.reclaims_per_tick,
-            },
-            // 环境变量 `BAMBOO_ISLAND_THREADS` 设了就盖过文件（对拍、探针整进程切精确模式用）。
-            // `BAMBOO_ISLAND_THREADS`, when set, overrides the file (oracles and
-            // probes use it to put a whole process in exact mode).
-            island_threads: island_threads_from_env().unwrap_or(self.bamboo.island_threads),
-            islands: islands_from_env().unwrap_or(self.bamboo.islands),
-            island_dead_timeout: island_dead_seconds_from_env()
-                .map_or(self.bamboo.island_dead_timeout, Duration::from_secs),
             world_gen,
             spawn_radius: None,
             broadcast_console_to_ops: self.official.broadcast_console_to_ops,
             // 从真实 server.properties 建起来的命令行版才读进程 stdin；嵌入用法不读。
             // Only the CLI, built from a real server.properties, reads process stdin.
             console_enabled: true,
-            // 下面三项由 `apply_to` 从 `server.properties` 填。
-            // The next three are filled from `server.properties` by `apply_to`.
-            properties: defaults.properties,
-            enable_status: defaults.enable_status,
-            properties_directory: None,
-            director_mode: self.bamboo.director_mode,
+            // `properties`、`enable_status`、`properties_directory` 由 `apply_to` 从
+            // `server.properties` 填。
+            // `properties`, `enable_status` and `properties_directory` are filled
+            // from `server.properties` by `apply_to`.
+            ..defaults
         };
+        self.bamboo.apply_to(&mut config);
         self.official.apply_to(&mut config, directory);
         config
-    }
-
-    /// 从 [`ServerConfig`] 反向组装文件内容，保留已有的未实现键。
-    pub fn from_server_config(config: &ServerConfig, existing: &Self) -> Self {
-        let mut official = existing.official.clone();
-        official.motd = config.motd.clone();
-        official.max_players = config.max_players;
-        official.view_distance = config.view_distance;
-        official.online_mode = config.online_mode;
-        official.prevent_proxy_connections = config.prevent_proxy_connections;
-        official.enforce_secure_profile = config.enforce_secure_profile;
-        official.compression_threshold = config.compression_threshold;
-        official.broadcast_console_to_ops = config.broadcast_console_to_ops;
-        let mut bamboo = existing.bamboo.clone();
-        bamboo.pre_play_timeout = config.pre_play_timeout;
-        bamboo.max_pre_play_connections = config.max_pre_play_connections;
-        bamboo.keep_alive_interval = config.keep_alive_interval;
-        bamboo.forwarding = config.forwarding;
-        bamboo.forwarding_secret = config.forwarding_secret.clone();
-        bamboo.auth_connect_timeout = config.auth_connect_timeout;
-        bamboo.auth_read_timeout = config.auth_read_timeout;
-        bamboo.entity_threads = config.entity_threads;
-        bamboo.max_entity_collisions = config.max_entity_collisions;
-        bamboo.mob_throttle_distance = config.mob_throttle_distance;
-        bamboo.mob_sleep_distance = config.mob_sleep_distance;
-        bamboo.mob_wakeups_scale = config.mob_wakeups_scale;
-        bamboo.mob_pathfinding_phase = config.mob_pathfinding_phase;
-        bamboo.mob_pathfinding_budget = config.mob_pathfinding_budget;
-        bamboo.mob_pathfinding_fail_cooldown = config.mob_pathfinding_fail_cooldown;
-        bamboo.villager_lobotomize = config.villager_lobotomize;
-        bamboo.villager_lobotomize_interval = config.villager_lobotomize_interval;
-        bamboo.villager_lobotomize_wait_trade_lock = config.villager_lobotomize_wait_trade_lock;
-        bamboo.villager_sleep_brain_interval = config.villager_sleep_brain_interval;
-        bamboo.redstone_cache = config.redstone_cache;
-        bamboo.chunk_worker_threads = config.chunk_worker_threads;
-        bamboo.director_mode = config.director_mode;
-        bamboo.worldgen_cache = config.worldgen_cache;
-        bamboo.spawn_per_player_cap = config.spawn_per_player_cap;
-        bamboo.deliveries_per_tick = config.mail_budget.deliveries;
-        bamboo.reclaims_per_tick = config.mail_budget.reclaims;
-        // 环境变量盖过时 `config` 里的值来自环境变量，不写回文件。
-        // Under the environment override the value came from the variable; keep the file's.
-        if island_threads_from_env().is_none() {
-            bamboo.island_threads = config.island_threads;
-        }
-        if islands_from_env().is_none() {
-            bamboo.islands = config.islands;
-        }
-        if island_dead_seconds_from_env().is_none() {
-            bamboo.island_dead_timeout = config.island_dead_timeout;
-        }
-        Self { official, bamboo }
     }
 
     /// 和官方默认值不同的项，给启动日志用。密钥只报「已设置」，不打印值。
@@ -1524,173 +1742,19 @@ impl ConfigFiles {
                 out.push(format!("{key}={value}"));
             }
         }
-        let bamboo = [
-            (
-                "pre_play_timeout_seconds",
-                self.bamboo.pre_play_timeout.as_secs(),
-                defaults.bamboo.pre_play_timeout.as_secs(),
-            ),
-            (
-                "max_pre_play_connections",
-                self.bamboo.max_pre_play_connections as u64,
-                defaults.bamboo.max_pre_play_connections as u64,
-            ),
-            (
-                "keep_alive_seconds",
-                self.bamboo.keep_alive_interval.as_secs(),
-                defaults.bamboo.keep_alive_interval.as_secs(),
-            ),
-            (
-                "auth_connect_timeout_seconds",
-                self.bamboo.auth_connect_timeout.as_secs(),
-                defaults.bamboo.auth_connect_timeout.as_secs(),
-            ),
-            (
-                "auth_read_timeout_seconds",
-                self.bamboo.auth_read_timeout.as_secs(),
-                defaults.bamboo.auth_read_timeout.as_secs(),
-            ),
-            (
-                "entity_threads",
-                self.bamboo.entity_threads as u64,
-                defaults.bamboo.entity_threads as u64,
-            ),
-            (
-                "max_entity_collisions",
-                self.bamboo.max_entity_collisions as u64,
-                defaults.bamboo.max_entity_collisions as u64,
-            ),
-            (
-                "mob_throttle_distance",
-                self.bamboo.mob_throttle_distance as u64,
-                defaults.bamboo.mob_throttle_distance as u64,
-            ),
-            (
-                "mob_sleep_distance",
-                self.bamboo.mob_sleep_distance as u64,
-                defaults.bamboo.mob_sleep_distance as u64,
-            ),
-            (
-                "mob_wakeups_scale",
-                self.bamboo.mob_wakeups_scale as u64,
-                defaults.bamboo.mob_wakeups_scale as u64,
-            ),
-            (
-                "mob_pathfinding_phase",
-                u64::from(self.bamboo.mob_pathfinding_phase),
-                u64::from(defaults.bamboo.mob_pathfinding_phase),
-            ),
-            (
-                "mob_pathfinding_budget",
-                u64::from(self.bamboo.mob_pathfinding_budget),
-                u64::from(defaults.bamboo.mob_pathfinding_budget),
-            ),
-            (
-                "mob_pathfinding_fail_cooldown",
-                u64::from(self.bamboo.mob_pathfinding_fail_cooldown),
-                u64::from(defaults.bamboo.mob_pathfinding_fail_cooldown),
-            ),
-            (
-                "villager_lobotomize",
-                u64::from(self.bamboo.villager_lobotomize),
-                u64::from(defaults.bamboo.villager_lobotomize),
-            ),
-            (
-                "villager_lobotomize_interval",
-                self.bamboo.villager_lobotomize_interval as u64,
-                defaults.bamboo.villager_lobotomize_interval as u64,
-            ),
-            (
-                "villager_lobotomize_wait_trade_lock",
-                u64::from(self.bamboo.villager_lobotomize_wait_trade_lock),
-                u64::from(defaults.bamboo.villager_lobotomize_wait_trade_lock),
-            ),
-            (
-                "villager_sleep_brain_interval",
-                self.bamboo.villager_sleep_brain_interval as u64,
-                defaults.bamboo.villager_sleep_brain_interval as u64,
-            ),
-            (
-                "redstone_cache",
-                u64::from(self.bamboo.redstone_cache),
-                u64::from(defaults.bamboo.redstone_cache),
-            ),
-            (
-                "chunk_worker_threads",
-                self.bamboo.chunk_worker_threads as u64,
-                defaults.bamboo.chunk_worker_threads as u64,
-            ),
-            (
-                "worldgen_terrain_cache_mb",
-                self.bamboo.worldgen_cache.terrain_mb as u64,
-                defaults.bamboo.worldgen_cache.terrain_mb as u64,
-            ),
-            (
-                "worldgen_feature_cache_mb",
-                self.bamboo.worldgen_cache.feature_mb as u64,
-                defaults.bamboo.worldgen_cache.feature_mb as u64,
-            ),
-            (
-                "worldgen_cache_idle_seconds",
-                self.bamboo.worldgen_cache.idle_seconds,
-                defaults.bamboo.worldgen_cache.idle_seconds,
-            ),
-            (
-                "deliveries_per_tick",
-                self.bamboo.deliveries_per_tick as u64,
-                defaults.bamboo.deliveries_per_tick as u64,
-            ),
-            (
-                "reclaims_per_tick",
-                self.bamboo.reclaims_per_tick as u64,
-                defaults.bamboo.reclaims_per_tick as u64,
-            ),
-            (
-                "island_threads",
-                self.bamboo.island_threads as u64,
-                defaults.bamboo.island_threads as u64,
-            ),
-            (
-                "islands",
-                u64::from(self.bamboo.islands),
-                u64::from(defaults.bamboo.islands),
-            ),
-            (
-                "island_dead_seconds",
-                self.bamboo.island_dead_timeout.as_secs(),
-                defaults.bamboo.island_dead_timeout.as_secs(),
-            ),
-        ];
-        for (key, value, default) in bamboo {
-            if value != default {
-                out.push(format!("{key}={value}"));
+        // `bamboo.toml` 逐键比文件里的写法；密钥只报「已设置」。
+        // `bamboo.toml` compares each key as written; the secret only says it is set.
+        let default_bamboo: BTreeMap<&str, String> =
+            defaults.bamboo.entries().into_iter().collect();
+        for (key, value) in self.bamboo.entries() {
+            if default_bamboo.get(key) == Some(&value) {
+                continue;
             }
-        }
-        if self.bamboo.forwarding != defaults.bamboo.forwarding {
-            let mode = match self.bamboo.forwarding {
-                ForwardingMode::Off => "off",
-                ForwardingMode::Legacy => "legacy",
-                ForwardingMode::Modern => "modern",
-            };
-            out.push(format!("forwarding={mode}"));
-        }
-        if !self.bamboo.forwarding_secret.is_empty() {
-            out.push("forwarding_secret=已设置".to_owned());
-        }
-        if self.bamboo.director_mode != defaults.bamboo.director_mode {
-            out.push(format!(
-                "director_mode={}",
-                self.bamboo.director_mode.name()
-            ));
-        }
-        if self.bamboo.log_level != defaults.bamboo.log_level {
-            out.push(format!("log_level={}", self.bamboo.log_level));
-        }
-        if !self.bamboo.log_file_level.is_empty() {
-            out.push(format!("log_file_level={}", self.bamboo.log_file_level));
-        }
-        if !self.bamboo.log_filter.is_empty() {
-            out.push(format!("log_filter={}", self.bamboo.log_filter));
+            if key == "forwarding_secret" {
+                out.push("forwarding_secret=已设置".to_owned());
+            } else {
+                out.push(format!("{key}={}", value.trim_matches('"')));
+            }
         }
         out
     }
@@ -1757,7 +1821,15 @@ fn read_official(path: &Path) -> io::Result<OfficialConfig> {
 fn read_bamboo(path: &Path) -> io::Result<BambooConfig> {
     match fs::read_to_string(path) {
         Ok(text) => match text.parse::<Table>() {
-            Ok(table) => Ok(BambooConfig::from_table(&table, path)),
+            Ok(mut table) => {
+                if text.lines().next() == Some(OLD_HEADER) {
+                    let dropped = forget_old_defaults(&mut table);
+                    if !dropped.is_empty() {
+                        info!(file = %path.display(), keys = %dropped.join(", "), "bamboo.toml was written by an older version; values equal to its old defaults now take the performance defaults");
+                    }
+                }
+                Ok(BambooConfig::from_table(&table, path))
+            }
             Err(error) => {
                 warn!(file = %path.display(), %error, "cannot parse bamboo.toml, using all defaults");
                 Ok(BambooConfig::default())
@@ -1833,7 +1905,17 @@ pub fn log_startup(directory: &Path, files: &ConfigFiles) {
     if !unknown.is_empty() {
         info!(keys = %unknown.join(", "), "unknown server.properties keys are preserved as-is");
     }
-    let known: BTreeSet<&str> = BAMBOO_KEYS.iter().copied().collect();
+    let written: Vec<&str> = files.bamboo.written_advanced.keys().collect();
+    if !written.is_empty() {
+        info!(keys = %written.join(", "), "bamboo.toml sets advanced keys by hand (not in the settings UI)");
+    }
+    if files.bamboo.entity_threads == 0 {
+        info!(
+            entity_threads = files.bamboo.resolved_entity_threads(),
+            "entity_threads = 0 picks the entity thread count for this machine"
+        );
+    }
+    let known: BTreeSet<&str> = VISIBLE_KEYS.iter().chain(ADVANCED_KEYS).copied().collect();
     // TOML 里的额外表/键在解析阶段就被忽略，这里补一条提示，免得用户以为生效了。
     let extra: Vec<String> = fs::read_to_string(canonical.join(BAMBOO_FILE))
         .ok()
@@ -1920,15 +2002,29 @@ mod tests {
         assert!(defaults.official.enable_status);
         assert_eq!(defaults.official.chat_spam_threshold_seconds, 10);
         assert_eq!(defaults.official.command_spam_threshold_seconds, 10);
-        assert_eq!(defaults.bamboo.entity_threads, 0);
-        assert_eq!(defaults.bamboo.max_entity_collisions, 0);
-        // 三档降频缺省全关（精确模式），唤醒倍率是 1。
-        assert_eq!(defaults.bamboo.mob_throttle_distance, 0);
-        assert_eq!(defaults.bamboo.mob_sleep_distance, 0);
+        // 缺省是性能优先（用户 2026-12-01 定的准则）：实体线程自动、推挤上限 8、
+        // 降频 32 / 休眠 64、寻路阶段和失败冷却开、两种村民降频开。
+        // Performance first by default (user decision, 2026-12-01).
+        assert_eq!(defaults.bamboo.entity_threads, 0, "0 = 自动");
+        assert_eq!(
+            defaults.bamboo.resolved_entity_threads(),
+            recommended_entity_threads()
+        );
+        assert_eq!(defaults.bamboo.max_entity_collisions, 8);
+        assert_eq!(defaults.bamboo.mob_throttle_distance, 32);
+        assert_eq!(defaults.bamboo.mob_sleep_distance, 64);
         assert_eq!(defaults.bamboo.mob_wakeups_scale, 1);
-        assert!(!defaults.bamboo.mob_pathfinding_phase);
+        assert!(defaults.bamboo.mob_pathfinding_phase);
         assert_eq!(defaults.bamboo.mob_pathfinding_budget, 0);
-        assert!(!defaults.bamboo.mob_pathfinding_fail_cooldown);
+        assert!(defaults.bamboo.mob_pathfinding_fail_cooldown);
+        assert!(defaults.bamboo.villager_lobotomize);
+        assert_eq!(defaults.bamboo.villager_lobotomize_interval, 100);
+        assert!(defaults.bamboo.villager_lobotomize_wait_trade_lock);
+        assert_eq!(defaults.bamboo.villager_sleep_brain_interval, 5);
+        assert!(!defaults.bamboo.redstone_cache);
+        assert_eq!(defaults.bamboo.chunk_worker_threads, 0, "0 = 自动");
+        assert!(defaults.bamboo.spawn_per_player_cap);
+        assert_eq!(defaults.bamboo.director_mode, DirectorMode::Thread);
         assert_eq!(defaults.bamboo.deliveries_per_tick, 64);
         assert_eq!(defaults.bamboo.reclaims_per_tick, 64);
         assert_eq!(defaults.bamboo.island_threads, recommended_island_threads());
@@ -1952,13 +2048,152 @@ mod tests {
                 "missing {key} in {properties}"
             );
         }
+        // 只写保留可见的几项；高级项不写，缺省直接取性能值。
+        // Only the visible keys are written; advanced keys keep their defaults unwritten.
         let bamboo = fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap();
-        for key in BAMBOO_KEYS {
-            assert!(bamboo.contains(&format!("{key} = ")), "missing {key}");
+        for key in VISIBLE_KEYS {
+            assert!(bamboo.contains(&format!("\n{key} = ")), "missing {key}");
         }
-        // 每一项上方都有一行中文注释说明默认值。
-        assert!(bamboo.contains("默认 30"));
-        assert!(bamboo.contains("默认 1024"));
+        for key in ADVANCED_KEYS {
+            assert!(
+                !bamboo.contains(&format!("{key} =")),
+                "{key} should not be written"
+            );
+        }
+        assert!(!bamboo.starts_with(OLD_HEADER));
+        // 每一项上方都有中文说明缺省值。
+        assert!(bamboo.contains("缺省 30"));
+        assert!(bamboo.contains("缺省 1024"));
+        assert!(bamboo.contains("entity_threads = 0\n"));
+        assert!(bamboo.contains("max_entity_collisions = 8\n"));
+        assert!(bamboo.contains("mob_throttle_distance = 32\n"));
+        assert!(bamboo.contains("mob_sleep_distance = 64\n"));
+        // 再启动一次文件一字不变。
+        // Starting again leaves the file byte for byte the same.
+        load_or_create(dir.path(), true).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
+            bamboo
+        );
+    }
+
+    /// 手写的高级项照样生效，写回时原样保留，值等于缺省也不丢；没写的高级项不会被补上。
+    ///
+    /// A hand-written advanced key takes effect and survives write-back, even
+    /// when equal to its default; unwritten advanced keys are not added.
+    #[test]
+    fn hand_written_advanced_keys_take_effect_and_are_kept() {
+        let dir = Temp::new();
+        fs::write(
+            dir.path().join(BAMBOO_FILE),
+            "mob_pathfinding_phase = false\nvillager_lobotomize = true\nisland_threads = 0\n",
+        )
+        .unwrap();
+        let files = load_or_create(dir.path(), true).unwrap();
+        assert!(!files.bamboo.mob_pathfinding_phase);
+        assert!(files.bamboo.villager_lobotomize);
+        assert_eq!(files.bamboo.island_threads, 0);
+        let config = files.to_server_config(dir.path());
+        assert!(!config.mob_pathfinding_phase);
+        assert_eq!(
+            config.island_threads,
+            island_threads_from_env().unwrap_or(0)
+        );
+        let text = fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap();
+        assert!(text.contains("\nmob_pathfinding_phase = false\n"));
+        assert!(
+            text.contains("\nvillager_lobotomize = true\n"),
+            "值等于缺省也照写回"
+        );
+        assert!(text.contains("\nisland_threads = 0\n"));
+        assert!(!text.contains("villager_sleep_brain_interval"));
+        for key in VISIBLE_KEYS {
+            assert!(text.contains(&format!("\n{key} = ")), "missing {key}");
+        }
+        assert_eq!(read(dir.path()).unwrap(), files);
+        assert!(
+            files
+                .non_defaults()
+                .contains(&"mob_pathfinding_phase=false".to_owned())
+        );
+    }
+
+    /// 老版本写出的文件（第一行是老注释、全部键连同缺省值）：值等于老缺省的键取现在的
+    /// 性能缺省，用户改过的值照留；写回后是新格式。
+    ///
+    /// A file from an older version (the old first line, every key with its
+    /// default): keys equal to the old defaults take today's performance
+    /// defaults, changed values stay, and write-back uses the new layout.
+    #[test]
+    fn an_old_file_takes_the_new_defaults_but_keeps_changed_values() {
+        let dir = Temp::new();
+        let old = format!(
+            "{OLD_HEADER}\n# 改完要重启服务端才生效。\n\npre_play_timeout_seconds = 30\n\
+             max_pre_play_connections = 1024\nkeep_alive_seconds = 20\nforwarding = \"off\"\n\
+             forwarding_secret = \"\"\nauth_connect_timeout_seconds = 5\nauth_read_timeout_seconds = 5\n\
+             entity_threads = 0\nmax_entity_collisions = 0\nmob_throttle_distance = 0\n\
+             mob_sleep_distance = 48\nmob_wakeups_scale = 1\nmob_pathfinding_phase = false\n\
+             mob_pathfinding_budget = 0\nmob_pathfinding_fail_cooldown = false\n\
+             villager_lobotomize = false\nvillager_lobotomize_interval = 200\n\
+             villager_lobotomize_wait_trade_lock = true\nvillager_sleep_brain_interval = 0\n\
+             redstone_cache = false\nchunk_worker_threads = 0\ndirector_mode = \"thread\"\n\
+             worldgen_terrain_cache_mb = 128\nworldgen_feature_cache_mb = 64\n\
+             worldgen_cache_idle_seconds = 30\nspawn_per_player_cap = true\n\
+             deliveries_per_tick = 64\nreclaims_per_tick = 64\nisland_threads = {}\n\
+             islands = true\nisland_dead_seconds = 30\nlog_level = \"info\"\n\
+             log_file_level = \"\"\nlog_filter = \"\"\n",
+            recommended_island_threads()
+        );
+        fs::write(dir.path().join(BAMBOO_FILE), old).unwrap();
+        let files = load_or_create(dir.path(), true).unwrap();
+        let defaults = BambooConfig::default();
+        // 老缺省 → 新缺省。
+        assert_eq!(files.bamboo.max_entity_collisions, 8);
+        assert_eq!(files.bamboo.mob_throttle_distance, 32);
+        assert!(files.bamboo.mob_pathfinding_phase);
+        assert!(files.bamboo.mob_pathfinding_fail_cooldown);
+        assert!(files.bamboo.villager_lobotomize);
+        assert_eq!(files.bamboo.villager_sleep_brain_interval, 5);
+        assert_eq!(files.bamboo.island_threads, defaults.island_threads);
+        // 用户改过的照留。
+        assert_eq!(files.bamboo.keep_alive_interval, Duration::from_secs(20));
+        assert_eq!(files.bamboo.mob_sleep_distance, 48);
+        assert_eq!(files.bamboo.villager_lobotomize_interval, 200);
+        let text = fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap();
+        assert!(!text.starts_with(OLD_HEADER));
+        assert!(text.contains("\nvillager_lobotomize_interval = 200\n"));
+        assert!(!text.contains("mob_pathfinding_phase"));
+        assert!(!text.contains("island_threads"));
+        // 写回之后就是新格式，再启动不会再动用户的值。
+        // After the write-back it is the new layout; later starts keep every value.
+        assert_eq!(load_or_create(dir.path(), true).unwrap(), files);
+    }
+
+    /// 不是老版本写出的文件（没有老注释）里写的值，哪怕等于老缺省也照用。
+    ///
+    /// A file not written by an older version (no old comment) keeps every
+    /// value, even one equal to an old default.
+    #[test]
+    fn a_file_without_the_old_header_keeps_exact_values() {
+        let dir = Temp::new();
+        fs::write(
+            dir.path().join(BAMBOO_FILE),
+            "entity_threads = 1\nmax_entity_collisions = 0\nmob_throttle_distance = 0\n\
+             mob_sleep_distance = 0\nmob_pathfinding_phase = false\nvillager_lobotomize = false\n\
+             villager_sleep_brain_interval = 0\nmob_pathfinding_fail_cooldown = false\n",
+        )
+        .unwrap();
+        let files = load_or_create(dir.path(), true).unwrap();
+        let config = files.to_server_config(dir.path());
+        assert_eq!(config.entity_threads, 0, "1 = 不并行，走串行驱动");
+        assert_eq!(config.max_entity_collisions, 0);
+        assert_eq!(config.mob_throttle_distance, 0);
+        assert_eq!(config.mob_sleep_distance, 0);
+        assert!(!config.mob_pathfinding_phase);
+        assert!(!config.mob_pathfinding_fail_cooldown);
+        assert!(!config.villager_lobotomize);
+        assert_eq!(config.villager_sleep_brain_interval, 0);
+        assert_eq!(read(dir.path()).unwrap(), files);
     }
 
     #[test]
@@ -2042,13 +2277,13 @@ mod tests {
         .unwrap();
         let loaded = read(dir.path()).unwrap();
         assert_eq!(loaded.bamboo.entity_threads, 0);
-        assert_eq!(loaded.bamboo.max_entity_collisions, 0, "坏值回落到精确模式");
-        assert_eq!(loaded.bamboo.mob_throttle_distance, 0);
-        assert_eq!(loaded.bamboo.mob_sleep_distance, 0);
+        assert_eq!(loaded.bamboo.max_entity_collisions, 8, "坏值回落到缺省");
+        assert_eq!(loaded.bamboo.mob_throttle_distance, 32);
+        assert_eq!(loaded.bamboo.mob_sleep_distance, 64);
         assert_eq!(loaded.bamboo.mob_wakeups_scale, 1, "超上限回落到缺省 1");
-        assert!(!loaded.bamboo.mob_pathfinding_phase);
+        assert!(loaded.bamboo.mob_pathfinding_phase);
         assert_eq!(loaded.bamboo.mob_pathfinding_budget, 0);
-        assert!(!loaded.bamboo.mob_pathfinding_fail_cooldown);
+        assert!(loaded.bamboo.mob_pathfinding_fail_cooldown);
         assert_eq!(loaded.bamboo.deliveries_per_tick, 64);
         assert_eq!(loaded.bamboo.keep_alive_interval, Duration::from_secs(15));
         assert_eq!(loaded.bamboo.forwarding, ForwardingMode::Off);
@@ -2222,8 +2457,15 @@ mod tests {
             config.session_server_url,
             ServerConfig::default().session_server_url
         );
-        let rebuilt = ConfigFiles::from_server_config(&config, &files);
-        assert_eq!(rebuilt, files);
+        // `entity_threads`：0 = 自动，1 = 串行驱动（`ServerConfig` 里的 0）。
+        // `entity_threads`: 0 is automatic, 1 the serial driver (0 in `ServerConfig`).
+        files.bamboo.entity_threads = 0;
+        assert_eq!(
+            files.to_server_config(dir.path()).entity_threads,
+            recommended_entity_threads()
+        );
+        files.bamboo.entity_threads = 1;
+        assert_eq!(files.to_server_config(dir.path()).entity_threads, 0);
     }
 
     #[test]
@@ -2265,9 +2507,6 @@ mod tests {
         let changed = loaded.non_defaults();
         assert!(changed.contains(&"difficulty=normal".to_owned()));
         assert!(changed.contains(&"enable-status=false".to_owned()));
-        // 从 `ServerConfig` 反向组装时这些键照原样留着。
-        // Rebuilding from a `ServerConfig` keeps these keys as they were.
-        assert_eq!(ConfigFiles::from_server_config(&config, &loaded), loaded);
     }
 
     #[test]
@@ -2348,8 +2587,6 @@ mod tests {
         let config = loaded.to_server_config(dir.path());
         assert!(!config.broadcast_console_to_ops);
         assert!(config.console_enabled);
-        let rebuilt = ConfigFiles::from_server_config(&config, &loaded);
-        assert!(!rebuilt.official.broadcast_console_to_ops);
         // 写入的文件里有这一项，值是 false。
         let text = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
         assert!(text.contains("broadcast-console-to-ops=false\n"));

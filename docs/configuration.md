@@ -5,12 +5,13 @@ Bamboo 从**服务器目录**里读两份文件：
 | 文件 | 谁定义的 | 内容 |
 |---|---|---|
 | `server.properties` | 官方 26.3 专用服务端 | 官方已有的键。键名、写法（`Java Properties` 格式、UTF-8）和默认值都照官方，从官方服务端迁过来的人可以直接沿用原来的文件 |
-| `bamboo.toml` | Bamboo | 官方没有的项：代理转发、连接护栏、实体并行线程数和区块信箱预算 |
+| `bamboo.toml` | Bamboo | 官方没有的项：实体并行线程数、推挤上限、生物降频 / 休眠距离、区块生成线程数、连接护栏、代理转发、日志级别。缺省是性能优先 |
 
 命令行版和桌面版读写的是**同一套文件**（代码在 `mc-bamboo-server/src/config_files.rs`）。
 文件不存在时按默认值启动并写出带默认值和注释的文件；官方第一次启动也会写
 `server.properties`，Bamboo 每次启动都把两份文件写回一遍，这样坏掉的值会被换成
-默认值、后来新增的键也会补齐。
+默认值、后来新增的键也会补齐。`bamboo.toml` 只写开服的人看得懂的那几项，加上文件里
+手写过的高级项（见下面）。
 
 ## 命令行版
 
@@ -175,83 +176,98 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 
 ## `bamboo.toml`：Bamboo 自己的项
 
-每一项上面有一行中文注释，说明它是什么、默认值是多少。全部是启动时读一次，
-改完要重启服务端才生效。
+**缺省是性能优先**（用户 2026-12-01 定的准则）：远处的生物降频、休眠，推挤有上限，
+实体并行算，寻路晚一刻、被困 / 睡觉的村民少想几次。玩家体感差距不大的不一致可以接受；
+和官方的差别见下面「缺省和官方的差别」和 README。
+
+文件里只有开服的人看得懂、可能要改的几项，每一项上面有中文说明。第一次启动只写这几项；
+其余是「排查用的高级项」（见下面），文件里不写、界面上也没有，缺省直接取性能值——
+手写进文件照样生效，写回时原样保留（值等于缺省也留着）。全部是启动时读一次，改完要
+重启服务端才生效。
 
 | 键 | 类型 | 默认值 | 作用 |
 |---|---|---|---|
+| `entity_threads` | 整数 | `0`（自动） | 实体（生物、掉落物等）用几条线程一起算。`0` = 自动：逻辑核数减去区块计算池的自动线程数（核数一半、夹在 2 到 8），再封顶 8，不到 2 条时不并行（`mc_bamboo_game::recommended_entity_threads`；14 核是 7 条、8 核 4 条、4 核 2 条、2 核不并行）。`1` = 不并行，一个一个算，和官方逐位一致。`≥ 2` = 用这么多条线程。合法范围 0..=256 |
+| `max_entity_collisions` | 整数 | `8` | 每只生物每刻最多被推挤几次（Paper 的 `collisions.maxEntityCollisions`，缺省同 Paper）。挤成一团的生物散开得慢，`maxEntityCramming` 的伤害规则不变。`0` = 不限，和官方一样。合法范围 0..=4096 |
+| `mob_throttle_distance` | 整数（格） | `32` | 生物降频距离：到最近非旁观玩家的水平距离超过它，目标选择器 / `GoalSelector` / 大脑每 2–4 刻才跑一次（越远越稀），移动物理、导航、计时器仍每刻照跑。`0` = 不降频。合法范围 0..=4096 |
+| `mob_sleep_distance` | 整数（格） | `64` | 生物休眠距离：超过它每刻只推进计时器，每 20 刻做一次完整 tick 但不主动走动；休眠太久的按类别令牌桶轮流唤醒（Paper `wake-up-inactive` 的数）。`0` = 不休眠。合法范围 0..=4096 |
+| `chunk_worker_threads` | 整数 | `0`（自动） | 区块计算池的线程数：区块的解析、生成和存盘序列化放到多少条常驻后台线程上做。`0` = 自动：真实地形（多阶段生成）的世界起逻辑核数一半的线程，夹在 2 到 8；超平坦世界在世界线程上内联做 |
+| `spawn_per_player_cap` | 布尔 | `true` | 自然刷怪按玩家算上限：每名玩家附近的同类生物不超过官方 `maxInstancesPerChunk`。`false` 只剩官方的全局上限 `maxInstancesPerChunk * 刷怪区块数 / 289` |
 | `pre_play_timeout_seconds` | 整数（秒） | `30` | 一个连接从握手到进入游戏的总时限，超时断开 |
 | `max_pre_play_connections` | 整数 | `1024` | 同时处于握手、登录、配置阶段的连接上限，超出的连接直接丢弃 |
 | `keep_alive_seconds` | 整数（秒） | `15` | 心跳间隔；必须小于客户端的 30 秒读取时限 |
 | `forwarding` | `off` / `legacy` / `modern` | `off` | 代理转发模式：BungeeCord 旧式或 Velocity 现代。和 `online-mode` 互斥 |
 | `forwarding_secret` | 字符串 | `""` | Velocity 现代转发的签名密钥，和代理的 `forwarding.secret` 内容相同 |
-| `auth_connect_timeout_seconds` | 整数（秒） | `5` | 连接 Mojang session server 的时限 |
-| `auth_read_timeout_seconds` | 整数（秒） | `5` | 等 session server 回下一段字节的时限 |
-| `entity_threads` | 整数 | `0` | 实体并行线程数（实验）。0 = 精确模式，≥ 1 = 性能模式 |
-| `max_entity_collisions` | 整数 | `0` | 每只生物每刻最多处理几次推挤（Paper 的 `collisions.maxEntityCollisions`）。0 = 不限（缺省，和官方逐位一致）；≥ 1 = 上限下推到范围查询、够数停止枚举。挤成一团时生物散开得慢，但 `maxEntityCramming` 的伤害规则不变。合法范围 0..=4096，Paper 缺省是 8 |
-| `mob_throttle_distance` | 整数（格） | `0` | 生物三档降频的**降频档起点**：到最近非旁观玩家的水平距离超过这个值时，目标选择器 / `GoalSelector` / 大脑每 2–4 刻才跑一次（越远越稀），移动物理、导航、计时器仍每刻照跑。0 = 不启用降频档。推荐 32，合法范围 0..=4096 |
-| `mob_sleep_distance` | 整数（格） | `0` | **休眠档起点**：超过这个距离时每刻只推进计时器，每 20 刻做一次完整 tick 但不主动走动；休眠太久的按类别令牌桶轮流唤醒。0 = 不启用休眠档。推荐 64，合法范围 0..=4096 |
-| `mob_wakeups_scale` | 整数 | `1` | 限量唤醒每刻名额的倍率：1 = Paper `wake-up-inactive` 缺省（动物 4 / 怪物 8 / 飞行怪物 8 / 其它 4 只每刻，分别休眠 1200 / 400 / 200 / 1200 刻后候选、醒 100 刻）；0 按 1 算，合法范围 0..=16。只在休眠档启用时有用 |
-| `mob_pathfinding_phase` | 布尔 | `false` | 独立寻路阶段（实验）：请求在发出的那一刻挂起，生物沿旧路走或原地等；阶段末尾统一去重、排优先级、按节点预算算，结果下一刻开头交给生物。打开后转向最多晚 1 刻（50 毫秒），行为差异见 `docs/mob-entity-design.md` 4.8。不进存档、不同步客户端 |
-| `mob_pathfinding_budget` | 整数 | `0` | 每个岛每刻最多展开的 A* 节点数；0 = 65536。超出的请求整条顺延，等得越久下一刻越先算。只在 `mob_pathfinding_phase` 打开时有意义。合法范围 0..=1048576 |
-| `mob_pathfinding_fail_cooldown` | 布尔 | `false` | 寻路失败冷却（Paper 的数值）：同一只生物连续失败超过 10 次后 40 刻内不再计算它的请求。只在 `mob_pathfinding_phase` 打开时有意义 |
-| `villager_lobotomize` | 布尔 | `false` | 被困村民降频（照 Purpur 的 lobotomize）：四个水平邻格（东 / 西 / 南 / 北）均不可水平通行（脚部格或成年头部格为阻挡型 `PathType`，或下方 3 格内无安全落脚方块）的村民按 `villager_lobotomize_interval` 刻运行一次大脑（走 `Brain::tick_by(gap)`）。被打、身边有敌对生物、恐慌、袭击、隐藏、交易中或钟声 300 刻有效期内立刻回到每刻运行。推荐 `true` |
-| `villager_lobotomize_interval` | 整数（刻） | `100` | 被困村民降频的大脑运行间隔（刻）。推荐 `100`，合法范围 `1..=6000` |
-| `villager_lobotomize_wait_trade_lock` | 布尔 | `true` | 为真时只对已锁定交易（`xp > 0`）的被困村民生效，避免挡住新村民认领工作站和刷职业。推荐 `true` |
-| `villager_sleep_brain_interval` | 整数（刻） | `0` | 睡觉村民降频：睡着的村民每 N 刻跑一次大脑（走 `Brain::tick_by(gap)`）；钟声（`HEARD_BELL_TIME` 300 刻有效期内）、敌对生物、恐慌（及交易、袭击、隐藏）时豁免。`0` = 关（精确模式），推荐 `5`，合法范围 `0..=6000` |
-| `chunk_worker_threads` | 整数 | `0` | 区块计算池的线程数：区块的解析、生成和存盘序列化放到多少条常驻后台线程上做。0 = 自动：真实地形（多阶段生成）的世界起逻辑核数一半的线程，夹在 2 到 8；超平坦世界在世界线程上内联做 |
-| `director_mode` | 字符串 | `"thread"` | Director 的推进方式。`"thread"`（缺省）：另起一条 Director 线程，在世界线程用不到它的窗口里继续收回执、派活，并把区块的完工组装放进计算池；要有计算池（见 `chunk_worker_threads`，超平坦世界缺省没有），没有时按 `tick` 跑。`"tick"`：只在世界线程上按整刻收回执、派活，留作排查问题用（怀疑区块加载 / 卸载的问题和 Director 线程有关时改成它对比）。两种取值下区块内容逐字节相同，只有区块到达的时刻不同。桌面 APP 的界面里没有这一项，照 `bamboo.toml` 里的值，保存设置不会改它。数字见 `docs/performance-optimizations.md` §38、§39 |
-| `spawn_per_player_cap` | 布尔 | `true` | 自然刷怪按玩家算上限：每名玩家附近的同类生物不超过官方 `maxInstancesPerChunk`。`false` 只剩官方的全局上限 `maxInstancesPerChunk * 刷怪区块数 / 289` |
-| `deliveries_per_tick` | 整数 | `64` | Director 信箱每刻最多交付多少个区块；0 表示不限 |
-| `reclaims_per_tick` | 整数 | `64` | Director 信箱每刻最多收回多少个区块；0 表示不限 |
-| `island_threads` | 整数 | 逻辑核数的一半，夹在 2 到 8 之间 | 岛的 tick 线程数。0 = 齐步（精确模式，岛在世界线程上内联跑，和官方逐位一致）；≥ 1 = 分离（岛的一刻在 tick 线程上跑，和主控并行，区块交付晚一刻）。缺省值在第一次启动时按这台机器算好写进文件。见下面「岛的 tick 线程」 |
-| `islands` | 布尔 | `true` | 多岛：相距很远的玩家群各自一个岛，各岛并行跑。`false` = 整个世界一个岛。见下面「多岛」 |
-| `island_dead_seconds` | 整数 | `30` | 多岛时一个岛的同一刻在 tick 线程上连续跑超过这么多秒就判为死岛（5 到 3600）。见下面「多岛」 |
-| `log_level` | 字符串 | `info` | 控制台（终端和桌面 APP 界面）的日志级别，认 `error` / `warn` / `info` / `debug` / `trace`；别的值回落 `info` 并记警告。见下面「日志和崩溃报告」 |
-| `log_file_level` | 字符串 | ``（空） | `logs/latest.log` 的日志级别，留空表示和 `log_level` 一样；认同样五个级别，别的值回落成空并记警告 |
-| `log_filter` | 字符串 | ``（空） | 追加的 `EnvFilter` 指令，按模块细调级别（例如 `mc_bamboo_game::director_host=trace`）；拼在上面两个级别后面，控制台和文件都生效 |
+| `log_level` | 字符串 | `info` | 控制台（终端和桌面 APP 界面）和 `logs/latest.log` 的日志级别，认 `error` / `warn` / `info` / `debug` / `trace`；别的值回落 `info` 并记警告。见下面「日志和崩溃报告」 |
 
-### 精确模式 / 性能模式
+### 排查用的高级项
 
-这一段照 `world-model-design.md` 第 13 节和 `performance-optimizations.md` 第 5 节。
+不写进文件、界面上没有，缺省就是表里的值。排查问题时手写进 `bamboo.toml` 照样生效，
+写回时原样保留；删掉那一行就回到缺省。启动日志会列出文件里手写了哪几项。
 
-- **挤压上限**（`max_entity_collisions`，默认 `0` = 关）：只在明确设成 ≥ 1 时改变行为；
-  和 `entity_threads` 无关，精确驱动和并行驱动都生效，结果仍和线程数无关。
-  见 `docs/mob-entity-design.md` 4.8。
-- **三档降频**（`mob_throttle_distance` / `mob_sleep_distance` / `mob_wakeups_scale`，
-  前两项默认 `0` = 关）：两个距离都设 0 时和官方逐位一致，所有 oracle、probe 和
-  单元测试跑在这一档。打开后分档、降频节奏和限量唤醒只依赖岛刻号、uid 和距离，
-  精确驱动和并行驱动算出的计划逐项相同，结果仍和线程数无关；行为差异见
-  `docs/mob-entity-design.md` 4.8 和 `docs/performance-optimizations.md` 27。
-- **独立寻路阶段**（`mob_pathfinding_phase`，默认 `false` = 关）：关着时寻路照官方
-  当场同步算，语句顺序不变，所有 oracle、probe 和单元测试跑在这一档。打开后每刻
-  收一次请求，按起点格 / 终点 / 体型 / 导航类型去重，按「等得久、有攻击目标、
-  离玩家近、uid 小」排优先级，再按 `mob_pathfinding_budget` 的节点预算挑出要算的；
-  结果下一刻开头交给生物。预算按节点数不按时间，去重和排优先级只用整数键，
-  所以精确驱动、并行驱动和不同线程数的结果逐位一致。失败冷却另由
-  `mob_pathfinding_fail_cooldown` 控制；配置不进存档、不同步客户端。
-- **精确模式**（`entity_threads=0`，默认）：实体逐个算完立刻落地，和官方逐位一致；
-  所有 oracle、probe、单元测试都在这个模式下跑。
-- **性能模式**（`entity_threads≥1`）：实体阶段改成「并行算，再按（uid 升序、
-  实体内序号）串行落地」。3000 个掉落物加 300 个下落方块的场景里，8 线程整刻
-  快 4.0 倍；1 线程走同一份并行代码、只用来对比。剖析器把这段记成
-  `entity_compute` 和 `entity_commit` 两段，精确模式仍是 `entities` 一段。
+| 键 | 缺省 | 说明 |
+|---|---|---|
+| `mob_wakeups_scale` | `1` | 休眠生物限量唤醒名额的倍率（1 = Paper 缺省：动物 4 / 怪物 8 / 飞行怪物 8 / 其它 4 只每刻），0..=16 |
+| `mob_pathfinding_phase` | `true` | 独立寻路阶段：请求挂起一刻，阶段末尾统一去重、排优先级、按节点预算算，结果下一刻开头交给生物；转向最多晚 1 刻。`docs/mob-entity-design.md` 4.8 |
+| `mob_pathfinding_budget` | `0` | 每个岛每刻最多展开的 A* 节点数，0 = 65536，0..=1048576 |
+| `mob_pathfinding_fail_cooldown` | `true` | 同一只生物连续寻路失败超过 10 次后 40 刻内不再算它的请求（Paper 的数） |
+| `villager_lobotomize` | `true` | 被困村民降频（Purpur 的 lobotomize）：四个水平邻格都走不通的村民按间隔跑大脑；被打、遇敌、恐慌、袭击、交易、钟声时立刻回到每刻 |
+| `villager_lobotomize_interval` | `100` | 被困村民的大脑间隔（刻），1..=6000 |
+| `villager_lobotomize_wait_trade_lock` | `true` | 只对已锁定交易（`xp > 0`）的被困村民降频，不挡新村民认领工作站 |
+| `villager_sleep_brain_interval` | `5` | 睡着的村民每 N 刻跑一次大脑（钟声、敌对生物、恐慌时豁免），0 = 每刻，0..=6000 |
+| `redstone_cache` | `false` | 红石缓存（实验）：结果逐位一致，只对大型红石线阵列有收益，见 `docs/redstone-cache-design.md` |
+| `island_threads` | 逻辑核数一半，夹在 2 到 8 | 岛的 tick 线程数，见下面「岛的 tick 线程」。没写时每次启动按这台机器算 |
+| `islands` | `true` | 多岛，见下面「多岛」 |
+| `island_dead_seconds` | `30` | 多岛时一个岛卡死多久判为死岛，5..=3600 |
+| `director_mode` | `"thread"` | Director 的推进方式；`"tick"` 只在世界线程上按整刻推进，排查区块加载问题时对比用（`docs/performance-optimizations.md` §38、§39） |
+| `deliveries_per_tick` / `reclaims_per_tick` | `64` / `64` | Director 信箱每刻最多交付 / 收回多少个区块，0 = 不限 |
+| `worldgen_terrain_cache_mb` / `worldgen_feature_cache_mb` / `worldgen_cache_idle_seconds` | `128` / `64` / `30` | 世界生成缓存，见下面「世界生成缓存」 |
+| `auth_connect_timeout_seconds` / `auth_read_timeout_seconds` | `5` / `5` | 连接 Mojang session server、等它回下一段字节的时限 |
+| `log_file_level` | `""` | `logs/latest.log` 单独的级别，留空 = 和 `log_level` 一样 |
+| `log_filter` | `""` | 追加的 `EnvFilter` 指令，按模块细调级别（例如 `mc_bamboo_game::director_host=trace`） |
 
-性能模式相对官方的已知差异（目前只实现了实体阶段这一层，第 13 节里跨 region、
-随机数序列、区块压缩等差异还不存在）：
+**老版本写出的文件**：以前每次启动都把全部键连同当时的缺省值（精确模式：0 / false）写回
+文件，分不出哪些是开服的人自己选的。第一行还是老注释
+（`# Bamboo 服务端自己的配置。官方 server.properties 里的项不在这里。`）的文件读进来时，
+值等于老版本缺省值的键当成没写、取现在的缺省，和老缺省不同的值照留；写回一次之后就是
+新格式，之后不再动它。启动日志会列出这次换掉了哪些键。
 
-1. 实体看到的别的实体是这一刻实体阶段开始时的样子，不是排在它前面的实体刚动完的样子。
-2. 物品合并少看一拍：精确模式下 uid 小的物品可能当场合并掉 uid 大的物品；
-   性能模式里两者都先算完，最多晚一刻合并。
-3. TNT 爆炸的击退晚一刻体现在物理上。
-4. 漏斗吸走物品后，物品自己这一刻的 `age` 和位置仍按未被吸走算。
+### 缺省和官方的差别
 
-不属于差异的：方块状态、`Effect` 顺序、实体 ID 分配、新实体的随机源播种、
-`level.random` 的消费序列。同一个 region 内部结果仍然是确定的：同样输入、不同线程数，
-结果相同。
+缺省配置下和官方逐位一致的模式相比，玩家可能注意到的差别（每一项都可以在上面的表里
+调回官方的做法）：
 
-**实体并行驱动在服务端启动时按 `entity_threads` 建好一批常驻线程，按刻派活；
-`entity_threads = 0/1` 不起后台线程。精确模式（`0`）仍是逐位一致的默认选择。**
+1. **远处的生物反应慢一点**（`mob_throttle_distance = 32`）：32 格外的生物每 2–4 刻才决策一次，
+   反应晚 0.1–0.2 秒。
+2. **更远的生物休眠**（`mob_sleep_distance = 64`）：64 格外的生物基本不动，每 20 刻才完整 tick
+   一次；靠生物自己走进陷阱的远处刷怪塔会变慢。
+3. **挤成一团的生物散开得慢**（`max_entity_collisions = 8`）：每只每刻只处理前 8 次推挤，
+   挤压伤害照旧。
+4. **生物寻路晚一刻**（高级项 `mob_pathfinding_phase`）：转向最多比原来慢 0.05 秒；连续寻路失败
+   的生物歇 2 秒再算，够不着的怪重试变稀。
+5. **被困在隔间、已锁定交易的村民每 100 刻才想一次**，睡着的村民每 5 刻想一次（高级项
+   `villager_*`）；遇敌、受伤、恐慌、交易、钟声时立刻恢复每刻。
+6. **实体并行**（`entity_threads` 自动）：实体看到的是这一刻开始时的样子，物品合并最多晚一刻，
+   TNT 的击退晚一刻体现在物理上，漏斗吸走物品后物品自己这一刻的 `age` 和位置仍按未被吸走算。
+7. **多岛和分离驱动**（高级项 `islands` / `island_threads`）：区块交付晚一刻，跨岛的传送、命令反馈、
+   聊天晚一到几刻（见下面「岛的 tick 线程」「多岛」）。
+
+不属于差别的：方块状态、`Effect` 顺序、实体 ID 分配、新实体的随机源播种、`level.random`
+的消费序列。同一个岛内部结果仍然是确定的：同样输入、不同线程数，结果相同。
+
+**对拍、探针和单元测试仍跑官方逐位一致的精确配置，不靠缺省值**：进程内的对拍和测试用
+`ServerConfig::default()` / `WorldConfig::default()`（嵌入用法的缺省，生物和实体各项都是官方的
+值，不读 `bamboo.toml`）；`tools/probe.sh` 精确那一遍在临时服务器目录的 `bamboo.toml` 里把
+`entity_threads = 1`、`max_entity_collisions = 0`、两个距离 0、寻路阶段 / 失败冷却 / 两种村民降频
+关掉显式写上，`PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default`（或 `PROBE_CONFIG=default`）
+那一遍不写，跑新的缺省值。`bamboo-loadtest serve` 缺省也是嵌入用法的精确配置，加
+`--server-defaults` 换成 `bamboo.toml` 的缺省。
+
+**实体并行驱动**在服务端启动时按 `entity_threads` 建好一批常驻线程，所有岛共用，按刻派活；
+一个岛正在用时别的岛不排队，在自己的 tick 线程上把这一批算完（结果和由谁来算无关）。
+剖析器把这段记成 `entity_compute` 和 `entity_commit` 两段，串行驱动仍是 `entities` 一段。
+3000 个掉落物加 300 个下落方块的场景里 8 线程整刻快 4.0 倍；2000 头牛的牧场 2.3 倍，
+350 只牛挤一格的刷怪塔没有收益（落地阶段串行，靠推挤上限）。
 
 ### 区块计算池
 
@@ -271,7 +287,7 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 
 ### 世界生成缓存
 
-以下三项位于 `bamboo.toml`，桌面端「Bamboo 优化设置」也可编辑，重启服务端后生效。
+以下三项是 `bamboo.toml` 的高级项（文件里不写、界面上没有，手写进文件照样生效），重启服务端后生效。
 它们只影响重新计算的频率和内存，不会改动世界生成结果或卸载已交付的区块。
 
 | 键 | 默认值 | 范围 | 作用 |
@@ -320,8 +336,8 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
   tick 线程整个没了（交回的通道断开）同样当成崩溃。
 - **线程数**：一个岛一刻只用得上一条 tick 线程；多岛时按岛派发，尽量回到上次那条线程，
   岛比线程多时多出来的进公共队列，谁先空出来谁接。**默认是逻辑核数的一半，夹在 2 到 8
-  之间**（`mc_bamboo_game::recommended_island_threads`，第一次启动时算好写进
-  `bamboo.toml`；拿不到核数时按 2）。理由（第 10 步 d 段的测量，`docs/profiling.md`
+  之间**（`mc_bamboo_game::recommended_island_threads`，`bamboo.toml` 里没写时每次启动按这台
+  机器算；拿不到核数时按 2）。理由（第 10 步 d 段的测量，`docs/profiling.md`
   第 16 节）：① 至少 2 条：只有 1 条时一个过载的岛占着它，别的岛都排在后面，
   `islands-heavy-4` 里四个岛一起掉到 7–15 TPS；2 条起只有重岛掉、其余三个稳在 20 TPS。
   ② 一半：另一半留给主控线程、连接层、区块计算池、IO 线程和机器上的别的进程；
@@ -458,6 +474,9 @@ Ctrl+C（或第二次停止）强制退出之前、panic 钩子里。每次最�
   路径；命令行版用 `bamboo --server-dir <这个路径>` 就读写同一份。
 - APP 的设置页分成「官方设置」和「Bamboo 优化设置」两个分区：前者写
   `server.properties`，后者写 `bamboo.toml`。每一项下面标了对应的文件里的键名和默认值。
+  Bamboo 这一组只有 `bamboo.toml` 里写出来的那几项（性能、连接护栏、代理转发、日志级别）；
+  缺省已经是性能优先，界面上没有「一键性能模式」或「原版模式」按钮。高级项不在界面上，
+  起服时照文件里的值（没写就是缺省），保存设置不会改它们。
   「世界生成」一组（种子、世界类型、生成结构、超平坦设置）和上面四个键一一对应，
   只对新建的世界生效，已有存档按存档里的世界生成参数继续。
 - 老版本 APP 把设置存在应用配置目录的 `server-settings.json` 里。第一次启动时如果
