@@ -14,7 +14,7 @@ use crate::{
     global::Global,
     global_port::GlobalPort,
     inbound::PlayerId,
-    region::{DIMENSION, Region},
+    region::Region,
     world_state::{Difficulty, RespawnData},
 };
 
@@ -266,7 +266,7 @@ fn spawn_args(spawn: RespawnData) -> [TranslateArg; 6] {
         spawn.pos.z.into(),
         TranslateArg::from(spawn.yaw),
         TranslateArg::from(spawn.pitch),
-        DIMENSION.into(),
+        mc_bamboo_core::DimId::Overworld.key().into(),
     ]
 }
 

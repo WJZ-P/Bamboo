@@ -96,6 +96,8 @@ pub(crate) struct TestLevel {
     ///
     /// Cells under spawn protection for every player ([`Level::spawn_protected`]).
     pub(crate) spawn_protected: HashSet<BlockPos>,
+    /// [`Level::dimension`]，默认主世界。
+    pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
 }
 
 impl TestLevel {
@@ -132,6 +134,7 @@ impl TestLevel {
             teams_allow_damage: None,
             pvp: true,
             spawn_protected: HashSet::new(),
+            dimension: &mc_bamboo_data::dimension::OVERWORLD,
         }
     }
 
@@ -288,6 +291,10 @@ impl Level for TestLevel {
 
     fn clock_ticks(&self) -> i64 {
         self.clock_ticks
+    }
+
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        self.dimension
     }
 
     fn for_each_player(&self, visit: &mut dyn FnMut(&crate::entity::ctx::PlayerView)) {

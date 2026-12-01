@@ -2430,7 +2430,7 @@ fn multi_island_player_and_frame_sync_map_centered_on_another_island() {
                     0,
                     true,
                     false,
-                    crate::region::DIMENSION,
+                    mc_bamboo_core::DimId::Overworld.key(),
                 ),
             );
             let id1 = maps.next_map_id();
@@ -2440,7 +2440,7 @@ fn multi_island_player_and_frame_sync_map_centered_on_another_island() {
                 4,
                 true,
                 false,
-                crate::region::DIMENSION,
+                mc_bamboo_core::DimId::Overworld.key(),
             );
             // 中心显式落在岛 A（(0, 0)），scale=4 覆盖 [-1024, 1023]，同时涵盖岛 B 的 Bob。
             d1.center_x = 0;
@@ -2536,7 +2536,7 @@ fn multi_island_player_and_frame_sync_map_centered_on_another_island() {
                 4,
                 true,
                 false,
-                crate::region::DIMENSION,
+                mc_bamboo_core::DimId::Overworld.key(),
             );
             d2.center_x = 0;
             d2.center_z = 0;

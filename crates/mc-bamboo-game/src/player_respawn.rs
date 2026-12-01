@@ -12,7 +12,7 @@
 //! decides what is reset and what is kept, mirroring the official constructor
 //! plus `restoreFrom`.
 
-use mc_bamboo_data::{gamerules, registries::dimension_type};
+use mc_bamboo_data::gamerules;
 use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
@@ -26,7 +26,7 @@ use crate::{
     inbound::PlayerId,
     player::Player,
     player_health::{FoodData, PlayerHealth},
-    region::{DIMENSION, Region},
+    region::Region,
     world_state::RespawnData,
 };
 
@@ -238,14 +238,14 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
     //     装备 / 属性 / 手持槽 / 能力包
     // 官方下一刻 `doTick` 再补 set_health / set_experience，这里不提前发。
     let info = CommonPlayerSpawnInfo {
-        dimension_type: dimension_type::OVERWORLD,
-        dimension: DIMENSION,
+        dimension_type: region.facts.type_id,
+        dimension: region.facts.key,
         hashed_seed,
         game_mode,
         previous_game_mode: None,
         is_debug: false,
         is_flat,
-        last_death: last_death.map(|pos| (DIMENSION, pos)),
+        last_death: last_death.map(|pos| (region.facts.key, pos)),
         portal_cooldown: 0,
         sea_level,
     };
@@ -291,7 +291,7 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
         );
     }
     let spawn_packet = SetDefaultSpawnPosition {
-        dimension: DIMENSION,
+        dimension: mc_bamboo_core::DimId::Overworld.key(),
         pos: world_spawn.pos,
         yaw: world_spawn.yaw,
         pitch: world_spawn.pitch,
