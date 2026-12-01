@@ -136,6 +136,13 @@ pub trait BlockView {
         true
     }
 
+    /// 见 [`crate::Level::chunk_has_entity_ticking_status`]，两者必须给出同样的答案。
+    ///
+    /// See [`crate::Level::chunk_has_entity_ticking_status`]; both must agree.
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.chunk_ticks_entities(chunk)
+    }
+
     /// 这一格有没有活的蜂巢方块实体，以及它是不是已满（3 只）。
     /// 并行只读视图没有方块实体表，按「存在且未满」回答。
     fn beehive_full(&self, _pos: BlockPos) -> bool {
@@ -837,6 +844,10 @@ impl BlockView for World<'_> {
 
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
         self.level().chunk_ticks_entities(chunk)
+    }
+
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.level().chunk_has_entity_ticking_status(chunk)
     }
 
     fn game_time(&self) -> i64 {

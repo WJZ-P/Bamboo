@@ -594,6 +594,10 @@ impl BlockView for ParallelBlockView<'_> {
         self.inner.chunk_ticks_entities(chunk)
     }
 
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.inner.chunk_has_entity_ticking_status(chunk)
+    }
+
     fn beehive_full(&self, pos: BlockPos) -> bool {
         self.inner.beehive_full(pos)
     }
@@ -1178,7 +1182,34 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>) {
                 && !shared
                     .blocks
                     .chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z));
-        } else if root_frozen {
+        }
+        if root_frozen {
+            // 官方 `ServerLevel.tick` 在实体 tick 范围判断之前对名单里的每个实体跑
+            // `checkDespawn`：这棵树不 tick，但根和乘客在名单里的仍各检查一次，
+            // 和精确驱动的 `check_despawn_without_tick` 同一个判断。
+            // Vanilla runs `checkDespawn` on every listed entity before the range
+            // check: this tree does not tick, but each listed member is still
+            // checked once, like the precise driver.
+            if !me.removed
+                && shared
+                    .blocks
+                    .chunk_has_entity_ticking_status(ChunkPos::containing(
+                        me.position.x,
+                        me.position.z,
+                    ))
+            {
+                let uid = shared.uids[tree[within].index];
+                let parallel_blocks = ParallelBlockView::new(shared.blocks, uid);
+                let result = &mut tree[within].result;
+                let mut ctx = ParallelCtx {
+                    uid,
+                    shared,
+                    blocks: &parallel_blocks,
+                    commands: &mut result.commands,
+                    plan: tree[within].plan,
+                };
+                crate::entity::mob::living::check_despawn_entity(&mut me, &mut ctx);
+            }
             let split = me.split();
             tree[within].result.removed = split.public.removed;
             tree[within].result.public = Some(split.public);
