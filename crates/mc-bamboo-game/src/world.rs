@@ -4669,7 +4669,7 @@ fn run_island_world(
     crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     let activations = interaction::run_entity_ticks(entity_threads, region, entity_pool);
     if !activations.is_empty() {
-        let mut port = match (port_mode, global.as_deref_mut()) {
+        let mut port = match (port_mode, global) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
             _ => GlobalPort::Queued(&mut island.effects),
         };

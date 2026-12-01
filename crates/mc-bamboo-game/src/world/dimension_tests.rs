@@ -197,14 +197,16 @@ fn three_empty_dimensions_tick_like_the_overworld_alone() {
     assert_ne!(alone, broken, "边界不按维度分开没有被抓到");
 }
 
+/// [`run_dimensions_with`] 的结果：主世界玩家每刻收到的帧、下界实体的位置、下界区块的方块。
+type DimensionRun = (Vec<Vec<Frame>>, Vec<(i32, Vec3)>, Vec<Option<u32>>);
+
+/// 一刻里各岛跑的段（[`SEGMENT_TRACE`] 记下的）。
+type Trace = Vec<(u32, Segment)>;
+
 /// 一个维度一个岛的世界（`islands = false`），`drive` 决定齐步（精确）还是分离（维度并行）。
 /// 玩家在主世界收完区块，下界强制加载一个区块，各放几头牛和一个下落的沙子；返回之后
 /// `ticks` 刻主世界玩家每刻收到的字节，和最后下界里实体的位置、下界区块里的方块。
-fn run_dimensions_with(
-    drive: IslandDrive,
-    ticks: usize,
-    breaks: Option<DimBreak>,
-) -> (Vec<Vec<Frame>>, Vec<(i32, Vec3)>, Vec<Option<u32>>) {
+fn run_dimensions_with(drive: IslandDrive, ticks: usize, breaks: Option<DimBreak>) -> DimensionRun {
     let mut server = Harness::new_loaded_with_drive(2, drive);
     server.world.master.dim_break = breaks;
     // 两边跑一样多的刻（`join_and_settle` 在分离驱动下多跑一刻，周期时间同步就错开了）。
@@ -331,7 +333,7 @@ fn dimension_parallel_matches_the_exact_mode() {
 /// overworld's player segment comes before the nether's world segment.
 #[test]
 fn world_segments_of_every_dimension_run_before_player_segments() {
-    fn trace(breaks: Option<DimBreak>) -> (Vec<(u32, Segment)>, Vec<(u32, Segment)>) {
+    fn trace(breaks: Option<DimBreak>) -> (Trace, Trace) {
         let mut server = Harness::new_loaded_with_drive(2, IslandDrive::Lockstep);
         server.world.master.dim_break = breaks;
         let _client = server.join_and_settle("Kitten");

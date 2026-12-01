@@ -178,6 +178,11 @@ impl World {
         // 换维度和传送门的任务在这里落地；在那之前在途的东西原样留着。
         // The dimension-change and portal tasks land things here; until then
         // whatever is in transit stays.
+        tracing::trace!(
+            players = self.master.dim_transits.players.len(),
+            departures = self.master.dim_transits.departures.len(),
+            "cross-dimension transits are waiting; landing them is not implemented yet"
+        );
     }
 
     /// 主控替不在任何岛上的玩家（片尾中）收一个包。返回 `None` 表示主控处理掉了；

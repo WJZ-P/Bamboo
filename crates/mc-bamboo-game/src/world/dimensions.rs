@@ -226,7 +226,7 @@ impl World {
             let ops: Vec<TicketOp> = requests
                 .iter()
                 .filter(|(at, _)| *at == dim)
-                .map(|(_, op)| op.clone())
+                .map(|(_, op)| *op)
                 .collect();
             if !ops.is_empty() {
                 self.apply_ticket_ops_in(dim, ops);
