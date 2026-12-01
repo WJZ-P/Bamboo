@@ -3053,6 +3053,11 @@ impl<'a> World<'a> {
         radius == -1 || self.level.any_player_close_enough_to(pos, radius)
     }
 
+    /// `ServerLevel.anyPlayerCloseEnoughForSpawning(pos)`。
+    pub fn any_player_close_enough_for_spawning(&self, pos: BlockPos) -> bool {
+        self.level.any_player_close_enough_for_spawning(pos)
+    }
+
     /// `getRawBrightness(pos, 0)`：天空光和方块光里亮的那个，不算天色。
     pub fn raw_brightness(&self, pos: BlockPos) -> i32 {
         self.brightness(LightLayer::Block, pos)

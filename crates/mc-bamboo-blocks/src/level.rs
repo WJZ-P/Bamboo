@@ -1016,6 +1016,16 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `ChunkMap.anyPlayerCloseEnoughTo`：有不是旁观者的玩家，脚到这一格最小的角不到 `max_distance` 格。
     fn any_player_close_enough_to(&self, pos: BlockPos, max_distance: i32) -> bool;
 
+    /// `ServerLevel.anyPlayerCloseEnoughForSpawning(pos)`：有不是旁观者的玩家，水平距这一格所在区块的
+    /// 中心不到 128 格。没有玩家表的实现（夹具、生成）答假。
+    ///
+    /// `ServerLevel.anyPlayerCloseEnoughForSpawning(pos)`: a non-spectator
+    /// player within 128 blocks horizontally of the chunk centre. Levels
+    /// without players answer false.
+    fn any_player_close_enough_for_spawning(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
     /// `getBrightness(layer, pos)`：这一格的天空光或者方块光，0 到 15。
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32;
 

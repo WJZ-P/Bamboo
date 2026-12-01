@@ -343,6 +343,21 @@ pub fn spawn_dispenser_egg(
     clippy::too_many_arguments,
     reason = "官方 EntityType.spawn 的参数就是这几个"
 )]
+/// `EntityType.spawn(level, pos, reason)`：不往下落（`shouldOffsetY` 假），摆在格子中心、
+/// 随机朝向，`finalizeSpawn` 之后加进世界（连同骑手 / 坐骑）。
+///
+/// `EntityType.spawn(level, pos, reason)`: no drop (`shouldOffsetY` false),
+/// centred in the cell with a random yaw, added after `finalizeSpawn` with
+/// its jockey parts.
+pub fn spawn_type_at(
+    world: &mut World,
+    kind: MobType,
+    pos: BlockPos,
+    reason: SpawnReason,
+) -> EntityUid {
+    spawn_egg_with(world, kind, pos, false, false, None, reason, None)
+}
+
 fn spawn_egg_with(
     world: &mut World,
     kind: MobType,

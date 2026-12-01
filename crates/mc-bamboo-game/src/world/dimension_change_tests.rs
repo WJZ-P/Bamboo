@@ -782,3 +782,40 @@ fn an_item_and_a_pig_go_through_a_nether_portal() {
         );
     }
 }
+
+/// 主世界的门在随机刻里刷僵尸猪灵：站在门底的黑曜石上，冷却 300。
+///
+/// An overworld portal spawns zombified piglins on random ticks: standing on
+/// the obsidian under the portal with a 300-tick cooldown.
+#[test]
+fn an_overworld_portal_spawns_zombified_piglins() {
+    let (mut server, client) = precise_world();
+    run(&mut server, &client, "difficulty hard");
+    // 测试世界缺省关了刷怪。 / The test world disables mob spawning.
+    run(&mut server, &client, "gamerule spawn_mobs true");
+    build_overworld_portal(&mut server, client.id);
+    let region = region_of(&mut server, client.id);
+    let (mut level, ticks) = region.block_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    let portal = BlockPos::new(1, -58, 0);
+    let mut spawned = None;
+    for _ in 0..20_000 {
+        let state = world.block_state(portal);
+        state.random_tick(&mut world, portal);
+        let found = world.live_entities().into_iter().find_map(|entity| {
+            entity
+                .kind
+                .mob()
+                .filter(|mob| mob.mob_type == MobType::ZombifiedPiglin)
+                .map(|mob| (entity.position, mob.portal_cooldown))
+        });
+        if found.is_some() {
+            spawned = found;
+            break;
+        }
+    }
+    let (position, cooldown) = spawned.expect("刷出了僵尸猪灵");
+    assert_eq!(position.y, -60.0);
+    assert_eq!((position.x, position.z), (1.5, 0.5));
+    assert_eq!(cooldown, 300);
+}
