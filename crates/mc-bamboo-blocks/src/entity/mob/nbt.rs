@@ -339,7 +339,7 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         // `Animal.addAdditionalSaveData` still writes `InLove`; `is_animal()` is
         // false for monsters, so include it explicitly here.
         if (mob.mob_type.is_animal() || mob.mob_type == MobType::ZombieNautilus)
-            && mob.mob_type != MobType::Slime
+            && !mob.mob_type.is_slime_like()
         {
             put(&mut out, "InLove", Tag::Int(mob.in_love));
             if let Some(uuid) = &mob.love_cause {
@@ -348,7 +348,7 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         }
     }
     // ---- AbstractCubeMob ----
-    if matches!(mob.mob_type, MobType::Slime | MobType::SulfurCube) {
+    if mob.mob_type.is_cube_mob() {
         put(&mut out, "Size", Tag::Int(mob.cube.size - 1));
         put(
             &mut out,
@@ -829,7 +829,7 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         // `super.readAdditionalSaveData` 之前，后面读到的 `attributes` 和 `Health` 盖在它上面。
         // `AbstractCubeMob.readAdditionalSaveData`: `setSize(Size + 1, false)` runs ahead of
         // `super.readAdditionalSaveData`, so the saved `attributes` and `Health` land on top.
-        if matches!(mob.mob_type, MobType::Slime | MobType::SulfurCube) {
+        if mob.mob_type.is_cube_mob() {
             let size = tag::int_or(tag, "Size", 0).saturating_add(1);
             if mob.mob_type == MobType::SulfurCube {
                 super::sulfur_cube::set_size(me, mob, size, false);

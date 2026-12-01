@@ -1515,8 +1515,16 @@ impl Report {
         };
         for (key, _) in entries {
             self.steps += 1;
-            let want = save_field(&expected, key);
-            let got = save_field(&actual, key);
+            let mut want = save_field(&expected, key).cloned();
+            let mut got = save_field(&actual, key).cloned();
+            if key == "attributes" {
+                // 官方 `AttributeMap` 是按 `Holder` 身份哈希排的 `Object2ObjectOpenHashMap`，
+                // 列表顺序每个 JVM 都可能不同；按 `id` 排好再比内容。
+                // Vanilla's `AttributeMap` is an `Object2ObjectOpenHashMap` keyed by identity
+                // hashes, so the list order varies per JVM; sort by `id` and compare contents.
+                want = want.map(|tag| sort_attribute_list(&tag));
+                got = got.map(|tag| sort_attribute_list(&tag));
+            }
             if want != got {
                 self.mismatch(format!(
                     "{} NBT {key}: official {want:?}, bamboo {got:?}",
@@ -2040,6 +2048,24 @@ fn canonical_tag(tag: &Tag) -> Tag {
         Tag::List(items) => Tag::List(items.iter().map(canonical_tag).collect()),
         other => other.clone(),
     }
+}
+
+/// 生物存档的 `attributes` 列表按每项的 `id` 排序。
+///
+/// Sorts a mob save's `attributes` list by each entry's `id`.
+fn sort_attribute_list(tag: &Tag) -> Tag {
+    let Tag::List(items) = tag else {
+        return tag.clone();
+    };
+    let mut items = items.clone();
+    items.sort_by(|left, right| {
+        let id = |item: &Tag| match save_field(item, "id") {
+            Some(Tag::String(id)) => id.clone(),
+            _ => String::new(),
+        };
+        id(left).cmp(&id(right))
+    });
+    Tag::List(items)
 }
 
 fn save_field<'a>(tag: &'a Tag, key: &str) -> Option<&'a Tag> {

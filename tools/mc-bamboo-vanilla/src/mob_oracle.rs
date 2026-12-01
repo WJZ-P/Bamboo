@@ -1070,6 +1070,7 @@ fn zombie_style(name: &str) -> bool {
         "enderman_",
         "tnt_blast_",
         "slime_",
+        "magma_cube_",
         "witch_drink_",
         "pillager_",
         "drowned_",
@@ -1927,7 +1928,7 @@ impl Level for MobLevel {
             Some(view)
         };
         let source = loot.source;
-        if loot.victim == mc_bamboo_blocks::entity::mob::MobType::Slime {
+        if loot.victim.is_slime_like() {
             victim.cube_mob_size = Some(loot.cube_size);
         }
         // `type_specific/raider`：没有袭击，`has_raid` 恒假；队长由生物一侧算好带过来。
@@ -1940,6 +1941,15 @@ impl Level for MobLevel {
         let typed = source.attacker_type.map(|kind| {
             let mut view = EntityView::new(kind);
             view.is_living = true;
+            // 和游戏层一样，青蛙攻击者带上 `frog/variant` 组件（岩浆怪的蛙明灯按它选）。
+            // Like the game layer, a frog attacker carries its `frog/variant` component
+            // (the magma cube's froglight depends on it).
+            if let Some(variant) = source.attacker_frog_variant {
+                view.components.insert(
+                    "minecraft:frog/variant".to_owned(),
+                    serde_json::Value::String(variant.key().to_owned()),
+                );
+            }
             view
         });
         let attacker = source.attacker.and_then(player).or(typed);
@@ -3221,6 +3231,7 @@ impl Report {
                     42 => mc_bamboo_blocks::entity::mob::MobType::CaveSpider,
                     43 => mc_bamboo_blocks::entity::mob::MobType::Enderman,
                     50 => mc_bamboo_blocks::entity::mob::MobType::Slime,
+                    90 => mc_bamboo_blocks::entity::mob::MobType::MagmaCube,
                     51 => mc_bamboo_blocks::entity::mob::MobType::Witch,
                     52 => mc_bamboo_blocks::entity::mob::MobType::Drowned,
                     53 => mc_bamboo_blocks::entity::mob::MobType::Pillager,
@@ -3388,7 +3399,7 @@ impl Report {
                             mc_bamboo_blocks::entity::mob::fox::set_target_goals(mob);
                         }
                     }
-                    let slime = kind == mc_bamboo_blocks::entity::mob::MobType::Slime;
+                    let slime = kind.is_slime_like();
                     if slime {
                         // 史莱姆场景用「年龄」那一列带大小；移动控制的目标角度对齐成场景的朝向。
                         // Slime scenes carry the size in the age column; the move control's
@@ -3792,7 +3803,7 @@ impl Report {
                         count: after.count,
                     });
                 }
-                if case.name.starts_with("slime_") {
+                if case.name.starts_with("slime_") || case.name.starts_with("magma_cube_") {
                     touch_slimes(&mut world, &ids, &case.players);
                 }
                 for &[tick, cow, amount, attacker] in &case.hurts {
@@ -6253,6 +6264,7 @@ fn shown_path(level: &MobLevel, entity: &Entity, mob: &Mob) -> Option<Vec<i32>> 
         || matches!(
             mob.mob_type,
             mc_bamboo_blocks::entity::mob::MobType::Slime
+                | mc_bamboo_blocks::entity::mob::MobType::MagmaCube
                 | mc_bamboo_blocks::entity::mob::MobType::SulfurCube
         )
     {
@@ -6380,7 +6392,7 @@ fn take_cube_splits(
         let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind else {
             continue;
         };
-        if mob.mob_type != mc_bamboo_blocks::entity::mob::MobType::Slime {
+        if !mob.mob_type.is_slime_like() {
             continue;
         }
         out.push([
@@ -6644,7 +6656,7 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
         // 史莱姆把自己的状态塞进这一列：大小、跳跃延迟、移动控制的目标角度、上一刻是否在地上。
         // Slimes pack their own state here: size, jump delay, the move control's target angle
         // and whether they were on the ground.
-        MobType::Slime => format!(
+        MobType::Slime | MobType::MagmaCube => format!(
             "slime:{}:{}:{}:{}",
             mob.cube.size,
             mob.cube.jump_delay,

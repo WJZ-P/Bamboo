@@ -274,7 +274,7 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
             if entity.removed {
                 continue;
             }
-            if mob_type == mc_bamboo_blocks::entity::mob::MobType::Slime {
+            if mob_type.is_slime_like() {
                 slime_touch(region, id, entity_id);
             } else if mob_type == mc_bamboo_blocks::entity::mob::MobType::SulfurCube {
                 sulfur_cube_touch(region, id, entity_id);

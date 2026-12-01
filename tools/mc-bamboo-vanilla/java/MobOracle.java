@@ -2098,6 +2098,44 @@ public final class MobOracle {
      * <p>Brain oracle: armadillo scenes, shuffle reseeding, sensor start delays and the
      * per-tick brain dump (activities, running behaviours, filled memories).
      */
+    /**
+     * 岩浆怪场景的有效性检查：防止种子退化成什么都没发生（没追上、没在岩浆里跳、没掉东西）。
+     *
+     * <p>Validity checks for the magma-cube scenes, so a seed cannot degrade into nothing
+     * happening (no touch, no lava jump, no drops).
+     */
+    static final class MagmaCubeChecks {
+        static void check(Scene scene, java.util.List<Mob> mobs, java.util.List<ServerPlayer> players,
+                List<List<String>> spawns) {
+            if (!scene.name.startsWith("magma_cube_")) return;
+            Mob cube = mobs.getFirst();
+            if (scene.name.startsWith("magma_cube_chase_")
+                    && !(players.getFirst().getHealth() < scene.playerHealth)) {
+                throw new IllegalStateException(scene.name + " never hurt the player: cube=" + cube.position()
+                        + " target=" + (cube.getTarget() == null ? -1 : cube.getTarget().getId()) + " hp=" + players.getFirst().getHealth()
+                        + " php=" + scene.playerHealth + " player=" + players.getFirst().position());
+            }
+            if (scene.name.equals("magma_cube_lava")
+                    && (cube.getY() <= 61.5 || cube.getHealth() < cube.getMaxHealth())) {
+                throw new IllegalStateException(scene.name + " did not jump up unhurt: y=" + cube.getY()
+                        + " hp=" + cube.getHealth());
+            }
+            if ((scene.name.equals("magma_cube_hot_floor") || scene.name.equals("magma_cube_fire"))
+                    && (cube.getHealth() < cube.getMaxHealth() || cube.getRemainingFireTicks() != 0)) {
+                throw new IllegalStateException(scene.name + " burned: hp=" + cube.getHealth()
+                        + " fire=" + cube.getRemainingFireTicks());
+            }
+            if (scene.name.equals("magma_cube_loot")) {
+                int cream = BuiltInRegistries.ITEM.getId(Items.MAGMA_CREAM);
+                boolean dropped = spawns != null && spawns.stream().flatMap(java.util.List::stream)
+                        .anyMatch(json -> json.contains("\"kind\":\"item\"") && json.contains("\"item\":" + cream + ","));
+                if (!dropped) {
+                    throw new IllegalStateException(scene.name + " never dropped magma cream");
+                }
+            }
+        }
+    }
+
     static final class BrainOracle {
         static void addScenes(List<Scene> scenes) {
             int spiderEye = BuiltInRegistries.ITEM.getId(Items.SPIDER_EYE);
@@ -3187,6 +3225,16 @@ public final class MobOracle {
                 Scenes.ground(eat, 15);
                 eat.mob(18, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 eat.mob(50, 5.5, 64.0, 1.5, 0.0F, seed + 100, 1);
+                scenes.add(eat);
+            }
+            for (long seed : new long[] {53L, 59L}) {
+                // 小岩浆怪：吃掉以后按青蛙品种（这里是温带）掉赭黄蛙明灯，不掉岩浆膏。
+                // A tiny magma cube: eaten, it drops the froglight of the frog's variant
+                // (temperate here, so ochre) and no magma cream.
+                Scene eat = new Scene("frog_tongue_magma_" + seed).ticks(300).difficulty(2).drops();
+                Scenes.ground(eat, 15);
+                eat.mob(18, 0.5, 64.0, 0.5, 0.0F, seed, 0);
+                eat.mob(90, 5.5, 64.0, 1.5, 0.0F, seed + 200, 1);
                 scenes.add(eat);
             }
             // 大小 2 的史莱姆不吃；玻璃罩里的小史莱姆看得见、走不到，记进够不到的名单。
@@ -4975,6 +5023,71 @@ public final class MobOracle {
             scenes.add(peaceful);
         }
 
+        /**
+         * 岩浆怪场景（生物种类 90，「年龄」那一列是大小，和史莱姆同一套）：自己乱跳、追玩家并
+         * 碰撞（最小号也打人）、死后分裂、岩浆池底往上跳、着火当场熄灭、踩岩浆块不掉血，
+         * 以及被玩家打死的掉落（在尸体移除前结束，不分裂）。
+         *
+         * Magma-cube scenes (mob kind 90, size in the age column like slimes): idle hopping,
+         * chasing and touching a player (even the smallest hurts), splitting on death, jumping
+         * up from the bottom of a lava pool, fire cleared at once, a magma-block floor that
+         * does not hurt, and the drops of player kills (ending before removal, so no split).
+         */
+        static void magmaCubeScenes(List<Scene> scenes) {
+            for (int size : new int[] {1, 2, 4}) {
+                Scene hop = new Scene("magma_cube_hop_" + size).ticks(240).difficulty(2);
+                ground(hop, 16);
+                hop.mob(90, 0.5, 64.0, 0.5, 30.0F, 1101L + size, size);
+                hop.player(60.5, 64.0, 0.5, Items.AIR);
+                scenes.add(hop);
+            }
+            for (int size : new int[] {1, 2, 4}) {
+                // 岩浆怪跳得慢（延迟是史莱姆的四倍），玩家站近一点。
+                // Magma cubes hop slowly (four times the slime delay), so the player stands closer.
+                Scene chase = new Scene("magma_cube_chase_" + size).ticks(300).difficulty(2);
+                chase.realPlayers = true;
+                ground(chase, 16);
+                chase.mob(90, 0.5, 64.0, 0.5, 0.0F, 1211L + size, size);
+                chase.player(2.5, 64.0, 1.5, Items.AIR);
+                scenes.add(chase);
+            }
+            for (int size : new int[] {2, 4}) {
+                Scene split = new Scene("magma_cube_split_" + size).ticks(60).difficulty(2);
+                ground(split, 16);
+                split.mob(90, 0.5, 64.0, 0.5, 0.0F, 1601L + size, size);
+                split.player(3.5, 64.0, 0.5, Items.AIR);
+                split.hurts.add(new double[] {5, 0, 100.0, 0});
+                scenes.add(split);
+            }
+            Scene lava = new Scene("magma_cube_lava").ticks(200).difficulty(2);
+            ground(lava, 16);
+            lava.fill(-3, 61, -3, 3, 63, 3, LAVA);
+            lava.fill(-4, 60, -4, 4, 60, 4, STONE);
+            lava.mob(90, 0.5, 61.0, 0.5, 0.0F, 1503L, 2);
+            lava.player(60.5, 64.0, 0.5, Items.AIR);
+            scenes.add(lava);
+            Scene fire = new Scene("magma_cube_fire").ticks(40).difficulty(2).fire(200);
+            ground(fire, 16);
+            fire.mob(90, 0.5, 64.0, 0.5, 0.0F, 1517L, 2);
+            fire.player(60.5, 64.0, 0.5, Items.AIR);
+            scenes.add(fire);
+            Scene hot = new Scene("magma_cube_hot_floor").ticks(160).difficulty(2);
+            ground(hot, 16);
+            hot.fill(-16, 63, -16, 16, 63, 16, Blocks.MAGMA_BLOCK.defaultBlockState());
+            hot.mob(90, 0.5, 64.0, 0.5, 0.0F, 1523L, 2);
+            hot.player(60.5, 64.0, 0.5, Items.AIR);
+            scenes.add(hot);
+            Scene loot = new Scene("magma_cube_loot").ticks(18).difficulty(2).drops();
+            ground(loot, 16);
+            int[] sizes = {2, 2, 4, 4, 1};
+            for (int i = 0; i < sizes.length; i++) {
+                loot.mob(90, -6.5 + 3.0 * i, 64.0, 0.5, 0.0F, 1531L + i, sizes[i]);
+                loot.hurts.add(new double[] {2 + i, i, 100.0, 0});
+            }
+            loot.player(0.5, 64.0, 6.5, Items.AIR);
+            scenes.add(loot);
+        }
+
         static net.minecraft.world.item.Item dye(String color) {
             return BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.withDefaultNamespace(color + "_dye"));
         }
@@ -6122,6 +6235,7 @@ public final class MobOracle {
                 }
             }
             slimeScenes(scenes);
+            magmaCubeScenes(scenes);
             PillagerScenes.add(scenes);
             RaidScenes.add(scenes);
             SpellScenes.add(scenes);
@@ -6455,6 +6569,7 @@ public final class MobOracle {
                 || scene.name.startsWith("rabbit_") || scene.name.startsWith("fox_")
                 || scene.name.startsWith("wolf_") || scene.name.startsWith("armadillo_")
                 || scene.name.startsWith("goat_") || scene.name.startsWith("slime_")
+                || scene.name.startsWith("magma_cube_")
                 || scene.name.startsWith("frog_") || scene.name.startsWith("tadpole_")
                 || scene.name.startsWith("camel_") || scene.name.startsWith("sniffer_")
                 || scene.name.startsWith("witch_drink_") || scene.name.startsWith("drowned_")
@@ -22963,7 +23078,8 @@ public final class MobOracle {
                 // `wantsToSwim`, so wet scenes set it by hand.
                 putBoolean(net.minecraft.world.entity.Entity.class, player, "wasTouchingWater", true);
             }
-            if (scene.name.startsWith("slime_") || scene.name.startsWith("witch_drink_")) {
+            if (scene.name.startsWith("slime_") || scene.name.startsWith("magma_cube_")
+                    || scene.name.startsWith("witch_drink_")) {
                 // 玩家的实体 ID 和 0 号生物撞在一起（都是 `FIRST_ID`）；死亡消息按 ID 找攻击者，
                 // 史莱姆和女巫场景里把玩家挪开。
                 // The player's entity id collides with mob 0 (both `FIRST_ID`); death messages
@@ -23031,7 +23147,7 @@ public final class MobOracle {
         level.zombieLevelEvents = worldEvents::add;
         level.shapeUpdates = true;
         StringBuilder levelEventsJson = new StringBuilder("[[");
-        boolean slimeScene = scene.name.startsWith("slime_");
+        boolean slimeScene = scene.name.startsWith("slime_") || scene.name.startsWith("magma_cube_");
         // 陷阱马追击场景的有效性检查：马真的移动、借到路径、锁定玩家、真的射箭。
         // Validity checks for the trap-horse chase: the horse really moves, borrows a
         // path, targets the player and actually shoots an arrow.
@@ -23079,6 +23195,9 @@ public final class MobOracle {
                 case 1 -> new Zombie(EntityTypes.ZOMBIE, level);
                 case 16 -> new PolarBear(EntityTypes.POLAR_BEAR, level);
                 case 50 -> new net.minecraft.world.entity.monster.cubemob.Slime(EntityTypes.SLIME, level);
+                // 90 岩浆怪：和史莱姆同一套大小列和分裂记录。
+                // 90 magma cube: the same size column and split record as slimes.
+                case 90 -> new net.minecraft.world.entity.monster.cubemob.MagmaCube(EntityTypes.MAGMA_CUBE, level);
                 case 51 -> new net.minecraft.world.entity.monster.Witch(EntityTypes.WITCH, level);
                 case 52 -> new net.minecraft.world.entity.monster.zombie.Drowned(EntityTypes.DROWNED, level);
                 case 53 -> new net.minecraft.world.entity.monster.illager.Pillager(EntityTypes.PILLAGER, level);
@@ -23128,7 +23247,8 @@ public final class MobOracle {
             if (scene.persisted) mob.setPersistenceRequired();
             if (scene.noAi) mob.setNoAi(true);
             joinTeam(level, mob.getScoreboardName(), teamOf(scene.mobTeams, i));
-            if (mob instanceof net.minecraft.world.entity.monster.cubemob.Slime slime) {
+            if (mob instanceof net.minecraft.world.entity.monster.cubemob.AbstractCubeMob slime
+                    && !(mob instanceof net.minecraft.world.entity.monster.cubemob.SulfurCube)) {
                 // 史莱姆场景用「年龄」那一列带大小；`setSize` 会把朝向改成头的朝向，所以放在
                 // `snapTo` 之前。移动控制的目标角度在构造函数里按没带种子的朝向算，这里对齐成场景的朝向。
                 // Slime scenes carry the size in the age column. `setSize` snaps the yaw to the
@@ -23474,6 +23594,11 @@ public final class MobOracle {
                 // 交互完换回场景给的那件，Bamboo 一侧的玩家视图手里一直是它。
                 actor.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(scene.playerItems.get(action[2])));
             }
+            // 玩家打死生物时死亡掉落当场生成（`LivingEntity.die` → `dropAllDeathLoot`）；
+            // Bamboo 一侧这一刻的新生实体也算上它们，所以在打之前清空。
+            // A player kill drops its loot at once (`LivingEntity.die` → `dropAllDeathLoot`);
+            // Bamboo counts those in this tick's spawns, so clear before the hits.
+            level.spawned.clear();
             for (double[] hurt : scene.hurts) {
                 if ((int) hurt[0] == tick && (int) hurt[1] < mobs.size()) {
                     Mob target = mobs.get((int) hurt[1]);
@@ -23514,7 +23639,6 @@ public final class MobOracle {
                     }
                 }
             }
-            level.spawned.clear();
             if (scene.sprint != null) {
                 players.get(0).setSprinting(tick >= scene.sprint[0] && tick < scene.sprint[1]);
             }
@@ -23558,7 +23682,7 @@ public final class MobOracle {
                 splits.append(",[");
                 boolean anySplit = false;
                 for (Entity fresh : level.spawned) {
-                    if (!(fresh instanceof net.minecraft.world.entity.monster.cubemob.Slime child)) continue;
+                    if (!(fresh instanceof net.minecraft.world.entity.monster.cubemob.AbstractCubeMob child)) continue;
                     if (anySplit) splits.append(',');
                     anySplit = true;
                     splits.append('[').append(Double.doubleToRawLongBits(child.getX()))
@@ -23753,6 +23877,7 @@ public final class MobOracle {
         if (scene.name.equals("parched_burn_night") && mobs.getFirst().getRemainingFireTicks() > 0) {
             throw new IllegalStateException("parched night scene burned unexpectedly");
         }
+        MagmaCubeChecks.check(scene, mobs, players, spawns);
         if (scene.name.equals("witch_drink_fire")) {
             Mob witch = mobs.getFirst();
             if (!witch.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE) || witch.getHealth() != 26.0F) {
@@ -23985,8 +24110,9 @@ public final class MobOracle {
             out.append(",\"lh\":").append(mob.isLeftHanded());
             out.append(",\"fr\":").append(Double.doubleToRawLongBits(
                     mob.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE)));
-            if (mob instanceof net.minecraft.world.entity.monster.cubemob.Slime slime) {
-                // 史莱姆把自己的状态塞进花纹那一列：大小、跳跃延迟、移动控制的目标角度、上一刻是否在地上。
+            if (mob instanceof net.minecraft.world.entity.monster.cubemob.AbstractCubeMob slime
+                    && !(mob instanceof net.minecraft.world.entity.monster.cubemob.SulfurCube)) {
+                // 史莱姆（和岩浆怪）把自己的状态塞进花纹那一列：大小、跳跃延迟、移动控制的目标角度、上一刻是否在地上。
                 // Slimes pack their own state into the variant column: size, jump delay, the
                 // move control's target angle and whether they were on the ground.
                 Object control = slime.getMoveControl();

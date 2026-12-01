@@ -280,10 +280,7 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     // `AbstractCubeMob.tick`：`super.tick()` 之后的落地判断。硫磺方块怪的
     // `getParticleType()` 是固定的 `sulfur_cube_goo`，这里用同一套取数顺序，
     // 声音换成它自己的 squish / bounce。
-    if matches!(
-        mob.mob_type,
-        super::MobType::Slime | super::MobType::SulfurCube
-    ) {
+    if mob.mob_type.is_cube_mob() {
         super::slime::after_tick(me, mob);
     }
     // `PolarBear.tick` 在 `super.tick()` 之后：吼叫冷却和持久愤怒。
@@ -729,7 +726,11 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     mob.in_powder_snow = false;
     mob.was_eye_in_water = eye_in_fluid(mob, fluid_tags::WATER);
     motion::update_fluid_interaction(me, mob, ctx.blocks());
-    if me.remaining_fire_ticks > 0 {
+    if me.remaining_fire_ticks > 0 && mob.mob_type.fire_immune() {
+        // `Entity.baseTick`：`fireImmune()` 的类型当场 `clearFire()`。
+        // `Entity.baseTick`: a `fireImmune()` type clears its fire at once.
+        me.remaining_fire_ticks = 0;
+    } else if me.remaining_fire_ticks > 0 {
         if me.remaining_fire_ticks % 20 == 0 && !is_in_lava(me, mob) {
             hurt_server(
                 me,
@@ -1049,7 +1050,7 @@ fn voice_of(mob: &Mob, voice: Voice, in_water: bool) -> &'static str {
                 super::MobType::Cat => super::cat::sound(mob, super::cat::Sound::Hurt),
                 super::MobType::Pig => mob.pig_sound_variant.hurt(mob.is_baby()),
                 super::MobType::Chicken => super::chicken::sounds(mob)[1],
-                super::MobType::Slime => super::slime::hurt_sound(mob),
+                super::MobType::Slime | super::MobType::MagmaCube => super::slime::hurt_sound(mob),
                 super::MobType::Drowned => super::drowned::hurt_sound(in_water),
                 _ => mob.sound_variant.hurt(),
             }),
@@ -1061,7 +1062,7 @@ fn voice_of(mob: &Mob, voice: Voice, in_water: bool) -> &'static str {
                 super::MobType::Cat => super::cat::sound(mob, super::cat::Sound::Death),
                 super::MobType::Pig => mob.pig_sound_variant.death(mob.is_baby()),
                 super::MobType::Chicken => super::chicken::sounds(mob)[2],
-                super::MobType::Slime => super::slime::death_sound(mob),
+                super::MobType::Slime | super::MobType::MagmaCube => super::slime::death_sound(mob),
                 super::MobType::Drowned => super::drowned::death_sound(in_water),
                 _ => mob.sound_variant.death(),
             }),
@@ -1295,10 +1296,7 @@ pub(crate) fn play_ambient_sound(me: &mut Entity, mob: &mut Mob) {
     // 也不取音高。
     // Slimes and sulfur cubes have a null `getAmbientSound()`: `makeSound(null)`
     // plays nothing and draws no pitch.
-    if matches!(
-        mob.mob_type,
-        super::MobType::Slime | super::MobType::SulfurCube
-    ) {
+    if mob.mob_type.is_cube_mob() {
         return;
     }
     // 和每刻那一声走同一个 `getAmbientSound`（鹦鹉螺分水下 / 岸上、激活的嘎枝不叫）。
@@ -1315,10 +1313,7 @@ pub(crate) fn play_ambient_sound(me: &mut Entity, mob: &mut Mob) {
 ///
 /// `getSoundVolume()`: by size for slimes, by type otherwise.
 fn sound_volume(mob: &Mob) -> f32 {
-    if matches!(
-        mob.mob_type,
-        super::MobType::Slime | super::MobType::SulfurCube
-    ) {
+    if mob.mob_type.is_cube_mob() {
         super::slime::sound_volume(mob)
     } else if mob.mob_type == super::MobType::HappyGhast {
         // `HappyGhast.getSoundVolume()`：幼年 1、成年 4。
@@ -1445,10 +1440,7 @@ fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         mob.events.push(MobEvent::Poof);
         // `AbstractCubeMob.remove`：先分裂，再 `super.remove`。
         // `AbstractCubeMob.remove`: split first, then `super.remove`.
-        if matches!(
-            mob.mob_type,
-            super::MobType::Slime | super::MobType::SulfurCube
-        ) {
+        if mob.mob_type.is_cube_mob() {
             super::slime::split_on_remove(me, mob, ctx);
         }
         me.discard();
@@ -1640,15 +1632,19 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             fluid_height(mob, fluid_tags::LAVA).partial_cmp(&fluid_jump_threshold(mob)),
             Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
         );
-        if (in_water && (!me.on_ground || fluid > threshold))
-            || (is_in_lava(me, mob) && (!me.on_ground || deep_lava))
+        let water_jump = in_water && (!me.on_ground || fluid > threshold);
+        if !water_jump
+            && is_in_lava(me, mob)
+            && (!me.on_ground || deep_lava)
+            && mob.mob_type == super::MobType::MagmaCube
         {
+            // `MagmaCube.jumpInLiquid(FluidTags.LAVA)`。
+            // `MagmaCube.jumpInLiquid(FluidTags.LAVA)`.
+            super::slime::magma_jump_in_lava(me, mob);
+        } else if water_jump || (is_in_lava(me, mob) && (!me.on_ground || deep_lava)) {
             jump_in_liquid(me, mob);
         } else if (me.on_ground || (in_water && fluid <= threshold)) && mob.no_jump_delay == 0 {
-            if matches!(
-                mob.mob_type,
-                super::MobType::Slime | super::MobType::SulfurCube
-            ) {
+            if mob.mob_type.is_cube_mob() {
                 super::slime::jump_from_ground(me, mob, ctx.blocks());
             } else {
                 jump_from_ground(me, mob, ctx.blocks());
@@ -2280,7 +2276,7 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         if !mob.fox.is_sleeping() {
             look_control_tick(me, mob);
         }
-    } else if mob.mob_type == super::MobType::Slime {
+    } else if mob.mob_type.is_slime_like() {
         super::slime::move_control_tick(me, mob);
         look_control_tick(me, mob);
     } else if mob.mob_type == super::MobType::SulfurCube {
@@ -3604,8 +3600,12 @@ pub(super) fn is_invulnerable_to(me: &Entity, mob: &Mob, source: &DamageSource) 
     let digging_invulnerable = mob.mob_type == super::MobType::Warden
         && mob.warden.pose.is_digging_or_emerging()
         && !source.kind.bypasses_invulnerability();
+    // `Entity.isInvulnerableToBase`：`fireImmune()` 的类型对 `#is_fire` 伤害无敌。
+    // `Entity.isInvulnerableToBase`: a `fireImmune()` type ignores `#is_fire` damage.
+    let fire_immune = mob.mob_type.fire_immune() && source.kind.is_fire();
     me.removed
         || digging_invulnerable
+        || fire_immune
         || ((mob.invulnerable || mob.invulnerable_time > 0)
             && !source.kind.bypasses_invulnerability()
             && !source.creative_player)
@@ -4388,9 +4388,10 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         }
         return;
     }
-    if mob.mob_type == super::MobType::Slime {
-        // `Slime.setSize` 把 `xpReward` 设成大小；史莱姆没有装备加成。
-        // `Slime.setSize` sets `xpReward` to the size; slimes carry no equipment bonus.
+    if mob.mob_type.is_slime_like() {
+        // `Slime.setSize` / `MagmaCube.setSize` 把 `xpReward` 设成大小；没有装备加成。
+        // `Slime.setSize` / `MagmaCube.setSize` set `xpReward` to the size; no equipment
+        // bonus.
         mob.events.push(MobEvent::Death);
         if drops {
             ctx.emit(

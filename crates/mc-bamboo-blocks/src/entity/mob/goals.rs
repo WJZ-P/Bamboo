@@ -5823,6 +5823,7 @@ pub(super) fn walk_target_value(mob: &Mob, view: &dyn BlockView, pos: BlockPos) 
     if matches!(
         mob.mob_type,
         super::MobType::Slime
+            | super::MobType::MagmaCube
             | super::MobType::Enderman
             | super::MobType::Bat
             | super::MobType::Phantom
@@ -6511,6 +6512,7 @@ fn target_by_uid(mob: &Mob, ctx: &dyn EntityCtx, uid: EntityUid) -> Option<Comba
         || matches!(
             mob.mob_type,
             super::MobType::Slime
+                | super::MobType::MagmaCube
                 | super::MobType::PolarBear
                 | super::MobType::Fox
                 | super::MobType::Wolf
@@ -6798,9 +6800,10 @@ fn nearest_attackable(
         {
             continue;
         }
-        // `Slime.addTargetingGoals` 的选择器：高度差不超过 4。
-        // The `Slime.addTargetingGoals` selector: at most 4 blocks of height difference.
-        if mob.mob_type == super::MobType::Slime
+        // `Slime.addTargetingGoals` / `MagmaCube.addTargetingGoals` 的选择器：高度差不超过 4。
+        // The `Slime` / `MagmaCube.addTargetingGoals` selector: at most 4 blocks of height
+        // difference.
+        if mob.mob_type.is_slime_like()
             && !super::slime::accepts_target_height(me, player.position.y)
         {
             continue;

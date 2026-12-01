@@ -239,9 +239,25 @@ public final class EntityOracle {
     private static int saveRoundTrips(Official official, Writer out) throws Exception {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
-        for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball")) {
+        for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
+                "magma_cube_small", "magma_cube_big")) {
             net.minecraft.world.entity.Entity entity;
-            if (name.equals("small_fireball")) {
+            if (name.startsWith("magma_cube_")) {
+                // 岩浆怪：`Size`、`wasOnGround`、护甲属性和 `AgeableMob` 的三个键。
+                // Magma cubes: `Size`, `wasOnGround`, the armour attribute and the three
+                // `AgeableMob` keys.
+                var cube = new net.minecraft.world.entity.monster.cubemob.MagmaCube(EntityTypes.MAGMA_CUBE, level);
+                cube.setSize(name.endsWith("_big") ? 4 : 1, true);
+                cube.setPos(1.5, 70.25, -3.5);
+                if (name.endsWith("_big")) {
+                    cube.setHealth(7.5F);
+                    java.lang.reflect.Field ground = net.minecraft.world.entity.monster.cubemob.AbstractCubeMob.class
+                            .getDeclaredField("wasOnGround");
+                    ground.setAccessible(true);
+                    ground.setBoolean(cube, true);
+                }
+                entity = cube;
+            } else if (name.equals("small_fireball")) {
                 var fireball = new net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball(
                         level, 1.5, 70.25, -3.5, new Vec3(0.3, -0.1, 0.2));
                 fireball.setItem(new ItemStack(Items.FIRE_CHARGE));

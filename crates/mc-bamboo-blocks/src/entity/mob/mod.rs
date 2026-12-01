@@ -71,6 +71,7 @@ pub mod nautilus;
 pub mod nautilus_ai;
 pub mod navigation;
 pub mod nbt;
+pub mod nether_spawn;
 pub mod neutral;
 pub mod ocelot;
 pub mod panda;
@@ -317,13 +318,19 @@ pub enum MobType {
     /// The `WitherBoss`: a three-headed flying boss with an invulnerability phase,
     /// a boss bar, wither-skull shots and half-health armour.
     Wither,
+    /// 岩浆怪，`MagmaCube`：`AbstractCubeMob` 一支，和史莱姆共用大小、分裂和跳跃；
+    /// 不怕火，在岩浆里往上跳，小号也打人。
+    ///
+    /// The `MagmaCube`: an `AbstractCubeMob` sharing size, splitting and hopping with
+    /// slimes; fire immune, jumps up through lava and hurts even when tiny.
+    MagmaCube,
 }
 
 impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 78] = [
+    pub const ALL: [Self; 79] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -402,6 +409,7 @@ impl MobType {
         Self::TraderLlama,
         Self::ArmorStand,
         Self::Wither,
+        Self::MagmaCube,
     ];
 
     /// 注册表 ID。
@@ -487,6 +495,7 @@ impl MobType {
             Self::TraderLlama => ids::TRADER_LLAMA,
             Self::ArmorStand => ids::ARMOR_STAND,
             Self::Wither => ids::WITHER,
+            Self::MagmaCube => ids::MAGMA_CUBE,
         }
     }
 
@@ -572,6 +581,7 @@ impl MobType {
             Self::TraderLlama => "minecraft:trader_llama",
             Self::ArmorStand => "minecraft:armor_stand",
             Self::Wither => "minecraft:wither",
+            Self::MagmaCube => "minecraft:magma_cube",
         }
     }
 
@@ -680,7 +690,7 @@ impl MobType {
             (Self::Wolf, baby) => wolf::dimensions(baby),
             // 大小 1 的尺寸；别的大小看 [`Mob::dimensions`]。
             // Size 1; other sizes go through [`Mob::dimensions`].
-            (Self::Slime, _) => slime::dimensions(1),
+            (Self::Slime | Self::MagmaCube, _) => slime::dimensions(self, 1),
             (Self::SulfurCube, _) => sulfur_cube::dimensions(2),
             (Self::Creaking, _) => {
                 let facts = &mc_bamboo_data::entity_types::FACTS[self.entity_type() as usize];
@@ -888,6 +898,22 @@ impl MobType {
         )
     }
 
+    /// 是不是 `AbstractCubeMob` 一支：史莱姆、岩浆怪、硫磺方块怪共用大小、跳跃、落地和分裂。
+    ///
+    /// Whether this is an `AbstractCubeMob`: slimes, magma cubes and sulfur cubes share the
+    /// size, hopping, landing and splitting.
+    pub const fn is_cube_mob(self) -> bool {
+        matches!(self, Self::Slime | Self::MagmaCube | Self::SulfurCube)
+    }
+
+    /// 史莱姆和岩浆怪：用 [`slime`] 里的移动控制、目标和碰撞伤害（硫磺方块怪另有一套）。
+    ///
+    /// Slimes and magma cubes: the move control, goals and touch damage in [`slime`]
+    /// (sulfur cubes have their own).
+    pub const fn is_slime_like(self) -> bool {
+        matches!(self, Self::Slime | Self::MagmaCube)
+    }
+
     /// `LivingEntity.isInvertedHealAndHarm()`：`#inverted_healing_and_harm` 标签。
     ///
     /// `LivingEntity.isInvertedHealAndHarm()`: the `#inverted_healing_and_harm` tag.
@@ -932,7 +958,9 @@ impl MobType {
     /// Whether `TargetGoal.canContinueToUse` tracks how long the target has been unseen.
     /// Zombies join the hostile mobs that use the full `mustSee` memory.
     pub const fn uses_target_memory(self) -> bool {
-        self.full_target_rules() || matches!(self, Self::Slime | Self::Vex) || self.is_zombie()
+        self.full_target_rules()
+            || matches!(self, Self::Slime | Self::MagmaCube | Self::Vex)
+            || self.is_zombie()
     }
 
     /// `Mob.getAmbientSound()` 返回 null 的种类：`makeSound(null)` 不出声，也不取音高的随机数。
@@ -945,6 +973,7 @@ impl MobType {
             Self::Creeper
                 | Self::Pufferfish
                 | Self::Slime
+                | Self::MagmaCube
                 | Self::Tadpole
                 | Self::Bee
                 | Self::IronGolem
@@ -963,6 +992,7 @@ impl MobType {
                 | Self::Enderman
                 | Self::Witch
                 | Self::Slime
+                | Self::MagmaCube
                 | Self::Phantom
                 | Self::Pillager
                 | Self::SulfurCube
@@ -1000,7 +1030,12 @@ impl MobType {
         self.is_monster()
             || matches!(
                 self,
-                Self::Slime | Self::Phantom | Self::SulfurCube | Self::CamelHusk | Self::Creaking
+                Self::Slime
+                    | Self::MagmaCube
+                    | Self::Phantom
+                    | Self::SulfurCube
+                    | Self::CamelHusk
+                    | Self::Creaking
             )
     }
 
@@ -1087,9 +1122,14 @@ impl MobType {
     /// negative (later group members roll `setAge(-24000)`), but they are not babies, never
     /// grow up and do not save the three `Age` keys.
     pub const fn can_be_a_baby(self) -> bool {
-        // `CamelHusk.canBeABaby()` 恒假（也不能求爱、繁殖）。
-        // `CamelHusk.canBeABaby()` is always false (no love or breeding either).
-        !matches!(self, Self::Frog | Self::Parrot | Self::CamelHusk)
+        // `CamelHusk.canBeABaby()` 恒假（也不能求爱、繁殖）。`Slime.canBeABaby()` 和
+        // `MagmaCube.canBeABaby()` 也恒假：存档不写 `Age` 三个键。
+        // `CamelHusk.canBeABaby()` is always false (no love or breeding either), and so are
+        // `Slime.canBeABaby()` and `MagmaCube.canBeABaby()`: no `Age` keys in the save.
+        !matches!(
+            self,
+            Self::Frog | Self::Parrot | Self::CamelHusk | Self::Slime | Self::MagmaCube
+        )
     }
 
     /// 是不是官方 `AgeableWaterCreature` 一支（鱿鱼、发光鱿鱼、海豚）：不吃水流，
@@ -1140,6 +1180,7 @@ impl MobType {
                 // 没有 `InLove` / `LoveCause` 存档键，也没有求爱目标。
                 // The cube-mob branch is `AgeableMob` but not `Animal`.
                 | Self::Slime
+                | Self::MagmaCube
                 | Self::SulfurCube
             )
     }
@@ -1364,6 +1405,7 @@ impl MobType {
             // A broken armour stand drops fixed items, not a death loot table.
             Self::ArmorStand => "minecraft:entities/armor_stand",
             Self::Wither => "minecraft:entities/wither",
+            Self::MagmaCube => "minecraft:entities/magma_cube",
         }
     }
 
@@ -1555,6 +1597,9 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.ambient"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.ambient"),
+            // `AbstractCubeMob` 不覆写 `getAmbientSound`，`Mob` 的缺省是 null。
+            // `AbstractCubeMob` keeps the null `Mob.getAmbientSound`.
+            Self::MagmaCube => None,
         }
     }
 
@@ -1634,6 +1679,9 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.hurt"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.hurt"),
+            // 岩浆怪按大小分两种，见 [`slime::hurt_sound`]。
+            // Magma cubes pick by size; see [`slime::hurt_sound`].
+            Self::MagmaCube => None,
         }
     }
 
@@ -1712,6 +1760,7 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.death"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.death"),
+            Self::MagmaCube => None,
         }
     }
 
@@ -1809,6 +1858,9 @@ impl MobType {
             // 凋灵飞行，没有专属脚步声，也不在 `uses_block_step_sound` 列表里。
             // The wither flies: no dedicated step sound and no block step sound.
             Self::Wither => None,
+            // `AbstractCubeMob` 不覆写 `playStepSound`，走脚下方块的声音。
+            // `AbstractCubeMob` keeps the block step sound.
+            Self::MagmaCube => None,
         }
     }
 
@@ -1898,6 +1950,7 @@ impl MobType {
             // The armour stand has no spawn egg; air stands in for it.
             Self::ArmorStand => items::AIR,
             Self::Wither => items::WITHER_SPAWN_EGG,
+            Self::MagmaCube => items::MAGMA_CUBE_SPAWN_EGG,
         }
     }
 
@@ -1982,6 +2035,7 @@ impl MobType {
             Self::TraderLlama => "entity.minecraft.trader_llama",
             Self::ArmorStand => "entity.minecraft.armor_stand",
             Self::Wither => "entity.minecraft.wither",
+            Self::MagmaCube => "entity.minecraft.magma_cube",
         }
     }
 
@@ -2047,11 +2101,17 @@ impl MobType {
         ) || matches!(self, Self::Pillager)
     }
 
-    /// `EntityType.fireImmune()`：监守者的 `Builder` 调了 `fireImmune()`。
+    /// `EntityType.fireImmune()`：`EntityTypes` 里调了 `Builder.fireImmune()` 的已建模种类。
+    /// 不着火（`baseTick` 当场 `clearFire`）、不吃岩浆伤害、对 `#is_fire` 伤害无敌。
     ///
-    /// `EntityType.fireImmune()`: the warden's `Builder` calls `fireImmune()`.
+    /// `EntityType.fireImmune()`: the modelled kinds whose `EntityTypes` builder calls
+    /// `fireImmune()`. They never keep burning (`baseTick` clears the fire at once), take no
+    /// lava damage and are invulnerable to `#is_fire` damage.
     pub const fn fire_immune(self) -> bool {
-        matches!(self, Self::Warden)
+        matches!(
+            self,
+            Self::Warden | Self::Vex | Self::Wither | Self::MagmaCube
+        )
     }
 
     /// `LivingEntity.isSensitiveToWater()`：末影人、烈焰人、炽足兽和雪傀儡覆写成真。
@@ -2796,6 +2856,13 @@ pub struct DamageSource {
     /// in the entity table, so loot `source_entity` conditions (a frog eating a slime)
     /// fall back to this.
     pub attacker_type: Option<i32>,
+    /// 攻击者是青蛙时它的品种：和 [`Self::attacker_type`] 一样，正在 tick 的青蛙不在实体表
+    /// 里，岩浆怪战利品表的 `source_entity` 组件条件（`frog/variant` 选蛙明灯）靠它。
+    ///
+    /// The frog variant when the attacker is a frog: like [`Self::attacker_type`], a ticking
+    /// frog is absent from the entity table, so the magma-cube loot table's `source_entity`
+    /// component condition (`frog/variant` picks the froglight) relies on it.
+    pub attacker_frog_variant: Option<frog::Variant>,
     /// `Zombie.killedEntity` 的普通难度抽签结果：真表示这一口不转化。
     /// `None` 表示没有抽过（困难 / 简单 / 别的攻击者），或伤害来自旧存档。
     ///
@@ -2863,6 +2930,7 @@ impl DamageSource {
             owner_credit: None,
             looting_level: 0,
             attacker_type: None,
+            attacker_frog_variant: None,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
             causing_living: true,
@@ -3004,6 +3072,7 @@ impl DamageSource {
             owner_credit: None,
             looting_level: 0,
             attacker_type: None,
+            attacker_frog_variant: None,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
             causing_living: true,
@@ -3743,6 +3812,7 @@ impl Mob {
             MobType::Bogged => bogged::attributes(),
             MobType::Parched => parched::attributes(),
             MobType::Slime => slime::attributes(),
+            MobType::MagmaCube => slime::magma_attributes(),
             MobType::PolarBear => polar_bear::attributes(),
             MobType::Panda => panda::attributes(),
             MobType::Ocelot => ocelot::attributes(),
@@ -3877,7 +3947,7 @@ impl Mob {
             MobType::Skeleton | MobType::Stray | MobType::Bogged | MobType::Parched => {
                 GoalSelector::skeleton()
             }
-            MobType::Slime => slime::goals(&mut navigation),
+            MobType::Slime | MobType::MagmaCube => slime::goals(&mut navigation),
             MobType::SulfurCube => sulfur_cube::goals(&mut navigation),
             MobType::PolarBear => polar_bear::goals(&mut navigation),
             MobType::Panda => panda::goals(&mut navigation),
@@ -4030,7 +4100,7 @@ impl Mob {
             MobType::Zombie | MobType::Husk | MobType::ZombieVillager => {
                 GoalSelector::zombie_targets()
             }
-            MobType::Slime => slime::targets(),
+            MobType::Slime | MobType::MagmaCube => slime::targets(),
             MobType::SulfurCube => GoalSelector::default(),
             MobType::Creaking => GoalSelector::from_goals(vec![goals::WrappedGoal {
                 priority: 1,
@@ -4469,8 +4539,8 @@ impl Mob {
 
     /// （宽，高）。
     pub fn dimensions(&self) -> (f32, f32) {
-        if self.mob_type == MobType::Slime {
-            let (width, height, _) = slime::dimensions(self.cube.size);
+        if self.mob_type.is_slime_like() {
+            let (width, height, _) = slime::dimensions(self.mob_type, self.cube.size);
             return (width, height);
         }
         if self.mob_type == MobType::SulfurCube {
@@ -5236,8 +5306,8 @@ impl MobPublic {
     }
 
     pub fn dimensions(&self) -> (f32, f32) {
-        if self.mob_type == MobType::Slime {
-            let (width, height, _) = slime::dimensions(self.cube_size);
+        if self.mob_type.is_slime_like() {
+            let (width, height, _) = slime::dimensions(self.mob_type, self.cube_size);
             return (width, height);
         }
         if self.mob_type == MobType::SulfurCube {

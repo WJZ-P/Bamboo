@@ -232,15 +232,20 @@ impl BlockState {
     }
 
     /// `isValidSpawn(level, pos, type)`：普通落脚块用按空世界、牛导出的状态位。
-    /// 冰和霜冰只允许北极熊；树叶只允许豹猫和鹦鹉（`Blocks::ocelotOrParrot`）。
+    /// 冰和霜冰只允许北极熊；树叶只允许豹猫和鹦鹉（`Blocks::ocelotOrParrot`）；
+    /// 岩浆块只允许 `EntityType.fireImmune()` 的类型。
     ///
     /// `isValidSpawn(level, pos, type)`: ordinary footing uses the state bit exported
     /// for a cow in an empty world. Ice and frosted ice admit only polar bears;
-    /// leaves admit only ocelots and parrots (`Blocks::ocelotOrParrot`).
+    /// leaves admit only ocelots and parrots (`Blocks::ocelotOrParrot`); magma blocks
+    /// admit only `EntityType.fireImmune()` types.
     pub fn is_valid_spawn_surface(self, entity_type: i32) -> bool {
         use mc_bamboo_data::registries::entity_type as ids;
         if self.fact(facts::VALID_SPAWN) {
             return true;
+        }
+        if self.block().default_state == mc_bamboo_data::blocks::MAGMA_BLOCK {
+            return fire_immune_entity_type(entity_type);
         }
         match entity_type {
             ids::OCELOT | ids::PARROT => self.is_tagged(mc_bamboo_data::tags::block_tags::LEAVES),
@@ -1034,6 +1039,33 @@ pub fn block_of_item(item: i32) -> BlockState {
         .map_or(BlockState::AIR, |id| {
             BlockState(blocks::BLOCKS[id as usize].default_state)
         })
+}
+
+/// `EntityTypes` 里调了 `Builder.fireImmune()` 的全部类型（不只是已建模的生物）：
+/// 岩浆块的 `isValidSpawn` 读它。
+///
+/// Every type whose `EntityTypes` builder calls `fireImmune()` (not only the modelled
+/// mobs); the magma block's `isValidSpawn` reads it.
+const fn fire_immune_entity_type(entity_type: i32) -> bool {
+    use mc_bamboo_data::registries::entity_type as ids;
+    matches!(
+        entity_type,
+        ids::AREA_EFFECT_CLOUD
+            | ids::BLAZE
+            | ids::ENDER_DRAGON
+            | ids::END_CRYSTAL
+            | ids::GHAST
+            | ids::MAGMA_CUBE
+            | ids::SHULKER
+            | ids::STRIDER
+            | ids::TNT
+            | ids::VEX
+            | ids::WARDEN
+            | ids::WITHER
+            | ids::WITHER_SKELETON
+            | ids::ZOGLIN
+            | ids::ZOMBIFIED_PIGLIN
+    )
 }
 
 #[cfg(test)]
