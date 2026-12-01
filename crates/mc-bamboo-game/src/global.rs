@@ -265,6 +265,12 @@ pub(crate) struct Global {
     /// `ServerLevel.getWorldBorder()` reads the dimension's own
     /// `SavedDataStorage`); the snapshot projects the island's dimension.
     world_border: PerDim<WorldBorder>,
+    /// 测试专用：三个维度共用主世界那一份边界（改坏确认，模拟「边界没按维度分开」）。
+    ///
+    /// Test only: every dimension shares the overworld's border (break-it
+    /// check modelling "the border is not split by dimension").
+    #[cfg(test)]
+    pub(crate) shared_border: bool,
     /// OP、封禁和白名单的权威副本。世界线程是唯一写者。
     pub(crate) admin: crate::admin::AdminState,
     /// 名单变更后发布给连接层并写盘的通道。没有连接层时（单元测试）是 `None`。
@@ -452,6 +458,8 @@ impl Default for Global {
             maps: Arc::default(),
             boss_bars: crate::scoreboard::BossBars::default(),
             world_border: PerDim::default(),
+            #[cfg(test)]
+            shared_border: false,
             admin: crate::admin::AdminState::default(),
             admin_messages: None,
             save_requests: Vec::new(),
@@ -602,13 +610,23 @@ impl Global {
     ///
     /// The authoritative world border of `dim`.
     pub(crate) fn world_border_of(&self, dim: DimId) -> &WorldBorder {
-        &self.world_border[dim]
+        &self.world_border[self.border_dim(dim)]
+    }
+
+    /// 边界按哪个维度取（测试里可以故意弄成全用主世界的）。
+    fn border_dim(&self, dim: DimId) -> DimId {
+        #[cfg(test)]
+        if self.shared_border {
+            return DimId::Overworld;
+        }
+        dim
     }
 
     /// 维度 `dim` 的权威世界边界，可写。
     ///
     /// The authoritative world border of `dim`, writable.
     pub(crate) fn world_border_of_mut(&mut self, dim: DimId) -> &mut WorldBorder {
+        let dim = self.border_dim(dim);
         &mut self.world_border[dim]
     }
 
@@ -706,7 +724,7 @@ impl Global {
             baby_villager_activity: self.baby_villager_activity(),
             sleep_skip: self.sleep_skip[dim],
             empty_time: self.empty_time[dim],
-            world_border: self.world_border[dim].clone(),
+            world_border: self.world_border_of(dim).clone(),
             difficulty: self.state.difficulty,
             difficulty_locked: self.state.difficulty_locked,
             spawn: self.state.spawn,

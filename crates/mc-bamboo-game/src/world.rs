@@ -580,6 +580,12 @@ pub(crate) struct Master {
     /// the old "decide at island end, apply at hand-back" timing.
     #[cfg(test)]
     pub(crate) sleep_break_late: bool,
+    /// 测试专用：故意弄坏多维度主控的一处（改坏确认，见 `world/dimension_tests.rs`）。
+    ///
+    /// Test only: break one part of the multi-dimension master on purpose
+    /// (break-it checks, see `world/dimension_tests.rs`).
+    #[cfg(test)]
+    pub(crate) dim_break: Option<dimensions::DimBreak>,
 }
 
 /// 一次 `/save-all` 还在等的 IO 栅栏：每个接了磁盘的维度各一道，全部回执才发消息。
@@ -890,6 +896,8 @@ impl World {
                 split_break: None,
                 #[cfg(test)]
                 sleep_break_late: false,
+                #[cfg(test)]
+                dim_break: None,
             },
             islands: {
                 let budget = MailBudget {
@@ -2021,6 +2029,9 @@ impl World {
                 // byte for byte as before.
                 let ids = self.islands.ids();
                 let split = self.islands.spans_dimensions();
+                #[cfg(test)]
+                let split =
+                    split && self.master.dim_break != Some(dimensions::DimBreak::UnsplitSegments);
                 for &id in &ids {
                     let island = self.islands.get_mut(id).expect("在表里");
                     let home = id == HOME_REGION;
@@ -4233,7 +4244,12 @@ impl World {
         // 下界、末地的岛（每个维度一个，不拆合）由它们宿主的信建出来，和多岛开没开无关。
         // The nether's and end's islands (one per dimension, never split) are
         // created by their host's mail, whether multi-island mode is on or not.
-        if self.master.host.has_others() {
+        #[cfg(test)]
+        let others = self.master.host.has_others()
+            && self.master.dim_break != Some(dimensions::DimBreak::NoIslandsForOtherMail);
+        #[cfg(not(test))]
+        let others = self.master.host.has_others();
+        if others {
             for host in self.master.host.others_mut() {
                 ids.extend(
                     host.posted_islands()
@@ -4551,6 +4567,8 @@ fn run_island_world(
         Some((global, mode)) => (Some(global), mode),
         None => (None, PortMode::Queued),
     };
+    #[cfg(test)]
+    dimensions::trace_segment(island.id, dimensions::Segment::World);
     // 官方 `ServerLevel.tick` 开头（天气之后、时间推进之前）决定跳早，
     // `wakeUpAllPlayers` 在这一刻的玩家 tick 之前叫醒所有人。主控已经把
     // 标志发布到全局快照里，岛在自己一刻开头照它做。
@@ -4636,7 +4654,14 @@ fn run_island_world(
     // ticking as before (without players or force-loads it simulates no
     // chunk anyway, so nobody can tell; the oracles' infinite flat worlds
     // hold no tickets and stopping them would change their results).
-    if region.dim != DimId::Overworld && region.global.empty_time >= dimensions::EMPTY_TIME_LIMIT {
+    #[cfg(test)]
+    let empty_skip = !dimensions::NO_EMPTY_SKIP.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let empty_skip = true;
+    if empty_skip
+        && region.dim != DimId::Overworld
+        && region.global.empty_time >= dimensions::EMPTY_TIME_LIMIT
+    {
         region.profiler.lap(Phase::BlockEntities);
         return;
     }
@@ -4687,6 +4712,8 @@ fn run_island_players(island: &mut Island, master: Option<(&mut Global, PortMode
         Some((global, mode)) => (Some(global), mode),
         None => (None, PortMode::Queued),
     };
+    #[cfg(test)]
+    dimensions::trace_segment(island.id, dimensions::Segment::Players);
     let region = &mut island.region;
     // 玩家属性表：每刻按装备 / 效果 / 游戏模式重算修饰符。挖掘、攻击、效果、同步
     // 都在这一刻之后读它，和官方实体 tick 里先 `detectEquipmentUpdates` 一致。
@@ -5018,6 +5045,9 @@ mod container_reload;
 #[cfg(test)]
 #[path = "world/datapack_tests.rs"]
 mod datapack_tests;
+#[cfg(test)]
+#[path = "world/dimension_tests.rs"]
+mod dimension_tests;
 #[path = "world/dimensions.rs"]
 mod dimensions;
 #[cfg(test)]

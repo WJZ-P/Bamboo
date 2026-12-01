@@ -1143,9 +1143,12 @@ impl Islands {
     /// Drop islands that became empty (no chunks, players, mail or entities).
     /// Home stays.
     pub(crate) fn drop_empty(&mut self) -> Vec<RegionId> {
+        // 下界、末地的空岛由 [`Self::drop_empty_elsewhere`] 按它们宿主的票拆。
+        // The nether's and end's empty islands are dropped by
+        // [`Self::drop_empty_elsewhere`], going by their host's tickets.
         let empty: Vec<RegionId> = self
             .slots
-            .iter()
+            .range(ids_of(DimId::Overworld))
             .filter(|(id, slot)| **id != HOME_REGION && slot.is_home() && slot.is_empty())
             .map(|(&id, _)| id)
             .collect();
@@ -1159,11 +1162,21 @@ impl Islands {
     ///
     /// Drop the nether's and end's empty islands (the overworld's are dropped
     /// by [`Self::drop_empty`] in multi-island mode).
-    pub(crate) fn drop_empty_elsewhere(&mut self) -> Vec<RegionId> {
+    ///
+    /// `idle(id)` 说这个岛的维度现在用不到它（宿主没有票、也没有给它的信）：岛空了但维度还在
+    /// 加载时留着，免得同一刻拆了又按信建出来。
+    /// `idle(id)` says the island's dimension has no use for it now (its host
+    /// holds no ticket and no letter for it): an empty island of a dimension
+    /// still loading stays, so it is not dropped and rebuilt from mail in the
+    /// same tick.
+    pub(crate) fn drop_empty_elsewhere(
+        &mut self,
+        idle: impl Fn(RegionId) -> bool,
+    ) -> Vec<RegionId> {
         let empty: Vec<RegionId> = self
             .slots
             .range(home_of(DimId::Nether)..)
-            .filter(|(_, slot)| slot.is_home() && slot.is_empty())
+            .filter(|(id, slot)| slot.is_home() && slot.is_empty() && idle(**id))
             .map(|(&id, _)| id)
             .collect();
         for id in &empty {

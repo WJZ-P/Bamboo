@@ -696,6 +696,16 @@ impl DirectorHost {
         self.io = Some(io);
     }
 
+    /// 只给改坏确认用：接上别的维度的 IO 线程（模拟「`ChunkIo::open` 没吃维度」）。
+    /// 正式代码走 [`Self::set_io`]。
+    ///
+    /// Break-it checks only: attach another dimension's IO thread (models
+    /// "`ChunkIo::open` ignores the dimension"). Real code uses [`Self::set_io`].
+    pub(crate) fn set_io_unchecked(&mut self, io: ChunkIo) {
+        self.assert_real_host();
+        self.io = Some(io);
+    }
+
     /// 起 `threads` 条计算线程；0 表示内联执行器（默认）。只在开局调用一次。
     /// 起不来时记一条错误，退回内联执行器。
     pub(crate) fn set_compute_threads(&mut self, threads: usize) {

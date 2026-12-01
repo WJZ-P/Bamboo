@@ -28,6 +28,56 @@ use crate::director_host::DirectorHost;
 /// `emptyTime` reaches this.
 pub(crate) const EMPTY_TIME_LIMIT: u32 = 300;
 
+/// 测试专用：故意弄坏多维度主控的一处，确认对应的测试抓得到（`world/dimension_tests.rs`）。
+///
+/// Test only: break one part of the multi-dimension master on purpose so the
+/// matching test is seen to catch it (`world/dimension_tests.rs`).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DimBreak {
+    /// 新宿主的 IO 线程开在主世界的目录上（`ChunkIo::open` 没吃维度）。
+    OverworldIo,
+    /// 空了的下界 / 末地的岛不拆。
+    KeepEmptyIslands,
+    /// 不在多岛模式时不按下界 / 末地宿主的信建岛。
+    NoIslandsForOtherMail,
+    /// 齐步多维度时仍一个岛一个岛跑完整刻（不拆世界段 / 玩家段）。
+    UnsplitSegments,
+}
+
+/// 岛一刻的两段（测试里记先后用）。
+///
+/// The two segments of an island's tick (traced in tests).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Segment {
+    World,
+    Players,
+}
+
+/// 测试专用：一个线程上记下的「哪个岛跑了哪一段」。
+#[cfg(test)]
+pub(crate) type SegmentTrace = Vec<(mc_bamboo_world::director::RegionId, Segment)>;
+
+#[cfg(test)]
+thread_local! {
+    /// 测试专用：开着时记下这个线程上各岛跑世界段 / 玩家段的先后。
+    pub(crate) static SEGMENT_TRACE: std::cell::RefCell<Option<SegmentTrace>> =
+        const { std::cell::RefCell::new(None) };
+    /// 测试专用：`emptyTime` 到了也照跑实体（改坏确认）。
+    pub(crate) static NO_EMPTY_SKIP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 测试专用：记一段（[`SEGMENT_TRACE`] 开着时）。
+#[cfg(test)]
+pub(crate) fn trace_segment(id: mc_bamboo_world::director::RegionId, segment: Segment) {
+    SEGMENT_TRACE.with(|trace| {
+        if let Some(trace) = trace.borrow_mut().as_mut() {
+            trace.push((id, segment));
+        }
+    });
+}
+
 /// 懒建下界 / 末地宿主时用的开服参数（和主世界宿主开服时的设置一样）。
 ///
 /// The start-up parameters a lazily built nether / end host gets (the same
@@ -82,12 +132,21 @@ impl World {
             host.set_shared_compute_pool(pool);
         }
         host.set_assemble_in_pool(self.master.host.assembles_in_pool());
+        #[cfg(test)]
+        let io_dim = if self.master.dim_break == Some(DimBreak::OverworldIo) {
+            DimId::Overworld
+        } else {
+            dim
+        };
+        #[cfg(not(test))]
+        let io_dim = dim;
         if let Some(save) = &self.master.save {
             let opened = save
                 .dir()
                 .create_dimension_layout(dim)
-                .and_then(|()| ChunkIo::open_in(save.dir(), dim));
+                .and_then(|()| ChunkIo::open_in(save.dir(), io_dim));
             match opened {
+                Ok(io) if io_dim != dim => host.set_io_unchecked(io),
                 Ok(io) => host.set_io(io),
                 Err(error) => {
                     error!(%error, %dim, "could not start the chunk IO thread of a dimension; its tickets are dropped");
@@ -215,9 +274,18 @@ impl World {
         // 混合驱动下空岛排着的函数写先交给家岛（同 `Islands::drop_empty` 之前那一步）。
         // Under the hybrid drive an empty island's held function writes go to
         // home first (as before `Islands::drop_empty`).
+        #[cfg(test)]
+        if self.master.dim_break == Some(DimBreak::KeepEmptyIslands) {
+            return;
+        }
         if self.hybrid() {
             self.adopt_held_writes_of_empty_islands();
         }
-        self.islands.drop_empty_elsewhere();
+        let hosts = &self.master.host;
+        self.islands.drop_empty_elsewhere(|id| {
+            hosts.get(crate::island::dim_of(id)).is_none_or(|host| {
+                host.director().tickets().level_count() == 0 && host.posted_to(id) == 0
+            })
+        });
     }
 }
