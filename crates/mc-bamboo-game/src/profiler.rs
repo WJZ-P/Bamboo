@@ -1226,6 +1226,14 @@ impl Profiler {
         .fold(0_u64, u64::saturating_add)
     }
 
+    /// 测量用：最近一刻某个阶段的耗时（纳秒）。
+    ///
+    /// For measurements: one phase's time in the latest tick, in nanoseconds.
+    #[cfg(test)]
+    pub(crate) fn phase_nanos_this_tick(&self, phase: Phase) -> u64 {
+        self.phase_durations[phase as usize]
+    }
+
     /// 这一刻所有阶段的耗时之和，用来算划分阶段占一刻的百分比。
     pub(crate) fn all_phase_nanos_this_tick(&self) -> u64 {
         self.phase_durations

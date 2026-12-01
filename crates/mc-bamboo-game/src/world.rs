@@ -4741,6 +4741,9 @@ mod container_reload;
 #[path = "world/datapack_tests.rs"]
 mod datapack_tests;
 #[cfg(test)]
+#[path = "world/entity_phase_bench.rs"]
+mod entity_phase_bench;
+#[cfg(test)]
 #[path = "world/entity_player_tests.rs"]
 mod entity_player_tests;
 #[path = "world/held_writes.rs"]

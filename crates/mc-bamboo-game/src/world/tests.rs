@@ -109,6 +109,14 @@ impl Client {
         self.take_frames().iter().map(|frame| frame.id).collect()
     }
 
+    /// 扔掉收到的字节，不拆帧（基准里每刻清一次，免得内存一直涨）。
+    ///
+    /// Drop the received bytes without splitting frames (benchmarks clear them
+    /// every tick so memory does not keep growing).
+    pub(crate) fn discard_frames(&self) {
+        self.sink.0.lock().unwrap().bytes.clear();
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         self.sink.0.lock().unwrap().closed
     }

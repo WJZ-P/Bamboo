@@ -937,6 +937,236 @@ fn a_riding_tree_is_identical_in_precise_and_parallel_modes() {
     }
 }
 
+/// 载具所在区块不在实体 tick 范围时，官方 `ServerLevel.tick` 不进 `tickNonPassenger`，
+/// 乘客的 `rideTick` 也就不跑：两个都不动、年龄不长。能 tick 的区块里同样一棵树照常跑，
+/// 乘客落到附着点上。精确驱动和并行驱动逐项一致。改坏确认：精确驱动对不 tick 的载具
+/// 照样调 `ride_tick_passengers` 时，冻结区块里乘客的年龄和位置都变了，这条失败。
+///
+/// Outside the entity-ticking range vanilla never reaches `tickNonPassenger`, so
+/// the passenger's `rideTick` does not run either: both stay put and do not age.
+/// The same tree in a ticking chunk runs as usual. Both drivers agree.
+#[test]
+fn a_frozen_vehicle_keeps_its_passengers_still_in_both_drivers() {
+    use crate::entity::mob::MobType;
+
+    let frozen = ChunkPos::new(0, 0);
+    let gated = SourceView::new(GatedSource {
+        floor_y: 63,
+        frozen,
+    });
+    // 两棵蜘蛛骑士：一棵在冻结的 0 号区块，一棵在 1 号区块。都没有 AI 和重力，
+    // 只看骑乘的驱动。
+    // Two spider jockeys, one in the frozen chunk 0 and one in chunk 1, without
+    // AI or gravity so only the riding drive shows.
+    fn setup(level: &mut TestLevel) {
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        for x in [0.5, 16.5] {
+            let mut vehicle = world.prepare_entity(Entity::by_mob_type(
+                MobType::Spider,
+                Vec3::new(x, 64.0, 0.5),
+            ));
+            let mut rider = world.prepare_entity(Entity::by_mob_type(
+                MobType::Skeleton,
+                Vec3::new(x, 64.0, 0.5),
+            ));
+            rider.vehicle = Some(vehicle.id);
+            rider.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.no_gravity = true;
+            });
+            vehicle.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.no_gravity = true;
+                mob.passengers.push(rider.id);
+            });
+            world.add_prepared_entity(vehicle);
+            world.add_prepared_entity(rider);
+        }
+    }
+    fn summary(entities: &[Entity]) -> Vec<(i32, Vec3, i32, Option<i32>)> {
+        entities
+            .iter()
+            .map(|me| (me.id, me.position, me.tick_count, me.vehicle))
+            .collect()
+    }
+
+    let precise = {
+        let mut level = TestLevel::new();
+        level.set_frozen(frozen, true);
+        setup(&mut level);
+        let mut ticks = BlockTicks::new();
+        for _ in 0..3 {
+            World::new(&mut level, &mut ticks).tick_entities();
+        }
+        World::new(&mut level, &mut ticks).live_entities()
+    };
+    let parallel = {
+        let mut level = TestLevel::new();
+        level.set_frozen(frozen, true);
+        setup(&mut level);
+        let mut ticks = BlockTicks::new();
+        let executor = WorkerPool::new("frozen-tree", 2).expect("起实体线程池");
+        for _ in 0..3 {
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&gated, &mut world, &executor);
+        }
+        World::new(&mut level, &mut ticks).live_entities()
+    };
+
+    assert_eq!(summary(&precise), summary(&parallel));
+    assert_eq!(precise.len(), 4);
+    for me in &precise {
+        let frozen_tree = me.position.x < 16.0;
+        if frozen_tree {
+            assert_eq!(me.tick_count, 0, "冻结的载具和乘客都不长年龄：{me:?}");
+            assert_eq!(me.position, Vec3::new(0.5, 64.0, 0.5), "{me:?}");
+        } else {
+            assert_eq!(me.tick_count, 3, "能 tick 的树照常跑：{me:?}");
+        }
+    }
+    let rider = precise
+        .iter()
+        .find(|me| me.vehicle.is_some() && me.position.x > 16.0)
+        .expect("能 tick 的乘客");
+    assert!(
+        (rider.position.y - (64.0 + 0.765 - 0.7)).abs() < 1.0e-6,
+        "{rider:?}"
+    );
+}
+
+/// 官方 `ServerLevel.tick` 对 `EntityTickList` 里的每个实体先跑 `checkDespawn`，再看
+/// `inEntityTickingRange`：模拟距离外、视距内的区块（名单里，但不 tick）里 128 格外的
+/// 敌对生物当刻就被移除，骑在上面的乘客也一样；牛（`removeWhenFarAway` 为假）、凋灵
+/// （`WitherBoss.checkDespawn` 覆写成不远离消失）、128 格以内的僵尸、名单外区块里的僵尸
+/// 都留着，而且都不动。两种驱动逐项一致。改坏确认：精确驱动不补这次检查时，远处的僵尸
+/// 和蜘蛛骑士都还在；去掉凋灵的覆写时凋灵被移除。两种情形这条都失败。
+///
+/// Vanilla runs `checkDespawn` on every `EntityTickList` entry before
+/// `inEntityTickingRange`: in a listed chunk outside the simulation distance,
+/// monsters beyond 128 blocks go at once, passengers included; a cow, a zombie
+/// within 128 blocks and a zombie in an unlisted chunk stay and do not move.
+/// Both drivers agree.
+#[test]
+fn listed_but_frozen_chunks_still_despawn_far_monsters_in_both_drivers() {
+    use crate::entity::{
+        ctx::PlayerView,
+        mob::{MobType, throttle},
+        view::BlockSource,
+    };
+
+    // 9 号区块（x 144..160）在名单里但不 tick，10 号区块不 tick 也不在名单里，
+    // 2 号区块在名单里不 tick、离玩家不到 128 格。
+    let listed = [ChunkPos::new(9, 0), ChunkPos::new(2, 0)];
+    let unlisted = ChunkPos::new(10, 0);
+    let player = throttle::test_player(1, Vec3::new(0.5, 64.0, 0.5));
+
+    struct ListedSource {
+        listed: Vec<ChunkPos>,
+        unlisted: ChunkPos,
+        players: Vec<PlayerView>,
+    }
+    impl BlockSource for ListedSource {
+        fn block_state(&self, pos: mc_bamboo_core::BlockPos) -> BlockState {
+            if pos.y == 63 {
+                BlockState(mc_bamboo_data::blocks::STONE)
+            } else {
+                BlockState::AIR
+            }
+        }
+        fn facts(&self) -> ViewFacts {
+            ViewFacts::default()
+        }
+        fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
+            !self.listed.contains(&chunk) && chunk != self.unlisted
+        }
+        fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+            chunk != self.unlisted
+        }
+        fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
+            for player in &self.players {
+                visit(player);
+            }
+        }
+    }
+
+    fn setup(level: &mut TestLevel, listed: &[ChunkPos], unlisted: ChunkPos, player: PlayerView) {
+        for &chunk in listed {
+            level.set_frozen(chunk, true);
+            level.listed_frozen_chunks.insert(chunk);
+        }
+        level.set_frozen(unlisted, true);
+        level.players.push(player);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        for (kind, x) in [
+            (MobType::Zombie, 150.5),
+            (MobType::Cow, 152.5),
+            (MobType::Zombie, 165.5),
+            (MobType::Zombie, 40.5),
+            (MobType::Wither, 158.5),
+        ] {
+            world.spawn_entity(Entity::by_mob_type(kind, Vec3::new(x, 64.0, 0.5)));
+        }
+        let mut vehicle = world.prepare_entity(Entity::by_mob_type(
+            MobType::Spider,
+            Vec3::new(155.5, 64.0, 0.5),
+        ));
+        let mut rider = world.prepare_entity(Entity::by_mob_type(
+            MobType::Skeleton,
+            Vec3::new(155.5, 64.0, 0.5),
+        ));
+        rider.vehicle = Some(vehicle.id);
+        vehicle.with_mob(|_, mob| mob.passengers.push(rider.id));
+        world.add_prepared_entity(vehicle);
+        world.add_prepared_entity(rider);
+    }
+    fn summary(entities: &[Entity]) -> Vec<(i32, Vec3, i32, Option<i32>)> {
+        entities
+            .iter()
+            .map(|me| (me.id, me.position, me.tick_count, me.vehicle))
+            .collect()
+    }
+
+    let precise = {
+        let mut level = TestLevel::new();
+        setup(&mut level, &listed, unlisted, player);
+        let mut ticks = BlockTicks::new();
+        for _ in 0..2 {
+            World::new(&mut level, &mut ticks).tick_entities();
+        }
+        World::new(&mut level, &mut ticks).live_entities()
+    };
+    let parallel = {
+        let mut level = TestLevel::new();
+        setup(&mut level, &listed, unlisted, player);
+        let source = SourceView::new(ListedSource {
+            listed: listed.to_vec(),
+            unlisted,
+            players: vec![player],
+        });
+        let executor = WorkerPool::new("listed-frozen", 2).expect("起实体线程池");
+        let mut ticks = BlockTicks::new();
+        for _ in 0..2 {
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&source, &mut world, &executor);
+        }
+        World::new(&mut level, &mut ticks).live_entities()
+    };
+
+    assert_eq!(summary(&precise), summary(&parallel));
+    let left: Vec<f64> = precise.iter().map(|me| me.position.x).collect();
+    assert_eq!(
+        left,
+        [152.5, 165.5, 40.5, 158.5],
+        "远处的僵尸和蜘蛛骑士都没了，凋灵（覆写了 checkDespawn）还在：{precise:?}"
+    );
+    assert!(
+        precise.iter().all(|me| me.tick_count == 0),
+        "都不 tick：{precise:?}"
+    );
+}
+
 /// 控制载具的骑手会借载具的导航/移动控制；借还只发生在同一棵树的这份活内部，
 /// 精确驱动和 1/2/8 线程的并行驱动必须逐位一致。玩家在 6 格外让骷髅真的寻路。
 ///

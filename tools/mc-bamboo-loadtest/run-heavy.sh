@@ -9,6 +9,8 @@
 #   MULTI_ISLANDS（默认 0）：BAMBOO_ISLANDS。基线按一个岛量（和以前的数字可比，第 8 步的
 #     统计也只在一个岛时有意义），所以缺省显式关掉多岛，不随服务端的缺省变。
 #   结果目录按开关分开：<目录>/on 或 <目录>/off，同轮交替比较时分别跑两遍。
+#   WORLD_DIR 给了目录时，每个场景每一轮各用一个全新的世界目录
+#     WORLD_DIR/<场景名>/round-<轮>/（跑之前清空），带真实存盘压测；没给时保持纯内存。
 #   INTERLEAVE=1：按「轮」在外、「场景」在内的顺序跑（第 1 轮把每个场景各跑一遍，
 #   再第 2 轮……），机器上有别的任务时同一轮里的场景之间才好比较。缺省按场景跑完再换。
 #
@@ -87,6 +89,15 @@ run_one() {
     read -r bots pattern layout seconds <<< "$spec"
     if [ -n "$DURATION" ]; then seconds=$DURATION; fi
     echo "=== $name round $round: $bots bots, $pattern/$layout, ${seconds}s ==="
+    # 给了 WORLD_DIR 就带真实世界目录跑（每轮一个空目录，量的是新世界的存盘）。
+    # 展开写成 ${a[@]+...}：macOS 自带的 bash 3.2 在 set -u 下展开空数组会报错。
+    local world_args=()
+    if [ -n "${WORLD_DIR:-}" ]; then
+        local world="$WORLD_DIR/$name/round-$round"
+        rm -rf "$world"
+        mkdir -p "$world"
+        world_args=(--world-dir "$(cd "$world" && pwd)")
+    fi
     # 服务端在临时目录里跑：管理名单和日志都落在那里，不在仓库里留文件。
     # 第 0 步报告提醒：红石缓存和按区块统计不要一起用；这里同样只跑默认
     # 缓存关闭状态。PARTITION=0 时把这个变量设成 0，剖析器读环境变量时
@@ -95,7 +106,7 @@ run_one() {
         BAMBOO_PROFILE_PARTITION="$PARTITION" BAMBOO_PROFILE_ISLANDS="$ISLANDS" \
         BAMBOO_ISLANDS="$MULTI_ISLANDS" \
         "$BIN" serve --addr "127.0.0.1:$PORT" --max-players 500 --view-distance 8 \
-        --scenario "$name" > server.log 2>&1) &
+        ${world_args[@]+"${world_args[@]}"} --scenario "$name" > server.log 2>&1) &
     SERVER=$!
     local ready=0
     for _ in $(seq 1 120); do

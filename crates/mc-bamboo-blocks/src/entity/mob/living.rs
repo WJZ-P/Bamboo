@@ -463,6 +463,14 @@ pub(crate) fn check_despawn(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         me.discard();
         return;
     }
+    // `WitherBoss.checkDespawn` 覆写：和平难度之外从不因为离玩家远而消失，只把
+    // `noActionTime` 清零。
+    // `WitherBoss.checkDespawn` override: outside peaceful it never despawns for
+    // distance and only resets `noActionTime`.
+    if mob.mob_type == super::MobType::Wither {
+        mob.no_action_time = 0;
+        return;
+    }
     let persistent = mob.requires_custom_persistence();
     let mut nearest: Option<f64> = None;
     ctx.blocks().for_each_player(&mut |player| {

@@ -5205,13 +5205,7 @@ fn allied(mob: &Mob, view: &dyn BlockView, player: &PlayerView) -> bool {
 
 /// 按 uid 找一个玩家。
 pub(crate) fn player_by_uid(view: &dyn BlockView, uid: EntityUid) -> Option<PlayerView> {
-    let mut found = None;
-    view.for_each_player(&mut |player| {
-        if player.uid == uid {
-            found = Some(*player);
-        }
-    });
-    found
+    view.player_by_uid(uid)
 }
 
 /// `TargetingConditions.test` 里和玩家有关的部分，`range` 为 0 时不看距离。

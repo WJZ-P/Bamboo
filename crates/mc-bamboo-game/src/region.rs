@@ -809,7 +809,10 @@ impl Region {
             changes: &mut self.block_changes,
             block_items: &mut self.block_items,
             break_tool: mc_bamboo_protocol::item::ItemStack::empty(),
-            players: &mut self.players,
+            players: crate::interaction::level::PlayerTable::new(
+                &mut self.players,
+                &self.global.scoreboard,
+            ),
             random: &self.random,
             redstone: &mut self.redstone,
             block_entities: &mut self.block_entities,

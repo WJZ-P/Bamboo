@@ -136,6 +136,13 @@ pub trait BlockView {
         true
     }
 
+    /// 见 [`crate::Level::chunk_has_entity_ticking_status`]，两者必须给出同样的答案。
+    ///
+    /// See [`crate::Level::chunk_has_entity_ticking_status`]; both must agree.
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.chunk_ticks_entities(chunk)
+    }
+
     /// 这一格有没有活的蜂巢方块实体，以及它是不是已满（3 只）。
     /// 并行只读视图没有方块实体表，按「存在且未满」回答。
     fn beehive_full(&self, _pos: BlockPos) -> bool {
@@ -206,6 +213,22 @@ pub trait BlockView {
     ///
     /// The players, in `ServerLevel.players()` order. Default: none.
     fn for_each_player(&self, _visit: &mut dyn FnMut(&PlayerView)) {}
+
+    /// 按 uid 找 [`Self::for_each_player`] 名单里的一名玩家，不在时返回 `None`。缺省逐个比；
+    /// 两种真实驱动覆盖成在按 uid 升序的视图上二分查找。
+    ///
+    /// One player of the [`Self::for_each_player`] list by uid, `None` when absent.
+    /// The default compares one by one; both real drivers binary-search their
+    /// uid-ordered views.
+    fn player_by_uid(&self, uid: EntityUid) -> Option<PlayerView> {
+        let mut found = None;
+        self.for_each_player(&mut |player| {
+            if player.uid == uid {
+                found = Some(*player);
+            }
+        });
+        found
+    }
 
     /// 一个实体（按 UUID 找它的计分板名字）所在的队伍，和 [`PlayerView::team`]
     /// 用同一套下标。默认谁都不在队伍里。
@@ -823,6 +846,10 @@ impl BlockView for World<'_> {
         self.level().chunk_ticks_entities(chunk)
     }
 
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.level().chunk_has_entity_ticking_status(chunk)
+    }
+
     fn game_time(&self) -> i64 {
         World::game_time(self)
     }
@@ -865,6 +892,10 @@ impl BlockView for World<'_> {
 
     fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
         self.level().for_each_player(visit);
+    }
+
+    fn player_by_uid(&self, uid: EntityUid) -> Option<PlayerView> {
+        self.level().player_view(uid)
     }
 
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
@@ -1055,13 +1086,7 @@ pub trait EntityCtx {
     ///
     /// Reads one player (a rider) by id. `None` when they are not on this island.
     fn player(&self, uid: EntityUid) -> Option<PlayerView> {
-        let mut found = None;
-        self.blocks().for_each_player(&mut |player| {
-            if player.uid == uid {
-                found = Some(*player);
-            }
-        });
-        found
+        self.blocks().player_by_uid(uid)
     }
 
     /// 这一刻参与 tick 的实体 ID，按 uid 升序。
