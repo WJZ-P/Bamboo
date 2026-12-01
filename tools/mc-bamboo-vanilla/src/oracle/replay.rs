@@ -983,6 +983,7 @@ fn scene_player_view(
         health: 20.0,
         look_direction: Vec3::view_vector(yaw, pitch),
         gaze_disguise: false,
+        piglin_safe_armor: false,
         alive: true,
         spectator: false,
         creative: true,

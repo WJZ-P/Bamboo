@@ -211,6 +211,7 @@ fn oracle_player(uid: i32, position: Vec3, item: i32, tempt: bool) -> PlayerView
         health: 20.0,
         look_direction: Vec3::view_vector(0.0, 0.0),
         gaze_disguise: false,
+        piglin_safe_armor: false,
         alive: true,
         spectator: false,
         creative: false,

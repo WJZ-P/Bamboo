@@ -108,6 +108,13 @@ pub enum Activity {
     ///
     /// `SNIFF` / `DIG` are the same vanilla `Activity` for both the warden and sniffer.
     Sniff,
+    /// 猪灵的看金子、躲避、骑乘活动（`Activity.ADMIRE_ITEM / AVOID / RIDE`）。
+    ///
+    /// The piglin's admire-item, avoid and ride activities
+    /// (`Activity.ADMIRE_ITEM / AVOID / RIDE`).
+    AdmireItem,
+    Avoid,
+    Ride,
 }
 
 impl Activity {
@@ -139,6 +146,9 @@ impl Activity {
             Self::Roar => "roar",
             Self::Investigate => "investigate",
             Self::Sniff => "sniff",
+            Self::AdmireItem => "admire_item",
+            Self::Avoid => "avoid",
+            Self::Ride => "ride",
         }
     }
 
@@ -171,6 +181,9 @@ impl Activity {
             "roar" => Some(Self::Roar),
             "investigate" => Some(Self::Investigate),
             "sniff" => Some(Self::Sniff),
+            "admire_item" => Some(Self::AdmireItem),
+            "avoid" => Some(Self::Avoid),
+            "ride" => Some(Self::Ride),
             _ => None,
         }
     }
@@ -725,6 +738,16 @@ impl Brain {
     /// `Brain.isActive`.
     pub fn is_active(&self, activity: Activity) -> bool {
         self.active.contains(&activity)
+    }
+
+    /// `Brain.getActiveNonCoreActivity`：第一个不是 `CORE` 的活动。
+    ///
+    /// `Brain.getActiveNonCoreActivity`: the first active activity that is not `CORE`.
+    pub fn active_non_core_activity(&self) -> Option<Activity> {
+        self.active
+            .iter()
+            .copied()
+            .find(|&activity| activity != Activity::Core)
     }
 
     /// `Brain.setActiveActivity`：没在跑时先清掉别的活动退出时要清的记忆，

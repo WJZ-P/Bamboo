@@ -174,6 +174,41 @@ pub enum MemoryType {
     LikedPlayer,
     LikedNoteblockPosition,
     LikedNoteblockCooldownTicks,
+    /// 猪灵和猪灵蛮兵的记忆，按官方 `MemoryModuleType` 注册名追加在末尾。带编解码器的
+    /// 进存档：`angry_at`（`UUIDUtil.CODEC`）、`universal_anger` / `admiring_item` /
+    /// `admiring_disabled` / `hunted_recently`（`Codec.BOOL`）；其余不进存档。
+    ///
+    /// The piglin and piglin brute memories, appended last with their official registry
+    /// names. Those with a codec are saved: `angry_at` (`UUIDUtil.CODEC`) and
+    /// `universal_anger` / `admiring_item` / `admiring_disabled` / `hunted_recently`
+    /// (`Codec.BOOL`); the rest are not.
+    AngryAt,
+    UniversalAnger,
+    AdmiringItem,
+    TimeTryingToReachAdmireItem,
+    DisableWalkToAdmireItem,
+    AdmiringDisabled,
+    HuntedRecently,
+    CelebrateLocation,
+    Dancing,
+    NearestVisibleHuntableHoglin,
+    NearestVisibleBabyHoglin,
+    NearestTargetablePlayerNotWearingGold,
+    NearbyAdultPiglins,
+    NearestVisibleAdultPiglins,
+    NearestVisibleZombified,
+    VisibleAdultPiglinCount,
+    VisibleAdultHoglinCount,
+    NearestPlayerHoldingWantedItem,
+    AteRecently,
+    NearestRepellent,
+    AvoidTarget,
+    RideTarget,
+    SpearFleeingTime,
+    SpearFleeingPosition,
+    SpearChargePosition,
+    SpearEngageTime,
+    SpearStatus,
 }
 
 impl MemoryType {
@@ -181,11 +216,11 @@ impl MemoryType {
     ///
     /// The number of memory types: the length of the slot table.
     /// 51 个基础 + 15 个监守者 + 4 个嗅探兽（`sniff_cooldown` 两边共用，只算一次）
-    /// + 3 个铜傀儡搬运记忆 + 8 个旋风人 + 3 个悦灵。
+    /// + 3 个铜傀儡搬运记忆 + 8 个旋风人 + 3 个悦灵 + 27 个猪灵。
     ///
     /// 51 base + 15 warden + 4 sniffer (`sniff_cooldown` is shared, counted once)
-    /// + 3 copper golem transport + 8 breeze + 3 allay memories.
-    pub const COUNT: usize = 84;
+    /// + 3 copper golem transport + 8 breeze + 3 allay + 27 piglin memories.
+    pub const COUNT: usize = 111;
 
     /// 全部种类，按枚举顺序。
     ///
@@ -275,6 +310,33 @@ impl MemoryType {
         Self::LikedPlayer,
         Self::LikedNoteblockPosition,
         Self::LikedNoteblockCooldownTicks,
+        Self::AngryAt,
+        Self::UniversalAnger,
+        Self::AdmiringItem,
+        Self::TimeTryingToReachAdmireItem,
+        Self::DisableWalkToAdmireItem,
+        Self::AdmiringDisabled,
+        Self::HuntedRecently,
+        Self::CelebrateLocation,
+        Self::Dancing,
+        Self::NearestVisibleHuntableHoglin,
+        Self::NearestVisibleBabyHoglin,
+        Self::NearestTargetablePlayerNotWearingGold,
+        Self::NearbyAdultPiglins,
+        Self::NearestVisibleAdultPiglins,
+        Self::NearestVisibleZombified,
+        Self::VisibleAdultPiglinCount,
+        Self::VisibleAdultHoglinCount,
+        Self::NearestPlayerHoldingWantedItem,
+        Self::AteRecently,
+        Self::NearestRepellent,
+        Self::AvoidTarget,
+        Self::RideTarget,
+        Self::SpearFleeingTime,
+        Self::SpearFleeingPosition,
+        Self::SpearChargePosition,
+        Self::SpearEngageTime,
+        Self::SpearStatus,
     ];
 
     /// 官方注册名（不带命名空间）。
@@ -366,6 +428,35 @@ impl MemoryType {
             Self::LikedPlayer => "liked_player",
             Self::LikedNoteblockPosition => "liked_noteblock",
             Self::LikedNoteblockCooldownTicks => "liked_noteblock_cooldown_ticks",
+            Self::AngryAt => "angry_at",
+            Self::UniversalAnger => "universal_anger",
+            Self::AdmiringItem => "admiring_item",
+            Self::TimeTryingToReachAdmireItem => "time_trying_to_reach_admire_item",
+            Self::DisableWalkToAdmireItem => "disable_walk_to_admire_item",
+            Self::AdmiringDisabled => "admiring_disabled",
+            Self::HuntedRecently => "hunted_recently",
+            Self::CelebrateLocation => "celebrate_location",
+            Self::Dancing => "dancing",
+            Self::NearestVisibleHuntableHoglin => "nearest_visible_huntable_hoglin",
+            Self::NearestVisibleBabyHoglin => "nearest_visible_baby_hoglin",
+            Self::NearestTargetablePlayerNotWearingGold => {
+                "nearest_targetable_player_not_wearing_gold"
+            }
+            Self::NearbyAdultPiglins => "nearby_adult_piglins",
+            Self::NearestVisibleAdultPiglins => "nearest_visible_adult_piglins",
+            Self::NearestVisibleZombified => "nearest_visible_zombified",
+            Self::VisibleAdultPiglinCount => "visible_adult_piglin_count",
+            Self::VisibleAdultHoglinCount => "visible_adult_hoglin_count",
+            Self::NearestPlayerHoldingWantedItem => "nearest_player_holding_wanted_item",
+            Self::AteRecently => "ate_recently",
+            Self::NearestRepellent => "nearest_repellent",
+            Self::AvoidTarget => "avoid_target",
+            Self::RideTarget => "ride_target",
+            Self::SpearFleeingTime => "spear_fleeing_time",
+            Self::SpearFleeingPosition => "spear_fleeing_position",
+            Self::SpearChargePosition => "spear_charge_position",
+            Self::SpearEngageTime => "spear_engage_time",
+            Self::SpearStatus => "spear_status",
         }
     }
 
@@ -409,6 +500,11 @@ impl MemoryType {
                 | Self::SniffCooldown
                 | Self::VisitedBlockPositions
                 | Self::UnreachableTransportBlockPositions
+                | Self::AngryAt
+                | Self::UniversalAnger
+                | Self::AdmiringItem
+                | Self::AdmiringDisabled
+                | Self::HuntedRecently
         )
     }
 

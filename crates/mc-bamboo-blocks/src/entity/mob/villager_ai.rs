@@ -1181,7 +1181,7 @@ impl Behavior {
                 let Some(gp) = cx.memories.global_pos(MeetingPoint).cloned() else {
                     return true;
                 };
-                if gp.dimension != "minecraft:overworld"
+                if gp.dimension != cx.ctx.blocks().dimension().key
                     || !closer_to_center_than(gp.pos, cx.me.position, 3.0)
                 {
                     return true;
@@ -1444,7 +1444,7 @@ fn trigger_go_to_wanted_item(speed: f32, max_dist: i32, cx: &mut Cx) -> bool {
     true
 }
 
-fn trigger_stroll_around_poi(
+pub(super) fn trigger_stroll_around_poi(
     memory: MemoryType,
     speed: f32,
     max_dist: i32,
@@ -1454,7 +1454,7 @@ fn trigger_stroll_around_poi(
     let Some(gp) = cx.memories.global_pos(memory).cloned() else {
         return false;
     };
-    if gp.dimension != "minecraft:overworld"
+    if gp.dimension != cx.ctx.blocks().dimension().key
         || !closer_to_center_than(gp.pos, cx.me.position, f64::from(max_dist))
     {
         return false;
@@ -1471,7 +1471,7 @@ fn trigger_stroll_around_poi(
     true
 }
 
-fn trigger_stroll_to_poi(
+pub(super) fn trigger_stroll_to_poi(
     memory: MemoryType,
     speed: f32,
     close_enough: i32,
@@ -1482,7 +1482,7 @@ fn trigger_stroll_to_poi(
     let Some(gp) = cx.memories.global_pos(memory).cloned() else {
         return false;
     };
-    if gp.dimension != "minecraft:overworld"
+    if gp.dimension != cx.ctx.blocks().dimension().key
         || !closer_to_center_than(gp.pos, cx.me.position, f64::from(max_dist))
     {
         return false;
@@ -1529,7 +1529,7 @@ fn trigger_stroll_to_poi_list(
     let Some(primary) = cx.memories.global_pos(primary_memory).cloned() else {
         return false;
     };
-    if picked.dimension != "minecraft:overworld"
+    if picked.dimension != cx.ctx.blocks().dimension().key
         || !closer_to_center_than(primary.pos, cx.me.position, f64::from(max_dist))
     {
         return false;
@@ -1907,7 +1907,7 @@ fn sleep_extra_start(cx: &Cx) -> bool {
     let Some(gp) = cx.memories.global_pos(Home) else {
         return false;
     };
-    if gp.dimension != "minecraft:overworld" {
+    if gp.dimension != cx.ctx.blocks().dimension().key {
         return false;
     }
     if let Some(last_woken) = cx.memories.long(LastWoken) {
@@ -2299,7 +2299,8 @@ fn trigger_socialize_at_bell(cx: &mut Cx) -> bool {
     if cx.level_next_int(100) != 0 {
         return false;
     }
-    if gp.dimension != "minecraft:overworld" || !closer_to_center_than(gp.pos, cx.me.position, 4.0)
+    if gp.dimension != cx.ctx.blocks().dimension().key
+        || !closer_to_center_than(gp.pos, cx.me.position, 4.0)
     {
         return false;
     }
@@ -2691,7 +2692,8 @@ fn trigger_validate_nearby_poi(slot: ValidatePoiSlot, cx: &mut Cx) -> bool {
     let Some(gp) = cx.memories.global_pos(mem).cloned() else {
         return false;
     };
-    if gp.dimension != "minecraft:overworld" || !closer_to_center_than(gp.pos, cx.me.position, 16.0)
+    if gp.dimension != cx.ctx.blocks().dimension().key
+        || !closer_to_center_than(gp.pos, cx.me.position, 16.0)
     {
         return false;
     }

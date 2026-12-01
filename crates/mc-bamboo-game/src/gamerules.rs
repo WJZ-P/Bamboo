@@ -151,6 +151,8 @@ impl GameRuleSet {
             spawn_phantoms: self.bool(gamerules::SPAWN_PHANTOMS),
             spawn_wardens: self.bool(gamerules::SPAWN_WARDENS),
             mob_griefing: self.bool(gamerules::MOB_GRIEFING),
+            universal_anger: self.bool(gamerules::UNIVERSAL_ANGER),
+            forgive_dead_players: self.bool(gamerules::FORGIVE_DEAD_PLAYERS),
             mob_drops: self.bool(gamerules::MOB_DROPS),
             mob_explosion_drop_decay: self.bool(gamerules::MOB_EXPLOSION_DROP_DECAY),
             block_explosion_drop_decay: self.bool(gamerules::BLOCK_EXPLOSION_DROP_DECAY),

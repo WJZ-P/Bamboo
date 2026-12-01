@@ -603,6 +603,11 @@ pub struct PlayerView {
     pub health: f32,
     pub look_direction: Vec3,
     pub gaze_disguise: bool,
+    /// `PiglinAi.isWearingSafeArmor`：四个盔甲槽里有一件 `#piglin_safe_armor`。
+    ///
+    /// `PiglinAi.isWearingSafeArmor`: one of the four armour slots holds
+    /// `#piglin_safe_armor`.
+    pub piglin_safe_armor: bool,
     pub alive: bool,
     pub spectator: bool,
     pub creative: bool,
@@ -2075,6 +2080,26 @@ pub enum Command {
         stack: ItemStack,
         delta: Vec3,
     },
+    /// 猪灵的群体提醒（`broadcastAngerTarget` / `broadcastUniversalAnger` /
+    /// `broadcastRetreat` / 打猎后的冷却）：落地时对着每一只自己的状态算。
+    ///
+    /// A piglin group alert (`broadcastAngerTarget` / `broadcastUniversalAnger` /
+    /// `broadcastRetreat` / the post-hunt cooldown), evaluated against each piglin's own
+    /// state when it lands.
+    PiglinAlert {
+        others: Vec<EntityUid>,
+        alert: super::mob::piglin_ai::PiglinAlert,
+    },
+    /// 猪灵以物易物：落地时按 `gameplay/piglin_bartering` 抽，再朝 `target` 上方扔。
+    ///
+    /// A piglin barter: rolls `gameplay/piglin_bartering` when it lands and throws the
+    /// stacks toward above `target`.
+    PiglinBarter {
+        request: super::mob::EntityLootRequest,
+        position: Vec3,
+        eye_y: f64,
+        target: Vec3,
+    },
     /// `AllayAi.throwItem`：从眼睛下方 0.2 格朝目标上方扔出一个掉落物。
     AllayThrow {
         stack: ItemStack,
@@ -2815,6 +2840,17 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             delta,
         } => {
             world.spawn_entity(Entity::ground_item_with_delta(position, stack, delta));
+        }
+        Command::PiglinAlert { others, alert } => {
+            super::mob::piglin_ai::apply_alert(world, &others, alert);
+        }
+        Command::PiglinBarter {
+            request,
+            position,
+            eye_y,
+            target,
+        } => {
+            super::mob::piglin_ai::apply_barter(world, request, position, eye_y, target);
         }
         Command::DropEntityLoot(request) => {
             let origin = request.origin;

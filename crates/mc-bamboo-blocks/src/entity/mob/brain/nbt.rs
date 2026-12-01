@@ -112,7 +112,11 @@ fn value_of(kind: MemoryType, raw: &Tag) -> Option<MemoryValue> {
         MemoryType::IsPanicking
         | MemoryType::DangerDetectedRecently
         | MemoryType::HuntingCooldown
-        | MemoryType::GolemDetectedRecently => match raw {
+        | MemoryType::GolemDetectedRecently
+        | MemoryType::UniversalAnger
+        | MemoryType::AdmiringItem
+        | MemoryType::AdmiringDisabled
+        | MemoryType::HuntedRecently => match raw {
             Tag::Byte(value) => Some(MemoryValue::Bool(*value != 0)),
             _ => None,
         },
@@ -146,7 +150,7 @@ fn value_of(kind: MemoryType, raw: &Tag) -> Option<MemoryValue> {
         MemoryType::LastWorkedAtPoi | MemoryType::LastSlept | MemoryType::LastWoken => {
             tag::java_i64(raw).ok().map(MemoryValue::Long)
         }
-        MemoryType::LikedPlayer => {
+        MemoryType::LikedPlayer | MemoryType::AngryAt => {
             let Tag::IntArray(words) = raw else {
                 return None;
             };

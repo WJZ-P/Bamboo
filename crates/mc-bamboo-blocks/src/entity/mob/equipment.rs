@@ -669,9 +669,13 @@ fn can_hold_item(mob: &Mob, stack: &ItemStack) -> bool {
 }
 
 /// `Mob.getPreferredWeaponType`：这些生物偏爱某类武器；其余是 `None`。
-fn preferred_weapon(mob_type: MobType) -> Option<mc_bamboo_data::ItemTag> {
+fn preferred_weapon(mob: &Mob) -> Option<mc_bamboo_data::ItemTag> {
     use mc_bamboo_data::tags::item_tags;
-    match mob_type {
+    match mob.mob_type {
+        // `Piglin.getPreferredWeaponType`：幼年没有，成年 `#piglin_preferred_weapons`。
+        // `Piglin.getPreferredWeaponType`: none for babies, else `#piglin_preferred_weapons`.
+        MobType::Piglin if mob.is_baby() => None,
+        MobType::Piglin => Some(item_tags::PIGLIN_PREFERRED_WEAPONS),
         MobType::Skeleton | MobType::Stray | MobType::Bogged | MobType::Parched => {
             Some(item_tags::SKELETON_PREFERRED_WEAPONS)
         }
@@ -762,7 +766,7 @@ fn compare_armor(mob: &Mob, new: &ItemStack, current: &ItemStack, slot: Equipmen
 /// `Mob.compareWeapons`：先按偏爱武器标签，再比攻击力，都相等时走
 /// [`can_replace_equal_item`]。
 fn compare_weapons(mob: &Mob, new: &ItemStack, current: &ItemStack, slot: EquipmentSlot) -> bool {
-    if let Some(tag) = preferred_weapon(mob.mob_type) {
+    if let Some(tag) = preferred_weapon(mob) {
         let current_is = crate::state::item_is_tagged(current.item, tag);
         let new_is = crate::state::item_is_tagged(new.item, tag);
         if current_is && !new_is {
@@ -783,6 +787,61 @@ fn compare_weapons(mob: &Mob, new: &ItemStack, current: &ItemStack, slot: Equipm
 /// `Mob.canReplaceCurrentItem`：槽是空的直接换；护甲槽走 [`compare_armor`]，主手走
 /// [`compare_weapons`]，其余槽（副手、身体、鞍）不换。
 fn can_replace_current_item(
+    mob: &Mob,
+    new: &ItemStack,
+    current: &ItemStack,
+    slot: EquipmentSlot,
+) -> bool {
+    if mob.mob_type == MobType::Piglin {
+        return piglin_can_replace_current_item(mob, new, current, slot);
+    }
+    mob_can_replace_current_item(mob, new, current, slot)
+}
+
+/// `Piglin.canReplaceCurrentItem(new, current, slot)`：当前那件带绑定诅咒不换；新的是
+/// 喜欢的或偏爱的武器而旧的不是就换，反过来不换，否则走 `Mob` 的比较。
+///
+/// `Piglin.canReplaceCurrentItem(new, current, slot)`: never over binding curse; a loved
+/// item or preferred weapon replaces one that is neither and not vice versa; otherwise
+/// the `Mob` comparison.
+fn piglin_can_replace_current_item(
+    mob: &Mob,
+    new: &ItemStack,
+    current: &ItemStack,
+    slot: EquipmentSlot,
+) -> bool {
+    if has_prevent_armor_change(current) {
+        return false;
+    }
+    let preferred = preferred_weapon(mob);
+    let favoured = |stack: &ItemStack| {
+        super::piglin_ai::is_loved_item(stack)
+            || preferred.is_some_and(|tag| {
+                !stack.is_empty() && crate::state::item_is_tagged(stack.item, tag)
+            })
+    };
+    let new_favoured = favoured(new);
+    let current_favoured = favoured(current);
+    if new_favoured && !current_favoured {
+        return true;
+    }
+    if !new_favoured && current_favoured {
+        return false;
+    }
+    mob_can_replace_current_item(mob, new, current, slot)
+}
+
+/// `Mob.canReplaceCurrentItem(stack)`：按物品自己的装备槽取当前那件再比。
+///
+/// `Mob.canReplaceCurrentItem(stack)`: compare against whatever sits in the item's own
+/// equipment slot.
+pub(super) fn can_replace_current_item_for(mob: &Mob, stack: &ItemStack) -> bool {
+    let slot = equippable_slot(stack);
+    let current = mob.equipment.get(slot).clone();
+    can_replace_current_item(mob, stack, &current, slot)
+}
+
+fn mob_can_replace_current_item(
     mob: &Mob,
     new: &ItemStack,
     current: &ItemStack,

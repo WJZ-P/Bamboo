@@ -83,6 +83,8 @@ pub mod patrol;
 pub mod phantom;
 pub mod phantom_spawner;
 pub mod pig;
+pub mod piglin;
+pub mod piglin_ai;
 pub mod pillager;
 pub mod polar_bear;
 pub mod rabbit;
@@ -3799,6 +3801,11 @@ pub struct Mob {
     pub warden: warden::Warden,
     /// 悦灵自己的状态：背包、跳舞 / 复制冷却、唱片机位置；别的生物是缺省值。
     pub allay: allay::Allay,
+    /// 猪灵一系的状态：转化计时、跳舞、背包；别的生物是缺省值。
+    ///
+    /// The piglin family's state: conversion timer, dancing and inventory; default
+    /// for every other mob.
+    pub piglin: piglin::PiglinState,
     /// 实体自带的游戏事件监听者（监守者、悦灵）；别的生物是 `None`。
     ///
     /// The mob's own game-event listener (wardens and allays); `None` otherwise.
@@ -3989,6 +3996,7 @@ impl Mob {
             MobType::Vex => vex::attributes(),
             MobType::Illusioner => illusioner::attributes(),
             MobType::Allay => allay::attributes(),
+            MobType::Piglin | MobType::PiglinBrute => piglin::attributes(mob_type),
             MobType::ArmorStand => Attributes::armor_stand(),
             MobType::Wither => wither::attributes(),
             kind => equine::attributes(kind),
@@ -4145,6 +4153,7 @@ impl Mob {
             // 监守者是脑驱动，没有 `registerGoals` 覆盖。
             // The warden is brain-driven and has no `registerGoals` override.
             MobType::Warden | MobType::Allay => GoalSelector::default(),
+            MobType::Piglin | MobType::PiglinBrute => GoalSelector::default(),
             MobType::WanderingTrader => wandering_trader::goals(&mut navigation),
             MobType::TraderLlama => trader_llama::goals(&mut navigation),
             MobType::Wither => wither::goals(),
@@ -4261,6 +4270,7 @@ impl Mob {
             MobType::Endermite => endermite::targets(),
             MobType::Guardian | MobType::ElderGuardian => guardian::target_goals(),
             MobType::Warden | MobType::Allay => GoalSelector::default(),
+            MobType::Piglin | MobType::PiglinBrute => GoalSelector::default(),
             MobType::WanderingTrader => GoalSelector::default(),
             MobType::TraderLlama => trader_llama::targets(),
             MobType::Wither => wither::target_goals(),
@@ -4531,6 +4541,7 @@ impl Mob {
             tadpole_age: 0,
             warden: warden::Warden::default(),
             allay: allay::Allay::default(),
+            piglin: piglin::PiglinState::default(),
             entity_listener: None,
             discard_friction: false,
             leash: None,
@@ -4615,6 +4626,9 @@ impl Mob {
         if mob_type == MobType::Bee {
             bee::configure(&mut mob);
         }
+        if piglin::is_piglin(mob_type) {
+            piglin::configure(&mut mob);
+        }
         if mob_type == MobType::Allay {
             allay::configure(&mut mob);
         }
@@ -4653,7 +4667,9 @@ impl Mob {
     }
 
     pub fn is_baby(&self) -> bool {
-        if self.mob_type.uses_baby_metadata() {
+        // `Piglin.DATA_BABY_ID` 和僵尸的一样是一个同步布尔，借用同一个字段。
+        // `Piglin.DATA_BABY_ID` is a synced boolean like the zombie's and shares its field.
+        if self.mob_type.uses_baby_metadata() || self.mob_type == MobType::Piglin {
             self.zombie_baby
         } else {
             // `AgeableMob.isBaby`：`canBeABaby() && getAge() < 0`。
@@ -4952,6 +4968,10 @@ impl Mob {
 pub struct MobPublic {
     /// `Allay.DATA_DANCING` / `DATA_CAN_DUPLICATE`。
     pub allay_dancing: bool,
+    /// 猪灵一系别人读得到的状态。
+    ///
+    /// The piglin family's publicly readable state.
+    pub piglin: piglin::PiglinPublic,
     pub allay_can_duplicate: bool,
     /// `Bee.DATA_FLAGS_ID` 和 `DATA_ANGER_END_TIME`。
     pub bee_flags: u8,
@@ -5298,6 +5318,7 @@ impl MobPublic {
     pub fn of(mob: &Mob, in_water: bool) -> Self {
         Self {
             allay_dancing: mob.allay.dancing,
+            piglin: piglin::PiglinPublic::of(mob),
             allay_can_duplicate: mob.allay.can_duplicate,
             bee_flags: mob.bee.flags,
             bee_flags_dirty: mob.bee.flags_dirty,
@@ -5537,6 +5558,8 @@ pub(crate) fn new_brain(kind: MobType) -> Option<Box<brain::Brain>> {
         MobType::Breeze => Some(Box::new(breeze::brain())),
         MobType::HappyGhast => Some(Box::new(happy_ghast::brain())),
         MobType::Allay => Some(Box::new(allay_ai::brain())),
+        MobType::Piglin => Some(Box::new(piglin_ai::brain())),
+        MobType::PiglinBrute => Some(Box::new(piglin_ai::brute_brain())),
         _ => None,
     }
 }

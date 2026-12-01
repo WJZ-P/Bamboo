@@ -58,6 +58,14 @@ pub struct BlockGameRules {
     pub spawn_wardens: bool,
     /// `GameRules.MOB_GRIEFING`。
     pub mob_griefing: bool,
+    /// `universalAnger`：中立生物和猪灵被一名玩家惹怒后迁怒所有玩家。
+    ///
+    /// `universalAnger`: neutral mobs and piglins angered by one player turn on all.
+    pub universal_anger: bool,
+    /// `forgiveDeadPlayers`：目标玩家死后中立生物和猪灵消气。
+    ///
+    /// `forgiveDeadPlayers`: neutral mobs and piglins calm down once the player dies.
+    pub forgive_dead_players: bool,
     /// `GameRules.MOB_DROPS`：生物死时掉不掉战利品和经验。
     pub mob_drops: bool,
     /// `GameRules.MOB_EXPLOSION_DROP_DECAY`：生物爆炸炸掉的方块按 1/半径 的概率才掉落。
@@ -135,6 +143,8 @@ impl BlockGameRules {
             spawn_phantoms: bool_default(gamerules::SPAWN_PHANTOMS),
             spawn_wardens: bool_default(gamerules::SPAWN_WARDENS),
             mob_griefing: bool_default(gamerules::MOB_GRIEFING),
+            universal_anger: bool_default(gamerules::UNIVERSAL_ANGER),
+            forgive_dead_players: bool_default(gamerules::FORGIVE_DEAD_PLAYERS),
             mob_drops: bool_default(gamerules::MOB_DROPS),
             mob_explosion_drop_decay: bool_default(gamerules::MOB_EXPLOSION_DROP_DECAY),
             block_explosion_drop_decay: bool_default(gamerules::BLOCK_EXPLOSION_DROP_DECAY),
@@ -238,6 +248,8 @@ fn assign_bool(rules: &mut BlockGameRules, name: &str, value: bool) {
         "spawn_phantoms" => rules.spawn_phantoms = value,
         "spawn_wardens" => rules.spawn_wardens = value,
         "mob_griefing" => rules.mob_griefing = value,
+        "universal_anger" => rules.universal_anger = value,
+        "forgive_dead_players" => rules.forgive_dead_players = value,
         "mob_drops" => rules.mob_drops = value,
         "mob_explosion_drop_decay" => rules.mob_explosion_drop_decay = value,
         "block_explosion_drop_decay" => rules.block_explosion_drop_decay = value,

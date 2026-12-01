@@ -166,7 +166,11 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     // `aiStep` 之前。生物里只有弩走这条路。
     // `LivingEntity.tick`: `updatingUsingItem()` right after `super.tick()`, ahead of the
     // equipment diff and `aiStep`. Among mobs only the crossbow uses it.
-    if mob.mob_type == super::MobType::Pillager && !me.removed {
+    if matches!(
+        mob.mob_type,
+        super::MobType::Pillager | super::MobType::Piglin
+    ) && !me.removed
+    {
         super::crossbow::use_tick(me, mob, ctx);
     }
     // `WanderingTrader` 的 `UseItemGoal` 走同一条 `updatingUsingItem()`。
@@ -1267,6 +1271,11 @@ pub(crate) fn play_ambient_sound(me: &mut Entity, mob: &mut Mob) {
     {
         return;
     }
+    // `AbstractPiglin.playAmbientSound`：只有在闲逛（`IDLE`）时才出声。
+    // `AbstractPiglin.playAmbientSound`: only makes a sound while idle (`IDLE`).
+    if super::piglin::is_piglin(mob.mob_type) && !super::piglin_ai::is_idle(mob) {
+        return;
+    }
     if mob.mob_type == super::MobType::Breeze {
         // `Breeze.playAmbientSound` 覆写：`playLocalSound` 服务端空操作，不取音高。
         // `Breeze.playAmbientSound` is overridden to `playLocalSound`, a server-side
@@ -1365,6 +1374,9 @@ fn ambient_sound(mob: &Mob, in_water: bool) -> &'static str {
         // `Warden.getAmbientSound()` picks by anger level (null poses are filtered above).
         super::MobType::Warden => mob.warden.anger_level().ambient_sound(),
         super::MobType::Allay => super::allay::ambient_sound(mob),
+        super::MobType::Piglin | super::MobType::PiglinBrute => {
+            super::piglin::ambient_sound(mob).unwrap_or("minecraft:entity.piglin.ambient")
+        }
         super::MobType::Goat => super::goat::voice(mob, Voice::Ambient),
         super::MobType::Enderman if mob.enderman.creepy => "minecraft:entity.enderman.scream",
         super::MobType::Pig => mob.pig_sound_variant.ambient(mob.is_baby()),
@@ -1920,6 +1932,49 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             }
         }
     }
+    // `Mob.aiStep` 的捡东西那一段：猪灵（`PiglinAi.pickUpItem`）和蛮兵（只捡金斧）。
+    // 每捡一件，猪灵自己的状态当场就变（副手、背包、记忆），下一件再重新判断。
+    // The same `Mob.aiStep` pickup loop for piglins (`PiglinAi.pickUpItem`) and brutes
+    // (golden axes only). Each pickup changes the piglin at once (off hand, inventory,
+    // memories), so the next item is judged again.
+    if super::piglin::is_piglin(mob.mob_type)
+        && mob.can_pick_up_loot
+        && is_alive(me, mob)
+        && !mob.dead
+        && ctx.blocks().block_game_rules().mob_griefing
+    {
+        let griefing = true;
+        let mut items = Vec::new();
+        ctx.for_each_other_in(me.bounding_box().inflate(1.0, 0.0, 1.0), &mut |other| {
+            if other.removed {
+                return;
+            }
+            if let KindPublic::Item {
+                stack,
+                pickup_delay,
+                ..
+            } = &other.kind
+                && !stack.is_empty()
+                && *pickup_delay <= 0
+            {
+                items.push((other.uid, stack.clone()));
+            }
+        });
+        for (item, stack) in items {
+            if !super::piglin_ai::wants_to_pick_up(mob, None, &stack, griefing) {
+                continue;
+            }
+            let count = super::piglin_ai::pick_up_item(me, mob, ctx, &stack);
+            if count > 0 {
+                let mut taken = stack.clone();
+                taken.count = count;
+                ctx.emit(
+                    crate::entity::ctx::Command::VillagerPickUpItem { item, taken },
+                    me,
+                );
+            }
+        }
+    }
     // `Mob.aiStep` 的捡东西那一段：悦灵（`InventoryCarrier.pickUpItem`）。
     // `Allay.canPickUpLoot()` 还要求手里有模板物品、不在捡物冷却里。
     if mob.mob_type == super::MobType::Allay
@@ -2255,6 +2310,12 @@ fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     if plan.decisions_run {
         tick_brains(me, mob, ctx, plan.decision_gap);
     }
+    // `AbstractPiglin.customServerAiStep` 的转化计时：大脑之后，每刻都走（不是决策）。
+    // The `AbstractPiglin.customServerAiStep` conversion timer: after the brain, every
+    // tick (it is not a decision).
+    if super::piglin::is_piglin(mob.mob_type) && !me.removed {
+        super::piglin::tick_conversion(me, mob, ctx);
+    }
     // `WitherBoss.customServerAiStep`：无敌期 / 爆炸 / 破坏方块 / 回血 / Boss 血条，
     // 每刻都跑，不随目标降频跳过。
     //
@@ -2380,6 +2441,10 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 /// 大脑（含传感器）和 `customServerAiStep` 里那一支专属决策。照官方在 `navigation.tick`
 /// 之后调用；降频时和目标一起跳过，导航沿已有路径、移动 / 视线 / 跳跃控制仍每刻照跑。
 fn tick_brains(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, decision_gap: i64) {
+    if super::piglin::is_piglin(mob.mob_type) {
+        // `Piglin.customServerAiStep` / `PiglinBrute.customServerAiStep`：大脑和活动。
+        super::piglin_ai::custom_server_ai_step(me, mob, ctx, decision_gap);
+    }
     if mob.mob_type == super::MobType::Armadillo {
         super::armadillo::custom_server_ai_step(me, mob, ctx);
     }
@@ -3612,6 +3677,17 @@ pub(crate) fn hurt_server(
     if mob.mob_type == super::MobType::ArmorStand {
         return super::armor_stand::hurt_server(me, mob, ctx, source, amount);
     }
+    // `Piglin.hurtServer` / `PiglinBrute.hurtServer`：真受了伤、来源实体是活物时
+    // `wasHurtBy`。
+    // `Piglin.hurtServer` / `PiglinBrute.hurtServer`: `wasHurtBy` when the hit lands and
+    // the source entity is living.
+    if super::piglin::is_piglin(mob.mob_type) {
+        let hurt = living_hurt_server(me, mob, ctx, source, amount);
+        if hurt && let Some(attacker) = source.attacker {
+            super::piglin_ai::was_hurt_by(me, mob, ctx, attacker);
+        }
+        return hurt;
+    }
     living_hurt_server(me, mob, ctx, source, amount)
 }
 
@@ -4496,7 +4572,10 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         return;
     }
     // `Monster.xpReward=5`，幼年 `Zombie.getBaseExperienceReward` 乘 2.5。
-    let base = if adult {
+    // `Piglin.getBaseExperienceReward` 直接返回 `xpReward`：幼年不加倍，装备也不加。
+    // `Piglin.getBaseExperienceReward` returns `xpReward` as is: no baby factor and no
+    // equipment bonus.
+    let base = if adult || mob.mob_type == super::MobType::Piglin {
         mob.mob_type.xp_reward()
     } else {
         (f64::from(mob.mob_type.xp_reward()) * 2.5) as i32
@@ -4514,9 +4593,14 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         // items): `Mob.dropCustomDeathLoot` drops equipment by slot, then
         // `Mob.getBaseExperienceReward` adds experience per remaining item (drawn only when
         // experience is actually awarded).
-        if mob.mob_type.is_zombie() {
+        if mob.mob_type.is_zombie() || super::piglin::is_piglin(mob.mob_type) {
             super::skeleton_drops::drop_equipment(me, mob, ctx, source, by_player);
-            if experience > 0 {
+            // `Piglin.dropCustomDeathLoot`：装备之后背包逐件 `spawnAtLocation`。
+            // `Piglin.dropCustomDeathLoot`: after the equipment, each inventory stack.
+            if mob.mob_type == super::MobType::Piglin {
+                super::piglin::drop_inventory_on_death(me, mob, ctx);
+            }
+            if experience > 0 && mob.mob_type != super::MobType::Piglin {
                 experience += super::skeleton_drops::equipment_experience(mob, &mut me.random);
             }
         }

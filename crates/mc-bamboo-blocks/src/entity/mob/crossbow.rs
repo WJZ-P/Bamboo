@@ -80,7 +80,7 @@ pub(crate) fn is_holding(mob: &Mob) -> bool {
 ///
 /// `ProjectileUtil.getWeaponHoldingHand(mob, Items.CROSSBOW)`: the main hand when it
 /// holds a crossbow, otherwise the off hand.
-fn weapon_hand(mob: &Mob) -> EquipmentSlot {
+pub(super) fn weapon_hand(mob: &Mob) -> EquipmentSlot {
     if mob.equipment.get(EquipmentSlot::MainHand).item == items::CROSSBOW {
         EquipmentSlot::MainHand
     } else {
@@ -103,7 +103,7 @@ const fn used_hand(mob: &Mob) -> EquipmentSlot {
 }
 
 /// `LivingEntity.startUsingItem(hand)`。
-fn start_using(mob: &mut Mob, hand: EquipmentSlot) {
+pub(super) fn start_using(mob: &mut Mob, hand: EquipmentSlot) {
     if mob.equipment.get(hand).is_empty() || is_using(mob) {
         return;
     }
@@ -123,6 +123,17 @@ fn start_using(mob: &mut Mob, hand: EquipmentSlot) {
 pub(crate) fn stop_using(mob: &mut Mob) {
     mob.using_item_flags &= !1;
     mob.crossbow.remaining = 0;
+}
+
+/// `LivingEntity.getUseItem()`：在用时是那只手里的东西，否则空。
+///
+/// `LivingEntity.getUseItem()`: the item in the used hand while using, otherwise empty.
+pub(super) fn use_item(mob: &Mob) -> ItemStack {
+    if is_using(mob) {
+        mob.equipment.get(used_hand(mob)).clone()
+    } else {
+        ItemStack::empty()
+    }
 }
 
 /// `LivingEntity.getTicksUsingItem()`。
@@ -307,7 +318,7 @@ fn load_projectiles(mob: &mut Mob, hand: EquipmentSlot) -> bool {
 ///
 /// `LivingEntity.releaseUsingItem()`: a crossbow is `useOnRelease`, so releasing runs
 /// `updatingUsingItem` once more (exactly 100%, which loads it) before `stopUsingItem`.
-fn release_using(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
+pub(super) fn release_using(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
     if is_using(mob) && mob.equipment.get(used_hand(mob)).item == items::CROSSBOW {
         use_tick(me, mob, ctx);
     }

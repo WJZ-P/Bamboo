@@ -111,6 +111,11 @@ const FREEZE_TICKS: i32 = 140;
 const STRAY_CONVERSION_TICKS: i32 = 300;
 const SKELETON_CONVERTED_TO_STRAY: i32 = 1048;
 pub(super) const STRAY_CONVERSION_KEY: &str = "StrayConversionTime";
+
+/// 不发世界事件的转化（猪灵转化只播自己的音效，没有 `levelEvent`）。
+///
+/// A conversion without a level event (piglins only play their own sound).
+pub(super) const NO_LEVEL_EVENT: i32 = -1;
 pub(super) const FREEZING_KEY: &str = "FreezingTime";
 
 /// `Skeleton.tick` 开头的 `freezingTracker.tick()`。`isInPowderSnow` 是上一刻方块效果留下
@@ -243,9 +248,23 @@ pub(crate) fn apply_convert(
         // new villager; a finalized one only gets the follow-range bonus and
         // left-handedness. The game layer uses the starter UUID for the trigger.
     }
+    // `AbstractPiglin.finishConversion` 的 `AfterConversion`：新的僵尸猪灵带 200 刻反胃。
+    // The `AfterConversion` of `AbstractPiglin.finishConversion`: the new zombified piglin
+    // gets 200 ticks of nausea.
+    if super::piglin::is_piglin(from.mob_type) {
+        entity.with_mob(|_, mob| {
+            living::add_effect(
+                mob,
+                super::effects::EffectInstance::new(
+                    mc_bamboo_data::registries::mob_effect::NAUSEA,
+                    200,
+                ),
+            );
+        });
+    }
     let pos = entity.block_position();
     world.add_prepared_entity(entity);
-    if !from.silent {
+    if !from.silent && level_event != NO_LEVEL_EVENT {
         world.push_effect(crate::Effect::LevelEvent {
             event: level_event,
             pos,

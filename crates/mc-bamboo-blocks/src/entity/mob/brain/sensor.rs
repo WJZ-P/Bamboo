@@ -89,6 +89,16 @@ pub enum SensorKind {
     /// `SensorType.WARDEN_ENTITY_SENSOR`: a `NearestLivingEntitySensor` subclass that
     /// picks `NEAREST_ATTACKABLE` (player first, then other mobs).
     WardenEntitySensor,
+    /// `PiglinSpecificSensor`：宿敌、僵尸化、疣猪兽、没穿金甲的玩家、拿着喜欢的东西的玩家、
+    /// 成年猪灵、驱赶方块。
+    ///
+    /// `PiglinSpecificSensor`: nemesis, zombified, hoglins, players without gold, players
+    /// holding loved items, adult piglins and repellent blocks.
+    PiglinSpecific,
+    /// `PiglinBruteSpecificSensor`：宿敌和附近的成年猪灵。
+    ///
+    /// `PiglinBruteSpecificSensor`: the nemesis and nearby adult piglins.
+    PiglinBruteSpecific,
 }
 
 impl SensorKind {
@@ -169,6 +179,28 @@ impl SensorKind {
                 MemoryType::NearestVisibleLivingEntities,
                 MemoryType::NearestAttackable,
             ],
+            // `PiglinSpecificSensor.requires()` 的 12 项（`NEAREST_VISIBLE_ZOMBIFIED` 不在里面）。
+            // The 12 entries of `PiglinSpecificSensor.requires()` (not
+            // `NEAREST_VISIBLE_ZOMBIFIED`).
+            Self::PiglinSpecific => &[
+                MemoryType::NearestVisibleLivingEntities,
+                MemoryType::NearestLivingEntities,
+                MemoryType::NearestVisibleNemesis,
+                MemoryType::NearestTargetablePlayerNotWearingGold,
+                MemoryType::NearestPlayerHoldingWantedItem,
+                MemoryType::NearestVisibleHuntableHoglin,
+                MemoryType::NearestVisibleBabyHoglin,
+                MemoryType::NearestVisibleAdultPiglins,
+                MemoryType::NearbyAdultPiglins,
+                MemoryType::VisibleAdultPiglinCount,
+                MemoryType::VisibleAdultHoglinCount,
+                MemoryType::NearestRepellent,
+            ],
+            Self::PiglinBruteSpecific => &[
+                MemoryType::NearestVisibleLivingEntities,
+                MemoryType::NearestVisibleNemesis,
+                MemoryType::NearbyAdultPiglins,
+            ],
         }
     }
 
@@ -197,6 +229,8 @@ impl SensorKind {
             Self::GolemDetected => "GolemSensor",
             Self::BreezeAttackEntities => "BreezeAttackEntitySensor",
             Self::WardenEntitySensor => "WardenEntitySensor",
+            Self::PiglinSpecific => "PiglinSpecificSensor",
+            Self::PiglinBruteSpecific => "PiglinBruteSpecificSensor",
         }
     }
 }
@@ -264,6 +298,8 @@ impl Sensor {
                 super::super::breeze::sense_attackables(cx);
             }
             SensorKind::WardenEntitySensor => super::super::warden_ai::warden_entity_sensor(cx),
+            SensorKind::PiglinSpecific => super::super::piglin_ai::sense_piglin_specific(cx),
+            SensorKind::PiglinBruteSpecific => super::super::piglin_ai::sense_brute_specific(cx),
         }
     }
 }
@@ -753,6 +789,7 @@ fn sense_items(cx: &mut Cx) {
     let position = cx.me.position;
     let is_villager = cx.mob.mob_type == MobType::Villager;
     let is_allay = cx.mob.mob_type == MobType::Allay;
+    let is_piglin = super::super::piglin::is_piglin(cx.mob.mob_type);
     let rules = cx.ctx.blocks().block_game_rules();
     let mut items: Vec<(f64, EntityUid, Vec3)> = Vec::new();
     cx.ctx.for_each_other_in(area, &mut |other| {
@@ -765,6 +802,17 @@ fn sense_items(cx: &mut Cx) {
             }
             // `Allay.wantsToPickUp` 用主手那一份当模板，只捡同种物品。
             if is_allay && !super::super::allay::wants_to_pick_up(cx.mob, stack, &rules) {
+                return;
+            }
+            // `Piglin.wantsToPickUp` / `PiglinBrute.wantsToPickUp`。
+            if is_piglin
+                && !super::super::piglin_ai::wants_to_pick_up(
+                    cx.mob,
+                    Some(&*cx.memories),
+                    stack,
+                    rules.mob_griefing,
+                )
+            {
                 return;
             }
             items.push((
