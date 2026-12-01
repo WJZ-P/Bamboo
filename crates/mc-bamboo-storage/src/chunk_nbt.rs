@@ -1215,8 +1215,8 @@ mod tests {
     };
 
     use super::{
-        ChunkEncodeExtra, ChunkNbtError, DecodedChunk, compound, decode, decode_bytes, encode,
-        encode_bytes, field,
+        ChunkEncodeExtra, ChunkNbtError, DecodedChunk, compound, decode, decode_bytes,
+        decode_bytes_in, decode_for, encode, encode_bytes, field,
     };
 
     /// 用超平坦模板造一个经过光照引擎算稳的区块束。
@@ -1392,6 +1392,146 @@ mod tests {
             let again = encode_bytes(&decoded.column, &decoded.extra()).expect("再编码成功");
             assert_eq!(bytes, again, "种子 {seed} 的往返字节不相同");
         }
+    }
+
+    /// 0..256 的维度（下界没有天空光，末地有）里一个算稳了光照的区块束：上下两层基岩、
+    /// 中间一块地板、一个萤石和一个箱子。
+    fn low_column(facts: &mc_bamboo_data::dimension::DimensionFacts) -> Box<ChunkColumn> {
+        use mc_bamboo_world::{LevelHeight, chunk::Chunk};
+        let height = LevelHeight::of(facts);
+        let template = Chunk::empty_in(height, mc_bamboo_data::registries::biome::PLAINS as u32);
+        let mut store = ChunkStore::new_in(template, facts.has_skylight);
+        for x in 0..16 {
+            for z in 0..16 {
+                store.set_block(BlockPos::new(x, 0, z), blocks::BEDROCK);
+                store.set_block(BlockPos::new(x, 255, z), blocks::BEDROCK);
+                if x < 12 {
+                    store.set_block(BlockPos::new(x, 63, z), blocks::NETHERRACK);
+                }
+            }
+        }
+        store.set_block(BlockPos::new(3, 64, 5), blocks::GLOWSTONE);
+        store.set_block(BlockPos::new(7, 1, 9), blocks::CHEST);
+        store.finish_light_updates();
+        store.take_column(ChunkPos::new(0, 0)).expect("光照算完了")
+    }
+
+    /// 下界和末地的区块按自己的高度存：`yPos` 是 0，16 个方块段 `Y` 从 0 到 15，光照段只在
+    /// -1 到 16 之间，`PostProcessing` 16 项；下界照官方 `copyOf` 一段 `SkyLight` 都不写，末地照写。
+    /// 按同样的维度读回来，方块、高度图、两层光照逐格相同，再写一遍字节相同。
+    #[test]
+    fn low_dimension_chunks_round_trip_at_their_own_height() {
+        use mc_bamboo_data::dimension::{END, NETHER};
+        use mc_bamboo_world::LevelHeight;
+        for facts in [&NETHER, &END] {
+            let height = LevelHeight::of(facts);
+            let column = low_column(facts);
+            let options = extra(ChunkPos::new(3, -9));
+            let tag = encode(&column, &options).expect("编码成功");
+            assert_eq!(field(&tag, "yPos"), Some(&Tag::Int(0)));
+            let Some(Tag::List(sections)) = field(&tag, "sections") else {
+                panic!("没有 sections");
+            };
+            let ys: Vec<i32> = sections
+                .iter()
+                .map(|section| match field(section, "Y") {
+                    Some(Tag::Byte(y)) => i32::from(*y),
+                    other => panic!("段没有 Y：{other:?}"),
+                })
+                .collect();
+            assert!(ys.iter().all(|y| (-1..=16).contains(y)), "{ys:?}");
+            let with_blocks: Vec<i32> = sections
+                .iter()
+                .filter(|section| field(section, "block_states").is_some())
+                .map(|section| match field(section, "Y") {
+                    Some(Tag::Byte(y)) => i32::from(*y),
+                    _ => unreachable!(),
+                })
+                .collect();
+            assert_eq!(with_blocks, (0..16).collect::<Vec<_>>());
+            let sky_sections = sections
+                .iter()
+                .filter(|section| field(section, "SkyLight").is_some())
+                .count();
+            assert_eq!(sky_sections > 0, facts.has_skylight, "{}", facts.key);
+            assert!(
+                sections
+                    .iter()
+                    .any(|section| field(section, "BlockLight").is_some())
+            );
+            assert!(
+                matches!(field(&tag, "PostProcessing"), Some(Tag::List(lists)) if lists.len() == 16)
+            );
+
+            let bytes = encode_bytes(&column, &options).expect("编码成功");
+            let decoded =
+                decode_bytes_in(&bytes, height, facts.has_skylight).expect("按同一维度解码成功");
+            assert_eq!(decoded.column.chunk().height(), height);
+            assert_eq!(decoded.column.has_skylight(), facts.has_skylight);
+            assert_eq!(decoded.column.light_on(), column.light_on());
+            for kind in HeightmapKind::ALL {
+                assert_eq!(decoded.column.heightmap(kind), column.heightmap(kind));
+            }
+            assert_eq!(
+                decoded.column.chunk().block_entities().collect::<Vec<_>>(),
+                column.chunk().block_entities().collect::<Vec<_>>()
+            );
+            for y in 0..256 {
+                for x in 0..16 {
+                    for z in 0..16 {
+                        let pos = BlockPos::new(x, y, z);
+                        assert_eq!(
+                            decoded.column.chunk().block(x as usize, y, z as usize),
+                            column.chunk().block(x as usize, y, z as usize),
+                            "block at {pos:?}"
+                        );
+                        for layer in [LightLayer::Sky, LightLayer::Block] {
+                            assert_eq!(
+                                decoded.column.light_value(layer, pos),
+                                column.light_value(layer, pos),
+                                "{layer:?} at {pos:?} in {}",
+                                facts.key
+                            );
+                        }
+                    }
+                }
+            }
+            let again = encode_bytes(&decoded.column, &decoded.extra()).expect("再编码成功");
+            assert_eq!(bytes, again, "{} 写 → 读 → 写，字节完全相同", facts.key);
+            let by_facts = decode_for(&tag, facts).expect("按事实表解码成功");
+            assert_eq!(
+                encode_bytes(&by_facts.column, &by_facts.extra()).expect("再编码成功"),
+                bytes
+            );
+        }
+    }
+
+    /// 没有天空光的维度读盘时不用盘上的 `SkyLight`（官方 `read` 先看 `hasSkyLight`）：
+    /// 末地的区块当成下界读，天空光读成 0，再写出来一段 `SkyLight` 都没有，方块光原样。
+    #[test]
+    fn sky_light_on_disk_is_ignored_without_sky_light() {
+        use mc_bamboo_data::dimension::{END, NETHER};
+        let column = low_column(&END);
+        let tag = encode(&column, &extra(ChunkPos::new(3, -9))).expect("编码成功");
+        let decoded = decode_for(&tag, &NETHER).expect("没有天空光也能读");
+        assert!(!decoded.column.has_skylight());
+        for y in [1, 64, 100, 254] {
+            let pos = BlockPos::new(2, y, 2);
+            assert_eq!(decoded.column.light_value(LightLayer::Sky, pos), 0);
+            assert_eq!(
+                decoded.column.light_value(LightLayer::Block, pos),
+                column.light_value(LightLayer::Block, pos)
+            );
+        }
+        let again = encode(&decoded.column, &decoded.extra()).expect("再编码成功");
+        let Some(Tag::List(sections)) = field(&again, "sections") else {
+            panic!("没有 sections");
+        };
+        assert!(
+            sections
+                .iter()
+                .all(|section| field(section, "SkyLight").is_none())
+        );
     }
 
     /// 每个调色板项按 `f` 改写，返回改过的项数。

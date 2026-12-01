@@ -297,6 +297,71 @@ mod tests {
         );
     }
 
+    /// 按维度的执行器：下界的区块束（0..256、没有天空光）编出来再按下界读回，方块、光照、
+    /// POI 都在；POI 只留世界高度里的段（官方 `SectionStorage` 按段范围取）。
+    #[test]
+    fn a_nether_column_round_trips_through_the_dimension_codec() {
+        use mc_bamboo_core::{BlockPos, LightLayer};
+        use mc_bamboo_data::{blocks, dimension::NETHER};
+        use mc_bamboo_world::{chunk::Chunk, store::ChunkStore};
+
+        let height = LevelHeight::of(&NETHER);
+        let mut store = ChunkStore::new_in(Chunk::empty_in(height, 0), false);
+        for x in 0..16 {
+            for z in 0..16 {
+                store.set_block(BlockPos::new(x, 0, z), blocks::BEDROCK);
+                store.set_block(BlockPos::new(x, 30, z), blocks::NETHERRACK);
+            }
+        }
+        store.set_block(BlockPos::new(4, 31, 4), blocks::GLOWSTONE);
+        store.finish_light_updates();
+        let pos = ChunkPos::new(0, 0);
+        let mut column = RegionColumn::from_parts(crate::region::RegionColumnParts {
+            column: store.take_column(pos).expect("光照算完了"),
+            ticks: None,
+            block_entities: Default::default(),
+            redstone: Default::default(),
+            containers: Default::default(),
+            block_items: Default::default(),
+            command_blocks: Default::default(),
+            books: Default::default(),
+            entities: Default::default(),
+            poi: PoiColumn::default(),
+            poi_version_changed: false,
+        });
+        let home = mc_bamboo_data::poi::poi_type_id("home").unwrap();
+        let mut sections = std::collections::BTreeMap::new();
+        for y in [1, 20] {
+            let mut section = PoiSection::empty();
+            section.add(BlockPos::new(3, y * 16 + 2, 5), home);
+            sections.insert(y, section);
+        }
+        column.set_poi(PoiColumn { sections });
+
+        let codec = DimensionCodec(&NETHER);
+        let packed = codec.encode(pos, &column).unwrap();
+        let back = codec.decode(pos, &packed).unwrap().column;
+        let back = back.chunk_column();
+        assert_eq!(back.chunk().height(), height);
+        assert!(!back.has_skylight());
+        for (x, y, z) in [(0, 0, 0), (4, 31, 4), (4, 30, 4), (9, 200, 9)] {
+            let at = BlockPos::new(x, y, z);
+            let original = column.chunk_column();
+            assert_eq!(
+                back.chunk().block(x as usize, y, z as usize),
+                original.chunk().block(x as usize, y, z as usize)
+            );
+            assert_eq!(
+                back.light_value(LightLayer::Block, at),
+                original.light_value(LightLayer::Block, at)
+            );
+            assert_eq!(back.light_value(LightLayer::Sky, at), 0);
+        }
+        let poi = codec.decode(pos, &packed).unwrap().column;
+        let kept: Vec<i32> = poi.poi().sections.keys().copied().collect();
+        assert_eq!(kept, [1]);
+    }
+
     /// POI 是 `PackedChunk` 的第三格：编出来能读回，票数 / 类型 / 位置不丢；
     /// 坏 / 旧 `DataVersion` 的 POI 标签不 panic，并让盒子记下要重写。
     #[test]
