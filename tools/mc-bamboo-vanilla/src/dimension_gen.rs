@@ -584,21 +584,6 @@ fn light_cells(
     Ok((sky, block))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 256 格高的区块每格 9 位，一个 long 放 7 格，共 37 个 long。
-    /// A 256-tall chunk packs 9 bits per cell, 7 cells per long, 37 longs.
-    #[test]
-    fn packs_nine_bit_heightmaps() {
-        let heights = Heightmaps::new(0);
-        let words = final_heightmap_words(&heights, 0, 256);
-        assert_eq!(words["WORLD_SURFACE"].len(), 37);
-        assert!(words["WORLD_SURFACE"].iter().all(|&word| word == 0));
-    }
-}
-
 /// `dimension-starts --dimension nether|end --seeds A,B --radius R [--center X,Z] [--out PATH]
 /// [--per-start N]`：
 /// 列出下界 / 末地 `[-R, R]²` 区块里的全部结构起点，并把每个起点碰到的区块挑几个写进
@@ -720,4 +705,19 @@ pub fn starts_cli(options: &[&str]) -> Result<(), String> {
         println!("wrote {} chunks to {path}", lines.len());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 256 格高的区块每格 9 位，一个 long 放 7 格，共 37 个 long。
+    /// A 256-tall chunk packs 9 bits per cell, 7 cells per long, 37 longs.
+    #[test]
+    fn packs_nine_bit_heightmaps() {
+        let heights = Heightmaps::new(0);
+        let words = final_heightmap_words(&heights, 0, 256);
+        assert_eq!(words["WORLD_SURFACE"].len(), 37);
+        assert!(words["WORLD_SURFACE"].iter().all(|&word| word == 0));
+    }
 }

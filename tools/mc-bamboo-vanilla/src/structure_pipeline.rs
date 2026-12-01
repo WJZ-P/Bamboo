@@ -260,8 +260,8 @@ fn dimension_queries(dimension: Dimension) -> Result<Vec<(i64, i32, i32)>, Strin
                     queries.push((seed, cx, cz));
                     let bb = start.bounding_box();
                     let inside = (
-                        (bb.min_x + bb.max_x) / 2 >> 4,
-                        (bb.min_z + bb.max_z) / 2 >> 4,
+                        ((bb.min_x + bb.max_x) / 2) >> 4,
+                        ((bb.min_z + bb.max_z) / 2) >> 4,
                     );
                     if inside != (cx, cz) {
                         queries.push((seed, inside.0, inside.1));
