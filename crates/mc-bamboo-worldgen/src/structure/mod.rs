@@ -41,6 +41,7 @@ pub mod template;
 pub mod template_place;
 pub mod templated;
 pub mod validity;
+pub mod world;
 
 use std::collections::{HashMap, HashSet};
 

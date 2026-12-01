@@ -14,10 +14,11 @@ use std::{fs, path::Path, process::Command};
 
 use mc_bamboo_data::version;
 use mc_bamboo_game::world_options::{LevelType, WorldGenConfig};
+use mc_bamboo_worldgen::{dimension::Dimension, structure::world::StructureWorld};
 use serde_json::Value;
 
-const USAGE: &str =
-    "usage: structure-pipeline <java> [--seeds N] [--chunks N] [--show N] [--break-self-test]";
+const USAGE: &str = "usage: structure-pipeline <java> [--seeds N] [--chunks N] [--show N] [--break-self-test] \
+     [--dimension overworld|nether|end]";
 
 /// 覆盖村庄 / 前哨 / 要塞 / 矿井 / 沉船 / 海底遗迹 / 试炼密室等结构的种子与区块。
 /// 种子 42 的 -20..20 扫描已知有矿井 / 试炼密室 / 废弃传送门；其余种子覆盖更多结构。
@@ -59,6 +60,11 @@ struct Options {
     show: usize,
     /// 故意改坏一个引用，确认对拍会报不一致（自检）。
     break_self_test: bool,
+    /// `--dimension nether|end`：Bamboo 侧走 `StructureWorld`，另比每个结构件的完整
+    /// `createTag`；不跑地形比较。
+    /// `--dimension nether|end`: Bamboo runs `StructureWorld` and also compares every
+    /// piece's full `createTag`; no terrain pass.
+    dimension: Option<Dimension>,
 }
 
 impl Options {
@@ -72,6 +78,11 @@ impl Options {
             match arg {
                 "--show" => options.show = args.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?,
                 "--break-self-test" => options.break_self_test = true,
+                "--dimension" => {
+                    let value = args.next().ok_or(USAGE)?;
+                    let dimension = Dimension::parse(value).ok_or(USAGE)?;
+                    options.dimension = (dimension != Dimension::Overworld).then_some(dimension);
+                }
                 // --seeds / --chunks 只影响提示信息，查询集固定，方便逐类覆盖统计。
                 "--seeds" | "--chunks" => {
                     let _ = args.next().ok_or(USAGE)?;
@@ -87,6 +98,9 @@ struct JavaRow {
     starts: Vec<(String, usize)>,
     references: Vec<(String, i64)>,
     pieces: Vec<(String, String, [i32; 6])>,
+    /// `--dimension` 时每个结构件的 `createTag`（结构名、规范化后的 SNBT）。
+    /// Each piece's `createTag` under `--dimension` (structure, canonical SNBT).
+    tags: Vec<(String, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -97,6 +111,9 @@ struct Stats {
     references: usize,
     pieces: usize,
     mismatches: Vec<String>,
+    /// `--dimension` 时比过的结构件 `createTag` 条数。
+    /// Piece `createTag`s compared under `--dimension`.
+    piece_tags: usize,
     /// 逐方块比过的 terrain 格数。
     terrain_blocks: u64,
     terrain_chunks: usize,
@@ -104,13 +121,20 @@ struct Stats {
 
 pub fn run(mut command: Command, queries_path: &Path, options: &[&str]) -> Result<(), String> {
     let options = Options::parse(options)?;
-    let text = QUERIES
+    let queries = match options.dimension {
+        Some(dimension) => dimension_queries(dimension)?,
+        None => QUERIES.to_vec(),
+    };
+    let text = queries
         .iter()
         .map(|(seed, x, z)| format!("{seed} {x} {z}\n"))
         .collect::<String>();
     fs::write(queries_path, text).map_err(|e| format!("cannot write queries: {e}"))?;
+    command.arg(queries_path);
+    if let Some(dimension) = options.dimension {
+        command.args(["--dimension", dimension.name()]);
+    }
     let output = command
-        .arg(queries_path)
         .output()
         .map_err(|e| format!("cannot run StructurePipelineOracle: {e}"))?;
     if !output.status.success() {
@@ -168,10 +192,12 @@ fn compare(stdout: &str, options: &Options) -> Result<(), String> {
         terrain_blocks,
         terrain_chunks,
         mismatches,
+        piece_tags,
     } = stats;
     println!(
         "structure-pipeline: {rows} rows, {comparisons} comparisons, {starts} starts, \
-         {references} references, {pieces} pieces, {terrain_chunks} terrain chunks / \
+         {references} references, {pieces} pieces, {piece_tags} piece tags, \
+         {terrain_chunks} terrain chunks / \
          {terrain_blocks} blocks, {} mismatches",
         mismatches.len()
     );
@@ -203,6 +229,70 @@ fn compare(stdout: &str, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+/// 下界 / 末地的查询：几个种子在原点附近扫出的每个起点区块（下界化石太密，只取一部分），
+/// 再加起点包围盒里的一个区块，让引用也有非起点的情况。
+///
+/// Nether / end queries: every start chunk found around the origin for a few seeds
+/// (only part of the dense nether fossils), plus one chunk inside each start's box so
+/// references also cover non-start chunks.
+fn dimension_queries(dimension: Dimension) -> Result<Vec<(i64, i32, i32)>, String> {
+    let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
+    let (seeds, radius): (&[i64], i32) = match dimension {
+        Dimension::End => (&[0, 1, 2, 3], 80),
+        _ => (&[0, 42, 7, 123], 20),
+    };
+    let mut queries = Vec::new();
+    for &seed in seeds {
+        let generator =
+            mc_bamboo_worldgen::chunk::Generator::for_dimension(worldgen, dimension, seed)?;
+        let world = StructureWorld::new(worldgen, &generator, dimension)?;
+        let mut fossils = 0;
+        for cx in -radius..=radius {
+            for cz in -radius..=radius {
+                let starts = world.starts(cx, cz)?;
+                for (name, start) in &starts.by_structure {
+                    if name == "minecraft:nether_fossil" {
+                        fossils += 1;
+                        if fossils % 8 != 0 {
+                            continue;
+                        }
+                    }
+                    queries.push((seed, cx, cz));
+                    let bb = start.bounding_box();
+                    let inside = (
+                        ((bb.min_x + bb.max_x) / 2) >> 4,
+                        ((bb.min_z + bb.max_z) / 2) >> 4,
+                    );
+                    if inside != (cx, cz) {
+                        queries.push((seed, inside.0, inside.1));
+                    }
+                }
+            }
+        }
+    }
+    queries.sort_unstable();
+    queries.dedup();
+    Ok(queries)
+}
+
+/// 规范化的 SNBT：复合标签的键排序，递归。
+/// Canonical SNBT: compound keys sorted, recursively.
+fn canonical_tag(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    use mc_bamboo_nbt::Tag;
+    match tag {
+        Tag::Compound(entries) => {
+            let mut entries: Vec<(String, Tag)> = entries
+                .iter()
+                .map(|(key, value)| (key.clone(), canonical_tag(value)))
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Tag::Compound(entries)
+        }
+        Tag::List(items) => Tag::List(items.iter().map(canonical_tag).collect()),
+        other => other.clone(),
+    }
+}
+
 fn on_row(value: &Value, options: &Options, stats: &mut Stats) -> Result<(), String> {
     let seed = value
         .get("seed")
@@ -216,8 +306,29 @@ fn on_row(value: &Value, options: &Options, stats: &mut Stats) -> Result<(), Str
         level_type: LevelType::Normal,
         ..WorldGenConfig::default()
     };
-    let data = mc_bamboo_game::worldgen_structures::structure_data(&config, x, z)
-        .map_err(|e| format!("game structure_data failed for ({seed},{x},{z}): {e}"))?;
+    let data = match options.dimension {
+        Some(dimension) => {
+            let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
+            let generator =
+                mc_bamboo_worldgen::chunk::Generator::for_dimension(worldgen, dimension, seed)?;
+            let world = StructureWorld::new(worldgen, &generator, dimension)?;
+            let starts = world.starts(x, z)?;
+            let references = world.references(x, z)?;
+            compare_piece_tags(&java, &starts, (seed, x, z), stats)?;
+            RowData {
+                starts: (*starts).clone(),
+                references,
+            }
+        }
+        None => {
+            let data = mc_bamboo_game::worldgen_structures::structure_data(&config, x, z)
+                .map_err(|e| format!("game structure_data failed for ({seed},{x},{z}): {e}"))?;
+            RowData {
+                starts: (*data.starts).clone(),
+                references: data.references,
+            }
+        }
+    };
 
     // 起点：`(结构名, 结构件数)` 逐项比。
     let mut rust_starts: Vec<(String, usize)> = data
@@ -322,12 +433,14 @@ fn on_row(value: &Value, options: &Options, stats: &mut Stats) -> Result<(), Str
     want_pieces.sort();
     stats.comparisons += 1;
     stats.pieces += rust_pieces.len();
-    // 覆盖统计：跑一遍游戏里的完整流水线，报告这个区块实际放置的结构类型。
-    // Coverage: run the full game pipeline and report what was actually placed.
-    let pipeline = mc_bamboo_game::worldgen_features::game_pipeline(&config, x, z)
-        .map_err(|e| format!("game_pipeline failed for ({seed},{x},{z}): {e}"))?;
-    if !pipeline.placed_pieces.is_empty() {
-        println!("  PLACED ({seed},{x},{z}): {:?}", pipeline.placed_pieces);
+    // 覆盖统计：跑一遍游戏里的完整流水线，报告这个区块实际放置的结构类型（只有主世界）。
+    // Coverage: run the full game pipeline and report what was placed (overworld only).
+    if options.dimension.is_none() {
+        let pipeline = mc_bamboo_game::worldgen_features::game_pipeline(&config, x, z)
+            .map_err(|e| format!("game_pipeline failed for ({seed},{x},{z}): {e}"))?;
+        if !pipeline.placed_pieces.is_empty() {
+            println!("  PLACED ({seed},{x},{z}): {:?}", pipeline.placed_pieces);
+        }
     }
     if rust_pieces != want_pieces {
         let first = rust_pieces
@@ -433,11 +546,60 @@ fn push(stats: &mut Stats, message: String) {
     }
 }
 
+/// 一行要比的起点和引用（游戏层或维度结构状态）。
+/// The starts and references one row compares against.
+struct RowData {
+    starts: mc_bamboo_worldgen::structure::pipeline::WorldStructureStarts,
+    references: mc_bamboo_worldgen::structure::References,
+}
+
+/// `--dimension`：每个结构件的完整 `createTag` 和 Bamboo 存档编码逐条比（键排序后）。
+/// `--dimension`: compare every piece's full `createTag` with Bamboo's save encoding.
+fn compare_piece_tags(
+    java: &JavaRow,
+    starts: &mc_bamboo_worldgen::structure::pipeline::WorldStructureStarts,
+    (seed, x, z): (i64, i32, i32),
+    stats: &mut Stats,
+) -> Result<(), String> {
+    use mc_bamboo_worldgen::structure::{pipeline::StartPieces, save::SavePiece};
+    let mut ours: Vec<(String, String)> = Vec::new();
+    for (name, start) in &starts.by_structure {
+        let saves: Vec<SavePiece> = match &start.pieces {
+            StartPieces::Layout(pieces) => pieces.iter().map(SavePiece::from_layout).collect(),
+            StartPieces::Jigsaw(pieces) => pieces
+                .iter()
+                .map(|piece| piece.to_full_save_piece())
+                .collect::<Result<_, _>>()?,
+            StartPieces::Sparse(pieces) => pieces.iter().map(SavePiece::from_piece).collect(),
+        };
+        for save in saves {
+            ours.push((name.clone(), canonical_tag(&save.to_tag()).to_snbt()));
+        }
+    }
+    let mut want = java.tags.clone();
+    ours.sort();
+    want.sort();
+    stats.piece_tags += want.len();
+    if ours != want {
+        let first = ours.iter().zip(want.iter()).find(|(a, b)| a != b);
+        push(
+            stats,
+            format!(
+                "({seed},{x},{z}) piece tags: ours {} vs {}; first diff {first:?}",
+                ours.len(),
+                want.len()
+            ),
+        );
+    }
+    Ok(())
+}
+
 fn parse_row(value: &Value) -> Result<JavaRow, String> {
     let mut row = JavaRow {
         starts: Vec::new(),
         references: Vec::new(),
         pieces: Vec::new(),
+        tags: Vec::new(),
     };
     for entry in value
         .get("starts")
@@ -477,6 +639,14 @@ fn parse_row(value: &Value) -> Result<JavaRow, String> {
             item[1].as_str().ok_or("bad piece type")?.to_owned(),
             bb,
         ));
+        if let Some(text) = item.get(8).and_then(Value::as_str) {
+            let tag = mc_bamboo_nbt::parse_snbt(text)
+                .map_err(|e| format!("bad piece tag {text}: {e}"))?;
+            row.tags.push((
+                item[0].as_str().ok_or("bad piece structure")?.to_owned(),
+                canonical_tag(&tag).to_snbt(),
+            ));
+        }
     }
     Ok(row)
 }

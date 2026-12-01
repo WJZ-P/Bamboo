@@ -17,6 +17,8 @@ pub mod mineshaft;
 pub mod mineshaft_place;
 pub mod monument_double_rooms;
 pub mod monument_rooms;
+pub mod nether_fortress;
+pub mod nether_fortress_place;
 pub mod ocean_monument;
 pub mod ocean_monument_place;
 pub mod stronghold;

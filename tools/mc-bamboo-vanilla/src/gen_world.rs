@@ -40,6 +40,7 @@ use mc_bamboo_game::{
 };
 use mc_bamboo_worldgen::{
     chunk::Generator, dimension::Dimension, feature::state::state_from_official_name,
+    structure::world::StructureWorld,
 };
 use serde_json::Value;
 
@@ -330,18 +331,20 @@ impl Options {
         if options.dimension.is_some() && options.level_type != LevelType::Normal {
             return Err("--level-type only applies to the overworld".to_owned());
         }
-        // 下界 / 末地的结构是第二阶段，这里先拒绝，免得游戏侧结构流水线拿主世界数据冒充。
-        // Nether / end structures are a later phase; refuse rather than let the game's
-        // overworld structure pipeline stand in.
+        // 下界 / 末地的结构走 worldgen 的 `StructureWorld`（游戏层只有主世界）；逐类型
+        // 改坏 / 高度图改坏 / 地物覆盖统计仍只有主世界路径。
+        // Nether / end structures run through worldgen's `StructureWorld` (the game layer
+        // is overworld-only); the per-type / heightmap breaks and feature coverage remain
+        // overworld-only.
         if options.dimension.is_some()
-            && (options.structures
-                || options.break_type.is_some()
+            && (options.break_type.is_some()
                 || options.break_heightmap.is_some()
-                || options.coverage)
+                || options.coverage
+                || options.break_shape_check)
         {
             return Err(
-                "--dimension nether|end supports neither --structures nor the per-type \
-                 break / coverage switches yet"
+                "--dimension nether|end does not support the per-type / heightmap / shape-check \
+                 break switches or feature coverage"
                     .to_owned(),
             );
         }
@@ -378,6 +381,13 @@ struct Stats {
     /// 比较过的 `PostProcessing` packed short 条数。
     /// Packed-short entries compared in `PostProcessing`.
     post_processing: u64,
+    /// 比较过的生成期实体（下界 / 末地）。
+    /// Generation-time entities compared (nether / end).
+    entities: u64,
+    /// 下界生成期刷怪比较过的区块数和放下的生物数。
+    /// Nether world-generation spawning: chunks compared and mobs placed.
+    gen_spawn_chunks: u64,
+    gen_spawns: u64,
     heightmap_columns: u64,
     heightmap_words: u64,
     mismatches: Vec<String>,
@@ -456,6 +466,7 @@ pub fn run_with_queries(
         official_checks: 0,
         dimension: options.dimension,
         generators: HashMap::new(),
+        structure_worlds: HashMap::new(),
     };
     let read = report.read_lines(BufReader::new(stdout));
     if read.is_err() {
@@ -524,6 +535,17 @@ struct Report {
     dimension: Option<Dimension>,
     /// 按种子缓存的维度生成器（只在 `dimension` 为 `Some` 时用）。
     generators: HashMap<i64, Generator<'static>>,
+    /// 开结构时按种子缓存的维度结构状态（生成器泄漏成 `'static`，进程只活一次对拍）。
+    /// Per-seed dimension structure state in structures mode (the generator is leaked to
+    /// `'static`; the process lives for one comparison).
+    structure_worlds: HashMap<i64, StructureWorld<'static>>,
+}
+
+/// 覆盖行要比的起点和引用（游戏层或维度结构状态给出）。
+/// The starts and references a coverage line is compared against.
+struct CoverageData {
+    starts: mc_bamboo_worldgen::structure::pipeline::WorldStructureStarts,
+    references: mc_bamboo_worldgen::structure::References,
 }
 
 /// `--through features`、结构覆盖、结构件覆盖三条路径共用一份生成配置；
@@ -714,6 +736,25 @@ impl Report {
         Ok(generator)
     }
 
+    /// 开结构时的维度结构状态，按种子缓存。
+    /// The dimension structure state in structures mode, cached per seed.
+    fn structure_world(
+        &mut self,
+        dimension: Dimension,
+        seed: i64,
+    ) -> Result<&StructureWorld<'static>, String> {
+        match self.structure_worlds.entry(seed) {
+            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
+                let generator: &'static Generator<'static> = Box::leak(Box::new(
+                    Generator::for_dimension(worldgen, dimension, seed)?,
+                ));
+                Ok(entry.insert(StructureWorld::new(worldgen, generator, dimension)?))
+            }
+        }
+    }
+
     fn on_carvers(&mut self, value: &Value) -> Result<(), String> {
         let key = line_key(value)?;
         let (seed, x, z) = key;
@@ -810,7 +851,13 @@ impl Report {
             ));
         }
         if let Some(dimension) = self.dimension {
-            return self.on_dimension_features(dimension, (seed, x, z), chunks);
+            let gen_spawn = match (value.get("genSpawn"), value.get("genSpawnRandom")) {
+                (Some(rows), Some(random)) => {
+                    Some((rows, random.as_i64().ok_or("genSpawnRandom is not a long")?))
+                }
+                _ => None,
+            };
+            return self.on_dimension_features(dimension, (seed, x, z), chunks, gen_spawn);
         }
 
         let mut config = game_config_for_features(self.level_type, seed);
@@ -1047,6 +1094,7 @@ impl Report {
         dimension: Dimension,
         (seed, x, z): (i64, i32, i32),
         chunks: &[Value],
+        value_gen_spawn: Option<(&Value, i64)>,
     ) -> Result<(), String> {
         let ore_only = ["minecraft:ore".to_owned()];
         let selectors: Option<Vec<String>> = match &self.feature_types {
@@ -1056,22 +1104,76 @@ impl Report {
         };
         let steps = self.steps;
         let break_self_test = self.break_self_test;
-        let generator = self.dimension_generator(dimension, seed)?;
-        let (min_y, height) = generator.level_bounds();
-        let mut result =
-            crate::dimension_gen::features(generator, x, z, steps, selectors.as_deref()).map_err(
-                |error| {
-                    format!(
-                        "{} features seed {seed} ({x},{z}): {error}",
-                        dimension.name()
-                    )
-                },
-            )?;
+        let (mut result, (min_y, height)) = if self.structures {
+            let skip = self.break_structure.clone();
+            let world = self.structure_world(dimension, seed)?;
+            let bounds = world.generator().level_bounds();
+            let (result, stats) = crate::dimension_gen::features_with_structures(
+                world,
+                x,
+                z,
+                steps,
+                selectors.as_deref(),
+                skip.as_deref(),
+            )
+            .map_err(|error| {
+                format!(
+                    "{} features seed {seed} ({x},{z}): {error}",
+                    dimension.name()
+                )
+            })?;
+            if stats.unsupported_pieces > 0 {
+                return Err(format!(
+                    "{} features seed {seed} ({x},{z}): {} unsupported structure pieces",
+                    dimension.name(),
+                    stats.unsupported_pieces
+                ));
+            }
+            for (kind, pieces) in &stats.placed_pieces {
+                let blocks = stats.placed_blocks.get(kind).copied().unwrap_or(0);
+                let total = self.structure_totals.entry(kind.clone()).or_default();
+                total.0 += *pieces as u64;
+                total.1 += blocks as u64;
+            }
+            (result, bounds)
+        } else {
+            let generator = self.dimension_generator(dimension, seed)?;
+            let bounds = generator.level_bounds();
+            let result =
+                crate::dimension_gen::features(generator, x, z, steps, selectors.as_deref())
+                    .map_err(|error| {
+                        format!(
+                            "{} features seed {seed} ({x},{z}): {error}",
+                            dimension.name()
+                        )
+                    })?;
+            (result, bounds)
+        };
         if result.unsupported {
             return Err(format!(
                 "{} features seed {seed} ({x},{z}): bamboo reported unsupported features",
                 dimension.name()
             ));
+        }
+        if let Some(official) = value_gen_spawn {
+            if !self.structure_worlds.contains_key(&seed) {
+                self.dimension_generator(dimension, seed)?;
+            }
+            let generator = match self.structure_worlds.get(&seed) {
+                Some(world) => world.generator(),
+                None => self
+                    .generators
+                    .get(&seed)
+                    .ok_or("missing dimension generator")?,
+            };
+            compare_gen_spawn(
+                &mut self.stats,
+                (seed, x, z),
+                official,
+                generator,
+                dimension,
+                &result.blocks[4],
+            )?;
         }
         if break_self_test {
             result.blocks[0][0][0] = mc_bamboo_data::blocks::LAVA;
@@ -1130,6 +1232,12 @@ impl Report {
                 min_y,
                 (height / 16) as usize,
             )?;
+            compare_entities(
+                &mut self.stats,
+                (seed, x + dx, z + dz),
+                chunk.get("entities"),
+                &result,
+            )?;
         }
         Ok(())
     }
@@ -1142,9 +1250,24 @@ impl Report {
     /// so a block-only pass cannot hide missing structures.
     fn on_coverage(&mut self, value: &Value) -> Result<(), String> {
         let (seed, x, z) = line_key(value)?;
-        let config = game_config_for_features(self.level_type, seed);
-        let data = mc_bamboo_game::worldgen_structures::structure_data(&config, x, z)
-            .map_err(|error| format!("game structure_data failed for ({seed},{x},{z}): {error}"))?;
+        let data = if let Some(dimension) = self.dimension {
+            let world = self.structure_world(dimension, seed)?;
+            let starts = world.starts(x, z)?;
+            let references = world.references(x, z)?;
+            CoverageData {
+                starts: (*starts).clone(),
+                references,
+            }
+        } else {
+            let config = game_config_for_features(self.level_type, seed);
+            let data = mc_bamboo_game::worldgen_structures::structure_data(&config, x, z).map_err(
+                |error| format!("game structure_data failed for ({seed},{x},{z}): {error}"),
+            )?;
+            CoverageData {
+                starts: (*data.starts).clone(),
+                references: data.references,
+            }
+        };
         let mut want_starts: Vec<(String, usize)> = Vec::new();
         let mut total = 0_u64;
         for entry in value
@@ -1379,6 +1502,9 @@ impl Report {
             blocks,
             block_entities,
             post_processing,
+            entities,
+            gen_spawn_chunks,
+            gen_spawns,
             heightmap_columns,
             heightmap_words,
             mismatches,
@@ -1390,6 +1516,7 @@ impl Report {
         println!(
             "gen-world: {chunks} chunks, {biome_cells} quart cells, {blocks} blocks, \
              {block_entities} block entities, {post_processing} post-processing entries, \
+             {entities} entities, {gen_spawns} generation spawns in {gen_spawn_chunks} chunks, \
              {heightmap_columns} heightmap columns, \
              {heightmap_words} heightmap words, \
              {coverage_rows} structure rows / {java_pieces} official pieces, \
@@ -1944,6 +2071,218 @@ fn compare_block_entities(
         stats.mismatches.push(format!(
             "block entity seed {seed} ({chunk_x},{chunk_z}) at {pos:?}: official missing, game {got:?}"
         ));
+    }
+    Ok(())
+}
+
+/// 比较一个区块的生成期实体（下界 / 末地）：官方每行是 `[类型, ...]`，游戏侧是
+/// `FeatureResult::entities`（生物）和 `object_entities`（物品展示框、末影水晶）。两边都
+/// 化成同一种文本行再按多重集合比，实体归属看方块坐标所在的区块。
+///
+/// Compare one chunk's generation-time entities (nether / end): the official rows are
+/// `[type, ...]`, the game side holds `FeatureResult::entities` (mobs) and
+/// `object_entities` (item frames, end crystals). Both become the same text rows and are
+/// compared as multisets; ownership follows the block position's chunk.
+fn compare_entities(
+    stats: &mut Stats,
+    (seed, chunk_x, chunk_z): (i64, i32, i32),
+    official: Option<&Value>,
+    result: &mc_bamboo_worldgen::feature::FeatureResult,
+) -> Result<(), String> {
+    let Some(official) = official else {
+        return Ok(());
+    };
+    let rows = official.as_array().ok_or("entities is not an array")?;
+    let number = |value: &Value| -> Result<f64, String> {
+        value
+            .as_f64()
+            .ok_or_else(|| format!("bad entity number {value}"))
+    };
+    let mut want: Vec<String> = Vec::new();
+    for row in rows {
+        let row = row.as_array().ok_or("bad entity row")?;
+        let kind = row
+            .first()
+            .and_then(Value::as_str)
+            .ok_or("entity row has no type")?;
+        let text = match kind {
+            "minecraft:end_crystal" => format!(
+                "{kind} {} {} {} {} {} {}",
+                number(&row[1])?,
+                number(&row[2])?,
+                number(&row[3])?,
+                number(&row[4])? as f32,
+                row[5].as_str().unwrap_or("?"),
+                row[6].as_bool().unwrap_or(false)
+            ),
+            "minecraft:shulker" => format!(
+                "{kind} {} {} {}",
+                number(&row[1])?,
+                number(&row[2])?,
+                number(&row[3])?
+            ),
+            "minecraft:item_frame" => format!(
+                "{kind} {} {} {} {} {}",
+                number(&row[1])?,
+                number(&row[2])?,
+                number(&row[3])?,
+                row[4].as_str().unwrap_or("?"),
+                row[5].as_str().unwrap_or("?")
+            ),
+            other if row.len() == 5 => format!(
+                "{other} {} {} {} {}",
+                number(&row[1])?,
+                number(&row[2])?,
+                number(&row[3])?,
+                number(&row[4])? as f32
+            ),
+            other => format!("{other} (not modelled)"),
+        };
+        want.push(text);
+    }
+    let mut ours: Vec<String> = Vec::new();
+    for entity in &result.entities {
+        let (x, y, z) = entity.pos;
+        if x >> 4 != chunk_x || z >> 4 != chunk_z {
+            continue;
+        }
+        let name = registries::entity_type::NAMES
+            .get(entity.entity_type as usize)
+            .copied()
+            .unwrap_or("?");
+        ours.push(format!(
+            "{name} {} {} {}",
+            f64::from(x) + 0.5,
+            f64::from(y),
+            f64::from(z) + 0.5
+        ));
+    }
+    for entity in &result.object_entities {
+        let (bx, _, bz) = entity.block_pos();
+        if bx >> 4 != chunk_x || bz >> 4 != chunk_z {
+            continue;
+        }
+        ours.push(match entity {
+            mc_bamboo_worldgen::feature::GeneratedObjectEntity::EndCrystal {
+                x,
+                y,
+                z,
+                y_rot,
+                beam_target,
+                invulnerable,
+            } => format!(
+                "minecraft:end_crystal {x} {y} {z} {y_rot} {} {invulnerable}",
+                beam_target.map_or("-".to_owned(), |(bx, by, bz)| format!("{bx},{by},{bz}"))
+            ),
+            mc_bamboo_worldgen::feature::GeneratedObjectEntity::ItemFrame { pos, facing, item } => {
+                format!(
+                    "minecraft:item_frame {} {} {} {facing} {item}",
+                    f64::from(pos.0),
+                    f64::from(pos.1),
+                    f64::from(pos.2)
+                )
+            }
+        });
+    }
+    for entity in &result.template_entities {
+        // `WorldGenRegion.addFreshEntity` 按实体位置 `getBlockX/Z` 归属区块。
+        // `WorldGenRegion.addFreshEntity` files by the entity's `getBlockX/Z`.
+        if (entity.x.floor() as i32) >> 4 != chunk_x || (entity.z.floor() as i32) >> 4 != chunk_z {
+            continue;
+        }
+        let id = match &entity.tag {
+            mc_bamboo_nbt::Tag::Compound(entries) => entries
+                .iter()
+                .find_map(|(key, value)| match (key.as_str(), value) {
+                    ("id", mc_bamboo_nbt::Tag::String(id)) => Some(id.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "?".to_owned()),
+            _ => "?".to_owned(),
+        };
+        ours.push(format!(
+            "{id} {} {} {} {}",
+            entity.x, entity.y, entity.z, entity.y_rot
+        ));
+    }
+    want.sort();
+    ours.sort();
+    if want == ours {
+        stats.entities += want.len() as u64;
+    } else {
+        stats.mismatches.push(format!(
+            "entities seed {seed} ({chunk_x},{chunk_z}): official {want:?}, game {ours:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// 下界生成期刷怪：官方每行 `[类型, x, y, z, yRot]` 加结束时随机源的下一个 long，
+/// Bamboo 用 [`mc_bamboo_worldgen::gen_spawn`] 在同一份中心方块上复算。
+///
+/// Nether world-generation spawning: the official rows `[type, x, y, z, yRot]` plus the
+/// random's next long, recomputed by [`mc_bamboo_worldgen::gen_spawn`] on the same
+/// centre blocks.
+fn compare_gen_spawn(
+    stats: &mut Stats,
+    (seed, x, z): (i64, i32, i32),
+    (official, official_random): (&Value, i64),
+    generator: &Generator<'_>,
+    dimension: Dimension,
+    blocks: &[Vec<u32>],
+) -> Result<(), String> {
+    use mc_bamboo_worldgen::gen_spawn;
+    let rows = official.as_array().ok_or("genSpawn is not an array")?;
+    let mut want = Vec::new();
+    for row in rows {
+        let row = row.as_array().ok_or("bad genSpawn row")?;
+        let number = |index: usize| -> Result<f64, String> {
+            row.get(index)
+                .and_then(Value::as_f64)
+                .ok_or_else(|| "bad genSpawn number".to_owned())
+        };
+        want.push(format!(
+            "{} {} {} {} {}",
+            row.first().and_then(Value::as_str).unwrap_or("?"),
+            number(1)?,
+            number(2)?,
+            number(3)?,
+            number(4)? as f32
+        ));
+    }
+    let (min_y, _) = generator.level_bounds();
+    let chunk = gen_spawn::SpawnChunk {
+        chunk_x: x,
+        chunk_z: z,
+        min_y,
+        blocks,
+    };
+    let random = gen_spawn::decoration_random(generator, &chunk);
+    let spawned = gen_spawn::spawn_original_mobs_with(generator, dimension, &chunk, &random)?;
+    let ours: Vec<String> = spawned
+        .iter()
+        .map(|mob| {
+            format!(
+                "{} {} {} {} {}",
+                registries::entity_type::NAMES
+                    .get(mob.entity_type as usize)
+                    .copied()
+                    .unwrap_or("?"),
+                mob.x,
+                mob.y,
+                mob.z,
+                mob.y_rot
+            )
+        })
+        .collect();
+    let our_random = random.next_long();
+    if ours != want || our_random != official_random {
+        stats.mismatches.push(format!(
+            "gen spawn seed {seed} ({x},{z}): official {want:?} / {official_random}, game {ours:?} / {our_random}"
+        ));
+    } else {
+        stats.gen_spawns += want.len() as u64;
+        stats.gen_spawn_chunks += 1;
     }
     Ok(())
 }

@@ -556,6 +556,7 @@ fn run() -> Result<(), String> {
         ["gen-world", java, ref options @ ..] => gen_world_cli(java, options),
         ["long-set", java, ref options @ ..] => long_set_cli(java, options),
         ["structure-e2e", java, ref options @ ..] => structure_e2e_cli(java, options),
+        ["dimension-starts", ref options @ ..] => dimension_gen::starts_cli(options),
         ["resume-world", java, ref options @ ..] => resume_world_cli(java, options),
         ["feature-merge", java, ref options @ ..] => feature_merge_cli(java, options),
         ["post-process", java, ref options @ ..] => post_process_cli(java, options),
