@@ -21,19 +21,59 @@ use crate::{
     structure::registry::resolve_biome_holders,
 };
 
-/// `MultiNoiseBiomeSource.createResolver(climateSampler)` 的单点群系查询。
+/// `BiomeSource.getNoiseBiome(quartX, quartY, quartZ, sampler)` 的单点查询：多噪声预设
+/// （主世界、下界）走 `Climate.Sampler.sample` 加 R 树，末地问 `erosion`。
 ///
-/// `MultiNoiseBiomeSource.createResolver(climateSampler)`: single-point biome lookup.
+/// The single-point `BiomeSource.getNoiseBiome(quartX, quartY, quartZ, sampler)`:
+/// multi-noise presets (overworld, nether) sample the climate and walk the R-tree, the
+/// end asks `erosion`.
+pub trait NoiseBiomeLookup {
+    /// 一个 quart 格的群系名。 The biome name of one quart cell.
+    fn noise_biome(&self, router: &mut SeededRouter, quart: (i32, i32, i32)) -> &str;
+}
+
+impl NoiseBiomeLookup for MultiNoiseBiomeSource {
+    fn noise_biome(&self, router: &mut SeededRouter, quart: (i32, i32, i32)) -> &str {
+        let target = router.climate(quart.0, quart.1, quart.2);
+        self.biome(target)
+    }
+}
+
+impl NoiseBiomeLookup for crate::biome::TheEndBiomeSource {
+    fn noise_biome(&self, router: &mut SeededRouter, quart: (i32, i32, i32)) -> &str {
+        self.biome_at(router, quart)
+    }
+}
+
+impl NoiseBiomeLookup for crate::biome::BiomeSource<'_> {
+    fn noise_biome(&self, router: &mut SeededRouter, quart: (i32, i32, i32)) -> &str {
+        match self {
+            Self::MultiNoise(source) => source.noise_biome(router, quart),
+            Self::TheEnd(source) => source.noise_biome(router, quart),
+        }
+    }
+}
+
+impl<T: NoiseBiomeLookup + ?Sized> NoiseBiomeLookup for std::sync::Arc<T> {
+    fn noise_biome(&self, router: &mut SeededRouter, quart: (i32, i32, i32)) -> &str {
+        (**self).noise_biome(router, quart)
+    }
+}
+
+/// `BiomeSource.createResolver(climateSampler)` 的单点群系查询。
+///
+/// `BiomeSource.createResolver(climateSampler)`: single-point biome lookup.
 pub struct BiomeResolver<'a> {
     pub router: &'a mut SeededRouter,
-    pub source: &'a MultiNoiseBiomeSource,
+    pub source: &'a dyn NoiseBiomeLookup,
 }
 
 impl BiomeResolver<'_> {
     /// `BiomeResolver.getNoiseBiome(quartX, quartY, quartZ)`。
     pub fn biome_at(&mut self, quart_x: i32, quart_y: i32, quart_z: i32) -> String {
-        let target = self.router.climate(quart_x, quart_y, quart_z);
-        self.source.biome(target).to_owned()
+        self.source
+            .noise_biome(self.router, (quart_x, quart_y, quart_z))
+            .to_owned()
     }
 }
 

@@ -98,6 +98,9 @@ pub struct FeatureWorld<'a> {
     /// 模板中待交给实时世界初始化的实体。
     /// Template entities awaiting initialization in the live level.
     pub template_entities: Vec<crate::structure::jigsaw::place::PlacedEntity>,
+    /// 生成期放进世界的非生物实体，按调用顺序。
+    /// Non-mob entities added during generation, in call order.
+    pub object_entities: Vec<super::GeneratedObjectEntity>,
     /// 实时模式的世界；有它时上面的区块表都是空的，读写全走它。
     ///
     /// The live level in live mode; the chunk tables above are empty and every read and
@@ -153,6 +156,7 @@ impl<'a> FeatureWorld<'a> {
                 .collect(),
             entities: Vec::new(),
             template_entities: Vec::new(),
+            object_entities: Vec::new(),
             live: None,
             has_skylight: true,
             generation: super::provider::WorldGenerationContext {
@@ -226,6 +230,7 @@ impl<'a> FeatureWorld<'a> {
             post_processing: Vec::new(),
             entities: Vec::new(),
             template_entities: Vec::new(),
+            object_entities: Vec::new(),
             live: Some(level),
             has_skylight: true,
             generation: super::provider::WorldGenerationContext {
@@ -283,6 +288,7 @@ impl<'a> FeatureWorld<'a> {
             post_processing: self.post_processing,
             entities: self.entities,
             template_entities: self.template_entities,
+            object_entities: self.object_entities,
             extra_blocks: self
                 .extra_blocks
                 .into_iter()

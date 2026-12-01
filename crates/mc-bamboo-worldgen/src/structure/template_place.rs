@@ -443,12 +443,14 @@ pub fn place_in_world(
             continue;
         }
         placed_positions.push(pos);
-        // `level.getBlockEntity(blockPos)` 为空（写下的方块没有方块实体）时官方整段跳过：
-        // 不取种子，也不 `loadWithComponents`。
-        // Vanilla skips the whole branch when `level.getBlockEntity(blockPos)` is null
-        // (the written block has no block entity): no seed draw, no `loadWithComponents`.
-        let nbt = nbt.filter(|_| super::jigsaw::place::has_block_entity(state));
-        if let Some(mut nbt) = nbt {
+        // `level.getBlockEntity(pos)` 为空时官方整段跳过：处理器把带 nbt 的方块换成了没有
+        // 方块实体的状态（下界废弃传送门的箱子被 `LavaSubmergedBlockProcessor` 换成岩浆）。
+        // Vanilla skips the whole branch when `level.getBlockEntity(pos)` is null: a
+        // processor replaced the nbt-carrying block with a state that has no block entity
+        // (the nether ruined portal chest turned into lava by `LavaSubmergedBlockProcessor`).
+        let has_block_entity = mc_bamboo_data::block_of_state(state)
+            .is_some_and(|block| block.block_entity_type.is_some());
+        if let Some(mut nbt) = nbt.filter(|_| has_block_entity) {
             block_entities.push(pos);
             // `StructureTemplate.placeInWorld` 把模板里的 nbt 交给该位置的方块实体
             // （`loadWithComponents`）；随机容器还要取一次 `random.nextLong()` 覆盖

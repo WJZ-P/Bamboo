@@ -260,10 +260,24 @@ impl BlockSource for ReadOnlyWorld<'_> {
         self.tick_levels.chunk_ticks_entities(chunk)
     }
 
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.tick_levels.has_entity_ticking_status(chunk)
+    }
+
     fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
         for player in &self.players {
             visit(player);
         }
+    }
+
+    /// 玩家视图按 `PlayerId` 升序建好（[`crate::player::player_views`]），二分查找。
+    ///
+    /// The views are built in `PlayerId` order, so binary-search them.
+    fn player_by_uid(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> Option<PlayerView> {
+        self.players
+            .binary_search_by_key(&uid, |player| player.uid)
+            .ok()
+            .map(|index| self.players[index])
     }
 
     fn world_border(&self) -> WorldBorder {

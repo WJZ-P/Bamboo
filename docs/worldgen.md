@@ -1103,8 +1103,9 @@ cargo run --release -q -p mc-bamboo-vanilla -- gen-world java \
   官方随机序列 / 方块写入一致，不真的进世界。
 * 结构：`structure_starts` / `structure_references` 两阶段已接入（见下），
   `PLACEABLE_TYPES` 的 13 类主世界结构逐方块对拍；`structure-e2e` 默认 60 个查询
-  53084160 格 / 4743 结构件 0 不一致，`--known-gaps` 为空。没做的是纯下界 / 末地结构
-  （`fortress` / `end_city` / `nether_fossil`）。
+  53084160 格 / 4743 结构件 0 不一致，`--known-gaps` 为空。下界 / 末地结构（`fortress` /
+  `bastion_remnant` / `nether_fossil` / `ruined_portal_nether` / `end_city`）的纯函数已做完并对拍
+  （见下面「下界和末地的结构」），还没接进运行时。
 * 生成期光照：`initialize_light` / `light` 的真实计算**已做完并接进游戏**：
   `mc_bamboo_world::light::generate::generate_light_from_layers` 在 `light` 阶段算好
   天空光 / 方块光，完工装进交付盒子并标 `isLightOn=true`，不再等运行时光照引擎补算；
@@ -1122,6 +1123,8 @@ cargo run --release -q -p mc-bamboo-vanilla -- gen-world java \
   `TheEndBiomeSource`。`features_per_step` 只按主世界群系导出全局 index，下界 / 末地
   placed feature 会标 `unsupported`；末地岛 / 黑曜石柱 / 折跃门 / 紫颂 / 下界菌 /
   下界要塞 / 堡垒遗迹 / 末地城 / 末影龙都没做。游戏侧仍只有主世界一个维度。
+  （更新：地形、地物、光照见分支 `nether-end-gen`；结构、末影水晶等生成期实体、下界生成期刷怪见
+  下面「下界和末地的结构」。末影龙和游戏侧多维度仍没做。）
 * `BlendingData` / `Blender` / `BelowZeroRetrogen` 的非空路径（老存档升级、旧区块混合）
   没做：Rust 只有 `Blender.empty()` 分支，存档认识这些键但不写，`DataVersion != 5023`
   明确报错，老布局当空世界；所以当前读老存档**走不到**非空 Blender。
@@ -1190,3 +1193,48 @@ cargo run --release -q -p mc-bamboo-vanilla -- gen-world java \
 `PLACEABLE_TYPES` 的允许清单已经打开；`structure-e2e` 默认 60 个查询
 53084160 格 / 4743 结构件 0 不一致，`--known-gaps` 为空，见
 `docs/worldgen-structures-e2e.md` 和 `docs/worldgen-e2e-coverage.md`。
+
+### 下界和末地的结构（纯函数，分支 `nether-end-structures`）
+
+`StructureWorld`（`structure/world.rs`）按维度串起 `structure_starts`（半径 8 的起点）、
+`structure_references`（17×17 引用）、`Beardifier` 和 `applyBiomeDecoration` 的放置分组，不依赖游戏层；
+`WorldStructureState::for_dimension` 按维度群系源的 `possibleBiomes()` 过滤结构集：下界剩
+`nether_complexes`（要塞 2 / 堡垒遗迹 3）、`nether_fossils`、`ruined_portals`（下界只有
+`ruined_portal_nether` 的群系在里面），末地只剩 `end_cities`。`BiomeResolver.source` 改成
+`&dyn NoiseBiomeLookup`，多噪声预设和 `TheEndBiomeSource` 都能单点问群系（游戏层原来的写法照样编译）。
+
+| 结构 | 起点（`findGenerationPoint`） | 结构件 / 放置 |
+|---|---|---|
+| `fortress` | 区块西北角 y=64，不看地形 | `pieces/nether_fortress.rs`、`nether_fortress_place.rs` |
+| `bastion_remnant` | jigsaw，`start_height` 绝对 33 | 现有 jigsaw；`referencePos` = 第一件盒中心 + `minY` |
+| `nether_fossil` | 区块内随机一列、`uniform(32, below_top 2)`，`getBaseColumn` 往下找落脚点 | `templated/nether_fossil.rs`、`post_process/nether_fossil.rs` |
+| `ruined_portal_nether` | 现有 `ruined_portal`（`in_nether`） | 现有；模板箱子被岩浆替掉时不留方块实体 |
+| `end_city` | `(7,7)` 列群系 → `Rotation.getRandom` → 旋转后 5×5 四角最低高度 ≥ 60 | `templated/end_city.rs`、`post_process/end_city.rs` |
+
+字节码里几处要注意的：要塞起点件用 `BridgeCrossing(x, z, dir)` 构造器，类型是 `NeBCr` 不是 `NeStart`；
+距离超过 112 时 `BridgeEndFiller.createPiece` 只构造（取一次 `nextInt()`）不进表；尽头填充自己用
+`SingleThreadedRandomSource(selfSeed)` 放方块。下界化石的 `postProcess` 会把传进来的 `chunkBB` 就地扩到整块
+模板。末地城 `recursiveChildren` 只和**调用方那张表**做碰撞检查，碰到的件 genDepth 等于父件就不算碰撞，
+每批的 genDepth 是一次无界 `nextInt()`。废弃传送门的 `Properties` 存档改成
+`RuinedPortalPiece.Properties.CODEC` 的复合标签（原来写的是对拍用的字符串）。
+
+生成期实体：黑曜石柱的末影水晶、末地城的潜影贝和物品展示框、堡垒遗迹模板里的猪灵 / 疣猪兽都随
+`FeatureResult` 交出（`entities` / 新的 `object_entities` / `template_entities`），实体实例化留给运行时。
+生成期刷怪（`gen_spawn.rs`）：末地关掉；下界只有炽足兽，算落点和朝向，`finalizeSpawn` 留给运行时。
+结构刷怪覆盖：`StructureWorld::spawn_override_at`、`is_in_fortress_bounds`、`fortress_enemies`。
+
+对拍命令（主世界旧题不变，缺省 `--dimension overworld`）：
+
+```bash
+mc-bamboo-vanilla structure-pieces java --dimension nether|end
+mc-bamboo-vanilla structure-place java --dimension nether
+mc-bamboo-vanilla structure-pipeline java --dimension nether|end
+mc-bamboo-vanilla dimension-starts --dimension nether --seeds 0,42 --radius 24 --out $PWD/chunks.txt
+mc-bamboo-vanilla gen-world java --dimension nether --through features --all-features --structures \
+    --chunks-file $PWD/chunks.txt
+```
+
+`gen-world --dimension` 开结构时 Java 侧给 `createStructures` 传对应维度键，在非主世界记录
+`addFreshEntity`（惰性水晶 / 潜影贝 / 炽足兽、真实构造的物品展示框和模板生物），下界还在中心区块上跑官方
+`spawnMobsForChunkGeneration`；Rust 侧逐区块比方块、方块实体、`PostProcessing`、实体、生成期刷怪落点和随机源指纹。
+题量和改坏确认见 README「下界和末地的结构、生成期实体与刷怪」。

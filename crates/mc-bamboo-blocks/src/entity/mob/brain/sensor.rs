@@ -346,9 +346,12 @@ pub fn living(cx: &Cx, uid: EntityUid) -> Option<LivingView> {
 }
 
 fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView {
-    // `Player` 的碰撞箱：站着 0.6×1.8，潜行 0.6×1.5。
-    // The player box: 0.6 by 1.8 standing, 0.6 by 1.5 crouching.
-    let height = if player.sneaking { 1.5 } else { 1.8 };
+    // `Player` 的碰撞箱：站着 0.6×1.8，潜行 0.6×1.5。尺寸是 float，
+    // `EntityDimensions.makeBoundingBox` 先在 float 上取半宽再加到 double 坐标上。
+    // The player box: 0.6 by 1.8 standing, 0.6 by 1.5 crouching. The sizes are floats;
+    // `EntityDimensions.makeBoundingBox` halves the width in float before widening.
+    let half = f64::from(0.6_f32 / 2.0);
+    let height = f64::from(if player.sneaking { 1.5_f32 } else { 1.8_f32 });
     let mut visibility = 1.0_f64;
     if player.sneaking {
         visibility *= 0.8;
@@ -364,12 +367,12 @@ fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView {
         eye_height: player.eye_height,
         y_head_rot: player.yaw,
         bounding_box: Aabb::new(
-            player.position.x - 0.3,
+            player.position.x - half,
             player.position.y,
-            player.position.z - 0.3,
-            player.position.x + 0.3,
+            player.position.z - half,
+            player.position.x + half,
             player.position.y + height,
-            player.position.z + 0.3,
+            player.position.z + half,
         ),
         alive: player.alive,
         spectator: player.spectator,

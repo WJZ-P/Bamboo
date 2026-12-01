@@ -222,6 +222,13 @@ pub trait BlockSource: Sync {
         true
     }
 
+    /// 见 [`crate::Level::chunk_has_entity_ticking_status`]，两者必须给出同样的答案。
+    ///
+    /// See [`crate::Level::chunk_has_entity_ticking_status`]; both must agree.
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.chunk_ticks_entities(chunk)
+    }
+
     /// 本岛的玩家，按官方 `ServerLevel.players()` 的顺序。默认没有玩家；
     /// 游戏层的只读视图覆盖它，让两种驱动看到同一份名单。
     ///
@@ -229,6 +236,20 @@ pub trait BlockSource: Sync {
     /// default; the game layer's read-only view overrides it so both drives
     /// see the same list.
     fn for_each_player(&self, _visit: &mut dyn FnMut(&super::ctx::PlayerView)) {}
+
+    /// 按 uid 找 [`Self::for_each_player`] 名单里的一名玩家。缺省逐个比。
+    ///
+    /// One player of the [`Self::for_each_player`] list by uid; the default
+    /// compares one by one.
+    fn player_by_uid(&self, uid: super::EntityUid) -> Option<super::ctx::PlayerView> {
+        let mut found = None;
+        self.for_each_player(&mut |player| {
+            if player.uid == uid {
+                found = Some(*player);
+            }
+        });
+        found
+    }
 
     /// 一个实体（按 UUID 找它的计分板名字）所在的队伍，和
     /// [`PlayerView::team`](super::ctx::PlayerView::team) 用同一套下标。默认谁都不在队伍里。
@@ -568,8 +589,16 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         self.0.chunk_ticks_entities(chunk)
     }
 
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.0.chunk_has_entity_ticking_status(chunk)
+    }
+
     fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
         self.0.for_each_player(visit);
+    }
+
+    fn player_by_uid(&self, uid: super::EntityUid) -> Option<PlayerView> {
+        self.0.player_by_uid(uid)
     }
 
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
