@@ -263,6 +263,10 @@ impl BlockSource for ReadOnlyWorld<'_> {
         self.tick_levels.chunk_ticks_entities(chunk)
     }
 
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.tick_levels.has_entity_ticking_status(chunk)
+    }
+
     fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
         for player in &self.players {
             visit(player);

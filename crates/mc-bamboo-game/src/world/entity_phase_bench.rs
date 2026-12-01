@@ -316,21 +316,21 @@ fn ring_scene(players: usize, mobs: usize, simulation: i32) -> Scene {
     scene
 }
 
-/// 实体表里所在区块能 tick 实体的有几个。
-fn ticking_entities(server: &Harness) -> usize {
+/// 实体表里所在区块能 tick 实体的有几个，所在区块在官方 `EntityTickList` 里（每刻跑
+/// `checkDespawn`）的有几个。
+///
+/// How many entities sit in entity-ticking chunks, and how many in chunks of
+/// vanilla's `EntityTickList` (which run `checkDespawn` every tick).
+fn ticking_entities(server: &Harness) -> (usize, usize) {
     let region = server.world_region();
-    region
-        .entities
-        .iter_public()
-        .filter(|public| {
-            region
-                .tick_levels
-                .chunk_ticks_entities(mc_bamboo_core::ChunkPos::containing(
-                    public.position.x,
-                    public.position.z,
-                ))
-        })
-        .count()
+    let mut ticking = 0;
+    let mut listed = 0;
+    for public in region.entities.iter_public() {
+        let chunk = mc_bamboo_core::ChunkPos::containing(public.position.x, public.position.z);
+        ticking += usize::from(region.tick_levels.chunk_ticks_entities(chunk));
+        listed += usize::from(region.tick_levels.has_entity_ticking_status(chunk));
+    }
+    (ticking, listed)
 }
 
 #[test]
@@ -348,7 +348,7 @@ fn entity_phase_with_a_frozen_ring() {
             scene.tick();
         }
         let before = scene.server.world_region().entities.len();
-        let ticking = ticking_entities(&scene.server);
+        let (ticking, listed) = ticking_entities(&scene.server);
         let mut entity_phase = Vec::with_capacity(ticks);
         let mut whole_tick = Vec::with_capacity(ticks);
         for _ in 0..ticks {
@@ -360,7 +360,7 @@ fn entity_phase_with_a_frozen_ring() {
         let (entities_p50, entities_mean) = summary(entity_phase);
         let (tick_p50, tick_mean) = summary(whole_tick);
         println!(
-            "BENCH-RING sim={simulation} entities={before}->{after} ticking={ticking} \
+            "BENCH-RING sim={simulation} entities={before}->{after} ticking={ticking} listed={listed} \
              entity_phase p50={entities_p50:.3}ms mean={entities_mean:.3}ms \
              tick p50={tick_p50:.3}ms mean={tick_mean:.3}ms setup={:.1}s",
             setup.as_secs_f64(),

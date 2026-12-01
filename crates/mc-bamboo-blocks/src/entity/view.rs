@@ -230,6 +230,13 @@ pub trait BlockSource: Sync {
         true
     }
 
+    /// 见 [`crate::Level::chunk_has_entity_ticking_status`]，两者必须给出同样的答案。
+    ///
+    /// See [`crate::Level::chunk_has_entity_ticking_status`]; both must agree.
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.chunk_ticks_entities(chunk)
+    }
+
     /// 本岛的玩家，按官方 `ServerLevel.players()` 的顺序。默认没有玩家；
     /// 游戏层的只读视图覆盖它，让两种驱动看到同一份名单。
     ///
@@ -578,6 +585,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
         self.0.chunk_ticks_entities(chunk)
+    }
+
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.0.chunk_has_entity_ticking_status(chunk)
     }
 
     fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
