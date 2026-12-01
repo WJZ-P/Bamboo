@@ -240,7 +240,8 @@ public final class EntityOracle {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
         for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
-                "blaze", "ghast", "fireball", "strider_saddled", "strider_baby")) {
+                "blaze", "ghast", "fireball", "magma_cube_small", "magma_cube_big", "wither_skeleton", "zombified_piglin_angry", "zombified_piglin_baby",
+                "strider_saddled", "strider_baby")) {
             net.minecraft.world.entity.Entity entity;
             if (name.startsWith("strider_")) {
                 // 炽足兽没有自己的存档字段：鞍走 `Mob` 的 `equipment` 和 `drop_chances`，
@@ -297,6 +298,53 @@ public final class EntityOracle {
                 blaze.setDeltaMovement(0.1, -0.2, 0.05);
                 blaze.setPersistenceRequired();
                 entity = blaze;
+            } else if (name.startsWith("zombified_piglin_")) {
+                // 僵尸猪灵：金剑、僵尸那一层的键，以及 `NeutralMob` 的 `anger_end_time` /
+                // `angry_at`；幼年那只不生气，存档里没有这两个键。
+                // Zombified piglins: the golden sword, the zombie-layer keys and the
+                // `NeutralMob` `anger_end_time` / `angry_at`; the calm baby saves neither.
+                var piglin = new net.minecraft.world.entity.monster.zombie.ZombifiedPiglin(
+                        EntityTypes.ZOMBIFIED_PIGLIN, level);
+                piglin.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack(Items.GOLDEN_SWORD));
+                piglin.setPos(1.5, 70.25, -3.5);
+                if (name.endsWith("_baby")) {
+                    piglin.setBaby(true);
+                } else {
+                    piglin.setPersistentAngerEndTime(12345L);
+                    piglin.setPersistentAngerTarget(
+                            net.minecraft.world.entity.EntityReference.of(new UUID(21L, 22L)));
+                    piglin.setHealth(9.5F);
+                }
+                entity = piglin;
+            } else if (name.equals("wither_skeleton")) {
+                // 凋灵骷髅：`finalizeSpawn` 给的石剑和攻击力 4，带凋零效果（它免疫，挂不上）和
+                // 着火刻数（防火，存的是原值）。
+                // A wither skeleton with the stone sword and attack 4 of `finalizeSpawn`.
+                var skeleton = new net.minecraft.world.entity.monster.skeleton.WitherSkeleton(
+                        EntityTypes.WITHER_SKELETON, level);
+                skeleton.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack(Items.STONE_SWORD));
+                skeleton.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE)
+                        .setBaseValue(4.0);
+                skeleton.setPos(1.5, 70.25, -3.5);
+                skeleton.setHealth(13.5F);
+                entity = skeleton;
+            } else if (name.startsWith("magma_cube_")) {
+                // 岩浆怪：`Size`、`wasOnGround`、护甲属性和 `AgeableMob` 的三个键。
+                // Magma cubes: `Size`, `wasOnGround`, the armour attribute and the three
+                // `AgeableMob` keys.
+                var cube = new net.minecraft.world.entity.monster.cubemob.MagmaCube(EntityTypes.MAGMA_CUBE, level);
+                cube.setSize(name.endsWith("_big") ? 4 : 1, true);
+                cube.setPos(1.5, 70.25, -3.5);
+                if (name.endsWith("_big")) {
+                    cube.setHealth(7.5F);
+                    java.lang.reflect.Field ground = net.minecraft.world.entity.monster.cubemob.AbstractCubeMob.class
+                            .getDeclaredField("wasOnGround");
+                    ground.setAccessible(true);
+                    ground.setBoolean(cube, true);
+                }
+                entity = cube;
             } else if (name.equals("small_fireball")) {
                 var fireball = new net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball(
                         level, 1.5, 70.25, -3.5, new Vec3(0.3, -0.1, 0.2));
@@ -3186,6 +3234,16 @@ public final class EntityOracle {
         @Override
         public long getGameTime() {
             return gameTime;
+        }
+
+        // `NeutralMob.readPersistentAngerSaveData` 按 `angry_at` 去找实体；假世界没有服务器的
+        // 维度表，按「没找到」处理：愤怒对象留着 UUID、原样写回，只有 `Mob.target` 是空的。
+        // `NeutralMob.readPersistentAngerSaveData` looks `angry_at` up; the fake world has no
+        // server dimension map, so model "not found": the anger target keeps its UUID and is
+        // written back, only `Mob.target` stays empty.
+        @Override
+        public Entity getEntityInAnyDimension(UUID uuid) {
+            return null;
         }
 
         private FakeLevel() {

@@ -79,6 +79,11 @@ pub(super) fn finalize_spawn(
         // the trident or fishing rod.
         if kind == MobType::Drowned {
             super::drowned::populate_equipment(mob, &random);
+        } else if kind == MobType::ZombifiedPiglin {
+            // `ZombifiedPiglin.populateDefaultEquipmentSlots` 不调 `super`：只有金剑 / 金矛。
+            // `ZombifiedPiglin.populateDefaultEquipmentSlots` skips `super`: just the golden
+            // sword or spear.
+            super::zombified_piglin::populate_equipment(mob, &random);
         } else {
             skeleton::populate_armor(mob, &random, difficulty, special);
             populate_weapon(mob, &random, difficulty);
@@ -235,8 +240,14 @@ fn populate_weapon(mob: &mut Mob, random: &LegacyRandom, difficulty: i32) {
 /// `Zombie.handleAttributes`: reinforcement chance, knockback resistance, follow range
 /// and the leader bonus, all from the entity's own random.
 pub(super) fn handle_attributes(mob: &mut Mob, random: &mut JavaRandom, special: f32) {
+    // `randomizeReinforcementsChance`：僵尸猪灵覆写成直接设 0，不取随机数。
+    // `randomizeReinforcementsChance`: zombified piglins set 0 without a draw.
     if let Some(chance) = mob.attributes.instance(attribute::SPAWN_REINFORCEMENTS) {
-        chance.base = random.next_double() * f64::from(0.1_f32);
+        chance.base = if mob.mob_type == MobType::ZombifiedPiglin {
+            0.0
+        } else {
+            random.next_double() * f64::from(0.1_f32)
+        };
     }
     let knockback = random.next_double() * f64::from(0.05_f32);
     replace_modifier(

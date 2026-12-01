@@ -826,6 +826,12 @@ pub(super) fn check_spawn_rules(
         MobType::ZombieHorse
         | MobType::Zombie
         | MobType::ZombieVillager
+        // `SpawnPlacements` 给凋灵骷髅登记的也是 `Monster::checkMonsterSpawnRules`；
+        // 下界的光照参数等维度骨架接上后由 `nether_spawn::MonsterSpawnLight::NETHER` 给。
+        // `SpawnPlacements` registers `Monster::checkMonsterSpawnRules` for wither
+        // skeletons as well; the nether light parameters arrive with the dimension skeleton
+        // via `nether_spawn::MonsterSpawnLight::NETHER`.
+        | MobType::WitherSkeleton
         | MobType::Skeleton
         | MobType::Bogged
         | MobType::Witch
@@ -851,6 +857,19 @@ pub(super) fn check_spawn_rules(
         // peaceful is rejected at the top of this function).
         MobType::Pillager => super::pillager::check_spawn_rules(world, pos),
         MobType::Slime => super::slime::check_spawn_rules(world, pos),
+        // `MagmaCube.checkMagmaCubeSpawnRules`：只看难度，和平难度在函数开头已经挡掉。
+        // `MagmaCube.checkMagmaCubeSpawnRules`: difficulty only; peaceful was rejected at
+        // the top of this function.
+        MobType::MagmaCube => {
+            super::nether_spawn::check_magma_cube_spawn_rules(world.level().difficulty_id())
+        }
+        // `ZombifiedPiglin.checkZombifiedPiglinSpawnRules`：非和平、脚下不是下界疣块。
+        // `ZombifiedPiglin.checkZombifiedPiglinSpawnRules`: not peaceful, no nether wart
+        // block below.
+        MobType::ZombifiedPiglin => super::zombified_piglin::check_spawn_rules(
+            world.level().difficulty_id(),
+            world.block_state(BlockPos::new(pos.x, pos.y - 1, pos.z)),
+        ),
         MobType::Bat => super::bat::check_spawn_rules(world, pos),
         // 幻翼登记的是 `Mob::checkMobSpawnRules`；它不在群系刷怪表里，靠 `PhantomSpawner`。
         // Phantoms register `Mob::checkMobSpawnRules`; they are in no biome table and
@@ -977,6 +996,7 @@ pub(crate) fn check_spawner_rules(world: &World, kind: MobType, pos: BlockPos) -
         | MobType::Stray
         | MobType::Husk
         | MobType::Parched
+        | MobType::WitherSkeleton
         | MobType::CamelHusk => is_dark_enough_to_spawn(world, pos),
         // `Silverfish.checkSilverfishSpawnRules` / `Endermite.checkEndermiteSpawnRules`：
         // `checkAnyLightMonsterSpawnRules`（刷怪笼跳过脚下）再 `isSpawner`，恒真。
@@ -1096,21 +1116,21 @@ pub(super) fn bright_spawn_rules(
 
 /// `Monster.isDarkEnoughToSpawn`。
 pub(crate) fn is_dark_enough_to_spawn(world: &World, pos: BlockPos) -> bool {
-    let random = world.random();
-    if world.brightness(LightLayer::Sky, pos) > random.next_int(32) {
-        return false;
-    }
-    // 主世界 `monster_spawn_block_light_limit` 是 0：方块光不能有。
-    if world.brightness(LightLayer::Block, pos) > 0 {
-        return false;
-    }
-    let brightness = if world.is_thundering() {
-        world.max_local_raw_brightness_with(pos, 10)
-    } else {
-        world.max_local_raw_brightness(pos)
-    };
-    // 主世界 `monster_spawn_light_level` 是 `uniform(0, 7)`。
-    brightness <= random.next_int(8)
+    // 现在只有主世界：`monster_spawn_light_level` 是 `uniform(0, 7)`，方块光上限 0。
+    // Only the overworld for now: `uniform(0, 7)` with a block light limit of 0.
+    super::nether_spawn::is_dark_enough_to_spawn(
+        super::nether_spawn::MonsterSpawnLight::OVERWORLD,
+        world.random(),
+        world.brightness(LightLayer::Sky, pos),
+        || world.brightness(LightLayer::Block, pos),
+        || {
+            if world.is_thundering() {
+                world.max_local_raw_brightness_with(pos, 10)
+            } else {
+                world.max_local_raw_brightness(pos)
+            }
+        },
+    )
 }
 
 /// `Mob.checkMobSpawnRules` 里的 `isValidSpawn`，`NATURAL` 不是刷怪笼。
@@ -1225,9 +1245,9 @@ pub(crate) fn pathfinder_spawn_rules(world: &World, entity: &Entity, pos: BlockP
 /// `EntityType.getSpawnAABB(x, y, z)`：以 (x, y, z) 为脚底中心的身体盒。
 pub(crate) fn spawn_aabb_at(kind: MobType, x: f64, y: f64, z: f64) -> Aabb {
     let (mut width, mut height, _) = kind.dimensions(false);
-    // `EntityType.spawnDimensionsScale`：只有史莱姆不是 1。
-    // `EntityType.spawnDimensionsScale`: 1 for everything but slimes.
-    if kind == MobType::Slime {
+    // `EntityType.spawnDimensionsScale`：只有史莱姆和岩浆怪不是 1（都是 4）。
+    // `EntityType.spawnDimensionsScale`: 1 for everything but slimes and magma cubes (4).
+    if kind.is_slime_like() {
         width *= super::slime::SPAWN_DIMENSIONS_SCALE;
         height *= super::slime::SPAWN_DIMENSIONS_SCALE;
     }

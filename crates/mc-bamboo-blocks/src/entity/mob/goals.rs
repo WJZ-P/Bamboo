@@ -719,11 +719,9 @@ pub enum TargetType {
     /// The llama's `LlamaAttackWolfGoal`: untamed wolves.
     Wolf,
     /// 行商羊驼的 `NearestAttackableTargetGoal<Zombie>`，选择器排除僵尸猪灵。
-    /// Bamboo 没有僵尸猪灵，只匹配 `MobType::is_zombie()`。
     ///
     /// The trader llama's `NearestAttackableTargetGoal<Zombie>`, whose selector
-    /// excludes zombified piglins; Bamboo has no zombified piglin and matches
-    /// `MobType::is_zombie()`.
+    /// excludes zombified piglins.
     Zombie,
     /// 行商羊驼的 `NearestAttackableTargetGoal<AbstractIllager>`。
     /// Bamboo 只建模卫道士和掠夺者。
@@ -766,6 +764,13 @@ pub enum TargetType {
     /// `LIVING_ENTITY_SELECTOR`: excludes `#wither_friends` (undead) and picks
     /// attackable living entities (mobs and players).
     WitherPrey,
+    /// 凋灵骷髅的 `NearestAttackableTargetGoal<AbstractPiglin>`：猪灵和猪灵蛮兵还没建模，
+    /// 只照官方取 `randomInterval` 的随机数，搜不到目标。
+    ///
+    /// The wither skeleton's `NearestAttackableTargetGoal<AbstractPiglin>`: piglins and
+    /// piglin brutes are not modelled yet, so it draws the `randomInterval` roll like
+    /// vanilla and never finds a target.
+    AbstractPiglin,
 }
 
 impl TargetType {
@@ -1492,6 +1497,36 @@ impl GoalSelector {
 
     fn skeleton_melee() -> Goal {
         melee_attack(1.2, false, "MeleeAttackGoal")
+    }
+
+    /// `setItemSlot` → `AbstractSkeleton.onEquipItem` → `reassessWeaponGoal`：近战和弓两个
+    /// 目标都 `removeGoal`（正在跑的先 `stop`，放掉占着的标志位），再按手里有没有弓把对应的
+    /// 那一个加回末尾（官方复用同一个目标对象，所以没换种类时目标内部状态留着）。每刻开头的
+    /// [`Self::reassess_skeleton_weapon`] 只在弓的有无变了时才动；装备真被换掉（死亡掉落）时
+    /// 走这里。
+    ///
+    /// `setItemSlot` → `AbstractSkeleton.onEquipItem` → `reassessWeaponGoal`: both the melee
+    /// and bow goals are `removeGoal`-ed (a running one is stopped first, releasing its
+    /// flags), then the one matching the hands is re-added at the end (vanilla reuses the
+    /// same goal object, so an unchanged kind keeps its inner state). The per-tick
+    /// [`Self::reassess_skeleton_weapon`] only acts when the bow appears or disappears; a real
+    /// equipment change (a death drop) goes through here.
+    pub(crate) fn reset_skeleton_weapon(
+        &mut self,
+        me: &mut Entity,
+        mob: &mut Mob,
+        ctx: &mut dyn EntityCtx,
+    ) {
+        let Some(index) = self.goals.len().checked_sub(1) else {
+            return;
+        };
+        self.stop(index, me, mob, ctx);
+        for holder in &mut self.locked {
+            if *holder == Some(index) {
+                *holder = None;
+            }
+        }
+        self.reassess_skeleton_weapon(me, mob, ctx);
     }
 
     pub(crate) fn reassess_skeleton_weapon(
@@ -2279,7 +2314,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                     None => false,
                 };
             }
-            if me.remaining_fire_ticks > 0
+            if living::is_on_fire(me.remaining_fire_ticks, mob)
                 && let Some(water) = look_for_water(ctx.blocks(), me.block_position(), 5)
             {
                 *target = Vec3::new(f64::from(water.x), f64::from(water.y), f64::from(water.z));
@@ -2786,10 +2821,12 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                     nearest_mob_target(me, mob, ctx, super::fox_goals::is_small_prey)
                 }
                 TargetType::Wolf => nearest_wild_wolf_target(me, mob, ctx),
-                // 行商羊驼的僵尸目标，选择器排除僵尸猪灵（Bamboo 没有僵尸猪灵）。
+                // 行商羊驼的僵尸目标，选择器排除僵尸猪灵。
                 // The trader llama's zombie target; the selector excludes zombified
-                // piglins, which Bamboo does not model.
-                TargetType::Zombie => nearest_mob_target(me, mob, ctx, |kind| kind.is_zombie()),
+                // piglins.
+                TargetType::Zombie => nearest_mob_target(me, mob, ctx, |kind| {
+                    kind.is_zombie() && kind != super::MobType::ZombifiedPiglin
+                }),
                 // 行商羊驼的灾厄村民目标；Bamboo 只建模卫道士和掠夺者。
                 // The trader llama's illager target; Bamboo models vindicators and pillagers.
                 TargetType::Illager => nearest_mob_target(me, mob, ctx, |kind| {
@@ -2854,6 +2891,9 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 // `LIVING_ENTITY_SELECTOR`：不打亡灵，生物和玩家一起排名。
                 // `LIVING_ENTITY_SELECTOR`: exclude undead, rank mobs and players together.
                 TargetType::WitherPrey => nearest_wither_prey(me, mob, ctx),
+                // `AbstractPiglin`：猪灵一族还没建模，没有能匹配的生物。
+                // `AbstractPiglin`: the piglin family is not modelled, so nothing matches.
+                TargetType::AbstractPiglin => nearest_mob_target(me, mob, ctx, |_| false),
                 TargetType::Player | TargetType::GuardedPlayer | TargetType::AngerPlayer => {
                     nearest_attackable(me, mob, ctx, *kind)
                 }
@@ -2880,7 +2920,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         Goal::FleeSun { wanted, .. } => {
             mob.target.is_none()
                 && ctx.blocks().is_bright_outside()
-                && me.remaining_fire_ticks > 0
+                && living::is_on_fire(me.remaining_fire_ticks, mob)
                 && ctx.blocks().can_see_sky(me.block_position())
                 && mob
                     .equipment
@@ -3828,8 +3868,17 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             unseen_ticks,
         } => {
             *timestamp = mob.last_hurt_by_mob_timestamp;
+            let had_target = combat_target(mob, ctx).is_some();
+            super::zombified_piglin::before_set_target(me, mob, had_target, mob.last_hurt_by_mob);
             super::enderman::set_target(me, mob, mob.last_hurt_by_mob);
             *unseen_ticks = 0;
+            // 僵尸一支的 `HurtByTargetGoal(...).setAlertOthers(...)`：叫同类（僵尸叫除了僵尸猪灵
+            // 以外的僵尸子类，别的种类只叫自己）。
+            // The zombie branch's `HurtByTargetGoal(...).setAlertOthers(...)`: alert kin (a
+            // zombie alerts its subclasses except zombified piglins; others only themselves).
+            if mob.mob_type.is_zombie() {
+                super::zombified_piglin::hurt_by_alert_others(me, mob, ctx);
+            }
             // `PolarBearHurtByTargetGoal.start`：幼崽叫来成年北极熊，自己当场 `stop()`。
             // `PolarBearHurtByTargetGoal.start`: a cub alerts the adults and stops at once.
             if mob.mob_type == super::MobType::PolarBear && mob.is_baby() {
@@ -3902,6 +3951,8 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             unseen_ticks,
             ..
         } => {
+            let had_target = combat_target(mob, ctx).is_some();
+            super::zombified_piglin::before_set_target(me, mob, had_target, *found);
             super::enderman::set_target(me, mob, *found);
             *unseen_ticks = 0;
         }
@@ -5871,6 +5922,7 @@ pub(super) fn walk_target_value(mob: &Mob, view: &dyn BlockView, pos: BlockPos) 
     if matches!(
         mob.mob_type,
         super::MobType::Slime
+            | super::MobType::MagmaCube
             | super::MobType::Enderman
             | super::MobType::Bat
             | super::MobType::Phantom
@@ -6565,6 +6617,7 @@ fn target_by_uid(mob: &Mob, ctx: &dyn EntityCtx, uid: EntityUid) -> Option<Comba
         || matches!(
             mob.mob_type,
             super::MobType::Slime
+                | super::MobType::MagmaCube
                 | super::MobType::PolarBear
                 | super::MobType::Fox
                 | super::MobType::Wolf
@@ -6852,9 +6905,10 @@ fn nearest_attackable(
         {
             continue;
         }
-        // `Slime.addTargetingGoals` 的选择器：高度差不超过 4。
-        // The `Slime.addTargetingGoals` selector: at most 4 blocks of height difference.
-        if mob.mob_type == super::MobType::Slime
+        // `Slime.addTargetingGoals` / `MagmaCube.addTargetingGoals` 的选择器：高度差不超过 4。
+        // The `Slime` / `MagmaCube.addTargetingGoals` selector: at most 4 blocks of height
+        // difference.
+        if mob.mob_type.is_slime_like()
             && !super::slime::accepts_target_height(me, player.position.y)
         {
             continue;
