@@ -2581,8 +2581,10 @@ main 的结构取并集：`README.md` 的已建模生物清单合到牛/猪/羊/
 - **`CAN_PILLAGER_PATROL_SPAWN` 的时间线**：`RegionLevel` 把主世界时钟和群系合成一个布尔；
   对拍夹具没有时间线层，只覆盖了白天 / 黑夜和游戏规则，早期世界（< 120000 刻）和蘑菇岛由单测
   `can_patrol_spawn_at` 覆盖。
-- **自然刷怪的群系表**：`RegionLevel` 没有实现 `biome_id`（沿用默认平原），这是既有限制；
-  结构覆盖优先于群系表，所以不影响本次的覆盖功能。
+- **自然刷怪的群系表**：原先 `RegionLevel` 没有实现 `biome_id`（沿用默认平原）。现在 `Level::biome_id`
+  没有缺省实现，`RegionLevel` 和并行只读视图都按官方 `Level.getBiome`（`BiomeManager` 八角插值 +
+  `getNoiseBiome`）读区块调色板，区块没加载时问群系源，见 README「游戏里的群系查询」和
+  `mc-bamboo-vanilla biome-lookup` 对拍。结构覆盖仍优先于群系表。
 - **袭击**：`Wave` / `RaidId` / `CanJoinRaid` 只存数据；不祥旗帜只作为头盔物品，不触发袭击
   （队长照常掉不祥之瓶，但瓶子不能用）。
 - **音效只做实现、未进对拍**：`mob-oracle` 只比 `entity_event` 和 `set_equipment` 包，音效包
@@ -3100,8 +3102,9 @@ target_goals 三条分派；`spawn.rs::finalize_spawn_in_group` 复用 `Mob.fina
 
 **已知限制**：村民 / POI 已接入，但村庄目标仍走的是夹具里「没有村庄」的官方路径；铜傀儡实体没做，只保留原有方块逻辑；
 玩家扔雪球没有冷却；`MoveTowardsTargetGoal` / `DefendVillageTargetGoal` 已按无村庄路径建模；
-`Level.is_raining_at` / `SNOW_GOLEM_MELTS` 的精确世界答案来自生成器导出的群系表，
-并行只读视图按区块调色板覆盖。
+`Level.is_raining_at` / `SNOW_GOLEM_MELTS` 的精确世界答案来自生成器导出的群系表：降水走
+`Level.getBiome`（八角插值），`SNOW_GOLEM_MELTS` 不是全分辨率环境属性，走
+`getNoiseBiomeAtPosition`（这一格所在 quart）；精确驱动和并行只读视图读同一份。
 
 ### 5.25 末影珍珠（2026-11-23，分支 `ender-pearl`）
 

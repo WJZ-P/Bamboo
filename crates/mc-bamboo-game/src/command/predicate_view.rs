@@ -761,29 +761,17 @@ impl LevelView for CommandLevel<'_> {
     }
 }
 
-/// `Level.getBiome(pos)` → `BiomeManager.getBiome` 的注册表 ID。
-/// 官方先按世界种子混淆出的 zoom seed 做八角插值选出一个 quart 角，再读那个 quart
-/// 格；这里用同一套 `fiddled_corner`，然后把它换算成 `ChunkStore::biome_at` 的方块坐标。
-/// 区块没加载或者高度在世界外时返回 `None`。
+/// `Level.getBiome(pos)` 的注册表 ID，走游戏层的 [`crate::biome_lookup::LevelBiomes`]：
+/// 八角插值选 quart，区块在就读调色板（quart y 夹进世界），区块没加载就问群系源。
+/// 官方这条路总有答案，所以这里总是 `Some`。
 ///
-/// The registry id of `Level.getBiome(pos)` via `BiomeManager.getBiome`. Vanilla
-/// picks a quart corner with the seed-obfuscated octant interpolation, then reads that
-/// cell; we reuse `fiddled_corner` and translate the corner into block coordinates for
-/// `ChunkStore::biome_at`. `None` when the chunk is not loaded or the height is outside
-/// the world.
+/// The registry id of `Level.getBiome(pos)` through the game-side
+/// [`crate::biome_lookup::LevelBiomes`]: octant-interpolated quart, the chunk palette when
+/// loaded (quart y clamped into the world), the biome source otherwise. Vanilla always
+/// answers, so this is always `Some`.
 pub(crate) fn biome_at(region: &Region, pos: BlockPos) -> Option<i32> {
-    let zoom_seed = mc_bamboo_worldgen::biome_manager::obfuscate_seed(region.global.seed);
-    let (qx, qy, qz) =
-        mc_bamboo_worldgen::biome_manager::fiddled_corner(zoom_seed, pos.x, pos.y, pos.z);
-    let y = (qy * 4).clamp(
-        mc_bamboo_world::MIN_Y,
-        mc_bamboo_world::MIN_Y + mc_bamboo_world::WORLD_HEIGHT - 1,
-    );
-    let cell = BlockPos::new(qx * 4, y, qz * 4);
-    region
-        .chunks
-        .biome_at(cell)
-        .and_then(|id| i32::try_from(id).ok())
+    let biomes = crate::biome_lookup::LevelBiomes::new(&region.chunks, &region.global.world_gen);
+    i32::try_from(biomes.biome(pos)).ok()
 }
 
 #[cfg(test)]

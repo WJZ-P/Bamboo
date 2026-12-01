@@ -611,6 +611,17 @@ impl Level for PhysicsLevel {
         &self.random
     }
 
+    /// 官方假世界处处是平原。
+    ///
+    /// The vanilla fake world is plains everywhere.
+    fn biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
+    fn noise_biome_id(&self, _pos: BlockPos) -> i32 {
+        mc_bamboo_data::registries::biome::PLAINS
+    }
+
     fn block_game_rules(&self) -> mc_bamboo_blocks::BlockGameRules {
         self.rules
     }

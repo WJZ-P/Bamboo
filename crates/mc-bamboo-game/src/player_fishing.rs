@@ -503,10 +503,12 @@ impl LevelView for FishingLevelView<'_> {
         self.chunks.block(BlockPos::new(x, y, z)).map(BlockState)
     }
 
+    /// `LocationPredicate` 读的是 `level.getBiome(pos)`（八角插值）。
+    ///
+    /// `LocationPredicate` reads `level.getBiome(pos)` (octant interpolated).
     fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {
-        self.chunks
-            .biome_at(BlockPos::new(x, y, z))
-            .map(|id| id as i32)
+        let biomes = crate::biome_lookup::LevelBiomes::new(self.chunks, &self.global.world_gen);
+        i32::try_from(biomes.biome(BlockPos::new(x, y, z))).ok()
     }
 
     fn can_see_sky(&self, _x: i32, _y: i32, _z: i32) -> Option<bool> {

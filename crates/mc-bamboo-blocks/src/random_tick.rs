@@ -177,9 +177,12 @@ fn roll_precipitation(world: &mut World, origin: BlockPos, speed: i32) {
 fn tick_precipitation(world: &mut World, pos: BlockPos) {
     let top = BlockPos::new(pos.x, world.level().heightmap_y(pos), pos.z);
     let below = top.below();
-    // 官方 `shouldFreeze` 和 `handlePrecipitation` 的温度看 below，`shouldSnow` 看 top。
-    let below_facts = world.level().precipitation_facts(below);
-    let top_facts = world.level().precipitation_facts(top);
+    // 官方只在 top 问一次 `getBiome`；`shouldFreeze` 和 `handlePrecipitation` 拿这个群系
+    // 看 below 的温度，`shouldSnow` 看 top。
+    // Vanilla asks `getBiome` once at top; `shouldFreeze` and `handlePrecipitation` use
+    // that biome with below's temperature, `shouldSnow` with top's.
+    let below_facts = world.level().precipitation_facts_from(top, below);
+    let top_facts = world.level().precipitation_facts_from(top, top);
     if should_freeze(world, below, below_facts) {
         world.set_block_and_update(below, BlockState(blocks::ICE));
     }

@@ -747,15 +747,17 @@ pub(crate) fn trigger_location(region: &mut Region, player: PlayerId) {
         return;
     };
     let pos = player.position();
-    // 从 `ChunkStore::biome_at` 查群系注册表 ID，再映射到完整名字。
-    let biome = region
-        .chunks
-        .biome_at(mc_bamboo_core::BlockPos::new(
+    // 官方 `LocationPredicate.matches` 在 `BlockPos.containing(x, y, z)` 上问
+    // `level.getBiome`（八角插值），再映射到完整名字。
+    // Vanilla `LocationPredicate.matches` asks `level.getBiome` (octant interpolated) at
+    // `BlockPos.containing(x, y, z)`; map the id to its full name.
+    let biomes = crate::biome_lookup::LevelBiomes::new(&region.chunks, &region.global.world_gen);
+    let biome = mc_bamboo_data::BIOME_CLIMATES
+        .get(biomes.biome(mc_bamboo_core::BlockPos::new(
             pos.x.floor() as i32,
             pos.y.floor() as i32,
             pos.z.floor() as i32,
-        ))
-        .and_then(|id| mc_bamboo_data::BIOME_CLIMATES.get(id as usize))
+        )) as usize)
         .map(|climate| climate.name)
         .unwrap_or("minecraft:plains");
     let payload = serde_json::json!({
