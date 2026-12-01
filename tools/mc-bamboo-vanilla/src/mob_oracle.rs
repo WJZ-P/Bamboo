@@ -89,6 +89,7 @@ mod skeleton_spawn;
 mod small_mob;
 mod spawner;
 mod squid;
+mod strider_spawn;
 mod structure_spawn;
 mod sulfur_cube;
 mod thrown_scene;
@@ -196,6 +197,9 @@ enum Line {
     PigMount(pig_ride::MountCase),
     PigBoost(pig_ride::BoostCase),
     PigDismount(pig_ride::DismountCase),
+    StriderMount(pig_ride::MountCase),
+    StriderBoost(pig_ride::BoostCase),
+    StriderDismount(pig_ride::DismountCase),
     LlamaSpit(Box<llama_spit::LlamaSpitCase>),
     Leash(Box<leash::LeashCase>),
     HappyGhast(Box<happy_ghast::HappyGhastCase>),
@@ -249,6 +253,7 @@ enum Line {
     ZombieVillager(zombie_villager::Case),
     ZombieVillagerSave(zombie_villager::SaveCase),
     HuskJockey(husk_jockey::Case),
+    StriderSpawn(strider_spawn::Case),
     VillagerBrain(Box<villager::VillagerBrainCase>),
     VillagerPoi(Box<villager::VillagerPoiCase>),
     VillagerPhase4(Box<villager::VillagerPhase4Case>),
@@ -1089,6 +1094,7 @@ fn zombie_style(name: &str) -> bool {
         "skeleton_horse_",
         "shield_",
         "totem_",
+        "strider_",
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))
@@ -2549,6 +2555,9 @@ impl Report {
                 Line::PigMount(case) => self.replay_pig_mount(&case),
                 Line::PigBoost(case) => self.replay_pig_boost(&case),
                 Line::PigDismount(case) => self.replay_pig_dismount(&case),
+                Line::StriderMount(case) => self.replay_strider_mount(&case),
+                Line::StriderBoost(case) => self.replay_strider_boost(&case),
+                Line::StriderDismount(case) => self.replay_strider_dismount(&case),
                 Line::Egg(case) => self.replay_egg(&case),
                 Line::EggThrow(case) => self.replay_egg_throw(&case),
                 Line::EggDispense(case) => self.replay_egg_dispense(&case),
@@ -2587,6 +2596,7 @@ impl Report {
                 Line::ZombieVillager(case) => self.replay_zombie_villager(&case),
                 Line::ZombieVillagerSave(case) => self.replay_zombie_villager_save(&case),
                 Line::HuskJockey(case) => self.replay_husk_jockey(&case),
+                Line::StriderSpawn(case) => self.replay_strider_spawn(&case),
                 Line::VillagerBrain(case) => self.replay_villager_brain(&case),
                 Line::VillagerPoi(case) => self.replay_villager_poi(&case),
                 Line::VillagerPhase4(case) => self.replay_villager_phase4(&case),
@@ -3282,6 +3292,9 @@ impl Report {
                     60 => mc_bamboo_blocks::entity::mob::MobType::Turtle,
                     61 => mc_bamboo_blocks::entity::mob::MobType::Parched,
                     62 => mc_bamboo_blocks::entity::mob::MobType::CamelHusk,
+                    // 130 炽足兽（下界生物各占一段编号，避开 90 段）。
+                    // 130 strider (each nether batch has its own range, clear of the 90s).
+                    130 => mc_bamboo_blocks::entity::mob::MobType::Strider,
                     _ => mc_bamboo_blocks::entity::mob::MobType::Cow,
                 };
                 // 幼年标志和破门是僵尸一系专属的起始状态。
@@ -6885,6 +6898,18 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
         MobType::Spider | MobType::CaveSpider => {
             mc_bamboo_blocks::entity::mob::spider::describe(mob)
         }
+        // 炽足兽：发抖、加速总时长、有没有上鞍、移速（带发抖修饰符）的原始位。
+        // Striders: shivering, the boost duration, saddled, and the speed (with the
+        // shivering modifier) as raw bits.
+        MobType::Strider => format!(
+            "strider:{}|{}|{}|{}",
+            u8::from(mob.strider_suffocating),
+            mob.pig_steering.boost_time_total,
+            u8::from(mc_bamboo_blocks::entity::mob::strider::is_saddled(mob)),
+            mob.attributes
+                .value(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED)
+                .to_bits() as i64,
+        ),
         _ => mob.variant.name().to_owned(),
     }
 }
@@ -6928,7 +6953,7 @@ fn farm_sound(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
         MobType::Pig => mob.pig_sound_variant.name().to_owned(),
         MobType::Chicken => mob.chicken_sound_variant.name().to_owned(),
         MobType::Cat => mob.cat.sound_variant_name().to_owned(),
-        MobType::Parrot => String::new(),
+        MobType::Parrot | MobType::Strider => String::new(),
         MobType::Sheep
         | MobType::Mooshroom
         | MobType::PolarBear

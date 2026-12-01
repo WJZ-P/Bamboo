@@ -217,6 +217,9 @@ pub fn shear_drop_offset(kind: MobType, baby: bool) -> mc_bamboo_core::Vec3 {
     //
     // Vanilla `EntityTypes.PIG`'s PASSENGER attachment: `EntityAttachments.getAverage`
     // is (0, 0.86875, 0), scaled by BABY_DIMENSIONS for a baby.
+    if kind == MobType::Strider {
+        return mc_bamboo_core::Vec3::new(0.0, super::strider::passenger_attachment_y(baby), 0.0);
+    }
     if kind == MobType::Pig {
         let y = if baby {
             0.8687499761581421 * 0.45 / 0.9

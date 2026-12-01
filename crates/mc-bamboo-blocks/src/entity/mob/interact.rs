@@ -635,7 +635,11 @@ pub(super) fn animal_interact(
     let food = !req.held.is_empty() && is_food(mob.mob_type, req.held.item);
     if !food {
         return match mob.mob_type {
-            MobType::Pig => pig::interact_not_food(me, mob, req),
+            // `Strider.mobInteract` 和 `Pig.mobInteract` 的非食物分支一模一样：骑上去，
+            // 否则装鞍。
+            // `Strider.mobInteract`'s non-food branch matches `Pig.mobInteract`: mount,
+            // otherwise saddle.
+            MobType::Pig | MobType::Strider => pig::interact_not_food(me, mob, req),
             MobType::Sheep => sheep::interact_dye(me, mob, req),
             _ => MobInteraction::pass(),
         };
@@ -721,6 +725,24 @@ fn play_eating_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn 
         // `Sniffer.playEatingSound`：`level.playSound(null, this, SNIFFER_EAT, NEUTRAL,
         // 1.0F, randomBetween(level.random, 0.8, 1.2))`。
         MobType::Sniffer => sniffer_eat_sound(me, mob, level_next_float),
+        // `Strider.mobInteract`：`Animal.mobInteract` 消耗了动作、手里是食物且不静音时，
+        // `level.playSound(null, x, y, z, STRIDER_EAT, 音源, 1.0F, 1 + (r1 - r2) * 0.2F)`，
+        // 音高取实体自己的随机源。紧跟在求爱 / 长大之后，和这里的位置一致。
+        // `Strider.mobInteract`: once `Animal.mobInteract` consumed the action with food in
+        // hand and the strider is not silent, play `STRIDER_EAT` at volume 1 with pitch
+        // `1 + (r1 - r2) * 0.2F` from the entity random, right after love / ageing up.
+        MobType::Strider if !mob.silent => {
+            let first = me.random.next_float();
+            let second = me.random.next_float();
+            mob.events.push(MobEvent::Sound {
+                sound: "minecraft:entity.strider.eat",
+                volume: 1.0,
+                pitch: 1.0 + (first - second) * 0.2,
+                position: me.position,
+                hostile: false,
+                seed: None,
+            });
+        }
         _ => {}
     }
 }

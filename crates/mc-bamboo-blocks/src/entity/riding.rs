@@ -159,6 +159,15 @@ fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
         MobType::Cow | MobType::Mooshroom => (0.0, 1.368749976158142, 0.0),
         MobType::Sheep => (0.0, 1.2374999523162842, 0.0),
         MobType::Pig => (0.0, 0.8687499761581421, 0.0),
+        // `EntityTypes.STRIDER` 没给乘客挂点，取缺省 `(0, 1.7F, 0)`；幼年是
+        // `BABY_DIMENSIONS` 的 `(0, 0.65625F, 0)`。
+        // `EntityTypes.STRIDER` registers no passenger point, so the default
+        // `(0, 1.7F, 0)`; babies use `BABY_DIMENSIONS`' `(0, 0.65625F, 0)`.
+        MobType::Strider => (
+            0.0,
+            super::mob::strider::passenger_attachment_y(mob.baby),
+            0.0,
+        ),
         MobType::Goat => (0.0, 1.1124999523162842, 0.0),
         MobType::Cat => (0.0, 0.512499988079071, 0.0),
         MobType::Ocelot => (0.0, 0.637499988079071, 0.0),
@@ -482,6 +491,15 @@ pub(crate) fn sync_rider_body_rotation(rider: &mut Entity, vehicle: &Entity) {
     let (Some(rider_mob), Some(vehicle_mob)) = (rider.kind.mob_mut(), vehicle.kind.mob()) else {
         return;
     };
+    // 炽足兽没有 `Chicken` 那样的 `positionRider` 覆写：只有骷髅一支和溺尸自己的
+    // `rideTick` 会抄它的身体朝向（小炽足兽骑手保留自己的）。
+    // The strider has no `positionRider` override like `Chicken`'s: only skeletons'
+    // and drowned's own `rideTick` copy its body yaw (a baby strider rider keeps its own).
+    if vehicle_mob.mob_type == MobType::Strider
+        && !(rider_mob.mob_type.is_skeleton() || rider_mob.mob_type == MobType::Drowned)
+    {
+        return;
+    }
     if controls_vehicle(vehicle_mob, rider.id, rider_mob) {
         rider_mob.y_body_rot = vehicle_mob.y_body_rot;
     }

@@ -114,6 +114,10 @@ pub enum Goal {
     Parrot(super::parrot::ParrotGoal),
     /// 蜜蜂自己的目标（官方 `Bee` 的内部子类）。
     Bee(super::bee_goals::BeeGoal),
+    /// 炽足兽自己的目标（`Strider.StriderGoToLavaGoal`）。
+    ///
+    /// The strider's own goal (`Strider.StriderGoToLavaGoal`).
+    Strider(super::strider::StriderGoal),
     /// `LeapAtTargetGoal`：离目标 2 到 4 格、站在地上时扑过去。
     ///
     /// `LeapAtTargetGoal`: leap at a target 2 to 4 blocks away.
@@ -895,6 +899,7 @@ impl Goal {
             Self::Illusioner(goal) => goal.flags(),
             Self::Dolphin(goal) => goal.flags(),
             Self::Cat(goal) => goal.flags(),
+            Self::Strider(goal) => goal.flags(),
             Self::Parrot(goal) => goal.flags(),
             Self::Bee(goal) => goal.flags(),
             Self::Breed { .. }
@@ -1007,6 +1012,9 @@ impl Goal {
         if let Self::Cat(goal) = self {
             return goal.every_tick();
         }
+        if let Self::Strider(goal) = self {
+            return goal.every_tick();
+        }
         if let Self::Parrot(goal) = self {
             return goal.every_tick();
         }
@@ -1103,6 +1111,7 @@ impl Goal {
             Self::Illusioner(goal) => goal.name(),
             Self::Dolphin(goal) => goal.name(),
             Self::Cat(goal) => goal.name(),
+            Self::Strider(goal) => goal.name(),
             Self::Parrot(goal) => goal.name(),
             Self::Bee(goal) => goal.name(),
             Self::LeapAtTarget { .. } => "LeapAtTargetGoal",
@@ -2278,6 +2287,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         Goal::Illusioner(goal) => goal.can_use(me, mob, ctx),
         Goal::Dolphin(goal) => goal.can_use(me, mob, ctx),
         Goal::Cat(goal) => goal.can_use(me, mob, ctx),
+        Goal::Strider(goal) => goal.can_use(me, mob, ctx),
         Goal::Parrot(goal) => goal.can_use(me, mob, ctx),
         Goal::Bee(goal) => goal.can_use(me, mob, ctx),
         Goal::LeapAtTarget { .. } => leap_can_use(me, mob, ctx),
@@ -3193,6 +3203,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::Illusioner(goal) => goal.can_continue(me, mob, ctx),
         Goal::Dolphin(goal) => goal.can_continue(me, mob, ctx),
         Goal::Cat(goal) => goal.can_continue(me, mob, ctx),
+        Goal::Strider(goal) => goal.can_continue(me, mob, ctx),
         Goal::Parrot(goal) => goal.can_continue(me, mob, ctx),
         Goal::Bee(goal) => goal.can_continue(me, mob, ctx),
         Goal::LeapAtTarget { .. } => !me.on_ground,
@@ -3638,6 +3649,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         Goal::Illusioner(goal) => goal.start(me, mob, ctx),
         Goal::Dolphin(goal) => goal.start(me, mob, ctx),
         Goal::Cat(goal) => goal.start(me, mob, ctx),
+        Goal::Strider(goal) => goal.start(me, mob, ctx),
         Goal::Parrot(goal) => goal.start(me, mob, ctx),
         Goal::Bee(goal) => goal.start(me, mob, ctx),
         Goal::LeapAtTarget { yd } => leap_start(me, mob, ctx, *yd),
@@ -4043,6 +4055,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::Illusioner(goal) => goal.stop(me, mob, ctx),
         Goal::Dolphin(goal) => goal.stop(me, mob, ctx),
         Goal::Cat(goal) => goal.stop(mob),
+        Goal::Strider(_) => {}
         Goal::Parrot(goal) => goal.stop(mob),
         Goal::Bee(goal) => goal.stop(me, mob, ctx),
         Goal::LeapAtTarget { .. } => {}
@@ -4699,6 +4712,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::Illusioner(goal) => goal.tick(me, mob, ctx),
         Goal::Dolphin(goal) => goal.tick(me, mob, ctx),
         Goal::Cat(goal) => goal.tick(me, mob, ctx),
+        Goal::Strider(goal) => goal.tick(me, mob, ctx),
         Goal::Parrot(goal) => goal.tick(me, mob, ctx),
         Goal::Bee(goal) => goal.tick(me, mob, ctx),
         // `TamableAnimalPanicGoal.tick`：能走向主人且离得远时先瞬移过去。
@@ -5588,6 +5602,15 @@ pub(super) fn nearest_tempting_player(
         let follows = [player.main_hand, player.off_hand].into_iter().any(|item| {
             if steering_item {
                 item == mc_bamboo_data::items::CARROT_ON_A_STICK
+            } else if mob.mob_type == super::MobType::Strider {
+                // `Strider.registerGoals` 的诱惑谓词是 `#strider_tempt_items`（诡异菌和
+                // 诡异菌钓竿），不是 `isFood`。
+                // The strider's tempt predicate is `#strider_tempt_items` (warped fungus
+                // and the warped fungus on a stick), not `isFood`.
+                crate::state::item_is_tagged(
+                    item,
+                    mc_bamboo_data::tags::item_tags::STRIDER_TEMPT_ITEMS,
+                )
             } else if mob.mob_type.is_camel() {
                 // 骆驼是马科，但 `TemptingSensor` 用 `Camel.isFood`（`#camel_food`），
                 // 不是马科的 `TemptGoal` 那张表。
@@ -5953,6 +5976,9 @@ pub(super) fn walk_target_value(mob: &Mob, view: &dyn BlockView, pos: BlockPos) 
     }
     if mob.mob_type == super::MobType::Mooshroom {
         return super::mooshroom::walk_target_value(view, pos);
+    }
+    if mob.mob_type == super::MobType::Strider {
+        return super::strider::walk_target_value(mob, view, pos);
     }
     // 不是 `Animal` 的生物、以及把 `getWalkTargetValue` 覆写成 0 的美西螈，用
     // `PathfinderMob.getWalkTargetValue` 的缺省值 0。

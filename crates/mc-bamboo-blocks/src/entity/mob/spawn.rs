@@ -505,6 +505,19 @@ pub fn finalize_spawn(world: &mut World, kind: MobType, entity: &mut Entity, rea
     finalize_spawn_in_group(world, kind, entity, reason, &mut group);
 }
 
+/// 带组数据的 `finalizeSpawn`，原因由调用方给（骑手按 `JOCKEY`）。
+///
+/// `finalizeSpawn` with group data and a caller-given reason (`JOCKEY` for riders).
+pub(crate) fn finalize_spawn_with_reason(
+    world: &mut World,
+    kind: MobType,
+    entity: &mut Entity,
+    reason: SpawnReason,
+    group: &mut Option<SpawnGroup>,
+) {
+    finalize_spawn_in_group(world, kind, entity, reason, group);
+}
+
 /// `finalizeSpawn` 的自然生成入口：组数据在一组的多个个体之间共享。
 ///
 /// The natural-spawn entry of `finalizeSpawn`: the group data is shared by every mob
@@ -519,7 +532,7 @@ pub fn finalize_spawn_with_group(
 }
 
 /// `AgeableMob.getBabyStartAge()`。
-pub(super) const BABY_START_AGE: i32 = -24000;
+pub(crate) const BABY_START_AGE: i32 = -24000;
 
 fn finalize_spawn_in_group(
     world: &mut World,
@@ -703,6 +716,10 @@ fn finalize_spawn_in_group(
     }
     if matches!(kind, MobType::Hoglin | MobType::Zoglin) {
         super::hoglin::finalize_spawn(entity, world.random(), group);
+        return;
+    }
+    if kind == MobType::Strider {
+        super::strider::finalize_spawn(world, entity, group);
         return;
     }
     let biome = world.biome_id(entity.block_position());

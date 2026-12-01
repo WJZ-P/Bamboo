@@ -502,6 +502,25 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - **疣猪兽和僵尸疣猪兽**（分支 `nether-mobs-d`）：`/summon minecraft:hoglin` / `minecraft:zoglin`（含 `IsImmuneToZombification`、`TimeInOverworld`、`CannotBeHunted`、`IsBaby`）和两种刷怪蛋都能生成。属性、尺寸照 26.3：40 血 / 0.3 移速 / 0.6 击退抗性 / 攻击击退 1 / 攻击 6，1.3964844×1.4（幼年 0.75×0.85、眼高 0.625），僵尸疣猪兽防火；疣猪兽是 `Animal` 加 `Enemy`（叫声间隔 120、能繁殖、能拴），僵尸疣猪兽是 `Monster`（也能拴）。两种都由大脑驱动：疣猪兽照 `HoglinAi` 的 IDLE / FIGHT / AVOID 三个活动和 `HoglinSpecificSensor`（以自己为中心 8×4×8 按曼哈顿顺序找 `#hoglin_repellents` 里最近的驱避物，数看得见的成年猪灵和成年疣猪兽），记得驱避物就被安抚（`PACIFIED` 200 刻，不打人、不求爱）并以 1.0 速离开 8 格；只打看得见的可攻击玩家；挨打的成年个体还手并叫看得见的成年同伴一起打，幼年挨打就退避（`AVOID_TARGET` 100–400 刻），打猪灵时猪灵多就整群撤退。僵尸疣猪兽照 `Zoglin` 的大脑打最近的、不是僵尸疣猪兽和苦力怕的可攻击活体，挨打就换成打它的那个。顶飞攻击照 `HoglinBase.hurtAndThrowTarget`：伤害 `攻击/2 + level.random.nextInt(攻击)`（幼年就是 0.5），成年打中（或被盾挡下时的 `blockedByItem`）再按「攻击击退 − 目标击退抗性」往外顶（`nextInt(21) - 10` 直接当弧度转，玩家的击退抗性从游戏层读）。走路落点：离驱避物 8 格内 -1，绯红菌岩 10。在 `piglins_zombify` 为真的维度（读 D0 的维度事实表，主世界、末地为真）不免疫的疣猪兽每刻数 `TimeInOverworld`，超过 300 刻播转化音效、变成带 200 刻反胃的僵尸疣猪兽（`ConversionParams.single(this, true, false)`，没有世界事件）。生成时两种都有 20% 幼年；疣猪兽经验成年 5 / 幼年 3（幼年不掉战利品），僵尸疣猪兽按 `Monster` 的规则幼年也掉腐肉和 5 点经验；战利品表 `entities/hoglin`（生猪排 2–4，着火或火焰附加时熟猪排，皮革 0–1）、`entities/zoglin`（腐肉 1–3）。音效：疣猪兽叫声按活动换（AVOID 或正在转化 → 退缩，FIGHT → 生气，记得驱避物 → 退缩），活动一变就叫一声；僵尸疣猪兽进 FIGHT 时生气地叫。疣猪兽的 `DATA_IMMUNE_TO_ZOMBIFICATION`（18 号）和僵尸疣猪兽的幼年位同步给客户端。刷怪规则：`hoglin::check_spawn_rules`（脚下不是下界疣块）是带单测的纯函数，僵尸疣猪兽走 `checkAnyLightMonsterSpawnRules`。猪灵那组要用的接口：`MobPublic::hoglin_can_be_hunted`（`Hoglin.canBeHunted`）、`nearest_repellent` / `pacified` / `avoid_target` / `nearest_visible_adult_piglin` / `nearest_visible_adult_hoglins` / `visible_adult_piglin_count` / `visible_adult_hoglin_count` 七种记忆和 `Activity::Avoid`。
 - **疣猪兽的对拍**：`mob-oracle --only nether_` 加了 12 个逐刻场景共 2352 刻（疣猪兽在半边绯红菌岩上闲逛两种种子、顶飞玩家、幼年和成年一起打玩家、诡异菌安抚后走开、主世界第 301 刻变成僵尸疣猪兽、被僵尸疣猪兽打了还手并叫同伴、幼年挨打退避、成年 / 着火 / 幼年被玩家打死掉落；僵尸疣猪兽打牛、打玩家、成年和幼年被打死掉落），复用烈焰人那组的逐刻比对（全部实体的位置 / 速度 / 朝向 / 血量 / 着火 / 随机源 / 自己的字段、方块、世界事件、世界随机源），另加每只大脑生物的大脑快照（活动、正在跑的行为、全部记忆）和玩家速度。`entity-oracle` 的 `hoglin` / `hoglin_baby` / `zoglin` / `zoglin_baby` 四例存档往返；`loot-oracle --entity-table minecraft:entities/hoglin` 和 `.../zoglin` 各 4000 例 0 不一致。
 - **疣猪兽等维度骨架的部分**：还没有传送门和下界区块，所以绯红森林刷怪表里的疣猪兽、堡垒遗迹马厩里的疣猪兽都还生成不到（规则函数已接进 `natural.rs`）；对拍都在主世界假世界里跑，「在下界不僵尸化」只有事实表和单测覆盖。已知差异：生物挥手（`swingForAttack` 的动画包）全仓库都没建模，疣猪兽也不发；攻击者武器附魔的 `doPostAttackEffects` 没做（疣猪兽没有武器）；挨打时打它的生物正在 tick、读不到时，位置和类型从伤害源取，按能打算（官方还会再测一次视线和跟随距离）。
+- **炽足兽**（分支 `nether-mobs-c`）：`/summon minecraft:strider`（带 / 不带 NBT）和炽足兽刷怪蛋（对着岩浆源用也行）都能生成。属性、尺寸和目标照 26.3 `Strider`：`Animal` 的属性加移速 `0.175F`、生命 20，成年 0.9×1.7、幼年 `BABY_DIMENSIONS` 0.45×0.85（眼高 0.4375、乘客挂点 0.65625），防火（不着火、不吃岩浆和火的伤害），怕水（`isSensitiveToWater`，水里 / 雨里 / 水瓶都掉血）。寻路代价：水 -1，岩浆 / 火 / 邻近火 0。目标表：惊慌 1.65、繁殖、诱惑 1.4（`#strider_tempt_items`，不怕惊吓）、`StriderGoToLavaGoal`（8 格内找「岩浆格、上一格陆地可通行」的目标，不在岩浆里才用，每 20 次尝试重算路径，目标就是岩浆格本身）、跟随父母、随机漫步（间隔 60）、看玩家、环顾、看别的炽足兽。`getWalkTargetValue` 岩浆格给 10，自己在岩浆里时别的格子给负无穷；`StriderPathNavigation` 把岩浆也算稳定落点。
+  - **岩浆上行走**：岩浆源（`LEVEL == 0`）对炽足兽有 `column(16, 0, 8)` 的碰撞形状（`LiquidBlock.getCollisionShape` 加 `canStandOnFluid`：实体底面在半格之上、上一格不是岩浆），在实体碰撞收集里按实体另算，别的实体不受影响。脚下格是岩浆时 `travel` 按空中走；`floatStrider` 在岩浆里时，站在岩浆面上就算着地，否则减速往上浮；寻路起点照 `WalkNodeEvaluator.getStart` 越过岩浆取最上面那格。在岩浆里摔落距离直接清零，步长 `moveDist + 0.6`，脚步声分 `strider.step` / `strider.step_lava`（音量 1）。
+  - **发抖**：有 AI 时每刻看脚下格和 `getBlockStateOnLegacy` 在不在 `#strider_warm_blocks`、身上有没有岩浆，骑在不发抖的炽足兽上也算暖和。冷了就设 `DATA_SUFFOCATING`，并挂 `minecraft:suffocating`（-0.34，`ADD_MULTIPLIED_BASE`）移速修饰符，同步位和属性包都照官方发。被诱惑时 `nextInt(140)` 叫一声 `strider.happy`，惊慌时 `nextInt(60)` 叫 `strider.retreat`，这两种状态下没有环境音。
+  - **繁殖**：喂诡异菌（`#strider_food`）求爱 / 长大，吃的声音 `strider.eat`（音高取自己的随机源），后代不选花纹。
+  - **骑乘**：装鞍（右键、发射器都行，幼年不能装，装鞍声 `strider.saddle`，剪刀能剪下来）。上了鞍、没人骑、不潜行、手里不是食物时右键骑上去，`canAddPassenger` 还要求它的眼睛不在岩浆里。第一位乘客、任一只手拿诡异菌钓竿的玩家是控制者（`execute on controller` 一样）。`tickRidden` 照骑手转向；`getRiddenSpeed` = 移速 ×（发抖 0.35 / 不发抖 0.55）× 加速系数。右键诡异菌钓竿走 `ItemBasedSteering.boost`：`DATA_BOOST_TIME` 同步，每次 1 点耐久，用坏变回钓竿，没加速成只记 `ITEM_USED`。载具移动校验的碰撞也站在岩浆上。下车照 `Strider.getDismountLocationForPassenger`：骑手朝向及 ±22.5° / ±45° 五个方向，从包围盒顶往下逐格，跳过岩浆格，三种姿势依次试。骑乘统计记 `strider_one_cm`。
+  - **生成和存档**：`finalizeSpawn` 成年时先 `nextInt(30)`，命中且开着刷怪物时造一个僵尸猪灵骑手（构造后抽 `Zombie.getSpawnAsBabyOdds`，按 `ZombieGroupData(是否幼年, false)` 跑 `finalizeSpawn(JOCKEY)`，主手换成诡异菌钓竿），自己上鞍并设成必掉；没命中再抽 `nextInt(10)`，命中就让一只小炽足兽（`setAge(-24000)`）骑上来。有骑手时组数据换成 `AgeableMobGroupData(0)`，否则换成 `AgeableMobGroupData(0.5)`。骑手和官方 `spawnJockey` 一样在父实体的 `finalizeSpawn` 里当场构造、跑完它自己的 `finalizeSpawn`，父实体进表后再进表骑上去，世界随机源的取数顺序和官方一致。骑在炽足兽上的僵尸猪灵按炽足兽的寻路代价挑落点（`shouldPassengersInheritMalus`）。刷怪放置 `IN_LAVA`（边界内、这一格是岩浆）和 `checkStriderSpawnRules`（往上越过岩浆，第一格非岩浆要是空气）是带单测的纯函数，`checkSpawnObstruction` 只看实体遮挡，都已接进 `natural.rs` 的分派。死亡按 `entities/strider` 掉线，上了鞍的再必掉鞍。炽足兽没有自己的存档键（鞍走 `equipment`，幼年走 `Age`）。
+- **炽足兽的对拍**：
+  - `mob-oracle --only strider`：9 个逐刻场景（岩浆湖上闲逛两个种子、岸上发抖走回岩浆两个种子、挨打惊慌、拿诡异菌诱惑、小炽足兽骑在大的身上（岩浆上 / 岸上）、着火当场熄灭），逐刻比位置 / 速度 / 朝向 / 血量 / 着地 / 路径 / 正在跑的目标 / 随机源 / 状态列（发抖、加速时长、鞍、移速原始位）/ 出站包；
+  - 同一组里还有 80 题骑乘：上鞍 / 没上鞍 / 幼年 × 七种手持 × 潜行与否的右键结果，发抖和不发抖各四种磨损的加速（逐刻速度和朝向），六种地形 × 五个骑手朝向的下车落点；
+  - 同一组里还有 `strider_spawn`：在挑好的一排世界种子上直接调官方 `Strider.finalizeSpawn(NATURAL)` 再 `addFreshEntityWithPassengers`（落在僵尸猪灵骑手、小炽足兽骑手、都没中三种分支上，另有一题关掉 `spawnMonsters`），逐位比世界随机源末态和实体表（种类、位置、朝向、血量、主手、幼年、鞍、带随机加成的跟随距离、左撇子、载具）；
+  - `mob-oracle --only lava_strider`：走动物驱动的两个场景（喂诡异菌繁殖出小炽足兽、上鞍后被打死的掉落）；
+  - 以上全部 0 不一致（只剩 12 条已知三角函数表末位差）。`entity-oracle` 加了上鞍 / 幼年两例存档往返（全量 97 例 1861 步 0 不一致），`loot-oracle --entity-table minecraft:entities/strider` 4000 例 0 不一致。
+  - 逐刻对拍顺带修了两处通用行为：骑手只有骷髅一支 / 溺尸（各自的 `rideTick`）和骑鸡（`Chicken.positionRider`）才抄载具的身体朝向，炽足兽背上的小炽足兽保留自己的；繁殖时只有有花纹的动物才抽父母的 `nextBoolean`。
+  - 改坏确认（改生产代码，看到差异后改回）：下车不跳过岩浆格（下车第 2 种地形的 5 题全报）、骑乘速度 0.55 改 0.5（加速 4 题从第 0 刻起报）、岩浆地面高度 0.5 改 0.4375（两个闲逛场景从第 2 刻起各 399 刻）、发抖修饰符 -0.34 改 -0.3（两个发抖场景从第 1 刻起状态列不一致）、回岩浆目标每 20 次重算改每 40 次（两个发抖场景从第 20 刻起位置和路径不一致）、僵尸猪灵骑手的幼年概率 0.05 改 0.5（`strider_spawn_119` 实体表不一致），6 处都抓到。
+- **炽足兽等维度骨架的部分和已知限制**：
+  - 下界五个群系的自然刷怪表（炽足兽 60）要等下界维度接上才走得到，放置和规则已经接好。
+  - `nether/ride_strider_in_overworld_lava` 用的 `ride_entity_in_lava` 触发器没做；`nether/ride_strider` 要判玩家的载具子谓词，进度层还不支持玩家实体子谓词。所以两个进度现在都拿不到。
+  - 玩家骑着上了鞍的炽足兽、手里却没有诡异菌钓竿时，官方 AI 照跑（没有控制者），Bamboo 和猪一样按「有玩家在骑就停 AI」处理。
+  - `getLeashOffset` 只影响客户端绳子的画法，服务端拴绳物理用通用附着点，没接。
 - **玩家左键近战攻击**按官方 26.3 `ServerGamePacketListenerImpl.handleAttack` → `Player.attack` →
   `ServerPlayer.crit` / `magicCrit` / `getEnchantedDamage` 完整实现：攻击冷却（基础伤害
   `×(0.2 + s² × 0.8)`、附魔加成 `× s`）、`ATTACK_SPEED` 属性与 `getCurrentItemAttackStrengthDelay`、
@@ -703,7 +722,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   俯仰角加 -20 度，药水力度 0.5、附魔之瓶 0.7、散布 1，叠加玩家已知位移；记 `ITEM_USED`，非创造模式扣一个，物品带 `use_cooldown` 时照样挂冷却。
   投掷药水落地照 `AbstractThrownPotion.onHit`：方块命中先走 `onProjectileHit`，水瓶（`#douses_fire`）再浇灭命中面外侧那一格、它背后那格和四个
   水平邻格里的火（药水当破坏者）、点着的蜡烛 / 蜡烛蛋糕（`extinguish`，发 `BLOCK_CHANGE`）和点着的营火（1009、以主人为源的 `BLOCK_CHANGE`、熄灭）；
-  然后 `affectEntitiesAround`：水瓶对外扩 (4, 2, 4) 盒子里、距离平方小于 16 的水敏感生物（末影人、雪傀儡，烈焰人 / 炽足兽以后加了也算）
+  然后 `affectEntitiesAround`：水瓶对外扩 (4, 2, 4) 盒子里、距离平方小于 16 的水敏感生物（末影人、雪傀儡、烈焰人、炽足兽）
   打 1 点 `indirectMagic`，给着火的活体灭火（用生物自己的随机源取灭火声的音高，玩家由游戏层灭火），给美西螈补 1800 空气。末影人被投掷药水
   直接打中时走 `hurtWithCleanWater`：只有水瓶真打，然后照样连试 64 次传送，所以伤害药水砸末影人不掉血。有效果的药水喷溅照旧按距离分效果；
   滞留药水改成留一朵区域效果云（`ThrownLingeringPotion.onHitAsPotion`：打中实体放在它脚下，否则在药水位置；半径 3、每用一次 -0.5、600 刻、等 10 刻，
@@ -729,7 +748,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   存档往返逐键 0 不一致。已知限制：云的受害者按「生物（分区顺序）在前、玩家在后」处理，官方玩家和生物在同一分区里混排，只在
   `RadiusOnUse` 把云缩没时影响谁先中招；自定义粒子读档只校验 `type` 是否注册，选项不合法时同步退回药水颜色（官方读档就丢掉）；
   瓶子的 `custom_name` / `custom_data` 不抄到云上；同一刻别的来源刚生成、还没并进实体表的经验球 `tryMergeToExisting` 看不到；
-  经验球卡在方块里时的 `moveTowardsClosestSpace` 没有建模；没有炽足兽，水瓶砸它没法对拍（烈焰人已经有了，水瓶砸烈焰人走同一个实体类型判断，没有单独的逐刻场景）；投掷物首刻的 `PROJECTILE_SHOOT` 不发；
+  经验球卡在方块里时的 `moveTowardsClosestSpace` 没有建模；水瓶砸烈焰人和炽足兽走同一个实体类型判断，两者都没有单独的逐刻场景；投掷物首刻的 `PROJECTILE_SHOOT` 不发；
   小火球打中玩家没打进去时，着火刻数的恢复用「打进去了才点火」代替（受伤不读着火刻数，结果一样）。
   先看 `Projectile.mayInteract`（主人是玩家走出生点保护和世界边界，别的主人看 `mob_griefing`，没主人放行），打碎的再看
   `Projectile.mayBreak`（`projectiles_can_break_blocks` 规则、冒险模式）。弹射物自己的 `canBreak`（拿带 `can_break` 的武器射出）没有建模。
