@@ -3460,7 +3460,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod forwarding_tests {
+pub(crate) mod forwarding_tests {
     use std::collections::BTreeSet;
 
     use super::*;
@@ -3469,7 +3469,7 @@ mod forwarding_tests {
     /// 去掉 `//` 注释、字符串和字符字面量，只留代码，括号计数才不会被文字里的括号带偏。
     ///
     /// Strip `//` comments, string and char literals so brace counting only sees code.
-    fn code_only(src: &str) -> String {
+    pub(crate) fn code_only(src: &str) -> String {
         let bytes = src.as_bytes();
         let mut out = String::with_capacity(src.len());
         let mut i = 0;
@@ -3508,7 +3508,7 @@ mod forwarding_tests {
     /// `header` 后面第一对花括号里的内容。
     ///
     /// The contents of the first brace pair after `header`.
-    fn block_after<'s>(src: &'s str, header: &str) -> &'s str {
+    pub(crate) fn block_after<'s>(src: &'s str, header: &str) -> &'s str {
         let start = src
             .find(header)
             .unwrap_or_else(|| panic!("{header} not found"));
@@ -3532,7 +3532,7 @@ mod forwarding_tests {
     /// 块里最外层的 `fn` 名字（trait 的方法或 impl 的方法）。
     ///
     /// The names of the outermost `fn` items of a block (trait or impl methods).
-    fn top_level_fns(block: &str) -> BTreeSet<String> {
+    pub(crate) fn top_level_fns(block: &str) -> BTreeSet<String> {
         let mut names = BTreeSet::new();
         let mut depth = 0_usize;
         let bytes = block.as_bytes();

@@ -740,20 +740,63 @@ impl Raids {
     /// 返回它的 id。半径参数本身就是平方值（官方 `ServerLevel.getRaidAt` 传
     /// `VALID_RAID_RADIUS_SQR`）。
     pub fn nearby_raid(&self, center: BlockPos, radius_sqr: f64) -> Option<i32> {
-        let mut best: Option<(i32, f64)> = None;
-        for (&id, raid) in &self.raids {
-            if !raid.active {
-                continue;
-            }
-            let dx = f64::from(raid.center.x) - f64::from(center.x);
-            let dy = f64::from(raid.center.y) - f64::from(center.y);
-            let dz = f64::from(raid.center.z) - f64::from(center.z);
-            let dist = dx * dx + dy * dy + dz * dz;
-            if dist < radius_sqr && best.is_none_or(|(_, d)| dist < d) {
-                best = Some((id, dist));
+        nearest_active(
+            self.raids
+                .iter()
+                .map(|(&id, raid)| (id, raid.center, raid.active)),
+            center,
+            radius_sqr,
+        )
+    }
+
+    /// `ServerLevel.getRaidAt(pos)` 的只读快照：`getNearbyRaid(pos, VALID_RAID_RADIUS_SQR)`
+    /// 找到的那一场。`leader_alive(uid)` 回答这名队长实体此刻还在不在世界里。
+    ///
+    /// The read-only snapshot of `ServerLevel.getRaidAt(pos)`: the raid
+    /// `getNearbyRaid(pos, VALID_RAID_RADIUS_SQR)` finds. `leader_alive(uid)` tells
+    /// whether that leader entity is still in the world.
+    pub fn view_at(&self, pos: BlockPos, leader_alive: impl Fn(i32) -> bool) -> Option<RaidView> {
+        let id = self.nearby_raid(pos, f64::from(VALID_RAID_RADIUS_SQR))?;
+        self.view(id, &leader_alive)
+    }
+
+    /// 全部袭击的只读快照，按 id 升序。并行驱动在算阶段开头拷一份，算阶段里的
+    /// `getRaidAt` 用 [`view_near`] 在这份快照上选，和 [`Self::view_at`] 同一个选法。
+    ///
+    /// Read-only snapshots of every raid in id order. The parallel driver copies them
+    /// at the start of the compute phase, and `getRaidAt` there picks with [`view_near`],
+    /// the same choice as [`Self::view_at`].
+    pub fn views(&self, leader_alive: impl Fn(i32) -> bool) -> Vec<RaidView> {
+        self.raids
+            .keys()
+            .filter_map(|&id| self.view(id, &leader_alive))
+            .collect()
+    }
+
+    fn view(&self, id: i32, leader_alive: &impl Fn(i32) -> bool) -> Option<RaidView> {
+        let raid = self.raids.get(&id)?;
+        let mut leaders = [0; 8];
+        let mut leader_count = 0;
+        for (&wave, &uid) in &raid.leaders {
+            if (0..8).contains(&wave) && leader_alive(uid) {
+                leaders[wave as usize] = uid;
+                leader_count += 1;
             }
         }
-        best.map(|(id, _)| id)
+        Some(RaidView {
+            id,
+            center: raid.center,
+            has_first_wave_spawned: raid.has_first_wave_spawned(),
+            is_between_waves: raid.is_between_waves(raid.total_raiders()),
+            is_victory: raid.is_victory(),
+            active: raid.active,
+            is_over: raid.is_over(),
+            is_loss: raid.is_loss(),
+            is_stopped: raid.is_stopped(),
+            enchant_odds: raid.enchant_odds(),
+            leaders,
+            leader_count,
+        })
     }
 
     /// 编成 `raids.dat` 的 `data` 复合标签，字段顺序照 `Raids.CODEC`。
@@ -853,9 +896,86 @@ fn uuid_from(raw: &Tag) -> Option<[u8; 16]> {
     Some(bytes)
 }
 
+/// `Raids.getNearbyRaid` 的选法：active、中心距离平方小于 `radius_sqr` 的最近一场，
+/// 距离相同时取先遍历到的（id 升序）。
+///
+/// How `Raids.getNearbyRaid` picks: the nearest active raid whose centre is within
+/// `radius_sqr` (squared), the first visited (lowest id) on a tie.
+fn nearest_active(
+    raids: impl Iterator<Item = (i32, BlockPos, bool)>,
+    center: BlockPos,
+    radius_sqr: f64,
+) -> Option<i32> {
+    let mut best: Option<(i32, f64)> = None;
+    for (id, raid_center, active) in raids {
+        if !active {
+            continue;
+        }
+        let dx = f64::from(raid_center.x) - f64::from(center.x);
+        let dy = f64::from(raid_center.y) - f64::from(center.y);
+        let dz = f64::from(raid_center.z) - f64::from(center.z);
+        let dist = dx * dx + dy * dy + dz * dz;
+        if dist < radius_sqr && best.is_none_or(|(_, d)| dist < d) {
+            best = Some((id, dist));
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+/// 在 [`Raids::views`] 拷出的快照上做 `getRaidAt(pos)`，和 [`Raids::view_at`] 同一个选法。
+///
+/// `getRaidAt(pos)` over the snapshots copied by [`Raids::views`], picking like
+/// [`Raids::view_at`].
+pub fn view_near(views: &[RaidView], pos: BlockPos) -> Option<RaidView> {
+    let id = nearest_active(
+        views.iter().map(|view| (view.id, view.center, view.active)),
+        pos,
+        f64::from(VALID_RAID_RADIUS_SQR),
+    )?;
+    views.iter().find(|view| view.id == id).copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 快照上的 `getRaidAt` 和直接查表一模一样：跳过不活跃的、按距离挑最近的、超出半径
+    /// 的不算，死了的队长不进 `leaders`。
+    ///
+    /// `getRaidAt` over the snapshots matches the table lookup exactly: inactive raids
+    /// are skipped, the nearest wins, raids beyond the radius do not count, and dead
+    /// leaders stay out of `leaders`.
+    #[test]
+    fn view_near_picks_like_view_at() {
+        let mut raids = Raids::new();
+        let near = Raid::new(BlockPos::new(0, 64, 0), DIFFICULTY_HARD);
+        let mut far = Raid::new(BlockPos::new(60, 64, 0), DIFFICULTY_HARD);
+        far.leaders.insert(0, 7);
+        far.leaders.insert(1, 8);
+        let mut stopped = Raid::new(BlockPos::new(30, 64, 0), DIFFICULTY_HARD);
+        stopped.active = false;
+        raids.raids.insert(1, near);
+        raids.raids.insert(2, far);
+        raids.raids.insert(3, stopped);
+        let alive = |uid: i32| uid == 7;
+        let views = raids.views(alive);
+        assert_eq!(views.len(), 3);
+        let mut found = std::collections::BTreeSet::new();
+        for x in (-140..=200).step_by(5) {
+            let pos = BlockPos::new(x, 64, 3);
+            let direct = raids.view_at(pos, alive);
+            assert_eq!(view_near(&views, pos), direct, "at {pos:?}");
+            if let Some(view) = direct {
+                found.insert(view.id);
+                if view.id == 2 {
+                    assert_eq!(view.leader_count, 1);
+                    assert_eq!(view.leaders[0], 7);
+                }
+            }
+        }
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(view_near(&views, BlockPos::new(500, 64, 0)), None);
+    }
 
     fn sample_raid(center: BlockPos, status: RaidStatus) -> Raid {
         let mut raid = Raid::new(center, DIFFICULTY_HARD);
