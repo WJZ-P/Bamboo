@@ -443,6 +443,11 @@ pub fn place_in_world(
             continue;
         }
         placed_positions.push(pos);
+        // `level.getBlockEntity(blockPos)` 为空（写下的方块没有方块实体）时官方整段跳过：
+        // 不取种子，也不 `loadWithComponents`。
+        // Vanilla skips the whole branch when `level.getBlockEntity(blockPos)` is null
+        // (the written block has no block entity): no seed draw, no `loadWithComponents`.
+        let nbt = nbt.filter(|_| super::jigsaw::place::has_block_entity(state));
         if let Some(mut nbt) = nbt {
             block_entities.push(pos);
             // `StructureTemplate.placeInWorld` 把模板里的 nbt 交给该位置的方块实体
