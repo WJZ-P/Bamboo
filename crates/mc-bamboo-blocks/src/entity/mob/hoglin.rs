@@ -268,6 +268,21 @@ pub(super) fn ambient_sound(mob: &Mob, converting: bool) -> Option<&'static str>
     ))
 }
 
+/// `Mob.playAmbientSound`（放进世界时那一声）：`zombify` 是所在维度的 `piglins_zombify`。
+/// 没有叫声时不取音高。
+///
+/// `Mob.playAmbientSound` (the call when added to the world): `zombify` is the dimension's
+/// `piglins_zombify`. No pitch is drawn when there is no sound.
+pub(super) fn play_ambient_sound(me: &mut crate::entity::Entity, mob: &mut Mob, zombify: bool) {
+    let converting = mob.mob_type == MobType::Hoglin
+        && !mob.hoglin.immune_to_zombification
+        && !mob.no_ai
+        && zombify;
+    if let Some(sound) = ambient_sound(mob, converting) {
+        super::living::make_sound(me, mob, sound);
+    }
+}
+
 /// `HoglinAi.getSoundForActivity`。
 ///
 /// `HoglinAi.getSoundForActivity`.
