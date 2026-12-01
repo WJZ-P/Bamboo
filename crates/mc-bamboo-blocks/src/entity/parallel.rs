@@ -1156,6 +1156,12 @@ fn run_pathfinding_phase(
 /// the tick-start snapshot for other entities but are positioned against their
 /// just-ticked vehicle.
 fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>) {
+    // 根实体不在实体 tick 范围（也没被丢掉）时，官方 `tickNonPassenger` 整个不跑，乘客
+    // 跟着载具一起不动；和精确驱动同一个判断。
+    // When the root is outside the entity-ticking range (and not discarded),
+    // vanilla never runs `tickNonPassenger`, so the passengers stay put with
+    // their vehicle; the same rule as the precise driver.
+    let mut root_frozen = false;
     for within in 0..tree.len() {
         let Some((public, state)) = tree[within].input.take() else {
             continue;
@@ -1163,6 +1169,18 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>) {
 
         let mut me = EntityRow { public, state }.into_entity();
         let is_root = within == 0;
+        if is_root {
+            root_frozen = !me.removed
+                && !shared
+                    .blocks
+                    .chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z));
+        } else if root_frozen {
+            let split = me.split();
+            tree[within].result.removed = split.public.removed;
+            tree[within].result.public = Some(split.public);
+            tree[within].result.state = Some(split.state);
+            continue;
+        }
         let vehicle_slot = tree[within].vehicle_slot;
         if !is_root {
             // `Entity.rideTick` 先把速度清零，再跑自己的 tick。

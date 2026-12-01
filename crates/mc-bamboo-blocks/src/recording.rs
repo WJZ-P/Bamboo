@@ -1700,6 +1700,10 @@ impl LevelEntities for Recording<'_> {
         self.level.put_entity(entity);
     }
 
+    fn mark_entity_chunk_dirty(&mut self, chunk: ChunkPos) {
+        self.level.mark_entity_chunk_dirty(chunk);
+    }
+
     fn live_entities(&self) -> Vec<Entity> {
         self.note_entities(11);
         let value = self.level.live_entities();

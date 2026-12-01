@@ -4729,21 +4729,42 @@ impl<'a> World<'a> {
         // 名单在本刻开头取一次：递归时按乘客表找人，新生成的实体这一刻不 tick。
         let uids = self.level.entity_uids();
         for (index, id) in uids.into_iter().enumerate() {
-            let Some(mut entity) = self.level.take_entity(id) else {
+            // 先只看公开数据，决定这一刻要不要把它取出来。
+            // Peek at the public data first to decide whether to take it out.
+            let mut peek = None;
+            self.level.with_entity_public(id, &mut |public| {
+                peek = Some((public.vehicle.is_some(), public.removed, public.position));
+            });
+            let Some((riding, removed, position)) = peek else {
                 continue;
             };
             // 乘客由根实体递归 tick，不再出现在 uid 升序的独立循环里。
-            if entity.vehicle.is_some() {
-                self.level.put_entity(entity);
+            // Passengers tick from their root, not in the uid loop.
+            if riding {
+                self.level
+                    .mark_entity_chunk_dirty(BlockPos::containing(position).chunk());
                 continue;
             }
-            // 所在区块不在实体 tick 范围时，官方跳过这一刻；实体仍留在世界里，
-            // 别的实体照常查得到它，位置和年龄都不动。
-            let ticks = !entity.removed
-                && self.level.chunk_ticks_entities(ChunkPos::containing(
-                    entity.position.x,
-                    entity.position.z,
-                ));
+            // 所在区块不在实体 tick 范围时，官方跳过这一刻（`ServerLevel.tick` 里
+            // `inEntityTickingRange` 为假就不进 `tickNonPassenger`），乘客也就跟着不动。
+            // 实体仍留在世界里，别的实体照常查得到它；这里连取出放回都不做。
+            //
+            // Outside the entity-ticking range vanilla skips the entity
+            // (`ServerLevel.tick` never reaches `tickNonPassenger` when
+            // `inEntityTickingRange` is false), so its passengers stay put too.
+            // It stays in the table, visible to others, and is not even taken out.
+            let ticks = !removed
+                && self
+                    .level
+                    .chunk_ticks_entities(ChunkPos::containing(position.x, position.z));
+            if !ticks && !removed {
+                self.level
+                    .mark_entity_chunk_dirty(BlockPos::containing(position).chunk());
+                continue;
+            }
+            let Some(mut entity) = self.level.take_entity(id) else {
+                continue;
+            };
             // 这一拍已经被别的实体丢掉的，官方不再 tick，名单里也不再留下。
             // An entity another one discarded earlier this tick is not ticked. Vanilla drops it from the list.
             if ticks {

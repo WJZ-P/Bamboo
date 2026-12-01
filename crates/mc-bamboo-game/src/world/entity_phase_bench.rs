@@ -12,6 +12,10 @@
 //! 环境变量：`BENCH_PLAYERS`（缺省 `1,20,100`）、`BENCH_MOBS`（缺省 `500,1000`）、
 //! `BENCH_WARMUP`（缺省 40 刻）、`BENCH_TICKS`（缺省 100 刻）。
 //!
+//! 第二个基准 `entity_phase_with_a_frozen_ring` 走已加载模式：20 名玩家站在中间，
+//! 生物铺满整片已加载的区域（视距 + 2），模拟距离取 `BENCH_SIM`（缺省 `8,4`），
+//! 模拟距离外的生物不在实体 tick 范围里。
+//!
 //! Entity phase and entity sync against mob count × players on the island
 //! (step 0 of the performance review). Cows and zombies stand on a stone
 //! platform at y = 63 (their boxes straddle the y = 64 section boundary), P
@@ -221,5 +225,145 @@ fn entity_phase_against_players_and_mobs() {
                 setup.as_secs_f64(),
             );
         }
+    }
+}
+
+/// 已加载模式的场景：`players` 名玩家站在出生点附近，模拟距离 `simulation`，
+/// 生物按网格铺满已加载的区块，站在超平坦的地面上。
+///
+/// The loaded-mode scene: players near spawn, simulation distance
+/// `simulation`, mobs on a grid over every loaded chunk, on the superflat ground.
+fn ring_scene(players: usize, mobs: usize, simulation: i32) -> Scene {
+    let mut server = Harness::new_with_island_threads(VIEW, true, 0);
+    server
+        .world
+        .master
+        .global
+        .clock_named_mut("minecraft:overworld")
+        .expect("主世界时钟")
+        .set_total_ticks(18_000);
+    server.world.publish_global();
+    server.apply_ticket_for_test(mc_bamboo_world::director::TicketOp::SimulationDistance(
+        simulation,
+    ));
+    let clients: Vec<Client> = (0..players)
+        .map(|index| server.join_with(&format!("bot{index}"), client_requesting(VIEW as i8)))
+        .collect();
+    server.tick();
+    for (index, client) in clients.iter().enumerate() {
+        server.confirm_teleport(client);
+        server.load_player(client);
+        // 玩家挤在出生区块周围 32 格见方里，加载 / 模拟范围都以这几个区块为中心。
+        let (x, z) = grid_point(index, players);
+        let position = Vec3::new(8.5 + x / 6.0, super::tests::SPAWN_Y, 8.5 + z / 6.0);
+        server.move_to_position(client, position);
+        server
+            .region()
+            .players
+            .get_mut(&client.id)
+            .expect("刚进服")
+            .game_mode = GameMode::Creative;
+    }
+    let mut scene = Scene { server, clients };
+    // 一直回确认，直到连着几刻既没有新的区块批次、也没有等着交付的区块。
+    let mut quiet = 0;
+    for _ in 0..1200 {
+        scene.server.tick();
+        let mut batches = 0;
+        for client in &scene.clients {
+            let finished = client
+                .take_ids()
+                .into_iter()
+                .filter(|&id| id == clientbound::CHUNK_BATCH_FINISHED)
+                .count();
+            for _ in 0..finished {
+                scene.server.acknowledge_batch(client, 64.0);
+            }
+            batches += finished;
+        }
+        quiet = if batches == 0 && scene.server.world.master.host.posted_len() == 0 {
+            quiet + 1
+        } else {
+            0
+        };
+        if quiet >= 5 {
+            break;
+        }
+    }
+    let reach = f64::from((VIEW + 2) * 16);
+    let side = (mobs as f64).sqrt().ceil().max(1.0) as usize;
+    let step = 2.0 * reach / side as f64;
+    for index in 0..side * side {
+        let (gx, gz) = (index % side, index / side);
+        let x = 8.0 - reach + (gx as f64 + 0.5) * step;
+        let z = 8.0 - reach + (gz as f64 + 0.5) * step;
+        let position = Vec3::new(x, super::tests::SPAWN_Y, z);
+        if !scene
+            .server
+            .world_region()
+            .chunks
+            .is_loaded(mc_bamboo_core::ChunkPos::containing(x, z))
+        {
+            continue;
+        }
+        let entity = if index % 2 == 0 {
+            Entity::cow(position)
+        } else {
+            Entity::zombie(position)
+        };
+        scene.server.spawn_entity(entity);
+    }
+    scene
+}
+
+/// 实体表里所在区块能 tick 实体的有几个。
+fn ticking_entities(server: &Harness) -> usize {
+    let region = server.world_region();
+    region
+        .entities
+        .iter_public()
+        .filter(|public| {
+            region
+                .tick_levels
+                .chunk_ticks_entities(mc_bamboo_core::ChunkPos::containing(
+                    public.position.x,
+                    public.position.z,
+                ))
+        })
+        .count()
+}
+
+#[test]
+#[ignore = "基准，用 release 手动跑"]
+fn entity_phase_with_a_frozen_ring() {
+    let simulations = list_from_env("BENCH_SIM", &[8, 4]);
+    let mobs = number_from_env("BENCH_RING_MOBS", 1000);
+    let warmup = number_from_env("BENCH_WARMUP", 40);
+    let ticks = number_from_env("BENCH_TICKS", 100).max(1);
+    for &simulation in &simulations {
+        let setup = Instant::now();
+        let mut scene = ring_scene(20, mobs, simulation as i32);
+        let setup = setup.elapsed();
+        for _ in 0..warmup {
+            scene.tick();
+        }
+        let before = scene.server.world_region().entities.len();
+        let ticking = ticking_entities(&scene.server);
+        let mut entity_phase = Vec::with_capacity(ticks);
+        let mut whole_tick = Vec::with_capacity(ticks);
+        for _ in 0..ticks {
+            let (entities, _, whole) = scene.tick();
+            entity_phase.push(entities);
+            whole_tick.push(whole);
+        }
+        let after = scene.server.world_region().entities.len();
+        let (entities_p50, entities_mean) = summary(entity_phase);
+        let (tick_p50, tick_mean) = summary(whole_tick);
+        println!(
+            "BENCH-RING sim={simulation} entities={before}->{after} ticking={ticking} \
+             entity_phase p50={entities_p50:.3}ms mean={entities_mean:.3}ms \
+             tick p50={tick_p50:.3}ms mean={tick_mean:.3}ms setup={:.1}s",
+            setup.as_secs_f64(),
+        );
     }
 }

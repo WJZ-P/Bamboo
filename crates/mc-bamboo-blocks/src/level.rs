@@ -686,6 +686,13 @@ pub trait LevelEntities {
     fn put_pathfinding(&mut self, _state: crate::entity::mob::pathfinding::PhaseState) {}
     fn take_entity(&mut self, uid: EntityUid) -> Option<Entity>;
     fn put_entity(&mut self, entity: Entity);
+    /// 实体这一刻留在表里没被取出来（乘客、不在实体 tick 范围的实体），但所在区块照
+    /// [`Self::put_entity`] 的老规矩标脏，存盘的行为不变。缺省什么都不做。
+    ///
+    /// The entity stayed in the table this tick (a passenger, or outside the
+    /// entity-ticking range), but its chunk is still marked dirty as
+    /// [`Self::put_entity`] would, so saving is unchanged. No-op by default.
+    fn mark_entity_chunk_dirty(&mut self, _chunk: ChunkPos) {}
     fn live_entities(&self) -> Vec<Entity>;
     /// 并行驱动用：算阶段读整张实体表，落地时只发布变了的那几行。
     fn entities_table(&self) -> &EntityStore;
@@ -848,6 +855,10 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
     fn put_entity(&mut self, entity: Entity) {
         self.mark_chunk_dirty(entity.block_position().chunk());
         self.entities_table_mut().put(entity);
+    }
+
+    fn mark_entity_chunk_dirty(&mut self, chunk: ChunkPos) {
+        self.mark_chunk_dirty(chunk);
     }
 
     fn live_entities(&self) -> Vec<Entity> {

@@ -937,6 +937,104 @@ fn a_riding_tree_is_identical_in_precise_and_parallel_modes() {
     }
 }
 
+/// 载具所在区块不在实体 tick 范围时，官方 `ServerLevel.tick` 不进 `tickNonPassenger`，
+/// 乘客的 `rideTick` 也就不跑：两个都不动、年龄不长。能 tick 的区块里同样一棵树照常跑，
+/// 乘客落到附着点上。精确驱动和并行驱动逐项一致。改坏确认：精确驱动对不 tick 的载具
+/// 照样调 `ride_tick_passengers` 时，冻结区块里乘客的年龄和位置都变了，这条失败。
+///
+/// Outside the entity-ticking range vanilla never reaches `tickNonPassenger`, so
+/// the passenger's `rideTick` does not run either: both stay put and do not age.
+/// The same tree in a ticking chunk runs as usual. Both drivers agree.
+#[test]
+fn a_frozen_vehicle_keeps_its_passengers_still_in_both_drivers() {
+    use crate::entity::mob::MobType;
+
+    let frozen = ChunkPos::new(0, 0);
+    let gated = SourceView::new(GatedSource {
+        floor_y: 63,
+        frozen,
+    });
+    // 两棵蜘蛛骑士：一棵在冻结的 0 号区块，一棵在 1 号区块。都没有 AI 和重力，
+    // 只看骑乘的驱动。
+    // Two spider jockeys, one in the frozen chunk 0 and one in chunk 1, without
+    // AI or gravity so only the riding drive shows.
+    fn setup(level: &mut TestLevel) {
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        for x in [0.5, 16.5] {
+            let mut vehicle = world.prepare_entity(Entity::by_mob_type(
+                MobType::Spider,
+                Vec3::new(x, 64.0, 0.5),
+            ));
+            let mut rider = world.prepare_entity(Entity::by_mob_type(
+                MobType::Skeleton,
+                Vec3::new(x, 64.0, 0.5),
+            ));
+            rider.vehicle = Some(vehicle.id);
+            rider.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.no_gravity = true;
+            });
+            vehicle.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.no_gravity = true;
+                mob.passengers.push(rider.id);
+            });
+            world.add_prepared_entity(vehicle);
+            world.add_prepared_entity(rider);
+        }
+    }
+    fn summary(entities: &[Entity]) -> Vec<(i32, Vec3, i32, Option<i32>)> {
+        entities
+            .iter()
+            .map(|me| (me.id, me.position, me.tick_count, me.vehicle))
+            .collect()
+    }
+
+    let precise = {
+        let mut level = TestLevel::new();
+        level.set_frozen(frozen, true);
+        setup(&mut level);
+        let mut ticks = BlockTicks::new();
+        for _ in 0..3 {
+            World::new(&mut level, &mut ticks).tick_entities();
+        }
+        World::new(&mut level, &mut ticks).live_entities()
+    };
+    let parallel = {
+        let mut level = TestLevel::new();
+        level.set_frozen(frozen, true);
+        setup(&mut level);
+        let mut ticks = BlockTicks::new();
+        let executor = WorkerPool::new("frozen-tree", 2).expect("起实体线程池");
+        for _ in 0..3 {
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&gated, &mut world, &executor);
+        }
+        World::new(&mut level, &mut ticks).live_entities()
+    };
+
+    assert_eq!(summary(&precise), summary(&parallel));
+    assert_eq!(precise.len(), 4);
+    for me in &precise {
+        let frozen_tree = me.position.x < 16.0;
+        if frozen_tree {
+            assert_eq!(me.tick_count, 0, "冻结的载具和乘客都不长年龄：{me:?}");
+            assert_eq!(me.position, Vec3::new(0.5, 64.0, 0.5), "{me:?}");
+        } else {
+            assert_eq!(me.tick_count, 3, "能 tick 的树照常跑：{me:?}");
+        }
+    }
+    let rider = precise
+        .iter()
+        .find(|me| me.vehicle.is_some() && me.position.x > 16.0)
+        .expect("能 tick 的乘客");
+    assert!(
+        (rider.position.y - (64.0 + 0.765 - 0.7)).abs() < 1.0e-6,
+        "{rider:?}"
+    );
+}
+
 /// 控制载具的骑手会借载具的导航/移动控制；借还只发生在同一棵树的这份活内部，
 /// 精确驱动和 1/2/8 线程的并行驱动必须逐位一致。玩家在 6 格外让骷髅真的寻路。
 ///
