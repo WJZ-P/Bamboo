@@ -743,8 +743,8 @@ impl MobType {
             (Self::Nautilus | Self::ZombieNautilus, baby) => nautilus::dimensions(baby),
             (Self::CopperGolem, baby) => copper_golem::dimensions(baby),
             (Self::Sniffer, baby) => sniffer::dimensions(baby),
-            // `EntityTypes.BREEZE`：`sized(0.6F, 1.77F).eyeHeight(1.385F)`。
-            (Self::Breeze, _) => (0.6, 1.77, 1.385),
+            // `EntityTypes.BREEZE`：`sized(0.6F, 1.77F).eyeHeight(1.3452F)`。
+            (Self::Breeze, _) => (0.6, 1.77, 1.3452),
             // `EntityTypes.VINDICATOR` / `RAVAGER`：眼高用官方缺省的 height*0.85。
             (Self::Vindicator, _) => (0.6, 1.95, 1.95 * 0.85),
             (Self::Ravager, _) => (1.95, 2.2, 2.2 * 0.85),
