@@ -349,8 +349,14 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             mob::thunder::copper_golem_hit(world, uid, bolt_uuid);
         }
         MobType::Pig => {
-            // 猪变僵尸猪灵不在这批的建模范围，按父类处理，README 记已知限制。
-            general_thunder_hit(world, uid, source);
+            // `Pig.thunderHit`：非和平时变成僵尸猪灵；和平难度或者转化失败才走父类。
+            // `Pig.thunderHit`: outside peaceful the pig becomes a zombified piglin; peaceful
+            // or a failed conversion falls back to the parent.
+            if world.level().difficulty_id() == 0
+                || !mob::thunder::pig_to_zombified_piglin(world, uid)
+            {
+                general_thunder_hit(world, uid, source);
+            }
         }
         _ => general_thunder_hit(world, uid, source),
     }
