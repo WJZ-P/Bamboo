@@ -128,24 +128,23 @@ fn other_stems() -> [(String, Tag); 2] {
     ]
 }
 
-/// 读档读到的 `data` 原样写回，只把缺的下界、末地 `LevelStem` 补上（老存档只写了主世界；
-/// 现在三个维度一直存在）。已有的维度一项不动。
+/// 读档读到的 `data` 原样写回。只有主世界一项的（Bamboo 以前写的，那时只有主世界）补上下界、
+/// 末地的 `LevelStem`（现在三个维度一直存在）；别的形状（官方存档、带自定义维度的）一项不动。
 ///
-/// Write a loaded `data` back verbatim, only adding the nether / end
-/// `LevelStem`s it lacks (older saves only wrote the overworld; all three
-/// dimensions now always exist). Existing entries are untouched.
+/// Write a loaded `data` back verbatim. One holding only the overworld (what
+/// Bamboo wrote while it had only the overworld) gains the nether and end
+/// `LevelStem`s (all three dimensions now always exist); any other shape
+/// (vanilla saves, custom dimensions) is left as it is.
 pub fn with_all_stems(data: Tag) -> Tag {
     let Tag::Compound(mut fields) = data else {
         return data;
     };
     if let Some((_, Tag::Compound(dimensions))) =
         fields.iter_mut().find(|(key, _)| key == "dimensions")
+        && let [(only, _)] = dimensions.as_slice()
+        && only == "minecraft:overworld"
     {
-        for (key, stem) in other_stems() {
-            if !dimensions.iter().any(|(existing, _)| *existing == key) {
-                dimensions.push((key, stem));
-            }
-        }
+        dimensions.extend(other_stems());
     }
     Tag::Compound(fields)
 }
@@ -364,12 +363,12 @@ mod tests {
         }
     }
 
-    /// 老存档只有主世界那一项：读得回来，写回时补上下界和末地，已有的一项不动；已经齐了的
-    /// 原样不变。
+    /// 老存档只有主世界那一项：读得回来，写回时补上下界和末地，已有的一项不动；已经齐了的、
+    /// 别的形状的（比如只缺末地）原样不变。
     ///
     /// An older save with only the overworld stem reads back; writing it back
     /// adds the nether and end and leaves the existing entry alone; a complete
-    /// one is unchanged.
+    /// one, or any other shape (say, only the end missing), is unchanged.
     #[test]
     fn overworld_only_saves_gain_the_missing_stems() {
         let full = encode(&WorldGenConfig {
@@ -388,6 +387,14 @@ mod tests {
         assert_eq!(decode(&old).unwrap().seed, 9);
         assert_eq!(with_all_stems(old), full);
         assert_eq!(with_all_stems(full.clone()), full);
+        let mut no_end = full.clone();
+        if let Tag::Compound(fields) = &mut no_end
+            && let Some((_, Tag::Compound(dimensions))) =
+                fields.iter_mut().find(|(key, _)| key == "dimensions")
+        {
+            dimensions.retain(|(key, _)| key != "minecraft:the_end");
+        }
+        assert_eq!(with_all_stems(no_end.clone()), no_end);
     }
 
     #[test]
