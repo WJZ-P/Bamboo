@@ -2553,9 +2553,9 @@ fn read_cell_on_disk(
 ) -> Option<Vec<u8>> {
     use mc_bamboo_storage::anvil::{RegionCompression, RegionFile, RegionPos};
     let directory = if kind == 0 {
-        dir.region_dir()
+        dir.region_dir(mc_bamboo_core::DimId::Overworld)
     } else {
-        dir.entities_dir()
+        dir.entities_dir(mc_bamboo_core::DimId::Overworld)
     };
     let path = directory.join(RegionPos::of(pos).file_name());
     if !path.exists() {
