@@ -128,7 +128,7 @@ fn spawn_in_dimension(config: &WorldGenConfig, pos: ChunkPos, column: &mut Regio
         .max()
         .map_or(1, |uid| uid.saturating_add(1));
     let (rows, preserved) =
-        crate::worldgen_entities::instantiate(tags, config.seed ^ 0x5350_4157_4e, pos, first_uid);
+        crate::worldgen_entities::instantiate(tags, config.seed ^ 0x0053_5041_574E, pos, first_uid);
     column.add_generated_entity_parts(rows, preserved);
 }
 

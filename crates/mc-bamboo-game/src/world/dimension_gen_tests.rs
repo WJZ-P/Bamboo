@@ -330,7 +330,7 @@ fn compare(
     world: &World,
     dim: DimId,
     positions: &[ChunkPos],
-) -> (Vec<(ChunkPos, &'static str)>, BTreeMap<ChunkPos, Cells>) {
+) -> (Differences, BTreeMap<ChunkPos, Cells>) {
     let config = world.master.host_setup.world_gen.for_dimension(dim);
     let mut differing = Vec::new();
     let mut out = BTreeMap::new();
@@ -357,16 +357,16 @@ fn compare(
     (differing, out)
 }
 
+/// 不一样的区块和哪一项不一样。 Differing chunks and what differs.
+type Differences = Vec<(ChunkPos, &'static str)>;
+
 /// 下界、末地都生成以后和纯函数比。
 /// Generate the nether and the end and compare with the pure functions.
 fn generate_and_compare(
     threads: usize,
     breaks: Option<DimBreak>,
     host_break: Option<GenerationBreak>,
-) -> (
-    Vec<(ChunkPos, &'static str)>,
-    BTreeMap<(DimId, ChunkPos), Cells>,
-) {
+) -> (Differences, BTreeMap<(DimId, ChunkPos), Cells>) {
     let (mut world, inbox) = generation_world(threads, None, breaks);
     let mut differing = Vec::new();
     let mut cells = BTreeMap::new();

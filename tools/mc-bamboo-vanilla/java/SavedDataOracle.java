@@ -289,17 +289,66 @@ public final class SavedDataOracle {
             }
             WorldGenSettings parsed = WorldGenSettings.CODEC.parse(ops, noiseData).getOrThrow();
             var noiseStem = parsed.dimensions().get(net.minecraft.world.level.dimension.LevelStem.OVERWORLD);
-            if (noiseStem.isEmpty() || !(noiseStem.get().generator() instanceof NoiseBasedChunkGenerator noise)) {
-                throw new IllegalStateException("noise world_gen_settings.dat overworld is not minecraft:noise");
+            if (noiseStem.isEmpty()) {
+                throw new IllegalStateException("world_gen_settings.dat has no overworld stem");
             }
-            boolean overworldPreset = noise.getBiomeSource() instanceof MultiNoiseBiomeSource mn
-                    && mn.stable(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
             JsonObject ng = new JsonObject();
-            ng.addProperty("generator", "minecraft:noise");
-            ng.addProperty("settings", noise.generatorSettings().unwrapKey()
-                    .map(k -> k.identifier().toString()).orElse(""));
-            ng.addProperty("biome_source", overworldPreset ? "minecraft:multi_noise" : "other");
-            ng.addProperty("preset", overworldPreset ? "minecraft:overworld" : "other");
+            if (noiseStem.get().generator() instanceof NoiseBasedChunkGenerator noise) {
+                boolean overworldPreset = noise.getBiomeSource() instanceof MultiNoiseBiomeSource mn
+                        && mn.stable(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+                ng.addProperty("generator", "minecraft:noise");
+                ng.addProperty("settings", noise.generatorSettings().unwrapKey()
+                        .map(k -> k.identifier().toString()).orElse(""));
+                ng.addProperty("biome_source", overworldPreset ? "minecraft:multi_noise" : "other");
+                ng.addProperty("preset", overworldPreset ? "minecraft:overworld" : "other");
+            } else if (noiseStem.get().generator() instanceof FlatLevelSource) {
+                // Bamboo 自己编的超平坦世界：主世界只报类型，三个 LevelStem 在下面逐项报。
+                ng.addProperty("generator", "minecraft:flat");
+                ng.addProperty("settings", "");
+                ng.addProperty("biome_source", "");
+                ng.addProperty("preset", "");
+            } else {
+                throw new IllegalStateException("world_gen_settings.dat overworld is neither noise nor flat");
+            }
+            // 每个 LevelStem 照官方 codec 解出来的形状：维度类型键、生成器、噪声设置、群系源。
+            // Each LevelStem as the official codec decodes it.
+            JsonArray stems = new JsonArray();
+            for (var entry : parsed.dimensions().dimensions().entrySet()) {
+                JsonObject stemJson = new JsonObject();
+                stemJson.addProperty("key", entry.getKey().identifier().toString());
+                stemJson.addProperty("type", entry.getValue().type().unwrapKey()
+                        .map(k -> k.identifier().toString()).orElse(""));
+                var generator = entry.getValue().generator();
+                String genType;
+                String genSettings = "";
+                String source = "";
+                if (generator instanceof NoiseBasedChunkGenerator stemNoise) {
+                    genType = "minecraft:noise";
+                    genSettings = stemNoise.generatorSettings().unwrapKey()
+                            .map(k -> k.identifier().toString()).orElse("");
+                    var biomeSource = stemNoise.getBiomeSource();
+                    if (biomeSource instanceof MultiNoiseBiomeSource multi) {
+                        source = multi.stable(MultiNoiseBiomeSourceParameterLists.OVERWORLD)
+                                ? "minecraft:multi_noise/minecraft:overworld"
+                                : multi.stable(MultiNoiseBiomeSourceParameterLists.NETHER)
+                                        ? "minecraft:multi_noise/minecraft:nether"
+                                        : "minecraft:multi_noise/other";
+                    } else if (biomeSource instanceof net.minecraft.world.level.biome.TheEndBiomeSource) {
+                        source = "minecraft:the_end";
+                    } else {
+                        source = "other";
+                    }
+                } else if (generator instanceof FlatLevelSource) {
+                    genType = "minecraft:flat";
+                } else {
+                    genType = "other";
+                }
+                stemJson.addProperty("generator", genType);
+                stemJson.addProperty("settings", genSettings);
+                stemJson.addProperty("biome_source", source);
+                stems.add(stemJson);
+            }
+            ng.add("stems", stems);
             ng.addProperty("seed", parsed.options().seed());
             ng.addProperty("generate_structures", parsed.options().generateStructures());
             ng.addProperty("bonus_chest", parsed.options().generateBonusChest());

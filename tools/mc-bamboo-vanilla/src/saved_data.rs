@@ -94,8 +94,10 @@ struct GenReport {
     biome: String,
 }
 
-/// 官方 `WorldGenSettings.CODEC` 解出的 `minecraft:noise` 生成器形状。
-/// Shape of a `minecraft:noise` generator decoded by the official codec.
+/// 官方 `WorldGenSettings.CODEC` 解出的 Bamboo 世界生成设置：主世界生成器的形状和全部
+/// `LevelStem`。
+/// A Bamboo world-gen settings file as the official codec decodes it: the
+/// overworld generator's shape and every `LevelStem`.
 #[derive(Debug, Deserialize)]
 struct NoiseGenReport {
     generator: String,
@@ -105,6 +107,20 @@ struct NoiseGenReport {
     seed: i64,
     generate_structures: bool,
     bonus_chest: bool,
+    stems: Vec<StemReport>,
+}
+
+/// 一个 `LevelStem`：键、维度类型、生成器类型、噪声设置、群系源（多噪声带预设）。
+/// One `LevelStem`: key, dimension type, generator type, noise settings and
+/// biome source (multi-noise with its preset).
+#[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+struct StemReport {
+    key: String,
+    #[serde(rename = "type")]
+    kind: String,
+    generator: String,
+    settings: String,
+    biome_source: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -183,6 +199,75 @@ fn decode(
     let text = String::from_utf8(output.stdout)
         .map_err(|error| format!("official oracle stdout is not UTF-8: {error}"))?;
     serde_json::from_str(&text).map_err(|error| format!("bad oracle JSON {text:?}: {error}"))
+}
+
+/// 官方 codec 解出的三个 `LevelStem` 要和 Bamboo 写的逐项一样：主世界照这一局的世界类型，
+/// 下界、末地照官方世界预设。
+///
+/// The three stems the official codec decodes must match what Bamboo wrote:
+/// the overworld per the level type, the nether and end per the vanilla presets.
+fn check_stems(
+    config: &WorldGenConfig,
+    settings: &str,
+    got: &NoiseGenReport,
+) -> Result<(), String> {
+    let overworld = if config.level_type.is_flat() {
+        if got.generator != "minecraft:flat" {
+            return Err(format!("flat generator shape differs: {got:?}"));
+        }
+        StemReport {
+            key: "minecraft:overworld".to_owned(),
+            kind: "minecraft:overworld".to_owned(),
+            generator: "minecraft:flat".to_owned(),
+            settings: String::new(),
+            biome_source: String::new(),
+        }
+    } else {
+        if got.generator != "minecraft:noise"
+            || got.settings != *settings
+            || got.biome_source != "minecraft:multi_noise"
+            || got.preset != "minecraft:overworld"
+        {
+            return Err(format!("noise generator shape differs: {got:?}"));
+        }
+        StemReport {
+            key: "minecraft:overworld".to_owned(),
+            kind: "minecraft:overworld".to_owned(),
+            generator: "minecraft:noise".to_owned(),
+            settings: (*settings).to_owned(),
+            biome_source: "minecraft:multi_noise/minecraft:overworld".to_owned(),
+        }
+    };
+    // 三个维度的 `LevelStem` 都在、形状照官方世界预设（官方的维度表是 `HashMap`，先后不定，
+    // 排序后比）。
+    // All three stems are present and shaped like the vanilla world presets
+    // (vanilla's map is a `HashMap` with no fixed order, so compare sorted).
+    let mut want = vec![
+        overworld,
+        StemReport {
+            key: "minecraft:the_nether".to_owned(),
+            kind: "minecraft:the_nether".to_owned(),
+            generator: "minecraft:noise".to_owned(),
+            settings: "minecraft:nether".to_owned(),
+            biome_source: "minecraft:multi_noise/minecraft:nether".to_owned(),
+        },
+        StemReport {
+            key: "minecraft:the_end".to_owned(),
+            kind: "minecraft:the_end".to_owned(),
+            generator: "minecraft:noise".to_owned(),
+            settings: "minecraft:end".to_owned(),
+            biome_source: "minecraft:the_end".to_owned(),
+        },
+    ];
+    want.sort();
+    let mut stems: Vec<&StemReport> = got.stems.iter().collect();
+    stems.sort();
+    if stems != want.iter().collect::<Vec<_>>() {
+        return Err(format!(
+            "level stems differ for {settings:?}: official {stems:?}, expected {want:?}"
+        ));
+    }
+    Ok(())
 }
 
 fn check_rule(report: &Report, name: &str, kind: &str, value: &Value) -> Result<(), String> {
@@ -477,6 +562,18 @@ pub fn run(java: &str) -> Result<(), String> {
             "minecraft:amplified",
         ),
     ];
+    // 超平坦也要写全三个 LevelStem：Bamboo 自己编的一份也交给官方 codec。
+    // Superflat writes all three stems too: Bamboo's own encoding goes to the codec.
+    let mut noise_cases = noise_cases;
+    noise_cases.push((
+        WorldGenConfig {
+            seed: 5,
+            level_type: LevelType::Flat,
+            generate_structures: true,
+            ..WorldGenConfig::default()
+        },
+        "",
+    ));
     let mut noise_paths: Vec<PathBuf> = Vec::with_capacity(noise_cases.len());
     for (index, (config, _)) in noise_cases.iter().enumerate() {
         let path = dir.join(format!("noise_world_gen_settings_{index}.dat"));
@@ -651,13 +748,7 @@ pub fn run(java: &str) -> Result<(), String> {
         ));
     }
     for ((config, settings), got) in noise_cases.iter().zip(&report.noise_generators) {
-        if got.generator != "minecraft:noise"
-            || got.settings != *settings
-            || got.biome_source != "minecraft:multi_noise"
-            || got.preset != "minecraft:overworld"
-        {
-            return Err(format!("noise generator shape differs: {got:?}"));
-        }
+        check_stems(config, settings, got)?;
         if got.seed != config.seed
             || got.generate_structures != config.generate_structures
             || got.bonus_chest
@@ -692,6 +783,37 @@ pub fn run(java: &str) -> Result<(), String> {
             "official codec accepted a noise world_gen_settings.dat with a broken generator type"
                 .to_owned(),
         );
+    }
+
+    // 2b. 改坏确认：少写末地的 `LevelStem`（官方 codec 照样收），逐项比较必须报出来。
+    // Break check: drop the end stem (the codec still accepts it); the stem
+    // comparison must report it.
+    let missing_end_path = dir.join("noise_world_gen_settings_missing_end.dat");
+    let mut missing_end = mc_bamboo_game::world_gen_settings_sample(&noise_cases[0].0);
+    if let Tag::Compound(fields) = &mut missing_end
+        && let Some((_, Tag::Compound(dimensions))) =
+            fields.iter_mut().find(|(key, _)| key == "dimensions")
+    {
+        dimensions.retain(|(key, _)| key != "minecraft:the_end");
+    }
+    write_saved_data_at(&missing_end_path, &missing_end)
+        .map_err(|error| format!("cannot write world_gen_settings.dat without the end: {error}"))?;
+    let report_missing = decode(
+        java,
+        &game_rules_path,
+        &world_border_path,
+        &world_clocks_path,
+        &raids_path,
+        &world_gen_path,
+        &wandering_trader_path,
+        &[missing_end_path.as_path()],
+    )?;
+    let missing = report_missing
+        .noise_generators
+        .first()
+        .ok_or("no report for the file without the end stem")?;
+    if check_stems(&noise_cases[0].0, noise_cases[0].1, missing).is_ok() {
+        return Err("a world_gen_settings.dat without the end stem was not caught".to_owned());
     }
 
     // 3. 故意写坏一个键名，官方 codec 必须报错（非 0 退出）。
@@ -785,7 +907,7 @@ pub fn run(java: &str) -> Result<(), String> {
 
     let _ = fs::remove_dir_all(&dir);
     println!(
-        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat and the flat and three noise world_gen_settings.dat match the official codecs; broken keys, broken raid status and broken noise generator rejected"
+        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
     );
     Ok(())
 }

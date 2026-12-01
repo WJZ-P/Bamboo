@@ -1,19 +1,24 @@
 //! `data/minecraft/world_gen_settings.dat` 的 `data` 复合标签读写。
 //!
 //! 形状照官方 `WorldGenSettings.CODEC`：`seed` / `generate_structures` /
-//! `bonus_chest` 三个 `WorldOptions` 字段，加 `dimensions` 里主世界的 `LevelStem`
-//! （`type` + `generator`）。`generator` 要么是 `minecraft:flat`（`FlatLevelGeneratorSettings`
-//! 的 `settings`），要么是 `minecraft:noise`（`biome_source` + `settings` 注册名）。
+//! `bonus_chest` 三个 `WorldOptions` 字段，加 `dimensions` 里三个维度的 `LevelStem`
+//! （`type` + `generator`，`WorldGenSettings.of` 取整张 `LEVEL_STEM` 注册表）。主世界的
+//! `generator` 要么是 `minecraft:flat`（`FlatLevelGeneratorSettings` 的 `settings`），要么是
+//! `minecraft:noise`（`biome_source` + `settings` 注册名）；下界、末地在官方的每个世界预设里都是
+//! 同一份噪声生成器（下界多噪声预设 / `TheEndBiomeSource`）。
 //! 新世界把它写进 `data/`，读档时从存档里取种子和世界类型而不是重新用
 //! `server.properties`（官方也是这样固定随机种子的）。
 //!
 //! Read/write the `data` compound of `data/minecraft/world_gen_settings.dat`.
 //! Shape follows vanilla `WorldGenSettings.CODEC`: the three `WorldOptions`
-//! fields (`seed` / `generate_structures` / `bonus_chest`) plus `dimensions`'s
-//! overworld `LevelStem` (`type` + `generator`). The generator is either
-//! `minecraft:flat` (a `FlatLevelGeneratorSettings` `settings`) or
-//! `minecraft:noise` (`biome_source` + a `settings` id). A new world writes it
-//! to `data/`; on reload the seed and level type come from it rather than from
+//! fields (`seed` / `generate_structures` / `bonus_chest`) plus the three
+//! dimensions' `LevelStem`s in `dimensions` (`type` + `generator`;
+//! `WorldGenSettings.of` takes the whole `LEVEL_STEM` registry). The overworld
+//! generator is either `minecraft:flat` (a `FlatLevelGeneratorSettings`
+//! `settings`) or `minecraft:noise` (`biome_source` + a `settings` id); every
+//! vanilla world preset gives the nether and end the same noise generators (the
+//! nether multi-noise preset / `TheEndBiomeSource`). A new world writes it to
+//! `data/`; on reload the seed and level type come from it rather than from
 //! `server.properties` (this is how vanilla fixes a random seed too).
 
 use mc_bamboo_data::{block_by_name, block_of_state, registries};
@@ -69,6 +74,8 @@ pub fn encode(config: &WorldGenConfig) -> Tag {
         ("type".to_owned(), string_tag("minecraft:overworld")),
         ("generator".to_owned(), generator),
     ]);
+    let mut dimensions = vec![("minecraft:overworld".to_owned(), overworld)];
+    dimensions.extend(other_stems());
     Tag::Compound(vec![
         ("bonus_chest".to_owned(), Tag::Byte(0)),
         ("seed".to_owned(), Tag::Long(config.seed)),
@@ -76,11 +83,71 @@ pub fn encode(config: &WorldGenConfig) -> Tag {
             "generate_structures".to_owned(),
             Tag::Byte(i8::from(config.generate_structures)),
         ),
-        (
-            "dimensions".to_owned(),
-            Tag::Compound(vec![("minecraft:overworld".to_owned(), overworld)]),
-        ),
+        ("dimensions".to_owned(), Tag::Compound(dimensions)),
     ])
+}
+
+/// 下界、末地的 `LevelStem`（`WorldPresets$Bootstrap`：每个世界预设都一样）。
+///
+/// The nether and end `LevelStem`s (`WorldPresets$Bootstrap`: the same in every
+/// world preset).
+fn other_stems() -> [(String, Tag); 2] {
+    let stem = |dimension_type: &str, biome_source: Tag, settings: &str| {
+        Tag::Compound(vec![
+            ("type".to_owned(), string_tag(dimension_type)),
+            (
+                "generator".to_owned(),
+                Tag::Compound(vec![
+                    ("type".to_owned(), string_tag("minecraft:noise")),
+                    ("biome_source".to_owned(), biome_source),
+                    ("settings".to_owned(), string_tag(settings)),
+                ]),
+            ),
+        ])
+    };
+    [
+        (
+            "minecraft:the_nether".to_owned(),
+            stem(
+                "minecraft:the_nether",
+                Tag::Compound(vec![
+                    ("type".to_owned(), string_tag("minecraft:multi_noise")),
+                    ("preset".to_owned(), string_tag("minecraft:nether")),
+                ]),
+                "minecraft:nether",
+            ),
+        ),
+        (
+            "minecraft:the_end".to_owned(),
+            stem(
+                "minecraft:the_end",
+                Tag::Compound(vec![("type".to_owned(), string_tag("minecraft:the_end"))]),
+                "minecraft:end",
+            ),
+        ),
+    ]
+}
+
+/// 读档读到的 `data` 原样写回，只把缺的下界、末地 `LevelStem` 补上（老存档只写了主世界；
+/// 现在三个维度一直存在）。已有的维度一项不动。
+///
+/// Write a loaded `data` back verbatim, only adding the nether / end
+/// `LevelStem`s it lacks (older saves only wrote the overworld; all three
+/// dimensions now always exist). Existing entries are untouched.
+pub fn with_all_stems(data: Tag) -> Tag {
+    let Tag::Compound(mut fields) = data else {
+        return data;
+    };
+    if let Some((_, Tag::Compound(dimensions))) =
+        fields.iter_mut().find(|(key, _)| key == "dimensions")
+    {
+        for (key, stem) in other_stems() {
+            if !dimensions.iter().any(|(existing, _)| *existing == key) {
+                dimensions.push((key, stem));
+            }
+        }
+    }
+    Tag::Compound(fields)
 }
 
 fn string_tag(value: &str) -> Tag {
@@ -245,6 +312,83 @@ fn decode_flat(generator: &Tag) -> FlatSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `dimensions` 里的键，按写出的先后。 The `dimensions` keys in written order.
+    fn stem_keys(data: &Tag) -> Vec<String> {
+        match field(data, "dimensions") {
+            Some(Tag::Compound(entries)) => entries.iter().map(|(key, _)| key.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 写出三个维度的 `LevelStem`：下界是 `minecraft:nether` 噪声设置 + 下界多噪声预设，末地是
+    /// `minecraft:end` + `TheEndBiomeSource`，维度类型键照各自的维度；超平坦世界也一样。
+    /// 改坏确认：少写一个就会被测出来（这条断言本身）。
+    ///
+    /// All three `LevelStem`s are written: the nether with the `minecraft:nether`
+    /// settings and the nether multi-noise preset, the end with `minecraft:end`
+    /// and `TheEndBiomeSource`; superflat worlds too.
+    #[test]
+    fn every_world_writes_the_three_level_stems() {
+        for level_type in [LevelType::Normal, LevelType::Flat, LevelType::Amplified] {
+            let data = encode(&WorldGenConfig {
+                level_type,
+                ..WorldGenConfig::default()
+            });
+            assert_eq!(
+                stem_keys(&data),
+                [
+                    "minecraft:overworld",
+                    "minecraft:the_nether",
+                    "minecraft:the_end"
+                ]
+            );
+            let dimensions = field(&data, "dimensions").unwrap();
+            let nether = field(dimensions, "minecraft:the_nether").unwrap();
+            assert_eq!(string(nether, "type"), Some("minecraft:the_nether"));
+            let generator = field(nether, "generator").unwrap();
+            assert_eq!(string(generator, "type"), Some("minecraft:noise"));
+            assert_eq!(string(generator, "settings"), Some("minecraft:nether"));
+            let source = field(generator, "biome_source").unwrap();
+            assert_eq!(string(source, "type"), Some("minecraft:multi_noise"));
+            assert_eq!(string(source, "preset"), Some("minecraft:nether"));
+            let end = field(dimensions, "minecraft:the_end").unwrap();
+            assert_eq!(string(end, "type"), Some("minecraft:the_end"));
+            let generator = field(end, "generator").unwrap();
+            assert_eq!(string(generator, "settings"), Some("minecraft:end"));
+            let source = field(generator, "biome_source").unwrap();
+            assert_eq!(string(source, "type"), Some("minecraft:the_end"));
+            // 读回只看主世界那一项，下界和末地的不影响。
+            // Reading back only looks at the overworld stem.
+            assert_eq!(decode(&data).unwrap().level_type, level_type);
+        }
+    }
+
+    /// 老存档只有主世界那一项：读得回来，写回时补上下界和末地，已有的一项不动；已经齐了的
+    /// 原样不变。
+    ///
+    /// An older save with only the overworld stem reads back; writing it back
+    /// adds the nether and end and leaves the existing entry alone; a complete
+    /// one is unchanged.
+    #[test]
+    fn overworld_only_saves_gain_the_missing_stems() {
+        let full = encode(&WorldGenConfig {
+            seed: 9,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        });
+        let mut old = full.clone();
+        if let Tag::Compound(fields) = &mut old
+            && let Some((_, Tag::Compound(dimensions))) =
+                fields.iter_mut().find(|(key, _)| key == "dimensions")
+        {
+            dimensions.retain(|(key, _)| key == "minecraft:overworld");
+        }
+        assert_eq!(stem_keys(&old), ["minecraft:overworld"]);
+        assert_eq!(decode(&old).unwrap().seed, 9);
+        assert_eq!(with_all_stems(old), full);
+        assert_eq!(with_all_stems(full.clone()), full);
+    }
 
     #[test]
     fn noise_round_trips_seed_structures_and_level_type() {
