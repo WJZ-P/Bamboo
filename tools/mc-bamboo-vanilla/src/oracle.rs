@@ -140,7 +140,8 @@ impl Rule {
                 "case: the official code asked for a position derived random source"
             }
             Self::Explosion => {
-                "case: explosions are out of scope (respawn anchor in the overworld)"
+                "case: explosions in random cases are out of scope (respawn anchors outside \
+                 the Nether, beds in the Nether and the End); the fixed dimension cases run them"
             }
             Self::Worldgen => {
                 "case: the official code reached world generation Bamboo does not place live \
