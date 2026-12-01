@@ -287,6 +287,14 @@ pub trait BlockView {
         63
     }
 
+    /// 所在维度的事实表，同 `Level::dimension`。缺省主世界；包着别的视图的实现要转发。
+    ///
+    /// The dimension's fact table, as `Level::dimension`. Defaults to the
+    /// overworld; views wrapping another view must forward.
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        &mc_bamboo_data::dimension::OVERWORLD
+    }
+
     /// `canSeeSky(pos)`：天空光是 15 就看得见天。
     fn can_see_sky(&self, _pos: BlockPos) -> bool {
         false
@@ -765,6 +773,10 @@ impl BlockView for World<'_> {
 
     fn sea_level(&self) -> i32 {
         World::sea_level(self)
+    }
+
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        World::dimension(self)
     }
 
     fn motion_blocking_y(&self, pos: BlockPos) -> i32 {

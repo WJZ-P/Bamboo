@@ -26,7 +26,7 @@ use mc_bamboo_protocol::{
 };
 
 /// 主世界的维度名，官方 `ServerPlayer.addAdditionalSaveData` 的 `Dimension`。
-pub const OVERWORLD: &str = "minecraft:overworld";
+pub const OVERWORLD: &str = mc_bamboo_core::DimId::Overworld.key();
 /// `version` 里游戏模式合法值之外的兜底：官方 `ByIdMap` 的 ZERO 策略折回生存模式。
 const DEFAULT_GAME_TYPE: i32 = 0;
 /// 官方 `Player.getScore` 的默认值。

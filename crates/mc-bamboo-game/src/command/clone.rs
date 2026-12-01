@@ -326,7 +326,7 @@ fn clone_command(
     // 只有一个维度：命令树里的 `sourceDimension` / `targetDimension` 必须等于主世界。
     for name in ["sourceDimension", "targetDimension"] {
         if let Some(dimension) = parsed.get(name).and_then(|value| value.as_str())
-            && dimension != crate::region::DIMENSION
+            && dimension != region.facts.key
         {
             return Err(fail("argument.dimension.invalid"));
         }

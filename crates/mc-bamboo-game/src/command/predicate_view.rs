@@ -647,7 +647,7 @@ impl LevelView for CommandLevel<'_> {
     }
 
     fn dimension(&self) -> Option<&'static str> {
-        Some(crate::region::DIMENSION)
+        Some(self.region.facts.key)
     }
 
     /// `LevelReader.getMaxLocalRawBrightness(pos)`：水平越界按官方返回 15，

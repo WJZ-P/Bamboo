@@ -14,6 +14,11 @@ use std::sync::LazyLock;
 /// 配方表的数据结构和官方数据包导出的全部配方。
 pub mod recipe;
 
+/// 三个原版维度的事实表（`DimensionType`、维度层环境属性、海平面）。
+///
+/// The fact tables of the three vanilla dimensions.
+pub mod dimension;
+
 /// 画的变体尺寸、名字查询和 `#placeable` 标签顺序。
 ///
 /// Painting variant dimensions, lookups and `#placeable` tag order.

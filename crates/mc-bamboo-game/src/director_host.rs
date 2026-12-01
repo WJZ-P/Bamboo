@@ -4350,7 +4350,10 @@ mod tests {
         let io = ChunkIo::open(&dir).unwrap();
         // 先起 IO 线程再把 region/entities/ 换成普通文件，令写必然失败。
         // Replace the region dirs with files only after the thread is up.
-        for directory in [dir.region_dir(), dir.entities_dir()] {
+        for directory in [
+            dir.region_dir(mc_bamboo_core::DimId::Overworld),
+            dir.entities_dir(mc_bamboo_core::DimId::Overworld),
+        ] {
             std::fs::remove_dir(&directory).unwrap();
             std::fs::write(&directory, b"not a directory").unwrap();
         }

@@ -41,6 +41,10 @@ pub(crate) struct ReadOnlyWorld<'a> {
     /// 和精确驱动共用的实体 tick 集合，两种驱动跳过的实体必须一样。
     pub(crate) tick_levels: &'a TickLevels,
     pub(crate) facts: ViewFacts,
+    /// 这个岛所在维度的事实表。
+    ///
+    /// The island's dimension facts.
+    pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
     /// 盖子开着的潜影盒位置。`isFaceSturdy` 要读，别的方块实体数据算阶段用不到。
     pub(crate) open_shulker_boxes: BTreeSet<BlockPos>,
     /// 移动中活塞的碰撞形状。`isFaceSturdy` 读它，和精确驱动从方块实体表里
@@ -86,6 +90,10 @@ impl BlockSource for ReadOnlyWorld<'_> {
 
     fn facts(&self) -> ViewFacts {
         self.facts
+    }
+
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        self.dimension
     }
 
     fn block_change_stamp(&self) -> u64 {
@@ -478,6 +486,7 @@ mod tests {
                     sea_level,
                     ..ViewFacts::default()
                 },
+                dimension: region.facts,
                 open_shulker_boxes: BTreeSet::new(),
                 moving_piston_shapes: BTreeMap::new(),
                 shulker_box_shapes: BTreeMap::new(),

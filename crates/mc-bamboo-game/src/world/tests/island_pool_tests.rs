@@ -303,7 +303,7 @@ fn saved_blocks(root: &std::path::Path, at: [BlockPos; 2]) -> [u32; 2] {
     };
     let chunk = ChunkPos::new(0, 0);
     let mut region = open_region(
-        WorldDir::new(root).region_dir(),
+        WorldDir::new(root).region_dir(mc_bamboo_core::DimId::Overworld),
         RegionPos::of(chunk),
         RegionCompression::Zlib,
     )

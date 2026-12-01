@@ -8,9 +8,9 @@ use std::{
 };
 
 use crate::extract::{
-    BiomeClimateFact, Block, BlockField, BlockPredicate, CompostLayers, ExtractedIngredient,
-    ExtractedPotionIngredient, ExtractedRecipe, ExtractedRecipeKind, ExtractedShape,
-    ExtractedStack, FieldValue, GameRuleFact, HeightmapType, Item, LevelValueJson,
+    BedRuleFact, BiomeClimateFact, Block, BlockField, BlockPredicate, CompostLayers, DimensionFact,
+    ExtractedIngredient, ExtractedPotionIngredient, ExtractedRecipe, ExtractedRecipeKind,
+    ExtractedShape, ExtractedStack, FieldValue, GameRuleFact, HeightmapType, Item, LevelValueJson,
     LootConditionJson, Property, PropertyKind, SlotRangeFact, StateProvider, TagGroup,
     TypedLevelJson, ValueEffectJson, VersionData,
 };
@@ -82,6 +82,7 @@ pub fn write_all(data: &VersionData, output_dir: &Path) -> Result<(), String> {
     write_file(output_dir, "registries.rs", &registries_file(data))?;
     write_file(output_dir, "entity_types.rs", &entity_types_file(data))?;
     write_file(output_dir, "environment.rs", &environment_file(data)?)?;
+    write_file(output_dir, "dimensions.rs", &dimensions_file(data)?)?;
     write_file(
         output_dir,
         "component_registries.rs",
@@ -1189,6 +1190,161 @@ fn environment_file(data: &VersionData) -> Result<String, String> {
     Ok(out)
 }
 
+/// 三个原版维度的事实表常量，类型在 `mc-bamboo-data/src/dimension.rs`。
+///
+/// The three vanilla dimension fact tables; the types live in
+/// `mc-bamboo-data/src/dimension.rs`.
+fn dimensions_file(data: &VersionData) -> Result<String, String> {
+    const DIMS: [(&str, &str, &str); 3] = [
+        ("OVERWORLD", "Overworld", "minecraft:overworld"),
+        ("NETHER", "Nether", "minecraft:the_nether"),
+        ("END", "End", "minecraft:the_end"),
+    ];
+    if data.dimensions.len() != DIMS.len() {
+        return Err(format!(
+            "expected 3 dimensions, got {}",
+            data.dimensions.len()
+        ));
+    }
+    let types = data
+        .synced_registries
+        .iter()
+        .find(|registry| registry.name == DIMENSION_TYPE_REGISTRY)
+        .ok_or("the synced registries have no minecraft:dimension_type")?;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "use crate::dimension::{{BedRule, BedRuleTest, DimId, DimensionAttributes, DimensionFacts, LightTest}};"
+    );
+    for ((name, variant, key), fact) in DIMS.into_iter().zip(&data.dimensions) {
+        if fact.key != key {
+            return Err(format!(
+                "dimension {} is out of order, expected {key}",
+                fact.key
+            ));
+        }
+        let synced = types
+            .entries
+            .iter()
+            .position(|entry| *entry == fact.type_key);
+        if synced.and_then(|id| i32::try_from(id).ok()) != Some(fact.type_id) {
+            return Err(format!(
+                "{key}: dimension type {} has id {} but the synced registry says {synced:?}",
+                fact.type_key, fact.type_id
+            ));
+        }
+        out.push('\n');
+        let _ = writeln!(out, "/// `{key}`。");
+        let _ = writeln!(out, "pub static {name}: DimensionFacts = DimensionFacts {{");
+        dimension_fields(&mut out, variant, fact)?;
+        let _ = writeln!(out, "}};");
+    }
+    Ok(out)
+}
+
+fn dimension_fields(out: &mut String, variant: &str, fact: &DimensionFact) -> Result<(), String> {
+    let coordinate_scale = f64::from_bits(fact.coordinate_scale);
+    let ambient_light = f32::from_bits(fact.ambient_light);
+    let sky_light_level = f32::from_bits(fact.attributes.sky_light_level);
+    if !coordinate_scale.is_finite() || !ambient_light.is_finite() || !sky_light_level.is_finite() {
+        return Err(format!("{}: a float field is not finite", fact.key));
+    }
+    let light = &fact.monster_spawn_light;
+    let light = match (light.constant, light.min, light.max) {
+        (Some(value), None, None) => format!("LightTest::Constant({value})"),
+        (None, Some(min), Some(max)) => format!("LightTest::Uniform {{ min: {min}, max: {max} }}"),
+        _ => {
+            return Err(format!(
+                "{}: bad monster spawn light test {light:?}",
+                fact.key
+            ));
+        }
+    };
+    let clock = match &fact.default_clock {
+        Some(clock) => format!("Some({clock:?})"),
+        None => "None".to_owned(),
+    };
+    let attributes = &fact.attributes;
+    let _ = writeln!(out, "    dim: DimId::{variant},");
+    let _ = writeln!(out, "    key: {:?},", fact.key);
+    let _ = writeln!(out, "    type_key: {:?},", fact.type_key);
+    let _ = writeln!(out, "    type_id: {},", fact.type_id);
+    let _ = writeln!(out, "    has_fixed_time: {},", fact.has_fixed_time);
+    let _ = writeln!(out, "    has_skylight: {},", fact.has_skylight);
+    let _ = writeln!(out, "    has_ceiling: {},", fact.has_ceiling);
+    let _ = writeln!(
+        out,
+        "    has_ender_dragon_fight: {},",
+        fact.has_ender_dragon_fight
+    );
+    let _ = writeln!(out, "    coordinate_scale: {coordinate_scale:?},");
+    let _ = writeln!(out, "    min_y: {},", fact.min_y);
+    let _ = writeln!(out, "    height: {},", fact.height);
+    let _ = writeln!(out, "    logical_height: {},", fact.logical_height);
+    let _ = writeln!(out, "    infiniburn: {:?},", fact.infiniburn);
+    let _ = writeln!(out, "    ambient_light: {ambient_light:?},");
+    let _ = writeln!(out, "    monster_spawn_light: {light},");
+    let _ = writeln!(
+        out,
+        "    monster_spawn_block_light_limit: {},",
+        fact.monster_spawn_block_light_limit
+    );
+    let _ = writeln!(out, "    skybox: {:?},", fact.skybox);
+    let _ = writeln!(out, "    cardinal_light: {:?},", fact.cardinal_light);
+    let _ = writeln!(out, "    timelines: {:?},", fact.timelines);
+    let _ = writeln!(out, "    default_clock: {clock},");
+    let _ = writeln!(out, "    sea_level: {},", fact.sea_level);
+    let _ = writeln!(out, "    attributes: DimensionAttributes {{");
+    let _ = writeln!(
+        out,
+        "        bed_rule: {},",
+        bed_rule(&attributes.bed_rule)?
+    );
+    let _ = writeln!(
+        out,
+        "        straw_bed_rule: {},",
+        bed_rule(&attributes.straw_bed_rule)?
+    );
+    for (name, value) in [
+        ("respawn_anchor_works", attributes.respawn_anchor_works),
+        ("water_evaporates", attributes.water_evaporates),
+        ("fast_lava", attributes.fast_lava),
+        ("piglins_zombify", attributes.piglins_zombify),
+        ("can_start_raid", attributes.can_start_raid),
+        ("snow_golem_melts", attributes.snow_golem_melts),
+        (
+            "nether_portal_spawns_piglin",
+            attributes.nether_portal_spawns_piglin,
+        ),
+        ("increased_fire_burnout", attributes.increased_fire_burnout),
+    ] {
+        let _ = writeln!(out, "        {name}: {value},");
+    }
+    let _ = writeln!(out, "        sky_light_level: {sky_light_level:?},");
+    let _ = writeln!(out, "    }},");
+    Ok(())
+}
+
+fn bed_rule(rule: &BedRuleFact) -> Result<String, String> {
+    let test = |name: &str| match name {
+        "always" => Ok("BedRuleTest::Always"),
+        "when_dark" => Ok("BedRuleTest::WhenDark"),
+        "never" => Ok("BedRuleTest::Never"),
+        _ => Err(format!("unknown bed rule {name}")),
+    };
+    let message = match &rule.error_message {
+        Some(key) => format!("Some({key:?})"),
+        None => "None".to_owned(),
+    };
+    Ok(format!(
+        "BedRule {{ can_sleep: {}, can_set_spawn: {}, destroy_on_use: {}, destroy_on_leave: {}, error_message: {message} }}",
+        test(&rule.can_sleep)?,
+        test(&rule.can_set_spawn)?,
+        rule.destroy_on_use,
+        rule.destroy_on_leave,
+    ))
+}
+
 /// 读一条 `or` 叠加的布尔轨迹：恰好两帧，先真后假，返回 `(真起点, 假起点)`。
 fn or_bool_window(day: &serde_json::Value, name: &str) -> Result<(i64, i64), String> {
     use serde_json::Value;
@@ -1235,6 +1391,7 @@ pub mod command_argument_types;
 pub mod component_enums;
 pub mod component_registries;
 pub mod crafting_remainders;
+pub mod dimensions;
 pub mod entity_types;
 pub mod environment;
 pub mod gamerules;

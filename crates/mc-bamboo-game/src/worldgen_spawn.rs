@@ -25,7 +25,7 @@
 //! belongs to `PlayerSpawnFinder.findSpawn` (join/respawn search), not
 //! `setInitialSpawn`; here it is used only in the rare all-ocean fallback.
 
-use mc_bamboo_core::BlockPos;
+use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_data::{blocks, facts, registries, state_facts, state_fluid};
 use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT};
 
@@ -47,7 +47,7 @@ pub(crate) struct SpawnSelection {
 /// 全新非 flat 世界的出生点；flat 返回 `None`，调用方保留默认超平坦出生点。
 /// Spawn for a fresh non-flat world; `None` for flat (caller keeps the default).
 pub(crate) fn initial_spawn(config: &WorldGenConfig) -> Option<RespawnData> {
-    select_spawn(config).map(|selection| RespawnData::of(selection.pos, 0.0, 0.0))
+    select_spawn(config).map(|selection| RespawnData::of(DimId::Overworld, selection.pos, 0.0, 0.0))
 }
 
 /// `MinecraftServer.setInitialSpawn` 的完整计算，返回出生区块和最终出生点。
