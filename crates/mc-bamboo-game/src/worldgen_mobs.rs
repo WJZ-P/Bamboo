@@ -25,7 +25,7 @@ use mc_bamboo_blocks::{
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, sign::SignContent};
 use mc_bamboo_data::spawning::{self, MobCategory};
-use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT};
+use mc_bamboo_world::LevelHeight;
 use mc_bamboo_worldgen::{
     chunk,
     random::{Random, WorldgenRandom},
@@ -45,7 +45,16 @@ pub(crate) fn spawn_original_mobs(
     column: &mut RegionColumn,
     spawn_mobs: bool,
 ) {
-    if !spawn_mobs || config.level_type.settings_id().is_none() {
+    if !spawn_mobs || config.noise_settings_id().is_none() {
+        return;
+    }
+    // 下界、末地照 `worldgen` 里对拍过的那份放置（末地的噪声设置 `disable_mob_generation`，
+    // 什么都不放；下界只有炽足兽）。游戏层还没建模的生物写成实体条目原样留着。
+    // The nether and end use the oracle-checked placement in `worldgen` (the
+    // end's noise settings disable mob generation; the nether only has
+    // striders). Mobs the game does not model are kept as verbatim entries.
+    if config.dimension != mc_bamboo_core::DimId::Overworld {
+        spawn_in_dimension(config, pos, column);
         return;
     }
     // `WorldGenRegion.getSeaLevel()` 是生成器的海平面，和运行时自然刷怪读的是同一个值。
@@ -67,6 +76,62 @@ pub(crate) fn spawn_original_mobs(
     }
 }
 
+/// 下界、末地的 `spawnOriginalMobs`：读这一柱的最终方块，交给 `worldgen::gen_spawn`。
+///
+/// The nether's / end's `spawnOriginalMobs`: read the column's final blocks
+/// and hand them to `worldgen::gen_spawn`.
+fn spawn_in_dimension(config: &WorldGenConfig, pos: ChunkPos, column: &mut RegionColumn) {
+    let spawned = with_generator(config, |generator| {
+        let chunk = column.chunk_column().chunk();
+        let height = chunk.height();
+        let blocks: Vec<Vec<u32>> = (height.min_y()..height.top_y())
+            .map(|y| {
+                let mut layer = vec![0_u32; 256];
+                for x in 0..16 {
+                    for z in 0..16 {
+                        layer[x * 16 + z] = chunk.block(x, y, z);
+                    }
+                }
+                layer
+            })
+            .collect();
+        mc_bamboo_worldgen::gen_spawn::spawn_original_mobs(
+            generator,
+            config.worldgen_dimension(),
+            &mc_bamboo_worldgen::gen_spawn::SpawnChunk {
+                chunk_x: pos.x,
+                chunk_z: pos.z,
+                min_y: height.min_y(),
+                blocks: &blocks,
+            },
+        )
+    });
+    let spawned = match spawned {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            warn!(%error, x = pos.x, z = pos.z, "world-generation spawning skipped");
+            return;
+        }
+    };
+    let tags: Vec<_> = spawned
+        .iter()
+        .filter_map(crate::worldgen_entities::spawn_entity_tag)
+        .collect();
+    if tags.is_empty() {
+        return;
+    }
+    let first_uid = column
+        .entities()
+        .rows()
+        .iter()
+        .map(|row| row.public.uid)
+        .max()
+        .map_or(1, |uid| uid.saturating_add(1));
+    let (rows, preserved) =
+        crate::worldgen_entities::instantiate(tags, config.seed ^ 0x5350_4157_4e, pos, first_uid);
+    column.add_generated_entity_parts(rows, preserved);
+}
+
 /// 在一柱上跑完 `spawnMobsForChunkGeneration`，返回实体行。
 ///
 /// Run `spawnMobsForChunkGeneration` on one column and return the entity rows.
@@ -79,7 +144,7 @@ fn spawn_in_column(
 ) -> Vec<mc_bamboo_blocks::entity::EntityRow> {
     let min_x = pos.x * 16;
     let min_z = pos.z * 16;
-    let max_y = MIN_Y + WORLD_HEIGHT - 1;
+    let max_y = LevelHeight::OVERWORLD.max_y();
     // `sourcePos = center.getWorldPosition().atY(maxY)`；刷怪表是全分辨率群系
     // （`Vec3.atCenterOf` 再取整，回到同一格），概率走 quart 群系。
     // `sourcePos` is the chunk origin at the top; the table reads the full-resolution
@@ -113,10 +178,12 @@ fn spawn_in_column(
     .collect()
 }
 
-/// 生成期区域的只读世界：中心柱的方块、光照和群系；没有实体、玩家和方块实体。
+/// 生成期区域的只读世界：中心柱的方块、光照和群系；没有实体、玩家和方块实体。只给主世界
+/// 用（下界、末地走 `worldgen::gen_spawn`），所以世界高度是主世界的。
 /// 中心之外的格子当空气（`spawn` 只要求邻居到 `biomes`，官方那边读到的也多半是空的）。
 ///
-/// The read-only world of a generation region: the center column's blocks, light and
+/// Overworld only (the nether and end use `worldgen::gen_spawn`), hence the
+/// overworld height. The read-only world of a generation region: the center column's blocks, light and
 /// biomes; no entities, players or block entities. Cells outside the center read as
 /// air (`spawn` only needs neighbors at `biomes`, which are mostly empty in vanilla too).
 struct GenSpawnLevel<'a> {
@@ -163,7 +230,7 @@ impl<'a> GenSpawnLevel<'a> {
     fn in_center(&self, pos: BlockPos) -> bool {
         pos.x >> 4 == self.pos.x
             && pos.z >> 4 == self.pos.z
-            && (MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&pos.y)
+            && LevelHeight::OVERWORLD.contains(pos.y)
     }
 }
 
@@ -205,7 +272,7 @@ impl EntityTables for GenSpawnLevel<'_> {
 
 impl Level for GenSpawnLevel<'_> {
     fn block_state(&self, pos: BlockPos) -> BlockState {
-        if !(MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&pos.y) {
+        if !LevelHeight::OVERWORLD.contains(pos.y) {
             return BlockState(mc_bamboo_data::blocks::VOID_AIR);
         }
         if !self.in_center(pos) {
@@ -224,11 +291,11 @@ impl Level for GenSpawnLevel<'_> {
     }
 
     fn min_y(&self) -> i32 {
-        MIN_Y
+        LevelHeight::OVERWORLD.min_y()
     }
 
     fn max_y(&self) -> i32 {
-        MIN_Y + WORLD_HEIGHT - 1
+        LevelHeight::OVERWORLD.max_y()
     }
 
     fn random(&self) -> &LevelRandom {

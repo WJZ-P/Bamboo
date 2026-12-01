@@ -17,6 +17,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use mc_bamboo_core::DimId;
 use mc_bamboo_data::{block_by_name, blocks, registries};
 use serde_json::Value;
 
@@ -223,6 +224,13 @@ pub struct WorldGenConfig {
     pub level_type: LevelType,
     pub generate_structures: bool,
     pub flat: FlatSettings,
+    /// 这份配置生成哪个维度。`level_type` / `flat` 只管主世界：官方的四个世界预设
+    /// （`WorldPresets.bootstrap`）给下界、末地的 `LevelStem` 都是同一套噪声生成器。
+    ///
+    /// The dimension this config generates. `level_type` / `flat` only shape the
+    /// overworld: every vanilla world preset (`WorldPresets.bootstrap`) gives the
+    /// nether and end stems the same noise generators.
+    pub dimension: DimId,
 }
 
 impl Default for WorldGenConfig {
@@ -238,11 +246,71 @@ impl Default for WorldGenConfig {
             level_type: LevelType::Flat,
             generate_structures: true,
             flat: FlatSettings::default(),
+            dimension: DimId::Overworld,
         }
     }
 }
 
 impl WorldGenConfig {
+    /// 同一个世界里维度 `dimension` 的生成配置：种子和 `generate-structures` 全服一份
+    /// （`WorldOptions`），世界类型只影响主世界。
+    ///
+    /// The generation config of `dimension` in the same world: the seed and
+    /// `generate-structures` are world-wide (`WorldOptions`); the level type
+    /// only affects the overworld.
+    pub fn for_dimension(&self, dimension: DimId) -> Self {
+        Self {
+            dimension,
+            ..self.clone()
+        }
+    }
+
+    /// 超平坦（`FlatLevelSource`）：只有主世界会是。
+    ///
+    /// Superflat (`FlatLevelSource`); only ever the overworld.
+    pub fn is_flat(&self) -> bool {
+        self.dimension == DimId::Overworld && self.level_type.is_flat()
+    }
+
+    /// 这个维度生成器的 `NoiseGeneratorSettings` 注册名；超平坦没有。
+    ///
+    /// The `NoiseGeneratorSettings` id of this dimension's generator; `None`
+    /// for superflat.
+    pub fn noise_settings_id(&self) -> Option<&'static str> {
+        match self.dimension {
+            DimId::Overworld => self.level_type.settings_id(),
+            DimId::Nether => Some("minecraft:nether"),
+            DimId::End => Some("minecraft:end"),
+        }
+    }
+
+    /// 生成器那一侧的维度。
+    ///
+    /// The generator crate's dimension.
+    pub fn worldgen_dimension(&self) -> mc_bamboo_worldgen::dimension::Dimension {
+        use mc_bamboo_worldgen::dimension::Dimension;
+        match self.dimension {
+            DimId::Overworld => Dimension::Overworld,
+            DimId::Nether => Dimension::Nether,
+            DimId::End => Dimension::End,
+        }
+    }
+
+    /// 区块的世界高度（`DimensionType.minY` / `height`），超平坦也按主世界。
+    ///
+    /// The chunk's world height (`DimensionType.minY` / `height`); superflat
+    /// uses the overworld's.
+    pub fn level_height(&self) -> mc_bamboo_world::LevelHeight {
+        mc_bamboo_world::LevelHeight::of(self.facts())
+    }
+
+    /// 这个维度的事实表。
+    ///
+    /// This dimension's fact table.
+    pub fn facts(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        mc_bamboo_data::dimension::DimensionFacts::of(self.dimension)
+    }
+
     /// 不读取服务器配置时使用的无结构超平坦模板。
     ///
     /// Structure-free superflat template for embedded use without server properties.
@@ -285,6 +353,7 @@ impl WorldGenConfig {
                 level_type: resolved_type,
                 generate_structures,
                 flat,
+                dimension: DimId::Overworld,
             },
             warnings,
         )

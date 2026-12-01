@@ -63,7 +63,8 @@ pub(super) fn get(
         Arc::as_ptr(terrain) as usize,
         mask,
     );
-    let compute = || Arc::new(fold_light_blocks(&terrain.blocks, sources));
+    let min_y = terrain.level_height().min_y();
+    let compute = || Arc::new(fold_light_blocks(&terrain.blocks, min_y, sources));
     let Ok(mut cache) = CACHE.get_or_init(Mutex::default).lock() else {
         return compute();
     };

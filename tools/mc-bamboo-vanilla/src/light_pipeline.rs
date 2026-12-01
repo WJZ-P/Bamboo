@@ -728,6 +728,8 @@ fn generated_chunk(
         post_processing: Vec::new(),
         block_entities: Vec::new(),
         entities: Vec::new(),
+        dimension: mc_bamboo_core::DimId::Overworld,
+        entity_tags: Vec::new(),
     })
 }
 

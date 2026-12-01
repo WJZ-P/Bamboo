@@ -17,9 +17,8 @@ use mc_bamboo_core::{ChunkPos, LightLayer};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_storage::chunk_nbt::{self, ChunkEncodeExtra};
 use mc_bamboo_world::{
-    MIN_Y, SECTION_COUNT, WORLD_HEIGHT,
     chunk::ChunkArchiveMeta,
-    light::{DataLayer, LIGHT_SECTION_COUNT, MIN_LIGHT_SECTION, SectionPos},
+    light::{DataLayer, SectionPos},
     ticket::ChunkStatus,
 };
 
@@ -48,7 +47,7 @@ pub struct ResumeCase {
 /// 完工区块里要逐格比较的数据。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumedChunk {
-    /// 逐层方块状态 ID，`WORLD_HEIGHT × 256`，层内 `x*16+z`。
+    /// 逐层方块状态 ID，维度高度 × 256，层内 `x*16+z`。
     pub blocks: Vec<Vec<u32>>,
     /// 每段 64 个 quart 群系，顺序 `x → y → z`。
     pub biomes: Vec<Vec<u32>>,
@@ -104,7 +103,9 @@ pub fn resume_chunk(
     break_kind: Option<ResumeBreak>,
 ) -> Result<ResumedChunk, String> {
     let bytes = &case.chunk_nbt;
-    let decoded = chunk_nbt::decode_bytes(bytes)
+    let height = config.level_height();
+    let has_skylight = config.facts().has_skylight;
+    let decoded = chunk_nbt::decode_bytes_in(bytes, height, has_skylight)
         .map_err(|error| format!("decode {:?}: {error}", case.pos))?;
     let disk_status = decoded.persisted_status;
     // 官方 `SerializableChunkData.read` 把盘上状态装进 ProtoChunk；这里和
@@ -125,7 +126,7 @@ pub fn resume_chunk(
         mc_bamboo_nbt::read_named(bytes, mc_bamboo_nbt::Accounter::uncompressed_quota())
             .map_err(|error| format!("read named NBT {:?}: {error}", case.pos))?;
     let root = Tag::Compound(entries);
-    let decoded_chunk = chunk_content::decode(case.pos, &root, None)
+    let decoded_chunk = chunk_content::decode_in(case.pos, &root, None, height, has_skylight)
         .map_err(|error| format!("decode {:?}: {error}", case.pos))?;
     let mut column = *decoded_chunk.column;
     // 读盘带来的 `structures` 挂进结构阶段的线程本地覆盖：纯函数重算地形时
@@ -150,7 +151,8 @@ pub fn resume_chunk(
     // restored with the snapshot; resumed stages append their marks at assembly
     // (`merge_feature_writes`). The break confirmation drops the disk table.
     let mut partial = if disk_status.is_after_terrain() {
-        let mut restored = crate::worldgen::generated_chunk_from_column(&column, case.pos);
+        let mut restored =
+            crate::worldgen::generated_chunk_from_column(&column, case.pos, config.dimension);
         if break_kind == Some(ResumeBreak::DiscardPostProcessing) {
             restored.post_processing.clear();
         }
@@ -287,7 +289,12 @@ pub fn resume_chunk(
         &encode_extra_from_disk(case.pos, &decoded),
     )
     .map_err(|error| format!("encode {:?}: {error}", case.pos))?;
-    Ok(snapshot_resumed(case.pos, &column, &saved_nbt))
+    Ok(snapshot_resumed(
+        case.pos,
+        &column,
+        &saved_nbt,
+        config.dimension,
+    ))
 }
 
 /// 把一个阶段的产物合并进世界线程的每区块记账（和 `DirectorHost::merge_generated` 同形）。
@@ -349,10 +356,14 @@ fn encode_extra_from_disk(
 ///
 /// Recompute the four FINAL heightmaps from the finished blocks; this is the
 /// same value official `Heightmap.update` (or `primeHeightmaps`) settles on.
-fn rebuild_final_heightmaps(column: &RegionColumn) -> BTreeMap<&'static str, Vec<i32>> {
+fn rebuild_final_heightmaps(
+    column: &RegionColumn,
+    dimension: mc_bamboo_core::DimId,
+) -> BTreeMap<&'static str, Vec<i32>> {
     let chunk = column.chunk_column().chunk();
-    let mut blocks = Vec::with_capacity(WORLD_HEIGHT as usize);
-    for y in MIN_Y..MIN_Y + WORLD_HEIGHT {
+    let height = chunk.height();
+    let mut blocks = Vec::with_capacity(height.height() as usize);
+    for y in height.min_y()..height.top_y() {
         let mut layer = vec![0_u32; 256];
         for x in 0..16 {
             for z in 0..16 {
@@ -363,11 +374,13 @@ fn rebuild_final_heightmaps(column: &RegionColumn) -> BTreeMap<&'static str, Vec
     }
     let generated = GeneratedChunk {
         blocks,
-        biomes: vec![vec![0_u32; 64]; SECTION_COUNT],
+        biomes: vec![vec![0_u32; 64]; height.section_count()],
         heightmaps: BTreeMap::new(),
         post_processing: Vec::new(),
         block_entities: Vec::new(),
         entities: Vec::new(),
+        dimension,
+        entity_tags: Vec::new(),
     };
     crate::worldgen::compute_heightmaps_public(&generated)
 }
@@ -375,14 +388,15 @@ fn rebuild_final_heightmaps(column: &RegionColumn) -> BTreeMap<&'static str, Vec
 /// 读盘柱子的两层光照段（官方 `SerializableChunkData.read` 恢复的内容）。
 fn light_from_column(column: &RegionColumn) -> mc_bamboo_world::light::generate::GeneratedLight {
     use mc_bamboo_core::LightLayer;
+    let height = column.chunk_column().chunk().height();
     let layers = |layer: LightLayer| {
-        (0..LIGHT_SECTION_COUNT)
+        (0..height.light_section_count())
             .map(|slot| {
                 column
                     .chunk_column()
                     .section(
                         layer,
-                        SectionPos::new(0, MIN_LIGHT_SECTION + slot as i32, 0),
+                        SectionPos::new(0, height.min_light_section() + slot as i32, 0),
                     )
                     .cloned()
             })
@@ -395,10 +409,16 @@ fn light_from_column(column: &RegionColumn) -> mc_bamboo_world::light::generate:
 }
 
 /// 读出完工区块里要对拍的全部字段。
-fn snapshot_resumed(pos: ChunkPos, column: &RegionColumn, saved_nbt: &[u8]) -> ResumedChunk {
+fn snapshot_resumed(
+    pos: ChunkPos,
+    column: &RegionColumn,
+    saved_nbt: &[u8],
+    dimension: mc_bamboo_core::DimId,
+) -> ResumedChunk {
     let chunk = column.chunk_column().chunk();
-    let mut blocks = Vec::with_capacity(usize::try_from(WORLD_HEIGHT).unwrap_or(384));
-    for y in MIN_Y..MIN_Y + WORLD_HEIGHT {
+    let height = chunk.height();
+    let mut blocks = Vec::with_capacity(height.height() as usize);
+    for y in height.min_y()..height.top_y() {
         let mut layer = vec![0_u32; 256];
         for x in 0..16 {
             for z in 0..16 {
@@ -407,8 +427,8 @@ fn snapshot_resumed(pos: ChunkPos, column: &RegionColumn, saved_nbt: &[u8]) -> R
         }
         blocks.push(layer);
     }
-    let mut biomes = Vec::with_capacity(SECTION_COUNT);
-    for section in chunk.sections().iter().take(SECTION_COUNT) {
+    let mut biomes = Vec::with_capacity(height.section_count());
+    for section in chunk.sections().iter().take(height.section_count()) {
         let mut cells = vec![0_u32; 64];
         for qy in 0..4 {
             for qz in 0..4 {
@@ -419,13 +439,13 @@ fn snapshot_resumed(pos: ChunkPos, column: &RegionColumn, saved_nbt: &[u8]) -> R
         }
         biomes.push(cells);
     }
-    // 完工的 `PostProcessing` 按存档元数据原样取出（24 段 packed short）。
-    // The finished `PostProcessing` as stored (24 packed-short sections).
+    // 完工的 `PostProcessing` 按存档元数据原样取出（每段 packed short）。
+    // The finished `PostProcessing` as stored (packed-short sections).
     let post_processing =
         crate::worldgen::post_processing_sections(chunk.archive()).unwrap_or_default();
     // 高度图按完工方块重算，和 `build_region_column` / 官方增量更新的终值一致。
     // Recompute from the finished blocks, matching assembly and official updates.
-    let all = rebuild_final_heightmaps(column);
+    let all = rebuild_final_heightmaps(column, dimension);
     let heightmaps = [
         "WORLD_SURFACE",
         "OCEAN_FLOOR",
@@ -436,13 +456,13 @@ fn snapshot_resumed(pos: ChunkPos, column: &RegionColumn, saved_nbt: &[u8]) -> R
     .filter_map(|key| all.get(key).map(|values| (key, values.clone())))
     .collect::<BTreeMap<&'static str, Vec<i32>>>();
     let read_layers = |layer: LightLayer| {
-        (0..LIGHT_SECTION_COUNT)
+        (0..height.light_section_count())
             .map(|slot| {
                 column
                     .chunk_column()
                     .section(
                         layer,
-                        SectionPos::new(0, MIN_LIGHT_SECTION + slot as i32, 0),
+                        SectionPos::new(0, height.min_light_section() + slot as i32, 0),
                     )
                     .map(|data: &DataLayer| data.bytes().to_vec())
             })

@@ -43,6 +43,8 @@ pub(crate) enum DimBreak {
     NoIslandsForOtherMail,
     /// 齐步多维度时仍一个岛一个岛跑完整刻（不拆世界段 / 玩家段）。
     UnsplitSegments,
+    /// 下界、末地的生成器不生成结构（配置没按维度带上 `generate-structures`）。
+    NoStructures,
 }
 
 /// 岛一刻的两段（测试里记先后用）。
@@ -89,21 +91,36 @@ pub(crate) struct HostSetup {
     pub(crate) director_thread: bool,
     /// 无限超平坦（测试 / 对拍）：只有主世界，不建别的宿主。
     pub(crate) infinite_flat: bool,
+    /// 主世界没有计算池（超平坦）时，别的维度自己起计算池用的线程数（照噪声世界的缺省）。
+    ///
+    /// Thread count another dimension's host starts its own pool with when the
+    /// overworld has none (superflat), following the noise-world default.
+    pub(crate) compute_threads: usize,
+    /// 内部钩子（不进配置文件）：下界、末地不跑真生成器，交付本维度高度的全空气区块。只测
+    /// 主控骨架的测试用它，省掉调试构建里的真生成。
+    ///
+    /// Internal hook (not in any config file): the nether and end skip their
+    /// real generators and deliver all-air chunks of their height. For tests of
+    /// the master skeleton only, sparing debug builds real generation.
+    pub(crate) template_other_dimensions: bool,
 }
 
 impl World {
     /// 维度 `dim` 的宿主，没有就照开服参数建一个（第一次有票时）。建不出来（无限超平坦，
     /// 或者维度目录 / IO 线程起不来）时返回 `false`，这次的票不挂。
     ///
-    /// 下界和末地的生成器要等接生成器的任务（D4），现在用和超平坦主世界相同的模板流水线；
-    /// 玩家还进不去这两个维度，只有测试会给它们挂票。
+    /// 下界和末地各自照 `LevelStem` 走真生成器（`NoiseGenerator`，`Staged` 流水线：地形、
+    /// 群系、地表、雕刻、结构、地物、生成期光照和刷怪）。主世界是什么世界类型都一样
+    /// （官方的世界预设给这两个维度的生成器都相同）。
     ///
     /// The host of `dim`, built from the start-up parameters if missing (on
     /// its first ticket). Returns `false` when it cannot be built (infinite
     /// flat, or the dimension's directory / IO thread fails); the ticket is
-    /// then not placed. The nether and end generators come with the generator
-    /// task (D4); for now the same template pipeline as a superflat overworld
-    /// is used. Players cannot reach these dimensions yet; only tests ticket them.
+    /// then not placed. The nether and end each run their real generator from
+    /// their `LevelStem` (`NoiseGenerator` on the `Staged` pipeline: terrain,
+    /// biomes, surface, carvers, structures, features, generation light and
+    /// spawning), whatever the overworld's level type (every vanilla world
+    /// preset gives these two dimensions the same generators).
     pub(crate) fn ensure_host(&mut self, dim: DimId) -> bool {
         if self.master.host.contains(dim) {
             return true;
@@ -112,10 +129,15 @@ impl World {
         if setup.infinite_flat {
             return false;
         }
+        let pipeline = if setup.template_other_dimensions {
+            PipelineKind::Flat
+        } else {
+            PipelineKind::Staged
+        };
         let mut host = Box::new(DirectorHost::new_in(
             dim,
             DirectorConfig {
-                pipeline: PipelineKind::Flat,
+                pipeline,
                 ..DirectorConfig::default()
             },
         ));
@@ -124,12 +146,39 @@ impl World {
             tickets.set_view_distance(setup.view_distance);
             tickets.set_simulation_distance(crate::interaction::SIMULATION_DISTANCE);
         }
-        host.set_world_gen_config(setup.world_gen.clone());
-        // 计算池三个维度共用（设计稿 2.2）；主世界是内联执行器时新宿主也内联。
-        // The compute pool is shared (design 2.2); with an inline overworld the
-        // new host is inline too.
-        if let Some(pool) = self.master.host.share_compute_pool() {
-            host.set_shared_compute_pool(pool);
+        #[allow(unused_mut)]
+        let mut world_gen = setup.world_gen.for_dimension(dim);
+        #[cfg(test)]
+        if self.master.dim_break == Some(DimBreak::NoStructures) {
+            world_gen.generate_structures = false;
+        }
+        if pipeline == PipelineKind::Staged {
+            host.set_generator(std::sync::Arc::new(
+                crate::chunk_generator::NoiseGenerator::new(world_gen.clone()),
+            ));
+        } else {
+            host.set_generator(std::sync::Arc::new(crate::chunk_generator::FlatGenerator {
+                dim,
+                ..crate::chunk_generator::FlatGenerator::from_env()
+            }));
+        }
+        host.set_world_gen_config(world_gen);
+        // 计算池三个维度共用（设计稿 2.2）：有哪个宿主有计算池就领它的句柄；都没有（主世界
+        // 是超平坦、内联）时真生成的维度自己起一个，后建的维度再共用它。
+        // The compute pool is shared (design 2.2): take a handle on whichever
+        // host has one; when none does (a superflat, inline overworld) a
+        // dimension with a real generator starts its own, which later ones share.
+        let shared = self
+            .master
+            .host
+            .iter()
+            .find_map(DirectorHost::share_compute_pool);
+        match shared {
+            Some(pool) => host.set_shared_compute_pool(pool),
+            None if pipeline == PipelineKind::Staged => {
+                host.set_compute_threads(self.master.host_setup.compute_threads);
+            }
+            None => {}
         }
         host.set_assemble_in_pool(self.master.host.assembles_in_pool());
         #[cfg(test)]

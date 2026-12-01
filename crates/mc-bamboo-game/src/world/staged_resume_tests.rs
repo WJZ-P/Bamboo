@@ -24,7 +24,7 @@ use mc_bamboo_world::ticket::ChunkStatus;
 
 use super::*;
 use crate::{
-    chunk_generator::{CenterSnapshot, ChunkGenerator, NeighborView, OverworldGenerator},
+    chunk_generator::{CenterSnapshot, ChunkGenerator, NeighborView, NoiseGenerator},
     region::RegionColumn,
     worldgen_features::GenerateOutput,
 };
@@ -65,7 +65,7 @@ fn marker() -> BlockPos {
 /// 每次调用生成阶段函数之前先跑一段测试给的代码（等信号或者睡一会儿）。
 /// Runs test-supplied code (wait for a signal, or sleep) before every stage call.
 struct HookedGenerator {
-    inner: OverworldGenerator,
+    inner: NoiseGenerator,
     hook: Box<dyn Fn(ChunkStatus, ChunkPos) + Send + Sync>,
 }
 
@@ -443,7 +443,7 @@ fn run_on(
         ..WorldGenConfig::default()
     };
     world.master.host.set_generator(Arc::new(HookedGenerator {
-        inner: OverworldGenerator::new(config),
+        inner: NoiseGenerator::new(config),
         hook,
     }));
 
@@ -786,7 +786,7 @@ fn structure_world(
     );
     disable_random_ticks(&mut world);
     world.master.host.set_generator(Arc::new(HookedGenerator {
-        inner: OverworldGenerator::new(structure_config()),
+        inner: NoiseGenerator::new(structure_config()),
         hook,
     }));
     (world, inbox)

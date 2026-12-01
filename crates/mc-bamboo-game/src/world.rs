@@ -31,7 +31,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     book, chat, chunk_broadcast,
-    chunk_generator::OverworldGenerator,
+    chunk_generator::NoiseGenerator,
     chunk_tracking::{self, MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE},
     command, container, entity_sync, entity_tracking,
     global::{Global, RosterEntry},
@@ -860,6 +860,13 @@ impl World {
                     world_gen: world_gen.clone(),
                     director_thread: config.director_mode == DirectorMode::Thread,
                     infinite_flat,
+                    compute_threads: if config.chunk_worker_threads == 0 {
+                        default_staged_worker_threads()
+                    } else {
+                        config.chunk_worker_threads
+                    }
+                    .min(MAX_CHUNK_WORKER_THREADS),
+                    template_other_dimensions: false,
                 },
                 dim_transits: transits::Transits::default(),
                 ticket_centers: std::collections::BTreeMap::new(),
@@ -1003,7 +1010,7 @@ impl World {
             world
                 .master
                 .host
-                .set_generator(Arc::new(OverworldGenerator::new(world_gen.clone())));
+                .set_generator(Arc::new(NoiseGenerator::new(world_gen.clone())));
         }
         let compute_threads = if staged && config.chunk_worker_threads == 0 {
             default_staged_worker_threads()
@@ -1530,10 +1537,11 @@ impl World {
             Ok(packed) => packed,
             Err(error) => return Some(Err(error)),
         };
-        let reloaded = match crate::chunk_codec::InlineCodec.decode(pos, &packed) {
-            Ok(decoded) => decoded,
-            Err(error) => return Some(Err(error)),
-        };
+        let reloaded =
+            match crate::chunk_codec::DimensionCodec(island.region.facts).decode(pos, &packed) {
+                Ok(decoded) => decoded,
+                Err(error) => return Some(Err(error)),
+            };
         let reloaded = crate::worldgen::post_processing_sections(
             reloaded.column.chunk_column().chunk().archive(),
         )
@@ -5053,6 +5061,9 @@ mod container_reload;
 #[cfg(test)]
 #[path = "world/datapack_tests.rs"]
 mod datapack_tests;
+#[cfg(test)]
+#[path = "world/dimension_gen_tests.rs"]
+mod dimension_gen_tests;
 #[cfg(test)]
 #[path = "world/dimension_tests.rs"]
 mod dimension_tests;

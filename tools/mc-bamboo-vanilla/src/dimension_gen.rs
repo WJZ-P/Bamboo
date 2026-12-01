@@ -1,18 +1,16 @@
-//! 下界 / 末地对拍共用的 Bamboo 侧生成：直接调 `mc-bamboo-worldgen` 的纯函数。
+//! 下界 / 末地对拍里直接调 `mc-bamboo-worldgen` 纯函数的那部分 Bamboo 侧生成。
 //!
-//! 游戏层（`mc-bamboo-game`）还没接上这两个维度的生成流水线，所以
-//! `--dimension nether|end` 的对拍不走游戏流水线，而是用
-//! [`Generator::for_dimension`] 跑和游戏同一条「真实服务端路径」：3×3 群系视图、
-//! CARVERS、primed 高度图、`applyBiomeDecoration`。接进运行时之后，这些对拍应改成
-//! 调游戏侧的同一份代码。
+//! `gen-world --dimension` 已经改走游戏里下界、末地宿主跑的同一份代码；这里剩下
+//! `light-pipeline` / `feature-merge` 用的「25 个来源各在干净 3×3 上跑地物、按固定先后合」
+//! 的参照实现和光照、找结构起点的 `dimension-starts`，都用 [`Generator::for_dimension`] 跑
+//! 真实服务端路径：3×3 群系视图、CARVERS、primed 高度图、`applyBiomeDecoration`。
 //!
-//! Bamboo-side generation shared by the nether / end oracles, calling the
-//! `mc-bamboo-worldgen` pure functions directly. The game layer has no generation
-//! pipeline for these dimensions yet, so the
-//! `--dimension nether|end` oracles run the same real-server path through
-//! [`Generator::for_dimension`]: the 3×3 biome view, CARVERS, primed heightmaps and
-//! `applyBiomeDecoration`. Once dimensions are wired into the runtime these oracles
-//! should switch to the game's code.
+//! The part of the nether / end oracles that calls the `mc-bamboo-worldgen`
+//! pure functions directly. `gen-world --dimension` now runs the same code as
+//! the game's nether and end hosts; what remains here is the reference merge
+//! of 25 sources on clean 3×3 views and the light used by `light-pipeline` /
+//! `feature-merge`, plus `dimension-starts`, all on the real-server path of
+//! [`Generator::for_dimension`].
 
 use std::collections::BTreeMap;
 
@@ -27,12 +25,8 @@ use mc_bamboo_worldgen::{
     beardifier::Beardifier,
     chunk::{Generator, Stage},
     dimension::Dimension,
-    feature::{FeatureChunks, FeatureResult, Heightmaps, world::prime_heightmaps},
-    structure::{
-        place_step::{PlaceStats, StructurePlacement},
-        processor::ProcessorLists,
-        world::StructureWorld,
-    },
+    feature::{FeatureChunks, Heightmaps, world::prime_heightmaps},
+    structure::world::StructureWorld,
 };
 
 /// 一个区块到 CARVERS 的结果（真实服务端路径）。
@@ -80,94 +74,6 @@ pub fn carvers_chunk_with(
         heights,
         post_processing: terrain.post_processing,
     })
-}
-
-/// 中心加 8 个邻居到 CARVERS，再跑 `applyBiomeDecoration`。`steps` / `allowed` 同
-/// [`Generator::features`]。
-///
-/// The centre and eight neighbours through CARVERS, then `applyBiomeDecoration`;
-/// `steps` / `allowed` as in [`Generator::features`].
-pub fn features(
-    generator: &Generator<'_>,
-    x: i32,
-    z: i32,
-    steps: i32,
-    allowed: Option<&[String]>,
-) -> Result<FeatureResult, String> {
-    let input = feature_input(generator, x, z)?;
-    generator.features(&input, steps, allowed)
-}
-
-/// 开着结构的 `applyBiomeDecoration`：3×3 每格带自己的 `Beardifier` 跑到 CARVERS，
-/// 中心按 `References` 反查起点、每个 step 先放结构件再放地物。`skip_type` 是对拍改坏
-/// 确认用的「跳过一种结构类型」。
-///
-/// `applyBiomeDecoration` with structures: every cell of the 3×3 runs to CARVERS with
-/// its own `Beardifier`, the centre resolves its referenced starts and each step places
-/// structure pieces before features. `skip_type` drops one structure type for break
-/// confirmation.
-pub fn features_with_structures(
-    world: &StructureWorld<'_>,
-    x: i32,
-    z: i32,
-    steps: i32,
-    allowed: Option<&[String]>,
-    skip_type: Option<&str>,
-) -> Result<(FeatureResult, PlaceStats), String> {
-    let generator = world.generator();
-    let (min_y, height) = generator.level_bounds();
-    let mut blocks = Vec::with_capacity(9);
-    let mut biomes = Vec::with_capacity(9);
-    let mut heights = Vec::with_capacity(9);
-    let mut post_processing = Vec::with_capacity(9);
-    for dz in -1..=1 {
-        for dx in -1..=1 {
-            let beardifier = world.beardifier(x + dx, z + dz)?;
-            let chunk = carvers_chunk_with(generator, x + dx, z + dz, beardifier.as_ref())?;
-            blocks.push(chunk.blocks);
-            biomes.push(chunk.biomes);
-            heights.push(chunk.heights);
-            post_processing.push(chunk.post_processing);
-        }
-    }
-    let input = FeatureChunks {
-        center_x: x,
-        center_z: z,
-        min_y,
-        height,
-        blocks: blocks.try_into().map_err(|_| "9 chunks")?,
-        biomes: biomes.try_into().map_err(|_| "9 chunks")?,
-        heights: heights.try_into().map_err(|_| "9 chunks")?,
-        post_processing: post_processing.try_into().map_err(|_| "9 chunks")?,
-    };
-    let groups = world.placement_groups(x, z)?;
-    let lists = processor_lists()?;
-    let mut placement =
-        StructurePlacement::new(groups.step_structures(), lists.clone(), generator.seed());
-    if let Some(skip) = skip_type {
-        placement.skip_type(skip);
-    }
-    let (result, stats) =
-        generator.features_with_structures(&input, steps, allowed, Some(&placement))?;
-    Ok((result, stats.unwrap_or_default()))
-}
-
-/// `processor_list` 注册表，全进程解析一次。
-/// The `processor_list` registry, parsed once per process.
-fn processor_lists() -> Result<&'static ProcessorLists, String> {
-    static LISTS: std::sync::OnceLock<Result<ProcessorLists, String>> = std::sync::OnceLock::new();
-    LISTS
-        .get_or_init(|| {
-            let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
-            ProcessorLists::parse(
-                worldgen
-                    .raw()
-                    .get("processor_list")
-                    .ok_or("missing processor_list")?,
-            )
-        })
-        .as_ref()
-        .map_err(Clone::clone)
 }
 
 /// `applyBiomeDecoration` 的输入：9 个 CARVERS 区块（`dz` 外、`dx` 内）。
@@ -387,71 +293,6 @@ pub fn source_writes_into(
         });
     }
     Ok(out)
-}
-
-/// 六张高度图的逐列 `getFirstAvailable`，下标按官方 `Heightmap.getIndex(x, z) = x + z*16`。
-///
-/// The six heightmaps' per-column `getFirstAvailable`, indexed like vanilla
-/// `Heightmap.getIndex(x, z) = x + z*16`.
-pub fn heightmap_columns(heights: &Heightmaps) -> BTreeMap<&'static str, Vec<i32>> {
-    let maps: [(&'static str, &[i32; 256]); 6] = [
-        ("WORLD_SURFACE_WG", &heights.world_surface_wg),
-        ("WORLD_SURFACE", &heights.world_surface),
-        ("OCEAN_FLOOR_WG", &heights.ocean_floor_wg),
-        ("OCEAN_FLOOR", &heights.ocean_floor),
-        ("MOTION_BLOCKING", &heights.motion_blocking),
-        (
-            "MOTION_BLOCKING_NO_LEAVES",
-            &heights.motion_blocking_no_leaves,
-        ),
-    ];
-    maps.into_iter()
-        .map(|(key, map)| {
-            let mut columns = vec![0; 256];
-            for x in 0..16 {
-                for z in 0..16 {
-                    // `Heightmaps` 存最高那格的 y（下标 `x*16+z`），`getFirstAvailable` 是 y+1。
-                    // `Heightmaps` holds the top cell's y (index `x*16+z`);
-                    // `getFirstAvailable` is y + 1.
-                    columns[x + z * 16] = map[x * 16 + z] + 1;
-                }
-            }
-            (key, columns)
-        })
-        .collect()
-}
-
-/// 四张 FINAL 高度图存档用的打包位流：`SimpleBitStorage`，每格
-/// `ceillog2(height + 1)` 位，存 `getFirstAvailable - minY`，一个 long 里放
-/// `64 / bits` 格（不跨 long）。
-///
-/// The saved packed words of the four FINAL heightmaps: a `SimpleBitStorage` with
-/// `ceillog2(height + 1)` bits per cell holding `getFirstAvailable - minY`, `64 / bits`
-/// cells per long (never straddling).
-pub fn final_heightmap_words(
-    heights: &Heightmaps,
-    min_y: i32,
-    height: i32,
-) -> BTreeMap<&'static str, Vec<u64>> {
-    let bits = 32 - (height as u32).leading_zeros();
-    let per_long = (64 / bits) as usize;
-    let columns = heightmap_columns(heights);
-    [
-        "WORLD_SURFACE",
-        "OCEAN_FLOOR",
-        "MOTION_BLOCKING",
-        "MOTION_BLOCKING_NO_LEAVES",
-    ]
-    .into_iter()
-    .map(|key| {
-        let mut words = vec![0_u64; 256_usize.div_ceil(per_long)];
-        for (index, &value) in columns[key].iter().enumerate() {
-            let stored = (value - min_y) as u64;
-            words[index / per_long] |= stored << ((index % per_long) as u32 * bits);
-        }
-        (key, words)
-    })
-    .collect()
 }
 
 /// 按维度的 `DimensionType` 核对 Java header 里的区块高度。
@@ -688,19 +529,4 @@ pub fn starts_cli(options: &[&str]) -> Result<(), String> {
         println!("wrote {} chunks to {path}", lines.len());
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 256 格高的区块每格 9 位，一个 long 放 7 格，共 37 个 long。
-    /// A 256-tall chunk packs 9 bits per cell, 7 cells per long, 37 longs.
-    #[test]
-    fn packs_nine_bit_heightmaps() {
-        let heights = Heightmaps::new(0);
-        let words = final_heightmap_words(&heights, 0, 256);
-        assert_eq!(words["WORLD_SURFACE"].len(), 37);
-        assert!(words["WORLD_SURFACE"].iter().all(|&word| word == 0));
-    }
 }

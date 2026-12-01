@@ -1,13 +1,13 @@
 //! 把一个主世界区块生成到 `terrain`（CARVERS 跑完）的纯计算入口。
 //!
-//! 游戏里的 [`crate::chunk_generator::OverworldGenerator`] 和 `mc-bamboo-vanilla` 的
+//! 游戏里的 [`crate::chunk_generator::NoiseGenerator`] 和 `mc-bamboo-vanilla` 的
 //! `gen-world` 对拍都调用这里的 [`generate_chunk`]，保证两边比的是同一份代码。
 //! 官方 26.3 的 `terrain` 状态一步跑 `doFill → buildSurface → generateCarvers`；
 //! 这里照调 `mc_bamboo_worldgen::chunk::Generator`，到 CARVERS 为止（地物、结构、
 //! 光照是后面的阶段，本轮先不接）。
 //!
 //! Pure entry point that generates one overworld chunk up to `terrain` (after
-//! CARVERS). Both the in-game [`crate::chunk_generator::OverworldGenerator`] and
+//! CARVERS). Both the in-game [`crate::chunk_generator::NoiseGenerator`] and
 //! the `gen-world` oracle call [`generate_chunk`] here, so they exercise the
 //! same code. Vanilla 26.3's `terrain` status runs `doFill → buildSurface →
 //! generateCarvers` in one step; we call the matching
@@ -28,11 +28,11 @@ use mc_bamboo_blocks::entity::{
     mob::MobType,
     store::{ChunkEntities, EntityRow},
 };
-use mc_bamboo_core::{ChunkPos, Vec3};
+use mc_bamboo_core::{ChunkPos, DimId, Vec3};
 use mc_bamboo_data::{blocks, registries};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::{
-    MIN_Y, SECTION_COUNT, SECTION_SIZE, WORLD_HEIGHT,
+    LevelHeight, SECTION_SIZE,
     chunk::HeightmapKind,
     column::{ChunkColumn, ChunkColumnParts, SectionParts},
     palette::packed_worldgen_section,
@@ -69,18 +69,23 @@ pub const HEIGHTMAP_KEYS: [&str; 6] = [
 
 /// 一个区块到 `terrain` 阶段的样子。
 ///
-/// `blocks` 是 `WORLD_HEIGHT` 层 × 256（`x*16+z`）个默认状态 ID，y 从 `MIN_Y` 往上；
-/// `biomes` 是 `SECTION_COUNT` 段 × 64 个 quart 格，顺序 `x → y → z`（和
+/// `blocks` 是维度高度那么多层 × 256（`x*16+z`）个默认状态 ID，y 从维度的最低层往上；
+/// `biomes` 是每段 64 个 quart 格，顺序 `x → y → z`（和
 /// `Generator::biomes` 的输出一致）；`heightmaps` 是 [`HEIGHTMAP_KEYS`] 里每张图的
 /// 256 列世界高度（`Heightmap.getFirstAvailable`，即最高地面的上面一格），下标 `x+z*16`。
 ///
-/// A chunk at `terrain`: `blocks` is `WORLD_HEIGHT` layers × 256 (`x*16+z`)
-/// default state ids, y from `MIN_Y` up; `biomes` is `SECTION_COUNT` sections ×
-/// 64 quart cells in `x → y → z` order; `heightmaps` holds, for each
+/// A chunk at `terrain`: `blocks` is one layer per block of the dimension's
+/// height × 256 (`x*16+z`) default state ids, y from its lowest layer up;
+/// `biomes` is 64 quart cells per section in `x → y → z` order; `heightmaps` holds, for each
 /// [`HEIGHTMAP_KEYS`] type, the 256 per-column world heights
 /// (`Heightmap.getFirstAvailable`), indexed `x+z*16`.
 #[derive(Debug, Clone)]
 pub struct GeneratedChunk {
+    /// 区块属于哪个维度：决定世界高度（`blocks` 的第 0 层是哪一格）和有没有天空光。
+    ///
+    /// The chunk's dimension: fixes the world height (which y layer 0 of
+    /// `blocks` is) and whether there is sky light.
+    pub dimension: DimId,
     pub blocks: Vec<Vec<u32>>,
     pub biomes: Vec<Vec<u32>>,
     pub heightmaps: BTreeMap<&'static str, Vec<i32>>,
@@ -101,6 +106,31 @@ pub struct GeneratedChunk {
     /// guardians and the like). Appended in fixed source-center order and turned
     /// into `ChunkEntities` rows at assembly.
     pub entities: Vec<mc_bamboo_worldgen::feature::GeneratedEntity>,
+    /// 下界、末地生成期的其余实体（末影水晶、物品展示框、结构模板里的生物），已经写成官方
+    /// 实体条目（不带 `UUID`），按来源中心的固定先后追加。主世界恒为空。
+    ///
+    /// The nether's and end's other generated entities (end crystals, item
+    /// frames, template mobs) as vanilla entries without `UUID`, appended in
+    /// fixed source order. Always empty in the overworld.
+    pub entity_tags: Vec<Tag>,
+}
+
+impl GeneratedChunk {
+    /// 区块的世界高度。
+    ///
+    /// The chunk's world height.
+    pub fn level_height(&self) -> LevelHeight {
+        LevelHeight::of(mc_bamboo_data::dimension::DimensionFacts::of(
+            self.dimension,
+        ))
+    }
+
+    /// 维度有没有天空光。
+    ///
+    /// Whether the dimension has sky light.
+    pub fn has_skylight(&self) -> bool {
+        mc_bamboo_data::dimension::DimensionFacts::of(self.dimension).has_skylight
+    }
 }
 
 /// 一条生成期方块实体：世界坐标 `(x, y, z)` 和自定义键的复合标签。
@@ -137,18 +167,25 @@ pub(crate) fn with_generator<T>(
     config: &WorldGenConfig,
     f: impl FnOnce(&chunk::Generator<'static>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let settings_id = config
-        .level_type
-        .settings_id()
-        .unwrap_or("minecraft:overworld");
+    // 下界、末地的设置名和主世界三种预设都不同，所以设置名就能当键。
+    // The nether and end settings ids differ from the three overworld presets,
+    // so the settings id alone keys the cache.
+    let settings_id = config.noise_settings_id().unwrap_or("minecraft:overworld");
     let key = (config.seed, settings_id);
     GENERATORS.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(key) {
-            // 只读数据全进程共用一份；每线程只留一个 `Arc` 句柄。
-            // The read-only data is shared process-wide; each thread keeps only an `Arc`.
+            // 只读数据全进程共用一份；每线程只留一个 `Arc` 句柄。下界、末地照 `LevelStem`
+            // 建（区块高度来自 `DimensionType`，末地用 `TheEndBiomeSource`）。
+            // The read-only data is shared process-wide; each thread keeps only an
+            // `Arc`. The nether and end follow their `LevelStem` (chunk height from
+            // `DimensionType`, `TheEndBiomeSource` for the end).
             let worldgen = Worldgen::shared()?;
-            let generator = worldgen.shared_generator(settings_id, config.seed)?;
+            let generator = if config.dimension == DimId::Overworld {
+                worldgen.shared_generator(settings_id, config.seed)?
+            } else {
+                worldgen.shared_dimension_generator(config.worldgen_dimension(), config.seed)?
+            };
             entry.insert(generator);
         }
         let generator = cache.get(&key).expect("generator was just inserted");
@@ -228,18 +265,18 @@ fn heightmap_mask(state: u32) -> u8 {
 }
 
 /// 照 `Heightmap.primeHeightmaps`：每列从顶往下找第一个满足各自谓词的方块，记 `y+1`；
-/// 整列没有就留在 `MIN_Y`。六张图都从最终 CARVERS 方块 prime（官方 doFill 的两张 WG
+/// 整列没有就留在最低层 `min_y`。六张图都从最终 CARVERS 方块 prime（官方 doFill 的两张 WG
 /// 经 setBlockState 增量维护到 CARVERS，最终值与从最终方块 prime 相同）。
 ///
 /// Mirrors `Heightmap.primeHeightmaps`: per column, top-down, find the first block
 /// satisfying each type's predicate and record `y+1`; an empty column stays at
-/// `MIN_Y`. All six maps are primed from the final CARVERS blocks (vanilla's two
+/// `min_y`. All six maps are primed from the final CARVERS blocks (vanilla's two
 /// doFill WG maps are maintained by setBlockState up to CARVERS, so their final
 /// values equal a prime over the final blocks).
-fn compute_heightmaps(blocks: &[Vec<u32>]) -> BTreeMap<&'static str, Vec<i32>> {
+fn compute_heightmaps(blocks: &[Vec<u32>], min_y: i32) -> BTreeMap<&'static str, Vec<i32>> {
     const ALL_BITS: u8 = (1 << HEIGHTMAP_KEYS.len()) - 1;
     let mut columns: [Vec<i32>; HEIGHTMAP_KEYS.len()] =
-        std::array::from_fn(|_| vec![MIN_Y; WIDTH * WIDTH]);
+        std::array::from_fn(|_| vec![min_y; WIDTH * WIDTH]);
     let height = blocks.len() as i32;
     for x in 0..WIDTH {
         for z in 0..WIDTH {
@@ -259,7 +296,7 @@ fn compute_heightmaps(blocks: &[Vec<u32>]) -> BTreeMap<&'static str, Vec<i32>> {
                 if found != 0 {
                     for (index, column) in columns.iter_mut().enumerate() {
                         if found & (1 << index) != 0 {
-                            column[map_index] = MIN_Y + local_y + 1;
+                            column[map_index] = min_y + local_y + 1;
                         }
                     }
                     pending &= !found;
@@ -272,14 +309,15 @@ fn compute_heightmaps(blocks: &[Vec<u32>]) -> BTreeMap<&'static str, Vec<i32>> {
 
 /// 从存档元数据里还原 `PostProcessing` 的世界坐标列表（按存档里的标记顺序）。
 ///
-/// 存档里是 24 段 packed short 列表，段下标 `s` 对应
-/// `y = MIN_Y + s*16 + ((packed>>4)&15)`，`x` / `z` 取低 8 位的低 / 高半字节。
+/// 存档里是每段一个 packed short 列表，段下标 `s` 对应
+/// `y = min_y + s*16 + ((packed>>4)&15)`，`x` / `z` 取低 8 位的低 / 高半字节。
 ///
 /// Restore the world-space `PostProcessing` list from saved archive metadata,
-/// preserving the recorded order. The save stores 24 packed-short section lists.
+/// preserving the recorded order. The save stores one packed-short list per section.
 pub fn post_processing_from_archive(
     archive: &mc_bamboo_world::chunk::ChunkArchiveMeta,
     pos: ChunkPos,
+    min_y: i32,
 ) -> Vec<(i32, i32, i32)> {
     let Some(Tag::List(sections)) = archive.post_processing.as_ref() else {
         return Vec::new();
@@ -299,7 +337,7 @@ pub fn post_processing_from_archive(
             let z = ((packed >> 8) & 15) as i32;
             out.push((
                 pos.x * 16 + x,
-                MIN_Y + section as i32 * 16 + y,
+                min_y + section as i32 * 16 + y,
                 pos.z * 16 + z,
             ));
         }
@@ -340,10 +378,15 @@ pub fn post_processing_sections(
 ///
 /// Rebuild a `GeneratedChunk` (blocks, biomes, FINAL heightmaps and
 /// `PostProcessing`) from a decoded column for resumed stages.
-pub fn generated_chunk_from_column(column: &RegionColumn, pos: ChunkPos) -> GeneratedChunk {
+pub fn generated_chunk_from_column(
+    column: &RegionColumn,
+    pos: ChunkPos,
+    dimension: DimId,
+) -> GeneratedChunk {
     let chunk = column.chunk_column().chunk();
-    let mut blocks = Vec::with_capacity(WORLD_HEIGHT as usize);
-    for y in MIN_Y..MIN_Y + WORLD_HEIGHT {
+    let height = chunk.height();
+    let mut blocks = Vec::with_capacity(height.height() as usize);
+    for y in height.min_y()..height.top_y() {
         let mut layer = vec![0_u32; 256];
         for x in 0..WIDTH {
             for z in 0..WIDTH {
@@ -352,9 +395,9 @@ pub fn generated_chunk_from_column(column: &RegionColumn, pos: ChunkPos) -> Gene
         }
         blocks.push(layer);
     }
-    let mut biomes = Vec::with_capacity(SECTION_COUNT);
-    for section in 0..SECTION_COUNT {
-        let y = MIN_Y + section as i32 * SECTION_SIZE;
+    let mut biomes = Vec::with_capacity(height.section_count());
+    for section in 0..height.section_count() {
+        let y = height.min_y() + section as i32 * SECTION_SIZE;
         let mut cells = vec![0_u32; 64];
         for qx in 0..4 {
             for qy in 0..4 {
@@ -367,16 +410,18 @@ pub fn generated_chunk_from_column(column: &RegionColumn, pos: ChunkPos) -> Gene
         biomes.push(cells);
     }
     GeneratedChunk {
+        dimension,
         blocks,
         biomes,
         heightmaps: compute_heightmaps_public_owned(chunk),
-        post_processing: post_processing_from_archive(chunk.archive(), pos),
+        post_processing: post_processing_from_archive(chunk.archive(), pos, height.min_y()),
         // 读盘柱子的方块实体由 `adopt_upper_content` 从盘上内容装回。
         // A disk column's block entities come back through `adopt_upper_content`.
         block_entities: Vec::new(),
         // 实体同样从盘上内容装回，不从生成期重新造。
         // Entities likewise come back from the disk content.
         entities: Vec::new(),
+        entity_tags: Vec::new(),
     }
 }
 
@@ -385,15 +430,16 @@ pub fn generated_light_from_column(
     column: &RegionColumn,
 ) -> mc_bamboo_world::light::generate::GeneratedLight {
     use mc_bamboo_core::LightLayer;
-    use mc_bamboo_world::light::{LIGHT_SECTION_COUNT, MIN_LIGHT_SECTION, SectionPos};
+    use mc_bamboo_world::light::SectionPos;
+    let height = column.chunk_column().chunk().height();
     let layers = |layer: LightLayer| {
-        (0..LIGHT_SECTION_COUNT)
+        (0..height.light_section_count())
             .map(|slot| {
                 column
                     .chunk_column()
                     .section(
                         layer,
-                        SectionPos::new(0, MIN_LIGHT_SECTION + slot as i32, 0),
+                        SectionPos::new(0, height.min_light_section() + slot as i32, 0),
                     )
                     .cloned()
             })
@@ -408,8 +454,9 @@ pub fn generated_light_from_column(
 fn compute_heightmaps_public_owned(
     chunk: &mc_bamboo_world::chunk::Chunk,
 ) -> BTreeMap<&'static str, Vec<i32>> {
-    let mut blocks = Vec::with_capacity(WORLD_HEIGHT as usize);
-    for y in MIN_Y..MIN_Y + WORLD_HEIGHT {
+    let height = chunk.height();
+    let mut blocks = Vec::with_capacity(height.height() as usize);
+    for y in height.min_y()..height.top_y() {
         let mut layer = vec![0_u32; 256];
         for x in 0..WIDTH {
             for z in 0..WIDTH {
@@ -418,7 +465,7 @@ fn compute_heightmaps_public_owned(
         }
         blocks.push(layer);
     }
-    compute_heightmaps(&blocks)
+    compute_heightmaps(&blocks, height.min_y())
 }
 
 /// 对拍用：从逐层方块算出六张高度图（正式路径里 `build_region_column` 用同一份）。
@@ -427,14 +474,16 @@ fn compute_heightmaps_public_owned(
 /// `build_region_column` uses when heightmaps are absent).
 #[cfg(feature = "oracle-samples")]
 pub fn compute_heightmaps_public(chunk: &GeneratedChunk) -> BTreeMap<&'static str, Vec<i32>> {
-    compute_heightmaps(&chunk.blocks)
+    compute_heightmaps(&chunk.blocks, chunk.level_height().min_y())
 }
 
-/// 超平坦：按预设的层从 `MIN_Y` 往上填方块，整个区块一个群系。
+/// 超平坦：按预设的层从主世界最低层往上填方块，整个区块一个群系。
 ///
-/// Flat: fill blocks from `MIN_Y` using the preset layers; one biome everywhere.
+/// Flat: fill blocks from the overworld's lowest layer using the preset layers;
+/// one biome everywhere.
 fn flat_chunk(config: &WorldGenConfig) -> GeneratedChunk {
-    let mut blocks = vec![vec![blocks::AIR; WIDTH * WIDTH]; WORLD_HEIGHT as usize];
+    let height = LevelHeight::OVERWORLD;
+    let mut blocks = vec![vec![blocks::AIR; WIDTH * WIDTH]; height.height() as usize];
     use mc_bamboo_worldgen::feature::flat::{layer_states, terrain_layer};
     for (layer, state) in blocks.iter_mut().zip(layer_states(&config.flat.layers)) {
         if terrain_layer(state) {
@@ -442,14 +491,16 @@ fn flat_chunk(config: &WorldGenConfig) -> GeneratedChunk {
         }
     }
     let cells = vec![config.flat.biome; SECTION_BIOMES];
-    let heightmaps = compute_heightmaps(&blocks);
+    let heightmaps = compute_heightmaps(&blocks, height.min_y());
     GeneratedChunk {
+        dimension: DimId::Overworld,
         blocks,
-        biomes: vec![cells; SECTION_COUNT],
+        biomes: vec![cells; height.section_count()],
         heightmaps,
         post_processing: Vec::new(),
         block_entities: Vec::new(),
         entities: Vec::new(),
+        entity_tags: Vec::new(),
     }
 }
 
@@ -804,12 +855,12 @@ fn terrain_shards() -> &'static [Mutex<TerrainShard>] {
 }
 
 fn terrain_cache_key(config: &WorldGenConfig, x: i32, z: i32, beardified: bool) -> TerrainCacheKey {
-    if config.level_type.is_flat() {
+    if config.is_flat() {
         (0, None, 0, 0, false, Some(config.flat.clone()))
     } else {
         (
             config.seed,
-            config.level_type.settings_id(),
+            config.noise_settings_id(),
             x,
             z,
             beardified,
@@ -1341,7 +1392,7 @@ pub fn generate_chunk_with_beardifier(
     z: i32,
     beardifier: Option<&Beardifier>,
 ) -> Result<GeneratedChunk, String> {
-    if config.level_type.is_flat() {
+    if config.is_flat() {
         return Ok(flat_chunk(config));
     }
     with_generator(config, |generator| {
@@ -1354,14 +1405,16 @@ pub fn generate_chunk_with_beardifier(
             &region,
         )?;
         let biomes = region.center().sections().to_vec();
-        let heightmaps = compute_heightmaps(&terrain.blocks);
+        let heightmaps = compute_heightmaps(&terrain.blocks, generator.level_min_y());
         Ok(GeneratedChunk {
+            dimension: config.dimension,
             blocks: terrain.blocks,
             biomes,
             heightmaps,
             post_processing: terrain.post_processing,
             block_entities: Vec::new(),
             entities: Vec::new(),
+            entity_tags: Vec::new(),
         })
     })
 }
@@ -1370,46 +1423,50 @@ pub fn generate_chunk_with_beardifier(
 ///
 /// Compute only the `BIOMES` stage (for the `biomes` pipeline step); blocks are air.
 pub fn generate_biomes(config: &WorldGenConfig, x: i32, z: i32) -> Result<GeneratedChunk, String> {
-    if config.level_type.is_flat() {
+    if config.is_flat() {
         return Ok(flat_chunk(config));
     }
     with_generator(config, |generator| {
         let biomes = generator.biomes(x, z)?;
-        let blocks = vec![vec![blocks::AIR; WIDTH * WIDTH]; WORLD_HEIGHT as usize];
-        let heightmaps = compute_heightmaps(&blocks);
+        let blocks = vec![vec![blocks::AIR; WIDTH * WIDTH]; generator.level_height() as usize];
+        let heightmaps = compute_heightmaps(&blocks, generator.level_min_y());
         Ok(GeneratedChunk {
+            dimension: config.dimension,
             blocks,
             biomes,
             heightmaps,
             post_processing: Vec::new(),
             block_entities: Vec::new(),
             entities: Vec::new(),
+            entity_tags: Vec::new(),
         })
     })
 }
 
 /// 把生成的方块和群系组装成一个可交付的 [`RegionColumn`]。
 ///
-/// 方块和群系按官方 `PalettedContainer` 的下标顺序写进 24 个 `SectionParts`，
+/// 方块和群系按官方 `PalettedContainer` 的下标顺序写进每段一个 `SectionParts`，
 /// 高度图给 `None` 让 `Chunk::from_sections` 从方块重算（等价于
 /// `Heightmap.primeHeightmaps`）；光照层留空、`isLightOn=false`，由运行时光照
 /// 引擎在交付后算（设计稿 5.6，见 README 已知限制）。
 ///
 /// Assemble generated blocks/biomes into a deliverable [`RegionColumn`]. Blocks
-/// and biomes are written into 24 `SectionParts` using vanilla's
+/// and biomes are written into one `SectionParts` per section using vanilla's
 /// `PalettedContainer` index order; heightmaps are `None` so
 /// `Chunk::from_sections` recomputes them from the blocks (equivalent to
 /// `Heightmap.primeHeightmaps`); light layers are empty with `isLightOn=false`,
 /// settled by the runtime light engine after delivery (design 5.6, see README
 /// known limitations).
 pub fn build_region_column(chunk: &GeneratedChunk) -> Result<Box<RegionColumn>, String> {
-    if chunk.blocks.len() != WORLD_HEIGHT as usize || chunk.biomes.len() != SECTION_COUNT {
+    let height = chunk.level_height();
+    let section_count = height.section_count();
+    if chunk.blocks.len() != height.height() as usize || chunk.biomes.len() != section_count {
         return Err("generated chunk has the wrong number of layers or sections".to_owned());
     }
-    let mut sections = Vec::with_capacity(SECTION_COUNT);
+    let mut sections = Vec::with_capacity(section_count);
     let mut values = [blocks::AIR; SECTION_SIZE as usize * WIDTH * WIDTH];
     let mut cells_in_order = [0u32; 64];
-    for section in 0..SECTION_COUNT {
+    for section in 0..section_count {
         for (local_y, layer) in chunk.blocks
             [section * SECTION_SIZE as usize..(section + 1) * SECTION_SIZE as usize]
             .iter()
@@ -1463,7 +1520,7 @@ pub fn build_region_column(chunk: &GeneratedChunk) -> Result<Box<RegionColumn>, 
         }) {
         &chunk.heightmaps
     } else {
-        owned = compute_heightmaps(&chunk.blocks);
+        owned = compute_heightmaps(&chunk.blocks, height.min_y());
         &owned
     };
     let heightmaps: [Option<Vec<u64>>; HeightmapKind::ALL.len()] = std::array::from_fn(|index| {
@@ -1473,7 +1530,8 @@ pub fn build_region_column(chunk: &GeneratedChunk) -> Result<Box<RegionColumn>, 
             "MOTION_BLOCKING",
             "MOTION_BLOCKING_NO_LEAVES",
         ][index];
-        maps.get(key).map(|columns| pack_heightmap_words(columns))
+        maps.get(key)
+            .map(|columns| pack_heightmap_words(columns, height.min_y()))
     });
     // 光照层 None、isLightOn=false -> 运行时补算。
     // Light layers None/off -> settled at runtime.
@@ -1490,18 +1548,18 @@ pub fn build_region_column(chunk: &GeneratedChunk) -> Result<Box<RegionColumn>, 
             .iter()
             .map(|(x, y, z, kind, tag)| (*x, *y, *z, *kind, tag.clone()))
             .collect(),
-        ..ChunkColumnParts::default()
+        ..ChunkColumnParts::empty_in(height, chunk.has_skylight())
     };
     let mut column = ChunkColumn::from_parts(parts)
         .map_err(|error| format!("cannot assemble generated column: {error}"))?;
-    // 官方 `PostProcessing` 是 24 段、每段一个 packed short 列表：
+    // 官方 `PostProcessing` 是每段一个 packed short 列表：
     // `(x&15) | ((y&15)<<4) | ((z&15)<<8)`，按标记顺序保留重复。
-    // Official `PostProcessing`: 24 packed-short lists, one per section,
+    // Official `PostProcessing`: one packed-short list per section,
     // `(x&15) | ((y&15)<<4) | ((z&15)<<8)`, duplicates kept in mark order.
-    let mut post_processing: Vec<Vec<Tag>> = vec![Vec::new(); SECTION_COUNT];
+    let mut post_processing: Vec<Vec<Tag>> = vec![Vec::new(); section_count];
     for &(x, y, z) in &chunk.post_processing {
-        let section = (y - MIN_Y).div_euclid(16);
-        if !(0..SECTION_COUNT as i32).contains(&section) {
+        let section = (y - height.min_y()).div_euclid(16);
+        if !(0..section_count as i32).contains(&section) {
             continue;
         }
         let packed = (x & 15) | ((y & 15) << 4) | ((z & 15) << 8);
@@ -1567,10 +1625,23 @@ pub fn build_region_column(chunk: &GeneratedChunk) -> Result<Box<RegionColumn>, 
 /// Type, position, `PersistenceRequired` and full health follow vanilla; the
 /// remaining state is a fresh entity's default.
 fn generated_entity_box(chunk: &GeneratedChunk, seed: i64) -> ChunkEntities {
-    let Some(first) = chunk.entities.first() else {
-        return ChunkEntities::default();
+    let owner = match chunk.entities.first() {
+        Some(first) => ChunkPos::new(first.pos.0 >> 4, first.pos.2 >> 4),
+        None => match chunk
+            .entity_tags
+            .first()
+            .and_then(crate::worldgen_entities::tag_chunk)
+        {
+            Some(owner) => owner,
+            None => return ChunkEntities::default(),
+        },
     };
-    let owner = ChunkPos::new(first.pos.0 >> 4, first.pos.2 >> 4);
+    let height = chunk.level_height();
+    // 下界、末地：游戏层没建模的结构生物（潜影贝……）不丢，写成实体条目原样留着。
+    // Nether / end: structure mobs the game does not model (shulkers, ...) are
+    // kept as verbatim entries instead of being dropped.
+    let other_dimension = chunk.dimension != DimId::Overworld;
+    let mut entries: Vec<Tag> = Vec::new();
     let mut store = EntityStore::new();
     // 种子源从世界种子和归属区块派生，放进岛时再按行重新取号 / 取种子。
     // The seed source derives from the world seed and owning chunk; inserting
@@ -1582,10 +1653,13 @@ fn generated_entity_box(chunk: &GeneratedChunk, seed: i64) -> ChunkEntities {
     let mut rows = Vec::new();
     for entity in &chunk.entities {
         let (x, y, z) = entity.pos;
-        if ChunkPos::new(x >> 4, z >> 4) != owner || !(MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&y) {
+        if ChunkPos::new(x >> 4, z >> 4) != owner || !height.contains(y) {
             continue;
         }
         let Some(kind) = MobType::by_entity_type(entity.entity_type) else {
+            if other_dimension && let Some(tag) = crate::worldgen_entities::mob_entity_tag(entity) {
+                entries.push(tag);
+            }
             continue;
         };
         let mut mob = Entity::by_mob_type(
@@ -1615,7 +1689,26 @@ fn generated_entity_box(chunk: &GeneratedChunk, seed: i64) -> ChunkEntities {
         let row: EntityRow = prepared.split();
         rows.push(row);
     }
-    ChunkEntities::from_parts(rows, Vec::new())
+    entries.extend(
+        chunk
+            .entity_tags
+            .iter()
+            .filter(|tag| crate::worldgen_entities::tag_chunk(tag) == Some(owner))
+            .cloned(),
+    );
+    if entries.is_empty() {
+        return ChunkEntities::from_parts(rows, Vec::new());
+    }
+    let first_uid = rows
+        .iter()
+        .map(|row| row.public.uid)
+        .max()
+        .map_or(1, |uid| uid.saturating_add(1));
+    let (more, preserved) = crate::worldgen_entities::instantiate(entries, seed, owner, first_uid);
+    // 条目读出来的行接在后面；编号放进岛时按行的先后重取。
+    // Rows read from entries follow; ids are reassigned in row order on insertion.
+    rows.extend(more);
+    ChunkEntities::from_parts(rows, preserved)
 }
 
 /// 一条装进柱子的方块实体：区块内 `x`、世界 `y`、区块内 `z`、类型、完整条目。
@@ -1636,15 +1729,16 @@ fn generated_block_entity_entries(
         return (None, Vec::new());
     };
     let owner = ChunkPos::new(first_x >> 4, first_z >> 4);
+    let height = chunk.level_height();
     let mut out = Vec::new();
     for ((x, y, z), custom) in &chunk.block_entities {
-        if ChunkPos::new(x >> 4, z >> 4) != owner || !(MIN_Y..MIN_Y + WORLD_HEIGHT).contains(y) {
+        if ChunkPos::new(x >> 4, z >> 4) != owner || !height.contains(*y) {
             continue;
         }
         let (local_x, local_z) = ((x & 15) as usize, (z & 15) as usize);
         let state = chunk
             .blocks
-            .get((y - MIN_Y) as usize)
+            .get((y - height.min_y()) as usize)
             .and_then(|layer| layer.get(local_x * WIDTH + local_z))
             .copied()
             .unwrap_or(blocks::AIR);
@@ -1676,13 +1770,15 @@ fn generated_block_entity_entries(
 
 /// 把 256 列的世界高度编成官方 `LongArrayTag` 的 9 位一项、按字对齐的 long 数组。
 /// Pack 256 world heights into vanilla's 9-bit word-aligned `LongArrayTag`.
-fn pack_heightmap_words(columns: &[i32]) -> Vec<u64> {
-    // `Mth.ceillog2(WORLD_HEIGHT + 1)`：385 -> 9 位。
+fn pack_heightmap_words(columns: &[i32], min_y: i32) -> Vec<u64> {
+    // `Mth.ceillog2(height + 1)`：主世界 385、下界和末地 257，都是 9 位。
+    // `Mth.ceillog2(height + 1)`: 385 for the overworld, 257 for the nether
+    // and the end; 9 bits either way.
     const BITS: usize = 9;
     const PER_WORD: usize = 64 / BITS;
     let mut words = vec![0u64; columns.len().div_ceil(PER_WORD)];
     for (index, &height) in columns.iter().enumerate() {
-        let value = (height - MIN_Y) as u64;
+        let value = (height - min_y) as u64;
         words[index / PER_WORD] |= value << ((index % PER_WORD) * BITS);
     }
     words
@@ -1718,6 +1814,8 @@ pub fn final_heightmap_words(
 
 #[cfg(test)]
 mod tests {
+    use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT};
+
     use super::*;
     use crate::world_options::LevelType;
 
@@ -2045,7 +2143,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                pack_heightmap_words(&chunk.heightmaps[key]),
+                pack_heightmap_words(&chunk.heightmaps[key], MIN_Y),
                 world.heightmap(kind),
                 "{key}"
             );

@@ -77,7 +77,7 @@ struct StructureThread {
     /// Flat worlds swap in a single-point biome table, normal worlds use the exported
     /// climate table; both are shared per `(seed, settings, flat)`, while the R-tree
     /// `lastResult` stays thread-local per (thread, table).
-    preset: Arc<MultiNoiseBiomeSource>,
+    preset: Arc<StructureBiomes>,
     settings: &'static mc_bamboo_worldgen::settings::Settings,
     /// 正常世界共用 `Worldgen::shared_generator` 那一份；平坦世界要覆盖常数列，
     /// 按线程各留一份。
@@ -137,8 +137,8 @@ type ThreadKey = (i64, Option<&'static str>, Option<FlatSettings>, bool);
 fn thread_key(config: &WorldGenConfig) -> ThreadKey {
     (
         config.seed,
-        config.level_type.settings_id(),
-        config.level_type.is_flat().then(|| config.flat.clone()),
+        config.noise_settings_id(),
+        config.is_flat().then(|| config.flat.clone()),
         config.generate_structures,
     )
 }
@@ -190,14 +190,45 @@ pub fn clear_disk_structures() {
 #[derive(Clone)]
 struct SharedStructure {
     state: Arc<WorldStructureState>,
-    preset: Arc<MultiNoiseBiomeSource>,
+    preset: Arc<StructureBiomes>,
+}
+
+/// 结构阶段查群系用的群系源：主世界、下界是多噪声参数表（每份配置一张 `lastResult` 槽
+/// 独立的副本），末地是 `TheEndBiomeSource`（没有可变状态，全进程一份）。
+///
+/// The biome source the structure stage queries: a multi-noise table for the
+/// overworld and the nether (one fork per config with its own `lastResult`
+/// slot), `TheEndBiomeSource` for the end (stateless, one per process).
+enum StructureBiomes {
+    MultiNoise(MultiNoiseBiomeSource),
+    End(&'static mc_bamboo_worldgen::biome::TheEndBiomeSource),
+}
+
+impl StructureBiomes {
+    /// 清掉 R 树的「上一次结果」（末地没有）。
+    ///
+    /// Clear the R-tree's last result (the end has none).
+    fn reset(&self) {
+        if let Self::MultiNoise(source) = self {
+            source.reset();
+        }
+    }
+}
+
+impl mc_bamboo_worldgen::structure::rings::NoiseBiomeLookup for StructureBiomes {
+    fn noise_biome(&self, router: &mut SeededRouter, quart: (i32, i32, i32)) -> &str {
+        match self {
+            Self::MultiNoise(source) => source.noise_biome(router, quart),
+            Self::End(source) => source.noise_biome(router, quart),
+        }
+    }
 }
 
 /// 平坦世界固定群系（按注册表 ID 查名字），正常世界返回 `None`。
 ///
 /// Fixed flat-world biome (resolved from its registry id); `None` for normal worlds.
 fn flat_biome(config: &WorldGenConfig) -> Result<Option<&'static str>, String> {
-    if config.level_type.is_flat() {
+    if config.is_flat() {
         Ok(Some(
             *mc_bamboo_data::registries::biome::NAMES
                 .get(config.flat.biome as usize)
@@ -265,20 +296,30 @@ fn build_shared_structure(
 ) -> Result<SharedStructure, String> {
     let worldgen = Worldgen::shared()?;
     let fixed = flat_biome(config)?;
-    let preset = match fixed {
+    let dimension = config.worldgen_dimension();
+    let preset = match (fixed, dimension.biome_source()) {
         // 平坦世界只有一条群系，需要自己的一张单点表。
         // A flat world has a single biome and needs its own one-entry table.
-        Some(biome) => MultiNoiseBiomeSource::new(ParameterList::new(vec![(
-            ParameterPoint::from_quantized([0; 13]),
-            biome.to_owned(),
-        )])),
-        // 普通世界用 `Worldgen` 里那份预置的副本：R 树和参数点共用，`lastResult` 槽独立。
-        // Normal worlds fork the preset held by `Worldgen`: the R-tree and points are
-        // shared, only the `lastResult` slot is new.
-        None => worldgen
-            .preset("minecraft:overworld")
-            .ok_or("missing overworld preset")?
-            .fork(),
+        (Some(biome), _) => {
+            StructureBiomes::MultiNoise(MultiNoiseBiomeSource::new(ParameterList::new(vec![(
+                ParameterPoint::from_quantized([0; 13]),
+                biome.to_owned(),
+            )])))
+        }
+        // 普通世界和下界用 `Worldgen` 里那份预置的副本：R 树和参数点共用，`lastResult` 槽独立。
+        // Normal worlds and the nether fork the preset held by `Worldgen`: the
+        // R-tree and points are shared, only the `lastResult` slot is new.
+        (None, mc_bamboo_worldgen::dimension::BiomeSourceKind::MultiNoise(name)) => {
+            StructureBiomes::MultiNoise(
+                worldgen
+                    .preset(name)
+                    .ok_or_else(|| format!("missing biome preset {name}"))?
+                    .fork(),
+            )
+        }
+        (None, mc_bamboo_worldgen::dimension::BiomeSourceKind::TheEnd) => {
+            StructureBiomes::End(worldgen.end_biomes())
+        }
     };
     let mut router = SeededRouter::new(settings, config.seed);
     let state = {
@@ -313,8 +354,12 @@ fn build_shared_structure(
                 biome,
                 overrides.as_deref(),
             )?
-        } else {
+        } else if dimension == mc_bamboo_worldgen::dimension::Dimension::Overworld {
             WorldStructureState::new(worldgen, config.seed, &mut resolver)?
+        } else {
+            // 结构集按这个维度群系源的 `possibleBiomes()` 过滤（`createForNormal`）。
+            // Structure sets filtered by this dimension's `possibleBiomes()`.
+            WorldStructureState::for_dimension(worldgen, dimension, config.seed, &mut resolver)?
         }
     };
     Ok(SharedStructure {
@@ -340,16 +385,13 @@ fn build_shared_structure(
 /// ([`structure_starts_if_ready`]), so once it is, the generator they also need
 /// is already compiled and they never wait on its lock for a compilation.
 pub fn warm_up(config: &WorldGenConfig) -> Result<(), String> {
-    let settings_id = config
-        .level_type
-        .settings_id()
-        .unwrap_or("minecraft:overworld");
+    let settings_id = config.noise_settings_id().unwrap_or("minecraft:overworld");
     let worldgen = Worldgen::shared()?;
     let settings = worldgen
         .settings(settings_id)
         .ok_or("missing noise settings")?;
     if flat_biome(config)?.is_none() {
-        worldgen.shared_generator(settings_id, config.seed)?;
+        shared_terrain_generator(config, settings_id)?;
     }
     shared_structure(config, settings)?;
     Ok(())
@@ -450,14 +492,27 @@ pub(crate) mod warm_up_gate {
     }
 }
 
+/// 和地形用的是同一份全进程生成器：主世界按设置名取，下界、末地按 `LevelStem` 取。
+///
+/// The same process-wide generator the terrain uses: by settings id for the
+/// overworld, by `LevelStem` for the nether and the end.
+fn shared_terrain_generator(
+    config: &WorldGenConfig,
+    settings_id: &str,
+) -> Result<Arc<chunk::Generator<'static>>, String> {
+    let worldgen = Worldgen::shared()?;
+    if config.dimension == mc_bamboo_core::DimId::Overworld {
+        worldgen.shared_generator(settings_id, config.seed)
+    } else {
+        worldgen.shared_dimension_generator(config.worldgen_dimension(), config.seed)
+    }
+}
+
 fn with_thread<T>(
     config: &WorldGenConfig,
     f: impl FnOnce(&mut StructureThread) -> Result<T, String>,
 ) -> Result<T, String> {
-    let settings_id = config
-        .level_type
-        .settings_id()
-        .unwrap_or("minecraft:overworld");
+    let settings_id = config.noise_settings_id().unwrap_or("minecraft:overworld");
     STRUCTURE_THREADS.with(|cache| {
         let key = thread_key(config);
         let mut cache = cache.borrow_mut();
@@ -489,7 +544,7 @@ fn with_thread<T>(
                 // 只读编译结果全进程一份，和地形生成器共用同一个实例。
                 // The read-only compiled result is process-wide, shared with the
                 // terrain generator.
-                worldgen.shared_generator(settings_id, config.seed)?
+                shared_terrain_generator(config, settings_id)?
             };
             entry.insert(StructureThread {
                 state: shared.state,
@@ -714,18 +769,7 @@ pub fn find_nearest_eye_of_ender_structure(
                 spread.common.locate_offset
             }
         };
-        let dims = {
-            let s = thread.settings;
-            if config.level_type.is_flat() {
-                (
-                    mc_bamboo_world::MIN_Y,
-                    mc_bamboo_world::WORLD_HEIGHT,
-                    mc_bamboo_worldgen::feature::flat::SEA_LEVEL,
-                )
-            } else {
-                (s.min_y, s.height, s.sea_level)
-            }
-        };
+        let dims = structure_dimensions(config, thread);
         let mut best: Option<mc_bamboo_core::BlockPos> = None;
         let mut best_dist = f64::MAX;
         for &(cx, cz) in positions {
@@ -819,7 +863,7 @@ pub(crate) fn locate_structure<'a>(
             return Ok(None);
         }
 
-        let dims = command_dimensions(config, thread.settings);
+        let dims = structure_dimensions(config, thread);
         let seed = thread.state.seed;
         let mut best = None;
         let mut best_dist = f64::MAX;
@@ -1052,7 +1096,7 @@ pub(crate) fn command_start(
         let context = mc_bamboo_worldgen::structure::pipeline::StartContext {
             generator: &thread.generator,
             state: &thread.state,
-            dims: command_dimensions(config, thread.settings),
+            dims: structure_dimensions(config, thread),
         };
         let mut resolver = mc_bamboo_worldgen::structure::rings::BiomeResolver {
             router: &mut thread.router,
@@ -1084,25 +1128,33 @@ pub(crate) fn command_jigsaw(
             layout,
             &thread.state.pools,
             &thread.generator,
-            command_dimensions(config, thread.settings),
+            structure_dimensions(config, thread),
             config.seed,
             (pos.x, pos.y, pos.z),
         )
     })
 }
 
-fn command_dimensions(
-    config: &WorldGenConfig,
-    settings: &mc_bamboo_worldgen::settings::Settings,
-) -> (i32, i32, i32) {
-    if config.level_type.is_flat() {
+/// 结构起点用的 `(minY, height, seaLevel)`：区块的高度范围（`DimensionType`，主世界和噪声
+/// 设置一样；下界、末地的区块比噪声高）和生成器的海平面；超平坦是主世界高度和超平坦海平面。
+///
+/// The `(minY, height, seaLevel)` structure starts use: the chunk's height
+/// range (`DimensionType`, equal to the noise settings in the overworld,
+/// taller than the noise in the nether and the end) and the generator's sea
+/// level; superflat uses the overworld height and the superflat sea level.
+fn structure_dimensions(config: &WorldGenConfig, thread: &StructureThread) -> (i32, i32, i32) {
+    if config.is_flat() {
         (
             mc_bamboo_world::MIN_Y,
             mc_bamboo_world::WORLD_HEIGHT,
             mc_bamboo_worldgen::feature::flat::SEA_LEVEL,
         )
     } else {
-        (settings.min_y, settings.height, settings.sea_level)
+        (
+            thread.generator.level_min_y(),
+            thread.generator.level_height(),
+            thread.settings.sea_level,
+        )
     }
 }
 
@@ -1142,18 +1194,7 @@ pub fn structure_starts(
             return Ok(Arc::clone(cached));
         }
         let starts = if config.generate_structures {
-            let dims = {
-                let s = thread.settings;
-                if config.level_type.is_flat() {
-                    (
-                        mc_bamboo_world::MIN_Y,
-                        mc_bamboo_world::WORLD_HEIGHT,
-                        mc_bamboo_worldgen::feature::flat::SEA_LEVEL,
-                    )
-                } else {
-                    (s.min_y, s.height, s.sea_level)
-                }
-            };
+            let dims = structure_dimensions(config, thread);
             let empty = WorldStructureStarts::default();
             #[cfg(test)]
             STARTS_GENERATED.with(|count| count.set(count.get() + 1));

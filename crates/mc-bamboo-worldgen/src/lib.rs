@@ -356,6 +356,36 @@ impl Worldgen {
         cache.insert(key, Arc::clone(&generator));
         Ok(generator)
     }
+
+    /// 某个维度 `LevelStem` 的共用生成器（[`chunk::Generator::for_dimension`]），第一次调用
+    /// 时编译。主世界就是 [`Self::shared_generator`] 的那一份（两者逐位相同）。
+    ///
+    /// The shared generator of one dimension's `LevelStem`
+    /// ([`chunk::Generator::for_dimension`]), compiled on first use. The
+    /// overworld's is [`Self::shared_generator`]'s (the two are bit-identical).
+    pub fn shared_dimension_generator(
+        &'static self,
+        dimension: dimension::Dimension,
+        seed: i64,
+    ) -> Result<Arc<chunk::Generator<'static>>, String> {
+        if dimension == dimension::Dimension::Overworld {
+            return self.shared_generator(chunk::OVERWORLD_SETTINGS, seed);
+        }
+        // 键和按设置建的分开：下界 / 末地的区块比它们的噪声设置高（`DimensionType`）。
+        // Keyed apart from the settings-built ones: nether / end chunks are taller
+        // than their noise settings (`DimensionType`).
+        let key = (format!("stem:{}", dimension.key()), seed);
+        let mut cache = self
+            .generators
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(found) = cache.get(&key) {
+            return Ok(Arc::clone(found));
+        }
+        let generator = Arc::new(chunk::Generator::for_dimension(self, dimension, seed)?);
+        cache.insert(key, Arc::clone(&generator));
+        Ok(generator)
+    }
 }
 
 fn object_field<'a>(

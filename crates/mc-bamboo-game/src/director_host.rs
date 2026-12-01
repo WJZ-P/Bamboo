@@ -372,6 +372,11 @@ pub(crate) struct DirectorHost {
     /// neighbor's `light` again, to confirm the arrival-order test catches it.
     #[cfg(test)]
     pub(crate) light_reads_disk_neighbors: bool,
+    /// 测试用的改坏开关：故意弄坏下界、末地流水线的一处（`world/dimension_gen_tests.rs`）。
+    /// Test-only break switch for the nether / end pipeline
+    /// (`world/dimension_gen_tests.rs`).
+    #[cfg(test)]
+    pub(crate) generation_break: Option<GenerationBreak>,
     /// 每个区块最新一次写的 seq。收到 `Written` 回执时据此丢掉写盘途中缓冲。
     pending_writes: HashMap<ChunkPos, SaveSeq>,
     /// D6：还没提交给 IO 线程的快照，每刻匀速出队。
@@ -505,6 +510,18 @@ pub(crate) struct DirectorHost {
     director_panic_inject: bool,
 }
 
+/// 下界、末地流水线的测试用改坏开关。
+///
+/// Test-only breaks of the nether / end pipeline.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GenerationBreak {
+    /// 读盘按主世界的高度和天空光解（`DimensionCodec` 没接上）。
+    DecodeAsOverworld,
+    /// 组装时丢掉生成期的实体条目（末影水晶、展示框、模板生物）。
+    DropEntityTags,
+}
+
 impl DirectorHost {
     pub(crate) fn new(config: DirectorConfig) -> Self {
         Self::new_in(mc_bamboo_core::DimId::Overworld, config)
@@ -515,7 +532,22 @@ impl DirectorHost {
     /// The host of dimension `dim`.
     pub(crate) fn new_in(dim: mc_bamboo_core::DimId, config: DirectorConfig) -> Self {
         let mut director = Director::new(config);
-        director.set_template(|| Box::new(RegionColumn::from_template()));
+        // 模板盒子按维度的世界高度（只有超平坦流水线交付它：主世界的超平坦，和下界、末地的
+        // 测试钩子）。
+        // The template box follows the dimension's height (only the flat
+        // pipeline delivers it: a superflat overworld, and the nether / end
+        // test hook).
+        director.set_template(match dim {
+            mc_bamboo_core::DimId::Overworld => || Box::new(RegionColumn::from_template()),
+            mc_bamboo_core::DimId::Nether => || {
+                Box::new(RegionColumn::flat_template_in(
+                    mc_bamboo_core::DimId::Nether,
+                ))
+            },
+            mc_bamboo_core::DimId::End => {
+                || Box::new(RegionColumn::flat_template_in(mc_bamboo_core::DimId::End))
+            }
+        });
         Self {
             infinite_flat: false,
             director,
@@ -555,6 +587,8 @@ impl DirectorHost {
             pooled_kinds: [0; 3],
             #[cfg(test)]
             light_reads_disk_neighbors: false,
+            #[cfg(test)]
+            generation_break: None,
             pending_writes: HashMap::new(),
             save_queue: VecDeque::new(),
             #[cfg(test)]
@@ -821,11 +855,11 @@ impl DirectorHost {
         self.assemble_in_pool = on;
     }
 
-    /// 换生成器。`World::build` 按世界类型装 `FlatGenerator` 或 `OverworldGenerator`，
+    /// 换生成器。`World::build` 按世界类型装 `FlatGenerator` 或 `NoiseGenerator`，
     /// 测试和压测也能换。
     ///
     /// Swap the generator. `World::build` installs `FlatGenerator` or
-    /// `OverworldGenerator` by level type; tests and load tests can also swap it.
+    /// `NoiseGenerator` by level type; tests and load tests can also swap it.
     /// 更新 Director 的玩家加载需求快照；宿主自己的排序直接读同一份。
     pub(crate) fn set_player_demand(&mut self, demand: DemandSnapshot) {
         self.assert_real_host();
@@ -881,6 +915,17 @@ impl DirectorHost {
     pub(crate) fn set_world_gen_config(&mut self, config: crate::world_options::WorldGenConfig) {
         self.assert_real_host();
         self.world_gen_config = config;
+    }
+
+    /// 读盘解码用的维度事实表（这个宿主的维度）。
+    ///
+    /// The fact table decoding reads with (this host's dimension).
+    fn decode_facts(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        #[cfg(test)]
+        if self.generation_break == Some(GenerationBreak::DecodeAsOverworld) {
+            return &mc_bamboo_data::dimension::OVERWORLD;
+        }
+        mc_bamboo_data::dimension::DimensionFacts::of(self.dim)
     }
 
     /// 结构阶段恢复用的世界生成配置（和生成器同一个种子 / 世界类型）。
@@ -2904,7 +2949,14 @@ impl DirectorHost {
         let carvers = self.partials.get(&pos).cloned();
         let disk_saved_after_features = self.disk_saved_after_features.get(&pos) == Some(&true);
         let runs_spawn = self.partials.contains_key(&pos) && !self.resumed_after_spawn.remove(&pos);
-        let feature_deltas = self.feature_deltas.remove(&pos);
+        #[allow(unused_mut)]
+        let mut feature_deltas = self.feature_deltas.remove(&pos);
+        #[cfg(test)]
+        if self.generation_break == Some(GenerationBreak::DropEntityTags) {
+            for group in feature_deltas.iter_mut().flatten() {
+                group.entity_tags.clear();
+            }
+        }
         let disk_upper_bytes = self.disk_upper_bytes.remove(&pos);
         let generated_light = self.generated_light.remove(&pos);
         let generated_structures = self.generated_structures.remove(&pos);
@@ -3001,10 +3053,11 @@ impl DirectorHost {
             Task::Decode { bytes, .. } => {
                 if self.io.is_some() {
                     if self.pool.is_some() {
-                        self.queue_compute(id, pos, generation, ChunkWork::Decode { bytes });
+                        let facts = self.decode_facts();
+                        self.queue_compute(id, pos, generation, ChunkWork::Decode { bytes, facts });
                         return None;
                     }
-                    match decode_packed(pos, &bytes) {
+                    match decode_packed(pos, &bytes, self.decode_facts()) {
                         Ok(decoded) => {
                             let status = decoded.persisted_status;
                             self.restore_decoded_stage(pos, status, &decoded.column, Some(&bytes));
@@ -3445,7 +3498,9 @@ impl DirectorHost {
         if status.is_after_terrain() {
             self.partials.insert(
                 pos,
-                Arc::new(crate::worldgen::generated_chunk_from_column(column, pos)),
+                Arc::new(crate::worldgen::generated_chunk_from_column(
+                    column, pos, self.dim,
+                )),
             );
         }
         if (status as usize) >= (ChunkStatus::Light as usize) && column.chunk_column().light_on() {
@@ -5228,6 +5283,7 @@ mod tests {
                 1,
                 ChunkWork::Decode {
                     bytes: vec![1, 2, 3],
+                    facts: &mc_bamboo_data::dimension::OVERWORLD,
                 },
             );
         }
@@ -5280,6 +5336,7 @@ mod tests {
             1,
             ChunkWork::Decode {
                 bytes: vec![1, 2, 3],
+                facts: &mc_bamboo_data::dimension::OVERWORLD,
             },
         );
         host.submit_compute();
@@ -5601,7 +5658,8 @@ mod tests {
         // 前提：这份盘上字节确实能读回方块实体，否则下面的断言测不到东西。
         // Precondition: the disk bytes really restore a block entity, so the
         // assertions below measure the resume path and not the codec.
-        let decoded = decode_packed(pos, &packed).expect("decode the disk column");
+        let decoded = decode_packed(pos, &packed, &mc_bamboo_data::dimension::OVERWORLD)
+            .expect("decode the disk column");
         assert_eq!(
             decoded.column.parts().block_entities.entities().len(),
             1,
@@ -6083,8 +6141,12 @@ mod tests {
     /// the check is named by this test.
     #[test]
     fn every_host_entry_point_checks_the_placeholder() {
-        const TEST_ONLY_FIELDS: [&str; 3] =
-            ["pooled_kinds", "save_queue", "light_reads_disk_neighbors"];
+        const TEST_ONLY_FIELDS: [&str; 4] = [
+            "pooled_kinds",
+            "save_queue",
+            "light_reads_disk_neighbors",
+            "generation_break",
+        ];
         let lines: Vec<&str> = include_str!("director_host.rs").lines().collect();
         let struct_at = lines
             .iter()

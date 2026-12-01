@@ -215,7 +215,7 @@ fn neighborhood_bit(dx: i32, dz: i32) -> u32 {
 fn dependency_release_applies(config: &WorldGenConfig) -> bool {
     // flat 世界的地形只有一条共用条目，不按位置释放。
     // Flat worlds share a single terrain entry; nothing is released by position.
-    DEPENDENCY_RELEASE.load(Ordering::Relaxed) && !config.level_type.is_flat()
+    DEPENDENCY_RELEASE.load(Ordering::Relaxed) && !config.is_flat()
 }
 
 /// 区块 `pos` 完工组装了：它的 `features` / `light` 阶段不会再读缓存。

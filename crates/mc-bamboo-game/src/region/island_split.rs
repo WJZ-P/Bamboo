@@ -429,13 +429,13 @@ impl Region {
                 .split_off(chunks)
                 .unwrap_or_else(|_| unreachable!("前提已经检查过"))
         } else {
-            ChunkStore::loaded()
+            ChunkStore::loaded_for(self.facts)
         };
         lap("Chunks");
         let poi = if moves(IslandPart::Poi) {
             self.poi.split_off(chunks)
         } else {
-            mc_bamboo_world::poi::PoiStore::new()
+            mc_bamboo_world::poi::PoiStore::with_height(self.poi.height())
         };
         lap("Poi");
         let tick_levels = if moves(IslandPart::TickLevels) {

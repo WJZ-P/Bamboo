@@ -205,6 +205,8 @@ pub fn run(options: &[&str], java: &str) -> Result<(), String> {
             post_processing: Vec::new(),
             block_entities: Vec::new(),
             entities: Vec::new(),
+            dimension: mc_bamboo_core::DimId::Overworld,
+            entity_tags: Vec::new(),
         };
         let words = mc_bamboo_game::worldgen::final_heightmap_words(&generated)
             .map_err(|e| format!("final heightmaps {key:?}: {e}"))?;
@@ -685,6 +687,7 @@ fn official_merged_blocks(java: &str, options: &Options) -> Result<BlockBaseline
                 marks: Vec::new(),
                 block_entities: Vec::new(),
                 entities: Vec::new(),
+                entity_tags: Vec::new(),
             });
         }
         let mut chunk = mc_bamboo_game::worldgen::GeneratedChunk {
@@ -694,6 +697,8 @@ fn official_merged_blocks(java: &str, options: &Options) -> Result<BlockBaseline
             post_processing: Vec::new(),
             block_entities: Vec::new(),
             entities: Vec::new(),
+            dimension: mc_bamboo_core::DimId::Overworld,
+            entity_tags: Vec::new(),
         };
         mc_bamboo_game::worldgen_features::merge_feature_writes(&mut chunk, groups);
         let post_processing = crate::feature_merge::isolated_post_processing(&value)

@@ -100,6 +100,17 @@ pub(crate) fn into_dimension(region: &mut Region, dim: DimId) {
     );
     region.dim = dim;
     region.facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
+    // 区块表和 POI 表按这个维度的世界高度和天空光重建（空岛，没有内容要搬）。
+    // Rebuild the chunk and POI tables at this dimension's height and sky light
+    // (the island is empty, nothing to carry over).
+    let height = mc_bamboo_world::LevelHeight::of(region.facts);
+    if region.chunks.height() != height || region.chunks.has_skylight() != region.facts.has_skylight
+    {
+        region.chunks = mc_bamboo_world::store::ChunkStore::loaded_for(region.facts);
+    }
+    if region.poi.height() != height {
+        region.poi = mc_bamboo_world::poi::PoiStore::with_height(height);
+    }
 }
 
 /// `island_threads` 缺省值的下限。多岛缺省打开，一条线程时卡住的慢岛占着它，别的岛都得
