@@ -196,6 +196,14 @@ pub(crate) fn apply_convert(
             // `ConversionPlayer` (gossip is not modelled yet).
             super::zombie_villager::after_cure(me, mob);
         }
+        // `Hoglin.finishConversion` 的 `AfterConversion`：新僵尸疣猪兽带 200 刻反胃。
+        // The `AfterConversion` of `Hoglin.finishConversion`: 200 ticks of nausea.
+        if from.mob_type == MobType::Hoglin && to == MobType::Zoglin {
+            let _ = living::add_effect(
+                mob,
+                super::effects::EffectInstance::new(mc_bamboo_data::registries::mob_effect::NAUSEA, 200),
+            );
+        }
     });
     if zombie_attributes {
         // 僵尸的 `postConversionStep`：`converted.handleAttributes(specialMultiplier,
@@ -245,7 +253,10 @@ pub(crate) fn apply_convert(
     }
     let pos = entity.block_position();
     world.add_prepared_entity(entity);
-    if !from.silent {
+    // `level_event` 为 0 表示这种转化没有世界事件（疣猪兽只放自己的音效）。
+    // A zero `level_event` means the conversion has no level event (hoglins only play
+    // their own sound).
+    if !from.silent && level_event != 0 {
         world.push_effect(crate::Effect::LevelEvent {
             event: level_event,
             pos,
