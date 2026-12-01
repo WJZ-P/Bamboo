@@ -553,6 +553,7 @@ impl DirectorHost {
     ///
     /// The dimension this host runs.
     pub(crate) fn dim(&self) -> mc_bamboo_core::DimId {
+        self.assert_real_host();
         self.dim
     }
 

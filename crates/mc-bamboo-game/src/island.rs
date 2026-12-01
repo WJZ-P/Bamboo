@@ -1155,6 +1155,23 @@ impl Islands {
         empty
     }
 
+    /// 拆掉空了的下界、末地的岛（主世界的空岛由 [`Self::drop_empty`] 在多岛时拆）。
+    ///
+    /// Drop the nether's and end's empty islands (the overworld's are dropped
+    /// by [`Self::drop_empty`] in multi-island mode).
+    pub(crate) fn drop_empty_elsewhere(&mut self) -> Vec<RegionId> {
+        let empty: Vec<RegionId> = self
+            .slots
+            .range(home_of(DimId::Nether)..)
+            .filter(|(_, slot)| slot.is_home() && slot.is_empty())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in &empty {
+            self.slots.remove(id);
+        }
+        empty
+    }
+
     /// 家岛（停放着）。
     #[cfg(test)]
     pub(crate) fn home_mut(&mut self) -> &mut Island {

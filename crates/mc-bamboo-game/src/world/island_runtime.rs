@@ -78,6 +78,7 @@ impl World {
     /// names, so later changes touching them stay too and keep their order,
     /// while unrelated changes go ahead.
     pub(crate) fn settle_islands(&mut self) {
+        self.drop_empty_dimension_islands();
         if !self.master.islands_mode {
             return;
         }

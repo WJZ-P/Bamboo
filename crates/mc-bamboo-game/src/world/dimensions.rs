@@ -198,4 +198,26 @@ impl World {
             *empty = empty.saturating_add(1);
         }
     }
+
+    /// 拆掉空了的下界 / 末地的岛（多维度设计稿 3.3「不派空岛」）。多岛开着时
+    /// `Islands::drop_empty` 也会拆它们；一个维度一个岛（`islands = false`）时只有这里拆。
+    /// 拆掉以后只剩主世界的岛时，主世界回到单岛的路径，和以前逐字节相同。
+    ///
+    /// Drop empty nether / end islands (dimension design 3.3, "no empty
+    /// island is dispatched"). With multi-island mode on `Islands::drop_empty`
+    /// drops them too; with one island per dimension (`islands = false`) only
+    /// this does. Once only overworld islands remain the overworld is back on
+    /// the single-island path, byte for byte as before.
+    pub(crate) fn drop_empty_dimension_islands(&mut self) {
+        if !self.islands.spans_dimensions() {
+            return;
+        }
+        // 混合驱动下空岛排着的函数写先交给家岛（同 `Islands::drop_empty` 之前那一步）。
+        // Under the hybrid drive an empty island's held function writes go to
+        // home first (as before `Islands::drop_empty`).
+        if self.hybrid() {
+            self.adopt_held_writes_of_empty_islands();
+        }
+        self.islands.drop_empty_elsewhere();
+    }
 }
