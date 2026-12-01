@@ -694,7 +694,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   俯仰角加 -20 度，药水力度 0.5、附魔之瓶 0.7、散布 1，叠加玩家已知位移；记 `ITEM_USED`，非创造模式扣一个，物品带 `use_cooldown` 时照样挂冷却。
   投掷药水落地照 `AbstractThrownPotion.onHit`：方块命中先走 `onProjectileHit`，水瓶（`#douses_fire`）再浇灭命中面外侧那一格、它背后那格和四个
   水平邻格里的火（药水当破坏者）、点着的蜡烛 / 蜡烛蛋糕（`extinguish`，发 `BLOCK_CHANGE`）和点着的营火（1009、以主人为源的 `BLOCK_CHANGE`、熄灭）；
-  然后 `affectEntitiesAround`：水瓶对外扩 (4, 2, 4) 盒子里、距离平方小于 16 的水敏感生物（末影人、雪傀儡，烈焰人 / 炽足兽以后加了也算）
+  然后 `affectEntitiesAround`：水瓶对外扩 (4, 2, 4) 盒子里、距离平方小于 16 的水敏感生物（末影人、雪傀儡、烈焰人、炽足兽）
   打 1 点 `indirectMagic`，给着火的活体灭火（用生物自己的随机源取灭火声的音高，玩家由游戏层灭火），给美西螈补 1800 空气。末影人被投掷药水
   直接打中时走 `hurtWithCleanWater`：只有水瓶真打，然后照样连试 64 次传送，所以伤害药水砸末影人不掉血。有效果的药水喷溅照旧按距离分效果；
   滞留药水改成留一朵区域效果云（`ThrownLingeringPotion.onHitAsPotion`：打中实体放在它脚下，否则在药水位置；半径 3、每用一次 -0.5、600 刻、等 10 刻，
@@ -720,7 +720,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   存档往返逐键 0 不一致。已知限制：云的受害者按「生物（分区顺序）在前、玩家在后」处理，官方玩家和生物在同一分区里混排，只在
   `RadiusOnUse` 把云缩没时影响谁先中招；自定义粒子读档只校验 `type` 是否注册，选项不合法时同步退回药水颜色（官方读档就丢掉）；
   瓶子的 `custom_name` / `custom_data` 不抄到云上；同一刻别的来源刚生成、还没并进实体表的经验球 `tryMergeToExisting` 看不到；
-  经验球卡在方块里时的 `moveTowardsClosestSpace` 没有建模；没有炽足兽，水瓶砸它没法对拍（烈焰人已经有了，水瓶砸烈焰人走同一个实体类型判断，没有单独的逐刻场景）；投掷物首刻的 `PROJECTILE_SHOOT` 不发；
+  经验球卡在方块里时的 `moveTowardsClosestSpace` 没有建模；水瓶砸烈焰人和炽足兽走同一个实体类型判断，两者都没有单独的逐刻场景；投掷物首刻的 `PROJECTILE_SHOOT` 不发；
   小火球打中玩家没打进去时，着火刻数的恢复用「打进去了才点火」代替（受伤不读着火刻数，结果一样）。
   先看 `Projectile.mayInteract`（主人是玩家走出生点保护和世界边界，别的主人看 `mob_griefing`，没主人放行），打碎的再看
   `Projectile.mayBreak`（`projectiles_can_break_blocks` 规则、冒险模式）。弹射物自己的 `canBreak`（拿带 `can_break` 的武器射出）没有建模。

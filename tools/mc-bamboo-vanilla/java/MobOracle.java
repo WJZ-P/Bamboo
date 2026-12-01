@@ -4595,17 +4595,27 @@ public final class MobOracle {
             hurt.player(10.5, 64.0, 0.5, Items.AIR);
             hurt.hurts.add(new double[] {5, 0, 2.0, 0});
             scenes.add(hurt);
-            // 拿诡异菌的玩家站在岸上：大的被诱惑（偶尔开心地叫），小的跟着；喂两只大的进入求爱，
-            // 生出一只小炽足兽。
+            // 拿诡异菌的玩家站在岸上：大的被诱惑（偶尔开心地叫），小的跟着大的。
             // A player with warped fungus on the shore: the adults are tempted (with the odd
-            // happy sound) and the baby follows; feeding two adults puts them in love and
-            // breeds a baby strider.
-            Scene breed = new Scene("strider_tempt_breed").ticks(300).drops().packets();
+            // happy sound) and the baby follows an adult.
+            Scene tempt = new Scene("strider_tempt").ticks(300).packets();
+            ground(tempt, 16);
+            tempt.fill(-9, 63, -9, 6, 63, 9, LAVA);
+            tempt.mob(130, 0.5, 63.5, 0.5, 0.0F, 4401L, 0);
+            tempt.mob(130, 1.5, 63.5, 2.5, 90.0F, 4403L, 0);
+            tempt.mob(130, -3.5, 63.5, -2.5, 0.0F, 4405L, -24000);
+            tempt.player(8.5, 64.0, 0.5, Items.WARPED_FUNGUS);
+            scenes.add(tempt);
+            // 喂两只大的进入求爱，生出一只小炽足兽。繁殖走动物那条驱动（`lava_strider_` 前缀）：
+            // 它按 ID 排新实体、和 Bamboo 一样数实体号，新生的小炽足兽能接着逐刻比。
+            // Feeding two adults breeds a baby. Breeding runs on the animal driver (the
+            // `lava_strider_` prefix), which sorts new entities by id and numbers them like
+            // Bamboo, so the newborn keeps being compared tick by tick.
+            Scene breed = new Scene("lava_strider_breed").ticks(300).drops().packets();
             ground(breed, 16);
             breed.fill(-9, 63, -9, 6, 63, 9, LAVA);
-            breed.mob(130, 0.5, 63.5, 0.5, 0.0F, 4401L, 0);
-            breed.mob(130, 1.5, 63.5, 2.5, 90.0F, 4403L, 0);
-            breed.mob(130, -3.5, 63.5, -2.5, 0.0F, 4405L, -24000);
+            breed.cow(0.5, 63.5, 0.5, 0.0F, 4401L);
+            breed.cow(1.5, 63.5, 2.5, 90.0F, 4403L);
             breed.player(8.5, 64.0, 0.5, Items.WARPED_FUNGUS);
             breed.interact(3, 0, 0, fungus, 0);
             breed.interact(3, 1, 0, fungus, 0);
@@ -7254,6 +7264,13 @@ public final class MobOracle {
         appendPackets(line, packets);
         line.append(",\"syncFlags\":");
         appendPackets(line, syncFlags);
+        // 炽足兽繁殖场景必须真的生出小炽足兽，防止种子退化成只是闲逛。
+        // The strider breeding scene must really produce a baby, so a seed cannot
+        // degrade into idling.
+        if (scene.name.equals("lava_strider_breed") && (spawns == null || spawns.stream()
+                .flatMap(java.util.List::stream).noneMatch(json -> json.contains("\"value\":-24000")))) {
+            throw new IllegalStateException(scene.name + " never bred");
+        }
         line.append(",\"spawns\":");
         appendSpawns(line, spawns);
         if (blockSteps != null) {
@@ -9582,13 +9599,12 @@ public final class MobOracle {
             if (scene.name.equals("strider_hurt") && first.getHealth() >= first.getMaxHealth()) {
                 throw new IllegalStateException(scene.name + " was never hurt");
             }
-            if (scene.name.equals("strider_tempt_breed")) {
-                boolean born = spawns != null && spawns.stream().flatMap(java.util.List::stream)
-                        .anyMatch(json -> json.contains("\"kind\":\"cow\",\"value\":-24000"));
-                if (first.getAge() <= 0 || !born) {
-                    throw new IllegalStateException(scene.name + " never bred: age=" + first.getAge()
-                            + " spawns=" + spawns);
-                }
+            if (scene.name.equals("strider_tempt")
+                    && !mobs.stream().anyMatch(mob -> mob instanceof net.minecraft.world.entity.monster.Strider s
+                            && s.getGoalSelector().getAvailableGoals().stream().anyMatch(goal -> goal.isRunning()
+                                    && goal.getGoal() instanceof net.minecraft.world.entity.ai.goal.TemptGoal))
+                    && first.position().distanceTo(new Vec3(start[0], start[1], start[2])) < 2.0) {
+                throw new IllegalStateException(scene.name + " was never tempted");
             }
             // 这条驱动在伤害那一步之后清空新生成的实体，死亡掉落不进 `spawns`；战利品表和必掉的鞍
             // 分别由 `loot-oracle --entity-table` 和 `pig_saddle_death` 的同一条装备掉落路径比。
@@ -26423,6 +26439,7 @@ public final class MobOracle {
         if (scene.startsWith("ocelot_")) return EntityTypes.OCELOT;
         if (scene.startsWith("cat_")) return EntityTypes.CAT;
         if (scene.startsWith("parrot_")) return EntityTypes.PARROT;
+        if (scene.startsWith("lava_strider_")) return EntityTypes.STRIDER;
         return EntityTypes.COW;
     }
 
@@ -26441,6 +26458,7 @@ public final class MobOracle {
         if (scene.startsWith("ocelot_")) return 21;
         if (scene.startsWith("cat_")) return 22;
         if (scene.startsWith("parrot_")) return 23;
+        if (scene.startsWith("lava_strider_")) return 130;
         return 0;
     }
 

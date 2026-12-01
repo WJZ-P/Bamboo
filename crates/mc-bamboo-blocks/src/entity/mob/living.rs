@@ -4830,7 +4830,10 @@ pub(crate) fn apply_breed(
         | super::MobType::Mooshroom
         | super::MobType::Ocelot
         | super::MobType::Armadillo
-        | super::MobType::Goat => {}
+        | super::MobType::Goat
+        // `Strider.getBreedOffspring` 只是 `EntityTypes.STRIDER.create`，没有花纹可选。
+        // `Strider.getBreedOffspring` is a bare `EntityTypes.STRIDER.create` with no variant.
+        | super::MobType::Strider => {}
         // 美西螈先赌 1/1200 的稀有蓝，没中才用 `nextBoolean` 取父母之一。
         // The axolotl rolls 1/1200 for the rare blue first, then one `nextBoolean`
         // picks a parent.
