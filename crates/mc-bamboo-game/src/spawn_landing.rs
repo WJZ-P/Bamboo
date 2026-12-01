@@ -42,7 +42,7 @@
 use mc_bamboo_blocks::entity::JavaRandom;
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
 use mc_bamboo_data::{blocks, collision_shape, facts, registries, state_facts, state_fluid};
-use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT, chunk::HeightmapKind, store::ChunkStore};
+use mc_bamboo_world::{chunk::HeightmapKind, store::ChunkStore};
 
 use crate::{gamerules::GameRuleSet, world_options::LevelType, world_state::RespawnData};
 
@@ -358,7 +358,7 @@ pub(crate) fn bottom_center(pos: BlockPos) -> Vec3 {
 /// positions, so read the store's template; an unloaded noise column is air
 /// after the timeout, or `NotReady` otherwise.
 fn state_at(search: &Search<'_>, pos: BlockPos, allow_partial: bool) -> Result<u32, NotReady> {
-    if !(MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&pos.y) {
+    if !search.chunks.height().contains(pos.y) {
         return Ok(blocks::AIR);
     }
     if let Some(state) = search.chunks.block(pos) {
@@ -408,7 +408,7 @@ fn heightmap_y(
     let chunk = ChunkPos::new(x >> 4, z >> 4);
     if !search.chunks.is_loaded(chunk) && !search.level_type.is_flat() {
         return if allow_partial {
-            Ok(MIN_Y - 1)
+            Ok(search.chunks.height().min_y() - 1)
         } else {
             Err(NotReady)
         };
@@ -434,8 +434,9 @@ fn level_respawn_pos(
     z: i32,
     allow_partial: bool,
 ) -> Result<Option<BlockPos>, NotReady> {
+    let min_y = search.chunks.height().min_y();
     let top = heightmap_y(search, HeightmapKind::MotionBlocking, x, z, allow_partial)?;
-    if top < MIN_Y {
+    if top < min_y {
         return Ok(None);
     }
     let surface = heightmap_y(search, HeightmapKind::WorldSurface, x, z, allow_partial)?;
@@ -448,7 +449,7 @@ fn level_respawn_pos(
     // 从 topY+1 往下：先撞到流体就放弃，先撞到满碰撞顶面就站在它上面。
     // From topY+1 down: a fluid aborts; the first full collision top face wins.
     let mut y = top + 1;
-    while y >= MIN_Y {
+    while y >= min_y {
         let state = state_at(search, BlockPos::new(x, y, z), allow_partial)?;
         if !fluid_is_empty(state) {
             return Ok(None);
@@ -498,13 +499,14 @@ fn fixup_spawn_height(
         }
         Ok(true)
     };
-    let max_y = MIN_Y + WORLD_HEIGHT - 1;
+    let height = search.chunks.height();
+    let max_y = height.max_y();
     let mut y = start.y;
     while !standable(y)? && y < max_y {
         y += 1;
     }
     y -= 1;
-    while standable(y)? && y > MIN_Y {
+    while standable(y)? && y > height.min_y() {
         y -= 1;
     }
     Ok(BlockPos::new(start.x, y + 1, start.z))
@@ -570,7 +572,7 @@ pub(crate) fn border_adjusted_spawn(
             (z & 15) as usize,
         )
     } else {
-        MIN_Y
+        chunks.height().min_y()
     };
     RespawnData::of(spawn.dim, BlockPos::new(x, y, z), spawn.yaw, spawn.pitch)
 }
@@ -849,6 +851,7 @@ mod tests {
     use super::*;
     use mc_bamboo_blocks::WorldBorder;
     use mc_bamboo_data::blocks;
+    use mc_bamboo_world::MIN_Y;
 
     fn flat<'a>(
         chunks: &'a ChunkStore,

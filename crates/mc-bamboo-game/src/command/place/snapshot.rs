@@ -8,7 +8,7 @@ use mc_bamboo_blocks::{
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
 use mc_bamboo_data::{blocks, registries};
-use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT, chunk::HeightmapKind};
+use mc_bamboo_world::chunk::HeightmapKind;
 use mc_bamboo_worldgen::{
     feature::{FeatureChunks, FeatureResult, Heightmaps, world::FeatureWorld},
     random::{Random, WorldgenRandom},
@@ -16,16 +16,18 @@ use mc_bamboo_worldgen::{
 
 use crate::{inbound::PlayerId, interaction, region::Region};
 
-/// 取中心和 8 个相邻区块的当前方块、群系与高度图。
+/// 取中心和 8 个相邻区块的当前方块、群系与高度图（按这个岛所在维度的世界高度）。
 ///
-/// Snapshot live blocks, biomes and heightmaps of a chunk and its eight neighbours.
+/// Snapshot live blocks, biomes and heightmaps of a chunk and its eight
+/// neighbours, at the height of the island's dimension.
 pub(super) fn read(region: &Region, center: ChunkPos) -> FeatureChunks {
-    let mut heights = [Heightmaps::new(MIN_Y); 9];
+    let level = region.chunks.height();
+    let mut heights = [Heightmaps::new(level.min_y()); 9];
     let mut biomes = std::array::from_fn(|_| Vec::new());
     let blocks = std::array::from_fn(|index| {
         let chunk = chunk_at(center, index);
         if !region.chunks.is_loaded(chunk) {
-            return vec![vec![blocks::AIR; 256]; WORLD_HEIGHT as usize];
+            return vec![vec![blocks::AIR; 256]; level.height() as usize];
         }
         let chunk = region.chunks.chunk(chunk);
         for x in 0..16 {
@@ -47,7 +49,7 @@ pub(super) fn read(region: &Region, center: ChunkPos) -> FeatureChunks {
             .iter()
             .map(|section| (0..64).map(|index| section.biomes().get(index)).collect())
             .collect();
-        (MIN_Y..MIN_Y + WORLD_HEIGHT)
+        (level.min_y()..level.top_y())
             .map(|y| {
                 (0..16)
                     .flat_map(|x| (0..16).map(move |z| chunk.block(x, y, z)))
@@ -58,8 +60,8 @@ pub(super) fn read(region: &Region, center: ChunkPos) -> FeatureChunks {
     FeatureChunks {
         center_x: center.x,
         center_z: center.z,
-        min_y: MIN_Y,
-        height: WORLD_HEIGHT,
+        min_y: level.min_y(),
+        height: level.height(),
         blocks,
         biomes,
         heights,
@@ -83,7 +85,10 @@ fn height(
         Source::MotionBlocking => HeightmapKind::MotionBlocking,
         Source::MotionBlockingNoLeaves => HeightmapKind::MotionBlockingNoLeaves,
     };
-    region.chunks.column_height(kind, x, z).unwrap_or(MIN_Y)
+    region
+        .chunks
+        .column_height(kind, x, z)
+        .unwrap_or(region.chunks.height().min_y())
 }
 
 /// 以当前区块的方块和高度图补全生成视图。
@@ -115,6 +120,7 @@ pub(super) fn apply(
     result: FeatureResult,
 ) {
     let center = ChunkPos::new(input.center_x, input.center_z);
+    let min_y = input.min_y;
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -122,7 +128,7 @@ pub(super) fn apply(
             let chunk = chunk_at(center, index);
             let x0 = chunk.x << 4;
             let z0 = chunk.z << 4;
-            if !world.is_loaded(BlockPos::new(x0, MIN_Y, z0)) {
+            if !world.is_loaded(BlockPos::new(x0, min_y, z0)) {
                 continue;
             }
             for (y, (old, new)) in old.iter().zip(new).enumerate() {
@@ -130,7 +136,7 @@ pub(super) fn apply(
                     if old != new {
                         let pos = BlockPos::new(
                             x0 + (xz / 16) as i32,
-                            MIN_Y + y as i32,
+                            min_y + y as i32,
                             z0 + (xz % 16) as i32,
                         );
                         world.set_block(pos, BlockState(new), UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE);

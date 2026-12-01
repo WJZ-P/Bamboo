@@ -11,9 +11,10 @@
 //! 结构光源附近必须报不一致，否则这批坐标没覆盖到会改光的地物。
 //!
 //! `--dimension nether|end`：Java 侧按 `DimensionType` 的高度和天空光开关跑官方光引擎；
-//! 游戏层还没接上这两个维度的生成流水线，Bamboo 侧用 `dimension_gen::post_features_3x3`
-//! 按同一口径合出 3×3 FEATURES 方块，光照用按维度高度参数化的光引擎直接在 `0..256` 上算；
-//! 下界和官方一样不建天空光引擎，天空光逐格读成 0。
+//! Bamboo 侧调游戏里下界、末地宿主跑的同一份代码：完工合并规则合出的 3×3 FEATURES 方块
+//! （`full_post_features_blocks`）逐格对官方，官方方块喂给按维度高度参数化的光引擎，游戏流水线
+//! `LIGHT` 阶段（`generate_light_stage_with_input`，配置带维度）自己算的光也逐格对官方；
+//! 下界和官方一样不建天空光引擎，天空光逐格读成 0。`--break-carvers` 同样适用。
 //!
 //! `light-pipeline`: whole-chunk generation-time light oracle. Vanilla runs the
 //! center 3x3 through FEATURES and then through its official `LevelLightEngine`
@@ -139,11 +140,8 @@ struct Stats {
 /// at `ChunkgenOracle.java`.
 pub fn run(mut command: Command, queries_path: &Path, args: &[&str]) -> Result<(), String> {
     let options = Options::parse(args)?;
-    if options.dimension.is_some() && (options.structures || options.break_carvers) {
-        return Err(
-            "--dimension nether|end supports neither --structures nor --break-carvers yet"
-                .to_owned(),
-        );
+    if options.dimension.is_some() && options.structures {
+        return Err("--dimension nether|end does not support --structures yet".to_owned());
     }
     // 下界：荧石和岩浆多的区块；末地：黑曜石柱顶的火、出生平台、返回折跃门。
     // Nether: chunks rich in glowstone and lava; end: spike-top fire, the spawn
@@ -576,12 +574,21 @@ impl Report<'_> {
         }
         self.scene_keys.insert((seed, x, z), emitters);
 
-        // 0. Bamboo 按同一口径合出的 3×3 FEATURES 方块逐格对官方。
-        // 0. Bamboo's merged 3x3 post-FEATURES blocks against the official ones.
-        let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
-        let generator =
-            mc_bamboo_worldgen::chunk::Generator::for_dimension(worldgen, dimension, seed)?;
-        let ours = crate::dimension_gen::post_features_3x3(&generator, x, z)
+        // 0. 游戏完工合并规则合出的 3×3 FEATURES 方块（配置带维度）逐格对官方。
+        // 0. The game's merged 3x3 post-FEATURES blocks (dimension config) against
+        //    the official ones.
+        let config = WorldGenConfig {
+            seed,
+            level_type: LevelType::Normal,
+            generate_structures: false,
+            ..WorldGenConfig::default()
+        }
+        .for_dimension(match dimension {
+            mc_bamboo_worldgen::dimension::Dimension::Overworld => mc_bamboo_core::DimId::Overworld,
+            mc_bamboo_worldgen::dimension::Dimension::Nether => mc_bamboo_core::DimId::Nether,
+            mc_bamboo_worldgen::dimension::Dimension::End => mc_bamboo_core::DimId::End,
+        });
+        let ours = full_post_features_blocks(&config, x, z)
             .map_err(|error| format!("seed {seed} ({x},{z}): post-features: {error}"))?;
         for (grid, (want, have)) in official.iter().zip(&ours).enumerate() {
             let dz = grid as i32 / 3 - 1;
@@ -603,8 +610,8 @@ impl Report<'_> {
             }
         }
 
-        // 1. 官方方块 → 光引擎；2. Bamboo 自己的方块 → 光引擎。
-        // 1. Official blocks → engine; 2. Bamboo's own blocks → engine.
+        // 1. 官方方块 → 按维度高度参数化的光引擎。
+        // 1. Official blocks → the height-parameterised engine.
         let base = Compare {
             pipeline: false,
             seed,
@@ -614,34 +621,75 @@ impl Report<'_> {
             exact: None,
             min_y: kind.min_y,
         };
-        for (pipeline, blocks) in [(false, &official), (true, &ours)] {
-            let (sky, block) = crate::dimension_gen::dimension_light(dimension, x, z, blocks)?;
-            let (sky_name, block_name) = if pipeline {
-                ("pipeline sky", "pipeline block")
-            } else {
-                ("engine sky", "engine block")
-            };
-            compare_layer(
-                &mut self.stats,
-                Compare {
-                    pipeline,
-                    layer: sky_name,
-                    ..base
-                },
-                &official_sky,
-                &sky,
-            );
-            compare_layer(
-                &mut self.stats,
-                Compare {
-                    pipeline,
-                    layer: block_name,
-                    ..base
-                },
-                &official_block,
-                &block,
-            );
-        }
+        let (sky, block) = crate::dimension_gen::dimension_light(dimension, x, z, &official)?;
+        compare_layer(
+            &mut self.stats,
+            Compare {
+                layer: "engine sky",
+                ..base
+            },
+            &official_sky,
+            &sky,
+        );
+        compare_layer(
+            &mut self.stats,
+            Compare {
+                layer: "engine block",
+                ..base
+            },
+            &official_block,
+            &block,
+        );
+
+        // 2. 游戏流水线 LIGHT 阶段自己挑的 3×3 方块算出来的光；改坏确认时故意把输入退回
+        //    CARVERS。和官方不一样时再用完整合并的方块算一遍，分清是不是裁剪造成的。
+        // 2. The game LIGHT stage on its own 3x3 input; the break check reverts
+        //    the input to CARVERS. On a difference, recompute from the fully
+        //    merged blocks to tell clipping apart.
+        let input = if self.options.break_carvers {
+            LightInput::Carvers
+        } else {
+            LightInput::PostFeatures
+        };
+        let game = generate_light_stage_with_input(&config, x, z, None, &[], input)
+            .map_err(|error| format!("seed {seed} ({x},{z}): pipeline: {error}"))?;
+        let height = mc_bamboo_world::LevelHeight::new(kind.min_y, kind.height);
+        let (game_sky, game_block) =
+            crate::dimension_gen::light_cells_in(height, kind.has_skylight, &game)
+                .map_err(|error| format!("seed {seed} ({x},{z}): pipeline column: {error}"))?;
+        let exact = if !self.options.break_carvers
+            && (game_sky != official_sky || game_block != official_block)
+        {
+            Some(crate::dimension_gen::dimension_light(
+                dimension, x, z, &ours,
+            )?)
+        } else {
+            None
+        };
+        let pipeline = Compare {
+            pipeline: true,
+            ..base
+        };
+        compare_layer(
+            &mut self.stats,
+            Compare {
+                layer: "pipeline sky",
+                exact: exact.as_ref().map(|(sky, _)| sky.as_slice()),
+                ..pipeline
+            },
+            &official_sky,
+            &game_sky,
+        );
+        compare_layer(
+            &mut self.stats,
+            Compare {
+                layer: "pipeline block",
+                exact: exact.as_ref().map(|(_, block)| block.as_slice()),
+                ..pipeline
+            },
+            &official_block,
+            &game_block,
+        );
         self.stats.scenes += 1;
         Ok(())
     }

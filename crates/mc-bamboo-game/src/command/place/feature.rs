@@ -4,7 +4,6 @@
 
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value};
 use mc_bamboo_core::{BlockPos, ChunkPos};
-use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT};
 use mc_bamboo_worldgen::{
     biome_manager::{BiomeManager, fiddled_corner, obfuscate_seed},
     feature::{
@@ -65,12 +64,14 @@ fn place_feature(
     {
         return Err(fail("commands.place.feature.failed"));
     }
-    let config = &region.global.world_gen;
+    // 命令所在维度的生成器（下界、末地照各自的 `LevelStem`）。
+    // The generator of the command's dimension (nether / end per their `LevelStem`).
+    let config = &region.global.world_gen.for_dimension(region.dim);
     let random = snapshot::random(region);
     let input = snapshot::read(region, center);
     let (result, outcome) = worldgen::with_generator(config, |generator| {
         let registry = generator.feature_registry();
-        let sea_level = if config.level_type.is_flat() {
+        let sea_level = if config.is_flat() {
             mc_bamboo_worldgen::feature::flat::SEA_LEVEL
         } else {
             generator.settings().sea_level
@@ -81,23 +82,18 @@ fn place_feature(
         let manager = BiomeManager::new(generator.biome_source(), config.seed);
         let mut biome_at = |x, y, z| {
             let (qx, qy, qz) = fiddled_corner(zoom, x, y, z);
-            noise_biome_in(&input.biomes, center.x, center.z, MIN_Y, qx, qy, qz).unwrap_or_else(
-                || {
-                    if config.level_type.is_flat() {
+            noise_biome_in(&input.biomes, center.x, center.z, input.min_y, qx, qy, qz)
+                .unwrap_or_else(|| {
+                    if config.is_flat() {
                         config.flat.biome
                     } else {
                         manager.noise_biome(generator.samplers(), &mut context, qx, qy, qz)
                     }
-                },
-            )
+                })
         };
         let mut env = PlacementEnv {
             flat: None,
-            generation: WorldGenerationContext {
-                min_y: MIN_Y,
-                height: WORLD_HEIGHT,
-                sea_level,
-            },
+            generation: generation_context(config, generator, sea_level),
             biome_at: &mut biome_at,
             registry,
             top_feature: None,
@@ -144,4 +140,32 @@ fn valid_inline_feature(feature: &serde_json::Value) -> bool {
             state
                 .is_some_and(|state| mc_bamboo_worldgen::feature::state::parse_state(state).is_ok())
         })
+}
+
+/// `new WorldGenerationContext(generator, level)`：噪声世界取噪声设置的高度范围（下界、末地的
+/// 噪声只到 128 格，比区块矮），超平坦取主世界的区块高度。主世界的噪声设置就是 −64..320。
+///
+/// `new WorldGenerationContext(generator, level)`: the noise settings' height
+/// range for noise worlds (the nether / end noise is shorter than their
+/// chunks), the overworld chunk height for superflat. The overworld noise
+/// settings are −64..320 anyway.
+pub(super) fn generation_context(
+    config: &crate::world_options::WorldGenConfig,
+    generator: &mc_bamboo_worldgen::chunk::Generator<'_>,
+    sea_level: i32,
+) -> WorldGenerationContext {
+    if config.is_flat() {
+        let height = mc_bamboo_world::LevelHeight::OVERWORLD;
+        WorldGenerationContext {
+            min_y: height.min_y(),
+            height: height.height(),
+            sea_level,
+        }
+    } else {
+        WorldGenerationContext {
+            min_y: generator.settings().min_y,
+            height: generator.settings().height,
+            sea_level,
+        }
+    }
 }

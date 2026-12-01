@@ -15,7 +15,6 @@ use mc_bamboo_blocks::{
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value};
 use mc_bamboo_data::{block_of_state, blocks, structures::ENTRIES};
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT};
 use mc_bamboo_worldgen::{
     feature::shape_update::BlockAccess,
     random::{Algorithm, WorldgenRandom},
@@ -246,10 +245,10 @@ impl BlockAccess for LiveTemplate<'_> {
     }
 
     fn min_y(&self) -> i32 {
-        MIN_Y
+        self.region.chunks.height().min_y()
     }
 
     fn max_y(&self) -> i32 {
-        MIN_Y + WORLD_HEIGHT - 1
+        self.region.chunks.height().max_y()
     }
 }

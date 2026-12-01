@@ -1,16 +1,17 @@
 //! 下界 / 末地对拍里直接调 `mc-bamboo-worldgen` 纯函数的那部分 Bamboo 侧生成。
 //!
-//! `gen-world --dimension` 已经改走游戏里下界、末地宿主跑的同一份代码；这里剩下
-//! `light-pipeline` / `feature-merge` 用的「25 个来源各在干净 3×3 上跑地物、按固定先后合」
-//! 的参照实现和光照、找结构起点的 `dimension-starts`，都用 [`Generator::for_dimension`] 跑
-//! 真实服务端路径：3×3 群系视图、CARVERS、primed 高度图、`applyBiomeDecoration`。
+//! `gen-world --dimension` 和 `light-pipeline --dimension` 已经改走游戏里下界、末地宿主跑的
+//! 同一份代码；这里剩下 `feature-merge` 用的「每个来源在干净 3×3 上跑地物」的逐来源写集、
+//! 按维度高度参数化的光引擎入口、找结构起点的 `dimension-starts`，都用
+//! [`Generator::for_dimension`] 跑真实服务端路径：3×3 群系视图、CARVERS、primed 高度图、
+//! `applyBiomeDecoration`。
 //!
 //! The part of the nether / end oracles that calls the `mc-bamboo-worldgen`
-//! pure functions directly. `gen-world --dimension` now runs the same code as
-//! the game's nether and end hosts; what remains here is the reference merge
-//! of 25 sources on clean 3×3 views and the light used by `light-pipeline` /
-//! `feature-merge`, plus `dimension-starts`, all on the real-server path of
-//! [`Generator::for_dimension`].
+//! pure functions directly. `gen-world --dimension` and `light-pipeline
+//! --dimension` now run the same code as the game's nether and end hosts;
+//! what remains is the per-source writes of `feature-merge`, the
+//! height-parameterised light engine entry and `dimension-starts`, all on the
+//! real-server path of [`Generator::for_dimension`].
 
 use std::collections::BTreeMap;
 
@@ -104,103 +105,6 @@ pub fn feature_input(generator: &Generator<'_>, x: i32, z: i32) -> Result<Featur
         heights: heights.try_into().map_err(|_| "9 chunks")?,
         post_processing: post_processing.try_into().map_err(|_| "9 chunks")?,
     })
-}
-
-/// 中心 3×3 跑完 FEATURES 的方块：25 个来源中心各在干净的 3×3 CARVERS 上跑一次
-/// `applyBiomeDecoration`，记下它写进中心 3×3 每格的变化，再按游戏完工组装的固定先后
-/// （目标自己最先，其余 slot 升序，同格先写的赢）落到干净地形上。和
-/// `ChunkgenOracle.writeLightPipeline` 同一个口径。
-///
-/// The centre 3×3 after FEATURES: each of the 25 source centres runs
-/// `applyBiomeDecoration` on a clean 3×3 of CARVERS chunks, its changes to the centre
-/// 3×3 are recorded, then applied over the clean terrain in the game's fixed assembly
-/// order (the target first, then ascending slots, first writer wins), exactly like
-/// `ChunkgenOracle.writeLightPipeline`.
-pub fn post_features_3x3(
-    generator: &Generator<'_>,
-    x: i32,
-    z: i32,
-) -> Result<Vec<Vec<Vec<u32>>>, String> {
-    const RADIUS: i32 = 3;
-    const SIZE: i32 = RADIUS * 2 + 1;
-    let (min_y, height) = generator.level_bounds();
-    let mut area = Vec::with_capacity((SIZE * SIZE) as usize);
-    for dz in -RADIUS..=RADIUS {
-        for dx in -RADIUS..=RADIUS {
-            area.push(carvers_chunk(generator, x + dx, z + dz)?);
-        }
-    }
-    let at = |dx: i32, dz: i32| ((dz + RADIUS) * SIZE + dx + RADIUS) as usize;
-    // [目标][来源 slot] → (层, 格, 状态)。
-    // [target][source slot] → (layer, cell, state).
-    let mut writes: Vec<Vec<Vec<(usize, usize, u32)>>> = vec![vec![Vec::new(); 9]; 9];
-    for sz in -2..=2 {
-        for sx in -2..=2 {
-            let mut blocks = Vec::with_capacity(9);
-            let mut biomes = Vec::with_capacity(9);
-            let mut heights = Vec::with_capacity(9);
-            let mut post = Vec::with_capacity(9);
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    let chunk = &area[at(sx + dx, sz + dz)];
-                    blocks.push(chunk.blocks.clone());
-                    biomes.push(chunk.biomes.clone());
-                    heights.push(chunk.heights);
-                    post.push(chunk.post_processing.clone());
-                }
-            }
-            let input = FeatureChunks {
-                center_x: x + sx,
-                center_z: z + sz,
-                min_y,
-                height,
-                blocks: blocks.try_into().map_err(|_| "9 chunks")?,
-                biomes: biomes.try_into().map_err(|_| "9 chunks")?,
-                heights: heights.try_into().map_err(|_| "9 chunks")?,
-                post_processing: post.try_into().map_err(|_| "9 chunks")?,
-            };
-            let result = generator.features(&input, (1 << 11) - 1, None)?;
-            if result.unsupported {
-                return Err(format!(
-                    "source ({},{}) reported unsupported features",
-                    x + sx,
-                    z + sz
-                ));
-            }
-            for (view, after) in result.blocks.iter().enumerate() {
-                let tdx = sx + view as i32 % 3 - 1;
-                let tdz = sz + view as i32 / 3 - 1;
-                if tdx.abs() > 1 || tdz.abs() > 1 {
-                    continue;
-                }
-                let target = ((tdz + 1) * 3 + tdx + 1) as usize;
-                let slot = ((sz - tdz + 1) * 3 + (sx - tdx + 1)) as usize;
-                let clean = &area[at(tdx, tdz)].blocks;
-                for (layer, (after, before)) in after.iter().zip(clean).enumerate() {
-                    for (cell, (&after, &before)) in after.iter().zip(before).enumerate() {
-                        if after != before {
-                            writes[target][slot].push((layer, cell, after));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut out = Vec::with_capacity(9);
-    for (target, slots) in writes.iter().enumerate() {
-        let tdx = target as i32 % 3 - 1;
-        let tdz = target as i32 / 3 - 1;
-        let mut blocks = area[at(tdx, tdz)].blocks.clone();
-        // 反向应用，让「中心 4 最先，其余 slot 升序」的先写者留下。
-        // Apply in reverse so the first writer (centre 4, then ascending slots) stays.
-        for slot in [8, 7, 6, 5, 3, 2, 1, 0, 4] {
-            for &(layer, cell, state) in &slots[slot] {
-                blocks[layer][cell] = state;
-            }
-        }
-        out.push(blocks);
-    }
-    Ok(out)
 }
 
 /// 一个来源中心在干净 3×3 上跑 FEATURES 时写进目标区块的东西。
@@ -362,7 +266,7 @@ pub fn dimension_light(
             dimension.name()
         ));
     }
-    light_cells(height, kind.has_skylight, &light)
+    light_cells_in(height, kind.has_skylight, &light)
         .map_err(|error| format!("{} ({x},{z}): column: {error}", dimension.name()))
 }
 
@@ -374,7 +278,7 @@ pub fn dimension_light(
 /// `None`-section sky fallback; 0 without sky light) and read every cell's sky / block
 /// light, `y` from `min_y`. Reading light only looks at the light sections, so the
 /// block sections are all air.
-fn light_cells(
+pub fn light_cells_in(
     height: LevelHeight,
     has_skylight: bool,
     light: &GeneratedLight,

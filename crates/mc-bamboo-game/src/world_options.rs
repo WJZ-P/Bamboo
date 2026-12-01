@@ -304,6 +304,29 @@ impl WorldGenConfig {
         mc_bamboo_world::LevelHeight::of(self.facts())
     }
 
+    /// `ChunkGenerator.getSeaLevel()`：超平坦是 -63，噪声世界是这个维度噪声设置的 `sea_level`
+    /// （主世界三种预设都是 63，下界 32，末地 0）。只读一次世界生成数据。
+    ///
+    /// `ChunkGenerator.getSeaLevel()`: -63 for superflat, the dimension's noise
+    /// settings `sea_level` otherwise (63 for the overworld presets, 32 in the
+    /// nether, 0 in the end). Reads the worldgen data once.
+    pub fn sea_level(&self) -> i32 {
+        if self.is_flat() {
+            return mc_bamboo_world::flat::SEA_LEVEL;
+        }
+        if self.dimension == DimId::Overworld {
+            return crate::natural_spawn::noise_sea_level(self.level_type);
+        }
+        static OTHERS: [OnceLock<i32>; 2] = [OnceLock::new(), OnceLock::new()];
+        *OTHERS[self.dimension.index() - 1].get_or_init(|| {
+            let id = self.noise_settings_id().unwrap_or("minecraft:overworld");
+            mc_bamboo_worldgen::Worldgen::shared()
+                .ok()
+                .and_then(|worldgen| worldgen.settings(id).map(|settings| settings.sea_level))
+                .unwrap_or(63)
+        })
+    }
+
     /// 这个维度的事实表。
     ///
     /// This dimension's fact table.
