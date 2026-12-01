@@ -790,6 +790,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("nether_")) {
                 cases += playNetherMobs(official, out, only);
             }
+            if (only == null || only.startsWith("shulker_")) {
+                cases += playShulkerScenes(official, out, only);
+            }
             if (only == null || only.startsWith("allay")) {
                 cases += playAllay(official, out, only);
             }
@@ -19437,6 +19440,378 @@ public final class MobOracle {
         return row;
     }
 
+    /**
+     * 潜影贝和潜影弹的逐刻对拍。场景实体按 ID 顺序逐刻 `checkDespawn` + `commonTick` + `tick`，
+     * 新生成的实体（潜影弹、复制出来的潜影贝、掉落物、经验球）下一刻才动；场景动作（玩家打、
+     * 箭打、拆方块、放一发潜影弹）在实体 tick 之前。每刻比全部实体的位置 / 速度 / 朝向 / 血量 /
+     * 随机源和各自的字段、玩家的血量和效果、世界事件和世界随机源。
+     *
+     * Tick-by-tick shulker and shulker bullet scenes. Scene entities run `checkDespawn` +
+     * `commonTick` + `tick` in id order; new entities (bullets, duplicated shulkers, drops,
+     * orbs) start the next tick. Scene actions (player hits, arrow hits, removing a block,
+     * firing a bullet) run before the entity ticks. Each tick compares every entity's position,
+     * velocity, rotation, health, random and own fields, the player's health and effects,
+     * level events and the level random.
+     */
+    private static int playShulkerScenes(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : SHULKER_SCENES) {
+            if (only != null && !name.startsWith(only)) continue;
+            playShulkerScene(official, out, name);
+            cases++;
+        }
+        return cases;
+    }
+
+    private static final List<String> SHULKER_SCENES = List.of(
+            "shulker_idle", "shulker_attack", "shulker_wall", "shulker_hurt", "shulker_teleport",
+            "shulker_duplicate", "shulker_peaceful", "shulker_push");
+
+    /**
+     * 一个潜影贝场景。实体是 `[种类, x, y, z, 种子, 开合]`：种类 0 潜影贝、1 没有 AI 的牛。
+     * 玩家是 `[x, y, z, yaw, pitch]`。动作是 `[刻, 类型, 甲, 乙, 丙, 丁]`：类型 0 玩家打第甲只
+     * （乙点伤害），1 箭打第甲只（乙点伤害，箭速度朝 -x），2 拆掉 (甲, 乙, 丙) 那一格，3 第甲只
+     * 潜影贝朝第乙只（-1 是玩家）放一发潜影弹。
+     *
+     * One shulker scene. Spawns are `[kind, x, y, z, seed, peek]`: kind 0 a shulker, 1 a
+     * no-AI cow. The player is `[x, y, z, yaw, pitch]`. Actions are `[tick, type, a, b, c, d]`:
+     * type 0 the player hits spawn a (b damage), 1 an arrow hits spawn a (b damage, arrow moving
+     * towards -x), 2 removes the block (a, b, c), 3 shulker a fires a bullet at spawn b (-1 is
+     * the player).
+     */
+    private static void playShulkerScene(Official official, Writer out, String name) throws Exception {
+        official.server.sequences = new RandomSequences();
+        FakeLevel level = FakeLevel.create(official);
+        ((TickingLevelData) level.levelData).difficulty =
+                name.equals("shulker_peaceful") ? Difficulty.PEACEFUL : Difficulty.NORMAL;
+        level.injectedBrightOutside = false;
+        level.injectedMonstersBurn = false;
+        level.levelEvents = new ArrayList<>();
+        level.shulkerScene = true;
+        level.getRandom().setSeed(1L);
+        level.gameTime = START_TIME;
+        for (int x = -12; x <= 12; x++) {
+            for (int z = -12; z <= 12; z++) {
+                level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        double[] playerSpec = null;
+        List<double[]> spawns = new ArrayList<>();
+        List<int[]> actions = new ArrayList<>();
+        int ticks = 200;
+        switch (name) {
+            case "shulker_idle" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 301, 0});
+                ticks = 400;
+            }
+            case "shulker_attack" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 311, 0});
+                playerSpec = new double[] {8.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 260;
+            }
+            case "shulker_wall" -> {
+                level.blocks.put(BlockPos.asLong(1, 67, 0), Blocks.STONE.defaultBlockState());
+                spawns.add(new double[] {0, 0.3, 67.2, 0.7, 321, 0});
+                playerSpec = new double[] {0.5, 64.0, 7.5, 180.0, 0.0};
+                ticks = 260;
+            }
+            case "shulker_hurt" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 331, 0});
+                playerSpec = new double[] {3.5, 64.0, 0.5, 90.0, 0.0};
+                actions.add(new int[] {1, 0, 0, 6, 0, 0});
+                actions.add(new int[] {2, 1, 0, 4, 0, 0});
+                actions.add(new int[] {40, 1, 0, 4, 0, 0});
+                actions.add(new int[] {60, 0, 0, 7, 0, 0});
+                actions.add(new int[] {80, 0, 0, 7, 0, 0});
+                actions.add(new int[] {100, 0, 0, 7, 0, 0});
+                actions.add(new int[] {130, 0, 0, 30, 0, 0});
+                ticks = 160;
+            }
+            case "shulker_teleport" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 341, 0});
+                actions.add(new int[] {5, 2, 0, 63, 0, 0});
+                ticks = 120;
+            }
+            case "shulker_duplicate" -> {
+                // 每隔三层一块石板：上下两层空气都贴得住（贴下面或贴上面），瞬移几乎总能成功。
+                // A stone slab every third layer: both air layers between them can be attached
+                // to (down or up), so the teleport almost always succeeds.
+                for (int y = 57; y <= 69; y += 3) {
+                    for (int x = -12; x <= 12; x++) {
+                        for (int z = -12; z <= 12; z++) {
+                            level.blocks.put(BlockPos.asLong(x, y, z), Blocks.STONE.defaultBlockState());
+                        }
+                    }
+                }
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 351, 100});
+                spawns.add(new double[] {0, 6.5, 64.0, 0.5, 352, 0});
+                actions.add(new int[] {1, 3, 1, 0, 0, 0});
+                actions.add(new int[] {60, 3, 1, 0, 0, 0});
+                ticks = 160;
+            }
+            case "shulker_peaceful" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 361, 0});
+                spawns.add(new double[] {0, 6.5, 64.0, 0.5, 362, 0});
+                playerSpec = new double[] {3.5, 64.0, 3.5, 90.0, 0.0};
+                actions.add(new int[] {1, 3, 1, -1, 0, 0});
+                ticks = 80;
+            }
+            case "shulker_push" -> {
+                spawns.add(new double[] {0, 0.5, 64.0, 0.5, 371, 0});
+                spawns.add(new double[] {1, 0.5, 65.0, 0.5, 372, 0});
+                playerSpec = new double[] {6.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 120;
+            }
+            default -> throw new IllegalArgumentException(name);
+        }
+        String blocks = blockArray(level.blocks);
+        ServerPlayer player = null;
+        if (playerSpec != null) {
+            player = pigPlayer(official, level);
+            player.setId(FIRST_ID + 1024);
+            player.setPos(playerSpec[0], playerSpec[1], playerSpec[2]);
+            player.setYRot((float) playerSpec[3]);
+            player.setXRot((float) playerSpec[4]);
+            player.setYHeadRot((float) playerSpec[3]);
+            player.setYBodyRot((float) playerSpec[3]);
+            setRandom(player, ENTITY_RANDOM_SEED);
+            level.playersList().add(player);
+            level.tracked.add(player);
+        }
+        level.nextId = FIRST_ID;
+        List<Entity> all = new ArrayList<>();
+        List<Entity> ticking = new ArrayList<>();
+        @SuppressWarnings("unchecked")
+        net.minecraft.network.syncher.EntityDataAccessor<Byte> peekId = (net.minecraft.network.syncher.EntityDataAccessor<Byte>) readField(
+                net.minecraft.world.entity.monster.Shulker.class, null, "DATA_PEEK_ID");
+        for (int i = 0; i < spawns.size(); i++) {
+            double[] s = spawns.get(i);
+            Entity entity = (int) s[0] == 0
+                    ? EntityTypes.SHULKER.create(level, EntitySpawnReason.COMMAND)
+                    : EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+            level.entitySeeds.nextLong();
+            setRandom(entity, (long) s[4]);
+            entity.setUUID(new UUID(0L, 1L + i));
+            entity.setId(FIRST_ID + i);
+            entity.snapTo(s[1], s[2], s[3], 0.0F, 0.0F);
+            Mob mob = (Mob) entity;
+            mob.setYHeadRot(0.0F);
+            mob.setYBodyRot(0.0F);
+            mob.setPersistenceRequired();
+            if (entity instanceof net.minecraft.world.entity.animal.cow.Cow cow) {
+                cow.setNoAi(true);
+            }
+            if (s[5] != 0) {
+                entity.getEntityData().set(peekId, (byte) s[5]);
+            }
+            all.add(entity);
+            ticking.add(entity);
+            level.tracked.add(entity);
+        }
+        level.nextId = FIRST_ID + spawns.size();
+        StringBuilder frames = new StringBuilder("[");
+        for (int tick = 0; tick <= ticks; tick++) {
+            if (tick > 0) {
+                level.gameTime++;
+                if (player != null) {
+                    if (player.damageCooldownTime > 0) player.damageCooldownTime--;
+                    if (player.hurtTime > 0) player.hurtTime--;
+                }
+                for (int[] action : actions) {
+                    if (action[0] != tick) continue;
+                    switch (action[1]) {
+                        case 0 -> all.get(action[2]).hurtServer(level,
+                                level.damageSources().playerAttack(player), action[3]);
+                        case 1 -> {
+                            int keep = level.nextId;
+                            net.minecraft.world.entity.projectile.arrow.Arrow arrow =
+                                    new net.minecraft.world.entity.projectile.arrow.Arrow(EntityTypes.ARROW, level);
+                            level.nextId = keep;
+                            Entity victim = all.get(action[2]);
+                            arrow.setPos(victim.getX() + 2.0, victim.getY() + 0.5, victim.getZ());
+                            arrow.setDeltaMovement(-1.0, 0.0, 0.0);
+                            victim.hurtServer(level, level.damageSources().arrow(arrow, player), action[3]);
+                        }
+                        case 2 -> {
+                            level.blocks.put(BlockPos.asLong(action[2], action[3], action[4]),
+                                    Blocks.AIR.defaultBlockState());
+                            level.chunkCache.clear();
+                        }
+                        default -> {
+                            var shooter = (net.minecraft.world.entity.monster.Shulker) all.get(action[2]);
+                            Entity target = action[3] < 0 ? player : all.get(action[3]);
+                            level.addFreshEntity(new net.minecraft.world.entity.projectile.ShulkerBullet(
+                                    level, shooter, target, shooter.getAttachFace().getAxis()));
+                        }
+                    }
+                }
+                for (Entity entity : level.spawned) {
+                    all.add(entity);
+                    ticking.add(entity);
+                    level.tracked.add(entity);
+                }
+                level.spawned.clear();
+                for (Entity entity : new ArrayList<>(ticking)) {
+                    if (entity.isRemoved()) continue;
+                    entity.checkDespawn();
+                    if (entity.isRemoved()) continue;
+                    entity.commonTick();
+                    entity.tick();
+                }
+                ticking.removeIf(Entity::isRemoved);
+                level.tracked.removeIf(Entity::isRemoved);
+                for (Entity entity : level.spawned) {
+                    all.add(entity);
+                    ticking.add(entity);
+                    level.tracked.add(entity);
+                }
+                level.spawned.clear();
+                frames.append(',');
+            }
+            all.sort(java.util.Comparator.comparingInt(Entity::getId));
+            frames.append("{\"entities\":[");
+            for (int i = 0; i < all.size(); i++) {
+                if (i > 0) frames.append(',');
+                frames.append(Arrays.toString(shulkerRow(level, all.get(i))).replace(" ", ""));
+            }
+            frames.append("],\"player\":");
+            if (player != null) {
+                List<long[]> effects = new ArrayList<>();
+                for (MobEffectInstance effect : player.getActiveEffects()) {
+                    effects.add(new long[] {BuiltInRegistries.MOB_EFFECT.getId(effect.getEffect().value()),
+                            effect.getDuration(), effect.getAmplifier()});
+                }
+                effects.sort(java.util.Comparator.comparingLong(row -> row[0]));
+                frames.append('[').append(Float.floatToRawIntBits(player.getHealth()));
+                for (long[] effect : effects) {
+                    frames.append(',').append(effect[0]).append(',').append(effect[1]).append(',').append(effect[2]);
+                }
+                frames.append(']');
+            } else {
+                frames.append("[]");
+            }
+            frames.append(",\"events\":").append(level.levelEvents.stream().map(Arrays::toString)
+                    .map(text -> text.replace(" ", ""))
+                    .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+            level.levelEvents.clear();
+            frames.append(",\"seed\":").append(randomSeed(level.getRandom())).append('}');
+        }
+        frames.append(']');
+        StringBuilder spawnJson = new StringBuilder("[");
+        for (int i = 0; i < spawns.size(); i++) {
+            if (i > 0) spawnJson.append(',');
+            spawnJson.append(Arrays.toString(spawns.get(i)).replace(" ", ""));
+        }
+        spawnJson.append(']');
+        StringBuilder actionJson = new StringBuilder("[");
+        for (int i = 0; i < actions.size(); i++) {
+            if (i > 0) actionJson.append(',');
+            actionJson.append(Arrays.toString(actions.get(i)).replace(" ", ""));
+        }
+        actionJson.append(']');
+        out.write("{\"type\":\"shulkerScene\",\"name\":" + jsonString(name)
+                + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                + ",\"peaceful\":" + name.equals("shulker_peaceful")
+                + ",\"blocks\":" + blocks
+                + ",\"spawns\":" + spawnJson
+                + ",\"actions\":" + actionJson
+                + ",\"player\":" + (playerSpec == null ? "[]" : Arrays.toString(playerSpec).replace(" ", ""))
+                + ",\"frames\":" + frames + "}\n");
+        out.flush();
+    }
+
+    /**
+     * 潜影贝场景里一个实体的一行：`[ID, 种类, 已移除, x, y, z, dx, dy, dz, yRot, xRot, yHeadRot,
+     * 血量位, 着火刻数, 随机源, 15..22]`。潜影贝的 15..22 是贴面、开合原始值、颜色、开合插值位、
+     * 目标 ID、护甲位、身体朝向位、跑着的目标；潜影弹是主人、目标、方向、剩余步数、目标速度三项、
+     * 是否离开主人；掉落物是物品和数量；经验球是经验值和数量。
+     *
+     * One entity row of a shulker scene; columns 15-22 depend on the kind.
+     */
+    private static long[] shulkerRow(FakeLevel level, Entity e) throws Exception {
+        long[] row = new long[23];
+        row[0] = e.getId();
+        row[1] = BuiltInRegistries.ENTITY_TYPE.getId(e.getType());
+        if (e.isRemoved()) {
+            row[2] = 1;
+            return row;
+        }
+        row[3] = Double.doubleToRawLongBits(e.getX());
+        row[4] = Double.doubleToRawLongBits(e.getY());
+        row[5] = Double.doubleToRawLongBits(e.getZ());
+        Vec3 delta = e.getDeltaMovement();
+        row[6] = Double.doubleToRawLongBits(delta.x);
+        row[7] = Double.doubleToRawLongBits(delta.y);
+        row[8] = Double.doubleToRawLongBits(delta.z);
+        row[9] = Float.floatToRawIntBits(e.getYRot());
+        row[10] = Float.floatToRawIntBits(e.getXRot());
+        row[11] = Float.floatToRawIntBits(e.getYHeadRot());
+        if (e instanceof LivingEntity living) {
+            row[12] = Float.floatToRawIntBits(living.getHealth());
+        }
+        row[13] = e.getRemainingFireTicks();
+        row[14] = randomSeed(e);
+        if (e instanceof net.minecraft.world.entity.monster.Shulker shulker) {
+            @SuppressWarnings("unchecked")
+            net.minecraft.network.syncher.EntityDataAccessor<Byte> peekId = (net.minecraft.network.syncher.EntityDataAccessor<Byte>) readField(
+                    net.minecraft.world.entity.monster.Shulker.class, null, "DATA_PEEK_ID");
+            @SuppressWarnings("unchecked")
+            net.minecraft.network.syncher.EntityDataAccessor<Byte> colorId = (net.minecraft.network.syncher.EntityDataAccessor<Byte>) readField(
+                    net.minecraft.world.entity.monster.Shulker.class, null, "DATA_COLOR_ID");
+            row[15] = shulker.getAttachFace().get3DDataValue();
+            row[16] = shulker.getEntityData().get(peekId);
+            row[17] = shulker.getEntityData().get(colorId);
+            row[18] = Float.floatToRawIntBits(getFloat(net.minecraft.world.entity.monster.Shulker.class,
+                    shulker, "currentPeekAmount"));
+            row[19] = shulker.getTarget() == null ? -1 : shulker.getTarget().getId();
+            row[20] = Double.doubleToRawLongBits(shulker.getAttributeValue(
+                    net.minecraft.world.entity.ai.attributes.Attributes.ARMOR));
+            row[21] = Float.floatToRawIntBits(shulker.yBodyRot);
+            long goals = 0;
+            var goalSelector = (net.minecraft.world.entity.ai.goal.GoalSelector) readField(Mob.class, shulker,
+                    "goalSelector");
+            var targetSelector = (net.minecraft.world.entity.ai.goal.GoalSelector) readField(Mob.class, shulker,
+                    "targetSelector");
+            for (var wrapped : goalSelector.getAvailableGoals()) {
+                if (wrapped.isRunning()) goals |= 1L << wrapped.getPriority();
+            }
+            for (var wrapped : targetSelector.getAvailableGoals()) {
+                if (wrapped.isRunning()) goals |= 1L << (16 + wrapped.getPriority());
+            }
+            row[22] = goals;
+        } else if (e instanceof net.minecraft.world.entity.projectile.ShulkerBullet bullet) {
+            row[15] = bullet.getOwner() == null ? -1 : bullet.getOwner().getId();
+            Object reference = readField(net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet,
+                    "finalTarget");
+            if (reference == null) {
+                row[16] = -1;
+            } else {
+                @SuppressWarnings("unchecked")
+                Entity target = net.minecraft.world.entity.EntityReference.getEntity(
+                        (net.minecraft.world.entity.EntityReference<Entity>) reference, level);
+                row[16] = target == null ? -2 : target.getId();
+            }
+            Direction direction = (Direction) readField(net.minecraft.world.entity.projectile.ShulkerBullet.class,
+                    bullet, "currentMoveDirection");
+            row[17] = direction == null ? -1 : direction.get3DDataValue();
+            row[18] = getInt(net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet, "flightSteps");
+            row[19] = Double.doubleToRawLongBits((double) readField(
+                    net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet, "targetDeltaX"));
+            row[20] = Double.doubleToRawLongBits((double) readField(
+                    net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet, "targetDeltaY"));
+            row[21] = Double.doubleToRawLongBits((double) readField(
+                    net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet, "targetDeltaZ"));
+            row[22] = getBoolean(net.minecraft.world.entity.projectile.Projectile.class, bullet, "leftOwner") ? 1 : 0;
+        } else if (e instanceof net.minecraft.world.entity.item.ItemEntity item) {
+            row[15] = BuiltInRegistries.ITEM.getId(item.getItem().getItem());
+            row[16] = item.getItem().getCount();
+        } else if (e instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+            row[15] = orb.getValue();
+            row[16] = getInt(net.minecraft.world.entity.ExperienceOrb.class, orb, "count");
+        }
+        return row;
+    }
+
     /** 和开局不同的方块，按 `(x, y, z)` 排序：`[[x, y, z, 状态号], ...]`。 */
     private static String changedBlocks(Long2ObjectOpenHashMap<BlockState> initial, FakeLevel level) {
         List<long[]> changed = new ArrayList<>();
@@ -28920,6 +29295,59 @@ public final class MobOracle {
                     setRandom(entity, entitySeeds.nextLong());
                 }
             }
+            // 潜影贝场景：潜影弹照 Bamboo `prepare_entity` 换种、抽 UUID，再重跑构造里的
+            // `selectNextMoveDirection`（方向先设回 UP）；复制出来的潜影贝换种后重放构造的 UUID
+            // 和朝向；掉落物和经验球照下界场景重放构造取数。
+            // Shulker scenes: a bullet is reseeded like Bamboo's `prepare_entity`, draws its
+            // UUID and reruns the constructor's `selectNextMoveDirection` (heading reset to UP);
+            // a duplicated shulker replays its constructor UUID and facing; drops and orbs replay
+            // their constructor draws like the nether scenes.
+            if (shulkerScene) {
+                if (entity instanceof net.minecraft.world.entity.projectile.ShulkerBullet bullet) {
+                    setRandom(bullet, entitySeeds.nextLong());
+                    bullet.setUUID(Mth.createInsecureUUID(bullet.getRandom()));
+                    Object reference = readField(net.minecraft.world.entity.projectile.ShulkerBullet.class,
+                            bullet, "finalTarget");
+                    @SuppressWarnings("unchecked")
+                    Entity target = reference == null ? null : net.minecraft.world.entity.EntityReference.getEntity(
+                            (net.minecraft.world.entity.EntityReference<Entity>) reference, this);
+                    Direction.Axis axis = bullet.getOwner() instanceof net.minecraft.world.entity.monster.Shulker owner
+                            ? owner.getAttachFace().getAxis() : null;
+                    put(net.minecraft.world.entity.projectile.ShulkerBullet.class, bullet, "currentMoveDirection",
+                            Direction.UP);
+                    try {
+                        var select = net.minecraft.world.entity.projectile.ShulkerBullet.class.getDeclaredMethod(
+                                "selectNextMoveDirection", Direction.Axis.class, Entity.class);
+                        select.setAccessible(true);
+                        select.invoke(bullet, axis, target);
+                    } catch (ReflectiveOperationException error) {
+                        throw new IllegalStateException(error);
+                    }
+                } else if (entity instanceof net.minecraft.world.entity.monster.Shulker shulker) {
+                    setRandom(shulker, entitySeeds.nextLong());
+                    RandomSource random = shulker.getRandom();
+                    shulker.setUUID(Mth.createInsecureUUID(random));
+                    float yRot = random.nextFloat() * 6.2831855F;
+                    shulker.setYRot(yRot);
+                    shulker.yRotO = yRot;
+                    shulker.setYHeadRot(yRot);
+                    shulker.yHeadRotO = yRot;
+                } else if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                    setRandom(item, entitySeeds.nextLong());
+                    RandomSource r = item.getRandom();
+                    r.nextFloat();
+                    item.setYRot(r.nextFloat() * 360.0F);
+                    item.setDeltaMovement(r.nextDouble() * 0.2 - 0.1, 0.2, r.nextDouble() * 0.2 - 0.1);
+                } else if (entity instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+                    setRandom(orb, entitySeeds.nextLong());
+                    RandomSource random = orb.getRandom();
+                    orb.setYRot(random.nextFloat() * 360.0F);
+                    orb.setDeltaMovement((random.nextDouble() * 0.2 - 0.1) * 2.0, random.nextDouble() * 0.2 * 2.0,
+                            (random.nextDouble() * 0.2 - 0.1) * 2.0);
+                } else {
+                    setRandom(entity, entitySeeds.nextLong());
+                }
+            }
             spawned.add(entity);
             return true;
         }
@@ -29273,6 +29701,8 @@ public final class MobOracle {
          * `onPlace` the fake level otherwise skips (`FireBlock` schedules with the level random).
          */
         boolean netherScene;
+        /** 潜影贝场景：潜影弹、复制的潜影贝、掉落物和经验球按 Bamboo 的 `prepare_entity` 换种。 */
+        boolean shulkerScene;
 
         @Override
         public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(

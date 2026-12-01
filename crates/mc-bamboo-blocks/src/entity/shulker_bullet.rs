@@ -147,7 +147,7 @@ fn box_centre(bounds: Aabb) -> Vec3 {
 /// Landing of [`Command::ShootShulkerBullet`]: build (the bullet's own random draws
 /// the UUID first), `snapTo(owner box centre)`, set the heading to `UP` and choose
 /// once, then add it to the world.
-pub(crate) fn spawn(world: &mut World<'_>, shot: &BulletShot) -> EntityUid {
+pub fn spawn(world: &mut World<'_>, shot: &BulletShot) -> EntityUid {
     let start = box_centre(shot.owner_box);
     let mut entity = world.prepare_entity(Entity::new(
         EntityKind::ShulkerBullet(Box::default()),

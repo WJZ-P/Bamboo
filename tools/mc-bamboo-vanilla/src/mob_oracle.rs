@@ -83,6 +83,7 @@ mod sculk_catalyst;
 mod sculk_sensor;
 mod shield;
 mod shot;
+mod shulker;
 mod skeleton_death;
 mod skeleton_spawn;
 mod small_mob;
@@ -292,6 +293,7 @@ enum Line {
     WitherDestroy(Box<wither::WitherDestroyCase>),
     Breeze(Box<breeze::BreezeCase>),
     NetherMob(Box<nether_mob::NetherMobCase>),
+    ShulkerScene(Box<shulker::ShulkerCase>),
     Allay(Box<allay::AllayCase>),
     AllaySave(allay::AllaySaveCase),
     ArmorStandSave(armor_stand::ArmorStandSaveCase),
@@ -2604,6 +2606,7 @@ impl Report {
                 Line::WitherDestroy(case) => self.replay_wither_destroy(&case),
                 Line::Breeze(case) => self.replay_breeze(&case),
                 Line::NetherMob(case) => self.replay_nether_mob(&case),
+                Line::ShulkerScene(case) => self.replay_shulker(&case),
                 Line::Allay(case) => self.replay_allay(&case),
                 Line::AllaySave(case) => self.replay_allay_save(&case),
                 Line::ArmorStandSave(case) => self.replay_armor_stand_save(&case),

@@ -240,9 +240,51 @@ public final class EntityOracle {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
         for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
-                "blaze", "ghast", "fireball")) {
+                "blaze", "ghast", "fireball", "shulker", "shulker_plain", "shulker_bullet")) {
             net.minecraft.world.entity.Entity entity;
-            if (name.equals("ghast")) {
+            if (name.equals("shulker") || name.equals("shulker_plain")) {
+                // 潜影贝存 `AttachFace`（字节）、`Peek`、`Color`；关过一次壳的还带着「盖着」
+                // 护甲修饰。位置在 `snapTo` 里钉到方块中心。
+                // A shulker saves `AttachFace` (a byte), `Peek` and `Color`; one that has shut
+                // once carries the covered armour modifier. `snapTo` pins it to the block centre.
+                var shulker = EntityTypes.SHULKER.create(level, EntitySpawnReason.COMMAND);
+                shulker.snapTo(1.3, 70.4, -3.6, 37.0F, 12.5F);
+                shulker.setHealth(13.5F);
+                shulker.setPersistenceRequired();
+                if (name.equals("shulker")) {
+                    var close = net.minecraft.world.entity.monster.Shulker.class.getDeclaredMethod(
+                            "setRawPeekAmount", int.class);
+                    close.setAccessible(true);
+                    close.invoke(shulker, 0);
+                    var tag = new net.minecraft.nbt.CompoundTag();
+                    tag.putByte("AttachFace", (byte) 5);
+                    tag.putByte("Peek", (byte) 30);
+                    tag.putByte("Color", (byte) 4);
+                    shulker.load(net.minecraft.world.level.storage.TagValueInput.create(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries,
+                            mergeSave(official, shulker, tag)));
+                }
+                entity = shulker;
+            } else if (name.equals("shulker_bullet")) {
+                // 潜影弹：`Projectile` 的键再加 `Target`、`Dir`、`Steps`、`TXD` / `TYD` / `TZD`。
+                // The shulker bullet: the `Projectile` keys plus `Target`, `Dir`, `Steps` and
+                // `TXD` / `TYD` / `TZD`.
+                var bullet = new net.minecraft.world.entity.projectile.ShulkerBullet(
+                        EntityTypes.SHULKER_BULLET, level);
+                bullet.snapTo(1.5, 70.25, -3.5, 0.0F, 0.0F);
+                bullet.setDeltaMovement(0.1, -0.05, 0.12);
+                var tag = new net.minecraft.nbt.CompoundTag();
+                tag.putInt("Steps", 30);
+                tag.putDouble("TXD", 0.1);
+                tag.putDouble("TYD", -0.05);
+                tag.putDouble("TZD", 0.125);
+                tag.putByte("Dir", (byte) 3);
+                tag.putIntArray("Target", new int[] {0, 7, 0, 9});
+                bullet.load(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries,
+                        mergeSave(official, bullet, tag)));
+                entity = bullet;
+            } else if (name.equals("ghast")) {
                 // 恶魂自己只存 `ExplosionPower`（字节）。
                 // A ghast saves only its own `ExplosionPower` (a byte).
                 var ghast = EntityTypes.GHAST.create(level, EntitySpawnReason.COMMAND);

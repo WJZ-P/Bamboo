@@ -1467,6 +1467,10 @@ impl MobType {
             80
         } else if matches!(self, Self::Ocelot) {
             900
+        } else if matches!(self, Self::Shulker) {
+            // `AbstractGolem.getAmbientSoundInterval()` = 120（潜影贝虽算敌对，也吃这个）。
+            // `AbstractGolem.getAmbientSoundInterval()` = 120, which the shulker inherits.
+            120
         } else if self.is_equine() {
             400
         } else if self.is_enemy()

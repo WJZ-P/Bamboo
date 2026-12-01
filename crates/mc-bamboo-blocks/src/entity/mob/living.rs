@@ -933,6 +933,11 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             if mob.mob_type == super::MobType::Bat && super::bat::ambient_is_muted(me, mob) {
                 return;
             }
+            // `Shulker.playAmbientSound`：关着壳时整个跳过，不取音高。
+            // `Shulker.playAmbientSound`: skipped while shut, with no pitch draws.
+            if mob.mob_type == super::MobType::Shulker && mob.shulker.is_closed() {
+                return;
+            }
             // `Entity.makeSound` 遇到空的叫声直接返回，也不取音高的两个随机数。
             // `Entity.makeSound` returns on a null sound without drawing the pitch.
             let Some(sound) = ambient_voice(me, mob) else {
@@ -4611,13 +4616,13 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         }
         return;
     }
-    // 幻翼和恶魂不是 `Monster`，但经验是构造函数里固定的 5，走下面怪物那一支。
-    // Phantoms and ghasts are not `Monster`s, yet their fixed 5 experience takes the
-    // monster branch.
+    // 幻翼、恶魂和潜影贝不是 `Monster`，但经验是构造函数里固定的 5，走下面怪物那一支。
+    // Phantoms, ghasts and shulkers are not `Monster`s, yet their fixed 5 experience
+    // takes the monster branch.
     if !mob.mob_type.is_monster()
         && !matches!(
             mob.mob_type,
-            super::MobType::Phantom | super::MobType::Ghast
+            super::MobType::Phantom | super::MobType::Ghast | super::MobType::Shulker
         )
     {
         mob.events.push(MobEvent::Death);
