@@ -317,13 +317,23 @@ pub enum MobType {
     /// The `WitherBoss`: a three-headed flying boss with an invulnerability phase,
     /// a boss bar, wither-skull shots and half-health armour.
     Wither,
+    /// 猪灵，`Piglin`（`AbstractPiglin` 一支）：脑驱动，看金子、以物易物、弩或金剑、
+    /// 在主世界僵尸化。
+    ///
+    /// The `Piglin` (an `AbstractPiglin`): brain-driven, admires gold, barters, carries a
+    /// crossbow or a golden sword and zombifies outside the nether.
+    Piglin,
+    /// 猪灵蛮兵，`PiglinBrute`：金斧、只敌对、守着出生点。
+    ///
+    /// The `PiglinBrute`: a golden axe, always hostile, guarding its home.
+    PiglinBrute,
 }
 
 impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 78] = [
+    pub const ALL: [Self; 80] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -402,6 +412,8 @@ impl MobType {
         Self::TraderLlama,
         Self::ArmorStand,
         Self::Wither,
+        Self::Piglin,
+        Self::PiglinBrute,
     ];
 
     /// 注册表 ID。
@@ -487,6 +499,8 @@ impl MobType {
             Self::TraderLlama => ids::TRADER_LLAMA,
             Self::ArmorStand => ids::ARMOR_STAND,
             Self::Wither => ids::WITHER,
+            Self::Piglin => ids::PIGLIN,
+            Self::PiglinBrute => ids::PIGLIN_BRUTE,
         }
     }
 
@@ -572,6 +586,8 @@ impl MobType {
             Self::TraderLlama => "minecraft:trader_llama",
             Self::ArmorStand => "minecraft:armor_stand",
             Self::Wither => "minecraft:wither",
+            Self::Piglin => "minecraft:piglin",
+            Self::PiglinBrute => "minecraft:piglin_brute",
         }
     }
 
@@ -808,6 +824,7 @@ impl MobType {
             (Self::Warden, _) => (0.9, 2.9, 2.9 * 0.85),
             // `EntityTypes.WITHER`：`sized(0.9F, 3.5F)`，未显式给眼高，取缺省 `height * 0.85F`。
             (Self::Wither, _) => (0.9, 3.5, 3.5 * 0.85),
+            (Self::Piglin | Self::PiglinBrute, baby) => piglin::dimensions(baby),
         }
     }
 
@@ -845,6 +862,8 @@ impl MobType {
                 | Self::Breeze
                 | Self::Warden
                 | Self::Wither
+                | Self::Piglin
+                | Self::PiglinBrute
         ) || self.is_skeleton()
     }
 
@@ -1271,6 +1290,11 @@ impl MobType {
         if matches!(self, Self::Wither) {
             return 50;
         }
+        // `PiglinBrute` 构造函数里 `xpReward = 20`。
+        // The `PiglinBrute` constructor sets `xpReward = 20`.
+        if matches!(self, Self::PiglinBrute) {
+            return 20;
+        }
         // `Phantom` 构造函数里也是 `xpReward = 5`。
         // The `Phantom` constructor sets `xpReward = 5` as well.
         if self.is_monster() || matches!(self, Self::Phantom) {
@@ -1364,6 +1388,8 @@ impl MobType {
             // A broken armour stand drops fixed items, not a death loot table.
             Self::ArmorStand => "minecraft:entities/armor_stand",
             Self::Wither => "minecraft:entities/wither",
+            Self::Piglin => "minecraft:entities/piglin",
+            Self::PiglinBrute => "minecraft:entities/piglin_brute",
         }
     }
 
@@ -1555,6 +1581,10 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.ambient"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.ambient"),
+            // `Piglin.getAmbientSound()` 按当前活动选，见 `piglin::ambient_sound`。
+            // `Piglin.getAmbientSound()` picks by the current activity, see `piglin::ambient_sound`.
+            Self::Piglin => None,
+            Self::PiglinBrute => Some("minecraft:entity.piglin_brute.ambient"),
         }
     }
 
@@ -1634,6 +1664,8 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.hurt"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.hurt"),
+            Self::Piglin => Some("minecraft:entity.piglin.hurt"),
+            Self::PiglinBrute => Some("minecraft:entity.piglin_brute.hurt"),
         }
     }
 
@@ -1712,6 +1744,8 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.death"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.death"),
+            Self::Piglin => Some("minecraft:entity.piglin.death"),
+            Self::PiglinBrute => Some("minecraft:entity.piglin_brute.death"),
         }
     }
 
@@ -1809,6 +1843,8 @@ impl MobType {
             // 凋灵飞行，没有专属脚步声，也不在 `uses_block_step_sound` 列表里。
             // The wither flies: no dedicated step sound and no block step sound.
             Self::Wither => None,
+            Self::Piglin => Some("minecraft:entity.piglin.step"),
+            Self::PiglinBrute => Some("minecraft:entity.piglin_brute.step"),
         }
     }
 
@@ -1898,6 +1934,8 @@ impl MobType {
             // The armour stand has no spawn egg; air stands in for it.
             Self::ArmorStand => items::AIR,
             Self::Wither => items::WITHER_SPAWN_EGG,
+            Self::Piglin => items::PIGLIN_SPAWN_EGG,
+            Self::PiglinBrute => items::PIGLIN_BRUTE_SPAWN_EGG,
         }
     }
 
@@ -1982,6 +2020,8 @@ impl MobType {
             Self::TraderLlama => "entity.minecraft.trader_llama",
             Self::ArmorStand => "entity.minecraft.armor_stand",
             Self::Wither => "entity.minecraft.wither",
+            Self::Piglin => "entity.minecraft.piglin",
+            Self::PiglinBrute => "entity.minecraft.piglin_brute",
         }
     }
 
