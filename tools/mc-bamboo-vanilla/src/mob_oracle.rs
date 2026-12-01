@@ -74,6 +74,7 @@ mod patrol_spawn;
 mod phantom;
 mod pig_ride;
 mod pillager;
+mod piglin;
 mod player_armor;
 mod pressure_plate;
 mod projectile;
@@ -436,6 +437,12 @@ struct Case {
     /// 队长捡旗场景：开局放一件灾厄旗帜掉落物的位置（f64 位模式）。
     #[serde(default)]
     banner: Option<[i64; 3]>,
+    /// 猪灵场景：开局一堆金锭掉落物（x、y、z 的 f64 位模式和数量）。
+    #[serde(default)]
+    gold_drop: Option<[i64; 4]>,
+    /// 猪灵场景：（刻、玩家下标、要不要视线）这一刻 `angerNearbyPiglins`。
+    #[serde(default)]
+    piglin_anger: Option<[i32; 3]>,
     /// 开局把生物放在地面上，躲开首刻寻路的 onGround 门槛。
     #[serde(default)]
     on_ground: bool,
@@ -1073,6 +1080,7 @@ fn zombie_style(name: &str) -> bool {
         "magma_cube_",
         "wither_skeleton_",
         "zombified_piglin_",
+        "piglin_",
         "witch_drink_",
         "pillager_",
         "drowned_",
@@ -3245,6 +3253,8 @@ impl Report {
                     90 => mc_bamboo_blocks::entity::mob::MobType::MagmaCube,
                     91 => mc_bamboo_blocks::entity::mob::MobType::WitherSkeleton,
                     92 => mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin,
+                    93 => mc_bamboo_blocks::entity::mob::MobType::Piglin,
+                    94 => mc_bamboo_blocks::entity::mob::MobType::PiglinBrute,
                     51 => mc_bamboo_blocks::entity::mob::MobType::Witch,
                     52 => mc_bamboo_blocks::entity::mob::MobType::Drowned,
                     53 => mc_bamboo_blocks::entity::mob::MobType::Pillager,
@@ -3355,6 +3365,7 @@ impl Report {
                                 4.0,
                             );
                         }
+                        piglin::setup(cow.age, BlockPos::containing(position), mob);
                         if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin {
                             // `ZombifiedPiglin.populateDefaultEquipmentSlots` 常见的那把金剑。
                             // The usual golden sword of
@@ -3576,6 +3587,7 @@ impl Report {
                         }
                     });
                 }
+                world.with_entity_mut(id, &mut piglin::fix_baby_dimensions);
                 ids.push(id);
             }
             // 骑乘场景：官方 `startRiding` 之后，0 号生物身上坐着这名玩家。
@@ -3634,6 +3646,7 @@ impl Report {
                 let item = Entity::ground_item_with_delta(position, stack, Vec3::default());
                 world.spawn_entity(item);
             }
+            piglin::spawn_gold(case.gold_drop, &mut world);
         }
         // 官方一侧每个玩家构造都从实体表取一个号（之后 `setId` 覆盖成 `FIRST_ID + 1024`），
         // Bamboo 的玩家不进实体表，所以跳过同样数量的号，让后面生成的实体（恼鬼、尖牙、
@@ -3838,6 +3851,13 @@ impl Report {
                         item: if after.is_empty() { 0 } else { after.item },
                         count: after.count,
                     });
+                }
+                // 猪灵场景：这一刻玩家开箱子 / 挖金块（`PiglinAi.angerNearbyPiglins`）。
+                // Piglin scenes: the player opens a chest or mines gold on this tick.
+                if let Some([tick, player, sight]) = case.piglin_anger
+                    && tick as usize == index
+                {
+                    piglin::anger(&mut world, case.players[player as usize].id, sight != 0);
                 }
                 if case.name.starts_with("slime_") || case.name.starts_with("magma_cube_") {
                     touch_slimes(&mut world, &ids, &case.players);
@@ -6753,6 +6773,7 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             }
         ),
         MobType::Chicken => format!("{}|egg{}", mob.variant.name(), mob.egg_time),
+        MobType::Piglin | MobType::PiglinBrute => piglin::state(mob),
         // 僵尸猪灵：持久愤怒结束时刻、愤怒对象、第一声叫声倒数、叫同伴间隔、是否带生气加速。
         // Zombified piglins: anger end time, anger target, first angry sound countdown, alert
         // interval and the attack speed boost.

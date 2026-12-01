@@ -241,9 +241,12 @@ public final class EntityOracle {
         int cases = 0;
         for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
                 "magma_cube_small", "magma_cube_big", "wither_skeleton",
-                "zombified_piglin_angry", "zombified_piglin_baby")) {
+                "zombified_piglin_angry", "zombified_piglin_baby", "piglin_full", "piglin_baby",
+                "piglin_brute")) {
             net.minecraft.world.entity.Entity entity;
-            if (name.startsWith("zombified_piglin_")) {
+            if (name.startsWith("piglin_")) {
+                entity = piglinForSave(level, name);
+            } else if (name.startsWith("zombified_piglin_")) {
                 // 僵尸猪灵：金剑、僵尸那一层的键，以及 `NeutralMob` 的 `anger_end_time` /
                 // `angry_at`；幼年那只不生气，存档里没有这两个键。
                 // Zombified piglins: the golden sword, the zombie-layer keys and the
@@ -337,6 +340,59 @@ public final class EntityOracle {
             cases++;
         }
         return cases;
+    }
+
+    /**
+     * 猪灵 / 蛮兵的存档用例：`IsImmuneToZombification`、`TimeInOverworld`，猪灵的 `IsBaby`、
+     * `CannotHunt`、背包，以及进存档的大脑记忆（`admiring_item`、`angry_at`、`hunted_recently`、
+     * `universal_anger`、`admiring_disabled`，蛮兵的 `home`），带过期时间。
+     *
+     * <p>Piglin / brute save cases: `IsImmuneToZombification`, `TimeInOverworld`, the piglin's
+     * `IsBaby`, `CannotHunt` and inventory, and the saved brain memories with their expiry.
+     */
+    private static net.minecraft.world.entity.Entity piglinForSave(FakeLevel level, String name)
+            throws Exception {
+        if (name.equals("piglin_brute")) {
+            var brute = new net.minecraft.world.entity.monster.piglin.PiglinBrute(EntityTypes.PIGLIN_BRUTE, level);
+            brute.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new ItemStack(Items.GOLDEN_AXE));
+            brute.setPos(1.5, 70.25, -3.5);
+            brute.setHealth(31.5F);
+            brute.setTimeInOverworld(17);
+            brute.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.HOME,
+                    net.minecraft.core.GlobalPos.of(net.minecraft.world.level.Level.NETHER, new BlockPos(3, 70, -4)));
+            brute.getBrain().setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.ANGRY_AT,
+                    new UUID(21L, 22L), 480L);
+            return brute;
+        }
+        var piglin = new net.minecraft.world.entity.monster.piglin.Piglin(EntityTypes.PIGLIN, level);
+        piglin.setPos(1.5, 70.25, -3.5);
+        if (name.equals("piglin_baby")) {
+            piglin.setBaby(true);
+            return piglin;
+        }
+        piglin.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new ItemStack(Items.CROSSBOW));
+        piglin.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(Items.GOLD_INGOT));
+        piglin.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, new ItemStack(Items.GOLDEN_HELMET));
+        piglin.setImmuneToZombification(true);
+        piglin.setTimeInOverworld(42);
+        java.lang.reflect.Method cannotHunt = net.minecraft.world.entity.monster.piglin.Piglin.class
+                .getDeclaredMethod("setCannotHunt", boolean.class);
+        cannotHunt.setAccessible(true);
+        cannotHunt.invoke(piglin, true);
+        piglin.getInventory().addItem(new ItemStack(Items.GOLD_NUGGET, 9));
+        piglin.getInventory().addItem(new ItemStack(Items.IRON_SWORD));
+        piglin.setHealth(11.0F);
+        var brain = piglin.getBrain();
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.ADMIRING_ITEM, true, 77L);
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.ANGRY_AT,
+                new UUID(21L, 22L), 512L);
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.HUNTED_RECENTLY, true, 1500L);
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.UNIVERSAL_ANGER, true, 300L);
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.ADMIRING_DISABLED, true, 90L);
+        // 不进存档的记忆：存档里不该出现。
+        // A memory without a codec: it must not appear in the save.
+        brain.setMemoryWithExpiry(net.minecraft.world.entity.ai.memory.MemoryModuleType.ATE_RECENTLY, true, 200L);
+        return piglin;
     }
 
     private static int sandOnStone(Official official, Writer out) throws Exception {

@@ -752,12 +752,10 @@ pub enum TargetType {
     /// `LIVING_ENTITY_SELECTOR`: excludes `#wither_friends` (undead) and picks
     /// attackable living entities (mobs and players).
     WitherPrey,
-    /// 凋灵骷髅的 `NearestAttackableTargetGoal<AbstractPiglin>`：猪灵和猪灵蛮兵还没建模，
-    /// 只照官方取 `randomInterval` 的随机数，搜不到目标。
+    /// 凋灵骷髅的 `NearestAttackableTargetGoal<AbstractPiglin>`：猪灵和猪灵蛮兵。
     ///
     /// The wither skeleton's `NearestAttackableTargetGoal<AbstractPiglin>`: piglins and
-    /// piglin brutes are not modelled yet, so it draws the `randomInterval` roll like
-    /// vanilla and never finds a target.
+    /// piglin brutes.
     AbstractPiglin,
 }
 
@@ -2861,9 +2859,11 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 // `LIVING_ENTITY_SELECTOR`：不打亡灵，生物和玩家一起排名。
                 // `LIVING_ENTITY_SELECTOR`: exclude undead, rank mobs and players together.
                 TargetType::WitherPrey => nearest_wither_prey(me, mob, ctx),
-                // `AbstractPiglin`：猪灵一族还没建模，没有能匹配的生物。
-                // `AbstractPiglin`: the piglin family is not modelled, so nothing matches.
-                TargetType::AbstractPiglin => nearest_mob_target(me, mob, ctx, |_| false),
+                // `AbstractPiglin`：猪灵和猪灵蛮兵。
+                // `AbstractPiglin`: piglins and piglin brutes.
+                TargetType::AbstractPiglin => {
+                    nearest_mob_target(me, mob, ctx, super::piglin::is_piglin)
+                }
                 TargetType::Player | TargetType::GuardedPlayer | TargetType::AngerPlayer => {
                     nearest_attackable(me, mob, ctx, *kind)
                 }
