@@ -502,19 +502,18 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   - **发抖**：有 AI 时每刻看脚下格和 `getBlockStateOnLegacy` 在不在 `#strider_warm_blocks`、身上有没有岩浆，骑在不发抖的炽足兽上也算暖和。冷了就设 `DATA_SUFFOCATING`，并挂 `minecraft:suffocating`（-0.34，`ADD_MULTIPLIED_BASE`）移速修饰符，同步位和属性包都照官方发。被诱惑时 `nextInt(140)` 叫一声 `strider.happy`，惊慌时 `nextInt(60)` 叫 `strider.retreat`，这两种状态下没有环境音。
   - **繁殖**：喂诡异菌（`#strider_food`）求爱 / 长大，吃的声音 `strider.eat`（音高取自己的随机源），后代不选花纹。
   - **骑乘**：装鞍（右键、发射器都行，幼年不能装，装鞍声 `strider.saddle`，剪刀能剪下来）。上了鞍、没人骑、不潜行、手里不是食物时右键骑上去，`canAddPassenger` 还要求它的眼睛不在岩浆里。第一位乘客、任一只手拿诡异菌钓竿的玩家是控制者（`execute on controller` 一样）。`tickRidden` 照骑手转向；`getRiddenSpeed` = 移速 ×（发抖 0.35 / 不发抖 0.55）× 加速系数。右键诡异菌钓竿走 `ItemBasedSteering.boost`：`DATA_BOOST_TIME` 同步，每次 1 点耐久，用坏变回钓竿，没加速成只记 `ITEM_USED`。载具移动校验的碰撞也站在岩浆上。下车照 `Strider.getDismountLocationForPassenger`：骑手朝向及 ±22.5° / ±45° 五个方向，从包围盒顶往下逐格，跳过岩浆格，三种姿势依次试。骑乘统计记 `strider_one_cm`。
-  - **生成和存档**：`finalizeSpawn` 成年时先 `nextInt(30)`（命中且开着刷怪物时是僵尸猪灵骑手，见下面），再 `nextInt(10)` 让一只小炽足兽骑上来（组数据换成 `AgeableMobGroupData(0)`），否则组数据换成 `AgeableMobGroupData(0.5)`。刷怪放置 `IN_LAVA`（边界内、这一格是岩浆）和 `checkStriderSpawnRules`（往上越过岩浆，第一格非岩浆要是空气）是带单测的纯函数，`checkSpawnObstruction` 只看实体遮挡，都已接进 `natural.rs` 的分派。死亡按 `entities/strider` 掉线，上了鞍的再必掉鞍。炽足兽没有自己的存档键（鞍走 `equipment`，幼年走 `Age`）。
+  - **生成和存档**：`finalizeSpawn` 成年时先 `nextInt(30)`，命中且开着刷怪物时造一个僵尸猪灵骑手（构造后抽 `Zombie.getSpawnAsBabyOdds`，按 `ZombieGroupData(是否幼年, false)` 跑 `finalizeSpawn(JOCKEY)`，主手换成诡异菌钓竿），自己上鞍并设成必掉；没命中再抽 `nextInt(10)`，命中就让一只小炽足兽（`setAge(-24000)`）骑上来。有骑手时组数据换成 `AgeableMobGroupData(0)`，否则换成 `AgeableMobGroupData(0.5)`。骑手和官方 `spawnJockey` 一样在父实体的 `finalizeSpawn` 里当场构造、跑完它自己的 `finalizeSpawn`，父实体进表后再进表骑上去，世界随机源的取数顺序和官方一致。骑在炽足兽上的僵尸猪灵按炽足兽的寻路代价挑落点（`shouldPassengersInheritMalus`）。刷怪放置 `IN_LAVA`（边界内、这一格是岩浆）和 `checkStriderSpawnRules`（往上越过岩浆，第一格非岩浆要是空气）是带单测的纯函数，`checkSpawnObstruction` 只看实体遮挡，都已接进 `natural.rs` 的分派。死亡按 `entities/strider` 掉线，上了鞍的再必掉鞍。炽足兽没有自己的存档键（鞍走 `equipment`，幼年走 `Age`）。
 - **炽足兽的对拍**：
   - `mob-oracle --only strider`：9 个逐刻场景（岩浆湖上闲逛两个种子、岸上发抖走回岩浆两个种子、挨打惊慌、拿诡异菌诱惑、小炽足兽骑在大的身上（岩浆上 / 岸上）、着火当场熄灭），逐刻比位置 / 速度 / 朝向 / 血量 / 着地 / 路径 / 正在跑的目标 / 随机源 / 状态列（发抖、加速时长、鞍、移速原始位）/ 出站包；
   - 同一组里还有 80 题骑乘：上鞍 / 没上鞍 / 幼年 × 七种手持 × 潜行与否的右键结果，发抖和不发抖各四种磨损的加速（逐刻速度和朝向），六种地形 × 五个骑手朝向的下车落点；
+  - 同一组里还有 `strider_spawn`：在挑好的一排世界种子上直接调官方 `Strider.finalizeSpawn(NATURAL)` 再 `addFreshEntityWithPassengers`（落在僵尸猪灵骑手、小炽足兽骑手、都没中三种分支上，另有一题关掉 `spawnMonsters`），逐位比世界随机源末态和实体表（种类、位置、朝向、血量、主手、幼年、鞍、带随机加成的跟随距离、左撇子、载具）；
   - `mob-oracle --only lava_strider`：走动物驱动的两个场景（喂诡异菌繁殖出小炽足兽、上鞍后被打死的掉落）；
   - 以上全部 0 不一致（只剩 12 条已知三角函数表末位差）。`entity-oracle` 加了上鞍 / 幼年两例存档往返（全量 92 例 1733 步 0 不一致），`loot-oracle --entity-table minecraft:entities/strider` 4000 例 0 不一致。
   - 逐刻对拍顺带修了两处通用行为：骑手只有骷髅一支 / 溺尸（各自的 `rideTick`）和骑鸡（`Chicken.positionRider`）才抄载具的身体朝向，炽足兽背上的小炽足兽保留自己的；繁殖时只有有花纹的动物才抽父母的 `nextBoolean`。
-  - 改坏确认（改生产代码，看到差异后改回）：下车不跳过岩浆格（下车第 2 种地形的 5 题全报）、骑乘速度 0.55 改 0.5（加速 4 题从第 0 刻起报）、岩浆地面高度 0.5 改 0.4375（两个闲逛场景从第 2 刻起各 399 刻）、发抖修饰符 -0.34 改 -0.3（两个发抖场景从第 1 刻起状态列不一致）、回岩浆目标每 20 次重算改每 40 次（两个发抖场景从第 20 刻起位置和路径不一致），5 处都抓到。
+  - 改坏确认（改生产代码，看到差异后改回）：下车不跳过岩浆格（下车第 2 种地形的 5 题全报）、骑乘速度 0.55 改 0.5（加速 4 题从第 0 刻起报）、岩浆地面高度 0.5 改 0.4375（两个闲逛场景从第 2 刻起各 399 刻）、发抖修饰符 -0.34 改 -0.3（两个发抖场景从第 1 刻起状态列不一致）、回岩浆目标每 20 次重算改每 40 次（两个发抖场景从第 20 刻起位置和路径不一致）、僵尸猪灵骑手的幼年概率 0.05 改 0.5（`strider_spawn_119` 实体表不一致），6 处都抓到。
 - **炽足兽等维度骨架的部分和已知限制**：
   - 下界五个群系的自然刷怪表（炽足兽 60）要等下界维度接上才走得到，放置和规则已经接好。
   - `nether/ride_strider_in_overworld_lava` 用的 `ride_entity_in_lava` 触发器没做；`nether/ride_strider` 要判玩家的载具子谓词，进度层还不支持玩家实体子谓词。所以两个进度现在都拿不到。
-  - 僵尸猪灵骑手（`finalizeSpawn` 那 1/30）在僵尸猪灵合进来之前是空接口，等同官方 `EntityType.create` 返回 null 的那一支，不取随机数。接上以后要补 `ZombieGroupData`、主手诡异菌钓竿、给炽足兽上鞍并必掉，还有乘客借载具寻路代价的 `shouldPassengersInheritMalus`。
-  - 小炽足兽骑手的构造和 `finalizeSpawn` 排在父实体进表之后，父子两只的跟随距离加成 / 左撇子两次世界随机数换了位置，玩家看不出。
   - 玩家骑着上了鞍的炽足兽、手里却没有诡异菌钓竿时，官方 AI 照跑（没有控制者），Bamboo 和猪一样按「有玩家在骑就停 AI」处理。
   - `getLeashOffset` 只影响客户端绳子的画法，服务端拴绳物理用通用附着点，没接。
 - **玩家左键近战攻击**按官方 26.3 `ServerGamePacketListenerImpl.handleAttack` → `Player.attack` →
