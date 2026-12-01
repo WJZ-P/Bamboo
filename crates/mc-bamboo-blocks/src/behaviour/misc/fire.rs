@@ -433,3 +433,51 @@ impl Behaviour for SoulFire {
     ) {
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::dimension::{END, NETHER, OVERWORLD};
+
+    use super::*;
+    use crate::{BlockTicks, testing::TestLevel};
+
+    /// 每个维度的标签就是事实表里的 `infiniburn`；基岩只在末地的标签里。
+    ///
+    /// Each dimension's tag is its `infiniburn`; bedrock is only in the End's.
+    #[test]
+    fn infiniburn_follows_the_dimension() {
+        for dimension in DimensionFacts::all() {
+            assert_eq!(infiniburn(dimension).name, dimension.infiniburn);
+        }
+        let bedrock = BlockState(blocks::BEDROCK);
+        assert!(bedrock.is_tagged(infiniburn(&END)));
+        assert!(!bedrock.is_tagged(infiniburn(&OVERWORLD)));
+        assert!(!bedrock.is_tagged(infiniburn(&NETHER)));
+        assert!(BlockState(blocks::NETHERRACK).is_tagged(infiniburn(&NETHER)));
+    }
+
+    /// 基岩上一团老火、旁边没有能烧的：主世界里 `isValidFireLocation` 不成立就灭，
+    /// 末地的基岩不灭火。
+    ///
+    /// An old fire on bedrock with nothing to burn goes out in the overworld but keeps
+    /// burning in the End.
+    #[test]
+    fn fire_never_goes_out_on_end_bedrock() {
+        let pos = BlockPos::new(0, 65, 0);
+        for (dimension, burning) in [(&OVERWORLD, false), (&END, true)] {
+            let mut level = TestLevel::new();
+            level.dimension = dimension;
+            level.set(pos.below(), BlockState(blocks::BEDROCK));
+            let fire = BlockState(blocks::FIRE).with(AGE_15, MAX_AGE);
+            level.set(pos, fire);
+            let mut ticks = BlockTicks::new();
+            Fire.tick(fire, &mut World::new(&mut level, &mut ticks), pos);
+            assert_eq!(
+                level.get(pos).is(blocks::FIRE),
+                burning,
+                "{}",
+                dimension.key
+            );
+        }
+    }
+}

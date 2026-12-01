@@ -302,6 +302,39 @@ mod tests {
         assert_eq!(level.get(SOURCE.above()), BlockState(blocks::LAVA));
     }
 
+    /// 下界的 `fast_lava`：岩浆 10 刻流一格，每格只少 1，和水一样流到第 7 格。
+    ///
+    /// Nether `fast_lava`: one step every 10 ticks, dropping 1 per block like water.
+    #[test]
+    fn nether_lava_spreads_faster_and_further() {
+        let mut level = floor();
+        level.dimension = &mc_bamboo_data::dimension::NETHER;
+        // 地板接到 19×19：四面的坑都在 4 格找坡的范围外，岩浆往四面平铺，第 8 格还是空气。
+        // A 19×19 floor keeps every edge beyond the 4-block slope search.
+        for x in -9..=9 {
+            for z in -9..=9 {
+                level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        place(&mut level, &mut ticks, SOURCE, BlockState(blocks::LAVA));
+        run_until(&mut level, &mut ticks, 9);
+        assert!(level.get(SOURCE.west()).is_air());
+        run_until(&mut level, &mut ticks, 10);
+        let lava = |level: i32| BlockState(blocks::LAVA).with(LEVEL, level);
+        assert_eq!(level.get(SOURCE.west()), lava(1));
+        run_until(&mut level, &mut ticks, 200);
+        for step in 1..=7 {
+            let pos = BlockPos::new(SOURCE.x - step, SOURCE.y, SOURCE.z);
+            assert_eq!(level.get(pos), lava(step), "{step}");
+        }
+        assert!(
+            level
+                .get(BlockPos::new(SOURCE.x - 8, SOURCE.y, SOURCE.z))
+                .is_air()
+        );
+    }
+
     #[test]
     fn lava_spreads_slower_and_shorter_than_water() {
         let mut level = floor();

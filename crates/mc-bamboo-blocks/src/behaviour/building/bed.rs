@@ -397,6 +397,69 @@ mod tests {
         );
     }
 
+    /// 下界和末地的 `bed_rule` 是 `destroy_on_use`：右键床尾也会换到床头，拆掉两半再在床头中心
+    /// 爆炸（强度 5），不进睡觉流程。夜里也一样（固定时间的维度不算夜里）。
+    ///
+    /// In the Nether and the End a bed is removed and explodes at the head centre.
+    #[test]
+    fn a_bed_explodes_outside_the_overworld() {
+        for dimension in [
+            &mc_bamboo_data::dimension::NETHER,
+            &mc_bamboo_data::dimension::END,
+        ] {
+            let mut level = placed_bed();
+            level.dimension = dimension;
+            level.sky_darken = 11;
+            let outcome = use_item(&mut level, &sleeper(), top_of(FOOT));
+            assert_eq!(outcome.result, InteractionResult::SuccessServer);
+            assert!(level.get(FOOT).is_air());
+            assert!(level.get(FOOT.south()).is_air());
+            let head = FOOT.south();
+            let center = Vec3::new(
+                f64::from(head.x) + 0.5,
+                f64::from(head.y) + 0.5,
+                f64::from(head.z) + 0.5,
+            );
+            assert!(outcome.effects.iter().any(|effect| matches!(
+                effect,
+                Effect::Explode { center: at, radius, .. } if *at == center && *radius == 5.0
+            )));
+            assert!(
+                !outcome
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::SleepInBed { .. }))
+            );
+        }
+    }
+
+    /// 草垫在下界不炸：放一声 `straw_bed.break_leave`，床头换成空气，床尾跟着没了。
+    ///
+    /// A straw bed in the Nether just breaks: a sound, then both halves are gone.
+    #[test]
+    fn a_straw_bed_breaks_in_the_nether() {
+        let mut level = level_with_floor();
+        level.set(FLOOR.south(), BlockState(blocks::STONE));
+        use_item(&mut level, &actor_holding(items::STRAW_BED), top_of(FLOOR));
+        assert!(level.get(FOOT).is(blocks::STRAW_BED));
+        level.dimension = &mc_bamboo_data::dimension::NETHER;
+        let outcome = use_item(&mut level, &sleeper(), top_of(FOOT));
+        assert_eq!(outcome.result, InteractionResult::SuccessServer);
+        assert!(level.get(FOOT).is_air());
+        assert!(level.get(FOOT.south()).is_air());
+        assert!(outcome.effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Sound { sound, .. }
+                if *sound == i32::from(sound_event("minecraft:block.straw_bed.break_leave"))
+        )));
+        assert!(
+            !outcome
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Explode { .. }))
+        );
+    }
+
     #[test]
     fn breaking_either_half_removes_the_bed() {
         for broken in [FOOT, FOOT.south()] {

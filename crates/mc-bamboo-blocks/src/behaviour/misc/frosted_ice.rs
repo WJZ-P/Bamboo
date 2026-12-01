@@ -131,3 +131,29 @@ impl Behaviour for FrostedIce {
         melt_in_block_light(state, world, pos);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::dimension::{NETHER, OVERWORLD};
+
+    use super::*;
+    use crate::{BlockTicks, testing::TestLevel};
+
+    /// `IceBlock.melt`：主世界化成水，下界（`water_evaporates`）直接没了。
+    ///
+    /// Ice melts into water in the overworld and vanishes in the Nether.
+    #[test]
+    fn ice_melts_away_in_the_nether() {
+        let pos = BlockPos::new(0, 64, 0);
+        for (dimension, expected) in [(&OVERWORLD, BlockState::WATER), (&NETHER, BlockState::AIR)] {
+            let mut level = TestLevel::new();
+            level.dimension = dimension;
+            level.light = Some((0, 15));
+            let ice = BlockState(blocks::ICE);
+            level.set(pos, ice);
+            let mut ticks = BlockTicks::new();
+            Ice.random_tick(ice, &mut World::new(&mut level, &mut ticks), pos);
+            assert_eq!(level.get(pos), expected, "{}", dimension.key);
+        }
+    }
+}

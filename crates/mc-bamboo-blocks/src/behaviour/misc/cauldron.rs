@@ -631,6 +631,21 @@ mod tests {
         );
     }
 
+    /// 下界的 `water_evaporates`：泥巴上的钟乳石不滴水，空锅不变；岩浆照滴。
+    ///
+    /// In the Nether mud no longer drips water; lava still does.
+    #[test]
+    fn mud_stays_dry_in_the_nether() {
+        let nether = |source: u32| {
+            let mut level = drip_level(BlockState(blocks::CAULDRON), BlockState(source));
+            level.dimension = &mc_bamboo_data::dimension::NETHER;
+            tick(&mut level, CAULDRON);
+            level.get(CAULDRON)
+        };
+        assert_eq!(nether(blocks::MUD), BlockState(blocks::CAULDRON));
+        assert_eq!(nether(blocks::LAVA), BlockState(blocks::LAVA_CAULDRON));
+    }
+
     #[test]
     fn lava_fills_only_an_empty_cauldron() {
         assert_eq!(

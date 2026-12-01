@@ -407,6 +407,42 @@ mod tests {
         assert_eq!(Bucket::of(items::MILK_BUCKET), None);
     }
 
+    /// 下界的 `water_evaporates`：水桶倒不出水，只有熄火声（音量 0.5、跳过倒水的玩家）和烟，
+    /// 然后照样交还空桶。岩浆桶不受影响。
+    ///
+    /// Where water evaporates the bucket only hisses and smokes, then still empties.
+    #[test]
+    fn water_evaporates_in_the_nether() {
+        let mut level = TestLevel::new();
+        level.dimension = &mc_bamboo_data::dimension::NETHER;
+        level.set(FLOOR, BlockState(blocks::STONE));
+        let outcome = use_in_air(&mut level, &looking_down(items::WATER_BUCKET));
+        assert_eq!(outcome.result, InteractionResult::Success);
+        assert!(level.get(FLOOR.above()).is_air());
+        assert!(matches!(
+            outcome.effects.as_slice(),
+            [
+                Effect::Sound {
+                    sound,
+                    volume,
+                    pitch,
+                    except_initiator: true,
+                    ..
+                },
+                Effect::Particles { count: 8, .. },
+                Effect::EmptiedBucket { hand: Hand::Main }
+            ] if *sound == i32::from(sound_event("minecraft:block.fire.extinguish"))
+                && *volume == 0.5
+                && (1.8..=3.4).contains(pitch)
+        ));
+
+        let mut lava = TestLevel::new();
+        lava.dimension = &mc_bamboo_data::dimension::NETHER;
+        lava.set(FLOOR, BlockState(blocks::STONE));
+        use_in_air(&mut lava, &looking_down(items::LAVA_BUCKET));
+        assert_eq!(lava.get(FLOOR.above()), BlockState(blocks::LAVA));
+    }
+
     #[test]
     fn a_water_bucket_pours_a_source_on_the_floor() {
         let mut level = TestLevel::new();

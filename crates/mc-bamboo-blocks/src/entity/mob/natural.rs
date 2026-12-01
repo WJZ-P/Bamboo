@@ -1325,6 +1325,31 @@ mod tests {
 
     use crate::{BlockState, BlockTicks, entity::Entity, testing::TestLevel};
 
+    /// `Monster.isDarkEnoughToSpawn` 读维度的 `MonsterSettings`：主世界一点方块光都不行；
+    /// 下界不看方块光上限，亮度到 7 都行；末地方块光上限 0，测试是常数 15。
+    ///
+    /// The dimension's `MonsterSettings`: no block light in the overworld; up to 7 in the
+    /// Nether, whose limit 15 skips the block-light check; limit 0 and constant 15 in the End.
+    #[test]
+    fn monster_spawn_light_follows_the_dimension() {
+        use mc_bamboo_data::dimension::{END, NETHER, OVERWORLD};
+        let pos = BlockPos::new(0, 64, 0);
+        let check = |dimension, block: i32| {
+            let mut level = TestLevel::new();
+            level.dimension = dimension;
+            level.light = Some((0, block));
+            let mut ticks = BlockTicks::new();
+            let world = World::new(&mut level, &mut ticks);
+            is_dark_enough_to_spawn(&world, pos)
+        };
+        assert!(check(&OVERWORLD, 0));
+        assert!(!check(&OVERWORLD, 1));
+        assert!(check(&NETHER, 7));
+        assert!(!check(&NETHER, 8));
+        assert!(check(&END, 0));
+        assert!(!check(&END, 1));
+    }
+
     fn player(uid: i32, position: Vec3) -> PlayerView {
         PlayerView {
             main_arm_right: true,

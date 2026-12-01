@@ -412,6 +412,31 @@ mod tests {
         assert_eq!(sky_darken(6000, 0.0, 0.0), 0);
     }
 
+    /// 下界的 `sky_light_level` 是 4、末地 15，都没有 `day` 时间线和天气层；
+    /// 主世界走原来的公式。
+    ///
+    /// The Nether sits at sky light 4 and the End at 15, with neither the `day` timeline
+    /// nor weather; the overworld keeps the full formula.
+    #[test]
+    fn sky_darkening_per_dimension() {
+        use mc_bamboo_data::dimension::{END, NETHER, OVERWORLD};
+        for ticks in [0, 6000, 18_000] {
+            assert_eq!(sky_darken_in(&NETHER, ticks, 1.0, 1.0), 11);
+            assert_eq!(sky_darken_in(&END, ticks, 1.0, 1.0), 0);
+            assert_eq!(
+                sky_darken_in(&OVERWORLD, ticks, 1.0, 1.0),
+                sky_darken(ticks, 1.0, 1.0)
+            );
+        }
+        assert!(monsters_burn_in(&OVERWORLD, 0));
+        assert!(!monsters_burn_in(&NETHER, 0) && !monsters_burn_in(&END, 0));
+        // 没有月相时间线：满月。
+        assert_eq!(moon_brightness_in(&END, DAY_PERIOD * 4), 1.0);
+        assert_eq!(moon_brightness_in(&OVERWORLD, DAY_PERIOD * 4), 0.0);
+        assert_eq!(surface_slime_spawn_chance_in(&NETHER, 0), 0.0);
+        assert!(!bees_stay_in_hive_in(&NETHER, 13_000));
+    }
+
     #[test]
     fn rain_and_thunder_blend_towards_four() {
         // 晴天正午 15 → `lerp(0.3125, 15, 4)` = 11.5625，再按雨强 1 保持不变。

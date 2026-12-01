@@ -152,6 +152,20 @@ mod tests {
         assert_eq!(drained.count(), 64);
     }
 
+    /// 下界的 `water_evaporates`：放下的湿海绵马上变干，主世界的不变。
+    ///
+    /// A wet sponge dries as soon as it is placed in the Nether, not in the overworld.
+    #[test]
+    fn a_wet_sponge_dries_in_the_nether() {
+        let mut nether = TestLevel::new();
+        nether.dimension = &mc_bamboo_data::dimension::NETHER;
+        set(&mut nether, CENTER, BlockState(blocks::WET_SPONGE));
+        assert_eq!(nether.get(CENTER), BlockState(blocks::SPONGE));
+        let mut overworld = TestLevel::new();
+        set(&mut overworld, CENTER, BlockState(blocks::WET_SPONGE));
+        assert_eq!(overworld.get(CENTER), BlockState(blocks::WET_SPONGE));
+    }
+
     #[test]
     fn a_sponge_reaches_six_blocks_along_a_line() {
         let mut level = TestLevel::new();

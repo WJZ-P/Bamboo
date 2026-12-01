@@ -153,6 +153,59 @@ mod tests {
         assert!(broken, "the blast should break the surrounding stone");
     }
 
+    /// 下界的 `respawn_anchor_works`：充能的重生锚不炸，交给游戏层设重生点并放 `set_spawn` 声；
+    /// 玩家的重生点已经是这一格（同维度）时什么也不做，`CONSUME`。
+    ///
+    /// In the Nether a charged anchor sets the spawn instead of exploding; when the
+    /// player's spawn is already this anchor nothing happens and the result is `CONSUME`.
+    #[test]
+    fn a_charged_anchor_sets_the_spawn_in_the_nether() {
+        let pos = BlockPos::new(0, 64, 0);
+        let charged = BlockState(blocks::RESPAWN_ANCHOR).with(RESPAWN_ANCHOR_CHARGES, 2);
+        let mut level = TestLevel::new();
+        level.dimension = &mc_bamboo_data::dimension::NETHER;
+        level.set(pos, charged);
+        let outcome = use_item(&mut level, &actor_holding(items::AIR), top_hit(pos));
+        assert_eq!(outcome.result, InteractionResult::SuccessServer);
+        assert_eq!(level.get(pos), charged);
+        assert!(matches!(
+            outcome.effects.as_slice(),
+            [
+                Effect::RespawnAnchorSetSpawn { pos: at },
+                Effect::Sound { sound, except_initiator: false, .. },
+            ] if *at == pos
+                && *sound == i32::from(sound_event("minecraft:block.respawn_anchor.set_spawn"))
+        ));
+
+        let mut already = actor_holding(items::AIR);
+        already.respawn = Some((mc_bamboo_core::DimId::Nether, pos));
+        let outcome = use_item(&mut level, &already, top_hit(pos));
+        assert_eq!(outcome.result, InteractionResult::Consume);
+        assert!(outcome.effects.is_empty());
+
+        // 主世界同一格的重生点不算同一个位置。
+        // An overworld spawn at the same coordinates is a different position.
+        let mut elsewhere = actor_holding(items::AIR);
+        elsewhere.respawn = Some((mc_bamboo_core::DimId::Overworld, pos));
+        let outcome = use_item(&mut level, &elsewhere, top_hit(pos));
+        assert_eq!(outcome.result, InteractionResult::SuccessServer);
+    }
+
+    /// 末地和主世界一样，充能的重生锚会炸。
+    #[test]
+    fn a_charged_anchor_explodes_in_the_end() {
+        let pos = BlockPos::new(0, 64, 0);
+        let mut level = TestLevel::new();
+        level.dimension = &mc_bamboo_data::dimension::END;
+        level.set(
+            pos,
+            BlockState(blocks::RESPAWN_ANCHOR).with(RESPAWN_ANCHOR_CHARGES, 1),
+        );
+        let outcome = use_item(&mut level, &actor_holding(items::AIR), top_hit(pos));
+        assert_eq!(outcome.result, InteractionResult::SuccessServer);
+        assert!(level.get(pos).is_air());
+    }
+
     /// 没充能的重生锚空手右键什么也不发生。
     #[test]
     fn an_uncharged_anchor_does_not_explode() {
