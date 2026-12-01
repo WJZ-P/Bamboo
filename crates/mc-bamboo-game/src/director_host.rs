@@ -136,6 +136,27 @@ struct PendingWrite {
     poi: Option<Vec<u8>>,
 }
 
+impl PendingWrite {
+    /// 交给 IO 线程；顺手记下写请求数和未压缩字节数。
+    /// Hand to the IO thread, counting requests and uncompressed bytes.
+    fn submit(self, io: &ChunkIo, counters: &mut WriteCounters) {
+        counters.writes += 1;
+        counters.bytes += [&self.chunk, &self.entities, &self.poi]
+            .iter()
+            .map(|cell| cell.as_ref().map_or(0, |bytes| bytes.len() as u64))
+            .sum::<u64>();
+        io.submit_write_with_poi(self.pos, self.seq, self.chunk, self.entities, self.poi);
+    }
+}
+
+/// 交给 IO 线程的区块写的累计数（剖析指标，每刻取走一次）。
+/// Running totals of chunk writes handed to IO (metrics, taken once per tick).
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct WriteCounters {
+    pub(crate) writes: u64,
+    pub(crate) bytes: u64,
+}
+
 /// 主控判脏的结果。
 struct JudgedDirty {
     dirty: Vec<ChunkPos>,
@@ -326,6 +347,9 @@ pub(crate) struct DirectorHost {
     paced_writes_held: bool,
     /// 每个区块上次提交写的刻数，用于 10 秒冷却。
     save_cooldown: HashMap<ChunkPos, u64>,
+    /// 上次取走之后交给 IO 线程的区块写请求数和未压缩字节数（剖析指标）。
+    /// Chunk write requests and uncompressed bytes handed to IO since last taken (metrics).
+    write_counters: WriteCounters,
     /// 已交给 IO 线程、还没收到写完回执的玩家存档：`uuid -> (seq, bytes)`。
     /// 官方 `PlayerDataStorage.save` 是同步写，没有「写了但盘上还是旧的」窗口；
     /// 这里写是异步的，重进时优先用这份内存副本，避免丢进度。
@@ -483,6 +507,7 @@ impl DirectorHost {
             #[cfg(test)]
             paced_writes_held: false,
             save_cooldown: HashMap::new(),
+            write_counters: WriteCounters::default(),
             pending_players: HashMap::new(),
             saved_revisions: HashMap::new(),
             acked_revisions: HashMap::new(),
@@ -885,13 +910,7 @@ impl DirectorHost {
         // waits for its own barrier (review 8/9).
         for pending in self.save_queue.drain(..) {
             if let Some(io) = &self.io {
-                io.submit_write_with_poi(
-                    pending.pos,
-                    pending.seq,
-                    pending.chunk,
-                    pending.entities,
-                    pending.poi,
-                );
+                pending.submit(io, &mut self.write_counters);
             }
         }
         self.save_all_requests.push_back((source, seqs));
@@ -921,6 +940,13 @@ impl DirectorHost {
     pub(crate) fn submit_flush_barrier(&mut self) -> Option<u64> {
         self.assert_real_host();
         self.io.as_ref().map(|io| io.submit_barrier())
+    }
+
+    /// 取走上次之后交给 IO 线程的区块写的累计数（剖析指标）。
+    /// Take the chunk-write totals handed to IO since the last call (metrics).
+    pub(crate) fn take_write_counters(&mut self) -> WriteCounters {
+        self.assert_real_host();
+        std::mem::take(&mut self.write_counters)
     }
 
     /// 取走这一刻收到的栅栏回执（序号 + 成功标志），由 `World` 发等在上面的消息。
@@ -1744,13 +1770,7 @@ impl DirectorHost {
         }
         if let Some(io) = &self.io {
             for pending in to_write {
-                io.submit_write_with_poi(
-                    pending.pos,
-                    pending.seq,
-                    pending.chunk,
-                    pending.entities,
-                    pending.poi,
-                );
+                pending.submit(io, &mut self.write_counters);
             }
         }
     }
@@ -1898,13 +1918,7 @@ impl DirectorHost {
                 let Some(pending) = self.save_queue.pop_front() else {
                     break;
                 };
-                io.submit_write_with_poi(
-                    pending.pos,
-                    pending.seq,
-                    pending.chunk,
-                    pending.entities,
-                    pending.poi,
-                );
+                pending.submit(io, &mut self.write_counters);
             }
         }
     }
@@ -2047,13 +2061,7 @@ impl DirectorHost {
         // `saveEverything`), still through the bounded queue.
         if let Some(io) = &self.io {
             for pending in self.save_queue.drain(..) {
-                io.submit_write_with_poi(
-                    pending.pos,
-                    pending.seq,
-                    pending.chunk,
-                    pending.entities,
-                    pending.poi,
-                );
+                pending.submit(io, &mut self.write_counters);
             }
         }
     }
@@ -2321,13 +2329,7 @@ impl DirectorHost {
         if let Some(io) = &self.io {
             for pending in self.save_queue.drain(..) {
                 unsaved.push(pending.pos);
-                io.submit_write_with_poi(
-                    pending.pos,
-                    pending.seq,
-                    pending.chunk,
-                    pending.entities,
-                    pending.poi,
-                );
+                pending.submit(io, &mut self.write_counters);
             }
         }
         self.posts.clear();

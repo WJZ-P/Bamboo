@@ -377,6 +377,15 @@ pub(crate) enum Metric {
     StorageCandidates,
     /// 这一刻拍的只读快照数。
     StorageSnapshots,
+    /// 这一刻交给 IO 线程的区块写请求数（卸载、匀速、强制保存都算）。
+    ///
+    /// Chunk write requests handed to the IO thread this tick (unload, paced
+    /// and forced saves alike).
+    StorageWrites,
+    /// 这一刻交给 IO 线程的区块写请求的未压缩 NBT 字节数。
+    ///
+    /// Uncompressed NBT bytes of the chunk write requests handed to IO this tick.
+    StorageWriteBytes,
     /// 分离驱动（岛的实施计划第 7 步）：主控线程这一刻自己干活的时间（整刻减去等岛交回）。
     MasterBusy,
     /// 分离驱动：岛这一刻在 tick 线程上跑的时间。
@@ -478,7 +487,7 @@ pub(crate) enum Metric {
 }
 
 impl Metric {
-    const ALL: [Self; 43] = [
+    const ALL: [Self; 45] = [
         Self::TickTotal,
         Self::TickStartLateness,
         Self::TickIntervalDeviation,
@@ -497,6 +506,8 @@ impl Metric {
         Self::FlushBytes,
         Self::StorageCandidates,
         Self::StorageSnapshots,
+        Self::StorageWrites,
+        Self::StorageWriteBytes,
         Self::MasterBusy,
         Self::IslandBusy,
         Self::IslandHandoff,
@@ -544,6 +555,8 @@ impl Metric {
             Self::FlushBytes => "flush_bytes",
             Self::StorageCandidates => "storage_candidates",
             Self::StorageSnapshots => "storage_snapshots",
+            Self::StorageWrites => "storage_writes",
+            Self::StorageWriteBytes => "storage_write_bytes",
             Self::MasterBusy => "master_busy",
             Self::IslandBusy => "island_busy",
             Self::IslandHandoff => "island_handoff",
@@ -588,9 +601,10 @@ impl Metric {
             | Self::ComputeInFlight
             | Self::ComputeBacklog
             | Self::StorageCandidates
-            | Self::StorageSnapshots => "chunks",
+            | Self::StorageSnapshots
+            | Self::StorageWrites => "chunks",
             Self::ChunkLatencyUs | Self::DirectorRecallWaitUs => "us",
-            Self::FlushBytes => "bytes",
+            Self::FlushBytes | Self::StorageWriteBytes => "bytes",
             Self::IslandCount => "islands",
             Self::IslandTopologyWait | Self::IslandDroppedTicks => "ticks",
             Self::IslandBorrowedGamemode
