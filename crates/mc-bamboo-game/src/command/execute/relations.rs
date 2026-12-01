@@ -126,6 +126,7 @@ fn origin(region: &Region, kind: &EntityKind) -> Option<Target> {
         EntityKind::EvokerFangs(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::WindCharge(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::WitherSkull(entity) => (entity.owner, entity.owner_uuid),
+        EntityKind::ShulkerBullet(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::FireworkRocket(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::FishingHook(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::Mob(mob) if mob.mob_type == MobType::Vex => (mob.vex.owner, mob.vex.owner_uuid),

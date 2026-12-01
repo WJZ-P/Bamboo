@@ -583,6 +583,11 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         // `WitherBoss.addAdditionalSaveData`: writes only the `Invul` key.
         put(&mut out, "Invul", Tag::Int(mob.wither.invulnerable_ticks));
     }
+    if mob.mob_type == MobType::Shulker {
+        // `Shulker.addAdditionalSaveData`：`AttachFace`、`Peek`、`Color`。
+        // `Shulker.addAdditionalSaveData`: `AttachFace`, `Peek` and `Color`.
+        super::shulker::write_nbt(mob, &mut out);
+    }
     if mob.mob_type == MobType::Frog {
         // `Frog.addAdditionalSaveData`：`VariantUtils.writeVariant`。
         // `Frog.addAdditionalSaveData`: `VariantUtils.writeVariant`.
@@ -830,7 +835,16 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
     }
     let loaded = entity.with_mob(|me, mob| {
         me.delta = Vec3::new(clip(motion[0]), clip(motion[1]), clip(motion[2]));
-        me.position = position;
+        // `Entity.load` 的 `reapplyPosition()` 走 `Shulker.setPos`：读进来就钉到方块中心
+        // （`setOldPosAndRot` 在它之前，旧位置留着读到的原值）。
+        // `Entity.load`'s `reapplyPosition()` goes through `Shulker.setPos`, pinning the
+        // loaded position to the block centre (`setOldPosAndRot` runs before it, so the
+        // old position keeps the raw value).
+        me.position = if mob.mob_type == MobType::Shulker {
+            super::shulker::snap(position)
+        } else {
+            position
+        };
         me.old_position = position;
         me.y_rot = rotation[0];
         me.fall_distance = tag::double_or(tag, "fall_distance", 0.0);
@@ -1108,6 +1122,12 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             // `WitherBoss.readAdditionalSaveData`：`Invul` 缺省 0。
             // `WitherBoss.readAdditionalSaveData`: `Invul` defaults to 0.
             mob.wither.invulnerable_ticks = tag::int_or(tag, "Invul", 0);
+        }
+        if mob.mob_type == MobType::Shulker {
+            // `Shulker.readAdditionalSaveData`：贴面、开合、颜色。
+            // `Shulker.readAdditionalSaveData`: face, lid and colour.
+            super::shulker::read_nbt(mob, tag);
+            super::shulker::sync_box(me, mob);
         }
         if mob.mob_type == MobType::SkeletonHorse
             && let Some(state) = mob.skeleton_horse.as_mut()

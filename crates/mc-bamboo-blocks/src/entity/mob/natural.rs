@@ -1010,6 +1010,9 @@ pub(super) fn check_spawn_rules(
             false,
             || valid_mob_spawn_block(world, kind, pos),
         ),
+        // 潜影贝只来自末地城的结构模板，不在群系刷怪表里。
+        // Shulkers only come from end city templates, not a biome spawn table.
+        MobType::Shulker => true,
     }
 }
 

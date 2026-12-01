@@ -921,6 +921,10 @@ pub enum KindData {
     /// A wither skull: `add_entity` data uses the owner id; `DATA_DANGEROUS` is a
     /// boolean synced value.
     WitherSkull(mc_bamboo_blocks::entity::wither_skull::WitherSkullPublic),
+    /// 潜影弹：`add_entity` 的 data 用主人 ID，没有自己的元数据。
+    ///
+    /// A shulker bullet: `add_entity` data uses the owner id; no synced data of its own.
+    ShulkerBullet(mc_bamboo_blocks::entity::shulker_bullet::ShulkerBulletPublic),
     /// 船：乘客名单和同步数据（受伤、桨、气泡时间）；元数据项在协议步骤补齐。
     ///
     /// A boat: the passenger list and synced data (hurt, paddles, bubble time);
@@ -1018,6 +1022,7 @@ impl Snapshot {
                 KindPublic::Arrow(arrow) => arrow.needs_sync,
                 KindPublic::Mob(mob) => mob.needs_sync,
                 KindPublic::LlamaSpit(spit) => spit.needs_sync,
+                KindPublic::ShulkerBullet(bullet) => bullet.needs_sync,
                 KindPublic::Egg(egg) => egg.needs_sync,
                 KindPublic::SplashPotion(potion) => potion.needs_sync,
                 KindPublic::SmallFireball(fireball) | KindPublic::LargeFireball(fireball) => {
@@ -1067,6 +1072,7 @@ impl Snapshot {
             }
             KindData::WindCharge(charge) => charge.owner.unwrap_or(0),
             KindData::WitherSkull(skull) => skull.owner.unwrap_or(0),
+            KindData::ShulkerBullet(bullet) => bullet.owner.unwrap_or(0),
             KindData::FireworkRocket(firework) => firework.owner.unwrap_or(0),
             KindData::FishingHook(hook) => hook.owner.unwrap_or(self.id),
             KindData::Painting(painting) => painting.direction.id(),
@@ -1113,6 +1119,7 @@ impl KindData {
             KindPublic::OminousItemSpawner(stack) => Self::OminousItemSpawner(stack.clone()),
             KindPublic::WindCharge(charge) => Self::WindCharge(*charge),
             KindPublic::WitherSkull(skull) => Self::WitherSkull(*skull),
+            KindPublic::ShulkerBullet(bullet) => Self::ShulkerBullet(*bullet),
             KindPublic::Boat(boat) => Self::Boat(boat.clone()),
             KindPublic::FireworkRocket(firework) => Self::FireworkRocket(firework.clone()),
             KindPublic::FishingHook(hook) => Self::FishingHook(*hook),
@@ -1151,6 +1158,7 @@ impl KindData {
                 | Self::LargeFireball(_)
                 | Self::WindCharge(_)
                 | Self::WitherSkull(_)
+                | Self::ShulkerBullet(_)
                 | Self::FireworkRocket(_)
         )
     }
@@ -1175,6 +1183,7 @@ impl KindData {
             | Self::OminousItemSpawner(_)
             | Self::WindCharge(_)
             | Self::WitherSkull(_)
+            | Self::ShulkerBullet(_)
             | Self::Boat(_)
             | Self::FireworkRocket(_)
             | Self::FishingHook(_)
@@ -1206,6 +1215,7 @@ impl KindData {
             | Self::EvokerFangs
             | Self::WindCharge(_)
             | Self::WitherSkull(_)
+            | Self::ShulkerBullet(_)
             | Self::Boat(_)
             | Self::FireworkRocket(_)
             | Self::FishingHook(_)
@@ -1227,6 +1237,7 @@ impl KindData {
             Self::SmallFireball(fireball) | Self::LargeFireball(fireball) => Some(fireball.uuid),
             Self::WindCharge(charge) => Some(charge.uuid),
             Self::WitherSkull(skull) => Some(skull.uuid),
+            Self::ShulkerBullet(bullet) => Some(bullet.uuid),
             Self::FireworkRocket(firework) => Some(firework.uuid),
             Self::FishingHook(hook) => Some(hook.uuid),
             Self::EyeOfEnder(eye) => Some(eye.uuid),
@@ -1248,6 +1259,7 @@ impl KindData {
             Self::SmallFireball(fireball) | Self::LargeFireball(fireball) => Some(fireball.pitch),
             Self::WindCharge(charge) => Some(charge.pitch),
             Self::WitherSkull(skull) => Some(skull.pitch),
+            Self::ShulkerBullet(bullet) => Some(bullet.pitch),
             Self::FireworkRocket(firework) => Some(firework.pitch),
             Self::FishingHook(hook) => Some(hook.pitch),
             Self::ItemFrame(frame) => Some(frame.x_rot),
@@ -1284,6 +1296,7 @@ impl KindData {
             | Self::LightningBolt
             | Self::LeashKnot
             | Self::EvokerFangs
+            | Self::ShulkerBullet(_)
             | Self::WindCharge(_) => Vec::new(),
             // `WitherSkull.DATA_DANGEROUS`：蓝色危险头同步 index 8 的 BOOLEAN true，
             // 普通头不脏、不发这一项。
@@ -1455,6 +1468,8 @@ impl KindData {
             Self::Mob(mob) => {
                 if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Creaking {
                     creaking_non_default_data(mob)
+                } else if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Shulker {
+                    shulker_non_default_data(mob)
                 } else if mob.mob_type.is_monster() {
                     monster_non_default_data(mob)
                 } else {
@@ -1663,6 +1678,19 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
             2 => EntityData::NoCustomName,
             _ => EntityData::SharedFlags(0),
         };
+    }
+    if kind == mc_bamboo_blocks::entity::mob::MobType::Shulker {
+        use mc_bamboo_protocol::packet::play::{SHULKER_ATTACH_FACE, SHULKER_COLOR, SHULKER_PEEK};
+        match index {
+            SHULKER_ATTACH_FACE => {
+                return EntityData::ShulkerAttachFace(mc_bamboo_core::Direction::Down);
+            }
+            SHULKER_PEEK => return EntityData::ShulkerPeek(0),
+            SHULKER_COLOR => {
+                return EntityData::ShulkerColor(mc_bamboo_blocks::entity::mob::shulker::NO_COLOR);
+            }
+            _ => {}
+        }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Creaking {
         return match index {
@@ -2025,6 +2053,24 @@ fn effect_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic, out: &mut Vec<Ent
 }
 
 /// `Creaking` 四项元数据中偏离官方缺省值的部分。
+/// 潜影贝：`Mob` 那几项（和怪物一样的取法）再加贴面、开合、颜色三项。
+///
+/// The shulker: the `Mob` items (taken like a monster's) plus face, lid and colour.
+fn shulker_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<EntityData> {
+    let mut out = monster_non_default_data(mob);
+    let state = &mob.shulker;
+    if state.attach_face != mc_bamboo_core::Direction::Down {
+        out.push(EntityData::ShulkerAttachFace(state.attach_face));
+    }
+    if state.peek != 0 {
+        out.push(EntityData::ShulkerPeek(state.peek));
+    }
+    if state.color != mc_bamboo_blocks::entity::mob::shulker::NO_COLOR {
+        out.push(EntityData::ShulkerColor(state.color));
+    }
+    out
+}
+
 fn creaking_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<EntityData> {
     let mut out = Vec::new();
     let state = &mob.creaking;

@@ -95,6 +95,7 @@ pub mod rabbit;
 pub mod raider;
 pub mod ravager;
 pub mod sheep;
+pub mod shulker;
 pub mod silverfish;
 pub mod skeleton;
 mod skeleton_drops;
@@ -379,13 +380,19 @@ pub enum MobType {
     /// The `Strider`: a nether `Animal` that walks on lava, shivers and slows down
     /// off it, and is ridden by a player holding a warped fungus on a stick once saddled.
     Strider,
+    /// 潜影贝，`Shulker`（`AbstractGolem` + `Enemy`）：贴在方块面上、开合、瞬移、
+    /// 射追踪的潜影弹，被自己的弹打中时可能复制。
+    ///
+    /// The `Shulker` (an `AbstractGolem` + `Enemy`): attached to a block face, peeks
+    /// open and shut, teleports, fires homing bullets and may duplicate when hit by one.
+    Shulker,
 }
 
 impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 88] = [
+    pub const ALL: [Self; 89] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -474,6 +481,7 @@ impl MobType {
         Self::Piglin,
         Self::PiglinBrute,
         Self::Strider,
+        Self::Shulker,
     ];
 
     /// 注册表 ID。
@@ -569,6 +577,7 @@ impl MobType {
             Self::Piglin => ids::PIGLIN,
             Self::PiglinBrute => ids::PIGLIN_BRUTE,
             Self::Strider => ids::STRIDER,
+            Self::Shulker => ids::SHULKER,
         }
     }
 
@@ -664,6 +673,7 @@ impl MobType {
             Self::Piglin => "minecraft:piglin",
             Self::PiglinBrute => "minecraft:piglin_brute",
             Self::Strider => "minecraft:strider",
+            Self::Shulker => "minecraft:shulker",
         }
     }
 
@@ -922,6 +932,11 @@ impl MobType {
             (Self::Ghast, _) => (4.0, 4.0, 2.6),
             (Self::Piglin | Self::PiglinBrute, baby) => piglin::dimensions(baby),
             (Self::Strider, baby) => strider::dimensions(baby),
+            // `EntityTypes.SHULKER`：`sized(1.0F, 1.0F).eyeHeight(0.5F)`；张开时由
+            // `shulker::dimensions` 按贴面和张开量重算。
+            // `EntityTypes.SHULKER`: `sized(1.0F, 1.0F).eyeHeight(0.5F)`; while peeking
+            // `shulker::dimensions` rescales it from the face and the peek amount.
+            (Self::Shulker, _) => (1.0, 1.0, 0.5),
         }
     }
 
@@ -1064,6 +1079,7 @@ impl MobType {
                 | Self::Creaking
                 | Self::Blaze
                 | Self::Ghast
+                | Self::Shulker
         ) || self.is_skeleton()
     }
 
@@ -1134,7 +1150,11 @@ impl MobType {
     /// explicitly call `notInPeaceful()` are false. `SULFUR_CUBE` does not, so it
     /// spawns even on peaceful.
     pub const fn allowed_in_peaceful(self) -> bool {
-        matches!(self, Self::SulfurCube) || !self.is_enemy()
+        // `EntityTypes.SHULKER` 也没调 `notInPeaceful()`：和平难度不丢弃，靠目标里的
+        // 难度判断停手。
+        // `EntityTypes.SHULKER` does not call `notInPeaceful()` either: it stays on
+        // peaceful and its goals check the difficulty instead.
+        matches!(self, Self::SulfurCube | Self::Shulker) || !self.is_enemy()
     }
 
     /// `MobCategory.MONSTER` 的类型：`Monster` 一支加史莱姆（它是 `AgeableMob`，只实现
@@ -1155,6 +1175,7 @@ impl MobType {
                     | Self::Creaking
                     | Self::Hoglin
                     | Self::Ghast
+                    | Self::Shulker
             )
     }
 
@@ -1188,7 +1209,12 @@ impl MobType {
         // `Allay.removeWhenFarAway()` are always false.
         if matches!(
             self,
-            Self::IronGolem | Self::SnowGolem | Self::Warden | Self::WanderingTrader | Self::Allay
+            Self::IronGolem
+                | Self::SnowGolem
+                | Self::Shulker
+                | Self::Warden
+                | Self::WanderingTrader
+                | Self::Allay
         ) {
             return false;
         }
@@ -1230,7 +1256,12 @@ impl MobType {
             && !fish::is_fish(self)
             && !matches!(
                 self,
-                Self::Bat | Self::Phantom | Self::IronGolem | Self::SnowGolem | Self::Ghast
+                Self::Bat
+                    | Self::Phantom
+                    | Self::IronGolem
+                    | Self::SnowGolem
+                    | Self::Ghast
+                    | Self::Shulker
             )
     }
 
@@ -1294,6 +1325,7 @@ impl MobType {
                 | Self::Ghast
                 | Self::IronGolem
                 | Self::SnowGolem
+                | Self::Shulker
                 | Self::Villager
                 | Self::Allay
                 // `AbstractCubeMob` 一支是 `AgeableMob` 但不是 `Animal`：
@@ -1451,9 +1483,9 @@ impl MobType {
         if matches!(self, Self::PiglinBrute) {
             return 20;
         }
-        // `Phantom` 和 `Ghast` 的构造函数里也是 `xpReward = 5`。
-        // The `Phantom` and `Ghast` constructors set `xpReward = 5` as well.
-        if self.is_monster() || matches!(self, Self::Phantom | Self::Ghast) {
+        // `Phantom`、`Ghast` 和 `Shulker` 的构造函数里也是 `xpReward = 5`。
+        // The `Phantom`, `Ghast` and `Shulker` constructors set `xpReward = 5` as well.
+        if self.is_monster() || matches!(self, Self::Phantom | Self::Ghast | Self::Shulker) {
             5
         } else {
             0
@@ -1554,6 +1586,7 @@ impl MobType {
             Self::Piglin => "minecraft:entities/piglin",
             Self::PiglinBrute => "minecraft:entities/piglin_brute",
             Self::Strider => "minecraft:entities/strider",
+            Self::Shulker => "minecraft:entities/shulker",
         }
     }
 
@@ -1586,6 +1619,10 @@ impl MobType {
             120
         } else if matches!(self, Self::Ocelot) {
             900
+        } else if matches!(self, Self::Shulker) {
+            // `AbstractGolem.getAmbientSoundInterval()` = 120（潜影贝虽算敌对，也吃这个）。
+            // `AbstractGolem.getAmbientSoundInterval()` = 120, which the shulker inherits.
+            120
         } else if self.is_equine() {
             400
         } else if self.is_enemy()
@@ -1779,6 +1816,7 @@ impl MobType {
             // `Strider.getAmbientSound` is null while panicking or tempted; `living::ambient_voice`
             // filters it.
             Self::Strider => Some("minecraft:entity.strider.ambient"),
+            Self::Shulker => Some("minecraft:entity.shulker.ambient"),
         }
     }
 
@@ -1870,6 +1908,9 @@ impl MobType {
             Self::Piglin => Some("minecraft:entity.piglin.hurt"),
             Self::PiglinBrute => Some("minecraft:entity.piglin_brute.hurt"),
             Self::Strider => Some("minecraft:entity.strider.hurt"),
+            // 关着时是 `SHULKER_HURT_CLOSED`，由 `living::voice_of` 按开合选。
+            // `SHULKER_HURT_CLOSED` while shut; `living::voice_of` picks by the lid.
+            Self::Shulker => Some("minecraft:entity.shulker.hurt"),
         }
     }
 
@@ -1958,6 +1999,7 @@ impl MobType {
             Self::Piglin => Some("minecraft:entity.piglin.death"),
             Self::PiglinBrute => Some("minecraft:entity.piglin_brute.death"),
             Self::Strider => Some("minecraft:entity.strider.death"),
+            Self::Shulker => Some("minecraft:entity.shulker.death"),
         }
     }
 
@@ -2077,6 +2119,9 @@ impl MobType {
             // `Strider.playStepSound` 按在不在岩浆里换声音，见 `strider::step_sound`。
             // `Strider.playStepSound` picks by `isInLava`; see `strider::step_sound`.
             Self::Strider => Some("minecraft:entity.strider.step"),
+            // `Shulker.getMovementEmission()` 是 `NONE`，不出脚步声。
+            // `Shulker.getMovementEmission()` is `NONE`: no step sounds.
+            Self::Shulker => None,
         }
     }
 
@@ -2176,6 +2221,7 @@ impl MobType {
             Self::Piglin => items::PIGLIN_SPAWN_EGG,
             Self::PiglinBrute => items::PIGLIN_BRUTE_SPAWN_EGG,
             Self::Strider => items::STRIDER_SPAWN_EGG,
+            Self::Shulker => items::SHULKER_SPAWN_EGG,
         }
     }
 
@@ -2270,6 +2316,7 @@ impl MobType {
             Self::Piglin => "entity.minecraft.piglin",
             Self::PiglinBrute => "entity.minecraft.piglin_brute",
             Self::Strider => "entity.minecraft.strider",
+            Self::Shulker => "entity.minecraft.shulker",
         }
     }
 
@@ -2335,7 +2382,7 @@ impl MobType {
         matches!(
             self.mob_category(),
             MobCategory::Creature | MobCategory::Misc
-        ) || matches!(self, Self::Pillager)
+        ) || matches!(self, Self::Pillager | Self::Shulker)
     }
 
     /// `EntityType.fireImmune()`：`EntityTypes` 里调了 `Builder.fireImmune()` 的已建模种类。
@@ -2345,8 +2392,8 @@ impl MobType {
     /// `fireImmune()`. They never keep burning (`baseTick` clears the fire at once), take no
     /// lava damage and are invulnerable to `#is_fire` damage.
     pub const fn fire_immune(self) -> bool {
-        // `EntityTypes.ZOGLIN` 的 `Builder` 也调了 `fireImmune()`。
-        // `EntityTypes.ZOGLIN`'s `Builder` calls `fireImmune()` as well.
+        // `EntityTypes.ZOGLIN`、`STRIDER` 和 `SHULKER` 的 `Builder` 也调了 `fireImmune()`。
+        // `EntityTypes.ZOGLIN`, `STRIDER` and `SHULKER` builders call `fireImmune()` as well.
         matches!(
             self,
             Self::Warden
@@ -2359,6 +2406,7 @@ impl MobType {
                 | Self::Ghast
                 | Self::Zoglin
                 | Self::Strider
+                | Self::Shulker
         )
     }
 
@@ -2655,6 +2703,14 @@ pub enum DamageKind {
     /// A wither skull hit, `minecraft:wither_skull`: exhaustion 0.1,
     /// message_id `witherSkull`, scaling `when_caused_by_living_non_player`.
     WitherSkull,
+    /// 潜影弹命中实体，`minecraft:mob_projectile`（`DamageSources.mobProjectile`）。
+    /// 数据文件里 exhaustion 0.1、message_id `mob`、scaling
+    /// `when_caused_by_living_non_player`，在 `#is_projectile` 里。
+    ///
+    /// A shulker bullet hit, `minecraft:mob_projectile` (`DamageSources.mobProjectile`):
+    /// exhaustion 0.1, message_id `mob`, scaling `when_caused_by_living_non_player`,
+    /// tagged `#is_projectile`.
+    MobProjectile,
     /// 监守者的音波，`minecraft:sonic_boom`：穿墙、绕过护甲。
     ///
     /// The warden's `minecraft:sonic_boom`: passes through walls and armor.
@@ -2751,6 +2807,7 @@ impl DamageKind {
             Self::Fireball => "minecraft:fireball",
             Self::UnattributedFireball => "minecraft:unattributed_fireball",
             Self::WitherSkull => "minecraft:wither_skull",
+            Self::MobProjectile => "minecraft:mob_projectile",
             Self::Explosion => "minecraft:explosion",
             Self::DryOut => "minecraft:dry_out",
             Self::PlayerExplosion => "minecraft:player_explosion",
@@ -2826,6 +2883,7 @@ impl DamageKind {
             Self::Fireball => "fireball",
             Self::UnattributedFireball => "onFire",
             Self::WitherSkull => "witherSkull",
+            Self::MobProjectile => "mob",
             Self::Explosion => "explosion",
             Self::DryOut => "dryout",
             Self::PlayerExplosion => "explosion.player",
@@ -2880,6 +2938,7 @@ impl DamageKind {
             Self::IndirectMagic,
             Self::Wither,
             Self::WitherSkull,
+            Self::MobProjectile,
             Self::Fireball,
             Self::UnattributedFireball,
             Self::Explosion,
@@ -3018,6 +3077,7 @@ impl DamageKind {
             | Self::SulfurCubeHot
             | Self::BadRespawnPoint
             | Self::WitherSkull
+            | Self::MobProjectile
             | Self::Mace
             | Self::Spear
             | Self::Fireworks
@@ -3959,6 +4019,10 @@ pub struct Mob {
     /// The ghast's charge, explosion power and move-control counter, see
     /// [`ghast::GhastState`]; default for other mobs.
     pub ghast: ghast::GhastState,
+    /// 潜影贝的专属状态：贴面、开合、颜色和开合插值。
+    ///
+    /// Shulker-only state: attached face, lid, colour and the lid interpolation.
+    pub shulker: shulker::Shulker,
     /// 骆驼的姿势状态机同步值和冲刺计时。
     ///
     /// The camel's pose state machine synced values and dash timer.
@@ -4179,6 +4243,7 @@ impl Mob {
             MobType::Blaze => blaze::attributes(),
             MobType::Ghast => ghast::attributes(),
             MobType::Strider => strider::attributes(),
+            MobType::Shulker => shulker::attributes(),
             kind => equine::attributes(kind),
         }
     }
@@ -4343,6 +4408,7 @@ impl Mob {
             MobType::Blaze => blaze::goals(&mut navigation),
             MobType::Ghast => ghast::goals(&mut navigation),
             MobType::Strider => strider::goals(&mut navigation),
+            MobType::Shulker => shulker::goals(),
             kind => equine::goals(kind, &mut navigation),
         };
         if fish::is_fish(mob_type) {
@@ -4464,6 +4530,7 @@ impl Mob {
             MobType::Blaze => blaze::targets(),
             MobType::Ghast => ghast::targets(),
             MobType::Strider => GoalSelector::default(),
+            MobType::Shulker => shulker::target_goals(),
             kind => equine::targets(kind),
         };
         let health = attributes.value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
@@ -4720,6 +4787,7 @@ impl Mob {
             hoglin: hoglin::Hoglin::default(),
             blaze: blaze::BlazeState::default(),
             ghast: ghast::GhastState::default(),
+            shulker: shulker::Shulker::default(),
             events: Vec::new(),
             needs_sync: false,
             knockback_sync: false,
@@ -4954,6 +5022,10 @@ impl Mob {
             // `Warden.getDefaultDimensions`: `fixed(width, 1.0F)` while emerging or digging.
             let (width, _, _) = self.mob_type.dimensions(false);
             return (width, 1.0);
+        }
+        if self.mob_type == MobType::Shulker {
+            let (width, height, _) = shulker::dimensions(self.shulker.height_scale);
+            return (width, height);
         }
         if self.mob_type == MobType::ArmorStand {
             // 普通 / 小型 / 标记三种尺寸由 `DATA_CLIENT_FLAGS` 决定。
@@ -5525,6 +5597,10 @@ pub struct MobPublic {
     ///
     /// UUID of `WitherBoss.bossEvent` (`Mth.createInsecureUUID(random)`).
     pub wither_boss_uuid: [u8; 16],
+    /// 潜影贝的贴面、开合、颜色（别的生物缺省）。
+    ///
+    /// The shulker's face, lid and colour (defaults for other mobs).
+    pub shulker: shulker::ShulkerPublic,
     /// `Mob.getLastHurtByMob()`：行商羊驼的 `TraderLlamaDefendWanderingTraderGoal`
     /// 从牵引者身上读这个值。其它生物也能读，只是没目标会看。
     ///
@@ -5714,6 +5790,7 @@ impl MobPublic {
             wither_invulnerable_ticks: mob.wither.invulnerable_ticks,
             wither_boss_progress: mob.wither.boss_progress,
             wither_boss_uuid: mob.wither.boss_uuid,
+            shulker: mob.shulker.public(),
             last_hurt_by_mob: mob.last_hurt_by_mob,
             last_hurt_by_mob_timestamp: mob.last_hurt_by_mob_timestamp,
             hoglin_can_be_hunted: hoglin::can_be_hunted(mob),
@@ -5756,6 +5833,10 @@ impl MobPublic {
         }
         if self.mob_type == MobType::Villager && self.sleeping_pos.is_some() {
             return (0.2, 0.2);
+        }
+        if self.mob_type == MobType::Shulker {
+            let (width, height, _) = shulker::dimensions(self.shulker.height_scale);
+            return (width, height);
         }
         if self.mob_type == MobType::ArmorStand {
             let (width, height, _) = self.armor_stand.dimensions();

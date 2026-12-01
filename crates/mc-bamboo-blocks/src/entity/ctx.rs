@@ -1154,6 +1154,15 @@ pub trait EntityCtx {
     }
     /// 范围查询里只需要 ID 时用这个：不复制公开数据，共享表里那一份。
     fn for_each_other_uid_in(&self, area: Aabb, visit: &mut dyn FnMut(EntityUid));
+    /// 这一刻实体表里有没有硬碰撞实体（船、活着的潜影贝）。为假时移动不必查别人的
+    /// 碰撞箱；缺省保守地返回真。
+    ///
+    /// Whether the entity table holds any hard collider (boats, living shulkers)
+    /// this tick. When false, movement can skip the collider query; the default
+    /// conservatively says true.
+    fn any_hard_colliders(&self) -> bool {
+        true
+    }
     /// 提交一条对外影响。精确模式当场落地，并行模式进缓冲。
     ///
     /// `me` 是发出者的完整视图；落地函数可以直接改它，tick 函数在 `emit` 之后
@@ -1433,6 +1442,31 @@ pub enum Command {
     /// A wither skull hit this tick: damage / wither effect of
     /// `WitherSkull.onHitEntity` and the blast of `onHit`.
     WitherSkullImpact(super::wither_skull::WitherSkullHit),
+    /// `ShulkerAttackGoal.tick`：`addFreshEntity(new ShulkerBullet(level, this, target, axis))`。
+    ///
+    /// `ShulkerAttackGoal.tick`: `addFreshEntity(new ShulkerBullet(level, this, target, axis))`.
+    ShootShulkerBullet(super::shulker_bullet::BulletShot),
+    /// 潜影弹这一刻命中：`onHitEntity` 的伤害 / 漂浮，或 `onHitBlock` 的粒子和音效。
+    ///
+    /// A shulker bullet hit this tick: the damage / levitation of `onHitEntity` or
+    /// the particles and sound of `onHitBlock`.
+    ShulkerBulletHit(super::shulker_bullet::BulletHit),
+    /// `Shulker.onPeekAmountChange`：张开的壳把这些实体按 `MoverType.SHULKER` 推开。
+    ///
+    /// `Shulker.onPeekAmountChange`: the opening lid moves these entities with
+    /// `MoverType.SHULKER`.
+    ShulkerPush {
+        targets: Vec<EntityUid>,
+        movement: Vec3,
+    },
+    /// `Shulker.hitByShulkerBullet` 抽中复制：在原位置生成一只同色的潜影贝。
+    ///
+    /// `Shulker.hitByShulkerBullet` rolled a duplicate: a same-coloured shulker at
+    /// the old position.
+    DuplicateShulker {
+        position: Vec3,
+        color: i8,
+    },
     /// 烟花火箭这一刻爆炸：`FireworkRocketEntity.explode`（实体事件 17、伤害、消失）。
     ///
     /// A firework rocket exploding this tick: `FireworkRocketEntity.explode`
@@ -2475,6 +2509,16 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.spawn_wither_skull_shot(&shot);
         }
         Command::WitherSkullImpact(hit) => super::wither_skull::impact(me, world, hit),
+        Command::ShootShulkerBullet(shot) => {
+            super::shulker_bullet::spawn(world, &shot);
+        }
+        Command::ShulkerBulletHit(hit) => super::shulker_bullet::hit(me, world, hit),
+        Command::ShulkerPush { targets, movement } => {
+            super::mob::shulker::push(world, &targets, movement);
+        }
+        Command::DuplicateShulker { position, color } => {
+            super::mob::shulker::duplicate(world, position, color);
+        }
         Command::FireworkRocketExplode { hit } => {
             super::firework_rocket::explode(me, world, hit);
         }
@@ -3313,6 +3357,10 @@ impl EntityCtx for PreciseCtx<'_, '_> {
         self.world
             .level()
             .for_each_entity_in(area, &mut |public| visit(public.uid));
+    }
+
+    fn any_hard_colliders(&self) -> bool {
+        self.world.level().entities_table().has_hard_colliders()
     }
 
     fn emit(&mut self, command: Command, me: &mut Entity) {

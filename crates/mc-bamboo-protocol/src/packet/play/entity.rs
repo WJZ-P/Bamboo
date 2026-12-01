@@ -109,6 +109,15 @@ pub const BLAZE_FLAGS: u8 = 16;
 /// `Ghast.DATA_IS_CHARGING` (BOOLEAN): the first item after `Mob`'s 15.
 pub const GHAST_IS_CHARGING: u8 = 16;
 
+/// `Shulker.DATA_ATTACH_FACE_ID`（DIRECTION）/ `DATA_PEEK_ID`（BYTE）/ `DATA_COLOR_ID`
+/// （BYTE）：`AbstractGolem` 没有自己的项，`Mob` 的 15 之后依次是 16、17、18。
+///
+/// `Shulker.DATA_ATTACH_FACE_ID` (DIRECTION) / `DATA_PEEK_ID` (BYTE) /
+/// `DATA_COLOR_ID` (BYTE): `AbstractGolem` adds none, so after `Mob`'s 15 come 16-18.
+pub const SHULKER_ATTACH_FACE: u8 = 16;
+pub const SHULKER_PEEK: u8 = 17;
+pub const SHULKER_COLOR: u8 = 18;
+
 /// `set_entity_data` 的结束标记。
 const ENTITY_DATA_END: u8 = 0xff;
 
@@ -661,6 +670,18 @@ pub enum EntityData {
     ///
     /// `Ghast.DATA_IS_CHARGING` (BOOLEAN, index 16, false by default).
     GhastCharging(bool),
+    /// `Shulker.DATA_ATTACH_FACE_ID`（DIRECTION，index 16，缺省 `Down`）。
+    ///
+    /// `Shulker.DATA_ATTACH_FACE_ID` (DIRECTION, index 16, `Down` by default).
+    ShulkerAttachFace(Direction),
+    /// `Shulker.DATA_PEEK_ID`（BYTE，index 17，缺省 0）。
+    ///
+    /// `Shulker.DATA_PEEK_ID` (BYTE, index 17, 0 by default).
+    ShulkerPeek(i8),
+    /// `Shulker.DATA_COLOR_ID`（BYTE，index 18，缺省 16 = 没染色）。
+    ///
+    /// `Shulker.DATA_COLOR_ID` (BYTE, index 18, 16 = undyed by default).
+    ShulkerColor(i8),
     /// `Creaking.CAN_MOVE`（BOOLEAN，索引 16，缺省 true）。
     CreakingCanMove(bool),
     /// `Creaking.IS_ACTIVE`（BOOLEAN，索引 17，缺省 false）。
@@ -892,6 +913,9 @@ impl EntityData {
             Self::HappyGhastStaysStill(_) => HAPPY_GHAST_STAYS_STILL,
             Self::BlazeFlags(_) => BLAZE_FLAGS,
             Self::GhastCharging(_) => GHAST_IS_CHARGING,
+            Self::ShulkerAttachFace(_) => SHULKER_ATTACH_FACE,
+            Self::ShulkerPeek(_) => SHULKER_PEEK,
+            Self::ShulkerColor(_) => SHULKER_COLOR,
             Self::CreakingCanMove(_) => mc_bamboo_data::entity_types::CREAKING_CAN_MOVE,
             Self::CreakingActive(_) => mc_bamboo_data::entity_types::CREAKING_IS_ACTIVE,
             Self::CreakingTearingDown(_) => mc_bamboo_data::entity_types::CREAKING_IS_TEARING_DOWN,
@@ -1497,9 +1521,13 @@ impl EntityData {
                 write_data_header(out, self.index(), SERIALIZER_BYTE);
                 out.push(*flags);
             }
-            Self::HangingDirection(direction) => {
+            Self::HangingDirection(direction) | Self::ShulkerAttachFace(direction) => {
                 write_data_header(out, self.index(), SERIALIZER_DIRECTION);
                 write_varint(out, direction.id());
+            }
+            Self::ShulkerPeek(value) | Self::ShulkerColor(value) => {
+                write_data_header(out, self.index(), SERIALIZER_BYTE);
+                out.push(*value as u8);
             }
             Self::ItemFrameItem(stack) => {
                 write_data_header(out, self.index(), SERIALIZER_ITEM_STACK);

@@ -129,6 +129,9 @@ pub fn on_pos(
 impl Entity {
     /// `makeBoundingBox(position)`：实体在某个位置的碰撞盒。
     pub fn make_bounding_box_at(&self, position: Vec3) -> Aabb {
+        if let Some((direction, peek)) = self.box_override {
+            return super::mob::shulker::progress_aabb(1.0, direction, peek, position);
+        }
         let (width, height) = self.dimensions;
         let half = f64::from(width / 2.0);
         let height = f64::from(height);
@@ -183,7 +186,11 @@ impl Entity {
 
     /// `Entity.move`：先按轴解算碰撞，再落地判定、摔落伤害、反弹，最后按方块速度系数收尾。
     pub(crate) fn move_entity(&mut self, ctx: &mut dyn EntityCtx, movement: Vec3) {
-        self.move_entity_with_colliders(ctx, movement, &[]);
+        // 潜影贝是硬碰撞体，掉落物、经验球这些也会落在它上面。
+        // Shulkers are hard colliders: items, orbs and the like land on them too.
+        let colliders =
+            super::mob::shulker::movement_colliders(ctx, self.id, self.bounding_box(), movement);
+        self.move_entity_with_colliders(ctx, movement, &colliders);
     }
 
     pub(super) fn move_entity_with_colliders(
