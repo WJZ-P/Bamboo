@@ -39,6 +39,28 @@ use crate::{
     world::World,
 };
 
+/// `SpawnPlacements.register` 的放置方式和高度图，给按类型登记的规则用。
+///
+/// The placement type and heightmap of one `SpawnPlacements.register` entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnPlacement {
+    /// `SpawnPlacementTypes.ON_GROUND`（否则是别的放置方式）。
+    ///
+    /// `SpawnPlacementTypes.ON_GROUND` (otherwise another placement type).
+    pub on_ground: bool,
+    pub heightmap: SpawnHeightmap,
+}
+
+/// `SpawnPlacements` 登记用到的高度图。
+///
+/// The heightmaps `SpawnPlacements` registrations use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpawnHeightmap {
+    MotionBlocking,
+    MotionBlockingNoLeaves,
+    OceanFloor,
+}
+
 /// `NaturalSpawner.MIN_SPAWN_DISTANCE` 的平方：离玩家 24 格以内不刷。
 pub const MIN_SPAWN_DISTANCE_SQR: f64 = 576.0;
 
@@ -894,6 +916,26 @@ pub(super) fn check_spawn_rules(
         // 凋灵只由头颅图案召唤，不在群系刷怪表里。
         // The wither is only summoned by the skull pattern, not a biome spawn table.
         MobType::Wither => true,
+        // `Monster.checkAnyLightMonsterSpawnRules`：不看亮度，只看脚下。烈焰人只在下界要塞的
+        // 刷怪覆盖和刷怪笼里出现；维度接上之前不进任何自然刷怪表。
+        // `Monster.checkAnyLightMonsterSpawnRules`: no light test, only the footing. Blazes
+        // only come from the nether fortress overrides and spawners, which wait for the
+        // dimension runtime.
+        MobType::Blaze => {
+            super::blaze::check_spawn_rules(world.level().difficulty_id(), false, || {
+                valid_mob_spawn_block(world, kind, pos)
+            })
+        }
+        // `Ghast.checkGhastSpawnRules`：世界随机源 `nextInt(20)` 抽中才看脚下。恶魂只在下界
+        // 群系的刷怪表里，维度接上之前不会走到这里。
+        // `Ghast.checkGhastSpawnRules`: a `nextInt(20)` roll on the level random before the
+        // footing. Ghasts only appear in nether biome tables, unused until the dimension runs.
+        MobType::Ghast => super::ghast::check_spawn_rules(
+            world.level().difficulty_id(),
+            |bound| world.random().next_int(bound),
+            false,
+            || valid_mob_spawn_block(world, kind, pos),
+        ),
     }
 }
 
@@ -932,6 +974,17 @@ pub(crate) fn check_spawner_rules(world: &World, kind: MobType, pos: BlockPos) -
         // `Mob.checkMobSpawnRules`：刷怪笼跳过脚下检查。
         // `Mob.checkMobSpawnRules`: a spawner skips the below-block check.
         MobType::Phantom => true,
+        // `checkAnyLightMonsterSpawnRules` 对刷怪笼只剩和平难度那一道，上面已经挡过。
+        // `checkAnyLightMonsterSpawnRules` keeps only the peaceful gate for spawners.
+        MobType::Blaze => {
+            super::blaze::check_spawn_rules(world.level().difficulty_id(), true, || true)
+        }
+        MobType::Ghast => super::ghast::check_spawn_rules(
+            world.level().difficulty_id(),
+            |bound| world.random().next_int(bound),
+            true,
+            || true,
+        ),
         // 其余类型的谓词不读脚下 `isValidSpawn`，和自然生成共用同一条规则。
         // Every other type's predicate reads no below-block `isValidSpawn`, so it
         // shares the natural rule.
@@ -1049,9 +1102,10 @@ pub(crate) fn is_dark_enough_to_spawn(world: &World, pos: BlockPos) -> bool {
 /// `Mob.checkMobSpawnRules` 里的 `isValidSpawn`，`NATURAL` 不是刷怪笼。
 pub(super) fn valid_mob_spawn_block(world: &World, kind: MobType, pos: BlockPos) -> bool {
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-    if kind.fire_immune() {
-        return true;
-    }
+    // 防火只影响岩浆块（`MAGMA_BLOCK.isValidSpawn` 是 `type.fireImmune()`），见
+    // `BlockState::is_valid_spawn_surface`。
+    // Fire immunity only matters for magma blocks (`MAGMA_BLOCK.isValidSpawn` is
+    // `type.fireImmune()`); see `BlockState::is_valid_spawn_surface`.
     world
         .block_state(below)
         .is_valid_spawn_surface(kind.entity_type())
@@ -1240,6 +1294,9 @@ fn max_spawn_cluster_size(kind: MobType) -> i32 {
     if kind == MobType::HappyGhast {
         // `HappyGhast.getMaxSpawnClusterSize()` = 1。
         super::happy_ghast::MAX_SPAWN_CLUSTER_SIZE
+    } else if kind == MobType::Ghast {
+        // `Ghast.getMaxSpawnClusterSize()` = 1。
+        super::ghast::MAX_SPAWN_CLUSTER_SIZE
     } else if kind.is_water_animal() {
         super::fish::max_school_size(kind)
     } else if kind.is_equine() {

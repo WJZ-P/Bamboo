@@ -889,6 +889,9 @@ fn attack_inner(
     if try_attack_hanging(region, id, entity_id, eye, game_mode, entity_reach, &held) {
         return;
     }
+    if try_deflect_projectile(region, id, entity_id, eye, game_mode, entity_reach, &held) {
+        return;
+    }
     let Some(target) = resolve_target(region, id, entity_id, eye, game_mode, entity_reach, &held)
     else {
         return;
@@ -1010,6 +1013,75 @@ fn try_attack_hanging(
     if hurt {
         entity_sync::broadcast_swing(region, id, Hand::Main);
     }
+    true
+}
+
+/// `Player.attack` → `deflectProjectile`：`#redirectable_projectile` 里建模了的大火球。
+/// `cannotAttack` 对它为假，先 `onAttack()` 把充能清零，再 `AIM_DEFLECT`（速度换成玩家的视线、
+/// 主人换成玩家），在玩家位置放 `PLAYER_ATTACK_NODAMAGE`，不再往下走攻击。返回 `true` 表示
+/// 这一下已经由投射物接住。
+///
+/// `Player.attack` → `deflectProjectile` for the modelled `#redirectable_projectile`, the
+/// large fireball. `cannotAttack` is false for it, so `onAttack()` resets the charge first,
+/// then `AIM_DEFLECT` (the player's look becomes the velocity and the player the owner) and
+/// `PLAYER_ATTACK_NODAMAGE` at the player; the attack goes no further. Returns `true` when
+/// the projectile took the hit.
+fn try_deflect_projectile(
+    region: &mut Region,
+    id: PlayerId,
+    entity_id: i32,
+    eye: Vec3,
+    game_mode: GameMode,
+    entity_reach: f32,
+    held: &ItemStack,
+) -> bool {
+    let Some(public) = region.entities.public_at(entity_id) else {
+        return false;
+    };
+    if !matches!(
+        public.kind,
+        mc_bamboo_blocks::entity::KindPublic::LargeFireball(_)
+    ) {
+        return false;
+    }
+    if public.removed {
+        return true;
+    }
+    let creative = game_mode == GameMode::Creative;
+    if !region
+        .global
+        .world_border
+        .is_within_bounds_pos(BlockPos::containing(public.position))
+        || !attack_range(held, entity_reach).is_in_range(
+            eye,
+            public.bounding_box(),
+            ATTACK_RANGE_BUFFER,
+            creative,
+        )
+    {
+        return true;
+    }
+    let Some(player) = region.players.get_mut(&id) else {
+        return true;
+    };
+    // `onAttack()` → `resetOnlyAttackStrengthTicker()`。
+    player.attack_strength_ticker = 0;
+    let look = Vec3::view_vector(player.yaw, player.pitch);
+    let uuid = *player.uuid.as_bytes();
+    let position = player.position();
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        if world.deflect_large_fireball(entity_id, id.0, uuid, look) {
+            push_sound(
+                &mut world,
+                position,
+                "minecraft:entity.player.attack.nodamage",
+            );
+        }
+        world.into_effects()
+    };
+    interaction::send_effects(region, Some(id), &effects);
     true
 }
 

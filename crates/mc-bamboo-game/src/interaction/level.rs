@@ -1751,10 +1751,21 @@ impl Level for RegionLevel<'_> {
                 }
                 return Some(view);
             }
-            // 命中的箭正在落地命令中，暂时离开实体表。
-            // An impacting arrow can be temporarily absent from the entity store.
-            (source.direct == Some(uid) && source.projectile_motion.is_some())
-                .then(|| mc_bamboo_loot::EntityView::new(entity_type::ARROW))
+            // 命中的投射物正在落地命令中，暂时离开实体表：伤害来源带着类型就用它
+            // （大火球），否则当成箭。
+            // An impacting projectile can be temporarily absent from the entity store: use
+            // the type the source carries (large fireballs), otherwise an arrow.
+            if source.direct != Some(uid) {
+                return None;
+            }
+            source
+                .direct_type
+                .map(mc_bamboo_loot::EntityView::new)
+                .or_else(|| {
+                    source
+                        .projectile_motion
+                        .map(|_| mc_bamboo_loot::EntityView::new(entity_type::ARROW))
+                })
         };
         // 打人的生物正在 tick 时不在实体表里，按伤害来源带的类型补一个。
         // A mob attacking mid-tick is not in the table; rebuild it from the source's type.

@@ -995,6 +995,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             blow,
             victim,
             victim_uuid,
+            ..
         } => {
             credit.hash(&mut hasher);
             blow.hash(&mut hasher);

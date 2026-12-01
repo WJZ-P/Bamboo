@@ -223,9 +223,18 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
         }
         "minecraft:inventory_changed" => oracle_inventory_changed(conditions, payload),
         "minecraft:location" => location_matches(conditions, payload),
-        "minecraft:player_killed_entity"
-        | "minecraft:player_hurt_entity"
-        | "minecraft:player_interacted_with_entity" => {
+        // `PlayerKilledEntityTrigger`：被杀实体的实体谓词，加上 `killing_blow` 的
+        // `DamageSourcePredicate`（标签、直接实体、造成者、`is_direct`）。
+        // `PlayerKilledEntityTrigger`: the victim's entity predicate plus the
+        // `killing_blow` `DamageSourcePredicate` (tags, direct entity, cause, `is_direct`).
+        "minecraft:player_killed_entity" => {
+            known_conditions(&["entity", "killing_blow"])
+                && entity_field_matches(conditions, payload, "entity")
+                && fields
+                    .get("killing_blow")
+                    .is_none_or(|blow| killing_blow_matches(blow, payload.get("killing_blow")))
+        }
+        "minecraft:player_hurt_entity" | "minecraft:player_interacted_with_entity" => {
             known_conditions(&["entity", "victims", "source", "damage"])
                 && matches_entity(conditions, payload)
         }
@@ -702,6 +711,82 @@ fn entity_field_matches(conditions: &Value, payload: &Value, field: &str) -> boo
         return true;
     };
     entity_predicate_matches(expected, payload.get(field))
+}
+
+/// `PLAYER_KILLED_ENTITY` 的事件：`entity` 是被杀实体的类型名，`killing_blow` 是伤害类型、
+/// 直接实体和造成者的类型、`is_direct`。
+///
+/// The `PLAYER_KILLED_ENTITY` event: `entity` names the victim's type, `killing_blow`
+/// carries the damage type, the direct and causing entity types and `is_direct`.
+pub(crate) fn killed_entity_payload(victim: i32, blow: &mc_bamboo_blocks::KillingBlow) -> Value {
+    let name = |kind: i32| {
+        mc_bamboo_data::registries::entity_type::NAMES
+            .get(kind as usize)
+            .copied()
+            .unwrap_or("")
+    };
+    let entity = |kind: Option<i32>| {
+        kind.map_or(Value::Null, |kind| serde_json::json!({"type": name(kind)}))
+    };
+    serde_json::json!({
+        "entity": {"type": name(victim)},
+        "killing_blow": {
+            "type": blow.damage_type,
+            "direct_entity": entity(blow.direct_type),
+            "source_entity": entity(blow.source_type),
+            "is_direct": blow.is_direct,
+        },
+    })
+}
+
+/// `DamageSourcePredicate.matches`：`tags`（伤害类型在不在标签里）、`direct_entity` /
+/// `source_entity` 的实体谓词（只认 `minecraft:entity_type`）、`is_direct`。没建模的字段一律
+/// 不匹配。
+///
+/// `DamageSourcePredicate.matches`: `tags` (damage type membership), `direct_entity` /
+/// `source_entity` entity predicates (only `minecraft:entity_type`) and `is_direct`. Any
+/// unmodelled field fails.
+fn killing_blow_matches(expected: &Value, actual: Option<&Value>) -> bool {
+    let Some(actual) = actual else {
+        return false;
+    };
+    let Some(map) = expected.as_object() else {
+        return false;
+    };
+    let damage_type = actual
+        .get("type")
+        .and_then(Value::as_str)
+        .and_then(mc_bamboo_data::damage_type_id);
+    map.iter().all(|(key, wanted)| match key.as_str() {
+        "tags" => wanted.as_array().is_some_and(|tags| {
+            tags.iter().all(|tag| {
+                let id = tag.get("id").and_then(Value::as_str).unwrap_or("");
+                let expected = tag.get("expected").and_then(Value::as_bool).unwrap_or(true);
+                let present = damage_type.is_some_and(|kind| {
+                    mc_bamboo_data::in_tag(
+                        "minecraft:damage_type",
+                        id.trim_start_matches('#'),
+                        kind,
+                    )
+                });
+                present == expected
+            })
+        }),
+        "direct_entity" | "source_entity" => {
+            let actual_type = actual
+                .get(key)
+                .and_then(|entity| entity.get("type"))
+                .and_then(Value::as_str);
+            wanted.as_object().is_some_and(|predicate| {
+                actual_type.is_some()
+                    && predicate.iter().all(|(sub, value)| {
+                        sub == "minecraft:entity_type" && value.as_str() == actual_type
+                    })
+            })
+        }
+        "is_direct" => actual.get("is_direct") == Some(wanted),
+        _ => false,
+    })
 }
 
 /// `DamagePredicate`：本期只认 `blocked` 和 `type.tags[].expected/id`。

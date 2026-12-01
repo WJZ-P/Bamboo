@@ -1188,8 +1188,16 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 blow,
                 victim,
                 victim_uuid,
+                killing_blow,
             } => {
-                crate::player_death::award_mob_kill(region, credit, blow, victim, victim_uuid);
+                crate::player_death::award_mob_kill(
+                    region,
+                    credit,
+                    blow,
+                    victim,
+                    victim_uuid,
+                    Some(killing_blow),
+                );
             }
             Effect::BredAnimals {
                 father,
