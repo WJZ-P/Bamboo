@@ -387,8 +387,9 @@ fn run_on(
     let dir = WorldDir::new(&temp.0);
     dir.create_layout().unwrap();
     let mut file = RegionFile::open(
-        dir.region_dir().join("r.0.0.mca"),
-        dir.region_dir(),
+        dir.region_dir(mc_bamboo_core::DimId::Overworld)
+            .join("r.0.0.mca"),
+        dir.region_dir(mc_bamboo_core::DimId::Overworld),
         RegionCompression::Zlib,
     )
     .unwrap();
@@ -907,7 +908,7 @@ fn a_cancelled_tasks_late_box_does_not_replace_the_delivered_chunk_on_disk() {
     world.master.host.flush_io();
     drop(world);
 
-    let region = dir.region_dir();
+    let region = dir.region_dir(mc_bamboo_core::DimId::Overworld);
     let name = format!("r.{}.{}.mca", pos.x >> 5, pos.z >> 5);
     let mut file = RegionFile::open(region.join(name), &region, RegionCompression::Zlib).unwrap();
     let bytes = file

@@ -148,8 +148,11 @@ fn disk_contents(root: &std::path::Path) -> BTreeMap<(String, i32, i32), Vec<u8>
     let dir = WorldDir::new(root);
     let mut out = BTreeMap::new();
     for (name, folder) in [
-        ("region", dir.region_dir()),
-        ("entities", dir.entities_dir()),
+        ("region", dir.region_dir(mc_bamboo_core::DimId::Overworld)),
+        (
+            "entities",
+            dir.entities_dir(mc_bamboo_core::DimId::Overworld),
+        ),
     ] {
         let Ok(entries) = std::fs::read_dir(&folder) else {
             continue;
