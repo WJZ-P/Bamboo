@@ -611,3 +611,174 @@ fn a_round_trip_works_with_the_default_setup() {
     server.shut_down();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 在主世界岛上立一座沿 X 的门：内框 x 0..=1、y -60..=-58、z = 0，黑曜石框。
+///
+/// Build an X-axis portal on the overworld island: inside x 0..=1,
+/// y -60..=-58, z = 0, framed with obsidian.
+fn build_overworld_portal(server: &mut Harness, id: PlayerId) {
+    let region = region_of(server, id);
+    let (mut level, ticks) = region.block_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    let portal = BlockState(blocks::NETHER_PORTAL).with(
+        mc_bamboo_blocks::state::HORIZONTAL_AXIS,
+        mc_bamboo_core::Axis::X,
+    );
+    for x in -1..=2 {
+        for y in -61..=-57 {
+            let pos = BlockPos::new(x, y, 0);
+            let frame = x == -1 || x == 2 || y == -61 || y == -57;
+            let state = if frame {
+                BlockState(blocks::OBSIDIAN)
+            } else {
+                portal
+            };
+            world.set_block(pos, state, 18);
+        }
+    }
+}
+
+fn portal_blocks_near(region: &Region, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+    let mut found = Vec::new();
+    for x in center.x - radius..=center.x + radius {
+        for z in center.z - radius..=center.z + radius {
+            for y in 0..128 {
+                let pos = BlockPos::new(x, y, z);
+                if region.chunks.block(pos) == Some(blocks::NETHER_PORTAL)
+                    || region
+                        .chunks
+                        .block(pos)
+                        .is_some_and(|state| BlockState(state).is(blocks::NETHER_PORTAL))
+                {
+                    found.push(pos);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// 玩家站进点着的门：等够游戏规则的刻数到下界，出口有门；走出去再走回来，回到原来那座门。
+///
+/// A player in a lit portal reaches the nether after the rule's delay with a
+/// portal at the exit; stepping out and back in returns to the original
+/// portal.
+#[test]
+fn a_player_walks_through_a_nether_portal_and_back() {
+    assert_eq!(
+        walk_through_and_back(None),
+        (true, Vec3::new(0.5, -60.0, 0.25))
+    );
+    assert_ne!(
+        walk_through_and_back(Some(TransitBreak::PortalSkipsSearch)).1,
+        Vec3::new(0.5, -60.0, 0.25),
+        "不找现成的门没有被抓到"
+    );
+    assert_ne!(
+        walk_through_and_back(Some(TransitBreak::PortalIgnoresRelative)).1,
+        Vec3::new(0.5, -60.0, 0.25),
+        "不用相对位置没有被抓到"
+    );
+}
+
+/// 走一趟，返回（下界出口有门、回到主世界的位置）。
+fn walk_through_and_back(which: Option<TransitBreak>) -> (bool, Vec3) {
+    with_break(which, walk_through_and_back_inner)
+}
+
+fn walk_through_and_back_inner() -> (bool, Vec3) {
+    let (mut server, client) = precise_world();
+    run(
+        &mut server,
+        &client,
+        "gamerule players_nether_portal_default_delay 3",
+    );
+    build_overworld_portal(&mut server, client.id);
+    // 偏离门中线进门，出口的相对位置才看得出来。
+    // Enter off the middle so the relative exit shows.
+    server.move_to_position(&client, Vec3::new(0.5, -60.0, 0.25));
+    let mut arrived = false;
+    for _ in 0..120 {
+        server.tick();
+        if dim_of_player(&server, client.id) == DimId::Nether {
+            arrived = true;
+            break;
+        }
+    }
+    assert!(arrived, "玩家到了下界");
+    let position = player_mut(&mut server, client.id).position();
+    let exit = BlockPos::containing(position);
+    let region = region_of(&mut server, client.id);
+    let exit_has_portal = !portal_blocks_near(region, exit, 2).is_empty();
+    // 走出门外等冷却过去，再走回门里。 / Step out, let the cooldown pass, step back in.
+    // 远过 10 格才直接放过去（近的移动包要等客户端确认传送）。
+    // Over 10 blocks to be placed directly (short moves wait for the
+    // client's teleport ack).
+    server.move_to_position(&client, position.add(Vec3::new(0.0, 0.0, 12.0)));
+    for _ in 0..20 {
+        server.tick();
+    }
+    server.move_to_position(&client, position);
+    let mut back = false;
+    for _ in 0..120 {
+        server.tick();
+        if dim_of_player(&server, client.id) == DimId::Overworld {
+            back = true;
+            break;
+        }
+    }
+    assert!(back, "玩家回到了主世界");
+    (
+        exit_has_portal,
+        player_mut(&mut server, client.id).position(),
+    )
+}
+
+/// 物品和猪站进门里：下一刻（非玩家等待 0）就离开主世界，在下界的出口门边出现，冷却 300。
+///
+/// An item and a pig in the portal leave the overworld at once (no wait for
+/// non-players) and appear by the nether exit portal with a 300-tick
+/// cooldown.
+#[test]
+fn an_item_and_a_pig_go_through_a_nether_portal() {
+    let (mut server, client) = precise_world();
+    build_overworld_portal(&mut server, client.id);
+    let (item, pig) = {
+        let region = region_of(&mut server, client.id);
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let item = world.spawn_entity(Entity::ground_item(
+            Vec3::new(0.5, -59.0, 0.5),
+            mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::STONE, 1),
+        ));
+        let pig = world.spawn_entity(Entity::by_mob_type(
+            MobType::Pig,
+            Vec3::new(1.0, -60.0, 0.5),
+        ));
+        (item, pig)
+    };
+    let mut landed = [None, None];
+    for _ in 0..60 {
+        server.tick();
+        for (slot, uid) in [item, pig].into_iter().enumerate() {
+            for island in server.world.islands.iter() {
+                if dim_of(island.id) == DimId::Nether
+                    && let Some(public) = island.region.entities.public_at(uid)
+                {
+                    landed[slot] = Some(BlockPos::containing(public.position));
+                }
+            }
+        }
+        if landed.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    for (name, at) in ["物品", "猪"].into_iter().zip(landed) {
+        let at = at.unwrap_or_else(|| panic!("{name}到了下界"));
+        let region = region_holding(&mut server, DimId::Nether, at.chunk());
+        assert!(
+            !portal_blocks_near(region, at, 3).is_empty(),
+            "{name}的出口有门：{at:?}"
+        );
+    }
+}

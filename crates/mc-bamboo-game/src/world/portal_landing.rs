@@ -88,6 +88,11 @@ impl World {
     /// `PortalForcer.findClosestPortalPosition` over the loaded
     /// `nether_portal` POI of the target dimension.
     fn find_closest_portal(&self, to: DimId, target: BlockPos) -> Option<(RegionId, BlockPos)> {
+        #[cfg(test)]
+        if crate::dimension_change::broken(crate::dimension_change::TransitBreak::PortalSkipsSearch)
+        {
+            return None;
+        }
         let kind = mc_bamboo_data::poi::poi_type_id("minecraft:nether_portal")?;
         let radius = if to == DimId::Nether { 16 } else { 128 };
         let mut best: Option<(i64, i32, RegionId, BlockPos)> = None;
@@ -178,11 +183,21 @@ impl World {
         };
         let exit_state = state_in(self, island, rect.min_corner);
         let exit_axis = exit_state.try_get(HORIZONTAL_AXIS).unwrap_or(Axis::X);
+        #[cfg(test)]
+        let relative = if crate::dimension_change::broken(
+            crate::dimension_change::TransitBreak::PortalIgnoresRelative,
+        ) {
+            Vec3::new(0.5, 0.0, 0.0)
+        } else {
+            trip.relative
+        };
+        #[cfg(not(test))]
+        let relative = trip.relative;
         let (point, yaw) = portal_travel::exit_position(
             rect,
             exit_axis,
             trip.entry_axis,
-            trip.relative,
+            relative,
             trip.dimensions.0,
             trip.dimensions.1,
         );

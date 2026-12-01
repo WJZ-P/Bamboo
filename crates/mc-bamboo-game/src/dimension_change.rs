@@ -55,6 +55,10 @@ pub(crate) enum TransitBreak {
     JoinOverworld,
     /// 珍珠票一律挂在主世界的宿主上（老行为）。
     OverworldPearlTickets,
+    /// 过下界传送门不找现成的门，一律建新门。
+    PortalSkipsSearch,
+    /// 过下界传送门的出口不用相对位置，一律落在门的正中。
+    PortalIgnoresRelative,
 }
 
 #[cfg(test)]
