@@ -1303,6 +1303,8 @@ public final class MobOracle {
         int creditHurtTick = -1;
         /** 致死伤害那一刻注入的 `LivingEntity.fallDistance`。 */
         float deathFallDistance;
+        /** 生命场景假世界 `Level.random` 的种子，缺省和 `FakeLevel.create` 一样是 1。 */
+        long lifeLevelSeed = 1L;
         /** 回血场景的起始 hp / food / saturation / exhaustion / tickTimer。 */
         float startHealth = 20.0F;
         float startSaturation = 5.0F;
@@ -1699,6 +1701,11 @@ public final class MobOracle {
 
         Scene xp(int level) {
             xpLevel = level;
+            return this;
+        }
+
+        Scene lifeLevelSeed(long seed) {
+            lifeLevelSeed = seed;
             return this;
         }
 
@@ -6441,6 +6448,26 @@ public final class MobOracle {
                     death.equipment(new int[] {0, 0, 0, 0, 0}, new int[] {0, 0, 0, 0});
                     scenes.add(death);
                 }
+            }
+            {
+                // 经验球合并：和上面一样的 9 级死亡（63 拆成 37/17/7/1/1），`Level.random` 换成
+                // 130，第五颗取到的 `nextInt(40)` 和第四颗（值 1）的 ID 同余，
+                // `ExperienceOrb.tryMergeToExisting` 把它并进去，只剩 4 颗球。
+                // Orb merging: the same level-9 death (63 splits into 37/17/7/1/1) with
+                // `Level.random` seeded 130, so the fifth `nextInt(40)` matches the fourth
+                // orb's id and `tryMergeToExisting` merges it, leaving four orbs.
+                Scene merge = new Scene("player_death_orb_merge")
+                        .ticks(6).life().difficulty(2)
+                        .rules(false, true, true, true)
+                        .xp(9).lifeLevelSeed(130L)
+                        .inventory(new int[] {BuiltInRegistries.ITEM.getId(Items.STONE),
+                                BuiltInRegistries.ITEM.getId(Items.IRON_SWORD)}, new int[] {1})
+                        .death(1, "minecraft:generic_kill", Float.MAX_VALUE, -1)
+                        .respawnAt(1);
+                ground(merge, 4);
+                merge.player(0.5, 64.0, 0.5, Items.AIR);
+                merge.equipment(new int[] {0, 0, 0, 0, 0}, new int[] {0, 0, 0, 0});
+                scenes.add(merge);
             }
             // 死亡消息：/kill、/damage 若干类型、被牛以外的攻击者注入。
             for (String kind : new String[] {"generic_kill", "generic", "mob_attack",
@@ -27164,6 +27191,12 @@ public final class MobOracle {
         level.blocks.putAll(scene.blocks);
         level.dropUuids = true;
         level.nextId = FIRST_ID;
+        // 死亡掉的经验球进 `tracked`：真服务端的实体分区里查得到同一次 `award` 先落下的球，
+        // `ExperienceOrb.tryMergeToExisting` 才会照官方把同值的后一颗并进去。
+        // Death orbs join `tracked`: a real server's entity sections see the orbs an
+        // `award` call already dropped, so `tryMergeToExisting` can merge equal ones.
+        level.trackOrbs = true;
+        level.getRandom().setSeed(scene.lifeLevelSeed);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.values()[scene.difficulty];
         setRule(official, GameRules.KEEP_INVENTORY, scene.keepInventory);
         setRule(official, GameRules.IMMEDIATE_RESPAWN, scene.immediateRespawn);
@@ -27398,6 +27431,7 @@ public final class MobOracle {
         line.append(",\"creditHurtTick\":").append(scene.creditHurtTick);
         line.append(",\"deathFallDistance\":")
                 .append(Float.floatToRawIntBits(scene.deathFallDistance));
+        line.append(",\"levelRandomSeed\":").append(scene.lifeLevelSeed);
         line.append("}}\n");
         out.write(line.toString());
         out.flush();
