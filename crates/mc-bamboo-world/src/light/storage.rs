@@ -14,8 +14,11 @@ use std::{
 
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
 
-use super::{DataLayer, SectionPos};
+use super::{DataLayer, MIN_LIGHT_SECTION, SectionPos};
 use crate::{LevelHeight, MAX_LIGHT_SECTION_COUNT, ticket::ChunkHasherBuilder};
+
+/// 光照柱数组的长度：按最高的主世界开（26 段）。
+const LIGHT_SECTION_COUNT: usize = MAX_LIGHT_SECTION_COUNT;
 
 /// `SectionState` 里“这一段自己有方块”的位。
 const HAS_DATA: u8 = 32;
@@ -25,13 +28,13 @@ const NEIGHBOR_COUNT: u8 = 31;
 const MAX_NEIGHBORS: i32 = 26;
 const FULL_LIGHT: u8 = 15;
 
-/// 一个位置和它 8 个邻居柱各自的段状态（主世界 26 段），只由方块决定。
+/// 一个位置和它 8 个邻居柱各自的 26 个段状态（按主世界的段号框），只由方块决定。
 ///
 /// 搬一个区块柱时四份光照存储（天空光、方块光，各有「正在算」和「给别人读」两份）
 /// 要写进同样的段状态，所以只算一次，再分别交给 [`LightStorage::rebind_area`]。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SectionStatesAround {
-    columns: [(ChunkPos, [u8; MAX_LIGHT_SECTION_COUNT]); 9],
+    columns: [(ChunkPos, [u8; LIGHT_SECTION_COUNT]); 9],
 }
 
 impl SectionStatesAround {
@@ -41,7 +44,9 @@ impl SectionStatesAround {
     /// 每个区块柱先压成一个掩码（第 n 位 = 第 n 个光照段有方块），邻居计数就是
     /// 在 3×3 个掩码上数上下各一段的窗口里有几位。区块只查 25 次。
     pub(crate) fn compute(pos: ChunkPos, chunks: super::Chunks<'_>, height: LevelHeight) -> Self {
-        let count = height.light_section_count();
+        // 方块段在光照柱数组里从这一位开始：主世界是 1（下面还有一段光照段），
+        // 0..256 的维度是 5（见 [`LightColumn`] 的段号框）。
+        let first_block_slot = frame_slot(height.min_section_y()).expect("世界在段号框里");
         // 坐标用饱和加法，贴着坐标上限时几个偏移会落到同一个位置；掩码按实际坐标缓存。
         let mut masks: Vec<(ChunkPos, u32)> = Vec::with_capacity(25);
         let mut mask_of = |column: ChunkPos| -> u32 {
@@ -52,7 +57,7 @@ impl SectionStatesAround {
             // 光照段比方块段多上下各一段，那两段没有方块段。
             for (index, section) in chunks.chunk(column).sections().iter().enumerate() {
                 if !section.is_empty() {
-                    mask |= 1 << (index + 1);
+                    mask |= 1 << (index + first_block_slot);
                 }
             }
             masks.push((column, mask));
@@ -61,19 +66,19 @@ impl SectionStatesAround {
         let offset = |column: ChunkPos, dx: i32, dz: i32| {
             ChunkPos::new(column.x.saturating_add(dx), column.z.saturating_add(dz))
         };
-        let mut columns = [(pos, [0u8; MAX_LIGHT_SECTION_COUNT]); 9];
+        let mut columns = [(pos, [0u8; LIGHT_SECTION_COUNT]); 9];
         let mut next = 0;
         for dx in -1..=1 {
             for dz in -1..=1 {
                 let column = offset(pos, dx, dz);
                 let own = mask_of(column);
-                let mut states = [0u8; MAX_LIGHT_SECTION_COUNT];
+                let mut states = [0u8; LIGHT_SECTION_COUNT];
                 for ndx in -1..=1 {
                     for ndz in -1..=1 {
                         let mask = mask_of(offset(column, ndx, ndz));
-                        for (slot, state) in states[..count].iter_mut().enumerate() {
+                        for (slot, state) in states.iter_mut().enumerate() {
                             let low = slot.saturating_sub(1);
-                            let high = (slot + 1).min(count - 1);
+                            let high = (slot + 1).min(LIGHT_SECTION_COUNT - 1);
                             let window = (u32::MAX >> (31 - high)) & (u32::MAX << low);
                             let mut count = (mask & window).count_ones() as u8;
                             if (ndx, ndz) == (0, 0) {
@@ -97,17 +102,23 @@ impl SectionStatesAround {
     }
 }
 
-/// 一个区块柱的光照段存储。数组按最高的主世界（26 段）开，矮的维度只用前面几段；
-/// 下标是从这个世界最低的光照段数起的段号，换算要用世界高度，所以读的方法都带上它。
+/// 一个区块柱的光照段存储。
 ///
-/// One column's light sections. The arrays are sized for the tallest
-/// dimension (26 sections) and shorter ones use the leading slots; slots count
-/// from the world's lowest light section, so readers pass the world height.
+/// 数组按主世界的光照段排：第 n 项是段号 `MIN_LIGHT_SECTION + n`（−5 到 20），各个维度共用
+/// 这个段号框。0..256 的维度（下界、末地）的光照段是 −1 到 16，落在第 4 到 21 项，框里别的项
+/// 永远是空的。这样换算段号只减一个常数，光照传播里每读写一格都要换算一次，不用按维度现算。
+///
+/// One column's light sections. The arrays follow the overworld's light
+/// sections: entry n is section `MIN_LIGHT_SECTION + n` (−5 to 20), a frame
+/// every dimension shares. The 0..256 dimensions (nether, end) have light
+/// sections −1 to 16, entries 4 to 21; the rest of the frame stays empty. Slot
+/// arithmetic is one constant subtraction, done on every light read and write
+/// during propagation, never recomputed per dimension.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LightColumn {
-    layers: [Option<DataLayer>; MAX_LIGHT_SECTION_COUNT],
+    layers: [Option<DataLayer>; LIGHT_SECTION_COUNT],
     /// `sectionStates`：0 表示这一段不存光照。
-    states: [u8; MAX_LIGHT_SECTION_COUNT],
+    states: [u8; LIGHT_SECTION_COUNT],
     /// `columnsWithSources`：这一列打开了光照。
     light_on: bool,
     /// 哪几段已经记进 [`LightStorage::changed`]，第 n 位是第 n 段。搬走时要清掉。
@@ -118,8 +129,8 @@ impl LightColumn {
     /// 什么都没存，光照也没打开。
     pub(crate) const fn empty() -> Self {
         Self {
-            layers: [const { None }; MAX_LIGHT_SECTION_COUNT],
-            states: [0; MAX_LIGHT_SECTION_COUNT],
+            layers: [const { None }; LIGHT_SECTION_COUNT],
+            states: [0; LIGHT_SECTION_COUNT],
             light_on: false,
             changed: 0,
         }
@@ -143,14 +154,14 @@ impl LightColumn {
         self
     }
 
-    /// 按磁盘上逐段的光照数据和方块段重建一柱。
+    /// 按段号框里的光照数据和方块段重建一柱（两个数组都按 [`LightColumn`] 的段号框排）。
     ///
     /// 跨到相邻区块柱的邻居计数这里看不到：`sectionStates` 只按「哪些段存了
     /// 光照」记，存了光照的段标 `HAS_DATA`。放进 `ChunkStore` 时由
     /// `insert_column` 调用 [`rebind_area`](Self::rebind_area) 按目标世界重新登记。
     pub(crate) fn from_layers(
-        layers: [Option<DataLayer>; MAX_LIGHT_SECTION_COUNT],
-        has_blocks: &[bool; MAX_LIGHT_SECTION_COUNT],
+        layers: [Option<DataLayer>; LIGHT_SECTION_COUNT],
+        has_blocks: &[bool; LIGHT_SECTION_COUNT],
         light_on: bool,
     ) -> Self {
         let states = std::array::from_fn(|slot| {
@@ -184,45 +195,40 @@ impl LightColumn {
     }
 
     /// 这一柱最低的存着光照的段；一段都没有时是 `i32::MAX`。
-    pub(crate) fn lowest_stored_section(&self, height: LevelHeight) -> i32 {
+    pub(crate) fn lowest_stored_section(&self) -> i32 {
         self.layers
             .iter()
             .position(Option::is_some)
-            .map_or(i32::MAX, |slot| slot as i32 + height.min_light_section())
+            .map_or(i32::MAX, |slot| slot as i32 + MIN_LIGHT_SECTION)
     }
 
-    /// `getDataLayer`：这一段存的光照，没存时是 `None`。世界高度以外的段一定没存
-    /// （写入只经过 [`LightStorage`]，它按世界高度查界），这里只按数组长度查界。
-    #[inline]
-    pub(crate) fn layer(&self, height: LevelHeight, section_y: i32) -> Option<&DataLayer> {
-        let slot = section_y.wrapping_sub(height.min_light_section()) as u32 as usize;
-        self.layers.get(slot)?.as_ref()
+    /// `getDataLayer`：这一段存的光照，没存时是 `None`。
+    pub(crate) fn layer(&self, section_y: i32) -> Option<&DataLayer> {
+        self.layers[slot(section_y)?].as_ref()
     }
 
-    /// 取出这个世界高度的全部光照段（主世界 26 段），给生成期光照组装区块柱用。
+    /// 取出这个世界高度的全部光照段（主世界 26 段），从最低的光照段起，给生成期光照组装
+    /// 区块柱用。
     ///
     /// Return every light section of this world height (26 in the overworld),
-    /// for assembling a generated chunk column.
+    /// lowest first, for assembling a generated chunk column.
     pub(crate) fn into_layers(self, height: LevelHeight) -> Vec<Option<DataLayer>> {
-        self.layers[..height.light_section_count()].to_vec()
+        let first = frame_slot(height.min_light_section()).expect("世界在段号框里");
+        self.layers[first..first + height.light_section_count()].to_vec()
     }
 
     /// `getTopSectionY`：这一列最高的存光照的段再往上一段。一段都没有时是 `lowest_section`。
-    pub(crate) fn top_section_y(&self, height: LevelHeight, lowest_section: i32) -> i32 {
+    pub(crate) fn top_section_y(&self, lowest_section: i32) -> i32 {
         self.layers
             .iter()
             .rposition(Option::is_some)
-            .map_or(lowest_section, |slot| {
-                slot as i32 + height.min_light_section() + 1
-            })
+            .map_or(lowest_section, |slot| slot as i32 + MIN_LIGHT_SECTION + 1)
     }
 
     /// `getLightValue`：读这一柱里的一格。
     /// 天空光在没存光照的段里读上面最近一段的最底一层。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn light_value(
         &self,
-        height: LevelHeight,
         layer: LightLayer,
         section_y: i32,
         x: usize,
@@ -230,35 +236,26 @@ impl LightColumn {
         z: usize,
     ) -> u8 {
         match layer {
-            LightLayer::Block => self
-                .layer(height, section_y)
-                .map_or(0, |data| data.get(x, y, z)),
-            LightLayer::Sky => self.sky_light_value(height, section_y, x, y, z),
+            LightLayer::Block => self.layer(section_y).map_or(0, |data| data.get(x, y, z)),
+            LightLayer::Sky => self.sky_light_value(section_y, x, y, z),
         }
     }
 
-    fn sky_light_value(
-        &self,
-        height: LevelHeight,
-        section_y: i32,
-        x: usize,
-        y: usize,
-        z: usize,
-    ) -> u8 {
-        let lowest = self.lowest_stored_section(height);
+    fn sky_light_value(&self, section_y: i32, x: usize, y: usize, z: usize) -> u8 {
+        let lowest = self.lowest_stored_section();
         if lowest == i32::MAX {
             return FULL_LIGHT;
         }
-        let top = self.top_section_y(height, lowest);
+        let top = self.top_section_y(lowest);
         if section_y >= top {
             return FULL_LIGHT;
         }
-        if let Some(data) = self.layer(height, section_y) {
+        if let Some(data) = self.layer(section_y) {
             return data.get(x, y, z);
         }
         // 从世界最低的光照段起往上找，段以下的坐标直接跳过，免得走到很远的负数高度。
-        for above in (section_y + 1).max(height.min_light_section())..top {
-            if let Some(data) = self.layer(height, above) {
+        for above in (section_y + 1).max(MIN_LIGHT_SECTION)..top {
+            if let Some(data) = self.layer(above) {
                 return data.get(x, 0, z);
             }
         }
@@ -295,15 +292,22 @@ pub(crate) struct LightStorage {
     /// `None` = 无限超平坦（每个位置都存在）。`Some` = 已加载模式，
     /// 集合外的位置没有柱：段状态全 0、没有数据层、也不接受任何写入。
     loaded: Option<HashSet<ChunkPos, ChunkHasherBuilder>>,
-    /// 世界高度，决定光照段的范围（官方 `LayerLightSectionStorage` 拿 `LevelHeightAccessor`）。
+    /// 世界高度（官方 `LayerLightSectionStorage` 拿 `LevelHeightAccessor`）。段号换算不用它：
+    /// 柱里的数组按共用的段号框排；矮的维度不会往框里自己的范围外写，写入的地方都断言了。
     height: LevelHeight,
 }
 
-/// 光照段在区块柱里的下标。超出这个世界的光照段范围时没有。
+/// 光照段在区块柱数组里的下标（[`LightColumn`] 的段号框）。超出框时没有。
 #[inline]
-fn slot(height: LevelHeight, y: i32) -> Option<usize> {
-    let slot = y.wrapping_sub(height.min_light_section()) as u32 as usize;
-    (slot < height.light_section_count()).then_some(slot)
+fn slot(y: i32) -> Option<usize> {
+    usize::try_from(y - MIN_LIGHT_SECTION)
+        .ok()
+        .filter(|&slot| slot < LIGHT_SECTION_COUNT)
+}
+
+/// 同 [`slot`]，给不在热路径上的换算用。
+pub(crate) fn frame_slot(y: i32) -> Option<usize> {
+    slot(y)
 }
 
 /// 方块在区块段里的坐标。
@@ -316,13 +320,20 @@ fn local(pos: BlockPos) -> (usize, usize, usize) {
 }
 
 impl LightStorage {
-    /// `template` 是所有没写过的区块柱的样子，`lowest_section` 是它们存过的最低段。
+    /// `template` 是所有没写过的区块柱的样子，`lowest_section` 是它们存过的最低段，
+    /// `height` 是世界高度，它的光照段必须都在段号框里（三个原版维度都在）。
     pub(crate) fn new(
         layer: LightLayer,
         template: LightColumn,
         lowest_section: i32,
         height: LevelHeight,
     ) -> Self {
+        assert!(
+            frame_slot(height.min_light_section()).is_some()
+                && frame_slot(height.min_light_section() + height.light_section_count() as i32 - 1)
+                    .is_some(),
+            "世界高度超出了光照柱的段号框"
+        );
         Self {
             layer,
             template,
@@ -342,6 +353,12 @@ impl LightStorage {
     /// 世界高度。
     pub(crate) fn height(&self) -> LevelHeight {
         self.height
+    }
+
+    /// 这一段在这个世界的光照段范围里，写入前断言用。
+    fn in_world(&self, section_y: i32) -> bool {
+        let min = self.height.min_light_section();
+        (min..min + self.height.light_section_count() as i32).contains(&section_y)
     }
 
     /// 切到已加载模式：只有 `loaded` 里的坐标有柱。
@@ -431,8 +448,8 @@ impl LightStorage {
         self.lowest_section
     }
 
-    /// 这一柱的段状态（主世界 26 段，矮的维度后面几段是 0），给测试核对登记/注销用。
-    pub(crate) fn states_at(&self, pos: ChunkPos) -> [u8; MAX_LIGHT_SECTION_COUNT] {
+    /// 这一柱的 26 个段状态，给测试核对登记/注销用。
+    pub(crate) fn states_at(&self, pos: ChunkPos) -> [u8; LIGHT_SECTION_COUNT] {
         self.column(pos).states
     }
 
@@ -440,15 +457,14 @@ impl LightStorage {
     #[cfg(test)]
     pub(crate) fn debug_states_have_layers(&self) -> bool {
         self.columns.iter().all(|(_, column)| {
-            (0..MAX_LIGHT_SECTION_COUNT)
+            (0..LIGHT_SECTION_COUNT)
                 .all(|slot| column.states[slot] == 0 || column.layers[slot].is_some())
         })
     }
 
     /// `getDataLayer`：这一段存的光照，没存时是 `None`。
-    #[inline]
     pub(crate) fn layer(&self, section: SectionPos) -> Option<&DataLayer> {
-        self.column(section.chunk()).layer(self.height, section.y)
+        self.column(section.chunk()).layer(section.y)
     }
 
     /// `storingLightForSection`。
@@ -484,7 +500,12 @@ impl LightStorage {
     /// 要改这一段的数据了：没有自己一份的区块柱先从模板复制，这一段记进 [`changed`](Self::changed)。
     /// 和 [`column_mut`](Self::column_mut) 一样换一个新的版本号；这里要同时改 `changed`，所以没法直接调它。
     fn slot_to_write(&mut self, section: SectionPos) -> Option<&mut Option<DataLayer>> {
-        let slot = slot(self.height, section.y)?;
+        let slot = slot(section.y)?;
+        debug_assert!(
+            self.in_world(section.y),
+            "段 {} 在世界的光照段外",
+            section.y
+        );
         self.assign_revision(section.chunk());
         let template = &self.template;
         let column = self
@@ -501,7 +522,7 @@ impl LightStorage {
     /// `swapSectionMap` 的前半：把上次以后变过的段抄进 `visible`，别人从那里读光照。
     pub(crate) fn publish(&mut self, visible: &mut LightStorage) {
         for section in mem::take(&mut self.changed) {
-            let slot = slot(self.height, section.y).expect("记下的段都在光照的高度范围里");
+            let slot = slot(section.y).expect("记下的段都在光照的高度范围里");
             let column = self
                 .columns
                 .get_mut(&section.chunk())
@@ -525,7 +546,7 @@ impl LightStorage {
     }
 
     fn state(&self, section: SectionPos) -> u8 {
-        slot(self.height, section.y).map_or(0, |slot| self.column(section.chunk()).states[slot])
+        slot(section.y).map_or(0, |slot| self.column(section.chunk()).states[slot])
     }
 
     /// 区块束搬进或搬出一个世界之后，按**目标世界此刻的方块**重算 `pos` 和 8 个邻居柱
@@ -566,14 +587,13 @@ impl LightStorage {
     fn rebind_column(
         &mut self,
         pos: ChunkPos,
-        states: [u8; MAX_LIGHT_SECTION_COUNT],
+        states: [u8; LIGHT_SECTION_COUNT],
         created: &mut Vec<SectionPos>,
     ) {
-        let count = self.height.light_section_count();
         let current = self.column(pos);
         let missing =
             |column: &LightColumn, slot: usize| states[slot] != 0 && column.layers[slot].is_none();
-        if !(0..count).any(|slot| missing(current, slot)) {
+        if !(0..LIGHT_SECTION_COUNT).any(|slot| missing(current, slot)) {
             if current.states != states {
                 // 只有计数变了：存着的光照数据一段没动，区块包不变，不换版本号。
                 let template = &self.template;
@@ -587,12 +607,11 @@ impl LightStorage {
         // 自下而上，和官方 `initializeLight` 逐段登记的顺序一致：天空光新建的一层
         // 照抄它上面最近一层的最底一片，上面没有就是全亮（或者这一列还没开光照时全暗）。
         self.column_mut(pos).states = states;
-        for slot in 0..count {
+        for slot in 0..LIGHT_SECTION_COUNT {
             if !missing(self.column(pos), slot) {
                 continue;
             }
-            let section =
-                SectionPos::new(pos.x, slot as i32 + self.height.min_light_section(), pos.z);
+            let section = SectionPos::new(pos.x, slot as i32 + MIN_LIGHT_SECTION, pos.z);
             let layer = self.create_data_layer(section);
             self.column_mut(pos).layers[slot] = Some(layer);
             self.lowest_section = self.lowest_section.min(section.y);
@@ -641,7 +660,12 @@ impl LightStorage {
 
     /// `putSectionState`：从 0 变成非 0 时开始存光照，变回 0 时这一轮结束后丢掉。
     fn put_section_state(&mut self, section: SectionPos, state: u8) {
-        let slot = slot(self.height, section.y).expect("只有世界上下各多一段的范围里才有光照");
+        let slot = slot(section.y).expect("只有世界上下各多一段的范围里才有光照");
+        debug_assert!(
+            self.in_world(section.y),
+            "段 {} 在世界的光照段外",
+            section.y
+        );
         let previous = self.state(section);
         if previous == state {
             return;
@@ -691,7 +715,7 @@ impl LightStorage {
             // nothing above, this section is the column's top and takes the
             // top-section branch below.
             let column = self.column(section.chunk());
-            if let Some(layer) = (section.y + 1..top).find_map(|y| column.layer(self.height, y)) {
+            if let Some(layer) = (section.y + 1..top).find_map(|y| column.layer(y)) {
                 return layer.repeat_first_layer();
             }
         }
@@ -748,8 +772,7 @@ impl LightStorage {
 
     /// `getTopSectionY`：这一列最高的存光照的段再往上一段。一段都没有时是 [`lowest_section`](Self::lowest_section)。
     pub(crate) fn top_section_y(&self, pos: ChunkPos) -> i32 {
-        self.column(pos)
-            .top_section_y(self.height, self.lowest_section)
+        self.column(pos).top_section_y(self.lowest_section)
     }
 
     /// 把整个区块柱搬走，这个位置回到模板柱，并换上这个存储里从没用过的版本号。
@@ -769,9 +792,7 @@ impl LightStorage {
     pub(crate) fn insert_column(&mut self, pos: ChunkPos, column: &LightColumn) {
         debug_assert!(column.changed == 0, "放进来的柱没有没发布的段");
         self.columns.insert(pos, Box::new(column.clone()));
-        self.lowest_section = self
-            .lowest_section
-            .min(column.lowest_stored_section(self.height));
+        self.lowest_section = self.lowest_section.min(column.lowest_stored_section());
         self.assign_revision(pos);
     }
 
@@ -885,7 +906,7 @@ impl LightStorage {
         let section = SectionPos::of(pos);
         let (x, y, z) = local(pos);
         self.column(section.chunk())
-            .light_value(self.height, self.layer, section.y, x, y, z)
+            .light_value(self.layer, section.y, x, y, z)
     }
 }
 
@@ -894,8 +915,6 @@ mod tests {
     use super::*;
 
     const ORIGIN: SectionPos = SectionPos::new(0, -4, 0);
-
-    use crate::light::{LIGHT_SECTION_COUNT, MIN_LIGHT_SECTION};
 
     fn sky() -> LightStorage {
         LightStorage::new(
@@ -947,7 +966,7 @@ mod tests {
             // 邻居都没了（区块柱被收走、换了岛）：状态清零，数据层留着。
             // The neighbours are gone (columns reclaimed, another island): the
             // states drop to zero and the layers stay.
-            storage.rebind_column(column, [0; MAX_LIGHT_SECTION_COUNT], &mut Vec::new());
+            storage.rebind_column(column, [0; LIGHT_SECTION_COUNT], &mut Vec::new());
             assert!(storage.storing_light_for_section(top));
             assert_eq!(storage.state(top), 0);
             // 旁边一列同一高度的段里放下第一个方块：这一段的邻居计数从 0 变成 1。
@@ -1009,7 +1028,7 @@ mod tests {
             // Keeping the layers: the column to the east is reclaimed, the states
             // of this column drop to zero and its layers stay.
             let mut kept = lit();
-            kept.rebind_column(column, [0; MAX_LIGHT_SECTION_COUNT], &mut Vec::new());
+            kept.rebind_column(column, [0; LIGHT_SECTION_COUNT], &mut Vec::new());
             assert!(kept.storing_light_for_section(SectionPos::new(0, -2, 0)));
             kept.update_section_status(west, false);
             let layers = |storage: &LightStorage| {

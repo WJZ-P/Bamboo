@@ -37,13 +37,17 @@ pub const MAX_LIGHT_SECTION_COUNT: usize = MAX_SECTION_COUNT + 2;
 ///
 /// 区块、区块柱、光照存储、POI 表各带一份，建的时候给，之后不变。只有两种值：
 /// 主世界的 −64..320（[`OVERWORLD`](Self::OVERWORLD)），下界和末地的 0..256。
-/// 按段定长的数组一律按 [`MAX_SECTION_COUNT`] / [`MAX_LIGHT_SECTION_COUNT`] 开，
-/// 矮的维度只用前面几段。
+/// 按段定长的数组一律按 [`MAX_SECTION_COUNT`] / [`MAX_LIGHT_SECTION_COUNT`] 开，主世界的
+/// 内存布局不变。光照柱的数组按主世界的段号排（−5 到 20），0..256 的维度用其中的 −1 到 16，
+/// 段号换算因此和维度无关、只减一个常数。
 ///
 /// A dimension's world height, vanilla's `LevelHeightAccessor`: the lowest block
 /// and the number of sections. Chunks, columns, light storage and the POI table
 /// each carry one, fixed at construction. Per-section fixed arrays are sized by
-/// the maximum; shorter dimensions use the leading slots.
+/// the maximum, so the overworld layout is unchanged. Light column arrays are
+/// indexed by the overworld's section numbers (−5 to 20) and the 0..256
+/// dimensions use −1 to 16 of them, so slot arithmetic is one constant
+/// subtraction whatever the dimension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LevelHeight {
     /// 最低方块高度，16 的倍数。

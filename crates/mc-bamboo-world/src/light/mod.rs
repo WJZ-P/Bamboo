@@ -31,7 +31,7 @@ use level::{Engines, Visible};
 pub use properties::has_different_light_properties;
 use queue::{Task, TaskQueue};
 pub use sources::{NEGATIVE_INFINITY, SkyLightSources};
-pub(crate) use storage::LightColumn;
+pub(crate) use storage::{LightColumn, frame_slot};
 use storage::{LightStorage, SectionStatesAround};
 
 use crate::{
@@ -466,9 +466,11 @@ impl LevelLight {
             || visible.block().is_materialized(pos)
     }
 
-    /// 这一柱的段状态（主世界 26 段，矮的维度只用前面几段），给测试核对段状态的登记和注销，
-    /// 以及只读快照的「段状态不变」断言（补 11）用。读天空光那一层，没有天空光时读方块光。
-    /// The section states (26 in the overworld, leading slots elsewhere), used
+    /// 这一柱的段状态（按主世界的段号框排，26 项；0..256 的维度用第 4 到 21 项），给测试核对
+    /// 段状态的登记和注销，以及只读快照的「段状态不变」断言（补 11）用。读天空光那一层，
+    /// 没有天空光时读方块光。
+    /// The section states (indexed by the overworld's section frame, 26 entries;
+    /// the 0..256 dimensions use entries 4 to 21), used
     /// by tests and by the read-only snapshot's "section states unchanged"
     /// assertion (item 11). Sky light's, or block light's without sky light.
     pub fn section_states(&self, pos: ChunkPos) -> [u8; crate::MAX_LIGHT_SECTION_COUNT] {

@@ -15,7 +15,7 @@ use mc_bamboo_nbt::Tag;
 use crate::{
     LevelHeight, MAX_LIGHT_SECTION_COUNT,
     chunk::{Chunk, ChunkArchiveMeta, HeightmapKind, Section},
-    light::{DataLayer, LightColumn, SectionPos},
+    light::{DataLayer, LightColumn, SectionPos, frame_slot},
     palette::{PackedError, PalettedContainer},
 };
 
@@ -273,14 +273,18 @@ impl ChunkColumn {
             chunk.put_preserved_block_entity(x, y, z, kind, tag)?;
         }
         chunk.set_archive(parts.archive);
+        // 光照柱的数组按共用的段号框排（见 `LightColumn`），这个世界的光照段从
+        // `first_light` 开始，方块段再往上一格。
+        let first_light =
+            frame_slot(height.min_light_section()).expect("世界高度在光照柱的段号框里");
         let mut has_blocks = [false; MAX_LIGHT_SECTION_COUNT];
         for (index, section) in chunk.sections().iter().enumerate() {
-            has_blocks[index + 1] = !section.is_empty();
+            has_blocks[first_light + 1 + index] = !section.is_empty();
         }
         let columns = parts.light.map(|layers| {
             let mut array: [Option<DataLayer>; MAX_LIGHT_SECTION_COUNT] =
                 [const { None }; MAX_LIGHT_SECTION_COUNT];
-            for (slot, layer) in array.iter_mut().zip(layers) {
+            for (slot, layer) in array[first_light..].iter_mut().zip(layers) {
                 *slot = layer;
             }
             LightColumn::from_layers(array, &has_blocks, parts.light_on)
@@ -396,7 +400,7 @@ impl ChunkColumn {
     /// `section` 是段坐标，其中 x、z 是这个区块的位置，y 以段为单位，范围见
     /// [`LevelHeight::min_light_section`]。
     pub fn section(&self, layer: LightLayer, section: SectionPos) -> Option<&DataLayer> {
-        self.column(layer).layer(self.chunk.height(), section.y)
+        self.column(layer).layer(section.y)
     }
 
     /// `getLightValue`：这一柱里一格的天空光或者方块光。
@@ -407,7 +411,6 @@ impl ChunkColumn {
             return 0;
         }
         self.column(layer).light_value(
-            self.chunk.height(),
             layer,
             pos.y >> 4,
             (pos.x & 15) as usize,
