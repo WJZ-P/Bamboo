@@ -3614,6 +3614,9 @@ public final class Probe {
         int respawns;
         byte lastDataToKeep = -1;
         boolean netherType;
+        /** 重生包之后还没收完的 `sendLevelInfo` 事件 / 物品栏。 */
+        boolean levelInfoAfterRespawn;
+        boolean inventoryAfterRespawn;
         /** 最后一次重生包之后收到的区块。 / Chunks received since the last respawn packet. */
         final Set<ChunkPos> chunksSinceRespawn = new HashSet<>();
         private int batchTotal;
@@ -4394,6 +4397,11 @@ public final class Probe {
             lastDataToKeep = packet.dataToKeep();
             chunksSinceRespawn.clear();
             remotes.clear();
+            // 客户端换维度时关掉打开的界面。
+            // The client closes any open screen on a respawn.
+            openContainerId = -1;
+            levelInfoAfterRespawn = true;
+            inventoryAfterRespawn = true;
         }
 
         private void onPosition(ClientboundPlayerPositionPacket packet) {
@@ -4565,6 +4573,13 @@ public final class Probe {
         }
 
         private void onGameEvent(ClientboundGameEventPacket packet) {
+            // 重生包之后照 `PlayerList.sendLevelInfo` 再来一轮下雨和开始加载区块的事件。
+            // After a respawn packet `PlayerList.sendLevelInfo` sends the rain and
+            // chunk loading events again.
+            if (levelInfoAfterRespawn) {
+                levelInfoAfterRespawn = packet.getEvent() != ClientboundGameEventPacket.LEVEL_CHUNKS_LOAD_START;
+                return;
+            }
             if (loadEventChecked) {
                 check("play: later game events are mode changes",
                         packet.getEvent() == ClientboundGameEventPacket.CHANGE_GAME_MODE);
@@ -4962,6 +4977,12 @@ public final class Probe {
         }
 
         private void onContainerContent(ClientboundContainerSetContentPacket packet) {
+            // 换维度时 `PlayerList.sendAllPlayerInfo` 发一遍物品栏（容器 0）。
+            // Changing dimension, `PlayerList.sendAllPlayerInfo` sends the inventory (container 0).
+            if (inventoryAfterRespawn && packet.containerId() == 0) {
+                inventoryAfterRespawn = false;
+                return;
+            }
             check("container: content names the open menu", packet.containerId() == openContainerId);
             menuStateId = packet.stateId();
             lastContentState = packet.stateId();

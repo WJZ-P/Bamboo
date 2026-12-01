@@ -500,3 +500,62 @@ fn a_player_saved_in_the_nether_joins_the_nether() {
         "一律进主世界没有被抓到"
     );
 }
+
+/// 下界的玩家扔出的末影珍珠：珍珠票挂在下界的宿主上，主世界的宿主没有。改坏确认：一律挂到
+/// 主世界时主世界的宿主有珍珠票、下界的没有。
+///
+/// An ender pearl thrown by a player in the nether is ticketed on the nether
+/// host, not the overworld's. Break-it: ticketing everything on the overworld
+/// puts it there instead.
+#[test]
+fn a_pearl_in_the_nether_is_ticketed_in_the_nether() {
+    fn pearl_tickets(server: &Harness, dim: DimId) -> usize {
+        let Some(host) = server.world.master.host.get(dim) else {
+            return 0;
+        };
+        let tickets = host.director().tickets();
+        tickets
+            .ticket_positions()
+            .into_iter()
+            .map(|pos| {
+                tickets
+                    .tickets_at(pos)
+                    .iter()
+                    .filter(|ticket| ticket.ty == mc_bamboo_world::ticket::TicketType::EnderPearl)
+                    .count()
+            })
+            .sum()
+    }
+    fn throw(which: Option<TransitBreak>) -> (usize, usize) {
+        with_break(which, || {
+            let (mut server, client) = precise_world();
+            run(
+                &mut server,
+                &client,
+                "execute in minecraft:the_nether run tp @s 8.5 100 8.5",
+            );
+            assert_eq!(dim_of_player(&server, client.id), DimId::Nether);
+            let region = region_of(&mut server, client.id);
+            let player = region.players.get_mut(&client.id).expect("玩家在");
+            let main = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
+            player.inventory.slots[main] =
+                mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::ENDER_PEARL, 1);
+            assert!(crate::player_egg::throw(
+                region,
+                client.id,
+                mc_bamboo_core::Hand::Main
+            ));
+            server.tick();
+            (
+                pearl_tickets(&server, DimId::Nether),
+                pearl_tickets(&server, DimId::Overworld),
+            )
+        })
+    }
+    assert_eq!(throw(None), (1, 0));
+    assert_eq!(
+        throw(Some(TransitBreak::OverworldPearlTickets)),
+        (0, 1),
+        "珍珠票挂错维度没有被抓到"
+    );
+}

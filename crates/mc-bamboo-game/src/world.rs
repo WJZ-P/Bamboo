@@ -452,7 +452,10 @@ pub(crate) struct Master {
     ///
     /// In-flight ender pearls: `uid -> (chunk last ticketed, ticks to refresh)`.
     /// Vanilla stores `ticketTimer` on the entity; the master keeps it here.
-    ender_pearl_tickets: std::collections::BTreeMap<i32, (ChunkPos, i32)>,
+    ///
+    /// 每个维度一份：珍珠票挂在珍珠所在维度的宿主上。
+    /// One per dimension: a pearl's ticket lives on its dimension's host.
+    ender_pearl_tickets: PerDim<std::collections::BTreeMap<i32, (ChunkPos, i32)>>,
     /// 每名玩家上一次跨区块的方向（只取符号）。需求快照里方向未知时退化为纯距离。
     player_directions: std::collections::BTreeMap<PlayerId, (i32, i32)>,
     /// 上次喂给每个维度的 Director 的需求快照，位置或方向变了才重算。
@@ -872,7 +875,7 @@ impl World {
                 },
                 dim_transits: transits::Transits::default(),
                 ticket_centers: std::collections::BTreeMap::new(),
-                ender_pearl_tickets: std::collections::BTreeMap::new(),
+                ender_pearl_tickets: PerDim::default(),
                 player_directions: std::collections::BTreeMap::new(),
                 player_demand: PerDim::default(),
                 director_tick: 0,
@@ -1281,14 +1284,34 @@ impl World {
         }
         // `ThrownEnderpearl.tick` 的区块票：把本刻所有停放岛上的飞行珍珠收集起来，
         // 跨区块 / 计时到点重挂，消失的撤票。珍珠静滞室靠它继续 tick。
-        let mut live = std::collections::BTreeMap::new();
+        // 每个维度各一份，票挂在珍珠所在维度的宿主上。
+        // One per dimension, ticketed on the pearl's dimension's host.
+        let mut live: PerDim<std::collections::BTreeMap<i32, ChunkPos>> = PerDim::default();
         for island in self.islands.parked() {
-            live.extend(crate::ender_pearl::live_pearls(&island.region));
+            live[crate::island::dim_of(island.id)]
+                .extend(crate::ender_pearl::live_pearls(&island.region));
         }
-        let pearl_ops =
-            crate::ender_pearl::sync_tickets(&live, &mut self.master.ender_pearl_tickets);
-        if !pearl_ops.is_empty() {
-            self.apply_ticket_ops(pearl_ops);
+        for dim in DimId::ALL {
+            let pearl_ops = crate::ender_pearl::sync_tickets(
+                &live[dim],
+                &mut self.master.ender_pearl_tickets[dim],
+            );
+            if pearl_ops.is_empty() {
+                continue;
+            }
+            #[cfg(test)]
+            let dim = if crate::dimension_change::broken(
+                crate::dimension_change::TransitBreak::OverworldPearlTickets,
+            ) {
+                DimId::Overworld
+            } else {
+                dim
+            };
+            if dim == DimId::Overworld {
+                self.apply_ticket_ops(pearl_ops);
+            } else {
+                self.apply_ticket_ops_in(dim, pearl_ops);
+            }
         }
         if changed {
             self.publish_player_demand();
@@ -3191,9 +3214,20 @@ impl World {
         #[cfg(not(test))]
         let saved_dim =
             |data: &PlayerData| DimId::from_key(&data.dimension).unwrap_or(view.spawn.dim);
+        // 那个维度建不出宿主（无限超平坦只有主世界）时进主世界。
+        // Join the overworld when that dimension's host cannot be built
+        // (infinite flat has only the overworld).
+        let saved_dim = |world: &mut Self, data: &PlayerData| {
+            let dim = saved_dim(data);
+            if dim == DimId::Overworld || world.ensure_host(dim) {
+                dim
+            } else {
+                DimId::Overworld
+            }
+        };
         let join_spawn = match &restored {
             Some(data) => RespawnData::of(
-                saved_dim(data),
+                saved_dim(self, data),
                 crate::player_save::saved_block_pos(data.position),
                 data.rotation[0],
                 data.rotation[1],

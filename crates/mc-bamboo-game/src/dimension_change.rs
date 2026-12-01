@@ -53,6 +53,8 @@ pub(crate) enum TransitBreak {
     EntityKeepsPosition,
     /// 进服不看存档里的维度，一律进主世界（老行为）。
     JoinOverworld,
+    /// 珍珠票一律挂在主世界的宿主上（老行为）。
+    OverworldPearlTickets,
 }
 
 #[cfg(test)]
