@@ -234,7 +234,7 @@ pub(crate) fn write(
         },
         Kind::Block => {
             let pos = source.block.ok_or("command.failed")?;
-            block_entity_cell::write(region, pos, tag).map_err(cell_error)
+            block_entity_cell::set_data(region, pos, tag).map_err(cell_error)
         }
     }
 }

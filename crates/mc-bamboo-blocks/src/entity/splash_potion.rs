@@ -575,9 +575,13 @@ fn affect_entities_around(me: &Entity, world: &mut World<'_>, potion: Option<i32
             });
         let mut list = Vec::new();
         for (uid, position, mob_type) in mobs {
-            let on_fire = world
-                .entity(uid)
-                .is_some_and(|entity| entity.remaining_fire_ticks > 0 && !mob_type.fire_immune());
+            // `isOnFire()`：防火的恒假，烈焰人看蓄力位。
+            // `isOnFire()`: never for fire-immune types, the charge bit for blazes.
+            let on_fire = world.entity(uid).is_some_and(|entity| {
+                entity.kind.mob().is_some_and(|mob| {
+                    super::mob::living::is_on_fire(entity.remaining_fire_ticks, mob)
+                })
+            });
             if mob_type.is_sensitive_to_water() || on_fire {
                 list.push((uid, position, mob_type));
             }
@@ -645,7 +649,7 @@ fn extinguish_mob(world: &mut World<'_>, uid: EntityUid) {
             return;
         };
         let alive = mob.health > 0.0 && !entity.removed;
-        if !alive || entity.remaining_fire_ticks <= 0 || mob.mob_type.fire_immune() {
+        if !alive || !super::mob::living::is_on_fire(entity.remaining_fire_ticks, mob) {
             return;
         }
         let hostile = mob.mob_type.sound_is_hostile();

@@ -351,6 +351,43 @@ impl World<'_> {
         radius: f32,
         resistance_cap: Option<f32>,
     ) {
+        let damage = blast_source(source);
+        self.explode_mob_with(source, center, radius, resistance_cap, damage, false);
+    }
+
+    /// `LargeFireball.onHit` 的 `level.explode(this, x, y, z, power, mobGriefing, MOB)`：
+    /// 和 [`Self::explode_mob`] 同一条 `MOB` 爆炸，伤害来源由火球给（有活体主人是
+    /// `player_explosion`，否则 `explosion`），`fire` 为真时最后 `createFire`。
+    ///
+    /// The `level.explode(this, x, y, z, power, mobGriefing, MOB)` of `LargeFireball.onHit`:
+    /// the same `MOB` blast as [`Self::explode_mob`] with the fireball's damage source
+    /// (`player_explosion` for a living owner, `explosion` otherwise) and a final
+    /// `createFire` when `fire` is set.
+    pub(crate) fn explode_fireball(
+        &mut self,
+        source: &EntityPublic,
+        center: Vec3,
+        radius: f32,
+        fire: bool,
+        damage: DamageSource,
+    ) {
+        self.explode_mob_with(source, center, radius, None, damage, fire);
+    }
+
+    /// `ServerExplosion.explode` 的 `MOB` 分支：射线、伤实体、`mobGriefing` 时破坏方块，
+    /// `fire` 时放火，最后发爆炸包。
+    ///
+    /// The `MOB` branch of `ServerExplosion.explode`: rays, entities, blocks under
+    /// `mobGriefing`, fire when `fire` is set, then the blast packet.
+    fn explode_mob_with(
+        &mut self,
+        source: &EntityPublic,
+        center: Vec3,
+        radius: f32,
+        resistance_cap: Option<f32>,
+        damage: DamageSource,
+        fire: bool,
+    ) {
         let rules = self.block_game_rules();
         let mut broken = self.calculate_exploded_positions(center, radius, None, resistance_cap);
         let block_count = broken.len() as i32;
@@ -369,12 +406,14 @@ impl World<'_> {
             source_in_water,
             true,
         );
-        let damage = blast_source(source);
         let hit_players = hurt_living_by_explosion(self, Some(source), damage, center, radius);
         let interacts = rules.mob_griefing;
         if interacts {
             let decay = rules.mob_explosion_drop_decay.then_some(radius);
             self.interact_with_blocks(&mut broken, decay);
+        }
+        if fire {
+            self.create_fire(&broken);
         }
         let silent = matches!(&source.kind, KindPublic::Mob(mob) if mob.silent);
         self.push_effect(Effect::Explode {

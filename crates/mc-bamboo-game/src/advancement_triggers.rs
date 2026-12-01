@@ -218,14 +218,22 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
             ]) && matches_item_or_id(conditions, payload)
         }
         "minecraft:recipe_crafted" => {
-            known_conditions(&["recipe_id", "ingredients"])
-                && recipe_crafted_matches(fields, payload)
+            known_conditions(&["recipes", "ingredients"]) && recipe_crafted_matches(fields, payload)
         }
         "minecraft:inventory_changed" => oracle_inventory_changed(conditions, payload),
         "minecraft:location" => location_matches(conditions, payload),
-        "minecraft:player_killed_entity"
-        | "minecraft:player_hurt_entity"
-        | "minecraft:player_interacted_with_entity" => {
+        // `PlayerKilledEntityTrigger`：被杀实体的实体谓词，加上 `killing_blow` 的
+        // `DamageSourcePredicate`（标签、直接实体、造成者、`is_direct`）。
+        // `PlayerKilledEntityTrigger`: the victim's entity predicate plus the
+        // `killing_blow` `DamageSourcePredicate` (tags, direct entity, cause, `is_direct`).
+        "minecraft:player_killed_entity" => {
+            known_conditions(&["entity", "killing_blow"])
+                && entity_field_matches(conditions, payload, "entity")
+                && fields
+                    .get("killing_blow")
+                    .is_none_or(|blow| killing_blow_matches(blow, payload.get("killing_blow")))
+        }
+        "minecraft:player_hurt_entity" | "minecraft:player_interacted_with_entity" => {
             known_conditions(&["entity", "victims", "source", "damage"])
                 && matches_entity(conditions, payload)
         }
@@ -405,16 +413,24 @@ fn matches_item_or_id(conditions: &Value, payload: &Value) -> bool {
     })
 }
 
-/// `RecipeCraftedTrigger.TriggerInstance.matches`：配方 ID 相同；`ingredients` 里每条物品谓词
-/// 各自吃掉一件还没被别的谓词用过的物品。
+/// `RecipeCraftedTrigger.TriggerInstance.matches`：26.3 的条件字段是 `recipes`（配方的
+/// `HolderSet`：一个 ID 或 ID 列表），事件的配方要在里面；`ingredients` 里每条物品谓词各自
+/// 吃掉一件还没被别的谓词用过的物品。数据包里没有配方标签，`#` 开头的一律不命中。
 ///
-/// `RecipeCraftedTrigger.TriggerInstance.matches`: the recipe id is equal, and every item
-/// predicate in `ingredients` consumes one item no earlier predicate has taken.
+/// `RecipeCraftedTrigger.TriggerInstance.matches`: in 26.3 the condition field is `recipes`
+/// (a recipe `HolderSet`: one id or a list of ids) and the event's recipe must be in it;
+/// every item predicate in `ingredients` consumes one item no earlier predicate has taken.
+/// There are no recipe tags in the data, so a `#` entry never matches.
 fn recipe_crafted_matches(fields: &serde_json::Map<String, Value>, payload: &Value) -> bool {
-    if fields
-        .get("recipe_id")
-        .is_some_and(|expected| Some(expected) != payload.get("recipe_id"))
-    {
+    let Some(recipe) = payload.get("recipe_id").and_then(Value::as_str) else {
+        return false;
+    };
+    let in_set = match fields.get("recipes") {
+        Some(Value::String(id)) => id == recipe,
+        Some(Value::Array(ids)) => ids.iter().any(|id| id.as_str() == Some(recipe)),
+        _ => false,
+    };
+    if !in_set {
         return false;
     }
     let Some(predicates) = fields.get("ingredients") else {
@@ -704,6 +720,82 @@ fn entity_field_matches(conditions: &Value, payload: &Value, field: &str) -> boo
     entity_predicate_matches(expected, payload.get(field))
 }
 
+/// `PLAYER_KILLED_ENTITY` 的事件：`entity` 是被杀实体的类型名，`killing_blow` 是伤害类型、
+/// 直接实体和造成者的类型、`is_direct`。
+///
+/// The `PLAYER_KILLED_ENTITY` event: `entity` names the victim's type, `killing_blow`
+/// carries the damage type, the direct and causing entity types and `is_direct`.
+pub(crate) fn killed_entity_payload(victim: i32, blow: &mc_bamboo_blocks::KillingBlow) -> Value {
+    let name = |kind: i32| {
+        mc_bamboo_data::registries::entity_type::NAMES
+            .get(kind as usize)
+            .copied()
+            .unwrap_or("")
+    };
+    let entity = |kind: Option<i32>| {
+        kind.map_or(Value::Null, |kind| serde_json::json!({"type": name(kind)}))
+    };
+    serde_json::json!({
+        "entity": {"type": name(victim)},
+        "killing_blow": {
+            "type": blow.damage_type,
+            "direct_entity": entity(blow.direct_type),
+            "source_entity": entity(blow.source_type),
+            "is_direct": blow.is_direct,
+        },
+    })
+}
+
+/// `DamageSourcePredicate.matches`：`tags`（伤害类型在不在标签里）、`direct_entity` /
+/// `source_entity` 的实体谓词（只认 `minecraft:entity_type`）、`is_direct`。没建模的字段一律
+/// 不匹配。
+///
+/// `DamageSourcePredicate.matches`: `tags` (damage type membership), `direct_entity` /
+/// `source_entity` entity predicates (only `minecraft:entity_type`) and `is_direct`. Any
+/// unmodelled field fails.
+fn killing_blow_matches(expected: &Value, actual: Option<&Value>) -> bool {
+    let Some(actual) = actual else {
+        return false;
+    };
+    let Some(map) = expected.as_object() else {
+        return false;
+    };
+    let damage_type = actual
+        .get("type")
+        .and_then(Value::as_str)
+        .and_then(mc_bamboo_data::damage_type_id);
+    map.iter().all(|(key, wanted)| match key.as_str() {
+        "tags" => wanted.as_array().is_some_and(|tags| {
+            tags.iter().all(|tag| {
+                let id = tag.get("id").and_then(Value::as_str).unwrap_or("");
+                let expected = tag.get("expected").and_then(Value::as_bool).unwrap_or(true);
+                let present = damage_type.is_some_and(|kind| {
+                    mc_bamboo_data::in_tag(
+                        "minecraft:damage_type",
+                        id.trim_start_matches('#'),
+                        kind,
+                    )
+                });
+                present == expected
+            })
+        }),
+        "direct_entity" | "source_entity" => {
+            let actual_type = actual
+                .get(key)
+                .and_then(|entity| entity.get("type"))
+                .and_then(Value::as_str);
+            wanted.as_object().is_some_and(|predicate| {
+                actual_type.is_some()
+                    && predicate.iter().all(|(sub, value)| {
+                        sub == "minecraft:entity_type" && value.as_str() == actual_type
+                    })
+            })
+        }
+        "is_direct" => actual.get("is_direct") == Some(wanted),
+        _ => false,
+    })
+}
+
 /// `DamagePredicate`：本期只认 `blocked` 和 `type.tags[].expected/id`。
 fn damage_field_matches(conditions: &Value, payload: &Value) -> bool {
     let Some(damage) = conditions.get("damage") else {
@@ -897,18 +989,26 @@ mod tests {
             "recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron",
             "ingredients": ["minecraft:raw_iron", "minecraft:coal", "minecraft:iron_ingot"],
         });
-        let recipe =
-            serde_json::json!({"recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron"});
+        let recipe = serde_json::json!({"recipes": "minecraft:iron_ingot_from_smelting_raw_iron"});
         assert!(matches("minecraft:recipe_crafted", &payload, &recipe));
-        let other = serde_json::json!({"recipe_id": "minecraft:glass"});
+        let listed = serde_json::json!({
+            "recipes": ["minecraft:glass", "minecraft:iron_ingot_from_smelting_raw_iron"],
+        });
+        assert!(matches("minecraft:recipe_crafted", &payload, &listed));
+        let other = serde_json::json!({"recipes": "minecraft:glass"});
         assert!(!matches("minecraft:recipe_crafted", &payload, &other));
+        // 25.x 以前的字段名 `recipe_id` 在 26.3 不认识，整条判据不命中。
+        // The pre-26 field name `recipe_id` is unknown in 26.3, so the criterion fails.
+        let old_name =
+            serde_json::json!({"recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron"});
+        assert!(!matches("minecraft:recipe_crafted", &payload, &old_name));
         let one_coal = serde_json::json!({
-            "recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron",
+            "recipes": "minecraft:iron_ingot_from_smelting_raw_iron",
             "ingredients": [{"items": "minecraft:coal"}],
         });
         assert!(matches("minecraft:recipe_crafted", &payload, &one_coal));
         let two_coal = serde_json::json!({
-            "recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron",
+            "recipes": "minecraft:iron_ingot_from_smelting_raw_iron",
             "ingredients": [{"items": "minecraft:coal"}, {"items": "minecraft:coal"}],
         });
         assert!(!matches("minecraft:recipe_crafted", &payload, &two_coal));

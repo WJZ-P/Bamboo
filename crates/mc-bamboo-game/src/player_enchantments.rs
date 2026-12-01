@@ -22,7 +22,7 @@
 //! With no relevant enchantments this module draws no RNG and changes nothing.
 
 use mc_bamboo_blocks::{
-    Aabb, BlockState, LegacyRandom,
+    Aabb, BlockState,
     entity::mob::enchantment_effects::{self as fx, EffectId},
     world::{UPDATE_ALL, World},
 };
@@ -30,7 +30,7 @@ use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{blocks, registries::particle_type, tags::block_tags};
 use mc_bamboo_protocol::{
     item::ItemStack,
-    packet::play::{EntityEvent, EquipmentSlot},
+    packet::play::{EntityEvent, EquipmentSlot, GameMode},
 };
 
 use crate::{
@@ -276,13 +276,57 @@ fn freeze(region: &mut Region, req: &fx::FreezeRequest) {
     crate::interaction::send_effects(region, None, &effects);
 }
 
-/// `change_item_damage` 的 `hurtAndBreak`：玩家装备破损时广播实体事件 52 并把
-/// 那一格发给客户端，随后停掉这件靴子的 location 效果。
+/// `change_item_damage` 的 `hurtAndBreak(amount, level, player, onBreak)`：创造模式
+/// （`hasInfiniteMaterials`）什么也不扣也不取数；耐久附魔从 `level.random` 取数；
+/// 耐久变了先触发 ITEM_DURABILITY_CHANGED。破损时广播实体事件 52 并把那一格发给
+/// 客户端，随后停掉这件靴子的 location 效果。
 ///
-/// `change_item_damage`'s `hurtAndBreak`: on break, broadcast entity event 52,
-/// send the inventory slot and stop this item's location effects.
+/// `change_item_damage`'s `hurtAndBreak(amount, level, player, onBreak)`: creative
+/// (`hasInfiniteMaterials`) spends nothing and draws nothing; durability
+/// enchantments draw from `level.random`; a durability change fires
+/// ITEM_DURABILITY_CHANGED first. On break, broadcast entity event 52, send the
+/// inventory slot and stop this item's location effects.
 fn damage_boots(region: &mut Region, id: PlayerId, slot: EquipmentSlot, amount: i32) {
     if slot != EquipmentSlot::Feet {
+        return;
+    }
+    let Region {
+        players, random, ..
+    } = region;
+    let Some(player) = players.get_mut(&id) else {
+        return;
+    };
+    if player.game_mode == GameMode::Creative {
+        return;
+    }
+    let Some(stack) = player.inventory.equipment_mut(slot) else {
+        return;
+    };
+    // 官方 `Enchantment.modifyItemFilteredCount` 传的是 `serverLevel.getRandom()`，
+    // 不是玩家自己的 `this.random`。
+    // Vanilla's `Enchantment.modifyItemFilteredCount` passes `serverLevel.getRandom()`,
+    // not the player's own `this.random`.
+    let worn = stack.clone();
+    let before = mc_bamboo_blocks::durability::damage_of(stack);
+    let broke = mc_bamboo_blocks::durability::hurt_equipment(stack, amount, random.source());
+    let after = mc_bamboo_blocks::durability::damage_of(stack);
+    if let (Some(before), Some(after)) = (before, after)
+        && after != before
+    {
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:item_durability_changed",
+            serde_json::json!({
+                "item": mc_bamboo_data::items::ITEMS
+                    .get(worn.item as usize)
+                    .map_or("minecraft:air", |item| item.name),
+                "durability": after,
+                "delta": after - before,
+            }),
+        );
+    }
+    if !broke {
         return;
     }
     let Some(player) = region.players.get_mut(&id) else {
@@ -291,15 +335,6 @@ fn damage_boots(region: &mut Region, id: PlayerId, slot: EquipmentSlot, amount: 
     let Some(stack) = player.inventory.equipment_mut(slot) else {
         return;
     };
-    // 官方玩家的 `ItemStack.hurtAndBreak` 用玩家自己的随机源 `this.random`。
-    // `JavaRandom` 和 `LegacyRandom` 同算法，用内部种子做个等价的取数器。
-    let random = LegacyRandom::new(0);
-    random.set_seed_raw(player.random.state());
-    let broke = mc_bamboo_blocks::durability::hurt_equipment(stack, amount, &random);
-    player.random = mc_bamboo_blocks::entity::JavaRandom::from_state(random.seed());
-    if !broke {
-        return;
-    }
     player.location_effects = fx::ActiveLocationEffects::default();
     player.soul_speed_level = 0;
     player.last_location_boots = stack.clone();
@@ -709,5 +744,108 @@ mod tests {
             .any(|(id, _, _)| id == "minecraft:enchantment.soul_speed/feet");
         assert!(good);
         assert!(!broken);
+    }
+
+    /// 一双同时带灵魂疾行和耐久的靴子。
+    fn unbreaking_boots(unbreaking: i32) -> ItemStack {
+        let enchantment = |name: &str| {
+            mc_bamboo_data::registries::SYNCED_REGISTRIES
+                .iter()
+                .find(|r| r.name == "minecraft:enchantment")
+                .and_then(|r| r.entries.iter().position(|e| *e == name))
+                .expect("enchantment exists") as i32
+        };
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(vec![
+                (enchantment(fx::SOUL_SPEED), 1),
+                (enchantment("minecraft:unbreaking"), unbreaking),
+            ])),
+        );
+        let (added, removed) = patch.to_opaque();
+        ItemStack {
+            item: mc_bamboo_data::items::DIAMOND_BOOTS,
+            count: 1,
+            bundle_selected: None,
+            added,
+            removed,
+        }
+    }
+
+    /// 穿 [`unbreaking_boots`] 的玩家；世界随机源和玩家随机源用不同的种子。
+    fn boots_region(mode: mc_bamboo_protocol::packet::play::GameMode) -> (Region, PlayerId) {
+        let id = PlayerId(1);
+        let mut player = Player::new(
+            id,
+            uuid::Uuid::from_u128(1),
+            "Soul".to_owned(),
+            mode,
+            mc_bamboo_protocol::packet::play::ClientInformation::default(),
+            Vec3::new(0.5, 1.0, 0.5),
+        );
+        player.inventory.slots[8] = unbreaking_boots(3);
+        player.random = mc_bamboo_blocks::entity::JavaRandom::new(99);
+        let mut region = Region::new(2, 20, false);
+        region.random = mc_bamboo_blocks::random::LevelRandom::new(12345);
+        region.insert_player(player);
+        (region, id)
+    }
+
+    /// `change_item_damage` 的耐久附魔从 `level.random` 取数（`Enchantment.modifyItemFilteredCount`
+    /// 传 `serverLevel.getRandom()`），玩家自己的随机源不动；每次真扣了耐久都触发
+    /// ITEM_DURABILITY_CHANGED。
+    #[test]
+    fn boots_damage_draws_from_level_random() {
+        let (mut region, id) = boots_region(mc_bamboo_protocol::packet::play::GameMode::Survival);
+        let player_state = region.players[&id].random.state();
+        let replica = mc_bamboo_blocks::LegacyRandom::new(12345);
+        let mut expected = unbreaking_boots(3);
+        let mut changes = 0;
+        for _ in 0..40 {
+            damage_boots(&mut region, id, EquipmentSlot::Feet, 1);
+            let before = mc_bamboo_blocks::durability::damage_of(&expected);
+            mc_bamboo_blocks::durability::hurt_equipment(&mut expected, 1, &replica);
+            if mc_bamboo_blocks::durability::damage_of(&expected) != before {
+                changes += 1;
+            }
+        }
+        assert_eq!(region.random.source().seed(), replica.seed());
+        assert_eq!(region.players[&id].random.state(), player_state);
+        let worn = region.players[&id]
+            .inventory
+            .equipment(EquipmentSlot::Feet)
+            .expect("boots");
+        assert_eq!(
+            mc_bamboo_blocks::durability::damage_of(worn),
+            mc_bamboo_blocks::durability::damage_of(&expected)
+        );
+        // 耐久 III 每次只有四分之一的机会真扣，40 次里既有扣的也有不扣的。
+        assert!(changes > 0 && changes < 40);
+        let triggers = region
+            .pending_triggers
+            .iter()
+            .filter(|event| event.trigger == "minecraft:item_durability_changed")
+            .count();
+        assert_eq!(triggers, changes);
+    }
+
+    /// 创造模式（`hasInfiniteMaterials`）不扣耐久，也不从任何随机源取数。
+    #[test]
+    fn creative_boots_take_no_damage_and_draw_nothing() {
+        let (mut region, id) = boots_region(mc_bamboo_protocol::packet::play::GameMode::Creative);
+        let level_seed = region.random.source().seed();
+        let player_state = region.players[&id].random.state();
+        for _ in 0..10 {
+            damage_boots(&mut region, id, EquipmentSlot::Feet, 1);
+        }
+        assert_eq!(region.random.source().seed(), level_seed);
+        assert_eq!(region.players[&id].random.state(), player_state);
+        let worn = region.players[&id]
+            .inventory
+            .equipment(EquipmentSlot::Feet)
+            .expect("boots");
+        assert_eq!(mc_bamboo_blocks::durability::damage_of(worn), Some(0));
+        assert!(region.pending_triggers.is_empty());
     }
 }

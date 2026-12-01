@@ -81,6 +81,11 @@ pub(crate) struct ReadOnlyWorld<'a> {
     ///
     /// `GameRules.PVP`, read by `ServerPlayer.canHarmPlayer`.
     pub(crate) pvp: bool,
+    /// 算阶段开头拷下来的本岛袭击快照（id 升序），村民和袭击者的 `getRaidAt` 读它。
+    ///
+    /// This island's raids copied at the start of the compute phase, in id order; the
+    /// `getRaidAt` of villagers and raiders reads them.
+    pub(crate) raids: Vec<mc_bamboo_blocks::entity::raid::RaidView>,
 }
 
 impl BlockSource for ReadOnlyWorld<'_> {
@@ -308,6 +313,10 @@ impl BlockSource for ReadOnlyWorld<'_> {
                 .unwrap_or(false)
     }
 
+    fn raid_at(&self, pos: BlockPos) -> Option<mc_bamboo_blocks::entity::raid::RaidView> {
+        mc_bamboo_blocks::entity::raid::view_near(&self.raids, pos)
+    }
+
     fn precipitation_facts(&self, pos: BlockPos) -> mc_bamboo_blocks::PrecipitationFacts {
         precipitation_facts(self.biomes.biome(pos) as i32, pos, self.facts.sea_level)
     }
@@ -501,6 +510,7 @@ mod tests {
                 block_change_stamp: 0,
                 scoreboard: &region.global.scoreboard,
                 pvp: true,
+                raids: Vec::new(),
             };
             cells
                 .iter()
@@ -521,5 +531,74 @@ mod tests {
             view.iter()
                 .any(|(facts, _)| facts.precipitation == Precipitation::Snow)
         );
+    }
+
+    /// 并行驱动的只读视图和精确驱动的 `RegionLevel` 给同一份 `getRaidAt`：附近有袭击时
+    /// 都是同一场、同样的队长，远处都没有。以前只读视图恒为「没有袭击」。
+    ///
+    /// The parallel driver's read-only view and the precise `RegionLevel` give the same
+    /// `getRaidAt`: the same raid and leaders nearby, none far away. The read-only view
+    /// used to say "no raid" everywhere.
+    #[test]
+    fn the_read_only_view_answers_raids_like_the_region_level() {
+        use mc_bamboo_blocks::{Level, entity::raid::Raid};
+
+        let keys = crate::secure_chat::empty_keys();
+        let mut region = crate::region::Region::with_keys(4, 20, false, false, keys);
+        let center = BlockPos::new(8, -60, 8);
+        let mut raid = Raid::new(center, 3);
+        raid.leaders.insert(0, 12_345);
+        region.raids.raids.insert(9, raid);
+        let cells: Vec<BlockPos> = (-120..=140)
+            .step_by(20)
+            .map(|x| BlockPos::new(x, -60, 8))
+            .collect();
+        let view: Vec<_> = {
+            let raids = region.raids.views(|uid| {
+                region
+                    .entities
+                    .public_at(uid)
+                    .is_some_and(|public| !public.removed)
+            });
+            let world = ReadOnlyWorld {
+                chunks: &region.chunks,
+                biomes: crate::biome_lookup::LevelBiomes::new(
+                    &region.chunks,
+                    &region.global.world_gen,
+                ),
+                poi: &region.poi,
+                tick_levels: &region.tick_levels,
+                dimension: region.facts,
+                facts: ViewFacts::default(),
+                open_shulker_boxes: BTreeSet::new(),
+                moving_piston_shapes: BTreeMap::new(),
+                shulker_box_shapes: BTreeMap::new(),
+                hopper_positions: BTreeSet::new(),
+                container_snapshot: Vec::new(),
+                container_open_counts: Vec::new(),
+                world_border: region.global.world_border.clone(),
+                players: Vec::new(),
+                block_change_stamp: 0,
+                scoreboard: &region.global.scoreboard,
+                pvp: true,
+                raids,
+            };
+            let view = SourceView::new(world);
+            cells
+                .iter()
+                .map(|&pos| mc_bamboo_blocks::entity::ctx::BlockView::raid_at(&view, pos))
+                .collect()
+        };
+        let (level, _) = region.block_level();
+        let precise: Vec<_> = cells.iter().map(|&pos| level.raid_at(pos)).collect();
+        assert_eq!(view, precise);
+        assert!(
+            view.iter()
+                .any(|raid| raid.is_some_and(|raid| raid.id == 9))
+        );
+        assert!(view.iter().any(Option::is_none));
+        // 队长实体不在世界里，不进 `leaders`。
+        // The leader entity is not in the world, so it stays out of `leaders`.
+        assert!(view.iter().flatten().all(|raid| raid.leader_count == 0));
     }
 }
