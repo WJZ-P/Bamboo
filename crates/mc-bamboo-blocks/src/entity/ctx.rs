@@ -207,6 +207,22 @@ pub trait BlockView {
     /// The players, in `ServerLevel.players()` order. Default: none.
     fn for_each_player(&self, _visit: &mut dyn FnMut(&PlayerView)) {}
 
+    /// 按 uid 找 [`Self::for_each_player`] 名单里的一名玩家，不在时返回 `None`。缺省逐个比；
+    /// 两种真实驱动覆盖成在按 uid 升序的视图上二分查找。
+    ///
+    /// One player of the [`Self::for_each_player`] list by uid, `None` when absent.
+    /// The default compares one by one; both real drivers binary-search their
+    /// uid-ordered views.
+    fn player_by_uid(&self, uid: EntityUid) -> Option<PlayerView> {
+        let mut found = None;
+        self.for_each_player(&mut |player| {
+            if player.uid == uid {
+                found = Some(*player);
+            }
+        });
+        found
+    }
+
     /// 一个实体（按 UUID 找它的计分板名字）所在的队伍，和 [`PlayerView::team`]
     /// 用同一套下标。默认谁都不在队伍里。
     ///
@@ -864,6 +880,10 @@ impl BlockView for World<'_> {
         self.level().for_each_player(visit);
     }
 
+    fn player_by_uid(&self, uid: EntityUid) -> Option<PlayerView> {
+        self.level().player_view(uid)
+    }
+
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
         self.level().entity_team(uuid)
     }
@@ -1044,13 +1064,7 @@ pub trait EntityCtx {
     ///
     /// Reads one player (a rider) by id. `None` when they are not on this island.
     fn player(&self, uid: EntityUid) -> Option<PlayerView> {
-        let mut found = None;
-        self.blocks().for_each_player(&mut |player| {
-            if player.uid == uid {
-                found = Some(*player);
-            }
-        });
-        found
+        self.blocks().player_by_uid(uid)
     }
 
     /// 这一刻参与 tick 的实体 ID，按 uid 升序。

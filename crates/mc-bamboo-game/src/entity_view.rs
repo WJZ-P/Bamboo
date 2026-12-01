@@ -255,6 +255,16 @@ impl BlockSource for ReadOnlyWorld<'_> {
         }
     }
 
+    /// 玩家视图按 `PlayerId` 升序建好（[`crate::player::player_views`]），二分查找。
+    ///
+    /// The views are built in `PlayerId` order, so binary-search them.
+    fn player_by_uid(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> Option<PlayerView> {
+        self.players
+            .binary_search_by_key(&uid, |player| player.uid)
+            .ok()
+            .map(|index| self.players[index])
+    }
+
     fn world_border(&self) -> WorldBorder {
         self.world_border.clone()
     }

@@ -1438,6 +1438,21 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 世界里的玩家，按加入顺序。生物的 AI 读它。
     fn for_each_player(&self, _visit: &mut dyn FnMut(&crate::entity::ctx::PlayerView)) {}
 
+    /// 按 uid 找 [`Self::for_each_player`] 名单里的一名玩家。缺省逐个比；游戏层的世界
+    /// 在缓存好的视图上二分查找。
+    ///
+    /// One player of the [`Self::for_each_player`] list by uid. The default
+    /// compares one by one; the game layer binary-searches its cached views.
+    fn player_view(&self, uid: crate::entity::EntityUid) -> Option<crate::entity::ctx::PlayerView> {
+        let mut found = None;
+        self.for_each_player(&mut |player| {
+            if player.uid == uid {
+                found = Some(*player);
+            }
+        });
+        found
+    }
+
     /// 和 [`Self::for_each_player`] 同一份名单，按值返回；给降频算档用。
     /// 默认实现仍然走一遍 `for_each_player`，两种驱动看到同一份玩家。
     fn player_views(&self) -> Vec<crate::entity::ctx::PlayerView> {
