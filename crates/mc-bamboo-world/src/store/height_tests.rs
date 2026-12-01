@@ -306,6 +306,54 @@ fn low_columns_round_trip_through_their_parts() {
     }
 }
 
+/// 区块束搬进另一张同样高度的区块表以后，段状态按目标表重算（`rebind_area`）：一整片搬过去，
+/// 中间那一柱的段状态和原来一样；搬完再改方块，光照和没搬过的世界一样。0..256 的段在光照柱
+/// 的段号框里从第 5 项（方块段）开始，算错了这里就对不上。
+#[test]
+fn moving_low_columns_keeps_section_states_and_later_light() {
+    for has_skylight in [true, false] {
+        let mut source = air_world(LOW, has_skylight);
+        build_scene(&mut source, 0);
+        let mut reference = air_world(LOW, has_skylight);
+        build_scene(&mut reference, 0);
+        let center = ChunkPos::new(0, 0);
+        let expected = source.light().section_states(center);
+        assert!(expected.iter().any(|&state| state != 0));
+
+        let mut moved = ChunkStore::loaded_in(LOW, has_skylight);
+        for x in -2..=2 {
+            for z in -2..=2 {
+                let pos = ChunkPos::new(x, z);
+                let column = source.take_column(pos).expect("光照已算完");
+                moved.load(pos, column);
+            }
+        }
+        assert_eq!(moved.light().section_states(center), expected);
+
+        // 搬完以后在两边同样改几格：屋顶下的萤石拿掉、地板上开一个洞、高处放一个萤石。
+        for store in [&mut moved, &mut reference] {
+            store.set_block(BlockPos::new(2, 101, 3), blocks::AIR);
+            store.set_block(BlockPos::new(9, 100, 9), blocks::AIR);
+            store.set_block(BlockPos::new(5, 140, 5), blocks::GLOWSTONE);
+            store.finish_light_updates();
+        }
+        for y in 80..160 {
+            for x in 0..16 {
+                for z in 0..16 {
+                    let at = BlockPos::new(x, y, z);
+                    for layer in [LightLayer::Sky, LightLayer::Block] {
+                        assert_eq!(
+                            moved.light_value(layer, at),
+                            reference.light_value(layer, at),
+                            "{layer:?} at {at:?}, sky light {has_skylight}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 部件要和维度对得上：段数按高度，没有天空光的维度不收天空光。
 #[test]
 fn parts_must_match_the_dimension_shape() {
