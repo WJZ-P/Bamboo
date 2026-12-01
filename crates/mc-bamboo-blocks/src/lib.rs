@@ -104,7 +104,8 @@ pub use level::{
 pub use machine_container::entity_container_items;
 pub use random::{LegacyRandom, LevelRandom, RandomSource, Seed128, XoroshiroRandom, shuffle};
 pub use random_tick::{
-    DEFAULT_RANDOM_TICK_SPEED, lightning_target_around, random_tick, tick_chunk, tick_thunder,
+    DEFAULT_RANDOM_TICK_SPEED, lightning_target_around, random_tick, tick_chunk, tick_chunks,
+    tick_thunder, tick_thunder_chunks,
 };
 pub use shape::{Aabb, Boxes, CollisionContext, EntityContext};
 pub use state::{BlockState, FluidState, Property, PropertyValue, SupportType};

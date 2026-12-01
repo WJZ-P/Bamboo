@@ -44,8 +44,33 @@ pub fn tick_chunk(
     speed: i32,
 ) -> Outcome {
     let mut world = World::new(level, ticks);
+    tick_chunk_in(&mut world, chunk, speed);
+    finish(world, InteractionResult::Pass)
+}
+
+/// 一组区块按顺序各跑一次 [`tick_chunk`]，共用一个方块世界，效果攒到最后一起交回。
+/// 取数顺序和逐个调 [`tick_chunk`] 相同；省掉的是每个区块各建一次世界、各收一次效果。
+///
+/// [`tick_chunk`] for each chunk in order, sharing one block world, with the
+/// effects collected once at the end. The random draws are the same as calling
+/// [`tick_chunk`] one by one; what is saved is building a world and collecting
+/// effects per chunk.
+pub fn tick_chunks(
+    level: &mut dyn Level,
+    ticks: &mut BlockTicks,
+    chunks: &[ChunkPos],
+    speed: i32,
+) -> Outcome {
+    let mut world = World::new(level, ticks);
+    for &chunk in chunks {
+        tick_chunk_in(&mut world, chunk, speed);
+    }
+    finish(world, InteractionResult::Pass)
+}
+
+fn tick_chunk_in(world: &mut World, chunk: ChunkPos, speed: i32) {
     let origin = BlockPos::new(chunk.x << 4, 0, chunk.z << 4);
-    roll_precipitation(&mut world, origin, speed);
+    roll_precipitation(world, origin, speed);
     if speed > 0 {
         let first = world.min_y() >> 4;
         let last = world.max_y() >> 4;
@@ -55,14 +80,13 @@ pub fn tick_chunk(
         for (index, section_y) in (first..=last).enumerate() {
             if ticking & (1 << index) != 0 {
                 let section_origin = BlockPos::new(origin.x, section_y << 4, origin.z);
-                tick_section(&mut world, section_origin, speed);
+                tick_section(world, section_origin, speed);
                 // 刚跑的随机刻可能改了后面区块段里的方块（往上长、往上烧），
                 // 官方轮到那一段时看到的是改过之后的样子，所以重新问一次。
                 ticking = world.randomly_ticking_sections(chunk);
             }
         }
     }
-    finish(world, InteractionResult::Pass)
 }
 
 /// `ServerLevel.tickThunder(chunk)`：打雷时每个实体 ticking 区块掷一次骰子。
@@ -73,13 +97,34 @@ pub fn tick_chunk(
 /// `nextDouble()`；新实体的构造随机数来自实体自己的随机源，不碰 `level.random`。
 pub fn tick_thunder(level: &mut dyn Level, ticks: &mut BlockTicks, chunk: ChunkPos) -> Outcome {
     let mut world = World::new(level, ticks);
+    tick_thunder_in(&mut world, chunk);
+    finish(world, InteractionResult::Pass)
+}
+
+/// 一组区块按顺序各跑一次 [`tick_thunder`]，共用一个方块世界，效果攒到最后一起交回。
+///
+/// [`tick_thunder`] for each chunk in order, sharing one block world, with the
+/// effects collected once at the end.
+pub fn tick_thunder_chunks(
+    level: &mut dyn Level,
+    ticks: &mut BlockTicks,
+    chunks: &[ChunkPos],
+) -> Outcome {
+    let mut world = World::new(level, ticks);
+    for &chunk in chunks {
+        tick_thunder_in(&mut world, chunk);
+    }
+    finish(world, InteractionResult::Pass)
+}
+
+fn tick_thunder_in(world: &mut World, chunk: ChunkPos) {
     if world.is_raining() && world.is_thundering() {
         let origin = BlockPos::new(chunk.x << 4, 0, chunk.z << 4);
         if world.random().next_int(LIGHTNING_CHANCE) == 0 {
             let rolled = world.block_random_pos(origin, SECTION_Y_MASK);
-            let target = lightning_target_around(&world, rolled);
+            let target = lightning_target_around(world, rolled);
             if world.is_raining_at(target) {
-                let effective = effective_difficulty(&world, target);
+                let effective = effective_difficulty(world, target);
                 let trap = if world.block_game_rules().spawn_mobs {
                     let roll = world.random().next_double();
                     roll < f64::from(effective) * 0.01
@@ -112,7 +157,6 @@ pub fn tick_thunder(level: &mut dyn Level, ticks: &mut BlockTicks, chunk: ChunkP
             }
         }
     }
-    finish(world, InteractionResult::Pass)
 }
 
 /// `ServerLevel.findLightningTargetAround`：`MOTION_BLOCKING` 高度图 → 避雷针 POI →

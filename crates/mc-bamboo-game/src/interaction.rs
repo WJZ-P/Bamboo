@@ -461,24 +461,26 @@ pub(crate) fn run_random_ticks(region: &mut Region) {
         region.chunks.increment_inhabited_time(chunk);
     }
     let chunks = random_ticking_chunks(region);
+    // 整个阶段只建一个方块世界，效果攒到阶段末尾一起发（计划刻阶段同样如此）：
+    // 每个区块各建一次 `RegionLevel` / `World` 是这一段的大头固定开销。取数顺序不变。
+    // One block world for the whole phase, effects sent once at its end (like
+    // the scheduled-tick phase): building a `RegionLevel` / `World` per chunk
+    // was the main fixed cost here. The random draws are unchanged.
+    //
     // 官方 `tickSpawningChunk` 只在下雨且打雷时调 `tickThunder`；晴天一个随机数都不取。
-    // 这里先按天气快照短路，避免每 tick 为每个区块建一次方块世界。
+    // 这里先按天气快照短路，晴天连方块世界都不建。
     if region.global.block_weather.is_raining() && region.global.block_weather.is_thundering() {
-        for chunk in &chunks {
-            let (mut level, ticks) = region.block_level();
-            let outcome = mc_bamboo_blocks::tick_thunder(&mut level, ticks, *chunk);
-            send_effects(region, None, &outcome.effects);
-        }
-    }
-    for chunk in chunks {
-        let speed = region.global.block_rules.random_tick_speed;
         let (mut level, ticks) = region.block_level();
-        // `ServerChunkCache.tickChunks` 把 `GameRules.RANDOM_TICK_SPEED` 传给 `tickChunk`。
-        //
-        // `ServerChunkCache.tickChunks` passes `GameRules.RANDOM_TICK_SPEED` to `tickChunk`.
-        let outcome = mc_bamboo_blocks::tick_chunk(&mut level, ticks, chunk, speed);
+        let outcome = mc_bamboo_blocks::tick_thunder_chunks(&mut level, ticks, &chunks);
         send_effects(region, None, &outcome.effects);
     }
+    // `ServerChunkCache.tickChunks` 把 `GameRules.RANDOM_TICK_SPEED` 传给 `tickChunk`。
+    //
+    // `ServerChunkCache.tickChunks` passes `GameRules.RANDOM_TICK_SPEED` to `tickChunk`.
+    let speed = region.global.block_rules.random_tick_speed;
+    let (mut level, ticks) = region.block_level();
+    let outcome = mc_bamboo_blocks::tick_chunks(&mut level, ticks, &chunks, speed);
+    send_effects(region, None, &outcome.effects);
 }
 
 /// 已加载模式跑逐区块 tick 的区块：能跑方块逻辑、且模拟等级 ≤31（`random` 集合）。
@@ -2204,6 +2206,9 @@ fn award_item_used(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod random_tick_bench;
 
 #[cfg(test)]
 mod consume_tests;
