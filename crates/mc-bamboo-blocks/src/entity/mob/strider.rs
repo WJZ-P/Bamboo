@@ -99,9 +99,12 @@ pub(super) fn malus() -> Malus {
 ///
 /// `Strider.registerGoals`. The constructor's path maluses are set in `Mob::new`.
 pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
-    // 没有 `FloatGoal`，`canFloat` 保持缺省。
-    // No `FloatGoal`, so `canFloat` keeps its default.
-    let _ = navigation;
+    // `createNavigation` 是 `StriderPathNavigation`：`WalkNodeEvaluator` 和地面导航一样，
+    // 只有 `isStableDestination` 多认岩浆。没有 `FloatGoal`，`canFloat` 保持缺省。
+    // `createNavigation` is a `StriderPathNavigation`: the same `WalkNodeEvaluator` as
+    // ground navigation, with lava also a stable destination. No `FloatGoal`, so
+    // `canFloat` keeps its default.
+    navigation.lava_stable = true;
     let goals = vec![
         (
             1,

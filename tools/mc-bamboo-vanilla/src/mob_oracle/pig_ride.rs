@@ -1,7 +1,9 @@
-//! 猪的骑乘对拍：右键上猪、胡萝卜钓竿加速（耐久、同步时长、逐刻速度和朝向）、下车落点。
+//! 猪和炽足兽的骑乘对拍：右键骑上去、胡萝卜钓竿 / 诡异菌钓竿加速（耐久、同步时长、
+//! 逐刻速度和朝向）、下车落点。两种生物的行格式相同，炽足兽的加速多一个发抖开关。
 //!
-//! Pig riding comparison: right-click mounting, carrot-on-a-stick boosts (durability,
-//! synced duration, per-tick speed and rotation) and the dismount spot.
+//! Pig and strider riding comparison: right-click mounting, carrot / warped fungus on a
+//! stick boosts (durability, synced duration, per-tick speed and rotation) and the
+//! dismount spot. Both share the line format; strider boosts add a shivering switch.
 
 use super::*;
 
@@ -36,6 +38,8 @@ pub(super) struct UseCase {
 #[serde(rename_all = "camelCase")]
 pub(super) struct BoostCase {
     damage: i32,
+    #[serde(default)]
+    shivering: bool,
     seed: i64,
     uses: Vec<UseCase>,
     ticks: Vec<[i32; 6]>,
@@ -51,10 +55,22 @@ pub(super) struct DismountCase {
 
 impl Report {
     pub(super) fn replay_pig_mount(&mut self, case: &MountCase) {
+        self.replay_mount(case, false);
+    }
+
+    pub(super) fn replay_strider_mount(&mut self, case: &MountCase) {
+        self.replay_mount(case, true);
+    }
+
+    fn replay_mount(&mut self, case: &MountCase, strider: bool) {
         self.cases += 1;
-        let ours = mc_bamboo_game::pig_riding::replay_pig_mount(
-            case.setup, case.item, case.sneak, case.seed,
-        );
+        let replay = if strider {
+            mc_bamboo_game::pig_riding::replay_strider_mount
+        } else {
+            mc_bamboo_game::pig_riding::replay_pig_mount
+        };
+        let ours = replay(case.setup, case.item, case.sneak, case.seed);
+        let name = if strider { "strider" } else { "pig" };
         let theirs = mc_bamboo_game::pig_riding::ReplayPigMount {
             swing: case.swing.clone(),
             count: case.count,
@@ -65,15 +81,32 @@ impl Report {
         };
         if ours != theirs {
             self.mismatch(format!(
-                "pig mount setup {} item {} sneak {}: official {theirs:?}, bamboo {ours:?}",
+                "{name} mount setup {} item {} sneak {}: official {theirs:?}, bamboo {ours:?}",
                 case.setup, case.item, case.sneak
             ));
         }
     }
 
     pub(super) fn replay_pig_boost(&mut self, case: &BoostCase) {
+        self.replay_boost(case, false);
+    }
+
+    pub(super) fn replay_strider_boost(&mut self, case: &BoostCase) {
+        self.replay_boost(case, true);
+    }
+
+    fn replay_boost(&mut self, case: &BoostCase, strider: bool) {
         self.cases += 1;
-        let (uses, ticks) = mc_bamboo_game::pig_riding::replay_pig_boost(case.damage, case.seed);
+        let (uses, ticks) = if strider {
+            mc_bamboo_game::pig_riding::replay_strider_boost(case.damage, case.shivering, case.seed)
+        } else {
+            mc_bamboo_game::pig_riding::replay_pig_boost(case.damage, case.seed)
+        };
+        let name = if strider {
+            format!("strider boost shivering {}", case.shivering)
+        } else {
+            "pig boost".to_owned()
+        };
         let theirs: Vec<_> = case
             .uses
             .iter()
@@ -89,13 +122,13 @@ impl Report {
             .collect();
         if uses != theirs {
             self.mismatch(format!(
-                "pig boost damage {}: official uses {theirs:?}, bamboo {uses:?}",
+                "{name} damage {}: official uses {theirs:?}, bamboo {uses:?}",
                 case.damage
             ));
         }
         if ticks.len() != case.ticks.len() {
             self.mismatch(format!(
-                "pig boost damage {}: official ran {} ticks, bamboo {}",
+                "{name} damage {}: official ran {} ticks, bamboo {}",
                 case.damage,
                 case.ticks.len(),
                 ticks.len()
@@ -105,7 +138,7 @@ impl Report {
         for (tick, (ours, theirs)) in ticks.iter().zip(&case.ticks).enumerate() {
             if ours != theirs {
                 self.mismatch(format!(
-                    "pig boost damage {} tick {tick}: official {theirs:?}, bamboo {ours:?}",
+                    "{name} damage {} tick {tick}: official {theirs:?}, bamboo {ours:?}",
                     case.damage
                 ));
                 break;
@@ -114,14 +147,25 @@ impl Report {
     }
 
     pub(super) fn replay_pig_dismount(&mut self, case: &DismountCase) {
+        self.replay_dismount(case, false);
+    }
+
+    pub(super) fn replay_strider_dismount(&mut self, case: &DismountCase) {
+        self.replay_dismount(case, true);
+    }
+
+    fn replay_dismount(&mut self, case: &DismountCase, strider: bool) {
         self.cases += 1;
-        let ours = mc_bamboo_game::pig_riding::replay_pig_dismount(
-            case.layout,
-            f32::from_bits(case.yaw as u32),
-        );
+        let replay = if strider {
+            mc_bamboo_game::pig_riding::replay_strider_dismount
+        } else {
+            mc_bamboo_game::pig_riding::replay_pig_dismount
+        };
+        let ours = replay(case.layout, f32::from_bits(case.yaw as u32));
+        let name = if strider { "strider" } else { "pig" };
         if ours != Some(case.spot) {
             self.mismatch(format!(
-                "pig dismount layout {} yaw {}: official {:?}, bamboo {ours:?}",
+                "{name} dismount layout {} yaw {}: official {:?}, bamboo {ours:?}",
                 case.layout,
                 f32::from_bits(case.yaw as u32),
                 case.spot
