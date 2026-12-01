@@ -747,10 +747,13 @@ impl Entity {
                 KindPublic::EyeOfEnder(eye.public()),
                 KindState::EyeOfEnder(eye),
             ),
-            EntityKind::Mob(mob) => (
-                KindPublic::Mob(Box::new(super::mob::MobPublic::of(&mob, self.in_water))),
-                KindState::Mob(mob),
-            ),
+            EntityKind::Mob(mob) => {
+                let mut public = super::mob::MobPublic::of(&mob, self.in_water);
+                // `isInLava()` 在第一刻恒假。
+                // `isInLava()` is always false on the first tick.
+                public.in_lava &= !self.first_tick;
+                (KindPublic::Mob(Box::new(public)), KindState::Mob(mob))
+            }
             EntityKind::Minecart(cart) => (
                 KindPublic::Minecart(Box::new(super::minecart::MinecartPublic::of(&cart))),
                 KindState::Minecart(cart),

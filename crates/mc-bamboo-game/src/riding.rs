@@ -60,6 +60,11 @@ pub(crate) struct Riding {
     /// Vanilla `Entity.boardingCooldown`: 60 ticks after dismounting before another
     /// mount. It lives here because only mounting and dismounting change it.
     pub(crate) boarding_cooldown: i32,
+    /// 官方 `ServerPlayer.enteredLavaOnVehiclePosition`：载具进岩浆那一刻玩家的位置。
+    ///
+    /// Vanilla `ServerPlayer.enteredLavaOnVehiclePosition`: the player's position when the
+    /// vehicle entered lava.
+    pub(crate) entered_lava_on_vehicle_position: Option<Vec3>,
 }
 
 impl Riding {
