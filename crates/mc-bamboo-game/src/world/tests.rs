@@ -2574,6 +2574,243 @@ fn inhabited_time_is_saved_only_with_another_change() {
     assert_eq!(decoded.inhabited_time, 5, "存进去的是累加后的值");
 }
 
+/// 读盘上某一类区域文件里的一格（0 = `region/`，1 = `entities/`）。
+fn read_cell_on_disk(
+    dir: &mc_bamboo_storage::world_dir::WorldDir,
+    kind: u8,
+    pos: ChunkPos,
+) -> Option<Vec<u8>> {
+    use mc_bamboo_storage::anvil::{RegionCompression, RegionFile, RegionPos};
+    let directory = if kind == 0 {
+        dir.region_dir(mc_bamboo_core::DimId::Overworld)
+    } else {
+        dir.entities_dir(mc_bamboo_core::DimId::Overworld)
+    };
+    let path = directory.join(RegionPos::of(pos).file_name());
+    if !path.exists() {
+        return None;
+    }
+    let mut region =
+        RegionFile::open(&path, directory, RegionCompression::Zlib).expect("区域文件能打开");
+    region.read(pos, 32 << 20).unwrap()
+}
+
+/// 官方实体不在区块里：实体动了不让区块变脏（方块那一份不重写），实体那一份只在
+/// 6000 刻自动保存开的那一轮里单独写出；`/save-all` 连实体一起存。
+///
+/// Vanilla entities live outside the chunk: an entity change never makes the
+/// chunk dirty (the block file is not rewritten), and the entity file is
+/// written on its own in the round opened by the 6000-tick autosave;
+/// `/save-all` saves entities too.
+#[test]
+fn entity_changes_wait_for_the_entity_round_and_write_only_the_entity_file() {
+    use mc_bamboo_storage::{chunk_io::ChunkIo, world_dir::WorldDir};
+
+    let tmp = D6TempDir::new("entity-round");
+    let dir = WorldDir::new(&tmp.0);
+    dir.create_layout().unwrap();
+    let mut server = Harness::new_loaded(2);
+    let pos = ChunkPos::new(0, 0);
+    server.ensure_loaded(&[pos]);
+    server
+        .world
+        .master
+        .host
+        .set_io(ChunkIo::open(&dir).unwrap());
+    server.world.islands.region.chunks.finish_light_updates();
+    // 先把整柱存一次：盘上有了这个区块，之后才能只写实体那一份。
+    server.set_block(BlockPos::new(3, -60, 3), blocks::STONE);
+    server.world.islands.region.touch(BlockPos::new(3, -60, 3));
+    server.world.islands.region.chunks.finish_light_updates();
+    server
+        .world
+        .master
+        .host
+        .snapshot_all_dirty(&mut server.world.islands.all_mut(), 1);
+    server.world.master.host.flush_io();
+    assert!(written_chunks(&server.world.master.host).contains(&pos));
+    let chunk_before = read_cell_on_disk(&dir, 0, pos).expect("区块在盘上");
+    assert_eq!(read_cell_on_disk(&dir, 1, pos), None, "还没有实体");
+
+    let uid = server.spawn_entity(mc_bamboo_blocks::entity::Entity::cow(Vec3::new(
+        8.5, -60.0, 8.5,
+    )));
+    let region = &server.world.islands.region;
+    assert!(
+        region.dirty.entity_marks().contains(&pos),
+        "生成实体记进实体集合"
+    );
+    assert!(
+        !region.dirty.pending_contains(pos),
+        "实体改动不让区块整柱变脏"
+    );
+    // 匀速保存的普通刻：既不整柱重存，也不单写实体。
+    for t in 2..30 {
+        server
+            .world
+            .master
+            .host
+            .save_loaded_dirty(&mut server.world.islands.all_mut(), t, true);
+    }
+    server.world.master.host.flush_io();
+    assert!(
+        !written_chunks(&server.world.master.host).contains(&pos),
+        "实体改动不触发 10 秒一次的整柱重存"
+    );
+    // 6000 刻自动保存那一刻开一轮：只写实体那一份，方块那一份不动。
+    server
+        .world
+        .master
+        .host
+        .save_loaded_dirty(&mut server.world.islands.all_mut(), 6000, true);
+    server.world.master.host.flush_io();
+    assert!(written_chunks(&server.world.master.host).contains(&pos));
+    assert_eq!(
+        read_cell_on_disk(&dir, 0, pos).as_deref(),
+        Some(chunk_before.as_slice()),
+        "只写实体的快照不碰 region/"
+    );
+    let entities = read_cell_on_disk(&dir, 1, pos).expect("实体那一份写出来了");
+    let (_, tag) =
+        mc_bamboo_nbt::read_named(&entities, mc_bamboo_nbt::Accounter::uncompressed_quota())
+            .expect("实体文件能解");
+    let file = mc_bamboo_storage::chunk_content::EntityFile::decode(
+        &mc_bamboo_nbt::Tag::Compound(tag),
+        pos,
+    )
+    .expect("官方实体文件结构");
+    assert_eq!(file.entities.len(), 1, "盘上就是这一头牛");
+    let region = &server.world.islands.region;
+    assert!(region.dirty.entity_round().is_empty(), "这一轮编完了");
+
+    // 实体被移除：`/save-all` 连实体一起存，盘上的实体那一格删掉。
+    server.world.islands.region.entities.remove(uid);
+    server.world.islands.region.dirty.mark_entities(pos);
+    server
+        .world
+        .master
+        .host
+        .snapshot_all_dirty(&mut server.world.islands.all_mut(), 6001);
+    server.world.master.host.flush_io();
+    assert!(written_chunks(&server.world.master.host).contains(&pos));
+    assert_eq!(read_cell_on_disk(&dir, 1, pos), None, "实体那一格删掉了");
+    assert_eq!(
+        read_cell_on_disk(&dir, 0, pos).as_deref(),
+        Some(chunk_before.as_slice()),
+        "方块那一份仍然没动"
+    );
+}
+
+/// 实体从一个区块走进另一个区块：两个区块的实体那一份都要在下一轮写，原来的区块
+/// 写成空（取出时也标脏）。否则盘上两个区块各有一份，读回来多一只。
+///
+/// An entity walking from one chunk into another: both chunks' entity files
+/// are written in the next round, the old one empty (taking also marks).
+/// Otherwise both chunks keep a copy on disk and it comes back doubled.
+#[test]
+fn an_entity_leaving_a_chunk_rewrites_both_entity_files() {
+    use mc_bamboo_blocks::level::LevelEntities;
+    use mc_bamboo_storage::{chunk_io::ChunkIo, world_dir::WorldDir};
+
+    let tmp = D6TempDir::new("entity-move");
+    let dir = WorldDir::new(&tmp.0);
+    dir.create_layout().unwrap();
+    let mut server = Harness::new_loaded(2);
+    let from = ChunkPos::new(0, 0);
+    let to = ChunkPos::new(1, 0);
+    server.ensure_loaded(&[from, to]);
+    server
+        .world
+        .master
+        .host
+        .set_io(ChunkIo::open(&dir).unwrap());
+    for x in [3, 19] {
+        server.set_block(BlockPos::new(x, -60, 3), blocks::STONE);
+        server.world.islands.region.touch(BlockPos::new(x, -60, 3));
+    }
+    server.world.islands.region.chunks.finish_light_updates();
+    let uid = server.spawn_entity(mc_bamboo_blocks::entity::Entity::cow(Vec3::new(
+        8.5, -60.0, 8.5,
+    )));
+    server
+        .world
+        .master
+        .host
+        .snapshot_all_dirty(&mut server.world.islands.all_mut(), 1);
+    server.world.master.host.flush_io();
+    let _ = written_chunks(&server.world.master.host);
+    assert!(read_cell_on_disk(&dir, 1, from).is_some());
+    assert_eq!(read_cell_on_disk(&dir, 1, to), None);
+    // 一刻里的取出、挪到隔壁区块、放回，和实体驱动的做法一样。
+    {
+        let (mut level, _) = server.world.islands.region.block_level();
+        let mut cow = level.take_entity(uid).expect("牛在表里");
+        cow.position = Vec3::new(24.5, -60.0, 8.5);
+        level.put_entity(cow);
+    }
+    {
+        let mut islands = server.world.islands.all_mut();
+        let dirty = server
+            .world
+            .master
+            .host
+            .dirty_loaded_chunks(islands[0], false);
+        assert!(dirty.is_empty(), "实体走动不让区块整柱变脏：{dirty:?}");
+    }
+    server
+        .world
+        .master
+        .host
+        .save_loaded_dirty(&mut server.world.islands.all_mut(), 6000, true);
+    server.world.master.host.flush_io();
+    let written = written_chunks(&server.world.master.host);
+    assert!(
+        written.contains(&from) && written.contains(&to),
+        "{written:?}"
+    );
+    assert_eq!(read_cell_on_disk(&dir, 1, from), None, "原来的区块写成空");
+    assert!(read_cell_on_disk(&dir, 1, to).is_some(), "新的区块有这头牛");
+}
+
+/// 盘上还没有这个区块时，实体存盘轮不单写实体文件（读盘没有区块会整柱重新生成，
+/// 实体文件白写），改成整柱保存。
+///
+/// When the chunk is not on disk yet, the entity-save round does not write
+/// the entity file alone (a read without the chunk regenerates it whole);
+/// the chunk is saved whole instead.
+#[test]
+fn an_entity_round_saves_a_chunk_not_on_disk_whole() {
+    use mc_bamboo_storage::{chunk_io::ChunkIo, world_dir::WorldDir};
+
+    let tmp = D6TempDir::new("entity-round-new");
+    let dir = WorldDir::new(&tmp.0);
+    dir.create_layout().unwrap();
+    let mut server = Harness::new_loaded(2);
+    let pos = ChunkPos::new(0, 0);
+    server.ensure_loaded(&[pos]);
+    server
+        .world
+        .master
+        .host
+        .set_io(ChunkIo::open(&dir).unwrap());
+    server.world.islands.region.chunks.finish_light_updates();
+    server.spawn_entity(mc_bamboo_blocks::entity::Entity::cow(Vec3::new(
+        8.5, -60.0, 8.5,
+    )));
+    assert!(!server.world.master.host.io().unwrap().has_chunk(pos));
+    for t in [6000, 6001, 6002] {
+        server
+            .world
+            .master
+            .host
+            .save_loaded_dirty(&mut server.world.islands.all_mut(), t, true);
+    }
+    server.world.master.host.flush_io();
+    assert!(written_chunks(&server.world.master.host).contains(&pos));
+    assert!(read_cell_on_disk(&dir, 0, pos).is_some(), "整柱存下来了");
+    assert!(read_cell_on_disk(&dir, 1, pos).is_some(), "实体那一份也在");
+}
+
 /// `save-off` 期间匀速保存整个停掉。
 #[test]
 fn d6_stops_when_auto_save_is_off() {

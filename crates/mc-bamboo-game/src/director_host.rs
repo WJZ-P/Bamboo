@@ -16,7 +16,7 @@ use std::{
 };
 
 use mc_bamboo_core::ChunkPos;
-use mc_bamboo_storage::chunk_io::{ChunkIo, Reply};
+use mc_bamboo_storage::chunk_io::{CellWrite, ChunkIo, Reply};
 use mc_bamboo_world::{
     director::{
         DemandSnapshot, Director, DirectorConfig, Effect, Event, Owner, RegionId, RegionMessage,
@@ -40,7 +40,7 @@ use crate::{
     },
     island_partition::{ChunkDelta, IslandPartition, SectionPos, TopologyOp},
     profiler::{Profiler, SubPhase},
-    region::{RegionColumn, parking::Parking},
+    region::{RegionColumn, dirty::EntitySaves, parking::Parking},
     worldgen::GeneratedChunk,
     worldgen_features::{FeatureWrites, GenerateOutput},
 };
@@ -118,7 +118,10 @@ pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
 /// 不会在池子里排一长串过期的远处任务。
 pub(crate) const POOL_JOBS_PER_THREAD: usize = 4;
 
-/// 一次待落盘的区块快照。
+/// 一次待落盘的区块快照。`entities_only` 时只写实体那一份，`chunk` / `poi` 不用，
+/// 盘上的方块和 POI 保持不动。
+/// A chunk snapshot waiting to be written. With `entities_only` only the
+/// entity file is written; `chunk` / `poi` are unused and stay as on disk.
 #[cfg(test)]
 pub(crate) struct PendingWrite {
     pub(crate) pos: ChunkPos,
@@ -126,6 +129,7 @@ pub(crate) struct PendingWrite {
     pub(crate) chunk: Option<Vec<u8>>,
     pub(crate) entities: Option<Vec<u8>>,
     pub(crate) poi: Option<Vec<u8>>,
+    pub(crate) entities_only: bool,
 }
 #[cfg(not(test))]
 struct PendingWrite {
@@ -134,6 +138,39 @@ struct PendingWrite {
     chunk: Option<Vec<u8>>,
     entities: Option<Vec<u8>>,
     poi: Option<Vec<u8>>,
+    entities_only: bool,
+}
+
+impl PendingWrite {
+    /// 交给 IO 线程；顺手记下写请求数和未压缩字节数。
+    /// Hand to the IO thread, counting requests and uncompressed bytes.
+    fn submit(self, io: &ChunkIo, counters: &mut WriteCounters) {
+        let size = |cell: &Option<Vec<u8>>| cell.as_ref().map_or(0, |bytes| bytes.len() as u64);
+        counters.writes += 1;
+        if self.entities_only {
+            counters.bytes += size(&self.entities);
+            io.submit_cells(
+                self.pos,
+                self.seq,
+                [
+                    CellWrite::Keep,
+                    CellWrite::from_option(self.entities),
+                    CellWrite::Keep,
+                ],
+            );
+            return;
+        }
+        counters.bytes += size(&self.chunk) + size(&self.entities) + size(&self.poi);
+        io.submit_write_with_poi(self.pos, self.seq, self.chunk, self.entities, self.poi);
+    }
+}
+
+/// 交给 IO 线程的区块写的累计数（剖析指标，每刻取走一次）。
+/// Running totals of chunk writes handed to IO (metrics, taken once per tick).
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct WriteCounters {
+    pub(crate) writes: u64,
+    pub(crate) bytes: u64,
 }
 
 /// 主控判脏的结果。
@@ -142,6 +179,15 @@ struct JudgedDirty {
     remark: Vec<ChunkPos>,
     #[cfg(test)]
     verify: Vec<(ChunkPos, ChunkRevision)>,
+}
+
+/// 运行中的匀速保存这一刻怎么推进实体存盘轮：官方 6000 刻自动保存那一刻开新的一轮。
+/// How the paced run-time save advances the entity-save round this tick: a
+/// new round starts on the vanilla 6000-tick autosave.
+fn entity_saves(now_tick: u64) -> EntitySaves {
+    EntitySaves::Paced {
+        start_round: now_tick > 0 && now_tick.is_multiple_of(SAVE_INTERVAL_TICKS),
+    }
 }
 
 /// 卸载快照的匀速提交：`ceil(待写数 / 6000)`，至少 1 个。
@@ -326,6 +372,14 @@ pub(crate) struct DirectorHost {
     paced_writes_held: bool,
     /// 每个区块上次提交写的刻数，用于 10 秒冷却。
     save_cooldown: HashMap<ChunkPos, u64>,
+    /// 排进队列、还没收到回执的只写实体的写（按序号）。它们的回执不清方块那一侧的
+    /// 判脏记账（`retry_dirty` 之类）。
+    /// Entity-only writes queued or in flight, by seq. Their acks leave the
+    /// block-side bookkeeping (`retry_dirty` etc.) alone.
+    entity_only_seqs: HashSet<SaveSeq>,
+    /// 上次取走之后交给 IO 线程的区块写请求数和未压缩字节数（剖析指标）。
+    /// Chunk write requests and uncompressed bytes handed to IO since last taken (metrics).
+    write_counters: WriteCounters,
     /// 已交给 IO 线程、还没收到写完回执的玩家存档：`uuid -> (seq, bytes)`。
     /// 官方 `PlayerDataStorage.save` 是同步写，没有「写了但盘上还是旧的」窗口；
     /// 这里写是异步的，重进时优先用这份内存副本，避免丢进度。
@@ -483,6 +537,8 @@ impl DirectorHost {
             #[cfg(test)]
             paced_writes_held: false,
             save_cooldown: HashMap::new(),
+            write_counters: WriteCounters::default(),
+            entity_only_seqs: HashSet::new(),
             pending_players: HashMap::new(),
             saved_revisions: HashMap::new(),
             acked_revisions: HashMap::new(),
@@ -885,13 +941,7 @@ impl DirectorHost {
         // waits for its own barrier (review 8/9).
         for pending in self.save_queue.drain(..) {
             if let Some(io) = &self.io {
-                io.submit_write_with_poi(
-                    pending.pos,
-                    pending.seq,
-                    pending.chunk,
-                    pending.entities,
-                    pending.poi,
-                );
+                pending.submit(io, &mut self.write_counters);
             }
         }
         self.save_all_requests.push_back((source, seqs));
@@ -921,6 +971,13 @@ impl DirectorHost {
     pub(crate) fn submit_flush_barrier(&mut self) -> Option<u64> {
         self.assert_real_host();
         self.io.as_ref().map(|io| io.submit_barrier())
+    }
+
+    /// 取走上次之后交给 IO 线程的区块写的累计数（剖析指标）。
+    /// Take the chunk-write totals handed to IO since the last call (metrics).
+    pub(crate) fn take_write_counters(&mut self) -> WriteCounters {
+        self.assert_real_host();
+        std::mem::take(&mut self.write_counters)
     }
 
     /// 取走这一刻收到的栅栏回执（序号 + 成功标志），由 `World` 发等在上面的消息。
@@ -1664,18 +1721,74 @@ impl DirectorHost {
 
     /// 同一区块在 `save_queue` 里只留最新一份快照（官方 `IOWorker.store`
     /// 覆盖同位置的 `pendingStore.data`），且不接收比已排队的更旧的快照。
+    /// 只写实体的快照只顶掉实体那一份：和整柱快照合并成一份，方块和 POI 取整柱的，
+    /// 实体取较新的，整柱的回执记账挪到合并后的序号上。
+    ///
     /// Keep only the newest snapshot per chunk in `save_queue` (official
     /// `IOWorker.store` overwrites the same position); ignore older stragglers.
-    fn enqueue_snapshot(&mut self, pending: PendingWrite) {
-        if self
+    /// An entity-only snapshot supersedes only the entity file: merged with a
+    /// whole-chunk one, blocks and POI come from the whole one, entities from
+    /// the newer, and the whole one's ack bookkeeping moves to the merged seq.
+    ///
+    /// 返回这份快照最后落在哪个序号的写里（调用方按它记回执账）；被更新的快照
+    /// 整个顶掉时是 `None`。
+    /// Returns the seq of the write this snapshot ended up in (callers key
+    /// their ack bookkeeping on it); `None` when a newer snapshot supersedes it.
+    fn enqueue_snapshot(&mut self, mut pending: PendingWrite) -> Option<SaveSeq> {
+        let Some(index) = self
             .save_queue
             .iter()
-            .any(|other| other.pos == pending.pos && other.seq > pending.seq)
-        {
-            return;
+            .position(|other| other.pos == pending.pos)
+        else {
+            if pending.entities_only {
+                self.entity_only_seqs.insert(pending.seq);
+            }
+            let seq = pending.seq;
+            self.save_queue.push_back(pending);
+            return Some(seq);
+        };
+        let queued = &mut self.save_queue[index];
+        if queued.seq > pending.seq {
+            // 迟到的旧快照：只有它补得上较新快照缺的方块和 POI 时才并进去。
+            // A late older snapshot only counts if it fills in the newer one's
+            // missing blocks and POI.
+            if queued.entities_only && !pending.entities_only {
+                queued.chunk = pending.chunk;
+                queued.poi = pending.poi;
+                queued.entities_only = false;
+                let merged = queued.seq;
+                self.entity_only_seqs.remove(&merged);
+                return Some(merged);
+            }
+            return None;
         }
-        self.save_queue.retain(|other| other.pos != pending.pos);
+        let older = self.save_queue.remove(index).expect("刚找到");
+        if pending.entities_only && !older.entities_only {
+            pending.chunk = older.chunk;
+            pending.poi = older.poi;
+            pending.entities_only = false;
+            self.move_write_bookkeeping(pending.pos, older.seq, pending.seq);
+        }
+        self.entity_only_seqs.remove(&older.seq);
+        if pending.entities_only {
+            self.entity_only_seqs.insert(pending.seq);
+        }
+        let seq = pending.seq;
         self.save_queue.push_back(pending);
+        Some(seq)
+    }
+
+    /// 一份整柱快照并进了序号 `to` 的写：它的回执记账（已存版本号、停放盒子的释放）
+    /// 跟着挪过去。
+    /// A whole-chunk snapshot was merged into the write with seq `to`: its ack
+    /// bookkeeping (saved revision, parked-box release) moves along.
+    fn move_write_bookkeeping(&mut self, pos: ChunkPos, from: SaveSeq, to: SaveSeq) {
+        if let Some(acked) = self.acked_revisions.remove(&from) {
+            self.acked_revisions.insert(to, acked);
+        }
+        if self.pending_writes.get(&pos) == Some(&from) {
+            self.pending_writes.insert(pos, to);
+        }
     }
 
     /// 积压到上限就背压：暂缓卸载，已加载区块数和内存都有界（F6）。
@@ -1744,13 +1857,7 @@ impl DirectorHost {
         }
         if let Some(io) = &self.io {
             for pending in to_write {
-                io.submit_write_with_poi(
-                    pending.pos,
-                    pending.seq,
-                    pending.chunk,
-                    pending.entities,
-                    pending.poi,
-                );
+                pending.submit(io, &mut self.write_counters);
             }
         }
     }
@@ -1785,23 +1892,22 @@ impl DirectorHost {
             }
         }
         // 上层内容改动集合：只有真正改过的区块在这里，开销和集合大小有关。
-        for pos in changes.content {
-            if !dirty.contains(&pos) {
-                dirty.push(pos);
-            }
-        }
-        for pos in &self.retry_dirty {
-            if self.island_chunks.contains(pos) && !dirty.contains(pos) {
-                dirty.push(*pos);
-            }
-        }
+        // 先全接上再排序去重，O(D log D)，不再逐个 `contains`。
+        // Append everything, then sort and dedup: O(D log D), no per-item `contains`.
+        dirty.extend(changes.content);
+        dirty.extend(
+            self.retry_dirty
+                .iter()
+                .filter(|pos| self.island_chunks.contains(pos))
+                .copied(),
+        );
         dirty.sort_unstable();
         dirty.dedup();
         #[cfg(test)]
         let verify = self
             .saved_revisions
             .iter()
-            .filter(|(pos, _)| !dirty.contains(pos))
+            .filter(|(pos, _)| dirty.binary_search(pos).is_err())
             .map(|(&pos, &(revision, _))| (pos, revision))
             .collect();
         self.profiler.end_sub();
@@ -1853,11 +1959,12 @@ impl DirectorHost {
         now_tick: u64,
     ) -> (Vec<ChunkPos>, u64) {
         // 上一刻没轮到的脏区块留在集合里，不会因为改动标记被取走而丢掉。
-        for pos in std::mem::take(&mut self.dirty_pending) {
-            if self.island_chunks.contains(&pos) && !dirty.contains(&pos) {
-                dirty.push(pos);
-            }
-        }
+        let pending = std::mem::take(&mut self.dirty_pending);
+        dirty.extend(
+            pending
+                .into_iter()
+                .filter(|pos| self.island_chunks.contains(pos)),
+        );
         dirty.sort_unstable();
         dirty.dedup();
         let full = now_tick.is_multiple_of(SAVE_INTERVAL_TICKS);
@@ -1888,23 +1995,22 @@ impl DirectorHost {
     /// 仍走同一个有上限的队列，`pace_saves` 只负责卸载快照的匀速部分。
     /// Official `saveChunksEagerly`: at most 20 per tick, through the same
     /// bounded queue; `pace_saves` only paces unload snapshots.
-    fn submit_eager_saves(&mut self) {
+    ///
+    /// 实体存盘轮这一刻编的快照也走这条队列，`extra` 是它们的个数，一并交出去，
+    /// 不在队列里越积越多。
+    /// The entity-save round's snapshots of this tick use the same queue;
+    /// `extra` counts them so they are handed over too instead of piling up.
+    fn submit_eager_saves(&mut self, extra: usize) {
         #[cfg(test)]
         if self.paced_writes_held {
             return;
         }
         if let Some(io) = &self.io {
-            for _ in 0..20 {
+            for _ in 0..EAGER_SAVES_PER_TICK + extra {
                 let Some(pending) = self.save_queue.pop_front() else {
                     break;
                 };
-                io.submit_write_with_poi(
-                    pending.pos,
-                    pending.seq,
-                    pending.chunk,
-                    pending.entities,
-                    pending.poi,
-                );
+                pending.submit(io, &mut self.write_counters);
             }
         }
     }
@@ -1938,12 +2044,13 @@ impl DirectorHost {
                 metrics: Some((candidates, eligible.len() as u64)),
                 encode: eligible,
                 drain: false,
+                entities: entity_saves(now_tick),
                 #[cfg(test)]
                 verify: judged.verify,
             },
         );
-        self.accept_snapshots(encoded, now_tick);
-        self.submit_eager_saves();
+        let entity_snapshots = self.accept_snapshots(encoded, now_tick);
+        self.submit_eager_saves(entity_snapshots);
     }
 
     /// 分离驱动的交回：收下岛照上一份名单编好的快照，用它交回的改动判脏，给出下一份
@@ -1960,7 +2067,7 @@ impl DirectorHost {
         enabled: bool,
     ) -> SavePlan {
         self.assert_real_host();
-        self.accept_snapshots(report.encoded, now_tick);
+        let entity_snapshots = self.accept_snapshots(report.encoded, now_tick);
         let saving = enabled && self.io.is_some();
         let mut plan = SavePlan {
             drain: saving,
@@ -1978,12 +2085,13 @@ impl DirectorHost {
                 let (eligible, candidates) = self.choose_snapshots(judged.dirty, now_tick);
                 plan.metrics = Some((candidates, eligible.len() as u64));
                 plan.encode = eligible;
+                plan.entities = entity_saves(now_tick);
             } else {
                 self.dirty_pending.extend(judged.dirty);
             }
         }
         if saving {
-            self.submit_eager_saves();
+            self.submit_eager_saves(entity_snapshots);
         }
         plan
     }
@@ -2020,11 +2128,12 @@ impl DirectorHost {
         let judged = self.judge_dirty(changes, true);
         let mut dirty = judged.dirty;
         // 冷却期 / 匀速没轮到而留到下一刻的脏区块，强制保存也要一起写。
-        for pos in std::mem::take(&mut self.dirty_pending) {
-            if self.island_chunks.contains(&pos) && !dirty.contains(&pos) {
-                dirty.push(pos);
-            }
-        }
+        let pending = std::mem::take(&mut self.dirty_pending);
+        dirty.extend(
+            pending
+                .into_iter()
+                .filter(|pos| self.island_chunks.contains(pos)),
+        );
         dirty.sort_unstable();
         dirty.dedup();
         // 强制保存不看单区块冷却。
@@ -2036,6 +2145,10 @@ impl DirectorHost {
                 encode: dirty,
                 metrics: None,
                 drain: false,
+                // 官方 `saveAll` 连实体一起存：攒下的实体改动和这一轮剩下的一次编完。
+                // Vanilla `saveAll` saves entities too: everything accumulated
+                // and the rest of the round, at once.
+                entities: EntitySaves::All,
                 #[cfg(test)]
                 verify: judged.verify,
             },
@@ -2047,13 +2160,7 @@ impl DirectorHost {
         // `saveEverything`), still through the bounded queue.
         if let Some(io) = &self.io {
             for pending in self.save_queue.drain(..) {
-                io.submit_write_with_poi(
-                    pending.pos,
-                    pending.seq,
-                    pending.chunk,
-                    pending.entities,
-                    pending.poi,
-                );
+                pending.submit(io, &mut self.write_counters);
             }
         }
     }
@@ -2063,13 +2170,52 @@ impl DirectorHost {
     /// Take the island's encoded snapshots: queue them for writing and record
     /// the settled revision and tick. On failure (or when the tables are busy)
     /// record nothing so it is retried on a later tick.
-    fn accept_snapshots(&mut self, encoded: Vec<Encoded>, now_tick: u64) {
+    ///
+    /// 只写实体的快照（实体存盘轮）不碰方块的判脏记账；盘上还没有这个区块时改成
+    /// 整柱保存（只写实体文件，读盘时没有区块会整柱重新生成，实体那一份白写）。
+    /// 返回收下的只写实体快照数。
+    ///
+    /// Entity-only snapshots (entity-save round) leave the block bookkeeping
+    /// alone; when the chunk is not on disk yet the chunk is saved whole
+    /// instead (an entity file alone is useless: a read without the chunk
+    /// regenerates it). Returns the number of entity-only snapshots taken.
+    fn accept_snapshots(&mut self, encoded: Vec<Encoded>, now_tick: u64) -> usize {
+        let mut entity_snapshots = 0;
         for Encoded {
             pos,
             revision,
             result,
+            entities_only,
         } in encoded
         {
+            if entities_only {
+                let Some(Ok(packed)) = result else {
+                    continue;
+                };
+                // 整柱写已经排在队列里也算「盘上会有」：只写实体的快照会和它合并。
+                // A whole write already queued counts as "will be on disk": the
+                // entity-only snapshot merges with it.
+                let on_disk = self.io.as_ref().is_some_and(|io| io.has_chunk(pos))
+                    || self
+                        .save_queue
+                        .iter()
+                        .any(|queued| queued.pos == pos && !queued.entities_only);
+                if !on_disk {
+                    self.dirty_pending.insert(pos);
+                    continue;
+                }
+                let seq = self.director.allocate_save_seq();
+                self.enqueue_snapshot(PendingWrite {
+                    pos,
+                    seq,
+                    chunk: None,
+                    entities: packed.entities,
+                    poi: None,
+                    entities_only: true,
+                });
+                entity_snapshots += 1;
+                continue;
+            }
             let Some(result) = result else {
                 // 有待算光照 / 表正忙：推迟到下一刻，不记「已存」。
                 self.retry_dirty.insert(pos);
@@ -2085,19 +2231,22 @@ impl DirectorHost {
                     // （复查报告「中：snapshot_loaded 绕过队列和背压」）。
                     // Use the same bounded queue as unload saves instead of
                     // submitting straight into the unbounded IO mailbox.
-                    self.enqueue_snapshot(PendingWrite {
+                    let queued = self.enqueue_snapshot(PendingWrite {
                         pos,
                         seq,
                         chunk: packed.chunk,
                         entities: packed.entities,
                         poi: packed.poi,
+                        entities_only: false,
                     });
-                    self.pending_writes.insert(pos, seq);
-                    // 「已保存」只在 Written 回执到达时记（复查「致命 2」）：
-                    // 快照刚排进队列时记成已存会让写盘失败的改动永远不再判脏。
-                    // "Saved" is only recorded on the Written ack: recording it
-                    // at enqueue time makes a failed write never dirty again.
-                    self.acked_revisions.insert(seq, (pos, revision, 0));
+                    if let Some(seq) = queued {
+                        self.pending_writes.insert(pos, seq);
+                        // 「已保存」只在 Written 回执到达时记（复查「致命 2」）：
+                        // 快照刚排进队列时记成已存会让写盘失败的改动永远不再判脏。
+                        // "Saved" is only recorded on the Written ack: recording it
+                        // at enqueue time makes a failed write never dirty again.
+                        self.acked_revisions.insert(seq, (pos, revision, 0));
+                    }
                     self.loaded_save_tick.insert(pos, now_tick);
                     self.dirty_pending.remove(&pos);
                     // 已经重新拍成新快照了：不再每刻重复重拍，等 Written 回执再彻底清。
@@ -2108,6 +2257,7 @@ impl DirectorHost {
                 }
             }
         }
+        entity_snapshots
     }
 
     /// 关服：收回全部已加载区块、把脏快照交给 IO 线程写盘，再排空 IO 线程。
@@ -2301,13 +2451,16 @@ impl DirectorHost {
         for (pos, column) in failed_boxes {
             let seq = self.director.allocate_save_seq();
             match encode_column(pos, &column) {
-                Ok(packed) => self.enqueue_snapshot(PendingWrite {
-                    pos,
-                    seq,
-                    chunk: packed.chunk,
-                    entities: packed.entities,
-                    poi: packed.poi,
-                }),
+                Ok(packed) => {
+                    let _ = self.enqueue_snapshot(PendingWrite {
+                        pos,
+                        seq,
+                        chunk: packed.chunk,
+                        entities: packed.entities,
+                        poi: packed.poi,
+                        entities_only: false,
+                    });
+                }
                 Err(error) => {
                     tracing::error!(%error, ?pos, "could not encode a parked chunk at shutdown")
                 }
@@ -2321,13 +2474,7 @@ impl DirectorHost {
         if let Some(io) = &self.io {
             for pending in self.save_queue.drain(..) {
                 unsaved.push(pending.pos);
-                io.submit_write_with_poi(
-                    pending.pos,
-                    pending.seq,
-                    pending.chunk,
-                    pending.entities,
-                    pending.poi,
-                );
+                pending.submit(io, &mut self.write_counters);
             }
         }
         self.posts.clear();
@@ -2909,17 +3056,20 @@ impl DirectorHost {
         match encoded {
             Ok(packed) => {
                 // 不直接写盘：进 D6 匀速队列，同区块只留最新一份（F6）。
-                self.enqueue_snapshot(PendingWrite {
+                let queued = self.enqueue_snapshot(PendingWrite {
                     pos,
                     seq,
                     chunk: packed.chunk,
                     entities: packed.entities,
                     poi: packed.poi,
+                    entities_only: false,
                 });
-                self.pending_writes.insert(pos, seq);
-                // 卸载写不进已加载判脏路径；回执仍要清掉在途标记。
-                self.acked_revisions
-                    .insert(seq, (pos, ChunkRevision::default(), 0));
+                if let Some(written) = queued {
+                    self.pending_writes.insert(pos, written);
+                    // 卸载写不进已加载判脏路径；回执仍要清掉在途标记。
+                    self.acked_revisions
+                        .insert(written, (pos, ChunkRevision::default(), 0));
+                }
                 TaskResult::Saved { seq, column }
             }
             Err(error) => {
@@ -3419,7 +3569,7 @@ impl DirectorHost {
     fn absorb_io_replies(&mut self, replies: &mut Vec<Reply>) -> Vec<Event<Box<RegionColumn>>> {
         let mut done = std::mem::take(&mut self.done_scratch);
         done.clear();
-        let mut known_updates: Vec<(ChunkPos, bool, u64)> = Vec::new();
+        let mut known_updates: Vec<(ChunkPos, Option<bool>, u64)> = Vec::new();
         let mut dropped_inflight: Vec<(ChunkPos, Option<u64>)> = Vec::new();
         for reply in replies.drain(..) {
             match reply {
@@ -3466,8 +3616,19 @@ impl DirectorHost {
                     // 旧回执只清自己的 `(pos, seq)`，绝不抹掉较新的在途写（致命 1）。
                     // Only after a successful write does `known` reflect the disk;
                     // an older ack never clears a newer in-flight write (fatal 1).
-                    tracing::trace!(?pos, seq, present, "chunk write finished");
+                    tracing::trace!(?pos, seq, ?present, "chunk write finished");
                     known_updates.push((pos, present, seq));
+                    if self.entity_only_seqs.remove(&seq) {
+                        // 只写了实体那一份：方块那一侧的判脏记账不动（可能还欠一次整柱重试）。
+                        // Only the entity file was written: leave the block-side
+                        // bookkeeping alone (a whole-chunk retry may still be owed).
+                        self.consecutive_io_failures = 0;
+                        self.save_retry_after = 0;
+                        for (_, remaining) in &mut self.save_all_requests {
+                            remaining.remove(&seq);
+                        }
+                        continue;
+                    }
                     if self.pending_writes.get(&pos) == Some(&seq) {
                         self.pending_writes.remove(&pos);
                         if let Some(io) = &self.io
@@ -3524,7 +3685,16 @@ impl DirectorHost {
                     tracing::error!(%path, %error, ?pos, ?seq, "chunk IO write failed");
                     self.io_failures += 1;
                     self.consecutive_io_failures += 1;
-                    if let Some(pos) = pos {
+                    let entities_only = seq.is_some_and(|seq| self.entity_only_seqs.remove(&seq));
+                    if let Some(pos) = pos
+                        && entities_only
+                    {
+                        // 只写实体的写失败了：改成整柱重存（实体那一份也在里面），
+                        // 卸载写的记账不动。
+                        // An entity-only write failed: save the whole chunk
+                        // again (entities included); unload bookkeeping stays.
+                        self.retry_dirty.insert(pos);
+                    } else if let Some(pos) = pos {
                         dropped_inflight.push((pos, seq));
                         self.save_cooldown.remove(&pos);
                         self.pending_writes.remove(&pos);
@@ -3556,7 +3726,15 @@ impl DirectorHost {
         }
         if let Some(io) = &self.io {
             for (pos, present, seq) in known_updates {
-                io.set_known(pos, present, seq);
+                match present {
+                    Some(present) => {
+                        io.set_known(pos, present, seq);
+                    }
+                    // 这次没碰 `region/` 那一份：只清它自己的在途标记（有的话）。
+                    // The `region/` cell was not touched: only clear this
+                    // write's own in-flight mark, if any.
+                    None => io.drop_inflight(pos, Some(seq)),
+                }
             }
             for (pos, seq) in dropped_inflight {
                 io.drop_inflight(pos, seq);
@@ -3932,6 +4110,7 @@ pub(crate) fn split_plan(islands: &[&mut Island], plan: SavePlan) -> Vec<SavePla
         .iter()
         .map(|_| SavePlan {
             drain: plan.drain,
+            entities: plan.entities,
             ..SavePlan::default()
         })
         .collect();
@@ -4150,6 +4329,7 @@ mod tests {
                 chunk: Some(vec![1]),
                 entities: None,
                 poi: None,
+                entities_only: false,
             });
         }
         host.pace_saves(1);
@@ -4217,6 +4397,7 @@ mod tests {
             chunk: Some(vec![seq as u8]),
             entities: None,
             poi: None,
+            entities_only: false,
         };
         host.enqueue_snapshot(snapshot(1));
 
@@ -4247,6 +4428,7 @@ mod tests {
             chunk: Some(vec![seq as u8]),
             entities: None,
             poi: None,
+            entities_only: false,
         };
         host.enqueue_snapshot(snapshot(pos, 1));
         host.enqueue_snapshot(snapshot(other, 1));
@@ -4264,6 +4446,72 @@ mod tests {
         );
     }
 
+    /// 只写实体的快照只顶掉实体那一份：较新的只写实体快照和较旧的整柱快照合并成一份，
+    /// 方块和 POI 取整柱的，整柱的回执记账挪到合并后的序号上；迟到的较旧整柱快照
+    /// 并进已排队的较新只写实体快照。
+    ///
+    /// An entity-only snapshot supersedes only the entity file: a newer
+    /// entity-only snapshot merges with an older whole one (blocks and POI from
+    /// the whole one, its ack bookkeeping moved to the merged seq), and a late
+    /// older whole snapshot merges into a queued newer entity-only one.
+    #[test]
+    fn an_entity_only_snapshot_merges_with_a_whole_one() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        let pos = ChunkPos::new(1, 1);
+        let whole = |seq: u64| PendingWrite {
+            pos,
+            seq,
+            chunk: Some(vec![seq as u8]),
+            entities: Some(vec![100 + seq as u8]),
+            poi: Some(vec![200 + seq as u8]),
+            entities_only: false,
+        };
+        let entities_only = |seq: u64| PendingWrite {
+            pos,
+            seq,
+            chunk: None,
+            entities: Some(vec![100 + seq as u8]),
+            poi: None,
+            entities_only: true,
+        };
+        assert_eq!(host.enqueue_snapshot(whole(1)), Some(1));
+        host.pending_writes.insert(pos, 1);
+        host.acked_revisions
+            .insert(1, (pos, ChunkRevision::default(), 0));
+        assert_eq!(host.enqueue_snapshot(entities_only(2)), Some(2));
+        assert_eq!(host.save_queue.len(), 1);
+        let merged = &host.save_queue[0];
+        assert_eq!(merged.seq, 2);
+        assert!(!merged.entities_only, "合并后是整柱写");
+        assert_eq!(merged.chunk, Some(vec![1]));
+        assert_eq!(merged.poi, Some(vec![201]));
+        assert_eq!(merged.entities, Some(vec![102]));
+        assert_eq!(host.pending_writes.get(&pos), Some(&2));
+        assert!(host.acked_revisions.contains_key(&2) && !host.acked_revisions.contains_key(&1));
+        assert!(host.entity_only_seqs.is_empty());
+
+        // 迟到的较旧整柱快照补进已排队的较新只写实体快照。
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        assert_eq!(host.enqueue_snapshot(entities_only(5)), Some(5));
+        assert!(host.entity_only_seqs.contains(&5));
+        assert_eq!(host.enqueue_snapshot(whole(4)), Some(5));
+        let merged = &host.save_queue[0];
+        assert!(!merged.entities_only);
+        assert_eq!(merged.chunk, Some(vec![4]));
+        assert_eq!(merged.entities, Some(vec![105]), "实体取较新的");
+        assert!(host.entity_only_seqs.is_empty());
+        // 较新的整柱快照整条顶掉较旧的只写实体快照。
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        host.enqueue_snapshot(entities_only(7));
+        assert_eq!(host.enqueue_snapshot(whole(8)), Some(8));
+        assert_eq!(host.save_queue.len(), 1);
+        assert!(!host.save_queue[0].entities_only);
+        assert!(host.entity_only_seqs.is_empty());
+        // 迟到的较旧只写实体快照被较新的整柱快照整条顶掉。
+        assert_eq!(host.enqueue_snapshot(entities_only(6)), None);
+        assert_eq!(host.save_queue[0].entities, Some(vec![108]));
+    }
+
     /// F6：积压到上限触发背压，收回请求整批留到下一刻。
     /// F6: hitting a cap defers reclaims to the next tick.
     #[test]
@@ -4276,6 +4524,7 @@ mod tests {
                 chunk: Some(vec![1]),
                 entities: None,
                 poi: None,
+                entities_only: false,
             });
         }
         assert!(host.save_backpressure());
@@ -4369,6 +4618,7 @@ mod tests {
             chunk: Some(vec![1]),
             entities: None,
             poi: None,
+            entities_only: false,
         });
 
         host.pace_saves(1);
@@ -4399,6 +4649,7 @@ mod tests {
                 chunk: Some(vec![2]),
                 entities: None,
                 poi: None,
+                entities_only: false,
             });
             host.pace_saves(2 + u64::from(i));
             let _ = host.io().unwrap().flush(); // 故意写失败，flush 如实报 Err，只当同步点
@@ -4501,6 +4752,7 @@ mod tests {
             chunk: Some(vec![7]),
             entities: None,
             poi: None,
+            entities_only: false,
         });
         host.parking.park(pos, column);
 

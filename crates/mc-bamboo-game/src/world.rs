@@ -2052,7 +2052,10 @@ impl World {
         let parked = self.master.host.parked_count() as u64;
         let in_pool = self.master.host.compute_in_pool() as u64;
         let backlog = self.master.host.compute_backlog() as u64;
+        let writes = self.master.host.take_write_counters();
         let profiler = self.profiler();
+        profiler.record(Metric::StorageWrites, writes.writes);
+        profiler.record(Metric::StorageWriteBytes, writes.bytes);
         profiler.record(Metric::ChunksDelivered, delivered as u64);
         profiler.record(Metric::ChunksReclaimed, reclaimed as u64);
         profiler.record(Metric::ParkedChunks, parked);

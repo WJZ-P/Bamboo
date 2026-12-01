@@ -20,9 +20,7 @@ use mc_bamboo_blocks::{
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
 use mc_bamboo_data::{BlockAncestor, blocks};
-use mc_bamboo_world::{
-    MIN_Y, SECTION_SIZE, light::SectionPos, palette::PaletteView, poi::PoiStore, store::ChunkStore,
-};
+use mc_bamboo_world::{light::SectionPos, poi::PoiStore, store::ChunkStore};
 
 use crate::tick_levels::TickLevels;
 
@@ -53,12 +51,12 @@ pub(crate) struct ReadOnlyWorld<'a> {
     /// 潜影盒按开盖进度算出的碰撞形状。`collect_block_collisions` 用它让两种驱动
     /// 读到同一份方块实体事实。
     pub(crate) shulker_box_shapes: BTreeMap<BlockPos, Aabb>,
-    /// 世界里漏斗方块的位置。没有漏斗时物品不发 `SuckIntoHopper` 命令。
-    pub(crate) hopper_positions: BTreeSet<BlockPos>,
     /// 算阶段开始时拷下来的容器槽位快照（位置升序）。铜傀儡的只读查询读这一份；
     /// 精确驱动读当前容器表，两种驱动在「同一刻两只傀儡碰同一个箱子」时可能不同。
+    /// 只有铜傀儡读它，岛上没有铜傀儡时不拷（空表）。
     ///
-    /// Start-of-tick container snapshot for the copper golem's read-only queries.
+    /// Start-of-tick container snapshot for the copper golem's read-only
+    /// queries; only copper golems read it, so it stays empty without one.
     pub(crate) container_snapshot: Vec<(BlockPos, Vec<mc_bamboo_protocol::item::ItemStack>)>,
     /// 算阶段开始时拷下来的箱子开盖人数快照（位置升序），和槽位快照同序。
     pub(crate) container_open_counts: Vec<(BlockPos, i32)>,
@@ -344,20 +342,20 @@ pub(crate) fn precipitation_facts(
 }
 
 impl ReadOnlyWorld<'_> {
-    /// 这片格子里有没有漏斗。和精确模式一致地按方块表逐格判定，位置集合只作为
-    /// 「这一刻开始时漏斗在哪」的短路；模板共用一份内容，也按 (0,0) 登记了。
+    /// 这片格子里有没有漏斗。和精确模式一致地按方块表逐格判定：算阶段里方块不变，
+    /// 用不着每刻开头扫一遍全部已加载区块的调色板先记下漏斗在哪。
+    ///
+    /// Whether any hopper is in this box, checked cell by cell on the block
+    /// table like the precise driver. Blocks do not change during the compute
+    /// phase, so there is no need to scan every loaded palette for hoppers first.
     fn any_hopper_in(&self, min: BlockPos, max: BlockPos) -> bool {
-        let is_hopper = |pos: BlockPos| {
-            let cached = self.hopper_positions.contains(&pos)
-                || self.hopper_positions.contains(&BlockPos::new(
-                    pos.x.rem_euclid(SECTION_SIZE),
-                    pos.y,
-                    pos.z.rem_euclid(SECTION_SIZE),
-                ));
-            cached || self.block_state(pos).is_a(BlockAncestor::HopperBlock)
-        };
         (min.y..=max.y).any(|y| {
-            (min.z..=max.z).any(|z| (min.x..=max.x).any(|x| is_hopper(BlockPos::new(x, y, z))))
+            (min.z..=max.z).any(|z| {
+                (min.x..=max.x).any(|x| {
+                    self.block_state(BlockPos::new(x, y, z))
+                        .is_a(BlockAncestor::HopperBlock)
+                })
+            })
         })
     }
 }
@@ -371,49 +369,6 @@ const _: () = {
     const fn assert_sync<T: Sync>() {}
     assert_sync::<ChunkStore>();
 };
-
-/// 算阶段开头从改过的区块里拷出漏斗方块的位置：先看段调色板，段里根本没有
-/// 漏斗状态就跳过整段。没有漏斗时物品不会发 `SuckIntoHopper` 命令；精确模式
-/// 仍然逐格扫，但判定结果和这里一致。
-pub(crate) fn hopper_positions(chunks: &ChunkStore) -> BTreeSet<BlockPos> {
-    let mut found = BTreeSet::new();
-    let mut scan = |chunk_pos: mc_bamboo_core::ChunkPos, chunk: &mc_bamboo_world::chunk::Chunk| {
-        for (section_index, section) in chunk.sections().iter().enumerate() {
-            let has_hopper = match section.blocks().palette() {
-                // 全局调色板里存的是全局状态 ID，没法只看表就排除，逐格扫。
-                PaletteView::Global => true,
-                PaletteView::Single(state) => BlockState(state).is_a(BlockAncestor::HopperBlock),
-                PaletteView::Indirect(table) => table
-                    .iter()
-                    .any(|&state| BlockState(state).is_a(BlockAncestor::HopperBlock)),
-            };
-            if !has_hopper {
-                continue;
-            }
-            let base_y = MIN_Y + section_index as i32 * SECTION_SIZE;
-            let origin_x = chunk_pos.x * SECTION_SIZE;
-            let origin_z = chunk_pos.z * SECTION_SIZE;
-            for y in 0..SECTION_SIZE {
-                for z in 0..SECTION_SIZE {
-                    for x in 0..SECTION_SIZE {
-                        let index = ((y as usize) << 8) | ((z as usize) << 4) | x as usize;
-                        let state = section.blocks().get(index);
-                        if BlockState(state).is_a(BlockAncestor::HopperBlock) {
-                            found.insert(BlockPos::new(origin_x + x, base_y + y, origin_z + z));
-                        }
-                    }
-                }
-            }
-        }
-    };
-    // 模板是所有没改过的区块共用的内容，也要查一遍：按 (0,0) 登记，其余
-    // 未改区块由 `any_hopper_in` 的逐格兜底覆盖。
-    scan(mc_bamboo_core::ChunkPos::new(0, 0), chunks.template());
-    for (pos, chunk) in chunks.edited_chunks() {
-        scan(pos, chunk);
-    }
-    found
-}
 
 /// 算阶段开头从方块实体表里拷出的形状。表本身不是 `Sync`，算阶段借不到它。
 #[derive(Debug, Default)]
@@ -499,7 +454,6 @@ mod tests {
                 open_shulker_boxes: BTreeSet::new(),
                 moving_piston_shapes: BTreeMap::new(),
                 shulker_box_shapes: BTreeMap::new(),
-                hopper_positions: BTreeSet::new(),
                 container_snapshot: Vec::new(),
                 container_open_counts: Vec::new(),
                 world_border: region.global.world_border.clone(),
@@ -570,7 +524,6 @@ mod tests {
                 open_shulker_boxes: BTreeSet::new(),
                 moving_piston_shapes: BTreeMap::new(),
                 shulker_box_shapes: BTreeMap::new(),
-                hopper_positions: BTreeSet::new(),
                 container_snapshot: Vec::new(),
                 container_open_counts: Vec::new(),
                 world_border: region.global.world_border.clone(),

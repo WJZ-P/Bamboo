@@ -93,6 +93,14 @@ pub struct RegionColumn {
     /// vanilla 26.3 cannot read: the column is marked dirty on delivery so the next save
     /// rewrites it.
     legacy_block_states: bool,
+    /// 收回时实体那一份还欠一次存盘（实体改动只等实体存盘轮，不让区块变脏）：
+    /// 这样的盒子不算原样，卸载一定写盘，否则盘上的旧实体会回来。
+    ///
+    /// At reclaim the entity file still owed a save (entity changes wait for
+    /// the entity-save round instead of dirtying the chunk). Such a box is
+    /// never pristine and its unload always writes, or the stale entities on
+    /// disk would come back.
+    entities_changed: bool,
 }
 
 /// 组装盒子之前攒齐的几张表。`ChunkBlockEntities` / `ChunkRedstone` 没有 `Default`，
@@ -128,6 +136,7 @@ impl Parts {
             poi: self.poi,
             poi_version_changed: self.poi_version_changed,
             legacy_block_states: false,
+            entities_changed: false,
         })
     }
 }
@@ -294,7 +303,8 @@ impl ChunkBundle for RegionColumn {
             && self.books.is_empty()
             && self.entities.is_empty()
             && self.poi.is_empty()
-            && !self.poi_version_changed;
+            && !self.poi_version_changed
+            && !self.entities_changed;
         let result = upper_empty && self.column.untouched();
         // 调试构建里用逐项比较复核：哪条写路径没换版本号，测试会立刻炸出来。
         debug_assert!(
@@ -330,6 +340,7 @@ impl RegionColumn {
             poi: PoiColumn::default(),
             poi_version_changed: false,
             legacy_block_states: false,
+            entities_changed: false,
         }
     }
 
@@ -348,6 +359,7 @@ impl RegionColumn {
             poi: parts.poi,
             poi_version_changed: parts.poi_version_changed,
             legacy_block_states: false,
+            entities_changed: false,
         })
     }
 
@@ -398,6 +410,7 @@ impl RegionColumn {
         self.poi = source.poi;
         self.poi_version_changed = source.poi_version_changed;
         self.legacy_block_states = source.legacy_block_states;
+        self.entities_changed = source.entities_changed;
     }
 
     /// 生成期刷怪的结果放进这个盒子（官方 `ProtoChunk.addEntity`）。和读盘的行一样，
@@ -725,7 +738,11 @@ impl Region {
 
         Ok(parts
             .into_iter()
-            .map(|(pos, part)| (pos, part.finish()))
+            .map(|(pos, part)| {
+                let mut column = part.finish();
+                column.entities_changed = self.dirty.forget_entities(pos);
+                (pos, column)
+            })
             .collect())
     }
 
@@ -766,6 +783,7 @@ impl Region {
             poi,
             poi_version_changed,
             legacy_block_states,
+            entities_changed,
         } = *column;
         #[cfg(feature = "pipeline-bench")]
         let storage_measure =
@@ -783,6 +801,11 @@ impl Region {
         // writes `{ id, properties }`.
         if legacy_block_states {
             self.dirty.mark(pos);
+        }
+        // 收回时还欠实体存盘、盒子又没写盘就回来了：照样欠着。
+        // The box came back before its owed entity save was written: still owed.
+        if entities_changed {
+            self.dirty.mark_entities(pos);
         }
         self.profiler.end_sub();
 
@@ -885,6 +908,22 @@ impl Region {
         // an unload save writes, so pending work never changes the snapshot.
         let parts = super::content_snapshot::BorrowedParts::build(self, pos)?;
         Some(crate::chunk_codec::encode_parts(pos, &parts))
+    }
+
+    /// 只给一个仍加载的区块的实体那一份拍快照（实体存盘轮），不碰方块、不改状态。
+    /// 外层 `None` 表示区块没加载；内层 `None` 表示没有实体（删掉 `entities/` 那一格）。
+    /// 字节和整柱快照里的实体那一份相同。
+    ///
+    /// Snapshot only the entity file of a still-loaded chunk (entity-save
+    /// round), touching neither blocks nor state. The outer `None` means not
+    /// loaded; the inner `None` means no entities (delete the `entities/`
+    /// cell). Same bytes as the entity part of a whole-chunk snapshot.
+    pub(crate) fn encode_loaded_entities(&self, pos: ChunkPos) -> Option<Option<Vec<u8>>> {
+        if !self.chunks.is_loaded(pos) {
+            return None;
+        }
+        let entities = self.entities.snapshot_chunk(pos)?;
+        Some(crate::chunk_codec::encode_entities(pos, &entities))
     }
 }
 

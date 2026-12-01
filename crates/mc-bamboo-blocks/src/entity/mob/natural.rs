@@ -17,7 +17,7 @@
 //! biome table, check distance/light/block/collision rules, then `finalizeSpawn` and
 //! spawn the group. Random draws follow vanilla order.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use mc_bamboo_core::{Axis, BlockPos, ChunkPos, LightLayer, Vec3, mth};
 use mc_bamboo_data::BlockAncestor;
@@ -30,7 +30,7 @@ use super::timing::record_structure_query;
 use super::{MobType, spawn};
 use crate::{
     entity::{
-        Entity, EntityUid,
+        Entity,
         ctx::{BlockView, PlayerView},
         store::KindPublic,
     },
@@ -102,10 +102,16 @@ pub struct SpawnState {
     spawnable_chunk_count: i32,
     counts: [i32; 8],
     potential: Vec<PointCharge>,
-    /// 每名玩家每类的计数，`LocalMobCapCalculator.playerMobCounts`。
-    player_counts: BTreeMap<EntityUid, [i32; 8]>,
+    /// 每名玩家每类的计数，`LocalMobCapCalculator.playerMobCounts`；下标和 `players` 对齐。
+    /// Per-player per-category counts, indexed like `players`.
+    player_counts: Vec<[i32; 8]>,
     /// 这一刻的玩家快照，`ChunkMap.getPlayersCloseForSpawning` 用它。
     players: Vec<PlayerView>,
+    /// `LocalMobCapCalculator.playersNearChunk`：区块附近的玩家（`players` 的下标），
+    /// 一刻之内第一次问到时算、之后照抄（官方同样 `computeIfAbsent`）。
+    /// The players near each chunk (indices into `players`), computed on first
+    /// use within the tick and reused, like vanilla's `computeIfAbsent`.
+    players_near: HashMap<ChunkPos, Vec<u32>>,
     /// 上一个查询点，`SpawnState.lastCheckedPos` / `lastCheckedType` / `lastCharge`。
     last_checked_pos: Option<BlockPos>,
     last_checked_type: Option<MobType>,
@@ -126,8 +132,9 @@ impl SpawnState {
             spawnable_chunk_count,
             counts: [0; 8],
             potential: Vec::new(),
-            player_counts: BTreeMap::new(),
+            player_counts: Vec::new(),
             players: Vec::new(),
+            players_near: HashMap::new(),
             last_checked_pos: None,
             last_checked_type: None,
             last_charge: 0.0,
@@ -137,6 +144,7 @@ impl SpawnState {
                 state.players.push(*player);
             }
         });
+        state.player_counts = vec![[0; 8]; state.players.len()];
         let entities = world.level().entities_table();
         for uid in entities.ids() {
             let Some(public) = entities.public_at(uid) else {
@@ -194,12 +202,19 @@ impl SpawnState {
     }
 
     /// `canSpawnForCategoryLocal`：附近没有玩家时为假，和官方一样。
-    fn can_spawn_for_category_local(&self, category: MobCategory, chunk: ChunkPos) -> bool {
-        self.players_close_to(chunk).into_iter().any(|player| {
-            self.player_counts
-                .get(&player.uid)
-                .is_none_or(|counts| counts[category.index()] < category.facts().max_instances)
-        })
+    fn can_spawn_for_category_local(&mut self, category: MobCategory, chunk: ChunkPos) -> bool {
+        let max = category.facts().max_instances;
+        let Self {
+            players_near,
+            players,
+            player_counts,
+            ..
+        } = self;
+        players_near
+            .entry(chunk)
+            .or_insert_with(|| players_close_to(players, chunk))
+            .iter()
+            .any(|&index| player_counts[index as usize][category.index()] < max)
     }
 
     fn add_charge(&mut self, pos: BlockPos, charge: f64) {
@@ -223,18 +238,19 @@ impl SpawnState {
 
     /// `LocalMobCapCalculator.addMob`：这个区块附近的每名玩家，这一类的计数 +1。
     fn add_mob(&mut self, chunk: ChunkPos, category: MobCategory) {
-        for player in self.players_close_to(chunk) {
-            self.player_counts.entry(player.uid).or_insert([0; 8])[category.index()] += 1;
-        }
-    }
-
-    /// 区块附近的玩家（`ChunkMap.getPlayersCloseForSpawning`）。
-    fn players_close_to(&self, chunk: ChunkPos) -> Vec<PlayerView> {
-        self.players
+        let Self {
+            players_near,
+            players,
+            player_counts,
+            ..
+        } = self;
+        for &index in players_near
+            .entry(chunk)
+            .or_insert_with(|| players_close_to(players, chunk))
             .iter()
-            .filter(|player| is_close_to_spawn_chunk(player.position, chunk))
-            .copied()
-            .collect()
+        {
+            player_counts[index as usize][category.index()] += 1;
+        }
     }
 
     /// `SpawnState.canSpawn`：刷怪代价的检查。通过时把这一点记下来给 `after_spawn` 用。
@@ -272,6 +288,17 @@ impl SpawnState {
 
 fn chunk_at(pos: BlockPos) -> ChunkPos {
     ChunkPos::new(pos.x >> 4, pos.z >> 4)
+}
+
+/// 区块附近的玩家（`ChunkMap.getPlayersCloseForSpawning`），返回 `players` 的下标。
+/// The players near a chunk (`ChunkMap.getPlayersCloseForSpawning`), as indices into `players`.
+fn players_close_to(players: &[PlayerView], chunk: ChunkPos) -> Vec<u32> {
+    players
+        .iter()
+        .enumerate()
+        .filter(|(_, player)| is_close_to_spawn_chunk(player.position, chunk))
+        .map(|(index, _)| index as u32)
+        .collect()
 }
 
 /// 一刻的刷怪参数，`ServerChunkCache.tickChunks` 从游戏规则和玩家表算出来的部分。
@@ -1425,6 +1452,68 @@ mod tests {
             team: None,
             combat: Default::default(),
             effects: Default::default(),
+        }
+    }
+
+    /// 按区块缓存的附近玩家名单和每次现算的相同，按它加的计数也相同。
+    /// The cached near-chunk player lists equal a fresh filter, and so do the
+    /// counts added through them.
+    #[test]
+    fn cached_near_players_match_a_fresh_filter() {
+        let mut seed = 5_u64;
+        let mut next = |bound: f64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64 * bound
+        };
+        for (count, spread) in [(9, 100.0), (30, 600.0), (120, 3000.0), (60, 20_000.0)] {
+            let players: Vec<PlayerView> = (0..count)
+                .map(|uid| {
+                    player(
+                        uid,
+                        Vec3::new(
+                            next(spread) - spread / 2.0,
+                            next(100.0),
+                            next(spread) - spread / 2.0,
+                        ),
+                    )
+                })
+                .collect();
+            let mut state = SpawnState {
+                spawnable_chunk_count: 1,
+                counts: [0; 8],
+                potential: Vec::new(),
+                player_counts: vec![[0; 8]; players.len()],
+                players: players.clone(),
+                players_near: HashMap::new(),
+                last_checked_pos: None,
+                last_checked_type: None,
+                last_charge: 0.0,
+            };
+            let mut expected_total = 0;
+            for _ in 0..2000 {
+                let x = next(spread * 1.5) - spread * 0.75;
+                let z = next(spread * 1.5) - spread * 0.75;
+                let chunk = ChunkPos::new((x / 16.0).floor() as i32, (z / 16.0).floor() as i32);
+                let near = players_close_to(&players, chunk);
+                let max = MobCategory::Monster.facts().max_instances;
+                let expected = near
+                    .iter()
+                    .any(|&index| state.player_counts[index as usize][0] < max);
+                assert_eq!(
+                    state.can_spawn_for_category_local(MobCategory::Monster, chunk),
+                    expected
+                );
+                state.add_mob(chunk, MobCategory::Monster);
+                expected_total += near.len();
+            }
+            // 缓存过的附近玩家名单和现算的一样，计数也照它加。
+            for (chunk, near) in &state.players_near {
+                assert_eq!(near, &players_close_to(&players, *chunk));
+            }
+            let total: i32 = state.player_counts.iter().map(|counts| counts[0]).sum();
+            assert_eq!(total as usize, expected_total);
         }
     }
 

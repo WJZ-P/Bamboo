@@ -223,10 +223,31 @@ pub(crate) fn encode_parts(parts: &impl EncodeParts, pos: ChunkPos) -> Result<En
     extra.raw_block_entities = Some(merged);
     let chunk = chunk_nbt::encode(column, &extra)?;
 
-    // 3. 实体文件：三种建模实体 + 不认识的类型整条原样保留。乘客嵌在载具的
-    //    `Passengers` 里（官方 `Entity.save`），不单独成行。
+    // 3. 实体文件。
+    let entities = encode_entity_file(
+        pos,
+        parts.entity_rows(),
+        parts.preserved_entities(),
+        &mut problems,
+    );
+    Ok(EncodedChunk { chunk, entities })
+}
+
+/// 编实体那一份（`entities/` 里的一格）：三种建模实体 + 不认识的类型整条原样保留。
+/// 整柱存盘和只存实体的快照共用这一段。没有实体时是 `None`（官方 `STORE_EMPTY`）。
+///
+/// Encode the entity file (one `entities/` cell): the modeled entities plus
+/// unknown types preserved verbatim. Whole-chunk saves and entity-only
+/// snapshots share this. `None` when there are no entities (vanilla
+/// `STORE_EMPTY`).
+pub(crate) fn encode_entity_file(
+    pos: ChunkPos,
+    rows: &[EntityRow],
+    preserved: &[Tag],
+    problems: &mut Vec<Problem>,
+) -> Option<Tag> {
+    //    乘客嵌在载具的 `Passengers` 里（官方 `Entity.save`），不单独成行。
     let mut file = EntityFile::empty(pos);
-    let rows = parts.entity_rows();
     let by_uid: BTreeMap<EntityUid, EntityRow> = rows
         .iter()
         .map(|row| (row.public.uid, row.clone()))
@@ -272,12 +293,8 @@ pub(crate) fn encode_parts(parts: &impl EncodeParts, pos: ChunkPos) -> Result<En
             }),
         }
     }
-    file.preserved_entities
-        .extend(parts.preserved_entities().iter().cloned());
-    Ok(EncodedChunk {
-        chunk,
-        entities: file.encode(),
-    })
+    file.preserved_entities.extend(preserved.iter().cloned());
+    file.encode()
 }
 
 /// 编一个方块实体条目建模的键（还没和读盘原样保留的条目合并）。整柱存盘和

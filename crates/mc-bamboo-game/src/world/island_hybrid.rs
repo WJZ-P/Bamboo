@@ -1278,6 +1278,7 @@ impl World {
             encode,
             metrics,
             drain,
+            entities,
             #[cfg(test)]
             verify,
         } = plan;
@@ -1290,6 +1291,7 @@ impl World {
                     id,
                     SavePlan {
                         drain,
+                        entities,
                         ..SavePlan::default()
                     },
                 )

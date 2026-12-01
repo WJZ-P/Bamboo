@@ -62,7 +62,7 @@ pub(crate) fn on_set(
         return;
     }
     if let Some(entity) = region.entities.public_at(uid) {
-        region.dirty.mark(entity.chunk_position());
+        region.dirty.mark_entities(entity.chunk_position());
     }
     if !command.is_empty() {
         let key = if enabled {
@@ -78,7 +78,7 @@ pub(crate) fn on_set(
 pub(crate) fn perform(global: &mut Global, region: &mut Region, activation: CommandActivation) {
     let enabled = region.global.command_blocks_work;
     if let Some(entity) = region.entities.public_at(activation.entity) {
-        region.dirty.mark(entity.chunk_position());
+        region.dirty.mark_entities(entity.chunk_position());
     }
     let Some((line, track_output)) = region
         .entities
