@@ -51,7 +51,7 @@ const LOG_TAIL: usize = 60;
 /// `--show` 的默认值。
 const DEFAULT_SHOW: usize = 3;
 
-const USAGE: &str = "usage: oracle <java> [--cases N] [--seed S] [--only <block or class>] [--pure] [--case I] [--show N] [--show-blocked] [--rule name=value] [--weather clear|rain|thunder] [--clock-ticks N] [--redstone-cache]";
+const USAGE: &str = "usage: oracle <java> [--cases N] [--seed S] [--only <block or class>] [--pure] [--case I] [--show N] [--show-blocked] [--rule name=value] [--weather clear|rain|thunder] [--clock-ticks N] [--dimension overworld|the_nether|the_end] [--redstone-cache]";
 
 /// 不比较的内容。每一条都有原因，第 4 章要求排除的内容进最后的报告。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -140,7 +140,8 @@ impl Rule {
                 "case: the official code asked for a position derived random source"
             }
             Self::Explosion => {
-                "case: explosions are out of scope (respawn anchor in the overworld)"
+                "case: explosions in random cases are out of scope (respawn anchors outside \
+                 the Nether, beds in the Nether and the End); the fixed dimension cases run them"
             }
             Self::Worldgen => {
                 "case: the official code reached world generation Bamboo does not place live \
@@ -322,7 +323,8 @@ impl Options {
         let mut args = args.iter();
         while let Some(&arg) = args.next() {
             match arg {
-                "--cases" | "--seed" | "--only" | "--case" | "--weather" | "--clock-ticks" => {
+                "--cases" | "--seed" | "--only" | "--case" | "--weather" | "--clock-ticks"
+                | "--dimension" => {
                     let value = args.next().ok_or(USAGE)?;
                     options
                         .forwarded
@@ -369,7 +371,11 @@ impl Options {
     fn rerun_args(&self) -> String {
         let mut args = Vec::new();
         for pair in self.forwarded.chunks(2) {
-            if pair[0] == "--only" || pair[0] == "--weather" || pair[0] == "--clock-ticks" {
+            if pair[0] == "--only"
+                || pair[0] == "--weather"
+                || pair[0] == "--clock-ticks"
+                || pair[0] == "--dimension"
+            {
                 args.extend_from_slice(pair);
             }
         }
@@ -468,14 +474,20 @@ pub fn run(command: Command, args: &[&str]) -> Result<(), String> {
     }
     // 没有 --weather / --clock-ticks 时依次跑晴天、下雨、打雷、夜晚四批，
     // 晴天题和以前完全一样。显式给了其中任一项就只跑用户指定的那一批。
+    // 下界和末地没有天气、时间固定，只跑一批。
     //
     // With neither --weather nor --clock-ticks, run clear, rain, thunder and
     // night batches; the clear batch is unchanged. Any explicit weather or
-    // clock option selects just that one batch.
-    let weather_batches: Vec<Vec<String>> = if options
-        .forwarded
-        .chunks(2)
-        .any(|pair| pair[0] == "--weather" || pair[0] == "--clock-ticks")
+    // clock option selects just that one batch. The Nether and the End have
+    // neither weather nor a day cycle, so they run one batch.
+    let other_dimension = options.forwarded.chunks(2).any(|pair| {
+        pair[0] == "--dimension" && !matches!(pair[1].as_str(), "overworld" | "minecraft:overworld")
+    });
+    let weather_batches: Vec<Vec<String>> = if other_dimension
+        || options
+            .forwarded
+            .chunks(2)
+            .any(|pair| pair[0] == "--weather" || pair[0] == "--clock-ticks")
     {
         Vec::new()
     } else {

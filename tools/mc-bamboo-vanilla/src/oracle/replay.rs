@@ -136,6 +136,8 @@ struct OracleLevel {
     sky_darken: i32,
     /// 题面的方块光；与官方假世界的 `getBrightness(BLOCK, pos)` 一致。
     block_brightness: i32,
+    /// 题面的维度（`--dimension`），方块逻辑的维度规则读它。
+    dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
     /// 假世界的降水条件：平原、海平面 63、按位置算真实官方温度。
     precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate,
 }
@@ -262,7 +264,12 @@ fn sky_darken_of(header: &Header) -> Result<i32, String> {
         weather.thunder_level,
         weather.thunder_level,
     );
-    let darken = mc_bamboo_blocks::sky::sky_darken(header.clock_ticks, rain, thunder);
+    let darken = mc_bamboo_blocks::sky::sky_darken_in(
+        header.dimension()?,
+        header.clock_ticks,
+        rain,
+        thunder,
+    );
     if darken != header.sky_darken {
         return Err(format!(
             "header skyDarken {} != Bamboo {} (clock {}, weather {:?})",
@@ -335,6 +342,7 @@ impl OracleLevel {
             block_weather: weather_of(header)?,
             sky_darken: sky_darken_of(header)?,
             block_brightness: header.block_brightness,
+            dimension: header.dimension()?,
             precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(
                 mc_bamboo_data::registries::biome::PLAINS,
             ),
@@ -591,6 +599,10 @@ impl Level for OracleLevel {
     }
 
     /// `Level.getSkyDarken()`：题面给定的主世界时钟和天气按官方公式算出。
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        self.dimension
+    }
+
     fn sky_darken(&self) -> i32 {
         self.sky_darken
     }
@@ -1035,6 +1047,7 @@ fn actor_of(action: &Action, names: &Names) -> Result<Actor, String> {
         //
         // The fake player is creative and has no permissions, so `canUseGameMasterBlocks` is false.
         can_use_game_master_blocks: false,
+        respawn: None,
     })
 }
 
@@ -1385,6 +1398,8 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::ExtinguishPlayer { .. }
             | Effect::TargetBlockHit { .. }
             | Effect::SleepInBed { .. }
+            // 重生锚设重生点落在玩家身上，声音另外比较。
+            | Effect::RespawnAnchorSetSpawn { .. }
             // 进度触发器的记账效应不属于方块题，游戏层单独处理。
             | Effect::BredAnimals { .. }
             | Effect::SummonedEntity { .. }
@@ -1534,6 +1549,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::ExtinguishPlayer { .. }
             | Effect::TargetBlockHit { .. }
             | Effect::SleepInBed { .. }
+            | Effect::RespawnAnchorSetSpawn { .. }
             | Effect::BredAnimals { .. }
             | Effect::SummonedEntity { .. }
             | Effect::KilledByArrow { .. }
@@ -1621,6 +1637,7 @@ mod tests {
             block_weather: mc_bamboo_blocks::BlockWeather::CLEAR,
             sky_darken: 0,
             block_brightness: 15,
+            dimension: &mc_bamboo_data::dimension::OVERWORLD,
             precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(
                 mc_bamboo_data::registries::biome::PLAINS,
             ),

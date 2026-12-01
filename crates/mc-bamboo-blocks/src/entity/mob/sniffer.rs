@@ -547,12 +547,12 @@ fn can_dig(cx: &mut Cx) -> bool {
 ///
 /// A dug position is not dug again: a matching `GlobalPos` in
 /// `SNIFFER_EXPLORED_POSITIONS` skips it.
-fn already_explored(memories: &Memories, pos: BlockPos) -> bool {
+fn already_explored(memories: &Memories, dimension: &str, pos: BlockPos) -> bool {
     memories
         .global_pos_list(SnifferExploredPositions)
         .is_some_and(|list| {
             list.iter()
-                .any(|gp| gp.dimension == "minecraft:overworld" && gp.pos == pos)
+                .any(|gp| gp.dimension == dimension && gp.pos == pos)
         })
 }
 
@@ -568,7 +568,7 @@ fn can_dig_at(cx: &mut Cx, pos: BlockPos) -> bool {
     {
         return false;
     }
-    if already_explored(cx.memories, pos) {
+    if already_explored(cx.memories, view.dimension().key, pos) {
         return false;
     }
     let nav = living::nav_mob(cx.me, cx.mob, view);
@@ -651,7 +651,7 @@ fn store_explored_position(cx: &mut Cx, explored: bool) {
     list.insert(
         0,
         mc_bamboo_protocol::components::value::GlobalPos {
-            dimension: "minecraft:overworld".to_owned(),
+            dimension: cx.dimension_key().to_owned(),
             pos: cx.me.on_pos(cx.ctx.blocks(), 0.2),
         },
     );
@@ -819,10 +819,12 @@ mod tests {
     #[test]
     fn explored_positions_are_not_diggable_again() {
         use mc_bamboo_protocol::components::value::GlobalPos;
+        const OVERWORLD_KEY: &str = "minecraft:overworld";
+        const NETHER_KEY: &str = "minecraft:the_nether";
 
         let dug = BlockPos::new(3, 63, -5);
         let mut fresh = brain();
-        assert!(!already_explored(&fresh.memories, dug));
+        assert!(!already_explored(&fresh.memories, OVERWORLD_KEY, dug));
         fresh.memories.set(
             SnifferExploredPositions,
             MemoryValue::GlobalPosList(vec![GlobalPos {
@@ -830,8 +832,12 @@ mod tests {
                 pos: dug,
             }]),
         );
-        assert!(already_explored(&fresh.memories, dug));
-        assert!(!already_explored(&fresh.memories, BlockPos::new(4, 63, -5)));
+        assert!(already_explored(&fresh.memories, OVERWORLD_KEY, dug));
+        assert!(!already_explored(
+            &fresh.memories,
+            OVERWORLD_KEY,
+            BlockPos::new(4, 63, -5)
+        ));
 
         let mut other_dimension = brain();
         other_dimension.memories.set(
@@ -841,6 +847,13 @@ mod tests {
                 pos: dug,
             }]),
         );
-        assert!(!already_explored(&other_dimension.memories, dug));
+        assert!(!already_explored(
+            &other_dimension.memories,
+            OVERWORLD_KEY,
+            dug
+        ));
+        // 在下界的嗅探兽认得自己在下界记下的位置。
+        // A sniffer in the Nether recognises positions it recorded there.
+        assert!(already_explored(&other_dimension.memories, NETHER_KEY, dug));
     }
 }

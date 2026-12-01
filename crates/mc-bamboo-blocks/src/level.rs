@@ -1723,15 +1723,22 @@ pub trait Level: LevelSideState + LevelEntities {
         !self.dimension_has_fixed_time() && self.sky_darken() < 4
     }
 
-    /// `DimensionType.hasFixedTime()`。主世界为假。
+    /// `DimensionType.hasFixedTime()`：读 [`Level::dimension`]。主世界为假，下界和末地为真。
+    ///
+    /// `DimensionType.hasFixedTime()` from [`Level::dimension`]: false in the overworld,
+    /// true in the Nether and the End.
     fn dimension_has_fixed_time(&self) -> bool {
-        false
+        self.dimension().has_fixed_time
     }
 
-    /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`：主世界的时间线和天气层。
+    /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`：`day` 时间线（只有主世界有）和天气层。
+    /// 没有天气的维度主控发布的是晴天，天气层自然不起作用。
     /// 对拍夹具可以直接给官方那一侧算出的布尔值。
+    ///
+    /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`: the `day` timeline (overworld only) and
+    /// the weather layers. Dimensions without weather are published as clear.
     fn bees_stay_in_hive(&self) -> bool {
-        crate::sky::bees_stay_in_hive(self.clock_ticks())
+        crate::sky::bees_stay_in_hive_in(self.dimension(), self.clock_ticks())
             || self.block_weather().rain_level > 0.0
             || self.block_weather().thunder_level > 0.0
     }
@@ -1767,16 +1774,20 @@ pub trait Level: LevelSideState + LevelEntities {
 
     /// `EnvironmentAttributes.SNOW_GOLEM_MELTS`：这个属性不是全分辨率群系，官方按
     /// `getNoiseBiomeAtPosition` 取这一格所在 quart 的群系，再查生成的表。
-    /// 夹具可以覆盖它，模拟热群系或下界。
+    /// 生成的表是群系修饰叠在缺省值假上的结果；群系只会把它改成真，所以叠在维度层
+    /// （下界为真）上就是两者取或。夹具可以覆盖它，模拟热群系。
     ///
     /// `EnvironmentAttributes.SNOW_GOLEM_MELTS`: not a full-resolution attribute, so
     /// vanilla reads the quart biome via `getNoiseBiomeAtPosition`, then the generated
-    /// table. Oracles can override it for hot biomes or the Nether.
+    /// table. The table overlays the biome modifier on the false default; biomes only
+    /// ever set it to true, so on top of the dimension layer (true in the Nether) the
+    /// result is the two or-ed. Oracles can override it for hot biomes.
     fn snow_golem_melts(&self, pos: BlockPos) -> bool {
-        mc_bamboo_data::spawning::SNOW_GOLEM_MELTS
-            .get(usize::try_from(self.noise_biome_id(pos)).unwrap_or(usize::MAX))
-            .copied()
-            .unwrap_or(false)
+        self.dimension().attributes.snow_golem_melts
+            || mc_bamboo_data::spawning::SNOW_GOLEM_MELTS
+                .get(usize::try_from(self.noise_biome_id(pos)).unwrap_or(usize::MAX))
+                .copied()
+                .unwrap_or(false)
     }
 
     /// `getOverworldClockTime()`：主世界时钟的整数刻，和算 `skyDarken` 的是同一个值。
@@ -1878,13 +1889,13 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
-    /// `Level.isDarkOutside()`：没有固定时间的维度里 `skyDarken >= 4`。
-    /// 主世界没有 `hasFixedTime`，床的 `when_dark` 规则走这个判断。
+    /// `Level.isDarkOutside()`：没有固定时间的维度里 `skyDarken >= 4`，有固定时间的维度恒假。
+    /// 床的 `when_dark` 规则走这个判断。
     ///
-    /// `Level.isDarkOutside()`: `skyDarken >= 4` in dimensions without a
-    /// fixed time. The overworld uses it for the bed's `when_dark` rule.
+    /// `Level.isDarkOutside()`: `skyDarken >= 4` in dimensions without a fixed time,
+    /// always false otherwise. The bed's `when_dark` rule uses it.
     fn is_dark_outside(&self) -> bool {
-        self.sky_darken() >= 4
+        !self.dimension_has_fixed_time() && self.sky_darken() >= 4
     }
 
     /// 精确驱动当场落地生物对玩家的一次伤害，官方 `Mob.doHurtTarget` 里的
@@ -3391,6 +3402,16 @@ pub enum Effect {
         /// `Some` 是失败原因，`None` 是成功入睡。
         problem: Option<BedProblem>,
     },
+    /// `RespawnAnchorBlock.useWithoutItem` 在重生锚能用的维度（下界）里给发起的玩家设重生点：
+    /// `setRespawnPosition(new RespawnConfig(RespawnData.of(当前维度, pos, 0, 0), false), true)`。
+    /// 方块侧已经判断过和玩家原来的重生点不同、放了声音；游戏层改重生点并发
+    /// `block.minecraft.set_spawn`。
+    ///
+    /// `RespawnAnchorBlock.useWithoutItem` where anchors work (the Nether): set the initiating
+    /// player's spawn to this anchor in the current dimension, angle 0/0, not forced. Block
+    /// logic has already checked it differs from the player's spawn and played the sound;
+    /// the game layer stores it and sends `block.minecraft.set_spawn`.
+    RespawnAnchorSetSpawn { pos: BlockPos },
 }
 
 /// 自定义音效的名字。`Effect` 要能按值拷贝，名字放在这里，效果里只留下标。

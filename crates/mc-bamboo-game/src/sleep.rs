@@ -236,6 +236,23 @@ pub(crate) fn on_sleep_in_bed(
     );
 }
 
+/// `Effect::RespawnAnchorSetSpawn`：`RespawnAnchorBlock.useWithoutItem` 在重生锚能用的维度里
+/// `setRespawnPosition(new RespawnConfig(RespawnData.of(当前维度, pos, 0, 0), false), true)`。
+/// 方块侧只在位置变了时发它，所以总要发 `block.minecraft.set_spawn`（普通系统消息）。
+/// 在锚上重生、扣充能由玩家重生那边处理。
+///
+/// `Effect::RespawnAnchorSetSpawn`: the anchor branch of `setRespawnPosition`. Block logic
+/// only sends it when the spawn changes, so `block.minecraft.set_spawn` always follows.
+pub(crate) fn on_respawn_anchor_set_spawn(region: &mut Region, id: PlayerId, pos: BlockPos) {
+    let dim = region.dim;
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    player.respawn = Some(RespawnData::of(dim, pos, 0.0, 0.0));
+    let message = Component::translate("block.minecraft.set_spawn", []);
+    crate::chat::send_system_message(region, id, &message, false);
+}
+
 /// `ServerLevel.updateSleepingPlayerList`：人数变了才发 `sleep.players_sleeping`。
 pub(crate) fn update_sleeping_player_list(region: &mut Region) {
     if region.players.is_empty() {

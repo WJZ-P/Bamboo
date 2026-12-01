@@ -1056,7 +1056,7 @@ pub fn release_poi_from_memories(
     let Some(gp) = memories.global_pos(memory) else {
         return;
     };
-    if gp.dimension != "minecraft:overworld" {
+    if gp.dimension != ctx.blocks().dimension().key {
         return;
     }
     if ctx

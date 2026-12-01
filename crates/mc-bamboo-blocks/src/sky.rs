@@ -12,10 +12,84 @@
 //! (after the weather step, before block ticks) and publishes the same value through
 //! [`Level::sky_darken`](crate::Level::sky_darken) and the parallel read-only view.
 
+use mc_bamboo_data::dimension::{DimId, DimensionFacts};
+
 /// `Level.MAX_BRIGHTNESS`，也是 `SKY_LIGHT_LEVEL` 的缺省值和上限。
 ///
 /// `Level.MAX_BRIGHTNESS`: the default and upper bound of `SKY_LIGHT_LEVEL`.
 pub const MAX_SKY_LIGHT: f32 = 15.0;
+
+/// 这个维度的 `timelines` 里有没有 `minecraft:day`、`minecraft:moon` 和 `minecraft:early_game`。
+///
+/// 官方 `EnvironmentAttributeSystem.addDynamicLayers` 把 `DimensionType.timelines()` 里的每条
+/// 时间线叠上去。三个原版维度里只有主世界的 `#in_overworld` 带这三条；`#in_nether` 和
+/// `#in_end` 都只有 `#universal`（村民日程，绑的仍是主世界时钟）。所以下界和末地的
+/// `sky_light_level`、`monsters_burn`、`bees_stay_in_hive`、`creaking_active`、月相、
+/// 地表史莱姆概率都停在属性的维度层值上。
+///
+/// Whether this dimension's `timelines` include `minecraft:day`, `minecraft:moon` and
+/// `minecraft:early_game`. Of the three vanilla dimensions only the overworld's
+/// `#in_overworld` does; `#in_nether` and `#in_end` hold just `#universal` (the villager
+/// schedule, still bound to the overworld clock).
+pub const fn has_day_timeline(dimension: &DimensionFacts) -> bool {
+    matches!(dimension.dim, DimId::Overworld)
+}
+
+/// 按维度求 `Level.updateSkyBrightness()`：有 `day` 时间线的维度就是 [`sky_darken`]；
+/// 别的维度用维度层的 `sky_light_level`（下界 4、末地 15），天气层只有
+/// `Level.canHaveWeather()` 的维度才叠（`EnvironmentAttributeSystem.addDynamicLayers`）。
+///
+/// `Level.updateSkyBrightness()` per dimension: [`sky_darken`] where the `day` timeline
+/// applies, otherwise the dimension layer's `sky_light_level` (4 in the Nether, 15 in the
+/// End). Weather layers only exist where `Level.canHaveWeather()` holds.
+pub fn sky_darken_in(dimension: &DimensionFacts, total_ticks: i64, rain: f32, thunder: f32) -> i32 {
+    if has_day_timeline(dimension) {
+        return sky_darken(total_ticks, rain, thunder);
+    }
+    let mut level = dimension.attributes.sky_light_level;
+    if dimension.can_have_weather() {
+        level = sky_light_level_with_weather(level, rain, thunder);
+    }
+    (MAX_SKY_LIGHT - level.clamp(0.0, MAX_SKY_LIGHT)) as i32
+}
+
+/// 按维度求 `EnvironmentAttributes.MONSTERS_BURN`：只有 `day` 时间线会把它设成真。
+///
+/// `EnvironmentAttributes.MONSTERS_BURN` per dimension: only the `day` timeline sets it.
+pub fn monsters_burn_in(dimension: &DimensionFacts, total_ticks: i64) -> bool {
+    has_day_timeline(dimension) && monsters_burn(total_ticks)
+}
+
+/// 按维度求 `ServerLevel.getMoonBrightness`：没有 `moon` 时间线的维度停在
+/// `MOON_PHASE` 的缺省值满月，亮度 1。
+///
+/// `ServerLevel.getMoonBrightness` per dimension: without the `moon` timeline the phase
+/// stays at the `MOON_PHASE` default, a full moon (brightness 1).
+pub fn moon_brightness_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
+    if has_day_timeline(dimension) {
+        moon_brightness(total_ticks)
+    } else {
+        MOON_BRIGHTNESS_PER_PHASE[0]
+    }
+}
+
+/// 按维度求 `SURFACE_SLIME_SPAWN_CHANCE`：没有 `moon` 时间线时是缺省值 0。
+///
+/// `SURFACE_SLIME_SPAWN_CHANCE` per dimension: the default 0 without the `moon` timeline.
+pub fn surface_slime_spawn_chance_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
+    if has_day_timeline(dimension) {
+        surface_slime_spawn_chance(total_ticks)
+    } else {
+        0.0
+    }
+}
+
+/// 按维度求 `BEES_STAY_IN_HIVE` 的时间线部分；天气层由调用方另加。
+///
+/// The timeline part of `BEES_STAY_IN_HIVE` per dimension; callers add the weather layers.
+pub fn bees_stay_in_hive_in(dimension: &DimensionFacts, total_ticks: i64) -> bool {
+    has_day_timeline(dimension) && bees_stay_in_hive(total_ticks)
+}
 
 /// 主世界 `minecraft:day` 时间线的周期。
 ///
@@ -336,6 +410,31 @@ mod tests {
         let night = sky_darken(18_000, 0.0, 0.0);
         assert!((10..=11).contains(&night), "{night}");
         assert_eq!(sky_darken(6000, 0.0, 0.0), 0);
+    }
+
+    /// 下界的 `sky_light_level` 是 4、末地 15，都没有 `day` 时间线和天气层；
+    /// 主世界走原来的公式。
+    ///
+    /// The Nether sits at sky light 4 and the End at 15, with neither the `day` timeline
+    /// nor weather; the overworld keeps the full formula.
+    #[test]
+    fn sky_darkening_per_dimension() {
+        use mc_bamboo_data::dimension::{END, NETHER, OVERWORLD};
+        for ticks in [0, 6000, 18_000] {
+            assert_eq!(sky_darken_in(&NETHER, ticks, 1.0, 1.0), 11);
+            assert_eq!(sky_darken_in(&END, ticks, 1.0, 1.0), 0);
+            assert_eq!(
+                sky_darken_in(&OVERWORLD, ticks, 1.0, 1.0),
+                sky_darken(ticks, 1.0, 1.0)
+            );
+        }
+        assert!(monsters_burn_in(&OVERWORLD, 0));
+        assert!(!monsters_burn_in(&NETHER, 0) && !monsters_burn_in(&END, 0));
+        // 没有月相时间线：满月。
+        assert_eq!(moon_brightness_in(&END, DAY_PERIOD * 4), 1.0);
+        assert_eq!(moon_brightness_in(&OVERWORLD, DAY_PERIOD * 4), 0.0);
+        assert_eq!(surface_slime_spawn_chance_in(&NETHER, 0), 0.0);
+        assert!(!bees_stay_in_hive_in(&NETHER, 13_000));
     }
 
     #[test]

@@ -202,7 +202,8 @@ pub fn lightning_target_around(world: &World, rolled: BlockPos) -> BlockPos {
 /// `DifficultyInstance.getEffectiveDifficulty()`：`ServerLevel.getCurrentDifficultyAt`。
 fn effective_difficulty(world: &World, _pos: BlockPos) -> f32 {
     let clock = world.level().clock_ticks();
-    sky::effective_difficulty(world.difficulty_id(), clock, 0, sky::moon_brightness(clock))
+    let moon = sky::moon_brightness_in(world.dimension(), clock);
+    sky::effective_difficulty(world.difficulty_id(), clock, 0, moon)
 }
 
 /// `tickChunk` 开头的 `tickPrecipitation`：骰子掷中时挑一格看要不要结冰、积雪。

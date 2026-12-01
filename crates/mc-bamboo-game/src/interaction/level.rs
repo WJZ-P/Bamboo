@@ -1592,6 +1592,7 @@ impl Level for RegionLevel<'_> {
                 sequences: self.loot_sequences,
                 random: self.random,
                 global: self.loot_global,
+                dimension: self.dimension,
             },
             pos,
         );
@@ -1605,6 +1606,7 @@ impl Level for RegionLevel<'_> {
                 sequences: self.loot_sequences,
                 random: self.random,
                 global: self.loot_global,
+                dimension: self.dimension,
             },
             entity,
             None,
@@ -1646,6 +1648,7 @@ impl Level for RegionLevel<'_> {
             self.loot_sequences,
             self.random.source(),
             self.loot_global,
+            self.dimension,
             crate::block_drops::ExplodedBlock {
                 state,
                 pos,
@@ -1670,6 +1673,7 @@ impl Level for RegionLevel<'_> {
             self.loot_sequences,
             self.random.source(),
             self.loot_global,
+            self.dimension,
             crate::block_drops::ExplodedBlock {
                 state,
                 pos,
@@ -1687,6 +1691,7 @@ impl Level for RegionLevel<'_> {
             self.loot_sequences,
             self.random.source(),
             self.loot_global,
+            self.dimension,
             crate::block_drops::ExplodedBlock {
                 state,
                 pos,
@@ -1801,7 +1806,8 @@ impl Level for RegionLevel<'_> {
         // supplies the captain flag.
         victim.is_raider = loot.victim.is_raider();
         victim.is_captain = loot.captain;
-        let view = crate::block_drops::ChunkLevel::new(self.chunks, self.loot_global);
+        let view =
+            crate::block_drops::ChunkLevel::new(self.chunks, self.loot_global, self.dimension);
         let params = mc_bamboo_loot::EntityDeathParams {
             entity: victim,
             origin: loot_position(origin),
@@ -1839,7 +1845,8 @@ impl Level for RegionLevel<'_> {
                 tool.enchant(silk_touch, 1);
             }
             let at = mc_bamboo_core::BlockPos::containing(origin);
-            let view = crate::block_drops::ChunkLevel::new(self.chunks, self.loot_global);
+            let view =
+                crate::block_drops::ChunkLevel::new(self.chunks, self.loot_global, self.dimension);
             let block = mc_bamboo_loot::BlockDropParams {
                 state: carried,
                 pos: (at.x, at.y, at.z),

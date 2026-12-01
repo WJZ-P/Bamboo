@@ -84,6 +84,8 @@ pub(crate) struct Unpack<'a> {
     pub sequences: &'a RandomSequences,
     pub random: &'a LevelRandom,
     pub global: &'a crate::global::GlobalView,
+    /// 所在维度的事实表。
+    pub dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
 }
 
 /// 方块逻辑通过 `Level::unpack_entity_container_loot_table` 传进来的字段。
@@ -95,6 +97,8 @@ pub(crate) struct EntityContainerUnpack<'a> {
     pub sequences: &'a RandomSequences,
     pub random: &'a LevelRandom,
     pub global: &'a crate::global::GlobalView,
+    /// 所在维度的事实表。
+    pub dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
 }
 
 /// 把一张表的产出写进容器槽位。
@@ -131,7 +135,7 @@ pub(crate) fn unpack(state: Unpack<'_>, pos: BlockPos) -> bool {
         return false;
     };
     let seed = std::mem::replace(&mut entry.loot_table_seed, 0);
-    let view = ChunkLevel::new(state.chunks, state.global);
+    let view = ChunkLevel::new(state.chunks, state.global, state.dimension);
     let params = ChestParams {
         pos: (pos.x, pos.y, pos.z),
         player: None,
@@ -184,6 +188,7 @@ pub(crate) fn unpack_entity_container(
             sequences: &region.loot_sequences,
             random: &region.random,
             global: &region.global,
+            dimension: region.facts,
         },
         entity,
         player,
@@ -228,7 +233,7 @@ pub(crate) fn unpack_entity_container_with(
             _ => None,
         })
         .flatten()?;
-    let view = ChunkLevel::new(state.chunks, state.global);
+    let view = ChunkLevel::new(state.chunks, state.global, state.dimension);
     let params = ChestParams {
         pos: (
             mc_bamboo_core::mth::floor(position.x),
@@ -273,6 +278,7 @@ pub(crate) fn unpack_at(region: &mut Region, pos: BlockPos) {
         sequences: &region.loot_sequences,
         random: &region.random,
         global: &region.global,
+        dimension: region.facts,
     };
     unpack(state, pos);
 }

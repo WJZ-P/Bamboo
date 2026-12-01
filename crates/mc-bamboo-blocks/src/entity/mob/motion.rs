@@ -1144,7 +1144,8 @@ pub(crate) fn update_fluid_interaction(me: &mut Entity, mob: &mut Mob, view: &dy
         apply_current(me, &water.current, 0.014);
     }
     if in_lava && lava.count > 0 {
-        apply_current(me, &lava.current, 0.002_333_333_333_333_333_5);
+        let scale = crate::entity::item::lava_current_scale(view.dimension());
+        apply_current(me, &lava.current, scale);
     }
 }
 

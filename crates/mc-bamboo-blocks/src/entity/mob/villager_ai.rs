@@ -863,7 +863,7 @@ impl Behavior {
                 }
                 *last_check = cx.time;
                 cx.memories.global_pos(JobSite).is_some_and(|gp| {
-                    gp.dimension == "minecraft:overworld"
+                    gp.dimension == cx.dimension_key()
                         && closer_to_center_than(gp.pos, cx.me.position, 1.73)
                 })
             }
@@ -962,7 +962,7 @@ impl Behavior {
             Self::PanicTrigger => is_hurt(cx) || has_hostile(cx),
             Self::GoToPotentialJobSite { .. } => cx.memories.has(PotentialJobSite),
             Self::WorkAtPoi { .. } => cx.memories.global_pos(JobSite).is_some_and(|gp| {
-                gp.dimension == "minecraft:overworld"
+                gp.dimension == cx.dimension_key()
                     && closer_to_center_than(gp.pos, cx.me.position, 1.73)
             }),
             Self::HarvestFarmland(state) => state.time_worked < 200,
@@ -1003,7 +1003,7 @@ impl Behavior {
             }
             Self::GoToPotentialJobSite { .. } => {
                 if let Some(gp) = cx.memories.global_pos(PotentialJobSite).cloned()
-                    && gp.dimension == "minecraft:overworld"
+                    && gp.dimension == cx.dimension_key()
                     && cx.ctx.blocks().poi_type_at(gp.pos).is_some()
                 {
                     cx.ctx.emit(Command::PoiRelease { pos: gp.pos }, cx.me);
@@ -1181,7 +1181,7 @@ impl Behavior {
                 let Some(gp) = cx.memories.global_pos(MeetingPoint).cloned() else {
                     return true;
                 };
-                if gp.dimension != "minecraft:overworld"
+                if gp.dimension != cx.dimension_key()
                     || !closer_to_center_than(gp.pos, cx.me.position, 3.0)
                 {
                     return true;
@@ -1454,7 +1454,7 @@ fn trigger_stroll_around_poi(
     let Some(gp) = cx.memories.global_pos(memory).cloned() else {
         return false;
     };
-    if gp.dimension != "minecraft:overworld"
+    if gp.dimension != cx.dimension_key()
         || !closer_to_center_than(gp.pos, cx.me.position, f64::from(max_dist))
     {
         return false;
@@ -1482,7 +1482,7 @@ fn trigger_stroll_to_poi(
     let Some(gp) = cx.memories.global_pos(memory).cloned() else {
         return false;
     };
-    if gp.dimension != "minecraft:overworld"
+    if gp.dimension != cx.dimension_key()
         || !closer_to_center_than(gp.pos, cx.me.position, f64::from(max_dist))
     {
         return false;
@@ -1529,7 +1529,7 @@ fn trigger_stroll_to_poi_list(
     let Some(primary) = cx.memories.global_pos(primary_memory).cloned() else {
         return false;
     };
-    if picked.dimension != "minecraft:overworld"
+    if picked.dimension != cx.dimension_key()
         || !closer_to_center_than(primary.pos, cx.me.position, f64::from(max_dist))
     {
         return false;
@@ -1907,7 +1907,7 @@ fn sleep_extra_start(cx: &Cx) -> bool {
     let Some(gp) = cx.memories.global_pos(Home) else {
         return false;
     };
-    if gp.dimension != "minecraft:overworld" {
+    if gp.dimension != cx.dimension_key() {
         return false;
     }
     if let Some(last_woken) = cx.memories.long(LastWoken) {
@@ -2096,7 +2096,7 @@ fn trigger_walk_target_from_block_memory(
         Some(MemoryValue::Long(since)) => Some(*since),
         _ => None,
     };
-    let wrong_dim = global_pos.dimension != "minecraft:overworld";
+    let wrong_dim = global_pos.dimension != cx.dimension_key();
     let timed_out = cant_reach
         .is_some_and(|since| cx.time.saturating_sub(since) > i64::from(too_long_unreachable));
     if wrong_dim || timed_out {
@@ -2299,8 +2299,7 @@ fn trigger_socialize_at_bell(cx: &mut Cx) -> bool {
     if cx.level_next_int(100) != 0 {
         return false;
     }
-    if gp.dimension != "minecraft:overworld" || !closer_to_center_than(gp.pos, cx.me.position, 4.0)
-    {
+    if gp.dimension != cx.dimension_key() || !closer_to_center_than(gp.pos, cx.me.position, 4.0) {
         return false;
     }
     let has_villager =
@@ -2412,7 +2411,7 @@ fn trigger_locate_hiding_place(radius: i32, speed: f32, close_enough: i32, cx: &
         cx.memories.set(
             HidingPlace,
             MemoryValue::GlobalPos(GlobalPos {
-                dimension: "minecraft:overworld".to_owned(),
+                dimension: cx.dimension_key().to_owned(),
                 pos,
             }),
         );
@@ -2642,7 +2641,7 @@ fn trigger_acquire_poi(state: &mut AcquirePoiState, cx: &mut Cx) -> bool {
             cx.memories.set(
                 slot.acquiring_memory(),
                 MemoryValue::GlobalPos(GlobalPos {
-                    dimension: "minecraft:overworld".to_owned(),
+                    dimension: cx.dimension_key().to_owned(),
                     pos: target,
                 }),
             );
@@ -2676,7 +2675,7 @@ fn trigger_assign_profession(cx: &mut Cx) -> bool {
     if cx.mob.villager.profession != none_id {
         return true;
     }
-    if gp.dimension == "minecraft:overworld"
+    if gp.dimension == cx.dimension_key()
         && let Some(poi_kind) = cx.ctx.blocks().poi_type_at(gp.pos)
         && let Some(new_prof) = villager::profession_for_poi(poi_kind)
     {
@@ -2691,8 +2690,7 @@ fn trigger_validate_nearby_poi(slot: ValidatePoiSlot, cx: &mut Cx) -> bool {
     let Some(gp) = cx.memories.global_pos(mem).cloned() else {
         return false;
     };
-    if gp.dimension != "minecraft:overworld" || !closer_to_center_than(gp.pos, cx.me.position, 16.0)
-    {
+    if gp.dimension != cx.dimension_key() || !closer_to_center_than(gp.pos, cx.me.position, 16.0) {
         return false;
     }
     let mask = slot.type_mask(cx.mob.villager.profession);
@@ -2825,7 +2823,7 @@ fn trigger_yield_job_site(speed: f32, cx: &mut Cx) -> bool {
                 target_uid,
                 PotentialJobSite,
                 Some(MemoryValue::GlobalPos(GlobalPos {
-                    dimension: "minecraft:overworld".to_owned(),
+                    dimension: cx.dimension_key().to_owned(),
                     pos,
                 })),
             );

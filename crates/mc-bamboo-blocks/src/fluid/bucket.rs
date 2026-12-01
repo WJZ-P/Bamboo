@@ -263,7 +263,12 @@ fn empty_contents(
             empty_contents(world, by_player, shift, except_player, bucket, beside, None)
         });
     }
-    // 主世界的水不会蒸发。
+    // `WATER_EVAPORATES`（下界）：水倒不出来，只有熄火声和烟。
+    // Where water evaporates (the Nether) the bucket only hisses and smokes.
+    if fluid == Fluid::Water && world.water_evaporates(pos) {
+        evaporate(world, pos, except_player);
+        return true;
+    }
     if state.is_a(BlockAncestor::LiquidBlockContainer) && fluid == Fluid::Water {
         state.place_liquid(world, pos, fluid.source_state());
         play_empty_sound(world, pos, bucket, except_player);
@@ -279,6 +284,36 @@ fn empty_contents(
         play_empty_sound(world, pos, bucket, except_player);
     }
     placed_now
+}
+
+/// `BucketItem.emptyContents` 在水会蒸发的维度里的那一支：`FIRE_EXTINGUISH`，音量 0.5，
+/// 音调 `2.6 + (nextFloat() - nextFloat()) * 0.8`（世界随机源），再在方块角上发 8 个大烟。
+/// 发射器倒的时候没有玩家，声音谁都听得见。
+///
+/// The evaporation branch of `BucketItem.emptyContents`: `FIRE_EXTINGUISH` at volume 0.5,
+/// pitch `2.6 + (nextFloat() - nextFloat()) * 0.8` from the level random, then 8 large
+/// smoke particles at the block corner. A dispenser has no player to skip.
+fn evaporate(world: &mut World, pos: BlockPos, except_player: bool) {
+    let first = world.random().next_float();
+    let second = world.random().next_float();
+    let pitch = 2.6 + (first - second) * 0.8;
+    let sound = sounds::sound_event("minecraft:block.fire.extinguish");
+    if except_player {
+        world.play_sound_except(pos, sound, sounds::BLOCKS, 0.5, pitch);
+    } else {
+        world.play_block_sound(pos, sound, 0.5, pitch);
+    }
+    // `sendParticles(LARGE_SMOKE, x, y, z, 8, 1, 1, 1, 0, ALTERNATIVE)`：坐标是方块的整数角。
+    // 协议里的 `ALTERNATIVE` 随机方式这里按缺省发，只影响客户端烟怎么散开。
+    // The corner of the block; sent with the default randomization rather than
+    // `ALTERNATIVE`, which only changes how the client scatters the smoke.
+    world.push_effect(Effect::Particles {
+        particle: mc_bamboo_data::registries::particle_type::LARGE_SMOKE,
+        position: Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)),
+        offset: Vec3::new(1.0, 1.0, 1.0),
+        speed: 0.0,
+        count: 8,
+    });
 }
 
 /// `canBeReplaced(Fluid)`：能替换的方块和不算实心的方块。只有末地传送门和末地折跃门覆盖了它，永远不行。
@@ -370,6 +405,42 @@ mod tests {
         );
         assert_eq!(Bucket::of(items::POWDER_SNOW_BUCKET), None);
         assert_eq!(Bucket::of(items::MILK_BUCKET), None);
+    }
+
+    /// 下界的 `water_evaporates`：水桶倒不出水，只有熄火声（音量 0.5、跳过倒水的玩家）和烟，
+    /// 然后照样交还空桶。岩浆桶不受影响。
+    ///
+    /// Where water evaporates the bucket only hisses and smokes, then still empties.
+    #[test]
+    fn water_evaporates_in_the_nether() {
+        let mut level = TestLevel::new();
+        level.dimension = &mc_bamboo_data::dimension::NETHER;
+        level.set(FLOOR, BlockState(blocks::STONE));
+        let outcome = use_in_air(&mut level, &looking_down(items::WATER_BUCKET));
+        assert_eq!(outcome.result, InteractionResult::Success);
+        assert!(level.get(FLOOR.above()).is_air());
+        assert!(matches!(
+            outcome.effects.as_slice(),
+            [
+                Effect::Sound {
+                    sound,
+                    volume,
+                    pitch,
+                    except_initiator: true,
+                    ..
+                },
+                Effect::Particles { count: 8, .. },
+                Effect::EmptiedBucket { hand: Hand::Main }
+            ] if *sound == i32::from(sound_event("minecraft:block.fire.extinguish"))
+                && *volume == 0.5
+                && (1.8..=3.4).contains(pitch)
+        ));
+
+        let mut lava = TestLevel::new();
+        lava.dimension = &mc_bamboo_data::dimension::NETHER;
+        lava.set(FLOOR, BlockState(blocks::STONE));
+        use_in_air(&mut lava, &looking_down(items::LAVA_BUCKET));
+        assert_eq!(lava.get(FLOOR.above()), BlockState(blocks::LAVA));
     }
 
     #[test]

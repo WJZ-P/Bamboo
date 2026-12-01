@@ -415,6 +415,7 @@ impl World<'_> {
                                 mob.mob_type == crate::entity::mob::MobType::Allay,
                                 crate::entity::mob::allay::can_receive_vibration(
                                     mob,
+                                    self.dimension().key,
                                     event,
                                     BlockPos::containing(source),
                                 ),

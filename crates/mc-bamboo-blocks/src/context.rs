@@ -41,6 +41,12 @@ pub struct Actor {
     ///
     /// `ServerPlayer.canUseGameMasterBlocks`: `instabuild` and at least gamemaster permission.
     pub can_use_game_master_blocks: bool,
+    /// `ServerPlayer.getRespawnConfig()` 的维度和位置，`RespawnConfig.isSamePosition` 只比这两项。
+    /// 重生锚能用的维度里据此决定要不要换重生点、放不放声音。没有个人重生点时是 `None`。
+    ///
+    /// The dimension and position of `ServerPlayer.getRespawnConfig()`, the two fields
+    /// `RespawnConfig.isSamePosition` compares. A working respawn anchor reads it.
+    pub respawn: Option<(mc_bamboo_core::DimId, BlockPos)>,
 }
 
 impl Actor {
@@ -179,6 +185,7 @@ static NOBODY: LazyLock<Actor> = LazyLock::new(|| Actor {
     may_build: false,
     prevents_block_drops: false,
     can_use_game_master_blocks: false,
+    respawn: None,
 });
 
 impl<'a> PlaceContext<'a> {

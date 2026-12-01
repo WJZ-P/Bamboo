@@ -1379,6 +1379,26 @@ impl<'a> World<'a> {
         self.level.dimension()
     }
 
+    /// `environmentAttributes().getValue(WATER_EVAPORATES, pos)`：没有群系改它，就是维度层的值
+    /// （下界为真）。放水、冰化、湿海绵、滴水石锥读它。
+    ///
+    /// `WATER_EVAPORATES` at `pos`: no biome changes it, so it is the dimension layer
+    /// (true in the Nether). Read by buckets, ice, wet sponges and dripstone.
+    pub fn water_evaporates(&self, _pos: BlockPos) -> bool {
+        self.dimension().attributes.water_evaporates
+    }
+
+    /// `environmentAttributes().getValue(INCREASED_FIRE_BURNOUT, pos)` 的维度层：三个原版维度都是假。
+    /// 群系层（丛林、沼泽、红树林沼泽、蘑菇岛、几种山峰把它设成真）没有建模，那些群系里火
+    /// 烧掉旁边方块的机会按平原算。
+    ///
+    /// The dimension layer of `INCREASED_FIRE_BURNOUT`, false in all three vanilla
+    /// dimensions. The biome layer (jungles, swamps, mushroom fields and some peaks set it)
+    /// is not modelled; fire there burns neighbours at the plains odds.
+    pub fn increased_fire_burnout(&self, _pos: BlockPos) -> bool {
+        self.dimension().attributes.increased_fire_burnout
+    }
+
     /// `isInsideBuildHeight`。
     pub fn is_inside_build_height(&self, y: i32) -> bool {
         (self.min_y()..=self.max_y()).contains(&y)
@@ -3360,7 +3380,8 @@ impl<'a> World<'a> {
     /// `scheduleTick(pos, fluid, fluid.getTickDelay(level))`，`fluid` 是流体的注册表 ID。
     pub fn schedule_fluid_tick(&mut self, pos: BlockPos, fluid: i32) {
         // 空的流体的 `getTickDelay` 是 0，官方也照样排，到期时什么也不做。
-        let delay = Fluid::of_type(fluid).map_or(0, Fluid::tick_delay);
+        let dimension = self.dimension();
+        let delay = Fluid::of_type(fluid).map_or(0, |kind| kind.tick_delay(dimension));
         self.schedule_fluid_tick_with_delay(pos, fluid, delay);
     }
 
@@ -5798,6 +5819,7 @@ mod tests {
                 | Effect::ExtinguishPlayer { .. }
                 | Effect::TargetBlockHit { .. }
                 | Effect::SleepInBed { .. }
+                | Effect::RespawnAnchorSetSpawn { .. }
                 | Effect::BredAnimals { .. }
                 | Effect::SummonedEntity { .. }
                 | Effect::CrafterCrafted { .. }

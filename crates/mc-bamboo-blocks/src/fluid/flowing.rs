@@ -53,7 +53,7 @@ fn spread_delay(
     old: FluidState,
     new: FluidState,
 ) -> i32 {
-    let delay = kind.tick_delay();
+    let delay = kind.tick_delay(world.dimension());
     let rising = kind == Fluid::Lava
         && !old.is_empty()
         && !new.is_empty()
@@ -115,7 +115,7 @@ fn spread_to_sides(
     let amount = if fluid.is_falling() {
         FALLING_SPREAD_AMOUNT
     } else {
-        fluid.amount() - kind.drop_off()
+        fluid.amount() - kind.drop_off(world.dimension())
     };
     if amount <= 0 {
         return;
@@ -160,7 +160,7 @@ fn new_liquid(world: &World, kind: Fluid, pos: BlockPos, state: BlockState) -> F
         return kind.flowing_state(8, true);
     }
 
-    let amount = highest - kind.drop_off();
+    let amount = highest - kind.drop_off(world.dimension());
     if amount <= 0 {
         empty()
     } else {
@@ -328,7 +328,7 @@ impl SlopeSearch {
             if self.is_hole(world, kind, test_pos) {
                 return pass;
             }
-            if pass < kind.slope_find_distance() {
+            if pass < kind.slope_find_distance(world.dimension()) {
                 let distance =
                     self.distance(world, kind, test_pos, pass + 1, direction.opposite(), test);
                 lowest = lowest.min(distance);

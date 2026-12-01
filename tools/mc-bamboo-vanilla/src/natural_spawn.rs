@@ -6,6 +6,9 @@
 //! Bamboo 侧用生成的刷怪表和同一套取数顺序重放，挑中的生物、组大小、打乱结果和指纹
 //! 都要逐个相同。`--break-self-test` 故意改坏一项确认会被抓到。
 //! 随机起点和区块中心距离也由官方方法给出，Bamboo 用运行时的实现重放。
+//! `dark` 行是三个维度的 `Monster.isDarkEnoughToSpawn`，Bamboo 用
+//! [`natural::dark_enough_to_spawn`] 和同一个种子重放，结果和指纹都要相同；
+//! `--break-self-test` 时第一道 `dark` 题换成另一个维度的设置算，确认维度规则被比到了。
 //!
 //! `natural-spawn`: compare the weighted spawn selection and group sizes against
 //! vanilla. `NaturalSpawnOracle.java` runs `WeightedList.getRandom` plus
@@ -80,6 +83,8 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
 
     let mut stats = Stats::default();
     let mut first = true;
+    let mut first_dark = true;
+    let mut dark_dimensions = std::collections::BTreeSet::new();
     let mut ocean_nautilus = 0;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let value: Value =
@@ -120,6 +125,14 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             "shuffle" => replay_shuffle(&value, options.break_self_test && first)?,
             "origin" => replay_origin(&value)?,
             "chunk_distance" => replay_chunk_distance(&value)?,
+            "dark" => {
+                let broken = options.break_self_test && first_dark;
+                first_dark = false;
+                if let Some(dimension) = value["dimension"].as_str() {
+                    dark_dimensions.insert(dimension.to_owned());
+                }
+                replay_dark(&value, broken)?
+            }
             other => return Err(format!("unexpected oracle line type {other}")),
         };
         first = false;
@@ -131,8 +144,63 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     if ocean_nautilus == 0 && !options.break_self_test {
         return Err("natural-spawn saw no ocean nautilus spawn entries".to_owned());
     }
+    if dark_dimensions.len() != mc_bamboo_data::dimension::DimId::COUNT {
+        return Err(format!(
+            "natural-spawn saw monster-light cases for {dark_dimensions:?} only"
+        ));
+    }
     println!("natural-spawn: {ocean_nautilus} ocean nautilus tables covered");
     finish(stats, &options)
+}
+
+/// `Monster.isDarkEnoughToSpawn` 在某个维度、某组亮度下的结果和之后的取数指纹。
+/// `break_self_test` 时故意换成另一个维度的 `MonsterSettings`。
+///
+/// `Monster.isDarkEnoughToSpawn` in one dimension for one set of light levels, plus the
+/// fingerprint draw. `break_self_test` deliberately uses the overworld settings.
+fn replay_dark(value: &Value, break_self_test: bool) -> Result<Option<String>, String> {
+    let int = |name: &str| {
+        value
+            .get(name)
+            .and_then(Value::as_i64)
+            .ok_or_else(|| format!("dark line missing {name}"))
+    };
+    let key = value
+        .get("dimension")
+        .and_then(Value::as_str)
+        .ok_or("dark line missing dimension")?;
+    let mut dimension = mc_bamboo_data::dimension::DimensionFacts::by_key(key)
+        .ok_or_else(|| format!("unknown dimension {key}"))?;
+    if break_self_test {
+        dimension = if dimension.dim == mc_bamboo_data::dimension::DimId::Overworld {
+            &mc_bamboo_data::dimension::NETHER
+        } else {
+            &mc_bamboo_data::dimension::OVERWORLD
+        };
+    }
+    let sky = i32::try_from(int("sky")?).map_err(|error| error.to_string())?;
+    let block = i32::try_from(int("block")?).map_err(|error| error.to_string())?;
+    let darken = i32::try_from(int("darken")?).map_err(|error| error.to_string())?;
+    let thundering = value
+        .get("thundering")
+        .and_then(Value::as_bool)
+        .ok_or("dark line missing thundering")?;
+    let official = value
+        .get("dark")
+        .and_then(Value::as_bool)
+        .ok_or("dark line missing dark")?;
+    let after = int("after")?;
+    let random = mc_bamboo_blocks::LegacyRandom::new(int("seed")?);
+    let raw = || block.max(sky - if thundering { 10 } else { darken });
+    let ours = natural::dark_enough_to_spawn(dimension, &random, || sky, || block, raw);
+    let ours_after = i64::from(random.next_int(1000));
+    if ours != official || ours_after != after {
+        return Ok(Some(format!(
+            "dark {key} sky={sky} block={block} darken={darken} thunder={thundering}: \
+             official {official}/{after}, Bamboo {ours}/{ours_after}"
+        )));
+    }
+    Ok(None)
 }
 
 /// 官方结构覆盖表的抽选和组大小，逐位比 Bamboo 生成的表（含空表不取随机数）。
@@ -355,6 +423,9 @@ fn finish(stats: Stats, options: &Options) -> Result<(), String> {
     let count = stats.mismatches.len();
     println!("natural-spawn: {} cases, {} mismatches", stats.cases, count);
     if options.break_self_test {
+        for message in stats.mismatches.iter().take(options.show) {
+            eprintln!("  MISMATCH {message}");
+        }
         if count == 0 {
             return Err(
                 "self-test broke a pick but natural-spawn reported 0 mismatches; the detector is broken"

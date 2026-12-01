@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use mc_bamboo_core::{Axis, BlockPos, ChunkPos, LightLayer, Vec3, mth};
 use mc_bamboo_data::BlockAncestor;
 use mc_bamboo_data::blocks::{CACTUS, LAVA, LAVA_CAULDRON, MAGMA_BLOCK, POWDER_SNOW};
+use mc_bamboo_data::dimension::LightTest;
 use mc_bamboo_data::spawning::{self, MobCategory, MobSpawnSettings, MobSpawnerDef};
 use mc_bamboo_data::tags::{block_tags, fluid_tags};
 
@@ -1127,14 +1128,18 @@ pub(super) fn bright_spawn_rules(
     world.block_state(below).is_tagged(spawnable_on) && world.raw_brightness(pos) > 8
 }
 
-/// `Monster.isDarkEnoughToSpawn`。
+/// `Monster.isDarkEnoughToSpawn`：天空光、方块光上限、亮度测试都读维度的 `MonsterSettings`。
+/// 主世界方块光上限 0、测试 `uniform(0, 7)`；下界上限 15（不看方块光）、测试常数 7；
+/// 末地上限 0、测试常数 15。常数测试不取随机数。
+///
+/// `Monster.isDarkEnoughToSpawn` with the dimension's `MonsterSettings`: the overworld
+/// has block-light limit 0 and test `uniform(0, 7)`, the Nether limit 15 (block light is
+/// not read) and constant 7, the End limit 0 and constant 15. Constants draw nothing.
 pub(crate) fn is_dark_enough_to_spawn(world: &World, pos: BlockPos) -> bool {
-    // 现在只有主世界：`monster_spawn_light_level` 是 `uniform(0, 7)`，方块光上限 0。
-    // Only the overworld for now: `uniform(0, 7)` with a block light limit of 0.
-    super::nether_spawn::is_dark_enough_to_spawn(
-        super::nether_spawn::MonsterSpawnLight::OVERWORLD,
+    dark_enough_to_spawn(
+        world.dimension(),
         world.random(),
-        world.brightness(LightLayer::Sky, pos),
+        || world.brightness(LightLayer::Sky, pos),
         || world.brightness(LightLayer::Block, pos),
         || {
             if world.is_thundering() {
@@ -1144,6 +1149,34 @@ pub(crate) fn is_dark_enough_to_spawn(world: &World, pos: BlockPos) -> bool {
             }
         },
     )
+}
+
+/// [`is_dark_enough_to_spawn`] 的规则部分：三个亮度按官方的先后才读（短路时后面的不读），
+/// `raw` 是 `getMaxLocalRawBrightness`（雷暴时天色按 10 算）。自然刷怪对拍直接调它。
+///
+/// The rule part of [`is_dark_enough_to_spawn`]. The three light readings are taken lazily
+/// in vanilla order; `raw` is `getMaxLocalRawBrightness` (darkened by 10 in a thunderstorm).
+pub fn dark_enough_to_spawn(
+    dimension: &mc_bamboo_data::dimension::DimensionFacts,
+    random: &crate::random::LegacyRandom,
+    sky: impl FnOnce() -> i32,
+    block: impl FnOnce() -> i32,
+    raw: impl FnOnce() -> i32,
+) -> bool {
+    if sky() > random.next_int(32) {
+        return false;
+    }
+    let limit = dimension.monster_spawn_block_light_limit;
+    if limit < 15 && block() > limit {
+        return false;
+    }
+    let brightness = raw();
+    // `IntProvider.sample(random)`：`UniformInt` 是 `Mth.randomBetweenInclusive`。
+    let threshold = match dimension.monster_spawn_light {
+        LightTest::Constant(value) => value,
+        LightTest::Uniform { min, max } => random.next_int_between_inclusive(min, max),
+    };
+    brightness <= threshold
 }
 
 /// `Mob.checkMobSpawnRules` 里的 `isValidSpawn`，`NATURAL` 不是刷怪笼。
@@ -1416,6 +1449,31 @@ mod tests {
     use mc_bamboo_data::registries::entity_type as types;
 
     use crate::{BlockState, BlockTicks, entity::Entity, testing::TestLevel};
+
+    /// `Monster.isDarkEnoughToSpawn` 读维度的 `MonsterSettings`：主世界一点方块光都不行；
+    /// 下界不看方块光上限，亮度到 7 都行；末地方块光上限 0，测试是常数 15。
+    ///
+    /// The dimension's `MonsterSettings`: no block light in the overworld; up to 7 in the
+    /// Nether, whose limit 15 skips the block-light check; limit 0 and constant 15 in the End.
+    #[test]
+    fn monster_spawn_light_follows_the_dimension() {
+        use mc_bamboo_data::dimension::{END, NETHER, OVERWORLD};
+        let pos = BlockPos::new(0, 64, 0);
+        let check = |dimension, block: i32| {
+            let mut level = TestLevel::new();
+            level.dimension = dimension;
+            level.light = Some((0, block));
+            let mut ticks = BlockTicks::new();
+            let world = World::new(&mut level, &mut ticks);
+            is_dark_enough_to_spawn(&world, pos)
+        };
+        assert!(check(&OVERWORLD, 0));
+        assert!(!check(&OVERWORLD, 1));
+        assert!(check(&NETHER, 7));
+        assert!(!check(&NETHER, 8));
+        assert!(check(&END, 0));
+        assert!(!check(&END, 1));
+    }
 
     fn player(uid: i32, position: Vec3) -> PlayerView {
         PlayerView {

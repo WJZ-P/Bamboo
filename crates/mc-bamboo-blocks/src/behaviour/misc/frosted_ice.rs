@@ -22,8 +22,15 @@ const FIRST_MELT_DELAY: (i32, i32) = (60, 120);
 /// 之后每一级之间的延迟，`Mth.nextInt(random, 20, 40)`。
 const MELT_DELAY: (i32, i32) = (20, 40);
 
-/// `IceBlock.melt`，主世界的水不会蒸发。
+/// `IceBlock.melt`：水会蒸发的维度（下界）里直接 `removeBlock`，别处化成水再通知邻居。
+///
+/// `IceBlock.melt`: `removeBlock` where water evaporates (the Nether), otherwise water
+/// plus a neighbour update.
 fn melt(world: &mut World, pos: BlockPos) {
+    if world.water_evaporates(pos) {
+        world.remove_block(pos);
+        return;
+    }
     let water = BlockState::WATER;
     world.set_block_and_update(pos, water);
     world.neighbor_changed(pos, water.block());
@@ -122,5 +129,31 @@ impl Behaviour for FrostedIce {
     /// 继承 `IceBlock.randomTick`。
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         melt_in_block_light(state, world, pos);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::dimension::{NETHER, OVERWORLD};
+
+    use super::*;
+    use crate::{BlockTicks, testing::TestLevel};
+
+    /// `IceBlock.melt`：主世界化成水，下界（`water_evaporates`）直接没了。
+    ///
+    /// Ice melts into water in the overworld and vanishes in the Nether.
+    #[test]
+    fn ice_melts_away_in_the_nether() {
+        let pos = BlockPos::new(0, 64, 0);
+        for (dimension, expected) in [(&OVERWORLD, BlockState::WATER), (&NETHER, BlockState::AIR)] {
+            let mut level = TestLevel::new();
+            level.dimension = dimension;
+            level.light = Some((0, 15));
+            let ice = BlockState(blocks::ICE);
+            level.set(pos, ice);
+            let mut ticks = BlockTicks::new();
+            Ice.random_tick(ice, &mut World::new(&mut level, &mut ticks), pos);
+            assert_eq!(level.get(pos), expected, "{}", dimension.key);
+        }
     }
 }

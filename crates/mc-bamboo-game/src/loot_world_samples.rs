@@ -33,7 +33,11 @@ pub fn with_world<T>(evaluate: impl FnOnce(&dyn LevelView) -> T) -> T {
         "minecraft:oracle",
         Tag::Compound(vec![("Counter".to_owned(), Tag::Long(4_294_967_301))]),
     );
-    evaluate(&ChunkLevel::new(&region.chunks, &region.global))
+    evaluate(&ChunkLevel::new(
+        &region.chunks,
+        &region.global,
+        region.facts,
+    ))
 }
 
 #[cfg(test)]

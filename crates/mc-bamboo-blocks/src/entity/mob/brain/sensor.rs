@@ -959,6 +959,7 @@ fn sense_secondary_pois(cx: &mut Cx) {
     }
     let origin = cx.me.block_position();
     let blocks_view = cx.ctx.blocks();
+    let dimension = blocks_view.dimension().key;
     let only_farmland = secondary == ["minecraft:farmland"];
     let mut found = Vec::new();
     for dx in -4..=4 {
@@ -974,7 +975,7 @@ fn sense_secondary_pois(cx: &mut Cx) {
                 };
                 if matches {
                     found.push(GlobalPos {
-                        dimension: "minecraft:overworld".to_owned(),
+                        dimension: dimension.to_owned(),
                         pos,
                     });
                 }
