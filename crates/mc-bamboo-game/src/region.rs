@@ -244,6 +244,16 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
+    /// 这个岛上记下、等主控刻尾收走的换维度请求（[`crate::dimension_change::request`]）。
+    ///
+    /// Dimension-change requests recorded on this island, collected by the
+    /// master at the tick tail ([`crate::dimension_change::request`]).
+    pub(crate) dimension_requests: Vec<crate::dimension_change::DimensionRequest>,
+    /// 这个岛上离开去别的维度的实体（整棵骑乘树的行，根在前），等主控刻尾收走。
+    ///
+    /// Entities leaving this island for another dimension (the rows of the
+    /// whole riding tree, root first), collected by the master at the tick tail.
+    pub(crate) dimension_departures: Vec<crate::dimension_change::EntityDeparture>,
     /// 这一刻发出去的音效效果，对拍回放逐刻取走比较。正式驱动不读它，
     /// 每刻由 `send_effects` 累加、由回放清空。
     ///
@@ -552,6 +562,8 @@ impl Region {
             player_grid: PlayerGrid::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
+            dimension_requests: Vec::new(),
+            dimension_departures: Vec::new(),
             sound_effects: Vec::new(),
             tick_levels: TickLevels::new(chunks.is_loaded_mode()),
             chunks,
@@ -978,6 +990,7 @@ impl Region {
             )
         };
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
+        player.dim = self.dim;
         player.experience = experience;
         player.permission_level = permission_level;
         player.is_op = is_op;
@@ -1033,6 +1046,21 @@ impl Region {
     /// 时间、时钟、出生点、天气和边界都读岛上的全局快照。
     /// Time, clock, spawn, weather and the border come from the island's global snapshot.
     pub(crate) fn start_loading_chunks(&mut self, id: PlayerId) {
+        self.send_level_info(id);
+        let now = self.profiler.now();
+        if let Some(player) = self.players.get_mut(&id) {
+            player.chunks.sender.set_now(now);
+            chunk_tracking::update_player_view(player, &mut self.links, self.view_distance);
+        }
+    }
+
+    /// `PlayerList.sendLevelInfo` 里 Bamboo 有的那几包：边界、时间、出生点、下雨、开始加载区块。
+    /// 进服和换维度共用。
+    ///
+    /// The packets of `PlayerList.sendLevelInfo` Bamboo has: border, time,
+    /// spawn, rain and chunk loading start. Shared by joining and changing
+    /// dimension.
+    pub(crate) fn send_level_info(&mut self, id: PlayerId) {
         // `PlayerList.sendLevelInfo` 发的是 `level.getRespawnData()`：按边界调整过的出生点。
         // `PlayerList.sendLevelInfo` sends `level.getRespawnData()`, the border-adjusted spawn.
         let world_spawn = self.effective_spawn();
@@ -1095,11 +1123,6 @@ impl Region {
                 param: 0.0,
             },
         );
-        let now = self.profiler.now();
-        if let Some(player) = self.players.get_mut(&id) {
-            player.chunks.sender.set_now(now);
-            chunk_tracking::update_player_view(player, &mut self.links, self.view_distance);
-        }
     }
 
     /// 把主世界时钟的当前状态发给所有人。`/time` 改了主世界之后调用。

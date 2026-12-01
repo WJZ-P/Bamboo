@@ -13,13 +13,9 @@ use std::{
     time::Duration,
 };
 
-use mc_bamboo_game::world_options::{FlatSettings, LevelType, WorldGenConfig};
-use mc_bamboo_game::worldgen_cache::{
-    MAX_FEATURE_CACHE_MB, MAX_IDLE_SECONDS, MAX_TERRAIN_CACHE_MB, WorldgenCacheSettings,
-};
+use mc_bamboo_game::world_options::{FlatSettings, LevelType};
 use mc_bamboo_game::{
-    MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS, MAX_MOB_DISTANCE, MAX_MOB_WAKEUPS_SCALE,
-    MAX_PATHFINDING_BUDGET, MAX_VILLAGER_BRAIN_INTERVAL,
+    MAX_CHUNK_WORKER_THREADS, MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS, MAX_MOB_DISTANCE,
 };
 use mc_bamboo_server::{
     CLIENT_READ_TIMEOUT, ForwardingMode, MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE, ServerConfig,
@@ -154,21 +150,6 @@ fn default_enforce_secure_profile() -> bool {
     true
 }
 
-/// 老版本界面的 JSON 里没有 `islands` 时用服务端的缺省（开）。
-///
-/// The server's default (on) when JSON from an older UI lacks `islands`.
-fn default_islands() -> bool {
-    mc_bamboo_game::DEFAULT_ISLANDS
-}
-
-fn default_villager_lobotomize_interval() -> i32 {
-    100
-}
-
-fn default_villager_lobotomize_wait_trade_lock() -> bool {
-    true
-}
-
 /// 旧草稿里没有 `logLevel` 时用服务端的缺省 info。
 ///
 /// The server default info when an older draft has no `logLevel`.
@@ -176,7 +157,15 @@ fn default_log_level() -> String {
     "info".to_owned()
 }
 
-/// 界面里可以修改的服务端设置，分成「官方设置」和「Bamboo 优化设置」两组。
+/// 界面里可以修改的服务端设置，分成「官方设置」和「Bamboo 设置」两组。
+///
+/// Bamboo 这一组只有开服的人看得懂、可能要改的几项（`bamboo.toml` 第一次启动写出的
+/// 那几项）；其余的高级项不在界面上，保存设置时照文件里原来的写回。
+///
+/// The server settings the UI can change, split into the official and the
+/// Bamboo groups. The Bamboo group holds only the few keys a server owner
+/// understands (the ones a first start writes to `bamboo.toml`); the advanced
+/// keys are not in the UI and saving keeps whatever the file has.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ServerSettings {
@@ -204,99 +193,37 @@ pub struct ServerSettings {
     /// 问 session server 时带上客户端的 IP，和官方的 `prevent-proxy-connections` 相同。
     pub prevent_proxy_connections: bool,
     /// 正版聊天必须签名，和官方的 `enforce-secure-profile` 相同。没开正版验证时不生效。
-    ///
-    /// 缺省必须是 `true`。`serde(default)` 会用字段类型的 `Default`，而 `bool` 的默认是
-    /// `false`，所以这里单独指定。
     #[serde(default = "default_enforce_secure_profile")]
     pub enforce_secure_profile: bool,
     pub forwarding: Forwarding,
     /// Velocity 现代转发用的签名密钥。
     pub forwarding_secret: String,
-    /// 实体阶段线程数（实验）：0 = 精确模式，≥ 1 = 性能模式。
+    /// 实体并行线程数，`bamboo.toml` 的写法：0 = 自动（按核数），1 = 不并行，≥ 2 = 线程数。
+    ///
+    /// Entity threads as `bamboo.toml` spells them: 0 automatic (by core
+    /// count), 1 no parallelism, 2 or more that many threads.
     pub entity_threads: u32,
-    /// 每只生物每刻最多处理几次推挤（0 = 不限，精确模式）。
+    /// 每只生物每刻最多处理几次推挤（缺省 8；0 = 不限，和官方一样）。
     ///
-    /// Per-mob per-tick push cap (0 = unlimited, exact mode).
+    /// Per-mob per-tick push cap (default 8; 0 = unlimited, like vanilla).
     pub max_entity_collisions: u32,
-    /// 三档降频的降频档起点（格）：0 = 不启用。
+    /// 生物降频距离（格，缺省 32）：0 = 不降频。
     ///
-    /// The throttle-tier distance in blocks; 0 disables the tier.
+    /// The mob throttle distance in blocks (default 32); 0 disables it.
     pub mob_throttle_distance: i32,
-    /// 三档降频的休眠档起点（格）：0 = 不启用。
+    /// 生物休眠距离（格，缺省 64）：0 = 不休眠。
     ///
-    /// The sleep-tier distance in blocks; 0 disables the tier.
+    /// The mob sleep distance in blocks (default 64); 0 disables it.
     pub mob_sleep_distance: i32,
-    /// 休眠生物每刻唤醒名额的倍率（1 = Paper 缺省）。
+    /// 区块生成线程数：0 = 自动（缺省），≥ 1 = 常驻后台线程。
     ///
-    /// Wake-up allowance multiplier for sleeping mobs (1 = Paper default).
-    pub mob_wakeups_scale: u32,
-    /// 独立寻路阶段（实验）：请求挂起一刻后统一计算，结果下一刻交给生物。
-    /// 打开后生物转向最多晚 1 刻（50 毫秒）。缺省关，和官方逐位一致。
-    ///
-    /// The separate pathfinding phase (experimental). Requests are held for a
-    /// tick, solved together and handed back at the start of the next one, so
-    /// turns lag by up to 50 ms. Off by default for exact vanilla behaviour.
-    pub mob_pathfinding_phase: bool,
-    /// 每个岛每刻最多展开的 A* 节点数；0 = 65536。只在寻路阶段打开时有意义。
-    /// 合法范围 0 到 [`MAX_PATHFINDING_BUDGET`]。
-    ///
-    /// Per-island A* node budget per tick, 0 = 65536. Only used with the
-    /// pathfinding phase; the server accepts 0 to [`MAX_PATHFINDING_BUDGET`].
-    pub mob_pathfinding_budget: u32,
-    /// 寻路失败冷却（实验，Paper 的数值）：同一只生物连续失败超过 10 次后
-    /// 40 刻（2 秒）内不再计算它的请求。只在寻路阶段打开时有意义，缺省关。
-    ///
-    /// Pathfinding failure cooldown (Paper's numbers): after more than 10
-    /// consecutive failures a mob skips path requests for 40 ticks (2 s).
-    /// Only meaningful with the pathfinding phase; off by default.
-    pub mob_pathfinding_fail_cooldown: bool,
-    /// 被困村民降频（照 Purpur lobotomize，缺省关）：四水平邻格均不可通行时按间隔运行大脑。
-    ///
-    /// Stuck villager brain throttling (Purpur lobotomize, off by default).
-    pub villager_lobotomize: bool,
-    /// 被困村民大脑运行间隔（刻），推荐 100，合法范围 1..=[`MAX_VILLAGER_BRAIN_INTERVAL`]。
-    ///
-    /// Brain tick interval for stuck villagers (ticks); recommended 100.
-    #[serde(default = "default_villager_lobotomize_interval")]
-    pub villager_lobotomize_interval: i32,
-    /// 为真时只对已锁定交易（`xp > 0`）的被困村民降频，缺省 true。
-    ///
-    /// Only throttle stuck villagers whose trades are locked (`xp > 0`); default true.
-    #[serde(default = "default_villager_lobotomize_wait_trade_lock")]
-    pub villager_lobotomize_wait_trade_lock: bool,
-    /// 睡觉村民大脑运行间隔（刻）：0 = 关（精确模式），推荐 5。
-    ///
-    /// Brain tick interval for sleeping villagers (ticks); 0 = off, recommended 5.
-    pub villager_sleep_brain_interval: i32,
-    /// 红石缓存（实验）：结果和官方逐位一致，打开后对大型红石电路有效。
-    pub redstone_cache: bool,
-    /// 区块计算池的线程数：0 = 内联（默认），≥ 1 = 常驻后台线程。
+    /// Chunk worker threads: 0 automatic (default), 1 or more resident threads.
     pub chunk_worker_threads: u32,
-    /// 世界生成地形缓存的上限（MiB），0 = 不缓存。只影响内存和速度。
-    /// Worldgen terrain cache limit in MiB, 0 = no cache. Memory and speed only.
-    pub worldgen_terrain_cache_mb: u32,
-    /// 世界生成地物结果缓存的上限（MiB），0 = 不缓存。
-    /// Worldgen feature-result cache limit in MiB, 0 = no cache.
-    pub worldgen_feature_cache_mb: u32,
-    /// 多少秒没有区块生成就清空这两份缓存，0 = 不清。
-    /// Seconds without chunk generation before both caches are emptied, 0 = never.
-    pub worldgen_cache_idle_seconds: u32,
-    /// Director 信箱每刻最多交付多少个区块，0 表示不限。
-    pub deliveries_per_tick: u32,
-    /// Director 信箱每刻最多收回多少个区块，0 表示不限。
-    pub reclaims_per_tick: u32,
-    /// 岛的 tick 线程数：0 = 精确模式（岛在世界线程上跑），≥ 1 = 和主控并行（默认逻辑核数的
-    /// 一半，夹在 2 到 8 之间）。
-    pub island_threads: u32,
-    /// 多岛：true = 相距很远的玩家群各自一个岛（默认）；false = 整个世界一个岛（精确模式）。
-    /// 缺省是 `true`，理由同 `enforce_secure_profile`：`bool` 的 `Default` 是 `false`。
+    /// 自然刷怪按玩家算上限（缺省开）；关掉只剩官方的全局上限。
     ///
-    /// Multi-island mode: `true` (the default) splits distant groups onto
-    /// their own islands; `false` keeps the whole world one island (exact
-    /// mode). Defaults to `true`, so like `enforce_secure_profile` it names
-    /// its own default.
-    #[serde(default = "default_islands")]
-    pub islands: bool,
+    /// Per-player natural spawn caps (default on); off keeps only the vanilla
+    /// global cap.
+    pub spawn_per_player_cap: bool,
     /// 世界生成种子，对应 `level-seed` 的原文：空串表示新建世界时随机取一个，
     /// 数字按 `Long.parseLong`，其它字符串按 `String.hashCode` 算成种子（和官方相同）。
     /// 只在新建世界时生效，已有存档的种子以存档里的为准。
@@ -319,24 +246,13 @@ pub struct ServerSettings {
     /// The flat preset JSON, verbatim from `generator-settings`; only used by
     /// [`WorldType::Flat`].
     pub generator_settings: String,
-    /// 控制台（终端和界面）的日志级别（error/warn/info/debug/trace），写进 `bamboo.toml`
-    /// 的 `log_level`。
+    /// 控制台（终端和界面）和 `logs/latest.log` 的日志级别（error/warn/info/debug/trace），
+    /// 写进 `bamboo.toml` 的 `log_level`。
     ///
-    /// The console (terminal and UI) log level (error/warn/info/debug/trace),
-    /// written to `log_level` in `bamboo.toml`.
+    /// The console (terminal and UI) and `logs/latest.log` log level
+    /// (error/warn/info/debug/trace), written to `log_level` in `bamboo.toml`.
     #[serde(default = "default_log_level")]
     pub log_level: String,
-    /// `logs/latest.log` 的级别，写进 `bamboo.toml` 的 `log_file_level`；空串表示和
-    /// `log_level` 一样。
-    ///
-    /// The level of `logs/latest.log`, written to `log_file_level` in
-    /// `bamboo.toml`; empty means the same as `log_level`.
-    pub log_file_level: String,
-    /// 按模块细调的 `EnvFilter` 指令，写进 `bamboo.toml` 的 `log_filter`，缺省空。
-    ///
-    /// Per-module `EnvFilter` directives, written to `log_filter` in
-    /// `bamboo.toml`; default empty.
-    pub log_filter: String,
 }
 
 impl Default for ServerSettings {
@@ -377,26 +293,8 @@ impl ServerSettings {
             max_entity_collisions: u32::try_from(bamboo.max_entity_collisions).unwrap_or(u32::MAX),
             mob_throttle_distance: bamboo.mob_throttle_distance,
             mob_sleep_distance: bamboo.mob_sleep_distance,
-            mob_wakeups_scale: u32::try_from(bamboo.mob_wakeups_scale).unwrap_or(u32::MAX),
-            mob_pathfinding_phase: bamboo.mob_pathfinding_phase,
-            mob_pathfinding_budget: bamboo.mob_pathfinding_budget,
-            mob_pathfinding_fail_cooldown: bamboo.mob_pathfinding_fail_cooldown,
-            villager_lobotomize: bamboo.villager_lobotomize,
-            villager_lobotomize_interval: bamboo.villager_lobotomize_interval,
-            villager_lobotomize_wait_trade_lock: bamboo.villager_lobotomize_wait_trade_lock,
-            villager_sleep_brain_interval: bamboo.villager_sleep_brain_interval,
-            redstone_cache: bamboo.redstone_cache,
             chunk_worker_threads: u32::try_from(bamboo.chunk_worker_threads).unwrap_or(u32::MAX),
-            worldgen_terrain_cache_mb: u32::try_from(bamboo.worldgen_cache.terrain_mb)
-                .unwrap_or(u32::MAX),
-            worldgen_feature_cache_mb: u32::try_from(bamboo.worldgen_cache.feature_mb)
-                .unwrap_or(u32::MAX),
-            worldgen_cache_idle_seconds: u32::try_from(bamboo.worldgen_cache.idle_seconds)
-                .unwrap_or(u32::MAX),
-            deliveries_per_tick: u32::try_from(bamboo.deliveries_per_tick).unwrap_or(u32::MAX),
-            reclaims_per_tick: u32::try_from(bamboo.reclaims_per_tick).unwrap_or(u32::MAX),
-            island_threads: u32::try_from(bamboo.island_threads).unwrap_or(u32::MAX),
-            islands: bamboo.islands,
+            spawn_per_player_cap: bamboo.spawn_per_player_cap,
             level_seed: official.level_seed.clone(),
             // 旧名 `default` / `largebiomes` 和大小写都按 `LevelType` 归一；
             // 认不出的值服务端本来也会回退 `normal`，界面直接显示成回退后的值。
@@ -408,146 +306,76 @@ impl ServerSettings {
             generate_structures: official.generate_structures,
             generator_settings: official.generator_settings.clone(),
             log_level: bamboo.log_level.clone(),
-            log_file_level: bamboo.log_file_level.clone(),
-            log_filter: bamboo.log_filter.clone(),
         }
     }
 
-    /// 按官方 `DedicatedServerProperties` 把四个界面字段解析成生成参数。
+    /// 起服用的配置：以服务器目录里的两份文件为底（界面上没有的官方项和高级项都从那里来，
+    /// 和命令行版同一套规则），再盖上界面上的值。
     ///
-    /// Parse the four UI fields into generation parameters the way vanilla's
-    /// `DedicatedServerProperties` does.
-    fn world_gen(&self) -> WorldGenConfig {
-        WorldGenConfig::from_properties(
-            &self.level_seed,
-            LevelType::from(self.level_type).id(),
-            &self.generator_settings,
-            self.generate_structures,
-        )
-        .0
+    /// The configuration to start with: the two files in the server directory
+    /// as the base (official keys without UI and the advanced keys come from
+    /// there, by the same rules as the CLI), overlaid with the UI values.
+    pub fn to_server_config(&self, existing: &ConfigFiles, directory: &Path) -> ServerConfig {
+        let mut config = self.as_files(existing).to_server_config(directory);
+        // 桌面端有 GUI 控制台，不读进程 stdin。
+        // The desktop has a GUI console and does not read process stdin.
+        config.console_enabled = false;
+        config
     }
 
-    pub fn to_server_config(&self) -> ServerConfig {
-        let defaults = ServerConfig::default();
-        ServerConfig {
-            motd: self.motd.clone(),
-            max_players: self.max_players,
-            view_distance: self.view_distance,
-            pre_play_timeout: Duration::from_secs(self.pre_play_timeout_seconds),
-            max_pre_play_connections: self.max_pre_play_connections as usize,
-            keep_alive_interval: Duration::from_secs(self.keep_alive_seconds),
-            compression_threshold: self.compression_threshold,
-            online_mode: self.online_mode,
-            prevent_proxy_connections: self.prevent_proxy_connections,
-            enforce_secure_profile: self.enforce_secure_profile,
-            // session server 的地址只有测试会改，不出现在任何配置文件里。
-            session_server_url: defaults.session_server_url,
-            auth_connect_timeout: defaults.auth_connect_timeout,
-            auth_read_timeout: defaults.auth_read_timeout,
-            forwarding: self.forwarding.into(),
-            forwarding_secret: self.forwarding_secret.clone(),
-            // 四份管理名单固定放在服务器目录里，由 load 时的路径决定。
-            list_directory: PathBuf::from(&self.server_directory),
-            // 世界目录 = 服务器目录 + level-name，和命令行版一致。
-            // World dir = server dir + level-name, matching the CLI.
-            world_dir: Some(PathBuf::from(&self.server_directory).join(self.level_name.trim())),
-            entity_threads: self.entity_threads as usize,
-            max_entity_collisions: self.max_entity_collisions as usize,
-            mob_throttle_distance: self.mob_throttle_distance,
-            mob_sleep_distance: self.mob_sleep_distance,
-            mob_wakeups_scale: self.mob_wakeups_scale as usize,
-            mob_pathfinding_phase: self.mob_pathfinding_phase,
-            mob_pathfinding_budget: self.mob_pathfinding_budget,
-            mob_pathfinding_fail_cooldown: self.mob_pathfinding_fail_cooldown,
-            villager_lobotomize: self.villager_lobotomize,
-            villager_lobotomize_interval: self.villager_lobotomize_interval,
-            villager_lobotomize_wait_trade_lock: self.villager_lobotomize_wait_trade_lock,
-            villager_sleep_brain_interval: self.villager_sleep_brain_interval,
-            redstone_cache: self.redstone_cache,
-            chunk_worker_threads: self.chunk_worker_threads as usize,
-            worldgen_cache: WorldgenCacheSettings {
-                terrain_mb: self.worldgen_terrain_cache_mb as usize,
-                feature_mb: self.worldgen_feature_cache_mb as usize,
-                idle_seconds: u64::from(self.worldgen_cache_idle_seconds),
-            },
-            // 桌面界面不暴露这一项，按官方/缺省开。
-            // The desktop UI does not expose this knob; keep the default (on).
-            spawn_per_player_cap: defaults.spawn_per_player_cap,
-            mail_budget: mc_bamboo_game::MailBudget {
-                deliveries: self.deliveries_per_tick as usize,
-                reclaims: self.reclaims_per_tick as usize,
-            },
-            // 和命令行版一样，环境变量 `BAMBOO_ISLAND_THREADS` 设了就盖过设置（不写回文件）。
-            // Like the CLI, `BAMBOO_ISLAND_THREADS` overrides the setting (never saved).
-            island_threads: mc_bamboo_game::island_threads_from_env()
-                .unwrap_or((self.island_threads as usize).min(mc_bamboo_game::MAX_ISLAND_THREADS)),
-            // 和命令行版一样，环境变量 `BAMBOO_ISLANDS` 设了就盖过设置（不写回文件）。
-            // Like the CLI, `BAMBOO_ISLANDS` overrides the setting (never saved).
-            islands: mc_bamboo_game::islands_from_env().unwrap_or(self.islands),
-            // 判死时限不在界面上：用缺省（环境变量 `BAMBOO_ISLAND_DEAD_SECONDS` 优先）。
-            // The dead-island timeout is not in the UI: the default (the
-            // `BAMBOO_ISLAND_DEAD_SECONDS` environment variable wins).
-            island_dead_timeout: defaults.island_dead_timeout,
-            world_gen: self.world_gen(),
-            spawn_radius: None,
-            // 桌面端有 GUI 控制台，不读进程 stdin；广播默认按官方 true。
-            // The desktop has a GUI console, so it does not read process stdin;
-            // the broadcast flag keeps the official default (true).
-            broadcast_console_to_ops: true,
-            console_enabled: false,
-            // 难度、默认游戏模式、出生点保护这些官方项界面上没有：起服前由
-            // `OfficialConfig::apply_to` 从 `server.properties` 填（见 `controller.rs`）。
-            // Difficulty, default game mode, spawn protection and the like have no UI:
-            // `OfficialConfig::apply_to` fills them from `server.properties` before the
-            // server starts (see `controller.rs`).
-            properties: defaults.properties,
-            enable_status: defaults.enable_status,
-            properties_directory: None,
-            director_mode: defaults.director_mode,
-        }
-    }
-
-    /// 把界面上的值写回两份文件内容，保留已有的未实现官方键。
+    /// 把界面上的值写进两份文件内容；界面上没有的项（未实现的官方键、Bamboo 的高级项）
+    /// 照 `existing` 原样保留。
+    ///
+    /// Write the UI values into both files; everything the UI lacks
+    /// (unimplemented official keys, Bamboo's advanced keys) stays as in
+    /// `existing`.
     fn as_files(&self, existing: &ConfigFiles) -> ConfigFiles {
-        let mut files = ConfigFiles::from_server_config(&self.to_server_config(), existing);
-        // 界面上没有的判死时限照文件里原来的写回，不被缺省值盖掉。
-        // The dead-island timeout is not in the UI; keep the file's value.
-        files.bamboo.island_dead_timeout = existing.bamboo.island_dead_timeout;
-        // `director_mode` 也不在界面上：排查问题时手改成 `tick` 的值要留住。
-        // `director_mode` is not in the UI either; a hand-set `tick` for
-        // diagnosis must survive a save.
-        files.bamboo.director_mode = existing.bamboo.director_mode;
-        files.official.server_ip = if self.host.trim() == "0.0.0.0" {
+        let mut files = existing.clone();
+        let official = &mut files.official;
+        official.motd = self.motd.clone();
+        official.max_players = self.max_players;
+        official.view_distance = self.view_distance;
+        official.online_mode = self.online_mode;
+        official.prevent_proxy_connections = self.prevent_proxy_connections;
+        official.enforce_secure_profile = self.enforce_secure_profile;
+        official.compression_threshold = self.compression_threshold;
+        official.server_ip = if self.host.trim() == "0.0.0.0" {
             String::new()
         } else {
             self.host.trim().to_owned()
         };
-        files.official.server_port = self.port;
-        files.official.level_name = self.level_name.trim().to_owned();
+        official.server_port = self.port;
+        official.level_name = self.level_name.trim().to_owned();
         // 四个世界生成键按官方 `Properties.store` 的写法写回原文（值的转义由那边负责）。
         // `level-type` 归一成注册名；种子和 JSON 前后空白在官方解析时本来就会忽略。
         //
         // Write the four world-generation keys back verbatim, escaped by the
         // official `Properties.store` rules. `level-type` normalizes to its
         // registry id; leading/trailing space is ignored by vanilla's parsers.
-        files.official.level_seed = self.level_seed.trim().to_owned();
-        files.official.level_type = LevelType::from(self.level_type).id().to_owned();
-        files.official.generator_settings = self.generator_settings.trim().to_owned();
-        files.official.generate_structures = self.generate_structures;
-        // 日志三项不在 ServerConfig 里，from_server_config 会保留文件里的旧值，
-        // 所以这里用界面草稿的值显式盖一遍。
-        // The three log keys are not in ServerConfig; from_server_config keeps
-        // the file's values, so overwrite them with the UI draft explicitly.
-        files.bamboo.log_level = self.log_level.clone();
-        files.bamboo.log_file_level = self.log_file_level.clone();
-        files.bamboo.log_filter = self.log_filter.clone();
+        official.level_seed = self.level_seed.trim().to_owned();
+        official.level_type = LevelType::from(self.level_type).id().to_owned();
+        official.generator_settings = self.generator_settings.trim().to_owned();
+        official.generate_structures = self.generate_structures;
+        let bamboo = &mut files.bamboo;
+        bamboo.pre_play_timeout = Duration::from_secs(self.pre_play_timeout_seconds);
+        bamboo.max_pre_play_connections = self.max_pre_play_connections as usize;
+        bamboo.keep_alive_interval = Duration::from_secs(self.keep_alive_seconds);
+        bamboo.forwarding = self.forwarding.into();
+        bamboo.forwarding_secret = self.forwarding_secret.clone();
+        bamboo.entity_threads = self.entity_threads as usize;
+        bamboo.max_entity_collisions = self.max_entity_collisions as usize;
+        bamboo.mob_throttle_distance = self.mob_throttle_distance;
+        bamboo.mob_sleep_distance = self.mob_sleep_distance;
+        bamboo.chunk_worker_threads = self.chunk_worker_threads as usize;
+        bamboo.spawn_per_player_cap = self.spawn_per_player_cap;
+        bamboo.log_level = self.log_level.clone();
         files
     }
 
     /// 检查设置是不是能直接交给服务端。
     ///
-    /// 边界和 `ServerConfig::normalized` 一致：那边会把越界的值悄悄改掉，
-    /// 与其让用户以为自己填的值生效了，不如在保存和启动时就说清楚。
+    /// 边界和 `ServerConfig::normalized`、`bamboo.toml` 的读法一致：那边会把越界的值悄悄
+    /// 改掉，与其让用户以为自己填的值生效了，不如在保存和启动时就说清楚。
     pub fn validate(&self) -> Result<(), String> {
         if self.host.trim().is_empty() {
             return Err("监听地址不能为空".to_owned());
@@ -596,14 +424,11 @@ impl ServerSettings {
         if self.forwarding == Forwarding::Modern && self.forwarding_secret.is_empty() {
             return Err("现代转发必须填写转发密钥".to_owned());
         }
-        if self.entity_threads as usize > mc_bamboo_game::MAX_ENTITY_THREADS {
-            return Err(format!(
-                "实体并行线程数不能超过 {}",
-                mc_bamboo_game::MAX_ENTITY_THREADS
-            ));
+        if self.entity_threads as usize > MAX_ENTITY_THREADS {
+            return Err(format!("实体并行线程数不能超过 {MAX_ENTITY_THREADS}"));
         }
         if self.max_entity_collisions as usize > MAX_ENTITY_COLLISIONS {
-            return Err(format!("挤压上限不能超过 {MAX_ENTITY_COLLISIONS}"));
+            return Err(format!("推挤上限不能超过 {MAX_ENTITY_COLLISIONS}"));
         }
         if !(0..=MAX_MOB_DISTANCE as i32).contains(&self.mob_throttle_distance) {
             return Err(format!("降频距离必须在 0 到 {MAX_MOB_DISTANCE} 格之间"));
@@ -611,38 +436,8 @@ impl ServerSettings {
         if !(0..=MAX_MOB_DISTANCE as i32).contains(&self.mob_sleep_distance) {
             return Err(format!("休眠距离必须在 0 到 {MAX_MOB_DISTANCE} 格之间"));
         }
-        if self.mob_wakeups_scale as usize > MAX_MOB_WAKEUPS_SCALE {
-            return Err(format!("唤醒倍率不能超过 {MAX_MOB_WAKEUPS_SCALE}"));
-        }
-        if self.mob_pathfinding_budget > MAX_PATHFINDING_BUDGET {
-            return Err(format!("寻路节点预算不能超过 {MAX_PATHFINDING_BUDGET}"));
-        }
-        if !(1..=MAX_VILLAGER_BRAIN_INTERVAL).contains(&self.villager_lobotomize_interval) {
-            return Err(format!(
-                "被困村民大脑间隔必须在 1 到 {MAX_VILLAGER_BRAIN_INTERVAL} 刻之间"
-            ));
-        }
-        if !(0..=MAX_VILLAGER_BRAIN_INTERVAL).contains(&self.villager_sleep_brain_interval) {
-            return Err(format!(
-                "睡觉村民大脑间隔必须在 0 到 {MAX_VILLAGER_BRAIN_INTERVAL} 刻之间"
-            ));
-        }
-        if self.deliveries_per_tick as usize > mc_bamboo_game::MAX_MAIL_BUDGET
-            || self.reclaims_per_tick as usize > mc_bamboo_game::MAX_MAIL_BUDGET
-        {
-            return Err(format!(
-                "每刻区块预算不能超过 {}",
-                mc_bamboo_game::MAX_MAIL_BUDGET
-            ));
-        }
-        if self.worldgen_terrain_cache_mb as usize > MAX_TERRAIN_CACHE_MB {
-            return Err(format!("地形缓存上限不能超过 {MAX_TERRAIN_CACHE_MB} MiB"));
-        }
-        if self.worldgen_feature_cache_mb as usize > MAX_FEATURE_CACHE_MB {
-            return Err(format!("地物缓存上限不能超过 {MAX_FEATURE_CACHE_MB} MiB"));
-        }
-        if u64::from(self.worldgen_cache_idle_seconds) > MAX_IDLE_SECONDS {
-            return Err(format!("缓存空闲释放秒数不能超过 {MAX_IDLE_SECONDS}"));
+        if self.chunk_worker_threads as usize > MAX_CHUNK_WORKER_THREADS {
+            return Err(format!("区块生成线程数不能超过 {MAX_CHUNK_WORKER_THREADS}"));
         }
         // 服务端那边会把正版验证悄悄关掉，与其让用户以为两个都开着，不如在这里说清楚。
         if self.online_mode && self.forwarding != Forwarding::Off {
@@ -654,168 +449,7 @@ impl ServerSettings {
         ) {
             return Err("日志级别只能是 error / warn / info / debug / trace".to_owned());
         }
-        if !matches!(
-            self.log_file_level.as_str(),
-            "" | "error" | "warn" | "info" | "debug" | "trace"
-        ) {
-            return Err(
-                "文件日志级别只能留空或者是 error / warn / info / debug / trace".to_owned(),
-            );
-        }
         Ok(())
-    }
-}
-
-/// 一键性能模式除实体线程数外的固定推荐值，集中成一张表。
-///
-/// 实体线程数按这台机器算，不在这张表里。寻路阶段的三项推荐打开阶段和失败
-/// 冷却，节点预算用 0（服务端按 65536 算）。
-///
-/// The fixed one-click performance values apart from the machine-dependent
-/// entity thread count. The pathfinding recommendations turn on the phase and
-/// the failure cooldown and leave the node budget at 0 (65536 on the server).
-const PRESET_MAX_ENTITY_COLLISIONS: u32 = 8;
-const PRESET_MOB_THROTTLE_DISTANCE: i32 = 32;
-const PRESET_MOB_SLEEP_DISTANCE: i32 = 64;
-const PRESET_MOB_WAKEUPS_SCALE: u32 = 1;
-const PRESET_MOB_PATHFINDING_PHASE: bool = true;
-const PRESET_MOB_PATHFINDING_BUDGET: u32 = 0;
-const PRESET_MOB_PATHFINDING_FAIL_COOLDOWN: bool = true;
-const PRESET_VILLAGER_LOBOTOMIZE: bool = true;
-const PRESET_VILLAGER_LOBOTOMIZE_INTERVAL: i32 = 100;
-const PRESET_VILLAGER_LOBOTOMIZE_WAIT_TRADE_LOCK: bool = true;
-const PRESET_VILLAGER_SLEEP_BRAIN_INTERVAL: i32 = 5;
-
-/// 一键性能模式写进 `bamboo.toml` 的一组值。
-///
-/// 集中定义在这里：前端通过 `performance_presets` 命令取，不自己写死数字。
-/// 推荐值和恢复原版精确模式的两套都在 [`performance_presets`] 里给出。
-///
-/// One set of values the one-click performance mode writes into `bamboo.toml`.
-/// This is the single definition the UI reads through the
-/// `performance_presets` command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PerformancePreset {
-    pub entity_threads: u32,
-    pub max_entity_collisions: u32,
-    pub mob_throttle_distance: i32,
-    pub mob_sleep_distance: i32,
-    pub mob_wakeups_scale: u32,
-    pub mob_pathfinding_phase: bool,
-    pub mob_pathfinding_budget: u32,
-    pub mob_pathfinding_fail_cooldown: bool,
-    pub villager_lobotomize: bool,
-    pub villager_lobotomize_interval: i32,
-    pub villager_lobotomize_wait_trade_lock: bool,
-    pub villager_sleep_brain_interval: i32,
-}
-
-/// 一键预设写进设置的一项动作，只碰这十二个字段。
-///
-/// The single write action of a one-click preset; it touches only the twelve
-/// knobs.
-impl PerformancePreset {
-    /// 只改这十二项，其它字段原样保留。
-    ///
-    /// Change only the twelve knobs and leave every other field untouched.
-    fn apply_to(self, settings: &mut ServerSettings) {
-        settings.entity_threads = self.entity_threads;
-        settings.max_entity_collisions = self.max_entity_collisions;
-        settings.mob_throttle_distance = self.mob_throttle_distance;
-        settings.mob_sleep_distance = self.mob_sleep_distance;
-        settings.mob_wakeups_scale = self.mob_wakeups_scale;
-        settings.mob_pathfinding_phase = self.mob_pathfinding_phase;
-        settings.mob_pathfinding_budget = self.mob_pathfinding_budget;
-        settings.mob_pathfinding_fail_cooldown = self.mob_pathfinding_fail_cooldown;
-        settings.villager_lobotomize = self.villager_lobotomize;
-        settings.villager_lobotomize_interval = self.villager_lobotomize_interval;
-        settings.villager_lobotomize_wait_trade_lock = self.villager_lobotomize_wait_trade_lock;
-        settings.villager_sleep_brain_interval = self.villager_sleep_brain_interval;
-    }
-}
-
-/// 以上次保存的设置为基准套用一键预设。
-///
-/// 界面上还没保存的修改不参与合并：结果里除了这八项，其它字段全部来自 `saved`。
-/// 前端拿到结果后照常走 `save` 写文件，再把草稿里的这八项同步成新值。
-///
-/// Apply a one-click preset on top of the last saved settings. Unsaved edits
-/// in the UI never take part: apart from the eight knobs every field comes from
-/// `saved`. The frontend then writes the result through the normal `save` path
-/// and syncs those eight values into its draft.
-pub fn merge_performance_preset(
-    saved: &ServerSettings,
-    preset: PerformancePreset,
-) -> ServerSettings {
-    let mut merged = saved.clone();
-    preset.apply_to(&mut merged);
-    merged
-}
-
-/// 两张预设：推荐开启的值，和恢复原版精确模式的值。
-///
-/// 两套一起发给前端，避免前端各自写一份 0 / 1。
-///
-/// Both presets: the recommended performance values and the vanilla exact
-/// mode values. Sending them together keeps the frontend from hard-coding
-/// the zeros and ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PerformancePresets {
-    pub recommended: PerformancePreset,
-    pub exact: PerformancePreset,
-}
-
-/// 当前机器上的一键性能模式推荐值。
-///
-/// `entity_threads` 取本机逻辑核数，并夹在服务端的 `MAX_ENTITY_THREADS` 以内；
-/// 取不到核数时按 1 条算（0 是精确模式，不能当推荐值）。其余几项取第 4 步压测
-/// 里收益最大的档位：挤压上限 8、降频 32 格、休眠 64 格、唤醒倍率 1，并打开
-/// 独立寻路阶段和失败冷却（节点预算 0 = 65536）。
-///
-/// The recommended one-click performance values for this machine. The entity
-/// thread count comes from the logical core count, clamped to the server's
-/// `MAX_ENTITY_THREADS` and never 0 (0 is exact mode). The mob knobs use the
-/// best-measured step-4 tiers: 8 collisions, throttle at 32, sleep at 64 and
-/// wake-up scale 1, plus the pathfinding phase and failure cooldown on (budget
-/// 0 = 65536).
-pub fn performance_presets() -> PerformancePresets {
-    let entity_threads = std::thread::available_parallelism()
-        .map(|count| count.get() as u32)
-        .unwrap_or(1)
-        .clamp(1, MAX_ENTITY_THREADS as u32);
-    PerformancePresets {
-        recommended: PerformancePreset {
-            entity_threads,
-            max_entity_collisions: PRESET_MAX_ENTITY_COLLISIONS,
-            mob_throttle_distance: PRESET_MOB_THROTTLE_DISTANCE,
-            mob_sleep_distance: PRESET_MOB_SLEEP_DISTANCE,
-            mob_wakeups_scale: PRESET_MOB_WAKEUPS_SCALE,
-            mob_pathfinding_phase: PRESET_MOB_PATHFINDING_PHASE,
-            mob_pathfinding_budget: PRESET_MOB_PATHFINDING_BUDGET,
-            mob_pathfinding_fail_cooldown: PRESET_MOB_PATHFINDING_FAIL_COOLDOWN,
-            villager_lobotomize: PRESET_VILLAGER_LOBOTOMIZE,
-            villager_lobotomize_interval: PRESET_VILLAGER_LOBOTOMIZE_INTERVAL,
-            villager_lobotomize_wait_trade_lock: PRESET_VILLAGER_LOBOTOMIZE_WAIT_TRADE_LOCK,
-            villager_sleep_brain_interval: PRESET_VILLAGER_SLEEP_BRAIN_INTERVAL,
-        },
-        // 恢复原版：各项全部关闭，唤醒倍率回到 Paper 的缺省 1。
-        // Vanilla: every feature off, wake-up scale back to Paper's 1.
-        exact: PerformancePreset {
-            entity_threads: 0,
-            max_entity_collisions: 0,
-            mob_throttle_distance: 0,
-            mob_sleep_distance: 0,
-            mob_wakeups_scale: 1,
-            mob_pathfinding_phase: false,
-            mob_pathfinding_budget: 0,
-            mob_pathfinding_fail_cooldown: false,
-            villager_lobotomize: false,
-            villager_lobotomize_interval: 100,
-            villager_lobotomize_wait_trade_lock: true,
-            villager_sleep_brain_interval: 0,
-        },
     }
 }
 
@@ -952,26 +586,21 @@ mod tests {
         import_old_settings(directory, &old).unwrap();
     }
 
+    /// 界面的缺省值就是 `bamboo.toml` 的缺省值：性能优先。
+    ///
+    /// The UI defaults are `bamboo.toml`'s: performance first.
     #[test]
     fn defaults_come_from_the_config_files() {
         let defaults = ServerSettings::default();
         assert_eq!(defaults.motd, "A Minecraft Server");
         assert_eq!(defaults.view_distance, 10);
         assert!(defaults.online_mode);
-        assert_eq!(defaults.entity_threads, 0);
-        assert_eq!(defaults.max_entity_collisions, 0);
-        assert_eq!(defaults.mob_throttle_distance, 0);
-        assert_eq!(defaults.mob_sleep_distance, 0);
-        assert_eq!(defaults.mob_wakeups_scale, 1);
-        assert!(!defaults.mob_pathfinding_phase);
-        assert_eq!(defaults.mob_pathfinding_budget, 0);
-        assert!(!defaults.mob_pathfinding_fail_cooldown);
-        assert!(!defaults.villager_lobotomize);
-        assert_eq!(defaults.villager_lobotomize_interval, 100);
-        assert!(defaults.villager_lobotomize_wait_trade_lock);
-        assert_eq!(defaults.villager_sleep_brain_interval, 0);
-        assert_eq!(defaults.deliveries_per_tick, 64);
-        assert_eq!(defaults.reclaims_per_tick, 64);
+        assert_eq!(defaults.entity_threads, 0, "0 = 自动");
+        assert_eq!(defaults.max_entity_collisions, 8);
+        assert_eq!(defaults.mob_throttle_distance, 32);
+        assert_eq!(defaults.mob_sleep_distance, 64);
+        assert_eq!(defaults.chunk_worker_threads, 0, "0 = 自动");
+        assert!(defaults.spawn_per_player_cap);
         assert_eq!(defaults.port, 25565);
         assert_eq!(defaults.level_name, "world");
         assert_eq!(defaults.level_seed, "");
@@ -979,13 +608,12 @@ mod tests {
         assert!(defaults.generate_structures);
         assert_eq!(defaults.generator_settings, "{}");
         assert_eq!(defaults.log_level, "info");
-        assert!(defaults.log_filter.is_empty());
         assert_eq!(ServerSettings::default().validate(), Ok(()));
     }
 
-    /// 日志两项写进 bamboo.toml、读回来；缺字段的旧草稿取 info，非法级别被挡住。
+    /// 日志级别写进 bamboo.toml、读回来；缺字段的旧草稿取 info，非法级别被挡住。
     ///
-    /// The log keys round-trip through bamboo.toml; a draft missing them gets
+    /// The log level round-trips through bamboo.toml; a draft missing it gets
     /// info and an invalid level is rejected.
     #[test]
     fn log_settings_round_trip_and_old_drafts_default_to_info() {
@@ -995,8 +623,6 @@ mod tests {
         let mut settings =
             ServerSettings::from_files(&ConfigFiles::default(), &directory.display().to_string());
         settings.log_level = "trace".to_owned();
-        settings.log_file_level = "debug".to_owned();
-        settings.log_filter = "mc_bamboo_game::world=debug".to_owned();
         assert_eq!(settings.validate(), Ok(()));
         write(&directory, &settings.as_files(&ConfigFiles::default())).unwrap();
         let loaded = ServerSettings::from_files(
@@ -1004,16 +630,12 @@ mod tests {
             &directory.display().to_string(),
         );
         assert_eq!(loaded.log_level, "trace");
-        assert_eq!(loaded.log_file_level, "debug");
-        assert_eq!(loaded.log_filter, "mc_bamboo_game::world=debug");
         let bamboo = fs::read_to_string(directory.join(BAMBOO_FILE)).unwrap();
         assert!(bamboo.contains("log_level = \"trace\"\n"), "{bamboo}");
         // 没有 logLevel 字段的旧 JSON 取 info。
         // An old JSON without logLevel defaults to info.
         let parsed: ServerSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(parsed.log_level, "info");
-        assert!(parsed.log_file_level.is_empty());
-        assert!(parsed.log_filter.is_empty());
         // 非法级别在界面就被挡住。
         // An invalid level is rejected by the UI.
         let bad = ServerSettings {
@@ -1021,11 +643,6 @@ mod tests {
             ..ServerSettings::default()
         };
         assert!(bad.validate().is_err());
-        let bad_file = ServerSettings {
-            log_file_level: "loud".to_owned(),
-            ..ServerSettings::default()
-        };
-        assert!(bad_file.validate().is_err());
     }
 
     #[test]
@@ -1049,35 +666,19 @@ mod tests {
             forwarding: Forwarding::Modern,
             forwarding_secret: "secret".to_owned(),
             entity_threads: 4,
-            max_entity_collisions: 8,
-            mob_throttle_distance: 32,
-            mob_sleep_distance: 64,
-            mob_wakeups_scale: 2,
-            mob_pathfinding_phase: true,
-            mob_pathfinding_budget: 8192,
-            mob_pathfinding_fail_cooldown: true,
-            villager_lobotomize: true,
-            villager_lobotomize_interval: 120,
-            villager_lobotomize_wait_trade_lock: false,
-            villager_sleep_brain_interval: 5,
-            redstone_cache: true,
+            max_entity_collisions: 0,
+            mob_throttle_distance: 40,
+            mob_sleep_distance: 80,
             chunk_worker_threads: 3,
-            worldgen_terrain_cache_mb: 48,
-            worldgen_feature_cache_mb: 12,
-            worldgen_cache_idle_seconds: 45,
-            deliveries_per_tick: 16,
-            reclaims_per_tick: 8,
-            island_threads: 2,
-            islands: true,
+            spawn_per_player_cap: false,
             level_seed: "123456789".to_owned(),
             level_type: WorldType::Amplified,
             generate_structures: false,
             generator_settings: r#"{"layers":[{"block":"minecraft:stone","height":3}]}"#.to_owned(),
             log_level: "debug".to_owned(),
-            log_file_level: "trace".to_owned(),
-            log_filter: "mc_bamboo_game=trace".to_owned(),
         };
-        let config = settings.to_server_config();
+        let directory = Path::new("/tmp/server");
+        let config = settings.to_server_config(&ConfigFiles::default(), directory);
         assert_eq!(config.motd, "hello");
         assert_eq!(config.max_players, 7);
         assert_eq!(config.view_distance, 12);
@@ -1091,40 +692,52 @@ mod tests {
         assert_eq!(config.forwarding, ForwardingMode::Modern);
         assert_eq!(config.forwarding_secret, "secret");
         assert_eq!(config.entity_threads, 4);
-        assert_eq!(config.max_entity_collisions, 8);
-        assert_eq!(config.mob_throttle_distance, 32);
-        assert_eq!(config.mob_sleep_distance, 64);
-        assert_eq!(config.mob_wakeups_scale, 2);
-        assert!(config.mob_pathfinding_phase);
-        assert_eq!(config.mob_pathfinding_budget, 8192);
-        assert!(config.mob_pathfinding_fail_cooldown);
-        assert!(config.villager_lobotomize);
-        assert_eq!(config.villager_lobotomize_interval, 120);
-        assert!(!config.villager_lobotomize_wait_trade_lock);
-        assert_eq!(config.villager_sleep_brain_interval, 5);
-        assert!(config.redstone_cache);
+        assert_eq!(config.max_entity_collisions, 0);
+        assert_eq!(config.mob_throttle_distance, 40);
+        assert_eq!(config.mob_sleep_distance, 80);
         assert_eq!(config.chunk_worker_threads, 3);
-        assert_eq!(config.worldgen_cache.terrain_mb, 48);
-        assert_eq!(config.worldgen_cache.feature_mb, 12);
-        assert_eq!(config.worldgen_cache.idle_seconds, 45);
-        assert_eq!(config.mail_budget.deliveries, 16);
-        assert_eq!(config.mail_budget.reclaims, 8);
-        // 环境变量 `BAMBOO_ISLAND_THREADS` 设了就盖过设置。
-        // `BAMBOO_ISLAND_THREADS` overrides the setting when set.
-        assert_eq!(
-            config.island_threads,
-            mc_bamboo_game::island_threads_from_env().unwrap_or(2)
-        );
-        assert_eq!(
-            config.islands,
-            mc_bamboo_game::islands_from_env().unwrap_or(true)
-        );
+        assert!(!config.spawn_per_player_cap);
+        // 界面上没有的高级项取 bamboo.toml 的缺省（性能值）。
+        // Advanced keys absent from the UI take bamboo.toml's defaults.
+        assert!(config.mob_pathfinding_phase);
+        assert!(config.villager_lobotomize);
+        assert_eq!(config.villager_sleep_brain_interval, 5);
+        assert!(!config.console_enabled);
         assert_eq!(config.list_directory, PathBuf::from("/tmp/server"));
+        assert_eq!(
+            config.world_dir,
+            Some(PathBuf::from("/tmp/server/survival"))
+        );
         assert_eq!(config.world_gen.seed, 123_456_789);
         assert_eq!(config.world_gen.level_type, LevelType::Amplified);
         assert!(!config.world_gen.generate_structures);
         assert_eq!(config.world_gen.flat.layers.len(), 1);
         assert_eq!(config.world_gen.flat.layers[0].1, 3);
+    }
+
+    /// `entity_threads` 在界面上按文件的写法：0 = 自动，1 = 串行驱动。
+    ///
+    /// `entity_threads` in the UI uses the file's spelling: 0 automatic, 1 the
+    /// serial driver.
+    #[test]
+    fn entity_threads_zero_is_automatic_and_one_is_serial() {
+        let directory = Path::new("/tmp/server");
+        let automatic =
+            ServerSettings::default().to_server_config(&ConfigFiles::default(), directory);
+        assert_eq!(
+            automatic.entity_threads,
+            mc_bamboo_game::recommended_entity_threads()
+        );
+        let serial = ServerSettings {
+            entity_threads: 1,
+            ..ServerSettings::default()
+        };
+        assert_eq!(
+            serial
+                .to_server_config(&ConfigFiles::default(), directory)
+                .entity_threads,
+            0
+        );
     }
 
     #[test]
@@ -1134,7 +747,11 @@ mod tests {
             ..ServerSettings::default()
         };
         assert!(settings.validate().is_ok());
-        assert!(settings.to_server_config().online_mode);
+        assert!(
+            settings
+                .to_server_config(&ConfigFiles::default(), Path::new("/tmp/server"))
+                .online_mode
+        );
     }
 
     #[test]
@@ -1173,6 +790,19 @@ mod tests {
         assert_eq!(parsed.forwarding, defaults.forwarding);
     }
 
+    /// 老界面草稿里还带着已经拿掉的字段（寻路阶段、村民降频等）：读进来直接忽略。
+    ///
+    /// An old UI draft still carrying removed fields (pathfinding phase,
+    /// villager throttling and so on) is read with those fields ignored.
+    #[test]
+    fn removed_fields_in_an_old_draft_are_ignored() {
+        let parsed: ServerSettings = serde_json::from_str(
+            r#"{"entityThreads":3,"mobPathfindingPhase":false,"villagerLobotomize":false,"islandThreads":0,"logFilter":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.entity_threads, 3);
+    }
+
     #[test]
     fn saving_writes_both_files_and_reading_back_is_identical() {
         let temp = Temp::new();
@@ -1184,14 +814,11 @@ mod tests {
         settings.port = 25600;
         settings.level_name = "creative".to_owned();
         settings.entity_threads = 2;
-        settings.max_entity_collisions = 8;
-        settings.mob_throttle_distance = 32;
-        settings.mob_sleep_distance = 64;
-        settings.mob_wakeups_scale = 3;
-        settings.mob_pathfinding_phase = true;
-        settings.mob_pathfinding_budget = 8192;
-        settings.mob_pathfinding_fail_cooldown = true;
-        settings.deliveries_per_tick = 32;
+        settings.max_entity_collisions = 16;
+        settings.mob_throttle_distance = 48;
+        settings.mob_sleep_distance = 96;
+        settings.chunk_worker_threads = 3;
+        settings.spawn_per_player_cap = false;
         settings.keep_alive_seconds = 20;
         settings.level_seed = "my seed".to_owned();
         settings.level_type = WorldType::Flat;
@@ -1209,14 +836,11 @@ mod tests {
         assert_eq!(loaded.port, 25600);
         assert_eq!(loaded.level_name, "creative");
         assert_eq!(loaded.entity_threads, 2);
-        assert_eq!(loaded.max_entity_collisions, 8);
-        assert_eq!(loaded.mob_throttle_distance, 32);
-        assert_eq!(loaded.mob_sleep_distance, 64);
-        assert_eq!(loaded.mob_wakeups_scale, 3);
-        assert!(loaded.mob_pathfinding_phase);
-        assert_eq!(loaded.mob_pathfinding_budget, 8192);
-        assert!(loaded.mob_pathfinding_fail_cooldown);
-        assert_eq!(loaded.deliveries_per_tick, 32);
+        assert_eq!(loaded.max_entity_collisions, 16);
+        assert_eq!(loaded.mob_throttle_distance, 48);
+        assert_eq!(loaded.mob_sleep_distance, 96);
+        assert_eq!(loaded.chunk_worker_threads, 3);
+        assert!(!loaded.spawn_per_player_cap);
         assert_eq!(loaded.keep_alive_seconds, 20);
         assert_eq!(loaded.level_seed, "my seed");
         assert_eq!(loaded.level_type, WorldType::Flat);
@@ -1239,13 +863,60 @@ mod tests {
         );
         let bamboo = fs::read_to_string(directory.join(BAMBOO_FILE)).unwrap();
         assert!(bamboo.contains("entity_threads = 2\n"));
-        assert!(bamboo.contains("max_entity_collisions = 8\n"));
-        assert!(bamboo.contains("mob_throttle_distance = 32\n"));
-        assert!(bamboo.contains("mob_sleep_distance = 64\n"));
-        assert!(bamboo.contains("mob_wakeups_scale = 3\n"));
-        assert!(bamboo.contains("mob_pathfinding_phase = true\n"));
-        assert!(bamboo.contains("mob_pathfinding_budget = 8192\n"));
-        assert!(bamboo.contains("mob_pathfinding_fail_cooldown = true\n"));
+        assert!(bamboo.contains("max_entity_collisions = 16\n"));
+        assert!(bamboo.contains("mob_throttle_distance = 48\n"));
+        assert!(bamboo.contains("mob_sleep_distance = 96\n"));
+        assert!(bamboo.contains("chunk_worker_threads = 3\n"));
+        assert!(bamboo.contains("spawn_per_player_cap = false\n"));
+        // 界面上没有的高级项不会因为保存设置被写进文件。
+        // Saving the settings does not write the advanced keys into the file.
+        assert!(!bamboo.contains("mob_pathfinding_phase"), "{bamboo}");
+        assert!(!bamboo.contains("island_threads"), "{bamboo}");
+    }
+
+    /// 界面上没有的项（高级项、官方的广播开关）保存设置后还是文件里原来的值。
+    ///
+    /// Keys without UI (the advanced keys, the official broadcast flag) keep
+    /// the file's values when the settings are saved.
+    #[test]
+    fn saving_keeps_the_keys_without_ui_from_the_file() {
+        let settings = ServerSettings::default();
+        let fresh = settings.as_files(&ConfigFiles::default());
+        assert_eq!(
+            fresh.bamboo.director_mode,
+            mc_bamboo_server::DirectorMode::Thread
+        );
+        let temp = Temp::new();
+        let directory = temp.0.join("server");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join(BAMBOO_FILE),
+            "director_mode = \"tick\"\nmob_pathfinding_phase = false\nisland_threads = 0\nlog_filter = \"mc_bamboo_game=debug\"\n",
+        )
+        .unwrap();
+        fs::write(
+            directory.join(PROPERTIES_FILE),
+            "broadcast-console-to-ops=false\n",
+        )
+        .unwrap();
+        let existing = read(&directory).unwrap();
+        let saved = settings.as_files(&existing);
+        assert_eq!(
+            saved.bamboo.director_mode,
+            mc_bamboo_server::DirectorMode::Tick
+        );
+        assert!(!saved.bamboo.mob_pathfinding_phase);
+        assert_eq!(saved.bamboo.island_threads, 0);
+        assert_eq!(saved.bamboo.log_filter, "mc_bamboo_game=debug");
+        assert!(!saved.official.broadcast_console_to_ops);
+        write(&directory, &saved).unwrap();
+        let text = fs::read_to_string(directory.join(BAMBOO_FILE)).unwrap();
+        assert!(text.contains("\ndirector_mode = \"tick\"\n"), "{text}");
+        assert!(text.contains("\nmob_pathfinding_phase = false\n"), "{text}");
+        let config = settings.to_server_config(&existing, &directory);
+        assert_eq!(config.director_mode, mc_bamboo_server::DirectorMode::Tick);
+        assert!(!config.mob_pathfinding_phase);
+        assert!(!config.broadcast_console_to_ops);
     }
 
     /// 世界生成四项在界面 JSON 里的拼写是固定的 camelCase，读写要能原样往返。
@@ -1268,6 +939,7 @@ mod tests {
             text.contains(r#""generatorSettings":"{\"biome\":\"minecraft:desert\"}""#),
             "{text}"
         );
+        assert!(text.contains(r#""spawnPerPlayerCap":true"#), "{text}");
         let parsed: ServerSettings = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed.level_seed, "hello");
         assert_eq!(parsed.level_type, WorldType::LargeBiomes);
@@ -1337,25 +1009,6 @@ mod tests {
         );
     }
 
-    /// `director_mode` 不在界面上：缺省是 `thread`，手改成 `tick` 的值保存设置后还在。
-    /// `director_mode` is not in the UI: the default is `thread`, and a hand-set
-    /// `tick` survives saving the settings.
-    #[test]
-    fn saving_keeps_the_director_mode_from_the_file() {
-        let settings = ServerSettings::default();
-        let fresh = settings.as_files(&ConfigFiles::default());
-        assert_eq!(
-            fresh.bamboo.director_mode,
-            mc_bamboo_server::DirectorMode::Thread
-        );
-        let mut existing = ConfigFiles::default();
-        existing.bamboo.director_mode = mc_bamboo_server::DirectorMode::Tick;
-        assert_eq!(
-            settings.as_files(&existing).bamboo.director_mode,
-            mc_bamboo_server::DirectorMode::Tick
-        );
-    }
-
     /// 空种子保存成空的 `level-seed`，交给服务端在建世界时取随机值。
     /// An empty seed is saved as an empty `level-seed`; the server rolls one when
     /// it creates the world.
@@ -1367,7 +1020,13 @@ mod tests {
         };
         let files = settings.as_files(&ConfigFiles::default());
         assert_eq!(files.official.level_seed, "");
-        assert_ne!(settings.to_server_config().world_gen.seed, 0);
+        assert_ne!(
+            settings
+                .to_server_config(&ConfigFiles::default(), Path::new("/tmp/server"))
+                .world_gen
+                .seed,
+            0
+        );
     }
 
     #[test]
@@ -1487,6 +1146,7 @@ mod tests {
     #[test]
     fn the_performance_knobs_have_upper_bounds() {
         assert!(validate(|settings| settings.entity_threads = 1).is_ok());
+        assert!(validate(|settings| settings.entity_threads = MAX_ENTITY_THREADS as u32).is_ok());
         assert!(validate(|settings| settings.entity_threads = u32::MAX).is_err());
         assert!(validate(|settings| settings.max_entity_collisions = 0).is_ok());
         assert!(
@@ -1512,305 +1172,17 @@ mod tests {
         assert!(
             validate(|settings| settings.mob_sleep_distance = MAX_MOB_DISTANCE as i32 + 1).is_err()
         );
-        assert!(validate(|settings| settings.mob_wakeups_scale = 0).is_ok());
+        assert!(validate(|settings| settings.chunk_worker_threads = 0).is_ok());
         assert!(
-            validate(|settings| settings.mob_wakeups_scale = MAX_MOB_WAKEUPS_SCALE as u32).is_ok()
-        );
-        assert!(
-            validate(|settings| settings.mob_wakeups_scale = MAX_MOB_WAKEUPS_SCALE as u32 + 1)
-                .is_err()
-        );
-        assert!(validate(|settings| settings.mob_pathfinding_budget = 0).is_ok());
-        assert!(
-            validate(|settings| settings.mob_pathfinding_budget = MAX_PATHFINDING_BUDGET).is_ok()
+            validate(|settings| settings.chunk_worker_threads = MAX_CHUNK_WORKER_THREADS as u32)
+                .is_ok()
         );
         assert!(
-            validate(|settings| settings.mob_pathfinding_budget = MAX_PATHFINDING_BUDGET + 1)
-                .is_err()
+            validate(
+                |settings| settings.chunk_worker_threads = MAX_CHUNK_WORKER_THREADS as u32 + 1
+            )
+            .is_err()
         );
-        assert!(validate(|settings| settings.deliveries_per_tick = 0).is_ok());
-        assert!(validate(|settings| settings.deliveries_per_tick = u32::MAX).is_err());
-        assert!(validate(|settings| settings.reclaims_per_tick = u32::MAX).is_err());
-        assert!(validate(|settings| settings.worldgen_terrain_cache_mb = 0).is_ok());
-        assert!(validate(|settings| settings.worldgen_terrain_cache_mb = u32::MAX).is_err());
-        assert!(validate(|settings| settings.worldgen_feature_cache_mb = u32::MAX).is_err());
-        assert!(validate(|settings| settings.worldgen_cache_idle_seconds = 0).is_ok());
-        assert!(validate(|settings| settings.worldgen_cache_idle_seconds = u32::MAX).is_err());
-    }
-
-    /// 把一份设置写进临时服务器目录，返回两份文件的原文。
-    ///
-    /// Write a settings draft into a temporary server directory and return both
-    /// files' text.
-    fn write_settings(settings: &ServerSettings) -> (String, String) {
-        let temp = Temp::new();
-        let directory = temp.0.join("server");
-        fs::create_dir_all(&directory).unwrap();
-        write(&directory, &settings.as_files(&ConfigFiles::default())).unwrap();
-        (
-            fs::read_to_string(directory.join(BAMBOO_FILE)).unwrap(),
-            fs::read_to_string(directory.join(PROPERTIES_FILE)).unwrap(),
-        )
-    }
-
-    #[test]
-    fn the_one_click_preset_writes_the_recommended_values() {
-        let presets = performance_presets();
-        let recommended = presets.recommended;
-        // 实体线程数取本机逻辑核数，夹在服务端上限以内，且不能是 0（0 是精确模式）。
-        let cores = std::thread::available_parallelism()
-            .map(|count| count.get() as u32)
-            .unwrap_or(1);
-        assert_eq!(
-            recommended.entity_threads,
-            cores.min(MAX_ENTITY_THREADS as u32)
-        );
-        assert!(recommended.entity_threads >= 1);
-        assert_eq!(recommended.max_entity_collisions, 8);
-        assert_eq!(recommended.mob_throttle_distance, 32);
-        assert_eq!(recommended.mob_sleep_distance, 64);
-        assert_eq!(recommended.mob_wakeups_scale, 1);
-        assert!(recommended.mob_pathfinding_phase);
-        assert_eq!(recommended.mob_pathfinding_budget, 0);
-        assert!(recommended.mob_pathfinding_fail_cooldown);
-        assert!(recommended.villager_lobotomize);
-        assert_eq!(recommended.villager_lobotomize_interval, 100);
-        assert!(recommended.villager_lobotomize_wait_trade_lock);
-        assert_eq!(recommended.villager_sleep_brain_interval, 5);
-
-        let settings = merge_performance_preset(&ServerSettings::default(), recommended);
-        assert_eq!(settings.validate(), Ok(()));
-        let (bamboo, _) = write_settings(&settings);
-        assert!(
-            bamboo.contains(&format!(
-                "entity_threads = {}\n",
-                recommended.entity_threads
-            )),
-            "{bamboo}"
-        );
-        assert!(bamboo.contains("max_entity_collisions = 8\n"), "{bamboo}");
-        assert!(bamboo.contains("mob_throttle_distance = 32\n"), "{bamboo}");
-        assert!(bamboo.contains("mob_sleep_distance = 64\n"), "{bamboo}");
-        assert!(bamboo.contains("mob_wakeups_scale = 1\n"), "{bamboo}");
-        assert!(
-            bamboo.contains("mob_pathfinding_phase = true\n"),
-            "{bamboo}"
-        );
-        assert!(bamboo.contains("mob_pathfinding_budget = 0\n"), "{bamboo}");
-        assert!(
-            bamboo.contains("mob_pathfinding_fail_cooldown = true\n"),
-            "{bamboo}"
-        );
-        assert!(bamboo.contains("villager_lobotomize = true\n"), "{bamboo}");
-        assert!(
-            bamboo.contains("villager_lobotomize_interval = 100\n"),
-            "{bamboo}"
-        );
-        assert!(
-            bamboo.contains("villager_lobotomize_wait_trade_lock = true\n"),
-            "{bamboo}"
-        );
-        assert!(
-            bamboo.contains("villager_sleep_brain_interval = 5\n"),
-            "{bamboo}"
-        );
-
-        // 读回来要和写进去的一致，界面刷新时看到的就是这些值。
-        let temp = Temp::new();
-        let directory = temp.0.join("server");
-        fs::create_dir_all(&directory).unwrap();
-        write(&directory, &settings.as_files(&ConfigFiles::default())).unwrap();
-        let loaded = ServerSettings::from_files(
-            &read(&directory).unwrap(),
-            &directory.display().to_string(),
-        );
-        assert_eq!(loaded.entity_threads, recommended.entity_threads);
-        assert_eq!(loaded.max_entity_collisions, 8);
-        assert_eq!(loaded.mob_throttle_distance, 32);
-        assert_eq!(loaded.mob_sleep_distance, 64);
-        assert_eq!(loaded.mob_wakeups_scale, 1);
-        assert!(loaded.mob_pathfinding_phase);
-        assert_eq!(loaded.mob_pathfinding_budget, 0);
-        assert!(loaded.mob_pathfinding_fail_cooldown);
-        assert!(loaded.villager_lobotomize);
-        assert_eq!(loaded.villager_lobotomize_interval, 100);
-        assert!(loaded.villager_lobotomize_wait_trade_lock);
-        assert_eq!(loaded.villager_sleep_brain_interval, 5);
-    }
-
-    #[test]
-    fn the_exact_preset_restores_the_vanilla_values() {
-        let presets = performance_presets();
-        let recommended = merge_performance_preset(&ServerSettings::default(), presets.recommended);
-        let settings = merge_performance_preset(&recommended, presets.exact);
-        assert_eq!(settings.entity_threads, 0);
-        assert_eq!(settings.max_entity_collisions, 0);
-        assert_eq!(settings.mob_throttle_distance, 0);
-        assert_eq!(settings.mob_sleep_distance, 0);
-        assert_eq!(settings.mob_wakeups_scale, 1);
-        assert!(!settings.mob_pathfinding_phase);
-        assert_eq!(settings.mob_pathfinding_budget, 0);
-        assert!(!settings.mob_pathfinding_fail_cooldown);
-        assert!(!settings.villager_lobotomize);
-        assert_eq!(settings.villager_lobotomize_interval, 100);
-        assert!(settings.villager_lobotomize_wait_trade_lock);
-        assert_eq!(settings.villager_sleep_brain_interval, 0);
-        assert_eq!(settings.validate(), Ok(()));
-
-        let (bamboo, _) = write_settings(&settings);
-        assert!(bamboo.contains("entity_threads = 0\n"), "{bamboo}");
-        assert!(bamboo.contains("max_entity_collisions = 0\n"), "{bamboo}");
-        assert!(bamboo.contains("mob_throttle_distance = 0\n"), "{bamboo}");
-        assert!(bamboo.contains("mob_sleep_distance = 0\n"), "{bamboo}");
-        assert!(bamboo.contains("mob_wakeups_scale = 1\n"), "{bamboo}");
-        assert!(
-            bamboo.contains("mob_pathfinding_phase = false\n"),
-            "{bamboo}"
-        );
-        assert!(bamboo.contains("mob_pathfinding_budget = 0\n"), "{bamboo}");
-        assert!(
-            bamboo.contains("mob_pathfinding_fail_cooldown = false\n"),
-            "{bamboo}"
-        );
-        assert!(bamboo.contains("villager_lobotomize = false\n"), "{bamboo}");
-        assert!(
-            bamboo.contains("villager_lobotomize_interval = 100\n"),
-            "{bamboo}"
-        );
-        assert!(
-            bamboo.contains("villager_lobotomize_wait_trade_lock = true\n"),
-            "{bamboo}"
-        );
-        assert!(
-            bamboo.contains("villager_sleep_brain_interval = 0\n"),
-            "{bamboo}"
-        );
-    }
-
-    /// 一键预设以磁盘上已保存的设置为基准：界面上其它字段的未保存修改不能跟着写进文件。
-    /// The preset merges on top of the last saved settings, so unsaved edits to
-    /// any other field must never reach the files.
-    #[test]
-    fn the_one_click_preset_does_not_write_unsaved_edits() {
-        let saved = ServerSettings {
-            host: "saved.example".to_owned(),
-            motd: "savedmotd".to_owned(),
-            max_players: 20,
-            view_distance: 12,
-            ..Default::default()
-        };
-        let preset = performance_presets().recommended;
-        // 界面上还没保存的修改：只有这八项以外的字段不同；预设里的寻路三项
-        // 也先按相反的值改过，确认结果以预设为准。
-        let draft = ServerSettings {
-            host: "draft.example".to_owned(),
-            motd: "unsavedmotd".to_owned(),
-            max_players: 99,
-            view_distance: 18,
-            mob_pathfinding_phase: !preset.mob_pathfinding_phase,
-            mob_pathfinding_budget: 4096,
-            mob_pathfinding_fail_cooldown: !preset.mob_pathfinding_fail_cooldown,
-            ..saved.clone()
-        };
-        let merged = merge_performance_preset(&saved, preset);
-
-        assert_eq!(merged.entity_threads, preset.entity_threads);
-        assert_eq!(merged.max_entity_collisions, preset.max_entity_collisions);
-        assert_eq!(merged.mob_throttle_distance, preset.mob_throttle_distance);
-        assert_eq!(merged.mob_sleep_distance, preset.mob_sleep_distance);
-        assert_eq!(merged.mob_wakeups_scale, preset.mob_wakeups_scale);
-        assert_eq!(merged.mob_pathfinding_phase, preset.mob_pathfinding_phase);
-        assert_eq!(merged.mob_pathfinding_budget, preset.mob_pathfinding_budget);
-        assert_eq!(
-            merged.mob_pathfinding_fail_cooldown,
-            preset.mob_pathfinding_fail_cooldown
-        );
-        assert_ne!(merged.mob_pathfinding_phase, draft.mob_pathfinding_phase);
-        assert_ne!(merged.mob_pathfinding_budget, draft.mob_pathfinding_budget);
-        assert_ne!(
-            merged.mob_pathfinding_fail_cooldown,
-            draft.mob_pathfinding_fail_cooldown
-        );
-        // 其它字段全部来自已保存的设置，草稿里的值一个都不在结果里。
-        assert_eq!(merged.host, saved.host);
-        assert_eq!(merged.motd, saved.motd);
-        assert_eq!(merged.max_players, saved.max_players);
-        assert_eq!(merged.view_distance, saved.view_distance);
-        assert_ne!(merged.host, draft.host);
-        assert_ne!(merged.motd, draft.motd);
-        assert_ne!(merged.max_players, draft.max_players);
-        assert_ne!(merged.view_distance, draft.view_distance);
-
-        let (bamboo, properties) = write_settings(&merged);
-        assert!(
-            properties.contains("server-ip=saved.example\n"),
-            "{properties}"
-        );
-        assert!(properties.contains("motd=savedmotd\n"), "{properties}");
-        assert!(properties.contains("max-players=20\n"), "{properties}");
-        assert!(properties.contains("view-distance=12\n"), "{properties}");
-        assert!(!properties.contains("draft.example"), "{properties}");
-        assert!(!properties.contains("unsavedmotd"), "{properties}");
-        assert!(!properties.contains("max-players=99"), "{properties}");
-        assert!(!properties.contains("view-distance=18"), "{properties}");
-        assert!(
-            bamboo.contains(&format!("entity_threads = {}\n", preset.entity_threads)),
-            "{bamboo}"
-        );
-        assert!(
-            bamboo.contains(&format!(
-                "max_entity_collisions = {}\n",
-                preset.max_entity_collisions
-            )),
-            "{bamboo}"
-        );
-        assert!(
-            bamboo.contains(&format!(
-                "mob_pathfinding_phase = {}\n",
-                preset.mob_pathfinding_phase
-            )),
-            "{bamboo}"
-        );
-        assert!(
-            bamboo.contains(&format!(
-                "mob_pathfinding_budget = {}\n",
-                preset.mob_pathfinding_budget
-            )),
-            "{bamboo}"
-        );
-        assert!(
-            bamboo.contains(&format!(
-                "mob_pathfinding_fail_cooldown = {}\n",
-                preset.mob_pathfinding_fail_cooldown
-            )),
-            "{bamboo}"
-        );
-        // 草稿里把节点预算改成 4096 也不能写进文件。
-        assert!(
-            !bamboo.contains("mob_pathfinding_budget = 4096"),
-            "{bamboo}"
-        );
-    }
-
-    /// 两张预设的 JSON 用固定的 camelCase 拼写，前端才能直接套到字段上。
-    /// The two presets keep fixed camelCase JSON names so the frontend can
-    /// spread them straight onto its settings object.
-    #[test]
-    fn the_presets_round_trip_through_the_ui_json() {
-        let presets = performance_presets();
-        let text = serde_json::to_string(&presets).unwrap();
-        assert!(text.contains(r#""maxEntityCollisions":8"#), "{text}");
-        assert!(text.contains(r#""mobThrottleDistance":32"#), "{text}");
-        assert!(text.contains(r#""mobSleepDistance":64"#), "{text}");
-        assert!(text.contains(r#""mobWakeupsScale":1"#), "{text}");
-        assert!(text.contains(r#""mobPathfindingPhase":true"#), "{text}");
-        assert!(text.contains(r#""mobPathfindingBudget":0"#), "{text}");
-        assert!(
-            text.contains(r#""mobPathfindingFailCooldown":true"#),
-            "{text}"
-        );
-        let parsed: PerformancePresets = serde_json::from_str(&text).unwrap();
-        assert_eq!(parsed, presets);
     }
 
     #[test]
@@ -1869,10 +1241,8 @@ mod tests {
         assert!(parsed.online_mode);
         assert!(!parsed.prevent_proxy_connections);
         assert_eq!(parsed.entity_threads, 0);
-        assert!(!parsed.mob_pathfinding_phase);
-        assert_eq!(parsed.mob_pathfinding_budget, 0);
-        assert!(!parsed.mob_pathfinding_fail_cooldown);
-        assert_eq!(parsed.deliveries_per_tick, 64);
+        assert_eq!(parsed.max_entity_collisions, 8);
+        assert!(parsed.spawn_per_player_cap);
         // 世界生成四项也要保持官方默认，不能让旧草稿把新世界变成超平坦。
         // The four world-gen fields keep their official defaults too, so an old
         // draft cannot silently turn a new world into superflat.

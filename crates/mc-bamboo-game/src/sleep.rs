@@ -179,7 +179,9 @@ pub(crate) fn on_sleep_in_bed(
             if changed {
                 messages.push((Component::translate("block.minecraft.set_spawn", []), false));
             }
-            region.players.get_mut(&id).expect("玩家还在").respawn = Some(spawn);
+            let player = region.players.get_mut(&id).expect("玩家还在");
+            player.respawn = Some(spawn);
+            player.respawn_forced = false;
         }
         // `LivingEntity.startSleeping`：把玩家挪到床上、换成睡姿。
         let sleep_pos = Vec3::new(
@@ -249,6 +251,7 @@ pub(crate) fn on_respawn_anchor_set_spawn(region: &mut Region, id: PlayerId, pos
         return;
     };
     player.respawn = Some(RespawnData::of(dim, pos, 0.0, 0.0));
+    player.respawn_forced = false;
     let message = Component::translate("block.minecraft.set_spawn", []);
     crate::chat::send_system_message(region, id, &message, false);
 }

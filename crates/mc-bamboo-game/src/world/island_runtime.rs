@@ -625,7 +625,10 @@ impl World {
     /// The invariants of plan 6.2 item 3 (after each settle in debug builds,
     /// and in release builds with the full check on).
     pub(crate) fn assert_island_invariants(&mut self) {
-        let mut owner: std::collections::HashMap<ChunkPos, RegionId> =
+        // 区块按（维度，位置）记：三个维度的区块平面互不相干。
+        // Chunks are keyed by (dimension, position): the three dimensions'
+        // chunk planes are independent.
+        let mut owner: std::collections::HashMap<(mc_bamboo_core::DimId, ChunkPos), RegionId> =
             std::collections::HashMap::new();
         let mut players: std::collections::HashMap<PlayerId, RegionId> =
             std::collections::HashMap::new();
@@ -637,8 +640,9 @@ impl World {
                 "停放着的岛 {} 的状态不对",
                 island.id
             );
+            let dim = crate::island::dim_of(island.id);
             for pos in island.region.chunks.loaded_positions() {
-                if let Some(other) = owner.insert(pos, island.id) {
+                if let Some(other) = owner.insert((dim, pos), island.id) {
                     panic!("区块 {pos:?} 同时在岛 {other} 和 {} 上", island.id);
                 }
             }
@@ -670,11 +674,11 @@ impl World {
                 assert!(entity_ids.insert(entity), "实体网络 ID {entity} 重复");
             }
         }
-        for (&pos, &id) in &owner {
+        for (&(dim, pos), &id) in &owner {
             for dx in -1..=1 {
                 for dz in -1..=1 {
                     let near = ChunkPos::new(pos.x + dx, pos.z + dz);
-                    if let Some(&other) = owner.get(&near) {
+                    if let Some(&other) = owner.get(&(dim, near)) {
                         assert_eq!(
                             other, id,
                             "岛 {id} 的 {pos:?} 和岛 {other} 的 {near:?} 相邻"
@@ -689,7 +693,7 @@ impl World {
         for record in self.master.host.director().owner_records() {
             if let mc_bamboo_world::director::Owner::Region(id) = record.owner {
                 assert_eq!(
-                    owner.get(&record.pos),
+                    owner.get(&(mc_bamboo_core::DimId::Overworld, record.pos)),
                     Some(&id),
                     "Director 记的 {:?} 在岛 {id} 上，实际不在",
                     record.pos
@@ -697,17 +701,20 @@ impl World {
             }
         }
         for island in self.islands.iter() {
+            let dim = crate::island::dim_of(island.id);
+            // 按岛的维度的宿主问分区器。 / Ask the partitioner of the island's dimension's host.
+            let Some(host) = self.master.host.get(dim) else {
+                continue;
+            };
             for player in island.region.players.values() {
                 if self.master.transit.contains_key(&player.id) {
                     continue;
                 }
                 let chunk = player.chunk_pos();
-                if let Some(expected) = self
-                    .master
-                    .host
+                if let Some(expected) = host
                     .islands()
                     .and_then(|partition| partition.island_of_chunk(chunk))
-                    && !self.master.host.has_topology()
+                    && !host.has_topology()
                 {
                     assert_eq!(
                         expected, island.id,
@@ -724,10 +731,10 @@ impl World {
                 for dx in -reach..=reach {
                     for dz in -reach..=reach {
                         let pos = ChunkPos::new(center.x + dx, center.z + dz);
-                        if let Some(&id) = owner.get(&pos)
+                        if let Some(&id) = owner.get(&(dim, pos))
                             && player.chunks.is_chunk_tracked(pos)
                         {
-                            let partition = self.master.host.islands();
+                            let partition = host.islands();
                             assert_eq!(
                                 id,
                                 island.id,
@@ -737,7 +744,7 @@ impl World {
                                 player.id,
                                 partition.and_then(|partition| partition.island_of_chunk(chunk)),
                                 partition.and_then(|partition| partition.island_of_chunk(pos)),
-                                self.master.host.has_topology(),
+                                host.has_topology(),
                             );
                         }
                     }

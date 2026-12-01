@@ -1196,13 +1196,14 @@ pub fn stop_sleeping(
             me,
         );
         let stand =
-            find_stand_up_position(ctx.blocks(), pos, facing, me.y_rot).unwrap_or_else(|| {
-                mc_bamboo_core::Vec3::new(
-                    pos.x as f64 + 0.5,
-                    (pos.y + 1) as f64 + 0.1,
-                    pos.z as f64 + 0.5,
-                )
-            });
+            find_stand_up_position(ctx.blocks(), pos, facing, me.y_rot, DismountBody::VILLAGER)
+                .unwrap_or_else(|| {
+                    mc_bamboo_core::Vec3::new(
+                        pos.x as f64 + 0.5,
+                        (pos.y + 1) as f64 + 0.1,
+                        pos.z as f64 + 0.5,
+                    )
+                });
         let bed_bottom =
             mc_bamboo_core::Vec3::new(pos.x as f64 + 0.5, pos.y as f64, pos.z as f64 + 0.5);
         let dir = bed_bottom.subtract(stand).normalize();
@@ -1234,12 +1235,34 @@ pub fn stop_sleeping(
     }
 }
 
-/// `AbstractBedBlock.findStandUpPosition`（村民默认尺寸 `0.6 x 1.95`）。
-fn find_stand_up_position(
+/// `DismountHelper.findSafeDismountLocation` 里和实体类型有关的部分：碰撞箱的高（宽都是 0.6），
+/// 玩家另外不能站进 `invalid_spawn_inside` 的方块、碰撞箱要在世界边界里。
+///
+/// The entity-type part of `DismountHelper.findSafeDismountLocation`: the
+/// box height (both widths are 0.6); a player additionally may not stand in
+/// `invalid_spawn_inside` blocks and the box must be inside the world border.
+#[derive(Clone, Copy)]
+pub struct DismountBody<'a> {
+    pub height: f64,
+    /// 玩家时给出世界边界。 / The world border, for a player.
+    pub player_border: Option<&'a crate::WorldBorder>,
+}
+
+impl DismountBody<'_> {
+    /// 村民成人默认碰撞箱 `0.6 x 1.95`。 / A villager adult's default `0.6 x 1.95` box.
+    pub const VILLAGER: DismountBody<'static> = DismountBody {
+        height: 1.95,
+        player_border: None,
+    };
+}
+
+/// `AbstractBedBlock.findStandUpPosition`。
+pub fn find_stand_up_position(
     blocks: &dyn crate::entity::ctx::BlockView,
     pos: BlockPos,
     bed_facing: mc_bamboo_core::Direction,
     y_rot: f32,
+    body: DismountBody<'_>,
 ) -> Option<mc_bamboo_core::Vec3> {
     let cw = bed_facing.clockwise();
     let preferred = if direction_is_facing_angle(cw, y_rot) {
@@ -1254,15 +1277,16 @@ fn find_stand_up_position(
         let surround = bed_surround_offsets(bed_facing, preferred);
         let above = bed_above_offsets(bed_facing);
         for check_dangerous in [true, false] {
-            if let Some(v) = find_stand_up_at_offsets(blocks, pos, &surround, check_dangerous) {
-                return Some(v);
-            }
-            if let Some(v) =
-                find_stand_up_at_offsets(blocks, pos.below(), &surround, check_dangerous)
+            if let Some(v) = find_stand_up_at_offsets(blocks, pos, &surround, check_dangerous, body)
             {
                 return Some(v);
             }
-            if let Some(v) = find_stand_up_at_offsets(blocks, pos, &above, check_dangerous) {
+            if let Some(v) =
+                find_stand_up_at_offsets(blocks, pos.below(), &surround, check_dangerous, body)
+            {
+                return Some(v);
+            }
+            if let Some(v) = find_stand_up_at_offsets(blocks, pos, &above, check_dangerous, body) {
                 return Some(v);
             }
         }
@@ -1271,10 +1295,10 @@ fn find_stand_up_position(
     let surround = bed_surround_offsets(bed_facing, preferred);
     let above = bed_above_offsets(bed_facing);
     for check_dangerous in [true, false] {
-        if let Some(v) = find_stand_up_at_offsets(blocks, pos, &surround, check_dangerous) {
+        if let Some(v) = find_stand_up_at_offsets(blocks, pos, &surround, check_dangerous, body) {
             return Some(v);
         }
-        if let Some(v) = find_stand_up_at_offsets(blocks, pos, &above, check_dangerous) {
+        if let Some(v) = find_stand_up_at_offsets(blocks, pos, &above, check_dangerous, body) {
             return Some(v);
         }
     }
@@ -1329,21 +1353,23 @@ fn find_stand_up_at_offsets(
     origin: BlockPos,
     offsets: &[(i32, i32)],
     check_dangerous: bool,
+    body: DismountBody<'_>,
 ) -> Option<mc_bamboo_core::Vec3> {
     for &(dx, dz) in offsets {
         let pos = BlockPos::new(origin.x + dx, origin.y, origin.z + dz);
-        if let Some(v) = find_safe_dismount_location(blocks, pos, check_dangerous) {
+        if let Some(v) = find_safe_dismount_location(blocks, pos, check_dangerous, body) {
             return Some(v);
         }
     }
     None
 }
 
-/// `DismountHelper.findSafeDismountLocation`（对应村民成人默认碰撞箱 `0.6 x 1.95`）。
-fn find_safe_dismount_location(
+/// `DismountHelper.findSafeDismountLocation`。
+pub fn find_safe_dismount_location(
     blocks: &dyn crate::entity::ctx::BlockView,
     pos: BlockPos,
     check_dangerous: bool,
+    body: DismountBody<'_>,
 ) -> Option<mc_bamboo_core::Vec3> {
     if check_dangerous && is_block_dangerous(blocks.block_state(pos)) {
         return None;
@@ -1362,11 +1388,20 @@ fn find_safe_dismount_location(
         candidate.y,
         candidate.z - 0.3,
         candidate.x + 0.3,
-        candidate.y + 1.95,
+        candidate.y + body.height,
         candidate.z + 0.3,
     );
     if has_block_collision(blocks, aabb) {
         return None;
+    }
+    if let Some(border) = body.player_border {
+        let invalid = mc_bamboo_data::tags::block_tags::INVALID_SPAWN_INSIDE;
+        if blocks.block_state(pos).is_tagged(invalid)
+            || blocks.block_state(pos.above()).is_tagged(invalid)
+            || !border.is_within_bounds_aabb(aabb)
+        {
+            return None;
+        }
     }
     Some(candidate)
 }

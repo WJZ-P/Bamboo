@@ -235,6 +235,7 @@ impl World {
         if ops.is_empty() || !self.ensure_host(dim) {
             return;
         }
+        self.note_ticket_centers(dim, &ops);
         let host = self.master.host.get_mut(dim).expect("刚建好");
         host.tickets(
             &mut super::island_access(self.master.drive, &mut self.islands),

@@ -24,7 +24,7 @@ use mc_bamboo_protocol::{
     components::{ComponentValue, defaults},
     item::ItemStack,
 };
-use mc_bamboo_storage::player_data::{OVERWORLD, PlayerData};
+use mc_bamboo_storage::player_data::PlayerData;
 use mc_bamboo_world::{director::TicketOp, ticket::TicketType};
 
 use crate::{inbound::PlayerId, region::Region};
@@ -243,7 +243,10 @@ fn pearl_tags(region: &Region, id: PlayerId) -> Vec<Tag> {
             continue;
         };
         if let Tag::Compound(entries) = &mut tag {
-            entries.push((DIMENSION_KEY.to_owned(), Tag::String(OVERWORLD.to_owned())));
+            entries.push((
+                DIMENSION_KEY.to_owned(),
+                Tag::String(region.dim.key().to_owned()),
+            ));
         }
         tags.push(tag);
     }
@@ -251,7 +254,8 @@ fn pearl_tags(region: &Region, id: PlayerId) -> Vec<Tag> {
 }
 
 /// `loadAndSpawnEnderPearls`：把存档里的珍珠放回实体表，注册到玩家的集合里。
-/// 维度不是主世界时官方跳过，Bamboo 只有主世界。
+/// 官方按每颗珍珠的 `ender_pearl_dimension` 放进那个维度；Bamboo 只放和玩家同一个维度的
+/// （玩家在别的维度扔出的珍珠下线时还在飞的，重进时丢掉，记为已知差异）。
 ///
 /// 官方 `loadEntityRecursive` 保留存档里的 `Owner`，不会改成读档的玩家；只有主人
 /// 就是这名玩家时才能解析成实体号，也才注册（其余情况等珍珠自己 tick 时再找主人）。
@@ -267,7 +271,7 @@ pub(crate) fn load(region: &mut Region, id: PlayerId, data: &PlayerData) {
         let Some((_, Tag::String(dimension))) = dimension else {
             continue;
         };
-        if dimension != OVERWORLD {
+        if mc_bamboo_core::DimId::from_key(dimension) != Some(region.dim) {
             continue;
         }
         let mut saved = tag.clone();

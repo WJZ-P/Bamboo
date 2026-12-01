@@ -232,7 +232,10 @@ pub(crate) fn spawnpoint(
     };
     for target in &targets {
         if let Some(player) = region.players.get_mut(target) {
+            // `SetSpawnCommand`：`new RespawnConfig(…, true)`，强制点。
+            // `SetSpawnCommand`: `new RespawnConfig(…, true)`, a forced point.
             player.respawn = Some(spawn);
+            player.respawn_forced = true;
         }
     }
     let args = spawn_args(spawn);

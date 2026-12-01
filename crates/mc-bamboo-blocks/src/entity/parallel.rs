@@ -101,8 +101,8 @@ pub struct WorkerPool {
     workers: Vec<Worker>,
     /// 并行份数：后台线程各一份，当前线程最后一份。
     threads: usize,
-    /// 同一时刻只能有一批任务在跑。正式服务端是一刻一刻串行派活的；
-    /// 分离驱动下多个岛万一同时进来，锁保证它们排队而不是互相覆盖。
+    /// 同一时刻只能有一批任务在跑。多岛时别的岛同时进来就拿不到锁，
+    /// 它那一批在自己的线程上跑完，不排队、也不会互相覆盖信箱。
     dispatch: std::sync::Mutex<()>,
     generation: std::sync::atomic::AtomicU64,
 }
@@ -189,10 +189,6 @@ impl Executor for WorkerPool {
     }
 
     fn run<'a>(&self, jobs: Vec<Box<dyn FnOnce() + Send + 'a>>) {
-        let _dispatch = self
-            .dispatch
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let count = jobs.len();
         if count <= 1 || self.workers.is_empty() {
             for job in jobs {
@@ -200,6 +196,21 @@ impl Executor for WorkerPool {
             }
             return;
         }
+        // 多岛时别的岛正占着池子：不排队等它，这一批直接在当前线程上跑完。
+        // 结果和由谁来跑无关，这样一个岛的实体阶段再重也不会拖住别的岛。
+        // Another island holds the pool (multi-island): do not queue behind it,
+        // run this batch on the current thread. Results do not depend on who
+        // runs the jobs, so one heavy island's entity phase never stalls others.
+        let _dispatch = match self.dispatch.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                for job in jobs {
+                    job();
+                }
+                return;
+            }
+        };
         // `unsafe` 只用来把闭包的借用期擦成 `'static`：每份活只在这一次
         // `run` 里被对应的线程跑一次，派活线程等所有线程跑完并把信箱清空后才返回；
         // 后台线程从不把闭包存到信箱之外。

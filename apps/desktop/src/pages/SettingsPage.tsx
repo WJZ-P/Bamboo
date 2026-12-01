@@ -1,11 +1,10 @@
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import styled, { keyframes } from "styled-components";
 
-import type { PerformancePreset, ServerSettings } from "../api/bamboo";
+import type { ServerSettings } from "../api/bamboo";
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import {
   Button,
-  Modal,
   Panel,
   Rule,
   SearchBox,
@@ -29,7 +28,7 @@ import {
 import { useServer } from "../state/ServerContext";
 import { useSettingsDraft } from "../state/SettingsDraft";
 import { toastStore } from "../state/toastStore";
-import { enter, focusRing, textShadow, wellSurface } from "../theme/mixins";
+import { enter, focusRing, textShadow } from "../theme/mixins";
 
 // ---------------------------------------------------------------- 布局
 
@@ -317,31 +316,6 @@ const SwitchState = styled.span<{ $on: boolean }>`
   color: ${({ theme, $on }) => ($on ? theme.color.green : theme.color.textFaint)};
 `;
 
-/** 性能分组最上面的一键预设区域。 */
-const PresetCard = styled.div`
-  ${wellSurface}
-  margin-top: 12px;
-  padding: 12px 14px 14px;
-  background-color: rgba(255, 216, 61, 0.06);
-`;
-
-const PresetTitle = styled.h3`
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: ${({ theme }) => theme.color.gold};
-  line-height: 32px;
-  ${textShadow()}
-`;
-
-const Actions = styled.div`
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-top: 12px;
-`;
-
 const ResultTitle = styled.h3`
   margin: 14px 0 0;
   color: ${({ theme }) => theme.color.gold};
@@ -392,35 +366,6 @@ const SaveStatus = styled.div<{ $tone: "idle" | "dirty" | "error" | "done" }>`
   }
 `;
 
-// ---------------------------------------------------------------- 确认弹窗
-
-const DialogTitle = styled.h2`
-  font-size: ${({ theme }) => theme.font.title};
-  line-height: 32px;
-`;
-
-const DialogLead = styled.p`
-  margin-top: 8px;
-  color: ${({ theme }) => theme.color.containerTextDim};
-  line-height: 1.6;
-`;
-
-const DifferenceList = styled.ul`
-  flex: 1;
-  min-height: 0;
-  margin: 10px 0 0;
-  padding: 10px 12px 10px 30px;
-  overflow-y: auto;
-  border: 2px solid ${({ theme }) => theme.color.slotShade};
-  border-right-color: ${({ theme }) => theme.color.containerLight};
-  border-bottom-color: ${({ theme }) => theme.color.containerLight};
-  background: ${({ theme }) => theme.color.slot};
-  color: #ffffff;
-  line-height: 1.7;
-  text-shadow: 2px 2px 0 #3a3a3a;
-  list-style: square;
-`;
-
 const GROUP_ICONS: Record<GroupId, ItemName> = {
   basic: "sign",
   world: "sapling",
@@ -447,13 +392,12 @@ const stacked = (field: SettingField) =>
   (field.control === "text" && (field.wide === true || field.multiline === true));
 
 export function SettingsPage() {
-  const { settings, defaults, presets, snapshot, updateSettings, applyPerformancePreset } = useServer();
+  const { settings, defaults, snapshot, updateSettings } = useServer();
   const { draft, editing, setValue, setNumberText, replace, patch, settle } = useSettingsDraft();
   const [group, setGroup] = useState<GroupId>("basic");
   const [search, setSearch] = useState("");
   const [revealSecret, setRevealSecret] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [confirmingPreset, setConfirmingPreset] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const query = search.trim().toLowerCase();
 
@@ -508,34 +452,6 @@ export function SettingsPage() {
       setMessage(running ? "已保存，重启服务器后生效" : "已保存");
     } catch (reason) {
       toastStore.push({ kind: "error", title: "保存失败", body: String(reason), icon: "warning" });
-    }
-  };
-
-  /**
-   * 以上次保存的设置为基准套用预设，只把这十二项同步到草稿；
-   * 界面上其它未保存的修改留在草稿里，不会写进文件。
-   */
-  const applyPreset = async (preset: PerformancePreset, applied: string) => {
-    try {
-      await applyPerformancePreset(preset);
-      patch(preset);
-      setMessage(running ? `${applied}，重启服务器后生效` : applied);
-    } catch (reason) {
-      toastStore.push({ kind: "error", title: "套用预设失败", body: String(reason), icon: "warning" });
-    }
-  };
-
-  const enablePerformance = async () => {
-    if (!presets) {
-      return;
-    }
-    setConfirmingPreset(false);
-    await applyPreset(presets.recommended, "已启用性能模式，推荐值已写入 bamboo.toml");
-  };
-
-  const restoreExact = () => {
-    if (presets) {
-      void applyPreset(presets.exact, "已恢复原版精确模式");
     }
   };
 
@@ -705,33 +621,6 @@ export function SettingsPage() {
     );
   };
 
-  const presetCard = (
-    <PresetCard>
-      <PresetTitle>
-        <Item name="bolt" />
-        一键性能模式
-      </PresetTitle>
-      <Hint>
-        把最吃 CPU 的几项一次写好：实体并行线程数设成本机逻辑核数，
-        挤压上限 8、生物降频 32 格、生物休眠 64 格、唤醒倍率 1，
-        打开独立寻路阶段与寻路失败冷却（节点预算 65536），
-        同时启用被困村民降频（每 100 刻、等待交易锁定）与睡觉村民降频（每 5 刻）。
-        点之前会先列出和官方逐位一致模式的差别。
-      </Hint>
-      <Actions>
-        <Button type="button" $variant="bamboo" disabled={!presets} onClick={() => setConfirmingPreset(true)}>
-          <Glyph name="play" />
-          一键性能模式
-        </Button>
-        <Button type="button" disabled={!presets} onClick={restoreExact}>
-          <Glyph name="undo" />
-          恢复原版精确模式
-        </Button>
-        {presets && <Unit>推荐：{presets.recommended.entityThreads} 条实体线程</Unit>}
-      </Actions>
-    </PresetCard>
-  );
-
   const activeGroup = GROUPS.find(({ id }) => id === group) ?? GROUPS[0];
   const activeSection = SECTIONS.find(({ id }) => id === activeGroup.section) ?? SECTIONS[0];
   const results = query
@@ -840,7 +729,6 @@ export function SettingsPage() {
                     服务器正在运行，现在保存的修改要到下次启动时才生效。
                   </Notice>
                 )}
-                {activeGroup.id === "performance" && presetCard}
                 <Rule />
                 {FIELDS.filter((field) => field.group === activeGroup.id).map(fieldRow)}
               </>
@@ -880,35 +768,6 @@ export function SettingsPage() {
         </Button>
       </SaveBar>
 
-      {confirmingPreset && presets && (
-        <Modal labelledBy="performance-confirm-title" onClose={() => setConfirmingPreset(false)}>
-          <DialogTitle id="performance-confirm-title">启用一键性能模式？</DialogTitle>
-          <DialogLead>会把推荐值写进 bamboo.toml。相对官方逐位一致的模式，会有这些差别：</DialogLead>
-          <DifferenceList>
-            <li>生物反应慢一点：32 格外的生物每 2–4 刻才决策一次，反应晚 0.1–0.2 秒。</li>
-            <li>远处生物休眠：64 格外的生物基本不动，每 20 刻才完整 tick 一次。</li>
-            <li>64 格外的刷怪塔效率会下降：靠生物自己走进陷阱的农场变慢。</li>
-            <li>挤成一团的生物散开慢：每只每刻只处理前 8 次推挤。</li>
-            <li>生物寻路晚一刻：转向最多比原来慢 0.05 秒。</li>
-            <li>连续寻路失败的生物会歇 2 秒再算：够不着的怪重试变稀。</li>
-            <li>被困在隔间且已锁定交易的村民每 100 刻跑一次大脑（遇敌 / 受伤 / 恐慌 / 交易 / 钟声立刻恢复每刻）。</li>
-            <li>睡觉中的村民每 5 刻跑一次大脑（钟声 / 敌对生物 / 恐慌时豁免）。</li>
-            <li>并行时实体看到的是这一刻开始时的状态，物品合并最多晚一刻。</li>
-          </DifferenceList>
-          <DialogLead>
-            实体并行线程数会设成这台电脑的 {presets.recommended.entityThreads} 条逻辑线程。
-            服务器正在运行时，写入的配置要到下次启动才生效。
-          </DialogLead>
-          <Actions>
-            <Button type="button" $variant="bamboo" onClick={() => void enablePerformance()}>
-              确认启用
-            </Button>
-            <Button type="button" onClick={() => setConfirmingPreset(false)}>
-              取消
-            </Button>
-          </Actions>
-        </Modal>
-      )}
     </Form>
   );
 }

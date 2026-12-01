@@ -694,6 +694,7 @@ fn perform_command(port: &mut GlobalPort<'_>, region: &mut Region, pos: BlockPos
             // 命令方块只在一个岛上：它的全局写由这个岛留下。
             // A command block lives on one island: that island keeps its global writes.
             island_bound: true,
+            dim: None,
         };
         let captured = base_command_block::capture(
             BLOCK_SOURCE,

@@ -23,8 +23,6 @@ import type {
   LogLevel,
   LogLine,
   MetricsSample,
-  PerformancePreset,
-  PerformancePresets,
   PlayerView,
   ServerSettings,
   ServerSnapshot,
@@ -65,63 +63,15 @@ const DEFAULTS: ServerSettings = {
   generateStructures: true,
   generatorSettings: "{}",
   entityThreads: 0,
-  maxEntityCollisions: 0,
-  mobThrottleDistance: 0,
-  mobSleepDistance: 0,
-  mobWakeupsScale: 1,
-  mobPathfindingPhase: false,
-  mobPathfindingBudget: 0,
-  mobPathfindingFailCooldown: false,
-  villagerLobotomize: false,
-  villagerLobotomizeInterval: 100,
-  villagerLobotomizeWaitTradeLock: true,
-  villagerSleepBrainInterval: 0,
-  redstoneCache: false,
+  maxEntityCollisions: 8,
+  mobThrottleDistance: 32,
+  mobSleepDistance: 64,
   chunkWorkerThreads: 0,
-  worldgenTerrainCacheMb: 256,
-  worldgenFeatureCacheMb: 64,
-  worldgenCacheIdleSeconds: 30,
-  deliveriesPerTick: 64,
-  reclaimsPerTick: 64,
-  islandThreads: 0,
-  islands: false,
+  spawnPerPlayerCap: true,
   logLevel: "info",
-  logFileLevel: "",
-  logFilter: "",
 };
 
 const CPU_COUNT = navigator.hardwareConcurrency || 8;
-
-const PRESETS: PerformancePresets = {
-  recommended: {
-    entityThreads: CPU_COUNT,
-    maxEntityCollisions: 8,
-    mobThrottleDistance: 32,
-    mobSleepDistance: 64,
-    mobWakeupsScale: 1,
-    mobPathfindingPhase: true,
-    mobPathfindingBudget: 65536,
-    mobPathfindingFailCooldown: true,
-    villagerLobotomize: true,
-    villagerLobotomizeInterval: 100,
-    villagerLobotomizeWaitTradeLock: true,
-    villagerSleepBrainInterval: 5,
-  },
-  exact: {
-    entityThreads: 0,
-    maxEntityCollisions: 0,
-    mobThrottleDistance: 0,
-    mobSleepDistance: 0,
-    mobWakeupsScale: 1,
-    mobPathfindingPhase: false,
-    mobPathfindingBudget: 0,
-    mobPathfindingFailCooldown: false,
-    villagerLobotomize: false,
-    villagerLobotomizeInterval: 100,
-    villagerLobotomizeWaitTradeLock: true,
-    villagerSleepBrainInterval: 0,
-  },
-};
 
 const NAMES = [
   "Zhuzi",
@@ -415,10 +365,6 @@ function command(name: string, payload: unknown): unknown {
       return null;
     case "default_settings":
       return { ...DEFAULTS };
-    case "performance_presets":
-      return PRESETS;
-    case "merge_performance_preset":
-      return { ...(args.saved as ServerSettings), ...(args.preset as PerformancePreset) };
     case "send_command":
       return runCommand(String(args.command ?? ""));
     case "recent_logs":

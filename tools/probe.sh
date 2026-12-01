@@ -60,6 +60,9 @@
 #   SEED_RADIUS seed-world 的半径（默认 8，覆盖视距 8 的跟踪范围）
 #   PROBE_ISLAND_THREADS  岛的 tick 线程数（默认 0 = 精确模式）；default = 用服务端缺省
 #   PROBE_ISLANDS         多岛：默认 0（精确模式），1 打开；default = 用服务端缺省
+#   PROBE_CONFIG          exact = 在 bamboo.toml 里把性能优先的生物 / 实体项显式写成官方的值；
+#                         default = 不写 bamboo.toml，用服务端缺省（性能优先）。没给时跟着上面
+#                         两项：两项都不是 default 就是 exact，否则 default
 
 set -u
 
@@ -112,6 +115,22 @@ else
     export BAMBOO_ISLANDS="$PROBE_ISLANDS"
 fi
 
+# bamboo.toml 的缺省是性能优先（实体并行、推挤上限、降频 / 休眠、寻路阶段、村民降频），
+# 探针却是按官方逐位一致校准的：精确那一遍把这几项显式写成官方的值，不靠缺省值；
+# 缺省配置那一遍不写 bamboo.toml，验「新缺省下探针也全过」。
+# bamboo.toml defaults to performance (entity threads, push cap, throttle and
+# sleep tiers, the pathfinding phase, villager throttling) while the probe is
+# calibrated bit for bit against vanilla: the exact run pins those keys to the
+# vanilla values explicitly; the default run writes no bamboo.toml.
+PROBE_CONFIG=${PROBE_CONFIG:-}
+if [ -z "$PROBE_CONFIG" ]; then
+    if [ "$PROBE_ISLAND_THREADS" = "default" ] || [ "$PROBE_ISLANDS" = "default" ]; then
+        PROBE_CONFIG=default
+    else
+        PROBE_CONFIG=exact
+    fi
+fi
+
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bamboo-probe.XXXXXX")
 WORLD="$TMP/world"
 REGION="$WORLD/dimensions/minecraft/overworld/region"
@@ -149,6 +168,20 @@ generate-structures=false
 gamemode=creative
 spawn-protection=0
 PROPS
+
+if [ "$PROBE_CONFIG" = "exact" ]; then
+    cat > "$TMP/bamboo.toml" <<'TOML'
+entity_threads = 1
+max_entity_collisions = 0
+mob_throttle_distance = 0
+mob_sleep_distance = 0
+mob_pathfinding_phase = false
+mob_pathfinding_fail_cooldown = false
+villager_lobotomize = false
+villager_sleep_brain_interval = 0
+TOML
+fi
+echo "probe config: $PROBE_CONFIG (island threads: ${BAMBOO_ISLAND_THREADS:-default}, islands: ${BAMBOO_ISLANDS:-default})"
 
 (cd "$TREE" && cargo build -q --bin bamboo) || exit 1
 

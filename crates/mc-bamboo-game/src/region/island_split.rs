@@ -613,6 +613,8 @@ impl Region {
             player_grid,
             links,
             pending_triggers: Vec::new(),
+            dimension_requests: Vec::new(),
+            dimension_departures: Vec::new(),
             sound_effects: Vec::new(),
             chunks: new_chunks,
             poi,
@@ -897,6 +899,8 @@ impl Region {
             phantom_spawner: _,
             wandering_trader_spawner: _,
             pending_triggers,
+            dimension_requests,
+            dimension_departures,
             sound_effects: _,
         } = other;
         let identity = IslandIdentity {
@@ -929,6 +933,8 @@ impl Region {
         self.block_change_stamp
             .set(self.block_change_stamp.get().wrapping_add(1));
         self.pending_triggers.extend(pending_triggers);
+        self.dimension_requests.extend(dimension_requests);
+        self.dimension_departures.extend(dimension_departures);
         self.chunks
             .absorb(chunks)
             .unwrap_or_else(|_| unreachable!("前提已经检查过"));

@@ -684,6 +684,9 @@ struct LifeSetup {
     credit_hurt_tick: i32,
     #[serde(default)]
     death_fall_distance: i32,
+    /// 假世界 `Level.random` 的种子；旧输出没有这一项，按 `FakeLevel.create` 的 1。
+    #[serde(default)]
+    level_random_seed: Option<i64>,
     #[allow(dead_code, reason = "noDeath is represented by a negative deathTick")]
     #[serde(default)]
     no_death: bool,
@@ -5309,6 +5312,7 @@ impl Report {
             start_food_timer: life.start_food_timer,
             credit_hurt_tick: life.credit_hurt_tick,
             death_fall_distance: f32::from_bits(life.death_fall_distance as u32),
+            level_random_seed: life.level_random_seed.unwrap_or(1),
             break_credit_expiry: matches!(self.break_test.as_deref(), Some("credit")),
             break_xp: matches!(self.break_test.as_deref(), Some("xp")),
             break_keep: matches!(self.break_test.as_deref(), Some("keep")),

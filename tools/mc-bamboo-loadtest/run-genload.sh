@@ -13,6 +13,8 @@
 #     PROFILE_SECS（缺省 10）      剖析报告周期
 #     DURATION / RAMP / PATTERN / LAYOUT   覆盖场景时长 / 放人 / 移动方式（校准用）
 #     SKIP_BUILD（缺省 0）          1 = 不重新构建 release
+#     SERVER_DEFAULTS（缺省 0）     1 = serve 加 --server-defaults（bamboo.toml 的性能缺省），
+#                                   0 = 嵌入用法的精确配置（和以前的基线可比）
 #
 # 服务端和假玩家都用 > log 2>&1 & 后台静默启动，按自己记录的 PID 停掉。
 # 每个 (场景, 轮, 档) 全新起一个进程。测量经 node heavy.js 取重任务锁（由调用方包）。
@@ -34,6 +36,9 @@ PATTERN=${PATTERN:-}
 LAYOUT=${LAYOUT:-}
 ISLANDS=${ISLANDS:-0}
 SKIP_BUILD=${SKIP_BUILD:-0}
+SERVER_DEFAULTS=${SERVER_DEFAULTS:-0}
+SERVE_EXTRA=()
+[ "$SERVER_DEFAULTS" = "1" ] && SERVE_EXTRA=(--server-defaults)
 
 OUT=$1
 SCENE=$2
@@ -74,7 +79,7 @@ run_one() {
         if [ "$ISLANDS" != "default" ]; then export BAMBOO_ISLANDS="$ISLANDS"; fi
         exec "$BIN" serve --addr "127.0.0.1:$PORT" --max-players 500 --view-distance 8 \
             --scenario "$SCENE" --chunk-worker-threads "$CHUNK_THREADS" \
-            --director-mode "$mode" > server.log 2>&1
+            --director-mode "$mode" ${SERVE_EXTRA[@]+"${SERVE_EXTRA[@]}"} > server.log 2>&1
     ) &
     SERVER=$!
     local ready=0

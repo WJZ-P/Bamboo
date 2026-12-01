@@ -764,15 +764,16 @@ fn empty_dimension_overhead() {
     );
 }
 
-/// 在途表的骨架：登记玩家换维度（同一名玩家以新的为准）、收下离境实体、玩家下线作废；刻尾
-/// 的钩子现在什么都不落地，表原样留着。
+/// 在途表：登记玩家换维度（同一名玩家以新的为准）、收下离境实体、玩家下线作废；传送门的
+/// 目标由传送门任务解析，在那之前刻尾原样留着。
 ///
-/// The transit-table skeleton: registering a player's dimension change (a
-/// newer request for the same player wins), taking departures and voiding on
-/// leave; the tick-tail hook lands nothing yet and the table stays as is.
+/// The transit table: registering a player's dimension change (a newer
+/// request for the same player wins), taking departures and voiding on
+/// leave; portal targets wait for the portal task and stay at the tick tail.
 #[test]
 fn the_transit_table_records_and_voids_requests() {
-    use super::transits::{Departure, TransitTarget};
+    use super::transits::Departure;
+    use crate::dimension_change::TransitTarget;
     let mut server = Harness::new(2);
     let client = server.join_and_settle("Kitten");
     let master = &mut server.world.master;
@@ -788,7 +789,7 @@ fn the_transit_table_records_and_voids_requests() {
     );
     master.accept_departures([Departure {
         from: 0,
-        root: 42,
+        rows: Vec::new(),
         to: DimId::Nether,
         target: TransitTarget::NetherPortal {
             pos: BlockPos::new(1, 2, 3),
@@ -806,7 +807,7 @@ fn the_transit_table_records_and_voids_requests() {
     assert_eq!(
         server.world.master.dim_transits.departures.len(),
         1,
-        "刻尾还不落地"
+        "传送门的目标刻尾还不落地"
     );
     server.leave(&client);
     server.tick();

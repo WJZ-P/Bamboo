@@ -120,6 +120,7 @@ pub(crate) fn perform(global: &mut Global, region: &mut Region, activation: Comm
         eye_height: 0.0,
         entity: Some(source::Entity::World(activation.entity)),
         island_bound: true,
+        dim: None,
     };
     let output = base_command_block::capture(id, Owner::Minecart, track_output, source, || {
         command::run_prefixed(&mut GlobalPort::Direct(global), region, id, &line);

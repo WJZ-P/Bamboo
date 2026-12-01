@@ -1148,6 +1148,7 @@ impl Level for RegionLevel<'_> {
     ) -> Option<mc_bamboo_blocks::PlayerHurtNow> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
+            dim: self.dimension.dim,
             players: self.players.players_mut(),
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,
@@ -1180,6 +1181,7 @@ impl Level for RegionLevel<'_> {
     ) -> Option<f32> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
+            dim: self.dimension.dim,
             players: self.players.players_mut(),
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,
@@ -1218,6 +1220,7 @@ impl Level for RegionLevel<'_> {
             return false;
         };
         let mut parts = crate::player_hurt::HurtParts {
+            dim: self.dimension.dim,
             players: self.players.players_mut(),
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,
@@ -1253,6 +1256,7 @@ impl Level for RegionLevel<'_> {
             return false;
         };
         let mut parts = crate::player_hurt::HurtParts {
+            dim: self.dimension.dim,
             players: self.players.players_mut(),
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,

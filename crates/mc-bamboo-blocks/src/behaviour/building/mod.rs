@@ -3,7 +3,7 @@
 //!
 //! 一个文件放一组官方类，文件头写着里面有哪些类。这里只有分派和几个类共用的小函数。
 
-mod bed;
+pub(crate) mod bed;
 mod carpet;
 mod door;
 mod fence;

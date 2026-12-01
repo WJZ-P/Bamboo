@@ -45,13 +45,13 @@ pub(crate) fn entity_tag(player: &Player) -> mc_bamboo_nbt::Tag {
 }
 
 /// 读盘带来、Bamboo 运行时没有建模的存档内容。存盘是从运行时状态重新造一份
-/// `PlayerData`，这些东西不跟着玩家走的话，官方世界里的床重生点（`respawn`）、
-/// 配方书（`recipeBook`）、`seenCredits` 等在 Bamboo 第一次存盘时就没了。
+/// `PlayerData`，这些东西不跟着玩家走的话，官方世界里的配方书（`recipeBook`）、
+/// `seenCredits` 等在 Bamboo 第一次存盘时就没了。
 ///
 /// Saved content loaded from disk that Bamboo has no runtime model for. A save
 /// rebuilds `PlayerData` from runtime state, so unless these travel with the
-/// player a vanilla world loses the bed respawn point (`respawn`), the recipe
-/// book (`recipeBook`), `seenCredits` and the like on Bamboo's first save.
+/// player a vanilla world loses the recipe book (`recipeBook`), `seenCredits`
+/// and the like on Bamboo's first save.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CarriedSave {
     preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
@@ -127,12 +127,26 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         ));
     }
     // `Player.addAdditionalSaveData`：只有 Optional 非空才写 `LastDeathLocation`。
-    if let Some(pos) = player.last_death_location {
-        data.last_death_location = Some((
-            mc_bamboo_storage::player_data::OVERWORLD.to_owned(),
-            [pos.x, pos.y, pos.z],
-        ));
+    if let Some((dim, pos)) = player.last_death_location {
+        data.last_death_location = Some((dim.key().to_owned(), [pos.x, pos.y, pos.z]));
     }
+    // `ServerPlayer.addAdditionalSaveData`：`Dimension` 是所在维度，`entered_nether_pos` 和
+    // `respawn` 可空。
+    // `ServerPlayer.addAdditionalSaveData`: `Dimension` is the current
+    // dimension; `entered_nether_pos` and `respawn` are nullable.
+    data.dimension = player.dim.key().to_owned();
+    data.entered_nether_pos = player
+        .entered_nether_position
+        .map(|pos| [pos.x, pos.y, pos.z]);
+    data.respawn = player
+        .respawn
+        .map(|spawn| mc_bamboo_storage::player_data::RespawnConfig {
+            dimension: spawn.dim.key().to_owned(),
+            pos: [spawn.pos.x, spawn.pos.y, spawn.pos.z],
+            yaw: spawn.yaw,
+            pitch: spawn.pitch,
+            forced: player.respawn_forced,
+        });
     // `ServerPlayer.saveEnderPearls`：空集合不写 `ender_pearls` 键。
     data.ender_pearls = player.saved_ender_pearls.clone();
     // `ServerPlayer.addAdditionalSaveData`：非空肩才写 ShoulderEntityLeft / Right。
@@ -270,11 +284,34 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     player.score = data.score;
     player.tags.clone_from(&data.tags);
     player.recipe_book = crate::recipe_book::RecipeBook::from_tag(data.recipe_book.as_ref());
+    // 不认识的维度（数据包自定义维度）读不进来：Bamboo 只有三个原版维度。
+    // Unknown dimensions (datapack ones) do not load: Bamboo has the three vanilla ones.
     player.last_death_location = data
         .last_death_location
         .as_ref()
-        .filter(|(dimension, _)| dimension == mc_bamboo_storage::player_data::OVERWORLD)
-        .map(|(_, pos)| mc_bamboo_core::BlockPos::new(pos[0], pos[1], pos[2]));
+        .and_then(|(dimension, pos)| {
+            let dim = mc_bamboo_core::DimId::from_key(dimension)?;
+            Some((dim, mc_bamboo_core::BlockPos::new(pos[0], pos[1], pos[2])))
+        });
+    player.entered_nether_position = data
+        .entered_nether_pos
+        .map(|[x, y, z]| mc_bamboo_core::Vec3::new(x, y, z));
+    // `ServerPlayer.readAdditionalSaveData`：`respawn` 读成 `RespawnConfig`；维度不认识时官方
+    // 照样留着、重生时 `getLevel` 找不到就用世界出生点，Bamboo 直接不读。
+    // `ServerPlayer.readAdditionalSaveData` reads `respawn` as a
+    // `RespawnConfig`; vanilla keeps an unknown dimension and falls back to
+    // the world spawn when `getLevel` finds nothing, Bamboo simply drops it.
+    if let Some(config) = &data.respawn
+        && let Some(dim) = mc_bamboo_core::DimId::from_key(&config.dimension)
+    {
+        player.respawn = Some(crate::world_state::RespawnData::of(
+            dim,
+            mc_bamboo_core::BlockPos::new(config.pos[0], config.pos[1], config.pos[2]),
+            config.yaw,
+            config.pitch,
+        ));
+        player.respawn_forced = config.forced;
+    }
     player.dead = player.health.health <= 0.0;
     player.awaiting_respawn = player.dead;
     player.yaw = data.rotation[0];
@@ -388,13 +425,12 @@ mod tests {
         );
     }
 
-    /// 官方存档里 Bamboo 没有建模的内容（床的重生点 `respawn`、配方书
+    /// 官方存档里 Bamboo 没有建模的内容（配方书
     /// `recipeBook`、`seenCredits`、`previousPlayerGameType`、监守者警告等级）在
     /// 玩家进服再存盘以后必须还在：存盘是从运行时状态重新造一份 `PlayerData`，
     /// 读盘带来的这些东西要跟着玩家走。
     ///
-    /// What a vanilla save holds that Bamboo does not model (the bed `respawn`
-    /// point, `recipeBook`, `seenCredits`, `previousPlayerGameType`, the warden
+    /// What a vanilla save holds that Bamboo does not model (`recipeBook`, `seenCredits`, `previousPlayerGameType`, the warden
     /// warning level) must still be there after the player joins and is saved:
     /// a save rebuilds `PlayerData` from runtime state, so what was loaded has to
     /// travel with the player.
@@ -402,25 +438,13 @@ mod tests {
     fn unmodelled_save_keys_survive_a_join_and_save() {
         use mc_bamboo_nbt::Tag;
 
-        let preserved = vec![
-            (
-                "respawn".to_owned(),
-                Tag::Compound(vec![
-                    (
-                        "dimension".to_owned(),
-                        Tag::String("minecraft:overworld".to_owned()),
-                    ),
-                    ("pos".to_owned(), Tag::IntArray(vec![12, 70, -8])),
-                ]),
-            ),
-            (
-                "recipeBook".to_owned(),
-                Tag::Compound(vec![(
-                    "recipes".to_owned(),
-                    Tag::List(vec![Tag::String("minecraft:oak_planks".to_owned())]),
-                )]),
-            ),
-        ];
+        let preserved = vec![(
+            "recipeBook".to_owned(),
+            Tag::Compound(vec![(
+                "recipes".to_owned(),
+                Tag::List(vec![Tag::String("minecraft:oak_planks".to_owned())]),
+            )]),
+        )];
         let disk = PlayerData {
             preserved,
             nested_preserved: vec![("abilities/bamboo:extra".to_owned(), Tag::Byte(1))],
@@ -431,6 +455,15 @@ mod tests {
                 ..Default::default()
             },
             spawn_extra_particles_on_fall: true,
+            respawn: Some(mc_bamboo_storage::player_data::RespawnConfig {
+                dimension: "minecraft:the_nether".to_owned(),
+                pos: [12, 70, -8],
+                yaw: 90.0,
+                pitch: 0.0,
+                forced: false,
+            }),
+            entered_nether_pos: Some([1.5, 64.0, -3.25]),
+            last_death_location: Some(("minecraft:the_end".to_owned(), [4, 50, 6])),
             ..PlayerData::default()
         };
         let loaded = PlayerData::from_gzip(&disk.to_gzip().unwrap()).unwrap();
@@ -451,6 +484,12 @@ mod tests {
         assert_eq!(saved.previous_game_type, Some(1));
         assert_eq!(saved.warden_spawn_tracker.warning_level, 2);
         assert!(saved.spawn_extra_particles_on_fall);
+        // 重生点、进下界的位置和上次死亡地点带着各自的维度读进来、写回去。
+        // The respawn point, entered-nether position and last death location
+        // load and save with their dimensions.
+        assert_eq!(saved.respawn, disk.respawn);
+        assert_eq!(saved.entered_nether_pos, disk.entered_nether_pos);
+        assert_eq!(saved.last_death_location, disk.last_death_location);
     }
 
     #[test]
