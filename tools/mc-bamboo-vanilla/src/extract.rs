@@ -139,6 +139,85 @@ pub struct Extracted {
     /// Natural-spawn data: the `MobCategory` caps and every biome's `MobSpawnSettings`.
     #[serde(default)]
     pub mob_spawns: MobSpawnFacts,
+    /// 三个原版维度的事实表，主世界 → 下界 → 末地。旧提取结果没有这一项。
+    ///
+    /// The three vanilla dimensions, overworld, nether, end. Old reports lack this.
+    #[serde(default)]
+    pub dimensions: Vec<DimensionFact>,
+}
+
+/// 一个维度的事实：`DimensionType` 的字段、维度层的游戏性环境属性和生成器的海平面。
+/// 浮点数是原始位。`dimension-types` 对拍的官方一侧输出同样的形状。
+///
+/// One dimension: `DimensionType` fields, the dimension layer of the gameplay
+/// environment attributes and the generator's sea level. Floats are raw bits. The
+/// official side of the `dimension-types` oracle prints the same shape.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DimensionFact {
+    pub key: String,
+    #[serde(rename = "type")]
+    pub type_key: String,
+    pub type_id: i32,
+    pub has_fixed_time: bool,
+    pub has_skylight: bool,
+    pub has_ceiling: bool,
+    pub has_ender_dragon_fight: bool,
+    pub coordinate_scale: u64,
+    pub min_y: i32,
+    pub height: i32,
+    pub logical_height: i32,
+    pub infiniburn: String,
+    pub ambient_light: u32,
+    pub monster_spawn_light: LightTestFact,
+    pub monster_spawn_block_light_limit: i32,
+    pub skybox: String,
+    pub cardinal_light: String,
+    pub timelines: String,
+    #[serde(default)]
+    pub default_clock: Option<String>,
+    pub sea_level: i32,
+    pub attributes: DimensionAttributesFact,
+}
+
+/// `ConstantInt` 是 `{constant}`，`UniformInt` 是 `{min, max}`。
+#[derive(Debug, Clone, Deserialize)]
+pub struct LightTestFact {
+    #[serde(default)]
+    pub constant: Option<i32>,
+    #[serde(default)]
+    pub min: Option<i32>,
+    #[serde(default)]
+    pub max: Option<i32>,
+}
+
+/// 维度层的游戏性环境属性。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DimensionAttributesFact {
+    pub bed_rule: BedRuleFact,
+    pub straw_bed_rule: BedRuleFact,
+    pub respawn_anchor_works: bool,
+    pub water_evaporates: bool,
+    pub fast_lava: bool,
+    pub piglins_zombify: bool,
+    pub can_start_raid: bool,
+    pub snow_golem_melts: bool,
+    pub nether_portal_spawns_piglin: bool,
+    pub increased_fire_burnout: bool,
+    pub sky_light_level: u32,
+}
+
+/// 官方 `BedRule`。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BedRuleFact {
+    pub can_sleep: String,
+    pub can_set_spawn: String,
+    pub destroy_on_use: bool,
+    pub destroy_on_leave: bool,
+    #[serde(default)]
+    pub error_message: Option<String>,
 }
 
 /// `MobCategory` 的上限表和每个群系的刷怪设置。
@@ -1613,6 +1692,10 @@ pub struct VersionData {
     ///
     /// Natural-spawn caps and per-biome spawn settings.
     pub mob_spawns: MobSpawnFacts,
+    /// 三个原版维度的事实表。
+    ///
+    /// The three vanilla dimensions.
+    pub dimensions: Vec<DimensionFact>,
     /// 官方 codec 编出的超平坦 `world_gen_settings.dat` 内容。
     pub saved_world: SavedWorldFact,
 }
@@ -1736,6 +1819,7 @@ fn read_version_data(
         game_rules: extracted.game_rules,
         biomes: extracted.biomes,
         mob_spawns: extracted.mob_spawns,
+        dimensions: extracted.dimensions,
         saved_world,
     })
 }
