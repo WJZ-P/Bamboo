@@ -254,7 +254,7 @@ fn director_world(threads: usize) -> (World, crate::inbound::InboundSender) {
     };
     let mut world = World::new(config, receiver);
     assert!(
-        world.director.is_some(),
+        world.directors[mc_bamboo_core::DimId::Overworld].is_some(),
         "the Director thread did not start"
     );
     disable_random_ticks(&mut world);
@@ -780,7 +780,10 @@ fn structure_world(
         ..WorldConfig::default()
     };
     let mut world = World::new(config, receiver);
-    assert_eq!(world.director.is_some(), drive == Drive::DirectorThread);
+    assert_eq!(
+        world.directors[mc_bamboo_core::DimId::Overworld].is_some(),
+        drive == Drive::DirectorThread
+    );
     disable_random_ticks(&mut world);
     world.master.host.set_generator(Arc::new(HookedGenerator {
         inner: OverworldGenerator::new(structure_config()),

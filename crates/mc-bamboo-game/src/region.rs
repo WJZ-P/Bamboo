@@ -43,6 +43,16 @@ use crate::{
     world_state::RespawnData,
 };
 
+/// 登录包里的维度表（官方 `MinecraftServer.levelKeys()`），主世界 → 下界 → 末地。
+///
+/// The dimension list of the login packet (vanilla
+/// `MinecraftServer.levelKeys()`), overworld → nether → end.
+const LEVEL_KEYS: [&str; DimId::COUNT] = [
+    DimId::Overworld.key(),
+    DimId::Nether.key(),
+    DimId::End.key(),
+];
+
 pub mod chunk_content;
 mod column;
 pub(crate) use column::take_pristine_cost;
@@ -913,11 +923,14 @@ impl Region {
         let login = Login {
             entity_id: id.0,
             hardcore: self.global.hardcore,
-            // 官方 `MinecraftServer.levelKeys()`：服务端有哪些维度。别的维度还没有宿主，
-            // 只列主世界。
-            // Vanilla `MinecraftServer.levelKeys()`. The other dimensions have no
-            // host yet, so only the overworld is listed.
-            dimensions: &[DimId::Overworld.key()],
+            // 官方 `MinecraftServer.levelKeys()`：服务端有哪些维度。三个维度一直存在
+            // （多维度设计稿第 14 节）；官方的顺序是主世界在前、其余按注册表的哈希顺序，
+            // 这里固定 主世界 → 下界 → 末地。
+            // Vanilla `MinecraftServer.levelKeys()`. All three dimensions always
+            // exist (dimension design section 14); vanilla puts the overworld
+            // first and the rest in registry hash order, Bamboo fixes
+            // overworld → nether → end.
+            dimensions: &LEVEL_KEYS,
             max_players: self.max_players,
             view_distance: self.view_distance,
             simulation_distance: self.view_distance,

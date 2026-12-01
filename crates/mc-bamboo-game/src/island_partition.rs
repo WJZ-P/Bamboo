@@ -92,8 +92,6 @@ impl PartitionParams {
 
 /// 加载等级 ≤ 33 就是「票想要加载」。
 pub(crate) const DESIRED_LEVEL: i32 = 33;
-/// 家岛的编号，和 `HOME_REGION` 一致（运行时一直在）。
-const HOME_ISLAND: u32 = mc_bamboo_world::director::HOME_REGION;
 
 /// 一个 section 的坐标（按区块除以 `SECTION_SIZE`，向负无穷取整）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -276,6 +274,13 @@ pub(crate) struct IslandPartition {
     islands: BTreeMap<u32, BTreeSet<SectionPos>>,
     /// 下一个新岛的编号，只增不复用。
     next_id: u32,
+    /// 这个分区器所在维度的家岛编号（主世界是 `HOME_REGION`）。每个维度的宿主一份分区器，
+    /// 从自己的号段发号（多维度设计稿 2.2）。
+    ///
+    /// The home island id of this partitioner's dimension (`HOME_REGION` for
+    /// the overworld). Each dimension's host has its own partitioner and issues
+    /// ids from its own range (dimension design 2.2).
+    home: u32,
     /// 待拆分：岛编号 → 「两块相距 ≥ 4」从哪一刻开始成立。
     split_since: BTreeMap<u32, u64>,
     /// 最近有 section 变空的岛；每 20 刻的连通性检查只看它们（3.2）。
@@ -307,7 +312,16 @@ impl Default for IslandPartition {
 
 impl IslandPartition {
     pub(crate) fn new() -> Self {
+        Self::for_home(mc_bamboo_world::director::HOME_REGION)
+    }
+
+    /// 维度家岛是 `home` 的分区器（`crate::island::home_of`）。
+    ///
+    /// A partitioner whose dimension's home island is `home`
+    /// (`crate::island::home_of`).
+    pub(crate) fn for_home(home: u32) -> Self {
         Self {
+            home,
             desired: BTreeSet::new(),
             held: BTreeSet::new(),
             sections: HashMap::new(),
@@ -874,11 +888,21 @@ impl IslandPartition {
     /// A new island id: reuse home (0) when it is free, otherwise the next
     /// unused id, so a lone group always lives on the home island.
     fn fresh_id(&mut self) -> u32 {
-        if !self.islands.contains_key(&HOME_ISLAND) {
-            return HOME_ISLAND;
+        if !self.islands.contains_key(&self.home) {
+            return self.home;
         }
-        let id = self.next_id.max(HOME_ISLAND + 1);
+        let id = self.next_id.max(self.home + 1);
         self.next_id = id.saturating_add(1);
+        // 维度内 2^28 个编号，按每刻最多拆一次也要几年才用完；真用完了宁可停下也不能
+        // 发出别的维度的编号。
+        // 2^28 ids per dimension take years to use up even at one split per
+        // tick; running out must stop rather than issue another dimension's id.
+        assert_eq!(
+            crate::island::dim_of(id),
+            crate::island::dim_of(self.home),
+            "维度 {:#x} 的岛编号用完了",
+            self.home
+        );
         id
     }
 

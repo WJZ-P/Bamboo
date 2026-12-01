@@ -99,6 +99,35 @@ fn make_broken_dir() -> Result<std::path::PathBuf, String> {
     Ok(dir)
 }
 
+/// 第二个自检目录：别的都好，只有下界的 `data/minecraft/world_border.dat` 是坏的。oracle 必须
+/// 报它，说明它真的查了下界的目录（三个维度一直存在，多维度设计稿第 14 节）。
+///
+/// The second negative check: everything fine except the nether's
+/// `data/minecraft/world_border.dat`. The oracle must report it, proving it
+/// looks into the nether's folder (all three dimensions always exist,
+/// dimension design section 14).
+fn make_broken_nether_dir() -> Result<std::path::PathBuf, String> {
+    let dir = crate::workspace_root().join("target/vanilla/world-dir-broken-nether");
+    let _ = fs::remove_dir_all(&dir);
+    for sub in [
+        "dimensions/minecraft/overworld/region",
+        "dimensions/minecraft/overworld/entities",
+        "dimensions/minecraft/overworld/data/minecraft",
+        "dimensions/minecraft/the_nether/data/minecraft",
+        "players/data",
+        "data/minecraft",
+    ] {
+        fs::create_dir_all(dir.join(sub))
+            .map_err(|error| format!("cannot create broken dir: {error}"))?;
+    }
+    fs::write(
+        dir.join("dimensions/minecraft/the_nether/data/minecraft/world_border.dat"),
+        b"not a gzip NBT file",
+    )
+    .map_err(|error| format!("cannot write the broken nether border: {error}"))?;
+    Ok(dir)
+}
+
 pub fn run(dir: &str, java: &str) -> Result<(), String> {
     // Java 的工作目录是 target/vanilla，相对路径要转成绝对路径。
     // Java runs with cwd target/vanilla, so resolve the path first.
@@ -111,6 +140,19 @@ pub fn run(dir: &str, java: &str) -> Result<(), String> {
     let negative = ask(java, &broken)?;
     if negative.errors.is_empty() {
         return Err("official oracle accepted a world dir with a broken level.dat".to_owned());
+    }
+    let _ = fs::remove_dir_all(&broken);
+    let broken = make_broken_nether_dir()?;
+    let negative = ask(java, &broken)?;
+    if !negative
+        .errors
+        .iter()
+        .any(|error| error.contains("the_nether"))
+    {
+        return Err(format!(
+            "official oracle did not report the broken nether world_border.dat: {:?}",
+            negative.errors
+        ));
     }
     let _ = fs::remove_dir_all(&broken);
 

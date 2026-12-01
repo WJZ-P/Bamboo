@@ -327,11 +327,35 @@ public final class StorageOracle {
 
             // region/ 与 entities/ 的 .mca：官方 RegionFile 打开，区块 NBT 交给
             // SerializableChunkData.parse 解析（实体文件只验证 NbtIo 能读）。
+            // 三个维度一直存在（多维度设计稿第 14 节）：主世界的目录必须有；下界、末地的目录有就
+            // 同样逐项查（官方 `DimensionType.getStorageFolder`）。区块按主世界的高度解析，
+            // 和 Bamboo 现在写的一样；下界、末地换成自己的高度时这里跟着改。
+            // All three dimensions always exist (dimension design section 14): the
+            // overworld's folders are required, the nether's and end's are checked the
+            // same way when present (vanilla `DimensionType.getStorageFolder`). Chunks are
+            // parsed with the overworld height, as Bamboo writes them today.
             Path dimension = root.resolve("dimensions/minecraft/overworld");
+            List<Path> dimensions = new java.util.ArrayList<>();
+            List<net.minecraft.resources.ResourceKey<Level>> levels = new java.util.ArrayList<>();
+            dimensions.add(dimension);
+            levels.add(Level.OVERWORLD);
+            for (var other : List.of(Level.NETHER, Level.END)) {
+                Path folder = root.resolve("dimensions/minecraft/" + other.identifier().getPath());
+                if (Files.isDirectory(folder)) {
+                    dimensions.add(folder);
+                    levels.add(other);
+                }
+            }
+            for (int d = 0; d < dimensions.size(); d++) {
+            Path dimensionDir = dimensions.get(d);
+            var levelKey = levels.get(d);
+            boolean required = d == 0;
             for (String kind : new String[] {"region", "entities"}) {
-                Path dir = dimension.resolve(kind);
+                Path dir = dimensionDir.resolve(kind);
                 if (!Files.isDirectory(dir)) {
-                    errors.add("missing directory " + dir);
+                    if (required) {
+                        errors.add("missing directory " + dir);
+                    }
                     continue;
                 }
                 List<Path> files;
@@ -344,7 +368,7 @@ public final class StorageOracle {
                     String[] parts = inner.split("\\.");
                     int rx = Integer.parseInt(parts[0]);
                     int rz = Integer.parseInt(parts[1]);
-                    RegionStorageInfo info = new RegionStorageInfo("oracle", Level.OVERWORLD, kind);
+                    RegionStorageInfo info = new RegionStorageInfo("oracle", levelKey, kind);
                     try (RegionFile region = new RegionFile(info, path, dir, false)) {
                         for (int i = 0; i < 1024; i++) {
                             ChunkPos pos = new ChunkPos(rx * 32 + i % 32, rz * 32 + i / 32);
@@ -378,6 +402,7 @@ public final class StorageOracle {
                         errors.add(kind + " " + path + ": " + error);
                     }
                 }
+            }
             }
 
             // level.dat：全新世界或崩溃后还没到保存点的世界没有这个文件，
@@ -419,7 +444,12 @@ public final class StorageOracle {
             // saved-data files; unmodelled ones (from older/official worlds) are
             // only checked for readable NBT and left untouched.
             JsonArray codecs = new JsonArray();
-            for (Path base : new Path[] {root.resolve("data"), dimension.resolve("data")}) {
+            List<Path> bases = new java.util.ArrayList<>();
+            bases.add(root.resolve("data"));
+            for (Path folder : dimensions) {
+                bases.add(folder.resolve("data"));
+            }
+            for (Path base : bases) {
                 if (!Files.isDirectory(base)) {
                     continue;
                 }

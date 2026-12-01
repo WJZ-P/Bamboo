@@ -4284,6 +4284,10 @@ public final class Probe {
             var spawn = packet.commonPlayerSpawnInfo();
             entityId = packet.playerId();
             check("play: login lists the overworld", packet.levels().contains(Level.OVERWORLD));
+            // 三个维度一直存在：官方 `MinecraftServer.levelKeys()` 列全主世界、下界、末地。
+            // All three dimensions always exist: vanilla `MinecraftServer.levelKeys()` lists them all.
+            check("play: login lists the nether and the end", packet.levels().size() == 3
+                    && packet.levels().contains(Level.NETHER) && packet.levels().contains(Level.END));
             check("play: dimension type is the overworld", spawn.dimensionType().is(BuiltinDimensionTypes.OVERWORLD));
             check("play: spawn dimension is the overworld", spawn.dimension().equals(Level.OVERWORLD));
             check("play: game mode is creative", spawn.gameType() == GameType.CREATIVE);

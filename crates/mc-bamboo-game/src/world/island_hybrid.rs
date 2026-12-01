@@ -149,7 +149,10 @@ pub(crate) struct HybridState {
     ///
     /// Save reports handed over when lagging islands landed, used by the next
     /// save planning.
-    pub(crate) reports: SaveReport,
+    ///
+    /// 每个维度一份：各维度的宿主各排各的名单。
+    /// One per dimension: each dimension's host plans its own list.
+    pub(crate) reports: mc_bamboo_core::PerDim<SaveReport>,
     /// 落后的岛落地时取走的名单改动，这一刻末尾一起发布。
     pub(crate) admin: crate::admin::AdminChanges,
     /// 家岛欠得太多、整段丢掉的刻数，等下一个函数阶段由主控替它补上那几刻上下文无关的
@@ -709,7 +712,8 @@ impl World {
         let _ = island.region.links.flush();
         let report = std::mem::take(&mut island.save_report);
         let changes = crate::command::admin::take_changes(&mut island.region);
-        self.master.hybrid.reports.absorb(report);
+        let dim = island.region.dim;
+        self.master.hybrid.reports[dim].absorb(report);
         self.master.hybrid.admin.merge(changes);
     }
 
@@ -1263,10 +1267,15 @@ impl World {
     /// a position no parked island has loaded goes to its owner per the
     /// Director, and waits with the master when that owner is away (the
     /// "put back" entries never land on the wrong island).
-    pub(super) fn assign_save_plan(&mut self, plan: SavePlan) {
-        let away = self.islands.away_ids();
+    ///
+    /// 只分给维度 `dim` 的岛：名单来自这个维度的宿主（只有主世界时就是全部岛）。
+    /// Only `dim`'s islands get a share: the list comes from that dimension's
+    /// host (with only the overworld, that is every island).
+    pub(super) fn assign_save_plan_in(&mut self, dim: mc_bamboo_core::DimId, plan: SavePlan) {
+        let mine = |id: &RegionId| crate::island::dim_of(*id) == dim;
+        let away: Vec<RegionId> = self.islands.away_ids().into_iter().filter(mine).collect();
         if away.is_empty() {
-            let mut islands = self.islands.all_mut();
+            let mut islands = self.islands.all_mut_in(dim);
             let plans = crate::director_host::split_plan(&islands, plan);
             for (island, plan) in islands.iter_mut().zip(plans) {
                 island.save_plan = plan;
@@ -1282,7 +1291,7 @@ impl World {
             #[cfg(test)]
             verify,
         } = plan;
-        let parked = self.islands.parked_ids();
+        let parked: Vec<RegionId> = self.islands.parked_ids().into_iter().filter(mine).collect();
         let mut plans: BTreeMap<RegionId, SavePlan> = parked
             .iter()
             .chain(&away)
@@ -1304,10 +1313,13 @@ impl World {
         // the first absent one when nothing is parked.
         let fallback = parked.first().copied().unwrap_or(away[0]);
         let owner = |world: &Self, pos: ChunkPos| -> RegionId {
-            if let Some(id) = world.islands.island_of_chunk(pos) {
+            if let Some(id) = world.islands.island_of_chunk_in(dim, pos) {
                 return id;
             }
-            match world.master.host.director().owner_at(pos) {
+            let Some(host) = world.master.host.get(dim) else {
+                return fallback;
+            };
+            match host.director().owner_at(pos) {
                 Some(Owner::Region(id)) if away.contains(&id) => id,
                 _ => fallback,
             }

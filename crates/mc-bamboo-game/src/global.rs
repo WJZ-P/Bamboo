@@ -5,6 +5,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use mc_bamboo_blocks::{BlockGameRules, BlockWeather, WorldBorder};
+use mc_bamboo_core::{DimId, PerDim};
 use mc_bamboo_protocol::{
     packet::{
         play::{
@@ -222,7 +223,16 @@ pub(crate) struct Global {
     /// The master decided to skip the night this tick; published to every
     /// island so each wakes its players at the start of its own tick. Reset
     /// at the start of each tick.
-    pub(crate) sleep_skip: bool,
+    ///
+    /// 每个维度一份（多维度设计稿 2.3：睡眠判定是各维度在自己的 `ServerLevel.tick` 里做的）。
+    /// One per dimension (dimension design 2.3: each dimension decides in its
+    /// own `ServerLevel.tick`).
+    pub(crate) sleep_skip: PerDim<bool>,
+    /// 每个维度的 `ServerLevel.emptyTime`（见 `World::tick_empty_time`），按岛的维度发布。
+    ///
+    /// Each dimension's `ServerLevel.emptyTime` (see `World::tick_empty_time`),
+    /// published by the island's dimension.
+    pub(crate) empty_time: PerDim<u32>,
     /// 全服一份的计分板和队伍。不写存档。和 [`GlobalView`] 共享，改的时候才复制一份。
     ///
     /// The one scoreboard and team set for the whole server. Never saved. Shared
@@ -248,7 +258,19 @@ pub(crate) struct Global {
     /// each reading a snapshot every tick. It is saved to the per-dimension
     /// `world_border.dat` (`export_settings` / `restore` with the saved game time)
     /// and read back at startup.
-    world_border: WorldBorder,
+    ///
+    /// 现在每个维度一份（多维度设计稿 2.3，官方 `ServerLevel.getWorldBorder()` 从本维度的
+    /// `SavedDataStorage` 取）；快照按岛的维度投影。
+    /// Now one per dimension (dimension design 2.3; vanilla
+    /// `ServerLevel.getWorldBorder()` reads the dimension's own
+    /// `SavedDataStorage`); the snapshot projects the island's dimension.
+    world_border: PerDim<WorldBorder>,
+    /// 测试专用：三个维度共用主世界那一份边界（改坏确认，模拟「边界没按维度分开」）。
+    ///
+    /// Test only: every dimension shares the overworld's border (break-it
+    /// check modelling "the border is not split by dimension").
+    #[cfg(test)]
+    pub(crate) shared_border: bool,
     /// OP、封禁和白名单的权威副本。世界线程是唯一写者。
     pub(crate) admin: crate::admin::AdminState,
     /// 名单变更后发布给连接层并写盘的通道。没有连接层时（单元测试）是 `None`。
@@ -262,11 +284,28 @@ pub(crate) struct Global {
     /// (overworld only). The tickets themselves live in the Director's table; this is the
     /// authoritative copy for command queries and the `chunk_tickets.dat` save.
     pub(crate) forced_chunks: std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
+    /// 下界、末地强制加载的区块（主世界的在 [`Self::forced_chunks`]，命令层现在只认主世界）。
+    /// 下标是 `DimId::index() - 1`，经 [`Self::forced_in`] / [`Self::forced_in_mut`] 取。
+    ///
+    /// The nether's and end's force-loaded chunks (the overworld's are in
+    /// [`Self::forced_chunks`]; the command layer only knows the overworld
+    /// today). Indexed by `DimId::index() - 1`, reached through
+    /// [`Self::forced_in`] / [`Self::forced_in_mut`].
+    forced_elsewhere: [std::collections::BTreeSet<mc_bamboo_core::ChunkPos>; 2],
     /// 改了强制加载以后要交给 Director 的票操作；世界线程每刻收走（命令动作不碰票表）。
     ///
     /// Ticket operations for the Director after a force-load change; the world thread
     /// collects them every tick (command actions never touch the ticket table).
     pub(crate) ticket_requests: Vec<mc_bamboo_world::director::TicketOp>,
+    /// 给任意维度的票操作（读档恢复下界、末地的强制加载等），世界线程每刻收走交给那个维度
+    /// 的宿主（没有就先建）。主世界的老路径仍是 [`Self::ticket_requests`]。
+    ///
+    /// Ticket operations for any dimension (restoring the nether's and end's
+    /// force-loads at start-up and so on); the world thread collects them every
+    /// tick for that dimension's host, building it if needed. The overworld's
+    /// old path is still [`Self::ticket_requests`].
+    pub(crate) dim_ticket_requests:
+        Vec<(mc_bamboo_core::DimId, mc_bamboo_world::director::TicketOp)>,
     /// 自动保存开关的权威镜像（命令改它，`World` 同步到存档会话）。
     pub(crate) save_auto: bool,
     /// 官方 `CommandStorage`：`/data storage` 的全服 NBT。不写存档。
@@ -413,16 +452,21 @@ impl Default for Global {
             ticks_since_latency_broadcast: 0,
             rules: Arc::new(GameRuleSet::vanilla()),
             state: WorldState::default(),
-            sleep_skip: false,
+            sleep_skip: PerDim::default(),
+            empty_time: PerDim::default(),
             scoreboard: Arc::default(),
             maps: Arc::default(),
             boss_bars: crate::scoreboard::BossBars::default(),
-            world_border: WorldBorder::default(),
+            world_border: PerDim::default(),
+            #[cfg(test)]
+            shared_border: false,
             admin: crate::admin::AdminState::default(),
             admin_messages: None,
             save_requests: Vec::new(),
             forced_chunks: std::collections::BTreeSet::new(),
+            forced_elsewhere: Default::default(),
             ticket_requests: Vec::new(),
+            dim_ticket_requests: Vec::new(),
             save_auto: true,
             command_storage: crate::command::data_source::CommandStorage::default(),
             stopwatches: crate::command::stopwatch::Stopwatches::default(),
@@ -559,7 +603,59 @@ impl Global {
     ///
     /// The authoritative world border.
     pub(crate) fn world_border(&self) -> &WorldBorder {
-        &self.world_border
+        &self.world_border[DimId::Overworld]
+    }
+
+    /// 维度 `dim` 的权威世界边界。
+    ///
+    /// The authoritative world border of `dim`.
+    pub(crate) fn world_border_of(&self, dim: DimId) -> &WorldBorder {
+        &self.world_border[self.border_dim(dim)]
+    }
+
+    /// 边界按哪个维度取（测试里可以故意弄成全用主世界的）。
+    fn border_dim(&self, dim: DimId) -> DimId {
+        #[cfg(test)]
+        if self.shared_border {
+            return DimId::Overworld;
+        }
+        dim
+    }
+
+    /// 维度 `dim` 的权威世界边界，可写。
+    ///
+    /// The authoritative world border of `dim`, writable.
+    pub(crate) fn world_border_of_mut(&mut self, dim: DimId) -> &mut WorldBorder {
+        let dim = self.border_dim(dim);
+        &mut self.world_border[dim]
+    }
+
+    /// 维度 `dim` 强制加载的区块（官方 `TicketStorage.chunksWithForcedTickets`，每维度一份）。
+    ///
+    /// The chunks `dim` force-loads (vanilla
+    /// `TicketStorage.chunksWithForcedTickets`, one per dimension).
+    pub(crate) fn forced_in(
+        &self,
+        dim: DimId,
+    ) -> &std::collections::BTreeSet<mc_bamboo_core::ChunkPos> {
+        match dim {
+            DimId::Overworld => &self.forced_chunks,
+            other => &self.forced_elsewhere[other.index() - 1],
+        }
+    }
+
+    /// 维度 `dim` 强制加载的区块，可写。改了以后要给那个维度的宿主挂 / 撤票。
+    ///
+    /// The chunks `dim` force-loads, writable; the dimension's host must get
+    /// the matching ticket change.
+    pub(crate) fn forced_in_mut(
+        &mut self,
+        dim: DimId,
+    ) -> &mut std::collections::BTreeSet<mc_bamboo_core::ChunkPos> {
+        match dim {
+            DimId::Overworld => &mut self.forced_chunks,
+            other => &mut self.forced_elsewhere[other.index() - 1],
+        }
     }
 
     /// 权威的世界边界，可写。命令改完要调用 [`publish`](Self::publish)。
@@ -567,20 +663,45 @@ impl Global {
     /// The authoritative world border, writable. Call [`publish`](Self::publish)
     /// after a command changes it.
     pub(crate) fn world_border_mut(&mut self) -> &mut WorldBorder {
-        &mut self.world_border
+        &mut self.world_border[DimId::Overworld]
     }
 
     /// 官方 `ServerLevel.tick` 开头的 `getWorldBorder().tick()`。
     ///
     /// Vanilla `getWorldBorder().tick()` at the start of `ServerLevel.tick`.
     pub(crate) fn tick_world_border(&mut self) {
-        self.world_border.tick();
+        self.tick_world_border_of(DimId::Overworld);
+    }
+
+    /// 维度 `dim` 的 `ServerLevel.tick` 开头的 `getWorldBorder().tick()`。
+    ///
+    /// Vanilla `getWorldBorder().tick()` at the start of `dim`'s `ServerLevel.tick`.
+    pub(crate) fn tick_world_border_of(&mut self, dim: DimId) {
+        self.world_border[dim].tick();
     }
 
     /// 岛读的只读快照（岛的实施计划第 6 节第 5a 步）。
     ///
     /// The read-only snapshot the island reads (island plan, section 6, step 5a).
     pub(crate) fn view(&self) -> GlobalView {
+        self.view_for(DimId::Overworld)
+    }
+
+    /// 维度 `dim` 的岛读的快照：全服一份的状态照抄，每维度一份的（边界、天色、睡眠、
+    /// `emptyTime`）取这个维度的；不能有天气的维度（下界、末地）看到的是不下雨
+    /// （多维度设计稿 2.3）。
+    ///
+    /// The snapshot islands of `dim` read: server-wide state as is, the
+    /// per-dimension parts (border, sky darkening, sleep, `emptyTime`) of this
+    /// dimension; dimensions that cannot have weather (nether, end) see clear
+    /// skies (dimension design 2.3).
+    pub(crate) fn view_for(&self, dim: DimId) -> GlobalView {
+        let facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
+        let weather = if facts.can_have_weather() {
+            self.state.weather
+        } else {
+            Weather::default()
+        };
         GlobalView {
             time: self.time,
             clock: self.clock,
@@ -596,13 +717,14 @@ impl Global {
                 .rules
                 .bool(mc_bamboo_data::gamerules::COMMAND_BLOCKS_WORK),
             rules: Arc::clone(&self.rules),
-            weather: self.state.weather,
-            block_weather: self.state.weather.snapshot(),
-            sky_darken: self.sky_darken(),
+            weather,
+            block_weather: weather.snapshot(),
+            sky_darken: self.sky_darken_of(dim),
             villager_activity: self.villager_activity(),
             baby_villager_activity: self.baby_villager_activity(),
-            sleep_skip: self.sleep_skip,
-            world_border: self.world_border.clone(),
+            sleep_skip: self.sleep_skip[dim],
+            empty_time: self.empty_time[dim],
+            world_border: self.world_border_of(dim).clone(),
             difficulty: self.state.difficulty,
             difficulty_locked: self.state.difficulty_locked,
             spawn: self.state.spawn,
@@ -632,6 +754,22 @@ impl Global {
     /// current overworld clock and smoothed weather levels. Vanilla calls it
     /// once per `ServerLevel.tick`, after the weather step and before `tickTime`
     /// and block ticks; recomputing at every publish is equivalent.
+    /// 维度 `dim` 的天色。主世界照 [`Self::sky_darken`]；下界和末地按维度层的
+    /// `SKY_LIGHT_LEVEL`（`skyDarken = (int)(15 - 它)`）。时间线（`#in_nether` / `#in_end`）
+    /// 改它的部分没有建模，玩家进不去这两个维度之前用不到。
+    ///
+    /// The sky darkening of `dim`: the overworld per [`Self::sky_darken`]; the
+    /// nether and end from the dimension-level `SKY_LIGHT_LEVEL`
+    /// (`skyDarken = (int)(15 - it)`). Timeline changes to it (`#in_nether` /
+    /// `#in_end`) are not modelled; nobody can be there yet.
+    pub(crate) fn sky_darken_of(&self, dim: DimId) -> i32 {
+        if dim == DimId::Overworld {
+            return self.sky_darken();
+        }
+        let facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
+        (15.0 - facts.attributes.sky_light_level) as i32
+    }
+
     pub(crate) fn sky_darken(&self) -> i32 {
         let weather = &self.state.weather;
         let (rain, thunder) = mc_bamboo_blocks::sky::weather_levels(
@@ -692,7 +830,7 @@ impl Global {
         }
         #[cfg(test)]
         FULL_PUBLISHES.with(|count| count.set(count.get() + 1));
-        let view = self.view();
+        let view = self.view_for(region.dim);
         // 结构刷怪索引是按世界生成配置（种子 / 预设 / 超平坦设置）算的纯函数结果；
         // 配置换掉时整张清空，下一次查询按新配置重算。
         //
@@ -1038,6 +1176,11 @@ pub(crate) struct GlobalView {
     /// The master decided to skip the night this tick; islands wake their
     /// players at the start of their tick when this is set.
     pub(crate) sleep_skip: bool,
+    /// 这个维度的 `ServerLevel.emptyTime`；到 `EMPTY_TIME_LIMIT` 以后岛不跑实体和方块实体。
+    ///
+    /// This dimension's `ServerLevel.emptyTime`; from `EMPTY_TIME_LIMIT` on the
+    /// island skips entities and block entities.
+    pub(crate) empty_time: u32,
     /// 这一维度的世界边界。方块逻辑、移动校验和实体碰撞都读这一份。
     pub(crate) world_border: WorldBorder,
     pub(crate) difficulty: Difficulty,
