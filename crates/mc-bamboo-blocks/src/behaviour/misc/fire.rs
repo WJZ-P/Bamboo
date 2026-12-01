@@ -135,6 +135,9 @@ pub(crate) fn can_be_placed_at(world: &World, pos: BlockPos, forward: Direction)
 /// `BaseFireBlock.isPortal`: when a frame block is beside the cell, look for an empty portal
 /// along the facing's left-hand axis.
 fn is_portal(world: &World, pos: BlockPos, forward: Direction) -> bool {
+    if !in_portal_dimension(world) {
+        return false;
+    }
     // 官方在 `Direction.values()` 里碰到第一块框架才取轴。水平朝向用左手轴，竖直朝向
     // `Direction.Plane.HORIZONTAL.getRandomAxis`：`nextInt(2)`，0 是 X，1 是 Z。
     //
@@ -178,12 +181,22 @@ fn extinguish_by_player(
     Plain.player_will_destroy(state, world, pos, player)
 }
 
+/// `BaseFireBlock.inPortalDimension`：只有主世界和下界能点出下界传送门，按维度键判断。
+///
+/// `BaseFireBlock.inPortalDimension`: only the overworld and the Nether light portals.
+fn in_portal_dimension(world: &World) -> bool {
+    matches!(world.dimension().dim, DimId::Overworld | DimId::Nether)
+}
+
 /// `BaseFireBlock.onPlace`：点燃传送门框架，或者放不住时灭掉。
 fn on_place(state: BlockState, world: &mut World, pos: BlockPos, old: BlockState) {
     if old.is_same_block(state) {
         return;
     }
-    if let Some(shape) = PortalShape::find_empty(world, pos, Axis::X) {
+    let portal = in_portal_dimension(world)
+        .then(|| PortalShape::find_empty(world, pos, Axis::X))
+        .flatten();
+    if let Some(shape) = portal {
         shape.create_portal_blocks(world);
     } else if !state.can_survive(world, pos) {
         world.remove_block(pos);

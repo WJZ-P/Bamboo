@@ -446,7 +446,7 @@ import sun.misc.Unsafe;
  *               settle = 1..4 各出一遍，漏斗和投掷器按 settle = 1、9、40、100 各出一遍，合成器按 settle = 0、1、7
  *               各出一遍（合成成功、吐进容器、吐到空气、剩余物、比较器读数这些路径随机题很难碰到）。
  *               它们排在随机题的号段后面，id 分别从 1000000、2000000、3000000 开始。维度规则的固定题（水桶、
- *               岩浆流、床、草垫床、重生锚、火、冰、湿海绵、泥巴滴水）从 2000000000 开始，这些题里的爆炸
+ *               岩浆流、床、草垫床、重生锚、火、冰、湿海绵、泥巴滴水、点传送门）从 2000000000 开始，这些题里的爆炸
  *               真的跑官方的 ServerLevel.explode，不写 skip。树苗、杜鹃、蘑菇、草方块、苔藓块
  *               和菌岩当场放地物的固定题从 9000000 开始，要真的长出来的题按题号跑官方代码挑出，见 treeScenarios。
  *     连锁      Level.setBlock 和 LevelChunk.setBlockState 按官方写的，包括 onPlace、affectNeighborsAfterRemoval、
@@ -3466,16 +3466,33 @@ public final class BlockOracle {
                         c.put(cell.below(), Blocks.STONE.defaultBlockState());
                         placeOnTop(c, cell.below(), Items.WET_SPONGE);
                     }),
-                    // 泥巴下面的钟乳石对着空炼药锅：下界的泥巴不滴水。
+                    // 钟乳石挂在石头下面、石头上面压着泥巴，对着空炼药锅：下界的泥巴不滴水。
+                    // `findRootBlock` 找到的是挂点（石头），流体看的是挂点上面那一格。
                     new Scenario(Kind.TICK, Blocks.CAULDRON, Items.CAULDRON, c -> {
                         c.put(cell.below(), Blocks.STONE.defaultBlockState());
                         c.put(cell, Blocks.CAULDRON.defaultBlockState());
-                        c.put(cell.above(3), Blocks.MUD.defaultBlockState());
+                        c.put(cell.above(3), Blocks.STONE.defaultBlockState());
+                        c.put(cell.above(4), Blocks.MUD.defaultBlockState());
                         c.put(cell.above(2), Blocks.POINTED_DRIPSTONE.defaultBlockState()
                                 .setValue(BlockStateProperties.VERTICAL_DIRECTION, Direction.DOWN));
                         c.target = cell;
                         c.actor = new Vec3(0.5, 64.0, 12.5);
                         c.yaw = 180.0F;
+                    }),
+                    // 打火石点黑曜石框架的底：主世界和下界点出传送门，末地只有火。
+                    new Scenario(Kind.USE, Blocks.OBSIDIAN, Items.FLINT_AND_STEEL, c -> {
+                        for (int x = 0; x <= 1; x++) {
+                            c.put(new BlockPos(x, 64, 0), Blocks.OBSIDIAN.defaultBlockState());
+                            c.put(new BlockPos(x, 68, 0), Blocks.OBSIDIAN.defaultBlockState());
+                        }
+                        for (int y = 65; y <= 67; y++) {
+                            c.put(new BlockPos(-1, y, 0), Blocks.OBSIDIAN.defaultBlockState());
+                            c.put(new BlockPos(2, y, 0), Blocks.OBSIDIAN.defaultBlockState());
+                        }
+                        c.main = Items.FLINT_AND_STEEL;
+                        c.hit = new BlockHitResult(new Vec3(0.5, 65.0, 0.5), Direction.UP, cell, false);
+                        c.actor = new Vec3(0.5, 64.0, -2.5);
+                        c.yaw = 0.0F;
                     }));
             List<Case> cases = new ArrayList<>();
             for (Scenario scenario : scenarios) {

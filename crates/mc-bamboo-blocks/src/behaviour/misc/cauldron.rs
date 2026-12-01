@@ -346,6 +346,20 @@ fn receive_drip(state: BlockState, world: &mut World, pos: BlockPos, fluid: Flui
         BlockState(blocks::LAVA_CAULDRON)
     };
     world.set_block_and_update(pos, filled);
+    // `receiveStalactiteDrip` 之后：`gameEvent(BLOCK_CHANGE, pos, Context.of(新状态))`，再发
+    // 滴进水的 1047 或滴进岩浆的 1046 号事件（层叠的水锅只会接水）。
+    // After the fill: the `BLOCK_CHANGE` game event, then level event 1047 for water or
+    // 1046 for lava.
+    world.game_event(
+        crate::game_event::GameEvent::BlockChange,
+        crate::world::block_center_public(pos),
+        crate::game_event::dispatch::EventContext {
+            affected_state: Some(filled),
+            ..Default::default()
+        },
+    );
+    let event = if fluid == Fluid::Water { 1047 } else { 1046 };
+    world.level_event(event, pos, 0);
 }
 
 impl Behaviour for Cauldron {

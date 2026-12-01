@@ -267,6 +267,22 @@ mod tests {
         assert_eq!(level.get(inside).get(HORIZONTAL_AXIS), Axis::Z);
     }
 
+    /// `BaseFireBlock.inPortalDimension`：下界也能点，末地里框架里的火只是火（下面是黑曜石，站得住）。
+    ///
+    /// The Nether lights portals too; in the End the fire just stays fire.
+    #[test]
+    fn only_the_overworld_and_the_nether_light_portals() {
+        let mut nether = frame();
+        nether.dimension = &mc_bamboo_data::dimension::NETHER;
+        set(&mut nether, INSIDE[0], BlockState(blocks::FIRE));
+        assert!(nether.get(INSIDE[5]).is(blocks::NETHER_PORTAL));
+        let mut end = frame();
+        end.dimension = &mc_bamboo_data::dimension::END;
+        set(&mut end, INSIDE[0], BlockState(blocks::FIRE));
+        assert!(end.get(INSIDE[0]).is(blocks::FIRE));
+        assert!(end.get(INSIDE[5]).is_air());
+    }
+
     #[test]
     fn fire_in_an_open_frame_stays_fire() {
         let mut level = frame();
