@@ -3712,8 +3712,8 @@ pub(crate) fn hurt_server(
         super::MobType::Hoglin | super::MobType::Zoglin
     ) {
         let hurt = living_hurt_server(me, mob, ctx, source, amount);
-        if hurt && let Some(attacker) = source.living_attacker() {
-            super::hoglin_ai::after_hurt(me, mob, ctx, attacker);
+        if hurt && source.living_attacker().is_some() {
+            super::hoglin_ai::after_hurt(me, mob, ctx, &source);
         }
         return hurt;
     }
@@ -4584,23 +4584,24 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         }
         return;
     }
-    // `Hoglin` / `Zoglin`：只有成年掉战利品；疣猪兽 `shouldDropExperience` 恒真、经验是
-    // `xpReward`（成年 5、幼年 3，不取随机数），僵尸疣猪兽幼年不掉经验。
-    // `Hoglin` / `Zoglin`: only adults drop loot; the hoglin's `shouldDropExperience` is
-    // always true with `xpReward` experience (5 adult, 3 baby, no draw), and baby zoglins
-    // drop none.
+    // `Hoglin`：`LivingEntity.shouldDropLoot` 只让成年掉战利品，`shouldDropExperience`
+    // 恒真、经验是 `xpReward`（成年 5、幼年 3，不取随机数）。`Zoglin` 是 `Monster`：
+    // `Monster.shouldDropLoot` / `shouldDropExperience` 不看幼年，幼年也掉战利品和 5 点经验。
+    // `Hoglin`: `LivingEntity.shouldDropLoot` limits loot to adults, `shouldDropExperience`
+    // is always true with `xpReward` experience (5 adult, 3 baby, no draw). `Zoglin` is a
+    // `Monster`: `Monster.shouldDropLoot` / `shouldDropExperience` ignore age, so babies
+    // drop loot and 5 experience too.
     if matches!(
         mob.mob_type,
         super::MobType::Hoglin | super::MobType::Zoglin
     ) {
         mob.events.push(MobEvent::Death);
-        animal_death_drops(me, mob, ctx, source, false, adult && drops);
-        let amount = if mob.mob_type == super::MobType::Hoglin {
+        let hoglin = mob.mob_type == super::MobType::Hoglin;
+        animal_death_drops(me, mob, ctx, source, false, (adult || !hoglin) && drops);
+        let amount = if hoglin {
             super::hoglin::hoglin_experience(mob)
-        } else if adult {
-            mob.mob_type.xp_reward()
         } else {
-            0
+            mob.mob_type.xp_reward()
         };
         if by_player && drops && amount > 0 {
             ctx.emit(Command::AwardDeathExperience { amount }, me);

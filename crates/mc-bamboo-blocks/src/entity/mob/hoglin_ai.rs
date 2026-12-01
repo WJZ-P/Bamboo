@@ -483,16 +483,9 @@ fn walk_away_from(cx: &mut Cx, away: AwayFrom) -> bool {
     true
 }
 
-/// `LivingEntity.canAttack(target)`：和平难度不打玩家，目标要 `canBeSeenAsEnemy`
-/// （活着、不是旁观 / 创造、不无敌）。
-///
-/// `LivingEntity.canAttack(target)`: no player targets on peaceful, and the target must
-/// be `canBeSeenAsEnemy` (alive, not spectator / creative, not invulnerable).
+/// `LivingEntity.canAttack(target)`。
 fn can_attack(cx: &Cx, view: &LivingView) -> bool {
-    if view.player && cx.ctx.blocks().difficulty() == 0 {
-        return false;
-    }
-    view.alive && !view.spectator && !view.creative && !view.invulnerable
+    can_attack_view(&*cx.ctx, view)
 }
 
 /// `StartAttacking`：按 `TargetFinder` 找目标，`canAttack` 通过就设 `ATTACK_TARGET`、
@@ -946,21 +939,21 @@ pub(in crate::entity::mob) fn after_hurt(
     me: &mut Entity,
     mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
-    attacker: EntityUid,
+    source: &super::DamageSource,
 ) {
+    let Some(attacker) = attacker_of(&*ctx, source, me.position) else {
+        return;
+    };
     let Some(mut brain) = mob.brain.take() else {
         return;
     };
-    let attacker_view = living_view(&*ctx, attacker);
     if mob.mob_type == MobType::Zoglin {
-        if let Some(view) = attacker_view
-            && can_attack_view(&*ctx, &view)
-            && !much_further(&*ctx, me.position, &brain, view.position, 4.0)
+        if attacker.attackable && !much_further(&*ctx, me.position, &brain, attacker.position, 4.0)
         {
             set_attack_target(&mut brain);
             brain.memories.set_with_ttl(
                 AttackTarget,
-                MemoryValue::Entity(attacker),
+                MemoryValue::Entity(attacker.uid),
                 ATTACK_TARGET_EXPIRY,
             );
         }
@@ -972,67 +965,95 @@ pub(in crate::entity::mob) fn after_hurt(
     brain.memories.erase(BreedTarget);
     if mob.is_baby() {
         // `retreatFromNearestTarget(hoglin, attacker)`。
-        if let Some(view) = attacker_view {
-            let nearest = nearest_of(
-                &*ctx,
-                me.position,
-                &brain,
-                AvoidTarget,
-                view.uid,
-                view.position,
-            );
-            let nearest = nearest_of(
-                &*ctx,
-                me.position,
-                &brain,
-                AttackTarget,
-                nearest.0,
-                nearest.1,
-            );
-            brain.memories.erase(AttackTarget);
-            brain.memories.erase(WalkTargetMemory);
-            let expiry = retreat_duration(|bound| ctx.blocks().level_random_int(bound));
-            brain
-                .memories
-                .set_with_ttl(AvoidTarget, MemoryValue::Entity(nearest.0), expiry);
-        }
+        let nearest = nearest_of(
+            &*ctx,
+            me.position,
+            &brain,
+            AvoidTarget,
+            attacker.uid,
+            attacker.position,
+        );
+        let nearest = nearest_of(
+            &*ctx,
+            me.position,
+            &brain,
+            AttackTarget,
+            nearest.0,
+            nearest.1,
+        );
+        brain.memories.erase(AttackTarget);
+        brain.memories.erase(WalkTargetMemory);
+        let expiry = retreat_duration(|bound| ctx.blocks().level_random_int(bound));
+        brain
+            .memories
+            .set_with_ttl(AvoidTarget, MemoryValue::Entity(nearest.0), expiry);
         mob.brain = Some(brain);
         return;
     }
     // `maybeRetaliate`。
-    let retaliate = attacker_view.filter(|view| {
-        !(brain.is_active(Activity::Avoid) && hoglin::is_piglin(view.mob_type))
-            && view.mob_type != Some(MobType::Hoglin)
-            && !much_further(&*ctx, me.position, &brain, view.position, 4.0)
-            && can_attack_view(&*ctx, view)
-    });
-    if let Some(view) = retaliate {
-        set_attack_target(&mut brain);
-        brain.memories.set_with_ttl(
-            AttackTarget,
-            MemoryValue::Entity(attacker),
-            ATTACK_TARGET_EXPIRY,
-        );
-        let others = brain
-            .memories
-            .entities(NearestVisibleAdultHoglins)
-            .map(<[EntityUid]>::to_vec)
-            .unwrap_or_default();
+    let retaliate = !(brain.is_active(Activity::Avoid) && hoglin::is_piglin(attacker.mob_type))
+        && attacker.mob_type != Some(MobType::Hoglin)
+        && !much_further(&*ctx, me.position, &brain, attacker.position, 4.0)
+        && attacker.attackable;
+    if !retaliate {
         mob.brain = Some(brain);
-        if !others.is_empty() {
-            ctx.emit(
-                Command::HoglinAlly {
-                    others,
-                    target: attacker,
-                    target_position: view.position,
-                    retreat: false,
-                },
-                me,
-            );
-        }
         return;
     }
+    set_attack_target(&mut brain);
+    brain.memories.set_with_ttl(
+        AttackTarget,
+        MemoryValue::Entity(attacker.uid),
+        ATTACK_TARGET_EXPIRY,
+    );
+    let others = brain
+        .memories
+        .entities(NearestVisibleAdultHoglins)
+        .map(<[EntityUid]>::to_vec)
+        .unwrap_or_default();
     mob.brain = Some(brain);
+    if !others.is_empty() {
+        ctx.emit(
+            Command::HoglinAlly {
+                others,
+                target: attacker.uid,
+                target_position: attacker.position,
+                retreat: false,
+            },
+            me,
+        );
+    }
+}
+
+/// 打自己的那个活体：位置、种类、能不能打。正在 tick 的攻击者不在实体表里，读不到时从
+/// 伤害源里拿（攻击者的位置和类型），按活着、能打算。
+///
+/// The living attacker: position, type and attackability. An attacker that is ticking is
+/// out of the entity table; then the damage source supplies its position and type, and it
+/// counts as alive and attackable.
+struct Attacker {
+    uid: EntityUid,
+    position: Vec3,
+    mob_type: Option<MobType>,
+    attackable: bool,
+}
+
+fn attacker_of(ctx: &dyn EntityCtx, source: &super::DamageSource, me: Vec3) -> Option<Attacker> {
+    let uid = source.living_attacker()?;
+    if let Some(view) = living_view(ctx, uid) {
+        return Some(Attacker {
+            uid,
+            position: view.position,
+            mob_type: view.mob_type,
+            attackable: can_attack_view(ctx, &view),
+        });
+    }
+    let peaceful = ctx.blocks().difficulty() == 0;
+    Some(Attacker {
+        uid,
+        position: source.position.unwrap_or(me),
+        mob_type: source.attacker_type.and_then(MobType::by_entity_type),
+        attackable: !(source.attacker_is_player && peaceful),
+    })
 }
 
 /// `setAttackTarget` 的前两步：清掉 `CANT_REACH_WALK_TARGET_SINCE`（疣猪兽还清 `BREED_TARGET`）。
@@ -1046,12 +1067,14 @@ fn living_view(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<LivingView> {
     sensor::living_in(ctx, uid)
 }
 
-/// `Sensor.isEntityAttackable` 在受伤路径里的那一半：`canAttack` 加跟随距离。视线测试在
-/// 官方也在这里做，Bamboo 按挨打时看得见算（打得到自己的一般看得见）。
+/// `LivingEntity.canAttack(target)`：和平难度不打玩家，目标要 `canBeSeenAsEnemy`
+/// （活着、不是旁观 / 创造、不无敌）。受伤路径里 `Sensor.isEntityAttackable` 的视线和跟随
+/// 距离不再测（打得到自己的一般看得见）。
 ///
-/// The `Sensor.isEntityAttackable` half used on the hurt path: `canAttack` plus the
-/// follow range. Vanilla also tests line of sight here; Bamboo counts an attacker as seen
-/// (whatever can hit the mob usually can).
+/// `LivingEntity.canAttack(target)`: no player targets on peaceful, and the target must be
+/// `canBeSeenAsEnemy` (alive, not spectator / creative, not invulnerable). On the hurt path
+/// the line-of-sight and range parts of `Sensor.isEntityAttackable` are not retested
+/// (whatever can hit the mob can usually be seen).
 fn can_attack_view(ctx: &dyn EntityCtx, view: &LivingView) -> bool {
     if view.player && ctx.blocks().difficulty() == 0 {
         return false;

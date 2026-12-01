@@ -1463,6 +1463,11 @@ impl MobType {
             // `Mob.getAmbientSoundInterval()`'s default 80: nautiluses and allays are
             // `PathfinderMob`s that do not override it (allays are not `Animal`s, so 120).
             80
+        } else if matches!(self, Self::Hoglin) {
+            // 疣猪兽是 `Animal`：`Animal.getAmbientSoundInterval()` 的 120，虽然它也是 `Enemy`。
+            // Hoglins are `Animal`s: `Animal.getAmbientSoundInterval()`'s 120, though they
+            // are also `Enemy`.
+            120
         } else if matches!(self, Self::Ocelot) {
             900
         } else if self.is_equine() {

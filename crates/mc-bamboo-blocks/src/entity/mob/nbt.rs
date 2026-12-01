@@ -687,7 +687,12 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
     }
     super::equine::save(mob, &mut out)?;
     // ---- Zombie ----
-    if mob.mob_type.uses_baby_metadata() {
+    // `Zoglin.addAdditionalSaveData`：只有 `IsBaby`。
+    // `Zoglin.addAdditionalSaveData`: only `IsBaby`.
+    if mob.mob_type == MobType::Zoglin {
+        put(&mut out, "IsBaby", Tag::Byte(i8::from(mob.zombie_baby)));
+    }
+    if mob.mob_type.is_zombie() {
         put(&mut out, "IsBaby", Tag::Byte(i8::from(mob.zombie_baby)));
         put(
             &mut out,
@@ -1243,6 +1248,8 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             let (width, height, eye) = mob.mob_type.dimensions(baby);
             me.dimensions = (width, height);
             mob.eye_height = eye;
+        }
+        if mob.mob_type.is_zombie() {
             mob.can_break_doors = tag::bool_or(tag, "CanBreakDoors", false);
             if mob.can_break_doors {
                 mob.navigation.flags.can_open_doors = true;

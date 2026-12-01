@@ -19101,7 +19101,11 @@ public final class MobOracle {
             "nether_blaze_melee", "nether_blaze_water", "nether_blaze_kill",
             "nether_ghast_idle", "nether_ghast_player", "nether_ghast_player_no_grief",
             "nether_ghast_deflect", "nether_ghast_kill", "nether_fireball_cow",
-            "nether_fireball_cow_no_grief");
+            "nether_fireball_cow_no_grief",
+            "nether_hoglin_idle_11", "nether_hoglin_idle_23", "nether_hoglin_player",
+            "nether_hoglin_baby_player", "nether_hoglin_repellent", "nether_hoglin_zombify",
+            "nether_hoglin_retaliate", "nether_hoglin_kill", "nether_zoglin_cow",
+            "nether_hoglin_baby_flee", "nether_zoglin_player", "nether_zoglin_kill");
 
     /**
      * 一个下界生物场景。场景实体是 `[种类, x, y, z, dx, dy, dz, 种子, 参数]`：种类 0 牛（无 AI，
@@ -19124,6 +19128,7 @@ public final class MobOracle {
         level.injectedMonstersBurn = false;
         level.levelEvents = new ArrayList<>();
         level.netherScene = true;
+        level.indexOrbsAtOnce = name.contains("hoglin") || name.contains("zoglin");
         level.getRandom().setSeed(1L);
         level.gameTime = START_TIME;
         for (int x = -12; x <= 12; x++) {
@@ -19203,6 +19208,88 @@ public final class MobOracle {
                 spawns.add(new double[] {3, 0.5, 64.5, 0.5, 1.0, 0.0, 0.0, 242, 1});
                 ticks = 60;
             }
+            case "nether_hoglin_idle_11", "nether_hoglin_idle_23" -> {
+                // 一半绯红菌岩：随机漫步的落点偏爱它。
+                // Half crimson nylium, which the stroll prefers.
+                for (int x = 0; x <= 12; x++) {
+                    for (int z = -12; z <= 12; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.CRIMSON_NYLIUM.defaultBlockState());
+                    }
+                }
+                long seed = name.endsWith("_11") ? 11 : 23;
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 300 + seed, 2});
+                ticks = 300;
+            }
+            case "nether_hoglin_player" -> {
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 311, 0});
+                playerSpec = new double[] {6.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 200;
+            }
+            case "nether_hoglin_baby_player" -> {
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 321, 1});
+                spawns.add(new double[] {4, 0.5, 64.0, -4.5, 0, 0, 0, 322, 0});
+                playerSpec = new double[] {5.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 160;
+            }
+            case "nether_hoglin_repellent" -> {
+                // 诡异菌在 4 格外：疣猪兽被安抚、不打人，还会走开。
+                // A warped fungus four blocks away: pacified, no attack, and it walks off.
+                level.blocks.put(BlockPos.asLong(4, 63, 0), Blocks.WARPED_NYLIUM.defaultBlockState());
+                level.blocks.put(BlockPos.asLong(4, 64, 0), Blocks.WARPED_FUNGUS.defaultBlockState());
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 331, 0});
+                playerSpec = new double[] {-5.5, 64.0, 0.5, 270.0, 0.0};
+                ticks = 240;
+            }
+            case "nether_hoglin_zombify" -> {
+                // 主世界：第 301 刻变成僵尸疣猪兽，带 200 刻反胃。
+                // The overworld: a zoglin with 200 ticks of nausea on tick 301.
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 341, 0});
+                ticks = 340;
+            }
+            case "nether_hoglin_retaliate" -> {
+                // 僵尸疣猪兽打旁边的成年疣猪兽：挨打的还手并叫同伴一起打，互相顶飞。
+                // A zoglin attacks the adult hoglin next to it: the victim fights back and
+                // calls the other adult; they throw each other.
+                spawns.add(new double[] {5, 0.5, 64.0, 0.5, 0, 0, 0, 351, 0});
+                spawns.add(new double[] {4, 2.5, 64.0, 0.5, 0, 0, 0, 352, 2});
+                spawns.add(new double[] {4, 2.5, 64.0, 4.5, 0, 0, 0, 353, 2});
+                spawns.add(new double[] {4, -7.5, 64.0, 4.5, 0, 0, 0, 354, 3});
+                ticks = 200;
+            }
+            case "nether_hoglin_baby_flee" -> {
+                // 小疣猪兽挨僵尸疣猪兽打，进 AVOID 跑开。
+                // A baby hoglin hit by a zoglin enters AVOID and runs off.
+                spawns.add(new double[] {5, 0.5, 64.0, 0.5, 0, 0, 0, 355, 0});
+                spawns.add(new double[] {4, 2.5, 64.0, 0.5, 0, 0, 0, 356, 3});
+                ticks = 160;
+            }
+            case "nether_hoglin_kill" -> {
+                // 成年的掉猪排和皮革，着火的掉熟猪排，幼年的只掉 3 点经验。
+                // Adults drop porkchops and leather, a burning one cooked porkchops, the baby
+                // only 3 experience.
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 361, 2});
+                spawns.add(new double[] {4, 0.5, 64.0, 4.5, 0, 0, 0, 362, 6});
+                spawns.add(new double[] {4, 0.5, 64.0, -4.5, 0, 0, 0, 363, 3});
+                playerSpec = new double[] {3.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 40;
+            }
+            case "nether_zoglin_cow" -> {
+                spawns.add(new double[] {5, 0.5, 64.0, 0.5, 0, 0, 0, 371, 0});
+                spawns.add(new double[] {0, 5.5, 64.0, 0.5, 0, 0, 0, 372, 0});
+                ticks = 160;
+            }
+            case "nether_zoglin_player" -> {
+                spawns.add(new double[] {5, 0.5, 64.0, 0.5, 0, 0, 0, 381, 0});
+                spawns.add(new double[] {5, 0.5, 64.0, 4.5, 0, 0, 0, 382, 1});
+                playerSpec = new double[] {6.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 200;
+            }
+            case "nether_zoglin_kill" -> {
+                spawns.add(new double[] {5, 0.5, 64.0, 0.5, 0, 0, 0, 391, 0});
+                spawns.add(new double[] {5, 0.5, 64.0, 4.5, 0, 0, 0, 392, 1});
+                playerSpec = new double[] {3.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 40;
+            }
             case "nether_blaze_kill" -> {
                 // 战利品表的随机序列按表名固定：第一只烈焰人掉 0 根烈焰棒，第二只才掉。
                 // The loot sequence is fixed per table name: the first blaze drops no rod.
@@ -19232,12 +19319,15 @@ public final class MobOracle {
         List<Entity> all = new ArrayList<>();
         List<Entity> ticking = new ArrayList<>();
         net.minecraft.world.entity.monster.Blaze firstBlaze = null;
+        List<String> sensorJson = new ArrayList<>();
         for (int i = 0; i < spawns.size(); i++) {
             double[] s = spawns.get(i);
             Entity entity = switch ((int) s[0]) {
                 case 0 -> EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
                 case 1 -> EntityTypes.BLAZE.create(level, EntitySpawnReason.COMMAND);
                 case 2 -> EntityTypes.GHAST.create(level, EntitySpawnReason.COMMAND);
+                case 4 -> EntityTypes.HOGLIN.create(level, EntitySpawnReason.COMMAND);
+                case 5 -> EntityTypes.ZOGLIN.create(level, EntitySpawnReason.COMMAND);
                 default -> new net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball(
                         EntityTypes.FIREBALL, level);
             };
@@ -19254,6 +19344,27 @@ public final class MobOracle {
             }
             if (entity instanceof net.minecraft.world.entity.animal.cow.Cow cow) {
                 cow.setNoAi(true);
+            }
+            // 疣猪兽 / 僵尸疣猪兽的参数位：1 幼年，2 免疫僵尸化，4 着火 100 刻。
+            // Hoglin / zoglin parameter bits: 1 baby, 2 immune to zombification, 4 burning.
+            if (entity instanceof net.minecraft.world.entity.monster.hoglin.Hoglin hoglin) {
+                int param = (int) s[8];
+                if ((param & 1) != 0) hoglin.setBaby(true);
+                hoglin.setImmuneToZombification((param & 2) != 0);
+                if ((param & 4) != 0) hoglin.setRemainingFireTicks(100);
+            }
+            if (entity instanceof net.minecraft.world.entity.monster.Zoglin zoglin && ((int) s[8] & 1) != 0) {
+                zoglin.setBaby(true);
+            }
+            // 大脑：构造时的传感器延迟按场景种子重抽并报给 Bamboo，洗牌按设好种子后的状态重设。
+            // Brains: the constructor sensor delays are redrawn from the scene seed and
+            // reported to Bamboo; the shuffles are reseeded from the seeded state.
+            if (entity instanceof Mob mob && !mob.getBrain().isBrainDead()) {
+                BrainOracle.redrawConstructionTimers(mob, (long) s[7]);
+                BrainOracle.reseedShuffles(mob, randomSeed(mob));
+                sensorJson.add(BrainOracle.sensorDelays(mob));
+            } else {
+                sensorJson.add("[]");
             }
             if (entity instanceof net.minecraft.world.entity.monster.Blaze blaze && firstBlaze == null) {
                 firstBlaze = blaze;
@@ -19283,10 +19394,13 @@ public final class MobOracle {
                     if (player.damageCooldownTime > 0) player.damageCooldownTime--;
                     if (player.hurtTime > 0) player.hurtTime--;
                 }
-                if ((name.equals("nether_blaze_kill") || name.equals("nether_ghast_kill")) && tick == 1) {
+                if ((name.equals("nether_blaze_kill") || name.equals("nether_ghast_kill")
+                        || name.equals("nether_hoglin_kill") || name.equals("nether_zoglin_kill")) && tick == 1) {
                     for (Entity entity : new ArrayList<>(ticking)) {
                         if (entity instanceof net.minecraft.world.entity.monster.Blaze
-                                || entity instanceof net.minecraft.world.entity.monster.Ghast) {
+                                || entity instanceof net.minecraft.world.entity.monster.Ghast
+                                || entity instanceof net.minecraft.world.entity.monster.hoglin.Hoglin
+                                || entity instanceof net.minecraft.world.entity.monster.Zoglin) {
                             entity.hurtServer(level, level.damageSources().playerAttack(player), 100.0F);
                         }
                     }
@@ -19319,7 +19433,7 @@ public final class MobOracle {
                 for (Entity entity : level.spawned) {
                     all.add(entity);
                     ticking.add(entity);
-                    level.tracked.add(entity);
+                    if (!level.tracked.contains(entity)) level.tracked.add(entity);
                 }
                 level.spawned.clear();
                 for (Entity entity : new ArrayList<>(ticking)) {
@@ -19334,7 +19448,7 @@ public final class MobOracle {
                 for (Entity entity : level.spawned) {
                     all.add(entity);
                     ticking.add(entity);
-                    level.tracked.add(entity);
+                    if (!level.tracked.contains(entity)) level.tracked.add(entity);
                 }
                 level.spawned.clear();
                 frames.append(',');
@@ -19345,10 +19459,30 @@ public final class MobOracle {
                 if (i > 0) frames.append(',');
                 frames.append(Arrays.toString(netherRow(all.get(i))).replace(" ", ""));
             }
+            frames.append("],\"brains\":[");
+            boolean firstBrain = true;
+            for (Entity entity : all) {
+                if (entity.isRemoved() || !(entity instanceof Mob mob) || mob.getBrain().isBrainDead()) continue;
+                if (!firstBrain) frames.append(',');
+                firstBrain = false;
+                frames.append('[').append(entity.getId()).append(',')
+                        .append(jsonString(BrainOracle.dump(mob))).append(']');
+            }
             frames.append("],\"player\":");
             if (player != null) {
                 frames.append('[').append(Float.floatToRawIntBits(player.getHealth())).append(',')
-                        .append(player.getRemainingFireTicks()).append(']');
+                        .append(player.getRemainingFireTicks());
+                // 疣猪兽场景还比玩家速度（顶飞）。烈焰人 / 恶魂场景不比：生物打玩家的击退
+                // 那一侧还有已知差异，见 README。
+                // Hoglin scenes also compare the player's velocity (the throw). Blaze / ghast
+                // scenes do not: the knockback of mob hits on players still differs there.
+                if (name.contains("hoglin") || name.contains("zoglin")) {
+                    Vec3 motion = player.getDeltaMovement();
+                    frames.append(',').append(Double.doubleToRawLongBits(motion.x))
+                            .append(',').append(Double.doubleToRawLongBits(motion.y))
+                            .append(',').append(Double.doubleToRawLongBits(motion.z));
+                }
+                frames.append(']');
             } else {
                 frames.append("[]");
             }
@@ -19372,6 +19506,7 @@ public final class MobOracle {
                 + ",\"blocks\":" + blocks + ",\"spawns\":" + spawnJson
                 + ",\"player\":" + (playerSpec == null ? "[]" : Arrays.toString(playerSpec).replace(" ", ""))
                 + ",\"punch\":" + Arrays.toString(punch).replace(" ", "")
+                + ",\"sensors\":[" + String.join(",", sensorJson) + "]"
                 + ",\"frames\":" + frames + "}\n");
         out.flush();
         setRule(official, GameRules.MOB_GRIEFING, previousGrief);
@@ -19427,6 +19562,20 @@ public final class MobOracle {
             row[16] = Double.doubleToRawLongBits(fireball.accelerationPower);
             row[17] = getInt(net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball.class, fireball,
                     "explosionPower");
+        } else if (e instanceof net.minecraft.world.entity.monster.hoglin.Hoglin hoglin) {
+            // 攻击动画、在主世界的刻数、标志（1 攻击中、2 幼年、4 免疫僵尸化）。
+            // Attack animation, time in the overworld, flags (1 aggressive, 2 baby, 4 immune).
+            row[15] = hoglin.getAttackAnimationRemainingTicks();
+            row[16] = getInt(net.minecraft.world.entity.monster.hoglin.Hoglin.class, hoglin, "timeInOverworld");
+            row[17] = (hoglin.isAggressive() ? 1 : 0) | (hoglin.isBaby() ? 2 : 0)
+                    | (hoglin.getEntityData().get((net.minecraft.network.syncher.EntityDataAccessor<Boolean>)
+                            readStatic(net.minecraft.world.entity.monster.hoglin.Hoglin.class,
+                                    "DATA_IMMUNE_TO_ZOMBIFICATION")) ? 4 : 0);
+        } else if (e instanceof net.minecraft.world.entity.monster.Zoglin zoglin) {
+            row[15] = zoglin.getAttackAnimationRemainingTicks();
+            row[16] = zoglin.hasEffect(net.minecraft.world.effect.MobEffects.NAUSEA)
+                    ? zoglin.getEffect(net.minecraft.world.effect.MobEffects.NAUSEA).getDuration() : 0;
+            row[17] = (zoglin.isAggressive() ? 1 : 0) | (zoglin.isBaby() ? 2 : 0);
         } else if (e instanceof net.minecraft.world.entity.item.ItemEntity item) {
             row[15] = BuiltInRegistries.ITEM.getId(item.getItem().getItem());
             row[16] = item.getItem().getCount();
@@ -28916,6 +29065,33 @@ public final class MobOracle {
                     orb.setYRot(random.nextFloat() * 360.0F);
                     orb.setDeltaMovement((random.nextDouble() * 0.2 - 0.1) * 2.0, random.nextDouble() * 0.2 * 2.0,
                             (random.nextDouble() * 0.2 - 0.1) * 2.0);
+                    // 真世界里 `addFreshEntity` 当场入表，同一次 `ExperienceOrb.award` 后面的球
+                    // 能合并进它（`tryMergeToExisting`）；场景循环之后再统一入表就合不上了。
+                    // A real level indexes it at once, so later orbs of the same
+                    // `ExperienceOrb.award` can merge into it (`tryMergeToExisting`); deferring
+                    // it to the scene loop would miss that.
+                    if (indexOrbsAtOnce) tracked.add(orb);
+                } else if (entity instanceof Mob mob && !mob.getBrain().isBrainDead()) {
+                    // 大脑生物（疣猪兽变出来的僵尸疣猪兽）：照 Bamboo `prepare_entity` 的构造取数——
+                    // UUID、朝向（只留给头，身体朝向转化时已经抄过）、洗牌种子、传感器延迟。
+                    // Brain mobs (a zoglin converted from a hoglin): replay Bamboo's
+                    // `prepare_entity` constructor draws — UUID, facing (kept only on the head; the
+                    // body facing was copied by the conversion), shuffle seeds, sensor delays.
+                    setRandom(mob, entitySeeds.nextLong());
+                    RandomSource random = mob.getRandom();
+                    mob.setUUID(Mth.createInsecureUUID(random));
+                    mob.setYHeadRot(random.nextFloat() * (float) (Math.PI * 2));
+                    try {
+                        BrainOracle.reseedShuffles(mob, randomSeed(mob));
+                        java.lang.reflect.Field sensorsField =
+                                net.minecraft.world.entity.ai.Brain.class.getDeclaredField("sensors");
+                        sensorsField.setAccessible(true);
+                        for (Object sensor : ((java.util.Map<?, ?>) sensorsField.get(mob.getBrain())).values()) {
+                            ((net.minecraft.world.entity.ai.sensing.Sensor<?>) sensor).randomlyDelayStart(random);
+                        }
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
                 } else {
                     setRandom(entity, entitySeeds.nextLong());
                 }
@@ -29273,6 +29449,15 @@ public final class MobOracle {
          * `onPlace` the fake level otherwise skips (`FireBlock` schedules with the level random).
          */
         boolean netherScene;
+        /**
+         * 疣猪兽场景：新经验球当场入表（真世界的 `addFreshEntity` 就是这样），同一次
+         * `ExperienceOrb.award` 后面的球才合得进去。烈焰人 / 恶魂场景仍在场景循环里统一入表。
+         *
+         * Hoglin scenes: new orbs are indexed at once, as a real `addFreshEntity` does, so later
+         * orbs of the same `ExperienceOrb.award` can merge into them. Blaze / ghast scenes keep
+         * indexing them in the scene loop.
+         */
+        boolean indexOrbsAtOnce;
 
         @Override
         public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(

@@ -44,6 +44,11 @@ pub(super) struct NetherMobCase {
     /// Empty, or `[tick, yaw bits, pitch bits]`: the player turns to the ghast and punches
     /// on this tick (client input).
     punch: Vec<i64>,
+    /// 每个场景实体的传感器起始延迟（按登记顺序），没有大脑的是空表。
+    ///
+    /// Each scene entity's sensor start delays (registration order); empty without a brain.
+    #[serde(default)]
+    sensors: Vec<Vec<i64>>,
     frames: Vec<NetherFrame>,
 }
 
@@ -52,7 +57,12 @@ struct NetherFrame {
     /// `[ID, 种类, 已移除, x, y, z, dx, dy, dz, yRot, xRot, yHeadRot, 血量位, 着火刻数,
     /// 随机源, 甲, 乙, 丙]`。
     entities: Vec<[i64; 18]>,
-    /// 空，或者 `[血量位, 着火刻数]`。
+    /// 还活着的大脑生物的大脑快照 `[ID, 快照]`（格式同 `brain::dump`）。
+    ///
+    /// The brain dump of every living brain mob, `[id, dump]` (as in `brain::dump`).
+    #[serde(default)]
+    brains: Vec<(i64, String)>,
+    /// 空，或者 `[血量位, 着火刻数]`；疣猪兽场景再加 `dx 位, dy 位, dz 位`。
     player: Vec<i64>,
     /// 和开局不同的方块 `[x, y, z, 状态号]`，按坐标排序。
     blocks: Vec<[i64; 4]>,
@@ -160,6 +170,8 @@ impl NetherMobCase {
             let kind = match spawn[0] as i32 {
                 0 => MobType::Cow,
                 1 => MobType::Blaze,
+                4 => MobType::Hoglin,
+                5 => MobType::Zoglin,
                 _ => MobType::Ghast,
             };
             let mut entity = world.prepare_entity(Entity::by_mob_type(kind, position));
@@ -181,6 +193,26 @@ impl NetherMobCase {
                 if kind == MobType::Cow {
                     mob.no_ai = true;
                 }
+            }
+            // 疣猪兽 / 僵尸疣猪兽的参数位：1 幼年，2 免疫僵尸化，4 着火 100 刻。
+            // Hoglin / zoglin parameter bits: 1 baby, 2 immune to zombification, 4 burning.
+            if matches!(kind, MobType::Hoglin | MobType::Zoglin) {
+                let param = spawn[8] as i32;
+                if param & 1 != 0 {
+                    mc_bamboo_blocks::entity::mob::hoglin::set_baby(&mut entity, true);
+                }
+                if param & 4 != 0 {
+                    entity.remaining_fire_ticks = 100;
+                }
+                if let Some(mob) = entity.kind.mob_mut() {
+                    mob.hoglin.immune_to_zombification = param & 2 != 0;
+                }
+            }
+            let state = entity.random.state();
+            if let Some(mob) = entity.kind.mob_mut()
+                && let Some(sensors) = self.sensors.get(index)
+            {
+                super::brain::setup(state, mob, sensors, 0, None);
             }
             ids.push(world.add_prepared_entity(entity));
         }
@@ -291,6 +323,26 @@ fn row(entity: &Entity) -> [i64; 18] {
                 i64::from(fireball.explosion_power),
             ];
         }
+        EntityKind::Mob(mob) if mob.mob_type == MobType::Hoglin => {
+            extra = [
+                i64::from(mob.hoglin.attack_animation),
+                i64::from(mob.hoglin.time_in_overworld),
+                i64::from(mob.aggressive)
+                    | i64::from(mob.is_baby()) << 1
+                    | i64::from(mob.hoglin.immune_to_zombification) << 2,
+            ];
+        }
+        EntityKind::Mob(mob) if mob.mob_type == MobType::Zoglin => {
+            let nausea = mob
+                .effects
+                .get(mc_bamboo_data::registries::mob_effect::NAUSEA)
+                .map_or(0, |effect| effect.duration);
+            extra = [
+                i64::from(mob.hoglin.attack_animation),
+                i64::from(nausea),
+                i64::from(mob.aggressive) | i64::from(mob.is_baby()) << 1,
+            ];
+        }
         EntityKind::Item(item) => {
             extra = [i64::from(item.stack.item), i64::from(item.stack.count), 0];
         }
@@ -366,7 +418,10 @@ impl Report {
                 ticks.set_time(case.start_time + tick as i64);
                 let kill = (matches!(
                     case.name.as_str(),
-                    "nether_blaze_kill" | "nether_ghast_kill"
+                    "nether_blaze_kill"
+                        | "nether_ghast_kill"
+                        | "nether_hoglin_kill"
+                        | "nether_zoglin_kill"
                 ) && tick == 1)
                     .then(|| case.player_attack(&level));
                 let punch = (case.punch.first() == Some(&(tick as i64)))
@@ -375,7 +430,7 @@ impl Report {
                 let mut world = World::new(&mut level, &mut ticks);
                 if let Some(source) = kill {
                     for (spawn, &id) in case.spawns.iter().zip(&ids) {
-                        if matches!(spawn[0] as i32, 1 | 2) {
+                        if matches!(spawn[0] as i32, 1 | 2 | 4 | 5) {
                             world.hurt_mob(id, source, 100.0);
                         }
                     }
@@ -409,9 +464,15 @@ impl Report {
                 }
             }
             let mut rows = Vec::new();
+            let mut thinking = Vec::new();
             for (&id, &kind) in &known {
                 match world.entity(id).filter(|entity| !entity.removed) {
-                    Some(entity) => rows.push(row(&entity)),
+                    Some(entity) => {
+                        rows.push(row(&entity));
+                        if entity.kind.mob().is_some_and(|mob| mob.brain.is_some()) {
+                            thinking.push(entity);
+                        }
+                    }
                     None => {
                         let mut gone = [0_i64; 18];
                         gone[0] = i64::from(id);
@@ -422,16 +483,30 @@ impl Report {
                 }
             }
             drop(world);
+            let brains = thinking
+                .iter()
+                .map(|entity| (i64::from(entity.id), super::brain::dump(&level, entity)))
+                .collect();
             let player = level.game.as_ref().map_or_else(Vec::new, |game| {
-                let health = game
-                    .views()
-                    .iter()
-                    .find(|view| view.uid == player_uid)
-                    .map_or(0, |view| i64::from(view.health.to_bits() as i32));
-                vec![health, i64::from(game.fire_ticks(player_uid))]
+                let views = game.views();
+                let view = views.iter().find(|view| view.uid == player_uid);
+                let health = view.map_or(0, |view| i64::from(view.health.to_bits() as i32));
+                let delta = view.map_or(Vec3::default(), |view| view.delta);
+                let mut player = vec![health, i64::from(game.fire_ticks(player_uid))];
+                // 只有疣猪兽场景比玩家速度，和 Java 一侧一致。
+                // Only hoglin scenes compare the player's velocity, as on the Java side.
+                if case.name.contains("hoglin") || case.name.contains("zoglin") {
+                    player.extend([
+                        delta.x.to_bits() as i64,
+                        delta.y.to_bits() as i64,
+                        delta.z.to_bits() as i64,
+                    ]);
+                }
+                player
             });
             let ours = NetherFrame {
                 entities: rows,
+                brains,
                 player,
                 blocks: changed_blocks(&initial, &level),
                 events,
@@ -525,6 +600,42 @@ impl Report {
                 health_changed(first) && case.frames.iter().any(|f| !f.blocks.is_empty())
             }
             "nether_fireball_cow_no_grief" => health_changed(first),
+            "nether_hoglin_player" | "nether_hoglin_baby_player" | "nether_zoglin_player" => {
+                player_hurt
+            }
+            "nether_hoglin_repellent" => {
+                !player_hurt
+                    && case.frames.iter().any(|frame| {
+                        frame
+                            .brains
+                            .iter()
+                            .any(|(_, dump)| dump.contains("pacified="))
+                    })
+            }
+            "nether_hoglin_zombify" => saw_type(types::ZOGLIN) && removed(first),
+            "nether_hoglin_retaliate" => {
+                let target = format!("attack_target={first}");
+                health_changed(first)
+                    && [first + 1, first + 2].iter().all(|hoglin| {
+                        case.frames.iter().any(|frame| {
+                            frame
+                                .brains
+                                .iter()
+                                .any(|(id, dump)| id == hoglin && dump.contains(&target))
+                        })
+                    })
+            }
+            "nether_hoglin_baby_flee" => case.frames.iter().any(|frame| {
+                frame
+                    .brains
+                    .iter()
+                    .any(|(id, dump)| *id == first + 1 && dump.starts_with("avoid,"))
+            }),
+            "nether_hoglin_kill" => {
+                removed(first) && saw_type(types::ITEM) && saw_type(types::EXPERIENCE_ORB)
+            }
+            "nether_zoglin_cow" => health_changed(first + 1),
+            "nether_zoglin_kill" => removed(first) && saw_type(types::ITEM),
             _ => true,
         };
         if !ok {

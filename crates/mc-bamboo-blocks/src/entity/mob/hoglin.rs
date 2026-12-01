@@ -112,6 +112,29 @@ pub fn is_converting(mob: &Mob, view: &dyn BlockView) -> bool {
         && view.dimension().attributes.piglins_zombify
 }
 
+/// 把一只疣猪兽 / 僵尸疣猪兽设成幼年或成年（`/summon`、对拍夹具）：疣猪兽走
+/// `AgeableMob.setBaby` 的 `setAge`，僵尸疣猪兽走 `Zoglin.setBaby`。
+///
+/// Makes a hoglin / zoglin a baby or an adult (`/summon`, the oracle fixture): hoglins go
+/// through `AgeableMob.setBaby`'s `setAge`, zoglins through `Zoglin.setBaby`.
+pub fn set_baby(entity: &mut crate::entity::Entity, baby: bool) {
+    entity.with_mob(|me, mob| match mob.mob_type {
+        MobType::Hoglin => {
+            super::living::set_age(
+                me,
+                mob,
+                if baby {
+                    super::spawn::BABY_START_AGE
+                } else {
+                    0
+                },
+            );
+        }
+        MobType::Zoglin => mob.set_zombie_baby(baby),
+        _ => {}
+    });
+}
+
 /// `HoglinAi.isPacified`：大脑里有 `PACIFIED`。
 ///
 /// `HoglinAi.isPacified`: the brain holds `PACIFIED`.
@@ -326,13 +349,6 @@ pub fn throw_vector(
         strength * f64::from(vertical) * 0.5,
         flat.z * cos - flat.x * sin,
     )
-}
-
-/// 对拍用：攻击动画剩余刻数。
-///
-/// For the oracle: the remaining attack animation ticks.
-pub fn attack_animation(mob: &Mob) -> i32 {
-    mob.hoglin.attack_animation
 }
 
 /// 疣猪兽是不是猪灵（`EntityTypes.PIGLIN`，不含猪灵蛮兵）。猪灵还没有建模时恒假。

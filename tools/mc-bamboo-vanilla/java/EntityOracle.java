@@ -240,9 +240,40 @@ public final class EntityOracle {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
         for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
-                "blaze", "ghast", "fireball")) {
+                "blaze", "ghast", "fireball", "hoglin", "hoglin_baby", "zoglin", "zoglin_baby")) {
             net.minecraft.world.entity.Entity entity;
-            if (name.equals("ghast")) {
+            if (name.startsWith("hoglin")) {
+                // 疣猪兽：`IsImmuneToZombification`、`TimeInOverworld`、`CannotBeHunted` 三个键，
+                // 加 `Animal` / `AgeableMob` 的年龄和求爱，和空的大脑记忆。
+                // A hoglin: its three keys plus the `Animal` / `AgeableMob` age and love, and
+                // the empty brain memories.
+                var hoglin = EntityTypes.HOGLIN.create(level, EntitySpawnReason.COMMAND);
+                hoglin.snapTo(1.5, 70.25, -3.5, 37.0F, 12.5F);
+                hoglin.setHealth(23.5F);
+                hoglin.setImmuneToZombification(true);
+                hoglin.setTimeInOverworld(120);
+                if (name.equals("hoglin_baby")) {
+                    hoglin.setBaby(true);
+                } else {
+                    var tag = new net.minecraft.nbt.CompoundTag();
+                    tag.putBoolean("CannotBeHunted", true);
+                    tag.putInt("InLove", 37);
+                    hoglin.load(net.minecraft.world.level.storage.TagValueInput.create(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries,
+                            mergeSave(official, hoglin, tag)));
+                }
+                entity = hoglin;
+            } else if (name.startsWith("zoglin")) {
+                // 僵尸疣猪兽只存 `IsBaby`；幼年的攻击力基础值是 0.5（属性里看得到）。
+                // A zoglin saves only `IsBaby`; a baby's attack damage base is 0.5 (seen in
+                // the attributes).
+                var zoglin = EntityTypes.ZOGLIN.create(level, EntitySpawnReason.COMMAND);
+                zoglin.snapTo(1.5, 70.25, -3.5, 37.0F, 12.5F);
+                zoglin.setHealth(31.0F);
+                zoglin.setBaby(name.equals("zoglin_baby"));
+                zoglin.setPersistenceRequired();
+                entity = zoglin;
+            } else if (name.equals("ghast")) {
                 // 恶魂自己只存 `ExplosionPower`（字节）。
                 // A ghast saves only its own `ExplosionPower` (a byte).
                 var ghast = EntityTypes.GHAST.create(level, EntitySpawnReason.COMMAND);
