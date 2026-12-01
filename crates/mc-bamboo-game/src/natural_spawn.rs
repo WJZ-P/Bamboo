@@ -14,8 +14,6 @@
 //! `Long2ByteOpenHashMap` hash order and Bamboo in coordinate order, so only the list's
 //! contents and the counts compare; the shuffled order differs.
 
-use std::collections::BTreeSet;
-
 use mc_bamboo_blocks::World;
 use mc_bamboo_blocks::entity::mob::natural::{self, SpawnParams, SpawnState};
 use mc_bamboo_core::ChunkPos;
@@ -46,7 +44,10 @@ pub fn spawning_chunk_candidates(
     players: impl IntoIterator<Item = (mc_bamboo_core::Vec3, bool)>,
     ticks_blocks: impl Fn(ChunkPos) -> bool,
 ) -> Vec<ChunkPos> {
-    let mut found = BTreeSet::new();
+    // 先接成一串再排序去重，不逐个插有序集合；距离判断便宜，放在前面。
+    // Collect, then sort and dedup instead of inserting one by one into an
+    // ordered set; the cheap distance check goes first.
+    let mut found = Vec::new();
     for (position, spectator) in players {
         if spectator {
             continue;
@@ -55,12 +56,14 @@ pub fn spawning_chunk_candidates(
             ChunkPos::containing(position.x, position.z),
             SPAWN_CHUNK_RADIUS,
         ) {
-            if ticks_blocks(chunk) && natural::is_close_to_spawn_chunk(position, chunk) {
-                found.insert(chunk);
+            if natural::is_close_to_spawn_chunk(position, chunk) && ticks_blocks(chunk) {
+                found.push(chunk);
             }
         }
     }
-    found.into_iter().collect()
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// 这一刻用于 `InhabitedTime` 累加的刷怪候选区块（按坐标升序）。
@@ -98,8 +101,7 @@ pub(crate) fn tick(region: &mut Region) {
         return;
     }
     let spawn_enemies = region.global.block_rules.spawn_monsters;
-    let candidates = spawn_candidate_chunks(region);
-    let spawnable_chunk_count = candidates.len() as i32;
+    let spawnable_chunk_count = spawn_candidate_count(region) as i32;
     if spawnable_chunk_count == 0 {
         return;
     }
@@ -118,7 +120,7 @@ pub(crate) fn tick(region: &mut Region) {
     };
     let spawn_persistent = region.tick.game_time() % 400 == 0;
     let categories = state.filtered_categories(spawn_enemies, spawn_persistent);
-    let mut chunks = spawning_chunks(region, &candidates);
+    let mut chunks = spawning_chunks(region);
     // 官方即使没有可刷的类别也照样收集并打乱刷怪区块列表（`tickChunks` 里打乱在
     // 类别判断之外），所以这里也每刻取这一串随机数。
     //
@@ -179,26 +181,42 @@ pub(crate) fn noise_sea_level(level_type: crate::world_options::LevelType) -> i3
 }
 
 /// `ChunkMap.collectSpawningChunks`：从候选区块中收集已达方块 tick 等级、且区块中心距
-/// 非旁观玩家不到 128 格的区块。实体 tick 的门槛在打乱之后检查。
+/// 非旁观玩家不到 128 格的区块。实体 tick 的门槛在打乱之后检查。按坐标升序。
+///
+/// 离区块中心不到 128 格的区块一定在那名玩家的 8 格方形里，而非旁观玩家的方形都在候选
+/// 集合里，所以按玩家各扫自己的方形再合起来，结果和「候选区块 × 全部玩家」逐个查相同，
+/// 开销从 O(候选 × 玩家) 降到 O(玩家 × 289)。
 ///
 /// `ChunkMap.collectSpawningChunks`: collect block-ticking candidates whose centres
-/// are less than 128 blocks from a non-spectator. Check entity ticking after shuffling.
-fn spawning_chunks(region: &Region, candidates: &BTreeSet<ChunkPos>) -> Vec<ChunkPos> {
+/// are less than 128 blocks from a non-spectator. Check entity ticking after
+/// shuffling. Ascending order. A chunk whose centre is that close lies in the
+/// player's 8-chunk square, and every non-spectator's square is a candidate, so
+/// scanning each player's own square and merging gives the same set as checking
+/// every candidate against every player, at O(players × 289) instead of
+/// O(candidates × players).
+fn spawning_chunks(region: &Region) -> Vec<ChunkPos> {
     let radius = crate::interaction::SIMULATION_DISTANCE.min(region.view_distance + 1);
-    candidates
-        .iter()
-        .copied()
-        .filter(|&chunk| {
-            region.chunks.is_loaded(chunk)
+    let levels = region.tick_levels.enabled();
+    let mut found = Vec::new();
+    for player in region.players.values() {
+        if player.game_mode == GameMode::Spectator {
+            continue;
+        }
+        let center = player.chunk_pos();
+        let position = player.position();
+        for chunk in chunk_square(center, SPAWN_CHUNK_RADIUS) {
+            if natural::is_close_to_spawn_chunk(position, chunk)
+                && (levels || in_chunk_square(center, chunk, radius))
+                && region.chunks.is_loaded(chunk)
                 && region.tick_levels.chunk_ticks_blocks(chunk)
-                && region.players.values().any(|player| {
-                    player.game_mode != GameMode::Spectator
-                        && (region.tick_levels.enabled()
-                            || in_chunk_square(player.chunk_pos(), chunk, radius))
-                        && natural::is_close_to_spawn_chunk(player.position(), chunk)
-                })
-        })
-        .collect()
+            {
+                found.push(chunk);
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// `DistanceManager.getNaturalSpawnChunkCount()`：玩家周围 8 个区块（切比雪夫距离，
@@ -211,14 +229,52 @@ fn spawning_chunks(region: &Region, candidates: &BTreeSet<ChunkPos>) -> Vec<Chun
 /// step in all eight directions, so the shape is a square, not a diamond. It counts
 /// player tickets only, includes spectators only when they generate chunks, and
 /// does not look at load state.
-fn spawn_candidate_chunks(region: &Region) -> BTreeSet<ChunkPos> {
+///
+/// 只要个数：按列把每名玩家的方形记成一段 z 区间，排序后逐列合并区间数格子，
+/// 不把 289 × 玩家数个区块插进集合。
+/// Only the count is needed: each player's square becomes one z interval per
+/// column; sorted, the intervals are merged per column and counted, without
+/// putting 289 × players chunks into a set.
+fn spawn_candidate_count(region: &Region) -> usize {
     let spectators_generate = region.global.rules.bool(SPECTATORS_GENERATE_CHUNKS);
-    region
-        .players
-        .values()
-        .filter(|player| spectators_generate || player.game_mode != GameMode::Spectator)
-        .flat_map(|player| chunk_square(player.chunk_pos(), SPAWN_CHUNK_RADIUS))
-        .collect()
+    let mut columns: Vec<(i32, i32)> = Vec::new();
+    for player in region.players.values() {
+        if !spectators_generate && player.game_mode == GameMode::Spectator {
+            continue;
+        }
+        let center = player.chunk_pos();
+        for dx in -SPAWN_CHUNK_RADIUS..=SPAWN_CHUNK_RADIUS {
+            columns.push((center.x + dx, center.z - SPAWN_CHUNK_RADIUS));
+        }
+    }
+    union_count(columns, 2 * SPAWN_CHUNK_RADIUS + 1)
+}
+
+/// `(x, 起点 z)` 表示 x 那一列 `[起点, 起点 + 长度)` 的格子；返回并集的格子数。
+/// Each `(x, start z)` covers `[start, start + length)` in column x; returns
+/// the number of cells in the union.
+fn union_count(mut columns: Vec<(i32, i32)>, length: i32) -> usize {
+    columns.sort_unstable();
+    let mut total = 0_usize;
+    let mut current: Option<(i32, i32, i32)> = None;
+    for (x, start) in columns {
+        let end = start + length;
+        match current {
+            Some((cx, lo, hi)) if cx == x && start <= hi => {
+                current = Some((cx, lo, hi.max(end)));
+            }
+            _ => {
+                if let Some((_, lo, hi)) = current {
+                    total += (hi - lo) as usize;
+                }
+                current = Some((x, start, end));
+            }
+        }
+    }
+    if let Some((_, lo, hi)) = current {
+        total += (hi - lo) as usize;
+    }
+    total
 }
 
 fn in_chunk_square(center: ChunkPos, chunk: ChunkPos, radius: i32) -> bool {
@@ -236,6 +292,8 @@ fn chunk_square(center: ChunkPos, radius: i32) -> impl Iterator<Item = ChunkPos>
 
 #[cfg(test)]
 mod biome_tests;
+#[cfg(test)]
+mod players_bench;
 #[cfg(test)]
 mod stage_bench;
 
@@ -302,6 +360,107 @@ mod tests {
         assert_eq!(region.chunks.revision(chunk), revision);
         assert!(region.chunks.is_template(chunk));
         assert!(region.chunks.take_changed_chunks().is_empty());
+    }
+
+    /// 按玩家扫方形、按列数区间的写法，和「17×17 方形插进有序集合、候选 × 全部玩家逐个查」
+    /// 的老写法结果逐个相同：玩家扎堆、分散、旁观、区块等级开关、旁观者生成区块各种组合。
+    ///
+    /// Scanning each player's square and counting column intervals give exactly
+    /// what the old set of 17×17 squares checked against every player gives, for
+    /// clustered, spread and spectating players, levels on and off, and
+    /// spectators generating chunks or not.
+    #[test]
+    fn per_player_scans_match_the_candidate_set() {
+        use std::collections::BTreeSet;
+        let old_candidates = |region: &Region| -> BTreeSet<ChunkPos> {
+            let spectators_generate = region.global.rules.bool(SPECTATORS_GENERATE_CHUNKS);
+            region
+                .players
+                .values()
+                .filter(|player| spectators_generate || player.game_mode != GameMode::Spectator)
+                .flat_map(|player| chunk_square(player.chunk_pos(), SPAWN_CHUNK_RADIUS))
+                .collect()
+        };
+        let old_spawning = |region: &Region, candidates: &BTreeSet<ChunkPos>| -> Vec<ChunkPos> {
+            let radius = crate::interaction::SIMULATION_DISTANCE.min(region.view_distance + 1);
+            candidates
+                .iter()
+                .copied()
+                .filter(|&chunk| {
+                    region.chunks.is_loaded(chunk)
+                        && region.tick_levels.chunk_ticks_blocks(chunk)
+                        && region.players.values().any(|player| {
+                            player.game_mode != GameMode::Spectator
+                                && (region.tick_levels.enabled()
+                                    || in_chunk_square(player.chunk_pos(), chunk, radius))
+                                && natural::is_close_to_spawn_chunk(player.position(), chunk)
+                        })
+                })
+                .collect()
+        };
+        let mut state = 99_u64;
+        let mut next = |bound: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % bound
+        };
+        // 一片 31×31 的已加载区块；分散到 4000 格的几组只比候选个数。
+        // A 31×31 loaded patch; the cases spread over 4000 blocks only compare counts.
+        let template = mc_bamboo_world::column::ChunkColumn::from_template();
+        let mut nonempty = 0;
+        for case in 0..36 {
+            let mut region = Region::new(2, 20, false);
+            let spread = [40, 300, 4000][case % 3];
+            if spread < 4000 {
+                let mut store = mc_bamboo_world::store::ChunkStore::loaded();
+                for x in -15..=15 {
+                    for z in -15..=15 {
+                        store.load(ChunkPos::new(x, z), Box::new(template.clone()));
+                    }
+                }
+                region.chunks = store;
+                region.tick_levels.disable();
+            }
+            for index in 0..(1 + next(12)) {
+                let mode = if next(4) == 0 {
+                    GameMode::Spectator
+                } else {
+                    GameMode::Survival
+                };
+                let at = Vec3::new(
+                    next(spread) as f64 - spread as f64 / 2.0 + next(1000) as f64 / 1000.0,
+                    -60.0,
+                    next(spread) as f64 - spread as f64 / 2.0,
+                );
+                let id = PlayerId(index as i32 + 1);
+                let player = Player::new(
+                    id,
+                    Uuid::from_u128(u128::from(index) + 1),
+                    format!("P{index}"),
+                    mode,
+                    ClientInformation::default(),
+                    at,
+                );
+                region.players.insert(id, player);
+            }
+            if case % 5 == 0 {
+                let mut rules = (*region.global.rules).clone();
+                let _ = rules.assign(SPECTATORS_GENERATE_CHUNKS, "false");
+                region.global.rules = std::sync::Arc::new(rules);
+                assert!(!region.global.rules.bool(SPECTATORS_GENERATE_CHUNKS));
+            }
+            let candidates = old_candidates(&region);
+            assert_eq!(
+                spawn_candidate_count(&region),
+                candidates.len(),
+                "case {case}"
+            );
+            let spawning = spawning_chunks(&region);
+            assert_eq!(spawning, old_spawning(&region, &candidates), "case {case}");
+            nonempty += usize::from(!spawning.is_empty());
+        }
+        assert!(nonempty >= 12, "{nonempty} 组有刷怪区块");
     }
 
     #[test]
