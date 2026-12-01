@@ -53,7 +53,7 @@ pub struct SpawnPlacement {
 /// The `SpawnPlacements` registration of these nether mobs; `None` for other kinds.
 pub const fn spawn_placement(kind: MobType) -> Option<SpawnPlacement> {
     match kind {
-        MobType::MagmaCube => Some(SpawnPlacement {
+        MobType::MagmaCube | MobType::WitherSkeleton => Some(SpawnPlacement {
             placement: PlacementType::OnGround,
             heightmap: PlacementHeightmap::MotionBlockingNoLeaves,
         }),
@@ -67,6 +67,25 @@ pub const fn spawn_placement(kind: MobType) -> Option<SpawnPlacement> {
 /// checked and nothing is drawn.
 pub const fn check_magma_cube_spawn_rules(difficulty: i32) -> bool {
     difficulty != 0
+}
+
+/// `Monster.checkMonsterSpawnRules`（凋灵骷髅登记的就是它）：不忽略光照的生成原因要先
+/// [`is_dark_enough_to_spawn`]，然后 `Mob.checkMobSpawnRules`——刷怪笼直接放行，否则脚下
+/// 那格 `isValidSpawn`。难度不在这里查（`Builder.notInPeaceful` 在刷怪器里挡）。两个判断
+/// 按官方先后懒算，`dark_enough` 取的随机数只在需要时取。
+///
+/// `Monster.checkMonsterSpawnRules` (the rule registered for wither skeletons): unless the
+/// reason ignores light, [`is_dark_enough_to_spawn`] first, then `Mob.checkMobSpawnRules` —
+/// spawners pass, otherwise the block below must be `isValidSpawn`. Difficulty is not
+/// checked here (`Builder.notInPeaceful` gates it in the spawner). Both checks are lazy in
+/// vanilla order, so `dark_enough` only draws when needed.
+pub fn check_monster_spawn_rules(
+    ignores_light: bool,
+    spawner: bool,
+    dark_enough: impl FnOnce() -> bool,
+    below_is_valid_spawn: impl FnOnce() -> bool,
+) -> bool {
+    (ignores_light || dark_enough()) && (spawner || below_is_valid_spawn())
 }
 
 /// `Monster.isDarkEnoughToSpawn` 用的维度参数：`DimensionType.monsterSpawnLightTest()`
@@ -165,6 +184,33 @@ mod tests {
             })
         );
         assert_eq!(spawn_placement(MobType::Slime), None);
+    }
+
+    /// 凋灵骷髅：`ON_GROUND` 加怪物规则；刷怪笼不看脚下，光照不够时连脚下都不看。
+    ///
+    /// Wither skeletons: `ON_GROUND` plus the monster rules; spawners skip the footing,
+    /// and a failed light test skips it too.
+    #[test]
+    fn wither_skeletons_use_the_monster_rules() {
+        assert_eq!(
+            spawn_placement(MobType::WitherSkeleton),
+            spawn_placement(MobType::MagmaCube)
+        );
+        assert!(check_monster_spawn_rules(false, false, || true, || true));
+        assert!(!check_monster_spawn_rules(false, false, || true, || false));
+        assert!(check_monster_spawn_rules(false, true, || true, || false));
+        assert!(check_monster_spawn_rules(true, false, || false, || true));
+        let mut below_read = false;
+        assert!(!check_monster_spawn_rules(
+            false,
+            false,
+            || false,
+            || {
+                below_read = true;
+                true
+            }
+        ));
+        assert!(!below_read);
     }
 
     /// 主世界的 `uniform(0, 7)` 等于 `nextInt(8)`；下界常数 7 不取数、不看方块光。

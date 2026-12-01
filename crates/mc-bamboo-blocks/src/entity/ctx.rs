@@ -1223,6 +1223,10 @@ pub enum Command {
         ///
         /// The effect added by `Stray.getArrow` / `Bogged.getArrow`: (effect id, duration).
         effect: Option<(i32, i32)>,
+        /// `WitherSkeleton.getArrow` 点燃箭。
+        ///
+        /// `WitherSkeleton.getArrow` sets the arrow on fire.
+        ignite: bool,
     },
     ArrowImpact {
         block: Option<BlockHit>,
@@ -1495,6 +1499,15 @@ pub enum Command {
     /// wither rose at its feet.
     CreateWitherRose {
         pos: BlockPos,
+    },
+    /// `Creeper.killedEntity`：闪电苦力怕炸死的生物按 `charged_creeper/root` 掉头颅；
+    /// `doMobLoot` 关着或这只苦力怕已经掉过就不掉。
+    ///
+    /// `Creeper.killedEntity`: a mob killed by a powered creeper drops a head from
+    /// `charged_creeper/root`, unless `doMobLoot` is off or this creeper already dropped one.
+    ChargedCreeperSkull {
+        creeper: EntityUid,
+        request: super::mob::EntityLootRequest,
     },
     /// `Leashable.dropLeash` / `setLeashedTo` 的 `notifyLeasheeRemoved`：旧牵引者是
     /// 拴绳结且没有生物还拴着它时，结消失。
@@ -2255,6 +2268,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             weapon,
             difficulty,
             effect,
+            ignite,
         } => {
             let shot = super::mob::skeleton::MobArrowShot {
                 position,
@@ -2263,6 +2277,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 weapon,
                 difficulty,
                 effect,
+                ignite,
             };
             super::mob::skeleton::spawn_arrow(world, me.id, shot);
         }
@@ -2432,6 +2447,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             if !stack.is_empty() {
                 world.spawn_entity(Entity::ground_item(position, stack));
             }
+        }
+        Command::ChargedCreeperSkull { creeper, request } => {
+            world.drop_charged_creeper_skull(creeper, request);
         }
         Command::CreateWitherRose { pos } => {
             use mc_bamboo_data::{blocks, items};

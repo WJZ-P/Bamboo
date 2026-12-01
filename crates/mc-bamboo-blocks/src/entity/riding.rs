@@ -234,6 +234,8 @@ fn vehicle_attachment(passenger: &EntityPublic) -> Vec3 {
         | MobType::Stray
         | MobType::Bogged
         | MobType::Parched => 0.7_f32,
+        // `EntityTypes.WITHER_SKELETON.ridingOffset(-0.875F)`。
+        MobType::WitherSkeleton => 0.875_f32,
         MobType::Pillager => 0.6_f32,
         MobType::Phantom => 0.125_f32,
         _ => 0.0,

@@ -1157,6 +1157,11 @@ pub fn can_be_affected(kind: super::MobType, effect: i32) -> bool {
     if kind == super::MobType::Parched && effect == mob_effect::WEAKNESS {
         return false;
     }
+    // `WitherSkeleton.canBeAffected`：对凋零免疫。
+    // `WitherSkeleton.canBeAffected`: immune to wither.
+    if kind == super::MobType::WitherSkeleton && effect == mob_effect::WITHER {
+        return false;
+    }
     if kind.in_entity_tag("minecraft:immune_to_infested") {
         return effect != mob_effect::INFESTED;
     }
@@ -4057,9 +4062,11 @@ pub(crate) fn do_hurt_target(
             me.delta.x *= 0.6;
             me.delta.z *= 0.6;
         }
-        // `CaveSpider.doHurtTarget`：打中之后按难度给中毒。
-        // `CaveSpider.doHurtTarget`: poison the target after a landed hit.
-        if hurt && let Some(effect) = super::bee::poison_instance(mob, ctx.blocks().difficulty()) {
+        // `CaveSpider.doHurtTarget`：打中之后按难度给中毒；`WitherSkeleton.doHurtTarget`
+        // 打中之后给 200 刻凋零。
+        // `CaveSpider.doHurtTarget`: poison the target after a landed hit;
+        // `WitherSkeleton.doHurtTarget`: 200 ticks of wither after a landed hit.
+        if hurt && let Some(effect) = hit_effect(mob, ctx.blocks().difficulty()) {
             ctx.emit(
                 Command::AddPlayerEffect {
                     target,
@@ -4078,7 +4085,7 @@ pub(crate) fn do_hurt_target(
                 .equipment
                 .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
                 .is_empty()
-            && me.remaining_fire_ticks > 0
+            && is_on_fire(me, mob)
         {
             let difficulty = ctx.blocks().effective_difficulty(me.block_position());
             if me.random.next_float() < difficulty * 0.3 {
@@ -4155,7 +4162,7 @@ pub(crate) fn do_hurt_target(
                 target,
                 source,
                 amount,
-                on_hit: super::bee::poison_instance(mob, ctx.blocks().difficulty()),
+                on_hit: hit_effect(mob, ctx.blocks().difficulty()),
             },
             me,
         );
@@ -4187,6 +4194,31 @@ pub(crate) fn do_hurt_target(
             play_sound(me, mob, "minecraft:entity.bee.sting", 1.0, 1.0);
         }
     }
+}
+
+/// `Entity.isOnFire()` 的服务端那一半：不防火且还在着火。防火的类型恒为假（岩浆怪另外
+/// 覆写成假，结果一样）。
+///
+/// The server half of `Entity.isOnFire()`: not fire immune and still burning. Always false
+/// for fire-immune types (the magma cube's own override agrees).
+pub(super) fn is_on_fire(me: &Entity, mob: &Mob) -> bool {
+    !mob.mob_type.fire_immune() && me.remaining_fire_ticks > 0
+}
+
+/// 近战打中以后挂到目标身上的效果：洞穴蜘蛛 / 蜜蜂的中毒（按难度），凋灵骷髅的
+/// `MobEffectInstance(WITHER, 200)`。
+///
+/// The effect a landed melee hit puts on the target: the cave spider / bee poison (by
+/// difficulty) or the wither skeleton's `MobEffectInstance(WITHER, 200)`.
+fn hit_effect(mob: &Mob, difficulty: i32) -> Option<super::effects::EffectInstance> {
+    if mob.mob_type == super::MobType::WitherSkeleton {
+        return Some(super::effects::EffectInstance::with_amplifier(
+            mob_effect::WITHER,
+            200,
+            0,
+        ));
+    }
+    super::bee::poison_instance(mob, difficulty)
 }
 
 /// 落地 `Command::HurtPlayer`（并行驱动的缓冲命令）：能当场落地就当场落地，
@@ -4288,6 +4320,28 @@ fn award_kill_score(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source:
 
 fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
     mob.dead = true;
+    // `killer.killedEntity(level, this, source)` 在 `ENTITY_DIE` 和掉落之前：闪电苦力怕
+    // （`Creeper.killedEntity`）按 `charged_creeper/root` 给受害者掉一个头颅，每只苦力怕
+    // 只掉一次。
+    // `killer.killedEntity(level, this, source)` runs before `ENTITY_DIE` and the drops: a
+    // powered creeper (`Creeper.killedEntity`) drops a head from `charged_creeper/root`,
+    // once per creeper.
+    if source.charged_creeper
+        && let Some(creeper) = source.attacker
+    {
+        ctx.emit(
+            Command::ChargedCreeperSkull {
+                creeper,
+                request: super::EntityLootRequest::new(
+                    "minecraft:charged_creeper/root",
+                    me,
+                    mob,
+                    None,
+                ),
+            },
+            me,
+        );
+    }
     // `LivingEntity.die` 在掉落之前发 `ENTITY_DIE`：上下文的 `sourceEntity` 是死者，
     // 附近的幽匿催发体用它换经验充能。命令在伤害命令之后落地，但仍在同刻。
     // `LivingEntity.die` posts `ENTITY_DIE` before drops; catalyst listeners turn

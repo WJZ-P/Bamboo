@@ -249,6 +249,7 @@ fn shoot(
             weapon: mob.equipment.get(slot).clone(),
             difficulty,
             effect: arrow_effect(mob.mob_type),
+            ignite: mob.mob_type == MobType::WitherSkeleton,
         },
         me,
     );
@@ -331,6 +332,10 @@ pub(crate) struct MobArrowShot {
     pub weapon: ItemStack,
     pub difficulty: i32,
     pub effect: Option<(i32, i32)>,
+    /// `WitherSkeleton.getArrow` 的 `igniteForSeconds(100.0F)`：箭着火 2000 刻。
+    ///
+    /// `WitherSkeleton.getArrow`'s `igniteForSeconds(100.0F)`: a 2000-tick burning arrow.
+    pub ignite: bool,
 }
 
 /// ProjectileUtil.getMobArrow：箭用自身随机源算伤害和散布，不用射手的随机源。
@@ -344,6 +349,7 @@ pub(crate) fn spawn_arrow(world: &mut World<'_>, owner: EntityUid, shot: MobArro
         weapon,
         difficulty,
         effect,
+        ignite,
     } = shot;
     let mut entity = world.prepare_entity(Entity::arrow(position));
     let EntityKind::Arrow(arrow) = &mut entity.kind else {
@@ -352,7 +358,10 @@ pub(crate) fn spawn_arrow(world: &mut World<'_>, owner: EntityUid, shot: MobArro
     arrow.owner = Some(owner);
     arrow.owner_uuid = Some(owner_uuid);
     arrow.pierce = crate::entity::arrow::enchantment_level(&weapon, "minecraft:piercing") as i8;
-    if crate::entity::arrow::enchantment_level(&weapon, "minecraft:flame") > 0 {
+    // 火矢附魔（`getMobArrow`）和凋灵骷髅的 `getArrow` 都是 `igniteForSeconds(100)`。
+    // The flame enchantment (`getMobArrow`) and the wither skeleton's `getArrow` both
+    // call `igniteForSeconds(100)`.
+    if ignite || crate::entity::arrow::enchantment_level(&weapon, "minecraft:flame") > 0 {
         entity.remaining_fire_ticks = 2000;
     }
     arrow.weapon = Some(weapon);
@@ -410,13 +419,31 @@ pub(in crate::entity::mob) fn finalize_spawn(world: &mut World<'_>, entity: &mut
             });
         }
         mob.left_handed = random.next_float() < 0.05;
-        populate_armor(mob, random, difficulty, special);
-        mob.equipment
-            .set(EquipmentSlot::MainHand, ItemStack::new(items::BOW, 1));
-        enchant_spawn_equipment(world, mob, random, special);
+        if mob.mob_type == MobType::WitherSkeleton {
+            // `WitherSkeleton.populateDefaultEquipmentSlots` 不调 `super`：没有盔甲那一套
+            // 取数，主手直接是石剑；`populateDefaultEquipmentEnchantments` 是空的。
+            // `WitherSkeleton.populateDefaultEquipmentSlots` skips `super`: no armour
+            // draws, just a stone sword; `populateDefaultEquipmentEnchantments` is empty.
+            mob.equipment.set(
+                EquipmentSlot::MainHand,
+                ItemStack::new(items::STONE_SWORD, 1),
+            );
+        } else {
+            populate_armor(mob, random, difficulty, special);
+            mob.equipment
+                .set(EquipmentSlot::MainHand, ItemStack::new(items::BOW, 1));
+            enchant_spawn_equipment(world, mob, random, special);
+        }
         mob.can_pick_up_loot = random.next_float() < 0.55 * special;
         if mob.equipment.get(EquipmentSlot::Head).is_empty() && world.level().is_halloween() {
             equip_halloween_head(mob, random);
+        }
+        // `WitherSkeleton.finalizeSpawn`：`super` 之后攻击力基础值设成 4（再
+        // `reassessWeaponGoal`，主手不是弓，留着近战目标）。
+        // `WitherSkeleton.finalizeSpawn`: after `super`, the attack damage base becomes 4
+        // (then `reassessWeaponGoal`, which keeps melee without a bow).
+        if mob.mob_type == MobType::WitherSkeleton {
+            mob.attributes.set_base(attribute::ATTACK_DAMAGE, 4.0);
         }
     });
 }
@@ -711,5 +738,79 @@ mod tests {
         }
         let entity = world.entity(nbt).unwrap();
         assert!(bow_slot(entity.kind.mob().unwrap()).is_none());
+    }
+
+    /// `WitherSkeleton.finalizeSpawn`：主手石剑（不抽盔甲）、攻击力基础值 4，近战目标；
+    /// 尺寸 0.7 × 2.4、眼高 2.1，岩浆寻路代价 8。
+    ///
+    /// `WitherSkeleton.finalizeSpawn`: a stone sword (no armour draws), attack base 4 and the
+    /// melee goal; 0.7 x 2.4 with eye height 2.1 and a lava malus of 8.
+    #[test]
+    fn wither_skeletons_spawn_with_a_stone_sword() {
+        use super::super::{MobType, spawn::summon_mob};
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let uid = summon_mob(
+            &mut world,
+            MobType::WitherSkeleton,
+            Vec3::new(0.5, 64.0, 0.5),
+            None,
+        )
+        .unwrap();
+        let entity = world.entity(uid).unwrap();
+        let mob = entity.kind.mob().unwrap();
+        assert_eq!(
+            mob.equipment.get(EquipmentSlot::MainHand).item,
+            items::STONE_SWORD
+        );
+        for slot in [
+            EquipmentSlot::Head,
+            EquipmentSlot::Chest,
+            EquipmentSlot::Legs,
+            EquipmentSlot::Feet,
+        ] {
+            assert!(mob.equipment.get(slot).is_empty());
+        }
+        assert_eq!(mob.attributes.base(attribute::ATTACK_DAMAGE), 4.0);
+        assert!(bow_slot(mob).is_none());
+        assert_eq!(entity.dimensions, (0.7, 2.4));
+        assert_eq!(mob.eye_height, 2.1);
+        assert_eq!(mob.pathfinding_malus(mc_bamboo_data::PathType::Lava), 8.0);
+        assert!(MobType::WitherSkeleton.fire_immune());
+        assert!(MobType::WitherSkeleton.is_skeleton());
+    }
+
+    /// `WitherSkeleton.registerGoals`：`(3, AbstractPiglin)` 排在 `AbstractSkeleton` 的四个
+    /// 目标前面；目标表和骷髅一样。凋零效果打不上它。
+    ///
+    /// `WitherSkeleton.registerGoals`: `(3, AbstractPiglin)` comes before the four
+    /// `AbstractSkeleton` targets; the goal table matches the skeleton's. Wither cannot
+    /// affect it.
+    #[test]
+    fn wither_skeleton_goals_follow_vanilla_order() {
+        use super::super::{Mob, MobType, living};
+        use mc_bamboo_data::registries::mob_effect;
+        let wither = Mob::new(MobType::WitherSkeleton);
+        let skeleton = Mob::new(MobType::Skeleton);
+        let names = |mob: &Mob| -> Vec<(i32, &'static str)> {
+            mob.target_goals
+                .goals
+                .iter()
+                .map(|wrapped| (wrapped.priority, wrapped.goal.name()))
+                .collect()
+        };
+        let mut expected = vec![(3, "NearestAttackableTargetGoal")];
+        expected.extend(names(&skeleton));
+        assert_eq!(names(&wither), expected);
+        assert_eq!(wither.goals.goals.len(), skeleton.goals.goals.len());
+        assert!(!living::can_be_affected(
+            MobType::WitherSkeleton,
+            mob_effect::WITHER
+        ));
+        assert!(
+            living::can_be_affected(MobType::WitherSkeleton, mob_effect::POISON)
+                == living::can_be_affected(MobType::Skeleton, mob_effect::POISON)
+        );
     }
 }

@@ -1071,6 +1071,7 @@ fn zombie_style(name: &str) -> bool {
         "tnt_blast_",
         "slime_",
         "magma_cube_",
+        "wither_skeleton_",
         "witch_drink_",
         "pillager_",
         "drowned_",
@@ -3239,6 +3240,7 @@ impl Report {
                     43 => mc_bamboo_blocks::entity::mob::MobType::Enderman,
                     50 => mc_bamboo_blocks::entity::mob::MobType::Slime,
                     90 => mc_bamboo_blocks::entity::mob::MobType::MagmaCube,
+                    91 => mc_bamboo_blocks::entity::mob::MobType::WitherSkeleton,
                     51 => mc_bamboo_blocks::entity::mob::MobType::Witch,
                     52 => mc_bamboo_blocks::entity::mob::MobType::Drowned,
                     53 => mc_bamboo_blocks::entity::mob::MobType::Pillager,
@@ -3335,6 +3337,19 @@ impl Report {
                         }
                         pillager::setup(&case.name, index, mob);
                         shield::setup_mob(case.shield_setup, index, mob);
+                        if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::WitherSkeleton {
+                            // `WitherSkeleton.finalizeSpawn` 给的石剑和攻击力 4，两边都手动装上。
+                            // The stone sword and attack 4 from `WitherSkeleton.finalizeSpawn`,
+                            // set by hand on both sides.
+                            mob.equipment.set(
+                                mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                                ItemStack::new(mc_bamboo_data::items::STONE_SWORD, 1),
+                            );
+                            mob.attributes.set_base(
+                                mc_bamboo_data::registries::attribute::ATTACK_DAMAGE,
+                                4.0,
+                            );
+                        }
                         if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Illusioner {
                             // `IllusionerScenes.setup`：幻术师主手要一把弓，`RangedBowAttackGoal`
                             // 才射得出去（`finalizeSpawn` 不跑，两边都手动装备）。

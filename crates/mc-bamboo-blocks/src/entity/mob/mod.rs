@@ -324,13 +324,19 @@ pub enum MobType {
     /// The `MagmaCube`: an `AbstractCubeMob` sharing size, splitting and hopping with
     /// slimes; fire immune, jumps up through lava and hurts even when tiny.
     MagmaCube,
+    /// 凋灵骷髅，`WitherSkeleton`：`AbstractSkeleton` 一支，拿石剑、打中加凋零、不怕火，
+    /// 掉凋灵骷髅头颅。
+    ///
+    /// The `WitherSkeleton`: an `AbstractSkeleton` with a stone sword whose hits wither,
+    /// fire immune, dropping wither skeleton skulls.
+    WitherSkeleton,
 }
 
 impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 79] = [
+    pub const ALL: [Self; 80] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -410,6 +416,7 @@ impl MobType {
         Self::ArmorStand,
         Self::Wither,
         Self::MagmaCube,
+        Self::WitherSkeleton,
     ];
 
     /// 注册表 ID。
@@ -496,6 +503,7 @@ impl MobType {
             Self::ArmorStand => ids::ARMOR_STAND,
             Self::Wither => ids::WITHER,
             Self::MagmaCube => ids::MAGMA_CUBE,
+            Self::WitherSkeleton => ids::WITHER_SKELETON,
         }
     }
 
@@ -582,6 +590,7 @@ impl MobType {
             Self::ArmorStand => "minecraft:armor_stand",
             Self::Wither => "minecraft:wither",
             Self::MagmaCube => "minecraft:magma_cube",
+            Self::WitherSkeleton => "minecraft:wither_skeleton",
         }
     }
 
@@ -666,6 +675,12 @@ impl MobType {
                     facts.height,
                     mc_bamboo_data::entity_types::SKELETON_EYE_HEIGHT,
                 )
+            }
+            // `EntityTypes.WITHER_SKELETON`：`sized(0.7F, 2.4F).eyeHeight(2.1F)`。
+            // `EntityTypes.WITHER_SKELETON`: `sized(0.7F, 2.4F).eyeHeight(2.1F)`.
+            (Self::WitherSkeleton, _) => {
+                let facts = &mc_bamboo_data::entity_types::FACTS[self.entity_type() as usize];
+                (facts.width, facts.height, facts.eye_height)
             }
             (Self::Creeper, _) => creeper::dimensions(),
             (Self::Enderman, _) => enderman::dimensions(),
@@ -894,7 +909,7 @@ impl MobType {
     pub const fn is_skeleton(self) -> bool {
         matches!(
             self,
-            Self::Skeleton | Self::Stray | Self::Bogged | Self::Parched
+            Self::Skeleton | Self::Stray | Self::Bogged | Self::Parched | Self::WitherSkeleton
         )
     }
 
@@ -1406,6 +1421,7 @@ impl MobType {
             Self::ArmorStand => "minecraft:entities/armor_stand",
             Self::Wither => "minecraft:entities/wither",
             Self::MagmaCube => "minecraft:entities/magma_cube",
+            Self::WitherSkeleton => "minecraft:entities/wither_skeleton",
         }
     }
 
@@ -1600,6 +1616,7 @@ impl MobType {
             // `AbstractCubeMob` 不覆写 `getAmbientSound`，`Mob` 的缺省是 null。
             // `AbstractCubeMob` keeps the null `Mob.getAmbientSound`.
             Self::MagmaCube => None,
+            Self::WitherSkeleton => Some("minecraft:entity.wither_skeleton.ambient"),
         }
     }
 
@@ -1682,6 +1699,7 @@ impl MobType {
             // 岩浆怪按大小分两种，见 [`slime::hurt_sound`]。
             // Magma cubes pick by size; see [`slime::hurt_sound`].
             Self::MagmaCube => None,
+            Self::WitherSkeleton => Some("minecraft:entity.wither_skeleton.hurt"),
         }
     }
 
@@ -1761,6 +1779,7 @@ impl MobType {
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.death"),
             Self::MagmaCube => None,
+            Self::WitherSkeleton => Some("minecraft:entity.wither_skeleton.death"),
         }
     }
 
@@ -1861,6 +1880,7 @@ impl MobType {
             // `AbstractCubeMob` 不覆写 `playStepSound`，走脚下方块的声音。
             // `AbstractCubeMob` keeps the block step sound.
             Self::MagmaCube => None,
+            Self::WitherSkeleton => Some("minecraft:entity.wither_skeleton.step"),
         }
     }
 
@@ -1951,6 +1971,7 @@ impl MobType {
             Self::ArmorStand => items::AIR,
             Self::Wither => items::WITHER_SPAWN_EGG,
             Self::MagmaCube => items::MAGMA_CUBE_SPAWN_EGG,
+            Self::WitherSkeleton => items::WITHER_SKELETON_SPAWN_EGG,
         }
     }
 
@@ -2036,6 +2057,7 @@ impl MobType {
             Self::ArmorStand => "entity.minecraft.armor_stand",
             Self::Wither => "entity.minecraft.wither",
             Self::MagmaCube => "entity.minecraft.magma_cube",
+            Self::WitherSkeleton => "entity.minecraft.wither_skeleton",
         }
     }
 
@@ -2110,7 +2132,7 @@ impl MobType {
     pub const fn fire_immune(self) -> bool {
         matches!(
             self,
-            Self::Warden | Self::Vex | Self::Wither | Self::MagmaCube
+            Self::Warden | Self::Vex | Self::Wither | Self::MagmaCube | Self::WitherSkeleton
         )
     }
 
@@ -2163,6 +2185,11 @@ impl MobType {
     pub const fn immune_to(self) -> Option<mc_bamboo_data::BlockTag> {
         match self {
             Self::Stray => Some(mc_bamboo_data::tags::block_tags::STRAY_IMMUNE_TO),
+            // `EntityTypes.WITHER_SKELETON` 的 `immuneTo(#wither_skeleton_immune_to)`（凋灵玫瑰）。
+            // `EntityTypes.WITHER_SKELETON` calls `immuneTo(#wither_skeleton_immune_to)`.
+            Self::WitherSkeleton => {
+                Some(mc_bamboo_data::tags::block_tags::WITHER_SKELETON_IMMUNE_TO)
+            }
             _ => None,
         }
     }
@@ -2863,6 +2890,12 @@ pub struct DamageSource {
     /// frog is absent from the entity table, so the magma-cube loot table's `source_entity`
     /// component condition (`frog/variant` picks the froglight) relies on it.
     pub attacker_frog_variant: Option<frog::Variant>,
+    /// 来源是闪电苦力怕的爆炸（`DamageSources.explosion(creeper, creeper)` 且
+    /// `isPowered()`）：受害者死时先走 `Creeper.killedEntity` 掉头颅。
+    ///
+    /// The source is a powered creeper's explosion: the victim's death first runs
+    /// `Creeper.killedEntity` for the skull drop.
+    pub charged_creeper: bool,
     /// `Zombie.killedEntity` 的普通难度抽签结果：真表示这一口不转化。
     /// `None` 表示没有抽过（困难 / 简单 / 别的攻击者），或伤害来自旧存档。
     ///
@@ -2931,6 +2964,7 @@ impl DamageSource {
             looting_level: 0,
             attacker_type: None,
             attacker_frog_variant: None,
+            charged_creeper: false,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
             causing_living: true,
@@ -3073,6 +3107,7 @@ impl DamageSource {
             looting_level: 0,
             attacker_type: None,
             attacker_frog_variant: None,
+            charged_creeper: false,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
             causing_living: true,
@@ -3173,7 +3208,7 @@ impl MobDeathLoot {
         let credited = mob.last_hurt_by_player_memory_time > 0;
         Self {
             victim: mob.mob_type,
-            on_fire: me.remaining_fire_ticks > 0,
+            on_fire: living::is_on_fire(me, mob),
             wool: mob.wool,
             cube_size: mob.cube.size,
             source,
@@ -3808,7 +3843,7 @@ impl Mob {
             MobType::Pig => pig::attributes(),
             MobType::Sheep => sheep::attributes(),
             MobType::Chicken => chicken::attributes(),
-            MobType::Skeleton | MobType::Stray => Attributes::skeleton(),
+            MobType::Skeleton | MobType::Stray | MobType::WitherSkeleton => Attributes::skeleton(),
             MobType::Bogged => bogged::attributes(),
             MobType::Parched => parched::attributes(),
             MobType::Slime => slime::attributes(),
@@ -3944,9 +3979,11 @@ impl Mob {
             MobType::Pig => pig::goals(&mut navigation),
             MobType::Sheep => sheep::goals(&mut navigation),
             MobType::Chicken => chicken::goals(&mut navigation),
-            MobType::Skeleton | MobType::Stray | MobType::Bogged | MobType::Parched => {
-                GoalSelector::skeleton()
-            }
+            MobType::Skeleton
+            | MobType::Stray
+            | MobType::Bogged
+            | MobType::Parched
+            | MobType::WitherSkeleton => GoalSelector::skeleton(),
             MobType::Slime | MobType::MagmaCube => slime::goals(&mut navigation),
             MobType::SulfurCube => sulfur_cube::goals(&mut navigation),
             MobType::PolarBear => polar_bear::goals(&mut navigation),
@@ -4094,6 +4131,20 @@ impl Mob {
             MobType::Skeleton | MobType::Stray | MobType::Bogged | MobType::Parched => {
                 GoalSelector::skeleton_targets()
             }
+            // `WitherSkeleton.registerGoals` 先加 `(3, AbstractPiglin)` 再走 `super`。
+            // `WitherSkeleton.registerGoals` adds `(3, AbstractPiglin)` before `super`.
+            MobType::WitherSkeleton => {
+                let mut targets = GoalSelector::skeleton_targets();
+                targets.goals.insert(
+                    0,
+                    goals::WrappedGoal {
+                        priority: 3,
+                        running: false,
+                        goal: goals::Goal::nearest_target(goals::TargetType::AbstractPiglin),
+                    },
+                );
+                targets
+            }
             MobType::Creeper => creeper::target_goals(),
             MobType::Enderman => enderman::target_goals(),
             MobType::Spider | MobType::CaveSpider => spider::target_goals(&mut navigation),
@@ -4232,6 +4283,13 @@ impl Mob {
                 // 劫掠兽必须在 `is_monster` 分支之前单列，否则树叶代价是 -1。
                 // Ravagers must precede the `is_monster` arm or the leaf malus stays -1.
                 MobType::Ravager => ravager::malus(),
+                // `WitherSkeleton` 构造函数：`setPathfindingMalus(LAVA, 8.0F)`。
+                // The `WitherSkeleton` constructor: `setPathfindingMalus(LAVA, 8.0F)`.
+                MobType::WitherSkeleton => {
+                    let mut malus = Malus::monster();
+                    malus.set(mc_bamboo_data::PathType::Lava, 8.0);
+                    malus
+                }
                 _ if mob_type.is_monster() => Malus::monster(),
                 MobType::Chicken => chicken::malus(),
                 MobType::Enderman => enderman::malus(),

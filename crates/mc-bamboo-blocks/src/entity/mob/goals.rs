@@ -754,6 +754,13 @@ pub enum TargetType {
     /// `LIVING_ENTITY_SELECTOR`: excludes `#wither_friends` (undead) and picks
     /// attackable living entities (mobs and players).
     WitherPrey,
+    /// 凋灵骷髅的 `NearestAttackableTargetGoal<AbstractPiglin>`：猪灵和猪灵蛮兵还没建模，
+    /// 只照官方取 `randomInterval` 的随机数，搜不到目标。
+    ///
+    /// The wither skeleton's `NearestAttackableTargetGoal<AbstractPiglin>`: piglins and
+    /// piglin brutes are not modelled yet, so it draws the `randomInterval` roll like
+    /// vanilla and never finds a target.
+    AbstractPiglin,
 }
 
 impl TargetType {
@@ -1465,6 +1472,36 @@ impl GoalSelector {
 
     fn skeleton_melee() -> Goal {
         melee_attack(1.2, false, "MeleeAttackGoal")
+    }
+
+    /// `setItemSlot` → `AbstractSkeleton.onEquipItem` → `reassessWeaponGoal`：近战和弓两个
+    /// 目标都 `removeGoal`（正在跑的先 `stop`，放掉占着的标志位），再按手里有没有弓把对应的
+    /// 那一个加回末尾（官方复用同一个目标对象，所以没换种类时目标内部状态留着）。每刻开头的
+    /// [`Self::reassess_skeleton_weapon`] 只在弓的有无变了时才动；装备真被换掉（死亡掉落）时
+    /// 走这里。
+    ///
+    /// `setItemSlot` → `AbstractSkeleton.onEquipItem` → `reassessWeaponGoal`: both the melee
+    /// and bow goals are `removeGoal`-ed (a running one is stopped first, releasing its
+    /// flags), then the one matching the hands is re-added at the end (vanilla reuses the
+    /// same goal object, so an unchanged kind keeps its inner state). The per-tick
+    /// [`Self::reassess_skeleton_weapon`] only acts when the bow appears or disappears; a real
+    /// equipment change (a death drop) goes through here.
+    pub(crate) fn reset_skeleton_weapon(
+        &mut self,
+        me: &mut Entity,
+        mob: &mut Mob,
+        ctx: &mut dyn EntityCtx,
+    ) {
+        let Some(index) = self.goals.len().checked_sub(1) else {
+            return;
+        };
+        self.stop(index, me, mob, ctx);
+        for holder in &mut self.locked {
+            if *holder == Some(index) {
+                *holder = None;
+            }
+        }
+        self.reassess_skeleton_weapon(me, mob, ctx);
     }
 
     pub(crate) fn reassess_skeleton_weapon(
@@ -2249,7 +2286,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                     None => false,
                 };
             }
-            if me.remaining_fire_ticks > 0
+            if living::is_on_fire(me, mob)
                 && let Some(water) = look_for_water(ctx.blocks(), me.block_position(), 5)
             {
                 *target = Vec3::new(f64::from(water.x), f64::from(water.y), f64::from(water.z));
@@ -2824,6 +2861,9 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 // `LIVING_ENTITY_SELECTOR`：不打亡灵，生物和玩家一起排名。
                 // `LIVING_ENTITY_SELECTOR`: exclude undead, rank mobs and players together.
                 TargetType::WitherPrey => nearest_wither_prey(me, mob, ctx),
+                // `AbstractPiglin`：猪灵一族还没建模，没有能匹配的生物。
+                // `AbstractPiglin`: the piglin family is not modelled, so nothing matches.
+                TargetType::AbstractPiglin => nearest_mob_target(me, mob, ctx, |_| false),
                 TargetType::Player | TargetType::GuardedPlayer | TargetType::AngerPlayer => {
                     nearest_attackable(me, mob, ctx, *kind)
                 }
@@ -2850,7 +2890,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         Goal::FleeSun { wanted, .. } => {
             mob.target.is_none()
                 && ctx.blocks().is_bright_outside()
-                && me.remaining_fire_ticks > 0
+                && living::is_on_fire(me, mob)
                 && ctx.blocks().can_see_sky(me.block_position())
                 && mob
                     .equipment

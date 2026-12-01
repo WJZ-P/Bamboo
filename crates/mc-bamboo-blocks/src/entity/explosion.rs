@@ -632,6 +632,8 @@ fn blast_source(source: &EntityPublic) -> DamageSource {
     damage.position = Some(source.position);
     if let KindPublic::Mob(mob) = &source.kind {
         damage.attacker_uuid = Some(mob.uuid);
+        damage.charged_creeper =
+            mob.mob_type == crate::entity::mob::MobType::Creeper && mob.creeper_powered;
     }
     damage
 }

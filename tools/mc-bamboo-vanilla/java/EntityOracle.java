@@ -240,9 +240,22 @@ public final class EntityOracle {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
         for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
-                "magma_cube_small", "magma_cube_big")) {
+                "magma_cube_small", "magma_cube_big", "wither_skeleton")) {
             net.minecraft.world.entity.Entity entity;
-            if (name.startsWith("magma_cube_")) {
+            if (name.equals("wither_skeleton")) {
+                // 凋灵骷髅：`finalizeSpawn` 给的石剑和攻击力 4，带凋零效果（它免疫，挂不上）和
+                // 着火刻数（防火，存的是原值）。
+                // A wither skeleton with the stone sword and attack 4 of `finalizeSpawn`.
+                var skeleton = new net.minecraft.world.entity.monster.skeleton.WitherSkeleton(
+                        EntityTypes.WITHER_SKELETON, level);
+                skeleton.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack(Items.STONE_SWORD));
+                skeleton.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE)
+                        .setBaseValue(4.0);
+                skeleton.setPos(1.5, 70.25, -3.5);
+                skeleton.setHealth(13.5F);
+                entity = skeleton;
+            } else if (name.startsWith("magma_cube_")) {
                 // 岩浆怪：`Size`、`wasOnGround`、护甲属性和 `AgeableMob` 的三个键。
                 // Magma cubes: `Size`, `wasOnGround`, the armour attribute and the three
                 // `AgeableMob` keys.

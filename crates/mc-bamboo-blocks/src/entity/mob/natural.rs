@@ -793,6 +793,12 @@ pub(super) fn check_spawn_rules(
         MobType::ZombieHorse
         | MobType::Zombie
         | MobType::ZombieVillager
+        // `SpawnPlacements` 给凋灵骷髅登记的也是 `Monster::checkMonsterSpawnRules`；
+        // 下界的光照参数等维度骨架接上后由 `nether_spawn::MonsterSpawnLight::NETHER` 给。
+        // `SpawnPlacements` registers `Monster::checkMonsterSpawnRules` for wither
+        // skeletons as well; the nether light parameters arrive with the dimension skeleton
+        // via `nether_spawn::MonsterSpawnLight::NETHER`.
+        | MobType::WitherSkeleton
         | MobType::Skeleton
         | MobType::Bogged
         | MobType::Witch
@@ -930,6 +936,7 @@ pub(crate) fn check_spawner_rules(world: &World, kind: MobType, pos: BlockPos) -
         | MobType::Stray
         | MobType::Husk
         | MobType::Parched
+        | MobType::WitherSkeleton
         | MobType::CamelHusk => is_dark_enough_to_spawn(world, pos),
         // `Silverfish.checkSilverfishSpawnRules` / `Endermite.checkEndermiteSpawnRules`：
         // `checkAnyLightMonsterSpawnRules`（刷怪笼跳过脚下）再 `isSpawner`，恒真。

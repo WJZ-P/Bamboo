@@ -398,6 +398,13 @@ pub struct World<'a> {
     existing_jockey_vehicle: Option<EntityUid>,
     /// `Husk.finalizeSpawn` 排队的「尸壳 + 焦骸骑尸壳骆驼」三人组。
     husk_jockey: bool,
+    /// `Creeper.droppedSkulls`：这一次操作里已经掉过头颅的闪电苦力怕。苦力怕炸完就被移除，
+    /// 所以只需要活过这一次爆炸。
+    ///
+    /// `Creeper.droppedSkulls`: the powered creepers that already dropped a head during this
+    /// operation. A creeper is removed right after exploding, so this only has to outlive
+    /// the explosion.
+    dropped_skull_creepers: Vec<EntityUid>,
 }
 
 /// `CollisionGetter.getBlockCollisions`，方块从 `block_at` 读，移动中活塞的形状从
@@ -670,6 +677,7 @@ impl<'a> World<'a> {
             jockeys: Vec::new(),
             existing_jockey_vehicle: None,
             husk_jockey: false,
+            dropped_skull_creepers: Vec::new(),
         }
     }
 
@@ -4477,6 +4485,31 @@ impl<'a> World<'a> {
         request: crate::entity::mob::EntityLootRequest,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         self.level.entity_loot_drops(request)
+    }
+
+    /// `Creeper.killedEntity`：`shouldDropLoot`（`doMobLoot`）、还没掉过头颅时，受害者
+    /// `dropFromLootTable(CHARGED_CREEPER)`；真掉出东西（`spawnAtLocation`）才记下
+    /// `droppedSkulls`。
+    ///
+    /// `Creeper.killedEntity`: with `shouldDropLoot` (`doMobLoot`) and no head dropped yet,
+    /// the victim rolls `dropFromLootTable(CHARGED_CREEPER)`; `droppedSkulls` is set only
+    /// once something actually spawns.
+    pub(crate) fn drop_charged_creeper_skull(
+        &mut self,
+        creeper: EntityUid,
+        request: crate::entity::mob::EntityLootRequest,
+    ) {
+        if !self.block_game_rules().mob_drops || self.dropped_skull_creepers.contains(&creeper) {
+            return;
+        }
+        let origin = request.origin;
+        let stacks = self.level.entity_loot_drops(request);
+        for stack in stacks {
+            self.spawn_at_location(origin, stack);
+            if !self.dropped_skull_creepers.contains(&creeper) {
+                self.dropped_skull_creepers.push(creeper);
+            }
+        }
     }
 
     /// `LivingEntity.addEffect`：给一头生物挂一个效果并刷新属性。

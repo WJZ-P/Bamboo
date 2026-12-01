@@ -340,7 +340,7 @@ public final class MobOracle {
                     "arrow_water_crossing", "arrow_water_after_pierce", "arrow_tipped_hit", "arrow_tipped_fade", "arrow_spectral_hit", "arrow_power_punch_hit",
                     "skeleton_bow_normal", "skeleton_bow_hard", "skeleton_bow_shield",
                     "stray_bow_normal", "bogged_bow_normal", "bogged_bow_hard",
-                    "parched_bow_normal", "parched_bow_hard",
+                    "parched_bow_normal", "parched_bow_hard", "wither_skeleton_bow_normal",
                     "skeleton_freeze", "bogged_shear",
                     "pillager_crossbow_normal", "pillager_crossbow_hard", "pillager_crossbow_multishot",
                     "trident_stick", "trident_loyalty", "trident_owner_offline",
@@ -2131,6 +2131,41 @@ public final class MobOracle {
                         .anyMatch(json -> json.contains("\"kind\":\"item\"") && json.contains("\"item\":" + cream + ","));
                 if (!dropped) {
                     throw new IllegalStateException(scene.name + " never dropped magma cream");
+                }
+            }
+        }
+    }
+
+    /**
+     * 凋灵骷髅场景的有效性检查：追击真的给玩家挂上凋零、晒太阳没掉血也没留火、掉落里真有头颅。
+     *
+     * <p>Validity checks for the wither-skeleton scenes: the chase really withers the player,
+     * daylight leaves no damage or fire, and the drops really contain a skull.
+     */
+    static final class WitherSkeletonChecks {
+        static void check(Scene scene, java.util.List<Mob> mobs, java.util.List<ServerPlayer> players,
+                List<List<String>> spawns) {
+            if (!scene.name.startsWith("wither_skeleton_")) return;
+            if (scene.name.startsWith("wither_skeleton_chase_")
+                    && !players.getFirst().hasEffect(net.minecraft.world.effect.MobEffects.WITHER)) {
+                throw new IllegalStateException(scene.name + " never withered the player");
+            }
+            if (scene.name.equals("wither_skeleton_sun")) {
+                Mob skeleton = mobs.getFirst();
+                if (skeleton.getHealth() < skeleton.getMaxHealth() || skeleton.getRemainingFireTicks() != 0) {
+                    throw new IllegalStateException(scene.name + " burned");
+                }
+            }
+            if (scene.name.equals("wither_skeleton_loot") || scene.name.equals("wither_skeleton_creeper_skull")) {
+                int skullId = BuiltInRegistries.ITEM.getId(Items.WITHER_SKELETON_SKULL);
+                long skulls = spawns == null ? 0 : spawns.stream().flatMap(java.util.List::stream)
+                        .filter(json -> json.contains("\"item\":" + skullId + ",")).count();
+                // 连杀靠 2.5% 的表；闪电苦力怕每只只掉一个（骷髅和僵尸排在后面，掉不到）。
+                // The kill row relies on the 2.5% table; a powered creeper drops just one
+                // (the skeleton and zombie come later and get none).
+                boolean exact = scene.name.equals("wither_skeleton_creeper_skull");
+                if (exact ? skulls != 1 : skulls < 1) {
+                    throw new IllegalStateException(scene.name + " dropped " + skulls + " skulls");
                 }
             }
         }
@@ -5088,6 +5123,68 @@ public final class MobOracle {
             scenes.add(loot);
         }
 
+        /**
+         * 凋灵骷髅场景（生物种类 91，主手石剑、攻击力 4，和 `finalizeSpawn` 给的一样）：追玩家
+         * 近战（打中加凋零，比效果包）、闲逛、白天晒太阳（着火当场熄灭）、被玩家连杀的掉落
+         * （官方表的头颅 2.5%）、闪电苦力怕炸死时掉头颅（每只苦力怕只掉一个）。
+         *
+         * Wither-skeleton scenes (mob kind 91 with a stone sword and attack 4, as
+         * `finalizeSpawn` sets): melee chase (hits wither the player; effect packets compared),
+         * strolling, daylight (fire cleared at once), loot from a row of player kills (the
+         * table's 2.5% skull), and a powered creeper's skull drop (one per creeper).
+         */
+        static void witherSkeletonScenes(List<Scene> scenes) {
+            for (int difficulty : new int[] {2, 3}) {
+                Scene chase = new Scene("wither_skeleton_chase_" + difficulty).ticks(200).difficulty(difficulty);
+                chase.realPlayers = true;
+                chase.monstersBurn = false;
+                ground(chase, 16);
+                chase.mob(91, 0.5, 64.0, 0.5, 0.0F, 2101L + difficulty, 0);
+                chase.player(4.5, 64.0, 2.5, Items.AIR);
+                scenes.add(chase);
+            }
+            Scene stroll = new Scene("wither_skeleton_stroll").ticks(400).difficulty(2);
+            stroll.monstersBurn = false;
+            ground(stroll, 16);
+            stroll.mob(91, 0.5, 64.0, 0.5, 30.0F, 2111L, 0);
+            stroll.player(60.5, 64.0, 0.5, Items.AIR);
+            scenes.add(stroll);
+            Scene sun = new Scene("wither_skeleton_sun").ticks(120).difficulty(2);
+            ground(sun, 12);
+            sun.clockStart = 1000;
+            sun.mob(91, 0.5, 64.0, 0.5, 0.0F, 2117L, 0);
+            sun.player(20.5, 64.0, 0.5, Items.AIR);
+            scenes.add(sun);
+            // 每两刻打死一只：死亡烟雾（死后第 19 刻）总落在奇数刻，不会和偶数刻掉剑的装备包
+            // 挤在同一刻里比先后。
+            // One kill every two ticks: the death poof (19 ticks later) always lands on an odd
+            // tick, never sharing a tick with the even-tick sword-drop equipment packets.
+            // 每只隔三格、玩家在跟随距离以外：活着的不去追玩家，经验球不会挤到一格里按实体 ID
+            // 去合并（`ExperienceOrb.tryMergeToExisting` 看 `(id - nextInt(40)) % 40`）。
+            // Three blocks apart with the player beyond follow range: the living ones never
+            // chase, so orbs never crowd into one cell and merge by entity id
+            // (`ExperienceOrb.tryMergeToExisting` tests `(id - nextInt(40)) % 40`).
+            Scene loot = new Scene("wither_skeleton_loot").ticks(84).difficulty(2).drops();
+            loot.monstersBurn = false;
+            ground(loot, 30);
+            for (int i = 0; i < 40; i++) {
+                loot.mob(91, -10.5 + (i % 8) * 3.0, 64.0, -6.5 + (i / 8) * 3.0, 0.0F, 2201L + i, 0);
+                loot.hurts.add(new double[] {2 + 2 * i, i, 100.0, 0});
+            }
+            loot.player(0.5, 64.0, 28.5, Items.AIR);
+            scenes.add(loot);
+            BlockState bedrock = Blocks.BEDROCK.defaultBlockState();
+            Scene skull = new Scene("wither_skeleton_creeper_skull").ticks(40).difficulty(2).drops();
+            skull.monstersBurn = false;
+            skull.creeperFlags = 3;
+            skull.fill(-14, 63, -14, 14, 63, 14, bedrock);
+            skull.mob(40, 0.5, 64.0, 0.5, 0.0F, 2301L, 0);
+            skull.mob(91, 2.5, 64.0, 0.5, 0.0F, 2303L, 0);
+            skull.mob(1, -1.5, 64.0, 0.5, 0.0F, 2307L, 0);
+            skull.mob(44, 0.5, 64.0, 2.5, 0.0F, 2309L, 0);
+            scenes.add(skull);
+        }
+
         static net.minecraft.world.item.Item dye(String color) {
             return BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.withDefaultNamespace(color + "_dye"));
         }
@@ -6236,6 +6333,7 @@ public final class MobOracle {
             }
             slimeScenes(scenes);
             magmaCubeScenes(scenes);
+            witherSkeletonScenes(scenes);
             PillagerScenes.add(scenes);
             RaidScenes.add(scenes);
             SpellScenes.add(scenes);
@@ -6570,6 +6668,7 @@ public final class MobOracle {
                 || scene.name.startsWith("wolf_") || scene.name.startsWith("armadillo_")
                 || scene.name.startsWith("goat_") || scene.name.startsWith("slime_")
                 || scene.name.startsWith("magma_cube_")
+                || scene.name.startsWith("wither_skeleton_")
                 || scene.name.startsWith("frog_") || scene.name.startsWith("tadpole_")
                 || scene.name.startsWith("camel_") || scene.name.startsWith("sniffer_")
                 || scene.name.startsWith("witch_drink_") || scene.name.startsWith("drowned_")
@@ -7441,6 +7540,12 @@ public final class MobOracle {
                 tipped.addEffect(new net.minecraft.world.effect.MobEffectInstance(effect));
             }
         }
+        // 凋灵骷髅的 `getArrow` 把箭点着（`igniteForSeconds(100)`）；照搬官方箭的着火刻数。
+        // The wither skeleton's `getArrow` sets the arrow alight (`igniteForSeconds(100)`);
+        // copy the official arrow's fire ticks.
+        if (official.getRemainingFireTicks() > 0) {
+            arrow.setRemainingFireTicks(official.getRemainingFireTicks());
+        }
         return arrow;
     }
 
@@ -7627,6 +7732,20 @@ public final class MobOracle {
     private static final class OracleBogged extends net.minecraft.world.entity.monster.skeleton.Bogged {
         OracleBogged(FakeLevel level) {
             super(EntityTypes.BOGGED, level);
+        }
+
+        @Override
+        protected net.minecraft.world.entity.projectile.arrow.AbstractArrow getArrow(
+                ItemStack projectile, float power, ItemStack weapon) {
+            return seededArrow(this, projectile, power, weapon, () -> super.getArrow(projectile, power, weapon));
+        }
+    }
+
+    /** 凋灵骷髅的箭走官方 `getArrow`（着火 100 秒），像流浪者 / 沼骸那样重新播种。 */
+    /** Wither-skeleton arrows use vanilla `getArrow` (alight for 100 s), reseeded like strays. */
+    private static final class OracleWitherSkeleton extends net.minecraft.world.entity.monster.skeleton.WitherSkeleton {
+        OracleWitherSkeleton(FakeLevel level) {
+            super(EntityTypes.WITHER_SKELETON, level);
         }
 
         @Override
@@ -11129,6 +11248,7 @@ public final class MobOracle {
         boolean stray = name.startsWith("stray_");
         boolean bogged = name.startsWith("bogged_");
         boolean parched = name.startsWith("parched_");
+        boolean witherSkeleton = name.startsWith("wither_skeleton_");
         boolean freeze = name.equals("skeleton_freeze");
         boolean shear = name.equals("bogged_shear");
         boolean passive = freeze || shear;
@@ -11138,7 +11258,8 @@ public final class MobOracle {
         // Piercing. The shooter branches (ground, player position, per-tick shooter state)
         // are shared with the skeletons.
         boolean pillager = name.startsWith("pillager_crossbow");
-        boolean skeleton = name.startsWith("skeleton_") || stray || bogged || parched || pillager;
+        boolean skeleton = name.startsWith("skeleton_") || stray || bogged || parched || witherSkeleton
+                || pillager;
         // 骷髅射举盾的玩家：箭整下被挡、按 `REVERSE` 弹开，盾牌扣耐久。
         // A skeleton shoots a player holding up a shield: blocked arrows bounce back
         // (`REVERSE`) and wear the shield.
@@ -11326,7 +11447,8 @@ public final class MobOracle {
         if (skeleton) {
             shooter = pillager ? OraclePillager.create(world)
                     : stray ? new OracleStray(world) : bogged ? new OracleBogged(world)
-                    : parched ? new OracleParched(world) : new OracleSkeleton(world);
+                    : parched ? new OracleParched(world)
+                    : witherSkeleton ? new OracleWitherSkeleton(world) : new OracleSkeleton(world);
             world.entitySeeds.nextLong();
             setRandom(shooter, 42L);
             shooter.setUUID(new UUID(0, 1));
@@ -11656,7 +11778,7 @@ public final class MobOracle {
                 frames.append(",\"motion\":").append(projectileMotion(arrow));
                 frames.append(",\"ground\":").append(embedded).append(",\"shake\":").append(arrow.shakeTime);
                 frames.append(",\"seed\":").append(randomSeed(arrow));
-                if (water) frames.append(",\"fire\":").append(arrow.getRemainingFireTicks());
+                if (water || witherSkeleton) frames.append(",\"fire\":").append(arrow.getRemainingFireTicks());
                 frames.append('}');
             }
             frames.append("],\"packets\":").append(arrowPackets.stream().map(MobOracle::jsonString)
@@ -11691,7 +11813,7 @@ public final class MobOracle {
                         .map(Arrays::toString).collect(java.util.stream.Collectors.joining(",", "[", "]")));
                 if (shearing != null) frames.append(",\"shearing\":").append(shearing);
             }
-            if (flame || water) {
+            if (flame || water || witherSkeleton) {
                 frames.append(",\"playerThermal\":[").append(player.getRemainingFireTicks())
                         .append(',').append(player.getTicksFrozen()).append(']');
             }
@@ -23049,6 +23171,16 @@ public final class MobOracle {
         level.nextId = FIRST_ID;
         java.util.List<ServerPlayer> players = new java.util.ArrayList<>();
         java.util.List<Bytes> zombieSinks = new java.util.ArrayList<>();
+        // 下界生物的场景：玩家的构造不占假世界的实体号，之后生成的掉落物 / 经验球和 Bamboo
+        // 一样从「最后一只生物 + 1」起编号。经验球合并看 `(id - nextInt(40)) % 40`，号差一就会
+        // 合并得不一样。
+        // Nether-mob scenes: constructing the players does not consume the fake world's
+        // entity ids, so later drops and orbs are numbered from "last mob + 1" like Bamboo.
+        // Orb merging tests `(id - nextInt(40)) % 40`, so an off-by-one id merges differently.
+        boolean netherIds = scene.name.startsWith("magma_cube_")
+                || scene.name.startsWith("wither_skeleton_")
+                || scene.name.startsWith("zombified_piglin_");
+        int idsBeforePlayers = level.nextId;
         // `drops()` 场景逐刻比新生成的掉落物、经验球和幼崽（挖出的种子、繁殖下的蛋）。
         // `drops()` scenes compare freshly spawned items/orbs/calves (dug-up seeds, laid eggs).
         List<List<String>> spawns = scene.drops ? new ArrayList<>() : null;
@@ -23117,6 +23249,10 @@ public final class MobOracle {
             joinTeam(level, player.getScoreboardName(), teamOf(scene.playerTeams, i));
             players.add(player);
             zombieSinks.add(sink);
+        }
+        if (netherIds) {
+            level.nextId = idsBeforePlayers;
+            level.trackOrbs = true;
         }
         level.playersList().addAll(players);
         // 野生动物场景要用 `getEntitiesOfClass(Player.class, ...)` 找到玩家（躲避目标）；
@@ -23198,6 +23334,9 @@ public final class MobOracle {
                 // 90 岩浆怪：和史莱姆同一套大小列和分裂记录。
                 // 90 magma cube: the same size column and split record as slimes.
                 case 90 -> new net.minecraft.world.entity.monster.cubemob.MagmaCube(EntityTypes.MAGMA_CUBE, level);
+                // 91 凋灵骷髅：下面给它石剑和攻击力 4。
+                // 91 wither skeleton: given a stone sword and attack 4 below.
+                case 91 -> new net.minecraft.world.entity.monster.skeleton.WitherSkeleton(EntityTypes.WITHER_SKELETON, level);
                 case 51 -> new net.minecraft.world.entity.monster.Witch(EntityTypes.WITCH, level);
                 case 52 -> new net.minecraft.world.entity.monster.zombie.Drowned(EntityTypes.DROWNED, level);
                 case 53 -> new net.minecraft.world.entity.monster.illager.Pillager(EntityTypes.PILLAGER, level);
@@ -23335,6 +23474,15 @@ public final class MobOracle {
             PillagerScenes.setup(scene, i, mob);
             SpellScenes.setup(scene, i, mob);
             ShieldScenes.setupMob(scene, i, mob);
+            if (mob instanceof net.minecraft.world.entity.monster.skeleton.WitherSkeleton witherSkeleton) {
+                // `WitherSkeleton.finalizeSpawn` 给的石剑和攻击力 4（两边都不跑 `finalizeSpawn`）。
+                // The stone sword and attack 4 of `WitherSkeleton.finalizeSpawn` (neither side
+                // runs `finalizeSpawn`).
+                witherSkeleton.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack(Items.STONE_SWORD));
+                witherSkeleton.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE)
+                        .setBaseValue(4.0);
+            }
             if (mob instanceof net.minecraft.world.entity.monster.illager.Illusioner illusioner) {
                 // 幻术师主手一把弓，`RangedBowAttackGoal` 才射得出去（两边都不跑 `finalizeSpawn`）。
                 // The illusioner needs a bow in hand for `RangedBowAttackGoal`; neither
@@ -23540,7 +23688,8 @@ public final class MobOracle {
         line.append(zombieStepJson(mobs, players, level));
         if (scene.realPlayers) {
             zombiePlayerStep(players.get(0), zombieSinks.get(0), playerStates, playerPackets,
-                    lastSentHealth, true, scene.name.startsWith("zombie_husk_hunger_"), shieldScene);
+                    lastSentHealth, true, scene.name.startsWith("zombie_husk_hunger_")
+                            || scene.name.startsWith("wither_skeleton_"), shieldScene);
             ArmorScenes.step(scene, players.get(0), armorSteps, true);
         }
         if (shieldScene) {
@@ -23766,7 +23915,8 @@ public final class MobOracle {
             }
             if (scene.realPlayers) {
                 zombiePlayerStep(players.get(0), zombieSinks.get(0), playerStates, playerPackets,
-                        lastSentHealth, false, scene.name.startsWith("zombie_husk_hunger_"), shieldScene);
+                        lastSentHealth, false, scene.name.startsWith("zombie_husk_hunger_")
+                                || scene.name.startsWith("wither_skeleton_"), shieldScene);
                 ArmorScenes.step(scene, players.get(0), armorSteps, false);
             }
             if (shieldScene) {
@@ -23878,6 +24028,7 @@ public final class MobOracle {
             throw new IllegalStateException("parched night scene burned unexpectedly");
         }
         MagmaCubeChecks.check(scene, mobs, players, spawns);
+        WitherSkeletonChecks.check(scene, mobs, players, spawns);
         if (scene.name.equals("witch_drink_fire")) {
             Mob witch = mobs.getFirst();
             if (!witch.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE) || witch.getHealth() != 26.0F) {
@@ -27866,6 +28017,15 @@ public final class MobOracle {
         /// Spawner parity: spawned entities also enter `tracked` so the
         /// `MaxNearbyEntities` count matches the official one.
         boolean spawnerScene;
+        /**
+         * 新生成的经验球也进 `tracked`，`ExperienceOrb.tryMergeToExisting` 才找得到同一刻
+         * 先落地的那一颗（真服务端的实体分区里也有它）。
+         *
+         * <p>Freshly spawned orbs join `tracked` too, so `ExperienceOrb.tryMergeToExisting`
+         * finds the one that landed earlier in the same tick (a real server's entity
+         * sections hold it as well).
+         */
+        boolean trackOrbs;
         /** 悬挂实体对拍：在 `addFreshEntity` 里用 `entitySeeds` 给画和展示框换种，并进 `tracked`。 */
         boolean hangingScene;
         int hangingNextId;
@@ -28523,6 +28683,9 @@ public final class MobOracle {
                 tracked.add(entity);
             }
             if (spawnerScene) {
+                tracked.add(entity);
+            }
+            if (trackOrbs && entity instanceof net.minecraft.world.entity.ExperienceOrb) {
                 tracked.add(entity);
             }
             if (hangingScene) {

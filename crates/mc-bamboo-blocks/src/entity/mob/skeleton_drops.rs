@@ -45,6 +45,13 @@ pub(super) fn drop_on_death(
             &mut me.random,
         ) {
             ctx.emit(Command::DropItem { stack }, me);
+            // `setItemSlot(slot, EMPTY)` → `AbstractSkeleton.onEquipItem` →
+            // `reassessWeaponGoal`：正在跑的近战 / 弓目标当场停下。
+            // `setItemSlot(slot, EMPTY)` → `AbstractSkeleton.onEquipItem` →
+            // `reassessWeaponGoal`: the running melee / bow goal stops at once.
+            let mut goals = std::mem::take(&mut mob.goals);
+            goals.reset_skeleton_weapon(me, mob, ctx);
+            mob.goals = goals;
         }
     }
     if player_kill {
