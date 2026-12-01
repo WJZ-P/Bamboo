@@ -688,6 +688,9 @@ public final class MobOracle {
             if (only == null || "husk_jockey".startsWith(only)) {
                 cases += playHuskJockey(official, out, only);
             }
+            if (only == null || "strider_spawn".startsWith(only) || only.startsWith("strider_spawn")) {
+                cases += playStriderSpawn(official, out, only);
+            }
             if (only == null || "skeleton_death".startsWith(only)) {
                 cases += playSkeletonDeaths(official, out);
             }
@@ -17500,6 +17503,91 @@ public final class MobOracle {
      * never retries the mount; `_blocked` scenes put glass overhead so the
      * `noCollision` check fails.
      */
+    /**
+     * 炽足兽 `finalizeSpawn` 的两种骑手：在一排世界种子上直接调官方 `Strider.finalizeSpawn(NATURAL, null)`
+     * 再 `addFreshEntityWithPassengers`，比世界随机源末态和生成的实体表（种类、位置、朝向、
+     * 血量、主手、幼年、鞍、跟随距离（带随机加成）、左撇子、载具种类）。种子挑了几个分别落在
+     * 僵尸猪灵骑手（1/30）、小炽足兽骑手（1/10）和都没中的分支上，另有一个关掉 `spawnMonsters`。
+     *
+     * <p>The two riders of `Strider.finalizeSpawn`: call the official
+     * `Strider.finalizeSpawn(NATURAL, null)` and `addFreshEntityWithPassengers` over a set of
+     * level seeds, comparing the final level random and the spawned entity table.
+     */
+    private static int playStriderSpawn(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        java.util.List<long[]> picks = new java.util.ArrayList<>();
+        int piglins = 0, babies = 0, plain = 0;
+        for (long seed = 0; seed < 4000 && (piglins < 4 || babies < 4 || plain < 4); seed++) {
+            var probe = new net.minecraft.world.level.levelgen.LegacyRandomSource(seed);
+            boolean piglin = probe.nextInt(30) == 0;
+            boolean baby = !piglin && probe.nextInt(10) == 0;
+            if (piglin && piglins < 4) { picks.add(new long[] {seed, 1}); piglins++; }
+            else if (baby && babies < 4) { picks.add(new long[] {seed, 1}); babies++; }
+            else if (!piglin && !baby && plain < 4) { picks.add(new long[] {seed, 1}); plain++; }
+        }
+        // 关掉 `spawnMonsters` 时 1/30 那一支不造僵尸猪灵，改去抽 1/10。
+        // With `spawnMonsters` off the 1/30 branch builds no zombified piglin and falls to 1/10.
+        for (long[] pick : new java.util.ArrayList<>(picks)) {
+            var probe = new net.minecraft.world.level.levelgen.LegacyRandomSource(pick[0]);
+            if (probe.nextInt(30) == 0) { picks.add(new long[] {pick[0], 0}); break; }
+        }
+        boolean previous = official.gameRules.get(GameRules.SPAWN_MONSTERS);
+        try {
+            for (long[] pick : picks) {
+                long seed = pick[0];
+                boolean monsters = pick[1] == 1;
+                String name = "strider_spawn_" + seed + (monsters ? "" : "_no_monsters");
+                if (only != null && !name.startsWith(only) && !"strider_spawn".startsWith(only)) continue;
+                setRule(official, GameRules.SPAWN_MONSTERS, monsters);
+                FakeLevel world = FakeLevel.create(official);
+                world.getRandom().setSeed(seed);
+                world.spawnDifficulty = new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
+                world.spawned = new ArrayList<>();
+                var json = new JsonObject();
+                json.addProperty("initialSeed", levelSeed(world));
+                var strider = (net.minecraft.world.entity.monster.Strider)
+                        EntityTypes.STRIDER.create(world, EntitySpawnReason.NATURAL);
+                strider.snapTo(0.5, 63.5, 0.5, 30.0F, 0.0F);
+                strider.setUUID(new UUID(0L, 1L));
+                strider.finalizeSpawn(world, world.spawnDifficulty, EntitySpawnReason.NATURAL, null);
+                world.addFreshEntityWithPassengers(strider);
+                var rows = new JsonArray();
+                for (Entity entity : world.spawned) {
+                    var row = new JsonArray();
+                    row.add(BuiltInRegistries.ENTITY_TYPE.getId(entity.getType()));
+                    row.add(Double.doubleToRawLongBits(entity.getX()));
+                    row.add(Double.doubleToRawLongBits(entity.getY()));
+                    row.add(Double.doubleToRawLongBits(entity.getZ()));
+                    row.add(Float.floatToRawIntBits(entity.getYRot()));
+                    var mob = (Mob) entity;
+                    row.add(Float.floatToRawIntBits(mob.getHealth()));
+                    row.add(BuiltInRegistries.ITEM.getId(mob.getMainHandItem().getItem()));
+                    row.add(mob.isBaby() ? 1 : 0);
+                    row.add(BuiltInRegistries.ITEM.getId(
+                            mob.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.SADDLE).getItem()));
+                    row.add(Double.doubleToRawLongBits(mob.getAttributeValue(
+                            net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE)));
+                    row.add(mob.isLeftHanded() ? 1 : 0);
+                    row.add(entity.getVehicle() == null ? -1
+                            : BuiltInRegistries.ENTITY_TYPE.getId(entity.getVehicle().getType()));
+                    rows.add(row);
+                }
+                json.addProperty("type", "striderSpawn");
+                json.addProperty("name", name);
+                json.addProperty("seed", seed);
+                json.addProperty("monsters", monsters);
+                json.addProperty("worldSeed", levelSeed(world));
+                json.add("rows", rows);
+                out.write(json + "\n");
+                cases++;
+            }
+        } finally {
+            setRule(official, GameRules.SPAWN_MONSTERS, previous);
+        }
+        out.flush();
+        return cases;
+    }
+
     private static int playHuskJockey(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (long seed : new long[] {0L, 1L, 2L, 7L, 42L, 12345L, -1L}) {

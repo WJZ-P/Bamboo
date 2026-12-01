@@ -130,7 +130,7 @@ pub mod witch;
 pub mod wither;
 pub mod wolf;
 pub mod wolf_goals;
-mod zombie_spawn;
+pub(crate) mod zombie_spawn;
 pub mod zombie_villager;
 pub mod zombified_piglin;
 
@@ -4733,6 +4733,16 @@ impl Mob {
     /// `Mob.getPathfindingMalus`. Water costs 0 once an amphibious search has run:
     /// `AmphibiousNodeEvaluator.prepare` changes it and `done` never restores it.
     pub fn pathfinding_malus(&self, path_type: mc_bamboo_data::PathType) -> f32 {
+        // 控制的载具 `shouldPassengersInheritMalus()` 时读载具的代价：只有炽足兽是真，
+        // 借来的炽足兽导航带着 `lava_stable`（骑在炽足兽上的僵尸猪灵按岩浆 0 挑落点）。
+        // When the controlled vehicle's `shouldPassengersInheritMalus()` holds, read the
+        // vehicle's malus: only striders do, and a borrowed strider navigation carries
+        // `lava_stable` (a zombified piglin on a strider picks lava spots at cost 0).
+        if let Some(vehicle) = &self.borrowed_nav_mob
+            && self.navigation.lava_stable
+        {
+            return vehicle.path.malus.get(path_type);
+        }
         if path_type == mc_bamboo_data::PathType::Water && self.navigation.cleared_water_malus {
             0.0
         } else {

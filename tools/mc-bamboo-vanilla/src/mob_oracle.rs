@@ -88,6 +88,7 @@ mod skeleton_spawn;
 mod small_mob;
 mod spawner;
 mod squid;
+mod strider_spawn;
 mod structure_spawn;
 mod sulfur_cube;
 mod thrown_scene;
@@ -251,6 +252,7 @@ enum Line {
     ZombieVillager(zombie_villager::Case),
     ZombieVillagerSave(zombie_villager::SaveCase),
     HuskJockey(husk_jockey::Case),
+    StriderSpawn(strider_spawn::Case),
     VillagerBrain(Box<villager::VillagerBrainCase>),
     VillagerPoi(Box<villager::VillagerPoiCase>),
     VillagerPhase4(Box<villager::VillagerPhase4Case>),
@@ -2579,6 +2581,7 @@ impl Report {
                 Line::ZombieVillager(case) => self.replay_zombie_villager(&case),
                 Line::ZombieVillagerSave(case) => self.replay_zombie_villager_save(&case),
                 Line::HuskJockey(case) => self.replay_husk_jockey(&case),
+                Line::StriderSpawn(case) => self.replay_strider_spawn(&case),
                 Line::VillagerBrain(case) => self.replay_villager_brain(&case),
                 Line::VillagerPoi(case) => self.replay_villager_poi(&case),
                 Line::VillagerPhase4(case) => self.replay_villager_phase4(&case),

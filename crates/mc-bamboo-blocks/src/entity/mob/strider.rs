@@ -401,23 +401,19 @@ pub(super) fn float(me: &mut Entity, mob: &Mob, view: &dyn BlockView) {
 }
 
 /// `Strider.finalizeSpawn`。幼年直接走 `Animal` 那层。成年先抽 `nextInt(30)`：命中且
-/// `isSpawningMonsters` 时官方造一个拿诡异菌钓竿的僵尸猪灵骑手、给自己上鞍；没命中再抽
-/// `nextInt(10)`，命中就让一只小炽足兽骑上来（组数据换成 `AgeableMobGroupData(0)`）；
-/// 都没中时组数据换成 `AgeableMobGroupData(0.5)`。最后走 `AgeableMob` / `Mob` 两层。
-///
-/// 小炽足兽的构造和 `finalizeSpawn` 排到 [`crate::World::finish_jockeys`]，在父实体进表
-/// 之后跑；官方在父实体的 `Mob.finalizeSpawn` 之前跑，两边各取两次世界随机源（跟随距离
-/// 加成和左撇子），只是两只谁拿哪组数换了位置，玩家看不出来。
+/// `isSpawningMonsters` 时造一个拿诡异菌钓竿的僵尸猪灵骑手、给自己上鞍并设必掉；没命中再抽
+/// `nextInt(10)`，命中就让一只小炽足兽骑上来。有骑手时组数据换成 `spawnJockey` 返回的
+/// `AgeableMobGroupData(0)`，都没中时换成 `AgeableMobGroupData(0.5)`。最后走
+/// `AgeableMob` / `Mob` 两层。骑手和官方一样当场构造、跑完它自己的 `finalizeSpawn`，
+/// 等父实体进表后由 [`crate::World::finish_jockeys`] 放进世界并骑上来。
 ///
 /// `Strider.finalizeSpawn`. Babies go straight to the `Animal` layer. Adults draw
-/// `nextInt(30)`: on a hit while `isSpawningMonsters`, vanilla builds a zombified piglin
-/// rider holding a warped fungus on a stick and saddles itself; otherwise `nextInt(10)`
-/// lets a baby strider ride along (group data becomes `AgeableMobGroupData(0)`); with
-/// neither, the group data becomes `AgeableMobGroupData(0.5)`. Then the `AgeableMob` /
-/// `Mob` layers. The baby's construction and `finalizeSpawn` are queued to
-/// [`crate::World::finish_jockeys`] after the parent joins; vanilla runs them before the
-/// parent's `Mob.finalizeSpawn`. Both take two level-random draws, only swapped between
-/// the two mobs, which players cannot notice.
+/// `nextInt(30)`: on a hit while `isSpawningMonsters` a zombified piglin rider with a
+/// warped fungus on a stick mounts and the strider saddles itself with a guaranteed drop;
+/// otherwise `nextInt(10)` lets a baby strider ride along. With a rider the group data
+/// becomes `spawnJockey`'s `AgeableMobGroupData(0)`, otherwise `AgeableMobGroupData(0.5)`.
+/// Then the `AgeableMob` / `Mob` layers. As in vanilla, the rider is built and finalized
+/// right here; [`crate::World::finish_jockeys`] adds and mounts it after the parent joins.
 pub(super) fn finalize_spawn(
     world: &mut crate::World<'_>,
     entity: &mut Entity,
@@ -429,20 +425,16 @@ pub(super) fn finalize_spawn(
         let spawning_monsters = rules.spawn_mobs && rules.spawn_monsters;
         let piglin_roll = world.random().next_int(30) == 0;
         if piglin_roll && spawning_monsters {
-            // 僵尸猪灵骑手：`nether-mobs-a` 的僵尸猪灵合进来之前，这里等同官方
-            // `EntityType.create` 返回 null 的那一支，组数据原样留着。
-            // The zombified piglin rider: until the zombified piglin lands this matches
-            // vanilla's branch where `EntityType.create` returns null, keeping the group.
             zombified_piglin_jockey(world, entity);
+            *group = Some(SpawnGroup::Ageable(AgeableGroupData::new(0.0)));
         } else if world.random().next_int(10) == 0 {
-            world.queue_jockey(super::spawn::JockeyRequest {
-                kind: MobType::Strider,
-                position: entity.position,
-                yaw: entity.y_rot,
-                rider_is_vehicle: false,
-                reason: None,
-                persistent: false,
-            });
+            // `EntityTypes.STRIDER.create(JOCKEY)`，`setAge(-24000)`，再 `spawnJockey(null)`。
+            // `EntityTypes.STRIDER.create(JOCKEY)`, `setAge(-24000)`, then `spawnJockey(null)`.
+            let mut rider =
+                world.prepare_entity(Entity::by_mob_type(MobType::Strider, entity.position));
+            rider.with_mob(|me, mob| living::set_age(me, mob, super::spawn::BABY_START_AGE));
+            let rider = spawn_jockey(world, entity, rider, &mut None);
+            world.queue_ready_rider(rider);
             *group = Some(SpawnGroup::Ageable(AgeableGroupData::new(0.0)));
         } else {
             *group = Some(SpawnGroup::Ageable(AgeableGroupData::new(0.5)));
@@ -451,18 +443,75 @@ pub(super) fn finalize_spawn(
     finalize_ageable(entity, world.random(), group, 0.05);
 }
 
-/// 僵尸猪灵骑手的接口（`Strider.finalizeSpawn` 里 `EntityTypes.ZOMBIFIED_PIGLIN.create`
-/// 那一支）：官方给骑手 `ZombieGroupData(getSpawnAsBabyOdds(random), false)` 跑
-/// `finalizeSpawn(JOCKEY)`、主手塞诡异菌钓竿、骑上来，再给炽足兽上鞍并设必掉。
-/// 僵尸猪灵还没建模，这里什么也不做、不取随机数，和 `create` 返回 null 时一样。
+/// `Strider.spawnJockey`：骑手 `snapTo(父实体位置, yRot, 0)`、按给定组数据跑
+/// `finalizeSpawn(JOCKEY)`，再骑上父实体（落在 [`crate::World::finish_jockeys`]）。
 ///
-/// The zombified piglin rider hook (the `EntityTypes.ZOMBIFIED_PIGLIN.create` branch of
-/// `Strider.finalizeSpawn`): vanilla finalizes the rider with
-/// `ZombieGroupData(getSpawnAsBabyOdds(random), false)`, hands it a warped fungus on a
-/// stick, mounts it and saddles the strider with a guaranteed drop. The zombified piglin
-/// is not modelled yet, so this does nothing and draws nothing, as when `create` is null.
+/// `Strider.spawnJockey`: `snapTo(parent position, yRot, 0)`, `finalizeSpawn(JOCKEY)` with
+/// the given group data, then mount the parent (landed in [`crate::World::finish_jockeys`]).
+fn spawn_jockey(
+    world: &mut crate::World<'_>,
+    parent: &Entity,
+    mut rider: Entity,
+    rider_group: &mut Option<SpawnGroup>,
+) -> Entity {
+    super::spawn::snap_to(&mut rider, parent.position, parent.y_rot, 0.0);
+    rider.with_mob(|me, mob| {
+        mob.y_head_rot = me.y_rot;
+        mob.y_body_rot = me.y_rot;
+    });
+    let kind = rider
+        .kind
+        .mob()
+        .map_or(MobType::Strider, |mob| mob.mob_type);
+    super::spawn::finalize_spawn_with_reason(
+        world,
+        kind,
+        &mut rider,
+        super::spawn::SpawnReason::Jockey,
+        rider_group,
+    );
+    rider
+}
+
+/// `Strider.finalizeSpawn` 的僵尸猪灵骑手：构造之后用世界随机源抽 `Zombie.getSpawnAsBabyOdds`，
+/// 按 `ZombieGroupData(isBaby, false)` 走 `spawnJockey`，主手换成诡异菌钓竿；炽足兽自己上鞍
+/// 并设成必掉。
+///
+/// The zombified piglin rider of `Strider.finalizeSpawn`: after construction draw
+/// `Zombie.getSpawnAsBabyOdds` from the level random, go through `spawnJockey` with
+/// `ZombieGroupData(isBaby, false)` and hand it a warped fungus on a stick; the strider
+/// saddles itself with a guaranteed drop.
 fn zombified_piglin_jockey(world: &mut crate::World<'_>, entity: &mut Entity) {
-    let _ = (world, entity);
+    let rider = world.prepare_entity(Entity::by_mob_type(
+        MobType::ZombifiedPiglin,
+        entity.position,
+    ));
+    let is_baby = world.random().next_float() < 0.05;
+    let mut rider_group = Some(SpawnGroup::Zombie(super::zombie_spawn::ZombieGroupData {
+        is_baby,
+        can_spawn_jockey: false,
+    }));
+    let mut rider = spawn_jockey(world, entity, rider, &mut rider_group);
+    rider.with_mob(|_, mob| {
+        mob.equipment.set(
+            EquipmentSlot::MainHand,
+            mc_bamboo_protocol::item::ItemStack::new(
+                mc_bamboo_data::items::WARPED_FUNGUS_ON_A_STICK,
+                1,
+            ),
+        );
+    });
+    world.queue_ready_rider(rider);
+    entity.with_mob(|_, mob| {
+        mob.equipment.set(
+            EquipmentSlot::Saddle,
+            mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::SADDLE, 1),
+        );
+        mob.equipment.set_drop_chance(
+            EquipmentSlot::Saddle,
+            super::equipment::GUARANTEED_DROP_CHANCE,
+        );
+    });
 }
 
 /// `SpawnPlacementTypes.IN_LAVA.isSpawnPositionOk`：在世界边界内，且这一格的流体是岩浆。

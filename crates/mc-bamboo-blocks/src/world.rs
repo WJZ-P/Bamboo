@@ -394,6 +394,12 @@ pub struct World<'a> {
     partition_enabled: bool,
     /// `finalizeSpawn` 里排队的骑士坐骑/骑手，生成入口在实体进表后落地。
     jockeys: Vec<crate::entity::mob::spawn::JockeyRequest>,
+    /// 在父实体的 `finalizeSpawn` 里已经造好、跑完 `finalizeSpawn` 的骑手（炽足兽的
+    /// 小炽足兽和僵尸猪灵），父实体进表后再进表并骑上去。
+    ///
+    /// Riders already built and finalized inside the parent's `finalizeSpawn` (the
+    /// strider's baby strider and zombified piglin); they join and mount after the parent.
+    ready_riders: Vec<crate::entity::Entity>,
     /// 鸡骑士第一支找到的已有载具。
     existing_jockey_vehicle: Option<EntityUid>,
     /// `Husk.finalizeSpawn` 排队的「尸壳 + 焦骸骑尸壳骆驼」三人组。
@@ -708,6 +714,7 @@ impl<'a> World<'a> {
             content_writes: 0,
             partition_enabled,
             jockeys: Vec::new(),
+            ready_riders: Vec::new(),
             existing_jockey_vehicle: None,
             husk_jockey: false,
             dropped_skull_creepers: Vec::new(),
@@ -2509,6 +2516,15 @@ impl<'a> World<'a> {
         self.jockeys.push(request);
     }
 
+    /// 记下一个已经造好并跑完 `finalizeSpawn` 的骑手，由 [`Self::finish_jockeys`]
+    /// 在父实体进表后放进世界并骑上去。
+    ///
+    /// Record a rider already built and finalized; [`Self::finish_jockeys`] adds it and
+    /// mounts it once the parent is in the table.
+    pub(crate) fn queue_ready_rider(&mut self, rider: crate::entity::Entity) {
+        self.ready_riders.push(rider);
+    }
+
     /// `ServerLevelAccessor.getEntitiesOfClass(Chicken.class, box, ENTITY_NOT_BEING_RIDDEN)`
     /// 的只读近似：按 uid 升序返回范围内没人骑的鸡。供鸡骑士的第一支判定用。
     ///
@@ -2569,6 +2585,15 @@ impl<'a> World<'a> {
         let requests = std::mem::take(&mut self.jockeys);
         let husk_jockey = std::mem::take(&mut self.husk_jockey);
         let mut added = Vec::with_capacity(requests.len());
+        // `Mob.startRiding(vehicle, true, false)` 之后由 `addFreshEntityWithPassengers`
+        // 跟着父实体进世界。
+        // After `Mob.startRiding(vehicle, true, false)`, `addFreshEntityWithPassengers`
+        // brings them in with the parent.
+        for rider in std::mem::take(&mut self.ready_riders) {
+            let uid = self.add_prepared_entity(rider);
+            added.push(uid);
+            self.start_riding(uid, root);
+        }
         if husk_jockey {
             added.extend(self.finish_husk_jockey(root));
         }
@@ -2598,20 +2623,6 @@ impl<'a> World<'a> {
                 .unwrap_or(super::entity::mob::spawn::SpawnReason::Jockey);
             if request.persistent {
                 entity.with_mob(|_, mob| mob.persistence_required = true);
-            }
-            // `Strider.finalizeSpawn` 的骑手是 `setAge(-24000)` 的小炽足兽，先变小再
-            // `finalizeSpawn`（它按幼年那一支走）。炽足兽骑手只有这一种来源。
-            // The rider of `Strider.finalizeSpawn` is a baby strider aged with
-            // `setAge(-24000)` before its own `finalizeSpawn` (which takes the baby branch).
-            // That is the only source of strider riders.
-            if request.kind == super::entity::mob::MobType::Strider && !request.rider_is_vehicle {
-                entity.with_mob(|me, mob| {
-                    super::entity::mob::living::set_age(
-                        me,
-                        mob,
-                        super::entity::mob::spawn::BABY_START_AGE,
-                    );
-                });
             }
             super::entity::mob::spawn::finalize_spawn(self, request.kind, &mut entity, reason);
             if request.kind == super::entity::mob::MobType::Chicken {
