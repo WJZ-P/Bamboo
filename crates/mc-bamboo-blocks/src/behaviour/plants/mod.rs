@@ -15,6 +15,7 @@ mod crop;
 pub(crate) use crop::{is_crop_block, is_crop_max_age};
 mod double_plant;
 mod dripleaf;
+pub(crate) use dripleaf::tilt_full_by_projectile as tilt_big_dripleaf_full;
 mod grass;
 mod growing_plant;
 mod hanging_roots;

@@ -10,6 +10,7 @@ use mc_bamboo_data::{blocks, registries::entity_type as kinds};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{components::archive::slots, item::ItemStack};
 
+mod area_effect_cloud;
 mod arrow;
 mod egg;
 mod spit;
@@ -45,6 +46,8 @@ pub fn entity_uuid_of(row: &crate::entity::EntityRow) -> [u8; 16] {
         crate::entity::KindPublic::LlamaSpit(spit) => spit.uuid,
         crate::entity::KindPublic::Egg(egg) => egg.uuid,
         crate::entity::KindPublic::SplashPotion(potion) => potion.uuid,
+        crate::entity::KindPublic::AreaEffectCloud(cloud) => cloud.uuid,
+        crate::entity::KindPublic::SmallFireball(fireball) => fireball.uuid,
         crate::entity::KindPublic::FireworkRocket(firework) => firework.uuid,
         crate::entity::KindPublic::FishingHook(hook) => hook.uuid,
         crate::entity::KindPublic::Painting(painting) => painting.uuid,
@@ -84,7 +87,9 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindPublic::Arrow(arrow) => arrow.variant.entity_type(),
         crate::entity::KindPublic::LlamaSpit(_) => kinds::LLAMA_SPIT,
         crate::entity::KindPublic::Egg(egg) => egg.kind.entity_type(),
-        crate::entity::KindPublic::SplashPotion(_) => kinds::SPLASH_POTION,
+        crate::entity::KindPublic::SplashPotion(potion) => potion.variant.entity_type(),
+        crate::entity::KindPublic::AreaEffectCloud(_) => kinds::AREA_EFFECT_CLOUD,
+        crate::entity::KindPublic::SmallFireball(_) => kinds::SMALL_FIREBALL,
         // 官方闪电与钓鱼浮漂不写进存档（`EntityType.canSerialize` / `noSave` 为假），这里不导出它们。
         // Vanilla lightning bolts and fishing hooks are not serialized (`noSave()`); skip them.
         crate::entity::KindPublic::LightningBolt(_) | crate::entity::KindPublic::FishingHook(_) => {
@@ -126,6 +131,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 crate::entity::KindPublic::SplashPotion(potion) => potion.x_rot,
                 crate::entity::KindPublic::WindCharge(charge) => charge.pitch,
                 crate::entity::KindPublic::WitherSkull(skull) => skull.pitch,
+                crate::entity::KindPublic::SmallFireball(fireball) => fireball.pitch,
                 crate::entity::KindPublic::FireworkRocket(firework) => firework.pitch,
                 crate::entity::KindPublic::Minecart(cart) => cart.pitch,
                 crate::entity::KindPublic::ItemFrame(frame) => frame.x_rot,
@@ -149,6 +155,8 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindPublic::LlamaSpit(spit) => uuid_tag(&spit.uuid),
         crate::entity::KindPublic::Egg(egg) => uuid_tag(&egg.uuid),
         crate::entity::KindPublic::SplashPotion(potion) => uuid_tag(&potion.uuid),
+        crate::entity::KindPublic::AreaEffectCloud(cloud) => uuid_tag(&cloud.uuid),
+        crate::entity::KindPublic::SmallFireball(fireball) => uuid_tag(&fireball.uuid),
         crate::entity::KindPublic::WitherSkull(skull) => uuid_tag(&skull.uuid),
         crate::entity::KindPublic::FireworkRocket(firework) => uuid_tag(&firework.uuid),
         crate::entity::KindPublic::Painting(painting) => uuid_tag(&painting.uuid),
@@ -283,6 +291,42 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 return Err(Error::new("mismatched splash potion entity halves"));
             };
             splash_potion::write(saved, &mut out)?;
+        }
+        crate::entity::KindPublic::AreaEffectCloud(_) => {
+            let crate::entity::KindState::AreaEffectCloud(saved) = &state.kind else {
+                return Err(Error::new("mismatched area effect cloud entity halves"));
+            };
+            area_effect_cloud::write(saved, state.tick_count, &mut out)?;
+        }
+        crate::entity::KindPublic::SmallFireball(_) => {
+            let crate::entity::KindState::SmallFireball(saved) = &state.kind else {
+                return Err(Error::new("mismatched small fireball entity halves"));
+            };
+            // `Projectile` 的 `Owner` / `LeftOwner` / `HasBeenShot`，
+            // `AbstractHurtingProjectile` 的 `acceleration_power`，`Fireball` 的 `Item`。
+            // `Projectile`'s `Owner` / `LeftOwner` / `HasBeenShot`, `AbstractHurtingProjectile`'s
+            // `acceleration_power`, then `Fireball`'s `Item`.
+            if let Some(uuid) = saved.owner_uuid {
+                put(&mut out, "Owner", uuid_tag(&uuid));
+            }
+            if saved.left_owner {
+                put(&mut out, "LeftOwner", Tag::Byte(1));
+            }
+            put(
+                &mut out,
+                "HasBeenShot",
+                Tag::Byte(i8::from(saved.has_been_shot)),
+            );
+            put(
+                &mut out,
+                "acceleration_power",
+                Tag::Double(saved.acceleration_power),
+            );
+            put(
+                &mut out,
+                "Item",
+                slots::encode_item(&saved.item).map_err(|error| Error::new(error.to_string()))?,
+            );
         }
         crate::entity::KindPublic::EvokerFangs => {
             let crate::entity::KindState::EvokerFangs(saved) = &state.kind else {
@@ -669,8 +713,42 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 rotation[1],
                 crate::entity::thrown_egg::ThrowableKind::EnderPearl,
             ))),
-            "minecraft:splash_potion" => {
-                EntityKind::SplashPotion(Box::new(splash_potion::read(tag, rotation[1])))
+            "minecraft:experience_bottle" => EntityKind::Egg(Box::new(egg::read(
+                tag,
+                rotation[1],
+                crate::entity::thrown_egg::ThrowableKind::ExperienceBottle,
+            ))),
+            "minecraft:splash_potion" => EntityKind::SplashPotion(Box::new(splash_potion::read(
+                tag,
+                rotation[1],
+                crate::entity::splash_potion::PotionVariant::Splash,
+            ))),
+            "minecraft:lingering_potion" => {
+                EntityKind::SplashPotion(Box::new(splash_potion::read(
+                    tag,
+                    rotation[1],
+                    crate::entity::splash_potion::PotionVariant::Lingering,
+                )))
+            }
+            "minecraft:area_effect_cloud" => {
+                EntityKind::AreaEffectCloud(Box::new(area_effect_cloud::read(tag)))
+            }
+            "minecraft:small_fireball" => {
+                let item = tag::field(tag, "Item")
+                    .and_then(|value| slots::decode_item(value).ok())
+                    .unwrap_or_else(ItemStack::empty);
+                let mut fireball = crate::entity::small_fireball::SmallFireball::new(&item);
+                fireball.uuid = arrow::uuid_from(tag, "UUID").unwrap_or([0; 16]);
+                fireball.owner_uuid = arrow::uuid_from(tag, "Owner");
+                fireball.pitch = rotation[1];
+                fireball.left_owner = tag::bool_or(tag, "LeftOwner", false);
+                fireball.has_been_shot = tag::bool_or(tag, "HasBeenShot", false);
+                fireball.acceleration_power = tag::double_or(
+                    tag,
+                    "acceleration_power",
+                    crate::entity::small_fireball::DEFAULT_ACCELERATION_POWER,
+                );
+                EntityKind::SmallFireball(Box::new(fireball))
             }
             "minecraft:falling_block" => {
                 let block = match tag::field(tag, "BlockState") {
@@ -909,6 +987,11 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         // `HasTicked` loads into `Entity.firstTick`, as vanilla does.
         EntityKind::Minecart(_) => {
             entity.first_tick = tag::bool_or(tag, "HasTicked", false);
+        }
+        // `AreaEffectCloud.readAdditionalSaveData`：`Age` 读进 `tickCount`。
+        // `AreaEffectCloud.readAdditionalSaveData`: `Age` loads into `tickCount`.
+        EntityKind::AreaEffectCloud(_) => {
+            entity.tick_count = tag::int_or(tag, "Age", 0);
         }
         _ => {}
     }

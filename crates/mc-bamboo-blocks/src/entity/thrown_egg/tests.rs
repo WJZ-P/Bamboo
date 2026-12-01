@@ -356,3 +356,115 @@ fn burning_egg_extinguishes_when_crossing_water_into_dry_air() {
     assert_eq!(egg.remaining_fire_ticks, 0);
     assert_eq!(egg.random.state(), expected.state());
 }
+
+/// 雪球打中标靶走 `BlockState.onProjectileHit`：正中面心出 15 级信号、排 8 刻的复位；之后
+/// 发一条 `PROJECTILE_LAND`（这里没有监听者，只看信号）。
+///
+/// A snowball hitting a target goes through `BlockState.onProjectileHit`: a dead-centre
+/// hit gives a signal of 15 and schedules the reset 8 ticks later.
+#[test]
+fn a_snowball_hitting_a_target_powers_it() {
+    let target = BlockPos::new(0, 63, 0);
+    let mut level = crate::testing::TestLevel::new();
+    level.set(target, BlockState(blocks::TARGET));
+    let mut ticks = crate::BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let mut snowball = Entity::thrown_egg(&EggShot {
+        item: ItemStack::new(items::SNOWBALL, 16),
+        projectile: ThrowableKind::Snowball,
+        ..shot(Vec3::new(0.5, 64.5, 0.5))
+    });
+    snowball.delta = Vec3::new(0.0, -1.0, 0.0);
+    let id = world.spawn_entity(snowball);
+    world.tick_entities();
+    assert!(
+        world.entity(id).is_none(),
+        "the snowball breaks on the target"
+    );
+    assert_eq!(world.block_state(target).get(crate::state::POWER), 15);
+    assert!(world.has_scheduled_tick(target, BlockState(blocks::TARGET).block()));
+}
+
+/// 附魔之瓶：重力 0.07；打到地面撒出 `3 + nextInt(5) + nextInt(5)` 点经验（瓶子自己的随机源），
+/// 球从命中点沿方块面法线推开 0.25，发 2002（-13083194）和 1053，不发事件 3。
+///
+/// A bottle o' enchanting: gravity 0.07; hitting the floor scatters `3 + nextInt(5) +
+/// nextInt(5)` experience from the bottle's own random, the orbs pushed 0.25 along the face
+/// normal, with level events 2002 (-13083194) and 1053 and no entity event 3.
+#[test]
+fn an_experience_bottle_scatters_orbs_from_its_own_random() {
+    let mut level = crate::testing::TestLevel::new();
+    level.set(BlockPos::new(0, 63, 0), BlockState(blocks::STONE));
+    let mut ticks = crate::BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let mut bottle = Entity::thrown_egg(&EggShot {
+        item: ItemStack::new(items::EXPERIENCE_BOTTLE, 1),
+        projectile: ThrowableKind::ExperienceBottle,
+        ..shot(Vec3::new(0.5, 64.5, 0.5))
+    });
+    bottle.delta = Vec3::new(0.0, -1.0, 0.0);
+    let id = world.spawn_entity(bottle);
+    let mut random = world.entity(id).unwrap().random;
+    let amount = 3 + random.next_int_bounded(5) + random.next_int_bounded(5);
+    world.tick_entities();
+    assert!(world.entity(id).is_none());
+    let orbs: Vec<_> = world
+        .entity_ids()
+        .into_iter()
+        .filter_map(|uid| world.entity(uid))
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::ExperienceOrb(orb) => Some((entity.position, orb.value * orb.count)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(orbs.iter().map(|(_, value)| value).sum::<i32>(), amount);
+    for (position, _) in &orbs {
+        assert_eq!(position.y, 64.25);
+    }
+    let events: Vec<_> = world
+        .drain_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            crate::Effect::LevelEvent { event, data, .. } => Some((event, data)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events, vec![(2002, -13_083_194), (1053, 0)]);
+    assert_eq!(ThrowableKind::ExperienceBottle.gravity(), 0.07);
+}
+
+/// `ExperienceOrb.tryMergeToExisting`：1×1×1 盒子里 ID 余数对得上、同值的旧球吃下新的一颗，
+/// `count + 1`、`age` 归零，不生成新球。
+///
+/// `ExperienceOrb.tryMergeToExisting`: an old orb of the same value in the 1×1×1 box whose
+/// id matches modulo 40 takes the new one (`count + 1`, `age` reset), and no orb spawns.
+#[test]
+fn awarding_merges_into_a_matching_orb() {
+    let mut level = crate::testing::TestLevel::new();
+    let mut ticks = crate::BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let at = Vec3::new(0.5, 70.0, 0.5);
+    let old = world.spawn_entity(Entity::experience_orb(at, 3));
+    world.with_entity_mut(old, &mut |entity| {
+        entity.position = at;
+        if let EntityKind::ExperienceOrb(orb) = &mut entity.kind {
+            orb.age = 99;
+        }
+    });
+    // 让下一次 `nextInt(40)` 恰好对上旧球的 ID。
+    // Pick a level seed whose next `nextInt(40)` matches the old orb's id.
+    let seed = (0..)
+        .find(|&seed| {
+            world.set_level_random_seed(seed);
+            (old - world.random().next_int(40)) % 40 == 0
+        })
+        .unwrap();
+    world.set_level_random_seed(seed);
+    let before = world.entity_ids().len();
+    crate::entity::award(&mut world, at, 3);
+    assert_eq!(world.entity_ids().len(), before);
+    let EntityKind::ExperienceOrb(orb) = &world.entity(old).unwrap().kind else {
+        panic!("an orb");
+    };
+    assert_eq!((orb.count, orb.age), (2, 0));
+}

@@ -3172,6 +3172,29 @@ pub enum Effect {
     ///
     /// A splash healing potion heals a player by a distance-scaled amount.
     HealPlayer { target: EntityUid, amount: f32 },
+    /// `Player.awardStat(Identifier)`：给这名玩家的自定义统计加一（弹射物的主人打中标靶、
+    /// 敲响钟）。
+    ///
+    /// `Player.awardStat(Identifier)`: add one to this player's custom stat (a projectile's
+    /// owner hitting a target or ringing a bell).
+    AwardCustomStat { player: EntityUid, stat: i32 },
+    /// `LivingEntity.extinguishFire` 落到一名玩家身上（水瓶溅到）：着火且活着才灭火、
+    /// 出灭火声。
+    ///
+    /// `LivingEntity.extinguishFire` on a player (splashed with water): only a burning,
+    /// living player is put out, with the extinguish sound.
+    ExtinguishPlayer { target: EntityUid },
+    /// `CriteriaTriggers.TARGET_BLOCK_HIT.trigger(player, projectile, location, signal)`：
+    /// 玩家的弹射物打中标靶。`position` 是弹射物这一刻的位置。
+    ///
+    /// `CriteriaTriggers.TARGET_BLOCK_HIT`: a player's projectile hit a target block.
+    /// `position` is the projectile's position at the hit.
+    TargetBlockHit {
+        player: EntityUid,
+        projectile: i32,
+        position: mc_bamboo_core::Vec3,
+        signal: i32,
+    },
     /// `ElderGuardian.customServerAiStep`：只给挂上挖掘疲劳的那名玩家发
     /// `GUARDIAN_ELDER_EFFECT` 游戏事件包。
     ///

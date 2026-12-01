@@ -137,6 +137,38 @@ pub(crate) fn clear_fire(region: &mut Region, id: PlayerId) {
     }
 }
 
+/// `LivingEntity.extinguishFire`：活着且着火的玩家放灭火声（音高用玩家自己的随机源），
+/// 再 `clearFire`。
+///
+/// `LivingEntity.extinguishFire`: a living, burning player plays the extinguish sound (the
+/// pitch from the player's own random), then `clearFire`.
+pub(crate) fn extinguish_fire(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    if player.health.health <= 0.0 || !is_on_fire(player) {
+        return;
+    }
+    let pitch = 1.6 + (player.random.next_float() - player.random.next_float()) * 0.4;
+    let position = player.position();
+    player.environment.remaining_fire_ticks = 0;
+    player.sync.metadata_dirty = true;
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.play_sound(
+            position,
+            mc_bamboo_data::sounds::sound_event("minecraft:entity.generic.extinguish_fire"),
+            mc_bamboo_data::sounds::PLAYERS,
+            0.7,
+            pitch,
+            false,
+        );
+        world.drain_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
+}
+
 /// 玩家有没有着火（实体数据位 0 用）。
 pub(crate) fn is_on_fire(player: &Player) -> bool {
     player.environment.remaining_fire_ticks > 0

@@ -595,6 +595,23 @@ public final class MobOracle {
             if (only == null || only.startsWith("pressure_plate")) {
                 cases += playPressurePlates(official, out, only);
             }
+            if (only == null || only.startsWith("thrown")) {
+                cases += playThrownScenes(official, out, only);
+                for (String name : List.of("thrown_throw_splash", "thrown_throw_splash_moving",
+                        "thrown_throw_lingering", "thrown_throw_lingering_creative", "thrown_throw_bottle",
+                        "thrown_throw_bottle_moving")) {
+                    if (only != null && !name.startsWith(only)) continue;
+                    playPotionThrow(official, out, name);
+                    cases++;
+                }
+                for (String name : List.of("thrown_dispense_splash", "thrown_dispense_lingering_up",
+                        "thrown_dispense_bottle", "thrown_dispense_snowball", "thrown_dispense_fire_charge",
+                        "thrown_dispense_fire_charge_up", "thrown_dispense_wind_charge")) {
+                    if (only != null && !name.startsWith(only)) continue;
+                    playPotionDispense(official, out, name);
+                    cases++;
+                }
+            }
             if (only == null || only.startsWith("firework")) {
                 cases += playFirework(official, out, only);
                 if (only == null || "firework_save".startsWith(only)) {
@@ -13432,6 +13449,403 @@ public final class MobOracle {
             cases++;
         }
         return cases;
+    }
+
+    /**
+     * 投掷药水一族的逐刻对拍：喷溅伤害药水落在牛和僵尸之间、滞留毒药水的云罩着牛、附魔之瓶撒经验球、
+     * 喷溅水瓶（末影人、雪傀儡、着火的僵尸、美西螈、火 / 蜡烛 / 营火）、带中毒效果的苦力怕爆炸留云、
+     * 雪球打标靶、箭插墙按下木按钮。场景里的实体按 ID 顺序逐刻 `commonTick` + `tick`，新生成的实体
+     * 下一刻才动；每刻比全部实体的种类 / 位置 / 血量 / 着火刻数 / 云和经验球的字段、身上的效果、盯着的
+     * 方块、世界事件和世界随机源。
+     */
+    private static int playThrownScenes(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : List.of("thrown_splash_harming", "thrown_lingering_poison", "thrown_experience_bottle",
+                "thrown_water_bottle", "thrown_creeper_cloud", "thrown_snowball_target", "thrown_arrow_button")) {
+            if (only != null && !name.startsWith(only)) continue;
+            boolean previousGrief = official.gameRules.get(GameRules.MOB_GRIEFING);
+            if (name.equals("thrown_creeper_cloud")) setRule(official, GameRules.MOB_GRIEFING, false);
+            FakeLevel level = FakeLevel.create(official);
+            ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+            level.injectedBrightOutside = false;
+            level.injectedMonstersBurn = false;
+            level.nextId = FIRST_ID;
+            level.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            level.spawned = new ArrayList<>();
+            level.tracked = new ArrayList<>();
+            level.levelEvents = new ArrayList<>();
+            level.thrownScene = true;
+            level.getRandom().setSeed(1L);
+            level.gameTime = START_TIME;
+            for (int x = -6; x <= 6; x++) {
+                for (int z = -6; z <= 6; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            level.getBlockTicks().addContainer(new net.minecraft.world.level.ChunkPos(0, 0),
+                    new net.minecraft.world.ticks.LevelChunkTicks<>());
+            level.getBlockTicks().addContainer(new net.minecraft.world.level.ChunkPos(-1, 0),
+                    new net.minecraft.world.ticks.LevelChunkTicks<>());
+            List<BlockPos> watched = new ArrayList<>();
+            switch (name) {
+                case "thrown_water_bottle" -> {
+                    level.blocks.put(BlockPos.asLong(1, 64, 0), Blocks.FIRE.defaultBlockState());
+                    level.blocks.put(BlockPos.asLong(0, 64, 1), Blocks.CANDLE.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.CandleBlock.LIT, true));
+                    level.blocks.put(BlockPos.asLong(0, 64, -1), Blocks.CAMPFIRE.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.CampfireBlock.LIT, true));
+                    watched.add(new BlockPos(1, 64, 0));
+                    watched.add(new BlockPos(0, 64, 1));
+                    watched.add(new BlockPos(0, 64, -1));
+                }
+                case "thrown_snowball_target" -> {
+                    level.blocks.put(BlockPos.asLong(2, 64, 0), Blocks.TARGET.defaultBlockState());
+                    watched.add(new BlockPos(2, 64, 0));
+                }
+                case "thrown_arrow_button" -> {
+                    level.blocks.put(BlockPos.asLong(2, 64, 0), Blocks.STONE.defaultBlockState());
+                    level.blocks.put(BlockPos.asLong(1, 64, 0), Blocks.OAK_BUTTON.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.ButtonBlock.FACE,
+                                    net.minecraft.world.level.block.state.properties.AttachFace.WALL)
+                            .setValue(net.minecraft.world.level.block.ButtonBlock.FACING, Direction.WEST));
+                    watched.add(new BlockPos(1, 64, 0));
+                }
+                default -> { }
+            }
+            String blocks = blockArray(level.blocks);
+            // 场景实体：`[种类, x, y, z, dx, dy, dz, 种子, 参数]`。种类 0 牛、1 僵尸、2 末影人、3 雪傀儡、
+            // 4 美西螈、5 苦力怕、6 喷溅 / 滞留药水（参数是物品：0 伤害喷溅、1 毒滞留、2 水喷溅）、
+            // 7 附魔之瓶、8 雪球、9 箭。
+            List<double[]> spawns = new ArrayList<>();
+            int ticks = 30;
+            switch (name) {
+                case "thrown_splash_harming" -> {
+                    spawns.add(new double[] {0, 0.5, 64.0, 0.5, 0, 0, 0, 21, 0});
+                    spawns.add(new double[] {1, 2.5, 64.0, 0.5, 0, 0, 0, 22, 0});
+                    spawns.add(new double[] {6, 1.5, 65.5, 0.5, 0, -0.5, 0, 23, 0});
+                    ticks = 12;
+                }
+                case "thrown_lingering_poison" -> {
+                    spawns.add(new double[] {0, 0.5, 64.0, 0.5, 0, 0, 0, 31, 0});
+                    spawns.add(new double[] {6, 0.5, 65.5, 1.5, 0, -0.5, 0, 33, 1});
+                    ticks = 90;
+                }
+                case "thrown_experience_bottle" -> {
+                    spawns.add(new double[] {7, 0.5, 65.5, 0.5, 0, -0.5, 0, 41, 0});
+                    ticks = 40;
+                }
+                case "thrown_water_bottle" -> {
+                    // 雪傀儡的 `aiStep` 要读群系的环境属性，假世界没有，不放。
+                    // A snow golem's `aiStep` reads biome attributes the fake level lacks.
+                    spawns.add(new double[] {2, -1.5, 64.0, 0.5, 0, 0, 0, 51, 0});
+                    spawns.add(new double[] {1, 2.5, 64.0, 0.5, 0, 0, 0, 53, 1});
+                    spawns.add(new double[] {4, 0.5, 64.0, -2.5, 0, 0, 0, 54, 0});
+                    spawns.add(new double[] {6, 0.5, 65.5, 0.5, 0, -0.5, 0, 55, 2});
+                    ticks = 8;
+                }
+                case "thrown_creeper_cloud" -> {
+                    spawns.add(new double[] {5, 0.5, 64.0, 0.5, 0, 0, 0, 61, 0});
+                    ticks = 60;
+                }
+                case "thrown_snowball_target" -> {
+                    spawns.add(new double[] {8, 0.5, 64.5, 0.5, 1.0, 0, 0, 71, 0});
+                    ticks = 14;
+                }
+                default -> {
+                    spawns.add(new double[] {9, 0.5, 64.5, 0.5, 1.0, 0, 0, 81, 0});
+                    ticks = 40;
+                }
+            }
+            List<Entity> all = new ArrayList<>();
+            for (int i = 0; i < spawns.size(); i++) {
+                double[] s = spawns.get(i);
+                Entity entity = switch ((int) s[0]) {
+                    case 0 -> EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+                    case 1 -> EntityTypes.ZOMBIE.create(level, EntitySpawnReason.COMMAND);
+                    case 2 -> EntityTypes.ENDERMAN.create(level, EntitySpawnReason.COMMAND);
+                    case 3 -> EntityTypes.SNOW_GOLEM.create(level, EntitySpawnReason.COMMAND);
+                    case 4 -> EntityTypes.AXOLOTL.create(level, EntitySpawnReason.COMMAND);
+                    case 5 -> EntityTypes.CREEPER.create(level, EntitySpawnReason.COMMAND);
+                    case 6 -> {
+                        ItemStack bottle = switch ((int) s[8]) {
+                            case 1 -> PotionContents.createItemStack(Items.LINGERING_POTION,
+                                    net.minecraft.world.item.alchemy.Potions.POISON);
+                            case 2 -> PotionContents.createItemStack(Items.SPLASH_POTION,
+                                    net.minecraft.world.item.alchemy.Potions.WATER);
+                            default -> PotionContents.createItemStack(Items.SPLASH_POTION,
+                                    net.minecraft.world.item.alchemy.Potions.HARMING);
+                        };
+                        yield s[8] == 1
+                                ? new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownLingeringPotion(
+                                        level, s[1], s[2], s[3], bottle)
+                                : new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownSplashPotion(
+                                        level, s[1], s[2], s[3], bottle);
+                    }
+                    case 7 -> new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownExperienceBottle(
+                            level, s[1], s[2], s[3], new ItemStack(Items.EXPERIENCE_BOTTLE));
+                    case 8 -> new net.minecraft.world.entity.projectile.throwableitemprojectile.Snowball(
+                            level, s[1], s[2], s[3], new ItemStack(Items.SNOWBALL));
+                    default -> new net.minecraft.world.entity.projectile.arrow.Arrow(level, s[1], s[2], s[3],
+                            new ItemStack(Items.ARROW), null);
+                };
+                // Bamboo 的 `spawn_entity` 先从种子源取一个种子，这里照取一个再换成场景种子。
+                // Bamboo's `spawn_entity` draws one seed from the source first; mirror it.
+                level.entitySeeds.nextLong();
+                setRandom(entity, (long) s[7]);
+                entity.setUUID(new UUID(0L, 1L + i));
+                entity.setId(FIRST_ID + i);
+                entity.snapTo(s[1], s[2], s[3], 0.0F, 0.0F);
+                entity.setDeltaMovement(s[4], s[5], s[6]);
+                if (entity instanceof Mob mob) {
+                    mob.setNoAi(true);
+                    mob.setPersistenceRequired();
+                }
+                if (s[0] == 1 && s[8] == 1) entity.setRemainingFireTicks(100);
+                if (s[0] == 1 && s[8] == 0) ((LivingEntity) entity).setHealth(10.0F);
+                if (entity instanceof net.minecraft.world.entity.animal.axolotl.Axolotl axolotl) {
+                    axolotl.setAirSupply(1000);
+                }
+                if (entity instanceof net.minecraft.world.entity.monster.Creeper creeper) {
+                    creeper.addEffect(new MobEffectInstance(MobEffects.POISON, 400, 1));
+                    creeper.ignite();
+                }
+                all.add(entity);
+                level.tracked.add(entity);
+            }
+            level.nextId = FIRST_ID + spawns.size();
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 0; tick <= ticks; tick++) {
+                if (tick > 0) {
+                    level.gameTime++;
+                    level.getBlockTicks().tick(level.gameTime, Integer.MAX_VALUE, (pos, block) -> {
+                        BlockState state = level.getBlockState(pos);
+                        if (state.is(block)) {
+                            state.tick(level, pos, level.getRandom());
+                        }
+                    });
+                    for (Entity entity : new ArrayList<>(level.tracked)) {
+                        if (entity.isRemoved()) continue;
+                        if (entity instanceof Mob mob) mob.checkDespawn();
+                        entity.commonTick();
+                        entity.tick();
+                    }
+                    level.tracked.removeIf(Entity::isRemoved);
+                    for (Entity entity : level.spawned) {
+                        all.add(entity);
+                        level.tracked.add(entity);
+                    }
+                    level.spawned.clear();
+                    frames.append(',');
+                }
+                all.sort(java.util.Comparator.comparingInt(Entity::getId));
+                frames.append("{\"entities\":[");
+                StringBuilder effects = new StringBuilder("[");
+                for (int i = 0; i < all.size(); i++) {
+                    Entity e = all.get(i);
+                    if (i > 0) frames.append(',');
+                    int type = BuiltInRegistries.ENTITY_TYPE.getId(e.getType());
+                    if (e.isRemoved()) {
+                        frames.append('[').append(e.getId()).append(',').append(type)
+                                .append(",1,0,0,0,0,0,0,0,0,0,0]");
+                        continue;
+                    }
+                    long radius = 0, duration = 0, waiting = 0, value = 0, count = 0;
+                    if (e instanceof net.minecraft.world.entity.AreaEffectCloud cloud) {
+                        radius = Float.floatToRawIntBits(cloud.getRadius());
+                        duration = cloud.getDuration();
+                        waiting = cloud.isWaiting() ? 1 : 0;
+                    }
+                    if (e instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+                        value = orb.getValue();
+                        count = getInt(net.minecraft.world.entity.ExperienceOrb.class, orb, "count");
+                    }
+                    frames.append('[').append(e.getId()).append(',').append(type).append(",0,")
+                            .append(Double.doubleToRawLongBits(e.getX())).append(',')
+                            .append(Double.doubleToRawLongBits(e.getY())).append(',')
+                            .append(Double.doubleToRawLongBits(e.getZ())).append(',')
+                            .append(e instanceof LivingEntity living ? Float.floatToRawIntBits(living.getHealth()) : 0)
+                            .append(',').append(e.getRemainingFireTicks()).append(',')
+                            .append(radius).append(',').append(duration).append(',').append(waiting).append(',')
+                            .append(value).append(',').append(count).append(']');
+                    if (e instanceof LivingEntity living) {
+                        for (MobEffectInstance effect : living.getActiveEffects()) {
+                            if (effects.length() > 1) effects.append(',');
+                            effects.append('[').append(e.getId()).append(',')
+                                    .append(BuiltInRegistries.MOB_EFFECT.getId(effect.getEffect().value())).append(',')
+                                    .append(effect.getDuration()).append(',').append(effect.getAmplifier()).append(']');
+                        }
+                    }
+                    if (e instanceof net.minecraft.world.entity.AreaEffectCloud cloud) {
+                        PotionContents contents = cloud.get(DataComponents.POTION_CONTENTS);
+                        if (contents != null) {
+                            for (MobEffectInstance effect : contents.customEffects()) {
+                                if (effects.length() > 1) effects.append(',');
+                                effects.append('[').append(e.getId()).append(',')
+                                        .append(BuiltInRegistries.MOB_EFFECT.getId(effect.getEffect().value()))
+                                        .append(',').append(effect.getDuration()).append(',')
+                                        .append(effect.getAmplifier()).append(']');
+                            }
+                        }
+                    }
+                }
+                frames.append("],\"effects\":").append(effects).append(']');
+                frames.append(",\"blocks\":[");
+                for (int i = 0; i < watched.size(); i++) {
+                    if (i > 0) frames.append(',');
+                    frames.append(Block.getId(level.getBlockState(watched.get(i))));
+                }
+                frames.append("],\"events\":").append(level.levelEvents.stream().map(Arrays::toString)
+                        .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+                level.levelEvents.clear();
+                frames.append(",\"seed\":").append(randomSeed(level.getRandom())).append('}');
+            }
+            frames.append(']');
+            StringBuilder spawnJson = new StringBuilder("[");
+            for (int i = 0; i < spawns.size(); i++) {
+                if (i > 0) spawnJson.append(',');
+                spawnJson.append(Arrays.toString(spawns.get(i)).replace(" ", ""));
+            }
+            spawnJson.append(']');
+            StringBuilder watchedJson = new StringBuilder("[");
+            for (int i = 0; i < watched.size(); i++) {
+                if (i > 0) watchedJson.append(',');
+                BlockPos p = watched.get(i);
+                watchedJson.append('[').append(p.getX()).append(',').append(p.getY()).append(',').append(p.getZ())
+                        .append(']');
+            }
+            watchedJson.append(']');
+            out.write("{\"type\":\"thrownScene\",\"name\":" + jsonString(name)
+                    + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                    + ",\"blocks\":" + blocks + ",\"spawns\":" + spawnJson + ",\"watched\":" + watchedJson
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+            setRule(official, GameRules.MOB_GRIEFING, previousGrief);
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * 玩家扔喷溅 / 滞留药水和附魔之瓶：照 `SplashPotionItem.use` / `LingeringPotionItem.use` /
+     * `ExperienceBottleItem.use` 的顺序（世界随机源取音高 → 构造 → `shootFromRotation(-20, 力度, 1)`
+     * → 统计 → 扣一个），只把弹射物的随机源换成场景种子源；比弹射物、剩下的数量、统计和世界随机源。
+     */
+    private static void playPotionThrow(Official official, Writer out, String name) throws Exception {
+        boolean moving = name.endsWith("_moving");
+        boolean creative = name.endsWith("_creative");
+        boolean bottle = name.startsWith("thrown_throw_bottle");
+        boolean lingering = name.startsWith("thrown_throw_lingering");
+        float yaw = moving ? 37.0F : -20.0F;
+        float pitch = moving ? -42.0F : -10.0F;
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
+        level.getRandom().setSeed(1L);
+        ServerPlayer player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, 2L), "PotionOracle"), ClientInformation.createDefault());
+        player.setId(FIRST_ID + 1024);
+        player.setPos(0.5, 64.0, 0.5);
+        setRandom(player, ENTITY_RANDOM_SEED);
+        player.setYRot(yaw);
+        player.setXRot(pitch);
+        player.setYHeadRot(yaw);
+        if (moving) player.setKnownMovement(new Vec3(0.125, -0.25, 0.0625));
+        player.getAbilities().instabuild = creative;
+        level.playersList().add(player);
+        ItemStack stack = bottle ? new ItemStack(Items.EXPERIENCE_BOTTLE, 3)
+                : PotionContents.createItemStack(lingering ? Items.LINGERING_POTION : Items.SPLASH_POTION,
+                        net.minecraft.world.item.alchemy.Potions.REGENERATION);
+        stack.setCount(3);
+        player.getInventory().setItem(player.getInventory().getSelectedSlot(), stack);
+        level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                bottle ? net.minecraft.sounds.SoundEvents.EXPERIENCE_BOTTLE_THROW
+                        : lingering ? net.minecraft.sounds.SoundEvents.LINGERING_POTION_THROW
+                        : net.minecraft.sounds.SoundEvents.SPLASH_POTION_THROW,
+                bottle || lingering ? net.minecraft.sounds.SoundSource.NEUTRAL
+                        : net.minecraft.sounds.SoundSource.PLAYERS,
+                0.5F, 0.4F / (level.getRandom().nextFloat() * 0.4F + 0.8F));
+        net.minecraft.world.entity.projectile.throwableitemprojectile.ThrowableItemProjectile projectile = bottle
+                ? new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownExperienceBottle(
+                        level, player, stack)
+                : lingering
+                ? new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownLingeringPotion(
+                        level, player, stack)
+                : new net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownSplashPotion(
+                        level, player, stack);
+        setRandom(projectile, level.entitySeeds.nextLong());
+        projectile.setUUID(Mth.createInsecureUUID(projectile.getRandom()));
+        float power = bottle ? 0.7F : 0.5F;
+        net.minecraft.world.entity.projectile.Projectile.spawnProjectile(projectile, level, stack,
+                e -> e.shootFromRotation(player, player.getXRot(), player.getYRot(), -20.0F, power, 1.0F));
+        var used = net.minecraft.stats.Stats.ITEM_USED.get(stack.getItem());
+        int before = player.getStats().getValue(used);
+        player.awardStat(used);
+        int awarded = player.getStats().getValue(used) - before;
+        int item = BuiltInRegistries.ITEM.getId(stack.getItem());
+        stack.consume(1, player);
+        out.write("{\"type\":\"potionThrow\",\"name\":" + jsonString(name) + ",\"yaw\":" + Float.floatToRawIntBits(yaw)
+                + ",\"pitch\":" + Float.floatToRawIntBits(pitch) + ",\"moving\":" + moving + ",\"creative\":" + creative
+                + ",\"item\":" + item + ",\"bottle\":" + bottle + ",\"lingering\":" + lingering
+                + ",\"motion\":" + projectileMotion(projectile) + ",\"seed\":" + randomSeed(projectile)
+                + ",\"entityType\":" + BuiltInRegistries.ENTITY_TYPE.getId(projectile.getType())
+                + ",\"left\":" + player.getInventory().getItem(player.getInventory().getSelectedSlot()).getCount()
+                + ",\"itemUsed\":[[" + item + "," + awarded + "]]"
+                + ",\"levelSeed\":" + randomSeed(level.getRandom()) + "}\n");
+        out.flush();
+    }
+
+    /**
+     * 发射器射出投掷药水、附魔之瓶、雪球、火焰弹和风弹：照 `ProjectileDispenseBehavior.execute`
+     * （`asProjectile` → 换种 → `spawnProjectileUsingShoot` → `shrink`）；比弹射物、剩下的数量和世界随机源。
+     */
+    private static void playPotionDispense(Official official, Writer out, String name) throws Exception {
+        Direction facing = name.endsWith("_up") ? Direction.UP : Direction.EAST;
+        FakeLevel level = FakeLevel.create(official);
+        level.nextId = FIRST_ID;
+        level.spawned = new ArrayList<>();
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
+        level.getRandom().setSeed(1L);
+        net.minecraft.core.dispenser.BlockSource source = new net.minecraft.core.dispenser.BlockSource(
+                level, new BlockPos(0, 64, 0),
+                Blocks.DISPENSER.defaultBlockState().setValue(
+                        net.minecraft.world.level.block.DispenserBlock.FACING, facing),
+                null);
+        ItemStack stack;
+        if (name.startsWith("thrown_dispense_splash")) {
+            stack = PotionContents.createItemStack(Items.SPLASH_POTION, net.minecraft.world.item.alchemy.Potions.SWIFTNESS);
+        } else if (name.startsWith("thrown_dispense_lingering")) {
+            stack = PotionContents.createItemStack(Items.LINGERING_POTION, net.minecraft.world.item.alchemy.Potions.POISON);
+        } else if (name.startsWith("thrown_dispense_bottle")) {
+            stack = new ItemStack(Items.EXPERIENCE_BOTTLE);
+        } else if (name.startsWith("thrown_dispense_snowball")) {
+            stack = new ItemStack(Items.SNOWBALL);
+        } else if (name.startsWith("thrown_dispense_fire_charge")) {
+            stack = new ItemStack(Items.FIRE_CHARGE);
+        } else {
+            stack = new ItemStack(Items.WIND_CHARGE);
+        }
+        stack.setCount(3);
+        net.minecraft.world.item.ProjectileItem item = (net.minecraft.world.item.ProjectileItem) stack.getItem();
+        var config = item.createDispenseConfig();
+        var projectile = item.asProjectile(level, config.positionFunction().getDispensePosition(source, facing), stack,
+                facing);
+        setRandom(projectile, level.entitySeeds.nextLong());
+        if (!(projectile instanceof net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge)) {
+            projectile.setUUID(Mth.createInsecureUUID(projectile.getRandom()));
+        }
+        net.minecraft.world.entity.projectile.Projectile.spawnProjectileUsingShoot(projectile, level, stack,
+                facing.getStepX(), facing.getStepY(), facing.getStepZ(), config.power(), config.uncertainty());
+        stack.shrink(1);
+        out.write("{\"type\":\"potionDispense\",\"name\":" + jsonString(name) + ",\"up\":" + (facing == Direction.UP)
+                + ",\"item\":" + BuiltInRegistries.ITEM.getId(stack.getItem())
+                + ",\"motion\":" + projectileMotion(projectile) + ",\"seed\":" + randomSeed(projectile)
+                + ",\"entityType\":" + BuiltInRegistries.ENTITY_TYPE.getId(projectile.getType())
+                + ",\"left\":" + stack.getCount()
+                + ",\"levelSeed\":" + randomSeed(level.getRandom()) + "}\n");
+        out.flush();
     }
 
     private static int playWindCharge(Official official, Writer out, String only) throws Exception {
@@ -28016,6 +28430,26 @@ public final class MobOracle {
                 item.setId(nextId++);
                 tracked.add(item);
             }
+            // 投掷药水场景（ID 已在构造时由 `getNextEntityId` 分好）：云照 `prepare_entity` 换种、
+            // 抽 UUID；经验球换种、不抽 UUID，重放构造时的朝向和初速（落在地面上，方向是 +Y，初速的
+            // y 不会是负的，不用翻）。
+            // Thrown-potion scenes (ids come from `getNextEntityId` at construction): a cloud gets
+            // a new seed and a UUID like `prepare_entity`; an orb gets a seed without a UUID and
+            // replays its constructor facing and velocity (landing on the floor, +Y, so no flip).
+            if (thrownScene) {
+                if (entity instanceof net.minecraft.world.entity.AreaEffectCloud) {
+                    setRandom(entity, entitySeeds.nextLong());
+                    entity.setUUID(Mth.createInsecureUUID(entity.getRandom()));
+                } else if (entity instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+                    setRandom(orb, entitySeeds.nextLong());
+                    RandomSource random = orb.getRandom();
+                    orb.setYRot(random.nextFloat() * 360.0F);
+                    orb.setDeltaMovement((random.nextDouble() * 0.2 - 0.1) * 2.0, random.nextDouble() * 0.2 * 2.0,
+                            (random.nextDouble() * 0.2 - 0.1) * 2.0);
+                } else {
+                    setRandom(entity, entitySeeds.nextLong());
+                }
+            }
             spawned.add(entity);
             return true;
         }
@@ -28358,6 +28792,8 @@ public final class MobOracle {
 
         /** 非空时记下这一刻的 `levelEvent`（转化音效）。 */
         List<int[]> levelEvents;
+        /** 投掷药水场景：新生成的云 / 经验球按 Bamboo 的 `prepare_entity` 取号、换种。 */
+        boolean thrownScene;
 
         @Override
         public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(

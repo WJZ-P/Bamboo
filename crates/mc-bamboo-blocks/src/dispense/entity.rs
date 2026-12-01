@@ -30,6 +30,7 @@ use mc_bamboo_protocol::{
 };
 
 use super::{Shot, nested_default, throw_one};
+use crate::entity::thrown_egg::ThrowableKind;
 use crate::{
     behaviour::common::item_of,
     container::copy_with_count,
@@ -66,11 +67,31 @@ pub(super) fn execute(
     if matches!(item, items::EGG | items::BLUE_EGG | items::BROWN_EGG) {
         return egg(world, pos, facing, stack);
     }
+    if item == items::SNOWBALL {
+        return throwable(world, pos, facing, stack, ThrowableKind::Snowball, 1.1, 6.0);
+    }
+    if item == items::EXPERIENCE_BOTTLE {
+        return throwable(
+            world,
+            pos,
+            facing,
+            stack,
+            ThrowableKind::ExperienceBottle,
+            1.1 * 1.25,
+            6.0 * 0.5,
+        );
+    }
+    if matches!(item, items::SPLASH_POTION | items::LINGERING_POTION) {
+        return potion(world, pos, facing, stack);
+    }
+    if item == items::FIRE_CHARGE {
+        return fire_charge(world, pos, facing, stack);
+    }
+    if item == items::WIND_CHARGE {
+        return wind_charge(world, pos, facing, stack);
+    }
     if item == items::FIREWORK_ROCKET {
         return firework(world, pos, facing, stack);
-    }
-    if is_projectile(item) {
-        return Shot::plain(throw_one(world, pos, facing, stack));
     }
     if item == items::ARMOR_STAND {
         return armor_stand(world, pos, facing, stack);
@@ -434,25 +455,127 @@ fn firework(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemStac
 /// `EggItem.asProjectile` with the default `DispenseConfig`: the arrow's position,
 /// power 1.1, uncertainty 6 and event 1002.
 fn egg(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemStack) -> Shot {
+    throwable(world, pos, facing, stack, ThrowableKind::Egg, 1.1, 6.0)
+}
+
+/// `DispenseConfig.DEFAULT` 的位置：`DispenserBlock.getDispensePosition(source, 0.7, (0, 0.1, 0))`。
+///
+/// The `DispenseConfig.DEFAULT` position: `getDispensePosition(source, 0.7, (0, 0.1, 0))`.
+fn default_position(pos: BlockPos, facing: Direction) -> Vec3 {
     let (x, y, z) = facing.normal();
-    let (x, y, z) = (f64::from(x), f64::from(y), f64::from(z));
+    Vec3::new(
+        f64::from(pos.x) + 0.5 + (0.7 * f64::from(x)),
+        f64::from(pos.y) + 0.5 + (0.7 * f64::from(y) + 0.1),
+        f64::from(pos.z) + 0.5 + (0.7 * f64::from(z)),
+    )
+}
+
+/// 朝向的单位向量。
+///
+/// The facing's unit vector.
+fn step(facing: Direction) -> Vec3 {
+    let (x, y, z) = facing.normal();
+    Vec3::new(f64::from(x), f64::from(y), f64::from(z))
+}
+
+/// `ProjectileDispenseBehavior` 射 `ThrowableItemProjectile`：鸡蛋、雪球（默认配置）和附魔
+/// 之瓶（散布 ×0.5、力度 ×1.25），事件 1002。
+///
+/// `ProjectileDispenseBehavior` firing a `ThrowableItemProjectile`: eggs, snowballs (the
+/// default config) and bottles o' enchanting (uncertainty ×0.5, power ×1.25), event 1002.
+fn throwable(
+    world: &mut World,
+    pos: BlockPos,
+    facing: Direction,
+    stack: ItemStack,
+    projectile: ThrowableKind,
+    power: f32,
+    uncertainty: f32,
+) -> Shot {
     let shot = crate::entity::thrown_egg::EggShot {
-        position: Vec3::new(
-            f64::from(pos.x) + 0.5 + (0.7 * x),
-            f64::from(pos.y) + 0.5 + (0.7 * y + 0.1),
-            f64::from(pos.z) + 0.5 + (0.7 * z),
-        ),
-        direction: Vec3::new(x, y, z),
-        power: 1.1,
-        uncertainty: 6.0,
+        position: default_position(pos, facing),
+        direction: step(facing),
+        power,
+        uncertainty,
         source_movement: None,
         owner: None,
         owner_uuid: None,
         item: stack.clone(),
-        projectile: crate::entity::thrown_egg::ThrowableKind::Egg,
+        projectile,
     };
     world.spawn_egg_shot(&shot);
     Shot::with_event(without_one(&stack), 1002)
+}
+
+/// `ThrowablePotionItem.asProjectile` + `createDispenseConfig`（散布 3、力度 1.375）：
+/// 喷溅药水生成 `ThrownSplashPotion`，滞留药水生成 `ThrownLingeringPotion`，事件 1002。
+///
+/// `ThrowablePotionItem.asProjectile` + `createDispenseConfig` (uncertainty 3, power 1.375):
+/// splash potions make `ThrownSplashPotion`, lingering ones `ThrownLingeringPotion`, event 1002.
+fn potion(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemStack) -> Shot {
+    let shot = crate::entity::splash_potion::SplashShot {
+        position: default_position(pos, facing),
+        direction: step(facing),
+        power: 1.1 * 1.25,
+        uncertainty: 6.0 * 0.5,
+        source_movement: None,
+        owner: None,
+        owner_uuid: None,
+        item: stack.clone(),
+    };
+    world.spawn_splash_shot(&shot);
+    Shot::with_event(without_one(&stack), 1002)
+}
+
+/// `FireChargeItem`：位置是 `getDispensePosition(source, 1.0, ZERO)`，构造一枚朝随机方向的
+/// `SmallFireball`，再按朝向以力度 1、散布 6.6666665 `shoot`，事件 1018。
+///
+/// `FireChargeItem`: the position is `getDispensePosition(source, 1.0, ZERO)`; build a
+/// `SmallFireball` towards the random direction, then `shoot` along the facing with power 1
+/// and uncertainty 6.6666665, event 1018.
+fn fire_charge(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemStack) -> Shot {
+    let direction = crate::entity::small_fireball::charge_direction(world.random(), facing);
+    let (x, y, z) = facing.normal();
+    let shot = crate::entity::small_fireball::FireballShot {
+        position: Vec3::new(
+            f64::from(pos.x) + 0.5 + f64::from(x),
+            f64::from(pos.y) + 0.5 + f64::from(y),
+            f64::from(pos.z) + 0.5 + f64::from(z),
+        ),
+        direction,
+        shoot: Some((step(facing), 1.0, 6.666_666_5)),
+        owner: None,
+        owner_uuid: None,
+        item: stack.clone(),
+    };
+    world.spawn_small_fireball(&shot);
+    Shot::with_event(without_one(&stack), 1018)
+}
+
+/// `WindChargeItem`：位置同火焰弹，构造方向的随机数照取（随后被 `shoot` 覆盖），按朝向以
+/// 力度 1、散布 6.6666665 `shoot`，事件 1051。
+///
+/// `WindChargeItem`: the fire charge's position; the constructor direction is still drawn
+/// (then overridden by `shoot`), which shoots along the facing with power 1 and uncertainty
+/// 6.6666665, event 1051.
+fn wind_charge(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemStack) -> Shot {
+    let _ = crate::entity::small_fireball::charge_direction(world.random(), facing);
+    let (x, y, z) = facing.normal();
+    let shot = crate::entity::wind_charge::WindChargeShot {
+        position: Vec3::new(
+            f64::from(pos.x) + 0.5 + f64::from(x),
+            f64::from(pos.y) + 0.5 + f64::from(y),
+            f64::from(pos.z) + 0.5 + f64::from(z),
+        ),
+        direction: step(facing),
+        power: 1.0,
+        uncertainty: 6.666_666_5,
+        variant: crate::entity::wind_charge::WindChargeVariant::Player,
+        owner: None,
+        owner_uuid: None,
+    };
+    world.spawn_wind_charge_shot(&shot);
+    Shot::with_event(without_one(&stack), 1051)
 }
 
 fn is_arrow(item: i32) -> bool {

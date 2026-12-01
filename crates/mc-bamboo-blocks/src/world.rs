@@ -3572,6 +3572,21 @@ impl<'a> World<'a> {
     /// Drops precede the block write so neighbour updates consume the same random draws.
     /// The block oracle empties those loot tables.
     pub fn destroy_block(&mut self, pos: BlockPos, drop: bool, limit: u32) -> bool {
+        self.destroy_block_by(pos, drop, limit, None)
+    }
+
+    /// `Level.destroyBlock(pos, dropResources, breaker, updateLimit)`：同
+    /// [`Self::destroy_block`]，`BLOCK_DESTROY` 的源实体是 `breaker`。
+    ///
+    /// `Level.destroyBlock(pos, dropResources, breaker, updateLimit)`: as
+    /// [`Self::destroy_block`], with `breaker` as the `BLOCK_DESTROY` source entity.
+    pub fn destroy_block_by(
+        &mut self,
+        pos: BlockPos,
+        drop: bool,
+        limit: u32,
+        breaker: Option<crate::entity::EntityUid>,
+    ) -> bool {
         let state = self.block_state(pos);
         if state.is_air() {
             return false;
@@ -3589,6 +3604,7 @@ impl<'a> World<'a> {
                 crate::world::block_center_public(pos),
                 crate::game_event::dispatch::EventContext {
                     affected_state: Some(state),
+                    source_entity: breaker,
                     ..Default::default()
                 },
             );
@@ -5633,6 +5649,9 @@ mod tests {
                 | Effect::DestroyProgress { .. }
                 | Effect::PlayerEffect { .. }
                 | Effect::HealPlayer { .. }
+                | Effect::AwardCustomStat { .. }
+                | Effect::ExtinguishPlayer { .. }
+                | Effect::TargetBlockHit { .. }
                 | Effect::SleepInBed { .. }
                 | Effect::BredAnimals { .. }
                 | Effect::SummonedEntity { .. }

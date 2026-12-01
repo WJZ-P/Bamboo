@@ -20,16 +20,44 @@ pub(super) struct Candle;
 /// `MAX_CANDLES`。
 const MAX_CANDLES: i32 = 4;
 
-/// `AbstractCandleBlock.extinguish`。
-pub(super) fn extinguish(state: BlockState, world: &mut World, pos: BlockPos) {
+/// `AbstractCandleBlock.extinguish(player, ...)`：熄灭、出声（声音不排除谁），最后以
+/// `player` 为源发 `BLOCK_CHANGE`。
+///
+/// `AbstractCandleBlock.extinguish(player, ...)`: put out, play the sound (excluding nobody),
+/// then post `BLOCK_CHANGE` with `player` as the source.
+pub(crate) fn extinguish(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+    player: Option<crate::entity::EntityUid>,
+) {
     world.set_block(pos, state.with(LIT, false), UPDATE_ALL_IMMEDIATE);
-    // 官方在熄灭之后出声，`player` 传的是空。
     world.play_block_sound(
         pos,
         sound_event("minecraft:block.candle.extinguish"),
         1.0,
         1.0,
     );
+    world.game_event(
+        crate::game_event::GameEvent::BlockChange,
+        crate::world::block_center_public(pos),
+        crate::game_event::dispatch::EventContext {
+            source_player: player,
+            source_entity: player,
+            ..Default::default()
+        },
+    );
+}
+
+/// `AbstractCandleBlock.isLit`：有 `lit` 属性、是蜡烛或蜡烛蛋糕、正点着。
+///
+/// `AbstractCandleBlock.isLit`: has `lit`, is a candle or candle cake, and is lit.
+pub(crate) fn is_lit(state: BlockState) -> bool {
+    use mc_bamboo_data::tags::block_tags;
+
+    state.has(LIT)
+        && (state.is_tagged(block_tags::CANDLES) || state.is_tagged(block_tags::CANDLE_CAKES))
+        && state.get(LIT)
 }
 
 impl Behaviour for Candle {
@@ -78,7 +106,7 @@ impl Behaviour for Candle {
         ctx: &UseContext,
     ) -> InteractionResult {
         if ctx.hand_is_empty() && state.get(LIT) {
-            extinguish(state, world, ctx.clicked_pos());
+            extinguish(state, world, ctx.clicked_pos(), Some(ctx.actor.uid));
             return InteractionResult::Success;
         }
         Plain.use_item_on(state, world, ctx)
@@ -97,7 +125,7 @@ impl Behaviour for Candle {
         }
         let wet = state.with(WATERLOGGED, true);
         if state.get(LIT) {
-            extinguish(wet, world, pos);
+            extinguish(wet, world, pos, None);
         } else {
             world.set_block_and_update(pos, wet);
         }

@@ -2054,6 +2054,18 @@ impl MobType {
         matches!(self, Self::Warden)
     }
 
+    /// `LivingEntity.isSensitiveToWater()`：末影人、烈焰人、炽足兽和雪傀儡覆写成真。
+    ///
+    /// `LivingEntity.isSensitiveToWater()`: true for endermen, blazes, striders and snow
+    /// golems.
+    pub fn is_sensitive_to_water(self) -> bool {
+        use mc_bamboo_data::registries::entity_type as ids;
+        matches!(
+            self.entity_type(),
+            ids::ENDERMAN | ids::BLAZE | ids::STRIDER | ids::SNOW_GOLEM
+        )
+    }
+
     /// `LivingEntity.getMaxAirSupply()`：海豚 4800、美西螈 6000，其余 300。
     ///
     /// `LivingEntity.getMaxAirSupply()`: 4800 for dolphins, 6000 for axolotls, 300 otherwise.
@@ -2312,6 +2324,18 @@ pub enum DamageKind {
     BadRespawnPoint,
     /// 风弹命中实体，`minecraft:wind_charge`。
     WindCharge,
+    /// 有主人的火球命中实体，`minecraft:fireball`：exhaustion 0.1、message_id `fireball`、
+    /// effects `burning`、scaling `when_caused_by_living_non_player`。
+    ///
+    /// An owned fireball hit, `minecraft:fireball`: exhaustion 0.1, message_id `fireball`,
+    /// effects `burning`, scaling `when_caused_by_living_non_player`.
+    Fireball,
+    /// 没有主人的火球（发射器射出的），`minecraft:unattributed_fireball`：message_id
+    /// `onFire`，其余同上。
+    ///
+    /// An unowned fireball (from a dispenser), `minecraft:unattributed_fireball`: message_id
+    /// `onFire`, otherwise as above.
+    UnattributedFireball,
     /// 凋灵之首命中实体，`minecraft:wither_skull`。数据文件里 exhaustion 0.1、
     /// message_id `witherSkull`、scaling `when_caused_by_living_non_player`。
     ///
@@ -2411,6 +2435,8 @@ impl DamageKind {
             Self::Magic => "minecraft:magic",
             Self::IndirectMagic => "minecraft:indirect_magic",
             Self::Wither => "minecraft:wither",
+            Self::Fireball => "minecraft:fireball",
+            Self::UnattributedFireball => "minecraft:unattributed_fireball",
             Self::WitherSkull => "minecraft:wither_skull",
             Self::Explosion => "minecraft:explosion",
             Self::DryOut => "minecraft:dry_out",
@@ -2484,6 +2510,8 @@ impl DamageKind {
             Self::Magic => "magic",
             Self::IndirectMagic => "indirectMagic",
             Self::Wither => "wither",
+            Self::Fireball => "fireball",
+            Self::UnattributedFireball => "onFire",
             Self::WitherSkull => "witherSkull",
             Self::Explosion => "explosion",
             Self::DryOut => "dryout",
@@ -2539,6 +2567,8 @@ impl DamageKind {
             Self::IndirectMagic,
             Self::Wither,
             Self::WitherSkull,
+            Self::Fireball,
+            Self::UnattributedFireball,
             Self::Explosion,
             Self::DryOut,
             Self::PlayerExplosion,
@@ -2801,6 +2831,13 @@ pub struct DamageSource {
     /// The direct entity is an arrow with a positive pierce level: `applyItemBlocking`
     /// returns 0 for it, so a shield cannot stop it.
     pub direct_piercing: bool,
+    /// 直接实体是 `AbstractThrownPotion` 时，药水在不在 `hurts_water_sensitive_entities`
+    /// 标签里；不是投掷药水时为 `None`。末影人按它走 `hurtWithCleanWater`。
+    ///
+    /// When the direct entity is an `AbstractThrownPotion`, whether its potion is in
+    /// `hurts_water_sensitive_entities`; `None` otherwise. Endermen route it through
+    /// `hurtWithCleanWater`.
+    pub thrown_potion: Option<bool>,
 }
 
 impl DamageSource {
@@ -2831,6 +2868,7 @@ impl DamageSource {
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
+            thrown_potion: None,
         }
     }
 
@@ -2971,6 +3009,7 @@ impl DamageSource {
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
+            thrown_potion: None,
         }
     }
 

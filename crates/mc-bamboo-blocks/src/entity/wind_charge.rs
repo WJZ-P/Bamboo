@@ -5,7 +5,7 @@
 //! `ExplosionInteraction.TRIGGER`），不破坏方块但会开门 / 按钮 / 拉杆，并按曝光度
 //! 击退范围内的生物和玩家。玩家 / 旋风人 / 不祥物品生成器都用同一份实体结构。
 
-use mc_bamboo_core::{Aabb, BlockPos, Direction, Vec3};
+use mc_bamboo_core::{Aabb, Direction, Vec3};
 use mc_bamboo_data::{registries::entity_type as types, sounds};
 
 use super::{
@@ -242,6 +242,10 @@ pub struct WindChargeHit {
     pub location: Vec3,
     pub face: Option<Direction>,
     pub target: Option<(EntityUid, bool)>,
+    /// 方块命中时的 `BlockHitResult`，`onHitBlock` 要用它让方块反应。
+    ///
+    /// The `BlockHitResult` of a block hit, which `onHitBlock` hands to the block.
+    pub block: Option<crate::context::BlockHit>,
 }
 
 /// `ProjectileUtil.getHitResultOnMoveVector`，`canHitEntity` 排除别的风弹和末影水晶。
@@ -295,11 +299,13 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
             location,
             face: None,
             target: Some((uid, player)),
+            block: None,
         }),
         (None, Some(hit)) => Some(WindChargeHit {
             location: hit.location,
             face: Some(hit.face),
             target: None,
+            block: Some(hit),
         }),
         (None, None) => None,
     }
@@ -323,6 +329,13 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
         } else {
             world.hurt_mob(target, damage, 1.0);
         }
+    }
+    // `AbstractWindCharge.onHitBlock` 先 `super.onHitBlock`：方块按
+    // `BlockState.onProjectileHit` 反应，再爆炸。
+    // `AbstractWindCharge.onHitBlock` calls `super.onHitBlock` first: the block reacts
+    // through `BlockState.onProjectileHit`, then the charge explodes.
+    if let Some(block) = hit.block {
+        super::throwable_hit::hit_block(me, world, block, owner);
     }
     // `onHitEntity` 用 `position()` 当爆炸中心，`onHitBlock` 按命中面的法线偏移 0.25。
     let center = match (hit.target, hit.face) {
@@ -356,5 +369,10 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
         1.0,
         false,
     );
-    let _ = BlockPos::containing(center);
+    // `Projectile.onHit` 在 `onHitEntity` / `onHitBlock` 之后发 `PROJECTILE_LAND`。
+    // `Projectile.onHit` posts `PROJECTILE_LAND` after `onHitEntity` / `onHitBlock`.
+    match hit.block {
+        Some(block) => super::throwable_hit::land_on_block(me, world, block, owner),
+        None => super::throwable_hit::land_on_entity(me, world, hit.location, owner),
+    }
 }

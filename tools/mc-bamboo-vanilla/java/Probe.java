@@ -924,6 +924,7 @@ public final class Probe {
             // 读到这项统计。单独成段，滑翔右键后其它客户端收到带附着 id 的元数据。
             section("firework boost", () -> fireworkBoost(kitten, mochi));
             section("shield raise", () -> shieldRaise(kitten, mochi));
+            section("splash potion", () -> splashPotion(kitten, mochi));
             section("tool durability", () -> toolDurability(kitten, mochi));
             section("world entities", () -> worldEntities(kitten, mochi));
             section("books", () -> books(kitten));
@@ -1526,6 +1527,31 @@ public final class Probe {
             await("shield: " + observer.player + " sees " + actor.player + " lower the shield",
                     () -> Byte.valueOf((byte) 0).equals(dataValue(observer, actor, METADATA_LIVING_FLAGS)));
             // 复位：换回第一格、清掉盾牌，别影响后面的用例。
+            actor.send(new ServerboundSetCarriedItemPacket(0));
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 3, ItemStack.EMPTY));
+            pumpFor(SETTLE_MILLIS);
+        }
+
+        /**
+         * 扔一瓶喷溅水瓶：另一个客户端收到 `splash_potion` 的 add_entity（data 是扔的人的 ID），
+         * 随后的元数据里 index 8 是那瓶药水。
+         *
+         * Throw a splash water bottle: the other client gets a `splash_potion` add_entity whose
+         * data is the thrower's id, and index 8 of its metadata is the bottle.
+         */
+        private void splashPotion(Join actor, Join observer) throws IOException {
+            ItemStack bottle = net.minecraft.world.item.alchemy.PotionContents.createItemStack(
+                    Items.SPLASH_POTION, net.minecraft.world.item.alchemy.Potions.WATER);
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 3, bottle));
+            actor.send(new ServerboundSetCarriedItemPacket(3));
+            // 创造模式改槽没有回包；先让服务端把栏位处理完再发 use_item。
+            pumpFor(SETTLE_MILLIS);
+            int before = observer.lastPotionId;
+            actor.send(new ServerboundUseItemPacket(InteractionHand.MAIN_HAND, actor.nextSequence(), 0.0f, 0.0f));
+            await("splash potion: " + observer.player + " sees " + actor.player + " throw a splash potion",
+                    () -> observer.lastPotionId != before && observer.lastPotionOwner == actor.entityId
+                            && observer.metadata.getOrDefault(observer.lastPotionId, Map.of())
+                                    .get(8) instanceof ItemStack stack && stack.is(Items.SPLASH_POTION));
             actor.send(new ServerboundSetCarriedItemPacket(0));
             actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START + 3, ItemStack.EMPTY));
             pumpFor(SETTLE_MILLIS);
@@ -3641,6 +3667,8 @@ public final class Probe {
         int lastCowId = -1;
         /** 最近一次出现的烟花火箭实体。 */
         int lastFireworkId = -1;
+        int lastPotionId = -1;
+        int lastPotionOwner = -1;
         /** 世界里自然刷出来的生物（牛以外的也算）。它们的属性和元数据包不算进玩家相关的检查。 */
         final Set<Integer> mobIds = new HashSet<>();
         int cowAdds;
@@ -4663,16 +4691,21 @@ public final class Probe {
             boolean item = packet.getType() == EntityTypes.ITEM;
             boolean cow = packet.getType() == EntityTypes.COW;
             boolean firework = packet.getType() == EntityTypes.FIREWORK_ROCKET;
+            boolean potion = packet.getType() == EntityTypes.SPLASH_POTION;
             // 生成期和自然刷怪会带来各种动物和怪物，类别不是 MISC 的都算生物。
             // Generation-time and natural spawning bring all kinds of mobs: anything outside MISC.
             boolean mob = packet.getType().getCategory() != MobCategory.MISC;
             if (mob) {
                 mobIds.add(packet.getId());
             }
-            check("entity: only players, falling blocks, primed tnt, items, mobs and fireworks are added",
-                    player || falling || tnt || item || mob || firework);
+            check("entity: only players, falling blocks, primed tnt, items, mobs, fireworks and splash potions are added",
+                    player || falling || tnt || item || mob || firework || potion);
             if (firework) {
                 lastFireworkId = packet.getId();
+            }
+            if (potion) {
+                lastPotionId = packet.getId();
+                lastPotionOwner = packet.getData();
             }
             if (cow) {
                 lastCowId = packet.getId();

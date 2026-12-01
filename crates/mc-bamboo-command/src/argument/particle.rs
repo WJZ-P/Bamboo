@@ -63,6 +63,35 @@ pub fn particle_id(name: &str) -> Option<i32> {
         .map(|index| index as i32)
 }
 
+/// 把 `ParticleTypes.CODEC` 的存档形式（`{type: ..., 选项...}`）编成
+/// `ParticleTypes.STREAM_CODEC` 的字节；类型不认识或选项不合法时是 `None`。
+/// 区域效果云的自定义粒子同步时用。
+///
+/// Encodes the saved `ParticleTypes.CODEC` form (`{type: ..., options...}`) into
+/// `ParticleTypes.STREAM_CODEC` bytes; `None` for an unknown type or bad options. Used to
+/// sync an area effect cloud's custom particle.
+pub fn encode_particle_tag(tag: &Tag) -> Option<Vec<u8>> {
+    let Tag::Compound(entries) = tag else {
+        return None;
+    };
+    let name = entries.iter().find_map(|(key, value)| match value {
+        Tag::String(name) if key == "type" => Some(name.as_str()),
+        _ => None,
+    })?;
+    let name = if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
+    };
+    let id = particle_id(&name)?;
+    let options: Vec<(String, Tag)> = entries
+        .iter()
+        .filter(|(key, _)| key != "type")
+        .cloned()
+        .collect();
+    encode_options(id, &options).ok()
+}
+
 fn encode_options(id: i32, entries: &[(String, Tag)]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     mc_bamboo_protocol::codec::write_varint(&mut out, id);

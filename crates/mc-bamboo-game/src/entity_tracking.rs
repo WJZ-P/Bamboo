@@ -653,6 +653,13 @@ impl TrackedEntity {
                     10 => EntityData::ItemFrameRotation(0),
                     _ => continue,
                 },
+                None if matches!(snapshot.data, KindData::AreaEffectCloud(_)) => match index {
+                    8 => EntityData::CloudRadius(
+                        mc_bamboo_blocks::entity::area_effect_cloud::DEFAULT_RADIUS,
+                    ),
+                    9 => EntityData::CloudWaiting(false),
+                    _ => continue,
+                },
                 None if matches!(snapshot.data, KindData::FishingHook(_)) => match index {
                     8 => EntityData::FishingHookedEntity(0),
                     9 => EntityData::FishingBiting(false),
@@ -945,6 +952,15 @@ pub enum KindData {
     ItemFrame(mc_bamboo_blocks::entity::hanging::ItemFramePublic),
     Egg(Box<mc_bamboo_blocks::entity::thrown_egg::EggPublic>),
     SplashPotion(Box<mc_bamboo_blocks::entity::splash_potion::SplashPotionPublic>),
+    /// 区域效果云：半径、等待标志和粒子三项元数据。
+    ///
+    /// An area effect cloud: radius, waiting flag and particle metadata.
+    AreaEffectCloud(Box<mc_bamboo_blocks::entity::area_effect_cloud::AreaEffectCloudPublic>),
+    /// 小火球：`add_entity` 的 data 用主人 ID，元数据带着火标志和 `DATA_ITEM_STACK`。
+    ///
+    /// A small fireball: `add_entity` data uses the owner id; metadata carries the burning flag
+    /// and `DATA_ITEM_STACK`.
+    SmallFireball(Box<mc_bamboo_blocks::entity::small_fireball::SmallFireballPublic>),
     /// 唤魔者尖牙：没有自己的元数据。
     ///
     /// Evoker fangs, with no metadata of its own.
@@ -1000,6 +1016,7 @@ impl Snapshot {
                 KindPublic::LlamaSpit(spit) => spit.needs_sync,
                 KindPublic::Egg(egg) => egg.needs_sync,
                 KindPublic::SplashPotion(potion) => potion.needs_sync,
+                KindPublic::SmallFireball(fireball) => fireball.needs_sync,
                 KindPublic::WindCharge(charge) => charge.needs_sync,
                 KindPublic::FireworkRocket(firework) => firework.needs_sync,
                 KindPublic::FishingHook(hook) => hook.needs_sync,
@@ -1011,6 +1028,7 @@ impl Snapshot {
                 KindPublic::Arrow(arrow) => arrow.sync_velocity,
                 KindPublic::Egg(egg) => egg.sync_velocity,
                 KindPublic::SplashPotion(potion) => potion.sync_velocity,
+                KindPublic::SmallFireball(fireball) => fireball.sync_velocity,
                 KindPublic::WindCharge(charge) => charge.sync_velocity,
                 KindPublic::FireworkRocket(firework) => firework.sync_velocity,
                 KindPublic::FishingHook(hook) => hook.sync_velocity,
@@ -1036,6 +1054,7 @@ impl Snapshot {
             KindData::LlamaSpit(spit) => spit.owner.unwrap_or(0),
             KindData::Egg(egg) => egg.owner.unwrap_or(0),
             KindData::SplashPotion(potion) => potion.owner.unwrap_or(0),
+            KindData::SmallFireball(fireball) => fireball.owner.unwrap_or(0),
             KindData::WindCharge(charge) => charge.owner.unwrap_or(0),
             KindData::WitherSkull(skull) => skull.owner.unwrap_or(0),
             KindData::FireworkRocket(firework) => firework.owner.unwrap_or(0),
@@ -1052,6 +1071,7 @@ impl Snapshot {
             | KindData::LeashKnot
             | KindData::EvokerFangs
             | KindData::Minecart(_)
+            | KindData::AreaEffectCloud(_)
             | KindData::EyeOfEnder(_) => 0,
         }
     }
@@ -1076,6 +1096,8 @@ impl KindData {
             KindPublic::LlamaSpit(spit) => Self::LlamaSpit(*spit),
             KindPublic::Egg(egg) => Self::Egg(egg.clone()),
             KindPublic::SplashPotion(potion) => Self::SplashPotion(potion.clone()),
+            KindPublic::AreaEffectCloud(cloud) => Self::AreaEffectCloud(cloud.clone()),
+            KindPublic::SmallFireball(fireball) => Self::SmallFireball(fireball.clone()),
             KindPublic::LightningBolt(_) => Self::LightningBolt,
             KindPublic::OminousItemSpawner(stack) => Self::OminousItemSpawner(stack.clone()),
             KindPublic::WindCharge(charge) => Self::WindCharge(*charge),
@@ -1114,6 +1136,7 @@ impl KindData {
                 | Self::Egg(_)
                 | Self::LlamaSpit(_)
                 | Self::SplashPotion(_)
+                | Self::SmallFireball(_)
                 | Self::WindCharge(_)
                 | Self::WitherSkull(_)
                 | Self::FireworkRocket(_)
@@ -1131,6 +1154,8 @@ impl KindData {
             | Self::LlamaSpit(_)
             | Self::Egg(_)
             | Self::SplashPotion(_)
+            | Self::AreaEffectCloud(_)
+            | Self::SmallFireball(_)
             | Self::LightningBolt
             | Self::LeashKnot
             | Self::EvokerFangs
@@ -1160,6 +1185,8 @@ impl KindData {
             | Self::LlamaSpit(_)
             | Self::Egg(_)
             | Self::SplashPotion(_)
+            | Self::AreaEffectCloud(_)
+            | Self::SmallFireball(_)
             | Self::LightningBolt
             | Self::LeashKnot
             | Self::EvokerFangs
@@ -1182,6 +1209,8 @@ impl KindData {
             Self::LlamaSpit(spit) => Some(spit.uuid),
             Self::Egg(egg) => Some(egg.uuid),
             Self::SplashPotion(potion) => Some(potion.uuid),
+            Self::AreaEffectCloud(cloud) => Some(cloud.uuid),
+            Self::SmallFireball(fireball) => Some(fireball.uuid),
             Self::WindCharge(charge) => Some(charge.uuid),
             Self::WitherSkull(skull) => Some(skull.uuid),
             Self::FireworkRocket(firework) => Some(firework.uuid),
@@ -1202,6 +1231,7 @@ impl KindData {
             Self::LlamaSpit(spit) => Some(spit.pitch),
             Self::Egg(egg) => Some(egg.x_rot),
             Self::SplashPotion(potion) => Some(potion.x_rot),
+            Self::SmallFireball(fireball) => Some(fireball.pitch),
             Self::WindCharge(charge) => Some(charge.pitch),
             Self::WitherSkull(skull) => Some(skull.pitch),
             Self::FireworkRocket(firework) => Some(firework.pitch),
@@ -1251,6 +1281,34 @@ impl KindData {
                 } else {
                     Vec::new()
                 }
+            }
+            // `AreaEffectCloud`：半径不是 3、在等待时才发；粒子每次 `updateParticle` 都是
+            // 新的 `ColorParticleOption`（没有 `equals`），所以总算非默认值。
+            // `AreaEffectCloud`: the radius unless 3 and the waiting flag when set; the
+            // particle is a fresh `ColorParticleOption` (no `equals`) after every
+            // `updateParticle`, so it always counts as non-default.
+            // `Fireball.DATA_ITEM_STACK`：`setItem` 每次放进新的 `ItemStack`（没有 `equals`），
+            // 总算非默认值。
+            // `Fireball.DATA_ITEM_STACK`: `setItem` always stores a fresh `ItemStack` (no
+            // `equals`), so it always counts as non-default.
+            Self::SmallFireball(fireball) => {
+                let mut data = Vec::new();
+                if fireball.on_fire {
+                    data.push(EntityData::SharedFlags(1));
+                }
+                data.push(EntityData::Item(fireball.item.clone()));
+                data
+            }
+            Self::AreaEffectCloud(cloud) => {
+                let mut data = Vec::new();
+                if cloud.radius != mc_bamboo_blocks::entity::area_effect_cloud::DEFAULT_RADIUS {
+                    data.push(EntityData::CloudRadius(cloud.radius));
+                }
+                if cloud.waiting {
+                    data.push(EntityData::CloudWaiting(true));
+                }
+                data.push(EntityData::CloudParticle(cloud_particle_bytes(cloud)));
+                data
             }
             Self::Painting(painting) => {
                 let mut data = Vec::new();
@@ -1452,6 +1510,34 @@ impl KindData {
             }
         }
     }
+}
+
+/// `DATA_PARTICLE` 的 `ParticleTypes.STREAM_CODEC` 字节：自定义粒子编得出来就用它，
+/// 否则是药水颜色的 `entity_effect`。
+///
+/// The `ParticleTypes.STREAM_CODEC` bytes of `DATA_PARTICLE`: the custom particle when it
+/// encodes, else `entity_effect` in the potion colour.
+fn cloud_particle_bytes(
+    cloud: &mc_bamboo_blocks::entity::area_effect_cloud::AreaEffectCloudPublic,
+) -> Vec<u8> {
+    use mc_bamboo_blocks::entity::area_effect_cloud::CloudParticle;
+
+    let color = match &cloud.particle {
+        CloudParticle::Custom(tag) => {
+            if let Some(bytes) = mc_bamboo_command::argument::particle::encode_particle_tag(tag) {
+                return bytes;
+            }
+            cloud.color
+        }
+        CloudParticle::Effect(color) => *color,
+    };
+    let mut out = Vec::new();
+    mc_bamboo_protocol::codec::write_varint(
+        &mut out,
+        mc_bamboo_data::registries::particle_type::ENTITY_EFFECT,
+    );
+    out.extend_from_slice(&color.to_be_bytes());
+    out
 }
 
 fn vehicle_name_data(name: Option<&mc_bamboo_nbt::Tag>, visible: bool) -> Vec<EntityData> {

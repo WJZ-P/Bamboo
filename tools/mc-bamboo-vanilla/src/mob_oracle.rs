@@ -89,6 +89,7 @@ mod spawner;
 mod squid;
 mod structure_spawn;
 mod sulfur_cube;
+mod thrown_scene;
 mod thunder;
 mod trial_spawner;
 mod undead_horse;
@@ -260,6 +261,9 @@ enum Line {
     AxolotlBreed(water_mob::AxolotlBreedCase),
     WindCharge(Box<wind_charge::WindChargeCase>),
     PressurePlate(Box<pressure_plate::PressurePlateCase>),
+    ThrownScene(Box<thrown_scene::ThrownSceneCase>),
+    PotionThrow(Box<thrown_scene::PotionThrowCase>),
+    PotionDispense(Box<thrown_scene::PotionDispenseCase>),
     Firework(Box<firework::FireworkCase>),
     FireworkSave(firework::FireworkSaveCase),
     Fishing(Box<fishing::FishingCase>),
@@ -2556,6 +2560,9 @@ impl Report {
                 Line::AxolotlBreed(case) => self.replay_axolotl_breed(&case),
                 Line::WindCharge(case) => self.replay_wind_charge(&case),
                 Line::PressurePlate(case) => self.replay_pressure_plate(&case),
+                Line::ThrownScene(case) => self.replay_thrown_scene(&case),
+                Line::PotionThrow(case) => self.replay_potion_throw(&case),
+                Line::PotionDispense(case) => self.replay_potion_dispense(&case),
                 Line::Firework(case) => self.replay_firework(&case),
                 Line::FireworkSave(case) => self.replay_firework_save(&case),
                 Line::Fishing(case) => self.replay_fishing(&case),
