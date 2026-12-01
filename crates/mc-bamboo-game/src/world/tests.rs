@@ -729,7 +729,12 @@ impl Harness {
         // The real pacer leaves 50 ms between ticks, enough for the IO thread
         // to deliver all read replies. Test ticks are back-to-back, so add an
         // explicit sync point to keep the ordering deterministic.
-        self.world.master.host.flush_io();
+        // 下界、末地的宿主（建了的话）各有自己的 IO 线程，一起同步。
+        // The nether's and end's hosts (when built) have their own IO
+        // threads; sync them too.
+        for host in self.world.master.host.iter() {
+            host.flush_io();
+        }
         assert!(self.world.tick().is_continue());
     }
 
