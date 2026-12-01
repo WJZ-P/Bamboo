@@ -160,6 +160,13 @@ pub struct Arrow {
     /// `ThrownTrident.clientSideReturnTridentTickCount`: counts return ticks and
     /// gates the first return sound; not saved.
     pub client_side_return_trident_tick_count: i32,
+    /// 共享标志位的着火位已经写过：`Entity.setSharedFlagOnFire` 只在 `baseTick` 里写，刚生成、
+    /// 还没 tick 过的箭（比如凋灵骷髅射出的、出生就着火的箭）配对时那一位还是 0。不存档。
+    ///
+    /// Whether the shared on-fire bit has been written: `Entity.setSharedFlagOnFire` only
+    /// runs in `baseTick`, so a fresh arrow that has not ticked yet (such as a wither
+    /// skeleton's arrow, born burning) pairs with the bit still 0. Not saved.
+    pub fire_flag_written: bool,
 }
 
 impl Default for Arrow {
@@ -195,6 +202,7 @@ impl Default for Arrow {
             foil: false,
             no_physics: false,
             client_side_return_trident_tick_count: 0,
+            fire_flag_written: false,
         }
     }
 }
@@ -210,7 +218,7 @@ impl Arrow {
             in_ground: self.in_ground,
             shake_time: self.shake_time,
             pickup: self.pickup,
-            on_fire: remaining_fire_ticks > 0,
+            on_fire: self.fire_flag_written && remaining_fire_ticks > 0,
             no_gravity: self.no_gravity,
             no_physics: self.no_physics,
             needs_sync: self.needs_sync,
@@ -486,6 +494,9 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let movement = me.delta;
     if !tick_or_check_ground(me, ctx) {
         fly(me, ctx, movement);
+    }
+    if let EntityKind::Arrow(arrow) = &mut me.kind {
+        arrow.fire_flag_written = true;
     }
 }
 
@@ -2533,6 +2544,10 @@ mod tests {
             // `leftOwnerChecked` 不写进存档，读回来从 false 开始。
             // `leftOwnerChecked` is not saved, so a reloaded arrow starts from false.
             saved.left_owner_checked = false;
+            // 共享标志位不存档，读回来的箭要再 tick 一次才写着火位。
+            // The shared flags are not saved; a reloaded arrow writes the fire bit on its
+            // next tick.
+            saved.fire_flag_written = false;
             assert_eq!(super::super::KindState::Arrow(saved), restored.state.kind);
         }
         level.set(block, BlockState(mc_bamboo_data::blocks::AIR));

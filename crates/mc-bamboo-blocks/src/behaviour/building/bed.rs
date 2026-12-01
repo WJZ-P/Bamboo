@@ -210,7 +210,7 @@ fn sleep_problem(
         return Some(BedProblem::NotPossibleNow);
     }
     // `isCreative()` 跳过怪物检查。Bamboo 的创造模式就是 `instabuild` 能力，两者等价。
-    if !actor.prevents_block_drops && world.monster_prevents_rest(foot) {
+    if !actor.prevents_block_drops && world.monster_prevents_rest(foot, actor.uuid) {
         return Some(BedProblem::NotSafe);
     }
     // `Player.startSleepInBed` 里 `startSleeping(pos)` 还会检查床的形状非空：

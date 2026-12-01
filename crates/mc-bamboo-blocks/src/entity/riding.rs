@@ -167,6 +167,11 @@ fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
         MobType::Witch => (0.0, 2.262500047683716, 0.0),
         MobType::Enderman => (0.0, 2.8062500953674316, 0.0),
         MobType::Zombie | MobType::Drowned => (0.0, 2.012500047683716, 0.0),
+        // `EntityTypes.ZOMBIFIED_PIGLIN.passengerAttachments(2.0F)`；幼年的
+        // `BABY_DIMENSIONS` 没有给 PASSENGER 点，回退到身高。
+        // `EntityTypes.ZOMBIFIED_PIGLIN.passengerAttachments(2.0F)`; the baby
+        // `BABY_DIMENSIONS` sets no PASSENGER point and falls back to the height.
+        MobType::ZombifiedPiglin if !mob.baby => (0.0, 2.0, 0.0),
         MobType::Husk => (0.0, 2.075000047683716, 0.0),
         MobType::Skeleton => (0.0, 1.9900000095367432, 0.0),
         MobType::Wolf => (0.0, 0.81875, -0.0625),
@@ -226,7 +231,11 @@ fn vehicle_attachment(passenger: &EntityPublic) -> Vec3 {
     };
     let offset = match mob.mob_type {
         // `Zombie.BABY_DIMENSIONS` 的 VEHICLE 点；幼年用另一套尺寸，不是 0.7 折半。
-        MobType::Zombie | MobType::Husk | MobType::Drowned if mob.baby => 0.1875_f32,
+        MobType::Zombie | MobType::Husk | MobType::Drowned | MobType::ZombifiedPiglin
+            if mob.baby =>
+        {
+            0.1875_f32
+        }
         MobType::Zombie
         | MobType::Husk
         | MobType::Drowned
@@ -234,6 +243,10 @@ fn vehicle_attachment(passenger: &EntityPublic) -> Vec3 {
         | MobType::Stray
         | MobType::Bogged
         | MobType::Parched => 0.7_f32,
+        // `EntityTypes.WITHER_SKELETON.ridingOffset(-0.875F)`。
+        MobType::WitherSkeleton => 0.875_f32,
+        // `EntityTypes.ZOMBIFIED_PIGLIN.ridingOffset(-0.7F)`。
+        MobType::ZombifiedPiglin => 0.7_f32,
         MobType::Pillager => 0.6_f32,
         MobType::Phantom => 0.125_f32,
         _ => 0.0,

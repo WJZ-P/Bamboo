@@ -1070,6 +1070,9 @@ fn zombie_style(name: &str) -> bool {
         "enderman_",
         "tnt_blast_",
         "slime_",
+        "magma_cube_",
+        "wither_skeleton_",
+        "zombified_piglin_",
         "witch_drink_",
         "pillager_",
         "drowned_",
@@ -1842,11 +1845,11 @@ impl Level for MobLevel {
             .unwrap_or(self.facts.inhabited_time)
     }
 
-    fn monster_prevents_rest(&self, pos: BlockPos) -> bool {
+    fn monster_prevents_rest(&self, pos: BlockPos, player: [u8; 16]) -> bool {
         if self.ignore_bed_monsters {
             return false;
         }
-        mc_bamboo_blocks::monster_prevents_rest_in(self, pos)
+        mc_bamboo_blocks::monster_prevents_rest_in(self, pos, player)
     }
 
     fn bees_stay_in_hive(&self) -> bool {
@@ -1934,7 +1937,7 @@ impl Level for MobLevel {
             Some(view)
         };
         let source = loot.source;
-        if loot.victim == mc_bamboo_blocks::entity::mob::MobType::Slime {
+        if loot.victim.is_slime_like() {
             victim.cube_mob_size = Some(loot.cube_size);
         }
         // `type_specific/raider`：没有袭击，`has_raid` 恒假；队长由生物一侧算好带过来。
@@ -1947,6 +1950,15 @@ impl Level for MobLevel {
         let typed = source.attacker_type.map(|kind| {
             let mut view = EntityView::new(kind);
             view.is_living = true;
+            // 和游戏层一样，青蛙攻击者带上 `frog/variant` 组件（岩浆怪的蛙明灯按它选）。
+            // Like the game layer, a frog attacker carries its `frog/variant` component
+            // (the magma cube's froglight depends on it).
+            if let Some(variant) = source.attacker_frog_variant {
+                view.components.insert(
+                    "minecraft:frog/variant".to_owned(),
+                    serde_json::Value::String(variant.key().to_owned()),
+                );
+            }
             view
         });
         let attacker = source.attacker.and_then(player).or(typed);
@@ -3228,6 +3240,9 @@ impl Report {
                     42 => mc_bamboo_blocks::entity::mob::MobType::CaveSpider,
                     43 => mc_bamboo_blocks::entity::mob::MobType::Enderman,
                     50 => mc_bamboo_blocks::entity::mob::MobType::Slime,
+                    90 => mc_bamboo_blocks::entity::mob::MobType::MagmaCube,
+                    91 => mc_bamboo_blocks::entity::mob::MobType::WitherSkeleton,
+                    92 => mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin,
                     51 => mc_bamboo_blocks::entity::mob::MobType::Witch,
                     52 => mc_bamboo_blocks::entity::mob::MobType::Drowned,
                     53 => mc_bamboo_blocks::entity::mob::MobType::Pillager,
@@ -3248,6 +3263,7 @@ impl Report {
                     kind,
                     mc_bamboo_blocks::entity::mob::MobType::Zombie
                         | mc_bamboo_blocks::entity::mob::MobType::Husk
+                        | mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin
                 );
                 let id = world.spawn_entity(Entity::by_mob_type(kind, position));
                 world.with_entity_mut(id, &mut |entity| {
@@ -3324,6 +3340,28 @@ impl Report {
                         }
                         pillager::setup(&case.name, index, mob);
                         shield::setup_mob(case.shield_setup, index, mob);
+                        if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::WitherSkeleton {
+                            // `WitherSkeleton.finalizeSpawn` 给的石剑和攻击力 4，两边都手动装上。
+                            // The stone sword and attack 4 from `WitherSkeleton.finalizeSpawn`,
+                            // set by hand on both sides.
+                            mob.equipment.set(
+                                mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                                ItemStack::new(mc_bamboo_data::items::STONE_SWORD, 1),
+                            );
+                            mob.attributes.set_base(
+                                mc_bamboo_data::registries::attribute::ATTACK_DAMAGE,
+                                4.0,
+                            );
+                        }
+                        if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin {
+                            // `ZombifiedPiglin.populateDefaultEquipmentSlots` 常见的那把金剑。
+                            // The usual golden sword of
+                            // `ZombifiedPiglin.populateDefaultEquipmentSlots`.
+                            mob.equipment.set(
+                                mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                                ItemStack::new(mc_bamboo_data::items::GOLDEN_SWORD, 1),
+                            );
+                        }
                         if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Illusioner {
                             // `IllusionerScenes.setup`：幻术师主手要一把弓，`RangedBowAttackGoal`
                             // 才射得出去（`finalizeSpawn` 不跑，两边都手动装备）。
@@ -3395,7 +3433,7 @@ impl Report {
                             mc_bamboo_blocks::entity::mob::fox::set_target_goals(mob);
                         }
                     }
-                    let slime = kind == mc_bamboo_blocks::entity::mob::MobType::Slime;
+                    let slime = kind.is_slime_like();
                     if slime {
                         // 史莱姆场景用「年龄」那一列带大小；移动控制的目标角度对齐成场景的朝向。
                         // Slime scenes carry the size in the age column; the move control's
@@ -3799,7 +3837,7 @@ impl Report {
                         count: after.count,
                     });
                 }
-                if case.name.starts_with("slime_") {
+                if case.name.starts_with("slime_") || case.name.starts_with("magma_cube_") {
                     touch_slimes(&mut world, &ids, &case.players);
                 }
                 for &[tick, cow, amount, attacker] in &case.hurts {
@@ -6260,6 +6298,7 @@ fn shown_path(level: &MobLevel, entity: &Entity, mob: &Mob) -> Option<Vec<i32>> 
         || matches!(
             mob.mob_type,
             mc_bamboo_blocks::entity::mob::MobType::Slime
+                | mc_bamboo_blocks::entity::mob::MobType::MagmaCube
                 | mc_bamboo_blocks::entity::mob::MobType::SulfurCube
         )
     {
@@ -6387,7 +6426,7 @@ fn take_cube_splits(
         let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind else {
             continue;
         };
-        if mob.mob_type != mc_bamboo_blocks::entity::mob::MobType::Slime {
+        if !mob.mob_type.is_slime_like() {
             continue;
         }
         out.push([
@@ -6651,7 +6690,7 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
         // 史莱姆把自己的状态塞进这一列：大小、跳跃延迟、移动控制的目标角度、上一刻是否在地上。
         // Slimes pack their own state here: size, jump delay, the move control's target angle
         // and whether they were on the ground.
-        MobType::Slime => format!(
+        MobType::Slime | MobType::MagmaCube => format!(
             "slime:{}:{}:{}:{}",
             mob.cube.size,
             mob.cube.jump_delay,
@@ -6712,6 +6751,23 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             }
         ),
         MobType::Chicken => format!("{}|egg{}", mob.variant.name(), mob.egg_time),
+        // 僵尸猪灵：持久愤怒结束时刻、愤怒对象、第一声叫声倒数、叫同伴间隔、是否带生气加速。
+        // Zombified piglins: anger end time, anger target, first angry sound countdown, alert
+        // interval and the attack speed boost.
+        MobType::ZombifiedPiglin => format!(
+            "zp:{}|{}|{}|{}|{}",
+            mob.anger.end_time,
+            mob.anger
+                .target
+                .map_or_else(|| "-".to_owned(), |uuid| uuid_text(&uuid)),
+            mob.zombified_piglin.play_first_anger_sound_in,
+            mob.zombified_piglin.ticks_until_next_alert,
+            u8::from(
+                mob.attributes
+                    .get(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED)
+                    .is_some_and(|speed| speed.modifier("minecraft:attacking").is_some())
+            ),
+        ),
         MobType::PolarBear => format!(
             "s{}|w{}|e{}|t{}",
             u8::from(mob.polar_bear.standing),

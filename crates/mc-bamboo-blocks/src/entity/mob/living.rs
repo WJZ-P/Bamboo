@@ -280,10 +280,7 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     // `AbstractCubeMob.tick`：`super.tick()` 之后的落地判断。硫磺方块怪的
     // `getParticleType()` 是固定的 `sulfur_cube_goo`，这里用同一套取数顺序，
     // 声音换成它自己的 squish / bounce。
-    if matches!(
-        mob.mob_type,
-        super::MobType::Slime | super::MobType::SulfurCube
-    ) {
+    if mob.mob_type.is_cube_mob() {
         super::slime::after_tick(me, mob);
     }
     // `PolarBear.tick` 在 `super.tick()` 之后：吼叫冷却和持久愤怒。
@@ -737,7 +734,11 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     mob.in_powder_snow = false;
     mob.was_eye_in_water = eye_in_fluid(mob, fluid_tags::WATER);
     motion::update_fluid_interaction(me, mob, ctx.blocks());
-    if me.remaining_fire_ticks > 0 {
+    if me.remaining_fire_ticks > 0 && mob.mob_type.fire_immune() {
+        // `Entity.baseTick`：`fireImmune()` 的类型当场 `clearFire()`。
+        // `Entity.baseTick`: a `fireImmune()` type clears its fire at once.
+        me.remaining_fire_ticks = 0;
+    } else if me.remaining_fire_ticks > 0 {
         if me.remaining_fire_ticks % 20 == 0 && !is_in_lava(me, mob) {
             hurt_server(
                 me,
@@ -890,6 +891,14 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             }
             if mob.mob_type == super::MobType::Wolf {
                 super::wolf::play_ambient_sound(me, mob, ctx.blocks().game_time());
+                return;
+            }
+            if mob.mob_type == super::MobType::ZombifiedPiglin {
+                // `ZombifiedPiglin.getAmbientSound` 按愤怒选叫声。
+                // `ZombifiedPiglin.getAmbientSound` picks by anger.
+                let sound = super::zombified_piglin::ambient_sound(mob, ctx.blocks().game_time());
+                let pitch = voice_pitch(me, mob);
+                play_sound(me, mob, sound, sound_volume(mob), pitch);
                 return;
             }
             if mob.mob_type == super::MobType::Cat {
@@ -1057,7 +1066,7 @@ fn voice_of(mob: &Mob, voice: Voice, in_water: bool) -> &'static str {
                 super::MobType::Cat => super::cat::sound(mob, super::cat::Sound::Hurt),
                 super::MobType::Pig => mob.pig_sound_variant.hurt(mob.is_baby()),
                 super::MobType::Chicken => super::chicken::sounds(mob)[1],
-                super::MobType::Slime => super::slime::hurt_sound(mob),
+                super::MobType::Slime | super::MobType::MagmaCube => super::slime::hurt_sound(mob),
                 super::MobType::Drowned => super::drowned::hurt_sound(in_water),
                 _ => mob.sound_variant.hurt(),
             }),
@@ -1069,7 +1078,7 @@ fn voice_of(mob: &Mob, voice: Voice, in_water: bool) -> &'static str {
                 super::MobType::Cat => super::cat::sound(mob, super::cat::Sound::Death),
                 super::MobType::Pig => mob.pig_sound_variant.death(mob.is_baby()),
                 super::MobType::Chicken => super::chicken::sounds(mob)[2],
-                super::MobType::Slime => super::slime::death_sound(mob),
+                super::MobType::Slime | super::MobType::MagmaCube => super::slime::death_sound(mob),
                 super::MobType::Drowned => super::drowned::death_sound(in_water),
                 _ => mob.sound_variant.death(),
             }),
@@ -1162,6 +1171,11 @@ pub fn can_be_affected(kind: super::MobType, effect: i32) -> bool {
     // `Parched.canBeAffected`：对虚弱免疫（自己射的箭不会反过来削弱它）。
     // `Parched.canBeAffected`: immune to weakness, so its own arrows cannot weaken it.
     if kind == super::MobType::Parched && effect == mob_effect::WEAKNESS {
+        return false;
+    }
+    // `WitherSkeleton.canBeAffected`：对凋零免疫。
+    // `WitherSkeleton.canBeAffected`: immune to wither.
+    if kind == super::MobType::WitherSkeleton && effect == mob_effect::WITHER {
         return false;
     }
     if kind.in_entity_tag("minecraft:immune_to_infested") {
@@ -1303,10 +1317,7 @@ pub(crate) fn play_ambient_sound(me: &mut Entity, mob: &mut Mob) {
     // 也不取音高。
     // Slimes and sulfur cubes have a null `getAmbientSound()`: `makeSound(null)`
     // plays nothing and draws no pitch.
-    if matches!(
-        mob.mob_type,
-        super::MobType::Slime | super::MobType::SulfurCube
-    ) {
+    if mob.mob_type.is_cube_mob() {
         return;
     }
     // 和每刻那一声走同一个 `getAmbientSound`（鹦鹉螺分水下 / 岸上、激活的嘎枝不叫）。
@@ -1323,10 +1334,7 @@ pub(crate) fn play_ambient_sound(me: &mut Entity, mob: &mut Mob) {
 ///
 /// `getSoundVolume()`: by size for slimes, by type otherwise.
 fn sound_volume(mob: &Mob) -> f32 {
-    if matches!(
-        mob.mob_type,
-        super::MobType::Slime | super::MobType::SulfurCube
-    ) {
+    if mob.mob_type.is_cube_mob() {
         super::slime::sound_volume(mob)
     } else if mob.mob_type == super::MobType::HappyGhast {
         // `HappyGhast.getSoundVolume()`：幼年 1、成年 4。
@@ -1453,10 +1461,7 @@ fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         mob.events.push(MobEvent::Poof);
         // `AbstractCubeMob.remove`：先分裂，再 `super.remove`。
         // `AbstractCubeMob.remove`: split first, then `super.remove`.
-        if matches!(
-            mob.mob_type,
-            super::MobType::Slime | super::MobType::SulfurCube
-        ) {
+        if mob.mob_type.is_cube_mob() {
             super::slime::split_on_remove(me, mob, ctx);
         }
         me.discard();
@@ -1650,15 +1655,19 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             fluid_height(mob, fluid_tags::LAVA).partial_cmp(&fluid_jump_threshold(mob)),
             Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
         );
-        if (in_water && (!me.on_ground || fluid > threshold))
-            || (is_in_lava(me, mob) && (!me.on_ground || deep_lava))
+        let water_jump = in_water && (!me.on_ground || fluid > threshold);
+        if !water_jump
+            && is_in_lava(me, mob)
+            && (!me.on_ground || deep_lava)
+            && mob.mob_type == super::MobType::MagmaCube
         {
+            // `MagmaCube.jumpInLiquid(FluidTags.LAVA)`。
+            // `MagmaCube.jumpInLiquid(FluidTags.LAVA)`.
+            super::slime::magma_jump_in_lava(me, mob);
+        } else if water_jump || (is_in_lava(me, mob) && (!me.on_ground || deep_lava)) {
             jump_in_liquid(me, mob);
         } else if (me.on_ground || (in_water && fluid <= threshold)) && mob.no_jump_delay == 0 {
-            if matches!(
-                mob.mob_type,
-                super::MobType::Slime | super::MobType::SulfurCube
-            ) {
+            if mob.mob_type.is_cube_mob() {
                 super::slime::jump_from_ground(me, mob, ctx.blocks());
             } else {
                 jump_from_ground(me, mob, ctx.blocks());
@@ -2290,7 +2299,7 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         if !mob.fox.is_sleeping() {
             look_control_tick(me, mob);
         }
-    } else if mob.mob_type == super::MobType::Slime {
+    } else if mob.mob_type.is_slime_like() {
         super::slime::move_control_tick(me, mob);
         look_control_tick(me, mob);
     } else if mob.mob_type == super::MobType::SulfurCube {
@@ -2397,6 +2406,9 @@ fn tick_brains(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, decision
     }
     if mob.mob_type == super::MobType::Bee {
         super::bee::custom_server_ai_step(me, mob, ctx);
+    }
+    if mob.mob_type == super::MobType::ZombifiedPiglin {
+        super::zombified_piglin::custom_server_ai_step(me, mob, ctx);
     }
     if mob.mob_type == super::MobType::Ocelot {
         super::ocelot::custom_server_ai_step(mob);
@@ -3614,8 +3626,12 @@ pub(super) fn is_invulnerable_to(me: &Entity, mob: &Mob, source: &DamageSource) 
     let digging_invulnerable = mob.mob_type == super::MobType::Warden
         && mob.warden.pose.is_digging_or_emerging()
         && !source.kind.bypasses_invulnerability();
+    // `Entity.isInvulnerableToBase`：`fireImmune()` 的类型对 `#is_fire` 伤害无敌。
+    // `Entity.isInvulnerableToBase`: a `fireImmune()` type ignores `#is_fire` damage.
+    let fire_immune = mob.mob_type.fire_immune() && source.kind.is_fire();
     me.removed
         || digging_invulnerable
+        || fire_immune
         || ((mob.invulnerable || mob.invulnerable_time > 0)
             && !source.kind.bypasses_invulnerability()
             && !source.creative_player)
@@ -4065,9 +4081,11 @@ pub(crate) fn do_hurt_target(
             me.delta.x *= 0.6;
             me.delta.z *= 0.6;
         }
-        // `CaveSpider.doHurtTarget`：打中之后按难度给中毒。
-        // `CaveSpider.doHurtTarget`: poison the target after a landed hit.
-        if hurt && let Some(effect) = super::bee::poison_instance(mob, ctx.blocks().difficulty()) {
+        // `CaveSpider.doHurtTarget`：打中之后按难度给中毒；`WitherSkeleton.doHurtTarget`
+        // 打中之后给 200 刻凋零。
+        // `CaveSpider.doHurtTarget`: poison the target after a landed hit;
+        // `WitherSkeleton.doHurtTarget`: 200 ticks of wither after a landed hit.
+        if hurt && let Some(effect) = hit_effect(mob, ctx.blocks().difficulty()) {
             ctx.emit(
                 Command::AddPlayerEffect {
                     target,
@@ -4086,7 +4104,7 @@ pub(crate) fn do_hurt_target(
                 .equipment
                 .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
                 .is_empty()
-            && me.remaining_fire_ticks > 0
+            && is_on_fire(me, mob)
         {
             let difficulty = ctx.blocks().effective_difficulty(me.block_position());
             if me.random.next_float() < difficulty * 0.3 {
@@ -4163,7 +4181,7 @@ pub(crate) fn do_hurt_target(
                 target,
                 source,
                 amount,
-                on_hit: super::bee::poison_instance(mob, ctx.blocks().difficulty()),
+                on_hit: hit_effect(mob, ctx.blocks().difficulty()),
             },
             me,
         );
@@ -4195,6 +4213,31 @@ pub(crate) fn do_hurt_target(
             play_sound(me, mob, "minecraft:entity.bee.sting", 1.0, 1.0);
         }
     }
+}
+
+/// `Entity.isOnFire()` 的服务端那一半：不防火且还在着火。防火的类型恒为假（岩浆怪另外
+/// 覆写成假，结果一样）。
+///
+/// The server half of `Entity.isOnFire()`: not fire immune and still burning. Always false
+/// for fire-immune types (the magma cube's own override agrees).
+pub(super) fn is_on_fire(me: &Entity, mob: &Mob) -> bool {
+    !mob.mob_type.fire_immune() && me.remaining_fire_ticks > 0
+}
+
+/// 近战打中以后挂到目标身上的效果：洞穴蜘蛛 / 蜜蜂的中毒（按难度），凋灵骷髅的
+/// `MobEffectInstance(WITHER, 200)`。
+///
+/// The effect a landed melee hit puts on the target: the cave spider / bee poison (by
+/// difficulty) or the wither skeleton's `MobEffectInstance(WITHER, 200)`.
+fn hit_effect(mob: &Mob, difficulty: i32) -> Option<super::effects::EffectInstance> {
+    if mob.mob_type == super::MobType::WitherSkeleton {
+        return Some(super::effects::EffectInstance::with_amplifier(
+            mob_effect::WITHER,
+            200,
+            0,
+        ));
+    }
+    super::bee::poison_instance(mob, difficulty)
 }
 
 /// 落地 `Command::HurtPlayer`（并行驱动的缓冲命令）：能当场落地就当场落地，
@@ -4296,6 +4339,28 @@ fn award_kill_score(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source:
 
 fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
     mob.dead = true;
+    // `killer.killedEntity(level, this, source)` 在 `ENTITY_DIE` 和掉落之前：闪电苦力怕
+    // （`Creeper.killedEntity`）按 `charged_creeper/root` 给受害者掉一个头颅，每只苦力怕
+    // 只掉一次。
+    // `killer.killedEntity(level, this, source)` runs before `ENTITY_DIE` and the drops: a
+    // powered creeper (`Creeper.killedEntity`) drops a head from `charged_creeper/root`,
+    // once per creeper.
+    if source.charged_creeper
+        && let Some(creeper) = source.attacker
+    {
+        ctx.emit(
+            Command::ChargedCreeperSkull {
+                creeper,
+                request: super::EntityLootRequest::new(
+                    "minecraft:charged_creeper/root",
+                    me,
+                    mob,
+                    None,
+                ),
+            },
+            me,
+        );
+    }
     // `LivingEntity.die` 在掉落之前发 `ENTITY_DIE`：上下文的 `sourceEntity` 是死者，
     // 附近的幽匿催发体用它换经验充能。命令在伤害命令之后落地，但仍在同刻。
     // `LivingEntity.die` posts `ENTITY_DIE` before drops; catalyst listeners turn
@@ -4398,9 +4463,10 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         }
         return;
     }
-    if mob.mob_type == super::MobType::Slime {
-        // `Slime.setSize` 把 `xpReward` 设成大小；史莱姆没有装备加成。
-        // `Slime.setSize` sets `xpReward` to the size; slimes carry no equipment bonus.
+    if mob.mob_type.is_slime_like() {
+        // `Slime.setSize` / `MagmaCube.setSize` 把 `xpReward` 设成大小；没有装备加成。
+        // `Slime.setSize` / `MagmaCube.setSize` set `xpReward` to the size; no equipment
+        // bonus.
         mob.events.push(MobEvent::Death);
         if drops {
             ctx.emit(
@@ -4435,13 +4501,25 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
     } else {
         (f64::from(mob.mob_type.xp_reward()) * 2.5) as i32
     };
-    let experience = if by_player && drops { base } else { 0 };
+    let mut experience = if by_player && drops { base } else { 0 };
     mob.events.push(MobEvent::Death);
     if drops {
         ctx.emit(
             Command::DropMobLoot(super::MobDeathLoot::new(me, mob, source)),
             me,
         );
+        // 僵尸一支（僵尸猪灵的金剑、生成时的盔甲、捡来的东西）：`Mob.dropCustomDeathLoot`
+        // 按槽位掉装备，`Mob.getBaseExperienceReward` 再给剩下的每件加经验（只在真给经验时取数）。
+        // The zombie branch (a zombified piglin's golden sword, spawn armour, picked-up
+        // items): `Mob.dropCustomDeathLoot` drops equipment by slot, then
+        // `Mob.getBaseExperienceReward` adds experience per remaining item (drawn only when
+        // experience is actually awarded).
+        if mob.mob_type.is_zombie() {
+            super::skeleton_drops::drop_equipment(me, mob, ctx, source, by_player);
+            if experience > 0 {
+                experience += super::skeleton_drops::equipment_experience(mob, &mut me.random);
+            }
+        }
         // `WitherBoss.dropCustomDeathLoot`：战利品表是空的，额外掉一颗下界之星。
         // `WitherBoss.dropCustomDeathLoot`: the loot table is empty; drop a nether star.
         if mob.mob_type == super::MobType::Wither {
