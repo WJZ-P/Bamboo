@@ -686,7 +686,7 @@ pub(crate) fn apply_effects_from_blocks(me: &mut Entity, mob: &mut Mob, ctx: &mu
         let state = ctx.blocks().block_state(pos);
         step_on(me, mob, ctx, pos, state);
     }
-    let was_on_fire = me.remaining_fire_ticks > 0;
+    let was_on_fire = living::is_on_fire(me.remaining_fire_ticks, mob);
     let was_freezing = mob.ticks_frozen > 0;
     let fire_before = me.remaining_fire_ticks;
     let movements = std::mem::take(&mut me.final_movements);
@@ -712,13 +712,18 @@ pub(crate) fn apply_effects_from_blocks(me: &mut Entity, mob: &mut Mob, ctx: &mu
     if raining {
         me.remaining_fire_ticks = me.remaining_fire_ticks.min(0);
     }
-    if (was_on_fire && me.remaining_fire_ticks <= 0) || (was_freezing && mob.ticks_frozen <= 0) {
+    let on_fire = living::is_on_fire(me.remaining_fire_ticks, mob);
+    if (was_on_fire && !on_fire) || (was_freezing && mob.ticks_frozen <= 0) {
         // `playEntityOnFireExtinguishedSound`：两个 `nextFloat`。
         me.random.next_float();
         me.random.next_float();
     }
+    // `!isOnFire() && !increased` → `setRemainingFireTicks(-getFireImmuneTicks())`（生物是 0）。
+    // 防火的类型 `isOnFire()` 恒假，烈焰人蓄力时恒真。
+    // `!isOnFire() && !increased` → `setRemainingFireTicks(-getFireImmuneTicks())` (0 for
+    // mobs). Fire-immune types are never on fire; a charged blaze always is.
     let gained = me.remaining_fire_ticks > fire_before;
-    if me.remaining_fire_ticks <= 0 && !gained {
+    if !living::is_on_fire(me.remaining_fire_ticks, mob) && !gained {
         me.remaining_fire_ticks = 0;
     }
 }
@@ -783,6 +788,12 @@ fn run_action(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, action: A
             }
         }
         Action::Effect(EffectType::ClearFreeze) => mob.ticks_frozen = 0,
+        // `BaseFireBlock.fireIgnite` / `Entity.lavaIgnite` / `Entity.lavaHurt` 都先看
+        // `fireImmune()`：防火的类型三样都跳过。
+        // `BaseFireBlock.fireIgnite`, `Entity.lavaIgnite` and `Entity.lavaHurt` all check
+        // `fireImmune()` first; fire-immune types skip all three.
+        Action::Effect(EffectType::FireIgnite | EffectType::LavaIgnite) | Action::LavaHurt
+            if mob.mob_type.fire_immune() => {}
         Action::Effect(EffectType::FireIgnite) => {
             if me.remaining_fire_ticks < 0 {
                 me.remaining_fire_ticks += 1;
@@ -792,11 +803,7 @@ fn run_action(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, action: A
             }
         }
         Action::Effect(EffectType::LavaIgnite) => {
-            // `Entity.lavaIgnite`：`fireImmune()` 直接返回。
-            // `Entity.lavaIgnite`: returns at once when `fireImmune()`.
-            if !mob.mob_type.fire_immune() {
-                ignite_for_ticks(me, mob, mth::floor_f32(15.0 * 20.0));
-            }
+            ignite_for_ticks(me, mob, mth::floor_f32(15.0 * 20.0));
         }
         Action::Effect(EffectType::Extinguish) => {
             me.remaining_fire_ticks = me.remaining_fire_ticks.min(0);
@@ -810,9 +817,6 @@ fn run_action(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, action: A
                 damage,
             );
         }
-        // `Entity.lavaHurt`：`fireImmune()` 直接返回，连受伤也不试。
-        // `Entity.lavaHurt`: returns at once when `fireImmune()`, without trying to hurt.
-        Action::LavaHurt if mob.mob_type.fire_immune() => {}
         Action::LavaHurt => {
             let hurt = living::hurt_server(
                 me,

@@ -475,6 +475,12 @@ pub fn place_processed(
             // diverges from vanilla.
             let nbt = match &block.nbt {
                 None => None,
+                // `BlockEntity blockEntity = level.getBlockEntity(blockPos)` 为空（写下的
+                // 方块没有方块实体）时整段跳过：不取种子，也不 `loadWithComponents`。
+                // `level.getBlockEntity(blockPos)` is null when the written block has no
+                // block entity, and the whole branch is skipped: no seed draw, no
+                // `loadWithComponents`.
+                Some(_) if !has_block_entity(state_out) => None,
                 Some(tag) if is_randomizable_container(&block.state.name) => {
                     // `StructureTemplate.placeInWorld` 对每个 `RandomizableContainer` 都取一次
                     // `nextLong` 写进模板 nbt，不看有没有 `LootTable`（试炼密室里只有
@@ -703,6 +709,15 @@ fn with_waterlogged(state: u32, value: bool) -> Option<u32> {
         "waterlogged",
         if value { "true" } else { "false" },
     )
+}
+
+/// 这个状态的方块有没有方块实体（`EntityBlock`），也就是写下之后 `level.getBlockEntity`
+/// 能不能拿到东西。
+///
+/// Whether this state's block has a block entity (`EntityBlock`), i.e. whether
+/// `level.getBlockEntity` finds one once it is written.
+pub(crate) fn has_block_entity(state: u32) -> bool {
+    mc_bamboo_data::block_of_state(state).is_some_and(|block| block.block_entity_type.is_some())
 }
 
 /// 这个方块是不是 `RandomizableContainer`（官方实现该接口的 8 个方块实体类）。
@@ -1611,8 +1626,9 @@ mod tests {
             "a chest must get LootTableSeed"
         );
 
-        // 石头 + nbt：不是随机容器，不写 `LootTableSeed`、不取数。
-        // Stone with nbt: not a container, so no `LootTableSeed` and no draw.
+        // 石头 + nbt：没有方块实体（官方 `getBlockEntity` 为空），nbt 不落地、不取数。
+        // Stone with nbt: no block entity (vanilla's `getBlockEntity` is null), so the nbt
+        // goes nowhere and nothing is drawn.
         let blocks = vec![PlaceBlock {
             pos: (0, 0, 0),
             state: BlockStateSpec::parse_str("minecraft:stone").unwrap(),
@@ -1621,12 +1637,9 @@ mod tests {
         let mut world = World::default();
         let placed = place_processed(&blocks, bb, 0, 0, &random, None, &mut world).unwrap();
         let (_, saved) = &placed.placed[0];
-        let Tag::Compound(entries) = saved.as_ref().unwrap() else {
-            panic!("saved nbt must be a compound");
-        };
         assert!(
-            !entries.iter().any(|(key, _)| key == "LootTableSeed"),
-            "stone must not get LootTableSeed"
+            saved.is_none(),
+            "stone has no block entity to load: {saved:?}"
         );
         // 两次调用的取数次数不同：第一次多取了 1 次，所以同一个 `random` 的后续值不同。
         // The draw counts differ, so the same `random` yields a different next value.
@@ -1893,12 +1906,16 @@ mod tests {
         );
     }
 
-    /// 不是随机容器的方块也会把 nbt 交给 `set_block_entity`，只是不带 `LootTableSeed`。
+    /// 官方 `placeInWorld` 只在 `level.getBlockEntity(pos)` 不为空时 `loadWithComponents`：
+    /// 带 nbt 的方块实体方块（不是随机容器的告示牌也算）交给 `set_block_entity`，带 nbt 却
+    /// 没有方块实体的状态（石头）不交，也不取随机数。
     ///
-    /// A non-container block also hands its nbt to `set_block_entity`, just without
-    /// `LootTableSeed`.
+    /// Vanilla `placeInWorld` only calls `loadWithComponents` when
+    /// `level.getBlockEntity(pos)` is non-null: a block-entity block with nbt (a sign, which
+    /// is no randomizable container, included) reaches `set_block_entity`; a state with nbt
+    /// but no block entity (stone) does not, and draws no random number either.
     #[test]
-    fn place_processed_hands_nbt_for_plain_blocks_too() {
+    fn place_processed_hands_nbt_only_to_block_entities() {
         use super::{BlockWriter, PlaceBlock, place_processed};
         use crate::structure::processor::BlockStateSpec;
         use mc_bamboo_nbt::Tag;
@@ -1924,6 +1941,8 @@ mod tests {
             max_z: 10,
         };
         let blocks = vec![
+            // 有 nbt、没有方块实体：官方 `getBlockEntity` 为空，跳过。
+            // Nbt but no block entity: vanilla's `getBlockEntity` is null, skipped.
             PlaceBlock {
                 pos: (0, 0, 0),
                 state: BlockStateSpec::parse_str("minecraft:stone").unwrap(),
@@ -1939,11 +1958,29 @@ mod tests {
                 state: BlockStateSpec::parse_str("minecraft:stone").unwrap(),
                 nbt: None,
             },
+            // 有方块实体、不是随机容器：照样交 nbt。
+            // A block entity that is no randomizable container still gets its nbt.
+            PlaceBlock {
+                pos: (2, 0, 0),
+                state: BlockStateSpec::parse_str("minecraft:oak_sign").unwrap(),
+                nbt: Some(Tag::Compound(vec![("is_waxed".to_owned(), Tag::Byte(1))])),
+            },
         ];
         let random = crate::random::Random::Legacy(mc_bamboo_blocks::LegacyRandom::new(0));
         let mut world = World::default();
-        place_processed(&blocks, bb, 0, 0, &random, None, &mut world).unwrap();
-        assert_eq!(world.entities, 1, "only the block with nbt");
+        let placed = place_processed(&blocks, bb, 0, 0, &random, None, &mut world).unwrap();
+        assert_eq!(world.entities, 1, "only the sign has a block entity");
+        assert!(
+            placed
+                .placed
+                .iter()
+                .all(|(pos, nbt)| nbt.is_some() == (*pos == (2, 0, 0)))
+        );
+        assert_eq!(
+            random.next_long(),
+            crate::random::Random::Legacy(mc_bamboo_blocks::LegacyRandom::new(0)).next_long(),
+            "no seed is drawn for the stone"
+        );
     }
 
     /// 完整链路：模板 → processor 链 → 写入，只写 `chunk_bb` 内的位置，且写出的状态

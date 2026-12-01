@@ -468,14 +468,15 @@ fn set_automatic(region: &mut Region, pos: BlockPos, automatic: bool) {
 
 /// 世界里的 `CommandBlockEntity.loadAdditional`（`/data merge block`、`/place` 的结构这些，
 /// 读盘时没有世界，不走这里）：最后的 `setAutomatic(auto)` 从假变成真、没通电、不是连锁型时
-/// 排刻；随后 `BlockDataAccessor.setData` 的 `setChanged` 让比较器重读。`was_automatic` 是
-/// 读之前的 `auto`。
+/// 排刻。`/data` 随后的 `setChanged` 由 `block_entity_cell::set_data` 统一做。`was_automatic`
+/// 是读之前的 `auto`。
 ///
 /// `CommandBlockEntity.loadAdditional` inside a world (`/data merge block`, `/place`
 /// templates; a disk load has no world and does not come here): its final
 /// `setAutomatic(auto)` schedules a tick when going from false to true, unpowered and not a
-/// chain block; then the `setChanged` of `BlockDataAccessor.setData` lets comparators re-read.
-/// `was_automatic` is `auto` before the load.
+/// chain block. The `setChanged` that follows for `/data` is done by
+/// `block_entity_cell::set_data` for every block entity. `was_automatic` is `auto` before the
+/// load.
 pub(crate) fn after_load(region: &mut Region, pos: BlockPos, was_automatic: bool) {
     let Some(state) = state_at(region, pos) else {
         return;
@@ -493,9 +494,6 @@ pub(crate) fn after_load(region: &mut Region, pos: BlockPos, was_automatic: bool
     {
         with_packet_world(region, |world| schedule_command_tick(world, pos));
     }
-    with_packet_world(region, |world| {
-        world.update_neighbour_for_output_signal(pos, state.block());
-    });
 }
 
 /// 读之前的 `auto`，给 [`after_load`]。没有记录时按刚建好的实体（连锁型是真）。

@@ -626,31 +626,16 @@ fn starts_from_tag(
             }
             StartPieces::Jigsaw(jigsaw_pieces)
         } else {
-            // 代码生成 / 模板结构：布局 `Piece` 的子类 extras 从存档原样带回。
-            let layout = loaded
-                .pieces
-                .iter()
-                .map(|piece| {
-                    let mut layout = mc_bamboo_worldgen::structure::pieces::Piece::plain(
-                        &piece.id,
-                        [
-                            piece.bb.min_x,
-                            piece.bb.min_y,
-                            piece.bb.min_z,
-                            piece.bb.max_x,
-                            piece.bb.max_y,
-                            piece.bb.max_z,
-                        ],
-                        piece.gen_depth,
-                    );
-                    layout.o = piece.orientation;
-                    for (key, value) in &piece.extras {
-                        layout.extras.insert(key.clone(), extra_from_tag(value));
-                    }
-                    layout
-                })
-                .collect();
-            StartPieces::Layout(layout)
+            // 代码生成 / 模板结构：按官方 `StructurePiece(type, tag)` 换回生成时的布局件。
+            // Code-built / template structures: back to the generated layout pieces as
+            // vanilla `StructurePiece(type, tag)` reads them.
+            StartPieces::Layout(
+                loaded
+                    .pieces
+                    .iter()
+                    .map(save::loaded_piece_to_layout)
+                    .collect(),
+            )
         };
         out.insert(WorldStructureStart {
             structure: structure.clone(),
@@ -1492,23 +1477,6 @@ fn loaded_piece_tag(piece: &save::LoadedPiece) -> Tag {
     Tag::Compound(entries)
 }
 
-/// 存档标签 → 布局 `Piece.extras` 的类型化值。
-///
-/// Save tag → typed `Piece.extras` value.
-fn extra_from_tag(tag: &Tag) -> mc_bamboo_worldgen::structure::pieces::Extra {
-    use mc_bamboo_worldgen::structure::pieces::Extra;
-    match tag {
-        Tag::Byte(v) => Extra::Byte(*v),
-        Tag::Int(v) => Extra::Int(*v),
-        Tag::Float(v) => Extra::Float(*v),
-        Tag::String(v) => Extra::Str(v.clone()),
-        Tag::Short(v) => Extra::Int(i32::from(*v)),
-        Tag::Long(v) => Extra::Int(*v as i32),
-        Tag::Double(v) => Extra::Float(*v as f32),
-        _ => Extra::Str(String::new()),
-    }
-}
-
 fn start_input(
     start: &WorldStructureStart,
     adjustment: beardifier::TerrainAdjustment,
@@ -1782,6 +1750,103 @@ mod tests {
             neighbour_after.by_structure.keys().collect::<Vec<_>>()
         );
         clear_disk_structures();
+    }
+
+    /// 雪屋、废弃传送门、沉船、海底废墟这四种模板结构件存盘再读回一件不少：读回的起点
+    /// 重新编码，`structures` 标签和读盘前逐字节相同。以前这四个 id 不在读盘认识的表里，
+    /// 读回的起点没有结构件。
+    ///
+    /// Starts made of the four template pieces (igloo, ruined portal, shipwreck, ocean
+    /// ruin) survive a save and reload whole: re-encoding the reloaded starts gives the
+    /// same `structures` tag byte for byte. These ids used to be missing from the table
+    /// loading accepts, so the reloaded starts had no pieces.
+    #[test]
+    fn template_piece_starts_survive_a_disk_round_trip() {
+        let config = normal(2);
+        for (structures, piece) in [
+            (&["minecraft:igloo"][..], "minecraft:iglu"),
+            (
+                &[
+                    "minecraft:ruined_portal",
+                    "minecraft:ruined_portal_desert",
+                    "minecraft:ruined_portal_jungle",
+                    "minecraft:ruined_portal_swamp",
+                    "minecraft:ruined_portal_mountain",
+                    "minecraft:ruined_portal_ocean",
+                ][..],
+                "minecraft:rupo",
+            ),
+            (
+                &["minecraft:shipwreck", "minecraft:shipwreck_beached"][..],
+                "minecraft:shipwreck",
+            ),
+            (
+                &["minecraft:ocean_ruin_cold", "minecraft:ocean_ruin_warm"][..],
+                "minecraft:orp",
+            ),
+        ] {
+            assert_layout_round_trip(&config, structures, piece);
+        }
+    }
+
+    /// 代码生成的结构件读回时照官方 `setOrientation(O)` 恢复 rotation / mirror，废弃矿井房间
+    /// 的 `Entrances` 也回到布局里：放置阶段在读盘之后的区块里读的就是这些字段。
+    ///
+    /// Code-built pieces get their rotation / mirror back through vanilla's
+    /// `setOrientation(O)` on load, and mineshaft rooms their `Entrances`: placement in
+    /// chunks generated after a reload reads exactly these fields.
+    #[test]
+    fn code_built_piece_starts_survive_a_disk_round_trip() {
+        let config = normal(2);
+        for (structure, piece) in [
+            ("minecraft:mineshaft", "minecraft:msroom"),
+            ("minecraft:desert_pyramid", "minecraft:tedp"),
+            ("minecraft:swamp_hut", "minecraft:tesh"),
+            ("minecraft:buried_treasure", "minecraft:btp"),
+        ] {
+            assert_layout_round_trip(&config, &[structure], piece);
+        }
+    }
+
+    /// 找离原点最近的一个 `structures` 起点（要含 `piece` 这种结构件），存盘再读回：布局件
+    /// 逐字段相同，重新编码和读盘前逐字节相同。
+    ///
+    /// Find the start of `structures` nearest the origin (it must hold a `piece`), save
+    /// and reload it: the layout pieces match field for field and re-encode to the same
+    /// bytes.
+    fn assert_layout_round_trip(config: &WorldGenConfig, structures: &[&str], piece: &str) {
+        let names: Vec<String> = structures.iter().map(|name| (*name).to_owned()).collect();
+        let pos = find_nearest_map_structure(
+            config,
+            &names,
+            mc_bamboo_core::BlockPos::new(0, 64, 0),
+            100,
+            false,
+        )
+        .unwrap_or_else(|| panic!("no {piece} near the origin"));
+        let (cx, cz) = (pos.x >> 4, pos.z >> 4);
+        let original = structure_data(config, cx, cz).unwrap();
+        assert!(
+            original.starts.by_structure.values().any(|start| matches!(
+                &start.pieces,
+                StartPieces::Layout(pieces) if pieces.iter().any(|p| p.id == piece)
+            )),
+            "chunk {cx} {cz} has a {piece} start"
+        );
+        install_disk_structures(config, cx, cz, Some(&original.tag));
+        let restored = structure_starts(config, cx, cz);
+        clear_disk_structures();
+        let restored = restored.unwrap();
+        // 读回的布局件和生成时逐字段相同（放置阶段读的 rotation / mirror 也算），再编码
+        // 回去和读盘前逐字节相同。
+        // The reloaded layout pieces equal the generated ones field for field (rotation /
+        // mirror read by placement included), and re-encode to the same bytes.
+        assert_eq!(
+            restored.by_structure, original.starts.by_structure,
+            "{piece} at chunk {cx} {cz}"
+        );
+        let again = encode_structures(config, &restored, &original.references).unwrap();
+        assert_eq!(again, original.tag, "{piece} at chunk {cx} {cz}");
     }
 
     /// 同一组区块按不同顺序、清不清缓存，结果逐字节相同（缓存只影响速度）。

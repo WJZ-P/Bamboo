@@ -69,6 +69,7 @@ mod lightning;
 mod llama_spit;
 mod natural_spawn;
 mod nautilus;
+mod nether_mob;
 mod ominous_item_spawner;
 mod patrol_spawn;
 mod phantom;
@@ -293,6 +294,7 @@ enum Line {
     WitherArrow(Box<wither::WitherArrowCase>),
     WitherDestroy(Box<wither::WitherDestroyCase>),
     Breeze(Box<breeze::BreezeCase>),
+    NetherMob(Box<nether_mob::NetherMobCase>),
     Allay(Box<allay::AllayCase>),
     AllaySave(allay::AllaySaveCase),
     ArmorStandSave(armor_stand::ArmorStandSaveCase),
@@ -1954,10 +1956,15 @@ impl Level for MobLevel {
             view
         });
         let attacker = source.attacker.and_then(player).or(typed);
+        // 直接实体是正在落地的投射物时按伤害来源带的类型建（大火球打死恶魂掉唱片要它）。
+        // A projectile landing its hit is built from the type the source carries (the
+        // ghast's disc needs the large fireball).
         let direct = source.direct.and_then(player).or_else(|| {
-            source
-                .projectile_motion
-                .map(|_| EntityView::new(entity_type::ARROW))
+            source.direct_type.map(EntityView::new).or_else(|| {
+                source
+                    .projectile_motion
+                    .map(|_| EntityView::new(entity_type::ARROW))
+            })
         });
         let last_damage_player = match loot.recent_player {
             Some(uuid) => self
@@ -2603,6 +2610,7 @@ impl Report {
                 Line::WitherArrow(case) => self.replay_wither_arrow(&case),
                 Line::WitherDestroy(case) => self.replay_wither_destroy(&case),
                 Line::Breeze(case) => self.replay_breeze(&case),
+                Line::NetherMob(case) => self.replay_nether_mob(&case),
                 Line::Allay(case) => self.replay_allay(&case),
                 Line::AllaySave(case) => self.replay_allay_save(&case),
                 Line::ArmorStandSave(case) => self.replay_armor_stand_save(&case),
