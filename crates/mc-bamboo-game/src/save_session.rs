@@ -27,6 +27,8 @@ use mc_bamboo_storage::{
 };
 use tracing::{info, warn};
 
+use mc_bamboo_core::DimId;
+
 use crate::{global::Global, inbound::PlayerId, save_data::StartupData};
 
 /// 一份交给 IO 线程写的独立文件：世界线程只编出字节，不碰磁盘（R5）。
@@ -87,6 +89,12 @@ pub struct SaveSession {
     /// Rules from the loaded `game_rules.dat` that the default feature set disables,
     /// appended verbatim on save.
     unmodelled_game_rules: Vec<(String, mc_bamboo_nbt::Tag)>,
+    /// 下界、末地开服时读回的 `raids.dat`（下标 `DimId::index() - 1`）。那个维度一个岛都没有
+    /// 时存盘原样写回它。
+    ///
+    /// The nether's and end's `raids.dat` read at start-up (indexed by
+    /// `DimId::index() - 1`), written back as is while the dimension has no island.
+    elsewhere_raids: [mc_bamboo_blocks::entity::raid::Raids; 2],
 }
 
 /// 开服时读回所有 `data/<命名空间>/command_storage.dat`。
@@ -158,6 +166,14 @@ impl SaveSession {
     pub fn open(root: &std::path::Path) -> io::Result<(Self, LevelSource)> {
         let dir = WorldDir::new(root);
         dir.create_layout()?;
+        // 三个维度一直存在（多维度设计稿第 14 节）：官方每个 `ServerLevel` 开服就建自己的
+        // 维度目录和 `data/`，下界和末地也一样。
+        // All three dimensions always exist (dimension design section 14):
+        // vanilla builds every `ServerLevel`'s dimension folder and `data/` at
+        // start-up, the nether's and end's too.
+        for dim in [DimId::Nether, DimId::End] {
+            dir.create_dimension_layout(dim)?;
+        }
         let lock = SessionLock::acquire(&dir)?;
         let loaded = load_level_data(&dir);
         // 只支持一个版本：区块解码只认当前的 `DataVersion`。别的版本存的世界硬开，
@@ -223,7 +239,21 @@ impl SaveSession {
             stopwatches: read_saved_data(&dir, "minecraft:stopwatches"),
             scheduled_events: read_saved_data(&dir, "minecraft:scheduled_events"),
             chunk_tickets: read_saved_data_at(&dir.chunk_tickets(mc_bamboo_core::DimId::Overworld)),
+            elsewhere: [DimId::Nether, DimId::End].map(|dim| crate::save_data::DimensionStartup {
+                world_border: read_saved_data_at(&dir.world_border_dat(dim)),
+                chunk_tickets: read_saved_data_at(&dir.chunk_tickets(dim)),
+            }),
         };
+        // 下界、末地的 `raids.dat`：那两个维度的岛（有的话）存盘时汇总自己的；一个岛都没有
+        // 时原样写回读到的这一份，不会因为维度空着把它清掉。
+        // The nether's and end's `raids.dat`: their islands (if any) roll up
+        // their own at save time; with no island the loaded copy is written
+        // back as is, so an empty dimension never wipes it.
+        let elsewhere_raids = [DimId::Nether, DimId::End].map(|dim| {
+            read_saved_data_at(&dir.raids_dat(dim))
+                .map(|tag| mc_bamboo_blocks::entity::raid::Raids::from_tag(&tag))
+                .unwrap_or_default()
+        });
         let loaded_level = matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback);
         // 世界生成设置（种子 + 维度生成器）存在 `data/` 里；有存档就以存档为准，
         // 这样空 `level-seed` 的随机种子在重启后仍指向同一个世界（官方行为）。
@@ -261,6 +291,7 @@ impl SaveSession {
                 stored_world_gen_tag,
                 world_gen: crate::world_options::WorldGenConfig::default(),
                 unmodelled_game_rules,
+                elsewhere_raids,
             },
             loaded.source,
         ))
@@ -434,16 +465,61 @@ impl SaveSession {
         // `Raids.TYPE` 存在维度的 `data/minecraft/raids.dat`，每岛的袭击汇总成一份。
         // `Raids.TYPE` lives in the dimension's `data/minecraft/raids.dat`; every
         // island's raids are rolled up.
+        let overworld_raids: Vec<(u32, mc_bamboo_blocks::entity::raid::Raids)> = islands
+            .iter()
+            .filter(|(id, _)| crate::island::dim_of(*id) == DimId::Overworld)
+            .cloned()
+            .collect();
         files.push(EncodedFile {
             path: self.dir.raids_dat(mc_bamboo_core::DimId::Overworld),
             backup: None,
-            bytes: encode_saved_data(&crate::save_data::raids_tag(islands))?,
+            bytes: encode_saved_data(&crate::save_data::raids_tag(&overworld_raids))?,
         });
         files.push(EncodedFile {
             path: self.dir.chunk_tickets(mc_bamboo_core::DimId::Overworld),
             backup: None,
             bytes: encode_saved_data(&crate::save_data::chunk_tickets_tag(&global.forced_chunks))?,
         });
+        // 下界、末地各自的 `data/minecraft/`（多维度设计稿第 4 节）：官方每个维度的
+        // `SavedDataStorage` 开服时 `computeIfAbsent` 出边界、袭击和票表并标脏，所以第一次存盘
+        // 三个维度都写这三份。主世界的三份在上面，顺序不变。
+        // The nether's and end's own `data/minecraft/` (dimension design
+        // section 4): each dimension's `SavedDataStorage` creates the border,
+        // raids and tickets through `computeIfAbsent` at start-up and marks
+        // them dirty, so the first save writes all three for every dimension.
+        // The overworld's three are above, in their old order.
+        for (dim, loaded_raids) in [DimId::Nether, DimId::End]
+            .into_iter()
+            .zip(&self.elsewhere_raids)
+        {
+            files.push(EncodedFile {
+                path: self.dir.world_border_dat(dim),
+                backup: None,
+                bytes: encode_saved_data(&crate::save_data::world_border_tag(
+                    &global.world_border_of(dim).export_settings(),
+                ))?,
+            });
+            let mut raids: Vec<(u32, mc_bamboo_blocks::entity::raid::Raids)> = islands
+                .iter()
+                .filter(|(id, _)| crate::island::dim_of(*id) == dim)
+                .cloned()
+                .collect();
+            if raids.is_empty() {
+                raids.push((crate::island::home_of(dim), loaded_raids.clone()));
+            }
+            files.push(EncodedFile {
+                path: self.dir.raids_dat(dim),
+                backup: None,
+                bytes: encode_saved_data(&crate::save_data::raids_tag(&raids))?,
+            });
+            files.push(EncodedFile {
+                path: self.dir.chunk_tickets(dim),
+                backup: None,
+                bytes: encode_saved_data(&crate::save_data::chunk_tickets_tag(
+                    global.forced_in(dim),
+                ))?,
+            });
+        }
         // 官方 `CommandStorage.Container.CODEC`：每个命名空间一份
         // `data/<ns>/command_storage.dat`，`set()` 标脏，官方只在
         // `SavedDataStorage.saveAndJoin` 写脏的命名空间。Bamboo 的 `save-all`

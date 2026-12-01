@@ -436,7 +436,7 @@ impl World {
         self.master.host.has_topology()
             && self
                 .islands
-                .island_of_chunk(chunk)
+                .island_of_chunk_in(crate::island::dim_of(to), chunk)
                 .is_some_and(|holder| holder != to)
     }
 
@@ -454,7 +454,10 @@ impl World {
         }
         let mut moved = 0;
         for (from, id, chunk) in crossing {
-            let Some(to) = self.master.host.island_of(chunk) else {
+            // 跨岛只在同一个维度里：按玩家所在岛的维度的宿主找新岛。
+            // Crossing stays within a dimension: the host of the player's
+            // island's dimension names the new island.
+            let Some(to) = self.master.host.of(from).island_of(chunk) else {
                 continue;
             };
             if to == from {
@@ -560,7 +563,10 @@ impl World {
             if region.chunks.is_loaded(chunk) {
                 continue;
             }
-            if let Some(to) = self.islands.island_of_chunk(chunk) {
+            if let Some(to) = self
+                .islands
+                .island_of_chunk_in(crate::island::dim_of(from), chunk)
+            {
                 strays.entry(to).or_default().insert(chunk);
             }
         }
@@ -587,7 +593,7 @@ impl World {
     /// Move one player (and the tables that follow players) from island
     /// `from` to island `to`: a departure and an arrival.
     fn move_player(&mut self, from: RegionId, to: RegionId, id: PlayerId, chunk: ChunkPos) {
-        let origin = self.master.host.island_origin(to, chunk);
+        let origin = self.master.host.of(to).island_origin(to, chunk);
         let source = self.islands.get_mut(from).expect("在表里");
         // 只装这名玩家的小岛：随机源用不上（合进目标岛时丢掉）。
         // 玩家骑着的整棵树单独搬（直接改实体表，避免把原岛的已加载区块拆开

@@ -328,7 +328,7 @@ impl World {
         // still in the outbound ledger: replay them into the mailbox first so the
         // lookup below sees them all (the ledger is empty without a Director
         // thread, and this does nothing).
-        self.master.host.replay_ledger();
+        self.master.host.of(id).replay_ledger();
         let chunks = self.chunks_of_dead(id);
         // 家岛要换一个空的：先给空白岛重发全局快照。
         // Home is replaced by an empty one: republish to the blank island first.
@@ -450,10 +450,13 @@ impl World {
             })
             .collect();
         let mut access = island_access(self.master.drive, &mut self.islands);
+        // 判死的岛所在维度的宿主（每个维度的区块归自己的宿主管）。
+        // The dead island's dimension's host (each dimension's chunks belong to its own).
+        let host = self.master.host.of(id);
         if !ops.is_empty() {
-            self.master.host.tickets(&mut access, ops);
+            host.tickets(&mut access, ops);
         }
-        self.master.host.lose_chunks(&mut access, &chunks);
+        host.lose_chunks(&mut access, &chunks);
         self.publish_player_demand();
         // 关服时不用让别人看到离开（大家马上都被踢）。
         // Not at shutdown, where everyone is about to be kicked.
@@ -471,7 +474,10 @@ impl World {
     /// [`Self::bury`]), keeping those the Director still records on the
     /// region side, ascending.
     fn chunks_of_dead(&self, id: RegionId) -> Vec<ChunkPos> {
-        let director = self.master.host.director();
+        let Some(host) = self.master.host.get(crate::island::dim_of(id)) else {
+            return Vec::new();
+        };
+        let director = host.director();
         let mut chunks: BTreeSet<ChunkPos> = director
             .owner_records()
             .into_iter()
@@ -492,7 +498,6 @@ impl World {
         // reclaimed before delivery). Counting it as lost would drop the record
         // and the reclaim but keep the delivery, and the new island would load
         // a chunk the Director knows nothing about.
-        let host = &self.master.host;
         chunks.extend(
             host.posted_reclaims(id)
                 .into_iter()

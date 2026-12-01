@@ -168,10 +168,19 @@ pub enum Reply {
     Flushed { seq: u64, ok: bool },
 }
 
-/// 一条 IO 线程的句柄。世界线程持有，非阻塞提交、tick 开头收信箱。
+/// 一条 IO 线程的句柄。世界线程持有，非阻塞提交、tick 开头收信箱。每个维度一条
+/// （多维度设计稿 2.2）：区块、实体、POI 读写这个维度的目录；玩家存档和 `data/` 文件按
+/// 给出的路径写，玩家的写仍走主世界那一条。
+///
+/// One IO thread's handle, held by the world thread. One per dimension
+/// (dimension design 2.2): chunk, entity and POI files are that dimension's;
+/// player saves and `data/` files go to the paths given, player writes still
+/// through the overworld's thread.
 #[derive(Debug)]
 pub struct ChunkIo {
     dir: WorldDir,
+    /// 这条 IO 线程管的维度。
+    dim: DimId,
     /// 盘上已经有区块数据的坐标。启动扫一次区域文件头，写盘时更新。
     /// 世界线程只读这个内存集合来判断「盘上有没有」，不做同步磁盘 IO。
     /// Chunk positions that already have data on disk. Scanned from region
@@ -211,15 +220,30 @@ pub struct ChunkIo {
 }
 
 impl ChunkIo {
-    /// 起一条 IO 线程。`dir` 的布局由调用方（`SaveSession`）预先建好。
+    /// 这条 IO 线程管的维度。
+    ///
+    /// The dimension this IO thread serves.
+    pub fn dim(&self) -> DimId {
+        self.dim
+    }
+
+    /// 起主世界的 IO 线程（[`Self::open_in`] 的主世界那一份）。
+    ///
+    /// Start the overworld's IO thread ([`Self::open_in`] for the overworld).
     pub fn open(dir: &WorldDir) -> io::Result<Self> {
-        fs::create_dir_all(dir.region_dir(DimId::Overworld))?;
-        fs::create_dir_all(dir.entities_dir(DimId::Overworld))?;
-        fs::create_dir_all(dir.poi_dir(DimId::Overworld))?;
+        Self::open_in(dir, DimId::Overworld)
+    }
+
+    /// 给维度 `dim` 起一条 IO 线程，读写 `dir` 下这个维度的目录。缺的维度目录在这里建。
+    ///
+    /// Start an IO thread for dimension `dim`, reading and writing that
+    /// dimension's directories under `dir`; missing ones are created here.
+    pub fn open_in(dir: &WorldDir, dim: DimId) -> io::Result<Self> {
+        fs::create_dir_all(dir.region_dir(dim))?;
+        fs::create_dir_all(dir.entities_dir(dim))?;
+        fs::create_dir_all(dir.poi_dir(dim))?;
         let layout = dir.clone();
-        let known = Arc::new(Mutex::new(scan_existing_chunks(
-            &dir.region_dir(DimId::Overworld),
-        )));
+        let known = Arc::new(Mutex::new(scan_existing_chunks(&dir.region_dir(dim))));
         let (requests, rx) = mpsc::channel::<Request>();
         let (tx, results) = mpsc::channel::<Reply>();
         let dead = Arc::new(AtomicBool::new(false));
@@ -229,12 +253,28 @@ impl ChunkIo {
         let wake = Arc::new(OnceLock::new());
         let worker_wake = Arc::clone(&wake);
         let worker = thread::Builder::new()
-            .name("bamboo-chunk-io".to_owned())
+            .name(
+                match dim {
+                    DimId::Overworld => "bamboo-chunk-io",
+                    DimId::Nether => "bamboo-io-nether",
+                    DimId::End => "bamboo-io-end",
+                }
+                .to_owned(),
+            )
             .spawn(move || {
-                worker_loop(layout, rx, tx, worker_dead, worker_in_flight, worker_wake)
+                worker_loop(
+                    layout,
+                    dim,
+                    rx,
+                    tx,
+                    worker_dead,
+                    worker_in_flight,
+                    worker_wake,
+                )
             })?;
         Ok(Self {
             dir: dir.clone(),
+            dim,
             known,
             inflight: Mutex::new(HashMap::new()),
             requests,
@@ -592,10 +632,24 @@ fn scan_existing_chunks(region_dir: &Path) -> HashSet<ChunkPos> {
     out
 }
 
-/// 区域文件缓存。`kind` 0 = `region/`，1 = `entities/`。
+/// 区域文件缓存。`kind` 0 = `region/`，1 = `entities/`，2 = `poi/`，都在 `dim` 的维度目录下。
 #[derive(Default)]
 struct Cache {
     files: HashMap<(u8, RegionPos), RegionFile>,
+    /// 这条 IO 线程管的维度。
+    dim: DimId,
+}
+
+/// 维度 `dim` 下第 `kind` 类区域文件的目录（0 = `region/`，1 = `entities/`，2 = `poi/`）。
+///
+/// The directory of region-file kind `kind` under dimension `dim`
+/// (0 = `region/`, 1 = `entities/`, 2 = `poi/`).
+fn kind_dir(dir: &WorldDir, dim: DimId, kind: u8) -> std::path::PathBuf {
+    match kind {
+        0 => dir.region_dir(dim),
+        1 => dir.entities_dir(dim),
+        _ => dir.poi_dir(dim),
+    }
 }
 
 impl Cache {
@@ -609,11 +663,7 @@ impl Cache {
                     let _ = region.sync();
                 }
             }
-            let directory = match kind {
-                0 => dir.region_dir(DimId::Overworld),
-                1 => dir.entities_dir(DimId::Overworld),
-                _ => dir.poi_dir(DimId::Overworld),
-            };
+            let directory = kind_dir(dir, self.dim, kind);
             let region = open_region(&directory, key.1, RegionCompression::Zlib)
                 .map_err(|e| io::Error::other(e.to_string()))?;
             self.files.insert(key, region);
@@ -628,11 +678,7 @@ impl Cache {
         let mut failures = Vec::new();
         for ((kind, region_pos), region) in &mut self.files {
             if let Err(error) = region.sync() {
-                let directory = match *kind {
-                    0 => dir.region_dir(DimId::Overworld),
-                    1 => dir.entities_dir(DimId::Overworld),
-                    _ => dir.poi_dir(DimId::Overworld),
-                };
+                let directory = kind_dir(dir, self.dim, *kind);
                 failures.push((
                     directory.join(region_pos.file_name()).display().to_string(),
                     error.to_string(),
@@ -741,6 +787,7 @@ fn panic_replies(request: &Request) -> Vec<Reply> {
 
 fn worker_loop(
     dir: WorldDir,
+    dim: DimId,
     rx: Receiver<Request>,
     tx: Sender<Reply>,
     dead: Arc<AtomicBool>,
@@ -755,7 +802,10 @@ fn worker_loop(
             thread.unpark();
         }
     };
-    let mut cache = Cache::default();
+    let mut cache = Cache {
+        dim,
+        ..Cache::default()
+    };
     // 每个区块最新快照的 seq，用于丢掉还没落盘的旧快照。
     let mut latest: HashMap<ChunkPos, u64> = HashMap::new();
     // 当前窗口里的失败只属于「下一道栅栏」：每道栅栏之后清零。
@@ -986,11 +1036,7 @@ fn read_cell(
     kind: u8,
     pos: ChunkPos,
 ) -> Result<Option<Vec<u8>>, String> {
-    let directory = match kind {
-        0 => dir.region_dir(DimId::Overworld),
-        1 => dir.entities_dir(DimId::Overworld),
-        _ => dir.poi_dir(DimId::Overworld),
-    };
+    let directory = kind_dir(dir, cache.dim, kind);
     if !directory.join(RegionPos::of(pos).file_name()).exists() {
         return Ok(None);
     }
@@ -1042,11 +1088,7 @@ fn write_one(
         (1u8, entities.as_deref()),
         (2u8, poi.as_deref()),
     ] {
-        let directory = match kind {
-            0 => dir.region_dir(DimId::Overworld),
-            1 => dir.entities_dir(DimId::Overworld),
-            _ => dir.poi_dir(DimId::Overworld),
-        };
+        let directory = kind_dir(dir, cache.dim, kind);
         let path = directory.join(RegionPos::of(pos).file_name());
         match cache.file(dir, kind, pos) {
             Ok(region) => {
@@ -1185,6 +1227,68 @@ mod tests {
             [Reply::Read { chunk: None, .. }]
         ));
         io.close();
+    }
+
+    /// 每个维度一条 IO 线程，各读写自己的 `dimensions/minecraft/<维度>/` 目录：下界的写
+    /// 落在 `the_nether/region` 和 `the_nether/entities`，主世界那条线程看不见它，同一个
+    /// 坐标两边互不干扰（多维度设计稿第 4 节）。
+    ///
+    /// One IO thread per dimension, each on its own `dimensions/minecraft/<dim>/`
+    /// directories: the nether's write lands in `the_nether/region` and
+    /// `the_nether/entities`, the overworld thread cannot see it, and the same
+    /// position stays independent on both sides (dimension design section 4).
+    #[test]
+    fn each_dimension_reads_and_writes_its_own_directories() {
+        let tmp = TempDir::new("per-dimension");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let pos = ChunkPos::new(-1, 2);
+        let mut nether = ChunkIo::open_in(&dir, DimId::Nether).unwrap();
+        let mut overworld = ChunkIo::open(&dir).unwrap();
+        for kind in ["region", "entities", "poi"] {
+            assert!(
+                tmp.0
+                    .join("dimensions/minecraft/the_nether")
+                    .join(kind)
+                    .is_dir(),
+                "打开时建好下界的 {kind}/"
+            );
+        }
+        nether.submit_write(pos, 1, Some(b"nether".to_vec()), Some(b"ghast".to_vec()));
+        nether.flush().unwrap();
+        collect(&nether);
+        let file = RegionPos::of(pos).file_name();
+        assert!(dir.region_dir(DimId::Nether).join(&file).exists());
+        assert!(dir.entities_dir(DimId::Nether).join(&file).exists());
+        assert!(
+            !dir.region_dir(DimId::Overworld).join(&file).exists(),
+            "下界的写不落进主世界的目录"
+        );
+        assert!(nether.has_chunk(pos));
+        assert!(!overworld.has_chunk(pos), "主世界那条线程看不见下界的区块");
+        overworld.submit_read(pos, 1, 0);
+        overworld.flush().unwrap();
+        assert!(matches!(
+            collect(&overworld).as_slice(),
+            [Reply::Read { chunk: None, .. }]
+        ));
+        nether.submit_read(pos, 2, 0);
+        nether.flush().unwrap();
+        assert!(matches!(
+            collect(&nether).as_slice(),
+            [Reply::Read { chunk: Some(chunk), entities: Some(entities), .. }]
+                if chunk == b"nether" && entities == b"ghast"
+        ));
+        // 重新打开时只扫自己维度的区域文件。
+        // Reopening scans only its own dimension's region files.
+        nether.close();
+        overworld.close();
+        assert!(
+            ChunkIo::open_in(&dir, DimId::Nether)
+                .unwrap()
+                .has_chunk(pos)
+        );
+        assert!(!ChunkIo::open_in(&dir, DimId::End).unwrap().has_chunk(pos));
     }
 
     /// 把某个区域文件里一格的压缩 ID 改成 lz4（4），这一格从此读不出来。

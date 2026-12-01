@@ -178,9 +178,23 @@ struct OutboundRecord {
     owners: Vec<(ChunkPos, Option<Owner>)>,
 }
 
-/// 已加载模式下 Director 需要的全部状态。
+/// 已加载模式下 Director 需要的全部状态。每个维度一份（多维度设计稿 2.2）：票表、
+/// 停放表、存盘队列、IO 目录、生成器都是这个维度自己的。
+///
+/// Everything the Director needs in loaded mode, one per dimension (dimension
+/// design 2.2): tickets, parking, save queue, IO directory and generator all
+/// belong to this dimension.
 pub(crate) struct DirectorHost {
     director: Director<Box<RegionColumn>>,
+    /// 这个宿主管的维度。
+    /// The dimension this host runs.
+    dim: mc_bamboo_core::DimId,
+    /// 这个维度的家岛编号（`crate::island::home_of`）。Director 发的信都写主世界的家岛
+    /// 编号 `HOME_REGION`，单岛时宿主把它翻成这个。
+    ///
+    /// This dimension's home island id. The Director addresses every letter
+    /// to `HOME_REGION`; with one island the host translates it to this.
+    home: RegionId,
     /// 无限超平坦模式：票表照常记，但不派任何交付/收回。
     infinite_flat: bool,
     parking: Parking,
@@ -439,11 +453,20 @@ pub(crate) struct DirectorHost {
 
 impl DirectorHost {
     pub(crate) fn new(config: DirectorConfig) -> Self {
+        Self::new_in(mc_bamboo_core::DimId::Overworld, config)
+    }
+
+    /// 维度 `dim` 的宿主。
+    ///
+    /// The host of dimension `dim`.
+    pub(crate) fn new_in(dim: mc_bamboo_core::DimId, config: DirectorConfig) -> Self {
         let mut director = Director::new(config);
         director.set_template(|| Box::new(RegionColumn::from_template()));
         Self {
             infinite_flat: false,
             director,
+            dim,
+            home: crate::island::home_of(dim),
             parking: Parking::default(),
             posts: BTreeMap::new(),
             profiler: Box::default(),
@@ -524,6 +547,13 @@ impl DirectorHost {
         let mut host = Self::new(DirectorConfig::default());
         host.is_placeholder = true;
         host
+    }
+
+    /// 这个宿主管的维度。
+    ///
+    /// The dimension this host runs.
+    pub(crate) fn dim(&self) -> mc_bamboo_core::DimId {
+        self.dim
     }
 
     /// 把 Director 线程的唤醒句柄装到计算池和 IO 线程上；只在开局调一次。
@@ -661,6 +691,7 @@ impl DirectorHost {
     /// 接上真实磁盘 IO。只在启用存档的一局里调用一次。
     pub(crate) fn set_io(&mut self, io: ChunkIo) {
         self.assert_real_host();
+        debug_assert_eq!(io.dim(), self.dim, "IO 线程和宿主要是同一个维度");
         self.io = Some(io);
     }
 
@@ -677,6 +708,38 @@ impl DirectorHost {
             Err(error) => {
                 tracing::error!(%error, "could not start the chunk compute pool; running inline");
             }
+        }
+    }
+
+    /// 完工组装进不进计算池（新建别的维度的宿主时照抄）。
+    ///
+    /// Whether final assembly runs in the compute pool (copied to new hosts
+    /// of other dimensions).
+    pub(crate) fn assembles_in_pool(&self) -> bool {
+        self.assert_real_host();
+        self.assemble_in_pool
+    }
+
+    /// 给别的维度的宿主领一个同一组计算线程的提交方句柄（多维度设计稿 2.2：计算池三个维度
+    /// 共用，不共用的话两个维度同时跑图会超订）。没有计算池（内联执行器）时是 `None`。
+    ///
+    /// A submitter handle on this host's compute threads for another
+    /// dimension's host (dimension design 2.2: the dimensions share the pool,
+    /// otherwise two dimensions generating at once would oversubscribe).
+    /// `None` without a pool (inline executor).
+    pub(crate) fn share_compute_pool(&self) -> Option<ComputePool<ChunkJob>> {
+        self.assert_real_host();
+        self.pool.as_ref().map(ComputePool::share)
+    }
+
+    /// 接上别的宿主分来的计算池句柄（[`Self::share_compute_pool`]）。只在建宿主时调一次。
+    ///
+    /// Attach a compute-pool handle shared by another host
+    /// ([`Self::share_compute_pool`]). Called once when the host is built.
+    pub(crate) fn set_shared_compute_pool(&mut self, pool: ComputePool<ChunkJob>) {
+        self.assert_real_host();
+        if !self.infinite_flat {
+            self.pool = Some(pool);
         }
     }
 
@@ -1048,7 +1111,7 @@ impl DirectorHost {
             return;
         }
         if self.islands.is_none() {
-            let mut partition = IslandPartition::new();
+            let mut partition = IslandPartition::for_home(self.home);
             let verify = profiler.islands_verify();
             partition.set_verify(verify);
             self.islands_verify_flag = verify;
@@ -1149,8 +1212,9 @@ impl DirectorHost {
         if self.infinite_flat {
             return;
         }
+        let home = self.home;
         let partition = self.islands.get_or_insert_with(|| {
-            let mut partition = IslandPartition::new();
+            let mut partition = IslandPartition::for_home(home);
             partition.set_verify(verify);
             partition
         });
@@ -1229,7 +1293,7 @@ impl DirectorHost {
     pub(crate) fn island_of(&mut self, pos: ChunkPos) -> Option<RegionId> {
         self.assert_real_host();
         if !self.live_islands {
-            return Some(mc_bamboo_world::director::HOME_REGION);
+            return Some(self.home);
         }
         self.flush_island_deltas();
         self.islands
@@ -2132,7 +2196,13 @@ impl DirectorHost {
         // Under the hybrid drive some islands may not be back at shutdown
         // (plan 5.5.5): their chunks cannot be saved and are logged; the
         // parked ones are reclaimed and written as usual.
-        let away = islands.away_ids();
+        let dim = self.dim;
+        let mine = |id: RegionId| crate::island::dim_of(id) == dim;
+        let away: Vec<RegionId> = islands
+            .away_ids()
+            .into_iter()
+            .filter(|&id| mine(id))
+            .collect();
         if !away.is_empty() {
             let mut lost: Vec<ChunkPos> = self
                 .director
@@ -2152,14 +2222,14 @@ impl DirectorHost {
                  after the last save are lost"
             );
         }
-        for island in islands.parked_mut() {
+        for island in islands.parked_mut().filter(|island| mine(island.id)) {
             island.mailbox.lift_budget();
             // 收回要求光照算完、各表都不在 tick 中途；关服在 tick 边界调用。
             island.region.chunks.finish_light_updates();
         }
         self.shutdown_with(&mut IslandAccess::All(&mut *islands));
         self.report_unreclaimed(islands);
-        for island in islands.parked_mut() {
+        for island in islands.parked_mut().filter(|island| mine(island.id)) {
             island.mailbox.clear();
         }
     }
@@ -2173,6 +2243,7 @@ impl DirectorHost {
     fn report_unreclaimed(&self, islands: &crate::island::Islands) {
         let mut left: Vec<ChunkPos> = islands
             .parked()
+            .filter(|island| crate::island::dim_of(island.id) == self.dim)
             .flat_map(|island| island.region.chunks.loaded_positions())
             .collect();
         if left.is_empty() {
@@ -3633,6 +3704,14 @@ impl DirectorHost {
                 return;
             }
         };
+        // Director 只认主世界的家岛编号；单岛时这个宿主的信都给本维度的家岛。
+        // The Director only knows the overworld home id; with one island every
+        // letter of this host goes to its own dimension's home.
+        let region = if region == mc_bamboo_world::director::HOME_REGION {
+            self.home
+        } else {
+            region
+        };
         self.profiler.start_sub(SubPhase::DirectorEvents);
         self.posts.entry(region).or_default().push(letter);
         self.profiler.end_sub();
@@ -3657,7 +3736,7 @@ impl DirectorHost {
             island_of(host, pos).unwrap_or_else(|| {
                 debug_assert!(false, "{pos:?} 的 section 不在任何岛里");
                 tracing::warn!(?pos, "a chunk letter has no island; sending it home");
-                mc_bamboo_world::director::HOME_REGION
+                host.home
             })
         };
         self.profiler.start_sub(SubPhase::DirectorEvents);
@@ -3776,7 +3855,14 @@ impl DirectorHost {
                 self.repost_shutdown_reclaims(islands);
                 let order = self.mail_order();
                 let mut report = std::mem::take(&mut self.mail_report);
-                let mut ids: BTreeSet<RegionId> = islands.ids().into_iter().collect();
+                // 只看本维度的岛：岛表里还有别的维度的岛，它们的信在别的宿主的邮筒里。
+                // Only this dimension's islands: the table also holds other
+                // dimensions' islands, whose mail sits in other hosts' postboxes.
+                let mut ids: BTreeSet<RegionId> = islands
+                    .ids()
+                    .into_iter()
+                    .filter(|&id| crate::island::dim_of(id) == self.dim)
+                    .collect();
                 ids.extend(
                     self.posts
                         .iter()
@@ -3830,10 +3916,12 @@ impl DirectorHost {
                 }
             }
         }
+        let dim = self.dim;
         let holder = |pos: ChunkPos| {
             posted_boxes.get(&pos).copied().or_else(|| {
                 islands
                     .parked()
+                    .filter(|island| crate::island::dim_of(island.id) == dim)
                     .find(|island| island.region.chunks.is_loaded(pos) || island.mailbox.holds(pos))
                     .map(|island| island.id)
             })

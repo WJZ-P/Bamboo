@@ -5,8 +5,11 @@
 //! `director_host` 包成任务交进来（设计稿 5.3、第 12 节）。实体并行驱动现在
 //! 每刻新起线程，以后也可以改成往这里交任务。
 //!
-//! - 队列：一个 `Mutex<BinaryHeap>` 加 `Condvar`，按 `(优先级, 编号)` 从小到大出队，
+//! - 队列：一个 `Mutex<BinaryHeap>` 加 `Condvar`，按 `(优先级, 编号, 提交方)` 从小到大出队，
 //!   同优先级先提交的先跑。
+//! - 共享：三个维度的宿主往同一组线程交任务（多维度设计稿 2.2）。每个提交方是一个
+//!   [`ComputePool`] 句柄（[`ComputePool::share`] 再领一个），有自己的回执信箱、在途表和
+//!   唤醒句柄；编号只在提交方内部唯一。只有一个提交方时出队顺序和以前相同。
 //! - 取消：只对还在队列里的任务生效，出队时改调 [`PoolJob::cancelled`]；已经
 //!   开始跑的照常跑完。每个提交过的任务**恰好回一次执**，调用方据此记账。
 //! - 任务 panic 被 `catch_unwind` 接住，交给 [`PoolJob::finish`] 变成失败回执，
@@ -18,6 +21,9 @@
 //! Queued jobs can be cancelled; every submitted job replies exactly once. A
 //! panicking job becomes a failure reply instead of killing the worker. Reply
 //! order depends on scheduling, so callers must order replies themselves.
+//! The three dimensions' hosts share one set of workers: each submitter is a
+//! [`ComputePool`] handle with its own reply mailbox, in-flight set and wake
+//! handle ([`ComputePool::share`] makes another); ids are unique per submitter.
 
 use std::{
     cmp::Reverse,
@@ -50,59 +56,73 @@ pub(crate) trait PoolJob: Send + 'static {
     fn cancelled(self) -> Self::Reply;
 }
 
-/// 队列里的一项。`BinaryHeap` 是大顶堆，键套 `Reverse` 变成小的先出。
-struct Queued<J> {
-    key: Reverse<(u64, u64)>,
-    job: J,
-}
-
-impl<J> PartialEq for Queued<J> {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key
-    }
-}
-
-impl<J> Eq for Queued<J> {}
-
-impl<J> PartialOrd for Queued<J> {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<J> Ord for Queued<J> {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.key.cmp(&other.key)
-    }
-}
-
-struct Queue<J> {
-    heap: BinaryHeap<Queued<J>>,
-    /// 堆里所有任务的编号，取消时 O(1) 判断任务还在不在队列里。
-    queued_ids: HashSet<u64>,
-    /// 已经取消、但还在堆里的任务编号。
-    cancelled: HashSet<u64>,
-    stopping: bool,
-    #[cfg(feature = "pipeline-bench")]
-    bench: crate::pipeline_bench::QueueMeter,
-}
-
-struct Shared<J> {
-    queue: Mutex<Queue<J>>,
-    ready: Condvar,
-    /// 还活着的工作线程数。只有线程本身出了 `catch_unwind` 接不住的错才会少。
-    alive: AtomicUsize,
+/// 一个提交方（一个宿主）的回执信箱和唤醒句柄。工作线程跑完任务把回执寄到任务所属
+/// 提交方的信箱，再唤醒它的 Director 线程（如果装了）。
+///
+/// One submitter's (one host's) reply mailbox and wake handle. A worker mails
+/// each reply to the job's own submitter and wakes its Director thread, if any.
+struct Client<R> {
+    replies: Sender<(u64, R)>,
     /// 可选的唤醒句柄：Director 线程模式下，工作线程每寄出一条回执后 `unpark` 它。
     /// 没设（缺省）时工作线程的行为和以前完全相同。
     ///
     /// Optional wake handle: in Director-thread mode each worker `unpark`s it
     /// after sending one reply. Unset (default) leaves worker behaviour identical.
     wake: OnceLock<Thread>,
+}
+
+/// 队列里的一项。`BinaryHeap` 是大顶堆，键套 `Reverse` 变成小的先出。键是
+/// `(优先级, 编号, 提交方)`：编号只在提交方内部唯一，同优先级同编号时按提交方排。
+///
+/// One queued job. The key is `(priority, id, submitter)`: ids are unique per
+/// submitter only, so equal priorities and ids order by submitter.
+struct Queued<J: PoolJob> {
+    key: Reverse<(u64, u64, usize)>,
+    job: J,
+    client: Arc<Client<J::Reply>>,
+}
+
+impl<J: PoolJob> PartialEq for Queued<J> {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl<J: PoolJob> Eq for Queued<J> {}
+
+impl<J: PoolJob> PartialOrd for Queued<J> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<J: PoolJob> Ord for Queued<J> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key.cmp(&other.key)
+    }
+}
+
+struct Queue<J: PoolJob> {
+    heap: BinaryHeap<Queued<J>>,
+    /// 堆里所有任务的 `(提交方, 编号)`，取消时 O(1) 判断任务还在不在队列里。
+    queued_ids: HashSet<(usize, u64)>,
+    /// 已经取消、但还在堆里的任务。
+    cancelled: HashSet<(usize, u64)>,
+    stopping: bool,
+    #[cfg(feature = "pipeline-bench")]
+    bench: crate::pipeline_bench::QueueMeter,
+}
+
+struct Shared<J: PoolJob> {
+    queue: Mutex<Queue<J>>,
+    ready: Condvar,
+    /// 还活着的工作线程数。只有线程本身出了 `catch_unwind` 接不住的错才会少。
+    alive: AtomicUsize,
     #[cfg(feature = "pipeline-bench")]
     job_ns: std::sync::atomic::AtomicU64,
 }
 
-impl<J> Shared<J> {
+impl<J: PoolJob> Shared<J> {
     /// 锁中毒只可能来自本模块里不会 panic 的几行；真中毒了也照样拿数据，
     /// 队列的不变量不依赖持锁期间完成的半截操作。
     fn lock(&self) -> MutexGuard<'_, Queue<J>> {
@@ -112,13 +132,46 @@ impl<J> Shared<J> {
     }
 }
 
-/// 计算池。drop 时通知线程退出并等它们结束；队列里没跑的任务直接丢掉，
-/// 所以要等任务做完的调用方先用 [`ComputePool::in_flight`] 排空。
-pub(crate) struct ComputePool<J: PoolJob> {
+/// 线程组本身：全部提交方共用一份，最后一个提交方 drop 时通知线程退出并等它们结束。
+///
+/// The worker set itself, shared by every submitter; when the last submitter
+/// drops it, the threads are told to stop and joined.
+struct Workers<J: PoolJob> {
     shared: Arc<Shared<J>>,
-    replies: Receiver<(u64, J::Reply)>,
     workers: Vec<JoinHandle<()>>,
     threads: usize,
+    /// 下一个提交方的序号（第一个是 0）。
+    next_client: AtomicUsize,
+}
+
+impl<J: PoolJob> Drop for Workers<J> {
+    fn drop(&mut self) {
+        {
+            let mut queue = self.shared.lock();
+            queue.stopping = true;
+            queue.heap.clear();
+            queue.queued_ids.clear();
+            queue.cancelled.clear();
+        }
+        self.shared.ready.notify_all();
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// 计算池的一个提交方句柄。全部句柄都 drop 时线程退出；句柄 drop 时队列里它没跑的任务
+/// 直接丢掉，所以要等任务做完的调用方先用 [`ComputePool::in_flight`] 排空。
+///
+/// One submitter's handle on the compute pool. The threads stop when every
+/// handle is gone; a dropped handle's queued jobs are discarded, so callers
+/// that need them finished drain with [`ComputePool::in_flight`] first.
+pub(crate) struct ComputePool<J: PoolJob> {
+    core: Arc<Workers<J>>,
+    /// 这个提交方在队列键里的序号。
+    index: usize,
+    client: Arc<Client<J::Reply>>,
+    replies: Receiver<(u64, J::Reply)>,
     /// 提交了、还没被 `try_recv` / `recv_timeout` 收走回执的任务编号。
     ///
     /// Ids of the jobs submitted whose reply has not been taken by `try_recv`
@@ -134,7 +187,7 @@ impl<J: PoolJob> ComputePool<J> {
     /// 起 `threads` 条线程（至少 1 条），线程名是 `{name}-{序号}`。
     pub(crate) fn new(name: &str, threads: usize) -> std::io::Result<Self> {
         let threads = threads.max(1);
-        let shared = Arc::new(Shared {
+        let shared: Arc<Shared<J>> = Arc::new(Shared {
             queue: Mutex::new(Queue {
                 heap: BinaryHeap::new(),
                 queued_ids: HashSet::new(),
@@ -145,37 +198,62 @@ impl<J: PoolJob> ComputePool<J> {
             }),
             ready: Condvar::new(),
             alive: AtomicUsize::new(0),
-            wake: OnceLock::new(),
             #[cfg(feature = "pipeline-bench")]
             job_ns: Default::default(),
         });
-        let (sender, replies) = mpsc::channel();
-        let mut pool = Self {
+        let mut core = Workers {
             shared,
-            replies,
             workers: Vec::with_capacity(threads),
             threads,
-            in_flight: HashSet::new(),
-            #[cfg(feature = "pipeline-bench")]
-            received: 0,
+            next_client: AtomicUsize::new(0),
         };
         for index in 0..threads {
-            let shared = Arc::clone(&pool.shared);
-            let sender = sender.clone();
-            pool.shared.alive.fetch_add(1, Ordering::SeqCst);
+            let shared = Arc::clone(&core.shared);
+            core.shared.alive.fetch_add(1, Ordering::SeqCst);
             let spawned = thread::Builder::new()
                 .name(format!("{name}-{index}"))
-                .spawn(move || worker(&shared, &sender));
+                .spawn(move || worker(&shared));
             match spawned {
-                Ok(handle) => pool.workers.push(handle),
+                Ok(handle) => core.workers.push(handle),
                 Err(error) => {
-                    pool.shared.alive.fetch_sub(1, Ordering::SeqCst);
+                    core.shared.alive.fetch_sub(1, Ordering::SeqCst);
                     // 已经起来的线程由 drop 收拾。
                     return Err(error);
                 }
             }
         }
-        Ok(pool)
+        Ok(Self::client_of(Arc::new(core)))
+    }
+
+    /// 同一组线程再领一个提交方句柄：自己的回执信箱、在途表、唤醒句柄，任务和别的
+    /// 提交方的排在同一个队列里（多维度设计稿 2.2：计算池三个维度共用）。
+    ///
+    /// Another submitter handle on the same threads: its own reply mailbox,
+    /// in-flight set and wake handle, its jobs queued with everyone else's
+    /// (dimension design 2.2: the three dimensions share the pool).
+    pub(crate) fn share(&self) -> Self {
+        Self::client_of(Arc::clone(&self.core))
+    }
+
+    fn client_of(core: Arc<Workers<J>>) -> Self {
+        let index = core.next_client.fetch_add(1, Ordering::SeqCst);
+        let (sender, replies) = mpsc::channel();
+        Self {
+            core,
+            index,
+            client: Arc::new(Client {
+                replies: sender,
+                wake: OnceLock::new(),
+            }),
+            replies,
+            in_flight: HashSet::new(),
+            #[cfg(feature = "pipeline-bench")]
+            received: 0,
+        }
+    }
+
+    fn shared(&self) -> &Shared<J> {
+        &self.core.shared
     }
 
     /// 装上唤醒句柄（Director 线程模式）。工作线程每寄出一条回执后 `unpark` 它，
@@ -185,23 +263,24 @@ impl<J: PoolJob> ComputePool<J> {
     /// `unpark`s it so the Director thread wakes on arrival without timeout
     /// polling. A no-op when never installed.
     pub(crate) fn set_wake(&self, thread: Thread) {
-        let _ = self.shared.wake.set(thread);
+        let _ = self.client.wake.set(thread);
     }
 
-    /// 提交一个任务。`priority` 小的先跑，同优先级按 `id` 从小到大。
-    /// `id` 由调用方保证不重复。
+    /// 提交一个任务。`priority` 小的先跑，同优先级按 `id` 从小到大（再按提交方）。
+    /// `id` 由调用方保证在这个提交方里不重复。
     pub(crate) fn submit(&mut self, id: u64, priority: u64, job: J) {
-        let mut queue = self.shared.lock();
+        let mut queue = self.shared().lock();
         #[cfg(feature = "pipeline-bench")]
         queue.bench.set_empty(false);
-        queue.queued_ids.insert(id);
+        queue.queued_ids.insert((self.index, id));
         queue.heap.push(Queued {
-            key: Reverse((priority, id)),
+            key: Reverse((priority, id, self.index)),
             job,
+            client: Arc::clone(&self.client),
         });
         drop(queue);
         self.in_flight.insert(id);
-        self.shared.ready.notify_one();
+        self.shared().ready.notify_one();
     }
 
     /// 取消一个还没开始的任务。已经在跑或已经跑完的不受影响。
@@ -215,23 +294,24 @@ impl<J: PoolJob> ComputePool<J> {
         if !self.in_flight.contains(&id) {
             return false;
         }
-        let mut queue = self.shared.lock();
-        if queue.queued_ids.contains(&id) {
-            queue.cancelled.insert(id);
+        let key = (self.index, id);
+        let mut queue = self.shared().lock();
+        if queue.queued_ids.contains(&key) {
+            queue.cancelled.insert(key);
         }
         true
     }
 
-    /// 线程数。
+    /// 线程数（全部提交方共用的那一组）。
     pub(crate) fn threads(&self) -> usize {
-        self.threads
+        self.core.threads
     }
 
     #[cfg(feature = "pipeline-bench")]
     pub(crate) fn bench_stats(&self) -> (Duration, Duration) {
         (
-            self.shared.lock().bench.empty_wait(),
-            Duration::from_nanos(self.shared.job_ns.load(Ordering::Relaxed)),
+            self.shared().lock().bench.empty_wait(),
+            Duration::from_nanos(self.shared().job_ns.load(Ordering::Relaxed)),
         )
     }
 
@@ -239,14 +319,14 @@ impl<J: PoolJob> ComputePool<J> {
     /// Benchmark-only: empty-queue wait while a reply is not collected yet.
     #[cfg(feature = "pipeline-bench")]
     pub(crate) fn bench_unprocessed_wait(&self) -> Duration {
-        self.shared.lock().bench.unprocessed_wait()
+        self.shared().lock().bench.unprocessed_wait()
     }
 
     /// 基准专用：宿主已把收到的回执全部取走。
     /// Benchmark-only: the host took every received reply.
     #[cfg(feature = "pipeline-bench")]
     pub(crate) fn bench_replies_collected(&self) {
-        self.shared.lock().bench.replies_collected(self.received);
+        self.shared().lock().bench.replies_collected(self.received);
     }
 
     /// 还没收回回执的任务数。
@@ -254,15 +334,15 @@ impl<J: PoolJob> ComputePool<J> {
         self.in_flight.len()
     }
 
-    /// 队列里还没开始的任务数。
+    /// 队列里还没开始的任务数（全部提交方的）。
     #[cfg(test)]
     pub(crate) fn queued(&self) -> usize {
-        self.shared.lock().heap.len()
+        self.shared().lock().heap.len()
     }
 
     /// 有没有线程意外退出。任务的 panic 被接住，不算在这里。
     pub(crate) fn worker_died(&self) -> bool {
-        self.shared.alive.load(Ordering::SeqCst) < self.threads
+        self.shared().alive.load(Ordering::SeqCst) < self.core.threads
     }
 
     /// 不阻塞地收一个回执。
@@ -294,24 +374,28 @@ impl<J: PoolJob> ComputePool<J> {
 
 impl<J: PoolJob> Drop for ComputePool<J> {
     fn drop(&mut self) {
-        {
-            let mut queue = self.shared.lock();
-            queue.stopping = true;
-            queue.heap.clear();
-            queue.queued_ids.clear();
-            queue.cancelled.clear();
-        }
-        self.shared.ready.notify_all();
-        for handle in self.workers.drain(..) {
-            let _ = handle.join();
+        // 这个提交方没跑的任务没人收回执了，从队列里拿掉；线程组由最后一个句柄的
+        // `Workers::drop` 停掉。
+        // This submitter's queued jobs have no one to reply to any more and
+        // leave the queue; the last handle's `Workers::drop` stops the threads.
+        if Arc::strong_count(&self.core) > 1 {
+            let mut queue = self.shared().lock();
+            let index = self.index;
+            let heap = std::mem::take(&mut queue.heap);
+            queue.heap = heap
+                .into_iter()
+                .filter(|queued| queued.key.0.2 != index)
+                .collect();
+            queue.queued_ids.retain(|&(client, _)| client != index);
+            queue.cancelled.retain(|&(client, _)| client != index);
         }
     }
 }
 
-/// 工作线程的主循环：取一个任务，跑完把回执发回去；收到停止信号就退出。
-fn worker<J: PoolJob>(shared: &Shared<J>, replies: &Sender<(u64, J::Reply)>) {
+/// 工作线程的主循环：取一个任务，跑完把回执寄给它的提交方；收到停止信号就退出。
+fn worker<J: PoolJob>(shared: &Shared<J>) {
     loop {
-        let (id, job, cancelled) = {
+        let (id, job, cancelled, client) = {
             let mut queue = shared.lock();
             loop {
                 if queue.stopping {
@@ -323,10 +407,10 @@ fn worker<J: PoolJob>(shared: &Shared<J>, replies: &Sender<(u64, J::Reply)>) {
                     if queue.heap.is_empty() {
                         queue.bench.set_empty(true);
                     }
-                    let id = queued.key.0.1;
-                    queue.queued_ids.remove(&id);
-                    let cancelled = queue.cancelled.remove(&id);
-                    break (id, queued.job, cancelled);
+                    let (_, id, index) = queued.key.0;
+                    queue.queued_ids.remove(&(index, id));
+                    let cancelled = queue.cancelled.remove(&(index, id));
+                    break (id, queued.job, cancelled, queued.client);
                 }
                 #[cfg(feature = "pipeline-bench")]
                 queue.bench.begin_wait();
@@ -366,12 +450,12 @@ fn worker<J: PoolJob>(shared: &Shared<J>, replies: &Sender<(u64, J::Reply)>) {
         crate::pipeline_bench::jitter(id, 1);
         #[cfg(feature = "pipeline-bench")]
         shared.lock().bench.reply_sent();
-        // 接收端没了说明池子正在 drop，回执没人要了。
-        let _ = replies.send((id, reply));
-        // 回执到了就唤醒 Director 线程；没装句柄时 `get()` 为空，什么都不做。
-        // Wake the Director thread once the reply is in; with no handle this is
-        // a no-op.
-        if let Some(thread) = shared.wake.get() {
+        // 接收端没了说明这个提交方正在 drop，回执没人要了。
+        let _ = client.replies.send((id, reply));
+        // 回执到了就唤醒这个提交方的 Director 线程；没装句柄时 `get()` 为空，什么都不做。
+        // Wake the submitter's Director thread once the reply is in; with no
+        // handle this is a no-op.
+        if let Some(thread) = client.wake.get() {
             thread.unpark();
         }
     }
@@ -568,6 +652,108 @@ mod tests {
             ],
             "单线程时按优先级出队，取消的也回一次执"
         );
+    }
+
+    /// 多维度：几个宿主共用一组线程。编号在提交方之间可以重复，回执回到各自的信箱，
+    /// 出队按优先级跨提交方排；一个提交方 drop 不影响别的。
+    ///
+    /// Several hosts share one worker set: ids may repeat across submitters,
+    /// replies reach each submitter's own mailbox, dequeueing orders by
+    /// priority across submitters, and dropping one submitter leaves the
+    /// others running.
+    #[test]
+    fn shared_submitters_get_their_own_replies_in_one_priority_order() {
+        let mut overworld = ComputePool::new("test-pool", 1).unwrap();
+        let mut nether = overworld.share();
+        let gate = Arc::new(Barrier::new(2));
+        overworld.submit(
+            0,
+            0,
+            Square {
+                value: 0,
+                gate: Some(Arc::clone(&gate)),
+                boom: false,
+            },
+        );
+        while overworld.queued() > 0 {
+            std::thread::yield_now();
+        }
+        // 同一个编号 1 在两个提交方各交一次；下界那个优先级更高，先跑。
+        // Id 1 is used by both submitters; the nether one has the higher
+        // priority and runs first.
+        overworld.submit(1, 20, square(3));
+        nether.submit(1, 10, square(5));
+        nether.submit(2, 30, square(7));
+        overworld.cancel(1);
+        assert_eq!(overworld.queued(), 3, "两个提交方的任务在同一个队列里");
+        gate.wait();
+        let mut order = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while (overworld.in_flight() > 0 || nether.in_flight() > 0) && Instant::now() < deadline {
+            if let Some(reply) = overworld.recv_timeout(Duration::from_millis(5)) {
+                order.push(("overworld", reply));
+            }
+            if let Some(reply) = nether.recv_timeout(Duration::from_millis(5)) {
+                order.push(("nether", reply));
+            }
+        }
+        order.sort_by_key(|(who, (id, _))| (*who, *id));
+        assert_eq!(
+            order,
+            vec![
+                ("nether", (1, Reply::Done(25))),
+                ("nether", (2, Reply::Done(49))),
+                ("overworld", (0, Reply::Done(0))),
+                ("overworld", (1, Reply::Cancelled(3))),
+            ],
+            "取消只取消自己那个编号 1，回执回到各自的信箱"
+        );
+        // 主世界的句柄 drop 以后，下界照样能用这组线程。
+        // With the overworld handle gone the nether still uses the threads.
+        drop(overworld);
+        nether.submit(3, 0, square(9));
+        let reply = nether.recv_timeout(Duration::from_secs(60));
+        assert_eq!(reply, Some((3, Reply::Done(81))));
+        assert!(!nether.worker_died());
+    }
+
+    /// 一个提交方 drop 时它还在队列里的任务被拿掉，不会占着线程跑给没人收的信箱。
+    ///
+    /// A dropped submitter's queued jobs leave the queue instead of running
+    /// for a mailbox nobody reads.
+    #[test]
+    fn a_dropped_submitter_leaves_no_queued_jobs() {
+        let mut overworld = ComputePool::new("test-pool", 1).unwrap();
+        let mut end = overworld.share();
+        let gate = Arc::new(Barrier::new(2));
+        overworld.submit(
+            0,
+            0,
+            Square {
+                value: 0,
+                gate: Some(Arc::clone(&gate)),
+                boom: false,
+            },
+        );
+        while overworld.queued() > 0 {
+            std::thread::yield_now();
+        }
+        end.submit(0, 0, square(2));
+        end.submit(1, 0, square(3));
+        overworld.submit(1, 5, square(4));
+        assert_eq!(overworld.queued(), 3);
+        drop(end);
+        assert_eq!(overworld.queued(), 1, "末地的两个任务跟着句柄走了");
+        gate.wait();
+        let mut replies = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while overworld.in_flight() > 0 && Instant::now() < deadline {
+            if let Some(reply) = overworld.recv_timeout(Duration::from_millis(50)) {
+                replies.push(reply);
+            }
+        }
+        replies.sort_by_key(|(id, _)| *id);
+        assert_eq!(replies, vec![(0, Reply::Done(0)), (1, Reply::Done(16))]);
     }
 
     #[test]

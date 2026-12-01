@@ -528,6 +528,22 @@ pub(crate) struct StartupData {
     /// The `data` compound of the dimension's `data/minecraft/chunk_tickets.dat`
     /// (`/forceload`'s tickets).
     pub(crate) chunk_tickets: Option<Tag>,
+    /// 下界、末地各自 `data/minecraft/` 下读回的边界和强制加载（主世界的是上面那几项）。
+    /// 下标是 `DimId::index() - 1`。
+    ///
+    /// The nether's and end's own `data/minecraft/` border and force-loads
+    /// (the overworld's are the fields above), indexed by `DimId::index() - 1`.
+    pub(crate) elsewhere: [DimensionStartup; 2],
+}
+
+/// 一个维度（下界或末地）自己的 `data/minecraft/` 里启动时读回的东西。
+///
+/// What one dimension's (the nether's or end's) own `data/minecraft/` holds
+/// at start-up.
+#[derive(Debug, Default)]
+pub(crate) struct DimensionStartup {
+    pub(crate) world_border: Option<Tag>,
+    pub(crate) chunk_tickets: Option<Tag>,
 }
 
 impl StartupData {
@@ -583,6 +599,30 @@ impl StartupData {
                     global
                         .ticket_requests
                         .push(mc_bamboo_world::director::TicketOp::Forced { pos, forced: true });
+                }
+            }
+        }
+        // 下界、末地的边界和强制加载（每个维度一份，多维度设计稿 2.3）。强制票交给那个
+        // 维度的宿主，第一刻就把它建出来。
+        // The nether's and end's borders and force-loads (one per dimension,
+        // dimension design 2.3). Forced tickets go to that dimension's host,
+        // which the first tick builds.
+        for (dim, loaded) in [mc_bamboo_core::DimId::Nether, mc_bamboo_core::DimId::End]
+            .into_iter()
+            .zip(&self.elsewhere)
+        {
+            if let Some(settings) = loaded.world_border.as_ref().and_then(parse_world_border) {
+                *global.world_border_of_mut(dim) =
+                    mc_bamboo_blocks::world_border::WorldBorder::restore(settings, game_time);
+            }
+            if let Some(tag) = &loaded.chunk_tickets {
+                for pos in parse_chunk_tickets(tag) {
+                    if global.forced_in_mut(dim).insert(pos) {
+                        global.dim_ticket_requests.push((
+                            dim,
+                            mc_bamboo_world::director::TicketOp::Forced { pos, forced: true },
+                        ));
+                    }
                 }
             }
         }
