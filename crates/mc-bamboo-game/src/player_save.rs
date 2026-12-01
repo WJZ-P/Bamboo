@@ -126,6 +126,7 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
             &player.effects,
         ));
     }
+    data.portal_cooldown = player.portal.cooldown;
     // `Player.addAdditionalSaveData`：只有 Optional 非空才写 `LastDeathLocation`。
     if let Some((dim, pos)) = player.last_death_location {
         data.last_death_location = Some((dim.key().to_owned(), [pos.x, pos.y, pos.z]));
@@ -286,6 +287,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     player.recipe_book = crate::recipe_book::RecipeBook::from_tag(data.recipe_book.as_ref());
     // 不认识的维度（数据包自定义维度）读不进来：Bamboo 只有三个原版维度。
     // Unknown dimensions (datapack ones) do not load: Bamboo has the three vanilla ones.
+    player.portal.cooldown = data.portal_cooldown;
     player.last_death_location = data
         .last_death_location
         .as_ref()

@@ -793,6 +793,8 @@ fn the_transit_table_records_and_voids_requests() {
         to: DimId::Nether,
         target: TransitTarget::NetherPortal {
             pos: BlockPos::new(1, 2, 3),
+            axis: mc_bamboo_core::Axis::X,
+            relative: Vec3::new(0.5, 0.0, 0.0),
         },
         since: 0,
     }]);

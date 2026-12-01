@@ -91,14 +91,20 @@ pub(crate) enum TransitTarget {
     /// player's own point already broke (falling back to the world spawn in
     /// another dimension) and `NO_RESPAWN_BLOCK_AVAILABLE` is due.
     Respawn { missing: bool },
-    /// 下界传送门：缩放并夹进目标边界的点，找门 / 建门由传送门任务解析。
+    /// 下界传送门（[`crate::nether_portal`]）：缩放并夹进目标边界的点 `pos`，入口传送门的轴
+    /// `axis`（入口那格已经不是传送门时是 X）和实体在入口矩形里的相对位置 `relative`
+    /// （`PortalShape.getRelativePosition`）。找门 / 建门在目标维度上解析。
     ///
-    /// A nether portal: the scaled and clamped target point; the portal task
-    /// resolves finding or building the portal.
-    // 留给下界传送门（D7）、末地（D8）的接口，现在只有测试构造。
-    // An interface for the portal and end tasks; only tests build it yet.
-    #[cfg_attr(not(test), allow(dead_code))]
-    NetherPortal { pos: BlockPos },
+    /// A nether portal: the scaled and clamped target point `pos`, the entry
+    /// portal's `axis` (X when the entry cell is no longer a portal) and the
+    /// entity's position `relative` to the entry rectangle
+    /// (`PortalShape.getRelativePosition`). Finding or building the exit is
+    /// resolved in the target dimension.
+    NetherPortal {
+        pos: BlockPos,
+        axis: mc_bamboo_core::Axis,
+        relative: Vec3,
+    },
     /// 进末地：`END_SPAWN_POINT` 处建平台。
     ///
     /// Entering the end: build the platform at `END_SPAWN_POINT`.

@@ -349,6 +349,20 @@ pub enum EntityKind {
 }
 
 impl EntityKind {
+    /// 接了下界传送门的非生物实体在 `getDimensionChangingDelay` 上属于哪一类；没接的是
+    /// `None`（碰到门不计时）。
+    ///
+    /// The `getDimensionChangingDelay` class of a non-mob entity wired to nether
+    /// portals; `None` for the ones not wired yet (no timer on touch).
+    pub(crate) fn portal_delay(&self) -> Option<crate::portal_travel::DelayKind> {
+        match self {
+            Self::Item(_) => Some(crate::portal_travel::DelayKind::Other {
+                first_passenger_is_player: false,
+            }),
+            _ => None,
+        }
+    }
+
     /// 注册表 ID，发 `add_entity` 包时用。
     pub const fn entity_type(&self) -> i32 {
         match self {
@@ -517,6 +531,15 @@ pub struct Entity {
     /// iteration order. A mob's tags live in [`mob::Mob::tags`]; this copy serves the
     /// other entities. Go through [`Entity::tags`] / [`Entity::tags_mut`].
     pub tags: Vec<String>,
+    /// `Entity.portalCooldown`，生物的在 [`mob::Mob::portal_cooldown`] 里，这一份只给别的实体用。
+    ///
+    /// `Entity.portalCooldown`; a mob's lives in [`mob::Mob::portal_cooldown`],
+    /// this copy serves the other entities.
+    pub portal_cooldown: i32,
+    /// `Entity.portalProcess`：站在下界传送门里的计时。
+    ///
+    /// `Entity.portalProcess`: the timer of standing in a nether portal.
+    pub portal_process: Option<crate::portal_travel::PortalProcess>,
 }
 
 impl Entity {
@@ -554,6 +577,8 @@ impl Entity {
             vehicle: None,
             boarding_cooldown: 0,
             tags: Vec::new(),
+            portal_cooldown: 0,
+            portal_process: None,
         }
     }
 
@@ -626,6 +651,32 @@ impl Entity {
     /// `getY(progress)`。
     pub fn y_at(&self, progress: f64) -> f64 {
         self.position.y + f64::from(self.dimensions.1) * progress
+    }
+
+    /// 非生物实体的 `handlePortal`（`baseTick` 里下车冷却之后）：计时到了就发
+    /// [`ctx::Command::NetherPortalTransit`]，由游戏层送去另一个维度。
+    ///
+    /// `handlePortal` of a non-mob entity (in `baseTick`, after the boarding
+    /// cooldown): when the timer fires, emit
+    /// [`ctx::Command::NetherPortalTransit`] for the game layer to send the
+    /// entity to the other dimension.
+    pub(crate) fn handle_portal(
+        &mut self,
+        ctx: &mut dyn ctx::EntityCtx,
+        delay: crate::portal_travel::DelayKind,
+    ) {
+        if crate::portal_travel::PortalState::idle(self.portal_cooldown, self.portal_process) {
+            return;
+        }
+        let can_use = self.vehicle.is_none() && !self.removed;
+        let entry = crate::portal_travel::PortalState::run(
+            &mut self.portal_cooldown,
+            &mut self.portal_process,
+            |state| state.tick(can_use, 0, delay),
+        );
+        if let Some(entry) = entry {
+            ctx.emit(ctx::Command::NetherPortalTransit { entry }, self);
+        }
     }
 
     /// `commonTick()`：`ServerLevel.tickNonPassenger` 在 `tick()` 之前调它。

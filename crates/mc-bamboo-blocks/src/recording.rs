@@ -846,6 +846,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::ExtinguishPlayer { .. } => 48,
         Effect::TargetBlockHit { .. } => 49,
         Effect::RespawnAnchorSetSpawn { .. } => 50,
+        Effect::NetherPortalTransit { .. } => 51,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1191,6 +1192,10 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EntityEvent { entity, event } => {
             entity.hash(&mut hasher);
             event.hash(&mut hasher);
+        }
+        Effect::NetherPortalTransit { entity, entry } => {
+            entity.hash(&mut hasher);
+            entry.hash(&mut hasher);
         }
         Effect::RunMinecartCommand(activation) => {
             activation.entity.hash(&mut hasher);

@@ -598,6 +598,9 @@ impl Entity {
             if inside_block && !visited.contains(&pos) {
                 visited.push(pos);
                 self.block_inside(state);
+                if state.is(mc_bamboo_data::blocks::NETHER_PORTAL) {
+                    self.enter_nether_portal(pos);
+                }
                 if entity_inside::writes_world(state) {
                     triggers.cells.push((pos, state));
                 }
@@ -644,6 +647,26 @@ impl Entity {
         if let Some(multiplier) = stuck_multiplier(state) {
             self.make_stuck_in_block(multiplier);
         }
+    }
+
+    /// `NetherPortalBlock.entityInside`：`canUsePortal(false)`（不是乘客、活着）时
+    /// `setAsInsidePortal`。现在只有物品接了 `handlePortal`，别的非生物实体先不计时。
+    ///
+    /// `NetherPortalBlock.entityInside`: `setAsInsidePortal` when
+    /// `canUsePortal(false)` (not a passenger, alive). Only items run
+    /// `handlePortal` so far; other non-mob entities do not start the timer.
+    fn enter_nether_portal(&mut self, pos: BlockPos) {
+        if self.vehicle.is_some() || self.removed {
+            return;
+        }
+        let Some(delay) = self.kind.portal_delay() else {
+            return;
+        };
+        crate::portal_travel::PortalState::run(
+            &mut self.portal_cooldown,
+            &mut self.portal_process,
+            |state| state.set_inside(pos, delay),
+        );
     }
 
     /// `CollisionContext.of(entity)`，给 `checkInsideBlocks` 用。

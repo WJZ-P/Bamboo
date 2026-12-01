@@ -112,6 +112,7 @@ pub use region::block_entity_cell::replay_falling_block_data;
 pub mod exploration_map;
 mod movement;
 mod natural_spawn;
+mod nether_portal;
 mod outgoing;
 mod pacing;
 mod partition_stats;
