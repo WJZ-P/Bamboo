@@ -75,6 +75,7 @@ mod gamerules;
 pub mod generation_post_process;
 mod global;
 mod global_port;
+mod hosts;
 mod inbound;
 mod interaction;
 mod inventory;

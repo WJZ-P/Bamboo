@@ -423,7 +423,7 @@ pub(crate) fn skip_night(
 ) -> bool {
     // `wakeUpAllPlayers` 无条件发生：主控发布这一刻的 `sleep_skip` 标志，
     // 每个岛在自己一刻开头叫醒玩家（见 `wake_from_skip`）。
-    global.sleep_skip = true;
+    global.sleep_skip[mc_bamboo_core::DimId::Overworld] = true;
     // `ServerLevel.resetWeatherCycle`：`advance_weather` 为真且 `isRaining()`，
     // 和 `advance_time` 无关（字节码里是两个独立的条件）。
     if advance_weather && global.state().weather.is_raining() {

@@ -14,8 +14,9 @@ use std::fmt::Write as _;
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::version;
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_world::poi::{
-    MAX_SECTION_Y, MIN_SECTION_Y, PoiRecord, PoiSection, type_from_name, type_name,
+use mc_bamboo_world::{
+    LevelHeight,
+    poi::{PoiRecord, PoiSection, type_from_name, type_name},
 };
 
 use crate::chunk_nbt::field;
@@ -99,8 +100,17 @@ fn encode_record(record: &PoiRecord) -> Vec<(String, Tag)> {
 ///
 /// 坏数据照官方处理：`Sections` 缺失 / 类型错时整个区块读成「没有段」，
 /// 单段或单条记录坏了就跳过那一段 / 那一条（官方 codec 的 `resultOrPartial`）。
-/// 新版本直接报错，旧版本标记 `version_changed`。
+/// 新版本直接报错，旧版本标记 `version_changed`。只读主世界高度里的段。
 pub fn decode(root: &Tag) -> Result<PoiChunk, PoiNbtError> {
+    decode_in(root, LevelHeight::OVERWORLD)
+}
+
+/// 和 [`decode`] 一样，只读世界高度 `height` 里的段（官方 `SectionStorage` 按
+/// `getMinSectionY..=getMaxSectionY` 取段）。
+///
+/// Like [`decode`], keeping only the sections inside `height` (vanilla
+/// `SectionStorage` reads `getMinSectionY..=getMaxSectionY`).
+pub fn decode_in(root: &Tag, height: LevelHeight) -> Result<PoiChunk, PoiNbtError> {
     if !matches!(root, Tag::Compound(_)) {
         return Err(PoiNbtError::NotCompound);
     }
@@ -123,7 +133,7 @@ pub fn decode(root: &Tag) -> Result<PoiChunk, PoiNbtError> {
         let Ok(y) = key.parse::<i32>() else {
             continue;
         };
-        if !(MIN_SECTION_Y..=MAX_SECTION_Y).contains(&y) {
+        if !(height.min_section_y()..=height.max_section_y()).contains(&y) {
             continue;
         }
         if let Some(section) = decode_section(tag) {

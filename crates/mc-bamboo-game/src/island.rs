@@ -30,7 +30,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use mc_bamboo_core::ChunkPos;
+use mc_bamboo_core::{ChunkPos, DimId};
 use mc_bamboo_world::{
     director::{DemandSnapshot, Desired, Event, HOME_REGION, RegionId},
     store::ChunkRevision,
@@ -55,6 +55,52 @@ pub(crate) const RECLAIM_DRAIN_TICKS: usize = 20;
 
 /// 排队用的 rank：`(玩家优先级, x, z)`，小的先出。
 pub(crate) type DemandRank = (i64, i32, i32);
+
+/// 岛编号里维度占的位置：高 4 位是维度，低 28 位是维度里的编号（多维度设计稿 2.2）。
+/// 岛表是一张按编号排的 `BTreeMap`，所以遍历顺序正好是主世界的全部岛、下界的、末地的。
+///
+/// Where the dimension sits in an island id: the top 4 bits are the
+/// dimension, the low 28 bits the id within it (dimension design 2.2). The
+/// island table is a `BTreeMap` by id, so it iterates the overworld's
+/// islands, then the nether's, then the end's.
+pub(crate) const DIM_SHIFT: u32 = 28;
+
+/// 一个维度的家岛编号：维度里编号为 0 的岛。主世界的就是 [`HOME_REGION`]。
+///
+/// A dimension's home island id: id 0 within it. The overworld's is
+/// [`HOME_REGION`].
+pub(crate) const fn home_of(dim: DimId) -> RegionId {
+    (dim.index() as RegionId) << DIM_SHIFT
+}
+
+/// 岛编号属于哪个维度。
+///
+/// The dimension an island id belongs to.
+pub(crate) fn dim_of(id: RegionId) -> DimId {
+    let dim = DimId::from_index((id >> DIM_SHIFT) as usize);
+    debug_assert!(dim.is_some(), "岛编号 {id:#x} 的高位不是维度");
+    dim.unwrap_or(DimId::Overworld)
+}
+
+/// 维度 `dim` 的编号号段（含两端）。
+///
+/// The id range of dimension `dim` (inclusive).
+pub(crate) fn ids_of(dim: DimId) -> std::ops::RangeInclusive<RegionId> {
+    home_of(dim)..=(home_of(dim) | ((1 << DIM_SHIFT) - 1))
+}
+
+/// 把一个空的 `Region` 改成维度 `dim` 的（建岛时用；拆岛、合岛不改维度）。
+///
+/// Make an empty `Region` belong to dimension `dim` (when an island is
+/// created; splits and merges keep the dimension).
+pub(crate) fn into_dimension(region: &mut Region, dim: DimId) {
+    debug_assert!(
+        region.chunks.loaded_count().unwrap_or(0) == 0 && region.players.is_empty(),
+        "只能改空岛的维度"
+    );
+    region.dim = dim;
+    region.facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
+}
 
 /// `island_threads` 缺省值的下限。多岛缺省打开，一条线程时卡住的慢岛占着它，别的岛都得
 /// 排在它后面（慢岛只拖慢自己的前提不成立），所以缺省至少 2 条（岛的实施计划第 10 步
@@ -853,12 +899,22 @@ impl Islands {
             .map(|(&id, _)| id)
     }
 
-    /// 已加载 `pos` 的停放着的岛（不在主控手里的岛看不到）。
+    /// 主世界里已加载 `pos` 的停放着的岛（不在主控手里的岛看不到）。现在命令、压测和
+    /// 对拍只认主世界；按维度找用 [`Self::island_of_chunk_in`]。
     ///
-    /// The parked island that has `pos` loaded (islands that are away are not seen).
+    /// The parked overworld island that has `pos` loaded (islands that are
+    /// away are not seen). Commands, load tests and oracles only know the
+    /// overworld today; use [`Self::island_of_chunk_in`] for a dimension.
     pub(crate) fn island_of_chunk(&self, pos: ChunkPos) -> Option<RegionId> {
+        self.island_of_chunk_in(DimId::Overworld, pos)
+    }
+
+    /// 维度 `dim` 里已加载 `pos` 的停放着的岛。
+    ///
+    /// The parked island of dimension `dim` that has `pos` loaded.
+    pub(crate) fn island_of_chunk_in(&self, dim: DimId, pos: ChunkPos) -> Option<RegionId> {
         self.slots
-            .iter()
+            .range(ids_of(dim))
             .find(|(_, slot)| {
                 slot.parked()
                     .is_some_and(|island| island.region.chunks.is_loaded(pos))
@@ -1020,7 +1076,7 @@ impl Islands {
             let random = home
                 .region
                 .derive_island_random(home.region.global.seed, origin);
-            let region = home
+            let mut region = home
                 .region
                 .split_off_island(
                     &std::collections::BTreeSet::new(),
@@ -1028,6 +1084,10 @@ impl Islands {
                     random,
                 )
                 .unwrap_or_else(|_| panic!("tick 边界上建不出空岛 {id}"));
+            // 模板可能是别的维度的岛（家岛在主世界）：新岛的维度跟着它的编号走。
+            // The template may be another dimension's island (home is in the
+            // overworld): the new island's dimension follows its id.
+            into_dimension(&mut region, dim_of(id));
             let mut island = Box::new(Self::fresh(id, region, home));
             island.state = IslandState::Parked;
             self.slots.insert(id, IslandSlot::new(island));
@@ -1083,10 +1143,40 @@ impl Islands {
     /// Drop islands that became empty (no chunks, players, mail or entities).
     /// Home stays.
     pub(crate) fn drop_empty(&mut self) -> Vec<RegionId> {
+        // 下界、末地的空岛由 [`Self::drop_empty_elsewhere`] 按它们宿主的票拆。
+        // The nether's and end's empty islands are dropped by
+        // [`Self::drop_empty_elsewhere`], going by their host's tickets.
         let empty: Vec<RegionId> = self
             .slots
-            .iter()
+            .range(ids_of(DimId::Overworld))
             .filter(|(id, slot)| **id != HOME_REGION && slot.is_home() && slot.is_empty())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in &empty {
+            self.slots.remove(id);
+        }
+        empty
+    }
+
+    /// 拆掉空了的下界、末地的岛（主世界的空岛由 [`Self::drop_empty`] 在多岛时拆）。
+    ///
+    /// Drop the nether's and end's empty islands (the overworld's are dropped
+    /// by [`Self::drop_empty`] in multi-island mode).
+    ///
+    /// `idle(id)` 说这个岛的维度现在用不到它（宿主没有票、也没有给它的信）：岛空了但维度还在
+    /// 加载时留着，免得同一刻拆了又按信建出来。
+    /// `idle(id)` says the island's dimension has no use for it now (its host
+    /// holds no ticket and no letter for it): an empty island of a dimension
+    /// still loading stays, so it is not dropped and rebuilt from mail in the
+    /// same tick.
+    pub(crate) fn drop_empty_elsewhere(
+        &mut self,
+        idle: impl Fn(RegionId) -> bool,
+    ) -> Vec<RegionId> {
+        let empty: Vec<RegionId> = self
+            .slots
+            .range(home_of(DimId::Nether)..)
+            .filter(|(id, slot)| slot.is_home() && slot.is_empty() && idle(**id))
             .map(|(&id, _)| id)
             .collect();
         for id in &empty {
@@ -1102,8 +1192,30 @@ impl Islands {
     }
 
     /// 全部停放着的岛，按编号升序，给要一次处理所有岛的主控调用（存盘名单）。
+    #[cfg(test)]
     pub(crate) fn all_mut(&mut self) -> Vec<&mut Island> {
         self.iter_mut().collect()
+    }
+
+    /// 维度 `dim` 的全部岛（都要停放着），按编号升序：每个维度的宿主只管自己维度的岛。
+    ///
+    /// Every island of `dim` (all parked), by ascending id: each dimension's
+    /// host only deals with its own islands.
+    pub(crate) fn all_mut_in(&mut self, dim: DimId) -> Vec<&mut Island> {
+        self.slots
+            .range_mut(ids_of(dim))
+            .map(|(_, slot)| &mut **slot)
+            .collect()
+    }
+
+    /// 有没有不是主世界的岛（下界、末地有内容时才有）。
+    ///
+    /// Whether any island is outside the overworld (only when the nether or
+    /// the end has content).
+    pub(crate) fn spans_dimensions(&self) -> bool {
+        self.slots
+            .last_key_value()
+            .is_some_and(|(&id, _)| dim_of(id) != DimId::Overworld)
     }
 
     /// 主控要在岛停放时执行一件跟别的岛上的玩家有关的事（经 `World::on_master` 这个唯一
@@ -1251,10 +1363,14 @@ impl Islands {
         {
             self.unified += 1;
         }
+        // 不同维度的岛永不合并（多维度设计稿 2.2）：只拼和发起人同一个维度的岛。
+        // Islands of different dimensions never merge (dimension design 2.2):
+        // only the sender's own dimension is joined.
+        let dim = dim_of(into);
         let others: Vec<RegionId> = self
             .ids()
             .into_iter()
-            .filter(|&id| id != into && islands.contains(&id))
+            .filter(|&id| id != into && islands.contains(&id) && dim_of(id) == dim)
             .collect();
         for id in others {
             let region = &mut self.get_mut(id).expect("在表里").region;
@@ -1717,6 +1833,16 @@ impl Island {
         assert!(
             self.state == IslandState::Parked && other.state == IslandState::Parked,
             "只能合停放着的岛"
+        );
+        // 不同维度的岛永不合并：编号的维度和 `Region` 的维度都要相同。
+        // Islands of different dimensions never merge: both the id's
+        // dimension and the `Region`'s must match.
+        assert_eq!(
+            dim_of(self.id),
+            dim_of(other.id),
+            "不同维度的岛不能合并（{} 和 {}）",
+            self.id,
+            other.id
         );
         assert!(other.replies.is_empty(), "交回还没处理完就合岛");
         let mut other = other;

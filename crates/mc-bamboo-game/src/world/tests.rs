@@ -729,7 +729,12 @@ impl Harness {
         // The real pacer leaves 50 ms between ticks, enough for the IO thread
         // to deliver all read replies. Test ticks are back-to-back, so add an
         // explicit sync point to keep the ordering deterministic.
-        self.world.master.host.flush_io();
+        // 下界、末地的宿主（建了的话）各有自己的 IO 线程，一起同步。
+        // The nether's and end's hosts (when built) have their own IO
+        // threads; sync them too.
+        for host in self.world.master.host.iter() {
+            host.flush_io();
+        }
         assert!(self.world.tick().is_continue());
     }
 
@@ -1364,8 +1369,12 @@ fn login_uses_the_clamped_server_view_distance() {
         let mut reader = Reader::new(&login.body);
         reader.i32().unwrap(); // 实体 ID
         reader.bool().unwrap(); // 极限模式
-        reader.varint().unwrap(); // 维度个数
-        reader.string(32767).unwrap();
+        // 维度表：三个维度一直存在（多维度设计稿第 14 节）。
+        // The dimension list: all three dimensions always exist.
+        assert_eq!(reader.varint(), Ok(3), "维度个数");
+        for _ in 0..3 {
+            reader.string(32767).unwrap();
+        }
         reader.varint().unwrap(); // 最大玩家数
         assert_eq!(reader.varint(), Ok(expected), "configured {configured}");
     }
@@ -1395,8 +1404,12 @@ fn login_reports_the_immediate_respawn_rule_as_show_death_screen() {
         let mut reader = Reader::new(&login[0].body);
         reader.i32().unwrap(); // 实体 ID
         reader.bool().unwrap(); // 极限模式
-        reader.varint().unwrap(); // 维度个数
-        reader.string(32767).unwrap();
+        // 维度表：三个维度一直存在（多维度设计稿第 14 节）。
+        // The dimension list: all three dimensions always exist.
+        assert_eq!(reader.varint(), Ok(3), "维度个数");
+        for _ in 0..3 {
+            reader.string(32767).unwrap();
+        }
         reader.varint().unwrap(); // 最大玩家数
         reader.varint().unwrap(); // 视距
         reader.varint().unwrap(); // 模拟距离

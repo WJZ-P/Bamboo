@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mc_bamboo_core::{ChunkPos, Vec3};
+use mc_bamboo_core::{ChunkPos, DimId, PerDim, Vec3};
 use mc_bamboo_data::packets::play::serverbound;
 use mc_bamboo_protocol::{
     packet::play::{ClientInformation, GameMode, PlayRequest},
@@ -22,7 +22,11 @@ use mc_bamboo_world::director::{
     DemandSnapshot, DirectorConfig, HOME_REGION, PipelineKind, PlayerDemand, TicketOp,
 };
 
-use crate::director_host::{DirectorHost, MailBudget};
+use crate::{
+    director_host::{DirectorHost, MailBudget},
+    hosts::Hosts,
+};
+use dimensions::HostSetup;
 use tracing::{debug, error, info, warn};
 
 use crate::{
@@ -430,13 +434,15 @@ pub struct World {
     ///
     /// Every island. Derefs to the home island, the only one with `islands = false`.
     pub(crate) islands: Islands,
-    /// Director 线程控制器（缺省关的开关开着、且有计算池时才存在）。
-    /// `Box` 交换式独占交接：借出窗口里 `master.host` 是占位宿主。
+    /// 每个维度的 Director 线程控制器（`director_mode = thread`、且有计算池时才存在；
+    /// 下界和末地的跟着宿主懒建）。`Box` 交换式独占交接：借出窗口里 `master.host` 里
+    /// 那个维度的是占位宿主。
     ///
-    /// Director-thread controller (only with the default-off switch on and a
-    /// compute pool present). Pointer-swap exclusive handoff: `master.host`
-    /// holds the placeholder during a lend window.
-    director: Option<crate::director_thread::DirectorRuntime>,
+    /// Each dimension's Director-thread controller (only under `director_mode
+    /// = thread` with a compute pool; the nether's and end's are built lazily
+    /// with their hosts). Pointer-swap exclusive handoff: during a lend window
+    /// `master.host` holds a placeholder for that dimension.
+    directors: PerDim<Option<crate::director_thread::DirectorRuntime>>,
 }
 
 impl Drop for World {
@@ -471,7 +477,10 @@ pub(crate) struct Master {
     /// Sleep counts from all islands at the previous hand-back. The master
     /// uses them at the start of this tick, after weather and before time,
     /// exactly where `ServerLevel.tick` reads the previous tick's players.
-    pub(crate) sleep: crate::sleep::SleepCounts,
+    ///
+    /// 每个维度一份（多维度设计稿 2.3），按岛的维度汇总。
+    /// One per dimension (dimension design 2.3), summed by island dimension.
+    pub(crate) sleep: PerDim<crate::sleep::SleepCounts>,
     /// 主控队列（岛的实施计划第 6 节第 4 步）。玩家自己的队列挂在玩家上。
     inbox: InboundReceiver,
     /// 进服被拒的连接还会发请求、最后发 `Leave`：它们的队列留在这里照常取空、
@@ -495,7 +504,22 @@ pub(crate) struct Master {
     /// The Director and its host (inline executor, parking table, region mail).
     /// Boxed for the Director-thread mode's pointer-swap handoff; `Deref` keeps
     /// existing call sites unchanged.
-    pub(crate) host: Box<DirectorHost>,
+    ///
+    /// 每个维度一份（[`Hosts`]），`Deref` 到主世界那一份；下界和末地的懒建。
+    /// One per dimension ([`Hosts`]), dereffing to the overworld's; the
+    /// nether's and end's are built lazily.
+    pub(crate) host: Hosts,
+    /// 懒建下界 / 末地宿主时照着用的开服参数。
+    ///
+    /// The start-up parameters a lazily built nether / end host is set up with.
+    host_setup: HostSetup,
+    /// 跨维度的在途表（多维度设计稿 3.4）：离境的实体、等着换维度的玩家。现在只是骨架，
+    /// 换维度和传送门的任务往里填。
+    ///
+    /// The cross-dimension transit table (dimension design 3.4): departed
+    /// entities and players waiting to change dimension. A skeleton for now;
+    /// the dimension-change and portal tasks fill it in.
+    pub(crate) dim_transits: transits::Transits,
     /// 上一刻每名玩家所在的区块，用来只在跨区块时发 `PlayerMoved`。
     ticket_centers: std::collections::BTreeMap<PlayerId, ChunkPos>,
     /// 飞行中的末影珍珠：`uid -> (上次挂票的区块, 距下次续票的刻数)`。
@@ -516,7 +540,11 @@ pub(crate) struct Master {
     startup_error: Option<String>,
     /// 等着某道 IO 栅栏回执再发成功消息的 `save-all flush`：`(栅栏序号, 玩家)`。
     /// `save-all flush` success messages waiting on an IO barrier: `(seq, player)`.
-    pending_save_success: Vec<(u64, PlayerId)>,
+    ///
+    /// 多维度：一次 `/save-all` 等全部已建维度的 IO 栅栏都回执才发消息。
+    /// With several dimensions one `/save-all` waits for the barriers of every
+    /// built dimension's IO before replying.
+    pending_save_success: Vec<SaveAllWait>,
     /// 压测回调的「场景搭好了没有」和回调本身；默认配置下不被读取。
     bench_hooks: Option<crate::bench::BenchHooks>,
     bench_ready: bool,
@@ -633,6 +661,23 @@ pub(crate) struct Master {
     /// the old "decide at island end, apply at hand-back" timing.
     #[cfg(test)]
     pub(crate) sleep_break_late: bool,
+    /// 测试专用：故意弄坏多维度主控的一处（改坏确认，见 `world/dimension_tests.rs`）。
+    ///
+    /// Test only: break one part of the multi-dimension master on purpose
+    /// (break-it checks, see `world/dimension_tests.rs`).
+    #[cfg(test)]
+    pub(crate) dim_break: Option<dimensions::DimBreak>,
+}
+
+/// 一次 `/save-all` 还在等的 IO 栅栏：每个接了磁盘的维度各一道，全部回执才发消息。
+///
+/// The IO barriers one `/save-all` still waits for: one per dimension with a
+/// disk; the message goes out once all are acknowledged.
+pub(crate) struct SaveAllWait {
+    source: PlayerId,
+    barriers: Vec<(DimId, u64)>,
+    /// 已经回执的栅栏是不是都成功了。
+    ok: bool,
 }
 
 /// 对拍脚手架用：一个区块的 `PostProcessing`（每段 packed short），交付盒子里的和
@@ -881,16 +926,23 @@ impl World {
             master: Master {
                 global,
                 world_dir: config.world_dir.clone(),
-                sleep: crate::sleep::SleepCounts::default(),
+                sleep: PerDim::default(),
                 inbox,
                 refused_inboxes: Vec::new(),
                 pacer: Pacer,
                 authoritative_admin,
-                host: Box::new(if infinite_flat {
+                host: Hosts::new(Box::new(if infinite_flat {
                     DirectorHost::new_infinite_flat(Default::default())
                 } else {
                     DirectorHost::new(director_config)
-                }),
+                })),
+                host_setup: HostSetup {
+                    view_distance,
+                    world_gen: world_gen.clone(),
+                    director_thread: config.director_mode == DirectorMode::Thread,
+                    infinite_flat,
+                },
+                dim_transits: transits::Transits::default(),
                 ticket_centers: std::collections::BTreeMap::new(),
                 ender_pearl_tickets: std::collections::BTreeMap::new(),
                 player_directions: std::collections::BTreeMap::new(),
@@ -925,6 +977,8 @@ impl World {
                 split_break: None,
                 #[cfg(test)]
                 sleep_break_late: false,
+                #[cfg(test)]
+                dim_break: None,
             },
             islands: {
                 let budget = MailBudget {
@@ -938,7 +992,7 @@ impl World {
                 island.entity_threads = config.entity_threads.min(MAX_ENTITY_THREADS);
                 Islands::new(island)
             },
-            director: None,
+            directors: PerDim::default(),
         };
         // 实体算阶段的常驻池：启动时建好，按 `entity_threads` 派活。起不来就退回
         // 精确模式并拒绝启动，不让世界线程每刻临时起线程。
@@ -1105,7 +1159,7 @@ impl World {
         if config.director_mode == DirectorMode::Thread && world.master.host.has_compute_pool() {
             world.master.host.set_assemble_in_pool(true);
             match crate::director_thread::DirectorRuntime::start(&mut world.master.host) {
-                Ok(runtime) => world.director = Some(runtime),
+                Ok(runtime) => world.directors[DimId::Overworld] = Some(runtime),
                 Err(error) => {
                     let message = format!("could not start the Director thread: {error}");
                     error!(%message, "refusing to start");
@@ -1312,8 +1366,12 @@ impl World {
     /// switch off (default): no thread, no pointer swap.
     #[doc(hidden)]
     pub fn lend_director(&mut self) {
-        if let Some(runtime) = self.director.as_mut() {
-            runtime.lend(&mut self.master.host);
+        for (dim, runtime) in self.directors.iter_mut() {
+            if let Some(runtime) = runtime.as_mut()
+                && let Some(host) = self.master.host.boxed_mut(dim)
+            {
+                runtime.lend(host);
+            }
         }
     }
 
@@ -1327,12 +1385,15 @@ impl World {
     /// per-tick recording point ([`Self::record_delivery_metrics`]) records it.
     #[doc(hidden)]
     pub fn recall_director(&mut self) {
-        if let Some(runtime) = self.director.as_mut()
-            && let Some(waited) = runtime.recall(&mut self.master.host)
-        {
-            self.master
-                .director_recall_waits
-                .push(waited.as_micros().min(u128::from(u64::MAX)) as u64);
+        for (dim, runtime) in self.directors.iter_mut() {
+            if let Some(runtime) = runtime.as_mut()
+                && let Some(host) = self.master.host.boxed_mut(dim)
+                && let Some(waited) = runtime.recall(host)
+            {
+                self.master
+                    .director_recall_waits
+                    .push(waited.as_micros().min(u128::from(u64::MAX)) as u64);
+            }
         }
     }
 
@@ -1358,8 +1419,12 @@ impl World {
     /// Shutdown / every exit: recall → stop flag → `unpark` → `join`.
     /// Idempotent; stops only the thread this world started.
     fn stop_director(&mut self) {
-        if let Some(mut runtime) = self.director.take() {
-            runtime.stop(&mut self.master.host);
+        for (dim, runtime) in self.directors.iter_mut() {
+            if let Some(mut runtime) = runtime.take()
+                && let Some(host) = self.master.host.boxed_mut(dim)
+            {
+                runtime.stop(host);
+            }
         }
     }
 
@@ -1367,9 +1432,9 @@ impl World {
     /// Whether the Director thread panicked (checked at tick start alongside
     /// `compute_failed` to shut down via R12).
     fn director_failed(&self) -> bool {
-        self.director
-            .as_ref()
-            .is_some_and(|runtime| runtime.failed())
+        self.directors
+            .iter()
+            .any(|(_, runtime)| runtime.as_ref().is_some_and(|runtime| runtime.failed()))
     }
 
     /// 收回等待直方图（p50 / p95 / p99 / max，微秒），给基准报数。
@@ -1710,6 +1775,14 @@ impl World {
         // island that is the total.
         report_profiler(&mut self.islands, &mut self.master.profiler, hybrid)
             .absorb_sub_totals(self.master.host.profiler_mut());
+        // 下界、末地的宿主（建了的话）的子段也并进来。
+        // The nether's and end's hosts (when built) fold in too.
+        if self.master.host.has_others() {
+            for host in self.master.host.others_mut() {
+                report_profiler(&mut self.islands, &mut self.master.profiler, hybrid)
+                    .absorb_sub_totals(host.profiler_mut());
+            }
+        }
         if self.master.drive == IslandDrive::Detached {
             // 主控线程这一刻自己干活的时间：整刻减去等岛交回的那段。
             // The master thread's own work this tick: the whole tick minus the
@@ -1955,7 +2028,9 @@ impl World {
             // Hybrid part 0: take in the islands that are back (plan 5.5.1).
             self.begin_hybrid_tick()?;
         }
-        self.master.host.begin_tick();
+        for host in self.master.host.iter_mut() {
+            host.begin_tick();
+        }
         for island in self.islands.parked_mut() {
             island.mailbox.begin_tick();
         }
@@ -2025,15 +2100,41 @@ impl World {
                 // Lockstep with several islands: run each island's tick in id
                 // order on this thread. Global changes and the latency update
                 // happen at hand-back and fan out to every island.
-                for id in self.islands.ids() {
+                // 多个维度都有岛时先跑全部岛的世界段、再跑全部岛的玩家段（多维度设计稿 3.2：
+                // 官方玩家的 `doTick` 在所有维度 tick 完以后）；只有主世界有岛时照旧一个岛
+                // 一个岛跑完，和以前逐字节相同。
+                // When islands span dimensions, run every island's world
+                // segment, then every island's player segment (dimension design
+                // 3.2: vanilla's player `doTick` comes after every dimension has
+                // ticked); with overworld islands only each island runs whole,
+                // byte for byte as before.
+                let ids = self.islands.ids();
+                let split = self.islands.spans_dimensions();
+                #[cfg(test)]
+                let split =
+                    split && self.master.dim_break != Some(dimensions::DimBreak::UnsplitSegments);
+                for &id in &ids {
                     let island = self.islands.get_mut(id).expect("在表里");
                     let home = id == HOME_REGION;
                     if !home {
                         island.region.profiler.begin_tick();
                     }
-                    run_island_simulation(island, None, self.master.entity_pool.as_ref());
-                    if !home {
-                        island.region.profiler.end_tick();
+                    if split {
+                        run_island_world(island, None, self.master.entity_pool.as_ref());
+                    } else {
+                        run_island_simulation(island, None, self.master.entity_pool.as_ref());
+                        if !home {
+                            island.region.profiler.end_tick();
+                        }
+                    }
+                }
+                if split {
+                    for &id in &ids {
+                        let island = self.islands.get_mut(id).expect("在表里");
+                        run_island_players(island, None);
+                        if id != HOME_REGION {
+                            island.region.profiler.end_tick();
+                        }
                     }
                 }
             } else {
@@ -2058,16 +2159,28 @@ impl World {
     fn inbound_phase(&mut self) -> ControlFlow<()> {
         // 上一刻发出去的读盘请求，结果在这一刻开头经信箱收回。
         // Read requests dispatched last tick are collected at the start of this tick.
-        self.master
-            .host
-            .poll_io(&mut island_access(self.master.drive, &mut self.islands));
+        for host in self.master.host.iter_mut() {
+            host.poll_io(&mut island_access(self.master.drive, &mut self.islands));
+        }
         // 每次 `/save-all` 等自己那道栅栏；请求里全部快照提交完之后才登记等待。
         // Each `/save-all` waits for its own barrier, registered only after all
         // of its snapshots have been handed to IO (review 8/9).
-        for (seq, source) in self.master.host.take_ready_save_barriers() {
-            self.master.pending_save_success.push((seq, source));
+        let mut flushed = Vec::new();
+        for host in self.master.host.iter_mut() {
+            let dim = host.dim();
+            for (seq, source) in host.take_ready_save_barriers() {
+                self.master.pending_save_success.push(SaveAllWait {
+                    source,
+                    barriers: vec![(dim, seq)],
+                    ok: true,
+                });
+            }
+            flushed.extend(
+                host.take_flushed_barriers()
+                    .into_iter()
+                    .map(|(seq, ok)| (dim, seq, ok)),
+            );
         }
-        let flushed = self.master.host.take_flushed_barriers();
         self.release_flushed_save_success(flushed);
         // IO 线程 panic 或通道断开是致命错误（设计稿 §14 / R12）：记日志，走关服流程，
         // 尽量把还能存的存下来，不挂死。`shut_down` 里的同步写（level.dat / data/）不依赖
@@ -2076,11 +2189,11 @@ impl World {
         // can still be saved, never hang. `shut_down`'s synchronous writes do not
         // depend on the IO thread, and a disconnected channel makes flush return
         // immediately instead of blocking.
-        if self.master.host.io_failed() {
+        if self.master.host.iter().any(DirectorHost::io_failed) {
             error!("chunk IO thread stopped unexpectedly; shutting down to avoid silent data loss");
             return self.shut_down();
         }
-        if self.master.host.compute_failed() {
+        if self.master.host.iter().any(DirectorHost::compute_failed) {
             error!("chunk compute thread stopped unexpectedly; shutting down");
             return self.shut_down();
         }
@@ -2130,10 +2243,18 @@ impl World {
                 .map(|island| island.mailbox.counters_this_tick())
                 .fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
         };
-        let parked = self.master.host.parked_count() as u64;
-        let in_pool = self.master.host.compute_in_pool() as u64;
-        let backlog = self.master.host.compute_backlog() as u64;
-        let writes = self.master.host.take_write_counters();
+        // 每个维度的宿主都算进来：停放、计算池、写盘计数按维度加总。
+        // Every dimension's host counts: parked, compute and write counters are summed.
+        let (mut parked, mut in_pool, mut backlog) = (0, 0, 0);
+        let mut writes = crate::director_host::WriteCounters::default();
+        for host in self.master.host.iter_mut() {
+            parked += host.parked_count() as u64;
+            in_pool += host.compute_in_pool() as u64;
+            backlog += host.compute_backlog() as u64;
+            let counters = host.take_write_counters();
+            writes.writes += counters.writes;
+            writes.bytes += counters.bytes;
+        }
         let profiler = self.profiler();
         profiler.record(Metric::StorageWrites, writes.writes);
         profiler.record(Metric::StorageWriteBytes, writes.bytes);
@@ -2159,7 +2280,7 @@ impl World {
     /// tick and happens before any island runs this tick.
     fn advance_world_clock(&mut self) {
         // 跳早标志只在决定跳早的这一刻为真；下一刻重新算。
-        self.master.global.sleep_skip = false;
+        self.master.global.sleep_skip = PerDim::default();
         // `MinecraftServer.tickChildren` 的 "clocks" 阶段在 `ServerLevel.tick` 之前。
         self.master.global.tick_clocks();
         // `forceGameTimeSynchronization` 在 levels 循环之前，包里是这一刻
@@ -2197,7 +2318,7 @@ impl World {
         let percentage = rules.int(mc_bamboo_data::gamerules::PLAYERS_SLEEPING_PERCENTAGE);
         let advance_time = rules.bool(mc_bamboo_data::gamerules::ADVANCE_TIME);
         let advance_weather = rules.bool(mc_bamboo_data::gamerules::ADVANCE_WEATHER);
-        let should_skip = self.master.sleep.should_skip(percentage);
+        let should_skip = self.master.sleep[DimId::Overworld].should_skip(percentage);
         // 改坏确认：第一次成立时故意不做，把决定推到下一刻。
         #[cfg(test)]
         let should_skip = if should_skip && self.master.sleep_break_late {
@@ -2255,9 +2376,33 @@ impl World {
                 self.post_fan_out(&away, vec![crate::links::FanOut::All(frames.into())]);
             }
         }
+        // 下界、末地的维度前奏（多维度设计稿 3.2）：各自的边界，再算三个维度的 `emptyTime`。
+        // 主世界的前奏就是上面原来那一段，排在最前；别的维度改不到主世界的任何状态。
+        // The nether's and end's preludes (dimension design 3.2): their own
+        // borders, then every dimension's `emptyTime`. The overworld's prelude
+        // is the original code above and comes first; nothing here touches
+        // overworld state.
+        self.other_dimension_preludes();
         // 天气、跳早和时间推进完再发布一次，这一刻的方块逻辑读它。
         // Publish again after weather, skip and time; this tick's block logic reads it.
         self.publish_global();
+    }
+
+    /// 下界和末地的维度前奏：`ServerLevel.tick` 开头的 `getWorldBorder().tick()`（每维度一份，
+    /// 渐变要一直走），再算三个维度的 `emptyTime`。这两个维度不能有天气、没有游戏时间可推；
+    /// 床在这两个维度会炸、没人能睡，跳早只有主世界会发生（睡眠计数仍按维度各算一份）。
+    ///
+    /// The nether's and end's preludes: `getWorldBorder().tick()` at the start
+    /// of `ServerLevel.tick` (one border each, whose lerp must keep moving),
+    /// then every dimension's `emptyTime`. These two dimensions cannot have
+    /// weather and advance no game time; beds explode there and nobody
+    /// sleeps, so only the overworld ever skips the night (sleep counts are
+    /// still kept per dimension).
+    fn other_dimension_preludes(&mut self) {
+        for dim in [DimId::Nether, DimId::End] {
+            self.master.global.tick_world_border_of(dim);
+        }
+        self.tick_empty_time();
     }
 
     /// 多岛时把到期的计划事件发给每个岛：停放着的直接放进它的 `Region::due_functions`，
@@ -2663,9 +2808,9 @@ impl World {
     /// Sum the sleep counts of every parked island for the master's decision
     /// at the start of the next tick.
     pub(super) fn aggregate_sleep(&mut self) {
-        let mut sleep = crate::sleep::SleepCounts::default();
+        let mut sleep: PerDim<crate::sleep::SleepCounts> = PerDim::default();
         for island in self.islands.parked() {
-            sleep.add(crate::sleep::counts_of(&island.region));
+            sleep[island.region.dim].add(crate::sleep::counts_of(&island.region));
         }
         self.master.sleep = sleep;
     }
@@ -2734,11 +2879,18 @@ impl World {
             .as_ref()
             .is_some_and(|save| save.auto_save());
         match self.master.drive {
-            IslandDrive::Lockstep => self.master.host.save_loaded_dirty(
-                &mut self.islands.all_mut(),
-                self.master.director_tick,
-                save_enabled,
-            ),
+            IslandDrive::Lockstep => {
+                // 每个维度的宿主只管自己维度的岛（只有主世界时就是原来那一次）。
+                // Each dimension's host takes its own islands (with only the
+                // overworld that is the one call it always was).
+                let tick = self.master.director_tick;
+                for dim in self.master.host.dims().collect::<Vec<_>>() {
+                    let mut islands = self.islands.all_mut_in(dim);
+                    if let Some(host) = self.master.host.get_mut(dim) {
+                        host.save_loaded_dirty(&mut islands, tick, save_enabled);
+                    }
+                }
+            }
             IslandDrive::Detached => {
                 // 岛在 tick 线程上这一刻的最后一件事是照上次交回时的名单编码、取走新的改动；
                 // 主控收下快照、判脏，给出下一份名单（多岛时报告接成一份、名单按岛分开）。
@@ -2751,15 +2903,23 @@ impl World {
                 // Under the hybrid drive the reports stashed when lagging islands
                 // landed come first, and the part of the list owned by islands
                 // that are away is kept until they land (plan 5.5.5).
-                let mut report = std::mem::take(&mut self.master.hybrid.reports);
-                for island in self.islands.parked_mut() {
-                    report.absorb(std::mem::take(&mut island.save_report));
+                // 每个维度各接一份报告、各给一份名单（只有主世界时就是原来那一次）。
+                // One report and one list per dimension (with only the
+                // overworld that is the one pass it always was).
+                for dim in self.master.host.dims().collect::<Vec<_>>() {
+                    let mut report = std::mem::take(&mut self.master.hybrid.reports[dim]);
+                    for island in self.islands.parked_mut() {
+                        if island.region.dim == dim {
+                            report.absorb(std::mem::take(&mut island.save_report));
+                        }
+                    }
+                    let tick = self.master.director_tick;
+                    let Some(host) = self.master.host.get_mut(dim) else {
+                        continue;
+                    };
+                    let plan = host.plan_saves(report, tick, save_enabled);
+                    self.assign_save_plan_in(dim, plan);
                 }
-                let plan =
-                    self.master
-                        .host
-                        .plan_saves(report, self.master.director_tick, save_enabled);
-                self.assign_save_plan(plan);
                 for (flush, source) in std::mem::take(&mut self.master.deferred_save_all) {
                     self.run_or_hold(Box::new(move |world: &mut Self| {
                         world.save_all(flush, source);
@@ -2780,6 +2940,10 @@ impl World {
         if changes.any() {
             self.publish_admin(changes);
         }
+        // 跨维度的在途表在全部岛交回之后、拆合之前处理（多维度设计稿 3.4；平时是空的）。
+        // The cross-dimension transit table, after every hand-back and before
+        // structural changes (dimension design 3.4; normally empty).
+        self.process_transits();
         // 这一刻的拆合、跨岛的玩家在全部岛停放、交回处理完之后做（分离驱动的唯一时点）。
         // This tick's structural changes and island crossings, once every
         // island is parked and handed back (the only point under the detached drive).
@@ -3199,6 +3363,7 @@ impl World {
         if !ops.is_empty() {
             self.apply_ticket_ops(ops);
         }
+        self.consume_dimension_ticket_requests();
     }
 
     /// 消费 `save-all` / `save-on` / `save-off` 压进来的请求（命令动作不碰 IO）。
@@ -3237,9 +3402,16 @@ impl World {
     /// thread only encodes, never blocks on IO. The island is parked here.
     fn save_all(&mut self, flush: bool, source: PlayerId) {
         debug_assert!(self.islands.all_parked());
-        self.master
-            .host
-            .snapshot_all_dirty(&mut self.islands.all_mut(), self.master.director_tick);
+        // 每个维度的宿主给自己维度的岛拍快照（只有主世界时就是原来那一次）。
+        // Each dimension's host snapshots its own islands (with only the
+        // overworld that is the one call it always was).
+        let tick = self.master.director_tick;
+        for dim in self.master.host.dims().collect::<Vec<_>>() {
+            let mut islands = self.islands.all_mut_in(dim);
+            if let Some(host) = self.master.host.get_mut(dim) {
+                host.snapshot_all_dirty(&mut islands, tick);
+            }
+        }
         self.save_all_players();
         let raid_tables = self.raid_tables();
         let master = &mut self.master;
@@ -3267,14 +3439,30 @@ impl World {
         // Queue this request's own barrier after all of its snapshots
         // reach IO. Blocking flush() remains shutdown-only.
         debug!(flush, "save-all handed its writes to the bounded queue");
-        if self.master.host.begin_save_all(source).is_none() {
+        // 每个接了磁盘的维度各排一道栅栏；全部回执才算保存完成。
+        // Every dimension with a disk queues a barrier; the save is complete
+        // once all of them are acknowledged.
+        let mut barriers = Vec::new();
+        for host in self.master.host.iter_mut() {
+            let dim = host.dim();
+            if host.begin_save_all(source).is_some() {
+                // 取回刚登记好的栅栏，等自己的 IO 回执（中 9）。
+                barriers.extend(
+                    host.take_ready_save_barriers()
+                        .into_iter()
+                        .map(|(seq, _)| (dim, seq)),
+                );
+            }
+        }
+        if barriers.is_empty() {
             // 这一局没接磁盘：没有 IO 要等，直接发。
             self.send_save_success(source);
         } else {
-            // 取回刚登记好的栅栏，等自己的 IO 回执（中 9）。
-            for (seq, owner) in self.master.host.take_ready_save_barriers() {
-                self.master.pending_save_success.push((seq, owner));
-            }
+            self.master.pending_save_success.push(SaveAllWait {
+                source,
+                barriers,
+                ok: true,
+            });
         }
     }
 
@@ -3304,21 +3492,32 @@ impl World {
     /// only sends `commands.save.success`, a failed window sends
     /// `commands.save.failed` (F9 / official `SaveAllCommand.ERROR_FAILED`).
     /// Both are sent only after the save really completed.
-    fn release_flushed_save_success(&mut self, flushed: Vec<(u64, bool)>) {
+    fn release_flushed_save_success(&mut self, flushed: Vec<(DimId, u64, bool)>) {
         if flushed.is_empty() {
             return;
         }
         let mut remaining = Vec::new();
-        for (seq, source) in std::mem::take(&mut self.master.pending_save_success) {
-            if let Some(&(_, ok)) = flushed.iter().find(|(got, _)| *got == seq) {
-                if ok {
-                    self.send_save_success(source);
-                } else {
-                    error!(?source, "save-all failed: an IO write in the window failed");
-                    self.send_save_failure(source);
+        for mut wait in std::mem::take(&mut self.master.pending_save_success) {
+            wait.barriers.retain(|&(dim, seq)| {
+                match flushed
+                    .iter()
+                    .find(|&&(got_dim, got, _)| got_dim == dim && got == seq)
+                {
+                    Some(&(_, _, ok)) => {
+                        wait.ok &= ok;
+                        false
+                    }
+                    None => true,
                 }
+            });
+            if !wait.barriers.is_empty() {
+                remaining.push(wait);
+            } else if wait.ok {
+                self.send_save_success(wait.source);
             } else {
-                remaining.push((seq, source));
+                let source = wait.source;
+                error!(?source, "save-all failed: an IO write in the window failed");
+                self.send_save_failure(source);
             }
         }
         self.master.pending_save_success = remaining;
@@ -3467,6 +3666,7 @@ impl World {
             .refused_inboxes
             .retain(|(refused, _)| *refused != id);
         self.master.transit.remove(&id);
+        self.master.cancel_player_transit(id);
         self.master.hybrid.death.exits.remove(&id);
         let Some(island) = self.islands.island_of_player(id) else {
             return;
@@ -3549,6 +3749,10 @@ impl World {
     /// 把一条请求交给负责它的模块。被踢的玩家要等 `Leave` 才离开世界，这段时间它的请求都忽略。
     fn on_request(&mut self, player: PlayerId, request: PlayRequest) {
         let Some(island) = self.islands.island_of_player(player) else {
+            // 不在任何岛上的在线玩家（片尾中）由主控替他收包（多维度设计稿 8.2）。
+            // An online player on no island (in the end credits) has the master
+            // take the packet (dimension design 8.2).
+            let _ = self.credits_request(player, request);
             return;
         };
         if !self.region_of(island).links.is_open(player) {
@@ -4064,7 +4268,7 @@ impl World {
         };
         if !island.replies.is_empty() {
             let mut replies = std::mem::take(&mut island.replies);
-            self.master.host.accept_replies(
+            self.master.host.of(id).accept_replies(
                 &mut island_access(self.master.drive, &mut self.islands),
                 &mut replies,
             );
@@ -4126,6 +4330,23 @@ impl World {
                 );
             }
         }
+        // 下界、末地的岛（每个维度一个，不拆合）由它们宿主的信建出来，和多岛开没开无关。
+        // The nether's and end's islands (one per dimension, never split) are
+        // created by their host's mail, whether multi-island mode is on or not.
+        #[cfg(test)]
+        let others = self.master.host.has_others()
+            && self.master.dim_break != Some(dimensions::DimBreak::NoIslandsForOtherMail);
+        #[cfg(not(test))]
+        let others = self.master.host.has_others();
+        if others {
+            for host in self.master.host.others_mut() {
+                ids.extend(
+                    host.posted_islands()
+                        .into_iter()
+                        .filter(|&id| !self.islands.contains(id) && self.islands.can_ensure(id)),
+                );
+            }
+        }
         for id in ids {
             self.take_island_mail(id);
         }
@@ -4137,10 +4358,11 @@ impl World {
     /// to it; the acks wait for the hand-back.
     fn take_island_mail(&mut self, id: mc_bamboo_world::director::RegionId) {
         let mut posted = std::mem::take(&mut self.master.posted_scratch);
-        let order = self.master.host.mail_order();
-        let origin = self.master.host.island_origin(id, ChunkPos::new(0, 0));
+        let host = self.master.host.of(id);
+        let order = host.mail_order();
+        let origin = host.island_origin(id, ChunkPos::new(0, 0));
         let island = self.islands.ensure(id, origin);
-        self.master.host.take_posted(island.id, &mut posted);
+        self.master.host.of(id).take_posted(island.id, &mut posted);
         let mut replies = std::mem::take(&mut island.replies);
         island.take_mail(&mut posted, &order, &mut replies);
         // 区块刚交付进 region：照官方 `PrepareSpawnTask.tick` 当场完成
@@ -4206,7 +4428,9 @@ impl World {
         if let Some(save) = &mut self.master.save {
             save.set_auto_save(true);
         }
-        self.master.host.set_saves_enabled(true);
+        for host in self.master.host.iter_mut() {
+            host.set_saves_enabled(true);
+        }
         self.save_all_players();
         let raid_tables = self.raid_tables();
         let master = &mut self.master;
@@ -4219,16 +4443,24 @@ impl World {
             None => {}
         }
         // 收回全部已加载区块、提交全部积压写，然后排空 IO 线程并 sync_all：
-        // 这是唯一允许世界线程阻塞等 IO 的地方。
+        // 这是唯一允许世界线程阻塞等 IO 的地方。每个维度的宿主各收各的岛（主世界在前）。
         // Reclaim every loaded chunk, hand over every queued write, then drain
-        // and sync_all: the only place the world thread may block on IO.
-        self.master.host.shutdown(&mut self.islands);
+        // and sync_all: the only place the world thread may block on IO. Each
+        // dimension's host reclaims its own islands (overworld first).
+        for host in self.master.host.iter_mut() {
+            host.shutdown(&mut self.islands);
+        }
         if let Some(save) = &mut self.master.save {
             save.close();
         }
         info!(
             codec_nanos = crate::director_host::codec_nanos(),
-            io_failures = self.master.host.io_failures(),
+            io_failures = self
+                .master
+                .host
+                .iter()
+                .map(DirectorHost::io_failures)
+                .sum::<u64>(),
             "chunk codec time and IO failures on this run"
         );
         let reason = Component::translate(SERVER_SHUTDOWN, []);
@@ -4254,14 +4486,21 @@ impl World {
         self.stop_director();
         error!(
             timeout_secs = self.master.island_stop_timeout.as_secs_f64(),
-            island_chunks = self.master.host.island_chunk_count(),
+            island_chunks = self
+                .master
+                .host
+                .iter()
+                .map(DirectorHost::island_chunk_count)
+                .sum::<usize>(),
             "the island did not hand back after the shutdown request; stopping without it, \
              its chunks and players keep only what was saved before"
         );
         if let Some(save) = &mut self.master.save {
             save.set_auto_save(true);
         }
-        self.master.host.set_saves_enabled(true);
+        for host in self.master.host.iter_mut() {
+            host.set_saves_enabled(true);
+        }
         let raid_tables = self.raid_tables();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
@@ -4272,7 +4511,9 @@ impl World {
             Some(Err(error)) => warn!(%error, "could not encode level data on shutdown"),
             None => {}
         }
-        self.master.host.shutdown_without_island();
+        for host in self.master.host.iter_mut() {
+            host.shutdown_without_island();
+        }
         if let Some(save) = &mut self.master.save {
             save.close();
         }
@@ -4388,6 +4629,26 @@ pub(crate) fn run_raids_and_chunk_source(region: &mut Region, port: &mut GlobalP
 
 fn run_island_simulation(
     island: &mut Island,
+    mut master: Option<(&mut Global, PortMode)>,
+    entity_pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) {
+    run_island_world(
+        island,
+        master.as_mut().map(|(global, mode)| (&mut **global, *mode)),
+        entity_pool,
+    );
+    run_island_players(island, master);
+}
+
+/// 岛一刻的世界段（多维度设计稿 3.2）：函数、跳早叫醒、划分、计划刻、袭击和
+/// `chunkSource.tick`、方块事件、实体、方块实体。对上官方一个 `ServerLevel.tick`。
+///
+/// The world segment of an island's tick (dimension design 3.2): functions,
+/// the skip wake-up, partitioning, scheduled ticks, raids and
+/// `chunkSource.tick`, block events, entities and block entities; one vanilla
+/// `ServerLevel.tick`.
+fn run_island_world(
+    island: &mut Island,
     master: Option<(&mut Global, PortMode)>,
     entity_pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
 ) {
@@ -4395,6 +4656,8 @@ fn run_island_simulation(
         Some((global, mode)) => (Some(global), mode),
         None => (None, PortMode::Queued),
     };
+    #[cfg(test)]
+    dimensions::trace_segment(island.id, dimensions::Segment::World);
     // 官方 `ServerLevel.tick` 开头（天气之后、时间推进之前）决定跳早，
     // `wakeUpAllPlayers` 在这一刻的玩家 tick 之前叫醒所有人。主控已经把
     // 标志发布到全局快照里，岛在自己一刻开头照它做。
@@ -4472,11 +4735,30 @@ fn run_island_simulation(
     //
     // Drop a dead owner's pearls before the entity phase, like the start of the
     // pearl's own `ThrownEnderpearl.tick`.
+    // 官方 `ServerLevel.tick`：`emptyTime` 到 300 以后这个维度不跑龙战、实体和方块实体。
+    // 主世界照旧一直跑（没有玩家和强制加载时主世界本来也没有在模拟的区块，跑不跑玩家
+    // 看不出来；对拍的无限超平坦世界没有票，按官方停掉会改变它们的结果）。
+    // Vanilla `ServerLevel.tick`: from `emptyTime` 300 on the dimension skips
+    // the dragon fight, entities and block entities. The overworld keeps
+    // ticking as before (without players or force-loads it simulates no
+    // chunk anyway, so nobody can tell; the oracles' infinite flat worlds
+    // hold no tickets and stopping them would change their results).
+    #[cfg(test)]
+    let empty_skip = !dimensions::NO_EMPTY_SKIP.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let empty_skip = true;
+    if empty_skip
+        && region.dim != DimId::Overworld
+        && region.global.empty_time >= dimensions::EMPTY_TIME_LIMIT
+    {
+        region.profiler.lap(Phase::BlockEntities);
+        return;
+    }
     let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
     crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     let activations = interaction::run_entity_ticks(entity_threads, region, entity_pool);
     if !activations.is_empty() {
-        let mut port = match (port_mode, global.as_deref_mut()) {
+        let mut port = match (port_mode, global) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
             _ => GlobalPort::Queued(&mut island.effects),
         };
@@ -4505,6 +4787,23 @@ fn run_island_simulation(
     region.profiler.end_partition_phase();
     region.profiler.end_chunk_phase();
     region.profiler.lap(Phase::BlockEntities);
+}
+
+/// 岛一刻的玩家段（多维度设计稿 3.2）：玩家每刻的那几十趟、视野、方块广播、实体同步、
+/// 发区块。官方是全部维度 tick 完以后连接阶段的 `ServerPlayer.doTick` 和之后的发送。
+///
+/// The player segment of an island's tick (dimension design 3.2): the
+/// players' per-tick passes, views, block broadcasts, entity sync and chunk
+/// sending; vanilla's `ServerPlayer.doTick` in the connection phase after
+/// every dimension has ticked, and the sends after it.
+fn run_island_players(island: &mut Island, master: Option<(&mut Global, PortMode)>) {
+    let (mut global, port_mode) = match master {
+        Some((global, mode)) => (Some(global), mode),
+        None => (None, PortMode::Queued),
+    };
+    #[cfg(test)]
+    dimensions::trace_segment(island.id, dimensions::Segment::Players);
+    let region = &mut island.region;
     // 玩家属性表：每刻按装备 / 效果 / 游戏模式重算修饰符。挖掘、攻击、效果、同步
     // 都在这一刻之后读它，和官方实体 tick 里先 `detectEquipmentUpdates` 一致。
     //
@@ -4682,6 +4981,16 @@ impl Master {
             .bool(mc_bamboo_data::gamerules::SPAWN_MOBS);
         self.host.set_spawn_mobs(spawn_mobs);
         self.host.tick(island, self.director_tick);
+        // 下界、末地的宿主（建了的话）接着各推一步，顺序固定 主世界 → 下界 → 末地。
+        // The nether's and end's hosts (when built) step next, always
+        // overworld → nether → end.
+        if self.host.has_others() {
+            for host in self.host.others_mut() {
+                host.set_saves_enabled(saves_enabled);
+                host.set_spawn_mobs(spawn_mobs);
+                host.tick(island, self.director_tick);
+            }
+        }
     }
 
     /// 等岛交回期间看一眼主控队列：有关服请求、或者发端全没了。取出来的消息留着，
@@ -4826,6 +5135,11 @@ mod container_reload;
 #[path = "world/datapack_tests.rs"]
 mod datapack_tests;
 #[cfg(test)]
+#[path = "world/dimension_tests.rs"]
+mod dimension_tests;
+#[path = "world/dimensions.rs"]
+mod dimensions;
+#[cfg(test)]
 #[path = "world/entity_phase_bench.rs"]
 mod entity_phase_bench;
 #[cfg(test)]
@@ -4909,3 +5223,5 @@ mod storage_diff_tests;
 pub(crate) mod tests;
 #[cfg(test)]
 mod ticket_tests;
+#[path = "world/transits.rs"]
+pub(crate) mod transits;

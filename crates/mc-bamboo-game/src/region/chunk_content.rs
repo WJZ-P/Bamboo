@@ -415,10 +415,31 @@ fn players_in_tree(
         .sum()
 }
 
-/// 从两份 NBT 组装区块束。`entities` 为 `None` 表示没有实体文件。
+/// 从两份 NBT 组装主世界的区块束。`entities` 为 `None` 表示没有实体文件。
 pub fn decode(pos: ChunkPos, chunk: &Tag, entities: Option<&Tag>) -> Result<DecodedChunk, Error> {
+    decode_in(
+        pos,
+        chunk,
+        entities,
+        mc_bamboo_world::LevelHeight::OVERWORLD,
+        true,
+    )
+}
+
+/// 和 [`decode`] 一样，区块束是 `height` 高、`has_skylight` 指定有没有天空光的维度里的
+/// （见 [`chunk_nbt::decode_in`]）。
+///
+/// Like [`decode`] for a dimension of the given height and sky light (see
+/// [`chunk_nbt::decode_in`]).
+pub fn decode_in(
+    pos: ChunkPos,
+    chunk: &Tag,
+    entities: Option<&Tag>,
+    height: mc_bamboo_world::LevelHeight,
+    has_skylight: bool,
+) -> Result<DecodedChunk, Error> {
     let mut problems = Vec::new();
-    let decoded: DecodedColumn = chunk_nbt::decode(chunk)?;
+    let decoded: DecodedColumn = chunk_nbt::decode_in(chunk, height, has_skylight)?;
     let mut parts = RegionColumnParts {
         column: decoded.column,
         ticks: None,
@@ -545,8 +566,7 @@ pub(crate) fn install_block_entities(
         let local_z = z - pos.z * 16;
         let state = if (0..16).contains(&local_x)
             && (0..16).contains(&local_z)
-            && (mc_bamboo_world::MIN_Y..mc_bamboo_world::MIN_Y + mc_bamboo_world::WORLD_HEIGHT)
-                .contains(&y)
+            && parts.column.chunk().height().contains(y)
         {
             BlockState(
                 parts

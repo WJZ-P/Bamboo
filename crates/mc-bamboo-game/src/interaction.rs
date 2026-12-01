@@ -25,7 +25,7 @@ use mc_bamboo_protocol::{
     },
     text::{Color, Component},
 };
-use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT};
+use mc_bamboo_world::LevelHeight;
 use tracing::debug;
 
 use crate::{
@@ -38,7 +38,6 @@ use crate::{
     region::Region,
 };
 
-const MAX_Y: i32 = MIN_Y + WORLD_HEIGHT - 1;
 /// `server.properties` 的 `simulation-distance` 默认值，单位是区块。
 pub(crate) const SIMULATION_DISTANCE: i32 = 10;
 /// `LevelEvent.PARTICLES_AND_SOUND_PLANT_GROWTH`：骨粉的粒子。
@@ -396,8 +395,8 @@ pub(crate) fn parallel_entity_ticks(
                 .is_some_and(|public| !public.removed)
         });
         let facts = ViewFacts {
-            min_y: mc_bamboo_world::MIN_Y,
-            max_y: mc_bamboo_world::MIN_Y + mc_bamboo_world::WORLD_HEIGHT - 1,
+            min_y: chunks.height().min_y(),
+            max_y: chunks.height().max_y(),
             rules: entity_rules,
             difficulty: global.difficulty as i32,
             sky_darken: global.sky_darken,
@@ -1610,12 +1609,13 @@ pub(crate) fn on_use_item_on_with_maps(
         );
         return;
     }
-    if pos.y > MAX_Y {
-        send_build_limit(&mut region.links, id, TOO_HIGH, MAX_Y);
+    let height = region.chunks.height();
+    if pos.y > height.max_y() {
+        send_build_limit(&mut region.links, id, TOO_HIGH, height.max_y());
         return;
     }
-    if pos.y < MIN_Y {
-        send_build_limit(&mut region.links, id, TOO_LOW, MIN_Y);
+    if pos.y < height.min_y() {
+        send_build_limit(&mut region.links, id, TOO_LOW, height.min_y());
         return;
     }
 
@@ -1637,7 +1637,7 @@ pub(crate) fn on_use_item_on_with_maps(
     // border the click is refused with `sendBuildLimitMessage(true, maxY)`, yet both
     // block updates are still sent.
     if !region.global.world_border.is_within_bounds_pos(pos) {
-        send_build_limit(&mut region.links, id, TOO_HIGH, MAX_Y);
+        send_build_limit(&mut region.links, id, TOO_HIGH, height.max_y());
         send_current_block(region, id, pos);
         send_current_block(region, id, pos.relative(face));
         return;
@@ -1877,7 +1877,8 @@ fn use_held_item(
     }
     lectern::complete_use(region, id, packet.pos, packet.hand, armed_book);
     if is_placement_attempt && !outcome.result.consumes_action() {
-        send_limit_hint(&mut region.links, id, packet);
+        let height = region.chunks.height();
+        send_limit_hint(&mut region.links, id, packet, height);
     }
     swing(region, id, packet.hand, outcome.result);
 }
@@ -1928,10 +1929,11 @@ fn block_hit(packet: &UseItemOn) -> BlockHit {
 }
 
 /// 放置尝试没有成功，又正好点在世界的边界上。`blocks-inventory.md` 6.6。
-fn send_limit_hint(links: &mut Links, id: PlayerId, packet: &UseItemOn) {
+fn send_limit_hint(links: &mut Links, id: PlayerId, packet: &UseItemOn, height: LevelHeight) {
+    let (min_y, max_y) = (height.min_y(), height.max_y());
     match packet.face {
-        Direction::Up if packet.pos.y >= MAX_Y => send_build_limit(links, id, TOO_HIGH, MAX_Y),
-        Direction::Down if packet.pos.y <= MIN_Y => send_build_limit(links, id, TOO_LOW, MIN_Y),
+        Direction::Up if packet.pos.y >= max_y => send_build_limit(links, id, TOO_HIGH, max_y),
+        Direction::Down if packet.pos.y <= min_y => send_build_limit(links, id, TOO_LOW, min_y),
         _ => {}
     }
 }
