@@ -1723,6 +1723,16 @@ impl Level for RegionLevel<'_> {
                 view.position = Some(loot_position(entity.position));
                 if let KindPublic::Mob(mob) = &entity.kind {
                     view.is_living = true;
+                    // 青蛙吃掉岩浆怪：`entities/magma_cube` 按攻击者的 `frog/variant` 组件
+                    // 选蛙明灯。
+                    // A frog eating a magma cube: `entities/magma_cube` picks the froglight
+                    // by the attacker's `frog/variant` component.
+                    if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Frog {
+                        view.components.insert(
+                            "minecraft:frog/variant".to_owned(),
+                            serde_json::Value::String(mob.frog.variant.key().to_owned()),
+                        );
+                    }
                     view.equipment[mc_bamboo_loot::EquipmentSlot::Mainhand.index()] = mob
                         .equipment
                         .iter()
@@ -1758,6 +1768,12 @@ impl Level for RegionLevel<'_> {
                     // 砸死生物的下落方块不是活体。
                     // A falling block that killed the mob is not living.
                     view.is_living = source.causing_living;
+                    if let Some(variant) = source.attacker_frog_variant {
+                        view.components.insert(
+                            "minecraft:frog/variant".to_owned(),
+                            serde_json::Value::String(variant.key().to_owned()),
+                        );
+                    }
                     view
                 })
             })
@@ -1783,7 +1799,7 @@ impl Level for RegionLevel<'_> {
         victim.is_on_fire = loot.on_fire;
         victim.position = Some(loot_position(origin));
         farm_loot::describe(&mut victim, loot.victim, loot.wool, None);
-        if loot.victim == mc_bamboo_blocks::entity::mob::MobType::Slime {
+        if loot.victim.is_slime_like() {
             victim.cube_mob_size = Some(loot.cube_size);
         }
         // `type_specific/raider`：没有袭击，`has_raid` 恒假；队长由生物一侧算好带过来。

@@ -353,7 +353,7 @@ fn follow_leash_speed(kind: MobType) -> f64 {
 fn is_pathfinder_mob(kind: MobType) -> bool {
     !matches!(
         kind,
-        MobType::Bat | MobType::Slime | MobType::Squid | MobType::GlowSquid
+        MobType::Bat | MobType::Slime | MobType::MagmaCube | MobType::Squid | MobType::GlowSquid
     )
 }
 

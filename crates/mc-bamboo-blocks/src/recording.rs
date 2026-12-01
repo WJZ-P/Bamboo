@@ -3165,9 +3165,9 @@ impl Level for Recording<'_> {
         self.level.warn_warden(target)
     }
 
-    fn monster_prevents_rest(&self, pos: BlockPos) -> bool {
+    fn monster_prevents_rest(&self, pos: BlockPos, player: [u8; 16]) -> bool {
         self.note_entities(42);
-        self.level.monster_prevents_rest(pos)
+        self.level.monster_prevents_rest(pos, player)
     }
 
     fn difficulty_id(&self) -> i32 {

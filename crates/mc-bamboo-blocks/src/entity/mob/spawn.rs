@@ -556,7 +556,11 @@ fn finalize_spawn_in_group(
         }
         return;
     }
-    if kind == MobType::Slime {
+    // `MagmaCube.finalizeSpawn` 和 `Slime.finalizeSpawn` 一样：`AgeableMobGroupData(false)`
+    // 再 `AbstractCubeMob.finalizeSpawn`。
+    // `MagmaCube.finalizeSpawn` matches `Slime.finalizeSpawn`: `AgeableMobGroupData(false)`,
+    // then `AbstractCubeMob.finalizeSpawn`.
+    if kind.is_slime_like() {
         super::slime::finalize_spawn(world, entity, group);
         return;
     }

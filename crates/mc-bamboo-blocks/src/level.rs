@@ -2007,15 +2007,18 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 水平 ±8、竖直 ±5 的盒，`getEntitiesOfClass(Monster.class, box,
     /// m -> m.isPreventingPlayerRest(level, player))` 非空。
     ///
-    /// 僵尸和尸壳都不覆盖 `isPreventingPlayerRest`（缺省恒真）。官方的实体查询只看碰撞箱和
-    /// 盒相交（严格不等，只碰到表面不算），不看死活：倒地动画里的僵尸还在区块里，照样
-    /// 挡着；被移除（`discard`）之后才不算。
+    /// 僵尸和尸壳都不覆盖 `isPreventingPlayerRest`（缺省恒真）；僵尸猪灵覆盖成
+    /// `isAngryAt(player)`，只有恨着这个玩家（`player` 是他的 UUID）才挡。官方的实体查询只看
+    /// 碰撞箱和盒相交（严格不等，只碰到表面不算），不看死活：倒地动画里的僵尸还在区块里，
+    /// 照样挡着；被移除（`discard`）之后才不算。
     ///
     /// The monster query of `ServerPlayer.startSleepInBed`: any monster whose box
-    /// intersects the ±8 / ±5 / ±8 box around the bed's bottom centre. Dying monsters
-    /// still count, as in vanilla; discarded ones do not.
-    fn monster_prevents_rest(&self, pos: BlockPos) -> bool {
-        monster_prevents_rest_in(self, pos)
+    /// intersects the ±8 / ±5 / ±8 box around the bed's bottom centre. Zombified piglins
+    /// override `isPreventingPlayerRest` with `isAngryAt(player)`, so they only count while
+    /// angry at this player (`player` is the UUID). Dying monsters still count, as in
+    /// vanilla; discarded ones do not.
+    fn monster_prevents_rest(&self, pos: BlockPos, player: [u8; 16]) -> bool {
+        monster_prevents_rest_in(self, pos, player)
     }
 
     /// `getDifficulty().getId()`：0 和平、1 简单、2 普通、3 困难。
@@ -2950,7 +2953,11 @@ pub struct PlayerDeathDrops {
 /// [`Level::monster_prevents_rest`] 的缺省实现，单独拿出来让覆盖它的假世界也能调到。
 ///
 /// The default body of [`Level::monster_prevents_rest`], callable from overrides.
-pub fn monster_prevents_rest_in<L: Level + ?Sized>(level: &L, pos: BlockPos) -> bool {
+pub fn monster_prevents_rest_in<L: Level + ?Sized>(
+    level: &L,
+    pos: BlockPos,
+    player: [u8; 16],
+) -> bool {
     let x = f64::from(pos.x) + 0.5;
     let y = f64::from(pos.y);
     let z = f64::from(pos.z) + 0.5;
@@ -2960,6 +2967,8 @@ pub fn monster_prevents_rest_in<L: Level + ?Sized>(level: &L, pos: BlockPos) -> 
         if !public.removed
             && let crate::entity::KindPublic::Mob(mob) = &public.kind
             && mob.mob_type.is_monster()
+            && (mob.mob_type != crate::entity::mob::MobType::ZombifiedPiglin
+                || mob.anger_target == Some(player))
         {
             found = true;
         }
