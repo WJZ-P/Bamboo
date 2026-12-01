@@ -158,6 +158,12 @@ pub struct FeatureResult {
     /// 实时拼图放置产生的模板实体。
     /// Template entities placed by live jigsaw placement.
     pub template_entities: Vec<crate::structure::jigsaw::place::PlacedEntity>,
+    /// 生成期放进区块的非生物实体（末地城船上的物品展示框、黑曜石柱顶的末影水晶），
+    /// 按 `addFreshEntity` 调用顺序。
+    ///
+    /// Non-mob entities added during generation (the end city ship's item frame, the
+    /// end crystals on the obsidian spikes), in `addFreshEntity` call order.
+    pub object_entities: Vec<GeneratedObjectEntity>,
     /// 命令对 3×3 之外已加载区块的改动。
     /// Command updates to loaded chunks outside the 3×3 area.
     pub extra_blocks: Vec<(i32, i32, i32, u32)>,
@@ -179,6 +185,53 @@ pub struct GeneratedEntity {
     pub pos: (i32, i32, i32),
     pub persistence_required: bool,
     pub full_health: bool,
+}
+
+/// 生成期放进区块的非生物实体。生物（守卫者、潜影贝……）仍走 [`GeneratedEntity`]；
+/// 这几种的状态不止「类型 + 位置」，所以单独描述。
+///
+/// A non-mob entity added during generation. Mobs (guardians, shulkers, ...) still use
+/// [`GeneratedEntity`]; these carry more state than type and position.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GeneratedObjectEntity {
+    /// `new ItemFrame(level, pos, direction)` 再 `setItem(stack, false)`：挂在 `pos`、
+    /// 朝 `facing`（`south` / `west` / `north` / `east`），物品是 `item`。
+    ///
+    /// `new ItemFrame(level, pos, direction)` then `setItem(stack, false)`: hung at
+    /// `pos` facing `facing`, holding `item`.
+    ItemFrame {
+        pos: (i32, i32, i32),
+        facing: &'static str,
+        item: &'static str,
+    },
+    /// `EndCrystal`：`setBeamTarget`、`setPermanentlyInvulnerable`，再
+    /// `snapTo(x, y, z, yRot, 0)`。
+    ///
+    /// `EndCrystal`: `setBeamTarget`, `setPermanentlyInvulnerable`, then
+    /// `snapTo(x, y, z, yRot, 0)`.
+    EndCrystal {
+        x: f64,
+        y: f64,
+        z: f64,
+        y_rot: f32,
+        beam_target: Option<(i32, i32, i32)>,
+        invulnerable: bool,
+    },
+}
+
+impl GeneratedObjectEntity {
+    /// `WorldGenRegion.addFreshEntity` 按实体的方块坐标归属区块：这里给出那个方块坐标。
+    ///
+    /// `WorldGenRegion.addFreshEntity` files the entity under the chunk of its block
+    /// position; this is that block position.
+    pub fn block_pos(&self) -> (i32, i32, i32) {
+        match self {
+            Self::ItemFrame { pos, .. } => *pos,
+            Self::EndCrystal { x, y, z, .. } => {
+                (x.floor() as i32, y.floor() as i32, z.floor() as i32)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

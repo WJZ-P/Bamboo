@@ -31,6 +31,13 @@ pub(crate) struct TestLevel {
     block_change_stamp: std::cell::Cell<u64>,
     /// 测试「区块能不能 tick」时手动冻结的区块，两种判断共用这一份。
     pub(crate) frozen_chunks: HashSet<ChunkPos>,
+    /// 冻结区块里还算在官方 `EntityTickList` 里的那些（模拟距离外、视距内）：实体不 tick，
+    /// 但每刻仍跑 `checkDespawn`。
+    ///
+    /// Frozen chunks still in vanilla's `EntityTickList` (beyond the simulation
+    /// distance, within the view distance): entities do not tick but still run
+    /// `checkDespawn` every tick.
+    pub(crate) listed_frozen_chunks: HashSet<ChunkPos>,
     /// 告示牌的内容。和区块存储一样，换成别的方块时丢掉。
     pub(crate) signs: HashMap<BlockPos, SignContent>,
     /// 头颅方块实体的 `note_block_sound`，只有那一格还是头颅时才读得到。
@@ -96,6 +103,8 @@ pub(crate) struct TestLevel {
     ///
     /// Cells under spawn protection for every player ([`Level::spawn_protected`]).
     pub(crate) spawn_protected: HashSet<BlockPos>,
+    /// [`Level::dimension`]，默认主世界。
+    pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
 }
 
 impl TestLevel {
@@ -104,6 +113,7 @@ impl TestLevel {
             blocks: HashMap::new(),
             block_change_stamp: std::cell::Cell::new(0),
             frozen_chunks: HashSet::new(),
+            listed_frozen_chunks: HashSet::new(),
             signs: HashMap::new(),
             note_block_sounds: HashMap::new(),
             statue_names: HashMap::new(),
@@ -132,6 +142,7 @@ impl TestLevel {
             teams_allow_damage: None,
             pvp: true,
             spawn_protected: HashSet::new(),
+            dimension: &mc_bamboo_data::dimension::OVERWORLD,
         }
     }
 
@@ -290,6 +301,10 @@ impl Level for TestLevel {
         self.clock_ticks
     }
 
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        self.dimension
+    }
+
     fn for_each_player(&self, visit: &mut dyn FnMut(&crate::entity::ctx::PlayerView)) {
         for player in &self.players {
             visit(player);
@@ -326,6 +341,10 @@ impl Level for TestLevel {
 
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
         !self.frozen_chunks.contains(&chunk)
+    }
+
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        !self.frozen_chunks.contains(&chunk) || self.listed_frozen_chunks.contains(&chunk)
     }
 
     fn block_state(&self, pos: BlockPos) -> BlockState {

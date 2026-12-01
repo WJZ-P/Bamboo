@@ -21,7 +21,7 @@ use mc_bamboo_nbt::{Accounter, Compression, FileError, Tag, read_compressed, wri
 /// NBT 存档版本，官方 `PrimaryLevelData` 的 `19133`。
 pub const LEVEL_FORMAT_VERSION: i32 = 19133;
 /// 官方 `LevelData.RespawnData.DEFAULT` 的维度。
-pub const OVERWORLD: &str = "minecraft:overworld";
+pub const OVERWORLD: &str = mc_bamboo_core::DimId::Overworld.key();
 /// 官方 `FeatureFlags.DEFAULT_FLAGS` 里唯一的特性。
 ///
 /// The only feature in vanilla's `FeatureFlags.DEFAULT_FLAGS`.

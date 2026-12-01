@@ -52,7 +52,10 @@ fn an_older_failure_clears_the_inflight_flag_of_a_newer_write() {
     assert!(!io.has_chunk(pos), "全新区块，盘上没数据");
 
     // 让第一次写必然失败：region/ 和 entities/ 都变成普通文件，open_region 开不了。
-    for directory in [dir.region_dir(), dir.entities_dir()] {
+    for directory in [
+        dir.region_dir(mc_bamboo_core::DimId::Overworld),
+        dir.entities_dir(mc_bamboo_core::DimId::Overworld),
+    ] {
         fs::remove_dir_all(&directory).unwrap();
         fs::write(&directory, b"not a directory").unwrap();
     }
@@ -69,7 +72,10 @@ fn an_older_failure_clears_the_inflight_flag_of_a_newer_write() {
     );
 
     // 目录恢复，排第二次写（最新内容），先不 flush：它还排在 IO 信箱里。
-    for directory in [dir.region_dir(), dir.entities_dir()] {
+    for directory in [
+        dir.region_dir(mc_bamboo_core::DimId::Overworld),
+        dir.entities_dir(mc_bamboo_core::DimId::Overworld),
+    ] {
         fs::remove_file(&directory).unwrap();
         fs::create_dir_all(&directory).unwrap();
     }

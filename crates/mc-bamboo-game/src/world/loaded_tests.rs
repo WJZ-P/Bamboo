@@ -1283,6 +1283,62 @@ fn an_item_freezes_outside_the_entity_ticking_range_and_resumes() {
     assert!(resumed.2 > frozen.2);
 }
 
+/// 视距 8、模拟距离 2：(8, 0) 区块在官方 `EntityTickList` 里（加载等级 ≤ 31）却不在
+/// 实体 tick 范围里。官方 `ServerLevel.tick` 在范围判断之前对名单里的实体跑
+/// `checkDespawn`，离玩家 128 格外的僵尸当刻消失；同一区块的牛和 80 格外的僵尸留着，
+/// 位置和年龄都不动。改坏确认：精确驱动不补这次检查时，远处的僵尸还在，这条失败。
+///
+/// View distance 8, simulation distance 2: chunk (8, 0) is in vanilla's
+/// `EntityTickList` (loading level ≤ 31) but outside the entity-ticking range.
+/// `ServerLevel.tick` runs `checkDespawn` on listed entities before the range
+/// check, so a zombie beyond 128 blocks goes at once; a cow in the same chunk
+/// and a zombie 80 blocks away stay, without moving or ageing.
+#[test]
+fn far_monsters_despawn_beyond_the_simulation_distance_inside_the_view() {
+    use mc_bamboo_blocks::entity::Entity;
+
+    let mut server = Harness::new_loaded(8);
+    let client = server.join_with("Kitten", crate::world::tests::client_requesting(8));
+    server.confirm_teleport(&client);
+    server.load_player(&client);
+    server.apply_ticket_for_test(mc_bamboo_world::director::TicketOp::SimulationDistance(2));
+    server.receive_all_chunks(&client);
+
+    let far = ChunkPos::new(8, 0);
+    let near = ChunkPos::new(5, 0);
+    {
+        let levels = &server.world_region().tick_levels;
+        for chunk in [far, near] {
+            assert!(
+                levels.has_entity_ticking_status(chunk),
+                "{chunk:?} 在名单里"
+            );
+            assert!(
+                !levels.chunk_ticks_entities(chunk),
+                "{chunk:?} 不 tick 实体"
+            );
+        }
+    }
+    // 玩家站在 (8.5, -60, 8.5)：(142.5, …) 离他 134 格，(88.5, …) 离他 80 格。
+    let y = super::tests::SPAWN_Y;
+    let far_zombie = server.spawn_entity(Entity::zombie(Vec3::new(142.5, y, 8.5)));
+    let far_cow = server.spawn_entity(Entity::cow(Vec3::new(141.5, y, 10.5)));
+    let near_zombie = server.spawn_entity(Entity::zombie(Vec3::new(88.5, y, 8.5)));
+    for _ in 0..3 {
+        server.tick();
+    }
+    let entities = &server.world_region().entities;
+    assert!(entities.get(far_zombie).is_none(), "128 格外的僵尸被移除");
+    for (uid, at) in [
+        (far_cow, Vec3::new(141.5, y, 10.5)),
+        (near_zombie, Vec3::new(88.5, y, 8.5)),
+    ] {
+        let entity = entities.get(uid).expect("留着");
+        assert_eq!(entity.position, at, "不 tick，不动");
+        assert_eq!(entity.tick_count, 0, "不 tick，不长年龄");
+    }
+}
+
 /// 模拟距离小于视距：视野里、模拟距离外的区块确实发给了客户端，但不 tick。
 #[test]
 fn chunks_beyond_the_simulation_distance_are_sent_but_do_not_tick() {

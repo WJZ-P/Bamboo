@@ -35,6 +35,7 @@ use std::{
 };
 
 use mc_bamboo_data::block_id_of_state;
+use mc_bamboo_worldgen::dimension::Dimension;
 use mc_bamboo_worldgen::structure::{
     piece_place::{PieceCtx, PieceLevel, block},
     pieces::{self, HDir, Piece},
@@ -105,8 +106,12 @@ impl Query {
     }
 }
 
-pub fn run(mut command: Command, queries_path: &Path, _options: &[&str]) -> Result<(), String> {
-    let queries = build_queries();
+pub fn run(mut command: Command, queries_path: &Path, options: &[&str]) -> Result<(), String> {
+    let queries = match parse_dimension(options)? {
+        Dimension::Overworld => build_queries(),
+        Dimension::Nether => build_nether_queries(),
+        Dimension::End => return Err("structure-place has no end structures".to_owned()),
+    };
     if queries.is_empty() {
         return Err("no structure-place query selected".to_owned());
     }
@@ -128,6 +133,48 @@ pub fn run(mut command: Command, queries_path: &Path, _options: &[&str]) -> Resu
         ));
     }
     compare(&queries, &String::from_utf8_lossy(&output.stdout))
+}
+
+/// `--dimension overworld|nether`：缺省主世界（原有题目不变）。
+///
+/// `--dimension overworld|nether`, defaulting to the overworld (unchanged queries).
+fn parse_dimension(options: &[&str]) -> Result<Dimension, String> {
+    match options {
+        [] => Ok(Dimension::Overworld),
+        ["--dimension", value] => {
+            Dimension::parse(value).ok_or_else(|| format!("unknown dimension {value}"))
+        }
+        _ => Err(format!("unknown structure-place options {options:?}")),
+    }
+}
+
+/// 下界要塞的初始世界：`nether`（下界岩、岩浆海、岩柱，见
+/// [`FlatLevel::initial_block`]）加上三种通用填充。
+///
+/// Initial worlds for the nether fortress: `nether` (netherrack, a lava sea and pillars,
+/// see [`FlatLevel::initial_block`]) plus three generic fills.
+const FORTRESS_FILLS: [&str; 4] = ["air", "nether", "stone", "caves"];
+
+/// 下界题：要塞起点区块多取几个（布局完全由种子和区块决定）。
+///
+/// Nether queries: a few more fortress start chunks (the layout depends only on the
+/// seed and chunk).
+fn build_nether_queries() -> Vec<Query> {
+    let mut queries = Vec::new();
+    for &seed in &SEEDS {
+        for &(cx, cz) in &[(0, 0), (34, -50), (-13, 7)] {
+            for &fill in &FORTRESS_FILLS {
+                queries.push(Query {
+                    kind: "nether_fortress",
+                    seed,
+                    cx,
+                    cz,
+                    fill,
+                });
+            }
+        }
+    }
+    filter_queries(queries)
 }
 
 fn build_queries() -> Vec<Query> {
@@ -153,6 +200,13 @@ fn build_queries() -> Vec<Query> {
             }
         }
     }
+    filter_queries(queries)
+}
+
+/// `STRUCTURE_PLACE_KINDS` / `STRUCTURE_PLACE_ONLY` 两个定位开关。
+///
+/// The `STRUCTURE_PLACE_KINDS` / `STRUCTURE_PLACE_ONLY` narrowing switches.
+fn filter_queries(mut queries: Vec<Query>) -> Vec<Query> {
     if let Ok(kinds) = std::env::var("STRUCTURE_PLACE_KINDS") {
         let wanted: Vec<&str> = kinds.split(',').map(str::trim).collect();
         queries.retain(|q| wanted.contains(&q.kind));
@@ -416,6 +470,7 @@ fn layout(q: &Query) -> Result<Vec<Piece>, String> {
         "woodland_mansion" => {
             pieces::woodland_mansion::generate(q.seed, q.cx, q.cz, MANSION_START_Y)
         }
+        "nether_fortress" => Ok(pieces::nether_fortress::generate(q.seed, q.cx, q.cz)),
         other => Err(format!("no Rust layout for kind {other}")),
     }
 }
@@ -450,6 +505,9 @@ fn place_piece(
     }
     if kind == "woodland_mansion" {
         return pieces::woodland_mansion::place_piece(piece, level, &chunk_bb, random);
+    }
+    if kind == "nether_fortress" {
+        return pieces::nether_fortress_place::post_process(piece, level, &chunk_bb, random);
     }
 
     let shaft = if kind == "mineshaft_mesa" {
@@ -747,6 +805,19 @@ impl FlatLevel {
                     block("minecraft:ice")
                 } else {
                     block("minecraft:water")
+                }
+            }
+            "nether" => {
+                let pillar = (x.div_euclid(4).wrapping_mul(73_856_093)
+                    ^ z.div_euclid(4).wrapping_mul(83_492_791))
+                .rem_euclid(7)
+                    == 0;
+                if y <= 20 || (pillar && y <= 80) {
+                    block("minecraft:netherrack")
+                } else if y <= 31 {
+                    block("minecraft:lava")
+                } else {
+                    air
                 }
             }
             _ => air,

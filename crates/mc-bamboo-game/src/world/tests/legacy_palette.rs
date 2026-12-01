@@ -30,8 +30,9 @@ const NEW_AT: BlockPos = BlockPos::new(19, -60, 3);
 
 fn region_file(dir: &WorldDir) -> RegionFile {
     RegionFile::open(
-        dir.region_dir().join("r.0.0.mca"),
-        dir.region_dir(),
+        dir.region_dir(mc_bamboo_core::DimId::Overworld)
+            .join("r.0.0.mca"),
+        dir.region_dir(mc_bamboo_core::DimId::Overworld),
         RegionCompression::Zlib,
     )
     .expect("区域文件能打开")

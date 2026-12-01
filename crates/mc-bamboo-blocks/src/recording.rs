@@ -1706,6 +1706,10 @@ impl LevelEntities for Recording<'_> {
         self.level.put_entity(entity);
     }
 
+    fn mark_entity_chunk_dirty(&mut self, chunk: ChunkPos) {
+        self.level.mark_entity_chunk_dirty(chunk);
+    }
+
     fn live_entities(&self) -> Vec<Entity> {
         self.note_entities(11);
         let value = self.level.live_entities();
@@ -1804,6 +1808,12 @@ impl Level for Recording<'_> {
         value
     }
 
+    // 维度在岛的一生里不变，不算一次读。
+    // The dimension never changes for an island, so it is not a recorded read.
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        self.level.dimension()
+    }
+
     fn random(&self) -> &LevelRandom {
         self.uncacheable(Uncacheable::Random);
         self.read(None, K_RANDOM, self.level.random().source().seed());
@@ -1854,6 +1864,11 @@ impl Level for Recording<'_> {
         self.level.for_each_player(visit);
     }
 
+    fn player_view(&self, uid: crate::entity::EntityUid) -> Option<crate::entity::ctx::PlayerView> {
+        self.note_entities(5);
+        self.level.player_view(uid)
+    }
+
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32 {
         let value = self.level.brightness(layer, pos);
         self.read(Some(pos), K_BRIGHTNESS, (layer, value));
@@ -1889,6 +1904,10 @@ impl Level for Recording<'_> {
 
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
         self.level.chunk_ticks_entities(chunk)
+    }
+
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.level.chunk_has_entity_ticking_status(chunk)
     }
 
     fn runs_block_entity_tick(&self, pos: BlockPos) -> bool {
@@ -2782,6 +2801,19 @@ mod tests {
         assert_eq!(plain.get(pos), recorded.get(pos));
         assert_eq!(plain.redstone_table().comparator_output(pos), 7);
         assert_eq!(recorded.redstone_table().comparator_output(pos), 7);
+    }
+
+    /// 录制层把维度事实表转发给里面的世界。
+    #[test]
+    fn recording_forwards_the_dimension() {
+        let mut level = TestLevel::new();
+        level.dimension = &mc_bamboo_data::dimension::NETHER;
+        let recorder = Recording::new(&mut level);
+        assert_eq!(
+            recorder.dimension().dim,
+            mc_bamboo_core::DimId::Nether,
+            "录制层要转发维度"
+        );
     }
 
     /// 段哈希键包含精确读集合，所以它撞上的键不会比精确键多。

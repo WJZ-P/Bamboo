@@ -607,6 +607,8 @@ impl Region {
         // A raid moves whole with the chunk holding its center.
         let raids = self.raids.split_off(inside);
         Ok(Region {
+            dim: self.dim,
+            facts: self.facts,
             players: new_players,
             player_grid,
             links,
@@ -802,6 +804,7 @@ impl Region {
     }
 
     fn assert_mergeable(&self, other: &Region) {
+        assert_eq!(self.dim, other.dim, "不同维度的岛不能合并");
         assert!(
             self.chunks.is_loaded_mode() && other.chunks.is_loaded_mode(),
             "只有已加载模式能合岛"
@@ -829,6 +832,8 @@ impl Region {
         );
         lap("merge checks");
         let Region {
+            dim: _,
+            facts: _,
             players,
             player_grid,
             links,

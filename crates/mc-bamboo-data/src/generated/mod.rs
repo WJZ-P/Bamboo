@@ -9,6 +9,7 @@ pub mod command_argument_types;
 pub mod component_enums;
 pub mod component_registries;
 pub mod crafting_remainders;
+pub mod dimensions;
 pub mod entity_types;
 pub mod environment;
 pub mod gamerules;

@@ -10,7 +10,7 @@ use mc_bamboo_blocks::{
     World,
     entity::{ENTITY_RANDOM_SEED, Entity, JavaRandom},
 };
-use mc_bamboo_core::{Vec3, mth};
+use mc_bamboo_core::{Vec3, jmath, mth};
 use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{GameEvent, GameMode},
@@ -450,10 +450,14 @@ fn throw_delta(player: &mut Player) -> Vec3 {
     let direction = player.random.next_float() * full_turn;
     let spread = 0.02 * player.random.next_float();
     let y_jitter = (player.random.next_float() - player.random.next_float()) * 0.1;
+    // 散开方向是 `Math.cos` / `Math.sin`（不是查表的 `Mth`），用 `jmath` 对齐 JVM，
+    // 不用平台 libm。
+    // The spread direction uses `Math.cos` / `Math.sin` (not the `Mth` tables); `jmath`
+    // matches the JVM where the platform libm may not.
     Vec3::new(
-        f64::from(-sin_y * cos_x * 0.3) + f64::cos(f64::from(direction)) * f64::from(spread),
+        f64::from(-sin_y * cos_x * 0.3) + jmath::cos(f64::from(direction)) * f64::from(spread),
         f64::from(-sin_x * 0.3 + 0.1 + y_jitter),
-        f64::from(cos_y * cos_x * 0.3) + f64::sin(f64::from(direction)) * f64::from(spread),
+        f64::from(cos_y * cos_x * 0.3) + jmath::sin(f64::from(direction)) * f64::from(spread),
     )
 }
 

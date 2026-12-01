@@ -2905,6 +2905,7 @@ impl World {
             .unwrap_or(view.default_game_mode);
         let join_spawn = match &restored {
             Some(data) => RespawnData::of(
+                mc_bamboo_core::DimId::Overworld,
                 crate::player_save::saved_block_pos(data.position),
                 data.rotation[0],
                 data.rotation[1],
@@ -4740,6 +4741,9 @@ mod container_reload;
 #[cfg(test)]
 #[path = "world/datapack_tests.rs"]
 mod datapack_tests;
+#[cfg(test)]
+#[path = "world/entity_phase_bench.rs"]
+mod entity_phase_bench;
 #[cfg(test)]
 #[path = "world/entity_player_tests.rs"]
 mod entity_player_tests;

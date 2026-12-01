@@ -774,7 +774,7 @@ impl Global {
         }
         self.state.spawn = spawn;
         encode_frames(&SetDefaultSpawnPosition {
-            dimension: crate::region::DIMENSION,
+            dimension: spawn.dim.key(),
             pos: spawn.pos,
             yaw: spawn.yaw,
             pitch: spawn.pitch,

@@ -2576,6 +2576,58 @@ public final class MobOracle {
             }
         }
 
+        /** {@link #redrawConstructionTimers} 用的种子盐，让重抽的数和场景里实体随机源的取数错开。 */
+        static final long CONSTRUCTION_SALT = 0x5A17C0DE0F0E5EEDL;
+
+        /**
+         * 构造函数里有几个计时用实体自己的随机源抽，而官方构造实体时那个随机源是
+         * `RandomSource.create()`（种子来自 `System.nanoTime()`，每个进程都不一样）；夹具到构造
+         * 之后才 `setRandom`。这些值报给 Bamboo 照抄，所以两边一起跟着变，同一份代码每次跑出来的
+         * 场景轨迹都不同（青蛙场景的末位差条数因此在 46 / 50 / 252 之间跳）。官方这里本来就不确定，
+         * 夹具按官方的取法（同样的上界、同样的顺序）改用场景种子起的另一个随机源重抽一遍，固定成
+         * 官方可能出现的某一种开局：传感器按登记顺序 `Sensor.randomlyDelayStart`，鸡的下蛋计时
+         * `nextInt(6000) + 6000`，犰狳的掉鳞甲计时（`pickNextScuteDropTime` 的式子），狐狸
+         * `SleepGoal` 的 `nextInt(WAIT_TIME_BEFORE_SLEEP)`。
+         *
+         * <p>A few constructor timers draw from the entity's own random, which vanilla creates
+         * with `RandomSource.create()` (seeded from `System.nanoTime()`, so different in every
+         * process); the fixture only calls `setRandom` after construction. Bamboo copies the
+         * reported values, so both sides drift together and the same code replays a different
+         * trajectory on every run (the frog scenes' last-bit mismatch count jumped between 46,
+         * 50 and 252). Vanilla is nondeterministic here; the fixture redraws the same values
+         * with the same bounds and order from a random seeded by the scene seed, pinning one
+         * start vanilla could have produced: sensors in registration order through
+         * `Sensor.randomlyDelayStart`, the chicken egg timer `nextInt(6000) + 6000`, the
+         * armadillo scute timer (the `pickNextScuteDropTime` formula) and the fox
+         * `SleepGoal` countdown `nextInt(WAIT_TIME_BEFORE_SLEEP)`.
+         */
+        static void redrawConstructionTimers(Mob mob, long seed) throws Exception {
+            RandomSource random = RandomSource.create(seed ^ CONSTRUCTION_SALT);
+            Field sensorsField = net.minecraft.world.entity.ai.Brain.class.getDeclaredField("sensors");
+            sensorsField.setAccessible(true);
+            var sensors = (java.util.Map<?, ?>) sensorsField.get(mob.getBrain());
+            for (Object sensor : sensors.values()) {
+                ((net.minecraft.world.entity.ai.sensing.Sensor<?>) sensor).randomlyDelayStart(random);
+            }
+            if (mob instanceof Chicken chicken) {
+                chicken.eggTime = random.nextInt(6000) + 6000;
+            }
+            if (mob instanceof net.minecraft.world.entity.animal.armadillo.Armadillo armadillo) {
+                int scuteBase = 20 * net.minecraft.util.TimeUtil.SECONDS_PER_MINUTE * 5;
+                putInt(net.minecraft.world.entity.animal.armadillo.Armadillo.class, armadillo, "scuteTime",
+                        random.nextInt(scuteBase) + scuteBase);
+            }
+            if (mob instanceof net.minecraft.world.entity.animal.fox.Fox fox) {
+                for (WrappedGoal goal : fox.getGoalSelector().getAvailableGoals()) {
+                    Class<?> type = goal.getGoal().getClass();
+                    if (type.getSimpleName().equals("SleepGoal")) {
+                        int wait = (Integer) readStatic(type, "WAIT_TIME_BEFORE_SLEEP");
+                        putInt(type, goal.getGoal(), "countdown", random.nextInt(wait));
+                    }
+                }
+            }
+        }
+
         static int scuteTime(Mob mob) {
             if (!(mob instanceof net.minecraft.world.entity.animal.armadillo.Armadillo armadillo)) return 0;
             return getInt(net.minecraft.world.entity.animal.armadillo.Armadillo.class, armadillo, "scuteTime");
@@ -7021,6 +7073,7 @@ public final class MobOracle {
             // Bamboo 生成这头牛时从种子源取过一个数，随后被场景的种子盖掉；这里照样消耗一个。
             // Bamboo draws one seed when spawning it before the scene seed overrides it.
             level.entitySeeds.nextLong();
+            BrainOracle.redrawConstructionTimers(cow, scene.seeds.get(i));
             setRandom(cow, scene.seeds.get(i));
             // 场景里的牛 UUID 固定成 (0, 下标 + 1)，Bamboo 一侧照设。
             cow.setUUID(new UUID(0L, i + 1));
@@ -23537,6 +23590,7 @@ public final class MobOracle {
             if (scene.name.startsWith("fall_on_pig_")) {
                 scene.seeds.set(i, entitySeed);
             }
+            BrainOracle.redrawConstructionTimers(mob, scene.seeds.get(i));
             setRandom(mob, scene.seeds.get(i));
             // Bamboo 的实体表从 `firstId` 发号；官方这边显式对齐 ID，
             // `Mob.serverAiStep` 的 `(tickCount + id) % 2` 才能逐刻一致。
@@ -23746,8 +23800,10 @@ public final class MobOracle {
             line.append(",\"turtleEgg\":").append(scene.turtleHasEgg);
             line.append(",\"turtleHome\":[").append(scene.turtleHome[0]).append(',')
                     .append(scene.turtleHome[1]).append(',').append(scene.turtleHome[2]).append(']');
-            // 大脑传感器的起始延迟和犰狳的掉鳞甲计时在构造时用重设种子之前的随机源取。
-            // The sensor delays and the armadillo scute timer are drawn before the reseed.
+            // 大脑传感器的起始延迟和犰狳的掉鳞甲计时是构造时抽的，夹具按场景种子重抽过
+            // （见 `redrawConstructionTimers`）。
+            // The sensor delays and the armadillo scute timer are constructor draws, redrawn
+            // from the scene seed (see `redrawConstructionTimers`).
             line.append(",\"sensors\":").append(BrainOracle.sensorDelays(mobs.get(i)));
             line.append(",\"scute\":").append(BrainOracle.scuteTime(mobs.get(i)));
             line.append(",\"team\":").append(teamOf(scene.mobTeams, i));

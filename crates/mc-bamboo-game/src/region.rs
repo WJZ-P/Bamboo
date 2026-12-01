@@ -14,8 +14,9 @@ use std::{
 use mc_bamboo_blocks::{
     BlockEntities, BlockEvents, BlockTicks, LevelRandom, RedstoneMemory, entity::Entities,
 };
-use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
-use mc_bamboo_data::registries::{dimension_type, world_clock};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
+use mc_bamboo_data::dimension::DimensionFacts;
+use mc_bamboo_data::registries::world_clock;
 use mc_bamboo_protocol::components::ComponentPatch;
 use mc_bamboo_protocol::packet::play::{
     EntityData, GameEvent, GameMode, InitializeBorder, Login, PlayerAbilities,
@@ -66,7 +67,6 @@ pub use column::{NotReady, PackedContainer, RegionColumn, RegionColumnParts, Reg
 pub(crate) use island_split::IslandPart;
 pub(crate) use island_split::{IslandIdentity, IslandRandom};
 
-pub(crate) const DIMENSION: &str = "minecraft:overworld";
 impl Region {
     /// `ServerLevel.getRespawnData()`：`MinecraftServer` 按世界边界调整过的世界出生点
     /// （[`crate::spawn_landing::border_adjusted_spawn`]）。出生点保护、自然刷怪离出生点的
@@ -215,6 +215,14 @@ impl ClockParts {
 
 /// 世界的一块区域。`players` 和 `links` 是两个字段，遍历玩家时可以写链路。
 pub(crate) struct Region {
+    /// 这块区域在哪个维度。一个岛只属于一个维度，不同维度的岛永不合并。
+    ///
+    /// The dimension this region belongs to. An island never spans dimensions.
+    pub(crate) dim: DimId,
+    /// `dim` 的事实表（`DimensionFacts::of(dim)`），方块层经 `Level::dimension()` 读它。
+    ///
+    /// The fact table of `dim`; the block layer reads it through `Level::dimension()`.
+    pub(crate) facts: &'static DimensionFacts,
     /// 已经进入世界的玩家。被踢的玩家留在这里，直到连接层的 `Leave` 到达。
     pub(crate) players: BTreeMap<PlayerId, Player>,
     /// 玩家在哪一格，广播找附近的人用。和 `players` 一起增删，见 [`Region::insert_player`]。
@@ -528,6 +536,8 @@ impl Region {
         let chunks = ChunkStore::loaded();
         let template_body = encode_template(&ChunkStore::flat());
         Self {
+            dim: DimId::Overworld,
+            facts: DimensionFacts::of(DimId::Overworld),
             players: BTreeMap::new(),
             player_grid: PlayerGrid::default(),
             links: Links::default(),
@@ -809,7 +819,10 @@ impl Region {
             changes: &mut self.block_changes,
             block_items: &mut self.block_items,
             break_tool: mc_bamboo_protocol::item::ItemStack::empty(),
-            players: &mut self.players,
+            players: crate::interaction::level::PlayerTable::new(
+                &mut self.players,
+                &self.global.scoreboard,
+            ),
             random: &self.random,
             redstone: &mut self.redstone,
             block_entities: &mut self.block_entities,
@@ -838,6 +851,7 @@ impl Region {
             } else {
                 63
             },
+            dimension: self.facts,
             difficulty: self.global.difficulty,
             world_border: self.global.world_border.clone(),
             command_blocks: &mut self.command_blocks,
@@ -899,12 +913,16 @@ impl Region {
         let login = Login {
             entity_id: id.0,
             hardcore: self.global.hardcore,
-            dimensions: &[DIMENSION],
+            // 官方 `MinecraftServer.levelKeys()`：服务端有哪些维度。别的维度还没有宿主，
+            // 只列主世界。
+            // Vanilla `MinecraftServer.levelKeys()`. The other dimensions have no
+            // host yet, so only the overworld is listed.
+            dimensions: &[DimId::Overworld.key()],
             max_players: self.max_players,
             view_distance: self.view_distance,
             simulation_distance: self.view_distance,
-            dimension_type: dimension_type::OVERWORLD,
-            dimension: DIMENSION,
+            dimension_type: self.facts.type_id,
+            dimension: self.facts.key,
             hashed_seed: state_seed_hash,
             game_mode,
             is_flat,
@@ -1029,7 +1047,7 @@ impl Region {
         self.links.send(
             id,
             &SetDefaultSpawnPosition {
-                dimension: DIMENSION,
+                dimension: world_spawn.dim.key(),
                 pos: world_spawn.pos,
                 yaw: world_spawn.yaw,
                 pitch: world_spawn.pitch,
@@ -1192,6 +1210,36 @@ fn clock_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 主世界的事实表给出的数和现在写死的常量一样，岛把它透给方块层。
+    #[test]
+    fn overworld_facts_match_the_constants_in_use() {
+        let facts = DimensionFacts::of(DimId::Overworld);
+        assert_eq!(facts.min_y, mc_bamboo_world::MIN_Y);
+        assert_eq!(facts.height, mc_bamboo_world::WORLD_HEIGHT);
+        assert_eq!(
+            facts.type_id,
+            mc_bamboo_data::registries::dimension_type::OVERWORLD
+        );
+        assert_eq!(facts.default_clock_id(), Some(world_clock::OVERWORLD));
+        assert_eq!(
+            facts.infiniburn,
+            mc_bamboo_data::tags::block_tags::INFINIBURN_OVERWORLD.name
+        );
+        assert_eq!(
+            facts.sea_level,
+            crate::spawn_landing::noise_sea_level(crate::world_options::LevelType::Normal)
+        );
+
+        let mut region = Region::new(2, 20, false);
+        assert_eq!(region.dim, DimId::Overworld);
+        assert!(std::ptr::eq(region.facts, facts));
+        let (level, _, _) = region.split_level(false);
+        assert!(std::ptr::eq(
+            mc_bamboo_blocks::Level::dimension(&level),
+            facts
+        ));
+    }
 
     #[test]
     fn tick_clock_measures_elapsed_ticks() {

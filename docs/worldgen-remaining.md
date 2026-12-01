@@ -384,6 +384,12 @@ vs 游戏 LIGHT」的整块 oracle，重跑 `gen-light` 和 `structure-e2e`。
 
 ### 4.1 生成本身 — **部分（纯函数到 FEATURES 和光照做完并对拍，结构和运行时没做）**
 
+> 2026-11-30 再更新（分支 `nether-end-structures`）：下界要塞、堡垒遗迹、下界化石、下界的废弃传送门、
+> 末地城的起点 / 结构件 / 放置，末影水晶 / 潜影贝 / 物品展示框 / 堡垒模板生物这些生成期实体，下界的
+> 生成期刷怪（炽足兽落点）和结构刷怪覆盖查询都做成了纯函数并对拍 0 不一致（README「下界和末地的结构、
+> 生成期实体与刷怪」、`docs/worldgen.md`「下界和末地的结构」）。仍没做：接进运行时（§4.2）、实体实例化
+> 时的 `finalizeSpawn`、末影龙战斗。
+>
 > 2026-11-30 更新（分支 `nether-end-gen`）：`Generator::for_dimension` 照 `LevelStem` 建下界 / 末地
 > 生成器（`TheEndBiomeSource`、`DimensionType` 的 `0..256` 区块高度），下界 / 末地全部地物类型已移植，
 > `chunkgen` / `gen-world` / `gen-light` / `light-pipeline` / `feature-merge` 的 `--dimension nether|end`

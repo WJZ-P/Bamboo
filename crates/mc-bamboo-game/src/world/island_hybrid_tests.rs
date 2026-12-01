@@ -2034,7 +2034,7 @@ pub(super) fn block_on_disk(root: &std::path::Path, pos: mc_bamboo_core::BlockPo
     };
     let chunk = pos.chunk();
     let mut region = open_region(
-        WorldDir::new(root).region_dir(),
+        WorldDir::new(root).region_dir(mc_bamboo_core::DimId::Overworld),
         RegionPos::of(chunk),
         RegionCompression::Zlib,
     )

@@ -412,6 +412,7 @@ fn a_death_on_island_a_with_a_spawn_on_island_b_relocates_the_player() {
             let player = region.players.get_mut(&client.id).expect("玩家");
             player.game_mode = GameMode::Survival;
             player.respawn = Some(crate::world_state::RespawnData::of(
+                mc_bamboo_core::DimId::Overworld,
                 BlockPos::new(there.x * 16 + 8, -59, there.z * 16 + 8),
                 0.0,
                 0.0,

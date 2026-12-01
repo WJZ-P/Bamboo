@@ -20,7 +20,7 @@
 //! `mc-bamboo-storage`. Layout follows the 26.3 official codecs.
 
 use mc_bamboo_blocks::{entity::raid::Raids, world_border::BorderSettings};
-use mc_bamboo_core::BlockPos;
+use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_storage::level_dat::LevelData;
 
@@ -339,8 +339,8 @@ pub(crate) fn sync_level_data(
 ) {
     // `settings.gameType()`：新玩家进服时的默认游戏模式。
     level.game_type = state.default_game_mode as i32;
-    // `respawnData`：`GlobalPos` 由 `Level.OVERWORLD` 和出生点组成，yaw/pitch 是运行时值。
-    level.spawn.dimension = mc_bamboo_storage::level_dat::OVERWORLD.to_owned();
+    // `respawnData`：`GlobalPos`（维度 + 出生点）加 yaw/pitch，照 `LevelData.RespawnData.CODEC`。
+    level.spawn.dimension = state.spawn.dim.key().to_owned();
     level.spawn.x = state.spawn.pos.x;
     level.spawn.y = state.spawn.pos.y;
     level.spawn.z = state.spawn.pos.z;
@@ -381,7 +381,12 @@ pub(crate) fn sync_level_data(
 /// Apply the loaded `level.dat` back onto runtime world settings at startup.
 pub(crate) fn apply_level_data(state: &mut WorldState, level: &LevelData) {
     state.default_game_mode = game_mode_from_id(level.game_type);
+    // 不认识的维度键按主世界：官方 `MinecraftServer.findRespawnDimension` 找不到这个
+    // 维度时也退回主世界。
+    // An unknown dimension key falls back to the overworld, like vanilla
+    // `MinecraftServer.findRespawnDimension`.
     state.spawn = RespawnData::of(
+        DimId::from_key(&level.spawn.dimension).unwrap_or_default(),
         BlockPos::new(level.spawn.x, level.spawn.y, level.spawn.z),
         level.spawn.yaw,
         level.spawn.pitch,
@@ -807,10 +812,11 @@ mod tests {
             default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Survival,
             difficulty: Difficulty::Hard,
             difficulty_locked: true,
-            spawn: RespawnData::of(BlockPos::new(100, 70, -200), 45.0, 20.0),
+            spawn: RespawnData::of(DimId::Nether, BlockPos::new(100, 70, -200), 45.0, 20.0),
             ..Default::default()
         };
         sync_level_data(&mut level, &state, 4242, 999);
+        assert_eq!(level.spawn.dimension, "minecraft:the_nether");
         assert_eq!(level.game_type, 0);
         assert_eq!(level.time, 4242);
         assert_eq!(level.difficulty.difficulty, "hard");
@@ -825,6 +831,25 @@ mod tests {
         assert_eq!(applied.difficulty, Difficulty::Hard);
         assert!(applied.difficulty_locked);
         assert_eq!(applied.spawn.pos, BlockPos::new(100, 70, -200));
+        assert_eq!(applied.spawn.dim, DimId::Nether);
+    }
+
+    /// 出生点的维度照 `Identifier.parse` 读（可以不带命名空间）；不认识的维度按主世界，
+    /// 和官方 `findRespawnDimension` 找不到维度时一样。
+    #[test]
+    fn spawn_dimension_parses_like_an_identifier() {
+        for (key, dim) in [
+            ("minecraft:the_end", DimId::End),
+            ("the_nether", DimId::Nether),
+            ("minecraft:overworld", DimId::Overworld),
+            ("bamboo:moon", DimId::Overworld),
+        ] {
+            let mut level = LevelData::default();
+            level.spawn.dimension = key.to_owned();
+            let mut applied = WorldState::default();
+            apply_level_data(&mut applied, &level);
+            assert_eq!(applied.spawn.dim, dim, "{key}");
+        }
     }
 
     /// `setTagData` 的字段：有运行时状态的写运行时的真值，没有的（`LevelSettings` /

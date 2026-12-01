@@ -1014,7 +1014,7 @@ fn apply_step(
             let dimension = value("dimension")
                 .and_then(Value::as_str)
                 .ok_or_else(|| fail("command.failed"))?;
-            if dimension != crate::region::DIMENSION {
+            if dimension != region.facts.key {
                 return Err(fail("argument.dimension.invalid"));
             }
             Ok(Some(vec![context]))
@@ -1119,20 +1119,18 @@ fn chunk_loaded(region: &Region, pos: BlockPos) -> bool {
     region.chunks.is_loaded(chunk) && region.tick_levels.has_entity_ticking_status(chunk)
 }
 
-/// 官方 `DimensionArgument.getDimension(c, "dimension") == source.getLevel()`。Bamboo 只有
-/// 主世界：另外两个原版维度存在但不是当前世界，判 false；其它名字照官方报
-/// `argument.dimension.invalid`。
+/// 官方 `DimensionArgument.getDimension(c, "dimension") == source.getLevel()`：三个原版维度
+/// 和来源所在的维度比；其它名字照官方报 `argument.dimension.invalid`。
 ///
-/// Official `DimensionArgument.getDimension(c, "dimension") == source.getLevel()`. Bamboo
-/// has only the overworld: the other two vanilla dimensions exist but are not the current
-/// level, so they test false; any other name is `argument.dimension.invalid` as in vanilla.
-fn dimension_matches(name: &str) -> Result<bool, CommandFail> {
-    match name {
-        crate::region::DIMENSION => Ok(true),
-        "minecraft:the_nether" | "minecraft:the_end" => Ok(false),
-        other => Err(fail_with(
+/// Official `DimensionArgument.getDimension(c, "dimension") == source.getLevel()`: the
+/// three vanilla dimensions compare with the source's dimension; any other name is
+/// `argument.dimension.invalid` as in vanilla.
+fn dimension_matches(name: &str, current: mc_bamboo_core::DimId) -> Result<bool, CommandFail> {
+    match mc_bamboo_core::DimId::iter().find(|dim| dim.key() == name) {
+        Some(dim) => Ok(dim == current),
+        None => Err(fail_with(
             "argument.dimension.invalid",
-            [other.to_owned().into()],
+            [name.to_owned().into()],
         )),
     }
 }
@@ -1161,7 +1159,7 @@ fn named_condition(
             .map(Verdict::Bool),
         "loaded" => position("pos").map(|pos| Verdict::Bool(chunk_loaded(region, pos))),
         "dimension" => text("dimension")
-            .and_then(dimension_matches)
+            .and_then(|name| dimension_matches(name, region.dim))
             .map(Verdict::Bool),
         "predicate" => value("predicate")
             .and_then(Value::as_nbt)

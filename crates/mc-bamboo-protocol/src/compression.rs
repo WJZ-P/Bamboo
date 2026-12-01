@@ -4,7 +4,7 @@
 //! 长度是 0 时后面是原始的包，长度非 0 时后面是 zlib 压缩的包。
 //! 压缩层在帧长前缀里面，所以外层帧的 21 位长度限制仍然管着压缩后的数据。
 
-use std::io::Write;
+use std::{cell::RefCell, io::Write};
 
 use flate2::{Compression as Level, Decompress, FlushDecompress, write::ZlibEncoder};
 
@@ -60,14 +60,34 @@ pub fn encode(out: &mut Vec<u8>, payload: &[u8], threshold: i32) -> Result<(), C
     }
 
     write_varint(out, payload.len() as i32);
-    // 官方的 Deflater 和 flate2 的默认等级都是 6，都用 zlib 包装。
-    let mut encoder = ZlibEncoder::new(Vec::new(), Level::default());
-    encoder
-        .write_all(payload)
-        .expect("writing into a Vec cannot fail");
-    let compressed = encoder.finish().expect("finishing a Vec cannot fail");
-    out.extend_from_slice(&compressed);
+    ENCODER.with(|encoder| {
+        let mut encoder = encoder.borrow_mut();
+        encoder
+            .write_all(payload)
+            .expect("writing into a Vec cannot fail");
+        // `reset` 先把这一个流收尾，再把压缩器复位、换上空的输出，交回写好的这一份。
+        // `reset` finishes this stream, resets the compressor and swaps in an
+        // empty output, handing back the finished one.
+        let compressed = encoder
+            .reset(Vec::new())
+            .expect("finishing a Vec cannot fail");
+        out.extend_from_slice(&compressed);
+    });
     Ok(())
+}
+
+thread_local! {
+    /// 每条线程一份 zlib 压缩器，包和包之间复位后复用。新建一份要分配并清零几百 KB
+    /// 的状态，刚过阈值的小包这一项比压缩本身还贵；复位之后的状态和新建的一样，
+    /// 压出来的字节也一样。官方的 Deflater 和 flate2 的默认等级都是 6，都用 zlib 包装。
+    ///
+    /// One zlib compressor per thread, reset and reused between packets.
+    /// Building one allocates and clears a few hundred KB of state, which costs
+    /// more than compressing a packet just over the threshold; a reset
+    /// compressor is in the same state as a new one and writes the same bytes.
+    /// Vanilla's Deflater and flate2 both default to level 6 with the zlib wrapper.
+    static ENCODER: RefCell<ZlibEncoder<Vec<u8>>> =
+        RefCell::new(ZlibEncoder::new(Vec::new(), Level::default()));
 }
 
 /// 读一个压缩帧的负载，返回解压后的包。
@@ -188,6 +208,97 @@ mod tests {
             frames = &frames[end..];
         }
         packets
+    }
+
+    /// 每个包新建一份压缩器（复用之前的做法）。
+    fn fresh(payload: &[u8]) -> Vec<u8> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Level::default());
+        encoder.write_all(payload).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// 有结构的伪随机负载：一小组 64 位字反复出现，夹着成段的 0 和 0xFF，像区块包。
+    fn payload(len: usize, seed: u64) -> Vec<u8> {
+        let mut state = seed | 1;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let words: Vec<u64> = (0..16).map(|_| next()).collect();
+        let mut out = Vec::with_capacity(len);
+        while out.len() < len {
+            match next() % 8 {
+                0 => out.extend(std::iter::repeat_n(0, (next() % 300) as usize)),
+                1 => out.extend(std::iter::repeat_n(0xFF, (next() % 300) as usize)),
+                _ => out.extend_from_slice(&words[(next() % 16) as usize].to_le_bytes()),
+            }
+        }
+        out.truncate(len);
+        out
+    }
+
+    /// 复用的压缩器和每次新建的压出一样的字节：各种大小交替着压，复位不留上一个包的状态。
+    /// 改坏确认：收尾之后不复位就接着用时，第二个包就出错。
+    ///
+    /// The reused compressor writes the same bytes as a fresh one for packets of
+    /// mixed sizes; a reset leaves nothing behind from the previous packet.
+    #[test]
+    fn the_reused_compressor_writes_the_same_bytes_as_a_fresh_one() {
+        for (index, len) in [300, 40_000, 0, 1, 2_000, 300, 200_000, 7, 30_000]
+            .into_iter()
+            .enumerate()
+        {
+            let payload = payload(len, index as u64 + 1);
+            let mut out = Vec::new();
+            encode(&mut out, &payload, 0).unwrap();
+            let (declared, header) = decode_varint(&out).unwrap();
+            assert_eq!(declared as usize, len);
+            assert_eq!(
+                &out[header..],
+                fresh(&payload),
+                "packet {index}, {len} bytes"
+            );
+        }
+    }
+
+    /// 压缩的吞吐：刚过阈值的小包和区块大小的包，每次新建压缩器 vs 复用。手工跑：
+    /// `cargo test -p mc-bamboo-protocol --release --lib compression::tests::encode_throughput -- --ignored --nocapture`。
+    ///
+    /// Compression throughput for small and chunk-sized packets, a fresh
+    /// compressor per packet against the reused one.
+    #[test]
+    #[ignore = "基准，用 release 手动跑"]
+    fn encode_throughput() {
+        use std::time::Instant;
+        for (len, count) in [(300, 20_000), (2_000, 5_000), (30_000, 500)] {
+            let packets: Vec<Vec<u8>> = (0..64).map(|seed| payload(len, seed + 1)).collect();
+            let mut fresh_runs = Vec::new();
+            let mut reused_runs = Vec::new();
+            for _ in 0..5 {
+                let start = Instant::now();
+                for index in 0..count {
+                    std::hint::black_box(fresh(&packets[index % packets.len()]));
+                }
+                fresh_runs.push(start.elapsed().as_secs_f64() / count as f64);
+                let start = Instant::now();
+                for index in 0..count {
+                    let mut out = Vec::new();
+                    encode(&mut out, &packets[index % packets.len()], 0).unwrap();
+                    std::hint::black_box(out);
+                }
+                reused_runs.push(start.elapsed().as_secs_f64() / count as f64);
+            }
+            fresh_runs.sort_by(f64::total_cmp);
+            reused_runs.sort_by(f64::total_cmp);
+            let ratio = fresh(&packets[0]).len() as f64 / len as f64;
+            println!(
+                "BENCH compress {len:6} B: fresh {:8.2} us, reused {:8.2} us per packet (ratio {ratio:.3})",
+                fresh_runs[2] * 1e6,
+                reused_runs[2] * 1e6,
+            );
+        }
     }
 
     #[test]

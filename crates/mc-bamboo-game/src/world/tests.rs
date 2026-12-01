@@ -109,6 +109,14 @@ impl Client {
         self.take_frames().iter().map(|frame| frame.id).collect()
     }
 
+    /// 扔掉收到的字节，不拆帧（基准里每刻清一次，免得内存一直涨）。
+    ///
+    /// Drop the received bytes without splitting frames (benchmarks clear them
+    /// every tick so memory does not keep growing).
+    pub(crate) fn discard_frames(&self) {
+        self.sink.0.lock().unwrap().bytes.clear();
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         self.sink.0.lock().unwrap().closed
     }
@@ -1202,8 +1210,12 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
 
     let mut server = Harness::new(8);
     // 世界出生点：一个和存档位置、朝向都不同的值。
-    let world_spawn =
-        crate::world_state::RespawnData::of(BlockPos::new(1000, 70, -1000), 90.0, 30.0);
+    let world_spawn = crate::world_state::RespawnData::of(
+        mc_bamboo_core::DimId::Overworld,
+        BlockPos::new(1000, 70, -1000),
+        90.0,
+        30.0,
+    );
     server.set_spawn(world_spawn);
 
     // 老玩家存档：位置、朝向都和世界出生点不同。
@@ -2548,9 +2560,15 @@ fn inhabited_time_is_saved_only_with_another_change() {
         .snapshot_all_dirty(&mut server.world.islands.all_mut(), 3);
     server.world.master.host.flush_io();
     assert!(written_chunks(&server.world.master.host).contains(&pos));
-    let path = dir.region_dir().join("r.0.0.mca");
-    let mut region =
-        RegionFile::open(&path, dir.region_dir(), RegionCompression::Zlib).expect("区域文件能打开");
+    let path = dir
+        .region_dir(mc_bamboo_core::DimId::Overworld)
+        .join("r.0.0.mca");
+    let mut region = RegionFile::open(
+        &path,
+        dir.region_dir(mc_bamboo_core::DimId::Overworld),
+        RegionCompression::Zlib,
+    )
+    .expect("区域文件能打开");
     let bytes = region.read(pos, 32 << 20).unwrap().expect("区块在盘上");
     let decoded = mc_bamboo_storage::chunk_nbt::decode_bytes(&bytes).expect("官方格式能解");
     assert_eq!(decoded.inhabited_time, 5, "存进去的是累加后的值");
@@ -2903,7 +2921,10 @@ fn save_all_reports_failed_when_the_io_write_fails() {
     dir.create_layout().unwrap();
     let io = ChunkIo::open(&dir).unwrap();
     // 区域目录换成普通文件，任何区块写都会失败。
-    for directory in [dir.region_dir(), dir.entities_dir()] {
+    for directory in [
+        dir.region_dir(mc_bamboo_core::DimId::Overworld),
+        dir.entities_dir(mc_bamboo_core::DimId::Overworld),
+    ] {
         std::fs::remove_dir(&directory).unwrap();
         std::fs::write(&directory, b"not a directory").unwrap();
     }
@@ -4308,10 +4329,16 @@ fn setblock_then_save_all_flush_persists_the_block() {
     }
     server.world.master.host.flush_io();
     server.tick();
-    let path = dir.region_dir().join("r.0.0.mca");
+    let path = dir
+        .region_dir(mc_bamboo_core::DimId::Overworld)
+        .join("r.0.0.mca");
     assert!(path.exists(), "区块区域文件已经写出");
-    let mut region =
-        RegionFile::open(&path, dir.region_dir(), RegionCompression::Zlib).expect("区域文件能打开");
+    let mut region = RegionFile::open(
+        &path,
+        dir.region_dir(mc_bamboo_core::DimId::Overworld),
+        RegionCompression::Zlib,
+    )
+    .expect("区域文件能打开");
     let bytes = region.read(chunk, 32 << 20).unwrap().expect("区块在盘上");
     let decoded = mc_bamboo_storage::chunk_nbt::decode_bytes(&bytes).expect("官方格式能解");
     assert_eq!(
@@ -5522,10 +5549,16 @@ fn save_all_flush_persists_poi_in_its_own_region_file() {
     server.world.master.host.flush_io();
     server.tick();
 
-    let path = dir.poi_dir().join("r.0.0.mca");
+    let path = dir
+        .poi_dir(mc_bamboo_core::DimId::Overworld)
+        .join("r.0.0.mca");
     assert!(path.exists(), "POI 区域文件已经写出");
-    let mut region = RegionFile::open(&path, dir.poi_dir(), RegionCompression::Zlib)
-        .expect("POI 区域文件能打开");
+    let mut region = RegionFile::open(
+        &path,
+        dir.poi_dir(mc_bamboo_core::DimId::Overworld),
+        RegionCompression::Zlib,
+    )
+    .expect("POI 区域文件能打开");
     let bytes = region
         .read(ChunkPos::new(0, 0), 32 << 20)
         .unwrap()

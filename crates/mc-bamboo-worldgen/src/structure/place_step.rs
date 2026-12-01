@@ -86,6 +86,9 @@ pub const PLACEABLE_TYPES: &[&str] = &[
     "minecraft:swamp_hut",
     "minecraft:buried_treasure",
     "minecraft:ruined_portal",
+    "minecraft:fortress",
+    "minecraft:nether_fossil",
+    "minecraft:end_city",
 ];
 
 /// 一次 `features` 调用里要放的结构（按 step 分组的输入 + 汇聚的统计）。
@@ -362,7 +365,6 @@ pub fn place_command_jigsaw(
         reference,
         random,
         feature_ctx: Some(context),
-        live_level: true,
     };
     place_pool_element(world, &piece.element, &inputs)
 }
@@ -406,7 +408,13 @@ fn place_start(
     }
     match &start.pieces {
         StartPieces::Jigsaw(pieces) => {
-            let reference = pieces.first().filter(|_| options.live_level).map(|piece| {
+            // `StructureStart.placeInChunk`：`referencePos` 是第一件包围盒的中心 X/Z 加它的
+            // `minY`，所有结构件共用；`AxisAlignedLinearPosTest`（堡垒遗迹的 `high_rampart`）
+            // 按它算距离。
+            // `StructureStart.placeInChunk`: `referencePos` is the first piece's box centre
+            // X/Z at its `minY`, shared by every piece; `AxisAlignedLinearPosTest` (the
+            // bastion's `high_rampart`) measures distances from it.
+            let reference = pieces.first().map(|piece| {
                 let bb = piece.bounding_box;
                 (
                     bb.min_x + (bb.max_x - bb.min_x + 1) / 2,
@@ -432,7 +440,6 @@ fn place_start(
                     reference: reference.unwrap_or(piece.position),
                     random: options.random,
                     feature_ctx: options.feature_ctx,
-                    live_level: options.live_level,
                 };
                 place_pool_element(world, &piece.element, &inputs)?;
                 *stats
@@ -577,7 +584,6 @@ struct JigsawPlaceInputs<'a> {
     /// `StructureStart.placeInChunk` 传下来的同一个随机源。
     random: &'a WorldgenRandom,
     feature_ctx: Option<&'a FeaturePlacementContext<'a>>,
-    live_level: bool,
 }
 
 fn place_pool_element(
@@ -740,9 +746,12 @@ fn place_single_pool_element(
         Some(inputs.random),
         world,
     )?;
-    if inputs.live_level {
-        world.template_entities.extend(placed.entities);
-    }
+    // 模板实体（村民、堡垒遗迹的猪灵 / 疣猪兽……）随放置交出去；创建实体、`finalizeSpawn`
+    // 和归属区块由调用方按 `PlacedEntity` 做。
+    // Template entities (villagers, bastion piglins / hoglins, ...) are handed out with
+    // the placement; creating them, `finalizeSpawn` and chunk ownership are up to the
+    // caller.
+    world.template_entities.extend(placed.entities);
     Ok(())
 }
 
@@ -763,6 +772,9 @@ fn layout_kind(type_id: &str) -> Option<&'static str> {
         "minecraft:swamp_hut" => "swamp_hut",
         "minecraft:buried_treasure" => "buried_treasure",
         "minecraft:ruined_portal" => "ruined_portal",
+        "minecraft:fortress" => "fortress",
+        "minecraft:nether_fossil" => "nether_fossil",
+        "minecraft:end_city" => "end_city",
         _ => return None,
     })
 }
@@ -808,6 +820,19 @@ fn place_layout_piece(
         }
         "mineshaft" | "stronghold" | "monument" | "mansion" => {
             place_code_piece(&mut adapter, piece, kind, chunk_bb, random)?;
+            Ok(None)
+        }
+        "end_city" => {
+            post_process::end_city::end_city(world, piece, *chunk_bb, random)?;
+            Ok(None)
+        }
+        "nether_fossil" => {
+            let seed = world.seed;
+            post_process::nether_fossil::nether_fossil(world, piece, *chunk_bb, random, seed)?;
+            Ok(None)
+        }
+        "fortress" => {
+            pieces::nether_fortress_place::post_process(piece, &mut adapter, chunk_bb, random)?;
             Ok(None)
         }
         "desert_pyramid" | "jungle_temple" | "swamp_hut" | "buried_treasure" | "ruined_portal" => {

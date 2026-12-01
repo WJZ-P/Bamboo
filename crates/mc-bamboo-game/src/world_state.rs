@@ -8,7 +8,7 @@
 //! Difficulty, default game mode and spawn are saved to `level.dat` and read back at startup;
 //! weather, seed and random sequences are not saved. Per-player respawn points live on `Player`.
 
-use mc_bamboo_core::BlockPos;
+use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_protocol::packet::play::GameMode;
 
 /// 没有存档也没有 `level-seed` 配置项，世界种子固定为 0。
@@ -50,29 +50,40 @@ impl Difficulty {
     }
 }
 
-/// 官方 `LevelData.RespawnData`：世界出生点、朝向，以及所属维度。
+/// 官方 `LevelData.RespawnData`：所属维度（`GlobalPos.dimension`）、出生点和朝向。
 ///
-/// 只有一个世界，维度固定是 `minecraft:overworld`。`of` 对应官方的
-/// `RespawnData.of`：水平角 wrap 到 (-180, 180]，俯仰角限制在 [-90, 90]。
+/// `of` 对应官方的 `RespawnData.of`：水平角 wrap 到 (-180, 180]，俯仰角限制在 [-90, 90]。
+/// 世界出生点和玩家的个人重生点都用它。
+///
+/// Vanilla `LevelData.RespawnData`: the dimension (`GlobalPos.dimension`), the
+/// position and the angles. Used for the world spawn and personal respawn points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RespawnData {
+    pub(crate) dim: DimId,
     pub(crate) pos: BlockPos,
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
 }
 
 impl RespawnData {
-    pub(crate) fn of(pos: BlockPos, mut yaw: f32, mut pitch: f32) -> Self {
+    pub(crate) fn of(dim: DimId, pos: BlockPos, mut yaw: f32, mut pitch: f32) -> Self {
         // `Mth.wrapDegrees` 的结果落在 [-180, 180)。官方 `clamp` 只约束俯仰角。
         yaw = mc_bamboo_core::mth::wrap_degrees(yaw);
         pitch = pitch.clamp(-90.0, 90.0);
-        Self { pos, yaw, pitch }
+        Self {
+            dim,
+            pos,
+            yaw,
+            pitch,
+        }
     }
 }
 
 impl Default for RespawnData {
+    /// 官方 `RespawnData.DEFAULT` 的维度是 `Level.OVERWORLD`；位置是 Bamboo 超平坦的缺省出生点。
     fn default() -> Self {
         Self {
+            dim: DimId::Overworld,
             pos: DEFAULT_SPAWN_POS,
             yaw: 0.0,
             pitch: 0.0,
@@ -175,7 +186,8 @@ mod tests {
 
     #[test]
     fn respawn_data_wraps_yaw_and_clamps_pitch() {
-        let data = RespawnData::of(BlockPos::new(1, 2, 3), 190.0, 120.0);
+        let data = RespawnData::of(DimId::Nether, BlockPos::new(1, 2, 3), 190.0, 120.0);
+        assert_eq!(data.dim, DimId::Nether);
         assert_eq!(data.yaw, -170.0);
         assert_eq!(data.pitch, 90.0);
     }
