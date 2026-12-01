@@ -273,6 +273,10 @@ impl Level for RegionLevel<'_> {
         self.tick_levels.chunk_ticks_entities(chunk)
     }
 
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.tick_levels.has_entity_ticking_status(chunk)
+    }
+
     fn chunk_is_loaded(&self, chunk: ChunkPos) -> bool {
         self.chunks.is_loaded(chunk)
     }

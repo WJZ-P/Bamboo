@@ -1900,6 +1900,10 @@ impl Level for Recording<'_> {
         self.level.chunk_ticks_entities(chunk)
     }
 
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.level.chunk_has_entity_ticking_status(chunk)
+    }
+
     fn runs_block_entity_tick(&self, pos: BlockPos) -> bool {
         let value = self.level.runs_block_entity_tick(pos);
         self.read(Some(pos), K_TICKER, (2_u8, value));
