@@ -426,6 +426,15 @@ fn convert_common(
     for effect in old.effects.entries() {
         living::add_effect(mob, effect);
     }
+    // `if (oldMob.isBaby()) newMob.setBaby(true)`：小猪被劈成小僵尸猪灵。僵尸一支的幼年是
+    // 同步标志，改完要按新尺寸刷新碰撞箱；动物之间下面直接抄年龄。
+    // `if (oldMob.isBaby()) newMob.setBaby(true)`: a piglet becomes a baby zombified
+    // piglin. The zombie-branch baby is a synced flag, so the box is refreshed to the new
+    // size; animals copy the age just below.
+    if old.is_baby() && mob.mob_type.uses_baby_metadata() {
+        mob.set_zombie_baby(true);
+        me.dimensions = mob.dimensions();
+    }
     if !old.mob_type.is_monster() && !mob.mob_type.is_monster() {
         living::set_age(me, mob, old.age);
         mob.forced_age = old.forced_age;

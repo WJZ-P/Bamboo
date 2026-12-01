@@ -340,7 +340,7 @@ public final class MobOracle {
                     "arrow_water_crossing", "arrow_water_after_pierce", "arrow_tipped_hit", "arrow_tipped_fade", "arrow_spectral_hit", "arrow_power_punch_hit",
                     "skeleton_bow_normal", "skeleton_bow_hard", "skeleton_bow_shield",
                     "stray_bow_normal", "bogged_bow_normal", "bogged_bow_hard",
-                    "parched_bow_normal", "parched_bow_hard",
+                    "parched_bow_normal", "parched_bow_hard", "wither_skeleton_bow_normal",
                     "skeleton_freeze", "bogged_shear",
                     "pillager_crossbow_normal", "pillager_crossbow_hard", "pillager_crossbow_multishot",
                     "trident_stick", "trident_loyalty", "trident_owner_offline",
@@ -2101,6 +2101,150 @@ public final class MobOracle {
      * <p>Brain oracle: armadillo scenes, shuffle reseeding, sensor start delays and the
      * per-tick brain dump (activities, running behaviours, filled memories).
      */
+    /**
+     * 岩浆怪场景的有效性检查：防止种子退化成什么都没发生（没追上、没在岩浆里跳、没掉东西）。
+     *
+     * <p>Validity checks for the magma-cube scenes, so a seed cannot degrade into nothing
+     * happening (no touch, no lava jump, no drops).
+     */
+    static final class MagmaCubeChecks {
+        static void check(Scene scene, java.util.List<Mob> mobs, java.util.List<ServerPlayer> players,
+                List<List<String>> spawns) {
+            if (!scene.name.startsWith("magma_cube_")) return;
+            Mob cube = mobs.getFirst();
+            if (scene.name.startsWith("magma_cube_chase_")
+                    && !(players.getFirst().getHealth() < scene.playerHealth)) {
+                throw new IllegalStateException(scene.name + " never hurt the player: cube=" + cube.position()
+                        + " target=" + (cube.getTarget() == null ? -1 : cube.getTarget().getId()) + " hp=" + players.getFirst().getHealth()
+                        + " php=" + scene.playerHealth + " player=" + players.getFirst().position());
+            }
+            if (scene.name.equals("magma_cube_lava")
+                    && (cube.getY() <= 61.5 || cube.getHealth() < cube.getMaxHealth())) {
+                throw new IllegalStateException(scene.name + " did not jump up unhurt: y=" + cube.getY()
+                        + " hp=" + cube.getHealth());
+            }
+            if ((scene.name.equals("magma_cube_hot_floor") || scene.name.equals("magma_cube_fire"))
+                    && (cube.getHealth() < cube.getMaxHealth() || cube.getRemainingFireTicks() != 0)) {
+                throw new IllegalStateException(scene.name + " burned: hp=" + cube.getHealth()
+                        + " fire=" + cube.getRemainingFireTicks());
+            }
+            if (scene.name.equals("magma_cube_loot")) {
+                int cream = BuiltInRegistries.ITEM.getId(Items.MAGMA_CREAM);
+                boolean dropped = spawns != null && spawns.stream().flatMap(java.util.List::stream)
+                        .anyMatch(json -> json.contains("\"kind\":\"item\"") && json.contains("\"item\":" + cream + ","));
+                if (!dropped) {
+                    throw new IllegalStateException(scene.name + " never dropped magma cream");
+                }
+            }
+        }
+    }
+
+    /**
+     * 凋灵骷髅场景的有效性检查：追击真的给玩家挂上凋零、晒太阳没掉血也没留火、掉落里真有头颅。
+     *
+     * <p>Validity checks for the wither-skeleton scenes: the chase really withers the player,
+     * daylight leaves no damage or fire, and the drops really contain a skull.
+     */
+    static final class WitherSkeletonChecks {
+        static void check(Scene scene, java.util.List<Mob> mobs, java.util.List<ServerPlayer> players,
+                List<List<String>> spawns) {
+            if (!scene.name.startsWith("wither_skeleton_")) return;
+            if (scene.name.startsWith("wither_skeleton_chase_")
+                    && !players.getFirst().hasEffect(net.minecraft.world.effect.MobEffects.WITHER)) {
+                throw new IllegalStateException(scene.name + " never withered the player");
+            }
+            if (scene.name.equals("wither_skeleton_sun")) {
+                Mob skeleton = mobs.getFirst();
+                if (skeleton.getHealth() < skeleton.getMaxHealth() || skeleton.getRemainingFireTicks() != 0) {
+                    throw new IllegalStateException(scene.name + " burned");
+                }
+            }
+            if (scene.name.equals("wither_skeleton_loot") || scene.name.equals("wither_skeleton_creeper_skull")) {
+                int skullId = BuiltInRegistries.ITEM.getId(Items.WITHER_SKELETON_SKULL);
+                long skulls = spawns == null ? 0 : spawns.stream().flatMap(java.util.List::stream)
+                        .filter(json -> json.contains("\"item\":" + skullId + ",")).count();
+                // 连杀靠 2.5% 的表；闪电苦力怕每只只掉一个（骷髅和僵尸排在后面，掉不到）。
+                // The kill row relies on the 2.5% table; a powered creeper drops just one
+                // (the skeleton and zombie come later and get none).
+                boolean exact = scene.name.equals("wither_skeleton_creeper_skull");
+                if (exact ? skulls != 1 : skulls < 1) {
+                    throw new IllegalStateException(scene.name + " dropped " + skulls + " skulls");
+                }
+            }
+        }
+    }
+
+    /**
+     * 僵尸猪灵场景的有效性检查和状态列：闲逛时谁也不恨；挨打的真的打到玩家而玩家还活着；
+     * 群体愤怒里该被叫的都在恨玩家（远处那只经转述），平台上那只没被叫；打僵尸时僵尸猪灵
+     * 都不生气、尸壳被叫；掉落里真有金粒。
+     *
+     * <p>Validity checks and the state column of the zombified-piglin scenes: strolling
+     * ones hate nobody; the hit one really hurts the player, who is still alive; in group
+     * anger every called one hates the player (the far one second hand) and the one on the
+     * platform was never called; hitting a zombie leaves the zombified piglins calm and
+     * calls the husk; the drops really contain gold nuggets.
+     */
+    static final class ZombifiedPiglinChecks {
+        static final net.minecraft.resources.Identifier ATTACKING =
+                net.minecraft.resources.Identifier.withDefaultNamespace("attacking");
+
+        /** 持久愤怒结束时刻、愤怒对象、第一声叫声倒数、叫同伴间隔、是否带生气加速。 */
+        static String state(net.minecraft.world.entity.monster.zombie.ZombifiedPiglin piglin) throws Exception {
+            var target = piglin.getPersistentAngerTarget();
+            var speed = piglin.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED);
+            return "zp:" + piglin.getPersistentAngerEndTime()
+                    + "|" + (target == null ? "-" : target.getUUID().toString())
+                    + "|" + getInt(net.minecraft.world.entity.monster.zombie.ZombifiedPiglin.class, piglin, "playFirstAngerSoundIn")
+                    + "|" + getInt(net.minecraft.world.entity.monster.zombie.ZombifiedPiglin.class, piglin, "ticksUntilNextAlert")
+                    + "|" + (speed.hasModifier(ATTACKING) ? 1 : 0);
+        }
+
+        static boolean angry(Mob mob) {
+            return mob instanceof net.minecraft.world.entity.monster.zombie.ZombifiedPiglin piglin
+                    && piglin.getPersistentAngerTarget() != null;
+        }
+
+        static void check(Scene scene, java.util.List<Mob> mobs, java.util.List<ServerPlayer> players,
+                List<List<String>> spawns) {
+            if (!scene.name.startsWith("zombified_piglin_")) return;
+            ServerPlayer player = players.getFirst();
+            if (scene.name.equals("zombified_piglin_stroll") && mobs.stream().anyMatch(ZombifiedPiglinChecks::angry)) {
+                throw new IllegalStateException(scene.name + " got angry");
+            }
+            if (scene.name.startsWith("zombified_piglin_anger_")
+                    && !(player.getHealth() < scene.playerHealth && player.getHealth() > 0.0F)) {
+                throw new IllegalStateException(scene.name + " player health " + player.getHealth());
+            }
+            if (scene.name.equals("zombified_piglin_group")) {
+                for (int i = 0; i < 5; i++) {
+                    if (!angry(mobs.get(i))) {
+                        Mob mob = mobs.get(i);
+                        throw new IllegalStateException(scene.name + " mob " + i + " never got angry: pos="
+                                + mob.position() + " target=" + (mob.getTargetUnchecked() == null ? -1 : mob.getTargetUnchecked().getId())
+                                + " hurtBy=" + (mob.getLastHurtByMob() == null ? -1 : mob.getLastHurtByMob().getId())
+                                + " hp=" + mob.getHealth() + " player=" + player.position() + " php=" + player.getHealth());
+                    }
+                }
+                if (angry(mobs.get(5)) || !(player.getHealth() > 0.0F)) {
+                    throw new IllegalStateException(scene.name + " platform mob angry or player dead");
+                }
+            }
+            if (scene.name.equals("zombified_piglin_zombie_hit")
+                    && (angry(mobs.get(1)) || angry(mobs.get(2)) || mobs.get(3).getTarget() == null)) {
+                throw new IllegalStateException(scene.name + " alerted the wrong kin");
+            }
+            if (scene.name.equals("zombified_piglin_loot")) {
+                int nugget = BuiltInRegistries.ITEM.getId(Items.GOLD_NUGGET);
+                boolean dropped = spawns != null && spawns.stream().flatMap(java.util.List::stream)
+                        .anyMatch(json -> json.contains("\"item\":" + nugget + ","));
+                if (!dropped) {
+                    throw new IllegalStateException(scene.name + " never dropped a gold nugget");
+                }
+            }
+        }
+    }
+
     static final class BrainOracle {
         static void addScenes(List<Scene> scenes) {
             int spiderEye = BuiltInRegistries.ITEM.getId(Items.SPIDER_EYE);
@@ -3242,6 +3386,16 @@ public final class MobOracle {
                 Scenes.ground(eat, 15);
                 eat.mob(18, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 eat.mob(50, 5.5, 64.0, 1.5, 0.0F, seed + 100, 1);
+                scenes.add(eat);
+            }
+            for (long seed : new long[] {53L, 59L}) {
+                // 小岩浆怪：吃掉以后按青蛙品种（这里是温带）掉赭黄蛙明灯，不掉岩浆膏。
+                // A tiny magma cube: eaten, it drops the froglight of the frog's variant
+                // (temperate here, so ochre) and no magma cream.
+                Scene eat = new Scene("frog_tongue_magma_" + seed).ticks(300).difficulty(2).drops();
+                Scenes.ground(eat, 15);
+                eat.mob(18, 0.5, 64.0, 0.5, 0.0F, seed, 0);
+                eat.mob(90, 5.5, 64.0, 1.5, 0.0F, seed + 200, 1);
                 scenes.add(eat);
             }
             // 大小 2 的史莱姆不吃；玻璃罩里的小史莱姆看得见、走不到，记进够不到的名单。
@@ -5030,6 +5184,215 @@ public final class MobOracle {
             scenes.add(peaceful);
         }
 
+        /**
+         * 岩浆怪场景（生物种类 90，「年龄」那一列是大小，和史莱姆同一套）：自己乱跳、追玩家并
+         * 碰撞（最小号也打人）、死后分裂、岩浆池底往上跳、着火当场熄灭、踩岩浆块不掉血，
+         * 以及被玩家打死的掉落（在尸体移除前结束，不分裂）。
+         *
+         * Magma-cube scenes (mob kind 90, size in the age column like slimes): idle hopping,
+         * chasing and touching a player (even the smallest hurts), splitting on death, jumping
+         * up from the bottom of a lava pool, fire cleared at once, a magma-block floor that
+         * does not hurt, and the drops of player kills (ending before removal, so no split).
+         */
+        static void magmaCubeScenes(List<Scene> scenes) {
+            for (int size : new int[] {1, 2, 4}) {
+                Scene hop = new Scene("magma_cube_hop_" + size).ticks(240).difficulty(2);
+                ground(hop, 16);
+                hop.mob(90, 0.5, 64.0, 0.5, 30.0F, 1101L + size, size);
+                hop.player(60.5, 64.0, 0.5, Items.AIR);
+                scenes.add(hop);
+            }
+            for (int size : new int[] {1, 2, 4}) {
+                // 岩浆怪跳得慢（延迟是史莱姆的四倍），玩家站近一点。
+                // Magma cubes hop slowly (four times the slime delay), so the player stands closer.
+                Scene chase = new Scene("magma_cube_chase_" + size).ticks(300).difficulty(2);
+                chase.realPlayers = true;
+                ground(chase, 16);
+                chase.mob(90, 0.5, 64.0, 0.5, 0.0F, 1211L + size, size);
+                chase.player(2.5, 64.0, 1.5, Items.AIR);
+                scenes.add(chase);
+            }
+            for (int size : new int[] {2, 4}) {
+                Scene split = new Scene("magma_cube_split_" + size).ticks(60).difficulty(2);
+                ground(split, 16);
+                split.mob(90, 0.5, 64.0, 0.5, 0.0F, 1601L + size, size);
+                split.player(3.5, 64.0, 0.5, Items.AIR);
+                split.hurts.add(new double[] {5, 0, 100.0, 0});
+                scenes.add(split);
+            }
+            Scene lava = new Scene("magma_cube_lava").ticks(200).difficulty(2);
+            ground(lava, 16);
+            lava.fill(-3, 61, -3, 3, 63, 3, LAVA);
+            lava.fill(-4, 60, -4, 4, 60, 4, STONE);
+            lava.mob(90, 0.5, 61.0, 0.5, 0.0F, 1503L, 2);
+            lava.player(60.5, 64.0, 0.5, Items.AIR);
+            scenes.add(lava);
+            Scene fire = new Scene("magma_cube_fire").ticks(40).difficulty(2).fire(200);
+            ground(fire, 16);
+            fire.mob(90, 0.5, 64.0, 0.5, 0.0F, 1517L, 2);
+            fire.player(60.5, 64.0, 0.5, Items.AIR);
+            scenes.add(fire);
+            Scene hot = new Scene("magma_cube_hot_floor").ticks(160).difficulty(2);
+            ground(hot, 16);
+            hot.fill(-16, 63, -16, 16, 63, 16, Blocks.MAGMA_BLOCK.defaultBlockState());
+            hot.mob(90, 0.5, 64.0, 0.5, 0.0F, 1523L, 2);
+            hot.player(60.5, 64.0, 0.5, Items.AIR);
+            scenes.add(hot);
+            Scene loot = new Scene("magma_cube_loot").ticks(18).difficulty(2).drops();
+            ground(loot, 16);
+            int[] sizes = {2, 2, 4, 4, 1};
+            for (int i = 0; i < sizes.length; i++) {
+                loot.mob(90, -6.5 + 3.0 * i, 64.0, 0.5, 0.0F, 1531L + i, sizes[i]);
+                loot.hurts.add(new double[] {2 + i, i, 100.0, 0});
+            }
+            loot.player(0.5, 64.0, 6.5, Items.AIR);
+            scenes.add(loot);
+        }
+
+        /**
+         * 凋灵骷髅场景（生物种类 91，主手石剑、攻击力 4，和 `finalizeSpawn` 给的一样）：追玩家
+         * 近战（打中加凋零，比效果包）、闲逛、白天晒太阳（着火当场熄灭）、被玩家连杀的掉落
+         * （官方表的头颅 2.5%）、闪电苦力怕炸死时掉头颅（每只苦力怕只掉一个）。
+         *
+         * Wither-skeleton scenes (mob kind 91 with a stone sword and attack 4, as
+         * `finalizeSpawn` sets): melee chase (hits wither the player; effect packets compared),
+         * strolling, daylight (fire cleared at once), loot from a row of player kills (the
+         * table's 2.5% skull), and a powered creeper's skull drop (one per creeper).
+         */
+        static void witherSkeletonScenes(List<Scene> scenes) {
+            for (int difficulty : new int[] {2, 3}) {
+                Scene chase = new Scene("wither_skeleton_chase_" + difficulty).ticks(200).difficulty(difficulty);
+                chase.realPlayers = true;
+                chase.monstersBurn = false;
+                ground(chase, 16);
+                chase.mob(91, 0.5, 64.0, 0.5, 0.0F, 2101L + difficulty, 0);
+                chase.player(4.5, 64.0, 2.5, Items.AIR);
+                scenes.add(chase);
+            }
+            Scene stroll = new Scene("wither_skeleton_stroll").ticks(400).difficulty(2);
+            stroll.monstersBurn = false;
+            ground(stroll, 16);
+            stroll.mob(91, 0.5, 64.0, 0.5, 30.0F, 2111L, 0);
+            stroll.player(60.5, 64.0, 0.5, Items.AIR);
+            scenes.add(stroll);
+            Scene sun = new Scene("wither_skeleton_sun").ticks(120).difficulty(2);
+            ground(sun, 12);
+            sun.clockStart = 1000;
+            sun.mob(91, 0.5, 64.0, 0.5, 0.0F, 2117L, 0);
+            sun.player(20.5, 64.0, 0.5, Items.AIR);
+            scenes.add(sun);
+            // 每两刻打死一只：死亡烟雾（死后第 19 刻）总落在奇数刻，不会和偶数刻掉剑的装备包
+            // 挤在同一刻里比先后。
+            // One kill every two ticks: the death poof (19 ticks later) always lands on an odd
+            // tick, never sharing a tick with the even-tick sword-drop equipment packets.
+            // 每只隔三格、玩家在跟随距离以外：活着的不去追玩家，经验球不会挤到一格里按实体 ID
+            // 去合并（`ExperienceOrb.tryMergeToExisting` 看 `(id - nextInt(40)) % 40`）。
+            // Three blocks apart with the player beyond follow range: the living ones never
+            // chase, so orbs never crowd into one cell and merge by entity id
+            // (`ExperienceOrb.tryMergeToExisting` tests `(id - nextInt(40)) % 40`).
+            Scene loot = new Scene("wither_skeleton_loot").ticks(84).difficulty(2).drops();
+            loot.monstersBurn = false;
+            ground(loot, 30);
+            for (int i = 0; i < 40; i++) {
+                loot.mob(91, -10.5 + (i % 8) * 3.0, 64.0, -6.5 + (i / 8) * 3.0, 0.0F, 2201L + i, 0);
+                loot.hurts.add(new double[] {2 + 2 * i, i, 100.0, 0});
+            }
+            loot.player(0.5, 64.0, 28.5, Items.AIR);
+            scenes.add(loot);
+            BlockState bedrock = Blocks.BEDROCK.defaultBlockState();
+            Scene skull = new Scene("wither_skeleton_creeper_skull").ticks(40).difficulty(2).drops();
+            skull.monstersBurn = false;
+            skull.creeperFlags = 3;
+            skull.fill(-14, 63, -14, 14, 63, 14, bedrock);
+            skull.mob(40, 0.5, 64.0, 0.5, 0.0F, 2301L, 0);
+            skull.mob(91, 2.5, 64.0, 0.5, 0.0F, 2303L, 0);
+            skull.mob(1, -1.5, 64.0, 0.5, 0.0F, 2307L, 0);
+            skull.mob(44, 0.5, 64.0, 2.5, 0.0F, 2309L, 0);
+            scenes.add(skull);
+        }
+
+        /**
+         * 僵尸猪灵场景（生物种类 92，主手金剑，「年龄」那一列非零是幼年）：不惹它时只闲逛（玩家站在
+         * 旁边也不打）；被玩家打了以后记仇追打（状态列里有持久愤怒、第一声生气叫声的倒数、叫同伴的
+         * 间隔和生气加速）；群体愤怒（被打的那只经 `HurtByTargetGoal` 叫跟随距离以内的同类，之后每
+         * 4–6 秒再叫一次，远处那只要等别人转述；竖直 10 格以外平台上那只始终不知道）；玩家打僵尸
+         * 不惊动僵尸猪灵；被玩家连杀的掉落（有成年也有幼年）。场景都在玩家被打死以前结束：假世界
+         * 没有玩家死亡，官方 `playerDied` 会让它们消气。
+         *
+         * Zombified-piglin scenes (mob kind 92 with a golden sword; a non-zero age column makes
+         * a baby): left alone they only stroll, even next to a player; hit by a player they
+         * hold the grudge and fight (the state column carries the persistent anger, the first
+         * angry sound countdown, the alert interval and the attack speed boost); group anger
+         * (the hit one alerts kin within follow range through `HurtByTargetGoal`, then again
+         * every 4–6 seconds, so the far one only hears it second hand while the one on a
+         * platform more than 10 blocks up never does); hitting a zombie leaves them calm; and
+         * the drops of a row of player kills, adults and babies. Every scene ends before the
+         * player could die: the fake world has no player death, and vanilla `playerDied`
+         * would calm them down.
+         */
+        static void zombifiedPiglinScenes(List<Scene> scenes) {
+            Scene stroll = new Scene("zombified_piglin_stroll").ticks(400).difficulty(2);
+            ground(stroll, 16);
+            stroll.mob(92, 0.5, 64.0, 0.5, 30.0F, 3101L, 0);
+            stroll.mob(92, -4.5, 64.0, 3.5, 200.0F, 3103L, 1);
+            stroll.player(3.5, 64.0, 0.5, Items.AIR);
+            scenes.add(stroll);
+            for (int difficulty : new int[] {1, 2}) {
+                // 普通难度一下 5 点，四下就死，所以短一些。
+                // On normal four hits of 5 kill the player, so that scene is shorter.
+                Scene anger = new Scene("zombified_piglin_anger_" + difficulty)
+                        .ticks(difficulty == 1 ? 110 : 75).difficulty(difficulty);
+                anger.realPlayers = true;
+                ground(anger, 16);
+                anger.mob(92, 0.5, 64.0, 0.5, 0.0F, 3111L + difficulty, 0);
+                anger.player(4.5, 64.0, 2.5, Items.AIR);
+                anger.hurts.add(new double[] {5, 0, 1.0, 0});
+                scenes.add(anger);
+            }
+            // 玩家站在 30 格外：被打的那只和它叫来的同伴要走一阵才到，期间每只各自数叫同伴的间隔。
+            // The player stands 30 blocks away: the hit one and the kin it called take a while
+            // to arrive, each counting its own alert interval on the way.
+            Scene group = new Scene("zombified_piglin_group").ticks(160).difficulty(2);
+            group.realPlayers = true;
+            ground(group, 48);
+            group.fill(-6, 77, -30, 6, 77, -18, STONE);
+            group.mob(92, 0.5, 64.0, 0.5, 0.0F, 3201L, 0);
+            group.mob(92, 6.5, 64.0, -3.5, 90.0F, 3203L, 0);
+            group.mob(92, -8.5, 64.0, 5.5, 180.0F, 3205L, 1);
+            group.mob(92, 20.5, 64.0, 12.5, 0.0F, 3207L, 0);
+            group.mob(92, 44.5, 64.0, 0.5, 0.0F, 3209L, 0);
+            group.mob(92, 0.5, 78.0, -23.5, 0.0F, 3211L, 0);
+            group.player(0.5, 64.0, 30.5, Items.AIR);
+            group.hurts.add(new double[] {5, 0, 1.0, 0});
+            scenes.add(group);
+            // 打的是僵尸：僵尸的 `setAlertOthers(ZombifiedPiglin.class)` 跳过僵尸猪灵，尸壳照样被叫。
+            // A zombie is hit: the zombie's `setAlertOthers(ZombifiedPiglin.class)` skips the
+            // zombified piglins, while the husk is still called.
+            Scene zombie = new Scene("zombified_piglin_zombie_hit").ticks(80).difficulty(2);
+            zombie.realPlayers = true;
+            zombie.monstersBurn = false;
+            ground(zombie, 30);
+            zombie.mob(1, 0.5, 64.0, 0.5, 0.0F, 3301L, 0);
+            zombie.mob(92, 4.5, 64.0, -2.5, 0.0F, 3303L, 0);
+            zombie.mob(92, -5.5, 64.0, 3.5, 0.0F, 3305L, 1);
+            zombie.mob(2, -3.5, 64.0, -6.5, 0.0F, 3307L, 0);
+            zombie.player(0.5, 64.0, 26.5, Items.AIR);
+            zombie.hurts.add(new double[] {5, 0, 1.0, 0});
+            scenes.add(zombie);
+            // 和凋灵骷髅一样每两刻打死一只、隔三格、玩家在远处；每五只里一只幼年。
+            // Like the wither skeletons: one kill every two ticks, three blocks apart, the
+            // player far away; one in five is a baby.
+            Scene loot = new Scene("zombified_piglin_loot").ticks(84).difficulty(2).drops();
+            ground(loot, 30);
+            for (int i = 0; i < 40; i++) {
+                loot.mob(92, -10.5 + (i % 8) * 3.0, 64.0, -6.5 + (i / 8) * 3.0, 0.0F, 3401L + i,
+                        i % 5 == 4 ? 1 : 0);
+                loot.hurts.add(new double[] {2 + 2 * i, i, 100.0, 0});
+            }
+            loot.player(0.5, 64.0, 28.5, Items.AIR);
+            scenes.add(loot);
+        }
+
         static net.minecraft.world.item.Item dye(String color) {
             return BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.withDefaultNamespace(color + "_dye"));
         }
@@ -6177,6 +6540,9 @@ public final class MobOracle {
                 }
             }
             slimeScenes(scenes);
+            magmaCubeScenes(scenes);
+            witherSkeletonScenes(scenes);
+            zombifiedPiglinScenes(scenes);
             PillagerScenes.add(scenes);
             RaidScenes.add(scenes);
             SpellScenes.add(scenes);
@@ -6510,6 +6876,9 @@ public final class MobOracle {
                 || scene.name.startsWith("rabbit_") || scene.name.startsWith("fox_")
                 || scene.name.startsWith("wolf_") || scene.name.startsWith("armadillo_")
                 || scene.name.startsWith("goat_") || scene.name.startsWith("slime_")
+                || scene.name.startsWith("magma_cube_")
+                || scene.name.startsWith("wither_skeleton_")
+                || scene.name.startsWith("zombified_piglin_")
                 || scene.name.startsWith("frog_") || scene.name.startsWith("tadpole_")
                 || scene.name.startsWith("camel_") || scene.name.startsWith("sniffer_")
                 || scene.name.startsWith("witch_drink_") || scene.name.startsWith("drowned_")
@@ -7382,6 +7751,12 @@ public final class MobOracle {
                 tipped.addEffect(new net.minecraft.world.effect.MobEffectInstance(effect));
             }
         }
+        // 凋灵骷髅的 `getArrow` 把箭点着（`igniteForSeconds(100)`）；照搬官方箭的着火刻数。
+        // The wither skeleton's `getArrow` sets the arrow alight (`igniteForSeconds(100)`);
+        // copy the official arrow's fire ticks.
+        if (official.getRemainingFireTicks() > 0) {
+            arrow.setRemainingFireTicks(official.getRemainingFireTicks());
+        }
         return arrow;
     }
 
@@ -7568,6 +7943,20 @@ public final class MobOracle {
     private static final class OracleBogged extends net.minecraft.world.entity.monster.skeleton.Bogged {
         OracleBogged(FakeLevel level) {
             super(EntityTypes.BOGGED, level);
+        }
+
+        @Override
+        protected net.minecraft.world.entity.projectile.arrow.AbstractArrow getArrow(
+                ItemStack projectile, float power, ItemStack weapon) {
+            return seededArrow(this, projectile, power, weapon, () -> super.getArrow(projectile, power, weapon));
+        }
+    }
+
+    /** 凋灵骷髅的箭走官方 `getArrow`（着火 100 秒），像流浪者 / 沼骸那样重新播种。 */
+    /** Wither-skeleton arrows use vanilla `getArrow` (alight for 100 s), reseeded like strays. */
+    private static final class OracleWitherSkeleton extends net.minecraft.world.entity.monster.skeleton.WitherSkeleton {
+        OracleWitherSkeleton(FakeLevel level) {
+            super(EntityTypes.WITHER_SKELETON, level);
         }
 
         @Override
@@ -11070,6 +11459,7 @@ public final class MobOracle {
         boolean stray = name.startsWith("stray_");
         boolean bogged = name.startsWith("bogged_");
         boolean parched = name.startsWith("parched_");
+        boolean witherSkeleton = name.startsWith("wither_skeleton_");
         boolean freeze = name.equals("skeleton_freeze");
         boolean shear = name.equals("bogged_shear");
         boolean passive = freeze || shear;
@@ -11079,7 +11469,8 @@ public final class MobOracle {
         // Piercing. The shooter branches (ground, player position, per-tick shooter state)
         // are shared with the skeletons.
         boolean pillager = name.startsWith("pillager_crossbow");
-        boolean skeleton = name.startsWith("skeleton_") || stray || bogged || parched || pillager;
+        boolean skeleton = name.startsWith("skeleton_") || stray || bogged || parched || witherSkeleton
+                || pillager;
         // 骷髅射举盾的玩家：箭整下被挡、按 `REVERSE` 弹开，盾牌扣耐久。
         // A skeleton shoots a player holding up a shield: blocked arrows bounce back
         // (`REVERSE`) and wear the shield.
@@ -11267,7 +11658,8 @@ public final class MobOracle {
         if (skeleton) {
             shooter = pillager ? OraclePillager.create(world)
                     : stray ? new OracleStray(world) : bogged ? new OracleBogged(world)
-                    : parched ? new OracleParched(world) : new OracleSkeleton(world);
+                    : parched ? new OracleParched(world)
+                    : witherSkeleton ? new OracleWitherSkeleton(world) : new OracleSkeleton(world);
             world.entitySeeds.nextLong();
             setRandom(shooter, 42L);
             shooter.setUUID(new UUID(0, 1));
@@ -11597,7 +11989,7 @@ public final class MobOracle {
                 frames.append(",\"motion\":").append(projectileMotion(arrow));
                 frames.append(",\"ground\":").append(embedded).append(",\"shake\":").append(arrow.shakeTime);
                 frames.append(",\"seed\":").append(randomSeed(arrow));
-                if (water) frames.append(",\"fire\":").append(arrow.getRemainingFireTicks());
+                if (water || witherSkeleton) frames.append(",\"fire\":").append(arrow.getRemainingFireTicks());
                 frames.append('}');
             }
             frames.append("],\"packets\":").append(arrowPackets.stream().map(MobOracle::jsonString)
@@ -11632,7 +12024,7 @@ public final class MobOracle {
                         .map(Arrays::toString).collect(java.util.stream.Collectors.joining(",", "[", "]")));
                 if (shearing != null) frames.append(",\"shearing\":").append(shearing);
             }
-            if (flame || water) {
+            if (flame || water || witherSkeleton) {
                 frames.append(",\"playerThermal\":[").append(player.getRemainingFireTicks())
                         .append(',').append(player.getTicksFrozen()).append(']');
             }
@@ -23375,6 +23767,16 @@ public final class MobOracle {
         level.nextId = FIRST_ID;
         java.util.List<ServerPlayer> players = new java.util.ArrayList<>();
         java.util.List<Bytes> zombieSinks = new java.util.ArrayList<>();
+        // 下界生物的场景：玩家的构造不占假世界的实体号，之后生成的掉落物 / 经验球和 Bamboo
+        // 一样从「最后一只生物 + 1」起编号。经验球合并看 `(id - nextInt(40)) % 40`，号差一就会
+        // 合并得不一样。
+        // Nether-mob scenes: constructing the players does not consume the fake world's
+        // entity ids, so later drops and orbs are numbered from "last mob + 1" like Bamboo.
+        // Orb merging tests `(id - nextInt(40)) % 40`, so an off-by-one id merges differently.
+        boolean netherIds = scene.name.startsWith("magma_cube_")
+                || scene.name.startsWith("wither_skeleton_")
+                || scene.name.startsWith("zombified_piglin_");
+        int idsBeforePlayers = level.nextId;
         // `drops()` 场景逐刻比新生成的掉落物、经验球和幼崽（挖出的种子、繁殖下的蛋）。
         // `drops()` scenes compare freshly spawned items/orbs/calves (dug-up seeds, laid eggs).
         List<List<String>> spawns = scene.drops ? new ArrayList<>() : null;
@@ -23404,7 +23806,8 @@ public final class MobOracle {
                 // `wantsToSwim`, so wet scenes set it by hand.
                 putBoolean(net.minecraft.world.entity.Entity.class, player, "wasTouchingWater", true);
             }
-            if (scene.name.startsWith("slime_") || scene.name.startsWith("witch_drink_")) {
+            if (scene.name.startsWith("slime_") || scene.name.startsWith("magma_cube_")
+                    || scene.name.startsWith("witch_drink_")) {
                 // 玩家的实体 ID 和 0 号生物撞在一起（都是 `FIRST_ID`）；死亡消息按 ID 找攻击者，
                 // 史莱姆和女巫场景里把玩家挪开。
                 // The player's entity id collides with mob 0 (both `FIRST_ID`); death messages
@@ -23443,6 +23846,10 @@ public final class MobOracle {
             players.add(player);
             zombieSinks.add(sink);
         }
+        if (netherIds) {
+            level.nextId = idsBeforePlayers;
+            level.trackOrbs = true;
+        }
         level.playersList().addAll(players);
         // 野生动物场景要用 `getEntitiesOfClass(Player.class, ...)` 找到玩家（躲避目标）；
         // `LivingEntity.pushEntities` 也会被玩家推，所以僵尸场景同样放进实体表。
@@ -23472,7 +23879,7 @@ public final class MobOracle {
         level.zombieLevelEvents = worldEvents::add;
         level.shapeUpdates = true;
         StringBuilder levelEventsJson = new StringBuilder("[[");
-        boolean slimeScene = scene.name.startsWith("slime_");
+        boolean slimeScene = scene.name.startsWith("slime_") || scene.name.startsWith("magma_cube_");
         // 陷阱马追击场景的有效性检查：马真的移动、借到路径、锁定玩家、真的射箭。
         // Validity checks for the trap-horse chase: the horse really moves, borrows a
         // path, targets the player and actually shoots an arrow.
@@ -23520,6 +23927,16 @@ public final class MobOracle {
                 case 1 -> new Zombie(EntityTypes.ZOMBIE, level);
                 case 16 -> new PolarBear(EntityTypes.POLAR_BEAR, level);
                 case 50 -> new net.minecraft.world.entity.monster.cubemob.Slime(EntityTypes.SLIME, level);
+                // 90 岩浆怪：和史莱姆同一套大小列和分裂记录。
+                // 90 magma cube: the same size column and split record as slimes.
+                case 90 -> new net.minecraft.world.entity.monster.cubemob.MagmaCube(EntityTypes.MAGMA_CUBE, level);
+                // 91 凋灵骷髅：下面给它石剑和攻击力 4。
+                // 91 wither skeleton: given a stone sword and attack 4 below.
+                case 91 -> new net.minecraft.world.entity.monster.skeleton.WitherSkeleton(EntityTypes.WITHER_SKELETON, level);
+                // 92 僵尸猪灵：下面给它金剑；「年龄」那一列非零是幼年，和僵尸一样。
+                // 92 zombified piglin: given a golden sword below; a non-zero age column
+                // makes a baby, as for zombies.
+                case 92 -> new net.minecraft.world.entity.monster.zombie.ZombifiedPiglin(EntityTypes.ZOMBIFIED_PIGLIN, level);
                 case 51 -> new net.minecraft.world.entity.monster.Witch(EntityTypes.WITCH, level);
                 case 52 -> new net.minecraft.world.entity.monster.zombie.Drowned(EntityTypes.DROWNED, level);
                 case 53 -> new net.minecraft.world.entity.monster.illager.Pillager(EntityTypes.PILLAGER, level);
@@ -23570,7 +23987,8 @@ public final class MobOracle {
             if (scene.persisted) mob.setPersistenceRequired();
             if (scene.noAi) mob.setNoAi(true);
             joinTeam(level, mob.getScoreboardName(), teamOf(scene.mobTeams, i));
-            if (mob instanceof net.minecraft.world.entity.monster.cubemob.Slime slime) {
+            if (mob instanceof net.minecraft.world.entity.monster.cubemob.AbstractCubeMob slime
+                    && !(mob instanceof net.minecraft.world.entity.monster.cubemob.SulfurCube)) {
                 // 史莱姆场景用「年龄」那一列带大小；`setSize` 会把朝向改成头的朝向，所以放在
                 // `snapTo` 之前。移动控制的目标角度在构造函数里按没带种子的朝向算，这里对齐成场景的朝向。
                 // Slime scenes carry the size in the age column. `setSize` snaps the yaw to the
@@ -23657,6 +24075,23 @@ public final class MobOracle {
             PillagerScenes.setup(scene, i, mob);
             SpellScenes.setup(scene, i, mob);
             ShieldScenes.setupMob(scene, i, mob);
+            if (mob instanceof net.minecraft.world.entity.monster.skeleton.WitherSkeleton witherSkeleton) {
+                // `WitherSkeleton.finalizeSpawn` 给的石剑和攻击力 4（两边都不跑 `finalizeSpawn`）。
+                // The stone sword and attack 4 of `WitherSkeleton.finalizeSpawn` (neither side
+                // runs `finalizeSpawn`).
+                witherSkeleton.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack(Items.STONE_SWORD));
+                witherSkeleton.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE)
+                        .setBaseValue(4.0);
+            }
+            if (mob instanceof net.minecraft.world.entity.monster.zombie.ZombifiedPiglin piglin) {
+                // `ZombifiedPiglin.populateDefaultEquipmentSlots` 常见的那把金剑（两边都不跑
+                // `finalizeSpawn`）。
+                // The usual golden sword of `ZombifiedPiglin.populateDefaultEquipmentSlots`
+                // (neither side runs `finalizeSpawn`).
+                piglin.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack(Items.GOLDEN_SWORD));
+            }
             if (mob instanceof net.minecraft.world.entity.monster.illager.Illusioner illusioner) {
                 // 幻术师主手一把弓，`RangedBowAttackGoal` 才射得出去（两边都不跑 `finalizeSpawn`）。
                 // The illusioner needs a bow in hand for `RangedBowAttackGoal`; neither
@@ -23864,7 +24299,8 @@ public final class MobOracle {
         line.append(zombieStepJson(mobs, players, level));
         if (scene.realPlayers) {
             zombiePlayerStep(players.get(0), zombieSinks.get(0), playerStates, playerPackets,
-                    lastSentHealth, true, scene.name.startsWith("zombie_husk_hunger_"), shieldScene);
+                    lastSentHealth, true, scene.name.startsWith("zombie_husk_hunger_")
+                            || scene.name.startsWith("wither_skeleton_"), shieldScene);
             ArmorScenes.step(scene, players.get(0), armorSteps, true);
         }
         if (shieldScene) {
@@ -23918,6 +24354,11 @@ public final class MobOracle {
                 // 交互完换回场景给的那件，Bamboo 一侧的玩家视图手里一直是它。
                 actor.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(scene.playerItems.get(action[2])));
             }
+            // 玩家打死生物时死亡掉落当场生成（`LivingEntity.die` → `dropAllDeathLoot`）；
+            // Bamboo 一侧这一刻的新生实体也算上它们，所以在打之前清空。
+            // A player kill drops its loot at once (`LivingEntity.die` → `dropAllDeathLoot`);
+            // Bamboo counts those in this tick's spawns, so clear before the hits.
+            level.spawned.clear();
             for (double[] hurt : scene.hurts) {
                 if ((int) hurt[0] == tick && (int) hurt[1] < mobs.size()) {
                     Mob target = mobs.get((int) hurt[1]);
@@ -23958,7 +24399,6 @@ public final class MobOracle {
                     }
                 }
             }
-            level.spawned.clear();
             if (scene.sprint != null) {
                 players.get(0).setSprinting(tick >= scene.sprint[0] && tick < scene.sprint[1]);
             }
@@ -24002,7 +24442,7 @@ public final class MobOracle {
                 splits.append(",[");
                 boolean anySplit = false;
                 for (Entity fresh : level.spawned) {
-                    if (!(fresh instanceof net.minecraft.world.entity.monster.cubemob.Slime child)) continue;
+                    if (!(fresh instanceof net.minecraft.world.entity.monster.cubemob.AbstractCubeMob child)) continue;
                     if (anySplit) splits.append(',');
                     anySplit = true;
                     splits.append('[').append(Double.doubleToRawLongBits(child.getX()))
@@ -24086,7 +24526,8 @@ public final class MobOracle {
             }
             if (scene.realPlayers) {
                 zombiePlayerStep(players.get(0), zombieSinks.get(0), playerStates, playerPackets,
-                        lastSentHealth, false, scene.name.startsWith("zombie_husk_hunger_"), shieldScene);
+                        lastSentHealth, false, scene.name.startsWith("zombie_husk_hunger_")
+                                || scene.name.startsWith("wither_skeleton_"), shieldScene);
                 ArmorScenes.step(scene, players.get(0), armorSteps, false);
             }
             if (shieldScene) {
@@ -24197,6 +24638,9 @@ public final class MobOracle {
         if (scene.name.equals("parched_burn_night") && mobs.getFirst().getRemainingFireTicks() > 0) {
             throw new IllegalStateException("parched night scene burned unexpectedly");
         }
+        MagmaCubeChecks.check(scene, mobs, players, spawns);
+        WitherSkeletonChecks.check(scene, mobs, players, spawns);
+        ZombifiedPiglinChecks.check(scene, mobs, players, spawns);
         if (scene.name.equals("witch_drink_fire")) {
             Mob witch = mobs.getFirst();
             if (!witch.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE) || witch.getHealth() != 26.0F) {
@@ -24429,8 +24873,9 @@ public final class MobOracle {
             out.append(",\"lh\":").append(mob.isLeftHanded());
             out.append(",\"fr\":").append(Double.doubleToRawLongBits(
                     mob.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE)));
-            if (mob instanceof net.minecraft.world.entity.monster.cubemob.Slime slime) {
-                // 史莱姆把自己的状态塞进花纹那一列：大小、跳跃延迟、移动控制的目标角度、上一刻是否在地上。
+            if (mob instanceof net.minecraft.world.entity.monster.cubemob.AbstractCubeMob slime
+                    && !(mob instanceof net.minecraft.world.entity.monster.cubemob.SulfurCube)) {
+                // 史莱姆（和岩浆怪）把自己的状态塞进花纹那一列：大小、跳跃延迟、移动控制的目标角度、上一刻是否在地上。
                 // Slimes pack their own state into the variant column: size, jump delay, the
                 // move control's target angle and whether they were on the ground.
                 Object control = slime.getMoveControl();
@@ -24478,6 +24923,9 @@ public final class MobOracle {
                 out.append(",\"var\":\"").append(RaidScenes.state(mob)).append("\",\"snd\":\"minecraft:classic\"");
             } else if (mob instanceof PolarBear bear) {
                 out.append(",\"var\":\"").append(bearState(bear)).append("\",\"snd\":\"\"");
+            } else if (mob instanceof net.minecraft.world.entity.monster.zombie.ZombifiedPiglin piglin) {
+                out.append(",\"var\":\"").append(ZombifiedPiglinChecks.state(piglin))
+                        .append("\",\"snd\":\"minecraft:classic\"");
             } else {
                 out.append(",\"var\":\"").append(caseVariant(mob)).append('"');
                 out.append(",\"snd\":\"").append(caseSound(mob)).append('"');
@@ -28184,6 +28632,15 @@ public final class MobOracle {
         /// Spawner parity: spawned entities also enter `tracked` so the
         /// `MaxNearbyEntities` count matches the official one.
         boolean spawnerScene;
+        /**
+         * 新生成的经验球也进 `tracked`，`ExperienceOrb.tryMergeToExisting` 才找得到同一刻
+         * 先落地的那一颗（真服务端的实体分区里也有它）。
+         *
+         * <p>Freshly spawned orbs join `tracked` too, so `ExperienceOrb.tryMergeToExisting`
+         * finds the one that landed earlier in the same tick (a real server's entity
+         * sections hold it as well).
+         */
+        boolean trackOrbs;
         /** 悬挂实体对拍：在 `addFreshEntity` 里用 `entitySeeds` 给画和展示框换种，并进 `tracked`。 */
         boolean hangingScene;
         int hangingNextId;
@@ -28847,6 +29304,9 @@ public final class MobOracle {
                 tracked.add(entity);
             }
             if (spawnerScene) {
+                tracked.add(entity);
+            }
+            if (trackOrbs && entity instanceof net.minecraft.world.entity.ExperienceOrb) {
                 tracked.add(entity);
             }
             if (hangingScene) {

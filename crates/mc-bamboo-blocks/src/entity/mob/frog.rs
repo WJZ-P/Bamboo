@@ -747,7 +747,7 @@ fn can_eat(cx: &Cx, target: EntityUid) -> bool {
     let KindPublic::Mob(mob) = &other.kind else {
         return false;
     };
-    if mob.mob_type == MobType::Slime && mob.cube_size != 1 {
+    if mob.mob_type.is_cube_mob() && mob.cube_size != 1 {
         return false;
     }
     mob.mob_type.in_entity_tag("minecraft:frog_food")
@@ -923,6 +923,7 @@ fn eat_entity(cx: &mut Cx) {
     source.attacker_uuid = Some(cx.mob.uuid);
     source.position = Some(cx.me.position);
     source.attacker_type = Some(MobType::Frog.entity_type());
+    source.attacker_frog_variant = Some(cx.mob.frog.variant);
     cx.ctx.emit(
         Command::FrogEat {
             target,

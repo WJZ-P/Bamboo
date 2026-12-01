@@ -1636,6 +1636,35 @@ fn zombies_outside_the_box_removed_or_ignored_in_creative_do_not_block_sleep() {
     assert!(sleeping, "牛不挡");
 }
 
+/// `ZombifiedPiglin.isPreventingPlayerRest` 是 `isAngryAt(player)`：不生气的不挡，恨别人的
+/// 不挡，只有恨着这个玩家的才挡。
+///
+/// `ZombifiedPiglin.isPreventingPlayerRest` is `isAngryAt(player)`: calm ones and ones
+/// angry at somebody else do not block, only one angry at this player does.
+#[test]
+fn zombified_piglins_only_keep_their_enemy_awake() {
+    fn place(region: &mut crate::region::Region, anger: Option<[u8; 16]>) {
+        let mut piglin = mc_bamboo_blocks::entity::Entity::by_mob_type(
+            mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin,
+            mc_bamboo_core::Vec3::new(14.5, -60.0, 14.5),
+        );
+        if let Some(mob) = piglin.kind.mob_mut() {
+            mob.anger.target = anger;
+            mob.anger.end_time = 1_000_000;
+        }
+        region.entities.spawn(piglin);
+    }
+    let (sleeping, warned) = try_sleep_with(|region, _| place(region, None));
+    assert!(sleeping && !warned, "不生气的僵尸猪灵不挡");
+    let (sleeping, warned) = try_sleep_with(|region, _| place(region, Some([7; 16])));
+    assert!(sleeping && !warned, "恨别人的僵尸猪灵不挡");
+    let (sleeping, warned) = try_sleep_with(|region, id| {
+        let uuid = *region.players[&id].uuid.as_bytes();
+        place(region, Some(uuid));
+    });
+    assert!(!sleeping && warned, "恨这个玩家的僵尸猪灵挡着");
+}
+
 /// 逐刻记录跳早的那一刻：时钟跳到多少、哪一刻发醒来包和时钟同步包。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct SleepTrace {
