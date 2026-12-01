@@ -446,6 +446,12 @@ mod tests {
             (0.49, 0.98, 0.78)
         );
         assert!(MobType::ZombifiedPiglin.is_zombie());
+        // `Zombie extends Monster`：怪物的经验、亮处 `noActionTime`、不是 `AgeableMob`。
+        // `Zombie extends Monster`: monster experience, bright-light `noActionTime`, and
+        // not an `AgeableMob`.
+        assert!(MobType::ZombifiedPiglin.is_monster());
+        assert!(!MobType::ZombifiedPiglin.is_ageable());
+        assert_eq!(MobType::ZombifiedPiglin.xp_reward(), 5);
         assert!(MobType::ZombifiedPiglin.fire_immune());
         assert_eq!(mob.pathfinding_malus(mc_bamboo_data::PathType::Lava), 8.0);
     }

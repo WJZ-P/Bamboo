@@ -371,7 +371,7 @@ pub fn stop_riding_at(
 
 /// 官方 `Mob.getControllingPassenger()`：载具不是 `NoAI`、第一位乘客就是这个实体、
 /// 乘客是生物且 `canControlVehicle()`（不在 `#non_controlling_rider` 里；26.3 标签是
-/// 史莱姆 / 岩浆怪 / 硫磺方块怪，建模范围内是史莱姆和硫磺方块怪）。满足时载具的
+/// 史莱姆 / 岩浆怪 / 硫磺方块怪）。满足时载具的
 /// `getNavigation()` / `getMoveControl()` 会转给这个乘客所在的载具链顶端，所以骑手的
 /// 目标与大脑用的是**载具**的导航。
 ///
