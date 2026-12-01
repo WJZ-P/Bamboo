@@ -1,0 +1,232 @@
+//! 下界传送门的目的地解析（多维度设计稿 7.2 第 2–4 步）：在目标维度上找门、找不到就建门，
+//! 算出出口位置。主控在刻尾、目标岛停放时做。
+//!
+//! Resolving a nether portal destination (dimension design 7.2 steps 2–4):
+//! find a portal in the target dimension or build one, then compute the
+//! exit. The master does this at the tick tail with the target island parked.
+
+use mc_bamboo_blocks::{
+    CollisionContext, EntityContext,
+    portal_travel::{self, FoundRectangle},
+    state::{BlockState, HORIZONTAL_AXIS},
+};
+use mc_bamboo_core::{Axis, BlockPos, ChunkPos, DimId, Vec3};
+use mc_bamboo_data::blocks;
+use mc_bamboo_world::{
+    director::{RegionId, TicketOp},
+    poi::Occupancy,
+    ticket::TicketType,
+};
+use tracing::error;
+
+use super::World;
+use crate::island::dim_of;
+
+/// 传送门票的半径（`TicketType.PORTAL`，`placePortalTicket` 用 3）。
+const PORTAL_TICKET_RADIUS: i32 = 3;
+
+/// 解析的结果。
+///
+/// The outcome of resolving.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum PortalExit {
+    /// 区块还没交付、岛不在主控手里：下一刻再试。
+    Wait,
+    /// 解析不出来（旁观者找不到门、建不了门）：官方 `getPortalDestination` 返回 null，不传送。
+    ///
+    /// No destination (a spectator finds no portal, the portal cannot be
+    /// built): vanilla returns null and nothing teleports.
+    Fail,
+    /// 出口在岛 `island` 的 `pos`，朝向加 `yaw`。
+    Ready {
+        island: RegionId,
+        pos: Vec3,
+        yaw: f32,
+    },
+}
+
+/// 一次过门要解析的东西。
+///
+/// What one portal trip resolves.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PortalTrip {
+    pub(super) to: DimId,
+    pub(super) target: BlockPos,
+    pub(super) entry_axis: Axis,
+    pub(super) relative: Vec3,
+    pub(super) dimensions: (f32, f32),
+    pub(super) spectator: bool,
+}
+
+fn state_in(world: &World, island: RegionId, pos: BlockPos) -> BlockState {
+    BlockState(
+        world
+            .islands
+            .get(island)
+            .and_then(|island| island.region.chunks.block(pos))
+            .unwrap_or(blocks::VOID_AIR),
+    )
+}
+
+impl World {
+    /// 给维度 `dim` 的区块 `chunk` 挂（续）传送门票。
+    fn portal_ticket(&mut self, dim: DimId, chunk: ChunkPos) {
+        self.apply_ticket_ops_in(
+            dim,
+            [TicketOp::WithRadius {
+                ty: TicketType::Portal,
+                pos: chunk,
+                radius: PORTAL_TICKET_RADIUS,
+                add: true,
+            }],
+        );
+    }
+
+    /// `PortalForcer.findClosestPortalPosition`：目标维度里已加载的 `nether_portal` POI，方圆
+    /// （下界 16、主世界 128）以内、边界内、方块带水平轴，按距离平方再按 y 取最小。
+    ///
+    /// `PortalForcer.findClosestPortalPosition` over the loaded
+    /// `nether_portal` POI of the target dimension.
+    fn find_closest_portal(&self, to: DimId, target: BlockPos) -> Option<(RegionId, BlockPos)> {
+        let kind = mc_bamboo_data::poi::poi_type_id("minecraft:nether_portal")?;
+        let radius = if to == DimId::Nether { 16 } else { 128 };
+        let mut best: Option<(i64, i32, RegionId, BlockPos)> = None;
+        for island in self.islands.iter() {
+            if dim_of(island.id) != to {
+                continue;
+            }
+            let border = &island.region.global.world_border;
+            for record in
+                island
+                    .region
+                    .poi
+                    .get_in_square(|ty| ty == kind, target, radius, Occupancy::Any)
+            {
+                let pos = record.pos;
+                if !border.is_within_bounds_pos(pos) {
+                    continue;
+                }
+                let state = BlockState(island.region.chunks.block(pos).unwrap_or(blocks::VOID_AIR));
+                if !state.has(HORIZONTAL_AXIS) {
+                    continue;
+                }
+                let (dx, dy, dz) = (
+                    i64::from(pos.x - target.x),
+                    i64::from(pos.y - target.y),
+                    i64::from(pos.z - target.z),
+                );
+                let distance = dx * dx + dy * dy + dz * dz;
+                if best.is_none_or(|(d, y, ..)| distance < d || (distance == d && pos.y < y)) {
+                    best = Some((distance, pos.y, island.id, pos));
+                }
+            }
+        }
+        best.map(|(.., island, pos)| (island, pos))
+    }
+
+    /// 解析一次过门（`getExitPortal` 加 `createDimensionTransition`）。
+    ///
+    /// Resolve one portal trip (`getExitPortal` plus
+    /// `createDimensionTransition`).
+    pub(super) fn resolve_nether_portal(&mut self, trip: PortalTrip) -> PortalExit {
+        if !self.ensure_host(trip.to) {
+            return PortalExit::Fail;
+        }
+        let chunk = trip.target.chunk();
+        self.portal_ticket(trip.to, chunk);
+        let Some(home) = self.islands.island_of_chunk_in(trip.to, chunk) else {
+            return PortalExit::Wait;
+        };
+        if !self.islands.is_parked(home) || !self.islands.acks_handed_back(home) {
+            return PortalExit::Wait;
+        }
+        let (island, rect) = if let Some((island, pos)) =
+            self.find_closest_portal(trip.to, trip.target)
+        {
+            if !self.islands.is_parked(island) || !self.islands.acks_handed_back(island) {
+                return PortalExit::Wait;
+            }
+            // 后处理 `PLACE_PORTAL_TICKET`：找到的门那里挂票。
+            // The `PLACE_PORTAL_TICKET` post step at the found portal.
+            self.portal_ticket(trip.to, pos.chunk());
+            let state = state_in(self, island, pos);
+            let axis = state.get(HORIZONTAL_AXIS);
+            let rect = portal_travel::largest_rectangle_around(pos, axis, 21, Axis::Y, 21, |at| {
+                state_in(self, island, at) == state
+            });
+            (island, rect)
+        } else {
+            if trip.spectator {
+                return PortalExit::Fail;
+            }
+            // 建门要看周围 16 格：等 5 × 5 区块都在同一个岛上。
+            // Building looks 16 blocks around: wait for the 5 × 5 chunks on
+            // one island.
+            for dx in -2..=2 {
+                for dz in -2..=2 {
+                    let near = ChunkPos::new(chunk.x + dx, chunk.z + dz);
+                    if self.islands.island_of_chunk_in(trip.to, near) != Some(home) {
+                        return PortalExit::Wait;
+                    }
+                }
+            }
+            let Some(rect) = self.build_portal(home, trip.target, trip.entry_axis) else {
+                error!("Unable to create a portal, likely target out of worldborder");
+                return PortalExit::Fail;
+            };
+            (home, rect)
+        };
+        let exit_state = state_in(self, island, rect.min_corner);
+        let exit_axis = exit_state.try_get(HORIZONTAL_AXIS).unwrap_or(Axis::X);
+        let (point, yaw) = portal_travel::exit_position(
+            rect,
+            exit_axis,
+            trip.entry_axis,
+            trip.relative,
+            trip.dimensions.0,
+            trip.dimensions.1,
+        );
+        let region = &mut self.islands.get_mut(island).expect("在表里").region;
+        let (mut level, ticks) = region.block_level();
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let context = CollisionContext::Entity(EntityContext {
+            fall_distance: 0.0,
+            bottom: point.y,
+            falling_block: false,
+            descending: false,
+            placement: false,
+            powder_snow_walkable: false,
+            stands_on_lava: false,
+        });
+        let pos =
+            portal_travel::find_collision_free_position(&world, point, trip.dimensions, context);
+        PortalExit::Ready { island, pos, yaw }
+    }
+
+    /// `PortalForcer.createPortal`，在岛 `island` 上照顺序写方块。
+    ///
+    /// `PortalForcer.createPortal`, writing the cells in order on `island`.
+    fn build_portal(
+        &mut self,
+        island: RegionId,
+        target: BlockPos,
+        axis: Axis,
+    ) -> Option<FoundRectangle> {
+        let region = &mut self.islands.get_mut(island)?.region;
+        let (rect, effects) = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            let (writes, rect) = portal_travel::create_portal(&world, target, axis)?;
+            for write in writes {
+                if write.update {
+                    world.set_block_and_update(write.pos, write.state);
+                } else {
+                    world.set_block(write.pos, write.state, 18);
+                }
+            }
+            (rect, world.into_effects())
+        };
+        crate::interaction::send_effects(region, None, &effects);
+        Some(rect)
+    }
+}

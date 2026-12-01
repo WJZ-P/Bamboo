@@ -46,7 +46,7 @@ mod falling;
 pub mod item;
 mod orb;
 mod physics;
-mod resize;
+pub(crate) mod resize;
 mod tnt;
 
 use mc_bamboo_core::{Axis, BlockPos, Vec3};

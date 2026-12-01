@@ -270,12 +270,77 @@ impl World {
                 self.move_player_to(from, id, transit.to, pos, yaw, pitch)
             }
             TransitTarget::Respawn { missing } => self.land_respawn(from, id, transit.to, missing),
-            // 传送门和末地的目标由那两个任务解析；在那之前原样等着（超时作废）。
-            // Portal and end targets are resolved by those tasks; until then
-            // they wait (and time out).
-            TransitTarget::NetherPortal { .. }
-            | TransitTarget::EndPlatform
-            | TransitTarget::EndReturn => Landing::Wait,
+            TransitTarget::NetherPortal {
+                pos,
+                axis,
+                relative,
+            } => self.land_player_through_portal(from, id, transit.to, pos, axis, relative),
+            // 末地的目标由末地任务解析；在那之前原样等着（超时作废）。
+            // End targets are resolved by the end task; until then they wait
+            // (and time out).
+            TransitTarget::EndPlatform | TransitTarget::EndReturn => Landing::Wait,
+        }
+    }
+
+    /// 落地一名过下界传送门的玩家：解析出口（找门 / 建门），搬过去，朝向加上出口的转角，
+    /// 再放过门音效（`PLAY_PORTAL_SOUND`：只发给他本人的 `LevelEvent 1032`）。
+    ///
+    /// Land a player through a nether portal: resolve the exit, move them,
+    /// add the exit turn to their yaw and play the portal sound (a
+    /// `LevelEvent 1032` to that player only).
+    fn land_player_through_portal(
+        &mut self,
+        from: RegionId,
+        id: PlayerId,
+        to: DimId,
+        target: mc_bamboo_core::BlockPos,
+        entry_axis: mc_bamboo_core::Axis,
+        relative: Vec3,
+    ) -> Landing {
+        let Some(player) = self
+            .islands
+            .get(from)
+            .and_then(|island| island.region.players.get(&id))
+        else {
+            return Landing::Done;
+        };
+        if player.dead {
+            return Landing::Done;
+        }
+        let bounds = player.bounding_box();
+        let trip = super::portal_landing::PortalTrip {
+            to,
+            target,
+            entry_axis,
+            relative,
+            dimensions: (
+                (bounds.max_x - bounds.min_x) as f32,
+                (bounds.max_y - bounds.min_y) as f32,
+            ),
+            spectator: player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator,
+        };
+        let (yaw, pitch) = (player.yaw, player.pitch);
+        match self.resolve_nether_portal(trip) {
+            super::portal_landing::PortalExit::Wait => Landing::Wait,
+            super::portal_landing::PortalExit::Fail => Landing::Done,
+            super::portal_landing::PortalExit::Ready { pos, yaw: turn, .. } => {
+                let landing = self.move_player_to(from, id, to, pos, yaw + turn, pitch);
+                if matches!(landing, Landing::Done)
+                    && let Some(island) = self.islands.island_of_player(id)
+                {
+                    let region = &mut self.islands.get_mut(island).expect("在表里").region;
+                    region.links.send(
+                        id,
+                        &mc_bamboo_protocol::packet::play::LevelEvent {
+                            event: 1032,
+                            pos: mc_bamboo_core::BlockPos::new(0, 0, 0),
+                            data: 0,
+                            global: false,
+                        },
+                    );
+                }
+                landing
+            }
         }
     }
 
@@ -553,6 +618,40 @@ impl World {
     ///
     /// Land one departed entity; hands it back while it must wait.
     fn land_departure(&mut self, departure: Departure, now: u64) -> Option<Departure> {
+        if let TransitTarget::NetherPortal {
+            pos,
+            axis,
+            relative,
+        } = departure.target
+        {
+            let dimensions = departure
+                .rows
+                .first()
+                .map_or((0.0, 0.0), |row| row.public.kind.dimensions());
+            let trip = super::portal_landing::PortalTrip {
+                to: departure.to,
+                target: pos,
+                entry_axis: axis,
+                relative,
+                dimensions,
+                spectator: false,
+            };
+            return match self.resolve_nether_portal(trip) {
+                super::portal_landing::PortalExit::Wait => self.wait_or_return(departure, now),
+                // 建不了门：放回源维度（冷却已经设好）。 / Back to the source.
+                super::portal_landing::PortalExit::Fail => self.return_departure(departure),
+                super::portal_landing::PortalExit::Ready { island, pos, yaw } => {
+                    let region = &mut self.islands.get_mut(island).expect("在表里").region;
+                    crate::dimension_change::arrive_entities_through_portal(
+                        region,
+                        departure.rows,
+                        pos,
+                        yaw,
+                    );
+                    None
+                }
+            };
+        }
         let TransitTarget::Exact { pos, yaw, pitch } = departure.target else {
             // 传送门和末地的目标由那两个任务解析。 / Resolved by the portal and end tasks.
             return self.wait_or_return(departure, now);
@@ -594,6 +693,14 @@ impl World {
         if now.saturating_sub(departure.since) <= TRANSIT_TIMEOUT {
             return Some(departure);
         }
+        self.return_departure(departure)
+    }
+
+    /// 实体放回源岛原来的位置（源岛不在主控手里时还回来下一刻再放）。
+    ///
+    /// Put the entity back where it was on its source island (handed back to
+    /// retry next tick while that island is away).
+    fn return_departure(&mut self, departure: Departure) -> Option<Departure> {
         let from = departure.from;
         let Some(island) = self.islands.get_mut(from) else {
             warn!(

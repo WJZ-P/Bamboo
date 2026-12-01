@@ -1488,6 +1488,14 @@ impl<'a> World<'a> {
         self.ticks.entity_ticked_this_tick(pos)
     }
 
+    /// `getHeight(MOTION_BLOCKING, x, z)`：这一列挡运动的最高方块上面一格。
+    ///
+    /// `getHeight(MOTION_BLOCKING, x, z)`: one above the column's top
+    /// motion-blocking block.
+    pub fn motion_blocking_y(&self, pos: BlockPos) -> i32 {
+        self.level.heightmap_y(pos)
+    }
+
     /// `Level.getWorldBorder()`，方块逻辑和实体逻辑读到的同一份快照。
     ///
     /// `Level.getWorldBorder()`: the same snapshot block and entity logic read.

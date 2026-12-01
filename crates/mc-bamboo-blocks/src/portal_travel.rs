@@ -433,7 +433,72 @@ pub trait PortalLevel {
     /// `getMaxY()`：最高一格的 y。 / The top cell's y.
     fn max_y(&self) -> i32;
     fn logical_height(&self) -> i32;
-    fn border(&self) -> &WorldBorder;
+    fn border(&self) -> WorldBorder;
+}
+
+impl PortalLevel for crate::world::World<'_> {
+    fn block_state(&self, pos: BlockPos) -> BlockState {
+        crate::world::World::block_state(self, pos)
+    }
+
+    fn motion_blocking_height(&self, x: i32, z: i32) -> i32 {
+        // 空的一列官方是 `getMinY()`。 / An empty column is `getMinY()` in vanilla.
+        self.motion_blocking_y(BlockPos::new(x, 0, z))
+            .max(self.min_y())
+    }
+
+    fn min_y(&self) -> i32 {
+        crate::world::World::min_y(self)
+    }
+
+    fn max_y(&self) -> i32 {
+        crate::world::World::max_y(self)
+    }
+
+    fn logical_height(&self) -> i32 {
+        self.dimension().logical_height
+    }
+
+    fn border(&self) -> WorldBorder {
+        self.world_border()
+    }
+}
+
+/// `PortalShape.findCollisionFreePosition(pos, level, entity, dims)`：宽或高超过 4 的原样返回；
+/// 否则在出口点往上 1 格的范围里找离中心最近的不碰方块的位置，找不到原样返回。
+///
+/// `PortalShape.findCollisionFreePosition`: entities wider or taller than 4
+/// keep the point; otherwise the free spot closest to the centre within one
+/// block above, or the point itself when there is none.
+pub fn find_collision_free_position(
+    view: &dyn crate::entity::ctx::BlockView,
+    pos: Vec3,
+    (width, height): (f32, f32),
+    context: crate::CollisionContext,
+) -> Vec3 {
+    if width > 4.0 || height > 4.0 {
+        return pos;
+    }
+    let half = f64::from(height) / 2.0;
+    let center = pos.add(Vec3::new(0.0, half, 0.0));
+    let w = f64::from(width);
+    // `AABB.ofSize(center, w, 0, w).expandTowards(0, 1, 0).inflate(1.0E-6)`。
+    let allowed = mc_bamboo_core::Aabb::new(
+        center.x - w / 2.0 - 1.0e-6,
+        center.y - 1.0e-6,
+        center.z - w / 2.0 - 1.0e-6,
+        center.x + w / 2.0 + 1.0e-6,
+        center.y + 1.0 + 1.0e-6,
+        center.z + w / 2.0 + 1.0e-6,
+    );
+    crate::entity::resize::find_free_position(
+        view,
+        context,
+        allowed,
+        center,
+        [w, f64::from(height), w],
+    )
+    .map_or(pos, |free| free.add(Vec3::new(0.0, -half, 0.0)))
 }
 
 /// 建门要写的一格：`update` 为真是 `setBlockAndUpdate`，否则是标志 18 的 `setBlock`。
@@ -825,8 +890,8 @@ mod tests {
         fn logical_height(&self) -> i32 {
             384
         }
-        fn border(&self) -> &WorldBorder {
-            &self.0
+        fn border(&self) -> WorldBorder {
+            self.0.clone()
         }
     }
 

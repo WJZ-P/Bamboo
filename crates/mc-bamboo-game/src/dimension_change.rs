@@ -399,3 +399,36 @@ pub(crate) fn arrive_entities(
         });
     }
 }
+
+/// 过下界传送门的实体到达：整棵树放进这个岛，根落在 `position`，朝向加 `yaw`（官方
+/// `TeleportTransition` 的 `Relative.DELTA | ROTATION`：速度保留，朝向相对），乘客先放在同一点。
+///
+/// Entities arriving through a nether portal: the tree goes into this
+/// island with the root at `position` and `yaw` added (vanilla relatives
+/// `DELTA | ROTATION`: motion kept, rotation relative); passengers start at
+/// the same point.
+pub(crate) fn arrive_entities_through_portal(
+    region: &mut Region,
+    rows: Vec<EntityRow>,
+    position: Vec3,
+    yaw: f32,
+) {
+    let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
+    for row in rows {
+        region.entities.insert_row_preserving(row);
+    }
+    for (index, uid) in uids.into_iter().enumerate() {
+        region.entities.with_mut(uid, |entity| {
+            entity.position = position;
+            entity.old_position = position;
+            entity.on_ground = false;
+            if index == 0 && yaw != 0.0 {
+                entity.y_rot += yaw;
+                if let Some(mob) = entity.kind.mob_mut() {
+                    mob.y_head_rot += yaw;
+                    mob.y_body_rot += yaw;
+                }
+            }
+        });
+    }
+}

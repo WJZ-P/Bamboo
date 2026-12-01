@@ -5420,3 +5420,6 @@ pub(crate) mod tests;
 mod ticket_tests;
 #[path = "world/transits.rs"]
 pub(crate) mod transits;
+
+#[path = "world/portal_landing.rs"]
+mod portal_landing;
