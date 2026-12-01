@@ -1364,8 +1364,12 @@ fn login_uses_the_clamped_server_view_distance() {
         let mut reader = Reader::new(&login.body);
         reader.i32().unwrap(); // 实体 ID
         reader.bool().unwrap(); // 极限模式
-        reader.varint().unwrap(); // 维度个数
-        reader.string(32767).unwrap();
+        // 维度表：三个维度一直存在（多维度设计稿第 14 节）。
+        // The dimension list: all three dimensions always exist.
+        assert_eq!(reader.varint(), Ok(3), "维度个数");
+        for _ in 0..3 {
+            reader.string(32767).unwrap();
+        }
         reader.varint().unwrap(); // 最大玩家数
         assert_eq!(reader.varint(), Ok(expected), "configured {configured}");
     }
@@ -1395,8 +1399,12 @@ fn login_reports_the_immediate_respawn_rule_as_show_death_screen() {
         let mut reader = Reader::new(&login[0].body);
         reader.i32().unwrap(); // 实体 ID
         reader.bool().unwrap(); // 极限模式
-        reader.varint().unwrap(); // 维度个数
-        reader.string(32767).unwrap();
+        // 维度表：三个维度一直存在（多维度设计稿第 14 节）。
+        // The dimension list: all three dimensions always exist.
+        assert_eq!(reader.varint(), Ok(3), "维度个数");
+        for _ in 0..3 {
+            reader.string(32767).unwrap();
+        }
         reader.varint().unwrap(); // 最大玩家数
         reader.varint().unwrap(); // 视距
         reader.varint().unwrap(); // 模拟距离
