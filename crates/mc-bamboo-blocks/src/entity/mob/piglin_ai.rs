@@ -3219,9 +3219,9 @@ fn sound_for_activity(
 ) -> &'static str {
     if activity == Activity::Fight {
         "minecraft:entity.piglin.angry"
-    } else if mob.piglin.converting {
-        "minecraft:entity.piglin.retreat"
-    } else if activity == Activity::Avoid && near_avoid_target {
+    } else if mob.piglin.converting || (activity == Activity::Avoid && near_avoid_target) {
+        // 在僵尸化，或者在躲且离躲的对象 12 格内。
+        // Converting, or avoiding with the avoid target within 12 blocks.
         "minecraft:entity.piglin.retreat"
     } else if activity == Activity::AdmireItem {
         "minecraft:entity.piglin.admiring_item"

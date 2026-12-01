@@ -1207,7 +1207,10 @@ mod tests {
     /// schedule fields gave `808` / `952`, and the nautilus memories gave `840` / `984`.
     /// Widening the masks to `u128` and adding 15 warden, 4 sniffer, 3 copper golem
     /// and 3 allay memories (`sniff_cooldown` shared, 51→76 slots) gives
-    /// `Memories=1264` / `Brain=1408`.
+    /// `Memories=1264` / `Brain=1408`. 猪灵和猪灵蛮兵的 27 个记忆（每个槽 16 字节）
+    /// 再加 432：`Memories=1824` / `Brain=1968`。
+    /// The 27 piglin and piglin brute memories (16 bytes a slot) add 432 more:
+    /// `Memories=1824` / `Brain=1968`.
     #[test]
     fn brain_and_memory_sizes_stay_small() {
         use crate::entity::mob::brain::behavior::Node;
@@ -1216,8 +1219,8 @@ mod tests {
         // 内联这份伤害源，所以它跟着涨 8 字节（184 → 192）；盾牌再加破盾秒数和穿透箭
         // 标志，又涨 8 字节（192 → 200）。`Memories` / `Brain` 的值都装箱，不受影响。
         assert_eq!(std::mem::size_of::<MemoryValue>(), 200);
-        assert_eq!(std::mem::size_of::<Memories>(), 1392);
-        assert_eq!(std::mem::size_of::<Brain>(), 1536);
+        assert_eq!(std::mem::size_of::<Memories>(), 1824);
+        assert_eq!(std::mem::size_of::<Brain>(), 1968);
         assert_eq!(std::mem::size_of::<Node>(), 160);
         assert_eq!(std::mem::size_of::<Sensor>(), 16);
         assert_eq!(std::mem::size_of::<Entry>(), 176);

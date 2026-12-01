@@ -849,7 +849,9 @@ mod tests {
         let mob = entity.kind.mob().expect("breeze is a mob");
         assert!(mob.brain.is_some());
         assert_eq!(mob.breeze.pose, Pose::Standing);
-        assert_eq!(MobType::ALL.len(), 81);
+        // 猪灵和猪灵蛮兵加在表尾，81 → 83。
+        // Piglins and piglin brutes are appended to the table, 81 -> 83.
+        assert_eq!(MobType::ALL.len(), 83);
         assert!(MobType::by_name("minecraft:breeze") == Some(MobType::Breeze));
         assert_eq!(MobType::Breeze.name(), "minecraft:breeze");
     }
