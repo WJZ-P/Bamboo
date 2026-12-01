@@ -84,7 +84,9 @@ impl RegionCompression {
         Ok(out)
     }
 
-    fn compress(self, input: &[u8]) -> Result<Vec<u8>, AnvilError> {
+    /// 按这种方式压缩一段字节（`RegionFile.write` 的那一步）。
+    /// Compress bytes this way (the step inside `RegionFile.write`).
+    pub fn compress(self, input: &[u8]) -> Result<Vec<u8>, AnvilError> {
         match self {
             Self::None => Ok(input.to_vec()),
             Self::Gzip => {
@@ -386,8 +388,29 @@ impl RegionFile {
         data: Option<&[u8]>,
         timestamp: i32,
     ) -> Result<(), AnvilError> {
+        match data {
+            Some(data) => {
+                let compressed = self.compression.compress(data)?;
+                self.write_compressed(pos, Some(&compressed), timestamp)
+            }
+            None => self.write_compressed(pos, None, timestamp),
+        }
+    }
+
+    /// 写一段已经按这个文件的压缩方式（[`Self::compression`]）压好的区块数据；
+    /// `None` 等于删除。压缩可以在别的线程上先做好，这里只落盘。
+    ///
+    /// Write chunk data already compressed with this file's compression
+    /// ([`Self::compression`]); `None` deletes. The compression may run on
+    /// another thread beforehand; this only touches the disk.
+    pub fn write_compressed(
+        &mut self,
+        pos: ChunkPos,
+        compressed: Option<&[u8]>,
+        timestamp: i32,
+    ) -> Result<(), AnvilError> {
         let index = offset_index(pos)?;
-        let Some(data) = data else {
+        let Some(compressed) = compressed else {
             if self.offsets[index] != 0 {
                 let old = self.offsets[index];
                 self.offsets[index] = 0;
@@ -399,7 +422,6 @@ impl RegionFile {
             }
             return Ok(());
         };
-        let compressed = self.compression.compress(data)?;
         let payload_len = compressed
             .len()
             .checked_add(1)
@@ -426,7 +448,7 @@ impl RegionFile {
         body.extend_from_slice(&length.to_be_bytes());
         body.push(id);
         if !external {
-            body.extend_from_slice(&compressed);
+            body.extend_from_slice(compressed);
         }
         let count = if external {
             1
@@ -453,7 +475,7 @@ impl RegionFile {
             write_at(&mut self.file, sector as u64 * SECTOR_BYTES as u64, &body)?;
             {
                 let mut file = File::create(&tmp_path)?;
-                file.write_all(&compressed)?;
+                file.write_all(compressed)?;
                 file.sync_all()?;
             }
             // 先不改名：等头写完再提交，头写到一半断电时旧的 `.mcc` 还在。
