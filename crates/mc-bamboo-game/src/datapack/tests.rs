@@ -607,7 +607,11 @@ fn consecutive_datapack_commands_build_on_the_pending_selection() {
     // 让后台加载和排队的重载都换进来，别把临时目录留给还在读盘的线程。
     // Let the background load and the queued reload swap in, so the temp directory is
     // not pulled out from under a thread that is still reading it.
-    for _ in 0..2000 {
+    // 按墙钟等，最多 30 秒：机器满载时后台读盘可能要好几秒，按次数等会偶发超时。
+    // Wait by wall clock, up to 30 s: under full load the background read can take
+    // seconds, and a fixed number of rounds timed out now and then.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         super::tick(&mut world.global, &mut world.region);
         if world.global.packs.pending.is_none() && world.global.packs.queued.is_none() {
             break;
