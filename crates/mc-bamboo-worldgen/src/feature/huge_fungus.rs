@@ -9,6 +9,10 @@
 //! 下四层是 3，粗壮的再加 1。每格先看能不能替换（`canBeReplaced`，菌盖不看配置里的
 //! `replaceable_blocks`），再按位置放疣块、菌光体，疣块下面偶尔挂一串垂泪藤。
 //!
+//! 种下的（`planted`，菌用骨粉长的 `*_fungus_planted`）不查世界高度、不会粗壮；菌柄和
+//! 菌盖的每一格在下面不是空气时先 `destroyBlock(pos, true)` 把原来的方块打掉（掉东西），
+//! 菌柄用 `setBlockAndUpdate`。
+//!
 //! `HugeFungusFeature` (`huge_fungus`): the huge fungi of the crimson and warped forests.
 //! The block below must be `valid_base_block`; the height is `Mth.nextInt(4, 13)`,
 //! doubled when `nextInt(12) == 0`, and an unplanted fungus whose top would reach
@@ -17,7 +21,10 @@
 //! goes layer by layer; the radius is 2 when `y < height - nextInt(3)`, else 1, 3 for
 //! the bottom four layers of hats taller than 8, plus 1 when thick. Each cell first
 //! checks `canBeReplaced` (the hat ignores `replaceable_blocks`), then gets wart blocks
-//! or shroomlights by position, sometimes with weeping vines hanging below.
+//! or shroomlights by position, sometimes with weeping vines hanging below. A planted
+//! fungus (`planted`, the `*_fungus_planted` grown by bone meal) skips the height check
+//! and is never thick; every stem and hat cell whose block below is not air first gets
+//! `destroyBlock(pos, true)` (with drops), and the stem goes in with `setBlockAndUpdate`.
 
 use serde_json::Value;
 
@@ -28,6 +35,18 @@ use crate::random::WorldgenRandom;
 use super::{block_predicate::BlockPredicate, state::parse_state, world::FeatureWorld};
 
 type Pos = (i32, i32, i32);
+
+/// `level.setBlock(origin, AIR, 260)`：先把菌拿掉的标志（`UPDATE_INVISIBLE` +
+/// `UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`，不通知邻居）。
+///
+/// `level.setBlock(origin, AIR, 260)`: the flags that clear the fungus first
+/// (`UPDATE_INVISIBLE` + `UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`, no neighbour updates).
+const ORIGIN_CLEAR_FLAGS: u32 = 260;
+
+/// `placeWeepingVinesColumn` 写垂泪藤的标志：`UPDATE_CLIENTS`。
+///
+/// The flags `placeWeepingVinesColumn` writes weeping vines with: `UPDATE_CLIENTS`.
+const VINE_FLAGS: u32 = 2;
 
 /// 已解析的 `HugeFungusFeature`。
 ///
@@ -83,7 +102,13 @@ impl HugeFungusFeature {
             return false;
         }
         let huge = !self.planted && random.next_float() < 0.06;
-        world.set_block_with_heightmaps(origin.0, origin.1, origin.2, mc_bamboo_data::blocks::AIR);
+        world.set_block_flags(
+            origin.0,
+            origin.1,
+            origin.2,
+            mc_bamboo_data::blocks::AIR,
+            ORIGIN_CLEAR_FLAGS,
+        );
         self.place_stem(world, random, origin, height, huge);
         self.place_hat(world, random, origin, height, huge);
         true
@@ -97,7 +122,20 @@ impl HugeFungusFeature {
         check_config && self.replaceable_blocks.test(world, pos)
     }
 
-    /// `placeStem`（只走 `planted == false` 的分支）。
+    /// `planted` 时菌柄 / 菌盖的一格先 `destroyBlock(pos, true)`：下面不是空气才打。
+    ///
+    /// For a planted fungus, a stem or hat cell first gets `destroyBlock(pos, true)` when
+    /// the block below is not air.
+    fn clear_planted_cell(&self, world: &mut FeatureWorld<'_>, pos: Pos) {
+        if self.planted && !world.is_air(pos.0, pos.1 - 1, pos.2) {
+            world.destroy_block(pos.0, pos.1, pos.2);
+        }
+    }
+
+    /// `placeStem`。种下的菌不会粗壮（`huge` 恒假），角上那次取数也就不会发生。
+    ///
+    /// `placeStem`. A planted fungus is never thick (`huge` is false), so the corner draw
+    /// never happens for it.
     fn place_stem(
         &self,
         world: &mut FeatureWorld<'_>,
@@ -115,7 +153,12 @@ impl HugeFungusFeature {
                     if !self.is_replaceable(world, pos, true) {
                         continue;
                     }
-                    if !corner || random.next_float() < 0.1 {
+                    if self.planted {
+                        // `setBlockAndUpdate`：标志 3。
+                        // `setBlockAndUpdate`: flags 3.
+                        self.clear_planted_cell(world, pos);
+                        world.set_block_with_heightmaps(pos.0, pos.1, pos.2, self.stem);
+                    } else if !corner || random.next_float() < 0.1 {
                         world.set_block_with_heightmaps(pos.0, pos.1, pos.2, self.stem);
                     }
                 }
@@ -123,7 +166,7 @@ impl HugeFungusFeature {
         }
     }
 
-    /// `placeHat`（只走 `planted == false` 的分支）。
+    /// `placeHat`。
     fn place_hat(
         &self,
         world: &mut FeatureWorld<'_>,
@@ -159,6 +202,7 @@ impl HugeFungusFeature {
                     if !self.is_replaceable(world, pos, false) {
                         continue;
                     }
+                    self.clear_planted_cell(world, pos);
                     if low {
                         if !inside {
                             self.place_hat_drop_block(world, random, pos, is_wart);
@@ -252,10 +296,10 @@ fn place_weeping_vines_column(
                 let age = mth_next_int(random, min_age, max_age);
                 let state =
                     super::state::with_property(head, "age", &age.to_string()).unwrap_or(head);
-                world.set_block_with_heightmaps(pos.0, pos.1, pos.2, state);
+                world.set_block_flags(pos.0, pos.1, pos.2, state, VINE_FLAGS);
                 break;
             }
-            world.set_block_with_heightmaps(pos.0, pos.1, pos.2, body);
+            world.set_block_flags(pos.0, pos.1, pos.2, body, VINE_FLAGS);
         }
         pos.1 -= 1;
     }

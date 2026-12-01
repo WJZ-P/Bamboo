@@ -218,8 +218,7 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
             ]) && matches_item_or_id(conditions, payload)
         }
         "minecraft:recipe_crafted" => {
-            known_conditions(&["recipe_id", "ingredients"])
-                && recipe_crafted_matches(fields, payload)
+            known_conditions(&["recipes", "ingredients"]) && recipe_crafted_matches(fields, payload)
         }
         "minecraft:inventory_changed" => oracle_inventory_changed(conditions, payload),
         "minecraft:location" => location_matches(conditions, payload),
@@ -414,16 +413,24 @@ fn matches_item_or_id(conditions: &Value, payload: &Value) -> bool {
     })
 }
 
-/// `RecipeCraftedTrigger.TriggerInstance.matches`：配方 ID 相同；`ingredients` 里每条物品谓词
-/// 各自吃掉一件还没被别的谓词用过的物品。
+/// `RecipeCraftedTrigger.TriggerInstance.matches`：26.3 的条件字段是 `recipes`（配方的
+/// `HolderSet`：一个 ID 或 ID 列表），事件的配方要在里面；`ingredients` 里每条物品谓词各自
+/// 吃掉一件还没被别的谓词用过的物品。数据包里没有配方标签，`#` 开头的一律不命中。
 ///
-/// `RecipeCraftedTrigger.TriggerInstance.matches`: the recipe id is equal, and every item
-/// predicate in `ingredients` consumes one item no earlier predicate has taken.
+/// `RecipeCraftedTrigger.TriggerInstance.matches`: in 26.3 the condition field is `recipes`
+/// (a recipe `HolderSet`: one id or a list of ids) and the event's recipe must be in it;
+/// every item predicate in `ingredients` consumes one item no earlier predicate has taken.
+/// There are no recipe tags in the data, so a `#` entry never matches.
 fn recipe_crafted_matches(fields: &serde_json::Map<String, Value>, payload: &Value) -> bool {
-    if fields
-        .get("recipe_id")
-        .is_some_and(|expected| Some(expected) != payload.get("recipe_id"))
-    {
+    let Some(recipe) = payload.get("recipe_id").and_then(Value::as_str) else {
+        return false;
+    };
+    let in_set = match fields.get("recipes") {
+        Some(Value::String(id)) => id == recipe,
+        Some(Value::Array(ids)) => ids.iter().any(|id| id.as_str() == Some(recipe)),
+        _ => false,
+    };
+    if !in_set {
         return false;
     }
     let Some(predicates) = fields.get("ingredients") else {
@@ -982,18 +989,26 @@ mod tests {
             "recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron",
             "ingredients": ["minecraft:raw_iron", "minecraft:coal", "minecraft:iron_ingot"],
         });
-        let recipe =
-            serde_json::json!({"recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron"});
+        let recipe = serde_json::json!({"recipes": "minecraft:iron_ingot_from_smelting_raw_iron"});
         assert!(matches("minecraft:recipe_crafted", &payload, &recipe));
-        let other = serde_json::json!({"recipe_id": "minecraft:glass"});
+        let listed = serde_json::json!({
+            "recipes": ["minecraft:glass", "minecraft:iron_ingot_from_smelting_raw_iron"],
+        });
+        assert!(matches("minecraft:recipe_crafted", &payload, &listed));
+        let other = serde_json::json!({"recipes": "minecraft:glass"});
         assert!(!matches("minecraft:recipe_crafted", &payload, &other));
+        // 25.x 以前的字段名 `recipe_id` 在 26.3 不认识，整条判据不命中。
+        // The pre-26 field name `recipe_id` is unknown in 26.3, so the criterion fails.
+        let old_name =
+            serde_json::json!({"recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron"});
+        assert!(!matches("minecraft:recipe_crafted", &payload, &old_name));
         let one_coal = serde_json::json!({
-            "recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron",
+            "recipes": "minecraft:iron_ingot_from_smelting_raw_iron",
             "ingredients": [{"items": "minecraft:coal"}],
         });
         assert!(matches("minecraft:recipe_crafted", &payload, &one_coal));
         let two_coal = serde_json::json!({
-            "recipe_id": "minecraft:iron_ingot_from_smelting_raw_iron",
+            "recipes": "minecraft:iron_ingot_from_smelting_raw_iron",
             "ingredients": [{"items": "minecraft:coal"}, {"items": "minecraft:coal"}],
         });
         assert!(!matches("minecraft:recipe_crafted", &payload, &two_coal));

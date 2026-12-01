@@ -1670,3 +1670,75 @@ fn entity_listener_sync_matches_in_precise_and_parallel_modes() {
         .collect();
     assert!(sections.len() > 1, "监听者要跨过区段: {sections:?}");
 }
+
+/// 并行驱动的只读视图把 `getRaidAt` 原样交给数据源：以前 `SourceView` 和
+/// `ParallelBlockView` 都落到缺省的「没有袭击」，`entity_threads ≥ 1` 时村民和袭击者
+/// 读不到袭击。
+///
+/// The parallel driver's read-only view hands `getRaidAt` to the source unchanged: both
+/// `SourceView` and `ParallelBlockView` used to fall back to the default "no raid", so
+/// villagers and raiders saw no raid with `entity_threads >= 1`.
+#[test]
+fn the_parallel_view_answers_raids_from_its_source() {
+    use crate::entity::{
+        ctx::BlockView,
+        parallel::ParallelBlockView,
+        raid::{DIFFICULTY_HARD, Raid, Raids, view_near},
+    };
+
+    struct RaidSource(Vec<crate::entity::raid::RaidView>);
+
+    impl crate::entity::view::BlockSource for RaidSource {
+        fn block_state(&self, _pos: mc_bamboo_core::BlockPos) -> BlockState {
+            BlockState::AIR
+        }
+
+        fn facts(&self) -> ViewFacts {
+            ViewFacts::default()
+        }
+
+        fn raid_at(&self, pos: mc_bamboo_core::BlockPos) -> Option<crate::entity::raid::RaidView> {
+            view_near(&self.0, pos)
+        }
+    }
+
+    let mut raids = Raids::new();
+    raids.raids.insert(
+        4,
+        Raid::new(mc_bamboo_core::BlockPos::new(0, 64, 0), DIFFICULTY_HARD),
+    );
+    let source = SourceView::new(RaidSource(raids.views(|_| true)));
+    let view = ParallelBlockView::new(&source, 1001);
+    let near = mc_bamboo_core::BlockPos::new(10, 64, 10);
+    assert_eq!(view.raid_at(near).map(|raid| raid.id), Some(4));
+    assert_eq!(source.raid_at(near).map(|raid| raid.id), Some(4));
+    assert_eq!(
+        view.raid_at(mc_bamboo_core::BlockPos::new(500, 64, 0)),
+        None
+    );
+}
+
+/// 并行算阶段的每实体适配器覆盖 `BlockView` 的每一个方法：漏掉的会静默落到 trait 缺省值
+/// （以前 `raid_at` 就是这样），这个测试让它当场失败。
+///
+/// The per-entity adapter of the parallel compute phase overrides every `BlockView`
+/// method: a missed one silently falls back to the trait default (as `raid_at` once did),
+/// and this test fails then.
+#[test]
+fn the_parallel_adapter_overrides_every_block_view_method() {
+    use crate::recording::forwarding_tests::{block_after, code_only, top_level_fns};
+
+    let ctx = code_only(include_str!("../ctx.rs"));
+    let parallel = code_only(include_str!("../parallel.rs"));
+    let wanted = top_level_fns(block_after(&ctx, "pub trait BlockView"));
+    let forwarded = top_level_fns(block_after(
+        &parallel,
+        "impl BlockView for ParallelBlockView",
+    ));
+    assert!(wanted.len() > 20, "parsed {wanted:?}");
+    let missing: Vec<_> = wanted.difference(&forwarded).collect();
+    assert!(
+        missing.is_empty(),
+        "ParallelBlockView falls back to the trait default for {missing:?}"
+    );
+}

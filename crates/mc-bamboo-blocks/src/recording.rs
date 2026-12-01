@@ -584,6 +584,35 @@ impl<'a> Recording<'a> {
         self.uncacheable(Uncacheable::Entities);
     }
 
+    /// 游戏层世界事实的一次读，见 [`K_LEVEL_FACT`]。
+    ///
+    /// One read of a game-layer world fact; see [`K_LEVEL_FACT`].
+    fn fact(&self, pos: Option<BlockPos>, which: u8, value: impl Hash) {
+        self.read(pos, K_LEVEL_FACT, (which, value));
+    }
+
+    /// 对游戏层世界状态的一次写：缓存重放不了，这条运行时记录作废。
+    ///
+    /// One write to game-layer world state: cache replay cannot redo it, so the runtime
+    /// record is dropped.
+    fn fact_write(&self, pos: BlockPos, which: u8, value: impl Hash) {
+        self.reject_runtime();
+        self.write(Write::BlockEntity {
+            pos,
+            kind: K_LEVEL_FACT,
+            value: stable_hash(&(which, value)),
+        });
+    }
+
+    /// 跟时刻有关的一次读（天色、时钟、作息）：和 [`Observation::TimeRead`] 一样标 `Time`。
+    ///
+    /// One clock-dependent read (sky darkness, clock, schedules), marked `Time` like
+    /// [`Observation::TimeRead`].
+    fn time(&self, which: u8, value: impl Hash) {
+        self.uncacheable(Uncacheable::Time);
+        self.read(None, K_TIME, (which, value));
+    }
+
     /// 标一个不能缓存的原因，同一次触发里只记一次。
     fn uncacheable(&self, reason: Uncacheable) {
         if !self.accounting() {
@@ -706,6 +735,14 @@ const K_COMMAND_BLOCK: u8 = 36;
 /// A biome query (`getBiome` / `getNoiseBiomeAtPosition`). Not on the cache whitelist:
 /// triggers that read biomes stay out of the runtime cache.
 const K_BIOME: u8 = 37;
+/// 游戏层的其他世界事实（难度、POI、海平面、区块加载、计分板队伍……）和对它们的写。
+/// 守卫重算不了，不在缓存白名单里：碰到的触发不进运行时缓存。值里第一项区分方法。
+///
+/// Other game-layer world facts (difficulty, POI, sea level, chunk loading, scoreboard
+/// teams, ...) and writes to them. Guards cannot recompute them, so the kind is not
+/// whitelisted and a trigger touching them stays out of the runtime cache. The first item
+/// of the value tells the methods apart.
+const K_LEVEL_FACT: u8 = 38;
 
 /// 精确键和效果键用的 128 位哈希，算法固定，跨进程可比。
 struct StableHasher {
@@ -1560,6 +1597,13 @@ impl LevelSideState for Recording<'_> {
     fn end_block_entity_tick(&mut self) {
         self.level.end_block_entity_tick();
     }
+
+    fn block_event_queued(&self, event: BlockEvent) -> bool {
+        // 去重存在性由 `Observation::BlockEventQueued` 记成守卫读，这里只转发。
+        // The dedup existence is recorded as a guard read by
+        // `Observation::BlockEventQueued`; just forward here.
+        self.level.block_event_queued(event)
+    }
 }
 
 /// 录制包装直接实现实体窄接口（不经过 `EntityTables`）：碰到实体就标记不可缓存，
@@ -1748,6 +1792,53 @@ impl LevelEntities for Recording<'_> {
     ) {
         self.note_entities(14);
         self.level.publish_entity_rows(rows, public, state);
+    }
+
+    fn with_entity_public(&self, uid: EntityUid, visit: &mut dyn FnMut(&EntityPublic)) -> bool {
+        self.note_entities(3);
+        let value = self.level.with_entity_public(uid, visit);
+        self.read(None, K_ENTITIES, (3_u8, uid, value));
+        value
+    }
+
+    fn for_each_entity_of_types_in(
+        &self,
+        area: Aabb,
+        types: &[i32],
+        visit: &mut dyn FnMut(&EntityPublic),
+    ) {
+        self.note_entities(4);
+        self.read(
+            None,
+            K_ENTITIES,
+            (4_u8, area.min_x.to_bits(), area.max_z.to_bits(), types),
+        );
+        self.level.for_each_entity_of_types_in(area, types, visit);
+    }
+
+    fn keep_departed_mob_events(&mut self, entity: &Entity) {
+        self.note_entities(15);
+        self.level.keep_departed_mob_events(entity);
+    }
+
+    fn begin_path_tick(&mut self) {
+        self.note_entities(16);
+        self.level.begin_path_tick();
+    }
+
+    fn take_path_requests(&mut self, now: i64) -> Vec<crate::entity::mob::pathfinding::Pending> {
+        self.note_entities(16);
+        self.level.take_path_requests(now)
+    }
+
+    fn take_pathfinding(&mut self) -> crate::entity::mob::pathfinding::PhaseState {
+        self.note_entities(16);
+        self.level.take_pathfinding()
+    }
+
+    fn put_pathfinding(&mut self, state: crate::entity::mob::pathfinding::PhaseState) {
+        self.note_entities(16);
+        self.level.put_pathfinding(state);
     }
 }
 
@@ -2528,6 +2619,570 @@ impl Level for Recording<'_> {
             Observation::ChunkAccess { .. } => {}
         }
     }
+
+    // 下面这些方法在 `Level` 里有缺省实现，以前录制包装没覆盖，开着红石缓存时就落到
+    // 缺省值上（试炼刷怪笼看不到玩家、难度恒为普通……）。现在逐个转发，读写按性质记账：
+    // 玩家和实体相关的标「碰了实体」，取随机数的标 `Random`，跟时刻有关的标 `Time`，
+    // 其余游戏层的世界事实记成 `K_LEVEL_FACT` 读写（不在缓存白名单里，碰到的触发不进
+    // 运行时缓存）。`forwarding_tests` 检查三个 trait 的每个方法都在这里有覆盖。
+    //
+    // These methods have defaults in `Level` that the wrapper used to miss, so with the
+    // redstone cache on they fell back to the defaults (trial spawners saw no players, the
+    // difficulty was always normal, ...). Each is now forwarded and accounted by nature:
+    // players and entities count as touching entities, random draws as `Random`, clock
+    // reads as `Time`, and other game-layer world facts as `K_LEVEL_FACT` reads or writes
+    // (not whitelisted, so such triggers stay out of the runtime cache).
+    // `forwarding_tests` checks that every method of the three traits is overridden here.
+
+    fn sea_level(&self) -> i32 {
+        let value = self.level.sea_level();
+        self.fact(None, 0, value);
+        value
+    }
+
+    fn enchant_mob_spawn_equipment(&self, stack: &mut ItemStack, special: f32) {
+        self.uncacheable(Uncacheable::Random);
+        self.level.enchant_mob_spawn_equipment(stack, special);
+    }
+
+    fn enchant_mob_spawn_equipment_from(
+        &self,
+        stack: &mut ItemStack,
+        special: f32,
+        random: &dyn crate::random::RandomSource,
+    ) {
+        self.uncacheable(Uncacheable::Random);
+        self.level
+            .enchant_mob_spawn_equipment_from(stack, special, random);
+    }
+
+    fn beehives_near(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        let value = self.level.beehives_near(center, radius);
+        self.fact(Some(center), 1, (radius, &value));
+        value
+    }
+
+    fn statue_custom_name(&self, pos: BlockPos) -> Option<mc_bamboo_nbt::Tag> {
+        let value = self.level.statue_custom_name(pos);
+        self.fact(Some(pos), 2, value.is_some());
+        value
+    }
+
+    fn set_statue_custom_name(&mut self, pos: BlockPos, name: Option<mc_bamboo_nbt::Tag>) {
+        self.fact_write(pos, 2, name.is_some());
+        self.level.set_statue_custom_name(pos, name);
+    }
+
+    #[cfg(feature = "oracle-samples")]
+    fn explosion_break(&self) -> u8 {
+        self.level.explosion_break()
+    }
+
+    fn spawn_protected(&self, player: EntityUid, pos: BlockPos) -> bool {
+        self.note_entities(15);
+        let value = self.level.spawn_protected(player, pos);
+        self.fact(Some(pos), 3, (player, value));
+        value
+    }
+
+    fn is_raining_at(&self, pos: BlockPos) -> bool {
+        let value = self.level.is_raining_at(pos);
+        self.fact(Some(pos), 4, value);
+        value
+    }
+
+    fn world_surface_y(&self, pos: BlockPos) -> i32 {
+        let value = self.level.world_surface_y(pos);
+        self.fact(Some(pos), 5, value);
+        value
+    }
+
+    fn lightning_rod_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+        let value = self.level.lightning_rod_near(center, radius);
+        self.fact(Some(center), 6, (radius, value));
+        value
+    }
+
+    fn chunk_is_loaded(&self, chunk: ChunkPos) -> bool {
+        let value = self.level.chunk_is_loaded(chunk);
+        self.fact(None, 7, (chunk, value));
+        value
+    }
+
+    fn natural_spawn_table(
+        &self,
+        pos: BlockPos,
+        category: mc_bamboo_data::spawning::MobCategory,
+    ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
+        let value = self.level.natural_spawn_table(pos, category);
+        self.fact(Some(pos), 8, (value.as_ptr() as usize, value.len()));
+        value
+    }
+
+    fn structure_spawn_override(
+        &self,
+        pos: BlockPos,
+        category: mc_bamboo_data::spawning::MobCategory,
+    ) -> Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]> {
+        let value = self.level.structure_spawn_override(pos, category);
+        self.fact(
+            Some(pos),
+            9,
+            value.map(|table| (table.as_ptr() as usize, table.len())),
+        );
+        value
+    }
+
+    fn can_pillager_patrol_spawn(&self, pos: BlockPos) -> bool {
+        let value = self.level.can_pillager_patrol_spawn(pos);
+        self.fact(Some(pos), 10, value);
+        value
+    }
+
+    fn patrol_chunks_loaded(&self, center: BlockPos, margin: i32) -> bool {
+        let value = self.level.patrol_chunks_loaded(center, margin);
+        self.fact(Some(center), 11, (margin, value));
+        value
+    }
+
+    fn container_open_count(&self, pos: BlockPos) -> i32 {
+        let value = self.level.container_open_count(pos);
+        self.fact(Some(pos), 12, value);
+        value
+    }
+
+    fn change_container_open_count(&mut self, pos: BlockPos, delta: i32) {
+        self.fact_write(pos, 12, delta);
+        self.level.change_container_open_count(pos, delta);
+    }
+
+    fn container_positions_in(
+        &self,
+        center: BlockPos,
+        horizontal: i32,
+        vertical: i32,
+    ) -> Vec<BlockPos> {
+        let value = self
+            .level
+            .container_positions_in(center, horizontal, vertical);
+        self.fact(Some(center), 13, (horizontal, vertical, &value));
+        value
+    }
+
+    fn mob_loot_drops(
+        &mut self,
+        loot: crate::entity::mob::MobDeathLoot,
+        origin: mc_bamboo_core::Vec3,
+    ) -> Vec<ItemStack> {
+        self.note_entities(16);
+        self.uncacheable(Uncacheable::Random);
+        self.level.mob_loot_drops(loot, origin)
+    }
+
+    fn entity_loot_drops(
+        &mut self,
+        request: crate::entity::mob::EntityLootRequest,
+    ) -> Vec<ItemStack> {
+        self.note_entities(17);
+        self.uncacheable(Uncacheable::Random);
+        self.level.entity_loot_drops(request)
+    }
+
+    fn player_views(&self) -> Vec<crate::entity::ctx::PlayerView> {
+        self.note_entities(18);
+        self.level.player_views()
+    }
+
+    fn player_in_water_or_rain(&self, player: &crate::entity::ctx::PlayerView) -> bool {
+        self.note_entities(19);
+        self.level.player_in_water_or_rain(player)
+    }
+
+    fn player_sleeping(&self, uid: EntityUid) -> bool {
+        self.note_entities(20);
+        self.level.player_sleeping(uid)
+    }
+
+    fn trial_spawner_players(
+        &self,
+        pos: BlockPos,
+        range: f64,
+    ) -> Vec<crate::level::TrialSpawnerPlayer> {
+        self.note_entities(21);
+        self.level.trial_spawner_players(pos, range)
+    }
+
+    fn equip_mob(
+        &mut self,
+        entity: &mut crate::entity::Entity,
+        equipment: &mc_bamboo_nbt::Tag,
+    ) -> Vec<ItemStack> {
+        self.note_entities(22);
+        self.uncacheable(Uncacheable::Random);
+        self.level.equip_mob(entity, equipment)
+    }
+
+    fn trial_spawner_eject_reward(&mut self, pos: BlockPos, loot_table: &str) -> bool {
+        self.uncacheable(Uncacheable::Random);
+        let value = self.level.trial_spawner_eject_reward(pos, loot_table);
+        self.fact_write(pos, 14, (loot_table, value));
+        value
+    }
+
+    fn trial_spawner_dispensing(
+        &mut self,
+        pos: BlockPos,
+        loot_table: &str,
+    ) -> Vec<(ItemStack, i32)> {
+        self.uncacheable(Uncacheable::Random);
+        let value = self.level.trial_spawner_dispensing(pos, loot_table);
+        self.fact_write(pos, 15, (loot_table, value.len()));
+        value
+    }
+
+    fn trial_spawner_discard_mobs(&mut self, mobs: &[[u8; 16]]) {
+        self.note_entities(23);
+        self.level.trial_spawner_discard_mobs(mobs);
+    }
+
+    fn trial_spawner_mob_untracked(&self, uuid: [u8; 16], pos: BlockPos) -> bool {
+        self.note_entities(24);
+        self.level.trial_spawner_mob_untracked(uuid, pos)
+    }
+
+    fn trial_spawner_has_display_entity(&self) -> bool {
+        let value = self.level.trial_spawner_has_display_entity();
+        self.fact(None, 16, value);
+        value
+    }
+
+    fn vault_players(&self, pos: BlockPos, range: f64) -> Vec<[u8; 16]> {
+        self.note_entities(25);
+        self.level.vault_players(pos, range)
+    }
+
+    fn vault_resolve_reward(
+        &mut self,
+        pos: BlockPos,
+        player: [u8; 16],
+        key: &ItemStack,
+        loot_table: &str,
+    ) -> Vec<ItemStack> {
+        self.note_entities(26);
+        self.uncacheable(Uncacheable::Random);
+        self.level
+            .vault_resolve_reward(pos, player, key, loot_table)
+    }
+
+    fn vault_random_display_item(&mut self, loot_table: &str, pos: BlockPos) -> ItemStack {
+        self.uncacheable(Uncacheable::Random);
+        let value = self.level.vault_random_display_item(loot_table, pos);
+        self.fact_write(
+            pos,
+            17,
+            (loot_table, hash_slots(std::slice::from_ref(&value))),
+        );
+        value
+    }
+
+    fn vault_consume_key(&mut self, player: [u8; 16], count: i32) {
+        self.note_entities(27);
+        self.level.vault_consume_key(player, count);
+    }
+
+    fn is_halloween(&self) -> bool {
+        let value = self.level.is_halloween();
+        self.time(18, value);
+        value
+    }
+
+    fn player_mob_attack(&self, uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {
+        self.note_entities(28);
+        self.level.player_mob_attack(uid)
+    }
+
+    fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
+        self.note_entities(29);
+        self.level.entity_team(uuid)
+    }
+
+    fn team_collision_rule(&self, index: u32) -> i32 {
+        let value = self.level.team_collision_rule(index);
+        self.fact(None, 19, (index, value));
+        value
+    }
+
+    fn team_collisions_restricted(&self) -> bool {
+        let value = self.level.team_collisions_restricted();
+        self.fact(None, 20, value);
+        value
+    }
+
+    fn players_can_harm(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
+        let value = self.level.players_can_harm(attacker, target);
+        self.fact(None, 21, (attacker, target, value));
+        value
+    }
+
+    fn teams_allow_damage(&self, attacker: Option<u32>, target: Option<u32>) -> bool {
+        let value = self.level.teams_allow_damage(attacker, target);
+        self.fact(None, 22, (attacker, target, value));
+        value
+    }
+
+    fn sky_darken(&self) -> i32 {
+        let value = self.level.sky_darken();
+        self.time(23, value);
+        value
+    }
+
+    fn block_change_stamp(&self) -> u64 {
+        // 只有实体的视线复用读它。
+        // Only entity line-of-sight reuse reads it.
+        self.note_entities(30);
+        self.level.block_change_stamp()
+    }
+
+    fn is_bright_outside(&self) -> bool {
+        let value = self.level.is_bright_outside();
+        self.time(24, value);
+        value
+    }
+
+    fn dimension_has_fixed_time(&self) -> bool {
+        let value = self.level.dimension_has_fixed_time();
+        self.fact(None, 25, value);
+        value
+    }
+
+    fn bees_stay_in_hive(&self) -> bool {
+        let value = self.level.bees_stay_in_hive();
+        self.time(26, value);
+        value
+    }
+
+    fn creaking_active(&self) -> bool {
+        let value = self.level.creaking_active();
+        self.time(27, value);
+        value
+    }
+
+    fn monsters_burn(&self) -> bool {
+        let value = self.level.monsters_burn();
+        self.time(28, value);
+        value
+    }
+
+    fn villager_activity(&self) -> crate::entity::mob::brain::Activity {
+        let value = self.level.villager_activity();
+        self.time(29, value);
+        value
+    }
+
+    fn baby_villager_activity(&self) -> crate::entity::mob::brain::Activity {
+        let value = self.level.baby_villager_activity();
+        self.time(30, value);
+        value
+    }
+
+    fn snow_golem_melts(&self, pos: BlockPos) -> bool {
+        let value = self.level.snow_golem_melts(pos);
+        self.fact(Some(pos), 31, value);
+        value
+    }
+
+    fn clock_ticks(&self) -> i64 {
+        let value = self.level.clock_ticks();
+        self.time(32, value);
+        value
+    }
+
+    fn world_seed(&self) -> i64 {
+        let value = self.level.world_seed();
+        self.fact(None, 33, value);
+        value
+    }
+
+    fn inhabited_time(&self, chunk: ChunkPos) -> i64 {
+        let value = self.level.inhabited_time(chunk);
+        self.time(34, (chunk, value));
+        value
+    }
+
+    fn poi_type_at(&self, pos: BlockPos) -> Option<u8> {
+        let value = self.level.poi_type_at(pos);
+        self.fact(Some(pos), 35, value);
+        value
+    }
+
+    fn poi_count_in_range(&self, center: BlockPos, radius: i32, kind: u8, occupancy: u8) -> usize {
+        let value = self
+            .level
+            .poi_count_in_range(center, radius, kind, occupancy);
+        self.fact(Some(center), 36, (radius, kind, occupancy, value));
+        value
+    }
+
+    fn poi_find_closest(
+        &self,
+        center: BlockPos,
+        radius: i32,
+        kind: u8,
+        occupancy: u8,
+        position_filter: &dyn Fn(BlockPos) -> bool,
+    ) -> Option<BlockPos> {
+        let value = self
+            .level
+            .poi_find_closest(center, radius, kind, occupancy, position_filter);
+        self.fact(Some(center), 37, (radius, kind, occupancy, value));
+        value
+    }
+
+    fn poi_in_range(
+        &self,
+        center: BlockPos,
+        radius: i32,
+        type_mask: u32,
+        occupancy: u8,
+    ) -> Vec<(u8, BlockPos)> {
+        let value = self
+            .level
+            .poi_in_range(center, radius, type_mask, occupancy);
+        self.fact(Some(center), 38, (radius, type_mask, occupancy, &value));
+        value
+    }
+
+    fn poi_take(&mut self, pos: BlockPos, type_mask: u32) -> bool {
+        let value = self.level.poi_take(pos, type_mask);
+        self.fact_write(pos, 39, (type_mask, value));
+        value
+    }
+
+    fn poi_release(&mut self, pos: BlockPos) -> bool {
+        let value = self.level.poi_release(pos);
+        self.fact_write(pos, 40, value);
+        value
+    }
+
+    fn poi_sections_to_village(&self, pos: BlockPos) -> i32 {
+        let value = self.level.poi_sections_to_village(pos);
+        self.fact(Some(pos), 41, value);
+        value
+    }
+
+    fn poi_is_close_to_village(&self, pos: BlockPos, sections: i32) -> bool {
+        let value = self.level.poi_is_close_to_village(pos, sections);
+        self.fact(Some(pos), 42, (sections, value));
+        value
+    }
+
+    fn raid_at(&self, pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
+        // 袭击状态跟着袭击者和村民走，按碰了实体算。
+        // Raid state follows raiders and villagers, so it counts as touching entities.
+        self.note_entities(31);
+        self.level.raid_at(pos)
+    }
+
+    fn is_dark_outside(&self) -> bool {
+        let value = self.level.is_dark_outside();
+        self.time(43, value);
+        value
+    }
+
+    fn hurt_player_now(
+        &mut self,
+        target: EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+        attacker: Option<&EntityPublic>,
+    ) -> Option<crate::level::PlayerHurtNow> {
+        self.note_entities(32);
+        self.level.hurt_player_now(target, source, amount, attacker)
+    }
+
+    fn apply_item_blocking_now(
+        &mut self,
+        target: EntityUid,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+    ) -> Option<f32> {
+        self.note_entities(33);
+        self.level.apply_item_blocking_now(target, source, amount)
+    }
+
+    fn teleport_player_now(&mut self, target: EntityUid, position: mc_bamboo_core::Vec3) -> bool {
+        self.note_entities(34);
+        self.level.teleport_player_now(target, position)
+    }
+
+    fn knock_back_player_now(
+        &mut self,
+        target: EntityUid,
+        strength: f64,
+        direction: (f64, f64),
+    ) -> bool {
+        self.note_entities(35);
+        self.level
+            .knock_back_player_now(target, strength, direction)
+    }
+
+    fn push_player_now(&mut self, target: EntityUid, push: mc_bamboo_core::Vec3) -> bool {
+        self.note_entities(36);
+        self.level.push_player_now(target, push)
+    }
+
+    fn set_player_delta_now(&mut self, target: EntityUid, delta: mc_bamboo_core::Vec3) -> bool {
+        self.note_entities(37);
+        self.level.set_player_delta_now(target, delta)
+    }
+
+    fn ignite_player_now(&mut self, target: EntityUid, ticks: i32) -> bool {
+        self.note_entities(38);
+        self.level.ignite_player_now(target, ticks)
+    }
+
+    fn give_player_effect_now(
+        &mut self,
+        target: EntityUid,
+        instance: &crate::entity::mob::effects::EffectInstance,
+    ) -> bool {
+        self.note_entities(39);
+        self.level.give_player_effect_now(target, instance)
+    }
+
+    fn heal_player_now(&mut self, target: EntityUid, amount: f32) -> bool {
+        self.note_entities(40);
+        self.level.heal_player_now(target, amount)
+    }
+
+    fn warn_warden(&mut self, target: EntityUid) -> Option<i32> {
+        self.note_entities(41);
+        self.level.warn_warden(target)
+    }
+
+    fn monster_prevents_rest(&self, pos: BlockPos) -> bool {
+        self.note_entities(42);
+        self.level.monster_prevents_rest(pos)
+    }
+
+    fn difficulty_id(&self) -> i32 {
+        let value = self.level.difficulty_id();
+        self.fact(None, 44, value);
+        value
+    }
+
+    fn unpack_entity_container_loot_table(&mut self, entity: i32) {
+        self.note_entities(43);
+        self.uncacheable(Uncacheable::Random);
+        self.level.unpack_entity_container_loot_table(entity);
+    }
+
+    fn replace_block_entity_for_cache(&mut self, entity: Box<dyn BlockEntity>) {
+        // 缓存重放自己的入口：照原样交给里面的世界，保留 ticker 编号和顺序。
+        // The cache replay's own entry: hand it to the inner world as is, keeping the
+        // ticker number and order.
+        self.level.replace_block_entity_for_cache(entity);
+    }
 }
 
 fn finish_record(mut frame: Frame) -> (Record, RuntimeRecord) {
@@ -2834,5 +3489,158 @@ mod tests {
         assert_eq!(rates.exact_strict.mismatched_effects, 0);
         assert_eq!(rates.section_strict.mismatched_effects, 0);
         assert_eq!(records[0].sections.len(), 1);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod forwarding_tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::testing::TestLevel;
+
+    /// 去掉 `//` 注释、字符串和字符字面量，只留代码，括号计数才不会被文字里的括号带偏。
+    ///
+    /// Strip `//` comments, string and char literals so brace counting only sees code.
+    pub(crate) fn code_only(src: &str) -> String {
+        let bytes = src.as_bytes();
+        let mut out = String::with_capacity(src.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    while i < bytes.len() && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                }
+                b'"' => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        i += if bytes[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i += 1;
+                    out.push_str("\"\"");
+                }
+                b'\'' if bytes.get(i + 1) == Some(&b'\\') => {
+                    i += 2;
+                    while i < bytes.len() && bytes[i] != b'\'' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                b'\'' if bytes.get(i + 2) == Some(&b'\'') => i += 3,
+                byte => {
+                    out.push(char::from(byte));
+                    i += 1;
+                }
+            }
+        }
+        out
+    }
+
+    /// `header` 后面第一对花括号里的内容。
+    ///
+    /// The contents of the first brace pair after `header`.
+    pub(crate) fn block_after<'s>(src: &'s str, header: &str) -> &'s str {
+        let start = src
+            .find(header)
+            .unwrap_or_else(|| panic!("{header} not found"));
+        let open = start + src[start..].find('{').expect("an opening brace");
+        let mut depth = 0_usize;
+        for (offset, ch) in src[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &src[open + 1..open + offset];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("{header} is not closed");
+    }
+
+    /// 块里最外层的 `fn` 名字（trait 的方法或 impl 的方法）。
+    ///
+    /// The names of the outermost `fn` items of a block (trait or impl methods).
+    pub(crate) fn top_level_fns(block: &str) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let mut depth = 0_usize;
+        let bytes = block.as_bytes();
+        for (i, &byte) in bytes.iter().enumerate() {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                b'f' if depth == 0
+                    && block[i..].starts_with("fn ")
+                    && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) =>
+                {
+                    let name: String = block[i + 3..]
+                        .chars()
+                        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                        .collect();
+                    names.insert(name);
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
+    /// 录制包装覆盖 `Level`、`LevelSideState`、`LevelEntities` 的每一个方法。trait 里新加
+    /// 一个带缺省实现的方法而这里忘了转发，开着红石缓存时就会静默落到缺省值上，这个测试
+    /// 让它当场失败。
+    ///
+    /// The recording wrapper overrides every method of `Level`, `LevelSideState` and
+    /// `LevelEntities`. A new defaulted trait method that is not forwarded here would
+    /// silently fall back to the default with the redstone cache on; this test fails then.
+    #[test]
+    fn recording_overrides_every_level_method() {
+        let level = code_only(include_str!("level.rs"));
+        let recording = code_only(include_str!("recording.rs"));
+        for (trait_header, impl_header) in [
+            (
+                "pub trait Level: LevelSideState",
+                "impl Level for Recording",
+            ),
+            (
+                "pub trait LevelSideState",
+                "impl LevelSideState for Recording",
+            ),
+            (
+                "pub trait LevelEntities",
+                "impl LevelEntities for Recording",
+            ),
+        ] {
+            let wanted = top_level_fns(block_after(&level, trait_header));
+            let forwarded = top_level_fns(block_after(&recording, impl_header));
+            assert!(wanted.len() > 20, "{trait_header}: parsed {wanted:?}");
+            let missing: Vec<_> = wanted.difference(&forwarded).collect();
+            assert!(
+                missing.is_empty(),
+                "{impl_header} falls back to the trait default for {missing:?}"
+            );
+        }
+    }
+
+    /// 游戏层覆盖过的值穿过录制包装原样到达方块逻辑：天色、时钟、监守者警告。以前这三个
+    /// 落到缺省值 0 / 0 / `None`。
+    ///
+    /// Values the game layer overrides reach block logic unchanged through the wrapper:
+    /// sky darkness, the clock and warden warnings. They used to fall back to 0 / 0 /
+    /// `None`.
+    #[test]
+    fn recording_forwards_game_layer_facts() {
+        let mut level = TestLevel::new();
+        level.sky_darken = 7;
+        level.clock_ticks = 13_000;
+        let mut recording = Recording::new(&mut level);
+        assert_eq!(recording.sky_darken(), 7);
+        assert_eq!(recording.clock_ticks(), 13_000);
+        assert!(recording.is_dark_outside());
+        assert!(!recording.is_bright_outside());
+        assert_eq!(recording.warn_warden(1), Some(1));
     }
 }

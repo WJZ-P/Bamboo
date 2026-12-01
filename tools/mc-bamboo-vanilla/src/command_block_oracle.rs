@@ -36,6 +36,7 @@ pub(crate) const CASES: &[&str] = &[
     "untracked_output",
     "command_blocks_disabled",
     "say",
+    "data_merge_chest_comparator",
 ];
 
 /// 比一道 `command_block_case`：一致时 `None`，不一致时给出第一处差异。
