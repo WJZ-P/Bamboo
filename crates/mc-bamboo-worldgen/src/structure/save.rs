@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 use mc_bamboo_nbt::Tag;
 
-use crate::structure::pieces::{Box as LayoutBox, HDir, Piece};
+use crate::structure::pieces::{Box as LayoutBox, Extra, HDir, Piece};
 use crate::structure::start::{
     BoundingBox, References, StructurePiece, StructureStart, StructureStarts,
 };
@@ -77,7 +77,19 @@ impl SavePiece {
         let mut extras: Vec<(String, Tag)> = piece
             .extras
             .iter()
-            .map(|(key, value)| (key.clone(), value.to_tag()))
+            .map(
+                |(key, value)| match (piece.id.as_str(), key.as_str(), value) {
+                    // 废弃传送门的 `Properties` 在布局里存成对拍用的标准串；存档照
+                    // `RuinedPortalPiece.Properties.CODEC` 写成复合标签（布尔是 Byte）。
+                    // The ruined portal `Properties` is a canonical string in the layout;
+                    // the save follows `RuinedPortalPiece.Properties.CODEC` (booleans are Bytes).
+                    ("minecraft:rupo", "Properties", Extra::Str(text)) => (
+                        key.clone(),
+                        ruined_portal_properties_tag(text).unwrap_or_else(|| value.to_tag()),
+                    ),
+                    _ => (key.clone(), value.to_tag()),
+                },
+            )
             .collect();
         if !piece.entrances.is_empty() {
             extras.push((
@@ -380,6 +392,25 @@ pub const KNOWN_PIECE_IDS: &[&str] = &[
     "minecraft:tesh",
     "minecraft:btp",
     "minecraft:jigsaw",
+    // 下界要塞（`NeStart` 只在读盘时出现）、下界化石、末地城。
+    // The nether fortress (`NeStart` only appears when loading), nether fossil, end city.
+    "minecraft:nebcr",
+    "minecraft:nebef",
+    "minecraft:nebs",
+    "minecraft:neccs",
+    "minecraft:nectb",
+    "minecraft:nece",
+    "minecraft:nescsc",
+    "minecraft:nesclt",
+    "minecraft:nesc",
+    "minecraft:nescrt",
+    "minecraft:necsr",
+    "minecraft:nemt",
+    "minecraft:nerc",
+    "minecraft:nesr",
+    "minecraft:nestart",
+    "minecraft:nefos",
+    "minecraft:ecp",
 ];
 
 /// `PiecesContainer.load(children, context)`：逐条读结构件，未知 id 跳过（官方打日志
@@ -467,6 +498,24 @@ pub fn regenerate_monument(chunk_x: i32, chunk_z: i32, seed: i64, saved: &[Piece
         HDir::from_2d(old.o)
     };
     ocean_monument::monument_layout(&random, west, north, dir).pieces()
+}
+
+/// `RuinedPortalPiece.Properties.CODEC` 的复合标签。
+/// The compound written by `RuinedPortalPiece.Properties.CODEC`.
+fn ruined_portal_properties_tag(text: &str) -> Option<Tag> {
+    let properties = crate::structure::templated::ruined_portal::Properties::parse(text).ok()?;
+    let flag = |value: bool| Tag::Byte(i8::from(value));
+    Some(Tag::Compound(vec![
+        ("cold".to_owned(), flag(properties.cold)),
+        ("mossiness".to_owned(), Tag::Float(properties.mossiness)),
+        ("air_pocket".to_owned(), flag(properties.air_pocket)),
+        ("overgrown".to_owned(), flag(properties.overgrown)),
+        ("vines".to_owned(), flag(properties.vines)),
+        (
+            "replace_with_blackstone".to_owned(),
+            flag(properties.replace_with_blackstone),
+        ),
+    ]))
 }
 
 /// 把 `LoadedPiece` 映射成布局 `Piece`，供 `regenerate_monument` 用（只需要 `bb` / `o`）。

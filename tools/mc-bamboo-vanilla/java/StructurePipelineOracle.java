@@ -85,9 +85,24 @@ public final class StructurePipelineOracle {
     private static final Writer OUT = new OutputStreamWriter(
             new PrintStream(new FileOutputStream(FileDescriptor.out)), StandardCharsets.UTF_8);
 
+    /** `--dimension` 给的维度（`nether` / `end`）；null 是主世界，行为不变。 */
+    private static String DIMENSION;
+
     public static void main(String[] args) throws Exception {
-        if (args.length < 1 || args.length > 2) {
-            throw new IllegalArgumentException("usage: StructurePipelineOracle <queries.txt> [types]");
+        if (args.length < 1 || args.length > 4) {
+            throw new IllegalArgumentException(
+                    "usage: StructurePipelineOracle <queries.txt> [types] [--dimension nether|end]");
+        }
+        // `--dimension nether|end`：照 `LevelStem` 建下界 / 末地的生成器和区块高度，起点用
+        // 对应维度键；每个结构件再输出完整的 `createTag`，不跑地形比较。
+        // `--dimension nether|end`: build the nether / end generator and chunk height after
+        // its `LevelStem`; every piece also dumps its full `createTag`, no terrain pass.
+        List<String> rest = new ArrayList<>(List.of(args).subList(1, args.length));
+        int flag = rest.indexOf("--dimension");
+        if (flag >= 0) {
+            DIMENSION = rest.get(flag + 1);
+            rest.remove(flag + 1);
+            rest.remove(flag);
         }
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -97,8 +112,7 @@ public final class StructurePipelineOracle {
         try (CloseableResourceManager resources =
                 new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected())) {
             RegistryAccess.Frozen registries = loadRegistries(resources).compositeAccess();
-            run(registries, resources, Path.of(args[0]),
-                    args.length == 2 ? args[1] : "");
+            run(registries, resources, Path.of(args[0]), rest.isEmpty() ? "" : rest.get(0));
         }
         OUT.flush();
     }
@@ -133,21 +147,36 @@ public final class StructurePipelineOracle {
                 registries.lookupOrThrow(Registries.NOISE);
         Registry<NoiseGeneratorSettings> settingsReg =
                 registries.lookupOrThrow(Registries.NOISE_SETTINGS);
-        NoiseGeneratorSettings settings = settingsReg.getValue(Identifier.withDefaultNamespace("overworld"));
+        String settingsName = DIMENSION == null ? "overworld" : DIMENSION;
+        NoiseGeneratorSettings settings = settingsReg.getValue(Identifier.withDefaultNamespace(settingsName));
         Registry<Structure> structureReg = registries.lookupOrThrow(Registries.STRUCTURE);
         HolderLookup<StructureSet> setLookup = registries.lookupOrThrow(Registries.STRUCTURE_SET);
         StructureTemplateManager templates = templateManager(resources);
         StructurePieceSerializationContext pieceContext =
                 new StructurePieceSerializationContext(resources, registries, templates);
 
-        NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(
-                MultiNoiseBiomeSource.createFromPreset(
+        BiomeSource dimensionSource = "end".equals(DIMENSION)
+                ? net.minecraft.world.level.biome.TheEndBiomeSource.create(
+                        registries.lookupOrThrow(Registries.BIOME))
+                : MultiNoiseBiomeSource.createFromPreset(
                         registries.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
-                                .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD)),
-                settingsReg.wrapAsHolder(settings));
+                                .getOrThrow("nether".equals(DIMENSION)
+                                        ? MultiNoiseBiomeSourceParameterLists.NETHER
+                                        : MultiNoiseBiomeSourceParameterLists.OVERWORLD));
+        NoiseBasedChunkGenerator generator = new NoiseBasedChunkGenerator(
+                dimensionSource, settingsReg.wrapAsHolder(settings));
         BiomeSource biomeSource = generator.getBiomeSource();
         LevelHeightAccessor height = LevelHeightAccessor.create(
                 settings.noiseSettings().minY(), settings.noiseSettings().height());
+        String levelKey = "overworld";
+        if (DIMENSION != null) {
+            var type = registries.lookupOrThrow(Registries.DIMENSION_TYPE).getValue(
+                    "nether".equals(DIMENSION)
+                            ? net.minecraft.world.level.dimension.BuiltinDimensionTypes.NETHER
+                            : net.minecraft.world.level.dimension.BuiltinDimensionTypes.END);
+            height = LevelHeightAccessor.create(type.minY(), type.height());
+            levelKey = "nether".equals(DIMENSION) ? "the_nether" : "the_end";
+        }
 
         JsonObject header = new JsonObject();
         header.addProperty("type", "header");
@@ -184,7 +213,7 @@ public final class StructurePipelineOracle {
                     generator.createStructures(registries, structureState, manager, chunk,
                             templates, net.minecraft.resources.ResourceKey.create(
                                     net.minecraft.core.registries.Registries.DIMENSION,
-                                    Identifier.withDefaultNamespace("overworld")));
+                                    Identifier.withDefaultNamespace(levelKey)));
                     grid[dx + 8][dz + 8] = chunk;
                 }
             }
@@ -261,10 +290,17 @@ public final class StructurePipelineOracle {
                     row.add(piece.getBoundingBox().maxX());
                     row.add(piece.getBoundingBox().maxY());
                     row.add(piece.getBoundingBox().maxZ());
+                    if (DIMENSION != null) {
+                        row.add(piece.createTag(pieceContext).toString());
+                    }
                     pieces.add(row);
                 }
             }
             out.add("pieces", pieces);
+            if (DIMENSION != null) {
+                emit(out);
+                continue;
+            }
             // 官方 `createNoiseChunk`：从中心区块的 References 反查起点，造真实
             // Beardifier 注入 finalDensity，再跑到 CARVERS，输出中心区块逐方块。
             // Vanilla `createNoiseChunk`: resolve referenced starts, build the real

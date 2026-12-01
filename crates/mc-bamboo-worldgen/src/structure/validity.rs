@@ -91,6 +91,23 @@ pub fn column_has_valid_biome(
     Ok(names.iter().any(|name| allowed.contains(name)))
 }
 
+/// `GenerationContext.couldStructureExistInColumn(x, z, minY, maxY)`：这一列 quart Y 里
+/// 有没有允许的群系（成批路径；末地逐格单点）。
+///
+/// `GenerationContext.couldStructureExistInColumn(x, z, minY, maxY)`: whether any quart Y
+/// of the column holds an allowed biome (batched; single-point for the end).
+pub fn could_structure_exist_in_column(
+    generator: &Generator,
+    allowed: &HashSet<String>,
+    x: i32,
+    z: i32,
+    min_y: i32,
+    max_y: i32,
+) -> Result<bool, String> {
+    let names = generator.column_biome_names(quart(x), quart(z), quart(min_y), quart(max_y))?;
+    Ok(names.iter().any(|name| allowed.contains(name)))
+}
+
 /// `getCornerHeights`：四角的 `getFirstOccupiedHeight(WORLD_SURFACE_WG)`，顺序照官方。
 ///
 /// `getCornerHeights`: the four corners' `getFirstOccupiedHeight(WORLD_SURFACE_WG)`,

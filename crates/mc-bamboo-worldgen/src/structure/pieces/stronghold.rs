@@ -187,7 +187,7 @@ impl SP {
 ///
 /// Horizontal `BoundingBox.orientBox`. Coordinate triples are grouped into tuples
 /// to stay under clippy's argument-count limit.
-fn orient_box(
+pub(crate) fn orient_box(
     foot: (i32, i32, i32),
     off: (i32, i32, i32),
     dims: (i32, i32, i32),
@@ -233,7 +233,15 @@ fn orient_box(
 }
 
 /// `StructurePiece.makeBoundingBox` 的 (width,height,depth) 在 Z/X 轴上的处理。
-fn make_box(x: i32, y: i32, z: i32, dir: HDir, width: i32, height: i32, depth: i32) -> Box {
+pub(crate) fn make_box(
+    x: i32,
+    y: i32,
+    z: i32,
+    dir: HDir,
+    width: i32,
+    height: i32,
+    depth: i32,
+) -> Box {
     if dir.axis_z() {
         new_box(x, y, z, x + width - 1, y + height - 1, z + depth - 1)
     } else {
