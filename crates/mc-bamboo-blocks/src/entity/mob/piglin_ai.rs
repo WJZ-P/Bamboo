@@ -3005,6 +3005,17 @@ pub fn anger_nearby_piglins(
     .inflate(PLAYER_ANGER_RANGE, PLAYER_ANGER_RANGE, PLAYER_ANGER_RANGE);
     let mut chosen = Vec::new();
     for id in world.entity_ids() {
+        // 先借公开数据筛掉不是猪灵、不在范围里的，省得逐只整行克隆。
+        // Filter on the borrowed public row first so only nearby piglins are cloned.
+        let mut nearby_piglin = false;
+        world.level().with_entity_public(id, &mut |public| {
+            nearby_piglin = !public.removed
+                && matches!(&public.kind, KindPublic::Mob(mob) if mob.mob_type == MobType::Piglin)
+                && public.bounding_box().intersects(area);
+        });
+        if !nearby_piglin {
+            continue;
+        }
         let Some(entity) = world.entity(id) else {
             continue;
         };

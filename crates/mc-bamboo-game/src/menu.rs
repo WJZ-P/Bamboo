@@ -1086,6 +1086,21 @@ pub(crate) fn open_block(region: &mut Region, id: PlayerId, pos: BlockPos) -> bo
     // check and excludes spectators.
     if !is_spectator(region, id) {
         crate::stats::container_awards::award(region, id, pos, kind);
+        // 箱子（含陷阱箱、铜箱）、木桶、末影箱、潜影盒的 `useWithoutItem` 在 `awardStat`
+        // 之后 `PiglinAi.angerNearbyPiglins(level, player, true)`。
+        // Chests (trapped and copper included), barrels, ender chests and shulker boxes
+        // call `PiglinAi.angerNearbyPiglins(level, player, true)` after `awardStat`.
+        if matches!(
+            kind,
+            ContainerKind::Chest
+                | ContainerKind::Barrel
+                | ContainerKind::EnderChest
+                | ContainerKind::ShulkerBox
+        ) {
+            let (mut level, ticks) = region.entity_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            mc_bamboo_blocks::entity::mob::piglin_ai::anger_nearby_piglins(&mut world, id.0, true);
+        }
     }
     // 潜影盒先看头顶有没有空，锁在菜单创建时才查。末影箱不是 `BaseContainerBlockEntity`。
     // 打得开才收起讲台。
@@ -1233,6 +1248,13 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
     };
     broadcast_full_state(region, id, &mut menu);
     region.menus.insert(id, menu);
+    // `ContainerEntity.interactWithContainerVehicle`：开了菜单之后
+    // `PiglinAi.angerNearbyPiglins(level, player, true)`。
+    // `ContainerEntity.interactWithContainerVehicle`: after opening,
+    // `PiglinAi.angerNearbyPiglins(level, player, true)`.
+    let (mut level, ticks) = region.entity_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    mc_bamboo_blocks::entity::mob::piglin_ai::anger_nearby_piglins(&mut world, id.0, true);
     true
 }
 
