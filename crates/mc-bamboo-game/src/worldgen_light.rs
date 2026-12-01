@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use mc_bamboo_core::ChunkPos;
-use mc_bamboo_world::light::generate::{GeneratedLight, generate_light_from_layers};
+use mc_bamboo_world::light::generate::{GeneratedLight, generate_light_from_layers_in};
 
 use crate::{
     world_options::WorldGenConfig,
@@ -166,7 +166,14 @@ pub fn generate_light_stage_with_input(
             (pos, layers)
         })
         .collect();
-    generate_light_from_layers(ChunkPos::new(cx, cz), &columns)
+    // 下界没有天空光引擎（`DimensionType.hasSkyLight`），天空光整层不建。
+    // The nether has no sky light engine (`DimensionType.hasSkyLight`): no sky layer.
+    generate_light_from_layers_in(
+        ChunkPos::new(cx, cz),
+        &columns,
+        config.level_height(),
+        config.facts().has_skylight,
+    )
 }
 
 /// 整块光照对拍用：取出 `LIGHT` 阶段实际喂给光引擎的 3×3 方块。
@@ -227,6 +234,7 @@ pub(crate) fn generate_light_stage(
 #[cfg(test)]
 mod tests {
     use mc_bamboo_core::{BlockPos, LightLayer};
+    use mc_bamboo_world::light::generate::generate_light_from_layers;
     use mc_bamboo_world::light::{LIGHT_SECTION_COUNT, MIN_LIGHT_SECTION};
 
     use super::*;

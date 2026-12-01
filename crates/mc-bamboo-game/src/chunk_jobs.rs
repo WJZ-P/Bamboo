@@ -11,11 +11,12 @@
 use std::{sync::Arc, time::Instant};
 
 use mc_bamboo_core::ChunkPos;
+use mc_bamboo_data::dimension::DimensionFacts;
 use mc_bamboo_world::{director::SaveSeq, ticket::ChunkStatus};
 
 use crate::{
     chunk_assemble::{AssembleInputs, assemble},
-    chunk_codec::{ChunkCodec, DecodedColumn, InlineCodec, PackedChunk},
+    chunk_codec::{ChunkCodec, DecodedColumn, DimensionCodec, InlineCodec, PackedChunk},
     chunk_generator::{CenterSnapshot, ChunkGenerator},
     compute_pool::PoolJob,
     region::RegionColumn,
@@ -32,8 +33,13 @@ pub(crate) struct ChunkJob {
 
 /// 任务的内容。
 pub(crate) enum ChunkWork {
-    /// 解开容器、解析两份 NBT。
-    Decode { bytes: Vec<u8> },
+    /// 解开容器、解析两份 NBT。`facts` 是区块所在维度（决定世界高度和有没有天空光）。
+    /// Unpack and parse the NBT; `facts` is the chunk's dimension (its height
+    /// and whether it has sky light).
+    Decode {
+        bytes: Vec<u8>,
+        facts: &'static DimensionFacts,
+    },
     /// 把中心推进到 `stage`。`center_snapshot` 和 `neighbors` 是只读的
     /// `Arc<GeneratedChunk>` 快照（计算线程只读，不碰世界状态）。
     /// Advance the center to `stage`; `center_snapshot` and `neighbors` are
@@ -105,10 +111,19 @@ pub(crate) enum ChunkOutcome {
     Cancelled { column: Option<Box<RegionColumn>> },
 }
 
-/// 解开 Director 搬运的容器并解析。内联执行器和计算池共用这一份。
-pub(crate) fn decode_packed(pos: ChunkPos, bytes: &[u8]) -> Result<DecodedColumn, String> {
+/// 解开 Director 搬运的容器，按区块所在维度 `facts` 的世界高度和天空光解析。内联执行器和
+/// 计算池共用这一份。
+///
+/// Unpack the Director's container and parse it at the height and sky light
+/// of the chunk's dimension `facts`. Shared by the inline executor and the pool.
+pub(crate) fn decode_packed(
+    pos: ChunkPos,
+    bytes: &[u8],
+    facts: &'static DimensionFacts,
+) -> Result<DecodedColumn, String> {
     let started = Instant::now();
-    let result = PackedChunk::unpack(bytes).and_then(|packed| InlineCodec.decode(pos, &packed));
+    let result =
+        PackedChunk::unpack(bytes).and_then(|packed| DimensionCodec(facts).decode(pos, &packed));
     crate::director_host::record_codec(started);
     result
 }
@@ -128,8 +143,8 @@ impl PoolJob for ChunkJob {
     fn run(&mut self) -> ChunkOutput {
         let pos = self.pos;
         match &mut self.work {
-            ChunkWork::Decode { bytes } => ChunkOutput::Decoded(
-                decode_packed(pos, bytes).map(|decoded| (decoded, bytes.to_vec())),
+            ChunkWork::Decode { bytes, facts } => ChunkOutput::Decoded(
+                decode_packed(pos, bytes, facts).map(|decoded| (decoded, bytes.to_vec())),
             ),
             ChunkWork::Generate {
                 stage,
@@ -387,6 +402,7 @@ mod bench_tests {
                     generation: 1,
                     work: ChunkWork::Decode {
                         bytes: bytes.clone(),
+                        facts: &mc_bamboo_data::dimension::OVERWORLD,
                     },
                 })
                 .collect()

@@ -926,6 +926,8 @@ fn generate_recorded(
         post_processing: Vec::new(),
         block_entities: Vec::new(),
         entities: Vec::new(),
+        dimension: mc_bamboo_core::DimId::Overworld,
+        entity_tags: Vec::new(),
     };
     let column = mc_bamboo_game::worldgen::build_region_column(&chunk)?;
     perf::pause();
@@ -1117,6 +1119,8 @@ impl TerrainView {
             post_processing: Vec::new(),
             block_entities: Vec::new(),
             entities: Vec::new(),
+            dimension: mc_bamboo_core::DimId::Overworld,
+            entity_tags: Vec::new(),
         }
     }
 }

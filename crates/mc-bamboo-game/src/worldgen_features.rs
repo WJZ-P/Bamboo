@@ -26,7 +26,7 @@ use std::{
 
 use mc_bamboo_core::ChunkPos;
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT, light::generate::GeneratedLight};
+use mc_bamboo_world::light::generate::GeneratedLight;
 use mc_bamboo_worldgen::{
     Worldgen,
     feature::{
@@ -106,6 +106,13 @@ pub struct FeatureWrites {
     /// `features` (elder guardians and the like). Assembly appends them in
     /// fixed source-center order, see [`merge_feature_writes`].
     pub entities: Vec<mc_bamboo_worldgen::feature::GeneratedEntity>,
+    /// 下界、末地这一中心放进目标区块的其余实体（末影水晶、物品展示框、模板生物），
+    /// 已写成官方实体条目。组装时同样按来源先后追加。主世界恒为空。
+    ///
+    /// The nether's / end's other entities this center put inside the target
+    /// (end crystals, item frames, template mobs) as vanilla entries; appended
+    /// in source order at assembly. Always empty in the overworld.
+    pub entity_tags: Vec<Tag>,
 }
 
 fn feature_source_order(slot: u8) -> (bool, u8) {
@@ -159,7 +166,16 @@ pub fn merge_feature_writes(
         u8,
         Vec<mc_bamboo_worldgen::feature::GeneratedEntity>,
     > = std::collections::BTreeMap::new();
+    let mut entity_tags: std::collections::BTreeMap<u8, Vec<Tag>> =
+        std::collections::BTreeMap::new();
+    let height = chunk.level_height();
     for group in groups {
+        if !group.entity_tags.is_empty() {
+            entity_tags
+                .entry(group.slot)
+                .or_default()
+                .extend(group.entity_tags);
+        }
         if !group.entities.is_empty() {
             generated_entities
                 .entry(group.slot)
@@ -174,7 +190,7 @@ pub fn merge_feature_writes(
         }
         let writes = per_slot.entry(group.slot).or_default();
         for &(x, y, z, state) in &group.deltas {
-            if (MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&y) {
+            if height.contains(y) {
                 writes.insert((x, y, z), state);
             }
         }
@@ -231,6 +247,11 @@ pub fn merge_feature_writes(
     entity_order.sort_by_key(|(slot, _)| source_order(slot));
     for (_, rows) in entity_order {
         chunk.entities.extend(rows);
+    }
+    let mut tag_order: Vec<(u8, Vec<Tag>)> = entity_tags.into_iter().collect();
+    tag_order.sort_by_key(|(slot, _)| source_order(slot));
+    for (_, tags) in tag_order {
+        chunk.entity_tags.extend(tags);
     }
     let mut out: Vec<BlockDelta> = winners
         .into_iter()
@@ -359,21 +380,22 @@ fn run_features_filtered(
     ),
     String,
 > {
-    if !config.level_type.is_flat() {
+    if !config.is_flat() {
         crate::worldgen_structures::reset_generator_biome_state(config)?;
     }
+    let level = config.level_height();
     let blocks: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| chunk.blocks.clone());
     let biomes: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| chunk.biomes.clone());
     let post_processing: [Vec<(i32, i32, i32)>; 9] =
         view.each_ref().map(|chunk| chunk.post_processing.clone());
     let heights: [Heightmaps; 9] = blocks
         .each_ref()
-        .map(|chunk| prime_heightmaps(chunk, MIN_Y, WORLD_HEIGHT));
+        .map(|chunk| prime_heightmaps(chunk, level.min_y(), level.height()));
     let input = FeatureChunks {
         center_x: cx,
         center_z: cz,
-        min_y: MIN_Y,
-        height: WORLD_HEIGHT,
+        min_y: level.min_y(),
+        height: level.height(),
         blocks,
         biomes,
         heights,
@@ -453,12 +475,12 @@ fn run_features_filtered(
     // 在 features 里按同样顺序查它，进主循环前清到确定状态。
     // Resolving starts/references above mutates the shared biome R-tree
     // `lastResult`; clear it before the feature loop reads it.
-    if !config.level_type.is_flat() {
+    if !config.is_flat() {
         crate::worldgen_structures::reset_generator_biome_state(config)?;
     }
     with_generator(config, |generator| {
         let placement = Some(&placement);
-        if config.level_type.is_flat() {
+        if config.is_flat() {
             let flat = &config.flat;
             let decoration = mc_bamboo_worldgen::feature::flat::FlatDecoration {
                 biome: flat.biome,
@@ -534,6 +556,39 @@ pub fn game_features_with_mask_skipping(
     .map(|(result, _)| result)
 }
 
+/// [`game_features_with_mask_skipping`] 连同结构放置的统计（每种结构放了几个结构件、写了多少
+/// 方块、有没有没移植的结构件）。`gen-world --dimension --structures` 用它汇总覆盖面。
+///
+/// [`game_features_with_mask_skipping`] plus the structure placement stats
+/// (pieces and blocks per structure type, unsupported pieces), which
+/// `gen-world --dimension --structures` totals for coverage.
+pub fn game_features_with_stats(
+    config: &WorldGenConfig,
+    cx: i32,
+    cz: i32,
+    allowed_kinds: Option<&[String]>,
+    steps_mask: i32,
+    skip_structure: Option<&str>,
+) -> Result<
+    (
+        FeatureResult,
+        mc_bamboo_worldgen::structure::place_step::PlaceStats,
+    ),
+    String,
+> {
+    let view = build_view(config, cx, cz)?;
+    run_features_filtered(
+        config,
+        cx,
+        cz,
+        view,
+        allowed_kinds,
+        steps_mask,
+        skip_structure,
+    )
+    .map(|(result, stats)| (result, stats.unwrap_or_default()))
+}
+
 /// 一次「游戏里的完整生成流水线」结果，给 `gen-world --through structures` 对拍用。
 /// 走的是游戏里同一批阶段纯函数：`structure_starts` / `structure_references` /
 /// `terrain`（带 Beardifier）/ `features`（先结构后地物），最后按 Director 完工时的
@@ -544,7 +599,7 @@ pub fn game_features_with_mask_skipping(
 /// the Director does at assembly.
 #[derive(Debug, Clone)]
 pub struct GamePipelineResult {
-    /// 9 宫格最终方块（每格 `WORLD_HEIGHT × 256`）。
+    /// 9 宫格最终方块（每格「维度高度 × 256」）。
     pub blocks: [Vec<Vec<u32>>; 9],
     /// 中心区块的 `structures` 标签（`starts` + `References`）。
     pub structures: mc_bamboo_nbt::Tag,
@@ -593,12 +648,14 @@ pub fn game_pipeline(
     // 3. `FEATURES`：先结构后地物，中心这一遍要拿到写增量统计。
     let view: [Arc<GeneratedChunk>; 9] = std::array::from_fn(|index| {
         Arc::new(GeneratedChunk {
+            dimension: config.dimension,
             blocks: blocks[index].clone(),
             biomes: biomes[index].clone(),
             heightmaps: Default::default(),
             post_processing: Vec::new(),
             block_entities: Vec::new(),
             entities: Vec::new(),
+            entity_tags: Vec::new(),
         })
     });
     let (_result, stats) = run_features_filtered(
@@ -688,6 +745,11 @@ struct FeatureRun {
     /// Entities structure pieces added, split by target cell (3×3 index) with
     /// call order preserved.
     entities: [Vec<mc_bamboo_worldgen::feature::GeneratedEntity>; 9],
+    /// 下界、末地的其余实体条目，按目标格（3×3 下标）分开，组内保持调用顺序。
+    ///
+    /// The nether's / end's other entity entries, split by target cell with
+    /// call order preserved.
+    entity_tags: [Vec<Tag>; 9],
 }
 
 pub(crate) type FeatureCacheKey = (
@@ -783,11 +845,11 @@ fn feature_run_heap_bytes(run: &FeatureRun) -> usize {
 pub(crate) fn feature_cache_key(config: &WorldGenConfig, cx: i32, cz: i32) -> FeatureCacheKey {
     (
         config.seed,
-        config.level_type.settings_id(),
+        config.noise_settings_id(),
         cx,
         cz,
         config.generate_structures,
-        config.level_type.is_flat().then(|| config.flat.clone()),
+        config.is_flat().then(|| config.flat.clone()),
     )
 }
 
@@ -926,7 +988,7 @@ pub(crate) fn cached_generate_chunk_with_structures(
     x: i32,
     z: i32,
 ) -> Result<Arc<GeneratedChunk>, String> {
-    if !config.generate_structures || config.level_type.is_flat() {
+    if !config.generate_structures || config.is_flat() {
         return cached_generate_chunk(config, x, z);
     }
     let beardifier = crate::worldgen_structures::beardifier_for(config, x, z)?;
@@ -1040,13 +1102,14 @@ impl LightFeatureRuns {
 /// overwrites last, and its last write to each cell still wins.
 pub(crate) fn fold_light_blocks(
     terrain: &[Vec<u32>],
+    min_y: i32,
     sources: [&[BlockDelta]; 9],
 ) -> Vec<Vec<u32>> {
     let mut slots: [u8; 9] = std::array::from_fn(|slot| slot as u8);
     slots.sort_unstable_by_key(|&slot| feature_source_order(slot));
     let mut blocks = terrain.to_vec();
     for slot in slots.into_iter().rev() {
-        apply_block_deltas(&mut blocks, sources[usize::from(slot)]);
+        apply_block_deltas(&mut blocks, min_y, sources[usize::from(slot)]);
     }
     blocks
 }
@@ -1137,11 +1200,42 @@ fn compute_feature_run(
             entities[((dz + 1) * 3 + dx + 1) as usize].push(entity);
         }
     }
+    // 下界、末地：不是生物的实体（末影水晶、物品展示框）和结构模板里的实体照
+    // `addFreshEntity` 的调用顺序写成实体条目，归属看方块坐标。主世界的模板实体（村民等）
+    // 一直没接，这里也不接，主世界的生成结果不变。
+    // Nether / end: non-mob entities (end crystals, item frames) and template
+    // entities become entries in `addFreshEntity` order, filed by block
+    // position. The overworld's template entities (villagers, ...) were never
+    // wired and still are not, keeping overworld generation unchanged.
+    let mut entity_tags: [Vec<Tag>; 9] = std::array::from_fn(|_| Vec::new());
+    if config.dimension != mc_bamboo_core::DimId::Overworld {
+        let tags = result
+            .object_entities
+            .iter()
+            .map(crate::worldgen_entities::object_entity_tag)
+            .chain(
+                result
+                    .template_entities
+                    .iter()
+                    .map(crate::worldgen_entities::template_entity_tag),
+            );
+        for tag in tags {
+            let Some(owner) = crate::worldgen_entities::tag_chunk(&tag) else {
+                continue;
+            };
+            let dx = owner.x - cx;
+            let dz = owner.z - cz;
+            if (-1..=1).contains(&dx) && (-1..=1).contains(&dz) {
+                entity_tags[((dz + 1) * 3 + dx + 1) as usize].push(tag);
+            }
+        }
+    }
     Ok(Arc::new(FeatureRun {
         deltas,
         block_entities,
         marks,
         entities,
+        entity_tags,
     }))
 }
 
@@ -1209,6 +1303,7 @@ pub fn feature_writes_into(
         marks: own.marks[CENTER].clone(),
         block_entities: own.block_entities[CENTER].clone(),
         entities: own.entities[CENTER].clone(),
+        entity_tags: own.entity_tags[CENTER].clone(),
     }];
     for dz in -1..=1 {
         for dx in -1..=1 {
@@ -1226,6 +1321,7 @@ pub fn feature_writes_into(
                 marks: run.marks[index].clone(),
                 block_entities: run.block_entities[index].clone(),
                 entities: run.entities[index].clone(),
+                entity_tags: run.entity_tags[index].clone(),
             });
         }
     }
@@ -1250,7 +1346,7 @@ fn center_writes(
     let after = &result.blocks[CENTER];
     let mut out = Vec::new();
     for (y, layer) in after.iter().enumerate() {
-        let world_y = MIN_Y + y as i32;
+        let world_y = terrain.level_height().min_y() + y as i32;
         let before = &terrain.blocks[y];
         for column in 0..256 {
             if layer[column] != before[column] {
@@ -1544,16 +1640,23 @@ pub(crate) fn passthrough_stage(center: Option<Box<RegionColumn>>) -> GenerateOu
 ///
 /// Apply world-coordinate deltas into a `GeneratedChunk`'s block arrays.
 pub(crate) fn apply_deltas(chunk: &mut GeneratedChunk, deltas: &[BlockDelta]) {
-    apply_block_deltas(&mut chunk.blocks, deltas);
+    let min_y = chunk.level_height().min_y();
+    apply_block_deltas(&mut chunk.blocks, min_y, deltas);
 }
 
-fn apply_block_deltas(blocks: &mut [Vec<u32>], deltas: &[BlockDelta]) {
+/// `blocks` 的第 0 层是 `min_y`；落在层外的写忽略。
+///
+/// Layer 0 of `blocks` is `min_y`; writes outside the layers are ignored.
+fn apply_block_deltas(blocks: &mut [Vec<u32>], min_y: i32, deltas: &[BlockDelta]) {
     for &(x, y, z, state) in deltas {
-        if !(MIN_Y..MIN_Y + WORLD_HEIGHT).contains(&y) {
+        let Some(layer) = usize::try_from(y - min_y)
+            .ok()
+            .and_then(|index| blocks.get_mut(index))
+        else {
             continue;
-        }
+        };
         let column = (x & 15) as usize * 16 + (z & 15) as usize;
-        blocks[(y - MIN_Y) as usize][column] = state;
+        layer[column] = state;
     }
 }
 
@@ -1577,6 +1680,8 @@ pub(crate) fn assemble_feature_column(
 
 #[cfg(test)]
 mod tests {
+    use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT};
+
     use super::*;
     use crate::world_options::LevelType;
 
@@ -1695,6 +1800,8 @@ mod tests {
                     post_processing: Vec::new(),
                     block_entities: Vec::new(),
                     entities: entities.clone(),
+                    dimension: mc_bamboo_core::DimId::Overworld,
+                    entity_tags: Vec::new(),
                 })
                 .unwrap();
                 let rows = column.parts().entities.rows();
@@ -1763,6 +1870,8 @@ mod tests {
                 post_processing: Vec::new(),
                 block_entities: Vec::new(),
                 entities: Vec::new(),
+                dimension: mc_bamboo_core::DimId::Overworld,
+                entity_tags: Vec::new(),
             })
         });
         let view_real = std::array::from_fn(|_| {
@@ -1773,6 +1882,8 @@ mod tests {
                 post_processing: Vec::new(),
                 block_entities: Vec::new(),
                 entities: Vec::new(),
+                dimension: mc_bamboo_core::DimId::Overworld,
+                entity_tags: Vec::new(),
             })
         });
         let a = run_features(&config, cx, cz, view_empty).unwrap();
@@ -1856,6 +1967,7 @@ mod tests {
             marks: Default::default(),
             block_entities: Default::default(),
             entities: Default::default(),
+            entity_tags: Default::default(),
         });
         let shard = std::sync::Mutex::new(FeatureShard::default());
         let ours: FeatureSlot = Arc::new(OnceLock::new());
@@ -1959,6 +2071,7 @@ mod tests {
                     marks: Vec::new(),
                     block_entities: Vec::new(),
                     entities: Vec::new(),
+                    entity_tags: Vec::new(),
                 })
                 .collect::<Vec<_>>()
         };
@@ -1973,6 +2086,7 @@ mod tests {
             marks: Vec::new(),
             block_entities: Vec::new(),
             entities: Vec::new(),
+            entity_tags: Vec::new(),
         });
         let ca = assemble_feature_column(&terrain, &mut a).unwrap();
         let cb = assemble_feature_column(&terrain, &mut b).unwrap();
@@ -2082,6 +2196,8 @@ mod tests {
             post_processing: vec![(0, 1, 0)],
             block_entities: Vec::new(),
             entities: Vec::new(),
+            dimension: mc_bamboo_core::DimId::Overworld,
+            entity_tags: Vec::new(),
         };
         let group = |slot: u8, marks: Vec<(i32, i32, i32)>| FeatureWrites {
             slot,
@@ -2089,6 +2205,7 @@ mod tests {
             marks,
             block_entities: Vec::new(),
             entities: Vec::new(),
+            entity_tags: Vec::new(),
         };
         let groups = vec![
             group(7, vec![(7, 0, 0)]),

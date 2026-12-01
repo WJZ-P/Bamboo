@@ -195,6 +195,11 @@ pub struct RegionColumnView<'a> {
     pub poi_version_changed: bool,
 }
 
+/// 下界、末地的全空气模板（下标是 `DimId::index() - 1`）。
+static EMPTY_TEMPLATES: [OnceLock<ChunkColumn>; 2] = [OnceLock::new(), OnceLock::new()];
+/// 下界、末地的测试用超平坦模板（下标是 `DimId::index() - 1`）。
+static FLAT_TEMPLATES: [OnceLock<ChunkColumn>; 2] = [OnceLock::new(), OnceLock::new()];
+
 /// 判断「原样」用的生成器输出盒子。全局缓存一份，构造时算一次模板光照。
 static TEMPLATE_COLUMN: OnceLock<ChunkColumn> = OnceLock::new();
 
@@ -324,6 +329,79 @@ const _: fn() = || {
 };
 
 impl RegionColumn {
+    /// 维度 `facts` 的全空气区块束（主世界以外的维度里半成品的起点），上层的盒子都是空的。
+    ///
+    /// An all-air column of dimension `facts` (where half-built boxes start
+    /// outside the overworld), with every upper box empty.
+    pub(crate) fn empty_for(facts: &mc_bamboo_data::dimension::DimensionFacts) -> Self {
+        Self::layered_template(facts.dim, &[], &EMPTY_TEMPLATES)
+    }
+
+    /// 维度 `dim` 的超平坦模板：维度最底下四层是主世界超平坦那四层（基岩、两层泥土、草方块），
+    /// 上面全是空气。只有内部测试钩子（`HostSetup::template_other_dimensions`）让下界、末地的
+    /// 宿主交付它；主世界的就是 [`Self::from_template`]。
+    ///
+    /// The superflat template of dimension `dim`: the overworld superflat's
+    /// four layers (bedrock, two dirt, grass) at the bottom of the dimension,
+    /// air above. Only the internal test hook
+    /// (`HostSetup::template_other_dimensions`) has nether / end hosts deliver
+    /// it; the overworld's is [`Self::from_template`].
+    pub(crate) fn flat_template_in(dim: mc_bamboo_core::DimId) -> Self {
+        if dim == mc_bamboo_core::DimId::Overworld {
+            return Self::from_template();
+        }
+        Self::layered_template(
+            dim,
+            &[
+                mc_bamboo_data::blocks::BEDROCK,
+                mc_bamboo_data::blocks::DIRT,
+                mc_bamboo_data::blocks::DIRT,
+                mc_bamboo_data::blocks::GRASS_BLOCK,
+            ],
+            &FLAT_TEMPLATES,
+        )
+    }
+
+    /// 下界或末地的一个模板：最底下几层铺 `layers`，上面全是空气，平原群系。每个维度只组装一次，
+    /// 之后克隆缓存的那份。
+    ///
+    /// A nether or end template: `layers` at the bottom, air above, plains.
+    /// Assembled once per dimension and cloned afterwards.
+    fn layered_template(
+        dim: mc_bamboo_core::DimId,
+        layers: &[u32],
+        cache: &'static [OnceLock<ChunkColumn>; 2],
+    ) -> Self {
+        debug_assert_ne!(dim, mc_bamboo_core::DimId::Overworld, "主世界用超平坦模板");
+        let column = cache[dim.index().saturating_sub(1).min(1)].get_or_init(|| {
+            let facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
+            let height = mc_bamboo_world::LevelHeight::of(facts);
+            let mut blocks = vec![vec![mc_bamboo_data::blocks::AIR; 256]; height.height() as usize];
+            for (layer, &state) in blocks.iter_mut().zip(layers) {
+                layer.fill(state);
+            }
+            let chunk = crate::worldgen::GeneratedChunk {
+                dimension: dim,
+                blocks,
+                biomes: vec![
+                    vec![mc_bamboo_data::registries::biome::PLAINS as u32; 64];
+                    height.section_count()
+                ],
+                heightmaps: Default::default(),
+                post_processing: Vec::new(),
+                block_entities: Vec::new(),
+                entities: Vec::new(),
+                entity_tags: Vec::new(),
+            };
+            let column = crate::worldgen::build_region_column(&chunk).expect("模板总能组装");
+            (*column.column).clone()
+        });
+        Self {
+            column: Box::new(column.clone()),
+            ..Self::from_template()
+        }
+    }
+
     /// 从生成器模板造一个空的区块束：上层的所有盒子都是空的。
     /// 已加载模式用它加载一个从没来过的位置。
     pub(crate) fn from_template() -> Self {
@@ -427,6 +505,28 @@ impl RegionColumn {
         all.extend(rows);
         let preserved = self.entities.preserved().to_vec();
         self.entities = ChunkEntities::from_parts(all, preserved);
+    }
+
+    /// 生成期刷出的实体：认识的实体行，和游戏层还没建模、原样保留的实体条目。
+    ///
+    /// Generation-time entities: known rows plus verbatim entries for types the
+    /// game does not model yet.
+    pub(crate) fn add_generated_entity_parts(&mut self, rows: Vec<EntityRow>, preserved: Vec<Tag>) {
+        if rows.is_empty() && preserved.is_empty() {
+            return;
+        }
+        let mut all = self.entities.rows().to_vec();
+        all.extend(rows);
+        let mut kept = self.entities.preserved().to_vec();
+        kept.extend(preserved);
+        self.entities = ChunkEntities::from_parts(all, kept);
+    }
+
+    /// 盒子里的实体。
+    ///
+    /// The box's entities.
+    pub(crate) fn entities(&self) -> &ChunkEntities {
+        &self.entities
     }
 
     /// 存档编码用的只读部件视图。

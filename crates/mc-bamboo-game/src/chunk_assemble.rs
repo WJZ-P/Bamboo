@@ -165,7 +165,7 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
     // Re-install disk upper-layer content (block entities / scheduled ticks /
     // entities / four tables); stage functions only replaced the block layer.
     if let Some(bytes) = disk_upper_bytes
-        && let Ok(disk) = decode_packed(pos, &bytes)
+        && let Ok(disk) = decode_packed(pos, &bytes, world_gen_config.facts())
     {
         column.adopt_upper_content(*disk.column);
     }

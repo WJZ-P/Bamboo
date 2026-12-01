@@ -6,7 +6,7 @@
 //! 每批按「中心区块」跑游戏里同一份 `game_features`：一个中心要 9 个 CARVERS
 //! 地形（3×3），相邻中心大量重叠，正好是这块缓存的用途。工作和线上的计算池一样
 //! 用 `std::thread::scope` 分给 T 条线程，每条线程各自持有一份 `Generator`
-//! （和 `OverworldGenerator` 在池子线程上的情形一致）。结构分支关掉，和
+//! （和 `NoiseGenerator` 在池子线程上的情形一致）。结构分支关掉，和
 //! `gen-world --through features` 的对拍世界一致；地形是纯函数，关掉结构只影响
 //! 有没有 Beardifier，不影响比较口径。
 //!

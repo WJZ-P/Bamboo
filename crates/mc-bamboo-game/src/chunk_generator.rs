@@ -2,7 +2,8 @@
 //! （设计稿 5.3）。
 //!
 //! 两个实现：[`FlatGenerator`] 把超平坦的十个阶段合成一步、产物是模板；
-//! [`OverworldGenerator`] 把 `worldgen` 的纯函数接进 `Staged` 多阶段流水线。
+//! [`NoiseGenerator`] 把 `worldgen` 的纯函数接进 `Staged` 多阶段流水线（主世界的噪声世界、
+//! 下界、末地都是它，维度由配置决定）。
 //! 接口按多阶段写好：Director 每个阶段派一个 `Task::Generate`，宿主把它交给
 //! 内联执行器或计算池，计算池的线程上调用这里的 [`ChunkGenerator::generate`]。
 //! 实现必须是纯函数：结果只由阶段、位置、种子和输入的区块决定，与哪条线程算、
@@ -11,7 +12,7 @@
 //!
 //! Generation stage functions (design 5.3). Two implementations: [`FlatGenerator`]
 //! folds superflat's ten stages into one template-producing step;
-//! [`OverworldGenerator`] wires `worldgen`'s pure functions into the `Staged`
+//! [`NoiseGenerator`] wires `worldgen`'s pure functions into the `Staged`
 //! pipeline. Implementations must be pure: the result depends only on the stage,
 //! position, seed and inputs, never on the thread or timing. The `features`
 //! stage reads radius-1 neighbor snapshots and emits neighbor deltas that the
@@ -64,6 +65,13 @@ pub(crate) trait ChunkGenerator: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct FlatGenerator {
     pub(crate) delay: Duration,
+    /// 模板是哪个维度的：主世界是超平坦模板；下界、末地（只有测试钩子会让它们走超平坦流水线）
+    /// 是本维度高度的超平坦模板。
+    ///
+    /// Whose template: the superflat template in the overworld; in the nether
+    /// and end (only the test hook puts them on the flat pipeline) a superflat
+    /// template of their own height.
+    pub(crate) dim: mc_bamboo_core::DimId,
 }
 
 /// 调试开关：每个超平坦区块额外花多少微秒。只在压测里用，不进配置文件。
@@ -81,6 +89,7 @@ impl FlatGenerator {
             .min(MAX_FAKE_DELAY_US);
         Self {
             delay: Duration::from_micros(micros),
+            dim: mc_bamboo_core::DimId::Overworld,
         }
     }
 }
@@ -97,11 +106,16 @@ impl ChunkGenerator for FlatGenerator {
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
         }
+        if center.is_none() && self.dim != mc_bamboo_core::DimId::Overworld {
+            return passthrough_stage(Some(Box::new(RegionColumn::flat_template_in(self.dim))));
+        }
         passthrough_stage(center)
     }
 }
 
-/// 主世界多阶段生成器：把 `worldgen` 的纯函数接进 Director 的 `Staged` 流水线。
+/// 噪声世界的多阶段生成器：把 `worldgen` 的纯函数接进 Director 的 `Staged` 流水线。
+/// 主世界（三种噪声预设）、下界、末地共用，`WorldGenConfig::dimension` 决定照哪个
+/// `LevelStem` 生成。
 ///
 /// `structure_starts` / `structure_references` 走纯函数重算并把 `structures` 标签
 /// 交回世界线程；`biomes` 仍透传。`terrain`
@@ -111,7 +125,8 @@ impl ChunkGenerator for FlatGenerator {
 /// `initialize_light` / `spawn` / `full` 原样透传。每一步都是
 /// `(阶段, 位置, 配置, 输入) → 盒子 + 增量 + 光照` 的纯函数。
 ///
-/// Overworld staged generator. The two structure stages recompute starts and
+/// Noise staged generator for the overworld presets, the nether and the end
+/// (`WorldGenConfig::dimension` picks the `LevelStem`). The two structure stages recompute starts and
 /// references and return the `structures` tag. Terrain computes quart biomes
 /// and CARVERS blocks. Features reads radius-1 neighbor snapshots, runs
 /// `Generator::features()` and returns the center content plus neighbor deltas.
@@ -119,17 +134,31 @@ impl ChunkGenerator for FlatGenerator {
 /// sky and block light. The initialize_light, spawn and full stages pass through.
 /// Each step is pure.
 #[derive(Debug, Clone)]
-pub(crate) struct OverworldGenerator {
+pub(crate) struct NoiseGenerator {
     config: WorldGenConfig,
 }
 
-impl OverworldGenerator {
+impl NoiseGenerator {
     pub(crate) fn new(config: WorldGenConfig) -> Self {
         Self { config }
     }
+
+    /// 透传阶段：没有半成品时从这个维度的空盒子开始（主世界是超平坦模板，下界、末地是本维度
+    /// 高度的全空气），这样取消后停放、写盘的半成品也是本维度的高度。
+    ///
+    /// A pass-through stage. Without a half-built box start from this
+    /// dimension's empty one (the superflat template in the overworld, all air
+    /// of the dimension's height elsewhere), so a box parked and saved after a
+    /// cancellation has the dimension's height too.
+    fn passthrough(&self, center: Option<Box<RegionColumn>>) -> GenerateOutput {
+        if center.is_none() && self.config.dimension != mc_bamboo_core::DimId::Overworld {
+            return passthrough_stage(Some(Box::new(RegionColumn::empty_for(self.config.facts()))));
+        }
+        passthrough_stage(center)
+    }
 }
 
-impl ChunkGenerator for OverworldGenerator {
+impl ChunkGenerator for NoiseGenerator {
     fn generate(
         &self,
         stage: ChunkStatus,
@@ -148,7 +177,7 @@ impl ChunkGenerator for OverworldGenerator {
         if stage == ChunkStatus::Light {
             let light =
                 generate_light_stage(&self.config, pos.x, pos.z, center_snapshot, neighbors);
-            let mut output = passthrough_stage(center);
+            let mut output = self.passthrough(center);
             let _ = &mut output;
             match light {
                 Ok(light) => output.light = Some(light),
@@ -171,7 +200,7 @@ impl ChunkGenerator for OverworldGenerator {
             // recomputed purely (thread-local cached) by terrain (Beardifier) and
             // features (placement + save), keeping the Director's task schedule.
             ChunkStatus::StructureStarts | ChunkStatus::StructureReferences => {
-                Ok(passthrough_stage(center.take()))
+                Ok(self.passthrough(center.take()))
             }
             // `ChunkStatus.TERRAIN`：算 quart 群系 + doFill → buildSurface →
             // generateCarvers 的方块，并把 CARVERS 纯数据作为邻居快照交回。
@@ -183,13 +212,13 @@ impl ChunkGenerator for OverworldGenerator {
             ChunkStatus::Features => {
                 generate_features_stage(&self.config, pos.x, pos.z, center_snapshot, neighbors)
             }
-            _ => return passthrough_stage(center),
+            _ => return self.passthrough(center),
         };
         match result {
             Ok(output) => output,
             Err(error) => {
                 error!(%error, x = pos.x, z = pos.z, ?stage, "world generation failed; keeping previous column");
-                passthrough_stage(center)
+                self.passthrough(center)
             }
         }
     }
@@ -203,10 +232,10 @@ mod tests {
     use super::*;
     use crate::world_options::LevelType;
 
-    /// 按 `Staged` 流水线的十个阶段跑一遍 `OverworldGenerator`（透传阶段带空
+    /// 按 `Staged` 流水线的十个阶段跑一遍 `NoiseGenerator`（透传阶段带空
     /// 邻居视图），确认最后交回的盒子是真正的噪声地形而不是超平坦模板。
     ///
-    /// Run `OverworldGenerator` through all ten `Staged` stages (pass-through
+    /// Run `NoiseGenerator` through all ten `Staged` stages (pass-through
     /// stages get an empty neighbor view) and check the final box is real noise
     /// terrain, not the superflat template.
     #[test]
@@ -216,7 +245,7 @@ mod tests {
             level_type: LevelType::Normal,
             ..WorldGenConfig::default()
         };
-        let generator = OverworldGenerator::new(config);
+        let generator = NoiseGenerator::new(config);
         let pos = ChunkPos::new(2, -3);
         let mut column: Option<Box<RegionColumn>> = None;
         for stage in ChunkStatus::ALL {
@@ -257,7 +286,7 @@ mod tests {
             level_type: LevelType::Normal,
             ..WorldGenConfig::default()
         };
-        let generator = OverworldGenerator::new(config);
+        let generator = NoiseGenerator::new(config);
         let pos = ChunkPos::new(2, -3);
         let mut column: Option<Box<RegionColumn>> = None;
         for stage in ChunkStatus::ALL {
@@ -270,7 +299,12 @@ mod tests {
                     "the box handed back by {stage:?} is CARVERS terrain"
                 );
                 let packed = crate::chunk_jobs::encode_column(pos, &output.column).unwrap();
-                let decoded = crate::chunk_jobs::decode_packed(pos, &packed.pack()).unwrap();
+                let decoded = crate::chunk_jobs::decode_packed(
+                    pos,
+                    &packed.pack(),
+                    &mc_bamboo_data::dimension::OVERWORLD,
+                )
+                .unwrap();
                 assert_eq!(decoded.persisted_status, ChunkStatus::Terrain, "{stage:?}");
             }
             column = Some(output.column);

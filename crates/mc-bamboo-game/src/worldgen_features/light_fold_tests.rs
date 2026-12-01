@@ -8,6 +8,7 @@ use mc_bamboo_world::light::{
     generate::{GeneratedLight, generate_light_from_layers},
 };
 use mc_bamboo_world::store::ChunkStore;
+use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT};
 
 use super::*;
 
@@ -17,11 +18,12 @@ fn empty_run() -> FeatureRun {
         block_entities: Default::default(),
         marks: Default::default(),
         entities: Default::default(),
+        entity_tags: Default::default(),
     }
 }
 
 fn set(layers: &mut [Vec<u32>], x: i32, y: i32, z: i32, block: u32) {
-    apply_block_deltas(layers, &[(x, y, z, block)]);
+    apply_block_deltas(layers, MIN_Y, &[(x, y, z, block)]);
 }
 
 fn light_columns(layers: &[Vec<Vec<u32>>; 9]) -> Vec<(ChunkPos, &[Vec<u32>])> {
@@ -85,10 +87,10 @@ fn outer_feature_spill_changes_light_at_target_edge() {
         let mut runs = LightFeatureRuns(std::array::from_fn(|_| Arc::new(empty_run())));
         runs.0[5] = Arc::new(run);
         let mut included = terrain.clone();
-        included[5] = fold_light_blocks(&terrain[5], runs.sources(4));
+        included[5] = fold_light_blocks(&terrain[5], MIN_Y, runs.sources(4));
         let excluded_runs = LightFeatureRuns(std::array::from_fn(|_| Arc::new(empty_run())));
         let mut excluded = terrain.clone();
-        excluded[5] = fold_light_blocks(&terrain[5], excluded_runs.sources(5));
+        excluded[5] = fold_light_blocks(&terrain[5], MIN_Y, excluded_runs.sources(5));
         let mut full = terrain.clone();
         set(&mut full[5], delta.0, delta.1, delta.2, delta.3);
         let exact = light(&included);
@@ -176,7 +178,7 @@ fn light_fold_preserves_source_precedence_and_last_write() {
     runs.0[0] = Arc::new(first_neighbor);
     runs.0[4] = Arc::new(own);
     runs.0[8] = Arc::new(last_neighbor);
-    let result = fold_light_blocks(&base, runs.sources(4));
+    let result = fold_light_blocks(&base, MIN_Y, runs.sources(4));
     assert_eq!((result[0][0], result[0][16]), (2, 4));
 }
 

@@ -732,7 +732,9 @@ impl Global {
             stopwatches: self.stopwatches.clone(),
             default_game_mode: self.state.default_game_mode,
             seed: self.state.seed,
-            world_gen: self.world_gen.clone(),
+            // 岛读到的是自己维度的生成配置（种子、结构开关全服一份，世界类型只管主世界）。
+            // Islands read their own dimension's generation config.
+            world_gen: self.world_gen.for_dimension(dim),
             idle_timeout_minutes: self.admin.idle_timeout_minutes,
             properties: self.properties,
             hardcore: self.state.hardcore,

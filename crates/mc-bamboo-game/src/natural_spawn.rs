@@ -164,11 +164,7 @@ fn sea_level(region: &Region) -> i32 {
 /// Same as [`sea_level`], for callers that only hold the global snapshot (the entity
 /// compute phase's read-only view).
 pub(crate) fn sea_level_of(global: &crate::global::GlobalView) -> i32 {
-    let level_type = global.world_gen.level_type;
-    if level_type.is_flat() {
-        return mc_bamboo_world::flat::SEA_LEVEL;
-    }
-    noise_sea_level(level_type)
+    global.world_gen.sea_level()
 }
 
 /// 噪声世界的海平面，只算一次（三个噪声预设的值相同）。生成期刷怪也读它。

@@ -264,7 +264,12 @@ impl SaveSession {
         let stored_world_gen = stored_world_gen_tag
             .as_ref()
             .and_then(crate::world_gen_settings::decode);
-        let stored_world_gen_tag = stored_world_gen_tag.filter(|_| stored_world_gen.is_some());
+        // 老存档只写了主世界的 `LevelStem`：写回时补上下界和末地（三个维度一直存在）。
+        // Older saves only wrote the overworld stem: add the nether and end on
+        // write-back (all three dimensions always exist).
+        let stored_world_gen_tag = stored_world_gen_tag
+            .filter(|_| stored_world_gen.is_some())
+            .map(crate::world_gen_settings::with_all_stems);
         let unmodelled_game_rules = startup
             .game_rules
             .as_ref()

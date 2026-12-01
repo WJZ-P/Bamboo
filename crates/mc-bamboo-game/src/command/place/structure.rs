@@ -4,13 +4,11 @@
 
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value};
 use mc_bamboo_core::{BlockPos, ChunkPos};
-use mc_bamboo_world::{MIN_Y, WORLD_HEIGHT};
 use mc_bamboo_worldgen::{
     Worldgen,
     biome_manager::BiomeManager,
     feature::{
         flat::{FlatDecoration, SEA_LEVEL},
-        provider::WorldGenerationContext,
         world::FeatureWorld,
     },
     random::WorldgenRandom,
@@ -196,11 +194,12 @@ fn run_placement(
         &WorldgenRandom,
     ) -> Result<(), String>,
 ) -> Result<(), String> {
-    let config = &region.global.world_gen;
+    // 命令所在维度的生成器。 The generator of the command's dimension.
+    let config = &region.global.world_gen.for_dimension(region.dim);
     let random = snapshot::random(region);
     let input = snapshot::read(region, center);
     let (result, outcome) = worldgen::with_generator(config, |generator| {
-        let flat = config.level_type.is_flat().then_some(FlatDecoration {
+        let flat = config.is_flat().then_some(FlatDecoration {
             layers: &config.flat.layers,
             biome: config.flat.biome,
             features: config.flat.features,
@@ -215,11 +214,7 @@ fn run_placement(
             registry: generator.feature_registry(),
             samplers: generator.samplers(),
             biomes: &manager,
-            generation: WorldGenerationContext {
-                min_y: MIN_Y,
-                height: WORLD_HEIGHT,
-                sea_level,
-            },
+            generation: super::feature::generation_context(config, generator, sea_level),
             flat: flat.as_ref(),
             region_random: random.source(),
             feature_chunks: &input,

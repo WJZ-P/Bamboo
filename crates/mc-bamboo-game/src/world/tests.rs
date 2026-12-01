@@ -469,6 +469,10 @@ impl Harness {
             ..Default::default()
         };
         let mut world = World::new(config, receiver);
+        // 这些测试只测主控骨架：下界、末地交付测试用的超平坦模板，不跑真生成器。
+        // These tests only cover the master skeleton: the nether and end
+        // deliver the test superflat template instead of running real generators.
+        world.master.host_setup.template_other_dimensions = true;
         // 和别的 Harness 一样：这些测试断言固定出生位置，按官方规则设半径 0。
         // Like the other Harnesses: these tests assert a fixed spawn position,
         // so set the official rule to radius 0.
@@ -515,6 +519,7 @@ impl Harness {
         } else {
             World::new_infinite_flat_for_tests(config, receiver)
         };
+        world.master.host_setup.template_other_dimensions = true;
         // 已加载模式的测试自己搭场景：把出生点所在区块先交付，和官方
         // `PrepareSpawnTask` 一样在进服前就有落脚点可读。半径已被设成 0，
         // 这里只需一个区块。

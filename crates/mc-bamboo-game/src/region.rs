@@ -868,11 +868,7 @@ impl Region {
             biome_zoom_seed: crate::biome_lookup::zoom_seed(self.global.world_gen.seed),
             block_change_stamp: &self.block_change_stamp,
             structure_spawn_index: &self.structure_spawn_index,
-            sea_level: if self.global.world_gen.level_type.is_flat() {
-                -63
-            } else {
-                63
-            },
+            sea_level: self.global.world_gen.sea_level(),
             dimension: self.facts,
             difficulty: self.global.difficulty,
             world_border: self.global.world_border.clone(),

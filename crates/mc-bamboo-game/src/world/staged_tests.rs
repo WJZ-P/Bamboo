@@ -2,7 +2,7 @@
 //!
 //! `director/tests.rs` 用假生成器测过 `PipelineKind::Staged` 的状态机，
 //! `worldgen.rs` / `gen-world` 测过纯函数；这一条把两者接起来，确认计算池线程上
-//! 调 `OverworldGenerator`、世界线程按回执交付的盒子里是噪声地形而不是超平坦模板，
+//! 调 `NoiseGenerator`、世界线程按回执交付的盒子里是噪声地形而不是超平坦模板，
 //! 并且生成期光照（`light` 阶段算出的天空光 + 方块光、`isLightOn=true`）真的落进
 //! 交付盒子，1、2、4、8 线程逐格相同。
 //!
@@ -113,8 +113,8 @@ fn staged_pipeline_delivers_generated_terrain_through_the_pool() {
             level_type: LevelType::Normal,
             ..WorldGenConfig::default()
         },
-        // 显式给 1 条计算线程，走 `ChunkJob` 在池子线程上调 `OverworldGenerator`。
-        // One explicit worker: `ChunkJob` calls `OverworldGenerator` on a pool thread.
+        // 显式给 1 条计算线程，走 `ChunkJob` 在池子线程上调 `NoiseGenerator`。
+        // One explicit worker: `ChunkJob` calls `NoiseGenerator` on a pool thread.
         chunk_worker_threads: 1,
         // 避免机器极忙时默认 30 s 的岛判死时限误杀测试里的家岛。
         // Avoid tripping the default 30 s dead-island timeout on a busy host.

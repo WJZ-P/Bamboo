@@ -35,6 +35,13 @@ use crate::{
 /// 测试用的下界区块（离主世界的出生点远，两边同一个坐标也不会混）。
 const NETHER_CHUNK: ChunkPos = ChunkPos::new(2, -1);
 
+/// 下界、末地的测试模板（`HostSetup::template_other_dimensions`）地面比主世界超平坦高 64 格：
+/// 同样的四层从维度最低的 0 层铺起。
+///
+/// The nether / end test template's ground sits 64 blocks above the overworld
+/// superflat's: the same four layers start at the dimension's lowest layer, 0.
+const LIFT: i32 = 64;
+
 /// 下界的家岛编号。
 fn nether() -> mc_bamboo_world::director::RegionId {
     home_of(DimId::Nether)
@@ -249,12 +256,15 @@ fn run_dimensions_with(drive: IslandDrive, ticks: usize, breaks: Option<DimBreak
     region.sound_seed_generator = LevelRandom::new(7);
     for index in 0..3 {
         let x = 36.5 + f64::from(index) * 3.0;
-        spawn_in(region, Entity::cow(Vec3::new(x, SPAWN_Y, -8.5)));
+        spawn_in(
+            region,
+            Entity::cow(Vec3::new(x, SPAWN_Y + f64::from(LIFT), -8.5)),
+        );
     }
     spawn_in(
         region,
         Entity::falling_block(
-            BlockPos::new(40, -40, -4),
+            BlockPos::new(40, -40 + LIFT, -4),
             BlockState(mc_bamboo_data::blocks::SAND),
         ),
     );
@@ -272,7 +282,7 @@ fn run_dimensions_with(drive: IslandDrive, ticks: usize, breaks: Option<DimBreak
         .map(|entity| (entity.uid, entity.position))
         .collect();
     entities.sort_by_key(|(uid, _)| *uid);
-    let blocks = (-61..-38)
+    let blocks = (-61 + LIFT..-38 + LIFT)
         .flat_map(|y| (32..48).map(move |x| BlockPos::new(x, y, -4)))
         .map(|pos| region.chunks.block(pos))
         .collect();
@@ -388,8 +398,8 @@ fn forceload_nether_round_trip(threads: usize, islands: bool, breaks: Option<Dim
             Harness::new_loaded_with_save_threads_and_drive(2, root, 0, drive)
         }
     };
-    let stone = BlockPos::new(37, -50, -9);
-    let sand = BlockPos::new(40, -45, -4);
+    let stone = BlockPos::new(37, -50 + LIFT, -9);
+    let sand = BlockPos::new(40, -45 + LIFT, -4);
     {
         let mut server = open(&root);
         server.world.master.dim_break = breaks;
@@ -431,7 +441,7 @@ fn forceload_nether_round_trip(threads: usize, islands: bool, breaks: Option<Dim
         }
         let region = &server.world.islands.get(island).expect("在表里").region;
         assert_eq!(
-            region.chunks.block(BlockPos::new(40, -60, -4)),
+            region.chunks.block(BlockPos::new(40, -60 + LIFT, -4)),
             Some(mc_bamboo_data::blocks::SAND),
             "下界在 tick：沙子落到了地面"
         );
@@ -524,7 +534,7 @@ fn forceload_nether_round_trip(threads: usize, islands: bool, breaks: Option<Dim
             Some(mc_bamboo_data::blocks::STONE)
         );
         assert_eq!(
-            region.chunks.block(BlockPos::new(40, -60, -4)),
+            region.chunks.block(BlockPos::new(40, -60 + LIFT, -4)),
             Some(mc_bamboo_data::blocks::SAND)
         );
         server.shut_down();
@@ -644,7 +654,15 @@ fn an_idle_dimension_stops_ticking_entities_after_300_empty_ticks() {
         let sand = spawn_in(
             region,
             Entity::falling_block(
-                BlockPos::new(40, -20, -4),
+                BlockPos::new(
+                    40,
+                    if dim == DimId::Overworld {
+                        -20
+                    } else {
+                        -20 + LIFT
+                    },
+                    -4,
+                ),
                 BlockState(mc_bamboo_data::blocks::SAND),
             ),
         );

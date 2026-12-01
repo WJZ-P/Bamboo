@@ -47,7 +47,8 @@
 `doFill` 只填下半截；地物用各自 `LevelStem` 群系源排出的 `featuresPerStep`。这条纯函数路径
 跑到 FEATURES 和生成期光照，`chunkgen` / `gen-world` / `gen-light` / `light-pipeline` /
 `feature-merge` 的 `--dimension nether|end` 逐方块、逐群系、逐高度图、逐光照对拍 0 不一致；
-**还没接进运行时**，结构也没做，见 README「下界和末地的生成」一条。旧的
+结构见下面「下界和末地的结构」；分支 `dim-d4` 接进了运行时（下界、末地的 Director 宿主跑
+`NoiseGenerator`，配置带维度），见 README「下界和末地接进运行时（生成）」。旧的
 `chunkgen --settings nether|end` 保留（区块和噪声一样高），新对拍请用 `--dimension`。
 
 ## 纯函数与求值路径
@@ -1105,7 +1106,7 @@ cargo run --release -q -p mc-bamboo-vanilla -- gen-world java \
   `PLACEABLE_TYPES` 的 13 类主世界结构逐方块对拍；`structure-e2e` 默认 60 个查询
   53084160 格 / 4743 结构件 0 不一致，`--known-gaps` 为空。下界 / 末地结构（`fortress` /
   `bastion_remnant` / `nether_fossil` / `ruined_portal_nether` / `end_city`）的纯函数已做完并对拍
-  （见下面「下界和末地的结构」），还没接进运行时。
+  （见下面「下界和末地的结构」），已随下界、末地的宿主接进运行时（分支 `dim-d4`）。
 * 生成期光照：`initialize_light` / `light` 的真实计算**已做完并接进游戏**：
   `mc_bamboo_world::light::generate::generate_light_from_layers` 在 `light` 阶段算好
   天空光 / 方块光，完工装进交付盒子并标 `isLightOn=true`，不再等运行时光照引擎补算；

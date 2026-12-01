@@ -1,18 +1,17 @@
-//! 下界 / 末地对拍共用的 Bamboo 侧生成：直接调 `mc-bamboo-worldgen` 的纯函数。
+//! 下界 / 末地对拍里直接调 `mc-bamboo-worldgen` 纯函数的那部分 Bamboo 侧生成。
 //!
-//! 游戏层（`mc-bamboo-game`）还没接上这两个维度的生成流水线，所以
-//! `--dimension nether|end` 的对拍不走游戏流水线，而是用
-//! [`Generator::for_dimension`] 跑和游戏同一条「真实服务端路径」：3×3 群系视图、
-//! CARVERS、primed 高度图、`applyBiomeDecoration`。接进运行时之后，这些对拍应改成
-//! 调游戏侧的同一份代码。
+//! `gen-world --dimension` 和 `light-pipeline --dimension` 已经改走游戏里下界、末地宿主跑的
+//! 同一份代码；这里剩下 `feature-merge` 用的「每个来源在干净 3×3 上跑地物」的逐来源写集、
+//! 按维度高度参数化的光引擎入口、找结构起点的 `dimension-starts`，都用
+//! [`Generator::for_dimension`] 跑真实服务端路径：3×3 群系视图、CARVERS、primed 高度图、
+//! `applyBiomeDecoration`。
 //!
-//! Bamboo-side generation shared by the nether / end oracles, calling the
-//! `mc-bamboo-worldgen` pure functions directly. The game layer has no generation
-//! pipeline for these dimensions yet, so the
-//! `--dimension nether|end` oracles run the same real-server path through
-//! [`Generator::for_dimension`]: the 3×3 biome view, CARVERS, primed heightmaps and
-//! `applyBiomeDecoration`. Once dimensions are wired into the runtime these oracles
-//! should switch to the game's code.
+//! The part of the nether / end oracles that calls the `mc-bamboo-worldgen`
+//! pure functions directly. `gen-world --dimension` and `light-pipeline
+//! --dimension` now run the same code as the game's nether and end hosts;
+//! what remains is the per-source writes of `feature-merge`, the
+//! height-parameterised light engine entry and `dimension-starts`, all on the
+//! real-server path of [`Generator::for_dimension`].
 
 use std::collections::BTreeMap;
 
@@ -27,12 +26,8 @@ use mc_bamboo_worldgen::{
     beardifier::Beardifier,
     chunk::{Generator, Stage},
     dimension::Dimension,
-    feature::{FeatureChunks, FeatureResult, Heightmaps, world::prime_heightmaps},
-    structure::{
-        place_step::{PlaceStats, StructurePlacement},
-        processor::ProcessorLists,
-        world::StructureWorld,
-    },
+    feature::{FeatureChunks, Heightmaps, world::prime_heightmaps},
+    structure::world::StructureWorld,
 };
 
 /// 一个区块到 CARVERS 的结果（真实服务端路径）。
@@ -82,94 +77,6 @@ pub fn carvers_chunk_with(
     })
 }
 
-/// 中心加 8 个邻居到 CARVERS，再跑 `applyBiomeDecoration`。`steps` / `allowed` 同
-/// [`Generator::features`]。
-///
-/// The centre and eight neighbours through CARVERS, then `applyBiomeDecoration`;
-/// `steps` / `allowed` as in [`Generator::features`].
-pub fn features(
-    generator: &Generator<'_>,
-    x: i32,
-    z: i32,
-    steps: i32,
-    allowed: Option<&[String]>,
-) -> Result<FeatureResult, String> {
-    let input = feature_input(generator, x, z)?;
-    generator.features(&input, steps, allowed)
-}
-
-/// 开着结构的 `applyBiomeDecoration`：3×3 每格带自己的 `Beardifier` 跑到 CARVERS，
-/// 中心按 `References` 反查起点、每个 step 先放结构件再放地物。`skip_type` 是对拍改坏
-/// 确认用的「跳过一种结构类型」。
-///
-/// `applyBiomeDecoration` with structures: every cell of the 3×3 runs to CARVERS with
-/// its own `Beardifier`, the centre resolves its referenced starts and each step places
-/// structure pieces before features. `skip_type` drops one structure type for break
-/// confirmation.
-pub fn features_with_structures(
-    world: &StructureWorld<'_>,
-    x: i32,
-    z: i32,
-    steps: i32,
-    allowed: Option<&[String]>,
-    skip_type: Option<&str>,
-) -> Result<(FeatureResult, PlaceStats), String> {
-    let generator = world.generator();
-    let (min_y, height) = generator.level_bounds();
-    let mut blocks = Vec::with_capacity(9);
-    let mut biomes = Vec::with_capacity(9);
-    let mut heights = Vec::with_capacity(9);
-    let mut post_processing = Vec::with_capacity(9);
-    for dz in -1..=1 {
-        for dx in -1..=1 {
-            let beardifier = world.beardifier(x + dx, z + dz)?;
-            let chunk = carvers_chunk_with(generator, x + dx, z + dz, beardifier.as_ref())?;
-            blocks.push(chunk.blocks);
-            biomes.push(chunk.biomes);
-            heights.push(chunk.heights);
-            post_processing.push(chunk.post_processing);
-        }
-    }
-    let input = FeatureChunks {
-        center_x: x,
-        center_z: z,
-        min_y,
-        height,
-        blocks: blocks.try_into().map_err(|_| "9 chunks")?,
-        biomes: biomes.try_into().map_err(|_| "9 chunks")?,
-        heights: heights.try_into().map_err(|_| "9 chunks")?,
-        post_processing: post_processing.try_into().map_err(|_| "9 chunks")?,
-    };
-    let groups = world.placement_groups(x, z)?;
-    let lists = processor_lists()?;
-    let mut placement =
-        StructurePlacement::new(groups.step_structures(), lists.clone(), generator.seed());
-    if let Some(skip) = skip_type {
-        placement.skip_type(skip);
-    }
-    let (result, stats) =
-        generator.features_with_structures(&input, steps, allowed, Some(&placement))?;
-    Ok((result, stats.unwrap_or_default()))
-}
-
-/// `processor_list` 注册表，全进程解析一次。
-/// The `processor_list` registry, parsed once per process.
-fn processor_lists() -> Result<&'static ProcessorLists, String> {
-    static LISTS: std::sync::OnceLock<Result<ProcessorLists, String>> = std::sync::OnceLock::new();
-    LISTS
-        .get_or_init(|| {
-            let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
-            ProcessorLists::parse(
-                worldgen
-                    .raw()
-                    .get("processor_list")
-                    .ok_or("missing processor_list")?,
-            )
-        })
-        .as_ref()
-        .map_err(Clone::clone)
-}
-
 /// `applyBiomeDecoration` 的输入：9 个 CARVERS 区块（`dz` 外、`dx` 内）。
 ///
 /// The `applyBiomeDecoration` input: nine CARVERS chunks (`dz` outer, `dx` inner).
@@ -198,103 +105,6 @@ pub fn feature_input(generator: &Generator<'_>, x: i32, z: i32) -> Result<Featur
         heights: heights.try_into().map_err(|_| "9 chunks")?,
         post_processing: post_processing.try_into().map_err(|_| "9 chunks")?,
     })
-}
-
-/// 中心 3×3 跑完 FEATURES 的方块：25 个来源中心各在干净的 3×3 CARVERS 上跑一次
-/// `applyBiomeDecoration`，记下它写进中心 3×3 每格的变化，再按游戏完工组装的固定先后
-/// （目标自己最先，其余 slot 升序，同格先写的赢）落到干净地形上。和
-/// `ChunkgenOracle.writeLightPipeline` 同一个口径。
-///
-/// The centre 3×3 after FEATURES: each of the 25 source centres runs
-/// `applyBiomeDecoration` on a clean 3×3 of CARVERS chunks, its changes to the centre
-/// 3×3 are recorded, then applied over the clean terrain in the game's fixed assembly
-/// order (the target first, then ascending slots, first writer wins), exactly like
-/// `ChunkgenOracle.writeLightPipeline`.
-pub fn post_features_3x3(
-    generator: &Generator<'_>,
-    x: i32,
-    z: i32,
-) -> Result<Vec<Vec<Vec<u32>>>, String> {
-    const RADIUS: i32 = 3;
-    const SIZE: i32 = RADIUS * 2 + 1;
-    let (min_y, height) = generator.level_bounds();
-    let mut area = Vec::with_capacity((SIZE * SIZE) as usize);
-    for dz in -RADIUS..=RADIUS {
-        for dx in -RADIUS..=RADIUS {
-            area.push(carvers_chunk(generator, x + dx, z + dz)?);
-        }
-    }
-    let at = |dx: i32, dz: i32| ((dz + RADIUS) * SIZE + dx + RADIUS) as usize;
-    // [目标][来源 slot] → (层, 格, 状态)。
-    // [target][source slot] → (layer, cell, state).
-    let mut writes: Vec<Vec<Vec<(usize, usize, u32)>>> = vec![vec![Vec::new(); 9]; 9];
-    for sz in -2..=2 {
-        for sx in -2..=2 {
-            let mut blocks = Vec::with_capacity(9);
-            let mut biomes = Vec::with_capacity(9);
-            let mut heights = Vec::with_capacity(9);
-            let mut post = Vec::with_capacity(9);
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    let chunk = &area[at(sx + dx, sz + dz)];
-                    blocks.push(chunk.blocks.clone());
-                    biomes.push(chunk.biomes.clone());
-                    heights.push(chunk.heights);
-                    post.push(chunk.post_processing.clone());
-                }
-            }
-            let input = FeatureChunks {
-                center_x: x + sx,
-                center_z: z + sz,
-                min_y,
-                height,
-                blocks: blocks.try_into().map_err(|_| "9 chunks")?,
-                biomes: biomes.try_into().map_err(|_| "9 chunks")?,
-                heights: heights.try_into().map_err(|_| "9 chunks")?,
-                post_processing: post.try_into().map_err(|_| "9 chunks")?,
-            };
-            let result = generator.features(&input, (1 << 11) - 1, None)?;
-            if result.unsupported {
-                return Err(format!(
-                    "source ({},{}) reported unsupported features",
-                    x + sx,
-                    z + sz
-                ));
-            }
-            for (view, after) in result.blocks.iter().enumerate() {
-                let tdx = sx + view as i32 % 3 - 1;
-                let tdz = sz + view as i32 / 3 - 1;
-                if tdx.abs() > 1 || tdz.abs() > 1 {
-                    continue;
-                }
-                let target = ((tdz + 1) * 3 + tdx + 1) as usize;
-                let slot = ((sz - tdz + 1) * 3 + (sx - tdx + 1)) as usize;
-                let clean = &area[at(tdx, tdz)].blocks;
-                for (layer, (after, before)) in after.iter().zip(clean).enumerate() {
-                    for (cell, (&after, &before)) in after.iter().zip(before).enumerate() {
-                        if after != before {
-                            writes[target][slot].push((layer, cell, after));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut out = Vec::with_capacity(9);
-    for (target, slots) in writes.iter().enumerate() {
-        let tdx = target as i32 % 3 - 1;
-        let tdz = target as i32 / 3 - 1;
-        let mut blocks = area[at(tdx, tdz)].blocks.clone();
-        // 反向应用，让「中心 4 最先，其余 slot 升序」的先写者留下。
-        // Apply in reverse so the first writer (centre 4, then ascending slots) stays.
-        for slot in [8, 7, 6, 5, 3, 2, 1, 0, 4] {
-            for &(layer, cell, state) in &slots[slot] {
-                blocks[layer][cell] = state;
-            }
-        }
-        out.push(blocks);
-    }
-    Ok(out)
 }
 
 /// 一个来源中心在干净 3×3 上跑 FEATURES 时写进目标区块的东西。
@@ -389,71 +199,6 @@ pub fn source_writes_into(
     Ok(out)
 }
 
-/// 六张高度图的逐列 `getFirstAvailable`，下标按官方 `Heightmap.getIndex(x, z) = x + z*16`。
-///
-/// The six heightmaps' per-column `getFirstAvailable`, indexed like vanilla
-/// `Heightmap.getIndex(x, z) = x + z*16`.
-pub fn heightmap_columns(heights: &Heightmaps) -> BTreeMap<&'static str, Vec<i32>> {
-    let maps: [(&'static str, &[i32; 256]); 6] = [
-        ("WORLD_SURFACE_WG", &heights.world_surface_wg),
-        ("WORLD_SURFACE", &heights.world_surface),
-        ("OCEAN_FLOOR_WG", &heights.ocean_floor_wg),
-        ("OCEAN_FLOOR", &heights.ocean_floor),
-        ("MOTION_BLOCKING", &heights.motion_blocking),
-        (
-            "MOTION_BLOCKING_NO_LEAVES",
-            &heights.motion_blocking_no_leaves,
-        ),
-    ];
-    maps.into_iter()
-        .map(|(key, map)| {
-            let mut columns = vec![0; 256];
-            for x in 0..16 {
-                for z in 0..16 {
-                    // `Heightmaps` 存最高那格的 y（下标 `x*16+z`），`getFirstAvailable` 是 y+1。
-                    // `Heightmaps` holds the top cell's y (index `x*16+z`);
-                    // `getFirstAvailable` is y + 1.
-                    columns[x + z * 16] = map[x * 16 + z] + 1;
-                }
-            }
-            (key, columns)
-        })
-        .collect()
-}
-
-/// 四张 FINAL 高度图存档用的打包位流：`SimpleBitStorage`，每格
-/// `ceillog2(height + 1)` 位，存 `getFirstAvailable - minY`，一个 long 里放
-/// `64 / bits` 格（不跨 long）。
-///
-/// The saved packed words of the four FINAL heightmaps: a `SimpleBitStorage` with
-/// `ceillog2(height + 1)` bits per cell holding `getFirstAvailable - minY`, `64 / bits`
-/// cells per long (never straddling).
-pub fn final_heightmap_words(
-    heights: &Heightmaps,
-    min_y: i32,
-    height: i32,
-) -> BTreeMap<&'static str, Vec<u64>> {
-    let bits = 32 - (height as u32).leading_zeros();
-    let per_long = (64 / bits) as usize;
-    let columns = heightmap_columns(heights);
-    [
-        "WORLD_SURFACE",
-        "OCEAN_FLOOR",
-        "MOTION_BLOCKING",
-        "MOTION_BLOCKING_NO_LEAVES",
-    ]
-    .into_iter()
-    .map(|key| {
-        let mut words = vec![0_u64; 256_usize.div_ceil(per_long)];
-        for (index, &value) in columns[key].iter().enumerate() {
-            let stored = (value - min_y) as u64;
-            words[index / per_long] |= stored << ((index % per_long) as u32 * bits);
-        }
-        (key, words)
-    })
-    .collect()
-}
-
 /// 按维度的 `DimensionType` 核对 Java header 里的区块高度。
 ///
 /// Check the Java header's chunk height against the dimension's `DimensionType`.
@@ -521,7 +266,7 @@ pub fn dimension_light(
             dimension.name()
         ));
     }
-    light_cells(height, kind.has_skylight, &light)
+    light_cells_in(height, kind.has_skylight, &light)
         .map_err(|error| format!("{} ({x},{z}): column: {error}", dimension.name()))
 }
 
@@ -533,7 +278,7 @@ pub fn dimension_light(
 /// `None`-section sky fallback; 0 without sky light) and read every cell's sky / block
 /// light, `y` from `min_y`. Reading light only looks at the light sections, so the
 /// block sections are all air.
-fn light_cells(
+pub fn light_cells_in(
     height: LevelHeight,
     has_skylight: bool,
     light: &GeneratedLight,
@@ -688,19 +433,4 @@ pub fn starts_cli(options: &[&str]) -> Result<(), String> {
         println!("wrote {} chunks to {path}", lines.len());
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 256 格高的区块每格 9 位，一个 long 放 7 格，共 37 个 long。
-    /// A 256-tall chunk packs 9 bits per cell, 7 cells per long, 37 longs.
-    #[test]
-    fn packs_nine_bit_heightmaps() {
-        let heights = Heightmaps::new(0);
-        let words = final_heightmap_words(&heights, 0, 256);
-        assert_eq!(words["WORLD_SURFACE"].len(), 37);
-        assert!(words["WORLD_SURFACE"].iter().all(|&word| word == 0));
-    }
 }

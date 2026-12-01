@@ -372,11 +372,12 @@ impl World {
                 random,
             )
             .unwrap_or_else(|_| panic!("tick 边界上搬不走玩家 {id:?}"));
-        // 小岛里只有这名玩家（没有区块、没有实体）：直接改成目标维度。
+        // 小岛里只有这名玩家（没有区块、没有实体）：改成目标维度，区块表和 POI 表按目标维度的
+        // 高度和天空光重建，才能并进目标维度的岛。
         // The carrier holds only this player (no chunks, no entities):
-        // relabel it to the target dimension.
-        carrier.region.dim = to_dim;
-        carrier.region.facts = mc_bamboo_data::dimension::DimensionFacts::of(to_dim);
+        // relabel it to the target dimension, rebuilding its chunk and POI
+        // tables at that dimension's height and sky light so it can merge.
+        crate::island::relabel_dimension(&mut carrier.region, to_dim);
         let target = self.islands.ensure(to, origin);
         let delta = target.region.tick.game_time() - carrier.region.tick.game_time();
         target.absorb_island_boxed(carrier, delta);

@@ -90,9 +90,11 @@ pub(crate) fn prepare_ticking_chunks(region: &mut Region) {
     let broken = oracle_break::current();
     for pos in pending {
         if region.chunks.is_loaded(pos) {
+            let chunk = region.chunks.chunk(pos);
             let marks = crate::worldgen::post_processing_from_archive(
-                region.chunks.chunk(pos).archive(),
+                chunk.archive(),
                 pos,
+                chunk.height().min_y(),
             );
             if !marks.is_empty() {
                 let effects = {

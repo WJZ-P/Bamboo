@@ -2,7 +2,7 @@
 //!
 //! `ChunkgenOracle.java --through carvers` 在 JVM 里把一批（种子，区块）跑到
 //! `terrain`（CARVERS），输出 quart 群系和方块。Bamboo 侧不直接调 `mc-bamboo-worldgen`，
-//! 而是调 `mc-bamboo-game::worldgen::generate_chunk` —— 也就是 `OverworldGenerator`
+//! 而是调 `mc-bamboo-game::worldgen::generate_chunk` —— 也就是 `NoiseGenerator`
 //! 在游戏里走 `Staged` 流水线时用的同一份纯函数，外加把结果组装成 `RegionColumn`
 //! 的那一步。两边逐 quart 格、逐方块比较，0 不一致才算过。
 //!
@@ -11,10 +11,10 @@
 //! 结构起点 / 引用 / 结构件。光照、生成期刷怪不在这个对拍里，另见 `gen-light`。
 //! `--level-type` 把 `normal` / `large_biomes` / `amplified` 三种噪声世界逐个对拍，
 //! 每条路径（CARVERS、地物、结构覆盖）都必须用选中的同一份 settings。
-//! `--dimension nether|end` 让 Java 侧照 `LevelStem` 建下界 / 末地生成器；游戏层还
-//! 没有这两个维度，Bamboo 侧改用 `mc-bamboo-worldgen` 的同一条真实服务端路径
-//! （见 `dimension_gen`），比较项不变：群系、方块、六张高度图和打包位流、方块实体、
-//! `PostProcessing`。
+//! `--dimension nether|end` 让 Java 侧照 `LevelStem` 建下界 / 末地生成器，Bamboo 侧调游戏里
+//! 下界、末地宿主跑的同一份代码（`worldgen::generate_chunk`、`game_features_with_stats`、
+//! `structure_data`，配置带维度），比较项不变：群系、方块、六张高度图和打包位流、方块实体、
+//! `PostProcessing`、生成期实体和刷怪。
 //!
 //! `gen-world`: compare vanilla generation against the SAME code the game runs.
 //! `ChunkgenOracle.java` emits quart biomes and blocks for a set of (seed, chunk)
@@ -40,7 +40,6 @@ use mc_bamboo_game::{
 };
 use mc_bamboo_worldgen::{
     chunk::Generator, dimension::Dimension, feature::state::state_from_official_name,
-    structure::world::StructureWorld,
 };
 use serde_json::Value;
 
@@ -331,11 +330,10 @@ impl Options {
         if options.dimension.is_some() && options.level_type != LevelType::Normal {
             return Err("--level-type only applies to the overworld".to_owned());
         }
-        // 下界 / 末地的结构走 worldgen 的 `StructureWorld`（游戏层只有主世界）；逐类型
-        // 改坏 / 高度图改坏 / 地物覆盖统计仍只有主世界路径。
-        // Nether / end structures run through worldgen's `StructureWorld` (the game layer
-        // is overworld-only); the per-type / heightmap breaks and feature coverage remain
-        // overworld-only.
+        // 下界 / 末地走游戏里这个维度的生成代码；逐类型改坏 / 高度图改坏 / 地物覆盖统计仍只有
+        // 主世界路径。
+        // Nether / end run the game's code for that dimension; the per-type /
+        // heightmap breaks and feature coverage remain overworld-only.
         if options.dimension.is_some()
             && (options.break_type.is_some()
                 || options.break_heightmap.is_some()
@@ -466,7 +464,6 @@ pub fn run_with_queries(
         official_checks: 0,
         dimension: options.dimension,
         generators: HashMap::new(),
-        structure_worlds: HashMap::new(),
     };
     let read = report.read_lines(BufReader::new(stdout));
     if read.is_err() {
@@ -531,14 +528,11 @@ struct Report {
     feature_kinds: Vec<String>,
     header_ok: bool,
     official_checks: u64,
-    /// `--dimension nether|end`：Bamboo 侧走 `dimension_gen`。
+    /// `--dimension nether|end`：Bamboo 侧走游戏里这个维度的生成代码。
     dimension: Option<Dimension>,
-    /// 按种子缓存的维度生成器（只在 `dimension` 为 `Some` 时用）。
+    /// 按种子缓存的维度生成器（只给生成期刷怪的对拍用）。
+    /// Per-seed dimension generators (only for the generation-spawn comparison).
     generators: HashMap<i64, Generator<'static>>,
-    /// 开结构时按种子缓存的维度结构状态（生成器泄漏成 `'static`，进程只活一次对拍）。
-    /// Per-seed dimension structure state in structures mode (the generator is leaked to
-    /// `'static`; the process lives for one comparison).
-    structure_worlds: HashMap<i64, StructureWorld<'static>>,
 }
 
 /// 覆盖行要比的起点和引用（游戏层或维度结构状态给出）。
@@ -546,6 +540,26 @@ struct Report {
 struct CoverageData {
     starts: mc_bamboo_worldgen::structure::pipeline::WorldStructureStarts,
     references: mc_bamboo_worldgen::structure::References,
+}
+
+/// `--dimension nether|end` 的游戏配置：同一个种子的世界里这个维度的生成配置（世界类型只管
+/// 主世界，这里随便给 `normal`）。
+///
+/// The game config for `--dimension nether|end`: this dimension's generation
+/// config in a world of the same seed (the level type only shapes the
+/// overworld).
+fn dimension_config(dimension: Dimension, seed: i64, structures: bool) -> WorldGenConfig {
+    WorldGenConfig {
+        seed,
+        level_type: LevelType::Normal,
+        generate_structures: structures,
+        ..WorldGenConfig::default()
+    }
+    .for_dimension(match dimension {
+        Dimension::Overworld => mc_bamboo_core::DimId::Overworld,
+        Dimension::Nether => mc_bamboo_core::DimId::Nether,
+        Dimension::End => mc_bamboo_core::DimId::End,
+    })
 }
 
 /// `--through features`、结构覆盖、结构件覆盖三条路径共用一份生成配置；
@@ -734,25 +748,6 @@ impl Report {
             }
         };
         Ok(generator)
-    }
-
-    /// 开结构时的维度结构状态，按种子缓存。
-    /// The dimension structure state in structures mode, cached per seed.
-    fn structure_world(
-        &mut self,
-        dimension: Dimension,
-        seed: i64,
-    ) -> Result<&StructureWorld<'static>, String> {
-        match self.structure_worlds.entry(seed) {
-            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let worldgen = mc_bamboo_worldgen::Worldgen::shared()?;
-                let generator: &'static Generator<'static> = Box::leak(Box::new(
-                    Generator::for_dimension(worldgen, dimension, seed)?,
-                ));
-                Ok(entry.insert(StructureWorld::new(worldgen, generator, dimension)?))
-            }
-        }
     }
 
     fn on_carvers(&mut self, value: &Value) -> Result<(), String> {
@@ -993,6 +988,8 @@ impl Report {
                 post_processing: Vec::new(),
                 block_entities: Vec::new(),
                 entities: Vec::new(),
+                dimension: mc_bamboo_core::DimId::Overworld,
+                entity_tags: Vec::new(),
             };
             compare_blocks_exact(
                 &mut self.stats,
@@ -1043,23 +1040,18 @@ impl Report {
             .get("blocks")
             .and_then(Value::as_array)
             .ok_or("carvers line missing blocks")?;
-        let break_self_test = self.break_self_test;
-        let generator = self.dimension_generator(dimension, seed)?;
-        let (min_y, height) = generator.level_bounds();
-        let mut chunk = crate::dimension_gen::carvers_chunk(generator, x, z)
+        // 游戏里下界、末地宿主的生成器跑的就是这一份（`NoiseGenerator` 的 `terrain` 阶段）。
+        // The very code the game's nether / end hosts run (`NoiseGenerator`'s
+        // `terrain` stage).
+        let config = dimension_config(dimension, seed, false);
+        let mut generated = mc_bamboo_game::worldgen::generate_chunk(&config, x, z)
             .map_err(|error| format!("{} seed {seed} ({x},{z}): {error}", dimension.name()))?;
-        if break_self_test {
-            chunk.blocks[0][0] = mc_bamboo_data::blocks::LAVA;
-            chunk.heights.world_surface[0] += 1;
+        if self.break_self_test {
+            generated.blocks[0][0] = mc_bamboo_data::blocks::LAVA;
+            if let Some(surface) = generated.heightmaps.get_mut("WORLD_SURFACE") {
+                surface[0] += 1;
+            }
         }
-        let generated = GeneratedChunk {
-            heightmaps: crate::dimension_gen::heightmap_columns(&chunk.heights),
-            blocks: chunk.blocks,
-            biomes: chunk.biomes,
-            post_processing: Vec::new(),
-            block_entities: Vec::new(),
-            entities: Vec::new(),
-        };
         self.stats.chunks += 1;
         compare_biomes(&mut self.stats, seed, x, z, biomes, &generated);
         compare_blocks(
@@ -1080,7 +1072,8 @@ impl Report {
             .get("heightmap_words")
             .and_then(Value::as_object)
             .ok_or("carvers line missing heightmap_words")?;
-        let ours = crate::dimension_gen::final_heightmap_words(&chunk.heights, min_y, height);
+        let ours = mc_bamboo_game::worldgen::final_heightmap_words(&generated)
+            .map_err(|error| format!("cannot assemble column seed {seed} ({x},{z}): {error}"))?;
         compare_heightmap_words(&mut self.stats, seed, x, z, words, &ours);
         Ok(())
     }
@@ -1104,24 +1097,32 @@ impl Report {
         };
         let steps = self.steps;
         let break_self_test = self.break_self_test;
-        let (mut result, (min_y, height)) = if self.structures {
-            let skip = self.break_structure.clone();
-            let world = self.structure_world(dimension, seed)?;
-            let bounds = world.generator().level_bounds();
-            let (result, stats) = crate::dimension_gen::features_with_structures(
-                world,
-                x,
-                z,
-                steps,
-                selectors.as_deref(),
-                skip.as_deref(),
+        // 游戏里下界、末地宿主的 `features` 阶段跑的就是这一份：游戏的结构状态
+        // （`WorldStructureState::for_dimension`、这个维度的群系源）、带 Beardifier 的地形缓存和
+        // 结构放置。
+        // The very code the game's nether / end hosts run at `features`: the
+        // game's structure state (`WorldStructureState::for_dimension`, this
+        // dimension's biome source), the Beardifier-aware terrain cache and
+        // structure placement.
+        let config = dimension_config(dimension, seed, self.structures);
+        let level = config.level_height();
+        let (min_y, height) = (level.min_y(), level.height());
+        let skip = self.break_structure.clone();
+        let (mut result, stats) = mc_bamboo_game::worldgen_features::game_features_with_stats(
+            &config,
+            x,
+            z,
+            selectors.as_deref(),
+            steps,
+            skip.as_deref(),
+        )
+        .map_err(|error| {
+            format!(
+                "{} features seed {seed} ({x},{z}): {error}",
+                dimension.name()
             )
-            .map_err(|error| {
-                format!(
-                    "{} features seed {seed} ({x},{z}): {error}",
-                    dimension.name()
-                )
-            })?;
+        })?;
+        if self.structures {
             if stats.unsupported_pieces > 0 {
                 return Err(format!(
                     "{} features seed {seed} ({x},{z}): {} unsupported structure pieces",
@@ -1135,20 +1136,7 @@ impl Report {
                 total.0 += *pieces as u64;
                 total.1 += blocks as u64;
             }
-            (result, bounds)
-        } else {
-            let generator = self.dimension_generator(dimension, seed)?;
-            let bounds = generator.level_bounds();
-            let result =
-                crate::dimension_gen::features(generator, x, z, steps, selectors.as_deref())
-                    .map_err(|error| {
-                        format!(
-                            "{} features seed {seed} ({x},{z}): {error}",
-                            dimension.name()
-                        )
-                    })?;
-            (result, bounds)
-        };
+        }
         if result.unsupported {
             return Err(format!(
                 "{} features seed {seed} ({x},{z}): bamboo reported unsupported features",
@@ -1156,16 +1144,11 @@ impl Report {
             ));
         }
         if let Some(official) = value_gen_spawn {
-            if !self.structure_worlds.contains_key(&seed) {
-                self.dimension_generator(dimension, seed)?;
-            }
-            let generator = match self.structure_worlds.get(&seed) {
-                Some(world) => world.generator(),
-                None => self
-                    .generators
-                    .get(&seed)
-                    .ok_or("missing dimension generator")?,
-            };
+            self.dimension_generator(dimension, seed)?;
+            let generator = self
+                .generators
+                .get(&seed)
+                .ok_or("missing dimension generator")?;
             compare_gen_spawn(
                 &mut self.stats,
                 (seed, x, z),
@@ -1206,6 +1189,8 @@ impl Report {
                 post_processing: Vec::new(),
                 block_entities: Vec::new(),
                 entities: Vec::new(),
+                dimension: mc_bamboo_core::DimId::Overworld,
+                entity_tags: Vec::new(),
             };
             compare_blocks_exact(
                 &mut self.stats,
@@ -1251,12 +1236,13 @@ impl Report {
     fn on_coverage(&mut self, value: &Value) -> Result<(), String> {
         let (seed, x, z) = line_key(value)?;
         let data = if let Some(dimension) = self.dimension {
-            let world = self.structure_world(dimension, seed)?;
-            let starts = world.starts(x, z)?;
-            let references = world.references(x, z)?;
+            let config = dimension_config(dimension, seed, true);
+            let data = mc_bamboo_game::worldgen_structures::structure_data(&config, x, z).map_err(
+                |error| format!("game structure_data failed for ({seed},{x},{z}): {error}"),
+            )?;
             CoverageData {
-                starts: (*starts).clone(),
-                references,
+                starts: (*data.starts).clone(),
+                references: data.references,
             }
         } else {
             let config = game_config_for_features(self.level_type, seed);
@@ -2439,6 +2425,8 @@ mod tests {
             post_processing: Vec::new(),
             block_entities: Vec::new(),
             entities: Vec::new(),
+            dimension: mc_bamboo_core::DimId::Overworld,
+            entity_tags: Vec::new(),
         };
         let palette = vec![Value::String("Block{minecraft:stone}".to_owned())];
         let indices: Vec<Value> = (0..256).map(|_| Value::from(0u64)).collect();
@@ -2464,6 +2452,8 @@ mod tests {
             post_processing: Vec::new(),
             block_entities: Vec::new(),
             entities: Vec::new(),
+            dimension: mc_bamboo_core::DimId::Overworld,
+            entity_tags: Vec::new(),
         };
         let sections = vec![vec!["minecraft:desert".to_owned(); 64]];
         let mut stats = Stats::default();
@@ -2486,6 +2476,8 @@ mod tests {
             post_processing: Vec::new(),
             block_entities: Vec::new(),
             entities: Vec::new(),
+            dimension: mc_bamboo_core::DimId::Overworld,
+            entity_tags: Vec::new(),
         };
         let mut columns = serde_json::Map::new();
         for key in mc_bamboo_game::worldgen::HEIGHTMAP_KEYS {

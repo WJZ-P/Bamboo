@@ -139,12 +139,14 @@ impl CompactTerrain {
                 .collect(),
             layers: chunk.blocks.len(),
             rest: GeneratedChunk {
+                dimension: chunk.dimension,
                 blocks: Vec::new(),
                 biomes: chunk.biomes.clone(),
                 heightmaps: chunk.heightmaps.clone(),
                 post_processing: chunk.post_processing.clone(),
                 block_entities: chunk.block_entities.clone(),
                 entities: chunk.entities.clone(),
+                entity_tags: chunk.entity_tags.clone(),
             },
         }
     }
@@ -158,12 +160,14 @@ impl CompactTerrain {
             blocks.extend((0..layers).map(|layer| decode_layer(section, layer)));
         }
         GeneratedChunk {
+            dimension: self.rest.dimension,
             blocks,
             biomes: self.rest.biomes.clone(),
             heightmaps: self.rest.heightmaps.clone(),
             post_processing: self.rest.post_processing.clone(),
             block_entities: self.rest.block_entities.clone(),
             entities: self.rest.entities.clone(),
+            entity_tags: self.rest.entity_tags.clone(),
         }
     }
 
