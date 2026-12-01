@@ -22,6 +22,7 @@ use uuid::Uuid;
 use super::*;
 use crate::{Outgoing, PlayerSink, container::ContainerEntry, player::Player};
 
+mod craft_recipes;
 mod death;
 mod furnace_take;
 mod named_station;

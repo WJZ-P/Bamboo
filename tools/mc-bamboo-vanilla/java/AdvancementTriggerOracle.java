@@ -125,6 +125,14 @@ public final class AdvancementTriggerOracle {
         "minecraft:filled_bucket|{\"item\":\"minecraft:axolotl_bucket\"}",
         "minecraft:crafter_recipe_crafted|{\"recipes\":\"minecraft:crafter\"}",
         "minecraft:crafter_recipe_crafted|{\"recipes\":\"minecraft:stick\"}",
+        // 工作台 / 锻造台的 `recipe_crafted`：配方 ID 加上那一刻的相关物品（空格是空气）。
+        // The crafting table / smithing `recipe_crafted`: the recipe id plus the relevant
+        // items at that moment (empty cells are air).
+        "minecraft:recipe_crafted|{\"recipe_id\":\"minecraft:decorated_pot\",\"ingredients\":[\"minecraft:air\",\"minecraft:angler_pottery_sherd\",\"minecraft:air\",\"minecraft:archer_pottery_sherd\",\"minecraft:air\",\"minecraft:arms_up_pottery_sherd\",\"minecraft:air\",\"minecraft:blade_pottery_sherd\",\"minecraft:air\"]}",
+        "minecraft:recipe_crafted|{\"recipe_id\":\"minecraft:decorated_pot\",\"ingredients\":[\"minecraft:air\",\"minecraft:brick\",\"minecraft:air\",\"minecraft:archer_pottery_sherd\",\"minecraft:air\",\"minecraft:brick\",\"minecraft:air\",\"minecraft:blade_pottery_sherd\",\"minecraft:air\"]}",
+        "minecraft:recipe_crafted|{\"recipe_id\":\"minecraft:bolt_armor_trim_smithing_template_smithing_trim\",\"ingredients\":[\"minecraft:bolt_armor_trim_smithing_template\",\"minecraft:iron_chestplate\",\"minecraft:iron_ingot\"]}",
+        "minecraft:recipe_crafted|{\"recipe_id\":\"minecraft:silence_armor_trim_smithing_template_smithing_trim\",\"ingredients\":[\"minecraft:silence_armor_trim_smithing_template\",\"minecraft:iron_chestplate\",\"minecraft:iron_ingot\"]}",
+        "minecraft:recipe_crafted|{\"recipe_id\":\"minecraft:oak_planks\",\"ingredients\":[\"minecraft:oak_log\",\"minecraft:air\",\"minecraft:air\",\"minecraft:air\"]}",
         // 治疗僵尸村民：官方 `CuredZombieVillagerTrigger` 的判据带 zombie / villager
         // 实体谓词；这里给一组满足、一组不满足的输入。
         // Curing a zombie villager: the official trigger has zombie / villager
@@ -350,6 +358,8 @@ public final class AdvancementTriggerOracle {
                             PLAYER, stack(event, "item"), contextOf(event, "entity"));
                 case "minecraft:crafter_recipe_crafted":
                     return crafter(instance, event);
+                case "minecraft:recipe_crafted":
+                    return recipeCrafted(instance, event);
                 case "minecraft:cured_zombie_villager":
                     return callBool(instance, "matches",
                             new Class<?>[]{LootContext.class, LootContext.class},
@@ -540,6 +550,22 @@ public final class AdvancementTriggerOracle {
     }
 
     /** `RecipeCraftedTrigger$TriggerInstance.matches(recipeId, ingredients)` 是私有方法。 */
+    /** `RecipeCraftedTrigger$TriggerInstance.matches(recipe, items)`：物品按注册名现造。 */
+    private static boolean recipeCrafted(Object instance, JsonObject event) throws Exception {
+        ResourceKey<?> key = ResourceKey.create(Registries.RECIPE,
+                Identifier.parse(event.get("recipe_id").getAsString()));
+        List<ItemStack> items = new ArrayList<>();
+        for (JsonElement element : event.getAsJsonArray("ingredients")) {
+            items.add(new ItemStack(BuiltInRegistries.ITEM.getValue(
+                    Identifier.parse(element.getAsString()))));
+        }
+        Method matches = instance.getClass().getDeclaredMethod("matches",
+                ResourceKey.class, List.class);
+        matches.setAccessible(true);
+        return (boolean) matches.invoke(instance, key, items)
+                && playerConditionMatches(instance);
+    }
+
     private static boolean crafter(Object instance, JsonObject event) throws Exception {
         String recipe = event.get("recipes").getAsString();
         ResourceKey<?> key = ResourceKey.create(Registries.RECIPE,
