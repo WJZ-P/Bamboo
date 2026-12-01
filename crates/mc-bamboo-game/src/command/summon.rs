@@ -111,6 +111,8 @@ fn summon(
             | "minecraft:command_block_minecart"
             | "minecraft:falling_block"
             | "minecraft:area_effect_cloud"
+            | "minecraft:small_fireball"
+            | "minecraft:fireball"
     ) {
         return summon_archived(region, id, &entity, position, nbt);
     }

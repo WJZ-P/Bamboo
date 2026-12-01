@@ -113,6 +113,7 @@ fn origin(region: &Region, kind: &EntityKind) -> Option<Target> {
         EntityKind::SplashPotion(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::AreaEffectCloud(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::SmallFireball(entity) => (entity.owner, entity.owner_uuid),
+        EntityKind::LargeFireball(entity) => (entity.core.owner, entity.core.owner_uuid),
         EntityKind::EvokerFangs(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::WindCharge(entity) => (entity.owner, entity.owner_uuid),
         EntityKind::WitherSkull(entity) => (entity.owner, entity.owner_uuid),

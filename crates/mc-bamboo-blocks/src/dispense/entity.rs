@@ -547,6 +547,7 @@ fn fire_charge(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemS
         owner: None,
         owner_uuid: None,
         item: stack.clone(),
+        rotation: None,
     };
     world.spawn_small_fireball(&shot);
     Shot::with_event(without_one(&stack), 1018)

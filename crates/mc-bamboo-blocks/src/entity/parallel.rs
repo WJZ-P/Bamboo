@@ -546,6 +546,10 @@ impl BlockView for ParallelBlockView<'_> {
         self.inner.clip_collider(from, to, context)
     }
 
+    fn clip_visual(&self, from: Vec3, to: Vec3) -> Option<BlockHit> {
+        self.inner.clip_visual(from, to)
+    }
+
     fn is_face_sturdy(&self, pos: BlockPos, face: Direction, support: SupportType) -> bool {
         self.inner.is_face_sturdy(pos, face, support)
     }
@@ -640,6 +644,10 @@ impl BlockView for ParallelBlockView<'_> {
         self.inner.for_each_player(visit)
     }
 
+    fn player_by_uid(&self, uid: EntityUid) -> Option<PlayerView> {
+        self.inner.player_by_uid(uid)
+    }
+
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
         self.inner.entity_team(uuid)
     }
@@ -704,12 +712,24 @@ impl BlockView for ParallelBlockView<'_> {
         self.inner.is_raining_at(pos)
     }
 
+    fn raid_at(&self, pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
+        self.inner.raid_at(pos)
+    }
+
     fn precipitates_at(&self, pos: BlockPos) -> bool {
         self.inner.precipitates_at(pos)
     }
 
     fn is_thundering(&self) -> bool {
         self.inner.is_thundering()
+    }
+
+    fn cloud_height(&self) -> f32 {
+        self.inner.cloud_height()
+    }
+
+    fn is_in_clouds(&self, y: f64, height: f32) -> bool {
+        self.inner.is_in_clouds(y, height)
     }
 
     fn snow_golem_melts(&self, pos: BlockPos) -> bool {

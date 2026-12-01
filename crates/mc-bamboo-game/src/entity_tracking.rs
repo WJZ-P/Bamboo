@@ -965,6 +965,10 @@ pub enum KindData {
     /// A small fireball: `add_entity` data uses the owner id; metadata carries the burning flag
     /// and `DATA_ITEM_STACK`.
     SmallFireball(Box<mc_bamboo_blocks::entity::small_fireball::SmallFireballPublic>),
+    /// 大火球：和小火球一样同步。
+    ///
+    /// A large fireball, synced like the small one.
+    LargeFireball(Box<mc_bamboo_blocks::entity::small_fireball::SmallFireballPublic>),
     /// 唤魔者尖牙：没有自己的元数据。
     ///
     /// Evoker fangs, with no metadata of its own.
@@ -1021,7 +1025,9 @@ impl Snapshot {
                 KindPublic::ShulkerBullet(bullet) => bullet.needs_sync,
                 KindPublic::Egg(egg) => egg.needs_sync,
                 KindPublic::SplashPotion(potion) => potion.needs_sync,
-                KindPublic::SmallFireball(fireball) => fireball.needs_sync,
+                KindPublic::SmallFireball(fireball) | KindPublic::LargeFireball(fireball) => {
+                    fireball.needs_sync
+                }
                 KindPublic::WindCharge(charge) => charge.needs_sync,
                 KindPublic::FireworkRocket(firework) => firework.needs_sync,
                 KindPublic::FishingHook(hook) => hook.needs_sync,
@@ -1033,7 +1039,9 @@ impl Snapshot {
                 KindPublic::Arrow(arrow) => arrow.sync_velocity,
                 KindPublic::Egg(egg) => egg.sync_velocity,
                 KindPublic::SplashPotion(potion) => potion.sync_velocity,
-                KindPublic::SmallFireball(fireball) => fireball.sync_velocity,
+                KindPublic::SmallFireball(fireball) | KindPublic::LargeFireball(fireball) => {
+                    fireball.sync_velocity
+                }
                 KindPublic::WindCharge(charge) => charge.sync_velocity,
                 KindPublic::FireworkRocket(firework) => firework.sync_velocity,
                 KindPublic::FishingHook(hook) => hook.sync_velocity,
@@ -1059,7 +1067,9 @@ impl Snapshot {
             KindData::LlamaSpit(spit) => spit.owner.unwrap_or(0),
             KindData::Egg(egg) => egg.owner.unwrap_or(0),
             KindData::SplashPotion(potion) => potion.owner.unwrap_or(0),
-            KindData::SmallFireball(fireball) => fireball.owner.unwrap_or(0),
+            KindData::SmallFireball(fireball) | KindData::LargeFireball(fireball) => {
+                fireball.owner.unwrap_or(0)
+            }
             KindData::WindCharge(charge) => charge.owner.unwrap_or(0),
             KindData::WitherSkull(skull) => skull.owner.unwrap_or(0),
             KindData::ShulkerBullet(bullet) => bullet.owner.unwrap_or(0),
@@ -1104,6 +1114,7 @@ impl KindData {
             KindPublic::SplashPotion(potion) => Self::SplashPotion(potion.clone()),
             KindPublic::AreaEffectCloud(cloud) => Self::AreaEffectCloud(cloud.clone()),
             KindPublic::SmallFireball(fireball) => Self::SmallFireball(fireball.clone()),
+            KindPublic::LargeFireball(fireball) => Self::LargeFireball(fireball.clone()),
             KindPublic::LightningBolt(_) => Self::LightningBolt,
             KindPublic::OminousItemSpawner(stack) => Self::OminousItemSpawner(stack.clone()),
             KindPublic::WindCharge(charge) => Self::WindCharge(*charge),
@@ -1144,6 +1155,7 @@ impl KindData {
                 | Self::LlamaSpit(_)
                 | Self::SplashPotion(_)
                 | Self::SmallFireball(_)
+                | Self::LargeFireball(_)
                 | Self::WindCharge(_)
                 | Self::WitherSkull(_)
                 | Self::ShulkerBullet(_)
@@ -1164,6 +1176,7 @@ impl KindData {
             | Self::SplashPotion(_)
             | Self::AreaEffectCloud(_)
             | Self::SmallFireball(_)
+            | Self::LargeFireball(_)
             | Self::LightningBolt
             | Self::LeashKnot
             | Self::EvokerFangs
@@ -1196,6 +1209,7 @@ impl KindData {
             | Self::SplashPotion(_)
             | Self::AreaEffectCloud(_)
             | Self::SmallFireball(_)
+            | Self::LargeFireball(_)
             | Self::LightningBolt
             | Self::LeashKnot
             | Self::EvokerFangs
@@ -1220,7 +1234,7 @@ impl KindData {
             Self::Egg(egg) => Some(egg.uuid),
             Self::SplashPotion(potion) => Some(potion.uuid),
             Self::AreaEffectCloud(cloud) => Some(cloud.uuid),
-            Self::SmallFireball(fireball) => Some(fireball.uuid),
+            Self::SmallFireball(fireball) | Self::LargeFireball(fireball) => Some(fireball.uuid),
             Self::WindCharge(charge) => Some(charge.uuid),
             Self::WitherSkull(skull) => Some(skull.uuid),
             Self::ShulkerBullet(bullet) => Some(bullet.uuid),
@@ -1242,7 +1256,7 @@ impl KindData {
             Self::LlamaSpit(spit) => Some(spit.pitch),
             Self::Egg(egg) => Some(egg.x_rot),
             Self::SplashPotion(potion) => Some(potion.x_rot),
-            Self::SmallFireball(fireball) => Some(fireball.pitch),
+            Self::SmallFireball(fireball) | Self::LargeFireball(fireball) => Some(fireball.pitch),
             Self::WindCharge(charge) => Some(charge.pitch),
             Self::WitherSkull(skull) => Some(skull.pitch),
             Self::ShulkerBullet(bullet) => Some(bullet.pitch),
@@ -1304,7 +1318,7 @@ impl KindData {
             // 总算非默认值。
             // `Fireball.DATA_ITEM_STACK`: `setItem` always stores a fresh `ItemStack` (no
             // `equals`), so it always counts as non-default.
-            Self::SmallFireball(fireball) => {
+            Self::SmallFireball(fireball) | Self::LargeFireball(fireball) => {
                 let mut data = Vec::new();
                 if fireball.on_fire {
                     data.push(EntityData::SharedFlags(1));
@@ -1905,6 +1919,16 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
             return EntityData::SpiderFlags(0);
         }
     }
+    if kind == mc_bamboo_blocks::entity::mob::MobType::Blaze
+        && index == mc_bamboo_protocol::packet::play::BLAZE_FLAGS
+    {
+        return EntityData::BlazeFlags(0);
+    }
+    if kind == mc_bamboo_blocks::entity::mob::MobType::Ghast
+        && index == mc_bamboo_protocol::packet::play::GHAST_IS_CHARGING
+    {
+        return EntityData::GhastCharging(false);
+    }
     match (index, kind.uses_baby_metadata()) {
         (16, true) => EntityData::Baby(false),
         // 女巫的 index 17 是 `DATA_USING_ITEM`（BOOLEAN），不是僵尸的特殊类型。
@@ -2133,6 +2157,11 @@ fn monster_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> V
         // `Spider.DATA_FLAGS_ID`：缺省 0，攀爬位是第 0 位。
         // `Spider.DATA_FLAGS_ID`: default 0, bit 0 is climbing.
         out.push(EntityData::SpiderFlags(mob.spider_flags));
+    }
+    if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Blaze && mob.blaze_flags != 0 {
+        // `Blaze.DATA_FLAGS_ID`：缺省 0，蓄力位是第 0 位，客户端按它显示着火。
+        // `Blaze.DATA_FLAGS_ID`: default 0; bit 0 is the charge the client renders as fire.
+        out.push(EntityData::BlazeFlags(mob.blaze_flags));
     }
     out
 }
@@ -2616,6 +2645,14 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         return out;
     }
     if water_mob_non_default_data(mob, &mut out) {
+        return out;
+    }
+    if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Ghast {
+        // `Ghast` 不是 `AgeableMob`：`Mob` 之后只有 16 号的 `DATA_IS_CHARGING`。
+        // `Ghast` is no `AgeableMob`: after `Mob` there is only 16, `DATA_IS_CHARGING`.
+        if mob.ghast_charging {
+            out.push(EntityData::GhastCharging(true));
+        }
         return out;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::HappyGhast {

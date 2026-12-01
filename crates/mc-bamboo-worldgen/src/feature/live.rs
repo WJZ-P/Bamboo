@@ -1,4 +1,4 @@
-//! 在正在跑的世界上当场放地物：树苗、杜鹃长树，蘑菇长成巨型蘑菇，骨粉催草方块、苔藓块和菌岩。
+//! 在正在跑的世界上当场放地物：树苗、杜鹃长树，蘑菇长成巨型蘑菇，菌长成巨型菌，骨粉催草方块、苔藓块和菌岩。
 //!
 //! 官方在随机刻和骨粉里直接拿 `ServerLevel` 当 `WorldGenLevel` 传给 `Feature.place`，
 //! 随机源就是 `level.random`。这里照做：[`FeatureWorld::live`] 把读写转给方块层的
@@ -15,7 +15,7 @@
 //! 写不进去；后处理标记和地物写的方块实体 nbt（蜂巢以外）不记。能到这里的地物都碰不到后两条。
 //!
 //! Place features on the running world: saplings and azaleas growing trees, mushrooms
-//! growing huge mushrooms, bone meal on grass, moss and nylium.
+//! growing huge mushrooms, fungi growing huge fungi, bone meal on grass, moss and nylium.
 //!
 //! Vanilla hands its `ServerLevel` to `Feature.place` as the `WorldGenLevel` from random
 //! ticks and bone meal, with `level.random` as the random source. This does the same:
@@ -99,6 +99,11 @@ pub(crate) trait LiveLevel {
     fn update_face(&mut self, cell: Pos, direction: Direction);
     /// `level.scheduleTick(pos, state.getBlock(), delay)`。
     fn schedule_tick(&mut self, x: i32, y: i32, z: i32, state: u32, delay: i32);
+    /// `level.destroyBlock(pos, true)`：掉落、破坏粒子，换成流体方块（标志 3、上限 512）。
+    ///
+    /// `level.destroyBlock(pos, true)`: drops, break particles, then the fluid block (flags
+    /// 3, limit 512).
+    fn destroy_block(&mut self, x: i32, y: i32, z: i32) -> bool;
     /// `level.getBlockEntity(pos, BEEHIVE).isPresent()`。
     fn has_beehive(&self, x: i32, y: i32, z: i32) -> bool;
     /// 每个 `ticks` 一次 `storeBee(Occupant.create(ticks))`。
@@ -186,6 +191,12 @@ impl LiveLevel for LiveWorld<'_, '_> {
             .schedule_tick(block_pos(x, y, z), BlockState(state).block(), delay);
     }
 
+    fn destroy_block(&mut self, x: i32, y: i32, z: i32) -> bool {
+        // 掉落物的位置和速度从 `level.random` 取，交出去再抄回来。
+        // The drops' offsets and velocities come from `level.random`, so hand it over.
+        self.handing_over(|world| world.destroy_block(block_pos(x, y, z), true, DESTROY_LIMIT))
+    }
+
     fn has_beehive(&self, x: i32, y: i32, z: i32) -> bool {
         self.world
             .block_entity::<BeehiveEntity>(block_pos(x, y, z))
@@ -201,6 +212,11 @@ impl LiveLevel for LiveWorld<'_, '_> {
             });
     }
 }
+
+/// `Level.destroyBlock(pos, drop)` 转给四参数版本时的更新上限。
+///
+/// The update limit `Level.destroyBlock(pos, drop)` passes to the four-argument version.
+const DESTROY_LIMIT: u32 = 512;
 
 /// `updateShapeAtEdge(level, 3, ...)` 写回形状时的标志：`3 & ~1`。
 ///
@@ -524,6 +540,8 @@ mod tests {
             "minecraft:moss_patch_bonemeal",
             "minecraft:pale_moss_patch_bonemeal",
             "minecraft:nylium_bonemeal",
+            "minecraft:crimson_fungus_planted",
+            "minecraft:warped_fungus_planted",
             "minecraft:flower_default",
         ] {
             assert!(is_ported(registry, name), "{name}");

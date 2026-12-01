@@ -239,9 +239,45 @@ public final class EntityOracle {
     private static int saveRoundTrips(Official official, Writer out) throws Exception {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
-        for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball")) {
+        for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
+                "blaze", "ghast", "fireball")) {
             net.minecraft.world.entity.Entity entity;
-            if (name.equals("small_fireball")) {
+            if (name.equals("ghast")) {
+                // 恶魂自己只存 `ExplosionPower`（字节）。
+                // A ghast saves only its own `ExplosionPower` (a byte).
+                var ghast = EntityTypes.GHAST.create(level, EntitySpawnReason.COMMAND);
+                ghast.snapTo(1.5, 70.25, -3.5, 37.0F, 12.5F);
+                ghast.setHealth(7.5F);
+                var tag = new net.minecraft.nbt.CompoundTag();
+                tag.putByte("ExplosionPower", (byte) 3);
+                ghast.load(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries,
+                        mergeSave(official, ghast, tag)));
+                entity = ghast;
+            } else if (name.equals("fireball")) {
+                // 大火球：小火球的键再加 `ExplosionPower`；没有主人。
+                // The large fireball: the small fireball's keys plus `ExplosionPower`, no owner.
+                var fireball = new net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball(
+                        EntityTypes.FIREBALL, level);
+                fireball.snapTo(1.5, 70.25, -3.5, 0.0F, 0.0F);
+                fireball.setDeltaMovement(0.3, -0.1, 0.2);
+                fireball.accelerationPower = 0.05;
+                var tag = new net.minecraft.nbt.CompoundTag();
+                tag.putByte("ExplosionPower", (byte) 2);
+                fireball.load(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries,
+                        mergeSave(official, fireball, tag)));
+                entity = fireball;
+            } else if (name.equals("blaze")) {
+                // 烈焰人没有自己的存档字段：只比 `Mob` / `LivingEntity` 的通用键。
+                // Blazes save nothing of their own: only the `Mob` / `LivingEntity` keys.
+                var blaze = EntityTypes.BLAZE.create(level, EntitySpawnReason.COMMAND);
+                blaze.snapTo(1.5, 70.25, -3.5, 37.0F, 12.5F);
+                blaze.setHealth(13.5F);
+                blaze.setDeltaMovement(0.1, -0.2, 0.05);
+                blaze.setPersistenceRequired();
+                entity = blaze;
+            } else if (name.equals("small_fireball")) {
                 var fireball = new net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball(
                         level, 1.5, 70.25, -3.5, new Vec3(0.3, -0.1, 0.2));
                 fireball.setItem(new ItemStack(Items.FIRE_CHARGE));
@@ -288,6 +324,17 @@ public final class EntityOracle {
             cases++;
         }
         return cases;
+    }
+
+    /** 实体当前的存档再盖上几个键，给 `load` 用（只为设私有字段）。 */
+    private static net.minecraft.nbt.CompoundTag mergeSave(Official official,
+            net.minecraft.world.entity.Entity entity, net.minecraft.nbt.CompoundTag extra) {
+        var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        entity.saveWithoutId(output);
+        var tag = output.buildResult();
+        tag.merge(extra);
+        return tag;
     }
 
     private static int sandOnStone(Official official, Writer out) throws Exception {

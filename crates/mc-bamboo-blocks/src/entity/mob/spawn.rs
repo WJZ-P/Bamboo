@@ -588,6 +588,8 @@ fn finalize_spawn_in_group(
             | MobType::Bat
             | MobType::Silverfish
             | MobType::Endermite
+            | MobType::Blaze
+            | MobType::Ghast
     ) {
         super::creeper::finalize_spawn(entity, world.random());
         return;

@@ -674,10 +674,31 @@ pub(crate) fn award_mob_kill(
     blow: Option<i32>,
     victim: i32,
     victim_uuid: [u8; 16],
+    killing_blow: Option<mc_bamboo_blocks::KillingBlow>,
 ) {
     use crate::item_use_stats::{ScoreChange, ScoreKey};
 
     let one = ScoreChange::Add(1);
+    // `ServerPlayer.awardKillScore` 的最后一步：`PLAYER_KILLED_ENTITY.trigger(this, killed,
+    // source)`，给击杀归属的那名玩家。
+    // The last step of `ServerPlayer.awardKillScore`: `PLAYER_KILLED_ENTITY.trigger(this,
+    // killed, source)` for the credited player.
+    if let Some(blow) = killing_blow
+        && let Some(id) = credit.and_then(|uuid| {
+            region
+                .players
+                .iter()
+                .find(|(_, player)| *player.uuid.as_bytes() == uuid)
+                .map(|(id, _)| *id)
+        })
+    {
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:player_killed_entity",
+            crate::advancement_triggers::killed_entity_payload(victim, &blow),
+        );
+    }
     let killer = credit.and_then(|uuid| {
         region
             .players
