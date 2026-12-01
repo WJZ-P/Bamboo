@@ -53,6 +53,7 @@ pub mod fish;
 pub mod fox;
 pub mod fox_goals;
 pub mod frog;
+pub mod ghast;
 pub mod goals;
 pub mod goat;
 mod golem_goals;
@@ -322,13 +323,17 @@ pub enum MobType {
     ///
     /// The `Blaze`: hovering, three-shot small fireballs, hurt by water, fire-immune.
     Blaze,
+    /// 恶魂，`Ghast`：`Mob` 加 `Enemy`，漂浮、蓄力射大火球、防火。
+    ///
+    /// The `Ghast`: a `Mob` and `Enemy` that floats, charges and fires large fireballs.
+    Ghast,
 }
 
 impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 79] = [
+    pub const ALL: [Self; 80] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -408,6 +413,7 @@ impl MobType {
         Self::ArmorStand,
         Self::Wither,
         Self::Blaze,
+        Self::Ghast,
     ];
 
     /// 注册表 ID。
@@ -494,6 +500,7 @@ impl MobType {
             Self::ArmorStand => ids::ARMOR_STAND,
             Self::Wither => ids::WITHER,
             Self::Blaze => ids::BLAZE,
+            Self::Ghast => ids::GHAST,
         }
     }
 
@@ -580,6 +587,7 @@ impl MobType {
             Self::ArmorStand => "minecraft:armor_stand",
             Self::Wither => "minecraft:wither",
             Self::Blaze => "minecraft:blaze",
+            Self::Ghast => "minecraft:ghast",
         }
     }
 
@@ -819,6 +827,9 @@ impl MobType {
             // `EntityTypes.BLAZE`：`sized(0.6F, 1.8F)`，眼高取缺省的 `height * 0.85F`。
             // `EntityTypes.BLAZE`: `sized(0.6F, 1.8F)` with the default eye height.
             (Self::Blaze, _) => (0.6, 1.8, 1.8 * 0.85),
+            // `EntityTypes.GHAST`：`sized(4.0F, 4.0F).eyeHeight(2.6F)`。
+            // `EntityTypes.GHAST`: `sized(4.0F, 4.0F).eyeHeight(2.6F)`.
+            (Self::Ghast, _) => (4.0, 4.0, 2.6),
         }
     }
 
@@ -936,6 +947,7 @@ impl MobType {
                 | Self::ElderGuardian
                 | Self::Creaking
                 | Self::Blaze
+                | Self::Ghast
         ) || self.is_skeleton()
     }
 
@@ -982,6 +994,7 @@ impl MobType {
                 | Self::Ocelot
                 | Self::Cat
                 | Self::Blaze
+                | Self::Ghast
         )
     }
 
@@ -1014,7 +1027,12 @@ impl MobType {
         self.is_monster()
             || matches!(
                 self,
-                Self::Slime | Self::Phantom | Self::SulfurCube | Self::CamelHusk | Self::Creaking
+                Self::Slime
+                    | Self::Phantom
+                    | Self::SulfurCube
+                    | Self::CamelHusk
+                    | Self::Creaking
+                    | Self::Ghast
             )
     }
 
@@ -1090,7 +1108,7 @@ impl MobType {
             && !fish::is_fish(self)
             && !matches!(
                 self,
-                Self::Bat | Self::Phantom | Self::IronGolem | Self::SnowGolem
+                Self::Bat | Self::Phantom | Self::IronGolem | Self::SnowGolem | Self::Ghast
             )
     }
 
@@ -1146,6 +1164,7 @@ impl MobType {
                 self,
                 Self::Bat
                 | Self::Phantom
+                | Self::Ghast
                 | Self::IronGolem
                 | Self::SnowGolem
                 | Self::Villager
@@ -1216,7 +1235,13 @@ impl MobType {
     pub const fn ignores_fall_damage_check(self) -> bool {
         matches!(
             self,
-            Self::Parrot | Self::Bat | Self::Phantom | Self::Bee | Self::HappyGhast | Self::Allay
+            Self::Parrot
+                | Self::Bat
+                | Self::Phantom
+                | Self::Bee
+                | Self::HappyGhast
+                | Self::Allay
+                | Self::Ghast
         )
     }
 
@@ -1287,9 +1312,9 @@ impl MobType {
         if matches!(self, Self::Wither) {
             return 50;
         }
-        // `Phantom` 构造函数里也是 `xpReward = 5`。
-        // The `Phantom` constructor sets `xpReward = 5` as well.
-        if self.is_monster() || matches!(self, Self::Phantom) {
+        // `Phantom` 和 `Ghast` 的构造函数里也是 `xpReward = 5`。
+        // The `Phantom` and `Ghast` constructors set `xpReward = 5` as well.
+        if self.is_monster() || matches!(self, Self::Phantom | Self::Ghast) {
             5
         } else {
             0
@@ -1381,6 +1406,7 @@ impl MobType {
             Self::ArmorStand => "minecraft:entities/armor_stand",
             Self::Wither => "minecraft:entities/wither",
             Self::Blaze => "minecraft:entities/blaze",
+            Self::Ghast => "minecraft:entities/ghast",
         }
     }
 
@@ -1429,6 +1455,11 @@ impl MobType {
         // `Warden.getSoundVolume()` overrides it to 4.0.
         if matches!(self, Self::Warden) {
             return 4.0;
+        }
+        // `Ghast.getSoundVolume()` 覆写成 5.0。
+        // `Ghast.getSoundVolume()` overrides it to 5.0.
+        if matches!(self, Self::Ghast) {
+            return ghast::SOUND_VOLUME;
         }
         if self.is_equine() {
             0.8
@@ -1573,6 +1604,7 @@ impl MobType {
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.ambient"),
             Self::Blaze => Some("minecraft:entity.blaze.ambient"),
+            Self::Ghast => Some("minecraft:entity.ghast.ambient"),
         }
     }
 
@@ -1653,6 +1685,7 @@ impl MobType {
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.hurt"),
             Self::Blaze => Some("minecraft:entity.blaze.hurt"),
+            Self::Ghast => Some("minecraft:entity.ghast.hurt"),
         }
     }
 
@@ -1732,6 +1765,7 @@ impl MobType {
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.death"),
             Self::Blaze => Some("minecraft:entity.blaze.death"),
+            Self::Ghast => Some("minecraft:entity.ghast.death"),
         }
     }
 
@@ -1832,6 +1866,9 @@ impl MobType {
             // `Blaze` 没有覆写 `playStepSound`，走脚下方块的 `SoundType`。
             // `Blaze` keeps the default `playStepSound` with the block's `SoundType`.
             Self::Blaze => None,
+            // `Ghast` 同样没有覆写 `playStepSound`。
+            // `Ghast` keeps the default `playStepSound` as well.
+            Self::Ghast => None,
         }
     }
 
@@ -1922,6 +1959,7 @@ impl MobType {
             Self::ArmorStand => items::AIR,
             Self::Wither => items::WITHER_SPAWN_EGG,
             Self::Blaze => items::BLAZE_SPAWN_EGG,
+            Self::Ghast => items::GHAST_SPAWN_EGG,
         }
     }
 
@@ -2007,6 +2045,7 @@ impl MobType {
             Self::ArmorStand => "entity.minecraft.armor_stand",
             Self::Wither => "entity.minecraft.wither",
             Self::Blaze => "entity.minecraft.blaze",
+            Self::Ghast => "entity.minecraft.ghast",
         }
     }
 
@@ -2076,7 +2115,7 @@ impl MobType {
     ///
     /// `EntityType.fireImmune()`: the warden's `Builder` calls `fireImmune()`.
     pub const fn fire_immune(self) -> bool {
-        matches!(self, Self::Warden | Self::Blaze)
+        matches!(self, Self::Warden | Self::Blaze | Self::Ghast)
     }
 
     /// `LivingEntity.isSensitiveToWater()`：末影人、烈焰人、炽足兽和雪傀儡覆写成真。
@@ -2863,6 +2902,13 @@ pub struct DamageSource {
     /// `hurts_water_sensitive_entities`; `None` otherwise. Endermen route it through
     /// `hurtWithCleanWater`.
     pub thrown_potion: Option<bool>,
+    /// 直接实体的类型（注册表 ID）。打中目标的投射物正在落地命令里、不在实体表中时，
+    /// 战利品表的 `direct_entity` 条件（恶魂掉唱片）和恶魂认反弹火球都靠它。
+    ///
+    /// The direct entity's type (registry id). The projectile is inside its impact
+    /// command and absent from the entity table, so loot `direct_entity` conditions (the
+    /// ghast's disc) and the ghast's reflected-fireball check read this.
+    pub direct_type: Option<i32>,
 }
 
 impl DamageSource {
@@ -2894,6 +2940,7 @@ impl DamageSource {
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
             thrown_potion: None,
+            direct_type: None,
         }
     }
 
@@ -3035,6 +3082,7 @@ impl DamageSource {
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
             thrown_potion: None,
+            direct_type: None,
         }
     }
 
@@ -3624,6 +3672,11 @@ pub struct Mob {
     /// The blaze's hover offset and charged bit, see [`blaze::BlazeState`]; default for
     /// other mobs.
     pub blaze: blaze::BlazeState,
+    /// 恶魂的蓄力、爆炸威力和移动控制计数，见 [`ghast::GhastState`]；别的生物是缺省值。
+    ///
+    /// The ghast's charge, explosion power and move-control counter, see
+    /// [`ghast::GhastState`]; default for other mobs.
+    pub ghast: ghast::GhastState,
     /// 骆驼的姿势状态机同步值和冲刺计时。
     ///
     /// The camel's pose state machine synced values and dash timer.
@@ -3833,6 +3886,7 @@ impl Mob {
             MobType::ArmorStand => Attributes::armor_stand(),
             MobType::Wither => wither::attributes(),
             MobType::Blaze => blaze::attributes(),
+            MobType::Ghast => ghast::attributes(),
             kind => equine::attributes(kind),
         }
     }
@@ -3988,6 +4042,7 @@ impl Mob {
             MobType::TraderLlama => trader_llama::goals(&mut navigation),
             MobType::Wither => wither::goals(),
             MobType::Blaze => blaze::goals(&mut navigation),
+            MobType::Ghast => ghast::goals(&mut navigation),
             kind => equine::goals(kind, &mut navigation),
         };
         if fish::is_fish(mob_type) {
@@ -4090,6 +4145,7 @@ impl Mob {
             MobType::TraderLlama => trader_llama::targets(),
             MobType::Wither => wither::target_goals(),
             MobType::Blaze => blaze::targets(),
+            MobType::Ghast => ghast::targets(),
             kind => equine::targets(kind),
         };
         let health = attributes.value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
@@ -4213,7 +4269,7 @@ impl Mob {
                 MobType::Tadpole => fish::malus(),
                 // 蝙蝠直接继承 `Mob`，没有 `Animal` 的两项覆盖。
                 // Bats extend `Mob` directly, without the two `Animal` overrides.
-                MobType::Bat | MobType::Phantom => Malus::monster(),
+                MobType::Bat | MobType::Phantom | MobType::Ghast => Malus::monster(),
                 MobType::CopperGolem => {
                     // `CopperGolem` 构造函数的三项寻路代价。
                     // The three pathfinding maluses from the `CopperGolem` constructor.
@@ -4333,6 +4389,7 @@ impl Mob {
             trader_llama: trader_llama::TraderLlama::default(),
             wither: wither::Wither::default(),
             blaze: blaze::BlazeState::default(),
+            ghast: ghast::GhastState::default(),
             events: Vec::new(),
             needs_sync: false,
             knockback_sync: false,
@@ -5112,6 +5169,8 @@ pub struct MobPublic {
     ///
     /// `Blaze.DATA_FLAGS_ID` (bit 0 is the charge).
     pub blaze_flags: u8,
+    /// `Ghast.DATA_IS_CHARGING`。
+    pub ghast_charging: bool,
 }
 
 impl MobPublic {
@@ -5274,6 +5333,7 @@ impl MobPublic {
             last_hurt_by_mob: mob.last_hurt_by_mob,
             last_hurt_by_mob_timestamp: mob.last_hurt_by_mob_timestamp,
             blaze_flags: mob.blaze.flags(),
+            ghast_charging: mob.ghast.charging,
         }
     }
 

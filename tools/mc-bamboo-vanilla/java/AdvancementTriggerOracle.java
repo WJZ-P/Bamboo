@@ -135,6 +135,12 @@ public final class AdvancementTriggerOracle {
         // The totem: `UsedTotemTrigger`'s item predicate.
         "minecraft:used_totem|{\"item\":\"minecraft:totem_of_undying\"}",
         "minecraft:used_totem|{\"item\":\"minecraft:stone\"}",
+        // 玩家击杀：被打回去的大火球打死恶魂（`return_to_sender`），近战打死恶魂，箭射死烈焰人。
+        // Player kills: a ghast killed by its own fireball knocked back (`return_to_sender`),
+        // a ghast killed in melee, and a blaze shot with an arrow.
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:ghast\"},\"killing_blow\":{\"type\":\"minecraft:fireball\",\"direct_entity\":{\"type\":\"minecraft:fireball\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":false}}",
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:ghast\"},\"killing_blow\":{\"type\":\"minecraft:player_attack\",\"direct_entity\":{\"type\":\"minecraft:player\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":true}}",
+        "minecraft:player_killed_entity|{\"entity\":{\"type\":\"minecraft:blaze\"},\"killing_blow\":{\"type\":\"minecraft:arrow\",\"direct_entity\":{\"type\":\"minecraft:arrow\"},\"source_entity\":{\"type\":\"minecraft:player\"},\"is_direct\":false}}",
     };
 
     /** 事件里用到的实体类型名字 → 官方假世界里的空实体。 */
@@ -266,7 +272,8 @@ public final class AdvancementTriggerOracle {
         ENTITY_SET = LootContextParamSets.ADVANCEMENT_ENTITY;
         for (String name : new String[]{"minecraft:cow", "minecraft:wolf", "minecraft:zombie",
                 "minecraft:phantom", "minecraft:pillager", "minecraft:iron_golem",
-                "minecraft:wither", "minecraft:allay"}) {
+                "minecraft:wither", "minecraft:allay", "minecraft:ghast", "minecraft:blaze",
+                "minecraft:fireball", "minecraft:player", "minecraft:arrow"}) {
             EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(name));
             Entity entity = new Cow(net.minecraft.world.entity.EntityTypes.COW, LEVEL);
             set(Entity.class, entity, "type", type);
@@ -340,6 +347,11 @@ public final class AdvancementTriggerOracle {
                             PLAYER, contextOf(event, "entity"), damageSource());
                 case "minecraft:entity_hurt_player":
                     return hurtPlayer(instance, event) && playerConditionMatches(instance);
+                case "minecraft:player_killed_entity":
+                    return playerConditionMatches(instance) && callBool(instance, "matches",
+                            new Class<?>[]{ServerPlayer.class, LootContext.class, DamageSource.class},
+                            PLAYER, contextOf(event, "entity"),
+                            killingBlow(event.getAsJsonObject("killing_blow")));
                 case "minecraft:killed_by_arrow":
                     return killedByArrow(instance, event);
                 case "minecraft:fall_from_height":
@@ -640,6 +652,44 @@ public final class AdvancementTriggerOracle {
         tags.setAccessible(true);
         tags.set(type, java.util.Set.of(tag));
         return new DamageSource(type, null, null);
+    }
+
+    /**
+     * 事件里的致命一击：真注册表里的伤害类型（标签按注册表的标签集合算），直接实体和造成者用
+     * 假实体；`is_direct` 时两者是同一个实体。
+     *
+     * The event's killing blow: the damage type from the real registry (its tags taken from
+     * the registry's tag sets), fake direct and causing entities, the same one when
+     * `is_direct`.
+     */
+    @SuppressWarnings("unchecked")
+    private static DamageSource killingBlow(JsonObject blow) throws Exception {
+        var lookup = REGISTRIES.lookupOrThrow(Registries.DAMAGE_TYPE);
+        var key = net.minecraft.resources.ResourceKey.create(Registries.DAMAGE_TYPE,
+                Identifier.parse(blow.get("type").getAsString()));
+        Holder.Reference<DamageType> real = lookup.getOrThrow(key);
+        var tags = new java.util.HashSet<net.minecraft.tags.TagKey<DamageType>>();
+        lookup.listTags().forEach(named -> {
+            if (named.contains(real)) {
+                tags.add(named.key());
+            }
+        });
+        Holder.Reference<DamageType> type = Holder.Reference.createStandAlone(
+                (HolderGetter<DamageType>) null, key);
+        set(net.minecraft.core.Holder.Reference.class, type, "value", real.value());
+        Field tagField = net.minecraft.core.Holder.Reference.class.getDeclaredField("tags");
+        tagField.setAccessible(true);
+        tagField.set(type, java.util.Set.copyOf(tags));
+        Entity source = entityOf(blow, "source_entity");
+        Entity direct = blow.get("is_direct").getAsBoolean() ? source : entityOf(blow, "direct_entity");
+        return new DamageSource(type, direct, source);
+    }
+
+    private static Entity entityOf(JsonObject blow, String key) {
+        if (!blow.has(key) || blow.get(key).isJsonNull()) {
+            return null;
+        }
+        return ENTITIES.get(blow.getAsJsonObject(key).get("type").getAsString());
     }
 
     private static void set(Class<?> owner, Object target, String name, Object value)

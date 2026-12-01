@@ -1952,10 +1952,15 @@ impl Level for MobLevel {
             view
         });
         let attacker = source.attacker.and_then(player).or(typed);
+        // 直接实体是正在落地的投射物时按伤害来源带的类型建（大火球打死恶魂掉唱片要它）。
+        // A projectile landing its hit is built from the type the source carries (the
+        // ghast's disc needs the large fireball).
         let direct = source.direct.and_then(player).or_else(|| {
-            source
-                .projectile_motion
-                .map(|_| EntityView::new(entity_type::ARROW))
+            source.direct_type.map(EntityView::new).or_else(|| {
+                source
+                    .projectile_motion
+                    .map(|_| EntityView::new(entity_type::ARROW))
+            })
         });
         let last_damage_player = match loot.recent_player {
             Some(uuid) => self

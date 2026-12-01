@@ -926,6 +926,16 @@ pub(super) fn check_spawn_rules(
                 valid_mob_spawn_block(world, kind, pos)
             })
         }
+        // `Ghast.checkGhastSpawnRules`：世界随机源 `nextInt(20)` 抽中才看脚下。恶魂只在下界
+        // 群系的刷怪表里，维度接上之前不会走到这里。
+        // `Ghast.checkGhastSpawnRules`: a `nextInt(20)` roll on the level random before the
+        // footing. Ghasts only appear in nether biome tables, unused until the dimension runs.
+        MobType::Ghast => super::ghast::check_spawn_rules(
+            world.level().difficulty_id(),
+            |bound| world.random().next_int(bound),
+            false,
+            || valid_mob_spawn_block(world, kind, pos),
+        ),
     }
 }
 
@@ -969,6 +979,12 @@ pub(crate) fn check_spawner_rules(world: &World, kind: MobType, pos: BlockPos) -
         MobType::Blaze => {
             super::blaze::check_spawn_rules(world.level().difficulty_id(), true, || true)
         }
+        MobType::Ghast => super::ghast::check_spawn_rules(
+            world.level().difficulty_id(),
+            |bound| world.random().next_int(bound),
+            true,
+            || true,
+        ),
         // 其余类型的谓词不读脚下 `isValidSpawn`，和自然生成共用同一条规则。
         // Every other type's predicate reads no below-block `isValidSpawn`, so it
         // shares the natural rule.
@@ -1278,6 +1294,9 @@ fn max_spawn_cluster_size(kind: MobType) -> i32 {
     if kind == MobType::HappyGhast {
         // `HappyGhast.getMaxSpawnClusterSize()` = 1。
         super::happy_ghast::MAX_SPAWN_CLUSTER_SIZE
+    } else if kind == MobType::Ghast {
+        // `Ghast.getMaxSpawnClusterSize()` = 1。
+        super::ghast::MAX_SPAWN_CLUSTER_SIZE
     } else if kind.is_water_animal() {
         super::fish::max_school_size(kind)
     } else if kind.is_equine() {

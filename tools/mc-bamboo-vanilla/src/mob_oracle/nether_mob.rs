@@ -14,6 +14,7 @@ use mc_bamboo_blocks::{
     Effect,
     entity::{
         EntityKind,
+        large_fireball::LargeFireball,
         mob::{DamageKind, MobType},
     },
 };
@@ -38,6 +39,11 @@ pub(super) struct NetherMobCase {
     spawns: Vec<[f64; 9]>,
     /// 空，或者 `[x, y, z, yaw, pitch]`。
     player: Vec<f64>,
+    /// 空，或者 `[刻, yaw 位, pitch 位]`：玩家在这一刻转头对准恶魂后左键（客户端输入）。
+    ///
+    /// Empty, or `[tick, yaw bits, pitch bits]`: the player turns to the ghast and punches
+    /// on this tick (client input).
+    punch: Vec<i64>,
     frames: Vec<NetherFrame>,
 }
 
@@ -130,9 +136,31 @@ impl NetherMobCase {
         let mut ids = Vec::new();
         for (index, spawn) in self.spawns.iter().enumerate() {
             let position = Vec3::new(spawn[1], spawn[2], spawn[3]);
+            if spawn[0] as i32 == 3 {
+                // 没有主人的大火球：`new LargeFireball(type, level)`、`snapTo`、
+                // 速度是方向乘 0.1，再写爆炸威力。
+                // An ownerless large fireball: `new LargeFireball(type, level)`, `snapTo`, the
+                // direction times 0.1, then the explosion power.
+                let mut fireball = LargeFireball::new();
+                fireball.explosion_power = spawn[8] as i32;
+                let mut entity = world.prepare_entity(Entity::new(
+                    EntityKind::LargeFireball(Box::new(fireball)),
+                    position,
+                ));
+                entity.random = JavaRandom::new(spawn[7] as i64);
+                entity.position = position;
+                entity.old_position = position;
+                entity.y_rot = 0.0;
+                entity.delta = Vec3::new(spawn[4], spawn[5], spawn[6])
+                    .normalize()
+                    .scale(0.1);
+                ids.push(world.add_prepared_entity(entity));
+                continue;
+            }
             let kind = match spawn[0] as i32 {
                 0 => MobType::Cow,
-                _ => MobType::Blaze,
+                1 => MobType::Blaze,
+                _ => MobType::Ghast,
             };
             let mut entity = world.prepare_entity(Entity::by_mob_type(kind, position));
             entity.random = JavaRandom::new(spawn[7] as i64);
@@ -179,6 +207,28 @@ impl NetherMobCase {
         ids
     }
 
+    /// `nether_ghast_deflect`：官方那一刻恶魂的大火球离玩家眼睛不到 3 格，玩家转头左键；
+    /// 这边同样要找得到这样一枚火球，返回它和玩家的视线。
+    ///
+    /// `nether_ghast_deflect`: on the official tick the ghast's fireball is within 3 blocks of
+    /// the player's eyes and the player turns and punches; the same fireball must exist here.
+    /// Returns it and the player's look.
+    fn punch(&self, level: &MobLevel, ids: &[i32]) -> Option<(i32, Vec3)> {
+        let ghast = ids.first().copied()?;
+        let game = level.game.as_ref()?;
+        let at = game.position(self.player_uid());
+        let eye = Vec3::new(at.x, at.y + f64::from(1.62_f32), at.z);
+        let fireball = level.entities.iter().find(|entity| {
+            !entity.removed
+                && matches!(&entity.kind, EntityKind::LargeFireball(fireball)
+                    if fireball.core.owner == Some(ghast))
+                && entity.position.distance_to_sqr(eye) < 9.0
+        })?;
+        let yaw = f32::from_bits(*self.punch.get(1)? as u32);
+        let pitch = f32::from_bits(*self.punch.get(2)? as u32);
+        Some((fireball.id, Vec3::view_vector(yaw, pitch)))
+    }
+
     /// `damageSources().playerAttack(player)`。
     fn player_attack(&self, level: &MobLevel) -> DamageSource {
         let uid = self.player_uid();
@@ -208,6 +258,7 @@ fn row(entity: &Entity) -> [i64; 18] {
     let (x_rot, head, health) = match &entity.kind {
         EntityKind::Mob(mob) => (mob.x_rot, mob.y_head_rot, bits32(mob.health)),
         EntityKind::SmallFireball(fireball) => (fireball.pitch, 0.0, 0),
+        EntityKind::LargeFireball(fireball) => (fireball.core.pitch, 0.0, 0),
         _ => (0.0, 0.0, 0),
     };
     let mut extra = [0_i64; 3];
@@ -219,11 +270,25 @@ fn row(entity: &Entity) -> [i64; 18] {
                 i64::from(mob.blaze.next_height_offset_change_tick),
             ];
         }
+        EntityKind::Mob(mob) if mob.mob_type == MobType::Ghast => {
+            extra = [
+                i64::from(mob.ghast.charging),
+                i64::from(mob.ghast.explosion_power),
+                i64::from(mob.ghast.float_duration),
+            ];
+        }
         EntityKind::SmallFireball(fireball) => {
             extra = [
                 fireball.owner.map_or(-1, i64::from),
                 i64::from(fireball.left_owner),
                 fireball.acceleration_power.to_bits() as i64,
+            ];
+        }
+        EntityKind::LargeFireball(fireball) => {
+            extra = [
+                fireball.core.owner.map_or(-1, i64::from),
+                fireball.core.acceleration_power.to_bits() as i64,
+                i64::from(fireball.explosion_power),
             ];
         }
         EntityKind::Item(item) => {
@@ -299,15 +364,29 @@ impl Report {
                     game.tick_cooldowns();
                 }
                 ticks.set_time(case.start_time + tick as i64);
-                let kill = (case.name == "nether_blaze_kill" && tick == 1)
+                let kill = (matches!(
+                    case.name.as_str(),
+                    "nether_blaze_kill" | "nether_ghast_kill"
+                ) && tick == 1)
                     .then(|| case.player_attack(&level));
+                let punch = (case.punch.first() == Some(&(tick as i64)))
+                    .then(|| case.punch(&level, &ids))
+                    .flatten();
                 let mut world = World::new(&mut level, &mut ticks);
                 if let Some(source) = kill {
                     for (spawn, &id) in case.spawns.iter().zip(&ids) {
-                        if spawn[0] as i32 == 1 {
+                        if matches!(spawn[0] as i32, 1 | 2) {
                             world.hurt_mob(id, source, 100.0);
                         }
                     }
+                }
+                if let Some((fireball, look)) = punch {
+                    world.deflect_large_fireball(
+                        fireball,
+                        player_uid,
+                        ((1_u128 << 64) | 2).to_be_bytes(),
+                        look,
+                    );
                 }
                 world.tick_entities();
                 for effect in world.drain_effects() {
@@ -428,6 +507,24 @@ impl Report {
             "nether_blaze_melee" => player_hurt,
             "nether_blaze_water" => health_changed(first),
             "nether_blaze_kill" => removed(first) && saw_type(types::ITEM),
+            "nether_ghast_player" => {
+                saw_type(types::FIREBALL)
+                    && player_hurt
+                    && case.frames.iter().any(|f| !f.blocks.is_empty())
+            }
+            "nether_ghast_player_no_grief" => {
+                saw_type(types::FIREBALL)
+                    && player_hurt
+                    && case.frames.iter().all(|frame| frame.blocks.is_empty())
+            }
+            "nether_ghast_deflect" => {
+                saw_type(types::FIREBALL) && removed(first) && saw_type(types::ITEM)
+            }
+            "nether_ghast_kill" => removed(first) && saw_type(types::ITEM),
+            "nether_fireball_cow" => {
+                health_changed(first) && case.frames.iter().any(|f| !f.blocks.is_empty())
+            }
+            "nether_fireball_cow_no_grief" => health_changed(first),
             _ => true,
         };
         if !ok {

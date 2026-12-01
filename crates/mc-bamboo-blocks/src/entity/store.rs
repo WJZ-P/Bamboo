@@ -198,6 +198,10 @@ pub enum KindPublic {
     ///
     /// A small fireball: the synced UUID, owner, item, pitch and burning flag.
     SmallFireball(Box<super::small_fireball::SmallFireballPublic>),
+    /// 大火球：同步要的和小火球一样（UUID、主人、物品、俯仰角、着火标志）。
+    ///
+    /// A large fireball: synced like the small one (UUID, owner, item, pitch, burning flag).
+    LargeFireball(Box<super::small_fireball::SmallFireballPublic>),
     /// 矿车：种类、乘客名单和同步数据。
     ///
     /// A minecart: its kind, passenger list and synced data.
@@ -221,6 +225,7 @@ impl KindPublic {
             Self::SplashPotion(potion) => potion.variant.entity_type(),
             Self::AreaEffectCloud(_) => mc_bamboo_data::registries::entity_type::AREA_EFFECT_CLOUD,
             Self::SmallFireball(_) => mc_bamboo_data::registries::entity_type::SMALL_FIREBALL,
+            Self::LargeFireball(_) => mc_bamboo_data::registries::entity_type::FIREBALL,
             Self::LightningBolt(_) => mc_bamboo_data::registries::entity_type::LIGHTNING_BOLT,
             Self::EvokerFangs => mc_bamboo_data::registries::entity_type::EVOKER_FANGS,
             Self::OminousItemSpawner(_) => {
@@ -342,6 +347,10 @@ pub enum KindState {
     ///
     /// The full small-fireball state.
     SmallFireball(Box<super::small_fireball::SmallFireball>),
+    /// 大火球的全部状态。
+    ///
+    /// The full large-fireball state.
+    LargeFireball(Box<super::large_fireball::LargeFireball>),
     /// 矿车的全部状态。
     ///
     /// The full state of a minecart.
@@ -535,6 +544,9 @@ impl EntityRow {
             (KindPublic::SmallFireball(_), KindState::SmallFireball(fireball)) => {
                 EntityKind::SmallFireball(fireball)
             }
+            (KindPublic::LargeFireball(_), KindState::LargeFireball(fireball)) => {
+                EntityKind::LargeFireball(fireball)
+            }
             (KindPublic::LightningBolt(_), KindState::LightningBolt(bolt)) => {
                 EntityKind::LightningBolt(Box::new(bolt))
             }
@@ -669,6 +681,10 @@ impl Entity {
             EntityKind::SmallFireball(fireball) => (
                 KindPublic::SmallFireball(Box::new(fireball.public())),
                 KindState::SmallFireball(fireball),
+            ),
+            EntityKind::LargeFireball(fireball) => (
+                KindPublic::LargeFireball(Box::new(fireball.core.public())),
+                KindState::LargeFireball(fireball),
             ),
             EntityKind::LightningBolt(bolt) => (
                 KindPublic::LightningBolt((*bolt).clone()),
@@ -1455,6 +1471,9 @@ impl EntityStore {
         }
         if let EntityKind::SmallFireball(fireball) = &mut entity.kind {
             fireball.uuid = super::mob::insecure_uuid(&mut entity.random);
+        }
+        if let EntityKind::LargeFireball(fireball) = &mut entity.kind {
+            fireball.core.uuid = super::mob::insecure_uuid(&mut entity.random);
         }
         if let EntityKind::FireworkRocket(firework) = &mut entity.kind {
             firework.uuid = super::mob::insecure_uuid(&mut entity.random);

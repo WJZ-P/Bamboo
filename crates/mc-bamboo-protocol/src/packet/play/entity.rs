@@ -89,6 +89,11 @@ pub const HAPPY_GHAST_STAYS_STILL: u8 = 19;
 /// `Blaze.DATA_FLAGS_ID` (BYTE): the first item after `Mob`'s 15.
 pub const BLAZE_FLAGS: u8 = 16;
 
+/// `Ghast.DATA_IS_CHARGING`（BOOLEAN）：`Mob` 的 15 之后第一项。
+///
+/// `Ghast.DATA_IS_CHARGING` (BOOLEAN): the first item after `Mob`'s 15.
+pub const GHAST_IS_CHARGING: u8 = 16;
+
 /// `set_entity_data` 的结束标记。
 const ENTITY_DATA_END: u8 = 0xff;
 
@@ -615,6 +620,10 @@ pub enum EntityData {
     ///
     /// `Blaze.DATA_FLAGS_ID` (BYTE, index 16, default 0, bit 0 is the charge).
     BlazeFlags(u8),
+    /// `Ghast.DATA_IS_CHARGING`（BOOLEAN，index 16，缺省假）。
+    ///
+    /// `Ghast.DATA_IS_CHARGING` (BOOLEAN, index 16, false by default).
+    GhastCharging(bool),
     /// `Creaking.CAN_MOVE`（BOOLEAN，索引 16，缺省 true）。
     CreakingCanMove(bool),
     /// `Creaking.IS_ACTIVE`（BOOLEAN，索引 17，缺省 false）。
@@ -841,6 +850,7 @@ impl EntityData {
             Self::HappyGhastLeashHolder(_) => HAPPY_GHAST_LEASH_HOLDER,
             Self::HappyGhastStaysStill(_) => HAPPY_GHAST_STAYS_STILL,
             Self::BlazeFlags(_) => BLAZE_FLAGS,
+            Self::GhastCharging(_) => GHAST_IS_CHARGING,
             Self::CreakingCanMove(_) => mc_bamboo_data::entity_types::CREAKING_CAN_MOVE,
             Self::CreakingActive(_) => mc_bamboo_data::entity_types::CREAKING_IS_ACTIVE,
             Self::CreakingTearingDown(_) => mc_bamboo_data::entity_types::CREAKING_IS_TEARING_DOWN,
@@ -1423,7 +1433,9 @@ impl EntityData {
                 write_data_header(out, self.index(), SERIALIZER_INT);
                 write_varint(out, *target);
             }
-            Self::HappyGhastLeashHolder(flag) | Self::HappyGhastStaysStill(flag) => {
+            Self::HappyGhastLeashHolder(flag)
+            | Self::HappyGhastStaysStill(flag)
+            | Self::GhastCharging(flag) => {
                 write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
                 write_bool(out, *flag);
             }

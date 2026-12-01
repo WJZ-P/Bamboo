@@ -1338,6 +1338,18 @@ pub enum Command {
     ///
     /// `BlazeAttackGoal` fires one small fireball.
     ShootSmallFireball(Box<super::small_fireball::FireballShot>),
+    /// `GhastShootFireballGoal` 射出一枚大火球。
+    ///
+    /// `GhastShootFireballGoal` fires one large fireball.
+    ShootLargeFireball {
+        shot: Box<super::small_fireball::FireballShot>,
+        explosion_power: i32,
+    },
+    /// 大火球这一刻命中了，落地时走 `hitTargetOrDeflectSelf` → `LargeFireball.onHit`。
+    ///
+    /// The large fireball hit something this tick; lands through `hitTargetOrDeflectSelf`
+    /// → `LargeFireball.onHit`.
+    LargeFireballImpact(super::small_fireball::FireballHit),
     /// 生成一朵造好的区域效果云（苦力怕爆炸后的 `spawnLingeringCloud`）。
     ///
     /// Spawns a ready-made area effect cloud (a creeper's `spawnLingeringCloud`).
@@ -1562,6 +1574,7 @@ pub enum Command {
         blow: Option<EntityUid>,
         victim: i32,
         victim_uuid: [u8; 16],
+        killing_blow: crate::KillingBlow,
     },
     /// `Raider.die`：把英雄与离队信息交给游戏层。
     ///
@@ -2329,6 +2342,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::ShootSmallFireball(shot) => {
             world.spawn_small_fireball(&shot);
         }
+        Command::ShootLargeFireball {
+            shot,
+            explosion_power,
+        } => {
+            world.spawn_large_fireball(&shot, explosion_power);
+        }
+        Command::LargeFireballImpact(hit) => super::large_fireball::impact(me, world, hit),
         Command::SpawnAreaEffectCloud(cloud) => {
             world.spawn_entity(*cloud);
         }
@@ -2493,12 +2513,14 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             blow,
             victim,
             victim_uuid,
+            killing_blow,
         } => {
             world.push_effect(crate::Effect::KillScore {
                 credit,
                 blow,
                 victim,
                 victim_uuid,
+                killing_blow,
             });
         }
         Command::RaiderDied {

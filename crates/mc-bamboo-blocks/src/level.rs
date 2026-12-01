@@ -2907,6 +2907,32 @@ pub fn monster_prevents_rest_in<L: Level + ?Sized>(level: &L, pos: BlockPos) -> 
     found
 }
 
+/// 致命一击的 `DamageSource`，给 `PLAYER_KILLED_ENTITY` 的 `killing_blow` 谓词用：
+/// 伤害类型、直接实体和造成者的类型、`isDirect()`。
+///
+/// The killing blow's `DamageSource` for the `killing_blow` predicate of
+/// `PLAYER_KILLED_ENTITY`: the damage type, the direct and causing entity types and
+/// `isDirect()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KillingBlow {
+    /// 伤害类型的名字，比如 `minecraft:fireball`。
+    ///
+    /// The damage type name, e.g. `minecraft:fireball`.
+    pub damage_type: &'static str,
+    /// `getDirectEntity()` 的实体类型（注册表 ID）。
+    ///
+    /// The entity type (registry id) of `getDirectEntity()`.
+    pub direct_type: Option<i32>,
+    /// `getEntity()` 的实体类型（注册表 ID）。
+    ///
+    /// The entity type (registry id) of `getEntity()`.
+    pub source_type: Option<i32>,
+    /// `isDirect()`：造成者就是直接实体。
+    ///
+    /// `isDirect()`: the cause is the direct entity.
+    pub is_direct: bool,
+}
+
 /// 一次操作留下的、方块以外的结果，由调用方发给玩家。
 ///
 /// The non-block results of one action, handed to the caller for delivery.
@@ -3264,6 +3290,10 @@ pub enum Effect {
         /// The victim's entity type registry id.
         victim: i32,
         victim_uuid: [u8; 16],
+        /// 致命一击，`PLAYER_KILLED_ENTITY` 的 `killing_blow` 谓词读它。
+        ///
+        /// The killing blow, read by the `killing_blow` predicate of `PLAYER_KILLED_ENTITY`.
+        killing_blow: KillingBlow,
     },
     /// `Raid.setLeader(wave, raider)`：袭击者捡起灾厄旗帜后登记为这一波的队长。
     ///

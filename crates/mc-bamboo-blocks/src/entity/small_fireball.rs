@@ -163,6 +163,30 @@ pub fn charge_direction(random: &crate::LegacyRandom, facing: mc_bamboo_core::Di
     Vec3::new(dx, dy, dz)
 }
 
+/// 两种火球（小火球、大火球）共用的那一半状态：`Projectile`、`AbstractHurtingProjectile`
+/// 和 `Fireball` 的字段。
+///
+/// The state both fireballs share: the `Projectile`, `AbstractHurtingProjectile` and
+/// `Fireball` fields.
+pub(crate) fn core_mut(kind: &mut EntityKind) -> Option<&mut SmallFireball> {
+    match kind {
+        EntityKind::SmallFireball(fireball) => Some(fireball),
+        EntityKind::LargeFireball(fireball) => Some(&mut fireball.core),
+        _ => None,
+    }
+}
+
+/// [`core_mut`] 的只读版。
+///
+/// The read-only [`core_mut`].
+pub(crate) fn core(kind: &EntityKind) -> Option<&SmallFireball> {
+    match kind {
+        EntityKind::SmallFireball(fireball) => Some(fireball),
+        EntityKind::LargeFireball(fireball) => Some(&fireball.core),
+        _ => None,
+    }
+}
+
 impl World<'_> {
     /// 生成一枚小火球：先分配 ID / 种子（构造里的 UUID），构造时的初速，再按 `shoot` 取散布。
     ///
@@ -172,14 +196,23 @@ impl World<'_> {
         let mut fireball = SmallFireball::new(&shot.item);
         fireball.owner = shot.owner;
         fireball.owner_uuid = shot.owner_uuid;
-        let entity = Entity::new(EntityKind::SmallFireball(Box::new(fireball)), shot.position);
+        self.spawn_fireball(EntityKind::SmallFireball(Box::new(fireball)), shot)
+    }
+
+    /// 两种火球共用的构造：ID / 种子 / UUID、`assignDirectionalMovement`、`setRot`，再按
+    /// `shoot` 取散布。
+    ///
+    /// The construction both fireballs share: id / seed / UUID,
+    /// `assignDirectionalMovement`, `setRot`, then the spread of `shoot`.
+    pub(crate) fn spawn_fireball(&mut self, kind: EntityKind, shot: &FireballShot) -> i32 {
+        let entity = Entity::new(kind, shot.position);
         let mut entity = self.prepare_entity(entity);
         entity.delta = shot.direction.normalize().scale(DEFAULT_ACCELERATION_POWER);
         // `Entity.setRot`：两个角都先 `% 360`。
         // `Entity.setRot`: both angles go through `% 360` first.
         if let Some((yaw, pitch)) = shot.rotation {
             entity.y_rot = yaw % 360.0;
-            if let EntityKind::SmallFireball(fireball) = &mut entity.kind {
+            if let Some(fireball) = core_mut(&mut entity.kind) {
                 fireball.pitch = pitch % 360.0;
             }
         }
@@ -196,11 +229,11 @@ impl World<'_> {
             entity.delta = movement;
             let (yaw, pitch) = super::thrown_egg::rotation(movement);
             entity.y_rot = yaw;
-            if let EntityKind::SmallFireball(fireball) = &mut entity.kind {
+            if let Some(fireball) = core_mut(&mut entity.kind) {
                 fireball.pitch = pitch;
             }
         }
-        if let EntityKind::SmallFireball(fireball) = &mut entity.kind {
+        if let Some(fireball) = core_mut(&mut entity.kind) {
             fireball.needs_sync = true;
         }
         self.add_prepared_entity(entity)
@@ -212,18 +245,23 @@ impl World<'_> {
 /// One hit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FireballHit {
-    location: Vec3,
+    pub(super) location: Vec3,
     /// 打中的实体和它是不是玩家。
     ///
     /// The struck entity and whether it is a player.
-    target: Option<(EntityUid, bool)>,
-    block: Option<crate::context::BlockHit>,
+    pub(super) target: Option<(EntityUid, bool)>,
+    pub(super) block: Option<crate::context::BlockHit>,
 }
 
-/// `AbstractHurtingProjectile.tick`。
+/// `AbstractHurtingProjectile.tick`，两种火球共用；命中时小火球发
+/// [`Command::SmallFireballImpact`]，大火球发 [`Command::LargeFireballImpact`]。
+///
+/// `AbstractHurtingProjectile.tick`, shared by both fireballs; a hit emits
+/// [`Command::SmallFireballImpact`] or [`Command::LargeFireballImpact`].
 pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let blocks = ctx.blocks();
-    let EntityKind::SmallFireball(fireball) = &mut me.kind else {
+    let large = matches!(me.kind, EntityKind::LargeFireball(_));
+    let Some(fireball) = core_mut(&mut me.kind) else {
         return;
     };
     fireball.needs_sync = false;
@@ -259,7 +297,11 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if let Some(hit) = hit
         && !me.removed
     {
-        ctx.emit(Command::SmallFireballImpact(hit), me);
+        if large {
+            ctx.emit(Command::LargeFireballImpact(hit), me);
+        } else {
+            ctx.emit(Command::SmallFireballImpact(hit), me);
+        }
     }
 }
 
@@ -283,7 +325,7 @@ fn rotate_towards_movement(me: &mut Entity) {
         }
         value
     };
-    let EntityKind::SmallFireball(fireball) = &mut me.kind else {
+    let Some(fireball) = core_mut(&mut me.kind) else {
         return;
     };
     let old_yaw = near(me.y_rot, target_yaw);
@@ -297,7 +339,7 @@ fn rotate_towards_movement(me: &mut Entity) {
 ///
 /// `ProjectileUtil.getHitResultOnMoveVector`: `canHitEntity` skips an owner not yet left and
 /// `noPhysics` wind charges / wither skulls.
-fn find_hit(
+pub(super) fn find_hit(
     me: &Entity,
     ctx: &dyn EntityCtx,
     owner: Option<EntityUid>,
@@ -360,7 +402,7 @@ fn find_hit(
 /// `Projectile.checkLeftOwner`: the owner is left once it no longer touches the box expanded
 /// along the velocity and inflated by 1.
 fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUid>) {
-    if matches!(&me.kind, EntityKind::SmallFireball(fireball) if fireball.left_owner) {
+    if core(&me.kind).is_some_and(|fireball| fireball.left_owner) {
         return;
     }
     let area = me
@@ -375,7 +417,7 @@ fn check_left_owner(me: &mut Entity, ctx: &dyn EntityCtx, owner: Option<EntityUi
             in_range |= owner == Some(player.uid);
         }
     });
-    if let EntityKind::SmallFireball(fireball) = &mut me.kind {
+    if let Some(fireball) = core_mut(&mut me.kind) {
         fireball.left_owner = !in_range;
         fireball.has_been_shot = true;
     }
@@ -395,7 +437,7 @@ fn base_tick(me: &mut Entity, blocks: &dyn BlockView) {
         me.removed = true;
     }
     me.first_tick = false;
-    if let EntityKind::SmallFireball(fireball) = &mut me.kind {
+    if let Some(fireball) = core_mut(&mut me.kind) {
         fireball.on_fire = burning;
     }
 }
@@ -484,14 +526,20 @@ fn hit_entity(
 ///
 /// `damageSources().fireball(this, owner)`: `fireball` with the owner as the cause, or
 /// `unattributed_fireball` with the fireball itself as a non-living cause.
-fn fireball_source(me: &Entity, world: &World<'_>, owner: Option<EntityUid>) -> DamageSource {
+pub(super) fn fireball_source(
+    me: &Entity,
+    world: &World<'_>,
+    owner: Option<EntityUid>,
+) -> DamageSource {
+    let kind = me.kind.entity_type();
     let Some(owner) = owner else {
         let mut source = DamageSource::environment(DamageKind::UnattributedFireball);
         source.attacker = Some(me.id);
         source.direct = Some(me.id);
         source.position = Some(me.position);
         source.projectile_motion = Some(me.delta);
-        source.attacker_type = Some(mc_bamboo_data::registries::entity_type::SMALL_FIREBALL);
+        source.attacker_type = Some(kind);
+        source.direct_type = Some(kind);
         source.causing_living = false;
         return source;
     };
@@ -507,10 +555,8 @@ fn fireball_source(me: &Entity, world: &World<'_>, owner: Option<EntityUid>) -> 
         creative_player: owner_player.is_some_and(|player| player.creative),
         position: Some(me.position),
         projectile_motion: Some(me.delta),
-        attacker_uuid: match &me.kind {
-            EntityKind::SmallFireball(fireball) => fireball.owner_uuid,
-            _ => None,
-        },
+        attacker_uuid: core(&me.kind).and_then(|fireball| fireball.owner_uuid),
+        direct_type: Some(kind),
         scale_when_non_player: owner_mob
             .as_ref()
             .is_some_and(|public| matches!(public.kind, KindPublic::Mob(_))),

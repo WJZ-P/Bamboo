@@ -91,6 +91,10 @@ pub enum Goal {
     ///
     /// The blaze's `BlazeAttackGoal`.
     Blaze(super::blaze::BlazeGoal),
+    /// 恶魂的随机漂浮、看向和射火球目标。
+    ///
+    /// The ghast's random float, look and fireball goals.
+    Ghast(super::ghast::GhastGoal),
     /// 幻术师的施法、分身与致盲目标。
     ///
     /// The illusioner's casting, mirror and blindness goals.
@@ -884,6 +888,7 @@ impl Goal {
             Self::Evoker(goal) => goal.flags(),
             Self::Vex(goal) => goal.flags(),
             Self::Blaze(goal) => goal.flags(),
+            Self::Ghast(goal) => goal.flags(),
             Self::Illusioner(goal) => goal.flags(),
             Self::Dolphin(goal) => goal.flags(),
             Self::Cat(goal) => goal.flags(),
@@ -990,6 +995,9 @@ impl Goal {
         if let Self::Blaze(goal) = self {
             return goal.every_tick();
         }
+        if let Self::Ghast(goal) = self {
+            return goal.every_tick();
+        }
         if let Self::Illusioner(goal) = self {
             return goal.every_tick();
         }
@@ -1088,6 +1096,7 @@ impl Goal {
             Self::Evoker(goal) => goal.name(),
             Self::Vex(goal) => goal.name(),
             Self::Blaze(goal) => goal.name(),
+            Self::Ghast(goal) => goal.name(),
             Self::Illusioner(goal) => goal.name(),
             Self::Dolphin(goal) => goal.name(),
             Self::Cat(goal) => goal.name(),
@@ -2232,6 +2241,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         Goal::Evoker(goal) => goal.can_use(me, mob, ctx),
         Goal::Vex(goal) => goal.can_use(me, mob, ctx),
         Goal::Blaze(goal) => goal.can_use(mob, ctx),
+        Goal::Ghast(goal) => goal.can_use(me, mob, ctx),
         Goal::Illusioner(goal) => goal.can_use(me, mob, ctx),
         Goal::Dolphin(goal) => goal.can_use(me, mob, ctx),
         Goal::Cat(goal) => goal.can_use(me, mob, ctx),
@@ -3139,6 +3149,7 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::Evoker(goal) => goal.can_continue(me, mob, ctx),
         Goal::Vex(goal) => goal.can_continue(me, mob, ctx),
         Goal::Blaze(goal) => goal.can_use(mob, ctx),
+        Goal::Ghast(goal) => goal.can_continue(me, mob, ctx),
         Goal::Illusioner(goal) => goal.can_continue(me, mob, ctx),
         Goal::Dolphin(goal) => goal.can_continue(me, mob, ctx),
         Goal::Cat(goal) => goal.can_continue(me, mob, ctx),
@@ -3583,6 +3594,7 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         Goal::Evoker(goal) => goal.start(me, mob, ctx),
         Goal::Vex(goal) => goal.start(me, mob, ctx),
         Goal::Blaze(goal) => goal.start(),
+        Goal::Ghast(goal) => goal.start(me, mob, ctx),
         Goal::Illusioner(goal) => goal.start(me, mob, ctx),
         Goal::Dolphin(goal) => goal.start(me, mob, ctx),
         Goal::Cat(goal) => goal.start(me, mob, ctx),
@@ -3976,6 +3988,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::Evoker(goal) => goal.stop(me, mob, ctx),
         Goal::Vex(goal) => goal.stop(me, mob, ctx),
         Goal::Blaze(goal) => goal.stop(mob),
+        Goal::Ghast(goal) => goal.stop(mob),
         Goal::Illusioner(goal) => goal.stop(me, mob, ctx),
         Goal::Dolphin(goal) => goal.stop(me, mob, ctx),
         Goal::Cat(goal) => goal.stop(mob),
@@ -4631,6 +4644,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::Evoker(goal) => goal.tick(me, mob, ctx),
         Goal::Vex(goal) => goal.tick(me, mob, ctx),
         Goal::Blaze(goal) => goal.tick(me, mob, ctx),
+        Goal::Ghast(goal) => goal.tick(me, mob, ctx),
         Goal::Illusioner(goal) => goal.tick(me, mob, ctx),
         Goal::Dolphin(goal) => goal.tick(me, mob, ctx),
         Goal::Cat(goal) => goal.tick(me, mob, ctx),
@@ -5843,6 +5857,9 @@ pub(super) fn walk_target_value(mob: &Mob, view: &dyn BlockView, pos: BlockPos) 
             | super::MobType::Enderman
             | super::MobType::Bat
             | super::MobType::Phantom
+            // 恶魂直接继承 `Mob`，`Mob.checkSpawnRules` 恒真。
+            // Ghasts extend `Mob` directly, so `Mob.checkSpawnRules` is always true.
+            | super::MobType::Ghast
             | super::MobType::Pillager
             // `AbstractGolem` 不覆写 `getWalkTargetValue`，用 `PathfinderMob` 的缺省 0。
             | super::MobType::IronGolem
@@ -6819,6 +6836,13 @@ fn nearest_attackable(
         // The `Slime.addTargetingGoals` selector: at most 4 blocks of height difference.
         if mob.mob_type == super::MobType::Slime
             && !super::slime::accepts_target_height(me, player.position.y)
+        {
+            continue;
+        }
+        // `Ghast.registerGoals` 的选择器同样是高度差不超过 4。
+        // The `Ghast.registerGoals` selector is the same 4-block height limit.
+        if mob.mob_type == super::MobType::Ghast
+            && !super::ghast::accepts_target_height(me, player.position.y)
         {
             continue;
         }

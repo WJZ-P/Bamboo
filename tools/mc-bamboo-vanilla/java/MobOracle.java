@@ -19045,7 +19045,10 @@ public final class MobOracle {
 
     private static final List<String> NETHER_SCENES = List.of(
             "nether_blaze_idle", "nether_blaze_player", "nether_blaze_high", "nether_blaze_cow",
-            "nether_blaze_melee", "nether_blaze_water", "nether_blaze_kill");
+            "nether_blaze_melee", "nether_blaze_water", "nether_blaze_kill",
+            "nether_ghast_idle", "nether_ghast_player", "nether_ghast_player_no_grief",
+            "nether_ghast_deflect", "nether_ghast_kill", "nether_fireball_cow",
+            "nether_fireball_cow_no_grief");
 
     /**
      * 一个下界生物场景。场景实体是 `[种类, x, y, z, dx, dy, dz, 种子, 参数]`：种类 0 牛（无 AI，
@@ -19120,6 +19123,33 @@ public final class MobOracle {
                 spawns.add(new double[] {1, 0.5, 64.0, 0.5, 0, 0, 0, 151, 0});
                 ticks = 80;
             }
+            case "nether_ghast_idle" -> {
+                spawns.add(new double[] {2, 0.5, 70.0, 0.5, 0, 0, 0, 201, 0});
+                ticks = 240;
+            }
+            case "nether_ghast_player", "nether_ghast_player_no_grief" -> {
+                spawns.add(new double[] {2, 0.5, 66.0, 0.5, 0, 0, 0, 211, 0});
+                playerSpec = new double[] {11.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 160;
+            }
+            case "nether_ghast_deflect" -> {
+                spawns.add(new double[] {2, 0.5, 66.0, 0.5, 0, 0, 0, 221, 0});
+                playerSpec = new double[] {11.5, 64.0, 0.5, 90.0, -10.0};
+                ticks = 120;
+            }
+            case "nether_ghast_kill" -> {
+                // 第一只恶魂吃到战利品序列的第一次抽取，第二只换一组。
+                // The first ghast takes the loot sequence's first draw, the second the next.
+                spawns.add(new double[] {2, 0.5, 66.0, 0.5, 0, 0, 0, 231, 0});
+                spawns.add(new double[] {2, 0.5, 66.0, 6.5, 0, 0, 0, 232, 0});
+                playerSpec = new double[] {8.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 40;
+            }
+            case "nether_fireball_cow", "nether_fireball_cow_no_grief" -> {
+                spawns.add(new double[] {0, 6.5, 64.0, 0.5, 0, 0, 0, 241, 0});
+                spawns.add(new double[] {3, 0.5, 64.5, 0.5, 1.0, 0.0, 0.0, 242, 1});
+                ticks = 60;
+            }
             case "nether_blaze_kill" -> {
                 // 战利品表的随机序列按表名固定：第一只烈焰人掉 0 根烈焰棒，第二只才掉。
                 // The loot sequence is fixed per table name: the first blaze drops no rod.
@@ -19191,6 +19221,8 @@ public final class MobOracle {
             }
         }
         StringBuilder frames = new StringBuilder("[");
+        boolean deflected = false;
+        long[] punch = new long[0];
         for (int tick = 0; tick <= ticks; tick++) {
             if (tick > 0) {
                 level.gameTime++;
@@ -19198,10 +19230,33 @@ public final class MobOracle {
                     if (player.damageCooldownTime > 0) player.damageCooldownTime--;
                     if (player.hurtTime > 0) player.hurtTime--;
                 }
-                if (name.equals("nether_blaze_kill") && tick == 1) {
+                if ((name.equals("nether_blaze_kill") || name.equals("nether_ghast_kill")) && tick == 1) {
                     for (Entity entity : new ArrayList<>(ticking)) {
-                        if (entity instanceof net.minecraft.world.entity.monster.Blaze blaze) {
-                            blaze.hurtServer(level, level.damageSources().playerAttack(player), 100.0F);
+                        if (entity instanceof net.minecraft.world.entity.monster.Blaze
+                                || entity instanceof net.minecraft.world.entity.monster.Ghast) {
+                            entity.hurtServer(level, level.damageSources().playerAttack(player), 100.0F);
+                        }
+                    }
+                }
+                // 恶魂的大火球飞到玩家眼前 3 格内时，玩家左键把它打回去（只打一次）。
+                // When the ghast's fireball comes within 3 blocks of the player's eyes, the
+                // player punches it back (once).
+                if (name.equals("nether_ghast_deflect") && !deflected) {
+                    for (Entity entity : new ArrayList<>(ticking)) {
+                        if (entity instanceof net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball fireball
+                                && !fireball.isRemoved()
+                                && fireball.getOwner() instanceof net.minecraft.world.entity.monster.Ghast ghast
+                                && fireball.distanceToSqr(player.getX(), player.getEyeY(), player.getZ()) < 9.0) {
+                            // 玩家先转头对准恶魂的中心（客户端输入，角度原样交给 Bamboo），再左键。
+                            // The player turns to the ghast's centre (client input, handed to
+                            // Bamboo as is), then punches.
+                            player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES,
+                                    ghast.getBoundingBox().getCenter());
+                            punch = new long[] {tick, Float.floatToRawIntBits(player.getYRot()),
+                                    Float.floatToRawIntBits(player.getXRot())};
+                            player.attack(fireball);
+                            deflected = true;
+                            break;
                         }
                     }
                 }
@@ -19263,6 +19318,7 @@ public final class MobOracle {
                 + ",\"griefing\":" + griefing
                 + ",\"blocks\":" + blocks + ",\"spawns\":" + spawnJson
                 + ",\"player\":" + (playerSpec == null ? "[]" : Arrays.toString(playerSpec).replace(" ", ""))
+                + ",\"punch\":" + Arrays.toString(punch).replace(" ", "")
                 + ",\"frames\":" + frames + "}\n");
         out.flush();
         setRule(official, GameRules.MOB_GRIEFING, previousGrief);
@@ -19307,6 +19363,8 @@ public final class MobOracle {
         } else if (e instanceof net.minecraft.world.entity.monster.Ghast ghast) {
             row[15] = ghast.isCharging() ? 1 : 0;
             row[16] = ghast.getExplosionPower();
+            row[17] = getInt(net.minecraft.world.entity.monster.Ghast.GhastMoveControl.class, ghast.getMoveControl(),
+                    "floatDuration");
         } else if (e instanceof net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball fireball) {
             row[15] = fireball.getOwner() == null ? -1 : fireball.getOwner().getId();
             row[16] = getBoolean(net.minecraft.world.entity.projectile.Projectile.class, fireball, "leftOwner") ? 1 : 0;
