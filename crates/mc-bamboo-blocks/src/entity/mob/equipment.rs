@@ -652,12 +652,19 @@ fn equippable_in_slot(stack: &ItemStack, slot: EquipmentSlot) -> bool {
     mc_bamboo_recipes::is_equippable_in_slot(stack, equipment_slot_to_registry(slot))
 }
 
-/// `Mob.canHoldItem`：缺省恒真，狐狸按 `Fox.canHoldItem` 覆盖。
+/// `Mob.canHoldItem`：缺省恒真，狐狸按 `Fox.canHoldItem` 覆盖；凋灵骷髅不拿
+/// `#wither_skeleton_disliked_weapons`（弓和弩）。
+///
+/// `Mob.canHoldItem`: true by default; foxes override it with `Fox.canHoldItem` and
+/// wither skeletons refuse `#wither_skeleton_disliked_weapons` (bows and crossbows).
 fn can_hold_item(mob: &Mob, stack: &ItemStack) -> bool {
-    if mob.mob_type == MobType::Fox {
-        super::fox::can_hold(mob, stack)
-    } else {
-        true
+    match mob.mob_type {
+        MobType::Fox => super::fox::can_hold(mob, stack),
+        MobType::WitherSkeleton => !crate::state::item_is_tagged(
+            stack.item,
+            mc_bamboo_data::tags::item_tags::WITHER_SKELETON_DISLIKED_WEAPONS,
+        ),
+        _ => true,
     }
 }
 

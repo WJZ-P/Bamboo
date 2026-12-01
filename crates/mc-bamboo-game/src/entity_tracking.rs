@@ -2750,7 +2750,9 @@ fn farm_default_data(
     use mc_bamboo_data::entity_types as facts;
     match (kind, index) {
         (MobType::Sheep, facts::SHEEP_WOOL) => Some(EntityData::SheepWool(0)),
-        (MobType::Slime, facts::CUBE_MOB_SIZE) => Some(EntityData::CubeMobSize(1)),
+        (MobType::Slime | MobType::MagmaCube, facts::CUBE_MOB_SIZE) => {
+            Some(EntityData::CubeMobSize(1))
+        }
         // `AbstractCubeMob.ID_SIZE` 也是硫磺方块怪的 index 18，默认是 1。
         (MobType::SulfurCube, facts::CUBE_MOB_SIZE) => Some(EntityData::CubeMobSize(1)),
         (MobType::SulfurCube, facts::SULFUR_CUBE_MAX_FUSE) => {
@@ -2916,7 +2918,7 @@ fn farm_non_default_data(
         }
         // `AbstractCubeMob.ID_SIZE` 缺省是 1。
         // `AbstractCubeMob.ID_SIZE` defaults to 1.
-        MobType::Slime => {
+        MobType::Slime | MobType::MagmaCube => {
             if mob.cube_size != 1 {
                 out.push(EntityData::CubeMobSize(mob.cube_size));
             }
