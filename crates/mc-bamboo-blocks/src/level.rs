@@ -1065,6 +1065,21 @@ pub trait Level: LevelSideState + LevelEntities {
         true
     }
 
+    /// 这个区块里的实体在不在官方 `EntityTickList` 里：区块的 `FullChunkStatus` 到了
+    /// `ENTITY_TICKING`（加载等级 ≤ 31、周围两圈都已完整）。名单里的实体每刻都跑
+    /// `checkDespawn`，哪怕不在实体 tick 范围（模拟距离外）里、这一刻不 tick；名单外的
+    /// 什么都不跑。缺省和 [`Self::chunk_ticks_entities`] 相同（不区分这两件事的世界）。
+    ///
+    /// Whether this chunk's entities are in vanilla's `EntityTickList`: its
+    /// `FullChunkStatus` reached `ENTITY_TICKING` (loading level ≤ 31 with two
+    /// full rings around). Listed entities run `checkDespawn` every tick even
+    /// outside the entity-ticking range (beyond the simulation distance), where
+    /// they do not tick; unlisted ones run nothing. Defaults to
+    /// [`Self::chunk_ticks_entities`] for worlds that do not tell the two apart.
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        self.chunk_ticks_entities(chunk)
+    }
+
     /// 爆炸对拍的改坏确认钩子：正式世界恒为 0。位 0 让 `explode_tnt` 跳过
     /// `hurtEntities`，位 1 让它丢掉爆炸中心的 `getY(0.0625)` 抬升。
     ///

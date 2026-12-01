@@ -4733,16 +4733,40 @@ impl<'a> World<'a> {
             // Peek at the public data first to decide whether to take it out.
             let mut peek = None;
             self.level.with_entity_public(id, &mut |public| {
-                peek = Some((public.vehicle.is_some(), public.removed, public.position));
+                peek = Some((
+                    public.vehicle.is_some(),
+                    public.removed,
+                    public.position,
+                    matches!(public.kind, crate::entity::KindPublic::Mob(_)),
+                ));
             });
-            let Some((riding, removed, position)) = peek else {
+            let Some((riding, removed, position, mob)) = peek else {
                 continue;
+            };
+            let chunk = ChunkPos::containing(position.x, position.z);
+            // 官方 `ServerLevel.tick` 对名单里的每个实体先跑 `checkDespawn`，再看在不在实体
+            // tick 范围里。这一刻不会被 tick 的生物（自己不在范围里，或者是乘客而根载具
+            // 不在范围里）只在这里补这一次；会被 tick 的，`tick_mob` 开头和
+            // `ride_tick_passengers` 已经各检查一次。
+            //
+            // Vanilla's `ServerLevel.tick` runs `checkDespawn` on every listed entity
+            // before the range check. A mob that will not tick this time (outside the
+            // range, or a passenger whose root is) gets that one check here; ticking
+            // ones are checked at the start of `tick_mob` or in `ride_tick_passengers`.
+            let despawn_only = |world: &Self, riding_root_ticks: bool| {
+                mob && !removed
+                    && !riding_root_ticks
+                    && world.level.chunk_has_entity_ticking_status(chunk)
             };
             // 乘客由根实体递归 tick，不再出现在 uid 升序的独立循环里。
             // Passengers tick from their root, not in the uid loop.
             if riding {
-                self.level
-                    .mark_entity_chunk_dirty(BlockPos::containing(position).chunk());
+                if despawn_only(self, self.riding_root_ticks(id)) {
+                    self.check_despawn_without_tick(id, plan_at(&plans, index, id));
+                } else {
+                    self.level
+                        .mark_entity_chunk_dirty(BlockPos::containing(position).chunk());
+                }
                 continue;
             }
             // 所在区块不在实体 tick 范围时，官方跳过这一刻（`ServerLevel.tick` 里
@@ -4753,13 +4777,14 @@ impl<'a> World<'a> {
             // (`ServerLevel.tick` never reaches `tickNonPassenger` when
             // `inEntityTickingRange` is false), so its passengers stay put too.
             // It stays in the table, visible to others, and is not even taken out.
-            let ticks = !removed
-                && self
-                    .level
-                    .chunk_ticks_entities(ChunkPos::containing(position.x, position.z));
+            let ticks = !removed && self.level.chunk_ticks_entities(chunk);
             if !ticks && !removed {
-                self.level
-                    .mark_entity_chunk_dirty(BlockPos::containing(position).chunk());
+                if despawn_only(self, false) {
+                    self.check_despawn_without_tick(id, plan_at(&plans, index, id));
+                } else {
+                    self.level
+                        .mark_entity_chunk_dirty(BlockPos::containing(position).chunk());
+                }
                 continue;
             }
             let Some(mut entity) = self.level.take_entity(id) else {
@@ -4807,6 +4832,65 @@ impl<'a> World<'a> {
         // 精确驱动只有一个线程；把分段计数并进全局汇总（正式构建是空操作）。
         #[cfg(test)]
         crate::entity::mob::timing::imp::flush_counters();
+    }
+
+    /// 乘客 `id` 的根载具这一刻会不会 tick（根不在表里时按会处理，和以前一样什么都不补）。
+    ///
+    /// Whether the root vehicle of passenger `id` ticks this time (a missing root
+    /// counts as ticking, so nothing extra happens, as before).
+    fn riding_root_ticks(&self, id: EntityUid) -> bool {
+        let mut uid = id;
+        for _ in 0..64 {
+            let mut step = None;
+            self.level.with_entity_public(uid, &mut |public| {
+                step = Some((public.vehicle, public.removed, public.position));
+            });
+            let Some((vehicle, removed, position)) = step else {
+                return true;
+            };
+            match vehicle {
+                Some(vehicle) => uid = vehicle,
+                None => {
+                    return !removed
+                        && self
+                            .level
+                            .chunk_ticks_entities(ChunkPos::containing(position.x, position.z));
+                }
+            }
+        }
+        true
+    }
+
+    /// 名单里、这一刻却不 tick 的生物只跑 `Mob.checkDespawn`（`ServerLevel.tick` 在
+    /// `inEntityTickingRange` 之前调它）。被丢弃的实体当场离表：从载具的乘客表里摘掉、
+    /// 留下生物事件、甩下自己的乘客，和 tick 里丢掉自己的实体走同一条路。
+    ///
+    /// A listed mob that does not tick this time only runs `Mob.checkDespawn`
+    /// (`ServerLevel.tick` calls it before `inEntityTickingRange`). A discarded
+    /// one leaves the table at once: off its vehicle's passenger list, its mob
+    /// events kept, its own passengers ejected, the same way as an entity that
+    /// discards itself during its tick.
+    fn check_despawn_without_tick(
+        &mut self,
+        id: EntityUid,
+        plan: crate::entity::ctx::ThrottlePlan,
+    ) {
+        let Some(mut entity) = self.level.take_entity(id) else {
+            return;
+        };
+        {
+            let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, id, plan);
+            crate::entity::mob::living::check_despawn_entity(&mut entity, &mut ctx);
+        }
+        if !entity.removed {
+            self.level.put_entity(entity);
+            return;
+        }
+        if let Some(vehicle) = entity.vehicle {
+            self.remove_passenger_from(vehicle, id);
+        }
+        self.level.keep_departed_mob_events(&entity);
+        self.eject_passengers_of(&entity);
     }
 
     /// `ServerLevel.tickPassenger`：载具这一刻的位置定了以后，按乘客表顺序递归。

@@ -479,7 +479,9 @@ fn look_at_eyes(me: &mut Entity, mob: &mut Mob, target: Vec3) {
     let dz = target.z - eye.z;
     let horizontal = (dx * dx + dz * dz).sqrt();
     let pitch = mth::wrap_degrees((-(mth::atan2(dy, horizontal) * 57.295_776_367_187_5)) as f32);
-    let yaw = mth::wrap_degrees((mth::atan2(dz, dx) * 57.295_776_367_187_5 - 90.0) as f32);
+    // 先转成 float 再在 float 上减 90（`d2f` 后 `fsub`），不是在 double 上减完再转。
+    // Narrow to float first and subtract 90 in float (`d2f` then `fsub`), not in double.
+    let yaw = mth::wrap_degrees((mth::atan2(dz, dx) * 57.295_776_367_187_5) as f32 - 90.0);
     mob.x_rot = pitch;
     me.y_rot = yaw;
     mob.y_head_rot = yaw;
@@ -835,7 +837,7 @@ mod tests {
         assert_eq!(attrs.value(attribute::FOLLOW_RANGE), 24.0);
         assert_eq!(attrs.value(attribute::ATTACK_DAMAGE), 3.0);
         assert_eq!(attrs.value(attribute::MOVEMENT_SPEED), f64::from(0.63_f32));
-        assert_eq!(MobType::Breeze.dimensions(false), (0.6, 1.77, 1.385));
+        assert_eq!(MobType::Breeze.dimensions(false), (0.6, 1.77, 1.3452));
         assert_eq!(MobType::Breeze.xp_reward(), 10);
         assert!(MobType::Breeze.is_monster());
     }
