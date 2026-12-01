@@ -165,6 +165,11 @@ pub fn uncached_noise_biome(
         return config.flat.biome;
     }
     crate::worldgen::with_generator(config, |generator| {
+        // 末地的 `TheEndBiomeSource` 没有 R 树的 `lastResult`，直接问群系源。
+        // The end's `TheEndBiomeSource` has no R-tree `lastResult`; ask it directly.
+        let Some(multi_noise) = generator.biome_source().multi_noise() else {
+            return Ok(generator.uncached_noise_biome(quart_x, quart_y, quart_z));
+        };
         UNCACHED_SOURCES.with(|sources| {
             let mut sources = sources.borrow_mut();
             let key = (config.seed, config.level_type);
@@ -174,7 +179,7 @@ pub fn uncached_noise_biome(
             {
                 Some(index) => index,
                 None => {
-                    sources.push((key.0, key.1, generator.biome_source().fork()));
+                    sources.push((key.0, key.1, multi_noise.fork()));
                     sources.len() - 1
                 }
             };

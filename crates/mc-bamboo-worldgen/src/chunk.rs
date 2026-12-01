@@ -1138,7 +1138,14 @@ impl<'a> Generator<'a> {
     /// `LevelReader.getNoiseBiome` when the chunk is not loaded. Asks the biome source
     /// directly and does **not** clamp the quart y into the world height.
     pub fn uncached_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
-        self.uncached_noise_biome_in(self.biomes, quart_x, quart_y, quart_z)
+        let mut context = Context::new(self.cache_count);
+        crate::biome_manager::BiomeManager::new(self.biomes, self.seed).noise_biome(
+            &self.router,
+            &mut context,
+            quart_x,
+            quart_y,
+            quart_z,
+        )
     }
 
     /// 同 [`Self::uncached_noise_biome`]，但查调用方给的群系源（通常是
@@ -1150,7 +1157,7 @@ impl<'a> Generator<'a> {
     /// The climate still comes from this generator's seed and noise.
     pub fn uncached_noise_biome_in(
         &self,
-        source: &MultiNoiseBiomeSource,
+        source: &crate::biome::MultiNoiseBiomeSource,
         quart_x: i32,
         quart_y: i32,
         quart_z: i32,
