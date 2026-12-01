@@ -473,3 +473,60 @@ fn a_summoned_falling_chest_lands_with_its_tile_entity_data() {
     );
     assert_eq!(list_len(field(&tag, "Items")), Some(1));
 }
+
+/// 官方 `BlockDataAccessor.setData` 在 `loadWithComponents` 之后 `setChanged`：比较器收到
+/// `updateNeighbourForOutputSignal`，两刻后改读新内容。不只命令方块，箱子也一样。
+///
+/// Vanilla `BlockDataAccessor.setData` calls `setChanged` after `loadWithComponents`: the
+/// comparator gets `updateNeighbourForOutputSignal` and re-reads two ticks later. Chests
+/// too, not just command blocks.
+#[test]
+fn a_merge_on_a_chest_updates_the_comparator() {
+    use crate::command::test_support::Scene;
+    let mut scene = Scene::new(&[("Op", 2)]);
+    let tick = |scene: &mut Scene| {
+        scene.region.advance_tick();
+        let mut port = crate::global_port::GlobalPort::Direct(&mut scene.global);
+        crate::interaction::run_block_ticks(&mut port, &mut scene.region);
+    };
+    scene.run("setblock 2 -60 2 chest");
+    scene.run("setblock 1 -60 2 comparator[facing=east]");
+    for _ in 0..4 {
+        tick(&mut scene);
+    }
+    let comparator = BlockPos::new(1, -60, 2);
+    assert_eq!(scene.region.redstone.comparator_output(comparator), 0);
+    let (feedback, _) =
+        scene.run("data merge block 2 -60 2 {Items:[{Slot:0b,id:\"minecraft:stone\",count:64}]}");
+    assert_eq!(feedback, ["commands.data.block.modified(2, -60, 2)"]);
+    for _ in 0..4 {
+        tick(&mut scene);
+    }
+    // 27 格里一整组：`1 + 1/27 * 14` 取整是 1。
+    // One full stack in 27 slots: `1 + 1/27 * 14` floors to 1.
+    assert_eq!(scene.region.redstone.comparator_output(comparator), 1);
+}
+
+/// 没有比较器看着时不通知：官方的输出信号通知没人读，带战利品表的箱子不会被解包。
+///
+/// Without a comparator watching nothing is notified: vanilla's output-signal update has
+/// no reader, so a chest with a loot table stays packed.
+#[test]
+fn a_merge_without_a_comparator_keeps_the_loot_table_packed() {
+    use crate::command::test_support::Scene;
+    let mut scene = Scene::new(&[("Op", 2)]);
+    scene.run("setblock 2 -60 2 chest");
+    let (feedback, _) = scene.run(
+        "data merge block 2 -60 2 {LootTable:\"minecraft:chests/simple_dungeon\",CustomName:\"Loot\"}",
+    );
+    assert_eq!(feedback, ["commands.data.block.modified(2, -60, 2)"]);
+    let tag = super::super::super::region::block_entity_cell::read(
+        &scene.region,
+        BlockPos::new(2, -60, 2),
+    )
+    .expect("the chest reads");
+    assert_eq!(
+        field(&tag, "LootTable"),
+        Some(&Tag::String("minecraft:chests/simple_dungeon".to_owned()))
+    );
+}
