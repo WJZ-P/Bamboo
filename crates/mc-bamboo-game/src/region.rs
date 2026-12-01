@@ -830,6 +830,7 @@ impl Region {
             pvp: self.global.rules.bool(mc_bamboo_data::gamerules::PVP),
             world_seed: self.global.seed,
             world_gen: &self.global.world_gen,
+            biome_zoom_seed: crate::biome_lookup::zoom_seed(self.global.world_gen.seed),
             block_change_stamp: &self.block_change_stamp,
             structure_spawn_index: &self.structure_spawn_index,
             sea_level: if self.global.world_gen.level_type.is_flat() {

@@ -235,6 +235,11 @@ fn chunk_square(center: ChunkPos, radius: i32) -> impl Iterator<Item = ChunkPos>
 }
 
 #[cfg(test)]
+mod biome_tests;
+#[cfg(test)]
+mod stage_bench;
+
+#[cfg(test)]
 mod tests {
     use mc_bamboo_core::Vec3;
     use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};

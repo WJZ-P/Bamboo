@@ -29,6 +29,12 @@ use crate::tick_levels::TickLevels;
 /// 算阶段只读的世界事实。字段都在 tick 开始时按值拷进来，不借用 `Region` 的可变部分。
 pub(crate) struct ReadOnlyWorld<'a> {
     pub(crate) chunks: &'a ChunkStore,
+    /// 同一份区块表上的群系查询（`Level.getBiome` / `getNoiseBiome`），和精确驱动的
+    /// `RegionLevel` 给同一份答案。
+    ///
+    /// Biome queries over the same chunk table, answering like the precise driver's
+    /// `RegionLevel`.
+    pub(crate) biomes: crate::biome_lookup::LevelBiomes<'a>,
     /// 本岛 POI 表的只读快照：精确驱动从 `RegionLevel` 读，这里从同一份表读，
     /// 两种驱动不分叉（见 `docs/villager-plan.md` §6.2 风险 3）。
     pub(crate) poi: &'a PoiStore,
@@ -267,27 +273,42 @@ impl BlockSource for ReadOnlyWorld<'_> {
             .unwrap_or(mc_bamboo_world::MIN_Y - 1)
     }
 
+    /// `SNOW_GOLEM_MELTS` 不是全分辨率属性：取这一格所在 quart 的群系。
+    ///
+    /// `SNOW_GOLEM_MELTS` is not full-resolution: the quart biome of the cell.
     fn snow_golem_melts(&self, pos: BlockPos) -> bool {
         mc_bamboo_data::spawning::SNOW_GOLEM_MELTS
-            .get(self.chunks.biome_at(pos).unwrap_or(0) as usize)
+            .get(self.biomes.noise_biome_at(pos) as usize)
             .copied()
             .unwrap_or(false)
     }
 
     fn precipitation_facts(&self, pos: BlockPos) -> mc_bamboo_blocks::PrecipitationFacts {
-        use mc_bamboo_worldgen::biome_temperature as biome;
-        let id = self.chunks.biome_at(pos).unwrap_or(0) as i32;
-        let climate = biome::BiomeClimate::of(id);
-        let sea_level = mc_bamboo_world::flat::SEA_LEVEL;
-        let warm = climate.warm_enough_to_rain(pos.x, pos.y, pos.z, sea_level);
-        mc_bamboo_blocks::PrecipitationFacts {
-            precipitation: match biome::precipitation_at(climate, pos.x, pos.y, pos.z, sea_level) {
-                biome::Precipitation::None => mc_bamboo_blocks::Precipitation::None,
-                biome::Precipitation::Rain => mc_bamboo_blocks::Precipitation::Rain,
-                biome::Precipitation::Snow => mc_bamboo_blocks::Precipitation::Snow,
-            },
-            warm_enough_to_rain: warm,
-        }
+        precipitation_facts(self.biomes.biome(pos) as i32, pos, self.facts.sea_level)
+    }
+}
+
+/// `Biome.getPrecipitationAt(pos, seaLevel)` 和 `Biome.warmEnoughToRain(pos, seaLevel)`：
+/// `biome` 是调用方用 `getBiome` 取到的群系，温度按 `pos` 和这一维度的海平面算。
+/// 精确驱动的 `RegionLevel` 和算阶段的只读视图共用这一份。
+///
+/// `Biome.getPrecipitationAt(pos, seaLevel)` and `Biome.warmEnoughToRain(pos, seaLevel)`
+/// for the `biome` the caller took with `getBiome`, with the temperature at `pos` and this
+/// dimension's sea level. Shared by the precise `RegionLevel` and the read-only view.
+pub(crate) fn precipitation_facts(
+    biome: i32,
+    pos: BlockPos,
+    sea_level: i32,
+) -> mc_bamboo_blocks::PrecipitationFacts {
+    use mc_bamboo_worldgen::biome_temperature as climate;
+    let biome = climate::BiomeClimate::of(biome);
+    mc_bamboo_blocks::PrecipitationFacts {
+        precipitation: match climate::precipitation_at(biome, pos.x, pos.y, pos.z, sea_level) {
+            climate::Precipitation::None => mc_bamboo_blocks::Precipitation::None,
+            climate::Precipitation::Rain => mc_bamboo_blocks::Precipitation::Rain,
+            climate::Precipitation::Snow => mc_bamboo_blocks::Precipitation::Snow,
+        },
+        warm_enough_to_rain: biome.warm_enough_to_rain(pos.x, pos.y, pos.z, sea_level),
     }
 }
 
@@ -395,4 +416,84 @@ pub(crate) fn block_entity_shapes(
         }
     });
     shapes
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_blocks::{Level, Precipitation};
+    use mc_bamboo_core::{BlockPos, ChunkPos};
+    use mc_bamboo_data::registries::biome;
+
+    use super::*;
+
+    /// 算阶段的只读视图和精确驱动的 `RegionLevel` 读同一份群系：降水条件和雪傀儡融化
+    /// 逐格一致，并且确实读到了沙漠（热、不降水）和雪原（下雪）。
+    ///
+    /// The compute-phase view and the precise `RegionLevel` read the same biomes:
+    /// precipitation facts and snow golem melting agree cell by cell, and the desert
+    /// (hot, dry) and snowy plains (snow) really show up.
+    #[test]
+    fn the_read_only_view_answers_biomes_like_the_region_level() {
+        let keys = crate::secure_chat::empty_keys();
+        let mut region = crate::region::Region::with_keys(4, 20, false, false, keys);
+        for (pos, id) in [
+            (ChunkPos::new(0, 0), biome::DESERT),
+            (ChunkPos::new(1, 0), biome::SNOWY_PLAINS),
+        ] {
+            let column = Box::new(crate::region::RegionColumn::from_template());
+            if region.deliver_column(pos, column).is_err() {
+                panic!("a fresh region accepts deliveries");
+            }
+            region.chunks.resolve_biomes(pos, |_, _| id as u32);
+        }
+        let sea_level = crate::natural_spawn::sea_level_of(&region.global);
+        let cells: Vec<BlockPos> = [-64, -61, 0, 120, 319]
+            .into_iter()
+            .flat_map(|y| (-1..33).flat_map(move |x| (-1..17).map(move |z| BlockPos::new(x, y, z))))
+            .collect();
+        let view: Vec<_> = {
+            let world = ReadOnlyWorld {
+                chunks: &region.chunks,
+                biomes: crate::biome_lookup::LevelBiomes::new(
+                    &region.chunks,
+                    &region.global.world_gen,
+                ),
+                poi: &region.poi,
+                tick_levels: &region.tick_levels,
+                facts: ViewFacts {
+                    sea_level,
+                    ..ViewFacts::default()
+                },
+                open_shulker_boxes: BTreeSet::new(),
+                moving_piston_shapes: BTreeMap::new(),
+                shulker_box_shapes: BTreeMap::new(),
+                hopper_positions: BTreeSet::new(),
+                container_snapshot: Vec::new(),
+                container_open_counts: Vec::new(),
+                world_border: region.global.world_border.clone(),
+                players: Vec::new(),
+                block_change_stamp: 0,
+                scoreboard: &region.global.scoreboard,
+                pvp: true,
+            };
+            cells
+                .iter()
+                .map(|&pos| (world.precipitation_facts(pos), world.snow_golem_melts(pos)))
+                .collect()
+        };
+        let (level, _) = region.block_level();
+        let precise: Vec<_> = cells
+            .iter()
+            .map(|&pos| (level.precipitation_facts(pos), level.snow_golem_melts(pos)))
+            .collect();
+        assert_eq!(view, precise);
+        assert!(
+            view.iter()
+                .any(|(facts, melts)| *melts && facts.precipitation == Precipitation::None)
+        );
+        assert!(
+            view.iter()
+                .any(|(facts, _)| facts.precipitation == Precipitation::Snow)
+        );
+    }
 }

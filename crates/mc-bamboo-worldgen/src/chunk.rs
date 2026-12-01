@@ -1131,6 +1131,40 @@ impl<'a> Generator<'a> {
         )
     }
 
+    /// `ServerLevel.getUncachedNoiseBiome(quartX, quartY, quartZ)`：区块没加载时
+    /// `LevelReader.getNoiseBiome` 的退路，直接问群系源，quart y **不**夹进世界高度。
+    ///
+    /// `ServerLevel.getUncachedNoiseBiome(quartX, quartY, quartZ)`: the fallback of
+    /// `LevelReader.getNoiseBiome` when the chunk is not loaded. Asks the biome source
+    /// directly and does **not** clamp the quart y into the world height.
+    pub fn uncached_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
+        self.uncached_noise_biome_in(self.biomes, quart_x, quart_y, quart_z)
+    }
+
+    /// 同 [`Self::uncached_noise_biome`]，但查调用方给的群系源（通常是
+    /// [`MultiNoiseBiomeSource::fork`] 出来、R 树 `lastResult` 自成一份的实例）。气候仍按这个
+    /// 生成器的种子和噪声算。
+    ///
+    /// Like [`Self::uncached_noise_biome`] but looks the climate up in the caller's biome
+    /// source (usually a [`MultiNoiseBiomeSource::fork`] with its own R-tree `lastResult`).
+    /// The climate still comes from this generator's seed and noise.
+    pub fn uncached_noise_biome_in(
+        &self,
+        source: &MultiNoiseBiomeSource,
+        quart_x: i32,
+        quart_y: i32,
+        quart_z: i32,
+    ) -> u32 {
+        let mut context = Context::new(self.cache_count);
+        crate::biome_manager::BiomeManager::new(source, self.seed).noise_biome(
+            &self.router,
+            &mut context,
+            quart_x,
+            quart_y,
+            quart_z,
+        )
+    }
+
     /// `BiomeSource.findClosestBiome3d` 的噪声群系搜索，按水平螺旋和交错高度顺序。
     ///
     /// Noise-biome search in `BiomeSource.findClosestBiome3d` order: horizontal

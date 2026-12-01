@@ -1118,6 +1118,22 @@ impl Chunk {
         let index = quart_y * 16 + quart_z * 4 + quart_x;
         self.sections[section].biomes().get(index)
     }
+
+    /// `ChunkAccess.getNoiseBiome(quartX, quartY, quartZ)`：quart y 先夹进区块的高度，
+    /// 再读那一段的群系调色板。quart x / z 只看低两位（区块内的格子）。
+    ///
+    /// `ChunkAccess.getNoiseBiome(quartX, quartY, quartZ)`: clamp the quart y into the
+    /// chunk height, then read that section's biome palette. Only the low two bits of
+    /// the quart x / z are used (the cell within the chunk).
+    pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
+        let min = MIN_Y >> 2;
+        let max = min + (WORLD_HEIGHT >> 2) - 1;
+        let quart_y = quart_y.clamp(min, max) - min;
+        let section = (quart_y >> 2) as usize;
+        let index =
+            ((quart_y & 3) as usize) * 16 + ((quart_z & 3) as usize) * 4 + (quart_x & 3) as usize;
+        self.sections[section].biomes().get(index)
+    }
 }
 
 #[cfg(test)]
