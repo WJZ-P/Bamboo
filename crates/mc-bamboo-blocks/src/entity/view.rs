@@ -335,6 +335,16 @@ pub trait BlockSource: Sync {
         facts.min_y - 1
     }
 
+    /// `ServerLevel.getRaidAt(pos)` 的只读快照。默认没有袭击；游戏层的只读视图用算阶段
+    /// 开头拷出的袭击快照覆盖它，见 [`crate::entity::raid::view_near`]。
+    ///
+    /// The read-only snapshot of `ServerLevel.getRaidAt(pos)`. No raid by default; the
+    /// game layer's read-only view overrides it with the raids copied at the start of the
+    /// compute phase, see [`crate::entity::raid::view_near`].
+    fn raid_at(&self, _pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
+        None
+    }
+
     /// 这一格的群系降水条件。默认平原（暖、降雨），和 [`crate::Level`] 的默认一致。
     /// 游戏层的只读视图按区块调色板和群系温度覆盖它。
     ///
@@ -735,6 +745,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
             return false;
         }
         self.0.precipitation_facts(pos).precipitation == Precipitation::Rain
+    }
+
+    fn raid_at(&self, pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
+        self.0.raid_at(pos)
     }
 
     fn precipitates_at(&self, pos: BlockPos) -> bool {

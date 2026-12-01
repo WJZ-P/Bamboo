@@ -411,6 +411,17 @@ pub const KNOWN_PIECE_IDS: &[&str] = &[
     "minecraft:nestart",
     "minecraft:nefos",
     "minecraft:ecp",
+    // 主世界的四种模板结构件：雪屋、废弃传送门（两个维度共用）、沉船、海底废墟。
+    // 以前漏了，读盘时整件跳过：起点没了结构件，存回去就丢，`/locate` 和后续区块的放置也
+    // 看不到它。
+    // The four overworld template pieces: igloo, ruined portal (both dimensions),
+    // shipwreck and ocean ruin. They used to be missing, so loading dropped them: the
+    // start lost its pieces, a re-save lost them for good, and `/locate` and later
+    // chunks' placement no longer saw the structure.
+    "minecraft:iglu",
+    "minecraft:rupo",
+    "minecraft:shipwreck",
+    "minecraft:orp",
 ];
 
 /// `PiecesContainer.load(children, context)`：逐条读结构件，未知 id 跳过（官方打日志
@@ -516,6 +527,145 @@ fn ruined_portal_properties_tag(text: &str) -> Option<Tag> {
             flag(properties.replace_with_blackstone),
         ),
     ]))
+}
+
+/// 继承 `TemplateStructurePiece` 的结构件：它覆写 `getRotation()`，返回放置设置里的旋转
+/// （读盘时由子类字段 `Rot` / `Rotation` 恢复），`getMirror()` 没有覆写。
+///
+/// Pieces extending `TemplateStructurePiece`: it overrides `getRotation()` to return the
+/// placement settings' rotation (restored from the `Rot` / `Rotation` subclass field on
+/// load), while `getMirror()` is not overridden.
+const TEMPLATE_PIECE_IDS: [&str; 7] = [
+    "minecraft:iglu",
+    "minecraft:rupo",
+    "minecraft:shipwreck",
+    "minecraft:orp",
+    "minecraft:nefos",
+    "minecraft:ecp",
+    "minecraft:wmp",
+];
+
+/// [`SavePiece::from_layout`] 的反向：读回的代码生成 / 模板结构件换回布局 `Piece`，和
+/// 生成时的那件逐字段相同，放置阶段和下一次存盘都按它走。
+///
+/// * 基类照官方 `StructurePiece(type, tag)`：`O` 不是 -1 时
+///   `setOrientation(Direction.from2DDataValue(O))`，同时定下 rotation / mirror；
+/// * 模板结构件的 rotation 取自 `Rot` / `Rotation`（`TemplateStructurePiece.getRotation`）；
+/// * 废弃矿井房间的 `Entrances` 回到 `entrances`，废弃传送门的 `Properties` 复合标签换回
+///   布局里的标准串；其余子类字段按 NBT 类型带回。
+///
+/// The inverse of [`SavePiece::from_layout`]: turn a reloaded code-built or template
+/// piece back into the layout `Piece` it was generated as, field for field, so
+/// placement and the next save see the same piece.
+///
+/// * The base follows vanilla `StructurePiece(type, tag)`: unless `O` is -1,
+///   `setOrientation(Direction.from2DDataValue(O))` also sets rotation and mirror;
+/// * a template piece's rotation comes from `Rot` / `Rotation`
+///   (`TemplateStructurePiece.getRotation`);
+/// * a mineshaft room's `Entrances` go back to `entrances` and the ruined portal's
+///   `Properties` compound back to the layout's canonical string; every other subclass
+///   field comes back with its NBT type.
+pub fn loaded_piece_to_layout(piece: &LoadedPiece) -> Piece {
+    let bb = [
+        piece.bb.min_x,
+        piece.bb.min_y,
+        piece.bb.min_z,
+        piece.bb.max_x,
+        piece.bb.max_y,
+        piece.bb.max_z,
+    ];
+    let mut layout = if piece.orientation == -1 {
+        Piece::plain(&piece.id, bb, piece.gen_depth)
+    } else {
+        Piece::oriented(
+            &piece.id,
+            bb,
+            piece.gen_depth,
+            HDir::from_2d(piece.orientation),
+        )
+    };
+    for (key, value) in &piece.extras {
+        match (piece.id.as_str(), key.as_str(), value) {
+            (_, "Entrances", Tag::List(entries)) => {
+                layout.entrances = entries.iter().filter_map(layout_box_of).collect();
+            }
+            ("minecraft:rupo", "Properties", Tag::Compound(_)) => {
+                match ruined_portal_properties_of(value) {
+                    Some(text) => layout.put_str(key, &text),
+                    None => {
+                        layout.extras.insert(key.clone(), extra_of(value));
+                    }
+                }
+            }
+            _ => {
+                layout.extras.insert(key.clone(), extra_of(value));
+            }
+        }
+    }
+    if TEMPLATE_PIECE_IDS.contains(&piece.id.as_str())
+        && let Some(rotation) = ["Rot", "Rotation"]
+            .iter()
+            .find_map(|key| layout.extras.get(*key).and_then(Extra::as_str))
+            .and_then(|name| crate::structure::templated::rotation_ordinal(name).ok())
+    {
+        layout.rot = rotation;
+    }
+    layout
+}
+
+/// 一条 `BoundingBox.CODEC` 列表元素（6 个 int 的 IntArray）。
+///
+/// One `BoundingBox.CODEC` list element (a 6-int IntArray).
+fn layout_box_of(tag: &Tag) -> Option<LayoutBox> {
+    match tag {
+        Tag::IntArray(values) if values.len() == 6 => Some([
+            values[0], values[1], values[2], values[3], values[4], values[5],
+        ]),
+        _ => None,
+    }
+}
+
+/// [`ruined_portal_properties_tag`] 的反向：`RuinedPortalPiece.Properties.CODEC` 的复合标签
+/// 换回布局里的标准串。
+///
+/// The inverse of [`ruined_portal_properties_tag`]: the
+/// `RuinedPortalPiece.Properties.CODEC` compound back to the layout's canonical string.
+fn ruined_portal_properties_of(tag: &Tag) -> Option<String> {
+    let flag = |key: &str| match compound_field(tag, key) {
+        Some(Tag::Byte(value)) => Some(*value != 0),
+        _ => None,
+    };
+    let mossiness = match compound_field(tag, "mossiness") {
+        Some(Tag::Float(value)) => *value,
+        _ => return None,
+    };
+    Some(
+        crate::structure::templated::ruined_portal::Properties {
+            cold: flag("cold")?,
+            mossiness,
+            air_pocket: flag("air_pocket")?,
+            overgrown: flag("overgrown")?,
+            vines: flag("vines")?,
+            replace_with_blackstone: flag("replace_with_blackstone")?,
+        }
+        .canonical(),
+    )
+}
+
+/// 一个标量子类字段按 NBT 类型换回 [`Extra`]。
+///
+/// A scalar subclass field back to an [`Extra`] by its NBT type.
+fn extra_of(tag: &Tag) -> Extra {
+    match tag {
+        Tag::Byte(value) => Extra::Byte(*value),
+        Tag::Short(value) => Extra::Int(i32::from(*value)),
+        Tag::Int(value) => Extra::Int(*value),
+        Tag::Long(value) => Extra::Int(*value as i32),
+        Tag::Float(value) => Extra::Float(*value),
+        Tag::Double(value) => Extra::Float(*value as f32),
+        Tag::String(value) => Extra::Str(value.clone()),
+        _ => Extra::Str(String::new()),
+    }
 }
 
 /// 把 `LoadedPiece` 映射成布局 `Piece`，供 `regenerate_monument` 用（只需要 `bb` / `o`）。
@@ -743,6 +893,84 @@ mod tests {
         for old in ["minecraft:nvi", "minecraft:pcp", "minecraft:runtime"] {
             assert_eq!(load_piece(&tag(old)).unwrap().id, "minecraft:jigsaw");
         }
+    }
+
+    /// 读盘认识的 id 就是官方 `BuiltInRegistries.STRUCTURE_PIECE` 的全部键：26.3 的
+    /// `StructurePieceType` 静态初始化注册了 56 个（`setPieceId` / `setTemplatePieceId` /
+    /// `setFullContextPieceId`，名字一律 `toLowerCase(Locale.ROOT)`）。
+    ///
+    /// The ids loading accepts are exactly the keys of vanilla
+    /// `BuiltInRegistries.STRUCTURE_PIECE`: the 26.3 `StructurePieceType` static
+    /// initializer registers 56 of them (`setPieceId` / `setTemplatePieceId` /
+    /// `setFullContextPieceId`, every name `toLowerCase(Locale.ROOT)`).
+    #[test]
+    fn known_piece_ids_match_the_official_registry() {
+        const OFFICIAL: [&str; 56] = [
+            "MSCorridor",
+            "MSCrossing",
+            "MSRoom",
+            "MSStairs",
+            "NeBCr",
+            "NeBEF",
+            "NeBS",
+            "NeCCS",
+            "NeCTB",
+            "NeCE",
+            "NeSCSC",
+            "NeSCLT",
+            "NeSC",
+            "NeSCRT",
+            "NeCSR",
+            "NeMT",
+            "NeRC",
+            "NeSR",
+            "NeStart",
+            "SHCC",
+            "SHFC",
+            "SH5C",
+            "SHLT",
+            "SHLi",
+            "SHPR",
+            "SHPH",
+            "SHRT",
+            "SHRC",
+            "SHSD",
+            "SHStart",
+            "SHS",
+            "SHSSD",
+            "TeJP",
+            "ORP",
+            "Iglu",
+            "RUPO",
+            "TeSH",
+            "TeDP",
+            "OMB",
+            "OMCR",
+            "OMDXR",
+            "OMDXYR",
+            "OMDYR",
+            "OMDYZR",
+            "OMDZR",
+            "OMEntry",
+            "OMPenthouse",
+            "OMSimple",
+            "OMSimpleT",
+            "OMWR",
+            "ECP",
+            "WMP",
+            "BTP",
+            "Shipwreck",
+            "NeFos",
+            "jigsaw",
+        ];
+        let official: std::collections::BTreeSet<String> = OFFICIAL
+            .iter()
+            .map(|id| format!("minecraft:{}", id.to_lowercase()))
+            .collect();
+        let known: std::collections::BTreeSet<String> =
+            KNOWN_PIECE_IDS.iter().map(|id| (*id).to_owned()).collect();
+        assert_eq!(KNOWN_PIECE_IDS.len(), known.len(), "no duplicates");
+        assert_eq!(known, official);
     }
 
     #[test]
