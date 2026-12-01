@@ -2,18 +2,41 @@
 //!
 //! 读写范围照 `WorldGenRegion`（`writeRadius = 1`）：3×3 之外的写直接丢弃，
 //! 读超出会抛错（对拍时那意味着地物访问了我们没准备的区块）。
+//!
+//! 另有一种实时模式（[`FeatureWorld::live`]）：读写都转给正在跑的世界，官方在随机刻和
+//! 骨粉里直接拿 `ServerLevel` 当 `WorldGenLevel` 用的就是这种，见 [`super::live`]。
+//!
+//! There is also a live mode ([`FeatureWorld::live`]): reads and writes go to the running
+//! world, the way vanilla hands its `ServerLevel` to a feature as the `WorldGenLevel` from
+//! random ticks and bone meal, see [`super::live`].
 
 use std::collections::BTreeMap;
 
 use mc_bamboo_data::{facts, state_facts};
 
-use super::{CENTER, ChunkBlocks, FeatureChunks, FeatureResult, Heightmaps, heightmap::is_opaque};
+use super::{
+    CENTER, ChunkBlocks, FeatureChunks, FeatureResult, Heightmaps, heightmap::is_opaque,
+    live::LiveLevel,
+};
 
 /// `(世界坐标, 方块实体 nbt)` 列表，结构放置和 `FeatureResult` 共用。
 ///
 /// `(world position, block-entity nbt)` list shared by structure placement and
 /// `FeatureResult`.
 pub type BlockEntityList = Vec<((i32, i32, i32), mc_bamboo_nbt::Tag)>;
+
+/// `Block.UPDATE_KNOWN_SHAPE`：生成期带这一位的写不记 `getPostProcessPos`。
+///
+/// `Block.UPDATE_KNOWN_SHAPE`: generation writes with this bit skip `getPostProcessPos`.
+const UPDATE_KNOWN_SHAPE: u32 = 16;
+/// `Feature.setBlock` / `setBlockAndUpdate` 的标志 3（`UPDATE_ALL`）。
+///
+/// The flags 3 (`UPDATE_ALL`) of `Feature.setBlock` / `setBlockAndUpdate`.
+const LIVE_DEFAULT_FLAGS: u32 = 3;
+/// 树的所有写（树干、树根、树叶、装饰、`updateLeaves`）都是 19。
+///
+/// Every tree write (trunk, roots, foliage, decorations, `updateLeaves`) uses 19.
+const TREE_FLAGS: u32 = 19;
 
 type HeightFallback<'a> = &'a dyn Fn(HeightmapKind, i32, i32) -> i32;
 type BlockFallback<'a> = &'a dyn Fn(i32, i32, i32) -> Option<u32>;
@@ -78,6 +101,11 @@ pub struct FeatureWorld<'a> {
     /// 生成期放进世界的非生物实体，按调用顺序。
     /// Non-mob entities added during generation, in call order.
     pub object_entities: Vec<super::GeneratedObjectEntity>,
+    /// 实时模式的世界；有它时上面的区块表都是空的，读写全走它。
+    ///
+    /// The live level in live mode; the chunk tables above are empty and every read and
+    /// write goes through it.
+    live: Option<Box<dyn LiveLevel + 'a>>,
     /// 维度有没有天空光（`DimensionType.hasSkyLight`）。只影响 FEATURES 阶段的亮度查询：
     /// 见 [`Self::features_raw_brightness`]。
     ///
@@ -93,6 +121,11 @@ pub struct FeatureWorld<'a> {
     /// resolve `VerticalAnchor`s against it.
     generation: super::provider::WorldGenerationContext,
 }
+
+/// 实时模式不用的 3×3 群系格。
+///
+/// The 3×3 biome cells live mode does not use.
+static NO_BIOMES: [Vec<Vec<u32>>; 9] = [const { Vec::new() }; 9];
 
 impl<'a> FeatureWorld<'a> {
     pub fn new(input: &'a FeatureChunks, sea_level: i32, seed: i64) -> Result<Self, String> {
@@ -124,6 +157,7 @@ impl<'a> FeatureWorld<'a> {
             entities: Vec::new(),
             template_entities: Vec::new(),
             object_entities: Vec::new(),
+            live: None,
             has_skylight: true,
             generation: super::provider::WorldGenerationContext {
                 min_y: input.min_y,
@@ -162,6 +196,63 @@ impl<'a> FeatureWorld<'a> {
     /// dimension without sky light (the nether) the sky engine is null, giving 0.
     pub fn features_raw_brightness(&self) -> i32 {
         if self.has_skylight { 15 } else { 0 }
+    }
+
+    /// 实时模式：读写都转给 `level`，`min_y` / `height` / `sea_level` / `seed` 是那个世界的。
+    /// 区块表、高度图和群系格都是空的，后处理标记和方块实体 nbt 不记。
+    ///
+    /// Live mode: reads and writes go to `level`, and `min_y` / `height` / `sea_level` /
+    /// `seed` are that world's. The chunk tables, heightmaps and biome cells stay empty;
+    /// post-processing marks and block-entity nbt are not recorded.
+    pub(crate) fn live(
+        level: Box<dyn LiveLevel + 'a>,
+        min_y: i32,
+        height: i32,
+        sea_level: i32,
+        seed: i64,
+    ) -> Self {
+        Self {
+            center_x: 0,
+            center_z: 0,
+            min_y,
+            height,
+            sea_level,
+            seed,
+            blocks: std::array::from_fn(|_| Vec::new()),
+            biomes: &NO_BIOMES,
+            heights: [Heightmaps::new(min_y); 9],
+            height_fallback: None,
+            block_fallback: None,
+            extra_blocks: BTreeMap::new(),
+            deltas: std::array::from_fn(|_| Vec::new()),
+            write_count: 0,
+            block_entities: Vec::new(),
+            post_processing: Vec::new(),
+            entities: Vec::new(),
+            template_entities: Vec::new(),
+            object_entities: Vec::new(),
+            live: Some(level),
+            has_skylight: true,
+            generation: super::provider::WorldGenerationContext {
+                min_y,
+                height,
+                sea_level,
+            },
+        }
+    }
+
+    /// 是不是实时模式。
+    ///
+    /// Whether this is live mode.
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// 实时模式下的世界。
+    ///
+    /// The live level in live mode.
+    pub(crate) fn live_level(&mut self) -> Option<&mut (dyn LiveLevel + 'a)> {
+        self.live.as_deref_mut()
     }
 
     /// 运行时放置可访问视图外已加载的区块。
@@ -214,6 +305,13 @@ impl<'a> FeatureWorld<'a> {
     /// entity nbt for that position. A later write to the same position replaces the
     /// earlier one (`setBlockState` drops the old block entity first).
     pub fn set_block_entity(&mut self, x: i32, y: i32, z: i32, nbt: &mc_bamboo_nbt::Tag) {
+        // 实时模式下这条路径只有模板和地牢这类到不了的地物走；能到的蜂巢走
+        // [`Self::add_generated_bees`]。
+        // In live mode only unreachable features (templates, dungeons) take this path;
+        // the reachable beehive goes through [`Self::add_generated_bees`].
+        if self.is_live() {
+            return;
+        }
         self.block_entities.retain(|(pos, _)| *pos != (x, y, z));
         self.block_entities.push(((x, y, z), nbt.clone()));
     }
@@ -224,6 +322,13 @@ impl<'a> FeatureWorld<'a> {
     /// `ChunkAccess.markPosForPostProcessing`: record positions inside the build
     /// height in call order; the official `ShortList.add` keeps duplicates.
     pub fn mark_pos_for_post_processing(&mut self, x: i32, y: i32, z: i32) {
+        // 实时世界的 `LevelChunk` 也会记下，但要等区块重新加载才处理；骨粉和树苗能到的
+        // 地物都不走这里。
+        // A live `LevelChunk` records it too but only acts on it when the chunk reloads;
+        // no feature reachable from saplings or bone meal comes here.
+        if self.is_live() {
+            return;
+        }
         if !(self.min_y..self.min_y + self.height).contains(&y) {
             return;
         }
@@ -282,6 +387,9 @@ impl<'a> FeatureWorld<'a> {
 
     /// `WorldGenRegion.getBlockState`：范围外返回空气（不 panic）。
     pub fn get_block(&self, x: i32, y: i32, z: i32) -> u32 {
+        if let Some(live) = &self.live {
+            return live.block(x, y, z);
+        }
         self.block_index(x, y, z)
             .map(|(chunk, index)| self.blocks[chunk][index / 256][index % 256])
             .or_else(|| self.extra_blocks.get(&(x, z, y)).copied())
@@ -289,10 +397,16 @@ impl<'a> FeatureWorld<'a> {
             .unwrap_or(mc_bamboo_data::blocks::AIR)
     }
 
-    /// `WorldGenRegion.ensureCanWrite`：写半径 1，即 3×3。
+    /// `WorldGenRegion.ensureCanWrite`：写半径 1，即 3×3。实时世界只看高度。
+    ///
+    /// `WorldGenRegion.ensureCanWrite`: write radius 1, i.e. 3×3. A live level only checks
+    /// the height.
     pub fn can_write(&self, x: i32, y: i32, z: i32) -> bool {
         if y < self.min_y || y >= self.min_y + self.height {
             return false;
+        }
+        if self.is_live() {
+            return true;
         }
         self.index_of(x >> 4, z >> 4).is_some()
             || self
@@ -305,6 +419,12 @@ impl<'a> FeatureWorld<'a> {
     /// `OreFeature` 走 `BulkSectionAccess` 直接写 `LevelChunkSection`，
     /// 不触发 `ChunkAccess` 的高度图更新，所以这里也不更新 `heights`。
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: u32) -> bool {
+        if let Some(live) = &mut self.live {
+            // `BulkSectionAccess` 不跑连锁；能到实时模式的地物都不走它，这里按 `setBlock(.., 3)`。
+            // `BulkSectionAccess` runs no chain; no feature reachable in live mode uses it,
+            // so this is `setBlock(.., 3)`.
+            return live.set_block(x, y, z, state, LIVE_DEFAULT_FLAGS);
+        }
         let Some((chunk, index)) = self.block_index(x, y, z) else {
             return self.set_extra_block(x, y, z, state);
         };
@@ -374,7 +494,86 @@ impl<'a> FeatureWorld<'a> {
     /// incrementally update the four FINAL heightmaps. Only features that go through
     /// `setBlockState` use this; `OreFeature` (BulkSectionAccess) uses `set_block`.
     pub fn set_block_with_heightmaps(&mut self, x: i32, y: i32, z: i32, state: u32) -> bool {
-        self.set_block_inner(x, y, z, state, true)
+        self.set_block_flags(x, y, z, state, LIVE_DEFAULT_FLAGS)
+    }
+
+    /// `level.setBlock(pos, state, flags)`，标志照官方调用点写。生成期只看 bit 16
+    /// （`UPDATE_KNOWN_SHAPE`）决定记不记后处理，其余和 [`Self::set_block_with_heightmaps`]
+    /// 一样；实时世界把标志原样交给它，邻居更新、`onPlace` 都当场跑。
+    ///
+    /// `level.setBlock(pos, state, flags)` with the flags of the vanilla call site. During
+    /// generation only bit 16 (`UPDATE_KNOWN_SHAPE`) matters, deciding the post-processing
+    /// mark, otherwise this is [`Self::set_block_with_heightmaps`]; a live level gets the
+    /// flags as they are and runs neighbour updates and `onPlace` on the spot.
+    pub fn set_block_flags(&mut self, x: i32, y: i32, z: i32, state: u32, flags: u32) -> bool {
+        if let Some(live) = &mut self.live {
+            return live.set_block(x, y, z, state, flags);
+        }
+        self.set_block_inner(x, y, z, state, flags & UPDATE_KNOWN_SHAPE == 0)
+    }
+
+    /// `level.scheduleTick(pos, block, delay)`。生成期的计划刻记在 `ProtoChunk` 里，这里不保存；
+    /// 实时世界真的排上。
+    ///
+    /// `level.scheduleTick(pos, block, delay)`. Generation-time ticks live in the
+    /// `ProtoChunk` and are not kept here; a live level really schedules it.
+    pub fn schedule_tick(&mut self, x: i32, y: i32, z: i32, state: u32, delay: i32) {
+        if let Some(live) = &mut self.live {
+            live.schedule_tick(x, y, z, state, delay);
+        }
+    }
+
+    /// `BlockState.canSurvive(level, pos)` 的实时版本；生成期返回 `None`，由调用方用
+    /// 移植的判定。
+    ///
+    /// The live `BlockState.canSurvive(level, pos)`; `None` during generation, where the
+    /// caller uses the ported checks.
+    pub fn live_can_survive(&self, state: u32, x: i32, y: i32, z: i32) -> Option<bool> {
+        self.live
+            .as_ref()
+            .map(|live| live.can_survive(state, x, y, z))
+    }
+
+    /// 蜂巢地物：`level.getBlockEntity(pos, BEEHIVE).ifPresent(...)` 里装 2–3 只蜂。
+    /// `ticks` 给出要装几只、每只的 `ticksInHive`，由调用方在确认蜂巢在之后才取数。
+    /// 生成期蜂巢的方块实体一定在，写成 nbt；实时世界装进真的方块实体。
+    ///
+    /// The beehive decorator: store 2-3 bees inside
+    /// `level.getBlockEntity(pos, BEEHIVE).ifPresent(...)`. During generation the block
+    /// entity is always there and the bees become nbt; a live level stores them in the
+    /// real block entity.
+    pub fn has_beehive(&self, x: i32, y: i32, z: i32) -> bool {
+        self.live
+            .as_ref()
+            .is_none_or(|live| live.has_beehive(x, y, z))
+    }
+
+    /// 把生成的蜂装进 `(x, y, z)` 的蜂巢，见 [`Self::has_beehive`]。
+    ///
+    /// Store generated bees in the hive at `(x, y, z)`, see [`Self::has_beehive`].
+    pub fn add_generated_bees(&mut self, x: i32, y: i32, z: i32, ticks: &[i32]) {
+        if let Some(live) = &mut self.live {
+            live.store_bees(x, y, z, ticks);
+            return;
+        }
+        let occupants = ticks
+            .iter()
+            .map(|&ticks| {
+                mc_bamboo_nbt::Tag::Compound(vec![
+                    (
+                        "entity_data".to_owned(),
+                        mc_bamboo_nbt::Tag::Compound(Vec::new()),
+                    ),
+                    ("ticks_in_hive".to_owned(), mc_bamboo_nbt::Tag::Int(ticks)),
+                    ("min_ticks_in_hive".to_owned(), mc_bamboo_nbt::Tag::Int(600)),
+                ])
+            })
+            .collect();
+        let nbt = mc_bamboo_nbt::Tag::Compound(vec![(
+            "bees".to_owned(),
+            mc_bamboo_nbt::Tag::List(occupants),
+        )]);
+        self.set_block_entity(x, y, z, &nbt);
     }
 
     /// `StructureTemplate.placeInWorld` 的写用 `flags = 820`：含 bit 16，
@@ -388,7 +587,7 @@ impl<'a> FeatureWorld<'a> {
     /// [`Self::set_block_with_heightmaps`] instead, with the caller adding the
     /// `SHAPE_CHECK_BLOCKS` mark.
     pub fn set_structure_block(&mut self, x: i32, y: i32, z: i32, state: u32) -> bool {
-        self.set_block_inner(x, y, z, state, false)
+        self.set_block_flags(x, y, z, state, 820)
     }
 
     /// `TreeFeature` 的树干 / 树叶 / 装饰器写用 `flags = 19`（含 bit 16）：
@@ -397,7 +596,7 @@ impl<'a> FeatureWorld<'a> {
     /// `TreeFeature`'s trunk / foliage / decorator writes use `flags = 19`
     /// (bit 16 set); `WorldGenRegion.setBlock` skips `getPostProcessPos` then.
     pub fn set_tree_block(&mut self, x: i32, y: i32, z: i32, state: u32) -> bool {
-        self.set_block_inner(x, y, z, state, false)
+        self.set_block_flags(x, y, z, state, TREE_FLAGS)
     }
 
     fn set_block_inner(&mut self, x: i32, y: i32, z: i32, state: u32, post_process: bool) -> bool {
@@ -437,6 +636,9 @@ impl<'a> FeatureWorld<'a> {
 
     /// `WorldGenRegion.getHeight(type, x, z)` = `ChunkAccess.getHeight + 1`。
     pub fn get_height(&self, kind: HeightmapKind, x: i32, z: i32) -> i32 {
+        if let Some(live) = &self.live {
+            return live.height(kind, x, z);
+        }
         let Some(index) = self.index_of(x >> 4, z >> 4) else {
             let height = self
                 .height_fallback

@@ -212,6 +212,21 @@ pub fn parse_leaf<'a>(
     leaf.is_supported().then_some(leaf)
 }
 
+/// 实时世界用的 [`parse_leaf`]：`simple_block` 的存活判定问方块自己，不要求移植过。
+///
+/// [`parse_leaf`] for a live level: `simple_block` asks the block itself whether it
+/// survives, so its survival check need not be ported.
+pub fn parse_live_leaf<'a>(
+    kind: &str,
+    config: &'a Value,
+    lookup: &dyn Fn(&str) -> Option<&'a Value>,
+) -> Option<Leaf> {
+    if kind == "minecraft:simple_block" {
+        return SimpleBlockFeature::parse_live(config, lookup).map(Leaf::SimpleBlock);
+    }
+    parse_leaf(kind, config, lookup)
+}
+
 /// `Feature.place` 的一个候选位置，返回是否放了方块（官方 `placedAny`）。
 ///
 /// One candidate of `Feature.place`; returns whether a block was placed (`placedAny`).

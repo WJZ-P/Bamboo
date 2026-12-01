@@ -1217,6 +1217,9 @@ fn hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) -> bo
         scale_when_non_player: owner
             .as_ref()
             .is_some_and(|p| matches!(p.kind, KindPublic::Mob(_))),
+        // `applyItemBlocking`：穿透箭（`getPierceLevel() > 0`）不被盾牌挡。
+        // `applyItemBlocking`: a piercing arrow is never blocked by a shield.
+        direct_piercing: arrow.pierce > 0,
         ..DamageSource::environment(DamageKind::Arrow)
     };
     let is_hanging = !hit.player

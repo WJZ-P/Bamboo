@@ -342,16 +342,17 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
             effects,
             probability,
         } => {
-            if *probability < 1.0 {
-                // 概率由玩家随机源决定；1.0 时不取数（官方都不取）。
-                let roll = region
-                    .players
-                    .get_mut(&id)
-                    .map(|player| player.random.next_float())
-                    .unwrap_or(0.0);
-                if roll >= *probability {
-                    return;
-                }
+            // `ApplyStatusEffectsConsumeEffect.apply`：不管概率多少都先从玩家随机源取一次
+            // `nextFloat()`，`>= probability` 才不挂（概率 1 时也取这一次数）。
+            // `ApplyStatusEffectsConsumeEffect.apply` always draws one `nextFloat()` from
+            // the player random first, even at probability 1, and skips on `>= probability`.
+            let roll = region
+                .players
+                .get_mut(&id)
+                .map(|player| player.random.next_float())
+                .unwrap_or(0.0);
+            if roll >= *probability {
+                return;
             }
             for instance in effects {
                 let mut effect = mc_bamboo_blocks::entity::mob::effects::EffectInstance::with_flags(
@@ -366,8 +367,12 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
                 crate::player_effects::give(region, id, effect);
             }
         }
+        // `ClearAllStatusEffectsConsumeEffect` → `LivingEntity.removeAllEffects()`：
+        // 有益效果也一起清（牛奶、不死图腾）。
+        // `ClearAllStatusEffectsConsumeEffect` → `LivingEntity.removeAllEffects()`,
+        // beneficial effects included (milk, the totem).
         ConsumeEffect::ClearAllEffects => {
-            crate::player_effects::clear_harmful(region, id);
+            crate::player_effects::clear(region, id, None);
         }
         ConsumeEffect::RemoveEffects { .. } | ConsumeEffect::PlaySound { .. } => {
             // 音效由客户端在吃 / 喝动画里播；移除指定效果要查 HolderSet，
@@ -507,8 +512,12 @@ mod tests {
         );
     }
 
+    /// 牛奶的 `ClearAllStatusEffectsConsumeEffect` 是 `removeAllEffects()`：有益的也清。
+    ///
+    /// Milk's `ClearAllStatusEffectsConsumeEffect` is `removeAllEffects()`: beneficial
+    /// effects go too.
     #[test]
-    fn milk_clears_harmful_effects_and_leaves_a_bucket() {
+    fn milk_clears_every_effect_and_leaves_a_bucket() {
         let (mut region, id) = region_with_item(items::MILK_BUCKET, 1);
         crate::player_effects::give(
             &mut region,
@@ -533,7 +542,7 @@ mod tests {
             tick(&mut region);
         }
         assert!(!region.players[&id].effects.has(mob_effect::POISON));
-        assert!(region.players[&id].effects.has(mob_effect::SPEED));
+        assert!(!region.players[&id].effects.has(mob_effect::SPEED));
         assert_eq!(
             region.players[&id].inventory.held(Hand::Main).item,
             items::BUCKET

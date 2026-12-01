@@ -338,7 +338,7 @@ public final class MobOracle {
                     "arrow_no_gravity", "arrow_despawn", "arrow_flame_hit", "arrow_flame_rejected",
                     "arrow_piercing_hit", "arrow_piercing_rejected",
                     "arrow_water_crossing", "arrow_water_after_pierce", "arrow_tipped_hit", "arrow_tipped_fade", "arrow_spectral_hit", "arrow_power_punch_hit",
-                    "skeleton_bow_normal", "skeleton_bow_hard",
+                    "skeleton_bow_normal", "skeleton_bow_hard", "skeleton_bow_shield",
                     "stray_bow_normal", "bogged_bow_normal", "bogged_bow_hard",
                     "parched_bow_normal", "parched_bow_hard",
                     "skeleton_freeze", "bogged_shear",
@@ -1293,6 +1293,12 @@ public final class MobOracle {
         int seaLevel = -63;
         /** 僵尸场景：玩家走真实的受伤链路，逐刻比玩家状态和玩家自己收到的包。 */
         boolean realPlayers;
+        /** 盾牌 / 图腾场景：0 号玩家副手的物品，`null` 空着。 */
+        Item shieldOffhand;
+        /** 盾牌场景：开场就举起副手，已经举了这么多刻；-1 不举。 */
+        int shieldRaise = -1;
+        /** 盾牌 / 图腾场景：0 号生物主手的物品，`null` 不改。 */
+        Item shieldMobHand;
         /** TNT 场景：{x, y, z} 方块坐标，TNT 生成在方块底心；null 表示没有 TNT。 */
         int[] tntBlock;
         long tntSeed;
@@ -2726,6 +2732,196 @@ public final class MobOracle {
             if (!ok) throw new IllegalStateException("pillager scenario did not exercise " + scene.name);
         }
     }
+    /**
+     * 盾牌格挡、斧头破盾和不死图腾：走 `playZombie` 的真实玩家受伤链路。0 号玩家站在
+     * (0.5, 64, 0.5)、朝南（yaw 0，视线 +Z）：生物在南边是正面，在北边是背后。玩家在
+     * 夹具里不 tick，举盾的 `useItemRemaining` 和物品冷却由 {@link #tickPlayer} 每刻手动推进。
+     *
+     * Shield blocking, axes disabling shields and totems of undying through the real
+     * player hurt path of `playZombie`. Player 0 stands at (0.5, 64, 0.5) facing south
+     * (yaw 0, looking along +Z): a mob to the south is in front, one to the north behind.
+     * Players do not tick in this fixture, so {@link #tickPlayer} advances the raised
+     * shield's `useItemRemaining` and the item cooldowns by hand.
+     */
+    static final class ShieldScenes {
+        static boolean is(Scene scene) {
+            return scene.name.startsWith("shield_") || scene.name.startsWith("totem_");
+        }
+
+        private static Scene base(String name, int ticks, int difficulty, Item offhand, int raise) {
+            Scene scene = new Scene(name).ticks(ticks).difficulty(difficulty);
+            Scenes.ground(scene, 16);
+            scene.realPlayers = true;
+            scene.monstersBurn = false;
+            scene.player(0.5, 64.0, 0.5, Items.AIR);
+            scene.shieldOffhand = offhand;
+            scene.shieldRaise = raise;
+            return scene;
+        }
+
+        static void add(List<Scene> scenes) {
+            // 僵尸从正面打举盾的玩家：每一下都整下挡住，盾牌扣耐久，玩家不掉血。
+            // A zombie hits a shield from the front: every blow is blocked in full.
+            scenes.add(base("shield_zombie_front", 120, 2, Items.SHIELD, 5)
+                    .mob(1, 0.5, 64.0, 2.5, 180.0F, 9101L, 0));
+            // 僵尸从背后打：盾牌不挡，玩家照常受伤、被击退。
+            // A zombie hits from behind: the shield does not help.
+            scenes.add(base("shield_zombie_back", 100, 2, Items.SHIELD, 5)
+                    .mob(1, 0.5, 64.0, -1.5, 0.0F, 9102L, 0));
+            // 第 30 刻才举盾：之前那一下照常受伤，举起 5 刻后的才挡住。
+            // The shield goes up at tick 30: the earlier blow lands, later ones are blocked
+            // once the five-tick delay has passed.
+            scenes.add(base("shield_zombie_raising", 70, 2, Items.SHIELD, -30)
+                    .mob(1, 0.5, 64.0, 2.5, 180.0F, 9101L, 0));
+            // 卫道士拿铁斧：第一下打掉盾（冷却 100 刻、停止举盾），后面照常受伤。
+            // A vindicator with an iron axe: the first blow disables the shield.
+            Scene axe = base("shield_vindicator_axe", 70, 1, Items.SHIELD, 5)
+                    .mob(54, 0.5, 64.0, 2.5, 180.0F, 9103L, 0);
+            axe.shieldMobHand = Items.IRON_AXE;
+            scenes.add(axe);
+            // 劫掠兽撞上举起的盾：一半概率眩晕（40 刻、39 号事件、互推），否则强击退。
+            // A ravager hits a raised shield: half the time it is stunned, else knocks back.
+            scenes.add(base("shield_ravager_stun", 160, 2, Items.SHIELD, 5)
+                    .mob(55, 0.5, 64.0, 3.5, 180.0F, 9104L, 0));
+            // 拿着图腾的玩家被打死：血量 1、清空效果后挂再生 / 伤害吸收 / 抗火、35 号事件。
+            // A player holding a totem takes a fatal blow and is saved.
+            Scene player = base("totem_player", 60, 2, Items.TOTEM_OF_UNDYING, -1)
+                    .mob(1, 0.5, 64.0, 2.5, 180.0F, 9105L, 0);
+            player.playerHealth = 2.0F;
+            scenes.add(player);
+            // 拿着图腾的僵尸被玩家一下打死：同样被救下，主手的图腾用掉。
+            // A zombie holding a totem is struck dead by the player and saved.
+            Scene zombie = base("totem_zombie", 60, 2, null, -1)
+                    .mob(1, 0.5, 64.0, 6.5, 180.0F, 9106L, 0);
+            zombie.shieldMobHand = Items.TOTEM_OF_UNDYING;
+            zombie.hurts.add(new double[] {5, 0, 30.0, 0});
+            scenes.add(zombie);
+        }
+
+        /** 0 号玩家的副手物品和举盾状态。 */
+        static void setupPlayer(Scene scene, ServerPlayer player) throws Exception {
+            if (!is(scene) || scene.shieldOffhand == null) return;
+            player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(scene.shieldOffhand));
+            if (scene.shieldRaise >= 0) {
+                player.startUsingItem(InteractionHand.OFF_HAND);
+                int duration = player.getUseItem().getUseDuration(player);
+                putInt(LivingEntity.class, player, "useItemRemaining", duration - scene.shieldRaise);
+            }
+        }
+
+        /** 0 号生物主手的物品。 */
+        static void setupMob(Scene scene, int index, Mob mob) {
+            if (!is(scene) || index != 0 || scene.shieldMobHand == null) return;
+            mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new ItemStack(scene.shieldMobHand));
+        }
+
+        /** `-30` 表示第 30 刻才举盾（举盾前的那几下不挡）。 */
+        static void startLate(Scene scene, ServerPlayer player, int tick) {
+            if (is(scene) && scene.shieldRaise < -1 && tick == -scene.shieldRaise) {
+                player.startUsingItem(InteractionHand.OFF_HAND);
+            }
+        }
+
+        /**
+         * 玩家阶段：`updateUsingItem` 的倒计时（不跑 `onUseTick`，盾牌没有）和
+         * `ItemCooldowns.tick()`（冷却到点时 `ServerItemCooldowns` 发一个 0 刻的冷却包）。
+         */
+        static void tickPlayer(Scene scene, ServerPlayer player) throws Exception {
+            if (!is(scene)) return;
+            if (player.isUsingItem()) {
+                putInt(LivingEntity.class, player, "useItemRemaining",
+                        getInt(LivingEntity.class, player, "useItemRemaining") - 1);
+            }
+            player.getCooldowns().tick();
+        }
+
+        /** 盾牌组还剩的冷却刻数（`endTime - tickCount`），没有冷却是 0。 */
+        static int cooldown(ServerPlayer player) throws Exception {
+            var cooldowns = player.getCooldowns();
+            java.util.Map<?, ?> map = (java.util.Map<?, ?>) get(net.minecraft.world.item.ItemCooldowns.class, cooldowns, "cooldowns");
+            Object instance = map.get(Identifier.parse("minecraft:shield"));
+            if (instance == null) return 0;
+            java.lang.reflect.Method end = instance.getClass().getDeclaredMethod("endTime");
+            end.setAccessible(true);
+            return (int) end.invoke(instance) - getInt(net.minecraft.world.item.ItemCooldowns.class, cooldowns, "tickCount");
+        }
+
+        private static void appendStack(StringBuilder out, ItemStack stack) {
+            out.append(',').append(BuiltInRegistries.ITEM.getId(stack.getItem()))
+                    .append(',').append(stack.getCount())
+                    .append(',').append(stack.getDamageValue());
+        }
+
+        private static void appendEffects(StringBuilder out, LivingEntity entity) {
+            var effects = new java.util.ArrayList<>(entity.getActiveEffects());
+            effects.sort(java.util.Comparator.comparingInt(
+                    e -> BuiltInRegistries.MOB_EFFECT.getId(e.getEffect().value())));
+            for (var effect : effects) {
+                out.append(',').append(BuiltInRegistries.MOB_EFFECT.getId(effect.getEffect().value()))
+                        .append(',').append(effect.getDuration())
+                        .append(',').append(effect.getAmplifier());
+            }
+        }
+
+        /**
+         * 一刻的盾牌 / 图腾状态：`[[玩家], [0 号生物], ...]`。玩家：血量位、吸收位、随机源、
+         * 在用物品、哪只手、剩余刻数、主手（物品、数量、耐久损耗）、副手、盾牌冷却、竖直速度位、
+         * 效果（ID、时长、等级）；生物：吸收位、主手物品和数量、效果。
+         */
+        static String state(List<Mob> mobs, ServerPlayer player) throws Exception {
+            StringBuilder out = new StringBuilder("[[");
+            out.append(Float.floatToRawIntBits(player.getHealth()));
+            out.append(',').append(Float.floatToRawIntBits(player.getAbsorptionAmount()));
+            out.append(',').append(randomSeed(player));
+            out.append(',').append(player.isUsingItem() ? 1 : 0);
+            out.append(',').append(player.isUsingItem() && player.getUsedItemHand() == InteractionHand.OFF_HAND ? 1 : 0);
+            out.append(',').append(player.getUseItemRemainingTicks());
+            appendStack(out, player.getItemInHand(InteractionHand.MAIN_HAND));
+            appendStack(out, player.getItemInHand(InteractionHand.OFF_HAND));
+            out.append(',').append(cooldown(player));
+            // 只比竖直速度：生物 `pushEntities` 挤玩家的水平速度 Bamboo 没建模（玩家位置由客户端定），
+            // 劫掠兽强击退的 +0.2 在竖直分量上看得出来。
+            // Only the vertical velocity: Bamboo does not model mobs pushing a player's
+            // horizontal server velocity (the client owns movement); the ravager's strong
+            // knockback shows as +0.2 on the vertical component.
+            out.append(',').append(Double.doubleToRawLongBits(player.getDeltaMovement().y));
+            appendEffects(out, player);
+            out.append(']');
+            for (Mob mob : mobs) {
+                out.append(",[").append(Float.floatToRawIntBits(mob.getAbsorptionAmount()));
+                ItemStack held = mob.getMainHandItem();
+                out.append(',').append(BuiltInRegistries.ITEM.getId(held.getItem()))
+                        .append(',').append(held.getCount());
+                appendEffects(out, mob);
+                out.append(']');
+            }
+            return out.append(']').toString();
+        }
+
+        /** 场景结束：确认真的走到了要测的分支。 */
+        static void check(Scene scene, List<Mob> mobs, ServerPlayer player, boolean disabled,
+                boolean stunned, boolean knockedBack) {
+            if (!is(scene)) return;
+            ItemStack off = player.getItemInHand(InteractionHand.OFF_HAND);
+            boolean ok = switch (scene.name) {
+                case "shield_zombie_front" -> off.getDamageValue() > 0 && player.getHealth() == 20.0F;
+                case "shield_zombie_back" -> off.getDamageValue() == 0 && player.getHealth() < 20.0F;
+                case "shield_zombie_raising" -> off.getDamageValue() > 0 && player.getHealth() < 20.0F;
+                case "shield_vindicator_axe" -> disabled && player.getHealth() < 20.0F;
+                case "shield_ravager_stun" -> stunned && knockedBack;
+                case "totem_player" -> off.isEmpty() && player.isAlive()
+                        && player.hasEffect(net.minecraft.world.effect.MobEffects.ABSORPTION);
+                case "totem_zombie" -> mobs.getFirst().isAlive() && mobs.getFirst().getMainHandItem().isEmpty();
+                default -> true;
+            };
+            if (!ok) {
+                throw new IllegalStateException(scene.name + " did not exercise its branch: damage="
+                        + off.getDamageValue() + " hp=" + player.getHealth() + " disabled=" + disabled
+                        + " stunned=" + stunned + " knockedBack=" + knockedBack);
+            }
+        }
+    }
+
     static final class RaidScenes {
         /** `Raid.RaidStatus` 是包私有嵌套枚举，按序数反射拿常量。 */
         static Object raidStatus(int code) {
@@ -5912,6 +6108,7 @@ public final class MobOracle {
             PillagerScenes.add(scenes);
             RaidScenes.add(scenes);
             SpellScenes.add(scenes);
+            ShieldScenes.add(scenes);
             ArmorScenes.add(scenes);
             Scene witch = new Scene("witch_drink_fire").ticks(140).difficulty(2).fire(200);
             ground(witch, 16);
@@ -6250,7 +6447,8 @@ public final class MobOracle {
                 || scene.name.startsWith("skeleton_horse_")
                 || scene.name.startsWith("evoker_") || scene.name.startsWith("vex_")
                 || scene.name.startsWith("illusioner_")
-                || scene.name.startsWith("raid_mob_")) {
+                || scene.name.startsWith("raid_mob_")
+                || ShieldScenes.is(scene)) {
             playZombie(official, out, scene);
             return;
         }
@@ -10809,6 +11007,10 @@ public final class MobOracle {
         // are shared with the skeletons.
         boolean pillager = name.startsWith("pillager_crossbow");
         boolean skeleton = name.startsWith("skeleton_") || stray || bogged || parched || pillager;
+        // 骷髅射举盾的玩家：箭整下被挡、按 `REVERSE` 弹开，盾牌扣耐久。
+        // A skeleton shoots a player holding up a shield: blocked arrows bounce back
+        // (`REVERSE`) and wear the shield.
+        boolean shieldTarget = name.equals("skeleton_bow_shield");
         boolean wall = name.equals("arrow_hits_wall");
         boolean overlap = name.equals("arrow_block_overlaps_flight");
         boolean noGravity = name.equals("arrow_no_gravity");
@@ -10936,13 +11138,29 @@ public final class MobOracle {
         ServerPlayer player = new ServerPlayer(official.server, world,
                 new GameProfile(new UUID(1L, 2L), "ArrowOracle"), ClientInformation.createDefault());
         player.setId(playerId);
-        double playerX = (effectHit || channeling) ? 18.5 : skeleton ? 11.5
+        // 骷髅射盾：近一点，箭走得平，从正面撞进玩家的包围盒（11 格远的箭从头顶落进去，
+        // 落点在玩家中心后面，盾牌不挡）。
+        // Skeleton vs shield: closer, so arrows fly flat into the front of the box (from
+        // 11 blocks they drop through the top behind the player's centre and miss the shield).
+        double playerX = shieldTarget ? 5.5 : (effectHit || channeling) ? 18.5 : skeleton ? 11.5
                 : (waterTail || piercing) ? 2.0 : hasWall ? 18.5 : 6.5;
         player.setPos(playerX, 64.0, 0.5);
         setRandom(player, ENTITY_RANDOM_SEED);
         player.setYRot(0.0F);
         player.setYHeadRot(0.0F);
         player.setYBodyRot(0.0F);
+        if (shieldTarget) {
+            // 朝西（yaw 90，视线 -X）面对骷髅，副手举盾已过 5 刻延迟。
+            // Face west (yaw 90, looking along -X) at the skeleton with the off-hand
+            // shield raised past its five-tick delay.
+            player.setYRot(90.0F);
+            player.setYHeadRot(90.0F);
+            player.setYBodyRot(90.0F);
+            player.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.SHIELD));
+            player.startUsingItem(InteractionHand.OFF_HAND);
+            putInt(LivingEntity.class, player, "useItemRemaining",
+                    player.getUseItem().getUseDuration(player) - 5);
+        }
         if (flame) {
             player.setRemainingFireTicks(37);
             player.setTicksFrozen(80);
@@ -11215,6 +11433,15 @@ public final class MobOracle {
                 }
                 if (player.damageCooldownTime > 0) player.damageCooldownTime--;
                 if (player.hurtTime > 0) player.hurtTime--;
+                if (shieldTarget) {
+                    // 玩家不 tick：举盾倒计时和物品冷却手动推进（同 `ShieldScenes.tickPlayer`）。
+                    // Players do not tick: advance the raised shield and cooldowns by hand.
+                    if (player.isUsingItem()) {
+                        putInt(LivingEntity.class, player, "useItemRemaining",
+                                getInt(LivingEntity.class, player, "useItemRemaining") - 1);
+                    }
+                    player.getCooldowns().tick();
+                }
                 if (shooter != null) {
                     shooter.checkDespawn();
                     shooter.commonTick();
@@ -11393,6 +11620,11 @@ public final class MobOracle {
                             .append(']');
                 }
             }
+            if (shieldTarget) {
+                // 举盾的玩家：和 `ShieldScenes.state` 同一份状态（这里没有生物列）。
+                // The shield-raising player: the same state as `ShieldScenes.state` (no mob rows).
+                frames.append(",\"shield\":").append(ShieldScenes.state(List.of(), player));
+            }
             if (enchanted) {
                 Vec3 delta = player.getDeltaMovement();
                 frames.append(",\"playerMotion\":[")
@@ -11412,7 +11644,7 @@ public final class MobOracle {
             }
             frames.append('}');
             zombiePlayerStep(player, playerSink, playerStates, playerPackets, lastSentHealth, tick == 0,
-                    name.startsWith("zombie_husk_hunger_"));
+                    name.startsWith("zombie_husk_hunger_"), false);
         }
         if (enchanted && (player.getHealth() >= 16.0F || player.getDeltaMovement().x <= 1.2)) {
             throw new IllegalStateException("projectile scenario missed powered damage or Punch");
@@ -11423,6 +11655,7 @@ public final class MobOracle {
         if (name.equals("arrow_hits_player") && player.getHealth() == 20.0F
                 || hasWall && embeds == 0 || overlap && embeds != ticks - 1
                 || skeleton && !passive && arrows.size() < 2
+                || shieldTarget && player.getItemInHand(InteractionHand.OFF_HAND).getDamageValue() == 0
                 || freeze && (conversions != 1 || shooter.getType() != EntityTypes.STRAY
                         || !shooter.getMainHandItem().is(Items.BOW))
                 || shear && (sheared != 1 || !((net.minecraft.world.entity.monster.skeleton.Bogged) shooter).isSheared())
@@ -11430,7 +11663,11 @@ public final class MobOracle {
                 || parched && !player.hasEffect(MobEffects.WEAKNESS)
                 || despawn && (embeds < 2 || !arrows.getFirst().isRemoved())
                 || fade && (puffs[0] != 1 || ((net.minecraft.world.entity.projectile.arrow.Arrow) arrows.getFirst()).getColor() != -1)) {
-            throw new IllegalStateException("projectile scenario failed to exercise " + name);
+            throw new IllegalStateException("projectile scenario failed to exercise " + name
+                    + " arrows=" + arrows.size() + " health=" + player.getHealth()
+                    + " shieldDamage=" + player.getItemInHand(InteractionHand.OFF_HAND).getDamageValue()
+                    + " using=" + player.isUsingItem() + " head=" + player.getYHeadRot()
+                    + " blocking=" + player.getItemBlockingWith() + " remaining=" + player.getUseItemRemainingTicks());
         }
         // 死亡 / 旁观主人必须掉出一件拾取物；下线主人外层短路，一件都不能掉。
         // A dead / spectator owner must drop the pickup; an offline owner
@@ -21213,7 +21450,7 @@ public final class MobOracle {
             frames.append(",\"goals\":").append(jsonString(llama.running()));
             frames.append('}');
             zombiePlayerStep(player, playerSink, playerStates, playerPackets, lastSentHealth, tick == 0,
-                    name.startsWith("zombie_husk_hunger_"));
+                    name.startsWith("zombie_husk_hunger_"), false);
         }
         if (spits.size() < 2 || player.getHealth() >= 20.0F) {
             throw new IllegalStateException("llama spit scenario did not exercise " + name
@@ -22108,7 +22345,7 @@ public final class MobOracle {
             }
             frames.append("]}");
             zombiePlayerStep(player, playerSink, playerStates, playerPackets, lastSentHealth, tick == 0,
-                    name.startsWith("zombie_husk_hunger_"));
+                    name.startsWith("zombie_husk_hunger_"), false);
         }
         if (potions.isEmpty() || totalEvents == 0) {
             throw new IllegalStateException("witch throw scenario did not exercise " + name
@@ -22333,6 +22570,7 @@ public final class MobOracle {
             }
             if (i == 0) {
                 ArmorScenes.equip(official, scene, player);
+                ShieldScenes.setupPlayer(scene, player);
             }
             // `ServerPlayer.isInvulnerableTo` 会读 `connection.hasClientLoaded()`；
             // 僵尸近战必须有一个连接桩，包字节本身在这个场景里不比。
@@ -22365,6 +22603,15 @@ public final class MobOracle {
         // 实体事件和 `sendToTrackingPlayers` 的包：这里只比装备和实体事件两种。
         Bytes mobSink = new Bytes(official.registries);
         level.mobPackets = mobSink::add;
+        // 盾牌 / 图腾场景：玩家自己的实体事件（35 图腾、47 / 48 用坏）也发给他自己。
+        // Shield / totem scenes: the player's own entity events (35 totem, 47 / 48 break)
+        // reach the player too.
+        boolean shieldScene = ShieldScenes.is(scene);
+        level.playerEvents = shieldScene ? zombieSinks.get(0)::add : null;
+        StringBuilder shieldStates = new StringBuilder("[");
+        boolean shieldDisabled = false;
+        boolean ravagerStunned = false;
+        boolean ravagerKnockedBack = false;
         StringBuilder mobEvents = new StringBuilder("[[");
         java.util.List<int[]> worldEvents = new java.util.ArrayList<>();
         level.zombieLevelEvents = worldEvents::add;
@@ -22553,6 +22800,7 @@ public final class MobOracle {
             }
             PillagerScenes.setup(scene, i, mob);
             SpellScenes.setup(scene, i, mob);
+            ShieldScenes.setupMob(scene, i, mob);
             if (mob instanceof net.minecraft.world.entity.monster.illager.Illusioner illusioner) {
                 // 幻术师主手一把弓，`RangedBowAttackGoal` 才射得出去（两边都不跑 `finalizeSpawn`）。
                 // The illusioner needs a bow in hand for `RangedBowAttackGoal`; neither
@@ -22758,8 +23006,11 @@ public final class MobOracle {
         line.append(zombieStepJson(mobs, players, level));
         if (scene.realPlayers) {
             zombiePlayerStep(players.get(0), zombieSinks.get(0), playerStates, playerPackets,
-                    lastSentHealth, true, scene.name.startsWith("zombie_husk_hunger_"));
+                    lastSentHealth, true, scene.name.startsWith("zombie_husk_hunger_"), shieldScene);
             ArmorScenes.step(scene, players.get(0), armorSteps, true);
+        }
+        if (shieldScene) {
+            shieldStates.append(ShieldScenes.state(mobs, players.get(0)));
         }
         String sleepResult = "";
         boolean llamaTargetedWolf = false;
@@ -22790,6 +23041,8 @@ public final class MobOracle {
                     if (player.damageCooldownTime > 0) player.damageCooldownTime--;
                     if (player.hurtTime > 0) player.hurtTime--;
                 }
+                ShieldScenes.tickPlayer(scene, players.get(0));
+                ShieldScenes.startLate(scene, players.get(0), tick);
             }
             // 右键交互先于玩家攻击，和 Bamboo 一侧的重放顺序相同。
             for (int[] action : scene.interactions) {
@@ -22975,8 +23228,16 @@ public final class MobOracle {
             }
             if (scene.realPlayers) {
                 zombiePlayerStep(players.get(0), zombieSinks.get(0), playerStates, playerPackets,
-                        lastSentHealth, false, scene.name.startsWith("zombie_husk_hunger_"));
+                        lastSentHealth, false, scene.name.startsWith("zombie_husk_hunger_"), shieldScene);
                 ArmorScenes.step(scene, players.get(0), armorSteps, false);
+            }
+            if (shieldScene) {
+                shieldStates.append(',').append(ShieldScenes.state(mobs, players.get(0)));
+                if (ShieldScenes.cooldown(players.get(0)) > 0) shieldDisabled = true;
+                if (!mobs.isEmpty() && mobs.getFirst() instanceof net.minecraft.world.entity.monster.Ravager ravager) {
+                    if (ravager.getStunnedTick() > 0) ravagerStunned = true;
+                    if (players.get(0).getDeltaMovement().y > 0.1) ravagerKnockedBack = true;
+                }
             }
             // 对拍到驯服或甩人的那一刻。后续骑手落点和玩家移动不属于这个生物目标。
             // Compare through taming or ejection; later rider placement is outside the goal.
@@ -23004,6 +23265,9 @@ public final class MobOracle {
             }
         }
         SpellScenes.check(scene, mobs, players, spellFangsCount, spellArrowsCount, spellVexCharged);
+        if (shieldScene) {
+            ShieldScenes.check(scene, mobs, players.get(0), shieldDisabled, ravagerStunned, ravagerKnockedBack);
+        }
         if ("zombie_equine_llama_wolf_near".equals(scene.name) && !llamaTargetedWolf) {
             throw new IllegalStateException(scene.name + " did not exercise llama targeting: target="
                     + llamaTargetedWolf + " avoid=" + wolfAvoidedLlama);
@@ -23104,6 +23368,14 @@ public final class MobOracle {
             line.append(",\"zombiePlayerStates\":").append(playerStates).append(']');
             line.append(",\"zombiePlayerPackets\":").append(playerPackets).append(']');
         }
+        if (shieldScene) {
+            line.append(",\"shieldSetup\":[")
+                    .append(scene.shieldOffhand == null ? 0 : BuiltInRegistries.ITEM.getId(scene.shieldOffhand))
+                    .append(',').append(scene.shieldRaise)
+                    .append(',').append(scene.shieldMobHand == null ? 0 : BuiltInRegistries.ITEM.getId(scene.shieldMobHand))
+                    .append(']');
+            line.append(",\"shieldStates\":").append(shieldStates).append(']');
+        }
         if (!scene.playerArmor.isEmpty()) {
             ArmorScenes.check(scene, players.get(0), anvilEntity);
             line.append(",\"playerArmor\":[");
@@ -23151,13 +23423,16 @@ public final class MobOracle {
             36, 43, 67, 68, 69, 106);
     /** 尸壳饥饿场景额外比 `update_mob_effect`（135，VarInt 首字节 0x87）。 */
     private static final java.util.Set<Integer> EFFECT_PACKET = java.util.Set.of(135);
+    /** 盾牌 / 图腾场景额外比冷却包（22）和玩家自己的实体事件（34）。 */
+    private static final java.util.Set<Integer> SHIELD_SELF_PACKETS = java.util.Set.of(22, 34);
 
     /**
      * 僵尸场景一刻结束时：按 `ServerPlayer.doTick` 补 `set_health`，记下玩家状态
      * （血量位、受伤冷却、受伤动画、死亡、着火刻数）和这一刻要比的包。
      */
     private static void zombiePlayerStep(ServerPlayer player, Bytes sink, StringBuilder states,
-            StringBuilder packets, float[] lastSentHealth, boolean first, boolean compareEffects) {
+            StringBuilder packets, float[] lastSentHealth, boolean first, boolean compareEffects,
+            boolean compareShield) {
         float health = player.getHealth();
         if (!first && Float.floatToRawIntBits(health) != Float.floatToRawIntBits(lastSentHealth[0])) {
             lastSentHealth[0] = health;
@@ -23182,7 +23457,8 @@ public final class MobOracle {
         for (byte[] body : sink.takeRaw()) {
             // 包 ID 的第一个字节：`update_mob_effect` 是 135，VarInt 写成 0x87 0x01。
             if (body.length == 0 || !(ZOMBIE_SELF_PACKETS.contains(body[0] & 0xFF)
-                    || (compareEffects && EFFECT_PACKET.contains(body[0] & 0xFF)))) continue;
+                    || ((compareEffects || compareShield) && EFFECT_PACKET.contains(body[0] & 0xFF))
+                    || (compareShield && SHIELD_SELF_PACKETS.contains(body[0] & 0xFF)))) continue;
             if (comma) packets.append(',');
             packets.append('"').append(Base64.getEncoder().encodeToString(body)).append('"');
             comma = true;
@@ -28103,6 +28379,8 @@ public final class MobOracle {
         java.util.function.Consumer<Packet<? super ClientGamePacketListener>> packets;
         /** 僵尸场景：只收生物自己发出的实体事件和 `sendToTrackingPlayers` 包。 */
         java.util.function.Consumer<Packet<? super ClientGamePacketListener>> mobPackets;
+        /** 盾牌 / 图腾场景：玩家自己的实体事件转给他自己的连接。 */
+        java.util.function.Consumer<Packet<? super ClientGamePacketListener>> playerEvents;
 
         @Override
         public void broadcastEntityEvent(Entity entity, byte event) {
@@ -28116,6 +28394,9 @@ public final class MobOracle {
                     && (entity instanceof Mob
                         || entity instanceof net.minecraft.world.entity.projectile.EvokerFangs)) {
                 mobPackets.accept(new net.minecraft.network.protocol.game.ClientboundEntityEventPacket(entity, event));
+            }
+            if (playerEvents != null && entity instanceof ServerPlayer) {
+                playerEvents.accept(new net.minecraft.network.protocol.game.ClientboundEntityEventPacket(entity, event));
             }
         }
 

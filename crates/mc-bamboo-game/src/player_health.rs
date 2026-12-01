@@ -58,8 +58,13 @@ pub(crate) struct PlayerHealth {
     pub food: FoodData,
     /// 上次受伤的伤害种类（不含攻击者），`lastDamageSource`。
     pub last_damage_source: Option<mc_bamboo_blocks::entity::mob::DamageKind>,
-    /// 上次受伤的方向，用于受伤动画的 `yaw`。
-    pub hurt_dir: f32,
+    /// 上次受伤的方向 `atan2(dz, dx) * 57.2957763671875`（`double`，还没减朝向），
+    /// 受伤动画的 `yaw` 由 [`crate::player_hurt::hurt_yaw`] 在 `double` 上减朝向再转 `float`。
+    ///
+    /// The last hurt direction `atan2(dz, dx) * 57.2957763671875` as a `double`, before the
+    /// yaw is subtracted; [`crate::player_hurt::hurt_yaw`] subtracts it in `double` and
+    /// narrows to `float` for the hurt animation.
+    pub hurt_dir: f64,
 }
 
 impl Default for PlayerHealth {
@@ -221,17 +226,20 @@ impl PlayerHealth {
     }
 
     /// 这一击走到冷却判定为止的结果，和 [`Self::hurt`] 同一组前置判据。盔甲和头盔扣耐久
-    /// 在真正结算之前按它取量。`helmet`：头上有东西。
+    /// 在真正结算之前按它取量。`helmet`：头上有东西；`blocked`：盾牌挡下的量
+    /// （[`crate::player_shield::apply_item_blocking`]，在扣头盔和盔甲之前）。
     ///
     /// How far this hit gets up to the cooldown check, behind the same guards as
     /// [`Self::hurt`]. Armour and helmet durability take their amounts from it before the
-    /// hit is applied. `helmet`: something is worn on the head.
+    /// hit is applied. `helmet`: something is worn on the head; `blocked`: the shield's
+    /// share, taken before the helmet and armour are spent.
     pub fn hurt_gate(
         &self,
         amount: f32,
         source: &mc_bamboo_blocks::entity::mob::DamageSource,
         difficulty: DifficultyId,
         helmet: bool,
+        blocked: f32,
     ) -> Option<rules::HurtGate> {
         if self.is_dead_or_dying() || self.invulnerable_time > 0 {
             return None;
@@ -245,6 +253,7 @@ impl PlayerHealth {
             self.damage_cooldown,
             self.last_hurt,
             helmet && source.kind.damages_helmet(),
+            blocked,
         )
     }
 
@@ -257,6 +266,7 @@ impl PlayerHealth {
         clippy::too_many_arguments,
         reason = "the vanilla hurt path takes all these fields"
     )]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn hurt(
         &mut self,
         amount: f32,
@@ -267,10 +277,34 @@ impl PlayerHealth {
         max_health: f32,
         helmet: bool,
     ) -> Option<HurtOutcome> {
+        self.hurt_blocked(
+            amount, source, difficulty, armor, position, max_health, helmet, 0.0,
+        )
+    }
+
+    /// 同 [`PlayerHealth::hurt`]，多一个盾牌挡下的量 `blocked`
+    /// （[`crate::player_shield::apply_item_blocking`] 的结果）。
+    ///
+    /// Like [`PlayerHealth::hurt`] with the shield's share `blocked`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the vanilla hurt path takes all these fields"
+    )]
+    pub fn hurt_blocked(
+        &mut self,
+        amount: f32,
+        source: mc_bamboo_blocks::entity::mob::DamageSource,
+        difficulty: DifficultyId,
+        armor: ArmorValues,
+        position: Vec3,
+        max_health: f32,
+        helmet: bool,
+        blocked: f32,
+    ) -> Option<HurtOutcome> {
         if self.is_dead_or_dying() || self.invulnerable_time > 0 {
             return None;
         }
-        let outcome = rules::hurt_with_max_health(
+        let outcome = rules::hurt_blocked(
             amount,
             source.kind,
             difficulty,
@@ -286,6 +320,7 @@ impl PlayerHealth {
             max_health,
             source.armor_effectiveness,
             helmet && source.kind.damages_helmet(),
+            blocked,
         )?;
         self.health = outcome.health;
         self.absorption = outcome.absorption;
@@ -301,7 +336,7 @@ impl PlayerHealth {
             // ServerPlayer.indicateDamage：同一击退方向先取 atan2(dz, dx)，再减玩家朝向。
             // ServerPlayer.indicateDamage takes atan2(dz, dx) of the knockback direction.
             // 官方 `Mth.atan2` 再乘 `57.2957763671875d`（常量，不是 180/PI）。
-            self.hurt_dir = (mc_bamboo_core::mth::atan2(dz, dx) * 57.295_776_367_187_5_f64) as f32;
+            self.hurt_dir = mc_bamboo_core::mth::atan2(dz, dx) * 57.295_776_367_187_5_f64;
         }
         Some(outcome)
     }

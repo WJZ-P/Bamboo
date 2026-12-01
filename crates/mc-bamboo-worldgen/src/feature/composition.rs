@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::random::WorldgenRandom;
 
 use super::{
-    dispatch::{parse_leaf, place_leaf},
+    dispatch::{parse_leaf, parse_live_leaf, place_leaf},
     freeze_top_layer,
     placement::{Modifier, PlaceOutcome, PlacementEnv, place_candidates},
     registry::Registry,
@@ -213,7 +213,13 @@ fn place_feature<'a>(
             placed,
         };
     }
-    if let Some(leaf) = parse_leaf(kind, config, &|name| registry.state_provider(name)) {
+    let lookup = |name: &str| registry.state_provider(name);
+    let leaf = if world.is_live() {
+        parse_live_leaf(kind, config, &lookup)
+    } else {
+        parse_leaf(kind, config, &lookup)
+    };
+    if let Some(leaf) = leaf {
         let recursion = Recursion {
             registry,
             region_random: env.region_random,

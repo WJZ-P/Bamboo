@@ -498,6 +498,11 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    // 方块层的树苗、骨粉要放世界生成的地物；和游戏层一样在开头装上放置器。
+    // Saplings and bone meal in the block crate place worldgen features; install the
+    // placer up front, as the game does.
+    #[cfg(feature = "oracle")]
+    mc_bamboo_worldgen::feature::live::install();
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {

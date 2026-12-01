@@ -211,13 +211,14 @@ impl BeehiveEntity {
         }
     }
 
-    /// `storeBee`：最多三只。
-    pub fn store(&mut self, occupant: Occupant) -> bool {
-        if self.is_full() {
-            return false;
-        }
+    /// `storeBee`：官方就是 `List.add`，不看三只的上限；上限由调用方（`addOccupant`、
+    /// 蜜蜂进巢）先查。生成的蜂巢一次装 2 到 3 只，也走这里。
+    ///
+    /// `storeBee`: a plain `List.add` in vanilla, ignoring the three-bee cap; callers
+    /// (`addOccupant`, a bee entering) check the cap first. A generated hive stores its
+    /// 2-3 bees through here too.
+    pub fn store(&mut self, occupant: Occupant) {
         self.bees.push(occupant);
-        true
     }
 
     /// `addOccupant(Bee)`：把一只真的蜜蜂收进巢，返回成功后调用方可以丢弃它。
@@ -232,7 +233,8 @@ impl BeehiveEntity {
         if flower.len() == 3 && (self.flower_pos.is_none() || keep_flower) {
             self.flower_pos = Some(BlockPos::new(flower[0], flower[1], flower[2]));
         }
-        self.store(occupant)
+        self.store(occupant);
+        true
     }
 
     pub fn is_empty(&self) -> bool {

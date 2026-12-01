@@ -1,5 +1,6 @@
 //! `FarmlandBlock`、`PathBlock`：上面压着东西时变回泥土。耕地还会随着附近有没有水变湿变干。
-//! `RootedDirtBlock` 只有骨粉。
+//! `RootedDirtBlock` 只有骨粉。`BonemealableFeaturePlacerBlock`（苔藓块、苍白苔藓块）也只有骨粉：
+//! 当场在上面一格放它的地物。
 
 use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{Block, BlockAncestor, blocks, tags::block_tags};
@@ -10,6 +11,7 @@ use crate::{
         common::{default_state, field_block},
     },
     context::PlaceContext,
+    features,
     state::{BlockState, MOISTURE},
     world::{UPDATE_CLIENTS, World},
 };
@@ -123,6 +125,43 @@ impl Behaviour for RootedDirt {
 
     fn perform_bonemeal(&self, _state: BlockState, world: &mut World, pos: BlockPos) {
         world.set_block_and_update(pos.below(), BlockState(blocks::HANGING_ROOTS));
+    }
+}
+
+/// `BonemealableFeaturePlacerBlock`：苔藓块和苍白苔藓块，骨粉在上面一格放构造时给的地物。
+///
+/// `BonemealableFeaturePlacerBlock`: moss and pale moss blocks; bone meal places the
+/// feature they were built with on the cell above.
+pub(super) struct BonemealFeaturePlacer;
+
+impl BonemealFeaturePlacer {
+    /// `Blocks` 里构造时传进去的地物。
+    ///
+    /// The feature each block is constructed with in `Blocks`.
+    fn feature(state: BlockState) -> Option<&'static str> {
+        match state.block().name {
+            "minecraft:moss_block" => Some("minecraft:moss_patch_bonemeal"),
+            "minecraft:pale_moss_block" => Some("minecraft:pale_moss_patch_bonemeal"),
+            _ => None,
+        }
+    }
+}
+
+impl Behaviour for BonemealFeaturePlacer {
+    /// 上面是空气。
+    ///
+    /// The cell above is air.
+    fn is_valid_bonemeal_target(&self, _state: BlockState, world: &World, pos: BlockPos) -> bool {
+        world.block_state(pos.above()).is_air()
+    }
+
+    /// 注册表里有这个地物时在上面一格 `Feature.place`。
+    ///
+    /// `Feature.place` on the cell above when the registry holds the feature.
+    fn perform_bonemeal(&self, state: BlockState, world: &mut World, pos: BlockPos) {
+        if let Some(feature) = Self::feature(state).filter(|&name| features::has_feature(name)) {
+            features::place_feature(world, feature, pos.above());
+        }
     }
 }
 

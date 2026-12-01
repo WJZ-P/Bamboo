@@ -107,6 +107,33 @@ pub(crate) fn give_in(
     changed
 }
 
+/// `LivingEntity.removeAllEffects`，不借整张 `Region`：受伤链路里不死图腾清效果用。
+/// 返回有没有清掉东西。
+///
+/// `LivingEntity.removeAllEffects` on split borrows, used by the totem on the hurt
+/// path. Returns whether anything was removed.
+pub(crate) fn clear_all_in(
+    players: &mut std::collections::BTreeMap<PlayerId, Player>,
+    links: &mut crate::links::Links,
+    id: PlayerId,
+) -> bool {
+    let Some(player) = players.get_mut(&id) else {
+        return false;
+    };
+    let events = player.effects.remove_all();
+    let changed = !events.changes.is_empty();
+    send_changes_in(players, links, id, &events.changes);
+    if let Some(player) = players.get_mut(&id) {
+        if events.metadata_dirty {
+            player.sync.metadata_dirty = true;
+        }
+        if events.attributes_changed {
+            refresh_player_limits(player);
+        }
+    }
+    changed
+}
+
 /// 清一个或全部效果。
 ///
 /// Removes one effect or all of them.
@@ -129,9 +156,11 @@ pub(crate) fn clear(region: &mut Region, id: PlayerId, effect: Option<i32>) -> b
     changed
 }
 
-/// `ClearAllStatusEffectsConsumeEffect`（牛奶）：只清有害效果。
+/// 只清有害效果。牛奶的 `ClearAllStatusEffectsConsumeEffect` 在 26.3 是
+/// `removeAllEffects()`、全部都清，走的是 [`clear`]；这一支目前只有单测在用。
 ///
-/// Milk's `ClearAllStatusEffectsConsumeEffect`: harmful effects only.
+/// Removes harmful effects only. Milk's `ClearAllStatusEffectsConsumeEffect` is
+/// `removeAllEffects()` in 26.3 and goes through [`clear`]; only tests use this one.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn clear_harmful(region: &mut Region, id: PlayerId) -> bool {
     let Some(player) = region.players.get_mut(&id) else {

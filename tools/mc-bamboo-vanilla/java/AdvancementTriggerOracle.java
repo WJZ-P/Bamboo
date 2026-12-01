@@ -131,6 +131,10 @@ public final class AdvancementTriggerOracle {
         // predicates; give one matching and one non-matching input.
         "minecraft:cured_zombie_villager|{\"zombie\":{\"type\":\"minecraft:zombie_villager\"},\"villager\":{\"type\":\"minecraft:villager\"}}",
         "minecraft:cured_zombie_villager|{\"zombie\":{\"type\":\"minecraft:cow\"},\"villager\":{\"type\":\"minecraft:villager\"}}",
+        // 不死图腾：`UsedTotemTrigger` 的物品谓词。
+        // The totem: `UsedTotemTrigger`'s item predicate.
+        "minecraft:used_totem|{\"item\":\"minecraft:totem_of_undying\"}",
+        "minecraft:used_totem|{\"item\":\"minecraft:stone\"}",
     };
 
     /** 事件里用到的实体类型名字 → 官方假世界里的空实体。 */
@@ -273,7 +277,8 @@ public final class AdvancementTriggerOracle {
         for (String name : new String[]{"minecraft:oak_log", "minecraft:stone", "minecraft:bread",
                 "minecraft:crafting_table", "minecraft:diamond_sword", "minecraft:crossbow",
                 "minecraft:bow", "minecraft:warped_fungus_on_a_stick", "minecraft:wheat",
-                "minecraft:cod_bucket", "minecraft:water_bucket", "minecraft:axolotl_bucket"}) {
+                "minecraft:cod_bucket", "minecraft:water_bucket", "minecraft:axolotl_bucket",
+                "minecraft:totem_of_undying"}) {
             ITEMS.put(name, BuiltInRegistries.ITEM.getValue(Identifier.parse(name)));
         }
         STATES.put("minecraft:water", Blocks.WATER.defaultBlockState());
@@ -313,6 +318,7 @@ public final class AdvancementTriggerOracle {
                             damaged, number(event, "delta").intValue())
                             && playerConditionMatches(instance);
                 case "minecraft:filled_bucket":
+                case "minecraft:used_totem":
                     return callBool(instance, "matches",
                             new Class<?>[]{ItemStack.class}, stack(event, "item"));
                 case "minecraft:enter_block":
