@@ -100,9 +100,90 @@ const ISLAND_SLOW_REPORT: Duration = Duration::from_secs(10);
 /// the compute pool rather than on the 20 TPS world thread. Chunk content does
 /// not depend on the thread count.
 fn default_staged_worker_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).clamp(2, 8))
-        .unwrap_or(2)
+    staged_worker_threads_for(std::thread::available_parallelism().map_or(0, |n| n.get()))
+}
+
+/// 给定逻辑核数时计算池的自动线程数（拿不到核数时传 0，按 2 条）。
+///
+/// The automatic compute-pool size for a given logical core count (pass 0
+/// when unknown, which gives 2).
+fn staged_worker_threads_for(cores: usize) -> usize {
+    if cores == 0 {
+        return 2;
+    }
+    (cores / 2).clamp(2, 8)
+}
+
+/// 自动实体线程数的上限：再多也几乎不再变快（落地阶段是串行的），见
+/// `docs/performance-optimizations.md` 第 25 节。
+///
+/// The cap of the automatic entity thread count: more threads barely help
+/// since the commit phase is serial (`docs/performance-optimizations.md` 25).
+pub const MAX_DEFAULT_ENTITY_THREADS: usize = 8;
+
+/// `bamboo.toml` 的 `entity_threads = 0`（自动）落到的实体并行线程数。
+///
+/// 逻辑核数减去计算池的自动线程数（[`default_staged_worker_threads`]，核数一半、夹在
+/// 2 到 8），再封顶 [`MAX_DEFAULT_ENTITY_THREADS`]：实体阶段和区块生成同时满载时两者加起来
+/// 不超过核数。实体阶段由岛的 tick 线程自己领最后一份，所以一个岛时它就是其中一条，
+/// 不另占；岛线程闲着时不占 CPU。算出来不到 2 条时给 0，走逐个落地的串行驱动：并行
+/// 驱动只有 1 条线程时比串行驱动慢（第 25 节的 0 / 1 两列）。
+///
+/// The entity thread count behind `entity_threads = 0` (automatic) in
+/// `bamboo.toml`: the logical cores minus the compute pool's automatic size
+/// (half the cores, clamped to 2..=8), capped at
+/// [`MAX_DEFAULT_ENTITY_THREADS`], so the entity phase and chunk generation
+/// together never ask for more than the cores. The island's own tick thread
+/// runs the last share of the entity phase, so with one island it is one of
+/// them. Below 2 threads this gives 0, the serial driver: the parallel driver
+/// on one thread is slower than the serial one.
+pub fn recommended_entity_threads() -> usize {
+    entity_threads_for(std::thread::available_parallelism().map_or(0, |n| n.get()))
+}
+
+/// 给定逻辑核数时的自动实体线程数（拿不到核数时传 0，得 0）。
+///
+/// The automatic entity thread count for a given logical core count (0 when
+/// unknown).
+fn entity_threads_for(cores: usize) -> usize {
+    if cores == 0 {
+        return 0;
+    }
+    let threads = cores
+        .saturating_sub(staged_worker_threads_for(cores))
+        .min(MAX_DEFAULT_ENTITY_THREADS);
+    if threads < 2 { 0 } else { threads }
+}
+
+#[cfg(test)]
+mod default_thread_tests {
+    use super::*;
+
+    /// 实体线程 + 计算池线程不超过核数；太少的机器走串行驱动；上限 8。
+    ///
+    /// Entity plus compute-pool threads never exceed the cores; small machines
+    /// take the serial driver; the cap is 8.
+    #[test]
+    fn automatic_entity_threads_leave_room_for_the_compute_pool() {
+        for (cores, entity, pool) in [
+            (0, 0, 2),
+            (1, 0, 2),
+            (2, 0, 2),
+            (3, 0, 2),
+            (4, 2, 2),
+            (6, 3, 3),
+            (8, 4, 4),
+            (14, 7, 7),
+            (16, 8, 8),
+            (64, 8, 8),
+        ] {
+            assert_eq!(entity_threads_for(cores), entity, "{cores} cores");
+            assert_eq!(staged_worker_threads_for(cores), pool, "{cores} cores");
+            if cores >= 4 {
+                assert!(entity + pool <= cores, "{cores} cores");
+            }
+        }
+    }
 }
 
 /// 世界的启动参数。

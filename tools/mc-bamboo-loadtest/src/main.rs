@@ -7,7 +7,11 @@
 //! bamboo-loadtest serve --addr 127.0.0.1:25565 [--max-players 500] [--view-distance 8]
 //!                       [--world-dir <目录>] [--chunk-worker-threads <N>]
 //!                       [--scenario <名字>] [--director-mode tick|thread]
-//!     用放开人数上限的 Bamboo 服务端起服，供基线脚本使用
+//!                       [--server-defaults]
+//!     用放开人数上限的 Bamboo 服务端起服，供基线脚本使用。缺省是嵌入用法的
+//!     `ServerConfig::default()`（生物和实体按官方逐位一致的精确配置）；加
+//!     `--server-defaults` 换成 `bamboo.toml` 的缺省（性能优先：实体线程自动、推挤上限、
+//!     降频 / 休眠、寻路阶段、村民降频），用来量新旧缺省的差别
 //! ```
 //!
 //! `serve` 和假玩家是脚本里两个独立的进程，不共用一个 tokio 运行时。
@@ -71,8 +75,8 @@ fn init_tracing() {
 
 /// 起一个放开人数上限的 Bamboo 服务端。
 ///
-/// 除了 `max_players` 和 `view_distance` 之外，配置和命令行版 `bamboo`
-/// 的 `ServerConfig::default()` 完全相同；没有改 `crates/` 下任何代码。
+/// 除了 `max_players` 和 `view_distance` 之外，配置是嵌入用法的 `ServerConfig::default()`；
+/// `--server-defaults` 再套上 `bamboo.toml` 的缺省值，和命令行版 `bamboo` 第一次启动时一样。
 /// D0 真实负载基准：每 2 秒读一次本进程的当前 / 峰值工作集，写进剖析日志。
 /// Windows 的 `PeakWorkingSetSize` 是进程启动以来的累计最大值，取全部样本的最大即可。
 ///
@@ -150,24 +154,36 @@ async fn serve(args: &[String]) -> Result<(), Box<dyn Error>> {
         },
         _ => mc_bamboo_game::WorldGenConfig::default(),
     };
-    let config = mc_bamboo_server::ServerConfig {
+    // `bamboo.toml` 的缺省（性能优先）；不加时是嵌入用法的精确配置，和以前的基线可比。
+    // `bamboo.toml` defaults (performance first); without it the embedded exact
+    // configuration, comparable with earlier baselines.
+    let server_defaults = args.iter().any(|arg| arg == "--server-defaults");
+    let mut config = mc_bamboo_server::ServerConfig {
         max_players,
         view_distance,
         world_dir,
-        chunk_worker_threads,
         world_gen,
-        director_mode,
         ..mc_bamboo_server::ServerConfig::default()
     };
+    if server_defaults {
+        mc_bamboo_server::config_files::BambooConfig::default().apply_to(&mut config);
+    }
+    config.chunk_worker_threads = chunk_worker_threads;
+    config.director_mode = director_mode;
     let island_threads = config.island_threads;
     let islands = config.islands;
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     info!(
-        "loadtest server is listening on {} for Minecraft {} (max_players={max_players}, view_distance={view_distance}, chunk_worker_threads={chunk_worker_threads}, island_threads={island_threads}, islands={islands}, director_mode={}, scenario={})",
+        "loadtest server is listening on {} for Minecraft {} (max_players={max_players}, view_distance={view_distance}, chunk_worker_threads={chunk_worker_threads}, island_threads={island_threads}, islands={islands}, director_mode={}, scenario={}, defaults={}, entity_threads={}, max_entity_collisions={}, mob_throttle_distance={}, mob_sleep_distance={})",
         listener.local_addr()?,
         mc_bamboo_server::GAME_VERSION,
         director_mode.name(),
-        kind.map(|k| k.name()).unwrap_or("none")
+        kind.map(|k| k.name()).unwrap_or("none"),
+        if server_defaults { "server" } else { "exact" },
+        config.entity_threads,
+        config.max_entity_collisions,
+        config.mob_throttle_distance,
+        config.mob_sleep_distance,
     );
     mc_bamboo_server::Server::new(listener, config)?
         .run(shutdown_signal())
