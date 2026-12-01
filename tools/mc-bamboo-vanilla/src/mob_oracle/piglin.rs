@@ -33,8 +33,10 @@ pub(super) fn setup(bits: i32, home: BlockPos, mob: &mut Mob) {
         mob.piglin.immune_to_zombification = true;
     }
     if mob.mob_type == MobType::PiglinBrute {
-        mob.equipment
-            .set(EquipmentSlot::MainHand, ItemStack::new(items::GOLDEN_AXE, 1));
+        mob.equipment.set(
+            EquipmentSlot::MainHand,
+            ItemStack::new(items::GOLDEN_AXE, 1),
+        );
         if let Some(brain) = mob.brain.as_mut() {
             brain.memories.set(
                 MemoryType::Home,
@@ -95,6 +97,29 @@ pub(super) fn spawn_gold(drop: Option<[i64; 4]>, world: &mut World<'_>) {
         stack,
         Vec3::default(),
     ));
+}
+
+/// 这一刻新生成的掉落物（换来的东西、玩家死亡掉落）和生物（僵尸化变成的僵尸猪灵）：
+/// 官方假世界不收进实体表，既不 tick 也查不到，这边记完生成就丢掉。
+///
+/// The items (barter results, player death drops) and mobs (zombified piglins from
+/// zombification) spawned this tick: vanilla's fake level keeps them out of its entity
+/// list, so they never tick and are never found; discard them once recorded.
+pub(super) fn discard_born(
+    level: &mut super::MobLevel,
+    ticks: &mut mc_bamboo_blocks::BlockTicks,
+    spawned: &[mc_bamboo_blocks::entity::EntityPublic],
+) {
+    let mut world = World::new(level, ticks);
+    for public in spawned {
+        if matches!(
+            public.kind,
+            mc_bamboo_blocks::entity::KindPublic::Item { .. }
+                | mc_bamboo_blocks::entity::KindPublic::Mob(_)
+        ) {
+            world.with_entity_mut(public.uid, &mut |entity| entity.discard());
+        }
+    }
 }
 
 /// 场景里的 `PiglinAi.angerNearbyPiglins(level, player, requireLineOfSight)`。

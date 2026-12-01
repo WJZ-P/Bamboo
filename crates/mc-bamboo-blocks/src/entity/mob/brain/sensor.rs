@@ -381,7 +381,7 @@ pub fn living(cx: &Cx, uid: EntityUid) -> Option<LivingView> {
     found
 }
 
-fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView {
+pub(crate) fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView {
     // `Player` 的碰撞箱：站着 0.6×1.8，潜行 0.6×1.5。尺寸是 float，
     // `EntityDimensions.makeBoundingBox` 先在 float 上取半宽再加到 double 坐标上。
     // The player box: 0.6 by 1.8 standing, 0.6 by 1.5 crouching. The sizes are floats;
@@ -476,23 +476,31 @@ fn mob_view(
 /// sight, invisibility test, follow range). Vanilla keeps that range in a global static
 /// updated by whichever mob scanned last; Bamboo uses the mob's own follow range.
 fn is_entity_targetable(cx: &mut Cx, view: &LivingView) -> bool {
-    if view.uid == cx.me.id || !view.alive || view.spectator {
+    is_entity_targetable_in(cx.me, cx.mob, cx.ctx.blocks(), view)
+}
+
+/// [`is_entity_targetable`] 不经过大脑上下文的版本：世界层（比如 `angerNearbyPiglins`）
+/// 在大脑 tick 之外问视线缓存时用。
+///
+/// [`is_entity_targetable`] without a brain context, for world-level callers (such as
+/// `angerNearbyPiglins`) querying the visibility cache outside a brain tick.
+pub(crate) fn is_entity_targetable_in(
+    me: &crate::entity::Entity,
+    mob: &mut super::super::Mob,
+    blocks: &dyn crate::entity::ctx::BlockView,
+    view: &LivingView,
+) -> bool {
+    if view.uid == me.id || !view.alive || view.spectator {
         return false;
     }
-    let range = cx.mob.attributes.value(attribute::FOLLOW_RANGE);
+    let range = mob.attributes.value(attribute::FOLLOW_RANGE);
     if range > 0.0 {
         let limit = mth::java_max(range * view.visibility, 2.0);
-        if cx.me.position.distance_to_sqr(view.position) > limit * limit {
+        if me.position.distance_to_sqr(view.position) > limit * limit {
             return false;
         }
     }
-    living::has_line_of_sight(
-        cx.me,
-        cx.mob,
-        cx.ctx.blocks(),
-        view.uid,
-        view.eye_position(),
-    )
+    living::has_line_of_sight(me, mob, blocks, view.uid, view.eye_position())
 }
 
 /// `NearestVisibleLivingEntities` 的视线缓存：第一次问到某个实体时才测。

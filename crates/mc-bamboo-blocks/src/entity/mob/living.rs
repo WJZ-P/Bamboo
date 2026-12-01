@@ -924,6 +924,17 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             if mob.mob_type == super::MobType::Bat && super::bat::ambient_is_muted(me, mob) {
                 return;
             }
+            // `AbstractPiglin.playAmbientSound`：只有闲逛（`PiglinAi.isIdle`）时才叫，
+            // 不叫就不取音高。
+            // `AbstractPiglin.playAmbientSound`: only calls while idle (`PiglinAi.isIdle`),
+            // and draws no pitch otherwise.
+            if matches!(
+                mob.mob_type,
+                super::MobType::Piglin | super::MobType::PiglinBrute
+            ) && !super::piglin_ai::is_idle(mob)
+            {
+                return;
+            }
             // `Entity.makeSound` 遇到空的叫声直接返回，也不取音高的两个随机数。
             // `Entity.makeSound` returns on a null sound without drawing the pitch.
             let Some(sound) = ambient_voice(me, mob) else {

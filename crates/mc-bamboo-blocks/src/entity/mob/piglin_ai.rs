@@ -3035,8 +3035,8 @@ pub fn anger_nearby_piglins(
             continue;
         }
         // `BehaviorUtils.canSee(piglin, player)`：玩家在它的 `NEAREST_VISIBLE_LIVING_ENTITIES`
-        // 里且视线测得到（缓存里的那一份）。
-        if require_line_of_sight && !brain_can_see(&brain.memories, player) {
+        // 里且视线测得到。
+        if require_line_of_sight && !brain_can_see(world, id, &entity, &view) {
             continue;
         }
         chosen.push(id);
@@ -3081,16 +3081,65 @@ fn apply_direct_anger(
     });
 }
 
-/// `BehaviorUtils.canSee`：在看得见的活物表里，且视线缓存是真的。
-fn brain_can_see(memories: &Memories, uid: EntityUid) -> bool {
-    match memories.get(NearestVisibleLivingEntities) {
-        Some(MemoryValue::Visible(visible)) => visible
-            .entities
-            .iter()
-            .position(|&other| other == uid)
-            .is_some_and(|index| visible.visible.get(index).copied().flatten() == Some(true)),
-        _ => false,
+/// `BehaviorUtils.canSee` → `NearestVisibleLivingEntities.contains`：在看得见的活物表里，
+/// 且视线测试为真。视线缓存里还没测过这名玩家时，当场按 `Sensor.isEntityTargetable` 测，
+/// 结果记回缓存（`Sensing` 的看见表也记一笔），和官方懒求值的那份缓存一样。
+///
+/// `BehaviorUtils.canSee` → `NearestVisibleLivingEntities.contains`: listed among the
+/// visible living entities and the line-of-sight test holds. When the cache has not
+/// tested this player yet, test it now with `Sensor.isEntityTargetable` and store the
+/// result (plus the `Sensing` seen entry), like vanilla's lazily filled cache.
+fn brain_can_see(
+    world: &mut crate::World<'_>,
+    id: EntityUid,
+    entity: &Entity,
+    player: &PlayerView,
+) -> bool {
+    let Some(mob) = entity.kind.mob() else {
+        return false;
+    };
+    let Some(MemoryValue::Visible(visible)) = mob
+        .brain
+        .as_ref()
+        .and_then(|brain| brain.memories.get(NearestVisibleLivingEntities))
+    else {
+        return false;
+    };
+    let Some(index) = visible
+        .entities
+        .iter()
+        .position(|&other| other == player.uid)
+    else {
+        return false;
+    };
+    if let Some(Some(cached)) = visible.visible.get(index) {
+        return *cached;
     }
+    let mut probe = mob.clone();
+    let view = super::brain::sensor::player_view(player);
+    let seen = super::brain::sensor::is_entity_targetable_in(entity, &mut probe, &*world, &view);
+    let sensed = probe
+        .seen
+        .iter()
+        .find(|(uid, _)| *uid == player.uid)
+        .copied();
+    world.with_listed_entity_mut(id, &mut |entity| {
+        entity.with_mob(|_, mob| {
+            if let Some(entry) = sensed
+                && !mob.seen.iter().any(|(uid, _)| *uid == entry.0)
+            {
+                mob.seen.push(entry);
+            }
+            if let Some(brain) = mob.brain.as_mut()
+                && let Some(MemoryValue::Visible(visible)) =
+                    brain.memories.get_mut(NearestVisibleLivingEntities)
+                && let Some(slot) = visible.visible.get_mut(index)
+            {
+                *slot = Some(seen);
+            }
+        });
+    });
+    seen
 }
 
 // ---- 活动和音效 / activity and sounds ----

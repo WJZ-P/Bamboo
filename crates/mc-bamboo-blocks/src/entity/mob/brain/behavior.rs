@@ -228,6 +228,14 @@ impl Node {
             state.random = JavaRandom::new(super::shuffle_seed(base, *index));
             *index += 1;
         }
+        // 猪灵骑乘活动那个 `TriggerGate.triggerOneShuffled` 也带一个 `ShufflingList`：
+        // 骑乘还是占位，这里只占掉它的序号，让后面闸门的种子和官方对齐。
+        // The piglin ride activity's `TriggerGate.triggerOneShuffled` has a
+        // `ShufflingList` too: riding is still a placeholder, so it only takes its index
+        // to keep the later gates' seeds in line with vanilla.
+        if let Kind::Piglin(super::super::piglin_ai::Behavior::RideLookGate) = &self.kind {
+            *index += 1;
+        }
         if let Kind::Gate(gate) = &mut self.kind {
             gate.random = JavaRandom::new(super::shuffle_seed(base, *index));
             *index += 1;

@@ -73,8 +73,8 @@ mod ominous_item_spawner;
 mod patrol_spawn;
 mod phantom;
 mod pig_ride;
-mod pillager;
 mod piglin;
+mod pillager;
 mod player_armor;
 mod pressure_plate;
 mod projectile;
@@ -3466,7 +3466,14 @@ impl Report {
                         // For tadpoles the age column is their own `Tadpole.age`.
                         entity.with_mob(|_, mob| mob.tadpole_age = cow.age);
                     }
-                    if cow.age != 0 && !slime && !tadpole {
+                    // 猪灵的「年龄」那一列是装备位，`piglin::setup` 已经处理过。
+                    // A piglin's age column holds equipment bits, handled in `piglin::setup`.
+                    let piglin_bits = matches!(
+                        kind,
+                        mc_bamboo_blocks::entity::mob::MobType::Piglin
+                            | mc_bamboo_blocks::entity::mob::MobType::PiglinBrute
+                    );
+                    if cow.age != 0 && !slime && !tadpole && !piglin_bits {
                         // 牛按 `AgeableMob` 的负年龄判幼年；僵尸场景沿用
                         // Java 一侧的 `setBaby(age != 0)`，正数也表示幼年。
                         let baby = zombie_kind || cow.age < 0;
@@ -4107,6 +4114,16 @@ impl Report {
                     &ours_spawns,
                     &expected_spawns[index],
                 );
+            }
+            // 猪灵场景：官方假世界的 `addFreshEntity` 不把新实体放进实体表，猪灵的
+            // `NearestItemSensor` 看不见扔出来的东西和玩家死亡掉落，僵尸化变成的僵尸猪灵
+            // 也从不 tick；这边记完生成就丢掉。
+            // Piglin scenes: vanilla's fake level keeps new entities out of its entity
+            // list, so the piglin's `NearestItemSensor` never sees thrown items or player
+            // death drops and the zombified piglins from zombification never tick; discard
+            // them here once the spawn is recorded.
+            if case.name.starts_with("piglin_") {
+                piglin::discard_born(&mut level, &mut ticks, &spawn_public);
             }
             if let Some(expected) = &case.cube_splits
                 && let Some(expected) = expected.get(index)
