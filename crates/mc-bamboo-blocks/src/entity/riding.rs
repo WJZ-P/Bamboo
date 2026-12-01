@@ -194,6 +194,9 @@ fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
         // `EntityTypes.NAUTILUS` / `ZOMBIE_NAUTILUS` register
         // `passengerAttachments(1.1375F)`.
         MobType::Nautilus | MobType::ZombieNautilus => (0.0, 1.137_500_047_683_715_8, 0.0),
+        // `EntityTypes.GHAST` 的 `passengerAttachments(4.0625F)`。
+        // `EntityTypes.GHAST` registers `passengerAttachments(4.0625F)`.
+        MobType::Ghast => (0.0, 4.0625, 0.0),
         _ => (0.0, f64::from(height), 0.0),
     };
     // 除骆驼外，已建模的载具都只有一个附着点，`getClamped` 恒取 0 号。

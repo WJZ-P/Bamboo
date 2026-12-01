@@ -787,6 +787,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("breeze")) {
                 cases += playBreeze(official, out, only);
             }
+            if (only == null || only.startsWith("nether_")) {
+                cases += playNetherMobs(official, out, only);
+            }
             if (only == null || only.startsWith("allay")) {
                 cases += playAllay(official, out, only);
             }
@@ -19721,6 +19724,391 @@ public final class MobOracle {
         return cases;
     }
 
+    /**
+     * 下界生物第二批（烈焰人、恶魂、大火球）的逐刻对拍。场景实体按 ID 顺序逐刻 `checkDespawn` +
+     * `commonTick` + `tick`，新生成的实体（小火球、大火球、掉落物、经验球）下一刻才动；每刻比全部
+     * 实体的位置 / 速度 / 朝向 / 血量 / 着火刻数 / 随机源和各自的字段、玩家的血量和着火刻数、改过的
+     * 方块、世界事件和世界随机源。
+     *
+     * Tick-by-tick scenes for the second batch of nether mobs (blaze, ghast, large fireball).
+     * Scene entities run `checkDespawn` + `commonTick` + `tick` in id order and new entities
+     * (fireballs, drops, orbs) start the next tick. Each tick compares every entity's position,
+     * velocity, rotation, health, fire ticks, random and own fields, the player's health and
+     * fire ticks, the changed blocks, level events and the level random.
+     */
+    private static int playNetherMobs(Official official, Writer out, String only) throws Exception {
+        int cases = 0;
+        for (String name : NETHER_SCENES) {
+            if (only != null && !name.startsWith(only)) continue;
+            playNetherMob(official, out, name);
+            cases++;
+        }
+        return cases;
+    }
+
+    private static final List<String> NETHER_SCENES = List.of(
+            "nether_blaze_idle", "nether_blaze_player", "nether_blaze_high", "nether_blaze_cow",
+            "nether_blaze_melee", "nether_blaze_water", "nether_blaze_kill",
+            "nether_ghast_idle", "nether_ghast_player", "nether_ghast_player_no_grief",
+            "nether_ghast_deflect", "nether_ghast_kill", "nether_fireball_cow",
+            "nether_fireball_cow_no_grief");
+
+    /**
+     * 一个下界生物场景。场景实体是 `[种类, x, y, z, dx, dy, dz, 种子, 参数]`：种类 0 牛（无 AI，
+     * 参数 1 表示第一只烈焰人把它当目标）、1 烈焰人、2 恶魂、3 没有主人的大火球（速度是方向乘 0.1，
+     * 参数是爆炸威力）。玩家是 `[x, y, z, yaw, pitch]`。
+     *
+     * One nether scene. Spawns are `[kind, x, y, z, dx, dy, dz, seed, param]`: kind 0 a no-AI
+     * cow (param 1 makes the first blaze target it), 1 a blaze, 2 a ghast, 3 an ownerless large
+     * fireball (velocity is the direction times 0.1, param is the explosion power). The player
+     * is `[x, y, z, yaw, pitch]`.
+     */
+    private static void playNetherMob(Official official, Writer out, String name) throws Exception {
+        boolean previousGrief = official.gameRules.get(GameRules.MOB_GRIEFING);
+        boolean griefing = !name.endsWith("_no_grief");
+        setRule(official, GameRules.MOB_GRIEFING, griefing);
+        official.server.sequences = new RandomSequences();
+        FakeLevel level = FakeLevel.create(official);
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        level.injectedBrightOutside = false;
+        level.injectedMonstersBurn = false;
+        level.levelEvents = new ArrayList<>();
+        level.netherScene = true;
+        level.getRandom().setSeed(1L);
+        level.gameTime = START_TIME;
+        for (int x = -12; x <= 12; x++) {
+            for (int z = -12; z <= 12; z++) {
+                level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        for (int cx = -1; cx <= 0; cx++) {
+            for (int cz = -1; cz <= 0; cz++) {
+                level.getBlockTicks().addContainer(new net.minecraft.world.level.ChunkPos(cx, cz),
+                        new net.minecraft.world.ticks.LevelChunkTicks<>());
+                level.getFluidTicks().addContainer(new net.minecraft.world.level.ChunkPos(cx, cz),
+                        new net.minecraft.world.ticks.LevelChunkTicks<>());
+            }
+        }
+        double[] playerSpec = null;
+        List<double[]> spawns = new ArrayList<>();
+        int ticks = 120;
+        switch (name) {
+            case "nether_blaze_idle" -> {
+                spawns.add(new double[] {1, 0.5, 64.0, 0.5, 0, 0, 0, 101, 0});
+                ticks = 240;
+            }
+            case "nether_blaze_player" -> {
+                spawns.add(new double[] {1, 0.5, 64.0, 0.5, 0, 0, 0, 111, 0});
+                playerSpec = new double[] {8.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 200;
+            }
+            case "nether_blaze_high" -> {
+                spawns.add(new double[] {1, 0.5, 64.0, 0.5, 0, 0, 0, 121, 0});
+                playerSpec = new double[] {6.5, 71.0, 0.5, 90.0, 0.0};
+                ticks = 160;
+            }
+            case "nether_blaze_cow" -> {
+                spawns.add(new double[] {1, 0.5, 64.0, 0.5, 0, 0, 0, 131, 0});
+                spawns.add(new double[] {0, 7.5, 64.0, 0.5, 0, 0, 0, 132, 1});
+                ticks = 200;
+            }
+            case "nether_blaze_melee" -> {
+                spawns.add(new double[] {1, 0.5, 64.0, 0.5, 0, 0, 0, 141, 0});
+                playerSpec = new double[] {1.7, 64.0, 0.5, 90.0, 0.0};
+                ticks = 80;
+            }
+            case "nether_blaze_water" -> {
+                for (int x = -1; x <= 1; x++) {
+                    for (int z = -1; z <= 1; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 64, z), Blocks.WATER.defaultBlockState());
+                    }
+                }
+                spawns.add(new double[] {1, 0.5, 64.0, 0.5, 0, 0, 0, 151, 0});
+                ticks = 80;
+            }
+            case "nether_ghast_idle" -> {
+                spawns.add(new double[] {2, 0.5, 70.0, 0.5, 0, 0, 0, 201, 0});
+                ticks = 240;
+            }
+            case "nether_ghast_player", "nether_ghast_player_no_grief" -> {
+                spawns.add(new double[] {2, 0.5, 66.0, 0.5, 0, 0, 0, 211, 0});
+                playerSpec = new double[] {11.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 160;
+            }
+            case "nether_ghast_deflect" -> {
+                spawns.add(new double[] {2, 0.5, 66.0, 0.5, 0, 0, 0, 221, 0});
+                playerSpec = new double[] {11.5, 64.0, 0.5, 90.0, -10.0};
+                ticks = 120;
+            }
+            case "nether_ghast_kill" -> {
+                // 第一只恶魂吃到战利品序列的第一次抽取，第二只换一组。
+                // The first ghast takes the loot sequence's first draw, the second the next.
+                spawns.add(new double[] {2, 0.5, 66.0, 0.5, 0, 0, 0, 231, 0});
+                spawns.add(new double[] {2, 0.5, 66.0, 6.5, 0, 0, 0, 232, 0});
+                playerSpec = new double[] {8.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 40;
+            }
+            case "nether_fireball_cow", "nether_fireball_cow_no_grief" -> {
+                spawns.add(new double[] {0, 6.5, 64.0, 0.5, 0, 0, 0, 241, 0});
+                spawns.add(new double[] {3, 0.5, 64.5, 0.5, 1.0, 0.0, 0.0, 242, 1});
+                ticks = 60;
+            }
+            case "nether_blaze_kill" -> {
+                // 战利品表的随机序列按表名固定：第一只烈焰人掉 0 根烈焰棒，第二只才掉。
+                // The loot sequence is fixed per table name: the first blaze drops no rod.
+                spawns.add(new double[] {1, 0.5, 64.0, 0.5, 0, 0, 0, 161, 0});
+                spawns.add(new double[] {1, 0.5, 64.0, 2.5, 0, 0, 0, 162, 0});
+                playerSpec = new double[] {3.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 60;
+            }
+            default -> throw new IllegalArgumentException(name);
+        }
+        Long2ObjectOpenHashMap<BlockState> initial = new Long2ObjectOpenHashMap<>(level.blocks);
+        String blocks = blockArray(level.blocks);
+        ServerPlayer player = null;
+        if (playerSpec != null) {
+            player = pigPlayer(official, level);
+            player.setId(FIRST_ID + 1024);
+            player.setPos(playerSpec[0], playerSpec[1], playerSpec[2]);
+            player.setYRot((float) playerSpec[3]);
+            player.setXRot((float) playerSpec[4]);
+            player.setYHeadRot((float) playerSpec[3]);
+            player.setYBodyRot((float) playerSpec[3]);
+            setRandom(player, ENTITY_RANDOM_SEED);
+            level.playersList().add(player);
+            level.tracked.add(player);
+        }
+        level.nextId = FIRST_ID;
+        List<Entity> all = new ArrayList<>();
+        List<Entity> ticking = new ArrayList<>();
+        net.minecraft.world.entity.monster.Blaze firstBlaze = null;
+        for (int i = 0; i < spawns.size(); i++) {
+            double[] s = spawns.get(i);
+            Entity entity = switch ((int) s[0]) {
+                case 0 -> EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+                case 1 -> EntityTypes.BLAZE.create(level, EntitySpawnReason.COMMAND);
+                case 2 -> EntityTypes.GHAST.create(level, EntitySpawnReason.COMMAND);
+                default -> new net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball(
+                        EntityTypes.FIREBALL, level);
+            };
+            level.entitySeeds.nextLong();
+            setRandom(entity, (long) s[7]);
+            entity.setUUID(new UUID(0L, 1L + i));
+            entity.setId(FIRST_ID + i);
+            entity.snapTo(s[1], s[2], s[3], 0.0F, 0.0F);
+            if (entity instanceof Mob mob) {
+                mob.setYHeadRot(0.0F);
+                mob.setYBodyRot(0.0F);
+                mob.setPersistenceRequired();
+                entity.setDeltaMovement(s[4], s[5], s[6]);
+            }
+            if (entity instanceof net.minecraft.world.entity.animal.cow.Cow cow) {
+                cow.setNoAi(true);
+            }
+            if (entity instanceof net.minecraft.world.entity.monster.Blaze blaze && firstBlaze == null) {
+                firstBlaze = blaze;
+            }
+            if (entity instanceof net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball fireball) {
+                fireball.setDeltaMovement(new Vec3(s[4], s[5], s[6]).normalize().scale(0.1));
+                put(net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball.class, fireball,
+                        "explosionPower", (int) s[8]);
+            }
+            all.add(entity);
+            ticking.add(entity);
+            level.tracked.add(entity);
+        }
+        level.nextId = FIRST_ID + spawns.size();
+        for (int i = 0; i < spawns.size(); i++) {
+            if (spawns.get(i)[0] == 0 && spawns.get(i)[8] == 1 && firstBlaze != null) {
+                firstBlaze.setTarget((net.minecraft.world.entity.LivingEntity) all.get(i));
+            }
+        }
+        StringBuilder frames = new StringBuilder("[");
+        boolean deflected = false;
+        long[] punch = new long[0];
+        for (int tick = 0; tick <= ticks; tick++) {
+            if (tick > 0) {
+                level.gameTime++;
+                if (player != null) {
+                    if (player.damageCooldownTime > 0) player.damageCooldownTime--;
+                    if (player.hurtTime > 0) player.hurtTime--;
+                }
+                if ((name.equals("nether_blaze_kill") || name.equals("nether_ghast_kill")) && tick == 1) {
+                    for (Entity entity : new ArrayList<>(ticking)) {
+                        if (entity instanceof net.minecraft.world.entity.monster.Blaze
+                                || entity instanceof net.minecraft.world.entity.monster.Ghast) {
+                            entity.hurtServer(level, level.damageSources().playerAttack(player), 100.0F);
+                        }
+                    }
+                }
+                // 恶魂的大火球飞到玩家眼前 3 格内时，玩家左键把它打回去（只打一次）。
+                // When the ghast's fireball comes within 3 blocks of the player's eyes, the
+                // player punches it back (once).
+                if (name.equals("nether_ghast_deflect") && !deflected) {
+                    for (Entity entity : new ArrayList<>(ticking)) {
+                        if (entity instanceof net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball fireball
+                                && !fireball.isRemoved()
+                                && fireball.getOwner() instanceof net.minecraft.world.entity.monster.Ghast ghast
+                                && fireball.distanceToSqr(player.getX(), player.getEyeY(), player.getZ()) < 9.0) {
+                            // 玩家先转头对准恶魂的中心（客户端输入，角度原样交给 Bamboo），再左键。
+                            // The player turns to the ghast's centre (client input, handed to
+                            // Bamboo as is), then punches.
+                            player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES,
+                                    ghast.getBoundingBox().getCenter());
+                            punch = new long[] {tick, Float.floatToRawIntBits(player.getYRot()),
+                                    Float.floatToRawIntBits(player.getXRot())};
+                            player.attack(fireball);
+                            deflected = true;
+                            break;
+                        }
+                    }
+                }
+                // 场景动作在实体 tick 之前；它生成的实体（死亡的经验球）和 Bamboo 一样当刻就 tick。
+                // Scene actions run before the entity ticks; what they spawn (death orbs) ticks
+                // this same tick, as on the Bamboo side.
+                for (Entity entity : level.spawned) {
+                    all.add(entity);
+                    ticking.add(entity);
+                    level.tracked.add(entity);
+                }
+                level.spawned.clear();
+                for (Entity entity : new ArrayList<>(ticking)) {
+                    if (entity.isRemoved()) continue;
+                    if (entity instanceof Mob mob) mob.checkDespawn();
+                    if (entity.isRemoved()) continue;
+                    entity.commonTick();
+                    entity.tick();
+                }
+                ticking.removeIf(Entity::isRemoved);
+                level.tracked.removeIf(Entity::isRemoved);
+                for (Entity entity : level.spawned) {
+                    all.add(entity);
+                    ticking.add(entity);
+                    level.tracked.add(entity);
+                }
+                level.spawned.clear();
+                frames.append(',');
+            }
+            all.sort(java.util.Comparator.comparingInt(Entity::getId));
+            frames.append("{\"entities\":[");
+            for (int i = 0; i < all.size(); i++) {
+                if (i > 0) frames.append(',');
+                frames.append(Arrays.toString(netherRow(all.get(i))).replace(" ", ""));
+            }
+            frames.append("],\"player\":");
+            if (player != null) {
+                frames.append('[').append(Float.floatToRawIntBits(player.getHealth())).append(',')
+                        .append(player.getRemainingFireTicks()).append(']');
+            } else {
+                frames.append("[]");
+            }
+            frames.append(",\"blocks\":").append(changedBlocks(initial, level));
+            frames.append(",\"events\":").append(level.levelEvents.stream().map(Arrays::toString)
+                    .map(text -> text.replace(" ", ""))
+                    .collect(java.util.stream.Collectors.joining(",", "[", "]")));
+            level.levelEvents.clear();
+            frames.append(",\"seed\":").append(randomSeed(level.getRandom())).append('}');
+        }
+        frames.append(']');
+        StringBuilder spawnJson = new StringBuilder("[");
+        for (int i = 0; i < spawns.size(); i++) {
+            if (i > 0) spawnJson.append(',');
+            spawnJson.append(Arrays.toString(spawns.get(i)).replace(" ", ""));
+        }
+        spawnJson.append(']');
+        out.write("{\"type\":\"netherMob\",\"name\":" + jsonString(name)
+                + ",\"firstId\":" + FIRST_ID + ",\"startTime\":" + START_TIME
+                + ",\"griefing\":" + griefing
+                + ",\"blocks\":" + blocks + ",\"spawns\":" + spawnJson
+                + ",\"player\":" + (playerSpec == null ? "[]" : Arrays.toString(playerSpec).replace(" ", ""))
+                + ",\"punch\":" + Arrays.toString(punch).replace(" ", "")
+                + ",\"frames\":" + frames + "}\n");
+        out.flush();
+        setRule(official, GameRules.MOB_GRIEFING, previousGrief);
+    }
+
+    /**
+     * 下界场景里一个实体的一行：`[ID, 种类, 已移除, x, y, z, dx, dy, dz, yRot, xRot, yHeadRot, 血量位,
+     * 着火刻数, 随机源, 甲, 乙, 丙]`。甲乙丙按种类：烈焰人是标志字节、允许的高度差位、重抽倒计时；
+     * 恶魂是蓄力、爆炸威力；小火球是主人、是否离开主人、加速度位；大火球是主人、加速度位、爆炸威力；
+     * 掉落物是物品和数量；经验球是经验值和数量。
+     *
+     * One entity row of a nether scene; the last three columns depend on the kind.
+     */
+    private static long[] netherRow(Entity e) throws Exception {
+        long[] row = new long[18];
+        row[0] = e.getId();
+        row[1] = BuiltInRegistries.ENTITY_TYPE.getId(e.getType());
+        if (e.isRemoved()) {
+            row[2] = 1;
+            return row;
+        }
+        row[3] = Double.doubleToRawLongBits(e.getX());
+        row[4] = Double.doubleToRawLongBits(e.getY());
+        row[5] = Double.doubleToRawLongBits(e.getZ());
+        Vec3 delta = e.getDeltaMovement();
+        row[6] = Double.doubleToRawLongBits(delta.x);
+        row[7] = Double.doubleToRawLongBits(delta.y);
+        row[8] = Double.doubleToRawLongBits(delta.z);
+        row[9] = Float.floatToRawIntBits(e.getYRot());
+        row[10] = Float.floatToRawIntBits(e.getXRot());
+        row[11] = Float.floatToRawIntBits(e.getYHeadRot());
+        if (e instanceof LivingEntity living) {
+            row[12] = Float.floatToRawIntBits(living.getHealth());
+        }
+        row[13] = e.getRemainingFireTicks();
+        row[14] = randomSeed(e);
+        if (e instanceof net.minecraft.world.entity.monster.Blaze blaze) {
+            row[15] = blaze.isOnFire() ? 1 : 0;
+            row[16] = Float.floatToRawIntBits(getFloat(net.minecraft.world.entity.monster.Blaze.class, blaze,
+                    "allowedHeightOffset"));
+            row[17] = getInt(net.minecraft.world.entity.monster.Blaze.class, blaze, "nextHeightOffsetChangeTick");
+        } else if (e instanceof net.minecraft.world.entity.monster.Ghast ghast) {
+            row[15] = ghast.isCharging() ? 1 : 0;
+            row[16] = ghast.getExplosionPower();
+            row[17] = getInt(net.minecraft.world.entity.monster.Ghast.GhastMoveControl.class, ghast.getMoveControl(),
+                    "floatDuration");
+        } else if (e instanceof net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball fireball) {
+            row[15] = fireball.getOwner() == null ? -1 : fireball.getOwner().getId();
+            row[16] = getBoolean(net.minecraft.world.entity.projectile.Projectile.class, fireball, "leftOwner") ? 1 : 0;
+            row[17] = Double.doubleToRawLongBits(fireball.accelerationPower);
+        } else if (e instanceof net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball fireball) {
+            row[15] = fireball.getOwner() == null ? -1 : fireball.getOwner().getId();
+            row[16] = Double.doubleToRawLongBits(fireball.accelerationPower);
+            row[17] = getInt(net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball.class, fireball,
+                    "explosionPower");
+        } else if (e instanceof net.minecraft.world.entity.item.ItemEntity item) {
+            row[15] = BuiltInRegistries.ITEM.getId(item.getItem().getItem());
+            row[16] = item.getItem().getCount();
+        } else if (e instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+            row[15] = orb.getValue();
+            row[16] = getInt(net.minecraft.world.entity.ExperienceOrb.class, orb, "count");
+        }
+        return row;
+    }
+
+    /** 和开局不同的方块，按 `(x, y, z)` 排序：`[[x, y, z, 状态号], ...]`。 */
+    private static String changedBlocks(Long2ObjectOpenHashMap<BlockState> initial, FakeLevel level) {
+        List<long[]> changed = new ArrayList<>();
+        BlockState air = Blocks.AIR.defaultBlockState();
+        for (long key : level.blocks.keySet().toLongArray()) {
+            BlockState now = level.blocks.get(key);
+            BlockState was = initial.getOrDefault(key, air);
+            if (Block.getId(now) != Block.getId(was)) {
+                BlockPos pos = BlockPos.of(key);
+                changed.add(new long[] {pos.getX(), pos.getY(), pos.getZ(), Block.getId(now)});
+            }
+        }
+        changed.sort((a, b) -> {
+            for (int i = 0; i < 3; i++) {
+                if (a[i] != b[i]) return Long.compare(a[i], b[i]);
+            }
+            return 0;
+        });
+        return changed.stream().map(Arrays::toString).map(text -> text.replace(" ", ""))
+                .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+    }
+
     /** 幽匿催发体：一只僵尸死在旁边，经验转成电荷，逐刻蔓延生成幽匿块 / 幽匿脉络。 */
     private static int playSculkCatalyst(Official official, Writer out) throws Exception {
         FakeLevel level = FakeLevel.create(official);
@@ -28897,6 +29285,12 @@ public final class MobOracle {
                 levelEvent(null, 2012, pos, 15);
             }
             blocks.put(pos.asLong(), state);
+            // 下界场景：放火时补跑 `onPlace`（`FireBlock` 用世界随机源排下一刻）。
+            // Nether scenes: run the fire's `onPlace`, which schedules with the level random.
+            if (netherScene && state.getBlock() instanceof net.minecraft.world.level.block.BaseFireBlock
+                    && !old.is(state.getBlock())) {
+                state.onPlace(this, pos, old, false);
+            }
             if (blockEntities != null) {
                 var be = blockEntities.get(pos.asLong());
                 if (be != null) {
@@ -29260,6 +29654,26 @@ public final class MobOracle {
                     setRandom(entity, entitySeeds.nextLong());
                 }
             }
+            if (netherScene) {
+                if (entity instanceof net.minecraft.world.entity.projectile.hurtingprojectile.Fireball) {
+                    setRandom(entity, entitySeeds.nextLong());
+                    entity.setUUID(Mth.createInsecureUUID(entity.getRandom()));
+                } else if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                    setRandom(item, entitySeeds.nextLong());
+                    RandomSource r = item.getRandom();
+                    r.nextFloat();
+                    item.setYRot(r.nextFloat() * 360.0F);
+                    item.setDeltaMovement(r.nextDouble() * 0.2 - 0.1, 0.2, r.nextDouble() * 0.2 - 0.1);
+                } else if (entity instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+                    setRandom(orb, entitySeeds.nextLong());
+                    RandomSource random = orb.getRandom();
+                    orb.setYRot(random.nextFloat() * 360.0F);
+                    orb.setDeltaMovement((random.nextDouble() * 0.2 - 0.1) * 2.0, random.nextDouble() * 0.2 * 2.0,
+                            (random.nextDouble() * 0.2 - 0.1) * 2.0);
+                } else {
+                    setRandom(entity, entitySeeds.nextLong());
+                }
+            }
             spawned.add(entity);
             return true;
         }
@@ -29604,6 +30018,15 @@ public final class MobOracle {
         List<int[]> levelEvents;
         /** 投掷药水场景：新生成的云 / 经验球按 Bamboo 的 `prepare_entity` 取号、换种。 */
         boolean thrownScene;
+        /**
+         * 下界生物场景：新生成的火球、掉落物和经验球按 Bamboo 的 `prepare_entity` 换种并重放构造取数；
+         * 放火时补上假世界不跑的 `onPlace`（`FireBlock` 用世界随机源排刻）。
+         *
+         * Nether mob scenes: new fireballs, drops and orbs are reseeded like Bamboo's
+         * `prepare_entity` with their constructor draws replayed; placing fire runs the
+         * `onPlace` the fake level otherwise skips (`FireBlock` schedules with the level random).
+         */
+        boolean netherScene;
 
         @Override
         public <T extends net.minecraft.core.particles.ParticleOptions> int sendParticles(

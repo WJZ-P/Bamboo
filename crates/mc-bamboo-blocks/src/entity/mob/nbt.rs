@@ -449,6 +449,10 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
     if mob.mob_type == MobType::Endermite {
         put(&mut out, "Lifetime", Tag::Int(mob.endermite.life));
     }
+    // ---- Ghast.addAdditionalSaveData ----
+    if mob.mob_type == MobType::Ghast {
+        super::ghast::save(mob, &mut out);
+    }
     // ---- Turtle.addAdditionalSaveData ----
     if mob.mob_type == MobType::Turtle {
         put(&mut out, "home_pos", block_pos_tag(mob.turtle.home_pos));
@@ -970,6 +974,9 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         }
         if mob.mob_type == MobType::Endermite {
             mob.endermite.life = tag::int_or(tag, "Lifetime", 0);
+        }
+        if mob.mob_type == MobType::Ghast {
+            super::ghast::load(mob, tag);
         }
         if mob.mob_type == MobType::HappyGhast {
             // `HappyGhast.readAdditionalSaveData`：读 `still_timeout` 并同步标志。

@@ -19,6 +19,7 @@ pub mod firework_rocket;
 pub mod fishing_hook;
 pub mod hanging;
 pub mod landing;
+pub mod large_fireball;
 pub mod leash_knot;
 pub mod lightning;
 pub mod minecart;
@@ -291,6 +292,10 @@ pub enum EntityKind {
     ///
     /// A small fireball, vanilla `SmallFireball`.
     SmallFireball(Box<small_fireball::SmallFireball>),
+    /// 大火球，`LargeFireball`（实体类型 `minecraft:fireball`）。
+    ///
+    /// A large fireball, vanilla `LargeFireball` (entity type `minecraft:fireball`).
+    LargeFireball(Box<large_fireball::LargeFireball>),
     /// 闪电，`LightningBolt`。
     ///
     /// A lightning bolt, vanilla `LightningBolt`.
@@ -355,6 +360,7 @@ impl EntityKind {
             Self::SplashPotion(potion) => potion.variant.entity_type(),
             Self::AreaEffectCloud(_) => mc_bamboo_data::registries::entity_type::AREA_EFFECT_CLOUD,
             Self::SmallFireball(_) => mc_bamboo_data::registries::entity_type::SMALL_FIREBALL,
+            Self::LargeFireball(_) => mc_bamboo_data::registries::entity_type::FIREBALL,
             Self::LightningBolt(_) => mc_bamboo_data::registries::entity_type::LIGHTNING_BOLT,
             Self::EvokerFangs(_) => mc_bamboo_data::registries::entity_type::EVOKER_FANGS,
             Self::OminousItemSpawner(_) => {
@@ -641,7 +647,9 @@ impl Entity {
             EntityKind::Egg(_) => thrown_egg::tick(self, ctx),
             EntityKind::SplashPotion(_) => splash_potion::tick(self, ctx),
             EntityKind::AreaEffectCloud(_) => area_effect_cloud::tick(self, ctx),
-            EntityKind::SmallFireball(_) => small_fireball::tick(self, ctx),
+            EntityKind::SmallFireball(_) | EntityKind::LargeFireball(_) => {
+                small_fireball::tick(self, ctx);
+            }
             EntityKind::LightningBolt(_) => lightning::tick(self, ctx),
             EntityKind::EvokerFangs(_) => evoker_fangs::tick(self, ctx),
             EntityKind::OminousItemSpawner(_) => {

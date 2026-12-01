@@ -175,8 +175,24 @@ impl Behaviour for NetherWart {
     }
 }
 
-/// `NetherFungusBlock`：骨粉长成巨型菌要世界生成的地物，不做；能不能用骨粉、成不成功照官方判断。
+/// `NetherFungusBlock`：骨粉当场放种下型巨型菌（`*_fungus_planted`，世界生成的地物）。
+///
+/// `NetherFungusBlock`: bone meal places a planted huge fungus (`*_fungus_planted`, a
+/// world-generation feature) on the spot.
 pub(super) struct NetherFungus;
+
+impl NetherFungus {
+    /// `NetherFungusBlock.feature`：`Blocks` 里构造时传进去的 `TreeFeatures.*_FUNGUS_PLANTED`。
+    ///
+    /// `NetherFungusBlock.feature`: the `TreeFeatures.*_FUNGUS_PLANTED` passed in `Blocks`.
+    fn feature(state: BlockState) -> Option<&'static str> {
+        match state.block().name {
+            "minecraft:crimson_fungus" => Some("minecraft:crimson_fungus_planted"),
+            "minecraft:warped_fungus" => Some("minecraft:warped_fungus_planted"),
+            _ => None,
+        }
+    }
+}
 
 impl Behaviour for NetherFungus {
     fn can_survive(&self, state: BlockState, world: &World, pos: BlockPos) -> bool {
@@ -205,6 +221,18 @@ impl Behaviour for NetherFungus {
     /// 官方拿 `nextFloat()` 和 double 的 0.4 比。
     fn is_bonemeal_success(&self, _state: BlockState, world: &World, _pos: BlockPos) -> bool {
         f64::from(world.random().next_float()) < FUNGUS_BONEMEAL_CHANCE
+    }
+
+    /// `getFeature(level).ifPresent(feature -> feature.place(level, generator, random, pos))`：
+    /// 注册表里有这个地物才放，菌自己由地物先换成空气（标志 260），不像蘑菇那样先拿走。
+    ///
+    /// `getFeature(level).ifPresent(feature -> feature.place(level, generator, random, pos))`:
+    /// placed only when the registry has the feature; the feature itself clears the fungus
+    /// (flags 260), unlike mushrooms, which are removed first.
+    fn perform_bonemeal(&self, state: BlockState, world: &mut World, pos: BlockPos) {
+        if let Some(feature) = Self::feature(state).filter(|&name| features::has_feature(name)) {
+            features::place_feature(world, feature, pos);
+        }
     }
 }
 

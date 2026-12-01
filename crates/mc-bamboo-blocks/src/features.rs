@@ -1,4 +1,4 @@
-//! 方块逻辑里放世界生成地物的入口：树苗长树、蘑菇长成巨型蘑菇、骨粉催草方块和苔藓。
+//! 方块逻辑里放世界生成地物的入口：树苗长树、蘑菇长成巨型蘑菇、菌长成巨型菌、骨粉催草方块和苔藓。
 //!
 //! 地物在 `mc-bamboo-worldgen` 里，它依赖这个 crate，这里不能反过来调用它。所以方块层只定义
 //! [`FeaturePlacer`]，由世界生成层实现、在启动时用 [`install_feature_placer`] 装上。
@@ -11,7 +11,7 @@
 //! `registry.get(key)` 落空一样处理。
 //!
 //! Where block logic places world-generation features: saplings growing trees, mushrooms
-//! growing huge mushrooms, bone meal on grass and moss.
+//! growing huge mushrooms, fungi growing huge fungi, bone meal on grass and moss.
 //!
 //! Features live in `mc-bamboo-worldgen`, which depends on this crate, so block logic cannot
 //! call it directly. This crate only defines [`FeaturePlacer`]; the world-generation crate

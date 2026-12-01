@@ -16,6 +16,7 @@ fn shot(position: Vec3, direction: Vec3) -> FireballShot {
         owner: None,
         owner_uuid: None,
         item: ItemStack::new(items::FIRE_CHARGE, 5),
+        rotation: None,
     }
 }
 

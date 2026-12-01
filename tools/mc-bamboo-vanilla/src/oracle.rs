@@ -144,7 +144,7 @@ impl Rule {
             }
             Self::Worldgen => {
                 "case: the official code reached world generation Bamboo does not place live \
-                 (huge fungi, natural spawning)"
+                 (natural spawning)"
             }
             Self::ImpossibleScene => {
                 "case: a half of a broken structure made the official code throw"
@@ -1352,15 +1352,16 @@ fn crafter_tick_ran(case: &Case) -> bool {
         || case.outcome.ran.iter().any(|id| id == "minecraft:crafter")
 }
 
-/// 放世界生成地物的方块：树苗、红树胎生苗、杜鹃、蘑菇、草方块、苔藓块和菌岩。
+/// 放世界生成地物的方块：树苗、红树胎生苗、杜鹃、蘑菇、菌、草方块、苔藓块和菌岩。
 ///
 /// Blocks that place world-generation features: saplings, mangrove propagules, azaleas,
-/// mushrooms, grass, moss and nylium.
-const FEATURE_GROWERS: [BlockClass; 7] = [
+/// mushrooms, fungi, grass, moss and nylium.
+const FEATURE_GROWERS: [BlockClass; 8] = [
     BlockClass::SaplingBlock,
     BlockClass::MangrovePropaguleBlock,
     BlockClass::AzaleaBlock,
     BlockClass::MushroomBlock,
+    BlockClass::NetherFungusBlock,
     BlockClass::GrassBlock,
     BlockClass::BonemealableFeaturePlacerBlock,
     BlockClass::NyliumBlock,
