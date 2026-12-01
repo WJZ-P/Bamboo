@@ -414,14 +414,35 @@ impl ChunkStore {
 
     /// 读取方块状态。高度超出世界、或者已加载模式下这个区块没加载时返回 `None`。
     /// 坐标可以直接来自客户端。
+    ///
+    /// 这是整个服务端最热的读，强制内联：世界高度变成字段以后，不强制时编译器在
+    /// `block_read_cost` 里不再内联它，一次读多出约 2 ns 的调用开销（量过，见
+    /// `docs/performance-optimizations.md` 第 41 节）。
+    ///
+    /// The hottest read of the server, force-inlined: with the world height as a
+    /// field the compiler stopped inlining it in `block_read_cost`, adding about
+    /// 2 ns of call overhead per read (measured, see section 41 of
+    /// `docs/performance-optimizations.md`).
+    #[inline(always)]
     pub fn block(&self, pos: BlockPos) -> Option<u32> {
-        if !self.is_inside_world(pos.y) {
-            return None;
-        }
+        // 离世界底部的层数先按区块表自己的高度算好、查好界：这一步和查区块表互不依赖，
+        // 读区块时就不用再等区块里的高度，读方块的依赖链和高度是常量时一样长。
+        // The offset from the world bottom comes from the store's own height,
+        // independent of the chunk lookup, so the read does not wait on the
+        // chunk's height and the dependency chain is as short as with a constant.
+        let offset = self.world_offset(pos.y)?;
         Some(
             self.loaded_chunk(pos.chunk())?
-                .block(local(pos.x), pos.y, local(pos.z)),
+                .block_at_offset(local(pos.x), offset, local(pos.z)),
         )
+    }
+
+    /// `y` 离世界底部的层数，世界外是 `None`。
+    #[inline]
+    fn world_offset(&self, y: i32) -> Option<u32> {
+        let height = self.template.height();
+        let offset = y.wrapping_sub(height.min_y()) as u32;
+        (offset < height.height() as u32).then_some(offset)
     }
 
     /// `getHeightmapPos(MOTION_BLOCKING, pos).getY()`，读区块里一直维护着的高度图。

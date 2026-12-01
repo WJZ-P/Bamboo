@@ -21,7 +21,7 @@ use mc_bamboo_blocks::{
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
 use mc_bamboo_data::{BlockAncestor, blocks};
 use mc_bamboo_world::{
-    MIN_Y, SECTION_SIZE, light::SectionPos, palette::PaletteView, poi::PoiStore, store::ChunkStore,
+    SECTION_SIZE, light::SectionPos, palette::PaletteView, poi::PoiStore, store::ChunkStore,
 };
 
 use crate::tick_levels::TickLevels;
@@ -297,7 +297,7 @@ impl BlockSource for ReadOnlyWorld<'_> {
     fn heightmap_y(&self, pos: BlockPos) -> i32 {
         self.chunks
             .heightmap_y(pos)
-            .unwrap_or(mc_bamboo_world::MIN_Y - 1)
+            .unwrap_or(self.chunks.height().min_y() - 1)
     }
 
     /// `SNOW_GOLEM_MELTS` 不是全分辨率属性：取这一格所在 quart 的群系。
@@ -390,7 +390,7 @@ pub(crate) fn hopper_positions(chunks: &ChunkStore) -> BTreeSet<BlockPos> {
             if !has_hopper {
                 continue;
             }
-            let base_y = MIN_Y + section_index as i32 * SECTION_SIZE;
+            let base_y = chunk.height().min_y() + section_index as i32 * SECTION_SIZE;
             let origin_x = chunk_pos.x * SECTION_SIZE;
             let origin_z = chunk_pos.z * SECTION_SIZE;
             for y in 0..SECTION_SIZE {

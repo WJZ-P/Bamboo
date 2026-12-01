@@ -6,8 +6,19 @@
 use mc_bamboo_data::blocks;
 
 use super::properties::is_edge_occluded;
-use crate::{LevelHeight, SECTION_SIZE, chunk::Chunk};
+use crate::{SECTION_SIZE, chunk::Chunk};
 
+/// 表里的「整列通到世界底下」。官方存的是 `minY`（世界底部再低一格），读出来时换成负无穷；
+/// 这里存一个比任何世界都低的数，各个高度的世界共用，不用知道世界高度。它和官方的 `minY`
+/// 在这张表的每一次比较里结果都相同：被比的高度都在世界里，比 `minY` 和比它都是「更高」，
+/// 也都不会相等。
+///
+/// "The column is open below the world". Vanilla stores `minY` (one below the
+/// world) and reads it back as negative infinity; this stores a value below any
+/// world, so every world height shares it without knowing the height. It
+/// compares exactly like `minY` in every comparison this table makes: the
+/// heights compared are inside the world, above both and equal to neither.
+const BELOW_WORLD: i16 = i16::MIN;
 /// `ChunkSkyLightSources.NEGATIVE_INFINITY`。
 pub const NEGATIVE_INFINITY: i32 = i32::MIN;
 
@@ -15,37 +26,20 @@ pub const NEGATIVE_INFINITY: i32 = i32::MIN;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkyLightSources {
     lowest: [i16; 256],
-    /// 表里能存的最低值，官方的 `minY`：比世界底部再低一格，读出来时换成负无穷。
-    floor: i16,
 }
 
 impl Default for SkyLightSources {
-    /// 主世界的新区块，见 [`SkyLightSources::new`]。
+    /// 新区块还没算过，官方的位存储全是 0，也就是最低值。
     fn default() -> Self {
-        Self::new(LevelHeight::OVERWORLD)
+        Self {
+            lowest: [BELOW_WORLD; 256],
+        }
     }
 }
 
 impl SkyLightSources {
-    /// 高度是 `height` 的新区块还没算过：官方的位存储全是 0，也就是最低值。
-    ///
-    /// A fresh table for a chunk of the given height: vanilla's bit storage is
-    /// all zero, which is the lowest value.
-    pub fn new(height: LevelHeight) -> Self {
-        let floor = (height.min_y() - 1) as i16;
-        Self {
-            lowest: [floor; 256],
-            floor,
-        }
-    }
-
     const fn index(x: usize, z: usize) -> usize {
         x + z * 16
-    }
-
-    /// 表里能存的最低值，比世界底部再低一格。
-    fn floor(&self) -> i32 {
-        i32::from(self.floor)
     }
 
     fn stored(&self, x: usize, z: usize) -> i32 {
@@ -58,15 +52,13 @@ impl SkyLightSources {
 
     /// `fillFrom`：从区块的方块算出整张表。
     pub fn fill_from(chunk: &Chunk) -> Self {
-        let mut sources = Self::new(chunk.height());
+        let mut sources = Self::default();
         let Some(top) = highest_filled_section(chunk) else {
             return sources;
         };
-        let floor = sources.floor();
         for z in 0..16 {
             for x in 0..16 {
-                let lowest = find_lowest_source_y(chunk, floor, top, x, z).max(floor);
-                sources.set(x, z, lowest);
+                sources.set(x, z, find_lowest_source_y(chunk, top, x, z));
             }
         }
         sources
@@ -74,22 +66,13 @@ impl SkyLightSources {
 
     /// `getLowestSourceY`，区块内坐标。整列都是光源时返回 [`NEGATIVE_INFINITY`]。
     pub fn lowest_source_y(&self, x: usize, z: usize) -> i32 {
-        self.extend_sources_below_world(self.stored(x, z))
+        extend_sources_below_world(self.stored(x, z))
     }
 
     /// `getHighestLowestSourceY`：256 列里最高的那个最低光源。
     pub fn highest_lowest_source_y(&self) -> i32 {
-        let highest = self.lowest.iter().copied().max().unwrap_or(self.floor);
-        self.extend_sources_below_world(i32::from(highest))
-    }
-
-    /// `extendSourcesBelowWorld`。
-    fn extend_sources_below_world(&self, value: i32) -> i32 {
-        if value == self.floor() {
-            NEGATIVE_INFINITY
-        } else {
-            value
-        }
+        let highest = self.lowest.iter().copied().max().unwrap_or(BELOW_WORLD);
+        extend_sources_below_world(i32::from(highest))
     }
 }
 
@@ -130,7 +113,8 @@ fn updated_edge(
 
 /// `findLowestSourceBelow`：从 `start_y` 往下找第一条挡光的边。
 fn find_lowest_source_below(chunk: &Chunk, start_y: i32, start: u32, x: usize, z: usize) -> i32 {
-    let floor = chunk.sky_light_sources().floor();
+    // 官方一直走到 `minY`（世界底部再低一格，读出来是空气）。
+    let floor = chunk.height().min_y() - 1;
     let mut top_y = start_y;
     let mut top = start;
     let mut bottom_y = start_y - 1;
@@ -143,11 +127,11 @@ fn find_lowest_source_below(chunk: &Chunk, start_y: i32, start: u32, x: usize, z
         top_y = bottom_y;
         bottom_y -= 1;
     }
-    floor
+    i32::from(BELOW_WORLD)
 }
 
 /// `findLowestSourceY`：从最高的非空区块段往下找。全是空气的区块段整段跳过。
-fn find_lowest_source_y(chunk: &Chunk, floor: i32, top_section: usize, x: usize, z: usize) -> i32 {
+fn find_lowest_source_y(chunk: &Chunk, top_section: usize, x: usize, z: usize) -> i32 {
     let section_bottom = |index: usize| chunk.height().min_y() + index as i32 * SECTION_SIZE;
     let mut top_y = section_bottom(top_section + 1);
     let mut bottom_y = top_y - 1;
@@ -169,7 +153,16 @@ fn find_lowest_source_y(chunk: &Chunk, floor: i32, top_section: usize, x: usize,
             bottom_y -= 1;
         }
     }
-    floor
+    i32::from(BELOW_WORLD)
+}
+
+/// `extendSourcesBelowWorld`。
+fn extend_sources_below_world(value: i32) -> i32 {
+    if value == i32::from(BELOW_WORLD) {
+        NEGATIVE_INFINITY
+    } else {
+        value
+    }
 }
 
 /// `getHighestFilledSectionIndex`。

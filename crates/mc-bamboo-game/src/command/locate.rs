@@ -109,8 +109,9 @@ fn biome(
     let started = Instant::now();
     let result = if config.level_type.is_flat() {
         matches(config.flat.biome as i32).then(|| {
-            let min_y = mc_bamboo_world::MIN_Y + 1;
-            let max_y = mc_bamboo_world::MIN_Y + mc_bamboo_world::WORLD_HEIGHT;
+            let height = region.chunks.height();
+            let min_y = height.min_y() + 1;
+            let max_y = height.top_y();
             let pos = BlockPos::new(origin.x, origin.y.clamp(min_y, max_y), origin.z);
             (pos, config.flat.biome)
         })

@@ -146,8 +146,18 @@ impl<'a> Chunks<'a> {
 
     /// `getState`。世界外是空气。
     pub(crate) fn state(self, pos: BlockPos) -> u32 {
-        self.chunk(pos.chunk())
-            .block_or_air((pos.x & 15) as usize, pos.y, (pos.z & 15) as usize)
+        // 和 `ChunkStore::block` 一样先按世界高度算好层数，查区块和查界互不依赖。
+        // 视图里的区块（含没加载时的全空气区块）都不比模板矮。
+        let height = self.template.height();
+        let offset = pos.y.wrapping_sub(height.min_y()) as u32;
+        if offset >= height.height() as u32 {
+            return mc_bamboo_data::blocks::AIR;
+        }
+        self.chunk(pos.chunk()).block_at_offset(
+            (pos.x & 15) as usize,
+            offset,
+            (pos.z & 15) as usize,
+        )
     }
 
     /// `SkyLightEngine.getLowestSourceY`，世界坐标。

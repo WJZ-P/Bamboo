@@ -664,7 +664,7 @@ impl Chunk {
             update_tags: BTreeMap::new(),
             preserved_block_entities: BTreeMap::new(),
             archive: ChunkArchiveMeta::default(),
-            sky_light_sources: Box::new(SkyLightSources::new(height)),
+            sky_light_sources: Box::default(),
         }
     }
 
@@ -737,7 +737,7 @@ impl Chunk {
             update_tags: BTreeMap::new(),
             preserved_block_entities: BTreeMap::new(),
             archive: ChunkArchiveMeta::default(),
-            sky_light_sources: Box::new(SkyLightSources::new(height)),
+            sky_light_sources: Box::default(),
         };
         chunk.initialize_light_sources();
         Ok(chunk)
@@ -794,7 +794,7 @@ impl Chunk {
             update_tags: BTreeMap::new(),
             preserved_block_entities: BTreeMap::new(),
             archive: ChunkArchiveMeta::default(),
-            sky_light_sources: Box::new(SkyLightSources::new(height)),
+            sky_light_sources: Box::default(),
         };
         chunk.initialize_light_sources();
         Ok(chunk)
@@ -1050,6 +1050,21 @@ impl Chunk {
     pub fn block(&self, x: usize, y: i32, z: usize) -> u32 {
         let (section, local_y) = self.section_at(y);
         section.block(x, local_y, z)
+    }
+
+    /// 读取方块状态，高度按离世界底部的层数给（调用方已经按同一个世界高度查过界）。
+    /// 热路径用：层数在查区块之前就算好了，不用等区块里的高度。
+    ///
+    /// Read a block by its offset from the world bottom (already bounds-checked
+    /// by the caller against the same world height). For hot paths that compute
+    /// the offset before the chunk lookup.
+    #[inline]
+    pub(crate) fn block_at_offset(&self, x: usize, offset: u32, z: usize) -> u32 {
+        debug_assert!(
+            offset < self.height.height() as u32,
+            "层数 {offset} 超出了世界范围"
+        );
+        self.sections[(offset >> 4) as usize].block(x, (offset & 15) as usize, z)
     }
 
     /// 设置方块状态。`x` 和 `z` 是区块内坐标，`y` 是世界高度。
