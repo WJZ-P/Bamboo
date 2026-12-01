@@ -1,6 +1,6 @@
 //! [`mc_bamboo_blocks::Level`] 的实现：方块逻辑通过它读写区块、记下改动、看玩家挡不挡路。
 
-use std::{collections::BTreeMap, slice};
+use std::slice;
 
 use mc_bamboo_blocks::{
     Aabb, BlockEntities, BlockEvents, BlockGameRules, BlockState, Combined, Container, EntityStore,
@@ -51,7 +51,11 @@ pub(crate) struct RegionLevel<'a> {
     /// 这次挖方块的主手物品，读 `processBlockExperience`。
     /// 只在 [`RegionLevel::set_break_tool`] 里由挖矿路径设置，其余路径是空手。
     pub(crate) break_tool: mc_bamboo_protocol::item::ItemStack,
-    pub(crate) players: &'a mut BTreeMap<PlayerId, Player>,
+    /// 本岛玩家表和按需建好的 `PlayerView` 缓存；改玩家只能经 [`PlayerTable::players_mut`]。
+    ///
+    /// The island's players and their lazily built `PlayerView` cache; players
+    /// change only through [`PlayerTable::players_mut`].
+    pub(crate) players: PlayerTable<'a>,
     pub(crate) random: &'a LevelRandom,
     pub(crate) redstone: &'a mut RedstoneMemory,
     pub(crate) block_entities: &'a mut BlockEntities,
@@ -237,6 +241,9 @@ impl RegionLevel<'_> {
 }
 
 mod farm_loot;
+mod player_table;
+
+pub(crate) use player_table::PlayerTable;
 
 impl Level for RegionLevel<'_> {
     fn world_border(&self) -> WorldBorder {
@@ -252,7 +259,7 @@ impl Level for RegionLevel<'_> {
             && crate::spawn_protection::protects_in(
                 self.chunks,
                 self.loot_global,
-                self.players,
+                &self.players,
                 PlayerId(player),
                 pos,
             )
@@ -290,9 +297,16 @@ impl Level for RegionLevel<'_> {
     /// This island's players. `ServerLevel.players()` does not filter
     /// spectators or dead players; each caller applies its own predicates.
     fn for_each_player(&self, visit: &mut dyn FnMut(&mc_bamboo_blocks::entity::ctx::PlayerView)) {
-        for (id, player) in self.players.iter() {
-            visit(&player.view_in(*id, self.scoreboard));
+        for view in self.players.views() {
+            visit(view);
         }
+    }
+
+    fn player_view(
+        &self,
+        uid: mc_bamboo_blocks::entity::EntityUid,
+    ) -> Option<mc_bamboo_blocks::entity::ctx::PlayerView> {
+        self.players.view(uid).copied()
     }
 
     /// `Entity.isInWaterOrRain()`：玩家碰撞盒接触 `#water`，或脚下 / 碰撞盒顶上在下雨。
@@ -642,6 +656,7 @@ impl Level for RegionLevel<'_> {
         // `ItemStack.consume(count, player)`：生存模式扣主手，创造模式不扣。
         let Some(p) = self
             .players
+            .players_mut()
             .values_mut()
             .find(|p| p.uuid.as_bytes() == &player)
         else {
@@ -1145,7 +1160,7 @@ impl Level for RegionLevel<'_> {
     ) -> Option<mc_bamboo_blocks::PlayerHurtNow> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
-            players: &mut *self.players,
+            players: self.players.players_mut(),
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,
             level_random: self.random,
@@ -1177,7 +1192,7 @@ impl Level for RegionLevel<'_> {
     ) -> Option<f32> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
-            players: &mut *self.players,
+            players: self.players.players_mut(),
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,
             level_random: self.random,
@@ -1215,7 +1230,7 @@ impl Level for RegionLevel<'_> {
             return false;
         };
         let mut parts = crate::player_hurt::HurtParts {
-            players: &mut *self.players,
+            players: self.players.players_mut(),
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,
             level_random: self.random,
@@ -1241,7 +1256,7 @@ impl Level for RegionLevel<'_> {
             return false;
         };
         let mut parts = crate::player_hurt::HurtParts {
-            players: &mut *self.players,
+            players: self.players.players_mut(),
             links: &mut *side.links,
             sound_seeds: side.sound_seeds,
             level_random: self.random,
@@ -1271,7 +1286,7 @@ impl Level for RegionLevel<'_> {
         target: mc_bamboo_blocks::entity::EntityUid,
         delta: mc_bamboo_core::Vec3,
     ) -> bool {
-        if let Some(player) = self.players.get_mut(&PlayerId(target)) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
             player.motion.delta = delta;
         }
         true
@@ -1285,7 +1300,7 @@ impl Level for RegionLevel<'_> {
         if self.player_side.is_none() {
             return false;
         }
-        if let Some(player) = self.players.get_mut(&PlayerId(target)) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
             crate::player_environment::ignite_player(player, ticks);
         }
         true
@@ -1303,7 +1318,7 @@ impl Level for RegionLevel<'_> {
             return false;
         }
         crate::player_effects::give_in(
-            self.players,
+            self.players.players_mut(),
             side.links,
             PlayerId(target),
             instance.clone(),
@@ -1319,7 +1334,7 @@ impl Level for RegionLevel<'_> {
         if self.player_side.is_none() {
             return false;
         }
-        if let Some(player) = self.players.get_mut(&PlayerId(target))
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target))
             && player.health.health > 0.0
         {
             let max = crate::player_effects::max_health(player);
@@ -1902,6 +1917,7 @@ impl Level for RegionLevel<'_> {
     ) -> Option<u16> {
         if let Some(player) = self
             .players
+            .players_mut()
             .values_mut()
             .find(|player| player.id.0 == entity_id)
         {

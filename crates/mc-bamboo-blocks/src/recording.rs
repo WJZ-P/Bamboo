@@ -1706,6 +1706,10 @@ impl LevelEntities for Recording<'_> {
         self.level.put_entity(entity);
     }
 
+    fn mark_entity_chunk_dirty(&mut self, chunk: ChunkPos) {
+        self.level.mark_entity_chunk_dirty(chunk);
+    }
+
     fn live_entities(&self) -> Vec<Entity> {
         self.note_entities(11);
         let value = self.level.live_entities();
@@ -1852,6 +1856,11 @@ impl Level for Recording<'_> {
     fn for_each_player(&self, visit: &mut dyn FnMut(&crate::entity::ctx::PlayerView)) {
         self.note_entities(5);
         self.level.for_each_player(visit);
+    }
+
+    fn player_view(&self, uid: crate::entity::EntityUid) -> Option<crate::entity::ctx::PlayerView> {
+        self.note_entities(5);
+        self.level.player_view(uid)
     }
 
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32 {

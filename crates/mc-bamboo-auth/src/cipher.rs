@@ -165,4 +165,31 @@ mod tests {
         encryption.encrypt(&mut buffer);
         assert_eq!(buffer, CIPHER);
     }
+
+    /// 出站加密的吞吐：1 MiB 一段，连加 16 段，取每段耗时的中位数。正版验证的服每个
+    /// 出站字节都走这里。手工跑：
+    /// `cargo test -p mc-bamboo-auth --release --lib cipher::tests::encrypt_throughput -- --ignored --nocapture`。
+    ///
+    /// Outbound encryption throughput: 16 runs of 1 MiB, median per run. Every
+    /// outbound byte of an online-mode server goes through here.
+    #[test]
+    #[ignore = "基准，用 release 手动跑"]
+    fn encrypt_throughput() {
+        const MIB: usize = 1 << 20;
+        let (mut encrypt, _) = Encryption::new(&SECRET).split();
+        let mut buffer: Vec<u8> = (0..=255).cycle().take(MIB).collect();
+        let mut runs = Vec::new();
+        for _ in 0..16 {
+            let start = std::time::Instant::now();
+            encrypt.encrypt(&mut buffer);
+            runs.push(start.elapsed().as_secs_f64());
+        }
+        runs.sort_by(f64::total_cmp);
+        let median = runs[runs.len() / 2];
+        println!(
+            "BENCH encrypt 1 MiB: median {:.2} ms, {:.1} MB/s",
+            median * 1e3,
+            MIB as f64 / median / 1e6,
+        );
+    }
 }
