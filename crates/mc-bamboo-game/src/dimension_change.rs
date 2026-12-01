@@ -1,0 +1,393 @@
+//! 玩家换维度在岛这一侧的部分（多维度设计稿 1.5、3.4、第 5、6 节）：岛上记下请求，主控在
+//! 刻尾收走（`World::process_transits`）；源岛和目标岛都停放时主控先在源岛上做 [`depart`]，
+//! 把这名玩家拆成只装他一个人的小岛、改成目标维度、并进目标岛，再在目标岛上做 [`arrive`]。
+//!
+//! 照官方 `ServerPlayer.teleport(TeleportTransition)` 的跨维度分支：重生包（`dataToKeep = 3`）、
+//! 难度、权限、位置、能力、`PlayerList.sendLevelInfo`、`sendAllPlayerInfo`、生效中的效果，最后把
+//! 上次发送的血量 / 饥饿 / 经验置成无效值，下一刻重发。旧维度的视野和配对直接丢：官方在重生包
+//! 之后还会发旧维度的 forget 区块和 remove 实体，客户端收到重生包时已经丢了它们，Bamboo 不发。
+//!
+//! The island side of a player changing dimension (dimension design 1.5,
+//! 3.4, sections 5 and 6): the island records the request and the master
+//! collects it at the tick tail (`World::process_transits`). With both
+//! islands parked the master runs [`depart`] on the source island, splits the
+//! player off into a one-player carrier, relabels it to the target dimension,
+//! merges it into the target island and runs [`arrive`] there. The packets
+//! follow the cross-dimension branch of vanilla
+//! `ServerPlayer.teleport(TeleportTransition)`. The old dimension's view and
+//! pairings are dropped: vanilla still sends forgets and removes for the old
+//! dimension after the respawn packet, which the client has already
+//! discarded; Bamboo does not send them.
+
+use mc_bamboo_core::{BlockPos, DimId, Vec3};
+use mc_bamboo_protocol::packet::play::{CommonPlayerSpawnInfo, Respawn, respawn_keep};
+
+use mc_bamboo_blocks::entity::{EntityRow, EntityUid};
+
+use crate::{inbound::PlayerId, region::Region};
+
+/// 一个离开源岛去别的维度的实体：整棵骑乘树的行（根在前）、目标维度、目标。
+///
+/// An entity leaving its island for another dimension: the rows of its whole
+/// riding tree (root first), the target dimension and the target.
+pub(crate) type EntityDeparture = (Vec<EntityRow>, DimId, TransitTarget);
+
+/// 测试专用：故意弄坏换维度的一处，确认对应的测试抓得到（`world/dimension_change_tests.rs`）。
+///
+/// Test only: break one part of changing dimension on purpose so the matching
+/// test is seen to catch it (`world/dimension_change_tests.rs`).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransitBreak {
+    /// 离开时不丢旧维度的视野：到达时不重发区块中心，旧维度的区块当成已经发过。
+    KeepOldView,
+    /// 旧维度的玩家票不撤。
+    KeepOldTicket,
+    /// `/execute in` 不按坐标缩放换算。
+    NoScale,
+    /// 不触发换维度的进度、不记进下界的位置。
+    NoTriggers,
+    /// 跨维度的重生点当成同维度的在原地找（老行为）。
+    LocalRespawn,
+    /// 实体到达时不改位置。
+    EntityKeepsPosition,
+    /// 进服不看存档里的维度，一律进主世界（老行为）。
+    JoinOverworld,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 测试专用：开着的那一处改坏（[`TransitBreak`]）。
+    pub(crate) static TRANSIT_BREAK: std::cell::Cell<Option<TransitBreak>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// 测试专用：这一处改坏开着没有。
+///
+/// Test only: whether this break is on.
+#[cfg(test)]
+pub(crate) fn broken(which: TransitBreak) -> bool {
+    TRANSIT_BREAK.with(|cell| cell.get() == Some(which))
+}
+
+/// 在途的人或物要去哪（设计稿 3.4 的 `target`）。
+///
+/// Where a traveller is going (design 3.4's `target`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum TransitTarget {
+    /// 精确的位置和朝向：`/tp`、`/execute in … tp`、珍珠。
+    ///
+    /// An exact position and facing: `/tp`, `/execute in … tp`, pearls.
+    Exact { pos: Vec3, yaw: f32, pitch: f32 },
+    /// 死亡重生：重生点在别的维度（`PlayerList.respawn` 按 `RespawnConfig` 的维度找床 /
+    /// 重生锚，找不到用世界出生点）。主控在目标维度上解析位置。
+    ///
+    /// Respawning after death with the respawn point in another dimension
+    /// (`PlayerList.respawn` looks for the bed / anchor in the
+    /// `RespawnConfig`'s dimension and falls back to the world spawn). The
+    /// master resolves the position in the target dimension. `missing`: the
+    /// player's own point already broke (falling back to the world spawn in
+    /// another dimension) and `NO_RESPAWN_BLOCK_AVAILABLE` is due.
+    Respawn { missing: bool },
+    /// 下界传送门：缩放并夹进目标边界的点，找门 / 建门由传送门任务解析。
+    ///
+    /// A nether portal: the scaled and clamped target point; the portal task
+    /// resolves finding or building the portal.
+    // 留给下界传送门（D7）、末地（D8）的接口，现在只有测试构造。
+    // An interface for the portal and end tasks; only tests build it yet.
+    #[cfg_attr(not(test), allow(dead_code))]
+    NetherPortal { pos: BlockPos },
+    /// 进末地：`END_SPAWN_POINT` 处建平台。
+    ///
+    /// Entering the end: build the platform at `END_SPAWN_POINT`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    EndPlatform,
+    /// 出末地：玩家的重生点 / 世界出生点。
+    ///
+    /// Leaving the end: the player's respawn point / the world spawn.
+    #[cfg_attr(not(test), allow(dead_code))]
+    EndReturn,
+}
+
+/// 岛上记下的一次换维度请求，主控在刻尾收走。
+///
+/// A dimension-change request recorded on an island, collected by the master
+/// at the tick tail.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DimensionRequest {
+    pub(crate) player: PlayerId,
+    pub(crate) to: DimId,
+    pub(crate) target: TransitTarget,
+}
+
+/// 岛上记下一次换维度请求（命令、重生）。玩家照常留在这个岛上，直到主控在刻尾搬他。
+///
+/// Record a dimension-change request on the island (commands, respawn). The
+/// player stays on this island until the master moves them at the tick tail.
+pub(crate) fn request(region: &mut Region, player: PlayerId, to: DimId, target: TransitTarget) {
+    region
+        .dimension_requests
+        .push(DimensionRequest { player, to, target });
+}
+
+/// 离开源维度（还在源岛上）：官方 `removeVehicle` 和 `removePlayerImmediately(CHANGED_DIMENSION)`
+/// 的那部分。看得见他的人收到 `remove_entities`；他的视野、配对、菜单、讲台、鱼钩、正在用的
+/// 物品都清掉，不给他本人发包。
+///
+/// Leave the source dimension (still on the source island): vanilla
+/// `removeVehicle` and `removePlayerImmediately(CHANGED_DIMENSION)`. Viewers
+/// get `remove_entities`; the player's view, pairings, menu, lectern, fishing
+/// hook and item in use are cleared without packets to the player.
+pub(crate) fn depart(region: &mut Region, id: PlayerId) {
+    crate::riding::remove_vehicle(region, id);
+    crate::entity_sync::on_change_dimension(region, id);
+    crate::entity_tracking::on_leave(region, id);
+    crate::menu::on_leave(region, id);
+    crate::lectern::on_leave(region, id);
+    crate::player_fishing::remove_on_leave(region, id);
+    #[cfg(test)]
+    let keep_view = broken(TransitBreak::KeepOldView);
+    #[cfg(not(test))]
+    let keep_view = false;
+    if let Some(player) = region.players.get_mut(&id) {
+        if !keep_view {
+            player.chunks.forget_level();
+        }
+        // `ServerPlayer.teleport` 里的 `stopUsingItem`。
+        // The `stopUsingItem` in `ServerPlayer.teleport`.
+        player.use_item = None;
+        player.sleep = None;
+        player.sync.sleeping = false;
+    }
+}
+
+/// 官方 `ServerPlayer.createCommonSpawnInfo(level)`：维度类型、维度键、种子、游戏模式、
+/// `isFlat`（世界的超平坦标志，三个维度一样）、上次死亡地点、传送门冷却、这个维度的海平面。
+///
+/// Vanilla `ServerPlayer.createCommonSpawnInfo(level)`: dimension type and
+/// key, seed, game mode, `isFlat` (the world's flag, the same in every
+/// dimension), last death location, portal cooldown and this dimension's sea
+/// level.
+pub(crate) fn spawn_info(region: &Region, id: PlayerId) -> Option<CommonPlayerSpawnInfo<'static>> {
+    let player = region.players.get(&id)?;
+    let (is_flat, overworld_sea_level) = crate::spawn_landing::search_from(region).level_flags();
+    // 下界和末地在超平坦世界里也用噪声生成器（`WorldPresets.FLAT` 只换主世界）：海平面取维度表的。
+    // The nether and the end keep their noise generators in a flat world
+    // (`WorldPresets.FLAT` only replaces the overworld): their sea level comes
+    // from the dimension table.
+    let sea_level = if region.dim == DimId::Overworld {
+        overworld_sea_level
+    } else {
+        region.facts.sea_level
+    };
+    Some(CommonPlayerSpawnInfo {
+        dimension_type: region.facts.type_id,
+        dimension: region.facts.key,
+        hashed_seed: region.global.hashed_seed(),
+        game_mode: player.game_mode,
+        previous_game_mode: None,
+        is_debug: false,
+        is_flat,
+        last_death: player
+            .last_death_location
+            .map(|(dim, pos)| (dim.key(), pos)),
+        portal_cooldown: 0,
+        sea_level,
+    })
+}
+
+/// 到达目标维度（已经并进目标岛，`from` 是原来的维度）：照 `ServerPlayer.teleport` 的跨维度
+/// 分支发包、记进下界的位置、触发换维度的进度。
+///
+/// Arrive in the target dimension (already merged into the target island;
+/// `from` is the old dimension): the packets of the cross-dimension branch of
+/// `ServerPlayer.teleport`, the entered-nether position and the dimension
+/// change advancements.
+pub(crate) fn arrive(
+    region: &mut Region,
+    id: PlayerId,
+    from: DimId,
+    position: Vec3,
+    yaw: f32,
+    pitch: f32,
+) {
+    let to = region.dim;
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    // `ServerPlayer.teleport`：主世界 → 下界时，换位置之前记下 `enteredNetherPosition`。
+    // `ServerPlayer.teleport`: overworld → nether records
+    // `enteredNetherPosition` before the position changes.
+    #[cfg(test)]
+    let record_nether = !broken(TransitBreak::NoTriggers);
+    #[cfg(not(test))]
+    let record_nether = true;
+    if record_nether && from == DimId::Overworld && to == DimId::Nether {
+        player.entered_nether_position = Some(player.position());
+    }
+    player.dim = to;
+    let permission_level = player.permission_level;
+    let game_mode = player.game_mode;
+    let Some(info) = spawn_info(region, id) else {
+        return;
+    };
+    region.links.send(
+        id,
+        &Respawn {
+            info,
+            data_to_keep: respawn_keep::ALL_DATA,
+        },
+    );
+    let difficulty = region.global.difficulty_frames();
+    region.links.send_frames(id, &difficulty);
+    crate::command::send_session(&mut region.links, id, permission_level, id.0);
+    // `connection.teleport(PositionMoveRotation.of(transition), relatives)` 和 `resetPosition`，
+    // 然后 `addDuringTeleport`（`ChunkMap.addEntity` 发区块中心、排新视野）。
+    // `connection.teleport(...)` and `resetPosition`, then `addDuringTeleport`
+    // (`ChunkMap.addEntity` sends the chunk centre and queues the new view).
+    let tick = region.tick;
+    let now = region.profiler.now();
+    let view_distance = region.view_distance;
+    let entered_nether;
+    {
+        let Region {
+            players,
+            links,
+            player_grid,
+            ..
+        } = region;
+        let Some(player) = players.get_mut(&id) else {
+            return;
+        };
+        let yaw = mc_bamboo_command::wrap_degrees(yaw);
+        let pitch = pitch.clamp(-90.0, 90.0);
+        player.yaw = yaw;
+        player.head_yaw = yaw;
+        player.pitch = pitch;
+        crate::movement::teleport(player, links, player_grid, tick, position);
+        player.motion = crate::player_move::Motion::new(position);
+        player.chunks.sender.set_now(now);
+        crate::chunk_tracking::update_player_view(player, links, view_distance);
+        entered_nether = player.entered_nether_position;
+        // `triggerDimensionChangeTriggers`：到达的不是下界就清掉进下界的位置。
+        // `triggerDimensionChangeTriggers`: arriving anywhere but the nether
+        // clears the entered-nether position.
+        if to != DimId::Nether {
+            player.entered_nether_position = None;
+        }
+    }
+    #[cfg(test)]
+    let skip_triggers = broken(TransitBreak::NoTriggers);
+    #[cfg(not(test))]
+    let skip_triggers = false;
+    if !skip_triggers {
+        crate::advancement_triggers::record_dimension_change(
+            region,
+            id,
+            from,
+            to,
+            entered_nether,
+            position,
+        );
+    }
+    region
+        .links
+        .send(id, &crate::region::abilities_for(game_mode));
+    region.send_level_info(id);
+    crate::player_respawn::send_all_player_info(region, id);
+    crate::player_effects::send_active(region, id);
+    // `resetSentInfo` 和 `lastSentExp / lastSentHealth / lastSentFood = -1`：下一刻重发。
+    // `resetSentInfo` and the `-1` sentinels: resent next tick.
+    if let Some(player) = region.players.get_mut(&id) {
+        player.health_sync = crate::player_hurt::HealthSync::INITIAL;
+        player.last_sent_exp = -1;
+    }
+}
+
+/// 非玩家实体换维度的离开那一半（官方 `Entity.teleportCrossDimension` 的
+/// `removeAfterChangingDimensions`）：先下车，骑在上面的玩家也下来（玩家换维度走自己的路），
+/// 再把整棵树的行取出来放进这个岛的离境清单。它当场从这个维度消失，看得见它的人在下一次
+/// 实体同步时收到 `remove_entities`。实体不在这个岛上时返回假。
+///
+/// The leaving half of a non-player entity changing dimension (vanilla
+/// `Entity.teleportCrossDimension`'s `removeAfterChangingDimensions`): get
+/// off the vehicle, make riding players get off (players change dimension
+/// their own way), then take the whole tree's rows into this island's
+/// departure list. It vanishes from this dimension at once; viewers get
+/// `remove_entities` at the next entity sync. False when the entity is not on
+/// this island.
+pub(crate) fn send_entity(
+    region: &mut Region,
+    uid: EntityUid,
+    to: DimId,
+    target: TransitTarget,
+) -> bool {
+    if region.entities.public_at(uid).is_none() {
+        return false;
+    }
+    crate::riding::entity_remove_vehicle(region, uid);
+    let mut tree = vec![uid];
+    let mut at = 0;
+    while at < tree.len() && tree.len() <= 64 {
+        for passenger in crate::riding::passengers(region, tree[at]) {
+            if passenger >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+                if !tree.contains(&passenger) {
+                    tree.push(passenger);
+                }
+            } else {
+                crate::riding::remove_vehicle(region, PlayerId(passenger));
+            }
+        }
+        at += 1;
+    }
+    let rows: Vec<EntityRow> = tree
+        .into_iter()
+        .filter_map(|uid| region.entities.take_row(uid))
+        .collect();
+    if rows.is_empty() {
+        return false;
+    }
+    region.dimension_departures.push((rows, to, target));
+    true
+}
+
+/// 非玩家实体到达目标维度：整棵树放进这个岛，根落在 `position`、朝向 `yaw` / `pitch`，乘客先
+/// 放在同一点（下一刻按骑乘关系摆好），速度清零。网络编号不换（全进程唯一；官方是新建一个
+/// 对象、换新编号，客户端看不出区别）。
+///
+/// A non-player entity arriving in the target dimension: the whole tree goes
+/// into this island, the root at `position` facing `yaw` / `pitch`, the
+/// passengers at the same point first (placed by riding next tick), motion
+/// cleared. Network ids stay (unique across the process; vanilla creates a
+/// new object with a new id, which clients cannot tell apart).
+pub(crate) fn arrive_entities(
+    region: &mut Region,
+    rows: Vec<EntityRow>,
+    position: Vec3,
+    yaw: f32,
+    pitch: f32,
+) {
+    let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
+    for row in rows {
+        region.entities.insert_row_preserving(row);
+    }
+    #[cfg(test)]
+    if broken(TransitBreak::EntityKeepsPosition) {
+        return;
+    }
+    for (index, uid) in uids.into_iter().enumerate() {
+        region.entities.with_mut(uid, |entity| {
+            entity.position = position;
+            entity.old_position = position;
+            entity.delta = Vec3::default();
+            entity.on_ground = false;
+            if index == 0 {
+                entity.y_rot = yaw;
+                if let Some(mob) = entity.kind.mob_mut() {
+                    mob.x_rot = pitch;
+                    mob.y_head_rot = yaw;
+                }
+            }
+        });
+    }
+}

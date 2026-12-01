@@ -1,0 +1,502 @@
+//! 玩家和实体换维度（多维度设计稿 1.5、3.4、第 5、6 节）的测试。
+//!
+//! - `/execute in <维度> run tp`：玩家到下界再回来，重生包、区块中心、票挪到新维度的宿主；
+//! - `/execute in` 按 `coordinate_scale` 换算坐标；
+//! - 换维度的进度（`changed_dimension`、`nether_travel`）和进下界的位置；
+//! - 跨维度重生：下界的重生锚（扣充能、放耗尽音效）、死在下界回主世界的出生点；
+//! - 非玩家实体换维度：离开源岛、在途、进目标岛；
+//! - 存档在下界的玩家进服就在下界。
+//!
+//! 每个测试都带改坏确认（[`TransitBreak`]）。
+//!
+//! Tests for players and entities changing dimension (dimension design 1.5,
+//! 3.4, sections 5 and 6), each with a break-it check.
+
+use mc_bamboo_blocks::{
+    BlockState,
+    entity::{Entity, mob::MobType},
+    state::RESPAWN_ANCHOR_CHARGES,
+};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
+use mc_bamboo_data::{blocks, packets::play::clientbound};
+use mc_bamboo_protocol::packet::play::{ClientCommandKind, PlayRequest};
+
+use super::tests::{Client, Frame, Harness, frames_with_id};
+use crate::{
+    dimension_change::{TRANSIT_BREAK, TransitBreak},
+    inbound::PlayerId,
+    island::{IslandDrive, dim_of},
+    player::Player,
+    region::Region,
+};
+
+/// 开着一处改坏跑 `f`，跑完关掉。
+fn with_break<T>(which: Option<TransitBreak>, f: impl FnOnce() -> T) -> T {
+    TRANSIT_BREAK.with(|cell| cell.set(which));
+    let out = f();
+    TRANSIT_BREAK.with(|cell| cell.set(None));
+    out
+}
+
+/// 精确模式（齐步、内联执行器）的已加载世界，带一名收完区块、权限 4 的玩家。
+fn precise_world() -> (Harness, Client) {
+    let mut server = Harness::new_loaded_with_drive(2, IslandDrive::Lockstep);
+    let client = server.join_and_settle("Kitten");
+    player_mut(&mut server, client.id).permission_level = 4;
+    (server, client)
+}
+
+/// 玩家所在的岛的 `Region`。
+fn region_of(server: &mut Harness, id: PlayerId) -> &mut Region {
+    let island = server
+        .world
+        .islands
+        .island_of_player(id)
+        .expect("玩家在某个岛上");
+    &mut server.world.islands.get_mut(island).expect("在表里").region
+}
+
+fn player_mut(server: &mut Harness, id: PlayerId) -> &mut Player {
+    region_of(server, id).players.get_mut(&id).expect("玩家在")
+}
+
+/// 玩家现在在哪个维度（按他所在的岛）。
+fn dim_of_player(server: &Harness, id: PlayerId) -> DimId {
+    dim_of(
+        server
+            .world
+            .islands
+            .island_of_player(id)
+            .expect("玩家在某个岛上"),
+    )
+}
+
+/// 维度 `dim` 里拿着区块 `chunk` 的岛的 `Region`（要已经加载）。
+fn region_holding(server: &mut Harness, dim: DimId, chunk: ChunkPos) -> &mut Region {
+    let island = server
+        .world
+        .islands
+        .island_of_chunk_in(dim, chunk)
+        .expect("区块加载在某个岛上");
+    &mut server.world.islands.get_mut(island).expect("在表里").region
+}
+
+/// 推进到维度 `dim` 的区块 `chunk` 加载出来。
+fn load_in(server: &mut Harness, dim: DimId, chunk: ChunkPos) {
+    server.world.force_chunk_in(dim, chunk, true);
+    for _ in 0..64 {
+        if server
+            .world
+            .islands
+            .island_of_chunk_in(dim, chunk)
+            .is_some()
+        {
+            return;
+        }
+        server.tick();
+    }
+    panic!("{dim} 的区块 {chunk:?} 没能加载");
+}
+
+/// 读一个 VarInt。
+fn read_varint(bytes: &[u8], at: &mut usize) -> i32 {
+    let mut value = 0i32;
+    for shift in 0..5 {
+        let byte = bytes[*at];
+        *at += 1;
+        value |= i32::from(byte & 0x7f) << (7 * shift);
+        if byte & 0x80 == 0 {
+            break;
+        }
+    }
+    value
+}
+
+/// 重生包里的维度键和 `dataToKeep`（最后一个字节）。
+fn respawn_of(frame: &Frame) -> (String, u8) {
+    let body = &frame.body;
+    let mut at = 0;
+    let _dimension_type = read_varint(body, &mut at);
+    let len = read_varint(body, &mut at) as usize;
+    let key = String::from_utf8(body[at..at + len].to_vec()).expect("UTF-8");
+    (key, *body.last().expect("非空"))
+}
+
+/// 发一条命令、推进一刻，返回这一刻收到的帧。
+fn run(server: &mut Harness, client: &Client, command: &str) -> Vec<Frame> {
+    client.take_frames();
+    server.request(client, PlayRequest::unsigned_command(command.to_owned()));
+    server.tick();
+    client.take_frames()
+}
+
+/// 帧 `id` 第一次出现的下标。
+fn index_of(frames: &[Frame], id: i32) -> Option<usize> {
+    frames.iter().position(|frame| frame.id == id)
+}
+
+/// 玩家用 `/execute in minecraft:the_nether run tp` 进下界再回主世界：发维度键对的重生包
+/// （`dataToKeep = 3`），重生包之后先是位置再是新的区块中心，不发旧维度的 forget；人在对应
+/// 维度的岛上，玩家票只挂在新维度的宿主上。改坏确认：留着旧视野时重生包之后有 forget；
+/// 不撤旧票时主世界的宿主还有这名玩家的票。
+///
+/// `/execute in minecraft:the_nether run tp` into the nether and back: a
+/// respawn packet with the right key and `dataToKeep = 3`, then the position
+/// and the new chunk centre, no forgets for the old dimension; the player is
+/// on an island of that dimension and the player ticket only on the new
+/// dimension's host. Break-it: keeping the old view sends forgets after the
+/// respawn; keeping the old ticket leaves one on the overworld host.
+#[test]
+fn a_player_goes_to_the_nether_and_back() {
+    fn trip(which: Option<TransitBreak>) -> (bool, bool) {
+        with_break(which, || {
+            let (mut server, client) = precise_world();
+            let frames = run(
+                &mut server,
+                &client,
+                "execute in minecraft:the_nether run tp @s 100.5 70 100.5",
+            );
+            assert_eq!(dim_of_player(&server, client.id), DimId::Nether);
+            let respawns = frames_with_id(&frames, clientbound::RESPAWN);
+            assert_eq!(respawns.len(), 1, "一个重生包");
+            assert_eq!(
+                respawn_of(respawns[0]),
+                ("minecraft:the_nether".to_owned(), 3)
+            );
+            let respawn = index_of(&frames, clientbound::RESPAWN).expect("有");
+            let position = index_of(&frames, clientbound::PLAYER_POSITION).expect("有位置包");
+            let center =
+                index_of(&frames, clientbound::SET_CHUNK_CACHE_CENTER).expect("有区块中心");
+            assert!(
+                respawn < position && position < center,
+                "重生 → 位置 → 中心"
+            );
+            let player = player_mut(&mut server, client.id);
+            assert_eq!(player.position(), Vec3::new(100.5, 70.0, 100.5));
+            assert_eq!(player.dim, DimId::Nether);
+            let no_forgets = frames_with_id(&frames, clientbound::FORGET_LEVEL_CHUNK).is_empty();
+            let centers = server.world.master.ticket_centers.get(&client.id).copied();
+            assert_eq!(centers, Some((DimId::Nether, ChunkPos::new(6, 6))));
+            let overworld_clear = server
+                .world
+                .master
+                .host
+                .director()
+                .tickets()
+                .player_centers()
+                .is_empty();
+            // 回主世界。 / Back to the overworld.
+            let frames = run(
+                &mut server,
+                &client,
+                "execute in minecraft:overworld run tp @s 0.5 -60 0.5",
+            );
+            assert_eq!(dim_of_player(&server, client.id), DimId::Overworld);
+            let respawns = frames_with_id(&frames, clientbound::RESPAWN);
+            assert_eq!(
+                respawn_of(respawns[0]),
+                ("minecraft:overworld".to_owned(), 3)
+            );
+            (no_forgets, overworld_clear)
+        })
+    }
+    assert_eq!(trip(None), (true, true));
+    assert!(
+        !trip(Some(TransitBreak::KeepOldView)).0,
+        "留着旧视野没有被抓到"
+    );
+    assert!(
+        !trip(Some(TransitBreak::KeepOldTicket)).1,
+        "不撤旧票没有被抓到"
+    );
+}
+
+/// `/execute in` 照 `CommandSourceStack.withLevel` 换算坐标：主世界 x = 80 的 `~` 到下界是 10。
+/// 改坏确认：不缩放时落在 80。
+///
+/// `/execute in` scales like `CommandSourceStack.withLevel`: `~` at
+/// overworld x = 80 is 10 in the nether. Break-it: unscaled it lands at 80.
+#[test]
+fn execute_in_scales_relative_coordinates() {
+    fn land(which: Option<TransitBreak>) -> Vec3 {
+        with_break(which, || {
+            let (mut server, client) = precise_world();
+            run(&mut server, &client, "tp @s 80.5 -60 16.5");
+            run(
+                &mut server,
+                &client,
+                "execute in minecraft:the_nether run tp @s ~ 70 ~",
+            );
+            assert_eq!(dim_of_player(&server, client.id), DimId::Nether);
+            player_mut(&mut server, client.id).position()
+        })
+    }
+    assert_eq!(land(None), Vec3::new(10.0625, 70.0, 2.0625));
+    assert_eq!(
+        land(Some(TransitBreak::NoScale)),
+        Vec3::new(80.5, 70.0, 16.5),
+        "不缩放没有被抓到"
+    );
+}
+
+/// 换维度的进度：主世界 → 下界记下进下界的位置、触发 `changed_dimension`；下界 → 主世界
+/// 触发 `nether_travel`（起点是进下界的位置）并清掉它。改坏确认：不触发时什么都没有。
+///
+/// The dimension change advancements: overworld → nether records the
+/// entered position and fires `changed_dimension`; nether → overworld fires
+/// `nether_travel` from that position and clears it. Break-it: without
+/// triggers nothing is recorded.
+#[test]
+fn changing_dimension_fires_the_advancement_triggers() {
+    fn trip(which: Option<TransitBreak>) -> (Option<Vec3>, Vec<&'static str>) {
+        with_break(which, || {
+            let (mut server, client) = precise_world();
+            run(
+                &mut server,
+                &client,
+                "execute in minecraft:the_nether run tp @s 8.5 70 8.5",
+            );
+            let entered = player_mut(&mut server, client.id).entered_nether_position;
+            let mut fired: Vec<&'static str> = region_of(&mut server, client.id)
+                .pending_triggers
+                .iter()
+                .map(|event| event.trigger)
+                .collect();
+            run(
+                &mut server,
+                &client,
+                "execute in minecraft:overworld run tp @s 0.5 -60 0.5",
+            );
+            fired.extend(
+                region_of(&mut server, client.id)
+                    .pending_triggers
+                    .iter()
+                    .map(|event| event.trigger),
+            );
+            assert_eq!(
+                player_mut(&mut server, client.id).entered_nether_position,
+                None,
+                "回到主世界清掉"
+            );
+            (entered, fired)
+        })
+    }
+    let (entered, fired) = trip(None);
+    assert!(entered.is_some(), "进下界记下位置");
+    assert_eq!(
+        fired,
+        [
+            "minecraft:changed_dimension",
+            "minecraft:changed_dimension",
+            "minecraft:nether_travel"
+        ]
+    );
+    let (entered, fired) = trip(Some(TransitBreak::NoTriggers));
+    assert!(entered.is_none() && fired.is_empty(), "不触发没有被抓到");
+}
+
+/// 主世界里死了、重生点是下界有电的重生锚：在锚边上重生，锚扣一格电，玩家收到耗尽音效。
+/// 改坏确认：当成同维度在原地找时找不到锚，回到世界出生点（主世界）。
+///
+/// Dying in the overworld with a charged nether anchor as the respawn point:
+/// respawn beside the anchor, the anchor loses a charge and the player hears
+/// the deplete sound. Break-it: looked up locally the anchor is not found and
+/// the player respawns at the world spawn (overworld).
+#[test]
+fn respawning_at_a_nether_anchor_crosses_dimensions() {
+    fn respawn(which: Option<TransitBreak>) -> (DimId, i32, bool) {
+        with_break(which, || {
+            let (mut server, client) = precise_world();
+            let anchor = BlockPos::new(8, 64, 8);
+            let chunk = anchor.chunk();
+            load_in(&mut server, DimId::Nether, chunk);
+            {
+                let region = region_holding(&mut server, DimId::Nether, chunk);
+                let charged = BlockState(blocks::RESPAWN_ANCHOR).with(RESPAWN_ANCHOR_CHARGES, 2);
+                region
+                    .chunks
+                    .set_block(anchor.offset(0, -1, 0), blocks::OBSIDIAN);
+                region.chunks.set_block(anchor, charged.0);
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    region
+                        .chunks
+                        .set_block(anchor.offset(dx, -1, dz), blocks::OBSIDIAN);
+                }
+            }
+            {
+                let player = player_mut(&mut server, client.id);
+                player.respawn = Some(crate::world_state::RespawnData::of(
+                    DimId::Nether,
+                    anchor,
+                    0.0,
+                    0.0,
+                ));
+                player.respawn_forced = false;
+            }
+            run(&mut server, &client, "kill @s");
+            client.take_frames();
+            server.request(
+                &client,
+                PlayRequest::ClientCommand {
+                    action: ClientCommandKind::PerformRespawn,
+                },
+            );
+            server.tick();
+            let frames = client.take_frames();
+            let dim = dim_of_player(&server, client.id);
+            let charges = BlockState(
+                region_holding(&mut server, DimId::Nether, chunk)
+                    .chunks
+                    .block(anchor)
+                    .expect("加载着"),
+            )
+            .get(RESPAWN_ANCHOR_CHARGES);
+            let sound = !frames_with_id(&frames, clientbound::SOUND).is_empty();
+            (dim, charges, sound)
+        })
+    }
+    assert_eq!(respawn(None), (DimId::Nether, 1, true));
+    assert_eq!(
+        respawn(Some(TransitBreak::LocalRespawn)).0,
+        DimId::Overworld,
+        "在原地找没有被抓到"
+    );
+}
+
+/// 死在下界、没有自己的重生点：回主世界的世界出生点重生，收到主世界的重生包（`dataToKeep = 0`）。
+/// 改坏确认：在原地（下界）找世界出生点时人还在下界。
+///
+/// Dying in the nether without a respawn point: respawn at the world spawn
+/// in the overworld with an overworld respawn packet (`dataToKeep = 0`).
+/// Break-it: searching locally keeps the player in the nether.
+#[test]
+fn dying_in_the_nether_respawns_in_the_overworld() {
+    fn respawn(which: Option<TransitBreak>) -> DimId {
+        with_break(which, || {
+            let (mut server, client) = precise_world();
+            run(
+                &mut server,
+                &client,
+                "execute in minecraft:the_nether run tp @s 8.5 70 8.5",
+            );
+            run(&mut server, &client, "kill @s");
+            client.take_frames();
+            server.request(
+                &client,
+                PlayRequest::ClientCommand {
+                    action: ClientCommandKind::PerformRespawn,
+                },
+            );
+            server.tick();
+            let frames = client.take_frames();
+            let dim = dim_of_player(&server, client.id);
+            if dim == DimId::Overworld {
+                let respawns = frames_with_id(&frames, clientbound::RESPAWN);
+                assert_eq!(
+                    respawn_of(respawns[0]),
+                    ("minecraft:overworld".to_owned(), 0)
+                );
+                assert!(!player_mut(&mut server, client.id).dead);
+            }
+            dim
+        })
+    }
+    assert_eq!(respawn(None), DimId::Overworld);
+    assert_eq!(
+        respawn(Some(TransitBreak::LocalRespawn)),
+        DimId::Nether,
+        "在原地找没有被抓到"
+    );
+}
+
+/// 非玩家实体换维度：`/execute in minecraft:the_nether run tp @e[type=pig]` 把猪从主世界的岛上
+/// 取出来，目的地加载出来以后放进下界的岛，网络编号不变，位置是目标点。改坏确认：到达时不改
+/// 位置就还在原来的坐标。
+///
+/// A non-player entity changing dimension: the pig leaves the overworld
+/// island and, once the destination is loaded, enters a nether island with
+/// the same network id at the target. Break-it: without placing it keeps its
+/// old coordinates.
+#[test]
+fn an_entity_goes_to_the_nether() {
+    fn send(which: Option<TransitBreak>) -> (f64, f64) {
+        with_break(which, || {
+            let (mut server, client) = precise_world();
+            let uid = {
+                let region = region_of(&mut server, client.id);
+                let (mut level, ticks) = region.block_level();
+                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                world.spawn_entity(Entity::by_mob_type(
+                    MobType::Pig,
+                    Vec3::new(2.5, -60.0, 2.5),
+                ))
+            };
+            run(
+                &mut server,
+                &client,
+                "execute in minecraft:the_nether run tp @e[type=minecraft:pig] 24.5 70 24.5",
+            );
+            assert!(
+                region_of(&mut server, client.id)
+                    .entities
+                    .public_at(uid)
+                    .is_none(),
+                "猪离开了主世界"
+            );
+            for _ in 0..8 {
+                server.tick();
+            }
+            let chunk = ChunkPos::new(1, 1);
+            let region = region_holding(&mut server, DimId::Nether, chunk);
+            let position = region
+                .entities
+                .public_at(uid)
+                .expect("猪到了下界，编号不变")
+                .position;
+            (position.x, position.z)
+        })
+    }
+    assert_eq!(send(None), (24.5, 24.5));
+    assert_eq!(
+        send(Some(TransitBreak::EntityKeepsPosition)),
+        (2.5, 2.5),
+        "到达不改位置没有被抓到"
+    );
+}
+
+/// 存档里 `Dimension` 是下界的玩家进服就在下界：登录包的维度是下界，人在下界的岛上，存档的
+/// `Dimension` 写回下界。改坏确认：一律进主世界时人在主世界。
+///
+/// A player saved in the nether joins there: the login packet names the
+/// nether, the player is on a nether island and the save writes the nether
+/// back. Break-it: joining the overworld regardless lands in the overworld.
+#[test]
+fn a_player_saved_in_the_nether_joins_the_nether() {
+    fn join(which: Option<TransitBreak>) -> DimId {
+        with_break(which, || {
+            let mut server = Harness::new_loaded_with_drive(2, IslandDrive::Lockstep);
+            let uuid = uuid::Uuid::from_u128(0x1234);
+            let mut data = mc_bamboo_storage::player_data::PlayerData {
+                dimension: "minecraft:the_nether".to_owned(),
+                position: [8.5, 70.0, 8.5],
+                ..Default::default()
+            };
+            data.uuid = [0, 0, 0, 0x1234];
+            let bytes = data.to_gzip().expect("能编码");
+            let client = server.join_uuid_with_data("Kitten", uuid, Some(bytes));
+            for _ in 0..4 {
+                server.tick();
+            }
+            let dim = dim_of_player(&server, client.id);
+            let saved = crate::player_save::runtime_player_data(player_mut(&mut server, client.id));
+            assert_eq!(saved.dimension, dim.key());
+            dim
+        })
+    }
+    assert_eq!(join(None), DimId::Nether);
+    assert_eq!(
+        join(Some(TransitBreak::JoinOverworld)),
+        DimId::Overworld,
+        "一律进主世界没有被抓到"
+    );
+}

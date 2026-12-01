@@ -137,8 +137,8 @@
 | `hero_of_the_village` | 不做 | 袭击没做 |
 | `voluntary_exile` | 不做 | 袭击没做 |
 | `levitation` | 不做 | 潜影贝 / 漂浮效果时长没做 |
-| `changed_dimension` | 不做 | 下界 / 末地维度没做 |
-| `nether_travel` | 不做 | 下界传送门没做 |
+| `changed_dimension` | 已接 | `dimension_change::arrive`：换维度到达时带来去两个维度键（`advancement_triggers::record_dimension_change`） |
+| `nether_travel` | 已接 | 下界 → 主世界且记着进下界的位置时，起点是那个位置，`distance` 量到到达点；到达的不是下界就清掉进下界的位置（存档键 `entered_nether_pos`） |
 | `fishing_rod_hooked` | 不做 | 钓鱼没做 |
 | `channeled_lightning` | 不做 | 引雷 / 闪电实体没做 |
 | `spear_mobs` | 不做 | 长矛没做 |

@@ -551,7 +551,7 @@ pub(crate) fn die_in(
     player.weapon_use = None;
 
     player.health.death_time = 0;
-    player.last_death_location = Some(BlockPos::containing(position));
+    player.last_death_location = Some((parts.dim, BlockPos::containing(position)));
     player.in_combat = false;
     // `ServerPlayer.die` 末尾 `combatTracker.recheckStatus` 清空 entries。
     player.combat_entries.clear();

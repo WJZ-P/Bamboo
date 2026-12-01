@@ -638,6 +638,7 @@ impl Planner<'_> {
                 eye_height: 0.0,
                 entity: None,
                 island_bound: false,
+                dim: None,
             };
             for step in steps
                 .iter()

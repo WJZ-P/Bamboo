@@ -139,6 +139,10 @@ pub(crate) fn tick(region: &mut Region) {
 /// The slice of region state the hurt path needs, so a mob's hit can run it from
 /// inside the entity loop where the region is already split up.
 pub(crate) struct HurtParts<'a> {
+    /// 玩家所在的维度（死亡地点 `LastDeathLocation` 带它）。
+    ///
+    /// The players' dimension (the `LastDeathLocation` carries it).
+    pub dim: mc_bamboo_core::DimId,
     pub players: &'a mut BTreeMap<PlayerId, Player>,
     pub links: &'a mut Links,
     pub sound_seeds: &'a LevelRandom,
@@ -177,6 +181,7 @@ impl Region {
     /// 拆出受伤链路用的借用。
     pub(crate) fn hurt_parts(&mut self) -> HurtParts<'_> {
         HurtParts {
+            dim: self.dim,
             players: &mut self.players,
             links: &mut self.links,
             sound_seeds: &self.sound_seed_generator,

@@ -287,7 +287,25 @@ pub(crate) struct Player {
     /// 和 `restoreFrom` 双向保留；重生包的 `CommonPlayerSpawnInfo` 也读它。
     ///
     /// Vanilla `lastDeathLocation`, written at death, saved and restored.
-    pub(crate) last_death_location: Option<BlockPos>,
+    /// 带维度（官方是 `GlobalPos`）。 / With its dimension (a vanilla `GlobalPos`).
+    pub(crate) last_death_location: Option<(mc_bamboo_core::DimId, BlockPos)>,
+    /// 官方 `ServerPlayer.enteredNetherPosition`：从主世界进下界时记下的位置，回主世界时
+    /// 触发 `nether_travel`；到达的不是下界就清掉。存档键 `entered_nether_pos`。
+    ///
+    /// Vanilla `ServerPlayer.enteredNetherPosition`: where the player left the
+    /// overworld for the nether; returning fires `nether_travel`, and arriving
+    /// anywhere but the nether clears it. Saved as `entered_nether_pos`.
+    pub(crate) entered_nether_position: Option<Vec3>,
+    /// 玩家所在的维度：就是他所在的岛的维度，进服和换维度时写下，存档的 `Dimension` 读它。
+    ///
+    /// The player's dimension: that of the island they are on, set on joining
+    /// and on changing dimension; the save's `Dimension` reads it.
+    pub(crate) dim: mc_bamboo_core::DimId,
+    /// 官方 `ServerPlayer.RespawnConfig.forced`：`/spawnpoint` 设的点为真，床和重生锚设的为假。
+    ///
+    /// Vanilla `ServerPlayer.RespawnConfig.forced`: true for `/spawnpoint`,
+    /// false for beds and respawn anchors.
+    pub(crate) respawn_forced: bool,
     /// 实体 tick 数（`ServerPlayer.tickCount`），官方和平回血用它的模。
     /// 存相对计数而不是岛时钟的绝对时刻，拆岛 / 并岛无需平移。
     ///
@@ -419,6 +437,9 @@ impl Player {
             hurt_by_mob: None,
             dead: false,
             last_death_location: None,
+            entered_nether_position: None,
+            dim: mc_bamboo_core::DimId::Overworld,
+            respawn_forced: false,
             entity_ticks: 0,
 
             combat_memory: Default::default(),

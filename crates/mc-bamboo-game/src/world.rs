@@ -439,8 +439,14 @@ pub(crate) struct Master {
     /// entities and players waiting to change dimension. A skeleton for now;
     /// the dimension-change and portal tasks fill it in.
     pub(crate) dim_transits: transits::Transits,
-    /// 上一刻每名玩家所在的区块，用来只在跨区块时发 `PlayerMoved`。
-    ticket_centers: std::collections::BTreeMap<PlayerId, ChunkPos>,
+    /// 上一刻每名玩家所在的维度和区块，用来只在跨区块时发 `PlayerMoved`。玩家票挂在他所在
+    /// 维度的宿主上（多维度设计稿 2.2），换维度时从旧维度的宿主撤、到新维度的宿主挂。
+    ///
+    /// Each player's dimension and chunk at the last tick, so `PlayerMoved` is
+    /// only sent on chunk crossings. The player ticket lives on the host of
+    /// the player's dimension (dimension design 2.2); changing dimension moves
+    /// it from the old host to the new one.
+    pub(crate) ticket_centers: std::collections::BTreeMap<PlayerId, (DimId, ChunkPos)>,
     /// 飞行中的末影珍珠：`uid -> (上次挂票的区块, 距下次续票的刻数)`。
     /// 官方 `ThrownEnderpearl.ticketTimer` 落在实体上，这里放在主控的票表里。
     ///
@@ -449,8 +455,11 @@ pub(crate) struct Master {
     ender_pearl_tickets: std::collections::BTreeMap<i32, (ChunkPos, i32)>,
     /// 每名玩家上一次跨区块的方向（只取符号）。需求快照里方向未知时退化为纯距离。
     player_directions: std::collections::BTreeMap<PlayerId, (i32, i32)>,
-    /// 上次喂给 Director 的需求快照，位置或方向变了才重算。
-    player_demand: Option<DemandSnapshot>,
+    /// 上次喂给每个维度的 Director 的需求快照，位置或方向变了才重算。
+    ///
+    /// The demand snapshot last fed to each dimension's Director, rebuilt
+    /// only when a position or direction changed.
+    player_demand: PerDim<Option<DemandSnapshot>>,
     /// Director 的逻辑刻数，每次 `tick_ticket_timeouts` 加一。
     pub(crate) director_tick: u64,
     /// 存档会话。`None` 表示这一局不存档。
@@ -865,7 +874,7 @@ impl World {
                 ticket_centers: std::collections::BTreeMap::new(),
                 ender_pearl_tickets: std::collections::BTreeMap::new(),
                 player_directions: std::collections::BTreeMap::new(),
-                player_demand: None,
+                player_demand: PerDim::default(),
                 director_tick: 0,
                 save,
                 startup_error,
@@ -1129,15 +1138,7 @@ impl World {
         if ops.is_empty() {
             return;
         }
-        for op in &ops {
-            if let TicketOp::PlayerMoved { id, to } = op {
-                let player = PlayerId(*id as i32);
-                match to {
-                    Some(pos) => self.master.ticket_centers.insert(player, *pos),
-                    None => self.master.ticket_centers.remove(&player),
-                };
-            }
-        }
+        self.note_ticket_centers(DimId::Overworld, &ops);
         self.master.host.tickets(
             &mut island_access(self.master.drive, &mut self.islands),
             ops,
@@ -1145,42 +1146,99 @@ impl World {
         self.settle_islands();
     }
 
-    /// 每刻在玩家跟踪阶段之前调用：只在玩家跨区块时发 `PlayerMoved`。
+    /// 把一批票操作里的玩家票记进票中心（维度 `dim` 的宿主上的）。撤票只撤记在这个维度的那份：
+    /// 换维度时新维度的票先挂上，旧维度的后撤。
+    ///
+    /// Record the player tickets of a batch in the ticket centres (on `dim`'s
+    /// host). A removal only clears an entry recorded in this dimension: when
+    /// changing dimension the new ticket is placed before the old one goes.
+    pub(crate) fn note_ticket_centers(&mut self, dim: DimId, ops: &[TicketOp]) {
+        for op in ops {
+            if let TicketOp::PlayerMoved { id, to } = op {
+                let player = PlayerId(*id as i32);
+                match to {
+                    Some(pos) => {
+                        self.master.ticket_centers.insert(player, (dim, *pos));
+                    }
+                    None => {
+                        if self
+                            .master
+                            .ticket_centers
+                            .get(&player)
+                            .is_some_and(|&(at, _)| at == dim)
+                        {
+                            self.master.ticket_centers.remove(&player);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 每刻在玩家跟踪阶段之前调用：只在玩家跨区块时发 `PlayerMoved`。玩家票挂在他所在岛的
+    /// 维度的宿主上；只有主世界有人时和以前逐字节相同。
+    ///
+    /// Called every tick before player tracking: `PlayerMoved` only on chunk
+    /// crossings. The ticket goes to the host of the player's island's
+    /// dimension; with only the overworld populated this is byte for byte
+    /// what it was.
     fn sync_player_tickets(&mut self) {
-        let mut moves = Vec::new();
+        let mut moves: Vec<(DimId, TicketOp)> = Vec::new();
         let mut changed = false;
         // 所有岛上的玩家按编号排（只有一个岛时就是那个岛的玩家表的顺序）。
         // Every island's players by id (one island: its own table order).
         // 混合驱动下只看停放着的岛；不在主控手里的岛上的玩家这一刻不动票。
         // Under the hybrid drive only parked islands are read; players on
         // islands that are away keep their tickets this tick.
-        let mut players: Vec<(PlayerId, ChunkPos)> = self
+        let mut players: Vec<(PlayerId, DimId, ChunkPos)> = self
             .islands
             .parked()
             .flat_map(|island| {
+                let dim = crate::island::dim_of(island.id);
                 island
                     .region
                     .players
                     .iter()
-                    .map(|(&id, player)| (id, player.chunk_pos()))
+                    .map(move |(&id, player)| (id, dim, player.chunk_pos()))
             })
             .collect();
-        players.sort_unstable_by_key(|&(id, _)| id);
-        for &(id, at) in &players {
-            if self.master.ticket_centers.get(&id) == Some(&at) {
+        players.sort_unstable_by_key(|&(id, ..)| id);
+        for &(id, dim, at) in &players {
+            let recorded = self.master.ticket_centers.get(&id).copied();
+            if recorded == Some((dim, at)) {
                 continue;
             }
-            if let Some(previous) = self.master.ticket_centers.insert(id, at) {
-                let direction = ((at.x - previous.x).signum(), (at.z - previous.z).signum());
-                if direction != (0, 0) {
-                    self.master.player_directions.insert(id, direction);
+            match recorded {
+                Some((previous_dim, previous)) if previous_dim == dim => {
+                    let direction = ((at.x - previous.x).signum(), (at.z - previous.z).signum());
+                    if direction != (0, 0) {
+                        self.master.player_directions.insert(id, direction);
+                    }
                 }
+                Some((previous_dim, _)) => {
+                    // 票还挂在别的维度（换维度没经过在途表的路径）：那边撤掉。
+                    // The ticket is still in another dimension (a change that
+                    // did not go through the transit table): drop it there.
+                    self.master.player_directions.remove(&id);
+                    moves.push((
+                        previous_dim,
+                        TicketOp::PlayerMoved {
+                            id: u64::from(id.0 as u32),
+                            to: None,
+                        },
+                    ));
+                }
+                None => {}
             }
+            self.master.ticket_centers.insert(id, (dim, at));
             changed = true;
-            moves.push(TicketOp::PlayerMoved {
-                id: u64::from(id.0 as u32),
-                to: Some(at),
-            });
+            moves.push((
+                dim,
+                TicketOp::PlayerMoved {
+                    id: u64::from(id.0 as u32),
+                    to: Some(at),
+                },
+            ));
         }
         // 票还在、人不在了的才算离开：不在主控手里的岛上的玩家和正在进服（票已经挂上、
         // 目标岛还没停放）的玩家都还在（计划 5.5.2）。
@@ -1189,22 +1247,37 @@ impl World {
         // island not parked yet) are present (plan 5.5.2).
         let online = self.islands.player_ids();
         let mut left = Vec::new();
-        for &id in self.master.ticket_centers.keys() {
+        for (&id, &(dim, _)) in &self.master.ticket_centers {
             if online.binary_search(&id).is_err() && !self.master.hybrid.joining.contains(&id) {
-                left.push(id);
+                left.push((id, dim));
             }
         }
-        for id in left {
+        for (id, dim) in left {
             self.master.ticket_centers.remove(&id);
             self.master.player_directions.remove(&id);
             changed = true;
-            moves.push(TicketOp::PlayerMoved {
-                id: u64::from(id.0 as u32),
-                to: None,
-            });
+            moves.push((
+                dim,
+                TicketOp::PlayerMoved {
+                    id: u64::from(id.0 as u32),
+                    to: None,
+                },
+            ));
         }
         if !moves.is_empty() {
-            self.apply_ticket_ops(moves);
+            // 主世界的票照旧一批交给主世界的宿主；别的维度各一批。
+            // The overworld's tickets go to its host in one batch as before;
+            // each other dimension gets one batch.
+            for dim in DimId::ALL {
+                let ops: Vec<TicketOp> = moves
+                    .iter()
+                    .filter(|(at, _)| *at == dim)
+                    .map(|(_, op)| *op)
+                    .collect();
+                if !ops.is_empty() {
+                    self.apply_player_ticket_ops(dim, ops);
+                }
+            }
         }
         // `ThrownEnderpearl.tick` 的区块票：把本刻所有停放岛上的飞行珍珠收集起来，
         // 跨区块 / 计时到点重挂，消失的撤票。珍珠静滞室靠它继续 tick。
@@ -1222,30 +1295,60 @@ impl World {
         }
     }
 
-    /// 把「每名玩家在哪个区块、朝哪边走」喂给 Director 和宿主。
-    /// 只在跨格或有人进出时调，位置没变时不重排任何队列。
-    fn publish_player_demand(&mut self) {
-        let players: Vec<PlayerDemand> = self
-            .master
-            .ticket_centers
-            .iter()
-            .map(|(&id, &center)| PlayerDemand {
-                id: u64::from(id.0 as u32),
-                center,
-                direction: self
-                    .master
-                    .player_directions
-                    .get(&id)
-                    .copied()
-                    .unwrap_or((0, 0)),
-            })
-            .collect();
-        let demand = DemandSnapshot::new(players);
-        if self.master.player_demand.as_ref() == Some(&demand) {
-            return;
+    /// 玩家票的操作交给维度 `dim` 的宿主，票中心已经由调用方记好。
+    ///
+    /// Hand player ticket operations to `dim`'s host; the caller has already
+    /// recorded the ticket centres.
+    fn apply_player_ticket_ops(&mut self, dim: DimId, ops: Vec<TicketOp>) {
+        if dim == DimId::Overworld {
+            self.master.host.tickets(
+                &mut island_access(self.master.drive, &mut self.islands),
+                ops,
+            );
+            self.settle_islands();
+        } else if self.ensure_host(dim) {
+            let host = self.master.host.get_mut(dim).expect("刚建好");
+            host.tickets(
+                &mut island_access(self.master.drive, &mut self.islands),
+                ops,
+            );
+            self.settle_islands();
         }
-        self.master.player_demand = Some(demand.clone());
-        self.master.host.set_player_demand(demand);
+    }
+
+    /// 把「每名玩家在哪个区块、朝哪边走」喂给每个维度的 Director 和宿主（只给那个维度里的
+    /// 玩家）。只在跨格或有人进出时调，位置没变时不重排任何队列。
+    ///
+    /// Feed "which chunk each player is in and which way they head" to each
+    /// dimension's Director and host (only that dimension's players). Called
+    /// on crossings and joins / leaves only; nothing is re-sorted otherwise.
+    pub(crate) fn publish_player_demand(&mut self) {
+        for dim in self.master.host.dims().collect::<Vec<_>>() {
+            let players: Vec<PlayerDemand> = self
+                .master
+                .ticket_centers
+                .iter()
+                .filter(|(_, (at, _))| *at == dim)
+                .map(|(&id, &(_, center))| PlayerDemand {
+                    id: u64::from(id.0 as u32),
+                    center,
+                    direction: self
+                        .master
+                        .player_directions
+                        .get(&id)
+                        .copied()
+                        .unwrap_or((0, 0)),
+                })
+                .collect();
+            let demand = DemandSnapshot::new(players);
+            if self.master.player_demand[dim].as_ref() == Some(&demand) {
+                continue;
+            }
+            self.master.player_demand[dim] = Some(demand.clone());
+            if let Some(host) = self.master.host.get_mut(dim) {
+                host.set_player_demand(demand);
+            }
+        }
     }
 
     /// 超时票每刻递减。`is_busy` 现在恒为假（区块都隐式存在），
@@ -2766,6 +2869,13 @@ impl World {
                 self.broadcast_all(&frames);
             }
         }
+        // 跨维度的在途表在全部岛交回之后、刷出之前处理（多维度设计稿 3.2 / 3.4：官方玩家换维度
+        // 在连接阶段，所有维度 tick 完之后，包和这一刻的一起刷出；平时是空的）。
+        // The cross-dimension transit table, after every hand-back and before
+        // the flush (dimension design 3.2 / 3.4: vanilla changes a player's
+        // dimension in the connection phase after every dimension ticked, and
+        // the packets go out with this tick's; normally empty).
+        self.process_transits();
         let flush_bytes: u64 = self
             .islands
             .parked_mut()
@@ -2859,10 +2969,6 @@ impl World {
         if changes.any() {
             self.publish_admin(changes);
         }
-        // 跨维度的在途表在全部岛交回之后、拆合之前处理（多维度设计稿 3.4；平时是空的）。
-        // The cross-dimension transit table, after every hand-back and before
-        // structural changes (dimension design 3.4; normally empty).
-        self.process_transits();
         // 这一刻的拆合、跨岛的玩家在全部岛停放、交回处理完之后做（分离驱动的唯一时点）。
         // This tick's structural changes and island crossings, once every
         // island is parked and handed back (the only point under the detached drive).
@@ -3070,9 +3176,24 @@ impl World {
             .filter(|_| !view.properties.force_game_mode)
             .map(|data| game_mode_from_id(data.game_type))
             .unwrap_or(view.default_game_mode);
+        // `PrepareSpawnTask.start`：存档里的维度（`Dimension`）找得到就进那个维度，找不到用世界
+        // 出生点的维度；位置照存档。
+        // `PrepareSpawnTask.start`: the saved `Dimension` when it exists,
+        // else the world spawn's dimension; the position is the saved one.
+        #[cfg(test)]
+        let saved_dim = |data: &PlayerData| {
+            if crate::dimension_change::broken(crate::dimension_change::TransitBreak::JoinOverworld)
+            {
+                return DimId::Overworld;
+            }
+            DimId::from_key(&data.dimension).unwrap_or(view.spawn.dim)
+        };
+        #[cfg(not(test))]
+        let saved_dim =
+            |data: &PlayerData| DimId::from_key(&data.dimension).unwrap_or(view.spawn.dim);
         let join_spawn = match &restored {
             Some(data) => RespawnData::of(
-                mc_bamboo_core::DimId::Overworld,
+                saved_dim(data),
                 crate::player_save::saved_block_pos(data.position),
                 data.rotation[0],
                 data.rotation[1],
@@ -3083,10 +3204,15 @@ impl World {
         let spawn = join_spawn.pos;
         let spawn_chunk = ChunkPos::new(spawn.x >> 4, spawn.z >> 4);
         self.master.hybrid.joining.insert(id);
-        self.apply_ticket_ops([TicketOp::PlayerMoved {
+        let ticket = TicketOp::PlayerMoved {
             id: u64::from(id.0 as u32),
             to: Some(spawn_chunk),
-        }]);
+        };
+        if join_spawn.dim == DimId::Overworld {
+            self.apply_ticket_ops([ticket]);
+        } else {
+            self.apply_ticket_ops_in(join_spawn.dim, [ticket]);
+        }
         Some(Box::new(island_hybrid::PendingJoin {
             request,
             permission_level,
@@ -3116,11 +3242,24 @@ impl World {
         // With several islands a join is an arrival (plan 4.1): the ticket is
         // placed, the partitioner names the spawn's island (maybe a new empty
         // one) and the player goes straight there. Home with one island.
-        let target = self
-            .master
-            .host
-            .island_of(pending.spawn_chunk)
-            .unwrap_or(HOME_REGION);
+        // 存档在下界 / 末地的玩家进那个维度的岛（多维度设计稿第 6 节「进服」）。
+        // A player saved in the nether / end joins an island of that
+        // dimension (dimension design section 6, "joining").
+        let dim = pending.join_spawn.dim;
+        let target = if dim == DimId::Overworld {
+            self.master
+                .host
+                .island_of(pending.spawn_chunk)
+                .unwrap_or(HOME_REGION)
+        } else if self.ensure_host(dim) {
+            self.master
+                .host
+                .get_mut(dim)
+                .and_then(|host| host.island_of(pending.spawn_chunk))
+                .unwrap_or(crate::island::home_of(dim))
+        } else {
+            return Err(pending);
+        };
         if !self.islands.can_ensure(target) {
             return Err(pending);
         }
@@ -3159,7 +3298,14 @@ impl World {
         {
             self.master.hybrid.death.exits.insert(id, exit);
         }
-        let origin = self.master.host.island_origin(target, spawn_chunk);
+        let origin = self
+            .master
+            .host
+            .get(crate::island::dim_of(target))
+            .map_or_else(
+                || crate::island_partition::SectionPos::of(spawn_chunk),
+                |host| host.island_origin(target, spawn_chunk),
+            );
         let region = &mut self.islands.ensure(target, origin).region;
         let hashed_seed = region.global.hashed_seed();
         // 官方 `Player.readAdditionalSaveData` 把 `XpP` / `XpLevel` / `XpTotal` 直接读进
@@ -5053,6 +5199,9 @@ mod container_reload;
 #[cfg(test)]
 #[path = "world/datapack_tests.rs"]
 mod datapack_tests;
+#[cfg(test)]
+#[path = "world/dimension_change_tests.rs"]
+mod dimension_change_tests;
 #[cfg(test)]
 #[path = "world/dimension_tests.rs"]
 mod dimension_tests;

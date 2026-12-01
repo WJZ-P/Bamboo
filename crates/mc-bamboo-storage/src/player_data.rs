@@ -153,6 +153,19 @@ pub struct PlayerData {
     pub shoulder_right: Option<Tag>,
     pub abilities: Abilities,
     pub seen_credits: bool,
+    /// `ServerPlayer.enteredNetherPosition`（`entered_nether_pos`，`Vec3.CODEC`）：从主世界进
+    /// 下界时的位置。`None` 时官方不写这个键。
+    ///
+    /// `ServerPlayer.enteredNetherPosition` (`entered_nether_pos`, `Vec3.CODEC`):
+    /// where the player entered the nether from the overworld. Absent when `None`.
+    pub entered_nether_pos: Option<[f64; 3]>,
+    /// `ServerPlayer.respawnConfig`（`respawn`，`RespawnConfig.CODEC`）：玩家自己的重生点。
+    /// `None` 时官方不写这个键；解码失败也按没有（官方 `ValueInput.read` 读不出来是空）。
+    ///
+    /// `ServerPlayer.respawnConfig` (`respawn`, `RespawnConfig.CODEC`): the
+    /// player's own respawn point. Absent when `None`; an undecodable value
+    /// also reads as absent (vanilla `ValueInput.read` gives empty).
+    pub respawn: Option<RespawnConfig>,
     /// `ServerPlayer` 的 `recipeBook`（`ServerRecipeBook.Packed.CODEC`）：整条复合标签由游戏层
     /// 构造和解析，本层原样读写。`None` 表示不写这个键（官方总是写，游戏层每次存盘都给）。
     ///
@@ -317,6 +330,67 @@ impl Default for Abilities {
     }
 }
 
+/// `ServerPlayer.RespawnConfig.CODEC`：`LevelData.RespawnData.MAP_CODEC`（`GlobalPos` 的
+/// `dimension` 和 `pos`，`yaw` 在 [-180, 180]、`pitch` 在 [-90, 90]）加上可省的 `forced`
+/// （缺省假，假时不写）。
+///
+/// `ServerPlayer.RespawnConfig.CODEC`: `LevelData.RespawnData.MAP_CODEC`
+/// (`GlobalPos`'s `dimension` and `pos`, `yaw` in [-180, 180], `pitch` in
+/// [-90, 90]) plus the optional `forced` (false by default, omitted when false).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RespawnConfig {
+    pub dimension: String,
+    pub pos: [i32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub forced: bool,
+}
+
+impl RespawnConfig {
+    /// 编成存档里的复合标签。
+    pub fn tag(&self) -> Tag {
+        let mut entries = vec![
+            ("dimension".to_owned(), Tag::String(self.dimension.clone())),
+            ("pos".to_owned(), Tag::IntArray(self.pos.to_vec())),
+            ("yaw".to_owned(), Tag::Float(self.yaw)),
+            ("pitch".to_owned(), Tag::Float(self.pitch)),
+        ];
+        if self.forced {
+            entries.push(("forced".to_owned(), Tag::Byte(1)));
+        }
+        Tag::Compound(entries)
+    }
+
+    /// 从存档里的复合标签读；照官方 codec，缺字段、类型不对、角度越界都读不出来（`None`）。
+    ///
+    /// Read from the saved compound; like the vanilla codec, a missing or
+    /// mistyped field or an out-of-range angle reads as `None`.
+    pub fn from_tag(tag: &Tag) -> Option<Self> {
+        let Tag::Compound(entries) = tag else {
+            return None;
+        };
+        let (dimension, pos) = global_pos(tag).ok()?;
+        field_of(entries, "dimension")?;
+        let angle = |key: &'static str, limit: f32| -> Option<f32> {
+            let value = number(field_of(entries, key)?)? as f32;
+            (-limit..=limit).contains(&value).then_some(value)
+        };
+        let yaw = angle("yaw", 180.0)?;
+        let pitch = angle("pitch", 90.0)?;
+        let forced = match field_of(entries, "forced") {
+            Some(tag) => number(tag)? != 0.0,
+            None => false,
+        };
+        Some(Self {
+            dimension,
+            pos,
+            yaw,
+            pitch,
+            forced,
+        })
+    }
+}
+
 /// `WardenSpawnTracker.CODEC` 的三个字段：`ticks_since_last_warning`、`warning_level`、
 /// `cooldown_ticks`，都是非负整数，官方用 `optionalAlwaysPresentFieldOf` 恒写。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -389,6 +463,8 @@ impl Default for PlayerData {
             shoulder_right: None,
             abilities: Abilities::default(),
             seen_credits: false,
+            entered_nether_pos: None,
+            respawn: None,
             recipe_book: None,
             spawn_extra_particles_on_fall: false,
             warden_spawn_tracker: WardenSpawnTracker::default(),
@@ -447,6 +523,8 @@ const KNOWN_KEYS: &[&str] = &[
     "playerGameType",
     "previousPlayerGameType",
     "seenCredits",
+    "entered_nether_pos",
+    "respawn",
     "recipeBook",
     "spawn_extra_particles_on_fall",
     "warden_spawn_tracker",
@@ -622,6 +700,17 @@ impl PlayerData {
             "seenCredits",
             Tag::Byte(i8::from(self.seen_credits)),
         );
+        // `storeNullable("entered_nether_pos", Vec3.CODEC, …)`：三个 double 的列表。
+        if let Some(pos) = self.entered_nether_pos {
+            push(
+                &mut root,
+                "entered_nether_pos",
+                Tag::List(pos.iter().map(|&value| Tag::Double(value)).collect()),
+            );
+        }
+        if let Some(respawn) = &self.respawn {
+            push(&mut root, "respawn", respawn.tag());
+        }
         if let Some(book) = &self.recipe_book {
             push(&mut root, "recipeBook", book.clone());
         }
@@ -712,6 +801,11 @@ impl PlayerData {
             None => None,
         };
         data.seen_credits = opt_bool(entries, "seenCredits", false)?;
+        data.entered_nether_pos = match field_of(entries, "entered_nether_pos") {
+            Some(_) => doubles3(entries, "entered_nether_pos").ok(),
+            None => None,
+        };
+        data.respawn = field_of(entries, "respawn").and_then(RespawnConfig::from_tag);
         // `ValueInput.read("recipeBook", Packed.CODEC)`：不是复合标签按没有处理。
         // `ValueInput.read("recipeBook", Packed.CODEC)`: a non-compound reads as absent.
         data.recipe_book = match field_of(entries, "recipeBook") {
@@ -1467,5 +1561,85 @@ mod tests {
         let decoded = PlayerData::from_named(&plain).unwrap();
         assert_eq!(decoded.problems.len(), 8192);
         assert!(decoded.inventory.is_empty());
+    }
+
+    /// `respawn`（`RespawnConfig.CODEC`）和 `entered_nether_pos` 往返；`forced` 为假时不写；
+    /// 角度越界或缺 `yaw` / `pitch` / `dimension` 时读不出来（官方 codec 报错，`ValueInput.read`
+    /// 给空），也不进 `preserved`。
+    ///
+    /// `respawn` (`RespawnConfig.CODEC`) and `entered_nether_pos` round-trip;
+    /// `forced` is omitted when false; an out-of-range angle or a missing
+    /// `yaw` / `pitch` / `dimension` reads as absent (the vanilla codec fails
+    /// and `ValueInput.read` is empty) and is not preserved either.
+    #[test]
+    fn respawn_config_and_entered_nether_pos_round_trip() {
+        let mut data = sample();
+        data.respawn = Some(RespawnConfig {
+            dimension: "minecraft:the_nether".to_owned(),
+            pos: [3, 64, -9],
+            yaw: -45.0,
+            pitch: 10.0,
+            forced: false,
+        });
+        data.entered_nether_pos = Some([10.5, 70.0, -2.25]);
+        let tag = data.encode();
+        let Tag::Compound(root) = &tag else {
+            panic!("根是复合标签");
+        };
+        let Some(Tag::Compound(entries)) = field_of(root, "respawn") else {
+            panic!("写了 respawn");
+        };
+        assert!(
+            entries.iter().all(|(key, _)| key != "forced"),
+            "forced 为假时不写"
+        );
+        let back = PlayerData::decode(&tag).unwrap();
+        assert_eq!(back.respawn, data.respawn);
+        assert_eq!(back.entered_nether_pos, data.entered_nether_pos);
+        assert!(back.preserved.iter().all(|(key, _)| key != "respawn"));
+
+        let forced = RespawnConfig {
+            forced: true,
+            ..data.respawn.clone().unwrap()
+        };
+        assert_eq!(RespawnConfig::from_tag(&forced.tag()), Some(forced));
+        let bad = |entries: Vec<(&str, Tag)>| {
+            RespawnConfig::from_tag(&Tag::Compound(
+                entries
+                    .into_iter()
+                    .map(|(key, tag)| (key.to_owned(), tag))
+                    .collect(),
+            ))
+        };
+        let pos = || Tag::IntArray(vec![1, 2, 3]);
+        let dim = || Tag::String("minecraft:overworld".to_owned());
+        assert_eq!(
+            bad(vec![
+                ("dimension", dim()),
+                ("pos", pos()),
+                ("yaw", Tag::Float(0.0))
+            ]),
+            None,
+            "缺 pitch"
+        );
+        assert_eq!(
+            bad(vec![
+                ("dimension", dim()),
+                ("pos", pos()),
+                ("yaw", Tag::Float(181.0)),
+                ("pitch", Tag::Float(0.0)),
+            ]),
+            None,
+            "yaw 越界"
+        );
+        assert_eq!(
+            bad(vec![
+                ("pos", pos()),
+                ("yaw", Tag::Float(0.0)),
+                ("pitch", Tag::Float(0.0)),
+            ]),
+            None,
+            "缺 dimension"
+        );
     }
 }
