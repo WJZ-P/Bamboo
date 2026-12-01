@@ -360,6 +360,7 @@ pub(crate) fn parallel_entity_ticks(
             profiler,
             players,
             block_change_stamp,
+            raids,
             facts: dimension,
             ..
         } = &mut *region;
@@ -384,6 +385,16 @@ pub(crate) fn parallel_entity_ticks(
         } else {
             (Vec::new(), Vec::new())
         };
+        // `getRaidAt` 的快照：队长还在不在按算阶段开头的实体表判断，和精确驱动
+        // `RegionLevel::raid_at` 同一套字段。
+        // The `getRaidAt` snapshot: whether a leader is still there follows the entity
+        // table at the start of the compute phase, with the same fields as the precise
+        // driver's `RegionLevel::raid_at`.
+        let raid_views = raids.views(|uid| {
+            entities
+                .public_at(uid)
+                .is_some_and(|public| !public.removed)
+        });
         let facts = ViewFacts {
             min_y: mc_bamboo_world::MIN_Y,
             max_y: mc_bamboo_world::MIN_Y + mc_bamboo_world::WORLD_HEIGHT - 1,
@@ -416,6 +427,7 @@ pub(crate) fn parallel_entity_ticks(
             players: player_views,
             scoreboard: &global.scoreboard,
             pvp: global.rules.bool(mc_bamboo_data::gamerules::PVP),
+            raids: raid_views,
         });
         let owned_pool = match pool {
             Some(_) => None,
@@ -1194,8 +1206,16 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 blow,
                 victim,
                 victim_uuid,
+                killing_blow,
             } => {
-                crate::player_death::award_mob_kill(region, credit, blow, victim, victim_uuid);
+                crate::player_death::award_mob_kill(
+                    region,
+                    credit,
+                    blow,
+                    victim,
+                    victim_uuid,
+                    Some(killing_blow),
+                );
             }
             Effect::BredAnimals {
                 father,
