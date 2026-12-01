@@ -111,24 +111,15 @@ impl ServerController {
             .map_err(|error| format!("读取监听地址失败：{error}"))?;
         // 名单目录用 APP 自己的数据目录，不用前端传来的展示字符串。
         let directory = crate::settings::server_directory(app)?;
-        let mut config = settings.to_server_config();
-        // 界面上没有的官方项（难度、默认游戏模式、出生点保护等）直接读
-        // `server.properties`，和命令行版用同一份文件、同一套规则。`director_mode` 也不在
-        // 界面上，照 `bamboo.toml` 里的值（缺省 `thread`，排查时可手改成 `tick`）。
-        // Official entries without UI (difficulty, default game mode, spawn protection
-        // and so on) come straight from `server.properties`, the same file and rules
-        // the CLI uses. `director_mode` is not in the UI either: take it from
-        // `bamboo.toml` (default `thread`, hand-set to `tick` for diagnosis).
-        match mc_bamboo_server::config_files::read(&directory) {
-            Ok(files) => {
-                files.official.apply_to(&mut config, &directory);
-                config.director_mode = files.bamboo.director_mode;
-            }
-            Err(error) => {
-                return Err(format!("读取 server.properties 失败：{error}"));
-            }
-        }
-        config.list_directory = directory;
+        // 以服务器目录里的两份文件为底：界面上没有的官方项（难度、默认游戏模式、出生点
+        // 保护等）和 `bamboo.toml` 的高级项都从文件来，和命令行版同一套规则；再盖上界面的值。
+        // The two files in the server directory are the base: official keys
+        // without UI (difficulty, default game mode, spawn protection and so
+        // on) and the advanced `bamboo.toml` keys come from there, by the CLI's
+        // rules; the UI values go on top.
+        let files = mc_bamboo_server::config_files::read(&directory)
+            .map_err(|error| format!("读取配置文件失败：{error}"))?;
+        let config = settings.to_server_config(&files, &directory);
         let server =
             Server::new(listener, config).map_err(|error| format!("服务器配置无效：{error}"))?;
         let handle = server.handle();

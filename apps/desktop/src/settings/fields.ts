@@ -22,7 +22,7 @@ export const SECTIONS = [
   {
     id: "bamboo",
     title: "Bamboo 优化设置",
-    hint: "写进 bamboo.toml。这些是 Bamboo 自己的项，官方服务端没有。精确模式不设实体线程数，和官方逐位一致；性能模式才用并行驱动。",
+    hint: "写进 bamboo.toml。这些是 Bamboo 自己的项，官方服务端没有。缺省就是性能优先：远处的生物降频、休眠，推挤有上限，实体并行算，玩家基本感觉不到；和官方的差别见 README。",
   },
 ] as const;
 
@@ -59,13 +59,13 @@ export const GROUPS = [
     id: "performance",
     section: "bamboo",
     title: "性能",
-    hint: "实体阶段、生物降频、独立寻路阶段和区块信箱的执行方式，以及世界生成两份缓存的预算和空闲释放。精确模式是默认值，所有对拍和测试都在这个模式下跑；下面的一键按钮只改和生物性能有关的那几项。",
+    hint: "缺省已经按性能优先设好，一般不用改。线程数填 0 是按这台电脑自动算；推挤上限和两个距离填 0 就是官方的做法（不限、不降频、不休眠）。",
   },
   {
     id: "logging",
     section: "bamboo",
     title: "日志",
-    hint: "服务端写 logs/latest.log，启动时和每天零点把上一份按日期归档成 .log.gz；panic 和岛判死的报告在 crash-reports 目录。级别缺省 info，文件可以单独设；RUST_LOG 环境变量优先。改完要重启应用才生效。",
+    hint: "服务端写 logs/latest.log，启动时和每天零点把上一份按日期归档成 .log.gz；panic 和岛判死的报告在 crash-reports 目录。级别缺省 info，RUST_LOG 环境变量优先。改完要重启应用才生效。",
   },
 ] as const;
 
@@ -149,25 +149,12 @@ const MAX_KEEP_ALIVE_SECONDS = 29;
 const MAX_COMPRESSION_THRESHOLD = 2_097_151;
 /** 服务端能接受的实体线程数上限。 */
 const MAX_ENTITY_THREADS = 256;
-/** 挤压上限的合法上限，和 `MAX_ENTITY_COLLISIONS` 一致（Paper 缺省是 8）。 */
+/** 推挤上限的合法上限，和 `MAX_ENTITY_COLLISIONS` 一致（缺省 8，和 Paper 一样）。 */
 const MAX_ENTITY_COLLISIONS = 4096;
-/** 三档降频两个距离的上限，和 `MAX_MOB_DISTANCE` 一致。 */
+/** 降频 / 休眠两个距离的上限，和 `MAX_MOB_DISTANCE` 一致。 */
 const MAX_MOB_DISTANCE = 4096;
-/** 休眠生物唤醒倍率的上限，和 `MAX_WAKEUPS_SCALE` 一致。 */
-const MAX_MOB_WAKEUPS_SCALE = 16;
-/** 每个岛每刻寻路节点预算的上限，和 `MAX_PATHFINDING_BUDGET` 一致。 */
-const MAX_PATHFINDING_BUDGET = 1_048_576;
-/** 村民大脑降频间隔上限（刻），和 `MAX_VILLAGER_BRAIN_INTERVAL` 一致。 */
-const MAX_VILLAGER_BRAIN_INTERVAL = 6000;
 /** 服务端能接受的区块计算线程数上限，和 `MAX_CHUNK_WORKER_THREADS` 一致。 */
 const MAX_CHUNK_WORKER_THREADS = 64;
-const MAX_MAIL_BUDGET = 65_536;
-/** 世界生成缓存三个键的上限，和服务端 `worldgen_cache` 里的 `MAX_*` 一致。 */
-const MAX_TERRAIN_CACHE_MB = 4096;
-const MAX_FEATURE_CACHE_MB = 1024;
-const MAX_CACHE_IDLE_SECONDS = 3600;
-/** 服务端能接受的岛 tick 线程数上限，和 `MAX_ISLAND_THREADS` 一致。 */
-const MAX_ISLAND_THREADS = 64;
 
 export const FIELDS: readonly SettingField[] = [
   {
@@ -405,208 +392,63 @@ export const FIELDS: readonly SettingField[] = [
     key: "entityThreads",
     group: "performance",
     fileKey: "entity_threads",
-    label: "实体并行线程数（实验）",
+    label: "实体并行线程数",
     control: "number",
     min: 0,
     max: MAX_ENTITY_THREADS,
     wide: true,
-    hint: "0 = 精确模式（默认）：实体逐个算完立刻落地，和官方逐位一致，所有 oracle、probe、单元测试都在这个模式下跑。≥ 1 = 性能模式：实体阶段改成「并行算、按 uid 升序串行落地」，服务端启动时建好一批常驻线程，不再每刻新起线程。3000 个掉落物加 300 个下落方块的场景里 8 线程整刻快 4.0 倍；2000 头牛的牧场整刻从 24.6 ms 降到 10.6 ms（2.3 倍），追玩家约 2.4 倍；350 只牛挤一格的刷怪塔没有收益（落地阶段串行，用下面的挤压上限）。性能模式相对官方有已知差异：实体看到的别的实体是这一刻开始时的样子；物品合并最多晚一刻；TNT 爆炸的击退晚一刻体现在物理上；漏斗吸走物品后物品自己这一刻的 age 和位置仍按未被吸走算。仍是实验项。",
+    hint: "生物、掉落物这些实体用几条线程一起算。0 = 自动（缺省）：按这台电脑的 CPU 核数算，和区块生成线程加起来不超过核数，一般不用改。1 = 不并行，一个一个算，和官方逐位一致但慢。2 以上 = 用这么多条线程。并行时实体看到的是这一刻开始时的样子，物品合并最多晚一刻，玩家基本感觉不到。",
   },
   {
     key: "maxEntityCollisions",
     group: "performance",
     fileKey: "max_entity_collisions",
-    label: "挤压上限（实验）",
+    label: "推挤上限",
     control: "number",
     min: 0,
     max: MAX_ENTITY_COLLISIONS,
-    hint: "每只生物每刻最多处理几次其他生物的推挤，对应 Paper 的 collisions.maxEntityCollisions。0 = 不限（默认，和官方逐位一致）；8 是 Paper 的缺省。打开后 350 只牛挤在 1×1 塔里的整刻从 132.3 ms 降到 4.2 ms（精确驱动约 32 倍），3×3 从 28.7 ms 降到 6.3 ms。和官方的差别：被推的次数少了，挤成一团的生物散开变慢；maxEntityCramming 的挤压伤害仍按完整的候选名单判定，和官方一样，不受这一项影响。",
+    hint: "每只生物每刻最多被别的生物推几次。缺省 8（和 Paper 一样）：挤成一团的生物散开得慢一点，挤压伤害照旧。0 = 不限，和官方一样；刷怪塔里挤着几百只生物时会非常卡（350 头牛挤在一格里，每刻从 4 毫秒涨到 130 毫秒）。",
   },
   {
     key: "mobThrottleDistance",
     group: "performance",
     fileKey: "mob_throttle_distance",
-    label: "生物降频距离（实验）",
+    label: "生物降频距离",
     control: "number",
     min: 0,
     max: MAX_MOB_DISTANCE,
     unit: "格",
-    hint: "三档降频的降频档起点：到最近非旁观玩家的水平距离超过它，目标选择器、GoalSelector 和大脑每 2–4 刻才跑一次，越远越稀；移动、导航、方块物理和所有计时器仍每刻照跑。0 = 关闭（默认，和官方逐位一致），推荐 32。打开后远处生物反应慢 0.1–0.2 秒；和休眠档一起打开（32 / 64）时，2000 头牛铺在半径 128 格内、一名玩家在中心的场景整刻从 14.3 ms 降到 4.8 ms（约 3 倍），混合场景约快 29%。",
+    hint: "离最近的玩家超过这么多格的生物，每 2–4 刻才想一次下一步做什么，反应慢 0.1–0.2 秒；走路、掉落这些物理照常。缺省 32。0 = 不降频。",
   },
   {
     key: "mobSleepDistance",
     group: "performance",
     fileKey: "mob_sleep_distance",
-    label: "生物休眠距离（实验）",
+    label: "生物休眠距离",
     control: "number",
     min: 0,
     max: MAX_MOB_DISTANCE,
     unit: "格",
-    hint: "三档降频的休眠档起点：超过它每刻只推进计时器，每 20 刻做一次完整 tick 但不主动走动；休眠太久的生物按类别轮流唤醒。0 = 关闭（默认，和官方逐位一致），推荐 64。打开后远处生物基本不动，靠生物自己走进陷阱的刷怪塔等农场会变慢；和降频档一起打开（32 / 64）时上面那个 2000 头的场景整刻从 14.3 ms 降到 4.8 ms，但每 20 刻有一次完整 tick，p99 会周期性接近关闭时的水平。",
-  },
-  {
-    key: "mobWakeupsScale",
-    group: "performance",
-    fileKey: "mob_wakeups_scale",
-    label: "休眠唤醒倍率（实验）",
-    control: "number",
-    min: 0,
-    max: MAX_MOB_WAKEUPS_SCALE,
-    hint: "休眠生物的限量唤醒倍率：1 = Paper 的缺省（动物每刻 4 只、怪物 8 只、飞行怪物 8 只、其它 4 只，分别休眠 1200 / 400 / 200 / 1200 刻后成为候选，醒 100 刻）。0 按 1 算，合法范围 0 到 16。只在休眠档启用时有用；调大能让远处生物更快恢复活动，但会削弱休眠档的收益。",
-  },
-  {
-    key: "mobPathfindingPhase",
-    group: "performance",
-    fileKey: "mob_pathfinding_phase",
-    label: "独立寻路阶段（实验）",
-    control: "toggle",
-    wide: true,
-    hint: "实验功能，默认关闭（和官方逐位一致）。打开后生物发出的寻路请求先挂起一刻，服务端统一去重、排优先级再计算，结果在下一刻开头交给生物：生物转向最多比原来慢 0.05 秒，其它行为不变。",
-  },
-  {
-    key: "mobPathfindingBudget",
-    group: "performance",
-    fileKey: "mob_pathfinding_budget",
-    label: "寻路节点预算（实验）",
-    control: "number",
-    min: 0,
-    max: MAX_PATHFINDING_BUDGET,
-    hint: "每个岛每刻最多展开多少个 A* 节点，0 = 65536（推荐）。只在独立寻路阶段打开时有意义：超出预算的请求顺延到下一刻，等得越久越先算，极端拥挤时个别生物会多等几刻。合法范围 0 到 1048576。",
-  },
-  {
-    key: "mobPathfindingFailCooldown",
-    group: "performance",
-    fileKey: "mob_pathfinding_fail_cooldown",
-    label: "寻路失败冷却（实验）",
-    control: "toggle",
-    wide: true,
-    hint: "同一只生物连续寻路失败超过 10 次后，40 刻（2 秒）内不再计算它的请求，够不着的怪重试变稀。只在独立寻路阶段打开时有意义，默认关闭。",
-  },
-  {
-    key: "villagerLobotomize",
-    group: "performance",
-    fileKey: "villager_lobotomize",
-    label: "被困村民降频",
-    control: "toggle",
-    wide: true,
-    hint: "照 Purpur 的 lobotomize：四个水平邻格均不可通行的被困村民（如交易大厅 1×1 隔间）按间隔运行大脑，减少 CPU 占用。被打、遇敌、恐慌、交易或听到钟声时立刻恢复每刻运行。默认关闭，推荐开启。",
-  },
-  {
-    key: "villagerLobotomizeInterval",
-    group: "performance",
-    fileKey: "villager_lobotomize_interval",
-    label: "被困村民大脑间隔（刻）",
-    control: "number",
-    min: 1,
-    max: MAX_VILLAGER_BRAIN_INTERVAL,
-    hint: "被困村民每隔多少刻运行一次大脑，推荐 100（5 秒）。合法范围 1 到 6000。",
-  },
-  {
-    key: "villagerLobotomizeWaitTradeLock",
-    group: "performance",
-    fileKey: "villager_lobotomize_wait_trade_lock",
-    label: "被困村民等待交易锁定",
-    control: "toggle",
-    wide: true,
-    hint: "打开后只对已交易过（经验 > 0）的被困村民降频，避免影响新村民认领工作站和刷新职业。推荐开启。",
-  },
-  {
-    key: "villagerSleepBrainInterval",
-    group: "performance",
-    fileKey: "villager_sleep_brain_interval",
-    label: "睡觉村民大脑间隔（刻）",
-    control: "number",
-    min: 0,
-    max: MAX_VILLAGER_BRAIN_INTERVAL,
-    hint: "睡着的村民每隔多少刻运行一次大脑；听到钟声、附近有敌对生物或恐慌时自动豁免。0 = 关闭（默认），推荐 5，合法范围 0 到 6000。",
-  },
-  {
-    key: "redstoneCache",
-    group: "performance",
-    fileKey: "redstone_cache",
-    label: "红石缓存（实验）",
-    control: "toggle",
-    wide: true,
-    hint: "把反复执行、每次读到相同状态的一段红石电路记下来，下次直接套用结果。结果和官方逐位一致，打开后对大型红石电路有效；小型电路和容器机器收益很小。默认关闭，打开后每个 region 的缓存有 32 MiB 上限，命中不了的触发点会自动停止录制。",
+    hint: "离最近的玩家超过这么多格的生物基本不动，每秒才完整活动一次，休眠久了会轮流醒一会儿。缺省 64。靠生物自己走进陷阱的远处刷怪塔会变慢，想让它们照常跑就调大，或者设成 0（不休眠）。",
   },
   {
     key: "chunkWorkerThreads",
     group: "performance",
     fileKey: "chunk_worker_threads",
-    label: "区块计算线程数",
+    label: "区块生成线程数",
     control: "number",
     min: 0,
     max: MAX_CHUNK_WORKER_THREADS,
-    hint: "区块的解析、生成和存盘序列化放到多少条常驻后台线程上做。0 = 在世界线程上做（默认）。区块内容和线程数无关，只有区块到达的时刻可能不同。",
+    hint: "生成新区块、读写存档里的区块放到几条后台线程上做。0 = 自动（缺省）：真实地形用 CPU 核数的一半，夹在 2 到 8；超平坦世界不用。区块内容和线程数无关，只有到达的时刻可能不同。",
   },
   {
-    key: "worldgenTerrainCacheMb",
+    key: "spawnPerPlayerCap",
     group: "performance",
-    fileKey: "worldgen_terrain_cache_mb",
-    label: "地形缓存上限（MiB）",
-    control: "number",
-    min: 0,
-    max: MAX_TERRAIN_CACHE_MB,
-    hint: "世界生成时暂存的半成品地形最多占多少内存，默认 128。缓存只影响内存和跑图速度，不影响生成结果；周围区块都生成完的条目会立刻释放。0 = 不缓存（跑图明显变慢）。",
-  },
-  {
-    key: "worldgenFeatureCacheMb",
-    group: "performance",
-    fileKey: "worldgen_feature_cache_mb",
-    label: "地物缓存上限（MiB）",
-    control: "number",
-    min: 0,
-    max: MAX_FEATURE_CACHE_MB,
-    hint: "世界生成时暂存的地物（树、矿石等）结果最多占多少内存，默认 64。只影响内存和跑图速度，不影响生成结果。0 = 不缓存。",
-  },
-  {
-    key: "worldgenCacheIdleSeconds",
-    group: "performance",
-    fileKey: "worldgen_cache_idle_seconds",
-    label: "缓存空闲释放（秒）",
-    control: "number",
-    min: 0,
-    max: MAX_CACHE_IDLE_SECONDS,
-    hint: "区块计算队列空闲，且多久没有查询缓存后清空上面两份缓存，默认 30 秒。不会卸载区块。0 = 关闭空闲清理。",
-  },
-  {
-    key: "deliveriesPerTick",
-    group: "performance",
-    fileKey: "deliveries_per_tick",
-    label: "每刻交付区块上限",
-    control: "number",
-    min: 0,
-    max: MAX_MAIL_BUDGET,
-    hint: "Director 信箱每刻最多把多少个区块交给世界线程。上限是为了削进服时的尖峰；脚下 3×3 不受限制。0 表示不限（只用于对比测量），默认 64。",
-  },
-  {
-    key: "reclaimsPerTick",
-    group: "performance",
-    fileKey: "reclaims_per_tick",
-    label: "每刻收回区块上限",
-    control: "number",
-    min: 0,
-    max: MAX_MAIL_BUDGET,
-    hint: "Director 信箱每刻最多从世界线程收回多少个区块，默认 64。积压变大时按积压比例放宽，避免很多人同时高速移动时内存没有上界。0 表示不限（只用于对比测量）。",
-  },
-  {
-    key: "islandThreads",
-    group: "performance",
-    fileKey: "island_threads",
-    label: "岛的 tick 线程数",
-    control: "number",
-    min: 0,
-    max: MAX_ISLAND_THREADS,
-    hint: "世界的模拟（方块、实体、发区块）放到多少条 tick 线程上跑，和负责区块加载、全局状态的主控线程并行；每个岛一次占一条。默认是这台电脑逻辑核数的一半，夹在 2 到 8 之间（第一次启动时算好写进 bamboo.toml）。开着多岛时至少给 2 条：只有 1 条时一个过载的岛会拖住所有岛。0 = 精确模式：全部在一条线程上跑，和官方逐位一致，对拍和测试用。>= 1 时区块交付晚一刻。",
-  },
-  {
-    key: "islands",
-    group: "performance",
-    fileKey: "islands",
-    label: "多岛",
+    fileKey: "spawn_per_player_cap",
+    label: "按玩家算刷怪上限",
     control: "toggle",
     wide: true,
-    hint: "默认开启：分区器把相距很远的玩家群拆成各自的岛，各岛并行跑，一个岛过载只拖慢它自己。跨岛的先后、传送和全局命令反馈会比精确模式晚几刻，天气的随机序列和官方不同。关闭 = 整个世界一个岛；关闭并且 tick 线程数设成 0 就是精确模式，和官方逐位一致，所有对拍和探针都显式选它。",
+    hint: "缺省打开：每名玩家附近的同类生物不超过官方的上限，玩家扎堆或分散时刷怪都比较均匀。关掉只剩官方的全局上限（全服按刷怪区块数算一个总数）。",
   },
   {
     key: "logLevel",
@@ -621,32 +463,7 @@ export const FIELDS: readonly SettingField[] = [
       { value: "debug", label: "DEBUG" },
       { value: "trace", label: "TRACE" },
     ],
-    hint: "控制台（这个界面和终端）按这个级别记，缺省 INFO。设成 DEBUG / TRACE 才能看到岛 tick 各阶段、区块交付、Director 回执、存档 IO 的细日志；RUST_LOG 环境变量设了就盖过这里。",
-  },
-  {
-    key: "logFileLevel",
-    group: "logging",
-    fileKey: "log_file_level",
-    label: "文件日志级别",
-    control: "select",
-    options: [
-      { value: "", label: "同日志级别" },
-      { value: "error", label: "ERROR" },
-      { value: "warn", label: "WARN" },
-      { value: "info", label: "INFO" },
-      { value: "debug", label: "DEBUG" },
-      { value: "trace", label: "TRACE" },
-    ],
-    hint: "logs/latest.log 单独的级别，缺省和日志级别一样。想让控制台保持清爽、出问题时文件里又有细节，就把这里设成 DEBUG；TRACE 每刻每个岛都会写好几行，只在排查时短时间打开。",
-  },
-  {
-    key: "logFilter",
-    group: "logging",
-    fileKey: "log_filter",
-    label: "日志过滤",
-    control: "text",
-    wide: true,
-    hint: "追加的 EnvFilter 指令，按模块细调级别，例如 mc_bamboo_game::director_host=trace。和日志级别一起拼成过滤指令；缺省留空，RUST_LOG 环境变量优先。",
+    hint: "控制台（这个界面和终端）和 logs/latest.log 按这个级别记，缺省 INFO。排查问题时才设成 DEBUG / TRACE，日志会多很多；RUST_LOG 环境变量设了就盖过这里。",
   },
 ];
 
