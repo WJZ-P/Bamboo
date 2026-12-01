@@ -559,3 +559,55 @@ fn a_pearl_in_the_nether_is_ticketed_in_the_nether() {
         "珍珠票挂错维度没有被抓到"
     );
 }
+
+/// 缺省配置（多岛、混合驱动、计算池、存档）下玩家进下界再回来：人到了下界的岛上、收到下界
+/// 落点的区块，回来以后在主世界、连接没断。
+///
+/// With the default setup (islands, hybrid drive, compute pool, saving) a
+/// player goes to the nether and back: lands on a nether island, receives
+/// the chunk under the landing, returns to the overworld, and stays connected.
+#[test]
+fn a_round_trip_works_with_the_default_setup() {
+    let root = std::env::temp_dir().join(format!(
+        "bamboo-dimension-round-trip-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut server = Harness::new_islands_hybrid_with_save(2, &root, 2, 2, false);
+    let client = server.join_and_settle("Kitten");
+    player_mut(&mut server, client.id).permission_level = 4;
+    client.take_frames();
+    server.request(
+        &client,
+        PlayRequest::unsigned_command(
+            "execute in minecraft:the_nether run tp @s 8.5 100 8.5".to_owned(),
+        ),
+    );
+    let mut nether_chunk = false;
+    for _ in 0..200 {
+        server.tick();
+        server.acknowledge_batch(&client, 64.0);
+        let frames = client.take_frames();
+        nether_chunk |= super::tests::received_chunks(&frames).contains(&ChunkPos::new(0, 0))
+            && server.world.islands.island_of_player(client.id).map(dim_of) == Some(DimId::Nether);
+        if nether_chunk {
+            break;
+        }
+    }
+    assert!(!client.is_closed(), "连接没断");
+    assert_eq!(dim_of_player(&server, client.id), DimId::Nether);
+    assert!(nether_chunk, "收到下界落点的区块");
+    server.request(
+        &client,
+        PlayRequest::unsigned_command(
+            "execute in minecraft:overworld run tp @s 0.5 -60 0.5".to_owned(),
+        ),
+    );
+    for _ in 0..20 {
+        server.tick();
+    }
+    assert!(!client.is_closed(), "连接没断");
+    assert_eq!(dim_of_player(&server, client.id), DimId::Overworld);
+    server.shut_down();
+    let _ = std::fs::remove_dir_all(&root);
+}
