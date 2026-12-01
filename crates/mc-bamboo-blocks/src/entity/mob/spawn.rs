@@ -433,6 +433,18 @@ fn spawn_egg_with(
         });
         return uid;
     }
+    if matches!(kind, MobType::Hoglin | MobType::Zoglin) {
+        // 疣猪兽的叫声看所在维度会不会僵尸化（`isConverting`），先从世界读好。
+        // The hoglin's voice depends on whether the dimension zombifies it (`isConverting`),
+        // read from the world first.
+        let zombify = crate::entity::ctx::BlockView::dimension(&*world)
+            .attributes
+            .piglins_zombify;
+        world.with_entity_mut(uid, &mut |entity| {
+            entity.with_mob(|me, mob| super::hoglin::play_ambient_sound(me, mob, zombify));
+        });
+        return uid;
+    }
     world.with_entity_mut(uid, &mut |entity| {
         entity.with_mob(living::play_ambient_sound);
     });
@@ -683,6 +695,10 @@ fn finalize_spawn_in_group(
     }
     if kind == MobType::ZombieVillager {
         super::zombie_villager::finalize_spawn(world, entity, reason, group);
+        return;
+    }
+    if matches!(kind, MobType::Hoglin | MobType::Zoglin) {
+        super::hoglin::finalize_spawn(entity, world.random(), group);
         return;
     }
     let biome = world.biome_id(entity.block_position());

@@ -924,7 +924,18 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             }
             // `Entity.makeSound` 遇到空的叫声直接返回，也不取音高的两个随机数。
             // `Entity.makeSound` returns on a null sound without drawing the pitch.
-            let Some(sound) = ambient_voice(me, mob) else {
+            // 疣猪兽的叫声要看所在维度会不会僵尸化，从这里把视图带进去。
+            // The hoglin's voice depends on whether the dimension zombifies it, so the
+            // view is passed in here.
+            let voice = if matches!(
+                mob.mob_type,
+                super::MobType::Hoglin | super::MobType::Zoglin
+            ) {
+                super::hoglin::ambient_sound(mob, super::hoglin::is_converting(mob, ctx.blocks()))
+            } else {
+                ambient_voice(me, mob)
+            };
+            let Some(sound) = voice else {
                 return;
             };
             let pitch = voice_pitch(me, mob);
@@ -969,6 +980,12 @@ fn ambient_voice(me: &Entity, mob: &Mob) -> Option<&'static str> {
         // `Sniffer.getAmbientSound`：挖掘 / 搜寻时不叫。
         // `Sniffer.getAmbientSound`: silent while digging or searching.
         super::MobType::Sniffer => super::sniffer::ambient_voice(mob),
+        // 没有世界视图时按上一刻有没有在数僵尸化刻数判断是不是在转化。
+        // Without a level view, whether it was counting zombification ticks last tick
+        // stands in for `isConverting`.
+        super::MobType::Hoglin | super::MobType::Zoglin => {
+            super::hoglin::ambient_sound(mob, mob.hoglin.time_in_overworld > 0)
+        }
         // `Breeze.playAmbientSound` 覆写了 `Mob.playAmbientSound`：着地且有目标时直接返回，
         // 否则 `level.playLocalSound(...)`（服务端空操作）。所以从不取音高、不发声音包。
         // `Breeze.playAmbientSound` overrides `Mob.playAmbientSound`: it returns early when
@@ -1473,6 +1490,14 @@ fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 /// `Animal.aiStep` → `AgeableMob.aiStep` → `Mob.aiStep` → `LivingEntity.aiStep`。
 fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: ThrottlePlan) {
     mob.needs_sync = std::mem::take(&mut mob.knockback_sync);
+    // `Hoglin.aiStep` / `Zoglin.aiStep`：先把攻击动画减一，再走父类。
+    // `Hoglin.aiStep` / `Zoglin.aiStep`: count the attack animation down before `super`.
+    if matches!(
+        mob.mob_type,
+        super::MobType::Hoglin | super::MobType::Zoglin
+    ) {
+        super::hoglin::ai_step(mob);
+    }
     // `Witch.aiStep` 的喝药段在 `super.aiStep()`（`Monster.aiStep` 的亮度）之前。
     //
     // The potion part of `Witch.aiStep` runs before `super.aiStep()`, which is the
@@ -2127,6 +2152,12 @@ pub(crate) fn set_age(me: &mut Entity, mob: &mut Mob, age: i32) {
         {
             me.position.y += f64::from(old_height) / 2.0 - f64::from(height) / 2.0;
         }
+        if mob.mob_type == super::MobType::Hoglin {
+            // `Hoglin.ageBoundaryReached`：换攻击力（经验按年龄现算）。
+            // `Hoglin.ageBoundaryReached`: swap the attack damage (experience is derived
+            // from the age).
+            super::hoglin::age_boundary_reached(mob);
+        }
         if mob.mob_type == super::MobType::Goat {
             // 山羊的尺寸还看姿势；`ageBoundaryReached` 换攻击力。
             // Goat size also depends on the pose; `ageBoundaryReached` swaps the attack damage.
@@ -2298,8 +2329,14 @@ fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     if mob.mob_type == super::MobType::Blaze {
         super::blaze::custom_server_ai_step(me, mob, ctx);
     }
-    // `Animal.customServerAiStep`。
-    if mob.age != 0 {
+    // `Hoglin.customServerAiStep` 的僵尸化计数每刻都跑；它没有调父类，所以也没有
+    // `Animal.customServerAiStep` 那一句。
+    // The zombification count of `Hoglin.customServerAiStep` runs every tick; it does not
+    // call its superclass, so `Animal.customServerAiStep` is skipped too.
+    if mob.mob_type == super::MobType::Hoglin {
+        super::hoglin_ai::tick_conversion(me, mob, ctx);
+    } else if mob.age != 0 {
+        // `Animal.customServerAiStep`。
         mob.in_love = 0;
     }
     // 官方 `moveControl.tick` / `lookControl.tick` / `jumpControl.tick` 用字段：借导航时
@@ -2500,6 +2537,12 @@ fn tick_brains(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, decision
     if mob.mob_type == super::MobType::Allay {
         // `Allay.customServerAiStep`：振动到达、大脑、活动重选。
         super::allay::custom_server_ai_step(me, mob, ctx, decision_gap);
+    }
+    if mob.mob_type == super::MobType::Hoglin {
+        super::hoglin_ai::hoglin_custom_server_ai_step(me, mob, ctx);
+    }
+    if mob.mob_type == super::MobType::Zoglin {
+        super::hoglin_ai::zoglin_custom_server_ai_step(me, mob, ctx);
     }
 }
 
@@ -3667,6 +3710,19 @@ pub(crate) fn hurt_server(
     if mob.mob_type == super::MobType::ArmorStand {
         return super::armor_stand::hurt_server(me, mob, ctx, source, amount);
     }
+    // `Hoglin.hurtServer` / `Zoglin.hurtServer`：父类打中了、来源是活体，再记仇。
+    // `Hoglin.hurtServer` / `Zoglin.hurtServer`: after a landed hit from a living source,
+    // react to the attacker.
+    if matches!(
+        mob.mob_type,
+        super::MobType::Hoglin | super::MobType::Zoglin
+    ) {
+        let hurt = living_hurt_server(me, mob, ctx, source, amount);
+        if hurt && source.living_attacker().is_some() {
+            super::hoglin_ai::after_hurt(me, mob, ctx, &source);
+        }
+        return hurt;
+    }
     living_hurt_server(me, mob, ctx, source, amount)
 }
 
@@ -4571,6 +4627,30 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         }
         if by_player && drops {
             let amount = mob.cube.size;
+            ctx.emit(Command::AwardDeathExperience { amount }, me);
+        }
+        return;
+    }
+    // `Hoglin`：`LivingEntity.shouldDropLoot` 只让成年掉战利品，`shouldDropExperience`
+    // 恒真、经验是 `xpReward`（成年 5、幼年 3，不取随机数）。`Zoglin` 是 `Monster`：
+    // `Monster.shouldDropLoot` / `shouldDropExperience` 不看幼年，幼年也掉战利品和 5 点经验。
+    // `Hoglin`: `LivingEntity.shouldDropLoot` limits loot to adults, `shouldDropExperience`
+    // is always true with `xpReward` experience (5 adult, 3 baby, no draw). `Zoglin` is a
+    // `Monster`: `Monster.shouldDropLoot` / `shouldDropExperience` ignore age, so babies
+    // drop loot and 5 experience too.
+    if matches!(
+        mob.mob_type,
+        super::MobType::Hoglin | super::MobType::Zoglin
+    ) {
+        mob.events.push(MobEvent::Death);
+        let hoglin = mob.mob_type == super::MobType::Hoglin;
+        animal_death_drops(me, mob, ctx, source, false, (adult || !hoglin) && drops);
+        let amount = if hoglin {
+            super::hoglin::hoglin_experience(mob)
+        } else {
+            mob.mob_type.xp_reward()
+        };
+        if by_player && drops && amount > 0 {
             ctx.emit(Command::AwardDeathExperience { amount }, me);
         }
         return;

@@ -5921,6 +5921,11 @@ pub(super) fn walk_target_value(mob: &Mob, view: &dyn BlockView, pos: BlockPos) 
     if mob.mob_type == super::MobType::Turtle {
         return super::turtle::walk_target_value(mob, view, pos);
     }
+    // `Hoglin.getWalkTargetValue`：避开驱避物、偏爱绯红菌岩。
+    // `Hoglin.getWalkTargetValue`: shun repellents, prefer crimson nylium.
+    if mob.mob_type == super::MobType::Hoglin {
+        return super::hoglin::walk_target_value(mob, view, pos);
+    }
     // `Silverfish.getWalkTargetValue`：脚下是宿主方块给 10，否则走怪物那一支。
     // `Silverfish.getWalkTargetValue`: ten over a host block, else the monster branch.
     if mob.mob_type == super::MobType::Silverfish

@@ -62,12 +62,9 @@ pub enum AvoidClass {
     ///
     /// The illusioner the wandering trader avoids.
     Illusioner,
-    /// 官方注册了但 Bamboo 还没建模的僵尸疣猪兽：永远匹配不到，`canUse` 恒假、不取随机数，
-    /// 只占注册顺序。
+    /// 流浪商人躲的僵尸疣猪兽（`AvoidEntityGoal(Zoglin.class, 10.0F, ...)`）。
     ///
-    /// The zoglin the wandering trader avoids that Bamboo does not model yet: never
-    /// matched, `canUse` is always false and draws nothing; it only keeps the
-    /// registration order.
+    /// The zoglin the wandering trader avoids.
     Zoglin,
 }
 
@@ -89,7 +86,7 @@ impl AvoidClass {
             Self::Evoker => kind == MobType::Evoker,
             Self::Vex => kind == MobType::Vex,
             Self::Illusioner => kind == MobType::Illusioner,
-            Self::Zoglin => false,
+            Self::Zoglin => kind == MobType::Zoglin,
         }
     }
 }

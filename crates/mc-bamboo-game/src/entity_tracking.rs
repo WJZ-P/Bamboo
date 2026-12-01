@@ -1771,6 +1771,11 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
             _ => {}
         }
     }
+    if kind == mc_bamboo_blocks::entity::mob::MobType::Hoglin
+        && index == mc_bamboo_protocol::packet::play::HOGLIN_IMMUNE_TO_ZOMBIFICATION
+    {
+        return EntityData::HoglinImmuneToZombification(false);
+    }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Goat {
         use mc_bamboo_data::entity_types as facts;
         match index {
@@ -2555,6 +2560,14 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         };
         if mob.golem_flags != default {
             out.push(EntityData::GolemFlags(mob.golem_flags));
+        }
+        return out;
+    }
+    if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Hoglin {
+        // 疣猪兽的 18 是免疫僵尸化，缺省假。
+        // A hoglin's 18 is the zombification immunity, false by default.
+        if mob.hoglin_immune_to_zombification {
+            out.push(EntityData::HoglinImmuneToZombification(true));
         }
         return out;
     }

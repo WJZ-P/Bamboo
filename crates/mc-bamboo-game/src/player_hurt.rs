@@ -247,7 +247,7 @@ pub(crate) fn hurt_player_by_mob(
 /// 玩家的击退抗性：直接从属性表读 `Attributes.KNOCKBACK_RESISTANCE`。
 ///
 /// The player's knockback resistance from `Attributes.KNOCKBACK_RESISTANCE`.
-fn knockback_resistance(player: &Player) -> f64 {
+pub(crate) fn knockback_resistance(player: &Player) -> f64 {
     player
         .attributes
         .value(mc_bamboo_data::registries::attribute::KNOCKBACK_RESISTANCE)

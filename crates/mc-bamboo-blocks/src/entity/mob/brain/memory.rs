@@ -174,6 +174,20 @@ pub enum MemoryType {
     LikedPlayer,
     LikedNoteblockPosition,
     LikedNoteblockCooldownTicks,
+    /// 疣猪兽的记忆（`HoglinSpecificSensor` 和 `HoglinAi`），猪灵也读其中几项
+    /// （驱避物、成年猪灵 / 疣猪兽计数、`avoid_target`）。官方都用 `register(name)`，
+    /// 没有编解码器、不进存档。追加在末尾，不改既有下标。
+    ///
+    /// The hoglin's memories (`HoglinSpecificSensor` and `HoglinAi`); piglins read some
+    /// of them too (the repellent, the adult piglin / hoglin counts, `avoid_target`). All
+    /// are `register(name)` without a codec, so none is saved. Appended last.
+    NearestRepellent,
+    Pacified,
+    AvoidTarget,
+    NearestVisibleAdultPiglin,
+    NearestVisibleAdultHoglins,
+    VisibleAdultPiglinCount,
+    VisibleAdultHoglinCount,
 }
 
 impl MemoryType {
@@ -181,11 +195,11 @@ impl MemoryType {
     ///
     /// The number of memory types: the length of the slot table.
     /// 51 个基础 + 15 个监守者 + 4 个嗅探兽（`sniff_cooldown` 两边共用，只算一次）
-    /// + 3 个铜傀儡搬运记忆 + 8 个旋风人 + 3 个悦灵。
+    /// + 3 个铜傀儡搬运记忆 + 8 个旋风人 + 3 个悦灵 + 7 个疣猪兽。
     ///
     /// 51 base + 15 warden + 4 sniffer (`sniff_cooldown` is shared, counted once)
-    /// + 3 copper golem transport + 8 breeze + 3 allay memories.
-    pub const COUNT: usize = 84;
+    /// + 3 copper golem transport + 8 breeze + 3 allay + 7 hoglin memories.
+    pub const COUNT: usize = 91;
 
     /// 全部种类，按枚举顺序。
     ///
@@ -275,6 +289,13 @@ impl MemoryType {
         Self::LikedPlayer,
         Self::LikedNoteblockPosition,
         Self::LikedNoteblockCooldownTicks,
+        Self::NearestRepellent,
+        Self::Pacified,
+        Self::AvoidTarget,
+        Self::NearestVisibleAdultPiglin,
+        Self::NearestVisibleAdultHoglins,
+        Self::VisibleAdultPiglinCount,
+        Self::VisibleAdultHoglinCount,
     ];
 
     /// 官方注册名（不带命名空间）。
@@ -366,6 +387,13 @@ impl MemoryType {
             Self::LikedPlayer => "liked_player",
             Self::LikedNoteblockPosition => "liked_noteblock",
             Self::LikedNoteblockCooldownTicks => "liked_noteblock_cooldown_ticks",
+            Self::NearestRepellent => "nearest_repellent",
+            Self::Pacified => "pacified",
+            Self::AvoidTarget => "avoid_target",
+            Self::NearestVisibleAdultPiglin => "nearest_visible_adult_piglin",
+            Self::NearestVisibleAdultHoglins => "nearest_visible_adult_hoglins",
+            Self::VisibleAdultPiglinCount => "visible_adult_piglin_count",
+            Self::VisibleAdultHoglinCount => "visible_adult_hoglin_count",
         }
     }
 

@@ -1960,6 +1960,15 @@ pub trait Level: LevelSideState + LevelEntities {
         false
     }
 
+    /// 玩家这一刻的 `KNOCKBACK_RESISTANCE` 属性值（疣猪兽顶飞读它）。`None` 表示这一层
+    /// 读不到，按 0 算。
+    ///
+    /// The player's current `KNOCKBACK_RESISTANCE` attribute value (read by the hoglin's
+    /// throw). `None` means this level cannot tell, which counts as 0.
+    fn player_knockback_resistance_now(&self, _target: crate::entity::EntityUid) -> Option<f64> {
+        None
+    }
+
     /// 精确驱动当场给玩家加一次 `Entity.push(dx, dy, dz)`（音波命中）。
     fn push_player_now(
         &mut self,

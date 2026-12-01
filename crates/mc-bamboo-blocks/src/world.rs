@@ -4587,6 +4587,15 @@ impl<'a> World<'a> {
         self.level.put_entity(entity);
     }
 
+    /// 玩家的 `KNOCKBACK_RESISTANCE`；这一层读不到时按 0。
+    ///
+    /// The player's `KNOCKBACK_RESISTANCE`; 0 when this level cannot tell.
+    pub fn player_knockback_resistance(&self, target: crate::entity::EntityUid) -> f64 {
+        self.level
+            .player_knockback_resistance_now(target)
+            .unwrap_or(0.0)
+    }
+
     /// `Entity.push(dx, dy, dz)` 对玩家：精确驱动当场改速度并发包，否则延后。
     pub fn push_player(&mut self, target: crate::entity::EntityUid, push: Vec3) {
         if !(push.x.is_finite() && push.y.is_finite() && push.z.is_finite()) {

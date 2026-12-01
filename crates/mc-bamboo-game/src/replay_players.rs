@@ -256,6 +256,16 @@ impl ReplayPlayers {
         self.motion_packet.take()
     }
 
+    /// 玩家的 `KNOCKBACK_RESISTANCE` 属性值（疣猪兽顶飞读它），没这个人时是 `None`。
+    ///
+    /// The player's `KNOCKBACK_RESISTANCE` (read by the hoglin's throw); `None` if absent.
+    pub fn knockback_resistance(&self, target: EntityUid) -> Option<f64> {
+        self.region
+            .players
+            .get(&PlayerId(target))
+            .map(crate::player_hurt::knockback_resistance)
+    }
+
     /// 生物给玩家的额外击退：`LivingEntity.knockback(strength, dx, dz)`。
     pub fn knock_back(&mut self, target: EntityUid, strength: f64, dx: f64, dz: f64) {
         let sent = {

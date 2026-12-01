@@ -1667,6 +1667,13 @@ impl Level for MobLevel {
         Some(game.apply_item_blocking(target, source, amount, &self.random))
     }
 
+    fn player_knockback_resistance_now(
+        &self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+    ) -> Option<f64> {
+        self.game.as_ref()?.knockback_resistance(target)
+    }
+
     fn push_player_now(
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,

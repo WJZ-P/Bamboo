@@ -640,8 +640,19 @@ pub(super) fn animal_interact(
     // `HappyGhast.canFallInLove()` 恒假（成年不繁殖也不求爱）。
     // `Turtle.canFallInLove`: no love while carrying an egg;
     // `HappyGhast.canFallInLove()` is always false (adults never breed).
+    // `Hoglin.canFallInLove`：被驱避物安抚（`PACIFIED`）时不求爱。
+    // `Hoglin.canFallInLove`: no love while pacified by a repellent (`PACIFIED`).
     let can_fall_in_love = mob.mob_type != MobType::HappyGhast
-        && (mob.mob_type != MobType::Turtle || !mob.turtle.has_egg);
+        && (mob.mob_type != MobType::Turtle || !mob.turtle.has_egg)
+        && !super::hoglin::is_pacified(mob);
+    // `Hoglin.mobInteract`：父类的结果消耗了动作就 `setPersistenceRequired`。
+    // `Hoglin.mobInteract`: `setPersistenceRequired` whenever the superclass consumed it.
+    if mob.mob_type == MobType::Hoglin
+        && ((age == 0 && mob.in_love <= 0 && can_fall_in_love)
+            || (mob.is_baby() && !mob.age_locked))
+    {
+        mob.persistence_required = true;
+    }
     // `Axolotl.usePlayerItem`：热带鱼桶喂完换成水桶（创造模式手里不变）。
     // `Axolotl.usePlayerItem`: the tropical fish bucket turns into a water bucket
     // (creative keeps the bucket).

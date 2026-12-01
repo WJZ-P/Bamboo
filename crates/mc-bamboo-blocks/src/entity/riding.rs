@@ -194,6 +194,12 @@ fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
         // `EntityTypes.NAUTILUS` / `ZOMBIE_NAUTILUS` register
         // `passengerAttachments(1.1375F)`.
         MobType::Nautilus | MobType::ZombieNautilus => (0.0, 1.137_500_047_683_715_8, 0.0),
+        // `Hoglin` / `Zoglin.BABY_DIMENSIONS` 的乘客点是 (0, 0.875, 0)；成年是
+        // `EntityTypes.HOGLIN` / `ZOGLIN` 的 `passengerAttachments(1.49375F)`。
+        // `BABY_DIMENSIONS` attach passengers at (0, 0.875, 0); adults use
+        // `passengerAttachments(1.49375F)` from `EntityTypes.HOGLIN` / `ZOGLIN`.
+        MobType::Hoglin | MobType::Zoglin if mob.baby => (0.0, 0.875, 0.0),
+        MobType::Hoglin | MobType::Zoglin => (0.0, f64::from(1.493_75_f32), 0.0),
         // `EntityTypes.GHAST` 的 `passengerAttachments(4.0625F)`。
         // `EntityTypes.GHAST` registers `passengerAttachments(4.0625F)`.
         MobType::Ghast => (0.0, 4.0625, 0.0),
