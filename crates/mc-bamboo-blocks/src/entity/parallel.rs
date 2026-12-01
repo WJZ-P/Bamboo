@@ -644,6 +644,10 @@ impl BlockView for ParallelBlockView<'_> {
         self.inner.for_each_player(visit)
     }
 
+    fn player_by_uid(&self, uid: EntityUid) -> Option<PlayerView> {
+        self.inner.player_by_uid(uid)
+    }
+
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
         self.inner.entity_team(uuid)
     }
