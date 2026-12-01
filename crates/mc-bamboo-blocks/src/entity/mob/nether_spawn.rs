@@ -140,6 +140,23 @@ impl MonsterSpawnLight {
         light_test: LightTest::Constant(15),
         block_light_limit: 0,
     };
+
+    /// 从维度事实表里的 `MonsterSettings` 取，等维度接进刷怪时用它代替上面的常数。
+    ///
+    /// Read from the `MonsterSettings` of a dimension fact table; the spawner switches
+    /// to this instead of the constants above once dimensions reach spawning.
+    pub const fn of(facts: &mc_bamboo_data::dimension::DimensionFacts) -> Self {
+        let light_test = match facts.monster_spawn_light {
+            mc_bamboo_data::dimension::LightTest::Constant(value) => LightTest::Constant(value),
+            mc_bamboo_data::dimension::LightTest::Uniform { min, max } => {
+                LightTest::Uniform(min, max)
+            }
+        };
+        Self {
+            light_test,
+            block_light_limit: facts.monster_spawn_block_light_limit,
+        }
+    }
 }
 
 /// `Monster.isDarkEnoughToSpawn`：天空光大于 `nextInt(32)` 不刷；方块光上限小于 15 时方块光
@@ -213,6 +230,27 @@ mod tests {
             }
         ));
         assert!(!below_read);
+    }
+
+    /// 三份常数和维度事实表（官方注册表导出的 `MonsterSettings`）一致。
+    ///
+    /// The three constants match the dimension fact tables exported from the vanilla
+    /// registries.
+    #[test]
+    fn light_constants_match_the_dimension_facts() {
+        use mc_bamboo_data::dimension;
+        assert_eq!(
+            MonsterSpawnLight::of(&dimension::OVERWORLD),
+            MonsterSpawnLight::OVERWORLD
+        );
+        assert_eq!(
+            MonsterSpawnLight::of(&dimension::NETHER),
+            MonsterSpawnLight::NETHER
+        );
+        assert_eq!(
+            MonsterSpawnLight::of(&dimension::END),
+            MonsterSpawnLight::END
+        );
     }
 
     /// 主世界的 `uniform(0, 7)` 等于 `nextInt(8)`；下界常数 7 不取数、不看方块光。
