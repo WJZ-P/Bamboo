@@ -712,6 +712,21 @@ pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
     }
 }
 
+/// 玩家换维度（官方 `removePlayerImmediately(CHANGED_DIMENSION)` 里 `TrackedEntity.broadcastRemoved`）：
+/// 看得见他的人收到 `remove_entities`，两个方向的配对都清掉；他自己不收任何移除包（客户端
+/// 收到重生包时已经丢了旧维度的全部实体）。
+///
+/// A player changing dimension (vanilla `removePlayerImmediately(CHANGED_DIMENSION)`,
+/// `TrackedEntity.broadcastRemoved`): viewers get `remove_entities` and both
+/// directions of pairing are cleared; the player gets no removal packets (the
+/// client dropped every old entity on the respawn packet).
+pub(crate) fn on_change_dimension(region: &mut Region, id: PlayerId) {
+    on_leave(region, id);
+    if let Some(player) = region.players.get_mut(&id) {
+        player.sync.seen_by.clear();
+    }
+}
+
 /// 给看得见这名玩家的人发一次 `swing_animation`，不发给玩家自己。`entities.md` 第 9 节。
 /// 右键方块成功时 `interaction` 也调用它。
 pub(crate) fn broadcast_swing(region: &mut Region, id: PlayerId, hand: Hand) {

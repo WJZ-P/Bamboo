@@ -60,6 +60,7 @@ mod container_loot;
 mod datapack;
 mod debug_stick;
 pub mod diagnostics;
+mod dimension_change;
 mod director_host;
 mod director_thread;
 mod drops;
@@ -410,7 +411,10 @@ pub fn replay_health_save(
     player.health.food.exhaustion = exhaustion;
     // 1b：`dead` / `LastDeathLocation` 的运行时存档往返。
     player.dead = health <= 0.0;
-    player.last_death_location = Some(mc_bamboo_core::BlockPos::new(-17, -60, 29));
+    player.last_death_location = Some((
+        mc_bamboo_core::DimId::Overworld,
+        mc_bamboo_core::BlockPos::new(-17, -60, 29),
+    ));
     let data = player_save::runtime_player_data(&player);
     let mut restored = player::Player::new(
         inbound::PlayerId(1),
@@ -1797,7 +1801,9 @@ impl PlayerLifeStep {
             score: player.score,
             dead: player.dead,
             death_time: player.health.death_time,
-            last_death: player.last_death_location.map(|pos| [pos.x, pos.y, pos.z]),
+            last_death: player
+                .last_death_location
+                .map(|(_, pos)| [pos.x, pos.y, pos.z]),
             seed: player.random.state(),
         }
     }
@@ -3951,4 +3957,219 @@ pub fn replay_soul_speed_sync_packet(omit_soul_speed: bool) -> Vec<u8> {
         }
     }
     Vec::new()
+}
+
+/// 换维度对拍的一个场景：玩家从 `from` 的 `start` 传送到 `to` 的 `position`（`yaw` / `pitch`），
+/// `raining` 时目标维度在下雨，`entered_nether` 是出发前记着的进下界的位置，`effect` 给一个
+/// 生效中的效果（注册表编号）。
+///
+/// One dimension-change oracle scene: a player teleported from `start` in
+/// `from` to `position` in `to`.
+#[cfg(feature = "oracle-samples")]
+#[derive(Debug, Clone)]
+pub struct DimensionChangeScene {
+    pub from: mc_bamboo_core::DimId,
+    pub to: mc_bamboo_core::DimId,
+    pub start: [f64; 3],
+    pub position: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub raining: bool,
+    pub entered_nether: Option<[f64; 3]>,
+    pub effect: Option<i32>,
+}
+
+/// 换维度对拍的 Bamboo 一侧：发给玩家的帧（包编号 + 包体）、到达以后记着的进下界的位置、
+/// 上次发送的经验（-1 表示下一刻重发）、触发的进度事件名。
+///
+/// Bamboo's side of a dimension-change scene: the frames sent to the player
+/// (packet id + body), the entered-nether position afterwards, the last sent
+/// experience (-1 means resent next tick) and the advancement events fired.
+#[cfg(feature = "oracle-samples")]
+#[derive(Debug, Clone)]
+pub struct DimensionChangeSample {
+    pub frames: Vec<Vec<u8>>,
+    pub entered_nether: Option<[f64; 3]>,
+    pub last_sent_exp: i32,
+    pub triggers: Vec<String>,
+}
+
+/// 在两个裸 `Region` 上照正式路径跑一次换维度（[`dimension_change::depart`]、把玩家挪进目标
+/// 维度的 `Region`、[`dimension_change::arrive`]），抓下发给这名玩家的帧。
+///
+/// Run one dimension change on two bare `Region`s through the production
+/// path and capture the frames sent to the player.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_dimension_change(scene: &DimensionChangeScene) -> DimensionChangeSample {
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+    use std::sync::{Arc, Mutex};
+    use uuid::Uuid;
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl inbound::PlayerSink for Capture {
+        fn send(&mut self, frames: outgoing::Outgoing) -> bool {
+            self.0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(frames.to_raw_bytes());
+            true
+        }
+        fn close(&mut self) {}
+    }
+    let in_dim = |dim: mc_bamboo_core::DimId| {
+        let mut region = region::Region::new(2, 20, false);
+        // 官方假世界是普通（噪声）世界：主世界海平面 63，下界 32。
+        // The official fake world is a normal (noise) world: sea level 63 in
+        // the overworld, 32 in the nether.
+        region.global.world_gen.level_type = world_options::LevelType::Normal;
+        region.dim = dim;
+        region.facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
+        region
+    };
+    let id = inbound::PlayerId(1 << 24);
+    let [x, y, z] = scene.start;
+    let mut player = player::Player::new(
+        id,
+        Uuid::from_u128(0x0000_0000_0000_0001_0000_0000_0000_0002),
+        "Oracle0".to_owned(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(x, y, z),
+    );
+    player.dim = scene.from;
+    player.permission_level = 2;
+    player.entered_nether_position = scene.entered_nether.map(|[x, y, z]| Vec3::new(x, y, z));
+    if let Some(effect) = scene.effect {
+        let _ = player
+            .effects
+            .add(mc_bamboo_blocks::entity::mob::effects::EffectInstance::new(
+                effect, 600,
+            ));
+    }
+    let capture = Capture::default();
+    let mut source = in_dim(scene.from);
+    source.links.add(id, Box::new(capture.clone()));
+    source.insert_player(player);
+    dimension_change::depart(&mut source, id);
+    let mut player = source.players.remove(&id).expect("刚放进去");
+    source.player_grid.remove(id);
+    let mut target = in_dim(scene.to);
+    if scene.raining {
+        target.global.weather.raining = true;
+        target.global.weather.rain_level = 1.0;
+        target.global.weather.o_rain_level = 1.0;
+    }
+    target.links.add(id, Box::new(capture.clone()));
+    player.last_sent_exp = 0;
+    target.insert_player(player);
+    let [x, y, z] = scene.position;
+    dimension_change::arrive(
+        &mut target,
+        id,
+        scene.from,
+        Vec3::new(x, y, z),
+        scene.yaw,
+        scene.pitch,
+    );
+    target.links.flush();
+    let bytes = std::mem::take(&mut *capture.0.lock().unwrap_or_else(|p| p.into_inner()));
+    let mut rest = bytes.as_slice();
+    let mut frames = Vec::new();
+    while let Ok(Some(bounds)) =
+        mc_bamboo_protocol::frame::find_frame(rest, mc_bamboo_protocol::frame::MAX_FRAME_LEN)
+    {
+        let end = bounds.header_len + bounds.payload_len;
+        frames.push(rest[bounds.header_len..end].to_vec());
+        rest = &rest[end..];
+    }
+    let player = &target.players[&id];
+    DimensionChangeSample {
+        frames,
+        entered_nether: player
+            .entered_nether_position
+            .map(|pos| [pos.x, pos.y, pos.z]),
+        last_sent_exp: player.last_sent_exp,
+        triggers: target
+            .pending_triggers
+            .iter()
+            .map(|event| event.trigger.to_owned())
+            .collect(),
+    }
+}
+
+/// 重生点对拍的一个场景：维度 `dim` 里 `pos` 处放 `block`（状态编号），`floor` 是它下面和
+/// 四周一圈的地板；按 `forced` / `consume` 找重生位置。
+///
+/// One respawn-point oracle scene.
+#[cfg(feature = "oracle-samples")]
+#[derive(Debug, Clone)]
+pub struct RespawnSpotScene {
+    pub dim: mc_bamboo_core::DimId,
+    pub pos: [i32; 3],
+    pub block: u32,
+    /// 床的另一半（状态编号和位置），没有时 `None`。
+    pub other: Option<(u32, [i32; 3])>,
+    pub floor: u32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub forced: bool,
+    pub consume: bool,
+}
+
+/// 照 `ServerPlayer.findRespawnAndUseSpawnBlock` 在一个裸 `Region` 上找重生位置，返回
+/// （位置和朝向，找完以后那一格的状态编号）。
+///
+/// `ServerPlayer.findRespawnAndUseSpawnBlock` on a bare `Region`: the
+/// position and facing found, and the block state left at the point.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_respawn_spot(scene: &RespawnSpotScene) -> (Option<([f64; 3], f32, f32)>, u32) {
+    use mc_bamboo_core::BlockPos;
+
+    let facts = mc_bamboo_data::dimension::DimensionFacts::of(scene.dim);
+    let mut region = region::Region::new(2, 20, false);
+    region.dim = scene.dim;
+    region.facts = facts;
+    // 无限模式、空模板的区块存储：哪儿都「加载着」，只有放进去的方块。
+    // An infinite store over an empty template: everything is "loaded" and
+    // only the placed blocks exist.
+    region.chunks = mc_bamboo_world::store::ChunkStore::new_in(
+        mc_bamboo_world::chunk::Chunk::empty_in(mc_bamboo_world::LevelHeight::of(facts), 0),
+        facts.has_skylight,
+    );
+    let [x, y, z] = scene.pos;
+    let pos = BlockPos::new(x, y, z);
+    for dx in -2..=2 {
+        for dz in -2..=2 {
+            region.chunks.set_block(pos.offset(dx, -1, dz), scene.floor);
+        }
+    }
+    region.chunks.set_block(pos, scene.block);
+    if let Some((state, [x, y, z])) = scene.other {
+        region.chunks.set_block(BlockPos::new(x, y, z), state);
+    }
+    let spot = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        mc_bamboo_blocks::respawn::find_respawn(
+            &mut world,
+            pos,
+            scene.yaw,
+            scene.pitch,
+            scene.forced,
+            scene.consume,
+        )
+    };
+    let after = region.chunks.block(pos).unwrap_or(0);
+    (
+        spot.map(|spot| {
+            (
+                [spot.position.x, spot.position.y, spot.position.z],
+                spot.yaw,
+                spot.pitch,
+            )
+        }),
+        after,
+    )
 }

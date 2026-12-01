@@ -46,6 +46,12 @@ pub(crate) struct Source {
     /// islands each island keeps the global writes of such sources; any other source's
     /// writes are kept by the primary island only (see `exec::keeps_global`).
     pub island_bound: bool,
+    /// `CommandSourceStack.getLevel()` 和岛的维度不同时是那个维度（`/execute in` 换过）；
+    /// `None` 就是这个岛的维度。
+    ///
+    /// `CommandSourceStack.getLevel()` when it differs from the island's
+    /// dimension (changed by `/execute in`); `None` is the island's own.
+    pub dim: Option<mc_bamboo_core::DimId>,
 }
 
 /// 执行者自己这个实体。玩家 ID 和非玩家实体 ID 都从 1 和 `FIRST_ENTITY_ID` 起，
@@ -117,6 +123,7 @@ pub(crate) fn of(region: &Region, id: PlayerId) -> Source {
             eye_height: 0.0,
             entity: None,
             island_bound: false,
+            dim: None,
         }
     } else {
         let (position, yaw, pitch) = region
@@ -132,6 +139,7 @@ pub(crate) fn of(region: &Region, id: PlayerId) -> Source {
             eye_height: 0.0,
             entity: Some(Entity::Player(id)),
             island_bound: true,
+            dim: None,
         }
     }
 }

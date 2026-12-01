@@ -59,6 +59,10 @@ struct Context {
     ///
     /// See [`source::Source::island_bound`].
     bound: bool,
+    /// 见 [`source::Source::dim`]。
+    ///
+    /// See [`source::Source::dim`].
+    dim: Option<mc_bamboo_core::DimId>,
 }
 
 /// 一个条件算出来的东西。官方的条件分三种：只有真假的（`addConditional`）、
@@ -346,6 +350,7 @@ pub(crate) fn apply_queued_store(
         entity: base.entity,
         permission: source::level(region, source_id),
         bound: base.island_bound || base.entity.is_some(),
+        dim: base.dim,
     };
     let port = GlobalPort::Direct(global);
     let binding = match bind_store(&port, region, parsed, store, context) {
@@ -382,6 +387,7 @@ fn execute(
             entity: base.entity,
             permission: source::level(region, source_id),
             bound: base.island_bound || base.entity.is_some(),
+            dim: base.dim,
         },
         stores: Vec::new(),
     };
@@ -1010,14 +1016,38 @@ fn apply_step(
                 .ok_or_else(|| fail("command.failed"))?;
             Ok(Some(vec![Context { anchor, ..context }]))
         }
+        // 官方 `CommandSourceStack.withLevel`：换到那个维度，位置的 x、z 乘
+        // `DimensionType.getTeleportationScale(旧, 新)`（旧维度的缩放 ÷ 新维度的）。
+        // Official `CommandSourceStack.withLevel`: switch to that dimension and
+        // scale x and z by `DimensionType.getTeleportationScale(old, new)`.
         "in" => {
             let dimension = value("dimension")
                 .and_then(Value::as_str)
                 .ok_or_else(|| fail("command.failed"))?;
-            if dimension != region.facts.key {
+            let Some(target) = mc_bamboo_core::DimId::from_key(dimension) else {
                 return Err(fail("argument.dimension.invalid"));
+            };
+            let current = context.dim.unwrap_or(region.dim);
+            if target == current {
+                return Ok(Some(vec![context]));
             }
-            Ok(Some(vec![context]))
+            #[cfg_attr(not(test), allow(unused_mut))]
+            let mut scale = mc_bamboo_data::dimension::DimensionFacts::of(current).coordinate_scale
+                / mc_bamboo_data::dimension::DimensionFacts::of(target).coordinate_scale;
+            #[cfg(test)]
+            if crate::dimension_change::broken(crate::dimension_change::TransitBreak::NoScale) {
+                scale = 1.0;
+            }
+            let position = Vec3::new(
+                context.position.x * scale,
+                context.position.y,
+                context.position.z * scale,
+            );
+            Ok(Some(vec![Context {
+                position,
+                dim: (target != region.dim).then_some(target),
+                ..context
+            }]))
         }
         "if" | "unless" => conditional(region, parsed, step, context),
         "on" => relation(region, context, layer_branch(parsed, step)),
@@ -1159,7 +1189,7 @@ fn named_condition(
             .map(Verdict::Bool),
         "loaded" => position("pos").map(|pos| Verdict::Bool(chunk_loaded(region, pos))),
         "dimension" => text("dimension")
-            .and_then(|name| dimension_matches(name, region.dim))
+            .and_then(|name| dimension_matches(name, context.dim.unwrap_or(region.dim)))
             .map(Verdict::Bool),
         "predicate" => value("predicate")
             .and_then(Value::as_nbt)
@@ -1749,6 +1779,7 @@ fn base_source(region: &Region, context: Context) -> source::Source {
         },
         entity: context.entity,
         island_bound: context.bound,
+        dim: context.dim,
     }
 }
 

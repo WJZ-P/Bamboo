@@ -165,6 +165,7 @@ import net.minecraft.network.protocol.game.ClientboundPlayerInfoRemovePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundRotateHeadPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundInitializeBorderPacket;
@@ -436,6 +437,7 @@ public final class Probe {
 
     /** M2 会发的全部包。收到别的说明服务端走了规格之外的路径。 */
     private static final Set<String> M2_PACKETS = Set.of(
+            "handleRespawn",
             "handleAddEntity",
             "handleAddObjective",
             "handleSetDisplayObjective",
@@ -942,6 +944,7 @@ public final class Probe {
             section("gamerules", () -> gamerules(kitten));
             section("leaving", () -> leaving(kitten, mochi, late));
             section("world border", () -> worldBorder(kitten, late));
+            section("dimension change", () -> dimensionChange(kitten, late));
 
             section("long running", () -> {
                 await("play: keep-alives and the latency broadcast arrived", JOIN_TIMEOUT_MILLIS, kitten::longRunningDone);
@@ -3366,6 +3369,45 @@ public final class Probe {
         }
 
         /**
+         * 换维度（多维度 D5）：`/execute in minecraft:the_nether run tp` 进下界，客户端收到下界的
+         * 重生包（`dataToKeep = 3`）、落在目标点、收到下界的区块，另一名玩家不再看得到他；再
+         * `/execute in minecraft:overworld run tp` 回到原来的位置，收到主世界的重生包和区块。
+         *
+         * Changing dimension (multi-dimension D5): `/execute in minecraft:the_nether run tp`
+         * gives the client a nether respawn packet (`dataToKeep = 3`), places it at the target
+         * and sends nether chunks while the other player stops seeing it; going back with
+         * `/execute in minecraft:overworld run tp` brings the overworld respawn and chunks.
+         */
+        private void dimensionChange(Join actor, Join observer) throws IOException {
+            Vec3 home = actor.position;
+            int before = actor.respawns;
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket("execute in minecraft:the_nether run tp @s 8.5 100 8.5"));
+            await("dimension: the nether respawn packet arrives", () -> actor.respawns == before + 1);
+            check("dimension: the respawn names the nether", actor.dimension.equals(Level.NETHER) && actor.netherType);
+            check("dimension: a dimension change keeps all data",
+                    actor.lastDataToKeep == ClientboundRespawnPacket.KEEP_ALL_DATA);
+            await("dimension: the client is placed at the nether target",
+                    () -> Math.abs(actor.position.x - 8.5) < 0.01 && Math.abs(actor.position.y - 100.0) < 0.01
+                            && Math.abs(actor.position.z - 8.5) < 0.01);
+            await("dimension: the nether chunk under the player arrives",
+                    () -> actor.chunksSinceRespawn.contains(new ChunkPos(0, 0)));
+            await("dimension: the other player no longer sees the traveller",
+                    () -> !observer.remotes.containsKey(actor.entityId));
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "execute in minecraft:overworld run tp @s %.4f %.4f %.4f", home.x, home.y, home.z)));
+            await("dimension: the overworld respawn packet arrives", () -> actor.respawns == before + 2);
+            check("dimension: the respawn names the overworld", actor.dimension.equals(Level.OVERWORLD));
+            ChunkPos homeChunk = new ChunkPos(net.minecraft.util.Mth.floor(home.x / 16.0),
+                    net.minecraft.util.Mth.floor(home.z / 16.0));
+            await("dimension: the overworld chunk under the player arrives again",
+                    () -> actor.chunksSinceRespawn.contains(homeChunk));
+            await("dimension: the other player sees the traveller again",
+                    () -> observer.remotes.containsKey(actor.entityId));
+        }
+
+        /**
          * 世界边界：管理员用 {@code /worldborder} 改边界，检查广播的六个包用官方编解码读得开、
          * 字段正确；后进服的玩家拿到当前的 {@code initialize_border}；界外放方块被拒。
          *
@@ -3566,6 +3608,17 @@ public final class Probe {
         private ChunkPos spawnChunk = SPAWN_CHUNK;
         private ChunkPos walkTarget = WALK_TARGET;
         private int chunks;
+        /** 现在所在的维度（登录包和重生包给的）。 / The current dimension (login and respawn packets). */
+        net.minecraft.resources.ResourceKey<Level> dimension = Level.OVERWORLD;
+        /** 收到的重生包个数和最后一个的 `dataToKeep`。 / Respawn packets received and the last `dataToKeep`. */
+        int respawns;
+        byte lastDataToKeep = -1;
+        boolean netherType;
+        /** 重生包之后还没收完的 `sendLevelInfo` 事件 / 物品栏。 */
+        boolean levelInfoAfterRespawn;
+        boolean inventoryAfterRespawn;
+        /** 最后一次重生包之后收到的区块。 / Chunks received since the last respawn packet. */
+        final Set<ChunkPos> chunksSinceRespawn = new HashSet<>();
         private int batchTotal;
         private boolean firstChunkChecked;
         private boolean spawnCenterChecked;
@@ -4136,6 +4189,7 @@ public final class Probe {
         private Map<String, Consumer<Object>> playHandlers() {
             Map<String, Consumer<Object>> handlers = new HashMap<>();
             handlers.put("handleLogin", value -> onLogin((ClientboundLoginPacket) value));
+            handlers.put("handleRespawn", value -> onRespawn((ClientboundRespawnPacket) value));
             handlers.put("handleCommands", value -> onCommands((ClientboundCommandsPacket) value));
             handlers.put("handleEntityEvent", value -> onEntityEvent((ClientboundEntityEventPacket) value));
             handlers.put("handleCommandSuggestions", value -> onSuggestions((ClientboundCommandSuggestionsPacket) value));
@@ -4329,6 +4383,27 @@ public final class Probe {
             experiencePackets += 1;
         }
 
+        /**
+         * 官方 `ClientPacketListener.handleRespawn`：换到新维度，丢掉全部区块和实体。
+         *
+         * Vanilla `ClientPacketListener.handleRespawn`: switch to the new dimension and
+         * drop every chunk and entity.
+         */
+        private void onRespawn(ClientboundRespawnPacket packet) {
+            var spawn = packet.commonPlayerSpawnInfo();
+            respawns += 1;
+            dimension = spawn.dimension();
+            netherType = spawn.dimensionType().is(BuiltinDimensionTypes.NETHER);
+            lastDataToKeep = packet.dataToKeep();
+            chunksSinceRespawn.clear();
+            remotes.clear();
+            // 客户端换维度时关掉打开的界面。
+            // The client closes any open screen on a respawn.
+            openContainerId = -1;
+            levelInfoAfterRespawn = true;
+            inventoryAfterRespawn = true;
+        }
+
         private void onPosition(ClientboundPlayerPositionPacket packet) {
             var incoming = packet.change().position();
             var relatives = packet.relatives();
@@ -4498,6 +4573,13 @@ public final class Probe {
         }
 
         private void onGameEvent(ClientboundGameEventPacket packet) {
+            // 重生包之后照 `PlayerList.sendLevelInfo` 再来一轮下雨和开始加载区块的事件。
+            // After a respawn packet `PlayerList.sendLevelInfo` sends the rain and
+            // chunk loading events again.
+            if (levelInfoAfterRespawn) {
+                levelInfoAfterRespawn = packet.getEvent() != ClientboundGameEventPacket.LEVEL_CHUNKS_LOAD_START;
+                return;
+            }
             if (loadEventChecked) {
                 check("play: later game events are mode changes",
                         packet.getEvent() == ClientboundGameEventPacket.CHANGE_GAME_MODE);
@@ -4532,6 +4614,13 @@ public final class Probe {
         private void onChunk(ClientboundLevelChunkWithLightPacket packet) {
             chunks += 1;
             ChunkPos pos = new ChunkPos(packet.x(), packet.z());
+            chunksSinceRespawn.add(pos);
+            // 别的维度的区块段数不一样（下界 16 段），这里的地层检查只按主世界写。
+            // Other dimensions have other section counts (16 in the nether); the
+            // ground checks here are written for the overworld.
+            if (!dimension.equals(Level.OVERWORLD)) {
+                return;
+            }
             // 之后的走动也会带来新区块，开头的检查只看第一次。
             if (walked && !walkDone()) {
                 walkEntered.add(pos);
@@ -4888,6 +4977,12 @@ public final class Probe {
         }
 
         private void onContainerContent(ClientboundContainerSetContentPacket packet) {
+            // 换维度时 `PlayerList.sendAllPlayerInfo` 发一遍物品栏（容器 0）。
+            // Changing dimension, `PlayerList.sendAllPlayerInfo` sends the inventory (container 0).
+            if (inventoryAfterRespawn && packet.containerId() == 0) {
+                inventoryAfterRespawn = false;
+                return;
+            }
             check("container: content names the open menu", packet.containerId() == openContainerId);
             menuStateId = packet.stateId();
             lastContentState = packet.stateId();

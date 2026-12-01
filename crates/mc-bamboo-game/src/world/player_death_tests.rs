@@ -417,6 +417,8 @@ fn a_death_on_island_a_with_a_spawn_on_island_b_relocates_the_player() {
                 0.0,
                 0.0,
             ));
+            // `/spawnpoint` 设的强制点（两格能重生就直接落在上面）。
+            player.respawn_forced = true;
             player.inventory.slots[36] = ItemStack::new(items::STONE, 1);
         }
         kill_self(&mut scene, &client);

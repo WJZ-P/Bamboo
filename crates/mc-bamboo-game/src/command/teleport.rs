@@ -160,6 +160,11 @@ fn teleport_to_location(
 ) -> Result<(), CommandFail> {
     ensure_spawnable(absolute)?;
     let command_source = source::of(region, source);
+    // `/execute in` 换过维度：目标送到那个维度（`ServerPlayer.teleport` / `Entity.teleport` 的
+    // 跨维度分支）。
+    // `/execute in` changed the dimension: send the targets there (the
+    // cross-dimension branch of `ServerPlayer.teleport` / `Entity.teleport`).
+    let across = command_source.dim.filter(|&dim| dim != region.dim);
     let specified = rotation.map(|rotation| {
         let (yaw, pitch) = rotation.resolve(command_source.yaw, command_source.pitch);
         (yaw, pitch, rotation.yaw.relative, rotation.pitch.relative)
@@ -191,7 +196,10 @@ fn teleport_to_location(
                 position_bits: relative_bits(location),
             }
         };
-        move_target(region, *target, absolute, plan);
+        match across {
+            Some(dim) => move_across(region, *target, dim, absolute, plan),
+            None => move_target(region, *target, absolute, plan),
+        }
     }
     let position = format_position(absolute);
     let message = if targets.len() == 1 {
@@ -315,6 +323,71 @@ fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: Rotati
                 move_passengers(region, uid, absolute, turn, 0);
             }
             move_entity(region, uid, absolute, plan);
+        }
+    }
+}
+
+/// 官方 `Entity.teleport` 目标维度不同的那一支。玩家先回到自己的镜头、下车，记一条换维度请求，
+/// 刻尾由主控搬（发重生包那一串，多维度设计稿 3.4）；非玩家实体连同骑在上面的整棵树取出来进
+/// 离境清单，目的地加载出来后放进去。朝向和同维度时算法一样，按到达后的绝对值传过去。
+///
+/// The cross-dimension branch of vanilla `Entity.teleport`. A player gets
+/// their own camera back, dismounts and a dimension change is requested,
+/// which the master carries out at the tick tail (dimension design 3.4); a
+/// non-player entity leaves with its whole riding tree and is put in once the
+/// destination is loaded. Rotations are computed as in the same dimension and
+/// passed on as absolute values.
+fn move_across(
+    region: &mut Region,
+    target: Target,
+    dim: mc_bamboo_core::DimId,
+    absolute: Vec3,
+    plan: RotationPlan,
+) {
+    match target {
+        Target::Player(id) => {
+            crate::camera::set_camera(region, id, None);
+            crate::riding::remove_vehicle(region, id);
+            let Some(player) = region.players.get(&id) else {
+                return;
+            };
+            let (_, _, _, yaw, pitch) = player_rotation(player, plan);
+            crate::dimension_change::request(
+                region,
+                id,
+                dim,
+                crate::dimension_change::TransitTarget::Exact {
+                    pos: absolute,
+                    yaw: wrap_degrees(yaw),
+                    pitch: pitch.clamp(-90.0, 90.0),
+                },
+            );
+        }
+        Target::World(uid) => {
+            let Some(public) = region.entities.public_at(uid) else {
+                return;
+            };
+            let current = entity_rotation(public);
+            let (yaw, pitch) = match plan {
+                RotationPlan::Exact {
+                    stored_yaw,
+                    stored_pitch,
+                    ..
+                } => (stored_yaw, stored_pitch),
+                _ => {
+                    Turn::of_root(region, uid, &plan).map_or(current, |turn| turn.absolute(current))
+                }
+            };
+            crate::dimension_change::send_entity(
+                region,
+                uid,
+                dim,
+                crate::dimension_change::TransitTarget::Exact {
+                    pos: absolute,
+                    yaw,
+                    pitch,
+                },
+            );
         }
     }
 }
@@ -643,7 +716,49 @@ fn move_player(region: &mut Region, id: PlayerId, absolute: Vec3, plan: Rotation
         return;
     };
     let current = player.position();
-    let (bits, packet_yaw, packet_pitch, stored_yaw, stored_pitch) = match plan {
+    let (bits, packet_yaw, packet_pitch, stored_yaw, stored_pitch) = player_rotation(player, plan);
+    let motion = CommandTeleport {
+        absolute,
+        packet_x: if bits & relative::X != 0 {
+            absolute.x - current.x
+        } else {
+            absolute.x
+        },
+        packet_y: if bits & relative::Y != 0 {
+            absolute.y - current.y
+        } else {
+            absolute.y
+        },
+        packet_z: if bits & relative::Z != 0 {
+            absolute.z - current.z
+        } else {
+            absolute.z
+        },
+        yaw: stored_yaw,
+        pitch: stored_pitch,
+        packet_yaw,
+        packet_pitch,
+        relative: bits,
+    };
+    let tick = region.tick;
+    let Region {
+        players,
+        links,
+        player_grid,
+        ..
+    } = region;
+    let Some(player) = players.get_mut(&id) else {
+        return;
+    };
+    movement::teleport_command(player, links, player_grid, tick, motion);
+}
+
+/// 玩家这次传送的（相对位, 包里的偏航, 包里的俯仰, 存下的偏航, 存下的俯仰）。
+///
+/// A player teleport's (relative bits, packet yaw, packet pitch, stored yaw,
+/// stored pitch).
+fn player_rotation(player: &Player, plan: RotationPlan) -> (i32, f32, f32, f32, f32) {
+    match plan {
         RotationPlan::Keep { position_bits } => (
             position_bits | relative::Y_ROT | relative::X_ROT,
             0.0,
@@ -688,41 +803,7 @@ fn move_player(region: &mut Region, id: PlayerId, absolute: Vec3, plan: Rotation
             stored_yaw,
             stored_pitch,
         } => (bits, packet_yaw, packet_pitch, stored_yaw, stored_pitch),
-    };
-    let motion = CommandTeleport {
-        absolute,
-        packet_x: if bits & relative::X != 0 {
-            absolute.x - current.x
-        } else {
-            absolute.x
-        },
-        packet_y: if bits & relative::Y != 0 {
-            absolute.y - current.y
-        } else {
-            absolute.y
-        },
-        packet_z: if bits & relative::Z != 0 {
-            absolute.z - current.z
-        } else {
-            absolute.z
-        },
-        yaw: stored_yaw,
-        pitch: stored_pitch,
-        packet_yaw,
-        packet_pitch,
-        relative: bits,
-    };
-    let tick = region.tick;
-    let Region {
-        players,
-        links,
-        player_grid,
-        ..
-    } = region;
-    let Some(player) = players.get_mut(&id) else {
-        return;
-    };
-    movement::teleport_command(player, links, player_grid, tick, motion);
+    }
 }
 
 fn specified_rotation(

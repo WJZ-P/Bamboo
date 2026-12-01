@@ -306,6 +306,18 @@ impl ChunkTracker {
         self.view = Some(next);
     }
 
+    /// 换维度：旧维度的视图整个丢掉，不发 forget（客户端收到重生包时已经丢了全部区块）。
+    /// 发送节奏（客户端要的每刻区块数、没确认的批次）是连接的状态，留着。
+    ///
+    /// Changing dimension: drop the old dimension's view without forgets (the
+    /// client discarded every chunk on the respawn packet). The sending pace
+    /// (chunks per tick wanted, unacknowledged batches) belongs to the
+    /// connection and stays.
+    pub(crate) fn forget_level(&mut self) {
+        self.view = None;
+        self.sender.pending.clear();
+    }
+
     /// 现在的视图中心；还没有视图时是 `None`。
     pub(crate) fn view_center(&self) -> Option<ChunkPos> {
         self.view.map(|view| view.center)

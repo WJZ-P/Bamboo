@@ -71,7 +71,7 @@ fn bed_blocked(world: &World, pos: BlockPos, facing: Direction) -> bool {
 ///
 /// `AbstractBedBlock.getBedRule`: straw beds read `STRAW_BED_RULE`, other beds
 /// `BED_RULE`, both at the dimension layer (no biome changes them).
-fn bed_rule(world: &World, state: BlockState) -> BedRule {
+pub(crate) fn bed_rule(world: &World, state: BlockState) -> BedRule {
     let attributes = &world.dimension().attributes;
     if state.class() == BlockClass::StrawBedBlock {
         attributes.straw_bed_rule
@@ -81,7 +81,7 @@ fn bed_rule(world: &World, state: BlockState) -> BedRule {
 }
 
 /// `BedRule.Rule.test(level)`：`when_dark` 读 `Level.isDarkOutside()`。
-fn rule_holds(world: &World, test: BedRuleTest) -> bool {
+pub(crate) fn rule_holds(world: &World, test: BedRuleTest) -> bool {
     match test {
         BedRuleTest::Always => true,
         BedRuleTest::WhenDark => world.is_dark_outside(),

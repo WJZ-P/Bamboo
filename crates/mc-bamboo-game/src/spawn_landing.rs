@@ -714,18 +714,6 @@ fn forced_personal_ready(region: &crate::region::Region, spawn: RespawnData) -> 
     respawn_block_allowed(feet) && respawn_block_allowed(head)
 }
 
-/// 官方 `TeleportTransition.missingRespawnBlock`：强制个人点的两格不能重生，
-/// 回退到世界出生点时为真（发 `NO_RESPAWN_BLOCK_AVAILABLE` 且清个人点）。
-/// Vanilla `TeleportTransition.missingRespawnBlock`: a forced personal spawn
-/// whose two blocks cannot hold a respawn falls back to the world spawn; send
-/// `NO_RESPAWN_BLOCK_AVAILABLE` and clear the personal spawn.
-pub(crate) fn personal_spawn_missing(
-    region: &crate::region::Region,
-    personal: Option<RespawnData>,
-) -> bool {
-    personal.is_some_and(|spawn| !forced_personal_ready(region, spawn))
-}
-
 /// 每刻检查等区块的玩家：候选区块就绪时重跑精确搜索并落位。
 /// 超时（40 刻，2 秒）也照当时已加载的区块算一次并记日志，不让人永远卡住。
 ///

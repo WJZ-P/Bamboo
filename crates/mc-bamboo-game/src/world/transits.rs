@@ -1,77 +1,71 @@
-//! 跨维度在途表的骨架（多维度设计稿 3.4）。
+//! 跨维度在途表（多维度设计稿 3.4）。
 //!
-//! 跨维度的东西全部经主控排队：非玩家实体过门（源岛的实体阶段离开，进离境清单，目标维度
-//! 下一次开跑之前到达）、玩家换维度（「先订后搬」：登记一条在途，人留在源岛上，刻尾源岛和
-//! 目标岛都停放、目的地就绪时原子地搬）。这里只有表、登记入口和刻尾的钩子；解析目的地、
-//! 搬人、搬实体由换维度（D5）、下界传送门（D7）、末地（D8）的任务填进来。
+//! 跨维度的东西全部经主控排队：
+//!
+//! - **玩家**「先订后搬」：岛上记下请求（[`crate::dimension_change::request`]），主控在刻尾收进
+//!   在途表；源岛和目标岛都停放时原子地搬：在源岛上离开（丢视野和配对）、拆成只装他一个人的
+//!   小岛、改成目标维度、并进目标岛、发重生包那一串。玩家票同时从旧维度的宿主挪到新维度的。
+//!   死亡重生的重生点在别的维度时，先等那个区块加载出来，在那边找床 / 重生锚，再搬。
+//! - **非玩家实体**（连同骑在它上面的整棵树）：源岛把行取出来放进离境清单，主控给目的地挂票，
+//!   目的地区块加载进某个岛以后放进去；网络编号不换（全进程唯一），等太久就放回源岛。
 //!
 //! 刻尾的处理放在全部岛交回、拆合之前（[`World::process_transits`]）；片尾中的玩家不在任何
-//! 岛上，他们的包由主控替他们收（[`World::credits_request`]）。
+//! 岛上，他们的包由主控替他们收（[`World::credits_request`]，末地任务填）。
 //!
-//! The skeleton of the cross-dimension transit table (dimension design 3.4).
-//! Everything crossing dimensions is queued through the master: non-player
-//! entities going through a portal (they leave in the source island's entity
-//! phase, enter the departure list and arrive before the target dimension's
-//! next run) and players changing dimension ("book first, move later": a
-//! transit is registered, the player stays on the source island, and at the
-//! tick tail, with both islands parked and the destination ready, the move is
-//! atomic). Only the table, the entry points and the tick-tail hooks are here;
-//! resolving destinations and moving players and entities are filled in by the
-//! dimension-change (D5), nether portal (D7) and end (D8) tasks. The tick-tail
-//! step runs after every island has handed back and before structural changes
-//! ([`World::process_transits`]); players in the end credits are on no island
-//! and the master takes their packets ([`World::credits_request`]).
+//! The cross-dimension transit table (dimension design 3.4). Players are
+//! "booked first, moved later": the island records a request, the master
+//! collects it at the tick tail and, with both islands parked, moves the
+//! player atomically (leave the source, split off a one-player carrier,
+//! relabel it, merge it into the target island, send the respawn sequence),
+//! moving the player ticket between the dimensions' hosts. A respawn whose
+//! point lies in another dimension waits for that chunk, looks for the bed or
+//! anchor there, then moves. Non-player entities (with their riding tree)
+//! leave the source island as rows, the master tickets the destination and
+//! puts them in once that chunk is loaded on an island; their network ids
+//! stay (unique across the process), and after waiting too long they go back.
 
-use mc_bamboo_blocks::entity::store::EntityUid;
-use mc_bamboo_core::{BlockPos, DimId, Vec3};
+use mc_bamboo_blocks::entity::EntityRow;
+use mc_bamboo_core::{ChunkPos, DimId, Vec3};
 use mc_bamboo_protocol::packet::play::PlayRequest;
-use mc_bamboo_world::director::RegionId;
+use mc_bamboo_world::{
+    director::{RegionId, TicketOp},
+    ticket::TicketType,
+};
+use tracing::warn;
 
 use super::World;
-use crate::inbound::PlayerId;
+use crate::{
+    dimension_change::TransitTarget,
+    inbound::PlayerId,
+    island::{dim_of, home_of},
+    island_partition::SectionPos,
+};
 
-/// 在途的人或物要去哪（设计稿 3.4 的 `target`）。
+/// 在途超过这么多刻（10 秒）还没落地的：实体放回源岛，玩家的请求作废（设计稿 3.4）。
 ///
-/// Where a traveller is going (design 3.4's `target`).
-#[derive(Debug, Clone, PartialEq)]
-// 留给换维度（D5）、传送门（D7）、末地（D8）的接口，现在只有测试构造。
-// An interface for the dimension-change, portal and end tasks; only tests build it yet.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) enum TransitTarget {
-    /// 精确的位置和朝向：`/tp`、`/execute in … tp`、珍珠、重生。
-    ///
-    /// An exact position and facing: `/tp`, `/execute in … tp`, pearls, respawn.
-    Exact { pos: Vec3, yaw: f32, pitch: f32 },
-    /// 下界传送门：缩放并夹进目标边界的点，找门 / 建门由传送门任务解析。
-    ///
-    /// A nether portal: the scaled and clamped target point; the portal task
-    /// resolves finding or building the portal.
-    NetherPortal { pos: BlockPos },
-    /// 进末地：`END_SPAWN_POINT` 处建平台。
-    ///
-    /// Entering the end: build the platform at `END_SPAWN_POINT`.
-    EndPlatform,
-    /// 出末地：玩家的重生点 / 世界出生点。
-    ///
-    /// Leaving the end: the player's respawn point / the world spawn.
-    EndReturn,
-}
+/// After this many ticks (10 s) in transit an entity goes back to its source
+/// island and a player's request is void (design 3.4).
+pub(crate) const TRANSIT_TIMEOUT: u64 = 200;
 
-/// 一个离开了源维度的非玩家实体（连同骑在它上面的整棵树），等目标维度落地。
-/// 实体行本身怎么带走由传送门任务定，这里先记根实体和去向。
+/// 实体目的地挂的传送门票的半径（官方 `Entity.placePortalTicket` 是 3）。
 ///
-/// A non-player entity (with its whole riding tree) that left its source
-/// dimension and waits to land in the target. How the rows travel is the
-/// portal task's choice; the root and the destination are recorded here.
+/// The radius of the portal ticket placed at an entity's destination
+/// (vanilla `Entity.placePortalTicket` uses 3).
+const ARRIVAL_TICKET_RADIUS: i32 = 3;
+
+/// 一个离开了源维度的非玩家实体，连同骑在它上面的整棵树（根在第一行），等目标维度落地。
+///
+/// A non-player entity that left its source dimension with its whole riding
+/// tree (the root is the first row), waiting to land in the target.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Departure {
     /// 离开的岛。
     pub(crate) from: RegionId,
-    /// 根实体在源岛上的编号。
-    pub(crate) root: EntityUid,
+    /// 整棵树的行，根在第一行。
+    pub(crate) rows: Vec<EntityRow>,
     pub(crate) to: DimId,
     pub(crate) target: TransitTarget,
-    /// 登记时的主控刻数（`director_tick`），超过 200 刻还没落地的退回源维度。
+    /// 登记时的主控刻数（`director_tick`）。
     pub(crate) since: u64,
 }
 
@@ -92,9 +86,9 @@ pub(crate) struct PlayerTransit {
 /// The master's transit table.
 #[derive(Debug, Default)]
 pub(crate) struct Transits {
-    /// 这一刻各岛交回的离境实体，主控收下后登记在途。
+    /// 离开了源岛、还没落地的实体。
     ///
-    /// Entities the islands handed back as departed this tick.
+    /// Entities that left their island and have not landed yet.
     pub(crate) departures: Vec<Departure>,
     /// 等着换维度的玩家，按登记顺序。
     ///
@@ -112,19 +106,24 @@ impl Transits {
     }
 }
 
+/// 落地一条在途的结果。
+///
+/// The outcome of landing one transit.
+enum Landing {
+    /// 落地了，或者作废了：从表里拿掉。
+    Done,
+    /// 还要等（岛不在主控手里、目的地没加载）。
+    Wait,
+}
+
 impl crate::world::Master {
     /// 玩家换维度的统一入口（设计稿第 6 节）：登记一条在途，玩家留在源岛上；同一名玩家已经
-    /// 在途时以新的为准。落地在刻尾（[`World::process_transits`]），现在还没有落地的实现，
-    /// 登记的在途原样留着。
+    /// 在途时以新的为准。落地在刻尾（[`World::process_transits`]）。
     ///
     /// The single entry for a player changing dimension (design section 6):
     /// register a transit and keep the player on the source island; a newer
     /// request for the same player replaces the older. Landing happens at the
-    /// tick tail ([`World::process_transits`]), which has no implementation
-    /// yet, so registered transits simply stay.
-    // 留给换维度（D5）、传送门（D7）、末地（D8）的接口，现在只有测试调用。
-    // An interface for the dimension-change, portal and end tasks; only tests call it yet.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// tick tail ([`World::process_transits`]).
     pub(crate) fn request_player_transit(
         &mut self,
         player: PlayerId,
@@ -142,12 +141,9 @@ impl crate::world::Master {
         });
     }
 
-    /// 收下一个岛这一刻的离境实体（岛交回时调）。
+    /// 收下离境实体（岛交回以后由刻尾收走）。
     ///
-    /// Take an island's departed entities for this tick (called at hand-back).
-    // 留给换维度（D5）、传送门（D7）、末地（D8）的接口，现在只有测试调用。
-    // An interface for the dimension-change, portal and end tasks; only tests call it yet.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Take departed entities (collected at the tick tail after hand-back).
     pub(crate) fn accept_departures(&mut self, departures: impl IntoIterator<Item = Departure>) {
         self.dim_transits.departures.extend(departures);
     }
@@ -163,26 +159,460 @@ impl crate::world::Master {
 }
 
 impl World {
-    /// 刻尾处理在途表（设计稿 3.4）：全部岛交回、停放之后，拆合之前。目的地就绪的实体放进
-    /// 目标岛、玩家原子地搬过去；现在没有实现，表平时是空的，这里只判一次。
+    /// 刻尾处理在途表（设计稿 3.4）：全部岛交回之后、拆合之前。先收走停放着的岛上记下的请求
+    /// 和离境实体，再逐条落地；平时什么都没有，只是几次判空。
     ///
     /// The tick-tail step for the transit table (design 3.4): after every
-    /// island has handed back and parked, before structural changes. Ready
-    /// entities go into their target island and ready players move
-    /// atomically; nothing is implemented yet, the table is normally empty
-    /// and this is a single check.
+    /// hand-back, before structural changes. Collect the requests and
+    /// departures recorded on parked islands, then land each; normally there
+    /// is nothing and this is a few emptiness checks.
     pub(super) fn process_transits(&mut self) {
+        self.collect_dimension_requests();
         if self.master.dim_transits.is_empty() {
             return;
         }
-        // 换维度和传送门的任务在这里落地；在那之前在途的东西原样留着。
-        // The dimension-change and portal tasks land things here; until then
-        // whatever is in transit stays.
-        tracing::trace!(
-            players = self.master.dim_transits.players.len(),
-            departures = self.master.dim_transits.departures.len(),
-            "cross-dimension transits are waiting; landing them is not implemented yet"
+        let now = self.master.director_tick;
+        let players = std::mem::take(&mut self.master.dim_transits.players);
+        let mut waiting = Vec::new();
+        for transit in players {
+            match self.land_player(&transit) {
+                Landing::Done => {}
+                Landing::Wait if now.saturating_sub(transit.since) > TRANSIT_TIMEOUT => {
+                    warn!(
+                        player = transit.player.0,
+                        to = %transit.to,
+                        "a dimension change waited too long and is dropped"
+                    );
+                }
+                Landing::Wait => waiting.push(transit),
+            }
+        }
+        // 落地时登记的新请求（重生找不到床、改去世界出生点）排在后面。
+        // Requests registered while landing (a respawn falling back to the
+        // world spawn) go after.
+        waiting.append(&mut self.master.dim_transits.players);
+        self.master.dim_transits.players = waiting;
+
+        let departures = std::mem::take(&mut self.master.dim_transits.departures);
+        let mut waiting = Vec::new();
+        for departure in departures {
+            if let Some(departure) = self.land_departure(departure, now) {
+                waiting.push(departure);
+            }
+        }
+        waiting.append(&mut self.master.dim_transits.departures);
+        self.master.dim_transits.departures = waiting;
+    }
+
+    /// 收走停放着的岛上记下的换维度请求和离境实体。
+    ///
+    /// Collect the dimension-change requests and departures recorded on parked
+    /// islands.
+    fn collect_dimension_requests(&mut self) {
+        let mut requests = Vec::new();
+        let mut departures = Vec::new();
+        let since = self.master.director_tick;
+        for island in self.islands.parked_mut() {
+            let region = &mut island.region;
+            if !region.dimension_requests.is_empty() {
+                requests.append(&mut region.dimension_requests);
+            }
+            if !region.dimension_departures.is_empty() {
+                for (rows, to, target) in region.dimension_departures.drain(..) {
+                    departures.push(Departure {
+                        from: island.id,
+                        rows,
+                        to,
+                        target,
+                        since,
+                    });
+                }
+            }
+        }
+        for request in requests {
+            self.master
+                .request_player_transit(request.player, request.to, request.target);
+        }
+        self.master.accept_departures(departures);
+    }
+
+    /// 落地一名玩家的在途。
+    ///
+    /// Land one player's transit.
+    fn land_player(&mut self, transit: &PlayerTransit) -> Landing {
+        let id = transit.player;
+        let Some(from) = self.islands.island_of_player(id) else {
+            // 下线了。 / Gone.
+            return Landing::Done;
+        };
+        if !self.islands.is_parked(from) || !self.islands.acks_handed_back(from) {
+            return Landing::Wait;
+        }
+        match transit.target {
+            TransitTarget::Exact { pos, yaw, pitch } => {
+                // 等的时候死了：这条作废（设计稿 3.4）。 / Died while waiting: void.
+                let dead = self
+                    .islands
+                    .get(from)
+                    .and_then(|island| island.region.players.get(&id))
+                    .is_none_or(|player| player.dead);
+                if dead {
+                    return Landing::Done;
+                }
+                if dim_of(from) == transit.to {
+                    // 同一个维度：就是一次普通的传送（命令层不会这样请求，留个兜底）。
+                    // The same dimension: a plain teleport (commands never ask
+                    // for this; a fallback).
+                    let region = &mut self.islands.get_mut(from).expect("在表里").region;
+                    crate::command::snap_player(region, id, pos, yaw, pitch);
+                    return Landing::Done;
+                }
+                self.move_player_to(from, id, transit.to, pos, yaw, pitch)
+            }
+            TransitTarget::Respawn { missing } => self.land_respawn(from, id, transit.to, missing),
+            // 传送门和末地的目标由那两个任务解析；在那之前原样等着（超时作废）。
+            // Portal and end targets are resolved by those tasks; until then
+            // they wait (and time out).
+            TransitTarget::NetherPortal { .. }
+            | TransitTarget::EndPlatform
+            | TransitTarget::EndReturn => Landing::Wait,
+        }
+    }
+
+    /// 把玩家 `id` 从岛 `from` 搬进维度 `to` 的 `pos`（离开、拆小岛、改维度、并进、到达）。
+    /// 目标岛不在主控手里时等。
+    ///
+    /// Move player `id` from island `from` to `pos` in dimension `to` (leave,
+    /// split a carrier, relabel, merge, arrive). Waits while the target island
+    /// is away.
+    fn move_player_to(
+        &mut self,
+        from: RegionId,
+        id: PlayerId,
+        to: DimId,
+        pos: Vec3,
+        yaw: f32,
+        pitch: f32,
+    ) -> Landing {
+        let chunk = ChunkPos::containing(pos.x, pos.z);
+        if !self.ensure_host(to) {
+            warn!(player = id.0, %to, "the target dimension could not be built; the dimension change is dropped");
+            return Landing::Done;
+        }
+        let Some(target) = self.usable_island_for(to, chunk) else {
+            return Landing::Wait;
+        };
+        let from_dim = dim_of(from);
+        // 先在新维度挂票（内联执行器时区块当场交付，分区器可能因此给出别的岛），再撤旧维度的。
+        // Ticket the new dimension first (an inline executor delivers at once
+        // and the partitioner may name another island), then drop the old one.
+        self.retarget_player_ticket(id, from_dim, to, chunk);
+        let target = self.usable_island_for(to, chunk).unwrap_or(target);
+        // 挂票会照做拆合：玩家可能被拆到了别的岛上。
+        // Ticketing settles structural changes: the player may be on another
+        // island now.
+        let Some(from) = self.islands.island_of_player(id) else {
+            return Landing::Done;
+        };
+        self.carry_player(from, target, id, chunk);
+        let region = &mut self.islands.get_mut(target).expect("刚并进去").region;
+        crate::dimension_change::arrive(region, id, from_dim, pos, yaw, pitch);
+        Landing::Done
+    }
+
+    /// 维度 `dim` 里拿得到、能放人的岛：区块 `chunk` 已经加载在哪个岛上就是那个，否则按分区器，
+    /// 再否则是这个维度的家岛。不在主控手里、回执没交回、建不出来时是 `None`。
+    ///
+    /// The island of `dim` that can take a player now: the one holding
+    /// `chunk` if loaded, else the partitioner's, else the dimension's home.
+    /// `None` while it is away, has acks out or cannot be created.
+    fn usable_island_for(&mut self, dim: DimId, chunk: ChunkPos) -> Option<RegionId> {
+        let target = self
+            .islands
+            .island_of_chunk_in(dim, chunk)
+            .or_else(|| {
+                self.master
+                    .host
+                    .get_mut(dim)
+                    .and_then(|host| host.island_of(chunk))
+            })
+            .unwrap_or(home_of(dim));
+        let usable = self.islands.can_ensure(target)
+            && (!self.islands.contains(target) || self.islands.acks_handed_back(target));
+        usable.then_some(target)
+    }
+
+    /// 把玩家从岛 `from` 原子地搬进（可能是别的维度的）岛 `to`：在源岛上离开，拆出只装他一个人
+    /// 的小岛（不带区块），改成目标维度，并进目标岛。不发到达的包。
+    ///
+    /// Atomically move a player from island `from` into island `to`, possibly
+    /// of another dimension: leave on the source, split off a one-player
+    /// carrier (no chunks), relabel it and merge it into the target. No
+    /// arrival packets.
+    pub(super) fn carry_player(
+        &mut self,
+        from: RegionId,
+        to: RegionId,
+        id: PlayerId,
+        chunk: ChunkPos,
+    ) {
+        let to_dim = dim_of(to);
+        let origin = self.master.host.get(to_dim).map_or_else(
+            || SectionPos::of(chunk),
+            |host| host.island_origin(to, chunk),
         );
+        let source = self.islands.get_mut(from).expect("在表里");
+        crate::dimension_change::depart(&mut source.region, id);
+        let random = source.region.derive_island_random(0, SectionPos::of(chunk));
+        let mut carrier = source
+            .split_off_island_boxed(
+                to,
+                &std::collections::BTreeSet::new(),
+                &std::collections::BTreeSet::from([id]),
+                random,
+            )
+            .unwrap_or_else(|_| panic!("tick 边界上搬不走玩家 {id:?}"));
+        // 小岛里只有这名玩家（没有区块、没有实体）：直接改成目标维度。
+        // The carrier holds only this player (no chunks, no entities):
+        // relabel it to the target dimension.
+        carrier.region.dim = to_dim;
+        carrier.region.facts = mc_bamboo_data::dimension::DimensionFacts::of(to_dim);
+        let target = self.islands.ensure(to, origin);
+        let delta = target.region.tick.game_time() - carrier.region.tick.game_time();
+        target.absorb_island_boxed(carrier, delta);
+    }
+
+    /// 落地一次跨维度的死亡重生（`PlayerList.respawn`）：玩家自己的重生点在维度 `to` 时先给那个
+    /// 区块挂票、等它加载进某个岛，在那个岛上找床 / 重生锚（锚扣充能），找到就把玩家搬过去
+    /// 重生；找不到（或者本来就没有）用世界出生点，世界出生点在玩家现在的维度时就地重生，否则
+    /// 搬到世界出生点所在的维度再重生。玩家等的时候一直是死的，客户端停在死亡界面。
+    ///
+    /// Land a respawn across dimensions (`PlayerList.respawn`). With the
+    /// player's own point in `to`, ticket that chunk and wait until it is
+    /// loaded on an island, look for the bed / anchor there (spending a
+    /// charge) and move the player there to respawn. Otherwise (or when there
+    /// is none) use the world spawn: respawn in place when it is in the
+    /// player's dimension, else move to its dimension first. The player stays
+    /// dead meanwhile and the client stays on the death screen.
+    fn land_respawn(&mut self, from: RegionId, id: PlayerId, to: DimId, missing: bool) -> Landing {
+        let Some(player) = self
+            .islands
+            .get(from)
+            .and_then(|island| island.region.players.get(&id))
+        else {
+            return Landing::Done;
+        };
+        if !player.dead {
+            return Landing::Done;
+        }
+        let personal = player.respawn.filter(|spawn| spawn.dim == to && !missing);
+        let forced = player.respawn_forced;
+        let mut missing = missing;
+        if let Some(spawn) = personal {
+            if !self.ensure_host(to) {
+                return Landing::Done;
+            }
+            let chunk = spawn.pos.chunk();
+            // `PlayerSpawn` 票（20 刻超时）把重生点的区块拉起来，等的每一刻续一次。
+            // A `PlayerSpawn` ticket (20-tick timeout) loads the respawn
+            // point's chunk, renewed every tick while waiting.
+            self.apply_ticket_ops_in(
+                to,
+                [TicketOp::WithRadius {
+                    ty: TicketType::PlayerSpawn,
+                    pos: chunk,
+                    radius: 1,
+                    add: true,
+                }],
+            );
+            let Some(target) = self.islands.island_of_chunk_in(to, chunk) else {
+                return Landing::Wait;
+            };
+            if !self.islands.acks_handed_back(target) {
+                return Landing::Wait;
+            }
+            let Some(from) = self.islands.island_of_player(id) else {
+                return Landing::Done;
+            };
+            if !self.islands.is_parked(from) || !self.islands.acks_handed_back(from) {
+                return Landing::Wait;
+            }
+            let region = &mut self.islands.get_mut(target).expect("在表里").region;
+            if let Some(spot) = crate::player_respawn::resolve_personal(region, spawn, forced) {
+                let chunk = ChunkPos::containing(spot.position.x, spot.position.z);
+                let from_dim = dim_of(from);
+                self.drop_carried_items(from, id);
+                self.carry_player(from, target, id, chunk);
+                let region = &mut self.islands.get_mut(target).expect("刚并进去").region;
+                crate::player_respawn::respawn_resolved(region, id, Some(spot), false);
+                self.retarget_player_ticket(id, from_dim, to, chunk);
+                return Landing::Done;
+            }
+            missing = true;
+            let region = &mut self.islands.get_mut(from).expect("在表里").region;
+            if let Some(player) = region.players.get_mut(&id) {
+                player.respawn = None;
+            }
+        }
+        let Some(from) = self.islands.island_of_player(id) else {
+            return Landing::Done;
+        };
+        let world_spawn = self.master.global.state().spawn;
+        if world_spawn.dim == dim_of(from) {
+            // 世界出生点在玩家现在的维度：就地重生（落点在别的岛时照旧由 `relocate_players` 搬）。
+            // The world spawn is in the player's dimension: respawn in place
+            // (a landing on another island is moved by `relocate_players` as before).
+            let region = &mut self.islands.get_mut(from).expect("在表里").region;
+            crate::player_respawn::respawn_resolved(region, id, None, missing);
+            return Landing::Done;
+        }
+        if world_spawn.dim != to {
+            // 重生点失效、世界出生点在第三个维度：改去那里。
+            // The point broke and the world spawn is in a third dimension: go there.
+            self.master.request_player_transit(
+                id,
+                world_spawn.dim,
+                TransitTarget::Respawn { missing },
+            );
+            return Landing::Done;
+        }
+        let chunk = world_spawn.pos.chunk();
+        if !self.ensure_host(to) {
+            return Landing::Done;
+        }
+        let Some(target) = self.usable_island_for(to, chunk) else {
+            return Landing::Wait;
+        };
+        let from_dim = dim_of(from);
+        self.retarget_player_ticket(id, from_dim, to, chunk);
+        let target = self.usable_island_for(to, chunk).unwrap_or(target);
+        let Some(from) = self.islands.island_of_player(id) else {
+            return Landing::Done;
+        };
+        self.drop_carried_items(from, id);
+        self.carry_player(from, target, id, chunk);
+        let region = &mut self.islands.get_mut(target).expect("刚并进去").region;
+        crate::player_respawn::respawn_resolved(region, id, None, missing);
+        self.publish_player_demand();
+        Landing::Done
+    }
+
+    /// 重生前旧玩家被移除（`Player.remove`）：光标、合成格和开着的菜单里的东西掉在死亡地点，
+    /// 要在搬走之前、在死时所在的岛上做。
+    ///
+    /// The old player is removed before respawning (`Player.remove`): the
+    /// cursor, crafting grid and open menu drop at the death spot, on the
+    /// island where the player died, before the move.
+    fn drop_carried_items(&mut self, from: RegionId, id: PlayerId) {
+        if let Some(island) = self.islands.get_mut(from) {
+            crate::menu::on_removed(&mut island.region, id);
+        }
+    }
+
+    /// 玩家票从维度 `from` 的宿主挪到维度 `to` 的宿主（`chunk` 处）：先挂新的，再撤旧的。
+    ///
+    /// Move the player ticket from `from`'s host to `to`'s host at `chunk`:
+    /// the new one first, then drop the old.
+    fn retarget_player_ticket(&mut self, id: PlayerId, from: DimId, to: DimId, chunk: ChunkPos) {
+        self.apply_player_ticket_ops_in(
+            to,
+            vec![TicketOp::PlayerMoved {
+                id: u64::from(id.0 as u32),
+                to: Some(chunk),
+            }],
+        );
+        #[cfg(test)]
+        let keep_old =
+            crate::dimension_change::broken(crate::dimension_change::TransitBreak::KeepOldTicket);
+        #[cfg(not(test))]
+        let keep_old = false;
+        if from != to && !keep_old {
+            self.master.player_directions.remove(&id);
+            self.apply_player_ticket_ops_in(
+                from,
+                vec![TicketOp::PlayerMoved {
+                    id: u64::from(id.0 as u32),
+                    to: None,
+                }],
+            );
+        }
+        self.master.transit.remove(&id);
+        self.publish_player_demand();
+    }
+
+    /// 玩家票的操作交给维度 `dim` 的宿主，同时记票中心。
+    ///
+    /// Hand player ticket operations to `dim`'s host, recording the centres.
+    fn apply_player_ticket_ops_in(&mut self, dim: DimId, ops: Vec<TicketOp>) {
+        self.note_ticket_centers(dim, &ops);
+        self.apply_player_ticket_ops(dim, ops);
+    }
+
+    /// 落地一个离境实体；还要等时原样还回来。
+    ///
+    /// Land one departed entity; hands it back while it must wait.
+    fn land_departure(&mut self, departure: Departure, now: u64) -> Option<Departure> {
+        let TransitTarget::Exact { pos, yaw, pitch } = departure.target else {
+            // 传送门和末地的目标由那两个任务解析。 / Resolved by the portal and end tasks.
+            return self.wait_or_return(departure, now);
+        };
+        let chunk = ChunkPos::containing(pos.x, pos.z);
+        if !self.ensure_host(departure.to) {
+            return self.wait_or_return(departure, now);
+        }
+        // 目的地挂传送门票（官方 `PLACE_PORTAL_TICKET`，半径 3）：区块加载出来、实体到了以后还要
+        // 再跑一阵。每刻等的时候续一次。
+        // A portal ticket at the destination (vanilla `PLACE_PORTAL_TICKET`,
+        // radius 3): the chunk loads and keeps running a while after the
+        // arrival. Renewed every tick while waiting.
+        self.apply_ticket_ops_in(
+            departure.to,
+            [TicketOp::WithRadius {
+                ty: TicketType::Portal,
+                pos: chunk,
+                radius: ARRIVAL_TICKET_RADIUS,
+                add: true,
+            }],
+        );
+        let Some(target) = self.islands.island_of_chunk_in(departure.to, chunk) else {
+            return self.wait_or_return(departure, now);
+        };
+        if !self.islands.acks_handed_back(target) {
+            return self.wait_or_return(departure, now);
+        }
+        let region = &mut self.islands.get_mut(target).expect("在表里").region;
+        crate::dimension_change::arrive_entities(region, departure.rows, pos, yaw, pitch);
+        None
+    }
+
+    /// 实体还要等：没超时就还回来，超时了放回源岛原来的位置。
+    ///
+    /// The entity must wait: hand it back unless timed out, in which case it
+    /// returns to its source island where it was.
+    fn wait_or_return(&mut self, departure: Departure, now: u64) -> Option<Departure> {
+        if now.saturating_sub(departure.since) <= TRANSIT_TIMEOUT {
+            return Some(departure);
+        }
+        let from = departure.from;
+        let Some(island) = self.islands.get_mut(from) else {
+            warn!(
+                island = from,
+                "a departed entity's source island is gone; the entity is dropped"
+            );
+            return None;
+        };
+        if !matches!(island.state, crate::island::IslandState::Parked) {
+            return Some(departure);
+        }
+        warn!(
+            island = from,
+            to = %departure.to,
+            "a departed entity waited too long and goes back"
+        );
+        for row in departure.rows {
+            island.region.entities.insert_row_preserving(row);
+        }
+        None
     }
 
     /// 主控替不在任何岛上的玩家（片尾中）收一个包。返回 `None` 表示主控处理掉了；

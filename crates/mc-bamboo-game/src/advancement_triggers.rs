@@ -52,6 +52,8 @@ pub const CONNECTED_TRIGGERS: &[&str] = &[
     "minecraft:construct_beacon",
     "minecraft:used_totem",
     "minecraft:target_hit",
+    "minecraft:changed_dimension",
+    "minecraft:nether_travel",
 ];
 
 /// 借用被拆开的地方（实体 tick、`HurtParts`）只压一条事件，玩家 tick 末尾统一 dispatch。
@@ -384,7 +386,95 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
             known_conditions(&["level"])
                 && min_max_matches(fields.get("level"), payload.get("level"))
         }
+        // `ChangeDimensionTrigger`：`from` / `to` 是可空的维度键，写了就要相同。
+        // `ChangeDimensionTrigger`: `from` / `to` are optional dimension keys
+        // that must match when given.
+        "minecraft:changed_dimension" => {
+            known_conditions(&["from", "to"])
+                && ["from", "to"].iter().all(|key| {
+                    fields
+                        .get(*key)
+                        .is_none_or(|expected| same_dimension(expected, payload.get(*key)))
+                })
+        }
+        // `DistanceTrigger`（`NETHER_TRAVEL`）：`start_position` 是起点的位置谓词，`distance`
+        // 是起点到玩家现在位置的 `DistancePredicate`。
+        // `DistanceTrigger` (`NETHER_TRAVEL`): `start_position` is a location
+        // predicate on the start, `distance` a `DistancePredicate` from the
+        // start to where the player is now.
+        "minecraft:nether_travel" => {
+            known_conditions(&["start_position", "distance"])
+                && fields.get("start_position").is_none_or(|start| {
+                    payload
+                        .get("start")
+                        .is_some_and(|actual| location_matches(start, actual))
+                })
+                && fields
+                    .get("distance")
+                    .is_none_or(|distance| distance_matches(distance, payload.get("distance")))
+        }
         _ => object.is_some_and(|map| map.is_empty()),
+    }
+}
+
+/// 维度键按 `Identifier.parse` 比（不带命名空间的 `the_nether` 也算下界）。
+///
+/// Compare dimension keys as `Identifier.parse` does (`the_nether` without a
+/// namespace is the nether too).
+fn same_dimension(expected: &Value, actual: Option<&Value>) -> bool {
+    let (Some(expected), Some(actual)) = (expected.as_str(), actual.and_then(Value::as_str)) else {
+        return false;
+    };
+    match (
+        mc_bamboo_core::DimId::from_key(expected),
+        mc_bamboo_core::DimId::from_key(actual),
+    ) {
+        (Some(expected), Some(actual)) => expected == actual,
+        _ => expected == actual,
+    }
+}
+
+/// `ServerPlayer.triggerDimensionChangeTriggers` 的两个事件：`CHANGED_DIMENSION(from, to)`，
+/// 从下界回主世界且记着进下界的位置时 `NETHER_TRAVEL(进下界的位置)`（距离量到玩家现在的位置）。
+///
+/// The two events of `ServerPlayer.triggerDimensionChangeTriggers`:
+/// `CHANGED_DIMENSION(from, to)`, and `NETHER_TRAVEL(entered position)`
+/// (measured to the player's position now) when returning from the nether to
+/// the overworld with an entered position recorded.
+pub(crate) fn record_dimension_change(
+    region: &mut Region,
+    player: PlayerId,
+    from: mc_bamboo_core::DimId,
+    to: mc_bamboo_core::DimId,
+    entered_nether: Option<mc_bamboo_core::Vec3>,
+    now: mc_bamboo_core::Vec3,
+) {
+    record(
+        region,
+        player,
+        "minecraft:changed_dimension",
+        serde_json::json!({"from": from.key(), "to": to.key()}),
+    );
+    if from == mc_bamboo_core::DimId::Nether
+        && to == mc_bamboo_core::DimId::Overworld
+        && let Some(start) = entered_nether
+    {
+        let (dx, dy, dz) = (start.x - now.x, start.y - now.y, start.z - now.z);
+        record(
+            region,
+            player,
+            "minecraft:nether_travel",
+            serde_json::json!({
+                "start": {"x": start.x, "y": start.y, "z": start.z, "dimension": to.key()},
+                "distance": {
+                    "x": dx.abs(),
+                    "y": dy.abs(),
+                    "z": dz.abs(),
+                    "horizontal_sqr": dx * dx + dz * dz,
+                    "absolute_sqr": dx * dx + dy * dy + dz * dz,
+                },
+            }),
+        );
     }
 }
 
@@ -919,7 +1009,7 @@ mod tests {
         let tree = AdvancementTree::global();
         let set: std::collections::BTreeSet<&str> = CONNECTED_TRIGGERS.iter().copied().collect();
         assert_eq!(set.len(), CONNECTED_TRIGGERS.len());
-        assert_eq!(CONNECTED_TRIGGERS.len(), 38);
+        assert_eq!(CONNECTED_TRIGGERS.len(), 40);
         for trigger in CONNECTED_TRIGGERS {
             assert!(tree.triggers.contains(trigger), "{trigger} 不在注册表里");
         }

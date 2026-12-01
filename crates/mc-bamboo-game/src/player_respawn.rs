@@ -16,9 +16,9 @@ use mc_bamboo_data::gamerules;
 use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
-        ChangeDifficulty, ClockState, CommonPlayerSpawnInfo, ContainerSetContent, GameEvent,
-        GameMode, InitializeBorder, PlayerPosition, Respawn, SetDefaultSpawnPosition,
-        SetEntityData, SetEquipment, SetExperience, SetHeldSlot, SetTime,
+        ChangeDifficulty, ClockState, ContainerSetContent, GameEvent, GameMode, InitializeBorder,
+        PlayerPosition, Respawn, SetDefaultSpawnPosition, SetEntityData, SetEquipment,
+        SetExperience, SetHeldSlot, SetTime,
     },
 };
 
@@ -148,13 +148,19 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
     player.sync.metadata_dirty = true;
 }
 
-/// 官方 `PlayerList.respawn` 的等价物。把玩家放到重生点、发整套包。
-/// 重生点可能在另一个岛：位置经 `place_player` / `move_player` 更新
-/// `player_grid`，主控的 `relocate_players` 按玩家所在区块整行搬。
+/// 官方 `PlayerList.respawn` 的等价物。先照 `findRespawnPositionAndUseSpawnBlock` 找重生点：
+/// 玩家自己的重生点（床、重生锚、`/spawnpoint`）加载在这个岛上时当场找（锚扣充能），
+/// 找不到或者没有时用世界出生点。重生点（或者世界出生点）在别的维度时交给主控：刻尾等那边
+/// 的区块加载出来，在那边找，再把玩家搬过去（[`crate::dimension_change::TransitTarget::Respawn`]）。
+/// 落点在同一个维度的别的岛上时照旧经 `place_player` / `relocate_players` 搬。
 ///
-/// Equivalent of `PlayerList.respawn`: find the spawn, reset state in place
-/// and send the whole packet sequence. A spawn on another island goes through
-/// the existing `place_player` path and island relocation.
+/// Equivalent of `PlayerList.respawn`. The respawn point is resolved as in
+/// `findRespawnPositionAndUseSpawnBlock`: the player's own point (bed,
+/// anchor, `/spawnpoint`) in this dimension is looked up here (spending an
+/// anchor charge), else the world spawn. A point (or world spawn) in another
+/// dimension goes to the master, which waits for that chunk at the tick
+/// tail, resolves it there and moves the player
+/// ([`crate::dimension_change::TransitTarget::Respawn`]).
 pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get(&id) else {
         return;
@@ -162,12 +168,111 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
     if !player.dead {
         return;
     }
+    let personal = player.respawn;
+    let forced = player.respawn_forced;
+    #[cfg(test)]
+    let local =
+        crate::dimension_change::broken(crate::dimension_change::TransitBreak::LocalRespawn);
+    #[cfg(not(test))]
+    let local = false;
+    // 重生点在别的维度，或者在这个维度却没加载在这个岛上（在别的岛上，或者哪儿都没加载）：
+    // 交给主控等那个区块、在拿着它的岛上找。
+    // The point is in another dimension, or in this one but not loaded on
+    // this island (on another island, or nowhere): the master waits for the
+    // chunk and looks on the island holding it.
+    if let Some(spawn) = personal
+        && (spawn.dim != region.dim || !region.chunks.is_loaded(spawn.pos.chunk()))
+        && !local
+    {
+        crate::dimension_change::request(
+            region,
+            id,
+            spawn.dim,
+            crate::dimension_change::TransitTarget::Respawn { missing: false },
+        );
+        return;
+    }
+    let spot = personal.and_then(|spawn| resolve_personal(region, spawn, forced));
+    let missing = personal.is_some() && spot.is_none();
+    let world_dim = region.global.spawn.dim;
+    if spot.is_none() && world_dim != region.dim && !local {
+        if missing && let Some(player) = region.players.get_mut(&id) {
+            player.respawn = None;
+        }
+        crate::dimension_change::request(
+            region,
+            id,
+            world_dim,
+            crate::dimension_change::TransitTarget::Respawn { missing },
+        );
+        return;
+    }
+    respawn_resolved(region, id, spot, missing);
+}
+
+/// `ServerPlayer.findRespawnAndUseSpawnBlock(level, config, consume = true)`：在这个岛上找玩家
+/// 自己的重生点（`spawn` 要在这个维度）。区块没加载时按找不到（官方同步加载；主控在跨维度时
+/// 先等区块）。重生锚扣充能产生的方块更新当场发出。
+///
+/// `ServerPlayer.findRespawnAndUseSpawnBlock(level, config, consume =
+/// true)` on this island (`spawn` must be in this dimension). An unloaded
+/// chunk counts as not found (vanilla loads it synchronously; across
+/// dimensions the master waits for the chunk first). The block update from
+/// spending an anchor charge goes out at once.
+pub(crate) fn resolve_personal(
+    region: &mut Region,
+    spawn: RespawnData,
+    forced: bool,
+) -> Option<mc_bamboo_blocks::respawn::RespawnSpot> {
+    if !region.chunks.is_loaded(spawn.pos.chunk()) {
+        return None;
+    }
+    let (spot, effects) = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let spot = mc_bamboo_blocks::respawn::find_respawn(
+            &mut world,
+            spawn.pos,
+            spawn.yaw,
+            spawn.pitch,
+            forced,
+            true,
+        );
+        (spot, world.drain_effects())
+    };
+    crate::interaction::send_effects(region, None, &effects);
+    spot
+}
+
+/// `PlayerList.respawn` 找到重生点以后的那部分：`spot` 是在这个维度找到的玩家自己的重生点，
+/// 没有时用世界出生点（`missing` 表示玩家的重生点失效了：发 `NO_RESPAWN_BLOCK_AVAILABLE`、
+/// 清掉重生点）。重置状态、发整套包、站到落点上。
+///
+/// The part of `PlayerList.respawn` after the point is resolved: `spot` is
+/// the player's own point found in this dimension, else the world spawn is
+/// used (`missing` means the player's point broke: send
+/// `NO_RESPAWN_BLOCK_AVAILABLE` and clear it). Reset, send the sequence and
+/// stand at the landing.
+pub(crate) fn respawn_resolved(
+    region: &mut Region,
+    id: PlayerId,
+    spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+    missing: bool,
+) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    if !player.dead {
+        return;
+    }
+    player.dim = region.dim;
+    if missing {
+        player.respawn = None;
+    }
     let keep_inventory = region.global.rules.bool(gamerules::KEEP_INVENTORY);
     let personal = player.respawn;
-    let last_death = player.last_death_location;
     let game_mode = player.game_mode;
     let permission_level = player.permission_level;
-    let hashed_seed = region.global.hashed_seed();
     let difficulty = region.global.difficulty as u8;
     let difficulty_locked = region.global.difficulty_locked;
     let border = region.global.world_border.clone();
@@ -180,39 +285,40 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
     // The spawn packets of `PlayerList.respawn` and `sendLevelInfo` both carry
     // `level.getRespawnData()`, the border-adjusted spawn.
     let world_spawn = region.effective_spawn();
-    let (is_flat, sea_level) = crate::spawn_landing::search_from(region).level_flags();
-    // 官方 `findRespawnAndUseSpawnBlock`：强制个人点的两格不能重生就回退到
-    // 世界出生点 + `PlayerSpawnFinder.findSpawn`，并发 NO_RESPAWN_BLOCK_AVAILABLE。
-    // 进服和重生的精确落点都由 `spawn_landing::landing` 算（同一个函数）。
-    // Vanilla `findRespawnAndUseSpawnBlock`: a blocked forced personal spawn
-    // falls back to worldSpawn + `PlayerSpawnFinder.findSpawn` and sends
-    // NO_RESPAWN_BLOCK_AVAILABLE. Join and respawn share `landing`.
-    let missing = crate::spawn_landing::personal_spawn_missing(region, personal);
-    if missing && let Some(player) = region.players.get_mut(&id) {
-        player.respawn = None;
-    }
-    let (position, spawn, ready) =
-        match crate::spawn_landing::landing(region, personal, None, false, false) {
-            Ok((landing, _)) => (
-                landing.position,
-                RespawnData::of(
-                    region.dim,
-                    mc_bamboo_core::BlockPos::new(
-                        landing.position.x.floor() as i32,
-                        landing.position.y.floor() as i32,
-                        landing.position.z.floor() as i32,
-                    ),
-                    landing.yaw,
-                    landing.pitch,
+    let landing = match spot {
+        Some(spot) => Ok(crate::spawn_landing::Landing {
+            position: spot.position,
+            yaw: spot.yaw,
+            pitch: spot.pitch,
+            candidate: None,
+            radius: 0,
+            offset: 0,
+            random_state: 0,
+        }),
+        None => crate::spawn_landing::landing(region, None, None, false, false)
+            .map(|(landing, _)| landing),
+    };
+    let (position, spawn, ready) = match landing {
+        Ok(landing) => (
+            landing.position,
+            RespawnData::of(
+                region.dim,
+                mc_bamboo_core::BlockPos::new(
+                    landing.position.x.floor() as i32,
+                    landing.position.y.floor() as i32,
+                    landing.position.z.floor() as i32,
                 ),
-                true,
+                landing.yaw,
+                landing.pitch,
             ),
-            Err(crate::spawn_landing::NotReady) => (
-                crate::region::temporary_position(region),
-                world_spawn,
-                false,
-            ),
-        };
+            true,
+        ),
+        Err(crate::spawn_landing::NotReady) => (
+            crate::region::temporary_position(region),
+            world_spawn,
+            false,
+        ),
+    };
     // 官方 `PlayerList.respawn` 先 `removePlayerImmediately` 旧玩家 → `Player.remove`：
     // 光标、合成格和还开着的菜单里的东西掉在旧玩家所在的地方（死亡地点），
     // `keepInventory` 开着也一样。要在位置和物品栏重置之前做。
@@ -238,20 +344,16 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
     // 10) addRespawnedPlayer 的配对包、initInventoryMenu 的整套物品栏 /
     //     装备 / 属性 / 手持槽 / 能力包
     // 官方下一刻 `doTick` 再补 set_health / set_experience，这里不提前发。
-    let info = CommonPlayerSpawnInfo {
-        dimension_type: region.facts.type_id,
-        dimension: region.facts.key,
-        hashed_seed,
-        game_mode,
-        previous_game_mode: None,
-        is_debug: false,
-        is_flat,
-        last_death: last_death.map(|pos| (region.facts.key, pos)),
-        portal_cooldown: 0,
-        sea_level,
+    let Some(info) = crate::dimension_change::spawn_info(region, id) else {
+        return;
     };
-    // `TeleportTransition.missingRespawnBlock` 的那一包在 Respawn 之前。
-    // The `TeleportTransition.missingRespawnBlock` packet precedes Respawn.
+    // `ServerPlayer.restoreFrom` 里 `onUpdateAbilities` 最先发；`TeleportTransition.missingRespawnBlock`
+    // 的那一包在它之后、Respawn 之前。
+    // `onUpdateAbilities` in `ServerPlayer.restoreFrom` goes first; the
+    // `TeleportTransition.missingRespawnBlock` packet follows, before Respawn.
+    region
+        .links
+        .send(id, &crate::region::abilities_for(game_mode));
     if missing {
         region.links.send(
             id,
@@ -261,10 +363,6 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
             },
         );
     }
-    // `ServerPlayer.restoreFrom` 里 `onUpdateAbilities` 在 Respawn 包之前发。
-    region
-        .links
-        .send(id, &crate::region::abilities_for(game_mode));
     region.links.send(
         id,
         &Respawn {
@@ -398,7 +496,36 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
             .players
             .get_mut(&id)
             .expect("玩家刚才还在")
-            .spawn_pending = Some(crate::spawn_landing::PendingLanding::respawn(personal));
+            .spawn_pending = Some(crate::spawn_landing::PendingLanding::respawn(None));
+    }
+    // `PlayerList.respawn` 末尾：保留下来的重生点是重生锚时给这名玩家放 `RESPAWN_ANCHOR_DEPLETE`
+    // （方块角上，`BLOCKS`，音量音高 1，种子取 `level.getRandom()`）。
+    // The end of `PlayerList.respawn`: when the kept respawn point is an
+    // anchor, play `RESPAWN_ANCHOR_DEPLETE` to this player (block corner,
+    // `BLOCKS`, volume and pitch 1, seed from `level.getRandom()`).
+    if let Some(spawn) = personal
+        && spawn.dim == region.dim
+        && region.chunks.block(spawn.pos).is_some_and(|state| {
+            mc_bamboo_blocks::BlockState(state).is(mc_bamboo_data::blocks::RESPAWN_ANCHOR)
+        })
+    {
+        let seed = region.random.source().next_long();
+        region.links.send(
+            id,
+            &mc_bamboo_protocol::packet::play::Sound {
+                sound: i32::from(mc_bamboo_data::sounds::sound_event(
+                    "minecraft:block.respawn_anchor.deplete",
+                )),
+                inline: None,
+                source: mc_bamboo_data::sounds::BLOCKS,
+                x: f64::from(spawn.pos.x),
+                y: f64::from(spawn.pos.y),
+                z: f64::from(spawn.pos.z),
+                volume: 1.0,
+                pitch: 1.0,
+                seed,
+            },
+        );
     }
 }
 
@@ -440,11 +567,36 @@ fn send_pairing_packets(region: &mut Region, id: PlayerId) {
     if let Some(packet) = SetEquipment::new(id.0, &equipment) {
         region.links.send(id, &packet);
     }
+    let game_mode = player.game_mode;
+    send_all_player_info(region, id);
+    region
+        .links
+        .send(id, &crate::region::abilities_for(game_mode));
+    // 重生给玩家自己发全量可同步属性（官方 restoreFrom 后重建属性表）。
+    // 放在所有 `player` 只读借用结束之后，好把 `&mut Region` 交出去。
+    //
+    // Full syncable attributes to the player after respawn. Placed after the
+    // last immutable `player` borrow so `&mut Region` is free.
+    crate::player_attributes::send_full_to_self(region, id);
+    // 下一刻 `player_hurt::tick` 会按 lastSent* 哨兵补 set_health，
+    // `experience::sync_dirty` 补 set_experience，和官方 `doTick` 一致。
+}
+
+/// 官方 `PlayerList.sendAllPlayerInfo` 的包：`InventoryMenu.sendAllDataToRemote`（46 个槽 +
+/// 光标）和手持槽。`resetSentInfo` 让下一刻重发血量，由调用方置哨兵。
+///
+/// The packets of vanilla `PlayerList.sendAllPlayerInfo`:
+/// `InventoryMenu.sendAllDataToRemote` (46 slots plus the cursor) and the held
+/// slot. The caller resets the sentinels for `resetSentInfo`.
+pub(crate) fn send_all_player_info(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
     let mut inventory = player.inventory.slots.clone();
-    // `InventoryMenu.sendAllDataToRemote`：46 个槽 + 光标。
     if inventory.len() < 46 {
         inventory.resize(46, ItemStack::empty());
     }
+    let selected = player.inventory.selected;
     let carried = ItemStack::empty();
     region.links.send(
         id,
@@ -458,18 +610,7 @@ fn send_pairing_packets(region: &mut Region, id: PlayerId) {
     region.links.send(
         id,
         &SetHeldSlot {
-            slot: i32::from(player.inventory.selected),
+            slot: i32::from(selected),
         },
     );
-    region
-        .links
-        .send(id, &crate::region::abilities_for(player.game_mode));
-    // 重生给玩家自己发全量可同步属性（官方 restoreFrom 后重建属性表）。
-    // 放在所有 `player` 只读借用结束之后，好把 `&mut Region` 交出去。
-    //
-    // Full syncable attributes to the player after respawn. Placed after the
-    // last immutable `player` borrow so `&mut Region` is free.
-    crate::player_attributes::send_full_to_self(region, id);
-    // 下一刻 `player_hurt::tick` 会按 lastSent* 哨兵补 set_health，
-    // `experience::sync_dirty` 补 set_experience，和官方 `doTick` 一致。
 }
