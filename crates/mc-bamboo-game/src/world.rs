@@ -2905,6 +2905,7 @@ impl World {
             .unwrap_or(view.default_game_mode);
         let join_spawn = match &restored {
             Some(data) => RespawnData::of(
+                mc_bamboo_core::DimId::Overworld,
                 crate::player_save::saved_block_pos(data.position),
                 data.rotation[0],
                 data.rotation[1],

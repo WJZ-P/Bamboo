@@ -1047,7 +1047,7 @@ impl Region {
         self.links.send(
             id,
             &SetDefaultSpawnPosition {
-                dimension: DimId::Overworld.key(),
+                dimension: world_spawn.dim.key(),
                 pos: world_spawn.pos,
                 yaw: world_spawn.yaw,
                 pitch: world_spawn.pitch,

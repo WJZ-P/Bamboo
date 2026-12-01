@@ -777,8 +777,12 @@ mod tests {
         ));
         global.state_mut().default_game_mode = GameMode::Survival;
         global.state_mut().difficulty = crate::world_state::Difficulty::Hard;
-        global.state_mut().spawn =
-            crate::world_state::RespawnData::of(BlockPos::new(100, 70, -200), 45.0, 20.0);
+        global.state_mut().spawn = crate::world_state::RespawnData::of(
+            mc_bamboo_core::DimId::Overworld,
+            BlockPos::new(100, 70, -200),
+            45.0,
+            20.0,
+        );
         let border = global.world_border_mut();
         let _ = border.set_center(12.0, -8.0);
         let _ = border.set_size(321.0);

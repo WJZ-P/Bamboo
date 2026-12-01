@@ -196,6 +196,7 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
             Ok((landing, _)) => (
                 landing.position,
                 RespawnData::of(
+                    region.dim,
                     mc_bamboo_core::BlockPos::new(
                         landing.position.x.floor() as i32,
                         landing.position.y.floor() as i32,
@@ -291,7 +292,7 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
         );
     }
     let spawn_packet = SetDefaultSpawnPosition {
-        dimension: mc_bamboo_core::DimId::Overworld.key(),
+        dimension: world_spawn.dim.key(),
         pos: world_spawn.pos,
         yaw: world_spawn.yaw,
         pitch: world_spawn.pitch,

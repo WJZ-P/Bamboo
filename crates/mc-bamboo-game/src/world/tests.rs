@@ -1210,8 +1210,12 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
 
     let mut server = Harness::new(8);
     // 世界出生点：一个和存档位置、朝向都不同的值。
-    let world_spawn =
-        crate::world_state::RespawnData::of(BlockPos::new(1000, 70, -1000), 90.0, 30.0);
+    let world_spawn = crate::world_state::RespawnData::of(
+        mc_bamboo_core::DimId::Overworld,
+        BlockPos::new(1000, 70, -1000),
+        90.0,
+        30.0,
+    );
     server.set_spawn(world_spawn);
 
     // 老玩家存档：位置、朝向都和世界出生点不同。

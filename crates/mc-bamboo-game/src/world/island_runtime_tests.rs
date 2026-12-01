@@ -1994,7 +1994,12 @@ fn run_death_respawn_split_window(break_view: bool, spawn_moves: bool, immediate
     // test world's `respawn_radius` is 0, so the search lands on this very
     // column; y is the block just above the superflat ground.
     let spawn_pos = BlockPos::new(target.x * 16 + 8, Y, target.z * 16 + 8);
-    scene.server.set_spawn(RespawnData::of(spawn_pos, 0.0, 0.0));
+    scene.server.set_spawn(RespawnData::of(
+        mc_bamboo_core::DimId::Overworld,
+        spawn_pos,
+        0.0,
+        0.0,
+    ));
     scene.server.world.publish_global();
     {
         let player = scene.server.player_region(&traveller);

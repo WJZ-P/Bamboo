@@ -183,7 +183,7 @@ fn target_spawn(
     };
     let pos = spawnable_pos(pos)?;
     let (yaw, pitch) = source::rotation(parsed, "rotation", command_source).unwrap_or((0.0, 0.0));
-    Ok(RespawnData::of(pos, yaw, pitch))
+    Ok(RespawnData::of(region.dim, pos, yaw, pitch))
 }
 
 fn block_pos(coords: Coordinates, source: source::Source) -> BlockPos {
@@ -266,7 +266,7 @@ fn spawn_args(spawn: RespawnData) -> [TranslateArg; 6] {
         spawn.pos.z.into(),
         TranslateArg::from(spawn.yaw),
         TranslateArg::from(spawn.pitch),
-        mc_bamboo_core::DimId::Overworld.key().into(),
+        spawn.dim.key().into(),
     ]
 }
 
