@@ -1,7 +1,12 @@
 //! `RespawnAnchorBlock`。
 //!
-//! 主世界里用充能的重生锚空手右键会爆炸（`RespawnAnchorBlock.explode`，强度 5、带火、
-//! `bad_respawn_point` 伤害、`BLOCK` 交互）；Bamboo 只有主世界，所以充能后空手右键必爆。
+//! 充能的重生锚空手右键时看维度层的 `respawn_anchor_works`（`canSetSpawn`）：
+//! 下界里设重生点（[`Effect::RespawnAnchorSetSpawn`]），主世界和末地里爆炸
+//! （`RespawnAnchorBlock.explode`，强度 5、带火、`bad_respawn_point` 伤害、`BLOCK` 交互）。
+//! 在重生锚上重生、消耗充能是玩家重生那边的事。
+//!
+//! A charged anchor used with an empty hand reads the dimension layer's
+//! `respawn_anchor_works`: it sets the spawn in the Nether and explodes elsewhere.
 
 use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
 use mc_bamboo_data::{items, sounds::sound_event};
@@ -10,6 +15,7 @@ use crate::{
     behaviour::Behaviour,
     context::UseContext,
     interact::InteractionResult,
+    level::Effect,
     state::{BlockState, RESPAWN_ANCHOR_CHARGES},
     world::World,
 };
@@ -19,6 +25,15 @@ pub(super) struct RespawnAnchor;
 
 /// `MAX_CHARGES`。
 const MAX_CHARGES: i32 = 4;
+
+/// `RespawnAnchorBlock.canSetSpawn`：`RESPAWN_ANCHOR_WORKS` 在这一格的值，群系不改它，
+/// 就是维度层的值（只有下界为真）。
+///
+/// `RespawnAnchorBlock.canSetSpawn`: `RESPAWN_ANCHOR_WORKS` here, i.e. the dimension
+/// layer (true only in the Nether).
+pub fn can_set_spawn(world: &World, _pos: BlockPos) -> bool {
+    world.dimension().attributes.respawn_anchor_works
+}
 
 /// `canBeCharged`。
 fn can_be_charged(state: BlockState) -> bool {
@@ -69,15 +84,33 @@ impl Behaviour for RespawnAnchor {
         if state.get(RESPAWN_ANCHOR_CHARGES) == 0 {
             return InteractionResult::Pass;
         }
-        // 主世界用充能的重生锚会爆炸（Bamboo 只有主世界，`canSetSpawn` 恒假）。
-        // `Vec3.atCenterOf(pos)`，强度 5、带火，伤害类型 `bad_respawn_point`。
         let pos = ctx.clicked_pos();
         let center = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 0.5,
             f64::from(pos.z) + 0.5,
         );
-        world.explode_respawn_anchor(center, pos);
+        if !can_set_spawn(world, pos) {
+            // `explode`：`Vec3.atCenterOf(pos)`，强度 5、带火，伤害类型 `bad_respawn_point`。
+            world.explode_respawn_anchor(center, pos);
+            return InteractionResult::SuccessServer;
+        }
+        // `RespawnConfig.isSamePosition` 只比维度和位置；一样时什么也不做，`CONSUME`。
+        // `RespawnConfig.isSamePosition` compares dimension and position only.
+        if ctx.actor.respawn == Some((world.dimension().dim, pos)) {
+            return InteractionResult::Consume;
+        }
+        // `setRespawnPosition(new RespawnConfig(RespawnData.of(dimension, pos, 0, 0), false), true)`
+        // 由游戏层落地（连同 `block.minecraft.set_spawn` 消息），这里放声音。
+        world.push_effect(Effect::RespawnAnchorSetSpawn { pos });
+        world.play_sound(
+            center,
+            sound_event("minecraft:block.respawn_anchor.set_spawn"),
+            mc_bamboo_data::sounds::BLOCKS,
+            1.0,
+            1.0,
+            false,
+        );
         InteractionResult::SuccessServer
     }
 

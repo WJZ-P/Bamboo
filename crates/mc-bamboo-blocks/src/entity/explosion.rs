@@ -396,11 +396,26 @@ impl World<'_> {
     pub(crate) fn explode_respawn_anchor(&mut self, center: Vec3, anchor: BlockPos) {
         // `removeBlock(pos, false)`：先移除重生锚，再算水和爆炸。
         self.remove_block(anchor);
-        let rules = self.block_game_rules();
         let water_resistance = self.respawn_anchor_near_water(anchor).then_some((
             anchor,
             BlockState(blocks::WATER).block().explosion_resistance,
         ));
+        self.explode_bad_respawn_point(center, water_resistance);
+    }
+
+    /// `Level.explode(null, damageSources().badRespawnPointExplosion(center), calculator,
+    /// center, 5, true, BLOCK)`：重生锚和下界、末地里的床共用。`water_resistance` 是重生锚
+    /// 那个计算器的水特判，床传的是空的计算器。
+    ///
+    /// The `bad_respawn_point` explosion shared by respawn anchors and beds used where
+    /// they explode: power 5, fire, `BLOCK` interaction. `water_resistance` is the
+    /// anchor's calculator override; beds pass no calculator.
+    pub(crate) fn explode_bad_respawn_point(
+        &mut self,
+        center: Vec3,
+        water_resistance: Option<(BlockPos, f32)>,
+    ) {
+        let rules = self.block_game_rules();
         let mut broken = self.calculate_exploded_positions(center, 5.0, water_resistance, None);
         let block_count = broken.len() as i32;
         crate::entity::item::hurt_items_by_explosion(self, center, 5.0);

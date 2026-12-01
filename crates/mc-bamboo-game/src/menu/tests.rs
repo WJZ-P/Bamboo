@@ -1201,6 +1201,7 @@ fn breaking_a_named_shulker_box_keeps_its_contents_and_name() {
         chunks: &fixture.region.chunks,
         weather: fixture.region.global.block_weather,
         global: None,
+        dimension: fixture.region.facts.key,
     };
     let stacks = mc_bamboo_loot::block_drops(
         &mc_bamboo_loot::BlockDropParams {
@@ -1291,6 +1292,7 @@ fn banners_and_pots_copy_their_block_entity_components() {
             chunks: &fixture.region.chunks,
             weather: fixture.region.global.block_weather,
             global: None,
+            dimension: fixture.region.facts.key,
         };
         let block_entity = crate::block_drops::collect_from_region(&fixture.region, pos);
         let stacks = mc_bamboo_loot::block_drops(
@@ -1356,6 +1358,7 @@ fn creative_breaks_only_drop_non_empty_shulker_boxes() {
             may_build: true,
             prevents_block_drops: true,
             can_use_game_master_blocks: false,
+            respawn: None,
         };
         let (mut level, ticks) = fixture.region.block_level();
         let result = mc_bamboo_blocks::destroy_block(&mut level, ticks, &actor, pos);

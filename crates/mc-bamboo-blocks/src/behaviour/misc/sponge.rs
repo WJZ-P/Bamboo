@@ -1,4 +1,7 @@
-//! `SpongeBlock`。`WetSpongeBlock` 只在水会蒸发的维度有行为，这里只有主世界。
+//! `SpongeBlock` 和 `WetSpongeBlock`。湿海绵只在水会蒸发的维度（下界）有行为：放下就干。
+//!
+//! `SpongeBlock` and `WetSpongeBlock`. A wet sponge only acts where water evaporates
+//! (the Nether): it dries as soon as it is placed.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -90,6 +93,32 @@ impl Behaviour for Sponge {
         _source: &'static Block,
     ) {
         try_absorb_water(world, pos);
+    }
+}
+
+/// `WetSpongeBlock`。
+pub(super) struct WetSponge;
+
+impl Behaviour for WetSponge {
+    /// `WetSpongeBlock.onPlace`：水会蒸发时换成干海绵，发 2009 号事件（烟），再放
+    /// `wet_sponge.dries`，音调 `(1 + nextFloat() * 0.2) * 0.7`。官方不看旧状态。
+    ///
+    /// `WetSpongeBlock.onPlace`: where water evaporates it becomes a dry sponge, fires
+    /// level event 2009 (smoke) and plays `wet_sponge.dries` at pitch
+    /// `(1 + nextFloat() * 0.2) * 0.7`. Vanilla ignores the old state.
+    fn on_place(&self, _state: BlockState, world: &mut World, pos: BlockPos, _old: BlockState) {
+        if !world.water_evaporates(pos) {
+            return;
+        }
+        world.set_block_and_update(pos, BlockState(blocks::SPONGE));
+        world.level_event(2009, pos, 0);
+        let pitch = (1.0 + world.random().next_float() * 0.2) * 0.7;
+        world.play_block_sound(
+            pos,
+            sound_event("minecraft:block.wet_sponge.dries"),
+            1.0,
+            pitch,
+        );
     }
 }
 

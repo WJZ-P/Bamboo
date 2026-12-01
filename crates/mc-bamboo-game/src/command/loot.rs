@@ -365,7 +365,7 @@ fn evaluate(
     pos: BlockPos,
 ) -> Result<Vec<LootStack>, CommandFail> {
     let fallback = region.random.source();
-    let level = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global);
+    let level = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
     match request.source {
         Source::Loot => {
             let name = parsed

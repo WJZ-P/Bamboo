@@ -478,8 +478,14 @@ fn tick_vibration(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, now: 
 }
 
 /// `Allay$VibrationUser.canReceiveVibration` 的静态部分：不开 AI、不是音符盒事件、
-/// 或已记下的音符盒仍在冷却期且事件与那一格不符时拒绝。
-pub fn can_receive_vibration(mob: &Mob, event: GameEvent, source: BlockPos) -> bool {
+/// 或已记下的音符盒仍在冷却期且事件与那一格（`GlobalPos.of(level.dimension(), pos)`，
+/// `dimension` 是所在维度的键）不符时拒绝。
+pub fn can_receive_vibration(
+    mob: &Mob,
+    dimension: &str,
+    event: GameEvent,
+    source: BlockPos,
+) -> bool {
     if mob.no_ai || event != GameEvent::NoteBlockPlay {
         return false;
     }
@@ -491,7 +497,7 @@ pub fn can_receive_vibration(mob: &Mob, event: GameEvent, source: BlockPos) -> b
         .global_pos(super::brain::memory::MemoryType::LikedNoteblockPosition)
     {
         None => true,
-        Some(gp) => gp.dimension == "minecraft:overworld" && gp.pos == source,
+        Some(gp) => gp.dimension == dimension && gp.pos == source,
     }
 }
 
@@ -516,7 +522,7 @@ impl VibrationUser for AllayVibrationUser<'_> {
     }
 
     fn can_receive(&self, event: GameEvent, source: BlockPos) -> bool {
-        can_receive_vibration(self.mob, event, source)
+        can_receive_vibration(self.mob, self.ctx.blocks().dimension().key, event, source)
     }
 
     fn on_receive(

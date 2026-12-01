@@ -659,15 +659,28 @@ impl Entity {
             apply_current(self, &scan.water_flow, 0.014);
         }
         if scan.heights.lava > 0.0 {
-            // 主世界的岩浆不是 `FAST_LAVA`。
-            // Overworld lava is not `FAST_LAVA`.
-            apply_current(self, &scan.lava_flow, 0.0023333333333333335);
+            apply_current(self, &scan.lava_flow, lava_current_scale(world.dimension()));
         }
         scan.heights
     }
 
     pub(crate) fn update_projectile_fluid(&mut self, world: &dyn BlockView) -> bool {
         self.update_item_fluid(world).lava > 0.0
+    }
+}
+
+/// `Entity.updateFluidHeightAndDoFluidPushing` 里岩浆流推实体的系数：`fast_lava` 的维度
+/// （下界）是 0.007，别处是 0.0023333333333333335。
+///
+/// The lava current scale of `Entity.updateFluidHeightAndDoFluidPushing`: 0.007 where
+/// `fast_lava` holds (the Nether), 0.0023333333333333335 elsewhere.
+pub(crate) const fn lava_current_scale(
+    dimension: &mc_bamboo_data::dimension::DimensionFacts,
+) -> f64 {
+    if dimension.attributes.fast_lava {
+        0.007
+    } else {
+        0.002_333_333_333_333_333_5
     }
 }
 

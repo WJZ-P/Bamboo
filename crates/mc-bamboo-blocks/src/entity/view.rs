@@ -708,7 +708,7 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn bees_stay_in_hive(&self, _pos: BlockPos) -> bool {
         let facts = self.0.facts();
-        crate::sky::bees_stay_in_hive(facts.clock_ticks)
+        crate::sky::bees_stay_in_hive_in(self.0.dimension(), facts.clock_ticks)
             || facts.weather.rain_level > 0.0
             || facts.weather.thunder_level > 0.0
     }
@@ -757,7 +757,7 @@ impl<T: BlockSource> BlockView for SourceView<T> {
     }
 
     fn is_bright_outside(&self) -> bool {
-        self.sky_darken() < 4
+        !self.0.dimension().has_fixed_time && self.sky_darken() < 4
     }
 
     fn monsters_burn(&self) -> bool {
@@ -782,7 +782,7 @@ impl<T: BlockSource> BlockView for SourceView<T> {
             self.difficulty(),
             clock,
             self.0.inhabited_time(ChunkPos::new(pos.x >> 4, pos.z >> 4)),
-            crate::sky::moon_brightness(clock),
+            crate::sky::moon_brightness_in(self.0.dimension(), clock),
         )
     }
 }

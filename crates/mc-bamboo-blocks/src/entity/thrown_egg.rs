@@ -617,10 +617,13 @@ fn ender_pearl_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
     let Some(owner) = owner else {
         return;
     };
-    // `isAllowedToTeleportOwner`：同维度时要求活着且不在睡觉。Bamboo 只有主世界，
-    // 跨维度的 `canUsePortal(true)` 分支不存在。
-    // `isAllowedToTeleportOwner`: alive and not sleeping in the same dimension.
-    // Bamboo has only the overworld, so the cross-dimension branch is absent.
+    // `isAllowedToTeleportOwner`：同维度时要求活着且不在睡觉。这里的玩家表只有本岛（也就是
+    // 本维度）的玩家；主人在别的维度时走 `canUsePortal(true)` 和跨维度传送，那是玩家换维度的事，
+    // 这里找不到主人就不传送。
+    // `isAllowedToTeleportOwner`: alive and not sleeping in the same dimension. The player
+    // list only holds this island's (hence this dimension's) players; an owner in another
+    // dimension goes through `canUsePortal(true)` and a cross-dimension teleport, which
+    // belongs to the player dimension change and is not found here.
     if !owner.alive || world.player_sleeping(owner.uid) {
         return;
     }

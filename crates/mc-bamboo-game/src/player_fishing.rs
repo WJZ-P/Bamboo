@@ -356,6 +356,7 @@ fn evaluate_fishing_loot(
     let view = FishingLevelView {
         chunks: &region.chunks,
         global: &region.global,
+        dimension: region.facts.key,
     };
     let mut hook_view = EntityView::new(entity_type::FISHING_BOBBER);
     hook_view.is_fishing_hook = true;
@@ -484,6 +485,8 @@ fn play_neutral_sound(region: &mut Region, position: Vec3, sound: &str, volume: 
 struct FishingLevelView<'a> {
     chunks: &'a ChunkStore,
     global: &'a crate::global::GlobalView,
+    /// 所在维度的资源键。
+    dimension: &'static str,
 }
 
 impl LevelView for FishingLevelView<'_> {
@@ -532,7 +535,7 @@ impl LevelView for FishingLevelView<'_> {
     }
 
     fn dimension(&self) -> Option<&'static str> {
-        Some("minecraft:overworld")
+        Some(self.dimension)
     }
 }
 

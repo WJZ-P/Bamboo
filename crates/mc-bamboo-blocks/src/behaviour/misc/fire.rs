@@ -4,7 +4,13 @@
 //! 火没有方块物品，打火石和火焰弹用 [`can_be_placed_at`] 和 [`state_at`] 生火，见 `crate::item_use`。
 
 use mc_bamboo_core::{Axis, BlockPos, Direction};
-use mc_bamboo_data::{BlockAncestor, block_maps::FIRE_ODDS, blocks, tags::block_tags};
+use mc_bamboo_data::{
+    BlockAncestor, BlockTag,
+    block_maps::FIRE_ODDS,
+    blocks,
+    dimension::{DimId, DimensionFacts},
+    tags::block_tags,
+};
 
 use super::portal::{PortalShape, is_frame};
 use crate::{
@@ -31,6 +37,23 @@ const BURN_OUT_CHANCES: [(Direction, i32); 6] = [
 
 /// `FireBlock`。
 pub(super) struct Fire;
+
+/// `DimensionType.infiniburn()`：火在这些方块上不灭。主世界 `#infiniburn_overworld`
+/// （地狱岩、岩浆块），下界 `#infiniburn_nether`（同上），末地 `#infiniburn_end`（再加基岩）。
+///
+/// `DimensionType.infiniburn()`: fire never goes out on these blocks.
+const fn infiniburn(dimension: &DimensionFacts) -> BlockTag {
+    match dimension.dim {
+        DimId::Overworld => block_tags::INFINIBURN_OVERWORLD,
+        DimId::Nether => block_tags::INFINIBURN_NETHER,
+        DimId::End => block_tags::INFINIBURN_END,
+    }
+}
+
+/// `INCREASED_FIRE_BURNOUT` 为真时 `checkBurnOut` 的分母少 50，旁边的方块烧得更快。
+///
+/// `checkBurnOut`'s chance shrinks by 50 under `INCREASED_FIRE_BURNOUT`.
+const INCREASED_BURNOUT_BONUS: i32 = -50;
 
 /// `SoulFireBlock`。
 pub(super) struct SoulFire;
@@ -283,7 +306,11 @@ impl Behaviour for Fire {
             || is_valid_location(world, pos)
     }
 
-    /// `FireBlock.tick`：先排下一次，再烧。平原没有 `increased_fire_burnout`。
+    /// `FireBlock.tick`：先排下一次，再烧。不灭的方块按维度的 `infiniburn` 标签查；
+    /// `increased_fire_burnout` 见 [`World::increased_fire_burnout`]。
+    ///
+    /// `FireBlock.tick`. The never-extinguishing base follows the dimension's
+    /// `infiniburn` tag; see [`World::increased_fire_burnout`] for the burnout bonus.
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         world.schedule_tick(pos, state.block(), fire_tick_delay(world));
         if !world.can_spread_fire_around(pos) {
@@ -294,7 +321,7 @@ impl Behaviour for Fire {
         }
         let infiniburn = world
             .block_state(pos.below())
-            .is_tagged(block_tags::INFINIBURN_OVERWORLD);
+            .is_tagged(infiniburn(world.dimension()));
         // `FireBlock.tick` 的雨熄分支在变老之前：`nextFloat() < 0.2 + age * 0.03`。
         let age = state.get(AGE_15);
         if !infiniburn
@@ -309,8 +336,13 @@ impl Behaviour for Fire {
             return;
         }
         let age = state.get(AGE_15);
+        let bonus = if world.increased_fire_burnout(pos) {
+            INCREASED_BURNOUT_BONUS
+        } else {
+            0
+        };
         for (side, chance) in BURN_OUT_CHANCES {
-            check_burn_out(world, pos.relative(side), chance, age);
+            check_burn_out(world, pos.relative(side), chance + bonus, age);
         }
         spread(world, pos, age);
     }

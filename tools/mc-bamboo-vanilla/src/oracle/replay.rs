@@ -1035,6 +1035,7 @@ fn actor_of(action: &Action, names: &Names) -> Result<Actor, String> {
         //
         // The fake player is creative and has no permissions, so `canUseGameMasterBlocks` is false.
         can_use_game_master_blocks: false,
+        respawn: None,
     })
 }
 
@@ -1385,6 +1386,8 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::ExtinguishPlayer { .. }
             | Effect::TargetBlockHit { .. }
             | Effect::SleepInBed { .. }
+            // 重生锚设重生点落在玩家身上，声音另外比较。
+            | Effect::RespawnAnchorSetSpawn { .. }
             // 进度触发器的记账效应不属于方块题，游戏层单独处理。
             | Effect::BredAnimals { .. }
             | Effect::SummonedEntity { .. }
@@ -1534,6 +1537,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::ExtinguishPlayer { .. }
             | Effect::TargetBlockHit { .. }
             | Effect::SleepInBed { .. }
+            | Effect::RespawnAnchorSetSpawn { .. }
             | Effect::BredAnimals { .. }
             | Effect::SummonedEntity { .. }
             | Effect::KilledByArrow { .. }

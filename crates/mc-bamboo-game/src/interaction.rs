@@ -390,7 +390,10 @@ pub(crate) fn parallel_entity_ticks(
             game_time,
             weather: global.block_weather,
             clock_ticks: global.clock.total_ticks,
-            monsters_burn: mc_bamboo_blocks::sky::monsters_burn(global.clock.total_ticks),
+            monsters_burn: mc_bamboo_blocks::sky::monsters_burn_in(
+                dimension,
+                global.clock.total_ticks,
+            ),
             sea_level: crate::natural_spawn::sea_level_of(global),
             ..ViewFacts::default()
         };
@@ -569,6 +572,7 @@ pub(crate) fn actor_of(player: &Player, id: PlayerId) -> Actor {
         // or command blocks either.
         can_use_game_master_blocks: matches!(player.game_mode, GameMode::Creative)
             && player.permission_level >= permission::GAMEMASTERS,
+        respawn: player.respawn.map(|spawn| (spawn.dim, spawn.pos)),
     }
 }
 
@@ -1171,6 +1175,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             } => {
                 if let Some(id) = initiator {
                     crate::sleep::on_sleep_in_bed(region, id, pos, set_spawn, problem);
+                }
+            }
+            Effect::RespawnAnchorSetSpawn { pos } => {
+                if let Some(id) = initiator {
+                    crate::sleep::on_respawn_anchor_set_spawn(region, id, pos);
                 }
             }
             Effect::RaiderDied {

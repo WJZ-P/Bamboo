@@ -6173,6 +6173,7 @@ fn try_sleep(level: &mut MobLevel, ticks: &mut BlockTicks, case: &Case, head: Bl
         may_build: true,
         prevents_block_drops: creative,
         can_use_game_master_blocks: false,
+        respawn: None,
     };
     let hit = BlockHit {
         pos: head,

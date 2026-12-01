@@ -227,12 +227,11 @@ pub fn update_activity(brain: &mut Brain) {
 
 /// `AllayAi.hearNoteblock`：设 / 刷新喜欢的音符盒和 600 刻冷却。
 pub fn hear_noteblock(mob: &mut Mob, ctx: &dyn EntityCtx, pos: BlockPos) {
-    let _ = ctx;
     let Some(brain) = mob.brain.as_mut() else {
         return;
     };
     let global = GlobalPos {
-        dimension: "minecraft:overworld".to_owned(),
+        dimension: ctx.blocks().dimension().key.to_owned(),
         pos,
     };
     let existing = brain
@@ -283,7 +282,7 @@ fn should_deposit_at_noteblock(cx: &Cx, gp: &GlobalPos) -> bool {
     if super::allay::oracle_tamper() == super::allay::Tamper::DepositPlayerOnly {
         return false;
     }
-    if gp.dimension != "minecraft:overworld" {
+    if gp.dimension != cx.dimension_key() {
         return false;
     }
     let block = BlockPos::containing(cx.me.position);

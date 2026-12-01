@@ -808,6 +808,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::AwardCustomStat { .. } => 47,
         Effect::ExtinguishPlayer { .. } => 48,
         Effect::TargetBlockHit { .. } => 49,
+        Effect::RespawnAnchorSetSpawn { .. } => 50,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1084,6 +1085,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             set_spawn.hash(&mut hasher);
             core::mem::discriminant(&problem).hash(&mut hasher);
         }
+        Effect::RespawnAnchorSetSpawn { pos } => pos.hash(&mut hasher),
         Effect::VibrationParticle {
             pos,
             x,

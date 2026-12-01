@@ -94,7 +94,7 @@ use self::{
     snow::{PowderSnow, SnowLayer},
     soil::{BonemealFeaturePlacer, DirtPath, Farmland, RootedDirt},
     speleothem::Speleothem,
-    sponge::Sponge,
+    sponge::{Sponge, WetSponge},
     test_block::TestBlock,
     tnt::Tnt,
     turtle_egg::TurtleEgg,
@@ -171,6 +171,7 @@ pub(super) fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
         C::SnowLayerBlock => Some(&SnowLayer),
         C::SoulFireBlock => Some(&SoulFire),
         C::SpongeBlock => Some(&Sponge),
+        C::WetSpongeBlock => Some(&WetSponge),
         C::SporeBlossomBlock => Some(&SporeBlossom),
         C::TargetBlock => Some(&Target),
         C::TestBlock => Some(&TestBlock),
@@ -209,15 +210,11 @@ pub(super) fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
         | C::TrialSpawnerBlock
         | C::WebBlock => Some(&Plain),
         C::SnifferEggBlock => Some(&sniffer_egg::SnifferEgg),
-        // 官方的覆盖在这个世界里都走不到：孵化的计划刻不在范围里，主世界的水不会蒸发，
-        // `GameMasterBlock` 要权限，别的只碰方块实体的内容。
+        // 官方的覆盖在这个世界里都走不到：`GameMasterBlock` 要权限，别的只碰方块实体的内容。
         //
-        // The official overrides never run here: hatching ticks are out of scope, overworld
-        // water does not evaporate, `GameMasterBlock` needs permission, and the rest only
-        // touch block-entity contents.
-        C::JigsawBlock | C::StructureBlock | C::TestInstanceBlock | C::WetSpongeBlock => {
-            Some(&Plain)
-        }
+        // The official overrides never run here: `GameMasterBlock` needs permission, and
+        // the rest only touch block-entity contents.
+        C::JigsawBlock | C::StructureBlock | C::TestInstanceBlock => Some(&Plain),
         _ => None,
     }
 }

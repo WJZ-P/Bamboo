@@ -1,8 +1,8 @@
 //! 流体：水和岩浆的流动、桶。对应官方的 `FlowingFluid`、`WaterFluid`、`LavaFluid` 和 `BucketItem`。
 //!
 //! 流体的计划刻有自己的队列，每一刻在方块的计划刻之后跑，见 [`run_scheduled_ticks`](crate::run_scheduled_ticks)。
-//! 世界是主世界。源头转换读 `water_source_conversion` 和 `lava_source_conversion`，
-//! 默认是水能、岩浆不能。岩浆不是下界那种快速的岩浆。
+//! 源头转换读 `water_source_conversion` 和 `lava_source_conversion`，默认是水能、岩浆不能。
+//! 岩浆的流速、扩散距离和每格降低多少读维度层的 `fast_lava`（下界为真），见 [`Fluid::tick_delay`]。
 //! 岩浆的随机刻会点燃附近能烧的方块，见 [`random_tick`]。
 
 pub mod bucket;
@@ -10,7 +10,7 @@ mod flowing;
 mod lava;
 
 use mc_bamboo_core::{BlockPos, Direction};
-use mc_bamboo_data::{blocks, items, registries::fluid};
+use mc_bamboo_data::{blocks, dimension::DimensionFacts, items, registries::fluid};
 
 use crate::{
     state::{BlockState, FluidState, LEVEL},
@@ -63,26 +63,35 @@ impl Fluid {
         }
     }
 
-    /// `getTickDelay`。
-    pub const fn tick_delay(self) -> i32 {
+    /// `getTickDelay`：水 5 刻；岩浆 30 刻，`fast_lava` 的维度（下界）10 刻。
+    ///
+    /// `getTickDelay`: water 5; lava 30, or 10 where `fast_lava` holds (the Nether).
+    pub const fn tick_delay(self, dimension: &DimensionFacts) -> i32 {
         match self {
             Self::Water => 5,
+            Self::Lava if dimension.attributes.fast_lava => 10,
             Self::Lava => 30,
         }
     }
 
-    /// `getSlopeFindDistance`：找下坡的口子最远看几格。
-    const fn slope_find_distance(self) -> i32 {
+    /// `getSlopeFindDistance`：找下坡的口子最远看几格。岩浆在 `fast_lava` 的维度和水一样看 4 格。
+    ///
+    /// `getSlopeFindDistance`. Lava looks as far as water (4) where `fast_lava` holds.
+    const fn slope_find_distance(self, dimension: &DimensionFacts) -> i32 {
         match self {
             Self::Water => 4,
+            Self::Lava if dimension.attributes.fast_lava => 4,
             Self::Lava => 2,
         }
     }
 
-    /// `getDropOff`：往旁边流一格少多少。
-    const fn drop_off(self) -> i32 {
+    /// `getDropOff`：往旁边流一格少多少。岩浆在 `fast_lava` 的维度和水一样少 1。
+    ///
+    /// `getDropOff`. Lava drops by 1 like water where `fast_lava` holds.
+    const fn drop_off(self, dimension: &DimensionFacts) -> i32 {
         match self {
             Self::Water => 1,
+            Self::Lava if dimension.attributes.fast_lava => 1,
             Self::Lava => 2,
         }
     }

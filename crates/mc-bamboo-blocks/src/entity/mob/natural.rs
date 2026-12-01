@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use mc_bamboo_core::{Axis, BlockPos, ChunkPos, LightLayer, Vec3, mth};
 use mc_bamboo_data::BlockAncestor;
 use mc_bamboo_data::blocks::{CACTUS, LAVA, LAVA_CAULDRON, MAGMA_BLOCK, POWDER_SNOW};
+use mc_bamboo_data::dimension::LightTest;
 use mc_bamboo_data::spawning::{self, MobCategory, MobSpawnSettings, MobSpawnerDef};
 use mc_bamboo_data::tags::{block_tags, fluid_tags};
 
@@ -1027,14 +1028,21 @@ pub(super) fn bright_spawn_rules(
     world.block_state(below).is_tagged(spawnable_on) && world.raw_brightness(pos) > 8
 }
 
-/// `Monster.isDarkEnoughToSpawn`。
+/// `Monster.isDarkEnoughToSpawn`：天空光、方块光上限、亮度测试都读维度的 `MonsterSettings`。
+/// 主世界方块光上限 0、测试 `uniform(0, 7)`；下界上限 15（不看方块光）、测试常数 7；
+/// 末地上限 0、测试常数 15。常数测试不取随机数。
+///
+/// `Monster.isDarkEnoughToSpawn` with the dimension's `MonsterSettings`: the overworld
+/// has block-light limit 0 and test `uniform(0, 7)`, the Nether limit 15 (block light is
+/// not read) and constant 7, the End limit 0 and constant 15. Constants draw nothing.
 pub(crate) fn is_dark_enough_to_spawn(world: &World, pos: BlockPos) -> bool {
     let random = world.random();
     if world.brightness(LightLayer::Sky, pos) > random.next_int(32) {
         return false;
     }
-    // 主世界 `monster_spawn_block_light_limit` 是 0：方块光不能有。
-    if world.brightness(LightLayer::Block, pos) > 0 {
+    let dimension = world.dimension();
+    let limit = dimension.monster_spawn_block_light_limit;
+    if limit < 15 && world.brightness(LightLayer::Block, pos) > limit {
         return false;
     }
     let brightness = if world.is_thundering() {
@@ -1042,8 +1050,12 @@ pub(crate) fn is_dark_enough_to_spawn(world: &World, pos: BlockPos) -> bool {
     } else {
         world.max_local_raw_brightness(pos)
     };
-    // 主世界 `monster_spawn_light_level` 是 `uniform(0, 7)`。
-    brightness <= random.next_int(8)
+    // `IntProvider.sample(random)`：`UniformInt` 是 `Mth.randomBetweenInclusive`。
+    let threshold = match dimension.monster_spawn_light {
+        LightTest::Constant(value) => value,
+        LightTest::Uniform { min, max } => random.next_int_between_inclusive(min, max),
+    };
+    brightness <= threshold
 }
 
 /// `Mob.checkMobSpawnRules` 里的 `isValidSpawn`，`NATURAL` 不是刷怪笼。

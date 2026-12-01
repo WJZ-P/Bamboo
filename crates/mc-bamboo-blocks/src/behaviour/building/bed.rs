@@ -1,13 +1,21 @@
 //! `BedBlock`、`StrawBedBlock`，官方的共同父类是 `AbstractBedBlock`。
 //!
-//! 主世界的 `BedRule.canSleep` 是 `when_dark`（官方 `Level.isDarkOutside` 读 `getSkyDarken()`），
+//! 规则是维度层的 `bed_rule` / `straw_bed_rule`（[`Level::dimension`](crate::Level::dimension)）。
+//! 主世界的 `canSleep` 是 `when_dark`（官方 `Level.isDarkOutside` 读 `getSkyDarken()`），
 //! 右键完整的床会走 `ServerPlayer.startSleepInBed` 的全部条件；成功后床的 `occupied` 置位，
 //! 失败时按 `BedSleepingProblem` 给玩家发快捷栏提示。玩家睡姿、重生点、睡眠统计和醒来
 //! 由游戏层处理，方块侧只把结果放进 `Effect::SleepInBed`。
-//! 主世界里 `destroyOnUse` 总是假，`BedBlock.destroyOnUse`、`StrawBedBlock.destroyOnUse` 走不到。
+//! 下界和末地的规则 `destroyOnUse` 为真：右键普通床会拆掉床再爆炸，草垫只是碎掉。
+//!
+//! The rules are the dimension layer's `bed_rule` / `straw_bed_rule`. In the Nether
+//! and the End `destroyOnUse` holds: a bed is removed and explodes, a straw bed breaks.
 
-use mc_bamboo_core::{BlockPos, Direction};
-use mc_bamboo_data::{Block, BlockClass};
+use mc_bamboo_core::{BlockPos, Direction, Vec3};
+use mc_bamboo_data::{
+    Block, BlockClass,
+    dimension::{BedRule, BedRuleTest},
+    sounds::sound_event,
+};
 
 use crate::{
     behaviour::{Behaviour, Plain, common::default_state},
@@ -58,14 +66,62 @@ fn bed_blocked(world: &World, pos: BlockPos, facing: Direction) -> bool {
     !free_at(world, above) || !free_at(world, above.relative(facing.opposite()))
 }
 
-/// 官方 `STRawBedBlock` 用 `STRAW_BED_RULE`（`canSetSpawn = never`），普通床用
-/// `BED_RULE`（`canSetSpawn = always`）。两者的 `destroyOnUse` 在主世界都是假。
+/// `AbstractBedBlock.getBedRule`：草垫读 `STRAW_BED_RULE`，普通床读 `BED_RULE`，都是维度层的值
+/// （群系不改它们）。
 ///
-/// Official `StrawBedBlock` uses `STRAW_BED_RULE` (`canSetSpawn = never`),
-/// ordinary beds use `BED_RULE` (`canSetSpawn = always`). Neither destroys on
-/// use in the overworld.
-fn can_set_spawn(state: BlockState) -> bool {
-    state.class() != BlockClass::StrawBedBlock
+/// `AbstractBedBlock.getBedRule`: straw beds read `STRAW_BED_RULE`, other beds
+/// `BED_RULE`, both at the dimension layer (no biome changes them).
+fn bed_rule(world: &World, state: BlockState) -> BedRule {
+    let attributes = &world.dimension().attributes;
+    if state.class() == BlockClass::StrawBedBlock {
+        attributes.straw_bed_rule
+    } else {
+        attributes.bed_rule
+    }
+}
+
+/// `BedRule.Rule.test(level)`：`when_dark` 读 `Level.isDarkOutside()`。
+fn rule_holds(world: &World, test: BedRuleTest) -> bool {
+    match test {
+        BedRuleTest::Always => true,
+        BedRuleTest::WhenDark => world.is_dark_outside(),
+        BedRuleTest::Never => false,
+    }
+}
+
+/// `BedBlock.destroyOnUse` / `StrawBedBlock.destroyOnUse`，`head` 是床头。
+///
+/// 普通床：`removeBlock(head)`，床尾随形状更新一起没了（官方随后再查一次床尾，那时已经是
+/// 空气）；然后在床头中心按 `bad_respawn_point` 爆炸，强度 5、带火、`BLOCK` 交互。
+/// 草垫：`destroyBed` 先放 `straw_bed.break_leave`，再把床头换成空气。
+///
+/// `BedBlock.destroyOnUse` / `StrawBedBlock.destroyOnUse` at the head. A bed removes the
+/// head (the foot follows through the shape update) and explodes at the head centre:
+/// power 5, fire, `BLOCK` interaction, `bad_respawn_point` damage. A straw bed plays
+/// `straw_bed.break_leave` and turns the head into air.
+fn destroy_on_use(state: BlockState, world: &mut World, head: BlockPos) -> InteractionResult {
+    if state.class() == BlockClass::StrawBedBlock {
+        world.play_block_sound(
+            head,
+            sound_event("minecraft:block.straw_bed.break_leave"),
+            1.0,
+            1.0,
+        );
+        world.set_block_and_update(head, BlockState::AIR);
+        return InteractionResult::SuccessServer;
+    }
+    world.remove_block(head);
+    let foot = head.relative(state.get(HORIZONTAL_FACING).opposite());
+    if world.block_state(foot).is_same_block(state) {
+        world.remove_block(foot);
+    }
+    let center = Vec3::new(
+        f64::from(head.x) + 0.5,
+        f64::from(head.y) + 0.5,
+        f64::from(head.z) + 0.5,
+    );
+    world.explode_bad_respawn_point(center, None);
+    InteractionResult::SuccessServer
 }
 
 impl Behaviour for Bed {
@@ -149,6 +205,18 @@ impl Behaviour for Bed {
             ctx.clicked_pos()
         };
         let head_state = world.block_state(head);
+        let rule = bed_rule(world, head_state);
+        if rule.destroy_on_use {
+            // `errorMessage.ifPresent(player::sendOverlayMessage)`：原版的下界、末地没有提示。
+            if let Some(key) = rule.error_message {
+                world.push_effect(Effect::Overlay {
+                    key,
+                    first: None,
+                    second: None,
+                });
+            }
+            return destroy_on_use(head_state, world, head);
+        }
         if head_state.get(OCCUPIED) {
             // 已经有人睡：官方先试着踢村民，没有村民就发 `block.minecraft.bed.occupied`。
             world.push_effect(Effect::Overlay {
@@ -158,8 +226,9 @@ impl Behaviour for Bed {
             });
             return InteractionResult::SuccessServer;
         }
-        let set_spawn = can_set_spawn(head_state);
-        let problem = sleep_problem(world, ctx, head, facing, set_spawn);
+        let set_spawn = rule_holds(world, rule.can_set_spawn);
+        let can_sleep = rule_holds(world, rule.can_sleep);
+        let problem = sleep_problem(world, ctx, head, facing, set_spawn, can_sleep);
         if problem.is_none() {
             // `LivingEntity.startSleeping`：`Level.setBlockAndUpdate(pos, state.setValue(OCCUPIED, true))`。
             // 形状更新会把 `occupied` 传给另一半，也会让旁边多余的床脚变空气。
@@ -192,11 +261,10 @@ fn sleep_problem(
     foot: BlockPos,
     facing: Direction,
     set_spawn: bool,
+    can_sleep: bool,
 ) -> Option<BedProblem> {
     let actor = ctx.actor;
-    // `canSleep(level)` / `canSetSpawn(level)`：两种床都是 `when_dark` / 固定值，
-    // 只有 `canSleep` 依赖天色。
-    let can_sleep = world.is_dark_outside();
+    // `canSleep(level)` / `canSetSpawn(level)` 由调用方按规则先求好。
     if !reachable(actor, foot) && !reachable(actor, foot.relative(facing.opposite())) {
         return Some(BedProblem::TooFarAway);
     }

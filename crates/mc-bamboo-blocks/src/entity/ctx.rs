@@ -403,17 +403,19 @@ pub trait BlockView {
             || below.is(mc_bamboo_data::blocks::SNOW) && below.get(crate::state::LAYERS) == 8
     }
 
-    /// `Level.isBrightOutside()`：主世界没有固定时间，天色暗于 4 才算夜里。
+    /// `Level.isBrightOutside()`：有固定时间的维度（下界、末地）恒假；主世界天色暗于 4 才算白天。
     ///
-    /// `Level.isBrightOutside()`: the overworld has no fixed time, so night
-    /// starts when `skyDarken` reaches 4.
+    /// `Level.isBrightOutside()`: always false in fixed-time dimensions (the Nether,
+    /// the End); in the overworld it is day while `skyDarken` stays below 4.
     fn is_bright_outside(&self) -> bool {
-        self.sky_darken() < 4
+        !self.dimension().has_fixed_time && self.sky_darken() < 4
     }
 
-    /// `EnvironmentAttributes.MONSTERS_BURN`：主世界按 `day` 时间线求值。
+    /// `EnvironmentAttributes.MONSTERS_BURN`：只有主世界的 `day` 时间线会把它设成真。
+    ///
+    /// `EnvironmentAttributes.MONSTERS_BURN`: only the overworld `day` timeline sets it.
     fn monsters_burn(&self) -> bool {
-        crate::sky::monsters_burn(self.clock_ticks())
+        crate::sky::monsters_burn_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.VILLAGER_ACTIVITY`：成年村民当前日程活动。
@@ -498,7 +500,7 @@ pub trait BlockView {
             self.difficulty(),
             clock,
             0,
-            crate::sky::moon_brightness(clock),
+            crate::sky::moon_brightness_in(self.dimension(), clock),
         )
     }
 
@@ -1002,7 +1004,7 @@ impl BlockView for World<'_> {
             clock,
             self.level()
                 .inhabited_time(ChunkPos::new(pos.x >> 4, pos.z >> 4)),
-            crate::sky::moon_brightness(clock),
+            crate::sky::moon_brightness_in(self.level().dimension(), clock),
         )
     }
 

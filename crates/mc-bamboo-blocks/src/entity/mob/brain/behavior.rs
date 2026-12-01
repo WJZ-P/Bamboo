@@ -38,6 +38,13 @@ pub struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    /// `level.dimension()` 的资源键：大脑记忆里的 `GlobalPos` 和它比，新记的位置也带它。
+    ///
+    /// The `level.dimension()` key that brain `GlobalPos` memories compare against and carry.
+    pub fn dimension_key(&self) -> &'static str {
+        self.ctx.blocks().dimension().key
+    }
+
     /// `level.getRandom().nextInt(bound)`。
     ///
     /// `level.getRandom().nextInt(bound)`.

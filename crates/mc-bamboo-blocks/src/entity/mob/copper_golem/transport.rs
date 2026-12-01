@@ -35,12 +35,6 @@ use crate::{
     state::{CHEST_TYPE, ChestType},
 };
 
-/// 官方 `GlobalPos` 的维度键：Bamboo 目前只跑主世界，两处位置集合都用这一个维度。
-///
-/// The dimension key of vanilla's `GlobalPos`: Bamboo only runs the overworld, so both
-/// position sets use this one dimension.
-const OVERWORLD: &str = "minecraft:overworld";
-
 /// `TransportItemsBetweenContainers.TransportItemState`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TransportState {
@@ -382,7 +376,7 @@ impl Transport {
     fn set_visited_block_pos(&mut self, cx: &mut Cx, pos: BlockPos) {
         let mut visited = visited_positions(cx);
         visited.push(GlobalPos {
-            dimension: OVERWORLD.to_owned(),
+            dimension: cx.dimension_key().to_owned(),
             pos,
         });
         if visited.len() > MAX_VISITED_POSITIONS {
@@ -399,7 +393,7 @@ impl Transport {
     /// `markVisitedBlockPosAsUnreachable`：从 visited 移除、加进 unreachable。
     fn mark_unreachable(&mut self, cx: &mut Cx, pos: BlockPos) {
         let global = GlobalPos {
-            dimension: OVERWORLD.to_owned(),
+            dimension: cx.dimension_key().to_owned(),
             pos,
         };
         let mut visited = visited_positions(cx);

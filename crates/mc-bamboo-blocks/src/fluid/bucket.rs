@@ -263,7 +263,12 @@ fn empty_contents(
             empty_contents(world, by_player, shift, except_player, bucket, beside, None)
         });
     }
-    // 主世界的水不会蒸发。
+    // `WATER_EVAPORATES`（下界）：水倒不出来，只有熄火声和烟。
+    // Where water evaporates (the Nether) the bucket only hisses and smokes.
+    if fluid == Fluid::Water && world.water_evaporates(pos) {
+        evaporate(world, pos, except_player);
+        return true;
+    }
     if state.is_a(BlockAncestor::LiquidBlockContainer) && fluid == Fluid::Water {
         state.place_liquid(world, pos, fluid.source_state());
         play_empty_sound(world, pos, bucket, except_player);
@@ -279,6 +284,36 @@ fn empty_contents(
         play_empty_sound(world, pos, bucket, except_player);
     }
     placed_now
+}
+
+/// `BucketItem.emptyContents` 在水会蒸发的维度里的那一支：`FIRE_EXTINGUISH`，音量 0.5，
+/// 音调 `2.6 + (nextFloat() - nextFloat()) * 0.8`（世界随机源），再在方块角上发 8 个大烟。
+/// 发射器倒的时候没有玩家，声音谁都听得见。
+///
+/// The evaporation branch of `BucketItem.emptyContents`: `FIRE_EXTINGUISH` at volume 0.5,
+/// pitch `2.6 + (nextFloat() - nextFloat()) * 0.8` from the level random, then 8 large
+/// smoke particles at the block corner. A dispenser has no player to skip.
+fn evaporate(world: &mut World, pos: BlockPos, except_player: bool) {
+    let first = world.random().next_float();
+    let second = world.random().next_float();
+    let pitch = 2.6 + (first - second) * 0.8;
+    let sound = sounds::sound_event("minecraft:block.fire.extinguish");
+    if except_player {
+        world.play_sound_except(pos, sound, sounds::BLOCKS, 0.5, pitch);
+    } else {
+        world.play_block_sound(pos, sound, 0.5, pitch);
+    }
+    // `sendParticles(LARGE_SMOKE, x, y, z, 8, 1, 1, 1, 0, ALTERNATIVE)`：坐标是方块的整数角。
+    // 协议里的 `ALTERNATIVE` 随机方式这里按缺省发，只影响客户端烟怎么散开。
+    // The corner of the block; sent with the default randomization rather than
+    // `ALTERNATIVE`, which only changes how the client scatters the smoke.
+    world.push_effect(Effect::Particles {
+        particle: mc_bamboo_data::registries::particle_type::LARGE_SMOKE,
+        position: Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)),
+        offset: Vec3::new(1.0, 1.0, 1.0),
+        speed: 0.0,
+        count: 8,
+    });
 }
 
 /// `canBeReplaced(Fluid)`：能替换的方块和不算实心的方块。只有末地传送门和末地折跃门覆盖了它，永远不行。

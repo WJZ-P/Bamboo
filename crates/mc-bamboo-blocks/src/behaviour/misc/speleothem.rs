@@ -207,7 +207,15 @@ fn root_above(world: &World, pos: BlockPos, stalactite: BlockState) -> Option<Bl
     )
 }
 
-/// `getCauldronFillFluidType`：这根钟乳石能往下滴的流体，主世界的泥巴也算水。
+/// `getFluidAboveStalactite` 里泥巴那一支：水不会蒸发的维度里泥巴算水，下界里泥巴只是泥巴。
+///
+/// The mud branch of `getFluidAboveStalactite`: mud counts as water unless water
+/// evaporates here (the Nether).
+fn mud_drips_water(world: &World, source_pos: BlockPos, source: BlockState) -> bool {
+    source.is(blocks::MUD) && !world.water_evaporates(source_pos)
+}
+
+/// `getCauldronFillFluidType`：这根钟乳石能往下滴的流体，泥巴在水不蒸发的维度也算水。
 pub(super) fn cauldron_fill_fluid(world: &World, stalactite: BlockPos) -> Option<Fluid> {
     let state = world.block_state(stalactite);
     if !is_stalactite(state) {
@@ -215,7 +223,7 @@ pub(super) fn cauldron_fill_fluid(world: &World, stalactite: BlockPos) -> Option
     }
     let above = root_above(world, stalactite, state)?.above();
     let fluid_above = world.fluid_state(above);
-    if world.block_state(above).is(blocks::MUD) || fluid_above.is(fluid::WATER) {
+    if mud_drips_water(world, above, world.block_state(above)) || fluid_above.is(fluid::WATER) {
         Some(Fluid::Water)
     } else if fluid_above.is(fluid::LAVA) {
         Some(Fluid::Lava)
@@ -344,20 +352,21 @@ fn transfer_fluid(state: BlockState, world: &mut World, pos: BlockPos, value: f3
     let source_pos = root.above();
     let source = world.block_state(source_pos);
     let fluid_above = world.fluid_state(source_pos);
-    let (fluid, chance) = if source.is(blocks::MUD) || fluid_above.is(fluid::WATER) {
-        (Fluid::Water, WATER_TRANSFER_CHANCE)
-    } else if fluid_above.is(fluid::LAVA) {
-        (Fluid::Lava, LAVA_TRANSFER_CHANCE)
-    } else {
-        return;
-    };
+    let (fluid, chance) =
+        if mud_drips_water(world, source_pos, source) || fluid_above.is(fluid::WATER) {
+            (Fluid::Water, WATER_TRANSFER_CHANCE)
+        } else if fluid_above.is(fluid::LAVA) {
+            (Fluid::Lava, LAVA_TRANSFER_CHANCE)
+        } else {
+            return;
+        };
     if value >= chance {
         return;
     }
     let Some(tip) = find_tip(state, world, pos, MAX_SEARCH_LENGTH) else {
         return;
     };
-    if source.is(blocks::MUD) {
+    if source.is(blocks::MUD) && fluid == Fluid::Water {
         world.set_block_and_update(source_pos, BlockState(blocks::CLAY));
         // 泥巴变成黏土之后，在尖端那里放滴落的粒子。
         world.level_event(1504, tip, 0);

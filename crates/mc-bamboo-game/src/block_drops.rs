@@ -38,7 +38,7 @@ pub(crate) fn drop_broken_block(
             Some(LootStack::new(held.item, held.count))
         }
     });
-    let view = ChunkLevel::new(&region.chunks, &region.global);
+    let view = ChunkLevel::new(&region.chunks, &region.global, region.facts);
     let params = BlockDropParams {
         state,
         pos: (pos.x, pos.y, pos.z),
@@ -178,6 +178,7 @@ pub(crate) fn explosion_loot(
     sequences: &mc_bamboo_loot::RandomSequences,
     fallback: &dyn mc_bamboo_blocks::random::RandomSource,
     global: &crate::global::GlobalView,
+    dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
     block: ExplodedBlock,
 ) -> Vec<ItemStack> {
     let ExplodedBlock {
@@ -186,7 +187,7 @@ pub(crate) fn explosion_loot(
         block_entity,
         explosion_radius,
     } = block;
-    let view = ChunkLevel::new(chunks, global);
+    let view = ChunkLevel::new(chunks, global, dimension);
     let params = BlockDropParams {
         state,
         pos: (pos.x, pos.y, pos.z),
@@ -220,14 +221,23 @@ pub(crate) struct ChunkLevel<'a> {
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
     pub(crate) global: Option<&'a crate::global::GlobalView>,
+    /// 这些区块所在维度的资源键，`location_check` 的 `dimension` 读它。
+    ///
+    /// The dimension key of these chunks, read by `location_check`'s `dimension`.
+    pub(crate) dimension: &'static str,
 }
 
 impl<'a> ChunkLevel<'a> {
-    pub(crate) fn new(chunks: &'a ChunkStore, global: &'a crate::global::GlobalView) -> Self {
+    pub(crate) fn new(
+        chunks: &'a ChunkStore,
+        global: &'a crate::global::GlobalView,
+        dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
+    ) -> Self {
         Self {
             chunks,
             weather: global.block_weather,
             global: Some(global),
+            dimension: dimension.key,
         }
     }
 }
@@ -275,6 +285,6 @@ impl LevelView for ChunkLevel<'_> {
     }
 
     fn dimension(&self) -> Option<&'static str> {
-        Some("minecraft:overworld")
+        Some(self.dimension)
     }
 }

@@ -299,10 +299,13 @@ impl BlockSource for ReadOnlyWorld<'_> {
     ///
     /// `SNOW_GOLEM_MELTS` is not full-resolution: the quart biome of the cell.
     fn snow_golem_melts(&self, pos: BlockPos) -> bool {
-        mc_bamboo_data::spawning::SNOW_GOLEM_MELTS
-            .get(self.biomes.noise_biome_at(pos) as usize)
-            .copied()
-            .unwrap_or(false)
+        // 维度层（下界为真）或群系把它设成真，见 `Level::snow_golem_melts`。
+        // The dimension layer (true in the Nether) or-ed with the biome table.
+        self.dimension.attributes.snow_golem_melts
+            || mc_bamboo_data::spawning::SNOW_GOLEM_MELTS
+                .get(self.biomes.noise_biome_at(pos) as usize)
+                .copied()
+                .unwrap_or(false)
     }
 
     fn precipitation_facts(&self, pos: BlockPos) -> mc_bamboo_blocks::PrecipitationFacts {
