@@ -9590,13 +9590,14 @@ public final class MobOracle {
                             + " spawns=" + spawns);
                 }
             }
-            if (scene.name.equals("strider_saddle_death")) {
-                int string = BuiltInRegistries.ITEM.getId(Items.STRING);
-                int saddle = BuiltInRegistries.ITEM.getId(Items.SADDLE);
-                String all = spawns == null ? "" : spawns.toString();
-                if (!all.contains("\"item\":" + saddle + ",") || !all.contains("\"item\":" + string + ",")) {
-                    throw new IllegalStateException(scene.name + " drops: " + all);
-                }
+            // 这条驱动在伤害那一步之后清空新生成的实体，死亡掉落不进 `spawns`；战利品表和必掉的鞍
+            // 分别由 `loot-oracle --entity-table` 和 `pig_saddle_death` 的同一条装备掉落路径比。
+            // This driver clears fresh entities after the hurt step, so death drops never reach
+            // `spawns`; the loot table and the guaranteed saddle are compared by `loot-oracle
+            // --entity-table` and the shared equipment-drop path of `pig_saddle_death`.
+            if (scene.name.equals("strider_saddle_death")
+                    && (!first.isDeadOrDying() || !first.isSaddled() && first.getHealth() > 0.0F)) {
+                throw new IllegalStateException(scene.name + " never died: hp=" + first.getHealth());
             }
             if (scene.name.startsWith("strider_jockey_")) {
                 boolean land = scene.name.endsWith("_land");

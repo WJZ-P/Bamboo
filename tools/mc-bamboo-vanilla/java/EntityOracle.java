@@ -240,9 +240,29 @@ public final class EntityOracle {
         FakeLevel level = FakeLevel.create(official, 1L);
         int cases = 0;
         for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
-                "blaze", "ghast", "fireball")) {
+                "blaze", "ghast", "fireball", "strider_saddled", "strider_baby")) {
             net.minecraft.world.entity.Entity entity;
-            if (name.equals("ghast")) {
+            if (name.startsWith("strider_")) {
+                // 炽足兽没有自己的存档字段：鞍走 `Mob` 的 `equipment` 和 `drop_chances`，
+                // 幼年走 `AgeableMob` 的 `Age` / `ForcedAge` / `AgeLocked`，发抖和加速时长都不存。
+                // Striders save nothing of their own: the saddle goes through `Mob`'s
+                // `equipment` and `drop_chances`, the baby through `AgeableMob`'s `Age` /
+                // `ForcedAge` / `AgeLocked`; shivering and the boost time are not saved.
+                var strider = EntityTypes.STRIDER.create(level, EntitySpawnReason.COMMAND);
+                strider.snapTo(1.5, 63.5, -3.5, 37.0F, 12.5F);
+                strider.setHealth(13.5F);
+                strider.setDeltaMovement(0.1, -0.2, 0.05);
+                strider.setSuffocating(true);
+                if (name.equals("strider_saddled")) {
+                    strider.setItemSlot(net.minecraft.world.entity.EquipmentSlot.SADDLE, new ItemStack(Items.SADDLE));
+                    strider.setGuaranteedDrop(net.minecraft.world.entity.EquipmentSlot.SADDLE);
+                    strider.setPersistenceRequired();
+                    strider.boost();
+                } else {
+                    strider.setAge(-1200);
+                }
+                entity = strider;
+            } else if (name.equals("ghast")) {
                 // 恶魂自己只存 `ExplosionPower`（字节）。
                 // A ghast saves only its own `ExplosionPower` (a byte).
                 var ghast = EntityTypes.GHAST.create(level, EntitySpawnReason.COMMAND);

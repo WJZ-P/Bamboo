@@ -539,6 +539,8 @@ pub fn ridden_speed(mob: &Mob) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use mc_bamboo_core::Aabb;
+
     use super::*;
 
     #[test]
@@ -630,6 +632,50 @@ mod tests {
         assert!(!in_lava_position_ok(false, lava));
         assert!(!in_lava_position_ok(true, water));
         assert!(!in_lava_position_ok(true, air));
+    }
+
+    /// 岩浆源对炽足兽是半格高的地面：上面是空气才算，流动的岩浆和别的生物都没有。
+    ///
+    /// A lava source is a half-block floor for striders: only with air above, and never
+    /// for flowing lava or other mobs.
+    #[test]
+    fn lava_sources_are_a_floor_for_striders_only() {
+        let at = |cells: Vec<(BlockPos, u32)>| {
+            move |pos: BlockPos| {
+                cells
+                    .iter()
+                    .find(|(cell, _)| *cell == pos)
+                    .map_or(BlockState(blocks::AIR), |&(_, state)| BlockState(state))
+            }
+        };
+        let collide = |kind: MobType, cells: Vec<(BlockPos, u32)>| {
+            let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 63.5, 0.5));
+            let context = entity
+                .with_mob(|me, mob| me.mob_collision_context(mob))
+                .expect("mob");
+            let bounds = entity.bounding_box().expanded_towards(0.0, -0.0784, 0.0);
+            crate::world::collect_block_collisions(
+                bounds,
+                context,
+                crate::world::CollisionBlocks {
+                    block_at: at(cells),
+                    piston_at: |_| None,
+                    shulker_at: |_| None,
+                },
+            )
+        };
+        let source = vec![(BlockPos::new(0, 63, 0), blocks::LAVA)];
+        let floor = collide(MobType::Strider, source.clone());
+        assert_eq!(floor.len(), 1);
+        assert_eq!(floor[0].1, vec![Aabb::new(0.0, 63.0, 0.0, 1.0, 63.5, 1.0)]);
+        assert!(collide(MobType::Pig, source).is_empty());
+        let flowing = vec![(BlockPos::new(0, 63, 0), blocks::LAVA + 2)];
+        assert!(collide(MobType::Strider, flowing).is_empty());
+        let covered = vec![
+            (BlockPos::new(0, 63, 0), blocks::LAVA),
+            (BlockPos::new(0, 64, 0), blocks::LAVA),
+        ];
+        assert!(collide(MobType::Strider, covered).is_empty());
     }
 
     #[test]

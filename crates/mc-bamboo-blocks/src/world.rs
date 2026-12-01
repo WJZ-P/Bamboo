@@ -538,13 +538,15 @@ where
                     // 空形状在官方的所有上下文里都不产生碰撞，也不会超大或变成移动活塞。
                     // Empty states produce no collision in any official context, are never
                     // oversized and are never moving pistons.
-                    if kind == CollisionShapeKind::Empty {
-                        // `LiquidBlock.getCollisionShape`：岩浆源对炽足兽是 `column(16, 0, 8)`，
-                        // 不伸出本格，所以只有内部格子要看（和普通小形状一样）。
-                        // `LiquidBlock.getCollisionShape`: a lava source is `column(16, 0, 8)`
-                        // for striders, inside its cell, so only interior cells count.
+                    // `LiquidBlock.getCollisionShape`：岩浆源对炽足兽是 `column(16, 0, 8)`，
+                    // 不伸出本格，所以只有内部格子要看（和普通小形状一样）；别的岩浆格没有形状。
+                    // `LiquidBlock.getCollisionShape`: a lava source is `column(16, 0, 8)` for
+                    // striders, inside its cell, so only interior cells count; other lava
+                    // cells have no shape.
+                    if let Some(entity) = lava_floor
+                        && state.is(blocks::LAVA)
+                    {
                         if corner == 0
-                            && let Some(entity) = lava_floor
                             && entity.lava_floor(state, pos, (blocks.block_at)(pos.above()))
                         {
                             let floor = shape::moved(
@@ -557,6 +559,9 @@ where
                                 collisions.push((pos, floor));
                             }
                         }
+                        continue;
+                    }
+                    if kind == CollisionShapeKind::Empty {
                         continue;
                     }
                     // 整格形状不伸出 [0, 1]³，也不会是移动活塞或潜影盒；边界格子直接跳过，
