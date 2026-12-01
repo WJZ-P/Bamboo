@@ -98,18 +98,17 @@ pub(crate) fn on_foot(dx: f64, dy: f64, dz: f64, state: MoveState) -> Option<(i3
 
 /// 官方 `checkRidingStatistics` 里按载具类型选的统计：矿车、船、猪、`AbstractHorse`
 /// 一族（马、驴、骡、羊驼、骆驼和两种亡灵马）、炽足兽、快乐恶魂、鹦鹉螺。别的载具不记。
-/// Bamboo 还没有炽足兽，`STRIDER_ONE_CM` 那一支等它建模后再接。
 ///
 /// The stat official `checkRidingStatistics` picks by vehicle type: minecarts, boats,
 /// pigs, the `AbstractHorse` family (horses, donkeys, mules, llamas, camels and both
 /// undead horses), striders, happy ghasts and nautiluses. Other vehicles award nothing.
-/// Bamboo has no strider yet, so the `STRIDER_ONE_CM` branch waits for that mob.
 pub(crate) fn vehicle_stat(vehicle: &KindPublic) -> Option<i32> {
     match vehicle {
         KindPublic::Minecart(_) => Some(custom_stat::MINECART_ONE_CM),
         KindPublic::Boat(_) => Some(custom_stat::BOAT_ONE_CM),
         KindPublic::Mob(mob) => match mob.mob_type {
             MobType::Pig => Some(custom_stat::PIG_ONE_CM),
+            MobType::Strider => Some(custom_stat::STRIDER_ONE_CM),
             MobType::HappyGhast => Some(custom_stat::HAPPY_GHAST_ONE_CM),
             kind if kind.is_equine() => Some(custom_stat::HORSE_ONE_CM),
             kind if mc_bamboo_blocks::entity::mob::nautilus::is_nautilus(kind) => {

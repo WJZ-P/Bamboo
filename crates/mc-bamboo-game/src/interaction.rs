@@ -2111,22 +2111,27 @@ pub(crate) fn on_use_item_with_maps(
         swing(region, id, hand, InteractionResult::Success);
         return;
     }
-    // `FoodOnAStickItem.use`：拿着胡萝卜钓竿、骑着由自己控制的猪时，右键
-    // 让猪加速并扣 7 点耐久；没加速成则只记一次使用统计。
+    // `FoodOnAStickItem.use`：拿着胡萝卜钓竿骑着由自己控制的猪、或拿着诡异菌钓竿骑着
+    // 由自己控制的炽足兽时，右键让它加速并扣耐久（7 / 1 点）；没加速成则只记一次使用统计。
     //
-    // `FoodOnAStickItem.use`: with a carrot on a stick while riding a
-    // player-controlled pig, right-click boosts the pig and spends seven
-    // durability points; a failed use only awards the item-use stat.
-    if held.item == items::CARROT_ON_A_STICK {
+    // `FoodOnAStickItem.use`: with a carrot on a stick on a player-controlled pig, or a
+    // warped fungus on a stick on a player-controlled strider, right-click boosts it and
+    // spends durability (7 / 1 points); a failed use only awards the item-use stat.
+    let steering = match held.item {
+        items::CARROT_ON_A_STICK => Some((mc_bamboo_blocks::entity::mob::MobType::Pig, 7)),
+        items::WARPED_FUNGUS_ON_A_STICK => {
+            Some((mc_bamboo_blocks::entity::mob::MobType::Strider, 1))
+        }
+        _ => None,
+    };
+    if let Some((steered, damage)) = steering {
         let vehicle = crate::riding::player_vehicles(region).get(&id).copied();
         let boosted = vehicle.is_some_and(|vehicle| {
             region
                 .entities
                 .with_mut(vehicle, |entity| {
                     entity.with_mob(|me, mob| {
-                        if mob.mob_type != mc_bamboo_blocks::entity::mob::MobType::Pig
-                            || mob.controlling_passenger() != Some(id.0)
-                        {
+                        if mob.mob_type != steered || mob.controlling_passenger() != Some(id.0) {
                             return false;
                         }
                         let random = mc_bamboo_blocks::entity::EntityRandom(
@@ -2144,7 +2149,7 @@ pub(crate) fn on_use_item_with_maps(
                 .unwrap_or(false)
         });
         if boosted {
-            durability::hurt_and_convert_on_break(region, id, hand);
+            durability::hurt_and_convert_on_break(region, id, hand, damage);
             swing(region, id, hand, InteractionResult::SuccessServer);
         } else {
             crate::item_use_stats::award(region, id, held.item);

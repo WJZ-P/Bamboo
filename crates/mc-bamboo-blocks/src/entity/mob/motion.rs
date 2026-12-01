@@ -155,6 +155,12 @@ fn check_fall_damage(
     if mob.mob_type.ignores_fall_damage_check() {
         return;
     }
+    // `Strider.checkFallDamage`：在岩浆里只 `resetFallDistance()`，不走父类。
+    // `Strider.checkFallDamage`: in lava it only calls `resetFallDistance()`.
+    if mob.mob_type == super::MobType::Strider && living::is_in_lava(me, mob) {
+        me.reset_fall_distance();
+        return;
+    }
     if !me.in_water {
         update_fluid_interaction(me, mob, ctx.blocks());
     }
@@ -452,6 +458,9 @@ fn movement_emission(
 fn next_step_value(mob: &Mob) -> f32 {
     if super::turtle::is_turtle(mob.mob_type) {
         super::turtle::next_step(mob.move_dist)
+    } else if mob.mob_type == super::MobType::Strider {
+        // `Strider.nextStep`：`moveDist + 0.6F`。
+        mob.move_dist + 0.6
     } else {
         (mob.move_dist as i32 + 1) as f32
     }
@@ -484,6 +493,11 @@ fn step_effects(
             1.0,
             1.0,
         );
+    } else if play_sound && mob.mob_type == super::MobType::Strider {
+        // `Strider.playStepSound`：在岩浆里 `strider.step_lava`，否则 `strider.step`，音量 1。
+        // `Strider.playStepSound`: `strider.step_lava` in lava, else `strider.step`, volume 1.
+        let sound = super::strider::step_sound(living::is_in_lava(me, mob));
+        super::living::play_sound(me, mob, sound, 1.0, 1.0);
     } else if play_sound && mob.mob_type == super::MobType::Slime {
         // 史莱姆没有覆写 `playStepSound`：放脚下方块的脚步声，音量乘 0.15。
         // Slimes do not override `playStepSound`: the block's own step sound at 0.15 volume.
@@ -778,7 +792,11 @@ fn run_action(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, action: A
             }
         }
         Action::Effect(EffectType::LavaIgnite) => {
-            ignite_for_ticks(me, mob, mth::floor_f32(15.0 * 20.0));
+            // `Entity.lavaIgnite`：`fireImmune()` 直接返回。
+            // `Entity.lavaIgnite`: returns at once when `fireImmune()`.
+            if !mob.mob_type.fire_immune() {
+                ignite_for_ticks(me, mob, mth::floor_f32(15.0 * 20.0));
+            }
         }
         Action::Effect(EffectType::Extinguish) => {
             me.remaining_fire_ticks = me.remaining_fire_ticks.min(0);
@@ -792,6 +810,9 @@ fn run_action(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, action: A
                 damage,
             );
         }
+        // `Entity.lavaHurt`：`fireImmune()` 直接返回，连受伤也不试。
+        // `Entity.lavaHurt`: returns at once when `fireImmune()`, without trying to hurt.
+        Action::LavaHurt if mob.mob_type.fire_immune() => {}
         Action::LavaHurt => {
             let hurt = living::hurt_server(
                 me,
@@ -962,6 +983,7 @@ fn entity_context(me: &Entity, mob: &Mob) -> shape::EntityContext {
         descending: false,
         placement: false,
         powder_snow_walkable: mob.walks_on_powder_snow(),
+        stands_on_lava: mob.mob_type == super::MobType::Strider,
     }
 }
 

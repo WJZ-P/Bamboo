@@ -151,11 +151,12 @@ impl Entity {
             descending: false,
             placement: false,
             powder_snow_walkable: false,
+            stands_on_lava: false,
         })
     }
 
     /// 生物的 `CollisionContext.of(entity)`：生物在 tick 里是拆出来的，
-    /// 要单独带上能不能在细雪上走。
+    /// 要单独带上能不能在细雪上走、能不能站在岩浆上。
     ///
     /// `CollisionContext.of(entity)` for a mob. The mob is detached while it
     /// ticks, so whether it walks on powder snow is passed in separately.
@@ -163,6 +164,7 @@ impl Entity {
         match self.collision_context() {
             CollisionContext::Entity(mut context) => {
                 context.powder_snow_walkable = mob.walks_on_powder_snow();
+                context.stands_on_lava = mob.mob_type == super::mob::MobType::Strider;
                 CollisionContext::Entity(context)
             }
             other => other,
@@ -646,6 +648,7 @@ impl Entity {
             descending: false,
             placement: false,
             powder_snow_walkable: false,
+            stands_on_lava: false,
         }
     }
 
@@ -1534,6 +1537,7 @@ mod step_tests {
             descending: false,
             placement: false,
             powder_snow_walkable: false,
+            stands_on_lava: false,
         })
     }
 

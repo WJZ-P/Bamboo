@@ -103,6 +103,7 @@ pub mod spellcaster;
 pub mod spider;
 pub mod squid;
 pub mod stray;
+pub mod strider;
 pub mod sulfur_cube;
 pub mod tadpole;
 pub mod tame;
@@ -317,13 +318,19 @@ pub enum MobType {
     /// The `WitherBoss`: a three-headed flying boss with an invulnerability phase,
     /// a boss bar, wither-skull shots and half-health armour.
     Wither,
+    /// 炽足兽，`Strider`。下界的 `Animal`：在岩浆面上走，离开岩浆发抖变慢，
+    /// 上鞍后由拿诡异菌钓竿的玩家骑。
+    ///
+    /// The `Strider`: a nether `Animal` that walks on lava, shivers and slows down
+    /// off it, and is ridden by a player holding a warped fungus on a stick once saddled.
+    Strider,
 }
 
 impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 78] = [
+    pub const ALL: [Self; 79] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -402,6 +409,7 @@ impl MobType {
         Self::TraderLlama,
         Self::ArmorStand,
         Self::Wither,
+        Self::Strider,
     ];
 
     /// 注册表 ID。
@@ -487,6 +495,7 @@ impl MobType {
             Self::TraderLlama => ids::TRADER_LLAMA,
             Self::ArmorStand => ids::ARMOR_STAND,
             Self::Wither => ids::WITHER,
+            Self::Strider => ids::STRIDER,
         }
     }
 
@@ -572,6 +581,7 @@ impl MobType {
             Self::TraderLlama => "minecraft:trader_llama",
             Self::ArmorStand => "minecraft:armor_stand",
             Self::Wither => "minecraft:wither",
+            Self::Strider => "minecraft:strider",
         }
     }
 
@@ -599,6 +609,7 @@ impl MobType {
             Self::HappyGhast => Some(item_tags::HAPPY_GHAST_FOOD),
             Self::Ocelot => Some(item_tags::OCELOT_FOOD),
             Self::Cat => Some(item_tags::CAT_FOOD),
+            Self::Strider => Some(item_tags::STRIDER_FOOD),
             _ => None,
         }
     }
@@ -808,6 +819,7 @@ impl MobType {
             (Self::Warden, _) => (0.9, 2.9, 2.9 * 0.85),
             // `EntityTypes.WITHER`：`sized(0.9F, 3.5F)`，未显式给眼高，取缺省 `height * 0.85F`。
             (Self::Wither, _) => (0.9, 3.5, 3.5 * 0.85),
+            (Self::Strider, baby) => strider::dimensions(baby),
         }
     }
 
@@ -1364,6 +1376,7 @@ impl MobType {
             // A broken armour stand drops fixed items, not a death loot table.
             Self::ArmorStand => "minecraft:entities/armor_stand",
             Self::Wither => "minecraft:entities/wither",
+            Self::Strider => "minecraft:entities/strider",
         }
     }
 
@@ -1555,6 +1568,10 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.ambient"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.ambient"),
+            // `Strider.getAmbientSound`：惊慌或被诱惑时是 null，由 `living::ambient_voice` 拦掉。
+            // `Strider.getAmbientSound` is null while panicking or tempted; `living::ambient_voice`
+            // filters it.
+            Self::Strider => Some("minecraft:entity.strider.ambient"),
         }
     }
 
@@ -1634,6 +1651,7 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.hurt"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.hurt"),
+            Self::Strider => Some("minecraft:entity.strider.hurt"),
         }
     }
 
@@ -1712,6 +1730,7 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.death"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.death"),
+            Self::Strider => Some("minecraft:entity.strider.death"),
         }
     }
 
@@ -1809,6 +1828,9 @@ impl MobType {
             // 凋灵飞行，没有专属脚步声，也不在 `uses_block_step_sound` 列表里。
             // The wither flies: no dedicated step sound and no block step sound.
             Self::Wither => None,
+            // `Strider.playStepSound` 按在不在岩浆里换声音，见 `strider::step_sound`。
+            // `Strider.playStepSound` picks by `isInLava`; see `strider::step_sound`.
+            Self::Strider => Some("minecraft:entity.strider.step"),
         }
     }
 
@@ -1898,6 +1920,7 @@ impl MobType {
             // The armour stand has no spawn egg; air stands in for it.
             Self::ArmorStand => items::AIR,
             Self::Wither => items::WITHER_SPAWN_EGG,
+            Self::Strider => items::STRIDER_SPAWN_EGG,
         }
     }
 
@@ -1982,6 +2005,7 @@ impl MobType {
             Self::TraderLlama => "entity.minecraft.trader_llama",
             Self::ArmorStand => "entity.minecraft.armor_stand",
             Self::Wither => "entity.minecraft.wither",
+            Self::Strider => "entity.minecraft.strider",
         }
     }
 
@@ -2047,11 +2071,11 @@ impl MobType {
         ) || matches!(self, Self::Pillager)
     }
 
-    /// `EntityType.fireImmune()`：监守者的 `Builder` 调了 `fireImmune()`。
+    /// `EntityType.fireImmune()`：监守者和炽足兽的 `Builder` 调了 `fireImmune()`。
     ///
-    /// `EntityType.fireImmune()`: the warden's `Builder` calls `fireImmune()`.
+    /// `EntityType.fireImmune()`: the warden's and strider's `Builder` call `fireImmune()`.
     pub const fn fire_immune(self) -> bool {
-        matches!(self, Self::Warden)
+        matches!(self, Self::Warden | Self::Strider)
     }
 
     /// `LivingEntity.isSensitiveToWater()`：末影人、烈焰人、炽足兽和雪傀儡覆写成真。
@@ -3316,10 +3340,16 @@ pub struct Mob {
     pub tame: tame::Tamable,
     pub wolf: wolf::Wolf,
     pub pig_sound_variant: pig::SoundVariant,
-    /// 猪的 `ItemBasedSteering`。
+    /// 猪和炽足兽的 `ItemBasedSteering`（两者同一个类，同步给客户端的都是 `DATA_BOOST_TIME`）。
     ///
-    /// The pig's `ItemBasedSteering`.
+    /// The pig's and strider's `ItemBasedSteering` (the same class; both sync
+    /// `DATA_BOOST_TIME`).
     pub pig_steering: pig::Steering,
+    /// 炽足兽的 `DATA_SUFFOCATING`：离开岩浆发抖，移速带 `minecraft:suffocating` 修饰符。
+    ///
+    /// The strider's `DATA_SUFFOCATING`: shivering off lava, with the
+    /// `minecraft:suffocating` speed modifier.
+    pub strider_suffocating: bool,
     /// 羊的 `DATA_WOOL_ID`：低 4 位颜色，第 5 位已剪毛。
     ///
     /// The sheep `DATA_WOOL_ID`: colour in the low four bits, bit 4 when sheared.
@@ -3802,6 +3832,7 @@ impl Mob {
             MobType::Allay => allay::attributes(),
             MobType::ArmorStand => Attributes::armor_stand(),
             MobType::Wither => wither::attributes(),
+            MobType::Strider => strider::attributes(),
             kind => equine::attributes(kind),
         }
     }
@@ -3956,6 +3987,7 @@ impl Mob {
             MobType::WanderingTrader => wandering_trader::goals(&mut navigation),
             MobType::TraderLlama => trader_llama::goals(&mut navigation),
             MobType::Wither => wither::goals(),
+            MobType::Strider => strider::goals(&mut navigation),
             kind => equine::goals(kind, &mut navigation),
         };
         if fish::is_fish(mob_type) {
@@ -4057,6 +4089,7 @@ impl Mob {
             MobType::WanderingTrader => GoalSelector::default(),
             MobType::TraderLlama => trader_llama::targets(),
             MobType::Wither => wither::target_goals(),
+            MobType::Strider => GoalSelector::default(),
             kind => equine::targets(kind),
         };
         let health = attributes.value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
@@ -4187,6 +4220,7 @@ impl Mob {
                     malus.set(mc_bamboo_data::PathType::Fire, -1.0);
                     malus
                 }
+                MobType::Strider => strider::malus(),
                 MobType::WanderingTrader => {
                     // `AbstractVillager` 构造函数：`FIRE_IN_NEIGHBOR = 16.0`，`FIRE = -1.0`。
                     // `AbstractVillager` constructor: `FIRE_IN_NEIGHBOR = 16.0`, `FIRE = -1.0`.
@@ -4241,6 +4275,7 @@ impl Mob {
             wolf: wolf::Wolf::default(),
             pig_sound_variant: pig::SoundVariant::Classic,
             pig_steering: pig::Steering::default(),
+            strider_suffocating: false,
             wool: 0,
             chicken_sound_variant: chicken::SoundVariant::Classic,
             egg_time: 0,
@@ -4810,10 +4845,18 @@ pub struct MobPublic {
     pub wolf_sound_variant: i32,
     pub needs_sync: bool,
     pub pig_sound_variant: pig::SoundVariant,
-    /// 猪的 `DATA_BOOST_TIME`。
+    /// 猪和炽足兽的 `DATA_BOOST_TIME`。
     ///
-    /// The pig `DATA_BOOST_TIME`.
+    /// The pig's and strider's `DATA_BOOST_TIME`.
     pub pig_boost_time: i32,
+    /// 炽足兽的 `DATA_SUFFOCATING`。
+    ///
+    /// The strider's `DATA_SUFFOCATING`.
+    pub strider_suffocating: bool,
+    /// `isEyeInFluid(LAVA)`：`Strider.canAddPassenger` 要眼睛不在岩浆里。
+    ///
+    /// `isEyeInFluid(LAVA)`: `Strider.canAddPassenger` needs the eyes out of lava.
+    pub eye_in_lava: bool,
     pub wool: u8,
     pub chicken_sound_variant: chicken::SoundVariant,
     /// `Armadillo.ARMADILLO_STATE` 的网络 ID。
@@ -5119,6 +5162,8 @@ impl MobPublic {
             needs_sync: mob.needs_sync,
             pig_sound_variant: mob.pig_sound_variant,
             pig_boost_time: mob.pig_steering.boost_time_total,
+            strider_suffocating: mob.strider_suffocating,
+            eye_in_lava: living::eye_in_fluid(mob, mc_bamboo_data::tags::fluid_tags::LAVA),
             wool: mob.wool,
             chicken_sound_variant: mob.chicken_sound_variant,
             armadillo_state: mob.armadillo.state.id(),

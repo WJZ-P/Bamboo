@@ -489,6 +489,15 @@ where
     let z_max = mth::floor(box_.max_z + shape::EPSILON) + 1;
     let mut collisions = Vec::new();
     let blocks = blocks.borrow_mut();
+    // 能站在岩浆上的实体（炽足兽）：岩浆源在空上下文里没有形状，按实体另算；
+    // 整段跳过也要关掉，岩浆段在段表里是「没有碰撞」。
+    // An entity that stands on lava (the strider): lava sources have no shape in the
+    // empty context, so they are checked per entity, and whole-section skipping is off
+    // because a lava-only section has "no collision" in the section table.
+    let lava_floor = match context {
+        CollisionContext::Entity(entity) if entity.stands_on_lava => Some(entity),
+        _ => None,
+    };
     for z in z_min..=z_max {
         for y in y_min..=y_max {
             // 扫描盒覆盖一整段 16³ 时，问一次段里有没有可能产生碰撞形状。
@@ -511,6 +520,7 @@ where
                     && from_y + 15 <= y_max
                     && z_min <= from_z
                     && from_z + 15 <= z_max
+                    && lava_floor.is_none()
                     && !has_collision(section_x, section_y, section_z)
                 {
                     continue;
@@ -529,6 +539,24 @@ where
                     // Empty states produce no collision in any official context, are never
                     // oversized and are never moving pistons.
                     if kind == CollisionShapeKind::Empty {
+                        // `LiquidBlock.getCollisionShape`：岩浆源对炽足兽是 `column(16, 0, 8)`，
+                        // 不伸出本格，所以只有内部格子要看（和普通小形状一样）。
+                        // `LiquidBlock.getCollisionShape`: a lava source is `column(16, 0, 8)`
+                        // for striders, inside its cell, so only interior cells count.
+                        if corner == 0
+                            && let Some(entity) = lava_floor
+                            && entity.lava_floor(state, pos, (blocks.block_at)(pos.above()))
+                        {
+                            let floor = shape::moved(
+                                &[shape::LAVA_FLOOR],
+                                f64::from(x),
+                                f64::from(y),
+                                f64::from(z),
+                            );
+                            if shape::join_is_not_empty(&floor, &[box_], shape::BooleanOp::And) {
+                                collisions.push((pos, floor));
+                            }
+                        }
                         continue;
                     }
                     // 整格形状不伸出 [0, 1]³，也不会是移动活塞或潜影盒；边界格子直接跳过，
@@ -2557,6 +2585,20 @@ impl<'a> World<'a> {
                 .unwrap_or(super::entity::mob::spawn::SpawnReason::Jockey);
             if request.persistent {
                 entity.with_mob(|_, mob| mob.persistence_required = true);
+            }
+            // `Strider.finalizeSpawn` 的骑手是 `setAge(-24000)` 的小炽足兽，先变小再
+            // `finalizeSpawn`（它按幼年那一支走）。炽足兽骑手只有这一种来源。
+            // The rider of `Strider.finalizeSpawn` is a baby strider aged with
+            // `setAge(-24000)` before its own `finalizeSpawn` (which takes the baby branch).
+            // That is the only source of strider riders.
+            if request.kind == super::entity::mob::MobType::Strider && !request.rider_is_vehicle {
+                entity.with_mob(|me, mob| {
+                    super::entity::mob::living::set_age(
+                        me,
+                        mob,
+                        super::entity::mob::spawn::BABY_START_AGE,
+                    );
+                });
             }
             super::entity::mob::spawn::finalize_spawn(self, request.kind, &mut entity, reason);
             if request.kind == super::entity::mob::MobType::Chicken {
@@ -6241,6 +6283,7 @@ mod tests {
                 placement: false,
                 falling_block: false,
                 powder_snow_walkable: false,
+                stands_on_lava: false,
                 descending: false,
             }),
         ] {

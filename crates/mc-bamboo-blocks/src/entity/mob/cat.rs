@@ -306,7 +306,7 @@ pub struct MoveToBlock {
 }
 
 impl MoveToBlock {
-    const fn new(
+    pub(super) const fn new(
         speed: f64,
         search_range: i32,
         vertical_search_range: i32,
@@ -325,7 +325,7 @@ impl MoveToBlock {
         }
     }
 
-    fn start(&mut self, me: &mut Entity, mob: &mut Mob, view: &dyn BlockView) {
+    pub(super) fn start(&mut self, me: &mut Entity, mob: &mut Mob, view: &dyn BlockView) {
         self.move_mob_to_block(me, mob, view);
         self.try_ticks = 0;
         let first = me.random.next_int_bounded(1200) + 1200;
@@ -375,7 +375,7 @@ impl MoveToBlock {
         }
     }
 
-    fn find_nearest(
+    pub(super) fn find_nearest(
         &mut self,
         me: &Entity,
         mob: &Mob,

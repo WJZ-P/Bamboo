@@ -84,6 +84,14 @@ const SERIALIZER_HUMANOID_ARM: i32 = 42;
 pub const HAPPY_GHAST_LEASH_HOLDER: u8 = 18;
 pub const HAPPY_GHAST_STAYS_STILL: u8 = 19;
 
+/// `Strider.DATA_BOOST_TIME`（INT）和 `DATA_SUFFOCATING`（BOOLEAN）：
+/// `Animal` 的 16、17 之后依次是 18、19。
+///
+/// `Strider.DATA_BOOST_TIME` (INT) and `DATA_SUFFOCATING` (BOOLEAN): 18 and 19 after
+/// `Animal`'s 16 and 17.
+pub const STRIDER_BOOST_TIME: u8 = 18;
+pub const STRIDER_SUFFOCATING: u8 = 19;
+
 /// `set_entity_data` 的结束标记。
 const ENTITY_DATA_END: u8 = 0xff;
 
@@ -317,6 +325,14 @@ pub enum EntityData {
     PigBoostTime(i32),
     PigVariant(i32),
     PigSoundVariant(i32),
+    /// `Strider.DATA_BOOST_TIME`（INT，index 18，缺省 0）。
+    ///
+    /// `Strider.DATA_BOOST_TIME` (INT, index 18, 0 by default).
+    StriderBoostTime(i32),
+    /// `Strider.DATA_SUFFOCATING`（BOOLEAN，index 19，缺省假）。
+    ///
+    /// `Strider.DATA_SUFFOCATING` (BOOLEAN, index 19, false by default).
+    StriderSuffocating(bool),
     /// `Sheep.DATA_WOOL_ID`（BYTE）：低 4 位颜色，第 5 位已剪毛。
     ///
     /// `Sheep.DATA_WOOL_ID` (BYTE): colour in the low four bits, bit 4 when sheared.
@@ -769,6 +785,8 @@ impl EntityData {
             Self::PigBoostTime(_) => mc_bamboo_data::entity_types::PIG_BOOST_TIME,
             Self::PigVariant(_) => mc_bamboo_data::entity_types::PIG_VARIANT,
             Self::PigSoundVariant(_) => mc_bamboo_data::entity_types::PIG_SOUND_VARIANT,
+            Self::StriderBoostTime(_) => STRIDER_BOOST_TIME,
+            Self::StriderSuffocating(_) => STRIDER_SUFFOCATING,
             Self::SheepWool(_) => mc_bamboo_data::entity_types::SHEEP_WOOL,
             Self::CubeMobSize(_) => mc_bamboo_data::entity_types::CUBE_MOB_SIZE,
             Self::SulfurCubeMaxFuse(_) => mc_bamboo_data::entity_types::SULFUR_CUBE_MAX_FUSE,
@@ -1168,6 +1186,14 @@ impl EntityData {
                 };
                 write_data_header(out, self.index(), serializer);
                 write_varint(out, *value);
+            }
+            Self::StriderBoostTime(value) => {
+                write_data_header(out, self.index(), SERIALIZER_INT);
+                write_varint(out, *value);
+            }
+            Self::StriderSuffocating(flag) => {
+                write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
+                write_bool(out, *flag);
             }
             Self::SheepWool(wool) => {
                 write_data_header(out, self.index(), SERIALIZER_BYTE);

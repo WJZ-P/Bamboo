@@ -87,11 +87,20 @@ fn mob_controller(region: &Region, uid: i32) -> Option<i32> {
         if mob.controlling_passenger() != Some(passenger) {
             return None;
         }
-        return (mob.mob_type != MobType::Pig
-            || [Hand::Main, Hand::Off].into_iter().any(|hand| {
-                player.inventory.held(hand).item == mc_bamboo_data::items::CARROT_ON_A_STICK
-            }))
-        .then_some(passenger);
+        // 猪要胡萝卜钓竿，炽足兽要诡异菌钓竿（各自的 `getControllingPassenger`）。
+        // Pigs need a carrot on a stick, striders a warped fungus on a stick.
+        let stick = match mob.mob_type {
+            MobType::Pig => Some(mc_bamboo_data::items::CARROT_ON_A_STICK),
+            MobType::Strider => Some(mc_bamboo_data::items::WARPED_FUNGUS_ON_A_STICK),
+            _ => None,
+        };
+        return stick
+            .is_none_or(|stick| {
+                [Hand::Main, Hand::Off]
+                    .into_iter()
+                    .any(|hand| player.inventory.held(hand).item == stick)
+            })
+            .then_some(passenger);
     }
     // `Mob.getControllingPassenger`：未禁用 AI，且首位生物允许接管。
     // `Mob.getControllingPassenger`: AI is enabled and the first mob can take control.

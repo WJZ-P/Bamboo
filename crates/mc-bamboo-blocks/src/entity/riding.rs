@@ -159,6 +159,15 @@ fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
         MobType::Cow | MobType::Mooshroom => (0.0, 1.368749976158142, 0.0),
         MobType::Sheep => (0.0, 1.2374999523162842, 0.0),
         MobType::Pig => (0.0, 0.8687499761581421, 0.0),
+        // `EntityTypes.STRIDER` 没给乘客挂点，取缺省 `(0, 1.7F, 0)`；幼年是
+        // `BABY_DIMENSIONS` 的 `(0, 0.65625F, 0)`。
+        // `EntityTypes.STRIDER` registers no passenger point, so the default
+        // `(0, 1.7F, 0)`; babies use `BABY_DIMENSIONS`' `(0, 0.65625F, 0)`.
+        MobType::Strider => (
+            0.0,
+            super::mob::strider::passenger_attachment_y(mob.baby),
+            0.0,
+        ),
         MobType::Goat => (0.0, 1.1124999523162842, 0.0),
         MobType::Cat => (0.0, 0.512499988079071, 0.0),
         MobType::Ocelot => (0.0, 0.637499988079071, 0.0),

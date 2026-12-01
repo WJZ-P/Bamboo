@@ -1855,6 +1855,14 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
             _ => {}
         }
     }
+    if kind == mc_bamboo_blocks::entity::mob::MobType::Strider {
+        use mc_bamboo_protocol::packet::play::{STRIDER_BOOST_TIME, STRIDER_SUFFOCATING};
+        match index {
+            STRIDER_BOOST_TIME => return EntityData::StriderBoostTime(0),
+            STRIDER_SUFFOCATING => return EntityData::StriderSuffocating(false),
+            _ => {}
+        }
+    }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Pig {
         use mc_bamboo_data::entity_types as facts;
         match index {
@@ -2613,6 +2621,17 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         }
         if mob.happy_ghast_stays_still {
             out.push(EntityData::HappyGhastStaysStill(true));
+        }
+        return out;
+    }
+    if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Strider {
+        // `Strider` 的 18、19 是 `DATA_BOOST_TIME` 和 `DATA_SUFFOCATING`，不是牛的花色和叫声。
+        // A strider's 18 and 19 are `DATA_BOOST_TIME` and `DATA_SUFFOCATING`, not cow variants.
+        if mob.pig_boost_time != 0 {
+            out.push(EntityData::StriderBoostTime(mob.pig_boost_time));
+        }
+        if mob.strider_suffocating {
+            out.push(EntityData::StriderSuffocating(true));
         }
         return out;
     }

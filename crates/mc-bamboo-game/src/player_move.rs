@@ -581,6 +581,7 @@ fn inside_cells(
         descending: player.sync.shift_key_down,
         placement: false,
         powder_snow_walkable: wears_leather_boots(player),
+        stands_on_lava: false,
     };
     entity::inside_cells(
         pending,
@@ -1252,6 +1253,7 @@ pub(crate) fn move_context(player: &Player) -> CollisionContext {
         descending: player.sync.shift_key_down,
         placement: false,
         powder_snow_walkable: wears_leather_boots(player),
+        stands_on_lava: false,
     })
 }
 
@@ -1263,6 +1265,7 @@ fn context_at(player: &Player, bottom: f64, placement: bool) -> CollisionContext
         descending: player.sync.shift_key_down,
         placement,
         powder_snow_walkable: wears_leather_boots(player),
+        stands_on_lava: false,
     })
 }
 

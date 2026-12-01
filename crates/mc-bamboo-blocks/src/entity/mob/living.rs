@@ -155,6 +155,11 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     if mob.mob_type == super::MobType::Breeze {
         super::breeze::tick(me, mob);
     }
+    // `Strider.tick` 在 `super.tick()` 之前：开心 / 逃跑的叫声和发抖。
+    // `Strider.tick` before `super.tick()`: the happy / retreat sounds and shivering.
+    if mob.mob_type == super::MobType::Strider {
+        super::strider::tick_before(me, mob, ctx);
+    }
     // `Vex.tick` 在 `super.tick()` 之前把 `noPhysics` 打开，穿墙飞行。
     // `Vex.tick` enables `noPhysics` ahead of `super.tick()` so it phases through blocks.
     if mob.mob_type == super::MobType::Vex {
@@ -285,6 +290,13 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
         super::MobType::Slime | super::MobType::SulfurCube
     ) {
         super::slime::after_tick(me, mob);
+    }
+    // `Strider.tick` 结尾的 `floatStrider()`，在 `super.tick()`（含 `Mob.tick` 的控制
+    // 标志）之后。
+    // `floatStrider()` at the end of `Strider.tick`, after `super.tick()` (including
+    // `Mob.tick`'s control flags).
+    if mob.mob_type == super::MobType::Strider && !me.removed {
+        super::strider::float(me, mob, ctx.blocks());
     }
     // `PolarBear.tick` 在 `super.tick()` 之后：吼叫冷却和持久愤怒。
     // `PolarBear.tick` after `super.tick()`: the growl cooldown and persistent anger.
@@ -737,7 +749,11 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     mob.in_powder_snow = false;
     mob.was_eye_in_water = eye_in_fluid(mob, fluid_tags::WATER);
     motion::update_fluid_interaction(me, mob, ctx.blocks());
-    if me.remaining_fire_ticks > 0 {
+    if me.remaining_fire_ticks > 0 && mob.mob_type.fire_immune() {
+        // `Entity.baseTick`：`fireImmune()` 的类型当场 `clearFire()`。
+        // `Entity.baseTick`: a `fireImmune()` type clears its fire at once.
+        me.remaining_fire_ticks = 0;
+    } else if me.remaining_fire_ticks > 0 {
         if me.remaining_fire_ticks % 20 == 0 && !is_in_lava(me, mob) {
             hurt_server(
                 me,
@@ -941,6 +957,9 @@ fn ambient_voice(me: &Entity, mob: &Mob) -> Option<&'static str> {
         // `Creaking.getAmbientSound`：激活时是 null。
         // `Creaking.getAmbientSound`: null while active.
         super::MobType::Creaking if mob.creaking.active => None,
+        // `Strider.getAmbientSound`：惊慌或被诱惑时是 null。
+        // `Strider.getAmbientSound`: null while panicking or tempted.
+        super::MobType::Strider if super::strider::ambient_silenced(mob) => None,
         // `Dolphin.getAmbientSound`：水里 / 水外两种。
         // `Dolphin.getAmbientSound`: water / land variants.
         super::MobType::Dolphin => Some(super::dolphin::ambient_voice(me.in_water)),
@@ -1694,7 +1713,9 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         // `move_vehicle` decides the position.
         if mob.mob_type.is_equine() {
             super::equine::tick_ridden(me, mob, yaw, pitch);
-        } else if mob.mob_type == super::MobType::Pig {
+        } else if matches!(mob.mob_type, super::MobType::Pig | super::MobType::Strider) {
+            // `Strider.tickRidden` 和 `Pig.tickRidden` 一样：照骑手转向，再 `tickBoost`。
+            // `Strider.tickRidden` matches `Pig.tickRidden`: face the rider, then `tickBoost`.
             super::pig::tick_ridden(me, mob, yaw, pitch);
         } else if super::nautilus::is_nautilus(mob.mob_type) {
             super::nautilus_ai::ridden_rotation(me, mob, yaw, pitch);
@@ -2777,7 +2798,13 @@ fn travel(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, mut input: Ve
     if mob.mob_type.is_camel() {
         super::camel::travel(me, mob, ctx.blocks().game_time(), &mut input);
     }
-    let in_liquid = is_in_liquid(me, mob);
+    // `LivingEntity.shouldTravelInFluid`：`canStandOnFluid(脚下格的流体)` 为真时按空中走
+    // （炽足兽在岩浆里）。
+    // `LivingEntity.shouldTravelInFluid`: `canStandOnFluid(fluid at the feet)` travels as in
+    // air (a strider in lava).
+    let in_liquid = is_in_liquid(me, mob)
+        && !(mob.mob_type == super::MobType::Strider
+            && ctx.blocks().fluid_state(me.block_position()).is_lava());
     let levitation = mob.effects.amplifier(mob_effect::LEVITATION);
     if in_liquid {
         // `Drowned.travelInWater` 覆写只在眼睛也进水、且想游的时候接管。
@@ -3614,8 +3641,12 @@ pub(super) fn is_invulnerable_to(me: &Entity, mob: &Mob, source: &DamageSource) 
     let digging_invulnerable = mob.mob_type == super::MobType::Warden
         && mob.warden.pose.is_digging_or_emerging()
         && !source.kind.bypasses_invulnerability();
+    // `Entity.isInvulnerableToBase`：`fireImmune()` 的类型对 `#is_fire` 伤害无敌。
+    // `Entity.isInvulnerableToBase`: a `fireImmune()` type ignores `#is_fire` damage.
+    let fire_immune = mob.mob_type.fire_immune() && source.kind.is_fire();
     me.removed
         || digging_invulnerable
+        || fire_immune
         || ((mob.invulnerable || mob.invulnerable_time > 0)
             && !source.kind.bypasses_invulnerability()
             && !source.creative_player)

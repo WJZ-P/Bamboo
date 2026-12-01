@@ -2007,6 +2007,9 @@ fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<E
     }
     let (slot, index) = match mob.mob_type {
         MobType::Pig if !mob.baby => (EquipmentSlot::Saddle, 7),
+        // `Strider.canDispenserEquipIntoSlot(SADDLE)` 为真，`canUseSlot` 要成年。
+        // `Strider.canDispenserEquipIntoSlot(SADDLE)` holds; `canUseSlot` needs an adult.
+        MobType::Strider if !mob.baby => (EquipmentSlot::Saddle, 7),
         MobType::Wolf => (EquipmentSlot::Body, 6),
         MobType::HappyGhast if !mob.baby => (EquipmentSlot::Body, 6),
         _ => return None,

@@ -591,6 +591,14 @@ fn spawn_placement_ok(world: &World, kind: MobType, pos: BlockPos) -> bool {
     if kind == MobType::Drowned || kind.spawns_in_water() {
         return super::water::in_water_position_ok(world, pos);
     }
+    // 炽足兽登记的是 `SpawnPlacementTypes.IN_LAVA`。
+    // The strider is registered with `SpawnPlacementTypes.IN_LAVA`.
+    if kind == MobType::Strider {
+        return super::strider::in_lava_position_ok(
+            world.world_border().is_within_bounds_pos(pos),
+            world.fluid_state(pos),
+        );
+    }
     // 狐狸和幻翼注册的是 `NO_RESTRICTIONS`，位置恒可用。
     // Foxes and phantoms are registered with `NO_RESTRICTIONS`, which accepts every position.
     matches!(kind, MobType::Fox | MobType::Phantom)
@@ -769,6 +777,9 @@ pub(super) fn check_spawn_rules(
         // 蝌蚪没有登记 `SpawnPlacements`：没有规则，恒真。
         // Tadpoles have no `SpawnPlacements` entry: no rule, always true.
         MobType::Tadpole => true,
+        // `Strider.checkStriderSpawnRules`：岩浆柱上面是空气。
+        // `Strider.checkStriderSpawnRules`: air above the lava column.
+        MobType::Strider => super::strider::check_spawn_rules(|at| world.block_state(at), pos),
         MobType::Cow
         | MobType::Pig
         | MobType::Sheep
@@ -962,6 +973,9 @@ pub(crate) fn check_spawn_obstruction(world: &World, entity: &Entity, kind: MobT
         // `AbstractNautilus.checkSpawnObstruction` 只查实体遮挡，不查液体。
         // `AbstractNautilus.checkSpawnObstruction` is `isUnobstructed` alone.
         || super::nautilus::is_nautilus(kind)
+        // `Strider.checkSpawnObstruction` 也只剩 `isUnobstructed`，岩浆里照样能生成。
+        // `Strider.checkSpawnObstruction` is `isUnobstructed` alone, so lava is fine.
+        || kind == MobType::Strider
         || !contains_any_liquid(world, bounds))
         && is_unobstructed_by_entities(world, bounds)
 }
@@ -1102,6 +1116,9 @@ fn is_valid_position_for_mob(
             // `AbstractNautilus.checkSpawnObstruction` 只查实体遮挡，不查液体。
             // `AbstractNautilus.checkSpawnObstruction` is `isUnobstructed` alone.
             || super::nautilus::is_nautilus(kind)
+            // `Strider.checkSpawnObstruction` 只查实体遮挡。
+            // `Strider.checkSpawnObstruction` checks entity obstruction only.
+            || kind == MobType::Strider
             || !contains_any_liquid(world, bounds))
         && is_unobstructed_by_entities(world, bounds)
 }

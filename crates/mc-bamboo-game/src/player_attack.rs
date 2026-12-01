@@ -2174,6 +2174,7 @@ fn spear_collision_context(setup: &StabSetup) -> CollisionContext {
         descending: setup.crouching,
         placement: false,
         powder_snow_walkable: false,
+        stands_on_lava: false,
     })
 }
 

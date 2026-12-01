@@ -507,7 +507,7 @@ pub fn finalize_spawn_with_group(
 }
 
 /// `AgeableMob.getBabyStartAge()`。
-pub(super) const BABY_START_AGE: i32 = -24000;
+pub(crate) const BABY_START_AGE: i32 = -24000;
 
 fn finalize_spawn_in_group(
     world: &mut World,
@@ -677,6 +677,10 @@ fn finalize_spawn_in_group(
     }
     if kind == MobType::ZombieVillager {
         super::zombie_villager::finalize_spawn(world, entity, reason, group);
+        return;
+    }
+    if kind == MobType::Strider {
+        super::strider::finalize_spawn(world, entity, group);
         return;
     }
     let biome = world.biome_id(entity.block_position());
