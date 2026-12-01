@@ -549,6 +549,17 @@ public final class PlayerDataOracle {
                     .map(value -> net.minecraft.world.entity.monster.warden.WardenSpawnTracker.CODEC
                             .encodeStart(ops(), value).getOrThrow())
                     .orElse(new CompoundTag())));
+            // `respawn` 是 `ServerPlayer.RespawnConfig.CODEC`，`entered_nether_pos` 是 `Vec3.CODEC`；
+            // 读不出来时是空对象。
+            // `respawn` is `RespawnConfig.CODEC`, `entered_nether_pos` is `Vec3.CODEC`;
+            // an empty object when they do not decode.
+            fields.add("respawn", input.read("respawn", net.minecraft.server.level.ServerPlayer.RespawnConfig.CODEC)
+                    .map(value -> net.minecraft.server.level.ServerPlayer.RespawnConfig.CODEC
+                            .encodeStart(ops(), value).getOrThrow())
+                    .map(Oracle::canonical).orElseGet(() -> new JsonObject()));
+            fields.add("entered_nether_pos", input.read("entered_nether_pos", net.minecraft.world.phys.Vec3.CODEC)
+                    .map(value -> net.minecraft.world.phys.Vec3.CODEC.encodeStart(ops(), value).getOrThrow())
+                    .map(Oracle::canonical).orElseGet(() -> new JsonObject()));
             // `LastDeathLocation` 是 GlobalPos.CODEC：只有 Optional 非空才写。
             fields.add("last_death_location", input.read("LastDeathLocation",
                     net.minecraft.core.GlobalPos.CODEC)
@@ -655,6 +666,13 @@ public final class PlayerDataOracle {
             putCodec(tag, "playerGameType", GameType.LEGACY_ID_CODEC,
                     input.read("playerGameType", GameType.LEGACY_ID_CODEC).orElse(GameType.SURVIVAL));
             tag.putBoolean("seenCredits", input.getBooleanOr("seenCredits", false));
+            // `ServerPlayer.addAdditionalSaveData` 的 `storeNullable`：有才写。
+            input.read("entered_nether_pos", net.minecraft.world.phys.Vec3.CODEC)
+                    .ifPresent(value -> putCodec(tag, "entered_nether_pos",
+                            net.minecraft.world.phys.Vec3.CODEC, value));
+            input.read("respawn", net.minecraft.server.level.ServerPlayer.RespawnConfig.CODEC)
+                    .ifPresent(value -> putCodec(tag, "respawn",
+                            net.minecraft.server.level.ServerPlayer.RespawnConfig.CODEC, value));
             tag.putBoolean("spawn_extra_particles_on_fall",
                     input.getBooleanOr("spawn_extra_particles_on_fall", false));
             putCodec(tag, "warden_spawn_tracker",
@@ -846,6 +864,27 @@ public final class PlayerDataOracle {
                         GameType.byId(spec.get("previous_game_type").getAsInt()));
             }
             tag.putBoolean("seenCredits", spec.get("seen_credits").getAsBoolean());
+            if (spec.has("entered_nether_pos")) {
+                JsonArray at = spec.getAsJsonArray("entered_nether_pos");
+                putCodec(tag, "entered_nether_pos", net.minecraft.world.phys.Vec3.CODEC,
+                        new net.minecraft.world.phys.Vec3(at.get(0).getAsDouble(), at.get(1).getAsDouble(),
+                                at.get(2).getAsDouble()));
+            }
+            if (spec.has("respawn")) {
+                JsonObject respawn = spec.getAsJsonObject("respawn");
+                JsonArray at = respawn.getAsJsonArray("pos");
+                putCodec(tag, "respawn", net.minecraft.server.level.ServerPlayer.RespawnConfig.CODEC,
+                        new net.minecraft.server.level.ServerPlayer.RespawnConfig(
+                                net.minecraft.world.level.storage.LevelData.RespawnData.of(
+                                        net.minecraft.resources.ResourceKey.create(
+                                                net.minecraft.core.registries.Registries.DIMENSION,
+                                                net.minecraft.resources.Identifier.parse(
+                                                        respawn.get("dimension").getAsString())),
+                                        new BlockPos(at.get(0).getAsInt(), at.get(1).getAsInt(), at.get(2).getAsInt()),
+                                        respawn.get("yaw").getAsFloat(),
+                                        respawn.get("pitch").getAsFloat()),
+                                respawn.get("forced").getAsBoolean()));
+            }
             tag.putBoolean("spawn_extra_particles_on_fall",
                     spec.get("spawn_extra_particles_on_fall").getAsBoolean());
             if (spec.has("warden_spawn_tracker")) {

@@ -853,6 +853,27 @@ fn check_player_fields(report: &mut Report, name: &str, data: &PlayerData, field
         get("last_death_location") == expected_death,
         format!("{name}: LastDeathLocation"),
     );
+    // `respawn`（`RespawnConfig.CODEC`）：`GlobalPos` 的两项加 yaw / pitch，`forced` 为假时不写。
+    // `respawn` (`RespawnConfig.CODEC`): the `GlobalPos` pair plus yaw / pitch,
+    // `forced` omitted when false.
+    let expected_respawn = match &data.respawn {
+        Some(config) => canonical_tag(&config.tag()),
+        None => json!({}),
+    };
+    report.check(
+        get("respawn") == expected_respawn,
+        format!("{name}: respawn"),
+    );
+    // `entered_nether_pos`（`Vec3.CODEC`）：三个 double 的列表。
+    // `entered_nether_pos` (`Vec3.CODEC`): a list of three doubles.
+    let expected_entered = match data.entered_nether_pos {
+        Some(pos) => canonical_tag(&Tag::List(pos.iter().map(|&v| Tag::Double(v)).collect())),
+        None => json!({}),
+    };
+    report.check(
+        get("entered_nether_pos") == expected_entered,
+        format!("{name}: entered_nether_pos"),
+    );
     // `warden_spawn_tracker`：WardenSpawnTracker.CODEC 的三个非负整数，恒写。
     let expected_warden = canonical_tag(&Tag::Compound(vec![
         (
@@ -1326,6 +1347,38 @@ fn player_cases() -> Vec<(String, PlayerData)> {
     died.last_death_location = Some((player_data::OVERWORLD.to_owned(), [-1234, -59, 9876]));
     cases.push(("player last death location".into(), died));
 
+    // 多维度 D5：在下界的玩家、死在末地、自己的重生点是下界的重生锚 / `/spawnpoint` 设的强制点、
+    // 记着进下界的位置。
+    // Multi-dimension D5: a player in the nether who died in the end, with an
+    // anchor / forced respawn point in the nether and an entered-nether
+    // position.
+    let mut traveller = cases[0].1.clone();
+    traveller.dimension = "minecraft:the_nether".to_owned();
+    traveller.last_death_location = Some(("minecraft:the_end".to_owned(), [100, 49, 0]));
+    traveller.entered_nether_pos = Some([812.25, 64.0, -33.5]);
+    traveller.respawn = Some(player_data::RespawnConfig {
+        dimension: "minecraft:the_nether".to_owned(),
+        pos: [101, 70, -4],
+        yaw: -135.5,
+        pitch: 0.0,
+        forced: false,
+    });
+    cases.push((
+        "player in the nether with an anchor".into(),
+        traveller.clone(),
+    ));
+    let mut forced = traveller;
+    forced.dimension = "minecraft:the_end".to_owned();
+    forced.entered_nether_pos = None;
+    forced.respawn = Some(player_data::RespawnConfig {
+        dimension: "minecraft:overworld".to_owned(),
+        pos: [-7, 80, 12],
+        yaw: 180.0,
+        pitch: -90.0,
+        forced: true,
+    });
+    cases.push(("player with a forced respawn point".into(), forced));
+
     // S2：`active_effects` 的非默认往返（`id` / `amplifier` / `duration` /
     // `ambient` / `show_particles` / `show_icon` / `hidden_effect`）。
     let mut with_effects = cases[0].1.clone();
@@ -1684,6 +1737,18 @@ fn player_spec(data: &PlayerData) -> Value {
     });
     if let Some(previous) = data.previous_game_type {
         spec["previous_game_type"] = json!(previous);
+    }
+    if let Some(pos) = data.entered_nether_pos {
+        spec["entered_nether_pos"] = json!(pos);
+    }
+    if let Some(config) = &data.respawn {
+        spec["respawn"] = json!({
+            "dimension": config.dimension,
+            "pos": config.pos,
+            "yaw": config.yaw,
+            "pitch": config.pitch,
+            "forced": config.forced,
+        });
     }
     if let Some((dimension, pos)) = &data.last_death_location {
         spec["last_death_dimension"] = json!(dimension);

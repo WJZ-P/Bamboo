@@ -4004,6 +4004,10 @@ pub fn replay_dimension_change(scene: &DimensionChangeScene) -> DimensionChangeS
     }
     let in_dim = |dim: mc_bamboo_core::DimId| {
         let mut region = region::Region::new(2, 20, false);
+        // 官方假世界是普通（噪声）世界：主世界海平面 63，下界 32。
+        // The official fake world is a normal (noise) world: sea level 63 in
+        // the overworld, 32 in the nether.
+        region.global.world_gen.level_type = world_options::LevelType::Normal;
         region.dim = dim;
         region.facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
         region
@@ -4105,23 +4109,21 @@ pub struct RespawnSpotScene {
 /// position and facing found, and the block state left at the point.
 #[cfg(feature = "oracle-samples")]
 pub fn replay_respawn_spot(scene: &RespawnSpotScene) -> (Option<([f64; 3], f32, f32)>, u32) {
-    use mc_bamboo_core::{BlockPos, ChunkPos};
+    use mc_bamboo_core::BlockPos;
 
     let facts = mc_bamboo_data::dimension::DimensionFacts::of(scene.dim);
     let mut region = region::Region::new(2, 20, false);
     region.dim = scene.dim;
     region.facts = facts;
-    region.chunks = mc_bamboo_world::store::ChunkStore::loaded_for(facts);
+    // 无限模式、空模板的区块存储：哪儿都「加载着」，只有放进去的方块。
+    // An infinite store over an empty template: everything is "loaded" and
+    // only the placed blocks exist.
+    region.chunks = mc_bamboo_world::store::ChunkStore::new_in(
+        mc_bamboo_world::chunk::Chunk::empty_in(mc_bamboo_world::LevelHeight::of(facts), 0),
+        facts.has_skylight,
+    );
     let [x, y, z] = scene.pos;
     let pos = BlockPos::new(x, y, z);
-    for dx in -2..=2 {
-        for dz in -2..=2 {
-            region.chunks.mark_loaded(ChunkPos::containing(
-                f64::from(x + dx * 16),
-                f64::from(z + dz * 16),
-            ));
-        }
-    }
     for dx in -2..=2 {
         for dz in -2..=2 {
             region.chunks.set_block(pos.offset(dx, -1, dz), scene.floor);
