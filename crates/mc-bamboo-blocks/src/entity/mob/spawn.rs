@@ -679,6 +679,10 @@ fn finalize_spawn_in_group(
         super::zombie_villager::finalize_spawn(world, entity, reason, group);
         return;
     }
+    if matches!(kind, MobType::Hoglin | MobType::Zoglin) {
+        super::hoglin::finalize_spawn(entity, world.random(), group);
+        return;
+    }
     let biome = world.biome_id(entity.block_position());
     let random = world.random();
     if matches!(kind, MobType::Rabbit | MobType::Fox | MobType::Wolf) {

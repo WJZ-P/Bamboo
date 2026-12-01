@@ -193,6 +193,8 @@ pub fn can_be_leashed(mob: &Mob, now: i64) -> bool {
         // `CamelHusk` / `ZombieHorse` 的覆盖是 `!isMobControlled()`；Bamboo 没有生物骑
         // 生物，`isMobControlled()` 恒假，所以总能拴。
         MobType::CamelHusk | MobType::ZombieHorse => !is_mob_controlled(mob),
+        // `Hoglin.canBeLeashed()` / `Zoglin.canBeLeashed()` 覆写成真。
+        MobType::Hoglin | MobType::Zoglin => true,
         // `Mob.canBeLeashed()`：`!(this instanceof Enemy)`。
         _ => !mob.mob_type.is_enemy(),
     }

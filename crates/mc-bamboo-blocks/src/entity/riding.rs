@@ -189,6 +189,12 @@ fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
         // `EntityTypes.NAUTILUS` / `ZOMBIE_NAUTILUS` register
         // `passengerAttachments(1.1375F)`.
         MobType::Nautilus | MobType::ZombieNautilus => (0.0, 1.137_500_047_683_715_8, 0.0),
+        // `Hoglin` / `Zoglin.BABY_DIMENSIONS` 的乘客点是 (0, 0.875, 0)；成年是
+        // `EntityTypes.HOGLIN` / `ZOGLIN` 的 `passengerAttachments(1.49375F)`。
+        // `BABY_DIMENSIONS` attach passengers at (0, 0.875, 0); adults use
+        // `passengerAttachments(1.49375F)` from `EntityTypes.HOGLIN` / `ZOGLIN`.
+        MobType::Hoglin | MobType::Zoglin if mob.baby => (0.0, 0.875, 0.0),
+        MobType::Hoglin | MobType::Zoglin => (0.0, f64::from(1.493_75_f32), 0.0),
         _ => (0.0, f64::from(height), 0.0),
     };
     // 除骆驼外，已建模的载具都只有一个附着点，`getClamped` 恒取 0 号。

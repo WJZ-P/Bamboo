@@ -2001,6 +2001,23 @@ pub enum Command {
         dx: f64,
         dz: f64,
     },
+    /// `HoglinBase.hurtAndThrowTarget` 的后半：`hurtServer(mobAttack)`，攻击者成年且打中了
+    /// （或被盾挡下走 `blockedByItem`）就 `throwTarget`。
+    ///
+    /// The second half of `HoglinBase.hurtAndThrowTarget`: `hurtServer(mobAttack)`, then
+    /// `throwTarget` when an adult attacker hit (or was shield-blocked into
+    /// `blockedByItem`).
+    HoglinHit(super::mob::hoglin::HoglinHit),
+    /// `HoglinAi.broadcastAttackTarget` / `broadcastRetreat`：按名单顺序改同伴疣猪兽的大脑。
+    ///
+    /// `HoglinAi.broadcastAttackTarget` / `broadcastRetreat`: change the allied hoglins'
+    /// brains in list order.
+    HoglinAlly {
+        others: Vec<EntityUid>,
+        target: EntityUid,
+        target_position: Vec3,
+        retreat: bool,
+    },
     /// `Tadpole.ageUp`：`convertTo(FROG, ConversionParams.single(this, false, false), ..)`，
     /// 按 `from` 这一刻的状态造出青蛙；发出者自己随后 `discard`。
     ///
@@ -2761,6 +2778,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 });
             });
         }
+        Command::HoglinHit(hit) => super::mob::hoglin_ai::apply_hit(me, world, hit),
+        Command::HoglinAlly {
+            others,
+            target,
+            target_position,
+            retreat,
+        } => super::mob::hoglin_ai::apply_ally(world, &others, target, target_position, retreat),
         Command::RamHit {
             target,
             player,

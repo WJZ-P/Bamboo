@@ -847,6 +847,13 @@ pub(super) fn check_spawn_rules(
         // 监守者不在任何群系刷怪表里，也不登记 `SpawnPlacements`：只由尖啸体召唤。
         // Wardens appear in no biome spawn table and have no `SpawnPlacements` entry.
         MobType::Warden => true,
+        // `Hoglin.checkHoglinSpawnRules`：脚下不是下界疣块就行，不看亮度。
+        // `Hoglin.checkHoglinSpawnRules`: anything but a nether wart block below, any light.
+        MobType::Hoglin => super::hoglin::check_spawn_rules(world.block_state(pos.below())),
+        // 僵尸疣猪兽登记的是 `Monster::checkAnyLightMonsterSpawnRules`（和平难度在开头已挡掉）。
+        // Zoglins register `Monster::checkAnyLightMonsterSpawnRules` (peaceful is rejected
+        // at the top).
+        MobType::Zoglin => valid_mob_spawn_block(world, kind, pos),
         // 村民不在任何群系刷怪表里，只由结构 / 命令 / 刷怪蛋生成。
         // Villagers are in no biome spawn table; structures, commands and eggs make them.
         MobType::Villager => true,

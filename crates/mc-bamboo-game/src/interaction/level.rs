@@ -1259,6 +1259,15 @@ impl Level for RegionLevel<'_> {
         true
     }
 
+    fn player_knockback_resistance_now(
+        &self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+    ) -> Option<f64> {
+        self.players
+            .get(&PlayerId(target))
+            .map(crate::player_hurt::knockback_resistance)
+    }
+
     fn push_player_now(
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,

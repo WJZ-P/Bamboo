@@ -622,6 +622,26 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
             Tag::Byte(i8::from(goat.right_horn)),
         );
     }
+    if mob.mob_type == MobType::Hoglin {
+        // `Hoglin.addAdditionalSaveData`。
+        // `Hoglin.addAdditionalSaveData`.
+        let hoglin = mob.hoglin;
+        put(
+            &mut out,
+            "IsImmuneToZombification",
+            Tag::Byte(i8::from(hoglin.immune_to_zombification)),
+        );
+        put(
+            &mut out,
+            "TimeInOverworld",
+            Tag::Int(hoglin.time_in_overworld),
+        );
+        put(
+            &mut out,
+            "CannotBeHunted",
+            Tag::Byte(i8::from(hoglin.cannot_be_hunted)),
+        );
+    }
     if mob.mob_type == MobType::Mooshroom {
         super::mooshroom::write_nbt(mob, &mut out);
     }
@@ -1082,6 +1102,14 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             mob.goat.screaming = tag::bool_or(tag, "IsScreamingGoat", false);
             mob.goat.left_horn = tag::bool_or(tag, "HasLeftHorn", true);
             mob.goat.right_horn = tag::bool_or(tag, "HasRightHorn", true);
+        }
+        if mob.mob_type == MobType::Hoglin {
+            // `Hoglin.readAdditionalSaveData`：三项缺省都是假 / 0。
+            // `Hoglin.readAdditionalSaveData`: all three default to false / 0.
+            mob.hoglin.immune_to_zombification =
+                tag::bool_or(tag, "IsImmuneToZombification", false);
+            mob.hoglin.time_in_overworld = tag::int_or(tag, "TimeInOverworld", 0);
+            mob.hoglin.cannot_be_hunted = tag::bool_or(tag, "CannotBeHunted", false);
         }
         if mob.mob_type == MobType::Mooshroom {
             super::mooshroom::read_nbt(mob, tag);

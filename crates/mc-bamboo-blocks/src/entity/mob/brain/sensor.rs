@@ -89,6 +89,11 @@ pub enum SensorKind {
     /// `SensorType.WARDEN_ENTITY_SENSOR`: a `NearestLivingEntitySensor` subclass that
     /// picks `NEAREST_ATTACKABLE` (player first, then other mobs).
     WardenEntitySensor,
+    /// `SensorType.HOGLIN_SPECIFIC_SENSOR`：最近的驱避物、看得见的成年猪灵 / 疣猪兽。
+    ///
+    /// `SensorType.HOGLIN_SPECIFIC_SENSOR`: the nearest repellent and the visible adult
+    /// piglins / hoglins.
+    HoglinSpecific,
 }
 
 impl SensorKind {
@@ -169,6 +174,16 @@ impl SensorKind {
                 MemoryType::NearestVisibleLivingEntities,
                 MemoryType::NearestAttackable,
             ],
+            // `HoglinSpecificSensor.requires()` 的顺序。
+            // The order of `HoglinSpecificSensor.requires()`.
+            Self::HoglinSpecific => &[
+                MemoryType::NearestVisibleLivingEntities,
+                MemoryType::NearestRepellent,
+                MemoryType::NearestVisibleAdultPiglin,
+                MemoryType::NearestVisibleAdultHoglins,
+                MemoryType::VisibleAdultPiglinCount,
+                MemoryType::VisibleAdultHoglinCount,
+            ],
         }
     }
 
@@ -197,6 +212,7 @@ impl SensorKind {
             Self::GolemDetected => "GolemSensor",
             Self::BreezeAttackEntities => "BreezeAttackEntitySensor",
             Self::WardenEntitySensor => "WardenEntitySensor",
+            Self::HoglinSpecific => "HoglinSpecificSensor",
         }
     }
 }
@@ -264,6 +280,7 @@ impl Sensor {
                 super::super::breeze::sense_attackables(cx);
             }
             SensorKind::WardenEntitySensor => super::super::warden_ai::warden_entity_sensor(cx),
+            SensorKind::HoglinSpecific => super::super::hoglin_ai::sense_specific(cx),
         }
     }
 }
@@ -321,8 +338,15 @@ impl LivingView {
 /// entity is a player; only a miss falls back to the player list. The mob itself is
 /// not visible (it is taken out while ticking).
 pub fn living(cx: &Cx, uid: EntityUid) -> Option<LivingView> {
+    living_in(&*cx.ctx, uid)
+}
+
+/// [`living`] 的不借大脑版本：受伤路径里大脑不在 tick 中，直接拿上下文读。
+///
+/// [`living`] without the brain context, for the hurt path where no brain tick is running.
+pub fn living_in(ctx: &dyn crate::entity::ctx::EntityCtx, uid: EntityUid) -> Option<LivingView> {
     let mut mob = None;
-    cx.ctx.with_other(uid, &mut |public| {
+    ctx.with_other(uid, &mut |public| {
         if let KindPublic::Mob(m) = &public.kind {
             mob = Some(mob_view(
                 public.uid,
@@ -337,7 +361,7 @@ pub fn living(cx: &Cx, uid: EntityUid) -> Option<LivingView> {
         return mob;
     }
     let mut found = None;
-    cx.ctx.blocks().for_each_player(&mut |player| {
+    ctx.blocks().for_each_player(&mut |player| {
         if player.uid == uid {
             found = Some(player_view(player));
         }
@@ -521,6 +545,30 @@ pub fn find_closest_visible(
         }
     }
     None
+}
+
+/// `NearestVisibleLivingEntities.findAll(filter)`：按距离顺序，先过滤再测视线，返回全部
+/// 通过的活体。
+///
+/// `NearestVisibleLivingEntities.findAll(filter)`: in distance order, filter first and then
+/// test visibility; returns every entity that passes.
+pub fn find_all_visible(
+    cx: &mut Cx,
+    filter: &mut dyn FnMut(&LivingView) -> bool,
+) -> Vec<LivingView> {
+    let Some(list) = visible_list(cx) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (index, uid) in list.iter().copied().enumerate() {
+        let Some(view) = living(cx, uid) else {
+            continue;
+        };
+        if filter(&view) && visible_at(cx, index, &view) {
+            out.push(view);
+        }
+    }
+    out
 }
 
 /// 改另一只生物的记忆（`AnimalMakeLove` 给伴侣设目标）：精确模式当场落地。
@@ -821,6 +869,7 @@ pub const fn villager_hostile_distance(mob_type: MobType) -> Option<f32> {
     match mob_type {
         MobType::Drowned | MobType::Husk | MobType::Zombie => Some(8.0),
         MobType::Pillager => Some(15.0),
+        MobType::Zoglin => Some(10.0),
         _ => None,
     }
 }

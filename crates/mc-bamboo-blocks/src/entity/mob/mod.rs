@@ -57,6 +57,8 @@ pub mod goat;
 mod golem_goals;
 pub mod guardian;
 pub mod happy_ghast;
+pub mod hoglin;
+pub mod hoglin_ai;
 pub mod illusioner;
 pub mod infested;
 pub mod interact;
@@ -317,13 +319,24 @@ pub enum MobType {
     /// The `WitherBoss`: a three-headed flying boss with an invulnerability phase,
     /// a boss bar, wither-skull shots and half-health armour.
     Wither,
+    /// 疣猪兽，`Hoglin`：`Animal` 加 `Enemy`，大脑驱动，顶飞攻击、怕诡异菌、
+    /// 在主世界僵尸化。
+    ///
+    /// The `Hoglin`: an `Animal` and `Enemy` driven by a brain, with the throwing
+    /// attack, repellent avoidance and overworld zombification.
+    Hoglin,
+    /// 僵尸疣猪兽，`Zoglin`：`Monster`，大脑驱动，打一切非僵尸疣猪兽 / 苦力怕的活体。
+    ///
+    /// The `Zoglin`: a brain-driven `Monster` that attacks everything but zoglins and
+    /// creepers.
+    Zoglin,
 }
 
 impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 78] = [
+    pub const ALL: [Self; 80] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -402,6 +415,8 @@ impl MobType {
         Self::TraderLlama,
         Self::ArmorStand,
         Self::Wither,
+        Self::Hoglin,
+        Self::Zoglin,
     ];
 
     /// 注册表 ID。
@@ -487,6 +502,8 @@ impl MobType {
             Self::TraderLlama => ids::TRADER_LLAMA,
             Self::ArmorStand => ids::ARMOR_STAND,
             Self::Wither => ids::WITHER,
+            Self::Hoglin => ids::HOGLIN,
+            Self::Zoglin => ids::ZOGLIN,
         }
     }
 
@@ -572,6 +589,8 @@ impl MobType {
             Self::TraderLlama => "minecraft:trader_llama",
             Self::ArmorStand => "minecraft:armor_stand",
             Self::Wither => "minecraft:wither",
+            Self::Hoglin => "minecraft:hoglin",
+            Self::Zoglin => "minecraft:zoglin",
         }
     }
 
@@ -599,6 +618,7 @@ impl MobType {
             Self::HappyGhast => Some(item_tags::HAPPY_GHAST_FOOD),
             Self::Ocelot => Some(item_tags::OCELOT_FOOD),
             Self::Cat => Some(item_tags::CAT_FOOD),
+            Self::Hoglin => Some(item_tags::HOGLIN_FOOD),
             _ => None,
         }
     }
@@ -808,6 +828,7 @@ impl MobType {
             (Self::Warden, _) => (0.9, 2.9, 2.9 * 0.85),
             // `EntityTypes.WITHER`：`sized(0.9F, 3.5F)`，未显式给眼高，取缺省 `height * 0.85F`。
             (Self::Wither, _) => (0.9, 3.5, 3.5 * 0.85),
+            (Self::Hoglin | Self::Zoglin, baby) => hoglin::dimensions(baby),
         }
     }
 
@@ -845,6 +866,7 @@ impl MobType {
                 | Self::Breeze
                 | Self::Warden
                 | Self::Wither
+                | Self::Zoglin
         ) || self.is_skeleton()
     }
 
@@ -1000,7 +1022,12 @@ impl MobType {
         self.is_monster()
             || matches!(
                 self,
-                Self::Slime | Self::Phantom | Self::SulfurCube | Self::CamelHusk | Self::Creaking
+                Self::Slime
+                    | Self::Phantom
+                    | Self::SulfurCube
+                    | Self::CamelHusk
+                    | Self::Creaking
+                    | Self::Hoglin
             )
     }
 
@@ -1266,6 +1293,12 @@ impl MobType {
         if matches!(self, Self::Creaking) {
             return 0;
         }
+        // `Hoglin` 构造函数里 `xpReward = 5`（幼年由 `ageBoundaryReached` 改成 3）。
+        // The `Hoglin` constructor sets `xpReward = 5` (3 for babies via
+        // `ageBoundaryReached`).
+        if matches!(self, Self::Hoglin) {
+            return 5;
+        }
         // `WitherBoss` 构造函数里 `xpReward = 50`。
         // The `WitherBoss` constructor sets `xpReward = 50`.
         if matches!(self, Self::Wither) {
@@ -1364,6 +1397,8 @@ impl MobType {
             // A broken armour stand drops fixed items, not a death loot table.
             Self::ArmorStand => "minecraft:entities/armor_stand",
             Self::Wither => "minecraft:entities/wither",
+            Self::Hoglin => "minecraft:entities/hoglin",
+            Self::Zoglin => "minecraft:entities/zoglin",
         }
     }
 
@@ -1555,6 +1590,11 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.ambient"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.ambient"),
+            // 疣猪兽按当前活动、僵尸疣猪兽按有没有攻击目标换叫声，见 `hoglin::ambient_sound`。
+            // Hoglins pick by activity and zoglins by attack target, see
+            // `hoglin::ambient_sound`.
+            Self::Hoglin => Some("minecraft:entity.hoglin.ambient"),
+            Self::Zoglin => Some("minecraft:entity.zoglin.ambient"),
         }
     }
 
@@ -1634,6 +1674,8 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.hurt"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.hurt"),
+            Self::Hoglin => Some("minecraft:entity.hoglin.hurt"),
+            Self::Zoglin => Some("minecraft:entity.zoglin.hurt"),
         }
     }
 
@@ -1712,6 +1754,8 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.death"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.death"),
+            Self::Hoglin => Some("minecraft:entity.hoglin.death"),
+            Self::Zoglin => Some("minecraft:entity.zoglin.death"),
         }
     }
 
@@ -1809,6 +1853,10 @@ impl MobType {
             // 凋灵飞行，没有专属脚步声，也不在 `uses_block_step_sound` 列表里。
             // The wither flies: no dedicated step sound and no block step sound.
             Self::Wither => None,
+            // `playStepSound`：音量 0.15、音高 1。
+            // `playStepSound`: volume 0.15, pitch 1.
+            Self::Hoglin => Some("minecraft:entity.hoglin.step"),
+            Self::Zoglin => Some("minecraft:entity.zoglin.step"),
         }
     }
 
@@ -1898,6 +1946,8 @@ impl MobType {
             // The armour stand has no spawn egg; air stands in for it.
             Self::ArmorStand => items::AIR,
             Self::Wither => items::WITHER_SPAWN_EGG,
+            Self::Hoglin => items::HOGLIN_SPAWN_EGG,
+            Self::Zoglin => items::ZOGLIN_SPAWN_EGG,
         }
     }
 
@@ -1982,12 +2032,17 @@ impl MobType {
             Self::TraderLlama => "entity.minecraft.trader_llama",
             Self::ArmorStand => "entity.minecraft.armor_stand",
             Self::Wither => "entity.minecraft.wither",
+            Self::Hoglin => "entity.minecraft.hoglin",
+            Self::Zoglin => "entity.minecraft.zoglin",
         }
     }
 
     /// 幼年是不是用 `Zombie.DATA_BABY_ID`（布尔元数据），而不是牛的 `age < 0`。
     pub const fn uses_baby_metadata(self) -> bool {
-        self.is_zombie()
+        // `Zoglin.DATA_BABY_ID` 也是 `Monster` 之后的第一项（index 16），存档键同为 `IsBaby`。
+        // `Zoglin.DATA_BABY_ID` is likewise the first item after `Monster` (index 16),
+        // saved as `IsBaby` too.
+        self.is_zombie() || matches!(self, Self::Zoglin)
     }
 
     /// 按 `minecraft:entity_type` 注册表 ID 找种类，Bamboo 没建模的返回 `None`。
@@ -2051,7 +2106,9 @@ impl MobType {
     ///
     /// `EntityType.fireImmune()`: the warden's `Builder` calls `fireImmune()`.
     pub const fn fire_immune(self) -> bool {
-        matches!(self, Self::Warden)
+        // `EntityTypes.ZOGLIN` 的 `Builder` 也调了 `fireImmune()`。
+        // `EntityTypes.ZOGLIN`'s `Builder` calls `fireImmune()` as well.
+        matches!(self, Self::Warden | Self::Zoglin)
     }
 
     /// `LivingEntity.isSensitiveToWater()`：末影人、烈焰人、炽足兽和雪傀儡覆写成真。
@@ -3594,6 +3651,11 @@ pub struct Mob {
     /// Wither-only state: the three heads' rotations, update timers and the boss-bar
     /// runtime state.
     pub wither: wither::Wither,
+    /// 疣猪兽 / 僵尸疣猪兽的专属状态（攻击动画、在主世界的刻数、免疫僵尸化、不可猎杀）。
+    ///
+    /// Hoglin / zoglin state (attack animation, time in the overworld, zombification
+    /// immunity, cannot-be-hunted).
+    pub hoglin: hoglin::Hoglin,
     /// 骆驼的姿势状态机同步值和冲刺计时。
     ///
     /// The camel's pose state machine synced values and dash timer.
@@ -3802,6 +3864,7 @@ impl Mob {
             MobType::Allay => allay::attributes(),
             MobType::ArmorStand => Attributes::armor_stand(),
             MobType::Wither => wither::attributes(),
+            MobType::Hoglin | MobType::Zoglin => hoglin::attributes(),
             kind => equine::attributes(kind),
         }
     }
@@ -3956,6 +4019,9 @@ impl Mob {
             MobType::WanderingTrader => wandering_trader::goals(&mut navigation),
             MobType::TraderLlama => trader_llama::goals(&mut navigation),
             MobType::Wither => wither::goals(),
+            // 两种都跑大脑，没有覆写 `registerGoals`。
+            // Both run a brain and do not override `registerGoals`.
+            MobType::Hoglin | MobType::Zoglin => GoalSelector::default(),
             kind => equine::goals(kind, &mut navigation),
         };
         if fish::is_fish(mob_type) {
@@ -4057,6 +4123,7 @@ impl Mob {
             MobType::WanderingTrader => GoalSelector::default(),
             MobType::TraderLlama => trader_llama::targets(),
             MobType::Wither => wither::target_goals(),
+            MobType::Hoglin | MobType::Zoglin => GoalSelector::default(),
             kind => equine::targets(kind),
         };
         let health = attributes.value(mc_bamboo_data::registries::attribute::MAX_HEALTH) as f32;
@@ -4296,6 +4363,7 @@ impl Mob {
             wandering_trader: wandering_trader::WanderingTrader::default(),
             trader_llama: trader_llama::TraderLlama::default(),
             wither: wither::Wither::default(),
+            hoglin: hoglin::Hoglin::default(),
             events: Vec::new(),
             needs_sync: false,
             knockback_sync: false,
@@ -4451,6 +4519,13 @@ impl Mob {
         // `Zombie.onSyncedDataUpdated` 会 `refreshDimensions()`，眼高随
         // `Zombie.BABY_DIMENSIONS` 变成 0.775（成年是 1.74）。
         self.eye_height = self.mob_type.dimensions(baby).2;
+        if self.mob_type == MobType::Zoglin {
+            // `Zoglin.setBaby`：没有速度修饰符，变幼年时攻击力基础值改成 0.5（变回成年不还原）。
+            // `Zoglin.setBaby`: no speed modifier; turning baby sets the attack damage base
+            // to 0.5 (turning adult does not restore it).
+            hoglin::zoglin_set_baby(self, baby);
+            return;
+        }
         if let Some(speed) = self
             .attributes
             .instance(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED)
@@ -5071,6 +5146,16 @@ pub struct MobPublic {
     ///
     /// `Mob.getLastHurtByMobTimestamp()`, likewise.
     pub last_hurt_by_mob_timestamp: i32,
+    /// `Hoglin.canBeHunted()`：成年且没有 `CannotBeHunted`。猪灵的
+    /// `PiglinSpecificSensor` / `StartHuntingHoglin` 读它；别的生物恒假。
+    ///
+    /// `Hoglin.canBeHunted()`: adult and not `CannotBeHunted`. Read by the piglin's
+    /// `PiglinSpecificSensor` / `StartHuntingHoglin`; false for every other mob.
+    pub hoglin_can_be_hunted: bool,
+    /// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION`（元数据 index 18）。
+    ///
+    /// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION` (metadata index 18).
+    pub hoglin_immune_to_zombification: bool,
 }
 
 impl MobPublic {
@@ -5232,6 +5317,8 @@ impl MobPublic {
             wither_boss_uuid: mob.wither.boss_uuid,
             last_hurt_by_mob: mob.last_hurt_by_mob,
             last_hurt_by_mob_timestamp: mob.last_hurt_by_mob_timestamp,
+            hoglin_can_be_hunted: hoglin::can_be_hunted(mob),
+            hoglin_immune_to_zombification: mob.hoglin.immune_to_zombification,
         }
     }
 
@@ -5315,6 +5402,8 @@ pub(crate) fn new_brain(kind: MobType) -> Option<Box<brain::Brain>> {
         MobType::Breeze => Some(Box::new(breeze::brain())),
         MobType::HappyGhast => Some(Box::new(happy_ghast::brain())),
         MobType::Allay => Some(Box::new(allay_ai::brain())),
+        MobType::Hoglin => Some(Box::new(hoglin_ai::hoglin_brain())),
+        MobType::Zoglin => Some(Box::new(hoglin_ai::zoglin_brain())),
         _ => None,
     }
 }

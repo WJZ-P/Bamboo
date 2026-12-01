@@ -60,12 +60,18 @@ impl Trigger {
 pub enum BodyPredicate {
     /// `Predicate.not(Camel::refuseToMove)`。
     CamelNotRefuseToMove,
+    /// `Hoglin::isAdult` / `Zoglin::isAdult`：`!isBaby()`。
+    IsAdult,
+    /// `AgeableMob::isBaby` / `Zoglin::isBaby`。
+    IsBaby,
 }
 
 impl BodyPredicate {
     fn matches(self, cx: &Cx) -> bool {
         match self {
             Self::CamelNotRefuseToMove => !super::super::camel::refuse_to_move(cx.mob, cx.time),
+            Self::IsAdult => !cx.mob.is_baby(),
+            Self::IsBaby => cx.mob.is_baby(),
         }
     }
 }
@@ -274,6 +280,10 @@ pub enum Kind {
     Breeze(super::super::breeze::Behavior),
     /// 悦灵专属行为（`GoToWantedItem` / `GoAndGiveItemsToTarget` / `StayCloseToTarget` / `RandomStroll.fly`）。
     Allay(super::super::allay_ai::Behavior),
+    /// 疣猪兽 / 僵尸疣猪兽的声明式行为。
+    ///
+    /// The hoglin / zoglin declarative behaviours.
+    Hoglin(super::super::hoglin_ai::Behavior),
 }
 
 impl Kind {
@@ -442,6 +452,7 @@ impl Kind {
             Self::Sniffer(behavior) => behavior.class(),
             Self::Breeze(behavior) => behavior.class(),
             Self::Allay(behavior) => behavior.class(),
+            Self::Hoglin(behavior) => behavior.class(),
         }
     }
 
@@ -493,6 +504,7 @@ impl Kind {
             Self::Sniffer(behavior) => behavior.required(),
             Self::Breeze(behavior) => behavior.required(),
             Self::Allay(behavior) => behavior.required(),
+            Self::Hoglin(behavior) => behavior.required(),
         }
     }
 
@@ -551,6 +563,7 @@ impl Kind {
             Self::Sniffer(behavior) => behavior.name(),
             Self::Breeze(behavior) => behavior.name(),
             Self::Allay(behavior) => behavior.name(),
+            Self::Hoglin(behavior) => behavior.name(),
         }
     }
 
@@ -1124,6 +1137,7 @@ impl Kind {
             Self::Sniffer(behavior) => behavior.trigger(cx),
             Self::Breeze(behavior) => behavior.trigger(cx),
             Self::Allay(behavior) => behavior.trigger(cx),
+            Self::Hoglin(behavior) => behavior.trigger(cx),
             _ => false,
         }
     }

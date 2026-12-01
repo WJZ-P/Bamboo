@@ -84,6 +84,13 @@ const SERIALIZER_HUMANOID_ARM: i32 = 42;
 pub const HAPPY_GHAST_LEASH_HOLDER: u8 = 18;
 pub const HAPPY_GHAST_STAYS_STILL: u8 = 19;
 
+/// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION`：`Animal` 的 `DATA_BABY_ID`(16) / `AGE_LOCKED`(17)
+/// 之后的第一项，BOOLEAN。
+///
+/// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION`: the first boolean after the `Animal`'s
+/// `DATA_BABY_ID` (16) / `AGE_LOCKED` (17).
+pub const HOGLIN_IMMUNE_TO_ZOMBIFICATION: u8 = 18;
+
 /// `set_entity_data` 的结束标记。
 const ENTITY_DATA_END: u8 = 0xff;
 
@@ -345,6 +352,10 @@ pub enum EntityData {
     GoatScreaming(bool),
     GoatLeftHorn(bool),
     GoatRightHorn(bool),
+    /// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION`（缺省假）。
+    ///
+    /// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION` (false by default).
+    HoglinImmuneToZombification(bool),
     /// `Frog.DATA_VARIANT_ID`：`frog_variant` 注册表里的网络 ID。
     ///
     /// `Frog.DATA_VARIANT_ID`: the network id in the `frog_variant` registry.
@@ -783,6 +794,7 @@ impl EntityData {
             Self::GoatScreaming(_) => mc_bamboo_data::entity_types::GOAT_SCREAMING,
             Self::GoatLeftHorn(_) => mc_bamboo_data::entity_types::GOAT_LEFT_HORN,
             Self::GoatRightHorn(_) => mc_bamboo_data::entity_types::GOAT_RIGHT_HORN,
+            Self::HoglinImmuneToZombification(_) => HOGLIN_IMMUNE_TO_ZOMBIFICATION,
             Self::FrogVariant(_) => mc_bamboo_data::entity_types::FROG_VARIANT,
             Self::FrogTongueTarget(_) => mc_bamboo_data::entity_types::FROG_TONGUE_TARGET,
             Self::SnifferState(_) => mc_bamboo_data::entity_types::SNIFFER_STATE,
@@ -961,7 +973,8 @@ impl EntityData {
             | Self::HorseChest(value)
             | Self::GoatScreaming(value)
             | Self::GoatLeftHorn(value)
-            | Self::GoatRightHorn(value) => {
+            | Self::GoatRightHorn(value)
+            | Self::HoglinImmuneToZombification(value) => {
                 write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
                 out.push(u8::from(*value));
             }
