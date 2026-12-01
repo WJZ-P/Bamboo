@@ -368,17 +368,22 @@ pub(crate) fn parallel_entity_ticks(
         // `pickup_before_entities` 已经跑过；把实体表切进「这一刻正在 tick」的状态。
         // 这里只用实体表，不需要完整的 `RegionLevel`：区块表接下来要借给只读视图。
         entities.begin_tick();
-        let hopper_positions = crate::entity_view::hopper_positions(chunks);
         // 算阶段开始的容器槽位快照（按位置升序），铜傀儡只读查询用它；
-        // 精确驱动读的是当前容器表。
-        let container_snapshot: Vec<_> = containers
-            .iter()
-            .map(|(pos, entry)| (*pos, entry.slots.clone()))
-            .collect();
-        let container_open_counts: Vec<_> = containers
-            .iter()
-            .map(|(pos, entry)| (*pos, entry.open_count))
-            .collect();
+        // 精确驱动读的是当前容器表。只有铜傀儡读，没有铜傀儡就不拷整张容器表。
+        // The start-of-tick container snapshot for the copper golem's queries;
+        // only golems read it, so without one the table is not copied.
+        let golems = entities
+            .uids_of_type(mc_bamboo_data::registries::entity_type::COPPER_GOLEM)
+            .next()
+            .is_some();
+        let (container_snapshot, container_open_counts): (Vec<_>, Vec<_>) = if golems {
+            containers
+                .iter()
+                .map(|(pos, entry)| ((*pos, entry.slots.clone()), (*pos, entry.open_count)))
+                .unzip()
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let facts = ViewFacts {
             min_y: mc_bamboo_world::MIN_Y,
             max_y: mc_bamboo_world::MIN_Y + mc_bamboo_world::WORLD_HEIGHT - 1,
@@ -404,7 +409,6 @@ pub(crate) fn parallel_entity_ticks(
             open_shulker_boxes: block_entity_shapes.open_shulker_boxes,
             moving_piston_shapes: block_entity_shapes.moving_piston_shapes,
             shulker_box_shapes: block_entity_shapes.shulker_box_shapes,
-            hopper_positions,
             container_snapshot,
             container_open_counts,
             block_change_stamp: block_change_stamp.get(),
@@ -2211,6 +2215,9 @@ mod tests;
 
 #[cfg(test)]
 mod random_tick_bench;
+
+#[cfg(test)]
+mod parallel_prep_bench;
 
 #[cfg(test)]
 mod consume_tests;
