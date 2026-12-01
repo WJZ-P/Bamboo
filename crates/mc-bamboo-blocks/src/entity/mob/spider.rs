@@ -430,6 +430,7 @@ mod tests {
                 eye_height: 1.62,
                 look_direction: Vec3::default(),
                 gaze_disguise: false,
+                piglin_safe_armor: false,
                 health: 20.0,
                 alive: true,
                 spectator: false,

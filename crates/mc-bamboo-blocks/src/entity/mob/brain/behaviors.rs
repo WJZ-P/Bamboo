@@ -64,6 +64,12 @@ pub enum BodyPredicate {
     IsAdult,
     /// `AgeableMob::isBaby` / `Zoglin::isBaby`。
     IsBaby,
+    /// `Piglin::canHunt`。
+    PiglinCanHunt,
+    /// `PiglinAi::hasCrossbow`。
+    PiglinHasCrossbow,
+    /// `PiglinAi::doesntSeeAnyPlayerHoldingLovedItem`。
+    PiglinSeesNoLovedItemPlayer,
 }
 
 impl BodyPredicate {
@@ -72,6 +78,9 @@ impl BodyPredicate {
             Self::CamelNotRefuseToMove => !super::super::camel::refuse_to_move(cx.mob, cx.time),
             Self::IsAdult => !cx.mob.is_baby(),
             Self::IsBaby => cx.mob.is_baby(),
+            Self::PiglinCanHunt | Self::PiglinHasCrossbow | Self::PiglinSeesNoLovedItemPlayer => {
+                super::super::piglin_ai::predicate(self, cx)
+            }
         }
     }
 }
@@ -284,6 +293,10 @@ pub enum Kind {
     ///
     /// The hoglin / zoglin declarative behaviours.
     Hoglin(super::super::hoglin_ai::Behavior),
+    /// 猪灵和猪灵蛮兵的行为。
+    ///
+    /// Piglin and piglin brute behaviours.
+    Piglin(super::super::piglin_ai::Behavior),
 }
 
 impl Kind {
@@ -453,6 +466,7 @@ impl Kind {
             Self::Breeze(behavior) => behavior.class(),
             Self::Allay(behavior) => behavior.class(),
             Self::Hoglin(behavior) => behavior.class(),
+            Self::Piglin(behavior) => behavior.class(),
         }
     }
 
@@ -505,6 +519,7 @@ impl Kind {
             Self::Breeze(behavior) => behavior.required(),
             Self::Allay(behavior) => behavior.required(),
             Self::Hoglin(behavior) => behavior.required(),
+            Self::Piglin(behavior) => behavior.required(),
         }
     }
 
@@ -564,6 +579,7 @@ impl Kind {
             Self::Breeze(behavior) => behavior.name(),
             Self::Allay(behavior) => behavior.name(),
             Self::Hoglin(behavior) => behavior.name(),
+            Self::Piglin(behavior) => behavior.name(),
         }
     }
 
@@ -628,6 +644,7 @@ impl Kind {
             Self::Sniffer(behavior) => behavior.extra_start(cx),
             Self::Breeze(behavior) => behavior.extra_start(cx),
             Self::Allay(behavior) => behavior.extra_start(cx),
+            Self::Piglin(behavior) => behavior.extra_start(cx),
             _ => true,
         }
     }
@@ -718,6 +735,7 @@ impl Kind {
             Self::Sniffer(behavior) => behavior.start(cx),
             Self::Breeze(behavior) => behavior.start(cx),
             Self::Allay(behavior) => behavior.start(cx),
+            Self::Piglin(behavior) => behavior.start(cx),
             _ => {}
         }
     }
@@ -761,6 +779,7 @@ impl Kind {
             Self::Sniffer(behavior) => behavior.can_still_use(cx),
             Self::Breeze(behavior) => behavior.can_still_use(cx),
             Self::Allay(behavior) => behavior.can_still_use(cx),
+            Self::Piglin(behavior) => behavior.can_still_use(cx),
             _ => false,
         }
     }
@@ -888,6 +907,7 @@ impl Kind {
             Self::Sniffer(behavior) => behavior.tick(cx),
             Self::Breeze(behavior) => behavior.tick(cx),
             Self::Allay(behavior) => behavior.tick(cx),
+            Self::Piglin(behavior) => behavior.tick(cx),
             _ => {}
         }
     }
@@ -927,6 +947,7 @@ impl Kind {
             Self::Sniffer(behavior) => behavior.stop(cx, timed_out),
             Self::Breeze(behavior) => behavior.stop(cx, timed_out),
             Self::Allay(behavior) => behavior.stop(cx),
+            Self::Piglin(behavior) => behavior.stop(cx),
             _ => {}
         }
     }
@@ -1138,6 +1159,7 @@ impl Kind {
             Self::Breeze(behavior) => behavior.trigger(cx),
             Self::Allay(behavior) => behavior.trigger(cx),
             Self::Hoglin(behavior) => behavior.trigger(cx),
+            Self::Piglin(behavior) => behavior.trigger(cx),
             _ => false,
         }
     }

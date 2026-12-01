@@ -849,7 +849,9 @@ mod tests {
         let mob = entity.kind.mob().expect("breeze is a mob");
         assert!(mob.brain.is_some());
         assert_eq!(mob.breeze.pose, Pose::Standing);
-        assert_eq!(MobType::ALL.len(), 85);
+        // 烈焰人、恶魂、疣猪兽、僵尸疣猪兽和猪灵、猪灵蛮兵加进表里，81 → 87。
+        // Blazes, ghasts, hoglins, zoglins, piglins and piglin brutes join the table, 81 -> 87.
+        assert_eq!(MobType::ALL.len(), 87);
         assert!(MobType::by_name("minecraft:breeze") == Some(MobType::Breeze));
         assert_eq!(MobType::Breeze.name(), "minecraft:breeze");
     }

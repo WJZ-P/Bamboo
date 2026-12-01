@@ -315,6 +315,16 @@ pub enum EntityData {
     ///
     /// index 16, INT. `Warden.CLIENT_ANGER_LEVEL` (`getActiveAnger()`).
     ClientAngerLevel(i32),
+    /// BOOLEAN。猪灵一系的同步布尔：16 `AbstractPiglin.DATA_IMMUNE_TO_ZOMBIFICATION`，
+    /// 猪灵的 17 `DATA_BABY_ID`、18 `DATA_IS_CHARGING_CROSSBOW`、19 `DATA_IS_DANCING`。
+    ///
+    /// BOOLEAN. The piglin family's synced flags: 16
+    /// `AbstractPiglin.DATA_IMMUNE_TO_ZOMBIFICATION`, and the piglin's 17 `DATA_BABY_ID`,
+    /// 18 `DATA_IS_CHARGING_CROSSBOW` and 19 `DATA_IS_DANCING`.
+    PiglinFlag {
+        index: u8,
+        value: bool,
+    },
     /// index 16，BOOLEAN。`Allay.DATA_DANCING`。
     AllayDancing(bool),
     /// index 17，BOOLEAN。`Allay.DATA_CAN_DUPLICATE`。
@@ -701,6 +711,7 @@ impl EntityData {
     /// The metadata index; used to compare entries and to keep pairing order.
     pub const fn index(&self) -> u8 {
         match self {
+            Self::PiglinFlag { index, .. } => *index,
             Self::SharedFlags(_) => 0,
             Self::AirSupply(_) => 1,
             Self::CustomName(_) | Self::NoCustomName => 2,
@@ -985,6 +996,10 @@ impl EntityData {
                 write_varint(out, *value);
             }
             Self::AllayDancing(value) | Self::AllayCanDuplicate(value) => {
+                write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
+                out.push(u8::from(*value));
+            }
+            Self::PiglinFlag { value, .. } => {
                 write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
                 out.push(u8::from(*value));
             }

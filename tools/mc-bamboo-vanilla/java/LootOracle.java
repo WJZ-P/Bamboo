@@ -218,7 +218,15 @@ public final class LootOracle {
             int chestCases = entityTable == null ? Math.max(cases / 5, 1) : 0;
             int entityCount = Math.max(entityTable == null ? cases / 5 : cases, 1);
             List<ResourceKey<LootTable>> tables = world.entityTables();
-            if (entityTable != null) {
+            if (entityTable != null && entityTable.equals("minecraft:gameplay/piglin_bartering")) {
+                // 猪灵以物易物：`PiglinAi.getBarterResponseItems` 只放 `THIS_ENTITY`（猪灵）；表里
+                // 没有条件读别的参数，按实体那一套参数跑，取数和官方一样。只有显式点名时才跑。
+                // Piglin bartering: `PiglinAi.getBarterResponseItems` only passes `THIS_ENTITY`
+                // (the piglin). Nothing in the table reads other parameters, so the entity
+                // parameter set draws the same. It only runs when named explicitly.
+                tables = List.of(ResourceKey.create(Registries.LOOT_TABLE,
+                        Identifier.withDefaultNamespace("gameplay/piglin_bartering")));
+            } else if (entityTable != null) {
                 String selected = entityTable;
                 tables = tables.stream().filter(key -> key.identifier().toString().equals(selected)).toList();
                 if (tables.isEmpty()) throw new IllegalArgumentException("unknown entity table: " + selected);
@@ -760,6 +768,9 @@ public final class LootOracle {
                 if (loot.isPresent() && loot.get().equals(key)) {
                     return type;
                 }
+            }
+            if (key.identifier().getPath().equals("gameplay/piglin_bartering")) {
+                return entityType("piglin");
             }
             String[] parts = key.identifier().getPath().split("/");
             if (parts.length < 2) {

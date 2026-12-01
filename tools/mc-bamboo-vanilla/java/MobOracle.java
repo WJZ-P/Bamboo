@@ -1357,6 +1357,10 @@ public final class MobOracle {
             return this;
         }
 
+        /** 猪灵场景：开局放一堆金锭掉落物 {x, y, z, 数量}；null 是没有。 */
+        double[] goldDrop;
+        /** 猪灵场景：{刻, 玩家下标, 要不要视线 1/0}，这一刻 `PiglinAi.angerNearbyPiglins`。 */
+        int[] piglinAnger;
         /** 队长捡旗场景：开局放一件灾厄旗帜掉落物。 */
         double[] banner;
         Scene banner(double x, double y, double z) {
@@ -2241,6 +2245,255 @@ public final class MobOracle {
                 if (!dropped) {
                     throw new IllegalStateException(scene.name + " never dropped a gold nugget");
                 }
+            }
+        }
+    }
+
+
+    /**
+     * 猪灵和猪灵蛮兵的场景（生物种类 93 猪灵、94 蛮兵）。「年龄」那一列按位：1 幼年，2 拿弩，
+     * 4 空手，8 不免疫僵尸化（其余场景都免疫，免得 300 刻后变成僵尸猪灵）；猪灵缺省拿金剑，
+     * 蛮兵一律金斧并把出生点记成 `HOME`。两边都不跑 `finalizeSpawn`。
+     *
+     * <p>Piglin and piglin brute scenes (mob kinds 93 and 94). The age column is a bit set:
+     * 1 baby, 2 crossbow, 4 empty-handed, 8 not immune to zombification (every other scene
+     * is immune so nothing converts after 300 ticks); piglins hold a golden sword by
+     * default, brutes always a golden axe with `HOME` at their spawn block. Neither side
+     * runs `finalizeSpawn`.
+     */
+    static final class PiglinScenes {
+        static void add(List<Scene> scenes) {
+            int goldHelmet = BuiltInRegistries.ITEM.getId(Items.GOLDEN_HELMET);
+            int goldIngot = BuiltInRegistries.ITEM.getId(Items.GOLD_INGOT);
+            // 没人的时候闲逛：成年的和幼年的各一只。
+            // Idling with nobody around: one adult and one baby.
+            Scene idle = new Scene("piglin_idle").ticks(400).difficulty(2);
+            Scenes.ground(idle, 16);
+            idle.mob(93, 0.5, 64.0, 0.5, 0.0F, 4101L, 0);
+            idle.mob(93, -3.5, 64.0, 2.5, 90.0F, 4103L, 1);
+            scenes.add(idle);
+            // 穿金头盔的玩家在旁边：不打，只看着他。
+            // A player in a golden helmet nearby: no attack, only looking.
+            Scene gold = new Scene("piglin_gold_armor").ticks(200).difficulty(2);
+            gold.realPlayers = true;
+            Scenes.ground(gold, 16);
+            gold.mob(93, 0.5, 64.0, 0.5, 0.0F, 4111L, 0);
+            gold.player(3.5, 64.0, 0.5, Items.AIR);
+            gold.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            scenes.add(gold);
+            // 没穿金甲的玩家：拿金剑的猪灵追上去砍。
+            // A player without gold: the sword piglin chases and hits.
+            Scene attack = new Scene("piglin_attack").ticks(120).difficulty(2);
+            attack.realPlayers = true;
+            Scenes.ground(attack, 16);
+            attack.mob(93, 0.5, 64.0, 0.5, 0.0F, 4121L, 0);
+            attack.player(5.5, 64.0, 0.5, Items.AIR);
+            scenes.add(attack);
+            // 拿弩的猪灵：玩家在 5 格内先往后退（`BackUpIfTooClose`），进了射程就装填。官方的箭
+            // 随机源不带种子，场景在第一箭射出之前结束。
+            // A crossbow piglin backs up from a player within 5 blocks (`BackUpIfTooClose`) and
+            // charges once in range. Vanilla arrows are unseeded, so the scene ends before the
+            // first shot.
+            Scene crossbow = new Scene("piglin_crossbow_charge").ticks(40).difficulty(2);
+            crossbow.realPlayers = true;
+            Scenes.ground(crossbow, 16);
+            crossbow.mob(93, 0.5, 64.0, 0.5, 0.0F, 4125L, 2);
+            crossbow.player(4.5, 64.0, 0.5, Items.AIR);
+            scenes.add(crossbow);
+            // 地上一堆金锭：看见、走过去捡一个、拿在副手看 119 刻，然后朝玩家扔出换来的东西。
+            // A stack of gold ingots: seen, walked to, one picked up and admired in the off
+            // hand for 119 ticks, then the barter is thrown toward the player.
+            Scene drop = new Scene("piglin_barter_drop").ticks(260).difficulty(2).drops();
+            drop.realPlayers = true;
+            Scenes.ground(drop, 16);
+            drop.mob(93, 0.5, 64.0, 0.5, 0.0F, 4131L, 4);
+            drop.player(-3.5, 64.0, 0.5, Items.AIR);
+            drop.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            drop.goldDrop = new double[] {3.5, 64.0, 2.5, 1};
+            scenes.add(drop);
+            // 玩家拿金锭右键：收下一个开始看，看完把换来的东西扔给玩家。
+            // The player right-clicks with a gold ingot: one is taken and admired, then the
+            // barter is thrown to the player.
+            Scene give = new Scene("piglin_barter_interact").ticks(200).difficulty(2).drops();
+            give.realPlayers = true;
+            Scenes.ground(give, 16);
+            give.mob(93, 0.5, 64.0, 0.5, 0.0F, 4141L, 0);
+            give.player(2.5, 64.0, 0.5, Items.AIR);
+            give.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            give.interactions.add(new int[] {5, 0, 0, goldIngot, 0});
+            scenes.add(give);
+            // 穿金甲的玩家开箱子：附近闲逛的猪灵照样记仇来砍。
+            // A gold-wearing player opens a chest: nearby idle piglins still turn on them.
+            Scene chest = new Scene("piglin_chest_anger").ticks(90).difficulty(2);
+            chest.realPlayers = true;
+            Scenes.ground(chest, 16);
+            chest.mob(93, 0.5, 64.0, 0.5, 0.0F, 4151L, 0);
+            chest.mob(93, -2.5, 64.0, 3.5, 0.0F, 4153L, 0);
+            chest.player(4.5, 64.0, 1.5, Items.AIR);
+            chest.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            chest.piglinAnger = new int[] {50, 0, 1};
+            scenes.add(chest);
+            // 穿金甲的玩家打了一只：它记仇并叫上旁边的同伴。
+            // A gold-wearing player hits one: it holds a grudge and calls its companion.
+            Scene hurt = new Scene("piglin_hurt_group").ticks(110).difficulty(2);
+            hurt.realPlayers = true;
+            Scenes.ground(hurt, 16);
+            hurt.mob(93, 0.5, 64.0, 0.5, 0.0F, 4161L, 0);
+            hurt.mob(93, -3.5, 64.0, 2.5, 0.0F, 4163L, 0);
+            hurt.player(3.5, 64.0, 0.5, Items.AIR);
+            hurt.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            // 第 50 刻才打：两个传感器（活物表、猪灵专属）都各扫过两遍，`NEARBY_ADULT_PIGLINS`
+            // 里才一定有同伴可叫。
+            // Hit on tick 50: both sensors (living entities, piglin specific) have scanned
+            // twice, so `NEARBY_ADULT_PIGLINS` surely lists the companion.
+            hurt.hurts.add(new double[] {50, 0, 1.0, 0});
+            scenes.add(hurt);
+            // 蛮兵不管金甲，见了玩家就砍；没有玩家时在家附近转。
+            // Brutes ignore gold and attack the player; with nobody around they stay near home.
+            Scene brute = new Scene("piglin_brute_attack").ticks(120).difficulty(2);
+            brute.realPlayers = true;
+            Scenes.ground(brute, 16);
+            brute.mob(94, 0.5, 64.0, 0.5, 0.0F, 4171L, 0);
+            brute.player(5.5, 64.0, 0.5, Items.AIR);
+            brute.playerArmor.add(new int[] {3, goldHelmet, 0, 0, 0});
+            scenes.add(brute);
+            Scene home = new Scene("piglin_brute_home").ticks(400).difficulty(2);
+            Scenes.ground(home, 16);
+            home.mob(94, 0.5, 64.0, 0.5, 0.0F, 4181L, 0);
+            scenes.add(home);
+            // 主世界里待满 300 刻：变成带反胃的僵尸猪灵（幼年变幼年）。
+            // 300 ticks in the overworld: a zombified piglin with nausea (a baby stays a baby).
+            Scene zombify = new Scene("piglin_zombify").ticks(320).difficulty(2);
+            Scenes.ground(zombify, 16);
+            zombify.mob(93, 0.5, 64.0, 0.5, 0.0F, 4191L, 8);
+            zombify.mob(93, -3.5, 64.0, 2.5, 0.0F, 4193L, 9);
+            scenes.add(zombify);
+            // 被玩家连杀的掉落：成年拿金剑、拿弩、空手，幼年，蛮兵。
+            // Drops of a row of player kills: sword, crossbow and empty-handed adults,
+            // babies and brutes.
+            Scene loot = new Scene("piglin_loot").ticks(64).difficulty(2).drops();
+            Scenes.ground(loot, 30);
+            for (int i = 0; i < 30; i++) {
+                int kind = i % 6 == 5 ? 94 : 93;
+                int bits = switch (i % 6) {
+                    case 1 -> 2;
+                    case 2 -> 4;
+                    case 3 -> 1;
+                    default -> 0;
+                };
+                loot.mob(kind, -10.5 + (i % 8) * 3.0, 64.0, -6.5 + (i / 8) * 3.0, 0.0F, 4201L + i, bits);
+                loot.hurts.add(new double[] {2 + 2 * i, i, 100.0, 0});
+            }
+            loot.player(0.5, 64.0, 28.5, Items.AIR);
+            scenes.add(loot);
+        }
+
+        static void setup(Scene scene, int index, Mob mob, FakeLevel level) throws Exception {
+            if (!(mob instanceof net.minecraft.world.entity.monster.piglin.AbstractPiglin piglin)) return;
+            int bits = scene.cowAges.get(index);
+            if ((bits & 8) == 0) piglin.setImmuneToZombification(true);
+            if (piglin instanceof net.minecraft.world.entity.monster.piglin.PiglinBrute brute) {
+                brute.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack(Items.GOLDEN_AXE));
+                brute.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.HOME,
+                        net.minecraft.core.GlobalPos.of(level.dimension(), brute.blockPosition()));
+                return;
+            }
+            var p = (net.minecraft.world.entity.monster.piglin.Piglin) piglin;
+            if ((bits & 1) != 0) p.setBaby(true);
+            if ((bits & 1) == 0 && (bits & 4) == 0) {
+                p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                        new ItemStack((bits & 2) != 0 ? Items.CROSSBOW : Items.GOLDEN_SWORD));
+            }
+        }
+
+        /** 免疫、在主世界的刻数、跳舞、装弩、幼年、副手、主手、背包。 */
+        static String state(net.minecraft.world.entity.monster.piglin.AbstractPiglin piglin) throws Exception {
+            java.lang.reflect.Method immune = net.minecraft.world.entity.monster.piglin.AbstractPiglin.class
+                    .getDeclaredMethod("isImmuneToZombification");
+            immune.setAccessible(true);
+            StringBuilder out = new StringBuilder("piglin:");
+            out.append(immune.invoke(piglin)).append(':')
+                    .append(getInt(net.minecraft.world.entity.monster.piglin.AbstractPiglin.class, piglin,
+                            "timeInOverworld"));
+            ItemStack off = piglin.getOffhandItem();
+            ItemStack main = piglin.getMainHandItem();
+            if (piglin instanceof net.minecraft.world.entity.monster.piglin.Piglin p) {
+                java.lang.reflect.Method charging = net.minecraft.world.entity.monster.piglin.Piglin.class
+                        .getDeclaredMethod("isChargingCrossbow");
+                charging.setAccessible(true);
+                out.append(':').append(p.isDancing()).append(':').append(charging.invoke(p))
+                        .append(':').append(p.isBaby());
+                out.append(':').append(itemText(off)).append(':').append(itemText(main)).append(':');
+                var inventory = p.getInventory();
+                boolean first = true;
+                for (int i = 0; i < inventory.getContainerSize(); i++) {
+                    ItemStack stack = inventory.getItem(i);
+                    if (stack.isEmpty()) continue;
+                    if (!first) out.append(';');
+                    first = false;
+                    out.append(itemText(stack));
+                }
+            } else {
+                out.append(":false:false:false:").append(itemText(off)).append(':').append(itemText(main))
+                        .append(':');
+            }
+            return out.toString();
+        }
+
+        static String itemText(ItemStack stack) {
+            return stack.isEmpty() ? "-" : BuiltInRegistries.ITEM.getId(stack.getItem()) + "x" + stack.getCount();
+        }
+
+        /** 记着仇，或者已经把仇人打死正在庆祝（打死以后 `angry_at` 会被抹掉）。 */
+        static boolean angryAtPlayer(Mob mob) {
+            var brain = mob.getBrain();
+            return brain.hasMemoryValue(net.minecraft.world.entity.ai.memory.MemoryModuleType.ANGRY_AT)
+                    || brain.hasMemoryValue(net.minecraft.world.entity.ai.memory.MemoryModuleType.CELEBRATE_LOCATION);
+        }
+
+        /** 有效性：场景真的走到了要测的东西。 */
+        static void check(Scene scene, java.util.List<Mob> mobs, java.util.List<ServerPlayer> players,
+                List<List<String>> spawns) {
+            if (!scene.name.startsWith("piglin_")) return;
+            String name = scene.name;
+            if (name.equals("piglin_gold_armor") && players.getFirst().getHealth() < scene.playerHealth) {
+                throw new IllegalStateException(name + " hurt the gold-wearing player");
+            }
+            if ((name.equals("piglin_attack") || name.equals("piglin_chest_anger")
+                    || name.equals("piglin_hurt_group") || name.equals("piglin_brute_attack"))
+                    && !(players.getFirst().getHealth() < scene.playerHealth)) {
+                throw new IllegalStateException(name + " never hurt the player");
+            }
+            if ((name.equals("piglin_chest_anger") || name.equals("piglin_hurt_group"))
+                    && !(angryAtPlayer(mobs.get(0)) && angryAtPlayer(mobs.get(1)))) {
+                throw new IllegalStateException(name + " did not anger both piglins: "
+                        + mobs.stream().map(mob -> {
+                            try {
+                                return mob.position() + " " + BrainOracle.dump(mob);
+                            } catch (Exception error) {
+                                return error.toString();
+                            }
+                        }).toList());
+            }
+            if (name.startsWith("piglin_barter_")) {
+                int gold = BuiltInRegistries.ITEM.getId(Items.GOLD_INGOT);
+                if (!(mobs.get(0) instanceof net.minecraft.world.entity.monster.piglin.Piglin p)
+                        || !p.getOffhandItem().isEmpty()) {
+                    throw new IllegalStateException(name + " never finished admiring");
+                }
+                boolean thrown = spawns != null && spawns.stream().flatMap(java.util.List::stream)
+                        .anyMatch(json -> json.contains("\"item\":") && !json.contains("\"item\":" + gold + ","));
+                if (spawns != null && !thrown) {
+                    throw new IllegalStateException(name + " never threw a barter");
+                }
+            }
+            if (name.equals("piglin_zombify") && !mobs.stream().allMatch(Entity::isRemoved)) {
+                throw new IllegalStateException(name + " did not convert");
+            }
+            if (name.equals("piglin_brute_home")
+                    && mobs.getFirst().position().distanceToSqr(0.5, 64.0, 0.5) > 400.0) {
+                throw new IllegalStateException(name + " wandered off home");
             }
         }
     }
@@ -3881,7 +4134,10 @@ public final class MobOracle {
         /** 场景必须真的扣过耐久：至少一件变了；铁砧场景的铁砧必须落地。 */
         static void check(Scene scene, ServerPlayer player,
                 net.minecraft.world.entity.item.FallingBlockEntity anvil) {
-            if (scene.playerArmor.isEmpty()) {
+            // 猪灵场景的金头盔只是让玩家「穿着金甲」，不一定挨打，见 `PiglinScenes.check`。
+            // The piglin scenes' golden helmet only makes the player gold-wearing; they need
+            // not be hit, see `PiglinScenes.check`.
+            if (scene.playerArmor.isEmpty() || scene.name.startsWith("piglin_")) {
                 return;
             }
             boolean spent = false;
@@ -6543,6 +6799,7 @@ public final class MobOracle {
             magmaCubeScenes(scenes);
             witherSkeletonScenes(scenes);
             zombifiedPiglinScenes(scenes);
+            PiglinScenes.add(scenes);
             PillagerScenes.add(scenes);
             RaidScenes.add(scenes);
             SpellScenes.add(scenes);
@@ -6879,6 +7136,7 @@ public final class MobOracle {
                 || scene.name.startsWith("magma_cube_")
                 || scene.name.startsWith("wither_skeleton_")
                 || scene.name.startsWith("zombified_piglin_")
+                || scene.name.startsWith("piglin_")
                 || scene.name.startsWith("frog_") || scene.name.startsWith("tadpole_")
                 || scene.name.startsWith("camel_") || scene.name.startsWith("sniffer_")
                 || scene.name.startsWith("witch_drink_") || scene.name.startsWith("drowned_")
@@ -23924,7 +24182,8 @@ public final class MobOracle {
         // Orb merging tests `(id - nextInt(40)) % 40`, so an off-by-one id merges differently.
         boolean netherIds = scene.name.startsWith("magma_cube_")
                 || scene.name.startsWith("wither_skeleton_")
-                || scene.name.startsWith("zombified_piglin_");
+                || scene.name.startsWith("zombified_piglin_")
+                || scene.name.startsWith("piglin_");
         int idsBeforePlayers = level.nextId;
         // `drops()` 场景逐刻比新生成的掉落物、经验球和幼崽（挖出的种子、繁殖下的蛋）。
         // `drops()` scenes compare freshly spawned items/orbs/calves (dug-up seeds, laid eggs).
@@ -24086,6 +24345,11 @@ public final class MobOracle {
                 // 92 zombified piglin: given a golden sword below; a non-zero age column
                 // makes a baby, as for zombies.
                 case 92 -> new net.minecraft.world.entity.monster.zombie.ZombifiedPiglin(EntityTypes.ZOMBIFIED_PIGLIN, level);
+                // 93 猪灵、94 猪灵蛮兵：「年龄」那一列按位带幼年 / 武器 / 不免疫僵尸化，见 `PiglinScenes`。
+                // 93 piglin, 94 piglin brute: the age column carries baby / weapon / not
+                // immune bits, see `PiglinScenes`.
+                case 93 -> new net.minecraft.world.entity.monster.piglin.Piglin(EntityTypes.PIGLIN, level);
+                case 94 -> new net.minecraft.world.entity.monster.piglin.PiglinBrute(EntityTypes.PIGLIN_BRUTE, level);
                 case 51 -> new net.minecraft.world.entity.monster.Witch(EntityTypes.WITCH, level);
                 case 52 -> new net.minecraft.world.entity.monster.zombie.Drowned(EntityTypes.DROWNED, level);
                 case 53 -> new net.minecraft.world.entity.monster.illager.Pillager(EntityTypes.PILLAGER, level);
@@ -24249,10 +24513,20 @@ public final class MobOracle {
                         new ItemStack(Items.BOW));
             }
             RaidScenes.setup(scene, i, mob, level);
+            PiglinScenes.setup(scene, i, mob, level);
             // `Mob.finalizeSpawn` 的取数顺序按官方；场景关掉时和 Bamboo 的
             // 显式构造（不跑 finalize）一致。
             mobs.add(mob);
             level.tracked.add(mob);
+        }
+        if (scene.goldDrop != null) {
+            // 猪灵场景：一堆金锭掉落物，零速度、立刻可捡。
+            // Piglin scenes: a stack of gold ingots, motionless and pickable at once.
+            var dropped = new net.minecraft.world.entity.item.ItemEntity(level, scene.goldDrop[0],
+                    scene.goldDrop[1], scene.goldDrop[2],
+                    new ItemStack(Items.GOLD_INGOT, (int) scene.goldDrop[3]), 0.0, 0.0, 0.0);
+            dropped.setNoPickUpDelay();
+            level.tracked.add(dropped);
         }
         if (scene.banner != null) {
             // 队长捡旗场景：一件灾厄旗帜掉落物，零速度、立刻可捡。
@@ -24391,6 +24665,14 @@ public final class MobOracle {
             line.append('[').append(at[0]).append(',').append(at[1]).append(',').append(at[2]).append(']');
         }
         line.append(']');
+        line.append(",\"goldDrop\":").append(scene.goldDrop == null ? "null"
+                : "[" + Double.doubleToRawLongBits(scene.goldDrop[0]) + ","
+                        + Double.doubleToRawLongBits(scene.goldDrop[1]) + ","
+                        + Double.doubleToRawLongBits(scene.goldDrop[2]) + ","
+                        + (int) scene.goldDrop[3] + "]");
+        line.append(",\"piglinAnger\":").append(scene.piglinAnger == null ? "null"
+                : "[" + scene.piglinAnger[0] + "," + scene.piglinAnger[1] + ","
+                        + scene.piglinAnger[2] + "]");
         line.append(",\"banner\":").append(scene.banner == null ? "null"
                 : "[" + Double.doubleToRawLongBits(scene.banner[0]) + ","
                         + Double.doubleToRawLongBits(scene.banner[1]) + ","
@@ -24497,11 +24779,19 @@ public final class MobOracle {
                 // Tadpoles are not `Animal`s; their own `mobInteract` is public.
                 if (mobs.get(action[1]) instanceof net.minecraft.world.entity.animal.frog.Tadpole tadpole) {
                     tadpole.mobInteract(actor, InteractionHand.MAIN_HAND);
+                } else if (mobs.get(action[1]) instanceof net.minecraft.world.entity.monster.piglin.Piglin piglin) {
+                    piglin.mobInteract(actor, InteractionHand.MAIN_HAND);
                 } else {
                     ((net.minecraft.world.entity.animal.Animal) mobs.get(action[1])).mobInteract(actor, InteractionHand.MAIN_HAND);
                 }
                 // 交互完换回场景给的那件，Bamboo 一侧的玩家视图手里一直是它。
                 actor.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(scene.playerItems.get(action[2])));
+            }
+            // 猪灵场景：这一刻玩家开箱子 / 挖金块，`PiglinAi.angerNearbyPiglins`。
+            // Piglin scenes: the player opens a chest or mines gold on this tick.
+            if (scene.piglinAnger != null && scene.piglinAnger[0] == tick) {
+                net.minecraft.world.entity.monster.piglin.PiglinAi.angerNearbyPiglins(level,
+                        players.get(scene.piglinAnger[1]), scene.piglinAnger[2] != 0);
             }
             // 玩家打死生物时死亡掉落当场生成（`LivingEntity.die` → `dropAllDeathLoot`）；
             // Bamboo 一侧这一刻的新生实体也算上它们，所以在打之前清空。
@@ -24790,6 +25080,7 @@ public final class MobOracle {
         MagmaCubeChecks.check(scene, mobs, players, spawns);
         WitherSkeletonChecks.check(scene, mobs, players, spawns);
         ZombifiedPiglinChecks.check(scene, mobs, players, spawns);
+        PiglinScenes.check(scene, mobs, players, spawns);
         if (scene.name.equals("witch_drink_fire")) {
             Mob witch = mobs.getFirst();
             if (!witch.hasEffect(net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE) || witch.getHealth() != 26.0F) {
@@ -25074,6 +25365,9 @@ public final class MobOracle {
                 out.append(",\"var\":\"").append(bearState(bear)).append("\",\"snd\":\"\"");
             } else if (mob instanceof net.minecraft.world.entity.monster.zombie.ZombifiedPiglin piglin) {
                 out.append(",\"var\":\"").append(ZombifiedPiglinChecks.state(piglin))
+                        .append("\",\"snd\":\"minecraft:classic\"");
+            } else if (mob instanceof net.minecraft.world.entity.monster.piglin.AbstractPiglin piglin) {
+                out.append(",\"var\":\"").append(PiglinScenes.state(piglin))
                         .append("\",\"snd\":\"minecraft:classic\"");
             } else {
                 out.append(",\"var\":\"").append(caseVariant(mob)).append('"');

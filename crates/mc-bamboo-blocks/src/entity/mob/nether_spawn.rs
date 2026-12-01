@@ -53,12 +53,15 @@ pub struct SpawnPlacement {
 /// The `SpawnPlacements` registration of these nether mobs; `None` for other kinds.
 pub const fn spawn_placement(kind: MobType) -> Option<SpawnPlacement> {
     match kind {
-        MobType::MagmaCube | MobType::WitherSkeleton | MobType::ZombifiedPiglin => {
-            Some(SpawnPlacement {
-                placement: PlacementType::OnGround,
-                heightmap: PlacementHeightmap::MotionBlockingNoLeaves,
-            })
-        }
+        // 猪灵蛮兵没有登记（只在堡垒遗迹里随结构生成）。
+        // Piglin brutes are not registered (they only come with bastion remnants).
+        MobType::MagmaCube
+        | MobType::WitherSkeleton
+        | MobType::ZombifiedPiglin
+        | MobType::Piglin => Some(SpawnPlacement {
+            placement: PlacementType::OnGround,
+            heightmap: PlacementHeightmap::MotionBlockingNoLeaves,
+        }),
         _ => None,
     }
 }
@@ -209,6 +212,22 @@ mod tests {
     ///
     /// Wither skeletons: `ON_GROUND` plus the monster rules; spawners skip the footing,
     /// and a failed light test skips it too.
+    /// 猪灵和别的下界生物一样站地上、按 `MOTION_BLOCKING_NO_LEAVES`；蛮兵没登记。
+    ///
+    /// Piglins stand on the ground with `MOTION_BLOCKING_NO_LEAVES` like the other nether
+    /// mobs; brutes are not registered.
+    #[test]
+    fn piglins_are_registered_but_brutes_are_not() {
+        assert_eq!(
+            spawn_placement(MobType::Piglin),
+            Some(SpawnPlacement {
+                placement: PlacementType::OnGround,
+                heightmap: PlacementHeightmap::MotionBlockingNoLeaves,
+            })
+        );
+        assert_eq!(spawn_placement(MobType::PiglinBrute), None);
+    }
+
     #[test]
     fn wither_skeletons_use_the_monster_rules() {
         assert_eq!(

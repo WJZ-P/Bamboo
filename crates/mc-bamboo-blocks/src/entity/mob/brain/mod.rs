@@ -112,6 +112,11 @@ pub enum Activity {
     ///
     /// The hoglin's and piglin's retreat activity (`Activity.AVOID`).
     Avoid,
+    /// 猪灵的看金子、骑乘活动（`Activity.ADMIRE_ITEM / RIDE`）。
+    ///
+    /// The piglin's admire-item and ride activities (`Activity.ADMIRE_ITEM / RIDE`).
+    AdmireItem,
+    Ride,
 }
 
 impl Activity {
@@ -143,7 +148,9 @@ impl Activity {
             Self::Roar => "roar",
             Self::Investigate => "investigate",
             Self::Sniff => "sniff",
+            Self::AdmireItem => "admire_item",
             Self::Avoid => "avoid",
+            Self::Ride => "ride",
         }
     }
 
@@ -176,7 +183,9 @@ impl Activity {
             "roar" => Some(Self::Roar),
             "investigate" => Some(Self::Investigate),
             "sniff" => Some(Self::Sniff),
+            "admire_item" => Some(Self::AdmireItem),
             "avoid" => Some(Self::Avoid),
+            "ride" => Some(Self::Ride),
             _ => None,
         }
     }
@@ -1200,8 +1209,11 @@ mod tests {
     /// schedule fields gave `808` / `952`, and the nautilus memories gave `840` / `984`.
     /// Widening the masks to `u128` and adding 15 warden, 4 sniffer, 3 copper golem
     /// and 3 allay memories (`sniff_cooldown` shared, 51→76 slots) gives
-    /// `Memories=1264` / `Brain=1408`. The seven hoglin memories add 112 more
-    /// (`1504` / `1648`).
+    /// `Memories=1264` / `Brain=1408`; the later memories brought it to `1392` / `1536`.
+    /// 疣猪兽的 7 个记忆和猪灵、猪灵蛮兵的 27 个记忆（共用 4 个，每个槽 16 字节）再加
+    /// 480：`Memories=1872` / `Brain=2016`。
+    /// The 7 hoglin and 27 piglin and piglin brute memories (4 shared, 16 bytes a slot)
+    /// add 480 more: `Memories=1872` / `Brain=2016`.
     #[test]
     fn brain_and_memory_sizes_stay_small() {
         use crate::entity::mob::brain::behavior::Node;
@@ -1212,8 +1224,8 @@ mod tests {
         // 再涨 8 字节（200 → 208）。`Memories` / `Brain` 的值都装箱，不受影响。
         // The ghast's reflected-fireball check adds the direct entity type (200 → 208).
         assert_eq!(std::mem::size_of::<MemoryValue>(), 208);
-        assert_eq!(std::mem::size_of::<Memories>(), 1504);
-        assert_eq!(std::mem::size_of::<Brain>(), 1648);
+        assert_eq!(std::mem::size_of::<Memories>(), 1872);
+        assert_eq!(std::mem::size_of::<Brain>(), 2016);
         assert_eq!(std::mem::size_of::<Node>(), 160);
         assert_eq!(std::mem::size_of::<Sensor>(), 16);
         assert_eq!(std::mem::size_of::<Entry>(), 176);

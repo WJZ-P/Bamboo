@@ -87,6 +87,8 @@ pub mod patrol;
 pub mod phantom;
 pub mod phantom_spawner;
 pub mod pig;
+pub mod piglin;
+pub mod piglin_ai;
 pub mod pillager;
 pub mod polar_bear;
 pub mod rabbit;
@@ -360,13 +362,23 @@ pub enum MobType {
     /// The `ZombifiedPiglin`: a `Zombie` that is also a `NeutralMob` — angered by hits, it
     /// alerts nearby kin; it holds a golden sword and is fire immune.
     ZombifiedPiglin,
+    /// 猪灵，`Piglin`（`AbstractPiglin` 一支）：脑驱动，看金子、以物易物、弩或金剑、
+    /// 在主世界僵尸化。
+    ///
+    /// The `Piglin` (an `AbstractPiglin`): brain-driven, admires gold, barters, carries a
+    /// crossbow or a golden sword and zombifies outside the nether.
+    Piglin,
+    /// 猪灵蛮兵，`PiglinBrute`：金斧、只敌对、守着出生点。
+    ///
+    /// The `PiglinBrute`: a golden axe, always hostile, guarding its home.
+    PiglinBrute,
 }
 
 impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 85] = [
+    pub const ALL: [Self; 87] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -452,6 +464,8 @@ impl MobType {
         Self::MagmaCube,
         Self::WitherSkeleton,
         Self::ZombifiedPiglin,
+        Self::Piglin,
+        Self::PiglinBrute,
     ];
 
     /// 注册表 ID。
@@ -544,6 +558,8 @@ impl MobType {
             Self::MagmaCube => ids::MAGMA_CUBE,
             Self::WitherSkeleton => ids::WITHER_SKELETON,
             Self::ZombifiedPiglin => ids::ZOMBIFIED_PIGLIN,
+            Self::Piglin => ids::PIGLIN,
+            Self::PiglinBrute => ids::PIGLIN_BRUTE,
         }
     }
 
@@ -636,6 +652,8 @@ impl MobType {
             Self::MagmaCube => "minecraft:magma_cube",
             Self::WitherSkeleton => "minecraft:wither_skeleton",
             Self::ZombifiedPiglin => "minecraft:zombified_piglin",
+            Self::Piglin => "minecraft:piglin",
+            Self::PiglinBrute => "minecraft:piglin_brute",
         }
     }
 
@@ -891,6 +909,7 @@ impl MobType {
             // `EntityTypes.GHAST`：`sized(4.0F, 4.0F).eyeHeight(2.6F)`。
             // `EntityTypes.GHAST`: `sized(4.0F, 4.0F).eyeHeight(2.6F)`.
             (Self::Ghast, _) => (4.0, 4.0, 2.6),
+            (Self::Piglin | Self::PiglinBrute, baby) => piglin::dimensions(baby),
         }
     }
 
@@ -931,6 +950,8 @@ impl MobType {
                 | Self::Wither
                 | Self::Zoglin
                 | Self::Blaze
+                | Self::Piglin
+                | Self::PiglinBrute
         ) || self.is_skeleton()
     }
 
@@ -1413,6 +1434,11 @@ impl MobType {
         if matches!(self, Self::Wither) {
             return 50;
         }
+        // `PiglinBrute` 构造函数里 `xpReward = 20`。
+        // The `PiglinBrute` constructor sets `xpReward = 20`.
+        if matches!(self, Self::PiglinBrute) {
+            return 20;
+        }
         // `Phantom` 和 `Ghast` 的构造函数里也是 `xpReward = 5`。
         // The `Phantom` and `Ghast` constructors set `xpReward = 5` as well.
         if self.is_monster() || matches!(self, Self::Phantom | Self::Ghast) {
@@ -1513,6 +1539,8 @@ impl MobType {
             Self::MagmaCube => "minecraft:entities/magma_cube",
             Self::WitherSkeleton => "minecraft:entities/wither_skeleton",
             Self::ZombifiedPiglin => "minecraft:entities/zombified_piglin",
+            Self::Piglin => "minecraft:entities/piglin",
+            Self::PiglinBrute => "minecraft:entities/piglin_brute",
         }
     }
 
@@ -1730,6 +1758,10 @@ impl MobType {
             // `ZombifiedPiglin.getAmbientSound()`: `angry` while angry, picked by
             // `living::ambient_voice`.
             Self::ZombifiedPiglin => Some("minecraft:entity.zombified_piglin.ambient"),
+            // `Piglin.getAmbientSound()` 按当前活动选，见 `piglin::ambient_sound`。
+            // `Piglin.getAmbientSound()` picks by the current activity, see `piglin::ambient_sound`.
+            Self::Piglin => None,
+            Self::PiglinBrute => Some("minecraft:entity.piglin_brute.ambient"),
         }
     }
 
@@ -1818,6 +1850,8 @@ impl MobType {
             Self::MagmaCube => None,
             Self::WitherSkeleton => Some("minecraft:entity.wither_skeleton.hurt"),
             Self::ZombifiedPiglin => Some("minecraft:entity.zombified_piglin.hurt"),
+            Self::Piglin => Some("minecraft:entity.piglin.hurt"),
+            Self::PiglinBrute => Some("minecraft:entity.piglin_brute.hurt"),
         }
     }
 
@@ -1903,6 +1937,8 @@ impl MobType {
             Self::MagmaCube => None,
             Self::WitherSkeleton => Some("minecraft:entity.wither_skeleton.death"),
             Self::ZombifiedPiglin => Some("minecraft:entity.zombified_piglin.death"),
+            Self::Piglin => Some("minecraft:entity.piglin.death"),
+            Self::PiglinBrute => Some("minecraft:entity.piglin_brute.death"),
         }
     }
 
@@ -2017,6 +2053,8 @@ impl MobType {
             // `ZombifiedPiglin` 不覆写 `getStepSound`，用 `Zombie` 的。
             // `ZombifiedPiglin` keeps `Zombie.getStepSound`.
             Self::ZombifiedPiglin => Some("minecraft:entity.zombie.step"),
+            Self::Piglin => Some("minecraft:entity.piglin.step"),
+            Self::PiglinBrute => Some("minecraft:entity.piglin_brute.step"),
         }
     }
 
@@ -2113,6 +2151,8 @@ impl MobType {
             Self::MagmaCube => items::MAGMA_CUBE_SPAWN_EGG,
             Self::WitherSkeleton => items::WITHER_SKELETON_SPAWN_EGG,
             Self::ZombifiedPiglin => items::ZOMBIFIED_PIGLIN_SPAWN_EGG,
+            Self::Piglin => items::PIGLIN_SPAWN_EGG,
+            Self::PiglinBrute => items::PIGLIN_BRUTE_SPAWN_EGG,
         }
     }
 
@@ -2204,6 +2244,8 @@ impl MobType {
             Self::MagmaCube => "entity.minecraft.magma_cube",
             Self::WitherSkeleton => "entity.minecraft.wither_skeleton",
             Self::ZombifiedPiglin => "entity.minecraft.zombified_piglin",
+            Self::Piglin => "entity.minecraft.piglin",
+            Self::PiglinBrute => "entity.minecraft.piglin_brute",
         }
     }
 
@@ -3904,6 +3946,11 @@ pub struct Mob {
     pub warden: warden::Warden,
     /// 悦灵自己的状态：背包、跳舞 / 复制冷却、唱片机位置；别的生物是缺省值。
     pub allay: allay::Allay,
+    /// 猪灵一系的状态：转化计时、跳舞、背包；别的生物是缺省值。
+    ///
+    /// The piglin family's state: conversion timer, dancing and inventory; default
+    /// for every other mob.
+    pub piglin: piglin::PiglinState,
     /// 实体自带的游戏事件监听者（监守者、悦灵）；别的生物是 `None`。
     ///
     /// The mob's own game-event listener (wardens and allays); `None` otherwise.
@@ -4094,6 +4141,7 @@ impl Mob {
             MobType::Vex => vex::attributes(),
             MobType::Illusioner => illusioner::attributes(),
             MobType::Allay => allay::attributes(),
+            MobType::Piglin | MobType::PiglinBrute => piglin::attributes(mob_type),
             MobType::ArmorStand => Attributes::armor_stand(),
             MobType::Wither => wither::attributes(),
             MobType::Hoglin | MobType::Zoglin => hoglin::attributes(),
@@ -4253,6 +4301,7 @@ impl Mob {
             // 监守者是脑驱动，没有 `registerGoals` 覆盖。
             // The warden is brain-driven and has no `registerGoals` override.
             MobType::Warden | MobType::Allay => GoalSelector::default(),
+            MobType::Piglin | MobType::PiglinBrute => GoalSelector::default(),
             MobType::WanderingTrader => wandering_trader::goals(&mut navigation),
             MobType::TraderLlama => trader_llama::goals(&mut navigation),
             MobType::Wither => wither::goals(),
@@ -4374,6 +4423,7 @@ impl Mob {
             MobType::Endermite => endermite::targets(),
             MobType::Guardian | MobType::ElderGuardian => guardian::target_goals(),
             MobType::Warden | MobType::Allay => GoalSelector::default(),
+            MobType::Piglin | MobType::PiglinBrute => GoalSelector::default(),
             MobType::WanderingTrader => GoalSelector::default(),
             MobType::TraderLlama => trader_llama::targets(),
             MobType::Wither => wither::target_goals(),
@@ -4653,6 +4703,7 @@ impl Mob {
             tadpole_age: 0,
             warden: warden::Warden::default(),
             allay: allay::Allay::default(),
+            piglin: piglin::PiglinState::default(),
             entity_listener: None,
             discard_friction: false,
             leash: None,
@@ -4737,6 +4788,9 @@ impl Mob {
         if mob_type == MobType::Bee {
             bee::configure(&mut mob);
         }
+        if piglin::is_piglin(mob_type) {
+            piglin::configure(&mut mob);
+        }
         if mob_type == MobType::Allay {
             allay::configure(&mut mob);
         }
@@ -4775,7 +4829,9 @@ impl Mob {
     }
 
     pub fn is_baby(&self) -> bool {
-        if self.mob_type.uses_baby_metadata() {
+        // `Piglin.DATA_BABY_ID` 和僵尸的一样是一个同步布尔，借用同一个字段。
+        // `Piglin.DATA_BABY_ID` is a synced boolean like the zombie's and shares its field.
+        if self.mob_type.uses_baby_metadata() || self.mob_type == MobType::Piglin {
             self.zombie_baby
         } else {
             // `AgeableMob.isBaby`：`canBeABaby() && getAge() < 0`。
@@ -5081,6 +5137,10 @@ impl Mob {
 pub struct MobPublic {
     /// `Allay.DATA_DANCING` / `DATA_CAN_DUPLICATE`。
     pub allay_dancing: bool,
+    /// 猪灵一系别人读得到的状态。
+    ///
+    /// The piglin family's publicly readable state.
+    pub piglin: piglin::PiglinPublic,
     pub allay_can_duplicate: bool,
     /// `Bee.DATA_FLAGS_ID` 和 `DATA_ANGER_END_TIME`。
     pub bee_flags: u8,
@@ -5443,6 +5503,7 @@ impl MobPublic {
     pub fn of(mob: &Mob, in_water: bool) -> Self {
         Self {
             allay_dancing: mob.allay.dancing,
+            piglin: piglin::PiglinPublic::of(mob),
             allay_can_duplicate: mob.allay.can_duplicate,
             bee_flags: mob.bee.flags,
             bee_flags_dirty: mob.bee.flags_dirty,
@@ -5688,6 +5749,8 @@ pub(crate) fn new_brain(kind: MobType) -> Option<Box<brain::Brain>> {
         MobType::Allay => Some(Box::new(allay_ai::brain())),
         MobType::Hoglin => Some(Box::new(hoglin_ai::hoglin_brain())),
         MobType::Zoglin => Some(Box::new(hoglin_ai::zoglin_brain())),
+        MobType::Piglin => Some(Box::new(piglin_ai::brain())),
+        MobType::PiglinBrute => Some(Box::new(piglin_ai::brute_brain())),
         _ => None,
     }
 }

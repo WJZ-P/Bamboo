@@ -94,6 +94,16 @@ pub enum SensorKind {
     /// `SensorType.HOGLIN_SPECIFIC_SENSOR`: the nearest repellent and the visible adult
     /// piglins / hoglins.
     HoglinSpecific,
+    /// `PiglinSpecificSensor`：宿敌、僵尸化、疣猪兽、没穿金甲的玩家、拿着喜欢的东西的玩家、
+    /// 成年猪灵、驱赶方块。
+    ///
+    /// `PiglinSpecificSensor`: nemesis, zombified, hoglins, players without gold, players
+    /// holding loved items, adult piglins and repellent blocks.
+    PiglinSpecific,
+    /// `PiglinBruteSpecificSensor`：宿敌和附近的成年猪灵。
+    ///
+    /// `PiglinBruteSpecificSensor`: the nemesis and nearby adult piglins.
+    PiglinBruteSpecific,
 }
 
 impl SensorKind {
@@ -184,6 +194,28 @@ impl SensorKind {
                 MemoryType::VisibleAdultPiglinCount,
                 MemoryType::VisibleAdultHoglinCount,
             ],
+            // `PiglinSpecificSensor.requires()` 的 12 项（`NEAREST_VISIBLE_ZOMBIFIED` 不在里面）。
+            // The 12 entries of `PiglinSpecificSensor.requires()` (not
+            // `NEAREST_VISIBLE_ZOMBIFIED`).
+            Self::PiglinSpecific => &[
+                MemoryType::NearestVisibleLivingEntities,
+                MemoryType::NearestLivingEntities,
+                MemoryType::NearestVisibleNemesis,
+                MemoryType::NearestTargetablePlayerNotWearingGold,
+                MemoryType::NearestPlayerHoldingWantedItem,
+                MemoryType::NearestVisibleHuntableHoglin,
+                MemoryType::NearestVisibleBabyHoglin,
+                MemoryType::NearestVisibleAdultPiglins,
+                MemoryType::NearbyAdultPiglins,
+                MemoryType::VisibleAdultPiglinCount,
+                MemoryType::VisibleAdultHoglinCount,
+                MemoryType::NearestRepellent,
+            ],
+            Self::PiglinBruteSpecific => &[
+                MemoryType::NearestVisibleLivingEntities,
+                MemoryType::NearestVisibleNemesis,
+                MemoryType::NearbyAdultPiglins,
+            ],
         }
     }
 
@@ -213,6 +245,8 @@ impl SensorKind {
             Self::BreezeAttackEntities => "BreezeAttackEntitySensor",
             Self::WardenEntitySensor => "WardenEntitySensor",
             Self::HoglinSpecific => "HoglinSpecificSensor",
+            Self::PiglinSpecific => "PiglinSpecificSensor",
+            Self::PiglinBruteSpecific => "PiglinBruteSpecificSensor",
         }
     }
 }
@@ -281,6 +315,8 @@ impl Sensor {
             }
             SensorKind::WardenEntitySensor => super::super::warden_ai::warden_entity_sensor(cx),
             SensorKind::HoglinSpecific => super::super::hoglin_ai::sense_specific(cx),
+            SensorKind::PiglinSpecific => super::super::piglin_ai::sense_piglin_specific(cx),
+            SensorKind::PiglinBruteSpecific => super::super::piglin_ai::sense_brute_specific(cx),
         }
     }
 }
@@ -369,7 +405,7 @@ pub fn living_in(ctx: &dyn crate::entity::ctx::EntityCtx, uid: EntityUid) -> Opt
     found
 }
 
-fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView {
+pub(crate) fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView {
     // `Player` 的碰撞箱：站着 0.6×1.8，潜行 0.6×1.5。尺寸是 float，
     // `EntityDimensions.makeBoundingBox` 先在 float 上取半宽再加到 double 坐标上。
     // The player box: 0.6 by 1.8 standing, 0.6 by 1.5 crouching. The sizes are floats;
@@ -464,23 +500,31 @@ fn mob_view(
 /// sight, invisibility test, follow range). Vanilla keeps that range in a global static
 /// updated by whichever mob scanned last; Bamboo uses the mob's own follow range.
 fn is_entity_targetable(cx: &mut Cx, view: &LivingView) -> bool {
-    if view.uid == cx.me.id || !view.alive || view.spectator {
+    is_entity_targetable_in(cx.me, cx.mob, cx.ctx.blocks(), view)
+}
+
+/// [`is_entity_targetable`] 不经过大脑上下文的版本：世界层（比如 `angerNearbyPiglins`）
+/// 在大脑 tick 之外问视线缓存时用。
+///
+/// [`is_entity_targetable`] without a brain context, for world-level callers (such as
+/// `angerNearbyPiglins`) querying the visibility cache outside a brain tick.
+pub(crate) fn is_entity_targetable_in(
+    me: &crate::entity::Entity,
+    mob: &mut super::super::Mob,
+    blocks: &dyn crate::entity::ctx::BlockView,
+    view: &LivingView,
+) -> bool {
+    if view.uid == me.id || !view.alive || view.spectator {
         return false;
     }
-    let range = cx.mob.attributes.value(attribute::FOLLOW_RANGE);
+    let range = mob.attributes.value(attribute::FOLLOW_RANGE);
     if range > 0.0 {
         let limit = mth::java_max(range * view.visibility, 2.0);
-        if cx.me.position.distance_to_sqr(view.position) > limit * limit {
+        if me.position.distance_to_sqr(view.position) > limit * limit {
             return false;
         }
     }
-    living::has_line_of_sight(
-        cx.me,
-        cx.mob,
-        cx.ctx.blocks(),
-        view.uid,
-        view.eye_position(),
-    )
+    living::has_line_of_sight(me, mob, blocks, view.uid, view.eye_position())
 }
 
 /// `NearestVisibleLivingEntities` 的视线缓存：第一次问到某个实体时才测。
@@ -801,6 +845,7 @@ fn sense_items(cx: &mut Cx) {
     let position = cx.me.position;
     let is_villager = cx.mob.mob_type == MobType::Villager;
     let is_allay = cx.mob.mob_type == MobType::Allay;
+    let is_piglin = super::super::piglin::is_piglin(cx.mob.mob_type);
     let rules = cx.ctx.blocks().block_game_rules();
     let mut items: Vec<(f64, EntityUid, Vec3)> = Vec::new();
     cx.ctx.for_each_other_in(area, &mut |other| {
@@ -813,6 +858,17 @@ fn sense_items(cx: &mut Cx) {
             }
             // `Allay.wantsToPickUp` 用主手那一份当模板，只捡同种物品。
             if is_allay && !super::super::allay::wants_to_pick_up(cx.mob, stack, &rules) {
+                return;
+            }
+            // `Piglin.wantsToPickUp` / `PiglinBrute.wantsToPickUp`。
+            if is_piglin
+                && !super::super::piglin_ai::wants_to_pick_up(
+                    cx.mob,
+                    Some(&*cx.memories),
+                    stack,
+                    rules.mob_griefing,
+                )
+            {
                 return;
             }
             items.push((

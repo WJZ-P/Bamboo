@@ -1444,7 +1444,7 @@ fn trigger_go_to_wanted_item(speed: f32, max_dist: i32, cx: &mut Cx) -> bool {
     true
 }
 
-fn trigger_stroll_around_poi(
+pub(super) fn trigger_stroll_around_poi(
     memory: MemoryType,
     speed: f32,
     max_dist: i32,
@@ -1471,7 +1471,7 @@ fn trigger_stroll_around_poi(
     true
 }
 
-fn trigger_stroll_to_poi(
+pub(super) fn trigger_stroll_to_poi(
     memory: MemoryType,
     speed: f32,
     close_enough: i32,

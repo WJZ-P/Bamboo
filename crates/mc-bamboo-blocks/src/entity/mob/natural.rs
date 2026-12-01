@@ -887,6 +887,15 @@ pub(super) fn check_spawn_rules(
             world.level().difficulty_id(),
             world.block_state(BlockPos::new(pos.x, pos.y - 1, pos.z)),
         ),
+        // `Piglin.checkPiglinSpawnRules`：脚下不是下界疣块。蛮兵没有登记 `SpawnPlacements`，
+        // 缺省放行（它只从堡垒遗迹的结构模板里来）。
+        // `Piglin.checkPiglinSpawnRules`: no nether wart block below. Brutes have no
+        // `SpawnPlacements` entry and pass by default (they only come from bastion
+        // templates).
+        MobType::Piglin => super::piglin::check_spawn_rules(
+            world.block_state(BlockPos::new(pos.x, pos.y - 1, pos.z)),
+        ),
+        MobType::PiglinBrute => true,
         MobType::Bat => super::bat::check_spawn_rules(world, pos),
         // 幻翼登记的是 `Mob::checkMobSpawnRules`；它不在群系刷怪表里，靠 `PhantomSpawner`。
         // Phantoms register `Mob::checkMobSpawnRules`; they are in no biome table and
@@ -1500,6 +1509,7 @@ mod tests {
             health: 20.0,
             look_direction: Vec3::default(),
             gaze_disguise: false,
+            piglin_safe_armor: false,
             alive: true,
             spectator: false,
             game_mode: 0,

@@ -72,6 +72,7 @@ fn player(x: f64, z: f64) -> PlayerView {
         health: 20.0,
         look_direction: Vec3::default(),
         gaze_disguise: false,
+        piglin_safe_armor: false,
         alive: true,
         spectator: false,
         game_mode: 0,

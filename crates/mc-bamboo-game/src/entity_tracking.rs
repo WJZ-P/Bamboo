@@ -1678,6 +1678,14 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
     if kind == mc_bamboo_blocks::entity::mob::MobType::Warden && index == 16 {
         return EntityData::ClientAngerLevel(0);
     }
+    // 猪灵一系的 16–19 都是缺省假的布尔。
+    // The piglin family's 16–19 are booleans defaulting to false.
+    if mc_bamboo_blocks::entity::mob::piglin::is_piglin(kind) && (16..=19).contains(&index) {
+        return EntityData::PiglinFlag {
+            index,
+            value: false,
+        };
+    }
     // `Allay.DATA_DANCING` 缺省假、`DATA_CAN_DUPLICATE` 缺省真。
     if kind == mc_bamboo_blocks::entity::mob::MobType::Allay {
         return match index {
@@ -2095,6 +2103,24 @@ fn monster_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> V
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Warden && mob.client_anger_level != 0
     {
         out.push(EntityData::ClientAngerLevel(mob.client_anger_level));
+    }
+    // `AbstractPiglin.DATA_IMMUNE_TO_ZOMBIFICATION`(16)，猪灵再加 `DATA_BABY_ID`(17)、
+    // `DATA_IS_CHARGING_CROSSBOW`(18)、`DATA_IS_DANCING`(19)。
+    // `AbstractPiglin.DATA_IMMUNE_TO_ZOMBIFICATION` (16), plus the piglin's
+    // `DATA_BABY_ID` (17), `DATA_IS_CHARGING_CROSSBOW` (18) and `DATA_IS_DANCING` (19).
+    if mc_bamboo_blocks::entity::mob::piglin::is_piglin(mob.mob_type) {
+        let piglin = mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Piglin;
+        for (index, value) in [
+            (16, mob.piglin.immune_to_zombification),
+            (17, piglin && mob.zombie_baby),
+            (18, piglin && mob.pillager_charging),
+            (19, piglin && mob.piglin.dancing),
+        ] {
+            if value {
+                out.push(EntityData::PiglinFlag { index, value });
+            }
+        }
+        return out;
     }
     // 骷髅的 `DATA_STRAY_CONVERSION_ID` 和沼骸的 `DATA_SHEARED` 都是 index 16 的 BOOLEAN，
     // 和这里的 `Baby` 字节完全相同；变回假时走 `default_data_for_type` 的 16 号缺省。

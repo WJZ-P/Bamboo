@@ -611,6 +611,25 @@ impl Player {
                             mc_bamboo_data::tags::item_tags::GAZE_DISGUISE_EQUIPMENT,
                         )
                 }),
+            // `PiglinAi.isWearingSafeArmor`：按 `EquipmentSlotGroup.ARMOR` 逐槽查 `#piglin_safe_armor`。
+            // `PiglinAi.isWearingSafeArmor`: each `EquipmentSlotGroup.ARMOR` slot against
+            // `#piglin_safe_armor`.
+            piglin_safe_armor: [
+                EquipmentSlot::Feet,
+                EquipmentSlot::Legs,
+                EquipmentSlot::Chest,
+                EquipmentSlot::Head,
+            ]
+            .into_iter()
+            .any(|slot| {
+                self.inventory.equipment(slot).is_some_and(|stack| {
+                    !stack.is_empty()
+                        && mc_bamboo_blocks::state::item_is_tagged(
+                            stack.item,
+                            mc_bamboo_data::tags::item_tags::PIGLIN_SAFE_ARMOR,
+                        )
+                })
+            }),
             // 隐身仍按默认假处理；`armor_cover` 按四格盔甲里非空的比例算。
             // Invisibility stays false; armor cover follows the worn slots.
             alive: !self.health.is_dead_or_dying(),

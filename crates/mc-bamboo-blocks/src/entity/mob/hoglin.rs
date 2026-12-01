@@ -366,10 +366,11 @@ pub fn throw_vector(
     )
 }
 
-/// 疣猪兽是不是猪灵（`EntityTypes.PIGLIN`，不含猪灵蛮兵）。猪灵还没有建模时恒假。
+/// 疣猪兽眼里的猪灵：只认 `EntityTypes.PIGLIN`，不含猪灵蛮兵（和含蛮兵的
+/// [`super::piglin::is_piglin`] 不同）。
 ///
-/// Whether a mob type is a piglin (`EntityTypes.PIGLIN`, not the brute); always false
-/// until piglins are modelled.
+/// A piglin as hoglins see it: `EntityTypes.PIGLIN` only, not the brute (unlike
+/// [`super::piglin::is_piglin`], which covers the brute too).
 pub(super) fn is_piglin(kind: Option<MobType>) -> bool {
     kind.is_some_and(|kind| kind.entity_type() == entity_type::PIGLIN)
 }

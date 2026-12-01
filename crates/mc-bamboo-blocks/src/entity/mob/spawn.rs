@@ -661,6 +661,10 @@ fn finalize_spawn_in_group(
         super::pillager::finalize_spawn(world, entity, reason);
         return;
     }
+    if super::piglin::is_piglin(kind) {
+        super::piglin::finalize_spawn(world, kind, entity, reason);
+        return;
+    }
     if matches!(
         kind,
         MobType::Vindicator | MobType::Ravager | MobType::Evoker | MobType::Illusioner

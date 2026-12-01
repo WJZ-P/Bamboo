@@ -244,6 +244,7 @@ mod tests {
             health: 20.0,
             look_direction: Vec3::default(),
             gaze_disguise: false,
+            piglin_safe_armor: false,
             alive: true,
             spectator,
             game_mode: if spectator { 3 } else { 0 },
