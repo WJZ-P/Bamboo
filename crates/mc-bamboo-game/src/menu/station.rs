@@ -497,6 +497,18 @@ pub(crate) struct Station {
     ///
     /// The `crafted` awards of this click as `(item id, count)`, in order.
     crafted: Vec<(i32, i32)>,
+    /// 官方结果容器 `ResultContainer.recipeUsed`：工作台、玩家 2×2、切石机、锻造台算出结果时
+    /// 记下的配方，`awardUsedRecipes` 读它。
+    ///
+    /// Official `ResultContainer.recipeUsed`: the recipe the crafting table, the player 2×2,
+    /// the stonecutter and the smithing table computed their result from, read by
+    /// `awardUsedRecipes`.
+    recipe_used: Option<&'static Recipe>,
+    /// 这次点击里 `awardUsedRecipes` 的每一次调用：配方和那一刻的相关物品，按发生顺序。
+    ///
+    /// Each `awardUsedRecipes` call of this click: the recipe and the relevant items at that
+    /// moment, in order.
+    used_recipes: Vec<(&'static Recipe, Vec<ItemStack>)>,
     /// 织布机当前可选的旗帜图案，注册表 ID。
     ///
     /// Banner patterns the loom can select right now, as registry ids.
@@ -599,6 +611,8 @@ impl Station {
             furnace_awards: 0,
             remove_count: 0,
             crafted: Vec::new(),
+            recipe_used: None,
+            used_recipes: Vec::new(),
             patterns: Vec::new(),
             awards: Vec::new(),
             in_world: false,
@@ -639,6 +653,17 @@ impl Station {
         station
             .quickcraft_slots
             .clone_from(&player.inventory_cursor.quickcraft_slots);
+        // 物品栏菜单每次点击现造，`recipeUsed` 不跨点击保存。结果格有东西时官方的
+        // `recipeUsed` 一定是上一次 `slotChangedCraftingGrid` 给这一格算出的配方；结果格
+        // 空着时它取不走，旧值看不出来。
+        // The inventory menu is rebuilt per click, so `recipeUsed` is not kept across
+        // clicks. With a result showing, vanilla's `recipeUsed` is always the recipe the
+        // last `slotChangedCraftingGrid` computed for this grid; an empty result cannot be
+        // taken, so a stale value never shows.
+        if !station.slots[0].is_empty() {
+            let grid = station.slots[1..5].to_vec();
+            station.recipe_used = station.find_craft_recipe(&CraftingInput::of(2, 2, &grid));
+        }
         station
     }
 
@@ -1875,8 +1900,14 @@ impl Station {
         let len = width * width;
         let grid = self.slots[1..1 + len].to_vec();
         let input = CraftingInput::of(width, width, &grid);
-        let result = self
-            .find_craft_recipe(&input)
+        let recipe = self.find_craft_recipe(&input);
+        // 官方 `slotChangedCraftingGrid` 只在找到配方时 `setRecipeUsed`，没找到不清。
+        // Vanilla `slotChangedCraftingGrid` calls `setRecipeUsed` only when a recipe matches;
+        // no match leaves it alone.
+        if recipe.is_some() {
+            self.recipe_used = recipe;
+        }
+        let result = recipe
             .and_then(|recipe| assemble(recipe, input.slots()))
             .map(normalize)
             .unwrap_or_else(ItemStack::empty);
@@ -1947,15 +1978,17 @@ impl Station {
     }
 
     fn setup_stone_result(&mut self, index: i32) {
-        let result = if index >= 0 {
-            self.stone_recipes
-                .get(index as usize)
-                .and_then(|recipe| assemble(recipe, std::slice::from_ref(&self.slots[0])))
-                .map(normalize)
-                .unwrap_or_else(ItemStack::empty)
-        } else {
-            ItemStack::empty()
-        };
+        // 官方 `setupResultSlot`：编号有效时 `setRecipeUsed(recipe)`，否则 `setRecipeUsed(null)`。
+        // Vanilla `setupResultSlot`: `setRecipeUsed(recipe)` for a valid index,
+        // `setRecipeUsed(null)` otherwise.
+        self.recipe_used = usize::try_from(index)
+            .ok()
+            .and_then(|index| self.stone_recipes.get(index).copied());
+        let result = self
+            .recipe_used
+            .and_then(|recipe| assemble(recipe, std::slice::from_ref(&self.slots[0])))
+            .map(normalize)
+            .unwrap_or_else(ItemStack::empty);
         self.slots[1] = result;
         self.broadcast();
     }
@@ -2019,8 +2052,13 @@ impl Station {
         let base = self.slots[1].clone();
         let addition = self.slots[2].clone();
         let input = SmithingInput::new(template.clone(), base.clone(), addition.clone());
-        let result = RecipeManager::global()
-            .get_recipe_for(RecipeType::Smithing, &input, None)
+        // 官方 `createResult`：找到配方就 `setRecipeUsed(recipe)`，否则 `setRecipeUsed(null)`。
+        // Vanilla `createResult`: `setRecipeUsed(recipe)` on a match, `setRecipeUsed(null)`
+        // otherwise.
+        self.recipe_used =
+            RecipeManager::global().get_recipe_for(RecipeType::Smithing, &input, None);
+        let result = self
+            .recipe_used
             .and_then(|recipe| assemble(recipe, &[template, base, addition]))
             .map(normalize)
             .unwrap_or_else(ItemStack::empty);
@@ -3250,22 +3288,8 @@ fn award_furnace_recipes(
         .filter_map(|recipe| crate::recipe_book::recipe(recipe))
         .collect();
     crate::recipe_book::add_recipes(region, id, found);
-    let ingredients: Vec<&str> = items
-        .iter()
-        .map(|stack| {
-            mc_bamboo_data::items::ITEMS
-                .get(stack.item as usize)
-                .filter(|_| !stack.is_empty())
-                .map_or("minecraft:air", |item| item.name)
-        })
-        .collect();
     for recipe in recipes {
-        crate::advancement_triggers::fire(
-            region,
-            id,
-            "minecraft:recipe_crafted",
-            &serde_json::json!({ "recipe_id": recipe, "ingredients": ingredients }),
-        );
+        crafted::trigger_recipe_crafted(region, id, recipe, items);
     }
 }
 
@@ -3486,6 +3510,8 @@ fn apply_click(
         player.give_experience_levels(-anvil_cost);
     }
     crafted::award(region, id, station);
+    let used = std::mem::take(&mut station.used_recipes);
+    crafted::award_used_recipes(region, id, used);
     roll_grindstone(region, station);
     roll_world_effects(region, id, station);
     if let Some(player) = region.players.get_mut(&id) {
@@ -3644,7 +3670,7 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
         send_outgoing(region, id, 0, packets);
         return;
     }
-    let (packets, sounds, thrown) = {
+    let (packets, sounds, thrown, used) = {
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
@@ -3680,8 +3706,10 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
             std::mem::take(&mut station.packets),
             std::mem::take(&mut station.bundle_sounds),
             std::mem::take(&mut station.thrown),
+            std::mem::take(&mut station.used_recipes),
         )
     };
+    crafted::award_used_recipes(region, id, used);
     // 官方 `player.drop`：点窗口外、Q、放不回物品栏的东西都生成物品实体。
     // Vanilla `player.drop`: a click outside the window, Q, and whatever does not fit
     // back into the inventory all become item entities.

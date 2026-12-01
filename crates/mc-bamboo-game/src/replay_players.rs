@@ -326,6 +326,17 @@ impl ReplayPlayers {
             .map_or(Vec3::default(), crate::player::Player::position)
     }
 
+    /// 玩家剩下的着火刻数（`getRemainingFireTicks`），被小火球点着后对拍读它。
+    ///
+    /// The player's remaining fire ticks (`getRemainingFireTicks`), read after a small
+    /// fireball sets it alight.
+    pub fn fire_ticks(&self, target: EntityUid) -> i32 {
+        self.region
+            .players
+            .get(&PlayerId(target))
+            .map_or(0, |player| player.environment.remaining_fire_ticks)
+    }
+
     /// 设玩家的朝向（`yaw`/`pitch`），末影螨 `snapTo` 主人时读它。
     ///
     /// Set the player's facing, read when an endermite snaps to its owner.

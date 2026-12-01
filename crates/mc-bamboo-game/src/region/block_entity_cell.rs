@@ -150,9 +150,27 @@ pub(crate) fn read(region: &Region, pos: BlockPos) -> Result<Tag, CellError> {
     Ok(Tag::Compound(entries))
 }
 
-/// 官方 `BlockDataAccessor.setData`：整条标签按读盘规则解回运行时状态。
-/// Vanilla `BlockDataAccessor.setData`: decode the whole tag into runtime state with
-/// the disk-load rules.
+/// 官方 `BlockDataAccessor.setData`：`loadWithComponents`（[`write`]）→ `setChanged`
+/// （存档脏标记，再给比较器发 `updateNeighbourForOutputSignal`）→ `sendBlockUpdated`
+/// （[`write`] 已经记下这一格的方块变化）。所有方块实体都走这一条，不只命令方块。
+///
+/// Vanilla `BlockDataAccessor.setData`: `loadWithComponents` ([`write`]) → `setChanged`
+/// (save dirty mark, then `updateNeighbourForOutputSignal` for comparators) →
+/// `sendBlockUpdated` ([`write`] already recorded the block change). Every block entity
+/// takes this path, not just command blocks.
+pub(crate) fn set_data(region: &mut Region, pos: BlockPos, tag: &Tag) -> Result<(), CellError> {
+    write(region, pos, tag)?;
+    set_changed(region, pos);
+    Ok(())
+}
+
+/// 整条标签按读盘规则解回运行时状态（官方 `loadWithComponents`），并刷新发给客户端的
+/// update tag。不 `setChanged`：`/place` 的模板和结构只 `loadWithComponents`，
+/// `/data` 用 [`set_data`]。
+///
+/// Decode the whole tag into runtime state with the disk-load rules (vanilla
+/// `loadWithComponents`) and refresh the client update tag. No `setChanged`: `/place`
+/// templates and structures only `loadWithComponents`; `/data` uses [`set_data`].
 pub(crate) fn write(region: &mut Region, pos: BlockPos, tag: &Tag) -> Result<(), CellError> {
     let name = type_name(region, pos).ok_or(CellError::NotABlockEntity)?;
     let Tag::Compound(entries) = tag else {
@@ -217,6 +235,15 @@ pub(crate) fn merge_falling_block_data(region: &mut Region, pos: BlockPos, data:
         }
     }
     let _ = write(region, pos, &Tag::Compound(entries));
+    set_changed(region, pos);
+}
+
+/// 官方 `BlockEntity.setChanged(level, pos, state)`：`blockEntityChanged`（存档脏标记），
+/// 方块不是空气时 `updateNeighbourForOutputSignal`。
+///
+/// Vanilla `BlockEntity.setChanged(level, pos, state)`: `blockEntityChanged` (save dirty
+/// mark), then `updateNeighbourForOutputSignal` unless the block is air.
+fn set_changed(region: &mut Region, pos: BlockPos) {
     region.dirty.mark(pos.chunk());
     let state = BlockState(region.chunks.block(pos).unwrap_or(0));
     // 只有旁边真有比较器时才通知：比较器读容器会先解包战利品表，没有比较器时官方

@@ -240,6 +240,7 @@ fn spawn_projectile(world: &mut World<'_>, facts: &SpawnerTick) {
                 owner: None,
                 owner_uuid: None,
                 item: stack.clone(),
+                rotation: None,
             };
             world.spawn_small_fireball(&shot);
         }
