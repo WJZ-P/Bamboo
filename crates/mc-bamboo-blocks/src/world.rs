@@ -1364,6 +1364,13 @@ impl<'a> World<'a> {
         self.level.sea_level()
     }
 
+    /// 所在维度的事实表，见 [`Level::dimension`](crate::level::Level::dimension)。
+    ///
+    /// The dimension's fact table; see [`Level::dimension`](crate::level::Level::dimension).
+    pub fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        self.level.dimension()
+    }
+
     /// `isInsideBuildHeight`。
     pub fn is_inside_build_height(&self, y: i32) -> bool {
         (self.min_y()..=self.max_y()).contains(&y)

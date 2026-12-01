@@ -35,7 +35,7 @@ pub fn run(dir: &str, radius: Option<&str>) -> Result<(), String> {
     world
         .create_layout()
         .map_err(|error| format!("cannot create world layout: {error}"))?;
-    let region_dir = world.region_dir();
+    let region_dir = world.region_dir(mc_bamboo_core::DimId::Overworld);
     let template = ChunkColumn::from_template();
     let mut files = std::collections::BTreeMap::new();
     for x in -radius..=radius {

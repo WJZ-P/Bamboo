@@ -688,6 +688,10 @@ impl BlockView for ParallelBlockView<'_> {
         self.inner.sea_level()
     }
 
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        self.inner.dimension()
+    }
+
     fn can_see_sky(&self, pos: BlockPos) -> bool {
         self.inner.can_see_sky(pos)
     }

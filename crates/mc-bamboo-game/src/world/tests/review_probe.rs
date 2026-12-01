@@ -47,9 +47,9 @@ fn disk_has(dir: &WorldDir, pos: ChunkPos) -> bool {
     let region = RegionCompression::Zlib;
     let _ = region;
     RegionFile::open(
-        dir.region_dir()
+        dir.region_dir(mc_bamboo_core::DimId::Overworld)
             .join(format!("r.{}.{}.mca", pos.x >> 5, pos.z >> 5)),
-        dir.region_dir(),
+        dir.region_dir(mc_bamboo_core::DimId::Overworld),
         RegionCompression::Zlib,
     )
     .map(|f| f.has_chunk(pos))
@@ -57,14 +57,20 @@ fn disk_has(dir: &WorldDir, pos: ChunkPos) -> bool {
 }
 
 fn break_disk(dir: &WorldDir) {
-    for directory in [dir.region_dir(), dir.entities_dir()] {
+    for directory in [
+        dir.region_dir(mc_bamboo_core::DimId::Overworld),
+        dir.entities_dir(mc_bamboo_core::DimId::Overworld),
+    ] {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::write(&directory, b"not a directory").unwrap();
     }
 }
 
 fn fix_disk(dir: &WorldDir) {
-    for directory in [dir.region_dir(), dir.entities_dir()] {
+    for directory in [
+        dir.region_dir(mc_bamboo_core::DimId::Overworld),
+        dir.entities_dir(mc_bamboo_core::DimId::Overworld),
+    ] {
         let _ = std::fs::remove_file(&directory);
         std::fs::create_dir_all(&directory).unwrap();
     }
@@ -498,8 +504,9 @@ fn a_saved_world_delivers_the_nearest_chunk_first() {
     )
     .unwrap();
     let mut region_file = RegionFile::open(
-        dir.region_dir().join("r.0.0.mca"),
-        dir.region_dir(),
+        dir.region_dir(mc_bamboo_core::DimId::Overworld)
+            .join("r.0.0.mca"),
+        dir.region_dir(mc_bamboo_core::DimId::Overworld),
         RegionCompression::Zlib,
     )
     .unwrap();

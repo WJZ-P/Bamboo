@@ -1994,7 +1994,12 @@ fn run_death_respawn_split_window(break_view: bool, spawn_moves: bool, immediate
     // test world's `respawn_radius` is 0, so the search lands on this very
     // column; y is the block just above the superflat ground.
     let spawn_pos = BlockPos::new(target.x * 16 + 8, Y, target.z * 16 + 8);
-    scene.server.set_spawn(RespawnData::of(spawn_pos, 0.0, 0.0));
+    scene.server.set_spawn(RespawnData::of(
+        mc_bamboo_core::DimId::Overworld,
+        spawn_pos,
+        0.0,
+        0.0,
+    ));
     scene.server.world.publish_global();
     {
         let player = scene.server.player_region(&traveller);
@@ -2430,7 +2435,7 @@ fn multi_island_player_and_frame_sync_map_centered_on_another_island() {
                     0,
                     true,
                     false,
-                    crate::region::DIMENSION,
+                    mc_bamboo_core::DimId::Overworld.key(),
                 ),
             );
             let id1 = maps.next_map_id();
@@ -2440,7 +2445,7 @@ fn multi_island_player_and_frame_sync_map_centered_on_another_island() {
                 4,
                 true,
                 false,
-                crate::region::DIMENSION,
+                mc_bamboo_core::DimId::Overworld.key(),
             );
             // 中心显式落在岛 A（(0, 0)），scale=4 覆盖 [-1024, 1023]，同时涵盖岛 B 的 Bob。
             d1.center_x = 0;
@@ -2536,7 +2541,7 @@ fn multi_island_player_and_frame_sync_map_centered_on_another_island() {
                 4,
                 true,
                 false,
-                crate::region::DIMENSION,
+                mc_bamboo_core::DimId::Overworld.key(),
             );
             d2.center_x = 0;
             d2.center_z = 0;

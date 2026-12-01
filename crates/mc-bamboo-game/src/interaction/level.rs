@@ -109,6 +109,10 @@ pub(crate) struct RegionLevel<'a> {
     ///
     /// `Level.getSeaLevel()` for this dimension. -63 for superflat and 63 otherwise.
     pub(crate) sea_level: i32,
+    /// 这个岛所在维度的事实表，`Level::dimension` 给方块层。
+    ///
+    /// The island's dimension facts, handed to the block layer by `Level::dimension`.
+    pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
     /// 计分板：玩家和生物的队伍（`TargetGoal` 的同队判断）。
     pub(crate) scoreboard: &'a crate::scoreboard::Scoreboard,
     /// `GameRules.PVP`，`ServerPlayer.canHarmPlayer` 用。
@@ -820,6 +824,10 @@ impl Level for RegionLevel<'_> {
 
     fn sea_level(&self) -> i32 {
         self.sea_level
+    }
+
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        self.dimension
     }
 
     fn enchant_mob_spawn_equipment(&self, stack: &mut ItemStack, special: f32) {

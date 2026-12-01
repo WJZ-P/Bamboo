@@ -174,7 +174,7 @@ pub(crate) fn on_sleep_in_bed(
         // `canSetSpawn` 为真时 `setRespawnPosition(RespawnConfig, true)`：
         // 位置变了发一条 `block.minecraft.set_spawn`。
         if set_spawn {
-            let spawn = RespawnData::of(pos, player.yaw, player.pitch);
+            let spawn = RespawnData::of(region.dim, pos, player.yaw, player.pitch);
             let changed = player.respawn != Some(spawn);
             if changed {
                 messages.push((Component::translate("block.minecraft.set_spawn", []), false));

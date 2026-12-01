@@ -572,7 +572,7 @@ pub(crate) fn border_adjusted_spawn(
     } else {
         MIN_Y
     };
-    RespawnData::of(BlockPos::new(x, y, z), spawn.yaw, spawn.pitch)
+    RespawnData::of(spawn.dim, BlockPos::new(x, y, z), spawn.yaw, spawn.pitch)
 }
 
 /// 官方 `PlayerSpawnFinder.findSpawn` 里实际生效的半径（搜索失败时给调用方挂票用）。
@@ -866,7 +866,7 @@ mod tests {
             rules,
             level_type: LevelType::Flat,
             border: &BORDER,
-            spawn: RespawnData::of(spawn, 0.0, 0.0),
+            spawn: RespawnData::of(mc_bamboo_core::DimId::Overworld, spawn, 0.0, 0.0),
             default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Creative,
         }
     }
@@ -882,7 +882,12 @@ mod tests {
     fn a_spawn_outside_the_border_moves_to_the_centre_column() {
         let chunks = ChunkStore::flat();
         let mut border = WorldBorder::default();
-        let spawn = RespawnData::of(BlockPos::new(8, 70, 8), 45.0, 10.0);
+        let spawn = RespawnData::of(
+            mc_bamboo_core::DimId::Overworld,
+            BlockPos::new(8, 70, 8),
+            45.0,
+            10.0,
+        );
         assert_eq!(border_adjusted_spawn(&chunks, &border, spawn), spawn);
         let _ = border.set_center(100.7, -40.2);
         let _ = border.set_size(16.0);
@@ -942,7 +947,12 @@ mod tests {
         static BORDER: std::sync::LazyLock<WorldBorder> =
             std::sync::LazyLock::new(WorldBorder::default);
         let mut chunks = ChunkStore::loaded();
-        let spawn = RespawnData::of(BlockPos::new(40, -60, 40), 0.0, 0.0);
+        let spawn = RespawnData::of(
+            mc_bamboo_core::DimId::Overworld,
+            BlockPos::new(40, -60, 40),
+            0.0,
+            0.0,
+        );
         let unready = Search {
             chunks: &chunks,
             rules: &rules,
@@ -993,7 +1003,12 @@ mod tests {
         let mut rules = GameRuleSet::vanilla();
         let _ = rules.assign(mc_bamboo_data::gamerules::RESPAWN_RADIUS, "0");
         let mut chunks = ChunkStore::flat();
-        let personal = RespawnData::of(BlockPos::new(4, -60, 4), 0.0, 0.0);
+        let personal = RespawnData::of(
+            mc_bamboo_core::DimId::Overworld,
+            BlockPos::new(4, -60, 4),
+            0.0,
+            0.0,
+        );
         assert!(personal_spawn_ready(
             &flat(&chunks, &rules, BlockPos::new(8, 0, 8), 0),
             personal

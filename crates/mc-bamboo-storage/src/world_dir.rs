@@ -26,6 +26,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use mc_bamboo_core::DimId;
 use mc_bamboo_data::version;
 use mc_bamboo_nbt::{Accounter, Compression, Tag, read_compressed, write_compressed};
 
@@ -110,9 +111,6 @@ pub struct WorldDir {
     root: PathBuf,
 }
 
-/// 主世界的维度目录名，官方 `LevelStorageSource.getDimensionPath`。
-const OVERWORLD: &str = "dimensions/minecraft/overworld";
-
 impl WorldDir {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -175,59 +173,77 @@ impl WorldDir {
         self.root.join("data").join(ns).join(format!("{name}.dat"))
     }
 
-    pub fn dimension_dir(&self) -> PathBuf {
-        self.root.join(OVERWORLD)
+    /// 维度目录，照官方 `DimensionType.getStorageFolder(key, 世界根)`
+    /// （`LevelStorageAccess.getDimensionPath` 转给它）：`dimensions/<命名空间>/<路径>`。
+    ///
+    /// The dimension folder, as vanilla `DimensionType.getStorageFolder(key, root)`
+    /// (which `LevelStorageAccess.getDimensionPath` delegates to).
+    pub fn dimension_dir(&self, dim: DimId) -> PathBuf {
+        self.root
+            .join("dimensions")
+            .join(dim.namespace())
+            .join(dim.path())
     }
 
-    pub fn region_dir(&self) -> PathBuf {
-        self.dimension_dir().join("region")
+    pub fn region_dir(&self, dim: DimId) -> PathBuf {
+        self.dimension_dir(dim).join("region")
     }
 
-    pub fn entities_dir(&self) -> PathBuf {
-        self.dimension_dir().join("entities")
+    pub fn entities_dir(&self, dim: DimId) -> PathBuf {
+        self.dimension_dir(dim).join("entities")
     }
 
-    pub fn poi_dir(&self) -> PathBuf {
-        self.dimension_dir().join("poi")
+    pub fn poi_dir(&self, dim: DimId) -> PathBuf {
+        self.dimension_dir(dim).join("poi")
     }
 
     /// 维度自己的 `data/minecraft/`，`chunk_tickets.dat` 和 `world_border.dat` 放这里。
     /// 官方 `ServerChunkCache` 的 `dataFolder` 是维度目录下的 `data/`，
     /// `WorldBorder.TYPE` 的 id 是 `minecraft:world_border`。
-    pub fn dimension_data_dir(&self) -> PathBuf {
-        self.dimension_dir().join("data/minecraft")
+    pub fn dimension_data_dir(&self, dim: DimId) -> PathBuf {
+        self.dimension_dir(dim).join("data/minecraft")
     }
 
-    /// 主世界的 `world_border.dat`，和官方 `forDataFileInDimension("overworld", ...)`
-    /// 一致；全局 `data/` 下的游戏规则也在同一个 `data/` 树，但边界是按维度存的。
-    /// The overworld `world_border.dat`, matching official
-    /// `forDataFileInDimension("overworld", "minecraft/world_border.dat")`.
-    pub fn world_border_dat(&self) -> PathBuf {
-        self.dimension_data_dir().join("world_border.dat")
+    /// 维度的 `world_border.dat`：官方 `ServerLevel.getWorldBorder()` 从本维度的
+    /// `SavedDataStorage` 取 `WorldBorder.TYPE`，每个维度一份。
+    /// The dimension's `world_border.dat`: vanilla takes `WorldBorder.TYPE` from the
+    /// dimension's own `SavedDataStorage`, one per dimension.
+    pub fn world_border_dat(&self, dim: DimId) -> PathBuf {
+        self.dimension_data_dir(dim).join("world_border.dat")
     }
 
-    pub fn chunk_tickets(&self) -> PathBuf {
-        self.dimension_data_dir().join("chunk_tickets.dat")
+    /// 维度的 `chunk_tickets.dat`（`TicketStorage.TYPE`）。
+    pub fn chunk_tickets(&self, dim: DimId) -> PathBuf {
+        self.dimension_data_dir(dim).join("chunk_tickets.dat")
     }
 
-    /// 主世界的 `raids.dat`。官方 `ServerLevel` 构造器从本维度的
+    /// 维度的 `raids.dat`。官方 `ServerLevel` 构造器从本维度的
     /// `getDataStorage()`（`ServerChunkCache` 的 `dataFolder`）取 `Raids.TYPE`，
     /// 所以袭击按维度存，不在全局 `data/` 下。
-    /// The overworld `raids.dat`. The official `ServerLevel` constructor takes
+    /// The dimension's `raids.dat`. The official `ServerLevel` constructor takes
     /// `Raids.TYPE` from its own `getDataStorage()` (the `ServerChunkCache`
     /// `dataFolder`), so raids are stored per dimension, not under global `data/`.
-    pub fn raids_dat(&self) -> PathBuf {
-        self.dimension_data_dir().join("raids.dat")
+    pub fn raids_dat(&self, dim: DimId) -> PathBuf {
+        self.dimension_data_dir(dim).join("raids.dat")
     }
 
-    /// 旧版 Bamboo 误写在全局 `data/minecraft/raids.dat` 的位置；只在新位置没有文件时读。
-    /// Where older Bamboo builds wrote `raids.dat` by mistake (global `data/`);
-    /// read only when the per-dimension file is absent.
+    /// 旧版 Bamboo 误写在全局 `data/minecraft/raids.dat` 的位置（那时只有主世界）；
+    /// 只在主世界的新位置没有文件时读。
+    /// Where older Bamboo builds wrote `raids.dat` by mistake (global `data/`, back
+    /// when only the overworld existed); read only when the overworld file is absent.
     pub fn legacy_raids_dat(&self) -> PathBuf {
         self.saved_data("minecraft:raids")
     }
 
-    /// 按 26.3 布局建好所有目录。可重复调用。
+    /// 按 26.3 布局建好全服的目录和主世界的维度目录。可重复调用。
+    ///
+    /// 官方每建一个 `ServerLevel` 就建它的维度目录（`ServerChunkCache` 构造器建 `data/`，
+    /// 区块存储写盘时建 `region/` 等）；别的维度等有了宿主再用
+    /// [`Self::create_dimension_layout`] 建。
+    ///
+    /// Create the global folders and the overworld's dimension folders. Vanilla
+    /// creates a dimension's folders as it builds that `ServerLevel`; the other
+    /// dimensions get theirs from [`Self::create_dimension_layout`] once hosted.
     pub fn create_layout(&self) -> io::Result<()> {
         for dir in [
             self.root.clone(),
@@ -235,10 +251,21 @@ impl WorldDir {
             self.root.join("data/minecraft"),
             self.players_data_dir(),
             self.player_advancements_dir(),
-            self.dimension_data_dir(),
-            self.region_dir(),
-            self.entities_dir(),
-            self.poi_dir(),
+        ] {
+            fs::create_dir_all(dir)?;
+        }
+        self.create_dimension_layout(DimId::Overworld)
+    }
+
+    /// 建一个维度的 `data/minecraft/`、`region/`、`entities/`、`poi/`。可重复调用。
+    ///
+    /// Create one dimension's `data/minecraft/`, `region/`, `entities/` and `poi/`.
+    pub fn create_dimension_layout(&self, dim: DimId) -> io::Result<()> {
+        for dir in [
+            self.dimension_data_dir(dim),
+            self.region_dir(dim),
+            self.entities_dir(dim),
+            self.poi_dir(dim),
         ] {
             fs::create_dir_all(dir)?;
         }
@@ -793,17 +820,17 @@ mod tests {
         let dir = WorldDir::new(&tmp.0);
         dir.create_layout().unwrap();
         assert!(dir.root().is_dir());
-        assert!(dir.region_dir().is_dir());
-        assert!(dir.entities_dir().is_dir());
-        assert!(dir.poi_dir().is_dir());
-        assert!(dir.dimension_data_dir().is_dir());
+        assert!(dir.region_dir(DimId::Overworld).is_dir());
+        assert!(dir.entities_dir(DimId::Overworld).is_dir());
+        assert!(dir.poi_dir(DimId::Overworld).is_dir());
+        assert!(dir.dimension_data_dir(DimId::Overworld).is_dir());
         assert!(dir.players_data_dir().is_dir());
         assert_eq!(
             dir.saved_data("minecraft:game_rules"),
             tmp.0.join("data/minecraft/game_rules.dat")
         );
         assert_eq!(
-            dir.chunk_tickets(),
+            dir.chunk_tickets(DimId::Overworld),
             tmp.0
                 .join("dimensions/minecraft/overworld/data/minecraft/chunk_tickets.dat")
         );
@@ -811,7 +838,7 @@ mod tests {
         // Raids are per dimension (the official `ServerLevel` constructor uses
         // its own `getDataStorage()`).
         assert_eq!(
-            dir.raids_dat(),
+            dir.raids_dat(DimId::Overworld),
             tmp.0
                 .join("dimensions/minecraft/overworld/data/minecraft/raids.dat")
         );
@@ -819,6 +846,38 @@ mod tests {
             dir.legacy_raids_dat(),
             tmp.0.join("data/minecraft/raids.dat")
         );
+    }
+
+    /// 三个维度的目录照官方 `DimensionType.getStorageFolder`；`create_layout` 只建主世界，
+    /// 别的维度由 `create_dimension_layout` 按需建。
+    #[test]
+    fn dimension_folders_follow_get_storage_folder() {
+        let tmp = TempDir::new("dimensions");
+        let dir = WorldDir::new(&tmp.0);
+        for (dim, folder) in [
+            (DimId::Overworld, "dimensions/minecraft/overworld"),
+            (DimId::Nether, "dimensions/minecraft/the_nether"),
+            (DimId::End, "dimensions/minecraft/the_end"),
+        ] {
+            assert_eq!(dir.dimension_dir(dim), tmp.0.join(folder));
+            assert_eq!(dir.region_dir(dim), tmp.0.join(folder).join("region"));
+            assert_eq!(
+                dir.world_border_dat(dim),
+                tmp.0.join(folder).join("data/minecraft/world_border.dat")
+            );
+        }
+        dir.create_layout().unwrap();
+        assert!(!dir.dimension_dir(DimId::Nether).exists());
+        dir.create_dimension_layout(DimId::Nether).unwrap();
+        for directory in [
+            dir.region_dir(DimId::Nether),
+            dir.entities_dir(DimId::Nether),
+            dir.poi_dir(DimId::Nether),
+            dir.dimension_data_dir(DimId::Nether),
+        ] {
+            assert!(directory.is_dir(), "{} 没建", directory.display());
+        }
+        assert!(!dir.dimension_dir(DimId::End).exists());
     }
 
     #[test]

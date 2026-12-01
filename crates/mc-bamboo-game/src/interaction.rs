@@ -361,6 +361,7 @@ pub(crate) fn parallel_entity_ticks(
             players,
             block_change_stamp,
             raids,
+            facts: dimension,
             ..
         } = &mut *region;
         let player_views = crate::player::player_views(&*players, &global.scoreboard);
@@ -410,6 +411,7 @@ pub(crate) fn parallel_entity_ticks(
             poi,
             tick_levels,
             facts,
+            dimension,
             open_shulker_boxes: block_entity_shapes.open_shulker_boxes,
             moving_piston_shapes: block_entity_shapes.moving_piston_shapes,
             shulker_box_shapes: block_entity_shapes.shulker_box_shapes,
