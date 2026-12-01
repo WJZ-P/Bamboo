@@ -235,6 +235,17 @@ final class CommandBlockCases {
                         + " ;; data merge block 2 -60 12 {Command:\"say hi\"}"
                         + " ;; @1 setblock 1 -60 12 redstone_block",
                 new int[][] {{2, -60, 12}}, NONE, NONE),
+        // 不是命令方块也一样：`/data merge block` 改箱子，`BlockDataAccessor.setData` 的
+        // `setChanged` 通知比较器，两刻后读数变成 1；再清空，读数回到 0。
+        // Not only command blocks: `/data merge block` on a chest, and the `setChanged` of
+        // `BlockDataAccessor.setData` notifies the comparator, which reads 1 two ticks later;
+        // emptying it brings the reading back to 0.
+        new Case("data_merge_chest_comparator", 8,
+                "setblock 2 -60 12 chest"
+                        + " ;; setblock 3 -60 12 comparator[facing=west]"
+                        + " ;; @2 data merge block 2 -60 12 {Items:[{Slot:0b,id:\"minecraft:stone\",count:64}]}"
+                        + " ;; @5 data merge block 2 -60 12 {Items:[]}",
+                NONE, new int[][] {{3, -60, 12}}, new int[][] {{3, -60, 12}}),
     };
 
     static void run(Writer out, ExecuteOracle.Official official) throws Exception {

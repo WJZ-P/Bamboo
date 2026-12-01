@@ -201,7 +201,10 @@ pub(crate) fn apply_convert(
         if from.mob_type == MobType::Hoglin && to == MobType::Zoglin {
             let _ = living::add_effect(
                 mob,
-                super::effects::EffectInstance::new(mc_bamboo_data::registries::mob_effect::NAUSEA, 200),
+                super::effects::EffectInstance::new(
+                    mc_bamboo_data::registries::mob_effect::NAUSEA,
+                    200,
+                ),
             );
         }
     });

@@ -512,6 +512,27 @@ impl<'a> FeatureWorld<'a> {
         self.set_block_inner(x, y, z, state, flags & UPDATE_KNOWN_SHAPE == 0)
     }
 
+    /// `level.destroyBlock(pos, true)`：不是空气时（掉落物、破坏粒子，再换成这一格的流体方块，
+    /// 标志 3、更新上限 512）。只有种下型巨型菌这类骨粉地物用它，实时世界当场跑；生成期到不了，
+    /// 这里只把方块换成流体方块，不掉东西。返回是否换掉了。
+    ///
+    /// `level.destroyBlock(pos, true)`: unless the cell is air, drop the block's loot, show the
+    /// break particles, then put the cell's fluid block there (flags 3, update limit 512).
+    /// Only bone-meal features such as planted huge fungi use it, run on the spot by a live
+    /// level; generation never gets here, so this only swaps in the fluid block without
+    /// drops. Returns whether the cell changed.
+    pub fn destroy_block(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if let Some(live) = &mut self.live {
+            return live.destroy_block(x, y, z);
+        }
+        let state = self.get_block(x, y, z);
+        if state_facts(state) & facts::AIR != 0 {
+            return false;
+        }
+        let fluid = mc_bamboo_blocks::BlockState(state).fluid().legacy_block().0;
+        self.set_block_flags(x, y, z, fluid, LIVE_DEFAULT_FLAGS)
+    }
+
     /// `level.scheduleTick(pos, block, delay)`。生成期的计划刻记在 `ProtoChunk` 里，这里不保存；
     /// 实时世界真的排上。
     ///

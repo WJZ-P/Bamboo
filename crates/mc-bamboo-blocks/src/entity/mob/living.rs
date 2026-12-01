@@ -738,16 +738,22 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     mob.was_eye_in_water = eye_in_fluid(mob, fluid_tags::WATER);
     motion::update_fluid_interaction(me, mob, ctx.blocks());
     if me.remaining_fire_ticks > 0 {
-        if me.remaining_fire_ticks % 20 == 0 && !is_in_lava(me, mob) {
-            hurt_server(
-                me,
-                mob,
-                ctx,
-                DamageSource::environment(DamageKind::OnFire),
-                1.0,
-            );
+        // `Entity.baseTick`：防火的类型直接 `clearFire()`，不掉血也不倒数。
+        // `Entity.baseTick`: a fire-immune type just `clearFire()`s, no damage or countdown.
+        if mob.mob_type.fire_immune() {
+            me.remaining_fire_ticks = 0;
+        } else {
+            if me.remaining_fire_ticks % 20 == 0 && !is_in_lava(me, mob) {
+                hurt_server(
+                    me,
+                    mob,
+                    ctx,
+                    DamageSource::environment(DamageKind::OnFire),
+                    1.0,
+                );
+            }
+            me.remaining_fire_ticks -= 1;
         }
-        me.remaining_fire_ticks -= 1;
     }
     if is_in_lava(me, mob) {
         me.fall_distance *= 0.5;
@@ -1530,6 +1536,11 @@ fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Thrott
     if mob.mob_type == super::MobType::Wither {
         super::wither::ai_step_flight(me, mob, ctx);
     }
+    // `Blaze.aiStep`：下落减速在 `super.aiStep()` 之前。
+    // `Blaze.aiStep`: the fall damping runs before `super.aiStep()`.
+    if mob.mob_type == super::MobType::Blaze {
+        super::blaze::ai_step_before(me);
+    }
     animal_ai_step(me, mob, ctx, plan);
     // `WitherBoss.aiStep`：两个侧头朝各自目标转，在 `super.aiStep()` 之后。
     // `WitherBoss.aiStep`: the two side heads turn towards their targets after `super.aiStep()`.
@@ -1605,7 +1616,13 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         let view = ctx.blocks();
         let eye = BlockPos::containing(Vec3::new(me.position.x, eye_y(me, mob), me.position.z));
         let raw = view.max_local_raw_brightness(eye, view.sky_darken()) as f32 / 15.0;
-        let magic = raw / (4.0 - 3.0 * raw);
+        // `Blaze.getLightLevelDependentMagicValue()` 覆写成恒 1。
+        // `Blaze.getLightLevelDependentMagicValue()` is overridden to always be 1.
+        let magic = if mob.mob_type == super::MobType::Blaze {
+            super::blaze::LIGHT_LEVEL_DEPENDENT_MAGIC_VALUE
+        } else {
+            raw / (4.0 - 3.0 * raw)
+        };
         // `Raider.updateNoActionTime` 覆写成无条件加 2，不看亮度。
         // `Raider.updateNoActionTime` overrides it to an unconditional +2.
         if magic > 0.5 || mob.mob_type.is_raider() {
@@ -1760,6 +1777,10 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                     as f32,
             );
             super::happy_ghast::travel_flying(me, mob, ctx, input, speed);
+        } else if mob.mob_type == super::MobType::Ghast {
+            // `Ghast.travel`：`travelFlying(input, 0.02F)`，没有重力。
+            // `Ghast.travel`: `travelFlying(input, 0.02F)` without gravity.
+            super::ghast::travel(me, mob, ctx, input);
         } else {
             travel(me, mob, ctx, input);
         }
@@ -1790,12 +1811,22 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         }
     }
     if me.tick_count % 40 == 0 && mob.ticks_frozen >= 140 && can_freeze {
+        // `#freeze_hurts_extra_types`（炽足兽、烈焰人、岩浆怪）每次冻伤 5 点。
+        // `#freeze_hurts_extra_types` (striders, blazes, magma cubes) take 5 per hit.
+        let amount = if mob
+            .mob_type
+            .in_entity_tag("minecraft:freeze_hurts_extra_types")
+        {
+            5.0
+        } else {
+            1.0
+        };
         hurt_server(
             me,
             mob,
             ctx,
             DamageSource::environment(DamageKind::Freeze),
-            1.0,
+            amount,
         );
     }
     {
@@ -1844,7 +1875,12 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             );
         }
     }
-    if mob.mob_type == super::MobType::Enderman {
+    // 末影人和烈焰人都是 `isSensitiveToWater`：同一条 `isInWaterOrRain` 溺水伤害。
+    // Endermen and blazes are both `isSensitiveToWater`: the same `isInWaterOrRain` drown.
+    if matches!(
+        mob.mob_type,
+        super::MobType::Enderman | super::MobType::Blaze
+    ) {
         super::enderman::hurt_if_wet(me, mob, ctx);
     }
     // `Mob.aiStep` 在 `LivingEntity.aiStep` 之后跑 `BURN_IN_DAYLIGHT` → `burnUndead()`。
@@ -2285,6 +2321,11 @@ fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     if mob.mob_type == super::MobType::Wither {
         super::wither::custom_server_ai_step(me, mob, ctx);
     }
+    // `Blaze.customServerAiStep`：悬浮高度差和往上提，每刻都跑。
+    // `Blaze.customServerAiStep`: the hover offset and the lift, every tick.
+    if mob.mob_type == super::MobType::Blaze {
+        super::blaze::custom_server_ai_step(me, mob, ctx);
+    }
     // `Hoglin.customServerAiStep` 的僵尸化计数每刻都跑；它没有调父类，所以也没有
     // `Animal.customServerAiStep` 那一句。
     // The zombification count of `Hoglin.customServerAiStep` runs every tick; it does not
@@ -2382,6 +2423,11 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         if !mob.anger.is_angry(ctx.blocks().game_time()) {
             look_control_tick_with(me, mob, !mob.bee.pollinating);
         }
+    } else if mob.mob_type == super::MobType::Ghast {
+        // `GhastMoveControl(this, false, () -> false)` 和缺省的 `LookControl`。
+        // `GhastMoveControl(this, false, () -> false)` and the default `LookControl`.
+        super::ghast::move_control_tick(me, mob, ctx.blocks());
+        look_control_tick(me, mob);
     } else if mob.mob_type == super::MobType::HappyGhast {
         move_control_tick(me, mob, ctx.blocks());
         if mob.is_baby() {
@@ -3004,7 +3050,9 @@ pub(in crate::entity) fn is_climbing(
     if kind.climbs_walls() {
         return climbing_walls;
     }
-    if kind.is_equine() || kind == super::MobType::Phantom {
+    // `Ghast.onClimbable()` 恒假。
+    // `Ghast.onClimbable()` is always false.
+    if kind.is_equine() || matches!(kind, super::MobType::Phantom | super::MobType::Ghast) {
         return false;
     }
     let state = view.block_state(pos);
@@ -3614,6 +3662,19 @@ pub(crate) fn hurt_server(
     if mob.mob_type == super::MobType::IronGolem {
         return super::iron_golem::hurt_server(me, mob, ctx, source, amount);
     }
+    // `Ghast.hurtServer`：玩家打回来的大火球直接 `super.hurtServer(1000)`，结果一律当真。
+    // `Ghast.hurtServer`: a fireball a player knocked back calls `super.hurtServer(1000)`
+    // and always reports a hit.
+    if mob.mob_type == super::MobType::Ghast && super::ghast::is_reflected_fireball(&source) {
+        living_hurt_server(
+            me,
+            mob,
+            ctx,
+            source,
+            super::ghast::REFLECTED_FIREBALL_DAMAGE,
+        );
+        return true;
+    }
     // `Silverfish.hurtServer`：无敌判定之后先唤醒附近虫蚀方块里的同伴。
     // `Silverfish.hurtServer`: after the invulnerability check, wake nearby friends.
     if mob.mob_type == super::MobType::Silverfish && !is_invulnerable_to(me, mob, &source) {
@@ -3664,17 +3725,40 @@ pub(crate) fn hurt_server(
 /// The modelled part of `isInvulnerableTo`: removed, or invulnerable to a source that
 /// does not bypass it.
 pub(super) fn is_invulnerable_to(me: &Entity, mob: &Mob, source: &DamageSource) -> bool {
+    // `Ghast.isInvulnerableTo`：反弹火球只看 `isInvulnerable()`，不走 `Mob.isInvulnerableTo`
+    // （所以防火也挡不住它）。
+    // `Ghast.isInvulnerableTo`: a reflected fireball only checks `isInvulnerable()` and skips
+    // `Mob.isInvulnerableTo` (so fire immunity does not stop it).
+    if mob.mob_type == super::MobType::Ghast && super::ghast::is_reflected_fireball(source) {
+        return mob.invulnerable && !source.kind.bypasses_invulnerability();
+    }
     // `Warden.isInvulnerableTo`：钻出 / 钻入时，除 `BYPASSES_INVULNERABILITY` 外一律无敌。
     // `Warden.isInvulnerableTo`: invulnerable while emerging or digging, except for
     // damage tagged `BYPASSES_INVULNERABILITY`.
     let digging_invulnerable = mob.mob_type == super::MobType::Warden
         && mob.warden.pose.is_digging_or_emerging()
         && !source.kind.bypasses_invulnerability();
+    // `Entity.isInvulnerableToBase`：防火的类型不吃 `#is_fire` 的伤害。
+    // `Entity.isInvulnerableToBase`: fire-immune types ignore `#is_fire` damage.
+    let fire_immune = source.kind.is_fire() && mob.mob_type.fire_immune();
     me.removed
         || digging_invulnerable
+        || fire_immune
         || ((mob.invulnerable || mob.invulnerable_time > 0)
             && !source.kind.bypasses_invulnerability()
             && !source.creative_player)
+}
+
+/// `Entity.isOnFire()` 的服务端：防火的类型恒假，烈焰人看自己的蓄力位
+/// （`Blaze.isOnFire` 覆写成 `isCharged`），其余看剩余着火刻数。
+///
+/// Server-side `Entity.isOnFire()`: always false for fire-immune types, the charge bit
+/// for blazes (`Blaze.isOnFire` returns `isCharged`), the remaining fire ticks otherwise.
+pub(crate) fn is_on_fire(remaining_fire_ticks: i32, mob: &Mob) -> bool {
+    if mob.mob_type == super::MobType::Blaze {
+        return mob.blaze.charged;
+    }
+    !mob.mob_type.fire_immune() && remaining_fire_ticks > 0
 }
 
 /// `LivingEntity.hurtServer`。
@@ -4345,9 +4429,39 @@ fn award_kill_score(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source:
             blow,
             victim: mob.mob_type.entity_type(),
             victim_uuid: mob.uuid,
+            killing_blow: killing_blow(source),
         },
         me,
     );
+}
+
+/// 致命一击的 `DamageSource` 摘要：伤害类型名，直接实体和造成者的类型，`isDirect()`。
+/// 直接实体是正在落地的投射物时用伤害来源带的类型；近战时直接实体就是造成者。
+///
+/// A summary of the killing blow's `DamageSource`: the damage type name, the direct and
+/// causing entity types and `isDirect()`. A landing projectile supplies its own type; in
+/// melee the direct entity is the cause.
+fn killing_blow(source: &DamageSource) -> crate::KillingBlow {
+    use mc_bamboo_data::registries::entity_type;
+    let source_type = if source.attacker.is_none() {
+        None
+    } else if source.attacker_is_player {
+        Some(entity_type::PLAYER)
+    } else {
+        source.attacker_type
+    };
+    let is_direct = source.direct == source.attacker;
+    let direct_type = source.direct_type.or_else(|| {
+        (source.direct.is_some() && is_direct)
+            .then_some(source_type)
+            .flatten()
+    });
+    crate::KillingBlow {
+        damage_type: source.kind.name(),
+        direct_type,
+        source_type,
+        is_direct,
+    }
 }
 
 fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
@@ -4493,9 +4607,15 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         }
         return;
     }
-    // 幻翼不是 `Monster`，但经验是构造函数里固定的 5，走下面怪物那一支。
-    // Phantoms are not `Monster`s, yet their fixed 5 experience takes the monster branch.
-    if !mob.mob_type.is_monster() && mob.mob_type != super::MobType::Phantom {
+    // 幻翼和恶魂不是 `Monster`，但经验是构造函数里固定的 5，走下面怪物那一支。
+    // Phantoms and ghasts are not `Monster`s, yet their fixed 5 experience takes the
+    // monster branch.
+    if !mob.mob_type.is_monster()
+        && !matches!(
+            mob.mob_type,
+            super::MobType::Phantom | super::MobType::Ghast
+        )
+    {
         mob.events.push(MobEvent::Death);
         // `Tadpole.shouldDropExperience` 为假：不掉经验，也不取那次随机数。蝙蝠的
         // `xpReward` 是 0，`Mob.getBaseExperienceReward` 不取随机数。

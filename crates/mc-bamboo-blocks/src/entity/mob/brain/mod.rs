@@ -1208,8 +1208,10 @@ mod tests {
         use crate::entity::mob::brain::memory::{Memories, MemoryValue};
         // 破甲附魔给 `DamageSource` 加了 `armor_effectiveness` 字段，`MemoryValue::Damage`
         // 内联这份伤害源，所以它跟着涨 8 字节（184 → 192）；盾牌再加破盾秒数和穿透箭
-        // 标志，又涨 8 字节（192 → 200）。`Memories` / `Brain` 的值都装箱，不受影响。
-        assert_eq!(std::mem::size_of::<MemoryValue>(), 200);
+        // 标志，又涨 8 字节（192 → 200）；恶魂认反弹火球要直接实体的类型（`direct_type`），
+        // 再涨 8 字节（200 → 208）。`Memories` / `Brain` 的值都装箱，不受影响。
+        // The ghast's reflected-fireball check adds the direct entity type (200 → 208).
+        assert_eq!(std::mem::size_of::<MemoryValue>(), 208);
         assert_eq!(std::mem::size_of::<Memories>(), 1504);
         assert_eq!(std::mem::size_of::<Brain>(), 1648);
         assert_eq!(std::mem::size_of::<Node>(), 160);

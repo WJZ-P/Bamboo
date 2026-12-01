@@ -195,6 +195,9 @@ fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
         // `passengerAttachments(1.49375F)` from `EntityTypes.HOGLIN` / `ZOGLIN`.
         MobType::Hoglin | MobType::Zoglin if mob.baby => (0.0, 0.875, 0.0),
         MobType::Hoglin | MobType::Zoglin => (0.0, f64::from(1.493_75_f32), 0.0),
+        // `EntityTypes.GHAST` 的 `passengerAttachments(4.0625F)`。
+        // `EntityTypes.GHAST` registers `passengerAttachments(4.0625F)`.
+        MobType::Ghast => (0.0, 4.0625, 0.0),
         _ => (0.0, f64::from(height), 0.0),
     };
     // 除骆驼外，已建模的载具都只有一个附着点，`getClamped` 恒取 0 号。
