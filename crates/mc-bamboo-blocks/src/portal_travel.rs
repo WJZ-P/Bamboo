@@ -9,7 +9,7 @@
 
 use mc_bamboo_core::{Axis, BlockPos, Vec3};
 
-use crate::world_border::WorldBorder;
+use crate::{state::BlockState, world_border::WorldBorder};
 
 /// 实体在换维度冷却上属于哪一类（官方 `getDimensionChangingDelay` 的各个覆盖）。
 ///
@@ -387,11 +387,7 @@ pub fn relative_position(
 /// position times the scale, clamped with the target's border
 /// (`clampToBounds` clamps x and z only; y is floored as is).
 pub fn scaled_target(pos: Vec3, scale: f64, border: &WorldBorder) -> BlockPos {
-    // `1.0E-5F` 转成 double。 / `1.0E-5F` widened to double.
-    let margin = f64::from(1.0e-5_f32);
-    let x = (pos.x * scale).clamp(border.min_x(), border.max_x() - margin);
-    let z = (pos.z * scale).clamp(border.min_z(), border.max_z() - margin);
-    BlockPos::containing(Vec3::new(x, pos.y, z))
+    border.clamp_to_bounds(Vec3::new(pos.x * scale, pos.y, pos.z * scale))
 }
 
 /// `NetherPortalBlock.createDimensionTransition` 在 `findCollisionFreePosition` 之前的那部分：
@@ -424,6 +420,222 @@ pub fn exit_position(
         f64::from(corner.z) + if x_axis { across } else { along },
     );
     (pos, yaw)
+}
+
+/// `PortalForcer.createPortal` 读的目标维度：方块、`MOTION_BLOCKING` 高度图、高度范围和边界。
+///
+/// What `PortalForcer.createPortal` reads from the target dimension.
+pub trait PortalLevel {
+    fn block_state(&self, pos: BlockPos) -> BlockState;
+    /// `getHeight(MOTION_BLOCKING, x, z)`：最高的挡移动方块上面那一格的 y。
+    fn motion_blocking_height(&self, x: i32, z: i32) -> i32;
+    fn min_y(&self) -> i32;
+    /// `getMaxY()`：最高一格的 y。 / The top cell's y.
+    fn max_y(&self) -> i32;
+    fn logical_height(&self) -> i32;
+    fn border(&self) -> &WorldBorder;
+}
+
+/// 建门要写的一格：`update` 为真是 `setBlockAndUpdate`，否则是标志 18 的 `setBlock`。
+///
+/// One cell the portal writes: `setBlockAndUpdate` when `update`, otherwise
+/// `setBlock` with flags 18.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortalWrite {
+    pub pos: BlockPos,
+    pub state: BlockState,
+    pub update: bool,
+}
+
+/// `BlockPos.spiralAround(center, radius, first, second)`：从中心开始的方形螺旋。
+fn spiral_around(
+    center: BlockPos,
+    radius: i32,
+    first: (i32, i32),
+    second: (i32, i32),
+) -> Vec<BlockPos> {
+    let directions = [first, second, (-first.0, -first.1), (-second.0, -second.1)];
+    let mut last = center.offset(second.0, 0, second.1);
+    let legs = 4 * radius;
+    let (mut leg, mut leg_size, mut leg_index) = (-1i32, 0i32, 0i32);
+    let mut out = Vec::with_capacity(((2 * radius + 1) * (2 * radius + 1)) as usize);
+    loop {
+        let (dx, dz) = directions[((leg + 4) % 4) as usize];
+        last = last.offset(dx, 0, dz);
+        if leg_index >= leg_size {
+            if leg >= legs {
+                return out;
+            }
+            leg += 1;
+            leg_index = 0;
+            leg_size = leg / 2 + 1;
+        }
+        leg_index += 1;
+        out.push(last);
+    }
+}
+
+/// `canPortalReplaceBlock`：可替换且没有流体。
+fn can_replace(level: &impl PortalLevel, pos: BlockPos) -> bool {
+    let state = level.block_state(pos);
+    state.is_replaceable() && state.fluid().is_empty()
+}
+
+/// `canHostFrame`：以 `pos` 为门底左角，沿 `step`、偏 `offset` 格的 4 × 5 框架位置下面实心、上面能放。
+fn can_host_frame(level: &impl PortalLevel, pos: BlockPos, step: (i32, i32), offset: i32) -> bool {
+    // `getClockWise`：东 → 南，南 → 西。 / East → south, south → west.
+    let side = (-step.1, step.0);
+    for along in -1..3 {
+        for up in -1..4 {
+            let at = pos.offset(
+                step.0 * along + side.0 * offset,
+                up,
+                step.1 * along + side.1 * offset,
+            );
+            if up < 0 && !level.block_state(at).is_solid() {
+                return false;
+            }
+            if up >= 0 && !can_replace(level, at) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// `PortalForcer.createPortal(pos, axis)`：找建门的位置，返回要写的格子（按官方的先后）和门的矩形；
+/// 找不到也放不下平台时 `None`（官方日志 `Unable to create a portal`）。只读不写，调用方照顺序写。
+///
+/// `PortalForcer.createPortal(pos, axis)`: find where to build, returning
+/// the cells to write (in vanilla order) and the portal rectangle; `None`
+/// when no spot fits and the platform fallback is out of range. Reads only;
+/// the caller writes in order.
+pub fn create_portal(
+    level: &impl PortalLevel,
+    pos: BlockPos,
+    axis: Axis,
+) -> Option<(Vec<PortalWrite>, FoundRectangle)> {
+    // `Direction.get(POSITIVE, axis)`：X → 东，Z → 南。 / X → east, Z → south.
+    let step = if axis == Axis::X { (1, 0) } else { (0, 1) };
+    let border = level.border();
+    let min_y = level.min_y();
+    let top = level.max_y().min(min_y + level.logical_height() - 1);
+    let (mut best, mut best_at) = (-1.0f64, None::<BlockPos>);
+    let (mut fallback, mut fallback_at) = (-1.0f64, None::<BlockPos>);
+    for column in spiral_around(pos, 16, (1, 0), (0, 1)) {
+        let height = top.min(level.motion_blocking_height(column.x, column.z));
+        if !border.is_within_bounds_pos(column)
+            || !border.is_within_bounds_pos(column.offset(step.0, 0, step.1))
+        {
+            continue;
+        }
+        let mut y = height;
+        while y >= min_y {
+            let at = BlockPos::new(column.x, y, column.z);
+            if can_replace(level, at) {
+                let start = y;
+                while y > min_y && can_replace(level, BlockPos::new(column.x, y - 1, column.z)) {
+                    y -= 1;
+                }
+                let depth = start - y;
+                if y + 4 <= top && !(depth > 0 && depth < 3) {
+                    let at = BlockPos::new(column.x, y, column.z);
+                    if can_host_frame(level, at, step, 0) {
+                        let distance = distance_sqr(pos, at);
+                        if can_host_frame(level, at, step, -1)
+                            && can_host_frame(level, at, step, 1)
+                            && (best == -1.0 || best > distance)
+                        {
+                            best = distance;
+                            best_at = Some(at);
+                        }
+                        if best == -1.0 && (fallback == -1.0 || fallback > distance) {
+                            fallback = distance;
+                            fallback_at = Some(at);
+                        }
+                    }
+                }
+            }
+            y -= 1;
+        }
+    }
+    if best == -1.0 && fallback != -1.0 {
+        best_at = fallback_at;
+        best = fallback;
+    }
+    let mut writes = Vec::new();
+    let base = if best == -1.0 {
+        let low = (min_y + 1).max(70);
+        let high = top - 9;
+        if high < low {
+            return None;
+        }
+        let at = BlockPos::new(pos.x - step.0, pos.y.clamp(low, high), pos.z - step.1);
+        let at =
+            border.clamp_to_bounds(Vec3::new(f64::from(at.x), f64::from(at.y), f64::from(at.z)));
+        let side = (-step.1, step.0);
+        for across in -1..2 {
+            for along in 0..2 {
+                for up in -1..3 {
+                    let state = if up < 0 {
+                        mc_bamboo_data::blocks::OBSIDIAN
+                    } else {
+                        mc_bamboo_data::blocks::AIR
+                    };
+                    writes.push(PortalWrite {
+                        pos: at.offset(
+                            along * step.0 + across * side.0,
+                            up,
+                            along * step.1 + across * side.1,
+                        ),
+                        state: BlockState(state),
+                        update: true,
+                    });
+                }
+            }
+        }
+        at
+    } else {
+        best_at?
+    };
+    for along in -1..3 {
+        for up in -1..4 {
+            if along == -1 || along == 2 || up == -1 || up == 3 {
+                writes.push(PortalWrite {
+                    pos: base.offset(along * step.0, up, along * step.1),
+                    state: BlockState(mc_bamboo_data::blocks::OBSIDIAN),
+                    update: true,
+                });
+            }
+        }
+    }
+    let portal =
+        BlockState(mc_bamboo_data::blocks::NETHER_PORTAL).with(crate::state::HORIZONTAL_AXIS, axis);
+    for along in 0..2 {
+        for up in 0..3 {
+            writes.push(PortalWrite {
+                pos: base.offset(along * step.0, up, along * step.1),
+                state: portal,
+                update: false,
+            });
+        }
+    }
+    Some((
+        writes,
+        FoundRectangle {
+            min_corner: base,
+            axis1_size: 2,
+            axis2_size: 3,
+        },
+    ))
+}
+
+/// `Vec3i.distSqr`。
+fn distance_sqr(a: BlockPos, b: BlockPos) -> f64 {
+    let dx = f64::from(a.x - b.x);
+    let dy = f64::from(a.y - b.y);
+    let dz = f64::from(a.z - b.z);
+    dx * dx + dy * dy + dz * dz
 }
 
 #[cfg(test)]
@@ -565,5 +777,71 @@ mod tests {
             largest_rectangle_around(BlockPos::new(1, 0, 0), Axis::X, 21, Axis::Y, 21, inside);
         assert_eq!(rect.min_corner, BlockPos::new(0, 0, 0));
         assert_eq!((rect.axis1_size, rect.axis2_size), (3, 2));
+    }
+
+    #[test]
+    fn the_spiral_covers_the_square_from_the_centre() {
+        let cells = spiral_around(BlockPos::new(0, 5, 0), 1, (1, 0), (0, 1));
+        let expected: Vec<BlockPos> = [
+            (0, 0),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+        ]
+        .into_iter()
+        .map(|(x, z)| BlockPos::new(x, 5, z))
+        .collect();
+        assert_eq!(cells, expected);
+        assert_eq!(
+            spiral_around(BlockPos::new(0, 0, 0), 16, (1, 0), (0, 1)).len(),
+            33 * 33
+        );
+    }
+
+    struct Flat(WorldBorder);
+
+    impl PortalLevel for Flat {
+        fn block_state(&self, pos: BlockPos) -> BlockState {
+            BlockState(if pos.y < 64 {
+                mc_bamboo_data::blocks::STONE
+            } else {
+                mc_bamboo_data::blocks::AIR
+            })
+        }
+        fn motion_blocking_height(&self, _x: i32, _z: i32) -> i32 {
+            64
+        }
+        fn min_y(&self) -> i32 {
+            -64
+        }
+        fn max_y(&self) -> i32 {
+            319
+        }
+        fn logical_height(&self) -> i32 {
+            384
+        }
+        fn border(&self) -> &WorldBorder {
+            &self.0
+        }
+    }
+
+    #[test]
+    fn a_portal_on_flat_ground_stands_on_the_target() {
+        let level = Flat(WorldBorder::default());
+        let (writes, rect) =
+            create_portal(&level, BlockPos::new(3, 64, 7), Axis::Z).expect("有地方");
+        assert_eq!(rect.min_corner, BlockPos::new(3, 64, 7));
+        assert_eq!((rect.axis1_size, rect.axis2_size), (2, 3));
+        assert_eq!(writes.len(), 20);
+        assert_eq!(writes.iter().filter(|write| !write.update).count(), 6);
+        assert_eq!(
+            writes.last().map(|write| write.pos),
+            Some(BlockPos::new(3, 66, 8))
+        );
     }
 }
