@@ -18,7 +18,10 @@ use crate::{
         ctx::{BlockView, Command, EntityCtx},
         item::{apply_current, flow_vector, fluid_box},
         landing,
-        physics::{for_each_block_intersected_between, offset_along, sweep_movement, world_boxes},
+        physics::{
+            for_each_block_intersected_between, offset_along, sweep_movement_with_colliders,
+            world_boxes,
+        },
         with_axis,
     },
     shape,
@@ -58,9 +61,12 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
         me.stuck_speed_multiplier = Vec3::default();
         me.delta = Vec3::default();
     }
+    // 潜影贝是硬碰撞体：`Entity.collide` 把扫过范围里的潜影贝碰撞箱和方块一起算。
+    // Shulkers are hard colliders: `Entity.collide` adds their boxes in the swept area.
+    let colliders = super::shulker::movement_colliders(ctx, me.id, me.bounding_box(), delta);
     let collided = {
         let view = ctx.blocks();
-        sweep_movement(
+        sweep_movement_with_colliders(
             delta,
             me.bounding_box(),
             living::max_up_step(mob),
@@ -71,7 +77,7 @@ pub(crate) fn move_living(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
                 piston_at: |pos| view.moving_piston_shape(pos),
                 shulker_at: |pos| view.shulker_box_shape(pos),
             },
-            &view.world_border(),
+            (&view.world_border(), &colliders),
         )
     };
     let length = collided.length_sqr();

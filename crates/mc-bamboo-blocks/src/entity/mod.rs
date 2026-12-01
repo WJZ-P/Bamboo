@@ -29,6 +29,7 @@ pub mod raid;
 pub mod random;
 pub mod riding;
 pub mod shoulder;
+pub mod shulker_bullet;
 pub mod small_fireball;
 pub mod spit;
 pub mod splash_potion;
@@ -311,6 +312,10 @@ pub enum EntityKind {
     ///
     /// A wither skull, vanilla `WitherSkull` (normal / dangerous).
     WitherSkull(Box<wither_skull::WitherSkull>),
+    /// 潜影弹，`ShulkerBullet`。
+    ///
+    /// A shulker bullet, vanilla `ShulkerBullet`.
+    ShulkerBullet(Box<shulker_bullet::ShulkerBullet>),
     /// 烟花火箭，`FireworkRocketEntity`。
     ///
     /// A firework rocket, vanilla `FireworkRocketEntity`.
@@ -362,6 +367,7 @@ impl EntityKind {
             }
             Self::WindCharge(charge) => charge.variant.entity_type(),
             Self::WitherSkull(_) => mc_bamboo_data::registries::entity_type::WITHER_SKULL,
+            Self::ShulkerBullet(_) => mc_bamboo_data::registries::entity_type::SHULKER_BULLET,
             Self::FireworkRocket(_) => mc_bamboo_data::registries::entity_type::FIREWORK_ROCKET,
             Self::FishingHook(_) => mc_bamboo_data::registries::entity_type::FISHING_BOBBER,
             Self::EyeOfEnder(_) => mc_bamboo_data::registries::entity_type::EYE_OF_ENDER,
@@ -384,6 +390,19 @@ impl EntityKind {
         }
         let facts = &entity_types::FACTS[self.entity_type() as usize];
         (facts.width, facts.height)
+    }
+
+    /// 不按尺寸算碰撞箱的种类：潜影贝的（张开方向，物理开合量）。
+    ///
+    /// Kinds whose box is not the dimensions box: the shulker's (opening
+    /// direction, physical peek).
+    pub fn box_override(&self) -> Option<(mc_bamboo_core::Direction, f32)> {
+        match self {
+            Self::Mob(mob) if mob.mob_type == mob::MobType::Shulker => {
+                Some(mob.shulker.box_override())
+            }
+            _ => None,
+        }
     }
 
     pub fn mob(&self) -> Option<&mob::Mob> {
@@ -425,6 +444,13 @@ pub struct Entity {
     ///
     /// The (width, height) of `Entity.dimensions`; stored because mobs change size.
     pub dimensions: (f32, f32),
+    /// 碰撞箱不按尺寸算的实体：潜影贝的（张开方向，物理开合量），见
+    /// [`mob::shulker::progress_aabb`]。和 `dimensions` 一样存在实体上，拼回来时按 `kind` 重算。
+    ///
+    /// A bounding box not derived from the dimensions: the shulker's (opening
+    /// direction, physical peek), see [`mob::shulker::progress_aabb`]. Stored like
+    /// `dimensions` and recomputed from `kind` when the halves are joined.
+    pub box_override: Option<(mc_bamboo_core::Direction, f32)>,
     pub position: Vec3,
     pub delta: Vec3,
     /// 上一 tick 的位置，官方的 `xo`、`yo`、`zo`。
@@ -491,10 +517,12 @@ impl Entity {
     /// 新建一个实体。ID 在 [`Entities::spawn`] 里分配。
     pub fn new(kind: EntityKind, position: Vec3) -> Self {
         let dimensions = kind.dimensions();
+        let box_override = kind.box_override();
         Self {
             id: 0,
             kind,
             dimensions,
+            box_override,
             position,
             delta: Vec3::default(),
             old_position: position,
@@ -649,6 +677,7 @@ impl Entity {
             }
             EntityKind::WindCharge(_) => wind_charge::tick(self, ctx),
             EntityKind::WitherSkull(_) => wither_skull::tick(self, ctx),
+            EntityKind::ShulkerBullet(_) => shulker_bullet::tick(self, ctx),
             EntityKind::FireworkRocket(_) => firework_rocket::tick(self, ctx),
             EntityKind::FishingHook(_) => fishing_hook::tick(self, ctx),
             EntityKind::EyeOfEnder(_) => eye_of_ender::tick(self, ctx),

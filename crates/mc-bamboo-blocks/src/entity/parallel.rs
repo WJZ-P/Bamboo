@@ -891,6 +891,10 @@ impl EntityCtx for ParallelCtx<'_> {
             });
     }
 
+    fn any_hard_colliders(&self) -> bool {
+        self.shared.entities.has_hard_colliders()
+    }
+
     fn emit(&mut self, command: Command, _me: &mut Entity) {
         self.commands.push(command);
     }

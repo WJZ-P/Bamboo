@@ -90,6 +90,12 @@ pub(crate) fn with_mob<R>(
 
 fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: ThrottlePlan) {
     timing::span!(Other);
+    // `Shulker.getDeltaMovement()` 恒为 0：别人塞进来的速度（爆炸、风弹）一概不算。
+    // `Shulker.getDeltaMovement()` is always zero: velocity pushed in by others
+    // (explosions, wind charges) never counts.
+    if mob.mob_type == super::MobType::Shulker {
+        me.delta = Vec3::default();
+    }
     // `Silverfish.tick` / `Endermite.tick` 在 `super.tick()` 之前把身体朝向设成头朝向。
     // `Silverfish.tick` / `Endermite.tick` set the body rotation before `super.tick()`.
     if matches!(
@@ -379,6 +385,14 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
             super::vex::tick_after(me, mob, ctx);
         } else {
             mob.no_physics = false;
+        }
+    }
+    // `Shulker.tick` 在 `super.tick()` 之后：贴面检查和开合。速度恒为 0。
+    // `Shulker.tick` after `super.tick()`: the face check and the lid. Velocity stays 0.
+    if mob.mob_type == super::MobType::Shulker {
+        me.delta = Vec3::default();
+        if !me.removed {
+            super::shulker::tick_after(me, mob, ctx);
         }
     }
 }
@@ -985,6 +999,14 @@ fn ambient_voice(me: &Entity, mob: &Mob) -> Option<&'static str> {
 /// Ambient, hurt and death sounds: equines by kind and age, others by type,
 /// cows by their sound variant.
 fn voice_of(mob: &Mob, voice: Voice, in_water: bool) -> &'static str {
+    // `Shulker.getHurtSound`：关着时是 `SHULKER_HURT_CLOSED`。
+    // `Shulker.getHurtSound`: `SHULKER_HURT_CLOSED` while shut.
+    if mob.mob_type == super::MobType::Shulker
+        && matches!(voice, Voice::Hurt)
+        && mob.shulker.is_closed()
+    {
+        return "minecraft:entity.shulker.hurt_closed";
+    }
     // 铜傀儡的受伤 / 死亡音按氧化等级换，环境音恒无。
     // A copper golem's hurt / death sounds depend on its oxidation stage; no ambient.
     if mob.mob_type == super::MobType::CopperGolem {
@@ -1251,6 +1273,11 @@ pub(crate) fn play_ambient_sound(me: &mut Entity, mob: &mut Mob) {
         && (mob.warden.pose == super::warden::WardenPose::Roaring
             || mob.warden.pose.is_digging_or_emerging())
     {
+        return;
+    }
+    // `Shulker.playAmbientSound`：关着时整个跳过，不取音高。
+    // `Shulker.playAmbientSound`: skipped entirely while shut, drawing no pitch.
+    if mob.mob_type == super::MobType::Shulker && mob.shulker.is_closed() {
         return;
     }
     if mob.mob_type == super::MobType::Breeze {
@@ -1721,6 +1748,14 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             super::allay::travel(me, mob, ctx, input);
         } else if mob.mob_type == super::MobType::Phantom {
             super::phantom::travel(me, mob, ctx, input);
+        } else if mob.mob_type == super::MobType::Shulker {
+            // `Shulker.getDeltaMovement()` 恒为 0、`setDeltaMovement` 是空方法：
+            // `travel` 里能留下来的只有一次 `move(SELF, ZERO)`。
+            // `Shulker.getDeltaMovement()` is always zero and `setDeltaMovement` is empty,
+            // so all `travel` leaves is one `move(SELF, ZERO)`.
+            me.delta = Vec3::default();
+            motion::move_living(me, mob, ctx, Vec3::default());
+            me.delta = Vec3::default();
         } else if super::squid::is_squid(mob.mob_type) {
             // `Squid.travel`：只有 `move(SELF, deltaMovement)`。
             // `Squid.travel` is a bare `move(SELF, deltaMovement)`.
@@ -2584,6 +2619,10 @@ pub(crate) fn look_control_tick_public(me: &mut Entity, mob: &mut Mob) {
 
 /// `LookControl.tick`。
 fn look_control_tick(me: &mut Entity, mob: &mut Mob) {
+    if mob.mob_type == super::MobType::Shulker {
+        super::shulker::look_control_tick(me, mob);
+        return;
+    }
     let reset_x_rot = mob.mob_type != super::MobType::Fox || super::fox::resets_x_rot(mob);
     look_control_tick_with(me, mob, reset_x_rot);
 }
@@ -2646,7 +2685,9 @@ fn max_head_y_rot(mob: &Mob) -> f32 {
 /// `BodyRotationControl.clientTick`; skipped entirely for a scared armadillo and
 /// for a camel that `refuseToMove()` (`CamelBodyRotationControl`).
 fn body_rotation_tick(me: &Entity, mob: &mut Mob, time: i64) {
-    if super::armadillo::is_scared(mob) {
+    // `ShulkerBodyRotationControl.clientTick` 是空方法。
+    // `ShulkerBodyRotationControl.clientTick` is empty.
+    if super::armadillo::is_scared(mob) || mob.mob_type == super::MobType::Shulker {
         return;
     }
     if mob.mob_type == super::MobType::Phantom {
@@ -3318,6 +3359,10 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     // keep the other mob's public state.
     let iron_golem = mob.mob_type == super::MobType::IronGolem;
     let mut golem_pushed = Vec::new();
+    // `Shulker.push(Entity)` 是空方法：推到潜影贝时两边都不动，但它照样占名额、算挤压。
+    // `Shulker.push(Entity)` is empty: pushing a shulker moves neither side, though it
+    // still takes a slot and counts towards cramming.
+    let mut immovable = Vec::new();
     // 官方 `EntitySelector.pushableBy(this)` 的队伍碰撞规则。绝大多数世界没有队伍限制
     // 碰撞，这时一个队伍都不查。
     //
@@ -3341,6 +3386,9 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             && root_vehicle(other.uid, other.vehicle, ctx) != my_root
             && teams.allows_entity(other, ctx.blocks())
         {
+            if public.mob_type == super::MobType::Shulker {
+                immovable.push(other.uid);
+            }
             others.push((other.uid, other.position));
             if iron_golem {
                 golem_pushed.push((other.uid, public.as_ref().clone()));
@@ -3445,9 +3493,31 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         }
         handled += 1;
     }
+    let shulker = mob.mob_type == super::MobType::Shulker;
     for (uid, position) in others {
         if handled >= remaining {
             break;
+        }
+        if immovable.contains(&uid) {
+            handled += 1;
+            continue;
+        }
+        if shulker {
+            // 潜影贝推别人时 `Entity.push(Entity)` 的自己那一半只剩 `needsSync`。
+            // When a shulker pushes, its own half of `Entity.push(Entity)` is just `needsSync`.
+            if pushable_self && push_amount(position, me.position).is_some() {
+                mob.needs_sync = true;
+            }
+            ctx.emit(
+                Command::PushMob {
+                    other: uid,
+                    from: position,
+                    self_pushable: false,
+                },
+                me,
+            );
+            handled += 1;
+            continue;
         }
         ctx.emit(
             Command::PushMob {
@@ -3465,6 +3535,9 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         mob.needs_sync = true;
     }
     mob.push_count = (tick, used.saturating_add(handled));
+    if shulker {
+        me.delta = Vec3::default();
+    }
 }
 
 /// `Entity.push(Entity)` 的数学部分：返回推开的水平量。
@@ -3570,6 +3643,11 @@ pub(crate) fn hurt_server(
     }
     if mob.mob_type == super::MobType::IronGolem {
         return super::iron_golem::hurt_server(me, mob, ctx, source, amount);
+    }
+    // `Shulker.hurtServer`：关着时箭打不动，受伤后瞬移或被潜影弹打中时复制。
+    // `Shulker.hurtServer`: arrows bounce off while shut; a hit may teleport or duplicate.
+    if mob.mob_type == super::MobType::Shulker {
+        return super::shulker::hurt_server(me, mob, ctx, source, amount);
     }
     // `Silverfish.hurtServer`：无敌判定之后先唤醒附近虫蚀方块里的同伴。
     // `Silverfish.hurtServer`: after the invulnerability check, wake nearby friends.
@@ -3946,6 +4024,11 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
         dz = (me.random.next_double() - me.random.next_double()) * 0.01;
     }
     let push = Vec3::new(dx, 0.0, dz).normalize().scale(strength);
+    // `Shulker.setDeltaMovement` 是空方法：取过随机数、置过 `needsSync`，速度仍是 0。
+    // `Shulker.setDeltaMovement` is empty: the draws and `needsSync` stay, the velocity is 0.
+    if mob.mob_type == super::MobType::Shulker {
+        return;
+    }
     me.delta = Vec3::new(
         delta.x / 2.0 - push.x,
         if me.on_ground {
@@ -4880,7 +4963,9 @@ pub(crate) fn apply_push(
     };
     let other_pushable = !target.removed
         && match &target.kind {
-            EntityKind::Mob(mob) => mob.health > 0.0,
+            // `Shulker.setDeltaMovement` 是空方法，船推到它时只有船自己动。
+            // `Shulker.setDeltaMovement` is empty; a boat pushing it only moves itself.
+            EntityKind::Mob(mob) => mob.health > 0.0 && mob.mob_type != super::MobType::Shulker,
             // `AbstractBoat.isPushable()` 为真；`Entity.push` 里 `!other.isVehicle()`，
             // 所以有乘客的船不被推，空船会被推开。
             EntityKind::Boat(boat) => boat.passengers.is_empty(),

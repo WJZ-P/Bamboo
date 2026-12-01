@@ -894,6 +894,9 @@ pub(super) fn check_spawn_rules(
         // 凋灵只由头颅图案召唤，不在群系刷怪表里。
         // The wither is only summoned by the skull pattern, not a biome spawn table.
         MobType::Wither => true,
+        // 潜影贝只来自末地城的结构模板，不在群系刷怪表里。
+        // Shulkers only come from end city templates, not a biome spawn table.
+        MobType::Shulker => true,
     }
 }
 

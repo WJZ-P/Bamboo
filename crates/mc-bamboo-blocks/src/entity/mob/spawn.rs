@@ -471,6 +471,18 @@ pub(crate) fn spawn_y_offset(
 
 /// `Entity.snapTo(x, y, z, yRot, xRot)`：位置、朝向、上一刻的位置和朝向一起设。
 pub(crate) fn snap_to(entity: &mut Entity, pos: Vec3, y_rot: f32, x_rot: f32) {
+    // `Shulker.setPos`：不是乘客时钉到方块中心。
+    // `Shulker.setPos`: pinned to the block centre unless riding.
+    let pos = if entity.vehicle.is_none()
+        && entity
+            .kind
+            .mob()
+            .is_some_and(|mob| mob.mob_type == MobType::Shulker)
+    {
+        super::shulker::snap(pos)
+    } else {
+        pos
+    };
     entity.position = pos;
     entity.old_position = pos;
     entity.y_rot = y_rot;
@@ -557,6 +569,13 @@ fn finalize_spawn_in_group(
         return;
     }
     if matches!(kind, MobType::IronGolem | MobType::SnowGolem) {
+        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        return;
+    }
+    // `Shulker.finalizeSpawn`：朝向清零、头跟着，再走 `Mob.finalizeSpawn`。
+    // `Shulker.finalizeSpawn`: zero the facing and head, then `Mob.finalizeSpawn`.
+    if kind == MobType::Shulker {
+        super::shulker::finalize_spawn(entity);
         entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
         return;
     }
