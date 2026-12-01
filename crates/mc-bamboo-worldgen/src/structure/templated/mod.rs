@@ -15,7 +15,9 @@
 //! exported `.nbt`, and block placement (`postProcess`) belongs to the placement
 //! milestone. Each structure is one submodule exposing a pure `generate(seed, cx, cz, ..)`.
 
+pub mod end_city;
 pub mod igloo;
+pub mod nether_fossil;
 pub mod ocean_ruin;
 pub mod ruined_portal;
 pub mod shipwreck;

@@ -130,6 +130,8 @@ public final class StructurePiecesOracle {
                 case "stronghold" -> stronghold(seed, cx, cz);
                 case "ocean_monument" -> oceanMonument(seed, cx, cz);
                 case "woodland_mansion" -> woodlandMansion(seed, cx, cz, arg);
+                case "nether_fortress" -> netherFortress(seed, cx, cz);
+                case "end_city" -> endCity(seed, cx, cz, arg);
                 default -> throw new IllegalArgumentException("unknown kind " + kind);
             };
             out.append("Q ").append(kind).append(' ').append(seed).append(' ').append(cx)
@@ -237,6 +239,59 @@ public final class StructurePiecesOracle {
         BlockPos startPos = new BlockPos(chunkPos.getBlockX(7), startY, chunkPos.getBlockZ(7));
         List<WoodlandMansionPieces.WoodlandMansionPiece> pieces = new ArrayList<>();
         WoodlandMansionPieces.generateMansion(templateManager(), startPos, rotation, pieces, random);
+        return pieces.stream().map(StructurePiecesOracle::dump).collect(Collectors.toList());
+    }
+
+    /**
+     * 只带随机源和区块坐标的 `GenerationContext`：要塞 / 末地城的 `generatePieces`
+     * 只读这两项（`random()`、`chunkPos()`），其余字段给 null。随机源照官方
+     * `makeRandom`：`WorldgenRandom(LegacyRandomSource(0))` 加 `setLargeFeatureSeed`。
+     *
+     * <p>A `GenerationContext` carrying only the random source and chunk: the fortress /
+     * end city `generatePieces` read just `random()` and `chunkPos()`.
+     */
+    private static net.minecraft.world.level.levelgen.structure.Structure.GenerationContext
+            layoutContext(long seed, int cx, int cz) {
+        WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(0L));
+        random.setLargeFeatureSeed(seed, cx, cz);
+        return new net.minecraft.world.level.levelgen.structure.Structure.GenerationContext(
+                null, null, null, null, null, null, templateManager(), random, seed,
+                new ChunkPos(cx, cz), null, holder -> true);
+    }
+
+    /** `NetherFortressStructure.generatePieces`（私有静态方法，反射调用官方原样编排）。 */
+    private static List<String> netherFortress(long seed, int cx, int cz) {
+        var context = layoutContext(seed, cx, cz);
+        StructurePiecesBuilder builder = new StructurePiecesBuilder();
+        try {
+            java.lang.reflect.Method method =
+                    net.minecraft.world.level.levelgen.structure.structures.NetherFortressStructure.class
+                            .getDeclaredMethod("generatePieces", StructurePiecesBuilder.class,
+                                    net.minecraft.world.level.levelgen.structure.Structure.GenerationContext.class);
+            method.setAccessible(true);
+            method.invoke(null, builder, context);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("cannot run NetherFortressStructure.generatePieces", e);
+        }
+        return builder.build().pieces().stream().map(StructurePiecesOracle::dump).collect(Collectors.toList());
+    }
+
+    /**
+     * `EndCityStructure.findGenerationPoint` 的取数顺序（先 `Rotation.getRandom`）加
+     * `EndCityPieces.startHouseTower`；起点高度由地形喂入。
+     *
+     * <p>The `EndCityStructure.findGenerationPoint` draw order (`Rotation.getRandom` first)
+     * plus `EndCityPieces.startHouseTower`; the start height is fed in.
+     */
+    private static List<String> endCity(long seed, int cx, int cz, int startY) {
+        WorldgenRandom random = new WorldgenRandom(new LegacyRandomSource(0L));
+        random.setLargeFeatureSeed(seed, cx, cz);
+        Rotation rotation = Rotation.getRandom(random);
+        ChunkPos chunkPos = new ChunkPos(cx, cz);
+        BlockPos start = new BlockPos(chunkPos.getBlockX(7), startY, chunkPos.getBlockZ(7));
+        List<StructurePiece> pieces = new ArrayList<>();
+        net.minecraft.world.level.levelgen.structure.structures.EndCityPieces.startHouseTower(
+                templateManager(), start, rotation, pieces, random);
         return pieces.stream().map(StructurePiecesOracle::dump).collect(Collectors.toList());
     }
 

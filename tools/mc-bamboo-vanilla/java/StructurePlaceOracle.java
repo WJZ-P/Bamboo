@@ -608,6 +608,27 @@ public final class StructurePlaceOracle {
                     }
                 }
             }
+            case "nether_fortress" -> {
+                // `NetherFortressStructure.generatePieces` 只读 `context.random()` /
+                // `chunkPos()`：给一个只带这两项的 `GenerationContext`，反射调官方编排。
+                // `NetherFortressStructure.generatePieces` only reads `context.random()` and
+                // `chunkPos()`; run the official orchestration through reflection.
+                random.setLargeFeatureSeed(seed, cx, cz);
+                var context = new net.minecraft.world.level.levelgen.structure.Structure
+                        .GenerationContext(null, null, null, null, null, null, templateManager,
+                                random, seed, chunkPos, null, holder -> true);
+                try {
+                    java.lang.reflect.Method method = net.minecraft.world.level.levelgen.structure
+                            .structures.NetherFortressStructure.class.getDeclaredMethod(
+                                    "generatePieces", StructurePiecesBuilder.class,
+                                    net.minecraft.world.level.levelgen.structure.Structure
+                                            .GenerationContext.class);
+                    method.setAccessible(true);
+                    method.invoke(null, builder, context);
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException("cannot run fortress generatePieces", e);
+                }
+            }
             default -> throw new IllegalArgumentException("unknown kind " + kind);
         }
         return builder.build().pieces();
@@ -823,6 +844,19 @@ public final class StructurePlaceOracle {
                     boolean ice = y == 62 && Math.floorMod(
                             Math.floorDiv(x, 4) * 19349663 ^ Math.floorDiv(z, 4) * 73856093, 5) == 0;
                     return ice ? Blocks.ICE.defaultBlockState() : Blocks.WATER.defaultBlockState();
+                }
+                case "nether": {
+                    // 下界：y <= 20 是下界岩，21..=31 是岩浆海，之上是空气；按 4×4 的格子
+                    // 有一部分下界岩柱一直到 y 80（`fillColumnDown` 要穿过岩浆、停在柱子上）。
+                    // The nether: netherrack up to y 20, a lava sea over y 21..=31, air above;
+                    // some 4x4 cells hold netherrack pillars up to y 80 (`fillColumnDown`
+                    // must pass through lava and stop on pillars).
+                    boolean pillar = Math.floorMod(Math.floorDiv(x, 4) * 73856093
+                            ^ Math.floorDiv(z, 4) * 83492791, 7) == 0;
+                    if (y <= 20 || (pillar && y <= 80)) {
+                        return Blocks.NETHERRACK.defaultBlockState();
+                    }
+                    return y <= 31 ? Blocks.LAVA.defaultBlockState() : null;
                 }
                 default:
                     throw new IllegalArgumentException("unknown fill " + fill);
