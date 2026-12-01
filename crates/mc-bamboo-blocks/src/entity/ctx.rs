@@ -1250,6 +1250,20 @@ pub enum Command {
         passenger: EntityUid,
         vehicle: EntityUid,
     },
+    /// 生物（me）自己骑上去：`LivingEntity.startRiding(vehicle)`（`force = false`）。
+    /// 猪灵 `Mount` 用；`Piglin.startRiding` 换载具那一步已经在发出前做完。
+    ///
+    /// The mob (me) mounts: `LivingEntity.startRiding(vehicle)` with `force = false`. Used by
+    /// the piglin `Mount`; `Piglin.startRiding`'s vehicle swap is done before emitting.
+    MobStartRiding {
+        vehicle: EntityUid,
+    },
+    /// 生物（me）下来：`LivingEntity.stopRiding()`，按载具的
+    /// `getDismountLocationForPassenger` 落位。
+    ///
+    /// The mob (me) gets off: `LivingEntity.stopRiding()`, landing at the vehicle's
+    /// `getDismountLocationForPassenger`.
+    MobStopRiding,
     /// `ShoulderRidingEntity.setEntityOnShoulder`：这只鹦鹉（me）落到玩家肩上。
     /// 落地时把整只鹦鹉序列化成 NBT 交给游戏层，随后把鹦鹉从世界移除。
     ///
@@ -2369,6 +2383,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 ejected,
             });
         }
+        Command::MobStartRiding { vehicle } => {
+            world.mob_start_riding(me, vehicle);
+        }
+        Command::MobStopRiding => world.mob_stop_riding(me),
         Command::BoardBoat { passenger, vehicle } => {
             world.with_entity_mut(passenger, &mut |rider| {
                 rider.vehicle = Some(vehicle);

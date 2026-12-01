@@ -172,6 +172,7 @@ impl NetherMobCase {
                 1 => MobType::Blaze,
                 4 => MobType::Hoglin,
                 5 => MobType::Zoglin,
+                6 => MobType::Piglin,
                 _ => MobType::Ghast,
             };
             let mut entity = world.prepare_entity(Entity::by_mob_type(kind, position));
@@ -207,6 +208,23 @@ impl NetherMobCase {
                 if let Some(mob) = entity.kind.mob_mut() {
                     mob.hoglin.immune_to_zombification = param & 2 != 0;
                 }
+            }
+            // 猪灵的参数位：1 幼年，2 主手金剑，4 不免疫僵尸化。
+            // Piglin parameter bits: 1 baby, 2 golden sword, 4 not immune to zombification.
+            if kind == MobType::Piglin {
+                let param = spawn[8] as i32;
+                entity.with_mob(|me, mob| {
+                    if param & 1 != 0 {
+                        mc_bamboo_blocks::entity::mob::piglin::set_baby(me, mob, true);
+                    }
+                    if param & 2 != 0 {
+                        mob.equipment.set(
+                            mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                            ItemStack::new(mc_bamboo_data::items::GOLDEN_SWORD, 1),
+                        );
+                    }
+                    mob.piglin.immune_to_zombification = param & 4 == 0;
+                });
             }
             let state = entity.random.state();
             if let Some(mob) = entity.kind.mob_mut()
@@ -330,6 +348,23 @@ fn row(entity: &Entity) -> [i64; 18] {
                 i64::from(mob.aggressive)
                     | i64::from(mob.is_baby()) << 1
                     | i64::from(mob.hoglin.immune_to_zombification) << 2,
+            ];
+        }
+        EntityKind::Mob(mob) if mob.mob_type == MobType::Piglin => {
+            let main = mob
+                .equipment
+                .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand);
+            extra = [
+                entity.vehicle.map_or(-1, i64::from),
+                if main.is_empty() {
+                    0
+                } else {
+                    i64::from(main.item)
+                },
+                i64::from(mob.aggressive)
+                    | i64::from(mob.is_baby()) << 1
+                    | i64::from(mob.piglin.dancing) << 2
+                    | i64::from(mob.piglin.immune_to_zombification) << 3,
             ];
         }
         EntityKind::Mob(mob) if mob.mob_type == MobType::Zoglin => {
@@ -635,6 +670,39 @@ impl Report {
                 removed(first) && saw_type(types::ITEM) && saw_type(types::EXPERIENCE_ORB)
             }
             "nether_zoglin_cow" => health_changed(first + 1),
+            // 成年疣猪兽被猎死，猪灵记下「刚猎过」并庆祝过。
+            // The adult hoglin is hunted down; a piglin remembers the hunt and celebrated.
+            "nether_hoglin_piglin_hunt" => {
+                let brains = |needle: &str| {
+                    case.frames.iter().any(|frame| {
+                        frame
+                            .brains
+                            .iter()
+                            .any(|(id, dump)| *id <= first + 1 && dump.contains(needle))
+                    })
+                };
+                removed(first + 2) && brains("hunted_recently") && brains("celebrate_location")
+            }
+            // 猪灵被成群的疣猪兽打退，进了 AVOID。
+            // The piglin is beaten back by the herd and enters AVOID.
+            "nether_hoglin_piglin_retreat" => case.frames.iter().any(|frame| {
+                frame
+                    .brains
+                    .iter()
+                    .any(|(id, dump)| *id == first && dump.starts_with("avoid,"))
+            }),
+            // 小猪灵骑上过小疣猪兽，后来又下来了。
+            // The baby piglin rode the baby hoglin at some point and got off later.
+            "nether_hoglin_piglin_ride" => {
+                let riding: Vec<bool> = case
+                    .frames
+                    .iter()
+                    .filter_map(|frame| frame.entities.iter().find(|row| row[0] == first))
+                    .map(|row| row[2] == 0 && row[15] == first + 1)
+                    .collect();
+                let mounted = riding.iter().position(|&on| on);
+                mounted.is_some_and(|at| riding[at..].iter().any(|&on| !on))
+            }
             "nether_zoglin_kill" => removed(first) && saw_type(types::ITEM),
             _ => true,
         };

@@ -2900,6 +2900,16 @@ fn body_rotation_tick(me: &Entity, mob: &mut Mob, time: i64) {
         mob.body.head_stable_time = 0;
         return;
     }
+    // `notCarryingMobPassengers`：第一位乘客是生物（不是玩家）时身体和头都不跟着调。
+    // `notCarryingMobPassengers`: with a mob (not a player) as the first passenger,
+    // neither the body nor the head is adjusted.
+    if mob
+        .passengers
+        .first()
+        .is_some_and(|&uid| uid >= crate::entity::FIRST_ENTITY_ID)
+    {
+        return;
+    }
     if (mob.y_head_rot - mob.body.last_stable_y_head_rot).abs() > 15.0 {
         mob.body.head_stable_time = 0;
         mob.body.last_stable_y_head_rot = mob.y_head_rot;
@@ -3912,7 +3922,7 @@ pub(crate) fn hurt_server(
     if super::piglin::is_piglin(mob.mob_type) {
         let hurt = living_hurt_server(me, mob, ctx, source, amount);
         if hurt && let Some(attacker) = source.attacker {
-            super::piglin_ai::was_hurt_by(me, mob, ctx, attacker);
+            super::piglin_ai::was_hurt_by(me, mob, ctx, attacker, &source);
         }
         return hurt;
     }
