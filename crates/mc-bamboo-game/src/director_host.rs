@@ -1482,8 +1482,10 @@ impl DirectorHost {
             .collect()
     }
 
-    /// 邮筒里投给 `id` 的信件数（测试用）。
-    #[cfg(test)]
+    /// 邮筒里投给 `id` 的信件数（测试用；拆空了的下界 / 末地岛之前也看它）。
+    ///
+    /// Letters posted to `id` (tests; also checked before dropping an empty
+    /// nether / end island).
     pub(crate) fn posted_to(&self, id: RegionId) -> usize {
         self.assert_real_host();
         self.posts.get(&id).map_or(0, Vec::len)
