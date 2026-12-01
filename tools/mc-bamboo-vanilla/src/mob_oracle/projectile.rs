@@ -265,6 +265,8 @@ impl ProjectileCase {
             MobType::Bogged
         } else if self.name.starts_with("parched_") {
             MobType::Parched
+        } else if self.name.starts_with("wither_skeleton_") {
+            MobType::WitherSkeleton
         } else {
             MobType::Skeleton
         }
@@ -328,6 +330,14 @@ impl ProjectileCase {
 
     fn water(&self) -> bool {
         self.name.starts_with("arrow_water_")
+    }
+
+    /// 凋灵骷髅射的箭着火：和水场景一样逐刻比箭的着火刻数。
+    ///
+    /// Wither-skeleton arrows burn: compare the arrow's fire ticks per tick like the water
+    /// scenes do.
+    fn burning_arrow(&self) -> bool {
+        self.water() || self.name.starts_with("wither_skeleton_")
     }
 
     fn water_tail(&self) -> bool {
@@ -1344,7 +1354,7 @@ impl Report {
                         ground: data.in_ground,
                         shake: data.shake_time,
                         seed: entity.random.state(),
-                        fire: case.water().then_some(entity.remaining_fire_ticks),
+                        fire: case.burning_arrow().then_some(entity.remaining_fire_ticks),
                     }
                 })
                 .collect();

@@ -362,9 +362,7 @@ fn find_target(
     match kind {
         WolfTarget::AngryPlayer => nearest_angry_player(me, mob, ctx),
         WolfTarget::Prey => goals::nearest_mob_target(me, mob, ctx, is_prey),
-        WolfTarget::Skeleton => {
-            goals::nearest_mob_target(me, mob, ctx, |kind| kind == MobType::Skeleton)
-        }
+        WolfTarget::Skeleton => goals::nearest_mob_target(me, mob, ctx, MobType::is_skeleton),
         // `Turtle.BABY_ON_LAND_SELECTOR`：陆地上的幼年海龟。
         // `Turtle.BABY_ON_LAND_SELECTOR`: a baby turtle out of water.
         WolfTarget::BabyTurtle => {

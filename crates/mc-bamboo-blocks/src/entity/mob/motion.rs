@@ -484,7 +484,7 @@ fn step_effects(
             1.0,
             1.0,
         );
-    } else if play_sound && mob.mob_type == super::MobType::Slime {
+    } else if play_sound && mob.mob_type.is_slime_like() {
         // 史莱姆没有覆写 `playStepSound`：放脚下方块的脚步声，音量乘 0.15。
         // Slimes do not override `playStepSound`: the block's own step sound at 0.15 volume.
         let sounds = state.sound_type();

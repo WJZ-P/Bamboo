@@ -73,17 +73,20 @@ impl Default for CubeState {
 }
 
 /// `AbstractCubeMob.getDefaultDimensions`：`EntityType` 的尺寸乘大小（宽，高，眼高）。
+/// 史莱姆和岩浆怪的 `EntityType` 都是 `sized(0.52F, 0.52F).eyeHeight(0.325F)`。
 ///
 /// `AbstractCubeMob.getDefaultDimensions`: the type's dimensions scaled by the size
-/// (width, height, eye height).
-pub(super) const fn dimensions(size: i32) -> (f32, f32, f32) {
-    let facts = &entity_types::FACTS[MobType::Slime.entity_type() as usize];
+/// (width, height, eye height). Slimes and magma cubes are both
+/// `sized(0.52F, 0.52F).eyeHeight(0.325F)`.
+pub(super) const fn dimensions(kind: MobType, size: i32) -> (f32, f32, f32) {
+    let facts = &entity_types::FACTS[kind.entity_type() as usize];
     let scale = size as f32;
-    (
-        facts.width * scale,
-        facts.height * scale,
-        entity_types::SLIME_EYE_HEIGHT * scale,
-    )
+    let eye = if matches!(kind, MobType::Slime) {
+        entity_types::SLIME_EYE_HEIGHT
+    } else {
+        facts.eye_height
+    };
+    (facts.width * scale, facts.height * scale, eye * scale)
 }
 
 /// `Monster.createMonsterAttributes()`：`Mob` 的缺省属性加 `ATTACK_DAMAGE`。大小相关的三项
@@ -95,6 +98,15 @@ pub(super) fn attributes() -> Attributes {
     use mc_bamboo_data::registries::attribute_defaults as defaults;
     let mut table = Attributes::skeleton();
     table.set_base(attribute::MOVEMENT_SPEED, defaults::MOVEMENT_SPEED);
+    table
+}
+
+/// `MagmaCube.createAttributes`：`Monster.createMonsterAttributes()` 再把移速设成 0.2。
+///
+/// `MagmaCube.createAttributes`: `Monster.createMonsterAttributes()` with a 0.2 speed.
+pub(super) fn magma_attributes() -> Attributes {
+    let mut table = Attributes::skeleton();
+    table.set_base(attribute::MOVEMENT_SPEED, f64::from(0.2_f32));
     table
 }
 
@@ -124,10 +136,11 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     ])
 }
 
-/// `Slime.addTargetingGoals`：玩家（间隔 10、要看得见、高度差不超过 4）和铁傀儡。
+/// `Slime.addTargetingGoals` / `MagmaCube.addTargetingGoals`（两份一样）：玩家（间隔 10、
+/// 要看得见、高度差不超过 4）和铁傀儡。
 ///
-/// `Slime.addTargetingGoals`: players (interval 10, must see, at most 4 blocks of height
-/// difference) and iron golems.
+/// `Slime.addTargetingGoals` / `MagmaCube.addTargetingGoals` (identical): players
+/// (interval 10, must see, at most 4 blocks of height difference) and iron golems.
 pub(super) fn targets() -> GoalSelector {
     let nearest = |kind| Goal::NearestAttackableTarget {
         kind,
@@ -184,7 +197,7 @@ pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) 
     let actual = size.clamp(MIN_SIZE, MAX_SIZE);
     let changed = mob.cube.size != actual;
     mob.cube.size = actual;
-    let (width, height, eye) = dimensions(actual);
+    let (width, height, eye) = dimensions(mob.mob_type, actual);
     me.dimensions = (width, height);
     mob.eye_height = eye;
     if changed {
@@ -207,6 +220,12 @@ pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) 
     }
     mob.attributes
         .set_base(attribute::ATTACK_DAMAGE, f64::from(actual));
+    // `MagmaCube.setSize`：护甲是大小乘 3。
+    // `MagmaCube.setSize`: armour is three times the size.
+    if mob.mob_type == MobType::MagmaCube {
+        mob.attributes
+            .set_base(attribute::ARMOR, f64::from(actual * 3));
+    }
 }
 
 /// `isTiny()`。
@@ -214,9 +233,25 @@ pub(super) const fn is_tiny(mob: &Mob) -> bool {
     mob.cube.size <= 1
 }
 
-/// `canDealDamage()`：不是最小的一号，且 `isEffectiveAi()`。
+/// `canDealDamage()`：不是最小的一号，且 `isEffectiveAi()`。岩浆怪覆写成只看
+/// `isEffectiveAi()`，最小的一号也打人。
+///
+/// `canDealDamage()`: not the smallest size and `isEffectiveAi()`. Magma cubes override it
+/// to `isEffectiveAi()` alone, so even the smallest one hurts.
 pub(super) const fn can_deal_damage(mob: &Mob) -> bool {
-    !is_tiny(mob) && !mob.no_ai
+    (matches!(mob.mob_type, MobType::MagmaCube) || !is_tiny(mob)) && !mob.no_ai
+}
+
+/// `getAttackDamage()`：攻击力属性；岩浆怪再加 2。
+///
+/// `getAttackDamage()`: the attack damage attribute, plus 2 for magma cubes.
+fn attack_damage(mob: &Mob) -> f32 {
+    let base = mob.attributes.value(attribute::ATTACK_DAMAGE) as f32;
+    if mob.mob_type == MobType::MagmaCube {
+        base + 2.0
+    } else {
+        base
+    }
 }
 
 /// `getSoundVolume()`：`0.4F * size`。
@@ -224,36 +259,79 @@ pub(super) fn sound_volume(mob: &Mob) -> f32 {
     0.4 * mob.cube.size as f32
 }
 
-pub(super) const fn hurt_sound(mob: &Mob) -> &'static str {
-    if is_tiny(mob) {
-        "minecraft:entity.slime.hurt_small"
+/// 史莱姆 / 岩浆怪按大小分的两种声音：最小的一号用 `small` 那一种。
+///
+/// The slime / magma-cube sounds that come in two sizes: the smallest uses `small`.
+const fn sized_sound(
+    mob: &Mob,
+    slime: [&'static str; 2],
+    magma: [&'static str; 2],
+) -> &'static str {
+    let pair = if matches!(mob.mob_type, MobType::MagmaCube) {
+        magma
     } else {
-        "minecraft:entity.slime.hurt"
-    }
+        slime
+    };
+    if is_tiny(mob) { pair[0] } else { pair[1] }
+}
+
+pub(super) const fn hurt_sound(mob: &Mob) -> &'static str {
+    sized_sound(
+        mob,
+        [
+            "minecraft:entity.slime.hurt_small",
+            "minecraft:entity.slime.hurt",
+        ],
+        [
+            "minecraft:entity.magma_cube.hurt_small",
+            "minecraft:entity.magma_cube.hurt",
+        ],
+    )
 }
 
 pub(super) const fn death_sound(mob: &Mob) -> &'static str {
-    if is_tiny(mob) {
-        "minecraft:entity.slime.death_small"
-    } else {
-        "minecraft:entity.slime.death"
-    }
+    sized_sound(
+        mob,
+        [
+            "minecraft:entity.slime.death_small",
+            "minecraft:entity.slime.death",
+        ],
+        [
+            "minecraft:entity.magma_cube.death_small",
+            "minecraft:entity.magma_cube.death",
+        ],
+    )
 }
 
 const fn squish_sound(mob: &Mob) -> &'static str {
-    if is_tiny(mob) {
-        "minecraft:entity.slime.squish_small"
-    } else {
-        "minecraft:entity.slime.squish"
-    }
+    sized_sound(
+        mob,
+        [
+            "minecraft:entity.slime.squish_small",
+            "minecraft:entity.slime.squish",
+        ],
+        [
+            "minecraft:entity.magma_cube.squish_small",
+            "minecraft:entity.magma_cube.squish",
+        ],
+    )
 }
 
+/// `getJumpSound()`：岩浆怪不分大小，只有 `MAGMA_CUBE_JUMP`。
+///
+/// `getJumpSound()`: magma cubes have the single `MAGMA_CUBE_JUMP` for every size.
 const fn jump_sound(mob: &Mob) -> &'static str {
-    if is_tiny(mob) {
-        "minecraft:entity.slime.jump_small"
-    } else {
-        "minecraft:entity.slime.jump"
-    }
+    sized_sound(
+        mob,
+        [
+            "minecraft:entity.slime.jump_small",
+            "minecraft:entity.slime.jump",
+        ],
+        [
+            "minecraft:entity.magma_cube.jump",
+            "minecraft:entity.magma_cube.jump",
+        ],
+    )
 }
 
 /// `CubeMobMoveControl.tick`：每刻朝目标角度转最多 90 度；要动的那一刻在地上按 `jumpDelay`
@@ -286,6 +364,11 @@ pub(super) fn move_control_tick(me: &mut Entity, mob: &mut Mob) {
         return;
     }
     mob.cube.jump_delay = jump_delay(&mut me.random);
+    // `MagmaCube.getJumpDelay`：`super.getJumpDelay() * 4`。
+    // `MagmaCube.getJumpDelay`: `super.getJumpDelay() * 4`.
+    if mob.mob_type == MobType::MagmaCube {
+        mob.cube.jump_delay *= 4;
+    }
     if mob.cube.aggressive {
         mob.cube.jump_delay /= 3;
     }
@@ -310,17 +393,34 @@ fn sound_pitch(random: &mut JavaRandom, mob: &Mob) -> f32 {
 }
 
 /// `AbstractCubeMob.jumpFromGround`：竖直速度直接设成 `getJumpPower()`，并要求同步一次速度。
+/// `MagmaCube.jumpFromGround` 再按 float 加上 `getSize() * 0.1F`。
 ///
 /// `AbstractCubeMob.jumpFromGround`: the vertical speed becomes `getJumpPower()` outright
-/// and one velocity sync is requested.
+/// and one velocity sync is requested. `MagmaCube.jumpFromGround` adds
+/// `getSize() * 0.1F` in float first.
 pub(super) fn jump_from_ground(me: &mut Entity, mob: &mut Mob, view: &dyn BlockView) {
     let strength = mob.attributes.value(attribute::JUMP_STRENGTH) as f32;
     let boost = mob
         .effects
         .amplifier(mob_effect::JUMP_BOOST)
         .map_or(0.0, |amplifier| 0.1 * (amplifier.max(0) as f32 + 1.0));
-    let power = strength * living::block_jump_factor(me, view) + boost;
+    let mut power = strength * living::block_jump_factor(me, view) + boost;
+    if mob.mob_type == MobType::MagmaCube {
+        power += mob.cube.size as f32 * 0.1;
+    }
     me.delta = Vec3::new(me.delta.x, f64::from(power), me.delta.z);
+    mob.hurt_marked = true;
+}
+
+/// `MagmaCube.jumpInLiquid(LAVA)`：竖直速度直接设成 `0.22F + getSize() * 0.05F`（float 算），
+/// 并要求同步一次速度。水里走 `LivingEntity.jumpInLiquid`，不经过这里。
+///
+/// `MagmaCube.jumpInLiquid(LAVA)`: the vertical speed becomes `0.22F + getSize() * 0.05F`
+/// (in float) and one velocity sync is requested. Water goes through
+/// `LivingEntity.jumpInLiquid` instead.
+pub(super) fn magma_jump_in_lava(me: &mut Entity, mob: &mut Mob) {
+    let lift = 0.22_f32 + mob.cube.size as f32 * 0.05;
+    me.delta = Vec3::new(me.delta.x, f64::from(lift), me.delta.z);
     mob.hurt_marked = true;
 }
 
@@ -489,7 +589,7 @@ struct TouchHit {
 fn touch_hit(world: &World, uid: EntityUid, player: EntityUid) -> Option<TouchHit> {
     let entity = world.entity(uid)?;
     let mob = entity.kind.mob()?;
-    if mob.mob_type != MobType::Slime || !can_deal_damage(mob) || !living::is_alive(&entity, mob) {
+    if !mob.mob_type.is_slime_like() || !can_deal_damage(mob) || !living::is_alive(&entity, mob) {
         return None;
     }
     let player = super::goals::player_by_uid(world, player)?;
@@ -523,7 +623,7 @@ fn touch_hit(world: &World, uid: EntityUid, player: EntityUid) -> Option<TouchHi
     source.direct = Some(uid);
     source.attacker_uuid = Some(mob.uuid);
     source.position = Some(entity.position);
-    let amount = mob.attributes.value(attribute::ATTACK_DAMAGE) as f32;
+    let amount = attack_damage(mob);
     // 表里取出来的副本不带可靠的 ID，公开快照的 uid 以调用方给的为准。
     // A copy taken from the table carries no reliable id; the caller's uid is authoritative.
     let mut attacker = entity.split().public;
@@ -787,11 +887,12 @@ mod tests {
         }
     }
 
-    /// 存档写 `Size`（大小减一）和 `wasOnGround`，带 `AgeableMob` 的三个键、不带 `Animal` 的
-    /// 求爱键；读回来大小、尺寸和血量都在。
+    /// 存档写 `Size`（大小减一）和 `wasOnGround`；`Slime.canBeABaby()` 恒假，所以不带
+    /// `AgeableMob` 的三个键，也不带 `Animal` 的求爱键；读回来大小、尺寸和血量都在。
     ///
-    /// Saves write `Size` (size minus one) and `wasOnGround` with the three `AgeableMob`
-    /// keys and without the `Animal` love keys; loading restores size, dimensions and health.
+    /// Saves write `Size` (size minus one) and `wasOnGround`; `Slime.canBeABaby()` is false,
+    /// so neither the three `AgeableMob` keys nor the `Animal` love keys appear; loading
+    /// restores size, dimensions and health.
     #[test]
     fn nbt_round_trip_keeps_the_size() {
         use crate::entity::mob::nbt;
@@ -813,7 +914,8 @@ mod tests {
         };
         assert_eq!(value("Size"), Some(mc_bamboo_nbt::Tag::Int(3)));
         assert_eq!(value("wasOnGround"), Some(mc_bamboo_nbt::Tag::Byte(1)));
-        assert_eq!(value("Age"), Some(mc_bamboo_nbt::Tag::Int(0)));
+        assert_eq!(value("Age"), None);
+        assert_eq!(value("ForcedAge"), None);
         assert_eq!(value("InLove"), None);
         let mut loaded = nbt::read_mob(&tag, "minecraft:slime", 7)
             .expect("read slime")
@@ -865,6 +967,112 @@ mod tests {
         assert!(slime_touch(true), "an allowed team still gets touched");
     }
 
+    /// `MagmaCube.setSize`：在史莱姆那三项之外护甲是大小乘 3；尺寸和眼高照 `EntityType`
+    /// 缩放；最小号也能打人（`canDealDamage` 只看 `isEffectiveAi`），攻击力再加 2。
+    ///
+    /// `MagmaCube.setSize`: on top of the slime trio, armour is three times the size;
+    /// dimensions and eye height scale the `EntityType`; even the smallest hurts
+    /// (`canDealDamage` is `isEffectiveAi` alone) and the attack adds 2.
+    #[test]
+    fn magma_cube_size_drives_armour_and_damage() {
+        let mut entity = Entity::by_mob_type(MobType::MagmaCube, Vec3::default());
+        entity.with_mob(|me, mob| {
+            assert_eq!(
+                mob.attributes.value(attribute::MOVEMENT_SPEED),
+                f64::from(0.2_f32)
+            );
+            set_size(me, mob, 4, true);
+            assert_eq!(me.dimensions, (0.52 * 4.0, 0.52 * 4.0));
+            assert_eq!(mob.eye_height, 0.325 * 4.0);
+            assert_eq!(mob.health, 16.0);
+            assert_eq!(mob.attributes.value(attribute::ARMOR), 12.0);
+            assert_eq!(attack_damage(mob), 6.0);
+            set_size(me, mob, 1, true);
+            assert_eq!(mob.attributes.value(attribute::ARMOR), 3.0);
+            assert!(can_deal_damage(mob));
+            mob.no_ai = true;
+            assert!(!can_deal_damage(mob));
+            assert_eq!(hurt_sound(mob), "minecraft:entity.magma_cube.hurt_small");
+            assert_eq!(jump_sound(mob), "minecraft:entity.magma_cube.jump");
+            set_size(me, mob, 2, true);
+            assert_eq!(death_sound(mob), "minecraft:entity.magma_cube.death");
+            assert_eq!(squish_sound(mob), "minecraft:entity.magma_cube.squish");
+            assert_eq!(jump_sound(mob), "minecraft:entity.magma_cube.jump");
+        });
+    }
+
+    /// 岩浆怪的跳：地上竖直速度是跳跃力加 `size * 0.1F`，岩浆里直接设成
+    /// `0.22F + size * 0.05F`；跳跃延迟是史莱姆的四倍。
+    ///
+    /// Magma-cube jumps: from the ground the jump power plus `size * 0.1F`; in lava the
+    /// speed becomes `0.22F + size * 0.05F`; the jump delay is four times a slime's.
+    #[test]
+    fn magma_cube_jumps_higher_and_waits_longer() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let world = World::new(&mut level, &mut ticks);
+        let mut entity = Entity::by_mob_type(MobType::MagmaCube, Vec3::new(0.5, 64.0, 0.5));
+        entity.with_mob(|me, mob| {
+            set_size(me, mob, 2, true);
+            jump_from_ground(me, mob, &world);
+            assert_eq!(me.delta.y, f64::from(0.42_f32 + 2.0_f32 * 0.1));
+            magma_jump_in_lava(me, mob);
+            assert_eq!(me.delta.y, f64::from(0.22_f32 + 2.0_f32 * 0.05));
+            assert!(mob.hurt_marked);
+
+            me.random = JavaRandom::new(5);
+            let expected = (JavaRandom::new(5).next_int_bounded(20) + 10) * 4;
+            me.on_ground = true;
+            mob.cube.jump_delay = 0;
+            set_wanted_movement(mob, 1.0);
+            move_control_tick(me, mob);
+            assert_eq!(mob.cube.jump_delay, expected);
+        });
+    }
+
+    /// 岩浆怪不怕火：`#is_fire` 伤害无效，别的伤害照打。
+    ///
+    /// Magma cubes are fire immune: `#is_fire` damage is ignored, other damage lands.
+    #[test]
+    fn magma_cube_ignores_fire_damage() {
+        let entity = Entity::by_mob_type(MobType::MagmaCube, Vec3::default());
+        let mob = entity.kind.mob().expect("a magma cube is a mob");
+        assert!(MobType::MagmaCube.fire_immune());
+        for kind in [DamageKind::Lava, DamageKind::InFire, DamageKind::OnFire] {
+            assert!(living::is_invulnerable_to(
+                &entity,
+                mob,
+                &DamageSource::environment(kind)
+            ));
+        }
+        assert!(!living::is_invulnerable_to(
+            &entity,
+            mob,
+            &DamageSource::environment(DamageKind::Generic)
+        ));
+    }
+
+    /// 岩浆怪的存档和史莱姆一样：`Size`、`wasOnGround` 加 `AgeableMob` 的键，读回来护甲也在。
+    ///
+    /// Magma-cube saves match slimes: `Size`, `wasOnGround` and the `AgeableMob` keys; the
+    /// armour comes back on load.
+    #[test]
+    fn magma_cube_nbt_round_trip_keeps_the_size() {
+        use crate::entity::mob::nbt;
+        let mut entity = Entity::by_mob_type(MobType::MagmaCube, Vec3::new(0.5, 64.0, 0.5));
+        entity.with_mob(|me, mob| set_size(me, mob, 3, true));
+        let tag = nbt::write_mob(&entity.split()).expect("write magma cube");
+        let mut loaded = nbt::read_mob(&tag, "minecraft:magma_cube", 7)
+            .expect("read magma cube")
+            .expect("modelled")
+            .into_entity();
+        loaded.with_mob(|_, mob| {
+            assert_eq!(mob.mob_type, MobType::MagmaCube);
+            assert_eq!((mob.cube.size, mob.health), (3, 9.0));
+            assert_eq!(mob.attributes.value(attribute::ARMOR), 9.0);
+        });
+    }
+
     #[test]
     fn goals_are_registered_in_vanilla_order() {
         let mob = Mob::new(MobType::Slime);
@@ -885,5 +1093,16 @@ mod tests {
         );
         assert_eq!(mob.target_goals.goals.len(), 2);
         assert!(mob.navigation.can_float());
+        // `MagmaCube.addBehaviourGoals` / `addTargetingGoals` 和史莱姆的一样。
+        // `MagmaCube.addBehaviourGoals` / `addTargetingGoals` match the slime's.
+        let magma = Mob::new(MobType::MagmaCube);
+        let magma_names: Vec<(i32, &str)> = magma
+            .goals
+            .goals
+            .iter()
+            .map(|wrapped| (wrapped.priority, wrapped.goal.name()))
+            .collect();
+        assert_eq!(magma_names, names);
+        assert_eq!(magma.target_goals.goals.len(), 2);
     }
 }
