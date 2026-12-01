@@ -913,15 +913,41 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   改坏确认在生产代码里做了 6 处（末地群系分带阈值、下界 FEATURES 亮度、黑曜石柱半径、巨型菌粗柄
   概率、三角洲岩浆边概率、荧石邻居计数），对应对拍都报不一致。
   **已知限制**：① **还没接进运行时**，游戏层仍只有主世界，玩家现在进不了下界和末地；多维度运行时
-  （tick、存盘、传送门）是另一条线。② 下界要塞、堡垒遗迹、下界化石、下界的废弃传送门、末地城这些
-  结构没做（起点都不生成），`gen-world --dimension` 不接受 `--structures`。③ 末影水晶只照官方取一次
-  朝向随机数，实体本身没有交给区块；末影龙战斗、返回传送门、出生平台的运行时初始化不在生成里。
-  ④ 下界 / 末地的生成期刷怪（含 `hasCeiling` 的取顶）没做。⑤ 光照对拍里，Bamboo 侧把 256 格高的
+  （tick、存盘、传送门）是另一条线。② 结构、末影水晶实体和生成期刷怪见下一条（分支
+  `nether-end-structures`）；末影龙战斗、返回传送门、出生平台的运行时初始化不在生成里。
+  ③ / ④（已由下一条补上）。⑤ 光照对拍里，Bamboo 侧把 256 格高的
   区块底对齐垫进主世界光引擎的 `-64..320` 帧（上面补空气）来算，这只在对拍工具里；接进运行时要把
   光引擎按维度参数化。⑥ FEATURES 阶段的亮度按「邻居都还没点光」算（和主世界现有假设一致），官方
   真实服务器上邻居先点亮时蘑菇存活可能不同，这是官方自身的生成顺序依赖。⑦ 游戏层的
   `gen-world` / `light-pipeline` / `feature-merge` 主世界题调的是游戏流水线；下界 / 末地题因为没有
   游戏流水线，Bamboo 侧直接调 `mc-bamboo-worldgen` 的同一条真实服务端路径（`dimension_gen.rs`）。
+- **下界和末地的结构、生成期实体与刷怪（纯函数，分支 `nether-end-structures`）**：照 26.3 字节码移植
+  下界要塞（`NetherFortressStructure` / `NetherFortressPieces`：朝向随机的起点桥十字、桥 / 城堡两张加权表、
+  `generatePiece` 的五次加权尝试和尽头填充兜底、112 格距离门、`moveInsideHeights(48, 70)`，十五种结构件的
+  `postProcess`、`chests/nether_bridge` 箱子和烈焰人刷怪笼）、堡垒遗迹（现有 jigsaw；修正了 `referencePos`：
+  官方取第一件盒的中心 + `minY`，`high_rampart` 的 `AxisAlignedLinearPosTest` 按它量距离）、下界化石
+  （`getBaseColumn` 往下找落脚点、14 个模板、`chunkBB.encapsulate` 整块放置、干涸恶魂）、下界的废弃传送门
+  （`in_nether` 放置，模板箱子被岩浆淹掉时不留方块实体）和末地城（`EndCityPieces` 四个 `SectionGenerator`
+  的递归、每批 `nextInt()` 的 genDepth 和「只查调用方那张表」的碰撞规则、全城一艘船、`Chest` /
+  `Sentry` / `Elytra` 数据标记）。`structure::world::StructureWorld` 按维度把起点 / 引用 / Beardifier /
+  放置分组串起来，`WorldStructureState::for_dimension` 按维度群系源的 `possibleBiomes()` 过滤结构集。
+  生成期实体：黑曜石柱顶的末影水晶（朝向、光束目标、无敌）、末地城的潜影贝和船上装鞘翅的物品展示框、
+  堡垒遗迹模板里的猪灵 / 疣猪兽都交给区块的实体输出（`FeatureResult.entities` / `object_entities` /
+  `template_entities`）。生成期刷怪：末地 `disable_mob_generation = true` 不刷；下界五个群系的
+  `CREATURE` 表只有炽足兽，`mc_bamboo_worldgen::gen_spawn` 照 `spawnMobsForChunkGeneration`（有天花板的
+  `getTopNonCollidingPos`、`IN_LAVA`、方块碰撞、`checkStriderSpawnRules`）算出落点和朝向。刷怪覆盖：
+  `StructureWorld::spawn_override_at` / `is_in_fortress_bounds` / `fortress_enemies` 给运行时查要塞等结构的
+  `spawn_overrides`。**对拍**（主世界旧题不变）：`structure-pieces --dimension nether` 192 题 23195 件、
+  `--dimension end` 144 题 8073 件；`structure-place --dimension nether` 48 题 7058923 格（十四种件 ×
+  四个朝向都写过）；`structure-pipeline --dimension nether` 42 行 1314 件、`end` 20 行 716 件（起点、引用、
+  包围盒和每件完整的 `createTag`）；`gen-world --through features --all-features --structures`：下界定点
+  169 区块（要塞 163 件 / 堡垒遗迹 661 件 / 化石 41 件 / 传送门 19 件放置，38 个方块实体、118 个实体、14 只
+  生成期炽足兽）、下界随机 `--seeds 6 --chunks 36 --salt 7` 216 区块，末地定点 111 区块（末地城 392 件、
+  62 个方块实体、158 个实体）。全部 0 不一致。改坏确认 5 处（要塞加权表、干涸恶魂概率、末地城船的概率、
+  水晶朝向、刷怪不看天花板）都报不一致。**已知限制**：① 同样**还没接进运行时**；② 炽足兽和模板生物的
+  `finalizeSpawn`（骑手 / 幼年 / 装备，读区域随机源）留给实例化实体时做，对拍只比落点、朝向和装饰随机源；
+  ③ `getAllStructuresAt` 是 `HashMap` 遍历，Bamboo 按结构名顺序查覆盖，只有两个带同类覆盖的结构盖住同一格
+  时才看得出差别；④ 要塞岩浆的流体刻、结构件里的计划刻不建模（不在比较范围）。
 - **接进游戏**（`docs/worldgen.md`「接进游戏」）：`server.properties` 的 `level-seed` /
   `level-type` / `generator-settings` / `generate-structures` 生效，认 `normal` / `flat` /
   `large_biomes` / `amplified`；`World::build` 对非 flat 世界用 `PipelineKind::Staged` 按
