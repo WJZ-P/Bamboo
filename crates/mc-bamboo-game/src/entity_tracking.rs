@@ -1468,6 +1468,8 @@ impl KindData {
             Self::Mob(mob) => {
                 if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Creaking {
                     creaking_non_default_data(mob)
+                } else if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Shulker {
+                    shulker_non_default_data(mob)
                 } else if mob.mob_type.is_monster() {
                     monster_non_default_data(mob)
                 } else {
@@ -1676,6 +1678,19 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
             2 => EntityData::NoCustomName,
             _ => EntityData::SharedFlags(0),
         };
+    }
+    if kind == mc_bamboo_blocks::entity::mob::MobType::Shulker {
+        use mc_bamboo_protocol::packet::play::{SHULKER_ATTACH_FACE, SHULKER_COLOR, SHULKER_PEEK};
+        match index {
+            SHULKER_ATTACH_FACE => {
+                return EntityData::ShulkerAttachFace(mc_bamboo_core::Direction::Down);
+            }
+            SHULKER_PEEK => return EntityData::ShulkerPeek(0),
+            SHULKER_COLOR => {
+                return EntityData::ShulkerColor(mc_bamboo_blocks::entity::mob::shulker::NO_COLOR);
+            }
+            _ => {}
+        }
     }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Creaking {
         return match index {
@@ -2017,6 +2032,24 @@ fn effect_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic, out: &mut Vec<Ent
 }
 
 /// `Creaking` 四项元数据中偏离官方缺省值的部分。
+/// 潜影贝：`Mob` 那几项（和怪物一样的取法）再加贴面、开合、颜色三项。
+///
+/// The shulker: the `Mob` items (taken like a monster's) plus face, lid and colour.
+fn shulker_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<EntityData> {
+    let mut out = monster_non_default_data(mob);
+    let state = &mob.shulker;
+    if state.attach_face != mc_bamboo_core::Direction::Down {
+        out.push(EntityData::ShulkerAttachFace(state.attach_face));
+    }
+    if state.peek != 0 {
+        out.push(EntityData::ShulkerPeek(state.peek));
+    }
+    if state.color != mc_bamboo_blocks::entity::mob::shulker::NO_COLOR {
+        out.push(EntityData::ShulkerColor(state.color));
+    }
+    out
+}
+
 fn creaking_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<EntityData> {
     let mut out = Vec::new();
     let state = &mob.creaking;

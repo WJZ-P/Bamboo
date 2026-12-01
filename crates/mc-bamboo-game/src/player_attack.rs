@@ -471,7 +471,7 @@ fn collect_mace_targets(
         .entities
         .iter_public()
         .filter(|public| {
-            let bounds = entity_bounds(public.position, public.kind.dimensions());
+            let bounds = public.bounding_box();
             let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind else {
                 return false;
             };
@@ -889,6 +889,9 @@ fn attack_inner(
     if try_attack_hanging(region, id, entity_id, eye, game_mode, entity_reach, &held) {
         return;
     }
+    if try_attack_shulker_bullet(region, id, entity_id, eye, game_mode, entity_reach, &held) {
+        return;
+    }
     if try_deflect_projectile(region, id, entity_id, eye, game_mode, entity_reach, &held) {
         return;
     }
@@ -1085,6 +1088,58 @@ fn try_deflect_projectile(
     true
 }
 
+/// 玩家打潜影弹：`ShulkerBullet.hurtServer` 不看伤害多少，放音效、暴击粒子后直接
+/// `destroy()`。`Player.attack` 剩下的那些（充能清零、攻击音效、横扫、耐久、饥饿）
+/// 这里不跑，返回 `true` 表示已由潜影弹接住。
+///
+/// A player hitting a shulker bullet: `ShulkerBullet.hurtServer` ignores the amount,
+/// plays its sound and crit particles and `destroy()`s. The rest of `Player.attack`
+/// (charge reset, attack sounds, sweep, durability, exhaustion) is not run here;
+/// `true` means the bullet took the hit.
+fn try_attack_shulker_bullet(
+    region: &mut Region,
+    id: PlayerId,
+    entity_id: i32,
+    eye: Vec3,
+    game_mode: GameMode,
+    entity_reach: f32,
+    held: &ItemStack,
+) -> bool {
+    let Some(public) = region.entities.public_at(entity_id) else {
+        return false;
+    };
+    if !matches!(
+        public.kind,
+        mc_bamboo_blocks::entity::KindPublic::ShulkerBullet(_)
+    ) {
+        return false;
+    }
+    if public.removed {
+        return true;
+    }
+    let creative = game_mode == GameMode::Creative;
+    let range = attack_range(held, entity_reach);
+    if !region
+        .global
+        .world_border
+        .is_within_bounds_pos(BlockPos::containing(public.position))
+        || !range.is_in_range(eye, public.bounding_box(), ATTACK_RANGE_BUFFER, creative)
+    {
+        return true;
+    }
+    let (hurt, effects) = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        let hurt = mc_bamboo_blocks::entity::shulker_bullet::hurt(&mut world, entity_id);
+        (hurt, world.into_effects())
+    };
+    interaction::send_effects(region, Some(id), &effects);
+    if hurt {
+        entity_sync::broadcast_swing(region, id, Hand::Main);
+    }
+    true
+}
+
 /// `handleAttack` 的目标解析：世界边界、够距、可攻击和自己不能打自己。
 /// 非法目标（掉落物 / 经验球 / 不可攻击的箭）官方断开连接，这里只忽略。
 ///
@@ -1115,7 +1170,7 @@ fn resolve_target(
         {
             return None;
         }
-        let bounds = entity_bounds(public.position, public.kind.dimensions());
+        let bounds = public.bounding_box();
         return range
             .is_in_range(eye, bounds, ATTACK_RANGE_BUFFER, creative)
             .then(|| mob_target(public));
@@ -1856,7 +1911,7 @@ fn collect_sweep_targets(
         .entities
         .iter_public()
         .filter(|public| {
-            let bounds = entity_bounds(public.position, public.kind.dimensions());
+            let bounds = public.bounding_box();
             matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
                 && !public.removed
                 && public.uid != main_target
@@ -2318,7 +2373,7 @@ fn spear_hits(region: &mut Region, id: PlayerId, setup: &StabSetup) -> Vec<Spear
         if public.removed || mob.health <= 0.0 {
             continue;
         }
-        let bb = entity_bounds(public.position, public.kind.dimensions());
+        let bb = public.bounding_box();
         if bb.intersects(area) {
             candidates.push((public.uid, bb, public.kind.entity_type(), false, mob.health));
         }

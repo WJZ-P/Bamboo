@@ -1580,6 +1580,13 @@ impl EntityStore {
         if let EntityKind::LlamaSpit(spit) = &mut entity.kind {
             spit.uuid = super::mob::insecure_uuid(&mut entity.random);
         }
+        // `Entity.<init>` 用实体自己的随机源取 UUID，排在 `ShulkerBullet` 构造里的
+        // `selectNextMoveDirection` 之前。
+        // `Entity.<init>` draws the UUID from the entity's own random, ahead of the
+        // `selectNextMoveDirection` in the `ShulkerBullet` constructor.
+        if let EntityKind::ShulkerBullet(bullet) = &mut entity.kind {
+            bullet.uuid = super::mob::insecure_uuid(&mut entity.random);
+        }
         if let EntityKind::Egg(egg) = &mut entity.kind {
             egg.uuid = super::mob::insecure_uuid(&mut entity.random);
         }

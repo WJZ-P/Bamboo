@@ -1721,6 +1721,39 @@ mod tests {
     use super::*;
     use crate::world_options::LevelType;
 
+    /// 末地城 `Sentry` 标记交出来的 `SHULKER` 描述符落成游戏层的潜影贝：钉在方块中心、
+    /// 缺省贴下面、关着壳。
+    ///
+    /// The `SHULKER` descriptor an end city `Sentry` marker emits becomes a game shulker:
+    /// pinned to the block centre, attached down by default, lid shut.
+    #[test]
+    fn end_city_sentry_becomes_a_shulker() {
+        use mc_bamboo_blocks::entity::{KindPublic, mob::MobType};
+        let mut chunk = flat_chunk(&WorldGenConfig::default());
+        chunk
+            .entities
+            .push(mc_bamboo_worldgen::feature::GeneratedEntity {
+                entity_type: registries::entity_type::SHULKER,
+                pos: (3, 70, 5),
+                persistence_required: false,
+                full_health: false,
+            });
+        let entities = generated_entity_box(&chunk, 7);
+        let rows = entities.rows();
+        assert_eq!(rows.len(), 1);
+        let KindPublic::Mob(mob) = &rows[0].public.kind else {
+            panic!("the sentry is a mob");
+        };
+        assert_eq!(mob.mob_type, MobType::Shulker);
+        assert_eq!(rows[0].public.position, Vec3::new(3.5, 70.0, 5.5));
+        assert_eq!(mob.shulker.attach_face, mc_bamboo_core::Direction::Down);
+        assert_eq!(mob.shulker.peek, 0);
+        assert_eq!(
+            rows[0].public.bounding_box(),
+            mc_bamboo_blocks::Aabb::new(3.0, 70.0, 5.0, 4.0, 71.0, 6.0)
+        );
+    }
+
     fn normal(seed: i64) -> WorldGenConfig {
         WorldGenConfig {
             seed,
