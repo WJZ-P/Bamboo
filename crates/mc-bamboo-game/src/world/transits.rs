@@ -386,6 +386,7 @@ impl World {
         }
         let bounds = player.bounding_box();
         let trip = super::portal_landing::PortalTrip {
+            from: dim_of(from),
             to,
             target,
             entry_axis,
@@ -792,6 +793,7 @@ impl World {
                 .first()
                 .map_or((0.0, 0.0), |row| row.public.kind.dimensions());
             let trip = super::portal_landing::PortalTrip {
+                from: dim_of(departure.from),
                 to: departure.to,
                 target: pos,
                 entry_axis: axis,

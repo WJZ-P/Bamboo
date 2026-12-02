@@ -920,6 +920,15 @@ impl Islands {
         self.slots.values().all(IslandSlot::is_home)
     }
 
+    /// 维度 `dim` 的全部岛都在主控手里。
+    ///
+    /// Whether every island of dimension `dim` is currently parked.
+    pub(crate) fn all_parked_in(&self, dim: DimId) -> bool {
+        self.slots
+            .iter()
+            .all(|(&id, slot)| dim_of(id) != dim || slot.is_home())
+    }
+
     /// 这名玩家在哪个岛上。岛不在主控手里时按它派出时的玩家名单算。
     ///
     /// The island a player is on; an island that is away answers from the
@@ -2062,15 +2071,19 @@ impl Island {
                 region.profiler.start_sub(SubPhase::StorageEncode);
                 let result = region.encode_loaded_column(pos);
                 region.profiler.end_sub();
-                if matches!(result, Some(Ok(_))) {
+                let portals = if matches!(result, Some(Ok(_))) {
                     // 整柱快照里已经有实体那一份，这一轮不用再单编。
                     region.dirty.entity_round_done(pos);
-                }
+                    Some(crate::portal_index::portals_in_store(&region.poi, pos))
+                } else {
+                    None
+                };
                 Encoded {
                     pos,
                     revision: region.chunks.revision(pos),
                     result,
                     entities_only: false,
+                    portals,
                 }
             })
             .collect();
@@ -2095,6 +2108,7 @@ impl Island {
                     poi: None,
                 })),
                 entities_only: true,
+                portals: None,
             });
         }
         if entities != EntitySaves::None {
@@ -2253,6 +2267,10 @@ pub(crate) struct Encoded {
     /// An entity-save round snapshot: only the entity file counts; blocks and
     /// POI on disk stay as they are.
     pub(crate) entities_only: bool,
+    /// 整柱快照成功时顺手带回的本区块传送门列表，供主控更新传送门索引。
+    /// Portal positions captured alongside a whole-chunk snapshot so the
+    /// master keeps the portal index in sync with what is queued to disk.
+    pub(crate) portals: Option<Vec<mc_bamboo_core::BlockPos>>,
 }
 
 /// 岛交回的存盘报告。

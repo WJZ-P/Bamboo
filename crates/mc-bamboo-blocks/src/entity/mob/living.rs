@@ -172,7 +172,10 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
         mob.no_physics = true;
     }
     // `LivingEntity.tick` → `Entity.tick` → `Mob.baseTick`。
-    base_tick(me, mob, ctx);
+    // 过门触发时官方在 `baseTick` 当场拷贝到目标维度，后续 `aiStep`/移动不再作用在新实体上。
+    if base_tick(me, mob, ctx) {
+        return;
+    }
     // `LivingEntity.tick`：`updatingUsingItem()` 紧跟 `super.tick()`，在装备比较和
     // `aiStep` 之前。生物里只有弩走这条路。
     // `LivingEntity.tick`: `updatingUsingItem()` right after `super.tick()`, ahead of the
@@ -684,12 +687,14 @@ pub(crate) fn max_up_step(mob: &Mob) -> f32 {
 ///
 /// `AgeableWaterCreature.baseTick` remembers the air first and handles it after
 /// `super.baseTick()`; every other mob only runs the latter.
-fn base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+fn base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
     let pre_tick_air = mob.air_supply;
     // 官方 `LivingEntity.baseTick` 开头的 `EnchantmentHelper.tickEffects`（TICK 组件）。
     // `EnchantmentHelper.tickEffects` at the head of vanilla `LivingEntity.baseTick`.
     super::enchantment_wiring::tick(me, mob, ctx);
-    mob_base_tick(me, mob, ctx);
+    if mob_base_tick(me, mob, ctx) {
+        return true;
+    }
     if super::nautilus::is_nautilus(mob.mob_type) {
         // `Nautilus.handleAirSupply`：水里回满 300，离水每刻掉 1，到 -20 受 2 点干死伤害。
         // `Nautilus.handleAirSupply`: refill to 300 in water, decrement on land,
@@ -708,6 +713,7 @@ fn base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     // 美西螈 `isNoAi()` 时也只剩 `LivingEntity.baseTick` 的那一层。
     // A dolphin overrides `handleAirSupply` to a no-op, so air is entirely
     // `LivingEntity.baseTick`; a no-AI axolotl falls back to that layer too.
+    false
 }
 
 /// `Entity.spawnSprintParticle`：服务端虽然不发粒子，但仍消耗两次 `random.nextDouble()`。
@@ -794,9 +800,9 @@ pub(crate) fn enter_portal(
 ///
 /// A mob's `Entity.handlePortal`: when the timer fires the game layer changes
 /// the dimension.
-fn handle_portal(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+fn handle_portal(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
     if crate::portal_travel::PortalState::idle(mob.portal_cooldown, me.portal_process) {
-        return;
+        return false;
     }
     let can_use = can_use_portal(me, mob);
     let delay = portal_delay(mob);
@@ -808,17 +814,21 @@ fn handle_portal(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if let Some(entry) = entry {
         let kind = me.portal_process.map(|process| process.kind);
         ctx.emit(crate::entity::ctx::Command::portal_transit(kind, entry), me);
+        return true;
     }
+    false
 }
 
-fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
     // `Entity.baseTick` 开头：载具被移除时当场 `stopRiding`，再递减下车冷却。
     // 实体乘客的 `vehicle` 在游戏/世界驱动里维护，这里只按官方递减冷却：
     // 载具已离表的摘除由驱动的 `rideTick` 递归负责。
     if me.boarding_cooldown > 0 {
         me.boarding_cooldown -= 1;
     }
-    handle_portal(me, mob, ctx);
+    if handle_portal(me, mob, ctx) {
+        return true;
+    }
     // 冲刺且不在水/岩浆里、不潜行、活着时，脚下方块可见就消耗两次 `nextDouble`（粒子位置）。
     // While sprinting out of water/lava, uncrouched and alive, a visible block below draws two `nextDouble`s.
     // `IronGolem.canSpawnSprintParticle()` 完全覆写缺省实现：不看疾跑 / 潜行 / 水，
@@ -997,11 +1007,11 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             };
             if mob.mob_type == super::MobType::Fox {
                 super::fox::play_ambient_sound(me, mob, ctx.blocks());
-                return;
+                return false;
             }
             if mob.mob_type == super::MobType::Wolf {
                 super::wolf::play_ambient_sound(me, mob, ctx.blocks().game_time());
-                return;
+                return false;
             }
             if mob.mob_type == super::MobType::ZombifiedPiglin {
                 // `ZombifiedPiglin.getAmbientSound` 按愤怒选叫声。
@@ -1009,28 +1019,28 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
                 let sound = super::zombified_piglin::ambient_sound(mob, ctx.blocks().game_time());
                 let pitch = voice_pitch(me, mob);
                 play_sound(me, mob, sound, sound_volume(mob), pitch);
-                return;
+                return false;
             }
             if mob.mob_type == super::MobType::Cat {
                 super::cat::play_ambient_sound(me, mob);
-                return;
+                return false;
             }
             if mob.mob_type == super::MobType::Parrot {
                 // `Parrot.getAmbientSound` 用世界随机源挑模仿音。
                 // `Parrot.getAmbientSound` picks an imitation with the level random.
                 super::parrot::ambient_sound(me, mob, ctx);
-                return;
+                return false;
             }
             // 受惊的犰狳没有叫声：`makeSound` 不跑，也不取音高。
             // A scared armadillo has no ambient sound, so no pitch draws either.
             if super::armadillo::is_scared(mob) {
-                return;
+                return false;
             }
             // `Bat.getAmbientSound`：倒挂时四次里三次不叫，不叫就不取音高。
             // `Bat.getAmbientSound`: a hanging bat stays quiet three times in four and
             // then draws no pitch.
             if mob.mob_type == super::MobType::Bat && super::bat::ambient_is_muted(me, mob) {
-                return;
+                return false;
             }
             // `AbstractPiglin.playAmbientSound`：只有闲逛（`PiglinAi.isIdle`）时才叫，
             // 不叫就不取音高。
@@ -1041,12 +1051,12 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
                 super::MobType::Piglin | super::MobType::PiglinBrute
             ) && !super::piglin_ai::is_idle(mob)
             {
-                return;
+                return false;
             }
             // `Shulker.playAmbientSound`：关着壳时整个跳过，不取音高。
             // `Shulker.playAmbientSound`: skipped while shut, with no pitch draws.
             if mob.mob_type == super::MobType::Shulker && mob.shulker.is_closed() {
-                return;
+                return false;
             }
             // `Entity.makeSound` 遇到空的叫声直接返回，也不取音高的两个随机数。
             // `Entity.makeSound` returns on a null sound without drawing the pitch.
@@ -1062,12 +1072,13 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
                 ambient_voice(me, mob)
             };
             let Some(sound) = voice else {
-                return;
+                return false;
             };
             let pitch = voice_pitch(me, mob);
             play_sound(me, mob, sound, sound_volume(mob), pitch);
         }
     }
+    false
 }
 
 /// `Mob.getAmbientSound`：苦力怕和河豚没有叫声；海龟只有成年、在水外、站在地上时才叫。
