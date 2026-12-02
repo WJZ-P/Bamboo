@@ -39,22 +39,40 @@ use crate::{region::RegionColumn, world_options::WorldGenConfig, worldgen::with_
 ///
 /// `spawnOriginalMobs`: superflat (`FlatLevelSource`) does nothing; none of the three
 /// noise presets sets `disable_mob_generation`. `spawn_mobs` is the `SPAWN_MOBS` rule.
+#[cfg(test)]
 pub(crate) fn spawn_original_mobs(
     config: &WorldGenConfig,
     pos: ChunkPos,
     column: &mut RegionColumn,
     spawn_mobs: bool,
 ) {
+    spawn_original_mobs_with_rules(config, pos, column, spawn_mobs, true);
+}
+
+/// 同 [`spawn_original_mobs`]，另带 `SPAWN_MONSTERS` 规则（下界炽足兽的
+/// `finalizeSpawn` 读 `isSpawningMonsters` 决定能不能带僵尸猪灵骑手）。
+///
+/// Like [`spawn_original_mobs`] with the `SPAWN_MONSTERS` rule as well (the
+/// nether strider's `finalizeSpawn` reads `isSpawningMonsters` for its
+/// zombified piglin rider).
+pub(crate) fn spawn_original_mobs_with_rules(
+    config: &WorldGenConfig,
+    pos: ChunkPos,
+    column: &mut RegionColumn,
+    spawn_mobs: bool,
+    spawn_monsters: bool,
+) {
     if !spawn_mobs || config.noise_settings_id().is_none() {
         return;
     }
     // 下界、末地照 `worldgen` 里对拍过的那份放置（末地的噪声设置 `disable_mob_generation`，
-    // 什么都不放；下界只有炽足兽）。游戏层还没建模的生物写成实体条目原样留着。
+    // 什么都不放；下界只有炽足兽），再在区域随机源上跑 `finalizeSpawn`（`worldgen_finalize`）。
     // The nether and end use the oracle-checked placement in `worldgen` (the
     // end's noise settings disable mob generation; the nether only has
-    // striders). Mobs the game does not model are kept as verbatim entries.
+    // striders), then run `finalizeSpawn` on the region random
+    // (`worldgen_finalize`).
     if config.dimension != mc_bamboo_core::DimId::Overworld {
-        spawn_in_dimension(config, pos, column);
+        spawn_in_dimension(config, pos, column, spawn_monsters);
         return;
     }
     // `WorldGenRegion.getSeaLevel()` 是生成器的海平面，和运行时自然刷怪读的是同一个值。
@@ -76,12 +94,28 @@ pub(crate) fn spawn_original_mobs(
     }
 }
 
-/// 下界、末地的 `spawnOriginalMobs`：读这一柱的最终方块，交给 `worldgen::gen_spawn`。
+/// 下界、末地的 `spawnOriginalMobs`：读这一柱的最终方块，交给 `worldgen::gen_spawn` 算落点和朝向，
+/// 再照官方 `create` → `snapTo` → `finalizeSpawn(CHUNK_GENERATION)` → `addFreshEntityWithPassengers`
+/// 变成实体行（[`crate::worldgen_finalize::generation_spawn_rows`]）。
 ///
-/// The nether's / end's `spawnOriginalMobs`: read the column's final blocks
-/// and hand them to `worldgen::gen_spawn`.
-fn spawn_in_dimension(config: &WorldGenConfig, pos: ChunkPos, column: &mut RegionColumn) {
-    let spawned = with_generator(config, |generator| {
+/// The nether's / end's `spawnOriginalMobs`: read the column's final blocks,
+/// let `worldgen::gen_spawn` place the mobs, then turn them into rows through
+/// `create` → `snapTo` → `finalizeSpawn(CHUNK_GENERATION)` →
+/// `addFreshEntityWithPassengers`.
+fn spawn_in_dimension(
+    config: &WorldGenConfig,
+    pos: ChunkPos,
+    column: &mut RegionColumn,
+    spawn_monsters: bool,
+) {
+    let first_uid = column
+        .entities()
+        .rows()
+        .iter()
+        .map(|row| row.public.uid)
+        .max()
+        .map_or(1, |uid| uid.saturating_add(1));
+    let rows = with_generator(config, |generator| {
         let chunk = column.chunk_column().chunk();
         let height = chunk.height();
         let blocks: Vec<Vec<u32>> = (height.min_y()..height.top_y())
@@ -95,7 +129,7 @@ fn spawn_in_dimension(config: &WorldGenConfig, pos: ChunkPos, column: &mut Regio
                 layer
             })
             .collect();
-        mc_bamboo_worldgen::gen_spawn::spawn_original_mobs(
+        let spawned = mc_bamboo_worldgen::gen_spawn::spawn_original_mobs(
             generator,
             config.worldgen_dimension(),
             &mc_bamboo_worldgen::gen_spawn::SpawnChunk {
@@ -104,32 +138,20 @@ fn spawn_in_dimension(config: &WorldGenConfig, pos: ChunkPos, column: &mut Regio
                 min_y: height.min_y(),
                 blocks: &blocks,
             },
-        )
+        )?;
+        Ok(crate::worldgen_finalize::generation_spawn_rows(
+            config,
+            generator,
+            pos,
+            &spawned,
+            spawn_monsters,
+            first_uid,
+        ))
     });
-    let spawned = match spawned {
-        Ok(spawned) => spawned,
-        Err(error) => {
-            warn!(%error, x = pos.x, z = pos.z, "world-generation spawning skipped");
-            return;
-        }
-    };
-    let tags: Vec<_> = spawned
-        .iter()
-        .filter_map(crate::worldgen_entities::spawn_entity_tag)
-        .collect();
-    if tags.is_empty() {
-        return;
+    match rows {
+        Ok(rows) => column.add_generated_entities(rows),
+        Err(error) => warn!(%error, x = pos.x, z = pos.z, "world-generation spawning skipped"),
     }
-    let first_uid = column
-        .entities()
-        .rows()
-        .iter()
-        .map(|row| row.public.uid)
-        .max()
-        .map_or(1, |uid| uid.saturating_add(1));
-    let (rows, preserved) =
-        crate::worldgen_entities::instantiate(tags, config.seed ^ 0x0053_5041_574E, pos, first_uid);
-    column.add_generated_entity_parts(rows, preserved);
 }
 
 /// 在一柱上跑完 `spawnMobsForChunkGeneration`，返回实体行。

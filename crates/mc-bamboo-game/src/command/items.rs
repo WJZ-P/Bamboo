@@ -9,6 +9,7 @@ use mc_bamboo_protocol::{
     text::{Component, TranslateArg},
 };
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -22,7 +23,7 @@ use crate::{
 
 pub(crate) fn give(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -103,7 +104,7 @@ pub(crate) fn give(
 
 pub(crate) fn clear(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -239,8 +240,9 @@ fn required_entity<'a>(
         .ok_or_else(|| fail("command.failed"))
 }
 
-fn level_of(region: &Region, id: PlayerId) -> u8 {
+fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
     region
+        .holder(crate::command::select::Target::Player(id))
         .players
         .get(&id)
         .map(|player| player.permission_level)

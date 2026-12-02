@@ -698,7 +698,8 @@ impl Entity {
             |state| state.tick(can_use, 0, delay),
         );
         if let Some(entry) = entry {
-            ctx.emit(ctx::Command::NetherPortalTransit { entry }, self);
+            let kind = self.portal_process.map(|process| process.kind);
+            ctx.emit(ctx::Command::portal_transit(kind, entry), self);
         }
     }
 

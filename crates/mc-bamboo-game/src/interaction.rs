@@ -479,6 +479,9 @@ fn send_entity_effects(
         if let Effect::NetherPortalTransit { entity, entry } = *effect {
             crate::nether_portal::send_entity_through(region, entity, entry);
         }
+        if let Effect::EndPortalTransit { entity } = *effect {
+            crate::end_portal::send_entity_through(region, entity);
+        }
     }
     effects
         .iter()
@@ -680,7 +683,9 @@ pub(crate) fn on_player_action(
 pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, effects: &[Effect]) {
     for effect in effects {
         match *effect {
-            Effect::RunMinecartCommand(_) | Effect::NetherPortalTransit { .. } => {}
+            Effect::RunMinecartCommand(_)
+            | Effect::NetherPortalTransit { .. }
+            | Effect::EndPortalTransit { .. } => {}
             Effect::EntityEvent { entity, event } => {
                 let packet = mc_bamboo_protocol::packet::play::EntityEvent {
                     entity_id: entity,

@@ -64,6 +64,20 @@ pub(crate) struct CarriedSave {
 }
 
 impl CarriedSave {
+    /// 官方 `ServerPlayer.seenCredits`：看过片尾（存档键 `seenCredits`）。
+    ///
+    /// Vanilla `ServerPlayer.seenCredits` (save key `seenCredits`).
+    pub(crate) fn seen_credits(&self) -> bool {
+        self.seen_credits
+    }
+
+    /// 记下看过片尾（`ServerPlayer.showEndCredits`）。
+    ///
+    /// Record that the credits were seen (`ServerPlayer.showEndCredits`).
+    pub(crate) fn set_seen_credits(&mut self, seen: bool) {
+        self.seen_credits = seen;
+    }
+
     fn of(data: &PlayerData) -> Self {
         Self {
             preserved: data.preserved.clone(),

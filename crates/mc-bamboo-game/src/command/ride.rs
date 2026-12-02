@@ -13,6 +13,7 @@ use mc_bamboo_blocks::entity::{EntityUid, FIRST_ENTITY_ID};
 use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -28,8 +29,9 @@ fn display(region: &Region, target: Target) -> Option<TranslateArg> {
     source::entity_name(region, target).map(|text| Component::text(text).into())
 }
 
-fn level_of(region: &Region, id: PlayerId) -> u8 {
+fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
     region
+        .holder(crate::command::select::Target::Player(id))
         .players
         .get(&id)
         .map(|player| player.permission_level)
@@ -46,7 +48,7 @@ fn entity_arg<'a>(
 /// 官方 `RideCommand.register`：`<target> dismount` 或 `<target> mount <vehicle>`。
 pub(crate) fn ride(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -56,8 +58,30 @@ pub(crate) fn ride(
         return Err(fail("command.failed"));
     };
     let target = select::one_target(region, id, level, selector)?;
-    if let Some(vehicle_selector) = entity_arg(parsed, "vehicle") {
-        let vehicle = select::one_target(region, id, level, vehicle_selector)?;
+    let vehicle = entity_arg(parsed, "vehicle")
+        .map(|vehicle| select::one_target(region, id, level, vehicle))
+        .transpose()?;
+    // 目标所在的维度；载具在别的维度时 `mount` 报 `wrong_dimension`（官方
+    // `target.level() != vehicle.level()`）。
+    // The target's dimension; with the vehicle elsewhere `mount` fails with
+    // `wrong_dimension` (official `target.level() != vehicle.level()`).
+    let dim = region.dim_of(target).unwrap_or(region.current());
+    let same = vehicle.is_none_or(|vehicle| region.dim_of(vehicle).unwrap_or(dim) == dim);
+    region.with_dim(dim, |region| ride_in(region, id, target, vehicle, same))
+}
+
+/// [`ride`] 的主体：目标在当前那一份里；`same` 是载具和它在同一个维度。
+///
+/// The body of [`ride`]: the target is in the current share; `same` is whether the
+/// vehicle is in the same dimension.
+fn ride_in(
+    region: &mut Region,
+    id: PlayerId,
+    target: Target,
+    vehicle: Option<Target>,
+    same: bool,
+) -> Result<(), CommandFail> {
+    if let Some(vehicle) = vehicle {
         // 官方 `RideCommand.mount` 先查「已经骑着别的」「目标不能是玩家」「不能成环」。
         if let Target::Player(_) = vehicle {
             return Err(fail("commands.ride.mount.failure.cant_ride_players"));
@@ -90,8 +114,11 @@ pub(crate) fn ride(
             Target::World(uid) => uid,
             _ => return Err(fail("commands.ride.mount.failure.cant_ride_players")),
         };
-        if would_loop(region, target, vehicle_uid) {
+        if same && would_loop(region, target, vehicle_uid) {
             return Err(fail("commands.ride.mount.failure.loop"));
+        }
+        if !same {
+            return Err(fail("commands.ride.mount.failure.wrong_dimension"));
         }
         if !force_mount(region, target, vehicle_uid) {
             return Err(fail_with(

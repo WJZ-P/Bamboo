@@ -718,10 +718,10 @@ fn finalize_spawn_in_group(
     ) {
         let random = world.random();
         match kind {
-            MobType::Vindicator => super::vindicator::finalize_spawn(entity, random),
-            MobType::Ravager => super::ravager::finalize_spawn(entity, random),
-            MobType::Evoker => super::evoker::finalize_spawn(entity, random),
-            MobType::Illusioner => super::illusioner::finalize_spawn(entity, random),
+            MobType::Vindicator => super::vindicator::finalize_spawn(entity, random, reason),
+            MobType::Ravager => super::ravager::finalize_spawn(entity, random, reason),
+            MobType::Evoker => super::evoker::finalize_spawn(entity, random, reason),
+            MobType::Illusioner => super::illusioner::finalize_spawn(entity, random, reason),
             _ => unreachable!(),
         }
         return;

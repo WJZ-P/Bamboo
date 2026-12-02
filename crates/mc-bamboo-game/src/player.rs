@@ -294,6 +294,13 @@ pub(crate) struct Player {
     /// `Entity.portalCooldown` and `portalProcess`: the nether portal cooldown
     /// and timer.
     pub(crate) portal: mc_bamboo_blocks::portal_travel::PortalState,
+    /// 官方 `ServerPlayer.wonGame`：在末地进了末地传送门、正在看片尾（主控的片尾表里），
+    /// 不存档。置上以后这名玩家不再碰传送门。
+    ///
+    /// Vanilla `ServerPlayer.wonGame`: entered the end portal in the end and
+    /// is watching the credits (in the master's credits table); not saved.
+    /// Once set the player no longer touches portals.
+    pub(crate) won_game: bool,
     /// 官方 `ServerPlayer.enteredNetherPosition`：从主世界进下界时记下的位置，回主世界时
     /// 触发 `nether_travel`；到达的不是下界就清掉。存档键 `entered_nether_pos`。
     ///
@@ -443,6 +450,7 @@ impl Player {
             dead: false,
             last_death_location: None,
             portal: mc_bamboo_blocks::portal_travel::PortalState::default(),
+            won_game: false,
             entered_nether_position: None,
             dim: mc_bamboo_core::DimId::Overworld,
             respawn_forced: false,

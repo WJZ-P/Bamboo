@@ -11,6 +11,7 @@ use mc_bamboo_protocol::{
     text::Component,
 };
 
+use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
     command::{
         effects,
@@ -29,7 +30,7 @@ fn delta(region: &Region, id: PlayerId, parsed: &ParsedCommand) -> Result<Vec3, 
 
 pub(crate) fn run(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     force: bool,
@@ -77,7 +78,14 @@ pub(crate) fn run(
         count,
         randomization: Randomization::Default,
     };
+    let here = region.here_dim();
     for viewer in &viewers {
+        // 官方 `ServerLevel.sendParticles(ServerPlayer, ...)`：不在这个维度的玩家不发。
+        // Official `ServerLevel.sendParticles(ServerPlayer, ...)`: players outside this
+        // dimension get nothing.
+        if region.player_dim(*viewer) != here {
+            continue;
+        }
         let Some(player) = region.players.get(viewer) else {
             continue;
         };
@@ -127,7 +135,7 @@ fn optional_int(parsed: &ParsedCommand, name: &str, default: i32) -> Result<i32,
 
 pub(crate) fn normal(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -136,7 +144,7 @@ pub(crate) fn normal(
 
 pub(crate) fn force(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

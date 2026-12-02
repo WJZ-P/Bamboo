@@ -12,6 +12,8 @@ use mc_bamboo_protocol::text::Component;
 
 use crate::{
     command::{
+        CommandWorld,
+        command_world::Dims,
         commands,
         data_source::{self, Kind, Source},
         feedback::{self, CommandFail, fail, fail_with},
@@ -59,10 +61,11 @@ struct Context {
     ///
     /// See [`source::Source::island_bound`].
     bound: bool,
-    /// 见 [`source::Source::dim`]。
+    /// 官方 `CommandSourceStack.getLevel()`：这个分支在哪个维度（`in`、`at` 会换）。
     ///
-    /// See [`source::Source::dim`].
-    dim: Option<mc_bamboo_core::DimId>,
+    /// Official `CommandSourceStack.getLevel()`: the dimension this branch is in (`in`
+    /// and `at` change it).
+    dim: mc_bamboo_core::DimId,
 }
 
 /// 一个条件算出来的东西。官方的条件分三种：只有真假的（`addConditional`）、
@@ -303,7 +306,7 @@ struct Branch {
 /// through `port`.
 pub(crate) fn execute_island(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source_id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -328,7 +331,7 @@ pub(crate) fn execute_island(
 /// [`GlobalEffect::Store`]: crate::global_port::GlobalEffect::Store
 pub(crate) fn apply_queued_store(
     global: &mut crate::global::Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source_id: PlayerId,
     parsed: &ParsedCommand,
     step: u32,
@@ -350,10 +353,12 @@ pub(crate) fn apply_queued_store(
         entity: base.entity,
         permission: source::level(region, source_id),
         bound: base.island_bound || base.entity.is_some(),
-        dim: base.dim,
+        dim: base.dim.unwrap_or(region.current()),
     };
     let port = GlobalPort::Direct(global);
-    let binding = match bind_store(&port, region, parsed, store, context) {
+    let binding = match region.with_dim(context.dim, |region| {
+        bind_store(&port, region, parsed, store, context)
+    }) {
         Ok(binding) => binding,
         Err(failure) => {
             feedback::report(region, source_id, &parsed.input, &failure);
@@ -363,12 +368,14 @@ pub(crate) fn apply_queued_store(
     let GlobalPort::Direct(global) = port else {
         return;
     };
-    apply_binding(global, region, &binding, outcome);
+    region.with_dim(context.dim, |region| {
+        apply_binding(global, region, &binding, outcome);
+    });
 }
 
 fn execute(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source_id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -387,7 +394,7 @@ fn execute(
             entity: base.entity,
             permission: source::level(region, source_id),
             bound: base.island_bound || base.entity.is_some(),
-            dim: base.dim,
+            dim: base.dim.unwrap_or(region.current()),
         },
         stores: Vec::new(),
     };
@@ -402,7 +409,7 @@ fn execute(
 /// context, attached `store` callbacks and forked state) instead of starting afresh.
 fn run_chain(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source_id: PlayerId,
     parsed: &ParsedCommand,
     start: Branch,
@@ -457,7 +464,9 @@ fn run_chain(
             let count = if returning { 1 } else { branches.len() };
             let wants_result = exec::tail_mode().wants_result;
             for branch in branches.iter().take(count) {
-                let value = report_tail(region, parsed, step, branch.context, forked);
+                let value = region.with_dim(branch.context.dim, |region| {
+                    report_tail(region, parsed, step, branch.context, forked)
+                });
                 let outcome = Outcome {
                     success: value.is_some(),
                     result: value.unwrap_or(0),
@@ -494,7 +503,9 @@ fn run_chain(
             // resolved against that source.
             let mut next = Vec::new();
             for mut branch in branches {
-                match bind_store(port, region, parsed, step, branch.context) {
+                match region.with_dim(branch.context.dim, |region| {
+                    bind_store(port, region, parsed, step, branch.context)
+                }) {
                     Ok(binding) => {
                         branch.stores.push(binding);
                         next.push(branch);
@@ -534,7 +545,9 @@ fn run_chain(
         exec::increment_cost();
         let mut next = Vec::new();
         for branch in branches {
-            match apply_step(region, parsed, step, branch.context, command_text) {
+            match region.with_dim(branch.context.dim, |region| {
+                apply_step(region, parsed, step, branch.context, command_text)
+            }) {
                 Ok(Some(contexts)) => {
                     // 官方 `BuildContexts.execute`：来源数到了 `max_command_forks` 整条链作废，
                     // 错误报给最初的来源（分叉模式下不报）。
@@ -637,7 +650,15 @@ fn run_chain(
         feedback::take_pending();
         let ran = source::with_override(context.source, overridden, || {
             exec::with_tail_mode(mode, || {
-                run_action(port, region, context, line, tail, forked)
+                // 岛线程上碰到没有借到的维度：整条链尾交给主控（交回时落地，晚 ≤ 1 刻）。
+                // A dimension the island thread did not get: hand the whole tail to the
+                // master (it lands at hand-back, at most one tick late).
+                if matches!(port, GlobalPort::Queued(_)) && !region.has(context.dim) {
+                    return defer_across(port, region, context.source, tail);
+                }
+                region.with_dim(context.dim, |region| {
+                    run_action(port, region, context, line, tail, forked)
+                })
             })
         });
         // 官方 `ContextChain.runExecutable`：成功时 `onCommandComplete(true, result)`，
@@ -671,6 +692,36 @@ fn run_chain(
     Ok(())
 }
 
+/// 岛线程上的链尾要去一个这里没有的维度（多维度设计稿 3.4「函数里的跨维度命令」）：连同
+/// 当前的来源（含维度）排给主控，主控交回时在借了各个维度的世界上执行。返回值和别的只排队
+/// 的命令一样待定，挂着 `store` 时记下编号。算执行成功。
+///
+/// A tail on an island thread heads for a dimension the island does not have (dimension
+/// design 3.4, "cross-dimension commands in functions"): queue it with the current source
+/// (dimension included) for the master, which runs it at hand-back on a world lending
+/// every dimension. Like other queued commands its result is pending, with a token when a
+/// `store` waits. Counts as success.
+fn defer_across(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    source_id: PlayerId,
+    parsed: &ParsedCommand,
+) -> bool {
+    let GlobalPort::Queued(queue) = port else {
+        return false;
+    };
+    if exec::keeps_global(region, source_id) {
+        let token = exec::tail_mode().wants_result.then(feedback::mark_pending);
+        queue.push(crate::global_port::GlobalEffect::Deferred {
+            bound: Bound::current(region, source_id),
+            command: exec::share(parsed),
+            action: crate::command::run_resolved,
+            token,
+        });
+    }
+    true
+}
+
 /// `run` 后面是不是又一条 `/execute`。
 ///
 /// Whether the command after `run` is another `/execute`.
@@ -688,7 +739,7 @@ fn is_execute(tail: &ParsedCommand) -> bool {
 /// section 4). `if function` is a fork node, so errors here are never reported.
 fn function_condition(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     parsed: &ParsedCommand,
     step: &ChainStep,
     branches: Vec<Branch>,
@@ -775,7 +826,7 @@ fn layer_branch<'a>(parsed: &'a ParsedCommand, step: &ChainStep) -> Option<&'a s
 /// Returns the command's result: `Some(1 or the count)` when it passes, `None` when it
 /// fails (errors included).
 fn report_tail(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
@@ -819,7 +870,7 @@ fn is_fork(parsed: &ParsedCommand, step: &ChainStep) -> bool {
 /// 返回这个分支是不是执行成功。
 fn run_action(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     context: Context,
     line: &str,
     parsed: &ParsedCommand,
@@ -853,7 +904,7 @@ fn run_action(
 
 /// 执行链上的一步；`None` 表示这一分支被条件挡掉。
 fn apply_step(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
@@ -895,6 +946,13 @@ fn apply_step(
                     if step.kind != "positioned" {
                         changed.yaw = pose.1;
                         changed.pitch = pose.2;
+                    }
+                    // 官方 `at` 是 `withLevel(实体所在的维度).withPosition(...).withRotation(...)`；
+                    // `positioned as`、`rotated as` 不换维度。
+                    // Official `at` is `withLevel(the entity's level).withPosition(...)
+                    // .withRotation(...)`; `positioned as` and `rotated as` keep the level.
+                    if step.kind == "at" {
+                        changed.dim = region.dim_of(target).unwrap_or(context.dim);
                     }
                     out.push(changed);
                 }
@@ -1027,7 +1085,7 @@ fn apply_step(
             let Some(target) = mc_bamboo_core::DimId::from_key(dimension) else {
                 return Err(fail("argument.dimension.invalid"));
             };
-            let current = context.dim.unwrap_or(region.dim);
+            let current = context.dim;
             if target == current {
                 return Ok(Some(vec![context]));
             }
@@ -1045,7 +1103,7 @@ fn apply_step(
             );
             Ok(Some(vec![Context {
                 position,
-                dim: (target != region.dim).then_some(target),
+                dim: target,
                 ..context
             }]))
         }
@@ -1084,7 +1142,7 @@ fn apply_step(
 /// source entity the result is empty and the chain stops here. Otherwise the relation
 /// resolves to one or more entities, each a branch.
 fn relation(
-    region: &Region,
+    region: &impl Dims,
     context: Context,
     name: Option<&str>,
 ) -> Result<Option<Vec<Context>>, CommandFail> {
@@ -1094,7 +1152,7 @@ fn relation(
     let Some(entity) = context.entity else {
         return Ok(Some(Vec::new()));
     };
-    let targets = relations::targets(region, entity, name.unwrap_or_default());
+    let targets = relations::targets(region.holder(entity), entity, name.unwrap_or_default());
     Ok(Some(
         targets
             .into_iter()
@@ -1108,7 +1166,7 @@ fn relation(
 }
 
 fn conditional(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
@@ -1171,7 +1229,7 @@ fn dimension_matches(name: &str, current: mc_bamboo_core::DimId) -> Result<bool,
 /// The `biome`, `loaded`, `dimension`, `predicate`, `function`, `stopwatch`, `items` and
 /// `slots` conditions of official `ExecuteCommand`, or `None` for any other branch.
 fn named_condition(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
@@ -1189,7 +1247,7 @@ fn named_condition(
             .map(Verdict::Bool),
         "loaded" => position("pos").map(|pos| Verdict::Bool(chunk_loaded(region, pos))),
         "dimension" => text("dimension")
-            .and_then(|name| dimension_matches(name, context.dim.unwrap_or(region.dim)))
+            .and_then(|name| dimension_matches(name, context.dim))
             .map(Verdict::Bool),
         "predicate" => value("predicate")
             .and_then(Value::as_nbt)
@@ -1250,7 +1308,7 @@ fn stopwatch_matches(
 /// `Verdict::Count`: mid-chain it is true when greater than zero, at the tail it
 /// reports `pass_count` / `fail_count`.
 fn slots_condition(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
@@ -1304,7 +1362,7 @@ fn slots_condition(
 ///
 /// Evaluate one condition, whether it sits mid-chain or at the tail.
 fn evaluate(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
@@ -1417,7 +1475,7 @@ fn evaluate(
         }
     } else if value("source").is_some() && has_literal(parsed, "data", step.level) {
         let source = nbt_source(region, parsed, step, context)?;
-        let root = data_source::read_view(&region.global, region, &source).map_err(fail)?;
+        let root = data_source::read_view_in(region, &source).map_err(fail)?;
         let path_text = value("path")
             .and_then(Value::as_str)
             .ok_or_else(|| fail("command.failed"))?;
@@ -1446,7 +1504,7 @@ fn evaluate(
 /// island cannot see boss bars; the master checks the bar when it resolves again.
 fn bind_store(
     port: &GlobalPort<'_>,
-    region: &Region,
+    region: &impl Dims,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
@@ -1462,7 +1520,7 @@ fn bind_store(
         let spec = value("targets")
             .and_then(Value::as_score_holder)
             .ok_or_else(|| fail("command.failed"))?;
-        let board = &region.global.scoreboard;
+        let board = &region.here().global.scoreboard;
         let (names, selected) = match spec {
             mc_bamboo_command::ScoreHolderSpec::Wildcard => (board.tracked_players(), false),
             mc_bamboo_command::ScoreHolderSpec::Text(name) => (vec![name.clone()], false),
@@ -1474,7 +1532,7 @@ fn bind_store(
                     context.permission,
                     selector,
                 )?;
-                (crate::scoreboard::holder_names(region, &found), true)
+                (super::command_world::holder_names(region, &found), true)
             }
         };
         if names.is_empty() {
@@ -1547,7 +1605,7 @@ fn bind_store(
 /// authoritative copy, kept once per `keeps_global`.
 fn deliver_store(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source_id: PlayerId,
     parsed: &ParsedCommand,
     store: &StoreBinding,
@@ -1555,7 +1613,9 @@ fn deliver_store(
 ) {
     let queue = match port {
         GlobalPort::Direct(global) => {
-            apply_binding(global, region, store, outcome);
+            region.with_dim(store.context.dim, |region| {
+                apply_binding(global, region, store, outcome);
+            });
             return;
         }
         GlobalPort::Queued(queue) => queue,
@@ -1571,7 +1631,9 @@ fn deliver_store(
     // written with the real result.
     if outcome.pending.is_none() {
         crate::global::with_shadow(region, !local, |global, region| {
-            apply_binding(global, region, store, outcome);
+            region.with_dim(store.context.dim, |region| {
+                apply_binding(global, region, store, outcome);
+            });
         });
         if local {
             return;
@@ -1601,7 +1663,7 @@ fn deliver_store(
 /// at the path and writes the tag back; vanilla swallows a failed write, and so does this.
 fn apply_binding(
     global: &mut crate::global::Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     store: &StoreBinding,
     outcome: Outcome,
 ) {
@@ -1648,14 +1710,14 @@ fn apply_binding(
             number,
             scale,
         } => {
-            let Ok(mut root) = data_source::read(global, region, source) else {
+            let Ok(mut root) = data_source::read_in(global, region, source) else {
                 return;
             };
             let tag = number.tag(value, *scale);
             for leaf in path.get_mut(&mut root) {
                 *leaf = tag.clone();
             }
-            let _ = data_source::write(global, region, source, &root);
+            let _ = data_source::write_in(global, region, source, &root);
             global.refresh_shared(region);
         }
     }
@@ -1663,7 +1725,7 @@ fn apply_binding(
 
 /// `store ... block|entity|storage` 的参数名是 `target`（官方 `ArgProvider.wrap`）。
 fn store_nbt_source(
-    region: &Region,
+    region: &impl Dims,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
@@ -1701,7 +1763,7 @@ fn store_nbt_source(
 
 /// 官方 `if/unless data` 与 `store ... block|entity|storage` 的数据源解析。
 fn nbt_source(
-    region: &Region,
+    region: &impl Dims,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
@@ -1760,11 +1822,11 @@ fn fail_with_text(_text: &str) -> CommandFail {
 
 /// 把执行上下文翻译成动作会读到的 `Source`。
 /// 当前上下文的 `source::Source` 形状，只给坐标解析用。
-fn context_source(region: &Region, id: PlayerId) -> source::Source {
+fn context_source(region: &impl Dims, id: PlayerId) -> source::Source {
     source::of(region, id)
 }
 
-fn base_source(region: &Region, context: Context) -> source::Source {
+fn base_source(region: &impl Dims, context: Context) -> source::Source {
     source::Source {
         position: context.position,
         yaw: context.yaw,
@@ -1779,12 +1841,12 @@ fn base_source(region: &Region, context: Context) -> source::Source {
         },
         entity: context.entity,
         island_bound: context.bound,
-        dim: context.dim,
+        dim: Some(context.dim),
     }
 }
 
 fn selection(
-    region: &Region,
+    region: &impl Dims,
     context: Context,
     selector: &mc_bamboo_command::EntitySelector,
 ) -> Result<Vec<Target>, CommandFail> {
@@ -1794,7 +1856,8 @@ fn selection(
     select::targets_with(region, temporary, context.permission, selector)
 }
 
-fn target_pose(region: &Region, target: Target) -> Option<(Vec3, f32, f32)> {
+fn target_pose(region: &impl Dims, target: Target) -> Option<(Vec3, f32, f32)> {
+    let region = region.holder(target);
     match target {
         Target::Player(id) => {
             let player = region.players.get(&id)?;
@@ -1814,7 +1877,8 @@ fn target_pose(region: &Region, target: Target) -> Option<(Vec3, f32, f32)> {
 /// 目标的眼高（`Entity.getEyeHeight()`）；`/rotate` 的锚点也用它。
 ///
 /// The target's eye height (`Entity.getEyeHeight()`); `/rotate` anchors use it too.
-pub(crate) fn eye_height(region: &Region, target: Target) -> f64 {
+pub(crate) fn eye_height(region: &impl Dims, target: Target) -> f64 {
+    let region = region.holder(target);
     match target {
         Target::Player(id) => region
             .players
@@ -1828,7 +1892,7 @@ pub(crate) fn eye_height(region: &Region, target: Target) -> f64 {
 }
 
 fn block(
-    region: &Region,
+    region: &impl Dims,
     value: Option<&Value>,
     context: Context,
 ) -> Result<BlockPos, CommandFail> {
@@ -2372,7 +2436,7 @@ mod tests {
         let mut queue = Vec::new();
         let outcome = execute(
             &mut GlobalPort::Queued(&mut queue),
-            &mut region,
+            &mut crate::command::CommandWorld::single(&mut region),
             id,
             &parsed,
         );
@@ -2395,7 +2459,11 @@ mod tests {
                 .any(|effect| matches!(effect, crate::global_port::GlobalEffect::Store { .. })),
             "the write is handed to the master"
         );
-        crate::global_port::apply_all(&mut global, &mut region, queue);
+        crate::global_port::apply_all(
+            &mut global,
+            &mut crate::command::CommandWorld::single(&mut region),
+            queue,
+        );
         assert_eq!(global.command_storage.get("minecraft:t"), stored);
     }
 
@@ -2437,7 +2505,7 @@ mod tests {
             let mut queue = Vec::new();
             let outcome = execute(
                 &mut GlobalPort::Queued(&mut queue),
-                &mut region,
+                &mut crate::command::CommandWorld::single(&mut region),
                 id,
                 &parsed,
             );
@@ -2447,7 +2515,11 @@ mod tests {
                 None,
                 "{line}: the island cannot know the result"
             );
-            crate::global_port::apply_all(&mut global, &mut region, queue);
+            crate::global_port::apply_all(
+                &mut global,
+                &mut crate::command::CommandWorld::single(&mut region),
+                queue,
+            );
             assert_eq!(
                 global.scoreboard().score_value(holder, "result"),
                 Some(expected),

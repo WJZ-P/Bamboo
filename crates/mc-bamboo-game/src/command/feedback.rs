@@ -247,7 +247,25 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
         //
         // Official `CommandSourceStack.sendSuccess` / `sendFailure` both end at
         // `ServerPlayer.sendSystemMessage`, which suppresses non-overlay messages for hidden chat.
-        crate::chat::send_system_message(region, id, content, false);
+        if region.players.contains_key(&id)
+            || super::command_world::broken(super::command_world::DimBreak::NoFeedbackRoute)
+        {
+            crate::chat::send_system_message(region, id, content, false);
+        } else {
+            // 来源不在这一份里（`/execute in` 换到了别的维度）：主控把这条交给拿着他的那一份
+            // （命令收尾时按收集到的投递发，见 `World::on_master_world`）；岛上没有在收集，
+            // 什么都不做，和以前一样。
+            // The source is not in this share (`/execute in` switched dimensions): the
+            // master hands this to the share holding them (delivered with the collected
+            // deliveries when the command ends, see `World::on_master_world`); on an island
+            // nothing is being collected and nothing happens, as before.
+            let content = content.clone();
+            region.links.fan_out(move || {
+                std::sync::Arc::new(move |region: &mut Region| {
+                    crate::chat::send_system_message(region, id, &content, false);
+                })
+            });
+        }
     }
 }
 

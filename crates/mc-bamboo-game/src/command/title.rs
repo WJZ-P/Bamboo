@@ -14,6 +14,7 @@ use mc_bamboo_protocol::{
     text::Component,
 };
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
@@ -179,7 +180,7 @@ macro_rules! action {
     ($name:ident, $action:expr) => {
         pub(crate) fn $name(
             port: &mut GlobalPort<'_>,
-            region: &mut Region,
+            region: &mut CommandWorld<'_>,
             id: PlayerId,
             parsed: &ParsedCommand,
         ) -> Result<(), CommandFail> {

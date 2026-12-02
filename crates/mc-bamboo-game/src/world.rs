@@ -3143,6 +3143,10 @@ impl World {
         for (_, inbox) in &self.master.refused_inboxes {
             inbox.drain_into(&mut players);
         }
+        // 片尾中的玩家不在任何岛上，他们的队列由主控取（多维度设计稿 8.2）。
+        // Players in the credits are on no island; the master drains their
+        // queues (dimension design 8.2).
+        self.master.dim_transits.credits.drain_inboxes(&mut players);
         self.master.hybrid.drain_joining(&mut players);
         batch.append(&mut players);
         crate::inbound::merge(&mut batch);
@@ -3845,6 +3849,10 @@ impl World {
                 }
             }
         }
+        // 片尾中的玩家不在任何岛上，按「人在世界出生点」存（多维度设计稿 8.2）。
+        // Players in the credits are on no island; saved as standing at the
+        // world spawn (dimension design 8.2).
+        self.save_credits_players();
     }
 
     /// 处理离开，顺序见 `coverage.md` 4.2。可以重复调用：世界里没有这名玩家时直接忽略，
@@ -3857,6 +3865,9 @@ impl World {
         self.master.cancel_player_transit(id);
         self.master.hybrid.death.exits.remove(&id);
         let Some(island) = self.islands.island_of_player(id) else {
+            // 片尾中的玩家不在任何岛上（多维度设计稿 8.2）。
+            // A player in the credits is on no island (dimension design 8.2).
+            self.leave_credits(id);
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
@@ -3959,8 +3970,8 @@ impl World {
                 // the block under a target, need the whole world; the rest only
                 // borrow players (plan 4.5).
                 let borrow = command::borrow::plan_borrow(&self.islands, island, player, &command);
-                self.with_players(island, borrow, |port, region| {
-                    command::on_player_command(port, region, player, &command, signed.as_ref());
+                self.with_players_world(island, borrow, |port, world| {
+                    command::on_player_command(port, world, player, &command, signed.as_ref());
                 });
                 return;
             }
@@ -4477,9 +4488,7 @@ impl World {
             } else {
                 Borrow::PlayersOf(Vec::new())
             };
-            self.on_master(id, borrow, |global, region| {
-                crate::global_port::apply_all(global, region, effects);
-            });
+            self.land_effects(id, borrow, effects);
         }
         if self.hybrid() {
             self.flush_held_writes(false);
@@ -5177,6 +5186,13 @@ impl Master {
             .rules()
             .bool(mc_bamboo_data::gamerules::SPAWN_MOBS);
         self.host.set_spawn_mobs(spawn_mobs);
+        // 生成期炽足兽的僵尸猪灵骑手看 `SPAWN_MONSTERS`（`isSpawningMonsters`）。
+        // Generation-time strider jockeys read `SPAWN_MONSTERS` (`isSpawningMonsters`).
+        let spawn_monsters = self
+            .global
+            .rules()
+            .bool(mc_bamboo_data::gamerules::SPAWN_MONSTERS);
+        self.host.set_spawn_monsters(spawn_monsters);
         self.host.tick(island, self.director_tick);
         // 下界、末地的宿主（建了的话）接着各推一步，顺序固定 主世界 → 下界 → 末地。
         // The nether's and end's hosts (when built) step next, always
@@ -5185,6 +5201,7 @@ impl Master {
             for host in self.host.others_mut() {
                 host.set_saves_enabled(saves_enabled);
                 host.set_spawn_mobs(spawn_mobs);
+                host.set_spawn_monsters(spawn_monsters);
                 host.tick(island, self.director_tick);
             }
         }
@@ -5322,6 +5339,11 @@ fn function_phase(global: &mut Global, region: &mut Region) {
     crate::datapack::tick(global, region);
 }
 
+#[path = "world/command_dims.rs"]
+mod command_dims;
+#[cfg(test)]
+#[path = "world/command_dims_tests.rs"]
+mod command_dims_tests;
 #[cfg(test)]
 #[path = "world/tests/compute_pool_tests.rs"]
 mod compute_pool_tests;
@@ -5431,3 +5453,10 @@ pub(crate) mod transits;
 
 #[path = "world/portal_landing.rs"]
 pub(crate) mod portal_landing;
+
+#[path = "world/end_landing.rs"]
+pub(crate) mod end_landing;
+
+#[cfg(test)]
+#[path = "world/end_portal_tests.rs"]
+mod end_portal_tests;

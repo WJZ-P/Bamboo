@@ -22,6 +22,7 @@ use crate::{
     region::Region,
 };
 
+use crate::command::CommandWorld;
 use mc_bamboo_data::registries::chat_type;
 
 const FLYING_SPEED: f32 = 0.05;
@@ -29,7 +30,7 @@ const WALKING_SPEED: f32 = 0.1;
 
 pub(crate) fn gamemode(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -46,6 +47,9 @@ pub(crate) fn gamemode(
     let protocol = protocol_mode(mode);
     let mut changed = 0;
     for target in targets {
+        // 在目标玩家自己所在的那一份里切模式（读他脚下的方块、发 Tab 名单）。
+        // Switch the mode in the target's own share (the block under them, the tab list).
+        let region = region.region_of(select::Target::Player(target));
         if apply_mode(port, region, id, target, mode, protocol) {
             changed += 1;
         }
@@ -58,7 +62,7 @@ pub(crate) fn gamemode(
 
 pub(crate) fn say(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -78,7 +82,7 @@ pub(crate) fn say(
 
 pub(crate) fn me(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -98,7 +102,7 @@ pub(crate) fn me(
 
 pub(crate) fn msg(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -156,7 +160,7 @@ pub(crate) fn msg(
 /// team fails with `commands.teammsg.failed.noteam`; the result is the recipient count.
 pub(crate) fn teammsg(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -238,10 +242,11 @@ pub(crate) fn teammsg(
 
 pub(crate) fn list(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
+    let region: &mut Region = region;
     let _ = global;
     // `list` 只有字面量节点，`list uuids` 多一个。
     //
@@ -285,7 +290,7 @@ pub(crate) fn list(
 
 pub(crate) fn kick(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -319,7 +324,7 @@ pub(crate) fn kick(
 
 pub(crate) fn help(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -490,7 +495,11 @@ fn near_ground(chunks: &mc_bamboo_world::store::ChunkStore, player: &Player) -> 
         .is_some_and(|state| !BlockState(state).is_air())
 }
 
-fn render(region: &Region, source: PlayerId, message: &Message) -> Result<String, CommandFail> {
+fn render(
+    region: &impl crate::command::command_world::Dims,
+    source: PlayerId,
+    message: &Message,
+) -> Result<String, CommandFail> {
     if message.parts.is_empty() {
         return Ok(message.text.clone());
     }
@@ -504,7 +513,15 @@ fn render(region: &Region, source: PlayerId, message: &Message) -> Result<String
             text.extend(chars[cursor..start].iter().copied());
         }
         let ids = select::mention(region, source, level, &part.selector)?;
-        let names: Vec<String> = ids.iter().map(|id| player_name(region, *id)).collect();
+        let names: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                player_name(
+                    region.holder(crate::command::select::Target::Player(*id)),
+                    *id,
+                )
+            })
+            .collect();
         text.push_str(&names.join(", "));
         cursor = part.end.min(chars.len());
     }
@@ -686,7 +703,7 @@ fn required_players<'a>(
         .ok_or_else(|| fail("command.failed"))
 }
 
-pub(crate) fn level_of(region: &Region, id: PlayerId) -> u8 {
+pub(crate) fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
     super::source::level(region, id)
 }
 

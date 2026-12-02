@@ -65,6 +65,7 @@ mod director_host;
 mod director_thread;
 mod drops;
 mod durability;
+mod end_portal;
 mod ender_pearl;
 mod entity_sync;
 #[doc(hidden)]
@@ -105,6 +106,10 @@ mod stats;
 mod vehicle_display_name;
 #[cfg(feature = "oracle-samples")]
 pub use command_block::{CommandBlockFields, CommandBlockSample, replay_command_blocks};
+#[cfg(feature = "oracle-samples")]
+pub use end_portal::{
+    EndCreditsSample, EndCreditsScene, replay_end_credits, replay_end_return_landing,
+};
 #[cfg(feature = "oracle-samples")]
 pub use minecart_command::{CommandMinecartSample, replay_command_minecart};
 #[cfg(feature = "oracle-samples")]
@@ -193,6 +198,7 @@ pub mod worldgen_cache;
 pub mod worldgen_compact;
 pub(crate) mod worldgen_entities;
 pub mod worldgen_features;
+pub mod worldgen_finalize;
 pub mod worldgen_light;
 mod worldgen_mobs;
 #[doc(hidden)]
@@ -1072,6 +1078,12 @@ pub fn spawn_landing_sample(scene: &ReplaySpawnLanding) -> SpawnLandingSample {
 
 #[cfg(feature = "oracle-samples")]
 pub use scoreboard::replay::replay_scoreboard;
+
+/// `execute-oracle` 的三维度题（见 `command::dims_replay`）。
+///
+/// The three-dimension cases of `execute-oracle` (see `command::dims_replay`).
+#[cfg(feature = "oracle-samples")]
+pub use command::dims_replay::replay_dimension_command;
 
 /// 供 `mc-bamboo-vanilla execute-oracle` 对拍：在固定的小块世界里重放一条
 /// `/execute`，返回 `[stone_at_4_6, stone_at_cow_a, stone_at_cow_b, score, success, feedback]`

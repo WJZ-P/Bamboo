@@ -542,10 +542,14 @@ pub(super) fn targets() -> GoalSelector {
 
 /// `Evoker.finalizeSpawn`：`Raider`（能加入袭击）、`PatrollingMonster`（队长 / 巡逻）和
 /// `Mob` 的初始化，按官方顺序取随机数。唤魔者自己不刷装备。
-pub(super) fn finalize_spawn(entity: &mut Entity, random: &dyn crate::random::RandomSource) {
+pub(super) fn finalize_spawn(
+    entity: &mut Entity,
+    random: &dyn crate::random::RandomSource,
+    reason: super::spawn::SpawnReason,
+) {
     entity.with_mob(|_, mob| {
         mob.raider.can_join_raid = true;
-        super::raider::finalize_patrol(mob, random, false, true);
+        super::raider::finalize_patrol(mob, random, reason, true);
         super::spawn::finalize_mob(random, mob);
     });
 }

@@ -8,9 +8,11 @@
 //! generator does not export them.
 
 use mc_bamboo_command::{ParsedCommand, Value, argument::suggest_identifier};
-use mc_bamboo_data::registries::world_clock;
+use mc_bamboo_core::DimId;
+use mc_bamboo_data::{dimension::DimensionFacts, registries::world_clock};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::feedback::{self, CommandFail, fail, fail_with},
     global::{Clock, Global},
@@ -120,11 +122,11 @@ pub(crate) fn suggest_timelines(arguments: &[(String, Value)], lower: &str, out:
 
 pub(crate) fn set_time(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let name = clock_name(&parsed.arguments);
+    let name = clock_for(&parsed.arguments, region.current())?;
     let ticks = required_time(parsed)?;
     {
         let clock = clock_mut(global, name)?;
@@ -154,11 +156,11 @@ pub(crate) fn set_time(
 
 pub(crate) fn add_time(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let name = clock_name(&parsed.arguments);
+    let name = clock_for(&parsed.arguments, region.current())?;
     let ticks = required_time(parsed)?;
     let total = {
         let clock = clock_mut(global, name)?;
@@ -183,11 +185,11 @@ pub(crate) fn add_time(
 
 pub(crate) fn set_marker(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let name = clock_name(&parsed.arguments);
+    let name = clock_for(&parsed.arguments, region.current())?;
     let marker_name = required_text(parsed, "timemarker")?;
     let marker = MARKERS.iter().find(|marker| marker.name == marker_name);
     let Some(marker) = marker.filter(|_| name == OVERWORLD) else {
@@ -225,7 +227,7 @@ pub(crate) fn set_marker(
 
 pub(crate) fn pause(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -234,7 +236,7 @@ pub(crate) fn pause(
 
 pub(crate) fn resume(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -243,11 +245,11 @@ pub(crate) fn resume(
 
 pub(crate) fn set_rate(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let name = clock_name(&parsed.arguments);
+    let name = clock_for(&parsed.arguments, region.current())?;
     let rate = parsed
         .get("rate")
         .and_then(Value::as_float)
@@ -280,11 +282,11 @@ pub(crate) fn set_rate(
 
 pub(crate) fn query_time(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let name = clock_name(&parsed.arguments);
+    let name = clock_for(&parsed.arguments, region.current())?;
     let total = clock_ref(global, name)?.total_ticks;
     feedback::success(
         region,
@@ -301,7 +303,7 @@ pub(crate) fn query_time(
 
 pub(crate) fn query_gametime(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -318,11 +320,11 @@ pub(crate) fn query_gametime(
 
 pub(crate) fn query_timeline(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let (timeline, total) = timeline_total(global, parsed)?;
+    let (timeline, total) = timeline_total(global, parsed, region.current())?;
     let current = match timeline.period {
         Some(period) => total.rem_euclid(period),
         None => total,
@@ -342,11 +344,11 @@ pub(crate) fn query_timeline(
 
 pub(crate) fn query_repetition(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let (timeline, total) = timeline_total(global, parsed)?;
+    let (timeline, total) = timeline_total(global, parsed, region.current())?;
     let count = timeline
         .period
         .map(|period| (total / period) as i32)
@@ -370,8 +372,9 @@ pub(crate) fn query_repetition(
 fn timeline_total(
     global: &Global,
     parsed: &ParsedCommand,
+    dim: DimId,
 ) -> Result<(&'static Timeline, i64), CommandFail> {
-    let name = clock_name(&parsed.arguments);
+    let name = clock_for(&parsed.arguments, dim)?;
     let timeline_name = required_text(parsed, "timeline")?;
     let timeline = TIMELINES
         .iter()
@@ -389,12 +392,12 @@ fn timeline_total(
 
 fn set_paused(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     paused: bool,
 ) -> Result<(), CommandFail> {
-    let name = clock_name(&parsed.arguments);
+    let name = clock_for(&parsed.arguments, region.current())?;
     {
         let clock = clock_mut(global, name)?;
         if clock.paused == paused {
@@ -443,11 +446,40 @@ fn publish(global: &Global, region: &mut Region, name: &str) {
 }
 
 fn clock_name(arguments: &[(String, Value)]) -> &str {
+    named_clock(arguments).unwrap_or(OVERWORLD)
+}
+
+/// 命令里写的时钟。
+///
+/// The clock written in the command.
+fn named_clock(arguments: &[(String, Value)]) -> Option<&str> {
     arguments
         .iter()
         .find(|(name, _)| name == "clock")
         .and_then(|(_, value)| value.as_str())
-        .unwrap_or(OVERWORLD)
+}
+
+/// 这条命令改 / 查的时钟：写了就是它，没写是来源所在维度的缺省时钟（官方
+/// `TimeCommand.getDefaultClock`：`source.getLevel()` 的 `DimensionType.defaultClock()`，没有
+/// 时报 `commands.time.no_default_clock`，参数是维度类型的名字）。
+///
+/// The clock this command changes or reads: the written one, otherwise the default
+/// clock of the source's dimension (official `TimeCommand.getDefaultClock`:
+/// `DimensionType.defaultClock()` of `source.getLevel()`, failing with
+/// `commands.time.no_default_clock` and the dimension type's name when there is none).
+fn clock_for(arguments: &[(String, Value)], dim: DimId) -> Result<&str, CommandFail> {
+    if let Some(name) = named_clock(arguments) {
+        return Ok(name);
+    }
+    if super::command_world::broken(super::command_world::DimBreak::TimeOverworldClock) {
+        return Ok(OVERWORLD);
+    }
+    DimensionFacts::of(dim).default_clock.ok_or_else(|| {
+        fail_with(
+            "commands.time.no_default_clock",
+            [TranslateArg::from(dim.key())],
+        )
+    })
 }
 
 fn clock_mut<'a>(global: &'a mut Global, name: &str) -> Result<&'a mut Clock, CommandFail> {

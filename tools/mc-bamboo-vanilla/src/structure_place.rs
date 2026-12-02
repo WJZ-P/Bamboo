@@ -968,6 +968,10 @@ struct KindTotals {
     list_mismatches: usize,
     block_mismatches: usize,
     write_mismatches: usize,
+    /// 官方交出的生成期实体（远古守卫者、府邸的生物）逐只比过的条数。
+    ///
+    /// Generation-time entities (elder guardians, mansion mobs) compared one by one.
+    entities: usize,
     /// 每种结构件有多少次调用真的写了方块（按 `id` 与朝向 `O`）。
     ///
     /// Invocations that actually wrote blocks, per piece `id` and orientation `O`.
@@ -1162,6 +1166,7 @@ fn compare(queries: &[Query], stdout: &str) -> Result<(), String> {
             }
         }
         total.block_mismatches += entity_mismatches;
+        total.entities += section.entities.len();
         per_query.push((
             key,
             list_mismatches + block_mismatches + entity_mismatches,
@@ -1200,11 +1205,12 @@ fn compare(queries: &[Query], stdout: &str) -> Result<(), String> {
         mismatch_count += mismatches;
         write_mismatch_count += total.write_mismatches;
         println!(
-            "structure-place {kind}: {} queries, {} pieces, {} invocations, {} written positions compared, {} mismatches ({} piece list, {} blocks), {} invocations with differing writes",
+            "structure-place {kind}: {} queries, {} pieces, {} invocations, {} written positions compared, {} entities compared, {} mismatches ({} piece list, {} blocks), {} invocations with differing writes",
             total.queries,
             total.pieces,
             total.invocations,
             total.blocks,
+            total.entities,
             mismatches,
             total.list_mismatches,
             total.block_mismatches,

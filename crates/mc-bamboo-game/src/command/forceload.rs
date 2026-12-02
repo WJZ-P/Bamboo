@@ -4,7 +4,9 @@
 //! `ServerLevel.setChunkForced` → `TicketStorage.updateChunkForced`，等级 31），一次最多
 //! 256 个区块；`remove all` 撤掉全部；`query` 列出全部，`query <pos>` 查一个。强制区块的
 //! 权威副本在 `Global::forced_chunks`，票操作经 `Global::ticket_requests` 交给世界线程的
-//! Director，存档写 `chunk_tickets.dat`（[`crate::save_data::chunk_tickets_tag`]）。只有主世界。
+//! Director，存档写 `chunk_tickets.dat`（[`crate::save_data::chunk_tickets_tag`]）。按来源所在的
+//! 维度（官方 `source.getLevel()`）：每个维度一份强制集合（`Global::forced_in`），主世界的票
+//! 走 `ticket_requests`，下界、末地的走 `dim_ticket_requests` 交给那个维度的宿主。
 //!
 //! `/forceload`: official `ForceLoadCommand`. `add|remove <from> [to]` adds / removes the
 //! `forced` ticket (official `ServerLevel.setChunkForced` → `TicketStorage.updateChunkForced`,
@@ -12,13 +14,17 @@
 //! `remove all` removes them all; `query` lists them and `query <pos>` checks one. The
 //! authoritative set is `Global::forced_chunks`, ticket operations reach the world
 //! thread's Director through `Global::ticket_requests`, and the save is
-//! `chunk_tickets.dat` ([`crate::save_data::chunk_tickets_tag`]). Overworld only.
+//! `chunk_tickets.dat` ([`crate::save_data::chunk_tickets_tag`]). Per the source's
+//! dimension (official `source.getLevel()`): one forced set per dimension
+//! (`Global::forced_in`); the overworld's tickets go through `ticket_requests`, the
+//! nether's and end's through `dim_ticket_requests` to that dimension's host.
 
 use mc_bamboo_command::{ParsedCommand, Value};
-use mc_bamboo_core::ChunkPos;
+use mc_bamboo_core::{ChunkPos, DimId};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 use mc_bamboo_world::director::TicketOp;
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -40,7 +46,26 @@ const MAX_CHUNK_LIMIT: i64 = 256;
 /// The horizontal world limit behind `BlockPosArgument.ERROR_OUT_OF_WORLD`.
 const WORLD_LIMIT: i32 = 30_000_000;
 
-const DIMENSION: &str = "minecraft:overworld";
+/// 来源所在的维度（官方 `source.getLevel()`）。
+///
+/// The source's dimension (official `source.getLevel()`).
+fn dim_of_source(region: &CommandWorld<'_>) -> DimId {
+    if super::command_world::broken(super::command_world::DimBreak::ForceloadOverworld) {
+        return DimId::Overworld;
+    }
+    region.current()
+}
+
+/// 给维度 `dim` 的宿主挂 / 撤一张强制票。
+///
+/// Add or remove one forced ticket on dimension `dim`'s host.
+fn request(global: &mut Global, dim: DimId, pos: ChunkPos, forced: bool) {
+    let op = TicketOp::Forced { pos, forced };
+    match dim {
+        DimId::Overworld => global.ticket_requests.push(op),
+        other => global.dim_ticket_requests.push((other, op)),
+    }
+}
 
 /// 官方 `ChunkPos.toString()`：`[x, z]`。
 ///
@@ -71,7 +96,7 @@ fn column(region: &Region, id: PlayerId, parsed: &ParsedCommand, name: &str) -> 
 /// Official `changeForceLoad`.
 fn change(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     add: bool,
@@ -97,6 +122,8 @@ fn change(
             ],
         ));
     }
+    let dim = dim_of_source(region);
+    let dimension = dim.key();
     let mut tracker = Tracker::new();
     for x in chunk_min_x..=chunk_max_x {
         for z in chunk_min_z..=chunk_max_z {
@@ -105,14 +132,12 @@ fn change(
             // `TicketStorage.updateChunkForced`: an existing identical ticket only resets
             // its timeout and returns false.
             let changed = if add {
-                global.forced_chunks.insert(pos)
+                global.forced_in_mut(dim).insert(pos)
             } else {
-                global.forced_chunks.remove(&pos)
+                global.forced_in_mut(dim).remove(&pos)
             };
             if changed {
-                global
-                    .ticket_requests
-                    .push(TicketOp::Forced { pos, forced: add });
+                request(global, dim, pos, add);
             }
             tracker.track_bool(pos, changed);
         }
@@ -136,14 +161,14 @@ fn change(
             single,
             [
                 Component::text(chunk_text(only)).into(),
-                Component::text(DIMENSION).into(),
+                Component::text(dimension).into(),
             ],
         ),
         (None, changed) => Component::translate(
             multiple,
             [
                 TranslateArg::from(changed),
-                Component::text(DIMENSION).into(),
+                Component::text(dimension).into(),
                 Component::text(chunk_text(ChunkPos::new(chunk_min_x, chunk_min_z))).into(),
                 Component::text(chunk_text(ChunkPos::new(chunk_max_x, chunk_max_z))).into(),
             ],
@@ -157,7 +182,7 @@ fn change(
 /// `/forceload add <from> [to]`。
 pub(crate) fn add(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -167,7 +192,7 @@ pub(crate) fn add(
 /// `/forceload remove <from> [to]`。
 pub(crate) fn remove(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -179,21 +204,21 @@ pub(crate) fn remove(
 /// `/forceload remove all`: remove every forced ticket, broadcast `removed.all`, return 0.
 pub(crate) fn remove_all(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    for pos in std::mem::take(&mut global.forced_chunks) {
-        global
-            .ticket_requests
-            .push(TicketOp::Forced { pos, forced: false });
+    let dim = dim_of_source(region);
+    let dimension = dim.key();
+    for pos in std::mem::take(global.forced_in_mut(dim)) {
+        request(global, dim, pos, false);
     }
     feedback::success(
         region,
         id,
         Component::translate(
             "commands.forceload.removed.all",
-            [Component::text(DIMENSION).into()],
+            [Component::text(dimension).into()],
         ),
         true,
     );
@@ -208,11 +233,16 @@ pub(crate) fn remove_all(
 /// none it sends the red `added.none` (not an error); returns the forced chunk count.
 pub(crate) fn list(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    let mut chunks: Vec<ChunkPos> = global.forced_chunks.iter().copied().collect();
+    let dimension = dim_of_source(region).key();
+    let mut chunks: Vec<ChunkPos> = global
+        .forced_in(dim_of_source(region))
+        .iter()
+        .copied()
+        .collect();
     chunks.sort_by_key(|&pos| pack(pos));
     let count = i32::try_from(chunks.len()).unwrap_or(i32::MAX);
     let joined = chunks
@@ -224,7 +254,7 @@ pub(crate) fn list(
         0 => {
             let message = Component::translate(
                 "commands.forceload.added.none",
-                [Component::text(DIMENSION).into()],
+                [Component::text(dimension).into()],
             );
             feedback::report(
                 region,
@@ -241,7 +271,7 @@ pub(crate) fn list(
             id,
             Component::translate(
                 "commands.forceload.list.single",
-                [Component::text(DIMENSION).into(), joined.into()],
+                [Component::text(dimension).into(), joined.into()],
             ),
             false,
         ),
@@ -252,7 +282,7 @@ pub(crate) fn list(
                 "commands.forceload.list.multiple",
                 [
                     TranslateArg::from(count),
-                    Component::text(DIMENSION).into(),
+                    Component::text(dimension).into(),
                     joined.into(),
                 ],
             ),
@@ -268,18 +298,19 @@ pub(crate) fn list(
 /// `/forceload query <pos>`: official `queryForceLoad`.
 pub(crate) fn query(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let (x, z) = column(region, id, parsed, "pos").ok_or_else(|| fail("command.failed"))?;
     let pos = ChunkPos::new(x >> 4, z >> 4);
-    if !global.forced_chunks.contains(&pos) {
+    let dimension = dim_of_source(region).key();
+    if !global.forced_in(dim_of_source(region)).contains(&pos) {
         return Err(fail_with(
             "commands.forceload.query.failure",
             [
                 TranslateArg::from(chunk_text(pos)),
-                TranslateArg::from(DIMENSION),
+                TranslateArg::from(dimension),
             ],
         ));
     }
@@ -290,7 +321,7 @@ pub(crate) fn query(
             "commands.forceload.query.success",
             [
                 Component::text(chunk_text(pos)).into(),
-                Component::text(DIMENSION).into(),
+                Component::text(dimension).into(),
             ],
         ),
         false,

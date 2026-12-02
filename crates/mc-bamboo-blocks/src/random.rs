@@ -551,6 +551,19 @@ impl LevelRandom {
         }
     }
 
+    /// 用现成的源当 `Level.random`：生成期区域的 `WorldGenRegion.random`（下界、末地的噪声设置
+    /// 用 `LegacyRandomSource`）。`randValue` 生成期用不到，从 0 起。
+    ///
+    /// Use an existing source as `Level.random`: a generation region's
+    /// `WorldGenRegion.random` (the nether's and end's noise settings use
+    /// `LegacyRandomSource`). `randValue` is unused during generation and starts at 0.
+    pub fn from_source(source: LegacyRandom) -> Self {
+        Self {
+            source,
+            rand_value: Cell::new(0),
+        }
+    }
+
     /// `Level.random`。
     pub fn source(&self) -> &LegacyRandom {
         &self.source

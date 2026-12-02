@@ -527,21 +527,6 @@ impl RegionColumn {
         self.entities = ChunkEntities::from_parts(all, preserved);
     }
 
-    /// 生成期刷出的实体：认识的实体行，和游戏层还没建模、原样保留的实体条目。
-    ///
-    /// Generation-time entities: known rows plus verbatim entries for types the
-    /// game does not model yet.
-    pub(crate) fn add_generated_entity_parts(&mut self, rows: Vec<EntityRow>, preserved: Vec<Tag>) {
-        if rows.is_empty() && preserved.is_empty() {
-            return;
-        }
-        let mut all = self.entities.rows().to_vec();
-        all.extend(rows);
-        let mut kept = self.entities.preserved().to_vec();
-        kept.extend(preserved);
-        self.entities = ChunkEntities::from_parts(all, kept);
-    }
-
     /// 盒子里的实体。
     ///
     /// The box's entities.
