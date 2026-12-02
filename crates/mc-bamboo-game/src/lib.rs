@@ -192,6 +192,7 @@ mod spawn_protection;
 pub mod structure_spawn;
 mod tick_levels;
 mod wandering_trader_spawn;
+mod waypoints;
 mod weather;
 mod wither_boss;
 mod world;

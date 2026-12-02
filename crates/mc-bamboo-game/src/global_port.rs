@@ -567,6 +567,10 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
                 global.publish(region);
             }
             global.boss_bars_mut().on_leave(player);
+            // 官方 `onTrackingEnd` → `removePlayer`：别的玩家定位栏上的这个点消失。
+            // Vanilla `onTrackingEnd` → `removePlayer`: the player's dot leaves
+            // everyone's locator bar.
+            global.remove_waypoint(player);
             if let Some(frames) = global.remove_player(player) {
                 region.links.broadcast(&frames);
             }

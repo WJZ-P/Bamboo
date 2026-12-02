@@ -248,6 +248,11 @@ pub(crate) struct Global {
     ///
     /// The one set of custom boss bars for the whole server. Never saved.
     boss_bars: crate::scoreboard::BossBars,
+    /// 定位栏的发射方表：岛交回时并进来，随快照发给每个岛（写时复制）。不写存档。
+    ///
+    /// The locator bar's transmitter table: islands' reports are folded in at
+    /// hand-back and it goes out with the snapshot (copy on write). Never saved.
+    waypoints: Arc<crate::waypoints::WaypointBoard>,
     /// 主世界的边界。官方按维度各有一份，这里按设计稿 6.6 放在 `Global`（全局状态）：
     /// 同一个维度以后拆成多个 region 时它们要看到同一份，region 每刻只读一份快照。
     /// 权威副本写进按维度存放的 `world_border.dat`（`export_settings` / `restore`，
@@ -457,6 +462,7 @@ impl Default for Global {
             scoreboard: Arc::default(),
             maps: Arc::default(),
             boss_bars: crate::scoreboard::BossBars::default(),
+            waypoints: Arc::default(),
             world_border: PerDim::default(),
             #[cfg(test)]
             shared_border: false,
@@ -741,6 +747,7 @@ impl Global {
             has_ops: !self.admin.ops.is_empty(),
             scoreboard: Arc::clone(&self.scoreboard),
             maps: Arc::clone(&self.maps),
+            waypoints: Arc::clone(&self.waypoints),
             wandering_trader_data: self.wandering_trader_data,
             data: Arc::clone(&self.packs.data),
             functions_on_islands: self.functions_on_islands,
@@ -991,6 +998,23 @@ impl Global {
         self.server_ticks
     }
 
+    /// 并进一个岛交回的定位栏报告。
+    ///
+    /// Fold in the locator bar report an island handed back.
+    pub(crate) fn apply_waypoints(&mut self, reports: Vec<crate::waypoints::Report>) {
+        let now = u64::try_from(self.server_ticks).unwrap_or(0);
+        Arc::make_mut(&mut self.waypoints).apply(reports, now);
+    }
+
+    /// 玩家离开了定位栏（下线、去看片尾）：别的玩家下一刻断开和他的连接。
+    ///
+    /// A player left the locator bar (disconnected, went to the credits): other
+    /// players drop their connection to him next tick.
+    pub(crate) fn remove_waypoint(&mut self, player: PlayerId) {
+        let now = u64::try_from(self.server_ticks).unwrap_or(0);
+        Arc::make_mut(&mut self.waypoints).remove(player, now);
+    }
+
     /// 官方 `MinecraftServer.tickChildren`：`tickCount % 20 == 0` 时给所有人发一次
     /// 只带 `gameTime`、时钟列表为空的 `set_time`。发包在 `ServerLevel.tick` 之前，
     /// 包里是这一刻 `tickTime` 加一之前的 `gameTime`（读档时它未必和 `tickCount`
@@ -1224,6 +1248,11 @@ pub(crate) struct GlobalView {
     pub(crate) scoreboard: Arc<Scoreboard>,
     /// 全服地图索引与数据的只读快照；权威副本在 `Global`。
     pub(crate) maps: Arc<crate::map::MapStore>,
+    /// 定位栏的发射方表（别的岛上的玩家最多旧一刻）；权威副本在 `Global`。
+    ///
+    /// The locator bar's transmitter table (players on other islands at most one
+    /// tick old); the authoritative copy lives in `Global`.
+    pub(crate) waypoints: Arc<crate::waypoints::WaypointBoard>,
     /// 全服的 `WanderingTraderData`，写盘时用。
     pub(crate) wandering_trader_data:
         mc_bamboo_blocks::entity::mob::wandering_trader_spawner::WanderingTraderData,

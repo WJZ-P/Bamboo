@@ -254,6 +254,16 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
         .map(mc_bamboo_blocks::entity::mob::nbt::read_effects_tag)
         .unwrap_or_default();
     player.carried_save = CarriedSave::of(data);
+    // `LivingEntity.readAdditionalSaveData` 的 `locator_bar_icon`：Bamboo 不改它，原样跟着
+    // `preserved` 写回；这里只读出来给定位栏用。
+    // The `locator_bar_icon` of `LivingEntity.readAdditionalSaveData`: Bamboo never
+    // changes it and writes it back through `preserved`; read it for the locator bar.
+    player.waypoints.icon = data
+        .preserved
+        .iter()
+        .find(|(key, _)| key == "locator_bar_icon")
+        .map(|(_, tag)| crate::waypoints::read_icon(tag))
+        .unwrap_or_default();
     player.inventory.selected = data.selected_item_slot.clamp(0, 8) as u8;
     for item in &data.inventory {
         if let Some(menu) = disk_to_menu(item.slot)

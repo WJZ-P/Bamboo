@@ -20,6 +20,7 @@ mod scoreboard;
 mod secure;
 mod sound;
 mod title;
+mod waypoint;
 
 pub use advancement::*;
 pub use block::*;
@@ -39,6 +40,7 @@ pub use scoreboard::*;
 pub use secure::*;
 pub use sound::*;
 pub use title::*;
+pub use waypoint::*;
 
 use mc_bamboo_data::packets::play::clientbound;
 
