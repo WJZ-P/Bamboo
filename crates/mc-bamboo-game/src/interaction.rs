@@ -1805,6 +1805,29 @@ fn use_held_item(
     // `ItemStack.useOn`：物品自己的 `useOn` 成功后 `awardStat(Stats.ITEM_USED.get(usedItem))`。
     // `ItemStack.useOn`: a successful item `useOn` awards
     // `awardStat(Stats.ITEM_USED.get(usedItem))`.
+    if outcome.result == InteractionResult::Pass
+        && outcome.awards_item_used
+        && held.item == items::COMPASS
+        && state_before == Some(mc_bamboo_data::blocks::LODESTONE)
+        && !region
+            .players
+            .get(&id)
+            .is_some_and(|player| crate::ender_pearl::on_cooldown(player, &held))
+        && crate::lodestone::bind(region, id, packet.hand, packet.pos, &held)
+    {
+        outcome.result = InteractionResult::Success;
+        if let Some(player) = region.players.get_mut(&id)
+            && let Some(cooldown) = crate::ender_pearl::apply_cooldown(player, &held)
+        {
+            region.links.send(id, &cooldown);
+        }
+        let payload = serde_json::json!({
+            "block": "minecraft:lodestone",
+            "item": "minecraft:compass",
+            "x": packet.pos.x, "y": packet.pos.y, "z": packet.pos.z,
+        });
+        crate::advancement_triggers::record(region, id, "minecraft:item_used_on_block", payload);
+    }
     award_item_used(region, id, &outcome, held.item);
 
     // 官方 `MapItem.useOn`：在方块交互放行且未冷却、允许交互（`mayBuild || canPlaceOn`）时，

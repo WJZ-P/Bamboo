@@ -3586,3 +3586,56 @@ mod firework_tests;
 
 #[path = "advancement_tests.rs"]
 mod advancement_tests;
+
+#[test]
+fn clicking_lodestone_binds_one_compass() {
+    use mc_bamboo_protocol::components::{ComponentPatch, value::GlobalPos};
+
+    for (game_mode, count, unbound) in [
+        (GameMode::Survival, 1, 0),
+        (GameMode::Survival, 3, 2),
+        (GameMode::Creative, 3, 3),
+    ] {
+        let (mut server, client) = settled();
+        set_block(&mut server, ABOVE, blocks::LODESTONE);
+        let player = player_mut(&mut server, &client);
+        player.game_mode = game_mode;
+        let hand_slot = player.inventory.hand_slot(Hand::Main);
+        player.inventory.slots[hand_slot] = ItemStack::new(items::COMPASS, count);
+
+        click_top(&server, &client, ABOVE, 1);
+        server.tick();
+
+        let tracker = ComponentValue::LodestoneTracker {
+            target: Some(GlobalPos {
+                dimension: "minecraft:overworld".to_owned(),
+                pos: ABOVE,
+            }),
+            tracked: true,
+        };
+        let inventory = &server.player(&client).inventory;
+        assert_eq!(
+            inventory
+                .slots
+                .iter()
+                .filter(|stack| {
+                    stack.item == items::COMPASS
+                        && ComponentPatch::from_opaque(stack)
+                            .unwrap()
+                            .get(kinds::LODESTONE_TRACKER)
+                            == Some(&tracker)
+                })
+                .map(|stack| stack.count)
+                .sum::<i32>(),
+            1
+        );
+        let held = inventory.held(Hand::Main);
+        assert_eq!(held.count, if unbound == 0 { 1 } else { unbound });
+        assert_eq!(
+            ComponentPatch::from_opaque(held)
+                .unwrap()
+                .get(kinds::LODESTONE_TRACKER),
+            (unbound == 0).then_some(&tracker)
+        );
+    }
+}
