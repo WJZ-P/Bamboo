@@ -18001,6 +18001,9 @@ public final class MobOracle {
         mob.setVillagerDataFinalized(true);
         mob.setVillagerXp(20);
         startConverting(mob, new java.util.UUID(3L, 4L), 123);
+        var gossips = new net.minecraft.world.entity.ai.gossip.GossipContainer();
+        addSaveGossips(gossips);
+        mob.setGossips(gossips);
         var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
                 net.minecraft.util.ProblemReporter.DISCARDING, registries);
         mob.saveWithoutId(output);
@@ -18596,6 +18599,7 @@ public final class MobOracle {
         put(Villager.class, mob, "lastGossipDecayTime", 5678L);
         put(Villager.class, mob, "numberOfRestocksToday", 2);
         mob.getGossips().add(new UUID(3L, 4L), net.minecraft.world.entity.ai.gossip.GossipType.MAJOR_POSITIVE, 5);
+        addSaveGossips(mob.getGossips());
         var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
                 net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
         mob.saveWithoutId(output);
@@ -18612,6 +18616,21 @@ public final class MobOracle {
                 + ",\"reloaded\":" + jsonString(again.buildResult().toString()) + "}\n");
         out.flush();
         return 1;
+    }
+
+    /**
+     * 存档往返用的多目标八卦：每个目标只有一种类型（同一目标多种类型的顺序在官方是身份哈希，
+     * 每次启动都不同），1001 / 1017 / 1033 落在同一个哈希桶，读档后顺序会反过来。
+     *
+     * Multi-target gossip for save round trips: one type per target (several types on one
+     * target come out in identity-hash order, different on every JVM start); 1001 / 1017 /
+     * 1033 share a hash bucket, so loading reverses their order.
+     */
+    private static void addSaveGossips(net.minecraft.world.entity.ai.gossip.GossipContainer gossips) {
+        gossips.add(new UUID(0L, 1001L), net.minecraft.world.entity.ai.gossip.GossipType.MAJOR_NEGATIVE, 60);
+        gossips.add(new UUID(0L, 1017L), net.minecraft.world.entity.ai.gossip.GossipType.TRADING, 25);
+        gossips.add(new UUID(0L, 1033L), net.minecraft.world.entity.ai.gossip.GossipType.MINOR_NEGATIVE, 100);
+        gossips.add(new UUID(5L, 6L), net.minecraft.world.entity.ai.gossip.GossipType.MINOR_POSITIVE, 20);
     }
 
     /** 村民死亡：空战利品表、没有经验，比移除状态、物品和掉落的经验值。 */
