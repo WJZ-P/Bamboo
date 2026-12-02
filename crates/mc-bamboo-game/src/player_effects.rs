@@ -197,15 +197,34 @@ pub(crate) fn apply_instantaneous(region: &mut Region, id: PlayerId, effect: i32
 ///
 /// The `ServerPlayer` effect packets; additions blend, updates do not.
 fn send_changes(region: &mut Region, id: PlayerId, changes: &[EffectChange]) {
-    send_changes_in(&region.players, &mut region.links, id, changes);
+    send_changes_in(&mut region.players, &mut region.links, id, changes);
 }
 
 fn send_changes_in(
-    players: &std::collections::BTreeMap<PlayerId, Player>,
+    players: &mut std::collections::BTreeMap<PlayerId, Player>,
     links: &mut crate::links::Links,
     id: PlayerId,
     changes: &[EffectChange],
 ) {
+    // `ServerPlayer.onEffectAdded` 新加上漂浮时记下刻数和位置，`onEffectsRemoved` 去掉漂浮时
+    // 清掉（`LEVITATION` 触发器用）；更新不动。
+    // `ServerPlayer.onEffectAdded` records the tick and position when levitation is newly
+    // added and `onEffectsRemoved` clears them (for the `LEVITATION` trigger); updates
+    // leave them alone.
+    if let Some(player) = players.get_mut(&id) {
+        for &change in changes {
+            match change {
+                EffectChange::Added(effect) if effect == mob_effect::LEVITATION => {
+                    player.trigger_tracking.levitation =
+                        Some((player.entity_ticks, player.position()));
+                }
+                EffectChange::Removed(effect) if effect == mob_effect::LEVITATION => {
+                    player.trigger_tracking.levitation = None;
+                }
+                _ => {}
+            }
+        }
+    }
     for &change in changes {
         match change {
             EffectChange::Removed(effect) => {

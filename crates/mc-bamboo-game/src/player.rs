@@ -168,6 +168,12 @@ pub(crate) struct Player {
     /// BAD_OMEN converts into RAID_OMEN; the expiring raid omen uses it to start
     /// the raid, then clears it. Not saved.
     pub(crate) raid_omen_position: Option<BlockPos>,
+    /// `ServerPlayer` 上只给进度触发器用的几样追踪状态（漂浮起点、开始下落的位置、
+    /// 最近一次被炸到的位置和炸它的实体）。
+    ///
+    /// The `ServerPlayer` state kept only for advancement triggers (where levitation
+    /// began, where the fall began, the last explosion impact and its source).
+    pub(crate) trigger_tracking: crate::advancement_triggers::TriggerTracking,
     /// `LivingEntity.attributes`：玩家属性表，基础值来自 `Player.createAttributes`。
     /// 每刻由 [`crate::player_attributes::rebuild`] 从装备 / 效果 / 游戏模式重算修饰符。
     ///
@@ -469,6 +475,7 @@ impl Player {
             shoulder: mc_bamboo_blocks::entity::shoulder::ShoulderState::empty(),
             raid_omen_position: None,
             waypoints: crate::waypoints::WaypointState::default(),
+            trigger_tracking: Default::default(),
         };
         crate::player_attributes::rebuild_player(&mut player, false);
         player

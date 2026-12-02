@@ -127,6 +127,7 @@ pub(in crate::entity::mob) fn attempt_to_shear_equipment(
             damage_held: !req.creative,
             drop_stack: Some(dropped),
             drop_offset: super::shear_drop_offset(mob.mob_type, mob.is_baby()),
+            sheared_equipment: true,
             ..MobInteraction::pass()
         });
     }

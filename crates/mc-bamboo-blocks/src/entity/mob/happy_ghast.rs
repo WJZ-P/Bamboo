@@ -729,6 +729,7 @@ pub fn shear_harness(
         damage_held: true,
         drop_stack: Some(worn),
         drop_offset: average_passenger_attachment(),
+        sheared_equipment: true,
         ..MobInteraction::pass()
     })
 }
