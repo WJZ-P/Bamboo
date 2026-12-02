@@ -355,12 +355,29 @@ fn update_pairings(region: &mut Region) {
 fn viewer_changes(region: &Region, target: &Player) -> Option<ViewerChanges> {
     let mut gained = Vec::new();
     let mut lost = Vec::new();
-    for viewer in region.players.values() {
-        let visible = is_visible(viewer, target, region.view_distance);
-        match (visible, target.sync.seen_by.contains(&viewer.id)) {
-            (true, false) => gained.push(viewer.id),
-            (false, true) => lost.push(viewer.id),
-            _ => {}
+    // 解除配对只查当前已经在 `seen_by` 里的观察者（`BTreeSet` 本身按 `PlayerId` 升序）。
+    // Lost viewers can only come from `seen_by` (already sorted by `PlayerId`).
+    for &viewer_id in &target.sync.seen_by {
+        let visible = region
+            .players
+            .get(&viewer_id)
+            .is_some_and(|viewer| is_visible(viewer, target, region.view_distance));
+        if !visible {
+            lost.push(viewer_id);
+        }
+    }
+    // 新增配对要求 `viewer.chunks.is_chunk_tracked(target.chunk_pos())`，所以候选用
+    // 「区块 → 观察者」索引直接取（已按 `PlayerId` 升序），避免全岛 O(P²) 扫描。
+    // Gained viewers require `is_chunk_tracked(target.chunk_pos())`, so look them
+    // up directly via `chunk_observers` (sorted by `PlayerId`), avoiding O(P²).
+    for &viewer_id in region.chunk_observers.viewers(target.chunk_pos()) {
+        if target.sync.seen_by.contains(&viewer_id) {
+            continue;
+        }
+        if let Some(viewer) = region.players.get(&viewer_id)
+            && is_visible(viewer, target, region.view_distance)
+        {
+            gained.push(viewer_id);
         }
     }
     (!gained.is_empty() || !lost.is_empty()).then_some(ViewerChanges {

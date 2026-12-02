@@ -456,6 +456,7 @@ const DRAGON_FIGHT_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DragonFightOracl
 const DRAGON_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DragonOracle.java";
 #[cfg(feature = "oracle")]
 const END_PORTAL_SOURCE: &str = "tools/mc-bamboo-vanilla/java/EndPortalOracle.java";
+#[cfg(feature = "oracle")]
 const PORTAL_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PortalOracle.java";
 const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路径]\n      mc-bamboo-vanilla extract [java 路径]\n      mc-bamboo-vanilla gamerules <java 路径>\n      mc-bamboo-vanilla probe <地址> <端口> [java 路径]
       mc-bamboo-vanilla oracle <java 路径> [--cases N] [--seed S] [--only <方块或类名>] [--pure] [--case I] [--show N] [--show-blocked] [--rule 名字=值] [--weather clear|rain|thunder]

@@ -2281,7 +2281,7 @@ impl World {
                 if split {
                     for &id in &ids {
                         let island = self.islands.get_mut(id).expect("在表里");
-                        run_island_players(island, None);
+                        run_island_players(island, None, self.master.entity_pool.as_ref());
                         if id != HOME_REGION {
                             island.region.profiler.end_tick();
                         }
@@ -3007,7 +3007,7 @@ impl World {
         let flush_bytes: u64 = self
             .islands
             .parked_mut()
-            .map(|island| island.region.links.flush())
+            .map(|island| std::mem::take(&mut island.flushed_bytes) + island.region.links.flush())
             .sum();
         self.profiler().record(Metric::FlushBytes, flush_bytes);
         self.profiler().lap(Phase::Flush);
@@ -3941,8 +3941,7 @@ impl World {
                 }
             }
         }
-        region.players.remove(&id);
-        region.player_grid.remove(id);
+        region.remove_player(id);
         self.apply_ticket_ops([TicketOp::PlayerMoved {
             id: u64::from(id.0 as u32),
             to: None,
@@ -4853,7 +4852,7 @@ fn run_island_simulation(
         master.as_mut().map(|(global, mode)| (&mut **global, *mode)),
         entity_pool,
     );
-    run_island_players(island, master);
+    run_island_players(island, master, entity_pool);
 }
 
 /// 岛一刻的世界段（多维度设计稿 3.2）：函数、跳早叫醒、划分、计划刻、袭击和
@@ -5017,7 +5016,11 @@ fn run_island_world(
 /// players' per-tick passes, views, block broadcasts, entity sync and chunk
 /// sending; vanilla's `ServerPlayer.doTick` in the connection phase after
 /// every dimension has ticked, and the sends after it.
-fn run_island_players(island: &mut Island, master: Option<(&mut Global, PortMode)>) {
+fn run_island_players(
+    island: &mut Island,
+    master: Option<(&mut Global, PortMode)>,
+    entity_pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) {
     let (mut global, port_mode) = match master {
         Some((global, mode)) => (Some(global), mode),
         None => (None, PortMode::Queued),
@@ -5144,6 +5147,7 @@ fn run_island_players(island: &mut Island, master: Option<(&mut Global, PortMode
         };
         entity_tracking::sync_with_port(&mut port, &mut island.region);
     }
+    let entity_threads = island.entity_threads;
     let region = &mut island.region;
     entity_sync::send_equipment_changes(region);
     interaction::send_block_changed_acks(region);
@@ -5153,7 +5157,7 @@ fn run_island_players(island: &mut Island, master: Option<(&mut Global, PortMode
         region.links.broadcast(&frames);
     }
     region.profiler.lap(Phase::EntitySyncAndTracking);
-    chunk_tracking::send_chunks(region);
+    chunk_tracking::send_chunks_with_pool(region, entity_pool, entity_threads);
     movement::finish_tick(region);
     region.profiler.lap(Phase::ChunkSending);
 }
@@ -5176,6 +5180,10 @@ fn run_detached_island(island: &mut Island) {
     island.region.profiler.lap(Phase::LightUpdates);
     island.region.advance_tick();
     run_island_simulation(island, None, None);
+    // 岛在自己的 tick 线程上立刻刷出本刻攒下的出站缓冲，快岛不必等慢岛或主控截止时间。
+    // Flush this island's outbound buffers directly on its tick thread so fast
+    // islands never wait for slow ones or the master's deadline.
+    island.flushed_bytes = island.region.links.flush();
     island.save_report = island.save_pass();
 }
 

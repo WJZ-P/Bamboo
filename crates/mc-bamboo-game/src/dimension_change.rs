@@ -195,15 +195,21 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
     let keep_view = broken(TransitBreak::KeepOldView);
     #[cfg(not(test))]
     let keep_view = false;
+    let mut old_view = None;
     if let Some(player) = region.players.get_mut(&id) {
         if !keep_view {
-            player.chunks.forget_level();
+            old_view = player.chunks.forget_level();
         }
         // `ServerPlayer.teleport` 里的 `stopUsingItem`。
         // The `stopUsingItem` in `ServerPlayer.teleport`.
         player.use_item = None;
         player.sleep = None;
         player.sync.sleeping = false;
+    }
+    if let Some(view) = old_view {
+        region
+            .chunk_observers
+            .remove_view(id, view, &mut region.chunk_cache);
     }
 }
 
@@ -300,6 +306,8 @@ pub(crate) fn arrive(
             players,
             links,
             player_grid,
+            chunk_observers,
+            chunk_cache,
             ..
         } = region;
         let Some(player) = players.get_mut(&id) else {
@@ -313,7 +321,13 @@ pub(crate) fn arrive(
         crate::movement::teleport(player, links, player_grid, tick, position);
         player.motion = crate::player_move::Motion::new(position);
         player.chunks.sender.set_now(now);
-        crate::chunk_tracking::update_player_view(player, links, view_distance);
+        crate::chunk_tracking::update_player_view(
+            player,
+            links,
+            chunk_observers,
+            chunk_cache,
+            view_distance,
+        );
         entered_nether = player.entered_nether_position;
         // `triggerDimensionChangeTriggers`：到达的不是下界就清掉进下界的位置。
         // `triggerDimensionChangeTriggers`: arriving anywhere but the nether

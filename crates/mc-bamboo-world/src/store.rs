@@ -892,6 +892,25 @@ impl ChunkStore {
         pos: ChunkPos,
         column: Box<ChunkColumn>,
     ) -> Result<(), (LightPending, Box<ChunkColumn>)> {
+        self.insert_column_with_rebind_check(pos, column)
+            .map(|_| ())
+    }
+
+    /// 同 [`Self::insert_column`]，并额外返回 `rebind_area` 是否未改动这一柱的版本号。
+    /// 返回 `true` 时这一柱在表里的内容与入参 `column` 完全相同，预编码的区块包体可以直接
+    /// 按当前版本号进缓存；返回 `false` 表示邻居方块促使 `rebind_area` 补建了光照段，预编码
+    /// 包体已过期。
+    ///
+    /// Like [`Self::insert_column`], also returning whether `rebind_area` left
+    /// this column's revision unchanged. When `true`, the stored column matches
+    /// the incoming `column` verbatim so a pre-encoded chunk body can be cached
+    /// under the current revision; `false` means `rebind_area` created a new
+    /// light section and the pre-encoded body is stale.
+    pub fn insert_column_with_rebind_check(
+        &mut self,
+        pos: ChunkPos,
+        column: Box<ChunkColumn>,
+    ) -> Result<bool, (LightPending, Box<ChunkColumn>)> {
         if !self.light.ready_to_move_columns() {
             return Err((LightPending, column));
         }
@@ -914,6 +933,7 @@ impl ChunkStore {
         self.edited.chunks.insert(pos, chunk);
         self.edited.bump_revision(pos);
         self.light.insert_column(pos, column_light);
+        let pre_rebind = self.revision(pos);
         // 登记这一柱的段状态：按目标世界此刻的方块重算 3×3 邻域的邻居计数，
         // 单独把一柱插进一圈不同的邻居中间也成立。
         let Self {
@@ -934,7 +954,7 @@ impl ChunkStore {
                 revision,
             },
         );
-        Ok(())
+        Ok(revision == pre_rebind)
     }
 
     /// 已加载的区块坐标，不排序（只做核对、不在乎先后时用）；无限模式是空的。
