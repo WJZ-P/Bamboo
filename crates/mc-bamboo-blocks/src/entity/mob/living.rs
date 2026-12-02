@@ -4052,6 +4052,26 @@ pub(super) fn is_invulnerable_to(me: &Entity, mob: &Mob, source: &DamageSource) 
         || ((mob.invulnerable || mob.invulnerable_time > 0)
             && !source.kind.bypasses_invulnerability()
             && !source.creative_player)
+        // `LivingEntity.isInvulnerableTo` 的 `EnchantmentHelper.isImmuneToDamage`。
+        // `EnchantmentHelper.isImmuneToDamage` in `LivingEntity.isInvulnerableTo`.
+        || super::damage::immune_to_damage(equipment_in_order(mob), source.kind)
+}
+
+/// 生物的装备，按官方 `EquipmentSlot.VALUES` 的顺序（附魔效果的遍历顺序）。
+///
+/// A mob's equipment in official `EquipmentSlot.VALUES` order (the enchantment-effect
+/// iteration order).
+pub(crate) fn equipment_in_order(
+    mob: &Mob,
+) -> impl Iterator<
+    Item = (
+        mc_bamboo_protocol::packet::play::EquipmentSlot,
+        &mc_bamboo_protocol::item::ItemStack,
+    ),
+> {
+    super::equipment::SLOTS
+        .into_iter()
+        .map(|slot| (slot, mob.equipment.get(slot)))
 }
 
 /// `Entity.isOnFire()` 的服务端：防火的类型恒假，烈焰人看自己的蓄力位
@@ -4353,15 +4373,19 @@ fn actually_hurt(me: &mut Entity, mob: &mut Mob, source: DamageSource, amount: f
         let fraction = mth::clamp_f32(effective / 25.0 + source.armor_effectiveness, 0.0, 1.0);
         amount *= 1.0 - fraction;
     }
-    if amount <= 0.0 {
-        amount = 0.0;
-    }
-    // `LivingEntity.getDamageAfterMagicAbsorb`：女巫覆写了它（魔法 / 荆棘只吃 15%，
-    // 自己打自己伤害为 0）。抗性效果和附魔减伤这一期没建模。
-    //
-    // `LivingEntity.getDamageAfterMagicAbsorb`: the witch override (magic and thorns deal
-    // only 15%, self-inflicted damage is zero). Resistance and enchantment reduction are
-    // not modelled yet.
+    // `LivingEntity.getDamageAfterMagicAbsorb`：抗性效果，再是附魔减伤，和玩家同一个函数。
+    // `LivingEntity.getDamageAfterMagicAbsorb`: resistance, then enchantment protection, the
+    // same function players use.
+    amount = super::damage::magic_absorb(
+        amount,
+        source.kind,
+        mob.effects.amplifier(mob_effect::RESISTANCE),
+        || super::damage::damage_protection(equipment_in_order(mob), source.kind),
+    )
+    .0;
+    // 女巫覆写了它：先走父类，再把魔法 / 荆棘乘 0.15、自己打自己的伤害清零。
+    // The witch override: the superclass first, then magic and thorns times 0.15 and
+    // self-inflicted damage zeroed.
     if mob.mob_type == super::MobType::Witch {
         amount = super::witch::damage_after_magic_absorb(source, amount, me.id);
     }

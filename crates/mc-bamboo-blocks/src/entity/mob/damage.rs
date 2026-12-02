@@ -4,18 +4,25 @@
 //! 无敌帧和冷却的推进。状态本身挂在游戏层的 `Player` 上，这样精确驱动、
 //! 并行驱动和对拍假世界用的是同一份算式。
 //!
-//! 选项 A 的范围：护甲值 / 韧性取自六个装备槽的 `attribute_modifiers` 组件，
-//! 保护附魔等级取自 `enchantments` 组件。武器破甲、抗性效果、格挡和不死图腾
-//! 是已知差异，这一期不做。
+//! 护甲值 / 韧性取自六个装备槽的 `attribute_modifiers` 组件；附魔减伤（`damage_protection`）
+//! 和附魔免疫（`damage_immunity`）照生成的附魔效果表按伤害来源逐件逐附魔求值，玩家和生物
+//! 走同一组函数。
 //!
 //! Pure damage-reduction maths for player hurt. World state lives in the game
-//! layer; exact, parallel and oracle drives all use these functions.
+//! layer; exact, parallel and oracle drives all use these functions. Enchantment
+//! damage protection and immunity are evaluated from the generated effect table, per
+//! damage source, item and enchantment, for players and mobs alike.
 
 use mc_bamboo_core::mth;
-use mc_bamboo_data::registries::{attribute, data_component_type as kinds};
+use mc_bamboo_data::{
+    DamageCondition,
+    damage_enchantments::DAMAGE_ENCHANTMENTS,
+    registries::{attribute, data_component_type as kinds},
+};
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, defaults},
     item::ItemStack,
+    packet::play::EquipmentSlot,
 };
 
 use super::DamageKind;
@@ -90,12 +97,18 @@ pub fn damage_after_magic_absorb(amount: f32, protection: f32) -> f32 {
     amount * (1.0 - protection / 25.0)
 }
 
-/// 护甲值 / 韧性 / 保护附魔等级的合计。四个盔甲槽各算一次，主手和副手
+/// 护甲值 / 韧性的合计，以及这一击的附魔减伤。四个盔甲槽各算一次，主手和副手
 /// 只用于 `any` / `hand` 组（官方 `EquipmentSlotGroup` 的匹配）。
+///
+/// Summed armour and toughness plus this hit's enchantment protection.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ArmorValues {
     pub armor: f32,
     pub toughness: f32,
+    /// 官方 `EnchantmentHelper.getDamageProtection` 对这一击的结果（见 [`damage_protection`]）。
+    ///
+    /// Official `EnchantmentHelper.getDamageProtection` for this hit (see
+    /// [`damage_protection`]).
     pub protection: f32,
     /// 抗性提升效果的等级；`None` 表示没有。`#bypasses_resistance` 的伤害不吃它。
     ///
@@ -141,58 +154,106 @@ impl ArmorValues {
         if kind.bypasses_effects() {
             return (amount, 0.0);
         }
-        let mut resisted = 0.0;
-        if let Some(amplifier) = self.resistance
-            && !kind.bypasses_resistance()
-        {
-            let absorb = 25_i32.wrapping_sub(amplifier.wrapping_add(1).wrapping_mul(5));
-            let old = amount;
-            amount = mth::java_max_f32(amount * absorb as f32 / 25.0, 0.0);
-            resisted = old - amount;
-        }
-        if amount <= 0.0 {
-            return (0.0, resisted);
-        }
-        // 保护附魔在官方 `data/minecraft/enchantment/protection.json` 里自带
-        // `!#minecraft:bypasses_invulnerability` 谓词，所以虚空 / `/kill` 同样绕过保护。
-        // Vanilla's `protection.json` carries a `!#minecraft:bypasses_invulnerability`
-        // requirement, so void and `/kill` damage skip protection too.
-        if !kind.bypasses_enchantments()
-            && !kind.bypasses_invulnerability()
-            && self.protection > 0.0
-        {
-            amount = damage_after_magic_absorb(amount, self.protection);
-        }
-        (amount, resisted)
+        magic_absorb(amount, kind, self.resistance, || self.protection)
     }
 }
 
-/// 六个装备槽按官方 `EquipmentSlotGroup` 的 ID：主手、副手、靴子、护腿、胸甲、头盔。
-/// 和 [`crate::entity::mob::damage::ArmorValues`] 的调用方约定一致。
-const ARMOR_SLOT_GROUPS: [i32; 6] = [
-    1, // mainhand
-    2, // offhand
-    4, // feet
-    5, // legs
-    6, // chest
-    7, // head
-];
+/// 官方 `LivingEntity.getDamageAfterMagicAbsorb`（不含统计）：`#bypasses_effects` 原样返回；
+/// 抗性先算，`max(damage * absorb / 25, 0)`（先乘再除）；结果不大于 0 时返回 0；
+/// `#bypasses_enchantments` 原样返回；最后 `protection()`（[`damage_protection`]）大于 0
+/// 才套 [`damage_after_magic_absorb`]。返回（剩下的伤害，抗性挡掉的那一份）。
+/// `protection` 只在走到那一步时才求值，玩家和生物共用。
+///
+/// Official `LivingEntity.getDamageAfterMagicAbsorb` without the stats: `#bypasses_effects`
+/// returns unchanged; resistance first as `max(damage * absorb / 25, 0)`; a result not above
+/// zero returns zero; `#bypasses_enchantments` returns unchanged; finally
+/// [`damage_after_magic_absorb`] when `protection()` ([`damage_protection`]) is positive.
+/// Returns (remaining damage, the part resistance removed). `protection` is only evaluated
+/// when that step is reached; players and mobs share this.
+pub fn magic_absorb(
+    amount: f32,
+    kind: DamageKind,
+    resistance: Option<i32>,
+    protection: impl FnOnce() -> f32,
+) -> (f32, f32) {
+    let mut amount = amount;
+    if kind.bypasses_effects() {
+        return (amount, 0.0);
+    }
+    let mut resisted = 0.0;
+    if let Some(amplifier) = resistance
+        && !kind.bypasses_resistance()
+    {
+        let absorb = 25_i32.wrapping_sub(amplifier.wrapping_add(1).wrapping_mul(5));
+        let old = amount;
+        amount = mth::java_max_f32(amount * absorb as f32 / 25.0, 0.0);
+        resisted = old - amount;
+    }
+    if amount <= 0.0 {
+        return (0.0, resisted);
+    }
+    if kind.bypasses_enchantments() {
+        return (amount, resisted);
+    }
+    let protection = protection();
+    if protection > 0.0 {
+        amount = damage_after_magic_absorb(amount, protection);
+    }
+    (amount, resisted)
+}
 
-/// 槽位组 `group` 是否覆盖装备槽 `slot`。`any` 和 `armor` 也都算。
+/// 槽位组 `group` 是否覆盖装备槽 `slot`（两者都是 `EquipmentSlotGroup` 的 ID）。
+/// `any` 什么都算，`armor` 只算四个盔甲槽和身体槽（`EquipmentSlot.isArmor`）。
+///
+/// Whether slot group `group` covers equipment slot `slot` (both `EquipmentSlotGroup` ids).
+/// `any` covers everything; `armor` only the four armour slots and the body
+/// (`EquipmentSlot.isArmor`).
 fn group_applies(group: i32, slot: i32) -> bool {
     match group {
-        0 | 8 => true,  // any / armor
-        3 => slot <= 1, // hand
+        0 => true,                      // any
+        3 => slot <= 2,                 // hand
+        8 => matches!(slot, 4..=7 | 9), // armor
         _ => group == slot,
     }
 }
 
-/// 从六个装备槽的组件求护甲值、韧性和保护附魔等级。
+/// 装备槽对应的单槽 `EquipmentSlotGroup` ID（`mainhand` 1 …… `saddle` 10）。
+///
+/// The single-slot `EquipmentSlotGroup` id of an equipment slot.
+const fn slot_group_id(slot: EquipmentSlot) -> i32 {
+    match slot {
+        EquipmentSlot::MainHand => 1,
+        EquipmentSlot::OffHand => 2,
+        EquipmentSlot::Feet => 4,
+        EquipmentSlot::Legs => 5,
+        EquipmentSlot::Chest => 6,
+        EquipmentSlot::Head => 7,
+        EquipmentSlot::Body => 9,
+        EquipmentSlot::Saddle => 10,
+    }
+}
+
+/// 玩家六个装备槽（[`armor_values`] 的参数）对应的槽位：主手、副手、靴子、护腿、胸甲、头盔，
+/// 顺序同官方 `EquipmentSlot.VALUES` 的前六项（玩家的身体槽和鞍槽总是空的）。
+///
+/// The slots of a player's six equipment stacks ([`armor_values`]'s argument): main hand, off
+/// hand, feet, legs, chest, head, the first six of official `EquipmentSlot.VALUES` (a player's
+/// body and saddle slots are always empty).
+pub const SIX_SLOTS: [EquipmentSlot; 6] = [
+    EquipmentSlot::MainHand,
+    EquipmentSlot::OffHand,
+    EquipmentSlot::Feet,
+    EquipmentSlot::Legs,
+    EquipmentSlot::Chest,
+    EquipmentSlot::Head,
+];
+
+/// 从六个装备槽的组件求护甲值、韧性，以及这一击（`kind`）的附魔减伤。
 /// 物品的默认组件由 [`defaults::resolve`] 提供，客户端传来的补丁优先。
 ///
-/// Sums armor, toughness and protection from six equipment slots, including
-/// each item's default components.
-pub fn armor_values(equipment: &[&ItemStack; 6]) -> ArmorValues {
+/// Sums armor and toughness from six equipment slots, including each item's default
+/// components, plus the enchantment protection against `kind`.
+pub fn armor_values(equipment: &[&ItemStack; 6], kind: DamageKind) -> ArmorValues {
     let mut values = ArmorValues::default();
     for (slot, stack) in equipment.iter().enumerate() {
         if stack.is_empty() {
@@ -201,7 +262,7 @@ pub fn armor_values(equipment: &[&ItemStack; 6]) -> ArmorValues {
         let Ok(patch) = ComponentPatch::from_opaque(stack) else {
             continue;
         };
-        let slot = ARMOR_SLOT_GROUPS[slot];
+        let slot = slot_group_id(SIX_SLOTS[slot]);
         if let Some(ComponentValue::AttributeModifiers(entries)) =
             defaults::resolve(stack.item, &patch, kinds::ATTRIBUTE_MODIFIERS)
         {
@@ -217,32 +278,154 @@ pub fn armor_values(equipment: &[&ItemStack; 6]) -> ArmorValues {
                 }
             }
         }
-        if let Some(ComponentValue::Enchantments(levels)) =
-            defaults::resolve(stack.item, &patch, kinds::ENCHANTMENTS)
-        {
-            for (enchantment, level) in levels {
-                if *enchantment == protection_enchantment_id() {
-                    values.protection += *level as f32;
-                }
-            }
-        }
     }
+    values.protection =
+        damage_protection(SIX_SLOTS.into_iter().zip(equipment.iter().copied()), kind);
     // 官方 `getArmorValue()` 返回 int（Mth.floor），护甲和韧性还要夹到属性范围。
     values.armor = (mth::floor_f32(mth::clamp_f32(values.armor, 0.0, 30.0))) as f32;
     values.toughness = mth::clamp_f32(values.toughness, 0.0, 20.0);
     values
 }
 
-/// `minecraft:protection` 的附魔注册表 ID。
-fn protection_enchantment_id() -> i32 {
-    const ENCHANTMENTS: &str = "minecraft:enchantment";
-    const PROTECTION: &str = "minecraft:protection";
-    mc_bamboo_data::registries::SYNCED_REGISTRIES
+/// 物品上 `minecraft:enchantments` 的每一项（附魔 ID，等级），按组件里的顺序（官方
+/// `ItemEnchantments.entrySet`）。补丁里没有这个组件时直接看默认组件，不解整个补丁；
+/// 组件解不开时当没有附魔。
+///
+/// Each `minecraft:enchantments` entry (enchantment id, level) of a stack, in component order
+/// (official `ItemEnchantments.entrySet`). Without the component in the patch only the
+/// defaults are read, so the whole patch is not decoded; an undecodable component counts
+/// as no enchantments.
+fn for_each_enchantment(stack: &ItemStack, mut visit: impl FnMut(i32, i32)) {
+    if stack.is_empty() {
+        return;
+    }
+    let levels = if stack
+        .added
         .iter()
-        .find(|registry| registry.name == ENCHANTMENTS)
-        .and_then(|registry| registry.entries.iter().position(|name| *name == PROTECTION))
-        .and_then(|id| i32::try_from(id).ok())
-        .unwrap_or(-1)
+        .any(|(kind, _)| *kind == kinds::ENCHANTMENTS)
+    {
+        let Ok(patch) = ComponentPatch::from_opaque(stack) else {
+            return;
+        };
+        match defaults::resolve(stack.item, &patch, kinds::ENCHANTMENTS) {
+            Some(ComponentValue::Enchantments(levels)) => levels.clone(),
+            _ => return,
+        }
+    } else if stack.removed.contains(&kinds::ENCHANTMENTS) {
+        return;
+    } else {
+        match defaults::of_item(stack.item).get(kinds::ENCHANTMENTS) {
+            Some(ComponentValue::Enchantments(levels)) if !levels.is_empty() => levels.clone(),
+            _ => return,
+        }
+    };
+    for (enchantment, level) in levels {
+        visit(enchantment, level);
+    }
+}
+
+/// 生成表里这个附魔的伤害效果；没有就是 `None`。
+///
+/// This enchantment's damage effects from the generated table, if any.
+fn damage_enchantment(enchantment: i32) -> Option<&'static mc_bamboo_data::DamageEnchantment> {
+    DAMAGE_ENCHANTMENTS
+        .iter()
+        .find(|entry| entry.enchantment == enchantment)
+}
+
+/// 官方 `Enchantment.matchingSlot`：`slots` 里任一槽位组覆盖这个装备槽。
+///
+/// Official `Enchantment.matchingSlot`: any of `slots` covers this equipment slot.
+fn matching_slot(entry: &mc_bamboo_data::DamageEnchantment, slot: EquipmentSlot) -> bool {
+    let slot = slot_group_id(slot);
+    entry.slots.iter().any(|&group| group_applies(group, slot))
+}
+
+/// `damage_source_properties` 一类条件对这种伤害成立与否（只看伤害类型标签）。
+///
+/// Whether a `damage_source_properties`-style condition holds for this damage kind (tags
+/// only).
+fn condition_matches(condition: &DamageCondition, kind: DamageKind) -> bool {
+    match condition {
+        DamageCondition::AllOf(terms) => terms.iter().all(|term| condition_matches(term, kind)),
+        DamageCondition::AnyOf(terms) => terms.iter().any(|term| condition_matches(term, kind)),
+        DamageCondition::Inverted(term) => !condition_matches(term, kind),
+        DamageCondition::Tags(tags) => tags
+            .iter()
+            .all(|&(tag, expected)| kind.in_tag(tag) == expected),
+    }
+}
+
+/// 官方 `EnchantmentHelper.runIterationOnEquipment` 走到的每一个（附魔表项，等级）：
+/// 槽位按传进来的顺序（调用方给官方 `EquipmentSlot.VALUES` 的顺序），每件物品按附魔组件
+/// 的顺序，只留 `matchingSlot` 成立、而且生成表里有伤害效果的附魔。
+///
+/// Each (table entry, level) official `EnchantmentHelper.runIterationOnEquipment` visits:
+/// slots in the given order (callers pass official `EquipmentSlot.VALUES` order), each
+/// item's enchantments in component order, keeping only those with `matchingSlot` and a
+/// damage effect in the generated table.
+fn for_each_damage_enchantment<'a>(
+    equipment: impl IntoIterator<Item = (EquipmentSlot, &'a ItemStack)>,
+    mut visit: impl FnMut(&'static mc_bamboo_data::DamageEnchantment, i32),
+) {
+    for (slot, stack) in equipment {
+        for_each_enchantment(stack, |enchantment, level| {
+            if let Some(entry) = damage_enchantment(enchantment)
+                && matching_slot(entry, slot)
+            {
+                visit(entry, level);
+            }
+        });
+    }
+}
+
+/// 官方 `EnchantmentHelper.getDamageProtection`：从 0 开始，逐件装备、逐个附魔，把条件对这种
+/// 伤害成立的每条 `minecraft:damage_protection` 效果套上去（`Enchantment.modifyDamageProtection`）。
+/// 生成器保证这些效果不取随机数。`equipment` 要按官方 `EquipmentSlot.VALUES` 的顺序给。
+///
+/// Official `EnchantmentHelper.getDamageProtection`: starting from zero, for every equipped
+/// item and enchantment, apply each `minecraft:damage_protection` effect whose condition holds
+/// for this damage (`Enchantment.modifyDamageProtection`). The generator guarantees these
+/// effects draw no random numbers. Pass `equipment` in official `EquipmentSlot.VALUES` order.
+pub fn damage_protection<'a>(
+    equipment: impl IntoIterator<Item = (EquipmentSlot, &'a ItemStack)>,
+    kind: DamageKind,
+) -> f32 {
+    let mut protection = 0.0;
+    for_each_damage_enchantment(equipment, |entry, level| {
+        for effect in entry.protection {
+            if effect
+                .requirement
+                .as_ref()
+                .is_none_or(|condition| condition_matches(condition, kind))
+            {
+                protection =
+                    crate::durability::apply_value_effect(effect.effect, level, protection);
+            }
+        }
+    });
+    protection
+}
+
+/// 官方 `EnchantmentHelper.isImmuneToDamage`：任一件装备上任一附魔的 `minecraft:damage_immunity`
+/// 条件对这种伤害成立（冰霜行者踩岩浆块、营火）。
+///
+/// Official `EnchantmentHelper.isImmuneToDamage`: any `minecraft:damage_immunity` condition of
+/// any equipped enchantment holds for this damage (frost walker on magma blocks and campfires).
+pub fn immune_to_damage<'a>(
+    equipment: impl IntoIterator<Item = (EquipmentSlot, &'a ItemStack)>,
+    kind: DamageKind,
+) -> bool {
+    let mut immune = false;
+    for_each_damage_enchantment(equipment, |entry, _| {
+        immune = immune
+            || entry.immunity.iter().any(|condition| {
+                condition
+                    .as_ref()
+                    .is_none_or(|condition| condition_matches(condition, kind))
+            });
+    });
+    immune
 }
 
 /// 一次受伤后的状态变化。返回值里所有数都已经夹到官方范围。
@@ -654,19 +837,27 @@ mod tests {
             resistance(2).reduce(20.0, DamageKind::OutOfWorld, 0.0),
             20.0
         );
-        // 保护附魔对 `#bypasses_invulnerability`（虚空、`/kill`）和 `#bypasses_enchantments`
-        // （音波）都不生效；`#bypasses_effects`（饥饿）同时绕过护甲、抗性与保护；音波仍吃抗性。
-        // Protection ignores `#bypasses_invulnerability` (void, `/kill`) and
-        // `#bypasses_enchantments` (sonic boom); `#bypasses_effects` (starve) skips
-        // armor, resistance and protection; sonic boom is still reduced by resistance.
+        // `#bypasses_enchantments`（音波）不吃附魔减伤；`#bypasses_effects`（饥饿）同时绕过
+        // 护甲、抗性与附魔；音波仍吃抗性。虚空、`/kill` 的附魔减伤由附魔条件
+        // `!#bypasses_invulnerability` 定成 0（见 `enchantment_protection` 的测试），
+        // 这里按 0 传进来。
+        // `#bypasses_enchantments` (sonic boom) skips enchantment protection; `#bypasses_effects`
+        // (starve) skips armor, resistance and enchantments; sonic boom is still reduced by
+        // resistance. Void and `/kill` get zero protection from the enchantments'
+        // `!#bypasses_invulnerability` condition (see the `enchantment_protection` tests), so
+        // zero is passed in here.
         let full = ArmorValues {
             armor: 15.0,
             toughness: 0.0,
             protection: 16.0,
             resistance: Some(0),
         };
-        assert_eq!(full.reduce(20.0, DamageKind::OutOfWorld, 0.0), 20.0);
-        assert_eq!(full.reduce(20.0, DamageKind::GenericKill, 0.0), 20.0);
+        let unprotected = ArmorValues {
+            protection: 0.0,
+            ..full
+        };
+        assert_eq!(unprotected.reduce(20.0, DamageKind::OutOfWorld, 0.0), 20.0);
+        assert_eq!(unprotected.reduce(20.0, DamageKind::GenericKill, 0.0), 20.0);
         assert_eq!(full.reduce(20.0, DamageKind::Starve, 0.0), 20.0);
         assert_eq!(full.reduce(20.0, DamageKind::SonicBoom, 0.0), 16.0);
     }
@@ -764,10 +955,175 @@ mod debug_armor {
         let refs: Vec<&ItemStack> = stacks.to_vec();
         let array: [&ItemStack; 6] = [refs[0], refs[1], refs[2], refs[3], refs[4], refs[5]];
         assert_eq!(
-            armor_values(&array).armor,
+            armor_values(&array, DamageKind::MobAttack).armor,
             15.0,
             "{:?}",
-            armor_values(&array)
+            armor_values(&array, DamageKind::MobAttack)
         );
+    }
+}
+
+#[cfg(test)]
+mod enchantment_protection {
+    use mc_bamboo_data::{items, registries::SYNCED_REGISTRIES};
+    use mc_bamboo_protocol::components::PatchEntry;
+
+    use super::*;
+
+    fn enchantment_id(name: &str) -> i32 {
+        SYNCED_REGISTRIES
+            .iter()
+            .find(|registry| registry.name == "minecraft:enchantment")
+            .and_then(|registry| registry.entries.iter().position(|entry| *entry == name))
+            .expect("enchantment exists") as i32
+    }
+
+    fn enchanted(item: i32, levels: &[(&str, i32)]) -> ItemStack {
+        let mut stack = ItemStack::new(item, 1);
+        let mut patch = ComponentPatch::default();
+        patch.put(
+            kinds::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(
+                levels
+                    .iter()
+                    .map(|&(name, level)| (enchantment_id(name), level))
+                    .collect(),
+            )),
+        );
+        let (added, removed) = patch.to_opaque();
+        stack.added = added;
+        stack.removed = removed;
+        stack
+    }
+
+    fn protection(slot: EquipmentSlot, stack: &ItemStack, kind: DamageKind) -> f32 {
+        damage_protection([(slot, stack)], kind)
+    }
+
+    /// 四个专项保护只对自己的伤害标签生效，每级 2（摔落保护每级 3）；保护每级 1，什么都算。
+    /// The four specialised protections only cover their own tag, 2 per level (feather falling
+    /// 3); protection counts 1 per level against everything.
+    #[test]
+    fn each_protection_covers_its_own_damage_tag() {
+        let boots = |name| enchanted(items::IRON_BOOTS, &[(name, 4)]);
+        let feet = EquipmentSlot::Feet;
+        let feather = boots("minecraft:feather_falling");
+        assert_eq!(protection(feet, &feather, DamageKind::Fall), 12.0);
+        assert_eq!(protection(feet, &feather, DamageKind::EnderPearl), 12.0);
+        assert_eq!(protection(feet, &feather, DamageKind::Lava), 0.0);
+        let fire = boots("minecraft:fire_protection");
+        assert_eq!(protection(feet, &fire, DamageKind::Lava), 8.0);
+        assert_eq!(protection(feet, &fire, DamageKind::OnFire), 8.0);
+        assert_eq!(protection(feet, &fire, DamageKind::Fall), 0.0);
+        let blast = boots("minecraft:blast_protection");
+        assert_eq!(protection(feet, &blast, DamageKind::Explosion), 8.0);
+        assert_eq!(protection(feet, &blast, DamageKind::PlayerExplosion), 8.0);
+        assert_eq!(protection(feet, &blast, DamageKind::Arrow), 0.0);
+        let projectile = boots("minecraft:projectile_protection");
+        assert_eq!(protection(feet, &projectile, DamageKind::Arrow), 8.0);
+        assert_eq!(protection(feet, &projectile, DamageKind::Fireball), 8.0);
+        assert_eq!(protection(feet, &projectile, DamageKind::MobAttack), 0.0);
+        let plain = boots("minecraft:protection");
+        assert_eq!(protection(feet, &plain, DamageKind::MobAttack), 4.0);
+        assert_eq!(protection(feet, &plain, DamageKind::Fall), 4.0);
+        // `!#bypasses_invulnerability`：虚空和 `/kill` 谁都不减。
+        // `!#bypasses_invulnerability`: void and `/kill` are reduced by none of them.
+        for stack in [&feather, &fire, &blast, &projectile, &plain] {
+            assert_eq!(protection(feet, stack, DamageKind::OutOfWorld), 0.0);
+            assert_eq!(protection(feet, stack, DamageKind::GenericKill), 0.0);
+        }
+        // 改坏确认：摔落保护不是每级 2。 / Break check: feather falling is not 2 per level.
+        assert_ne!(protection(feet, &feather, DamageKind::Fall), 8.0);
+    }
+
+    /// 一件装备上多个附魔、四件装备之间都按件按附魔累加；手里拿着的盔甲不算（`slots: armor`），
+    /// 身体槽（马铠、狼铠）算。
+    /// Several enchantments on one item and across items add up; armour held in a hand does
+    /// not count (`slots: armor`), the body slot (horse and wolf armour) does.
+    #[test]
+    fn protection_sums_items_and_skips_hands() {
+        let chest = enchanted(
+            items::IRON_CHESTPLATE,
+            &[
+                ("minecraft:protection", 2),
+                ("minecraft:fire_protection", 3),
+            ],
+        );
+        let boots = enchanted(items::IRON_BOOTS, &[("minecraft:fire_protection", 1)]);
+        let equipment = [
+            (EquipmentSlot::MainHand, &chest),
+            (EquipmentSlot::Feet, &boots),
+            (EquipmentSlot::Chest, &chest),
+            (EquipmentSlot::Body, &boots),
+        ];
+        assert_eq!(
+            damage_protection(equipment, DamageKind::Lava),
+            2.0 + 6.0 + 2.0 + 2.0
+        );
+        assert_eq!(damage_protection(equipment, DamageKind::MobAttack), 2.0);
+        let empty = ItemStack::empty();
+        assert_eq!(
+            damage_protection([(EquipmentSlot::Head, &empty)], DamageKind::Lava),
+            0.0
+        );
+    }
+
+    /// 冰霜行者只在脚上时免疫 `#burn_from_stepping`（岩浆块、营火），别的火焰伤害照吃。
+    /// Frost walker on the feet makes the wearer immune to `#burn_from_stepping` (magma blocks,
+    /// campfires) only.
+    #[test]
+    fn frost_walker_is_immune_to_stepping_burns_on_the_feet() {
+        let boots = enchanted(items::DIAMOND_BOOTS, &[("minecraft:frost_walker", 1)]);
+        let feet = [(EquipmentSlot::Feet, &boots)];
+        assert!(immune_to_damage(feet, DamageKind::HotFloor));
+        assert!(immune_to_damage(feet, DamageKind::SulfurCubeHot));
+        assert!(!immune_to_damage(feet, DamageKind::Lava));
+        assert!(!immune_to_damage(feet, DamageKind::InFire));
+        assert!(!immune_to_damage(
+            [(EquipmentSlot::OffHand, &boots)],
+            DamageKind::HotFloor
+        ));
+        let plain = ItemStack::new(items::DIAMOND_BOOTS, 1);
+        assert!(!immune_to_damage(
+            [(EquipmentSlot::Feet, &plain)],
+            DamageKind::HotFloor
+        ));
+    }
+
+    /// 抗性之后结果为 0 就不再算附魔；`#bypasses_enchantments`（音波）跳过附魔。
+    /// A result of zero after resistance skips enchantments; `#bypasses_enchantments` (sonic
+    /// boom) skips them too.
+    #[test]
+    fn magic_absorb_only_asks_for_protection_when_reached() {
+        let asked = std::cell::Cell::new(false);
+        let protection = || {
+            asked.set(true);
+            8.0
+        };
+        assert_eq!(
+            magic_absorb(10.0, DamageKind::MobAttack, Some(4), protection),
+            (0.0, 10.0)
+        );
+        assert!(!asked.get());
+        assert_eq!(
+            magic_absorb(10.0, DamageKind::SonicBoom, None, || 8.0),
+            (10.0, 0.0)
+        );
+        assert_eq!(
+            magic_absorb(10.0, DamageKind::Fall, None, || 8.0).0,
+            10.0 * (1.0 - 8.0 / 25.0)
+        );
+    }
+
+    /// 原版物品的默认组件里都没有附魔，`for_each_enchantment` 的快速路径因此只看补丁。
+    /// No vanilla item has default enchantments, so `for_each_enchantment`'s fast path only
+    /// needs the patch.
+    #[test]
+    fn no_item_has_default_enchantments() {
+        for item in 0..items::ITEMS.len() as i32 {
+            let mut found = false;
+            for_each_enchantment(&ItemStack::new(item, 1), |_, _| found = true);
+            assert!(!found, "item {item}");
+        }
     }
 }

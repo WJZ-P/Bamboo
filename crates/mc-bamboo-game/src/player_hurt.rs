@@ -337,6 +337,40 @@ fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSour
     }
 }
 
+/// `Player.isInvulnerableTo` 里能在这里判的部分：先是 `LivingEntity.isInvulnerableTo` 的
+/// `EnchantmentHelper.isImmuneToDamage`（冰霜行者踩岩浆块），再按伤害标签依次看
+/// `drowning_damage`、`fall_damage`（滴水石也在 `#is_fall` 里）、`fire_damage`、
+/// `freeze_damage` 四条规则：命中哪个标签就由那条规则定，后面的不再看。
+///
+/// The part of `Player.isInvulnerableTo` decided here: first `LivingEntity.isInvulnerableTo`'s
+/// `EnchantmentHelper.isImmuneToDamage` (frost walker on magma blocks), then, by damage tag in
+/// turn, the `drowning_damage`, `fall_damage` (stalagmites are `#is_fall` too), `fire_damage`
+/// and `freeze_damage` rules: the first matching tag's rule decides.
+fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &DamageSource) -> bool {
+    use mc_bamboo_blocks::entity::mob::damage;
+    use mc_bamboo_data::gamerules;
+    let kind = source.kind;
+    if let Some(player) = parts.players.get(&id) {
+        let empty = mc_bamboo_protocol::item::ItemStack::empty();
+        let equipment = player.equipment_stacks(&empty);
+        if damage::immune_to_damage(damage::SIX_SLOTS.into_iter().zip(equipment), kind) {
+            return true;
+        }
+    }
+    let rule = if kind.in_tag("minecraft:is_drowning") {
+        gamerules::DROWNING_DAMAGE
+    } else if kind.is_fall() {
+        gamerules::FALL_DAMAGE
+    } else if kind.is_fire() {
+        gamerules::FIRE_DAMAGE
+    } else if kind.in_tag("minecraft:is_freezing") {
+        gamerules::FREEZE_DAMAGE
+    } else {
+        return false;
+    };
+    !parts.rules.bool(rule)
+}
+
 /// [`hurt_player`] 的本体：返回 `wasHurt` 和打死时要在世界里生成的掉落。
 pub(crate) fn hurt_player_in(
     parts: &mut HurtParts<'_>,
@@ -373,9 +407,7 @@ fn hurt_player_damage(
     amount: f32,
     random: &mut Option<JavaRandom>,
 ) -> (bool, Option<PlayerDeathDrops>) {
-    // `Player.isInvulnerableTo` 按伤害标签检查规则，滴水石也在 `is_fall` 中。
-    // `Player.isInvulnerableTo` checks the rule by damage tag, including stalagmites.
-    if source.kind.is_fall() && !parts.rules.bool(mc_bamboo_data::gamerules::FALL_DAMAGE) {
+    if invulnerable_to(parts, id, &source) {
         return (false, None);
     }
     let difficulty = parts.difficulty;
@@ -454,7 +486,7 @@ fn hurt_player_damage(
     let armor = {
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
-        let mut armor = crate::player_health::PlayerHealth::armor_values(&equipment);
+        let mut armor = crate::player_health::PlayerHealth::armor_values(&equipment, source.kind);
         // 官方 `LivingEntity.getDamageAfterArmorAbsorb`：`getArmorValue()` 取
         // `Mth.floor(getAttributeValue(ARMOR))`，韧性取 `(float) getAttributeValue(ARMOR_TOUGHNESS)`。
         // 保护附魔等级和抗性提升效果仍从装备附魔与效果表读。
