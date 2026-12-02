@@ -46,6 +46,7 @@ pub(crate) fn departure_target(
     position: Vec3,
     entry: BlockPos,
     (width, height): (f32, f32),
+    reset_forward: bool,
 ) -> (DimId, TransitTarget) {
     let to = other_side(region.dim);
     let scale =
@@ -58,10 +59,15 @@ pub(crate) fn departure_target(
         let rect = portal_travel::largest_rectangle_around(entry, axis, 21, Axis::Y, 21, |at| {
             state_at(region, at) == entry_state
         });
-        (
-            axis,
-            portal_travel::relative_position(rect, axis, position, width, height),
-        )
+        let mut rel = portal_travel::relative_position(rect, axis, position, width, height);
+        // `LivingEntity` / `AbstractBoat` / `AbstractMinecart` 覆盖 `getRelativePortalPosition`，
+        // 调 `LivingEntity.resetForwardDirectionOfRelativePortalPosition` 把横穿轴偏移归零。
+        // `LivingEntity`, `AbstractBoat`, and `AbstractMinecart` override
+        // `getRelativePortalPosition` to zero the across-portal component.
+        if reset_forward {
+            rel.z = 0.0;
+        }
+        (axis, rel)
     } else {
         (Axis::X, Vec3::new(0.5, 0.0, 0.0))
     };
@@ -86,7 +92,19 @@ pub(crate) fn send_entity_through(region: &mut Region, uid: EntityUid, entry: Bl
     if public.removed {
         return;
     }
-    let (to, target) = departure_target(region, public.position, entry, public.kind.dimensions());
+    let reset_forward = matches!(
+        public.kind,
+        mc_bamboo_blocks::entity::KindPublic::Mob(_)
+            | mc_bamboo_blocks::entity::KindPublic::Boat(_)
+            | mc_bamboo_blocks::entity::KindPublic::Minecart(_)
+    );
+    let (to, target) = departure_target(
+        region,
+        public.position,
+        entry,
+        public.kind.dimensions(),
+        reset_forward,
+    );
     dimension_change::send_entity(region, uid, to, target);
 }
 
@@ -163,6 +181,6 @@ fn send_player_through(region: &mut Region, id: PlayerId, entry: BlockPos) {
         (bounds.max_x - bounds.min_x) as f32,
         (bounds.max_y - bounds.min_y) as f32,
     );
-    let (to, target) = departure_target(region, position, entry, dimensions);
+    let (to, target) = departure_target(region, position, entry, dimensions, true);
     dimension_change::request(region, id, to, target);
 }
