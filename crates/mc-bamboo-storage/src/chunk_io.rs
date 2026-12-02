@@ -293,6 +293,43 @@ pub struct ChunkIo {
     in_flight: Arc<AtomicUsize>,
 }
 
+/// 区块 IO 队列的只读句柄，供异步结构搜索使用。
+/// A read-only handle to the chunk IO queue for structure searches.
+#[derive(Clone)]
+pub struct StructureReader {
+    known: Arc<Mutex<HashSet<ChunkPos>>>,
+    requests: Sender<Request>,
+    dead: Arc<AtomicBool>,
+    in_flight: Arc<AtomicUsize>,
+}
+
+impl StructureReader {
+    /// 如有区块，读取它的结构标签。这个方法只供后台任务调用。
+    /// Read a saved structure tag, waiting for IO on a background task.
+    pub fn read(&self, pos: ChunkPos) -> Result<StructuresOnDisk, String> {
+        if !self
+            .known
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(&pos)
+        {
+            return Ok(StructuresOnDisk::Missing);
+        }
+        let (done, result) = mpsc::channel();
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        if self
+            .requests
+            .send(Request::ReadStructures { pos, done })
+            .is_err()
+        {
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            self.dead.store(true, Ordering::SeqCst);
+            return Err("chunk IO channel closed".to_owned());
+        }
+        result.recv().map_err(|error| error.to_string())?
+    }
+}
+
 impl ChunkIo {
     /// 这条 IO 线程管的维度。
     ///
@@ -472,6 +509,17 @@ impl ChunkIo {
             task_id,
             generation,
         });
+    }
+
+    /// 取得后台结构查询的句柄。
+    /// Create a handle for a background structure search.
+    pub fn structure_reader(&self) -> StructureReader {
+        StructureReader {
+            known: Arc::clone(&self.known),
+            requests: self.requests.clone(),
+            dead: Arc::clone(&self.dead),
+            in_flight: Arc::clone(&self.in_flight),
+        }
     }
 
     /// 从已保存的区块取结构起点和结构引用，不装载方块、实体或光照。

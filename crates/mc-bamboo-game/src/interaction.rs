@@ -83,6 +83,7 @@ impl Default for BlockPrediction {
 #[derive(Debug, Default)]
 pub(crate) struct BlockChanges {
     pub(crate) changed: Vec<BlockPos>,
+    pub(crate) exploration_chests: Vec<crate::exploration_map::chest::OpenChest>,
     pub(crate) lodestones: std::collections::BTreeMap<BlockPos, bool>,
 }
 
@@ -1849,7 +1850,7 @@ fn use_held_item(
     // cooldown, and `mayBuild || canPlaceOn` holds, right-clicking a banner with
     // a `filled_map` toggles the banner marker.
     if outcome.result == InteractionResult::Pass
-        && held.item == items::FILLED_MAP
+        && crate::map::is_map_item(held.item)
         && let Some(clicked_state) = region.chunks.block(packet.pos)
         && (actor.may_build || adventure::can_place_on(&held, BlockState(clicked_state)))
         && !region
@@ -1860,7 +1861,7 @@ fn use_held_item(
     {
         outcome.result = map_result;
         if map_result == InteractionResult::Success {
-            crate::item_use_stats::award(region, id, items::FILLED_MAP);
+            crate::item_use_stats::award(region, id, held.item);
             if let Some(player) = region.players.get_mut(&id) {
                 crate::ender_pearl::apply_cooldown(player, &held);
             }

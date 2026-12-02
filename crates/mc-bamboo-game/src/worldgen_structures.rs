@@ -836,6 +836,22 @@ pub(crate) fn locate_structure<'a>(
     max_search_radius: i32,
     loaded: impl Fn(mc_bamboo_core::ChunkPos) -> Option<Option<&'a Tag>>,
 ) -> Option<(mc_bamboo_core::BlockPos, String)> {
+    locate_structure_with(config, destination, origin, max_search_radius, |pos| {
+        Ok(loaded(pos).map(|tag| tag.map(std::borrow::Cow::Borrowed)))
+    })
+}
+
+/// 由调用者提供跨岛或磁盘上的结构标签，其他候选照旧从生成器取起点。
+/// Search with saved metadata supplied by the caller before inspecting generated starts.
+pub(crate) fn locate_structure_with<'a>(
+    config: &WorldGenConfig,
+    destination: &[String],
+    origin: mc_bamboo_core::BlockPos,
+    max_search_radius: i32,
+    loaded: impl Fn(
+        mc_bamboo_core::ChunkPos,
+    ) -> Result<Option<Option<std::borrow::Cow<'a, Tag>>>, String>,
+) -> Option<(mc_bamboo_core::BlockPos, String)> {
     if !config.generate_structures
         || destination.is_empty()
         || origin.x.unsigned_abs() > i32::MAX as u32 / 2
@@ -876,8 +892,10 @@ pub(crate) fn locate_structure<'a>(
                           chunk: (i32, i32)|
          -> Result<Option<(i32, i32, String)>, String> {
             let pos = mc_bamboo_core::ChunkPos::new(chunk.0, chunk.1);
-            if let Some(tag) = loaded(pos) {
-                return Ok(tag.and_then(|tag| saved_structure_at(tag, structures)));
+            if let Some(tag) = loaded(pos)? {
+                return Ok(tag
+                    .as_deref()
+                    .and_then(|tag| saved_structure_at(tag, structures)));
             }
             let disk = DISK_STRUCTURES
                 .with(|map| map.borrow().get(&(key.clone(), chunk.0, chunk.1)).cloned());

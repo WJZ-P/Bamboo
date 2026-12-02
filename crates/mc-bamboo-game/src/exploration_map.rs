@@ -14,11 +14,17 @@
 //! takes the mutable [`MapStore`], worldgen config and a biome lookup and returns
 //! the component values while applying all world-side state changes itself.
 
+pub(crate) mod chest;
+
 use std::time::Instant;
 
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{biome_is_water_on_map_outlines, expand_structure_map_destination};
 use mc_bamboo_loot::{ExplorationMapRequest, ExplorationMapResult};
+
+/// 游戏层把已经算好的结构搜索结果接给战利品上下文。
+pub(crate) type ResolveMap<'a> =
+    dyn Fn(&ExplorationMapRequest<'_>) -> Option<ExplorationMapResult> + 'a;
 
 use crate::{
     map::{MapItemSavedData, MapStore, decoration_id_from_name, render_biome_preview_map},
@@ -74,6 +80,27 @@ pub fn build_exploration_map(
     );
     let target = found?;
 
+    let data = prepare_exploration_map(dimension, sea_level, biome, request, target);
+    // `MapItem.createNewSavedData`：`getFreeMapId()` + `setMapData(id, newData)`。
+    // `MapItem.createNewSavedData`: `getFreeMapId()` + `setMapData(id, newData)`.
+    let map_id = maps.next_map_id();
+    maps.insert(map_id, data);
+    Some(ExplorationMapResult {
+        map_id,
+        target_x: target.x,
+        target_z: target.z,
+    })
+}
+
+/// 按已找到的目标绘制群系预览，加入地图目标标记。
+/// Render an explorer map's preview and add its target marker.
+pub fn prepare_exploration_map(
+    dimension: &str,
+    sea_level: i32,
+    biome: impl Fn(i32, i32, i32) -> Option<i32>,
+    request: &ExplorationMapRequest<'_>,
+    target: BlockPos,
+) -> MapItemSavedData {
     // `MapItem.applyNewSavedData(..., zoom, true, true)` → `MapItemSavedData.createFresh`。
     // `MapItem.applyNewSavedData(..., zoom, true, true)` → `MapItemSavedData.createFresh`.
     let mut data = MapItemSavedData::create_fresh(
@@ -111,15 +138,7 @@ pub fn build_exploration_map(
         );
     }
 
-    // `MapItem.createNewSavedData`：`getFreeMapId()` + `setMapData(id, newData)`。
-    // `MapItem.createNewSavedData`: `getFreeMapId()` + `setMapData(id, newData)`.
-    let map_id = maps.next_map_id();
-    maps.insert(map_id, data);
-    Some(ExplorationMapResult {
-        map_id,
-        target_x: target.x,
-        target_z: target.z,
-    })
+    data
 }
 
 #[cfg(test)]

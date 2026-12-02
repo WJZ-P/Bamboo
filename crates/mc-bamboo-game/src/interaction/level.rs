@@ -1705,6 +1705,9 @@ impl Level for RegionLevel<'_> {
         }
         crate::container_loot::unpack(
             crate::container_loot::Unpack {
+                player: None,
+                luck: 0.0,
+                explorer: None,
                 chunks: self.chunks,
                 containers: self.containers,
                 sequences: self.loot_sequences,

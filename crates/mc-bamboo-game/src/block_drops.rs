@@ -221,6 +221,7 @@ pub(crate) struct ChunkLevel<'a> {
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
     pub(crate) global: Option<&'a crate::global::GlobalView>,
+    pub(crate) explorer: Option<&'a crate::exploration_map::ResolveMap<'a>>,
     /// 这些区块所在维度的资源键，`location_check` 的 `dimension` 读它。
     ///
     /// The dimension key of these chunks, read by `location_check`'s `dimension`.
@@ -237,12 +238,20 @@ impl<'a> ChunkLevel<'a> {
             chunks,
             weather: global.block_weather,
             global: Some(global),
+            explorer: None,
             dimension: dimension.key,
         }
     }
 }
 
 impl LevelView for ChunkLevel<'_> {
+    fn exploration_map(
+        &self,
+        request: &mc_bamboo_loot::ExplorationMapRequest<'_>,
+    ) -> mc_bamboo_loot::Result<Option<mc_bamboo_loot::ExplorationMapResult>> {
+        Ok(self.explorer.and_then(|resolve| resolve(request)))
+    }
+
     fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {
         Some(self.global?.command_storage.get(name))
     }

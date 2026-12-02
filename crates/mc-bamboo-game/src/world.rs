@@ -466,6 +466,7 @@ impl Drop for World {
 /// together within 2 seconds (island plan 5.2, step 7).
 pub(crate) struct Master {
     pub(crate) global: Global,
+    pub(crate) exploration_chests: crate::exploration_map::chest::ChestSearches,
     /// 世界目录，写进度档案时用；`None` 表示不存档。
     pub(crate) world_dir: Option<std::path::PathBuf>,
     /// 传送门链接缓存（多维度设计稿 7.3 第二层），按目标维度分桶、带版本号自动失效。
@@ -950,6 +951,7 @@ impl World {
         let mut world = Self {
             master: Master {
                 global,
+                exploration_chests: Default::default(),
                 world_dir: config.world_dir.clone(),
                 portal_links: crate::portal_index::PortalLinkCache::default(),
                 sleep: PerDim::default(),
@@ -2627,7 +2629,7 @@ impl World {
     /// 给每个岛发布一份全局快照（只有一个岛时就是原来那一次）。
     ///
     /// Publish the global snapshot to every island (once with one island).
-    fn publish_global(&mut self) {
+    pub(crate) fn publish_global(&mut self) {
         // 混合驱动下只发给停放着的岛；岛每次派出之前都会再发一次（计划 5.5.5）。
         // Under the hybrid drive only parked islands get it; every island is
         // published to again right before it is dispatched (plan 5.5.5).
@@ -3055,6 +3057,7 @@ impl World {
         let latency_here =
             detached || self.islands.several() || !self.master.dim_transits.credits.is_empty();
         self.hand_back();
+        self.poll_exploration_chests();
         self.master
             .global
             .lodestones
@@ -5057,6 +5060,10 @@ fn run_island_players(
         };
         crate::map::tick(&mut port, &mut island.region);
         crate::lodestone::tick(&mut port, &mut island.region);
+        let chests = std::mem::take(&mut island.region.block_changes.exploration_chests);
+        if !chests.is_empty() {
+            port.submit(&mut island.region, GlobalEffect::ExplorationChests(chests));
+        }
     }
 
     let region = &mut island.region;

@@ -1061,6 +1061,42 @@ fn place_count(size: usize, kind: i32, stack: &ItemStack) -> i32 {
 ///
 /// 打不开（不是容器、被挡住、潜影盒被挡住）时返回 `false`，调用方据此判断有没有菜单。
 pub(crate) fn open_block(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool {
+    open_block_with_resolver(region, id, pos, None)
+}
+
+pub(crate) fn open_block_with_exploration_maps(
+    region: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    maps: &mut crate::exploration_map::chest::ChestMaps,
+    store: &mut crate::map::MapStore,
+) -> bool {
+    let resolve = std::cell::RefCell::new((maps, store));
+    open_block_with_resolver(
+        region,
+        id,
+        pos,
+        Some(&|request| {
+            let (maps, store) = &mut *resolve.borrow_mut();
+            let (x, y, z) = request.origin;
+            let prepared = maps.get_mut(&BlockPos::new(x, y, z))?.take()?;
+            let map_id = store.next_map_id();
+            store.insert(map_id, prepared.data);
+            Some(mc_bamboo_loot::ExplorationMapResult {
+                map_id,
+                target_x: prepared.target.x,
+                target_z: prepared.target.z,
+            })
+        }),
+    )
+}
+
+fn open_block_with_resolver(
+    region: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    explorer: Option<&crate::exploration_map::ResolveMap<'_>>,
+) -> bool {
     // 合成器有 `CrafterMenu`（九格加只读结果格和 10 个数据槽），走工作台那套，不走箱子。
     //
     // A crafter has a `CrafterMenu` (nine slots, a read-only result slot and ten data slots),
@@ -1084,7 +1120,7 @@ pub(crate) fn open_block(region: &mut Region, id: PlayerId, pos: BlockPos) -> bo
     // `createMenu` and does not affect the stat, and spectators use the
     // `getMenuProvider` branch and award nothing. So this sits before the lock
     // check and excludes spectators.
-    if !is_spectator(region, id) {
+    if explorer.is_none() && !is_spectator(region, id) {
         crate::stats::container_awards::award(region, id, pos, kind);
         // 箱子（含陷阱箱、铜箱）、木桶、末影箱、潜影盒的 `useWithoutItem` 在 `awardStat`
         // 之后 `PiglinAi.angerNearbyPiglins(level, player, true)`。
@@ -1116,8 +1152,13 @@ pub(crate) fn open_block(region: &mut Region, id: PlayerId, pos: BlockPos) -> bo
     // Vanilla `createMenu`: after `canOpen`, a non-spectator unpacks the table of
     // this cell, or of both halves of a double chest.
     if !is_spectator(region, id) && !matches!(target, Target::EnderChest(_)) {
+        if explorer.is_none()
+            && crate::exploration_map::chest::defer(region, id, pos, target.positions())
+        {
+            return true;
+        }
         for menu_pos in target.positions() {
-            crate::container_loot::unpack_at(region, menu_pos);
+            crate::container_loot::unpack_at_for_player(region, menu_pos, Some(id), explorer);
         }
     }
     crate::lectern::close_for_other_menu(region, id);

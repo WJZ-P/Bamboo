@@ -149,6 +149,8 @@ pub(crate) enum GlobalEffect {
     /// 磁石 POI 变化和待查询的远处位置。
     /// Lodestone changes and the remote positions to check.
     Lodestones(crate::lodestone::Changes),
+    /// 首次打开需要定位藏宝图的容器。 / A loot container that needs a treasure map.
+    ExplorationChests(Vec<crate::exploration_map::chest::OpenChest>),
 }
 
 impl GlobalEffect {
@@ -164,6 +166,7 @@ impl GlobalEffect {
                 | Self::MapTick(_)
                 | Self::FramedMapTick(_)
                 | Self::Lodestones(_)
+                | Self::ExplorationChests(_)
         )
     }
 }
@@ -557,6 +560,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         GlobalEffect::MapTick(effect) => {
             crate::map::apply_map_tick(global, region, effect);
         }
+        GlobalEffect::ExplorationChests(requests) => global.exploration_chests.extend(requests),
         GlobalEffect::Lodestones(changes) => global.lodestones.apply(region.dim, changes),
         GlobalEffect::FramedMapTick(effect) => {
             crate::map::apply_framed_map_tick(global, region, effect);

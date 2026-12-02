@@ -77,7 +77,7 @@ pub(crate) fn needs_master(region: &Region, player: PlayerId, request: &PlayRequ
         PlayRequest::UseItemOn { hand, .. } => region
             .players
             .get(&player)
-            .is_some_and(|p| p.inventory.held(*hand).item == mc_bamboo_data::items::FILLED_MAP),
+            .is_some_and(|p| crate::map::is_map_item(p.inventory.held(*hand).item)),
         PlayRequest::UseItem { hand, .. } => region
             .players
             .get(&player)

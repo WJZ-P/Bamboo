@@ -3754,3 +3754,50 @@ fn lodestone_compass_loses_only_its_target_after_the_poi_is_removed() {
     assert_eq!(inventory.slots[9], untracked);
     assert_eq!(inventory.slots[10], other_dim);
 }
+
+#[test]
+fn a_shipwreck_chest_waits_for_the_map_before_unpacking_loot() {
+    let (mut server, client) = settled();
+    let world_gen = &mut server.world.master.global.world_gen;
+    world_gen.seed = 42;
+    world_gen.level_type = crate::world_options::LevelType::Normal;
+    world_gen.generate_structures = true;
+    server.world.publish_global();
+    set_block(&mut server, ABOVE, blocks::CHEST);
+    crate::container_loot::set(
+        &mut server.region().containers,
+        ABOVE,
+        crate::container::ContainerKind::Chest,
+        Some(crate::container_loot::ContainerLoot {
+            table: "minecraft:chests/shipwreck_map".into(),
+            seed: 7,
+        }),
+    );
+
+    click_top(&server, &client, ABOVE, 1);
+    server.tick();
+    assert!(
+        server
+            .region()
+            .containers
+            .get(&ABOVE)
+            .unwrap()
+            .loot_table
+            .is_some()
+    );
+    assert!(!server.region().menus.contains_key(&client.id));
+
+    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !server.region().menus.contains_key(&client.id) && std::time::Instant::now() < timeout {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        server.tick();
+    }
+    let slots = &server.region().containers.get(&ABOVE).unwrap().slots;
+    let stack = slots
+        .iter()
+        .find(|stack| stack.item == items::BURIED_TREASURE_MAP)
+        .expect("藏宝图在箱子里");
+    let map_id = crate::map::stack_map_id(stack).expect("藏宝图已分配编号");
+    assert!(server.region().menus.contains_key(&client.id));
+    assert!(server.world.master.global.maps().get(map_id).is_some());
+}
