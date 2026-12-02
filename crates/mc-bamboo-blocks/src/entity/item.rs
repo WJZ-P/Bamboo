@@ -176,6 +176,12 @@ impl Entity {
             me.discard();
             return;
         }
+        // `Entity.baseTick` 里的 `handlePortal`（下车冷却之后、流体之前）。
+        // `handlePortal` in `Entity.baseTick` (after the boarding cooldown,
+        // before the fluids).
+        if let Some(delay) = me.kind.portal_delay() {
+            me.handle_portal(ctx, delay);
+        }
         let scan = Self::item_base_tick(me, ctx.blocks());
         if me.ground().is_some_and(|item| item.item_destroy_pending) {
             me.item_destroyed(ctx);

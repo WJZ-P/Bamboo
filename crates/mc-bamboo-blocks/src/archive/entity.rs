@@ -156,7 +156,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     put(&mut out, "Air", Tag::Short(300));
     put(&mut out, "OnGround", Tag::Byte(i8::from(public.on_ground)));
     put(&mut out, "Invulnerable", Tag::Byte(0));
-    put(&mut out, "PortalCooldown", Tag::Int(0));
+    put(&mut out, "PortalCooldown", Tag::Int(state.portal_cooldown));
     let uuid = match &public.kind {
         crate::entity::KindPublic::Arrow(arrow) => uuid_tag(&arrow.uuid),
         crate::entity::KindPublic::LlamaSpit(spit) => uuid_tag(&spit.uuid),
@@ -976,6 +976,8 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         vehicle: None,
         boarding_cooldown: 0,
         tags: read_tags(tag),
+        portal_cooldown: tag::int_or(tag, "PortalCooldown", 0),
+        portal_process: None,
     };
     // 读盘不是新建实体：朝向按 `Rotation` 还原，不再取构造时的随机数，
     // `bob_offs` 这类官方不存的视觉量保持构造器默认值。

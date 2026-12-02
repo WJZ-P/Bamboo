@@ -1488,6 +1488,14 @@ impl<'a> World<'a> {
         self.ticks.entity_ticked_this_tick(pos)
     }
 
+    /// `getHeight(MOTION_BLOCKING, x, z)`：这一列挡运动的最高方块上面一格。
+    ///
+    /// `getHeight(MOTION_BLOCKING, x, z)`: one above the column's top
+    /// motion-blocking block.
+    pub fn motion_blocking_y(&self, pos: BlockPos) -> i32 {
+        self.level.heightmap_y(pos)
+    }
+
     /// `Level.getWorldBorder()`，方块逻辑和实体逻辑读到的同一份快照。
     ///
     /// `Level.getWorldBorder()`: the same snapshot block and entity logic read.
@@ -3043,6 +3051,11 @@ impl<'a> World<'a> {
         //
         // Vanilla short-circuits on -1 and does not call `anyPlayerCloseEnoughTo`.
         radius == -1 || self.level.any_player_close_enough_to(pos, radius)
+    }
+
+    /// `ServerLevel.anyPlayerCloseEnoughForSpawning(pos)`。
+    pub fn any_player_close_enough_for_spawning(&self, pos: BlockPos) -> bool {
+        self.level.any_player_close_enough_for_spawning(pos)
     }
 
     /// `getRawBrightness(pos, 0)`：天空光和方块光里亮的那个，不算天色。
@@ -6030,6 +6043,7 @@ mod tests {
                 | Effect::VibrationParticle { .. }
                 | Effect::Firework { .. }
                 | Effect::RunMinecartCommand(_)
+                | Effect::NetherPortalTransit { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::BoatBubbleEvent { .. } => None,

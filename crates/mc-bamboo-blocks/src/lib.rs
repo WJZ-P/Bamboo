@@ -39,6 +39,7 @@ pub mod lightning_rod;
 mod machine_container;
 pub mod mining;
 pub mod placement;
+pub mod portal_travel;
 pub mod predicate;
 pub mod random;
 pub mod random_tick;
