@@ -2591,6 +2591,38 @@ impl<'a> World<'a> {
         found
     }
 
+    /// `getEntitiesOfClass(AreaEffectCloud, box, cloud -> cloud.isAlive() && 粒子是龙息)`
+    /// 里的第一朵（按 uid）。
+    ///
+    /// The first live dragon-breath cloud in the box.
+    pub fn dragon_breath_cloud_in(&self, area: crate::shape::Aabb) -> Option<EntityUid> {
+        let mut found = None;
+        self.level.for_each_entity_in(area, &mut |public| {
+            if found.is_some() || public.removed {
+                return;
+            }
+            if let super::entity::KindPublic::AreaEffectCloud(cloud) = &public.kind
+                && let crate::entity::area_effect_cloud::CloudParticle::Custom(tag) = &cloud.particle
+                && crate::archive::tag::field(tag, "type").is_some_and(|kind| {
+                    matches!(kind, mc_bamboo_nbt::Tag::String(name) if name == "minecraft:dragon_breath")
+                })
+            {
+                found = Some(public.uid);
+            }
+        });
+        found
+    }
+
+    /// `cloud.setRadius(getRadius() - amount)`（碰撞盒跟着刷新）。
+    pub fn shrink_cloud(&mut self, cloud: EntityUid, amount: f32) {
+        self.with_entity_mut(cloud, &mut |entity| {
+            if let crate::entity::EntityKind::AreaEffectCloud(state) = &mut entity.kind {
+                state.set_radius(state.radius - amount);
+                entity.dimensions = state.dimensions();
+            }
+        });
+    }
+
     /// `entity.igniteForSeconds(seconds)`：剩余着火刻数取大的那个。生物和非生物实体都走
     /// `remainingFireTicks`。
     ///
@@ -4471,6 +4503,20 @@ impl<'a> World<'a> {
         };
         self.level.put_entity(entity);
         hurt
+    }
+
+    /// 这个编号是不是某条末影龙的分体（不在表里，往下找到的第一个实体是龙）。
+    ///
+    /// Whether the id is a dragon part.
+    pub fn is_dragon_part(&self, id: i32) -> bool {
+        use crate::entity::mob::ender_dragon;
+        self.level.entity_public(id).is_none()
+            && ender_dragon::part_owner(id, |owner| {
+                self.level
+                    .entity_public(owner)
+                    .map(|public| public.is_ender_dragon())
+            })
+            .is_some()
     }
 
     /// `EnderDragonPart.hurtServer`：编号不在表里时看是不是某条龙的分体（龙连占 9 个号，

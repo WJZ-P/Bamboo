@@ -710,6 +710,41 @@ struct TargetInfo {
     uuid: Option<[u8; 16]>,
 }
 
+/// 编号是某条末影龙的分体时，分体的位置和尺寸（类型按龙算，`EnderDragonPart` 的
+/// `EntityType` 就是龙的）。
+///
+/// When the id is a dragon part: its position and size, typed as the dragon.
+fn dragon_part_target(region: &Region, entity_id: i32) -> Option<TargetInfo> {
+    use mc_bamboo_blocks::entity::mob::ender_dragon;
+    let (owner, part) = ender_dragon::part_owner(entity_id, |owner| {
+        region
+            .entities
+            .public_at(owner)
+            .map(mc_bamboo_blocks::entity::EntityPublic::is_ender_dragon)
+    })?;
+    let public = region.entities.public_at(owner)?;
+    let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind else {
+        return None;
+    };
+    if public.removed {
+        return None;
+    }
+    let bounds = mob.dragon_parts.as_ref()?[part];
+    Some(TargetInfo {
+        position: Vec3::new(
+            (bounds.min_x + bounds.max_x) / 2.0,
+            bounds.min_y,
+            (bounds.min_z + bounds.max_z) / 2.0,
+        ),
+        entity_type: mc_bamboo_data::registries::entity_type::ENDER_DRAGON,
+        is_living: true,
+        health: mob.health,
+        dimensions: ender_dragon::PART_SIZES[part],
+        on_ground: false,
+        uuid: None,
+    })
+}
+
 fn mob_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> TargetInfo {
     let is_living = matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_));
     let health = match &public.kind {
@@ -1166,6 +1201,30 @@ fn resolve_target(
         return range
             .is_in_range(eye, bounds, ATTACK_RANGE_BUFFER, creative)
             .then(|| mob_target(public));
+    }
+    // 末影龙的分体：客户端打的是 `龙的编号 + 1 + 下标`（`level.getEntityOrPart`），够不够得着
+    // 按分体自己的碰撞盒算；伤害由 `hurtServer` 交给龙按分体分派。
+    // A dragon part: the client attacks `dragon id + 1 + index`; the reach uses
+    // the part's own box and the damage goes to the dragon per part.
+    if let Some(target) = dragon_part_target(region, entity_id) {
+        if !region
+            .global
+            .world_border
+            .is_within_bounds_pos(BlockPos::containing(target.position))
+        {
+            return None;
+        }
+        let bounds = Aabb::new(
+            target.position.x - f64::from(target.dimensions.0 / 2.0),
+            target.position.y,
+            target.position.z - f64::from(target.dimensions.0 / 2.0),
+            target.position.x + f64::from(target.dimensions.0 / 2.0),
+            target.position.y + f64::from(target.dimensions.1),
+            target.position.z + f64::from(target.dimensions.0 / 2.0),
+        );
+        return range
+            .is_in_range(eye, bounds, ATTACK_RANGE_BUFFER, creative)
+            .then_some(target);
     }
     let other = region.players.get(&PlayerId(entity_id))?;
     // 官方 `handleAttack` 不在选目标时判 `ServerPlayer.canHarmPlayer`（PVP 规则加
