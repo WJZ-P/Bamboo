@@ -364,6 +364,10 @@ public final class MenuOracle {
                     write(bundleCase(written, index));
                     written++;
                 }
+                for (int index = 0; index < PlaceCases.COUNT; index++) {
+                    write(PlaceCases.placeCase(written, index, options.seed()));
+                    written++;
+                }
             }
 
             JsonObject end = new JsonObject();
@@ -2374,6 +2378,9 @@ public final class MenuOracle {
 
     /** 假玩家。继承 ServerPlayer 的理由和 BlockOracle 一样，只补菜单用得到的字段。 */
     private static final class FakePlayer extends ServerPlayer {
+        /** 配方书摆料题记下丢在地上的东西；别的题是 {@code null}，不记。 */
+        List<ItemStack> dropped;
+
         private FakePlayer() {
             super(null, null, null, null);
         }
@@ -2411,6 +2418,9 @@ public final class MenuOracle {
 
         @Override
         public ItemEntity drop(ItemStack itemStack, boolean thrownFromHand, Prediction prediction) {
+            if (dropped != null) {
+                dropped.add(itemStack.copy());
+            }
             return null;
         }
 
@@ -2457,6 +2467,367 @@ public final class MenuOracle {
         @Override
         public net.minecraft.server.network.TextFilter getTextFilter() {
             return net.minecraft.server.network.TextFilter.DUMMY;
+        }
+    }
+
+    /**
+     * 配方书点配方（{@code RecipeBookMenu.handlePlacement}）的题：玩家 2×2、工作台、三种熔炉。
+     *
+     * <p>官方的配料选择按身份哈希的顺序试物品，背包里有几种都能用的物品时摆哪一种每次启动都不一样。
+     * 这里出的题保证每个原料在背包和格子里只有一种能用的物品，答案是唯一的。背包里另放一些
+     * 哪个原料都不要的杂物，有时塞满背包；格子里有时预先放杂物或原料；五分之一的题拿掉一种原料，
+     * 走虚影那一支。每题连摆三次（同一个配方，Shift 随机），每次之后照官方的顺序记下发出的包：
+     * 摆的过程中当场发的结果格、{@code handlePlaceRecipe} 发的虚影、这一刻的 {@code broadcastChanges}。
+     *
+     * <p>Recipe book placement cases. Each ingredient has exactly one usable item among the
+     * inventory and the grid, so the answer is unique despite the official picker trying items
+     * in identity-hash order. Junk no ingredient wants sits in the inventory, sometimes filling
+     * it; the grid sometimes starts with junk or ingredients; a fifth of the cases lack one
+     * ingredient and go down the ghost path. Each case places the same recipe three times and
+     * records the packets in the official order.
+     */
+    private static final class PlaceCases {
+        static final int COUNT = 90;
+
+        private PlaceCases() {
+        }
+
+        static JsonObject placeCase(int id, int index, long seed) {
+            // 相邻种子的 `java.util.Random` 头几个数几乎一样，先打散。
+            // Adjacent seeds give nearly equal first draws from `java.util.Random`; scramble.
+            Random random = new Random((seed * 9_000_011L) ^ (index * 0x9E3779B97F4A7C15L));
+            random.nextLong();
+            Shape shape = switch (index % 6) {
+                case 0, 3 -> Shape.INVENTORY;
+                case 1, 4 -> Shape.CRAFTING;
+                case 2 -> Shape.FURNACE;
+                default -> (index / 6) % 2 == 0 ? Shape.BLAST_FURNACE : Shape.SMOKER;
+            };
+            boolean creative = random.nextInt(4) == 0;
+            FakePlayer player = FakePlayer.create(creative);
+            player.dropped = new ArrayList<>();
+            Inventory inventory = player.getInventory();
+            List<RecipeHolder<?>> pool = placeable(shape);
+            RecipeHolder<?> recipe = null;
+            List<Item> chosen = null;
+            for (int attempt = 0; attempt < 200 && chosen == null; attempt++) {
+                recipe = pool.get(random.nextInt(pool.size()));
+                chosen = uniqueItems(recipe, random);
+            }
+            if (chosen == null) {
+                throw new IllegalStateException("no recipe with unique ingredients for " + shape);
+            }
+            List<Ingredient> ingredients = recipe.value().placementInfo().ingredients();
+            List<Item> junk = new ArrayList<>();
+            for (Item item : Palette.ITEMS) {
+                if (ingredients.stream().noneMatch(ingredient -> ingredient.acceptsItem(item.builtInRegistryHolder()))) {
+                    junk.add(item);
+                }
+            }
+
+            Item missing = random.nextInt(5) == 0 ? chosen.get(random.nextInt(chosen.size())) : null;
+            for (Item item : chosen) {
+                if (item == missing) {
+                    continue;
+                }
+                int max = new ItemStack(item).getMaxStackSize();
+                for (int stack = 0, stacks = 1 + random.nextInt(3); stack < stacks; stack++) {
+                    int slot = freeSlot(inventory, random);
+                    if (slot >= 0) {
+                        inventory.setItem(slot, new ItemStack(item, 1 + random.nextInt(max)));
+                    }
+                }
+            }
+            int junkStacks = random.nextInt(8) == 0 ? 36 : random.nextInt(6);
+            for (int i = 0; i < junkStacks && !junk.isEmpty(); i++) {
+                int slot = freeSlot(inventory, random);
+                if (slot < 0) {
+                    break;
+                }
+                Item item = junk.get(random.nextInt(junk.size()));
+                int max = new ItemStack(item).getMaxStackSize();
+                inventory.setItem(slot, new ItemStack(item, random.nextBoolean() ? max : 1 + random.nextInt(max)));
+            }
+
+            ItemStack[] grid = new ItemStack[shape.size];
+            java.util.Arrays.fill(grid, ItemStack.EMPTY);
+            boolean furnace = shape == Shape.FURNACE || shape == Shape.BLAST_FURNACE || shape == Shape.SMOKER;
+            if (furnace) {
+                int input = random.nextInt(3);
+                if (input == 0 && !junk.isEmpty()) {
+                    grid[0] = new ItemStack(junk.get(random.nextInt(junk.size())), 1 + random.nextInt(3));
+                } else if (input == 1) {
+                    grid[0] = new ItemStack(chosen.get(0), 1 + random.nextInt(4));
+                }
+                if (random.nextBoolean()) {
+                    grid[1] = new ItemStack(Items.COAL, 1 + random.nextInt(8));
+                }
+                if (random.nextBoolean()) {
+                    grid[2] = new ItemStack(Items.IRON_INGOT, 1 + random.nextInt(20));
+                }
+            } else {
+                int fill = random.nextInt(3);
+                for (int i = 0, count = 1 + random.nextInt(3); fill > 0 && i < count; i++) {
+                    Item item = fill == 1 && !junk.isEmpty()
+                            ? junk.get(random.nextInt(junk.size()))
+                            : chosen.get(random.nextInt(chosen.size()));
+                    int max = new ItemStack(item).getMaxStackSize();
+                    grid[random.nextInt(grid.length)] = new ItemStack(item, 1 + random.nextInt(max));
+                }
+            }
+
+            boolean limited = !furnace && random.nextInt(5) == 0;
+            JsonArray known = new JsonArray();
+            if (limited) {
+                net.minecraft.stats.ServerRecipeBook book =
+                        new net.minecraft.stats.ServerRecipeBook((key, output) -> {});
+                if (random.nextBoolean()) {
+                    book.add(recipe.id());
+                    known.add(recipe.id().identifier().toString());
+                }
+                set(ServerPlayer.class, player, "recipeBook", book);
+                RULES.set(GameRules.LIMITED_CRAFTING, true, null);
+            }
+            try {
+                Recorder recorder = Recorder.create();
+                player.connection = recorder;
+                AbstractContainerMenu menu = create(shape, inventory, player);
+                placeGrid(menu, shape, grid);
+                menu.setSynchronizer(new PlaceSync(recorder.packets));
+
+                JsonObject line = new JsonObject();
+                line.addProperty("type", "place");
+                line.addProperty("id", id);
+                line.addProperty("shape", shape.id);
+                line.addProperty("creative", creative);
+                line.add("container", stacks(grid));
+                line.add("inventory", inventoryItems(inventory));
+                line.add("data", dataSlots(menu));
+                if (limited) {
+                    line.add("known", known);
+                }
+                line.addProperty("recipe", recipe.id().identifier().toString());
+                line.add("open", outcome(menu));
+                recorder.packets.clear();
+                player.dropped.clear();
+
+                List<Integer> displays = new ArrayList<>();
+                RECIPES.listDisplaysForRecipe(recipe.id(), entry -> displays.add(entry.id().index()));
+                JsonArray steps = new JsonArray();
+                for (int step = 0; step < 3; step++) {
+                    int display = displays.get(random.nextInt(displays.size()));
+                    boolean useMax = random.nextBoolean();
+                    var action = ((net.minecraft.world.inventory.RecipeBookMenu) menu)
+                            .handlePlacement(useMax, creative, recipe, (ServerLevel) player.level(), inventory);
+                    if (action == net.minecraft.world.inventory.RecipeBookMenu.PostPlaceAction.PLACE_GHOST_RECIPE) {
+                        var info = RECIPES.getRecipeFromDisplay(
+                                new net.minecraft.world.item.crafting.display.RecipeDisplayId(display));
+                        var ghost = new net.minecraft.network.protocol.game.ClientboundPlaceGhostRecipePacket(
+                                menu.containerId, info.display().display());
+                        RegistryFriendlyByteBuf buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), REGISTRIES);
+                        net.minecraft.network.protocol.game.ClientboundPlaceGhostRecipePacket.STREAM_CODEC.encode(buffer, ghost);
+                        byte[] bytes = new byte[buffer.readableBytes()];
+                        buffer.readBytes(bytes);
+                        JsonObject packet = new JsonObject();
+                        packet.addProperty("t", "ghost");
+                        packet.addProperty("hex", java.util.HexFormat.of().formatHex(bytes));
+                        recorder.packets.add(packet);
+                    }
+                    // 官方 `ServerPlayer.tick` 的 `containerMenu.broadcastChanges()`。
+                    menu.broadcastChanges();
+                    JsonObject entry = new JsonObject();
+                    entry.addProperty("display", display);
+                    entry.addProperty("useMax", useMax);
+                    entry.add("outcome", outcome(menu));
+                    JsonArray packets = new JsonArray();
+                    recorder.packets.forEach(packets::add);
+                    entry.add("packets", packets);
+                    JsonArray dropped = new JsonArray();
+                    player.dropped.forEach(stack -> dropped.add(idCount(stack)));
+                    entry.add("dropped", dropped);
+                    steps.add(entry);
+                    recorder.packets.clear();
+                    player.dropped.clear();
+                }
+                line.add("steps", steps);
+                return line;
+            } finally {
+                if (limited) {
+                    RULES.set(GameRules.LIMITED_CRAFTING, false, null);
+                }
+            }
+        }
+
+        /** 熔炉用真的方块实体当容器：官方的 {@code fillCraftSlotsStackedContents} 只认它。 */
+        private static AbstractContainerMenu create(Shape shape, Inventory inventory, FakePlayer player) {
+            return switch (shape) {
+                case FURNACE -> {
+                    var entity = new net.minecraft.world.level.block.entity.FurnaceBlockEntity(
+                            BlockPos.ZERO, Blocks.FURNACE.defaultBlockState());
+                    yield new FurnaceMenu(CONTAINER_ID, inventory, entity, dataAccess(entity));
+                }
+                case BLAST_FURNACE -> {
+                    var entity = new net.minecraft.world.level.block.entity.BlastFurnaceBlockEntity(
+                            BlockPos.ZERO, Blocks.BLAST_FURNACE.defaultBlockState());
+                    yield new BlastFurnaceMenu(CONTAINER_ID, inventory, entity, dataAccess(entity));
+                }
+                case SMOKER -> {
+                    var entity = new net.minecraft.world.level.block.entity.SmokerBlockEntity(
+                            BlockPos.ZERO, Blocks.SMOKER.defaultBlockState());
+                    yield new SmokerMenu(CONTAINER_ID, inventory, entity, dataAccess(entity));
+                }
+                default -> shape.create(inventory, null, player);
+            };
+        }
+
+        private static ContainerData dataAccess(
+                net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity entity) {
+            try {
+                return (ContainerData) field(
+                        net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity.class, "dataAccess")
+                        .get(entity);
+            } catch (IllegalAccessException error) {
+                throw new IllegalStateException(error);
+            }
+        }
+
+        /** 这个菜单能摆的配方：类型对、不是特殊配方、放得下。 */
+        private static List<RecipeHolder<?>> placeable(Shape shape) {
+            RecipeType<?> type = switch (shape) {
+                case FURNACE -> RecipeType.SMELTING;
+                case BLAST_FURNACE -> RecipeType.BLASTING;
+                case SMOKER -> RecipeType.SMOKING;
+                default -> RecipeType.CRAFTING;
+            };
+            List<RecipeHolder<?>> pool = new ArrayList<>();
+            for (RecipeHolder<?> holder : BY_TYPE.getOrDefault(type, List.of())) {
+                if (!holder.value().isSpecial() && !holder.value().placementInfo().isImpossibleToPlace()) {
+                    pool.add(holder);
+                }
+            }
+            return pool;
+        }
+
+        /**
+         * 每个原料挑一种物品，已经挑中的物品能用就沿用；最后每个原料在挑中的物品里只能有一种能用，
+         * 否则这一组不唯一，返回 {@code null}。
+         */
+        private static List<Item> uniqueItems(RecipeHolder<?> recipe, Random random) {
+            List<Ingredient> ingredients = recipe.value().placementInfo().ingredients();
+            for (int attempt = 0; attempt < 8; attempt++) {
+                List<Item> chosen = new ArrayList<>();
+                for (Ingredient ingredient : ingredients) {
+                    if (chosen.stream().anyMatch(item -> ingredient.acceptsItem(item.builtInRegistryHolder()))) {
+                        continue;
+                    }
+                    List<net.minecraft.core.Holder<Item>> options = ingredient.items().toList();
+                    chosen.add(options.get(random.nextInt(options.size())).value());
+                }
+                boolean unique = ingredients.stream().allMatch(ingredient -> chosen.stream()
+                        .filter(item -> ingredient.acceptsItem(item.builtInRegistryHolder()))
+                        .count() == 1);
+                if (unique) {
+                    return chosen;
+                }
+            }
+            return null;
+        }
+
+        private static int freeSlot(Inventory inventory, Random random) {
+            for (int attempt = 0; attempt < 64; attempt++) {
+                int slot = random.nextInt(36);
+                if (inventory.getItem(slot).isEmpty()) {
+                    return slot;
+                }
+            }
+            for (int slot = 0; slot < 36; slot++) {
+                if (inventory.getItem(slot).isEmpty()) {
+                    return slot;
+                }
+            }
+            return -1;
+        }
+
+        private static JsonObject slotPacket(int state, int slot, ItemStack stack) {
+            JsonObject packet = new JsonObject();
+            packet.addProperty("t", "slot");
+            packet.addProperty("state", state);
+            packet.addProperty("slot", slot);
+            packet.add("stack", pair(stack));
+            return packet;
+        }
+    }
+
+    /** 记下直接发给玩家的包：合成格的结果格（{@code slotChangedCraftingGrid}）。 */
+    private static final class Recorder extends ServerGamePacketListenerImpl {
+        List<JsonObject> packets;
+
+        private Recorder() {
+            super(null, null, null, null);
+        }
+
+        static Recorder create() {
+            Recorder recorder = allocate(Recorder.class);
+            recorder.packets = new ArrayList<>();
+            return recorder;
+        }
+
+        @Override
+        public void send(Packet<?> packet) {
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket slot) {
+                packets.add(PlaceCases.slotPacket(slot.getStateId(), slot.getSlot(), slot.getItem()));
+            } else {
+                throw new IllegalStateException("unexpected packet " + packet);
+            }
+        }
+
+        @Override
+        public void send(Packet<?> packet, ChannelFutureListener listener) {
+            send(packet);
+        }
+    }
+
+    /** 官方 {@code ServerPlayer} 的同步器，按顺序记下发的包。 */
+    private static final class PlaceSync implements ContainerSynchronizer {
+        private final List<JsonObject> packets;
+
+        PlaceSync(List<JsonObject> packets) {
+            this.packets = packets;
+        }
+
+        @Override
+        public void sendInitialData(AbstractContainerMenu container, List<ItemStack> slotItems, ItemStack carriedItem, int[] dataSlots) {
+            JsonObject packet = new JsonObject();
+            packet.addProperty("t", "content");
+            packet.addProperty("state", container.incrementStateId());
+            packets.add(packet);
+        }
+
+        @Override
+        public void sendSlotChange(AbstractContainerMenu container, int slotIndex, ItemStack itemStack) {
+            packets.add(PlaceCases.slotPacket(container.incrementStateId(), slotIndex, itemStack));
+        }
+
+        @Override
+        public void sendCarriedChange(AbstractContainerMenu container, ItemStack itemStack) {
+            JsonObject packet = new JsonObject();
+            packet.addProperty("t", "carried");
+            packet.add("stack", pair(itemStack));
+            packets.add(packet);
+        }
+
+        @Override
+        public void sendDataChange(AbstractContainerMenu container, int id, int value) {
+            JsonObject packet = new JsonObject();
+            packet.addProperty("t", "data");
+            packet.addProperty("id", id);
+            packet.addProperty("value", value);
+            packets.add(packet);
+        }
+
+        @Override
+        public RemoteSlot createSlot() {
+            return new RemoteSlot.Synchronized(component -> 0);
         }
     }
 

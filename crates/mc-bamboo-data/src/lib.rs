@@ -38,8 +38,8 @@ pub const ADVANCEMENTS_JSON: &str = include_str!("generated/advancements.json");
 pub mod spawning;
 
 pub use recipe::{
-    CookingKind, FireworkShape, Ingredient, PotionIngredient, Recipe, RecipeKind, RecipeType,
-    Stack, has_dye_component, is_damageable,
+    BookCategory, CookingKind, FireworkShape, Ingredient, PotionIngredient, Recipe, RecipeKind,
+    RecipeType, Stack, has_dye_component, is_damageable,
 };
 
 pub mod tag_set;
@@ -51,10 +51,10 @@ pub use generated::{
     biomes::{BIOME_CLIMATES, BiomeClimate},
     block_classes::{BlockAncestor, BlockClass},
     block_maps, block_transformers, blocks, command_argument_types, component_enums,
-    component_registries, crafting_remainders, entity_types, environment, gamerules, heightmaps,
-    item_components, item_damage, items, jukebox_songs, light, loot, mob_spawns, packets, poi,
-    potions, recipes, registries, saved_world, shapes, slot_ranges, sounds, states,
-    structure_map_tags, structures, tags, version, worldgen,
+    component_registries, crafting_remainders, damage_enchantments, entity_types, environment,
+    gamerules, heightmaps, item_components, item_damage, items, jukebox_songs, light, loot,
+    mob_spawns, packets, poi, potions, recipes, registries, saved_world, shapes, slot_ranges,
+    sounds, states, structure_map_tags, structures, tags, version, worldgen,
 };
 
 pub use generated::sounds::{
@@ -713,6 +713,61 @@ pub struct ItemDamageEnchantment {
     /// Enchantment registry id.
     pub enchantment: i32,
     pub effects: &'static [ItemDamageEffect],
+}
+
+/// 一个带 `minecraft:damage_protection` 或 `minecraft:damage_immunity` 效果的附魔，数据在
+/// [`damage_enchantments`]。
+///
+/// An enchantment with `minecraft:damage_protection` or `minecraft:damage_immunity` effects.
+/// The table is [`damage_enchantments`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DamageEnchantment {
+    /// 附魔注册表 ID。
+    ///
+    /// Enchantment registry id.
+    pub enchantment: i32,
+    /// `slots` 里各槽位组的 `EquipmentSlotGroup` ID：`any` 0、`mainhand` 1、`offhand` 2、
+    /// `hand` 3、`feet` 4、`legs` 5、`chest` 6、`head` 7、`armor` 8、`body` 9、`saddle` 10。
+    ///
+    /// The `EquipmentSlotGroup` ids of `slots`: `any` 0, `mainhand` 1, `offhand` 2, `hand` 3,
+    /// `feet` 4, `legs` 5, `chest` 6, `head` 7, `armor` 8, `body` 9, `saddle` 10.
+    pub slots: &'static [i32],
+    /// `minecraft:damage_protection`，按官方 `getEffects` 的顺序。
+    ///
+    /// `minecraft:damage_protection`, in official `getEffects` order.
+    pub protection: &'static [DamageProtectionEffect],
+    /// `minecraft:damage_immunity` 每一条的条件；`None` 表示没有 `requirements`，总是免疫。
+    ///
+    /// The condition of each `minecraft:damage_immunity` entry; `None` means no
+    /// `requirements`, so the immunity always applies.
+    pub immunity: &'static [Option<DamageCondition>],
+}
+
+/// `ConditionalEffect<EnchantmentValueEffect>`，条件是伤害来源谓词。
+///
+/// `ConditionalEffect<EnchantmentValueEffect>` whose condition is a damage-source predicate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DamageProtectionEffect {
+    pub effect: ValueEffect,
+    /// `None` 表示没有 `requirements`，效果总是生效。
+    ///
+    /// `None` means the effect has no `requirements` and always runs.
+    pub requirement: Option<DamageCondition>,
+}
+
+/// 伤害效果的战利品条件：`all_of` / `any_of` / `inverted` 和 `damage_source_properties`。
+///
+/// The loot conditions of damage effects: `all_of`, `any_of`, `inverted` and
+/// `damage_source_properties`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DamageCondition {
+    AllOf(&'static [DamageCondition]),
+    AnyOf(&'static [DamageCondition]),
+    Inverted(&'static DamageCondition),
+    /// `DamageSourcePredicate.tags`：每一项（伤害类型标签名，期望值）都要成立。
+    ///
+    /// `DamageSourcePredicate.tags`: every (damage type tag, expected) pair must hold.
+    Tags(&'static [(&'static str, bool)]),
 }
 
 /// `ConditionalEffect<EnchantmentValueEffect>`。

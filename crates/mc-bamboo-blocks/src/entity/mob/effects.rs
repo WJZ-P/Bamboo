@@ -446,6 +446,15 @@ pub fn attribute_modifiers(effect: i32, amplifier: i32) -> Vec<(i32, Modifier)> 
             -1.0,
             Operation::AddValue,
         ),
+        // `MobEffects.INVISIBILITY`：隐身时定位栏不发射（发射距离乘 0）。
+        // `MobEffects.INVISIBILITY`: invisible entities stop transmitting on the
+        // locator bar (transmit range multiplied by 0).
+        mob_effect::INVISIBILITY => (
+            attribute::WAYPOINT_TRANSMIT_RANGE,
+            "minecraft:effect.waypoint_transmit_range_hide",
+            -1.0,
+            Operation::AddMultipliedTotal,
+        ),
         _ => return Vec::new(),
     };
     vec![(
@@ -1130,6 +1139,15 @@ mod tests {
         assert_eq!(strength.amount, 6.0);
         assert_ne!(strength.amount, 3.0);
         assert!(attribute_modifiers(mob_effect::BLINDNESS, 0).is_empty());
+        // 隐身把定位栏的发射距离乘 0（等级越高越负，取值夹到 0）。
+        let (attribute, hide) = &attribute_modifiers(mob_effect::INVISIBILITY, 0)[0];
+        assert_eq!(
+            *attribute,
+            mc_bamboo_data::registries::attribute::WAYPOINT_TRANSMIT_RANGE
+        );
+        assert_eq!(hide.id, "minecraft:effect.waypoint_transmit_range_hide");
+        assert_eq!(hide.amount, -1.0);
+        assert_eq!(hide.operation, Operation::AddMultipliedTotal);
     }
 
     #[test]

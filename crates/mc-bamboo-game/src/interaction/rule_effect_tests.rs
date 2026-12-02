@@ -1,0 +1,160 @@
+//! 规则在世界里的效果：`global_sound_events`（`ServerLevel.globalLevelEvent` 的两条分支）和
+//! `tnt_explosion_drop_decay`（`ServerLevel.explode` 的 `TNT` 分支）。
+//!
+//! Rules acting on the world: `global_sound_events` (both branches of
+//! `ServerLevel.globalLevelEvent`) and `tnt_explosion_drop_decay` (the `TNT` branch of
+//! `ServerLevel.explode`).
+
+use std::sync::{Arc, Mutex};
+
+use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_data::gamerules;
+use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode, LevelEvent};
+
+use crate::{
+    inbound::{PlayerId, PlayerSink},
+    links::encode_frames,
+    outgoing::Outgoing,
+    player::Player,
+    region::Region,
+};
+
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl PlayerSink for Capture {
+    fn send(&mut self, frames: Outgoing) -> bool {
+        self.0.lock().unwrap().extend(frames.to_raw_bytes());
+        true
+    }
+
+    fn close(&mut self) {}
+}
+
+fn region_with(players: &[(i32, Vec3)], global: bool) -> (Region, Vec<Capture>) {
+    let mut region = Region::new(2, 20, false);
+    if !global {
+        let _ =
+            Arc::make_mut(&mut region.global.rules).assign(gamerules::GLOBAL_SOUND_EVENTS, "false");
+    }
+    let mut captures = Vec::new();
+    for &(id, at) in players {
+        let id = PlayerId(id);
+        region.insert_player(Player::new(
+            id,
+            uuid::Uuid::from_u128(id.0 as u128),
+            format!("P{}", id.0),
+            GameMode::Survival,
+            ClientInformation::default(),
+            at,
+        ));
+        let capture = Capture::default();
+        region.links.add(id, Box::new(capture.clone()));
+        captures.push(capture);
+    }
+    (region, captures)
+}
+
+fn event(pos: BlockPos, global: bool) -> Vec<u8> {
+    encode_frames(&LevelEvent {
+        event: 1023,
+        pos,
+        data: 0,
+        global,
+    })
+}
+
+/// 规则开着：所有人收到 `global=true`；32 格内是方块中心所在格，远的在朝声源 32 格处。
+/// 规则关着：退成 64 格内的普通等级事件，远处的人收不到。
+/// Rule on: everyone gets `global=true`; within 32 blocks at the source block, farther away
+/// 32 blocks towards it. Rule off: a plain level event within 64 blocks, so the far player
+/// gets nothing.
+#[test]
+fn global_sound_events_switches_between_the_two_branches() {
+    let source = BlockPos::new(0, 64, 0);
+    let near = Vec3::new(10.5, 64.0, 0.5);
+    let far = Vec3::new(200.5, 64.0, 0.5);
+    let (mut region, captures) = region_with(&[(1, near), (2, far)], true);
+    super::send_global_level_event(&mut region, 1023, source, 0);
+    region.links.flush();
+    assert_eq!(*captures[0].0.lock().unwrap(), event(source, true));
+    let center = Vec3::new(0.5, 64.5, 0.5);
+    let toward = far.add(center.subtract(far).normalize().scale(32.0));
+    let far_event = event(BlockPos::containing(toward), true);
+    assert_eq!(*captures[1].0.lock().unwrap(), far_event);
+    // 改坏确认：远处的人不是收到原位置。 / Break check: not the original position.
+    assert_ne!(far_event, event(source, true));
+
+    let (mut region, captures) = region_with(&[(1, near), (2, far)], false);
+    super::send_global_level_event(&mut region, 1023, source, 0);
+    region.links.flush();
+    assert_eq!(*captures[0].0.lock().unwrap(), event(source, false));
+    assert!(captures[1].0.lock().unwrap().is_empty());
+}
+
+/// 一块 9×9×5 的泥土里炸一颗 TNT，数掉出来的泥土总数（物品实体可能合并，数量照加）。
+/// Blows up a TNT inside a 9×9×5 dirt block and counts the dirt dropped (item entities may
+/// merge; their counts are summed).
+fn tnt_dirt(decay: bool) -> i32 {
+    use mc_bamboo_blocks::entity::{EntityPublic, KindPublic};
+    let mut region = Region::new(2, 20, false);
+    region.use_infinite_flat_chunks();
+    if decay {
+        let _ = Arc::make_mut(&mut region.global.rules)
+            .assign(gamerules::TNT_EXPLOSION_DROP_DECAY, "true");
+        region.global.block_rules = region.global.rules.block_snapshot();
+    }
+    for x in -4..=4 {
+        for y in 60..=64 {
+            for z in -4..=4 {
+                region
+                    .chunks
+                    .set_block(BlockPos::new(x, y, z), mc_bamboo_data::blocks::DIRT);
+            }
+        }
+    }
+    let center = Vec3::new(0.5, 62.0, 0.5);
+    {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.explode_tnt(
+            center,
+            4.0,
+            Box::new(EntityPublic {
+                uid: 99,
+                kind: KindPublic::Tnt { fuse: 0 },
+                position: center,
+                delta: Vec3::default(),
+                on_ground: false,
+                yaw: 0.0,
+                removed: false,
+                precise: false,
+                sync_position: false,
+                vehicle: None,
+            }),
+            None,
+        );
+    }
+    region
+        .entities
+        .iter_public()
+        .filter_map(|public| match &public.kind {
+            KindPublic::Item { stack, .. } if stack.item == mc_bamboo_data::items::DIRT => {
+                Some(stack.count)
+            }
+            _ => None,
+        })
+        .sum()
+}
+
+/// `tnt_explosion_drop_decay`：缺省关着，每块炸掉的泥土都掉落；开着时 `survives_explosion`
+/// 按 1/半径 取数，掉得少得多。
+/// `tnt_explosion_drop_decay`: off by default, every blown dirt block drops; on, the
+/// `survives_explosion` check rolls 1/radius and far fewer drop.
+#[test]
+fn tnt_explosion_drop_decay_thins_the_drops() {
+    let full = tnt_dirt(false);
+    let decayed = tnt_dirt(true);
+    assert!(full > 20, "{full}");
+    assert!(decayed * 2 < full, "{decayed} vs {full}");
+}

@@ -157,6 +157,7 @@ mod player_save;
 mod player_shield;
 mod player_shoulder;
 mod player_totem;
+mod player_trial_effects;
 pub mod player_weapon;
 pub mod player_wind_charge;
 pub mod poi_query;
@@ -194,6 +195,7 @@ mod spawn_protection;
 pub mod structure_spawn;
 mod tick_levels;
 mod wandering_trader_spawn;
+mod waypoints;
 mod weather;
 mod wither_boss;
 mod world;
@@ -232,6 +234,7 @@ pub use island_pool::MAX_ISLAND_THREADS;
 pub use lectern::{LecternReplay, LecternSnapshot};
 pub use loot_stacks::loot_stack;
 pub use menu::replay::{Replay, ReplayShape, ReplayWorld, Snapshot};
+pub use menu::station::PlacePacket;
 #[cfg(feature = "oracle-samples")]
 pub use natural_spawn::replay::{
     DimensionSpawnScene, NaturalSpawnSample, PortalSpawnScene, SpawnedMob, replay_dimension_spawns,
@@ -242,6 +245,10 @@ pub use outgoing::{Outgoing, Segment, SharedFrames};
 pub use player_move::{
     MoveInsideReport, MoveLandingReport, MoveReplay, MoveReplayPacket, MoveReplayReport,
     replay_inside, replay_landing, replay_movement,
+};
+pub use recipe_book::{
+    RecipeBookReplay, RecipeBookScene, replay_recipe_book,
+    replay_round_trip as replay_recipe_book_round_trip,
 };
 pub use secure_chat::ServiceProfileKeys;
 pub use world::{
@@ -1389,10 +1396,10 @@ pub fn replay_player_hurt(scene: &ReplayPlayerHurt) -> ReplayPlayerHurtOutput {
         }
         let mut stack = mc_bamboo_protocol::item::ItemStack::new(item, 1);
         if index < 4 && scene.protection[index] > 0 {
-            // `minecraft:enchantments` 的线上补丁：单个 (28, level)。
+            // `minecraft:enchantments` 的线上补丁：单个 (附魔, level)。
             let mut bytes = Vec::new();
             mc_bamboo_protocol::codec::write_varint(&mut bytes, 1); // 一项
-            mc_bamboo_protocol::codec::write_varint(&mut bytes, 28); // minecraft:protection
+            mc_bamboo_protocol::codec::write_varint(&mut bytes, scene.protection_enchantment);
             mc_bamboo_protocol::codec::write_varint(&mut bytes, scene.protection[index]);
             stack.added.push((
                 mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
@@ -2218,6 +2225,11 @@ pub struct ReplayPlayerHurt {
     pub seed: i64,
     pub equipment: [i32; 6],
     pub protection: [i32; 4],
+    /// `protection` 那四个等级所属附魔的注册表 ID（普通保护或某种专项保护）。
+    ///
+    /// The enchantment registry id of the four `protection` levels (plain or specialised
+    /// protection).
+    pub protection_enchantment: i32,
     pub attack_cow: bool,
     pub actions: Vec<ReplayPlayerAction>,
     /// 对拍改坏确认：跳过无敌帧 / 击退。

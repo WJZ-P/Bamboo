@@ -152,7 +152,14 @@ impl World<'_> {
             Some(source.uid),
             &damage,
         );
-        self.interact_with_blocks(&mut broken, None);
+        // `ServerLevel.explode` 的 `TNT` 分支：`tnt_explosion_drop_decay` 开着时按半径衰减掉落。
+        // The `TNT` branch of `ServerLevel.explode`: drops decay by radius when
+        // `tnt_explosion_drop_decay` is on.
+        let decay = self
+            .block_game_rules()
+            .tnt_explosion_drop_decay
+            .then_some(radius);
+        self.interact_with_blocks(&mut broken, decay);
         self.push_effect(Effect::Explode {
             center,
             radius,

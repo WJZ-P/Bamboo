@@ -118,6 +118,10 @@ pub(crate) fn tick(region: &mut Region) {
     // 饥饿伤害是一次真正的 `hurtServer(starve, 1.0)`，走完整受伤链路。
     // `LivingEntity.baseTick` 的击杀归属过期 + `CombatTracker.recheckStatus`。
     crate::player_death::tick_combat(region);
+    // 死了的玩家 `tickDeath` 到第 20 刻 `remove(KILLED)`：编织 / 盘旋 / 渗浆。
+    // A dead player's `tickDeath` removes it as KILLED at tick 20: weaving, wind charged,
+    // oozing.
+    crate::player_trial_effects::tick_dead(region);
     for id in starve {
         hurt_player(
             region,
@@ -175,6 +179,13 @@ pub(crate) struct HurtParts<'a> {
     /// What the attacker's `blockedByItem` (a ravager) needs when the shield stopped
     /// this blow; written by the hurt path and taken by [`hurt_player_by_mob`].
     pub item_blocked: Option<mc_bamboo_blocks::ItemBlocked>,
+    /// 寄生效果这一下要生的蠹虫：受伤链路写，调用方在死亡掉落之后拿走落地
+    /// （[`crate::player_trial_effects::spawn_silverfish`]）。
+    ///
+    /// The silverfish the infested effect spawns for this blow: written by the hurt path,
+    /// taken and landed by the caller after the death drops
+    /// ([`crate::player_trial_effects::spawn_silverfish`]).
+    pub infested: Vec<mc_bamboo_blocks::entity::mob::trial_effects::SilverfishSpawn>,
 }
 
 impl Region {
@@ -194,6 +205,7 @@ impl Region {
             defer_health: false,
             pending_triggers: Some(&mut self.pending_triggers),
             item_blocked: None,
+            infested: Vec::new(),
         }
     }
 }
@@ -211,12 +223,15 @@ pub(crate) fn hurt_player(
     amount: f32,
     random: &mut Option<JavaRandom>,
 ) -> bool {
-    let (hurt, drops) = hurt_player_in(&mut region.hurt_parts(), id, source, amount, random);
+    let mut parts = region.hurt_parts();
+    let (hurt, drops) = hurt_player_in(&mut parts, id, source, amount, random);
+    let infested = std::mem::take(&mut parts.infested);
     if let Some(drops) = drops {
         let (mut level, ticks) = region.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
         world.spawn_player_death_drops(&drops);
     }
+    crate::player_trial_effects::spawn_silverfish(region, &infested);
     hurt
 }
 
@@ -337,6 +352,40 @@ fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSour
     }
 }
 
+/// `Player.isInvulnerableTo` 里能在这里判的部分：先是 `LivingEntity.isInvulnerableTo` 的
+/// `EnchantmentHelper.isImmuneToDamage`（冰霜行者踩岩浆块），再按伤害标签依次看
+/// `drowning_damage`、`fall_damage`（滴水石也在 `#is_fall` 里）、`fire_damage`、
+/// `freeze_damage` 四条规则：命中哪个标签就由那条规则定，后面的不再看。
+///
+/// The part of `Player.isInvulnerableTo` decided here: first `LivingEntity.isInvulnerableTo`'s
+/// `EnchantmentHelper.isImmuneToDamage` (frost walker on magma blocks), then, by damage tag in
+/// turn, the `drowning_damage`, `fall_damage` (stalagmites are `#is_fall` too), `fire_damage`
+/// and `freeze_damage` rules: the first matching tag's rule decides.
+fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &DamageSource) -> bool {
+    use mc_bamboo_blocks::entity::mob::damage;
+    use mc_bamboo_data::gamerules;
+    let kind = source.kind;
+    if let Some(player) = parts.players.get(&id) {
+        let empty = mc_bamboo_protocol::item::ItemStack::empty();
+        let equipment = player.equipment_stacks(&empty);
+        if damage::immune_to_damage(damage::SIX_SLOTS.into_iter().zip(equipment), kind) {
+            return true;
+        }
+    }
+    let rule = if kind.in_tag("minecraft:is_drowning") {
+        gamerules::DROWNING_DAMAGE
+    } else if kind.is_fall() {
+        gamerules::FALL_DAMAGE
+    } else if kind.is_fire() {
+        gamerules::FIRE_DAMAGE
+    } else if kind.in_tag("minecraft:is_freezing") {
+        gamerules::FREEZE_DAMAGE
+    } else {
+        return false;
+    };
+    !parts.rules.bool(rule)
+}
+
 /// [`hurt_player`] 的本体：返回 `wasHurt` 和打死时要在世界里生成的掉落。
 pub(crate) fn hurt_player_in(
     parts: &mut HurtParts<'_>,
@@ -373,9 +422,7 @@ fn hurt_player_damage(
     amount: f32,
     random: &mut Option<JavaRandom>,
 ) -> (bool, Option<PlayerDeathDrops>) {
-    // `Player.isInvulnerableTo` 按伤害标签检查规则，滴水石也在 `is_fall` 中。
-    // `Player.isInvulnerableTo` checks the rule by damage tag, including stalagmites.
-    if source.kind.is_fall() && !parts.rules.bool(mc_bamboo_data::gamerules::FALL_DAMAGE) {
+    if invulnerable_to(parts, id, &source) {
         return (false, None);
     }
     let difficulty = parts.difficulty;
@@ -454,7 +501,7 @@ fn hurt_player_damage(
     let armor = {
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
-        let mut armor = crate::player_health::PlayerHealth::armor_values(&equipment);
+        let mut armor = crate::player_health::PlayerHealth::armor_values(&equipment, source.kind);
         // 官方 `LivingEntity.getDamageAfterArmorAbsorb`：`getArmorValue()` 取
         // `Mth.floor(getAttributeValue(ARMOR))`，韧性取 `(float) getAttributeValue(ARMOR_TOUGHNESS)`。
         // 保护附魔等级和抗性提升效果仍从装备附魔与效果表读。
@@ -657,6 +704,13 @@ fn hurt_player_damage(
     } else {
         None
     };
+    let was_hurt = !shield_blocked || outcome.last_hurt > 0.0;
+    // `die` 之后、记下 `lastDamageSource` 时每个效果的 `onMobHurt`：寄生生蠹虫。
+    // Each effect's `onMobHurt` after `die`, where `lastDamageSource` is recorded: infested
+    // spawns silverfish.
+    if was_hurt {
+        crate::player_trial_effects::on_hurt(parts, id, dying, random);
+    }
     // 官方 `ServerPlayer.doTick` 在 `die` 之后才补 `set_health`，死亡流程里的
     // player_combat_kill / system_chat / entity_event 以及同一刻更晚的爆炸包都要排前面，
     // 所以死了也走玩家阶段的血量同步，不在这里当场补。
@@ -671,7 +725,7 @@ fn hurt_player_damage(
     // 算没打中（箭会弹开，生物的近战后效不触发）。
     // `LivingEntity.hurtServer` returns `!blocked || amount > 0`: a fully blocked blow
     // is a miss (arrows bounce, melee follow-ups do not run).
-    (!shield_blocked || outcome.last_hurt > 0.0, drops)
+    (was_hurt, drops)
 }
 
 /// `Player.hurtServer` 的难度缩放和 `LivingEntity.hurtServer` 开头那几道判据之后

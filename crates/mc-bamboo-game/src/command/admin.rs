@@ -85,6 +85,7 @@ pub(crate) fn note_action(region: &mut Region, player: PlayerId, request: &PlayR
             | PlayRequest::UseItem { .. }
             | PlayRequest::ContainerClick { .. }
             | PlayRequest::ContainerButtonClick { .. }
+            | PlayRequest::PlaceRecipe { .. }
             | PlayRequest::SignUpdate { .. }
             | PlayRequest::ClientCommand { .. }
     ) || moved(region, player, request);

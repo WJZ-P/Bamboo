@@ -372,6 +372,11 @@ pub(crate) struct Island {
     /// Global changes collected this tick under the queued port, applied by the
     /// master at hand-back. Always empty under the direct port.
     pub(crate) effects: Vec<GlobalEffect>,
+    /// 这一刻变了的定位栏发射方状态，交回时主控并进 `Global` 的发射方表。
+    ///
+    /// This tick's changed locator bar transmitter states, folded into the
+    /// table on `Global` at hand-back.
+    pub(crate) waypoints: Vec<crate::waypoints::Report>,
     /// 区块信箱。
     pub(crate) mailbox: ChunkMailbox,
     /// 分离驱动下岛自己收信产生的回执，交回时给主控。齐步下一直是空的。
@@ -1658,6 +1663,7 @@ struct IslandShell {
     id: RegionId,
     entity_threads: usize,
     effects: Vec<GlobalEffect>,
+    waypoints: Vec<crate::waypoints::Report>,
     mailbox: ChunkMailbox,
     replies: MailReport,
     save_plan: SavePlan,
@@ -1699,6 +1705,7 @@ impl Island {
             && self.mailbox.deliveries.is_empty()
             && self.mailbox.reclaims.is_empty()
             && self.effects.is_empty()
+            && self.waypoints.is_empty()
             && self.replies.is_empty()
             && self.save_plan.encode.is_empty()
             && self.save_plan.remark.is_empty()
@@ -1718,6 +1725,7 @@ impl Island {
             region,
             entity_threads,
             effects,
+            waypoints,
             mailbox,
             replies,
             save_plan,
@@ -1735,6 +1743,7 @@ impl Island {
                 id,
                 entity_threads,
                 effects,
+                waypoints,
                 mailbox,
                 replies,
                 save_plan,
@@ -1757,6 +1766,7 @@ impl Island {
             id,
             entity_threads,
             effects,
+            waypoints,
             mailbox,
             replies,
             save_plan,
@@ -1774,6 +1784,7 @@ impl Island {
             region,
             entity_threads,
             effects,
+            waypoints,
             mailbox,
             replies,
             save_plan,
@@ -1794,6 +1805,7 @@ impl Island {
             region,
             entity_threads: 0,
             effects: Vec::new(),
+            waypoints: Vec::new(),
             mailbox: ChunkMailbox::new(budget),
             replies: MailReport::default(),
             save_plan: SavePlan::default(),

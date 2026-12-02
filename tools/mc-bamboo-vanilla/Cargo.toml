@@ -25,6 +25,7 @@ oracle = [
     "dep:mc-bamboo-storage",
     "dep:mc-bamboo-world",
     "dep:mc-bamboo-worldgen",
+    "dep:uuid",
 ]
 # probe 里开了 online_mode 的那一项检查，要在工具进程里再起一个服务端。
 probe-online = ["dep:mc-bamboo-server", "dep:rand_core", "dep:rsa", "dep:tokio"]
@@ -51,3 +52,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true, features = ["oid"] }
 tokio = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
