@@ -185,6 +185,7 @@ mod worldgen_command_cases;
 
 #[cfg(feature = "oracle")]
 mod dimension_change_oracle;
+#[cfg(feature = "oracle")]
 mod dragon_fight_oracle;
 #[cfg(feature = "oracle")]
 mod end_portal_oracle;
@@ -445,10 +446,13 @@ const DIMENSION_TYPES_ORACLE_SOURCE: &str =
     "tools/mc-bamboo-vanilla/java/DimensionTypesOracle.java";
 #[cfg(feature = "oracle")]
 const SLEEP_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/SleepOracle.java";
+#[cfg(feature = "oracle")]
 const DIMENSION_CHANGE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DimensionChangeOracle.java";
 #[cfg(feature = "oracle")]
 const END_PORTAL_SOURCE: &str = "tools/mc-bamboo-vanilla/java/EndPortalOracle.java";
+#[cfg(feature = "oracle")]
 const DRAGON_FIGHT_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DragonFightOracle.java";
+#[cfg(feature = "oracle")]
 const PORTAL_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PortalOracle.java";
 const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路径]\n      mc-bamboo-vanilla extract [java 路径]\n      mc-bamboo-vanilla gamerules <java 路径>\n      mc-bamboo-vanilla probe <地址> <端口> [java 路径]
       mc-bamboo-vanilla oracle <java 路径> [--cases N] [--seed S] [--only <方块或类名>] [--pure] [--case I] [--show N] [--show-blocked] [--rule 名字=值] [--weather clear|rain|thunder]
