@@ -4389,6 +4389,13 @@ impl World {
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };
+        let waypoints = std::mem::take(&mut island.waypoints);
+        if !waypoints.is_empty() {
+            self.master.global.apply_waypoints(waypoints);
+        }
+        let Some(island) = self.islands.get_mut(id) else {
+            return;
+        };
         let effects = std::mem::take(&mut island.effects);
         // 混合驱动下函数的全局写排起来、按确定的先后落地（`world/held_writes.rs`）。
         // Under the hybrid drive function global writes are held and land in a fixed
@@ -5043,6 +5050,11 @@ fn run_island_players(
         };
         entity_tracking::sync_with_port(&mut port, &mut island.region);
     }
+    // 定位栏（官方 `ServerWaypointManager`）：位置、视图、属性这一刻都定了。
+    //
+    // The locator bar (official `ServerWaypointManager`): positions, views and
+    // attributes are settled for this tick.
+    crate::waypoints::tick(&mut island.region, &mut island.waypoints);
     let entity_threads = island.entity_threads;
     let region = &mut island.region;
     entity_sync::send_equipment_changes(region);
@@ -5381,6 +5393,9 @@ pub(crate) mod tests;
 mod ticket_tests;
 #[path = "world/transits.rs"]
 pub(crate) mod transits;
+#[cfg(test)]
+#[path = "world/waypoint_tests.rs"]
+mod waypoint_tests;
 
 #[path = "world/end_gateway_landing.rs"]
 mod end_gateway_landing;

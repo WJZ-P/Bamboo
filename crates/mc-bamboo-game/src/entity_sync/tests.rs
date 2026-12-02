@@ -1739,7 +1739,10 @@ fn walking_out_of_range_and_back_reintroduces_the_entity() {
     // 没有人看着的时候同步也在继续，这一段走完 `base` 已经在远处了。
     let far_away = receive_frames(&mut server, &bob, 4);
     assert!(added(&far_away).is_empty());
-    assert!(alice.take_frames().is_empty());
+    // 实体包一个都没有；只有定位栏上 Bob 的点换成了区块路标（官方 `updateWaypoint`）。
+    // No entity packet at all; only Bob's locator bar dot became a chunk
+    // waypoint (vanilla `updateWaypoint`).
+    assert_eq!(alice.take_ids(), [clientbound::WAYPOINT]);
 
     server.move_to(&bob, SPAWN_X, SPAWN_Z);
     let back = receive_frames(&mut server, &bob, 4);
