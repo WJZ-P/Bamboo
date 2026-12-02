@@ -517,7 +517,7 @@ pub(crate) struct Master {
     /// 懒建下界 / 末地宿主时照着用的开服参数。
     ///
     /// The start-up parameters a lazily built nether / end host is set up with.
-    host_setup: HostSetup,
+    pub(crate) host_setup: HostSetup,
     /// 跨维度的在途表（多维度设计稿 3.4）：离境的实体、等着换维度的玩家。现在只是骨架，
     /// 换维度和传送门的任务往里填。
     ///

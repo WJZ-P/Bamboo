@@ -686,9 +686,9 @@ impl Entity {
         &mut self,
         ctx: &mut dyn ctx::EntityCtx,
         delay: crate::portal_travel::DelayKind,
-    ) {
+    ) -> bool {
         if crate::portal_travel::PortalState::idle(self.portal_cooldown, self.portal_process) {
-            return;
+            return false;
         }
         let can_use =
             self.kind.portal_ignores_riding() || (self.vehicle.is_none() && !self.removed);
@@ -699,7 +699,9 @@ impl Entity {
         );
         if let Some(entry) = entry {
             ctx.emit(ctx::Command::NetherPortalTransit { entry }, self);
+            return true;
         }
+        false
     }
 
     /// `commonTick()`：`ServerLevel.tickNonPassenger` 在 `tick()` 之前调它。
@@ -740,9 +742,14 @@ impl Entity {
         }
         self.common_tick();
         // `Entity.baseTick` / 载具自己的 `tick` 里的 `handlePortal`。
+        // 触发传送时官方在 `baseTick` 当场拷贝实体到目标维度，不再以原维度的本刻移动改写新实体。
         // `handlePortal` from `Entity.baseTick` or the vehicles' own `tick`.
-        if let Some(delay) = self.kind.portal_delay() {
-            self.handle_portal(ctx, delay);
+        // On transit vanilla copies the entity inside `baseTick`, so stop here
+        // instead of advancing source-dimension physics first.
+        if let Some(delay) = self.kind.portal_delay()
+            && self.handle_portal(ctx, delay)
+        {
+            return;
         }
         match &self.kind {
             EntityKind::FallingBlock(_) => falling::tick_falling_block(self, ctx),

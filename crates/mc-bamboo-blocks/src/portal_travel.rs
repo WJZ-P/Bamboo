@@ -390,6 +390,73 @@ pub fn scaled_target(pos: Vec3, scale: f64, border: &WorldBorder) -> BlockPos {
     border.clamp_to_bounds(Vec3::new(pos.x * scale, pos.y, pos.z * scale))
 }
 
+/// `PortalForcer.findClosestPortalPosition` 的水平搜索半径：下界 16，主世界 128。
+///
+/// Horizontal search radius of `PortalForcer.findClosestPortalPosition`:
+/// 16 in the nether, 128 in the overworld.
+pub const fn portal_search_radius(to_nether: bool) -> i32 {
+    if to_nether { 16 } else { 128 }
+}
+
+/// `PortalForcer.findClosestPortalPosition` 的核心筛选和排序：
+/// 水平方圆 `portal_search_radius(to_nether)` 以内、边界内、方块带水平轴属性，
+/// 先按到 `origin` 的欧氏距离平方最小，再按 `y` 最小。
+///
+/// Core filter and comparator of `PortalForcer.findClosestPortalPosition`:
+/// within the square radius (`16` for nether, `128` for overworld), inside
+/// `border`, having `HORIZONTAL_AXIS`, minimising squared distance to `origin`
+/// then `y`.
+pub fn select_closest_portal(
+    origin: BlockPos,
+    to_nether: bool,
+    border: &WorldBorder,
+    candidates: impl IntoIterator<Item = BlockPos>,
+    mut has_horizontal_axis: impl FnMut(BlockPos) -> bool,
+) -> Option<BlockPos> {
+    let radius = portal_search_radius(to_nether);
+    let mut best: Option<(i64, i32, BlockPos)> = None;
+    for pos in candidates {
+        if (pos.x - origin.x).abs() > radius
+            || (pos.z - origin.z).abs() > radius
+            || !border.is_within_bounds_pos(pos)
+            || !has_horizontal_axis(pos)
+        {
+            continue;
+        }
+        let dx = i64::from(pos.x - origin.x);
+        let dy = i64::from(pos.y - origin.y);
+        let dz = i64::from(pos.z - origin.z);
+        let distance = dx * dx + dy * dy + dz * dz;
+        if best
+            .as_ref()
+            .is_none_or(|&(d, y, _)| distance < d || (distance == d && pos.y < y))
+        {
+            best = Some((distance, pos.y, pos));
+        }
+    }
+    best.map(|(.., pos)| pos)
+}
+
+/// `PositionMoveRotation.calculateAbsolute` 里 `Relative.ROTATE_DELTA` 对水平速度的旋转：
+/// `delta.yRot((float) Math.toRadians(yDiff))`，其中 `yDiff = oldYRot - newYRot`。
+///
+/// Horizontal velocity rotation for `Relative.ROTATE_DELTA` in
+/// `PositionMoveRotation.calculateAbsolute`: `delta.yRot((float) Math.toRadians(yDiff))`
+/// where `yDiff = oldYRot - newYRot`.
+pub fn rotate_delta_yaw(delta: Vec3, y_diff_deg: f32) -> Vec3 {
+    if y_diff_deg == 0.0 {
+        return delta;
+    }
+    let radians = f64::from(f64::from(y_diff_deg).to_radians() as f32);
+    let cos = f64::from(mc_bamboo_core::mth::cos(radians));
+    let sin = f64::from(mc_bamboo_core::mth::sin(radians));
+    Vec3::new(
+        delta.x * cos + delta.z * sin,
+        delta.y,
+        delta.z * cos - delta.x * sin,
+    )
+}
+
 /// `NetherPortalBlock.createDimensionTransition` 在 `findCollisionFreePosition` 之前的那部分：
 /// 出口矩形 `rect`、出口的轴 `exit_axis`（`min_corner` 那格的水平轴，没有时 X）、入口的轴和
 /// 相对位置，算出出口点和要加的朝向（轴相同 0，不同 90）。

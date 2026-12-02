@@ -665,18 +665,22 @@ fn portal_blocks_near(region: &Region, center: BlockPos, radius: i32) -> Vec<Blo
 /// portal.
 #[test]
 fn a_player_walks_through_a_nether_portal_and_back() {
+    // 玩家继承 `LivingEntity`，横穿轴（z）由 `resetForwardDirectionOfRelativePortalPosition` 归中到 0.5，
+    // 沿门轴（x = 0.5）保留偏心相对位置。
+    // `Player` inherits `LivingEntity.resetForwardDirectionOfRelativePortalPosition`,
+    // centering `z` at 0.5 while preserving the off-centre `x = 0.5` along the portal.
     assert_eq!(
         walk_through_and_back(None),
-        (true, Vec3::new(0.5, -60.0, 0.25))
+        (true, Vec3::new(0.5, -60.0, 0.5))
     );
     assert_ne!(
         walk_through_and_back(Some(TransitBreak::PortalSkipsSearch)).1,
-        Vec3::new(0.5, -60.0, 0.25),
+        Vec3::new(0.5, -60.0, 0.5),
         "不找现成的门没有被抓到"
     );
     assert_ne!(
         walk_through_and_back(Some(TransitBreak::PortalIgnoresRelative)).1,
-        Vec3::new(0.5, -60.0, 0.25),
+        Vec3::new(0.5, -60.0, 0.5),
         "不用相对位置没有被抓到"
     );
 }

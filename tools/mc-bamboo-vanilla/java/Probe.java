@@ -3465,9 +3465,11 @@ public final class Probe {
                     "tp @s %.4f %.4f %.4f", exit.x, exit.y, exit.z)));
             await("portal: the player comes back to the overworld",
                     () -> actor.respawns == before + 2 && actor.dimension.equals(Level.OVERWORLD));
+            // `LivingEntity.resetForwardDirectionOfRelativePortalPosition` 把横穿轴偏移归零，
+            // 所以回到原门时 z 居中在 bz + 0.5，沿门轴 x 保持 entryX。
             await("portal: the player is back at the original portal",
                     () -> Math.abs(actor.position.x - entryX) < 0.01 && Math.abs(actor.position.y + 60.0) < 0.01
-                            && Math.abs(actor.position.z - entryZ) < 0.01);
+                            && Math.abs(actor.position.z - (bz + 0.5)) < 0.01);
         }
 
         /**

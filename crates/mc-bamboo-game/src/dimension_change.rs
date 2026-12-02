@@ -427,12 +427,19 @@ pub(crate) fn arrive_entities_through_portal(
         region.entities.with_mut(uid, |entity| {
             entity.position = position;
             entity.old_position = position;
-            entity.on_ground = false;
             if index == 0 && yaw != 0.0 {
-                entity.y_rot += yaw;
+                let old_y_rot = entity.y_rot;
+                let new_y_rot = old_y_rot + yaw;
+                entity.delta = mc_bamboo_blocks::portal_travel::rotate_delta_yaw(
+                    entity.delta,
+                    old_y_rot - new_y_rot,
+                );
+                entity.y_rot = new_y_rot;
                 if let Some(mob) = entity.kind.mob_mut() {
-                    mob.y_head_rot += yaw;
+                    mob.y_head_rot = new_y_rot;
+                    mob.y_head_rot_o = new_y_rot;
                     mob.y_body_rot += yaw;
+                    mob.y_body_rot_o = mob.y_body_rot;
                 }
             }
         });
