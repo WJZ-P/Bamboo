@@ -1196,10 +1196,20 @@ fn hash_effect(effect: &Effect) -> u64 {
             entity.hash(&mut hasher);
             event.hash(&mut hasher);
         }
-        Effect::EndCrystalDestroyed { uid, uuid, pos } => {
+        Effect::EndCrystalDestroyed {
+            uid,
+            uuid,
+            pos,
+            position,
+            attacker,
+        } => {
             uid.hash(&mut hasher);
             uuid.hash(&mut hasher);
             pos.hash(&mut hasher);
+            position.x.to_bits().hash(&mut hasher);
+            position.y.to_bits().hash(&mut hasher);
+            position.z.to_bits().hash(&mut hasher);
+            attacker.hash(&mut hasher);
         }
         Effect::EnderDragonKilled { uuid, progress }
         | Effect::EnderDragonUpdated { uuid, progress } => {

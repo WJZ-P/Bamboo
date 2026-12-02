@@ -3068,6 +3068,14 @@ pub enum Effect {
         uid: crate::entity::EntityUid,
         uuid: [u8; 16],
         pos: BlockPos,
+        /// 水晶这时的精确位置（龙挨的那下爆炸伤害按它算击退方向）。
+        ///
+        /// The crystal's exact position, the knockback origin of the dragon's hit.
+        position: mc_bamboo_core::Vec3,
+        /// `source.getEntity() instanceof Player` 时的那名玩家。
+        ///
+        /// The player when `source.getEntity()` is one.
+        attacker: Option<crate::entity::EntityUid>,
     },
     /// 一条末影龙被 `/kill`（`EnderDragon.kill`）：游戏层交给持有龙战的岛，
     /// `updateDragon`（血条进度取 `progress` = 生命 / 最大生命）再 `setDragonKilled`，

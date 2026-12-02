@@ -214,7 +214,13 @@ pub fn hurt(world: &mut World<'_>, uid: EntityUid, source: &DamageSource) -> boo
         damage.attacker_uuid = source.attacker_uuid;
         world.explode_end_crystal(&public, position, damage);
     }
-    destroyed(world, uid, uuid, position);
+    destroyed(
+        world,
+        uid,
+        uuid,
+        position,
+        source.attacker.filter(|_| source.attacker_is_player),
+    );
     true
 }
 
@@ -229,14 +235,20 @@ pub fn kill(world: &mut World<'_>, uid: EntityUid) {
         return;
     };
     let (uuid, position) = (crystal.uuid, entity.position);
-    destroyed(world, uid, uuid, position);
+    destroyed(world, uid, uuid, position, None);
     world.remove_entity(uid);
 }
 
 /// `onDestroyedBy` → `EnderDragonFight.onCrystalDestroyed`：龙战在游戏层，交给它。
 ///
 /// `onDestroyedBy`: the dragon fight lives in the game layer.
-fn destroyed(world: &mut World<'_>, uid: EntityUid, uuid: [u8; 16], position: Vec3) {
+fn destroyed(
+    world: &mut World<'_>,
+    uid: EntityUid,
+    uuid: [u8; 16],
+    position: Vec3,
+    attacker: Option<EntityUid>,
+) {
     if !world.dimension().has_ender_dragon_fight {
         return;
     }
@@ -244,6 +256,8 @@ fn destroyed(world: &mut World<'_>, uid: EntityUid, uuid: [u8; 16], position: Ve
         uid,
         uuid,
         pos: BlockPos::containing(position),
+        position,
+        attacker,
     });
 }
 

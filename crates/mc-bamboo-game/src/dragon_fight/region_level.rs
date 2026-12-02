@@ -213,6 +213,26 @@ impl FightLevel for RegionFightLevel<'_> {
         self.region.random.source().next_float()
     }
 
+    fn dragon_crystal_destroyed(
+        &mut self,
+        dragon: [u8; 16],
+        crystal: &crate::dragon_fight::CrystalDeath,
+    ) {
+        let Some(uid) = self.dragon_uid(dragon) else {
+            return;
+        };
+        self.with_world(|world| {
+            mc_bamboo_blocks::entity::mob::ender_dragon::on_crystal_destroyed(
+                world,
+                uid,
+                crystal.uid,
+                crystal.pos,
+                crystal.position,
+                crystal.attacker,
+            );
+        });
+    }
+
     fn set_dragon_ticket(&mut self, _add: bool) {
         // 票由主控照 `DragonFight::ticket` 挂和撤（`world/dragon_fight.rs`）。
         // The master places and removes the ticket from `DragonFight::ticket`.

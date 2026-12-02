@@ -854,7 +854,59 @@ fn hurt_living_by_explosion_with_source(
             hit_players.push((player.uid, knock));
         }
     }
+    blast_dragon_parts(world, blast);
     hit_players
+}
+
+/// `Level.getEntities(source, box)` 排在最后的末影龙分体：碰到范围、离中心不超过两倍半径的
+/// 分体各挨一次（`EnderDragonPart.hurtServer` → 龙按分体分派）。分体的推力落在分体自己
+/// 身上，没有作用。
+///
+/// The dragon parts `Level.getEntities` lists last: each part in range takes
+/// its own hit, dispatched by the dragon per part. Their push does nothing.
+fn blast_dragon_parts(world: &mut World, blast: Blast) {
+    if !blast.damages_entities {
+        return;
+    }
+    let mut parts = Vec::new();
+    for id in world.entity_ids() {
+        let Some(entity) = world.entity(id) else {
+            continue;
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            continue;
+        };
+        if entity.removed || mob.mob_type != crate::entity::mob::MobType::EnderDragon {
+            continue;
+        }
+        let context = entity.collision_context();
+        for (index, bounds) in mob.dragon.part_boxes().into_iter().enumerate() {
+            parts.push((
+                id + 1 + index as i32,
+                mob.dragon.parts[index].position,
+                bounds,
+                context,
+            ));
+        }
+    }
+    for (uid, position, bounds, context) in parts {
+        if !bounds.intersects(blast.area) {
+            continue;
+        }
+        let dist = position.distance_to_sqr(blast.center).sqrt() / blast.double_radius;
+        if dist > 1.0 {
+            continue;
+        }
+        let exposure = crate::entity::item::seen_percent_of(world, blast.center, bounds, context);
+        // 分体没有队伍：`doTeamsAllowDamage` 看来源有没有队伍。
+        if world.teams_allow_damage(blast.source_team, None) {
+            world.hurt_mob(
+                uid,
+                blast.damage,
+                blast_damage(dist, exposure, blast.double_radius),
+            );
+        }
+    }
 }
 
 /// 一次爆炸里所有实体共用的判据。

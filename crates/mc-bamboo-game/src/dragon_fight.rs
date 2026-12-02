@@ -129,6 +129,13 @@ pub trait FightLevel {
     fn destroy_block(&mut self, pos: BlockPos);
     /// `levelEvent(type, pos, data)`。
     fn level_event(&mut self, event: i32, pos: BlockPos, data: i32);
+    /// `EnderDragon.onCrystalDestroyed`：UUID 是 `dragon` 的龙在场时交给它。缺省什么都不做
+    /// （测试和龙战对拍的假世界里没有龙）。
+    ///
+    /// `EnderDragon.onCrystalDestroyed` for the dragon with this UUID.
+    fn dragon_crystal_destroyed(&mut self, dragon: [u8; 16], crystal: &CrystalDeath) {
+        let _ = (dragon, crystal);
+    }
     /// 把一帧发给一名玩家（血条的包）。
     ///
     /// Send one frame to one player (the boss bar's packets).
@@ -285,6 +292,22 @@ impl BossBar {
             level.send(player, &frame);
         }
     }
+}
+
+/// 一颗被打掉的末影水晶（`onCrystalDestroyed` 的参数）。
+///
+/// One destroyed end crystal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrystalDeath {
+    pub uuid: [u8; 16],
+    /// 水晶的实体编号（龙比它是不是自己在吸的那颗）。
+    pub uid: i32,
+    /// `crystal.blockPosition()`。
+    pub pos: BlockPos,
+    /// 水晶的精确位置。
+    pub position: Vec3,
+    /// 打掉它的玩家（`source.getEntity() instanceof Player`）。
+    pub attacker: Option<i32>,
 }
 
 /// 一份龙战：存档的字段加上运行时的计数和血条。
@@ -792,15 +815,19 @@ impl DragonFight {
         podium::place(level, location, active);
     }
 
-    /// `onCrystalDestroyed(crystal, source)`：重生中且是重生水晶之一 → 中止重生；否则重数水晶。
-    /// 通知龙本体（`EnderDragon.onCrystalDestroyed`）是第 2 期的事。
+    /// `onCrystalDestroyed(crystal, source)`：重生中且是重生水晶之一 → 中止重生；否则重数水晶，
+    /// 再交给这一场的龙（`getEntity(dragonUUID) instanceof EnderDragon` →
+    /// `EnderDragon.onCrystalDestroyed`）。
     ///
-    /// `onCrystalDestroyed`; notifying the dragon itself is phase 2.
-    pub fn on_crystal_destroyed(&mut self, level: &mut dyn FightLevel, crystal: [u8; 16]) {
-        if self.respawn_stage.is_some() && self.respawn_crystals.contains(&crystal) {
+    /// `onCrystalDestroyed`: abort a respawn, or recount and tell the dragon.
+    pub fn on_crystal_destroyed(&mut self, level: &mut dyn FightLevel, crystal: &CrystalDeath) {
+        if self.respawn_stage.is_some() && self.respawn_crystals.contains(&crystal.uuid) {
             self.abort_respawn_sequence(level);
         } else {
             self.update_crystal_count(level);
+            if let Some(dragon) = self.dragon_uuid {
+                level.dragon_crystal_destroyed(dragon, crystal);
+            }
         }
     }
 
@@ -858,7 +885,7 @@ pub(crate) fn tick_island(region: &mut crate::region::Region) {
 /// 交给它；龙战不在这个岛上时不管（下一次定时数水晶会补上）。
 ///
 /// A crystal was destroyed; the island holding the fight forwards it.
-pub(crate) fn crystal_destroyed(region: &mut crate::region::Region, crystal: [u8; 16]) {
+pub(crate) fn crystal_destroyed(region: &mut crate::region::Region, crystal: &CrystalDeath) {
     let Some(mut fight) = region.dragon_fight.take() else {
         return;
     };

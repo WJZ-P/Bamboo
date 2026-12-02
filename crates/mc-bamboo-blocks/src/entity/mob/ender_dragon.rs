@@ -729,6 +729,71 @@ pub fn kill(world: &mut World<'_>, uid: EntityUid) {
     world.push_effect(Effect::EnderDragonKilled { uuid, progress });
 }
 
+/// `EnderDragon.onCrystalDestroyed(level, crystal, pos, source)`（龙战的
+/// `onCrystalDestroyed` 在重数水晶之后调）：打掉水晶的是玩家就是他，不然取离水晶所在格最近的
+/// 能打的玩家（`CRYSTAL_DESTROY_TARGETING` 没有判定者：不看距离和视线，和平难度没有）；
+/// 毁掉的正是龙在吸的那颗时，龙头挨 10 点爆炸伤害（来源是水晶和那名玩家）；然后交给阶段
+/// （盘旋阶段转去扫射那名玩家）。
+///
+/// `EnderDragon.onCrystalDestroyed`.
+pub fn on_crystal_destroyed(
+    world: &mut World<'_>,
+    dragon: EntityUid,
+    crystal: EntityUid,
+    pos: BlockPos,
+    position: Vec3,
+    attacker: Option<EntityUid>,
+) {
+    let players = world.player_views();
+    let peaceful = world.difficulty_id() == 0;
+    let player = match attacker.and_then(|uid| players.iter().find(|p| p.uid == uid)) {
+        Some(player) => Some(*player),
+        None => {
+            let at = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+            let mut best = -1.0_f64;
+            let mut found = None;
+            for player in &players {
+                if !player.alive || player.spectator || player.creative || peaceful {
+                    continue;
+                }
+                let distance = player.position.distance_to_sqr(at);
+                if best == -1.0 || distance < best {
+                    best = distance;
+                    found = Some(*player);
+                }
+            }
+            found
+        }
+    };
+    world.run_on_mob(dragon, |me, mob, ctx| {
+        if mob.mob_type != MobType::EnderDragon {
+            return;
+        }
+        if mob.dragon.nearest_crystal == Some(crystal) {
+            let mut source = DamageSource::environment(if player.is_some() {
+                super::DamageKind::PlayerExplosion
+            } else {
+                super::DamageKind::Explosion
+            });
+            source.direct = Some(crystal);
+            source.attacker = player.map(|player| player.uid);
+            source.attacker_is_player = player.is_some();
+            source.attacker_uuid = player.and_then(|player| player.uuid);
+            source.position = Some(position);
+            hurt(me, mob, ctx, HEAD, source, 10.0);
+        }
+        // `DragonHoldingPatternPhase.onCrystalDestroyed`：有玩家且 `canAttack` 就去扫射他。
+        if mob.dragon.phase == HOLDING_PATTERN
+            && let Some(player) = player
+            && player.alive
+            && !player.spectator
+            && !player.creative
+        {
+            phases::strafe_player(me, mob, ctx, &player);
+        }
+    });
+}
+
 /// 一个网络编号是不是某条龙的分体：返回龙的编号和分体下标。`is_dragon` 回答编号上的
 /// 实体是不是龙（调用方按自己的实体表查）。
 ///

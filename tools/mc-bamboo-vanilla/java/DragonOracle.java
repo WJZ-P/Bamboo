@@ -143,6 +143,7 @@ public final class DragonOracle {
             lines += death(official, out);
             lines += deathSitting(official, out);
             lines += crystalHeal(official, out);
+            lines += crystalDestroyed(official, out);
             lines += walls(official, out, true);
             lines += walls(official, out, false);
             out.write("{\"type\":\"end\",\"lines\":" + lines + "}\n");
@@ -291,6 +292,37 @@ public final class DragonOracle {
     }
 
     /**
+     * 盘旋时打掉水晶：先由玩家打掉龙正在吸的那颗（龙头挨 10 点爆炸伤害、转去扫射那名玩家），
+     * 再无来源地打掉另一颗（取离水晶最近的玩家）。
+     */
+    private static int crystalDestroyed(Official official, Writer out) throws Exception {
+        Scene scene = Scene.start(official, "crystal_destroyed", 1010L);
+        island(scene, 70, 60);
+        scene.fight(2, false);
+        scene.player(new Vec3(12.5, 60.0, -20.5), false);
+        scene.dragon(new Vec3(5.0, 95.0, 5.0), 120.0F, EnderDragonPhase.HOLDING_PATTERN, 180.0F, scene.fight);
+        scene.crystal(new Vec3(20.5, 92.0, 4.5));
+        scene.crystal(new Vec3(-15.5, 98.0, -10.5));
+        scene.describe(out);
+        for (int tick = 0; tick < 400; tick++) {
+            if (tick == 80) {
+                EndCrystal nearest = scene.dragon.nearestCrystal;
+                scene.destroyCrystal(nearest == null ? 0 : scene.crystals.indexOf(nearest), 0);
+            }
+            if (tick == 260) {
+                for (int i = 0; i < scene.crystals.size(); i++) {
+                    if (!scene.crystals.get(i).isRemoved()) {
+                        scene.destroyCrystal(i, -1);
+                        break;
+                    }
+                }
+            }
+            scene.tick(out);
+        }
+        return scene.lines;
+    }
+
+    /**
      * 一堵石墙（中间一段黑曜石）横在外圈第 6 个路径点 (-60, *, 0) 上：`mob_griefing` 开着拆石头、
      * 撞黑曜石，关着只撞墙。
      */
@@ -405,6 +437,17 @@ public final class DragonOracle {
             DamageSource source = level.damageSources().playerAttack(players.get(player));
             boolean hurt = target.hurtServer(level, source, amount);
             actions.add(arr("attack", player, part, Float.floatToRawIntBits(amount), hurt));
+        }
+
+        /** 水晶被打掉：`remove(KILLED)`，再 `EnderDragonFight.onCrystalDestroyed(crystal, source)`。 */
+        void destroyCrystal(int index, int player) {
+            EndCrystal crystal = crystals.get(index);
+            DamageSource source = player < 0
+                    ? level.damageSources().generic()
+                    : level.damageSources().playerAttack(players.get(player));
+            crystal.remove(Entity.RemovalReason.KILLED);
+            fight.onCrystalDestroyed(crystal, source);
+            actions.add(arr("crystal", index, player));
         }
 
         void describe(Writer out) throws Exception {
@@ -543,6 +586,16 @@ public final class DragonOracle {
         public void updateDragon(EnderDragon dragon) {
             if (dragon.getUUID().equals(uuid)) {
                 records.events.add(arr("fight", Float.floatToRawIntBits(dragon.getHealth() / dragon.getMaxHealth()), false));
+            }
+        }
+
+        /** 官方重数水晶（这里少一颗），再交给这一场的龙。 */
+        @Override
+        public void onCrystalDestroyed(EndCrystal crystal, DamageSource source) {
+            alive--;
+            Entity dragon = records.getEntities().get(uuid);
+            if (dragon instanceof EnderDragon found) {
+                found.onCrystalDestroyed(records, crystal, crystal.blockPosition(), source);
             }
         }
 

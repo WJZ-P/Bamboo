@@ -671,8 +671,23 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
     for effect in effects {
         match *effect {
             Effect::RunMinecartCommand(_) | Effect::NetherPortalTransit { .. } => {}
-            Effect::EndCrystalDestroyed { uuid, .. } => {
-                crate::dragon_fight::crystal_destroyed(region, uuid);
+            Effect::EndCrystalDestroyed {
+                uid,
+                uuid,
+                pos,
+                position,
+                attacker,
+            } => {
+                crate::dragon_fight::crystal_destroyed(
+                    region,
+                    &crate::dragon_fight::CrystalDeath {
+                        uuid,
+                        uid,
+                        pos,
+                        position,
+                        attacker,
+                    },
+                );
             }
             Effect::EnderDragonKilled { uuid, progress } => {
                 crate::dragon_fight::dragon_killed(region, uuid, progress);

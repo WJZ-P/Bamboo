@@ -227,6 +227,7 @@ struct Replay {
     ticks: BlockTicks,
     dragon: EntityUid,
     players: Vec<EntityUid>,
+    crystals: Vec<EntityUid>,
     index: usize,
     /// 这个场景已经报过第一处差异。
     reported: bool,
@@ -307,6 +308,7 @@ impl Replay {
             .as_array()
             .ok_or("scene without crystals")?
             .clone();
+        let mut crystal_uids = Vec::new();
         let uid = {
             let mut world = World::new(&mut level, &mut ticks);
             let uid = world.spawn_entity(Entity::by_mob_type(MobType::EnderDragon, position));
@@ -340,6 +342,7 @@ impl Replay {
                 if i64::from(id) != int(&crystal[3])? {
                     return Err(format!("{name}: crystal got id {id}"));
                 }
+                crystal_uids.push(id);
             }
             uid
         };
@@ -350,6 +353,7 @@ impl Replay {
             ticks,
             dragon: uid,
             players: player_uids,
+            crystals: crystal_uids,
             index: 0,
             reported: false,
             last: None,
@@ -396,6 +400,32 @@ impl Replay {
                     let hurt = world.hurt_mob(self.dragon + 1 + part, source, amount);
                     effects.extend(world.drain_effects());
                     actions.push(json!(["attack", player, part, int(&action[3])?, hurt]));
+                }
+                Some("crystal") => {
+                    let index = int(&action[1])? as usize;
+                    let player = int(&action[2])?;
+                    let crystal = self.crystals[index];
+                    let attacker = usize::try_from(player)
+                        .ok()
+                        .map(|player| self.level.players[player].uid);
+                    if let Some(fight) = &mut self.level.fight {
+                        fight.alive_crystals -= 1;
+                    }
+                    let mut world = World::new(&mut self.level, &mut self.ticks);
+                    let at = world
+                        .entity(crystal)
+                        .map_or(Vec3::default(), |entity| entity.position);
+                    world.remove_entity(crystal);
+                    ender_dragon::on_crystal_destroyed(
+                        &mut world,
+                        self.dragon,
+                        crystal,
+                        BlockPos::containing(at),
+                        at,
+                        attacker,
+                    );
+                    effects.extend(world.drain_effects());
+                    actions.push(action.clone());
                 }
                 other => return Err(format!("unknown action {other:?}")),
             }

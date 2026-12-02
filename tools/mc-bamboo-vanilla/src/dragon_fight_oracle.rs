@@ -798,7 +798,16 @@ impl Replay {
                     crystal.alive = false;
                 }
             }
-            self.fight.on_crystal_destroyed(&mut self.level, uuid);
+            self.fight.on_crystal_destroyed(
+                &mut self.level,
+                &mc_bamboo_game::dragon_fight::CrystalDeath {
+                    uuid,
+                    uid: 0,
+                    pos: BlockPos::new(0, 0, 0),
+                    position: Vec3::default(),
+                    attacker: None,
+                },
+            );
         } else if let Some(chunk) = action.strip_prefix("ticking:") {
             self.level.not_ticking.remove(&chunk_of(chunk)?);
         } else if let Some(chunk) = action.strip_prefix("entities:") {

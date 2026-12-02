@@ -4505,6 +4505,29 @@ impl<'a> World<'a> {
         hurt
     }
 
+    /// 对表里一头生物跑一段带实体上下文的逻辑（龙战回调这类从外面来的调用）：取出来、
+    /// 用精确上下文跑、放回去。不是生物或者找不到时返回 `None`。
+    ///
+    /// Runs logic on one mob with a precise entity context, for outside calls
+    /// such as the dragon fight's callbacks.
+    pub fn run_on_mob<R>(
+        &mut self,
+        id: i32,
+        f: impl FnOnce(
+            &mut Entity,
+            &mut crate::entity::mob::Mob,
+            &mut dyn crate::entity::ctx::EntityCtx,
+        ) -> R,
+    ) -> Option<R> {
+        let mut entity = self.level.take_entity(id)?;
+        let result = {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
+            entity.with_mob(|me, mob| f(me, mob, &mut ctx))
+        };
+        self.level.put_entity(entity);
+        result
+    }
+
     /// 这个编号是不是某条末影龙的分体（不在表里，往下找到的第一个实体是龙）。
     ///
     /// Whether the id is a dragon part.
