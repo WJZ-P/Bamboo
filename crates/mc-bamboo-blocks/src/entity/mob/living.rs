@@ -1652,6 +1652,10 @@ fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         if mob.mob_type.is_cube_mob() {
             super::slime::split_on_remove(me, mob, ctx);
         }
+        // `LivingEntity.remove(KILLED)` → `triggerOnDeathMobEffects`：编织 / 盘旋 / 渗浆。
+        // `LivingEntity.remove(KILLED)` → `triggerOnDeathMobEffects`: weaving, wind charged,
+        // oozing.
+        super::trial_effects::on_mob_removed(me, mob, ctx);
         me.discard();
     }
 }
@@ -4242,6 +4246,9 @@ fn hurt_living(
     }
     mob.last_damage_source = Some(source);
     mob.last_damage_stamp = ctx.blocks().game_time();
+    // 记下 `lastDamageSource` 之后每个效果的 `onMobHurt`：寄生生蠹虫。
+    // Each effect's `onMobHurt` right after `lastDamageSource`: infested spawns silverfish.
+    super::trial_effects::on_mob_hurt(me, mob, ctx);
     if mob.mob_type.is_equine() {
         super::equine::after_hurt(me, mob);
     }

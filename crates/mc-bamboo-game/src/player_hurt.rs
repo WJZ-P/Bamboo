@@ -118,6 +118,10 @@ pub(crate) fn tick(region: &mut Region) {
     // 饥饿伤害是一次真正的 `hurtServer(starve, 1.0)`，走完整受伤链路。
     // `LivingEntity.baseTick` 的击杀归属过期 + `CombatTracker.recheckStatus`。
     crate::player_death::tick_combat(region);
+    // 死了的玩家 `tickDeath` 到第 20 刻 `remove(KILLED)`：编织 / 盘旋 / 渗浆。
+    // A dead player's `tickDeath` removes it as KILLED at tick 20: weaving, wind charged,
+    // oozing.
+    crate::player_trial_effects::tick_dead(region);
     for id in starve {
         hurt_player(
             region,
@@ -175,6 +179,13 @@ pub(crate) struct HurtParts<'a> {
     /// What the attacker's `blockedByItem` (a ravager) needs when the shield stopped
     /// this blow; written by the hurt path and taken by [`hurt_player_by_mob`].
     pub item_blocked: Option<mc_bamboo_blocks::ItemBlocked>,
+    /// 寄生效果这一下要生的蠹虫：受伤链路写，调用方在死亡掉落之后拿走落地
+    /// （[`crate::player_trial_effects::spawn_silverfish`]）。
+    ///
+    /// The silverfish the infested effect spawns for this blow: written by the hurt path,
+    /// taken and landed by the caller after the death drops
+    /// ([`crate::player_trial_effects::spawn_silverfish`]).
+    pub infested: Vec<mc_bamboo_blocks::entity::mob::trial_effects::SilverfishSpawn>,
 }
 
 impl Region {
@@ -194,6 +205,7 @@ impl Region {
             defer_health: false,
             pending_triggers: Some(&mut self.pending_triggers),
             item_blocked: None,
+            infested: Vec::new(),
         }
     }
 }
@@ -211,12 +223,15 @@ pub(crate) fn hurt_player(
     amount: f32,
     random: &mut Option<JavaRandom>,
 ) -> bool {
-    let (hurt, drops) = hurt_player_in(&mut region.hurt_parts(), id, source, amount, random);
+    let mut parts = region.hurt_parts();
+    let (hurt, drops) = hurt_player_in(&mut parts, id, source, amount, random);
+    let infested = std::mem::take(&mut parts.infested);
     if let Some(drops) = drops {
         let (mut level, ticks) = region.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
         world.spawn_player_death_drops(&drops);
     }
+    crate::player_trial_effects::spawn_silverfish(region, &infested);
     hurt
 }
 
@@ -654,6 +669,13 @@ fn hurt_player_damage(
     } else {
         None
     };
+    let was_hurt = !shield_blocked || outcome.last_hurt > 0.0;
+    // `die` 之后、记下 `lastDamageSource` 时每个效果的 `onMobHurt`：寄生生蠹虫。
+    // Each effect's `onMobHurt` after `die`, where `lastDamageSource` is recorded: infested
+    // spawns silverfish.
+    if was_hurt {
+        crate::player_trial_effects::on_hurt(parts, id, dying, random);
+    }
     // 官方 `ServerPlayer.doTick` 在 `die` 之后才补 `set_health`，死亡流程里的
     // player_combat_kill / system_chat / entity_event 以及同一刻更晚的爆炸包都要排前面，
     // 所以死了也走玩家阶段的血量同步，不在这里当场补。
@@ -668,7 +690,7 @@ fn hurt_player_damage(
     // 算没打中（箭会弹开，生物的近战后效不触发）。
     // `LivingEntity.hurtServer` returns `!blocked || amount > 0`: a fully blocked blow
     // is a miss (arrows bounce, melee follow-ups do not run).
-    (!shield_blocked || outcome.last_hurt > 0.0, drops)
+    (was_hurt, drops)
 }
 
 /// `Player.hurtServer` 的难度缩放和 `LivingEntity.hurtServer` 开头那几道判据之后

@@ -121,6 +121,7 @@ pub mod throttle;
 pub mod thunder;
 pub(crate) mod timing;
 pub mod trader_llama;
+pub mod trial_effects;
 pub mod turtle;
 pub mod vex;
 pub mod villager;
