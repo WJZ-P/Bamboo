@@ -1,10 +1,11 @@
 //! 进度触发器的接入层：把游戏里已经发生的事件按触发器类型送给玩家进度。
 //!
-//! 条件判定复用 `mc-bamboo-loot` 的 `ItemPredicate` / `EntityPredicate` /
-//! `LocationPredicate`，以及 `mc-bamboo-protocol` 的方块谓词；没有对应系统的触发器
-//! （下界、末地、交易、钓鱼等）只在 `docs/advancements.md` 里列为已知差异。
+//! 触发器自己的条件按事件原文判（`matches`），判据的 `player` 谓词在真实世界上用
+//! `mc-bamboo-loot` 的条件求值（`fire`）。入口和缺口见 `docs/advancements.md` 的表。
 //!
-//! All 58 official trigger types parse; only those with a Bamboo event source fire.
+//! The trigger's own conditions are judged on the event (`matches`); the criterion's
+//! `player` predicate is evaluated on the real world through `mc-bamboo-loot` (`fire`).
+//! All 58 official trigger types parse; `docs/advancements.md` lists the event sources.
 
 use mc_bamboo_advancements::AdvancementTree;
 use mc_bamboo_protocol::item::ItemStack;
