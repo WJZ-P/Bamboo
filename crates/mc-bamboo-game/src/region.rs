@@ -508,6 +508,11 @@ pub(crate) struct JoinSettings<'a> {
     /// `SavedPosition.position()`) runs `PlayerSpawnFinder.findSpawn`; a
     /// returning player keeps the exact saved position.
     pub(crate) new_player: bool,
+    /// 存档里读出的配方书（新玩家是空的）。官方 `placeNewPlayer` 在命令树之后发初始配方书。
+    ///
+    /// The recipe book from the save (empty for a new player). Official
+    /// `placeNewPlayer` sends the initial book right after the command tree.
+    pub(crate) recipe_book: crate::recipe_book::RecipeBook,
 }
 
 impl Region {
@@ -989,6 +994,7 @@ impl Region {
             is_op,
             experience,
             new_player,
+            recipe_book,
         } = settings;
         // 属性已经进了 Tab 名单，这里用不到。
         let JoinRequest {
@@ -1040,15 +1046,25 @@ impl Region {
                 .global
                 .rules
                 .bool(mc_bamboo_data::gamerules::IMMEDIATE_RESPAWN),
+            do_limited_crafting: self
+                .global
+                .rules
+                .bool(mc_bamboo_data::gamerules::LIMITED_CRAFTING),
         };
         self.links.send(id, &login);
         // 官方在 login 后立刻同步难度；帧已经由 `Global` 编码好，广播时也用它。
         self.links.send_frames(id, difficulty_frames);
         self.links.send(id, &ABILITIES);
+        // 官方在能力包（和 `set_held_slot`）之后发配方同步表。
+        // Official sends the recipe sync tables after abilities (and `set_held_slot`).
+        crate::recipe_book::send_update_recipes(&mut self.links, id);
         // 官方在能力包之后、传送之前发权限事件和命令树。
         //
         // Official sends the permission event and the command tree after abilities and before the teleport.
         crate::command::send_session(&mut self.links, id, permission_level, id.0);
+        // 官方 `ServerRecipeBook.sendInitialRecipeBook`，紧跟在命令树后面。
+        // Official `ServerRecipeBook.sendInitialRecipeBook`, right after the command tree.
+        crate::recipe_book::send_initial(&mut self.links, id, &recipe_book);
 
         // `PrepareSpawnTask`：区块就绪时直接算精确落点并发 `player_position`；
         // 没就绪只放一个临时位置，等票加载完由 `finish_pending` 补发位置包。
@@ -1078,6 +1094,7 @@ impl Region {
         player.permission_level = permission_level;
         player.is_op = is_op;
         player.inbox = inbox;
+        player.recipe_book = recipe_book;
         player.yaw = spawn.yaw;
         player.pitch = spawn.pitch;
         if ready {

@@ -20,7 +20,9 @@ use std::{
 };
 
 use mc_bamboo_data::version;
-use mc_bamboo_game::{LecternReplay, LecternSnapshot, Replay, ReplayShape, ReplayWorld, Snapshot};
+use mc_bamboo_game::{
+    LecternReplay, LecternSnapshot, PlacePacket, Replay, ReplayShape, ReplayWorld, Snapshot,
+};
 use mc_bamboo_protocol::{
     components::{ComponentPatch, cursor::Cursor},
     item::ItemStack,
@@ -40,7 +42,59 @@ const DEFAULT_SHOW: usize = 5;
 enum Line {
     Header(Header),
     Case(Box<Case>),
+    Place(Box<PlaceCase>),
     End(End),
+}
+
+/// 配方书点配方的一道题：工作台菜单、开局、学过的配方（`limited_crafting` 开着时才有）和
+/// 三次摆料。
+///
+/// A recipe book placement case: the workstation menu, its start, the known recipes
+/// (only with `limited_crafting` on) and three placements.
+#[derive(Debug, Deserialize)]
+struct PlaceCase {
+    id: u32,
+    shape: String,
+    creative: bool,
+    container: Vec<[i32; 2]>,
+    inventory: Vec<[i32; 2]>,
+    #[serde(default)]
+    data: Vec<i32>,
+    #[serde(default)]
+    known: Option<Vec<String>>,
+    recipe: String,
+    open: Outcome,
+    steps: Vec<PlaceStep>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaceStep {
+    display: i32,
+    use_max: bool,
+    outcome: Outcome,
+    packets: Vec<PlacePacketLine>,
+    dropped: Vec<[i32; 2]>,
+}
+
+/// 官方发出的一个包：`slot` / `content` / `carried` / `data` / `ghost`。
+///
+/// One official packet: `slot` / `content` / `carried` / `data` / `ghost`.
+#[derive(Debug, Deserialize)]
+struct PlacePacketLine {
+    t: String,
+    #[serde(default)]
+    state: i32,
+    #[serde(default)]
+    slot: i32,
+    #[serde(default)]
+    stack: Option<(i32, i32, String)>,
+    #[serde(default)]
+    id: i32,
+    #[serde(default)]
+    value: i32,
+    #[serde(default)]
+    hex: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -245,6 +299,11 @@ impl Options {
 struct Report {
     break_test: Option<String>,
     cases: u32,
+    /// 配方书摆料题数和比过的包数。
+    ///
+    /// Recipe book placement cases and the packets compared.
+    places: u32,
+    place_packets: usize,
     steps: usize,
     slots: usize,
     checks: usize,
@@ -295,6 +354,7 @@ impl Report {
             match parsed {
                 Line::Header(header) => self.check_header(&header)?,
                 Line::Case(case) => self.replay(&case)?,
+                Line::Place(case) => self.replay_place(&case)?,
                 Line::End(end) => {
                     self.ended = true;
                     if end.cases != self.cases {
@@ -364,6 +424,7 @@ impl Report {
                     next_seed: case.next_seed,
                     next_seeds: case.next_seeds.clone(),
                     experience_level: case.xp_level,
+                    limited_crafting: None,
                 },
             );
             // 材料先按物品和数量放进去，再盖上组件。下标是格子序号，合成格要加一。
@@ -475,6 +536,125 @@ impl Report {
             );
         }
         Ok(())
+    }
+
+    /// 重放一道配方书摆料题：开菜单，三次 `place_recipe`，比菜单、发出的包和丢在地上的东西。
+    ///
+    /// Replay one recipe book placement case: open the menu, place three times, and compare
+    /// the menu, the packets sent and the stacks dropped.
+    fn replay_place(&mut self, case: &PlaceCase) -> Result<(), String> {
+        let shape = shape_of(&case.shape)
+            .ok_or_else(|| format!("place {}: unknown menu shape {:?}", case.id, case.shape))?;
+        self.cases += 1;
+        self.places += 1;
+        let mut replay = Replay::workstation(
+            shape,
+            &plain_pairs(&case.container),
+            &plain_pairs(&case.inventory),
+            &case.data,
+            case.creative,
+            ReplayWorld {
+                limited_crafting: case.known.clone(),
+                ..ReplayWorld::default()
+            },
+        );
+        let snapshot = replay.open();
+        self.compare(&format!("place {} open", case.id), &snapshot, &case.open);
+        // 官方 `InventoryMenu` 的容器 ID 是 0，别的菜单在对拍里是 1。
+        // The official `InventoryMenu` is container 0; other menus are 1 in the oracle.
+        let container_id = if shape == ReplayShape::Inventory {
+            0
+        } else {
+            1
+        };
+        for (index, step) in case.steps.iter().enumerate() {
+            let place = format!("place {} ({}) step {index}", case.id, case.recipe);
+            let (mut snapshot, mut packets, dropped) =
+                replay.place_recipe(step.display, step.use_max);
+            self.steps += 1;
+            if self.break_test.as_deref() == Some("place") && index == 1 {
+                // 改坏确认：模拟「Shift 只摆一份」，最后一个槽位包的数量少一个。
+                // Break test: pretend Shift places one set only.
+                if let Some(PlacePacket::Slot { stack, .. }) = packets.iter_mut().rev().find(
+                    |packet| matches!(packet, PlacePacket::Slot { stack, .. } if !stack.is_empty()),
+                ) {
+                    stack.count += 1;
+                }
+                if let Some(slot) = snapshot.slots.iter_mut().find(|slot| !slot.is_empty()) {
+                    slot.count += 1;
+                }
+            }
+            self.compare(&place, &snapshot, &step.outcome);
+            self.compare_place_packets(&place, container_id, &packets, &step.packets);
+            let dropped: Vec<[i32; 2]> = dropped
+                .iter()
+                .map(|stack| [stack.item, stack.count])
+                .collect();
+            if dropped != step.dropped {
+                self.mismatch(format!(
+                    "{place}: dropped official {:?}, bamboo {dropped:?}",
+                    step.dropped
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn compare_place_packets(
+        &mut self,
+        place: &str,
+        container_id: i32,
+        ours: &[PlacePacket],
+        official: &[PlacePacketLine],
+    ) {
+        self.place_packets += official.len();
+        fn render_triple(triple: &(i32, i32, String)) -> String {
+            if triple.0 == 0 {
+                "empty".to_owned()
+            } else {
+                format!("{}x{} {}", triple.0, triple.1, triple.2)
+            }
+        }
+        let render = |packet: &PlacePacket| match packet {
+            PlacePacket::Slot {
+                state_id,
+                slot,
+                stack,
+            } => format!("slot {state_id} #{slot} {}", render_triple(&triple(stack))),
+            PlacePacket::Content { state_id } => format!("content {state_id}"),
+            PlacePacket::Carried(stack) => format!("carried {}", render_triple(&triple(stack))),
+            PlacePacket::Data { id, value } => format!("data {id}={value}"),
+            PlacePacket::Ghost(display) => {
+                let mut body = Vec::new();
+                mc_bamboo_protocol::codec::write_varint(&mut body, container_id);
+                body.extend_from_slice(display);
+                let hex: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
+                format!("ghost {hex}")
+            }
+        };
+        let official_render = |packet: &PlacePacketLine| {
+            let stack = || {
+                packet
+                    .stack
+                    .as_ref()
+                    .map_or_else(|| "?".to_owned(), render_triple)
+            };
+            match packet.t.as_str() {
+                "slot" => format!("slot {} #{} {}", packet.state, packet.slot, stack()),
+                "content" => format!("content {}", packet.state),
+                "carried" => format!("carried {}", stack()),
+                "data" => format!("data {}={}", packet.id, packet.value),
+                "ghost" => format!("ghost {}", packet.hex),
+                other => format!("unknown {other}"),
+            }
+        };
+        let ours: Vec<String> = ours.iter().map(render).collect();
+        let official: Vec<String> = official.iter().map(official_render).collect();
+        if ours != official {
+            self.mismatch(format!(
+                "{place}: packets official {official:?}, bamboo {ours:?}"
+            ));
+        }
     }
 
     /// 改坏确认：只改 Bamboo 一侧的重放结果，不动官方题目或比较器。
@@ -721,6 +901,10 @@ impl Report {
         println!(
             "menu: {} cases, {} clicks; compared {} states ({} slots)",
             self.cases, self.steps, self.checks, self.slots
+        );
+        println!(
+            "menu: {} recipe placement cases, {} placement packets",
+            self.places, self.place_packets
         );
         println!("MENU RESULT: {} mismatches", self.mismatches.len());
         if self.mismatches.is_empty() {

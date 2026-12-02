@@ -64,7 +64,10 @@ impl ChunkView {
     }
 
     /// 集合 `R(vd)`：客户端的渲染范围。`T` 正好是 `R` 的每个区块加上它的 8 个邻居。
-    #[cfg(test)]
+    /// 官方 `ChunkTrackingView.isInViewDistance`，定位栏读它。
+    ///
+    /// The set `R(vd)`, official `ChunkTrackingView.isInViewDistance`; the locator
+    /// bar reads it.
     pub(crate) fn is_in_view_distance(self, pos: ChunkPos) -> bool {
         self.is_within(pos, 1)
     }

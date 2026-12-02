@@ -15,11 +15,13 @@ mod menu;
 mod movement;
 mod particle;
 mod player_info;
+mod recipe;
 mod request;
 mod scoreboard;
 mod secure;
 mod sound;
 mod title;
+mod waypoint;
 
 pub use advancement::*;
 pub use block::*;
@@ -34,11 +36,13 @@ pub use menu::*;
 pub use movement::*;
 pub use particle::*;
 pub use player_info::*;
+pub use recipe::*;
 pub use request::*;
 pub use scoreboard::*;
 pub use secure::*;
 pub use sound::*;
 pub use title::*;
+pub use waypoint::*;
 
 use mc_bamboo_data::packets::play::clientbound;
 
@@ -93,6 +97,10 @@ pub struct Login<'a> {
     /// `IMMEDIATE_RESPAWN`; with the rule on the client skips the death
     /// screen and sends `PERFORM_RESPAWN` right after `player_combat_kill`.
     pub show_death_screen: bool,
+    /// 官方 `doLimitedCrafting`：`PlayerList.placeNewPlayer` 读 `LIMITED_CRAFTING`。
+    ///
+    /// Official `doLimitedCrafting`: `PlayerList.placeNewPlayer` reads `LIMITED_CRAFTING`.
+    pub do_limited_crafting: bool,
 }
 
 impl ClientboundPacket for Login<'_> {
@@ -114,7 +122,7 @@ impl ClientboundPacket for Login<'_> {
         // Reduced debug info, show death screen, do limited crafting.
         write_bool(out, false);
         write_bool(out, self.show_death_screen);
-        write_bool(out, false);
+        write_bool(out, self.do_limited_crafting);
 
         write_varint(out, self.dimension_type);
         write_string(out, self.dimension);

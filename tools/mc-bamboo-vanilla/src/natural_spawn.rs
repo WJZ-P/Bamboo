@@ -28,6 +28,8 @@ use mc_bamboo_data::spawning::{
 };
 use serde_json::Value;
 
+mod dimension_spawn;
+
 const USAGE: &str = "usage: natural-spawn <java> [--show N] [--break-self-test]";
 const DEFAULT_SHOW: usize = 8;
 
@@ -85,6 +87,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let mut first = true;
     let mut first_dark = true;
     let mut dark_dimensions = std::collections::BTreeSet::new();
+    let mut dimension_spawns = dimension_spawn::Coverage::default();
     let mut ocean_nautilus = 0;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let value: Value =
@@ -125,6 +128,8 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             "shuffle" => replay_shuffle(&value, options.break_self_test && first)?,
             "origin" => replay_origin(&value)?,
             "chunk_distance" => replay_chunk_distance(&value)?,
+            "dimension_spawn" => dimension_spawns.replay_dimension(value)?,
+            "portal_spawn" => dimension_spawns.replay_portal(value)?,
             "dark" => {
                 let broken = options.break_self_test && first_dark;
                 first_dark = false;
@@ -150,6 +155,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         ));
     }
     println!("natural-spawn: {ocean_nautilus} ocean nautilus tables covered");
+    dimension_spawns.verify()?;
     finish(stats, &options)
 }
 

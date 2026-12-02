@@ -22,7 +22,6 @@ use std::collections::HashMap;
 use mc_bamboo_core::{Axis, BlockPos, ChunkPos, LightLayer, Vec3, mth};
 use mc_bamboo_data::BlockAncestor;
 use mc_bamboo_data::blocks::{CACTUS, LAVA, LAVA_CAULDRON, MAGMA_BLOCK, POWDER_SNOW};
-use mc_bamboo_data::dimension::LightTest;
 use mc_bamboo_data::spawning::{self, MobCategory, MobSpawnSettings, MobSpawnerDef};
 use mc_bamboo_data::tags::{block_tags, fluid_tags};
 
@@ -157,11 +156,9 @@ impl SpawnState {
             let KindPublic::Mob(mob) = &public.kind else {
                 continue;
             };
-            // `Mob.requiresCustomPersistence()`：拴着的（或从桶里放出来、搬着方块的）
-            // 不算进刷怪上限。
-            // Vanilla `requiresCustomPersistence()`: leashed mobs (plus bucketed fish
-            // and endermen carrying a block) are exempt from the cap.
-            if mob.requires_custom_persistence() {
+            // `Mob.requiresCustomPersistence()` 也排除正在骑乘的生物。
+            // `Mob.requiresCustomPersistence()` also excludes riding mobs from the cap.
+            if public.vehicle.is_some() || mob.requires_custom_persistence() {
                 continue;
             }
             let kind = mob.mob_type;
@@ -367,10 +364,11 @@ fn spawn_category_for_chunk(
     }
 }
 
-/// `NaturalSpawner.getRandomPosWithin`：先取 x、z，再从世界底部到第一个空位（含）抽 y。
+/// `NaturalSpawner.getRandomPosWithin`：先取 x、z，再从世界底部到世界表面高度图的
+/// 首个空位（含）抽 y。下界的基岩顶也算入高度图。
 ///
 /// Vanilla `getRandomPosWithin`: draw x and z, then draw y from the world bottom
-/// through the first available height (inclusive).
+/// through the first free cell of the world-surface heightmap, including the Nether roof.
 pub fn random_pos_within(
     random: &crate::random::LegacyRandom,
     chunk: ChunkPos,
@@ -532,14 +530,10 @@ fn can_spawn_mob_at(
     })
 }
 
-/// `ChunkGenerator.getMobsAt`：`NaturalSpawner.mobsAt` 先查结构刷怪覆盖（前哨站、
-/// 女巫小屋等），落在结构覆盖盒里时用结构的怪物表，否则用群系表。下界要塞那一支
-/// 不建模。覆盖表是静态数据，查表和取权重走的是同一条链。
+/// `NaturalSpawner.mobsAt`：先查下界要塞总包围盒的特例和普通结构刷怪覆盖，再回退群系表。
 ///
-/// `ChunkGenerator.getMobsAt`: `NaturalSpawner.mobsAt` consults the structure spawn
-/// override first (outposts, swamp huts, ...); inside an override box the structure's
-/// monster list replaces the biome table. The nether-fortress branch is not modelled.
-/// The override table is static data, so drawing and support checks share one list.
+/// `NaturalSpawner.mobsAt`: check the whole-box fortress rule and structure overrides
+/// before falling back to the biome table.
 fn mobs_at(world: &World, category: MobCategory, pos: BlockPos) -> &'static [MobSpawnerDef] {
     structure_spawn_override_timed(world, pos, category)
         .unwrap_or_else(|| world.level().natural_spawn_table(pos, category))
@@ -571,7 +565,9 @@ fn structure_spawn_override_timed(
     table
 }
 
-/// `level.environmentAttributes().getValue(NATURAL_MOB_SPAWNS, pos)`：主世界就是群系的表。
+/// `NATURAL_MOB_SPAWNS` 使用全分辨率群系。
+///
+/// `NATURAL_MOB_SPAWNS` uses the full-resolution biome.
 fn settings_at(world: &World, pos: BlockPos) -> MobSpawnSettings {
     spawning::for_biome_id(world.biome_id(pos))
 }
@@ -992,20 +988,15 @@ pub(super) fn check_spawn_rules(
         MobType::Wither => true,
         // 末影龙只由龙战和命令生成。 / The ender dragon only comes from the fight or commands.
         MobType::EnderDragon => true,
-        // `Monster.checkAnyLightMonsterSpawnRules`：不看亮度，只看脚下。烈焰人只在下界要塞的
-        // 刷怪覆盖和刷怪笼里出现；维度接上之前不进任何自然刷怪表。
-        // `Monster.checkAnyLightMonsterSpawnRules`: no light test, only the footing. Blazes
-        // only come from the nether fortress overrides and spawners, which wait for the
-        // dimension runtime.
+        // `Monster.checkAnyLightMonsterSpawnRules`：只查脚下的方块。
+        // `Monster.checkAnyLightMonsterSpawnRules` checks the footing.
         MobType::Blaze => {
             super::blaze::check_spawn_rules(world.level().difficulty_id(), false, || {
                 valid_mob_spawn_block(world, kind, pos)
             })
         }
-        // `Ghast.checkGhastSpawnRules`：世界随机源 `nextInt(20)` 抽中才看脚下。恶魂只在下界
-        // 群系的刷怪表里，维度接上之前不会走到这里。
-        // `Ghast.checkGhastSpawnRules`: a `nextInt(20)` roll on the level random before the
-        // footing. Ghasts only appear in nether biome tables, unused until the dimension runs.
+        // `Ghast.checkGhastSpawnRules`：世界随机源 `nextInt(20)` 抽中才看脚下。
+        // `Ghast.checkGhastSpawnRules`: roll `nextInt(20)` on the level random before checking footing.
         MobType::Ghast => super::ghast::check_spawn_rules(
             world.level().difficulty_id(),
             |bound| world.random().next_int(bound),
@@ -1198,20 +1189,13 @@ pub fn dark_enough_to_spawn(
     block: impl FnOnce() -> i32,
     raw: impl FnOnce() -> i32,
 ) -> bool {
-    if sky() > random.next_int(32) {
-        return false;
-    }
-    let limit = dimension.monster_spawn_block_light_limit;
-    if limit < 15 && block() > limit {
-        return false;
-    }
-    let brightness = raw();
-    // `IntProvider.sample(random)`：`UniformInt` 是 `Mth.randomBetweenInclusive`。
-    let threshold = match dimension.monster_spawn_light {
-        LightTest::Constant(value) => value,
-        LightTest::Uniform { min, max } => random.next_int_between_inclusive(min, max),
-    };
-    brightness <= threshold
+    super::nether_spawn::is_dark_enough_to_spawn(
+        super::nether_spawn::MonsterSpawnLight::of(dimension),
+        random,
+        sky(),
+        block,
+        raw,
+    )
 }
 
 /// `Mob.checkMobSpawnRules` 里的 `isValidSpawn`，`NATURAL` 不是刷怪笼。

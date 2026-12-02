@@ -3661,6 +3661,11 @@ fn check_ingredient(
     if ingredient.items.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err("原料的物品列表不是升序且不重复".to_owned());
     }
+    let mut order = ingredient.order.clone();
+    order.sort_unstable();
+    if order != ingredient.items {
+        return Err("原料的 HolderSet 顺序和展开的物品列表不是同一批物品".to_owned());
+    }
     if let Some(tag) = &ingredient.tag {
         let Some(members) = item_tags.get(tag.as_str()) else {
             return Err(format!("原料引用了不存在的物品标签 {tag}"));
@@ -3910,13 +3915,14 @@ impl<'a> RecipeWriter<'a> {
     fn ingredient(&mut self, ingredient: &ExtractedIngredient) -> Result<String, String> {
         check_ingredient(ingredient, self.data, &self.item_tags)?;
         let items = self.item_lists.name_of(format!("&{:?}", ingredient.items));
+        let order = self.item_lists.name_of(format!("&{:?}", ingredient.order));
         let tag = match &ingredient.tag {
             None => "None".to_owned(),
             Some(tag) => format!("Some({tag:?})"),
         };
-        Ok(self
-            .ingredients
-            .name_of(format!("Ingredient {{ tag: {tag}, items: {items} }}")))
+        Ok(self.ingredients.name_of(format!(
+            "Ingredient {{ tag: {tag}, items: {items}, order: {order} }}"
+        )))
     }
 
     fn optional_ingredient(
@@ -4292,17 +4298,20 @@ fn recipes_file(data: &VersionData) -> Result<String, String> {
         let kind = writer
             .kind(recipe)
             .map_err(|error| format!("{}：{error}", recipe.id))?;
+        let category =
+            book_category(&recipe.category).map_err(|error| format!("{}：{error}", recipe.id))?;
         entries.push(format!(
-            "    Recipe {{ id: {:?}, kind: {kind} }},",
-            recipe.id
+            "    Recipe {{ id: {:?}, group: {:?}, category: BookCategory::{category}, \
+             notification: {}, kind: {kind} }},",
+            recipe.id, recipe.group, recipe.show_notification
         ));
     }
 
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "use crate::{{CookingKind, FireworkShape, Ingredient, PotionIngredient, Recipe, \
-         RecipeKind, Stack}};\n"
+        "use crate::{{BookCategory, CookingKind, FireworkShape, Ingredient, PotionIngredient, \
+         Recipe, RecipeKind, Stack}};\n"
     );
     let _ = writeln!(out, "/// 药水注册表的条目名，下标就是 ID。");
     let _ = writeln!(
@@ -4331,6 +4340,26 @@ fn recipes_file(data: &VersionData) -> Result<String, String> {
     }
     let _ = writeln!(out, "];");
     Ok(out)
+}
+
+/// `RecipeBookCategory` 的注册表键换成 `mc_bamboo_data::BookCategory` 的变体名。
+fn book_category(key: &str) -> Result<&'static str, String> {
+    Ok(match key {
+        "minecraft:crafting_building_blocks" => "CraftingBuildingBlocks",
+        "minecraft:crafting_redstone" => "CraftingRedstone",
+        "minecraft:crafting_equipment" => "CraftingEquipment",
+        "minecraft:crafting_misc" => "CraftingMisc",
+        "minecraft:furnace_food" => "FurnaceFood",
+        "minecraft:furnace_blocks" => "FurnaceBlocks",
+        "minecraft:furnace_misc" => "FurnaceMisc",
+        "minecraft:blast_furnace_blocks" => "BlastFurnaceBlocks",
+        "minecraft:blast_furnace_misc" => "BlastFurnaceMisc",
+        "minecraft:smoker_food" => "SmokerFood",
+        "minecraft:stonecutter" => "Stonecutter",
+        "minecraft:smithing" => "Smithing",
+        "minecraft:campfire" => "Campfire",
+        other => return Err(format!("不认识的配方书分类 {other}")),
+    })
 }
 
 fn registries_file(data: &VersionData) -> String {

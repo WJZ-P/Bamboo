@@ -662,6 +662,17 @@ impl World {
         let mut carrier = source
             .split_off_island_boxed(from, &BTreeSet::new(), &BTreeSet::from([id]), random)
             .unwrap_or_else(|_| panic!("tick 边界上拆不出玩家 {id:?}"));
+        // 官方 `removePlayerImmediately` → `onTrackingEnd` → `removePlayer`：他自己定位栏上的
+        // 点全部断开，别的玩家下一刻也断开和他的连接。
+        // Vanilla `removePlayerImmediately` → `onTrackingEnd` → `removePlayer`: his own
+        // locator bar empties and everyone else drops him next tick.
+        {
+            let crate::region::Region { players, links, .. } = &mut carrier.region;
+            if let Some(player) = players.get_mut(&id) {
+                player.waypoints.leave(links, id);
+            }
+        }
+        self.master.global.remove_waypoint(id);
         carrier.region.links.flush();
         self.master.player_directions.remove(&id);
         self.apply_player_ticket_ops_in(

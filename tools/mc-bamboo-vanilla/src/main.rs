@@ -24,12 +24,15 @@
 //!     用官方 `Commands` 跑 /trigger、统计和击杀准则、队伍规则共 52 题，比较反馈和整张计分板
 //! mc-bamboo-vanilla components <java 路径> [--show N]
 //!     让官方代码编码一大批物品组件，用 mc-bamboo-protocol 解码再编码，逐字节比较
+//! mc-bamboo-vanilla waypoint-oracle <java 路径> [--show N]
+//!     定位栏路标包：官方 TrackedWaypoint.STREAM_CODEC 和 Bamboo 的编码逐字节比，官方再解码重编
 //! mc-bamboo-vanilla predicate-oracle <java 路径> [--cases N] [--seed S] [--show N] [--items-only]
 //!     让官方 BlockPredicate 对随机方块状态和随机谓词出题，用 mc-bamboo-blocks 重放并比较；
 //!     再让官方 ItemPredicate 对一批物品堆和谓词的全组合出题，用 mc-bamboo-loot 和容器锁重放
 //!     Then the official ItemPredicate answers a stack-by-predicate product, replayed by
 //!     mc-bamboo-loot and the container lock.
 //! mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
+//! mc-bamboo-vanilla recipe-sync <java 路径> [--cases N] [--seed S] [--show N] [--break update|display|book]
 //!     让官方 RecipeManager 对大量网格和输入查配方，用 mc-bamboo-recipes 重放并比较
 //! mc-bamboo-vanilla loot-oracle <java 路径> [--explorer | --entity-table ID] [--cases N] [--seed S] [--show N]
 //!     让官方战利品表对随机方块、工具、爆炸和箱子种子出题，用 mc-bamboo-loot 重放并比较
@@ -251,6 +254,8 @@ mod predicate_oracle;
 #[cfg(feature = "oracle")]
 mod recipe_oracle;
 #[cfg(feature = "oracle")]
+mod recipe_sync_oracle;
+#[cfg(feature = "oracle")]
 mod resume_world;
 #[cfg(feature = "oracle")]
 mod saved_data;
@@ -304,6 +309,8 @@ mod trade_oracle;
 #[cfg(feature = "oracle")]
 mod transform;
 #[cfg(feature = "oracle")]
+mod waypoint_oracle;
+#[cfg(feature = "oracle")]
 mod world_block;
 #[cfg(feature = "oracle")]
 mod world_border_oracle;
@@ -351,6 +358,8 @@ const PREDICATE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PredicateOra
 const ITEM_PREDICATE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/ItemPredicateOracle.java";
 #[cfg(feature = "oracle")]
 const RECIPE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/RecipeOracle.java";
+#[cfg(feature = "oracle")]
+const RECIPE_SYNC_SOURCE: &str = "tools/mc-bamboo-vanilla/java/RecipeSyncOracle.java";
 #[cfg(feature = "oracle")]
 const WORLDGEN_SOURCE: &str = "tools/mc-bamboo-vanilla/java/WorldgenOracle.java";
 #[cfg(feature = "oracle")]
@@ -405,6 +414,8 @@ const STRUCTURE_SAVE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/StructureSaveO
 const STRUCTURE_LOAD_SOURCE: &str = "tools/mc-bamboo-vanilla/java/StructureLoadOracle.java";
 #[cfg(feature = "oracle")]
 const TRANSFORM_SOURCE: &str = "tools/mc-bamboo-vanilla/java/TransformOracle.java";
+#[cfg(feature = "oracle")]
+const WAYPOINT_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/WaypointOracle.java";
 #[cfg(feature = "oracle")]
 const STRUCTURE_TEMPLATED_PLACE_SOURCE: &str =
     "tools/mc-bamboo-vanilla/java/StructureTemplatedPlaceOracle.java";
@@ -471,6 +482,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla scoreboard-oracle <java 路径> [--show N] [--break NAME]
       mc-bamboo-vanilla predicate-oracle <java 路径> [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla recipe-oracle <java 路径> [--cases N] [--seed S] [--show N]
+      mc-bamboo-vanilla recipe-sync <java 路径> [--cases N] [--seed S] [--show N] [--break update|display|book]
       mc-bamboo-vanilla loot-oracle <java 路径> [--explorer | --entity-table ID] [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla worldgen <java 路径> [--seeds N] [--salt S] [--points N] [--biome-points N] [--show N]
       mc-bamboo-vanilla chunkgen <java 路径> [--seeds N] [--chunks N] [--salt S] [--through STAGE] [--biomes-only] [--show N] [--chunk X Z] [--scan N]
@@ -505,6 +517,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
           structure-post-process 的历史别名，跑同一套单件结构放置对拍
       mc-bamboo-vanilla structure-post-process <java 路径>
       mc-bamboo-vanilla transform <java 路径>
+      mc-bamboo-vanilla waypoint-oracle <java 路径> [--show N]
       mc-bamboo-vanilla machine <java 路径> [--break-self-test 名字]
       mc-bamboo-vanilla entity-oracle <java 路径>
       mc-bamboo-vanilla path-type <java 路径> [--break-self-test] [--show N]
@@ -582,6 +595,7 @@ fn run() -> Result<(), String> {
         ["scoreboard-oracle", java, ref options @ ..] => scoreboard_oracle_cli(java, options),
         ["predicate-oracle", java, ref options @ ..] => predicate_oracle(java, options),
         ["recipe-oracle", java, ref options @ ..] => recipe_oracle(java, options),
+        ["recipe-sync", java, ref options @ ..] => recipe_sync(java, options),
         ["loot-oracle", java, ref options @ ..] => loot_oracle(java, options),
         ["trade-oracle", java, ref options @ ..] => trade_oracle(java, options),
         ["worldgen", java, ref options @ ..] => worldgen(java, options),
@@ -629,6 +643,7 @@ fn run() -> Result<(), String> {
             structure_post_process_cli(java, options)
         }
         ["transform", java, ref options @ ..] => transform_cli(java, options),
+        ["waypoint-oracle", java, ref options @ ..] => waypoint_oracle_cli(java, options),
         ["entity-oracle", java, ref options @ ..] => entity_oracle(java, options),
         ["move-oracle", java, ref options @ ..] => move_oracle(java, options),
         ["mob-oracle", java, ref options @ ..] => mob_oracle(java, options),
@@ -940,6 +955,11 @@ fn recipe_oracle(java: &str, options: &[&str]) -> Result<(), String> {
 }
 
 #[cfg(feature = "oracle")]
+fn recipe_sync(java: &str, options: &[&str]) -> Result<(), String> {
+    recipe_sync_oracle::run(official_program(java, RECIPE_SYNC_SOURCE)?, options)
+}
+
+#[cfg(feature = "oracle")]
 fn worldgen(java: &str, options: &[&str]) -> Result<(), String> {
     worldgen::run(official_program(java, WORLDGEN_SOURCE)?, options)
 }
@@ -1176,6 +1196,22 @@ fn transform_cli(java: &str, options: &[&str]) -> Result<(), String> {
         &queries_path,
         options,
     )
+}
+
+#[cfg(feature = "oracle")]
+fn waypoint_oracle_cli(java: &str, options: &[&str]) -> Result<(), String> {
+    let root = workspace_root();
+    let cases_path = root.join(WORK_DIR).join("waypoint_cases.txt");
+    waypoint_oracle::run(
+        official_program(java, WAYPOINT_ORACLE_SOURCE)?,
+        &cases_path,
+        options,
+    )
+}
+
+#[cfg(not(feature = "oracle"))]
+fn waypoint_oracle_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 
 #[cfg(feature = "oracle")]
@@ -1583,6 +1619,11 @@ fn predicate_oracle(_java: &str, _options: &[&str]) -> Result<(), String> {
 
 #[cfg(not(feature = "oracle"))]
 fn recipe_oracle(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
+}
+
+#[cfg(not(feature = "oracle"))]
+fn recipe_sync(_java: &str, _options: &[&str]) -> Result<(), String> {
     Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 

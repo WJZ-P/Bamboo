@@ -192,6 +192,7 @@ mod spawn_protection;
 pub mod structure_spawn;
 mod tick_levels;
 mod wandering_trader_spawn;
+mod waypoints;
 mod weather;
 mod wither_boss;
 mod world;
@@ -230,11 +231,21 @@ pub use island_pool::MAX_ISLAND_THREADS;
 pub use lectern::{LecternReplay, LecternSnapshot};
 pub use loot_stacks::loot_stack;
 pub use menu::replay::{Replay, ReplayShape, ReplayWorld, Snapshot};
+pub use menu::station::PlacePacket;
+#[cfg(feature = "oracle-samples")]
+pub use natural_spawn::replay::{
+    DimensionSpawnScene, NaturalSpawnSample, PortalSpawnScene, SpawnedMob, replay_dimension_spawns,
+    replay_portal_spawn,
+};
 pub use natural_spawn::spawning_chunk_candidates;
 pub use outgoing::{Outgoing, Segment, SharedFrames};
 pub use player_move::{
     MoveInsideReport, MoveLandingReport, MoveReplay, MoveReplayPacket, MoveReplayReport,
     replay_inside, replay_landing, replay_movement,
+};
+pub use recipe_book::{
+    RecipeBookReplay, RecipeBookScene, replay_recipe_book,
+    replay_round_trip as replay_recipe_book_round_trip,
 };
 pub use secure_chat::ServiceProfileKeys;
 pub use world::{

@@ -1,0 +1,1245 @@
+//! 定位栏：官方 `ServerWaypointManager` 和 `WaypointTransmitter` 的三种连接。
+//!
+//! 每名玩家既是发射方（经验条上让别人看到的那个点）也是接收方。官方在每次 `setPosRaw`
+//! 时更新这名玩家作为发射方的全部连接（`updateWaypoint`）和作为接收方的全部连接
+//! （`updatePlayer`）。Bamboo 把它拆成两半：
+//!
+//! - **发射方的状态**（[`Beacon`]）：岛每刻在玩家段算一次本岛每名玩家的，和上次报给主控的比。
+//!   变了就记进岛的报告，交回时主控并进 `Global` 上的 [`WaypointBoard`]，随全局快照发给所有岛。
+//!   接收方一律读板，所以发射方的变化下一刻才到，同不同岛都一样：多岛和单岛发出的包逐字节相同。
+//! - **接收方的连接**（[`WaypointState`]）：跟着玩家走（换岛、拆合都不用管），只由玩家所在的
+//!   岛改、只写给这名玩家自己的出站缓冲。每刻只看自己处理过以后变了的发射方
+//!   （[`WaypointBoard`] 的版本号）；自己动了（位置、视图、接收距离、维度）才和全部发射方
+//!   重算一遍。没人动的时候每个岛每刻只是逐个比一下玩家的几项状态。
+//!
+//! 变化分两种。**响亮**的（维度、位置、发射距离、发不发射、图标、从就绪变回没就绪）对应官方
+//! 会调 `updateWaypoint` / `trackWaypoint` / `untrackWaypoint` / `remakeConnections` 的那些事；
+//! **安静**的（切旁观、`firstTick` 过去）官方不触发任何更新，要等下一次有人移动才生效，这里也
+//! 只记下、不评估。
+//!
+//! The locator bar: official `ServerWaypointManager` and the three connection
+//! kinds of `WaypointTransmitter`. Every player is both a transmitter and a
+//! receiver. Vanilla updates on every `setPosRaw`; Bamboo splits it in two. The
+//! transmitter's state ([`Beacon`]) is computed by the island each tick for its
+//! players and, when it changed, reported to the master, which folds it into the
+//! [`WaypointBoard`] on `Global` and publishes it with the global snapshot.
+//! Receivers always read the board, so a change arrives one tick later whether
+//! or not the two share an island, and several islands send exactly the bytes
+//! one island would. The receiver's connections ([`WaypointState`]) travel with
+//! the player, are changed
+//! only by the island holding the player and written only to the player's own
+//! buffer. Each tick a receiver looks only at transmitters that changed since it
+//! last looked, and re-evaluates against all of them only when it moved itself.
+//! Loud changes match the events that make vanilla update connections; quiet
+//! ones (spectator, the end of `firstTick`) trigger nothing, as in vanilla.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
+use mc_bamboo_data::{gamerules, registries::attribute};
+use mc_bamboo_nbt::Tag;
+use mc_bamboo_protocol::packet::play::{
+    GameMode, TrackedWaypoint, WaypointIcon, WaypointId, WaypointOperation, WaypointShape,
+};
+use uuid::Uuid;
+
+use crate::{
+    chunk_tracking::ChunkView, inbound::PlayerId, links::Links, player::Player, region::Region,
+    scoreboard::Scoreboard,
+};
+
+/// 官方 `WaypointTransmitter.REALLY_FAR_DISTANCE`：超过这么远（`distanceTo`，f32）只发方位角。
+///
+/// Official `WaypointTransmitter.REALLY_FAR_DISTANCE`: beyond this distance only
+/// the azimuth is sent.
+pub(crate) const REALLY_FAR_DISTANCE: f32 = 332.0;
+
+/// 官方 `EntityAzimuthConnection.update`：角度变化超过半度才发。
+///
+/// Official `EntityAzimuthConnection.update`: send only when the angle moved by
+/// more than half a degree.
+const AZIMUTH_STEP: f32 = 0.008_726_646;
+
+/// 离开的玩家在板上留多久的墓碑（主控刻）。比它落后更多的接收方靠全量重算时的兜底清掉。
+///
+/// How long a departed player's tombstone stays on the board, in master ticks.
+/// Receivers lagging further behind drop the connection in their next full pass.
+const TOMBSTONE_TICKS: u64 = 1200;
+
+/// 官方 `Waypoint.Icon`：样式（`None` 是 `minecraft:default`）和颜色。发射方的图标已经按
+/// `cloneAndAssignStyle` 补上了队伍颜色。
+///
+/// Official `Waypoint.Icon`: the style (`None` is `minecraft:default`) and the
+/// colour. A beacon's icon already carries the team colour of `cloneAndAssignStyle`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Icon {
+    pub(crate) style: Option<Arc<str>>,
+    pub(crate) color: Option<i32>,
+}
+
+impl Icon {
+    fn packet(&self) -> WaypointIcon<'_> {
+        WaypointIcon {
+            style: self.style.as_deref().unwrap_or(WaypointIcon::DEFAULT_STYLE),
+            color: self.color,
+        }
+    }
+}
+
+/// 官方 `LivingEntity.readAdditionalSaveData` 的 `locator_bar_icon`（`Waypoint.Icon.CODEC`）：
+/// `style` 必须是合法的资源名，`color` 可以没有，有就是整数或三个 0–1 的浮点
+/// （`ExtraCodecs.RGB_COLOR_CODEC`）。读不出来就是缺省图标（`orElseGet(Icon::new)`）。
+///
+/// The `locator_bar_icon` of official `LivingEntity.readAdditionalSaveData`
+/// (`Waypoint.Icon.CODEC`): `style` must be a valid resource name; `color` may be
+/// absent, else an int or three 0–1 floats (`ExtraCodecs.RGB_COLOR_CODEC`).
+/// Anything unreadable gives the default icon.
+pub(crate) fn read_icon(tag: &Tag) -> Icon {
+    read_icon_strict(tag).unwrap_or_default()
+}
+
+fn read_icon_strict(tag: &Tag) -> Option<Icon> {
+    let Tag::Compound(entries) = tag else {
+        return None;
+    };
+    let field = |name: &str| {
+        entries
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    };
+    let Some(Tag::String(style)) = field("style") else {
+        return None;
+    };
+    let style = mc_bamboo_protocol::components::cursor::parse_identifier(style).ok()?;
+    let color = match field("color") {
+        None => None,
+        Some(tag) => Some(rgb_color(tag)?),
+    };
+    Some(Icon {
+        style: (style != WaypointIcon::DEFAULT_STYLE).then(|| Arc::from(style.as_str())),
+        color,
+    })
+}
+
+/// `ExtraCodecs.RGB_COLOR_CODEC`：整数原样，或三个 float 组成 alpha=255 的颜色。
+///
+/// `ExtraCodecs.RGB_COLOR_CODEC`: an int as is, or three floats as an opaque colour.
+fn rgb_color(tag: &Tag) -> Option<i32> {
+    match tag {
+        Tag::Byte(value) => Some(i32::from(*value)),
+        Tag::Short(value) => Some(i32::from(*value)),
+        Tag::Int(value) => Some(*value),
+        Tag::List(values) if values.len() == 3 => {
+            let mut rgb = 0;
+            for (index, value) in values.iter().enumerate() {
+                let value = match value {
+                    Tag::Float(value) => *value,
+                    Tag::Double(value) => *value as f32,
+                    _ => return None,
+                };
+                let channel = (value * 255.0).floor() as i32;
+                rgb |= (channel & 0xff) << (16 - index * 8);
+            }
+            Some(0xff00_0000_u32 as i32 | rgb)
+        }
+        _ => None,
+    }
+}
+
+/// `Waypoint.Icon.cloneAndAssignStyle` 里的队伍颜色：黑队换成 `-13619152`（0x303030），
+/// 别的是 `TeamColor.rgb()`。
+///
+/// The team colour of `Waypoint.Icon.cloneAndAssignStyle`: the black team becomes
+/// `-13619152` (0x303030), the rest are `TeamColor.rgb()`.
+pub(crate) fn team_rgb(color: u8) -> i32 {
+    match color {
+        0 => -13_619_152,
+        1 => 0x00_00aa,
+        2 => 0x00_aa00,
+        3 => 0x00_aaaa,
+        4 => 0xaa_0000,
+        5 => 0xaa_00aa,
+        6 => 0xff_aa00,
+        7 => 0xaa_aaaa,
+        8 => 0x55_5555,
+        9 => 0x55_55ff,
+        10 => 0x55_ff55,
+        11 => 0x55_ffff,
+        12 => 0xff_5555,
+        13 => 0xff_55ff,
+        14 => 0xff_ff55,
+        _ => 0xff_ffff,
+    }
+}
+
+/// 一名玩家作为发射方要被别人读的全部状态。
+///
+/// Everything others read about a player as a transmitter.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Beacon {
+    pub(crate) uuid: Uuid,
+    pub(crate) dim: DimId,
+    pub(crate) position: Vec3,
+    /// `WAYPOINT_TRANSMIT_RANGE` 的当前值。
+    pub(crate) transmit_range: f64,
+    /// 在官方的 `waypoints` 集合里：发射距离大于 0，而且接收距离也大于 0
+    /// （官方 `removePlayer` 会连带 `untrackWaypoint`）。
+    ///
+    /// In vanilla's `waypoints` set: transmit range above 0 and receive range
+    /// above 0 too (vanilla `removePlayer` also untracks the player).
+    pub(crate) transmitting: bool,
+    pub(crate) spectator: bool,
+    /// 官方 `firstTick` 已经过去（`makeWaypointConnectionWith` 在第一刻之前一律不连）。
+    ///
+    /// Vanilla `firstTick` is over (`makeWaypointConnectionWith` refuses before
+    /// the first tick).
+    pub(crate) ready: bool,
+    pub(crate) icon: Icon,
+}
+
+impl Beacon {
+    fn block(&self) -> BlockPos {
+        BlockPos::containing(self.position)
+    }
+
+    fn chunk(&self) -> ChunkPos {
+        self.block().chunk()
+    }
+}
+
+/// 发射方变化的分量。
+///
+/// How loud a transmitter's change is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    None,
+    Quiet,
+    Loud,
+}
+
+fn classify(old: Option<&Beacon>, new: &Beacon) -> Change {
+    let Some(old) = old else {
+        return Change::Loud;
+    };
+    if old == new {
+        return Change::None;
+    }
+    let loud = old.dim != new.dim
+        || old.position != new.position
+        || old.transmit_range.to_bits() != new.transmit_range.to_bits()
+        || old.transmitting != new.transmitting
+        || old.icon != new.icon
+        || (old.ready && !new.ready)
+        || old.uuid != new.uuid;
+    if loud { Change::Loud } else { Change::Quiet }
+}
+
+/// 岛交给主控的一条：这名玩家作为发射方的新状态。
+///
+/// One entry an island hands the master: a player's new transmitter state.
+#[derive(Debug, Clone)]
+pub(crate) struct Report {
+    id: PlayerId,
+    beacon: Beacon,
+    loud: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    id: PlayerId,
+    /// 最后一次响亮变化时板的戳。
+    ///
+    /// The board stamp of the last loud change.
+    version: u64,
+    /// `None` 是墓碑：这名玩家离开了。
+    ///
+    /// `None` is a tombstone: the player left.
+    beacon: Option<Beacon>,
+    /// 变成墓碑的主控刻。
+    ///
+    /// The master tick the entry became a tombstone.
+    gone_at: u64,
+}
+
+/// 全服的发射方表（官方每个 `ServerLevel` 一份 `ServerWaypointManager`；这里一张表，
+/// 条目带维度）。权威的一份在 `Global` 上，岛读快照里的那一份（写时复制）。
+///
+/// The server's transmitter table (vanilla keeps one `ServerWaypointManager` per
+/// `ServerLevel`; here one table whose entries carry the dimension). The
+/// authoritative copy lives on `Global`; islands read the snapshot's (copy on write).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WaypointBoard {
+    /// 每有一批响亮的变化加一。
+    ///
+    /// Bumped once per batch with a loud change.
+    stamp: u64,
+    /// 按玩家编号升序。
+    ///
+    /// Sorted by player id.
+    entries: Vec<Entry>,
+}
+
+impl WaypointBoard {
+    fn find(&self, id: PlayerId) -> Result<usize, usize> {
+        self.entries.binary_search_by_key(&id, |entry| entry.id)
+    }
+
+    /// 主控收下一个岛的报告（交回时）。`now` 是主控刻，用来清旧墓碑。
+    ///
+    /// The master takes an island's report at hand-back. `now` is the master
+    /// tick, used to clear old tombstones.
+    pub(crate) fn apply(&mut self, reports: Vec<Report>, now: u64) {
+        // 新来的（或者从墓碑回来的）一律算响亮。
+        // A newcomer (or one back from a tombstone) is always loud.
+        let live = |board: &Self, id: PlayerId| {
+            board
+                .find(id)
+                .is_ok_and(|index| board.entries[index].beacon.is_some())
+        };
+        if reports
+            .iter()
+            .any(|report| report.loud || !live(self, report.id))
+        {
+            self.stamp += 1;
+        }
+        for report in reports {
+            let version = self.stamp;
+            match self.find(report.id) {
+                Ok(index) => {
+                    let entry = &mut self.entries[index];
+                    if report.loud || entry.beacon.is_none() {
+                        entry.version = version;
+                    }
+                    entry.beacon = Some(report.beacon);
+                }
+                Err(index) => self.entries.insert(
+                    index,
+                    Entry {
+                        id: report.id,
+                        version,
+                        beacon: Some(report.beacon),
+                        gone_at: 0,
+                    },
+                ),
+            }
+        }
+        self.purge(now);
+    }
+
+    /// 玩家离开了（下线、去看片尾）：条目变墓碑，接收方据此断开。
+    ///
+    /// A player left (disconnected, went to the credits): the entry becomes a
+    /// tombstone and receivers disconnect from it.
+    pub(crate) fn remove(&mut self, id: PlayerId, now: u64) {
+        if let Ok(index) = self.find(id)
+            && self.entries[index].beacon.is_some()
+        {
+            self.stamp += 1;
+            let entry = &mut self.entries[index];
+            entry.version = self.stamp;
+            entry.beacon = None;
+            entry.gone_at = now;
+        }
+        self.purge(now);
+    }
+
+    fn purge(&mut self, now: u64) {
+        self.entries.retain(|entry| {
+            entry.beacon.is_some() || now.saturating_sub(entry.gone_at) < TOMBSTONE_TICKS
+        });
+    }
+
+    /// 这名玩家现在的发射方状态（墓碑和不在表里都是 `None`）。
+    ///
+    /// This player's current transmitter state (`None` for a tombstone or absence).
+    #[cfg(test)]
+    fn beacon(&self, id: PlayerId) -> Option<&Beacon> {
+        self.find(id)
+            .ok()
+            .and_then(|index| self.entries[index].beacon.as_ref())
+    }
+}
+
+/// 一条连接：官方 `EntityBlockConnection` / `EntityChunkConnection` /
+/// `EntityAzimuthConnection`，连同建立时的图标和发射方的 UUID（断开时要用）。
+///
+/// One connection: official `EntityBlockConnection`, `EntityChunkConnection` or
+/// `EntityAzimuthConnection`, with the icon it was made with and the
+/// transmitter's UUID (needed to disconnect).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Connection {
+    uuid: Uuid,
+    icon: Icon,
+    kind: Kind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Block(BlockPos),
+    Chunk(ChunkPos),
+    Azimuth(f32),
+}
+
+impl Connection {
+    fn shape(&self) -> WaypointShape {
+        match self.kind {
+            Kind::Block(pos) => WaypointShape::Vec3i {
+                x: pos.x,
+                y: pos.y,
+                z: pos.z,
+            },
+            Kind::Chunk(pos) => WaypointShape::Chunk { x: pos.x, z: pos.z },
+            Kind::Azimuth(angle) => WaypointShape::Azimuth(angle),
+        }
+    }
+
+    fn packet(&self, operation: WaypointOperation) -> TrackedWaypoint<'_> {
+        TrackedWaypoint {
+            operation,
+            id: WaypointId::Uuid(self.uuid),
+            icon: self.icon.packet(),
+            shape: self.shape(),
+        }
+    }
+}
+
+/// 接收方这一刻的活数据（只在他所在的岛上有）。
+///
+/// The receiver's live state this tick (only on the island holding them).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Receiver {
+    id: PlayerId,
+    dim: DimId,
+    position: Vec3,
+    view: Option<ChunkView>,
+    receive_range: f64,
+    spectator: bool,
+}
+
+impl Receiver {
+    fn of(player: &Player) -> Self {
+        Self {
+            id: player.id,
+            dim: player.dim,
+            position: player.position(),
+            view: player.chunks.view(),
+            receive_range: player.attributes.value(attribute::WAYPOINT_RECEIVE_RANGE),
+            spectator: player.game_mode == GameMode::Spectator,
+        }
+    }
+
+    /// 官方 `ServerPlayer.isReceivingWaypoints`。
+    fn receiving(&self) -> bool {
+        self.receive_range > 0.0
+    }
+
+    /// 官方 `WaypointTransmitter.isChunkVisible`：`ChunkTrackingView.isInViewDistance`，
+    /// 还没有视图时（`ChunkTrackingView.EMPTY`）一律看不见。
+    ///
+    /// Official `WaypointTransmitter.isChunkVisible`; with no view yet
+    /// (`ChunkTrackingView.EMPTY`) nothing is visible.
+    fn sees_chunk(&self, chunk: ChunkPos) -> bool {
+        self.view
+            .is_some_and(|view| view.is_in_view_distance(chunk))
+    }
+
+    /// 接收方的哪些变化要和全部发射方重算（官方 `updatePlayer` 的触发点：位置、
+    /// `ServerChunkCache.move` 之后的视图、接收距离、换维度）。
+    ///
+    /// The receiver changes that re-evaluate every transmitter (vanilla's
+    /// `updatePlayer` triggers: position, the view after `ServerChunkCache.move`,
+    /// the receive range, a dimension change).
+    fn key(&self) -> ReceiverKey {
+        ReceiverKey {
+            dim: self.dim,
+            position: self.position,
+            view: self.view,
+            receive_range: self.receive_range,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ReceiverKey {
+    dim: DimId,
+    position: Vec3,
+    view: Option<ChunkView>,
+    receive_range: f64,
+}
+
+/// 官方 `Entity.distanceTo`：三轴差先转 f32 再开方。
+///
+/// Official `Entity.distanceTo`: each axis delta narrowed to f32, then the root.
+fn distance(source: Vec3, receiver: Vec3) -> f32 {
+    let dx = (source.x - receiver.x) as f32;
+    let dy = (source.y - receiver.y) as f32;
+    let dz = (source.z - receiver.z) as f32;
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// 官方 `WaypointTransmitter.doesSourceIgnoreReceiver`。玩家不能骑在玩家身上，
+/// `hasIndirectPassenger` 恒假。
+///
+/// Official `WaypointTransmitter.doesSourceIgnoreReceiver`. A player cannot ride a
+/// player, so `hasIndirectPassenger` is always false.
+fn ignores(source: &Beacon, receiver: &Receiver) -> bool {
+    if receiver.spectator {
+        return false;
+    }
+    if source.spectator {
+        return true;
+    }
+    let range = source.transmit_range.min(receiver.receive_range);
+    f64::from(distance(source.position, receiver.position)) >= range
+}
+
+/// 官方 `WaypointTransmitter.isReallyFar`。
+fn really_far(source: &Beacon, receiver: &Receiver) -> bool {
+    distance(source.position, receiver.position) > REALLY_FAR_DISTANCE
+}
+
+/// 官方 `EntityAzimuthConnection` 的角度：`(receiver - source).rotateClockwise90()` 的
+/// `Mth.atan2(z, x)`，转 float。`rotateClockwise90` 是 `(-z, y, x)`。
+///
+/// The angle of official `EntityAzimuthConnection`: `Mth.atan2(z, x)` of
+/// `(receiver - source).rotateClockwise90()`, as a float; the rotation is `(-z, y, x)`.
+fn azimuth(source: &Beacon, receiver: &Receiver) -> f32 {
+    let dx = receiver.position.x - source.position.x;
+    let dz = receiver.position.z - source.position.z;
+    mc_bamboo_core::mth::atan2(dx, -dz) as f32
+}
+
+/// 官方 `LivingEntity.makeWaypointConnectionWith`（就绪、不是自己已经在调用方查过）。
+///
+/// Official `LivingEntity.makeWaypointConnectionWith` (readiness and self were
+/// checked by the caller).
+fn make(source: &Beacon, receiver: &Receiver) -> Option<Connection> {
+    if ignores(source, receiver) {
+        return None;
+    }
+    let kind = if really_far(source, receiver) {
+        Kind::Azimuth(azimuth(source, receiver))
+    } else if !receiver.sees_chunk(source.chunk()) {
+        Kind::Chunk(source.chunk())
+    } else {
+        Kind::Block(source.block())
+    };
+    Some(Connection {
+        uuid: source.uuid,
+        icon: source.icon.clone(),
+        kind,
+    })
+}
+
+fn manhattan(a: BlockPos, b: BlockPos) -> i64 {
+    (i64::from(a.x) - i64::from(b.x)).abs()
+        + (i64::from(a.y) - i64::from(b.y)).abs()
+        + (i64::from(a.z) - i64::from(b.z)).abs()
+}
+
+fn chessboard(a: ChunkPos, b: ChunkPos) -> i64 {
+    (i64::from(a.x) - i64::from(b.x))
+        .abs()
+        .max((i64::from(a.z) - i64::from(b.z)).abs())
+}
+
+/// 三种连接的 `isBroken`。
+///
+/// The three connections' `isBroken`.
+fn is_broken(connection: &Connection, source: &Beacon, receiver: &Receiver) -> bool {
+    match connection.kind {
+        Kind::Block(last) => manhattan(last, source.block()) > 1 || ignores(source, receiver),
+        Kind::Chunk(last) => {
+            chessboard(last, source.chunk()) > 1
+                || ignores(source, receiver)
+                || receiver.sees_chunk(last)
+        }
+        Kind::Azimuth(_) => {
+            ignores(source, receiver)
+                || receiver.sees_chunk(source.chunk())
+                || !really_far(source, receiver)
+        }
+    }
+}
+
+/// 三种连接的 `update`：要发 UPDATE 时返回新的状态。
+///
+/// The three connections' `update`: the new state when an UPDATE is due.
+fn updated(connection: &Connection, source: &Beacon, receiver: &Receiver) -> Option<Kind> {
+    match connection.kind {
+        Kind::Block(last) => {
+            let now = source.block();
+            (manhattan(now, last) > 0).then_some(Kind::Block(now))
+        }
+        Kind::Chunk(last) => {
+            let now = source.chunk();
+            (chessboard(now, last) > 0).then_some(Kind::Chunk(now))
+        }
+        Kind::Azimuth(last) => {
+            let now = azimuth(source, receiver);
+            ((now - last).abs() > AZIMUTH_STEP).then_some(Kind::Azimuth(now))
+        }
+    }
+}
+
+/// 一对（接收方，发射方）评估之后要做的事。
+///
+/// What evaluating one (receiver, transmitter) pair asks for.
+#[derive(Debug, Clone, PartialEq)]
+enum Step {
+    Keep,
+    /// `connect()`：发 TRACK，记下新连接。
+    Track(Connection),
+    /// `update()`：发 UPDATE，连接换成新状态。
+    Update(Connection),
+    /// `disconnect()`：发 UNTRACK，删掉连接。
+    Untrack,
+}
+
+/// 官方 `createConnection` / `updateConnection`，加上「发射方不在集合里、换了维度、走了、
+/// 没就绪，接收方不收」时的 `untrackWaypoint` / `removePlayer`。规则开关由调用方管。
+///
+/// Official `createConnection` / `updateConnection`, plus the `untrackWaypoint` /
+/// `removePlayer` cases (transmitter not in the set, other dimension, gone, not
+/// ready; receiver not receiving). The game rule is the caller's business.
+fn step(existing: Option<&Connection>, source: Option<&Beacon>, receiver: &Receiver) -> Step {
+    let eligible = source.filter(|source| {
+        source.transmitting && source.ready && source.dim == receiver.dim && receiver.receiving()
+    });
+    let Some(source) = eligible else {
+        return if existing.is_some() {
+            Step::Untrack
+        } else {
+            Step::Keep
+        };
+    };
+    match existing {
+        // `remakeConnections`：队伍颜色变了，图标跟着变，重连。
+        // `remakeConnections`: the team colour changed the icon, so reconnect.
+        Some(connection)
+            if connection.icon == source.icon && !is_broken(connection, source, receiver) =>
+        {
+            match updated(connection, source, receiver) {
+                Some(kind) => Step::Update(Connection {
+                    kind,
+                    ..connection.clone()
+                }),
+                None => Step::Keep,
+            }
+        }
+        Some(_) => match make(source, receiver) {
+            Some(connection) => Step::Track(connection),
+            None => Step::Untrack,
+        },
+        None => match make(source, receiver) {
+            Some(connection) => Step::Track(connection),
+            None => Step::Keep,
+        },
+    }
+}
+
+/// 一名玩家的定位栏状态，跟着玩家在岛之间搬。
+///
+/// A player's locator bar state; it moves with the player between islands.
+#[derive(Debug, Default)]
+pub(crate) struct WaypointState {
+    /// 读档时的 `locator_bar_icon`（没有队伍颜色）。
+    ///
+    /// The `locator_bar_icon` loaded from the save (without the team colour).
+    pub(crate) icon: Icon,
+    /// 作为发射方最后一次报给主控的状态。
+    ///
+    /// The transmitter state last reported to the master.
+    reported: Option<Beacon>,
+    /// 作为接收方的连接，按发射方编号。
+    ///
+    /// The receiver's connections, by transmitter.
+    connections: BTreeMap<PlayerId, Connection>,
+    /// 上次全量重算时的接收方状态。
+    ///
+    /// The receiver state at the last full pass.
+    last: Option<ReceiverKey>,
+    /// 处理到的板的戳。
+    ///
+    /// The board stamp processed up to.
+    seen: u64,
+    /// 上次看到的 `locator_bar` 规则。
+    ///
+    /// The `locator_bar` rule as last seen.
+    enabled: bool,
+    /// 这一刻刚重生（就绪从真变假）：官方旧的 `ServerPlayer` 被 `removePlayer`、新的被
+    /// `addPlayer`，所以全部断开再重连。
+    ///
+    /// Respawned this tick (ready went from true to false): vanilla runs
+    /// `removePlayer` on the old `ServerPlayer` and `addPlayer` on the new one,
+    /// so everything disconnects and reconnects.
+    respawned: bool,
+}
+
+impl WaypointState {
+    /// 断开这名玩家作为接收方的全部连接，每条发一个 UNTRACK（官方 `breakAllConnections` /
+    /// `removePlayer` 的那一行）。
+    ///
+    /// Disconnect every connection of this receiver with one UNTRACK each (a
+    /// row of vanilla `breakAllConnections` / `removePlayer`).
+    fn disconnect_all(&mut self, links: &mut Links, id: PlayerId) {
+        for (_, connection) in std::mem::take(&mut self.connections) {
+            links.send(id, &TrackedWaypoint::untrack(connection.uuid));
+        }
+    }
+
+    /// 玩家离开所在的维度去看片尾（官方 `removePlayer`）：自己的连接全部断开；作为发射方由
+    /// 主控从板上拿掉，所以回来时重报一次、和全部发射方重算。
+    ///
+    /// The player leaves the level for the credits (vanilla `removePlayer`):
+    /// every own connection is dropped; the master takes the transmitter off the
+    /// board, so on return it is reported again and every transmitter re-evaluated.
+    pub(crate) fn leave(&mut self, links: &mut Links, id: PlayerId) {
+        self.disconnect_all(links, id);
+        self.reported = None;
+        self.last = None;
+    }
+
+    /// 测试用：这名玩家作为接收方连着哪些发射方。
+    #[cfg(test)]
+    pub(crate) fn connected(&self) -> Vec<PlayerId> {
+        self.connections.keys().copied().collect()
+    }
+}
+
+/// 这名玩家现在作为发射方的状态。
+///
+/// The player's current transmitter state.
+fn beacon_of(player: &Player, scoreboard: &Scoreboard, teams: bool) -> Beacon {
+    let transmit_range = player.attributes.value(attribute::WAYPOINT_TRANSMIT_RANGE);
+    let receive_range = player.attributes.value(attribute::WAYPOINT_RECEIVE_RANGE);
+    let base = &player.waypoints.icon;
+    let color = base.color.or_else(|| {
+        if teams {
+            scoreboard.team_color_of(&player.name).map(team_rgb)
+        } else {
+            None
+        }
+    });
+    Beacon {
+        uuid: player.uuid,
+        dim: player.dim,
+        position: player.position(),
+        transmit_range,
+        transmitting: transmit_range > 0.0 && receive_range > 0.0,
+        spectator: player.game_mode == GameMode::Spectator,
+        // 官方 `firstTick` 在实体第一次 tick 完才清；进服那一刻玩家段已经数过一次。
+        // Vanilla clears `firstTick` after the entity's first tick; the join
+        // tick's player segment has already counted one.
+        ready: player.entity_ticks >= 2,
+        icon: Icon {
+            style: base.style.clone(),
+            color,
+        },
+    }
+}
+
+fn apply(
+    connections: &mut BTreeMap<PlayerId, Connection>,
+    links: &mut Links,
+    receiver: PlayerId,
+    transmitter: PlayerId,
+    step: Step,
+) {
+    match step {
+        Step::Keep => {}
+        Step::Track(connection) => {
+            links.send(receiver, &connection.packet(WaypointOperation::Track));
+            connections.insert(transmitter, connection);
+        }
+        Step::Update(connection) => {
+            links.send(receiver, &connection.packet(WaypointOperation::Update));
+            connections.insert(transmitter, connection);
+        }
+        Step::Untrack => {
+            if let Some(connection) = connections.remove(&transmitter) {
+                links.send(receiver, &TrackedWaypoint::untrack(connection.uuid));
+            }
+        }
+    }
+}
+
+fn evaluate(
+    connections: &mut BTreeMap<PlayerId, Connection>,
+    links: &mut Links,
+    receiver: &Receiver,
+    transmitter: PlayerId,
+    source: Option<&Beacon>,
+) {
+    if transmitter == receiver.id {
+        return;
+    }
+    let decided = step(connections.get(&transmitter), source, receiver);
+    apply(connections, links, receiver.id, transmitter, decided);
+}
+
+/// 岛每刻在玩家段跑一次：算本岛玩家的发射方状态、把变化记进 `reports`（交回时主控并进板），
+/// 再按板更新本岛每名接收方的连接。
+///
+/// 发射方一律从板上读，本岛的也一样：发射方的变化下一刻才到接收方，不论两人在不在同一个岛上，
+/// 所以多岛和单岛发出的包逐字节相同（玩家感觉不到这一刻）。
+///
+/// Runs once per island tick in the player segment: compute the island's
+/// transmitter states, record the changes in `reports` (folded into the board
+/// at hand-back), then update every local receiver against the board.
+/// Transmitters are always read from the board, the island's own included: a
+/// transmitter's change reaches receivers next tick whether or not they share an
+/// island, so several islands send exactly the bytes one island would (a tick
+/// nobody can notice).
+pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
+    let Region {
+        players,
+        links,
+        global,
+        ..
+    } = region;
+    let enabled = global.rules.bool(gamerules::LOCATOR_BAR);
+    let board = &global.waypoints;
+    let scoreboard = &global.scoreboard;
+    let teams = scoreboard.team_count() > 0;
+    // 第一遍：发射方的变化，和接收方这一刻有没有事。
+    // First pass: transmitter changes, and whether any receiver has work.
+    let mut busy = false;
+    for player in players.values_mut() {
+        let beacon = beacon_of(player, scoreboard, teams);
+        let change = classify(player.waypoints.reported.as_ref(), &beacon);
+        if change != Change::None {
+            player.waypoints.respawned |= player
+                .waypoints
+                .reported
+                .as_ref()
+                .is_some_and(|old| old.ready && !beacon.ready);
+            reports.push(Report {
+                id: player.id,
+                beacon: beacon.clone(),
+                loud: change == Change::Loud,
+            });
+            player.waypoints.reported = Some(beacon);
+        }
+        let state = &player.waypoints;
+        busy |= state.enabled != enabled
+            || (enabled
+                && (board.stamp > state.seen
+                    || state.respawned
+                    || state.last != Some(Receiver::of(player).key())));
+    }
+    if !busy {
+        return;
+    }
+    let since = players
+        .values()
+        .map(|player| player.waypoints.seen)
+        .min()
+        .unwrap_or(board.stamp);
+    let changed: Vec<&Entry> = if board.stamp > since {
+        board
+            .entries
+            .iter()
+            .filter(|entry| entry.version > since)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // 第二遍：每名接收方。
+    // Second pass: every receiver.
+    for player in players.values_mut() {
+        let receiver = Receiver::of(player);
+        let state = &mut player.waypoints;
+        if !enabled {
+            state.respawned = false;
+            // 官方 `breakAllConnections`：规则关掉的那一刻全部断开。
+            // Vanilla `breakAllConnections`: everything disconnects when the rule goes off.
+            if state.enabled {
+                state.disconnect_all(links, receiver.id);
+                state.enabled = false;
+            }
+            state.seen = board.stamp;
+            continue;
+        }
+        let key = receiver.key();
+        if std::mem::take(&mut state.respawned) {
+            state.disconnect_all(links, receiver.id);
+            state.last = None;
+        }
+        // 规则刚打开（官方对每名玩家 `updatePlayer`）、刚重生（`addPlayer`）或者自己动了：
+        // 和全部发射方重算。
+        // The rule just came on (vanilla runs `updatePlayer` for everyone), the
+        // receiver respawned (`addPlayer`) or moved: re-evaluate every transmitter.
+        let full = !state.enabled || state.last != Some(key);
+        state.enabled = true;
+        state.last = Some(key);
+        if full {
+            full_pass(&mut state.connections, links, &receiver, board);
+        } else {
+            for entry in &changed {
+                if entry.version > state.seen {
+                    evaluate(
+                        &mut state.connections,
+                        links,
+                        &receiver,
+                        entry.id,
+                        entry.beacon.as_ref(),
+                    );
+                }
+            }
+        }
+        state.seen = board.stamp;
+    }
+}
+
+/// 官方 `updatePlayer`：接收方和板上全部发射方重算一遍；连着、板上却已经没有的发射方（墓碑
+/// 已经清掉）也断开。
+///
+/// Vanilla `updatePlayer`: the receiver against every transmitter on the board;
+/// a connected transmitter no longer on it (its tombstone already cleared) is
+/// disconnected too.
+fn full_pass(
+    connections: &mut BTreeMap<PlayerId, Connection>,
+    links: &mut Links,
+    receiver: &Receiver,
+    board: &WaypointBoard,
+) {
+    for entry in &board.entries {
+        evaluate(
+            connections,
+            links,
+            receiver,
+            entry.id,
+            entry.beacon.as_ref(),
+        );
+    }
+    let stale: Vec<PlayerId> = connections
+        .keys()
+        .copied()
+        .filter(|id| board.find(*id).is_err())
+        .collect();
+    for id in stale {
+        evaluate(connections, links, receiver, id, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RECEIVER: PlayerId = PlayerId(1);
+
+    fn beacon(x: f64, y: f64, z: f64) -> Beacon {
+        Beacon {
+            uuid: Uuid::from_u128(7),
+            dim: DimId::Overworld,
+            position: Vec3::new(x, y, z),
+            transmit_range: 6.0e7,
+            transmitting: true,
+            spectator: false,
+            ready: true,
+            icon: Icon::default(),
+        }
+    }
+
+    fn receiver_at(x: f64, z: f64, view_distance: i32) -> Receiver {
+        let position = Vec3::new(x, 64.0, z);
+        Receiver {
+            id: RECEIVER,
+            dim: DimId::Overworld,
+            position,
+            view: Some(ChunkView {
+                center: BlockPos::containing(position).chunk(),
+                view_distance,
+            }),
+            receive_range: 6.0e7,
+            spectator: false,
+        }
+    }
+
+    fn connected(step: Step) -> Connection {
+        match step {
+            Step::Track(connection) | Step::Update(connection) => connection,
+            other => panic!("expected a connection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_shape_follows_view_and_distance() {
+        let receiver = receiver_at(0.5, 0.5, 4);
+        // 视野里：方块坐标。
+        let near = connected(step(None, Some(&beacon(20.7, 64.0, -3.2)), &receiver));
+        assert_eq!(near.kind, Kind::Block(BlockPos::new(20, 64, -4)));
+        // 视野外、332 格以内：区块。
+        let middle = connected(step(None, Some(&beacon(200.0, 64.0, 0.0)), &receiver));
+        assert_eq!(middle.kind, Kind::Chunk(ChunkPos::new(12, 0)));
+        // 332 格以外：方位角，(receiver - source) 转 90 度后的 atan2。
+        let far = connected(step(None, Some(&beacon(0.5, 64.0, 400.5)), &receiver));
+        let Kind::Azimuth(angle) = far.kind else {
+            panic!("expected an azimuth, got {:?}", far.kind);
+        };
+        // receiver - source = (0, 0, -400)，转 90 度是 (400, 0, 0)，atan2(0, 400) = 0。
+        assert_eq!(angle, 0.0);
+        let east = connected(step(None, Some(&beacon(400.5, 64.0, 0.5)), &receiver));
+        // (-400, 0, 0) 转 90 度是 (0, 0, -400)：atan2(-400, 0) = -π/2。
+        assert_eq!(
+            east.kind,
+            Kind::Azimuth(mc_bamboo_core::mth::atan2(-400.0, -0.0) as f32)
+        );
+        // 332 正好不算远（`> 332.0f`）。
+        let edge = connected(step(None, Some(&beacon(332.5, 64.0, 0.5)), &receiver));
+        assert!(matches!(edge.kind, Kind::Chunk(_)));
+    }
+
+    #[test]
+    fn block_connections_update_and_break_like_vanilla() {
+        let receiver = receiver_at(0.5, 0.5, 8);
+        let source = beacon(5.5, 64.0, 5.5);
+        let connection = connected(step(None, Some(&source), &receiver));
+        // 没动：什么都不发。
+        assert_eq!(
+            step(Some(&connection), Some(&source), &receiver),
+            Step::Keep
+        );
+        // 走一格：UPDATE。
+        let moved = beacon(6.5, 64.0, 5.5);
+        assert_eq!(
+            step(Some(&connection), Some(&moved), &receiver),
+            Step::Update(Connection {
+                kind: Kind::Block(BlockPos::new(6, 64, 5)),
+                ..connection.clone()
+            })
+        );
+        // 一刻里斜着走（曼哈顿距离 2）：连接坏掉，重建成新的 TRACK。
+        let jumped = beacon(6.5, 64.0, 6.5);
+        assert!(matches!(
+            step(Some(&connection), Some(&jumped), &receiver),
+            Step::Track(_)
+        ));
+        // 已经是方块连接的，慢慢走出视野也不换形态（只看曼哈顿距离）。
+        let far_slow = beacon(300.5, 64.0, 0.5);
+        let walking = Connection {
+            kind: Kind::Block(BlockPos::new(299, 64, 0)),
+            ..connection.clone()
+        };
+        assert!(matches!(
+            step(Some(&walking), Some(&far_slow), &receiver),
+            Step::Update(Connection {
+                kind: Kind::Block(_),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn chunk_and_azimuth_connections_rebuild_when_they_should() {
+        let receiver = receiver_at(0.5, 0.5, 4);
+        let chunk = connected(step(None, Some(&beacon(200.0, 64.0, 0.0)), &receiver));
+        // 走进视野：区块连接坏掉，重建成方块连接。
+        let close = receiver_at(150.0, 0.5, 4);
+        let rebuilt = connected(step(Some(&chunk), Some(&beacon(200.0, 64.0, 0.0)), &close));
+        assert!(matches!(rebuilt.kind, Kind::Block(_)));
+        // 发射方跨一个区块：UPDATE。
+        assert!(matches!(
+            step(Some(&chunk), Some(&beacon(216.0, 64.0, 0.0)), &receiver),
+            Step::Update(Connection {
+                kind: Kind::Chunk(ChunkPos { x: 13, z: 0 }),
+                ..
+            })
+        ));
+        // 方位角：角度变化不到半度不发，超过才发。
+        let far = connected(step(None, Some(&beacon(0.5, 64.0, 1000.5)), &receiver));
+        assert_eq!(
+            step(Some(&far), Some(&beacon(1.5, 64.0, 1000.5)), &receiver),
+            Step::Keep
+        );
+        assert!(matches!(
+            step(Some(&far), Some(&beacon(20.5, 64.0, 1000.5)), &receiver),
+            Step::Update(_)
+        ));
+        // 走回 332 格以内：方位角连接坏掉，重建成区块连接。
+        assert!(matches!(
+            step(Some(&far), Some(&beacon(0.5, 64.0, 300.5)), &receiver),
+            Step::Track(Connection {
+                kind: Kind::Chunk(_),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn hiding_ranges_spectators_and_dimensions_disconnect() {
+        let receiver = receiver_at(0.5, 0.5, 8);
+        let source = beacon(5.5, 64.0, 5.5);
+        let connection = connected(step(None, Some(&source), &receiver));
+        // 潜行 / 隐身：发射距离 0，不在集合里，UNTRACK。
+        let hidden = Beacon {
+            transmit_range: 0.0,
+            transmitting: false,
+            ..source.clone()
+        };
+        assert_eq!(
+            step(Some(&connection), Some(&hidden), &receiver),
+            Step::Untrack
+        );
+        assert_eq!(step(None, Some(&hidden), &receiver), Step::Keep);
+        // 距离超过两边的较小值：断开。
+        let short = Beacon {
+            transmit_range: 5.0,
+            ..source.clone()
+        };
+        assert_eq!(
+            step(Some(&connection), Some(&short), &receiver),
+            Step::Untrack
+        );
+        // 发射方是旁观者：看不见；接收方是旁观者：谁都看得见，距离也不管。
+        let spectating = Beacon {
+            spectator: true,
+            ..source.clone()
+        };
+        assert_eq!(step(None, Some(&spectating), &receiver), Step::Keep);
+        let watcher = Receiver {
+            spectator: true,
+            ..receiver
+        };
+        assert!(matches!(
+            step(None, Some(&spectating), &watcher),
+            Step::Track(_)
+        ));
+        assert!(matches!(step(None, Some(&short), &watcher), Step::Track(_)));
+        // 别的维度、没就绪、走了：断开。
+        let nether = Beacon {
+            dim: DimId::Nether,
+            ..source.clone()
+        };
+        assert_eq!(
+            step(Some(&connection), Some(&nether), &receiver),
+            Step::Untrack
+        );
+        let fresh = Beacon {
+            ready: false,
+            ..source.clone()
+        };
+        assert_eq!(step(None, Some(&fresh), &receiver), Step::Keep);
+        assert_eq!(step(Some(&connection), None, &receiver), Step::Untrack);
+        // 接收方不收：断开。
+        let deaf = Receiver {
+            receive_range: 0.0,
+            ..receiver
+        };
+        assert_eq!(step(Some(&connection), Some(&source), &deaf), Step::Untrack);
+    }
+
+    #[test]
+    fn a_new_team_colour_reconnects_with_the_new_icon() {
+        let receiver = receiver_at(0.5, 0.5, 8);
+        let source = beacon(5.5, 64.0, 5.5);
+        let connection = connected(step(None, Some(&source), &receiver));
+        let red = Beacon {
+            icon: Icon {
+                style: None,
+                color: Some(team_rgb(12)),
+            },
+            ..source
+        };
+        let remade = connected(step(Some(&connection), Some(&red), &receiver));
+        assert_eq!(remade.icon.color, Some(0xff_5555));
+        assert_eq!(team_rgb(0), 0xff30_3030_u32 as i32);
+    }
+
+    #[test]
+    fn spectator_and_first_tick_are_quiet_changes() {
+        let source = beacon(5.5, 64.0, 5.5);
+        assert_eq!(classify(None, &source), Change::Loud);
+        assert_eq!(classify(Some(&source), &source), Change::None);
+        let spectating = Beacon {
+            spectator: true,
+            ..source.clone()
+        };
+        assert_eq!(classify(Some(&source), &spectating), Change::Quiet);
+        let fresh = Beacon {
+            ready: false,
+            ..source.clone()
+        };
+        assert_eq!(classify(Some(&fresh), &source), Change::Quiet);
+        assert_eq!(classify(Some(&source), &fresh), Change::Loud);
+        let moved = beacon(5.5, 65.0, 5.5);
+        assert_eq!(classify(Some(&source), &moved), Change::Loud);
+    }
+
+    #[test]
+    fn the_board_versions_loud_changes_and_keeps_tombstones_for_a_while() {
+        let mut board = WaypointBoard::default();
+        let id = PlayerId(9);
+        board.apply(
+            vec![Report {
+                id,
+                beacon: beacon(0.0, 0.0, 0.0),
+                loud: true,
+            }],
+            10,
+        );
+        assert_eq!(board.stamp, 1);
+        // 安静的变化不加戳，也不改版本。
+        board.apply(
+            vec![Report {
+                id,
+                beacon: Beacon {
+                    spectator: true,
+                    ..beacon(0.0, 0.0, 0.0)
+                },
+                loud: false,
+            }],
+            11,
+        );
+        assert_eq!(board.stamp, 1);
+        assert_eq!(board.entries[0].version, 1);
+        assert!(board.beacon(id).is_some_and(|beacon| beacon.spectator));
+        board.remove(id, 12);
+        assert_eq!(board.stamp, 2);
+        assert!(board.beacon(id).is_none());
+        assert_eq!(board.entries.len(), 1);
+        board.apply(Vec::new(), 12 + TOMBSTONE_TICKS);
+        assert!(board.entries.is_empty());
+    }
+
+    #[test]
+    fn saved_icons_read_like_the_official_codec() {
+        let compound = |entries: Vec<(&str, Tag)>| {
+            Tag::Compound(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect(),
+            )
+        };
+        let icon = read_icon(&compound(vec![
+            ("style", Tag::String("bowtie".to_owned())),
+            ("color", Tag::Int(0x12_3456)),
+        ]));
+        assert_eq!(icon.style.as_deref(), Some("minecraft:bowtie"));
+        assert_eq!(icon.color, Some(0x12_3456));
+        let floats = read_icon(&compound(vec![
+            ("style", Tag::String("minecraft:default".to_owned())),
+            (
+                "color",
+                Tag::List(vec![Tag::Float(1.0), Tag::Float(0.0), Tag::Float(0.5)]),
+            ),
+        ]));
+        assert_eq!(floats.style, None);
+        assert_eq!(floats.color, Some(0xffff_007f_u32 as i32));
+        // 没有 style 或者颜色读不出来：整份读失败，缺省图标。
+        assert_eq!(
+            read_icon(&compound(vec![("color", Tag::Int(1))])),
+            Icon::default()
+        );
+        assert_eq!(
+            read_icon(&compound(vec![
+                ("style", Tag::String("minecraft:default".to_owned())),
+                ("color", Tag::String("red".to_owned())),
+            ])),
+            Icon::default()
+        );
+    }
+}
