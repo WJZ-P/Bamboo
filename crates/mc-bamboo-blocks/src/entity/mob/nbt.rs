@@ -578,6 +578,11 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
             Tag::Compound(mob.warden.listener.write_codec()),
         );
     }
+    if mob.mob_type == MobType::EnderDragon {
+        // `EnderDragon.addAdditionalSaveData`：阶段、死亡计时、坐着受的伤。
+        // `EnderDragon.addAdditionalSaveData`: phase, death time, sitting damage.
+        super::ender_dragon::write_nbt(mob, &mut out);
+    }
     if mob.mob_type == MobType::Wither {
         // `WitherBoss.addAdditionalSaveData`：只多写一个 `Invul`。
         // `WitherBoss.addAdditionalSaveData`: writes only the `Invul` key.
@@ -1117,6 +1122,11 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
                     crate::archive::passive::read_listener_for_vibration(listener);
             }
             mob.warden.client_anger_level = mob.warden.anger.get_active_anger(None);
+        }
+        if mob.mob_type == MobType::EnderDragon {
+            // `EnderDragon.readAdditionalSaveData`：`DragonPhase` 有才设，越界当 `HOLDING_PATTERN`。
+            // `EnderDragon.readAdditionalSaveData`: `DragonPhase` only when present.
+            super::ender_dragon::read_nbt(mob, tag);
         }
         if mob.mob_type == MobType::Wither {
             // `WitherBoss.readAdditionalSaveData`：`Invul` 缺省 0。

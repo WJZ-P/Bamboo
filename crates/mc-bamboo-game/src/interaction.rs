@@ -314,6 +314,20 @@ fn local_entity_pool(threads: usize) -> LocalPool {
     })
 }
 
+/// 借用当前线程常驻的实体工作池运行纯只读并行任务（如批量区块编码）。
+/// 与实体算阶段共用同一份线程本地池，不额外起线程。
+///
+/// Borrow this thread's resident entity worker pool for pure read-only parallel
+/// work (such as batch chunk encoding), sharing the same thread-local pool with
+/// the entity compute phase without spawning extra threads.
+pub(crate) fn with_local_entity_pool<R>(
+    threads: usize,
+    f: impl FnOnce(&mc_bamboo_blocks::entity::parallel::WorkerPool) -> R,
+) -> R {
+    let pool = local_entity_pool(threads);
+    f(&pool)
+}
+
 /// 收掉这条线程自己的实体工作池，等它的线程退出。岛的 tick 线程在结束之前调它。
 ///
 /// Tear down this thread's own entity worker pool and wait for its threads.
@@ -361,6 +375,7 @@ pub(crate) fn parallel_entity_ticks(
             block_change_stamp,
             raids,
             facts: dimension,
+            dragon_fight,
             ..
         } = &mut *region;
         let player_views = crate::player::player_views(&*players, &global.scoreboard);
@@ -430,6 +445,9 @@ pub(crate) fn parallel_entity_ticks(
             scoreboard: &global.scoreboard,
             pvp: global.rules.bool(mc_bamboo_data::gamerules::PVP),
             raids: raid_views,
+            dragon_fight: dragon_fight
+                .as_deref()
+                .map(crate::dragon_fight::DragonFight::view),
         });
         let owned_pool = match pool {
             Some(_) => None,
@@ -464,6 +482,9 @@ fn send_entity_effects(
     for effect in effects {
         if let Effect::NetherPortalTransit { entity, entry } = *effect {
             crate::nether_portal::send_entity_through(region, entity, entry);
+        }
+        if let Effect::EndPortalTransit { entity } = *effect {
+            crate::end_portal::send_entity_through(region, entity);
         }
     }
     effects
@@ -666,7 +687,33 @@ pub(crate) fn on_player_action(
 pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, effects: &[Effect]) {
     for effect in effects {
         match *effect {
-            Effect::RunMinecartCommand(_) | Effect::NetherPortalTransit { .. } => {}
+            Effect::RunMinecartCommand(_)
+            | Effect::NetherPortalTransit { .. }
+            | Effect::EndPortalTransit { .. } => {}
+            Effect::EndCrystalDestroyed {
+                uid,
+                uuid,
+                pos,
+                position,
+                attacker,
+            } => {
+                crate::dragon_fight::crystal_destroyed(
+                    region,
+                    &crate::dragon_fight::CrystalDeath {
+                        uuid,
+                        uid,
+                        pos,
+                        position,
+                        attacker,
+                    },
+                );
+            }
+            Effect::EnderDragonKilled { uuid, progress } => {
+                crate::dragon_fight::dragon_killed(region, uuid, progress);
+            }
+            Effect::EnderDragonUpdated { uuid, progress } => {
+                crate::dragon_fight::dragon_updated(region, uuid, progress);
+            }
             Effect::EntityEvent { entity, event } => {
                 let packet = mc_bamboo_protocol::packet::play::EntityEvent {
                     entity_id: entity,

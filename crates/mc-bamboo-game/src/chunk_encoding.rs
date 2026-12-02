@@ -8,8 +8,8 @@ mod cache;
 
 use std::{borrow::Cow, sync::Arc};
 
-use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
-use mc_bamboo_data::heightmaps;
+use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, sign::SignContent};
+use mc_bamboo_data::{block_of_state, heightmaps, registries::block_entity_type};
 use mc_bamboo_protocol::frame::{FrameError, append_frame};
 use mc_bamboo_protocol::packet::{
     chunk::{
@@ -21,6 +21,7 @@ use mc_bamboo_protocol::packet::{
 use mc_bamboo_world::{
     MAX_LIGHT_SECTION_COUNT,
     chunk::{Chunk, HeightmapKind, Section},
+    column::ChunkColumn,
     light::{LevelLight, SectionPos},
     palette::{PaletteView, PalettedContainer},
     store::ChunkStore,
@@ -115,6 +116,36 @@ pub(crate) fn chunk_frame(
     Ok(result?)
 }
 
+/// 用调用方已经编好的包体直接组帧并放进帧缓存（并行编码超出包体缓存上限时的溢出路径）。
+///
+/// Build and cache a frame directly from an already-encoded body (overflow path
+/// when parallel encoding exceeds the body cache byte limit).
+pub(crate) fn chunk_frame_with_body(
+    cache: &mut ChunkCache,
+    store: &ChunkStore,
+    pos: ChunkPos,
+    body: &[u8],
+    profiler: &mut Profiler,
+) -> Result<Arc<SharedFrames>, ChunkFrameError> {
+    if !store.is_loaded(pos) {
+        return Err(ChunkFrameError::NotLoaded { x: pos.x, z: pos.z });
+    }
+    if let Some(frames) = cache.frame(store, pos) {
+        return Ok(frames);
+    }
+    let packet = LevelChunkWithLight {
+        x: pos.x,
+        z: pos.z,
+        body,
+    };
+    let mut raw = Vec::new();
+    profiler.start_sub(crate::profiler::SubPhase::MakeFrame);
+    let framed = append_frame(&mut raw, &packet);
+    let result = framed.map(|()| cache.insert_frame(store, pos, raw));
+    profiler.end_sub();
+    Ok(result?)
+}
+
 /// 模板区块的编码，世界刚建好时调用。
 pub(crate) fn encode_template(store: &ChunkStore) -> Vec<u8> {
     encode_chunk(store, TEMPLATE_POS)
@@ -126,6 +157,36 @@ pub(crate) fn encode_template(store: &ChunkStore) -> Vec<u8> {
 /// 以后要从别处读数据写进区块包，那里的修改也得让版本号变，不然缓存会发旧内容。
 pub(crate) fn encode_chunk(store: &ChunkStore, pos: ChunkPos) -> Vec<u8> {
     let chunk = store.chunk(pos);
+    let sky = LightSections::collect(store.light(), LightLayer::Sky, pos, ALL_SECTIONS);
+    let block = LightSections::collect(store.light(), LightLayer::Block, pos, ALL_SECTIONS);
+    encode_chunk_with_light(chunk, &sky, &block)
+}
+
+/// 直接从尚未装表的 [`ChunkColumn`] 编码区块包体（计算池预编码用）。
+/// 与装表后且 `rebind_area` 未补建光照段时的 [`encode_chunk`] 逐字节相同。
+///
+/// Encode a chunk body directly from a detached [`ChunkColumn`] (for compute-pool
+/// pre-encoding). Byte-identical to [`encode_chunk`] after insertion when
+/// `rebind_area` does not create a new light layer on this column.
+pub(crate) fn encode_chunk_column(column: &ChunkColumn) -> Vec<u8> {
+    let chunk = column.chunk();
+    let sky = LightSections::collect_column(column, LightLayer::Sky);
+    let block = LightSections::collect_column(column, LightLayer::Block);
+    encode_chunk_with_light(chunk, &sky, &block)
+}
+
+fn is_sign_state(state: u32) -> bool {
+    matches!(
+        block_of_state(state).and_then(|block| block.block_entity_type),
+        Some(block_entity_type::SIGN | block_entity_type::HANGING_SIGN)
+    )
+}
+
+fn encode_chunk_with_light(
+    chunk: &Chunk,
+    sky: &LightSections<'_>,
+    block: &LightSections<'_>,
+) -> Vec<u8> {
     let mut sections = Vec::new();
     for section in chunk.sections() {
         write_section(&mut sections, section);
@@ -141,17 +202,15 @@ pub(crate) fn encode_chunk(store: &ChunkStore, pos: ChunkPos) -> Vec<u8> {
     let block_entities: Vec<(BlockEntityInfo, Option<Vec<u8>>)> = chunk
         .block_entities()
         .map(|entity| {
-            // 表里存的是区块内坐标，查方块实体的内容要用世界坐标。
-            let local = BlockPos::new(entity.x as i32, entity.y, entity.z as i32);
-            let world = BlockPos::new(
-                pos.x * 16 + entity.x as i32,
-                entity.y,
-                pos.z * 16 + entity.z as i32,
-            );
-            let data = store
-                .sign(world)
-                .map(|content| sign::update_tag(&content))
-                .or_else(|| store.update_tag(world).map(<[u8]>::to_vec));
+            let (x, y, z) = (entity.x, entity.y, entity.z);
+            let local = BlockPos::new(entity.x as i32, y, entity.z as i32);
+            let data = match chunk.sign(x, y, z) {
+                Some(content) => Some(sign::update_tag(content)),
+                None if is_sign_state(chunk.block(x, y, z)) => {
+                    Some(sign::update_tag(&SignContent::default()))
+                }
+                None => chunk.update_tag(x, y, z).map(<[u8]>::to_vec),
+            };
             (
                 BlockEntityInfo {
                     pos: local,
@@ -170,9 +229,7 @@ pub(crate) fn encode_chunk(store: &ChunkStore, pos: ChunkPos) -> Vec<u8> {
         })
         .collect();
 
-    let sky = LightSections::collect(store.light(), LightLayer::Sky, pos, ALL_SECTIONS);
-    let block = LightSections::collect(store.light(), LightLayer::Block, pos, ALL_SECTIONS);
-    with_light_data(&sky, &block, |light| {
+    with_light_data(sky, block, |light| {
         encode_chunk_body(&heightmaps, &sections, &block_entities, light)
     })
 }
@@ -218,6 +275,35 @@ impl<'a> LightSections<'a> {
             }
             let section = SectionPos::new(pos.x, height.min_light_section() + index as i32, pos.z);
             match light.section(layer, section) {
+                None => {}
+                Some(data) if data.is_empty() => sections.empty_mask |= 1 << index,
+                Some(data) => {
+                    sections.mask |= 1 << index;
+                    sections.updates.push(data.bytes());
+                }
+            }
+        }
+        sections
+    }
+
+    /// 从尚未装表的 [`ChunkColumn`] 收集全部光照段，与 [`Self::collect`] 用 `ALL_SECTIONS`
+    /// 时的掩码和字节逐位相同。
+    ///
+    /// Collect all light sections from a detached [`ChunkColumn`], matching
+    /// [`Self::collect`] with `ALL_SECTIONS` bit for bit.
+    pub(crate) fn collect_column(column: &'a ChunkColumn, layer: LightLayer) -> Self {
+        let mut sections = Self {
+            mask: 0,
+            empty_mask: 0,
+            updates: Vec::new(),
+        };
+        if layer == LightLayer::Sky && !column.has_skylight() {
+            return sections;
+        }
+        let height = column.chunk().height();
+        for index in 0..height.light_section_count() {
+            let section = SectionPos::new(0, height.min_light_section() + index as i32, 0);
+            match column.section(layer, section) {
                 None => {}
                 Some(data) if data.is_empty() => sections.empty_mask |= 1 << index,
                 Some(data) => {
@@ -486,5 +572,45 @@ mod tests {
             &other,
             &chunk_frame(&mut cache, &store, &template_body, other_pos, &mut profiler).unwrap()
         ));
+    }
+
+    #[test]
+    fn encode_chunk_column_matches_encode_chunk_on_edited_and_low_dimensions() {
+        use mc_bamboo_data::dimension::{END, NETHER};
+        use mc_bamboo_world::{LevelHeight, chunk::Chunk};
+
+        let mut store = ChunkStore::flat();
+        let pos = ChunkPos::new(1, -2);
+        let base_x = pos.x * 16;
+        let base_z = pos.z * 16;
+        store.set_block(BlockPos::new(base_x + 2, -60, base_z + 3), blocks::STONE);
+        store.set_block(
+            BlockPos::new(base_x + 4, -59, base_z + 5),
+            blocks::GLOWSTONE,
+        );
+        store.set_block(BlockPos::new(base_x + 6, -60, base_z + 7), blocks::CHEST);
+        let blank_sign = BlockPos::new(base_x + 8, -60, base_z + 8);
+        store.set_block(blank_sign, blocks::OAK_SIGN);
+        let written_sign = BlockPos::new(base_x + 9, -60, base_z + 8);
+        store.set_block(written_sign, blocks::OAK_SIGN);
+        let mut content = SignContent::default();
+        content.front.messages[0] = "preencode".to_owned();
+        store.set_sign(written_sign, content);
+        store.finish_light_updates();
+
+        let expected = encode_chunk(&store, pos);
+        let column = store.take_column(pos).expect("光照已算完");
+        assert_eq!(encode_chunk_column(&column), expected);
+
+        for facts in [&NETHER, &END] {
+            let height = LevelHeight::of(facts);
+            let mut store = ChunkStore::new_in(Chunk::empty_in(height, 0), facts.has_skylight);
+            store.set_block(BlockPos::new(3, 64, 3), blocks::GLOWSTONE);
+            store.finish_light_updates();
+            let p = ChunkPos::new(0, 0);
+            let expected = encode_chunk(&store, p);
+            let column = store.take_column(p).expect("光照已算完");
+            assert_eq!(encode_chunk_column(&column), expected, "{}", facts.key);
+        }
     }
 }

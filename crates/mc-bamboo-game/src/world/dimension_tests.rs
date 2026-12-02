@@ -764,12 +764,13 @@ fn empty_dimension_overhead() {
     );
 }
 
-/// 在途表：登记玩家换维度（同一名玩家以新的为准）、收下离境实体、玩家下线作废；末地的
-/// 目标由末地任务解析，在那之前刻尾原样留着。
+/// 在途表：登记玩家换维度（同一名玩家以新的为准）、收下离境实体、玩家下线作废；目标维度
+/// 建不出来（无限超平坦）时离境实体刻尾原样留着，等到超时。
 ///
 /// The transit table: registering a player's dimension change (a newer
 /// request for the same player wins), taking departures and voiding on
-/// leave; end targets wait for the end task and stay at the tick tail.
+/// leave; while the target dimension cannot be built (infinite flat) a
+/// departure stays at the tick tail until it times out.
 #[test]
 fn the_transit_table_records_and_voids_requests() {
     use super::transits::Departure;
@@ -790,8 +791,13 @@ fn the_transit_table_records_and_voids_requests() {
     master.accept_departures([Departure {
         from: 0,
         rows: Vec::new(),
+        players: Vec::new(),
         to: DimId::End,
-        target: TransitTarget::EndPlatform,
+        target: TransitTarget::Exact {
+            pos: Vec3::new(100.5, 50.0, 0.5),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
         since: 0,
     }]);
     assert_eq!(
@@ -805,7 +811,7 @@ fn the_transit_table_records_and_voids_requests() {
     assert_eq!(
         server.world.master.dim_transits.departures.len(),
         1,
-        "末地的目标刻尾还不落地"
+        "目标维度建不出来时刻尾还不落地"
     );
     server.leave(&client);
     server.tick();

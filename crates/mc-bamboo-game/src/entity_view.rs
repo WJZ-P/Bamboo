@@ -84,6 +84,10 @@ pub(crate) struct ReadOnlyWorld<'a> {
     /// This island's raids copied at the start of the compute phase, in id order; the
     /// `getRaidAt` of villagers and raiders reads them.
     pub(crate) raids: Vec<mc_bamboo_blocks::entity::raid::RaidView>,
+    /// 算阶段开头的龙战快照（只有持有龙战的末地岛有）。
+    ///
+    /// The dragon fight snapshot at the start of the compute phase.
+    pub(crate) dragon_fight: Option<mc_bamboo_blocks::entity::mob::ender_dragon::FightView>,
 }
 
 impl BlockSource for ReadOnlyWorld<'_> {
@@ -315,6 +319,20 @@ impl BlockSource for ReadOnlyWorld<'_> {
         mc_bamboo_blocks::entity::raid::view_near(&self.raids, pos)
     }
 
+    fn dragon_fight(&self) -> Option<mc_bamboo_blocks::entity::mob::ender_dragon::FightView> {
+        self.dragon_fight
+    }
+
+    fn heightmap_no_leaves_y(&self, pos: BlockPos) -> i32 {
+        self.chunks
+            .column_height(
+                mc_bamboo_world::chunk::HeightmapKind::MotionBlockingNoLeaves,
+                pos.x,
+                pos.z,
+            )
+            .unwrap_or(self.chunks.height().min_y())
+    }
+
     fn precipitation_facts(&self, pos: BlockPos) -> mc_bamboo_blocks::PrecipitationFacts {
         precipitation_facts(self.biomes.biome(pos) as i32, pos, self.facts.sea_level)
     }
@@ -465,6 +483,7 @@ mod tests {
                 scoreboard: &region.global.scoreboard,
                 pvp: true,
                 raids: Vec::new(),
+                dragon_fight: None,
             };
             cells
                 .iter()
@@ -535,6 +554,7 @@ mod tests {
                 scoreboard: &region.global.scoreboard,
                 pvp: true,
                 raids,
+                dragon_fight: None,
             };
             let view = SourceView::new(world);
             cells

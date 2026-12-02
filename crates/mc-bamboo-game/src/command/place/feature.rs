@@ -15,9 +15,10 @@ use mc_bamboo_worldgen::{
     sampler::Context,
 };
 
-use crate::{inbound::PlayerId, region::Region, worldgen};
+use crate::{inbound::PlayerId, worldgen};
 
 use super::{Builder, CommandFail, GlobalPort, check_loaded, fail, position, report, snapshot};
+use crate::command::CommandWorld;
 
 /// 注册地物和可选放置坐标。
 ///
@@ -32,7 +33,7 @@ pub(super) fn register(builder: &mut Builder, place: usize) {
 
 fn place_feature(
     _: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

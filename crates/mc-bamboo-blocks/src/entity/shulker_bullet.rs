@@ -375,17 +375,30 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let movement = me.delta;
     let hit = find_hit(me, &bullet, ctx, movement);
     me.position = me.position.add(movement);
+    // `ShulkerBullet.tick`：`setPos` 之后 `applyEffectsFromBlocks()`，若本刻碰到传送门
+    // 立刻 `handlePortal()`；先放回 `kind` 才能用潜影弹自己的碰撞箱和传送门冷却。
+    // `ShulkerBullet.tick`: `applyEffectsFromBlocks()` after `setPos`, then `handlePortal()`
+    // immediately if inside a portal this tick; restore `kind` first for the bullet's own box
+    // and portal delay.
+    me.kind = EntityKind::ShulkerBullet(bullet);
+    let triggers = me.apply_effects_along(ctx.blocks(), me.old_position);
+    triggers.emit(me, ctx);
+    let transiting = me
+        .portal_process
+        .is_some_and(|process| process.inside_this_tick)
+        && me.handle_portal(ctx, crate::portal_travel::DelayKind::Projectile);
+    if transiting {
+        return;
+    }
     if let Some(hit) = hit
         && !me.removed
     {
-        me.kind = EntityKind::ShulkerBullet(bullet);
         ctx.emit(Command::ShulkerBulletHit(hit), me);
-        let Some(taken) = take(me) else {
-            return;
-        };
-        bullet = taken;
         me.removed = true;
     }
+    let Some(mut bullet) = take(me) else {
+        return;
+    };
     rotate_towards_movement(me, &mut bullet);
     if let Some(target) = target {
         let view = ctx.blocks();

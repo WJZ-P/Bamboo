@@ -185,6 +185,12 @@ mod worldgen_command_cases;
 
 #[cfg(feature = "oracle")]
 mod dimension_change_oracle;
+#[cfg(feature = "oracle")]
+mod dragon_fight_oracle;
+#[cfg(feature = "oracle")]
+mod dragon_oracle;
+#[cfg(feature = "oracle")]
+mod end_portal_oracle;
 mod extract;
 #[cfg(feature = "oracle")]
 mod feature_merge;
@@ -442,7 +448,15 @@ const DIMENSION_TYPES_ORACLE_SOURCE: &str =
     "tools/mc-bamboo-vanilla/java/DimensionTypesOracle.java";
 #[cfg(feature = "oracle")]
 const SLEEP_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/SleepOracle.java";
+#[cfg(feature = "oracle")]
 const DIMENSION_CHANGE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DimensionChangeOracle.java";
+#[cfg(feature = "oracle")]
+const DRAGON_FIGHT_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DragonFightOracle.java";
+#[cfg(feature = "oracle")]
+const DRAGON_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DragonOracle.java";
+#[cfg(feature = "oracle")]
+const END_PORTAL_SOURCE: &str = "tools/mc-bamboo-vanilla/java/EndPortalOracle.java";
+#[cfg(feature = "oracle")]
 const PORTAL_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PortalOracle.java";
 const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路径]\n      mc-bamboo-vanilla extract [java 路径]\n      mc-bamboo-vanilla gamerules <java 路径>\n      mc-bamboo-vanilla probe <地址> <端口> [java 路径]
       mc-bamboo-vanilla oracle <java 路径> [--cases N] [--seed S] [--only <方块或类名>] [--pure] [--case I] [--show N] [--show-blocked] [--rule 名字=值] [--weather clear|rain|thunder]
@@ -507,6 +521,9 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla dimension-types <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla sleep-oracle <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla dimension-change <java 路径> [--break-self-test] [--show N]
+      mc-bamboo-vanilla dragon-fight-oracle <java 路径> [--break-self-test] [--show N]
+      mc-bamboo-vanilla dragon-oracle <java 路径> [--break-self-test] [--show N] [--only 前缀]
+      mc-bamboo-vanilla end-portal-oracle <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla portal-oracle <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla world-dir <目录> <java 路径>
       mc-bamboo-vanilla world-block <目录> <x> <y> <z> <方块名> <java 路径>
@@ -626,6 +643,9 @@ fn run() -> Result<(), String> {
         ["dimension-types", java, ref options @ ..] => dimension_types_cli(java, options),
         ["sleep-oracle", java, ref options @ ..] => sleep_oracle_cli(java, options),
         ["dimension-change", java, ref options @ ..] => dimension_change_cli(java, options),
+        ["dragon-fight-oracle", java, ref options @ ..] => dragon_fight_cli(java, options),
+        ["dragon-oracle", java, ref options @ ..] => dragon_cli(java, options),
+        ["end-portal-oracle", java, ref options @ ..] => end_portal_cli(java, options),
         ["portal-oracle", java, ref options @ ..] => portal_oracle_cli(java, options),
         ["world-dir", dir, java] => world_dir_cli(dir, java),
         ["world-block", dir, x, y, z, block, java] => world_block_cli(dir, x, y, z, block, java),
@@ -1372,6 +1392,36 @@ fn dimension_change_cli(java: &str, options: &[&str]) -> Result<(), String> {
 
 #[cfg(not(feature = "oracle"))]
 fn dimension_change_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
+}
+
+#[cfg(feature = "oracle")]
+fn dragon_fight_cli(java: &str, options: &[&str]) -> Result<(), String> {
+    dragon_fight_oracle::run(official_program(java, DRAGON_FIGHT_SOURCE)?, options)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn dragon_fight_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
+}
+
+#[cfg(feature = "oracle")]
+fn dragon_cli(java: &str, options: &[&str]) -> Result<(), String> {
+    dragon_oracle::run(official_program(java, DRAGON_SOURCE)?, options)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn dragon_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
+}
+
+#[cfg(feature = "oracle")]
+fn end_portal_cli(java: &str, options: &[&str]) -> Result<(), String> {
+    end_portal_oracle::run(official_program(java, END_PORTAL_SOURCE)?, options)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn end_portal_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
     Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 

@@ -595,9 +595,13 @@ pub(crate) fn execute(
     let Ok(body) = function.instantiate(None) else {
         return;
     };
-    exec::in_context(port, region, |_, _| {
-        exec::queue_call(body, sender, Callback::EMPTY, false);
-    });
+    exec::in_context(
+        port,
+        &mut crate::command::CommandWorld::single(region),
+        |_, _| {
+            exec::queue_call(body, sender, Callback::EMPTY, false);
+        },
+    );
 }
 
 /// `PackLocationInfo.createChatLink`：方括号里的包 id，绿色（启用）或红色（没启用），

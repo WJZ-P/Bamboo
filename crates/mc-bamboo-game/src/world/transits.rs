@@ -10,7 +10,7 @@
 //!   目的地区块加载进某个岛以后放进去；网络编号不换（全进程唯一），等太久就放回源岛。
 //!
 //! 刻尾的处理放在全部岛交回、拆合之前（[`World::process_transits`]）；片尾中的玩家不在任何
-//! 岛上，他们的包由主控替他们收（[`World::credits_request`]，末地任务填）。
+//! 岛上，他们的包由主控替他们收（[`super::end_landing`]）。
 //!
 //! The cross-dimension transit table (dimension design 3.4). Players are
 //! "booked first, moved later": the island records a request, the master
@@ -24,9 +24,8 @@
 //! puts them in once that chunk is loaded on an island; their network ids
 //! stay (unique across the process), and after waiting too long they go back.
 
-use mc_bamboo_blocks::entity::EntityRow;
+use mc_bamboo_blocks::entity::{EntityRow, EntityUid};
 use mc_bamboo_core::{ChunkPos, DimId, Vec3};
-use mc_bamboo_protocol::packet::play::PlayRequest;
 use mc_bamboo_world::{
     director::{RegionId, TicketOp},
     ticket::TicketType,
@@ -53,16 +52,22 @@ pub(crate) const TRANSIT_TIMEOUT: u64 = 200;
 /// (vanilla `Entity.placePortalTicket` uses 3).
 const ARRIVAL_TICKET_RADIUS: i32 = 3;
 
-/// 一个离开了源维度的非玩家实体，连同骑在它上面的整棵树（根在第一行），等目标维度落地。
+/// 一个离开了源维度的非玩家实体，连同骑在它上面的整棵树（根在第一行）和树里的玩家乘客，
+/// 等目标维度落地。
 ///
 /// A non-player entity that left its source dimension with its whole riding
-/// tree (the root is the first row), waiting to land in the target.
+/// tree (the root is the first row) and any player passengers, waiting to land
+/// in the target.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Departure {
     /// 离开的岛。
     pub(crate) from: RegionId,
     /// 整棵树的行，根在第一行。
     pub(crate) rows: Vec<EntityRow>,
+    /// 树里的玩家乘客和他们直接骑着的载具 uid。
+    ///
+    /// Player passengers in the tree paired with their direct vehicle uid.
+    pub(crate) players: Vec<(PlayerId, EntityUid)>,
     pub(crate) to: DimId,
     pub(crate) target: TransitTarget,
     /// 登记时的主控刻数（`director_tick`）。
@@ -94,6 +99,10 @@ pub(crate) struct Transits {
     ///
     /// Players waiting to change dimension, in registration order.
     pub(crate) players: Vec<PlayerTransit>,
+    /// 片尾中的玩家（[`super::end_landing`]）。
+    ///
+    /// Players watching the credits ([`super::end_landing`]).
+    pub(crate) credits: super::end_landing::EndCredits,
 }
 
 impl Transits {
@@ -109,7 +118,7 @@ impl Transits {
 /// 落地一条在途的结果。
 ///
 /// The outcome of landing one transit.
-enum Landing {
+pub(super) enum Landing {
     /// 落地了，或者作废了：从表里拿掉。
     Done,
     /// 还要等（岛不在主控手里、目的地没加载）。
@@ -168,6 +177,7 @@ impl World {
     /// is nothing and this is a few emptiness checks.
     pub(super) fn process_transits(&mut self) {
         self.collect_dimension_requests();
+        self.land_end_credits();
         if self.master.dim_transits.is_empty() {
             return;
         }
@@ -218,12 +228,13 @@ impl World {
                 requests.append(&mut region.dimension_requests);
             }
             if !region.dimension_departures.is_empty() {
-                for (rows, to, target) in region.dimension_departures.drain(..) {
+                for entry in region.dimension_departures.drain(..) {
                     departures.push(Departure {
                         from: island.id,
-                        rows,
-                        to,
-                        target,
+                        rows: entry.rows,
+                        players: entry.players,
+                        to: entry.to,
+                        target: entry.target,
                         since,
                     });
                 }
@@ -270,15 +281,17 @@ impl World {
                 self.move_player_to(from, id, transit.to, pos, yaw, pitch)
             }
             TransitTarget::Respawn { missing } => self.land_respawn(from, id, transit.to, missing),
+            TransitTarget::EndPlatform => self.land_player_on_end_platform(from, id),
+            TransitTarget::EndReturn => {
+                let waited = self.master.director_tick.saturating_sub(transit.since);
+                self.land_player_end_return(from, id, waited)
+            }
+            TransitTarget::Credits => self.enter_credits(from, id),
             TransitTarget::NetherPortal {
                 pos,
                 axis,
                 relative,
             } => self.land_player_through_portal(from, id, transit.to, pos, axis, relative),
-            // 末地的目标由末地任务解析；在那之前原样等着（超时作废）。
-            // End targets are resolved by the end task; until then they wait
-            // (and time out).
-            TransitTarget::EndPlatform | TransitTarget::EndReturn => Landing::Wait,
         }
     }
 
@@ -351,7 +364,7 @@ impl World {
     /// Move player `id` from island `from` to `pos` in dimension `to` (leave,
     /// split a carrier, relabel, merge, arrive). Waits while the target island
     /// is away.
-    fn move_player_to(
+    pub(super) fn move_player_to(
         &mut self,
         from: RegionId,
         id: PlayerId,
@@ -392,7 +405,7 @@ impl World {
     /// The island of `dim` that can take a player now: the one holding
     /// `chunk` if loaded, else the partitioner's, else the dimension's home.
     /// `None` while it is away, has acks out or cannot be created.
-    fn usable_island_for(&mut self, dim: DimId, chunk: ChunkPos) -> Option<RegionId> {
+    pub(super) fn usable_island_for(&mut self, dim: DimId, chunk: ChunkPos) -> Option<RegionId> {
         let target = self
             .islands
             .island_of_chunk_in(dim, chunk)
@@ -580,7 +593,13 @@ impl World {
     ///
     /// Move the player ticket from `from`'s host to `to`'s host at `chunk`:
     /// the new one first, then drop the old.
-    fn retarget_player_ticket(&mut self, id: PlayerId, from: DimId, to: DimId, chunk: ChunkPos) {
+    pub(super) fn retarget_player_ticket(
+        &mut self,
+        id: PlayerId,
+        from: DimId,
+        to: DimId,
+        chunk: ChunkPos,
+    ) {
         self.apply_player_ticket_ops_in(
             to,
             vec![TicketOp::PlayerMoved {
@@ -610,9 +629,89 @@ impl World {
     /// 玩家票的操作交给维度 `dim` 的宿主，同时记票中心。
     ///
     /// Hand player ticket operations to `dim`'s host, recording the centres.
-    fn apply_player_ticket_ops_in(&mut self, dim: DimId, ops: Vec<TicketOp>) {
+    pub(super) fn apply_player_ticket_ops_in(&mut self, dim: DimId, ops: Vec<TicketOp>) {
         self.note_ticket_centers(dim, &ops);
         self.apply_player_ticket_ops(dim, ops);
+    }
+
+    /// 离境载具带着的玩家乘客里，所有还在线的人所在的岛是否都已停放并交回回执。
+    ///
+    /// Whether every still-online player passenger's current island is parked
+    /// with acks handed back.
+    fn ready_to_move_passengers(&self, players: &[(PlayerId, EntityUid)]) -> bool {
+        players.iter().all(|&(id, _)| {
+            let Some(from) = self.islands.island_of_player(id) else {
+                return true;
+            };
+            self.islands.is_parked(from) && self.islands.acks_handed_back(from)
+        })
+    }
+
+    /// 把跟着载具一起换维度的玩家乘客搬到目标维度的 `pos`（`turn_yaw` 为相对转角，
+    /// 否则按 `exact_rot`），返回成功到位的 `(玩家, 直接载具)` 列表。
+    ///
+    /// Move player passengers travelling with a vehicle into `to` at `pos`
+    /// (relative yaw turn when `turn_yaw` is set, otherwise `exact_rot`),
+    /// returning the `(player, direct_vehicle)` pairs that landed.
+    fn move_departure_players(
+        &mut self,
+        players: &[(PlayerId, EntityUid)],
+        to: DimId,
+        pos: Vec3,
+        turn_yaw: Option<f32>,
+        exact_rot: Option<(f32, f32)>,
+        portal_sound: bool,
+    ) -> Vec<(PlayerId, EntityUid)> {
+        let mut moved = Vec::new();
+        for &(id, vehicle) in players {
+            let Some(from) = self.islands.island_of_player(id) else {
+                continue;
+            };
+            let Some((dead, old_yaw, old_pitch)) = self
+                .islands
+                .get(from)
+                .and_then(|island| island.region.players.get(&id))
+                .map(|player| (player.dead, player.yaw, player.pitch))
+            else {
+                continue;
+            };
+            if dead {
+                continue;
+            }
+            let (yaw, pitch) = if let Some(turn) = turn_yaw {
+                (old_yaw + turn, old_pitch)
+            } else if let Some(rot) = exact_rot {
+                rot
+            } else {
+                (old_yaw, old_pitch)
+            };
+            if dim_of(from) == to {
+                let region = &mut self.islands.get_mut(from).expect("在表里").region;
+                crate::command::snap_player(region, id, pos, yaw, pitch);
+                moved.push((id, vehicle));
+                continue;
+            }
+            if matches!(
+                self.move_player_to(from, id, to, pos, yaw, pitch),
+                Landing::Done
+            ) {
+                self.master.cancel_player_transit(id);
+                if portal_sound && let Some(island) = self.islands.island_of_player(id) {
+                    let region = &mut self.islands.get_mut(island).expect("在表里").region;
+                    region.links.send(
+                        id,
+                        &mc_bamboo_protocol::packet::play::LevelEvent {
+                            event: 1032,
+                            pos: mc_bamboo_core::BlockPos::new(0, 0, 0),
+                            data: 0,
+                            global: false,
+                        },
+                    );
+                }
+                moved.push((id, vehicle));
+            }
+        }
+        moved
     }
 
     /// 落地一个离境实体；还要等时原样还回来。
@@ -643,16 +742,44 @@ impl World {
                 // 建不了门：放回源维度（冷却已经设好）。 / Back to the source.
                 super::portal_landing::PortalExit::Fail => self.return_departure(departure),
                 super::portal_landing::PortalExit::Ready { island, pos, yaw } => {
-                    let region = &mut self.islands.get_mut(island).expect("在表里").region;
+                    let chunk = ChunkPos::containing(pos.x, pos.z);
+                    if !departure.players.is_empty()
+                        && (!self.ready_to_move_passengers(&departure.players)
+                            || self.usable_island_for(departure.to, chunk).is_none())
+                    {
+                        return self.wait_or_return(departure, now);
+                    }
+                    let moved = self.move_departure_players(
+                        &departure.players,
+                        departure.to,
+                        pos,
+                        Some(yaw),
+                        None,
+                        true,
+                    );
+                    let target = self
+                        .islands
+                        .island_of_chunk_in(departure.to, chunk)
+                        .unwrap_or(island);
+                    let region = &mut self.islands.get_mut(target).expect("在表里").region;
                     crate::dimension_change::arrive_entities_through_portal(
                         region,
                         departure.rows,
                         pos,
                         yaw,
                     );
+                    for (id, vehicle) in moved {
+                        crate::riding::reattach_passenger(region, id, vehicle);
+                    }
                     None
                 }
             };
+        }
+        if matches!(
+            departure.target,
+            TransitTarget::EndPlatform | TransitTarget::EndReturn
+        ) {
+            return self.land_departure_through_end_portal(departure, now);
         }
         let TransitTarget::Exact { pos, yaw, pitch } = departure.target else {
             // 传送门和末地的目标由那两个任务解析。 / Resolved by the portal and end tasks.
@@ -682,8 +809,29 @@ impl World {
         if !self.islands.acks_handed_back(target) {
             return self.wait_or_return(departure, now);
         }
+        if !departure.players.is_empty()
+            && (!self.ready_to_move_passengers(&departure.players)
+                || self.usable_island_for(departure.to, chunk).is_none())
+        {
+            return self.wait_or_return(departure, now);
+        }
+        let moved = self.move_departure_players(
+            &departure.players,
+            departure.to,
+            pos,
+            None,
+            Some((yaw, pitch)),
+            false,
+        );
+        let target = self
+            .islands
+            .island_of_chunk_in(departure.to, chunk)
+            .unwrap_or(target);
         let region = &mut self.islands.get_mut(target).expect("在表里").region;
         crate::dimension_change::arrive_entities(region, departure.rows, pos, yaw, pitch);
+        for (id, vehicle) in moved {
+            crate::riding::reattach_passenger(region, id, vehicle);
+        }
         None
     }
 
@@ -691,7 +839,7 @@ impl World {
     ///
     /// The entity must wait: hand it back unless timed out, in which case it
     /// returns to its source island where it was.
-    fn wait_or_return(&mut self, departure: Departure, now: u64) -> Option<Departure> {
+    pub(super) fn wait_or_return(&mut self, departure: Departure, now: u64) -> Option<Departure> {
         if now.saturating_sub(departure.since) <= TRANSIT_TIMEOUT {
             return Some(departure);
         }
@@ -702,7 +850,7 @@ impl World {
     ///
     /// Put the entity back where it was on its source island (handed back to
     /// retry next tick while that island is away).
-    fn return_departure(&mut self, departure: Departure) -> Option<Departure> {
+    pub(super) fn return_departure(&mut self, departure: Departure) -> Option<Departure> {
         let from = departure.from;
         let Some(island) = self.islands.get_mut(from) else {
             warn!(
@@ -722,22 +870,9 @@ impl World {
         for row in departure.rows {
             island.region.entities.insert_row_preserving(row);
         }
+        for (id, vehicle) in departure.players {
+            crate::riding::reattach_passenger(&mut island.region, id, vehicle);
+        }
         None
-    }
-
-    /// 主控替不在任何岛上的玩家（片尾中）收一个包。返回 `None` 表示主控处理掉了；
-    /// 返回 `Some` 表示这名玩家不归主控管，请求原样交回去按平常的路走。现在没有片尾，
-    /// 一律交回。
-    ///
-    /// The master takes a packet for a player who is on no island (in the end
-    /// credits). `None` means the master handled it; `Some` hands the request
-    /// back to take the usual path because the master does not own this
-    /// player. There are no credits yet, so it always hands back.
-    pub(super) fn credits_request(
-        &mut self,
-        _player: PlayerId,
-        request: PlayRequest,
-    ) -> Option<PlayRequest> {
-        Some(request)
     }
 }

@@ -460,15 +460,17 @@ pub fn place_in_world(
             // `StructureTemplate.placeInWorld` loads the template nbt into the block
             // entity at this position; a randomizable container also draws one
             // `random.nextLong()` to overwrite `LootTableSeed`.
+            let block_name = mc_bamboo_data::block_of_state(state)
+                .map(|block| block.name)
+                .unwrap_or("");
             if is_randomizable_container(state) {
-                set_loot_table_seed(&mut nbt, random.next_long());
+                super::jigsaw::place::normalize_randomizable_container_nbt(
+                    block_name,
+                    &mut nbt,
+                    random.next_long(),
+                );
             }
-            let nbt = super::jigsaw::place::normalize_block_entity_nbt(
-                mc_bamboo_data::block_of_state(state)
-                    .map(|block| block.name)
-                    .unwrap_or(""),
-                &nbt,
-            );
+            let nbt = super::jigsaw::place::normalize_block_entity_nbt(block_name, &nbt);
             world.set_block_entity(pos.0, pos.1, pos.2, &nbt);
         }
         if let Some(previous) = previous_fluid {
@@ -1008,20 +1010,6 @@ fn state_from_text(text: &str) -> Option<u32> {
         }
     }
     Some(state)
-}
-
-/// `CompoundTag.putLong("LootTableSeed", seed)`：覆盖（或插入）模板 nbt 里的种子。
-///
-/// `CompoundTag.putLong("LootTableSeed", seed)`: overwrite (or insert) the seed in the
-/// template nbt.
-fn set_loot_table_seed(tag: &mut mc_bamboo_nbt::Tag, seed: i64) {
-    if let mc_bamboo_nbt::Tag::Compound(entries) = tag {
-        if let Some((_, value)) = entries.iter_mut().find(|(key, _)| key == "LootTableSeed") {
-            *value = mc_bamboo_nbt::Tag::Long(seed);
-        } else {
-            entries.push(("LootTableSeed".to_owned(), mc_bamboo_nbt::Tag::Long(seed)));
-        }
-    }
 }
 
 fn write(

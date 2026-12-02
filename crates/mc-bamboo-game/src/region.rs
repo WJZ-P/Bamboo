@@ -240,6 +240,11 @@ pub(crate) struct Region {
     /// Which cell each player is in, for broadcasts. Kept in step with `players`; see
     /// [`Region::insert_player`].
     pub(crate) player_grid: PlayerGrid,
+    /// 「区块 → 观察者列表」增量索引：方块广播、光照广播、玩家配对和编码缓存清理共用。
+    ///
+    /// Incremental `ChunkPos -> observers` index shared by block/light broadcasts,
+    /// player pairing, and chunk-cache eviction.
+    pub(crate) chunk_observers: chunk_tracking::ChunkObservers,
     pub(crate) links: Links,
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
@@ -377,6 +382,13 @@ pub(crate) struct Region {
     /// Entity boss bars for withers (`ServerBossEvent`): each bar remembers the
     /// players that got the add packet, the last progress and the bar UUID.
     pub(crate) wither_boss_bars: crate::wither_boss::WitherBossBars,
+    /// 末地的龙战（`ServerLevel.dragonFight`）：拥有末地 (0, 0) 区块的岛持有，拆合时跟着这个区块走，
+    /// 别的岛和别的维度是 `None`。主控在每刻开头对账（`world/dragon_fight.rs`）。
+    ///
+    /// The end's dragon fight: held by the island owning the end's chunk
+    /// (0, 0), moving with that chunk on splits and merges; `None` elsewhere.
+    /// The master reconciles it at the start of each tick.
+    pub(crate) dragon_fight: Option<Box<crate::dragon_fight::DragonFight>>,
     /// 比较器的输出、书架最近动的格子、红石火把最近的开关，还有讲台的页码。
     ///
     /// Comparator output, bookshelf slots, redstone-torch toggles, and lectern pages.
@@ -514,12 +526,52 @@ impl Region {
         }
     }
 
-    /// 让玩家进入世界：放进玩家表，也记进网格。
+    /// 让玩家进入世界：放进玩家表，也记进网格和区块观察者索引。
     ///
-    /// Puts a player into the world: the player table and the grid.
+    /// Puts a player into the world: the player table, the grid, and the chunk-observer index.
     pub(crate) fn insert_player(&mut self, player: Player) {
         self.player_grid.place(player.id, player.position());
+        if let Some(view) = player.chunks.view() {
+            self.chunk_observers.add_view(player.id, view);
+        }
         self.players.insert(player.id, player);
+    }
+
+    /// 让玩家离开这个岛：从玩家表、网格和区块观察者索引移除，失去最后观察者的区块立刻清缓存。
+    ///
+    /// Remove a player from this region: player table, grid and chunk observers,
+    /// evicting any chunk cache entries that lost their last observer.
+    pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<Player> {
+        let player = self.players.remove(&id)?;
+        self.player_grid.remove(id);
+        if let Some(view) = player.chunks.view() {
+            self.chunk_observers
+                .remove_view(id, view, &mut self.chunk_cache);
+        }
+        Some(player)
+    }
+
+    /// 测试专用：直接设定岛内一名玩家的跟踪范围并同步更新 `chunk_observers`。
+    ///
+    /// Test only: set a region player's tracked view directly while keeping
+    /// `chunk_observers` in sync.
+    pub(crate) fn set_player_view_for_test(
+        &mut self,
+        id: PlayerId,
+        center: ChunkPos,
+        view_distance: i32,
+    ) {
+        let Some(player) = self.players.get_mut(&id) else {
+            return;
+        };
+        if let Some(old) = player.chunks.view() {
+            self.chunk_observers
+                .remove_view(id, old, &mut self.chunk_cache);
+        }
+        player.chunks.set_view_for_test(center, view_distance);
+        if let Some(next) = player.chunks.view() {
+            self.chunk_observers.add_view(id, next);
+        }
     }
 
     /// 测试和 oracle 专用：把区块表切回「无限超平坦」（每个位置都隐式存在）。
@@ -560,6 +612,7 @@ impl Region {
             facts: DimensionFacts::of(DimId::Overworld),
             players: BTreeMap::new(),
             player_grid: PlayerGrid::default(),
+            chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
             dimension_requests: Vec::new(),
@@ -606,6 +659,7 @@ impl Region {
             entities: Entities::default(),
             entity_tracking: EntityTracking::default(),
             wither_boss_bars: Default::default(),
+            dragon_fight: None,
             redstone: RedstoneMemory::default(),
             tick: RegionTick::default(),
             view_distance,
@@ -627,6 +681,31 @@ impl Region {
             phantom_spawner: Default::default(),
             wandering_trader_spawner: WanderingTraderSpawnerState::default(),
         }
+    }
+
+    /// 一份空的 `Region`（没有区块、玩家、实体，已加载模式），连接配置、全局快照、时钟和实体 ID
+    /// 分配器照 `self` 抄。命令换到一个没有岛的维度时用（`command::command_world`）。
+    ///
+    /// A blank `Region` (no chunks, players or entities, in loaded mode) with the
+    /// connection settings, global snapshot, clock and entity-id allocator copied from
+    /// `self`. Used when a command switches to a dimension without an island
+    /// (`command::command_world`).
+    #[allow(dead_code, reason = "跨维度的入口在下一步接上")]
+    pub(crate) fn blank_like(&self) -> Self {
+        let mut blank = Self::with_keys(
+            self.view_distance,
+            self.max_players,
+            self.online_mode,
+            self.enforce_secure_profile,
+            self.service_keys.clone(),
+        );
+        blank.global = self.global.clone();
+        blank.broadcast_console_to_ops = self.broadcast_console_to_ops;
+        blank.clock_millis = self.clock_millis;
+        blank.tick = self.tick;
+        blank.block_ticks.set_time(self.tick.game_time());
+        blank.entities = Entities::with_ids(self.entities.ids_handle().clone());
+        blank
     }
 
     /// 未签名消息和过期判断用的现在。测试可以钉死。
@@ -836,6 +915,10 @@ impl Region {
             pending_triggers: &mut self.pending_triggers,
         });
         let level = RegionLevel {
+            dragon_fight: self
+                .dragon_fight
+                .as_deref()
+                .map(crate::dragon_fight::DragonFight::view),
             chunks: &mut self.chunks,
             poi: &mut self.poi,
             changes: &mut self.block_changes,
@@ -1050,7 +1133,13 @@ impl Region {
         let now = self.profiler.now();
         if let Some(player) = self.players.get_mut(&id) {
             player.chunks.sender.set_now(now);
-            chunk_tracking::update_player_view(player, &mut self.links, self.view_distance);
+            chunk_tracking::update_player_view(
+                player,
+                &mut self.links,
+                &mut self.chunk_observers,
+                &mut self.chunk_cache,
+                self.view_distance,
+            );
         }
     }
 

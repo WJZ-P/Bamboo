@@ -189,17 +189,25 @@ pub(crate) fn find_patrol_target(me: &mut Entity, mob: &mut Mob) {
 pub(super) fn finalize_patrol(
     mob: &mut Mob,
     random: &dyn crate::random::RandomSource,
-    patrol_spawn: bool,
+    reason: super::spawn::SpawnReason,
     can_be_leader: bool,
 ) {
-    if !patrol_spawn && random.next_float() < 0.06 && can_be_leader {
+    use super::spawn::SpawnReason;
+    // 巡逻、事件、结构生成三种原因整段跳过，连随机数都不取（结构生成的唤魔者不会当队长）。
+    // Patrol, event and structure spawns skip the roll entirely, draw included
+    // (a structure-spawned evoker never leads).
+    let rolls = !matches!(
+        reason,
+        SpawnReason::Patrol | SpawnReason::Event | SpawnReason::Structure
+    );
+    if rolls && random.next_float() < 0.06 && can_be_leader {
         mob.raider.patrol_leader = true;
     }
     if mob.raider.patrol_leader {
         mob.equipment.set(EquipmentSlot::Head, ominous_banner());
         mob.equipment.set_drop_chance(EquipmentSlot::Head, 2.0);
     }
-    if patrol_spawn {
+    if reason == SpawnReason::Patrol {
         mob.raider.patrolling = true;
     }
 }
@@ -1436,6 +1444,47 @@ pub(super) fn alert_same_kind(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `PatrollingMonster.finalizeSpawn`：巡逻、事件、结构生成三种原因不抽队长，一个随机数都不取；
+    /// 命令生成照常 6% 抽。
+    ///
+    /// Patrol, event and structure spawns skip the leader roll and draw nothing;
+    /// command spawns roll 6% as usual.
+    #[test]
+    fn structure_spawns_never_roll_a_patrol_leader() {
+        use crate::entity::mob::spawn::SpawnReason;
+        let mut leaders = 0;
+        // 小而连续的种子在 `java.util.Random` 里第一个数几乎一样，种子从另一个源里取。
+        // Small consecutive seeds give near-identical first draws in
+        // `java.util.Random`, so take seeds from another source.
+        let seeds = crate::random::LegacyRandom::new(7);
+        for _ in 0..400 {
+            let seed = seeds.next_long();
+            for reason in [
+                SpawnReason::Structure,
+                SpawnReason::Event,
+                SpawnReason::Patrol,
+            ] {
+                let random = crate::random::LegacyRandom::new(seed);
+                let mut mob = Mob::new(super::super::MobType::Evoker);
+                finalize_patrol(&mut mob, &random, reason, true);
+                assert!(!mob.raider.patrol_leader, "{reason:?} 不抽队长");
+                assert_eq!(
+                    random.next_long(),
+                    crate::random::LegacyRandom::new(seed).next_long(),
+                    "{reason:?} 不取随机数"
+                );
+            }
+            let random = crate::random::LegacyRandom::new(seed);
+            let mut mob = Mob::new(super::super::MobType::Evoker);
+            finalize_patrol(&mut mob, &random, SpawnReason::Command, true);
+            leaders += usize::from(mob.raider.patrol_leader);
+        }
+        assert!(
+            (10..50).contains(&leaders),
+            "命令生成 400 次里约 24 个队长：{leaders}"
+        );
+    }
 
     /// 存档键和官方两层的 `addAdditionalSaveData` 一致，缺省值读回来不变。
     ///

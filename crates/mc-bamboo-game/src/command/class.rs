@@ -263,6 +263,20 @@ pub(crate) fn scope_of(line: &str) -> CommandScope {
         .map_or(CommandScope::Players, |(_, scope)| *scope)
 }
 
+/// 这条命令执行时要不要合池（[`CommandWorld::pooled`]）：只碰玩家的命令（[`SCOPES`] 里的
+/// `Players`）都要，除了按位置挑听众的 `particle`、`playsound`（只给当前维度的玩家）。
+///
+/// Whether this command runs pooled ([`CommandWorld::pooled`]): every player-only command
+/// (`Players` in [`SCOPES`]) except `particle` and `playsound`, whose audience is chosen by
+/// position (players of the current dimension only).
+///
+/// [`CommandWorld::pooled`]: super::CommandWorld::pooled
+pub(crate) fn pools(line: &str) -> bool {
+    let line = line.strip_prefix('/').unwrap_or(line);
+    let root = line.split_whitespace().next().unwrap_or("");
+    !matches!(root, "particle" | "playsound") && scope_of(root) == CommandScope::Players
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

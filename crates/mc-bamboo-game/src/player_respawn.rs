@@ -148,6 +148,57 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
     player.sync.metadata_dirty = true;
 }
 
+/// 官方 `ServerPlayer.<init>` + `restoreFrom(old, keepEverything=true)`（看完片尾）的等价物：
+/// 物品栏、经验、分数、生命、饥饿、效果、属性的基础值和永久修饰符都保留（官方是抄到新对象上），
+/// 新对象自带的那些照 [`reset_after_respawn`] 归位：受伤和战斗记录、上次发送的血量 / 经验、
+/// 移动和采矿状态、传送门冷却（`portalProcess` 抄过去，冷却不抄）。
+///
+/// Equivalent of the constructor plus `restoreFrom(old, true)` after the
+/// credits: inventory, experience, score, health, food, effects, attribute
+/// base values and permanent modifiers are kept (vanilla copies them), and
+/// what a fresh object brings is reset as in [`reset_after_respawn`]: hurt
+/// and combat records, the last-sent sentinels, movement and mining, the
+/// portal cooldown (`portalProcess` is copied, the cooldown is not).
+pub(crate) fn reset_after_credits(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    player.environment = crate::player_environment::Environment::default();
+    player.sync.sent_attributes.clear();
+    player.location_effects = Default::default();
+    player.soul_speed_level = 0;
+    player.last_location_pos = None;
+    player.health = PlayerHealth {
+        health: player.health.health,
+        absorption: player.health.absorption,
+        food: player.health.food,
+        ..PlayerHealth::default()
+    };
+    player.dead = false;
+    player.portal.cooldown = 0;
+    player.sync.set_fall_flying(false);
+    player.fall_fly_ticks = 0;
+    player.awaiting_respawn = false;
+    player.in_combat = false;
+    player.combat_entries.clear();
+    player.combat_idle_ticks = 0;
+    player.hurt_by_player = None;
+    player.hurt_by_mob = None;
+    player.health_sync = crate::player_hurt::HealthSync::INITIAL;
+    player.last_sent_exp = -1;
+    player.take_xp_delay = 0;
+    player.recorded_criteria = crate::scoreboard::UNRECORDED_CRITERIA;
+    player.entity_ticks = 0;
+    player.combat_memory = Default::default();
+    player.inventory_cursor = crate::menu::station::InventoryCursor::new();
+    player.mining = crate::interaction::mining::Mining::default();
+    player.prediction = crate::interaction::BlockPrediction::default();
+    let position = player.position();
+    player.motion = crate::player_move::Motion::new(position);
+    player.teleport = crate::movement::Teleport::default();
+    player.sync.metadata_dirty = true;
+}
+
 /// 官方 `PlayerList.respawn` 的等价物。先照 `findRespawnPositionAndUseSpawnBlock` 找重生点：
 /// 玩家自己的重生点（床、重生锚、`/spawnpoint`）加载在这个岛上时当场找（锚扣充能），
 /// 找不到或者没有时用世界出生点。重生点（或者世界出生点）在别的维度时交给主控：刻尾等那边
@@ -259,13 +310,50 @@ pub(crate) fn respawn_resolved(
     spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
     missing: bool,
 ) {
+    if !region.players.get(&id).is_some_and(|player| player.dead) {
+        return;
+    }
+    respawn_placed(region, id, spot, missing, false);
+}
+
+/// 看完片尾以后的 `PlayerList.respawn(player, true, CHANGED_DIMENSION)`：和死亡重生同一套包，
+/// 但 `keepAllPlayerData` 为真（[`reset_after_credits`]）：重生包 `dataToKeep` 是保留属性
+/// 修饰符、不扣重生锚的电、不放锚的耗尽音效。玩家已经并进这个岛。
+///
+/// `PlayerList.respawn(player, true, CHANGED_DIMENSION)` after the credits:
+/// the death respawn's packets with `keepAllPlayerData` set
+/// ([`reset_after_credits`]): the respawn packet keeps attribute modifiers,
+/// no anchor charge is spent and no depletion sound plays. The player is
+/// already on this island.
+pub(crate) fn respawn_after_credits(
+    region: &mut Region,
+    id: PlayerId,
+    spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+    missing: bool,
+) {
+    respawn_placed(region, id, spot, missing, true);
+}
+
+/// [`respawn_resolved`] 和 [`respawn_after_credits`] 共用的部分；`keep_all` 是官方
+/// `keepAllPlayerData`。
+///
+/// The part shared by [`respawn_resolved`] and [`respawn_after_credits`];
+/// `keep_all` is vanilla `keepAllPlayerData`.
+fn respawn_placed(
+    region: &mut Region,
+    id: PlayerId,
+    spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
+    missing: bool,
+    keep_all: bool,
+) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    if !player.dead {
-        return;
-    }
     player.dim = region.dim;
+    // `handleClientCommand` 在重生前清掉 `wonGame`（新对象本来就是假）。
+    // `handleClientCommand` clears `wonGame` before respawning (false on the
+    // new object anyway).
+    player.won_game = false;
     if missing {
         player.respawn = None;
     }
@@ -326,8 +414,20 @@ pub(crate) fn respawn_resolved(
     // `Player.remove`: the carried stack, the crafting grid and whatever a still-open
     // menu holds drop where the old player is (the death spot), with `keepInventory`
     // too. This has to precede the position and inventory reset.
-    crate::menu::on_removed(region, id);
-    reset_after_respawn(region, id, keep_inventory);
+    // 片尾的那一次，旧玩家早在 `showEndCredits` 时就移除了（[`crate::dimension_change::depart`]）。
+    // For the credits the old player was removed back in `showEndCredits`
+    // ([`crate::dimension_change::depart`]).
+    #[cfg(test)]
+    let keeps = keep_all
+        && !crate::dimension_change::broken(crate::dimension_change::TransitBreak::CreditsDropData);
+    #[cfg(not(test))]
+    let keeps = keep_all;
+    if keeps {
+        reset_after_credits(region, id);
+    } else {
+        crate::menu::on_removed(region, id);
+        reset_after_respawn(region, id, keep_inventory);
+    }
     let experience = region.players.get(&id).expect("玩家刚才还在").experience;
 
     // 官方 `PlayerList.respawn` 的 `connection.send` 顺序：
@@ -367,7 +467,11 @@ pub(crate) fn respawn_resolved(
         id,
         &Respawn {
             info,
-            data_to_keep: 0,
+            data_to_keep: if keep_all {
+                mc_bamboo_protocol::packet::play::respawn_keep::ATTRIBUTE_MODIFIERS
+            } else {
+                0
+            },
         },
     );
     // `ServerGamePacketListenerImpl.teleport`：绝对坐标、绝对朝向、速度 0。
@@ -504,6 +608,7 @@ pub(crate) fn respawn_resolved(
     // anchor, play `RESPAWN_ANCHOR_DEPLETE` to this player (block corner,
     // `BLOCKS`, volume and pitch 1, seed from `level.getRandom()`).
     if let Some(spawn) = personal
+        && !keep_all
         && spawn.dim == region.dim
         && region.chunks.block(spawn.pos).is_some_and(|state| {
             mc_bamboo_blocks::BlockState(state).is(mc_bamboo_data::blocks::RESPAWN_ANCHOR)

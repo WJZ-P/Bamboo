@@ -497,6 +497,55 @@ const SCENARIOS: &[&str] = &[
     "execute store result score #total result run time query gametime",
 ];
 
+/// 三个维度的题（Java 侧 `DimensionCommandCases.CASES`，两边同一份）：`/execute in`、跨维度和
+/// 限定世界的选择器、`at` 换维度、`/clone` 跨维度、`/forceload` 在下界、`/time` 的缺省时钟。
+///
+/// The three-dimension cases (the Java side's `DimensionCommandCases.CASES`, the same list):
+/// `/execute in`, cross-dimension and world-limited selectors, `at` switching dimensions,
+/// cross-dimension `/clone`, `/forceload` in the nether and `/time`'s default clock.
+const DIMENSION_SCENARIOS: &[&str] = &[
+    "execute in minecraft:the_nether run setblock 4 64 6 stone",
+    "execute in minecraft:the_end run setblock 4 64 6 stone",
+    "execute in minecraft:the_nether run setblock 4 -60 6 stone",
+    "execute in minecraft:the_nether if dimension minecraft:the_nether run setblock 4 64 6 stone",
+    "execute in minecraft:the_nether unless dimension minecraft:overworld run setblock 4 64 6 stone",
+    "execute as @e[type=cow] at @s run setblock ~ ~1 ~ stone",
+    "execute as @e[type=cow,limit=2] at @s run setblock ~ ~1 ~ stone",
+    "execute as @e[type=cow,sort=furthest,limit=1] at @s run setblock ~ ~1 ~ stone",
+    "execute in minecraft:the_nether positioned 2 64 2 as @e[type=cow,sort=nearest,limit=1] at @s run setblock ~ ~1 ~ stone",
+    "execute in minecraft:the_nether if entity @e[type=cow,distance=..1000] run setblock 4 64 6 stone",
+    "execute in minecraft:the_nether store result score #total result if entity @e[type=cow]",
+    "execute in minecraft:the_nether store result score #total result if entity @e[type=cow,distance=..1000]",
+    "execute store result score #total result if entity @e[type=cow,distance=..1000]",
+    "execute at @e[type=cow,sort=furthest,limit=1] if dimension minecraft:the_nether run setblock 4 64 6 stone",
+    "execute as @e[type=cow,sort=furthest,limit=1] if dimension minecraft:the_nether run setblock 4 64 6 stone",
+    "execute in minecraft:the_nether run summon minecraft:cow 1 64 1",
+    "execute in minecraft:the_nether run forceload add 0 0",
+    "execute in minecraft:the_nether run forceload add 0 0 ;; forceload query 0 0",
+    "execute in minecraft:the_nether run forceload add 0 0 ;; execute in minecraft:the_nether run forceload query 0 0",
+    "execute in minecraft:the_nether run forceload add 0 0 ;; execute in minecraft:the_nether run forceload query",
+    "execute in minecraft:the_nether run setblock 2 64 2 stone ;; clone from minecraft:the_nether 2 64 2 2 64 2 to minecraft:overworld 4 -60 6",
+    "execute in minecraft:the_nether run setblock 2 64 2 stone ;; clone from minecraft:the_nether 2 64 2 2 64 2 4 -60 6",
+    "setblock 4 -60 6 stone ;; clone 4 -60 6 4 -60 6 to minecraft:the_nether 4 64 6",
+    "execute in minecraft:the_nether run clone 2 64 2 2 64 2 to minecraft:the_end 4 64 6",
+    "execute in minecraft:the_nether run time query time",
+];
+
+/// 三维度题的九个观测值，顺序和 Java 侧的 JSON 字段一致。
+///
+/// The nine observations of a three-dimension case, in the Java JSON field order.
+const DIMENSION_FIELDS: [&str; 9] = [
+    "overworld",
+    "overworld_cows",
+    "nether",
+    "end",
+    "alive",
+    "nether_cows",
+    "forced",
+    "score",
+    "feedback",
+];
+
 #[derive(Debug)]
 struct Options {
     show: usize,
@@ -558,6 +607,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         .map_err(|error| format!("oracle stdout is not UTF-8: {error}"))?;
     let mut cases = 0usize;
     let mut command_block_cases = Vec::new();
+    let mut dimension_cases: Vec<String> = Vec::new();
     let mut mismatches = Vec::new();
     for line in text
         .lines()
@@ -601,6 +651,37 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                 mismatches.extend(mismatch);
                 command_block_cases.push(name);
             }
+            Some("dimension_case") => {
+                let input = value
+                    .get("input")
+                    .and_then(Json::as_str)
+                    .ok_or("dimension case line missing input")?;
+                let mut expected = [0; 9];
+                for (slot, name) in expected.iter_mut().zip(DIMENSION_FIELDS) {
+                    *slot = value
+                        .get(name)
+                        .and_then(Json::as_i64)
+                        .and_then(|number| i32::try_from(number).ok())
+                        .ok_or_else(|| format!("dimension case line missing {name}"))?;
+                }
+                let mut ours = replay_dimension_on_large_stack(input)?;
+                if options.break_self_test && dimension_cases.is_empty() {
+                    ours[0] ^= 1;
+                }
+                if let Some(group) = &options.break_group
+                    && group == "dimensions"
+                {
+                    // 故意改坏三维度题的下界观测值：正常比较会在下面报出差异。
+                    // Corrupt the nether observation of the dimension cases on purpose.
+                    ours[2] ^= 1;
+                }
+                if ours != expected {
+                    mismatches.push(format!(
+                        "dimension {input}: java {expected:?}, rust {ours:?}"
+                    ));
+                }
+                dimension_cases.push(input.to_owned());
+            }
             Some("end") => {}
             other => return Err(format!("unexpected oracle line type {other:?}")),
         }
@@ -609,6 +690,11 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         for scenario in SCENARIOS {
             if !text.contains(&format!("\"input\":{}", quoted(scenario))) {
                 return Err(format!("oracle did not emit scenario {scenario}"));
+            }
+        }
+        for scenario in DIMENSION_SCENARIOS {
+            if !dimension_cases.iter().any(|emitted| emitted == scenario) {
+                return Err(format!("oracle did not emit dimension case {scenario}"));
             }
         }
     }
@@ -621,16 +707,17 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         println!("{mismatch}");
     }
     let command_blocks = command_block_cases.len();
+    let dimensions = dimension_cases.len();
     if mismatches.is_empty() {
         println!(
-            "execute-oracle: {cases} commands and {command_blocks} command block cases, \
-             all side effects and feedback matched"
+            "execute-oracle: {cases} commands, {command_blocks} command block cases and \
+             {dimensions} dimension cases, all side effects and feedback matched"
         );
         Ok(())
     } else {
         Err(format!(
-            "execute-oracle: {} mismatch(es) in {cases} commands and {command_blocks} command \
-             block cases",
+            "execute-oracle: {} mismatch(es) in {cases} commands, {command_blocks} command \
+             block cases and {dimensions} dimension cases",
             mismatches.len()
         ))
     }
@@ -671,6 +758,20 @@ fn replay_on_large_stack(input: &str) -> Result<[i32; 7], String> {
     std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || mc_bamboo_game::replay_execute(&input))
+        .map_err(|error| format!("cannot start the replay thread: {error}"))?
+        .join()
+        .map_err(|_| "the replay thread panicked".to_owned())
+}
+
+/// 同 [`replay_on_large_stack`]，重放一道三维度题。
+///
+/// Like [`replay_on_large_stack`], for a three-dimension case.
+fn replay_dimension_on_large_stack(input: &str) -> Result<[i32; 9], String> {
+    const STACK: usize = 64 << 20;
+    let input = input.to_owned();
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || mc_bamboo_game::replay_dimension_command(&input))
         .map_err(|error| format!("cannot start the replay thread: {error}"))?
         .join()
         .map_err(|_| "the replay thread panicked".to_owned())

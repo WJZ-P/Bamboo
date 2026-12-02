@@ -18,6 +18,7 @@ use mc_bamboo_protocol::{
     text::{Color, Component},
 };
 
+use crate::command::CommandWorld;
 use crate::{
     command::feedback::{self, CommandFail, fail},
     global::Global,
@@ -92,7 +93,7 @@ pub(crate) fn sample(
 
 pub(crate) fn value(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -101,7 +102,7 @@ pub(crate) fn value(
 
 pub(crate) fn roll(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -111,7 +112,7 @@ pub(crate) fn roll(
 /// 官方 `resetSequence` / `resetAllSequences` / `resetAllSequencesAndSetNewDefaults`。
 pub(crate) fn reset(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

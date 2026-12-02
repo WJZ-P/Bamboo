@@ -542,6 +542,16 @@ pub(crate) struct Master {
     /// 每个维度一份：珍珠票挂在珍珠所在维度的宿主上。
     /// One per dimension: a pearl's ticket lives on its dimension's host.
     ender_pearl_tickets: PerDim<std::collections::BTreeMap<i32, (ChunkPos, i32)>>,
+    /// 末地的龙战在没有岛拥有末地 (0, 0) 区块时由主控存着（见 `world/dragon_fight.rs`）；
+    /// 落到岛上时这里是 `None`。
+    ///
+    /// The end's dragon fight while no island owns the end's chunk (0, 0);
+    /// `None` while an island holds it.
+    pub(crate) dragon_fight: Option<Box<crate::dragon_fight::DragonFight>>,
+    /// 末地的 `DRAGON` 票现在挂着没有。
+    ///
+    /// Whether the end's `DRAGON` ticket is placed.
+    pub(crate) dragon_ticket: bool,
     /// 每名玩家上一次跨区块的方向（只取符号）。需求快照里方向未知时退化为纯距离。
     player_directions: std::collections::BTreeMap<PlayerId, (i32, i32)>,
     /// 上次喂给每个维度的 Director 的需求快照，位置或方向变了才重算。
@@ -970,6 +980,8 @@ impl World {
                 dim_transits: transits::Transits::default(),
                 ticket_centers: std::collections::BTreeMap::new(),
                 ender_pearl_tickets: PerDim::default(),
+                dragon_fight: Some(dragon_fight::startup_fight(save.as_ref(), world_gen.seed)),
+                dragon_ticket: false,
                 player_directions: std::collections::BTreeMap::new(),
                 player_demand: PerDim::default(),
                 director_tick: 0,
@@ -1410,6 +1422,10 @@ impl World {
         if changed {
             self.publish_player_demand();
         }
+        // 末地的龙战落到拥有 (0, 0) 区块的岛上，按它的意思挂 `DRAGON` 票。
+        // The end's dragon fight goes to the island owning chunk (0, 0); its
+        // `DRAGON` ticket follows.
+        self.sync_dragon_fight();
     }
 
     /// 玩家票的操作交给维度 `dim` 的宿主，票中心已经由调用方记好。
@@ -2271,7 +2287,7 @@ impl World {
                 if split {
                     for &id in &ids {
                         let island = self.islands.get_mut(id).expect("在表里");
-                        run_island_players(island, None);
+                        run_island_players(island, None, self.master.entity_pool.as_ref());
                         if id != HOME_REGION {
                             island.region.profiler.end_tick();
                         }
@@ -2997,7 +3013,7 @@ impl World {
         let flush_bytes: u64 = self
             .islands
             .parked_mut()
-            .map(|island| island.region.links.flush())
+            .map(|island| std::mem::take(&mut island.flushed_bytes) + island.region.links.flush())
             .sum();
         self.profiler().record(Metric::FlushBytes, flush_bytes);
         self.profiler().lap(Phase::Flush);
@@ -3149,6 +3165,10 @@ impl World {
         for (_, inbox) in &self.master.refused_inboxes {
             inbox.drain_into(&mut players);
         }
+        // 片尾中的玩家不在任何岛上，他们的队列由主控取（多维度设计稿 8.2）。
+        // Players in the credits are on no island; the master drains their
+        // queues (dimension design 8.2).
+        self.master.dim_transits.credits.drain_inboxes(&mut players);
         self.master.hybrid.drain_joining(&mut players);
         batch.append(&mut players);
         crate::inbound::merge(&mut batch);
@@ -3608,6 +3628,7 @@ impl World {
         }
         self.save_all_players();
         let raid_tables = self.raid_tables();
+        self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
             save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())
@@ -3851,6 +3872,10 @@ impl World {
                 }
             }
         }
+        // 片尾中的玩家不在任何岛上，按「人在世界出生点」存（多维度设计稿 8.2）。
+        // Players in the credits are on no island; saved as standing at the
+        // world spawn (dimension design 8.2).
+        self.save_credits_players();
     }
 
     /// 处理离开，顺序见 `coverage.md` 4.2。可以重复调用：世界里没有这名玩家时直接忽略，
@@ -3863,6 +3888,9 @@ impl World {
         self.master.cancel_player_transit(id);
         self.master.hybrid.death.exits.remove(&id);
         let Some(island) = self.islands.island_of_player(id) else {
+            // 片尾中的玩家不在任何岛上（多维度设计稿 8.2）。
+            // A player in the credits is on no island (dimension design 8.2).
+            self.leave_credits(id);
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
@@ -3919,8 +3947,7 @@ impl World {
                 }
             }
         }
-        region.players.remove(&id);
-        region.player_grid.remove(id);
+        region.remove_player(id);
         self.apply_ticket_ops([TicketOp::PlayerMoved {
             id: u64::from(id.0 as u32),
             to: None,
@@ -3966,8 +3993,8 @@ impl World {
                 // the block under a target, need the whole world; the rest only
                 // borrow players (plan 4.5).
                 let borrow = command::borrow::plan_borrow(&self.islands, island, player, &command);
-                self.with_players(island, borrow, |port, region| {
-                    command::on_player_command(port, region, player, &command, signed.as_ref());
+                self.with_players_world(island, borrow, |port, world| {
+                    command::on_player_command(port, world, player, &command, signed.as_ref());
                 });
                 return;
             }
@@ -4484,9 +4511,7 @@ impl World {
             } else {
                 Borrow::PlayersOf(Vec::new())
             };
-            self.on_master(id, borrow, |global, region| {
-                crate::global_port::apply_all(global, region, effects);
-            });
+            self.land_effects(id, borrow, effects);
         }
         if self.hybrid() {
             self.flush_held_writes(false);
@@ -4627,6 +4652,7 @@ impl World {
         }
         self.save_all_players();
         let raid_tables = self.raid_tables();
+        self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
             save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())
@@ -4696,6 +4722,7 @@ impl World {
             host.set_saves_enabled(true);
         }
         let raid_tables = self.raid_tables();
+        self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
             save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())
@@ -4831,7 +4858,7 @@ fn run_island_simulation(
         master.as_mut().map(|(global, mode)| (&mut **global, *mode)),
         entity_pool,
     );
-    run_island_players(island, master);
+    run_island_players(island, master, entity_pool);
 }
 
 /// 岛一刻的世界段（多维度设计稿 3.2）：函数、跳早叫醒、划分、计划刻、袭击和
@@ -4948,6 +4975,10 @@ fn run_island_world(
         region.profiler.lap(Phase::BlockEntities);
         return;
     }
+    // `ServerLevel.tick`：龙战在方块事件之后、实体之前（只有持有它的末地岛有）。
+    // `ServerLevel.tick`: the dragon fight after block events and before
+    // entities (only the end island holding it has one).
+    crate::dragon_fight::tick_island(region);
     let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
     crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     let activations = interaction::run_entity_ticks(entity_threads, region, entity_pool);
@@ -4991,7 +5022,11 @@ fn run_island_world(
 /// players' per-tick passes, views, block broadcasts, entity sync and chunk
 /// sending; vanilla's `ServerPlayer.doTick` in the connection phase after
 /// every dimension has ticked, and the sends after it.
-fn run_island_players(island: &mut Island, master: Option<(&mut Global, PortMode)>) {
+fn run_island_players(
+    island: &mut Island,
+    master: Option<(&mut Global, PortMode)>,
+    entity_pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) {
     let (mut global, port_mode) = match master {
         Some((global, mode)) => (Some(global), mode),
         None => (None, PortMode::Queued),
@@ -5118,6 +5153,7 @@ fn run_island_players(island: &mut Island, master: Option<(&mut Global, PortMode
         };
         entity_tracking::sync_with_port(&mut port, &mut island.region);
     }
+    let entity_threads = island.entity_threads;
     let region = &mut island.region;
     entity_sync::send_equipment_changes(region);
     interaction::send_block_changed_acks(region);
@@ -5127,7 +5163,7 @@ fn run_island_players(island: &mut Island, master: Option<(&mut Global, PortMode
         region.links.broadcast(&frames);
     }
     region.profiler.lap(Phase::EntitySyncAndTracking);
-    chunk_tracking::send_chunks(region);
+    chunk_tracking::send_chunks_with_pool(region, entity_pool, entity_threads);
     movement::finish_tick(region);
     region.profiler.lap(Phase::ChunkSending);
 }
@@ -5150,6 +5186,10 @@ fn run_detached_island(island: &mut Island) {
     island.region.profiler.lap(Phase::LightUpdates);
     island.region.advance_tick();
     run_island_simulation(island, None, None);
+    // 岛在自己的 tick 线程上立刻刷出本刻攒下的出站缓冲，快岛不必等慢岛或主控截止时间。
+    // Flush this island's outbound buffers directly on its tick thread so fast
+    // islands never wait for slow ones or the master's deadline.
+    island.flushed_bytes = island.region.links.flush();
     island.save_report = island.save_pass();
 }
 
@@ -5175,6 +5215,13 @@ impl Master {
             .rules()
             .bool(mc_bamboo_data::gamerules::SPAWN_MOBS);
         self.host.set_spawn_mobs(spawn_mobs);
+        // 生成期炽足兽的僵尸猪灵骑手看 `SPAWN_MONSTERS`（`isSpawningMonsters`）。
+        // Generation-time strider jockeys read `SPAWN_MONSTERS` (`isSpawningMonsters`).
+        let spawn_monsters = self
+            .global
+            .rules()
+            .bool(mc_bamboo_data::gamerules::SPAWN_MONSTERS);
+        self.host.set_spawn_monsters(spawn_monsters);
         self.host.tick(island, self.director_tick);
         // 下界、末地的宿主（建了的话）接着各推一步，顺序固定 主世界 → 下界 → 末地。
         // The nether's and end's hosts (when built) step next, always
@@ -5183,6 +5230,7 @@ impl Master {
             for host in self.host.others_mut() {
                 host.set_saves_enabled(saves_enabled);
                 host.set_spawn_mobs(spawn_mobs);
+                host.set_spawn_monsters(spawn_monsters);
                 host.tick(island, self.director_tick);
             }
         }
@@ -5320,6 +5368,11 @@ fn function_phase(global: &mut Global, region: &mut Region) {
     crate::datapack::tick(global, region);
 }
 
+#[path = "world/command_dims.rs"]
+mod command_dims;
+#[cfg(test)]
+#[path = "world/command_dims_tests.rs"]
+mod command_dims_tests;
 #[cfg(test)]
 #[path = "world/tests/compute_pool_tests.rs"]
 mod compute_pool_tests;
@@ -5340,6 +5393,9 @@ mod dimension_gen_tests;
 mod dimension_tests;
 #[path = "world/dimensions.rs"]
 mod dimensions;
+mod dragon_fight;
+#[cfg(test)]
+mod dragon_fight_tests;
 #[cfg(test)]
 #[path = "world/entity_phase_bench.rs"]
 mod entity_phase_bench;
@@ -5429,3 +5485,10 @@ pub(crate) mod transits;
 
 #[path = "world/portal_landing.rs"]
 pub(crate) mod portal_landing;
+
+#[path = "world/end_landing.rs"]
+pub(crate) mod end_landing;
+
+#[cfg(test)]
+#[path = "world/end_portal_tests.rs"]
+mod end_portal_tests;

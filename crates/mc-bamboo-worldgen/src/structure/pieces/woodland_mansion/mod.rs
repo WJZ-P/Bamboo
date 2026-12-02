@@ -443,18 +443,18 @@ pub fn generate(seed: i64, chunk_x: i32, chunk_z: i32, start_y: i32) -> Result<V
 /// referencePos, settings, random, 2)`，成功后再对 `filterBlocks(..., STRUCTURE_BLOCK)`
 /// 里 `mode == DATA` 的数据标记调 `handleDataMarker`。
 ///
-/// 本轮只比方块：数据标记（箱子朝向 + 战利品表种子）与拼图方块替换里，箱子朝向会写进
-/// 方块状态，所以这里只做 `handleDataMarker` 的方块部分——`createChest` 写 `CHEST` 并取一次
-/// `nextLong()`。实体（唤魔者 / 卫道士 / 悦灵）不建，也不取数（它们的随机取数在
+/// 数据标记（箱子朝向 + 战利品表种子）与拼图方块替换里，箱子朝向会写进方块状态；
+/// `createChest` 写 `CHEST` 并取一次 `nextLong()`。生物（唤魔者 / 卫道士 / 悦灵）交给
+/// `PieceLevel::add_generated_entity`，实例化和 `finalizeSpawn` 在游戏层（它们的随机取数在
 /// `level.getRandom()` 上，不消耗 `postProcess` 的 `random`）。
 ///
 /// Template placement of one `WoodlandMansionPiece`. Vanilla's
 /// `TemplateStructurePiece.postProcess` sets the bounding box to `chunkBB`, recomputes its
 /// own `BB` from the template, then calls `template.placeInWorld(..., 2)`; afterwards it
-/// runs `handleDataMarker` for every `mode == DATA` structure block. Only blocks are
-/// compared here, so only the block part of `handleDataMarker` is kept (`createChest`
-/// writes a `CHEST` and draws one `nextLong()`); entities are not created and draw
-/// nothing from the `postProcess` `random`.
+/// runs `handleDataMarker` for every `mode == DATA` structure block: `createChest` writes
+/// a `CHEST` and draws one `nextLong()`; mobs (evoker / vindicator / allays) go to
+/// `PieceLevel::add_generated_entity` and are instantiated and finalized in the game
+/// layer (their draws are on `level.getRandom()`, not the `postProcess` `random`).
 pub fn place_piece(
     piece: &Piece,
     level: &mut dyn crate::structure::piece_place::PieceLevel,
@@ -507,22 +507,33 @@ pub fn place_piece_with_entities(
     let level = access.level;
 
     // `handleDataMarker`：箱子标记和生物标记，按 `filterBlocks(..., STRUCTURE_BLOCK)` 的
-    // 顺序。实体不建，但生物标记那格的 `setBlock(AIR)` 每只生物写一次，悦灵数量取
-    // `level.getRandom()`。
+    // 顺序。生物（唤魔者 / 卫道士 / 1–3 只悦灵，数量取 `level.getRandom()`）持久、
+    // `snapTo(pos, 0, 0)`，实例化和 `finalizeSpawn(STRUCTURE)` 在游戏层；每只之后那格
+    // `setBlock(AIR)` 一次。
     // `handleDataMarker`: chest markers and mob markers, in `filterBlocks(...,
-    // STRUCTURE_BLOCK)` order. No entity is built, but a mob marker's `setBlock(AIR)`
-    // happens once per mob, and the allay count draws from `level.getRandom()`.
+    // STRUCTURE_BLOCK)` order. Mobs (an evoker / a vindicator / 1-3 allays, the count
+    // drawn from `level.getRandom()`) are persistent at `snapTo(pos, 0, 0)`;
+    // instantiation and `finalizeSpawn(STRUCTURE)` happen in the game layer. Each is
+    // followed by one `setBlock(AIR)` at the marker.
     for (metadata, world) in template_place::data_markers(&template, position, &settings) {
         if metadata.starts_with("Chest") {
             write_marker_chest(level, world, &metadata, rotation, random);
             continue;
         }
-        let mobs = match metadata.as_str() {
-            "Mage" | "Warrior" => 1,
-            "Group of Allays" => level.level_random().next_int(3) + 1,
-            _ => 0,
+        use mc_bamboo_data::registries::entity_type;
+        let (kind, mobs) = match metadata.as_str() {
+            "Mage" => (entity_type::EVOKER, 1),
+            "Warrior" => (entity_type::VINDICATOR, 1),
+            "Group of Allays" => (entity_type::ALLAY, level.level_random().next_int(3) + 1),
+            _ => (0, 0),
         };
         for _ in 0..mobs {
+            level.add_generated_entity(crate::feature::GeneratedEntity {
+                entity_type: kind,
+                pos: world,
+                persistence_required: true,
+                full_health: false,
+            });
             level.set_block(world.0, world.1, world.2, mc_bamboo_data::blocks::AIR);
         }
     }

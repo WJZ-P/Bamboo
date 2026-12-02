@@ -321,6 +321,9 @@ impl World {
         if !self.islands.spans_dimensions() {
             return;
         }
+        // 龙战不能跟着空岛一起拆掉：先放回拥有 (0, 0) 的岛或者主控。
+        // The dragon fight must not go with an empty island: put it back first.
+        let _ = self.reconcile_dragon_fight();
         // 混合驱动下空岛排着的函数写先交给家岛（同 `Islands::drop_empty` 之前那一步）。
         // Under the hybrid drive an empty island's held function writes go to
         // home first (as before `Islands::drop_empty`).

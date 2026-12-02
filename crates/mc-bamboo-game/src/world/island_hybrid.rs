@@ -489,8 +489,8 @@ impl World {
                     crate::command::console::SOURCE,
                     &line,
                 );
-                self.on_master(HOME_REGION, borrow, |global, region| {
-                    crate::command::console::on_console_command(global, region, &line);
+                self.on_master_world(HOME_REGION, borrow, |global, world| {
+                    crate::command::console::on_console_command_in(global, world, &line);
                 });
                 Ok(())
             }
@@ -709,7 +709,7 @@ impl World {
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };
-        let _ = island.region.links.flush();
+        let _ = std::mem::take(&mut island.flushed_bytes) + island.region.links.flush();
         let report = std::mem::take(&mut island.save_report);
         let changes = crate::command::admin::take_changes(&mut island.region);
         let dim = island.region.dim;
@@ -1247,6 +1247,7 @@ impl World {
         // Autosave like official autoSave: enqueue only, never join or block.
         self.save_all_players();
         let raid_tables = self.raid_tables();
+        self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
             save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())

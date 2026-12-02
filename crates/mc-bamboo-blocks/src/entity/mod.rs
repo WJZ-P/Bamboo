@@ -13,6 +13,8 @@ pub mod area_effect_cloud;
 pub mod arrow;
 pub mod boat;
 pub mod ctx;
+pub mod dragon_fireball;
+pub mod end_crystal;
 pub mod evoker_fangs;
 pub mod eye_of_ender;
 pub mod firework_rocket;
@@ -317,6 +319,10 @@ pub enum EntityKind {
     ///
     /// A wither skull, vanilla `WitherSkull` (normal / dangerous).
     WitherSkull(Box<wither_skull::WitherSkull>),
+    /// 龙息弹，`DragonFireball`。
+    ///
+    /// A dragon fireball, vanilla `DragonFireball`.
+    DragonFireball(Box<dragon_fireball::DragonFireball>),
     /// 潜影弹，`ShulkerBullet`。
     ///
     /// A shulker bullet, vanilla `ShulkerBullet`.
@@ -333,6 +339,10 @@ pub enum EntityKind {
     ///
     /// An eye of ender, vanilla `EyeOfEnder`.
     EyeOfEnder(Box<eye_of_ender::EyeOfEnder>),
+    /// 末影水晶，`EndCrystal`。
+    ///
+    /// An end crystal, vanilla `EndCrystal`.
+    EndCrystal(Box<end_crystal::EndCrystal>),
     /// 生物。状态很大，装箱存。
     ///
     /// A mob. Its state is large, so it is boxed.
@@ -370,6 +380,7 @@ impl EntityKind {
             | Self::LargeFireball(_)
             | Self::WindCharge(_)
             | Self::WitherSkull(_)
+            | Self::DragonFireball(_)
             | Self::ShulkerBullet(_)
             | Self::FireworkRocket(_) => Some(DelayKind::Projectile),
             _ => None,
@@ -409,10 +420,12 @@ impl EntityKind {
             }
             Self::WindCharge(charge) => charge.variant.entity_type(),
             Self::WitherSkull(_) => mc_bamboo_data::registries::entity_type::WITHER_SKULL,
+            Self::DragonFireball(_) => mc_bamboo_data::registries::entity_type::DRAGON_FIREBALL,
             Self::ShulkerBullet(_) => mc_bamboo_data::registries::entity_type::SHULKER_BULLET,
             Self::FireworkRocket(_) => mc_bamboo_data::registries::entity_type::FIREWORK_ROCKET,
             Self::FishingHook(_) => mc_bamboo_data::registries::entity_type::FISHING_BOBBER,
             Self::EyeOfEnder(_) => mc_bamboo_data::registries::entity_type::EYE_OF_ENDER,
+            Self::EndCrystal(_) => mc_bamboo_data::registries::entity_type::END_CRYSTAL,
             Self::Mob(mob) => mob.mob_type.entity_type(),
             Self::Minecart(cart) => cart.entity_type,
             Self::Boat(boat) => boat.entity_type,
@@ -698,7 +711,8 @@ impl Entity {
             |state| state.tick(can_use, 0, delay),
         );
         if let Some(entry) = entry {
-            ctx.emit(ctx::Command::NetherPortalTransit { entry }, self);
+            let kind = self.portal_process.map(|process| process.kind);
+            ctx.emit(ctx::Command::portal_transit(kind, entry), self);
             return true;
         }
         false
@@ -771,10 +785,12 @@ impl Entity {
             }
             EntityKind::WindCharge(_) => wind_charge::tick(self, ctx),
             EntityKind::WitherSkull(_) => wither_skull::tick(self, ctx),
+            EntityKind::DragonFireball(_) => dragon_fireball::tick(self, ctx),
             EntityKind::ShulkerBullet(_) => shulker_bullet::tick(self, ctx),
             EntityKind::FireworkRocket(_) => firework_rocket::tick(self, ctx),
             EntityKind::FishingHook(_) => fishing_hook::tick(self, ctx),
             EntityKind::EyeOfEnder(_) => eye_of_ender::tick(self, ctx),
+            EntityKind::EndCrystal(_) => end_crystal::tick(self, ctx),
             EntityKind::LeashKnot(_) => leash_knot::tick(self, ctx),
             EntityKind::Boat(_) => boat::tick(self, ctx),
             EntityKind::Painting(_) => hanging::tick_painting(self, ctx),

@@ -42,6 +42,10 @@ fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
 
 /// 一次方块操作借用的 [`Region`](crate::region::Region) 字段。
 pub(crate) struct RegionLevel<'a> {
+    /// 这个岛持有的龙战的快照（`ServerLevel.getDragonFight()`），没有时 `None`。
+    ///
+    /// The snapshot of the dragon fight this island holds.
+    pub(crate) dragon_fight: Option<mc_bamboo_blocks::entity::mob::ender_dragon::FightView>,
     pub(crate) chunks: &'a mut ChunkStore,
     /// POI 表和 `chunks` 平级：方块写入时同刻登记 / 注销；查询走这一份。
     pub(crate) poi: &'a mut PoiStore,
@@ -1012,6 +1016,26 @@ impl Level for RegionLevel<'_> {
         )
     }
 
+    /// `StructureCheck` 对 `#minecraft:cats_spawn_as_black`（`minecraft:swamp_hut` 结构件）的查询。
+    ///
+    /// `StructureCheck` for `#minecraft:cats_spawn_as_black` (`minecraft:swamp_hut` pieces).
+    fn cats_spawn_as_black(&self, pos: BlockPos) -> bool {
+        use crate::structure_spawn::ChunkStructures;
+        let chunks = &*self.chunks;
+        crate::structure_spawn::cats_spawn_as_black_at_loaded(
+            self.world_gen,
+            self.structure_spawn_index,
+            pos,
+            |chunk| {
+                if chunks.is_loaded(chunk) {
+                    ChunkStructures::Loaded(chunks.chunk(chunk).archive().structures.as_ref())
+                } else {
+                    ChunkStructures::NotLoaded
+                }
+            },
+        )
+    }
+
     /// `EnvironmentAttributes.CAN_PILLAGER_PATROL_SPAWN`：群系属性（蘑菇岛关掉）叠加
     /// `EARLY_GAME` 时间线（主世界时钟 120000 刻之前不刷巡逻队）。
     ///
@@ -1360,6 +1384,21 @@ impl Level for RegionLevel<'_> {
         self.chunks
             .heightmap_y(pos)
             .unwrap_or(self.chunks.height().min_y() - 1)
+    }
+
+    fn dragon_fight_view(&self) -> Option<mc_bamboo_blocks::entity::mob::ender_dragon::FightView> {
+        self.dragon_fight
+    }
+
+    /// `getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, pos).getY()`：读区块里算好的高度图。
+    fn heightmap_no_leaves_y(&self, pos: BlockPos) -> i32 {
+        self.chunks
+            .column_height(
+                mc_bamboo_world::chunk::HeightmapKind::MotionBlockingNoLeaves,
+                pos.x,
+                pos.z,
+            )
+            .unwrap_or(self.chunks.height().min_y())
     }
 
     /// `getHeight(WORLD_SURFACE, pos)`：读区块里算好的世界表面高度图。

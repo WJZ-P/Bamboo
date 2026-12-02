@@ -3,21 +3,29 @@
 //! 跟踪范围不是方形，也不是视距圈：沿坐标轴的半径是 `vd + 1`，四角是圆的。
 //! 这样客户端渲染范围里的每个区块，8 个邻居都能到齐，否则它不编译这个区块。
 
-use std::{collections::BTreeMap, ops::RangeInclusive, time::Instant};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::RangeInclusive,
+    time::Instant,
+};
 
+use mc_bamboo_blocks::entity::parallel::{Executor, WorkerPool};
 use mc_bamboo_core::ChunkPos;
 use mc_bamboo_protocol::{
     packet::play::{ChunkBatchFinished, ChunkBatchStart, ForgetLevelChunk, SetChunkCacheCenter},
     text::Component,
 };
+use mc_bamboo_world::{store::ChunkStore, ticket::ChunkHasherBuilder};
 use tracing::warn;
 
 use crate::{
-    chunk_encoding::{ChunkFrameError, chunk_frame},
+    chunk_encoding::{
+        ChunkCache, ChunkFrameError, chunk_frame, chunk_frame_with_body, encode_chunk,
+    },
     inbound::PlayerId,
     links::{Links, PACKET_ERROR},
     player::Player,
-    profiler::Profiler,
+    profiler::{Profiler, SubPhase},
     region::Region,
 };
 
@@ -273,6 +281,196 @@ fn distance_squared(a: ChunkPos, b: ChunkPos) -> i64 {
     dx * dx + dz * dz
 }
 
+/// 单个区块的观察者列表（按 `PlayerId` 升序）：最多 4 名玩家内联在栈上，超过 4 名退回
+/// 堆上 `Vec`。多数区块只被 1–4 名玩家覆盖，内联避免成千上万个小 `Vec` 堆分配。
+///
+/// Per-chunk observer list (sorted by ascending `PlayerId`): up to 4 players
+/// stored inline, spilling to a heap `Vec` beyond 4.
+#[derive(Debug, Clone)]
+enum ViewerList {
+    Inline { ids: [PlayerId; 4], len: u8 },
+    Heap(Vec<PlayerId>),
+}
+
+impl ViewerList {
+    fn single(id: PlayerId) -> Self {
+        Self::Inline {
+            ids: [id, PlayerId(0), PlayerId(0), PlayerId(0)],
+            len: 1,
+        }
+    }
+
+    fn as_slice(&self) -> &[PlayerId] {
+        match self {
+            Self::Inline { ids, len } => &ids[..usize::from(*len)],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    fn insert(&mut self, id: PlayerId) {
+        match self {
+            Self::Inline { ids, len } => {
+                let n = usize::from(*len);
+                let Err(pos) = ids[..n].binary_search(&id) else {
+                    return;
+                };
+                if n < 4 {
+                    ids.copy_within(pos..n, pos + 1);
+                    ids[pos] = id;
+                    *len += 1;
+                } else {
+                    let mut vec = Vec::with_capacity(8);
+                    vec.extend_from_slice(&ids[..pos]);
+                    vec.push(id);
+                    vec.extend_from_slice(&ids[pos..n]);
+                    *self = Self::Heap(vec);
+                }
+            }
+            Self::Heap(vec) => {
+                if let Err(pos) = vec.binary_search(&id) {
+                    vec.insert(pos, id);
+                }
+            }
+        }
+    }
+
+    /// 移走 `id`，返回列表是否已变空。
+    ///
+    /// Remove `id` and return whether the list is now empty.
+    fn remove(&mut self, id: PlayerId) -> bool {
+        match self {
+            Self::Inline { ids, len } => {
+                let n = usize::from(*len);
+                if let Ok(pos) = ids[..n].binary_search(&id) {
+                    ids.copy_within(pos + 1..n, pos);
+                    *len -= 1;
+                }
+                *len == 0
+            }
+            Self::Heap(vec) => {
+                if let Ok(pos) = vec.binary_search(&id) {
+                    vec.remove(pos);
+                }
+                vec.is_empty()
+            }
+        }
+    }
+}
+
+/// 岛内「区块 → 观察者列表」增量索引。
+///
+/// 只要区块在某名玩家的跟踪范围 `T(vd)` 里（无论还在 `pending` 还是已经发完），该玩家就
+/// 登记在这里，且每个区块的列表按 `PlayerId` 升序排列。方块广播、光照广播、玩家配对直接
+/// 查表，最后一个观察者离开时立刻清理 `chunk_cache`，去掉多处 O(P) / O(P²) 的全岛扫描。
+///
+/// Per-island incremental `ChunkPos -> viewers` index. Every player whose
+/// tracked view `T(vd)` covers a chunk is listed here in ascending `PlayerId`
+/// order (whether pending or already sent). Block broadcasts, light broadcasts
+/// and player pairing look up this table directly, and when the last observer
+/// leaves a chunk its `chunk_cache` entry is evicted immediately.
+#[derive(Debug, Default)]
+pub(crate) struct ChunkObservers {
+    chunks: HashMap<ChunkPos, ViewerList, ChunkHasherBuilder>,
+}
+
+impl ChunkObservers {
+    pub(crate) fn add(&mut self, pos: ChunkPos, id: PlayerId) {
+        match self.chunks.get_mut(&pos) {
+            Some(list) => list.insert(id),
+            None => {
+                self.chunks.insert(pos, ViewerList::single(id));
+            }
+        }
+    }
+
+    /// 移走 `(pos, id)`；返回 `true` 表示 `pos` 已经没有任何观察者。
+    ///
+    /// Remove `(pos, id)`; returns `true` when `pos` has no observers left.
+    pub(crate) fn remove(&mut self, pos: ChunkPos, id: PlayerId) -> bool {
+        let Some(list) = self.chunks.get_mut(&pos) else {
+            return false;
+        };
+        if list.remove(id) {
+            self.chunks.remove(&pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn add_view(&mut self, id: PlayerId, view: ChunkView) {
+        for pos in view.chunks() {
+            self.add(pos, id);
+        }
+    }
+
+    pub(crate) fn remove_view(&mut self, id: PlayerId, view: ChunkView, cache: &mut ChunkCache) {
+        for pos in view.chunks() {
+            if self.remove(pos, id) {
+                cache.remove_pos(pos);
+            }
+        }
+    }
+
+    /// 视野覆盖 `pos` 的玩家切片，按 `PlayerId` 升序。
+    ///
+    /// Players whose view covers `pos`, in ascending `PlayerId` order.
+    pub(crate) fn viewers(&self, pos: ChunkPos) -> &[PlayerId] {
+        self.chunks.get(&pos).map_or(&[], ViewerList::as_slice)
+    }
+
+    /// 是否有至少一名玩家的视野覆盖 `pos`。
+    ///
+    /// Whether at least one player's view covers `pos`.
+    pub(crate) fn has_any(&self, pos: ChunkPos) -> bool {
+        self.chunks.contains_key(&pos)
+    }
+
+    /// 岛拆分：把 `moved` 里这些玩家的视野从原索引搬进新索引，原岛上失去最后观察者的区块
+    /// 同步从 `cache` 丢弃。
+    ///
+    /// Island split: move the views of `moved` players into a new index,
+    /// evicting chunks that lose their last observer from `cache`.
+    pub(crate) fn split_off_players(
+        &mut self,
+        moved: &BTreeMap<PlayerId, Player>,
+        mut cache: Option<&mut ChunkCache>,
+    ) -> Self {
+        let mut out = Self::default();
+        for (&id, player) in moved {
+            if let Some(view) = player.chunks.view() {
+                for pos in view.chunks() {
+                    if self.remove(pos, id)
+                        && let Some(cache) = cache.as_deref_mut()
+                    {
+                        cache.remove_pos(pos);
+                    }
+                }
+                out.add_view(id, view);
+            }
+        }
+        out
+    }
+
+    /// 岛合并：把另一份索引并进来。
+    ///
+    /// Island merge: fold another observer index into this one.
+    pub(crate) fn absorb(&mut self, other: Self) {
+        for (pos, list) in other.chunks {
+            match self.chunks.get_mut(&pos) {
+                Some(existing) => {
+                    for &id in list.as_slice() {
+                        existing.insert(id);
+                    }
+                }
+                None => {
+                    self.chunks.insert(pos, list);
+                }
+            }
+        }
+    }
+}
+
 /// 一名玩家的区块跟踪状态。
 #[derive(Debug, Default)]
 pub(crate) struct ChunkTracker {
@@ -281,10 +479,18 @@ pub(crate) struct ChunkTracker {
 }
 
 impl ChunkTracker {
-    /// 换到新的视图：先发中心，再发 forget，最后把新区块放进 `pending`。
+    /// 换到新的视图：先发中心，再发 forget，最后把新区块放进 `pending`，同时增量维护
+    /// `observers` 和 `chunk_cache`。
     ///
     /// 中心必须最先到：超出客户端范围的区块会被丢弃，也不会被重新请求。
-    fn apply_view(&mut self, id: PlayerId, next: ChunkView, links: &mut Links) {
+    fn apply_view(
+        &mut self,
+        id: PlayerId,
+        next: ChunkView,
+        links: &mut Links,
+        observers: &mut ChunkObservers,
+        chunk_cache: &mut ChunkCache,
+    ) {
         if self.view == Some(next) {
             return;
         }
@@ -299,23 +505,35 @@ impl ChunkTracker {
                 let ChunkPos { x, z } = pos;
                 links.send(id, &ForgetLevelChunk { x, z });
             }
+            if observers.remove(pos, id) {
+                chunk_cache.remove_pos(pos);
+            }
         }
         for pos in entered {
             self.sender.mark_pending(pos);
+            observers.add(pos, id);
         }
         self.view = Some(next);
     }
 
     /// 换维度：旧维度的视图整个丢掉，不发 forget（客户端收到重生包时已经丢了全部区块）。
+    /// 返回原来的视图，调用方据此从 `ChunkObservers` 和 `ChunkCache` 注销。
     /// 发送节奏（客户端要的每刻区块数、没确认的批次）是连接的状态，留着。
     ///
     /// Changing dimension: drop the old dimension's view without forgets (the
-    /// client discarded every chunk on the respawn packet). The sending pace
-    /// (chunks per tick wanted, unacknowledged batches) belongs to the
-    /// connection and stays.
-    pub(crate) fn forget_level(&mut self) {
-        self.view = None;
+    /// client discarded every chunk on the respawn packet) and return the old
+    /// view so callers can remove it from `ChunkObservers` and `ChunkCache`.
+    /// The sending pace belongs to the connection and stays.
+    pub(crate) fn forget_level(&mut self) -> Option<ChunkView> {
         self.sender.pending.clear();
+        self.view.take()
+    }
+
+    /// 当前跟踪范围；还没有视图时是 `None`。
+    ///
+    /// Current tracked view, or `None` before the first view.
+    pub(crate) fn view(&self) -> Option<ChunkView> {
+        self.view
     }
 
     /// 现在的视图中心；还没有视图时是 `None`。
@@ -344,6 +562,13 @@ impl ChunkTracker {
             .map(|view| (view.center, view.view_distance.saturating_add(1)))
     }
 
+    /// 这个区块是否还在 `pending` 里等着发送。
+    ///
+    /// Whether this chunk is still queued in `pending`.
+    pub(crate) fn is_pending(&self, pos: ChunkPos) -> bool {
+        self.sender.is_pending(pos)
+    }
+
     /// 这个区块在跟踪范围里，而且已经发给客户端了。
     ///
     /// 方块更新和实体都只发给满足这个条件的玩家。还在 `pending` 的区块发送时就是最新内容。
@@ -369,13 +594,17 @@ impl ChunkTracker {
 pub(crate) fn update_player_view(
     player: &mut Player,
     links: &mut Links,
+    observers: &mut ChunkObservers,
+    chunk_cache: &mut ChunkCache,
     server_view_distance: i32,
 ) {
     let next = ChunkView {
         center: player.chunk_pos(),
         view_distance: player.view_distance(server_view_distance),
     };
-    player.chunks.apply_view(player.id, next, links);
+    player
+        .chunks
+        .apply_view(player.id, next, links, observers, chunk_cache);
 }
 
 /// tick 第 4 阶段：每名玩家比较一次 `(center, vd)`。
@@ -383,13 +612,41 @@ pub(crate) fn update_views(region: &mut Region) {
     let now = region.profiler.now();
     for player in region.players.values_mut() {
         player.chunks.sender.set_now(now);
-        update_player_view(player, &mut region.links, region.view_distance);
+        update_player_view(
+            player,
+            &mut region.links,
+            &mut region.chunk_observers,
+            &mut region.chunk_cache,
+            region.view_distance,
+        );
     }
 }
 
-/// tick 第 10 阶段：每名玩家最多发一批，发完把没人跟踪的区块从编码缓存里丢掉。
+/// 这一刻待发缓存未命中的唯一区块数达到该阈值时，改用工作池并行编码。
+///
+/// Minimum number of unique uncached chunks in a tick's send pass before
+/// encoding their bodies in parallel on a worker pool.
+const PARALLEL_ENCODE_THRESHOLD: usize = 8;
+
+/// tick 第 10 阶段：每名玩家最多发一批，发完把没人跟踪的区块从编码缓存里丢掉（测试快捷入口）。
+#[cfg(test)]
 pub(crate) fn send_chunks(region: &mut Region) {
+    send_chunks_with_pool(region, None, 0);
+}
+
+/// 带工作池的 [`send_chunks`]：缓存未命中且本刻唯一待编区块达到
+/// [`PARALLEL_ENCODE_THRESHOLD`] 时并行编码包体，字节和发包顺序与串行路径完全一致。
+///
+/// [`send_chunks`] with a worker pool: when a tick has at least
+/// [`PARALLEL_ENCODE_THRESHOLD`] unique uncached chunks to send, encode their
+/// bodies in parallel while keeping bytes and packet order identical.
+pub(crate) fn send_chunks_with_pool(
+    region: &mut Region,
+    entity_pool: Option<&WorkerPool>,
+    entity_threads: usize,
+) {
     let now = region.profiler.now();
+    let mut batches: Vec<(PlayerId, Vec<ChunkPos>)> = Vec::new();
     for (&id, player) in &mut region.players {
         if !region.links.is_open(id) {
             continue;
@@ -401,10 +658,20 @@ pub(crate) fn send_chunks(region: &mut Region) {
             |pos| chunks.is_loaded(pos) && region.tick_levels.ready_to_send(pos),
             &mut region.profiler,
         );
-        if batch.is_empty() {
+        if !batch.is_empty() {
+            batches.push((id, batch));
+        }
+    }
+
+    let overflow = preencode_missing_bodies(region, &batches, entity_pool, entity_threads);
+
+    for (id, batch) in batches {
+        if !region.links.is_open(id) {
             continue;
         }
-
+        let Some(player) = region.players.get_mut(&id) else {
+            continue;
+        };
         region.links.send(id, &ChunkBatchStart);
         let mut skipped = 0usize;
         for &pos in &batch {
@@ -414,13 +681,24 @@ pub(crate) fn send_chunks(region: &mut Region) {
                 skipped += 1;
                 continue;
             }
-            let frames = match chunk_frame(
-                &mut region.chunk_cache,
-                &region.chunks,
-                &region.template_body,
-                pos,
-                &mut region.profiler,
-            ) {
+            let frame_result = if let Some(body) = overflow.get(&pos) {
+                chunk_frame_with_body(
+                    &mut region.chunk_cache,
+                    &region.chunks,
+                    pos,
+                    body,
+                    &mut region.profiler,
+                )
+            } else {
+                chunk_frame(
+                    &mut region.chunk_cache,
+                    &region.chunks,
+                    &region.template_body,
+                    pos,
+                    &mut region.profiler,
+                )
+            };
+            let frames = match frame_result {
                 Ok(frames) => frames,
                 Err(ChunkFrameError::NotLoaded { .. }) => {
                     // 编码期间刚好注销了：同样跳过、下一刻再发。
@@ -446,19 +724,127 @@ pub(crate) fn send_chunks(region: &mut Region) {
         }
     }
     region.profiler.finish_chunk_sending();
-    drop_untracked_bodies(region);
+    #[cfg(debug_assertions)]
+    assert!(
+        region
+            .chunk_cache
+            .all_match(|pos| region.chunk_observers.has_any(pos)),
+        "chunk_cache 不应留有没有任何观察者的条目"
+    );
 }
 
-/// 缓存只留下还在某名玩家跟踪范围里的区块，包括还在 `pending` 里等着发的。
-fn drop_untracked_bodies(region: &mut Region) {
-    let views: Vec<ChunkView> = region
-        .players
-        .values()
-        .filter_map(|player| player.chunks.view)
+/// 把本刻所有待发批次里缓存未命中的区块去重；达到阈值时并行编码并按确定顺序写进
+/// `chunk_cache`（超过包体缓存字节上限的条目暂留在返回的溢出表里供本刻组帧复用）。
+///
+/// Deduplicate all cache-miss chunks across this tick's batches; when at or
+/// above the threshold, encode them in parallel and insert into `chunk_cache`
+/// in deterministic order (entries past the byte cap stay in the returned
+/// overflow map for framing this tick).
+fn preencode_missing_bodies(
+    region: &mut Region,
+    batches: &[(PlayerId, Vec<ChunkPos>)],
+    entity_pool: Option<&WorkerPool>,
+    entity_threads: usize,
+) -> HashMap<ChunkPos, Box<[u8]>> {
+    let mut missing = Vec::new();
+    let mut seen = HashSet::new();
+    for (_, batch) in batches {
+        for &pos in batch {
+            if region.chunks.is_loaded(pos)
+                && region.chunk_cache.frame(&region.chunks, pos).is_none()
+                && !region.chunks.is_template(pos)
+                && !region.chunk_cache.has_fresh_body(&region.chunks, pos)
+                && seen.insert(pos)
+            {
+                missing.push(pos);
+            }
+        }
+    }
+    if missing.len() < PARALLEL_ENCODE_THRESHOLD {
+        return HashMap::new();
+    }
+
+    region.profiler.start_sub(SubPhase::EncodeBody);
+    let encoded = if let Some(pool) = entity_pool {
+        parallel_encode_with_pool(pool, &region.chunks, &missing)
+    } else if entity_threads > 1 {
+        crate::interaction::with_local_entity_pool(entity_threads, |pool| {
+            parallel_encode_with_pool(pool, &region.chunks, &missing)
+        })
+    } else {
+        parallel_encode_scoped(&region.chunks, &missing)
+    };
+    let mut overflow = HashMap::new();
+    for (pos, body) in encoded {
+        let body = body.into_boxed_slice();
+        let revision = region.chunks.revision(pos);
+        if let Err(body) = region.chunk_cache.insert_body(pos, revision, body) {
+            overflow.insert(pos, body);
+        }
+    }
+    region.profiler.end_sub();
+    overflow
+}
+
+fn parallel_encode_with_pool(
+    pool: &WorkerPool,
+    store: &ChunkStore,
+    positions: &[ChunkPos],
+) -> Vec<(ChunkPos, Vec<u8>)> {
+    let mut results: Vec<Option<Vec<u8>>> = vec![None; positions.len()];
+    let workers = pool.parallelism().min(positions.len()).max(1);
+    let chunk_size = positions.len().div_ceil(workers);
+    let jobs: Vec<Box<dyn FnOnce() + Send + '_>> = positions
+        .chunks(chunk_size)
+        .zip(results.chunks_mut(chunk_size))
+        .map(|(pos_slice, out_slice)| {
+            let job: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
+                for (&pos, slot) in pos_slice.iter().zip(out_slice.iter_mut()) {
+                    *slot = Some(encode_chunk(store, pos));
+                }
+            });
+            job
+        })
         .collect();
-    region
-        .chunk_cache
-        .retain(|pos| views.iter().any(|view| view.contains(pos)));
+    pool.run(jobs);
+    positions
+        .iter()
+        .copied()
+        .zip(results)
+        .map(|(pos, body)| (pos, body.expect("encoded chunk body")))
+        .collect()
+}
+
+fn parallel_encode_scoped(store: &ChunkStore, positions: &[ChunkPos]) -> Vec<(ChunkPos, Vec<u8>)> {
+    let workers = (positions.len() / 4)
+        .clamp(2, crate::world::recommended_entity_threads().max(2))
+        .min(positions.len());
+    let chunk_size = positions.len().div_ceil(workers);
+    let mut results: Vec<Option<Vec<u8>>> = vec![None; positions.len()];
+    std::thread::scope(|scope| {
+        let mut iter = positions
+            .chunks(chunk_size)
+            .zip(results.chunks_mut(chunk_size));
+        let first = iter.next();
+        for (pos_slice, out_slice) in iter {
+            scope.spawn(move || {
+                for (&pos, slot) in pos_slice.iter().zip(out_slice.iter_mut()) {
+                    *slot = Some(encode_chunk(store, pos));
+                }
+            });
+        }
+        if let Some((pos_slice, out_slice)) = first {
+            for (&pos, slot) in pos_slice.iter().zip(out_slice.iter_mut()) {
+                *slot = Some(encode_chunk(store, pos));
+            }
+        }
+    });
+    positions
+        .iter()
+        .copied()
+        .zip(results)
+        .map(|(pos, body)| (pos, body.expect("encoded chunk body")))
+        .collect()
 }
 
 /// 处理客户端的 `chunk_batch_received`。
@@ -918,12 +1304,23 @@ mod tests {
         (ChunkTracker::default(), links, recorder)
     }
 
+    fn apply_view_only(
+        tracker: &mut ChunkTracker,
+        id: PlayerId,
+        next: ChunkView,
+        links: &mut Links,
+    ) {
+        let mut observers = ChunkObservers::default();
+        let mut cache = ChunkCache::default();
+        tracker.apply_view(id, next, links, &mut observers, &mut cache);
+    }
+
     #[test]
     fn pending_chunks_leave_the_view_silently() {
         let (mut tracker, mut links, recorder) = tracker_with_links();
 
-        tracker.apply_view(PLAYER, view(0, 0, 2), &mut links);
-        tracker.apply_view(PLAYER, view(1, 0, 2), &mut links);
+        apply_view_only(&mut tracker, PLAYER, view(0, 0, 2), &mut links);
+        apply_view_only(&mut tracker, PLAYER, view(1, 0, 2), &mut links);
         links.flush();
 
         // 什么都还没发，所以没有 forget。
@@ -939,12 +1336,12 @@ mod tests {
     #[test]
     fn sent_chunks_are_forgotten_after_the_center_moved() {
         let (mut tracker, mut links, recorder) = tracker_with_links();
-        tracker.apply_view(PLAYER, view(0, 0, 2), &mut links);
+        apply_view_only(&mut tracker, PLAYER, view(0, 0, 2), &mut links);
         tracker.sender.pending.clear();
         links.flush();
         recorder.take_ids();
 
-        tracker.apply_view(PLAYER, view(1, 0, 2), &mut links);
+        apply_view_only(&mut tracker, PLAYER, view(1, 0, 2), &mut links);
         links.flush();
 
         let mut expected = vec![clientbound::SET_CHUNK_CACHE_CENTER];
@@ -956,11 +1353,11 @@ mod tests {
     #[test]
     fn unchanged_view_sends_nothing() {
         let (mut tracker, mut links, recorder) = tracker_with_links();
-        tracker.apply_view(PLAYER, view(0, 0, 2), &mut links);
+        apply_view_only(&mut tracker, PLAYER, view(0, 0, 2), &mut links);
         links.flush();
         recorder.take_ids();
 
-        tracker.apply_view(PLAYER, view(0, 0, 2), &mut links);
+        apply_view_only(&mut tracker, PLAYER, view(0, 0, 2), &mut links);
         links.flush();
 
         assert!(recorder.take_ids().is_empty());
@@ -969,11 +1366,11 @@ mod tests {
     #[test]
     fn view_distance_change_does_not_resend_the_center() {
         let (mut tracker, mut links, recorder) = tracker_with_links();
-        tracker.apply_view(PLAYER, view(0, 0, 2), &mut links);
+        apply_view_only(&mut tracker, PLAYER, view(0, 0, 2), &mut links);
         links.flush();
         recorder.take_ids();
 
-        tracker.apply_view(PLAYER, view(0, 0, 3), &mut links);
+        apply_view_only(&mut tracker, PLAYER, view(0, 0, 3), &mut links);
         links.flush();
 
         assert!(recorder.take_ids().is_empty());
@@ -985,7 +1382,7 @@ mod tests {
         let (mut tracker, mut links, _recorder) = tracker_with_links();
 
         assert!(!tracker.is_chunk_tracked(ORIGIN));
-        tracker.apply_view(PLAYER, view(0, 0, 2), &mut links);
+        apply_view_only(&mut tracker, PLAYER, view(0, 0, 2), &mut links);
         assert!(!tracker.is_chunk_tracked(ORIGIN));
 
         tracker
@@ -1290,7 +1687,7 @@ mod tests {
     #[test]
     fn border_chunks_have_an_untracked_neighbour() {
         let (mut tracker, mut links, _recorder) = tracker_with_links();
-        tracker.apply_view(PLAYER, view(0, 0, 2), &mut links);
+        apply_view_only(&mut tracker, PLAYER, view(0, 0, 2), &mut links);
         tracker.sender.pending.clear();
 
         assert!(!tracker.is_chunk_on_tracked_border(ORIGIN));
@@ -1302,5 +1699,133 @@ mod tests {
         // 中间的区块旁边还有没发出去的区块时，它也算在边上。
         tracker.sender.mark_pending(chunk(1, 0));
         assert!(tracker.is_chunk_on_tracked_border(ORIGIN));
+    }
+
+    #[test]
+    fn preencoded_column_populates_cache_and_rebind_invalidates_when_needed() {
+        let mut server = Harness::new(2);
+        let pos = chunk(0, 0);
+        let neighbor = chunk(1, 0);
+        server.ensure_loaded(&[pos, neighbor]);
+
+        // 无人观察时，预编码包体不进缓存，避免遗留孤立条目。
+        let mut boxes = server
+            .region()
+            .take_columns(&[pos].into_iter().collect())
+            .expect("可取出");
+        let mut col = boxes.remove(&pos).expect("取出中心柱");
+        col.preencode_body();
+        server
+            .region()
+            .insert_column(pos, col)
+            .unwrap_or_else(|_| panic!("可插回"));
+        let region = server.region();
+        assert!(
+            !region.chunk_cache.has_fresh_body(&region.chunks, pos),
+            "无观察者时预编码包体不进缓存"
+        );
+
+        // 登记观察者后：取出 (0, 0)、预编码后再插回（rebind 不补建光照段），缓存应直接命中。
+        server.region().chunk_observers.add(pos, PLAYER);
+        let mut boxes = server
+            .region()
+            .take_columns(&[pos].into_iter().collect())
+            .expect("可取出");
+        let mut col = boxes.remove(&pos).expect("取出中心柱");
+        col.preencode_body();
+        server
+            .region()
+            .insert_column(pos, col)
+            .unwrap_or_else(|_| panic!("可插回"));
+        let region = server.region();
+        assert!(
+            region.chunk_cache.has_fresh_body(&region.chunks, pos),
+            "rebind 未改版本号且有观察者时预编码包体直接进缓存"
+        );
+
+        // 取出 (0, 0)，在邻居高处 (16, 200, 0) 放石头并算完光照，再把旧的预编码柱插回：
+        // rebind_area 会给 (0, 0) 的高段补建光照数据层并换版本号，旧的预编码包体绝不能进缓存。
+        let mut boxes = server
+            .region()
+            .take_columns(&[pos].into_iter().collect())
+            .expect("可取出");
+        let mut stale = boxes.remove(&pos).expect("取出中心柱");
+        stale.preencode_body();
+        server
+            .region()
+            .chunks
+            .set_block(BlockPos::new(16, 200, 0), blocks::STONE);
+        server.region().chunks.finish_light_updates();
+        server
+            .region()
+            .insert_column(pos, stale)
+            .unwrap_or_else(|_| panic!("可插回"));
+        let region = server.region();
+        assert!(
+            !region.chunk_cache.has_fresh_body(&region.chunks, pos),
+            "rebind 补建了光照段时旧的预编码包体不得入缓存"
+        );
+    }
+
+    #[test]
+    fn chunk_observers_keeps_sorted_order_across_inline_and_heap_spill() {
+        let mut observers = ChunkObservers::default();
+        let pos = chunk(3, -5);
+        // 逆序插入 6 名玩家，触发内联(<=4)到堆(>4)的切换，结果严格升序且去重。
+        for raw in [9, 2, 7, 1, 5, 2, 11] {
+            observers.add(pos, PlayerId(raw));
+        }
+        assert_eq!(
+            observers.viewers(pos),
+            &[
+                PlayerId(1),
+                PlayerId(2),
+                PlayerId(5),
+                PlayerId(7),
+                PlayerId(9),
+                PlayerId(11),
+            ]
+        );
+        for raw in [1, 5, 11, 2, 9] {
+            assert!(!observers.remove(pos, PlayerId(raw)));
+        }
+        assert_eq!(observers.viewers(pos), &[PlayerId(7)]);
+        assert!(observers.remove(pos, PlayerId(7)));
+        assert!(!observers.has_any(pos));
+        assert!(observers.viewers(pos).is_empty());
+    }
+
+    #[test]
+    fn parallel_send_chunks_matches_sequential_bytes() {
+        // 16 个改过的区块 >= PARALLEL_ENCODE_THRESHOLD，分别走线程池、scoped 兜底和单块编码对比。
+        let mut server = Harness::new(4);
+        let positions: Vec<ChunkPos> = (-1..=2)
+            .flat_map(|x| (-1..=2).map(move |z| chunk(x, z)))
+            .collect();
+        server.ensure_loaded(&positions);
+        for &pos in &positions {
+            let block = BlockPos::new(pos.x * 16 + 3, -60, pos.z * 16 + 3);
+            server.region().chunks.set_block(block, blocks::STONE);
+            server.region().chunks.set_block(
+                BlockPos::new(pos.x * 16 + 5, -60, pos.z * 16 + 5),
+                blocks::GLOWSTONE,
+            );
+        }
+        server.region().chunks.finish_light_updates();
+
+        let expected: Vec<Vec<u8>> = positions
+            .iter()
+            .map(|&pos| encode_chunk(&server.region().chunks, pos))
+            .collect();
+
+        let pool = WorkerPool::new("test-chunk-enc", 4).expect("起池");
+        let from_pool = parallel_encode_with_pool(&pool, &server.region().chunks, &positions);
+        let from_scoped = parallel_encode_scoped(&server.region().chunks, &positions);
+        for (i, &pos) in positions.iter().enumerate() {
+            assert_eq!(from_pool[i].0, pos);
+            assert_eq!(from_pool[i].1, expected[i]);
+            assert_eq!(from_scoped[i].0, pos);
+            assert_eq!(from_scoped[i].1, expected[i]);
+        }
     }
 }

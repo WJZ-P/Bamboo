@@ -119,7 +119,11 @@ pub(crate) fn tick_players(region: &mut Region) {
     let creative_delay = rules.int(mc_bamboo_data::gamerules::PLAYERS_NETHER_PORTAL_CREATIVE_DELAY);
     let mut fired = Vec::new();
     for (&id, player) in &mut region.players {
-        if portal_travel::PortalState::idle(player.portal.cooldown, player.portal.process) {
+        // 在去看片尾的路上（`wonGame`）：官方这时已经不在世界里了。
+        // On the way to the credits (`wonGame`): vanilla has already removed them.
+        if player.won_game
+            || portal_travel::PortalState::idle(player.portal.cooldown, player.portal.process)
+        {
             continue;
         }
         let can_use = player.riding.vehicle.is_none()
@@ -132,18 +136,28 @@ pub(crate) fn tick_players(region: &mut Region) {
             mc_bamboo_protocol::packet::play::GameMode::Creative
                 | mc_bamboo_protocol::packet::play::GameMode::Spectator
         );
-        let transition =
-            portal_travel::transition_time(Some(invulnerable), default_delay, creative_delay);
+        // 末地传送门用 `Portal.getPortalTransitionTime` 的缺省值 0。
+        // The end portal uses `Portal.getPortalTransitionTime`'s default 0.
+        let kind = player.portal.kind();
+        let transition = if kind == Some(portal_travel::PortalKind::End) {
+            0
+        } else {
+            portal_travel::transition_time(Some(invulnerable), default_delay, creative_delay)
+        };
         if let Some(entry) =
             player
                 .portal
                 .tick(can_use, transition, portal_travel::DelayKind::Player)
         {
-            fired.push((id, entry));
+            fired.push((id, entry, kind));
         }
     }
-    for (id, entry) in fired {
-        send_player_through(region, id, entry);
+    for (id, entry, kind) in fired {
+        if kind == Some(portal_travel::PortalKind::End) {
+            crate::end_portal::send_player_through(region, id);
+        } else {
+            send_player_through(region, id, entry);
+        }
     }
 }
 

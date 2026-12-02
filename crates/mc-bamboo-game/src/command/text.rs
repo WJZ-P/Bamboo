@@ -17,6 +17,7 @@ use mc_bamboo_core::BlockPos;
 use mc_bamboo_nbt::{NbtPath, Tag};
 use mc_bamboo_protocol::{components::text::checked_component, text::Component};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         data_source,
@@ -25,7 +26,6 @@ use crate::{
     },
     global_port::GlobalPort,
     inbound::PlayerId,
-    region::Region,
     scoreboard::Scoreboard,
 };
 
@@ -59,7 +59,7 @@ pub(crate) fn component(parsed: &ParsedCommand, name: &str) -> Result<Component,
 /// override, so `*` in a score component means the source itself.
 pub(crate) fn resolved_component(
     scoreboard: &Scoreboard,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     parsed: &ParsedCommand,
     name: &str,
@@ -69,6 +69,7 @@ pub(crate) fn resolved_component(
         .and_then(Value::as_component)
         .ok_or_else(|| fail("command.failed"))?;
     let uuid = region
+        .holder(select::Target::Player(source))
         .players
         .get(&source)
         .map(|player| player.uuid)
@@ -86,7 +87,7 @@ pub(crate) fn resolved_component(
 /// selector's position and permission checks.
 pub(crate) fn resolve(
     scoreboard: &Scoreboard,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
     target_uuid: uuid::Uuid,
@@ -150,7 +151,7 @@ pub(crate) fn resolve(
 
 fn resolve_content(
     scoreboard: &Scoreboard,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
     target_uuid: uuid::Uuid,
@@ -251,7 +252,7 @@ fn resolve_content(
 /// by `separator`. No data or an invalid path yields empty text.
 fn nbt_text(
     scoreboard: &Scoreboard,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
     target_uuid: uuid::Uuid,
@@ -325,10 +326,18 @@ fn nbt_text(
 /// 官方 `DataSource.getData(source)` 的三种来源，返回每条根复合标签。
 ///
 /// The three official `DataSource.getData(source)` variants, as root tags.
-fn nbt_source_tags(region: &Region, source: PlayerId, entries: &[(String, Tag)]) -> Vec<Tag> {
+fn nbt_source_tags(
+    region: &impl crate::command::command_world::Dims,
+    source: PlayerId,
+    entries: &[(String, Tag)],
+) -> Vec<Tag> {
     let command_source = source::of(region, source);
     let read = |source_value: data_source::Source| {
-        data_source::read_view(&region.global, region, &source_value).ok()
+        let holder = match source_value.entity {
+            Some(entity) => region.holder(entity),
+            None => region.here(),
+        };
+        data_source::read_view(&region.here().global, holder, &source_value).ok()
     };
     let blank = || data_source::Source {
         kind: data_source::Kind::Storage,
@@ -406,7 +415,7 @@ fn byte_flag(entries: &[(String, Tag)], name: &str) -> bool {
 /// 然后按 `ScoreContents.getScore` 到计分板取分数并套用数字格式。
 fn score_text(
     scoreboard: &Scoreboard,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
     target_uuid: uuid::Uuid,
@@ -449,8 +458,9 @@ fn score_text(
         .unwrap_or_else(|| Component::text(""))
 }
 
-fn scoreboard_name(region: &Region, id: PlayerId) -> String {
+fn scoreboard_name(region: &impl crate::command::command_world::Dims, id: PlayerId) -> String {
     region
+        .holder(crate::command::select::Target::Player(id))
         .players
         .get(&id)
         .map(|player| player.name.clone())
@@ -461,7 +471,7 @@ fn scoreboard_name(region: &Region, id: PlayerId) -> String {
 /// 都原样保留；`fallback` 先按 `ComponentUtils.resolve` 展开，再一起写回去。
 fn object_text(
     scoreboard: &Scoreboard,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
     target_uuid: uuid::Uuid,
@@ -494,7 +504,7 @@ fn object_text(
 
 fn selector_text(
     scoreboard: &Scoreboard,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     target: PlayerId,
     target_uuid: uuid::Uuid,
@@ -523,6 +533,7 @@ fn selector_text(
         .into_iter()
         .map(|id| {
             region
+                .holder(crate::command::select::Target::Player(id))
                 .players
                 .get(&id)
                 .map(|player| player.name.clone())
@@ -567,7 +578,7 @@ fn string_field(entries: &[(String, Tag)], name: &str) -> Option<String> {
 
 pub(crate) fn tellraw(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -607,8 +618,9 @@ pub(crate) fn tellraw(
 }
 
 /// 供其他命令读取目标的权限等级。
-pub(crate) fn level_of(region: &Region, id: PlayerId) -> u8 {
+pub(crate) fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
     region
+        .holder(crate::command::select::Target::Player(id))
         .players
         .get(&id)
         .map(|player| player.permission_level)

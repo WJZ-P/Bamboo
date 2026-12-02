@@ -14,6 +14,7 @@ use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
@@ -42,7 +43,7 @@ pub(crate) fn suggest_entities(
 /// `/summon <entity>`：在执行者的位置，跑 `finalizeSpawn`。
 pub(crate) fn summon_here(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -53,7 +54,7 @@ pub(crate) fn summon_here(
 /// `/summon <entity> <pos>`：跑 `finalizeSpawn`。
 pub(crate) fn summon_at(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -64,7 +65,7 @@ pub(crate) fn summon_at(
 /// `/summon <entity> <pos> <nbt>`：不跑 `finalizeSpawn`。
 pub(crate) fn summon_with_nbt(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -113,6 +114,7 @@ fn summon(
             | "minecraft:area_effect_cloud"
             | "minecraft:small_fireball"
             | "minecraft:fireball"
+            | "minecraft:end_crystal"
     ) {
         return summon_archived(region, id, &entity, position, nbt);
     }

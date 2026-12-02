@@ -144,6 +144,54 @@ pub(crate) fn read(global: &Global, region: &Region, source: &Source) -> Result<
     read_with(&global.command_storage, region, source)
 }
 
+/// 同 [`read`]，实体在拿着它的那一份里读（命令看得到几个维度时）。
+///
+/// Like [`read`], reading an entity from the share holding it (when a command sees
+/// several dimensions).
+pub(crate) fn read_in(
+    global: &Global,
+    world: &impl crate::command::command_world::Dims,
+    source: &Source,
+) -> Result<Tag, &'static str> {
+    read(global, holder(world, source), source)
+}
+
+/// 同 [`read_view`]，实体在拿着它的那一份里读。
+///
+/// Like [`read_view`], reading an entity from the share holding it.
+pub(crate) fn read_view_in(
+    world: &impl crate::command::command_world::Dims,
+    source: &Source,
+) -> Result<Tag, &'static str> {
+    read_view(&world.here().global, holder(world, source), source)
+}
+
+/// 同 [`write`]，实体写进拿着它的那一份。
+///
+/// Like [`write`], writing an entity into the share holding it.
+pub(crate) fn write_in(
+    global: &mut Global,
+    world: &mut impl crate::command::command_world::Dims,
+    source: &Source,
+    tag: &Tag,
+) -> Result<(), &'static str> {
+    let region = match source.entity {
+        Some(entity) if source.kind == Kind::Entity => world.holder_mut(entity),
+        _ => world.here_mut(),
+    };
+    write(global, region, source, tag)
+}
+
+/// 读写这个来源的那一份：实体看拿着它的，方块看当前维度。
+///
+/// The share a source reads from: the holder for an entity, the current one for a block.
+fn holder<'a>(world: &'a impl crate::command::command_world::Dims, source: &Source) -> &'a Region {
+    match source.entity {
+        Some(entity) if source.kind == Kind::Entity => world.holder(entity),
+        _ => world.here(),
+    }
+}
+
 /// 只有 `GlobalView` 的来源（`/execute if data` 在岛上跑）用这一份只读快照。
 pub(crate) fn read_view(
     view: &crate::global::GlobalView,

@@ -847,6 +847,10 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::TargetBlockHit { .. } => 49,
         Effect::RespawnAnchorSetSpawn { .. } => 50,
         Effect::NetherPortalTransit { .. } => 51,
+        Effect::EndCrystalDestroyed { .. } => 52,
+        Effect::EnderDragonKilled { .. } => 53,
+        Effect::EnderDragonUpdated { .. } => 54,
+        Effect::EndPortalTransit { .. } => 58,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1193,10 +1197,31 @@ fn hash_effect(effect: &Effect) -> u64 {
             entity.hash(&mut hasher);
             event.hash(&mut hasher);
         }
+        Effect::EndCrystalDestroyed {
+            uid,
+            uuid,
+            pos,
+            position,
+            attacker,
+        } => {
+            uid.hash(&mut hasher);
+            uuid.hash(&mut hasher);
+            pos.hash(&mut hasher);
+            position.x.to_bits().hash(&mut hasher);
+            position.y.to_bits().hash(&mut hasher);
+            position.z.to_bits().hash(&mut hasher);
+            attacker.hash(&mut hasher);
+        }
+        Effect::EnderDragonKilled { uuid, progress }
+        | Effect::EnderDragonUpdated { uuid, progress } => {
+            uuid.hash(&mut hasher);
+            progress.to_bits().hash(&mut hasher);
+        }
         Effect::NetherPortalTransit { entity, entry } => {
             entity.hash(&mut hasher);
             entry.hash(&mut hasher);
         }
+        Effect::EndPortalTransit { entity } => entity.hash(&mut hasher),
         Effect::RunMinecartCommand(activation) => {
             activation.entity.hash(&mut hasher);
             activation.position.x.to_bits().hash(&mut hasher);
@@ -2746,6 +2771,12 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn cats_spawn_as_black(&self, pos: BlockPos) -> bool {
+        let value = self.level.cats_spawn_as_black(pos);
+        self.fact(Some(pos), 46, value);
+        value
+    }
+
     fn can_pillager_patrol_spawn(&self, pos: BlockPos) -> bool {
         let value = self.level.can_pillager_patrol_spawn(pos);
         self.fact(Some(pos), 10, value);
@@ -3094,6 +3125,17 @@ impl Level for Recording<'_> {
         // Raid state follows raiders and villagers, so it counts as touching entities.
         self.note_entities(31);
         self.level.raid_at(pos)
+    }
+
+    fn dragon_fight_view(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
+        // 龙战的计数跟着水晶走，按碰了实体算。
+        // The fight's counts follow the crystals, so they count as touching entities.
+        self.note_entities(31);
+        self.level.dragon_fight_view()
+    }
+
+    fn heightmap_no_leaves_y(&self, pos: BlockPos) -> i32 {
+        self.level.heightmap_no_leaves_y(pos)
     }
 
     fn is_dark_outside(&self) -> bool {

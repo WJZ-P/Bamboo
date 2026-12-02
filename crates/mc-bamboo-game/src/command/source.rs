@@ -16,6 +16,7 @@ use mc_bamboo_core::Vec3;
 
 use crate::{
     command::{
+        command_world::Dims,
         console,
         feedback::{CommandFail, fail},
     },
@@ -68,13 +69,14 @@ pub(crate) enum Entity {
 /// 这个来源的权限等级。控制台固定 4，其余按玩家表。
 ///
 /// The source's permission level. The console is fixed at 4; players use their table entry.
-pub(crate) fn level(region: &Region, id: PlayerId) -> u8 {
+pub(crate) fn level(region: &impl Dims, id: PlayerId) -> u8 {
     if crate::base_command_block::tracks_output(id).is_some() {
         mc_bamboo_command::permission::GAMEMASTERS
     } else if console::is_console(id) {
         console::PERMISSION
     } else {
         region
+            .holder(Entity::Player(id))
             .players
             .get(&id)
             .map(|player| player.permission_level)
@@ -102,7 +104,7 @@ pub(crate) fn with_override<T>(id: PlayerId, source: Source, f: impl FnOnce() ->
 ///
 /// Build a source from its id. The console position comes from the island's
 /// global spawn snapshot.
-pub(crate) fn of(region: &Region, id: PlayerId) -> Source {
+pub(crate) fn of(region: &impl Dims, id: PlayerId) -> Source {
     if let Some(overridden) = OVERRIDES.with(|stack| {
         stack
             .borrow()
@@ -114,7 +116,7 @@ pub(crate) fn of(region: &Region, id: PlayerId) -> Source {
         return overridden;
     }
     if console::is_console(id) {
-        let pos = region.global.spawn.pos;
+        let pos = region.here().global.spawn.pos;
         Source {
             position: Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)),
             yaw: 0.0,
@@ -127,6 +129,7 @@ pub(crate) fn of(region: &Region, id: PlayerId) -> Source {
         }
     } else {
         let (position, yaw, pitch) = region
+            .holder(Entity::Player(id))
             .players
             .get(&id)
             .map(|player| (player.position(), player.yaw, player.pitch))
@@ -196,7 +199,8 @@ pub(crate) fn rotation(
 ///
 /// A plain-text approximation of official `Entity.getDisplayName()`: players use
 /// their name and non-player entities use the registry translation key.
-pub(crate) fn entity_name(region: &Region, entity: Entity) -> Option<String> {
+pub(crate) fn entity_name(region: &impl Dims, entity: Entity) -> Option<String> {
+    let region = region.holder(entity);
     match entity {
         Entity::Player(id) => region.players.get(&id).map(|player| player.name.clone()),
         Entity::World(uid) => {
@@ -221,10 +225,11 @@ pub(crate) fn entity_name(region: &Region, entity: Entity) -> Option<String> {
 /// custom name, otherwise the entity type's translation key (`entity.minecraft.<name>`).
 /// `None` when the entity is not on this island.
 pub(crate) fn display_name(
-    region: &Region,
+    region: &impl Dims,
     entity: Entity,
 ) -> Option<mc_bamboo_protocol::text::Component> {
     use mc_bamboo_protocol::text::Component;
+    let region = region.holder(entity);
     match entity {
         Entity::Player(id) => region
             .players

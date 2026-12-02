@@ -101,15 +101,16 @@ pub fn ocean_ruin(
 /// `OceanRuinPiece.handleDataMarker`。
 ///
 /// `chest`：写一个箱子，`WATERLOGGED` 取该位置当时的流体是不是水，再给它设战利品表
-/// （`random.nextLong()`）。`drowned`：生成一只溺尸（实体不在这里处理，它的
-/// `finalizeSpawn` 用的是世界随机源而不是 `postProcess` 的随机源），然后把标记格换成
-/// 空气（高于海平面）或水。
+/// （`random.nextLong()`）。`drowned`：生成一只持久的溺尸（`snapTo(pos, 0, 0)`；实例化和
+/// `finalizeSpawn(STRUCTURE)` 在游戏层，用的是区域随机源而不是 `postProcess` 的随机源），
+/// 然后把标记格换成空气（高于海平面）或水。
 ///
 /// `OceanRuinPiece.handleDataMarker`. `chest`: write a chest whose `WATERLOGGED` is
 /// whether the fluid there is water at that moment, then set its loot table
-/// (`random.nextLong()`). `drowned`: spawn a drowned (the entity is not handled here; its
-/// `finalizeSpawn` uses the level random, not the `postProcess` one), then turn the
-/// marker cell into air (above sea level) or water.
+/// (`random.nextLong()`). `drowned`: spawn a persistent drowned (`snapTo(pos, 0, 0)`;
+/// instantiation and `finalizeSpawn(STRUCTURE)` happen in the game layer on the region
+/// random, not the `postProcess` one), then turn the marker cell into air (above sea
+/// level) or water.
 fn handle_data_marker(
     context: &mut MarkerContext<'_, '_, '_>,
     metadata: &str,
@@ -146,6 +147,14 @@ fn handle_data_marker(
             );
         }
         "drowned" => {
+            context
+                .world
+                .add_generated_entity(crate::feature::GeneratedEntity {
+                    entity_type: mc_bamboo_data::registries::entity_type::DROWNED,
+                    pos,
+                    persistence_required: true,
+                    full_health: false,
+                });
             let state = if pos.1 > sea_level {
                 mc_bamboo_data::blocks::AIR
             } else {

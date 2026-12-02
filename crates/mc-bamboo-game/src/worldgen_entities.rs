@@ -1,20 +1,24 @@
-//! 下界、末地生成期放进区块的实体：黑曜石柱顶的末影水晶、末地城船上的物品展示框、末地城的
-//! 潜影贝、堡垒遗迹模板里的生物、下界生成期刷出的炽足兽。
+//! 生成期放进区块的实体：黑曜石柱顶的末影水晶、末地城船上的物品展示框、末地城的潜影贝、
+//! 结构模板里的实体（村庄的村民、堡垒遗迹的猪灵……）和结构件代码建的生物（远古守卫者、
+//! 女巫……，后两类先在 `worldgen_finalize` 里跑完 `finalizeSpawn`）。下界生成期刷出的炽足兽
+//! 直接建成实体行（`worldgen_finalize::generation_spawn_rows`）。
 //!
-//! 这些实体有的不是生物（`GeneratedObjectEntity`），有的是游戏层还没建模的生物。统一先写成
+//! 这些实体有的不是生物（`GeneratedObjectEntity`），有的是游戏层还没建模的种类。统一先写成
 //! 官方格式的实体条目（`Entity.saveWithoutId` 的公共键加上各自的附加键），再交给读盘那条
 //! 路径（`read_entity_tree`）：认识的变成实体行，不认识的整条原样保留，随区块存盘，等对应的
-//! 实体建模以后读档时自然变成活的实体。主世界的生成结果不走这里（逐位不变）。
+//! 实体建模以后读档时自然变成活的实体。
 //!
-//! Entities nether and end generation puts into chunks: end crystals on the
-//! obsidian spikes, item frames on end city ships, end city shulkers, bastion
-//! template mobs and nether generation-time striders. Some are not mobs
-//! (`GeneratedObjectEntity`), some are mobs the game does not model yet. All are
-//! written as vanilla entity entries (the `Entity.saveWithoutId` common keys plus
-//! their own) and handed to the disk path (`read_entity_tree`): known types
-//! become entity rows, unknown ones are kept verbatim and saved with the chunk,
-//! turning into live entities on load once modelled. Overworld generation does
-//! not go through here (bit-for-bit unchanged).
+//! Entities generation puts into chunks: end crystals on the obsidian spikes,
+//! item frames on end city ships, end city shulkers, structure template
+//! entities (village villagers, bastion piglins, ...) and mobs built by piece
+//! code (elder guardians, witches, ...; the last two first run `finalizeSpawn`
+//! in `worldgen_finalize`). Nether generation-time striders are built as rows
+//! directly (`worldgen_finalize::generation_spawn_rows`). Some are not mobs
+//! (`GeneratedObjectEntity`), some are kinds the game does not model yet. All
+//! are written as vanilla entity entries (the `Entity.saveWithoutId` common keys
+//! plus their own) and handed to the disk path (`read_entity_tree`): known
+//! types become entity rows, unknown ones are kept verbatim and saved with the
+//! chunk, turning into live entities on load once modelled.
 
 use mc_bamboo_blocks::{
     archive::entity::read_entity_tree,
@@ -25,7 +29,6 @@ use mc_bamboo_data::registries;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_worldgen::{
     feature::{GeneratedEntity, GeneratedObjectEntity},
-    gen_spawn::GenerationSpawn,
     structure::jigsaw::place::PlacedEntity,
 };
 
@@ -162,26 +165,13 @@ pub(crate) fn mob_entity_tag(entity: &GeneratedEntity) -> Option<Tag> {
     Some(Tag::Compound(fields))
 }
 
-/// 生成期刷怪放下的生物（下界的炽足兽）：`snapTo(x, y, z, yRot, 0)`。`finalizeSpawn`（骑手、
-/// 幼年）没有做，炽足兽建模时再补。
-///
-/// A mob placed by generation-time spawning (nether striders): `snapTo(x, y, z,
-/// yRot, 0)`. `finalizeSpawn` (riders, babies) is not done.
-pub(crate) fn spawn_entity_tag(spawn: &GenerationSpawn) -> Option<Tag> {
-    let name = registries::entity_type::NAMES.get(usize::try_from(spawn.entity_type).ok()?)?;
-    Some(Tag::Compound(base_fields(
-        name,
-        (spawn.x, spawn.y, spawn.z),
-        (spawn.y_rot, 0.0),
-        false,
-    )))
-}
-
 /// 结构模板里的实体（堡垒遗迹的猪灵、疣猪兽……）：`StructureTemplate.placeEntities` 去掉
-/// `UUID`，`snapTo` 用变换后的位置和朝向。`finalizeSpawn` 没有做（同 `/place` 以外的生成期）。
+/// `UUID`，`snapTo` 用变换后的位置和朝向。`finalizeSpawn` 在
+/// [`crate::worldgen_finalize::template_entity_entries`] 里接着跑。
 ///
 /// A structure template entity (bastion piglins, hoglins, ...): the `UUID` is
 /// dropped and `snapTo` uses the transformed position and rotation.
+/// `finalizeSpawn` follows in [`crate::worldgen_finalize::template_entity_entries`].
 pub(crate) fn template_entity_tag(entity: &PlacedEntity) -> Tag {
     let Tag::Compound(fields) = &entity.tag else {
         return Tag::Compound(Vec::new());

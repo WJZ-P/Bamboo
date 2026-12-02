@@ -486,6 +486,11 @@ pub(crate) fn is_alive(me: &Entity, mob: &Mob) -> bool {
 
 /// `Mob.checkDespawn`。牛不会被远离玩家删掉，但最近的玩家决定 `noActionTime` 归不归零。
 pub(crate) fn check_despawn(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    // `EnderDragon.checkDespawn` 覆写成空：和平难度也不丢。
+    // `EnderDragon.checkDespawn` is empty: not even peaceful discards it.
+    if mob.mob_type == super::MobType::EnderDragon {
+        return;
+    }
     // 和平难度 + `!isAllowedInPeaceful()` 直接丢弃，且不再取随机数。
     if ctx.blocks().difficulty() == 0 && !mob.mob_type.allowed_in_peaceful() {
         me.discard();
@@ -761,6 +766,8 @@ fn can_use_portal(me: &Entity, mob: &Mob) -> bool {
         && is_alive(me, mob)
         && !is_sleeping_for_push(mob)
         && mob.mob_type != super::MobType::Wither
+        // `EnderDragon.canUsePortal` 恒假。 / `EnderDragon.canUsePortal` is always false.
+        && mob.mob_type != super::MobType::EnderDragon
         && !(mob.mob_type == super::MobType::Creaking && super::creaking::is_heart_bound(mob))
 }
 
@@ -769,6 +776,21 @@ fn can_use_portal(me: &Entity, mob: &Mob) -> bool {
 /// A mob's `NetherPortalBlock.entityInside`: `setAsInsidePortal` when
 /// `canUsePortal(false)`.
 pub(crate) fn enter_nether_portal(me: &mut Entity, mob: &mut Mob, pos: BlockPos) {
+    enter_portal(me, mob, crate::portal_travel::PortalKind::Nether, pos);
+}
+
+/// 生物的 `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`（片尾那一支只给
+/// 玩家）：`canUsePortal(false)` 时 `setAsInsidePortal`。
+///
+/// A mob's `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`
+/// (the credits branch is players only): `setAsInsidePortal` when
+/// `canUsePortal(false)`.
+pub(crate) fn enter_portal(
+    me: &mut Entity,
+    mob: &mut Mob,
+    kind: crate::portal_travel::PortalKind,
+    pos: BlockPos,
+) {
     if !can_use_portal(me, mob) {
         return;
     }
@@ -776,7 +798,7 @@ pub(crate) fn enter_nether_portal(me: &mut Entity, mob: &mut Mob, pos: BlockPos)
     crate::portal_travel::PortalState::run(
         &mut mob.portal_cooldown,
         &mut me.portal_process,
-        |state| state.set_inside(pos, delay),
+        |state| state.set_inside_portal(kind, pos, delay),
     );
 }
 
@@ -796,10 +818,8 @@ fn handle_portal(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
         |state| state.tick(can_use, 0, delay),
     );
     if let Some(entry) = entry {
-        ctx.emit(
-            crate::entity::ctx::Command::NetherPortalTransit { entry },
-            me,
-        );
+        let kind = me.portal_process.map(|process| process.kind);
+        ctx.emit(crate::entity::ctx::Command::portal_transit(kind, entry), me);
         return true;
     }
     false
@@ -1345,6 +1365,10 @@ pub fn can_be_affected(kind: super::MobType, effect: i32) -> bool {
 ///
 /// `LivingEntity.addEffect`: checks `canBeAffected`, adds the effect and refreshes attributes.
 pub fn add_effect(mob: &mut Mob, instance: super::effects::EffectInstance) -> bool {
+    // `EnderDragon.addEffect` 恒假。 / `EnderDragon.addEffect` always fails.
+    if mob.mob_type == super::MobType::EnderDragon {
+        return false;
+    }
     if !can_be_affected(mob.mob_type, instance.effect)
         || !super::spider::can_be_affected(mob, instance.effect)
     {
@@ -1617,6 +1641,12 @@ fn is_in_wall(me: &Entity, mob: &Mob, view: &dyn BlockView) -> bool {
 
 /// `tickDeath`：第 20 刻移除。
 fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    // `EnderDragon.tickDeath`：飘上去、放经验、200 刻后通知龙战。
+    // `EnderDragon.tickDeath`: rise, award experience, tell the fight at 200.
+    if mob.mob_type == super::MobType::EnderDragon {
+        super::ender_dragon::tick_death(me, mob, ctx);
+        return;
+    }
     if mob.mob_type == super::MobType::Creaking && super::creaking::tear_down_death(me, mob) {
         return;
     }
@@ -1636,6 +1666,11 @@ fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 
 /// `Animal.aiStep` → `AgeableMob.aiStep` → `Mob.aiStep` → `LivingEntity.aiStep`。
 fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: ThrottlePlan) {
+    // `EnderDragon.aiStep` 不调 `super.aiStep()`。 / `EnderDragon.aiStep` never calls super.
+    if mob.mob_type == super::MobType::EnderDragon {
+        super::ender_dragon::ai_step(me, mob, ctx);
+        return;
+    }
     mob.needs_sync = std::mem::take(&mut mob.knockback_sync);
     // `Hoglin.aiStep` / `Zoglin.aiStep`：先把攻击动画减一，再走父类。
     // `Hoglin.aiStep` / `Zoglin.aiStep`: count the attack animation down before `super`.
@@ -3887,6 +3922,10 @@ pub(crate) fn hurt_server(
     source: DamageSource,
     amount: f32,
 ) -> bool {
+    // `EnderDragon.hurtServer` = `hurt(level, body, source, damage)`。
+    if mob.mob_type == super::MobType::EnderDragon {
+        return super::ender_dragon::hurt(me, mob, ctx, super::ender_dragon::BODY, source, amount);
+    }
     // `Creaking.hurtServer`：绑定心的嘎枝不掉血，改由心放树脂和连线效果。
     if mob.mob_type == super::MobType::Creaking
         && let Some(home) = super::creaking::hurt_server(me, mob, &source)
@@ -4358,6 +4397,10 @@ fn actually_hurt(me: &mut Entity, mob: &mut Mob, source: DamageSource, amount: f
 
 /// `LivingEntity.knockback`。
 pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, dz: f64) {
+    // `EnderDragon.knockback`：坐着时不被击退。 / A sitting dragon ignores knockback.
+    if mob.mob_type == super::MobType::EnderDragon && super::ender_dragon::ignores_knockback(mob) {
+        return;
+    }
     let strength = strength * (1.0 - mob.attributes.value(attribute::KNOCKBACK_RESISTANCE));
     if strength <= 0.0 {
         return;
@@ -4774,7 +4817,13 @@ fn killing_blow(source: &DamageSource) -> crate::KillingBlow {
 }
 
 fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
-    mob.dead = true;
+    // `EnderDragon.handleKillingBlow` 取代 `dead = true`：在飞的龙回到 1 血进 `DYING`。
+    // `EnderDragon.handleKillingBlow` replaces `dead = true`.
+    if mob.mob_type == super::MobType::EnderDragon {
+        super::ender_dragon::handle_killing_blow(me, mob, ctx);
+    } else {
+        mob.dead = true;
+    }
     // `killer.killedEntity(level, this, source)` 在 `ENTITY_DIE` 和掉落之前：闪电苦力怕
     // （`Creeper.killedEntity`）按 `charged_creeper/root` 给受害者掉一个头颅，每只苦力怕
     // 只掉一次。
@@ -4839,6 +4888,18 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         super::fox::drop_mouth_item(me, mob, ctx);
     }
     let by_player = mob.last_hurt_by_player_memory_time > 0;
+    // 末影龙直接继承 `Mob`：`xpReward` 是 0，战利品表是空的。
+    // The dragon extends `Mob` directly: no experience, an empty loot table.
+    if mob.mob_type == super::MobType::EnderDragon {
+        mob.events.push(MobEvent::Death);
+        if ctx.blocks().block_game_rules().mob_drops {
+            ctx.emit(
+                Command::DropMobLoot(super::MobDeathLoot::new(me, mob, source)),
+                me,
+            );
+        }
+        return;
+    }
     if mob.mob_type.is_skeleton() {
         mob.events.push(MobEvent::Death);
         super::skeleton_drops::drop_on_death(me, mob, ctx, source, by_player);

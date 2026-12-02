@@ -16,6 +16,7 @@ use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::{
     command::{
+        command_world::Dims,
         feedback::{CommandFail, fail},
         source,
     },
@@ -30,7 +31,7 @@ pub(crate) use source::Entity as Target;
 ///
 /// Official `EntityArgument.getPlayers`: an empty result is `argument.entity.notfound.player`.
 pub(crate) fn players(
-    region: &Region,
+    region: &impl Dims,
     source: PlayerId,
     level: u8,
     selector: &EntitySelector,
@@ -59,7 +60,7 @@ pub(crate) fn players(
 /// Official `EntityArgument.getOptionalPlayers`: an empty result is not an error,
 /// while `scores=` / `team=` still filter.
 pub(crate) fn optional_players(
-    region: &Region,
+    region: &impl Dims,
     board: &crate::scoreboard::Scoreboard,
     source: PlayerId,
     level: u8,
@@ -78,7 +79,7 @@ pub(crate) fn optional_players(
 ///
 /// Official `EntityArgument.getEntities`: players and non-player entities alike.
 pub(crate) fn targets(
-    region: &Region,
+    region: &impl Dims,
     source: PlayerId,
     level: u8,
     selector: &EntitySelector,
@@ -96,7 +97,7 @@ pub(crate) fn targets(
 /// Official `EntityArgument.getEntity` (single). Empty and multiple results have
 /// their own errors.
 pub(crate) fn one_target(
-    region: &Region,
+    region: &impl Dims,
     source: PlayerId,
     level: u8,
     selector: &EntitySelector,
@@ -113,7 +114,7 @@ pub(crate) fn one_target(
 ///
 /// A selector inside a message. An empty result is not an error, matching official `findEntities`.
 pub(crate) fn mention(
-    region: &Region,
+    region: &impl Dims,
     source: PlayerId,
     level: u8,
     selector: &EntitySelector,
@@ -139,7 +140,7 @@ pub(crate) fn mention(
 /// alike, with `scores=` / `team=` filtering; an empty result is
 /// `argument.entity.notfound.entity`.
 pub(crate) fn score_holders(
-    region: &Region,
+    region: &impl Dims,
     board: &crate::scoreboard::Scoreboard,
     source: PlayerId,
     level: u8,
@@ -157,7 +158,7 @@ pub(crate) fn score_holders(
 ///
 /// Like [`score_holders`], but selecting from a context `/execute` has modified.
 pub(crate) fn score_holders_with(
-    region: &Region,
+    region: &impl Dims,
     board: &crate::scoreboard::Scoreboard,
     source: source::Source,
     level: u8,
@@ -255,13 +256,13 @@ pub(crate) fn candidates(
 /// Official `EntitySelector.findEntities`: short-circuit on a name/UUID, then
 /// collect candidates, sort and truncate.
 fn find(
-    region: &Region,
+    region: &impl Dims,
     board: Option<&crate::scoreboard::Scoreboard>,
     id: PlayerId,
     level: u8,
     selector: &EntitySelector,
 ) -> Result<Vec<Target>, CommandFail> {
-    let source = source::of(region, id);
+    let source = source::of(region.here(), id);
     find_with_source(region, board, source, level, selector)
 }
 
@@ -273,14 +274,14 @@ fn find(
 /// `team=` read the island's scoreboard snapshot, which the direct implementation
 /// republishes after every write.
 pub(crate) fn targets_with(
-    region: &Region,
+    region: &impl Dims,
     source: source::Source,
     level: u8,
     selector: &EntitySelector,
 ) -> Result<Vec<Target>, CommandFail> {
     find_with_source(
         region,
-        Some(&region.global.scoreboard),
+        Some(&region.here().global.scoreboard),
         source,
         level,
         selector,
@@ -288,7 +289,7 @@ pub(crate) fn targets_with(
 }
 
 fn find_with_source(
-    region: &Region,
+    world: &impl Dims,
     board: Option<&crate::scoreboard::Scoreboard>,
     source: source::Source,
     level: u8,
@@ -299,11 +300,15 @@ fn find_with_source(
     }
     let origin = selector.position(source.position);
     let volume = volume_box(origin, selector);
+    // 官方 `findEntities` / `findPlayers`：名字走 `PlayerList.getPlayerByName`，UUID 遍历
+    // `getAllLevels()`，都是全服找。
+    // Official `findEntities` / `findPlayers`: a name goes through
+    // `PlayerList.getPlayerByName` and a UUID walks `getAllLevels()`, both server-wide.
     if let Some(name) = &selector.player_name {
-        return Ok(player_by_name(region, name).into_iter().collect());
+        return Ok(player_by_name(world, name).into_iter().collect());
     }
     if let Some(uuid) = selector.uuid {
-        return Ok(entity_by_uuid(region, uuid).into_iter().collect());
+        return Ok(entity_by_uuid(world, uuid).into_iter().collect());
     }
     if selector.current_entity {
         let Some(entity) = source.entity else {
@@ -313,10 +318,17 @@ fn find_with_source(
             // then reports notfound.
             return Ok(Vec::new());
         };
-        return Ok(matches(region, entity, selector, origin, volume, board)
-            .then_some(entity)
-            .into_iter()
-            .collect());
+        return Ok(matches(
+            world.holder(entity),
+            entity,
+            selector,
+            origin,
+            volume,
+            board,
+        )
+        .then_some(entity)
+        .into_iter()
+        .collect());
     }
     // 官方 `limitToType`：`@a` / `@p` / `@r` / `type=player` / `level=` 把候选缩到玩家；
     // 别的 `type=` 只是把候选缩到那一种实体，仍然要遍历非玩家实体。
@@ -324,48 +336,108 @@ fn find_with_source(
     // candidates to players; another `type=` narrows to that entity type and still
     // needs the non-player entities.
     let players_only = !selector.includes_entities;
+    let limit = result_limit(selector);
     let mut found = Vec::new();
-    // 官方 `ServerLevel.getEntities` 按实体 ID 升序遍历世界里的实体；Bamboo 的玩家
-    // ID 从 1 起、非玩家实体从 `FIRST_ENTITY_ID` 起，玩家在前。
-    //
-    // Official `ServerLevel.getEntities` walks entities in ascending id order;
-    // Bamboo's player ids start at 1 and non-player ids at `FIRST_ENTITY_ID`.
     let limited_type = positive_type(selector);
     let skip_players =
         selector.level.is_some() || limited_type.is_some_and(|id| id != entity_type::PLAYER);
     let skip_entities = players_only || limited_type.is_some_and(|id| id == entity_type::PLAYER);
-    if !skip_players {
-        for player in region.players.keys() {
-            if matches(
-                region,
-                Target::Player(*player),
-                selector,
-                origin,
-                volume,
-                board,
-            ) {
-                found.push(Target::Player(*player));
-                if found.len() >= result_limit(selector) {
-                    return Ok(sort_and_limit(region, found, selector, origin));
+    if players_only {
+        // 官方 `findPlayers`：限定世界时只看来源那个维度的玩家，否则按 `PlayerList` 的
+        // 顺序看全服的玩家（Bamboo 的玩家编号按进服先后分配，按编号合并各维度）。够了
+        // `limit`（只在 `arbitrary` 时）就直接返回。
+        // Official `findPlayers`: only the source dimension's players when world-limited,
+        // otherwise every player in `PlayerList` order (Bamboo allocates player ids in
+        // join order, so the dimensions merge by id). Reaching `limit` (only with
+        // `arbitrary`) returns at once.
+        if !skip_players {
+            let mut players: Vec<(PlayerId, &Region)> = if selector.world_limited {
+                let here = world.here();
+                let dim = world.here_dim();
+                here.players
+                    .keys()
+                    .filter(|&&id| world.player_dim(id) == dim)
+                    .map(|&id| (id, here))
+                    .collect()
+            } else if super::command_world::broken(super::command_world::DimBreak::SelectorHereOnly)
+            {
+                let here = world.here();
+                here.players.keys().map(|&id| (id, here)).collect()
+            } else {
+                world
+                    .shares()
+                    .flat_map(|region| region.players.keys().map(move |&id| (id, region)))
+                    .collect()
+            };
+            if !selector.world_limited {
+                players.sort_by_key(|(id, _)| *id);
+            }
+            for (player, region) in players {
+                let target = Target::Player(player);
+                if matches(region, target, selector, origin, volume, board) {
+                    found.push(target);
+                    if found.len() >= limit {
+                        return Ok(found);
+                    }
+                }
+            }
+        }
+        return Ok(sort_and_limit(world, found, selector, origin));
+    }
+    // 官方 `findEntities`：限定世界时只在来源的维度里 `addEntities`，否则按
+    // `getAllLevels()` 的顺序每个维度一次；`addEntities` 开头 `size >= limit` 就不再加。
+    // 一个维度里官方按实体 ID 升序；Bamboo 的玩家 ID 从 1 起、非玩家实体从
+    // `FIRST_ENTITY_ID` 起，玩家在前。
+    // Official `findEntities`: `addEntities` on the source's dimension when
+    // world-limited, otherwise once per dimension in `getAllLevels()` order;
+    // `addEntities` stops adding once `size >= limit`. Within a dimension vanilla walks
+    // ascending entity ids; Bamboo's player ids start at 1 and non-player ids at
+    // `FIRST_ENTITY_ID`, so players come first.
+    let here = world.here();
+    let here_only = selector.world_limited
+        || super::command_world::broken(super::command_world::DimBreak::SelectorHereOnly);
+    let shares: Vec<&Region> = if here_only {
+        vec![here]
+    } else {
+        world.shares().collect()
+    };
+    'dims: for region in shares {
+        if found.len() >= limit {
+            break;
+        }
+        if !skip_players {
+            for player in region.players.keys() {
+                // 限定世界时借进来的别的维度的玩家不算（见 `Dims::player_dim`）。
+                // When world-limited, players lent in from another dimension do not count
+                // (see `Dims::player_dim`).
+                if selector.world_limited && world.player_dim(*player) != world.here_dim() {
+                    continue;
+                }
+                let target = Target::Player(*player);
+                if matches(region, target, selector, origin, volume, board) {
+                    found.push(target);
+                    if found.len() >= limit {
+                        continue 'dims;
+                    }
+                }
+            }
+        }
+        if !skip_entities {
+            for public in region.entities.iter_public() {
+                if public.removed {
+                    continue;
+                }
+                let target = Target::World(public.uid);
+                if matches(region, target, selector, origin, volume, board) {
+                    found.push(target);
+                    if found.len() >= limit {
+                        continue 'dims;
+                    }
                 }
             }
         }
     }
-    if !skip_entities {
-        for public in region.entities.iter_public() {
-            if public.removed {
-                continue;
-            }
-            let target = Target::World(public.uid);
-            if matches(region, target, selector, origin, volume, board) {
-                found.push(target);
-                if found.len() >= result_limit(selector) {
-                    return Ok(sort_and_limit(region, found, selector, origin));
-                }
-            }
-        }
-    }
-    Ok(sort_and_limit(region, found, selector, origin))
+    Ok(sort_and_limit(world, found, selector, origin))
 }
 
 /// 官方 `Entity.getPlainTextName()`：自定义名字取组件的纯文本，否则取类型翻译键。
@@ -398,7 +470,16 @@ fn result_limit(selector: &EntitySelector) -> usize {
     usize::try_from(limit.max(0)).unwrap_or(usize::MAX)
 }
 
-fn player_by_name(region: &Region, name: &str) -> Option<Target> {
+/// 官方 `PlayerList.getPlayerByName`：全服找，不分维度。
+///
+/// Official `PlayerList.getPlayerByName`: server-wide, any dimension.
+fn player_by_name(world: &impl Dims, name: &str) -> Option<Target> {
+    world
+        .shares()
+        .find_map(|region| player_by_name_in(region, name))
+}
+
+fn player_by_name_in(region: &Region, name: &str) -> Option<Target> {
     region
         .players
         .iter()
@@ -406,26 +487,44 @@ fn player_by_name(region: &Region, name: &str) -> Option<Target> {
         .map(|(id, _)| Target::Player(*id))
 }
 
-pub(super) fn entity_by_uuid(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
+/// 官方 `findEntities` 的 UUID 分支：按 `getAllLevels()` 的顺序在每个维度里找（玩家先看
+/// `PlayerList`）。
+///
+/// The UUID branch of official `findEntities`: each dimension in `getAllLevels()` order
+/// (players through `PlayerList` first).
+pub(super) fn entity_by_uuid(world: &impl Dims, uuid: uuid::Uuid) -> Option<Target> {
+    world
+        .shares()
+        .find_map(|region| player_by_uuid_in(region, uuid))
+        .or_else(|| {
+            world
+                .shares()
+                .find_map(|region| entity_by_uuid_in(region, uuid))
+        })
+}
+
+fn player_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
     let bytes = uuid.as_bytes();
     region
         .players
         .iter()
         .find(|(_, player)| player.uuid.as_bytes() == bytes)
         .map(|(id, _)| Target::Player(*id))
-        .or_else(|| {
-            region.entities.iter_public().find_map(|public| {
-                let archive = match &public.kind {
-                    // 生物的存档 `UUID` 和网络层的 UUID 是同一份。
-                    // A mob's archive `UUID` is the same as its network UUID.
-                    mc_bamboo_blocks::entity::KindPublic::Mob(mob) => Some(mob.uuid),
-                    // 其它实体的网络 UUID 由实体表按 ID 派生。
-                    // Other entities derive their network UUID from the entity id.
-                    _ => Some(mc_bamboo_blocks::archive::entity_uuid(public.uid).to_be_bytes()),
-                };
-                (archive.as_ref() == Some(bytes)).then_some(Target::World(public.uid))
-            })
-        })
+}
+
+fn entity_by_uuid_in(region: &Region, uuid: uuid::Uuid) -> Option<Target> {
+    let bytes = uuid.as_bytes();
+    region.entities.iter_public().find_map(|public| {
+        let archive = match &public.kind {
+            // 生物的存档 `UUID` 和网络层的 UUID 是同一份。
+            // A mob's archive `UUID` is the same as its network UUID.
+            mc_bamboo_blocks::entity::KindPublic::Mob(mob) => mob.uuid,
+            // 其它实体的网络 UUID 由实体表按 ID 派生。
+            // Other entities derive their network UUID from the entity id.
+            _ => mc_bamboo_blocks::archive::entity_uuid(public.uid).to_be_bytes(),
+        };
+        (&archive == bytes).then_some(Target::World(public.uid))
+    })
 }
 
 /// 一个候选过不过全部选项。
@@ -745,7 +844,7 @@ fn volume_box(origin: Vec3, selector: &EntitySelector) -> Option<Aabb> {
 
 /// 官方 `sortAndLimit`：多于一个候选才排序，最后截断到 `maxResults`。
 fn sort_and_limit(
-    region: &Region,
+    region: &impl Dims,
     mut found: Vec<Target>,
     selector: &EntitySelector,
     origin: Vec3,
@@ -771,7 +870,7 @@ fn sort_and_limit(
 }
 
 /// `Doubles.compare` 的保序位模式；距离都是有限数，NaN 也按官方的位序排。
-fn distance_key(region: &Region, target: &Target, origin: Vec3) -> u64 {
+fn distance_key(region: &impl Dims, target: &Target, origin: Vec3) -> u64 {
     let squared = distance_sqr(region, target, origin);
     if squared.is_nan() {
         u64::MAX
@@ -785,7 +884,8 @@ fn distance_key(region: &Region, target: &Target, origin: Vec3) -> u64 {
     }
 }
 
-fn distance_sqr(region: &Region, target: &Target, origin: Vec3) -> f64 {
+fn distance_sqr(world: &impl Dims, target: &Target, origin: Vec3) -> f64 {
+    let region = world.holder(*target);
     match *target {
         Target::Player(id) => region
             .players

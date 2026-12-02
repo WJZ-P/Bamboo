@@ -149,6 +149,11 @@ public final class StructurePlaceOracle {
                 appendCase(line, registries, out);
             }
         }
+        for (net.minecraft.world.entity.EntitySpawnReason reason : FINALIZE_REASONS) {
+            if (reason != net.minecraft.world.entity.EntitySpawnReason.STRUCTURE) {
+                throw new IllegalStateException("mansion mob finalized with " + reason);
+            }
+        }
         System.out.print(out);
     }
 
@@ -212,24 +217,66 @@ public final class StructurePlaceOracle {
     // Last `InertElderGuardian.snapTo` position; no entity table without a server.
     private static final ThreadLocal<double[]> SNAP_TO = new ThreadLocal<>();
 
-    /** 不走构造器的唤魔者（府邸的 `Mage` 标记）。 */
-    // Constructor-less evoker (the mansion's `Mage` marker).
-    private static final class InertEvoker extends net.minecraft.world.entity.monster.illager.Evoker {
+    /**
+     * 府邸数据标记建的生物：官方 `handleDataMarker` 照常 `create` → `setPersistenceRequired` →
+     * `snapTo(pos, 0, 0)` → `finalizeSpawn(STRUCTURE)` → `addFreshEntityWithPassengers`，只是实体
+     * 内部是惰性的。`addFreshEntityWithPassengers` 时按 `类型 x y z 持久 满血` 记一行（和远古守卫者
+     * 同一种写法），和 Rust 侧结构件交出的 `GeneratedEntity` 逐只比。
+     *
+     * <p>Mobs the mansion's data markers build: vanilla `handleDataMarker` runs `create` →
+     * `setPersistenceRequired` → `snapTo(pos, 0, 0)` → `finalizeSpawn(STRUCTURE)` →
+     * `addFreshEntityWithPassengers` as usual, only the entity internals are inert. On
+     * `addFreshEntityWithPassengers` one `type x y z persistent fullHealth` line is recorded
+     * (as for elder guardians) and compared one by one with the Rust `GeneratedEntity`.
+     */
+    private interface RecordedMob {
+        String describe();
+    }
+
+    /** 府邸生物的一行：落点所在方块、持久，满血恒为 0（府邸不 `heal`）。 */
+    // One mansion mob line: the block it was snapped to, persistence; full health is always 0.
+    private static String describeMob(String id, BlockPos pos, boolean persistent) {
+        BlockPos at = pos == null ? BlockPos.ZERO : pos;
+        return id + " " + at.getX() + " " + at.getY() + " " + at.getZ() + " "
+                + (persistent ? 1 : 0) + " 0";
+    }
+
+    /**
+     * 府邸生物 `finalizeSpawn` 收到的原因。官方这里恒为 `STRUCTURE`，主程序结束前检查一遍
+     * （`finalizeSpawn` 本身在游戏层跑，这个对拍不比它的结果）。
+     *
+     * <p>The reasons mansion mobs' `finalizeSpawn` received; always `STRUCTURE` in vanilla,
+     * checked before exit (the game layer runs `finalizeSpawn` itself, this oracle does not
+     * compare its result).
+     */
+    private static final List<net.minecraft.world.entity.EntitySpawnReason> FINALIZE_REASONS =
+            java.util.Collections.synchronizedList(new ArrayList<>());
+
+    /** 不走构造器的唤魔者（府邸的 `Mage` 标记）：记下官方 `handleDataMarker` 调到的持久化和落点。 */
+    // Constructor-less evoker (the mansion's `Mage` marker): keeps the persistence and position vanilla's
+    // `handleDataMarker` sets.
+    private static final class InertEvoker extends net.minecraft.world.entity.monster.illager.Evoker
+            implements RecordedMob {
+        private BlockPos snap;
+        private boolean persistent;
+
         private InertEvoker() {
             super(null, null);
         }
 
         @Override
         public void setPersistenceRequired() {
+            this.persistent = true;
         }
 
         @Override
         public void snapTo(BlockPos pos, float yRot, float xRot) {
+            this.snap = pos.immutable();
         }
 
         @Override
         public BlockPos blockPosition() {
-            return BlockPos.ZERO;
+            return this.snap == null ? BlockPos.ZERO : this.snap;
         }
 
         @Override
@@ -238,28 +285,41 @@ public final class StructurePlaceOracle {
                 net.minecraft.world.DifficultyInstance difficulty,
                 net.minecraft.world.entity.EntitySpawnReason reason,
                 net.minecraft.world.entity.SpawnGroupData data) {
+            FINALIZE_REASONS.add(reason);
             return data;
+        }
+
+        @Override
+        public String describe() {
+            return describeMob("minecraft:evoker", this.snap, this.persistent);
         }
     }
 
-    /** 不走构造器的卫道士（府邸的 `Warrior` 标记）。 */
-    // Constructor-less vindicator (the mansion's `Warrior` marker).
-    private static final class InertVindicator extends net.minecraft.world.entity.monster.illager.Vindicator {
+    /** 不走构造器的卫道士（府邸的 `Warrior` 标记）：记下官方 `handleDataMarker` 调到的持久化和落点。 */
+    // Constructor-less vindicator (the mansion's `Warrior` marker): keeps the persistence and position vanilla's
+    // `handleDataMarker` sets.
+    private static final class InertVindicator extends net.minecraft.world.entity.monster.illager.Vindicator
+            implements RecordedMob {
+        private BlockPos snap;
+        private boolean persistent;
+
         private InertVindicator() {
             super(null, null);
         }
 
         @Override
         public void setPersistenceRequired() {
+            this.persistent = true;
         }
 
         @Override
         public void snapTo(BlockPos pos, float yRot, float xRot) {
+            this.snap = pos.immutable();
         }
 
         @Override
         public BlockPos blockPosition() {
-            return BlockPos.ZERO;
+            return this.snap == null ? BlockPos.ZERO : this.snap;
         }
 
         @Override
@@ -268,28 +328,41 @@ public final class StructurePlaceOracle {
                 net.minecraft.world.DifficultyInstance difficulty,
                 net.minecraft.world.entity.EntitySpawnReason reason,
                 net.minecraft.world.entity.SpawnGroupData data) {
+            FINALIZE_REASONS.add(reason);
             return data;
+        }
+
+        @Override
+        public String describe() {
+            return describeMob("minecraft:vindicator", this.snap, this.persistent);
         }
     }
 
-    /** 不走构造器的悦灵（府邸的 `Group of Allays` 标记）。 */
-    // Constructor-less allay (the mansion's `Group of Allays` marker).
-    private static final class InertAllay extends net.minecraft.world.entity.animal.allay.Allay {
+    /** 不走构造器的悦灵（府邸的 `Group of Allays` 标记）：记下官方 `handleDataMarker` 调到的持久化和落点。 */
+    // Constructor-less allay (the mansion's `Group of Allays` marker): keeps the persistence and position vanilla's
+    // `handleDataMarker` sets.
+    private static final class InertAllay extends net.minecraft.world.entity.animal.allay.Allay
+            implements RecordedMob {
+        private BlockPos snap;
+        private boolean persistent;
+
         private InertAllay() {
             super(null, null);
         }
 
         @Override
         public void setPersistenceRequired() {
+            this.persistent = true;
         }
 
         @Override
         public void snapTo(BlockPos pos, float yRot, float xRot) {
+            this.snap = pos.immutable();
         }
 
         @Override
         public BlockPos blockPosition() {
-            return BlockPos.ZERO;
+            return this.snap == null ? BlockPos.ZERO : this.snap;
         }
 
         @Override
@@ -298,7 +371,13 @@ public final class StructurePlaceOracle {
                 net.minecraft.world.DifficultyInstance difficulty,
                 net.minecraft.world.entity.EntitySpawnReason reason,
                 net.minecraft.world.entity.SpawnGroupData data) {
+            FINALIZE_REASONS.add(reason);
             return data;
+        }
+
+        @Override
+        public String describe() {
+            return describeMob("minecraft:allay", this.snap, this.persistent);
         }
     }
 
@@ -1022,11 +1101,11 @@ public final class StructurePlaceOracle {
                     case "addFreshEntity":
                         return true;
                     case "addFreshEntityWithPassengers":
-                        // 只收集远古守卫者：类型、位置、持久、满血。构造器的 UUID /
-                        // 朝向是不带种子的 `RandomSource.create()`，不参与比较。
-                        // Collect elder guardians only: type, position, persistence,
-                        // full health. The constructor's UUID / yaw come from an
-                        // unseeded `RandomSource.create()` and are not compared.
+                        // 收集远古守卫者和府邸的生物：类型、位置、持久、满血。构造器的
+                        // UUID / 朝向是不带种子的 `RandomSource.create()`，不参与比较。
+                        // Collect elder guardians and the mansion's mobs: type, position,
+                        // persistence, full health. The constructor's UUID / yaw come from
+                        // an unseeded `RandomSource.create()` and are not compared.
                         if (args[0] instanceof net.minecraft.world.entity.monster.ElderGuardian) {
                             double[] pos = SNAP_TO.get();
                             if (pos != null) {
@@ -1036,6 +1115,10 @@ public final class StructurePlaceOracle {
                                         + (int) Math.floor(pos[2]) + " 1 1");
                                 SNAP_TO.remove();
                             }
+                        } else if (args[0] instanceof RecordedMob mob) {
+                            // 府邸的唤魔者 / 卫道士 / 悦灵。
+                            // The mansion's evokers / vindicators / allays.
+                            Level.this.entities.add(mob.describe());
                         }
                         return null;
                     case "getCurrentDifficultyAt":

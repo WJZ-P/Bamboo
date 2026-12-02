@@ -386,6 +386,10 @@ struct Stats {
     /// Nether world-generation spawning: chunks compared and mobs placed.
     gen_spawn_chunks: u64,
     gen_spawns: u64,
+    /// 其中带骑手的（小炽足兽 / 僵尸猪灵），以及僵尸猪灵骑手单独的数。
+    /// Of those, the ones carrying riders, and the zombified piglin riders alone.
+    gen_spawn_riders: u64,
+    gen_spawn_piglin_riders: u64,
     heightmap_columns: u64,
     heightmap_words: u64,
     mismatches: Vec<String>,
@@ -1153,7 +1157,7 @@ impl Report {
                 &mut self.stats,
                 (seed, x, z),
                 official,
-                generator,
+                (generator, &config),
                 dimension,
                 &result.blocks[4],
             )?;
@@ -1161,6 +1165,15 @@ impl Report {
         if break_self_test {
             result.blocks[0][0][0] = mc_bamboo_data::blocks::LAVA;
         }
+        // 这一中心 FEATURES 放下的模板实体，经游戏同一份代码跑完 `finalizeSpawn(STRUCTURE)`。
+        // The template entities this centre's FEATURES placed, after the game's own
+        // `finalizeSpawn(STRUCTURE)`.
+        let template_entries = mc_bamboo_game::worldgen_finalize::template_entity_entries(
+            &config,
+            x,
+            z,
+            &result.template_entities,
+        );
         self.stats.chunks += 1;
         for (index, chunk) in chunks.iter().enumerate() {
             let dz = index as i32 / 3 - 1;
@@ -1222,6 +1235,7 @@ impl Report {
                 (seed, x + dx, z + dz),
                 chunk.get("entities"),
                 &result,
+                &template_entries,
             )?;
         }
         Ok(())
@@ -1491,6 +1505,8 @@ impl Report {
             entities,
             gen_spawn_chunks,
             gen_spawns,
+            gen_spawn_riders,
+            gen_spawn_piglin_riders,
             heightmap_columns,
             heightmap_words,
             mismatches,
@@ -1502,7 +1518,8 @@ impl Report {
         println!(
             "gen-world: {chunks} chunks, {biome_cells} quart cells, {blocks} blocks, \
              {block_entities} block entities, {post_processing} post-processing entries, \
-             {entities} entities, {gen_spawns} generation spawns in {gen_spawn_chunks} chunks, \
+             {entities} entities, {gen_spawns} generation spawns in {gen_spawn_chunks} chunks \
+             ({gen_spawn_riders} with riders, {gen_spawn_piglin_riders} zombified piglin), \
              {heightmap_columns} heightmap columns, \
              {heightmap_words} heightmap words, \
              {coverage_rows} structure rows / {java_pieces} official pieces, \
@@ -2062,18 +2079,22 @@ fn compare_block_entities(
 }
 
 /// 比较一个区块的生成期实体（下界 / 末地）：官方每行是 `[类型, ...]`，游戏侧是
-/// `FeatureResult::entities`（生物）和 `object_entities`（物品展示框、末影水晶）。两边都
-/// 化成同一种文本行再按多重集合比，实体归属看方块坐标所在的区块。
+/// `FeatureResult::entities`（生物）、`object_entities`（物品展示框、末影水晶）和游戏跑完
+/// `finalizeSpawn(STRUCTURE)` 的模板实体条目（`template_entries`，装备、幼年、左撇子、持久、
+/// 骑手都比）。两边都化成同一种文本行再按多重集合比，实体归属看方块坐标所在的区块。
 ///
 /// Compare one chunk's generation-time entities (nether / end): the official rows are
-/// `[type, ...]`, the game side holds `FeatureResult::entities` (mobs) and
-/// `object_entities` (item frames, end crystals). Both become the same text rows and are
+/// `[type, ...]`, the game side holds `FeatureResult::entities` (mobs),
+/// `object_entities` (item frames, end crystals) and the template entries after the
+/// game's `finalizeSpawn(STRUCTURE)` (`template_entries`: equipment, baby, handedness,
+/// persistence and riders are compared). Both become the same text rows and are
 /// compared as multisets; ownership follows the block position's chunk.
 fn compare_entities(
     stats: &mut Stats,
     (seed, chunk_x, chunk_z): (i64, i32, i32),
     official: Option<&Value>,
     result: &mc_bamboo_worldgen::feature::FeatureResult,
+    template_entries: &[mc_bamboo_nbt::Tag],
 ) -> Result<(), String> {
     let Some(official) = official else {
         return Ok(());
@@ -2115,12 +2136,13 @@ fn compare_entities(
                 row[4].as_str().unwrap_or("?"),
                 row[5].as_str().unwrap_or("?")
             ),
-            other if row.len() == 5 => format!(
-                "{other} {} {} {} {}",
+            other if row.len() == 6 => format!(
+                "{other} {} {} {} {} {}",
                 number(&row[1])?,
                 number(&row[2])?,
                 number(&row[3])?,
-                number(&row[4])? as f32
+                number(&row[4])? as f32,
+                row[5].as_str().unwrap_or("?")
             ),
             other => format!("{other} (not modelled)"),
         };
@@ -2170,26 +2192,17 @@ fn compare_entities(
             }
         });
     }
-    for entity in &result.template_entities {
+    for entry in template_entries {
         // `WorldGenRegion.addFreshEntity` 按实体位置 `getBlockX/Z` 归属区块。
         // `WorldGenRegion.addFreshEntity` files by the entity's `getBlockX/Z`.
-        if (entity.x.floor() as i32) >> 4 != chunk_x || (entity.z.floor() as i32) >> 4 != chunk_z {
+        let Some(line) = entry_line(entry) else {
+            ours.push("? (unreadable entry)".to_owned());
+            continue;
+        };
+        if (line.x.floor() as i32) >> 4 != chunk_x || (line.z.floor() as i32) >> 4 != chunk_z {
             continue;
         }
-        let id = match &entity.tag {
-            mc_bamboo_nbt::Tag::Compound(entries) => entries
-                .iter()
-                .find_map(|(key, value)| match (key.as_str(), value) {
-                    ("id", mc_bamboo_nbt::Tag::String(id)) => Some(id.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "?".to_owned()),
-            _ => "?".to_owned(),
-        };
-        ours.push(format!(
-            "{id} {} {} {} {}",
-            entity.x, entity.y, entity.z, entity.y_rot
-        ));
+        ours.push(line.text);
     }
     want.sort();
     ours.sort();
@@ -2213,7 +2226,7 @@ fn compare_gen_spawn(
     stats: &mut Stats,
     (seed, x, z): (i64, i32, i32),
     (official, official_random): (&Value, i64),
-    generator: &Generator<'_>,
+    (generator, config): (&Generator<'_>, &WorldGenConfig),
     dimension: Dimension,
     blocks: &[Vec<u32>],
 ) -> Result<(), String> {
@@ -2228,12 +2241,13 @@ fn compare_gen_spawn(
                 .ok_or_else(|| "bad genSpawn number".to_owned())
         };
         want.push(format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {}",
             row.first().and_then(Value::as_str).unwrap_or("?"),
             number(1)?,
             number(2)?,
             number(3)?,
-            number(4)? as f32
+            number(4)? as f32,
+            row.get(5).and_then(Value::as_str).unwrap_or("?")
         ));
     }
     let (min_y, _) = generator.level_bounds();
@@ -2245,22 +2259,30 @@ fn compare_gen_spawn(
     };
     let random = gen_spawn::decoration_random(generator, &chunk);
     let spawned = gen_spawn::spawn_original_mobs_with(generator, dimension, &chunk, &random)?;
-    let ours: Vec<String> = spawned
-        .iter()
-        .map(|mob| {
-            format!(
-                "{} {} {} {} {}",
-                registries::entity_type::NAMES
-                    .get(mob.entity_type as usize)
-                    .copied()
-                    .unwrap_or("?"),
-                mob.x,
-                mob.y,
-                mob.z,
-                mob.y_rot
-            )
-        })
-        .collect();
+    // 落点和朝向来自 `worldgen::gen_spawn`；装备、幼年、骑手来自游戏里同一份
+    // `finalizeSpawn(CHUNK_GENERATION)`（`SPAWN` 阶段新的区域随机源，`SPAWN_MONSTERS` 缺省为真）。
+    // Placement comes from `worldgen::gen_spawn`; equipment, babies and riders from
+    // the game's own `finalizeSpawn(CHUNK_GENERATION)` (a fresh `SPAWN`-stage region
+    // random, `SPAWN_MONSTERS` at its default true).
+    let entries = mc_bamboo_game::worldgen_finalize::generation_spawn_entries(
+        config,
+        mc_bamboo_core::ChunkPos::new(x, z),
+        &spawned,
+        true,
+    )?;
+    let mut ours: Vec<String> = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        ours.push(
+            entry_line(entry).map_or_else(|| "? (unreadable entry)".to_owned(), |line| line.text),
+        );
+    }
+    if entries.len() != spawned.len() {
+        ours.push(format!(
+            "? {} placed, {} finalized",
+            spawned.len(),
+            entries.len()
+        ));
+    }
     let our_random = random.next_long();
     if ours != want || our_random != official_random {
         stats.mismatches.push(format!(
@@ -2269,8 +2291,112 @@ fn compare_gen_spawn(
     } else {
         stats.gen_spawns += want.len() as u64;
         stats.gen_spawn_chunks += 1;
+        stats.gen_spawn_riders += want.iter().filter(|row| row.contains("riders=")).count() as u64;
+        stats.gen_spawn_piglin_riders += want
+            .iter()
+            .filter(|row| row.contains("minecraft:zombified_piglin"))
+            .count() as u64;
     }
     Ok(())
+}
+
+/// 游戏写出的一条实体条目化成的对拍行，外加归属区块要用的 x / z。
+///
+/// One game entity entry as an oracle line, plus the x / z that pick its chunk.
+struct EntryLine {
+    x: f64,
+    z: f64,
+    text: String,
+}
+
+/// 复合标签里的一个键。 One key of a compound tag.
+fn tag_field<'a>(tag: &'a mc_bamboo_nbt::Tag, key: &str) -> Option<&'a mc_bamboo_nbt::Tag> {
+    match tag {
+        mc_bamboo_nbt::Tag::Compound(fields) => fields
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value),
+        _ => None,
+    }
+}
+
+/// `类型 x y z yRot 细节`，和官方真实实体那一行同样的写法（见 `ChunkgenOracle.recordEntity`）。
+///
+/// `type x y z yRot detail`, written like the official real-entity row.
+fn entry_line(tag: &mc_bamboo_nbt::Tag) -> Option<EntryLine> {
+    use mc_bamboo_nbt::Tag;
+    let Some(Tag::String(id)) = tag_field(tag, "id") else {
+        return None;
+    };
+    let Some(Tag::List(pos)) = tag_field(tag, "Pos") else {
+        return None;
+    };
+    let coordinate = |index: usize| match pos.get(index) {
+        Some(Tag::Double(value)) => Some(*value),
+        _ => None,
+    };
+    let (x, y, z) = (coordinate(0)?, coordinate(1)?, coordinate(2)?);
+    let y_rot = match tag_field(tag, "Rotation") {
+        Some(Tag::List(rotation)) => match rotation.first() {
+            Some(Tag::Float(value)) => *value,
+            _ => 0.0,
+        },
+        _ => 0.0,
+    };
+    Some(EntryLine {
+        x,
+        z,
+        text: format!("{id} {x} {y} {z} {y_rot} {}", entry_detail(tag)),
+    })
+}
+
+/// `ChunkgenOracle.mobDetail` 的游戏侧：各槽物品（`EquipmentSlot.VALUES` 的先后）、幼年、
+/// 左撇子、持久，以及乘客（递归）。只认生物条目的键（`equipment`、`IsBaby` / `Age`、
+/// `LeftHanded`、`PersistenceRequired`、`Passengers`）。
+///
+/// The game side of `ChunkgenOracle.mobDetail`: each slot's item (in
+/// `EquipmentSlot.VALUES` order), baby, left-handed, persistence, and the
+/// passengers recursively, read from the mob entry's keys.
+fn entry_detail(tag: &mc_bamboo_nbt::Tag) -> String {
+    use mc_bamboo_nbt::Tag;
+    let flag = |key: &str| matches!(tag_field(tag, key), Some(Tag::Byte(value)) if *value != 0);
+    let mut out = String::new();
+    if tag_field(tag, "LeftHanded").is_some() {
+        if let Some(equipment) = tag_field(tag, "equipment") {
+            for slot in [
+                "mainhand", "offhand", "feet", "legs", "chest", "head", "body", "saddle",
+            ] {
+                if let Some(Tag::String(item)) =
+                    tag_field(equipment, slot).and_then(|stack| tag_field(stack, "id"))
+                {
+                    out.push_str(&format!("{slot}={item} "));
+                }
+            }
+        }
+        let baby =
+            flag("IsBaby") || matches!(tag_field(tag, "Age"), Some(Tag::Int(age)) if *age < 0);
+        out.push_str(&format!(
+            "baby={baby} left={} persistent={}",
+            flag("LeftHanded"),
+            flag("PersistenceRequired")
+        ));
+    }
+    if let Some(Tag::List(passengers)) = tag_field(tag, "Passengers")
+        && !passengers.is_empty()
+    {
+        let riders: Vec<String> = passengers
+            .iter()
+            .map(|passenger| {
+                let id = match tag_field(passenger, "id") {
+                    Some(Tag::String(id)) => id.as_str(),
+                    _ => "?",
+                };
+                format!("{id} {}", entry_detail(passenger))
+            })
+            .collect();
+        out.push_str(&format!(" riders=[{}]", riders.join(";")));
+    }
+    out
 }
 
 fn compare_indices(
