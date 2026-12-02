@@ -575,7 +575,7 @@ impl World {
     /// The old player is removed before respawning (`Player.remove`): the
     /// cursor, crafting grid and open menu drop at the death spot, on the
     /// island where the player died, before the move.
-    pub(super) fn drop_carried_items(&mut self, from: RegionId, id: PlayerId) {
+    fn drop_carried_items(&mut self, from: RegionId, id: PlayerId) {
         if let Some(island) = self.islands.get_mut(from) {
             crate::menu::on_removed(&mut island.region, id);
         }
