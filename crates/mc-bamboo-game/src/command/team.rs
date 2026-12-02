@@ -6,6 +6,7 @@
 use mc_bamboo_command::{ParsedCommand, ScoreHolderSpec, TeamColorId, Value};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -63,7 +64,7 @@ fn component(
 /// Team members are score holders too. `*` means every tracked score holder.
 fn members(
     global: &Global,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
     name: &str,
@@ -78,7 +79,7 @@ fn members(
         ScoreHolderSpec::Text(text) => vec![text.clone()],
         ScoreHolderSpec::Selector(selector) => {
             let found = select::score_holders(region, global.scoreboard(), id, level, selector)?;
-            crate::scoreboard::holder_names(region, &found)
+            crate::command::command_world::holder_names(region, &found)
         }
     };
     if names.is_empty() {
@@ -105,7 +106,7 @@ fn display_of(global: &Global, region: &Region, name: &str, selected: bool) -> C
 
 pub(crate) fn list(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -131,7 +132,7 @@ pub(crate) fn list(
 
 pub(crate) fn list_members(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -168,7 +169,7 @@ pub(crate) fn list_members(
 
 pub(crate) fn add(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -200,7 +201,7 @@ pub(crate) fn add(
 
 pub(crate) fn remove(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -222,7 +223,7 @@ pub(crate) fn remove(
 
 pub(crate) fn empty(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -250,10 +251,11 @@ pub(crate) fn empty(
 
 pub(crate) fn join(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
+    let region: &mut Region = region;
     let name = team(global, parsed)?;
     let shown = formatted(global, &name)?;
     let (names, selected) = members(global, region, id, parsed, "members")?;
@@ -297,10 +299,11 @@ pub(crate) fn join(
 
 pub(crate) fn leave(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
+    let region: &mut Region = region;
     let (names, selected) = members(global, region, id, parsed, "members")?;
     let mut changed: i32 = 0;
     let mut only = String::new();
@@ -338,7 +341,7 @@ pub(crate) fn leave(
 
 pub(crate) fn display_name(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -370,7 +373,7 @@ pub(crate) fn display_name(
 
 pub(crate) fn prefix(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -394,7 +397,7 @@ pub(crate) fn prefix(
 
 pub(crate) fn suffix(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -418,7 +421,7 @@ pub(crate) fn suffix(
 
 pub(crate) fn color(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -458,7 +461,7 @@ pub(crate) fn color(
 
 pub(crate) fn clear_color(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -525,7 +528,7 @@ fn flag(
 
 pub(crate) fn friendly_fire(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -534,7 +537,7 @@ pub(crate) fn friendly_fire(
 
 pub(crate) fn see_invisibles(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -616,7 +619,7 @@ fn visibility_change(
 
 pub(crate) fn nametag_always(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -625,7 +628,7 @@ pub(crate) fn nametag_always(
 
 pub(crate) fn nametag_never(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -634,7 +637,7 @@ pub(crate) fn nametag_never(
 
 pub(crate) fn nametag_hide_other(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -643,7 +646,7 @@ pub(crate) fn nametag_hide_other(
 
 pub(crate) fn nametag_hide_own(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -652,7 +655,7 @@ pub(crate) fn nametag_hide_own(
 
 pub(crate) fn death_always(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -661,7 +664,7 @@ pub(crate) fn death_always(
 
 pub(crate) fn death_never(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -670,7 +673,7 @@ pub(crate) fn death_never(
 
 pub(crate) fn death_hide_other(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -679,7 +682,7 @@ pub(crate) fn death_hide_other(
 
 pub(crate) fn death_hide_own(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -722,7 +725,7 @@ fn collision_change(
 
 pub(crate) fn collision_always(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -731,7 +734,7 @@ pub(crate) fn collision_always(
 
 pub(crate) fn collision_never(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -740,7 +743,7 @@ pub(crate) fn collision_never(
 
 pub(crate) fn collision_other(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -749,7 +752,7 @@ pub(crate) fn collision_other(
 
 pub(crate) fn collision_own(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

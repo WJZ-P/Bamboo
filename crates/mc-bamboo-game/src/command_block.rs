@@ -702,7 +702,12 @@ fn perform_command(port: &mut GlobalPort<'_>, region: &mut Region, pos: BlockPos
             track_output,
             source,
             || {
-                command::run_block_command(port, region, BLOCK_SOURCE, &line);
+                command::run_block_command(
+                    port,
+                    &mut command::CommandWorld::single(region),
+                    BLOCK_SOURCE,
+                    &line,
+                );
             },
         );
         // 命令把自己拆了时官方写进拆下来的对象，这里没有可写的。

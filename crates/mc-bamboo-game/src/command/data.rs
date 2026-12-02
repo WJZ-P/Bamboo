@@ -13,6 +13,7 @@ use mc_bamboo_core::BlockPos;
 use mc_bamboo_nbt::{NbtPath, Tag};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         commands,
@@ -22,13 +23,12 @@ use crate::{
     },
     global::Global,
     inbound::PlayerId,
-    region::Region,
 };
 
 /// 所有 `/data` 可执行节点的动作。
 pub(crate) fn data(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -94,7 +94,7 @@ fn literal_words(parsed: &ParsedCommand) -> Vec<String> {
 /// 官方三种 `ArgProvider` 的目标解析。
 fn target(
     _global: &Global,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
     kind: Kind,
@@ -141,12 +141,12 @@ fn target(
 
 fn get(
     global: &Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     target: &Source,
 ) -> Result<(), CommandFail> {
-    let whole = data_source::read(global, region, target).map_err(fail)?;
+    let whole = data_source::read_in(global, region, target).map_err(fail)?;
     let message = if let Some(path_text) = parsed.get("path").and_then(Value::as_str) {
         let path = NbtPath::parse(path_text).map_err(|_| fail("command.failed"))?;
         let found = path.get(&whole);
@@ -211,7 +211,7 @@ fn tag_result(tag: &Tag, number: Option<f64>) -> i32 {
 }
 
 fn numeric_feedback(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     target: &Source,
     path: &str,
@@ -318,7 +318,11 @@ fn java_two_places(scale: f64) -> String {
     format!("{sign}{}.{}", &text[..split], &text[split..])
 }
 
-fn query_component(region: &Region, target: &Source, value: TranslateArg) -> Component {
+fn query_component(
+    region: &impl crate::command::command_world::Dims,
+    target: &Source,
+    value: TranslateArg,
+) -> Component {
     match target.kind {
         Kind::Block => {
             let pos = target.block.unwrap_or(BlockPos::new(0, 0, 0));
@@ -343,12 +347,12 @@ fn query_component(region: &Region, target: &Source, value: TranslateArg) -> Com
 
 fn merge(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     target: &Source,
 ) -> Result<(), CommandFail> {
-    let old = data_source::read(global, region, target).map_err(fail)?;
+    let old = data_source::read_in(global, region, target).map_err(fail)?;
     let patch = parsed
         .get("nbt")
         .and_then(Value::as_nbt)
@@ -358,18 +362,18 @@ fn merge(
     if merged == old {
         return Err(fail("commands.data.merge.failed"));
     }
-    data_source::write(global, region, target, &merged).map_err(fail)?;
+    data_source::write_in(global, region, target, &merged).map_err(fail)?;
     modified(region, id, target)
 }
 
 fn remove(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     target: &Source,
 ) -> Result<(), CommandFail> {
-    let mut root = data_source::read(global, region, target).map_err(fail)?;
+    let mut root = data_source::read_in(global, region, target).map_err(fail)?;
     let text = parsed
         .get("path")
         .and_then(Value::as_str)
@@ -379,7 +383,7 @@ fn remove(
     if count == 0 {
         return Err(fail("commands.data.merge.failed"));
     }
-    data_source::write(global, region, target, &root).map_err(fail)?;
+    data_source::write_in(global, region, target, &root).map_err(fail)?;
     // 官方 `removeData` 返回删掉的条数。
     // Official `removeData` returns the number of removed tags.
     feedback::set_result(i32::try_from(count).unwrap_or(i32::MAX));
@@ -388,7 +392,7 @@ fn remove(
 
 fn modify(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     target: &Source,
@@ -402,7 +406,7 @@ fn modify(
     if has("string") || has("compute") || has("provider") {
         return Err(fail("command.exception"));
     }
-    let mut root = data_source::read(global, region, target).map_err(fail)?;
+    let mut root = data_source::read_in(global, region, target).map_err(fail)?;
     let text = parsed
         .get("targetPath")
         .and_then(Value::as_str)
@@ -414,7 +418,7 @@ fn modify(
             .and_then(Value::as_str)
             .ok_or_else(|| fail("command.failed"))?;
         let from = from_source(global, region, id, parsed, command_source(region, id))?;
-        let whole = data_source::read(global, region, &from).map_err(fail)?;
+        let whole = data_source::read_in(global, region, &from).map_err(fail)?;
         let from_path = NbtPath::parse(source_path).map_err(|_| fail("command.failed"))?;
         let found = from_path.get(&whole);
         let [only] = found.as_slice() else {
@@ -435,7 +439,7 @@ fn modify(
     if changed == 0 {
         return Err(fail("commands.data.merge.failed"));
     }
-    data_source::write(global, region, target, &root).map_err(fail)?;
+    data_source::write_in(global, region, target, &root).map_err(fail)?;
     // 官方 `manipulateData` 返回改到的条数。
     // Official `manipulateData` returns the number of changed tags.
     feedback::set_result(changed);
@@ -497,7 +501,7 @@ fn merge_tags(root: &mut Tag, patch: &Tag) {
 
 fn from_source(
     _global: &Global,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
     command_source: source::Source,
@@ -552,11 +556,18 @@ fn from_source(
     Ok(out)
 }
 
-fn command_source(region: &Region, id: PlayerId) -> source::Source {
+fn command_source(
+    region: &impl crate::command::command_world::Dims,
+    id: PlayerId,
+) -> source::Source {
     source::of(region, id)
 }
 
-fn modified(region: &mut Region, id: PlayerId, target: &Source) -> Result<(), CommandFail> {
+fn modified(
+    region: &mut CommandWorld<'_>,
+    id: PlayerId,
+    target: &Source,
+) -> Result<(), CommandFail> {
     let key = match target.kind {
         Kind::Block => "commands.data.block.modified",
         Kind::Entity => "commands.data.entity.modified",
@@ -577,7 +588,7 @@ fn modified(region: &mut Region, id: PlayerId, target: &Source) -> Result<(), Co
     Ok(())
 }
 
-fn entity_name(region: &Region, target: &Source) -> Component {
+fn entity_name(region: &impl crate::command::command_world::Dims, target: &Source) -> Component {
     Component::text(
         target
             .entity

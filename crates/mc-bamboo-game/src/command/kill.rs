@@ -13,8 +13,12 @@ use mc_bamboo_blocks::{
 use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use mc_bamboo_core::DimId;
+
 use crate::{
     command::{
+        CommandWorld,
+        command_world::Dims,
         feedback::{self, CommandFail, fail},
         select::{self, Target},
         source,
@@ -30,7 +34,7 @@ use crate::{
 /// Official `CommandResponseTracker`: one success message after every entity is killed.
 pub(crate) fn kill(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -51,6 +55,10 @@ pub(crate) fn kill(
         let Target::Player(player) = target else {
             continue;
         };
+        // 玩家死在他自己所在的维度（掉落物、经验球、死亡消息都在那里）。
+        // A player dies in their own dimension (drops, experience and the death message
+        // happen there).
+        let region = region.region_of(*target);
         let random = region
             .players
             .get(player)
@@ -73,25 +81,42 @@ pub(crate) fn kill(
         .first()
         .and_then(|target| source::display_name(region, *target))
         .map(TranslateArg::from);
-    let actions: Vec<Option<bool>> = targets
+    let actions: Vec<(Option<DimId>, Option<bool>)> = targets
         .iter()
         .map(|target| match *target {
-            Target::Player(_) => None,
-            Target::World(uid) => region
-                .entities
-                .public_at(uid)
-                .map(|public| matches!(public.kind, KindPublic::Mob(_))),
+            Target::Player(_) => (None, None),
+            Target::World(uid) => (
+                region.dim_of(*target),
+                region
+                    .holder(*target)
+                    .entities
+                    .public_at(uid)
+                    .map(|public| matches!(public.kind, KindPublic::Mob(_))),
+            ),
         })
         .collect();
-    let effects = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        for (target, action) in targets.iter().zip(&actions) {
-            kill_one(&mut world, *target, *action);
+    // 实体在各自的维度里死（官方 `Entity.kill` 用实体自己的 `level()`），按维度各借一次方块世界。
+    // Entities die in their own dimension (official `Entity.kill` uses the entity's own
+    // `level()`): borrow the block world once per dimension.
+    for dim in mc_bamboo_core::DimId::ALL {
+        if !actions.iter().any(|(at, _)| *at == Some(dim)) {
+            continue;
         }
-        world.into_effects()
-    };
-    interaction::send_effects(region, Some(id), &effects);
+        let Some(region) = region.region_mut(dim) else {
+            continue;
+        };
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            for (target, (at, action)) in targets.iter().zip(&actions) {
+                if *at == Some(dim) {
+                    kill_one(&mut world, *target, *action);
+                }
+            }
+            world.into_effects()
+        };
+        interaction::send_effects(region, Some(id), &effects);
+    }
     // 生物在死亡动画结束前不能从实体表里消失：`tick_death` 每刻推进 `death_time`，
     // 20 刻后才 `discard()`，届时实体同步层发移除包和冒烟事件。
     // A dying mob stays in the entity table until `tick_death` reaches 20 ticks;

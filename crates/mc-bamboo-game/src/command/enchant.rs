@@ -12,6 +12,7 @@ use mc_bamboo_protocol::{
     text::Component,
 };
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -24,7 +25,7 @@ use crate::{
 
 pub(crate) fn enchant(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -73,6 +74,9 @@ pub(crate) fn enchant(
             }
             continue;
         };
+        // 目标玩家所在的那一份。
+        // The share the target player is in.
+        let region: &mut Region = region.region_of(select::Target::Player(target));
         let Some(player) = region.players.get_mut(&target) else {
             continue;
         };

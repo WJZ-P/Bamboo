@@ -3101,6 +3101,13 @@ pub enum Effect {
         entity: crate::entity::EntityUid,
         entry: BlockPos,
     },
+    /// 实体在末地传送门里的计时到了（`Entity.handlePortal`，等待 0 刻）：游戏层按
+    /// `EndPortalBlock.getPortalDestination` 送它去末地的出生平台，或者从末地送回世界出生点。
+    ///
+    /// An entity's end portal timer fired (`Entity.handlePortal`, no wait):
+    /// the game layer sends it to the end platform, or from the end back to
+    /// the world spawn (`EndPortalBlock.getPortalDestination`).
+    EndPortalTransit { entity: crate::entity::EntityUid },
     /// 带 `TileEntityData` 的下落方块落地放好了方块：游戏层把这一格方块实体
     /// `saveWithoutMetadata` 的结果按顶层键用 `data` 覆盖，再整条 `loadWithComponents`，
     /// 最后 `setChanged`。

@@ -10,7 +10,7 @@
 //!   目的地区块加载进某个岛以后放进去；网络编号不换（全进程唯一），等太久就放回源岛。
 //!
 //! 刻尾的处理放在全部岛交回、拆合之前（[`World::process_transits`]）；片尾中的玩家不在任何
-//! 岛上，他们的包由主控替他们收（[`World::credits_request`]，末地任务填）。
+//! 岛上，他们的包由主控替他们收（[`super::end_landing`]）。
 //!
 //! The cross-dimension transit table (dimension design 3.4). Players are
 //! "booked first, moved later": the island records a request, the master
@@ -26,7 +26,6 @@
 
 use mc_bamboo_blocks::entity::EntityRow;
 use mc_bamboo_core::{ChunkPos, DimId, Vec3};
-use mc_bamboo_protocol::packet::play::PlayRequest;
 use mc_bamboo_world::{
     director::{RegionId, TicketOp},
     ticket::TicketType,
@@ -94,6 +93,10 @@ pub(crate) struct Transits {
     ///
     /// Players waiting to change dimension, in registration order.
     pub(crate) players: Vec<PlayerTransit>,
+    /// 片尾中的玩家（[`super::end_landing`]）。
+    ///
+    /// Players watching the credits ([`super::end_landing`]).
+    pub(crate) credits: super::end_landing::EndCredits,
 }
 
 impl Transits {
@@ -109,7 +112,7 @@ impl Transits {
 /// 落地一条在途的结果。
 ///
 /// The outcome of landing one transit.
-enum Landing {
+pub(super) enum Landing {
     /// 落地了，或者作废了：从表里拿掉。
     Done,
     /// 还要等（岛不在主控手里、目的地没加载）。
@@ -168,6 +171,7 @@ impl World {
     /// is nothing and this is a few emptiness checks.
     pub(super) fn process_transits(&mut self) {
         self.collect_dimension_requests();
+        self.land_end_credits();
         if self.master.dim_transits.is_empty() {
             return;
         }
@@ -270,15 +274,17 @@ impl World {
                 self.move_player_to(from, id, transit.to, pos, yaw, pitch)
             }
             TransitTarget::Respawn { missing } => self.land_respawn(from, id, transit.to, missing),
+            TransitTarget::EndPlatform => self.land_player_on_end_platform(from, id),
+            TransitTarget::EndReturn => {
+                let waited = self.master.director_tick.saturating_sub(transit.since);
+                self.land_player_end_return(from, id, waited)
+            }
+            TransitTarget::Credits => self.enter_credits(from, id),
             TransitTarget::NetherPortal {
                 pos,
                 axis,
                 relative,
             } => self.land_player_through_portal(from, id, transit.to, pos, axis, relative),
-            // 末地的目标由末地任务解析；在那之前原样等着（超时作废）。
-            // End targets are resolved by the end task; until then they wait
-            // (and time out).
-            TransitTarget::EndPlatform | TransitTarget::EndReturn => Landing::Wait,
         }
     }
 
@@ -350,7 +356,7 @@ impl World {
     /// Move player `id` from island `from` to `pos` in dimension `to` (leave,
     /// split a carrier, relabel, merge, arrive). Waits while the target island
     /// is away.
-    fn move_player_to(
+    pub(super) fn move_player_to(
         &mut self,
         from: RegionId,
         id: PlayerId,
@@ -391,7 +397,7 @@ impl World {
     /// The island of `dim` that can take a player now: the one holding
     /// `chunk` if loaded, else the partitioner's, else the dimension's home.
     /// `None` while it is away, has acks out or cannot be created.
-    fn usable_island_for(&mut self, dim: DimId, chunk: ChunkPos) -> Option<RegionId> {
+    pub(super) fn usable_island_for(&mut self, dim: DimId, chunk: ChunkPos) -> Option<RegionId> {
         let target = self
             .islands
             .island_of_chunk_in(dim, chunk)
@@ -579,7 +585,13 @@ impl World {
     ///
     /// Move the player ticket from `from`'s host to `to`'s host at `chunk`:
     /// the new one first, then drop the old.
-    fn retarget_player_ticket(&mut self, id: PlayerId, from: DimId, to: DimId, chunk: ChunkPos) {
+    pub(super) fn retarget_player_ticket(
+        &mut self,
+        id: PlayerId,
+        from: DimId,
+        to: DimId,
+        chunk: ChunkPos,
+    ) {
         self.apply_player_ticket_ops_in(
             to,
             vec![TicketOp::PlayerMoved {
@@ -609,7 +621,7 @@ impl World {
     /// 玩家票的操作交给维度 `dim` 的宿主，同时记票中心。
     ///
     /// Hand player ticket operations to `dim`'s host, recording the centres.
-    fn apply_player_ticket_ops_in(&mut self, dim: DimId, ops: Vec<TicketOp>) {
+    pub(super) fn apply_player_ticket_ops_in(&mut self, dim: DimId, ops: Vec<TicketOp>) {
         self.note_ticket_centers(dim, &ops);
         self.apply_player_ticket_ops(dim, ops);
     }
@@ -652,6 +664,12 @@ impl World {
                 }
             };
         }
+        if matches!(
+            departure.target,
+            TransitTarget::EndPlatform | TransitTarget::EndReturn
+        ) {
+            return self.land_departure_through_end_portal(departure, now);
+        }
         let TransitTarget::Exact { pos, yaw, pitch } = departure.target else {
             // 传送门和末地的目标由那两个任务解析。 / Resolved by the portal and end tasks.
             return self.wait_or_return(departure, now);
@@ -689,7 +707,7 @@ impl World {
     ///
     /// The entity must wait: hand it back unless timed out, in which case it
     /// returns to its source island where it was.
-    fn wait_or_return(&mut self, departure: Departure, now: u64) -> Option<Departure> {
+    pub(super) fn wait_or_return(&mut self, departure: Departure, now: u64) -> Option<Departure> {
         if now.saturating_sub(departure.since) <= TRANSIT_TIMEOUT {
             return Some(departure);
         }
@@ -700,7 +718,7 @@ impl World {
     ///
     /// Put the entity back where it was on its source island (handed back to
     /// retry next tick while that island is away).
-    fn return_departure(&mut self, departure: Departure) -> Option<Departure> {
+    pub(super) fn return_departure(&mut self, departure: Departure) -> Option<Departure> {
         let from = departure.from;
         let Some(island) = self.islands.get_mut(from) else {
             warn!(
@@ -721,21 +739,5 @@ impl World {
             island.region.entities.insert_row_preserving(row);
         }
         None
-    }
-
-    /// 主控替不在任何岛上的玩家（片尾中）收一个包。返回 `None` 表示主控处理掉了；
-    /// 返回 `Some` 表示这名玩家不归主控管，请求原样交回去按平常的路走。现在没有片尾，
-    /// 一律交回。
-    ///
-    /// The master takes a packet for a player who is on no island (in the end
-    /// credits). `None` means the master handled it; `Some` hands the request
-    /// back to take the usual path because the master does not own this
-    /// player. There are no credits yet, so it always hands back.
-    pub(super) fn credits_request(
-        &mut self,
-        _player: PlayerId,
-        request: PlayRequest,
-    ) -> Option<PlayRequest> {
-        Some(request)
     }
 }

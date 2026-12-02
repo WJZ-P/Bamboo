@@ -138,10 +138,14 @@ pub(super) fn targets() -> GoalSelector {
 
 /// `Ravager.finalizeSpawn`：`Raider` 的 `canJoinRaid`、PatrollingMonster 的队长 /
 /// 巡逻状态，以及 `Mob` 的初始化，按官方顺序取随机数。
-pub(super) fn finalize_spawn(entity: &mut Entity, random: &dyn RandomSource) {
+pub(super) fn finalize_spawn(
+    entity: &mut Entity,
+    random: &dyn RandomSource,
+    reason: super::spawn::SpawnReason,
+) {
     entity.with_mob(|_, mob| {
         mob.raider.can_join_raid = true;
-        super::raider::finalize_patrol(mob, random, false, false);
+        super::raider::finalize_patrol(mob, random, reason, false);
         super::spawn::finalize_mob(random, mob);
     });
 }

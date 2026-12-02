@@ -19,11 +19,11 @@ use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::text::Component;
 
+use crate::command::CommandWorld;
 use crate::{
     command::feedback::{self, CommandFail, fail, fail_with},
     global::Global,
     inbound::PlayerId,
-    region::Region,
 };
 
 /// 官方 `Stopwatches.currentTime()` → `Util.getMillis()`：进程内单调的毫秒数。
@@ -227,7 +227,7 @@ pub(crate) fn does_not_exist(id: &str) -> CommandFail {
 /// `/stopwatch create <id>`, the official `createStopwatch`.
 pub(crate) fn create(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -253,7 +253,7 @@ pub(crate) fn create(
 /// `(int)(seconds * scale)`.
 pub(crate) fn query(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -280,7 +280,7 @@ pub(crate) fn query(
 /// `/stopwatch restart <id>`, the official `restartStopwatch`.
 pub(crate) fn restart(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -299,7 +299,7 @@ pub(crate) fn restart(
 /// `/stopwatch remove <id>`, the official `removeStopwatch`.
 pub(crate) fn remove(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -391,7 +391,7 @@ mod tests {
         );
     }
 
-    fn placed(region: &Region) -> bool {
+    fn placed(region: &crate::region::Region) -> bool {
         region
             .chunks
             .block(mc_bamboo_core::BlockPos::new(4, -60, 6))
@@ -402,7 +402,7 @@ mod tests {
     fn commands_drive_the_table_and_execute_reads_it() {
         use crate::command::{on_command, tests::world_with};
         let (mut global, mut region, id) = world_with("Kitten", 2);
-        let run = |global: &mut Global, region: &mut Region, line: &str| {
+        let run = |global: &mut Global, region: &mut crate::region::Region, line: &str| {
             on_command(global, region, id, line, None);
         };
         run(&mut global, &mut region, "stopwatch create a");

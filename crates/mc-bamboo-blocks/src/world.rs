@@ -6191,6 +6191,7 @@ mod tests {
                 | Effect::EnderDragonKilled { .. }
                 | Effect::EnderDragonUpdated { .. }
                 | Effect::NetherPortalTransit { .. }
+                | Effect::EndPortalTransit { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::BoatBubbleEvent { .. } => None,

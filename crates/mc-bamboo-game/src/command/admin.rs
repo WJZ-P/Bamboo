@@ -17,6 +17,7 @@ use mc_bamboo_protocol::{
 };
 use uuid::{Builder, Uuid};
 
+use crate::command::CommandWorld;
 use crate::{
     admin::{AdminChanges, BanEntry, BanListEntry, LoginRefusal, NameAndId},
     command::{
@@ -193,7 +194,7 @@ fn game_profiles(
 
 /// `GameProfileArgument.SelectorResult`：空结果报 `argument.entity.notfound.player`。
 fn game_profile_players(
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     source: PlayerId,
     level: u8,
     selector: &EntitySelector,
@@ -237,11 +238,12 @@ fn apply_online_permission(region: &mut Region, uuid: Uuid, level: u8, op: bool)
     }
 }
 
-fn level_of(region: &Region, id: PlayerId) -> u8 {
+fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
     if crate::command::console::is_console(id) {
         return crate::command::console::PERMISSION;
     }
     region
+        .holder(crate::command::select::Target::Player(id))
         .players
         .get(&id)
         .map(|player| player.permission_level)
@@ -268,7 +270,11 @@ fn reason_message(entry: &BanEntry) -> Component {
     }
 }
 
-fn render(region: &Region, source: PlayerId, message: &Message) -> Result<String, CommandFail> {
+fn render(
+    region: &impl crate::command::command_world::Dims,
+    source: PlayerId,
+    message: &Message,
+) -> Result<String, CommandFail> {
     if message.parts.is_empty() {
         return Ok(message.text.clone());
     }
@@ -282,7 +288,15 @@ fn render(region: &Region, source: PlayerId, message: &Message) -> Result<String
             text.extend(chars[cursor..start].iter().copied());
         }
         let ids = select::mention(region, source, level, &part.selector)?;
-        let names: Vec<String> = ids.iter().map(|id| player_name(region, *id)).collect();
+        let names: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                player_name(
+                    region.holder(crate::command::select::Target::Player(*id)),
+                    *id,
+                )
+            })
+            .collect();
         text.push_str(&names.join(", "));
         cursor = part.end.min(chars.len());
     }
@@ -343,7 +357,7 @@ fn kick_unlisted(global: &Global, region: &mut Region) {
 
 pub(crate) fn op(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -377,7 +391,7 @@ pub(crate) fn op(
 
 pub(crate) fn deop(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -416,7 +430,7 @@ pub(crate) fn deop(
 
 pub(crate) fn ban(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -505,7 +519,7 @@ fn resolve_ip(region: &Region, target: &str) -> Result<String, CommandFail> {
 
 pub(crate) fn ban_ip(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -577,7 +591,7 @@ fn join_names(region: &Region, ids: &[PlayerId]) -> String {
 
 pub(crate) fn banlist_all(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -587,7 +601,7 @@ pub(crate) fn banlist_all(
 
 pub(crate) fn banlist_ips(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -597,7 +611,7 @@ pub(crate) fn banlist_ips(
 
 pub(crate) fn banlist_players(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -677,7 +691,7 @@ fn show_banlist(
 
 pub(crate) fn pardon(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -710,7 +724,7 @@ pub(crate) fn pardon(
 
 pub(crate) fn pardon_ip(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -737,7 +751,7 @@ pub(crate) fn pardon_ip(
 
 pub(crate) fn whitelist_enable(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -759,7 +773,7 @@ pub(crate) fn whitelist_enable(
 
 pub(crate) fn whitelist_disable(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -780,7 +794,7 @@ pub(crate) fn whitelist_disable(
 
 pub(crate) fn whitelist_add(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -814,7 +828,7 @@ pub(crate) fn whitelist_add(
 
 pub(crate) fn whitelist_remove(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -848,7 +862,7 @@ pub(crate) fn whitelist_remove(
 
 pub(crate) fn whitelist_list(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -888,7 +902,7 @@ pub(crate) fn whitelist_list(
 
 pub(crate) fn whitelist_reload(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -911,7 +925,7 @@ pub(crate) fn whitelist_reload(
 
 pub(crate) fn stop(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -928,7 +942,7 @@ pub(crate) fn stop(
 
 pub(crate) fn set_idle_timeout(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -960,7 +974,7 @@ pub(crate) fn set_idle_timeout(
 
 pub(crate) fn transfer(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -1013,7 +1027,7 @@ pub(crate) fn transfer(
 
 pub(crate) fn version(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

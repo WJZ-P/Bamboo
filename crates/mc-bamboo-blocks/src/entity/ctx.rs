@@ -2425,6 +2425,10 @@ pub enum Command {
     NetherPortalTransit {
         entry: BlockPos,
     },
+    /// 末地传送门的计时到了，交给游戏层换维度（[`crate::Effect::EndPortalTransit`]）。
+    ///
+    /// The end portal timer fired; the game layer changes the dimension.
+    EndPortalTransit,
     /// `MinecartTNT.explode`：半径随速度变化，且铁轨不参与破坏。
     ///
     /// `MinecartTNT.explode`: speed-dependent radius, with rails left intact.
@@ -2452,6 +2456,22 @@ pub enum Command {
     ActivateMinecartCommand(super::minecart::CommandActivation),
     /// 移动后推进刷怪笼矿车。 / Tick the cart's spawner after movement.
     TickMinecartSpawner,
+}
+
+impl Command {
+    /// `Entity.handlePortal` 的计时到了：按门的种类（没有记下种类时当下界门）发对应的命令。
+    ///
+    /// `Entity.handlePortal` fired: the command for the portal kind (a
+    /// missing kind counts as the nether portal).
+    pub(crate) fn portal_transit(
+        kind: Option<crate::portal_travel::PortalKind>,
+        entry: BlockPos,
+    ) -> Self {
+        match kind {
+            Some(crate::portal_travel::PortalKind::End) => Self::EndPortalTransit,
+            _ => Self::NetherPortalTransit { entry },
+        }
+    }
 }
 
 /// 所有命令共用的落地入口。两种驱动调的是同一个函数。
@@ -3389,6 +3409,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 entity: me.id,
                 entry,
             });
+        }
+        Command::EndPortalTransit => {
+            world.push_effect(crate::Effect::EndPortalTransit { entity: me.id });
         }
         Command::EntityInsideBlocks { cells, entity } => {
             for (pos, state) in cells {

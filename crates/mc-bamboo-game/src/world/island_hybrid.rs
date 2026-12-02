@@ -489,8 +489,8 @@ impl World {
                     crate::command::console::SOURCE,
                     &line,
                 );
-                self.on_master(HOME_REGION, borrow, |global, region| {
-                    crate::command::console::on_console_command(global, region, &line);
+                self.on_master_world(HOME_REGION, borrow, |global, world| {
+                    crate::command::console::on_console_command_in(global, world, &line);
                 });
                 Ok(())
             }

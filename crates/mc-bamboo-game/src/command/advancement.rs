@@ -7,6 +7,7 @@ use mc_bamboo_advancements::AdvancementTree;
 use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail},
@@ -166,7 +167,7 @@ fn advancement_id(parsed: &ParsedCommand) -> Result<String, CommandFail> {
 /// 官方 `AdvancementCommands.grant/revoke`：返回改动的判据数量。
 pub(crate) fn apply(
     port: &mut crate::global_port::GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -290,7 +291,7 @@ fn apply_inner(
 /// `/advancement revoke` 的入口：和 grant 共用逻辑，只把 grant 标记翻过来。
 pub(crate) fn revoke(
     port: &mut crate::global_port::GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

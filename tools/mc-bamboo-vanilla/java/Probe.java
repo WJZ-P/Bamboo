@@ -946,6 +946,7 @@ public final class Probe {
             section("world border", () -> worldBorder(kitten, late));
             section("dimension change", () -> dimensionChange(kitten, late));
             section("nether portal", () -> netherPortal(kitten));
+            section("end portal", () -> endPortal(kitten));
             section("ender dragon", () -> enderDragon(kitten));
 
             section("long running", () -> {
@@ -3411,11 +3412,11 @@ public final class Probe {
 
         /**
          * 末影龙（多维度 D10）：`/execute in minecraft:the_end run tp` 进末地，龙战把龙生出来，客户端
-         * 看到一条盘旋（`DATA_PHASE` = 0）、在飞的末影龙；`/damage` 打它身体 20 点，只掉
+         * 看到一条在飞、没在死亡阶段（`DATA_PHASE` ≠ 9）的末影龙；`/damage` 打它身体 20 点，只掉
          * `20/4 + 1 = 6` 点血（水晶可能已经回了 1 点）；然后回主世界原来的位置。
          *
          * The ender dragon (multi-dimension D10): go to the end, the fight spawns a
-         * holding dragon the client sees flying; `/damage` on its body takes only
+         * dragon the client sees flying and not dying; `/damage` on its body takes only
          * `20/4 + 1 = 6` health; then go back home.
          */
         private void enderDragon(Join actor) throws IOException {
@@ -3431,8 +3432,13 @@ public final class Probe {
             Vec3 start = dragon.position;
             await("dragon: the dragon flies", JOIN_TIMEOUT_MILLIS,
                     () -> dragon.moves > 3 && dragon.position.distanceToSqr(start) > 1.0);
-            check("dragon: the dragon holds its pattern",
-                    Integer.valueOf(0).equals(actor.metadata.getOrDefault(id, Map.of()).get(16)));
+            // 上一段进过末地，龙可能早就生出来飞了一阵，阶段不一定还是盘旋；只看它不在死亡阶段。
+            // The end portal section already visited the end, so the dragon may have
+            // flown for a while in any phase; only check that it is not dying.
+            await("dragon: the dragon's phase arrives",
+                    () -> actor.metadata.getOrDefault(id, Map.of()).get(16) instanceof Integer);
+            int phase = (Integer) actor.metadata.get(id).get(16);
+            check("dragon: the dragon is not dying (phase " + phase + ")", phase >= 0 && phase <= 10 && phase != 9);
             actor.send(new ServerboundChatCommandPacket(
                     "damage @e[type=minecraft:ender_dragon,limit=1] 20 minecraft:player_attack by @s"));
             // 水晶每 10 刻回 1 点血，客户端可能先看到回过一次的 195。
@@ -3518,6 +3524,102 @@ public final class Probe {
             await("portal: the player is back at the original portal",
                     () -> Math.abs(actor.position.x - entryX) < 0.01 && Math.abs(actor.position.y + 60.0) < 0.01
                             && Math.abs(actor.position.z - entryZ) < 0.01);
+        }
+
+        /**
+         * 末地传送门（多维度 D8）：搭一圈朝里的末地传送门框架、只缺一只眼，用末影之眼补上，中间
+         * 九格变成末地传送门；站进门里到末地的出生平台上（`END_SPAWN_POINT` 往下一格）；在末地再
+         * 站进一格末地传送门：没看过片尾，收到 `WIN_GAME`（参数 0）；发 `PERFORM_RESPAWN` 以后
+         * 在主世界重生，重生包保留属性修饰符。
+         *
+         * End portal (multi-dimension D8): build a ring of inward frames missing one eye, add
+         * it with an ender eye so the nine cells inside become an end portal; step in and land
+         * on the end platform (one below `END_SPAWN_POINT`); step into an end portal in the end:
+         * without the credits seen, `WIN_GAME` (parameter 0) arrives; after `PERFORM_RESPAWN`
+         * the player respawns in the overworld with a respawn packet keeping attribute modifiers.
+         */
+        private void endPortal(Join actor) throws IOException {
+            Vec3 home = actor.position;
+            int bx = net.minecraft.util.Mth.floor(home.x) - 6;
+            int bz = net.minecraft.util.Mth.floor(home.z) - 6;
+            int y = -60;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "fill %d %d %d %d %d %d minecraft:air", bx - 1, y, bz - 1, bx + 3, y + 2, bz + 3)));
+            for (int i = 0; i < 3; i += 1) {
+                frame(actor, bx + i, y, bz - 1, "south", true);
+                frame(actor, bx + i, y, bz + 3, "north", true);
+                frame(actor, bx - 1, y, bz + i, "east", true);
+                frame(actor, bx + 3, y, bz + i, "west", i != 2);
+            }
+            pumpFor(SETTLE_MILLIS);
+            BlockPos last = new BlockPos(bx + 3, y, bz + 2);
+            // 站到最后一个框架旁边，够得着它。 / Stand by the last frame, within reach.
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "tp @s %.2f %d %.2f", bx + 5.5, y, bz + 2.5)));
+            await("end portal: the player stands by the last frame",
+                    () -> Math.abs(actor.position.x - (bx + 5.5)) < 0.01 && Math.abs(actor.position.z - (bz + 2.5)) < 0.01);
+            // 下界门一段结束时人站在门里，传送门冷却（10 刻，末地门共用）一直被续满；走出来等它过去。
+            // The nether portal section ends with the player in the portal, which
+            // keeps refilling the shared 10-tick portal cooldown; let it run out.
+            pumpFor(1500);
+            actor.send(new ServerboundSetCarriedItemPacket(1));
+            useOn(actor, Items.ENDER_EYE, last, Direction.UP, Vec3.upFromBottomCenterOf(last, 0.8125));
+            await("end portal: the twelfth eye opens the portal", () -> {
+                for (int x = bx; x <= bx + 2; x += 1) {
+                    for (int z = bz; z <= bz + 2; z += 1) {
+                        BlockState state = actor.blocks.get(new BlockPos(x, y, z));
+                        if (state == null || !state.is(Blocks.END_PORTAL)) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            });
+            int before = actor.respawns;
+            // 一次是 /tp，一次是到末地。 / One for /tp, one for the arrival.
+            actor.expectedTeleports += 2;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "tp @s %.2f %d %.2f", bx + 1.5, y, bz + 1.5)));
+            // 末地的区块第一次要现生成（调试构建慢），多等一会儿。
+            // The end's chunks generate on first use (slow in debug builds); wait longer.
+            long started = System.nanoTime();
+            await("end portal: the player reaches the end", 60_000,
+                    () -> actor.respawns == before + 1 && actor.dimension.equals(Level.END));
+            System.out.println("PROBE note end portal: reached the end after "
+                    + (System.nanoTime() - started) / 1_000_000 + " ms");
+            check("end portal: going to the end keeps all data",
+                    actor.lastDataToKeep == ClientboundRespawnPacket.KEEP_ALL_DATA);
+            await("end portal: the player lands on the platform one below END_SPAWN_POINT",
+                    () -> Math.abs(actor.position.x - 100.5) < 0.01 && Math.abs(actor.position.y - 49.0) < 0.01
+                            && Math.abs(actor.position.z - 0.5) < 0.01);
+            await("end portal: the platform chunk arrives",
+                    () -> actor.chunksSinceRespawn.contains(new ChunkPos(6, 0)));
+            actor.send(new ServerboundChatCommandPacket("setblock 102 49 0 minecraft:end_portal"));
+            pumpFor(SETTLE_MILLIS);
+            int wins = actor.winGames;
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket("tp @s 102.5 49 0.5"));
+            await("end portal: the credits roll on the way back", () -> actor.winGames == wins + 1);
+            check("end portal: WIN_GAME carries 0", actor.winGameParam == 0.0F);
+            pumpFor(SETTLE_MILLIS);
+            check("end portal: nothing respawns before the client asks", actor.respawns == before + 1);
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+            await("end portal: after the credits the player respawns in the overworld",
+                    () -> actor.respawns == before + 2 && actor.dimension.equals(Level.OVERWORLD));
+            check("end portal: the respawn after the credits keeps attribute modifiers",
+                    actor.lastDataToKeep == ClientboundRespawnPacket.KEEP_ATTRIBUTE_MODIFIERS);
+            await("end portal: the overworld chunk under the player arrives",
+                    () -> actor.chunksSinceRespawn.contains(new ChunkPos(
+                            net.minecraft.util.Mth.floor(actor.position.x / 16.0),
+                            net.minecraft.util.Mth.floor(actor.position.z / 16.0))));
+        }
+
+        /** 放一个末地传送门框架。 / Place one end portal frame. */
+        private void frame(Join actor, int x, int y, int z, String facing, boolean eye) throws IOException {
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "setblock %d %d %d minecraft:end_portal_frame[facing=%s,eye=%s]", x, y, z, facing, eye)));
         }
 
         /**
@@ -3726,6 +3828,9 @@ public final class Probe {
         /** 收到的重生包个数和最后一个的 `dataToKeep`。 / Respawn packets received and the last `dataToKeep`. */
         int respawns;
         byte lastDataToKeep = -1;
+        /** 收到的 `WIN_GAME` 个数和最后一个的参数。 / `WIN_GAME` events received and the last parameter. */
+        int winGames;
+        float winGameParam = -1.0F;
         boolean netherType;
         /** 重生包之后还没收完的 `sendLevelInfo` 事件 / 物品栏。 */
         boolean levelInfoAfterRespawn;
@@ -4686,6 +4791,14 @@ public final class Probe {
         }
 
         private void onGameEvent(ClientboundGameEventPacket packet) {
+            // 末地回程的片尾：`ServerPlayer.showEndCredits` 发 `WIN_GAME`，参数 0。
+            // The credits on the way back from the end: `ServerPlayer.showEndCredits`
+            // sends `WIN_GAME` with parameter 0.
+            if (packet.getEvent() == ClientboundGameEventPacket.WIN_GAME) {
+                winGames += 1;
+                winGameParam = packet.getParam();
+                return;
+            }
             // 重生包之后照 `PlayerList.sendLevelInfo` 再来一轮下雨和开始加载区块的事件。
             // After a respawn packet `PlayerList.sendLevelInfo` sends the rain and
             // chunk loading events again.
@@ -5004,6 +5117,14 @@ public final class Probe {
         }
 
         private void onEquipment(ClientboundSetEquipmentPacket packet) {
+            // 重生序列给本人发一包自己的装备（Bamboo 的 `player_respawn` 一直这样发），客户端
+            // 认得自己，套到本地玩家身上。
+            // The respawn sequence sends the player their own equipment (Bamboo's
+            // `player_respawn` always has); the client knows itself and applies it
+            // to the local player.
+            if (packet.getEntity() == entityId) {
+                return;
+            }
             Remote remote = knownRemote(packet.getEntity(), "set_equipment");
             if (remote != null) {
                 packet.getSlots().forEach(slot -> remote.equipment.put(slot.getFirst(), slot.getSecond()));

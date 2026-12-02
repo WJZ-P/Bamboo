@@ -30,6 +30,7 @@ use super::{
     UPDATE_SKIP_ALL_SIDEEFFECTS, argument, check_loaded, fail, interaction, position, report,
     write_block,
 };
+use crate::command::CommandWorld;
 use crate::command::feedback::fail_with;
 
 /// 注册模板参数链和 strict 后缀。
@@ -61,7 +62,7 @@ pub(super) fn register(builder: &mut Builder, place: usize) {
 
 fn place_template(
     _: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -70,7 +71,7 @@ fn place_template(
 
 fn place_template_strict(
     _: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

@@ -148,7 +148,7 @@ pub(super) fn finalize_spawn(world: &mut World<'_>, entity: &mut Entity, reason:
             .set(EquipmentSlot::MainHand, ItemStack::new(items::CROSSBOW, 1));
         enchant_spawned_weapon(world, mob, random, special);
         mob.raider.can_join_raid = true;
-        super::raider::finalize_patrol(mob, random, reason == SpawnReason::Patrol, true);
+        super::raider::finalize_patrol(mob, random, reason, true);
         super::spawn::finalize_mob(random, mob);
     });
 }

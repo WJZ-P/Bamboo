@@ -23,7 +23,7 @@ use tracing::info;
 
 use crate::{
     command::{
-        self, feedback,
+        self, CommandWorld, feedback,
         source::{self, Source},
     },
     datapack::library::{Entry, EntryKind, Function},
@@ -500,8 +500,8 @@ impl Drop for Reset {
 /// otherwise it creates a context, queues, and runs the queue dry.
 pub(crate) fn in_context<T>(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
-    queue: impl FnOnce(&mut GlobalPort<'_>, &mut Region) -> T,
+    region: &mut CommandWorld<'_>,
+    queue: impl FnOnce(&mut GlobalPort<'_>, &mut CommandWorld<'_>) -> T,
 ) -> T {
     // 岛上跑的函数读不到权威的规则，读这一刻的快照（主控上两者相同）。
     // Functions on an island cannot read the authoritative rules, so the tick's snapshot
@@ -707,9 +707,9 @@ fn fire(region: &mut Region, callback: Callback, success: bool, value: i32) {
 /// frame is opened first (official `IsolatedCall`) and its return value goes there.
 pub(crate) fn run_in_place(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     isolated: Option<Callback>,
-    queue: impl FnOnce(&mut GlobalPort<'_>, &mut Region),
+    queue: impl FnOnce(&mut GlobalPort<'_>, &mut CommandWorld<'_>),
 ) {
     let entered = context(|context| {
         if context.nesting >= MAX_NESTING {
@@ -748,7 +748,7 @@ pub(crate) fn run_in_place(
 ///
 /// Official `runCommandQueue`: run the queue down to `base` tasks or until the quota is
 /// used up.
-fn drain(port: &mut GlobalPort<'_>, region: &mut Region, base: usize) {
+fn drain(port: &mut GlobalPort<'_>, region: &mut CommandWorld<'_>, base: usize) {
     loop {
         let task = context(|context| {
             context.flush();
@@ -777,7 +777,7 @@ fn drain(port: &mut GlobalPort<'_>, region: &mut Region, base: usize) {
     }
 }
 
-fn run_task(port: &mut GlobalPort<'_>, region: &mut Region, task: Task) {
+fn run_task(port: &mut GlobalPort<'_>, region: &mut CommandWorld<'_>, task: Task) {
     match task {
         Task::Call {
             frame,
@@ -850,13 +850,23 @@ fn run_task(port: &mut GlobalPort<'_>, region: &mut Region, task: Task) {
 /// Run one command of a function. A plain command costs one (official
 /// `ExecuteCommand.execute`); `function`, `return` and `execute` account for themselves.
 /// Errors go to the source (which is silent inside functions, so nothing is shown).
-fn run_entry(port: &mut GlobalPort<'_>, region: &mut Region, bound: Bound, entry: &Entry) {
+fn run_entry(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    bound: Bound,
+    entry: &Entry,
+) {
     if entry.kind == EntryKind::Plain {
         increment_cost();
     }
+    // 排任务时的来源在哪个维度（`/execute in … run function`），就在哪个维度执行。
+    // Run in the dimension the source was bound in (`/execute in … run function`).
+    let dim = bound.source.dim.unwrap_or(region.current());
     let outcome = bound.enter(|| {
         with_tail_mode(TailMode::default(), || {
-            command::run_compiled(port, region, bound.id, &entry.parsed, entry.action)
+            region.with_dim(dim, |region| {
+                command::run_compiled(port, region, bound.id, &entry.parsed, entry.action)
+            })
         })
     });
     if let Err(failure) = outcome {

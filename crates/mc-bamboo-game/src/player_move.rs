@@ -650,6 +650,8 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
                     .portal
                     .set_inside(pos, mc_bamboo_blocks::portal_travel::DelayKind::Player);
             }
+        } else if state.is(blocks::END_PORTAL) {
+            crate::end_portal::player_inside(region, id, pos);
         } else if mc_bamboo_blocks::behaviour::entity_inside::writes_world(state) {
             let entity = inside_entity(player, id);
             let effects = {

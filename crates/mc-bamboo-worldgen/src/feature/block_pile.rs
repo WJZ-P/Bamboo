@@ -1,4 +1,4 @@
-//! `BlockPileFeature`：村庄 `FeaturePoolElement` 里的南瓜堆。
+//! `BlockPileFeature`：村庄 `FeaturePoolElement` 里的方块堆。
 //!
 //! 字节码（`BlockPileFeature.place`）：
 //! * `pos.y < level.getMinY() + 5` 直接返回 false；
@@ -99,7 +99,7 @@ fn try_place_block(
     if !may_place {
         return;
     }
-    let Some(state) = provider.get_state(random) else {
+    let Some(state) = provider.get_optional_state(world, random, pos) else {
         return;
     };
     world.set_block_with_heightmaps(pos.0, pos.1, pos.2, state);

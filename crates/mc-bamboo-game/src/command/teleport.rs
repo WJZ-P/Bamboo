@@ -12,6 +12,8 @@ use mc_bamboo_protocol::{
 
 use crate::{
     command::{
+        CommandWorld,
+        command_world::Dims,
         feedback::{self, CommandFail, fail},
         select::{self, Target},
         source,
@@ -28,7 +30,7 @@ const SPAWN_VERTICAL: i32 = 20_000_000;
 
 pub(crate) fn teleport(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -43,7 +45,12 @@ pub(crate) fn teleport(
     };
     if let Some(selector) = entity_arg(parsed, "destination") {
         let destination = select::one_target(region, id, level, selector)?;
-        teleport_to_entity(region, id, &targets, destination)
+        // 官方 `teleportToEntity`：送到目的实体所在的维度。
+        // Official `teleportToEntity`: into the destination entity's dimension.
+        let dim = region.dim_of(destination).unwrap_or(region.current());
+        region.with_dim(dim, |region| {
+            teleport_to_entity(region, id, &targets, destination)
+        })
     } else {
         let location = parsed
             .get("location")
@@ -79,7 +86,7 @@ pub(crate) fn teleport(
 }
 
 fn teleport_to_entity(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     targets: &[Target],
     destination: Target,
@@ -112,7 +119,7 @@ fn teleport_to_entity(
     };
     ensure_spawnable(position)?;
     for target in targets {
-        move_target(
+        move_to(
             region,
             *target,
             position,
@@ -150,7 +157,7 @@ struct Facing {
 }
 
 fn teleport_to_location(
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     source: PlayerId,
     targets: &[Target],
     location: Coordinates,
@@ -160,11 +167,6 @@ fn teleport_to_location(
 ) -> Result<(), CommandFail> {
     ensure_spawnable(absolute)?;
     let command_source = source::of(region, source);
-    // `/execute in` 换过维度：目标送到那个维度（`ServerPlayer.teleport` / `Entity.teleport` 的
-    // 跨维度分支）。
-    // `/execute in` changed the dimension: send the targets there (the
-    // cross-dimension branch of `ServerPlayer.teleport` / `Entity.teleport`).
-    let across = command_source.dim.filter(|&dim| dim != region.dim);
     let specified = rotation.map(|rotation| {
         let (yaw, pitch) = rotation.resolve(command_source.yaw, command_source.pitch);
         (yaw, pitch, rotation.yaw.relative, rotation.pitch.relative)
@@ -196,10 +198,7 @@ fn teleport_to_location(
                 position_bits: relative_bits(location),
             }
         };
-        match across {
-            Some(dim) => move_across(region, *target, dim, absolute, plan),
-            None => move_target(region, *target, absolute, plan),
-        }
+        move_to(region, *target, absolute, plan);
     }
     let position = format_position(absolute);
     let message = if targets.len() == 1 {
@@ -237,7 +236,7 @@ fn teleport_to_location(
 /// `ClientboundPlayerLookAtPacket`. The source anchor is the feet: Bamboo has no
 /// `/execute anchored`.
 fn facing_after_move(
-    region: &Region,
+    region: &impl Dims,
     absolute: Vec3,
     target: Target,
     facing_entity: Option<Target>,
@@ -298,6 +297,25 @@ enum RotationPlan {
         stored_yaw: f32,
         stored_pitch: f32,
     },
+}
+
+/// 官方 `TeleportCommand.performTeleport` 的 `teleportTo(来源的维度, …)`：目标在来源的维度
+/// （`with_dim` 换过的当前维度）就走同维度那一支，在别的维度就走跨维度那一支，都在目标
+/// 自己那一份 `Region` 上做。
+///
+/// Official `TeleportCommand.performTeleport` calling `teleportTo(the source's level,
+/// …)`: a target already in that dimension (the current one, after any `with_dim`) takes
+/// the same-dimension branch, one elsewhere the cross-dimension branch, each on the
+/// target's own `Region`.
+fn move_to(world: &mut CommandWorld<'_>, target: Target, absolute: Vec3, plan: RotationPlan) {
+    let to = world.current();
+    let from = world.dim_of(target).unwrap_or(to);
+    let region = world.region_of(target);
+    if from == to {
+        move_target(region, target, absolute, plan);
+    } else {
+        move_across(region, target, to, absolute, plan);
+    }
 }
 
 /// 官方 `Entity.teleport`：不是作为乘客传送时先下车（玩家 `Player.removeVehicle`，
@@ -690,6 +708,41 @@ pub(crate) fn teleport_keeping_rotation(region: &mut Region, target: Target, abs
     move_target(region, target, absolute, plan);
 }
 
+/// 同 [`teleport_keeping_rotation`]，送到当前维度：目标在别的维度时走跨维度那一支（官方
+/// `teleportTo(来源的维度, …)`）。
+///
+/// Like [`teleport_keeping_rotation`], into the current dimension: a target elsewhere
+/// takes the cross-dimension branch (official `teleportTo(the source's level, …)`).
+pub(crate) fn teleport_keeping_rotation_into(
+    world: &mut CommandWorld<'_>,
+    target: Target,
+    absolute: Vec3,
+) {
+    let to = world.current();
+    if world.dim_of(target).unwrap_or(to) == to {
+        teleport_keeping_rotation(world.region_of(target), target, absolute);
+        return;
+    }
+    let region = world.region_of(target);
+    let plan = match target {
+        Target::Player(id) => match region.players.get(&id) {
+            Some(player) => RotationPlan::Absolute {
+                yaw: player.yaw,
+                pitch: player.pitch,
+            },
+            None => return,
+        },
+        Target::World(uid) => match region.entities.public_at(uid) {
+            Some(public) => {
+                let (yaw, pitch) = entity_rotation(public);
+                RotationPlan::Absolute { yaw, pitch }
+            }
+            None => return,
+        },
+    };
+    move_across(region, target, to, absolute, plan);
+}
+
 /// 官方 `ServerPlayer.teleportTo(level, x, y, z, Set.of(), yRot, xRot, false)`：绝对坐标、
 /// 绝对朝向的一次传送，不下车、不换镜头。`ServerPlayer.setCamera` 用它。
 ///
@@ -867,7 +920,8 @@ fn look_angles(from: Vec3, to: Vec3) -> (f32, f32) {
     (yaw, pitch)
 }
 
-fn anchor_point(region: &Region, target: Target, anchor: EntityAnchor) -> Option<Vec3> {
+fn anchor_point(region: &impl Dims, target: Target, anchor: EntityAnchor) -> Option<Vec3> {
+    let region = region.holder(target);
     match target {
         Target::Player(id) => {
             let player = region.players.get(&id)?;
@@ -888,10 +942,11 @@ fn anchor_at(feet: Vec3, eye_height: f64, anchor: EntityAnchor) -> Vec3 {
     }
 }
 
-fn eye_height(region: &Region, entity: Target, target: Target) -> f64 {
+fn eye_height(region: &impl Dims, entity: Target, target: Target) -> f64 {
     // 目标是被看的实体时，锚点按它自己算；其余按目标此刻的身高。
     // When the target is the looked-at entity, use its own eye height.
     let _ = target;
+    let region = region.holder(entity);
     match entity {
         Target::Player(id) => region
             .players
@@ -940,16 +995,17 @@ fn entity_arg<'a>(
     parsed.get(name).and_then(Value::as_entity)
 }
 
-fn level_of(region: &Region, id: PlayerId) -> u8 {
+fn level_of(region: &impl Dims, id: PlayerId) -> u8 {
     region
+        .holder(Target::Player(id))
         .players
         .get(&id)
         .map(|player| player.permission_level)
         .unwrap_or(0)
 }
 
-fn target_name(region: &Region, target: Target) -> String {
-    source::entity_name(region, target).unwrap_or_default()
+fn target_name(region: &impl Dims, target: Target) -> String {
+    source::entity_name(region.holder(target), target).unwrap_or_default()
 }
 
 #[cfg(test)]
