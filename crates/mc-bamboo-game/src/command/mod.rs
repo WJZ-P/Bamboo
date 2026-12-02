@@ -86,6 +86,8 @@ pub(crate) use teleport::{
     place_player, place_player_at_respawn, snap_player, teleport_keeping_rotation_into,
 };
 pub(crate) use world_border::format_fixed as java_fixed;
+#[cfg(feature = "oracle-samples")]
+pub(crate) mod dims_replay;
 mod nbt_visitor;
 mod text;
 mod time;

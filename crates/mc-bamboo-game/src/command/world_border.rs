@@ -431,6 +431,17 @@ fn apply(global: &mut Global, region: &mut CommandWorld<'_>, event: BorderEvent)
     for id in ids {
         region.links.send_frames(id, &frames);
     }
+    // 同一个维度、不在主控手里的岛上的玩家：那个岛落地时自己发（别的维度那一份跳过）。
+    // Players of this dimension on islands away from the master: the island sends it
+    // when it lands (other dimensions' shares skip it).
+    region.links.fan_out(|| {
+        let frames: std::sync::Arc<[u8]> = frames.into();
+        std::sync::Arc::new(move |region: &mut crate::region::Region| {
+            if region.dim == dim {
+                region.links.broadcast(&frames);
+            }
+        })
+    });
 }
 
 fn double_arg(parsed: &ParsedCommand, name: &str) -> Result<f64, CommandFail> {

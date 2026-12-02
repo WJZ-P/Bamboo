@@ -126,10 +126,9 @@ impl<'a> CommandWorld<'a> {
         region: &'a mut Region,
         foreign: BTreeMap<PlayerId, DimId>,
     ) -> Self {
-        Self {
-            foreign,
-            ..Self::single(region)
-        }
+        let mut world = Self::single(region);
+        world.foreign = foreign;
+        world
     }
 
     /// 主控借来的几份，每个维度至多一份；`current` 那一份一定要有。
@@ -448,10 +447,21 @@ impl<'a> CommandWorld<'a> {
         }
         let out = work(self);
         if let Some(collect) = &mut self.collect {
-            let here = self.slots[current.index()]
-                .get_mut()
-                .expect("当前维度一定有一份");
-            collect.away_only.extend(here.links.end_fan_out());
+            // 当前那一份收集到的只给不在主控手里的岛（别的维度的玩家这时都在场）；合池期间
+            // 新建的空的那几份照常交给别的份。
+            // What the current share collected only goes to islands away from the master
+            // (the other dimensions' players were present); blank shares made while pooled
+            // hand theirs to the other shares as usual.
+            for dim in DimId::ALL {
+                if let Some(region) = self.slots[dim.index()].get_mut() {
+                    let items = region.links.end_fan_out();
+                    if dim == current {
+                        collect.away_only.extend(items);
+                    } else if !items.is_empty() {
+                        collect.pending.push((dim, items));
+                    }
+                }
+            }
         }
         for (dim, ids) in moved {
             let tables = self.slots[current.index()]
@@ -478,9 +488,60 @@ impl<'a> CommandWorld<'a> {
         let like = self.slots[self.current.index()]
             .get()
             .expect("当前维度一定有一份");
+        // 建一份空的 `Region` 要生成、编码模板区块，按毫秒算；岛上每刻跑的函数里
+        // `execute in <没有岛的维度>` 每次都建太贵，用完的那一份留在这条线程上下次接着用
+        // （见 `Drop`），只换上这次的全局快照、时钟和实体编号分配器。
+        // Building a blank `Region` generates and encodes template chunks, in the
+        // millisecond range; for `execute in <a dimension without islands>` inside a
+        // function run every tick that is too costly, so the used one stays on this thread
+        // for next time (see `Drop`), refreshed with this command's global snapshot, clock
+        // and entity-id allocator.
+        if let Some(mut blank) = BLANKS.with(|cache| cache.borrow_mut()[dim.index()].take()) {
+            blank.global = like.global.clone();
+            blank.broadcast_console_to_ops = like.broadcast_console_to_ops;
+            blank.clock_millis = like.clock_millis;
+            blank.tick = like.tick;
+            blank.block_ticks.set_time(like.tick.game_time());
+            blank.entities =
+                mc_bamboo_blocks::entity::Entities::with_ids(like.entities.ids_handle().clone());
+            return *blank;
+        }
         let mut blank = like.blank_like();
         crate::island::relabel_dimension(&mut blank, dim);
         blank
+    }
+}
+
+thread_local! {
+    /// 用过、还是空着的那几份空 `Region`，下标是维度（见 [`CommandWorld::region_or_blank`]）。
+    ///
+    /// Blank `Region`s used before and still empty, indexed by dimension (see
+    /// [`CommandWorld::region_or_blank`]).
+    static BLANKS: std::cell::RefCell<[Option<Box<Region>>; DimId::COUNT]> =
+        const { std::cell::RefCell::new([None, None, None]) };
+}
+
+impl Drop for CommandWorld<'_> {
+    /// 空的那一份还空着（命令没往里放实体、没加载区块）就留给下一条命令。
+    ///
+    /// A blank share that is still empty (the command put no entity there and loaded no
+    /// chunk) is kept for the next command.
+    fn drop(&mut self) {
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if !matches!(slot, Slot::Blank(_)) {
+                continue;
+            }
+            let Slot::Blank(blank) = std::mem::replace(slot, Slot::Absent) else {
+                continue;
+            };
+            let empty = blank.players.is_empty()
+                && blank.entities.is_empty()
+                && blank.chunks.loaded_count().unwrap_or(0) == 0
+                && blank.block_changes.changed.is_empty();
+            if empty {
+                BLANKS.with(|cache| cache.borrow_mut()[index] = Some(blank));
+            }
+        }
     }
 }
 

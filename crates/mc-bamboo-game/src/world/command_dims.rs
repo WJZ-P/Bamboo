@@ -177,7 +177,13 @@ impl World {
                 if bound.source.dim.is_some_and(|other| other != dim))
         });
         if across && self.islands.several() && self.islands.spans_dimensions() {
-            self.on_master_world(id, Borrow::World(BorrowClass::Other), |global, world| {
+            // 不拼岛（混合驱动下别的岛可能不在主控手里）：每个维度借编号最小的那个停放着的岛，
+            // 别的岛上的方块在这条命令看来没加载。
+            // No joining (under the hybrid drive other islands may be away): each
+            // dimension lends its lowest parked island, and blocks on other islands look
+            // unloaded to the command.
+            let only = Borrow::Islands(BTreeSet::from([id]), BorrowClass::Other);
+            self.on_master_world(id, only, |global, world| {
                 crate::global_port::apply_all(global, world, effects);
             });
             return;

@@ -649,6 +649,10 @@ public final class ExecuteOracle {
                 // Command blocks are compared here too (`CommandBlockCases`), as
                 // `command_block_case` lines.
                 CommandBlockCases.run(out, official);
+                // 三个维度的题（`DimensionCommandCases`），行类型是 `dimension_case`。
+                // The three-dimension cases (`DimensionCommandCases`), as `dimension_case`
+                // lines.
+                DimensionCommandCases.run(out, official);
             }
             out.write("{\"type\":\"end\"}\n");
             out.flush();
@@ -888,7 +892,7 @@ public final class ExecuteOracle {
      * Run one command; one starting with `spreadplayers` goes through
      * {@link #spreadPlayersPinned} instead.
      */
-    private static void perform(Official official, CommandSourceStack source, String command)
+    static void perform(Official official, CommandSourceStack source, String command)
             throws Exception {
         if (command.startsWith("spreadplayers ")) {
             try {
@@ -1129,7 +1133,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static int hash(List<String> lines) {
+    static int hash(List<String> lines) {
         // 输入是逐条反馈的「翻译键 + 参数 + 子组件」展开，Rust 侧按同样格式展开。
         int hash = 0x811c9dc5;
         for (String line : lines) {
@@ -1363,7 +1367,7 @@ public final class ExecuteOracle {
         public void send(Packet<?> packet, io.netty.channel.ChannelFutureListener listener) {}
     }
 
-    private static final class Recording implements CommandSource {
+    static final class Recording implements CommandSource {
         private final List<String> lines;
 
         Recording(List<String> lines) {
@@ -1394,6 +1398,9 @@ public final class ExecuteOracle {
     static final class Official {
         final net.minecraft.core.RegistryAccess registries;
         final Holder<DimensionType> overworld;
+        /** 三维度题（`DimensionCommandCases`）的下界和末地。 / The nether and end of the dimension cases. */
+        final Holder<DimensionType> nether;
+        final Holder<DimensionType> end;
         final FakeServer server;
         final Commands commands;
         final GameRules rules = new GameRules(FeatureFlags.DEFAULT_FLAGS);
@@ -1402,6 +1409,10 @@ public final class ExecuteOracle {
             this.registries = (net.minecraft.core.RegistryAccess) managers.fullRegistries().lookup();
             this.overworld = registries.lookupOrThrow(Registries.DIMENSION_TYPE)
                     .getOrThrow(BuiltinDimensionTypes.OVERWORLD);
+            this.nether = registries.lookupOrThrow(Registries.DIMENSION_TYPE)
+                    .getOrThrow(BuiltinDimensionTypes.NETHER);
+            this.end = registries.lookupOrThrow(Registries.DIMENSION_TYPE)
+                    .getOrThrow(BuiltinDimensionTypes.END);
             this.server = allocate(FakeServer.class);
             set(FakeServer.class, server, "managers", managers);
             // `GameRules.set` 通知 `notificationManager().onGameRuleChanged`。
@@ -1439,6 +1450,8 @@ public final class ExecuteOracle {
         GameRules rules;
         ServerScoreboard sharedScoreboard;
         ServerLevel currentLevel;
+        /** 三维度题时的 主世界、下界、末地；平时是 `null`，只有 `currentLevel`。 */
+        List<ServerLevel> levels;
         net.minecraft.world.level.storage.CommandStorage commandStorage;
         net.minecraft.world.Stopwatches stopwatches;
         net.minecraft.world.level.storage.WorldData worldData;
@@ -1488,7 +1501,7 @@ public final class ExecuteOracle {
 
         @Override
         public Iterable<ServerLevel> getAllLevels() {
-            return List.of(currentLevel);
+            return levels != null ? levels : List.of(currentLevel);
         }
 
         @Override
@@ -1511,9 +1524,20 @@ public final class ExecuteOracle {
             return null;
         }
 
-        /** 只有主世界；别的名字官方 `DimensionArgument` 报 `argument.dimension.invalid`。 */
+        /**
+         * 平时只有主世界；三维度题时按维度找。别的名字官方 `DimensionArgument` 报
+         * `argument.dimension.invalid`。
+         */
         @Override
         public ServerLevel getLevel(net.minecraft.resources.ResourceKey<Level> dimension) {
+            if (levels != null) {
+                for (ServerLevel level : levels) {
+                    if (level.dimension() == dimension) {
+                        return level;
+                    }
+                }
+                return null;
+            }
             return dimension == Level.OVERWORLD ? currentLevel : null;
         }
 
@@ -1747,6 +1771,24 @@ public final class ExecuteOracle {
             return board;
         }
 
+        /** 强制加载的区块（`/forceload`）：假世界没有票表，记在这里。 */
+        it.unimi.dsi.fastutil.longs.LongSet forced;
+
+        @Override
+        public it.unimi.dsi.fastutil.longs.LongSet getForceLoadedChunks() {
+            if (forced == null) {
+                forced = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+            }
+            return forced;
+        }
+
+        /** 官方 `ServerLevel.setChunkForced`：集合变了返回真（票表的部分假世界没有）。 */
+        @Override
+        public boolean setChunkForced(int x, int z, boolean add) {
+            long key = net.minecraft.world.level.ChunkPos.pack(x, z);
+            return add ? getForceLoadedChunks().add(key) : getForceLoadedChunks().remove(key);
+        }
+
         /** `LivingEntity.isPushable` 会问这一格的实体在不在 tick；假世界里都在。 */
         @Override
         public boolean isPositionEntityTicking(BlockPos pos) {
@@ -1898,7 +1940,7 @@ public final class ExecuteOracle {
         }
     }
 
-    private static String quote(String text) {
+    static String quote(String text) {
         StringBuilder out = new StringBuilder("\"");
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
