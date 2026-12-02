@@ -986,3 +986,121 @@ fn nether_portal_arrival_rotates_velocity_by_90_degrees() {
     assert!(delta.x < -0.5, "速度应转到 -X：{delta:?}");
     assert!(delta.z.abs() < 0.05, "原 +Z 分量应转成 0：{delta:?}");
 }
+
+/// 风弹、旋风弹、凋灵之首和潜影弹都会调用方块内碰撞（`applyEffectsFromBlocks`），
+/// 穿过下界传送门后到达下界。羊驼唾沫在官方 26.3 字节码里不调 `applyEffectsFromBlocks`，
+/// 碰到非空气方块直接消失。
+///
+/// Wind charges, breeze wind charges, wither skulls and shulker bullets call
+/// `applyEffectsFromBlocks` and cross nether portals into the nether. In
+/// vanilla 26.3 bytecode `LlamaSpit.tick` never calls `applyEffectsFromBlocks`
+/// and discards on non-air blocks.
+#[test]
+fn wind_charge_wither_skull_and_shulker_bullet_go_through_nether_portal() {
+    use mc_bamboo_blocks::entity::{
+        EntityKind,
+        shulker_bullet::ShulkerBullet,
+        spit::{LlamaSpit, SpitShot},
+        wind_charge::{WindChargeShot, WindChargeVariant},
+        wither_skull::WitherSkullShot,
+    };
+
+    let (mut server, client) = precise_world();
+    run(&mut server, &client, "difficulty normal");
+    build_overworld_portal(&mut server, client.id);
+    let (wind, breeze, skull, bullet, spit) = {
+        let region = region_of(&mut server, client.id);
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+
+        let mut wind = Entity::wind_charge(&WindChargeShot {
+            position: Vec3::new(0.5, -59.0, -0.5),
+            direction: Vec3::new(0.0, 0.0, 1.0),
+            power: 0.5,
+            uncertainty: 0.0,
+            variant: WindChargeVariant::Player,
+            owner: None,
+            owner_uuid: None,
+        });
+        wind.delta = Vec3::new(0.0, 0.0, 0.5);
+        let wind = world.spawn_entity(wind);
+
+        let mut breeze = Entity::wind_charge(&WindChargeShot {
+            position: Vec3::new(1.5, -59.0, -0.5),
+            direction: Vec3::new(0.0, 0.0, 1.0),
+            power: 0.5,
+            uncertainty: 0.0,
+            variant: WindChargeVariant::Breeze,
+            owner: None,
+            owner_uuid: None,
+        });
+        breeze.delta = Vec3::new(0.0, 0.0, 0.5);
+        let breeze = world.spawn_entity(breeze);
+
+        let mut skull = Entity::wither_skull(&WitherSkullShot {
+            position: Vec3::new(1.0, -59.5, -0.5),
+            direction: Vec3::new(0.0, 0.0, 1.0),
+            dangerous: false,
+            owner: None,
+            owner_uuid: None,
+            owner_y_rot: 0.0,
+            owner_x_rot: 0.0,
+        });
+        skull.delta = Vec3::new(0.0, 0.0, 0.5);
+        let skull = world.spawn_entity(skull);
+
+        let mut bullet = Entity::new(
+            EntityKind::ShulkerBullet(Box::new(ShulkerBullet::default())),
+            Vec3::new(1.0, -58.5, -0.2),
+        );
+        bullet.delta = Vec3::new(0.0, 0.0, 0.4);
+        let bullet = world.spawn_entity(bullet);
+
+        let mut spit = Entity::llama_spit(&SpitShot {
+            owner_position: Vec3::new(1.0, -59.0, 0.5),
+            owner_body_yaw: 0.0,
+            owner_width: 0.9,
+            owner_eye_height: 1.77,
+            owner_uuid: [0; 16],
+            target: Vec3::new(1.0, -59.0, 2.0),
+        });
+        spit.position = Vec3::new(1.0, -59.0, 0.5);
+        spit.old_position = spit.position;
+        spit.delta = Vec3::new(0.0, 0.0, 0.2);
+        let _ = LlamaSpit::default();
+        let spit = world.spawn_entity(spit);
+
+        (wind, breeze, skull, bullet, spit)
+    };
+    let mut landed = [None; 4];
+    let mut spit_in_nether = false;
+    for _ in 0..60 {
+        server.tick();
+        for island in server.world.islands.iter() {
+            if dim_of(island.id) != DimId::Nether {
+                continue;
+            }
+            for (slot, uid) in [wind, breeze, skull, bullet].into_iter().enumerate() {
+                if let Some(public) = island.region.entities.public_at(uid) {
+                    landed[slot] = Some(public.position);
+                }
+            }
+            if island.region.entities.public_at(spit).is_some() {
+                spit_in_nether = true;
+            }
+        }
+        if landed.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    for (name, pos) in ["风弹", "旋风弹", "凋灵之首", "潜影弹"]
+        .into_iter()
+        .zip(landed)
+    {
+        assert!(pos.is_some(), "{name} 应该穿过下界传送门到达下界");
+    }
+    assert!(
+        !spit_in_nether,
+        "官方 26.3 羊驼唾沫不调 applyEffectsFromBlocks，不应穿过传送门"
+    );
+}
