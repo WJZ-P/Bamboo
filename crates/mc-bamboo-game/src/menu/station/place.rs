@@ -147,6 +147,19 @@ impl Station {
         let Some(grid) = self.kind.recipe_grid() else {
             return PostPlace::Nothing;
         };
+        // 官方菜单把配方强转成 `CraftingRecipe` / `AbstractCookingRecipe`，类型不对时（只有
+        // 不守规矩的客户端会发）处理包时抛异常断开连接；这里直接不理。
+        // Official menus cast the recipe to `CraftingRecipe` / `AbstractCookingRecipe`; a
+        // wrong type (only a misbehaving client sends one) throws while handling the packet
+        // and disconnects. Bamboo just ignores it.
+        let fits = if self.kind.is_furnace() {
+            matches!(recipe.kind, mc_bamboo_data::RecipeKind::Cooking { .. })
+        } else {
+            recipe.recipe_type() == mc_bamboo_data::RecipeType::Crafting
+        };
+        if !fits {
+            return PostPlace::Nothing;
+        }
         let crafting = self.kind == Kind::Crafting;
         if crafting {
             self.placing_recipe = true;
@@ -761,6 +774,26 @@ mod tests {
         assert!(after.slots[0].is_empty());
         // 原木回到第一个空格（背包第 9 格之前先找快捷栏有余量的，没有就找空格：快捷栏 1）。
         assert_eq!(after.slots[37], stack(items::OAK_LOG, 1));
+    }
+
+    /// 类型不对的配方（工作台配方给熔炉、烧炼配方给工作台）什么也不动。
+    ///
+    /// A recipe of the wrong type changes nothing.
+    #[test]
+    fn recipes_of_the_wrong_type_are_ignored() {
+        let mut furnace = station(WorkKind::Furnace, &[(0, stack(items::OAK_LOG, 3))], false);
+        let before = view(&furnace);
+        let action = furnace.place_recipe(recipe("minecraft:oak_planks"), false);
+        assert_eq!(action, PostPlace::Nothing);
+        assert_eq!(view(&furnace).slots, before.slots);
+        assert_eq!(view(&furnace).state_id, before.state_id);
+        let mut table = station(WorkKind::Crafting, &[(0, stack(items::RAW_IRON, 3))], false);
+        let before = view(&table);
+        let action =
+            table.place_recipe(recipe("minecraft:iron_ingot_from_smelting_raw_iron"), false);
+        assert_eq!(action, PostPlace::Nothing);
+        assert_eq!(view(&table).slots, before.slots);
+        assert_eq!(view(&table).state_id, before.state_id);
     }
 
     /// 熔炉摆料：输入格是原料，结果格清回背包。

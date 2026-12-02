@@ -2,14 +2,14 @@
 //!
 //! 点击顺序照官方 `AbstractContainerMenu.doClick`。每种菜单的 `quickMoveStack`
 //! 各自翻译，不共用。`slotsChanged` 查配方时不带提示：官方 `CraftingMenu.slotsChanged`
-//! 传的就是 `null`，提示只给 `place_recipe` 用，而那条不在这次的范围里。
+//! 传的就是 `null`，提示只给 `place_recipe` 摆完之后那一次用（见 `place` 子模块）。
 //!
 //! Workstation menus: the player 2×2, crafting table, crafter, stonecutter, smithing table,
 //! furnaces, brewing stand, loom, and grindstone.
 //!
 //! Clicks follow `AbstractContainerMenu.doClick`. Each menu has its own `quickMoveStack`.
 //! Recipe lookup from `slotsChanged` passes no hint: vanilla `CraftingMenu.slotsChanged`
-//! passes `null`. The hint is only for `place_recipe`, which is out of scope here.
+//! passes `null`. The hint is only for the one lookup after `place_recipe` (see `place`).
 
 use mc_bamboo_blocks::{
     BlockState, LegacyRandom, World,
