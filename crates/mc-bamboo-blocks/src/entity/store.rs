@@ -421,6 +421,12 @@ pub struct EntityState {
     ///
     /// `Entity.tags` of a non-mob entity, see [`super::Entity::tags`].
     pub tags: Vec<String>,
+    /// 非生物实体的 `Entity.portalCooldown`，见 [`super::Entity::portal_cooldown`]。
+    ///
+    /// `Entity.portalCooldown` of a non-mob entity.
+    pub portal_cooldown: i32,
+    /// `Entity.portalProcess`。
+    pub portal_process: Option<crate::portal_travel::PortalProcess>,
 }
 
 /// 一行的两半。取出、放回和命令落地都用这个值。
@@ -631,6 +637,8 @@ impl EntityRow {
             vehicle: public.vehicle,
             boarding_cooldown: state.boarding_cooldown,
             tags: state.tags,
+            portal_cooldown: state.portal_cooldown,
+            portal_process: state.portal_process,
         }
     }
 }
@@ -795,6 +803,8 @@ impl Entity {
                 random: self.random,
                 boarding_cooldown: self.boarding_cooldown,
                 tags: self.tags,
+                portal_cooldown: self.portal_cooldown,
+                portal_process: self.portal_process,
             },
         }
     }

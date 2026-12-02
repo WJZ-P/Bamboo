@@ -4960,6 +4960,7 @@ fn run_island_world(
     // after the vehicle; this runs after the entity phase and before the player's
     // own tick.
     crate::riding::tick(region);
+    crate::nether_portal::tick_players(region);
     // `ServerPlayer.tick` 的镜头一段：附身的旁观者跟着镜头实体这一刻的位置走。
     // The camera part of `ServerPlayer.tick`: a possessing spectator follows the camera
     // entity's position for this tick.
@@ -5422,3 +5423,6 @@ pub(crate) mod tests;
 mod ticket_tests;
 #[path = "world/transits.rs"]
 pub(crate) mod transits;
+
+#[path = "world/portal_landing.rs"]
+pub(crate) mod portal_landing;

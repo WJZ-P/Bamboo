@@ -289,6 +289,11 @@ pub(crate) struct Player {
     /// Vanilla `lastDeathLocation`, written at death, saved and restored.
     /// 带维度（官方是 `GlobalPos`）。 / With its dimension (a vanilla `GlobalPos`).
     pub(crate) last_death_location: Option<(mc_bamboo_core::DimId, BlockPos)>,
+    /// `Entity.portalCooldown` 和 `portalProcess`：下界传送门的冷却和计时。
+    ///
+    /// `Entity.portalCooldown` and `portalProcess`: the nether portal cooldown
+    /// and timer.
+    pub(crate) portal: mc_bamboo_blocks::portal_travel::PortalState,
     /// 官方 `ServerPlayer.enteredNetherPosition`：从主世界进下界时记下的位置，回主世界时
     /// 触发 `nether_travel`；到达的不是下界就清掉。存档键 `entered_nether_pos`。
     ///
@@ -437,6 +442,7 @@ impl Player {
             hurt_by_mob: None,
             dead: false,
             last_death_location: None,
+            portal: mc_bamboo_blocks::portal_travel::PortalState::default(),
             entered_nether_position: None,
             dim: mc_bamboo_core::DimId::Overworld,
             respawn_forced: false,

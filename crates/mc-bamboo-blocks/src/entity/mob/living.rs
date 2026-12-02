@@ -732,6 +732,71 @@ fn spawn_sprint_particle(me: &mut Entity, view: &dyn BlockView) {
 }
 
 /// `Mob.baseTick` → `LivingEntity.baseTick` → `Entity.baseTick`。
+/// 生物的 `getDimensionChangingDelay`：第一个乘客是玩家时取玩家的值。
+///
+/// A mob's `getDimensionChangingDelay`: the player's when the first
+/// passenger is a player.
+pub(crate) fn portal_delay(mob: &Mob) -> crate::portal_travel::DelayKind {
+    crate::portal_travel::DelayKind::Other {
+        first_passenger_is_player: mob
+            .passengers
+            .first()
+            .is_some_and(|&uid| uid < crate::entity::FIRST_ENTITY_ID),
+    }
+}
+
+/// 生物的 `canUsePortal(false)`：不是乘客、活着、没在睡觉（`LivingEntity`）；凋灵恒假，嘎枝绑着
+/// 心脏时假。
+///
+/// A mob's `canUsePortal(false)`: not a passenger, alive and not sleeping
+/// (`LivingEntity`); never for the wither, not for a heart-bound creaking.
+fn can_use_portal(me: &Entity, mob: &Mob) -> bool {
+    me.vehicle.is_none()
+        && is_alive(me, mob)
+        && !is_sleeping_for_push(mob)
+        && mob.mob_type != super::MobType::Wither
+        && !(mob.mob_type == super::MobType::Creaking && super::creaking::is_heart_bound(mob))
+}
+
+/// 生物的 `NetherPortalBlock.entityInside`：`canUsePortal(false)` 时 `setAsInsidePortal`。
+///
+/// A mob's `NetherPortalBlock.entityInside`: `setAsInsidePortal` when
+/// `canUsePortal(false)`.
+pub(crate) fn enter_nether_portal(me: &mut Entity, mob: &mut Mob, pos: BlockPos) {
+    if !can_use_portal(me, mob) {
+        return;
+    }
+    let delay = portal_delay(mob);
+    crate::portal_travel::PortalState::run(
+        &mut mob.portal_cooldown,
+        &mut me.portal_process,
+        |state| state.set_inside(pos, delay),
+    );
+}
+
+/// 生物的 `Entity.handlePortal`：计时到了就交给游戏层换维度。
+///
+/// A mob's `Entity.handlePortal`: when the timer fires the game layer changes
+/// the dimension.
+fn handle_portal(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    if crate::portal_travel::PortalState::idle(mob.portal_cooldown, me.portal_process) {
+        return;
+    }
+    let can_use = can_use_portal(me, mob);
+    let delay = portal_delay(mob);
+    let entry = crate::portal_travel::PortalState::run(
+        &mut mob.portal_cooldown,
+        &mut me.portal_process,
+        |state| state.tick(can_use, 0, delay),
+    );
+    if let Some(entry) = entry {
+        ctx.emit(
+            crate::entity::ctx::Command::NetherPortalTransit { entry },
+            me,
+        );
+    }
+}
+
 fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     // `Entity.baseTick` 开头：载具被移除时当场 `stopRiding`，再递减下车冷却。
     // 实体乘客的 `vehicle` 在游戏/世界驱动里维护，这里只按官方递减冷却：
@@ -739,6 +804,7 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if me.boarding_cooldown > 0 {
         me.boarding_cooldown -= 1;
     }
+    handle_portal(me, mob, ctx);
     // 冲刺且不在水/岩浆里、不潜行、活着时，脚下方块可见就消耗两次 `nextDouble`（粒子位置）。
     // While sprinting out of water/lava, uncrouched and alive, a visible block below draws two `nextDouble`s.
     // `IronGolem.canSpawnSprintParticle()` 完全覆写缺省实现：不看疾跑 / 潜行 / 水，

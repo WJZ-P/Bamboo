@@ -880,6 +880,17 @@ impl Level for RegionLevel<'_> {
         })
     }
 
+    fn any_player_close_enough_for_spawning(&self, pos: BlockPos) -> bool {
+        let chunk = pos.chunk();
+        self.players.values().any(|player| {
+            player.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator
+                && mc_bamboo_blocks::entity::mob::natural::is_close_to_spawn_chunk(
+                    player.position(),
+                    chunk,
+                )
+        })
+    }
+
     /// 读的是上一轮光照算完时的结果，和官方一样：这次操作改的方块要等到下一轮才影响光照。
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32 {
         i32::from(self.chunks.light_value(layer, pos))

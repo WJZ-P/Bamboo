@@ -46,7 +46,7 @@ mod falling;
 pub mod item;
 mod orb;
 mod physics;
-mod resize;
+pub(crate) mod resize;
 mod tnt;
 
 use mc_bamboo_core::{Axis, BlockPos, Vec3};
@@ -349,6 +349,42 @@ pub enum EntityKind {
 }
 
 impl EntityKind {
+    /// 接了下界传送门的非生物实体在 `getDimensionChangingDelay` 上属于哪一类；没接的、
+    /// `canUsePortal` 恒假的（鱼钩）是 `None`（碰到门不计时）。
+    ///
+    /// The `getDimensionChangingDelay` class of a non-mob entity wired to nether
+    /// portals; `None` for the ones not wired and for those whose
+    /// `canUsePortal` is always false (fishing hooks).
+    pub(crate) fn portal_delay(&self) -> Option<crate::portal_travel::DelayKind> {
+        use crate::portal_travel::DelayKind;
+        match self {
+            Self::Item(_) => Some(DelayKind::Other {
+                first_passenger_is_player: false,
+            }),
+            Self::Minecart(_) | Self::Boat(_) => Some(DelayKind::Vehicle),
+            Self::Arrow(_)
+            | Self::LlamaSpit(_)
+            | Self::Egg(_)
+            | Self::SplashPotion(_)
+            | Self::SmallFireball(_)
+            | Self::LargeFireball(_)
+            | Self::WindCharge(_)
+            | Self::WitherSkull(_)
+            | Self::ShulkerBullet(_)
+            | Self::FireworkRocket(_) => Some(DelayKind::Projectile),
+            _ => None,
+        }
+    }
+
+    /// `ThrowableProjectile.canUsePortal`：扔出的物品（鸡蛋、雪球、珍珠、药水……）恒为真，
+    /// 不看骑乘。
+    ///
+    /// `ThrowableProjectile.canUsePortal` is always true for thrown items,
+    /// riding or not.
+    pub(crate) fn portal_ignores_riding(&self) -> bool {
+        matches!(self, Self::Egg(_) | Self::SplashPotion(_))
+    }
+
     /// 注册表 ID，发 `add_entity` 包时用。
     pub const fn entity_type(&self) -> i32 {
         match self {
@@ -517,6 +553,15 @@ pub struct Entity {
     /// iteration order. A mob's tags live in [`mob::Mob::tags`]; this copy serves the
     /// other entities. Go through [`Entity::tags`] / [`Entity::tags_mut`].
     pub tags: Vec<String>,
+    /// `Entity.portalCooldown`，生物的在 [`mob::Mob::portal_cooldown`] 里，这一份只给别的实体用。
+    ///
+    /// `Entity.portalCooldown`; a mob's lives in [`mob::Mob::portal_cooldown`],
+    /// this copy serves the other entities.
+    pub portal_cooldown: i32,
+    /// `Entity.portalProcess`：站在下界传送门里的计时。
+    ///
+    /// `Entity.portalProcess`: the timer of standing in a nether portal.
+    pub portal_process: Option<crate::portal_travel::PortalProcess>,
 }
 
 impl Entity {
@@ -554,6 +599,8 @@ impl Entity {
             vehicle: None,
             boarding_cooldown: 0,
             tags: Vec::new(),
+            portal_cooldown: 0,
+            portal_process: None,
         }
     }
 
@@ -628,6 +675,33 @@ impl Entity {
         self.position.y + f64::from(self.dimensions.1) * progress
     }
 
+    /// 非生物实体的 `handlePortal`（`baseTick` 里下车冷却之后）：计时到了就发
+    /// [`ctx::Command::NetherPortalTransit`]，由游戏层送去另一个维度。
+    ///
+    /// `handlePortal` of a non-mob entity (in `baseTick`, after the boarding
+    /// cooldown): when the timer fires, emit
+    /// [`ctx::Command::NetherPortalTransit`] for the game layer to send the
+    /// entity to the other dimension.
+    pub(crate) fn handle_portal(
+        &mut self,
+        ctx: &mut dyn ctx::EntityCtx,
+        delay: crate::portal_travel::DelayKind,
+    ) {
+        if crate::portal_travel::PortalState::idle(self.portal_cooldown, self.portal_process) {
+            return;
+        }
+        let can_use =
+            self.kind.portal_ignores_riding() || (self.vehicle.is_none() && !self.removed);
+        let entry = crate::portal_travel::PortalState::run(
+            &mut self.portal_cooldown,
+            &mut self.portal_process,
+            |state| state.tick(can_use, 0, delay),
+        );
+        if let Some(entry) = entry {
+            ctx.emit(ctx::Command::NetherPortalTransit { entry }, self);
+        }
+    }
+
     /// `commonTick()`：`ServerLevel.tickNonPassenger` 在 `tick()` 之前调它。
     ///
     /// 两个实体都不走 `baseTick`，所以这里只剩记下旧位置和数 tick。`invulnerableTime`
@@ -665,6 +739,11 @@ impl Entity {
             return;
         }
         self.common_tick();
+        // `Entity.baseTick` / 载具自己的 `tick` 里的 `handlePortal`。
+        // `handlePortal` from `Entity.baseTick` or the vehicles' own `tick`.
+        if let Some(delay) = self.kind.portal_delay() {
+            self.handle_portal(ctx, delay);
+        }
         match &self.kind {
             EntityKind::FallingBlock(_) => falling::tick_falling_block(self, ctx),
             &EntityKind::Tnt(data) => tnt::tick_tnt(self, data, ctx),
