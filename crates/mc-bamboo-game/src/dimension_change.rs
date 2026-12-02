@@ -83,6 +83,8 @@ pub(crate) enum TransitBreak {
     EndLandsEntitiesLow,
     /// 出末地不看玩家自己的重生点，一律去世界出生点。
     EndReturnIgnoresSpawnPoint,
+    /// 片尾中的玩家收不到全服广播（老行为）。
+    CreditsDropBroadcasts,
 }
 
 #[cfg(test)]

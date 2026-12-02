@@ -2296,11 +2296,13 @@ impl World {
             } else {
                 let port_mode = self.master.port_mode;
                 let entity_pool = self.master.entity_pool.as_ref();
-                run_island_simulation(
-                    &mut self.islands,
-                    Some((&mut self.master.global, port_mode)),
-                    entity_pool,
-                );
+                let master = self
+                    .master
+                    .dim_transits
+                    .credits
+                    .is_empty()
+                    .then_some((&mut self.master.global, port_mode));
+                run_island_simulation(&mut self.islands, master, entity_pool);
             }
         }
         self.finish_tick()
@@ -2520,16 +2522,22 @@ impl World {
             for island in self.islands.parked_mut() {
                 island.region.broadcast_game_time(time);
             }
-            // 不在主控手里的岛：进它的出站队列，落地时发。
-            // Islands that are away: queued, sent when they land.
+            // 不在主控手里的岛与片尾中的玩家：前者进出站队列，后者直接写进片尾载体。
+            // Islands that are away (queued) and players in the credits (direct).
             let away = self.islands.away_ids();
-            if !away.is_empty() {
+            let has_credits = !self.master.dim_transits.credits.is_empty();
+            if !away.is_empty() || has_credits {
                 let frames =
                     crate::links::encode_frames(&mc_bamboo_protocol::packet::play::SetTime {
                         game_time: time.0,
                         clocks: &[],
                     });
-                self.post_fan_out(&away, vec![crate::links::FanOut::All(frames.into())]);
+                if has_credits {
+                    self.master.dim_transits.credits.broadcast(&frames);
+                }
+                if !away.is_empty() {
+                    self.post_fan_out(&away, vec![crate::links::FanOut::All(frames.into())]);
+                }
             }
         }
         // 下界、末地的维度前奏（多维度设计稿 3.2）：各自的边界，再算三个维度的 `emptyTime`。
@@ -2595,16 +2603,22 @@ impl World {
         for island in self.islands.parked_mut() {
             self.master.global.publish(&mut island.region);
         }
+        self.master
+            .dim_transits
+            .credits
+            .publish_global(&self.master.global);
     }
 
-    /// 主控的帧广播给所有岛的所有玩家（岛都停放着，等于各岛按顺序收下这封出站信）。
+    /// 主控的帧广播给所有岛和片尾表里的所有玩家（岛都停放着，等于各岛按顺序收下这封出站信）。
     ///
-    /// Broadcast a master frame to every player on every island (the islands
-    /// are parked, so this equals each island taking the outbound letter).
+    /// Broadcast a master frame to every player on every island and in the
+    /// credits table (the islands are parked, so this equals each island
+    /// taking the outbound letter).
     fn broadcast_all(&mut self, frames: &[u8]) {
         for island in self.islands.parked_mut() {
             island.region.links.broadcast(frames);
         }
+        self.master.dim_transits.credits.broadcast(frames);
         // 不在主控手里的岛：进它的出站队列，落地时发（计划 5.5.5）。
         // Islands that are away: queued, sent when they land (plan 5.5.5).
         let away = self.islands.away_ids();
@@ -2643,9 +2657,19 @@ impl World {
         borrow: crate::island::Borrow,
         work: impl FnOnce(&mut Global, &mut Region) -> R,
     ) -> R {
+        let has_credits = !self.master.dim_transits.credits.is_empty();
         if !self.islands.several() {
+            if !has_credits || matches!(borrow, Borrow::PlayersOf(_)) {
+                let region = &mut self.islands.get_mut(into).expect("岛在表里").region;
+                return work(&mut self.master.global, region);
+            }
+            let absent = self.master.dim_transits.credits.player_ids();
             let region = &mut self.islands.get_mut(into).expect("岛在表里").region;
-            return work(&mut self.master.global, region);
+            region.links.begin_fan_out(absent);
+            let out = work(&mut self.master.global, region);
+            let fan_out = region.links.end_fan_out();
+            self.master.dim_transits.credits.apply_fan_out(&fan_out);
+            return out;
         }
         // 混合驱动下有的岛可能不在主控手里（计划 5.5.2）：只借停放着的岛，给不在的岛的那
         // 一份（给所有人的帧、要逐个接收者判断的投递）按先后收集下来，做完进它们的出站
@@ -2675,7 +2699,10 @@ impl World {
         // lifting the borrowed islands; lifted slots look away too, so taking
         // it later would post an extra fan-out copy.
         let away = self.islands.away_ids();
-        let absent = self.islands.away_players();
+        let mut absent = self.islands.away_players();
+        if has_credits {
+            absent.extend(self.master.dim_transits.credits.player_ids());
+        }
         if matches!(borrow, Borrow::World(_) | Borrow::Islands(..)) {
             // 全拼兜底走原来的三段；按需借只并算出来的那几个岛，其余岛只借玩家。
             // Full-join fallback keeps the old three stages; on-demand joins
@@ -2700,17 +2727,18 @@ impl World {
             };
             #[cfg(not(test))]
             let gathered = self.islands.gather(into, &Borrow::All);
+            let collect = !away.is_empty() || has_credits;
             let region = &mut self.islands.get_mut(into).expect("岛在表里").region;
-            if !away.is_empty() {
+            if collect {
                 region.links.begin_fan_out(absent);
             }
             let working = Instant::now();
             let out = work(&mut self.master.global, region);
             let worked = working.elapsed();
-            let fan_out = if away.is_empty() {
-                Vec::new()
-            } else {
+            let fan_out = if collect {
                 region.links.end_fan_out()
+            } else {
+                Vec::new()
             };
             self.islands.scatter(into, gathered);
             let dividing = Instant::now();
@@ -2757,29 +2785,40 @@ impl World {
                 }
             }
             self.publish_global();
-            self.post_fan_out(&away, fan_out);
+            if has_credits {
+                self.master.dim_transits.credits.apply_fan_out(&fan_out);
+            }
+            if !away.is_empty() {
+                self.post_fan_out(&away, fan_out);
+            }
             return out;
         }
-        let away = match borrow {
-            Borrow::All => away,
-            Borrow::PlayersOf(_) => Vec::new(),
+        let (away, fan_out_credits) = match borrow {
+            Borrow::All => (away, has_credits),
+            Borrow::PlayersOf(_) => (Vec::new(), false),
             Borrow::World(_) | Borrow::Islands(..) => unreachable!("上面已经返回"),
         };
+        let collect = !away.is_empty() || fan_out_credits;
         let gathered = self.islands.gather(into, &borrow);
         let region = &mut self.islands.get_mut(into).expect("岛在表里").region;
-        if !away.is_empty() {
+        if collect {
             region.links.begin_fan_out(absent);
         }
         let out = work(&mut self.master.global, region);
-        let fan_out = if away.is_empty() {
-            Vec::new()
-        } else {
+        let fan_out = if collect {
             region.links.end_fan_out()
+        } else {
+            Vec::new()
         };
         self.islands.scatter(into, gathered);
         self.publish_global();
         self.move_stray_entities(into);
-        self.post_fan_out(&away, fan_out);
+        if fan_out_credits {
+            self.master.dim_transits.credits.apply_fan_out(&fan_out);
+        }
+        if !away.is_empty() {
+            self.post_fan_out(&away, fan_out);
+        }
         out
     }
 
@@ -2978,9 +3017,11 @@ impl World {
     /// `/save-all`, the stop check and list changes.
     fn finish_tick(&mut self) -> ControlFlow<()> {
         let detached = self.master.drive == IslandDrive::Detached;
-        // 齐步单岛时延迟广播已经在岛的同步阶段里原位发过了。
-        // Lockstep with one island already sent the latency update in place.
-        let latency_here = detached || self.islands.several();
+        // 齐步单岛且没有人在看片尾时，延迟广播已经在岛的同步阶段里原位发过了。
+        // Lockstep with one island and nobody in the credits already sent the
+        // latency update in place.
+        let latency_here =
+            detached || self.islands.several() || !self.master.dim_transits.credits.is_empty();
         self.hand_back();
         // 官方 `ServerLevel.tick` 开头读的是上一刻末尾的 `SleepStatus` 和
         // `sleepCounter`；这里把全部已交回岛的计数汇总，下一刻开头用。
@@ -3014,7 +3055,8 @@ impl World {
             .islands
             .parked_mut()
             .map(|island| std::mem::take(&mut island.flushed_bytes) + island.region.links.flush())
-            .sum();
+            .sum::<u64>()
+            + self.master.dim_transits.credits.flush();
         self.profiler().record(Metric::FlushBytes, flush_bytes);
         self.profiler().lap(Phase::Flush);
         // 运行中每 6000 tick 自动保存一次（官方 `autoSave`，`save-on` 控制开关）。
@@ -4444,7 +4486,7 @@ impl World {
         borrow: crate::island::Borrow,
         work: impl FnOnce(&mut GlobalPort<'_>, &mut Region),
     ) {
-        if !self.islands.several() {
+        if !self.islands.several() && self.master.dim_transits.credits.is_empty() {
             let (mut port, region) = self.island_port(island);
             work(&mut port, region);
             return;
@@ -4687,6 +4729,7 @@ impl World {
         for island in self.islands.parked_mut() {
             island.region.links.kick_all(&reason);
         }
+        self.master.dim_transits.credits.kick_all(&reason);
         ControlFlow::Break(())
     }
 
