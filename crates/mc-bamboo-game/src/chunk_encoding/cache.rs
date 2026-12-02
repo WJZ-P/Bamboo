@@ -117,6 +117,71 @@ impl ChunkCache {
         frames
     }
 
+    /// 这个区块此刻有没有新鲜的缓存包体。
+    ///
+    /// Whether the cache currently holds a fresh body for this chunk.
+    pub(crate) fn has_fresh_body(&self, store: &ChunkStore, pos: ChunkPos) -> bool {
+        self.is_fresh(pos, store.revision(pos))
+    }
+
+    /// 调试构建核对用：只读借出当前新鲜的缓存包体（不触发编码或改动缓存）。
+    ///
+    /// Debug-only check: borrow the current fresh cached body without encoding
+    /// or mutating the cache.
+    #[cfg(debug_assertions)]
+    pub(crate) fn fresh_body(&self, store: &ChunkStore, pos: ChunkPos) -> Option<&[u8]> {
+        let revision = store.revision(pos);
+        self.bodies
+            .get(&pos)
+            .and_then(|entry| (entry.revision == revision).then_some(entry.body.as_ref()))
+    }
+
+    /// 放进已经编好的包体（预编码或并行编码的结果），替换旧条目；超过容量上限时把原包体退回。
+    ///
+    /// Store an already-encoded body (pre-encoded or parallel-encoded), replacing
+    /// any previous entry; returns `Err(body)` without storing if it exceeds `max_bytes`.
+    pub(crate) fn insert_body(
+        &mut self,
+        pos: ChunkPos,
+        revision: ChunkRevision,
+        body: Box<[u8]>,
+    ) -> Result<(), Box<[u8]>> {
+        self.remove(pos);
+        if self.bytes + body.len() > self.max_bytes {
+            return Err(body);
+        }
+        self.bytes += body.len();
+        self.bodies.insert(pos, CachedBody { revision, body });
+        Ok(())
+    }
+
+    /// 仅磁盘元数据变化（如清空 `PostProcessing` 表）换了版本号、但网络包体字节完全未变时，
+    /// 把匹配旧版本号的缓存条目改挂到新版本号，避免预编码包体白白失效。
+    ///
+    /// Re-key cached entries for `pos` from `old` to `new` when only disk-only
+    /// metadata changed (e.g. clearing the `PostProcessing` table) and the
+    /// network bytes are unchanged, keeping pre-encoded bodies valid.
+    pub(crate) fn rekey_revision(&mut self, pos: ChunkPos, old: ChunkRevision, new: ChunkRevision) {
+        if let Some(entry) = self.bodies.get_mut(&pos)
+            && entry.revision == old
+        {
+            entry.revision = new;
+        }
+        if let Some(entry) = self.frames.get_mut(&pos)
+            && entry.revision == old
+        {
+            entry.revision = new;
+        }
+    }
+
+    /// 丢掉单个坐标的包体和帧。
+    ///
+    /// Drop the cached body and frame for a single position.
+    pub(crate) fn remove_pos(&mut self, pos: ChunkPos) {
+        self.remove(pos);
+        self.frames.remove(&pos);
+    }
+
     fn is_fresh(&self, pos: ChunkPos, revision: ChunkRevision) -> bool {
         self.bodies
             .get(&pos)

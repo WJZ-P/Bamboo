@@ -143,9 +143,17 @@ impl PoolJob for ChunkJob {
     fn run(&mut self) -> ChunkOutput {
         let pos = self.pos;
         match &mut self.work {
-            ChunkWork::Decode { bytes, facts } => ChunkOutput::Decoded(
-                decode_packed(pos, bytes, facts).map(|decoded| (decoded, bytes.to_vec())),
-            ),
+            ChunkWork::Decode { bytes, facts } => {
+                ChunkOutput::Decoded(decode_packed(pos, bytes, facts).map(|mut decoded| {
+                    // 已完工区块在计算池里顺手预编码网络包体，交付后直接进缓存。
+                    // Pre-encode the network body on the compute pool for full
+                    // decoded chunks so delivery can populate the cache directly.
+                    if decoded.persisted_status == ChunkStatus::Full {
+                        decoded.column.preencode_body();
+                    }
+                    (decoded, bytes.to_vec())
+                }))
+            }
             ChunkWork::Generate {
                 stage,
                 center,
@@ -173,7 +181,12 @@ impl PoolJob for ChunkJob {
                 // are present; after taking them, `finish` does not need them
                 // (on success the column lives in `ChunkOutput`).
                 let inputs = inputs.take().expect("assemble inputs present at run");
-                ChunkOutput::Assembled(assemble(inputs))
+                let mut column = assemble(inputs);
+                // 组装完成在计算池里顺手预编码网络包体，避免岛线程发包尖峰。
+                // Pre-encode the network body on the compute pool right after
+                // assembly to avoid chunk-sending spikes on the island thread.
+                column.preencode_body();
+                ChunkOutput::Assembled(column)
             }
         }
     }

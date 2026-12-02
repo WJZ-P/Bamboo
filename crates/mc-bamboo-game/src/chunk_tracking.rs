@@ -3,21 +3,27 @@
 //! 跟踪范围不是方形，也不是视距圈：沿坐标轴的半径是 `vd + 1`，四角是圆的。
 //! 这样客户端渲染范围里的每个区块，8 个邻居都能到齐，否则它不编译这个区块。
 
-use std::{collections::BTreeMap, ops::RangeInclusive, time::Instant};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::RangeInclusive,
+    time::Instant,
+};
 
+use mc_bamboo_blocks::entity::parallel::{Executor, WorkerPool};
 use mc_bamboo_core::ChunkPos;
 use mc_bamboo_protocol::{
     packet::play::{ChunkBatchFinished, ChunkBatchStart, ForgetLevelChunk, SetChunkCacheCenter},
     text::Component,
 };
+use mc_bamboo_world::store::ChunkStore;
 use tracing::warn;
 
 use crate::{
-    chunk_encoding::{ChunkFrameError, chunk_frame},
+    chunk_encoding::{ChunkFrameError, chunk_frame, chunk_frame_with_body, encode_chunk},
     inbound::PlayerId,
     links::{Links, PACKET_ERROR},
     player::Player,
-    profiler::Profiler,
+    profiler::{Profiler, SubPhase},
     region::Region,
 };
 
@@ -387,9 +393,31 @@ pub(crate) fn update_views(region: &mut Region) {
     }
 }
 
-/// tick 第 10 阶段：每名玩家最多发一批，发完把没人跟踪的区块从编码缓存里丢掉。
+/// 这一刻待发缓存未命中的唯一区块数达到该阈值时，改用工作池并行编码。
+///
+/// Minimum number of unique uncached chunks in a tick's send pass before
+/// encoding their bodies in parallel on a worker pool.
+const PARALLEL_ENCODE_THRESHOLD: usize = 8;
+
+/// tick 第 10 阶段：每名玩家最多发一批，发完把没人跟踪的区块从编码缓存里丢掉（测试快捷入口）。
+#[cfg(test)]
 pub(crate) fn send_chunks(region: &mut Region) {
+    send_chunks_with_pool(region, None, 0);
+}
+
+/// 带工作池的 [`send_chunks`]：缓存未命中且本刻唯一待编区块达到
+/// [`PARALLEL_ENCODE_THRESHOLD`] 时并行编码包体，字节和发包顺序与串行路径完全一致。
+///
+/// [`send_chunks`] with a worker pool: when a tick has at least
+/// [`PARALLEL_ENCODE_THRESHOLD`] unique uncached chunks to send, encode their
+/// bodies in parallel while keeping bytes and packet order identical.
+pub(crate) fn send_chunks_with_pool(
+    region: &mut Region,
+    entity_pool: Option<&WorkerPool>,
+    entity_threads: usize,
+) {
     let now = region.profiler.now();
+    let mut batches: Vec<(PlayerId, Vec<ChunkPos>)> = Vec::new();
     for (&id, player) in &mut region.players {
         if !region.links.is_open(id) {
             continue;
@@ -401,10 +429,20 @@ pub(crate) fn send_chunks(region: &mut Region) {
             |pos| chunks.is_loaded(pos) && region.tick_levels.ready_to_send(pos),
             &mut region.profiler,
         );
-        if batch.is_empty() {
+        if !batch.is_empty() {
+            batches.push((id, batch));
+        }
+    }
+
+    let overflow = preencode_missing_bodies(region, &batches, entity_pool, entity_threads);
+
+    for (id, batch) in batches {
+        if !region.links.is_open(id) {
             continue;
         }
-
+        let Some(player) = region.players.get_mut(&id) else {
+            continue;
+        };
         region.links.send(id, &ChunkBatchStart);
         let mut skipped = 0usize;
         for &pos in &batch {
@@ -414,13 +452,24 @@ pub(crate) fn send_chunks(region: &mut Region) {
                 skipped += 1;
                 continue;
             }
-            let frames = match chunk_frame(
-                &mut region.chunk_cache,
-                &region.chunks,
-                &region.template_body,
-                pos,
-                &mut region.profiler,
-            ) {
+            let frame_result = if let Some(body) = overflow.get(&pos) {
+                chunk_frame_with_body(
+                    &mut region.chunk_cache,
+                    &region.chunks,
+                    pos,
+                    body,
+                    &mut region.profiler,
+                )
+            } else {
+                chunk_frame(
+                    &mut region.chunk_cache,
+                    &region.chunks,
+                    &region.template_body,
+                    pos,
+                    &mut region.profiler,
+                )
+            };
+            let frames = match frame_result {
                 Ok(frames) => frames,
                 Err(ChunkFrameError::NotLoaded { .. }) => {
                     // 编码期间刚好注销了：同样跳过、下一刻再发。
@@ -447,6 +496,120 @@ pub(crate) fn send_chunks(region: &mut Region) {
     }
     region.profiler.finish_chunk_sending();
     drop_untracked_bodies(region);
+}
+
+/// 把本刻所有待发批次里缓存未命中的区块去重；达到阈值时并行编码并按确定顺序写进
+/// `chunk_cache`（超过包体缓存字节上限的条目暂留在返回的溢出表里供本刻组帧复用）。
+///
+/// Deduplicate all cache-miss chunks across this tick's batches; when at or
+/// above the threshold, encode them in parallel and insert into `chunk_cache`
+/// in deterministic order (entries past the byte cap stay in the returned
+/// overflow map for framing this tick).
+fn preencode_missing_bodies(
+    region: &mut Region,
+    batches: &[(PlayerId, Vec<ChunkPos>)],
+    entity_pool: Option<&WorkerPool>,
+    entity_threads: usize,
+) -> HashMap<ChunkPos, Box<[u8]>> {
+    let mut missing = Vec::new();
+    let mut seen = HashSet::new();
+    for (_, batch) in batches {
+        for &pos in batch {
+            if region.chunks.is_loaded(pos)
+                && region.chunk_cache.frame(&region.chunks, pos).is_none()
+                && !region.chunks.is_template(pos)
+                && !region.chunk_cache.has_fresh_body(&region.chunks, pos)
+                && seen.insert(pos)
+            {
+                missing.push(pos);
+            }
+        }
+    }
+    if missing.len() < PARALLEL_ENCODE_THRESHOLD {
+        return HashMap::new();
+    }
+
+    region.profiler.start_sub(SubPhase::EncodeBody);
+    let encoded = if let Some(pool) = entity_pool {
+        parallel_encode_with_pool(pool, &region.chunks, &missing)
+    } else if entity_threads > 1 {
+        crate::interaction::with_local_entity_pool(entity_threads, |pool| {
+            parallel_encode_with_pool(pool, &region.chunks, &missing)
+        })
+    } else {
+        parallel_encode_scoped(&region.chunks, &missing)
+    };
+    let mut overflow = HashMap::new();
+    for (pos, body) in encoded {
+        let body = body.into_boxed_slice();
+        let revision = region.chunks.revision(pos);
+        if let Err(body) = region.chunk_cache.insert_body(pos, revision, body) {
+            overflow.insert(pos, body);
+        }
+    }
+    region.profiler.end_sub();
+    overflow
+}
+
+fn parallel_encode_with_pool(
+    pool: &WorkerPool,
+    store: &ChunkStore,
+    positions: &[ChunkPos],
+) -> Vec<(ChunkPos, Vec<u8>)> {
+    let mut results: Vec<Option<Vec<u8>>> = vec![None; positions.len()];
+    let workers = pool.parallelism().min(positions.len()).max(1);
+    let chunk_size = positions.len().div_ceil(workers);
+    let jobs: Vec<Box<dyn FnOnce() + Send + '_>> = positions
+        .chunks(chunk_size)
+        .zip(results.chunks_mut(chunk_size))
+        .map(|(pos_slice, out_slice)| {
+            let job: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
+                for (&pos, slot) in pos_slice.iter().zip(out_slice.iter_mut()) {
+                    *slot = Some(encode_chunk(store, pos));
+                }
+            });
+            job
+        })
+        .collect();
+    pool.run(jobs);
+    positions
+        .iter()
+        .copied()
+        .zip(results)
+        .map(|(pos, body)| (pos, body.expect("encoded chunk body")))
+        .collect()
+}
+
+fn parallel_encode_scoped(store: &ChunkStore, positions: &[ChunkPos]) -> Vec<(ChunkPos, Vec<u8>)> {
+    let workers = (positions.len() / 4)
+        .clamp(2, crate::world::recommended_entity_threads().max(2))
+        .min(positions.len());
+    let chunk_size = positions.len().div_ceil(workers);
+    let mut results: Vec<Option<Vec<u8>>> = vec![None; positions.len()];
+    std::thread::scope(|scope| {
+        let mut iter = positions
+            .chunks(chunk_size)
+            .zip(results.chunks_mut(chunk_size));
+        let first = iter.next();
+        for (pos_slice, out_slice) in iter {
+            scope.spawn(move || {
+                for (&pos, slot) in pos_slice.iter().zip(out_slice.iter_mut()) {
+                    *slot = Some(encode_chunk(store, pos));
+                }
+            });
+        }
+        if let Some((pos_slice, out_slice)) = first {
+            for (&pos, slot) in pos_slice.iter().zip(out_slice.iter_mut()) {
+                *slot = Some(encode_chunk(store, pos));
+            }
+        }
+    });
+    positions
+        .iter()
+        .copied()
+        .zip(results)
+        .map(|(pos, body)| (pos, body.expect("encoded chunk body")))
+        .collect()
 }
 
 /// 缓存只留下还在某名玩家跟踪范围里的区块，包括还在 `pending` 里等着发的。
@@ -1302,5 +1465,88 @@ mod tests {
         // 中间的区块旁边还有没发出去的区块时，它也算在边上。
         tracker.sender.mark_pending(chunk(1, 0));
         assert!(tracker.is_chunk_on_tracked_border(ORIGIN));
+    }
+
+    #[test]
+    fn preencoded_column_populates_cache_and_rebind_invalidates_when_needed() {
+        let mut server = Harness::new(2);
+        let pos = chunk(0, 0);
+        let neighbor = chunk(1, 0);
+        server.ensure_loaded(&[pos, neighbor]);
+
+        // 取出 (0, 0)、预编码后再插回（邻居没有任何高处方块，rebind 不补建光照段）：
+        // 缓存应直接命中预编码结果，字节与现场编码一致。
+        let mut boxes = server
+            .region()
+            .take_columns(&[pos].into_iter().collect())
+            .expect("可取出");
+        let mut col = boxes.remove(&pos).expect("取出中心柱");
+        col.preencode_body();
+        server
+            .region()
+            .insert_column(pos, col)
+            .unwrap_or_else(|_| panic!("可插回"));
+        let region = server.region();
+        assert!(
+            region.chunk_cache.has_fresh_body(&region.chunks, pos),
+            "rebind 未改版本号时预编码包体直接进缓存"
+        );
+
+        // 取出 (0, 0)，在邻居高处 (16, 200, 0) 放石头并算完光照，再把旧的预编码柱插回：
+        // rebind_area 会给 (0, 0) 的高段补建光照数据层并换版本号，旧的预编码包体绝不能进缓存。
+        let mut boxes = server
+            .region()
+            .take_columns(&[pos].into_iter().collect())
+            .expect("可取出");
+        let mut stale = boxes.remove(&pos).expect("取出中心柱");
+        stale.preencode_body();
+        server
+            .region()
+            .chunks
+            .set_block(BlockPos::new(16, 200, 0), blocks::STONE);
+        server.region().chunks.finish_light_updates();
+        server
+            .region()
+            .insert_column(pos, stale)
+            .unwrap_or_else(|_| panic!("可插回"));
+        let region = server.region();
+        assert!(
+            !region.chunk_cache.has_fresh_body(&region.chunks, pos),
+            "rebind 补建了光照段时旧的预编码包体不得入缓存"
+        );
+    }
+
+    #[test]
+    fn parallel_send_chunks_matches_sequential_bytes() {
+        // 16 个改过的区块 >= PARALLEL_ENCODE_THRESHOLD，分别走线程池、scoped 兜底和单块编码对比。
+        let mut server = Harness::new(4);
+        let positions: Vec<ChunkPos> = (-1..=2)
+            .flat_map(|x| (-1..=2).map(move |z| chunk(x, z)))
+            .collect();
+        server.ensure_loaded(&positions);
+        for &pos in &positions {
+            let block = BlockPos::new(pos.x * 16 + 3, -60, pos.z * 16 + 3);
+            server.region().chunks.set_block(block, blocks::STONE);
+            server.region().chunks.set_block(
+                BlockPos::new(pos.x * 16 + 5, -60, pos.z * 16 + 5),
+                blocks::GLOWSTONE,
+            );
+        }
+        server.region().chunks.finish_light_updates();
+
+        let expected: Vec<Vec<u8>> = positions
+            .iter()
+            .map(|&pos| encode_chunk(&server.region().chunks, pos))
+            .collect();
+
+        let pool = WorkerPool::new("test-chunk-enc", 4).expect("起池");
+        let from_pool = parallel_encode_with_pool(&pool, &server.region().chunks, &positions);
+        let from_scoped = parallel_encode_scoped(&server.region().chunks, &positions);
+        for (i, &pos) in positions.iter().enumerate() {
+            assert_eq!(from_pool[i].0, pos);
+            assert_eq!(from_pool[i].1, expected[i]);
+            assert_eq!(from_scoped[i].0, pos);
+            assert_eq!(from_scoped[i].1, expected[i]);
+        }
     }
 }

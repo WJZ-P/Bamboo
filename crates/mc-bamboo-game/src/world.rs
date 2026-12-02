@@ -2265,7 +2265,7 @@ impl World {
                 if split {
                     for &id in &ids {
                         let island = self.islands.get_mut(id).expect("在表里");
-                        run_island_players(island, None);
+                        run_island_players(island, None, self.master.entity_pool.as_ref());
                         if id != HOME_REGION {
                             island.region.profiler.end_tick();
                         }
@@ -4825,7 +4825,7 @@ fn run_island_simulation(
         master.as_mut().map(|(global, mode)| (&mut **global, *mode)),
         entity_pool,
     );
-    run_island_players(island, master);
+    run_island_players(island, master, entity_pool);
 }
 
 /// 岛一刻的世界段（多维度设计稿 3.2）：函数、跳早叫醒、划分、计划刻、袭击和
@@ -4985,7 +4985,11 @@ fn run_island_world(
 /// players' per-tick passes, views, block broadcasts, entity sync and chunk
 /// sending; vanilla's `ServerPlayer.doTick` in the connection phase after
 /// every dimension has ticked, and the sends after it.
-fn run_island_players(island: &mut Island, master: Option<(&mut Global, PortMode)>) {
+fn run_island_players(
+    island: &mut Island,
+    master: Option<(&mut Global, PortMode)>,
+    entity_pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) {
     let (mut global, port_mode) = match master {
         Some((global, mode)) => (Some(global), mode),
         None => (None, PortMode::Queued),
@@ -5112,6 +5116,7 @@ fn run_island_players(island: &mut Island, master: Option<(&mut Global, PortMode
         };
         entity_tracking::sync_with_port(&mut port, &mut island.region);
     }
+    let entity_threads = island.entity_threads;
     let region = &mut island.region;
     entity_sync::send_equipment_changes(region);
     interaction::send_block_changed_acks(region);
@@ -5121,7 +5126,7 @@ fn run_island_players(island: &mut Island, master: Option<(&mut Global, PortMode
         region.links.broadcast(&frames);
     }
     region.profiler.lap(Phase::EntitySyncAndTracking);
-    chunk_tracking::send_chunks(region);
+    chunk_tracking::send_chunks_with_pool(region, entity_pool, entity_threads);
     movement::finish_tick(region);
     region.profiler.lap(Phase::ChunkSending);
 }

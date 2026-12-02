@@ -101,6 +101,14 @@ pub struct RegionColumn {
     /// never pristine and its unload always writes, or the stale entities on
     /// disk would come back.
     entities_changed: bool,
+    /// 计算池预编码好的网络区块包体（仅缓存提示，不进存档也不影响原样判定）。
+    /// 交付装表后若 `rebind_area` 未补建光照段，直接按当前版本号放进 `chunk_cache`。
+    ///
+    /// Pre-encoded network chunk body computed on the compute pool (cache hint
+    /// only; excluded from disk saves and pristine checks). Inserted into
+    /// `chunk_cache` under the current revision on delivery if `rebind_area`
+    /// left the column's light layers untouched.
+    preencoded_body: Option<Box<[u8]>>,
 }
 
 /// 组装盒子之前攒齐的几张表。`ChunkBlockEntities` / `ChunkRedstone` 没有 `Default`，
@@ -137,6 +145,7 @@ impl Parts {
             poi_version_changed: self.poi_version_changed,
             legacy_block_states: false,
             entities_changed: false,
+            preencoded_body: None,
         })
     }
 }
@@ -419,6 +428,7 @@ impl RegionColumn {
             poi_version_changed: false,
             legacy_block_states: false,
             entities_changed: false,
+            preencoded_body: None,
         }
     }
 
@@ -438,7 +448,17 @@ impl RegionColumn {
             poi_version_changed: parts.poi_version_changed,
             legacy_block_states: false,
             entities_changed: false,
+            preencoded_body: None,
         })
+    }
+
+    /// 在计算池里预先编码网络区块包体，供交付时直接装进岛的 `chunk_cache`。
+    ///
+    /// Pre-encode the network chunk body on the compute pool so delivery can
+    /// install it straight into the island's `chunk_cache`.
+    pub(crate) fn preencode_body(&mut self) {
+        self.preencoded_body =
+            Some(crate::chunk_encoding::encode_chunk_column(&self.column).into_boxed_slice());
     }
 
     /// 这一柱的方块、光照和挂在方块旁的读盘状态。
@@ -590,6 +610,7 @@ impl RegionColumn {
         parts.light_on = true;
         if let Ok(column) = ChunkColumn::from_parts(parts) {
             *self.column = column;
+            self.preencoded_body = None;
         }
     }
 
@@ -884,13 +905,15 @@ impl Region {
             poi_version_changed,
             legacy_block_states,
             entities_changed,
+            preencoded_body,
         } = *column;
         #[cfg(feature = "pipeline-bench")]
         let storage_measure =
             crate::pipeline_bench::enter(crate::pipeline_bench::Phase::DeliverStorage);
         self.profiler.start_sub(SubPhase::DeliverStorage);
-        self.chunks
-            .insert_column(pos, world)
+        let rebind_untouched = self
+            .chunks
+            .insert_column_with_rebind_check(pos, world)
             .unwrap_or_else(|_| unreachable!("前提已经检查过"));
         self.poi.install_column(pos, poi);
         if poi_version_changed {
@@ -936,7 +959,16 @@ impl Region {
         self.block_changes
             .changed
             .retain(|changed| changed.chunk() != pos);
-        self.chunk_cache.retain(|cached| cached != pos);
+        self.chunk_cache.remove_pos(pos);
+        if rebind_untouched && let Some(body) = preencoded_body {
+            debug_assert_eq!(
+                &*body,
+                &*crate::chunk_encoding::encode_chunk(&self.chunks, pos),
+                "预编码区块包体与现场编码不一致"
+            );
+            let revision = self.chunks.revision(pos);
+            let _ = self.chunk_cache.insert_body(pos, revision, body);
+        }
         self.profiler.end_sub();
     }
 

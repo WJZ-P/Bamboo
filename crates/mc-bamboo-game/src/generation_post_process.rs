@@ -118,7 +118,26 @@ pub(crate) fn prepare_ticking_chunks(region: &mut Region) {
                 #[cfg(not(feature = "oracle-samples"))]
                 let keep_table = false;
                 if !keep_table {
+                    let rev_before = region.chunks.revision(pos);
                     region.chunks.clear_post_processing(pos);
+                    let rev_after = region.chunks.revision(pos);
+                    if rev_before != rev_after {
+                        // 清掉 `PostProcessing` 表只改存档元数据、不改网络包体；若前面没有改方块
+                        // （版本号仍等于预编码时的版本号），把缓存条目改挂到新版本号即可。
+                        // Clearing `PostProcessing` only touches archive metadata, not wire bytes;
+                        // if no block changed above, keep the cached body under the new revision.
+                        region
+                            .chunk_cache
+                            .rekey_revision(pos, rev_before, rev_after);
+                        #[cfg(debug_assertions)]
+                        if let Some(cached) = region.chunk_cache.fresh_body(&region.chunks, pos) {
+                            assert_eq!(
+                                cached,
+                                &*crate::chunk_encoding::encode_chunk(&region.chunks, pos),
+                                "rekey 后的缓存包体与现场编码不一致"
+                            );
+                        }
+                    }
                 }
             }
         }
