@@ -114,6 +114,12 @@ fn every_block_entity_kind_round_trips() {
                 );
                 Box::new(beacon)
             }
+            BlockEntityKind::EndGateway => {
+                let mut gateway =
+                    crate::behaviour::misc::end_gateway::EndGatewayBlockEntity::new(POS);
+                gateway.set_exit(BlockPos::new(-1000, 75, 50), true);
+                Box::new(gateway)
+            }
             BlockEntityKind::Conduit => {
                 let mut conduit =
                     crate::behaviour::misc::conduit_entity::ConduitBlockEntity::new(POS);

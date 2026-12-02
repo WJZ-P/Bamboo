@@ -21,6 +21,7 @@ mod crafter;
 mod creaking_heart;
 pub mod creaking_heart_entity;
 mod decorated_pot;
+pub mod end_gateway;
 mod facing;
 pub(crate) mod falling;
 pub(crate) mod fire;
@@ -70,6 +71,7 @@ use self::{
     crafter::Crafter,
     creaking_heart::CreakingHeart,
     decorated_pot::DecoratedPot,
+    end_gateway::EndGateway,
     facing::{EndPortalFrame, Vault},
     falling::{Brushable, ConcretePowder, DragonEgg, Falling},
     fire::{Fire, SoulFire},
@@ -138,6 +140,7 @@ pub(super) fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
         C::DecoratedPotBlock => Some(&DecoratedPot),
         C::DragonEggBlock => Some(&DragonEgg),
         C::DriedGhastBlock => Some(&DriedGhast),
+        C::EndGatewayBlock => Some(&EndGateway),
         C::EndPortalFrameBlock => Some(&EndPortalFrame),
         C::FarmlandBlock => Some(&Farmland),
         C::FireBlock => Some(&Fire),
@@ -192,7 +195,6 @@ pub(super) fn of(class: BlockClass) -> Option<&'static dyn Behaviour> {
         | C::Block
         | C::CryingObsidianBlock
         | C::DropExperienceBlock
-        | C::EndGatewayBlock
         | C::EndPortalBlock
         | C::HalfTransparentBlock
         | C::HoneyBlock

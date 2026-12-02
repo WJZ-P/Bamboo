@@ -371,6 +371,24 @@ pub(crate) fn refresh_update_tag(region: &mut Region, pos: BlockPos) {
     region.chunks.set_update_tag(pos, tag);
 }
 
+/// 编码折跃门此刻的年龄和出口。区块包和方块实体更新包共用。
+///
+/// Encode the gateway's current age and exit for chunk and block entity packets.
+pub(crate) fn gateway_update_tag(
+    entities: &mc_bamboo_blocks::block_entity::BlockEntities,
+    pos: BlockPos,
+) -> Vec<u8> {
+    use mc_bamboo_blocks::behaviour::misc::end_gateway::EndGatewayBlockEntity;
+
+    let tag = entities.get::<EndGatewayBlockEntity>(pos).map_or_else(
+        || EndGatewayBlockEntity::new(pos).additional(),
+        |gateway| gateway.additional(),
+    );
+    let mut bytes = Vec::new();
+    Tag::Compound(tag).write_network(&mut bytes);
+    bytes
+}
+
 /// 官方 `BlockEntity.getUpdateTag`：客户端要渲染的那几种方块实体发这段 NBT。
 ///
 /// 别的方块实体官方发的是空标签，区块包里写一个 `TAG_End`，所以返回 `None`。
