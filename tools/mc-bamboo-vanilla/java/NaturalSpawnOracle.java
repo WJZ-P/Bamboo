@@ -128,6 +128,7 @@ public final class NaturalSpawnOracle {
             writeStructureOverrideCases(out, registries);
             writePositionCases(out);
             writeDarkCases(out, registries);
+            MobOracle.writeDimensionSpawnCases(resources, out);
             out.flush();
         }
     }

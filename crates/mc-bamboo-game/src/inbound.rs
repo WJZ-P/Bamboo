@@ -233,7 +233,7 @@ impl InboundSender {
                 stamp: self.stamp.clone(),
                 sender,
             },
-            PlayerInbox(Mutex::new(receiver)),
+            PlayerInbox::from_receiver(receiver),
         )
     }
 }
@@ -306,28 +306,93 @@ impl PlayerSender {
 
 /// 一名玩家自己的队列的收端。进服后挂在世界里的玩家上，跟着玩家走。
 /// 包一层锁只是为了让持有它的类型能在线程之间共享引用（`mpsc::Receiver` 不是
-/// `Sync`）；只有世界线程取，锁永远没有争用。
+/// `Sync`）；同一时刻只有主控或者玩家所在的岛之一在碰它，锁永远没有争用。
+///
+/// 分离驱动下主控收包时把只碰本岛的请求放回这里交给岛（[`Self::hand_to_island`]），岛在
+/// 自己这一刻的开头取走（[`Self::take_for_island`]）；岛那时发现做不了的再交还主控
+/// （[`Self::defer`]）。主控下次取的时候三处一起取，按序号归并。
 ///
 /// The receiver of one player's own queue. After join it lives on the player
 /// in the world and moves with them. The lock only makes types holding it
-/// shareable across threads (`mpsc::Receiver` is not `Sync`); only the world
-/// thread drains it, so the lock is never contended.
-pub struct PlayerInbox(Mutex<Receiver<Sequenced>>);
+/// shareable across threads (`mpsc::Receiver` is not `Sync`); at any moment
+/// only the master or the player's island touches it, so the lock is never
+/// contended. Under the detached drive the master hands island-only requests
+/// back here for the island ([`Self::hand_to_island`]), which takes them at
+/// the start of its tick ([`Self::take_for_island`]) and hands back what it
+/// turns out unable to do ([`Self::defer`]). The master's next drain takes
+/// all three and merges them by number.
+pub struct PlayerInbox(Mutex<InboxState>);
+
+struct InboxState {
+    receiver: Receiver<Sequenced>,
+    /// 主控交给岛的请求，按序号。
+    for_island: Vec<Sequenced>,
+    /// 岛交还主控的消息，按序号。
+    deferred: Vec<Sequenced>,
+}
 
 impl PlayerInbox {
-    /// 取出已经到达的全部消息，追加到 `out`。
+    fn state(&self) -> std::sync::MutexGuard<'_, InboxState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 取出已经到达的全部消息，追加到 `out`：岛还没取走的、岛交还的、队列里新到的。
+    /// 前两样的序号都比队列里的小。
+    ///
+    /// Append every message that has arrived to `out`: what the island has
+    /// not taken yet, what it handed back, and what is new in the queue. The
+    /// first two have smaller numbers than the queue.
     pub(crate) fn drain_into(&self, out: &mut Vec<Sequenced>) {
-        let receiver = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        while let Ok(message) = receiver.try_recv() {
+        let mut state = self.state();
+        out.append(&mut state.for_island);
+        out.append(&mut state.deferred);
+        while let Ok(message) = state.receiver.try_recv() {
             out.push(message);
         }
+    }
+
+    /// 主控把一条只碰本岛的请求交给岛（按序号一条条交）。
+    ///
+    /// The master hands an island-only request to the island (in order).
+    pub(crate) fn hand_to_island(&self, message: Sequenced) {
+        self.state().for_island.push(message);
+    }
+
+    /// 岛取走主控交给它的请求。
+    ///
+    /// The island takes the requests the master handed it.
+    pub(crate) fn take_for_island(&self, out: &mut Vec<Sequenced>) {
+        out.append(&mut self.state().for_island);
+    }
+
+    /// 岛处理不了的消息交还主控。同一名玩家后面的消息也要跟着交还（调用方按序号来）。
+    ///
+    /// Hand a message the island cannot handle back to the master. Later
+    /// messages of the player must follow (callers go in sequence order).
+    pub(crate) fn defer(&self, message: Sequenced) {
+        self.state().deferred.push(message);
+    }
+
+    /// 有没有交还主控的消息。
+    pub(crate) fn has_deferred(&self) -> bool {
+        !self.state().deferred.is_empty()
     }
 }
 
 impl Default for PlayerInbox {
     /// 一条没有发端的空队列，给不经过连接层建出来的玩家用。
     fn default() -> Self {
-        Self(Mutex::new(mpsc::channel().1))
+        Self::from_receiver(mpsc::channel().1)
+    }
+}
+
+impl PlayerInbox {
+    fn from_receiver(receiver: Receiver<Sequenced>) -> Self {
+        Self(Mutex::new(InboxState {
+            receiver,
+            for_island: Vec::new(),
+            deferred: Vec::new(),
+        }))
     }
 }
 

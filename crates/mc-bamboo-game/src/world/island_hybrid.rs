@@ -213,6 +213,16 @@ impl HybridState {
         self.held.remove(&source);
     }
 
+    /// 主控这边还排着这名玩家的事（他后面的请求要接着排，不能交给岛先做）。
+    ///
+    /// Whether the master still holds work of this player (later requests
+    /// queue behind it and cannot go to the island first).
+    pub(crate) fn holds(&self, player: PlayerId) -> bool {
+        self.held
+            .get(&Source::Player(player))
+            .is_some_and(|queue| !queue.is_empty())
+    }
+
     /// 排着队的事的件数。
     #[cfg(test)]
     pub(crate) fn held_len(&self) -> usize {
@@ -771,8 +781,10 @@ impl World {
         let back_half = waiting_since.map_or(Duration::ZERO, |since| {
             seated.saturating_duration_since(finished.max(since))
         });
+        let busy = finished.saturating_duration_since(started);
+        self.record_bench_island(island.id, busy);
         let profiler = &mut *self.master.profiler;
-        profiler.record_island_run(island.id, finished.saturating_duration_since(started));
+        profiler.record_island_run(island.id, busy);
         if queued {
             profiler.record_duration(Metric::IslandQueueWait, start);
             profiler.record_duration(Metric::IslandHandoff, back_half);
@@ -1222,7 +1234,10 @@ impl World {
             player.inbox.drain_into(&mut batch);
         }
         crate::inbound::merge(&mut batch);
-        for Sequenced { message, .. } in batch {
+        // 只碰本岛的请求交给岛自己在这次追赶开头做（`island_inbound`）。
+        // Island-only requests go to the island for the start of this catch-up
+        // run (`island_inbound`).
+        for Sequenced { message, .. } in self.hand_requests_to_islands(batch) {
             self.accept_message(message);
         }
         self.sync_player_tickets();

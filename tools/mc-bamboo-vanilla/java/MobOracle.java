@@ -285,21 +285,7 @@ public final class MobOracle {
                         new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected());
                 Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8), 1 << 20)) {
             Official official = Official.load(resources);
-            stats = new ServerStatsCounter(official.server, Path.of("mob-oracle-stats.json"));
-            advancements = allocate(PlayerAdvancements.class);
-            put(PlayerAdvancements.class, advancements, "activeTriggers", new IdentityHashMap<>());
-            StubList stub = allocate(StubList.class);
-            put(net.minecraft.server.players.PlayerList.class, stub, "players",
-                    new ArrayList<ServerPlayer>());
-            put(net.minecraft.server.players.PlayerList.class, stub, "playersByUUID",
-                    new java.util.HashMap<>());
-            put(net.minecraft.server.players.PlayerList.class, stub, "stats",
-                    new java.util.HashMap<>());
-            put(net.minecraft.server.players.PlayerList.class, stub, "advancements",
-                    new java.util.HashMap<>());
-            put(net.minecraft.server.players.PlayerList.class, stub, "server", official.server);
-            official.server.setPlayerList(stub);
-            put(MinecraftServer.class, official.server, "packetProcessor", new PacketProcessor(Thread.currentThread()));
+            installPlayerList(official);
             out.write("{\"type\":\"header\",\"version\":\"");
             out.write(SharedConstants.getCurrentVersion().id());
             out.write("\",\"protocol\":");
@@ -8854,6 +8840,238 @@ public final class MobOracle {
         return count;
     }
 
+    // ---- 下界和末地的全表刷怪、传送门随机刻 ----
+
+    static void writeDimensionSpawnCases(CloseableResourceManager resources, Writer out) throws Exception {
+        Official official = Official.load(resources);
+        installPlayerList(official);
+        for (String biome : List.of("nether_wastes", "crimson_forest", "warped_forest",
+                "soul_sand_valley", "basalt_deltas")) {
+            writeDimensionSpawns(out, official, biome, biome, Level.NETHER, new ChunkPos(0, 0),
+                    Blocks.NETHERRACK, "", false, MobCategory.MONSTER);
+        }
+        for (String biome : List.of("warped_forest", "soul_sand_valley")) {
+            writeDimensionSpawns(out, official, biome + "_charged", biome, Level.NETHER, new ChunkPos(0, 0),
+                    Blocks.NETHERRACK, "", true, MobCategory.MONSTER);
+        }
+        writeDimensionSpawns(out, official, "strider_lava", "soul_sand_valley", Level.NETHER,
+                new ChunkPos(0, 0), Blocks.LAVA, "", false, MobCategory.CREATURE);
+        for (String box : List.of("piece", "brick_gap", "plain_gap", "outside")) {
+            Block floor = box.equals("brick_gap") || box.equals("outside") ? Blocks.NETHER_BRICKS : Blocks.NETHERRACK;
+            writeDimensionSpawns(out, official, "fortress_" + box, "nether_wastes", Level.NETHER,
+                    new ChunkPos(0, 0), floor, box, false, MobCategory.MONSTER);
+        }
+        writeDimensionSpawns(out, official, "end_main", "the_end", Level.END, new ChunkPos(0, 0),
+                Blocks.END_STONE, "", false, MobCategory.MONSTER);
+        writeDimensionSpawns(out, official, "end_outer", "end_highlands", Level.END, new ChunkPos(81, -13),
+                Blocks.END_STONE, "", false, MobCategory.MONSTER);
+        writePortalSpawns(out, official);
+    }
+
+    private static FakeLevel dimensionSpawnLevel(Official official, ResourceKey<Level> dimension, String biome) {
+        FakeLevel level = FakeLevel.create(official);
+        level.useDimensionHeight = true;
+        ResourceKey<DimensionType> type = dimension == Level.NETHER ? BuiltinDimensionTypes.NETHER
+                : dimension == Level.END ? BuiltinDimensionTypes.END : BuiltinDimensionTypes.OVERWORLD;
+        put(Level.class, level, "dimensionTypeRegistration", official.registries
+                .lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(type));
+        put(Level.class, level, "dimension", dimension);
+        level.chunkSource.naturalGenerator = allocate(StructureSpawnGenerator.class);
+        level.naturalBiome = official.registries.lookupOrThrow(Registries.BIOME)
+                .getOrThrow(ResourceKey.create(Registries.BIOME, Identifier.withDefaultNamespace(biome)));
+        put(Level.class, level, "biomeManager", new net.minecraft.world.level.biome.BiomeManager(
+                (x, y, z) -> level.naturalBiome, 0L));
+        level.naturalAttributes = EnvironmentAttributeSystem.builder().addStaticLayers(level).build();
+        put(ServerLevel.class, level, "structureManager", new StructureManager(level, new WorldOptions(0L, true, false), null));
+        level.naturalScene = new NaturalScene(biome, EntityTypes.ENDERMAN, biome, 2, dimension == Level.END ? 15 : 0, 0, 0,
+                false, -32, 0, 289, true, false);
+        level.naturalSeaLevel = dimension == Level.NETHER ? 32 : dimension == Level.END ? 0 : 63;
+        return level;
+    }
+
+    private static void writeDimensionSpawns(Writer out, Official official, String name, String biome,
+            ResourceKey<Level> dim, ChunkPos here, Block floor, String shape, boolean charged,
+            MobCategory category) throws Exception {
+        FakeLevel level = dimensionSpawnLevel(official, dim, biome);
+        int x0 = here.getMinBlockX();
+        int z0 = here.getMinBlockZ();
+        boolean nether = dim == Level.NETHER;
+        int[] floors = nether ? new int[] {32, 48, 64, 80, 96, 112} : new int[] {63};
+        int bottom = floors[0] + 1;
+        for (int x = x0 - 32; x < x0 + 48; x++) {
+            for (int z = z0 - 32; z < z0 + 48; z++) {
+                for (int y : floors) level.blocks.put(BlockPos.asLong(x, y, z), floor.defaultBlockState());
+                if (nether) level.blocks.put(BlockPos.asLong(x, 127, z), Blocks.BEDROCK.defaultBlockState());
+            }
+        }
+        var references = new JsonArray();
+        LevelChunk chunk = level.chunkSource.getChunkNow(here.x(), here.z());
+        Heightmap.primeHeightmaps(chunk, java.util.Set.of(Heightmap.Types.WORLD_SURFACE));
+        if (!shape.isEmpty()) {
+            var fortress = official.registries.lookupOrThrow(Registries.STRUCTURE)
+                    .getOrThrow(BuiltinStructures.FORTRESS).value();
+            List<StructurePiece> pieces = switch (shape) {
+                case "piece" -> List.of(stubPiece(-32, 10, -32, 47, 120, 47));
+                case "outside" -> List.of(stubPiece(-32, 130, -32, 47, 140, 47));
+                default -> List.of(stubPiece(-32, 10, -32, -20, 120, 47),
+                        stubPiece(28, 10, -32, 47, 120, 47));
+            };
+            var start = new StructureStart(fortress, here, 0, new PiecesContainer(pieces));
+            chunk.setStartForStructure(fortress, start);
+            for (int cx = here.x() - 2; cx <= here.x() + 2; cx++) {
+                for (int cz = here.z() - 2; cz <= here.z() + 2; cz++) {
+                    level.chunkSource.getChunkNow(cx, cz).addReferenceForStructure(fortress, ChunkPos.pack(here.x(), here.z()));
+                }
+            }
+            for (var piece : pieces) {
+                var bb = piece.getBoundingBox();
+                references.add(spawnInts(bb.minX(), bb.minY(), bb.minZ(), bb.maxX(), bb.maxY(), bb.maxZ()));
+            }
+        }
+        var map = dimensionSpawnPlayer(official, level, x0 - 32.0, bottom, z0 + 8.5);
+        level.naturalRespawn = LevelData.RespawnData.of(Level.OVERWORLD,
+                new BlockPos(x0 + 8, bottom, z0 + 8), 0.0F, 0.0F);
+        level.spawnDifficulty = new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
+        if (charged) {
+            Mob enderman = EntityTypes.ENDERMAN.create(level, EntitySpawnReason.NATURAL);
+            enderman.snapTo(x0 + 8.5, bottom, z0 + 8.5, 0.0F, 0.0F);
+            level.tracked.add(enderman);
+        }
+        long seed = 42;
+        level.getRandom().setSeed(seed);
+        var ticks = new JsonArray();
+        for (int step = 0; step < 256; step++) {
+            level.spawned.clear();
+            var state = NaturalSpawner.createState(289, level,
+                    (key, consumer) -> consumer.accept(level.chunkSource.getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key))),
+                    new LocalMobCapCalculator(map));
+            var categories = NaturalSpawner.getFilteredSpawningCategories(state, true, true).stream()
+                    .filter(value -> value == category).toList();
+            NaturalSpawner.spawnForChunk(level, chunk, state, categories);
+            ticks.add(dimensionSpawnSample(level, state.getMobCategoryCounts().getInt(category)));
+        }
+        var row = new JsonObject();
+        row.addProperty("type", "dimension_spawn");
+        row.addProperty("name", name);
+        row.addProperty("dimension", dim.identifier().toString());
+        row.addProperty("biome", "minecraft:" + biome);
+        row.add("chunk", spawnInts(here.x(), here.z()));
+        row.addProperty("floor", Block.getId(floor.defaultBlockState()));
+        row.add("floors", spawnInts(floors));
+        if (nether) row.addProperty("roof", 127);
+        row.add("fortressPieces", references);
+        row.addProperty("charged", charged);
+        row.addProperty("category", category.getName());
+        row.addProperty("seed", seed);
+        row.add("steps", ticks);
+        out.write(row + "\n");
+    }
+
+    private static NaturalSpawnChunkMap dimensionSpawnPlayer(Official official, FakeLevel level, double x, double y, double z) {
+        var player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, 2L), "Spawn"), ClientInformation.createDefault());
+        player.setPos(x, y, z);
+        level.playersList().add(player);
+        level.tracked.add(player);
+        var map = allocate(NaturalSpawnChunkMap.class);
+        map.player = player;
+        put(ServerChunkCache.class, level.chunkSource, "chunkMap", map);
+        return map;
+    }
+
+    private static void installPlayerList(Official official) {
+        stats = new ServerStatsCounter(official.server, Path.of("mob-oracle-stats.json"));
+        advancements = allocate(PlayerAdvancements.class);
+        put(PlayerAdvancements.class, advancements, "activeTriggers", new IdentityHashMap<>());
+        StubList stub = allocate(StubList.class);
+        put(net.minecraft.server.players.PlayerList.class, stub, "players", new ArrayList<ServerPlayer>());
+        put(net.minecraft.server.players.PlayerList.class, stub, "playersByUUID", new java.util.HashMap<>());
+        put(net.minecraft.server.players.PlayerList.class, stub, "stats", new java.util.HashMap<>());
+        put(net.minecraft.server.players.PlayerList.class, stub, "advancements", new java.util.HashMap<>());
+        put(net.minecraft.server.players.PlayerList.class, stub, "server", official.server);
+        official.server.setPlayerList(stub);
+        put(MinecraftServer.class, official.server, "packetProcessor", new PacketProcessor(Thread.currentThread()));
+    }
+
+    private static JsonObject dimensionSpawnSample(FakeLevel level, int count) throws Exception {
+        var row = new JsonObject();
+        row.addProperty("random", levelSeed(level));
+        row.addProperty("count", count);
+        var spawned = new JsonArray();
+        for (Entity e : level.spawned) {
+            var entity = new JsonArray();
+            entity.add(BuiltInRegistries.ENTITY_TYPE.getId(e.getType()));
+            var position = new JsonArray();
+            position.add(e.getX());
+            position.add(e.getY());
+            position.add(e.getZ());
+            entity.add(position);
+            entity.add(e.getPortalCooldown());
+            spawned.add(entity);
+        }
+        row.add("spawned", spawned);
+        return row;
+    }
+
+    private static JsonArray spawnInts(int... values) {
+        var json = new JsonArray();
+        for (int value : values) json.add(value);
+        return json;
+    }
+
+    private static void writePortalSpawns(Writer out, Official official) throws Exception {
+        long hit = 0;
+        while (RandomSource.create(hit).nextInt(2000) != 2) hit++;
+        long miss = 0;
+        while (RandomSource.create(miss).nextInt(2000) != 3) miss++;
+        writePortalSpawn(out, official, "portal_hit", Level.OVERWORLD, hit, 3, true, true, true, Blocks.OBSIDIAN, false);
+        writePortalSpawn(out, official, "portal_miss", Level.OVERWORLD, miss, 3, true, true, true, Blocks.OBSIDIAN, false);
+        writePortalSpawn(out, official, "portal_normal", Level.OVERWORLD, hit, 2, true, true, true, Blocks.OBSIDIAN, false);
+        writePortalSpawn(out, official, "portal_peaceful", Level.OVERWORLD, hit, 0, true, true, true, Blocks.OBSIDIAN, false);
+        writePortalSpawn(out, official, "portal_mobs_off", Level.OVERWORLD, hit, 3, false, true, true, Blocks.OBSIDIAN, false);
+        writePortalSpawn(out, official, "portal_monsters_off", Level.OVERWORLD, hit, 3, true, false, true, Blocks.OBSIDIAN, false);
+        writePortalSpawn(out, official, "portal_nether", Level.NETHER, hit, 3, true, true, true, Blocks.OBSIDIAN, false);
+        writePortalSpawn(out, official, "portal_end", Level.END, hit, 3, true, true, true, Blocks.OBSIDIAN, false);
+        writePortalSpawn(out, official, "portal_far", Level.OVERWORLD, hit, 3, true, true, false, Blocks.OBSIDIAN, false);
+        writePortalSpawn(out, official, "portal_no_footing", Level.OVERWORLD, hit, 3, true, true, true, Blocks.GLASS, false);
+        writePortalSpawn(out, official, "portal_chicken", Level.OVERWORLD, 6257, 3, true, true, true, Blocks.OBSIDIAN, true);
+    }
+
+    private static void writePortalSpawn(Writer out, Official official, String name, ResourceKey<Level> dim, long seed,
+            int difficulty, boolean mobs, boolean monsters, boolean nearby, Block floor, boolean withChicken) throws Exception {
+        FakeLevel level = dimensionSpawnLevel(official, dim, "plains");
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.byId(difficulty);
+        level.spawnDifficulty = new DifficultyInstance(Difficulty.byId(difficulty), 0L, 0L, 0.0F);
+        official.gameRules.set(GameRules.SPAWN_MOBS, mobs, null);
+        official.gameRules.set(GameRules.SPAWN_MONSTERS, monsters, null);
+        dimensionSpawnPlayer(official, level, nearby ? 0.0 : 160.0, 64.0, 0.0);
+        level.blocks.put(BlockPos.asLong(1, 63, 1), floor.defaultBlockState());
+        var portal = Blocks.NETHER_PORTAL.defaultBlockState();
+        for (int y = 64; y <= 66; y++) level.blocks.put(BlockPos.asLong(1, y, 1), portal);
+        Mob chicken = withChicken ? EntityTypes.CHICKEN.create(level, EntitySpawnReason.NATURAL) : null;
+        if (chicken != null) {
+            chicken.snapTo(1.5, 64.0, 4.5, 0.0F, 0.0F);
+            level.tracked.add(chicken);
+        }
+        level.getRandom().setSeed(seed);
+        if (portal.isRandomlyTicking()) portal.randomTick(level, new BlockPos(1, 66, 1), level.getRandom());
+        var row = new JsonObject();
+        row.addProperty("type", "portal_spawn");
+        row.addProperty("name", name);
+        row.addProperty("dimension", dim.identifier().toString());
+        row.addProperty("seed", seed);
+        row.addProperty("difficulty", difficulty);
+        row.addProperty("mobs", mobs);
+        row.addProperty("monsters", monsters);
+        row.addProperty("nearby", nearby);
+        row.addProperty("floor", Block.getId(floor.defaultBlockState()));
+        row.addProperty("chicken", withChicken);
+        int count = level.spawned.size();
+        if (chicken != null) level.spawned.addFirst(chicken);
+        row.add("sample", dimensionSpawnSample(level, count));
+        out.write(row + "\n");
+    }
+
     // ---- 结构刷怪覆盖（`ChunkGenerator.getMobsAt`）----
 
     /**
@@ -9819,6 +10037,11 @@ public final class MobOracle {
             double dx = player.getX() - pos.getMiddleBlockX();
             double dz = player.getZ() - pos.getMiddleBlockZ();
             return dx * dx + dz * dz < 128 * 128 ? List.of(player) : List.of();
+        }
+
+        @Override
+        public boolean anyPlayerCloseEnoughForSpawning(ChunkPos pos) {
+            return !getPlayersCloseForSpawning(pos).isEmpty();
         }
     }
 
@@ -30249,6 +30472,8 @@ public final class MobOracle {
         boolean worldGenRegion;
         Holder<Biome> naturalBiome;
         EnvironmentAttributeSystem naturalAttributes;
+        LevelData.RespawnData naturalRespawn;
+        boolean useDimensionHeight;
 
         private Official official;
         private Long2ObjectOpenHashMap<BlockState> blocks;
@@ -30824,12 +31049,12 @@ public final class MobOracle {
 
         @Override
         public int getMinY() {
-            return MIN_Y;
+            return useDimensionHeight ? dimensionType().minY() : MIN_Y;
         }
 
         @Override
         public int getHeight() {
-            return HEIGHT;
+            return useDimensionHeight ? dimensionType().height() : HEIGHT;
         }
 
         @Override
@@ -30872,6 +31097,7 @@ public final class MobOracle {
 
         @Override
         public LevelData.RespawnData getRespawnData() {
+            if (naturalRespawn != null) return naturalRespawn;
             if (naturalScene != null) {
                 var pos = naturalScene.nearbyRespawn() ? new BlockPos(8, -62, 8) : new BlockPos(10000, -62, 8);
                 return LevelData.RespawnData.of(Level.OVERWORLD, pos, 0.0F, 0.0F);

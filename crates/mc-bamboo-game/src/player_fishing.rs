@@ -892,7 +892,10 @@ mod tests {
         // 两位玩家用同一根钓竿、同样的浮漂状态和同一条战利品表随机序列结算：
         // 有幸运药水 II 的那位 `getLuck()` 应该是 3，没有的是 0。
         fn retrieve_with_luck(effect: Option<EffectInstance>) -> f32 {
-            let mut server = Harness::new(2);
+            // 齐步驱动：分离驱动下收竿请求在岛的 tick 线程上做，线程局部的记录在这里看不到。
+            // Lockstep: under the detached drive the retrieve runs on the island's
+            // tick thread, where this thread-local record cannot be seen.
+            let mut server = Harness::new_with_island_threads(2, false, 0);
             let client = server.join_and_settle("angler");
             let pos = server.region().players.get(&client.id).unwrap().position();
             let slot = {
