@@ -771,8 +771,10 @@ impl World {
         let back_half = waiting_since.map_or(Duration::ZERO, |since| {
             seated.saturating_duration_since(finished.max(since))
         });
+        let busy = finished.saturating_duration_since(started);
+        self.record_bench_island(island.id, busy);
         let profiler = &mut *self.master.profiler;
-        profiler.record_island_run(island.id, finished.saturating_duration_since(started));
+        profiler.record_island_run(island.id, busy);
         if queued {
             profiler.record_duration(Metric::IslandQueueWait, start);
             profiler.record_duration(Metric::IslandHandoff, back_half);

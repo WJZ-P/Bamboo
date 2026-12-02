@@ -18,6 +18,7 @@
 
 mod bot;
 mod chunk_trace;
+mod dimensions;
 mod motion;
 mod scenario;
 mod stats;
@@ -31,7 +32,9 @@ use std::{
 };
 
 use chunk_trace::ChunkTrace;
+use dimensions::DimensionBots;
 use motion::{Layout, Pattern};
+use scenario::ScenarioKind;
 use stats::Stats;
 use tokio::task::JoinSet;
 use tracing::{info, warn};
@@ -60,8 +63,28 @@ fn describe(args: &[String]) -> Result<(), Box<dyn Error>> {
     let kind =
         scenario::ScenarioKind::parse(name).ok_or_else(|| format!("unknown scenario '{name}'"))?;
     let (bots, pattern, layout, seconds) = kind.bots();
+    let bots = dimension_bots(args, Some(kind))?.map_or(bots, DimensionBots::total);
     println!("{bots} {pattern} {layout} {seconds}");
     Ok(())
+}
+
+fn scenario_option(args: &[String]) -> Result<Option<ScenarioKind>, String> {
+    option(args, "--scenario")?
+        .map(|name| ScenarioKind::parse(&name).ok_or_else(|| format!("unknown scenario '{name}'")))
+        .transpose()
+}
+
+fn dimension_bots(
+    args: &[String],
+    kind: Option<ScenarioKind>,
+) -> Result<Option<DimensionBots>, String> {
+    let counts = option(args, "--dim-bots")?;
+    match (kind, counts) {
+        (Some(ScenarioKind::Dims3), Some(counts)) => DimensionBots::parse(&counts).map(Some),
+        (Some(ScenarioKind::Dims3), None) => Ok(Some(dimensions::DEFAULT_BOTS)),
+        (_, Some(_)) => Err("--dim-bots is only used with dims-3".to_owned()),
+        (_, None) => Ok(None),
+    }
 }
 
 /// 和命令行版一样的日志初始化：剖析报告是 `tracing::info!` 打出来的。
@@ -138,13 +161,15 @@ async fn serve(args: &[String]) -> Result<(), Box<dyn Error>> {
         None => mc_bamboo_server::DirectorMode::default(),
     };
     // 重负载场景：机器布局、真实地形和固定种子都由场景名决定，可重复生成。
-    let kind = option(args, "--scenario")?
-        .map(|name| {
-            scenario::ScenarioKind::parse(&name).ok_or_else(|| format!("unknown scenario '{name}'"))
-        })
-        .transpose()?;
+    let kind = scenario_option(args)?;
+    let counts = dimension_bots(args, kind)?;
     if let Some(kind) = kind {
-        mc_bamboo_game::bench::install(scenario::configure(kind));
+        let hooks = if matches!(kind, ScenarioKind::Dims3 | ScenarioKind::DimsPortal) {
+            dimensions::configure(kind, counts.unwrap_or(dimensions::DEFAULT_BOTS))
+        } else {
+            scenario::configure(kind)
+        };
+        mc_bamboo_game::bench::install(hooks);
     }
     let world_gen = match kind {
         Some(kind) if kind.normal() => mc_bamboo_game::WorldGenConfig {
@@ -202,20 +227,29 @@ async fn shutdown_signal() {
 #[tokio::main]
 async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
     let addr = option(args, "--addr")?.unwrap_or_else(|| DEFAULT_ADDR.to_owned());
-    let bots = number_option::<usize>(args, "--bots")?.unwrap_or(1).max(1);
-    let pattern = Pattern::parse(
-        option(args, "--pattern")?
-            .unwrap_or_else(|| "stand".to_owned())
-            .as_str(),
-    )?;
-    let layout = Layout::parse(
-        option(args, "--layout")?
-            .unwrap_or_else(|| "cluster".to_owned())
-            .as_str(),
-    )?;
-    let duration = number_option::<f64>(args, "--duration")?.unwrap_or(60.0);
+    let kind = scenario_option(args)?;
+    let counts = dimension_bots(args, kind)?;
+    let defaults = kind.map_or((1, "stand", "cluster", 60), ScenarioKind::bots);
+    let requested_bots = number_option::<usize>(args, "--bots")?;
+    let bots = match counts {
+        Some(counts) if requested_bots.is_some_and(|bots| bots != counts.total()) => {
+            return Err("--bots must match the total in --dim-bots with dims-3".into());
+        }
+        Some(counts) => counts.total(),
+        None => requested_bots.unwrap_or(defaults.0).max(1),
+    };
+    let pattern =
+        Pattern::parse(&option(args, "--pattern")?.unwrap_or_else(|| defaults.1.to_owned()))?;
+    let layout =
+        Layout::parse(&option(args, "--layout")?.unwrap_or_else(|| defaults.2.to_owned()))?;
+    let duration = number_option::<f64>(args, "--duration")?.unwrap_or(f64::from(defaults.3));
     let ramp = number_option::<f64>(args, "--ramp")?.unwrap_or(0.0);
-    let speed = number_option::<f64>(args, "--speed")?.unwrap_or(pattern.default_speed());
+    let default_speed = if kind == Some(ScenarioKind::Dims3) && pattern == Pattern::Fly {
+        4.3
+    } else {
+        pattern.default_speed()
+    };
+    let speed = number_option::<f64>(args, "--speed")?.unwrap_or(default_speed);
     let json_path = option(args, "--json")?.map(PathBuf::from);
     let trace_json_path = option(args, "--trace-json")?.map(PathBuf::from);
     let chunk_trace = args.iter().any(|arg| arg == "--chunk-trace").then(|| {
@@ -261,11 +295,16 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
         } else {
             ramp.mul_f64(index as f64 / (bots - 1) as f64)
         };
+        let portal_probe = kind == Some(ScenarioKind::DimsPortal) && index == 0;
         let config = bot::BotConfig {
             addr: addr.clone(),
             index,
             bots,
-            pattern,
+            pattern: if portal_probe {
+                Pattern::Stand
+            } else {
+                pattern
+            },
             layout,
             speed,
             start,
@@ -274,6 +313,8 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
             name_prefix: name_prefix.clone(),
             chunk_trace: chunk_trace.clone(),
             view_distance: 8,
+            portal_probe,
+            wait_for_spawn: kind == Some(ScenarioKind::Dims3),
         };
         tasks.spawn(async move {
             if !delay.is_zero() {
@@ -389,7 +430,32 @@ mod tests {
             scenario::ScenarioKind::parse("spread-16"),
             Some(scenario::ScenarioKind::Spread16)
         );
+        for (name, kind) in [
+            ("dims-3", ScenarioKind::Dims3),
+            ("dims-portal", ScenarioKind::DimsPortal),
+        ] {
+            assert_eq!(ScenarioKind::parse(name), Some(kind));
+            assert_eq!(kind.name(), name);
+        }
         assert_eq!(scenario::ScenarioKind::parse("nope"), None);
+    }
+
+    #[test]
+    fn dimension_counts_are_only_used_by_dims_3() {
+        assert_eq!(
+            dimension_bots(&[], Some(ScenarioKind::Dims3)).unwrap(),
+            Some(dimensions::DEFAULT_BOTS)
+        );
+        let custom = args(&["--dim-bots", "4,0,1"]);
+        assert_eq!(
+            dimension_bots(&custom, Some(ScenarioKind::Dims3))
+                .unwrap()
+                .unwrap()
+                .total(),
+            5
+        );
+        assert!(dimension_bots(&custom, Some(ScenarioKind::DimsPortal)).is_err());
+        assert!(dimension_bots(&custom, None).is_err());
     }
 
     #[test]

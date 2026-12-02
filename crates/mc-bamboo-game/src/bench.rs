@@ -10,14 +10,17 @@
 //! inputs. Both run in the inbox phase, like an operator's action on the world
 //! thread, and never enter the three block-side phases.
 
-use std::sync::OnceLock;
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use mc_bamboo_blocks::{
     BlockEntity, BlockState, TickPriority, World,
     entity::{Entity, EntityKind},
     world::UPDATE_CLIENTS,
 };
-use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId, PerDim, Vec3};
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{container::ContainerKind, world::World as GameWorld};
@@ -55,6 +58,40 @@ impl PartialEq for BenchHooks {
 }
 
 impl Eq for BenchHooks {}
+
+/// 逐刻采样只在压测钩子和对应日志级别同时打开时启用。
+///
+/// Per-tick sampling requires both the benchmark hooks and their log level.
+pub(crate) fn timing_enabled() -> bool {
+    tracing::enabled!(target: "bamboo_bench", tracing::Level::DEBUG)
+}
+
+/// 串行驱动的一刻拆成几段，按维度累计岛时间。
+///
+/// Accumulate the separate inline island segments by dimension.
+pub(crate) fn time_inline(samples: &mut Option<PerDim<Duration>>, dim: DimId, run: impl FnOnce()) {
+    if let Some(samples) = samples {
+        let started = Instant::now();
+        run();
+        samples[dim] += started.elapsed();
+    } else {
+        run();
+    }
+}
+
+pub(crate) fn island_sample(tick: i32, id: u32, busy: Duration) {
+    tracing::debug!(target: "bamboo_bench",
+        tick, island = id, dim = crate::island::dim_of(id).path(),
+        busy_ns = busy.as_nanos() as u64, "bench island"
+    );
+}
+
+pub(crate) fn tick_sample(tick: i32, elapsed: Duration, master: Duration) {
+    tracing::debug!(target: "bamboo_bench",
+        tick, elapsed_ns = elapsed.as_nanos() as u64, master_ns = master.as_nanos() as u64,
+        "bench tick"
+    );
+}
 
 /// 压测回调能碰的世界。只暴露搭机器需要的几样东西，不公开 `Region` 的字段。
 ///
@@ -108,6 +145,13 @@ impl<'a> BenchWorld<'a> {
     pub fn game_time_at(&self, pos: BlockPos) -> Option<i64> {
         let id = self.world.islands.island_of_chunk(pos.chunk())?;
         Some(self.world.islands.get(id)?.region.tick.game_time())
+    }
+
+    /// 自开服以来的刻号，用于对齐场景事件与逐刻采样。
+    ///
+    /// Tick since startup, for aligning scenario events with timing samples.
+    pub fn server_tick(&self) -> i32 {
+        self.world.master.global.server_ticks()
     }
 
     /// 世界出生点所在的区块。真实地形场景按它铺开预生成区域。
@@ -252,6 +296,20 @@ impl<'a> BenchWorld<'a> {
     ///
     /// Names of the online players on parked islands, in player id order.
     pub fn player_names(&self) -> Vec<String> {
+        self.player_names_matching(|_| true)
+    }
+
+    /// 已完成出生点落地的玩家。摆位要等落地完成，免得初始位置覆盖传送。
+    ///
+    /// Players whose initial spawn placement has finished.
+    pub fn landed_player_names(&self) -> Vec<String> {
+        self.player_names_matching(|player| player.spawn_pending.is_none())
+    }
+
+    fn player_names_matching(
+        &self,
+        matches: impl Fn(&crate::player::Player) -> bool + Copy,
+    ) -> Vec<String> {
         let mut players: Vec<(crate::inbound::PlayerId, String)> = self
             .world
             .islands
@@ -261,6 +319,7 @@ impl<'a> BenchWorld<'a> {
                     .region
                     .players
                     .iter()
+                    .filter(move |(_, player)| matches(player))
                     .map(|(&id, player)| (id, player.name.clone()))
             })
             .collect();
@@ -277,22 +336,39 @@ impl<'a> BenchWorld<'a> {
     /// player; try again next tick. With several islands they land on another
     /// island's chunk and are moved over afterwards as with a command.
     pub fn teleport_player(&mut self, name: &str, at: Vec3) -> bool {
-        let found = self.world.islands.parked().find_map(|island| {
-            island
-                .region
+        self.teleport_player_to(name, at, None)
+    }
+
+    /// 按指定维度摆位。跨维度时走正式的刻尾传送流程。
+    ///
+    /// Place a player in the given dimension using the usual tick-tail transit.
+    pub fn teleport_player_in(&mut self, name: &str, dim: DimId, at: Vec3) -> bool {
+        self.teleport_player_to(name, at, Some(dim))
+    }
+
+    fn teleport_player_to(&mut self, name: &str, at: Vec3, to: Option<DimId>) -> bool {
+        for island in self.world.islands.parked_mut() {
+            let region = &mut island.region;
+            let Some((&id, player)) = region
                 .players
                 .iter()
                 .find(|(_, player)| player.name == name)
-                .map(|(&id, _)| (island.id, id))
-        });
-        let Some((island, id)) = found else {
-            return false;
-        };
-        let Some(island) = self.world.islands.get_mut(island) else {
-            return false;
-        };
-        crate::command::place_player(&mut island.region, id, at);
-        true
+            else {
+                continue;
+            };
+            if let Some(dim) = to.filter(|&dim| dim != region.dim) {
+                let target = crate::dimension_change::TransitTarget::Exact {
+                    pos: at,
+                    yaw: player.yaw,
+                    pitch: player.pitch,
+                };
+                crate::dimension_change::request(region, id, dim, target);
+            } else {
+                crate::command::place_player(region, id, at);
+            }
+            return true;
+        }
+        false
     }
 
     /// 用服务器控制台来源执行一条命令，等价于在控制台里敲：和连接层送来的控制台命令走
