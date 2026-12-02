@@ -329,6 +329,32 @@ pub enum PlayRequest {
         primary: Option<i32>,
         secondary: Option<i32>,
     },
+    /// `ServerboundPlaceRecipePacket`：配方书里点了一个配方。`recipe` 是显示 ID，
+    /// `use_max_items` 是按住 Shift（能摆几份摆几份）。
+    ///
+    /// `ServerboundPlaceRecipePacket`: a recipe was clicked in the recipe book. `recipe` is
+    /// the display id; `use_max_items` is Shift (place as many sets as possible).
+    PlaceRecipe {
+        container_id: i32,
+        recipe: i32,
+        use_max_items: bool,
+    },
+    /// `ServerboundRecipeBookChangeSettingsPacket`：某种配方书打开 / 关上、过滤开关。
+    ///
+    /// `ServerboundRecipeBookChangeSettingsPacket`: a book type opened or closed and its
+    /// filter toggled.
+    RecipeBookChangeSettings {
+        book: super::RecipeBookType,
+        open: bool,
+        filtering: bool,
+    },
+    /// `ServerboundRecipeBookSeenRecipePacket`：玩家看过了这个新配方（取消高亮）。
+    ///
+    /// `ServerboundRecipeBookSeenRecipePacket`: the player saw this new recipe (drop its
+    /// highlight).
+    RecipeBookSeenRecipe {
+        recipe: i32,
+    },
     /// 服务端不解码的包，内容是包 ID。
     Other(i32),
 }
@@ -513,6 +539,22 @@ impl PlayRequest {
                 entity_id: reader.varint()?,
                 command: reader.string(MAX_UTF)?.to_owned(),
                 track_output: reader.bool()?,
+            },
+            serverbound::PLACE_RECIPE => Self::PlaceRecipe {
+                container_id: reader.varint()?,
+                recipe: reader.varint()?,
+                use_max_items: reader.bool()?,
+            },
+            serverbound::RECIPE_BOOK_CHANGE_SETTINGS => {
+                let (book, open, filtering) = super::recipe::read_change_settings(&mut reader)?;
+                Self::RecipeBookChangeSettings {
+                    book,
+                    open,
+                    filtering,
+                }
+            }
+            serverbound::RECIPE_BOOK_SEEN_RECIPE => Self::RecipeBookSeenRecipe {
+                recipe: reader.varint()?,
             },
             serverbound::SEEN_ADVANCEMENTS => {
                 return super::advancement::decode_seen_advancements(
@@ -1731,6 +1773,36 @@ mod tests {
                 container_id: 1,
                 button_id: 100,
             })
+        );
+    }
+
+    #[test]
+    fn decodes_recipe_book_requests() {
+        assert_eq!(
+            decode_body(serverbound::PLACE_RECIPE, "02 ac 02 01"),
+            Ok(PlayRequest::PlaceRecipe {
+                container_id: 2,
+                recipe: 300,
+                use_max_items: true,
+            })
+        );
+        assert_eq!(
+            decode_body(serverbound::RECIPE_BOOK_CHANGE_SETTINGS, "02 01 00"),
+            Ok(PlayRequest::RecipeBookChangeSettings {
+                book: super::super::RecipeBookType::BlastFurnace,
+                open: true,
+                filtering: false,
+            })
+        );
+        // 官方 `readEnum` 越界抛异常断开连接。
+        // Official `readEnum` throws on an out-of-range ordinal and disconnects.
+        assert_eq!(
+            decode_body(serverbound::RECIPE_BOOK_CHANGE_SETTINGS, "04 01 00"),
+            Err(DecodeError::InvalidEnum(4))
+        );
+        assert_eq!(
+            decode_body(serverbound::RECIPE_BOOK_SEEN_RECIPE, "07"),
+            Ok(PlayRequest::RecipeBookSeenRecipe { recipe: 7 })
         );
     }
 

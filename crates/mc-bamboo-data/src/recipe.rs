@@ -9,13 +9,19 @@
 /// 一个配方原料：官方的 `Ingredient`，展开后的物品 ID。
 ///
 /// 官方存的是 `HolderSet<Item>`，可以是一个物品列表，也可以是一个物品标签。
-/// 标签已经展开成物品 ID，`tag` 只留下名字方便核对数据。
+/// 标签已经展开成物品 ID，`tag` 留下名字：网络上的 `HolderSet` 编码对标签只写名字。
 /// `items` 按 ID 升序排列、没有重复，查找用二分。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ingredient {
     /// 原料本来是一个标签时才有，比如 `minecraft:planks`。
     pub tag: Option<&'static str>,
     pub items: &'static [i32],
+    /// 和 `items` 同一批物品，按官方 `HolderSet` 自己的顺序：直接列出的按数据包里写的先后，
+    /// 标签按展开的先后。网络编码和配方书显示按这个顺序写。
+    ///
+    /// The same items as `items`, in official `HolderSet` order: listed items in data pack
+    /// order, tags in expansion order. Network encoding and recipe book displays use it.
+    pub order: &'static [i32],
 }
 
 impl Ingredient {
@@ -101,7 +107,47 @@ impl FireworkShape {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Recipe {
     pub id: &'static str,
+    /// 官方 `Recipe.group()`：配方书把同组的配方叠成一格。空串是不分组。
+    ///
+    /// Official `Recipe.group()`: the recipe book stacks a group into one button. Empty
+    /// means no group.
+    pub group: &'static str,
+    /// 官方 `Recipe.recipeBookCategory()`。
+    pub category: BookCategory,
+    /// 官方 `Recipe.showNotification()`：学会时右上角弹不弹提示。
+    ///
+    /// Official `Recipe.showNotification()`: whether learning it shows a toast.
+    pub notification: bool,
     pub kind: RecipeKind,
+}
+
+/// 官方的 `RecipeBookCategory`，判别值就是注册表 ID。
+///
+/// Official `RecipeBookCategory`; the discriminant is the registry id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BookCategory {
+    CraftingBuildingBlocks = 0,
+    CraftingRedstone = 1,
+    CraftingEquipment = 2,
+    CraftingMisc = 3,
+    FurnaceFood = 4,
+    FurnaceBlocks = 5,
+    FurnaceMisc = 6,
+    BlastFurnaceBlocks = 7,
+    BlastFurnaceMisc = 8,
+    SmokerFood = 9,
+    Stonecutter = 10,
+    Smithing = 11,
+    Campfire = 12,
+}
+
+impl BookCategory {
+    /// `minecraft:recipe_book_category` 注册表里的 ID。
+    ///
+    /// The id in the `minecraft:recipe_book_category` registry.
+    pub const fn id(self) -> i32 {
+        self as i32
+    }
 }
 
 impl Recipe {

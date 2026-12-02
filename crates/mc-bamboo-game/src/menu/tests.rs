@@ -26,6 +26,7 @@ mod craft_recipes;
 mod death;
 mod furnace_take;
 mod named_station;
+mod place_recipe;
 mod property;
 
 #[derive(Default)]
