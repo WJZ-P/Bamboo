@@ -35,7 +35,6 @@ use mc_bamboo_protocol::{
 use uuid::Uuid;
 
 use crate::{
-    chunk_tracking::ChunkObservers,
     inbound::PlayerId,
     links::{Links, append_frames, encode_frames},
     player::Player,
@@ -136,6 +135,11 @@ pub struct EntityTracking {
     ///
     /// The buffer one entity's sync frames are built in, reused every tick.
     frames: Vec<u8>,
+    /// 上一刻配对时每名玩家的样子，按 `PlayerId` 升序。见 [`changed_viewers`]。
+    ///
+    /// How each player looked at last tick's pairing, ascending by `PlayerId`.
+    /// See [`changed_viewers`].
+    viewer_keys: Vec<(PlayerId, ViewerKey)>,
 }
 
 impl EntityTracking {
@@ -154,6 +158,9 @@ impl EntityTracking {
         players: &BTreeSet<PlayerId>,
     ) -> Self {
         let mut out = Self::default();
+        // 两边的玩家都变了：下一刻每个实体都和每名玩家重新判定一遍。
+        // Both sides' players changed: next tick every pair is judged afresh.
+        self.viewer_keys.clear();
         // 只扫键、挑出要走的再逐个取出，不重建整张表（配对只有玩家附近的实体，和岛的
         // 大小无关）。
         // Scan keys and take out the moving entries instead of rebuilding the
@@ -187,6 +194,10 @@ impl EntityTracking {
     ///
     /// Island merge: network ids are world-unique, so nothing collides.
     pub(crate) fn absorb(&mut self, other: Self) {
+        // 并进来的实体还没和这边的玩家判定过：下一刻全部重新判定。
+        // Absorbed entities were never judged against this side's players:
+        // judge every pair afresh next tick.
+        self.viewer_keys.clear();
         for (id, entry) in other.tracked {
             let previous = self.tracked.insert(id, entry);
             debug_assert!(previous.is_none(), "实体 {id} 在两个岛上都有配对");
@@ -333,6 +344,13 @@ pub struct TrackedEntity {
     ///
     /// The passenger list last sent, vanilla `ServerEntity.lastPassengers`.
     last_passengers: Vec<i32>,
+    /// 上次判定配对时实体的位置（x、z 的位）和区块；`None` 是还没判定过。和这一刻相同、
+    /// 玩家也没变时，配对的结果不会变，不用再判。
+    ///
+    /// Where the entity was (x, z bits and chunk) when pairing was last judged;
+    /// `None` before the first time. When it is unchanged and so are the
+    /// players, the pairing cannot change and is not judged again.
+    paired_at: Option<(u64, u64, ChunkPos)>,
     /// 看得见这个实体的玩家。它们的客户端里有这个实体。
     seen_by: BTreeSet<PlayerId>,
 }
@@ -370,6 +388,7 @@ impl TrackedEntity {
             tick_count: 0,
             was_on_ground: snapshot.on_ground,
             last_passengers: snapshot.passengers.to_vec(),
+            paired_at: None,
             seen_by: BTreeSet::new(),
         }
     }
@@ -3644,11 +3663,12 @@ pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, regi
     // advances its sync baseline and departed ones send removals. Snapshots
     // borrow the table's public data; pairing looks up `chunk_observers`.
     prepare_sync(region);
+    let changed = changed_viewers(region);
     let mut after = None;
     // 展示框地图的广播要整个 `Region`：停下来交给端口，再从下一个实体接着走。
     // A framed-map broadcast needs the whole `Region`: stop, hand it to the
     // port, then resume from the next entity.
-    while let Some((uid, effect)) = sync_entities(region, after) {
+    while let Some((uid, effect)) = sync_entities(region, after, &changed) {
         port.submit(
             region,
             crate::global_port::GlobalEffect::FramedMapTick(effect),
@@ -3675,6 +3695,7 @@ pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, regi
 fn sync_entities(
     region: &mut Region,
     after: Option<i32>,
+    changed: &[PlayerId],
 ) -> Option<(i32, crate::map::FramedMapTickEffect)> {
     let view_distance = region.view_distance;
     let game_time = region.tick.game_time();
@@ -3682,7 +3703,9 @@ fn sync_entities(
     let players = &region.players;
     let observers = &region.chunk_observers;
     let links = &mut region.links;
-    let EntityTracking { tracked, frames } = &mut region.entity_tracking;
+    let EntityTracking {
+        tracked, frames, ..
+    } = &mut region.entity_tracking;
     let viewers = viewer_table(players, view_distance);
     let start = after.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
     let mut states = tracked.range_mut((start, std::ops::Bound::Unbounded));
@@ -3703,7 +3726,22 @@ fn sync_entities(
             }
             debug_assert!(id < public.uid, "跟踪表缺了实体 {}", public.uid);
         };
-        update_pairings(&viewers, observers, links, &snapshot, tracked, entities);
+        // 实体没动、玩家也都没变：配对结果和上次判定时相同，只和变了的玩家重判。
+        // Entity unmoved and players unchanged: the pairing equals the last
+        // judgement, so only the changed players are judged again.
+        let at = (
+            public.position.x.to_bits(),
+            public.position.z.to_bits(),
+            snapshot.chunk,
+        );
+        let moved = tracked.paired_at != Some(at);
+        tracked.paired_at = Some(at);
+        let nearby = observers.viewers(snapshot.chunk);
+        let only =
+            (!moved && changed.len() * 4 < tracked.seen_by.len() + nearby.len()).then_some(changed);
+        if moved || !changed.is_empty() {
+            update_pairings(&viewers, nearby, only, links, &snapshot, tracked, entities);
+        }
         // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 在自身 `tickCount % 10 == 0`
         // 时（含刚追踪的第 0 刻）先对维度内玩家广播框内地图，再冲脏元数据并 `tickCount++`。
         // Vanilla `ServerEntity.sendChanges`: when an `ItemFrame`'s own `tickCount % 10 == 0`
@@ -3808,7 +3846,8 @@ fn remove_missing(region: &mut Region) {
 /// `PlayerId` and are walked side by side; the common tick allocates nothing.
 fn update_pairings(
     viewers: &[Viewer<'_>],
-    chunk_observers: &ChunkObservers,
+    nearby: &[PlayerId],
+    only: Option<&[PlayerId]>,
     links: &mut Links,
     snapshot: &Snapshot<'_>,
     tracked: &mut TrackedEntity,
@@ -3818,11 +3857,28 @@ fn update_pairings(
     let visible = |viewer: Option<&Viewer<'_>>| {
         viewer.is_some_and(|viewer| viewer_sees(viewer, entity_range, snapshot))
     };
+    // `only` 是这一刻变了的玩家（升序）：实体没动时别的玩家的结果不会变，只判这些，
+    // 名单和顺序与把全部玩家走一遍相同。
+    // `only` lists this tick's changed players (ascending): with the entity
+    // unmoved nobody else's result can change, so judging just these gives the
+    // same lists in the same order as walking everyone.
     let mut lost: Vec<PlayerId> = Vec::new();
     let mut cursor = 0;
-    for &id in &tracked.seen_by {
-        if !visible(find_viewer(viewers, &mut cursor, id)) {
-            lost.push(id);
+    match only {
+        None => {
+            for &id in &tracked.seen_by {
+                if !visible(find_viewer(viewers, &mut cursor, id)) {
+                    lost.push(id);
+                }
+            }
+        }
+        Some(only) => {
+            for &id in only {
+                if tracked.seen_by.contains(&id) && !visible(find_viewer(viewers, &mut cursor, id))
+                {
+                    lost.push(id);
+                }
+            }
         }
     }
     if !lost.is_empty() {
@@ -3837,14 +3893,28 @@ fn update_pairings(
 
     let mut gained: Vec<PlayerId> = Vec::new();
     let mut cursor = 0;
-    let mut seen = tracked.seen_by.iter().peekable();
-    for &id in chunk_observers.viewers(snapshot.chunk) {
-        while seen.next_if(|&&watcher| watcher < id).is_some() {}
-        if seen.peek() == Some(&&id) {
-            continue;
+    match only {
+        None => {
+            let mut seen = tracked.seen_by.iter().peekable();
+            for &id in nearby {
+                while seen.next_if(|&&watcher| watcher < id).is_some() {}
+                if seen.peek() == Some(&&id) {
+                    continue;
+                }
+                if visible(find_viewer(viewers, &mut cursor, id)) {
+                    gained.push(id);
+                }
+            }
         }
-        if visible(find_viewer(viewers, &mut cursor, id)) {
-            gained.push(id);
+        Some(only) => {
+            for &id in only {
+                if nearby.binary_search(&id).is_ok()
+                    && !tracked.seen_by.contains(&id)
+                    && visible(find_viewer(viewers, &mut cursor, id))
+                {
+                    gained.push(id);
+                }
+            }
         }
     }
     if !gained.is_empty() {
@@ -3862,6 +3932,58 @@ fn update_pairings(
             links.send_frames(viewer, &frames);
         }
     }
+}
+
+/// 配对判定要看的玩家一侧的全部输入：水平位置（位）、可见距离、视图和已发区块的变动计数。
+///
+/// Every player-side input of the pairing test: horizontal position (bits),
+/// visible range, the view and the change count of the sent chunks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ViewerKey {
+    x: u64,
+    z: u64,
+    range: i32,
+    chunks: (Option<crate::chunk_tracking::ChunkView>, u64),
+}
+
+impl ViewerKey {
+    fn of(player: &Player, view_distance: i32) -> Self {
+        Self {
+            x: player.position().x.to_bits(),
+            z: player.position().z.to_bits(),
+            range: player.view_distance(view_distance) * BLOCKS_PER_CHUNK,
+            chunks: player.chunks.pairing_state(),
+        }
+    }
+}
+
+/// 和上一刻配对时相比变了的玩家，按 `PlayerId` 升序：新来的、走了的、配对输入（位置、
+/// 可见距离、视图、已发区块）变了的。顺手把这一刻的样子记下来。
+///
+/// Players changed since last tick's pairing, ascending by `PlayerId`: new
+/// ones, departed ones, and those whose pairing inputs (position, range,
+/// view, sent chunks) changed. Records this tick's state on the way.
+fn changed_viewers(region: &mut Region) -> Vec<PlayerId> {
+    let view_distance = region.view_distance;
+    let mut changed = Vec::new();
+    let mut next = Vec::with_capacity(region.players.len());
+    {
+        let mut previous = region.entity_tracking.viewer_keys.iter().peekable();
+        for player in region.players.values() {
+            let key = ViewerKey::of(player, view_distance);
+            while let Some((gone, _)) = previous.next_if(|(id, _)| *id < player.id) {
+                changed.push(*gone);
+            }
+            match previous.next_if(|(id, _)| *id == player.id) {
+                Some((_, before)) if *before == key => {}
+                _ => changed.push(player.id),
+            }
+            next.push((player.id, key));
+        }
+        changed.extend(previous.map(|(gone, _)| *gone));
+    }
+    region.entity_tracking.viewer_keys = next;
+    changed
 }
 
 /// `is_visible` 的同一个判定，玩家那一侧的数据预先取好。

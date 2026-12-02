@@ -744,6 +744,89 @@ fn mob_sync_matches_the_snapshot_reference_byte_for_byte() {
     assert!(sent > 10_000, "场景要真的发出同步包（共 {sent} 字节）");
 }
 
+/// 配对只对「动过的实体」和「变了的玩家」重判。这里每一刻只改玩家一侧的一个输入，实体
+/// 和别的玩家都不动：区块晚一刻才发到（`pending` 变了）、只改客户端视距、只挪一点位置。
+/// 每一刻都要和整表重判的参照逐字节相同。改坏确认：玩家的样子里漏掉已发区块的变动计数、
+/// 视距或位置，这个测试就会失败。
+///
+/// Pairing is judged again only for moved entities and changed players. Each
+/// tick here changes one player-side input while the entities and the other
+/// players stay put: a chunk arriving a tick late (`pending` changes), only
+/// the client view distance, only a small step. Every tick must match the
+/// full re-judging reference byte for byte. Leaving the sent-chunk count, the
+/// range or the position out of the player's key fails this test.
+#[test]
+fn unchanged_pairs_are_skipped_only_when_nothing_they_read_changed() {
+    let mut pair = Pair::new(8, &[(1, 0.5, 0.5, 8), (2, 3.5, 3.5, 8)]);
+    pair.settle_chunks();
+    // 实体远在 300 格外：玩家 1 传送过去，区块还在 `pending`，看不见。
+    // Entities 300 blocks away: player 1 teleports there while the chunks are
+    // still pending, so nothing is visible yet.
+    let uids: Vec<i32> = (0..6)
+        .map(|n| pair.spawn(n, 300.5 + f64::from(n) * 3.0, 0.5))
+        .collect();
+    pair.step();
+    pair.move_player(PlayerId(1), 298.0, 0.5);
+    for region in [&mut pair.old, &mut pair.new] {
+        crate::chunk_tracking::update_views(region);
+        region.links.flush();
+    }
+    pair.clear_sinks();
+    let (_, seen) = pair.step();
+    assert!(
+        seen.iter()
+            .all(|(_, viewers)| !viewers.contains(&PlayerId(1))),
+        "区块还没发到时不配对"
+    );
+    // 只把区块发出去：玩家 1 的位置、视距都没变，只有已发区块变了。
+    // Only send the chunks: player 1's position and range are unchanged.
+    pair.settle_chunks();
+    let (_, seen) = pair.step();
+    assert!(
+        uids.iter().all(|uid| seen
+            .iter()
+            .any(|(id, viewers)| id == uid && viewers.contains(&PlayerId(1)))),
+        "区块发到以后要配对上：{seen:?}"
+    );
+    // 只改客户端视距、视图还没跟着变（这一刻没跑 `update_views`）：可见距离按新视距算。
+    // Only the client view distance, before the view follows (no
+    // `update_views` this tick): the range already uses the new distance.
+    pair.move_player(PlayerId(1), 250.0, 0.5);
+    pair.settle_chunks();
+    pair.step();
+    pair.set_client_view(PlayerId(1), 2);
+    let (_, seen) = pair.step();
+    assert!(
+        seen.iter()
+            .all(|(_, viewers)| !viewers.contains(&PlayerId(1))),
+        "50 格外的实体在 2 区块视距下看不见"
+    );
+    pair.set_client_view(PlayerId(1), 8);
+    pair.step();
+    // 只改视距：2 个区块（32 格）以内没有实体，全部停止追踪。
+    // Only the view distance: nothing within 2 chunks (32 blocks), so all stop.
+    pair.set_client_view(PlayerId(1), 2);
+    pair.move_player(PlayerId(1), 260.0, 0.5);
+    pair.settle_chunks();
+    pair.step();
+    pair.set_client_view(PlayerId(1), 8);
+    pair.settle_chunks();
+    let (_, seen) = pair.step();
+    assert!(
+        seen.iter()
+            .any(|(_, viewers)| viewers.contains(&PlayerId(1))),
+        "视距调回来以后重新配对"
+    );
+    // 只挪一点：玩家 2 走进可见范围。
+    // A small step: player 2 walks into range.
+    pair.move_player(PlayerId(2), 190.0, 0.5);
+    pair.settle_chunks();
+    pair.step();
+    for _ in 0..3 {
+        pair.step();
+    }
+}
+
 /// 改坏确认之一：空间索引漏掉「已经追踪着、但走出了查询半径」的玩家时，
 /// 停止追踪包会丢。把候选里的 `seen_by` 并集去掉，这个测试必须失败。
 ///
