@@ -350,7 +350,12 @@ public final class DragonFightOracle {
 
     /** 出口门上面一格往 `direction` 数三格那一格的底心。 */
     private static Vec3 respawnSpot(BlockPos exit, net.minecraft.core.Direction direction) {
-        BlockPos cell = exit.above(1).relative(direction, 3);
+        return respawnSpot(exit, direction, 3);
+    }
+
+    /** 出口门上面一格往 `direction` 数 `distance` 格那一格的底心。 */
+    private static Vec3 respawnSpot(BlockPos exit, net.minecraft.core.Direction direction, int distance) {
+        BlockPos cell = exit.above(1).relative(direction, distance);
         return new Vec3(cell.getX() + 0.5, cell.getY(), cell.getZ() + 0.5);
     }
 
@@ -490,7 +495,10 @@ public final class DragonFightOracle {
         return scene.lines;
     }
 
-    /** 存档里没有出口门的位置：`tryRespawn` 先找到地上那个激活的门，再看四边。 */
+    /**
+     * 存档里没有出口门的位置：`tryRespawn` 先找到地上那个激活的门，再看四边。水晶放在往外再一格的
+     * 地方：2 × 2 的碰撞箱照样碰到数三格的那一格，官方也认。
+     */
     private static int respawnFindPortalScene(Official official, Writer out) throws Exception {
         String saved = "{needs_state_scanning:0b,dragon_killed:1b,previously_killed:1b,respawn_time:0}";
         Scene scene = Scene.start(official, "respawn_find_portal", 25L, 35L, saved);
@@ -505,7 +513,7 @@ public final class DragonFightOracle {
                 StringBuilder all = new StringBuilder();
                 long n = 1;
                 for (net.minecraft.core.Direction direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
-                    all.append(addCrystal(scene, new UUID(0x50L, n++), respawnSpot(exit, direction))).append(';');
+                    all.append(addCrystal(scene, new UUID(0x50L, n++), respawnSpot(exit, direction, 4))).append(';');
                 }
                 all.append("try_respawn");
                 action = all.toString();

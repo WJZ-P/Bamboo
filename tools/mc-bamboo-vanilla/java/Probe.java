@@ -3467,6 +3467,7 @@ public final class Probe {
             float health = (Float) actor.metadata.get(id).get(9);
             check("dragon: the body takes a quarter of the damage plus one (" + health + ")",
                     health == 194.0F || health == 195.0F);
+            respawnDragon(actor);
             actor.expectedTeleports += 1;
             actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
                     "execute in minecraft:overworld run tp @s %.4f %.4f %.4f", home.x, home.y, home.z)));
@@ -3477,6 +3478,84 @@ public final class Probe {
                     net.minecraft.util.Mth.floor(home.z / 16.0));
             await("dragon: the overworld chunk under the player arrives again",
                     () -> actor.chunksSinceRespawn.contains(homeChunk));
+        }
+
+        /**
+         * 重生末影龙（多维度 D11）：`/kill` 掉龙，出口门打开；拿着末影水晶在门的北、东、南、西四个基岩边上
+         * 各放一颗，第四颗放下以后龙战开始重生：门关上，四颗水晶的光束指向 (0, 128, 0)，站到召唤点
+         * 64 格以内收到 3001 世界事件；再 `/kill` 掉这几颗水晶，重生中止，门重新打开。
+         *
+         * Respawning the dragon (multi-dimension D11): kill the dragon and the exit
+         * portal opens; an end crystal on each of the four bedrock rims starts the
+         * respawn: the portal closes, the crystals beam at (0, 128, 0) and the 3001
+         * level event arrives; killing the crystals aborts it and reopens the portal.
+         */
+        private void respawnDragon(Join actor) throws IOException {
+            actor.send(new ServerboundChatCommandPacket("kill @e[type=minecraft:ender_dragon]"));
+            await("respawn: the exit portal opens", () -> exitPortalY(actor) != null);
+            int y = exitPortalY(actor);
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START, new ItemStack(Items.END_CRYSTAL, 4)));
+            actor.send(new ServerboundSetCarriedItemPacket(0));
+            int events = actor.levelEvents.size();
+            List<Vec3> spots = new ArrayList<>();
+            for (Direction direction : Direction.Plane.HORIZONTAL) {
+                BlockPos rim = new BlockPos(0, y, 0).relative(direction, 3);
+                // 站在基岩边外面两格，够得着它的顶面，也不挡放水晶的那一格。
+                // Stand two blocks outside the rim: in reach, clear of the crystal's cell.
+                Vec3 stand = Vec3.atBottomCenterOf(rim.relative(direction, 2).above());
+                actor.expectedTeleports += 1;
+                actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                        "tp @s %.4f %.4f %.4f", stand.x, stand.y, stand.z)));
+                await("respawn: the player stands by the " + direction + " rim",
+                        () -> actor.position.distanceToSqr(stand) < 1.0E-4);
+                Vec3 spot = Vec3.upFromBottomCenterOf(rim, 1.0);
+                spots.add(spot);
+                int sequence = actor.nextSequence();
+                actor.send(new ServerboundUseItemOnPacket(
+                        InteractionHand.MAIN_HAND, new BlockHitResult(spot, Direction.UP, rim, false), sequence));
+                await("respawn: a crystal stands on the " + direction + " rim", () -> crystalAt(actor, spot) != null);
+            }
+            // 世界事件只发给 64 格以内的玩家（`PlayerList.broadcast`），站到召唤点下面去听 3001。
+            // Level events reach players within 64 blocks only; go under the summoning point.
+            Vec3 listen = new Vec3(0.5, 110.0, 0.5);
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket("tp @s 0.5 110 0.5"));
+            await("respawn: the player hovers under the summoning point",
+                    () -> actor.position.distanceToSqr(listen) < 1.0E-4);
+            await("respawn: the exit portal closes", () -> exitPortalY(actor) == null);
+            Optional<BlockPos> summon = Optional.of(new BlockPos(0, 128, 0));
+            await("respawn: the crystals beam at the summoning point", () -> spots.stream().allMatch(spot -> {
+                Integer id = crystalAt(actor, spot);
+                return id != null && summon.equals(actor.metadata.getOrDefault(id, Map.of()).get(8));
+            }));
+            await("respawn: the respawn level event arrives", () -> actor.levelEvents
+                    .subList(events, actor.levelEvents.size()).stream().anyMatch(event -> event.getType() == 3001));
+            actor.send(new ServerboundChatCommandPacket(
+                    "kill @e[type=minecraft:end_crystal,x=0,y=" + (y + 1) + ",z=0,distance=..5]"));
+            await("respawn: killing a respawn crystal aborts and opens the portal again",
+                    () -> exitPortalY(actor) != null);
+        }
+
+        /** 客户端看到的出口门（原点 ±2 格里的末地传送门方块）的高度，没有时是 `null`。 */
+        private static Integer exitPortalY(Join actor) {
+            for (var entry : actor.blocks.entrySet()) {
+                BlockPos pos = entry.getKey();
+                if (Math.abs(pos.getX()) <= 2 && Math.abs(pos.getZ()) <= 2 && entry.getValue().is(Blocks.END_PORTAL)) {
+                    return pos.getY();
+                }
+            }
+            return null;
+        }
+
+        /** 客户端看到的、站在 `spot` 的末影水晶的编号，没有时是 `null`。 */
+        private static Integer crystalAt(Join actor, Vec3 spot) {
+            for (var entry : actor.remotes.entrySet()) {
+                Remote remote = entry.getValue();
+                if (remote.type == EntityTypes.END_CRYSTAL && remote.position.distanceToSqr(spot) < 1.0E-4) {
+                    return entry.getKey();
+                }
+            }
+            return null;
         }
 
         /** 客户端看到的末影龙的编号，没有时是 `null`。 */

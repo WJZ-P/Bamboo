@@ -832,6 +832,34 @@ fn the_respawn_runs_through_every_stage() {
         level.block_state(BlockPos::new(last.center_x, last.height + 1, last.center_z)),
         Some(BlockState(blocks::FIRE))
     );
+    // 重生出的龙死了：出口门重新打开，再生成一个折跃门，不再放龙蛋。
+    // The respawned dragon dies: the portal opens again, one more gateway, no egg.
+    let gateways = fight.gateways.len();
+    level.writes.clear();
+    let dragon = fight.dragon_uuid.expect("新龙");
+    fight.set_dragon_killed(&mut level, dragon);
+    assert!(fight.dragon_killed);
+    assert_eq!(fight.gateways.len(), gateways - 1, "又一个折跃门");
+    assert!(
+        level
+            .writes
+            .iter()
+            .any(|(_, state)| state.is(blocks::END_PORTAL)),
+        "出口门打开"
+    );
+    assert!(
+        level
+            .writes
+            .iter()
+            .any(|(_, state)| state.is(blocks::END_GATEWAY))
+    );
+    assert!(
+        !level
+            .writes
+            .iter()
+            .any(|(_, state)| state.is(blocks::DRAGON_EGG)),
+        "打死过的不再放龙蛋"
+    );
 }
 
 /// 重生中打掉一颗重生水晶：中止（重置柱顶水晶、重新激活出口门）；打掉别的水晶只重数。
