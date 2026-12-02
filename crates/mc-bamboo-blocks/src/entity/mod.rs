@@ -13,6 +13,7 @@ pub mod area_effect_cloud;
 pub mod arrow;
 pub mod boat;
 pub mod ctx;
+pub mod end_crystal;
 pub mod evoker_fangs;
 pub mod eye_of_ender;
 pub mod firework_rocket;
@@ -333,6 +334,10 @@ pub enum EntityKind {
     ///
     /// An eye of ender, vanilla `EyeOfEnder`.
     EyeOfEnder(Box<eye_of_ender::EyeOfEnder>),
+    /// 末影水晶，`EndCrystal`。
+    ///
+    /// An end crystal, vanilla `EndCrystal`.
+    EndCrystal(Box<end_crystal::EndCrystal>),
     /// 生物。状态很大，装箱存。
     ///
     /// A mob. Its state is large, so it is boxed.
@@ -413,6 +418,7 @@ impl EntityKind {
             Self::FireworkRocket(_) => mc_bamboo_data::registries::entity_type::FIREWORK_ROCKET,
             Self::FishingHook(_) => mc_bamboo_data::registries::entity_type::FISHING_BOBBER,
             Self::EyeOfEnder(_) => mc_bamboo_data::registries::entity_type::EYE_OF_ENDER,
+            Self::EndCrystal(_) => mc_bamboo_data::registries::entity_type::END_CRYSTAL,
             Self::Mob(mob) => mob.mob_type.entity_type(),
             Self::Minecart(cart) => cart.entity_type,
             Self::Boat(boat) => boat.entity_type,
@@ -769,6 +775,7 @@ impl Entity {
             EntityKind::FireworkRocket(_) => firework_rocket::tick(self, ctx),
             EntityKind::FishingHook(_) => fishing_hook::tick(self, ctx),
             EntityKind::EyeOfEnder(_) => eye_of_ender::tick(self, ctx),
+            EntityKind::EndCrystal(_) => end_crystal::tick(self, ctx),
             EntityKind::LeashKnot(_) => leash_knot::tick(self, ctx),
             EntityKind::Boat(_) => boat::tick(self, ctx),
             EntityKind::Painting(_) => hanging::tick_painting(self, ctx),

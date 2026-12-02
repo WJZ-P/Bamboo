@@ -526,6 +526,20 @@ impl Region {
         // 凋灵的实体 Boss 血条跟着搬走的实体走。
         // Wither entity boss bars follow the entities that move.
         let wither_boss_bars = self.wither_boss_bars.split_off(&moved_entities);
+        // 龙战跟着原点所在的区块走；两边分开的玩家先从血条上摘下来（remove 包写进他们自己的
+        // 链路，跟着链路走）。
+        // The dragon fight follows the chunk of its origin; players ending on
+        // the other side are taken off its bar first (the remove packet goes
+        // into their own link, which moves with them).
+        let dragon_fight = crate::dragon_fight::split_off(
+            self,
+            chunks,
+            if moves(IslandPart::Players) {
+                players
+            } else {
+                const { &BTreeSet::new() }
+            },
+        );
         lap("EntityTracking");
         let dirty = if moves(IslandPart::Dirty) {
             self.dirty.split_off(chunks)
@@ -657,6 +671,7 @@ impl Region {
             entities,
             entity_tracking,
             wither_boss_bars,
+            dragon_fight,
             redstone,
             tick: self.tick,
             view_distance: self.view_distance,
@@ -878,6 +893,7 @@ impl Region {
             entities,
             entity_tracking,
             wither_boss_bars,
+            dragon_fight,
             redstone,
             tick: _,
             view_distance: _,
@@ -960,6 +976,9 @@ impl Region {
         lap("merge Entities");
         self.entity_tracking.absorb(entity_tracking);
         self.wither_boss_bars.absorb(wither_boss_bars);
+        if self.dragon_fight.is_none() {
+            self.dragon_fight = dragon_fight;
+        }
         lap("merge EntityTracking");
         self.dirty.absorb(dirty);
         self.light_changes.extend(light_changes);

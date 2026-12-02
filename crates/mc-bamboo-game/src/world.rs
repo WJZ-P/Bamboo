@@ -537,6 +537,16 @@ pub(crate) struct Master {
     /// 每个维度一份：珍珠票挂在珍珠所在维度的宿主上。
     /// One per dimension: a pearl's ticket lives on its dimension's host.
     ender_pearl_tickets: PerDim<std::collections::BTreeMap<i32, (ChunkPos, i32)>>,
+    /// 末地的龙战在没有岛拥有末地 (0, 0) 区块时由主控存着（见 `world/dragon_fight.rs`）；
+    /// 落到岛上时这里是 `None`。
+    ///
+    /// The end's dragon fight while no island owns the end's chunk (0, 0);
+    /// `None` while an island holds it.
+    pub(crate) dragon_fight: Option<Box<crate::dragon_fight::DragonFight>>,
+    /// 末地的 `DRAGON` 票现在挂着没有。
+    ///
+    /// Whether the end's `DRAGON` ticket is placed.
+    pub(crate) dragon_ticket: bool,
     /// 每名玩家上一次跨区块的方向（只取符号）。需求快照里方向未知时退化为纯距离。
     player_directions: std::collections::BTreeMap<PlayerId, (i32, i32)>,
     /// 上次喂给每个维度的 Director 的需求快照，位置或方向变了才重算。
@@ -964,6 +974,8 @@ impl World {
                 dim_transits: transits::Transits::default(),
                 ticket_centers: std::collections::BTreeMap::new(),
                 ender_pearl_tickets: PerDim::default(),
+                dragon_fight: Some(dragon_fight::startup_fight(save.as_ref(), world_gen.seed)),
+                dragon_ticket: false,
                 player_directions: std::collections::BTreeMap::new(),
                 player_demand: PerDim::default(),
                 director_tick: 0,
@@ -1404,6 +1416,10 @@ impl World {
         if changed {
             self.publish_player_demand();
         }
+        // 末地的龙战落到拥有 (0, 0) 区块的岛上，按它的意思挂 `DRAGON` 票。
+        // The end's dragon fight goes to the island owning chunk (0, 0); its
+        // `DRAGON` ticket follows.
+        self.sync_dragon_fight();
     }
 
     /// 玩家票的操作交给维度 `dim` 的宿主，票中心已经由调用方记好。
@@ -3606,6 +3622,7 @@ impl World {
         }
         self.save_all_players();
         let raid_tables = self.raid_tables();
+        self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
             save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())
@@ -4630,6 +4647,7 @@ impl World {
         }
         self.save_all_players();
         let raid_tables = self.raid_tables();
+        self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
             save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())
@@ -4699,6 +4717,7 @@ impl World {
             host.set_saves_enabled(true);
         }
         let raid_tables = self.raid_tables();
+        self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
             save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())
@@ -4951,6 +4970,10 @@ fn run_island_world(
         region.profiler.lap(Phase::BlockEntities);
         return;
     }
+    // `ServerLevel.tick`：龙战在方块事件之后、实体之前（只有持有它的末地岛有）。
+    // `ServerLevel.tick`: the dragon fight after block events and before
+    // entities (only the end island holding it has one).
+    crate::dragon_fight::tick_island(region);
     let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
     crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     let activations = interaction::run_entity_ticks(entity_threads, region, entity_pool);
@@ -5356,6 +5379,9 @@ mod dimension_gen_tests;
 mod dimension_tests;
 #[path = "world/dimensions.rs"]
 mod dimensions;
+mod dragon_fight;
+#[cfg(test)]
+mod dragon_fight_tests;
 #[cfg(test)]
 #[path = "world/entity_phase_bench.rs"]
 mod entity_phase_bench;

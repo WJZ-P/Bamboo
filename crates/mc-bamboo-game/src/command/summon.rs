@@ -114,6 +114,7 @@ fn summon(
             | "minecraft:area_effect_cloud"
             | "minecraft:small_fireball"
             | "minecraft:fireball"
+            | "minecraft:end_crystal"
     ) {
         return summon_archived(region, id, &entity, position, nbt);
     }

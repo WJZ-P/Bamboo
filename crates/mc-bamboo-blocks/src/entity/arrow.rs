@@ -897,7 +897,7 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
             && (matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
                 || matches!(
                     &other.kind,
-                    KindPublic::Painting(_) | KindPublic::ItemFrame(_)
+                    KindPublic::Painting(_) | KindPublic::ItemFrame(_) | KindPublic::EndCrystal(_)
                 ))
         {
             consider(other.uid, other.position, other.bounding_box(), false);
@@ -1256,6 +1256,15 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         && world
             .entity(hit.uid)
             .is_some_and(|e| matches!(e.kind, EntityKind::Painting(_) | EntityKind::ItemFrame(_)));
+    // 末影水晶：`hurtServer` 挨打就炸（`World::hurt_mob` 转给它）；不是活体，击退、药水效果和
+    // `KILLED_BY_ARROW` 都在官方的 `instanceof LivingEntity` 分支里，跳过。
+    // An end crystal explodes when hurt (`World::hurt_mob` forwards it); it is
+    // no living entity, so knockback, effects and `KILLED_BY_ARROW` (inside
+    // vanilla's `instanceof LivingEntity` branch) are skipped.
+    let is_crystal = !hit.player
+        && world
+            .entity(hit.uid)
+            .is_some_and(|e| matches!(e.kind, EntityKind::EndCrystal(_)));
     let accepted = if hit.player {
         world.hurt_player_from_mob(hit.uid, source, damage as f32, owner.as_ref())
     } else if is_hanging {
@@ -1270,7 +1279,13 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
     } else {
         hurt_mob(world, hit.uid, source, damage as f32)
     };
-    if accepted {
+    if accepted && is_crystal {
+        play_hit_sound(me, world);
+        if arrow_pierces(me) {
+            return true;
+        }
+        me.removed = true;
+    } else if accepted {
         play_hit_sound(me, world);
         // 官方 `LivingEntity` 目标上的 `doKnockback` 和 `doPostHurtEffects` 都在
         // 受伤成功之后；玩家目标只做药水效果（玩家击退不走实体推力）。

@@ -818,6 +818,13 @@ impl Report {
                 BlockState(case.state as u32),
             ),
             "tnt" => world.spawn_tnt(BlockPos::new(case.x, case.y, case.z), None),
+            "crystal" => {
+                world.spawn_entity(mc_bamboo_blocks::entity::end_crystal::entity(Vec3::new(
+                    f64::from(case.x) + 0.5,
+                    f64::from(case.y),
+                    f64::from(case.z) + 0.5,
+                )))
+            }
             "item" => {
                 if !case.bundle_contents.is_empty() {
                     let templates: Vec<ItemStackTemplate> = case
@@ -913,6 +920,17 @@ impl Report {
         let mut slots = case.player.as_ref().map(player_slots);
         self.compare_step(&case.name, 0, &mut world, None, &case.steps[0], &hoppers);
         self.compare_piston_shape(&case.name, &world, case);
+        if case.kind == "crystal" {
+            // 第一刻之前挨一下没有来源实体的伤害（官方 `damageSources().generic()`）。
+            // Hurt before the first tick by a source without an entity.
+            mc_bamboo_blocks::entity::end_crystal::hurt(
+                &mut world,
+                id,
+                &mc_bamboo_blocks::entity::mob::DamageSource::environment(
+                    mc_bamboo_blocks::entity::mob::DamageKind::Generic,
+                ),
+            );
+        }
         if let Some(slots) = slots.as_deref() {
             self.compare_inventory(&case.name, 0, slots, &case.steps[0].inventory);
         }
@@ -2314,6 +2332,7 @@ fn snap_of(entity: Entity) -> OfficialEntity {
             -1,
         ),
         EntityKind::EyeOfEnder(_) => ("eye_of_ender".to_owned(), -1, -1, -1, 0, -1, -1, -1),
+        EntityKind::EndCrystal(_) => ("end_crystal".to_owned(), -1, -1, -1, 0, -1, -1, -1),
     };
     OfficialEntity {
         kind,

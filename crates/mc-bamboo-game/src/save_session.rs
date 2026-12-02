@@ -95,6 +95,20 @@ pub struct SaveSession {
     /// The nether's and end's `raids.dat` read at start-up (indexed by
     /// `DimId::index() - 1`), written back as is while the dimension has no island.
     elsewhere_raids: [mc_bamboo_blocks::entity::raid::Raids; 2],
+    /// 末地 `data/minecraft/ender_dragon_fight.dat` 的 `data`：开服时读到的那份，存盘前由世界线程
+    /// 换成当前的龙战（`World::stage_dragon_fight_save`）。
+    ///
+    /// The `data` of the end's `ender_dragon_fight.dat`: as read at start-up,
+    /// replaced with the live fight before each save.
+    dragon_fight: Option<Tag>,
+}
+
+/// 末地的 `ender_dragon_fight.dat`（`EnderDragonFight.TYPE`，id `minecraft:ender_dragon_fight`）。
+///
+/// The end's `ender_dragon_fight.dat`.
+fn dragon_fight_dat(dir: &WorldDir) -> PathBuf {
+    dir.dimension_data_dir(DimId::End)
+        .join("ender_dragon_fight.dat")
 }
 
 /// 开服时读回所有 `data/<命名空间>/command_storage.dat`。
@@ -254,6 +268,7 @@ impl SaveSession {
                 .map(|tag| mc_bamboo_blocks::entity::raid::Raids::from_tag(&tag))
                 .unwrap_or_default()
         });
+        let dragon_fight = read_saved_data_at(&dragon_fight_dat(&dir));
         let loaded_level = matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback);
         // 世界生成设置（种子 + 维度生成器）存在 `data/` 里；有存档就以存档为准，
         // 这样空 `level-seed` 的随机种子在重启后仍指向同一个世界（官方行为）。
@@ -297,9 +312,24 @@ impl SaveSession {
                 world_gen: crate::world_options::WorldGenConfig::default(),
                 unmodelled_game_rules,
                 elsewhere_raids,
+                dragon_fight,
             },
             loaded.source,
         ))
+    }
+
+    /// 开服时读到的 `ender_dragon_fight.dat` 的 `data`（没有或读坏了是 `None`）。
+    ///
+    /// The `data` of `ender_dragon_fight.dat` read at start-up.
+    pub(crate) fn dragon_fight_tag(&self) -> Option<&Tag> {
+        self.dragon_fight.as_ref()
+    }
+
+    /// 存盘前换上当前的龙战。
+    ///
+    /// Replace the fight with the live one before a save.
+    pub(crate) fn set_dragon_fight(&mut self, tag: Tag) {
+        self.dragon_fight = Some(tag);
     }
 
     /// 启动时从存档读到的世界生成参数；没有就是 `None`，调用方用配置。
@@ -524,6 +554,19 @@ impl SaveSession {
                     global.forced_in(dim),
                 ))?,
             });
+            // 末地的 `SavedDataStorage` 开服时 `computeIfAbsent(EnderDragonFight.TYPE)` 并 `init`
+            // 标脏，所以第一次存盘就写这一份。
+            // The end's storage creates and `init`s the fight at start-up
+            // (dirty), so the first save writes it.
+            if dim == DimId::End
+                && let Some(tag) = &self.dragon_fight
+            {
+                files.push(EncodedFile {
+                    path: dragon_fight_dat(&self.dir),
+                    backup: None,
+                    bytes: encode_saved_data(tag)?,
+                });
+            }
         }
         // 官方 `CommandStorage.Container.CODEC`：每个命名空间一份
         // `data/<ns>/command_storage.dat`，`set()` 标脏，官方只在

@@ -145,6 +145,13 @@ impl World<'_> {
         } else {
             hurt_living_by_explosion(self, Some(&source), damage, center, radius)
         };
+        crate::entity::end_crystal::hurt_by_explosion(
+            self,
+            center,
+            radius,
+            Some(source.uid),
+            &damage,
+        );
         self.interact_with_blocks(&mut broken, None);
         self.push_effect(Effect::Explode {
             center,
@@ -407,6 +414,13 @@ impl World<'_> {
             true,
         );
         let hit_players = hurt_living_by_explosion(self, Some(source), damage, center, radius);
+        crate::entity::end_crystal::hurt_by_explosion(
+            self,
+            center,
+            radius,
+            Some(source.uid),
+            &damage,
+        );
         let interacts = rules.mob_griefing;
         if interacts {
             let decay = rules.mob_explosion_drop_decay.then_some(radius);
@@ -462,12 +476,53 @@ impl World<'_> {
         let mut damage = DamageSource::environment(DamageKind::BadRespawnPoint);
         damage.position = Some(center);
         let hit_players = hurt_living_by_explosion(self, None, damage, center, 5.0);
+        crate::entity::end_crystal::hurt_by_explosion(self, center, 5.0, None, &damage);
         let decay = rules.block_explosion_drop_decay.then_some(5.0);
         self.interact_with_blocks(&mut broken, decay);
         self.create_fire(&broken);
         self.push_effect(Effect::Explode {
             center,
             radius: 5.0,
+            block_count,
+            hit_players,
+            is_small: false,
+            play_sound: true,
+        });
+    }
+
+    /// `EndCrystal.hurtServer` 的 `level.explode(this, damage, null, x, y, z, 6, false, BLOCK)`：
+    /// `BLOCK` 交互不看 `mobGriefing`，掉落带不带衰减看 `blockExplosionDropDecay`；不放火。
+    /// 水晶不跑 `baseTick`，`isInWater()` 恒假，挂画和展示框总是挨炸。
+    ///
+    /// The crystal's `BLOCK` explosion: power 6, no fire; `mobGriefing` is not
+    /// consulted, `blockExplosionDropDecay` picks decayed drops. A crystal never
+    /// runs `baseTick`, so it is never in water and hanging entities are hit.
+    pub(crate) fn explode_end_crystal(
+        &mut self,
+        source: &EntityPublic,
+        center: Vec3,
+        mut damage: DamageSource,
+    ) {
+        let radius = crate::entity::end_crystal::EXPLOSION_POWER;
+        let rules = self.block_game_rules();
+        let mut broken = self.calculate_exploded_positions(center, radius, None, None);
+        let block_count = broken.len() as i32;
+        crate::entity::item::hurt_items_by_explosion(self, center, radius);
+        crate::entity::hanging::hurt_hanging_by_explosion(self, center, radius, false, false);
+        damage.position = Some(center);
+        let hit_players = hurt_living_by_explosion(self, Some(source), damage, center, radius);
+        crate::entity::end_crystal::hurt_by_explosion(
+            self,
+            center,
+            radius,
+            Some(source.uid),
+            &damage,
+        );
+        let decay = rules.block_explosion_drop_decay.then_some(radius);
+        self.interact_with_blocks(&mut broken, decay);
+        self.push_effect(Effect::Explode {
+            center,
+            radius,
             block_count,
             hit_players,
             is_small: false,

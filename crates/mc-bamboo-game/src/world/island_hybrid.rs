@@ -1247,6 +1247,7 @@ impl World {
         // Autosave like official autoSave: enqueue only, never join or block.
         self.save_all_players();
         let raid_tables = self.raid_tables();
+        self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
             save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())

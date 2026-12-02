@@ -90,6 +90,11 @@ pub(crate) fn with_mob<R>(
 
 fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: ThrottlePlan) {
     timing::span!(Other);
+    // 龙战第 1 期：活着的末影龙是不动的占位，见 `ender_dragon::tick_placeholder`。
+    // Dragon fight phase 1: a living ender dragon is a still placeholder.
+    if super::ender_dragon::tick_placeholder(me, mob) {
+        return;
+    }
     // `Shulker.getDeltaMovement()` 恒为 0：别人塞进来的速度（爆炸、风弹）一概不算。
     // `Shulker.getDeltaMovement()` is always zero: velocity pushed in by others
     // (explosions, wind charges) never counts.
@@ -483,6 +488,11 @@ pub(crate) fn is_alive(me: &Entity, mob: &Mob) -> bool {
 
 /// `Mob.checkDespawn`。牛不会被远离玩家删掉，但最近的玩家决定 `noActionTime` 归不归零。
 pub(crate) fn check_despawn(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    // `EnderDragon.checkDespawn` 覆写成空：和平难度也不丢。
+    // `EnderDragon.checkDespawn` is empty: not even peaceful discards it.
+    if mob.mob_type == super::MobType::EnderDragon {
+        return;
+    }
     // 和平难度 + `!isAllowedInPeaceful()` 直接丢弃，且不再取随机数。
     if ctx.blocks().difficulty() == 0 && !mob.mob_type.allowed_in_peaceful() {
         me.discard();
@@ -755,6 +765,8 @@ fn can_use_portal(me: &Entity, mob: &Mob) -> bool {
         && is_alive(me, mob)
         && !is_sleeping_for_push(mob)
         && mob.mob_type != super::MobType::Wither
+        // `EnderDragon.canUsePortal` 恒假。 / `EnderDragon.canUsePortal` is always false.
+        && mob.mob_type != super::MobType::EnderDragon
         && !(mob.mob_type == super::MobType::Creaking && super::creaking::is_heart_bound(mob))
 }
 
@@ -3889,6 +3901,15 @@ pub(crate) fn hurt_server(
     source: DamageSource,
     amount: f32,
 ) -> bool {
+    // 龙战第 1 期的占位龙不受伤：官方 `EnderDragon.hurtServer` 打在身体分体上，只认玩家
+    // 造成的或 `#always_hurts_ender_dragons` 的伤害，非头部只算四分之一，致命一击进 `DYING`
+    // 阶段而不是死，这些和分体一起是第 2 期。
+    // The phase 1 placeholder dragon takes no damage: vanilla routes it
+    // through the body part with player-only damage, quartered off the head
+    // and a `DYING` phase instead of death, all phase 2.
+    if mob.mob_type == super::MobType::EnderDragon {
+        return false;
+    }
     // `Creaking.hurtServer`：绑定心的嘎枝不掉血，改由心放树脂和连线效果。
     if mob.mob_type == super::MobType::Creaking
         && let Some(home) = super::creaking::hurt_server(me, mob, &source)

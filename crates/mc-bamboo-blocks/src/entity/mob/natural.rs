@@ -990,6 +990,8 @@ pub(super) fn check_spawn_rules(
         // 凋灵只由头颅图案召唤，不在群系刷怪表里。
         // The wither is only summoned by the skull pattern, not a biome spawn table.
         MobType::Wither => true,
+        // 末影龙只由龙战和命令生成。 / The ender dragon only comes from the fight or commands.
+        MobType::EnderDragon => true,
         // `Monster.checkAnyLightMonsterSpawnRules`：不看亮度，只看脚下。烈焰人只在下界要塞的
         // 刷怪覆盖和刷怪笼里出现；维度接上之前不进任何自然刷怪表。
         // `Monster.checkAnyLightMonsterSpawnRules`: no light test, only the footing. Blazes

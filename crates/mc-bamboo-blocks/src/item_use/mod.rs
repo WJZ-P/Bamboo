@@ -26,6 +26,7 @@ mod bone_meal;
 pub(crate) mod bottle;
 pub(crate) use bone_meal::{grow_crop, grow_water_plant};
 mod debug_stick;
+mod end_crystal;
 mod ender_eye;
 pub(crate) mod firework;
 mod hanging;
@@ -61,6 +62,9 @@ pub(crate) fn use_on(world: &mut World, item: &Item, ctx: &UseContext) -> Intera
         ItemKind::BoneMeal => bone_meal::use_on(world, ctx),
         _ if ctx.item == items::FIREWORK_ROCKET => firework::use_on(world, ctx),
         _ if ctx.item == items::LEAD => lead::use_on(world, ctx),
+        // `EndCrystalItem.useOn`：黑曜石或基岩上面放一颗水晶。
+        // `EndCrystalItem.useOn`: a crystal on top of obsidian or bedrock.
+        _ if ctx.item == items::END_CRYSTAL => end_crystal::use_on(world, ctx),
         // `ArmorStandItem.useOn`：位置取整、朝向取整到 45°，应用物品上的实体数据。
         // `ArmorStandItem.useOn`: snapped position, 45° facing and the item's entity data.
         _ if ctx.item == items::ARMOR_STAND => armor_stand::use_on(world, ctx),

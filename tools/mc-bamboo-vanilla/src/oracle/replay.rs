@@ -1423,6 +1423,8 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             Effect::Firework { .. } => None,
             Effect::BoatBubbleEvent { .. }
             | Effect::RunMinecartCommand(_)
+            | Effect::EndCrystalDestroyed { .. }
+            | Effect::EnderDragonKilled { .. }
             | Effect::NetherPortalTransit { .. }
             | Effect::EndPortalTransit { .. }
             | Effect::EntityEvent { .. }
@@ -1572,6 +1574,8 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::Firework { .. }
             | Effect::BoatBubbleEvent { .. }
             | Effect::RunMinecartCommand(_)
+            | Effect::EndCrystalDestroyed { .. }
+            | Effect::EnderDragonKilled { .. }
             | Effect::NetherPortalTransit { .. }
             | Effect::EndPortalTransit { .. }
             | Effect::FallingBlockData { .. }

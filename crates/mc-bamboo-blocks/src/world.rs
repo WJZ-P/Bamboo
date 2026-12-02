@@ -4420,6 +4420,12 @@ impl<'a> World<'a> {
         let Some(mut entity) = self.level.take_entity(id) else {
             return false;
         };
+        // 末影水晶不是生物：`EndCrystal.hurtServer` 不看伤害多少，挨打就炸（见 `end_crystal`）。
+        // An end crystal is no mob: `EndCrystal.hurtServer` ignores the amount.
+        if matches!(entity.kind, crate::entity::EntityKind::EndCrystal(_)) {
+            self.level.put_entity(entity);
+            return crate::entity::end_crystal::hurt(self, id, &source);
+        }
         if source.attacker_is_player
             && let Some(uid) = source.attacker
             && let Some(player) = self.level.player_mob_attack(uid)
@@ -6043,6 +6049,8 @@ mod tests {
                 | Effect::VibrationParticle { .. }
                 | Effect::Firework { .. }
                 | Effect::RunMinecartCommand(_)
+                | Effect::EndCrystalDestroyed { .. }
+                | Effect::EnderDragonKilled { .. }
                 | Effect::NetherPortalTransit { .. }
                 | Effect::EndPortalTransit { .. }
                 | Effect::FallingBlockData { .. }

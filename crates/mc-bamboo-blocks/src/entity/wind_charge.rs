@@ -284,7 +284,12 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
         if other.removed || matches!(other.kind, KindPublic::WindCharge(_)) {
             return;
         }
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0) {
+        // 末影水晶也能打中：`hurt_mob` 把它转给 `end_crystal::hurt`，先炸水晶再起风爆。
+        // End crystals are hit too: `hurt_mob` hands them to `end_crystal::hurt`,
+        // so the crystal explodes before the wind burst.
+        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+            || matches!(other.kind, KindPublic::EndCrystal(_))
+        {
             consider(other.uid, other.bounding_box(), false);
         }
     });

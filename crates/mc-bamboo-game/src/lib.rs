@@ -63,6 +63,8 @@ pub mod diagnostics;
 mod dimension_change;
 mod director_host;
 mod director_thread;
+#[doc(hidden)]
+pub mod dragon_fight;
 mod drops;
 mod durability;
 mod end_portal;

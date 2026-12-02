@@ -3044,6 +3044,24 @@ pub struct KillingBlow {
 pub enum Effect {
     /// 激活铁轨要求游戏层执行矿车命令。 / An activator rail requests a cart command.
     RunMinecartCommand(crate::entity::minecart::CommandActivation),
+    /// 末地的一颗末影水晶被打掉（`EndCrystal.onDestroyedBy` → `EnderDragonFight.onCrystalDestroyed`），
+    /// 游戏层交给持有龙战的岛。`pos` 是水晶的 `blockPosition()`。
+    ///
+    /// An end crystal in the end was destroyed; the game layer hands it to the
+    /// island holding the dragon fight. `pos` is its `blockPosition()`.
+    EndCrystalDestroyed {
+        uid: crate::entity::EntityUid,
+        uuid: [u8; 16],
+        pos: BlockPos,
+    },
+    /// 一条末影龙被 `/kill`（`EnderDragon.kill`）：游戏层交给持有龙战的岛，
+    /// `updateDragon`（血条进度取 `progress` = 生命 / 最大生命）再 `setDragonKilled`，
+    /// 两步都只认这一场的龙。
+    ///
+    /// An ender dragon was killed by `EnderDragon.kill`; the island holding the
+    /// fight runs `updateDragon` (bar progress `progress`) and
+    /// `setDragonKilled`, both only for the fight's own dragon.
+    EnderDragonKilled { uuid: [u8; 16], progress: f32 },
     /// 实体在下界传送门里的计时到了（`Entity.handlePortal`）：游戏层解析目的地，把它送去
     /// 另一个维度。`entry` 是它碰到的那格传送门。
     ///

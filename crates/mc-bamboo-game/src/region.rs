@@ -377,6 +377,13 @@ pub(crate) struct Region {
     /// Entity boss bars for withers (`ServerBossEvent`): each bar remembers the
     /// players that got the add packet, the last progress and the bar UUID.
     pub(crate) wither_boss_bars: crate::wither_boss::WitherBossBars,
+    /// 末地的龙战（`ServerLevel.dragonFight`）：拥有末地 (0, 0) 区块的岛持有，拆合时跟着这个区块走，
+    /// 别的岛和别的维度是 `None`。主控在每刻开头对账（`world/dragon_fight.rs`）。
+    ///
+    /// The end's dragon fight: held by the island owning the end's chunk
+    /// (0, 0), moving with that chunk on splits and merges; `None` elsewhere.
+    /// The master reconciles it at the start of each tick.
+    pub(crate) dragon_fight: Option<Box<crate::dragon_fight::DragonFight>>,
     /// 比较器的输出、书架最近动的格子、红石火把最近的开关，还有讲台的页码。
     ///
     /// Comparator output, bookshelf slots, redstone-torch toggles, and lectern pages.
@@ -606,6 +613,7 @@ impl Region {
             entities: Entities::default(),
             entity_tracking: EntityTracking::default(),
             wither_boss_bars: Default::default(),
+            dragon_fight: None,
             redstone: RedstoneMemory::default(),
             tick: RegionTick::default(),
             view_distance,

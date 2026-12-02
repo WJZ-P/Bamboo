@@ -848,6 +848,8 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::RespawnAnchorSetSpawn { .. } => 50,
         Effect::NetherPortalTransit { .. } => 51,
         Effect::EndPortalTransit { .. } => 58,
+        Effect::EndCrystalDestroyed { .. } => 52,
+        Effect::EnderDragonKilled { .. } => 53,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1193,6 +1195,15 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EntityEvent { entity, event } => {
             entity.hash(&mut hasher);
             event.hash(&mut hasher);
+        }
+        Effect::EndCrystalDestroyed { uid, uuid, pos } => {
+            uid.hash(&mut hasher);
+            uuid.hash(&mut hasher);
+            pos.hash(&mut hasher);
+        }
+        Effect::EnderDragonKilled { uuid, progress } => {
+            uuid.hash(&mut hasher);
+            progress.to_bits().hash(&mut hasher);
         }
         Effect::NetherPortalTransit { entity, entry } => {
             entity.hash(&mut hasher);
