@@ -188,10 +188,17 @@ pub(crate) enum Phase {
     Flush,
     /// tick 末尾的关服检查、名单变更发布等零碎工作。
     TickTail,
+    /// 分离驱动下岛在自己的 tick 线程上做本岛玩家的入站请求（`world/island_inbound.rs`）。
+    /// 和主控的 `Inbox` 分开记，主控那一段才看得出变短了多少。
+    ///
+    /// Under the detached drive, an island's own run of its players' inbound
+    /// requests on its tick thread (`world/island_inbound.rs`). Kept apart from
+    /// the master's `Inbox` so the master's share stays visible.
+    IslandInbox,
 }
 
 impl Phase {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Inbox,
         Self::Delivery,
         Self::LightUpdates,
@@ -211,6 +218,7 @@ impl Phase {
         Self::ChunkSending,
         Self::Flush,
         Self::TickTail,
+        Self::IslandInbox,
     ];
 
     /// 按判别值取回阶段（`ALL` 和声明顺序一致）。
@@ -241,6 +249,7 @@ impl Phase {
             Self::ChunkSending => "chunk_sending",
             Self::Flush => "flush",
             Self::TickTail => "tick_tail",
+            Self::IslandInbox => "island_inbox",
         }
     }
 }
@@ -486,12 +495,19 @@ pub(crate) enum Metric {
     /// Director-thread exclusive handoff: how long the world thread waited to
     /// recall the host (microseconds, one sample per recall).
     DirectorRecallWaitUs,
+    /// 主控这一刻处理入站消息花的时间（`World::process_inbox`，不含同属收包阶段的压测钩子、
+    /// 挂票）。分离驱动下交给岛的请求不在这里。
+    ///
+    /// The master's time on inbound messages this tick (`World::process_inbox`,
+    /// without the bench hooks and tickets that share the inbound phase).
+    /// Requests handed to islands under the detached drive are not in it.
+    InboxMessages,
     /// 因为落后太多而放弃追赶的次数，只有累计值，没有直方图。
     SkippedCatchUps,
 }
 
 impl Metric {
-    const ALL: [Self; 46] = [
+    const ALL: [Self; 47] = [
         Self::TickTotal,
         Self::TickStartLateness,
         Self::TickIntervalDeviation,
@@ -538,6 +554,7 @@ impl Metric {
         Self::IslandQueueWait,
         Self::IslandDroppedTicks,
         Self::DirectorRecallWaitUs,
+        Self::InboxMessages,
     ];
 
     fn name(self) -> &'static str {
@@ -586,6 +603,7 @@ impl Metric {
             Self::IslandFallbackEffect => "island_fallback_effect",
             Self::IslandFallbackExecute => "island_fallback_execute",
             Self::IslandQueueWait => "island_queue_wait",
+            Self::InboxMessages => "inbox_messages",
             Self::IslandDroppedTicks => "island_dropped_ticks",
             Self::DirectorRecallWaitUs => "director_recall_wait_us",
             Self::SkippedCatchUps => "skipped_catch_ups",
@@ -638,7 +656,8 @@ impl Metric {
             | Self::IslandUnify
             | Self::IslandDivide
             | Self::IslandWorldCommand
-            | Self::IslandQueueWait => "ms",
+            | Self::IslandQueueWait
+            | Self::InboxMessages => "ms",
         }
     }
 
@@ -657,6 +676,7 @@ impl Metric {
                 | Self::IslandDivide
                 | Self::IslandWorldCommand
                 | Self::IslandQueueWait
+                | Self::InboxMessages
         )
     }
 }

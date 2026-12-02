@@ -1,18 +1,11 @@
 //! 下界生物的 `SpawnPlacements` 登记和各自的 `checkXxxSpawnRules`，写成不读世界的纯函数。
 //!
-//! 下界群系的自然刷怪表（`gameplay/natural_mob_spawns`）和下界要塞的 `spawn_overrides`
-//! 要等维度骨架接上以后才生效；这里先把每种生物自己的规则照字节码做好、单测钉住，
-//! 主世界里 `/summon` 和刷怪笼用到的部分已经从 [`super::natural`] 调过来。
-//! 怪物的光照判断按维度的 `MonsterSettings` 取参数（[`MonsterSpawnLight`]），主世界、
-//! 下界、末地三份常量和 `DimensionTypes.bootstrap` 一致。
+//! 自然刷怪和刷怪笼经由 [`super::natural`] 调用这里的规则。光照判断使用当前维度的
+//! `MonsterSettings`（[`MonsterSpawnLight`]）。
 //!
-//! The `SpawnPlacements` registrations and `checkXxxSpawnRules` of the nether mobs as pure
-//! functions that read no world. The nether biome spawn tables and the fortress
-//! `spawn_overrides` only take effect once the dimension skeleton lands; each mob's own rule
-//! is ported from the bytecode and pinned by unit tests now, and [`super::natural`] already
-//! calls the parts the overworld needs. The monster light test takes its parameters from the
-//! dimension's `MonsterSettings` ([`MonsterSpawnLight`]); the three constants match
-//! `DimensionTypes.bootstrap`.
+//! Pure spawn placements and predicates for Nether mobs. Natural spawning and spawners
+//! call these through [`super::natural`]. The light test uses the current dimension's
+//! `MonsterSettings` ([`MonsterSpawnLight`]).
 
 use super::MobType;
 use crate::random::RandomSource;
@@ -144,10 +137,9 @@ impl MonsterSpawnLight {
         block_light_limit: 0,
     };
 
-    /// 从维度事实表里的 `MonsterSettings` 取，等维度接进刷怪时用它代替上面的常数。
+    /// 从维度事实表读取 `MonsterSettings`。
     ///
-    /// Read from the `MonsterSettings` of a dimension fact table; the spawner switches
-    /// to this instead of the constants above once dimensions reach spawning.
+    /// Read `MonsterSettings` from the dimension fact table.
     pub const fn of(facts: &mc_bamboo_data::dimension::DimensionFacts) -> Self {
         let light_test = match facts.monster_spawn_light {
             mc_bamboo_data::dimension::LightTest::Constant(value) => LightTest::Constant(value),

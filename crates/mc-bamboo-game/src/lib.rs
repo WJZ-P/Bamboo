@@ -231,6 +231,11 @@ pub use lectern::{LecternReplay, LecternSnapshot};
 pub use loot_stacks::loot_stack;
 pub use menu::replay::{Replay, ReplayShape, ReplayWorld, Snapshot};
 pub use menu::station::PlacePacket;
+#[cfg(feature = "oracle-samples")]
+pub use natural_spawn::replay::{
+    DimensionSpawnScene, NaturalSpawnSample, PortalSpawnScene, SpawnedMob, replay_dimension_spawns,
+    replay_portal_spawn,
+};
 pub use natural_spawn::spawning_chunk_candidates;
 pub use outgoing::{Outgoing, Segment, SharedFrames};
 pub use player_move::{

@@ -133,6 +133,12 @@ fn view_difference(previous: Option<ChunkView>, next: ChunkView) -> (Vec<ChunkPo
 pub(crate) struct PlayerChunkSender {
     /// 值为进入待发送集合的墙上时刻，用来算区块延迟。
     pending: BTreeMap<ChunkPos, Instant>,
+    /// `pending` 每变一次加一。实体配对拿它判断「已发区块」变没变（见
+    /// [`ChunkTracker::pairing_state`]）。
+    ///
+    /// Bumped on every change to `pending`; entity pairing uses it to tell
+    /// whether the sent chunks changed (see [`ChunkTracker::pairing_state`]).
+    changes: u64,
     now: Instant,
     desired_chunks_per_tick: f32,
     batch_quota: f32,
@@ -144,6 +150,7 @@ impl Default for PlayerChunkSender {
     fn default() -> Self {
         Self {
             pending: BTreeMap::new(),
+            changes: 0,
             now: Instant::now(),
             desired_chunks_per_tick: START_CHUNKS_PER_TICK,
             batch_quota: 0.0,
@@ -160,12 +167,22 @@ impl PlayerChunkSender {
     }
 
     fn mark_pending(&mut self, pos: ChunkPos) {
+        self.changes += 1;
         self.pending.entry(pos).or_insert(self.now);
     }
 
     /// 这个区块离开了视图，返回客户端是否已经有它，有的话要发 `forget_level_chunk`。
     fn drop_chunk(&mut self, pos: ChunkPos) -> bool {
+        self.changes += 1;
         self.pending.remove(&pos).is_none()
+    }
+
+    /// 清空待发区块。
+    ///
+    /// Clear the pending chunks.
+    fn clear_pending(&mut self) {
+        self.changes += 1;
+        self.pending.clear();
     }
 
     fn is_pending(&self, pos: ChunkPos) -> bool {
@@ -271,6 +288,7 @@ impl PlayerChunkSender {
         for pos in &nearest {
             self.pending.remove(pos);
         }
+        self.changes += 1;
         nearest
     }
 }
@@ -525,8 +543,18 @@ impl ChunkTracker {
     /// view so callers can remove it from `ChunkObservers` and `ChunkCache`.
     /// The sending pace belongs to the connection and stays.
     pub(crate) fn forget_level(&mut self) -> Option<ChunkView> {
-        self.sender.pending.clear();
+        self.sender.clear_pending();
         self.view.take()
+    }
+
+    /// [`Self::is_chunk_tracked`] 的全部输入：视图和 `pending` 的变动计数。两刻之间它没变，
+    /// 这名玩家对任何区块的判定就都没变。
+    ///
+    /// Every input of [`Self::is_chunk_tracked`]: the view and the change count
+    /// of `pending`. When it is unchanged between two ticks, the answer for
+    /// every chunk is too.
+    pub(crate) fn pairing_state(&self) -> (Option<ChunkView>, u64) {
+        (self.view, self.sender.changes)
     }
 
     /// 当前跟踪范围；还没有视图时是 `None`。
@@ -1362,7 +1390,7 @@ mod tests {
     fn sent_chunks_are_forgotten_after_the_center_moved() {
         let (mut tracker, mut links, recorder) = tracker_with_links();
         apply_view_only(&mut tracker, PLAYER, view(0, 0, 2), &mut links);
-        tracker.sender.pending.clear();
+        tracker.sender.clear_pending();
         links.flush();
         recorder.take_ids();
 
@@ -1622,7 +1650,7 @@ mod tests {
         region.tick_levels.mark_ready_for_test(ORIGIN);
         region.tick_levels.mark_ready_for_test(chunk(1, 0));
         let player = region.players.get_mut(&client.id).expect("玩家在");
-        player.chunks.sender.pending.clear();
+        player.chunks.sender.clear_pending();
         player.chunks.sender.batch_quota = 64.0;
         player.chunks.sender.unacknowledged_batches = 0;
         player.chunks.sender.mark_pending(ORIGIN);
@@ -1713,7 +1741,7 @@ mod tests {
     fn border_chunks_have_an_untracked_neighbour() {
         let (mut tracker, mut links, _recorder) = tracker_with_links();
         apply_view_only(&mut tracker, PLAYER, view(0, 0, 2), &mut links);
-        tracker.sender.pending.clear();
+        tracker.sender.clear_pending();
 
         assert!(!tracker.is_chunk_on_tracked_border(ORIGIN));
         assert!(tracker.is_chunk_on_tracked_border(chunk(3, 0)));

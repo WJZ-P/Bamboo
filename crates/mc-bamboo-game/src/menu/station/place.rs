@@ -678,15 +678,12 @@ fn place_on_station(
     }
     pull_machine(region, station);
     station.set_limited(limited);
-    let borrow_maps = station.kind == Kind::Crafting && station.in_world;
-    if borrow_maps {
-        let store = std::sync::Arc::make_mut(&mut region.global.maps);
-        station.world_maps = Some(std::mem::take(store));
-    }
+    // 不借地图存档：摆好之后带着配方提示查结果，提示的配方是配方书里的（不读地图比例）；
+    // 只读地图的特殊配方（地图放大）不会因为摆料出现在格子里。这样摆料只碰这个岛。
+    // No map store borrow: the lookup after placing carries the book recipe as its hint,
+    // which never reads map scales, and placing never leaves a map-extending grid. So
+    // placing only touches this island.
     let action = station.place_recipe(recipe, use_max_items);
-    if let Some(taken) = station.world_maps.take() {
-        *std::sync::Arc::make_mut(&mut region.global.maps) = taken;
-    }
     let immediate = std::mem::take(&mut station.packets);
     if let Some(player) = region.players.get_mut(&id) {
         station.write_player(&mut player.inventory);
