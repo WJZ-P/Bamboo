@@ -698,6 +698,10 @@ pub enum EntityData {
     ///
     /// `EndCrystal.DATA_SHOW_BOTTOM` (BOOLEAN, index 9, true by default).
     CrystalShowBottom(bool),
+    /// `EnderDragon.DATA_PHASE`（INT，索引 16，缺省 `HOVERING` = 10）。
+    ///
+    /// `EnderDragon.DATA_PHASE` (INT, index 16, `HOVERING` = 10 by default).
+    DragonPhase(i32),
     /// `Guardian.DATA_ID_MOVING`（BOOLEAN，索引 16）。
     ///
     /// `Guardian.DATA_ID_MOVING` (BOOLEAN, index 16).
@@ -930,6 +934,7 @@ impl EntityData {
             Self::CreakingHomePos(_) => mc_bamboo_data::entity_types::CREAKING_HOME_POS,
             Self::CrystalBeamTarget(_) => 8,
             Self::CrystalShowBottom(_) => 9,
+            Self::DragonPhase(_) => 16,
             Self::ArmorStandFlags(_) => 15,
             Self::ArmorStandHeadPose(_) => 16,
             Self::ArmorStandBodyPose(_) => 17,
@@ -984,7 +989,7 @@ impl EntityData {
                 write_data_header(out, self.index(), SERIALIZER_WOLF_SOUND_VARIANT);
                 write_varint(out, *value);
             }
-            Self::FoxType(value) => {
+            Self::FoxType(value) | Self::DragonPhase(value) => {
                 write_data_header(out, self.index(), SERIALIZER_INT);
                 write_varint(out, *value);
             }

@@ -847,6 +847,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::TargetBlockHit { .. } => 49,
         Effect::RespawnAnchorSetSpawn { .. } => 50,
         Effect::EndCrystalDestroyed { .. } => 52,
+        Effect::EnderDragonKilled { .. } => 53,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1197,6 +1198,10 @@ fn hash_effect(effect: &Effect) -> u64 {
             uid.hash(&mut hasher);
             uuid.hash(&mut hasher);
             pos.hash(&mut hasher);
+        }
+        Effect::EnderDragonKilled { uuid, progress } => {
+            uuid.hash(&mut hasher);
+            progress.to_bits().hash(&mut hasher);
         }
         Effect::RunMinecartCommand(activation) => {
             activation.entity.hash(&mut hasher);

@@ -6037,6 +6037,7 @@ mod tests {
                 | Effect::Firework { .. }
                 | Effect::RunMinecartCommand(_)
                 | Effect::EndCrystalDestroyed { .. }
+                | Effect::EnderDragonKilled { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::BoatBubbleEvent { .. } => None,

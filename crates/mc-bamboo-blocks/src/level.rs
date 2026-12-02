@@ -3044,6 +3044,14 @@ pub enum Effect {
         uuid: [u8; 16],
         pos: BlockPos,
     },
+    /// 一条末影龙被 `/kill`（`EnderDragon.kill`）：游戏层交给持有龙战的岛，
+    /// `updateDragon`（血条进度取 `progress` = 生命 / 最大生命）再 `setDragonKilled`，
+    /// 两步都只认这一场的龙。
+    ///
+    /// An ender dragon was killed by `EnderDragon.kill`; the island holding the
+    /// fight runs `updateDragon` (bar progress `progress`) and
+    /// `setDragonKilled`, both only for the fight's own dragon.
+    EnderDragonKilled { uuid: [u8; 16], progress: f32 },
     /// 带 `TileEntityData` 的下落方块落地放好了方块：游戏层把这一格方块实体
     /// `saveWithoutMetadata` 的结果按顶层键用 `data` 覆盖，再整条 `loadWithComponents`，
     /// 最后 `setChanged`。

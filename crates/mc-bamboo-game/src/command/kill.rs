@@ -151,6 +151,15 @@ fn kill_one(world: &mut World<'_>, target: Target, action: Option<bool>) {
         return;
     };
     match action {
+        // `EnderDragon.kill` 覆写：直接移除、通知龙战，不走伤害和死亡动画。
+        // `EnderDragon.kill` overrides it: removal and the fight, no damage.
+        Some(true)
+            if world.entity(uid).is_some_and(|entity| {
+                mc_bamboo_blocks::entity::mob::ender_dragon::is_dragon(&entity)
+            }) =>
+        {
+            mc_bamboo_blocks::entity::mob::ender_dragon::kill(world, uid);
+        }
         // `LivingEntity.kill`: genericKill 伤害 `Float.MAX_VALUE`，正常死亡流程。
         // `LivingEntity.kill`: `Float.MAX_VALUE` genericKill damage, the normal death path.
         Some(true) => {
@@ -236,6 +245,83 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, mc_bamboo_blocks::entity::mob::MobEvent::Death))
         );
+    }
+
+    /// 区域里末影龙的（编号，UUID），按编号升序。
+    fn dragons(region: &Region) -> Vec<(i32, [u8; 16])> {
+        let mut found: Vec<(i32, [u8; 16])> = region
+            .entities
+            .iter_public()
+            .filter_map(|public| match &public.kind {
+                KindPublic::Mob(mob)
+                    if !public.removed
+                        && mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::EnderDragon =>
+                {
+                    Some((public.uid, mob.uuid))
+                }
+                _ => None,
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    /// `/summon minecraft:ender_dragon` 召出占位（官方不报错）；`/kill` 这一场的龙：直接移除，
+    /// 龙战记成已杀、放出口门、取走一个折跃门；别的龙只移除，龙战不动。
+    #[test]
+    fn killing_the_fights_dragon_ends_the_fight() {
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "summon minecraft:ender_dragon 0 -40 0",
+            None,
+        );
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "summon minecraft:ender_dragon 24 -40 0",
+            None,
+        );
+        let summoned = dragons(&region);
+        assert_eq!(summoned.len(), 2, "两条占位龙都召出来了");
+        let (fights, others) = (summoned[0], summoned[1]);
+        let mut fight = crate::dragon_fight::DragonFight::create(0, [1; 16]);
+        fight.dragon_uuid = Some(fights.1);
+        fight.needs_state_scanning = false;
+        let gateways = fight.gateways.len();
+        region.dragon_fight = Some(Box::new(fight));
+
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "kill @e[type=minecraft:ender_dragon,x=24,y=-40,z=0,distance=..1]",
+            None,
+        );
+        assert_eq!(dragons(&region), vec![fights], "别的龙直接没了");
+        let fight = region.dragon_fight.as_ref().expect("龙战还在");
+        assert!(!fight.dragon_killed, "别的龙不算这一场");
+        assert_eq!(fight.gateways.len(), gateways);
+
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "kill @e[type=minecraft:ender_dragon]",
+            None,
+        );
+        assert!(dragons(&region).is_empty(), "这一场的龙也没了，不留尸体");
+        assert!(region.entities.get(others.0).is_none());
+        let fight = region.dragon_fight.as_ref().expect("龙战还在");
+        assert!(
+            fight.dragon_killed && fight.previously_killed,
+            "龙战记成已杀"
+        );
+        assert_eq!(fight.gateways.len(), gateways - 1, "放了一个折跃门");
+        assert!(fight.exit_portal_location.is_some(), "放了出口门");
     }
 
     #[test]

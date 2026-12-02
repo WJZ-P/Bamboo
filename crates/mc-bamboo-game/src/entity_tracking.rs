@@ -1986,6 +1986,9 @@ fn default_data_for_type(index: u8, kind: mc_bamboo_blocks::entity::mob::MobType
     {
         return EntityData::BlazeFlags(0);
     }
+    if kind == mc_bamboo_blocks::entity::mob::MobType::EnderDragon && index == 16 {
+        return EntityData::DragonPhase(mc_bamboo_blocks::entity::mob::ender_dragon::HOVERING);
+    }
     if kind == mc_bamboo_blocks::entity::mob::MobType::Ghast
         && index == mc_bamboo_protocol::packet::play::GHAST_IS_CHARGING
     {
@@ -2504,6 +2507,13 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.age_locked {
             out.push(EntityData::AgeLocked(true));
         }
+    }
+    if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::EnderDragon
+        && mob.dragon_phase != mc_bamboo_blocks::entity::mob::ender_dragon::HOVERING
+    {
+        // `EnderDragon.DATA_PHASE`：缺省 `HOVERING`，龙战生成的龙是 `HOLDING_PATTERN`。
+        // `EnderDragon.DATA_PHASE`: `HOVERING` by default; the fight's dragon holds.
+        out.push(EntityData::DragonPhase(mob.dragon_phase));
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::ArmorStand {
         use mc_bamboo_blocks::entity::mob::armor_stand as stand;

@@ -724,6 +724,20 @@ impl DragonFight {
         self.dirty = true;
     }
 
+    /// `updateDragon(dragon)`：是这一场的龙才把血条进度设成 `progress`（生命 / 最大生命）、
+    /// 清零没见到龙的刻数。改血条名字（龙起了名）要龙的显示名，第 2 期和飞行一起做。
+    ///
+    /// `updateDragon(dragon)`: for the fight's own dragon only, set the bar
+    /// progress and reset the unseen counter. Renaming the bar after a named
+    /// dragon comes with phase 2.
+    pub fn update_dragon(&mut self, level: &mut dyn FightLevel, dragon: [u8; 16], progress: f32) {
+        if self.dragon_uuid != Some(dragon) {
+            return;
+        }
+        self.boss.set_progress(level, progress);
+        self.ticks_since_dragon_seen = 0;
+    }
+
     /// `removeAllGateways()`。
     pub fn remove_all_gateways(&mut self) {
         self.gateways.clear();
@@ -832,6 +846,24 @@ pub(crate) fn crystal_destroyed(region: &mut crate::region::Region, crystal: [u8
         return;
     };
     fight.on_crystal_destroyed(&mut region_level::RegionFightLevel { region }, crystal);
+    region.dragon_fight = Some(fight);
+}
+
+/// 方块层报来一条末影龙被 `/kill`（[`mc_bamboo_blocks::Effect::EnderDragonKilled`]）：
+/// `EnderDragon.kill` 里的 `updateDragon` 和 `setDragonKilled`，持有龙战的岛才做，两步都只认
+/// 这一场的龙。
+///
+/// An ender dragon was killed: `updateDragon` then `setDragonKilled` on the
+/// island holding the fight, both only for its own dragon.
+pub(crate) fn dragon_killed(region: &mut crate::region::Region, dragon: [u8; 16], progress: f32) {
+    let Some(mut fight) = region.dragon_fight.take() else {
+        return;
+    };
+    {
+        let mut level = region_level::RegionFightLevel { region };
+        fight.update_dragon(&mut level, dragon, progress);
+        fight.set_dragon_killed(&mut level, dragon);
+    }
     region.dragon_fight = Some(fight);
 }
 

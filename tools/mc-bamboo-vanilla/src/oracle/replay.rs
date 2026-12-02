@@ -1424,6 +1424,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             Effect::BoatBubbleEvent { .. }
             | Effect::RunMinecartCommand(_)
             | Effect::EndCrystalDestroyed { .. }
+            | Effect::EnderDragonKilled { .. }
             | Effect::EntityEvent { .. }
             | Effect::FallingBlockData { .. } => None,
             Effect::ConduitChanged { .. } => None,
@@ -1572,6 +1573,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::BoatBubbleEvent { .. }
             | Effect::RunMinecartCommand(_)
             | Effect::EndCrystalDestroyed { .. }
+            | Effect::EnderDragonKilled { .. }
             | Effect::FallingBlockData { .. }
             | Effect::EntityEvent { .. }
             | Effect::ConduitChanged { .. } => {}

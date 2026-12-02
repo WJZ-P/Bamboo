@@ -244,7 +244,7 @@ public final class EntityOracle {
                 "blaze", "ghast", "fireball", "magma_cube_small", "magma_cube_big", "wither_skeleton", "zombified_piglin_angry", "zombified_piglin_baby",
                 "hoglin", "hoglin_baby", "zoglin", "zoglin_baby", "piglin_full", "piglin_baby", "piglin_brute",
                 "strider_saddled", "strider_baby", "shulker", "shulker_plain", "shulker_bullet",
-                "end_crystal_full", "end_crystal_plain")) {
+                "end_crystal_full", "end_crystal_plain", "ender_dragon_holding", "ender_dragon_plain")) {
             net.minecraft.world.entity.Entity entity;
             if (name.startsWith("piglin_")) {
                 entity = piglinForSave(level, name);
@@ -423,6 +423,25 @@ public final class EntityOracle {
                     ground.setBoolean(cube, true);
                 }
                 entity = cube;
+            } else if (name.startsWith("ender_dragon")) {
+                // 末影龙：`DragonPhase`、`DragonDeathTime`、`sitting_damage_received` 加 `Mob` 的公共键。
+                // 构造时的阶段是 `HOVERING`；龙战生成的是 `HOLDING_PATTERN`。
+                // An ender dragon: its three keys plus the common `Mob` ones. A new
+                // dragon hovers; the fight's dragon holds.
+                var dragon = EntityTypes.ENDER_DRAGON.create(level, EntitySpawnReason.COMMAND);
+                dragon.snapTo(1.5, 70.25, -3.5, 37.0F, 0.0F);
+                if (name.equals("ender_dragon_holding")) {
+                    dragon.getPhaseManager().setPhase(
+                            net.minecraft.world.entity.boss.enderdragon.phases.EnderDragonPhase.HOLDING_PATTERN);
+                    dragon.setHealth(150.5F);
+                    var tag = new net.minecraft.nbt.CompoundTag();
+                    tag.putInt("DragonDeathTime", 12);
+                    tag.putFloat("sitting_damage_received", 3.5F);
+                    dragon.load(net.minecraft.world.level.storage.TagValueInput.create(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries,
+                            mergeSave(official, dragon, tag)));
+                }
+                entity = dragon;
             } else if (name.startsWith("end_crystal")) {
                 // 末影水晶：`beam_target`（有才写）、`ShowBottom`，`Invulnerable` 是公共键。
                 // An end crystal: `beam_target` (when set), `ShowBottom`, and the common

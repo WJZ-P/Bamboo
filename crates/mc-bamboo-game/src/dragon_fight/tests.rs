@@ -535,3 +535,49 @@ fn a_saved_respawn_is_aborted() {
         assert!(fight.exit_portal_location.is_some(), "出口门重新放了");
     }
 }
+
+/// 真区域里的 `createNewDragon`：表里多一条 `HOLDING_PATTERN` 的占位龙，站在 (0, 128, 0)，
+/// UUID 记进龙战；再找一次就认这条，不再生成。
+#[test]
+fn a_region_fight_creates_a_placeholder_dragon() {
+    use mc_bamboo_blocks::entity::{KindPublic, mob::ender_dragon};
+    let mut region = crate::region::Region::new(2, 20, false);
+    let mut fight = DragonFight::create(0, [1; 16]);
+    fight.find_or_create_dragon(&mut region_level::RegionFightLevel {
+        region: &mut region,
+    });
+    let uuid = fight.dragon_uuid.expect("记下了龙");
+    let dragons: Vec<_> = region
+        .entities
+        .iter_public()
+        .filter_map(|public| match &public.kind {
+            KindPublic::Mob(mob) if mob.mob_type == ender_dragon_type() => {
+                Some((public.position, mob.uuid, mob.dragon_phase))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        dragons,
+        vec![(
+            mc_bamboo_core::Vec3::new(0.0, 128.0, 0.0),
+            uuid,
+            ender_dragon::HOLDING_PATTERN
+        )]
+    );
+    fight.dragon_uuid = None;
+    fight.find_or_create_dragon(&mut region_level::RegionFightLevel {
+        region: &mut region,
+    });
+    assert_eq!(fight.dragon_uuid, Some(uuid), "认表里已有的龙");
+    let count = region
+        .entities
+        .iter_public()
+        .filter(|public| matches!(&public.kind, KindPublic::Mob(mob) if mob.mob_type == ender_dragon_type()))
+        .count();
+    assert_eq!(count, 1, "没有再生成");
+}
+
+fn ender_dragon_type() -> mc_bamboo_blocks::entity::mob::MobType {
+    mc_bamboo_blocks::entity::mob::MobType::EnderDragon
+}
