@@ -643,9 +643,9 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
                 );
             }
         } else if state.is(blocks::NETHER_PORTAL) {
-            // `NetherPortalBlock.entityInside`：`canUsePortal(false)`（不是乘客、活着）。
+            // `NetherPortalBlock.entityInside`：`canUsePortal(false)`（不是乘客、活着、没在睡觉）。
             // `NetherPortalBlock.entityInside`: `canUsePortal(false)`.
-            if player.riding.vehicle.is_none() {
+            if player.riding.vehicle.is_none() && player.sleep.is_none() {
                 player
                     .portal
                     .set_inside(pos, mc_bamboo_blocks::portal_travel::DelayKind::Player);

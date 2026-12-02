@@ -876,3 +876,49 @@ fn an_indexed_portal_in_an_unloaded_chunk_is_loaded_first() {
         "只查已加载区块没有被抓到"
     );
 }
+
+/// 矿车、船和箭也过门（`VehicleEntity` 冷却 10，`Projectile` 冷却 2）。
+///
+/// Minecarts, boats and arrows go through as well (`VehicleEntity` cooldown
+/// 10, `Projectile` 2).
+#[test]
+fn vehicles_and_projectiles_go_through_a_nether_portal() {
+    let (mut server, client) = precise_world();
+    build_overworld_portal(&mut server, client.id);
+    let uids = {
+        let region = region_of(&mut server, client.id);
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        [
+            world.spawn_entity(Entity::minecart(
+                mc_bamboo_blocks::entity::minecart::MinecartKind::Rideable,
+                Vec3::new(0.5, -60.0, 0.5),
+            )),
+            world.spawn_entity(Entity::boat(
+                mc_bamboo_data::registries::entity_type::OAK_BOAT,
+                Vec3::new(1.5, -60.0, 0.5),
+            )),
+            world.spawn_entity(Entity::arrow(Vec3::new(1.0, -59.0, 0.5))),
+        ]
+    };
+    let mut landed = [None; 3];
+    for _ in 0..60 {
+        server.tick();
+        for (slot, uid) in uids.into_iter().enumerate() {
+            for island in server.world.islands.iter() {
+                if dim_of(island.id) == DimId::Nether
+                    && let Some(public) = island.region.entities.public_at(uid)
+                {
+                    landed[slot] = Some(public.position);
+                }
+            }
+        }
+        if landed.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    assert!(
+        landed.iter().all(Option::is_some),
+        "矿车、船、箭都到了下界：{landed:?}"
+    );
+}
