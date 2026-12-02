@@ -1906,7 +1906,10 @@ impl World {
         self.profiler().begin_tick();
         self.master.island_wait = Duration::ZERO;
         self.record_tick_counts();
-        let flow = self.tick_phases();
+        let measure = self.master.bench_hooks.is_some() && crate::bench::timing_enabled();
+        let mut inline = (measure && self.master.drive == IslandDrive::Lockstep)
+            .then(PerDim::<Duration>::default);
+        let flow = self.tick_phases(&mut inline);
         let hybrid = self.hybrid();
         // 家岛不在主控手里（关服时没等到卡住的岛）：剖析器跟着岛走了，这一刻不再收尾。
         // 混合驱动下打报告的是主控自己的，照常收尾。
@@ -1949,8 +1952,28 @@ impl World {
         if hybrid && self.master.profiler.report_due() {
             self.fold_island_profiles();
         }
+        if measure {
+            let tick = self.master.global.server_ticks();
+            let elapsed = self.profiler().tick_elapsed();
+            let mut island_time = self.master.island_wait;
+            if let Some(inline) = inline {
+                for (dim, &busy) in inline.iter() {
+                    if !busy.is_zero() {
+                        crate::bench::island_sample(tick, crate::island::home_of(dim), busy);
+                        island_time += busy;
+                    }
+                }
+            }
+            crate::bench::tick_sample(tick, elapsed, elapsed.saturating_sub(island_time));
+        }
         self.profiler().end_tick();
         flow
+    }
+
+    fn record_bench_island(&self, id: u32, busy: Duration) {
+        if self.master.bench_hooks.is_some() && crate::bench::timing_enabled() {
+            crate::bench::island_sample(self.master.global.server_ticks(), id, busy);
+        }
     }
 
     /// 混合驱动下打报告之前：停放着的岛的样本并进主控的剖析器（之后清零），每个岛另记一行
@@ -2175,7 +2198,7 @@ impl World {
         }
     }
 
-    fn tick_phases(&mut self) -> ControlFlow<()> {
+    fn tick_phases(&mut self, inline: &mut Option<PerDim<Duration>>) -> ControlFlow<()> {
         let hybrid = self.hybrid();
         if hybrid {
             // 混合驱动第 ⓪ 段：收下已经交回的岛（计划 5.5.1）。
@@ -2239,13 +2262,17 @@ impl World {
             self.record_delivery_metrics();
             self.profiler().lap(Phase::Delivery);
             for island in self.islands.iter_mut() {
-                crate::generation_post_process::prepare_ticking_chunks(&mut island.region);
-                light_updates::run_light_updates(&mut island.region);
+                crate::bench::time_inline(inline, island.region.dim, || {
+                    crate::generation_post_process::prepare_ticking_chunks(&mut island.region);
+                    light_updates::run_light_updates(&mut island.region);
+                });
             }
             self.profiler().lap(Phase::LightUpdates);
             self.advance_world_clock();
             for island in self.islands.iter_mut() {
-                island.region.advance_tick();
+                crate::bench::time_inline(inline, island.region.dim, || {
+                    island.region.advance_tick()
+                });
             }
             self.profiler().lap(Phase::WeatherAndTime);
             if self.islands.several() {
@@ -2273,19 +2300,23 @@ impl World {
                     if !home {
                         island.region.profiler.begin_tick();
                     }
-                    if split {
-                        run_island_world(island, None, self.master.entity_pool.as_ref());
-                    } else {
-                        run_island_simulation(island, None, self.master.entity_pool.as_ref());
-                        if !home {
-                            island.region.profiler.end_tick();
+                    crate::bench::time_inline(inline, island.region.dim, || {
+                        if split {
+                            run_island_world(island, None, self.master.entity_pool.as_ref());
+                        } else {
+                            run_island_simulation(island, None, self.master.entity_pool.as_ref());
                         }
+                    });
+                    if !split && !home {
+                        island.region.profiler.end_tick();
                     }
                 }
                 if split {
                     for &id in &ids {
                         let island = self.islands.get_mut(id).expect("在表里");
-                        run_island_players(island, None, self.master.entity_pool.as_ref());
+                        crate::bench::time_inline(inline, island.region.dim, || {
+                            run_island_players(island, None, self.master.entity_pool.as_ref());
+                        });
                         if id != HOME_REGION {
                             island.region.profiler.end_tick();
                         }
@@ -2300,7 +2331,9 @@ impl World {
                     .credits
                     .is_empty()
                     .then_some((&mut self.master.global, port_mode));
-                run_island_simulation(&mut self.islands, master, entity_pool);
+                crate::bench::time_inline(inline, DimId::Overworld, || {
+                    run_island_simulation(&mut self.islands, master, entity_pool);
+                });
             }
         }
         self.finish_tick()
@@ -2899,6 +2932,7 @@ impl World {
             started_first = started_first.min(started);
             finished_last = finished_last.max(finished);
             let busy = finished.saturating_duration_since(started);
+            self.record_bench_island(island.id, busy);
             if island.id == HOME_REGION {
                 home_busy = busy;
             } else {
