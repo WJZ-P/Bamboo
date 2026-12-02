@@ -124,6 +124,45 @@ fn explosion_damage_removes_without_exploding() {
     assert_eq!(destroyed(&effects), vec![second, first]);
 }
 
+/// 重生龙收尾的水晶爆炸（`NONE`）：不碰方块、是小爆炸，打掉旁边的水晶（通知龙战）但不打自己；
+/// 柱顶的爆炸（`BLOCK`、没有来源）炸得掉方块。
+#[test]
+fn the_respawn_blasts() {
+    let mut level = end_level();
+    let stone = BlockPos::new(2, 79, 0);
+    level.set(stone, BlockState(blocks::STONE));
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let at = Vec3::new(0.5, 80.0, 0.5);
+    let first = spawn_crystal(&mut world, at);
+    let second = spawn_crystal(&mut world, Vec3::new(3.5, 80.0, 0.5));
+    world.explode_respawn_crystal(Some(first), at);
+    assert!(world.entity(first).is_some(), "不打自己");
+    assert!(world.entity(second).is_none(), "旁边的被打掉");
+    assert_eq!(
+        world.block_state(stone),
+        BlockState(blocks::STONE),
+        "不碰方块"
+    );
+    let effects = world.drain_effects();
+    assert_eq!(destroyed(&effects), vec![second]);
+    let small: Vec<bool> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Explode { is_small, .. } => Some(*is_small),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(small, vec![true]);
+    world.explode_respawn_pillar(Vec3::new(2.5, 80.0, 0.5));
+    assert!(world.block_state(stone).is_air(), "柱顶的爆炸炸掉方块");
+    assert!(world.entity(first).is_none(), "也打掉水晶");
+    assert_eq!(
+        explosions(&world.drain_effects()),
+        vec![(Vec3::new(2.5, 80.0, 0.5), 5.0)]
+    );
+}
+
 /// 无敌的水晶挡住普通伤害，创造模式玩家打得掉；火对水晶无效。
 #[test]
 fn invulnerability_and_fire() {
@@ -274,6 +313,58 @@ fn the_item_places_on_obsidian_and_bedrock_only() {
         use_item(&mut level, &actor, top_hit(pos)).result,
         crate::interact::InteractionResult::Fail
     );
+}
+
+/// 放下水晶以后：末地里报 `DragonRespawnTry`（龙战的 `tryRespawn`），主世界不报；放不下时不报。
+#[test]
+fn placing_in_the_end_asks_the_fight_to_respawn() {
+    let actor = {
+        let mut actor = actor_holding(items::END_CRYSTAL);
+        actor.position = Vec3::new(20.5, 70.0, 20.5);
+        actor
+    };
+    let pos = BlockPos::new(0, 64, 0);
+    let tries = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::DragonRespawnTry))
+            .count()
+    };
+    let mut level = end_level();
+    level.set(pos, BlockState(blocks::OBSIDIAN));
+    assert_eq!(
+        tries(&use_item(&mut level, &actor, top_hit(pos)).effects),
+        1
+    );
+    assert_eq!(
+        tries(&use_item(&mut level, &actor, top_hit(pos)).effects),
+        0,
+        "第二颗放不下"
+    );
+    let mut overworld = TestLevel::new();
+    overworld.set(pos, BlockState(blocks::OBSIDIAN));
+    let outcome = use_item(&mut overworld, &actor, top_hit(pos));
+    assert_eq!(outcome.result, crate::interact::InteractionResult::Success);
+    assert_eq!(tries(&outcome.effects), 0);
+}
+
+/// 重放柱子时的柱顶水晶：无敌、光束指向给的那一格、显示底座，朝向取自它自己的随机源。
+#[test]
+fn a_spike_crystal_is_invulnerable_and_beams() {
+    let mut level = end_level();
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let target = BlockPos::new(0, 128, 0);
+    let uid = spawn_spike_crystal(&mut world, Vec3::new(42.5, 89.0, 0.5), Some(target), true);
+    let entity = world.entity(uid).expect("生成了");
+    let EntityKind::EndCrystal(crystal) = &entity.kind else {
+        panic!("是水晶");
+    };
+    assert!(crystal.invulnerable);
+    assert_eq!(crystal.beam_target, Some(target));
+    assert!(crystal.show_bottom);
+    assert!((0.0..360.0).contains(&entity.y_rot));
+    assert_eq!(entity.position, Vec3::new(42.5, 89.0, 0.5));
 }
 
 /// 箭射中水晶：水晶炸掉（通知龙战），箭消失；没有击退和 `KILLED_BY_ARROW`。

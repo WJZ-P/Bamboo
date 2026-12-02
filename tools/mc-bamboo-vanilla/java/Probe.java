@@ -956,6 +956,7 @@ public final class Probe {
             // already killed, so no dragon would spawn (vanilla does the same).
             section("ender dragon", () -> enderDragon(kitten));
             section("end portal", () -> endPortal(kitten));
+            section("end gateway", () -> endGateway(kitten));
 
             section("long running", () -> {
                 await("play: keep-alives and the latency broadcast arrived", JOIN_TIMEOUT_MILLIS, kitten::longRunningDone);
@@ -3467,6 +3468,7 @@ public final class Probe {
             float health = (Float) actor.metadata.get(id).get(9);
             check("dragon: the body takes a quarter of the damage plus one (" + health + ")",
                     health == 194.0F || health == 195.0F);
+            respawnDragon(actor);
             actor.expectedTeleports += 1;
             actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
                     "execute in minecraft:overworld run tp @s %.4f %.4f %.4f", home.x, home.y, home.z)));
@@ -3477,6 +3479,84 @@ public final class Probe {
                     net.minecraft.util.Mth.floor(home.z / 16.0));
             await("dragon: the overworld chunk under the player arrives again",
                     () -> actor.chunksSinceRespawn.contains(homeChunk));
+        }
+
+        /**
+         * 重生末影龙（多维度 D11）：`/kill` 掉龙，出口门打开；拿着末影水晶在门的北、东、南、西四个基岩边上
+         * 各放一颗，第四颗放下以后龙战开始重生：门关上，四颗水晶的光束指向 (0, 128, 0)，站到召唤点
+         * 64 格以内收到 3001 世界事件；再 `/kill` 掉这几颗水晶，重生中止，门重新打开。
+         *
+         * Respawning the dragon (multi-dimension D11): kill the dragon and the exit
+         * portal opens; an end crystal on each of the four bedrock rims starts the
+         * respawn: the portal closes, the crystals beam at (0, 128, 0) and the 3001
+         * level event arrives; killing the crystals aborts it and reopens the portal.
+         */
+        private void respawnDragon(Join actor) throws IOException {
+            actor.send(new ServerboundChatCommandPacket("kill @e[type=minecraft:ender_dragon]"));
+            await("respawn: the exit portal opens", () -> exitPortalY(actor) != null);
+            int y = exitPortalY(actor);
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START, new ItemStack(Items.END_CRYSTAL, 4)));
+            actor.send(new ServerboundSetCarriedItemPacket(0));
+            int events = actor.levelEvents.size();
+            List<Vec3> spots = new ArrayList<>();
+            for (Direction direction : Direction.Plane.HORIZONTAL) {
+                BlockPos rim = new BlockPos(0, y, 0).relative(direction, 3);
+                // 站在基岩边外面两格，够得着它的顶面，也不挡放水晶的那一格。
+                // Stand two blocks outside the rim: in reach, clear of the crystal's cell.
+                Vec3 stand = Vec3.atBottomCenterOf(rim.relative(direction, 2).above());
+                actor.expectedTeleports += 1;
+                actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                        "tp @s %.4f %.4f %.4f", stand.x, stand.y, stand.z)));
+                await("respawn: the player stands by the " + direction + " rim",
+                        () -> actor.position.distanceToSqr(stand) < 1.0E-4);
+                Vec3 spot = Vec3.upFromBottomCenterOf(rim, 1.0);
+                spots.add(spot);
+                int sequence = actor.nextSequence();
+                actor.send(new ServerboundUseItemOnPacket(
+                        InteractionHand.MAIN_HAND, new BlockHitResult(spot, Direction.UP, rim, false), sequence));
+                await("respawn: a crystal stands on the " + direction + " rim", () -> crystalAt(actor, spot) != null);
+            }
+            // 世界事件只发给 64 格以内的玩家（`PlayerList.broadcast`），站到召唤点下面去听 3001。
+            // Level events reach players within 64 blocks only; go under the summoning point.
+            Vec3 listen = new Vec3(0.5, 110.0, 0.5);
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket("tp @s 0.5 110 0.5"));
+            await("respawn: the player hovers under the summoning point",
+                    () -> actor.position.distanceToSqr(listen) < 1.0E-4);
+            await("respawn: the exit portal closes", () -> exitPortalY(actor) == null);
+            Optional<BlockPos> summon = Optional.of(new BlockPos(0, 128, 0));
+            await("respawn: the crystals beam at the summoning point", () -> spots.stream().allMatch(spot -> {
+                Integer id = crystalAt(actor, spot);
+                return id != null && summon.equals(actor.metadata.getOrDefault(id, Map.of()).get(8));
+            }));
+            await("respawn: the respawn level event arrives", () -> actor.levelEvents
+                    .subList(events, actor.levelEvents.size()).stream().anyMatch(event -> event.getType() == 3001));
+            actor.send(new ServerboundChatCommandPacket(
+                    "kill @e[type=minecraft:end_crystal,x=0,y=" + (y + 1) + ",z=0,distance=..5]"));
+            await("respawn: killing a respawn crystal aborts and opens the portal again",
+                    () -> exitPortalY(actor) != null);
+        }
+
+        /** 客户端看到的出口门（原点 ±2 格里的末地传送门方块）的高度，没有时是 `null`。 */
+        private static Integer exitPortalY(Join actor) {
+            for (var entry : actor.blocks.entrySet()) {
+                BlockPos pos = entry.getKey();
+                if (Math.abs(pos.getX()) <= 2 && Math.abs(pos.getZ()) <= 2 && entry.getValue().is(Blocks.END_PORTAL)) {
+                    return pos.getY();
+                }
+            }
+            return null;
+        }
+
+        /** 客户端看到的、站在 `spot` 的末影水晶的编号，没有时是 `null`。 */
+        private static Integer crystalAt(Join actor, Vec3 spot) {
+            for (var entry : actor.remotes.entrySet()) {
+                Remote remote = entry.getValue();
+                if (remote.type == EntityTypes.END_CRYSTAL && remote.position.distanceToSqr(spot) < 1.0E-4) {
+                    return entry.getKey();
+                }
+            }
+            return null;
         }
 
         /** 客户端看到的末影龙的编号，没有时是 `null`。 */
@@ -3647,6 +3727,57 @@ public final class Probe {
         private void frame(Join actor, int x, int y, int z, String facing, boolean eye) throws IOException {
             actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
                     "setblock %d %d %d minecraft:end_portal_frame[facing=%s,eye=%s]", x, y, z, facing, eye)));
+        }
+
+        /**
+         * 放置折跃门、写入精确出口，穿过后返回并核对新区块携带的年龄。
+         * Place a gateway, set an exact exit, then return and check that the resent chunk has the current age.
+         */
+        private void endGateway(Join actor) throws IOException {
+            Vec3 home = actor.position;
+            BlockPos gate = BlockPos.containing(home).offset(35, 0, 35);
+            BlockPos exit = gate.offset(256, 0, 0);
+            String cell = gate.getX() + " " + gate.getY() + " " + gate.getZ();
+            await("gateway: the entry chunk arrives",
+                    () -> actor.chunksSinceRespawn.contains(ChunkPos.containing(gate)));
+            actor.send(new ServerboundChatCommandPacket("setblock " + cell + " minecraft:end_gateway"));
+            await("gateway: placement sends the age", () -> {
+                CompoundTag tag = actor.blockEntityTags.get(gate);
+                return tag != null && tag.getLongOr("Age", -1L) >= 0;
+            });
+            actor.send(new ServerboundChatCommandPacket("data merge block " + cell + " {exit_portal:[I;"
+                    + exit.getX() + "," + exit.getY() + "," + exit.getZ() + "],ExactTeleport:1b}"));
+            await("gateway: the exit is synced", () -> {
+                CompoundTag tag = actor.blockEntityTags.get(gate);
+                return tag != null && tag.getBooleanOr("ExactTeleport", false)
+                        && tag.getIntArray("exit_portal")
+                                .filter(coords -> java.util.Arrays.equals(coords,
+                                        new int[] {exit.getX(), exit.getY(), exit.getZ()}))
+                                .isPresent();
+            });
+            long age = actor.blockEntityTags.get(gate).getLongOr("Age", -1L);
+            pumpFor(1500);
+            int respawns = actor.respawns;
+            actor.expectedTeleports += 2;
+            actor.send(new ServerboundChatCommandPacket("tp @s " + (gate.getX() + 0.5)
+                    + " " + gate.getY() + " " + (gate.getZ() + 0.5)));
+            await("gateway: the player lands at the exact exit", JOIN_TIMEOUT_MILLIS,
+                    () -> actor.position.equals(Vec3.atBottomCenterOf(exit)));
+            await("gateway: the exit chunk arrives",
+                    () -> actor.chunksSinceRespawn.contains(ChunkPos.containing(exit)));
+            check("gateway: the player stays in the same dimension",
+                    actor.respawns == respawns && actor.dimension.equals(Level.OVERWORLD));
+
+            actor.blockEntityTags.remove(gate);
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket("tp @s " + home.x + " " + home.y + " " + home.z));
+            await("gateway: the resent chunk carries current block entity data", JOIN_TIMEOUT_MILLIS,
+                    () -> {
+                        CompoundTag tag = actor.blockEntityTags.get(gate);
+                        return tag != null && tag.getLongOr("Age", -1L) > age
+                                && tag.getBooleanOr("ExactTeleport", false);
+                    });
+            actor.send(new ServerboundChatCommandPacket("setblock " + cell + " minecraft:air"));
         }
 
         /**
@@ -5186,7 +5317,10 @@ public final class Probe {
                             || packet.getType() == BlockEntityTypes.HANGING_SIGN
                             || packet.getType() == BlockEntityTypes.BANNER
                             || packet.getType() == BlockEntityTypes.SKULL
-                            || packet.getType() == BlockEntityTypes.DECORATED_POT);
+                            || packet.getType() == BlockEntityTypes.DECORATED_POT
+                            || packet.getType() == BlockEntityTypes.END_GATEWAY
+                                    && packet.getTag() != null
+                                    && packet.getTag().getLongOr("Age", -1L) >= 0);
             blockEntityTags.put(packet.getPos().immutable(), packet.getTag());
             events.add("data " + packet.getPos().toShortString());
         }
@@ -5540,6 +5674,8 @@ public final class Probe {
                     check("chunk: signs carry their text", tag != null);
                 } else if (type == BlockEntityTypes.BANNER) {
                     check("chunk: banners carry their update tag", tag != null);
+                } else if (type == BlockEntityTypes.END_GATEWAY) {
+                    check("chunk: end gateways carry their age", tag != null && tag.getLongOr("Age", -1L) >= 0);
                 } else if (type != BlockEntityTypes.SKULL && type != BlockEntityTypes.DECORATED_POT) {
                     check("chunk: block entities have no NBT", tag == null);
                 }

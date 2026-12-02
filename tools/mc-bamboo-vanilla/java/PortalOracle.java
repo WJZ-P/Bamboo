@@ -1,3 +1,6 @@
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.OutputStreamWriter;
@@ -18,6 +21,8 @@ import java.util.function.Predicate;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.TagParser;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
@@ -45,6 +50,7 @@ import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.TagLoader;
 import net.minecraft.util.BlockUtil;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.world.Difficulty;
@@ -72,12 +78,18 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.NetherPortalBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity;
 import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.storage.ChunkIOErrorReporter;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
+import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.gameevent.GameEvent;
@@ -101,9 +113,12 @@ import sun.misc.Unsafe;
  *    半径 16/128、水平轴属性和 POI 类型过滤）；
  * 3. `free`：在障碍物布局上跑官方 `PortalShape.findCollisionFreePosition`（出口防卡位）；
  * 4. `entity`：物品（`ItemEntity`）与生物（`Pig`）从下界穿到主世界（出口轴旋转 90°）的逐刻状态。
+ * 带参数 `end-gateway` 时只跑折跃门方块实体的出口解析和存档往返（`runGateways`）。
  *
  * Nether portal oracle: vanilla `createPortal`, `findClosestPortalPosition`,
  * `findCollisionFreePosition`, and tick-by-tick entity travel (item and pig).
+ * With the `end-gateway` argument it only runs the end gateway exit and
+ * save round-trip cases (`runGateways`).
  */
 public final class PortalOracle {
     private static final Unsafe UNSAFE = loadUnsafe();
@@ -120,7 +135,7 @@ public final class PortalOracle {
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
         System.setOut(log);
         try {
-            run(stdout);
+            run(stdout, args.length > 0 && args[0].equals("end-gateway"));
         } catch (Throwable error) {
             error.printStackTrace(log);
             System.exit(1);
@@ -128,7 +143,7 @@ public final class PortalOracle {
         System.exit(0);
     }
 
-    private static void run(FileOutputStream stdout) throws Exception {
+    private static void run(FileOutputStream stdout, boolean gateways) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         PackRepository repository = ServerPacksSource.createVanillaTrustedRepository();
@@ -143,11 +158,15 @@ public final class PortalOracle {
             Holder<DimensionType> nether =
                     registries.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.NETHER);
 
-            runCreateCases(out, registries, overworld, nether);
-            runClosestCases(out, registries, overworld, nether);
-            runFreeCases(out, registries, overworld, nether);
-            runEntityCase(out, registries, overworld, nether, "item");
-            runEntityCase(out, registries, overworld, nether, "pig");
+            if (gateways) {
+                runGateways(registries, overworld, out);
+            } else {
+                runCreateCases(out, registries, overworld, nether);
+                runClosestCases(out, registries, overworld, nether);
+                runFreeCases(out, registries, overworld, nether);
+                runEntityCase(out, registries, overworld, nether, "item");
+                runEntityCase(out, registries, overworld, nether, "pig");
+            }
             out.flush();
         }
     }
@@ -540,6 +559,108 @@ public final class PortalOracle {
         }
     }
 
+    /**
+     * 在稀疏布局里直接运行折跃门方块实体的出口解析和存档往返。
+     * Resolve end gateway exits and round-trip their save data on sparse terrain.
+     */
+    private static void runGateways(RegistryAccess registries, Holder<DimensionType> overworld,
+            Writer out) throws Exception {
+        var end = registries.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.END);
+        String[] data = {
+            "{}", "{}", "{}", "{Age:79L}", "{}", "{}",
+            "{Age:2401L,exit_portal:[I;-1041,84,1],ExactTeleport:1b}",
+            "{Age:210,exit_portal:[1056,84,0],ExactTeleport:0b}",
+            "{Age:-19L,exit_portal:[I;30000000,7,0],ExactTeleport:1b}",
+            "{exit_portal:[I;1,2]}",
+            "{exit_portal:[B;1b,67b,-2b],ExactTeleport:1b}",
+            "{exit_portal:[L;1L,67L,-2L],ExactTeleport:1b}",
+            "{exit_portal:[I;-30000000,20000000,0],ExactTeleport:1b}",
+            "{exit_portal:[I;1056,84,0],ExactTeleport:1}",
+            "{exit_portal:[I;1056,84,0,91],ExactTeleport:1b}",
+            "{Age:-1.5d,exit_portal:[1056.0d,84.0d,-0.3d],ExactTeleport:256}",
+            "{Age:-1.5f,exit_portal:[I;-30000000,-20000000,0],ExactTeleport:-0.5f}",
+        };
+        for (int index = 0; index < data.length; index++) {
+            boolean inEnd = index < 8 && index != 6;
+            BlockPos entry = switch (index) {
+                case 1 -> new BlockPos(93, 75, -55);
+                case 5 -> new BlockPos(0, 75, 0);
+                default -> new BlockPos(96, 75, 0);
+            };
+            FakeLevel level = FakeLevel.create(null, registries, inEnd ? end : overworld,
+                    inEnd ? Level.END : Level.OVERWORLD, null);
+            level.sections = new Long2ObjectOpenHashMap<>();
+            level.gateways = new Long2ObjectOpenHashMap<>();
+            put(Level.class, level, "palettedContainerFactory", PalettedContainerFactory.create(registries));
+            level.setBlockAndUpdate(entry, Blocks.END_GATEWAY.defaultBlockState());
+            TheEndGatewayBlockEntity gateway = level.gateways.get(entry.asLong());
+            gateway.loadCustomOnly(TagValueInput.create(ProblemReporter.DISCARDING,
+                    registries, TagParser.parseCompoundFully(data[index])));
+            if (index == 2) {
+                level.setBlockAndUpdate(new BlockPos(1024, 54, 0), Blocks.END_STONE.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1008, 60, 0), Blocks.END_STONE.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1008, 60, 2), Blocks.END_STONE.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1007, 72, 0), Blocks.BEDROCK.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1007, 68, 1), Blocks.END_STONE.defaultBlockState());
+            } else if (index == 3 || index == 7) {
+                level.setBlockAndUpdate(new BlockPos(1056, 50, 0), Blocks.END_STONE.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1056, 51, 0), Blocks.STONE.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1057, 51, 3), Blocks.END_STONE.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1058, 50, 0), Blocks.END_STONE.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1058, 74, 0), Blocks.BEDROCK.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1056, 81, 0), Blocks.STONE.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1055, 76, -1), Blocks.STONE.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1055, 76, 1), Blocks.END_STONE.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(1055, 79, -1), Blocks.GLASS_PANE.defaultBlockState());
+            } else if (index == 4) {
+                for (int x = 1024; x >= 768; x -= 16) {
+                    level.setBlockAndUpdate(new BlockPos(x, 54, 0), Blocks.END_STONE.defaultBlockState());
+                }
+            } else if (index == 5) {
+                level.setBlockAndUpdate(new BlockPos(3, 5, 2), Blocks.BEDROCK.defaultBlockState());
+            }
+            JsonObject result = new JsonObject();
+            result.addProperty("case", index);
+            result.addProperty("end", inEnd);
+            result.add("entry", JsonParser.parseString(pos(entry)));
+            result.addProperty("inputTag", data[index]);
+            result.add("terrain", writes(level));
+            level.writes.clear();
+            result.addProperty("loadedTag", gateway.getUpdateTag(registries).toString());
+            result.add("landing", vector(gateway.getPortalPosition(level, entry)));
+            result.add("writes", writes(level));
+            CompoundTag saved = gateway.getUpdateTag(registries);
+            result.addProperty("entryTag", saved.toString());
+            var returning = new JsonArray();
+            level.gateways.long2ObjectEntrySet().stream()
+                    .filter(gate -> gate.getLongKey() != entry.asLong())
+                    .forEach(gate -> {
+                        var linked = new JsonObject();
+                        linked.add("pos", JsonParser.parseString(pos(BlockPos.of(gate.getLongKey()))));
+                        linked.addProperty("tag", gate.getValue().getUpdateTag(registries).toString());
+                        returning.add(linked);
+                    });
+            result.add("returning", returning);
+            var copy = new TheEndGatewayBlockEntity(entry, Blocks.END_GATEWAY.defaultBlockState());
+            copy.loadCustomOnly(TagValueInput.create(ProblemReporter.DISCARDING, registries, saved));
+            level.writes.clear();
+            result.add("roundTrip", vector(copy.getPortalPosition(level, entry)));
+            result.add("roundTripWrites", writes(level));
+            result.addProperty("roundTripTag", copy.getUpdateTag(registries).toString());
+            out.write(result.toString());
+            out.write('\n');
+        }
+    }
+
+    private static JsonArray writes(FakeLevel level) {
+        return JsonParser.parseString("[" + String.join(",", level.writes) + "]").getAsJsonArray();
+    }
+
+    private static com.google.gson.JsonElement vector(Vec3 point) {
+        if (point == null) return com.google.gson.JsonNull.INSTANCE;
+        return JsonParser.parseString("[" + point.x + "," + point.y + "," + point.z + "]");
+    }
+
     /** 场景：地形和目标点。和 Rust 一侧的 `Scene::build` 取随机数的顺序一模一样。 */
     private record Scene(BlockPos target, Direction.Axis axis) {
         static Scene build(Random random, FakeLevel level, boolean inNether) {
@@ -661,6 +782,15 @@ public final class PortalOracle {
         public boolean hasEntityWithId(int id) {
             return false;
         }
+
+        /**
+         * 折跃门放地物时要取生成器，稀疏布局用不到它。
+         * Gateway features ask for the generator; sparse layouts never use it.
+         */
+        @Override
+        public ChunkGenerator getGenerator() {
+            return null;
+        }
     }
 
     /** 只提供维度查找与刻速率的假 `DedicatedServer`。 */
@@ -682,6 +812,8 @@ public final class PortalOracle {
         private MinecraftServer fakeServer;
         private net.minecraft.server.ServerScoreboard scoreboard;
         Entity activeEntity;
+        private Long2ObjectOpenHashMap<LevelChunk> sections;
+        private Long2ObjectOpenHashMap<TheEndGatewayBlockEntity> gateways;
 
         private FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
@@ -782,11 +914,6 @@ public final class PortalOracle {
         }
 
         @Override
-        public ChunkAccess getChunk(int chunkX, int chunkZ, ChunkStatus status, boolean loadOrGenerate) {
-            return null;
-        }
-
-        @Override
         public BlockState getBlockState(BlockPos pos) {
             BlockState state = blocks.get(pos.asLong());
             return state != null ? state : Blocks.AIR.defaultBlockState();
@@ -802,7 +929,43 @@ public final class PortalOracle {
             writes.add("[" + pos.getX() + "," + pos.getY() + "," + pos.getZ() + ",\"" + describe(state) + "\","
                     + flags + "]");
             blocks.put(pos.asLong(), state);
+            if (gateways != null) {
+                if (state.is(Blocks.END_GATEWAY)) {
+                    gateways.computeIfAbsent(pos.asLong(),
+                            ignored -> new TheEndGatewayBlockEntity(pos.immutable(), state));
+                } else {
+                    gateways.remove(pos.asLong());
+                }
+                LevelChunk loaded = sections.get(ChunkPos.pack(pos.getX() >> 4, pos.getZ() >> 4));
+                if (loaded != null) setChunkBlock(loaded, pos, state);
+            }
             return true;
+        }
+
+        @Override
+        public BlockEntity getBlockEntity(BlockPos pos) {
+            return gateways == null ? super.getBlockEntity(pos) : gateways.get(pos.asLong());
+        }
+
+        @Override
+        public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean load) {
+            if (sections == null) return null;
+            return sections.computeIfAbsent(ChunkPos.pack(x, z), ignored -> {
+                var chunk = new LevelChunk(this, new ChunkPos(x, z));
+                blocks.forEach((packed, state) -> {
+                    var pos = BlockPos.of(packed);
+                    if (pos.getX() >> 4 == x && pos.getZ() >> 4 == z) setChunkBlock(chunk, pos, state);
+                });
+                return chunk;
+            });
+        }
+
+        private static void setChunkBlock(LevelChunk chunk, BlockPos pos, BlockState state) {
+            int index = chunk.getSectionIndex(pos.getY());
+            if (index >= 0 && index < chunk.getSectionsCount()) {
+                chunk.getSection(index).setBlockState(
+                        pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15, state, false);
+            }
         }
 
         @Override

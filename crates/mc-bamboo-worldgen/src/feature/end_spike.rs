@@ -171,13 +171,15 @@ impl EndSpikeFeature {
     }
 }
 
-/// `EndSpikeFeature.placeSpike`。
-fn place_spike(
-    world: &mut FeatureWorld<'_>,
-    random: &WorldgenRandom,
-    spike: &EndSpike,
-    config: &EndSpikeFeature,
-) {
+/// `EndSpikeFeature.placeSpike` 的方块部分（不含柱顶水晶和它脚下的基岩、火），按官方顺序把每一格
+/// 交给 `set(x, y, z, state)`：`(cx±r, minY..height+10, cz±r)` 里离柱心水平距离平方 `<= r²+1`
+/// 且低于高度的放黑曜石，其余高于 65 的清成空气（`betweenClosed`：x 最快、z 最慢）；有笼子的在
+/// 柱顶放一圈 5×5×4 的铁栏杆。世界生成和重生龙在运行时重放柱子共用这一份。
+///
+/// The block part of `placeSpike` (without the top crystal and its bedrock
+/// and fire), in vanilla order. Shared by world generation and the run-time
+/// replay of the dragon respawn.
+pub fn spike_blocks(spike: &EndSpike, min_y: i32, mut set: impl FnMut(i32, i32, i32, u32)) {
     let state = |name: &str| block_by_name(name).map_or(0, |block| block.default_state);
     let obsidian = state("minecraft:obsidian");
     let air = mc_bamboo_data::blocks::AIR;
@@ -186,16 +188,16 @@ fn place_spike(
     // `betweenClosed`：x 最快，其次 y，z 最慢。
     // `betweenClosed`: x fastest, then y, z slowest.
     for z in spike.center_z - radius..=spike.center_z + radius {
-        for y in world.min_y..=spike.height + 10 {
+        for y in min_y..=spike.height + 10 {
             for x in spike.center_x - radius..=spike.center_x + radius {
                 // `distToLowCornerSqr(cx, y, cz)`：y 差为 0，只剩水平距离。
                 // `distToLowCornerSqr(cx, y, cz)`: the y term is zero.
                 let dx = f64::from(x - spike.center_x);
                 let dz = f64::from(z - spike.center_z);
                 if dx * dx + dz * dz <= limit && y < spike.height {
-                    world.set_block_with_heightmaps(x, y, z, obsidian);
+                    set(x, y, z, obsidian);
                 } else if y > 65 {
-                    world.set_block_with_heightmaps(x, y, z, air);
+                    set(x, y, z, air);
                 }
             }
         }
@@ -223,7 +225,7 @@ fn place_spike(
                     ] {
                         cage = with_property(cage, name, flag(value)).unwrap_or(cage);
                     }
-                    world.set_block_with_heightmaps(
+                    set(
                         spike.center_x + dx,
                         spike.height + dy,
                         spike.center_z + dz,
@@ -233,6 +235,20 @@ fn place_spike(
             }
         }
     }
+}
+
+/// `EndSpikeFeature.placeSpike`。
+fn place_spike(
+    world: &mut FeatureWorld<'_>,
+    random: &WorldgenRandom,
+    spike: &EndSpike,
+    config: &EndSpikeFeature,
+) {
+    let state = |name: &str| block_by_name(name).map_or(0, |block| block.default_state);
+    let min_y = world.min_y;
+    spike_blocks(spike, min_y, |x, y, z, block| {
+        world.set_block_with_heightmaps(x, y, z, block);
+    });
     // `EntityType.END_CRYSTAL.create` → `setBeamTarget` / `setPermanentlyInvulnerable`
     // → `snapTo(cx + 0.5, height + 1, cz + 0.5, nextFloat() * 360, 0)` →
     // `addFreshEntity`；脚下放基岩，所在格放火。

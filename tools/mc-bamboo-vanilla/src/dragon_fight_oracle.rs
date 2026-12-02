@@ -6,11 +6,13 @@
 //! 另有一组 codec 解码题。这里照同样的输入在一个假的 [`FightLevel`] 上重放
 //! `mc_bamboo_game::dragon_fight`，逐项比较。
 //!
-//! 已知、有意的差异不在这里出现：场景里没有「重生水晶还在的重生阶段」（`DragonRespawnStage`
-//! 第 3 期才做，这一期按中止处理），龙也不 tick（`updateDragon` 是第 2 期）。
+//! 第 3 期加了重生龙的场景（D11）：放水晶 `tryRespawn`、整个五阶段流程（光束、3001 世界事件、
+//! 逐根 `removeBlock` + 爆炸 + 重放柱子、收尾的水晶爆炸和新龙）、中途打掉重生水晶中止、读档续上、
+//! 出口门位置要先找或者要新放。两边的爆炸都只记下来（来源、中心、强度、带火、交互），不真炸；
+//! 柱顶水晶的朝向官方取自一次性的随机源，不比。龙本身不 tick（飞行在 `dragon-oracle` 里比）。
 //!
 //! `--break-self-test` 把 Bamboo 一侧的结果改坏几处（一格写入的方块、一张票、存档里的折跃门顺序、
-//! 血条可见性），确认都被抓到。
+//! 血条可见性、一次爆炸），确认都被抓到。
 //!
 //! Dragon-fight oracle (multi-dimension D9, phase 1): the official fight
 //! ticked in a fake end and Bamboo's replayed on the same inputs.
@@ -67,6 +69,8 @@ enum Break {
     Gateways,
     /// 血条可见性取反。
     Visible,
+    /// 丢掉第一次爆炸（重生龙的柱顶和水晶爆炸）。
+    Explosion,
 }
 
 pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
@@ -103,7 +107,13 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let lines = lines.map_err(|error| format!("{error}\n{log}"))?;
     if break_self_test {
         let mut caught = Vec::new();
-        for which in [Break::Write, Break::Ticket, Break::Gateways, Break::Visible] {
+        for which in [
+            Break::Write,
+            Break::Ticket,
+            Break::Gateways,
+            Break::Visible,
+            Break::Explosion,
+        ] {
             let mut report = Report::default();
             compare_all(&lines, &mut report, Some(which))?;
             caught.push(format!("{which:?}={}", report.mismatches));
@@ -179,6 +189,9 @@ fn compare_all(
                     "events",
                     "created",
                     "discarded",
+                    "explosions",
+                    "spawned",
+                    "summoned",
                 ] {
                     report.compare(&format!("{what} {key}"), &records[key], &out.records[key]);
                 }
@@ -253,9 +266,9 @@ fn compare_all(
             other => return Err(format!("unknown line type {other:?}")),
         }
     }
-    if scenes != 8 || decodes != 11 {
+    if scenes != 14 || decodes != 11 {
         return Err(format!(
-            "expected 8 scenes and 11 decode cases, got {scenes} and {decodes}"
+            "expected 14 scenes and 11 decode cases, got {scenes} and {decodes}"
         ));
     }
     Ok((scenes, ticks, decodes))
@@ -286,6 +299,15 @@ fn apply_break(out: &mut TickOut, which: Option<Break>) -> bool {
             let visible = out.state["bar_visible"].as_bool().unwrap_or(false);
             out.state["bar_visible"] = json!(!visible);
             true
+        }
+        Some(Break::Explosion) => {
+            if let Some(Value::Array(explosions)) = out.records.get_mut("explosions")
+                && !explosions.is_empty()
+            {
+                explosions.remove(0);
+                return true;
+            }
+            false
         }
         Some(Break::Gateways) | None => false,
     }
@@ -390,13 +412,17 @@ fn uuid_parse(text: &str) -> Result<[u8; 16], String> {
     Ok(bytes)
 }
 
-/// 假末地里的一颗水晶。
+/// 假末地里的一颗水晶（场景放的，或者重放柱子时造的）。
 struct Crystal {
     uuid: [u8; 16],
     position: Vec3,
     invulnerable: bool,
     beam: Option<BlockPos>,
     alive: bool,
+    /// 龙战重放柱子时造的（Java 一侧排在场景放的后面）。
+    ///
+    /// Made by a replayed spike; listed after the scene's own on the Java side.
+    spawned: bool,
 }
 
 /// 假末地：和 Java 一侧的 `FakeLevel` 同一套规则。
@@ -417,10 +443,16 @@ struct Oracle {
     packets: Vec<Value>,
     created_now: Vec<Value>,
     discarded: Vec<Value>,
+    explosions: Vec<Value>,
+    spawned: Vec<Value>,
+    summoned: Vec<Value>,
 }
 
 impl Oracle {
     fn clear(&mut self) {
+        self.explosions.clear();
+        self.spawned.clear();
+        self.summoned.clear();
         self.tickets.clear();
         self.writes.clear();
         self.destroyed.clear();
@@ -522,10 +554,92 @@ impl FightLevel for Oracle {
         }
     }
 
-    fn crystal_alive(&self, uuid: [u8; 16]) -> bool {
+    fn crystals_at(&self, area: Aabb) -> Vec<[u8; 16]> {
         self.crystals
             .iter()
-            .any(|crystal| crystal.alive && crystal.uuid == uuid)
+            .filter(|crystal| crystal.alive && Self::crystal_box(crystal.position).intersects(area))
+            .map(|crystal| crystal.uuid)
+            .collect()
+    }
+
+    fn crystal_position(&self, uuid: [u8; 16]) -> Option<Vec3> {
+        self.crystals
+            .iter()
+            .find(|crystal| crystal.alive && crystal.uuid == uuid)
+            .map(|crystal| crystal.position)
+    }
+
+    fn set_crystal_beam(&mut self, uuid: [u8; 16], target: Option<BlockPos>) {
+        for crystal in &mut self.crystals {
+            if crystal.alive && crystal.uuid == uuid {
+                crystal.beam = target;
+            }
+        }
+    }
+
+    fn explode_crystal(&mut self, uuid: [u8; 16], position: Vec3) {
+        self.explosions.push(json!([
+            uuid_text(uuid),
+            position.x,
+            position.y,
+            position.z,
+            6.0,
+            false,
+            "NONE"
+        ]));
+    }
+
+    fn discard_crystal(&mut self, uuid: [u8; 16]) {
+        for crystal in &mut self.crystals {
+            if crystal.uuid == uuid {
+                crystal.alive = false;
+            }
+        }
+    }
+
+    fn explode_pillar(&mut self, center: Vec3) {
+        self.explosions.push(json!([
+            Value::Null,
+            center.x,
+            center.y,
+            center.z,
+            5.0,
+            false,
+            "BLOCK"
+        ]));
+    }
+
+    fn remove_blocks(&mut self, positions: &[BlockPos]) {
+        // 假末地里没有流体：`removeBlock` 都换成空气。
+        // No fluids in the fake end: every `removeBlock` writes air.
+        for &pos in positions {
+            self.set_block_and_update(pos, BlockState(blocks::AIR));
+        }
+    }
+
+    fn summoned_dragon(&mut self, player: mc_bamboo_game::PlayerId) {
+        self.summoned.push(json!(player.0));
+    }
+
+    fn spawn_spike_crystal(&mut self, position: Vec3, beam: Option<BlockPos>, invulnerable: bool) {
+        let mut uuid = [0; 16];
+        uuid[0] = 0x5C;
+        uuid[15] = self.crystals.len() as u8;
+        self.spawned.push(json!([
+            position.x,
+            position.y,
+            position.z,
+            invulnerable,
+            beam.map(|pos| json!([pos.x, pos.y, pos.z]))
+        ]));
+        self.crystals.push(Crystal {
+            uuid,
+            position,
+            invulnerable,
+            beam,
+            alive: true,
+            spawned: true,
+        });
     }
 
     fn dragons(&self) -> Vec<[u8; 16]> {
@@ -695,6 +809,7 @@ impl Replay {
                 invulnerable,
                 beam,
                 alive: true,
+                spawned: false,
             });
         }
         let dragons = line["dragons"]
@@ -728,6 +843,9 @@ impl Replay {
                 packets: Vec::new(),
                 created_now: Vec::new(),
                 discarded: Vec::new(),
+                explosions: Vec::new(),
+                spawned: Vec::new(),
+                summoned: Vec::new(),
             },
             fight,
         })
@@ -750,8 +868,10 @@ impl Replay {
                 )
             })
             .collect();
-        if let Some(action) = line["action"].as_str() {
-            self.act(action)?;
+        if let Some(actions) = line["action"].as_str() {
+            for action in actions.split(';') {
+                self.act(action)?;
+            }
         }
         self.fight.tick(&mut self.level);
         let state = self.state();
@@ -763,15 +883,26 @@ impl Replay {
             "packets": self.level.packets,
             "created": self.level.created_now,
             "discarded": self.level.discarded,
+            "explosions": self.level.explosions,
+            "spawned": self.level.spawned,
+            "summoned": self.level.summoned,
         });
+        // 场景放的在前、重放柱子造的在后，和 Java 一侧一样。
+        // The scene's own first, then the spawned ones, as on the Java side.
+        let (spawned, placed): (Vec<&Crystal>, Vec<&Crystal>) = self
+            .level
+            .crystals
+            .iter()
+            .partition(|crystal| crystal.spawned);
         let crystal_states = Value::Array(
-            self.level
-                .crystals
-                .iter()
+            placed
+                .into_iter()
+                .chain(spawned)
                 .map(|crystal| {
                     json!([
                         crystal.invulnerable,
-                        crystal.beam.map(|pos| json!([pos.x, pos.y, pos.z]))
+                        crystal.beam.map(|pos| json!([pos.x, pos.y, pos.z])),
+                        crystal.alive
                     ])
                 })
                 .collect(),
@@ -808,6 +939,37 @@ impl Replay {
                     attacker: None,
                 },
             );
+        } else if let Some(rest) = action.strip_prefix("add_crystal:") {
+            let parts: Vec<&str> = rest.split(':').collect();
+            let [uuid, x, y, z] = parts[..] else {
+                return Err(format!("bad action {action}"));
+            };
+            let number = |text: &str| {
+                text.parse::<f64>()
+                    .map_err(|_| format!("bad action {action}"))
+            };
+            let position = Vec3::new(number(x)?, number(y)?, number(z)?);
+            // 场景放的水晶排在龙战造的前面（Java 一侧的列表就是这样）。
+            // Scene crystals come before the spawned ones, as on the Java side.
+            let at = self
+                .level
+                .crystals
+                .iter()
+                .position(|crystal| crystal.spawned)
+                .unwrap_or(self.level.crystals.len());
+            self.level.crystals.insert(
+                at,
+                Crystal {
+                    uuid: uuid_parse(uuid)?,
+                    position,
+                    invulnerable: false,
+                    beam: None,
+                    alive: true,
+                    spawned: false,
+                },
+            );
+        } else if action == "try_respawn" {
+            self.fight.try_respawn(&mut self.level);
         } else if let Some(chunk) = action.strip_prefix("ticking:") {
             self.level.not_ticking.remove(&chunk_of(chunk)?);
         } else if let Some(chunk) = action.strip_prefix("entities:") {

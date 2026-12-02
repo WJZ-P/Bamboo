@@ -402,6 +402,12 @@ pub struct World<'a> {
     ready_riders: Vec<crate::entity::Entity>,
     /// 鸡骑士第一支找到的已有载具。
     existing_jockey_vehicle: Option<EntityUid>,
+    /// 点不着的着火：目标不在表里（正在 tick 的那个实体，比如打中坐着的末影龙的箭），由它自己
+    /// 在 `hurt` 返回以后取走（[`Self::take_unlanded_ignite`]）。
+    ///
+    /// Ignitions whose target is not in the table (the entity ticking now,
+    /// such as an arrow hitting a sitting dragon); it collects them itself.
+    unlanded_ignites: Vec<(EntityUid, i32)>,
     /// `Husk.finalizeSpawn` 排队的「尸壳 + 焦骸骑尸壳骆驼」三人组。
     husk_jockey: bool,
     /// `Creeper.droppedSkulls`：这一次操作里已经掉过头颅的闪电苦力怕。苦力怕炸完就被移除，
@@ -716,6 +722,7 @@ impl<'a> World<'a> {
             jockeys: Vec::new(),
             ready_riders: Vec::new(),
             existing_jockey_vehicle: None,
+            unlanded_ignites: Vec::new(),
             husk_jockey: false,
             dropped_skull_creepers: Vec::new(),
         }
@@ -2628,9 +2635,29 @@ impl<'a> World<'a> {
     ///
     /// `entity.igniteForSeconds(seconds)`.
     pub fn ignite_entity(&mut self, target: EntityUid, ticks: i32) {
-        self.with_entity_mut(target, &mut |entity| {
+        let landed = self.with_entity_mut(target, &mut |entity| {
             entity.remaining_fire_ticks = entity.remaining_fire_ticks.max(ticks);
         });
+        if !landed {
+            self.unlanded_ignites.push((target, ticks));
+        }
+    }
+
+    /// 取走给 `uid` 的、没点着的着火（取大的那个）：正在 tick 的实体（打中坐着的末影龙的箭、
+    /// 三叉戟）在 `hurt` 返回以后自己落地。
+    ///
+    /// Take the ignitions aimed at `uid` that found no target (the largest).
+    pub fn take_unlanded_ignite(&mut self, uid: EntityUid) -> Option<i32> {
+        let mut ticks = None;
+        self.unlanded_ignites.retain(|&(target, value)| {
+            if target == uid {
+                ticks = Some(ticks.map_or(value, |old: i32| old.max(value)));
+                false
+            } else {
+                true
+            }
+        });
+        ticks
     }
 
     /// 给一只已经进表的鸡设上 `Chicken.isChickenJockey`（Bamboo 里用它避免自然消失），
@@ -6190,8 +6217,10 @@ mod tests {
                 | Effect::EndCrystalDestroyed { .. }
                 | Effect::EnderDragonKilled { .. }
                 | Effect::EnderDragonUpdated { .. }
+                | Effect::DragonRespawnTry
                 | Effect::NetherPortalTransit { .. }
                 | Effect::EndPortalTransit { .. }
+                | Effect::EndGatewayTransit { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::BoatBubbleEvent { .. } => None,

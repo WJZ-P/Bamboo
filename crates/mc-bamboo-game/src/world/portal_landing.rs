@@ -230,7 +230,7 @@ fn dominates_section(
 
 impl World {
     /// 给维度 `dim` 的区块 `chunk` 挂（续）传送门票。
-    fn portal_ticket(&mut self, dim: DimId, chunk: ChunkPos) {
+    pub(super) fn portal_ticket(&mut self, dim: DimId, chunk: ChunkPos) {
         self.apply_ticket_ops_in(
             dim,
             [TicketOp::WithRadius {

@@ -13,7 +13,7 @@
 //! corner columns (x and z both off-centre) and the rest of the end layers become air;
 //! what remains (the cross arms) becomes bedrock. Writes use `Feature.setBlock`.
 
-use mc_bamboo_data::block_by_name;
+use mc_bamboo_data::blocks;
 use mc_bamboo_nbt::Tag;
 use serde_json::Value;
 
@@ -53,37 +53,14 @@ impl EndGatewayFeature {
     ///
     /// Vanilla `place`; always returns true.
     pub fn place(&self, world: &mut FeatureWorld<'_>, origin: Pos) -> bool {
-        let state = |name: &str| block_by_name(name).map_or(0, |block| block.default_state);
-        let gateway = state("minecraft:end_gateway");
-        let bedrock = state("minecraft:bedrock");
-        let air = mc_bamboo_data::blocks::AIR;
-        // `betweenClosed`：x 最快，其次 y，z 最慢。
-        // `betweenClosed`: x fastest, then y, z slowest.
-        for dz in -1..=1 {
-            for dy in -2..=2 {
-                for dx in -1..=1 {
-                    let (x, y, z) = (origin.0 + dx, origin.1 + dy, origin.2 + dz);
-                    let same_x = dx == 0;
-                    let same_y = dy == 0;
-                    let same_z = dz == 0;
-                    let edge_y = dy.abs() == 2;
-                    if same_x && same_y && same_z {
-                        world.set_block_with_heightmaps(x, y, z, gateway);
-                        if let Some(exit) = self.exit {
-                            world.set_block_entity(x, y, z, &self.block_entity(exit));
-                        }
-                    } else if same_y {
-                        world.set_block_with_heightmaps(x, y, z, air);
-                    } else if edge_y && same_x && same_z {
-                        world.set_block_with_heightmaps(x, y, z, bedrock);
-                    } else if (!same_x && !same_z) || edge_y {
-                        world.set_block_with_heightmaps(x, y, z, air);
-                    } else {
-                        world.set_block_with_heightmaps(x, y, z, bedrock);
-                    }
-                }
+        for_each_block(origin, |(x, y, z), state| {
+            world.set_block_with_heightmaps(x, y, z, state);
+            if state == blocks::END_GATEWAY
+                && let Some(exit) = self.exit
+            {
+                world.set_block_entity(x, y, z, &self.block_entity(exit));
             }
-        }
+        });
         true
     }
 
@@ -104,6 +81,25 @@ impl EndGatewayFeature {
             entries.push(("ExactTeleport".to_owned(), Tag::Byte(1)));
         }
         Tag::Compound(entries)
+    }
+}
+
+/// 按地物放置顺序访问折跃门及基岩框架的每一格。
+///
+/// Visit each cell of the gateway and its bedrock frame in placement order.
+pub fn for_each_block(origin: Pos, mut write: impl FnMut(Pos, u32)) {
+    for dz in -1..=1 {
+        for dy in -2_i32..=2 {
+            for dx in -1..=1 {
+                let axis_count = u8::from(dx != 0) + u8::from(dz != 0);
+                let state = match (dy.abs(), axis_count) {
+                    (0, 0) => blocks::END_GATEWAY,
+                    (1, 0 | 1) | (2, 0) => blocks::BEDROCK,
+                    _ => blocks::AIR,
+                };
+                write((origin.0 + dx, origin.1 + dy, origin.2 + dz), state);
+            }
+        }
     }
 }
 

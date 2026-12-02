@@ -133,6 +133,29 @@ pub(crate) fn finish_spawn(entity: &mut Entity) {
     crystal.time = entity.random.next_int_bounded(100_000);
 }
 
+/// 运行时重放柱子（重生龙的 `EndSpikeFeature.placeSpike`）造的柱顶水晶：
+/// `END_CRYSTAL.create(level, STRUCTURE)`、`setBeamTarget`、`setPermanentlyInvulnerable`、
+/// `snapTo(position, random.nextFloat() * 360, 0)`、`addFreshEntity`。官方的 `random` 是一次性的
+/// `RandomSource.create()`（系统熵），这里取水晶自己的实体随机源，同样不占世界随机源。
+///
+/// The spike-top crystal of the run-time `EndSpikeFeature.placeSpike` (dragon
+/// respawn). Vanilla's yaw comes from a throwaway `RandomSource.create()`;
+/// the crystal's own random stands in, leaving the level random untouched.
+pub fn spawn_spike_crystal(
+    world: &mut World<'_>,
+    position: Vec3,
+    beam_target: Option<BlockPos>,
+    invulnerable: bool,
+) -> EntityUid {
+    let mut entity = world.prepare_entity(self::entity(position));
+    if let EntityKind::EndCrystal(crystal) = &mut entity.kind {
+        crystal.beam_target = beam_target;
+        crystal.invulnerable = invulnerable;
+    }
+    entity.y_rot = entity.random.next_float() * 360.0;
+    world.add_prepared_entity(entity)
+}
+
 /// `EndCrystal.tick`：不调父类的 `tick`，`commonTick` 之后 `time++`；末地（`getDragonFight()`
 /// 非空）里所在格是空气时放火。
 ///

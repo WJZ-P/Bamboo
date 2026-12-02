@@ -23,12 +23,13 @@ use mc_bamboo_data::{
 
 use crate::{
     WorldBorder,
-    behaviour::entity_inside,
+    behaviour::{entity_inside, misc::end_gateway::EndGatewayBlockEntity},
     entity::{
         Entity, EntityKind, Movement, axis_component,
         ctx::{BlockView, Command, EntityCtx},
         landing, with_axis,
     },
+    portal_travel::{PortalKind, PortalState},
     shape::{self, Aabb, BooleanOp, CollisionContext, EntityContext},
     state::BlockState,
     world,
@@ -601,19 +602,9 @@ impl Entity {
                 // 先记下来：矿车走到这里时 `kind` 被临时换走了，放回之后再 `setAsInsidePortal`。
                 // `EndPortalBlock.entityInside` 的片尾那一支只给玩家，别的实体一律计时。
                 // Noted for later: a minecart's `kind` is swapped out here and
-                // `setAsInsidePortal` runs once it is back. The credits branch of
-                // `EndPortalBlock.entityInside` is players only.
-                let portal = if state.is(mc_bamboo_data::blocks::NETHER_PORTAL) {
-                    Some(crate::portal_travel::PortalKind::Nether)
-                } else if state.is(mc_bamboo_data::blocks::END_PORTAL) {
-                    Some(crate::portal_travel::PortalKind::End)
-                } else {
-                    None
-                };
-                if let Some(kind) = portal
-                    && triggers.portal.is_none()
-                {
-                    triggers.portal = Some((kind, pos));
+                // `setAsInsidePortal` runs once it is back.
+                if let Some(kind) = PortalKind::of(state) {
+                    triggers.portals.push((pos, kind));
                 }
                 if entity_inside::writes_world(state) {
                     triggers.cells.push((pos, state));
@@ -663,26 +654,30 @@ impl Entity {
         }
     }
 
-    /// `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`：`canUsePortal(false)`
-    /// （不是乘客、活着；扔出的物品恒真）时 `setAsInsidePortal`。没接 `handlePortal` 的种类不计时
-    /// （[`super::EntityKind::portal_delay`]）。
+    /// `canUsePortal(false)` 通过后才让传送门登记计时。
     ///
-    /// `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`:
-    /// `setAsInsidePortal` when `canUsePortal(false)` (not a passenger and
-    /// alive; always for thrown items). Kinds without `handlePortal` start no
-    /// timer.
-    pub(crate) fn enter_portal(&mut self, kind: crate::portal_travel::PortalKind, pos: BlockPos) {
+    /// Apply the portal contact only if `canUsePortal(false)` passes.
+    fn enter_portal(
+        &mut self,
+        pos: BlockPos,
+        kind: PortalKind,
+        enter_gateway: impl FnOnce(crate::portal_travel::DelayKind) -> bool,
+    ) {
         if !self.kind.portal_ignores_riding() && (self.vehicle.is_some() || self.removed) {
             return;
         }
-        let Some(delay) = self.kind.portal_delay() else {
+        let Some(delay) = self.kind.portal_delay(kind) else {
             return;
         };
-        crate::portal_travel::PortalState::run(
-            &mut self.portal_cooldown,
-            &mut self.portal_process,
-            |state| state.set_inside_portal(kind, pos, delay),
-        );
+        if kind != PortalKind::EndGateway || enter_gateway(delay) {
+            PortalState::run(
+                &mut self.portal_cooldown,
+                &mut self.portal_process,
+                |state| {
+                    state.set_inside_portal(kind, pos, delay);
+                },
+            );
+        }
     }
 
     /// `CollisionContext.of(entity)`，给 `checkInsideBlocks` 用。
@@ -719,11 +714,7 @@ impl Entity {
 #[derive(Debug, Default)]
 pub(crate) struct InsideTriggers {
     cells: Vec<(BlockPos, BlockState)>,
-    /// 这次碰到的第一格传送门和它的种类（之后的格子在同一刻里不改入口格）。
-    ///
-    /// The first portal cell touched and its kind (later ones do not move
-    /// the entry within the tick).
-    portal: Option<(crate::portal_travel::PortalKind, BlockPos)>,
+    portals: Vec<(BlockPos, PortalKind)>,
 }
 
 impl InsideTriggers {
@@ -731,8 +722,8 @@ impl InsideTriggers {
     ///
     /// Send through `ctx`. A minecart calls this after its `kind` is back.
     pub(crate) fn emit(self, me: &mut Entity, ctx: &mut dyn EntityCtx) {
-        if let Some((kind, pos)) = self.portal {
-            me.enter_portal(kind, pos);
+        for (pos, kind) in self.portals {
+            me.enter_portal(pos, kind, |delay| ctx.enter_end_gateway(pos, delay));
         }
         if self.cells.is_empty() {
             return;
@@ -751,8 +742,8 @@ impl InsideTriggers {
     ///
     /// Run directly when the caller already holds the `World`.
     pub(crate) fn apply(self, me: &mut Entity, world: &mut world::World) {
-        if let Some((kind, pos)) = self.portal {
-            me.enter_portal(kind, pos);
+        for (pos, kind) in self.portals {
+            me.enter_portal(pos, kind, |_| EndGatewayBlockEntity::enter(world, pos));
         }
         if self.cells.is_empty() {
             return;

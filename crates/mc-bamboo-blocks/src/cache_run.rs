@@ -359,6 +359,16 @@ pub const fn trigger_position(trigger: Trigger) -> BlockPos {
 }
 
 pub const fn cacheable_trigger(trigger: Trigger) -> bool {
+    // 折跃门的年龄和冷却没有重放表示。
+    // Gateway age and cooldown have no replay representation.
+    if let Trigger::BlockEvent { kind, .. } | Trigger::BlockEntityTick { kind, .. } = trigger
+        && let Some(gateway) =
+            mc_bamboo_data::block_id_of_state(mc_bamboo_data::blocks::END_GATEWAY)
+        && kind == gateway
+    {
+        return false;
+    }
+
     // 发出游戏事件的触发器先标成不可缓存：事件会当场投递给别的方块实体，
     // 缓存重放目前只记账方块读写和已有 Effect，见 docs/redstone-cache-design.md。
     let emits_game_events = match trigger {

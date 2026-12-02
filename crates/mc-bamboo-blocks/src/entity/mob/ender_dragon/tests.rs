@@ -205,7 +205,8 @@ fn kill_removes_and_reports_to_the_fight() {
         reports,
         vec![Effect::EnderDragonKilled {
             uuid,
-            progress: 1.0
+            progress: 1.0,
+            name: None,
         }]
     );
 }
@@ -244,4 +245,84 @@ fn the_fight_spawns_a_holding_dragon() {
         unreachable!();
     };
     assert_eq!(mob.dragon_phase, HOLDING_PATTERN);
+}
+
+/// 坐着的龙被箭打中：`AbstractDragonSittingPhase.onHurt` 把箭点着一秒、伤害归零，箭弹开时
+/// 带着火（箭正在 tick、不在实体表里，点火由箭自己在 `hurt` 之后落地）。
+#[test]
+fn a_sitting_dragon_sets_the_arrow_on_fire() {
+    let mut level = end_level();
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let mut dragon = dragon_at(Vec3::new(0.5, 70.0, 0.5));
+    dragon.with_mob(|_, mob| phases::set_phase_quiet(&mut mob.dragon, phases::SITTING_SCANNING));
+    let uid = world.spawn_entity(dragon);
+    world.tick_entities();
+    let mut arrow = Entity::arrow(Vec3::new(8.5, 71.5, 0.5));
+    arrow.delta = Vec3::new(-3.0, 0.0, 0.0);
+    let arrow = world.spawn_entity(arrow);
+    let mut burning = false;
+    for _ in 0..4 {
+        world.tick_entities();
+        let Some(entity) = world.entity(arrow) else {
+            break;
+        };
+        if entity.delta.x > 0.0 {
+            burning = entity.remaining_fire_ticks > 0;
+            break;
+        }
+    }
+    assert!(burning, "箭弹开时着火");
+    let dragon = world.entity(uid).expect("龙还在");
+    assert_eq!(mob_of(&dragon).health, 200.0, "坐着时箭不伤龙");
+}
+
+/// 死亡经验：龙战里第一条龙 12000，打死过以后（重生出的龙）500：150 刻以后每 5 刻 8%，
+/// 第 200 刻再 20%。
+#[test]
+fn a_respawned_dragon_drops_five_hundred_experience() {
+    for (previously_killed, expected) in [(false, 12_000), (true, 500)] {
+        let mut level = end_level();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let uuid = spawn_for_fight(
+            &mut world,
+            Vec3::new(0.5, 150.0, 0.5),
+            0.0,
+            mc_bamboo_core::BlockPos::new(0, 0, 0),
+            FightView {
+                dragon_uuid: None,
+                alive_crystals: 0,
+                previously_killed,
+            },
+        )
+        .expect("生成了");
+        let uid = world
+            .entity_ids()
+            .into_iter()
+            .find(|&id| {
+                world
+                    .entity(id)
+                    .is_some_and(|entity| entity.kind.mob().is_some_and(|mob| mob.uuid == uuid))
+            })
+            .expect("龙在表里");
+        world.with_entity_mut(uid, &mut |entity| {
+            entity.with_mob(|_, mob| {
+                mob.health = 0.0;
+                phases::set_phase_quiet(&mut mob.dragon, phases::DYING);
+            });
+        });
+        for _ in 0..205 {
+            world.tick_entities();
+        }
+        let total: i32 = world
+            .entity_ids()
+            .into_iter()
+            .filter_map(|id| match world.entity(id).map(|entity| entity.kind) {
+                Some(EntityKind::ExperienceOrb(orb)) => Some(orb.value * orb.count),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(total, expected, "打死过：{previously_killed}");
+    }
 }

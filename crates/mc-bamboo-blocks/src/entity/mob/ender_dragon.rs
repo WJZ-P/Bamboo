@@ -504,6 +504,7 @@ fn update_fight(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) {
         Command::DragonFightUpdate {
             uuid: mob.uuid,
             progress: mob.health / max_health(mob),
+            name: mob.custom_name.clone(),
             killed: false,
         },
         me,
@@ -568,6 +569,7 @@ pub(super) fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
                 Command::DragonFightUpdate {
                     uuid: mob.uuid,
                     progress: mob.health / max_health(mob),
+                    name: mob.custom_name.clone(),
                     killed: true,
                 },
                 me,
@@ -714,7 +716,7 @@ pub fn kill(world: &mut World<'_>, uid: EntityUid) {
     let EntityKind::Mob(mob) = &entity.kind else {
         return;
     };
-    let (uuid, position) = (mob.uuid, entity.position);
+    let (uuid, position, name) = (mob.uuid, entity.position, mob.custom_name.clone());
     // `getHealth() / getMaxHealth()`。
     let progress = mob.health / max_health(mob);
     world.remove_entity(uid);
@@ -726,7 +728,11 @@ pub fn kill(world: &mut World<'_>, uid: EntityUid) {
             ..Default::default()
         },
     );
-    world.push_effect(Effect::EnderDragonKilled { uuid, progress });
+    world.push_effect(Effect::EnderDragonKilled {
+        uuid,
+        progress,
+        name,
+    });
 }
 
 /// `EnderDragon.onCrystalDestroyed(level, crystal, pos, source)`（龙战的

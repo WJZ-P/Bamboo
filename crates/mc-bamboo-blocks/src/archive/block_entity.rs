@@ -49,6 +49,8 @@ pub enum BlockEntityKind {
     Spawner,
     Beacon,
     Conduit,
+    /// 末地折跃门。
+    EndGateway,
 }
 
 impl BlockEntityKind {
@@ -69,6 +71,7 @@ impl BlockEntityKind {
             "minecraft:mob_spawner" => Self::Spawner,
             "minecraft:beacon" => Self::Beacon,
             "minecraft:conduit" => Self::Conduit,
+            "minecraft:end_gateway" => Self::EndGateway,
             _ => return None,
         })
     }
@@ -93,12 +96,13 @@ impl BlockEntityKind {
             Self::Spawner => "minecraft:mob_spawner",
             Self::Beacon => "minecraft:beacon",
             Self::Conduit => "minecraft:conduit",
+            Self::EndGateway => "minecraft:end_gateway",
         }
     }
 
     /// 每种会动的机器各造一次，测试用它盯住工厂分支不要漏。
     /// 只保留存档态的四种由 [`PassiveKind::ALL`] 单独覆盖。
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Furnace,
         Self::BlastFurnace,
         Self::Smoker,
@@ -112,6 +116,7 @@ impl BlockEntityKind {
         Self::Spawner,
         Self::Beacon,
         Self::Conduit,
+        Self::EndGateway,
     ];
 }
 
@@ -226,6 +231,9 @@ pub fn create_block_entity(
         BlockEntityKind::Beacon => Box::new(BeaconBlockEntity::read(pos, tag)),
         BlockEntityKind::Conduit => {
             Box::new(crate::behaviour::misc::conduit_entity::ConduitBlockEntity::read(pos, tag))
+        }
+        BlockEntityKind::EndGateway => {
+            Box::new(crate::behaviour::misc::end_gateway::EndGatewayBlockEntity::read(pos, tag))
         }
         BlockEntityKind::Piston => {
             let moved = match tag::field(tag, "blockState") {

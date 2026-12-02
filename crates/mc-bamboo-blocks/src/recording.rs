@@ -850,7 +850,9 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EndCrystalDestroyed { .. } => 52,
         Effect::EnderDragonKilled { .. } => 53,
         Effect::EnderDragonUpdated { .. } => 54,
+        Effect::DragonRespawnTry => 59,
         Effect::EndPortalTransit { .. } => 58,
+        Effect::EndGatewayTransit { .. } => 59,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1212,16 +1214,27 @@ fn hash_effect(effect: &Effect) -> u64 {
             position.z.to_bits().hash(&mut hasher);
             attacker.hash(&mut hasher);
         }
-        Effect::EnderDragonKilled { uuid, progress }
-        | Effect::EnderDragonUpdated { uuid, progress } => {
+        Effect::EnderDragonKilled {
+            uuid,
+            progress,
+            ref name,
+        }
+        | Effect::EnderDragonUpdated {
+            uuid,
+            progress,
+            ref name,
+        } => {
             uuid.hash(&mut hasher);
             progress.to_bits().hash(&mut hasher);
+            format!("{name:?}").hash(&mut hasher);
         }
-        Effect::NetherPortalTransit { entity, entry } => {
+        Effect::NetherPortalTransit { entity, entry }
+        | Effect::EndGatewayTransit { entity, entry } => {
             entity.hash(&mut hasher);
             entry.hash(&mut hasher);
         }
         Effect::EndPortalTransit { entity } => entity.hash(&mut hasher),
+        Effect::DragonRespawnTry => {}
         Effect::RunMinecartCommand(activation) => {
             activation.entity.hash(&mut hasher);
             activation.position.x.to_bits().hash(&mut hasher);
