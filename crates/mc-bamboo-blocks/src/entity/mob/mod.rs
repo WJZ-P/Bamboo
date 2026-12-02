@@ -3098,9 +3098,14 @@ impl DamageKind {
             | Self::MobAttack
             | Self::MobAttackNoAggro
             | Self::Arrow
+            | Self::Trident
             | Self::Spit
+            | Self::Sting
             | Self::Thrown
             | Self::Thorns
+            | Self::Fireball
+            | Self::UnattributedFireball
+            | Self::WindCharge
             | Self::Explosion
             | Self::PlayerExplosion
             | Self::Cactus
