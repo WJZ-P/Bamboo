@@ -367,3 +367,98 @@ fn entity_phase_with_a_frozen_ring() {
         );
     }
 }
+
+/// 方案 13 分配计数基准：复刻 `mob_stress` 的 `pasture-500`（500 只牛羊猪鸡 + 围栏 + 1 名玩家），
+/// 用 `mc-bamboo-game` 的计数分配器数精确驱动（`threads = 0`）每刻实体阶段的分配次数与耗时。
+///
+/// Plan 13 allocation benchmark: replicates `mob_stress`'s `pasture-500` (500 cow/sheep/pig/chicken
+/// inside a fenced pasture + 1 player) and counts per-tick allocations and time of `run_entity_ticks`
+/// (`threads = 0`) using `mc-bamboo-game`'s counting allocator.
+#[test]
+#[ignore = "基准，用 release 手动跑"]
+fn pasture_500_alloc_count() {
+    use mc_bamboo_blocks::entity::mob::MobType;
+
+    let count = number_from_env("BENCH_PASTURE_MOBS", 500);
+    let warmup = number_from_env("BENCH_WARMUP", 200);
+    let ticks = number_from_env("BENCH_TICKS", 300).max(1);
+    let floor = 64;
+    let side = (count as f64).sqrt().ceil() as i32;
+    let half = side + 8;
+
+    let mut server = Harness::new_with_island_threads(VIEW, false, 0);
+    for x in -half..=half {
+        for z in -half..=half {
+            server.set_block(BlockPos::new(x, floor - 1, z), blocks::GRASS_BLOCK);
+        }
+    }
+    for x in -half..=half {
+        for z in [-half, half] {
+            for y in [floor, floor + 1] {
+                server.set_block(BlockPos::new(x, y, z), blocks::OAK_FENCE);
+            }
+        }
+    }
+    for z in -half..=half {
+        for x in [-half, half] {
+            for y in [floor, floor + 1] {
+                server.set_block(BlockPos::new(x, y, z), blocks::OAK_FENCE);
+            }
+        }
+    }
+    let client = server.join_with("bot0", client_requesting(VIEW as i8));
+    server.tick();
+    server.confirm_teleport(&client);
+    server.load_player(&client);
+    server.move_to_position(&client, Vec3::new(0.5, f64::from(floor), 0.5));
+    server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .expect("刚进服")
+        .game_mode = GameMode::Creative;
+
+    let kinds = [MobType::Cow, MobType::Sheep, MobType::Pig, MobType::Chicken];
+    for i in 0..count {
+        let x = (i as i32 % side) - side / 2;
+        let z = (i as i32 / side) - side / 2;
+        let pos = Vec3::new(f64::from(x) + 0.5, f64::from(floor), f64::from(z) + 0.5);
+        server.spawn_entity(Entity::by_mob_type(kinds[i % kinds.len()], pos));
+    }
+
+    let mut scene = Scene {
+        server,
+        clients: vec![client],
+    };
+    scene.settle_chunks();
+
+    for _ in 0..warmup {
+        let region = scene.server.region();
+        let _ = crate::interaction::run_entity_ticks(0, region, None);
+    }
+
+    let mut allocs = Vec::with_capacity(ticks);
+    let mut times_ns = Vec::with_capacity(ticks);
+    for _ in 0..ticks {
+        let region = scene.server.region();
+        let start = Instant::now();
+        let (_, count_allocs) = crate::alloc_count::allocations(|| {
+            let _ = crate::interaction::run_entity_ticks(0, region, None);
+        });
+        times_ns.push(start.elapsed().as_nanos() as u64);
+        allocs.push(count_allocs);
+    }
+    let alive = scene.server.world_region().entities.len();
+    let total_allocs: u64 = allocs.iter().sum();
+    let mean_allocs = total_allocs as f64 / ticks as f64;
+    let mut sorted_allocs = allocs;
+    sorted_allocs.sort_unstable();
+    let p50_allocs = sorted_allocs[sorted_allocs.len() / 2];
+    let (p50_ms, mean_ms) = summary(times_ns);
+    println!(
+        "PASTURE-ALLOC mobs={count} alive={alive} warm={warmup} ticks={ticks} \
+         allocs/tick p50={p50_allocs} mean={mean_allocs:.1} (per-mob={:.2}) \
+         time p50={p50_ms:.3}ms mean={mean_ms:.3}ms",
+        mean_allocs / alive.max(1) as f64,
+    );
+}

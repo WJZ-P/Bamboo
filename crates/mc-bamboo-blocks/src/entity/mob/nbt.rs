@@ -905,7 +905,7 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         // `Health` 才按新的最大血量夹。读盘不触发 `onEffectAdded` 的包。
         // Vanilla reads `attributes` then `active_effects`, rebuilds the
         // modifiers, and only then clamps `Health`; loading sends no packets.
-        mob.effects = read_effects(tag);
+        mob.effects.replace(read_effects(tag));
         mob.effects.rebuild_attributes(&mut mob.attributes);
         let max = mob.attributes.value(attribute::MAX_HEALTH) as f32;
         mob.health = mc_bamboo_core::mth::clamp_f32(tag::float_or(tag, "Health", max), 0.0, max);

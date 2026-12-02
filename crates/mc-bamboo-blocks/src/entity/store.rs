@@ -561,7 +561,16 @@ impl EntityRow {
 
     /// 把一行拼成串行阶段用的完整快照。
     pub fn into_entity(self) -> Entity {
+        self.into_entity_reusing().0
+    }
+
+    /// 把一行拼成完整快照，同时保留可就地复用的 `Box<MobPublic>`，避免下次 `split` 重分配。
+    ///
+    /// Reassemble a full entity while retaining a reusable `Box<MobPublic>` for
+    /// in-place refresh on the next `split`.
+    pub(crate) fn into_entity_reusing(self) -> (Entity, Option<Box<super::mob::MobPublic>>) {
         let EntityRow { public, state } = self;
+        let mut reusable_mob = None;
         let kind = match (public.kind, state.kind) {
             (KindPublic::FallingBlock { state, start_pos }, KindState::FallingBlock(private)) => {
                 EntityKind::FallingBlock(FallingBlock {
@@ -655,10 +664,157 @@ impl EntityRow {
             (KindPublic::EndCrystal(_), KindState::EndCrystal(crystal)) => {
                 EntityKind::EndCrystal(crystal)
             }
-            (KindPublic::Mob(_), KindState::Mob(mob)) => EntityKind::Mob(mob),
+            (KindPublic::Mob(mob_public), KindState::Mob(mob)) => {
+                reusable_mob = Some(mob_public);
+                EntityKind::Mob(mob)
+            }
             (KindPublic::Minecart(_), KindState::Minecart(cart)) => EntityKind::Minecart(cart),
             (KindPublic::Boat(_), KindState::Boat(boat)) => EntityKind::Boat(boat),
             // 两半永远成对生成，配对错了是内部错误而不是客户端输入。
+            _ => unreachable!("mismatched public and private entity halves"),
+        };
+        let dimensions = kind.dimensions();
+        let box_override = kind.box_override();
+        let entity = Entity {
+            id: public.uid,
+            kind,
+            dimensions,
+            box_override,
+            position: public.position,
+            delta: public.delta,
+            old_position: state.old_position,
+            on_ground: public.on_ground,
+            horizontal_collision: state.horizontal_collision,
+            vertical_collision: state.vertical_collision,
+            vertical_collision_below: state.vertical_collision_below,
+            fall_distance: state.fall_distance,
+            tick_count: state.tick_count,
+            main_supporting_block: state.main_supporting_block,
+            on_ground_no_blocks: state.on_ground_no_blocks,
+            in_water: state.in_water,
+            removed: public.removed,
+            stuck_speed_multiplier: state.stuck_speed_multiplier,
+            movement_this_tick: state.movement_this_tick,
+            final_movements: state.final_movements,
+            requires_precise_position: public.precise,
+            sync_position: public.sync_position,
+            random: state.random,
+            y_rot: public.yaw,
+            first_tick: state.first_tick,
+            remaining_fire_ticks: state.remaining_fire_ticks,
+            vehicle: public.vehicle,
+            boarding_cooldown: state.boarding_cooldown,
+            tags: state.tags,
+            portal_cooldown: state.portal_cooldown,
+            portal_process: state.portal_process,
+        };
+        (entity, reusable_mob)
+    }
+}
+
+impl Entity {
+    /// 从只读公开引用和移出的私有状态拼出完整快照：不克隆 `Box<MobPublic>` 等衍生数据。
+    ///
+    /// Reassemble a full entity from a read-only `&EntityPublic` and owned
+    /// `EntityState`, avoiding cloning derived buffers such as `Box<MobPublic>`.
+    pub(crate) fn from_public_ref_and_state(public: &EntityPublic, state: EntityState) -> Self {
+        let kind = match (&public.kind, state.kind) {
+            (KindPublic::FallingBlock { state, start_pos }, KindState::FallingBlock(private)) => {
+                EntityKind::FallingBlock(FallingBlock {
+                    state: *state,
+                    start_pos: *start_pos,
+                    time: private.time,
+                    drop_item: private.drop_item,
+                    cancel_drop: private.cancel_drop,
+                    hurt_entities: private.hurt_entities,
+                    fall_damage_per_distance: private.fall_damage_per_distance,
+                    fall_damage_max: private.fall_damage_max,
+                    block_data: private.block_data,
+                })
+            }
+            (KindPublic::Tnt { fuse }, KindState::Tnt) => EntityKind::Tnt(PrimedTnt {
+                fuse: *fuse,
+                owner: None,
+            }),
+            (
+                KindPublic::Item {
+                    stack,
+                    pickup_delay,
+                    age,
+                    health,
+                    target,
+                },
+                KindState::Item(private),
+            ) => EntityKind::Item(GroundItem {
+                stack: stack.clone(),
+                age: *age,
+                pickup_delay: *pickup_delay,
+                health: *health,
+                bob_offs: private.bob_offs,
+                roll_velocity: private.roll_velocity,
+                target: *target,
+                item_destroy_pending: false,
+            }),
+            (KindPublic::ExperienceOrb { value }, KindState::ExperienceOrb(mut orb)) => {
+                orb.value = *value;
+                EntityKind::ExperienceOrb(orb)
+            }
+            (KindPublic::LeashKnot { pos: _ }, KindState::LeashKnot(knot)) => {
+                EntityKind::LeashKnot(knot)
+            }
+            (KindPublic::Painting(_), KindState::Painting(painting)) => {
+                EntityKind::Painting(painting)
+            }
+            (KindPublic::ItemFrame(_), KindState::ItemFrame(frame)) => EntityKind::ItemFrame(frame),
+            (KindPublic::Arrow(_), KindState::Arrow(arrow)) => EntityKind::Arrow(arrow),
+            (KindPublic::LlamaSpit(_), KindState::LlamaSpit(spit)) => EntityKind::LlamaSpit(spit),
+            (KindPublic::Egg(_), KindState::Egg(egg)) => EntityKind::Egg(egg),
+            (KindPublic::SplashPotion(_), KindState::SplashPotion(potion)) => {
+                EntityKind::SplashPotion(potion)
+            }
+            (KindPublic::AreaEffectCloud(_), KindState::AreaEffectCloud(cloud)) => {
+                EntityKind::AreaEffectCloud(cloud)
+            }
+            (KindPublic::SmallFireball(_), KindState::SmallFireball(fireball)) => {
+                EntityKind::SmallFireball(fireball)
+            }
+            (KindPublic::LargeFireball(_), KindState::LargeFireball(fireball)) => {
+                EntityKind::LargeFireball(fireball)
+            }
+            (KindPublic::LightningBolt(_), KindState::LightningBolt(bolt)) => {
+                EntityKind::LightningBolt(Box::new(bolt))
+            }
+            (KindPublic::EvokerFangs, KindState::EvokerFangs(fangs)) => {
+                EntityKind::EvokerFangs(fangs)
+            }
+            (KindPublic::OminousItemSpawner(_), KindState::OminousItemSpawner(spawner)) => {
+                EntityKind::OminousItemSpawner(spawner)
+            }
+            (KindPublic::WindCharge(_), KindState::WindCharge(charge)) => {
+                EntityKind::WindCharge(charge)
+            }
+            (KindPublic::WitherSkull(_), KindState::WitherSkull(skull)) => {
+                EntityKind::WitherSkull(skull)
+            }
+            (KindPublic::DragonFireball(_), KindState::DragonFireball(fireball)) => {
+                EntityKind::DragonFireball(fireball)
+            }
+            (KindPublic::ShulkerBullet(_), KindState::ShulkerBullet(bullet)) => {
+                EntityKind::ShulkerBullet(bullet)
+            }
+            (KindPublic::FireworkRocket(_), KindState::FireworkRocket(firework)) => {
+                EntityKind::FireworkRocket(firework)
+            }
+            (KindPublic::FishingHook(_), KindState::FishingHook(hook)) => {
+                EntityKind::FishingHook(hook)
+            }
+            (KindPublic::EyeOfEnder(_), KindState::EyeOfEnder(eye)) => EntityKind::EyeOfEnder(eye),
+            (KindPublic::EndCrystal(_), KindState::EndCrystal(crystal)) => {
+                EntityKind::EndCrystal(crystal)
+            }
+            (KindPublic::Mob(_), KindState::Mob(mob)) => EntityKind::Mob(mob),
+            (KindPublic::Minecart(_), KindState::Minecart(cart)) => EntityKind::Minecart(cart),
+            (KindPublic::Boat(_), KindState::Boat(boat)) => EntityKind::Boat(boat),
             _ => unreachable!("mismatched public and private entity halves"),
         };
         let dimensions = kind.dimensions();
@@ -697,11 +853,17 @@ impl EntityRow {
             portal_process: state.portal_process,
         }
     }
-}
 
-impl Entity {
     /// 把完整快照拆成一行两半。
     pub fn split(self) -> EntityRow {
+        self.split_reusing(None)
+    }
+
+    /// 把完整快照拆成一行两半；提供上一份 `Box<MobPublic>` 时原地刷新，不再重新分配。
+    ///
+    /// Split a full entity into its row halves, refreshing `prev_mob` in place
+    /// when supplied to avoid reallocating `Box<MobPublic>` and its tables.
+    pub(crate) fn split_reusing(self, prev_mob: Option<Box<super::mob::MobPublic>>) -> EntityRow {
         let (public_kind, state_kind) = match self.kind {
             EntityKind::FallingBlock(data) => (
                 KindPublic::FallingBlock {
@@ -820,12 +982,18 @@ impl Entity {
                 KindState::EndCrystal(crystal),
             ),
             EntityKind::Mob(mob) => {
-                let mut public = super::mob::MobPublic::of(&mob, self.in_water);
+                let mut public = match prev_mob {
+                    Some(mut reused) => {
+                        reused.refresh_from(&mob, self.in_water);
+                        reused
+                    }
+                    None => Box::new(super::mob::MobPublic::of(&mob, self.in_water)),
+                };
                 // `isInLava()` 在第一刻恒假。
                 // `isInLava()` is always false on the first tick.
                 public.in_lava &= !self.first_tick;
                 public.tick_count = self.tick_count;
-                (KindPublic::Mob(Box::new(public)), KindState::Mob(mob))
+                (KindPublic::Mob(public), KindState::Mob(mob))
             }
             EntityKind::Minecart(cart) => (
                 KindPublic::Minecart(Box::new(super::minecart::MinecartPublic::of(&cart))),
@@ -920,6 +1088,226 @@ impl ChunkEntities {
     }
 }
 
+/// tick 期间被拿走的行记着原槽位和可就地复用的 `MobPublic` 缓冲。
+///
+/// A row checked out during a tick: remembers its original slot and any
+/// reusable `MobPublic` buffer for in-place refresh on `put`.
+#[derive(Debug, Clone)]
+struct TakenSlot {
+    row: usize,
+    mob_public: Option<Box<super::mob::MobPublic>>,
+}
+
+/// 空间索引的段坐标哈希：三个 `i32` 混合成 64 位，不用默认的 SipHash。
+///
+/// Fast non-cryptographic hasher for 3D section coordinates `(i32, i32, i32)`.
+#[derive(Debug, Clone, Default)]
+struct SectionHasherBuilder;
+
+struct SectionHasher(u64);
+
+impl std::hash::BuildHasher for SectionHasherBuilder {
+    type Hasher = SectionHasher;
+
+    fn build_hasher(&self) -> SectionHasher {
+        SectionHasher(0)
+    }
+}
+
+impl std::hash::Hasher for SectionHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(byte);
+        }
+    }
+
+    #[inline]
+    fn write_i32(&mut self, value: i32) {
+        self.0 = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ u64::from(value as u32).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    }
+}
+
+/// 空间索引一个 16³ 段里的行号集合：8 个以内内联存放，超过再溢到 `Vec`。
+///
+/// Row set for one 16³ spatial section: up to 8 rows inline, spilling to a
+/// `Vec` beyond that.
+#[derive(Debug, Clone)]
+enum SectionRows {
+    Inline { len: u8, items: [usize; 8] },
+    Heap(Vec<usize>),
+}
+
+impl Default for SectionRows {
+    fn default() -> Self {
+        Self::Inline {
+            len: 0,
+            items: [0; 8],
+        }
+    }
+}
+
+impl SectionRows {
+    #[inline]
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::Inline { len, items } => &items[..usize::from(*len)],
+            Self::Heap(rows) => rows.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn insert(&mut self, row: usize) {
+        match self {
+            Self::Inline { len, items } => {
+                let count = usize::from(*len);
+                if items[..count].contains(&row) {
+                    return;
+                }
+                if count < items.len() {
+                    items[count] = row;
+                    *len += 1;
+                } else {
+                    let mut heap = Vec::with_capacity(16);
+                    heap.extend_from_slice(items);
+                    heap.push(row);
+                    *self = Self::Heap(heap);
+                }
+            }
+            Self::Heap(rows) => {
+                if !rows.contains(&row) {
+                    rows.push(row);
+                }
+            }
+        }
+    }
+
+    fn remove(&mut self, row: usize) {
+        match self {
+            Self::Inline { len, items } => {
+                let count = usize::from(*len);
+                if let Some(pos) = items[..count].iter().position(|&item| item == row) {
+                    let last = count - 1;
+                    items[pos] = items[last];
+                    *len = last as u8;
+                }
+            }
+            Self::Heap(rows) => {
+                if let Some(pos) = rows.iter().position(|&item| item == row) {
+                    rows.swap_remove(pos);
+                }
+            }
+        }
+    }
+}
+
+/// 少量元素留在栈上、超出容量再溢到堆的小缓冲，给空间范围查询免分配用。
+///
+/// Small stack-backed buffer that spills to a `Vec` only past `N`, avoiding
+/// heap allocations on common spatial queries.
+pub(crate) enum SmallBuf<T: Copy, const N: usize> {
+    Inline { len: usize, items: [T; N] },
+    Heap(Vec<T>),
+}
+
+impl<T: Copy, const N: usize> SmallBuf<T, N> {
+    #[inline]
+    pub(crate) fn new(dummy: T) -> Self {
+        Self::Inline {
+            len: 0,
+            items: [dummy; N],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, value: T) {
+        match self {
+            Self::Inline { len, items } => {
+                if *len < N {
+                    items[*len] = value;
+                    *len += 1;
+                } else {
+                    let mut heap = Vec::with_capacity(N * 2);
+                    heap.extend_from_slice(items);
+                    heap.push(value);
+                    *self = Self::Heap(heap);
+                }
+            }
+            Self::Heap(heap) => heap.push(value),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn extend_from_slice(&mut self, slice: &[T]) {
+        match self {
+            Self::Inline { len, items } => {
+                if *len + slice.len() <= N {
+                    items[*len..*len + slice.len()].copy_from_slice(slice);
+                    *len += slice.len();
+                } else {
+                    let mut heap = Vec::with_capacity((*len + slice.len()).max(N * 2));
+                    heap.extend_from_slice(&items[..*len]);
+                    heap.extend_from_slice(slice);
+                    *self = Self::Heap(heap);
+                }
+            }
+            Self::Heap(heap) => heap.extend_from_slice(slice),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Inline { len, items } => &items[..*len],
+            Self::Heap(heap) => heap.as_slice(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        match self {
+            Self::Inline { len, items } => &mut items[..*len],
+            Self::Heap(heap) => heap.as_mut_slice(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn dedup_sorted(&mut self)
+    where
+        T: PartialEq,
+    {
+        match self {
+            Self::Inline { len, items } => {
+                if *len <= 1 {
+                    return;
+                }
+                let mut write = 1;
+                for read in 1..*len {
+                    if items[read] != items[write - 1] {
+                        items[write] = items[read];
+                        write += 1;
+                    }
+                }
+                *len = write;
+            }
+            Self::Heap(heap) => heap.dedup(),
+        }
+    }
+}
+
 /// 一个 region 的实体表。
 ///
 /// 行槽的下标稳定，`take` / `put` O(1)；`index` 是 uid 到行号的映射，`grid` 是 16³ 段的行号索引。
@@ -928,10 +1316,10 @@ impl ChunkEntities {
 pub struct EntityStore {
     slots: Vec<Option<EntityRow>>,
     index: BTreeMap<EntityUid, usize>,
-    /// tick 期间被拿出去的行记着原来的槽位，`put` 放回同一个槽位。
-    taken: BTreeMap<EntityUid, usize>,
+    /// tick 期间被拿出去的行记着原来的槽位和可复用公开缓冲，`put` 放回同一个槽位。
+    taken: BTreeMap<EntityUid, TakenSlot>,
     free: Vec<usize>,
-    grid: BTreeMap<(i32, i32, i32), BTreeSet<usize>>,
+    grid: HashMap<(i32, i32, i32), SectionRows, SectionHasherBuilder>,
     /// 按所在区块（`EntityPublic::chunk_position`）的子索引：区块 → uid 升序的集合，和
     /// `index` 一起增删。岛拆分、按区块装盒和存盘快照只走要的那几个区块，不扫整张表。
     ///
@@ -1007,7 +1395,7 @@ impl Default for EntityStore {
             index: BTreeMap::new(),
             taken: BTreeMap::new(),
             free: Vec::new(),
-            grid: BTreeMap::new(),
+            grid: HashMap::with_hasher(SectionHasherBuilder),
             by_chunk: HashMap::new(),
             by_type: BTreeMap::new(),
             hard_colliding: BTreeSet::new(),
@@ -1200,13 +1588,92 @@ impl EntityStore {
         Some(&self.slots[row].as_ref()?.public)
     }
 
-    /// 改一行：拼成完整快照交给回调，再拆回两半。这样 public / state / 索引总是一致。
+    /// 零克隆查询实体游戏事件监听者所在区段，给 `sync_entity_listeners` 用。
+    ///
+    /// Zero-clone lookup of an entity's game-event listener section for
+    /// `sync_entity_listeners`.
+    pub(crate) fn entity_listener_section(&self, uid: EntityUid) -> Option<(ChunkPos, i32)> {
+        let row = *self.index.get(&uid)?;
+        let entry = self.slots.get(row)?.as_ref()?;
+        Self::row_listener_section(entry)
+    }
+
+    /// 零克隆列出表里所有带游戏事件监听者的实体及其所在区段（按 uid 升序）。
+    ///
+    /// Zero-clone list of all entities carrying a game-event listener and their
+    /// sections, in ascending uid order.
+    pub(crate) fn collect_entity_listener_sections(
+        &self,
+        out: &mut Vec<(EntityUid, (ChunkPos, i32))>,
+    ) {
+        for (&uid, &row) in &self.index {
+            if let Some(entry) = self.slots.get(row).and_then(Option::as_ref)
+                && let Some(section) = Self::row_listener_section(entry)
+            {
+                out.push((uid, section));
+            }
+        }
+    }
+
+    fn row_listener_section(entry: &EntityRow) -> Option<(ChunkPos, i32)> {
+        let KindState::Mob(mob) = &entry.state.kind else {
+            return None;
+        };
+        mob.entity_listener.as_ref()?;
+        let eye_y = entry.public.position.y + f64::from(mob.eye_height);
+        let block = BlockPos::containing(Vec3::new(
+            entry.public.position.x,
+            eye_y,
+            entry.public.position.z,
+        ));
+        Some((block.chunk(), block.y >> 4))
+    }
+
+    /// 改一行：原地移出、交给回调、再复用旧公开缓冲拆回两半，不克隆整行。
+    ///
+    /// Mutate one row in place: move out, run the callback, split back while
+    /// reusing the previous `MobPublic` buffer, without cloning the row.
     pub fn with_mut<R>(&mut self, uid: EntityUid, f: impl FnOnce(&mut Entity) -> R) -> Option<R> {
         let row = *self.index.get(&uid)?;
-        let mut entity = self.slots[row].as_ref()?.clone().into_entity();
+        let entry = self.slots[row].take()?;
+        let old_chunk = entry.public.chunk_position();
+        let old_type = entry.public.kind.type_index();
+        let old_hard = is_hard_colliding(&entry.public);
+        let old_sections = section_range(&entry.public.bounding_box());
+        let old_watch =
+            (!self.watched_sections.is_empty()).then(|| Self::watch_facts(&entry.public));
+        let (mut entity, mob_public) = entry.into_entity_reusing();
         let result = f(&mut entity);
-        let replaced = entity.split();
-        self.replace_row(row, replaced, true);
+        let new = entity.split_reusing(mob_public);
+        let new_chunk = new.public.chunk_position();
+        if old_chunk != new_chunk {
+            self.chunk_index_remove(uid, old_chunk);
+            self.chunk_index_add(uid, new_chunk);
+        }
+        let new_type = new.public.kind.type_index();
+        let new_hard = is_hard_colliding(&new.public);
+        if old_type != new_type || old_hard != new_hard {
+            if let Some(uids) = self.by_type.get_mut(&old_type) {
+                uids.remove(&uid);
+                if uids.is_empty() {
+                    self.by_type.remove(&old_type);
+                }
+            }
+            self.hard_colliding.remove(&uid);
+            self.index_sub(uid, &new.public);
+        }
+        if let Some(before) = old_watch {
+            let now = Self::watch_facts(&new.public);
+            if before != now {
+                self.note_entity_change(now.0);
+            }
+        }
+        let new_sections = section_range(&new.public.bounding_box());
+        if old_sections != new_sections {
+            self.grid_remove_range(row, old_sections);
+            self.grid_insert_range(row, new_sections);
+        }
+        self.slots[row] = Some(new);
         Some(result)
     }
 
@@ -1285,22 +1752,10 @@ impl EntityStore {
         types: &[i32],
         visit: &mut dyn FnMut(&EntityPublic),
     ) {
-        let mut rows = self.grid_rows_in(area);
-        // `grid_rows_in` 按行号排，槽位回收后不等于 uid 序；先按 uid 排，再只访问
-        // 属于目标类型的 uid。这样结果和全量查询逐位相同。
-        let mut found: Vec<(EntityUid, &EntityPublic)> = rows
-            .drain(..)
-            .filter_map(|row| self.slots.get(row)?.as_ref())
-            .filter(|entry| {
-                entry.public.bounding_box().intersects(area)
-                    && types.contains(&entry.public.kind.entity_type())
-            })
-            .map(|entry| (entry.public.uid, &entry.public))
-            .collect();
-        found.sort_unstable_by_key(|(uid, _)| *uid);
-        for (_, public) in found {
+        self.visit_matching_in(area, usize::MAX, Some(types), &mut |public| {
             visit(public);
-        }
+            true
+        });
     }
 
     /// 硬碰撞实体（船、活着的潜影贝）的 uid，按 uid 升序。
@@ -1408,24 +1863,19 @@ impl EntityStore {
         let (first, last) = section_range(&area);
         let mut rows = Vec::new();
         self.for_each_grid_section_in(first, last, &mut |_, set| {
-            rows.extend(set.iter().copied());
+            rows.extend_from_slice(set);
         });
         rows.sort_unstable();
         rows.dedup();
         rows
     }
 
-    /// 空间索引里落在段盒子 `first..=last`（三个轴都是闭区间）里的段，按键（x、y、z）
-    /// 升序。盒子按 x、y 逐列取一段 z 的区间；列数比登记过的段还多（极大的查询盒）时，
-    /// 改成扫一遍整个字典序区间再按盒子筛，两种取法访问同一组段。以前直接取字典序区间
-    /// `first..=last`，x 相同、y 跨段时会多扫这条 x 带上几乎所有的段。
+    /// 空间索引里落在段盒子 `first..=last`（三个轴都是闭区间）里的段。
+    /// 盒子体积不大于登记段数时直接按坐标查哈希表，极大查询盒则扫整表并按盒子过滤。
     ///
-    /// The indexed sections inside the section box `first..=last` (inclusive on
-    /// every axis), ascending by key. The box is read column by column (x, y)
-    /// as a z range; when there are more columns than indexed sections (a huge
-    /// query box), the whole lexicographic range is scanned and filtered
-    /// instead. Both visit the same sections. Reading the plain lexicographic
-    /// range used to visit almost the whole x band once y spanned two sections.
+    /// Visits indexed sections inside the inclusive section box `first..=last`:
+    /// direct hash lookups when box volume does not exceed the grid size, or a
+    /// filtered grid scan for huge boxes.
     fn for_each_grid_section_in(
         &self,
         first: (i32, i32, i32),
@@ -1435,22 +1885,29 @@ impl EntityStore {
         if first.0 > last.0 || first.1 > last.1 || first.2 > last.2 {
             return;
         }
-        let columns = (i64::from(last.0) - i64::from(first.0) + 1)
-            * (i64::from(last.1) - i64::from(first.1) + 1);
-        if columns > self.grid.len() as i64 {
-            for (key, set) in self.grid.range(first..=last) {
+        let dx = i64::from(last.0) - i64::from(first.0) + 1;
+        let dy = i64::from(last.1) - i64::from(first.1) + 1;
+        let dz = i64::from(last.2) - i64::from(first.2) + 1;
+        let volume = dx.saturating_mul(dy).saturating_mul(dz);
+        if volume > self.grid.len() as i64 {
+            for (key, rows) in &self.grid {
                 if in_section_box(*key, first, last) {
-                    note_grid_rows_read(set.len());
-                    visit(key, set);
+                    let slice = rows.as_slice();
+                    note_grid_rows_read(slice.len());
+                    visit(key, slice);
                 }
             }
             return;
         }
         for x in first.0..=last.0 {
             for y in first.1..=last.1 {
-                for (key, set) in self.grid.range((x, y, first.2)..=(x, y, last.2)) {
-                    note_grid_rows_read(set.len());
-                    visit(key, set);
+                for z in first.2..=last.2 {
+                    let key = (x, y, z);
+                    if let Some(rows) = self.grid.get(&key) {
+                        let slice = rows.as_slice();
+                        note_grid_rows_read(slice.len());
+                        visit(&key, slice);
+                    }
                 }
             }
         }
@@ -1519,7 +1976,8 @@ impl EntityStore {
         if spills {
             keys = self
                 .grid
-                .range(first..=last)
+                .iter()
+                .filter(|&(&key, _)| key >= first && key <= last)
                 .map(|(&key, rows)| {
                     note_grid_rows_read(rows.len());
                     (section_key(key), key)
@@ -1533,6 +1991,7 @@ impl EntityStore {
                 continue;
             };
             let mut candidates: Vec<(EntityUid, usize)> = rows
+                .as_slice()
                 .iter()
                 .copied()
                 .filter_map(|row| {
@@ -1573,21 +2032,66 @@ impl EntityStore {
         limit: usize,
         visit: &mut dyn FnMut(&EntityPublic) -> bool,
     ) {
-        let mut found: Vec<(EntityUid, &EntityPublic)> = self
-            .grid_rows_in(area)
-            .into_iter()
-            .filter_map(|row| self.slots.get(row)?.as_ref())
-            .filter(|entry| entry.public.bounding_box().intersects(area))
-            .map(|entry| (entry.public.uid, &entry.public))
-            .collect();
-        // BTreeMap 的键有序，但槽位会被回收复用，行号顺序不等于 uid 顺序。
-        found.sort_unstable_by_key(|(uid, _)| *uid);
+        self.visit_matching_in(area, limit, None, visit);
+    }
+
+    /// 空间查询的共享快路径：单段直接哈希直达，候选行与匹配结果优先放在栈上小缓冲，
+    /// 避免每次范围查询都分配两个临时 `Vec`。结果仍严格按 uid 升序访问。
+    ///
+    /// Shared fast path for spatial queries: single-section direct lookup and
+    /// stack-backed buffers for candidate rows and matches to avoid per-query
+    /// heap allocations. Still visits matches strictly in ascending uid order.
+    fn visit_matching_in(
+        &self,
+        area: Aabb,
+        limit: usize,
+        types: Option<&[i32]>,
+        visit: &mut dyn FnMut(&EntityPublic) -> bool,
+    ) {
+        let (first, last) = section_range(&area);
+        if first.0 > last.0 || first.1 > last.1 || first.2 > last.2 {
+            return;
+        }
+        let mut found: SmallBuf<(EntityUid, usize), 16> = SmallBuf::new((0, 0));
+        if first == last {
+            if let Some(rows) = self.grid.get(&first) {
+                let slice = rows.as_slice();
+                note_grid_rows_read(slice.len());
+                for &row in slice {
+                    if let Some(entry) = self.slots.get(row).and_then(Option::as_ref)
+                        && entry.public.bounding_box().intersects(area)
+                        && types
+                            .is_none_or(|types| types.contains(&entry.public.kind.entity_type()))
+                    {
+                        found.push((entry.public.uid, row));
+                    }
+                }
+            }
+        } else {
+            let mut rows: SmallBuf<usize, 32> = SmallBuf::new(0);
+            self.for_each_grid_section_in(first, last, &mut |_, slice| {
+                rows.extend_from_slice(slice);
+            });
+            rows.as_mut_slice().sort_unstable();
+            rows.dedup_sorted();
+            for &row in rows.as_slice() {
+                if let Some(entry) = self.slots.get(row).and_then(Option::as_ref)
+                    && entry.public.bounding_box().intersects(area)
+                    && types.is_none_or(|types| types.contains(&entry.public.kind.entity_type()))
+                {
+                    found.push((entry.public.uid, row));
+                }
+            }
+        }
+        found.as_mut_slice().sort_unstable_by_key(|(uid, _)| *uid);
         let mut taken = 0;
-        for (_, public) in found {
+        for &(_, row) in found.as_slice() {
             if taken >= limit {
                 break;
             }
-            if visit(public) {
+            if let Some(entry) = self.slots.get(row).and_then(Option::as_ref)
+                && visit(&entry.public)
+            {
                 taken += 1;
             }
         }
@@ -1602,6 +2106,102 @@ impl EntityStore {
             if let Some(slot) = self.slots.get_mut(row).and_then(Option::as_mut) {
                 slot.state = state;
             }
+        }
+    }
+
+    /// 发布算阶段得到的完整实体，原地复用槽位里上一刻的 `Box<MobPublic>`，
+    /// 只在区块 / 类型 / 空间段真的变化时更新索引。
+    ///
+    /// Publish computed entities back into their slots, reusing each slot's
+    /// previous `Box<MobPublic>` in place and updating indices only on change.
+    pub fn publish_entities(&mut self, rows: &[usize], entities: Vec<Entity>) {
+        debug_assert_eq!(rows.len(), entities.len());
+        for (&row, entity) in rows.iter().zip(entities) {
+            let old = self.slots[row].take();
+            let old_indexed = old
+                .as_ref()
+                .map(|entry| entry.public.uid)
+                .filter(|uid| self.index.get(uid) == Some(&row));
+            let old_meta = old.as_ref().map(|entry| {
+                (
+                    entry.public.chunk_position(),
+                    entry.public.kind.type_index(),
+                    is_hard_colliding(&entry.public),
+                    section_range(&entry.public.bounding_box()),
+                    (!self.watched_sections.is_empty()).then(|| Self::watch_facts(&entry.public)),
+                )
+            });
+            let prev_mob = old.and_then(|entry| match entry.public.kind {
+                KindPublic::Mob(mob) => Some(mob),
+                _ => None,
+            });
+            let new = entity.split_reusing(prev_mob);
+            if let (Some(uid), Some((old_chunk, old_type, old_hard, _, _))) =
+                (old_indexed, old_meta.as_ref())
+            {
+                let new_chunk = new.public.chunk_position();
+                if *old_chunk != new_chunk {
+                    self.chunk_index_remove(uid, *old_chunk);
+                    self.chunk_index_add(uid, new_chunk);
+                }
+                let new_type = new.public.kind.type_index();
+                let new_hard = is_hard_colliding(&new.public);
+                if *old_type != new_type || *old_hard != new_hard {
+                    if let Some(uids) = self.by_type.get_mut(old_type) {
+                        uids.remove(&uid);
+                        if uids.is_empty() {
+                            self.by_type.remove(old_type);
+                        }
+                    }
+                    self.hard_colliding.remove(&uid);
+                    self.index_sub(uid, &new.public);
+                }
+            }
+            if !self.watched_sections.is_empty() {
+                let now = Self::watch_facts(&new.public);
+                let before = old_meta.as_ref().and_then(|meta| meta.4.as_ref());
+                if before != Some(&now) {
+                    self.note_entity_change(now.0);
+                }
+            }
+            let new_sections = section_range(&new.public.bounding_box());
+            let old_sections = old_meta.map(|meta| meta.3);
+            if old_sections != Some(new_sections) {
+                if let Some(old_sections) = old_sections {
+                    self.grid_remove_range(row, old_sections);
+                }
+                self.grid_insert_range(row, new_sections);
+            }
+            self.slots[row] = Some(new);
+        }
+        debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
+    }
+
+    /// 并行落地分桶的轻量写回：直接改一行里的速度与同步标记，不动空间或区块索引。
+    ///
+    /// Lightweight write-back for bucketed parallel commit: updates velocity and
+    /// sync flags directly on a slot without touching spatial or chunk indices.
+    pub(crate) fn apply_target_delta(
+        &mut self,
+        row: usize,
+        delta: Vec3,
+        needs_sync: bool,
+        hurt_marked: bool,
+    ) {
+        let Some(entry) = self.slots.get_mut(row).and_then(Option::as_mut) else {
+            return;
+        };
+        entry.public.delta = delta;
+        if needs_sync {
+            if let KindPublic::Mob(mob) = &mut entry.public.kind {
+                mob.needs_sync = true;
+            }
+            if let KindState::Mob(mob) = &mut entry.state.kind {
+                mob.needs_sync = true;
+            }
+        }
+        if hurt_marked && let KindState::Mob(mob) = &mut entry.state.kind {
+            mob.hurt_marked = true;
         }
     }
 
@@ -1772,17 +2372,34 @@ impl EntityStore {
     }
 
     fn grid_insert(&mut self, row: usize, public: &EntityPublic) {
-        for key in sections_of(public.bounding_box()) {
-            self.grid.entry(key).or_default().insert(row);
+        self.grid_insert_range(row, section_range(&public.bounding_box()));
+    }
+
+    fn grid_insert_range(&mut self, row: usize, (first, last): ((i32, i32, i32), (i32, i32, i32))) {
+        for x in first.0..=last.0 {
+            for y in first.1..=last.1 {
+                for z in first.2..=last.2 {
+                    self.grid.entry((x, y, z)).or_default().insert(row);
+                }
+            }
         }
     }
 
     fn grid_remove(&mut self, row: usize, public: &EntityPublic) {
-        for key in sections_of(public.bounding_box()) {
-            if let Some(rows) = self.grid.get_mut(&key) {
-                rows.remove(&row);
-                if rows.is_empty() {
-                    self.grid.remove(&key);
+        self.grid_remove_range(row, section_range(&public.bounding_box()));
+    }
+
+    fn grid_remove_range(&mut self, row: usize, (first, last): ((i32, i32, i32), (i32, i32, i32))) {
+        for x in first.0..=last.0 {
+            for y in first.1..=last.1 {
+                for z in first.2..=last.2 {
+                    let key = (x, y, z);
+                    if let Some(rows) = self.grid.get_mut(&key) {
+                        rows.remove(row);
+                        if rows.is_empty() {
+                            self.grid.remove(&key);
+                        }
+                    }
                 }
             }
         }
@@ -1921,7 +2538,8 @@ impl EntityStore {
         }
     }
 
-    /// tick 期间取出一行。取出的行不在表里，别的实体读不到它，和现在的 `take` 一致。
+    /// tick 期间取出一行。取出的行不在表里，别的实体读不到它，和现在的 `take` 一致；
+    /// 生物的 `Box<MobPublic>` 留在 `taken` 里，等 `put` 时原地刷新复用。
     pub fn take(&mut self, uid: EntityUid) -> Option<Entity> {
         self.unindex_sub(uid);
         let row = self.index.remove(&uid)?;
@@ -1933,24 +2551,25 @@ impl EntityStore {
             self.taken_snapshots
                 .insert(uid, Self::watch_facts(&entry.public));
         }
-        self.taken.insert(uid, row);
-        Some(entry.into_entity())
+        let (entity, mob_public) = entry.into_entity_reusing();
+        self.taken.insert(uid, TakenSlot { row, mob_public });
+        Some(entity)
     }
 
-    /// 放回 tick 过的行，占回原来的槽位。
+    /// 放回 tick 过的行，占回原来的槽位并原地刷新保留下来的公开数据缓冲。
     pub fn put(&mut self, entity: Entity) {
         let uid = entity.id;
-        let split = entity.split();
+        let (row, mob_public) = match self.taken.remove(&uid) {
+            Some(slot) => (slot.row, slot.mob_public),
+            None => (self.allocate_slot(), None),
+        };
+        let split = entity.split_reusing(mob_public);
         if let Some(before) = self.taken_snapshots.remove(&uid) {
             let after = Self::watch_facts(&split.public);
             if before != after {
                 self.note_entity_change(after.0);
             }
         }
-        let row = self
-            .taken
-            .remove(&uid)
-            .unwrap_or_else(|| self.allocate_slot());
         self.replace_row(row, split, false);
         self.index_sub_from_row(uid, row);
         self.index.insert(uid, row);
@@ -2303,8 +2922,8 @@ impl EntityStore {
         self.ticking = false;
         // 这一拍被 `discard` 的实体不会 `put` 回来，旧位置快照在这里统一丢掉。
         self.taken_snapshots.clear();
-        for (_, row) in std::mem::take(&mut self.taken) {
-            self.free.push(row);
+        for (_, slot) in std::mem::take(&mut self.taken) {
+            self.free.push(slot.row);
         }
         let pending = std::mem::take(&mut self.pending);
         for row in pending {
@@ -2365,8 +2984,8 @@ impl EntityStore {
     }
 
     /// 只读的一个空间索引格子。算阶段的范围查询只访问覆盖到的那几个格子。
-    pub fn grid_section(&self, key: (i32, i32, i32)) -> Option<&BTreeSet<usize>> {
-        self.grid.get(&key)
+    pub fn grid_section(&self, key: (i32, i32, i32)) -> Option<&[usize]> {
+        self.grid.get(&key).map(SectionRows::as_slice)
     }
 
     /// 现在能不能按区块搬实体：不在 tick 中途，也没有被 `take` 借走的实体。
@@ -2859,7 +3478,7 @@ fn sections_of(bounds: Aabb) -> Vec<(i32, i32, i32)> {
 /// [`EntityStore::for_each_grid_section_in`] 的访问回调：段键和这一段登记的行。
 ///
 /// The visitor of [`EntityStore::for_each_grid_section_in`]: a section key and its rows.
-type GridSectionVisit<'a> = dyn FnMut(&(i32, i32, i32), &BTreeSet<usize>) + 'a;
+type GridSectionVisit<'a> = dyn FnMut(&(i32, i32, i32), &[usize]) + 'a;
 
 /// 段 `key` 在段盒子 `first..=last` 里（三个轴都是闭区间）。
 fn in_section_box(key: (i32, i32, i32), first: (i32, i32, i32), last: (i32, i32, i32)) -> bool {
@@ -3724,9 +4343,13 @@ mod grid_box_tests {
         let (first, last) = section_range(&area);
         let mut rows = Vec::new();
         let mut read = 0;
-        for (_, set) in store.grid.range(first..=last) {
+        for (_, set) in store
+            .grid
+            .iter()
+            .filter(|&(&key, _)| key >= first && key <= last)
+        {
             read += set.len();
-            rows.extend(set.iter().copied());
+            rows.extend_from_slice(set.as_slice());
         }
         rows.sort_unstable();
         rows.dedup();
@@ -3754,7 +4377,8 @@ mod grid_box_tests {
         let (first, last) = section_range(&area);
         let mut keys: Vec<(i64, (i32, i32, i32))> = store
             .grid
-            .range(first..=last)
+            .iter()
+            .filter(|&(&key, _)| key >= first && key <= last)
             .filter(|(key, _)| !box_only || in_section_box(**key, first, last))
             .map(|(&key, _)| (section_key(key), key))
             .collect();
@@ -3763,6 +4387,7 @@ mod grid_box_tests {
         let mut seen = Vec::new();
         for (_, key) in keys {
             let mut candidates: Vec<(i32, usize)> = store.grid[&key]
+                .as_slice()
                 .iter()
                 .filter_map(|&row| Some((store.slots.get(row)?.as_ref()?.public.uid, row)))
                 .collect();

@@ -357,9 +357,17 @@ pub(crate) fn parallel_entity_ticks(
     let game_time = region.tick.game_time();
     let entity_rules = region.entity_game_rules();
     use mc_bamboo_blocks::entity::{
-        parallel::{commit, compute},
+        parallel::{commit_with_executor, compute},
         view::ViewFacts,
     };
+
+    let owned_pool = match pool {
+        Some(_) => None,
+        None => Some(local_entity_pool(threads)),
+    };
+    let executor: &dyn mc_bamboo_blocks::entity::parallel::Executor = pool
+        .or(owned_pool.as_deref())
+        .expect("上面二选一必有执行器");
 
     let computed = {
         let Region {
@@ -449,13 +457,6 @@ pub(crate) fn parallel_entity_ticks(
                 .as_deref()
                 .map(crate::dragon_fight::DragonFight::view),
         });
-        let owned_pool = match pool {
-            Some(_) => None,
-            None => Some(local_entity_pool(threads)),
-        };
-        let executor: &dyn mc_bamboo_blocks::entity::parallel::Executor = pool
-            .or(owned_pool.as_deref())
-            .expect("上面二选一必有执行器");
         let computed = compute(&view, entities, executor);
         profiler.lap(crate::profiler::Phase::EntityCompute);
         computed
@@ -464,7 +465,7 @@ pub(crate) fn parallel_entity_ticks(
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        commit(computed, &mut world);
+        commit_with_executor(computed, &mut world, executor);
         world.drain_effects()
     };
     let activations = send_entity_effects(region, &effects);

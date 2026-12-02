@@ -6,15 +6,29 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::entity::{EntityPublic, EntityUid, FIRST_ENTITY_ID};
+use crate::entity::{EntityPublic, EntityStore, EntityUid, FIRST_ENTITY_ID};
 
 /// 把 uid 升序的名单切成若干棵树，返回每棵树的下标序列（树之间按根的下标升序）。
 /// 组内的第一项一定是根。没有骑乘关系的实体各自成一棵单节点树。
+/// 没有任何实体载客时返回 `None`，调用方直接按平铺下标切片，省掉整张表和每节点 `Vec`。
 ///
 /// Splits an uid-ascending list into riding trees, returning each tree's row
-/// indices (trees ordered by the root's index). The first item of each group is
-/// the root. Entities without a riding relation form single-node trees.
-pub fn riding_groups(uids: &[EntityUid], public: &[EntityPublic]) -> Vec<Vec<usize>> {
+/// indices (trees ordered by the root's index). Returns `None` when no entity
+/// carries any entity passengers, letting the caller slice indices directly.
+pub fn riding_groups(
+    uids: &[EntityUid],
+    rows: &[usize],
+    entities: &EntityStore,
+) -> Option<Vec<Vec<usize>>> {
+    let any_entity_passenger = rows.iter().any(|&row| {
+        entities
+            .row_at(row)
+            .and_then(|entry| passengers_of(&entry.public))
+            .is_some_and(|list| list.iter().any(|&uid| uid >= FIRST_ENTITY_ID))
+    });
+    if !any_entity_passenger {
+        return None;
+    }
     let by_uid: BTreeMap<EntityUid, usize> = uids
         .iter()
         .copied()
@@ -24,11 +38,14 @@ pub fn riding_groups(uids: &[EntityUid], public: &[EntityPublic]) -> Vec<Vec<usi
     // 从每个载具到它的实体乘客：名单里玩家 ID 不在实体表里，跳过。
     let mut children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut has_parent = BTreeSet::new();
-    for (index, entry) in public.iter().enumerate() {
-        let Some(list) = passengers_of(entry) else {
+    for (index, &row) in rows.iter().enumerate() {
+        let Some(list) = entities
+            .row_at(row)
+            .and_then(|entry| passengers_of(&entry.public))
+        else {
             continue;
         };
-        for passenger in list {
+        for &passenger in list {
             if passenger < FIRST_ENTITY_ID {
                 continue;
             }
@@ -61,12 +78,12 @@ pub fn riding_groups(uids: &[EntityUid], public: &[EntityPublic]) -> Vec<Vec<usi
         groups.push(vec![index]);
     }
     groups.sort_by_key(|group| group[0]);
-    groups
+    Some(groups)
 }
 
-fn passengers_of(entry: &EntityPublic) -> Option<Vec<EntityUid>> {
+fn passengers_of(entry: &EntityPublic) -> Option<&[EntityUid]> {
     match &entry.kind {
-        crate::entity::KindPublic::Mob(mob) => Some(mob.passengers.clone()),
+        crate::entity::KindPublic::Mob(mob) => Some(&mob.passengers),
         _ => None,
     }
 }

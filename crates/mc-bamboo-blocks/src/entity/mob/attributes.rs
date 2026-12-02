@@ -11,6 +11,29 @@
 
 use mc_bamboo_data::registries::attribute;
 
+/// 缓存代数：用于就地刷新跳过未改动的子表，不参与相等比较。
+///
+/// Cache generation counter: lets in-place refresh skip unchanged tables
+/// without affecting equality comparisons.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CacheGen(pub(crate) u64);
+
+impl PartialEq for CacheGen {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CacheGen {}
+
+impl CacheGen {
+    pub(crate) const INITIAL: Self = Self(1);
+
+    pub(crate) fn bump(&mut self) {
+        self.0 = self.0.wrapping_add(1);
+    }
+}
+
 /// 修饰符的运算，`AttributeModifier.Operation`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
@@ -97,6 +120,15 @@ fn range(id: i32) -> (f64, f64) {
     }
 }
 
+impl Modifier {
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        self.id.clone_from(&other.id);
+        self.amount = other.amount;
+        self.operation = other.operation;
+        self.permanent = other.permanent;
+    }
+}
+
 impl Attribute {
     pub fn new(id: i32, base: f64) -> Self {
         Self {
@@ -151,12 +183,29 @@ impl Attribute {
     pub fn touch_sync(&mut self) {
         self.sync_version = self.sync_version.wrapping_add(1);
     }
+
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        self.id = other.id;
+        self.base = other.base;
+        self.instantiated = other.instantiated;
+        self.sync_version = other.sync_version;
+        let common = self.modifiers.len().min(other.modifiers.len());
+        for index in 0..common {
+            self.modifiers[index].copy_from(&other.modifiers[index]);
+        }
+        self.modifiers.truncate(other.modifiers.len());
+        if other.modifiers.len() > common {
+            self.modifiers
+                .extend(other.modifiers[common..].iter().cloned());
+        }
+    }
 }
 
 /// 牛的属性表。只放官方 `AbstractCow.createAttributes` 给的那些。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attributes {
     pub entries: Vec<Attribute>,
+    pub(crate) generation: CacheGen,
 }
 
 impl Attributes {
@@ -223,6 +272,7 @@ impl Attributes {
                 .into_iter()
                 .map(|(id, base)| Attribute::new(id, base))
                 .collect(),
+            generation: CacheGen::INITIAL,
         }
     }
 
@@ -279,6 +329,7 @@ impl Attributes {
                 .into_iter()
                 .map(|(id, base)| Attribute::new(id, base))
                 .collect(),
+            generation: CacheGen::INITIAL,
         }
     }
 
@@ -438,9 +489,51 @@ impl Attributes {
         attributes
     }
 
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.0
+    }
+
+    /// 显式推进属性表代数，供直接改 `entries` 的调用方通知 `MobPublic` 缓存失效。
+    ///
+    /// Advance the attribute-table generation after mutating `entries` directly
+    /// so `MobPublic` caches do not skip refreshing.
+    pub fn touch(&mut self) {
+        self.generation.bump();
+    }
+
+    /// 用新表替换整份属性，并保证新代数严格高于旧值，避免与已缓存的 `MobPublic` 撞代数。
+    ///
+    /// Replace the whole attribute table while advancing the generation past
+    /// the previous value so cached `MobPublic` snapshots never see a stale hit.
+    pub fn replace(&mut self, mut other: Self) {
+        let mut next = self.generation;
+        next.bump();
+        other.generation = next;
+        *self = other;
+    }
+
+    /// 就地复制属性表，复用外层 `entries`、内层 `modifiers` 和修饰符 ID 缓冲。
+    ///
+    /// Copy attributes in place, reusing the outer `entries`, inner `modifiers`
+    /// and modifier id string capacities.
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        let common = self.entries.len().min(other.entries.len());
+        for index in 0..common {
+            self.entries[index].copy_from(&other.entries[index]);
+        }
+        self.entries.truncate(other.entries.len());
+        if other.entries.len() > common {
+            self.entries.extend(other.entries[common..].iter().cloned());
+        }
+        self.generation = other.generation;
+    }
+
     pub fn set_base(&mut self, id: i32, base: f64) {
-        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
+            && entry.base.to_bits() != base.to_bits()
+        {
             entry.base = base;
+            self.generation.bump();
         }
     }
 
@@ -452,7 +545,64 @@ impl Attributes {
     pub fn instance(&mut self, id: i32) -> Option<&mut Attribute> {
         let entry = self.entries.iter_mut().find(|entry| entry.id == id)?;
         entry.instantiated = true;
+        self.generation.bump();
         Some(entry)
+    }
+
+    /// 懒创建实例并删掉指定修饰符；只在真的实例化或删掉了修饰符时才推进代数，
+    /// 避免每刻例行检查（如细雪减速）无故把属性表标脏。
+    ///
+    /// Lazily instantiate an attribute and remove a modifier, bumping the
+    /// generation only when instantiation or removal actually changed state.
+    pub(crate) fn remove_modifier(&mut self, id: i32, modifier_id: &str) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        let mut changed = false;
+        if !entry.instantiated {
+            entry.instantiated = true;
+            changed = true;
+        }
+        let removed = entry.remove_modifier(modifier_id);
+        if changed || removed {
+            self.generation.bump();
+        }
+        removed
+    }
+
+    /// 更新 `MOVEMENT_SPEED` 上的疾跑修饰符，仅在有实际改动时推进代数。
+    ///
+    /// Update the transient sprinting modifier on `MOVEMENT_SPEED`, bumping the
+    /// generation only when state actually changed.
+    pub(crate) fn set_sprinting_modifier(&mut self, sprinting: bool) {
+        let Some(speed) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == attribute::MOVEMENT_SPEED)
+        else {
+            return;
+        };
+        let mut changed = false;
+        if !speed.instantiated {
+            speed.instantiated = true;
+            changed = true;
+        }
+        let removed = speed.remove_modifier("minecraft:sprinting");
+        if sprinting {
+            speed.modifiers.push(Modifier {
+                id: "minecraft:sprinting".to_owned(),
+                amount: f64::from(0.3_f32),
+                operation: Operation::AddMultipliedTotal,
+                permanent: false,
+            });
+        }
+        if removed || sprinting {
+            speed.touch_sync();
+            changed = true;
+        }
+        if changed {
+            self.generation.bump();
+        }
     }
 
     /// `getAttributeValue(holder)`。不创建实例。表里没有的属性官方会抛异常，这里给 0。

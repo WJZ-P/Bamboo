@@ -5692,6 +5692,12 @@ pub struct MobPublic {
     pub blaze_flags: u8,
     /// `Ghast.DATA_IS_CHARGING`。
     pub ghast_charging: bool,
+    /// 以下三项为就地刷新用的缓存代数，不参与相等比较。
+    ///
+    /// Cache generations for in-place refresh; excluded from equality.
+    pub(crate) attributes_gen: attributes::CacheGen,
+    pub(crate) effects_gen: attributes::CacheGen,
+    pub(crate) equipment_gen: attributes::CacheGen,
 }
 
 impl MobPublic {
@@ -5867,7 +5873,233 @@ impl MobPublic {
             hoglin_immune_to_zombification: mob.hoglin.immune_to_zombification,
             blaze_flags: mob.blaze.flags(),
             ghast_charging: mob.ghast.charging,
+            attributes_gen: attributes::CacheGen(mob.attributes.generation()),
+            effects_gen: attributes::CacheGen(mob.effects.generation()),
+            equipment_gen: attributes::CacheGen(mob.equipment.generation()),
         }
+    }
+
+    /// 原地刷新公开数据：标量直接赋值，带堆的字段复用已有缓冲，
+    /// 属性表、效果表、装备表代数未变时跳过复制。
+    ///
+    /// Refresh public data in place: assign scalars directly, reuse heap buffers
+    /// on owned fields, and skip attributes, status effects and equipment when
+    /// their generation counters have not changed.
+    pub fn refresh_from(&mut self, mob: &Mob, in_water: bool) {
+        self.allay_dancing = mob.allay.dancing;
+        self.piglin = piglin::PiglinPublic::of(mob);
+        self.allay_can_duplicate = mob.allay.can_duplicate;
+        self.bee_flags = mob.bee.flags;
+        self.bee_flags_dirty = mob.bee.flags_dirty;
+        self.bee_anger_end_time = mob.bee.anger_end_time;
+        self.mob_type = mob.mob_type;
+        self.uuid = mob.uuid;
+        let attributes_gen = mob.attributes.generation();
+        if self.attributes_gen.0 != attributes_gen {
+            self.attributes.copy_from(&mob.attributes);
+            self.attributes_gen.0 = attributes_gen;
+        } else {
+            debug_assert_eq!(
+                self.attributes.entries, mob.attributes.entries,
+                "attributes mutated without bumping generation"
+            );
+        }
+        self.health = mob.health;
+        let effects_gen = mob.effects.generation();
+        if self.effects_gen.0 != effects_gen {
+            self.status_effects.copy_from(&mob.effects);
+            self.effects = super::ctx::TargetEffects::from_map(&mob.effects);
+            self.effects_gen.0 = effects_gen;
+        } else {
+            debug_assert_eq!(
+                self.status_effects, mob.effects,
+                "status effects mutated without bumping generation"
+            );
+        }
+        self.baby = mob.is_baby();
+        self.age_locked = mob.age_locked;
+        self.client_anger_level = mob.warden.client_anger_level;
+        self.x_rot = mob.x_rot;
+        self.y_head_rot = mob.y_head_rot;
+        self.y_body_rot = mob.y_body_rot;
+        self.in_love = mob.in_love;
+        self.can_parent_equine = equine::can_parent(mob);
+        self.equine = mob.equine.as_deref().map(equine::EquinePublic::of);
+        self.age = mob.age;
+        self.panicking = mob.is_panicking();
+        self.no_ai = mob.no_ai;
+        self.silent = mob.silent;
+        self.no_gravity = mob.no_gravity;
+        self.invulnerable = mob.invulnerable;
+        self.variant = mob.variant;
+        self.sound_variant = mob.sound_variant;
+        self.rabbit_variant = mob.rabbit.variant.id();
+        self.fox_variant = mob.fox.variant.id();
+        self.fox_flags = mob.fox.flags;
+        self.fox_trusted = mob.fox.trusted;
+        self.tame_flags = mob.tame.flags;
+        self.owner = mob.tame.owner;
+        self.has_target = mob.target.is_some();
+        self.target = mob.target;
+        self.anger_target = mob.anger.target;
+        self.wolf_interested = mob.wolf.interested;
+        self.wolf_collar = mob.wolf.collar;
+        self.wolf_anger_end_time = mob.wolf.anger_end_time;
+        self.wolf_variant = mob.wolf.variant;
+        self.wolf_sound_variant = mob.wolf.sound_variant;
+        self.needs_sync = mob.needs_sync;
+        self.pig_sound_variant = mob.pig_sound_variant;
+        self.pig_boost_time = mob.pig_steering.boost_time_total;
+        self.strider_suffocating = mob.strider_suffocating;
+        self.eye_in_lava = living::eye_in_fluid(mob, mc_bamboo_data::tags::fluid_tags::LAVA);
+        self.in_lava = living::fluid_height(mob, mc_bamboo_data::tags::fluid_tags::LAVA) > 0.0;
+        self.wool = mob.wool;
+        self.chicken_sound_variant = mob.chicken_sound_variant;
+        self.armadillo_state = mob.armadillo.state.id();
+        self.goat = mob.goat;
+        self.mooshroom_brown = mob.mooshroom.brown;
+        self.polar_bear_standing = mob.polar_bear.standing;
+        self.panda = panda::PandaPublic::of(&mob.panda);
+        self.sprinting = mob.sprinting;
+        self.ocelot_trusting = mob.ocelot.trusting;
+        self.ocelot_crouching = mob.ocelot.crouching;
+        self.cat = mob.cat;
+        self.parrot.clone_from(&mob.parrot);
+        self.creeper_swell_dir = mob.creeper.swell_dir;
+        self.creeper_powered = mob.creeper.powered;
+        self.creeper_ignited = mob.creeper.ignited;
+        self.spider_flags = if mob.spider.climbing { 1 } else { 0 };
+        self.enderman_carried = mob.enderman.carried;
+        self.enderman_creepy = mob.enderman.creepy;
+        self.enderman_stared_at = mob.enderman.stared_at;
+        self.dark_ticks = mob.squid.dark_ticks;
+        self.guardian_moving = mob.guardian.moving;
+        self.guardian_attack_target = mob.guardian.attack_target;
+        self.nautilus_dashing = mob.nautilus.dashing;
+        self.nautilus_variant = mob.nautilus.variant;
+        self.sniffer_state = mob.sniffer.state;
+        self.sniffer_drop_seed_at_tick = mob.sniffer.drop_seed_at_tick;
+        self.bat_flags = mob.bat.flags;
+        self.golem_flags = if mob.mob_type == MobType::IronGolem {
+            mob.iron_golem.flags
+        } else {
+            mob.snow_golem.flags
+        };
+        self.villager_kind = mob.villager.kind;
+        self.villager_profession = mob.villager.profession;
+        self.villager_level = mob.villager.level;
+        self.villager_finalized = mob.villager.finalized;
+        self.villager_unhappy = mob.villager.unhappy;
+        self.sleeping_pos = mob.villager.sleeping_pos;
+        if mob.mob_type == MobType::Villager {
+            if let Some(existing) = self.villager.as_deref_mut() {
+                existing.refresh_from(&mob.villager, mob.brain.as_deref(), &mob.navigation);
+            } else {
+                self.villager = Some(Box::new(villager::VillagerPublic::of(
+                    &mob.villager,
+                    mob.brain.as_deref(),
+                    &mob.navigation,
+                )));
+            }
+        } else {
+            self.villager = None;
+        }
+        self.zombie_villager_converting = mob.zombie_villager.converting;
+        self.phantom_size = mob.phantom.size;
+        self.frog = mob.frog;
+        self.camel = mob.camel;
+        self.fish_from_bucket = mob.fish.from_bucket && mob.mob_type != MobType::Tadpole;
+        self.fish_variant = mob.fish.variant;
+        self.puff_state = mob.fish.puff_state;
+        self.fish_leader = mob.fish.leader;
+        self.school_size = mob.fish.school_size;
+        self.turtle_has_egg = mob.turtle.has_egg;
+        self.turtle_laying_egg = mob.turtle.laying_egg;
+        self.dolphin_got_fish = mob.dolphin.got_fish;
+        self.dolphin_moistness = mob.dolphin.moistness;
+        self.axolotl_variant = mob.axolotl.variant;
+        self.axolotl_playing_dead = mob.axolotl.playing_dead;
+        self.axolotl_from_bucket = mob.axolotl.from_bucket;
+        self.on_fire = mob.visible_fire;
+        self.persistence_required = mob.persistence_required;
+        self.ticks_frozen = mob.ticks_frozen;
+        self.air_supply = mob.air_supply;
+        match (&mut self.custom_name, &mob.custom_name) {
+            (None, None) => {}
+            (dst, src) => dst.clone_from(src),
+        }
+        self.custom_name_visible = mob.custom_name_visible;
+        self.glowing = mob.glowing;
+        self.invisible = mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible;
+        self.left_handed = mob.left_handed;
+        self.dying = mob.is_dead_or_dying() || mob.dragon.pose_dying;
+        self.happy_ghast_is_leash_holder = mob.happy_ghast.is_leash_holder;
+        self.happy_ghast_stays_still = mob.happy_ghast.stays_still;
+        self.aggressive = mob.aggressive;
+        self.using_item_flags = mob.using_item_flags;
+        self.zombie_baby = mob.zombie_baby;
+        self.zombie_special_type = mob.zombie_special_type;
+        self.drowned_converting = mob.drowned_converting;
+        self.witch_using_item = mob.witch_drinking;
+        self.pillager_charging = mob.crossbow.charging;
+        self.swimming = mob.swimming;
+        self.in_water = in_water;
+        self.skeleton_flag = match mob.mob_type {
+            MobType::Skeleton => mob.freeze_conversion.converting,
+            MobType::Bogged => mob.bogged_sheared,
+            _ => false,
+        };
+        self.cube_size = mob.cube.size;
+        self.sulfur_cube_max_fuse = mob.sulfur_cube.max_fuse;
+        self.sulfur_cube_from_bucket = mob.sulfur_cube.from_bucket;
+        self.copper_golem_weather_state = mob.copper_golem.weather_state.id();
+        self.copper_golem_state = mob.copper_golem.state.id();
+        self.creaking = mob.creaking;
+        let equipment_gen = mob.equipment.generation();
+        if self.equipment_gen.0 != equipment_gen {
+            self.equipment.clear();
+            for (slot, stack) in mob.equipment.iter() {
+                if !stack.is_empty() {
+                    self.equipment.push((slot, stack.clone()));
+                }
+            }
+            self.equipment_gen.0 = equipment_gen;
+        } else {
+            debug_assert!(
+                self.equipment
+                    .iter()
+                    .map(|(s, st)| (*s, st))
+                    .eq(mob.equipment.iter().filter(|(_, st)| !st.is_empty())),
+                "equipment mutated without bumping generation"
+            );
+        }
+        self.passengers.clone_from(&mob.passengers);
+        self.leash_holder = leash::leash_holder(mob);
+        self.trader_despawn_delay = mob.wandering_trader.despawn_delay;
+        self.armor_stand = mob.armor_stand;
+        self.wither_targets = mob.wither.targets;
+        self.wither_invulnerable_ticks = mob.wither.invulnerable_ticks;
+        self.dragon_phase = mob.dragon.phase;
+        if mob.mob_type == MobType::EnderDragon {
+            let parts = mob.dragon.part_boxes();
+            if let Some(existing) = self.dragon_parts.as_deref_mut() {
+                *existing = parts;
+            } else {
+                self.dragon_parts = Some(Box::new(parts));
+            }
+        } else {
+            self.dragon_parts = None;
+        }
+        self.tick_count = 0;
+        self.wither_boss_progress = mob.wither.boss_progress;
+        self.wither_boss_uuid = mob.wither.boss_uuid;
+        self.shulker = mob.shulker.public();
+        self.last_hurt_by_mob = mob.last_hurt_by_mob;
+        self.last_hurt_by_mob_timestamp = mob.last_hurt_by_mob_timestamp;
+        self.hoglin_can_be_hunted = hoglin::can_be_hunted(mob);
+        self.hoglin_immune_to_zombification = mob.hoglin.immune_to_zombification;
+        self.blaze_flags = mob.blaze.flags();
+        self.ghast_charging = mob.ghast.charging;
     }
 
     pub fn dimensions(&self) -> (f32, f32) {
@@ -6259,5 +6491,70 @@ mod tests {
         assert!(MobType::Guardian.is_monster());
         assert!(MobType::Guardian.can_breathe_under_water());
         assert!(!MobType::Guardian.emits_movement_sounds());
+    }
+
+    /// 方案 13：`MobPublic::refresh_from` 与 `MobPublic::of` 逐字段一致，且未改动时
+    /// 复用属性表 / 装备 / 乘客 / 村民缓冲。
+    ///
+    /// Plan 13: `MobPublic::refresh_from` matches `MobPublic::of` field for field,
+    /// and reuses attribute / equipment / passenger / villager buffers when unchanged.
+    #[test]
+    fn mob_public_refresh_from_matches_of_and_reuses_buffers() {
+        use mc_bamboo_data::registries::{attribute, mob_effect};
+        use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+        let mut zombie = Mob::new(MobType::Zombie);
+        let mut public = MobPublic::of(&zombie, false);
+        let attr_ptr = public.attributes.entries.as_ptr();
+
+        // 标量变化：不触发属性表重建，保留原有缓冲指针。
+        zombie.health = 12.5;
+        zombie.x_rot = 15.0;
+        zombie.y_head_rot = 45.0;
+        zombie.visible_fire = true;
+        zombie.aggressive = true;
+        zombie
+            .attributes
+            .remove_modifier(attribute::MOVEMENT_SPEED, "minecraft:nonexistent");
+        public.refresh_from(&zombie, true);
+        assert_eq!(public, MobPublic::of(&zombie, true));
+        assert_eq!(public.attributes.entries.as_ptr(), attr_ptr);
+
+        // 改属性、效果、装备、名字、乘客：代数推进并刷新到位。
+        zombie.attributes.set_base(attribute::MAX_HEALTH, 30.0);
+        zombie.attributes.set_sprinting_modifier(true);
+        let _ = zombie
+            .effects
+            .add(effects::EffectInstance::new(mob_effect::SPEED, 200));
+        zombie
+            .equipment
+            .set(EquipmentSlot::MainHand, ItemStack::new(1, 1));
+        zombie.custom_name = Some(mc_bamboo_nbt::Tag::String("TestZombie".to_owned()));
+        zombie.passengers.push(99);
+        public.refresh_from(&zombie, false);
+        assert_eq!(public, MobPublic::of(&zombie, false));
+        assert_eq!(public.attributes.entries.as_ptr(), attr_ptr);
+
+        let equip_ptr = public.equipment.as_ptr();
+        let pass_ptr = public.passengers.as_ptr();
+        // 再次只改标量：装备与乘客缓冲不重新分配。
+        zombie.health = 5.0;
+        public.refresh_from(&zombie, false);
+        assert_eq!(public, MobPublic::of(&zombie, false));
+        assert_eq!(public.equipment.as_ptr(), equip_ptr);
+        assert_eq!(public.passengers.as_ptr(), pass_ptr);
+
+        // 村民 Box 复用。
+        let mut villager = Mob::new(MobType::Villager);
+        let mut vpublic = MobPublic::of(&villager, false);
+        let vptr = vpublic.villager.as_deref().unwrap() as *const villager::VillagerPublic;
+        villager.villager.xp = 42;
+        villager.villager.sleeping = true;
+        vpublic.refresh_from(&villager, false);
+        assert_eq!(vpublic, MobPublic::of(&villager, false));
+        assert_eq!(
+            vpublic.villager.as_deref().unwrap() as *const villager::VillagerPublic,
+            vptr
+        );
     }
 }

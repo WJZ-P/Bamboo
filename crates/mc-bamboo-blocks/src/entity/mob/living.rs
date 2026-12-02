@@ -1983,9 +1983,8 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     if !mob.in_powder_snow || !can_freeze {
         mob.ticks_frozen = (mob.ticks_frozen - 2).max(0);
     }
-    if let Some(speed) = mob.attributes.instance(attribute::MOVEMENT_SPEED) {
-        speed.remove_modifier(POWDER_SNOW_SLOW);
-    }
+    mob.attributes
+        .remove_modifier(attribute::MOVEMENT_SPEED, POWDER_SNOW_SLOW);
     let legacy = me.on_pos(ctx.blocks(), 0.2);
     if !ctx.blocks().block_state(legacy).is_air() && mob.ticks_frozen > 0 {
         let percent = mob.ticks_frozen.min(140) as f32 / 140.0;
@@ -3075,20 +3074,7 @@ pub(crate) fn jump_boost_power(mob: &Mob) -> f32 {
 /// transient `minecraft:sprinting` (+0.3F, `ADD_MULTIPLIED_TOTAL`) speed modifier.
 pub(super) fn set_sprinting(mob: &mut Mob, sprinting: bool) {
     mob.sprinting = sprinting;
-    if let Some(speed) = mob.attributes.instance(attribute::MOVEMENT_SPEED) {
-        let removed = speed.remove_modifier("minecraft:sprinting");
-        if sprinting {
-            speed.modifiers.push(super::attributes::Modifier {
-                id: "minecraft:sprinting".to_owned(),
-                amount: f64::from(0.3_f32),
-                operation: super::attributes::Operation::AddMultipliedTotal,
-                permanent: false,
-            });
-        }
-        if removed || sprinting {
-            speed.touch_sync();
-        }
-    }
+    mob.attributes.set_sprinting_modifier(sprinting);
 }
 
 /// `jumpFromGround`。

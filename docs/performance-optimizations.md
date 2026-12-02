@@ -6114,3 +6114,121 @@ CPU，并行没有收益；这时候看的是不变差。
 实体数新缺省 185 → 283、旧缺省 180 → 253，岛 TPS 每分钟 17.4–20.0（新）/ 19.2–20.0（旧），
 岛的每刻 busy p50 3.1–6.3 ms（新）/ 2.9–8.4 ms（旧）。两遍各有一次 2.5–9 秒的整进程停顿
 （`the world thread itself was stopped`，新旧缺省都有），那段时间机器负载在几十到三百多之间，是机器被占满，不是配置引起的。
+
+## 43. `MobPublic` 就地刷新、并行驱动分桶与工作窃取、空间索引哈希化（2026-12-02，分支 `perf-4a`）
+
+本轮围绕实体的每刻拷贝、并行驱动落地阶段和空间索引三处瓶颈逐项实测闭环，所有对比都在同一台机器、同一时间窗内留存 release 二进制做 A-B-A-B 交替测量，并用 `/usr/bin/time -l` 记录 `instructions retired` 与 `cycles elapsed` 排除同机编译负载波动。
+
+### 43.1 环境与复现命令
+
+- 机器：14 核 M4 Pro（10P + 4E），48 GiB 内存，macOS 27.2，rustc 1.99.1。
+- 基线：`main` `c54e19ce`；提交序列：`0e00bf3d`（方案 13）、`2fa28f3f`（方案 16）、`7bd6c504`（方案 14 小步：空间索引）、`19d52b57`（替换属性/效果表时推进代数）、`68b99897`（合并 `origin/main` `4d3f8ff1`）。
+- 复现命令：
+
+```sh
+# 每刻堆分配计数（mc-bamboo-game 计数分配器，500 只牛，200 预热 + 300 测量，threads=0）
+cargo test --release -p mc-bamboo-game --lib pasture_500_alloc_count -- --ignored --nocapture
+
+# 生物压测（每场景 3 轮 × 200 刻预热 + 300 刻测量取中位；按需改 SCENES / THREADS）
+MOB_STRESS_SCENES=pasture-500 MOB_STRESS_THREADS=0 \
+    cargo test --release -p mc-bamboo-blocks --lib mob_stress::mob_stress -- --ignored --nocapture
+
+MOB_STRESS_SCENES=tower-1x1,tower-3x3 MOB_STRESS_THREADS=8 \
+    cargo test --release -p mc-bamboo-blocks --lib mob_stress::mob_stress -- --ignored --nocapture
+
+MOB_STRESS_SCENES=pasture-500,pasture-2000 MOB_STRESS_THREADS=0,8 \
+    cargo test --release -p mc-bamboo-blocks --lib mob_stress::mob_stress -- --ignored --nocapture
+```
+
+（A-B-A-B 时先把 before / after 对应的 release 测试二进制编出留存，再用 `/usr/bin/time -l` 交替运行同一二进制。）
+
+### 43.2 方案 13：`MobPublic` 就地刷新（`0e00bf3d`，含代数保护补丁 `19d52b57`）
+
+改动要点：
+
+- 给 `Attributes`、`EffectMap`、`MobEquipment` 加单调代数 `CacheGen`（不参与 `PartialEq`，零外部行为变化），`MobPublic` 记录上次同步的三张表代数；`MobPublic::refresh_from` 原地重写标量，带堆字段（字符串、列表、`VillagerPublic`）用 `clone_from` / `copy_from` 复用容量，属性表、效果表、装备代数没变时整表跳过（debug 构建用 `debug_assert_eq!` 校验没漏标脏）。
+- `Attributes::remove_modifier` 与 `Attributes::set_sprinting_modifier` 仅在确实实例化或增删修饰符时推进代数，避免每刻例行检查（细雪减速、疾跑修饰符）把属性表标脏；补充 `Attributes::replace` / `Attributes::touch` 和 `EffectMap::replace`，防止 `/attribute`、NBT 读盘覆写旧生物时撞代数。
+- `EntityStore::taken` 在 `take` / `put` 之间保留 `Option<Box<MobPublic>>`，`EntityStore::with_mut` 原地移出再 `split_reusing`（去掉整行克隆）；`World::tick_entities` 与 `ride_tick_passengers` 无乘客时跳过 `entity.clone().split().public`，`World::sync_entity_listeners_for` 去掉全表实体克隆。
+
+同一时间窗 A-B-A-B（`base` = `c54e19ce`，`p13` = `0e00bf3d`；机器 1 分钟负载 11.9–17.8）：
+
+1. 计数分配器 `pasture_500_alloc_count`（500 生物，200 预热 + 300 测量，`threads = 0`）：
+
+| 指标 | base 第 1 轮 | p13 第 1 轮 | base 第 2 轮 | p13 第 2 轮 | 变化 |
+|---|---:|---:|---:|---:|---:|
+| 每刻分配次数 p50 | 27,766 | **13,082** | 27,766 | **13,082** | **−52.9%** |
+| 每刻分配次数均值（每生物） | 27,795.8（55.59） | **13,130.7（26.26）** | 27,795.8（55.59） | **13,130.7（26.26）** | **−52.8%** |
+| 每刻耗时 p50（ms） | 4.718 | **2.980** | 4.706 | **2.803** | **1.63×** |
+| 每刻耗时均值（ms） | 4.820 | **3.012** | 4.777 | **2.877** | **1.63×** |
+| instructions retired（G） | 39.975 | **26.894** | 39.926 | **26.792** | **−32.8%** |
+| cycles elapsed（G） | 10.774 | **7.296** | 10.809 | **6.924** | **−34.1%** |
+
+2. `mob_stress` `pasture-500`（`threads = 0`，3 轮 × 200w + 300m，`push-cmds/tick = 162.2` 不变）：
+
+| 指标 | base 第 1 轮 | p13 第 1 轮 | base 第 2 轮 | p13 第 2 轮 | 变化 |
+|---|---:|---:|---:|---:|---:|
+| tick p50 / p95 / p99（ms） | 6.669 / 7.879 / 8.682 | **4.499 / 5.056 / 5.386** | 6.087 / 7.128 / 7.634 | **4.703 / 5.259 / 5.622** | **p50 1.39×** |
+| push 段均值（ms） | 1.542 | **1.182** | 1.480 | **1.218** | **−20.6%** |
+| instructions retired（G） | 131.509 | **92.918** | 131.412 | **92.931** | **−29.3%** |
+| cycles elapsed（G） | 39.159 | **26.610** | 36.947 | **27.401** | **−29.0%** |
+
+### 43.3 方案 16：并行驱动工作窃取与目标分桶并行落地（`2fa28f3f`）
+
+改动要点：
+
+- 算阶段：`WorkerPool` 与 `ScopedThreads` 从静态均分改为原子游标 `SharedBatch` 工作窃取（唤醒后先为每条线程静态分 1 块，剩余块原子抢占）；算阶段按 32–48 个实体切小块；`riding_groups` 无实体乘客时走快路径；新增 `Entity::from_public_ref_and_state` 去掉 `starting_public` / `starting_state` 克隆，`RowResult` 直接持有 `Entity`，由 `EntityStore::publish_entities` 就地复用 `Box<MobPublic>` 发布。
+- 落地阶段：新增 `commit_with_executor`（游戏层 `interaction.rs` 接入），把仅改目标自身速度的命令（非矿车目标的 `PushMob`、`LiftMob`、`AddMobDelta`、`SetMobDelta`）按目标实体分桶压缩成 8 字节 `CompactOp`，桶内严格保持串行 `(source_uid, serial)` 顺序，各目标桶按操作预算切块并行计算并通过 `EntityStore::apply_target_delta` 写回；只记事件的 `GameEvent` 延迟到批次后合并，遇到会改世界或跨实体的栅栏命令先冲刷再串行执行。
+- 确定性验证：新增 `crowded_mob_tower_is_bit_identical_across_thread_counts_and_repeated_runs`（单线程 `Inline`、4 线程、8 线程重复两遍、以及 `ScopedThreads` 8 线程在拥挤高塔场景下逐位一致）和 `bucketed_commit_matches_serial_apply_bit_for_bit`（分桶并行落地与旧串行 `commit` 逐位一致）。
+
+同一时间窗对比（`before` = `p13` `0e00bf3d`，`after` = `p16` `2fa28f3f`，`threads = 8`；括号为每刻四段 `clone / compute / publish / apply` 均值 ms）：
+
+1. 刷怪塔 `tower-1x1`（350 只牛，`push-cmds/tick = 122150.0`）与 `tower-3x3`（350 只牛，`push-cmds/tick = 30566.9`）：
+
+| 场景（`threads = 8`） | p13（负载 5.9） | p16 第 1 轮（负载 5.7） | p16 第 2 轮（负载 12.1） | 变化（同负载对比） |
+|---|---:|---:|---:|---:|
+| `tower-1x1` tick p50（ms） | 142.292（p99 201.303） | **3.394**（p99 3.724） | **5.452**（p99 18.413） | **41.9×** |
+| `tower-1x1` 四段（ms） | `0.106 / 2.426 / 0.402 / 142.365` | **`0.007 / 1.384 / 0.101 / 1.913`** | `0.013 / 3.134 / 0.209 / 2.958` | `apply` **74.4×**，`clone` **15.1×** |
+| `tower-3x3` tick p50（ms） | 44.355（p99 86.215） | **1.840**（p99 2.060） | **2.808**（p99 7.065） | **24.1×** |
+| `tower-3x3` 四段（ms） | `0.121 / 3.514 / 0.632 / 46.405` | **`0.007 / 1.137 / 0.087 / 0.625`** | `0.009 / 2.229 / 0.137 / 0.850` | `apply` **74.2×**，`publish` **7.3×** |
+| 两场景合集 instructions retired（G） | 4,430.087 | **373.179** | **369.917** | **−91.6%** |
+| 两场景合集 cycles elapsed（G） | 1,165.931 | **100.616** | **114.305** | **−91.4% / −90.2%** |
+
+2. 牧场 `pasture-500` 与 `pasture-2000`（`threads = 8`，`push-cmds/tick = 159.8 / 1357.8` 不变；该组测量时机器 1 分钟负载 15.7–48.3）：
+
+| 场景（`threads = 8`） | base（负载 19.7） | p13 第 1/2 轮（负载 15.7 / 24.6） | p16 第 1/2 轮（负载 25.3 / 48.3） | 变化（vs p13 / vs base） |
+|---|---:|---:|---:|---:|
+| `pasture-500` tick p50（ms） | 6.574 | 3.455 / 6.654 | **1.480 / 2.219** | **2.3×–3.0×** |
+| `pasture-500` 四段第 1 轮（ms） | `0.152 / 4.484 / 2.266 / 1.319` | `0.142 / 2.289 / 0.588 / 0.475` | **`0.011 / 1.372 / 0.155 / 0.058`** | `apply` **8.2×**，`publish` **3.8×** |
+| `pasture-2000` tick p50（ms） | 26.303 | 23.061 / 30.989 | **10.213 / 11.587** | **2.3×–2.7×** |
+| `pasture-2000` 四段第 1 轮（ms） | `0.772 / 9.958 / 7.901 / 7.880` | `0.913 / 14.911 / 3.173 / 5.146` | **`0.066 / 8.753 / 1.648 / 0.688`** | `clone` **13.8×**，`apply` **7.5×** |
+| 两场景合集 instructions retired（G） | 879.067 | 731.036 / 732.987 | **572.588 / 574.569** | **−21.6% vs p13 / −34.7% vs base** |
+
+### 43.4 方案 14 小步：空间索引换成哈希表加内联小向量（`7bd6c504`）
+
+不做整体数据布局重构，仅将 `EntityStore::grid` 从 `BTreeMap<(i32, i32, i32), BTreeSet<usize>>` 换成 `HashMap<(i32, i32, i32), SectionRows, SectionHasherBuilder>`（段内 8 行以内内联存放，超 8 行溢到 `Vec<usize>`），配合零依赖栈缓冲 `SmallBuf<T, N>` 与单段查询快路径（`visit_matching_in` 和 `parallel::Shared::for_each_in`）；所有对外查询仍按 `uid` 升序或官方段序返回，语义逐位不变。
+
+同一时间窗 A-B-A-B（`before` = `p16` `2fa28f3f`，`after` = `grid` `7bd6c504`）：
+
+1. 计数分配器 `pasture_500_alloc_count`（`threads = 0`）：
+
+| 指标 | p13/p16 第 1 轮 | grid 第 1 轮 | p13/p16 第 2 轮 | grid 第 2 轮 | 变化 |
+|---|---:|---:|---:|---:|---:|
+| 每刻分配次数 p50 | 13,082 | **12,485** | 13,082 | **12,485** | **−4.6%**（累计较基线 **−55.0%**） |
+| 每刻分配次数均值（每生物） | 13,130.7（26.26） | **12,526.7（25.05）** | 13,130.7（26.26） | **12,526.7（25.05）** | **−4.6%** |
+| 每刻耗时 p50（ms） | 2.939 | **2.789** | 2.885 | **2.671** | **−6.3%** |
+| instructions retired（G） | 26.946 | **25.234** | 26.778 | **25.119** | **−6.3%** |
+
+2. `mob_stress` 牧场与刷怪塔（指令数稳定、不受同机负载干扰；`tower` 组测量时负载 8.1–9.4，较安静）：
+
+| 场景组合 | p16 第 1/2 轮 | grid 第 1/2 轮 | 变化 |
+|---|---|---|---|
+| `pasture-500,2000` (`threads=0,8`) instructions（G） | 1,135.085 / 1,133.198 | **1,035.712 / 1,038.395** | **−8.6%** |
+| `pasture-500` `threads=0` p50（ms） | 4.622 / 4.501 | 4.614* / **4.048** | 第 2 轮 **−10.1%**（`push` 1.256 → 1.021） |
+| `pasture-2000` `threads=0` p50（ms） | 26.308 / 25.087 | **24.310 / 23.162** | **−7.6%** |
+| `pasture-2000` `threads=8` p50（ms） | 6.394 / 4.337 | **4.634 / 4.407** | 第 2 轮 `0.032 / 3.529 / 0.625 / 0.248`（相对 0 线程 **5.26×**） |
+| `tower-1x1,3x3` (`threads=8`) instructions（G） | 372.847 / 372.927 | **341.573 / 341.600** | **−8.4%** |
+| `tower-1x1,3x3` (`threads=8`) cycles（G） | 104.109 / 100.174 | **93.839 / 93.956** | **−8.0%** |
+| `tower-1x1` `threads=8` p50（ms） | 3.473 / 3.313 | **3.271 / 3.292** | `compute` 1.455 / 1.368 → **1.288 / 1.269** |
+| `tower-3x3` `threads=8` p50（ms） | 1.939 / 1.877 | **1.720 / 1.718** | **−9.9%**（`push` 3.934 / 3.650 → **2.866 / 2.858**） |
+
+（* `GRID_1` 的 `pasture-500` 撞上短时负载尖峰，p99 跳到 31.3 ms；第 2 轮负载平稳，且两轮 `instructions retired` 几乎完全一致：1,035.7 G vs 1,038.4 G。）
