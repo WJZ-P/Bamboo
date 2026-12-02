@@ -625,19 +625,5 @@ pub(crate) fn put_borrowed_nav(vehicle: &mut Entity, navigation: Navigation, mov
     }
 }
 
-/// 并行驱动用：直接改算阶段结果里的私有状态，不用拼回完整 [`Entity`]。
-///
-/// Parallel driver variant: mutate the private state in the computed result.
-pub(crate) fn put_borrowed_nav_state(
-    state: &mut crate::entity::EntityState,
-    navigation: Navigation,
-    mover: MoveControl,
-) {
-    if let crate::entity::KindState::Mob(mob) = &mut state.kind {
-        mob.navigation = navigation;
-        mob.mover = mover;
-    }
-}
-
 #[cfg(test)]
 mod tests;

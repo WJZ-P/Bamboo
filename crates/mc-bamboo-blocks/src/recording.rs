@@ -1839,6 +1839,11 @@ impl LevelEntities for Recording<'_> {
         self.level.publish_entity_rows(rows, public, state);
     }
 
+    fn publish_entities(&mut self, rows: &[usize], entities: Vec<Entity>) {
+        self.note_entities(14);
+        self.level.publish_entities(rows, entities);
+    }
+
     fn with_entity_public(&self, uid: EntityUid, visit: &mut dyn FnMut(&EntityPublic)) -> bool {
         self.note_entities(3);
         let value = self.level.with_entity_public(uid, visit);

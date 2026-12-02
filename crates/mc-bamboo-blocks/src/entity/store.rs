@@ -713,6 +713,147 @@ impl EntityRow {
 }
 
 impl Entity {
+    /// 从只读公开引用和移出的私有状态拼出完整快照：不克隆 `Box<MobPublic>` 等衍生数据。
+    ///
+    /// Reassemble a full entity from a read-only `&EntityPublic` and owned
+    /// `EntityState`, avoiding cloning derived buffers such as `Box<MobPublic>`.
+    pub(crate) fn from_public_ref_and_state(public: &EntityPublic, state: EntityState) -> Self {
+        let kind = match (&public.kind, state.kind) {
+            (KindPublic::FallingBlock { state, start_pos }, KindState::FallingBlock(private)) => {
+                EntityKind::FallingBlock(FallingBlock {
+                    state: *state,
+                    start_pos: *start_pos,
+                    time: private.time,
+                    drop_item: private.drop_item,
+                    cancel_drop: private.cancel_drop,
+                    hurt_entities: private.hurt_entities,
+                    fall_damage_per_distance: private.fall_damage_per_distance,
+                    fall_damage_max: private.fall_damage_max,
+                    block_data: private.block_data,
+                })
+            }
+            (KindPublic::Tnt { fuse }, KindState::Tnt) => EntityKind::Tnt(PrimedTnt {
+                fuse: *fuse,
+                owner: None,
+            }),
+            (
+                KindPublic::Item {
+                    stack,
+                    pickup_delay,
+                    age,
+                    health,
+                    target,
+                },
+                KindState::Item(private),
+            ) => EntityKind::Item(GroundItem {
+                stack: stack.clone(),
+                age: *age,
+                pickup_delay: *pickup_delay,
+                health: *health,
+                bob_offs: private.bob_offs,
+                roll_velocity: private.roll_velocity,
+                target: *target,
+                item_destroy_pending: false,
+            }),
+            (KindPublic::ExperienceOrb { value }, KindState::ExperienceOrb(mut orb)) => {
+                orb.value = *value;
+                EntityKind::ExperienceOrb(orb)
+            }
+            (KindPublic::LeashKnot { pos: _ }, KindState::LeashKnot(knot)) => {
+                EntityKind::LeashKnot(knot)
+            }
+            (KindPublic::Painting(_), KindState::Painting(painting)) => {
+                EntityKind::Painting(painting)
+            }
+            (KindPublic::ItemFrame(_), KindState::ItemFrame(frame)) => EntityKind::ItemFrame(frame),
+            (KindPublic::Arrow(_), KindState::Arrow(arrow)) => EntityKind::Arrow(arrow),
+            (KindPublic::LlamaSpit(_), KindState::LlamaSpit(spit)) => EntityKind::LlamaSpit(spit),
+            (KindPublic::Egg(_), KindState::Egg(egg)) => EntityKind::Egg(egg),
+            (KindPublic::SplashPotion(_), KindState::SplashPotion(potion)) => {
+                EntityKind::SplashPotion(potion)
+            }
+            (KindPublic::AreaEffectCloud(_), KindState::AreaEffectCloud(cloud)) => {
+                EntityKind::AreaEffectCloud(cloud)
+            }
+            (KindPublic::SmallFireball(_), KindState::SmallFireball(fireball)) => {
+                EntityKind::SmallFireball(fireball)
+            }
+            (KindPublic::LargeFireball(_), KindState::LargeFireball(fireball)) => {
+                EntityKind::LargeFireball(fireball)
+            }
+            (KindPublic::LightningBolt(_), KindState::LightningBolt(bolt)) => {
+                EntityKind::LightningBolt(Box::new(bolt))
+            }
+            (KindPublic::EvokerFangs, KindState::EvokerFangs(fangs)) => {
+                EntityKind::EvokerFangs(fangs)
+            }
+            (KindPublic::OminousItemSpawner(_), KindState::OminousItemSpawner(spawner)) => {
+                EntityKind::OminousItemSpawner(spawner)
+            }
+            (KindPublic::WindCharge(_), KindState::WindCharge(charge)) => {
+                EntityKind::WindCharge(charge)
+            }
+            (KindPublic::WitherSkull(_), KindState::WitherSkull(skull)) => {
+                EntityKind::WitherSkull(skull)
+            }
+            (KindPublic::DragonFireball(_), KindState::DragonFireball(fireball)) => {
+                EntityKind::DragonFireball(fireball)
+            }
+            (KindPublic::ShulkerBullet(_), KindState::ShulkerBullet(bullet)) => {
+                EntityKind::ShulkerBullet(bullet)
+            }
+            (KindPublic::FireworkRocket(_), KindState::FireworkRocket(firework)) => {
+                EntityKind::FireworkRocket(firework)
+            }
+            (KindPublic::FishingHook(_), KindState::FishingHook(hook)) => {
+                EntityKind::FishingHook(hook)
+            }
+            (KindPublic::EyeOfEnder(_), KindState::EyeOfEnder(eye)) => EntityKind::EyeOfEnder(eye),
+            (KindPublic::EndCrystal(_), KindState::EndCrystal(crystal)) => {
+                EntityKind::EndCrystal(crystal)
+            }
+            (KindPublic::Mob(_), KindState::Mob(mob)) => EntityKind::Mob(mob),
+            (KindPublic::Minecart(_), KindState::Minecart(cart)) => EntityKind::Minecart(cart),
+            (KindPublic::Boat(_), KindState::Boat(boat)) => EntityKind::Boat(boat),
+            _ => unreachable!("mismatched public and private entity halves"),
+        };
+        let dimensions = kind.dimensions();
+        let box_override = kind.box_override();
+        Entity {
+            id: public.uid,
+            kind,
+            dimensions,
+            box_override,
+            position: public.position,
+            delta: public.delta,
+            old_position: state.old_position,
+            on_ground: public.on_ground,
+            horizontal_collision: state.horizontal_collision,
+            vertical_collision: state.vertical_collision,
+            vertical_collision_below: state.vertical_collision_below,
+            fall_distance: state.fall_distance,
+            tick_count: state.tick_count,
+            main_supporting_block: state.main_supporting_block,
+            on_ground_no_blocks: state.on_ground_no_blocks,
+            in_water: state.in_water,
+            removed: public.removed,
+            stuck_speed_multiplier: state.stuck_speed_multiplier,
+            movement_this_tick: state.movement_this_tick,
+            final_movements: state.final_movements,
+            requires_precise_position: public.precise,
+            sync_position: public.sync_position,
+            random: state.random,
+            y_rot: public.yaw,
+            first_tick: state.first_tick,
+            remaining_fire_ticks: state.remaining_fire_ticks,
+            vehicle: public.vehicle,
+            boarding_cooldown: state.boarding_cooldown,
+            tags: state.tags,
+            portal_cooldown: state.portal_cooldown,
+            portal_process: state.portal_process,
+        }
+    }
+
     /// 把完整快照拆成一行两半。
     pub fn split(self) -> EntityRow {
         self.split_reusing(None)
@@ -1718,6 +1859,102 @@ impl EntityStore {
             if let Some(slot) = self.slots.get_mut(row).and_then(Option::as_mut) {
                 slot.state = state;
             }
+        }
+    }
+
+    /// 发布算阶段得到的完整实体，原地复用槽位里上一刻的 `Box<MobPublic>`，
+    /// 只在区块 / 类型 / 空间段真的变化时更新索引。
+    ///
+    /// Publish computed entities back into their slots, reusing each slot's
+    /// previous `Box<MobPublic>` in place and updating indices only on change.
+    pub fn publish_entities(&mut self, rows: &[usize], entities: Vec<Entity>) {
+        debug_assert_eq!(rows.len(), entities.len());
+        for (&row, entity) in rows.iter().zip(entities) {
+            let old = self.slots[row].take();
+            let old_indexed = old
+                .as_ref()
+                .map(|entry| entry.public.uid)
+                .filter(|uid| self.index.get(uid) == Some(&row));
+            let old_meta = old.as_ref().map(|entry| {
+                (
+                    entry.public.chunk_position(),
+                    entry.public.kind.type_index(),
+                    is_hard_colliding(&entry.public),
+                    section_range(&entry.public.bounding_box()),
+                    (!self.watched_sections.is_empty()).then(|| Self::watch_facts(&entry.public)),
+                )
+            });
+            let prev_mob = old.and_then(|entry| match entry.public.kind {
+                KindPublic::Mob(mob) => Some(mob),
+                _ => None,
+            });
+            let new = entity.split_reusing(prev_mob);
+            if let (Some(uid), Some((old_chunk, old_type, old_hard, _, _))) =
+                (old_indexed, old_meta.as_ref())
+            {
+                let new_chunk = new.public.chunk_position();
+                if *old_chunk != new_chunk {
+                    self.chunk_index_remove(uid, *old_chunk);
+                    self.chunk_index_add(uid, new_chunk);
+                }
+                let new_type = new.public.kind.type_index();
+                let new_hard = is_hard_colliding(&new.public);
+                if *old_type != new_type || *old_hard != new_hard {
+                    if let Some(uids) = self.by_type.get_mut(old_type) {
+                        uids.remove(&uid);
+                        if uids.is_empty() {
+                            self.by_type.remove(old_type);
+                        }
+                    }
+                    self.hard_colliding.remove(&uid);
+                    self.index_sub(uid, &new.public);
+                }
+            }
+            if !self.watched_sections.is_empty() {
+                let now = Self::watch_facts(&new.public);
+                let before = old_meta.as_ref().and_then(|meta| meta.4.as_ref());
+                if before != Some(&now) {
+                    self.note_entity_change(now.0);
+                }
+            }
+            let new_sections = section_range(&new.public.bounding_box());
+            let old_sections = old_meta.map(|meta| meta.3);
+            if old_sections != Some(new_sections) {
+                if let Some(old_sections) = old_sections {
+                    self.grid_remove_range(row, old_sections);
+                }
+                self.grid_insert_range(row, new_sections);
+            }
+            self.slots[row] = Some(new);
+        }
+        debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
+    }
+
+    /// 并行落地分桶的轻量写回：直接改一行里的速度与同步标记，不动空间或区块索引。
+    ///
+    /// Lightweight write-back for bucketed parallel commit: updates velocity and
+    /// sync flags directly on a slot without touching spatial or chunk indices.
+    pub(crate) fn apply_target_delta(
+        &mut self,
+        row: usize,
+        delta: Vec3,
+        needs_sync: bool,
+        hurt_marked: bool,
+    ) {
+        let Some(entry) = self.slots.get_mut(row).and_then(Option::as_mut) else {
+            return;
+        };
+        entry.public.delta = delta;
+        if needs_sync {
+            if let KindPublic::Mob(mob) = &mut entry.public.kind {
+                mob.needs_sync = true;
+            }
+            if let KindState::Mob(mob) = &mut entry.state.kind {
+                mob.needs_sync = true;
+            }
+        }
+        if hurt_marked && let KindState::Mob(mob) = &mut entry.state.kind {
+            mob.hurt_marked = true;
         }
     }
 

@@ -703,6 +703,11 @@ pub trait LevelEntities {
         public: Vec<crate::entity::EntityPublic>,
         state: Vec<crate::entity::EntityState>,
     );
+    /// 并行驱动原地发布完整实体，复用各槽位上一刻的 `Box<MobPublic>` 缓冲。
+    ///
+    /// Publish computed entities in place for the parallel driver, reusing each
+    /// slot's previous `Box<MobPublic>` buffer.
+    fn publish_entities(&mut self, rows: &[usize], entities: Vec<Entity>);
     /// 取走实体表攒下的位置事件，见 [`EntityStore::take_wake_events`]。
     fn take_entity_wake_events(&mut self) -> Vec<Aabb> {
         Vec::new()
@@ -894,6 +899,19 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
             self.mark_chunk_dirty(row.chunk_position());
         }
         self.entities_table_mut().publish_rows(rows, public, state);
+    }
+
+    fn publish_entities(&mut self, rows: &[usize], entities: Vec<Entity>) {
+        // 并行驱动的发布等于一批取出再放回：新旧两个区块都标脏。
+        // Publishing is a batch of take-and-put: mark both the old and the new chunk.
+        for (&row, entity) in rows.iter().zip(&entities) {
+            if let Some(old) = self.entities_table().row_at(row) {
+                let old_chunk = old.public.chunk_position();
+                self.mark_chunk_dirty(old_chunk);
+            }
+            self.mark_chunk_dirty(entity.block_position().chunk());
+        }
+        self.entities_table_mut().publish_entities(rows, entities);
     }
 
     fn take_entity_wake_events(&mut self) -> Vec<Aabb> {

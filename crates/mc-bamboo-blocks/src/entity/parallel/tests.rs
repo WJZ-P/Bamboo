@@ -1742,3 +1742,242 @@ fn the_parallel_adapter_overrides_every_block_view_method() {
         "ParallelBlockView falls back to the trait default for {missing:?}"
     );
 }
+
+/// 方案 16 确定性测试：高密度牛群（含大量推挤、空船、矿车屏障与工作窃取小块）
+/// 在内联、4 线程、8 线程（同种子跑两遍）与 `ScopedThreads` 下结果逐位一致。
+///
+/// Plan 16 determinism test: a crowded cow pen (heavy pushes, an empty boat, a
+/// minecart barrier and work-stealing chunks) yields bit-identical entities across
+/// InlineExecutor, 4 threads, two repeated 8-thread runs and ScopedThreads.
+#[test]
+fn crowded_mob_tower_is_bit_identical_across_thread_counts_and_repeated_runs() {
+    use crate::level::Level;
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::blocks;
+
+    struct PenSource {
+        rules: crate::BlockGameRules,
+    }
+    impl crate::entity::view::BlockSource for PenSource {
+        fn block_state(&self, pos: BlockPos) -> BlockState {
+            let wall = pos.y < 67 && (!(0..=1).contains(&pos.x) || !(0..=1).contains(&pos.z));
+            if pos.y < 64 || wall {
+                BlockState(blocks::STONE)
+            } else {
+                BlockState::AIR
+            }
+        }
+        fn facts(&self) -> ViewFacts {
+            ViewFacts {
+                rules: self.rules,
+                ..ViewFacts::default()
+            }
+        }
+    }
+
+    fn run_once(executor: &dyn Executor) -> Vec<Entity> {
+        let mut rules = crate::BlockGameRules::vanilla();
+        rules.max_entity_cramming = 0;
+        let mut level = TestLevel::new();
+        level.rules = rules;
+        for x in -2..=3 {
+            for z in -2..=3 {
+                level.write_block(BlockPos::new(x, 63, z), BlockState(blocks::STONE), 0);
+                if !(0..=1).contains(&x) || !(0..=1).contains(&z) {
+                    for y in 64..67 {
+                        level.write_block(BlockPos::new(x, y, z), BlockState(blocks::STONE), 0);
+                    }
+                }
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            for i in 0..96 {
+                let x = 0.25 + f64::from(i % 8) * 0.2;
+                let z = 0.25 + f64::from((i / 8) % 8) * 0.2;
+                world.spawn_entity(Entity::cow(Vec3::new(x, 64.0, z)));
+            }
+            world.spawn_entity(Entity::minecart(
+                crate::entity::minecart::MinecartKind::Rideable,
+                Vec3::new(1.0, 64.0, 1.0),
+            ));
+        }
+        let source = SourceView::new(PenSource { rules });
+        for tick in 0..12 {
+            ticks.set_time(tick);
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&source, &mut world, executor);
+        }
+        World::new(&mut level, &mut ticks).live_entities()
+    }
+
+    let inline = run_once(&InlineExecutor);
+    assert_eq!(inline.len(), 97);
+    assert!(
+        inline
+            .iter()
+            .any(|e| e.delta.x.abs() > 1e-6 || e.delta.z.abs() > 1e-6),
+        "推挤必须真的产生速度"
+    );
+    let pool4 = WorkerPool::new("p16-det-4", 4).expect("pool 4");
+    let pool8 = WorkerPool::new("p16-det-8", 8).expect("pool 8");
+    let run4 = run_once(&pool4);
+    let run8_a = run_once(&pool8);
+    let run8_b = run_once(&pool8);
+    let scoped8 = run_once(&crate::entity::parallel::ScopedThreads { threads: 8 });
+
+    let baseline = format!("{inline:?}");
+    assert_eq!(format!("{run4:?}"), baseline, "4 threads vs inline");
+    assert_eq!(format!("{run8_a:?}"), baseline, "8 threads run A vs inline");
+    assert_eq!(format!("{run8_b:?}"), baseline, "8 threads run B vs inline");
+    assert_eq!(format!("{scoped8:?}"), baseline, "scoped 8 vs inline");
+}
+
+/// 方案 16 落地等价性测试：混合 `PushMob` / `LiftMob` / `AddMobDelta` / `SetMobDelta` /
+/// `GameEvent` 与屏障命令时，按目标分桶并行落地与逐条串行 `ctx::apply` 逐位一致。
+///
+/// Plan 16 commit equivalence test: mixed target-local commands and barriers
+/// produce bit-identical results between bucketed parallel commit and serial
+/// `ctx::apply`.
+#[test]
+fn bucketed_commit_matches_serial_apply_bit_for_bit() {
+    use crate::entity::ctx::{self, Command, CommandBuffer};
+    use crate::entity::parallel::{Computed, PhaseTimes, RowResult, commit_with_executor};
+
+    fn setup_world() -> (TestLevel, BlockTicks, Vec<i32>) {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut uids = Vec::new();
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            for i in 0..40 {
+                let x = 0.2 + f64::from(i % 7) * 0.15;
+                let z = 0.2 + f64::from(i / 7) * 0.15;
+                uids.push(world.spawn_entity(Entity::cow(Vec3::new(x, 64.0, z))));
+            }
+        }
+        (level, ticks, uids)
+    }
+
+    fn build_commands(uids: &[i32]) -> Vec<CommandBuffer> {
+        uids.iter()
+            .enumerate()
+            .map(|(i, &_uid)| {
+                let mut buf = CommandBuffer::default();
+                for (j, &other) in uids.iter().enumerate() {
+                    if i == j {
+                        continue;
+                    }
+                    buf.push(Command::PushMob {
+                        other,
+                        from: Vec3::default(),
+                        self_pushable: i % 3 != 0,
+                    });
+                }
+                if i % 5 == 0 {
+                    buf.push(Command::LiftMob {
+                        target: uids[(i + 7) % uids.len()],
+                        lift: 0.4,
+                    });
+                    buf.push(Command::AddMobDelta {
+                        target: uids[(i + 11) % uids.len()],
+                        delta: Vec3::new(0.05, 0.0, -0.03),
+                    });
+                }
+                if i == 15 {
+                    // 插入一条改变世界的屏障命令（会写目标血量/击退），验证屏障前后不乱序。
+                    buf.push(Command::HurtMob {
+                        target: uids[3],
+                        source: crate::entity::mob::DamageSource::environment(
+                            crate::entity::mob::DamageKind::Generic,
+                        ),
+                        amount: 1.0,
+                        on_hit: None,
+                    });
+                    buf.push(Command::PushMob {
+                        other: uids[3],
+                        from: Vec3::default(),
+                        self_pushable: true,
+                    });
+                }
+                if i == 25 {
+                    buf.push(Command::SetMobDelta {
+                        target: uids[2],
+                        delta: Vec3::new(0.1, 0.2, 0.3),
+                    });
+                    buf.push(Command::PushMob {
+                        other: uids[2],
+                        from: Vec3::default(),
+                        self_pushable: true,
+                    });
+                }
+                buf
+            })
+            .collect()
+    }
+
+    // 1. 参照：直接逐条串行 `ctx::apply`。
+    let serial = {
+        let (mut level, mut ticks, uids) = setup_world();
+        let buffers = build_commands(&uids);
+        let mut world = World::new(&mut level, &mut ticks);
+        world.begin_entity_tick();
+        for (&uid, mut buf) in uids.iter().zip(buffers) {
+            let Some(mut me) = world.entities_mut().take_entity(uid) else {
+                continue;
+            };
+            for cmd in buf.commands.drain(..) {
+                ctx::apply(cmd, &mut me, &mut world);
+            }
+            if !me.removed {
+                world.entities_mut().put_entity(me);
+            }
+        }
+        world.entities_mut().end_entity_tick();
+        world.live_entities()
+    };
+
+    // 2. 分桶并行落地（8 线程）。
+    let bucketed = {
+        let (mut level, mut ticks, uids) = setup_world();
+        let buffers = build_commands(&uids);
+        let pool = WorkerPool::new("p16-eq", 8).expect("pool");
+        let mut world = World::new(&mut level, &mut ticks);
+        world.begin_entity_tick();
+        let (store_uids, rows, states) = world
+            .entities_mut()
+            .entities_table_mut()
+            .take_states_for_tick();
+        assert_eq!(store_uids, uids);
+        let results: Vec<RowResult> = rows
+            .iter()
+            .zip(states)
+            .zip(buffers)
+            .map(|((&row, state), commands)| {
+                let public = &world
+                    .entities_mut()
+                    .entities_table()
+                    .row_at(row)
+                    .unwrap()
+                    .public;
+                let entity = Entity::from_public_ref_and_state(public, state);
+                RowResult {
+                    entity: Some(entity),
+                    commands,
+                    removed: false,
+                }
+            })
+            .collect();
+        let computed = Computed {
+            uids: store_uids,
+            rows,
+            results,
+            times: PhaseTimes::default(),
+        };
+        commit_with_executor(computed, &mut world, &pool);
+        world.live_entities()
+    };
+
+    assert_eq!(format!("{bucketed:?}"), format!("{serial:?}"));
+}
