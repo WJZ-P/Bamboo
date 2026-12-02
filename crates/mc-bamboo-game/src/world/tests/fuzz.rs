@@ -379,6 +379,16 @@ impl Model {
                     self.name
                 );
             }
+            clientbound::TAKE_ITEM_ENTITY => {
+                // `LivingEntity.take` 只发给已经配对的玩家，被捡的实体一定先 `add_entity` 过。
+                // `LivingEntity.take` reaches paired players only: the taken entity was added first.
+                let id = reader.varint().unwrap();
+                assert!(
+                    self.entities.contains_key(&id),
+                    "{}: pickup of unknown entity {id}",
+                    self.name
+                );
+            }
             clientbound::SET_EQUIPMENT => {
                 let id = reader.varint().unwrap();
                 self.entities

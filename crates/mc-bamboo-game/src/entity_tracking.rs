@@ -3866,23 +3866,39 @@ impl Movement {
     }
 }
 
-/// 捡起动画。看得见这件物品的玩家，以及捡起它的人，都收到。
+/// 捡起动画，官方 `LivingEntity.take` 的 `sendToTrackingPlayers(被捡的实体, 包)`：只发给
+/// 已经和被捡实体配对过的玩家（`seen_by`），捡起者本人没配对就不发。
 ///
-/// The pickup animation goes to everyone who can see the item, and to the player who took it.
+/// 配对在第 6 阶段才做，比官方 `ChunkMap.addEntity` 当场配对晚：这一刻刚生成或刚从别的维度
+/// 到达、还没配对就被捡走的实体，谁也收不到 `add_entity`，也就不该收到捡起包，否则客户端
+/// 会先看到一个它不认识的实体编号（探针里就是出口门平台掉的火把穿过末地出口门、落在主世界
+/// 出生点的玩家身上，下一刻还没配对就被捡走）。官方客户端在这种时序下多看到的只是一帧的
+/// 实体和拾取的音效、粒子。
+///
+/// The pickup animation, vanilla `LivingEntity.take`'s
+/// `sendToTrackingPlayers(taken entity, packet)`: only players already paired
+/// with the taken entity (`seen_by`) get it, the taker included only when
+/// paired. Pairing happens in phase 6, later than vanilla's on-the-spot
+/// `ChunkMap.addEntity`: an entity spawned or arrived from another dimension
+/// this tick and taken before pairing reached nobody with `add_entity`, so it
+/// must not reach anybody with the pickup either, or the client sees an
+/// entity id it never met (in the probe: torches dropped by the exit podium
+/// fall through the end exit portal onto a player at the overworld spawn and
+/// are taken the next tick, before pairing). A vanilla client would only see
+/// the entity for a frame plus the pickup sound and particles.
 pub(crate) fn broadcast_take(region: &mut Region, item_id: i32, player: PlayerId, amount: i32) {
+    let Some(tracked) = region.entity_tracking.tracked.get(&item_id) else {
+        return;
+    };
+    if tracked.seen_by.is_empty() {
+        return;
+    }
     let frames = encode_frames(&TakeItemEntity {
         item_id,
         player_id: player.0,
         amount,
     });
-    let mut viewers = region
-        .entity_tracking
-        .tracked
-        .get(&item_id)
-        .map(|tracked| tracked.seen_by.clone())
-        .unwrap_or_default();
-    viewers.insert(player);
-    for viewer in viewers {
+    for &viewer in &tracked.seen_by {
         region.links.send_frames(viewer, &frames);
     }
 }
