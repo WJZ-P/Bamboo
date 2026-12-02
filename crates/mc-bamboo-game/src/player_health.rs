@@ -220,9 +220,14 @@ impl PlayerHealth {
         }
     }
 
-    /// 六个装备槽的护甲值、韧性和保护附魔等级。
-    pub fn armor_values(equipment: &[&ItemStack; 6]) -> ArmorValues {
-        rules::armor_values(equipment)
+    /// 六个装备槽的护甲值、韧性，以及这一击（`kind`）的附魔减伤。
+    ///
+    /// Armour and toughness of the six slots plus the enchantment protection against `kind`.
+    pub fn armor_values(
+        equipment: &[&ItemStack; 6],
+        kind: mc_bamboo_blocks::entity::mob::DamageKind,
+    ) -> ArmorValues {
+        rules::armor_values(equipment, kind)
     }
 
     /// 这一击走到冷却判定为止的结果，和 [`Self::hurt`] 同一组前置判据。盔甲和头盔扣耐久

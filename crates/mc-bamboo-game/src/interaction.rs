@@ -979,22 +979,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 send_level_event(region, except, pos, &packet);
             }
             Effect::GlobalLevelEvent { event, pos, data } => {
-                // `ServerLevel.globalLevelEvent`：不看距离、不排除发起者，发给所有在线
-                // 玩家，协议包带 `global=true`。
-                //
-                // `ServerLevel.globalLevelEvent`: no distance check and no initiator
-                // exclusion, sent to every online player with `global=true`.
-                let packet = LevelEvent {
-                    event,
-                    pos,
-                    data,
-                    global: true,
-                };
-                let frames = encode_frames(&packet);
-                let Region { players, links, .. } = region;
-                for id in players.keys() {
-                    links.send_frames(*id, &frames);
-                }
+                send_global_level_event(region, event, pos, data);
             }
             Effect::Particles {
                 particle,
@@ -1134,17 +1119,16 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 // （`RegionLevel::hurt_player_now`）。并行驱动按实体顺序把意图收进
                 // effects 逐个走正式入口，算阶段已经按「打中」取过数（性能模式差异）。
                 let id = crate::inbound::PlayerId(target);
-                let outcome = crate::player_hurt::hurt_player_by_mob(
-                    &mut region.hurt_parts(),
-                    id,
-                    source,
-                    amount,
-                );
+                let mut parts = region.hurt_parts();
+                let outcome =
+                    crate::player_hurt::hurt_player_by_mob(&mut parts, id, source, amount);
+                let infested = std::mem::take(&mut parts.infested);
                 if let Some(drops) = outcome.death_drops {
                     let (mut level, ticks) = region.block_level();
                     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
                     world.spawn_player_death_drops(&drops);
                 }
+                crate::player_trial_effects::spawn_silverfish(region, &infested);
             }
             Effect::DestroyProgress {
                 breaker,
@@ -1478,6 +1462,55 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             // task), so the game layer ignores it.
             Effect::Firework { .. } => {}
         }
+    }
+}
+
+/// `ServerLevel.globalLevelEvent`：`global_sound_events` 关着时退成普通的
+/// `levelEvent(null, ...)`（64 格内、`global=false`）；开着时不看距离、不排除发起者，每名玩家
+/// 收到一个 `global=true` 的包，位置在 32 格以内就是方块中心，否则是从玩家朝声源方向 32 格处
+/// （`BlockPos.containing`）。别的维度的玩家在官方收到自己脚下的位置，Bamboo 的岛只有本维度的人。
+///
+/// `ServerLevel.globalLevelEvent`: with `global_sound_events` off it falls back to a plain
+/// `levelEvent(null, ...)` (within 64 blocks, `global=false`); with it on there is no distance
+/// check or initiator exclusion, and each player gets a `global=true` packet placed at the
+/// block centre within 32 blocks, otherwise 32 blocks from the player towards the source
+/// (`BlockPos.containing`). Vanilla sends players in other dimensions their own position;
+/// a Bamboo island only holds players of its own dimension.
+fn send_global_level_event(region: &mut Region, event: i32, pos: BlockPos, data: i32) {
+    if !region
+        .global
+        .rules
+        .bool(mc_bamboo_data::gamerules::GLOBAL_SOUND_EVENTS)
+    {
+        let packet = LevelEvent {
+            event,
+            pos,
+            data,
+            global: false,
+        };
+        send_level_event(region, None, pos, &packet);
+        return;
+    }
+    let center = mc_bamboo_core::Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    );
+    let Region { players, links, .. } = region;
+    for (id, player) in players.iter() {
+        let position = player.position();
+        let at = if position.distance_to_sqr(center) < f64::from(32 * 32) {
+            center
+        } else {
+            position.add(center.subtract(position).normalize().scale(32.0))
+        };
+        let packet = LevelEvent {
+            event,
+            pos: BlockPos::containing(at),
+            data,
+            global: true,
+        };
+        links.send(*id, &packet);
     }
 }
 
@@ -2342,6 +2375,9 @@ mod consume_tests;
 
 #[cfg(test)]
 mod exhaustion_tests;
+
+#[cfg(test)]
+mod rule_effect_tests;
 
 /// `ServerGamePacketListenerImpl.handleInteract`：官方先校验实体存在、世界边界和够距，
 /// 再按 `Player.interactOn` 的顺序用请求的手试一次，没成功再试另一只手。

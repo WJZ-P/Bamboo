@@ -549,6 +549,7 @@ pub(crate) fn die_in(
     let player = parts.players.get_mut(&id).expect("玩家刚才还在");
     player.dead = true;
     player.weapon_use = None;
+    player.death_effects_in = Some(crate::player_trial_effects::DEATH_REMOVAL_TICKS);
 
     player.health.death_time = 0;
     player.last_death_location = Some((parts.dim, BlockPos::containing(position)));

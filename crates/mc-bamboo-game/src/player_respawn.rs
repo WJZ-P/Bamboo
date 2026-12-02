@@ -240,6 +240,16 @@ pub(crate) fn respawn(region: &mut Region, id: PlayerId) {
     if !player.dead {
         return;
     }
+    // `PlayerList.respawn` 的 `removePlayerImmediately(player, KILLED)`：死后不到 20 刻就重生时，
+    // 死亡回调（编织 / 盘旋 / 渗浆）在这里跑。
+    // `PlayerList.respawn`'s `removePlayerImmediately(player, KILLED)`: a respawn within 20
+    // ticks of death runs the death callbacks (weaving, wind charged, oozing) here.
+    if player.death_effects_in.is_some() {
+        crate::player_trial_effects::on_removed(region, id);
+    }
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
     let personal = player.respawn;
     let forced = player.respawn_forced;
     #[cfg(test)]

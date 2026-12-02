@@ -353,6 +353,13 @@ pub(crate) struct Player {
     /// screen. The server never respawns on its own; without a client packet
     /// the player stays dead.
     pub(crate) awaiting_respawn: bool,
+    /// 死后还要过几刻才 `remove(KILLED)`（官方 `tickDeath` 第 20 刻）、跑编织 / 盘旋 / 渗浆的
+    /// 死亡回调；`None` 表示没有在等（活着，或者已经跑过）。只在内存里，不存档。
+    ///
+    /// Ticks left after death until `remove(KILLED)` (vanilla `tickDeath` at tick 20) runs
+    /// the weaving / wind charged / oozing death callbacks; `None` when not waiting (alive,
+    /// or already run). In memory only, never saved.
+    pub(crate) death_effects_in: Option<i32>,
     /// 骑乘状态：骑着的载具和载具移动校验用的几个位置。
     ///
     /// Riding state: the vehicle and the positions its movement is checked against.
@@ -470,6 +477,7 @@ impl Player {
             combat_memory: Default::default(),
             recent_kinetic_enemies: std::collections::BTreeMap::new(),
             awaiting_respawn: false,
+            death_effects_in: None,
             riding: crate::riding::Riding::default(),
             advancements: crate::advancements::PlayerAdvancements::default(),
             shoulder: mc_bamboo_blocks::entity::shoulder::ShoulderState::empty(),

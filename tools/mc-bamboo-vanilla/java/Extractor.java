@@ -299,6 +299,7 @@ public final class Extractor {
             root.add("blockMaps", blockMaps(resources, layers.compositeAccess()));
             root.add("blockTransformers", blockTransformers(layers.compositeAccess()));
             root.add("itemDamageEnchantments", itemDamageEnchantments(layers.compositeAccess()));
+            root.add("damageEnchantments", damageEnchantments(layers.compositeAccess()));
             root.add("recipes", recipes(layers.compositeAccess()));
             root.add("heightmaps", heightmaps());
             root.add("slotRanges", slotRanges());
@@ -2594,6 +2595,43 @@ public final class Extractor {
             JsonObject entry = new JsonObject();
             entry.addProperty("name", name.toString());
             entry.add("effects", codec.encodeStart(ops, effects).getOrThrow());
+            enchantments.add(entry);
+        }
+        return enchantments;
+    }
+
+    /**
+     * 带 {@code minecraft:damage_protection} 或 {@code minecraft:damage_immunity} 效果的附魔，
+     * 连同 {@code slots}（{@code Enchantment.matchingSlot} 用的槽位组）。效果用官方 codec 原样编出来。
+     *
+     * <p>Enchantments with {@code minecraft:damage_protection} or {@code minecraft:damage_immunity}
+     * effects, plus their {@code slots} (the slot groups {@code Enchantment.matchingSlot} tests). The
+     * effects are encoded with the official codecs as-is.
+     */
+    private static JsonArray damageEnchantments(RegistryAccess registries) {
+        Registry<Enchantment> registry = registries.lookupOrThrow(Registries.ENCHANTMENT);
+        Codec<List<ConditionalEffect<EnchantmentValueEffect>>> protectionCodec =
+                ConditionalEffect.codec(EnchantmentValueEffect.CODEC).listOf();
+        Codec<List<ConditionalEffect<net.minecraft.world.item.enchantment.effects.DamageImmunity>>> immunityCodec =
+                ConditionalEffect.codec(net.minecraft.world.item.enchantment.effects.DamageImmunity.CODEC).listOf();
+        RegistryOps<JsonElement> ops = registries.createSerializationContext(JsonOps.INSTANCE);
+        JsonArray enchantments = new JsonArray();
+        for (Identifier name : registry.keySet().stream().sorted().toList()) {
+            Enchantment enchantment = registry.getValue(name);
+            var protection = enchantment.getEffects(EnchantmentEffectComponents.DAMAGE_PROTECTION);
+            var immunity = enchantment.getEffects(EnchantmentEffectComponents.DAMAGE_IMMUNITY);
+            if (protection.isEmpty() && immunity.isEmpty()) {
+                continue;
+            }
+            JsonObject entry = new JsonObject();
+            entry.addProperty("name", name.toString());
+            JsonArray slots = new JsonArray();
+            for (EquipmentSlotGroup group : enchantment.definition().slots()) {
+                slots.add(group.getSerializedName());
+            }
+            entry.add("slots", slots);
+            entry.add("protection", protectionCodec.encodeStart(ops, protection).getOrThrow());
+            entry.add("immunity", immunityCodec.encodeStart(ops, immunity).getOrThrow());
             enchantments.add(entry);
         }
         return enchantments;
