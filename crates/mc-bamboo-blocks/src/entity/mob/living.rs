@@ -765,35 +765,29 @@ fn can_use_portal(me: &Entity, mob: &Mob) -> bool {
         && !(mob.mob_type == super::MobType::Creaking && super::creaking::is_heart_bound(mob))
 }
 
-/// 生物的 `NetherPortalBlock.entityInside`：`canUsePortal(false)` 时 `setAsInsidePortal`。
+/// 生物碰到门时，用同一套资格检查和计时器。
 ///
-/// A mob's `NetherPortalBlock.entityInside`: `setAsInsidePortal` when
-/// `canUsePortal(false)`.
-pub(crate) fn enter_nether_portal(me: &mut Entity, mob: &mut Mob, pos: BlockPos) {
-    enter_portal(me, mob, crate::portal_travel::PortalKind::Nether, pos);
-}
-
-/// 生物的 `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`（片尾那一支只给
-/// 玩家）：`canUsePortal(false)` 时 `setAsInsidePortal`。
-///
-/// A mob's `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`
-/// (the credits branch is players only): `setAsInsidePortal` when
-/// `canUsePortal(false)`.
+/// Mobs share the same eligibility checks and timer across portals.
 pub(crate) fn enter_portal(
     me: &mut Entity,
     mob: &mut Mob,
-    kind: crate::portal_travel::PortalKind,
+    ctx: &mut dyn EntityCtx,
     pos: BlockPos,
+    kind: crate::portal_travel::PortalKind,
 ) {
+    use crate::portal_travel::PortalKind;
+
     if !can_use_portal(me, mob) {
         return;
     }
     let delay = portal_delay(mob);
-    crate::portal_travel::PortalState::run(
-        &mut mob.portal_cooldown,
-        &mut me.portal_process,
-        |state| state.set_inside_portal(kind, pos, delay),
-    );
+    if kind != PortalKind::EndGateway || ctx.enter_end_gateway(pos, delay) {
+        crate::portal_travel::PortalState::run(
+            &mut mob.portal_cooldown,
+            &mut me.portal_process,
+            |state| state.set_inside_portal(kind, pos, delay),
+        );
+    }
 }
 
 /// 生物的 `Entity.handlePortal`：计时到了就交给游戏层换维度。

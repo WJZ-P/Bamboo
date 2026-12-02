@@ -3126,10 +3126,13 @@ pub enum Effect {
     /// 实体在下界传送门里的计时到了（`Entity.handlePortal`）：游戏层解析目的地，把它送去
     /// 另一个维度。`entry` 是它碰到的那格传送门。
     ///
-    /// An entity's nether portal timer fired (`Entity.handlePortal`): the game
-    /// layer resolves the destination and sends it to the other dimension.
-    /// `entry` is the portal block it touched.
+    /// A nether portal timer fired; the game layer resolves the portal the entity touched.
     NetherPortalTransit {
+        entity: crate::entity::EntityUid,
+        entry: BlockPos,
+    },
+    /// 游戏层解析实体碰到的折跃门。 / The game layer resolves the gateway the entity touched.
+    EndGatewayTransit {
         entity: crate::entity::EntityUid,
         entry: BlockPos,
     },

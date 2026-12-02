@@ -118,13 +118,13 @@ pub(crate) fn tick_players(region: &mut Region) {
             mc_bamboo_protocol::packet::play::GameMode::Creative
                 | mc_bamboo_protocol::packet::play::GameMode::Spectator
         );
-        // 末地传送门用 `Portal.getPortalTransitionTime` 的缺省值 0。
-        // The end portal uses `Portal.getPortalTransitionTime`'s default 0.
+        // 末地传送门和折跃门用接口缺省的 0。
+        // The end portal and gateway use the interface default of zero.
         let kind = player.portal.kind();
-        let transition = if kind == Some(portal_travel::PortalKind::End) {
-            0
-        } else {
+        let transition = if kind == Some(portal_travel::PortalKind::Nether) {
             portal_travel::transition_time(Some(invulnerable), default_delay, creative_delay)
+        } else {
+            0
         };
         if let Some(entry) =
             player
@@ -135,10 +135,14 @@ pub(crate) fn tick_players(region: &mut Region) {
         }
     }
     for (id, entry, kind) in fired {
-        if kind == Some(portal_travel::PortalKind::End) {
-            crate::end_portal::send_player_through(region, id);
-        } else {
-            send_player_through(region, id, entry);
+        match kind {
+            Some(portal_travel::PortalKind::End) => {
+                crate::end_portal::send_player_through(region, id)
+            }
+            Some(portal_travel::PortalKind::EndGateway) => {
+                crate::end_gateway::send_player_through(region, id, entry);
+            }
+            _ => send_player_through(region, id, entry),
         }
     }
 }

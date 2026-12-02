@@ -359,18 +359,27 @@ pub enum EntityKind {
 }
 
 impl EntityKind {
-    /// 接了下界传送门的非生物实体在 `getDimensionChangingDelay` 上属于哪一类；没接的、
+    /// 已接入对应传送门的非生物实体在 `getDimensionChangingDelay` 上属于哪一类；没接的、
     /// `canUsePortal` 恒假的（鱼钩）是 `None`（碰到门不计时）。
     ///
-    /// The `getDimensionChangingDelay` class of a non-mob entity wired to nether
-    /// portals; `None` for the ones not wired and for those whose
+    /// The `getDimensionChangingDelay` class of a non-mob entity wired to this
+    /// portal; `None` for the ones not wired and for those whose
     /// `canUsePortal` is always false (fishing hooks).
-    pub(crate) fn portal_delay(&self) -> Option<crate::portal_travel::DelayKind> {
-        use crate::portal_travel::DelayKind;
+    pub(crate) fn portal_delay(
+        &self,
+        kind: crate::portal_travel::PortalKind,
+    ) -> Option<crate::portal_travel::DelayKind> {
+        use crate::portal_travel::{DelayKind, PortalKind};
+        let generic = DelayKind::Other {
+            first_passenger_is_player: false,
+        };
         match self {
-            Self::Item(_) => Some(DelayKind::Other {
-                first_passenger_is_player: false,
-            }),
+            Self::Item(_) => Some(generic),
+            Self::FallingBlock(_) | Self::Tnt(_) | Self::ExperienceOrb(_)
+                if kind == PortalKind::EndGateway =>
+            {
+                Some(generic)
+            }
             Self::Minecart(_) | Self::Boat(_) => Some(DelayKind::Vehicle),
             Self::Arrow(_)
             | Self::LlamaSpit(_)
@@ -571,9 +580,9 @@ pub struct Entity {
     /// `Entity.portalCooldown`; a mob's lives in [`mob::Mob::portal_cooldown`],
     /// this copy serves the other entities.
     pub portal_cooldown: i32,
-    /// `Entity.portalProcess`：站在下界传送门里的计时。
+    /// `Entity.portalProcess`：站在传送门里的计时。
     ///
-    /// `Entity.portalProcess`: the timer of standing in a nether portal.
+    /// `Entity.portalProcess`: the timer of standing in a portal.
     pub portal_process: Option<crate::portal_travel::PortalProcess>,
 }
 
@@ -689,11 +698,11 @@ impl Entity {
     }
 
     /// 非生物实体的 `handlePortal`（`baseTick` 里下车冷却之后）：计时到了就发
-    /// [`ctx::Command::NetherPortalTransit`]，由游戏层送去另一个维度。
+    /// [`ctx::Command::portal_transit`]，由游戏层送去另一个维度。
     ///
     /// `handlePortal` of a non-mob entity (in `baseTick`, after the boarding
     /// cooldown): when the timer fires, emit
-    /// [`ctx::Command::NetherPortalTransit`] for the game layer to send the
+    /// [`ctx::Command::portal_transit`] for the game layer to send the
     /// entity to the other dimension.
     pub(crate) fn handle_portal(
         &mut self,
@@ -716,6 +725,15 @@ impl Entity {
             return true;
         }
         false
+    }
+
+    /// 同维度传送到新的坐标，保留速度和朝向。
+    ///
+    /// Teleport within a dimension, preserving velocity and rotation.
+    pub fn teleport_preserving_motion(&mut self, position: Vec3) {
+        self.position = position;
+        self.old_position = position;
+        self.sync_position = true;
     }
 
     /// `commonTick()`：`ServerLevel.tickNonPassenger` 在 `tick()` 之前调它。
@@ -757,8 +775,12 @@ impl Entity {
         self.common_tick();
         // `Entity.baseTick` / 载具自己的 `tick` 里的 `handlePortal`。
         // `handlePortal` from `Entity.baseTick` or the vehicles' own `tick`.
-        if let Some(delay) = self.kind.portal_delay() {
-            self.handle_portal(ctx, delay);
+        if let Some(delay) = self
+            .kind
+            .portal_delay(crate::portal_travel::PortalKind::EndGateway)
+            && self.handle_portal(ctx, delay)
+        {
+            return;
         }
         match &self.kind {
             EntityKind::FallingBlock(_) => falling::tick_falling_block(self, ctx),

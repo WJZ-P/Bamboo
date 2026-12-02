@@ -133,6 +133,14 @@ pub(crate) enum TransitTarget {
         axis: mc_bamboo_core::Axis,
         relative: Vec3,
     },
+    /// 同维度的末地折跃门，由主控解析入口的出口。
+    ///
+    /// An end gateway within the same dimension. The master resolves its exit.
+    EndGateway { entry: BlockPos },
+    /// 有玩家乘客的载具整棵树等在源岛，区块交付后一起通过折跃门。
+    ///
+    /// A vehicle with player riders waits on the source island until the tree can travel together.
+    RiddenEndGateway { entry: BlockPos, vehicle: EntityUid },
     /// 进末地：`END_SPAWN_POINT` 处建平台（[`crate::end_portal`]）。
     ///
     /// Entering the end: build the platform at `END_SPAWN_POINT`

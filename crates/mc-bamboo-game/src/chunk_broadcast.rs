@@ -134,9 +134,13 @@ fn encode_section_update(chunk: ChunkPos, section_y: i32, changes: &[(BlockPos, 
 /// 和官方一样先看方块有没有方块实体，一段改满时大多数格子在这一步就结束了。
 fn block_entity_data_frames(region: &Region, pos: BlockPos, state: u32) -> Option<Vec<u8>> {
     let kind = block_of_state(state)?.block_entity_type?;
-    let data = match region.chunks.sign(pos) {
-        Some(content) => sign::update_tag(&content),
-        None => region.chunks.update_tag(pos)?.to_vec(),
+    let data = if kind == mc_bamboo_data::registries::block_entity_type::END_GATEWAY {
+        crate::block_items::gateway_update_tag(&region.block_entities, pos)
+    } else {
+        match region.chunks.sign(pos) {
+            Some(content) => sign::update_tag(&content),
+            None => region.chunks.update_tag(pos)?.to_vec(),
+        }
     };
     Some(encode_frames(&BlockEntityData {
         pos,

@@ -10,7 +10,7 @@ use std::{
 };
 
 use mc_bamboo_blocks::entity::parallel::{Executor, WorkerPool};
-use mc_bamboo_core::ChunkPos;
+use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_protocol::{
     packet::play::{ChunkBatchFinished, ChunkBatchStart, ForgetLevelChunk, SetChunkCacheCenter},
     text::Component,
@@ -750,8 +750,11 @@ fn preencode_missing_bodies(
     let mut seen = HashSet::new();
     for (_, batch) in batches {
         for &pos in batch {
-            if region.chunks.is_loaded(pos)
-                && region.chunk_cache.frame(&region.chunks, pos).is_none()
+            if !region.chunks.is_loaded(pos) {
+                continue;
+            }
+            refresh_gateway_tags(region, pos);
+            if region.chunk_cache.frame(&region.chunks, pos).is_none()
                 && !region.chunks.is_template(pos)
                 && !region.chunk_cache.has_fresh_body(&region.chunks, pos)
                 && seen.insert(pos)
@@ -784,6 +787,28 @@ fn preencode_missing_bodies(
     }
     region.profiler.end_sub();
     overflow
+}
+
+fn refresh_gateway_tags(region: &mut Region, pos: ChunkPos) {
+    // 年龄每刻推进，只有要发区块包时才刷新折跃门的标签。
+    // Age advances every tick; refresh the tag only when sending the chunk.
+    let gateways: Vec<_> = region
+        .chunks
+        .chunk(pos)
+        .block_entities()
+        .filter(|entity| entity.kind == mc_bamboo_data::registries::block_entity_type::END_GATEWAY)
+        .map(|entity| {
+            BlockPos::new(
+                pos.x * 16 + entity.x as i32,
+                entity.y,
+                pos.z * 16 + entity.z as i32,
+            )
+        })
+        .collect();
+    for gateway in gateways {
+        let tag = crate::block_items::gateway_update_tag(&region.block_entities, gateway);
+        region.chunks.set_update_tag(gateway, Some(tag));
+    }
 }
 
 fn parallel_encode_with_pool(

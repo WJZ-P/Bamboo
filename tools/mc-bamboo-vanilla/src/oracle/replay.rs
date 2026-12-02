@@ -1429,6 +1429,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::DragonRespawnTry
             | Effect::NetherPortalTransit { .. }
             | Effect::EndPortalTransit { .. }
+            | Effect::EndGatewayTransit { .. }
             | Effect::EntityEvent { .. }
             | Effect::FallingBlockData { .. } => None,
             Effect::ConduitChanged { .. } => None,
@@ -1582,6 +1583,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::DragonRespawnTry
             | Effect::NetherPortalTransit { .. }
             | Effect::EndPortalTransit { .. }
+            | Effect::EndGatewayTransit { .. }
             | Effect::FallingBlockData { .. }
             | Effect::EntityEvent { .. }
             | Effect::ConduitChanged { .. } => {}

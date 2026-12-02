@@ -477,14 +477,20 @@ fn send_entity_effects(
     effects: &[Effect],
 ) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
     send_effects(region, None, effects);
-    // 过下界传送门的实体：按实体阶段的顺序离开这个维度。
-    // Entities through a nether portal leave in entity-phase order.
+    // 过门的实体按实体阶段的顺序离开。
+    // Entities passing through portals depart in entity-phase order.
     for effect in effects {
-        if let Effect::NetherPortalTransit { entity, entry } = *effect {
-            crate::nether_portal::send_entity_through(region, entity, entry);
-        }
-        if let Effect::EndPortalTransit { entity } = *effect {
-            crate::end_portal::send_entity_through(region, entity);
+        match *effect {
+            Effect::NetherPortalTransit { entity, entry } => {
+                crate::nether_portal::send_entity_through(region, entity, entry);
+            }
+            Effect::EndPortalTransit { entity } => {
+                crate::end_portal::send_entity_through(region, entity);
+            }
+            Effect::EndGatewayTransit { entity, entry } => {
+                crate::end_gateway::send_entity_through(region, entity, entry);
+            }
+            _ => {}
         }
     }
     effects
@@ -689,7 +695,8 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
         match *effect {
             Effect::RunMinecartCommand(_)
             | Effect::NetherPortalTransit { .. }
-            | Effect::EndPortalTransit { .. } => {}
+            | Effect::EndPortalTransit { .. }
+            | Effect::EndGatewayTransit { .. } => {}
             Effect::EndCrystalDestroyed {
                 uid,
                 uuid,

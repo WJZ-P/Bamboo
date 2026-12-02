@@ -8,6 +8,7 @@
 //! `NetherPortalBlock.getPortalTransitionTime`.
 
 use mc_bamboo_core::{Axis, BlockPos, Vec3, mth};
+use mc_bamboo_data::blocks;
 
 use crate::{state::BlockState, world_border::WorldBorder};
 
@@ -79,6 +80,23 @@ pub enum PortalKind {
     ///
     /// `EndPortalBlock`: `getPortalTransitionTime` is the interface default 0.
     End,
+    /// `EndGatewayBlock`。 / End gateway.
+    EndGateway,
+}
+
+impl PortalKind {
+    /// 取方块对应的门类型。 / Identify the portal by its block.
+    pub fn of(state: BlockState) -> Option<Self> {
+        if state.0 == blocks::END_GATEWAY {
+            Some(Self::EndGateway)
+        } else if state.0 == blocks::END_PORTAL {
+            Some(Self::End)
+        } else if state.is(blocks::NETHER_PORTAL) {
+            Some(Self::Nether)
+        } else {
+            None
+        }
+    }
 }
 
 /// `PortalProcessor`：这一次站进门里的计时。

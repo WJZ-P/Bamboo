@@ -122,7 +122,14 @@ pub fn resave_additional(id: &str, state: BlockState, raw: &Tag) -> Option<Resav
             CREAKING_HEART_OMIT,
         ),
         "minecraft:jigsaw" => (jigsaw(raw, state), &[][..]),
-        "minecraft:end_gateway" => (end_gateway(raw), &[][..]),
+        "minecraft:end_gateway" => (
+            crate::behaviour::misc::end_gateway::EndGatewayBlockEntity::read(
+                mc_bamboo_core::BlockPos::new(0, 0, 0),
+                raw,
+            )
+            .additional(),
+            &["exit_portal", "ExactTeleport"][..],
+        ),
         "minecraft:sculk_catalyst" => (
             crate::behaviour::misc::sculk_catalyst::additional_from_tag(raw),
             &[][..],
@@ -408,25 +415,6 @@ fn jigsaw(raw: &Tag, state: BlockState) -> Vec<(String, Tag)> {
         "selection_priority",
         Tag::Int(tag::int_or(raw, "selection_priority", 0)),
     );
-    out
-}
-
-// ---------------------------------------------------------------------------
-// TheEndGatewayBlockEntity
-// ---------------------------------------------------------------------------
-
-fn end_gateway(raw: &Tag) -> Vec<(String, Tag)> {
-    let mut out = vec![("Age".to_owned(), Tag::Long(tag::long_or(raw, "Age", 0)))];
-    // `exit_portal` 是 storeNullable 的 BlockPos.CODEC（三个 int 的 IntArray）。
-    // `exit_portal` is storeNullable with a three-int array BlockPos codec.
-    if let Some(Tag::IntArray(pos)) = entry(raw, "exit_portal")
-        && pos.len() == 3
-    {
-        put(&mut out, "exit_portal", Tag::IntArray(pos.clone()));
-    }
-    if tag::bool_or(raw, "ExactTeleport", false) {
-        put(&mut out, "ExactTeleport", Tag::Byte(1));
-    }
     out
 }
 

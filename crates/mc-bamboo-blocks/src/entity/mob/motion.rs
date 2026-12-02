@@ -1006,10 +1006,8 @@ fn entity_inside(
     pos: BlockPos,
     collector: &mut Collector,
 ) {
-    if state.is(blocks::NETHER_PORTAL) {
-        super::living::enter_nether_portal(me, mob, pos);
-    } else if state.is(blocks::END_PORTAL) {
-        super::living::enter_portal(me, mob, crate::portal_travel::PortalKind::End, pos);
+    if let Some(kind) = crate::portal_travel::PortalKind::of(state) {
+        super::living::enter_portal(me, mob, ctx, pos, kind);
     } else if crate::behaviour::entity_inside::writes_world(state) {
         // 压力板、绊线：官方当场改方块，这里当场发出去。
         // Pressure plates and tripwires write the world right away, as in vanilla.

@@ -852,6 +852,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EnderDragonUpdated { .. } => 54,
         Effect::DragonRespawnTry => 59,
         Effect::EndPortalTransit { .. } => 58,
+        Effect::EndGatewayTransit { .. } => 59,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1227,7 +1228,8 @@ fn hash_effect(effect: &Effect) -> u64 {
             progress.to_bits().hash(&mut hasher);
             format!("{name:?}").hash(&mut hasher);
         }
-        Effect::NetherPortalTransit { entity, entry } => {
+        Effect::NetherPortalTransit { entity, entry }
+        | Effect::EndGatewayTransit { entity, entry } => {
             entity.hash(&mut hasher);
             entry.hash(&mut hasher);
         }

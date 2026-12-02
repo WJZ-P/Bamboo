@@ -5477,6 +5477,9 @@ mod ticket_tests;
 #[path = "world/transits.rs"]
 pub(crate) mod transits;
 
+#[path = "world/end_gateway_landing.rs"]
+mod end_gateway_landing;
+
 #[path = "world/portal_landing.rs"]
 pub(crate) mod portal_landing;
 

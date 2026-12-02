@@ -64,19 +64,62 @@ pub(crate) fn teleport(
     now: RegionTick,
     target: Vec3,
 ) {
+    teleport_to(player, links, grid, now, target, 0);
+}
+
+/// 折跃门的坐标是绝对值，速度和两个角度用相对零。
+///
+/// Gateway coordinates are absolute, with zero relative velocity and rotation.
+pub(crate) fn teleport_through_gateway(
+    player: &mut Player,
+    links: &mut Links,
+    grid: &mut PlayerGrid,
+    now: RegionTick,
+    target: Vec3,
+) {
+    use mc_bamboo_protocol::packet::play::relative;
+
+    teleport_to(
+        player,
+        links,
+        grid,
+        now,
+        target,
+        relative::X_ROT
+            | relative::Y_ROT
+            | relative::DELTA_X
+            | relative::DELTA_Y
+            | relative::DELTA_Z,
+    );
+    player.motion.sync_goods(target);
+}
+
+fn teleport_to(
+    player: &mut Player,
+    links: &mut Links,
+    grid: &mut PlayerGrid,
+    now: RegionTick,
+    target: Vec3,
+    relative: i32,
+) {
     let teleport_id = player.teleport.next_id();
     player.teleport.sent_at = now;
     player.teleport.awaiting_position = Some(target);
     player.set_position(grid, target);
     let Vec3 { x, y, z } = target;
+    let (yaw, pitch) = if relative == 0 {
+        (player.yaw, player.pitch)
+    } else {
+        (0.0, 0.0)
+    };
     let packet = PlayerPosition {
         teleport_id,
         x,
         y,
         z,
-        yaw: player.yaw,
-        pitch: player.pitch,
-        relative: 0,
+        yaw,
+        pitch,
+        relative,
     };
     links.send(player.id, &packet);
 }

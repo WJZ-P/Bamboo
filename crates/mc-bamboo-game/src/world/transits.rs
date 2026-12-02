@@ -280,6 +280,12 @@ impl World {
                 }
                 self.move_player_to(from, id, transit.to, pos, yaw, pitch)
             }
+            TransitTarget::EndGateway { entry } => {
+                self.land_player_through_gateway(from, id, transit.to, entry, None)
+            }
+            TransitTarget::RiddenEndGateway { entry, vehicle } => {
+                self.land_player_through_gateway(from, id, transit.to, entry, Some(vehicle))
+            }
             TransitTarget::Respawn { missing } => self.land_respawn(from, id, transit.to, missing),
             TransitTarget::EndPlatform => self.land_player_on_end_platform(from, id),
             TransitTarget::EndReturn => {
@@ -292,6 +298,64 @@ impl World {
                 axis,
                 relative,
             } => self.land_player_through_portal(from, id, transit.to, pos, axis, relative),
+        }
+    }
+
+    fn land_player_through_gateway(
+        &mut self,
+        from: RegionId,
+        id: PlayerId,
+        dim: DimId,
+        entry: mc_bamboo_core::BlockPos,
+        vehicle: Option<mc_bamboo_blocks::entity::EntityUid>,
+    ) -> Landing {
+        use super::portal_landing::PortalExit;
+
+        if self
+            .islands
+            .get(from)
+            .and_then(|island| island.region.players.get(&id))
+            .is_none_or(|player| player.dead)
+        {
+            return Landing::Done;
+        }
+        match self.resolve_end_gateway(dim, entry) {
+            PortalExit::Wait => Landing::Wait,
+            PortalExit::Fail => Landing::Done,
+            PortalExit::Ready { pos, .. } => {
+                let Some(from) = self.islands.island_of_player(id) else {
+                    return Landing::Done;
+                };
+                if !self.islands.is_parked(from) || !self.islands.acks_handed_back(from) {
+                    return Landing::Wait;
+                }
+                let region = &mut self.islands.get_mut(from).expect("玩家岛已停放").region;
+                if region.dim != dim {
+                    return Landing::Done;
+                }
+                if let Some(vehicle) = vehicle {
+                    let root = region
+                        .players
+                        .get(&id)
+                        .and_then(|player| player.riding.vehicle)
+                        .map(|mount| crate::riding::root_vehicle(region, mount));
+                    if root == Some(vehicle) {
+                        crate::end_gateway::teleport_riding_tree(region, vehicle, pos);
+                    }
+                    return Landing::Done;
+                }
+                crate::riding::remove_vehicle(region, id);
+                if let Some(player) = region.players.get_mut(&id) {
+                    crate::movement::teleport_through_gateway(
+                        player,
+                        &mut region.links,
+                        &mut region.player_grid,
+                        region.tick,
+                        pos,
+                    );
+                }
+                Landing::Done
+            }
         }
     }
 
@@ -773,6 +837,9 @@ impl World {
                 }
             };
         }
+        if let TransitTarget::EndGateway { entry } = departure.target {
+            return self.land_entity_through_gateway(departure, now, entry);
+        }
         if matches!(
             departure.target,
             TransitTarget::EndPlatform | TransitTarget::EndReturn
@@ -833,6 +900,46 @@ impl World {
         None
     }
 
+    fn land_entity_through_gateway(
+        &mut self,
+        departure: Departure,
+        now: u64,
+        entry: mc_bamboo_core::BlockPos,
+    ) -> Option<Departure> {
+        use super::portal_landing::PortalExit;
+        use mc_bamboo_blocks::entity::EntityKind;
+
+        match self.resolve_end_gateway(departure.to, entry) {
+            PortalExit::Wait => self.wait_or_return(departure, now),
+            PortalExit::Fail => self.return_departure(departure),
+            PortalExit::Ready { island, pos, .. } => {
+                let region = &mut self.islands.get_mut(island).expect("目的区块已交付").region;
+                let pearl = departure.rows.first().filter(|row| {
+                    row.public.kind.entity_type()
+                        == mc_bamboo_data::registries::entity_type::ENDER_PEARL
+                });
+                if let Some(pearl) = pearl {
+                    let uid = pearl.public.uid;
+                    crate::dimension_change::arrive_entities(region, departure.rows, pos, 0.0, 0.0);
+                    region.entities.with_mut(uid, |entity| {
+                        if let EntityKind::Egg(pearl) = &mut entity.kind {
+                            pearl.x_rot = 0.0;
+                        }
+                    });
+                } else {
+                    let root = departure.rows.first().map(|row| row.public.uid);
+                    for row in departure.rows {
+                        region.entities.insert_row_preserving(row);
+                    }
+                    if let Some(root) = root {
+                        crate::end_gateway::teleport_riding_tree(region, root, pos);
+                    }
+                }
+                None
+            }
+        }
+    }
+
     /// 实体还要等：没超时就还回来，超时了放回源岛原来的位置。
     ///
     /// The entity must wait: hand it back unless timed out, in which case it
@@ -849,7 +956,17 @@ impl World {
     /// Put the entity back where it was on its source island (handed back to
     /// retry next tick while that island is away).
     pub(super) fn return_departure(&mut self, departure: Departure) -> Option<Departure> {
-        let from = departure.from;
+        let from = departure
+            .rows
+            .first()
+            .and_then(|root| {
+                self.islands
+                    .island_of_chunk_in(dim_of(departure.from), root.public.chunk_position())
+            })
+            .unwrap_or(departure.from);
+        if self.islands.contains(from) && !self.islands.acks_handed_back(from) {
+            return Some(departure);
+        }
         let Some(island) = self.islands.get_mut(from) else {
             warn!(
                 island = from,
@@ -857,9 +974,6 @@ impl World {
             );
             return None;
         };
-        if !matches!(island.state, crate::island::IslandState::Parked) {
-            return Some(departure);
-        }
         warn!(
             island = from,
             to = %departure.to,

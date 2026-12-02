@@ -6220,6 +6220,7 @@ mod tests {
                 | Effect::DragonRespawnTry
                 | Effect::NetherPortalTransit { .. }
                 | Effect::EndPortalTransit { .. }
+                | Effect::EndGatewayTransit { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::BoatBubbleEvent { .. } => None,

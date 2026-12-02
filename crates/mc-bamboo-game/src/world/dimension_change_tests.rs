@@ -923,6 +923,238 @@ fn vehicles_and_projectiles_go_through_a_nether_portal() {
     );
 }
 
+#[test]
+fn an_end_gateway_loads_a_distant_same_dimension_exit_for_a_player() {
+    let mut server = Harness::new_islands(2, 0);
+    let client = server.join_and_settle("Kitten");
+    player_mut(&mut server, client.id).permission_level = 4;
+    let at = BlockPos::new(2, -60, 0);
+    let exit = BlockPos::new(1008, -60, -16);
+    let destination = Vec3::new(1008.5, -60.0, -15.5);
+    let frames = run(
+        &mut server,
+        &client,
+        "setblock 2 -60 0 minecraft:end_gateway",
+    );
+    let data = frames_with_id(&frames, clientbound::BLOCK_ENTITY_DATA);
+    assert!(!data.is_empty(), "折跃门提供初始方块实体数据");
+    let updated = run(
+        &mut server,
+        &client,
+        "data merge block 2 -60 0 {exit_portal:[I;1008,-60,-16],ExactTeleport:1b}",
+    );
+    assert!(
+        !frames_with_id(&updated, clientbound::BLOCK_ENTITY_DATA).is_empty(),
+        "修改折跃门重发标签"
+    );
+    let before = region_of(&mut server, client.id);
+    assert_eq!(before.chunks.block(at), Some(blocks::END_GATEWAY));
+    assert!(!before.chunks.is_loaded(exit.chunk()));
+    server.move_to_position(&client, Vec3::new(2.5, -60.0, 0.5));
+    let mut frames = Vec::new();
+    for _ in 0..80 {
+        server.tick();
+        frames.extend(client.take_frames());
+        if player_mut(&mut server, client.id).position() == destination {
+            break;
+        }
+    }
+    assert_eq!(player_mut(&mut server, client.id).position(), destination);
+    assert_eq!(dim_of_player(&server, client.id), DimId::Overworld);
+    assert!(frames_with_id(&frames, clientbound::RESPAWN).is_empty());
+    assert!(!frames_with_id(&frames, clientbound::BLOCK_EVENT).is_empty());
+    let position = frames_with_id(&frames, clientbound::PLAYER_POSITION);
+    let body = &position.last().expect("收到落点位置包").body;
+    let relative = i32::from_be_bytes(body[body.len() - 4..].try_into().unwrap());
+    assert_eq!(relative, 0xf8);
+    assert!(
+        server
+            .world
+            .islands
+            .island_of_chunk_in(DimId::Overworld, exit.chunk())
+            .is_some()
+    );
+}
+
+#[test]
+fn an_unlinked_end_gateway_builds_a_return_gate_and_persists_the_link() {
+    use mc_bamboo_blocks::behaviour::misc::end_gateway::EndGatewayBlockEntity;
+
+    let (mut server, client) = precise_world();
+    run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_end run tp @s 94.5 90 0.5",
+    );
+    for _ in 0..64 {
+        if dim_of_player(&server, client.id) == DimId::End {
+            break;
+        }
+        server.tick();
+    }
+    assert_eq!(dim_of_player(&server, client.id), DimId::End);
+    let entry = BlockPos::new(96, 90, 0);
+    load_in(&mut server, DimId::End, entry.chunk());
+    let region = region_holding(&mut server, DimId::End, entry.chunk());
+    {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        assert!(world.set_block_and_update(entry, BlockState(blocks::END_GATEWAY)));
+    }
+    crate::player_move::place_player(
+        region_of(&mut server, client.id),
+        client.id,
+        Vec3::new(96.5, 90.0, 0.5),
+    );
+    for _ in 0..200 {
+        server.tick();
+        if player_mut(&mut server, client.id).position().x > 600.0 {
+            break;
+        }
+    }
+    let position = player_mut(&mut server, client.id).position();
+    assert!(position.x > 600.0, "到达外岛：{position:?}");
+    let source = region_holding(&mut server, DimId::End, entry.chunk());
+    let (Some(exit), false) = source
+        .block_entities
+        .get::<EndGatewayBlockEntity>(entry)
+        .expect("入口仍存在")
+        .exit()
+    else {
+        panic!("入口应保存查到的非精确出口");
+    };
+    let encoded = crate::region::block_entity_cell::read(source, entry).expect("可保存入口");
+    let rebuilt = EndGatewayBlockEntity::read(entry, &encoded);
+    assert_eq!(rebuilt.exit(), (Some(exit), false));
+    let target = region_holding(&mut server, DimId::End, exit.chunk());
+    assert_eq!(
+        target
+            .block_entities
+            .get::<EndGatewayBlockEntity>(exit)
+            .expect("外岛生成返回门")
+            .exit(),
+        (Some(entry), false)
+    );
+    assert_eq!(target.chunks.block(exit.above()), Some(blocks::BEDROCK));
+}
+
+#[test]
+fn a_gateway_stops_a_pearl_at_its_exit_and_a_wither_cannot_use_it() {
+    use mc_bamboo_blocks::{
+        behaviour::misc::end_gateway::EndGatewayBlockEntity,
+        entity::{
+            KindPublic,
+            thrown_egg::{EggShot, ThrowableKind},
+        },
+    };
+
+    let (mut server, client) = precise_world();
+    let gate = BlockPos::new(2, -58, 0);
+    let wither_gate = BlockPos::new(12, -58, 0);
+    let exit = BlockPos::new(180, -58, 0);
+    let exit_point = Vec3::new(180.5, -58.0, 0.5);
+    let (pearl, wither) = {
+        let region = region_of(&mut server, client.id);
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        for at in [gate, wither_gate] {
+            assert!(world.set_block_and_update(at, BlockState(blocks::END_GATEWAY)));
+            world
+                .with_block_entity::<EndGatewayBlockEntity, _>(at, |gateway, _| {
+                    gateway.set_exit(exit, true);
+                })
+                .unwrap();
+        }
+        world.set_block_and_update(gate.east(), BlockState(blocks::BEDROCK));
+        let pearl = world.spawn_egg_shot(&EggShot {
+            position: Vec3::new(2.25, -57.5, 0.5),
+            direction: Vec3::new(1.0, 0.0, 0.0),
+            power: 0.45,
+            uncertainty: 0.0,
+            projectile: ThrowableKind::EnderPearl,
+            source_movement: None,
+            owner: Some(client.id.0),
+            owner_uuid: None,
+            item: mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::ENDER_PEARL, 1),
+        });
+        let wither = world.spawn_entity(Entity::by_mob_type(
+            MobType::Wither,
+            Vec3::new(12.5, -58.0, 0.5),
+        ));
+        (pearl, wither)
+    };
+    for _ in 0..64 {
+        server.tick();
+        let landed = server
+            .world
+            .islands
+            .parked()
+            .find_map(|island| island.region.entities.public_at(pearl))
+            .filter(|public| public.position == exit_point);
+        if let Some(public) = landed {
+            let KindPublic::Egg(egg) = &public.kind else {
+                panic!("珍珠类型不变")
+            };
+            assert_eq!(public.delta, Vec3::default());
+            assert_eq!((public.yaw, egg.x_rot), (0.0, 0.0));
+            let source = region_of(&mut server, client.id);
+            assert!(source.entities.public_at(wither).is_some());
+            assert!(
+                !source
+                    .block_entities
+                    .get::<EndGatewayBlockEntity>(wither_gate)
+                    .expect("凋灵旁的折跃门")
+                    .is_cooling_down()
+            );
+            assert!(
+                source.players[&client.id].position().x < 10.0,
+                "传送的是珍珠本体"
+            );
+            return;
+        }
+    }
+    panic!("珍珠未到达出口");
+}
+
+#[test]
+fn a_ridden_boat_goes_through_an_end_gateway_with_its_player() {
+    use mc_bamboo_blocks::behaviour::misc::end_gateway::EndGatewayBlockEntity;
+
+    let mut server = Harness::new_islands(2, 0);
+    let client = server.join_and_settle("Kitten");
+    let gate = BlockPos::new(8, -60, 0);
+    let exit = BlockPos::new(640, -59, 0);
+    let boat = {
+        let region = region_of(&mut server, client.id);
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        assert!(world.set_block_and_update(gate, BlockState(blocks::END_GATEWAY)));
+        world
+            .with_block_entity::<EndGatewayBlockEntity, _>(gate, |gateway, _| {
+                gateway.set_exit(exit, true);
+            })
+            .unwrap();
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            Vec3::new(8.5, -60.0, 0.5),
+        ));
+        crate::riding::mount(region, client.id, boat);
+        boat
+    };
+    for _ in 0..80 {
+        server.tick();
+        let region = region_of(&mut server, client.id);
+        let player = &region.players[&client.id];
+        assert_eq!(player.riding.vehicle, Some(boat));
+        if player.chunk_pos() == exit.chunk() && region.chunks.is_loaded(exit.chunk()) {
+            let boat = region.entities.public_at(boat).expect("乘客和船在同一个岛");
+            assert_eq!(boat.chunk_position(), exit.chunk());
+            return;
+        }
+    }
+    panic!("载具和玩家没到达出口");
+}
+
 /// 入口和出口下界门轴不同（转角 90°）时，到达后的速度也跟着转 90°（`Relative.DELTA` 含
 /// `ROTATE_DELTA`）。
 ///

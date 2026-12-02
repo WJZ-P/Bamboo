@@ -116,6 +116,9 @@ pub use end_portal::{
 pub use minecart_command::{CommandMinecartSample, replay_command_minecart};
 #[cfg(feature = "oracle-samples")]
 pub use region::block_entity_cell::replay_falling_block_data;
+mod end_gateway;
+#[cfg(feature = "oracle-samples")]
+pub use end_gateway::sample::{GatewayBreak, replay_end_gateway};
 pub mod exploration_map;
 mod movement;
 mod natural_spawn;
