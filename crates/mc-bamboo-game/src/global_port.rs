@@ -151,6 +151,8 @@ pub(crate) enum GlobalEffect {
     Lodestones(crate::lodestone::Changes),
     /// 首次打开需要定位藏宝图的容器。 / A loot container that needs a treasure map.
     ExplorationChests(Vec<crate::exploration_map::chest::OpenChest>),
+    /// 制图师需要搜索结构的报价。 / Cartographer offers that need a structure search.
+    ExplorationTrades(Vec<crate::exploration_map::trade::OpenTrade>),
 }
 
 impl GlobalEffect {
@@ -167,6 +169,7 @@ impl GlobalEffect {
                 | Self::FramedMapTick(_)
                 | Self::Lodestones(_)
                 | Self::ExplorationChests(_)
+                | Self::ExplorationTrades(_)
         )
     }
 }
@@ -561,6 +564,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             crate::map::apply_map_tick(global, region, effect);
         }
         GlobalEffect::ExplorationChests(requests) => global.exploration_chests.extend(requests),
+        GlobalEffect::ExplorationTrades(requests) => global.exploration_trades.extend(requests),
         GlobalEffect::Lodestones(changes) => global.lodestones.apply(region.dim, changes),
         GlobalEffect::FramedMapTick(effect) => {
             crate::map::apply_framed_map_tick(global, region, effect);

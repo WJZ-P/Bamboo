@@ -83,6 +83,7 @@ impl Default for BlockPrediction {
 #[derive(Debug, Default)]
 pub(crate) struct BlockChanges {
     pub(crate) changed: Vec<BlockPos>,
+    pub(crate) exploration_trades: Vec<crate::exploration_map::trade::OpenTrade>,
     pub(crate) exploration_chests: Vec<crate::exploration_map::chest::OpenChest>,
     pub(crate) lodestones: std::collections::BTreeMap<BlockPos, bool>,
 }

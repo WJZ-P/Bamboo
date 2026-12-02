@@ -3801,3 +3801,52 @@ fn a_shipwreck_chest_waits_for_the_map_before_unpacking_loot() {
     assert!(server.region().menus.contains_key(&client.id));
     assert!(server.world.master.global.maps().get(map_id).is_some());
 }
+
+#[test]
+fn cartographer_waits_for_the_explorer_offer_and_registers_its_map() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_data::villager;
+
+    let (mut server, client) = settled();
+    let world_gen = &mut server.world.master.global.world_gen;
+    world_gen.seed = 42;
+    world_gen.level_type = crate::world_options::LevelType::Normal;
+    world_gen.generate_structures = true;
+    server.world.publish_global();
+
+    let cartographer = server.region().entities.spawn(Entity::by_mob_type(
+        MobType::Villager,
+        Vec3::new(10.5, -60.0, 8.5),
+    ));
+    server.region().entities.with_mut(cartographer, |entity| {
+        if let EntityKind::Mob(mob) = &mut entity.kind {
+            mob.no_ai = true;
+            mob.villager.profession = villager::profession_id("minecraft:cartographer").unwrap();
+            mob.villager.level = 5;
+            mob.villager.kind = villager::type_id("minecraft:plains").unwrap();
+        }
+    });
+    crate::interaction::on_interact_entity(
+        server.region(),
+        client.id,
+        cartographer,
+        Hand::Main,
+        false,
+    );
+    assert_eq!(server.region().block_changes.exploration_trades.len(), 1);
+    assert!(!server.region().menus.contains_key(&client.id));
+
+    let timeout = std::time::Instant::now() + std::time::Duration::from_secs(50);
+    while !server.region().menus.contains_key(&client.id) && std::time::Instant::now() < timeout {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        server.tick();
+    }
+    assert!(server.region().menus.contains_key(&client.id));
+    let offers = crate::merchant::villager_offers(server.region(), cartographer).unwrap();
+    let map = offers
+        .iter()
+        .find(|offer| offer.result.item == items::WOODLAND_MANSION_MAP)
+        .expect("林地探险家地图");
+    let map_id = crate::map::stack_map_id(&map.result).expect("报价有地图编号");
+    assert!(server.world.master.global.maps().get(map_id).is_some());
+}

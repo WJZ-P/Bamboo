@@ -466,6 +466,7 @@ impl Drop for World {
 /// together within 2 seconds (island plan 5.2, step 7).
 pub(crate) struct Master {
     pub(crate) global: Global,
+    pub(crate) exploration_trades: crate::exploration_map::trade::TradeSearches,
     pub(crate) exploration_chests: crate::exploration_map::chest::ChestSearches,
     /// 世界目录，写进度档案时用；`None` 表示不存档。
     pub(crate) world_dir: Option<std::path::PathBuf>,
@@ -952,6 +953,7 @@ impl World {
             master: Master {
                 global,
                 exploration_chests: Default::default(),
+                exploration_trades: Default::default(),
                 world_dir: config.world_dir.clone(),
                 portal_links: crate::portal_index::PortalLinkCache::default(),
                 sleep: PerDim::default(),
@@ -3058,6 +3060,7 @@ impl World {
             detached || self.islands.several() || !self.master.dim_transits.credits.is_empty();
         self.hand_back();
         self.poll_exploration_chests();
+        self.poll_exploration_trades();
         self.master
             .global
             .lodestones
@@ -5063,6 +5066,10 @@ fn run_island_players(
         let chests = std::mem::take(&mut island.region.block_changes.exploration_chests);
         if !chests.is_empty() {
             port.submit(&mut island.region, GlobalEffect::ExplorationChests(chests));
+        }
+        let trades = std::mem::take(&mut island.region.block_changes.exploration_trades);
+        if !trades.is_empty() {
+            port.submit(&mut island.region, GlobalEffect::ExplorationTrades(trades));
         }
     }
 

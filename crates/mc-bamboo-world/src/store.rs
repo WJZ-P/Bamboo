@@ -650,6 +650,20 @@ impl ChunkStore {
         true
     }
 
+    /// 更新已交付区块的结构标签，保留其余存档字段。
+    /// Replace a delivered chunk's structure metadata, preserving the other archive fields.
+    pub fn set_structures(&mut self, pos: ChunkPos, structures: mc_bamboo_nbt::Tag) -> bool {
+        if !self.is_loaded(pos) {
+            return false;
+        }
+        let chunk = self.edited.chunk_mut(pos, &self.template);
+        let mut archive = chunk.archive().clone();
+        archive.structures = Some(structures);
+        chunk.set_archive(archive);
+        self.mark_changed(pos);
+        true
+    }
+
     /// 这一格的方块实体要发给客户端的 NBT，官方 `BlockEntity.getUpdateTag` 的结果。
     ///
     /// 内容由 `mc-bamboo-game` 算好写进来：这一层不认识物品组件，只负责跟着方块存和丢。

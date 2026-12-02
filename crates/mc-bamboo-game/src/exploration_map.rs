@@ -15,6 +15,7 @@
 //! the component values while applying all world-side state changes itself.
 
 pub(crate) mod chest;
+pub(crate) mod trade;
 
 use std::time::Instant;
 

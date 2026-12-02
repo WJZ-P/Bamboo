@@ -97,6 +97,20 @@ impl CellWrite {
     }
 }
 
+struct PendingStructure {
+    pos: ChunkPos,
+    chunks: Arc<Mutex<HashSet<ChunkPos>>>,
+}
+
+impl Drop for PendingStructure {
+    fn drop(&mut self) {
+        self.chunks
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.pos);
+    }
+}
+
 /// 世界线程发给 IO 线程的请求。
 enum Request {
     Read {
@@ -111,6 +125,9 @@ enum Request {
     ClaimStructure {
         pos: ChunkPos,
         name: String,
+        initial: Option<Vec<u8>>,
+        checkpoint: Arc<Mutex<HashSet<ChunkPos>>>,
+        pending: Option<PendingStructure>,
         done: Sender<Result<bool, String>>,
     },
     CheckPoi {
@@ -268,6 +285,7 @@ pub struct ChunkIo {
     /// read), but `known` is not set until success.
     /// An older failure only clears its own seq, never a newer in-flight write.
     inflight: Mutex<HashMap<ChunkPos, HashSet<u64>>>,
+    starting_structures: Arc<Mutex<HashSet<ChunkPos>>>,
     requests: Sender<Request>,
     results: Receiver<Reply>,
     worker: Option<JoinHandle<()>>,
@@ -388,6 +406,7 @@ impl ChunkIo {
             dim,
             known,
             inflight: Mutex::new(HashMap::new()),
+            starting_structures: Arc::default(),
             requests,
             results,
             worker: Some(worker),
@@ -443,6 +462,11 @@ impl ChunkIo {
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&pos)
                 .is_some_and(|seqs| !seqs.is_empty())
+            || self
+                .starting_structures
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .contains(&pos)
     }
 
     /// 写回执到达：只清这一个 seq 的在途标记。只有当它不比任何在途写旧时，
@@ -537,8 +561,36 @@ impl ChunkIo {
         pos: ChunkPos,
         name: String,
     ) -> Receiver<Result<bool, String>> {
+        self.claim_structure(pos, name, None)
+    }
+
+    /// 认领一个未加载起点，缺盘时允许写入生成器准备好的 STRUCTURE_STARTS 快照。
+    /// Claim an unloaded start, creating its prepared STRUCTURE_STARTS snapshot if absent.
+    pub fn claim_structure(
+        &self,
+        pos: ChunkPos,
+        name: String,
+        initial: Option<Vec<u8>>,
+    ) -> Receiver<Result<bool, String>> {
         let (done, result) = mpsc::channel();
-        self.send_request(Request::ClaimStructure { pos, name, done });
+        let pending = initial.as_ref().map(|_| {
+            self.starting_structures
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(pos);
+            PendingStructure {
+                pos,
+                chunks: Arc::clone(&self.starting_structures),
+            }
+        });
+        self.send_request(Request::ClaimStructure {
+            pos,
+            name,
+            initial,
+            checkpoint: Arc::clone(&self.known),
+            pending,
+            done,
+        });
         result
     }
 
@@ -1109,13 +1161,28 @@ impl Worker {
         let mut earlier = Vec::new();
         let mut index = 0;
         while index < self.ops.len() {
-            if matches!(&self.ops[index], Request::Write { pos: at, .. } if *at == pos) {
+            if matches!(&self.ops[index], Request::Write { pos: at, .. } | Request::ClaimStructure { pos: at, .. } if *at == pos)
+            {
                 earlier.push(self.ops.remove(index).expect("刚看过"));
             } else {
                 index += 1;
             }
         }
-        if !earlier.is_empty() {
+        if earlier
+            .iter()
+            .any(|op| matches!(op, Request::ClaimStructure { .. }))
+        {
+            let mut writes = Vec::new();
+            for op in earlier {
+                if matches!(op, Request::Write { .. }) {
+                    writes.push(op);
+                } else {
+                    self.write_group(std::mem::take(&mut writes));
+                    self.serve_op(op);
+                }
+            }
+            self.write_group(writes);
+        } else if !earlier.is_empty() {
             self.write_group(earlier);
         }
         let request = Request::Read {
@@ -1242,8 +1309,28 @@ impl Worker {
                 });
                 let _ = done.send(result);
             }
-            Request::ClaimStructure { pos, name, done } => {
-                let result = claim_saved_structure(&mut self.cache, &self.dir, pos, &name);
+            Request::ClaimStructure {
+                pos,
+                name,
+                initial,
+                checkpoint,
+                pending,
+                done,
+            } => {
+                let result = claim_saved_structure(
+                    &mut self.cache,
+                    &self.dir,
+                    pos,
+                    &name,
+                    initial.as_deref(),
+                );
+                if matches!(result, Ok(true)) {
+                    checkpoint
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .insert(pos);
+                }
+                drop(pending);
                 let _ = done.send(result);
             }
             Request::CheckPoi {
@@ -1543,8 +1630,14 @@ fn claim_saved_structure(
     dir: &WorldDir,
     pos: ChunkPos,
     name: &str,
+    initial: Option<&[u8]>,
 ) -> Result<bool, String> {
-    let Some((root_name, mut fields)) = read_structure_chunk(cache, dir, pos)? else {
+    let current = read_structure_chunk(cache, dir, pos)?;
+    let Some((root_name, mut fields)) = current.or_else(|| {
+        initial.and_then(|bytes| {
+            mc_bamboo_nbt::read_named(bytes, mc_bamboo_nbt::Accounter::uncompressed_quota()).ok()
+        })
+    }) else {
         return Ok(false);
     };
     let claimed = match fields.iter_mut().rfind(|(key, _)| key == "structures") {

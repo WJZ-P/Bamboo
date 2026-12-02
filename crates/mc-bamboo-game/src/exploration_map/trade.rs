@@ -1,0 +1,706 @@
+//! 制图师报价延迟到地图准备完毕；同一主控按顺序认领起点。
+
+use std::{
+    borrow::Cow,
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+};
+
+use mc_bamboo_blocks::entity::{
+    EntityKind,
+    mob::{MobType, villager::Villager},
+};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
+use mc_bamboo_data::{dimension::DimensionFacts, registries::biome};
+use mc_bamboo_loot::{
+    ExplorationMapRequest, ExplorationMapResult, LevelView, Position, RandomSequences,
+    trade::{GeneratedOffer, TradeParams, TradeSet, add_offers_from_trade_set_with_level},
+};
+use mc_bamboo_nbt::Tag;
+use mc_bamboo_storage::chunk_io::{StructureReader, StructuresOnDisk};
+use mc_bamboo_world::{
+    LevelHeight,
+    column::{ChunkColumn, ChunkColumnParts, SectionParts},
+    director::Owner,
+    ticket::ChunkStatus,
+};
+
+use crate::{inbound::PlayerId, region::Region, world::World, world_options::WorldGenConfig};
+
+use super::chest::PreparedMap;
+
+const MAP_ID: &str = "minecraft:map_id";
+
+/// 岛发送的制图师开菜单请求，由主控按收到的顺序处理。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OpenTrade {
+    pub(crate) player: PlayerId,
+    pub(crate) villager: i32,
+    pub(crate) dim: DimId,
+    pub(crate) main_hand: bool,
+    pub(crate) menu_counter: i32,
+    pub(crate) level_up: Option<i32>,
+}
+
+pub(crate) fn should_defer(region: &Region, villager: &Villager) -> bool {
+    villager.offers.is_none()
+        && needs_maps(
+            region.global.world_gen.generate_structures,
+            villager.profession,
+            villager.level,
+        )
+}
+
+pub(crate) fn needs_maps(generate_structures: bool, profession: i32, level: i32) -> bool {
+    level >= 2
+        && generate_structures
+        && mc_bamboo_data::villager::profession(profession)
+            .is_some_and(|profession| profession.name == "minecraft:cartographer")
+}
+
+struct Claim {
+    chunk: ChunkPos,
+    structure: String,
+    generated: Option<Tag>,
+    initial: Option<Vec<u8>>,
+    done: Sender<Result<bool, String>>,
+}
+
+struct Generated {
+    offers: Vec<GeneratedOffer>,
+    maps: Vec<PreparedMap>,
+    sequences: RandomSequences,
+}
+
+struct Search {
+    config: WorldGenConfig,
+    loaded: BTreeMap<ChunkPos, Option<Tag>>,
+    reader: Option<StructureReader>,
+    claims: Sender<Claim>,
+    maps: RefCell<Vec<PreparedMap>>,
+}
+
+impl Search {
+    fn read(&self, pos: ChunkPos) -> Result<Option<Option<Cow<'_, Tag>>>, String> {
+        if let Some(tag) = self.loaded.get(&pos) {
+            return Ok(Some(tag.as_ref().map(Cow::Borrowed)));
+        }
+        let Some(reader) = &self.reader else {
+            return Ok(None);
+        };
+        match reader.read(pos)? {
+            StructuresOnDisk::Missing => Ok(None),
+            StructuresOnDisk::Chunk(tag) => Ok(Some(tag.map(Cow::Owned))),
+        }
+    }
+
+    fn claim(
+        &self,
+        chunk: ChunkPos,
+        structure: &str,
+        generated: Option<Tag>,
+    ) -> Result<bool, String> {
+        let (done, result) = mpsc::channel();
+        let initial = if self.reader.is_some() {
+            generated
+                .as_ref()
+                .map(|tag| self.encode_start(chunk, tag))
+                .transpose()?
+        } else {
+            None
+        };
+        self.claims
+            .send(Claim {
+                chunk,
+                structure: structure.to_owned(),
+                generated,
+                initial,
+                done,
+            })
+            .map_err(|error| error.to_string())?;
+        result.recv().map_err(|error| error.to_string())?
+    }
+
+    fn encode_start(&self, pos: ChunkPos, tag: &Tag) -> Result<Vec<u8>, String> {
+        let facts = DimensionFacts::of(self.config.dimension);
+        let height = LevelHeight::of(facts);
+        let mut parts = ChunkColumnParts::empty_in(height, facts.has_skylight);
+        parts.sections = vec![
+            SectionParts {
+                block_palette: vec![mc_bamboo_data::blocks::AIR],
+                block_data: Vec::new(),
+                biome_palette: vec![biome::PLAINS as u32],
+                biome_data: Vec::new(),
+            };
+            height.section_count()
+        ];
+        let column = ChunkColumn::from_parts(parts).map_err(|error| error.to_string())?;
+        mc_bamboo_storage::chunk_nbt::encode_bytes(
+            &column,
+            &mc_bamboo_storage::chunk_nbt::ChunkEncodeExtra {
+                chunk_pos: pos,
+                status: Some(ChunkStatus::StructureStarts),
+                structures: Some(tag.clone()),
+                ..Default::default()
+            },
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    fn claim_origin(&self, origin: BlockPos, destination: &[String]) -> Result<(), String> {
+        use mc_bamboo_storage::chunk_nbt::field;
+        use mc_bamboo_worldgen::structure::{save::load_start, start::BoundingBox};
+
+        let Some(Some(tag)) = self.read(origin.chunk())? else {
+            return Ok(());
+        };
+        let Some(Tag::Compound(references)) = field(&tag, "References") else {
+            return Ok(());
+        };
+        for (name, positions) in references {
+            let normalized = if name.contains(':') {
+                Cow::Borrowed(name.as_str())
+            } else {
+                Cow::Owned(format!("minecraft:{name}"))
+            };
+            if !destination.iter().any(|wanted| wanted == &*normalized) {
+                continue;
+            }
+            let Tag::LongArray(positions) = positions else {
+                continue;
+            };
+            for &packed in positions {
+                let pos = ChunkPos::new(packed as i32, (packed >> 32) as i32);
+                let Some(Some(source)) = self.read(pos)? else {
+                    continue;
+                };
+                let Some(starts) = field(&source, "starts") else {
+                    continue;
+                };
+                let Some(start) = field(starts, &normalized)
+                    .or_else(|| field(starts, name))
+                    .and_then(load_start)
+                else {
+                    continue;
+                };
+                if start.pieces.is_empty() {
+                    continue;
+                }
+                let mut bounds = BoundingBox::union(start.pieces.iter().map(|piece| piece.bb));
+                if crate::worldgen_structures::adapts_terrain(&start.structure) {
+                    bounds = bounds.inflated_by(12);
+                }
+                if bounds.contains(origin.x, origin.y, origin.z) {
+                    if start.references < 1 {
+                        self.claim(pos, &normalized, None)?;
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl LevelView for Search {
+    fn is_loaded(&self, x: i32, _: i32, z: i32) -> Option<bool> {
+        Some(self.loaded.contains_key(&ChunkPos::new(x >> 4, z >> 4)))
+    }
+
+    fn block_state(&self, _: i32, _: i32, _: i32) -> Option<mc_bamboo_blocks::BlockState> {
+        None
+    }
+
+    fn biome(&self, _: i32, _: i32, _: i32) -> Option<i32> {
+        None
+    }
+
+    fn can_see_sky(&self, _: i32, _: i32, _: i32) -> Option<bool> {
+        None
+    }
+
+    fn is_raining(&self) -> Option<bool> {
+        None
+    }
+
+    fn is_thundering(&self) -> Option<bool> {
+        None
+    }
+
+    fn day_time(&self) -> Option<i64> {
+        None
+    }
+
+    fn game_time(&self) -> Option<i64> {
+        None
+    }
+
+    fn dimension(&self) -> Option<&'static str> {
+        Some(self.config.dimension.key())
+    }
+
+    fn exploration_map(
+        &self,
+        request: &ExplorationMapRequest<'_>,
+    ) -> mc_bamboo_loot::Result<Option<ExplorationMapResult>> {
+        let Some(destination) =
+            mc_bamboo_data::expand_structure_map_destination(request.destination)
+        else {
+            return Ok(None);
+        };
+        let origin = BlockPos::new(request.origin.0, request.origin.1, request.origin.2);
+        if request.skip_existing_chunks
+            && let Err(error) = self.claim_origin(origin, &destination)
+        {
+            tracing::warn!(%error, ?origin, "could not claim structure at cartographer");
+            return Ok(None);
+        }
+        let claim = |pos, name: &str, generated| self.claim(pos, name, generated);
+        let target = crate::worldgen_structures::locate_structure_search(
+            &self.config,
+            &destination,
+            origin,
+            request.search_radius,
+            |pos| self.read(pos),
+            request
+                .skip_existing_chunks
+                .then_some(&claim as &crate::worldgen_structures::ClaimStart<'_>),
+        );
+        let Some((target, _)) = target else {
+            return Ok(None);
+        };
+        let facts = DimensionFacts::of(self.config.dimension);
+        let chunks = mc_bamboo_world::store::ChunkStore::loaded_for(facts);
+        let biomes = crate::biome_lookup::LevelBiomes::new(&chunks, &self.config);
+        let data = super::prepare_exploration_map(
+            facts.key,
+            self.config.sea_level(),
+            |x, y, z| Some(biomes.biome(BlockPos::new(x, y, z)) as i32),
+            request,
+            target,
+        );
+        let mut maps = self.maps.borrow_mut();
+        let map_id = maps.len() as i32;
+        maps.push(PreparedMap { target, data });
+        Ok(Some(ExplorationMapResult {
+            map_id,
+            target_x: target.x,
+            target_z: target.z,
+        }))
+    }
+}
+
+struct Worker {
+    search: Search,
+    sets: Vec<TradeSet>,
+    params: TradeParams,
+    sequences: RandomSequences,
+    done: Sender<Generated>,
+}
+
+impl Worker {
+    fn run(self) {
+        let mut offers = Vec::new();
+        for set in self.sets {
+            let fallback = mc_bamboo_blocks::LegacyRandom::new(0);
+            let _ = add_offers_from_trade_set_with_level(
+                &set,
+                &self.params,
+                Some(&self.search),
+                Some(&self.sequences),
+                &fallback,
+                &mut offers,
+            );
+        }
+        let _ = self.done.send(Generated {
+            offers,
+            maps: self.search.maps.into_inner(),
+            sequences: self.sequences,
+        });
+    }
+}
+
+struct InFlight {
+    request: OpenTrade,
+    profession: i32,
+    level: i32,
+    claims: Receiver<Claim>,
+    result: Receiver<Generated>,
+}
+
+#[derive(Default)]
+pub(crate) struct TradeSearches {
+    queue: VecDeque<OpenTrade>,
+    worker: Option<Sender<Worker>>,
+    active: Option<InFlight>,
+    ready: Option<(OpenTrade, i32, i32, Generated)>,
+    claim: Option<Claim>,
+    disk: Option<(Sender<Result<bool, String>>, Receiver<Result<bool, String>>)>,
+    without_storage: BTreeMap<(DimId, ChunkPos), Tag>,
+}
+
+fn valid_player(region: &Region, request: OpenTrade, position: Vec3) -> bool {
+    region.dim == request.dim
+        && region.links.is_open(request.player)
+        && region.players.get(&request.player).is_some_and(|player| {
+            player.container_counter == request.menu_counter
+                && crate::interaction::within_block_interaction_range(
+                    player.position(),
+                    player.eye_height(),
+                    player
+                        .attributes
+                        .value(mc_bamboo_data::registries::attribute::ENTITY_INTERACTION_RANGE),
+                    BlockPos::containing(position),
+                    3.0,
+                )
+        })
+}
+
+fn villager(region: &Region, id: i32) -> Option<(Villager, Vec3)> {
+    let entity = region.entities.get(id)?;
+    let EntityKind::Mob(mob) = entity.kind else {
+        return None;
+    };
+    (mob.mob_type == MobType::Villager).then_some((mob.villager, entity.position))
+}
+
+impl World {
+    /// 落地已完成报价和认领，启动下一次查找时仍保留同一所有者。
+    pub(crate) fn poll_exploration_trades(&mut self) {
+        let mut work = std::mem::take(&mut self.master.exploration_trades);
+        for request in std::mem::take(&mut self.master.global.exploration_trades) {
+            if !work
+                .active
+                .as_ref()
+                .is_some_and(|active| active.request == request)
+                && !work.queue.contains(&request)
+            {
+                work.queue.push_back(request);
+            }
+        }
+        self.poll_trade_claim(&mut work);
+        if let Some(active) = &work.active {
+            match active.result.try_recv() {
+                Ok(generated) => {
+                    work.ready = Some((active.request, active.profession, active.level, generated));
+                    work.active = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    tracing::warn!("explorer trade worker stopped without an answer");
+                    work.active = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some((request, profession, level, generated)) = work.ready.take() {
+            let owner = self
+                .islands
+                .parked()
+                .find(|island| {
+                    island.region.dim == request.dim
+                        && island.region.entities.public_at(request.villager).is_some()
+                })
+                .map(|island| island.id);
+            if let Some(owner) = owner {
+                self.finish_exploration_trade(owner, request, profession, level, generated);
+            } else if self
+                .islands
+                .away_ids()
+                .iter()
+                .any(|id| crate::island::dim_of(*id) == request.dim)
+            {
+                work.ready = Some((request, profession, level, generated));
+            }
+        }
+        if work.active.is_none()
+            && work.ready.is_none()
+            && let Some(request) = work.queue.front()
+            && !self
+                .islands
+                .away_ids()
+                .iter()
+                .any(|id| crate::island::dim_of(*id) == request.dim)
+            && let Some(request) = work.queue.pop_front()
+        {
+            work.active = self.start_exploration_trade(request, &mut work);
+        }
+        self.master.exploration_trades = work;
+    }
+
+    fn finish_exploration_trade(
+        &mut self,
+        owner: mc_bamboo_world::director::RegionId,
+        request: OpenTrade,
+        profession: i32,
+        level: i32,
+        generated: Generated,
+    ) {
+        let Some(island) = self.islands.get_mut(owner) else {
+            return;
+        };
+        let region = &mut island.region;
+        region.loot_sequences.accept_named(generated.sequences);
+        let Some((villager, pos)) = villager(region, request.villager) else {
+            return;
+        };
+        if villager.profession != profession
+            || (request.level_up.is_none()
+                && (villager.level != level || villager.offers.is_some()))
+            || (request.level_up.is_some() && villager.level < level)
+        {
+            return;
+        }
+        let maps = self.master.global.maps_mut();
+        let ids: Vec<_> = generated
+            .maps
+            .into_iter()
+            .map(|prepared| {
+                let id = maps.next_map_id();
+                maps.insert(id, prepared.data);
+                id
+            })
+            .collect();
+        let offers: Vec<_> = generated
+            .offers
+            .into_iter()
+            .filter_map(|mut offer| {
+                if let Some(id) = offer
+                    .result
+                    .component(MAP_ID)
+                    .and_then(serde_json::Value::as_u64)
+                {
+                    offer
+                        .result
+                        .set_component(MAP_ID, (*ids.get(id as usize)?).into());
+                }
+                crate::merchant::generated_offer_to_merchant(&offer)
+            })
+            .collect();
+        region.entities.with_mut(request.villager, |entity| {
+            if let EntityKind::Mob(mob) = &mut entity.kind {
+                if request.level_up.is_some() {
+                    mob.villager
+                        .offers
+                        .get_or_insert_with(Vec::new)
+                        .extend(offers);
+                } else {
+                    mob.villager.offers = Some(offers);
+                }
+            }
+        });
+        if request.level_up.is_some() {
+            crate::merchant::refresh_offers_for_trader(region, request.villager);
+        } else if valid_player(region, request, pos) {
+            let _ = crate::merchant::interact(
+                region,
+                request.player,
+                request.villager,
+                request.main_hand,
+            );
+        }
+        self.publish_global();
+    }
+
+    fn poll_trade_claim(&mut self, work: &mut TradeSearches) {
+        if let Some((done, disk)) = work.disk.take() {
+            match disk.try_recv() {
+                Ok(result) => {
+                    let _ = done.send(result);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    let _ = done.send(Err("structure write did not complete".to_owned()));
+                }
+                Err(TryRecvError::Empty) => {
+                    work.disk = Some((done, disk));
+                }
+            }
+            return;
+        }
+        let Some(active) = &work.active else {
+            return;
+        };
+        let Some(mut claim) = work.claim.take().or_else(|| active.claims.try_recv().ok()) else {
+            return;
+        };
+        let dim = active.request.dim;
+        if let Some(island_id) = self.islands.island_of_chunk_in(dim, claim.chunk)
+            && let Some(island) = self.islands.get_mut(island_id)
+            && (island.region.chunks.is_loaded_mode()
+                || island
+                    .region
+                    .chunks
+                    .chunk(claim.chunk)
+                    .archive()
+                    .structures
+                    .is_some())
+        {
+            let region = &mut island.region;
+            let tag = region
+                .chunks
+                .chunk(claim.chunk)
+                .archive()
+                .structures
+                .clone();
+            let claimed = tag.is_some_and(|mut tag| {
+                if !mc_bamboo_storage::chunk_nbt::claim_structure_start(&mut tag, &claim.structure)
+                {
+                    return false;
+                }
+                region.chunks.set_structures(claim.chunk, tag);
+                region.dirty.mark(claim.chunk);
+                true
+            });
+            let _ = claim.done.send(Ok(claimed));
+            return;
+        }
+        let Some(host) = self.master.host.get(dim) else {
+            return;
+        };
+        if matches!(
+            host.director().owner_at(claim.chunk),
+            Some(Owner::Region(_) | Owner::Delivering | Owner::Reclaiming | Owner::Pipeline)
+        ) {
+            work.claim = Some(claim);
+            return;
+        }
+        if let Some(io) = host.io() {
+            let disk = io.claim_structure(claim.chunk, claim.structure, claim.initial);
+            work.disk = Some((claim.done, disk));
+        } else {
+            let key = (dim, claim.chunk);
+            if let Some(generated) = claim.generated.take() {
+                work.without_storage.entry(key).or_insert(generated);
+            }
+            let claimed = work.without_storage.get_mut(&key).is_some_and(|tag| {
+                mc_bamboo_storage::chunk_nbt::claim_structure_start(tag, &claim.structure)
+            });
+            let _ = claim.done.send(Ok(claimed));
+        }
+    }
+
+    fn start_exploration_trade(
+        &self,
+        request: OpenTrade,
+        work: &mut TradeSearches,
+    ) -> Option<InFlight> {
+        let region = if request.level_up.is_some() {
+            &self
+                .islands
+                .parked()
+                .find(|island| {
+                    island.region.dim == request.dim
+                        && island.region.entities.public_at(request.villager).is_some()
+                })?
+                .region
+        } else {
+            &self
+                .islands
+                .get(self.islands.island_of_player(request.player)?)?
+                .region
+        };
+        let (villager, pos) = villager(region, request.villager)?;
+        let level = request.level_up.unwrap_or(villager.level);
+        if request.level_up.is_none()
+            && (!valid_player(region, request, pos) || !should_defer(region, &villager))
+        {
+            return None;
+        }
+        if level > villager.level
+            || !needs_maps(
+                region.global.world_gen.generate_structures,
+                villager.profession,
+                level,
+            )
+        {
+            return None;
+        }
+        let profession = mc_bamboo_data::villager::profession(villager.profession)?;
+        let last = level.clamp(1, 5) as usize;
+        let first = if request.level_up.is_some() {
+            last - 1
+        } else {
+            0
+        };
+        let sets: Vec<_> = profession.trade_sets_by_level[first..last]
+            .iter()
+            .filter_map(|name| TradeSet::parse(name).ok())
+            .collect();
+        let sequences = region
+            .loot_sequences
+            .fork_named(sets.iter().filter_map(|set| set.random_sequence.as_deref()));
+        let mut loaded: BTreeMap<_, _> = work
+            .without_storage
+            .iter()
+            .filter_map(|(&(dim, pos), tag)| (dim == request.dim).then(|| (pos, Some(tag.clone()))))
+            .collect();
+        for island in self
+            .islands
+            .parked()
+            .filter(|island| island.region.dim == request.dim)
+        {
+            let chunks = &island.region.chunks;
+            loaded.extend(
+                chunks
+                    .loaded_unordered()
+                    .map(|pos| (pos, chunks.chunk(pos).archive().structures.clone())),
+            );
+        }
+        let (claim_tx, claims) = mpsc::channel();
+        let (done, result) = mpsc::channel();
+        let worker = Worker {
+            search: Search {
+                config: region.global.world_gen.clone(),
+                loaded,
+                reader: self
+                    .master
+                    .host
+                    .get(request.dim)
+                    .and_then(|host| host.io())
+                    .map(|io| io.structure_reader()),
+                claims: claim_tx,
+                maps: RefCell::new(Vec::new()),
+            },
+            sets,
+            params: TradeParams {
+                world_seed: region.loot_sequences.world_seed(),
+                origin: Position::new(pos.x, pos.y, pos.z),
+                villager_type: mc_bamboo_data::villager::type_name(villager.kind)
+                    .unwrap_or(mc_bamboo_data::villager::DEFAULT_TYPE),
+            },
+            sequences,
+            done,
+        };
+        if work.worker.is_none() {
+            let (send, receive) = mpsc::channel::<Worker>();
+            if let Err(error) = std::thread::Builder::new()
+                .name("explorer-trades".into())
+                .spawn(move || {
+                    while let Ok(worker) = receive.recv() {
+                        worker.run();
+                    }
+                })
+            {
+                tracing::warn!(%error, "could not start explorer trade worker");
+                return None;
+            }
+            work.worker = Some(send);
+        }
+        if work
+            .worker
+            .as_ref()
+            .is_some_and(|send| send.send(worker).is_ok())
+        {
+            Some(InFlight {
+                request,
+                profession: villager.profession,
+                level,
+                claims,
+                result,
+            })
+        } else {
+            work.worker = None;
+            None
+        }
+    }
+}

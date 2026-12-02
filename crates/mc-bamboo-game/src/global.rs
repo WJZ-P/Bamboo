@@ -245,6 +245,7 @@ pub(crate) struct Global {
     /// Shared with [`GlobalView`]; each map is copy-on-write via `Arc`.
     maps: Arc<crate::map::MapStore>,
     pub(crate) lodestones: crate::lodestone::Cache,
+    pub(crate) exploration_trades: Vec<crate::exploration_map::trade::OpenTrade>,
     pub(crate) exploration_chests: Vec<crate::exploration_map::chest::OpenChest>,
     /// 全服一份的自定义 Boss 栏。不写存档。
     ///
@@ -460,6 +461,7 @@ impl Default for Global {
             maps: Arc::default(),
             lodestones: crate::lodestone::Cache::default(),
             exploration_chests: Vec::new(),
+            exploration_trades: Vec::new(),
             boss_bars: crate::scoreboard::BossBars::default(),
             world_border: PerDim::default(),
             #[cfg(test)]

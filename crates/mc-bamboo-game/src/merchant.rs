@@ -7,8 +7,8 @@
 
 use mc_bamboo_blocks::InteractionResult;
 use mc_bamboo_blocks::RandomSource;
-use mc_bamboo_blocks::entity::mob::MobType;
 use mc_bamboo_blocks::entity::mob::villager::{self, Villager};
+use mc_bamboo_blocks::entity::{EntityKind, mob::MobType};
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::{registries, villager as data};
 use mc_bamboo_loot::{
@@ -141,7 +141,7 @@ fn generate_offers(
 }
 
 /// 把 loot 侧求值的交易转成协议层的 `MerchantOffer`。
-fn generated_offer_to_merchant(offer: &GeneratedOffer) -> Option<MerchantOffer> {
+pub(crate) fn generated_offer_to_merchant(offer: &GeneratedOffer) -> Option<MerchantOffer> {
     Some(MerchantOffer {
         base_cost_a: generated_cost(&offer.cost_a)?,
         cost_b: offer.cost_b.as_ref().and_then(generated_cost),
@@ -252,6 +252,23 @@ pub(crate) fn interact(
             return None;
         }
         let mut villager = mob.villager.clone();
+        if !baby
+            && crate::exploration_map::trade::should_defer(region, &villager)
+            && let Some(opener) = region.players.get(&player)
+        {
+            let request = crate::exploration_map::trade::OpenTrade {
+                player,
+                villager: villager_id,
+                dim: region.dim,
+                main_hand,
+                menu_counter: opener.container_counter,
+                level_up: None,
+            };
+            if !region.block_changes.exploration_trades.contains(&request) {
+                region.block_changes.exploration_trades.push(request);
+            }
+            return Some(InteractionResult::Consume);
+        }
         ensure_offers(&mut villager, kind, position, &region.loot_sequences);
         let offers = villager.offers.clone().unwrap_or_default();
         (villager, offers, baby, kind)
@@ -678,6 +695,8 @@ fn complete_trade(
     index: usize,
     result: &ItemStack,
 ) {
+    let mut map_tier = None;
+    let generate_structures = region.global.world_gen.generate_structures;
     let mut reward_exp = false;
     let mut orb_amount = 0;
     let mut advancement_villager = "minecraft:villager";
@@ -718,6 +737,14 @@ fn complete_trade(
         // `increaseMerchantCareer` appends the new tier's offers; evaluated only on a
         // level-up (blocks does not depend on loot).
         let new_offers = || {
+            if crate::exploration_map::trade::needs_maps(
+                generate_structures,
+                profession,
+                next_level,
+            ) {
+                map_tier = Some(next_level);
+                return Vec::new();
+            }
             generate_level_offers(
                 &region.loot_sequences,
                 profession,
@@ -737,6 +764,19 @@ fn complete_trade(
             orb_amount = outcome.orb_amount;
         }
     });
+    if let Some(level) = map_tier {
+        region
+            .block_changes
+            .exploration_trades
+            .push(crate::exploration_map::trade::OpenTrade {
+                player,
+                villager: villager_id,
+                dim: region.dim,
+                main_hand: false,
+                menu_counter: 0,
+                level_up: Some(level),
+            });
+    }
     crate::advancement_triggers::record(
         region,
         player,
@@ -941,6 +981,24 @@ pub(crate) fn still_valid(region: &Region, player: PlayerId, menu: &Menu) -> boo
         public.position.z - eye.z,
     );
     delta.length_sqr() < reach * reach
+}
+
+/// 补齐延后的升级报价后同步当前交易的人。
+pub(crate) fn refresh_offers_for_trader(region: &mut Region, villager_id: i32) {
+    let player = region.entities.get(villager_id).and_then(|entity| {
+        let EntityKind::Mob(mob) = entity.kind else {
+            return None;
+        };
+        mob.villager.trading_player.map(PlayerId)
+    });
+    if let Some(player) = player
+        && let Some(menu) = region.menus.remove(&player)
+    {
+        if menu.target.villager() == Some(villager_id) {
+            send_offers(region, player, &menu);
+        }
+        region.menus.insert(player, menu);
+    }
 }
 
 /// `ClientboundMerchantOffersPacket` 在升级和补货后重发。
