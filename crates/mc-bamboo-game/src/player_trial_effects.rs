@@ -164,6 +164,8 @@ pub(crate) fn on_removed(region: &mut Region, id: PlayerId) {
                         mc_bamboo_data::registries::entity_type::PLAYER,
                         center,
                         radius,
+                        // 玩家没有可设的 `Silent`。Players carry no settable `Silent`.
+                        true,
                     );
                 }
                 _ => {

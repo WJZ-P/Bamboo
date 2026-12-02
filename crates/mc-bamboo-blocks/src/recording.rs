@@ -1153,8 +1153,10 @@ fn hash_effect(effect: &Effect) -> u64 {
             is_small,
             play_sound,
             source_type,
+            style,
         } => {
             source_type.hash(&mut hasher);
+            style.hash(&mut hasher);
             center.x.to_bits().hash(&mut hasher);
             center.y.to_bits().hash(&mut hasher);
             center.z.to_bits().hash(&mut hasher);

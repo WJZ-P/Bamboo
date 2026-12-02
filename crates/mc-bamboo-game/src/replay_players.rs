@@ -730,6 +730,7 @@ impl ReplayPlayers {
     ///
     /// Sends the blast packet to players within 64 blocks, the same entry the
     /// production `Effect::Explode` path uses.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_explode(
         &mut self,
         center: Vec3,
@@ -738,6 +739,7 @@ impl ReplayPlayers {
         hit_players: &[(EntityUid, Vec3)],
         is_small: bool,
         play_sound: bool,
+        style: mc_bamboo_blocks::ExplosionStyle,
     ) {
         crate::interaction::send_explode(
             &mut self.region,
@@ -747,6 +749,7 @@ impl ReplayPlayers {
             hit_players,
             is_small,
             play_sound,
+            style,
         );
     }
 

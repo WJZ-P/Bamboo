@@ -6,14 +6,14 @@
 //! 击退范围内的生物和玩家。玩家 / 旋风人 / 不祥物品生成器都用同一份实体结构。
 
 use mc_bamboo_core::{Aabb, Direction, Vec3};
-use mc_bamboo_data::{registries::entity_type as types, sounds};
+use mc_bamboo_data::registries::entity_type as types;
 
 use super::{
     Entity, EntityKind, EntityUid, KindPublic,
     arrow::{clip_entity, clip_including_border, player_box, rotation},
     ctx::{Command, EntityCtx, PlayerView},
 };
-use crate::World;
+use crate::{ExplosionStyle, World};
 
 thread_local! {
     static NO_MARGIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -68,10 +68,16 @@ impl WindChargeVariant {
         }
     }
 
-    pub const fn sound(self) -> &'static str {
+    /// `WindCharge.explode` / `BreezeWindCharge.explode` 传给 `Level.explode` 的粒子和音效：
+    /// 都是 `GUST_EMITTER_SMALL` / `GUST_EMITTER_LARGE`，音效分 `WIND_CHARGE_BURST` 和
+    /// `BREEZE_WIND_CHARGE_BURST`。
+    ///
+    /// The particles and sound `WindCharge.explode` / `BreezeWindCharge.explode` pass to
+    /// `Level.explode`.
+    pub const fn style(self) -> ExplosionStyle {
         match self {
-            Self::Player => "minecraft:entity.wind_charge.wind_burst",
-            Self::Breeze => "minecraft:entity.breeze.wind_burst",
+            Self::Player => ExplosionStyle::WindCharge,
+            Self::Breeze => ExplosionStyle::BreezeWindCharge,
         }
     }
 }
@@ -372,6 +378,9 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
         WindChargeVariant::Player => true,
         WindChargeVariant::Breeze => world.block_game_rules().mob_griefing,
     };
+    // 音效只在爆炸包里（`Level.explode` 的 `explosionSound`），没有另外的 `playSound`；
+    // 弹射物没有 `Silent`，`play_sound` 恒真。
+    // The sound travels only in the explode packet; projectiles are never silent here.
     world.explode_wind_charge(
         center,
         variant.radius(),
@@ -379,14 +388,8 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
         me.id,
         variant.entity_type(),
         can_trigger_blocks,
-    );
-    world.play_sound(
-        center,
-        sounds::sound_event(variant.sound()),
-        sounds::NEUTRAL,
-        1.0,
-        1.0,
-        false,
+        variant.style(),
+        true,
     );
     // `Projectile.onHit` 在 `onHitEntity` / `onHitBlock` 之后发 `PROJECTILE_LAND`。
     // `Projectile.onHit` posts `PROJECTILE_LAND` after `onHitEntity` / `onHitBlock`.

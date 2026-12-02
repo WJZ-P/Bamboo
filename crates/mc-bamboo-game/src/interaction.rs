@@ -13,7 +13,9 @@ pub(crate) use mining::tick_mining;
 
 use std::{collections::BTreeSet, mem};
 
-use mc_bamboo_blocks::{Actor, BlockHit, BlockState, Effect, InteractionResult, LevelSideState};
+use mc_bamboo_blocks::{
+    Actor, BlockHit, BlockState, Effect, ExplosionStyle, InteractionResult, LevelSideState,
+};
 use mc_bamboo_command::permission;
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, Vec3};
 use mc_bamboo_data::{BlockAncestor, SOUND_EVENTS, items, registries::attribute, sounds};
@@ -944,6 +946,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 is_small,
                 play_sound,
                 source_type,
+                style,
             } => {
                 // `ServerExplosion.hurtEntities` 对被炸到的玩家调 `onExplosionHit(source)`。
                 // `ServerExplosion.hurtEntities` calls `onExplosionHit(source)` on hit players.
@@ -958,6 +961,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     hit_players,
                     is_small,
                     play_sound,
+                    style,
                 );
             }
             Effect::Advancement { player, ref event } => {
@@ -1608,10 +1612,14 @@ pub(crate) fn hears_level_event(player: &Player, pos: BlockPos) -> bool {
 }
 
 /// `ServerLevel.explode` 把 `ClientboundExplodePacket` 发给 64 格内的每名玩家，
-/// 各带 `getHitPlayers` 里自己那份击退向量。
+/// 各带 `getHitPlayers` 里自己那份击退向量。粒子（`isSmall` 选小 / 大）、音效和
+/// 方块粒子表取 `explode` 调用方传的那一套（`style`）。
 ///
 /// `ServerLevel.explode` sends `ClientboundExplodePacket` to every player within
-/// 64 blocks, each carrying their own `getHitPlayers` knockback.
+/// 64 blocks, each carrying their own `getHitPlayers` knockback. The particle
+/// (small or large by `isSmall`), sound and block particle list are the set the
+/// `explode` caller passed (`style`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn send_explode(
     region: &mut Region,
     center: Vec3,
@@ -1620,13 +1628,19 @@ pub(crate) fn send_explode(
     hit_players: &[(i32, Vec3)],
     is_small: bool,
     play_sound: bool,
+    style: ExplosionStyle,
 ) {
     let particle = if is_small {
-        mc_bamboo_data::registries::particle_type::EXPLOSION
+        style.small_particle()
     } else {
-        mc_bamboo_data::registries::particle_type::EXPLOSION_EMITTER
+        style.large_particle()
     };
-    let sound = i32::from(sounds::sound_event("minecraft:entity.generic.explode"));
+    let sound = i32::from(sounds::sound_event(style.sound()));
+    let block_particles = if style.default_block_particles() {
+        DEFAULT_EXPLOSION_BLOCK_PARTICLES
+    } else {
+        &[]
+    };
     for player in region.players.values() {
         let Vec3 { x, y, z } = player.position();
         let dx = center.x - x;
@@ -1646,7 +1660,7 @@ pub(crate) fn send_explode(
             player_knockback: knockback,
             explosion_particle: particle,
             explosion_sound: sound,
-            block_particles: DEFAULT_EXPLOSION_BLOCK_PARTICLES,
+            block_particles,
             play_sound,
         };
         region.links.send(player.id, &packet);

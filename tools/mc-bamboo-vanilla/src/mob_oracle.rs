@@ -4044,11 +4044,22 @@ impl Report {
                         hit_players,
                         is_small,
                         play_sound,
+                        style,
                         ..
                     } = effect
                     {
-                        // 改坏确认：粒子、方块数和击退向量各有一处故意改错。
+                        // 改坏确认：粒子、方块数、击退向量和样式（粒子 / 音效）各有一处故意改错。
                         let break_test = self.break_test.as_deref();
+                        let style = if break_test == Some("explode_style") {
+                            match style {
+                                mc_bamboo_blocks::ExplosionStyle::Default => {
+                                    mc_bamboo_blocks::ExplosionStyle::WindCharge
+                                }
+                                _ => mc_bamboo_blocks::ExplosionStyle::Default,
+                            }
+                        } else {
+                            *style
+                        };
                         let is_small = if break_test == Some("explode_particle") {
                             !*is_small
                         } else {
@@ -4072,6 +4083,7 @@ impl Report {
                             knock,
                             is_small,
                             *play_sound,
+                            style,
                         );
                     }
                 }

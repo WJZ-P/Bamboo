@@ -21,7 +21,7 @@ use mc_bamboo_data::{BlockAncestor, blocks};
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
-    Effect,
+    Effect, ExplosionStyle,
     entity::{
         EntityKind, EntityPublic, EntityUid, KindPublic,
         ctx::{BlockView, PlayerView},
@@ -170,6 +170,7 @@ impl World<'_> {
             is_small: radius < 2.0,
             play_sound: true,
             source_type: Some(source.kind.entity_type()),
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -181,9 +182,17 @@ impl World<'_> {
     /// 然后直接返回（不掉落、不破坏）。射线照旧取世界随机源，`interactWithBlocks`
     /// 的打乱不发生。
     ///
+    /// 爆炸包的粒子和音效看 `style`（`WindCharge.explode` 传风弹的小 / 大阵风粒子和
+    /// `WIND_CHARGE_BURST`，旋风人风弹和盘旋传 `BREEZE_WIND_CHARGE_BURST`），`isSmall`
+    /// 照 `ServerExplosion.isSmall`：`TRIGGER_BLOCK` 算与方块交互，只看半径是否小于 2。
+    /// `play_sound` 是 `source == null || !source.isSilent()`。
+    ///
     /// Wind charge explosions (`TRIGGER`): no entity damage but exposure-scaled
     /// knockback; blocks are gathered by the rays and only doors, buttons and
-    /// levers are toggled, without drops or removal.
+    /// levers are toggled, without drops or removal. The packet's particles and sound
+    /// follow `style`; `isSmall` is `radius < 2` because `TRIGGER_BLOCK` counts as
+    /// interacting with blocks; `play_sound` is `source == null || !source.isSilent()`.
+    #[allow(clippy::too_many_arguments)]
     pub fn explode_wind_charge(
         &mut self,
         center: Vec3,
@@ -192,6 +201,8 @@ impl World<'_> {
         source: EntityUid,
         source_type: i32,
         can_trigger_blocks: bool,
+        style: ExplosionStyle,
+        play_sound: bool,
     ) {
         let mut broken = self.calculate_wind_charge_positions(center, radius);
         let block_count = broken.len() as i32;
@@ -212,9 +223,10 @@ impl World<'_> {
             radius,
             block_count,
             hit_players,
-            is_small: true,
-            play_sound: true,
+            is_small: radius < 2.0,
+            play_sound,
             source_type: Some(source_type),
+            style,
         });
     }
 
@@ -448,6 +460,7 @@ impl World<'_> {
             is_small: radius < 2.0 || !interacts,
             play_sound: !silent,
             source_type: Some(source.kind.entity_type()),
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -499,6 +512,7 @@ impl World<'_> {
             is_small: false,
             play_sound: true,
             source_type: None,
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -540,6 +554,7 @@ impl World<'_> {
             is_small: false,
             play_sound: true,
             source_type: Some(source.kind.entity_type()),
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -569,6 +584,7 @@ impl World<'_> {
             is_small: false,
             play_sound: true,
             source_type: None,
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -608,6 +624,7 @@ impl World<'_> {
             is_small: true,
             play_sound: true,
             source_type: public.as_ref().map(|public| public.kind.entity_type()),
+            style: ExplosionStyle::Default,
         });
     }
 
@@ -1458,6 +1475,8 @@ mod wind_charge_tests {
             0,
             mc_bamboo_data::registries::entity_type::WIND_CHARGE,
             true,
+            ExplosionStyle::WindCharge,
+            true,
         );
         let after = world.entity(cow).expect("cow still there");
         assert_eq!(
@@ -1467,5 +1486,54 @@ mod wind_charge_tests {
         );
         assert_ne!(after.delta, Vec3::default(), "the cow is pushed");
         assert_eq!(world.block_state(pos), BlockState(blocks::STONE));
+    }
+
+    /// 爆炸包的样式和 `isSmall`：`TRIGGER_BLOCK` 算与方块交互，所以只看半径；
+    /// 玩家风弹（1.2）是小阵风粒子，旋风人风弹（3.0）是大阵风粒子。
+    #[test]
+    fn wind_charge_packets_carry_their_style_and_size() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        world.explode_wind_charge(
+            Vec3::new(0.5, 64.5, 0.5),
+            1.2,
+            1.22,
+            0,
+            mc_bamboo_data::registries::entity_type::WIND_CHARGE,
+            true,
+            ExplosionStyle::WindCharge,
+            true,
+        );
+        world.explode_wind_charge(
+            Vec3::new(0.5, 64.5, 0.5),
+            3.0,
+            1.0,
+            0,
+            mc_bamboo_data::registries::entity_type::BREEZE_WIND_CHARGE,
+            true,
+            ExplosionStyle::BreezeWindCharge,
+            false,
+        );
+        let blasts: Vec<_> = world
+            .into_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Explode {
+                    is_small,
+                    play_sound,
+                    style,
+                    ..
+                } => Some((is_small, play_sound, style)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            blasts,
+            vec![
+                (true, true, ExplosionStyle::WindCharge),
+                (false, false, ExplosionStyle::BreezeWindCharge),
+            ]
+        );
     }
 }
