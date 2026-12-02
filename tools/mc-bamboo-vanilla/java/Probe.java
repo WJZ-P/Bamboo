@@ -461,6 +461,14 @@ public final class Probe {
             "handleCommands",
             // 26.3 进度系统：首包、增量包和选中标签页。
             "handleUpdateAdvancementsPacket",
+            // 配方同步表和配方书：进服时 `update_recipes`、`recipe_book_settings`、初始
+            // `recipe_book_add`，新玩家第一刻的进度奖励还会再加几条。
+            // Recipe sync and the recipe book: `update_recipes`, `recipe_book_settings` and
+            // the initial `recipe_book_add` on join; a new player's first-tick advancement
+            // rewards add a few more.
+            "handleUpdateRecipes",
+            "handleRecipeBookSettings",
+            "handleRecipeBookAdd",
             "handleSelectAdvancementsTab",
             "handleContainerClose",
             "handleContainerContent",
@@ -4039,6 +4047,7 @@ public final class Probe {
         GameType ownGameMode = GameType.CREATIVE;
         boolean canFly = true;
         private boolean commandTreeChecked;
+        private boolean updateRecipesChecked;
         private boolean permissionEventChecked;
         private boolean abilitiesChecked;
         private boolean attributesChecked;
@@ -4567,6 +4576,8 @@ public final class Probe {
             handlers.put("handleLogin", value -> onLogin((ClientboundLoginPacket) value));
             handlers.put("handleRespawn", value -> onRespawn((ClientboundRespawnPacket) value));
             handlers.put("handleCommands", value -> onCommands((ClientboundCommandsPacket) value));
+            handlers.put("handleUpdateRecipes",
+                    value -> onUpdateRecipes((net.minecraft.network.protocol.game.ClientboundUpdateRecipesPacket) value));
             handlers.put("handleEntityEvent", value -> onEntityEvent((ClientboundEntityEventPacket) value));
             handlers.put("handleCommandSuggestions", value -> onSuggestions((ClientboundCommandSuggestionsPacket) value));
             handlers.put("handlePlayerAbilities", value -> onAbilities((ClientboundPlayerAbilitiesPacket) value));
@@ -4686,6 +4697,33 @@ public final class Probe {
                 commandTreeChecked = true;
                 check("commands: the client accepted the command tree", !commands.getRoot().getChildren().isEmpty());
             }
+        }
+
+        /**
+         * 进服后的 {@code update_recipes}：能被官方 codec 解开（走到这里就已经解开了），九个属性集都在，
+         * 切石机表不空，而且石头能切出东西。
+         *
+         * <p>The join's {@code update_recipes}: it decoded with the official codec (reaching here
+         * means it did), all nine property sets are present, the stonecutter list is not empty, and
+         * stone can be cut.
+         */
+        private void onUpdateRecipes(net.minecraft.network.protocol.game.ClientboundUpdateRecipesPacket packet) {
+            if (updateRecipesChecked) {
+                return;
+            }
+            updateRecipesChecked = true;
+            var stonecutter = packet.stonecutterRecipes().entries();
+            check("recipes: update_recipes decoded with the official codec and has stonecutter recipes",
+                    !stonecutter.isEmpty());
+            check("recipes: update_recipes carries the nine property sets", packet.itemSets().size() == 9);
+            check("recipes: the furnace input set accepts raw iron",
+                    packet.itemSets()
+                            .getOrDefault(net.minecraft.world.item.crafting.RecipePropertySet.FURNACE_INPUT,
+                                    net.minecraft.world.item.crafting.RecipePropertySet.EMPTY)
+                            .test(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.RAW_IRON)));
+            check("recipes: the stonecutter can cut stone",
+                    stonecutter.stream().anyMatch(entry -> entry.input().test(
+                            new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STONE))));
         }
 
         private void onEntityEvent(ClientboundEntityEventPacket packet) {
