@@ -47,19 +47,19 @@ pub(crate) fn destination(region: &Region) -> (DimId, TransitTarget) {
     }
 }
 
-/// 玩家的 `EndPortalBlock.entityInside`（调用方已经排除了旁观者和死人）：骑着东西时
+/// 玩家的 `EndPortalBlock.entityInside`（调用方已经排除了旁观者和死人）：骑着东西或者在睡觉时
 /// （`canUsePortal(false)` 为假）什么都不做；在末地没看过片尾就放片尾，否则开始计时。
 ///
 /// A player's `EndPortalBlock.entityInside` (the caller already ruled out
-/// spectators and the dead): nothing while riding (`canUsePortal(false)` is
-/// false); in the end without the credits seen, the credits; otherwise the
+/// spectators and the dead): nothing while riding or sleeping
+/// (`canUsePortal(false)` is false); in the end without the credits seen, the credits; otherwise the
 /// timer.
 pub(crate) fn player_inside(region: &mut Region, id: PlayerId, pos: BlockPos) {
     let in_end = region.dim == DimId::End;
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    if player.won_game || player.riding.vehicle.is_some() {
+    if player.won_game || player.riding.vehicle.is_some() || player.sleep.is_some() {
         return;
     }
     #[cfg(test)]

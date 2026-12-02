@@ -237,6 +237,8 @@ mod player_data_oracle;
 #[cfg(feature = "oracle")]
 mod poi_oracle;
 #[cfg(feature = "oracle")]
+mod portal_oracle;
+#[cfg(feature = "oracle")]
 mod post_process_oracle;
 #[cfg(feature = "oracle")]
 mod predicate_oracle;
@@ -445,6 +447,7 @@ const SLEEP_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/SleepOracle.java
 const DIMENSION_CHANGE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DimensionChangeOracle.java";
 #[cfg(feature = "oracle")]
 const END_PORTAL_SOURCE: &str = "tools/mc-bamboo-vanilla/java/EndPortalOracle.java";
+const PORTAL_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PortalOracle.java";
 const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路径]\n      mc-bamboo-vanilla extract [java 路径]\n      mc-bamboo-vanilla gamerules <java 路径>\n      mc-bamboo-vanilla probe <地址> <端口> [java 路径]
       mc-bamboo-vanilla oracle <java 路径> [--cases N] [--seed S] [--only <方块或类名>] [--pure] [--case I] [--show N] [--show-blocked] [--rule 名字=值] [--weather clear|rain|thunder]
       mc-bamboo-vanilla light <java 路径> [--scenes N] [--seed S] [--scene I] [--detail] [--show N]
@@ -509,6 +512,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla sleep-oracle <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla dimension-change <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla end-portal-oracle <java 路径> [--break-self-test] [--show N]
+      mc-bamboo-vanilla portal-oracle <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla world-dir <目录> <java 路径>
       mc-bamboo-vanilla world-block <目录> <x> <y> <z> <方块名> <java 路径>
       mc-bamboo-vanilla seed-world <目录> [半径]";
@@ -628,6 +632,7 @@ fn run() -> Result<(), String> {
         ["sleep-oracle", java, ref options @ ..] => sleep_oracle_cli(java, options),
         ["dimension-change", java, ref options @ ..] => dimension_change_cli(java, options),
         ["end-portal-oracle", java, ref options @ ..] => end_portal_cli(java, options),
+        ["portal-oracle", java, ref options @ ..] => portal_oracle_cli(java, options),
         ["world-dir", dir, java] => world_dir_cli(dir, java),
         ["world-block", dir, x, y, z, block, java] => world_block_cli(dir, x, y, z, block, java),
         ["chunk-dump", dir, x, z, java] => chunk_dump_cli(dir, x, z, java),
@@ -1383,6 +1388,16 @@ fn end_portal_cli(java: &str, options: &[&str]) -> Result<(), String> {
 
 #[cfg(not(feature = "oracle"))]
 fn end_portal_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
+}
+
+#[cfg(feature = "oracle")]
+fn portal_oracle_cli(java: &str, options: &[&str]) -> Result<(), String> {
+    portal_oracle::run(official_program(java, PORTAL_SOURCE)?, options)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn portal_oracle_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
     Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 

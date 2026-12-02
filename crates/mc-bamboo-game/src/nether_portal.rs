@@ -108,7 +108,10 @@ pub(crate) fn tick_players(region: &mut Region) {
         {
             continue;
         }
-        let can_use = player.riding.vehicle.is_none() && !player.dead && player.health.health > 0.0;
+        let can_use = player.riding.vehicle.is_none()
+            && player.sleep.is_none()
+            && !player.dead
+            && player.health.health > 0.0;
         // `Abilities.invulnerable`：创造和旁观。 / Creative and spectator.
         let invulnerable = matches!(
             player.game_mode,

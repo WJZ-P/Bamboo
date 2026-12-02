@@ -598,13 +598,22 @@ impl Entity {
             if inside_block && !visited.contains(&pos) {
                 visited.push(pos);
                 self.block_inside(state);
-                if state.is(mc_bamboo_data::blocks::NETHER_PORTAL) {
-                    self.enter_portal(crate::portal_travel::PortalKind::Nether, pos);
+                // 先记下来：矿车走到这里时 `kind` 被临时换走了，放回之后再 `setAsInsidePortal`。
+                // `EndPortalBlock.entityInside` 的片尾那一支只给玩家，别的实体一律计时。
+                // Noted for later: a minecart's `kind` is swapped out here and
+                // `setAsInsidePortal` runs once it is back. The credits branch of
+                // `EndPortalBlock.entityInside` is players only.
+                let portal = if state.is(mc_bamboo_data::blocks::NETHER_PORTAL) {
+                    Some(crate::portal_travel::PortalKind::Nether)
                 } else if state.is(mc_bamboo_data::blocks::END_PORTAL) {
-                    // `EndPortalBlock.entityInside`：片尾那一支只给玩家，别的实体一律计时。
-                    // `EndPortalBlock.entityInside`: the credits branch is
-                    // players only; other entities always start the timer.
-                    self.enter_portal(crate::portal_travel::PortalKind::End, pos);
+                    Some(crate::portal_travel::PortalKind::End)
+                } else {
+                    None
+                };
+                if let Some(kind) = portal
+                    && triggers.portal.is_none()
+                {
+                    triggers.portal = Some((kind, pos));
                 }
                 if entity_inside::writes_world(state) {
                     triggers.cells.push((pos, state));
@@ -655,15 +664,15 @@ impl Entity {
     }
 
     /// `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`：`canUsePortal(false)`
-    /// （不是乘客、活着）时 `setAsInsidePortal`。现在只有物品接了 `handlePortal`，别的非生物
-    /// 实体先不计时。
+    /// （不是乘客、活着；扔出的物品恒真）时 `setAsInsidePortal`。没接 `handlePortal` 的种类不计时
+    /// （[`super::EntityKind::portal_delay`]）。
     ///
     /// `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`:
-    /// `setAsInsidePortal` when `canUsePortal(false)` (not a passenger,
-    /// alive). Only items run `handlePortal` so far; other non-mob entities do
-    /// not start the timer.
-    fn enter_portal(&mut self, kind: crate::portal_travel::PortalKind, pos: BlockPos) {
-        if self.vehicle.is_some() || self.removed {
+    /// `setAsInsidePortal` when `canUsePortal(false)` (not a passenger and
+    /// alive; always for thrown items). Kinds without `handlePortal` start no
+    /// timer.
+    pub(crate) fn enter_portal(&mut self, kind: crate::portal_travel::PortalKind, pos: BlockPos) {
+        if !self.kind.portal_ignores_riding() && (self.vehicle.is_some() || self.removed) {
             return;
         }
         let Some(delay) = self.kind.portal_delay() else {
@@ -710,6 +719,11 @@ impl Entity {
 #[derive(Debug, Default)]
 pub(crate) struct InsideTriggers {
     cells: Vec<(BlockPos, BlockState)>,
+    /// 这次碰到的第一格传送门和它的种类（之后的格子在同一刻里不改入口格）。
+    ///
+    /// The first portal cell touched and its kind (later ones do not move
+    /// the entry within the tick).
+    portal: Option<(crate::portal_travel::PortalKind, BlockPos)>,
 }
 
 impl InsideTriggers {
@@ -717,6 +731,9 @@ impl InsideTriggers {
     ///
     /// Send through `ctx`. A minecart calls this after its `kind` is back.
     pub(crate) fn emit(self, me: &mut Entity, ctx: &mut dyn EntityCtx) {
+        if let Some((kind, pos)) = self.portal {
+            me.enter_portal(kind, pos);
+        }
         if self.cells.is_empty() {
             return;
         }
@@ -733,7 +750,10 @@ impl InsideTriggers {
     /// 已经在落地阶段、手里有 `World` 时直接执行。
     ///
     /// Run directly when the caller already holds the `World`.
-    pub(crate) fn apply(self, me: &Entity, world: &mut world::World) {
+    pub(crate) fn apply(self, me: &mut Entity, world: &mut world::World) {
+        if let Some((kind, pos)) = self.portal {
+            me.enter_portal(kind, pos);
+        }
         if self.cells.is_empty() {
             return;
         }

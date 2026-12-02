@@ -745,6 +745,19 @@ pub(crate) fn portal_delay(mob: &Mob) -> crate::portal_travel::DelayKind {
     }
 }
 
+/// 生物的 `canUsePortal(false)`：不是乘客、活着、没在睡觉（`LivingEntity`）；凋灵恒假，嘎枝绑着
+/// 心脏时假。
+///
+/// A mob's `canUsePortal(false)`: not a passenger, alive and not sleeping
+/// (`LivingEntity`); never for the wither, not for a heart-bound creaking.
+fn can_use_portal(me: &Entity, mob: &Mob) -> bool {
+    me.vehicle.is_none()
+        && is_alive(me, mob)
+        && !is_sleeping_for_push(mob)
+        && mob.mob_type != super::MobType::Wither
+        && !(mob.mob_type == super::MobType::Creaking && super::creaking::is_heart_bound(mob))
+}
+
 /// 生物的 `NetherPortalBlock.entityInside`：`canUsePortal(false)` 时 `setAsInsidePortal`。
 ///
 /// A mob's `NetherPortalBlock.entityInside`: `setAsInsidePortal` when
@@ -765,7 +778,7 @@ pub(crate) fn enter_portal(
     kind: crate::portal_travel::PortalKind,
     pos: BlockPos,
 ) {
-    if me.vehicle.is_some() || !is_alive(me, mob) {
+    if !can_use_portal(me, mob) {
         return;
     }
     let delay = portal_delay(mob);
@@ -784,7 +797,7 @@ fn handle_portal(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if crate::portal_travel::PortalState::idle(mob.portal_cooldown, me.portal_process) {
         return;
     }
-    let can_use = me.vehicle.is_none() && is_alive(me, mob);
+    let can_use = can_use_portal(me, mob);
     let delay = portal_delay(mob);
     let entry = crate::portal_travel::PortalState::run(
         &mut mob.portal_cooldown,
