@@ -1,0 +1,19 @@
+# ARM（aarch64）上让 `aes` 0.8 用硬件 AES 指令。不加这个开关时它在 aarch64 上落到软件
+# fixslice 实现；协议的 AES/CFB8 每个字节要做一次完整的分组加密，正版验证的服每个出站
+# 字节都要过它（这台 Apple Silicon 上 1 MiB 约 250 ms → 10 ms）。Linux 和 macOS 上
+# 打开之后由 `cpufeatures` 运行时检测，没有 AES 指令的 CPU 仍走软件实现。x86 本来就
+# 有运行时检测，这一段不影响它。
+#
+# 注意：rustflags 变了，aarch64 上第一次构建会全量重编；设了 RUSTFLAGS 环境变量时
+# Cargo 不读这里，要自己把这个开关加进去。
+#
+# Let `aes` 0.8 use the hardware AES instructions on aarch64; without this
+# cfg it falls back to the software fixslice implementation there. The
+# protocol's AES/CFB8 runs one block encryption per byte, so every outbound
+# byte of an online-mode server goes through it (about 250 ms -> 10 ms per
+# MiB on this Apple Silicon machine). On Linux and macOS the instructions are
+# detected at run time. x86 already detects them at run time and is not
+# affected. Changing rustflags rebuilds everything once on aarch64, and an
+# explicit RUSTFLAGS environment variable makes Cargo ignore this file.
+[target.'cfg(target_arch = "aarch64")']
+rustflags = ["--cfg", "aes_armv8"]
