@@ -4197,3 +4197,218 @@ pub fn replay_respawn_spot(scene: &RespawnSpotScene) -> (Option<([f64; 3], f32, 
         after,
     )
 }
+
+/// 实体过下界传送门逐刻对拍的实体种类。
+///
+/// Entity kind for the tick-by-tick nether portal travel oracle.
+#[cfg(feature = "oracle-samples")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalEntityKind {
+    Item,
+    Pig,
+}
+
+/// 实体过下界传送门对拍里单刻的状态快照。
+///
+/// Per-tick entity snapshot for the nether portal travel oracle.
+#[cfg(feature = "oracle-samples")]
+#[derive(Debug, Clone)]
+pub struct PortalEntityTick {
+    pub tick: usize,
+    pub dim: mc_bamboo_core::DimId,
+    pub pos: [f64; 3],
+    pub vel: [f64; 3],
+    pub yaw: f32,
+    pub cooldown: i32,
+    pub in_portal: bool,
+}
+
+/// 在精确模式多维度 `World` 上跑一个实体（物品或猪）从下界门穿到主世界门（90° 转向出口）的逐刻结果。
+///
+/// Run a single entity (item or pig) through a nether portal from the nether to
+/// the overworld (with a 90° rotated exit) on an exact-mode `World`, returning
+/// its tick-by-tick snapshots.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_entity_portal_travel(kind: PortalEntityKind, ticks: usize) -> Vec<PortalEntityTick> {
+    use mc_bamboo_blocks::{
+        entity::{Entity, JavaRandom, mob::MobType},
+        state::{BlockState, HORIZONTAL_AXIS},
+    };
+    use mc_bamboo_core::{Axis, BlockPos, ChunkPos, DimId, Vec3};
+    use mc_bamboo_data::{blocks, items};
+    use mc_bamboo_protocol::item::ItemStack;
+
+    let (_tx, rx) = inbound::channel();
+    let config = WorldConfig {
+        view_distance: 2,
+        max_players: 20,
+        island_threads: 0,
+        islands: false,
+        chunk_worker_threads: 0,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(config, rx);
+    world.master.host_setup.template_other_dimensions = true;
+    let _ = world
+        .master
+        .global
+        .rules_mut()
+        .assign(mc_bamboo_data::gamerules::SPAWN_MOBS, "false");
+    let _ = world
+        .master
+        .global
+        .rules_mut()
+        .assign(mc_bamboo_data::gamerules::RANDOM_TICK_SPEED, "0");
+
+    // 预加载下界 (-1..=1, -1..=1) 与主世界 (0..=2, -1..=1) 的区块，确保过门当刻落地不等待。
+    // Pre-load the chunks around both portals so landing resolves without delay.
+    let load_chunk = |world: &mut World, dim: DimId, chunk: ChunkPos| {
+        world.force_chunk_in(dim, chunk, true);
+        for _ in 0..32 {
+            if world.islands.island_of_chunk_in(dim, chunk).is_some() {
+                break;
+            }
+            let _ = world.tick_unpaced();
+        }
+    };
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            load_chunk(&mut world, DimId::Nether, ChunkPos::new(cx, cz));
+        }
+    }
+    for cx in 0..=2 {
+        for cz in -1..=1 {
+            load_chunk(&mut world, DimId::Overworld, ChunkPos::new(cx, cz));
+        }
+    }
+
+    // 铺设与 Java 侧完全相同的地板和两座传送门：
+    // 下界：y=63 地狱岩地板，(2, 64..66, 0..1) 沿 Z 轴传送门；
+    // 主世界：y=63 石头地板，(16..17, 64..66, 0) 沿 X 轴传送门（转 90°）。
+    let set = |world: &mut World, dim: DimId, pos: BlockPos, state: BlockState| {
+        if let Some(island) = world.islands.island_of_chunk_in(dim, pos.chunk()) {
+            let region = &mut world.islands.get_mut(island).expect("在表里").region;
+            let (mut level, ticks) = region.block_level();
+            let mut bw = mc_bamboo_blocks::World::new(&mut level, ticks);
+            bw.set_block(pos, state, 18);
+        }
+    };
+    for x in -8..=8 {
+        for z in -8..=8 {
+            set(
+                &mut world,
+                DimId::Nether,
+                BlockPos::new(x, 63, z),
+                BlockState(blocks::NETHERRACK),
+            );
+        }
+    }
+    let nether_portal = BlockState(blocks::NETHER_PORTAL).with(HORIZONTAL_AXIS, Axis::Z);
+    for z in -1..=2 {
+        for y in 63..=67 {
+            let state = if z == -1 || z == 2 || y == 63 || y == 67 {
+                BlockState(blocks::OBSIDIAN)
+            } else {
+                nether_portal
+            };
+            set(&mut world, DimId::Nether, BlockPos::new(2, y, z), state);
+        }
+    }
+    for x in 8..=24 {
+        for z in -8..=8 {
+            set(
+                &mut world,
+                DimId::Overworld,
+                BlockPos::new(x, 63, z),
+                BlockState(blocks::STONE),
+            );
+        }
+    }
+    let overworld_portal = BlockState(blocks::NETHER_PORTAL).with(HORIZONTAL_AXIS, Axis::X);
+    for x in 15..=18 {
+        for y in 63..=67 {
+            let state = if x == 15 || x == 18 || y == 63 || y == 67 {
+                BlockState(blocks::OBSIDIAN)
+            } else {
+                overworld_portal
+            };
+            set(&mut world, DimId::Overworld, BlockPos::new(x, y, 0), state);
+        }
+    }
+
+    // 在下界生成实体并赋相同初值与随机种子。
+    let nether_island = world
+        .islands
+        .island_of_chunk_in(DimId::Nether, ChunkPos::new(0, 0))
+        .expect("下界原点已加载");
+    let uid = {
+        let region = &mut world.islands.get_mut(nether_island).expect("在表里").region;
+        let entity = match kind {
+            PortalEntityKind::Item => {
+                Entity::ground_item(Vec3::new(1.3, 64.5, 0.5), ItemStack::new(items::STONE, 1))
+            }
+            PortalEntityKind::Pig => Entity::by_mob_type(MobType::Pig, Vec3::new(1.1, 64.0, 0.5)),
+        };
+        let uid = {
+            let (mut level, ticks) = region.block_level();
+            let mut bw = mc_bamboo_blocks::World::new(&mut level, ticks);
+            bw.spawn_entity(entity)
+        };
+        region.entities.with_mut(uid, |e| {
+            e.random = JavaRandom::new(12_345);
+            match kind {
+                PortalEntityKind::Item => {
+                    e.position = Vec3::new(1.3, 64.5, 0.5);
+                    e.old_position = e.position;
+                    e.delta = Vec3::new(0.25, 0.0, 0.0);
+                    e.y_rot = 0.0;
+                    if let mc_bamboo_blocks::entity::EntityKind::Item(item) = &mut e.kind {
+                        item.pickup_delay = 0;
+                    }
+                }
+                PortalEntityKind::Pig => {
+                    e.position = Vec3::new(1.1, 64.0, 0.5);
+                    e.old_position = e.position;
+                    e.delta = Vec3::new(0.35, 0.0, 0.0);
+                    e.y_rot = -90.0;
+                    e.on_ground = true;
+                    if let Some(mob) = e.kind.mob_mut() {
+                        mob.y_head_rot = -90.0;
+                        mob.y_head_rot_o = -90.0;
+                        mob.y_body_rot = -90.0;
+                        mob.y_body_rot_o = -90.0;
+                    }
+                }
+            }
+        });
+        uid
+    };
+
+    let mut out = Vec::with_capacity(ticks);
+    for tick in 0..ticks {
+        let _ = world.tick_unpaced();
+        let mut snapshot = None;
+        for isl in world.islands.parked() {
+            if let Some(entity) = isl.region.entities.get(uid) {
+                let cooldown = entity
+                    .kind
+                    .mob()
+                    .map_or(entity.portal_cooldown, |mob| mob.portal_cooldown);
+                snapshot = Some(PortalEntityTick {
+                    tick,
+                    dim: island::dim_of(isl.id),
+                    pos: [entity.position.x, entity.position.y, entity.position.z],
+                    vel: [entity.delta.x, entity.delta.y, entity.delta.z],
+                    yaw: entity.y_rot,
+                    cooldown,
+                    in_portal: entity.portal_process.is_some(),
+                });
+                break;
+            }
+        }
+        if let Some(snap) = snapshot {
+            out.push(snap);
+        }
+    }
+    out
+}

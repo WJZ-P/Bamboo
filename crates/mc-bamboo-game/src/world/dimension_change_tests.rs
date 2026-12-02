@@ -665,18 +665,22 @@ fn portal_blocks_near(region: &Region, center: BlockPos, radius: i32) -> Vec<Blo
 /// portal.
 #[test]
 fn a_player_walks_through_a_nether_portal_and_back() {
+    // 玩家继承 `LivingEntity`，横穿轴（z）由 `resetForwardDirectionOfRelativePortalPosition` 归中到 0.5，
+    // 沿门轴（x = 0.5）保留偏心相对位置。
+    // `Player` inherits `LivingEntity.resetForwardDirectionOfRelativePortalPosition`,
+    // centering `z` at 0.5 while preserving the off-centre `x = 0.5` along the portal.
     assert_eq!(
         walk_through_and_back(None),
-        (true, Vec3::new(0.5, -60.0, 0.25))
+        (true, Vec3::new(0.5, -60.0, 0.5))
     );
     assert_ne!(
         walk_through_and_back(Some(TransitBreak::PortalSkipsSearch)).1,
-        Vec3::new(0.5, -60.0, 0.25),
+        Vec3::new(0.5, -60.0, 0.5),
         "不找现成的门没有被抓到"
     );
     assert_ne!(
         walk_through_and_back(Some(TransitBreak::PortalIgnoresRelative)).1,
-        Vec3::new(0.5, -60.0, 0.25),
+        Vec3::new(0.5, -60.0, 0.5),
         "不用相对位置没有被抓到"
     );
 }
@@ -847,6 +851,7 @@ fn an_indexed_portal_in_an_unloaded_chunk_is_loaded_first() {
                 .expect("主世界宿主")
                 .record_unloaded_poi_for_test(far, &column);
             let trip = super::portal_landing::PortalTrip {
+                from: DimId::Nether,
                 to: DimId::Overworld,
                 target: BlockPos::new(190, -60, 0),
                 entry_axis: mc_bamboo_core::Axis::X,
@@ -1153,6 +1158,455 @@ fn a_ridden_boat_goes_through_an_end_gateway_with_its_player() {
         }
     }
     panic!("载具和玩家没到达出口");
+}
+
+/// 定期存盘（快照）排队写盘的同时就把这一列的传送门记进索引，后续不再变脏直接卸载时，
+/// 即使写盘还没落到磁盘也不会丢门或读到旧盘。
+///
+/// A periodic snapshot records the chunk's portals in the index as soon as it
+/// is queued, so a subsequent unload without further edits never misses the
+/// index or reads stale disk before the write lands.
+#[test]
+fn a_snapshot_save_and_clean_unload_keep_portals_in_the_index() {
+    use mc_bamboo_storage::{chunk_io::ChunkIo, world_dir::WorldDir};
+
+    let tmp = super::tests::D6TempDir::new("portal-snapshot-index");
+    let dir = WorldDir::new(&tmp.0);
+    dir.create_layout().unwrap();
+    let (mut server, _client) = precise_world();
+    server.world.master.world_dir = Some(tmp.0.clone());
+    server
+        .world
+        .master
+        .host
+        .set_io(ChunkIo::open(&dir).unwrap());
+    server.world.master.host.hold_paced_writes(true);
+
+    let chunk = ChunkPos::new(20, 0);
+    server.world.master.host.set_reclaim_delay(0);
+    load_in(&mut server, DimId::Overworld, chunk);
+    let island_id = server
+        .world
+        .islands
+        .island_of_chunk_in(DimId::Overworld, chunk)
+        .expect("区块已加载");
+    let base_x = chunk.x * 16 + 4;
+    let mut expected = Vec::new();
+    {
+        let region = &mut server.world.islands.get_mut(island_id).unwrap().region;
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let portal = mc_bamboo_blocks::state::BlockState(mc_bamboo_data::blocks::NETHER_PORTAL)
+            .with(
+                mc_bamboo_blocks::state::HORIZONTAL_AXIS,
+                mc_bamboo_core::Axis::X,
+            );
+        for dx in 0..2 {
+            for dy in 0..3 {
+                let pos = BlockPos::new(base_x + dx, -60 + dy, 4);
+                world.set_block(pos, portal, 18);
+                expected.push(pos);
+            }
+        }
+    }
+    expected.sort();
+
+    // 触发定期快照存盘（写盘被 hold_paced_writes 拦着，盘上还没有这份数据）。
+    // Trigger a periodic snapshot save (disk writes are held, so the disk does
+    // not have this chunk yet).
+    {
+        let mut islands: Vec<_> = server
+            .world
+            .islands
+            .all_mut()
+            .into_iter()
+            .filter(|island| dim_of(island.id) == DimId::Overworld)
+            .collect();
+        server
+            .world
+            .master
+            .host
+            .save_loaded_dirty(&mut islands, 6000, true);
+    }
+    let mut indexed = server
+        .world
+        .master
+        .host
+        .indexed_portals_for_test(chunk)
+        .expect("快照存盘后传送门已进索引")
+        .to_vec();
+    indexed.sort();
+    assert_eq!(indexed, expected);
+
+    // 不再改动直接卸载。 / Unload without any further modification.
+    server.world.force_chunk_in(DimId::Overworld, chunk, false);
+    for _ in 0..120 {
+        server.tick();
+        if server
+            .world
+            .islands
+            .island_of_chunk_in(DimId::Overworld, chunk)
+            .is_none()
+        {
+            break;
+        }
+    }
+    assert!(
+        server
+            .world
+            .islands
+            .island_of_chunk_in(DimId::Overworld, chunk)
+            .is_none(),
+        "区块已卸载"
+    );
+    let mut after = server
+        .world
+        .master
+        .host
+        .unloaded_portals(Some(&tmp.0), chunk);
+    after.sort();
+    assert_eq!(after, expected);
+}
+
+/// 没有磁盘 IO 时卸载带门的区块，`Event::Returned` 也会立刻把它的传送门记进索引。
+///
+/// Even without disk IO, unloading a chunk with a portal records its portals
+/// in the index immediately on `Event::Returned`.
+#[test]
+fn unloading_a_portal_chunk_without_disk_io_records_it_in_the_index() {
+    let (mut server, _client) = precise_world();
+    let chunk = ChunkPos::new(20, 0);
+    server.world.master.host.set_reclaim_delay(0);
+    load_in(&mut server, DimId::Overworld, chunk);
+    let island_id = server
+        .world
+        .islands
+        .island_of_chunk_in(DimId::Overworld, chunk)
+        .expect("区块已加载");
+    let base_x = chunk.x * 16 + 4;
+    let mut expected = Vec::new();
+    {
+        let region = &mut server.world.islands.get_mut(island_id).unwrap().region;
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let portal = mc_bamboo_blocks::state::BlockState(mc_bamboo_data::blocks::NETHER_PORTAL)
+            .with(
+                mc_bamboo_blocks::state::HORIZONTAL_AXIS,
+                mc_bamboo_core::Axis::X,
+            );
+        for dx in 0..2 {
+            for dy in 0..3 {
+                let pos = BlockPos::new(base_x + dx, -60 + dy, 4);
+                world.set_block(pos, portal, 18);
+                expected.push(pos);
+            }
+        }
+    }
+    expected.sort();
+    server.world.force_chunk_in(DimId::Overworld, chunk, false);
+    for _ in 0..120 {
+        server.tick();
+        if server
+            .world
+            .islands
+            .island_of_chunk_in(DimId::Overworld, chunk)
+            .is_none()
+        {
+            break;
+        }
+    }
+    assert!(
+        server
+            .world
+            .islands
+            .island_of_chunk_in(DimId::Overworld, chunk)
+            .is_none(),
+        "区块已卸载"
+    );
+    let mut indexed = server
+        .world
+        .master
+        .host
+        .indexed_portals_for_test(chunk)
+        .expect("无盘卸载也要进索引")
+        .to_vec();
+    indexed.sort();
+    assert_eq!(indexed, expected);
+}
+
+/// 传送门链接缓存「缓存 = 不缓存」对照测试：在随机多门布局（含单区块独门、多门竞争、
+/// 半径边缘、跨区块门、空段、新点门、拆门、换轴、改边界）下，两种路径的解析结果逐项相同。
+///
+/// Equivalence test for the portal link cache: across random portal layouts
+/// (isolated single-chunk portals, competing portals, radius-edge portals,
+/// chunk-straddling portals, empty sections, plus lighting, breaking, axis
+/// flips, and border shrinks), cached and uncached resolutions match
+/// item-for-item.
+#[test]
+fn portal_link_cache_matches_uncached_on_random_layouts() {
+    use mc_bamboo_blocks::{
+        entity::JavaRandom,
+        state::{BlockState, HORIZONTAL_AXIS},
+    };
+    use mc_bamboo_core::Axis;
+
+    let place_portal =
+        |server: &mut Harness, dim: DimId, base: BlockPos, axis: Axis, width: i32, height: i32| {
+            let portal = BlockState(blocks::NETHER_PORTAL).with(HORIZONTAL_AXIS, axis);
+            let obsidian = BlockState(blocks::OBSIDIAN);
+            for along in -1..=width {
+                for up in -1..=height {
+                    let pos = match axis {
+                        Axis::X => base.offset(along, up, 0),
+                        _ => base.offset(0, up, along),
+                    };
+                    let state = if along == -1 || along == width || up == -1 || up == height {
+                        obsidian
+                    } else {
+                        portal
+                    };
+                    let Some(island) = server.world.islands.island_of_chunk_in(dim, pos.chunk())
+                    else {
+                        continue;
+                    };
+                    let region = &mut server.world.islands.get_mut(island).unwrap().region;
+                    let (mut level, ticks) = region.block_level();
+                    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                    world.set_block(pos, state, 18);
+                }
+            }
+        };
+
+    let clear_portal =
+        |server: &mut Harness, dim: DimId, base: BlockPos, axis: Axis, width: i32, height: i32| {
+            let air = BlockState(blocks::AIR);
+            for along in 0..width {
+                for up in 0..height {
+                    let pos = match axis {
+                        Axis::X => base.offset(along, up, 0),
+                        _ => base.offset(0, up, along),
+                    };
+                    let Some(island) = server.world.islands.island_of_chunk_in(dim, pos.chunk())
+                    else {
+                        continue;
+                    };
+                    let region = &mut server.world.islands.get_mut(island).unwrap().region;
+                    let (mut level, ticks) = region.block_level();
+                    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                    world.set_block(pos, air, 18);
+                }
+            }
+        };
+
+    let mut random = JavaRandom::new(0x5EED_CAFE_1234);
+
+    for &(from, to, min_y, radius) in &[
+        (DimId::Overworld, DimId::Nether, 4, 16),
+        (DimId::Nether, DimId::Overworld, -60, 128),
+    ] {
+        let (mut server, client) = precise_world();
+        // 预先加载一片区域，确保所有查询都能当场解析（不返回 Wait）。
+        let chunk_span = if to == DimId::Nether { 4 } else { 10 };
+        for cx in -chunk_span..=chunk_span {
+            for cz in -chunk_span..=chunk_span {
+                load_in(&mut server, to, ChunkPos::new(cx, cz));
+            }
+        }
+        // 在随机位置放 6 座传送门（包括跨区块的、不同大小和轴向的）。
+        let mut placed = Vec::new();
+        for index in 0..6 {
+            let (bx, bz) = if index == 0 {
+                // 刻意放一座跨区块边界的门（x=15..17）。
+                (15, 4)
+            } else if index == 1 {
+                // 刻意放一座孤立单区块门，覆盖 Unique 快路径。
+                (-40, -40)
+            } else {
+                let bound = if to == DimId::Nether { 48 } else { 120 };
+                (
+                    random.next_int_bounded(bound * 2) - bound,
+                    random.next_int_bounded(bound * 2) - bound,
+                )
+            };
+            let by = min_y + 4 + random.next_int_bounded(16);
+            let axis = if random.next_boolean() {
+                Axis::X
+            } else {
+                Axis::Z
+            };
+            let width = 2 + random.next_int_bounded(2);
+            let height = 3 + random.next_int_bounded(2);
+            let base = BlockPos::new(bx, by, bz);
+            place_portal(&mut server, to, base, axis, width, height);
+            placed.push((base, axis, width, height));
+        }
+
+        let check_queries = |server: &mut Harness, random: &mut JavaRandom, count: usize| {
+            for i in 0..count {
+                // 前几个专门瞄准孤立门 (-40,-40) 附近，确保命中 Unique；其余随机分布。
+                let (tx, ty, tz) = if i < 16 {
+                    (
+                        -40 + random.next_int_bounded(7) - 3,
+                        min_y + 4 + random.next_int_bounded(12),
+                        -40 + random.next_int_bounded(7) - 3,
+                    )
+                } else {
+                    let span = radius.min(48);
+                    (
+                        random.next_int_bounded(span * 2) - span,
+                        min_y + 4 + random.next_int_bounded(20),
+                        random.next_int_bounded(span * 2) - span,
+                    )
+                };
+                let entry_axis = if random.next_boolean() {
+                    Axis::X
+                } else {
+                    Axis::Z
+                };
+                let relative = Vec3::new(
+                    random.next_double(),
+                    random.next_double(),
+                    random.next_double() - 0.5,
+                );
+                let trip = super::portal_landing::PortalTrip {
+                    from,
+                    to,
+                    target: BlockPos::new(tx, ty, tz),
+                    entry_axis,
+                    relative,
+                    dimensions: (0.6, 1.8),
+                    // 旁观者不自动建新门，便于同一状态下逐项对照缓存与不缓存。
+                    spectator: true,
+                };
+                let cached = server.world.resolve_nether_portal_with_cache(trip, true);
+                let uncached = server.world.resolve_nether_portal_with_cache(trip, false);
+                assert_eq!(
+                    cached, uncached,
+                    "dim={to:?} query#{i} target={:?} 缓存与不缓存不一致",
+                    trip.target
+                );
+            }
+        };
+
+        // 1) 初始随机布局（第一遍建缓存，第二遍大量命中）。
+        check_queries(&mut server, &mut random, 120);
+        assert!(
+            server.world.master.portal_links.len_for(to) > 0,
+            "链接缓存应当已有条目"
+        );
+
+        // 2) 中途在 (-38, min_y+6, -40) 点一座更近的门，缓存必须失效并改选新门。
+        let newer = BlockPos::new(-38, min_y + 6, -40);
+        place_portal(&mut server, to, newer, Axis::Z, 2, 3);
+        check_queries(&mut server, &mut random, 80);
+
+        // 3) 拆掉那座新门，再把旧门换轴（X <-> Z），缓存必须再次失效。
+        clear_portal(&mut server, to, newer, Axis::Z, 2, 3);
+        let (base, axis, w, h) = placed[1];
+        let flipped = if axis == Axis::X { Axis::Z } else { Axis::X };
+        clear_portal(&mut server, to, base, axis, w, h);
+        place_portal(&mut server, to, base, flipped, w, h);
+        check_queries(&mut server, &mut random, 80);
+
+        // 4) 缩小世界边界把外侧的门排除，缓存必须因边界变化而失效。
+        run(&mut server, &client, "worldborder set 40");
+        server.tick();
+        check_queries(&mut server, &mut random, 80);
+    }
+}
+
+/// 刷怪塔式反复过门的微基准（`--ignored --nocapture` 在 release 下量缓存前后对比）。
+///
+/// Mob-farm repeated portal resolution microbenchmark (run in release with
+/// `--ignored --nocapture` to compare cached vs uncached cost).
+#[test]
+#[ignore]
+fn bench_portal_link_cache_mob_farm() {
+    use std::time::Instant;
+
+    use mc_bamboo_blocks::state::{BlockState, HORIZONTAL_AXIS};
+    use mc_bamboo_core::Axis;
+
+    const ITERS: usize = 20_000;
+
+    for &(label, from, to, min_y) in &[
+        (
+            "Overworld->Nether (r=16)",
+            DimId::Overworld,
+            DimId::Nether,
+            4,
+        ),
+        (
+            "Nether->Overworld (r=128)",
+            DimId::Nether,
+            DimId::Overworld,
+            -60,
+        ),
+    ] {
+        let (mut server, _client) = precise_world();
+        let span = if to == DimId::Nether { 3 } else { 10 };
+        for cx in -span..=span {
+            for cz in -span..=span {
+                load_in(&mut server, to, ChunkPos::new(cx, cz));
+            }
+        }
+        // 在 (0, min_y+4, 0) 建一座 2x3 出口门。
+        let portal = BlockState(blocks::NETHER_PORTAL).with(HORIZONTAL_AXIS, Axis::X);
+        let obsidian = BlockState(blocks::OBSIDIAN);
+        for dx in -1..=2 {
+            for dy in -1..=3 {
+                let pos = BlockPos::new(dx, min_y + 4 + dy, 0);
+                let state = if dx == -1 || dx == 2 || dy == -1 || dy == 3 {
+                    obsidian
+                } else {
+                    portal
+                };
+                let island = server
+                    .world
+                    .islands
+                    .island_of_chunk_in(to, pos.chunk())
+                    .unwrap();
+                let region = &mut server.world.islands.get_mut(island).unwrap().region;
+                let (mut level, ticks) = region.block_level();
+                let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                world.set_block(pos, state, 18);
+            }
+        }
+        let trip = super::portal_landing::PortalTrip {
+            from,
+            to,
+            target: BlockPos::new(1, min_y + 4, 0),
+            entry_axis: Axis::X,
+            relative: Vec3::new(0.5, 0.0, 0.0),
+            dimensions: (0.6, 1.8),
+            spectator: false,
+        };
+        // 预热。
+        let expected = server.world.resolve_nether_portal_with_cache(trip, true);
+        assert!(matches!(
+            expected,
+            super::portal_landing::PortalExit::Ready { .. }
+        ));
+
+        let t0 = Instant::now();
+        for _ in 0..ITERS {
+            let got = server.world.resolve_nether_portal_with_cache(trip, false);
+            assert_eq!(got, expected);
+        }
+        let uncached_ns = t0.elapsed().as_nanos() as f64 / ITERS as f64;
+
+        let t1 = Instant::now();
+        for _ in 0..ITERS {
+            let got = server.world.resolve_nether_portal_with_cache(trip, true);
+            assert_eq!(got, expected);
+        }
+        let cached_ns = t1.elapsed().as_nanos() as f64 / ITERS as f64;
+
+        eprintln!(
+            "[portal-cache-bench] {label}: uncached={uncached_ns:.1} ns/op, cached={cached_ns:.1} ns/op, speedup={:.2}x",
+            uncached_ns / cached_ns
+        );
+    }
 }
 
 /// 入口和出口下界门轴不同（转角 90°）时，到达后的速度也跟着转 90°（`Relative.DELTA` 含
