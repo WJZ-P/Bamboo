@@ -9,7 +9,7 @@ use std::{
 };
 
 use mc_bamboo_blocks::LevelRandom;
-use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand};
+use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, Vec3};
 use mc_bamboo_data::{blocks, packets::play::clientbound};
 use mc_bamboo_protocol::{
     codec::Reader,

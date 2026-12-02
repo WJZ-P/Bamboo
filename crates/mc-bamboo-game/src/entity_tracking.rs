@@ -24,6 +24,7 @@ use mc_bamboo_data::{entity_types, is_client_syncable_attribute};
 use mc_bamboo_protocol::{
     frame::packet_body,
     item::ItemStack,
+    packet::ClientboundPacket,
     packet::play::{
         AddEntity, AttributeModifier, AttributeOperation, AttributeSnapshot, BundleDelimiter,
         ENTITY_FLAG_INVISIBLE_BIT, EntityData, EntityPositionSync, MoveEntityPos, MoveEntityPosRot,
@@ -34,9 +35,8 @@ use mc_bamboo_protocol::{
 use uuid::Uuid;
 
 use crate::{
-    chunk_tracking::ChunkObservers,
     inbound::PlayerId,
-    links::{Links, encode_frames},
+    links::{Links, append_frames, encode_frames},
     player::Player,
     region::Region,
 };
@@ -57,10 +57,89 @@ const BLOCKS_PER_CHUNK: i32 = 16;
 /// Last synced state for `update_attributes` (id, base, modifiers, dirty generation).
 type AttributeState = (i32, f64, Vec<(String, f64, i32)>, u64);
 
+/// 同步包写到哪：对拍要一条条「ID + 包体」，线上直接接成带帧长的字节。
+///
+/// Where sync packets go: the oracle wants "id + body" items, the live path
+/// appends length-prefixed frames directly.
+trait PacketOut {
+    fn put<P: ClientboundPacket>(&mut self, packet: &P);
+}
+
+impl PacketOut for Vec<Vec<u8>> {
+    fn put<P: ClientboundPacket>(&mut self, packet: &P) {
+        self.push(packet_body(packet));
+    }
+}
+
+/// 线上：帧直接接在缓冲后面，不为每个包另外分配。
+///
+/// Live path: frames are appended to the buffer without a per-packet allocation.
+struct Framed<'b>(&'b mut Vec<u8>);
+
+impl PacketOut for Framed<'_> {
+    fn put<P: ClientboundPacket>(&mut self, packet: &P) {
+        append_frames(self.0, packet);
+    }
+}
+
+/// 属性修饰符的运算方式换成协议里的枚举。
+fn attribute_operation(
+    operation: mc_bamboo_blocks::entity::mob::attributes::Operation,
+) -> AttributeOperation {
+    use mc_bamboo_blocks::entity::mob::attributes::Operation;
+    match operation {
+        Operation::AddValue => AttributeOperation::AddValue,
+        Operation::AddMultipliedBase => AttributeOperation::AddMultipliedBase,
+        Operation::AddMultipliedTotal => AttributeOperation::AddMultipliedTotal,
+    }
+}
+
+/// 属性修饰符的运算方式在 [`AttributeState`] 里记成的数字。
+fn operation_code(operation: mc_bamboo_blocks::entity::mob::attributes::Operation) -> i32 {
+    use mc_bamboo_blocks::entity::mob::attributes::Operation;
+    match operation {
+        Operation::AddValue => 0,
+        Operation::AddMultipliedBase => 1,
+        Operation::AddMultipliedTotal => 2,
+    }
+}
+
+/// 一条属性和上次发过的状态逐项相等（和把它抄成 [`AttributeState`] 再比 `==` 一样）。
+///
+/// One attribute equals its last synced state item by item (the same as
+/// copying it into an [`AttributeState`] and comparing with `==`).
+fn attribute_unchanged(
+    entry: &mc_bamboo_blocks::entity::mob::attributes::Attribute,
+    previous: &AttributeState,
+) -> bool {
+    previous.0 == entry.id
+        && previous.1 == entry.base
+        && previous.3 == entry.sync_version
+        && previous.2.len() == entry.modifiers.len()
+        && previous
+            .2
+            .iter()
+            .zip(&entry.modifiers)
+            .all(|((id, amount, operation), modifier)| {
+                *id == modifier.id
+                    && *amount == modifier.amount
+                    && *operation == operation_code(modifier.operation)
+            })
+}
+
 /// 一个世界里全部被跟踪的实体。
 #[derive(Debug, Default)]
 pub struct EntityTracking {
     tracked: BTreeMap<i32, TrackedEntity>,
+    /// 拼一个实体这一刻同步帧的缓冲，每刻复用。
+    ///
+    /// The buffer one entity's sync frames are built in, reused every tick.
+    frames: Vec<u8>,
+    /// 上一刻配对时每名玩家的样子，按 `PlayerId` 升序。见 [`changed_viewers`]。
+    ///
+    /// How each player looked at last tick's pairing, ascending by `PlayerId`.
+    /// See [`changed_viewers`].
+    viewer_keys: Vec<(PlayerId, ViewerKey)>,
 }
 
 impl EntityTracking {
@@ -79,6 +158,9 @@ impl EntityTracking {
         players: &BTreeSet<PlayerId>,
     ) -> Self {
         let mut out = Self::default();
+        // 两边的玩家都变了：下一刻每个实体都和每名玩家重新判定一遍。
+        // Both sides' players changed: next tick every pair is judged afresh.
+        self.viewer_keys.clear();
         // 只扫键、挑出要走的再逐个取出，不重建整张表（配对只有玩家附近的实体，和岛的
         // 大小无关）。
         // Scan keys and take out the moving entries instead of rebuilding the
@@ -112,6 +194,10 @@ impl EntityTracking {
     ///
     /// Island merge: network ids are world-unique, so nothing collides.
     pub(crate) fn absorb(&mut self, other: Self) {
+        // 并进来的实体还没和这边的玩家判定过：下一刻全部重新判定。
+        // Absorbed entities were never judged against this side's players:
+        // judge every pair afresh next tick.
+        self.viewer_keys.clear();
         for (id, entry) in other.tracked {
             let previous = self.tracked.insert(id, entry);
             debug_assert!(previous.is_none(), "实体 {id} 在两个岛上都有配对");
@@ -258,12 +344,13 @@ pub struct TrackedEntity {
     ///
     /// The passenger list last sent, vanilla `ServerEntity.lastPassengers`.
     last_passengers: Vec<i32>,
-    /// 上次发出去的引信，TNT 每 tick 都变。
-    last_fuse: i32,
-    /// 上次发出去的物品堆。空堆是默认值，不单独发。
+    /// 上次判定配对时实体的位置（x、z 的位）和区块；`None` 是还没判定过。和这一刻相同、
+    /// 玩家也没变时，配对的结果不会变，不用再判。
     ///
-    /// The item stack last sent. An empty stack is the default and is not sent on its own.
-    last_stack: ItemStack,
+    /// Where the entity was (x, z bits and chunk) when pairing was last judged;
+    /// `None` before the first time. When it is unchanged and so are the
+    /// players, the pairing cannot change and is not judged again.
+    paired_at: Option<(u64, u64, ChunkPos)>,
     /// 看得见这个实体的玩家。它们的客户端里有这个实体。
     seen_by: BTreeSet<PlayerId>,
 }
@@ -300,13 +387,8 @@ impl TrackedEntity {
             ticks_since_step: -1,
             tick_count: 0,
             was_on_ground: snapshot.on_ground,
-            last_passengers: snapshot.passengers.clone(),
-            last_fuse: snapshot.data.fuse().unwrap_or(0),
-            last_stack: snapshot
-                .data
-                .stack()
-                .cloned()
-                .unwrap_or_else(ItemStack::empty),
+            last_passengers: snapshot.passengers.to_vec(),
+            paired_at: None,
             seen_by: BTreeSet::new(),
         }
     }
@@ -325,7 +407,7 @@ impl TrackedEntity {
     /// order. Each item is one packet's "id + body" bytes, without the frame
     /// length prefix or the bundle delimiters. Without a vehicle index; see
     /// [`Self::pairing_packets_in`] for a passenger's `set_passengers`.
-    pub fn pairing_packets(&self, snapshot: &Snapshot) -> Vec<Vec<u8>> {
+    pub fn pairing_packets(&self, snapshot: &Snapshot<'_>) -> Vec<Vec<u8>> {
         self.pairing_packets_in(snapshot, &PassengerIndex::default())
     }
 
@@ -334,8 +416,31 @@ impl TrackedEntity {
     ///
     /// Like [`Self::pairing_packets`], but with this tick's whole-table index for
     /// vanilla's trailing `set_passengers(vehicle)` when this entity is a passenger.
-    pub fn pairing_packets_in(&self, snapshot: &Snapshot, index: &PassengerIndex) -> Vec<Vec<u8>> {
-        let mut out = vec![packet_body(&AddEntity {
+    pub fn pairing_packets_in(
+        &self,
+        snapshot: &Snapshot<'_>,
+        index: &PassengerIndex,
+    ) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let vehicle = snapshot
+            .vehicle
+            .and_then(|vehicle| index.list(vehicle).map(|list| (vehicle, list)));
+        self.pairing_into(snapshot, vehicle, &mut out);
+        out
+    }
+
+    /// 配对包写进 `out`。`vehicle` 是自己骑着的载具和它那一侧的完整乘客名单（载具不在
+    /// 表里时是 `None`）。
+    ///
+    /// Write the pairing packets into `out`. `vehicle` is the ridden vehicle with
+    /// its complete passenger list (`None` when the vehicle is not in the table).
+    fn pairing_into<O: PacketOut>(
+        &self,
+        snapshot: &Snapshot<'_>,
+        vehicle: Option<(i32, &[i32])>,
+        out: &mut O,
+    ) {
+        out.put(&AddEntity {
             entity_id: snapshot.id,
             uuid: snapshot
                 .data
@@ -348,7 +453,7 @@ impl TrackedEntity {
             yaw: self.last_yaw,
             head_yaw: self.last_head,
             data: snapshot.add_data(),
-        })];
+        });
         // 官方 `trackedDataValues` 为空（全默认值）时不发 `set_entity_data`；其它旧类型保留现有空表包行为。
         // Vanilla skips empty metadata in `sendPairingData`; keep existing empty-packet behaviour for legacy kinds.
         if !matches!(
@@ -359,10 +464,10 @@ impl TrackedEntity {
                 | KindData::ItemFrame(_)
         ) || !self.last_data.is_empty()
         {
-            out.push(packet_body(&SetEntityData {
+            out.put(&SetEntityData {
                 entity_id: snapshot.id,
                 items: &self.last_data,
-            }));
+            });
         }
         // `LivingEntity` 的可同步属性，属性表里哪些是同步的由数据层给出。
         // 官方 `AttributeSnapshot` 带 `getModifiers()` 的全部修饰符，临时的（效果、装备、
@@ -382,17 +487,7 @@ impl TrackedEntity {
                         .map(|modifier| AttributeModifier {
                             id: &modifier.id,
                             amount: modifier.amount,
-                            operation: match modifier.operation {
-                                mc_bamboo_blocks::entity::mob::attributes::Operation::AddValue => {
-                                    AttributeOperation::AddValue
-                                }
-                                mc_bamboo_blocks::entity::mob::attributes::Operation::AddMultipliedBase => {
-                                    AttributeOperation::AddMultipliedBase
-                                }
-                                mc_bamboo_blocks::entity::mob::attributes::Operation::AddMultipliedTotal => {
-                                    AttributeOperation::AddMultipliedTotal
-                                }
-                            },
+                            operation: attribute_operation(modifier.operation),
                         })
                         .collect(),
                 );
@@ -408,10 +503,10 @@ impl TrackedEntity {
                 })
                 .collect();
             if !attributes.is_empty() {
-                out.push(packet_body(&UpdateAttributes {
+                out.put(&UpdateAttributes {
                     entity_id: snapshot.id,
                     attributes: &attributes,
-                }));
+                });
             }
             // `sendPairingData`：非空的装备槽一个 `set_equipment`。
             let slots: Vec<_> = mob
@@ -422,35 +517,30 @@ impl TrackedEntity {
             if let Some(packet) =
                 mc_bamboo_protocol::packet::play::SetEquipment::new(snapshot.id, &slots)
             {
-                out.push(packet_body(&packet));
+                out.put(&packet);
             }
             // `sendPairingData`：拴着就发 `set_entity_link`，客户端才画得出绳子。
             if let Some(holder) = mob.leash_holder {
-                out.push(packet_body(
-                    &mc_bamboo_protocol::packet::play::SetEntityLink {
-                        source_id: snapshot.id,
-                        dest_id: holder,
-                    },
-                ));
+                out.put(&mc_bamboo_protocol::packet::play::SetEntityLink {
+                    source_id: snapshot.id,
+                    dest_id: holder,
+                });
             }
         }
         // 官方 `sendPairingData` 最后两句：自己有乘客就发自己的名单，自己在骑就发
         // 载具的名单（乘客那一侧客户端才知道自己挂在谁身上）。
         if !snapshot.passengers.is_empty() {
-            out.push(packet_body(&SetPassengers {
+            out.put(&SetPassengers {
                 vehicle: snapshot.id,
-                passengers: &snapshot.passengers,
-            }));
+                passengers: snapshot.passengers,
+            });
         }
-        if let Some(vehicle) = snapshot.vehicle
-            && let Some(list) = index.list(vehicle)
-        {
-            out.push(packet_body(&SetPassengers {
+        if let Some((vehicle, list)) = vehicle {
+            out.put(&SetPassengers {
                 vehicle,
                 passengers: list,
-            }));
+            });
         }
-        out
     }
 
     /// 官方 `ServerEntity.sendChanges` 这一刻的全部包，按发出顺序。
@@ -462,19 +552,36 @@ impl TrackedEntity {
     /// `sync_velocity` is `Entity.syncVelocity` (`hurtMarked`).
     pub fn step(
         &mut self,
-        snapshot: &Snapshot,
+        snapshot: &Snapshot<'_>,
         needs_sync: bool,
         sync_velocity: bool,
     ) -> Vec<Vec<u8>> {
         let mut packets = Vec::new();
+        self.step_into(snapshot, needs_sync, sync_velocity, &mut packets);
+        packets
+    }
+
+    /// [`Self::step`] 的本体，包写进 `out`。
+    ///
+    /// The body of [`Self::step`], writing the packets into `out`.
+    fn step_into<O: PacketOut>(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        needs_sync: bool,
+        sync_velocity: bool,
+        out: &mut O,
+    ) {
+        // 这一刻的非默认元数据，一刻只算一遍；大多数刻和上一刻相同，直接丢掉。
+        // This tick's non-default metadata, computed once; on most ticks it
+        // equals the last one and is simply dropped.
+        let data = snapshot.data.pairing_values();
         // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 每 10 刻（含第 0 刻）先发一次
         // 脏元数据（`sendDirtyEntityData`），再进入移动/朝向判定分支。
         // Vanilla `ServerEntity.sendChanges`: for `ItemFrame`, every 10 ticks (including tick 0)
         // flush dirty entity data before the movement/rotation branch.
         if matches!(snapshot.data, KindData::ItemFrame(_)) && self.tick_count % 10 == 0 {
-            let data = snapshot.data.pairing_values();
             let mut items = if data != self.last_data {
-                self.dirty_items(snapshot)
+                self.dirty_items(snapshot, &data)
             } else {
                 Vec::new()
             };
@@ -487,12 +594,12 @@ impl TrackedEntity {
                 }
             }
             items.sort_by_key(EntityData::index);
-            self.last_data = data;
+            self.last_data.clone_from(&data);
             if !items.is_empty() {
-                packets.push(packet_body(&SetEntityData {
+                out.put(&SetEntityData {
                     entity_id: snapshot.id,
                     items: &items,
-                }));
+                });
             }
         }
         // `SteppedInterpolationTracker.updateTracking` 每刻都加一，`getPositionPath`
@@ -510,13 +617,11 @@ impl TrackedEntity {
             self.tick_count = self.tick_count / period * period + period;
         }
         let due = interval.is_some_and(|period| self.tick_count % period == 0);
-        let data = snapshot.data.pairing_values();
         // 官方 `ServerEntity.sendChanges` 只要 `entityData.isDirty()` 为真就会发，
         // 含构造阶段记进 `pending_dirty` 的初始脏项（例如 `updateInterval = Integer.MAX_VALUE` 的画和展示框）。
         // Vanilla `ServerEntity.sendChanges` triggers whenever `entityData.isDirty()`,
         // including constructor-time `pending_dirty` items (e.g. paintings/frames with max interval).
         let dirty = data != self.last_data || !self.pending_dirty.is_empty();
-        let mut head_packet = None;
         if needs_sync || due || dirty {
             let yaw = pack_degrees(snapshot.yaw);
             let pitch = snapshot.data.mob_x_rot().map_or(0, pack_degrees);
@@ -531,14 +636,14 @@ impl TrackedEntity {
                 let diff = snapshot.delta.distance_to_sqr(self.last_movement);
                 if diff > MOTION_TOLERANCE || (diff > 0.0 && snapshot.delta.length_sqr() == 0.0) {
                     self.last_movement = snapshot.delta;
-                    packets.push(packet_body(&SetEntityMotion {
+                    out.put(&SetEntityMotion {
                         entity_id: snapshot.id,
                         movement: snapshot.delta,
-                    }));
+                    });
                 }
             }
             if let Some(movement) = movement {
-                packets.push(self.movement_body(snapshot, movement, yaw, pitch));
+                self.put_movement(snapshot, movement, yaw, pitch, out);
                 if movement.has_position() {
                     self.base = snapshot.position;
                 }
@@ -550,7 +655,7 @@ impl TrackedEntity {
             // `sendDirtyEntityData` 排在移动包后面；没有移动包时也照样发。
             // `sendDirtyEntityData` follows the movement packet, or stands alone.
             let mut items = if dirty {
-                self.dirty_items(snapshot)
+                self.dirty_items(snapshot, &data)
             } else {
                 Vec::new()
             };
@@ -567,13 +672,13 @@ impl TrackedEntity {
             items.sort_by_key(EntityData::index);
             self.last_data = data;
             if !items.is_empty() {
-                packets.push(packet_body(&SetEntityData {
+                out.put(&SetEntityData {
                     entity_id: snapshot.id,
                     items: &items,
-                }));
+                });
             }
             // `sendDirtyEntityData` 里紧接着发 `update_attributes`。
-            packets.extend(self.attribute_packets(snapshot));
+            self.put_attributes(snapshot, out);
             // 官方每个周期都 `interpolationTracker.clear()`，把攒下的刻数清零。
             self.ticks_since_step = 0;
         }
@@ -582,13 +687,10 @@ impl TrackedEntity {
         let head = snapshot.data.mob_head_rot().map_or(0, pack_degrees);
         if (needs_sync || due || dirty) && head != self.last_head {
             self.last_head = head;
-            head_packet = Some(packet_body(&RotateHead {
+            out.put(&RotateHead {
                 entity_id: snapshot.id,
                 head_yaw: head,
-            }));
-        }
-        if let Some(packet) = head_packet {
-            packets.push(packet);
+            });
         }
         self.tick_count += 1;
         if sync_velocity {
@@ -597,12 +699,11 @@ impl TrackedEntity {
             if !snapshot.data.is_projectile() {
                 self.last_movement = snapshot.delta;
             }
-            packets.push(packet_body(&SetEntityMotion {
+            out.put(&SetEntityMotion {
                 entity_id: snapshot.id,
                 movement: snapshot.delta,
-            }));
+            });
         }
-        packets
     }
 
     /// 只发变了的元数据；`last_data` 是上一刻发出去的非默认值。
@@ -613,8 +714,7 @@ impl TrackedEntity {
     /// sends the default value when an item goes from non-default back to
     /// default (e.g. a baby growing up sends `false` at index 16), so this is
     /// an index-based union diff rather than a diff of non-default lists.
-    fn dirty_items(&self, snapshot: &Snapshot) -> Vec<EntityData> {
-        let current = snapshot.data.pairing_values();
+    fn dirty_items(&self, snapshot: &Snapshot<'_>, current: &[EntityData]) -> Vec<EntityData> {
         let mut indices: Vec<u8> = current
             .iter()
             .chain(&self.last_data)
@@ -684,35 +784,36 @@ impl TrackedEntity {
         out
     }
 
-    /// 把选中的移动包写成「ID + 包体」字节。
-    fn movement_body(
-        &mut self,
-        snapshot: &Snapshot,
+    /// 把选中的移动包写进 `out`。
+    fn put_movement<O: PacketOut>(
+        &self,
+        snapshot: &Snapshot<'_>,
         movement: Movement,
         yaw: u8,
         pitch: u8,
-    ) -> Vec<u8> {
+        out: &mut O,
+    ) {
         match movement {
-            Movement::Sync => packet_body(&EntityPositionSync {
+            Movement::Sync => out.put(&EntityPositionSync {
                 entity_id: snapshot.id,
                 path: self.position_path(snapshot.position),
                 yaw: snapshot.yaw,
                 pitch: snapshot.data.mob_x_rot().unwrap_or(0.0),
                 on_ground: snapshot.on_ground,
             }),
-            Movement::Position(delta) => packet_body(&MoveEntityPos {
+            Movement::Position(delta) => out.put(&MoveEntityPos {
                 entity_id: snapshot.id,
                 delta: self.vec_delta(delta),
                 on_ground: snapshot.on_ground,
             }),
-            Movement::PositionRotation(delta) => packet_body(&MoveEntityPosRot {
+            Movement::PositionRotation(delta) => out.put(&MoveEntityPosRot {
                 entity_id: snapshot.id,
                 delta: self.vec_delta(delta),
                 yaw,
                 pitch,
                 on_ground: snapshot.on_ground,
             }),
-            Movement::Rotation => packet_body(&MoveEntityRot {
+            Movement::Rotation => out.put(&MoveEntityRot {
                 entity_id: snapshot.id,
                 yaw,
                 pitch,
@@ -721,36 +822,49 @@ impl TrackedEntity {
         }
     }
 
-    /// `SteppedInterpolationTracker` 的一步：`ticks` 是攒下来的刻数。
-    /// 没有攒够一步时是 `Linear`（stepCount 0）。
     /// `sendDirtyEntityData` 里的 `getAttributesToSync`：把变了的可同步属性
-    /// 合成一个 `update_attributes` 包。
-    fn attribute_packets(&mut self, snapshot: &Snapshot) -> Vec<Vec<u8>> {
+    /// 合成一个 `update_attributes` 包。属性和上次发过的一样时（绝大多数周期）
+    /// 原地比完就走，不抄修饰符。
+    ///
+    /// `getAttributesToSync` inside `sendDirtyEntityData`: changed syncable
+    /// attributes go out in one `update_attributes`. When nothing changed
+    /// (almost every cycle) the comparison runs in place without copying.
+    fn put_attributes<O: PacketOut>(&mut self, snapshot: &Snapshot<'_>, out: &mut O) {
         let KindData::Mob(mob) = &snapshot.data else {
-            return Vec::new();
+            return;
         };
-        let mut current = Vec::new();
-        for entry in &mob.attributes.entries {
-            if !entry.instantiated || !is_client_syncable_attribute(entry.id) {
-                continue;
-            }
-            let modifiers = entry
-                .modifiers
+        let syncable = || {
+            mob.attributes
+                .entries
                 .iter()
-                .map(|modifier| {
-                    let operation = match modifier.operation {
-                        mc_bamboo_blocks::entity::mob::attributes::Operation::AddValue => 0,
-                        mc_bamboo_blocks::entity::mob::attributes::Operation::AddMultipliedBase => 1,
-                        mc_bamboo_blocks::entity::mob::attributes::Operation::AddMultipliedTotal => 2,
-                    };
-                    (modifier.id.clone(), modifier.amount, operation)
-                })
-                .collect();
-            current.push((entry.id, entry.base, modifiers, entry.sync_version));
+                .filter(|entry| entry.instantiated && is_client_syncable_attribute(entry.id))
+        };
+        // 和下面 `current == self.last_attributes` 同一个比较（浮点用 `==`，NaN 照样算变了）。
+        // The same comparison as `current == self.last_attributes` below
+        // (floats use `==`, so NaN still counts as changed).
+        if syncable().count() == self.last_attributes.len()
+            && syncable()
+                .zip(&self.last_attributes)
+                .all(|(entry, previous)| attribute_unchanged(entry, previous))
+        {
+            return;
         }
-        if current == self.last_attributes {
-            return Vec::new();
-        }
+        let current: Vec<AttributeState> = syncable()
+            .map(|entry| {
+                let modifiers = entry
+                    .modifiers
+                    .iter()
+                    .map(|modifier| {
+                        (
+                            modifier.id.clone(),
+                            modifier.amount,
+                            operation_code(modifier.operation),
+                        )
+                    })
+                    .collect();
+                (entry.id, entry.base, modifiers, entry.sync_version)
+            })
+            .collect();
         let changed: Vec<i32> = current
             .iter()
             .filter(|entry| {
@@ -763,13 +877,13 @@ impl TrackedEntity {
             })
             .map(|entry| entry.0)
             .collect();
-        self.last_attributes = current.clone();
+        self.last_attributes = current;
         if changed.is_empty() {
-            return Vec::new();
+            return;
         }
         let mut snapshots = Vec::new();
         let mut modifiers: Vec<Vec<AttributeModifier<'_>>> = Vec::new();
-        for (id, base, list, _) in &current {
+        for (id, base, list, _) in &self.last_attributes {
             if !changed.contains(id) {
                 continue;
             }
@@ -797,10 +911,10 @@ impl TrackedEntity {
                 modifiers: list,
             })
             .collect();
-        vec![packet_body(&UpdateAttributes {
+        out.put(&UpdateAttributes {
             entity_id: snapshot.id,
             attributes: &attributes,
-        })]
+        });
     }
 
     fn vec_delta(&self, delta: PositionDelta) -> VecDelta {
@@ -851,13 +965,13 @@ impl TrackedEntity {
     }
 }
 
-/// 这一 tick 里实体的样子。借用检查器不允许一边读实体一边写链路，先抄出来。
-/// 逐刻对拍也用它来喂 [`TrackedEntity::step`]。
+/// 这一 tick 里实体的样子：直接借实体表里的公开数据，不抄。逐刻对拍也用它来喂
+/// [`TrackedEntity::step`]。
 ///
-/// One tick's view of an entity. The oracle feeds the same snapshot to
-/// [`TrackedEntity::step`].
+/// One tick's view of an entity, borrowed straight from the table's public
+/// data. The oracle feeds the same snapshot to [`TrackedEntity::step`].
 #[derive(Debug, Clone)]
-pub struct Snapshot {
+pub struct Snapshot<'a> {
     id: i32,
     entity_type: i32,
     position: Vec3,
@@ -870,7 +984,7 @@ pub struct Snapshot {
     /// `yRot`. An item draws it once. Falling blocks and TNT stay at 0.
     yaw: f32,
     chunk: ChunkPos,
-    data: KindData,
+    data: KindData<'a>,
     /// `Entity.needsSync`：这一刻被推过或传送过。逐刻对拍从官方一侧传进来。
     ///
     /// `Entity.needsSync`: pushed or teleported this tick. The oracle passes the
@@ -887,7 +1001,7 @@ pub struct Snapshot {
     /// 骑在上面的玩家，官方的 `Entity.getPassengers()`。
     ///
     /// The players riding this entity, vanilla `Entity.getPassengers()`.
-    pub passengers: Vec<i32>,
+    pub passengers: &'a [i32],
     /// 骑着的载具，官方的 `Entity.getVehicle()`；配对时乘客也要发载具的名单。
     ///
     /// The ridden vehicle, vanilla `Entity.getVehicle()`; pairing a passenger
@@ -896,8 +1010,8 @@ pub struct Snapshot {
 }
 
 /// 配对和同步时要发的、按实体类型不同的元数据。
-#[derive(Debug, Clone, PartialEq)]
-pub enum KindData {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KindData<'a> {
     FallingBlock {
         state: BlockState,
         start: BlockPos,
@@ -905,13 +1019,13 @@ pub enum KindData {
     Tnt {
         fuse: i32,
     },
-    Item(ItemStack),
+    Item(&'a ItemStack),
     /// `ExperienceOrb.DATA_VALUE`：非默认的经验值。
     ExperienceOrb {
         value: i32,
     },
-    Mob(Box<mc_bamboo_blocks::entity::mob::MobPublic>),
-    Arrow(mc_bamboo_blocks::entity::arrow::ArrowPublic),
+    Mob(&'a mc_bamboo_blocks::entity::mob::MobPublic),
+    Arrow(&'a mc_bamboo_blocks::entity::arrow::ArrowPublic),
     /// 闪电没有可同步的元数据；客户端从生成包拿类型，闪光种子走实体位置上的种子字段。
     ///
     /// A lightning bolt has no synced metadata; the client reads the seed from the entity.
@@ -919,43 +1033,43 @@ pub enum KindData {
     /// 不祥物品生成器的 `DATA_ITEM`：index 8 的 ITEM_STACK。
     ///
     /// The ominous item spawner's `DATA_ITEM`: an ITEM_STACK at index 8.
-    OminousItemSpawner(ItemStack),
+    OminousItemSpawner(&'a ItemStack),
     /// 风弹：`add_entity` 的 data 用主人 ID。
-    WindCharge(mc_bamboo_blocks::entity::wind_charge::WindChargePublic),
+    WindCharge(&'a mc_bamboo_blocks::entity::wind_charge::WindChargePublic),
     /// 凋灵之首：`add_entity` 的 data 用主人 ID；`DATA_DANGEROUS` 是布尔元数据。
     ///
     /// A wither skull: `add_entity` data uses the owner id; `DATA_DANGEROUS` is a
     /// boolean synced value.
-    WitherSkull(mc_bamboo_blocks::entity::wither_skull::WitherSkullPublic),
+    WitherSkull(&'a mc_bamboo_blocks::entity::wither_skull::WitherSkullPublic),
     /// 龙息弹：`add_entity` 的 data 用主人 ID，没有自己的元数据。
     ///
     /// A dragon fireball: `add_entity` data uses the owner id; no synced data.
-    DragonFireball(mc_bamboo_blocks::entity::dragon_fireball::DragonFireballPublic),
+    DragonFireball(&'a mc_bamboo_blocks::entity::dragon_fireball::DragonFireballPublic),
     /// 潜影弹：`add_entity` 的 data 用主人 ID，没有自己的元数据。
     ///
     /// A shulker bullet: `add_entity` data uses the owner id; no synced data of its own.
-    ShulkerBullet(mc_bamboo_blocks::entity::shulker_bullet::ShulkerBulletPublic),
+    ShulkerBullet(&'a mc_bamboo_blocks::entity::shulker_bullet::ShulkerBulletPublic),
     /// 船：乘客名单和同步数据（受伤、桨、气泡时间）；元数据项在协议步骤补齐。
     ///
     /// A boat: the passenger list and synced data (hurt, paddles, bubble time);
     /// its metadata entries are filled in with the protocol step.
-    Boat(Box<mc_bamboo_blocks::entity::boat::BoatPublic>),
+    Boat(&'a mc_bamboo_blocks::entity::boat::BoatPublic),
     /// 烟花火箭：`add_entity` 的 data 用主人 ID，元数据带物品堆、附着目标和斜射标志。
-    FireworkRocket(mc_bamboo_blocks::entity::firework_rocket::FireworkRocketPublic),
+    FireworkRocket(&'a mc_bamboo_blocks::entity::firework_rocket::FireworkRocketPublic),
     /// 钓鱼浮漂：`add_entity` 的 data 用主人 ID（无主人时用自身 ID），元数据带被钩实体与咬钩标记。
-    FishingHook(mc_bamboo_blocks::entity::fishing_hook::FishingHookPublic),
+    FishingHook(&'a mc_bamboo_blocks::entity::fishing_hook::FishingHookPublic),
     /// 末影之眼：同步 UUID 与 `DATA_ITEM_STACK`（index 8）。
     ///
     /// An eye of ender: synced UUID and `DATA_ITEM_STACK` at index 8.
-    EyeOfEnder(mc_bamboo_blocks::entity::eye_of_ender::EyeOfEnderPublic),
+    EyeOfEnder(&'a mc_bamboo_blocks::entity::eye_of_ender::EyeOfEnderPublic),
     /// 末影水晶：`DATA_BEAM_TARGET`（index 8）和 `DATA_SHOW_BOTTOM`（index 9）。
     ///
     /// An end crystal: beam target (index 8) and show-bottom (index 9).
-    EndCrystal(mc_bamboo_blocks::entity::end_crystal::EndCrystalPublic),
+    EndCrystal(&'a mc_bamboo_blocks::entity::end_crystal::EndCrystalPublic),
     /// 羊驼口水：没有自己的元数据。
     ///
     /// Llama spit, with no metadata of its own.
-    LlamaSpit(mc_bamboo_blocks::entity::spit::LlamaSpitPublic),
+    LlamaSpit(&'a mc_bamboo_blocks::entity::spit::LlamaSpitPublic),
     /// 拴绳结：没有自己的元数据。
     ///
     /// A fence leash knot, with no metadata of its own.
@@ -963,26 +1077,26 @@ pub enum KindData {
     /// 画：`add_entity` 发 `pos` 与朝向，`DATA_DIRECTION` 与 `DATA_PAINTING_VARIANT_ID`。
     ///
     /// A painting: `add_entity` sends `pos` and facing; metadata holds direction and variant.
-    Painting(mc_bamboo_blocks::entity::hanging::PaintingPublic),
+    Painting(&'a mc_bamboo_blocks::entity::hanging::PaintingPublic),
     /// 物品展示框 / 荧光物品展示框：`add_entity` 发 `pos` 与朝向，元数据带隐身、朝向、物品和旋转。
     ///
     /// An item frame or glow item frame.
-    ItemFrame(mc_bamboo_blocks::entity::hanging::ItemFramePublic),
-    Egg(Box<mc_bamboo_blocks::entity::thrown_egg::EggPublic>),
-    SplashPotion(Box<mc_bamboo_blocks::entity::splash_potion::SplashPotionPublic>),
+    ItemFrame(&'a mc_bamboo_blocks::entity::hanging::ItemFramePublic),
+    Egg(&'a mc_bamboo_blocks::entity::thrown_egg::EggPublic),
+    SplashPotion(&'a mc_bamboo_blocks::entity::splash_potion::SplashPotionPublic),
     /// 区域效果云：半径、等待标志和粒子三项元数据。
     ///
     /// An area effect cloud: radius, waiting flag and particle metadata.
-    AreaEffectCloud(Box<mc_bamboo_blocks::entity::area_effect_cloud::AreaEffectCloudPublic>),
+    AreaEffectCloud(&'a mc_bamboo_blocks::entity::area_effect_cloud::AreaEffectCloudPublic),
     /// 小火球：`add_entity` 的 data 用主人 ID，元数据带着火标志和 `DATA_ITEM_STACK`。
     ///
     /// A small fireball: `add_entity` data uses the owner id; metadata carries the burning flag
     /// and `DATA_ITEM_STACK`.
-    SmallFireball(Box<mc_bamboo_blocks::entity::small_fireball::SmallFireballPublic>),
+    SmallFireball(&'a mc_bamboo_blocks::entity::small_fireball::SmallFireballPublic),
     /// 大火球：和小火球一样同步。
     ///
     /// A large fireball, synced like the small one.
-    LargeFireball(Box<mc_bamboo_blocks::entity::small_fireball::SmallFireballPublic>),
+    LargeFireball(&'a mc_bamboo_blocks::entity::small_fireball::SmallFireballPublic),
     /// 唤魔者尖牙：没有自己的元数据。
     ///
     /// Evoker fangs, with no metadata of its own.
@@ -990,7 +1104,7 @@ pub enum KindData {
     /// 矿车：乘客名单和同步数据（受伤、展示方块、燃料）。
     ///
     /// A minecart: the passenger list and synced data (hurt, display block, fuel).
-    Minecart(Box<mc_bamboo_blocks::entity::minecart::MinecartPublic>),
+    Minecart(&'a mc_bamboo_blocks::entity::minecart::MinecartPublic),
 }
 
 /// 这一 tick 全表的载具名单。配对乘客时官方发的是载具那一侧的完整名单，而乘客
@@ -1004,11 +1118,11 @@ pub struct PassengerIndex {
 }
 
 impl PassengerIndex {
-    pub fn of(snapshots: &[Snapshot]) -> Self {
+    pub fn of(snapshots: &[Snapshot<'_>]) -> Self {
         Self {
             lists: snapshots
                 .iter()
-                .map(|snapshot| (snapshot.id, snapshot.passengers.clone()))
+                .map(|snapshot| (snapshot.id, snapshot.passengers.to_vec()))
                 .collect(),
         }
     }
@@ -1018,10 +1132,12 @@ impl PassengerIndex {
     }
 }
 
-impl Snapshot {
-    /// 从公开数据抄一份。字段和 [`Entity::split`](mc_bamboo_blocks::entity::Entity::split)
-    /// 的 public 半边一一对应，不克隆私有状态、随机数、移动记录和物品堆以外的东西。
-    pub fn of(public: &EntityPublic) -> Self {
+impl<'a> Snapshot<'a> {
+    /// 借公开数据。字段和 [`Entity::split`](mc_bamboo_blocks::entity::Entity::split)
+    /// 的 public 半边一一对应，什么都不克隆。
+    ///
+    /// Borrow the public half; nothing is cloned.
+    pub fn of(public: &'a EntityPublic) -> Self {
         Self {
             id: public.uid,
             entity_type: public.kind.entity_type(),
@@ -1063,12 +1179,7 @@ impl Snapshot {
             },
             sync_position: public.sync_position,
             fall_flying: false,
-            passengers: match &public.kind {
-                KindPublic::Mob(mob) => mob.passengers.clone(),
-                KindPublic::Minecart(cart) => cart.passengers.clone(),
-                KindPublic::Boat(boat) => boat.passengers.clone(),
-                _ => Vec::new(),
-            },
+            passengers: passengers_of(&public.kind),
             vehicle: public.vehicle,
         }
     }
@@ -1113,40 +1224,52 @@ impl Snapshot {
     }
 }
 
-impl KindData {
-    fn of(kind: &KindPublic) -> Self {
+/// 载具的乘客名单（官方 `Entity.getPassengers()`），不是载具的是空表。
+///
+/// A vehicle's passenger list (vanilla `Entity.getPassengers()`); empty for others.
+fn passengers_of(kind: &KindPublic) -> &[i32] {
+    match kind {
+        KindPublic::Mob(mob) => &mob.passengers,
+        KindPublic::Minecart(cart) => &cart.passengers,
+        KindPublic::Boat(boat) => &boat.passengers,
+        _ => &[],
+    }
+}
+
+impl<'a> KindData<'a> {
+    fn of(kind: &'a KindPublic) -> Self {
         match kind {
             KindPublic::FallingBlock { state, start_pos } => Self::FallingBlock {
                 state: *state,
                 start: *start_pos,
             },
             KindPublic::Tnt { fuse } => Self::Tnt { fuse: *fuse },
-            KindPublic::Item { stack, .. } => Self::Item(stack.clone()),
+            KindPublic::Item { stack, .. } => Self::Item(stack),
             KindPublic::ExperienceOrb { value } => Self::ExperienceOrb { value: *value },
-            KindPublic::Mob(mob) => Self::Mob(mob.clone()),
-            KindPublic::Arrow(arrow) => Self::Arrow(*arrow),
-            KindPublic::LlamaSpit(spit) => Self::LlamaSpit(*spit),
-            KindPublic::Egg(egg) => Self::Egg(egg.clone()),
-            KindPublic::SplashPotion(potion) => Self::SplashPotion(potion.clone()),
-            KindPublic::AreaEffectCloud(cloud) => Self::AreaEffectCloud(cloud.clone()),
-            KindPublic::SmallFireball(fireball) => Self::SmallFireball(fireball.clone()),
-            KindPublic::LargeFireball(fireball) => Self::LargeFireball(fireball.clone()),
+            KindPublic::Mob(mob) => Self::Mob(mob),
+            KindPublic::Arrow(arrow) => Self::Arrow(arrow),
+            KindPublic::LlamaSpit(spit) => Self::LlamaSpit(spit),
+            KindPublic::Egg(egg) => Self::Egg(egg),
+            KindPublic::SplashPotion(potion) => Self::SplashPotion(potion),
+            KindPublic::AreaEffectCloud(cloud) => Self::AreaEffectCloud(cloud),
+            KindPublic::SmallFireball(fireball) => Self::SmallFireball(fireball),
+            KindPublic::LargeFireball(fireball) => Self::LargeFireball(fireball),
             KindPublic::LightningBolt(_) => Self::LightningBolt,
-            KindPublic::OminousItemSpawner(stack) => Self::OminousItemSpawner(stack.clone()),
-            KindPublic::WindCharge(charge) => Self::WindCharge(*charge),
-            KindPublic::WitherSkull(skull) => Self::WitherSkull(*skull),
-            KindPublic::DragonFireball(fireball) => Self::DragonFireball(*fireball),
-            KindPublic::ShulkerBullet(bullet) => Self::ShulkerBullet(*bullet),
-            KindPublic::Boat(boat) => Self::Boat(boat.clone()),
-            KindPublic::FireworkRocket(firework) => Self::FireworkRocket(firework.clone()),
-            KindPublic::FishingHook(hook) => Self::FishingHook(*hook),
-            KindPublic::EyeOfEnder(eye) => Self::EyeOfEnder(eye.clone()),
-            KindPublic::EndCrystal(crystal) => Self::EndCrystal(*crystal),
+            KindPublic::OminousItemSpawner(stack) => Self::OminousItemSpawner(stack),
+            KindPublic::WindCharge(charge) => Self::WindCharge(charge),
+            KindPublic::WitherSkull(skull) => Self::WitherSkull(skull),
+            KindPublic::DragonFireball(fireball) => Self::DragonFireball(fireball),
+            KindPublic::ShulkerBullet(bullet) => Self::ShulkerBullet(bullet),
+            KindPublic::Boat(boat) => Self::Boat(boat),
+            KindPublic::FireworkRocket(firework) => Self::FireworkRocket(firework),
+            KindPublic::FishingHook(hook) => Self::FishingHook(hook),
+            KindPublic::EyeOfEnder(eye) => Self::EyeOfEnder(eye),
+            KindPublic::EndCrystal(crystal) => Self::EndCrystal(crystal),
             KindPublic::LeashKnot { .. } => Self::LeashKnot,
             KindPublic::EvokerFangs => Self::EvokerFangs,
-            KindPublic::Painting(painting) => Self::Painting(painting.clone()),
-            KindPublic::ItemFrame(frame) => Self::ItemFrame(frame.clone()),
-            KindPublic::Minecart(cart) => Self::Minecart(cart.clone()),
+            KindPublic::Painting(painting) => Self::Painting(painting),
+            KindPublic::ItemFrame(frame) => Self::ItemFrame(frame),
+            KindPublic::Minecart(cart) => Self::Minecart(cart),
         }
     }
 
@@ -1180,72 +1303,6 @@ impl KindData {
                 | Self::ShulkerBullet(_)
                 | Self::FireworkRocket(_)
         )
-    }
-
-    /// 同步用到的那个数字。下落的方块和物品没有。
-    fn fuse(&self) -> Option<i32> {
-        match self {
-            Self::FallingBlock { .. }
-            | Self::Item(_)
-            | Self::ExperienceOrb { .. }
-            | Self::Mob(_)
-            | Self::Arrow(_)
-            | Self::LlamaSpit(_)
-            | Self::Egg(_)
-            | Self::SplashPotion(_)
-            | Self::AreaEffectCloud(_)
-            | Self::SmallFireball(_)
-            | Self::LargeFireball(_)
-            | Self::LightningBolt
-            | Self::LeashKnot
-            | Self::EvokerFangs
-            | Self::OminousItemSpawner(_)
-            | Self::WindCharge(_)
-            | Self::WitherSkull(_)
-            | Self::DragonFireball(_)
-            | Self::ShulkerBullet(_)
-            | Self::Boat(_)
-            | Self::FireworkRocket(_)
-            | Self::FishingHook(_)
-            | Self::EyeOfEnder(_)
-            | Self::EndCrystal(_)
-            | Self::Painting(_)
-            | Self::ItemFrame(_)
-            | Self::Minecart(_) => None,
-            Self::Tnt { fuse } => Some(*fuse),
-        }
-    }
-
-    fn stack(&self) -> Option<&ItemStack> {
-        match self {
-            Self::Item(stack) | Self::OminousItemSpawner(stack) => Some(stack),
-            Self::EyeOfEnder(eye) => Some(&eye.item),
-            Self::FallingBlock { .. }
-            | Self::Tnt { .. }
-            | Self::ExperienceOrb { .. }
-            | Self::Mob(_)
-            | Self::Arrow(_)
-            | Self::LlamaSpit(_)
-            | Self::Egg(_)
-            | Self::SplashPotion(_)
-            | Self::AreaEffectCloud(_)
-            | Self::SmallFireball(_)
-            | Self::LargeFireball(_)
-            | Self::LightningBolt
-            | Self::LeashKnot
-            | Self::EvokerFangs
-            | Self::WindCharge(_)
-            | Self::WitherSkull(_)
-            | Self::DragonFireball(_)
-            | Self::ShulkerBullet(_)
-            | Self::Boat(_)
-            | Self::FireworkRocket(_)
-            | Self::FishingHook(_)
-            | Self::EndCrystal(_)
-            | Self::Painting(_)
-            | Self::ItemFrame(_)
-            | Self::Minecart(_) => None,
-        }
     }
 
     /// 生物自己的 UUID；其它三类按网络 ID 派生。
@@ -1312,7 +1369,7 @@ impl KindData {
                 vec![EntityData::TntFuse(*fuse)]
             }
             Self::Tnt { .. } => Vec::new(),
-            Self::Item(stack) if !stack.is_empty() => vec![EntityData::Item(stack.clone())],
+            Self::Item(stack) if !stack.is_empty() => vec![EntityData::Item((*stack).clone())],
             Self::Item(_) => Vec::new(),
             Self::ExperienceOrb { value } if *value != 0 => {
                 vec![EntityData::ExperienceValue(*value)]
@@ -1397,7 +1454,7 @@ impl KindData {
                 data
             }
             Self::OminousItemSpawner(stack) if !stack.is_empty() => {
-                vec![EntityData::Item(stack.clone())]
+                vec![EntityData::Item((*stack).clone())]
             }
             Self::OminousItemSpawner(_) => Vec::new(),
             Self::Boat(boat) => {
@@ -3547,22 +3604,18 @@ fn send_particles(region: &mut Region, body: &[u8], position: mc_bamboo_core::Ve
     }
 }
 
-/// 每刻同步前的公共准备：生物事件、消失的实体、新实体的跟踪状态。
-/// `sync` 和测试里的全表扫描参照实现都调它，两边字节才一致。
+/// 每刻同步前的准备：生物事件、消失的实体、新实体的跟踪状态。做完以后每个在表里的实体
+/// 都有跟踪状态，主循环顺着实体表和跟踪表一起往下走，不再逐个查表。
 ///
-/// Common pre-sync work: mob events, departed entities and spawn-time
-/// tracking state. Both `sync` and the full-scan test oracle call this.
+/// Pre-sync work: mob events, departed entities and spawn-time tracking state.
+/// Afterwards every entity in the table has tracking state, so the main loop
+/// walks the entity table and the tracking table side by side.
 fn prepare_sync(region: &mut Region) {
     // 生物事件（受伤、死亡、音效）先发，再发这一刻的配对和同步包。
     // Mob events go out before this tick's pairing and sync packets.
     let events = region.entities.take_mob_events();
     send_mob_events(region, &events);
-    let live: BTreeSet<i32> = region
-        .entities
-        .iter_public()
-        .map(|public| public.uid)
-        .collect();
-    remove_missing(region, &live);
+    remove_missing(region);
     // 新实体的 `TrackedEntity` 用生成那一刻的样子建，配对包的速度才和官方一致。
     // New entities get their `TrackedEntity` from the spawn-time snapshot, so
     // the pairing packet's velocity matches vanilla.
@@ -3573,6 +3626,28 @@ fn prepare_sync(region: &mut Region) {
             entry.insert(TrackedEntity::new(&snapshot));
         }
     }
+    // 没有生成快照的实体（读盘、交付带来的）按现在的样子建。同步期间实体表不变，所以和
+    // 走到它时再建是同一个样子。
+    // Entities without a spawn snapshot (loaded or delivered) start from how
+    // they look now; the table does not change during sync, so this equals
+    // building it when the loop reaches them.
+    let mut missing = Vec::new();
+    {
+        let mut keys = region.entity_tracking.tracked.keys().copied().peekable();
+        for public in region.entities.iter_public() {
+            while keys.next_if(|&id| id < public.uid).is_some() {}
+            if keys.peek() != Some(&public.uid) {
+                missing.push(public.uid);
+            }
+        }
+    }
+    for uid in missing {
+        let public = region.entities.public_at(uid).expect("刚在表里看到");
+        region
+            .entity_tracking
+            .tracked
+            .insert(uid, TrackedEntity::new(&Snapshot::of(public)));
+    }
 }
 
 /// tick 第 6 阶段：世界实体的配对、同步和移除。对应 `ChunkMap.tick`。
@@ -3581,60 +3656,344 @@ fn prepare_sync(region: &mut Region) {
 /// Tick phase 6: entity pairing, sync, and removal (`ChunkMap.tick`). Framed-map
 /// 10-tick broadcasts are submitted through `GlobalPort`.
 pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
-    // 外层仍是全表按 uid 升序：每个实体都要发同步包，消失的也要发移除包。
-    // 只读公开数据，不克隆整行；配对直接查「区块 → 观察者」索引，省去每刻建粗网格。
+    // 外层仍是全表按 uid 升序：每个实体都要推进同步基准，消失的也要发移除包。快照直接借
+    // 实体表里的公开数据，不抄；配对直接查「区块 → 观察者」索引。
     //
-    // The outer loop still walks the whole table in uid order: every entity sends
-    // sync packets and departed ones send removals. Only public data is read, and
-    // pairing looks up `chunk_observers` directly instead of rebuilding a coarse grid.
+    // The outer loop still walks the whole table in uid order: every entity
+    // advances its sync baseline and departed ones send removals. Snapshots
+    // borrow the table's public data; pairing looks up `chunk_observers`.
     prepare_sync(region);
-    let snapshots: Vec<Snapshot> = region.entities.iter_public().map(Snapshot::of).collect();
-    let index = PassengerIndex::of(&snapshots);
+    let changed = changed_viewers(region);
+    let mut after = None;
+    // 展示框地图的广播要整个 `Region`：停下来交给端口，再从下一个实体接着走。
+    // A framed-map broadcast needs the whole `Region`: stop, hand it to the
+    // port, then resume from the next entity.
+    while let Some((uid, effect)) = sync_entities(region, after, &changed) {
+        port.submit(
+            region,
+            crate::global_port::GlobalEffect::FramedMapTick(effect),
+        );
+        let public = region.entities.public_at(uid).expect("同步期间实体表不变");
+        let tracking = &mut region.entity_tracking;
+        let tracked = tracking.tracked.get_mut(&uid).expect("准备阶段建好了");
+        send_changes(
+            &Snapshot::of(public),
+            tracked,
+            &mut region.links,
+            &mut tracking.frames,
+        );
+        after = Some(uid);
+    }
+}
 
+/// 从 `after` 之后的实体（`None` 是从头）按 uid 升序做配对和同步。碰到要给端口交展示框
+/// 地图广播的实体就停下，配对做完、同步包还没发，交回它和那条广播。
+///
+/// Pair and sync the entities after `after` (`None`: from the start) in uid
+/// order. Stops at an entity whose framed-map broadcast must go through the
+/// port, with its pairing done and its sync not yet sent, returning both.
+fn sync_entities(
+    region: &mut Region,
+    after: Option<i32>,
+    changed: &[PlayerId],
+) -> Option<(i32, crate::map::FramedMapTickEffect)> {
     let view_distance = region.view_distance;
     let game_time = region.tick.game_time();
-    for snapshot in snapshots {
-        let framed_effect = {
-            let tracked = &mut region.entity_tracking.tracked;
-            tracked
-                .entry(snapshot.id)
-                .or_insert_with(|| TrackedEntity::new(&snapshot));
-            let tracked = tracked.get_mut(&snapshot.id).expect("刚放进去");
-            update_pairings(
-                &region.players,
-                &region.chunk_observers,
-                &mut region.links,
-                &snapshot,
-                tracked,
-                view_distance,
-                &index,
-            );
-            // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 在自身 `tickCount % 10 == 0`
-            // 时（含刚追踪的第 0 刻）先对维度内玩家广播框内地图，再冲脏元数据并 `tickCount++`。
-            // Vanilla `ServerEntity.sendChanges`: when an `ItemFrame`'s own `tickCount % 10 == 0`
-            // (including tick 0 on creation), broadcast its framed map to dimension players before
-            // flushing dirty entity data and incrementing `tickCount`.
-            if let KindData::ItemFrame(frame) = &snapshot.data
-                && tracked.tick_count % 10 == 0
-            {
-                crate::map::build_framed_map_tick(&region.players, snapshot.id, frame, game_time)
-            } else {
-                None
+    let entities = &region.entities;
+    let players = &region.players;
+    let observers = &region.chunk_observers;
+    let links = &mut region.links;
+    let EntityTracking {
+        tracked, frames, ..
+    } = &mut region.entity_tracking;
+    let viewers = viewer_table(players, view_distance);
+    let start = after.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
+    let mut states = tracked.range_mut((start, std::ops::Bound::Unbounded));
+    let resumed = entities
+        .iter_public()
+        .filter(|public| after.is_none_or(|after| public.uid > after));
+    for public in resumed {
+        let snapshot = Snapshot::of(public);
+        // 两张表都按 uid 升序，准备阶段给每个实体都建了跟踪状态；跟踪表里多出来的只有
+        // 生成以后同一刻又没了的实体，跳过，下一刻再移除。
+        // Both tables ascend by uid and every entity got tracking state while
+        // preparing; the only extras are entities that spawned and left this
+        // tick, skipped here and removed next tick.
+        let tracked = loop {
+            let (&id, state) = states.next().expect("准备阶段给每个实体都建了跟踪状态");
+            if id == public.uid {
+                break state;
             }
+            debug_assert!(id < public.uid, "跟踪表缺了实体 {}", public.uid);
         };
-        if let Some(effect) = framed_effect {
-            port.submit(
-                region,
-                crate::global_port::GlobalEffect::FramedMapTick(effect),
-            );
+        // 实体没动、玩家也都没变：配对结果和上次判定时相同，只和变了的玩家重判。
+        // Entity unmoved and players unchanged: the pairing equals the last
+        // judgement, so only the changed players are judged again.
+        let at = (
+            public.position.x.to_bits(),
+            public.position.z.to_bits(),
+            snapshot.chunk,
+        );
+        let moved = tracked.paired_at != Some(at);
+        tracked.paired_at = Some(at);
+        let nearby = observers.viewers(snapshot.chunk);
+        let only =
+            (!moved && changed.len() * 4 < tracked.seen_by.len() + nearby.len()).then_some(changed);
+        if moved || !changed.is_empty() {
+            update_pairings(&viewers, nearby, only, links, &snapshot, tracked, entities);
         }
-        let tracked = region
-            .entity_tracking
-            .tracked
-            .get_mut(&snapshot.id)
-            .expect("刚放进去");
-        send_changes(&snapshot, tracked, &mut region.links);
+        // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 在自身 `tickCount % 10 == 0`
+        // 时（含刚追踪的第 0 刻）先对维度内玩家广播框内地图，再冲脏元数据并 `tickCount++`。
+        // Vanilla `ServerEntity.sendChanges`: when an `ItemFrame`'s own `tickCount % 10 == 0`
+        // (including tick 0 on creation), broadcast its framed map to dimension players before
+        // flushing dirty entity data and incrementing `tickCount`.
+        if let KindData::ItemFrame(frame) = &snapshot.data
+            && tracked.tick_count % 10 == 0
+            && let Some(effect) =
+                crate::map::build_framed_map_tick(players, snapshot.id, frame, game_time)
+        {
+            return Some((snapshot.id, effect));
+        }
+        send_changes(&snapshot, tracked, links, frames);
     }
+    None
+}
+
+/// 配对判定要用的玩家数据，按 `PlayerId` 升序，一刻建一次。
+///
+/// The player data pairing needs, in ascending `PlayerId` order, built once per tick.
+struct Viewer<'p> {
+    id: PlayerId,
+    x: f64,
+    z: f64,
+    /// `getPlayerViewDistance` 换成格。
+    range: i32,
+    player: &'p Player,
+}
+
+fn viewer_table(players: &BTreeMap<PlayerId, Player>, view_distance: i32) -> Vec<Viewer<'_>> {
+    players
+        .values()
+        .map(|player| Viewer {
+            id: player.id,
+            x: player.position().x,
+            z: player.position().z,
+            range: player.view_distance(view_distance) * BLOCKS_PER_CHUNK,
+            player,
+        })
+        .collect()
+}
+
+/// 在按 `PlayerId` 升序的表里找 `id`。同一轮里查的 ID 也是升序，游标只往前走。
+///
+/// Find `id` in the ascending table; queries in one pass ascend too, so the
+/// cursor only moves forward.
+fn find_viewer<'v, 'p>(
+    viewers: &'v [Viewer<'p>],
+    cursor: &mut usize,
+    id: PlayerId,
+) -> Option<&'v Viewer<'p>> {
+    while viewers.get(*cursor).is_some_and(|viewer| viewer.id < id) {
+        *cursor += 1;
+    }
+    viewers.get(*cursor).filter(|viewer| viewer.id == id)
+}
+
+/// 已经不在世界里的实体：给看得见它的玩家发 `remove_entities`。跟踪表和实体表都按 uid
+/// 升序，并排走一遍就找齐，不建集合。
+///
+/// Entities no longer in the world send `remove_entities` to their viewers.
+/// Both tables ascend by uid, so one side-by-side walk finds them without
+/// building a set.
+fn remove_missing(region: &mut Region) {
+    let mut stale = Vec::new();
+    {
+        let mut live = region
+            .entities
+            .iter_public()
+            .map(|public| public.uid)
+            .peekable();
+        for &id in region.entity_tracking.tracked.keys() {
+            while live.next_if(|&uid| uid < id).is_some() {}
+            if live.peek() != Some(&id) {
+                stale.push(id);
+            }
+        }
+    }
+    for id in stale {
+        let Some(tracked) = region.entity_tracking.tracked.remove(&id) else {
+            continue;
+        };
+        let frames = encode_frames(&RemoveEntities { entity_ids: &[id] });
+        for viewer in tracked.seen_by {
+            region.links.send_frames(viewer, &frames);
+        }
+    }
+}
+
+/// 这一 tick 哪些玩家应该看得到这个实体。官方只在实体的区块变了、或者玩家换了区块时
+/// 才重新算；这里每 tick 都算一遍，结果一样，只是多花几次比较。
+///
+/// 「停止追踪」直接遍历 `seen_by`：一名玩家是否还看得见，和它在不在候选集里无关，
+/// 传送走或视距变小照样会算到。「开始追踪」直接查「区块 → 观察者」索引：`is_visible`
+/// 要求区块在玩家视野内。两个名单和玩家表都按 `PlayerId` 升序，并排走，不查表；
+/// 常见一刻两者为空，不分配堆。
+///
+/// Stop-tracking walks `seen_by`: visibility does not depend on the candidate
+/// set, so teleports and smaller view distances are still caught.
+/// Start-tracking walks `chunk_observers`: `is_visible` requires the chunk to
+/// be inside the viewer's view. Both lists and the player table ascend by
+/// `PlayerId` and are walked side by side; the common tick allocates nothing.
+fn update_pairings(
+    viewers: &[Viewer<'_>],
+    nearby: &[PlayerId],
+    only: Option<&[PlayerId]>,
+    links: &mut Links,
+    snapshot: &Snapshot<'_>,
+    tracked: &mut TrackedEntity,
+    entities: &mc_bamboo_blocks::entity::EntityStore,
+) {
+    let entity_range = entity_tracking_range(snapshot.entity_type);
+    let visible = |viewer: Option<&Viewer<'_>>| {
+        viewer.is_some_and(|viewer| viewer_sees(viewer, entity_range, snapshot))
+    };
+    // `only` 是这一刻变了的玩家（升序）：实体没动时别的玩家的结果不会变，只判这些，
+    // 名单和顺序与把全部玩家走一遍相同。
+    // `only` lists this tick's changed players (ascending): with the entity
+    // unmoved nobody else's result can change, so judging just these gives the
+    // same lists in the same order as walking everyone.
+    let mut lost: Vec<PlayerId> = Vec::new();
+    let mut cursor = 0;
+    match only {
+        None => {
+            for &id in &tracked.seen_by {
+                if !visible(find_viewer(viewers, &mut cursor, id)) {
+                    lost.push(id);
+                }
+            }
+        }
+        Some(only) => {
+            for &id in only {
+                if tracked.seen_by.contains(&id) && !visible(find_viewer(viewers, &mut cursor, id))
+                {
+                    lost.push(id);
+                }
+            }
+        }
+    }
+    if !lost.is_empty() {
+        let frames = encode_frames(&RemoveEntities {
+            entity_ids: &[snapshot.id],
+        });
+        for viewer in lost {
+            tracked.seen_by.remove(&viewer);
+            links.send_frames(viewer, &frames);
+        }
+    }
+
+    let mut gained: Vec<PlayerId> = Vec::new();
+    let mut cursor = 0;
+    match only {
+        None => {
+            let mut seen = tracked.seen_by.iter().peekable();
+            for &id in nearby {
+                while seen.next_if(|&&watcher| watcher < id).is_some() {}
+                if seen.peek() == Some(&&id) {
+                    continue;
+                }
+                if visible(find_viewer(viewers, &mut cursor, id)) {
+                    gained.push(id);
+                }
+            }
+        }
+        Some(only) => {
+            for &id in only {
+                if nearby.binary_search(&id).is_ok()
+                    && !tracked.seen_by.contains(&id)
+                    && visible(find_viewer(viewers, &mut cursor, id))
+                {
+                    gained.push(id);
+                }
+            }
+        }
+    }
+    if !gained.is_empty() {
+        // 官方配对包最后那句「自己在骑就发载具的名单」：名单在载具那一侧。
+        // Vanilla's trailing "send the vehicle's list when riding": the list
+        // lives on the vehicle.
+        let vehicle = snapshot.vehicle.and_then(|vehicle| {
+            entities
+                .public_at(vehicle)
+                .map(|public| (vehicle, passengers_of(&public.kind)))
+        });
+        let frames = pairing_frames(snapshot, tracked, vehicle);
+        for viewer in gained {
+            tracked.seen_by.insert(viewer);
+            links.send_frames(viewer, &frames);
+        }
+    }
+}
+
+/// 配对判定要看的玩家一侧的全部输入：水平位置（位）、可见距离、视图和已发区块的变动计数。
+///
+/// Every player-side input of the pairing test: horizontal position (bits),
+/// visible range, the view and the change count of the sent chunks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ViewerKey {
+    x: u64,
+    z: u64,
+    range: i32,
+    chunks: (Option<crate::chunk_tracking::ChunkView>, u64),
+}
+
+impl ViewerKey {
+    fn of(player: &Player, view_distance: i32) -> Self {
+        Self {
+            x: player.position().x.to_bits(),
+            z: player.position().z.to_bits(),
+            range: player.view_distance(view_distance) * BLOCKS_PER_CHUNK,
+            chunks: player.chunks.pairing_state(),
+        }
+    }
+}
+
+/// 和上一刻配对时相比变了的玩家，按 `PlayerId` 升序：新来的、走了的、配对输入（位置、
+/// 可见距离、视图、已发区块）变了的。顺手把这一刻的样子记下来。
+///
+/// Players changed since last tick's pairing, ascending by `PlayerId`: new
+/// ones, departed ones, and those whose pairing inputs (position, range,
+/// view, sent chunks) changed. Records this tick's state on the way.
+fn changed_viewers(region: &mut Region) -> Vec<PlayerId> {
+    let view_distance = region.view_distance;
+    let mut changed = Vec::new();
+    let mut next = Vec::with_capacity(region.players.len());
+    {
+        let mut previous = region.entity_tracking.viewer_keys.iter().peekable();
+        for player in region.players.values() {
+            let key = ViewerKey::of(player, view_distance);
+            while let Some((gone, _)) = previous.next_if(|(id, _)| *id < player.id) {
+                changed.push(*gone);
+            }
+            match previous.next_if(|(id, _)| *id == player.id) {
+                Some((_, before)) if *before == key => {}
+                _ => changed.push(player.id),
+            }
+            next.push((player.id, key));
+        }
+        changed.extend(previous.map(|(gone, _)| *gone));
+    }
+    region.entity_tracking.viewer_keys = next;
+    changed
+}
+
+/// `is_visible` 的同一个判定，玩家那一侧的数据预先取好。
+///
+/// The same test as [`is_visible`], with the player's side precomputed.
+fn viewer_sees(viewer: &Viewer<'_>, entity_range: i32, snapshot: &Snapshot<'_>) -> bool {
+    let range = f64::from(entity_range.min(viewer.range));
+    let dx = viewer.x - snapshot.position.x;
+    let dz = viewer.z - snapshot.position.z;
+    dx * dx + dz * dz <= range * range && viewer.player.chunks.is_chunk_tracked(snapshot.chunk)
 }
 
 /// 单元测试与对拍重放用的无端口入口：用 `region.global.maps` 建临时 `Global` 当场执行。
@@ -3667,88 +4026,15 @@ pub(crate) fn drain_events_for_oracle(region: &mut Region, viewer: crate::inboun
     }
 }
 
-/// 已经不在世界里的实体：给看得见它的玩家发 `remove_entities`。
-fn remove_missing(region: &mut Region, live: &BTreeSet<i32>) {
-    let stale: Vec<i32> = region
-        .entity_tracking
-        .tracked
-        .keys()
-        .copied()
-        .filter(|id| !live.contains(id))
-        .collect();
-    for id in stale {
-        let Some(tracked) = region.entity_tracking.tracked.remove(&id) else {
-            continue;
-        };
-        let frames = encode_frames(&RemoveEntities { entity_ids: &[id] });
-        for viewer in tracked.seen_by {
-            region.links.send_frames(viewer, &frames);
-        }
-    }
-}
-
-/// 这一 tick 哪些玩家应该看得到这个实体。官方只在实体的区块变了、或者玩家换了区块时
-/// 才重新算；这里每 tick 都算一遍，结果一样，只是多花几次比较。
-fn update_pairings(
-    players: &BTreeMap<PlayerId, Player>,
-    chunk_observers: &ChunkObservers,
-    links: &mut Links,
-    snapshot: &Snapshot,
-    tracked: &mut TrackedEntity,
-    view_distance: i32,
-    index: &PassengerIndex,
-) {
-    // 「停止追踪」直接遍历 `seen_by`：一名玩家是否还看得见，和它在不在候选集
-    // 里无关，传送走或视距变小照样会算到。「开始追踪」直接查「区块 → 观察者」
-    // 索引：`is_visible` 要求区块在玩家视野内，候选已按 `PlayerId` 升序，
-    // 顺序和原来遍历 `players.values()` 逐项相同；常见一刻两者为空，不分配堆。
-    //
-    // Stop-tracking walks `seen_by` directly: visibility does not depend on the
-    // candidate set, so teleports and smaller view distances are still caught.
-    // Start-tracking walks `chunk_observers` directly: `is_visible` requires the
-    // chunk to be inside the viewer's view, and candidates are already in
-    // ascending PlayerId order, allocating nothing on the common tick.
-    let is_visible_to = |id: PlayerId| {
-        players
-            .get(&id)
-            .is_some_and(|player| is_visible(player, snapshot, view_distance))
-    };
-    let mut lost: Vec<PlayerId> = Vec::new();
-    for &id in &tracked.seen_by {
-        if !is_visible_to(id) {
-            lost.push(id);
-        }
-    }
-    if !lost.is_empty() {
-        let frames = encode_frames(&RemoveEntities {
-            entity_ids: &[snapshot.id],
-        });
-        for viewer in lost {
-            tracked.seen_by.remove(&viewer);
-            links.send_frames(viewer, &frames);
-        }
-    }
-
-    let nearby = chunk_observers.viewers(snapshot.chunk);
-    let mut gained: Vec<PlayerId> = Vec::new();
-    for &id in nearby {
-        if !tracked.seen_by.contains(&id) && is_visible_to(id) {
-            gained.push(id);
-        }
-    }
-    if !gained.is_empty() {
-        let frames = pairing_frames(snapshot, tracked, index);
-        for viewer in gained {
-            tracked.seen_by.insert(viewer);
-            links.send_frames(viewer, &frames);
-        }
-    }
-}
-
 /// `ChunkMap.TrackedEntity.updatePlayer` 的可见性判断：跟踪范围和玩家的视距取小的那个，
 /// 按水平距离比较。
 ///
 /// 这两种实体对谁都可见，旁观模式也还没做，所以 `broadcastToPlayer` 总是真。
+/// 正式路径用 [`viewer_sees`]（同一个判定，玩家一侧预先取好），这一份留给测试当参照。
+///
+/// The live path uses [`viewer_sees`] (the same test with the player's side
+/// precomputed); this copy is the reference for tests.
+#[cfg(test)]
 fn is_visible(player: &Player, snapshot: &Snapshot, view_distance: i32) -> bool {
     let entity_range = entity_tracking_range(snapshot.entity_type);
     let player_range = player.view_distance(view_distance) * BLOCKS_PER_CHUNK;
@@ -3765,13 +4051,15 @@ fn entity_tracking_range(entity_type: i32) -> i32 {
 }
 
 /// 把实体介绍给新观察者的 bundle。位置和速度都取上次发出去的状态，
-/// 下一个包才接得上。
-fn pairing_frames(snapshot: &Snapshot, tracked: &TrackedEntity, index: &PassengerIndex) -> Vec<u8> {
+/// 下一个包才接得上。`vehicle` 见 [`TrackedEntity::pairing_into`]。
+fn pairing_frames(
+    snapshot: &Snapshot<'_>,
+    tracked: &TrackedEntity,
+    vehicle: Option<(i32, &[i32])>,
+) -> Vec<u8> {
     let mut frames = encode_frames(&BundleDelimiter);
-    for body in tracked.pairing_packets_in(snapshot, index) {
-        frames.extend(frame_from_body(&body));
-    }
-    frames.extend(encode_frames(&BundleDelimiter));
+    tracked.pairing_into(snapshot, vehicle, &mut Framed(&mut frames));
+    append_frames(&mut frames, &BundleDelimiter);
     frames
 }
 
@@ -3794,41 +4082,41 @@ fn entity_uuid(id: i32) -> Uuid {
 }
 
 /// 每 tick 调用一次。对应 `ServerEntity.sendChanges`：核心逻辑全在
-/// [`TrackedEntity::step`]，这里只把产出的包加上帧长、发给观察者。
+/// [`TrackedEntity::step`]，这里只把包直接写成帧、发给观察者。`frames` 是复用的缓冲。
 ///
 /// Once per tick, vanilla `ServerEntity.sendChanges`. All decisions live in
-/// [`TrackedEntity::step`]; this wrapper only frames the packets and sends them.
-fn send_changes(snapshot: &Snapshot, tracked: &mut TrackedEntity, links: &mut Links) {
+/// [`TrackedEntity::step`]; this wrapper writes the frames straight into the
+/// reused buffer `frames` and sends them.
+fn send_changes(
+    snapshot: &Snapshot<'_>,
+    tracked: &mut TrackedEntity,
+    links: &mut Links,
+    frames: &mut Vec<u8>,
+) {
     // 官方 `ServerEntity.sendChanges` 先比乘客名单，再发位置和元数据。
     // Vanilla `ServerEntity.sendChanges` compares the passengers first, then position and metadata.
-    if snapshot.passengers != tracked.last_passengers {
-        let body = packet_body(&SetPassengers {
+    if snapshot.passengers != tracked.last_passengers.as_slice() {
+        let passengers = encode_frames(&SetPassengers {
             vehicle: snapshot.id,
-            passengers: &snapshot.passengers,
+            passengers: snapshot.passengers,
         });
-        let frames = frame_from_body(&body);
         for &viewer in &tracked.seen_by {
-            links.send_frames(viewer, &frames);
+            links.send_frames(viewer, &passengers);
         }
-        tracked.last_passengers.clone_from(&snapshot.passengers);
+        tracked.last_passengers.clear();
+        tracked
+            .last_passengers
+            .extend_from_slice(snapshot.passengers);
     }
-    let needs_sync = snapshot.needs_sync;
-    let sync_velocity = snapshot.sync_velocity;
-    let mut frames = Vec::new();
-    for body in tracked.step(snapshot, needs_sync, sync_velocity) {
-        frames.extend(frame_from_body(&body));
-    }
+    frames.clear();
+    tracked.step_into(
+        snapshot,
+        snapshot.needs_sync,
+        snapshot.sync_velocity,
+        &mut Framed(frames),
+    );
     if !frames.is_empty() {
-        tracked.send_to_viewers(links, &frames);
-    }
-    let data = snapshot.data.pairing_values();
-    if data != tracked.last_data {
-        if let Some(fuse) = snapshot.data.fuse() {
-            tracked.last_fuse = fuse;
-        }
-        if let Some(stack) = snapshot.data.stack() {
-            tracked.last_stack = stack.clone();
-        }
+        tracked.send_to_viewers(links, frames);
     }
 }
 
@@ -3910,6 +4198,8 @@ pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
     }
 }
 
+#[cfg(test)]
+mod reference;
 #[cfg(test)]
 mod tests;
 
