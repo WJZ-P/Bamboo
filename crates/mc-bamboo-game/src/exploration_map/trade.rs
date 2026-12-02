@@ -3,7 +3,7 @@
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
 };
 
@@ -41,6 +41,17 @@ pub(crate) struct OpenTrade {
     pub(crate) main_hand: bool,
     pub(crate) menu_counter: i32,
     pub(crate) level_up: Option<i32>,
+}
+
+impl OpenTrade {
+    pub(crate) fn same_job(&self, other: &Self) -> bool {
+        if let Some(level) = self.level_up {
+            return self.dim == other.dim
+                && self.villager == other.villager
+                && other.level_up == Some(level);
+        }
+        self == other
+    }
 }
 
 pub(crate) fn should_defer(region: &Region, villager: &Villager) -> bool {
@@ -189,7 +200,12 @@ impl Search {
                 }
                 let mut bounds = BoundingBox::union(start.pieces.iter().map(|piece| piece.bb));
                 if crate::worldgen_structures::adapts_terrain(&start.structure) {
-                    bounds = bounds.inflated_by(12);
+                    bounds.min_x = bounds.min_x.saturating_sub(12);
+                    bounds.min_y = bounds.min_y.saturating_sub(12);
+                    bounds.min_z = bounds.min_z.saturating_sub(12);
+                    bounds.max_x = bounds.max_x.saturating_add(12);
+                    bounds.max_y = bounds.max_y.saturating_add(12);
+                    bounds.max_z = bounds.max_z.saturating_add(12);
                 }
                 if bounds.contains(origin.x, origin.y, origin.z) {
                     if start.references < 1 {
@@ -329,6 +345,12 @@ struct InFlight {
     result: Receiver<Generated>,
 }
 
+struct DiskClaim {
+    done: Sender<Result<bool, String>>,
+    result: Receiver<Result<bool, String>>,
+    propagate: Option<(DimId, ChunkPos, String)>,
+}
+
 #[derive(Default)]
 pub(crate) struct TradeSearches {
     queue: VecDeque<OpenTrade>,
@@ -336,7 +358,8 @@ pub(crate) struct TradeSearches {
     active: Option<InFlight>,
     ready: Option<(OpenTrade, i32, i32, Generated)>,
     claim: Option<Claim>,
-    disk: Option<(Sender<Result<bool, String>>, Receiver<Result<bool, String>>)>,
+    disk: Option<DiskClaim>,
+    staged_claims: BTreeMap<(DimId, ChunkPos), BTreeSet<String>>,
     without_storage: BTreeMap<(DimId, ChunkPos), Tag>,
 }
 
@@ -373,12 +396,28 @@ impl World {
             if !work
                 .active
                 .as_ref()
-                .is_some_and(|active| active.request == request)
-                && !work.queue.contains(&request)
+                .is_some_and(|active| active.request.same_job(&request))
+                && !work
+                    .ready
+                    .as_ref()
+                    .is_some_and(|(ready, ..)| ready.same_job(&request))
+                && !work.queue.iter().any(|other| request.same_job(other))
             {
                 work.queue.push_back(request);
             }
         }
+        work.staged_claims.retain(|&(dim, chunk), names| {
+            for name in names.iter() {
+                if self.claim_loaded_structure(dim, chunk, name).is_none() {
+                    return self
+                        .master
+                        .host
+                        .get(dim)
+                        .is_some_and(|host| host.director().owner_at(chunk).is_some());
+                }
+            }
+            false
+        });
         self.poll_trade_claim(&mut work);
         if let Some(active) = &work.active {
             match active.result.try_recv() {
@@ -447,7 +486,7 @@ impl World {
         if villager.profession != profession
             || (request.level_up.is_none()
                 && (villager.level != level || villager.offers.is_some()))
-            || (request.level_up.is_some() && villager.level < level)
+            || (request.level_up.is_some() && villager.pending_offer_level != Some(level))
         {
             return;
         }
@@ -477,6 +516,7 @@ impl World {
                 crate::merchant::generated_offer_to_merchant(&offer)
             })
             .collect();
+        let mut next_tier = None;
         region.entities.with_mut(request.villager, |entity| {
             if let EntityKind::Mob(mob) = &mut entity.kind {
                 if request.level_up.is_some() {
@@ -484,6 +524,8 @@ impl World {
                         .offers
                         .get_or_insert_with(Vec::new)
                         .extend(offers);
+                    next_tier = (mob.villager.level > level).then_some(level + 1);
+                    mob.villager.pending_offer_level = next_tier;
                 } else {
                     mob.villager.offers = Some(offers);
                 }
@@ -491,6 +533,12 @@ impl World {
         });
         if request.level_up.is_some() {
             crate::merchant::refresh_offers_for_trader(region, request.villager);
+            if let Some(next_tier) = next_tier {
+                self.master.global.exploration_trades.push(OpenTrade {
+                    level_up: Some(next_tier),
+                    ..request
+                });
+            }
         } else if valid_player(region, request, pos) {
             let _ = crate::merchant::interact(
                 region,
@@ -502,17 +550,48 @@ impl World {
         self.publish_global();
     }
 
+    fn claim_loaded_structure(&mut self, dim: DimId, chunk: ChunkPos, name: &str) -> Option<bool> {
+        let island = self
+            .islands
+            .get_mut(self.islands.island_of_chunk_in(dim, chunk)?)?;
+        let region = &mut island.region;
+        if !region.chunks.is_loaded(chunk) {
+            return None;
+        }
+        let mut tag = match region.chunks.chunk(chunk).archive().structures.clone() {
+            Some(tag) => tag,
+            None if !region.chunks.is_loaded_mode() => return None,
+            None => return Some(false),
+        };
+        let claimed = mc_bamboo_storage::chunk_nbt::claim_structure_start(&mut tag, name);
+        if claimed && region.chunks.set_structures(chunk, tag) {
+            region.dirty.mark(chunk);
+        }
+        Some(claimed)
+    }
+
     fn poll_trade_claim(&mut self, work: &mut TradeSearches) {
-        if let Some((done, disk)) = work.disk.take() {
-            match disk.try_recv() {
+        if let Some(disk) = work.disk.take() {
+            match disk.result.try_recv() {
                 Ok(result) => {
-                    let _ = done.send(result);
+                    if matches!(result, Ok(true))
+                        && let Some((dim, chunk, name)) = disk.propagate
+                        && self.claim_loaded_structure(dim, chunk, &name).is_none()
+                    {
+                        work.staged_claims
+                            .entry((dim, chunk))
+                            .or_default()
+                            .insert(name);
+                    }
+                    let _ = disk.done.send(result);
                 }
                 Err(TryRecvError::Disconnected) => {
-                    let _ = done.send(Err("structure write did not complete".to_owned()));
+                    let _ = disk
+                        .done
+                        .send(Err("structure write did not complete".to_owned()));
                 }
                 Err(TryRecvError::Empty) => {
-                    work.disk = Some((done, disk));
+                    work.disk = Some(disk);
                 }
             }
             return;
@@ -524,49 +603,39 @@ impl World {
             return;
         };
         let dim = active.request.dim;
-        if let Some(island_id) = self.islands.island_of_chunk_in(dim, claim.chunk)
-            && let Some(island) = self.islands.get_mut(island_id)
-            && (island.region.chunks.is_loaded_mode()
-                || island
-                    .region
-                    .chunks
-                    .chunk(claim.chunk)
-                    .archive()
-                    .structures
-                    .is_some())
-        {
-            let region = &mut island.region;
-            let tag = region
-                .chunks
-                .chunk(claim.chunk)
-                .archive()
-                .structures
-                .clone();
-            let claimed = tag.is_some_and(|mut tag| {
-                if !mc_bamboo_storage::chunk_nbt::claim_structure_start(&mut tag, &claim.structure)
-                {
-                    return false;
-                }
-                region.chunks.set_structures(claim.chunk, tag);
-                region.dirty.mark(claim.chunk);
-                true
-            });
+        if let Some(claimed) = self.claim_loaded_structure(dim, claim.chunk, &claim.structure) {
             let _ = claim.done.send(Ok(claimed));
             return;
         }
         let Some(host) = self.master.host.get(dim) else {
             return;
         };
+        let owner = host.director().owner_at(claim.chunk);
         if matches!(
-            host.director().owner_at(claim.chunk),
-            Some(Owner::Region(_) | Owner::Delivering | Owner::Reclaiming | Owner::Pipeline)
+            owner,
+            Some(
+                Owner::Region(_)
+                    | Owner::Delivering
+                    | Owner::Reclaiming
+                    | Owner::Saving
+                    | Owner::Draining
+            )
         ) {
             work.claim = Some(claim);
             return;
         }
+        // 仅有生成阶段票的区块可能一直不交付。先认领存档，补写正在生成的副本。
+        // A generation-only ticket may never deliver its column. Claim on disk and
+        // carry the change over to an assembled column if one is delivered.
+        let propagate =
+            (owner == Some(Owner::Pipeline)).then(|| (dim, claim.chunk, claim.structure.clone()));
         if let Some(io) = host.io() {
-            let disk = io.claim_structure(claim.chunk, claim.structure, claim.initial);
-            work.disk = Some((claim.done, disk));
+            let result = io.claim_structure(claim.chunk, claim.structure, claim.initial);
+            work.disk = Some(DiskClaim {
+                done: claim.done,
+                result,
+                propagate,
+            });
         } else {
             let key = (dim, claim.chunk);
             if let Some(generated) = claim.generated.take() {
@@ -575,6 +644,12 @@ impl World {
             let claimed = work.without_storage.get_mut(&key).is_some_and(|tag| {
                 mc_bamboo_storage::chunk_nbt::claim_structure_start(tag, &claim.structure)
             });
+            if claimed && let Some((dim, chunk, name)) = propagate {
+                work.staged_claims
+                    .entry((dim, chunk))
+                    .or_default()
+                    .insert(name);
+            }
             let _ = claim.done.send(Ok(claimed));
         }
     }
@@ -606,13 +681,7 @@ impl World {
         {
             return None;
         }
-        if level > villager.level
-            || !needs_maps(
-                region.global.world_gen.generate_structures,
-                villager.profession,
-                level,
-            )
-        {
+        if request.level_up.is_some() && villager.pending_offer_level != Some(level) {
             return None;
         }
         let profession = mc_bamboo_data::villager::profession(villager.profession)?;
@@ -632,7 +701,8 @@ impl World {
         let mut loaded: BTreeMap<_, _> = work
             .without_storage
             .iter()
-            .filter_map(|(&(dim, pos), tag)| (dim == request.dim).then(|| (pos, Some(tag.clone()))))
+            .filter(|&(&(dim, _), _)| dim == request.dim)
+            .map(|(&(_, pos), tag)| (pos, Some(tag.clone())))
             .collect();
         for island in self
             .islands
@@ -650,7 +720,7 @@ impl World {
         let (done, result) = mpsc::channel();
         let worker = Worker {
             search: Search {
-                config: region.global.world_gen.clone(),
+                config: region.global.world_gen.for_dimension(request.dim),
                 loaded,
                 reader: self
                     .master

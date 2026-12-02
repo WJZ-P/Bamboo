@@ -198,8 +198,8 @@ enum Request {
     Shutdown,
 }
 
-/// 区块不存在，或已存区块上的可选结构标签。
-/// Missing chunk, or the optional structures tag of a saved chunk.
+/// 未到结构起点阶段，或已存区块上的可选结构标签。
+/// Before the structure-starts stage, or the optional structure tag of a saved chunk.
 #[derive(Debug, PartialEq)]
 pub enum StructuresOnDisk {
     Missing,
@@ -1299,13 +1299,14 @@ impl Worker {
             Request::DropSnapshot { .. } | Request::PauseForTest { .. } => {}
             Request::ReadStructures { pos, done } => {
                 let result = read_structure_chunk(&mut self.cache, &self.dir, pos).map(|root| {
-                    root.map_or(StructuresOnDisk::Missing, |(_, mut fields)| {
-                        let tag = fields
-                            .iter()
-                            .rposition(|(key, _)| key == "structures")
-                            .map(|index| fields.swap_remove(index).1);
-                        StructuresOnDisk::Chunk(tag)
-                    })
+                    root.filter(|(_, fields)| has_structure_starts(fields))
+                        .map_or(StructuresOnDisk::Missing, |(_, mut fields)| {
+                            let tag = fields
+                                .iter()
+                                .rposition(|(key, _)| key == "structures")
+                                .map(|index| fields.swap_remove(index).1);
+                            StructuresOnDisk::Chunk(tag)
+                        })
                 });
                 let _ = done.send(result);
             }
@@ -1625,6 +1626,26 @@ fn read_structure_chunk(
         .transpose()
 }
 
+fn named_field<'a>(
+    fields: &'a [(String, mc_bamboo_nbt::Tag)],
+    name: &str,
+) -> Option<&'a mc_bamboo_nbt::Tag> {
+    fields
+        .iter()
+        .rfind(|(key, _)| key == name)
+        .map(|(_, tag)| tag)
+}
+
+fn has_structure_starts(fields: &[(String, mc_bamboo_nbt::Tag)]) -> bool {
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_world::ticket::ChunkStatus;
+
+    !matches!(
+        named_field(fields, "Status"),
+        Some(Tag::String(name)) if ChunkStatus::from_disk_name(name) == ChunkStatus::Empty
+    )
+}
+
 fn claim_saved_structure(
     cache: &mut Cache,
     dir: &WorldDir,
@@ -1632,13 +1653,31 @@ fn claim_saved_structure(
     name: &str,
     initial: Option<&[u8]>,
 ) -> Result<bool, String> {
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_world::ticket::ChunkStatus;
+
     let current = read_structure_chunk(cache, dir, pos)?;
-    let Some((root_name, mut fields)) = current.or_else(|| {
-        initial.and_then(|bytes| {
-            mc_bamboo_nbt::read_named(bytes, mc_bamboo_nbt::Accounter::uncompressed_quota()).ok()
-        })
-    }) else {
-        return Ok(false);
+    let decode_initial = |bytes| {
+        mc_bamboo_nbt::read_named(bytes, mc_bamboo_nbt::Accounter::uncompressed_quota())
+            .map_err(|error| error.to_string())
+    };
+    let (root_name, mut fields) = match (current, initial) {
+        (Some((name, mut fields)), Some(initial)) if !has_structure_starts(&fields) => {
+            let (_, initial) = decode_initial(initial)?;
+            let Some(structures) = named_field(&initial, "structures") else {
+                return Ok(false);
+            };
+            fields.retain(|(key, _)| key != "Status" && key != "structures");
+            fields.push((
+                "Status".into(),
+                Tag::String(ChunkStatus::StructureStarts.disk_name()),
+            ));
+            fields.push(("structures".into(), structures.clone()));
+            (name, fields)
+        }
+        (Some(current), _) => current,
+        (None, Some(initial)) => decode_initial(initial)?,
+        (None, None) => return Ok(false),
     };
     let claimed = match fields.iter_mut().rfind(|(key, _)| key == "structures") {
         Some((_, structures)) => crate::chunk_nbt::claim_structure_start(structures, name),
@@ -2627,6 +2666,66 @@ mod tests {
             crate::chunk_nbt::field(&tag(1), "Other"),
             Some(Tag::Long(42))
         ));
+        io.close();
+    }
+
+    #[test]
+    fn a_claim_advances_an_empty_chunk_without_replacing_other_fields() {
+        use mc_bamboo_nbt::{Tag, parse_snbt_prefix};
+
+        let temp = TempDir::new("empty-structure-claim");
+        let dir = WorldDir::new(&temp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        let pos = ChunkPos::new(0, 0);
+        let pack = |text| {
+            let mut bytes = Vec::new();
+            mc_bamboo_nbt::write_named("", &parse_snbt_prefix(text).unwrap().0, &mut bytes);
+            bytes
+        };
+        io.submit_write(
+            pos,
+            1,
+            Some(pack(r#"{Status:"minecraft:empty",Other:42L}"#)),
+            None,
+        );
+        assert_eq!(
+            io.structure_reader().read(pos).unwrap(),
+            StructuresOnDisk::Missing
+        );
+        let initial = pack(
+            r#"{Status:"minecraft:structure_starts",structures:{starts:{"minecraft:trial_chambers":{id:"minecraft:trial_chambers",ChunkX:0,ChunkZ:0,references:0,Children:[{id:"minecraft:jigsaw"}]}}}}"#,
+        );
+        assert_eq!(
+            io.claim_structure(pos, "minecraft:trial_chambers".into(), Some(initial))
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap(),
+            Ok(true)
+        );
+        io.submit_read(pos, 2, 0);
+        io.flush().unwrap();
+        let bytes = collect(&io)
+            .into_iter()
+            .find_map(|reply| match reply {
+                Reply::Read { chunk, .. } => chunk,
+                _ => None,
+            })
+            .unwrap();
+        let (_, fields) =
+            mc_bamboo_nbt::read_named(&bytes, mc_bamboo_nbt::Accounter::uncompressed_quota())
+                .unwrap();
+        assert_eq!(named_field(&fields, "Other"), Some(&Tag::Long(42)));
+        assert_eq!(
+            named_field(&fields, "Status"),
+            Some(&Tag::String("minecraft:structure_starts".into()))
+        );
+        let tag = |key| named_field(&fields, key).unwrap();
+        let starts = crate::chunk_nbt::field(tag("structures"), "starts").unwrap();
+        let start = crate::chunk_nbt::field(starts, "minecraft:trial_chambers").unwrap();
+        assert_eq!(
+            crate::chunk_nbt::field(start, "references"),
+            Some(&Tag::Int(1))
+        );
         io.close();
     }
 

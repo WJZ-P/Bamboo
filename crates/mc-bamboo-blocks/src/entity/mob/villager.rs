@@ -299,6 +299,9 @@ pub struct Villager {
     pub gossips: Option<Tag>,
     /// `AbstractVillager.offers`：`None` 表示还没生成（官方 `offers == null`）。
     pub offers: Option<Vec<MerchantOffer>>,
+    /// 最早还在等待结构查询的报价等级，卸载后在下次交易时恢复。
+    /// Earliest offer tier waiting for a structure search, resumed on the next trade after a reload.
+    pub pending_offer_level: Option<i32>,
     /// `AbstractVillager.inventory`：8 格物品栏。
     ///
     /// `AbstractVillager.inventory`: 8-slot villager inventory.
@@ -344,6 +347,7 @@ impl Default for Villager {
             restocks_today: 0,
             gossips: None,
             offers: None,
+            pending_offer_level: None,
             inventory: VillagerInventory::default(),
             sleeping: false,
             sleeping_pos: None,
@@ -505,6 +509,7 @@ impl Villager {
     pub fn set_profession(&mut self, profession: i32) {
         if self.profession != profession {
             self.offers = None;
+            self.pending_offer_level = None;
         }
         self.profession = profession;
     }
@@ -764,6 +769,9 @@ impl Villager {
             self.gossips.clone().unwrap_or(Tag::List(Vec::new())),
         );
         put(out, "Xp", Tag::Int(self.xp));
+        if let Some(level) = self.pending_offer_level {
+            put(out, "pending_trade_tier", Tag::Int(level));
+        }
         put(out, "LastRestock", Tag::Long(self.last_restock));
         put(out, "LastGossipDecay", Tag::Long(self.last_gossip_decay));
         put(out, "RestocksToday", Tag::Int(self.restocks_today));
@@ -789,6 +797,8 @@ impl Villager {
                 self.read_data(data);
             }
         }
+        let pending = tag::int_or(tag, "pending_trade_tier", 0);
+        self.pending_offer_level = (2..=self.level).contains(&pending).then_some(pending);
         self.food_level = tag::byte_or(tag, "FoodLevel", 0);
         self.gossips = tag::field(tag, "Gossips").cloned();
         self.xp = tag::int_or(tag, "Xp", 0);
@@ -1756,6 +1766,26 @@ mod tests {
                 assert_eq!(mob.villager.level, 1);
             });
         });
+    }
+
+    #[test]
+    fn unfinished_offer_tier_is_saved_and_cleared_on_profession_change() {
+        let cartographer = facts::profession_id("minecraft:cartographer").unwrap();
+        let farmer = facts::profession_id("minecraft:farmer").unwrap();
+        let mut original = Villager::default();
+        original.set_profession(cartographer);
+        original.with_level(2);
+        original.pending_offer_level = Some(2);
+        let mut fields = Vec::new();
+        original.write_villager_nbt(&mut fields);
+
+        let mut resumed = Villager::default();
+        resumed.read_villager_nbt(&Tag::Compound(fields));
+        assert_eq!(resumed.profession, cartographer);
+        assert_eq!(resumed.level, 2);
+        assert_eq!(resumed.pending_offer_level, Some(2));
+        resumed.set_profession(farmer);
+        assert_eq!(resumed.pending_offer_level, None);
     }
 
     /// 存档的 8 个键和原样保留的 `Offers` / `Inventory` 能读回。

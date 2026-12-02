@@ -269,6 +269,9 @@ pub(crate) fn interact(
             }
             return Some(InteractionResult::Consume);
         }
+        if !baby && let Some(level) = villager.pending_offer_level {
+            queue_offer_tier(region, player, villager_id, level);
+        }
         ensure_offers(&mut villager, kind, position, &region.loot_sequences);
         let offers = villager.offers.clone().unwrap_or_default();
         (villager, offers, baby, kind)
@@ -762,20 +765,13 @@ fn complete_trade(
         } else {
             let outcome = villager::notify_trade(mob, offer_xp, orb_base, new_offers);
             orb_amount = outcome.orb_amount;
+            if let Some(level) = map_tier.as_mut() {
+                *level = *mob.villager.pending_offer_level.get_or_insert(*level);
+            }
         }
     });
     if let Some(level) = map_tier {
-        region
-            .block_changes
-            .exploration_trades
-            .push(crate::exploration_map::trade::OpenTrade {
-                player,
-                villager: villager_id,
-                dim: region.dim,
-                main_hand: false,
-                menu_counter: 0,
-                level_up: Some(level),
-            });
+        queue_offer_tier(region, player, villager_id, level);
     }
     crate::advancement_triggers::record(
         region,
@@ -981,6 +977,26 @@ pub(crate) fn still_valid(region: &Region, player: PlayerId, menu: &Menu) -> boo
         public.position.z - eye.z,
     );
     delta.length_sqr() < reach * reach
+}
+
+/// 延后补齐村民的升级报价。
+pub(crate) fn queue_offer_tier(region: &mut Region, player: PlayerId, villager: i32, level: i32) {
+    let request = crate::exploration_map::trade::OpenTrade {
+        player,
+        villager,
+        dim: region.dim,
+        main_hand: false,
+        menu_counter: 0,
+        level_up: Some(level),
+    };
+    if !region
+        .block_changes
+        .exploration_trades
+        .iter()
+        .any(|other| request.same_job(other))
+    {
+        region.block_changes.exploration_trades.push(request);
+    }
 }
 
 /// 补齐延后的升级报价后同步当前交易的人。
@@ -1347,6 +1363,34 @@ mod e2e_tests {
         assert_eq!(mob.villager.xp, 0, "流浪商人不加村民经验");
         assert_eq!(mob.villager.offers.as_ref().unwrap().len(), 9);
         assert_eq!(mob.wandering_trader.despawn_delay, 48000);
+    }
+
+    #[test]
+    fn cartographer_upgrade_preserves_open_offers_while_waiting_for_a_map() {
+        let (mut region, player, villager_id, _sink) = fixture();
+        region.global.world_gen.generate_structures = true;
+        let cartographer =
+            mc_bamboo_data::villager::profession_id("minecraft:cartographer").unwrap();
+        region.entities.with_mut(villager_id, |entity| {
+            if let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = &mut entity.kind {
+                mob.villager.set_profession(cartographer);
+                mob.villager.xp = 9;
+            }
+        });
+        assert!(crate::merchant::interact(&mut region, player, villager_id, true).is_some());
+        let offers = crate::merchant::villager_offers(&region, villager_id).unwrap();
+        let offer = &offers[0];
+        super::complete_trade(&mut region, player, villager_id, 0, &offer.result);
+        let after = region.entities.get(villager_id).unwrap();
+        let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = after.kind else {
+            panic!("找不到村民");
+        };
+        assert_eq!(mob.villager.level, 2);
+        assert_eq!(mob.villager.pending_offer_level, Some(2));
+        assert_eq!(mob.villager.offers.unwrap().len(), offers.len());
+        assert_eq!(region.block_changes.exploration_trades.len(), 1);
+        assert_eq!(region.block_changes.exploration_trades[0].level_up, Some(2));
+        assert!(region.menus.contains_key(&player));
     }
 
     /// 交易经验跨过阈值后升级：追加新等级交易、等级 +1、挂 200 刻再生、经验累加。

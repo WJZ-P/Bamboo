@@ -21,6 +21,7 @@ use std::{
 };
 
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, sign::SignContent};
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
@@ -2333,6 +2334,23 @@ impl Level for Recording<'_> {
         self.read(Some(pos), K_DROPS, (1_u8, state.0, hash_slots(&value)));
         self.uncacheable(Uncacheable::Random);
         value
+    }
+
+    fn brush_loot(
+        &mut self,
+        pos: BlockPos,
+        table: &str,
+        seed: i64,
+        player: i32,
+        tool: &ItemStack,
+    ) -> ItemStack {
+        self.uncacheable(Uncacheable::Random);
+        self.level.brush_loot(pos, table, seed, player, tool)
+    }
+
+    fn set_brush_update_tag(&mut self, pos: BlockPos, tag: &Tag) {
+        self.reject_runtime();
+        self.level.set_brush_update_tag(pos, tag);
     }
 
     fn unpack_loot_table(&mut self, pos: BlockPos) {

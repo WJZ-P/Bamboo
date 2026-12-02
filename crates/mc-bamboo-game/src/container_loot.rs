@@ -134,15 +134,6 @@ pub(crate) fn unpack(state: Unpack<'_>, pos: BlockPos) -> bool {
     let Some(entry) = state.containers.get_mut(&pos) else {
         return false;
     };
-    if state.global.world_gen.generate_structures
-        && state.explorer.is_none()
-        && entry
-            .loot_table
-            .as_deref()
-            .is_some_and(crate::exploration_map::chest::treasure_table)
-    {
-        return false;
-    }
     let Some(table) = entry.loot_table.take() else {
         return false;
     };
