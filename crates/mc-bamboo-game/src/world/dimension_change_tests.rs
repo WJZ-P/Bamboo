@@ -922,3 +922,67 @@ fn vehicles_and_projectiles_go_through_a_nether_portal() {
         "矿车、船、箭都到了下界：{landed:?}"
     );
 }
+
+/// 入口和出口下界门轴不同（转角 90°）时，到达后的速度也跟着转 90°（`Relative.DELTA` 含
+/// `ROTATE_DELTA`）。
+///
+/// When entry and exit nether portals lie on perpendicular axes (a 90° turn),
+/// arrival rotates the entity's velocity by 90° (`Relative.DELTA` includes
+/// `ROTATE_DELTA`).
+#[test]
+fn nether_portal_arrival_rotates_velocity_by_90_degrees() {
+    let (mut server, client) = precise_world();
+    // 主世界建 X 轴门，下界建 Z 轴门，确保过门转角为 90°。
+    // Build an X-axis portal in the overworld and a Z-axis one in the nether
+    // so crossing turns by 90°.
+    build_overworld_portal(&mut server, client.id);
+    load_in(&mut server, DimId::Nether, ChunkPos::new(0, 0));
+    {
+        let region = region_holding(&mut server, DimId::Nether, ChunkPos::new(0, 0));
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let portal = BlockState(blocks::NETHER_PORTAL).with(
+            mc_bamboo_blocks::state::HORIZONTAL_AXIS,
+            mc_bamboo_core::Axis::Z,
+        );
+        for z in -1..=2 {
+            for y in 63..=67 {
+                let pos = BlockPos::new(0, y, z);
+                let frame = z == -1 || z == 2 || y == 63 || y == 67;
+                let state = if frame {
+                    BlockState(blocks::OBSIDIAN)
+                } else {
+                    portal
+                };
+                world.set_block(pos, state, 18);
+            }
+        }
+    }
+    let arrow = {
+        let region = region_of(&mut server, client.id);
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let mut entity = Entity::arrow(Vec3::new(1.0, -59.0, 0.5));
+        entity.delta = Vec3::new(0.0, 0.0, 1.0);
+        world.spawn_entity(entity)
+    };
+    let mut arrived = None;
+    for _ in 0..60 {
+        server.tick();
+        for island in server.world.islands.iter() {
+            if dim_of(island.id) == DimId::Nether
+                && let Some(public) = island.region.entities.public_at(arrow)
+            {
+                arrived = Some(public.delta);
+            }
+        }
+        if arrived.is_some() {
+            break;
+        }
+    }
+    let delta = arrived.expect("箭应该穿过传送门到达下界");
+    // 原速度朝 +Z，转 90° 后应朝 -X（箭头速度每刻有阻力，仍以 -X 为主、Z 接近 0）。
+    // Original velocity along +Z turns 90° to -X (drag still leaves -X dominant).
+    assert!(delta.x < -0.5, "速度应转到 -X：{delta:?}");
+    assert!(delta.z.abs() < 0.05, "原 +Z 分量应转成 0：{delta:?}");
+}
