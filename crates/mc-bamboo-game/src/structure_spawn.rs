@@ -783,7 +783,6 @@ pub fn override_from_chunk_tags_for_oracle(
     starts: &[WorldStructureStart],
     pos: BlockPos,
     category: MobCategory,
-    nether_bricks_below: bool,
 ) -> Result<Option<&'static [MobSpawnerDef]>, String> {
     use mc_bamboo_worldgen::structure::{
         pipeline::WorldStructureStarts,
@@ -838,7 +837,7 @@ pub fn override_from_chunk_tags_for_oracle(
         &index,
         pos,
         category,
-        || nether_bricks_below,
+        || false,
         |chunk| {
             tags.get(&chunk).map_or(ChunkStructures::NotLoaded, |tag| {
                 ChunkStructures::Loaded(Some(tag))

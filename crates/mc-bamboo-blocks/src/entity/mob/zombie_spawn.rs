@@ -189,10 +189,8 @@ fn roll_chicken_jockey(
         if let Some(chicken) = world.nearby_unridden_chickens(box_).into_iter().next() {
             world.mark_chicken_jockey(chicken);
             world.set_existing_jockey_vehicle(chicken);
-            return;
         }
-    }
-    if f64::from(random.next_float()) < 0.05 {
+    } else if f64::from(random.next_float()) < 0.05 {
         world.queue_jockey(super::spawn::JockeyRequest {
             kind: MobType::Chicken,
             position,
