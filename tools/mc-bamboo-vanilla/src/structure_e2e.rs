@@ -105,6 +105,9 @@ const QUERIES: &[(i64, i32, i32)] = &[
     // 平原村庄的干草堆和后续花草共用随机源。
     // Plains village hay piles and flowers share a random source.
     (0, 890646, 484312),
+    // 废弃营地的箱子模板同时带物品栏与战利品表。
+    // The abandoned camp chest template carries both inventory and loot data.
+    (-1, 322, -197),
 ];
 
 /// 已定位但尚未修好的整块差异，用 `--known-gaps` 单独跑，不进默认干净跑。
