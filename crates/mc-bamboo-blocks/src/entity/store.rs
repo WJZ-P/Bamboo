@@ -177,6 +177,11 @@ pub enum KindPublic {
     ///
     /// An eye of ender: synced UUID and `DATA_ITEM_STACK`.
     EyeOfEnder(super::eye_of_ender::EyeOfEnderPublic),
+    /// 末影水晶：同步要的光束目标、底座，存档和龙战要的 UUID、无敌。
+    ///
+    /// An end crystal: the synced beam target and base, plus the UUID and
+    /// invulnerability that saving and the dragon fight read.
+    EndCrystal(super::end_crystal::EndCrystalPublic),
     /// 生物：血量、朝向、年龄这些别的实体和同步要读的。
     Mob(Box<super::mob::MobPublic>),
     /// 船：木种 / 乘客名单和同步数据。
@@ -241,6 +246,7 @@ impl KindPublic {
             Self::FireworkRocket(_) => mc_bamboo_data::registries::entity_type::FIREWORK_ROCKET,
             Self::FishingHook(_) => mc_bamboo_data::registries::entity_type::FISHING_BOBBER,
             Self::EyeOfEnder(_) => mc_bamboo_data::registries::entity_type::EYE_OF_ENDER,
+            Self::EndCrystal(_) => mc_bamboo_data::registries::entity_type::END_CRYSTAL,
             Self::Mob(mob) => mob.mob_type.entity_type(),
             Self::Minecart(cart) => cart.entity_type,
             Self::Boat(boat) => boat.entity_type,
@@ -348,6 +354,10 @@ pub enum KindState {
     FishingHook(Box<super::fishing_hook::FishingHook>),
     /// 末影之眼的全部状态。
     EyeOfEnder(Box<super::eye_of_ender::EyeOfEnder>),
+    /// 末影水晶的全部状态。
+    ///
+    /// The full end-crystal state.
+    EndCrystal(Box<super::end_crystal::EndCrystal>),
     /// 生物的全部状态。公开的那一半在 [`KindPublic::Mob`] 里另有一份拷贝。
     Mob(Box<super::mob::Mob>),
     /// 船的全部状态。公开的那一半在 [`KindPublic::Boat`] 里另有一份拷贝。
@@ -487,6 +497,7 @@ impl EntityPublic {
                 | KindPublic::LeashKnot { .. }
                 | KindPublic::Mob(_)
                 | KindPublic::Boat(_)
+                | KindPublic::EndCrystal(_)
         )
     }
 }
@@ -593,6 +604,9 @@ impl EntityRow {
                 EntityKind::FishingHook(hook)
             }
             (KindPublic::EyeOfEnder(_), KindState::EyeOfEnder(eye)) => EntityKind::EyeOfEnder(eye),
+            (KindPublic::EndCrystal(_), KindState::EndCrystal(crystal)) => {
+                EntityKind::EndCrystal(crystal)
+            }
             (KindPublic::Mob(_), KindState::Mob(mob)) => EntityKind::Mob(mob),
             (KindPublic::Minecart(_), KindState::Minecart(cart)) => EntityKind::Minecart(cart),
             (KindPublic::Boat(_), KindState::Boat(boat)) => EntityKind::Boat(boat),
@@ -746,6 +760,10 @@ impl Entity {
             EntityKind::EyeOfEnder(eye) => (
                 KindPublic::EyeOfEnder(eye.public()),
                 KindState::EyeOfEnder(eye),
+            ),
+            EntityKind::EndCrystal(crystal) => (
+                KindPublic::EndCrystal(crystal.public()),
+                KindState::EndCrystal(crystal),
             ),
             EntityKind::Mob(mob) => {
                 let mut public = super::mob::MobPublic::of(&mob, self.in_water);
@@ -1618,6 +1636,7 @@ impl EntityStore {
         if let EntityKind::EyeOfEnder(eye) = &mut entity.kind {
             eye.uuid = super::mob::insecure_uuid(&mut entity.random);
         }
+        super::end_crystal::finish_spawn(&mut entity);
         if matches!(entity.kind, super::EntityKind::LightningBolt(_)) {
             super::lightning::finish_spawn(&mut entity);
         }

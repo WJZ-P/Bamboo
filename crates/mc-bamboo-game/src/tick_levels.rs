@@ -236,6 +236,17 @@ impl TickLevels {
                     .all(|neighbor| self.tiers.contains_key(&neighbor)))
     }
 
+    /// `LevelChunk.getFullStatus().isOrAfter(BLOCK_TICKING)`：只看加载票的等级（≤ 32），不看邻居。
+    ///
+    /// `getFullStatus().isOrAfter(BLOCK_TICKING)`: the loading level only (≤ 32).
+    pub(crate) fn has_block_ticking_status(&self, pos: ChunkPos) -> bool {
+        !self.enabled
+            || self
+                .tiers
+                .get(&pos)
+                .is_some_and(|tiers| tiers.loading != TickTier::Loaded)
+    }
+
     /// 逐区块 tick 的范围，按坐标排序。无限模式返回空集合，调用方走自己的老路径。
     pub(crate) fn random_chunks(&self) -> &BTreeSet<ChunkPos> {
         &self.random

@@ -242,7 +242,8 @@ public final class EntityOracle {
         for (String name : List.of("area_effect_cloud_full", "area_effect_cloud_plain", "small_fireball",
                 "blaze", "ghast", "fireball", "magma_cube_small", "magma_cube_big", "wither_skeleton", "zombified_piglin_angry", "zombified_piglin_baby",
                 "hoglin", "hoglin_baby", "zoglin", "zoglin_baby", "piglin_full", "piglin_baby", "piglin_brute",
-                "strider_saddled", "strider_baby", "shulker", "shulker_plain", "shulker_bullet")) {
+                "strider_saddled", "strider_baby", "shulker", "shulker_plain", "shulker_bullet",
+                "end_crystal_full", "end_crystal_plain")) {
             net.minecraft.world.entity.Entity entity;
             if (name.startsWith("piglin_")) {
                 entity = piglinForSave(level, name);
@@ -421,6 +422,17 @@ public final class EntityOracle {
                     ground.setBoolean(cube, true);
                 }
                 entity = cube;
+            } else if (name.startsWith("end_crystal")) {
+                // 末影水晶：`beam_target`（有才写）、`ShowBottom`，`Invulnerable` 是公共键。
+                // An end crystal: `beam_target` (when set), `ShowBottom`, and the common
+                // `Invulnerable` key.
+                var crystal = new net.minecraft.world.entity.boss.enderdragon.EndCrystal(level, 1.5, 70.0, -3.5);
+                if (name.equals("end_crystal_full")) {
+                    crystal.setBeamTarget(new BlockPos(3, -4, 5));
+                    crystal.setShowBottom(false);
+                    crystal.setPermanentlyInvulnerable(true);
+                }
+                entity = crystal;
             } else if (name.equals("small_fireball")) {
                 var fireball = new net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball(
                         level, 1.5, 70.25, -3.5, new Vec3(0.3, -0.1, 0.2));

@@ -660,6 +660,11 @@ impl TrackedEntity {
                     9 => EntityData::CloudWaiting(false),
                     _ => continue,
                 },
+                None if matches!(snapshot.data, KindData::EndCrystal(_)) => match index {
+                    8 => EntityData::CrystalBeamTarget(None),
+                    9 => EntityData::CrystalShowBottom(true),
+                    _ => continue,
+                },
                 None if matches!(snapshot.data, KindData::FishingHook(_)) => match index {
                     8 => EntityData::FishingHookedEntity(0),
                     9 => EntityData::FishingBiting(false),
@@ -938,6 +943,10 @@ pub enum KindData {
     ///
     /// An eye of ender: synced UUID and `DATA_ITEM_STACK` at index 8.
     EyeOfEnder(mc_bamboo_blocks::entity::eye_of_ender::EyeOfEnderPublic),
+    /// 末影水晶：`DATA_BEAM_TARGET`（index 8）和 `DATA_SHOW_BOTTOM`（index 9）。
+    ///
+    /// An end crystal: beam target (index 8) and show-bottom (index 9).
+    EndCrystal(mc_bamboo_blocks::entity::end_crystal::EndCrystalPublic),
     /// 羊驼口水：没有自己的元数据。
     ///
     /// Llama spit, with no metadata of its own.
@@ -1088,7 +1097,8 @@ impl Snapshot {
             | KindData::EvokerFangs
             | KindData::Minecart(_)
             | KindData::AreaEffectCloud(_)
-            | KindData::EyeOfEnder(_) => 0,
+            | KindData::EyeOfEnder(_)
+            | KindData::EndCrystal(_) => 0,
         }
     }
 
@@ -1124,6 +1134,7 @@ impl KindData {
             KindPublic::FireworkRocket(firework) => Self::FireworkRocket(firework.clone()),
             KindPublic::FishingHook(hook) => Self::FishingHook(*hook),
             KindPublic::EyeOfEnder(eye) => Self::EyeOfEnder(eye.clone()),
+            KindPublic::EndCrystal(crystal) => Self::EndCrystal(*crystal),
             KindPublic::LeashKnot { .. } => Self::LeashKnot,
             KindPublic::EvokerFangs => Self::EvokerFangs,
             KindPublic::Painting(painting) => Self::Painting(painting.clone()),
@@ -1188,6 +1199,7 @@ impl KindData {
             | Self::FireworkRocket(_)
             | Self::FishingHook(_)
             | Self::EyeOfEnder(_)
+            | Self::EndCrystal(_)
             | Self::Painting(_)
             | Self::ItemFrame(_)
             | Self::Minecart(_) => None,
@@ -1219,6 +1231,7 @@ impl KindData {
             | Self::Boat(_)
             | Self::FireworkRocket(_)
             | Self::FishingHook(_)
+            | Self::EndCrystal(_)
             | Self::Painting(_)
             | Self::ItemFrame(_)
             | Self::Minecart(_) => None,
@@ -1241,6 +1254,7 @@ impl KindData {
             Self::FireworkRocket(firework) => Some(firework.uuid),
             Self::FishingHook(hook) => Some(hook.uuid),
             Self::EyeOfEnder(eye) => Some(eye.uuid),
+            Self::EndCrystal(crystal) => Some(crystal.uuid),
             Self::Painting(painting) => Some(painting.uuid),
             Self::ItemFrame(frame) => Some(frame.uuid),
             _ => None,
@@ -1402,6 +1416,18 @@ impl KindData {
                 vec![EntityData::Item(eye.item.clone())]
             }
             Self::EyeOfEnder(_) => Vec::new(),
+            // `EndCrystal`：光束目标缺省空，底座缺省显示。
+            // `EndCrystal`: no beam target and a shown base by default.
+            Self::EndCrystal(crystal) => {
+                let mut data = Vec::new();
+                if crystal.beam_target.is_some() {
+                    data.push(EntityData::CrystalBeamTarget(crystal.beam_target));
+                }
+                if !crystal.show_bottom {
+                    data.push(EntityData::CrystalShowBottom(false));
+                }
+                data
+            }
             Self::FireworkRocket(firework) => {
                 let mut data = Vec::new();
                 if !firework.item.is_empty() {

@@ -162,6 +162,18 @@ fn kill_one(world: &mut World<'_>, target: Target, action: Option<bool>) {
         }
         // `Entity.kill` 对非生物只是 `remove(KILLED)`。
         // `Entity.kill` on a non-living entity is just `remove(KILLED)`.
+        // `EndCrystal.kill`：先通知龙战再移除。
+        // `EndCrystal.kill`: notify the dragon fight, then remove.
+        Some(false)
+            if world.entity(uid).is_some_and(|entity| {
+                matches!(
+                    entity.kind,
+                    mc_bamboo_blocks::entity::EntityKind::EndCrystal(_)
+                )
+            }) =>
+        {
+            mc_bamboo_blocks::entity::end_crystal::kill(world, uid);
+        }
         Some(false) => world.remove_entity(uid),
         // 选择器刚解析完实体就被移除：官方 `Entity.kill` 对已移除的实体没有副作用。
         // The entity disappeared after selection: official `Entity.kill` does nothing.

@@ -690,6 +690,14 @@ pub enum EntityData {
     CreakingTearingDown(bool),
     /// `Creaking.HOME_POS`（OPTIONAL_BLOCK_POS，索引 19，缺省 None）。
     CreakingHomePos(Option<BlockPos>),
+    /// `EndCrystal.DATA_BEAM_TARGET`（OPTIONAL_BLOCK_POS，索引 8，缺省 None）。
+    ///
+    /// `EndCrystal.DATA_BEAM_TARGET` (OPTIONAL_BLOCK_POS, index 8, None by default).
+    CrystalBeamTarget(Option<BlockPos>),
+    /// `EndCrystal.DATA_SHOW_BOTTOM`（BOOLEAN，索引 9，缺省 true）。
+    ///
+    /// `EndCrystal.DATA_SHOW_BOTTOM` (BOOLEAN, index 9, true by default).
+    CrystalShowBottom(bool),
     /// `Guardian.DATA_ID_MOVING`（BOOLEAN，索引 16）。
     ///
     /// `Guardian.DATA_ID_MOVING` (BOOLEAN, index 16).
@@ -920,6 +928,8 @@ impl EntityData {
             Self::CreakingActive(_) => mc_bamboo_data::entity_types::CREAKING_IS_ACTIVE,
             Self::CreakingTearingDown(_) => mc_bamboo_data::entity_types::CREAKING_IS_TEARING_DOWN,
             Self::CreakingHomePos(_) => mc_bamboo_data::entity_types::CREAKING_HOME_POS,
+            Self::CrystalBeamTarget(_) => 8,
+            Self::CrystalShowBottom(_) => 9,
             Self::ArmorStandFlags(_) => 15,
             Self::ArmorStandHeadPose(_) => 16,
             Self::ArmorStandBodyPose(_) => 17,
@@ -1454,7 +1464,11 @@ impl EntityData {
                 write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
                 write_bool(out, *value);
             }
-            Self::CreakingHomePos(pos) => {
+            Self::CrystalShowBottom(value) => {
+                write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
+                write_bool(out, *value);
+            }
+            Self::CrystalBeamTarget(pos) | Self::CreakingHomePos(pos) => {
                 write_data_header(out, self.index(), SERIALIZER_OPTIONAL_BLOCK_POS);
                 write_bool(out, pos.is_some());
                 if let Some(pos) = pos {

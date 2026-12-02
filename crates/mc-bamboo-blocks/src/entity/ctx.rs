@@ -1445,6 +1445,12 @@ pub enum Command {
     ///
     /// `EyeOfEnder.tick` expiry: death sound, dropped item or 2003 shatter event.
     EyeOfEnderFinish(super::eye_of_ender::EyeOfEnderFinish),
+    /// `EndCrystal.tick`：末地里水晶所在的空气格放火。
+    ///
+    /// `EndCrystal.tick`: fire in the crystal's air cell in the end.
+    EndCrystalFire {
+        pos: BlockPos,
+    },
     /// 风弹这一刻命中：`AbstractWindCharge.onHitBlock` / `onHitEntity` 的爆炸。
     WindChargeImpact(super::wind_charge::WindChargeHit),
     /// `WitherBoss.performRangedAttack`：射出一枚凋灵之首。
@@ -2522,6 +2528,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::EyeOfEnderFinish(facts) => {
             super::eye_of_ender::apply_finish(me, world, facts);
         }
+        Command::EndCrystalFire { pos } => super::end_crystal::apply_fire(world, pos),
         Command::WindChargeImpact(hit) => super::wind_charge::impact(me, world, hit),
         Command::ShootWitherSkull(shot) => {
             world.spawn_wither_skull_shot(&shot);

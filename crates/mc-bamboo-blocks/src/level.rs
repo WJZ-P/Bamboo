@@ -3034,6 +3034,16 @@ pub struct KillingBlow {
 pub enum Effect {
     /// 激活铁轨要求游戏层执行矿车命令。 / An activator rail requests a cart command.
     RunMinecartCommand(crate::entity::minecart::CommandActivation),
+    /// 末地的一颗末影水晶被打掉（`EndCrystal.onDestroyedBy` → `EnderDragonFight.onCrystalDestroyed`），
+    /// 游戏层交给持有龙战的岛。`pos` 是水晶的 `blockPosition()`。
+    ///
+    /// An end crystal in the end was destroyed; the game layer hands it to the
+    /// island holding the dragon fight. `pos` is its `blockPosition()`.
+    EndCrystalDestroyed {
+        uid: crate::entity::EntityUid,
+        uuid: [u8; 16],
+        pos: BlockPos,
+    },
     /// 带 `TileEntityData` 的下落方块落地放好了方块：游戏层把这一格方块实体
     /// `saveWithoutMetadata` 的结果按顶层键用 `data` 覆盖，再整条 `loadWithComponents`，
     /// 最后 `setChanged`。

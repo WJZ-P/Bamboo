@@ -185,6 +185,8 @@ mod worldgen_command_cases;
 
 #[cfg(feature = "oracle")]
 mod dimension_change_oracle;
+#[cfg(feature = "oracle")]
+mod dragon_fight_oracle;
 mod extract;
 #[cfg(feature = "oracle")]
 mod feature_merge;
@@ -441,6 +443,7 @@ const DIMENSION_TYPES_ORACLE_SOURCE: &str =
 #[cfg(feature = "oracle")]
 const SLEEP_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/SleepOracle.java";
 const DIMENSION_CHANGE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DimensionChangeOracle.java";
+const DRAGON_FIGHT_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DragonFightOracle.java";
 const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路径]\n      mc-bamboo-vanilla extract [java 路径]\n      mc-bamboo-vanilla gamerules <java 路径>\n      mc-bamboo-vanilla probe <地址> <端口> [java 路径]
       mc-bamboo-vanilla oracle <java 路径> [--cases N] [--seed S] [--only <方块或类名>] [--pure] [--case I] [--show N] [--show-blocked] [--rule 名字=值] [--weather clear|rain|thunder]
       mc-bamboo-vanilla light <java 路径> [--scenes N] [--seed S] [--scene I] [--detail] [--show N]
@@ -504,6 +507,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla dimension-types <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla sleep-oracle <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla dimension-change <java 路径> [--break-self-test] [--show N]
+      mc-bamboo-vanilla dragon-fight-oracle <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla world-dir <目录> <java 路径>
       mc-bamboo-vanilla world-block <目录> <x> <y> <z> <方块名> <java 路径>
       mc-bamboo-vanilla seed-world <目录> [半径]";
@@ -622,6 +626,7 @@ fn run() -> Result<(), String> {
         ["dimension-types", java, ref options @ ..] => dimension_types_cli(java, options),
         ["sleep-oracle", java, ref options @ ..] => sleep_oracle_cli(java, options),
         ["dimension-change", java, ref options @ ..] => dimension_change_cli(java, options),
+        ["dragon-fight-oracle", java, ref options @ ..] => dragon_fight_cli(java, options),
         ["world-dir", dir, java] => world_dir_cli(dir, java),
         ["world-block", dir, x, y, z, block, java] => world_block_cli(dir, x, y, z, block, java),
         ["chunk-dump", dir, x, z, java] => chunk_dump_cli(dir, x, z, java),
@@ -1367,6 +1372,16 @@ fn dimension_change_cli(java: &str, options: &[&str]) -> Result<(), String> {
 
 #[cfg(not(feature = "oracle"))]
 fn dimension_change_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
+}
+
+#[cfg(feature = "oracle")]
+fn dragon_fight_cli(java: &str, options: &[&str]) -> Result<(), String> {
+    dragon_fight_oracle::run(official_program(java, DRAGON_FIGHT_SOURCE)?, options)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn dragon_fight_cli(_java: &str, _options: &[&str]) -> Result<(), String> {
     Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 
