@@ -149,7 +149,10 @@ impl Report {
         // Explorer-map cases: inject a fake level view reporting the same fixed
         // structure position as Java's `FakeLevel.findNearestMapStructure`.
         let explorer = case["kind"] == "explorer_trade";
-        let level_view = ExplorerLevel::default();
+        let level_view = ExplorerLevel {
+            found: case["found"] == true,
+            ..ExplorerLevel::default()
+        };
         let generated = if explorer {
             add_offers_from_trade_set_with_level(
                 &set,
@@ -401,6 +404,7 @@ fn dyn_to_json(value: &Dyn) -> Value {
 /// structure search returns a fixed `(1234, 0, -567)` and map ids start at 0.
 #[derive(Default)]
 struct ExplorerLevel {
+    found: bool,
     next_map_id: std::cell::Cell<i32>,
 }
 
@@ -441,6 +445,9 @@ impl LevelView for ExplorerLevel {
         &self,
         _request: &ExplorationMapRequest<'_>,
     ) -> mc_bamboo_loot::Result<Option<ExplorationMapResult>> {
+        if !self.found {
+            return Ok(None);
+        }
         let id = self.next_map_id.get();
         self.next_map_id.set(id + 1);
         Ok(Some(ExplorationMapResult {

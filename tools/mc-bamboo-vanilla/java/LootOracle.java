@@ -377,29 +377,49 @@ public final class LootOracle {
     }
 
     private static void explorerCases(World world, long seed) throws Exception {
-        // 同一张表分别覆盖找到结构和找不到结构，两次用同一个战利品种子。
-        // Run the same table with and without a destination, using the same loot seed.
-        for (boolean found : new boolean[]{true, false}) {
+        int cases = 0;
+        for (ResourceKey<LootTable> table : List.of(
+                BuiltInLootTables.SHIPWRECK_MAP,
+                BuiltInLootTables.UNDERWATER_RUIN_SMALL,
+                BuiltInLootTables.UNDERWATER_RUIN_BIG)) {
+            long caseSeed = seed == 0 ? 1 : seed;
             world.level.explorer = true;
-            world.level.target = found ? new BlockPos(1234, 0, -567) : null;
+            world.level.target = new BlockPos(1234, 0, -567);
             world.level.map = null;
-            CaseResult result = world.chestFill(BuiltInLootTables.SHIPWRECK_MAP, seed, 27, 1, 64, 2, 0);
-            if ((world.level.map != null) != found) throw new IllegalStateException("unexpected map creation");
-            JsonObject line = new JsonObject();
-            line.addProperty("kind", found ? "explorer_chest" : "chest");
-            line.addProperty("table", "minecraft:chests/shipwreck_map");
-            line.addProperty("seed", Long.toString(seed));
-            line.addProperty("slots", 27);
-            line.addProperty("x", 1);
-            line.addProperty("y", 64);
-            line.addProperty("z", 2);
-            line.add("items", result.items);
-            line.addProperty("nextLong", Long.toString(result.nextLong));
-            OUT.println(line);
+            CaseResult hit = null;
+            // 废墟地图有权重。先找会抽到地图的种子，再用同一随机序列比对未找到目标。
+            // Ruin maps are weighted. Use the same map-producing loot seed for the miss.
+            for (int attempt = 0; attempt < 512; attempt++, caseSeed++) {
+                if (caseSeed == 0) caseSeed++;
+                hit = world.chestFill(table, caseSeed, 27, 1, 64, 2, 0);
+                if (world.level.map != null) break;
+            }
+            if (world.level.map == null) throw new IllegalStateException("no map rolled for " + table);
+            for (boolean found : new boolean[]{true, false}) {
+                world.level.target = found ? new BlockPos(1234, 0, -567) : null;
+                CaseResult result = hit;
+                if (!found) {
+                    world.level.map = null;
+                    result = world.chestFill(table, caseSeed, 27, 1, 64, 2, 0);
+                    if (world.level.map != null) throw new IllegalStateException("unexpected map creation");
+                }
+                JsonObject line = new JsonObject();
+                line.addProperty("kind", found ? "explorer_chest" : "chest");
+                line.addProperty("table", table.identifier().toString());
+                line.addProperty("seed", Long.toString(caseSeed));
+                line.addProperty("slots", 27);
+                line.addProperty("x", 1);
+                line.addProperty("y", 64);
+                line.addProperty("z", 2);
+                line.add("items", result.items);
+                line.addProperty("nextLong", Long.toString(result.nextLong));
+                OUT.println(line);
+                cases++;
+            }
         }
         JsonObject summary = new JsonObject();
         summary.addProperty("kind", "summary");
-        summary.addProperty("cases", 2);
+        summary.addProperty("cases", cases);
         summary.addProperty("excluded", 0);
         OUT.println(summary);
     }

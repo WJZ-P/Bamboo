@@ -28,7 +28,7 @@ pub(crate) type ResolveMap<'a> =
     dyn Fn(&ExplorationMapRequest<'_>) -> Option<ExplorationMapResult> + 'a;
 
 use crate::{
-    map::{MapItemSavedData, MapStore, decoration_id_from_name, render_biome_preview_map},
+    map::{MapItemSavedData, MapStore, render_biome_preview_map},
     world_options::WorldGenConfig,
     worldgen_structures::find_nearest_map_structure,
 };
@@ -54,10 +54,8 @@ pub fn build_exploration_map(
     let destination = expand_structure_map_destination(request.destination)?;
     let origin = BlockPos::new(request.origin.0, request.origin.1, request.origin.2);
 
-    // 官方 `run` 在 skipKnownStructures 时先 `claimStructureAt`：给落在箱子上的结构
-    // 起点加引用。Bamboo 没有结构引用表，这一步不建模（见 README 已知限制）。
-    // With skipKnownStructures vanilla first calls `claimStructureAt` to add a
-    // reference to a start at the loot position. Bamboo has no reference table.
+    // 此同步入口供世界生成测试使用。游戏运行时通过异步查找注入目标。
+    // The synchronous entry point serves worldgen tests. Gameplay injects an async result.
     let started = Instant::now();
     let found = find_nearest_map_structure(
         config,
@@ -93,8 +91,8 @@ pub fn build_exploration_map(
     })
 }
 
-/// 按已找到的目标绘制群系预览，加入地图目标标记。
-/// Render an explorer map's preview and add its target marker.
+/// 按已找到的目标绘制群系预览。
+/// Render an explorer map's biome preview for the structure target.
 pub fn prepare_exploration_map(
     dimension: &str,
     sea_level: i32,
@@ -118,27 +116,6 @@ pub fn prepare_exploration_map(
     render_biome_preview_map(&mut data, sea_level, |x, y, z| {
         biome(x, y, z).is_some_and(biome_is_water_on_map_outlines)
     });
-    // `MapItemSavedData.addTargetDecoration` 写的是物品堆的 `MAP_DECORATIONS` 组件，
-    // 玩家持图时 `tickCarriedBy` 才把它补进 saved data。Bamboo 没有把物品组件接进
-    // 地图 tick 的链路，改为在建图时就加入内存标记。地图存档只保存旗帜和展示框，
-    // 因此重载地图后不会从这里恢复目标标记（见 README 已知限制）。
-    // `MapItemSavedData.addTargetDecoration` writes the item-stack MAP_DECORATIONS
-    // component; `tickCarriedBy` copies it into saved data only when a player
-    // carries the map. Bamboo does not wire item components into the map tick, so
-    // it adds an in-memory decoration at creation. The save codec persists only
-    // banners and frames, so this marker is not recovered on load.
-    if let Some(kind) = decoration_id_from_name(request.decoration) {
-        data.add_decoration(
-            kind,
-            None,
-            "+".to_owned(),
-            f64::from(target.x),
-            f64::from(target.z),
-            180.0,
-            None,
-        );
-    }
-
     data
 }
 
@@ -230,10 +207,24 @@ mod tests {
         };
         assert_eq!(result.map_id, 0);
         assert_eq!(maps.index.last_map_id, 0);
-        let data = maps.get(0).expect("map 0 created");
+        let data = maps.get_mut(0).expect("map 0 created");
         assert_eq!(data.scale, 1);
         assert_eq!(data.dimension, "minecraft:overworld");
-        let red_x = decoration_id_from_name("minecraft:red_x").expect("red_x is registered");
+        use mc_bamboo_nbt::Tag;
+        data.add_stack_decorations(
+            &Tag::Compound(vec![(
+                "+".into(),
+                Tag::Compound(vec![
+                    ("type".into(), Tag::String("minecraft:red_x".into())),
+                    ("x".into(), Tag::Double(f64::from(result.target_x))),
+                    ("z".into(), Tag::Double(f64::from(result.target_z))),
+                    ("rotation".into(), Tag::Float(180.0)),
+                ]),
+            )]),
+            0,
+        );
+        let red_x =
+            crate::map::decoration_id_from_name("minecraft:red_x").expect("red_x is registered");
         assert!(
             data.decorations
                 .iter()

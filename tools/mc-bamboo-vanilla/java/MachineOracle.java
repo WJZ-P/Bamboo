@@ -21,6 +21,7 @@ import java.util.function.Predicate;
 import net.minecraft.SharedConstants;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.LayeredRegistryAccess;
 import net.minecraft.core.Registry;
@@ -50,6 +51,7 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.zombie.Drowned;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.flag.FeatureFlagSet;
@@ -75,6 +77,7 @@ import net.minecraft.world.level.block.entity.BeaconBeamOwner;
 import net.minecraft.world.level.block.entity.BeaconBlockEntity;
 import net.minecraft.world.level.block.entity.BlastFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BrewingStandBlockEntity;
+import net.minecraft.world.level.block.entity.BrushableBlockEntity;
 import net.minecraft.world.level.block.entity.CampfireBlockEntity;
 import net.minecraft.world.level.block.entity.ConduitBlockEntity;
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
@@ -189,14 +192,73 @@ public final class MachineOracle {
         conduits.add(conduitDrownedAttack());
         conduits.add(conduitSaveRoundtrip());
 
+        JsonArray brushes = new JsonArray();
+        brushes.add(brush(Blocks.SUSPICIOUS_SAND, 31L, false));
+        brushes.add(brush(Blocks.SUSPICIOUS_GRAVEL, 32L, true));
+
         JsonObject root = new JsonObject();
         root.add("runs", runs);
         root.add("beacons", beacons);
         root.add("conduits", conduits);
+        root.add("brushes", brushes);
         try (Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8))) {
             out.write(root.toString());
             out.write('\n');
         }
+    }
+
+    private static JsonObject brush(Block block, long seed, boolean pause) throws Exception {
+        MachineLevel level = MachineLevel.create(seed);
+        level.state = block.defaultBlockState();
+        level.brushDue = Long.MAX_VALUE;
+        BrushableBlockEntity brushable = new BrushableBlockEntity(POS, level.state);
+        brushable.setLevel(level);
+        Field item = BrushableBlockEntity.class.getDeclaredField("item");
+        item.setAccessible(true);
+        item.set(brushable, new ItemStack(Items.EMERALD));
+        ItemStack brush = new ItemStack(Items.BRUSH);
+        JsonObject run = new JsonObject();
+        run.addProperty("block", Block.getId(level.state));
+        run.addProperty("seed", seed);
+        run.addProperty("pause", pause);
+        JsonArray frames = new JsonArray();
+        for (int tick = 1; tick <= (pause ? 160 : 100); tick++) {
+            level.gameTime = tick;
+            if (level.brushDue == tick) {
+                level.brushDue = Long.MAX_VALUE;
+                if (level.state.is(block)) brushable.checkReset(level);
+            }
+            if (level.state.is(block)) {
+                brushable.setBlockState(level.state);
+                if (tick % 10 == 5 && (!pause || tick < 20 || tick >= 65)) {
+                    brushable.brush(tick, level, null, Direction.WEST, brush);
+                }
+            }
+            JsonObject frame = new JsonObject();
+            frame.addProperty("state", Block.getId(level.state));
+            frame.addProperty("completion", level.brushEvent);
+            level.brushEvent = null;
+            JsonArray drops = new JsonArray();
+            for (Entity entity : level.fresh) {
+                if (entity instanceof ItemEntity drop) {
+                    JsonObject row = new JsonObject();
+                    row.addProperty("item", BuiltInRegistries.ITEM.getId(drop.getItem().getItem()));
+                    row.addProperty("count", drop.getItem().getCount());
+                    JsonArray motion = new JsonArray();
+                    motion.add(drop.getX()); motion.add(drop.getY()); motion.add(drop.getZ());
+                    motion.add(drop.getDeltaMovement().x);
+                    motion.add(drop.getDeltaMovement().y);
+                    motion.add(drop.getDeltaMovement().z);
+                    row.add("motion", motion);
+                    drops.add(row);
+                }
+            }
+            level.fresh.clear();
+            frame.add("drops", drops);
+            frames.add(frame);
+        }
+        run.add("ticks", frames);
+        return run;
     }
 
     private static JsonObject furnace(String kind, AbstractFurnaceBlockEntity entity, BlockState state, long seed,
@@ -1282,6 +1344,8 @@ public final class MachineOracle {
         private BlockState state = Blocks.AIR.defaultBlockState();
         private Map<BlockPos, BlockState> blocks;
         private long gameTime;
+        private long brushDue;
+        private Integer brushEvent;
         private List<String> sounds;
         private List<int[]> receivedEffects;
         private List<FakeBeaconPlayer> fakePlayers;
@@ -1460,7 +1524,13 @@ public final class MachineOracle {
         }
 
         @Override
+        public void scheduleTick(BlockPos pos, Block block, int delay) {
+            if (brushDue == Long.MAX_VALUE) brushDue = gameTime + delay;
+        }
+
+        @Override
         public void levelEvent(@Nullable Entity source, int type, BlockPos pos, int data) {
+            if (type == 3008) brushEvent = data;
         }
 
         @Override
