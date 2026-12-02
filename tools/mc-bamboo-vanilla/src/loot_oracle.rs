@@ -166,6 +166,8 @@ struct StackJson {
     /// Components of a fresh stack. A value a function wrote is unchanged when it matches.
     #[serde(default)]
     baseline: BTreeMap<String, Value>,
+    #[serde(default, rename = "mapNameOverride")]
+    map_name_override: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -369,7 +371,7 @@ impl Report {
         }
         let mut params = LootParams::new(0.0).with_origin(Position::new(0.0, 0.0, 0.0));
         params.this_entity = Some(entity);
-        params.level = Some(&FlatLevel(false));
+        params.level = Some(&FlatLevel(None));
         let context = LootContext::new(&params, &random);
         let output = modifier
             .apply(LootStack::new(item, 1), &context)
@@ -437,7 +439,7 @@ impl Report {
         };
         let sequences = RandomSequences::new(world_seed);
         let fallback = LegacyRandom::new(world_seed);
-        let level = FlatLevel(false);
+        let level = FlatLevel(None);
         let params = BlockDropParams {
             state: BlockState(case.state),
             pos: (case.x, case.y, case.z),
@@ -525,7 +527,7 @@ impl Report {
                 return false;
             }
         };
-        let level = FlatLevel(case.kind == "explorer_chest");
+        let level = FlatLevel((case.kind == "explorer_chest").then_some(table_name));
         let params = LootParams {
             level: Some(&level),
             origin: Some(Position::new(
@@ -615,7 +617,7 @@ impl Report {
         };
         let sequences = RandomSequences::new(world_seed);
         let fallback = LegacyRandom::new(world_seed);
-        let level = FlatLevel(false);
+        let level = FlatLevel(None);
         let params = EntityDeathParams {
             entity: victim_view,
             origin: Position::new(victim.x, victim.y, victim.z),
@@ -766,10 +768,20 @@ impl Report {
                 .contains_key("minecraft:map_id")
                 .then(|| official_components.remove("minecraft:item_name"))
                 .flatten();
-            let bamboo_components = strip_baseline(
+            let mut bamboo_components = strip_baseline(
                 &bamboo_components,
                 &normalize_components(&official.baseline),
             );
+            if map_name.is_some() {
+                // 和缺省名走同一个真实物品组件检查，要求翻译键逐字相同。
+                // Check an explicit map name through the same component path as a default name.
+                let explicit = bamboo_components.remove("minecraft:item_name").is_some();
+                if explicit != official.map_name_override {
+                    self.mismatch(format!(
+                        "{label} {place}: explorer map name override differs"
+                    ));
+                }
+            }
             if official_components != bamboo_components {
                 self.mismatch(format!(
                     "{label} {place}: components official {official_components:?}, bamboo {bamboo_components:?}"
@@ -1052,9 +1064,9 @@ fn equipment_slot(name: &str) -> Result<EquipmentSlot, String> {
 /// 空世界：空气、平原、不下雨、亮度 15。和 `LootOracle.java` 的假世界一致。
 ///
 /// Empty world: air, plains, no weather, light 15. Matches the fake level in `LootOracle.java`.
-struct FlatLevel(bool);
+struct FlatLevel<'a>(Option<&'a str>);
 
-impl LevelView for FlatLevel {
+impl LevelView for FlatLevel<'_> {
     fn score(&self, holder: &str, objective: &str) -> Option<Option<i32>> {
         Some((holder == "LootOracle" && objective == "oracle").then_some(6))
     }
@@ -1120,14 +1132,19 @@ impl LevelView for FlatLevel {
         &self,
         request: &ExplorationMapRequest<'_>,
     ) -> mc_bamboo_loot::Result<Option<ExplorationMapResult>> {
-        if !self.0 {
+        let Some(table) = self.0 else {
             return Ok(None);
-        }
+        };
         assert_eq!(request.origin, (1, 64, 2));
-        assert_eq!(request.destination, "#minecraft:on_treasure_maps");
-        assert_eq!(request.zoom, 1);
         assert_eq!(request.search_radius, 50);
-        assert!(!request.skip_existing_chunks);
+        if table.contains("abandoned_camp") {
+            assert_eq!(request.zoom, 2);
+            assert!(request.skip_existing_chunks);
+        } else {
+            assert_eq!(request.destination, "#minecraft:on_treasure_maps");
+            assert_eq!(request.zoom, 1);
+            assert!(!request.skip_existing_chunks);
+        }
         Ok(Some(ExplorationMapResult {
             map_id: 0,
             target_x: 1234,

@@ -1078,8 +1078,8 @@ pub(crate) fn open_block_with_exploration_maps(
         pos,
         Some(&|request| {
             let (maps, store) = &mut *resolve.borrow_mut();
-            let (x, y, z) = request.origin;
-            let prepared = maps.get_mut(&BlockPos::new(x, y, z))?.take()?;
+            let query = crate::exploration_map::chest::MapQuery::from_request(request);
+            let prepared = maps.get_mut(&query)?.take()?;
             let map_id = store.next_map_id();
             store.insert(map_id, prepared.data);
             Some(mc_bamboo_loot::ExplorationMapResult {

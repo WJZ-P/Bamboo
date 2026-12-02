@@ -213,10 +213,8 @@ fn pop_loot_stack(world: &mut World, pos: BlockPos, stack: LootStack) {
     world.pop_resource(pos, loot_stacks::loot_stack(&stack));
 }
 
-/// 战利品条件要问的世界。天气接上了，群系和亮度还没有，问到就让求值报不支持。
-///
-/// The world loot conditions can ask. Weather is wired up; biome and light still
-/// fail as unsupported.
+/// 战利品条件读取的世界视图。
+/// World view for loot conditions.
 pub(crate) struct ChunkLevel<'a> {
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
@@ -269,8 +267,10 @@ impl LevelView for ChunkLevel<'_> {
         self.chunks.block(BlockPos::new(x, y, z)).map(BlockState)
     }
 
-    fn biome(&self, _: i32, _: i32, _: i32) -> Option<i32> {
-        None
+    fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {
+        let config = &self.global?.world_gen;
+        let biomes = crate::biome_lookup::LevelBiomes::new(self.chunks, config);
+        Some(biomes.biome(BlockPos::new(x, y, z)) as i32)
     }
 
     fn can_see_sky(&self, _: i32, _: i32, _: i32) -> Option<bool> {

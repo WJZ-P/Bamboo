@@ -381,9 +381,13 @@ public final class LootOracle {
         for (ResourceKey<LootTable> table : List.of(
                 BuiltInLootTables.SHIPWRECK_MAP,
                 BuiltInLootTables.UNDERWATER_RUIN_SMALL,
-                BuiltInLootTables.UNDERWATER_RUIN_BIG)) {
+                BuiltInLootTables.UNDERWATER_RUIN_BIG,
+                BuiltInLootTables.ABANDONED_CAMP_COMMON_CHEST,
+                BuiltInLootTables.ABANDONED_CAMP_SECRET_CHEST)) {
             long caseSeed = seed == 0 ? 1 : seed;
             world.level.explorer = true;
+            world.level.skipKnown = table == BuiltInLootTables.ABANDONED_CAMP_COMMON_CHEST
+                    || table == BuiltInLootTables.ABANDONED_CAMP_SECRET_CHEST;
             world.level.target = new BlockPos(1234, 0, -567);
             world.level.map = null;
             CaseResult hit = null;
@@ -1125,6 +1129,10 @@ public final class LootOracle {
         json.addProperty("item", BuiltInRegistries.ITEM.getId(stack.getItem()));
         json.addProperty("count", stack.getCount());
         json.add("components", changedComponents(stack));
+        if (stack.has(DataComponents.MAP_ID)) {
+            json.addProperty("mapNameOverride", !java.util.Objects.equals(
+                    stack.get(DataComponents.ITEM_NAME), new ItemStack(stack.getItem()).get(DataComponents.ITEM_NAME)));
+        }
         // 物品原型上的组件。Bamboo 记下的是函数写出的绝对值，比对前要扣掉和原型相同的部分。
         // Components on a fresh stack. Bamboo stores the absolute value a function wrote,
         // so the comparison drops anything that already matches this baseline.
@@ -1297,6 +1305,7 @@ public final class LootOracle {
         int nextEntityId = 1;
 
         boolean explorer;
+        boolean skipKnown;
         BlockPos target;
         MapItemSavedData map;
 
@@ -1305,10 +1314,22 @@ public final class LootOracle {
                 net.minecraft.core.HolderSet<net.minecraft.world.level.levelgen.structure.Structure> destination,
                 BlockPos origin, int radius, boolean skipKnown) {
             if (!explorer) return super.findNearestMapStructure(destination, origin, radius, skipKnown);
-            if (!origin.equals(new BlockPos(1, 64, 2)) || radius != 50 || skipKnown) {
-                throw new IllegalStateException("unexpected shipwreck search arguments");
+            if (!origin.equals(new BlockPos(1, 64, 2)) || radius != 50 || skipKnown != this.skipKnown) {
+                throw new IllegalStateException("unexpected chest map search arguments");
             }
             return target;
+        }
+
+        @Override
+        public net.minecraft.world.level.StructureManager structureManager() {
+            if (!explorer) return super.structureManager();
+            return new net.minecraft.world.level.StructureManager(
+                    this, new net.minecraft.world.level.levelgen.WorldOptions(0L, true, false), null) {
+                @Override public net.minecraft.world.level.levelgen.structure.StructureStart getStructureAt(
+                        BlockPos pos, net.minecraft.core.HolderSet<net.minecraft.world.level.levelgen.structure.Structure> structures) {
+                    return net.minecraft.world.level.levelgen.structure.StructureStart.INVALID_START;
+                }
+            };
         }
 
         @Override public MapId getFreeMapId() { return new MapId(0); }

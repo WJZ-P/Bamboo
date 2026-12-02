@@ -23,6 +23,11 @@ use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{biome_is_water_on_map_outlines, expand_structure_map_destination};
 use mc_bamboo_loot::{ExplorationMapRequest, ExplorationMapResult};
 
+pub(super) struct PreparedMap {
+    pub(super) target: BlockPos,
+    pub(super) data: MapItemSavedData,
+}
+
 /// 游戏层把已经算好的结构搜索结果接给战利品上下文。
 /// Supplies the completed structure lookup to the loot context.
 pub(crate) type ResolveMap<'a> =

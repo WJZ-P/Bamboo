@@ -2,34 +2,35 @@
 //! Containers with treasure maps wait for a lookup before filling slots in loot RNG order.
 
 use std::{
-    borrow::Cow,
+    cell::RefCell,
     collections::{BTreeMap, VecDeque},
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
 };
 
-use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
-use mc_bamboo_loot::ExplorationMapRequest;
-use mc_bamboo_nbt::Tag;
-use mc_bamboo_storage::chunk_io::{StructureReader, StructuresOnDisk};
-
-use crate::{
-    biome_lookup::LevelBiomes,
-    container_loot::{self, ContainerLoot},
-    inbound::PlayerId,
-    map::MapItemSavedData,
-    region::Region,
-    world::World,
-    world_options::WorldGenConfig,
+use mc_bamboo_core::{BlockPos, DimId};
+use mc_bamboo_loot::{
+    ChestParams, ExplorationMapRequest, ExplorationMapResult, LootContainer, LootStack, LootTable,
+    chest_loot,
 };
 
-pub(crate) const TREASURE_DESTINATION: &str = "#minecraft:on_treasure_maps";
+use crate::{
+    block_drops::ChunkLevel,
+    container_loot::{self, ContainerLoot},
+    inbound::PlayerId,
+    region::Region,
+    world::World,
+};
 
-/// 三张内置藏宝图表都用相同的搜索参数。
-/// The three built-in treasure map tables share their search parameters.
+use super::{PreparedMap, trade::Search};
+
 pub(crate) fn treasure_table(table: &str) -> bool {
     matches!(
         table.strip_prefix("minecraft:").unwrap_or(table),
-        "chests/shipwreck_map" | "chests/underwater_ruin_big" | "chests/underwater_ruin_small"
+        "chests/shipwreck_map"
+            | "chests/underwater_ruin_big"
+            | "chests/underwater_ruin_small"
+            | "chests/abandoned_camp_common_chest"
+            | "chests/abandoned_camp_secret_chest"
     )
 }
 
@@ -77,84 +78,138 @@ pub(crate) fn defer(
     true
 }
 
-pub(crate) struct PreparedMap {
-    pub(crate) target: BlockPos,
-    pub(crate) data: MapItemSavedData,
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct MapQuery {
+    origin: (i32, i32, i32),
+    destination: String,
+    decoration: String,
+    zoom: i8,
+    search_radius: i32,
+    skip_existing_chunks: bool,
 }
 
-pub(crate) type ChestMaps = BTreeMap<BlockPos, Option<PreparedMap>>;
+impl MapQuery {
+    pub(crate) fn from_request(request: &ExplorationMapRequest<'_>) -> Self {
+        Self {
+            origin: request.origin,
+            destination: request.destination.to_owned(),
+            decoration: request.decoration.to_owned(),
+            zoom: request.zoom,
+            search_radius: request.search_radius,
+            skip_existing_chunks: request.skip_existing_chunks,
+        }
+    }
+
+    fn as_request(&self) -> ExplorationMapRequest<'_> {
+        ExplorationMapRequest {
+            origin: self.origin,
+            destination: &self.destination,
+            decoration: &self.decoration,
+            zoom: self.zoom,
+            search_radius: self.search_radius,
+            skip_existing_chunks: self.skip_existing_chunks,
+        }
+    }
+}
+
+pub(crate) type ChestMaps = BTreeMap<MapQuery, Option<PreparedMap>>;
 
 struct Job {
-    config: WorldGenConfig,
-    loaded: BTreeMap<ChunkPos, Option<Tag>>,
-    reader: Option<StructureReader>,
-    cells: Vec<BlockPos>,
-    done: Sender<ChestMaps>,
+    search: Search,
+    query: MapQuery,
+    done: Sender<PreparedQuery>,
 }
+
+type PreparedQuery = (MapQuery, Option<PreparedMap>);
 
 impl Job {
     fn run(self) {
-        let Some(destination) =
-            mc_bamboo_data::expand_structure_map_destination(TREASURE_DESTINATION)
-        else {
-            let _ = self.done.send(ChestMaps::new());
-            return;
-        };
-        let facts = mc_bamboo_data::dimension::DimensionFacts::of(self.config.dimension);
-        let chunks = mc_bamboo_world::store::ChunkStore::loaded_for(facts);
-        let biomes = LevelBiomes::new(&chunks, &self.config);
-        let result = self
-            .cells
-            .into_iter()
-            .map(|origin| {
-                let request = ExplorationMapRequest {
-                    origin: (origin.x, origin.y, origin.z),
-                    destination: TREASURE_DESTINATION,
-                    decoration: "minecraft:red_x",
-                    zoom: 1,
-                    search_radius: 50,
-                    skip_existing_chunks: false,
-                };
-                let prepared = crate::worldgen_structures::locate_structure_with(
-                    &self.config,
-                    &destination,
-                    origin,
-                    request.search_radius,
-                    |pos| {
-                        if let Some(tag) = self.loaded.get(&pos) {
-                            return Ok(Some(tag.as_ref().map(Cow::Borrowed)));
-                        }
-                        let Some(reader) = &self.reader else {
-                            return Ok(None);
-                        };
-                        match reader.read(pos)? {
-                            StructuresOnDisk::Missing => Ok(None),
-                            StructuresOnDisk::Chunk(tag) => Ok(Some(tag.map(Cow::Owned))),
-                        }
-                    },
-                )
-                .map(|(target, _)| PreparedMap {
-                    target,
-                    data: super::prepare_exploration_map(
-                        facts.key,
-                        self.config.sea_level(),
-                        |x, y, z| Some(biomes.biome(BlockPos::new(x, y, z)) as i32),
-                        &request,
-                        target,
-                    ),
-                });
-                (origin, prepared)
-            })
-            .collect();
-        let _ = self.done.send(result);
+        let prepared = self.search.prepare(&self.query.as_request());
+        let _ = self.done.send((self.query, prepared));
     }
+}
+
+struct DiscardSlots<'a>(&'a [mc_bamboo_protocol::item::ItemStack]);
+
+impl LootContainer for DiscardSlots<'_> {
+    fn slot_count(&self) -> usize {
+        self.0.len()
+    }
+    fn is_slot_empty(&self, slot: usize) -> bool {
+        self.0[slot].is_empty()
+    }
+    fn set_slot(&mut self, _: usize, _: LootStack) {}
+}
+
+fn next_query(region: &Region, request: &OpenChest, prepared: &ChestMaps) -> Option<MapQuery> {
+    let (player, luck) = container_loot::opener_context(region, Some(request.player));
+    let mut tables = Vec::new();
+    for (pos, loot) in &request.tables {
+        if let Some(entry) = region
+            .containers
+            .get(pos)
+            .filter(|entry| entry.loot_table.is_some())
+            && let Ok(table) = LootTable::from_name(&loot.table)
+        {
+            tables.push((pos, loot, table, &entry.slots[..]));
+        }
+    }
+    // 按实际解包顺序在复制的随机序列上求值。先等前一张地图，再确定共用序列的下一格。
+    // Evaluate on copied streams in unpack order. Resolve each earlier map before
+    // selecting another map from the same random stream.
+    let sequences = region.loot_sequences.fork_named(
+        tables
+            .iter()
+            .filter(|(_, loot, _, _)| loot.seed == 0)
+            .filter_map(|(_, _, table, _)| table.random_sequence()),
+    );
+    let fallback = mc_bamboo_blocks::LegacyRandom::new(0);
+    let missing = RefCell::new(None);
+    let capture = |request: &ExplorationMapRequest<'_>| {
+        let query = MapQuery::from_request(request);
+        if let Some(prepared) = prepared.get(&query) {
+            return prepared.as_ref().map(|map| ExplorationMapResult {
+                map_id: 0,
+                target_x: map.target.x,
+                target_z: map.target.z,
+            });
+        }
+        missing.borrow_mut().get_or_insert(query);
+        None
+    };
+    let mut level = ChunkLevel::new(&region.chunks, &region.global, region.facts);
+    level.explorer = Some(&capture);
+    for (pos, loot, table, slots) in tables {
+        if loot.seed == 0 && table.random_sequence().is_none() {
+            continue;
+        }
+        let params = ChestParams {
+            pos: (pos.x, pos.y, pos.z),
+            player: player.clone(),
+            luck,
+            level: &level,
+        };
+        let _ = chest_loot(
+            &loot.table,
+            &mut DiscardSlots(slots),
+            &params,
+            loot.seed,
+            Some(&sequences),
+            &fallback,
+        );
+        if missing.borrow().is_some() {
+            break;
+        }
+    }
+    missing.into_inner()
 }
 
 #[derive(Default)]
 pub(crate) struct ChestSearches {
     queue: VecDeque<OpenChest>,
-    active: Option<(OpenChest, Receiver<ChestMaps>)>,
-    ready: Option<(OpenChest, ChestMaps)>,
+    active: Option<(OpenChest, Receiver<PreparedQuery>)>,
+    ready: Option<(OpenChest, bool)>,
+    prepared: ChestMaps,
     worker: Option<Sender<Job>>,
 }
 
@@ -225,58 +280,61 @@ impl World {
             searches.push(request);
         }
         if let Some((_, receiver)) = &searches.active {
-            let result = match receiver.try_recv() {
-                Ok(result) => Some(result),
+            let success = match receiver.try_recv() {
+                Ok((query, prepared)) => {
+                    searches.prepared.insert(query, prepared);
+                    Some(true)
+                }
                 Err(TryRecvError::Disconnected) => {
                     tracing::warn!("exploration map worker stopped before returning a result");
-                    Some(ChestMaps::new())
+                    Some(false)
                 }
                 Err(TryRecvError::Empty) => None,
             };
-            if let Some(result) = result
+            if let Some(success) = success
                 && let Some((request, _)) = searches.active.take()
             {
-                searches.ready = Some((request, result));
-            }
-        }
-        let mut published = false;
-        if let Some((request, mut maps)) = searches.ready.take()
-            && let Some(island_id) = self.islands.island_of_player(request.player)
-        {
-            if let Some(island) = self.islands.get_mut(island_id) {
-                if matches_open(&island.region, &request) {
-                    crate::menu::open_block_with_exploration_maps(
-                        &mut island.region,
-                        request.player,
-                        request.pos,
-                        &mut maps,
-                        self.master.global.maps_mut(),
-                    );
-                    published = true;
-                }
-            } else {
-                searches.ready = Some((request, maps));
+                searches.ready = Some((request, success));
             }
         }
         if searches.active.is_none()
             && searches.ready.is_none()
-            && let Some(request) = searches.queue.front()
-            && !self
+            && let Some(request) = searches.queue.pop_front()
+        {
+            searches.prepared.clear();
+            searches.ready = Some((request, true));
+        }
+        let Some((request, success)) = searches.ready.take() else {
+            return;
+        };
+        let Some(id) = self.islands.island_of_player(request.player) else {
+            return;
+        };
+        let Some(island) = self.islands.get(id) else {
+            searches.ready = Some((request, success));
+            return;
+        };
+        if !matches_open(&island.region, &request) {
+            return;
+        }
+        let query = success
+            .then(|| next_query(&island.region, &request, &searches.prepared))
+            .flatten();
+        if let Some(query) = query {
+            if self
                 .islands
                 .away_ids()
                 .iter()
-                .any(|id| crate::island::dim_of(*id) == request.dim)
-        {
-            let request = searches.queue.pop_front().expect("已检查队首");
-            if self
-                .islands
-                .island_of_player(request.player)
-                .and_then(|id| self.islands.get(id))
-                .is_some_and(|island| matches_open(&island.region, &request))
+                .any(|&id| crate::island::dim_of(id) == request.dim)
             {
-                let config = self.master.global.world_gen.for_dimension(request.dim);
-                let loaded = self
-                    .islands
+                searches.ready = Some((request, success));
+                return;
+            }
+            let config = self.master.global.world_gen.for_dimension(request.dim);
+            let claims = &mut self.master.exploration_trades;
+            let mut loaded = claims.known_in_memory(request.dim);
+            loaded.extend(
+                self.islands
                     .parked()
                     .filter(|island| island.region.dim == request.dim)
                     .flat_map(|island| {
@@ -284,31 +342,37 @@ impl World {
                         chunks
                             .loaded_unordered()
                             .map(move |pos| (pos, chunks.chunk(pos).archive().structures.clone()))
-                    })
-                    .collect();
-                let reader = self
-                    .master
-                    .host
-                    .get(request.dim)
-                    .and_then(|host| host.io())
-                    .map(|io| io.structure_reader());
-                let cells = request.tables.iter().map(|(pos, _)| *pos).collect();
-                let (done, receiver) = mpsc::channel();
-                if searches.submit(Job {
-                    config,
-                    loaded,
-                    reader,
-                    cells,
-                    done,
-                }) {
-                    searches.active = Some((request, receiver));
-                } else {
-                    searches.ready = Some((request, ChestMaps::new()));
-                }
+                    }),
+            );
+            let reader = self
+                .master
+                .host
+                .get(request.dim)
+                .and_then(|host| host.io())
+                .map(|io| io.structure_reader());
+            let (done, receiver) = mpsc::channel();
+            if searches.submit(Job {
+                search: Search::new(config, loaded, reader, claims.claims_sender()),
+                query,
+                done,
+            }) {
+                searches.active = Some((request, receiver));
+            } else {
+                searches.ready = Some((request, false));
             }
+            return;
         }
-        if published {
-            self.publish_global();
-        }
+        let Some(island) = self.islands.get_mut(id) else {
+            return;
+        };
+        crate::menu::open_block_with_exploration_maps(
+            &mut island.region,
+            request.player,
+            request.pos,
+            &mut searches.prepared,
+            self.master.global.maps_mut(),
+        );
+        searches.prepared.clear();
+        self.publish_global();
     }
 }

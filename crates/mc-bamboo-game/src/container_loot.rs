@@ -286,20 +286,10 @@ pub(crate) fn unpack_at_for_player(
     player: Option<crate::inbound::PlayerId>,
     explorer: Option<&crate::exploration_map::ResolveMap<'_>>,
 ) {
-    let player = player.and_then(|id| region.players.get(&id));
+    let (player, luck) = opener_context(region, player);
     let state = Unpack {
-        player: player.map(|player| {
-            crate::interaction::level::player_loot_view(
-                &region.chunks,
-                &region.block_entities,
-                player,
-            )
-        }),
-        luck: player.map_or(0.0, |player| {
-            player
-                .attributes
-                .value(mc_bamboo_data::registries::attribute::LUCK) as f32
-        }),
+        player,
+        luck,
         explorer,
         chunks: &region.chunks,
         containers: &mut region.containers,
@@ -311,6 +301,22 @@ pub(crate) fn unpack_at_for_player(
     if unpack(state, pos) {
         region.dirty.mark(pos.chunk());
     }
+}
+
+pub(crate) fn opener_context(
+    region: &Region,
+    player: Option<crate::inbound::PlayerId>,
+) -> (Option<EntityView>, f32) {
+    let player = player.and_then(|id| region.players.get(&id));
+    let entity = player.map(|player| {
+        crate::interaction::level::player_loot_view(&region.chunks, &region.block_entities, player)
+    });
+    let luck = player.map_or(0.0, |player| {
+        player
+            .attributes
+            .value(mc_bamboo_data::registries::attribute::LUCK) as f32
+    });
+    (entity, luck)
 }
 
 /// 把物品上的 `container_loot` 或方块实体的 `LootTable` 放进这一格的容器条目。

@@ -29,7 +29,7 @@ use mc_bamboo_world::{
 
 use crate::{inbound::PlayerId, region::Region, world::World, world_options::WorldGenConfig};
 
-use super::chest::PreparedMap;
+use super::PreparedMap;
 
 const MAP_ID: &str = "minecraft:map_id";
 
@@ -72,7 +72,8 @@ pub(crate) fn needs_maps(generate_structures: bool, profession: i32, level: i32)
             .is_some_and(|profession| profession.name == "minecraft:cartographer")
 }
 
-struct Claim {
+pub(super) struct Claim {
+    dim: DimId,
     chunk: ChunkPos,
     structure: String,
     generated: Option<Tag>,
@@ -86,7 +87,7 @@ struct Generated {
     sequences: RandomSequences,
 }
 
-struct Search {
+pub(super) struct Search {
     config: WorldGenConfig,
     loaded: BTreeMap<ChunkPos, Option<Tag>>,
     reader: Option<StructureReader>,
@@ -95,6 +96,21 @@ struct Search {
 }
 
 impl Search {
+    pub(super) fn new(
+        config: WorldGenConfig,
+        loaded: BTreeMap<ChunkPos, Option<Tag>>,
+        reader: Option<StructureReader>,
+        claims: Sender<Claim>,
+    ) -> Self {
+        Self {
+            config,
+            loaded,
+            reader,
+            claims,
+            maps: RefCell::new(Vec::new()),
+        }
+    }
+
     fn read(&self, pos: ChunkPos) -> Result<Option<Option<Cow<'_, Tag>>>, String> {
         if let Some(tag) = self.loaded.get(&pos) {
             return Ok(Some(tag.as_ref().map(Cow::Borrowed)));
@@ -125,6 +141,7 @@ impl Search {
         };
         self.claims
             .send(Claim {
+                dim: self.config.dimension,
                 chunk,
                 structure: structure.to_owned(),
                 generated,
@@ -219,6 +236,38 @@ impl Search {
         }
         Ok(())
     }
+    pub(super) fn prepare(&self, request: &ExplorationMapRequest<'_>) -> Option<PreparedMap> {
+        let destination = mc_bamboo_data::expand_structure_map_destination(request.destination)?;
+        let origin = BlockPos::new(request.origin.0, request.origin.1, request.origin.2);
+        if request.skip_existing_chunks
+            && let Err(error) = self.claim_origin(origin, &destination)
+        {
+            tracing::warn!(%error, ?origin, "could not claim structure at explorer map origin");
+            return None;
+        }
+        let claim = |pos, name: &str, generated| self.claim(pos, name, generated);
+        let (target, _) = crate::worldgen_structures::locate_structure_search(
+            &self.config,
+            &destination,
+            origin,
+            request.search_radius,
+            |pos| self.read(pos),
+            request
+                .skip_existing_chunks
+                .then_some(&claim as &crate::worldgen_structures::ClaimStart<'_>),
+        )?;
+        let facts = DimensionFacts::of(self.config.dimension);
+        let chunks = mc_bamboo_world::store::ChunkStore::loaded_for(facts);
+        let biomes = crate::biome_lookup::LevelBiomes::new(&chunks, &self.config);
+        let data = super::prepare_exploration_map(
+            facts.key,
+            self.config.sea_level(),
+            |x, y, z| Some(biomes.biome(BlockPos::new(x, y, z)) as i32),
+            request,
+            target,
+        );
+        Some(PreparedMap { target, data })
+    }
 }
 
 impl LevelView for Search {
@@ -262,45 +311,13 @@ impl LevelView for Search {
         &self,
         request: &ExplorationMapRequest<'_>,
     ) -> mc_bamboo_loot::Result<Option<ExplorationMapResult>> {
-        let Some(destination) =
-            mc_bamboo_data::expand_structure_map_destination(request.destination)
-        else {
+        let Some(prepared) = self.prepare(request) else {
             return Ok(None);
         };
-        let origin = BlockPos::new(request.origin.0, request.origin.1, request.origin.2);
-        if request.skip_existing_chunks
-            && let Err(error) = self.claim_origin(origin, &destination)
-        {
-            tracing::warn!(%error, ?origin, "could not claim structure at cartographer");
-            return Ok(None);
-        }
-        let claim = |pos, name: &str, generated| self.claim(pos, name, generated);
-        let target = crate::worldgen_structures::locate_structure_search(
-            &self.config,
-            &destination,
-            origin,
-            request.search_radius,
-            |pos| self.read(pos),
-            request
-                .skip_existing_chunks
-                .then_some(&claim as &crate::worldgen_structures::ClaimStart<'_>),
-        );
-        let Some((target, _)) = target else {
-            return Ok(None);
-        };
-        let facts = DimensionFacts::of(self.config.dimension);
-        let chunks = mc_bamboo_world::store::ChunkStore::loaded_for(facts);
-        let biomes = crate::biome_lookup::LevelBiomes::new(&chunks, &self.config);
-        let data = super::prepare_exploration_map(
-            facts.key,
-            self.config.sea_level(),
-            |x, y, z| Some(biomes.biome(BlockPos::new(x, y, z)) as i32),
-            request,
-            target,
-        );
+        let target = prepared.target;
         let mut maps = self.maps.borrow_mut();
         let map_id = maps.len() as i32;
-        maps.push(PreparedMap { target, data });
+        maps.push(prepared);
         Ok(Some(ExplorationMapResult {
             map_id,
             target_x: target.x,
@@ -343,7 +360,6 @@ struct InFlight {
     request: OpenTrade,
     profession: i32,
     level: i32,
-    claims: Receiver<Claim>,
     result: Receiver<Generated>,
 }
 
@@ -353,16 +369,46 @@ struct DiskClaim {
     propagate: Option<(DimId, ChunkPos, String)>,
 }
 
+struct Claims {
+    submit: Sender<Claim>,
+    receive: Receiver<Claim>,
+}
+
+impl Default for Claims {
+    fn default() -> Self {
+        let (submit, receive) = mpsc::channel();
+        Self { submit, receive }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct TradeSearches {
     queue: VecDeque<OpenTrade>,
     worker: Option<Sender<Worker>>,
     active: Option<InFlight>,
     ready: Option<(OpenTrade, i32, i32, Generated)>,
+    claims: Option<Claims>,
     claim: Option<Claim>,
     disk: Option<DiskClaim>,
     staged_claims: BTreeMap<(DimId, ChunkPos), BTreeSet<String>>,
     without_storage: BTreeMap<(DimId, ChunkPos), Tag>,
+}
+
+impl TradeSearches {
+    pub(super) fn claims_sender(&mut self) -> Sender<Claim> {
+        self.claims
+            .get_or_insert_with(Claims::default)
+            .submit
+            .clone()
+    }
+
+    pub(super) fn known_in_memory(&self, dim: DimId) -> BTreeMap<ChunkPos, Option<Tag>> {
+        self.without_storage
+            .iter()
+            .filter(|&(&(found, _), _)| found == dim)
+            .map(|(&(_, pos), tag)| (pos, Some(tag.clone())))
+            .collect()
+    }
 }
 
 fn valid_player(region: &Region, request: OpenTrade, position: Vec3) -> bool {
@@ -599,13 +645,14 @@ impl World {
             }
             return;
         }
-        let Some(active) = &work.active else {
+        let Some(mut claim) = work
+            .claim
+            .take()
+            .or_else(|| work.claims.as_ref()?.receive.try_recv().ok())
+        else {
             return;
         };
-        let Some(mut claim) = work.claim.take().or_else(|| active.claims.try_recv().ok()) else {
-            return;
-        };
-        let dim = active.request.dim;
+        let dim = claim.dim;
         if let Some(claimed) = self.claim_loaded_structure(dim, claim.chunk, &claim.structure) {
             let _ = claim.done.send(Ok(claimed));
             return;
@@ -701,12 +748,7 @@ impl World {
         let sequences = region
             .loot_sequences
             .fork_named(sets.iter().filter_map(|set| set.random_sequence.as_deref()));
-        let mut loaded: BTreeMap<_, _> = work
-            .without_storage
-            .iter()
-            .filter(|&(&(dim, _), _)| dim == request.dim)
-            .map(|(&(_, pos), tag)| (pos, Some(tag.clone())))
-            .collect();
+        let mut loaded = work.known_in_memory(request.dim);
         for island in self
             .islands
             .parked()
@@ -719,21 +761,18 @@ impl World {
                     .map(|pos| (pos, chunks.chunk(pos).archive().structures.clone())),
             );
         }
-        let (claim_tx, claims) = mpsc::channel();
         let (done, result) = mpsc::channel();
         let worker = Worker {
-            search: Search {
-                config: region.global.world_gen.for_dimension(request.dim),
+            search: Search::new(
+                region.global.world_gen.for_dimension(request.dim),
                 loaded,
-                reader: self
-                    .master
+                self.master
                     .host
                     .get(request.dim)
                     .and_then(|host| host.io())
                     .map(|io| io.structure_reader()),
-                claims: claim_tx,
-                maps: RefCell::new(Vec::new()),
-            },
+                work.claims_sender(),
+            ),
             sets,
             params: TradeParams {
                 world_seed: region.loot_sequences.world_seed(),
@@ -768,7 +807,6 @@ impl World {
                 request,
                 profession: villager.profession,
                 level,
-                claims,
                 result,
             })
         } else {

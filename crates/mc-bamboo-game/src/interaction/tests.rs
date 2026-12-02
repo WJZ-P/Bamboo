@@ -3757,6 +3757,23 @@ fn lodestone_compass_loses_only_its_target_after_the_poi_is_removed() {
 
 #[test]
 fn a_shipwreck_chest_waits_for_the_map_before_unpacking_loot() {
+    open_explorer_chest(
+        "minecraft:chests/shipwreck_map",
+        7,
+        items::BURIED_TREASURE_MAP,
+    );
+}
+
+#[test]
+fn a_secret_camp_chest_can_claim_an_explorer_map_target() {
+    open_explorer_chest(
+        "minecraft:chests/abandoned_camp_secret_chest",
+        42,
+        items::BURIED_ANCIENT_CITY_MAP,
+    );
+}
+
+fn open_explorer_chest(table: &str, loot_seed: i64, expected_item: i32) {
     let (mut server, client) = settled();
     let world_gen = &mut server.world.master.global.world_gen;
     world_gen.seed = 42;
@@ -3769,8 +3786,8 @@ fn a_shipwreck_chest_waits_for_the_map_before_unpacking_loot() {
         ABOVE,
         crate::container::ContainerKind::Chest,
         Some(crate::container_loot::ContainerLoot {
-            table: "minecraft:chests/shipwreck_map".into(),
-            seed: 7,
+            table: table.into(),
+            seed: loot_seed,
         }),
     );
 
@@ -3795,7 +3812,7 @@ fn a_shipwreck_chest_waits_for_the_map_before_unpacking_loot() {
     let slots = &server.region().containers.get(&ABOVE).unwrap().slots;
     let stack = slots
         .iter()
-        .find(|stack| stack.item == items::BURIED_TREASURE_MAP)
+        .find(|stack| stack.item == expected_item)
         .expect("藏宝图在箱子里");
     let map_id = crate::map::stack_map_id(stack).expect("藏宝图已分配编号");
     assert!(server.region().menus.contains_key(&client.id));
