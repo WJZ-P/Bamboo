@@ -56,13 +56,19 @@ fn group_by_section(changed: &[BlockPos]) -> BTreeMap<ChunkPos, ChangedSections>
     chunks
 }
 
-/// 一个区块的方块变化。收包的玩家每个区块只挑一次，没人收时也算发过了。
+/// 一个区块的方块变化。收包的玩家直接从区块观察者索引取，按 `PlayerId` 升序，没人收时也算发过了。
 fn broadcast_sections(region: &mut Region, chunk: ChunkPos, sections: &ChangedSections) {
     let receivers: Vec<PlayerId> = region
-        .players
-        .values()
-        .filter(|player| player.chunks.is_chunk_tracked(chunk))
-        .map(|player| player.id)
+        .chunk_observers
+        .viewers(chunk)
+        .iter()
+        .copied()
+        .filter(|id| {
+            region
+                .players
+                .get(id)
+                .is_some_and(|player| !player.chunks.is_pending(chunk))
+        })
         .collect();
     if receivers.is_empty() {
         return;

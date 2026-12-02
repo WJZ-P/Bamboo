@@ -611,6 +611,11 @@ impl GameEvent {
     ///
     /// The player's own game mode changed. The parameter is the new mode.
     pub const CHANGE_GAME_MODE: u8 = 3;
+    /// 播放终末之诗和片尾，官方 `WIN_GAME`（`ServerPlayer.showEndCredits` 发参数 0）。
+    ///
+    /// Show the end poem and credits, vanilla `WIN_GAME`
+    /// (`ServerPlayer.showEndCredits` sends parameter 0).
+    pub const WIN_GAME: u8 = 4;
     /// 雨强度变化，参数是 0 到 1。
     pub const RAIN_LEVEL_CHANGE: u8 = 7;
     /// 雷暴强度变化，参数是 0 到 1。

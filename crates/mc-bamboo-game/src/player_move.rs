@@ -642,6 +642,8 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
                     &mut None,
                 );
             }
+        } else if state.is(blocks::END_PORTAL) {
+            crate::end_portal::player_inside(region, id, pos);
         } else if let Some(kind) = mc_bamboo_blocks::portal_travel::PortalKind::of(state) {
             if player.riding.vehicle.is_none() && player.sleep.is_none() {
                 crate::end_gateway::touch_portal(region, id, pos, kind);
@@ -1684,8 +1686,8 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         );
         let center = observer.chunk_pos();
         observer.chunks.set_view_for_test(center, 8);
-        if let Some(player) = region.players.get_mut(&id) {
-            player.chunks.set_view_for_test(player.chunk_pos(), 8);
+        if let Some(chunk) = region.players.get(&id).map(Player::chunk_pos) {
+            region.set_player_view_for_test(id, chunk, 8);
         }
         region
             .links

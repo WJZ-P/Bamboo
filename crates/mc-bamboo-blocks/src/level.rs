@@ -1306,6 +1306,18 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
+    /// `StructureCheck` 对 `#minecraft:cats_spawn_as_black`（`minecraft:swamp_hut` 结构件）的判定：
+    /// 官方 `Cat.finalizeSpawn` 通过 `VariantUtils.selectVariantToSpawn` 查该位置是否落在
+    /// 女巫小屋结构件内，若是则必选 `minecraft:all_black`（优先级 1）。没有运行时结构数据的
+    /// 实现默认返回 `false`。
+    ///
+    /// `StructureCheck` for `#minecraft:cats_spawn_as_black` (`minecraft:swamp_hut`
+    /// piece): `Cat.finalizeSpawn` selects `minecraft:all_black` (priority 1) inside
+    /// a swamp hut piece. Levels without runtime structure data default to `false`.
+    fn cats_spawn_as_black(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
     /// `EnvironmentAttributes.CAN_PILLAGER_PATROL_SPAWN`：群系属性（只有蘑菇岛关掉）
     /// 叠加「早期世界」时间线（主世界时钟 120000 刻之前不刷巡逻队）的结果。
     /// 默认真，供没有时间线的测试世界使用。
@@ -1897,6 +1909,21 @@ pub trait Level: LevelSideState + LevelEntities {
     /// none by default (fixtures / non-overworld dimensions).
     fn raid_at(&self, _pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
         None
+    }
+
+    /// 末地的龙战给龙看的那几个数（`ServerLevel.getDragonFight()`）。缺省没有龙战。
+    ///
+    /// What the dragon reads from `ServerLevel.getDragonFight()`; none by default.
+    fn dragon_fight_view(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
+        None
+    }
+
+    /// `getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, pos).getY()`。缺省和
+    /// [`Self::heightmap_y`] 一样（不分树叶）；有真实高度图的实现覆盖它。
+    ///
+    /// `getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, pos).getY()`.
+    fn heightmap_no_leaves_y(&self, pos: BlockPos) -> i32 {
+        self.heightmap_y(pos)
     }
 
     /// `Level.isDarkOutside()`：没有固定时间的维度里 `skyDarken >= 4`，有固定时间的维度恒假。
@@ -3044,14 +3071,58 @@ pub struct KillingBlow {
 pub enum Effect {
     /// 激活铁轨要求游戏层执行矿车命令。 / An activator rail requests a cart command.
     RunMinecartCommand(crate::entity::minecart::CommandActivation),
-    /// 实体的传送门计时结束，由游戏层解析它碰到的入口。
+    /// 末地的一颗末影水晶被打掉（`EndCrystal.onDestroyedBy` → `EnderDragonFight.onCrystalDestroyed`），
+    /// 游戏层交给持有龙战的岛。`pos` 是水晶的 `blockPosition()`。
     ///
-    /// A portal timer fired; the game layer resolves the portal the entity touched.
-    PortalTransit {
+    /// An end crystal in the end was destroyed; the game layer hands it to the
+    /// island holding the dragon fight. `pos` is its `blockPosition()`.
+    EndCrystalDestroyed {
+        uid: crate::entity::EntityUid,
+        uuid: [u8; 16],
+        pos: BlockPos,
+        /// 水晶这时的精确位置（龙挨的那下爆炸伤害按它算击退方向）。
+        ///
+        /// The crystal's exact position, the knockback origin of the dragon's hit.
+        position: mc_bamboo_core::Vec3,
+        /// `source.getEntity() instanceof Player` 时的那名玩家。
+        ///
+        /// The player when `source.getEntity()` is one.
+        attacker: Option<crate::entity::EntityUid>,
+    },
+    /// 一条末影龙被 `/kill`（`EnderDragon.kill`）：游戏层交给持有龙战的岛，
+    /// `updateDragon`（血条进度取 `progress` = 生命 / 最大生命）再 `setDragonKilled`，
+    /// 两步都只认这一场的龙。
+    ///
+    /// An ender dragon was killed by `EnderDragon.kill`; the island holding the
+    /// fight runs `updateDragon` (bar progress `progress`) and
+    /// `setDragonKilled`, both only for the fight's own dragon.
+    EnderDragonKilled { uuid: [u8; 16], progress: f32 },
+    /// 末影龙这一刻的 `dragonFight.updateDragon(this)`：游戏层交给持有龙战的岛，是这一场的龙
+    /// 才把血条进度设成 `progress`、清零没见到龙的刻数。
+    ///
+    /// The dragon's `dragonFight.updateDragon(this)` this tick: the island
+    /// holding the fight sets the bar progress for its own dragon.
+    EnderDragonUpdated { uuid: [u8; 16], progress: f32 },
+    /// 实体在下界传送门里的计时到了（`Entity.handlePortal`）：游戏层解析目的地，把它送去
+    /// 另一个维度。`entry` 是它碰到的那格传送门。
+    ///
+    /// A nether portal timer fired; the game layer resolves the portal the entity touched.
+    NetherPortalTransit {
         entity: crate::entity::EntityUid,
-        kind: crate::portal_travel::PortalKind,
         entry: BlockPos,
     },
+    /// 游戏层解析实体碰到的折跃门。 / The game layer resolves the gateway the entity touched.
+    EndGatewayTransit {
+        entity: crate::entity::EntityUid,
+        entry: BlockPos,
+    },
+    /// 实体在末地传送门里的计时到了（`Entity.handlePortal`，等待 0 刻）：游戏层按
+    /// `EndPortalBlock.getPortalDestination` 送它去末地的出生平台，或者从末地送回世界出生点。
+    ///
+    /// An entity's end portal timer fired (`Entity.handlePortal`, no wait):
+    /// the game layer sends it to the end platform, or from the end back to
+    /// the world spawn (`EndPortalBlock.getPortalDestination`).
+    EndPortalTransit { entity: crate::entity::EntityUid },
     /// 带 `TileEntityData` 的下落方块落地放好了方块：游戏层把这一格方块实体
     /// `saveWithoutMetadata` 的结果按顶层键用 `data` 覆盖，再整条 `loadWithComponents`，
     /// 最后 `setChanged`。

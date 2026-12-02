@@ -7,11 +7,11 @@ use mc_bamboo_blocks::random::RandomSource;
 use mc_bamboo_command::{NodeKind, ParsedCommand, Value};
 use mc_bamboo_protocol::text::Component;
 
+use crate::command::CommandWorld;
 use crate::{
     command::feedback::{self, CommandFail, fail},
     global::Global,
     inbound::PlayerId,
-    region::Region,
 };
 
 /// 官方 `ServerLevel` 的三个 `IntProvider`。没写 duration 时按它们取随机数。
@@ -29,7 +29,7 @@ enum Kind {
 /// 官方 `MinecraftServer.setWeatherParameters(clearTime, rainTime, raining, thundering)`。
 pub(crate) fn weather(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

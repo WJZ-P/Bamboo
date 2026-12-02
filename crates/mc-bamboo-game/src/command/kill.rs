@@ -13,8 +13,12 @@ use mc_bamboo_blocks::{
 use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use mc_bamboo_core::DimId;
+
 use crate::{
     command::{
+        CommandWorld,
+        command_world::Dims,
         feedback::{self, CommandFail, fail},
         select::{self, Target},
         source,
@@ -30,7 +34,7 @@ use crate::{
 /// Official `CommandResponseTracker`: one success message after every entity is killed.
 pub(crate) fn kill(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -51,6 +55,10 @@ pub(crate) fn kill(
         let Target::Player(player) = target else {
             continue;
         };
+        // 玩家死在他自己所在的维度（掉落物、经验球、死亡消息都在那里）。
+        // A player dies in their own dimension (drops, experience and the death message
+        // happen there).
+        let region = region.region_of(*target);
         let random = region
             .players
             .get(player)
@@ -73,25 +81,42 @@ pub(crate) fn kill(
         .first()
         .and_then(|target| source::display_name(region, *target))
         .map(TranslateArg::from);
-    let actions: Vec<Option<bool>> = targets
+    let actions: Vec<(Option<DimId>, Option<bool>)> = targets
         .iter()
         .map(|target| match *target {
-            Target::Player(_) => None,
-            Target::World(uid) => region
-                .entities
-                .public_at(uid)
-                .map(|public| matches!(public.kind, KindPublic::Mob(_))),
+            Target::Player(_) => (None, None),
+            Target::World(uid) => (
+                region.dim_of(*target),
+                region
+                    .holder(*target)
+                    .entities
+                    .public_at(uid)
+                    .map(|public| matches!(public.kind, KindPublic::Mob(_))),
+            ),
         })
         .collect();
-    let effects = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        for (target, action) in targets.iter().zip(&actions) {
-            kill_one(&mut world, *target, *action);
+    // 实体在各自的维度里死（官方 `Entity.kill` 用实体自己的 `level()`），按维度各借一次方块世界。
+    // Entities die in their own dimension (official `Entity.kill` uses the entity's own
+    // `level()`): borrow the block world once per dimension.
+    for dim in mc_bamboo_core::DimId::ALL {
+        if !actions.iter().any(|(at, _)| *at == Some(dim)) {
+            continue;
         }
-        world.into_effects()
-    };
-    interaction::send_effects(region, Some(id), &effects);
+        let Some(region) = region.region_mut(dim) else {
+            continue;
+        };
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            for (target, (at, action)) in targets.iter().zip(&actions) {
+                if *at == Some(dim) {
+                    kill_one(&mut world, *target, *action);
+                }
+            }
+            world.into_effects()
+        };
+        interaction::send_effects(region, Some(id), &effects);
+    }
     // 生物在死亡动画结束前不能从实体表里消失：`tick_death` 每刻推进 `death_time`，
     // 20 刻后才 `discard()`，届时实体同步层发移除包和冒烟事件。
     // A dying mob stays in the entity table until `tick_death` reaches 20 ticks;
@@ -151,6 +176,15 @@ fn kill_one(world: &mut World<'_>, target: Target, action: Option<bool>) {
         return;
     };
     match action {
+        // `EnderDragon.kill` 覆写：直接移除、通知龙战，不走伤害和死亡动画。
+        // `EnderDragon.kill` overrides it: removal and the fight, no damage.
+        Some(true)
+            if world.entity(uid).is_some_and(|entity| {
+                mc_bamboo_blocks::entity::mob::ender_dragon::is_dragon(&entity)
+            }) =>
+        {
+            mc_bamboo_blocks::entity::mob::ender_dragon::kill(world, uid);
+        }
         // `LivingEntity.kill`: genericKill 伤害 `Float.MAX_VALUE`，正常死亡流程。
         // `LivingEntity.kill`: `Float.MAX_VALUE` genericKill damage, the normal death path.
         Some(true) => {
@@ -162,6 +196,18 @@ fn kill_one(world: &mut World<'_>, target: Target, action: Option<bool>) {
         }
         // `Entity.kill` 对非生物只是 `remove(KILLED)`。
         // `Entity.kill` on a non-living entity is just `remove(KILLED)`.
+        // `EndCrystal.kill`：先通知龙战再移除。
+        // `EndCrystal.kill`: notify the dragon fight, then remove.
+        Some(false)
+            if world.entity(uid).is_some_and(|entity| {
+                matches!(
+                    entity.kind,
+                    mc_bamboo_blocks::entity::EntityKind::EndCrystal(_)
+                )
+            }) =>
+        {
+            mc_bamboo_blocks::entity::end_crystal::kill(world, uid);
+        }
         Some(false) => world.remove_entity(uid),
         // 选择器刚解析完实体就被移除：官方 `Entity.kill` 对已移除的实体没有副作用。
         // The entity disappeared after selection: official `Entity.kill` does nothing.
@@ -224,6 +270,83 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, mc_bamboo_blocks::entity::mob::MobEvent::Death))
         );
+    }
+
+    /// 区域里末影龙的（编号，UUID），按编号升序。
+    fn dragons(region: &Region) -> Vec<(i32, [u8; 16])> {
+        let mut found: Vec<(i32, [u8; 16])> = region
+            .entities
+            .iter_public()
+            .filter_map(|public| match &public.kind {
+                KindPublic::Mob(mob)
+                    if !public.removed
+                        && mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::EnderDragon =>
+                {
+                    Some((public.uid, mob.uuid))
+                }
+                _ => None,
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    /// `/summon minecraft:ender_dragon` 召出占位（官方不报错）；`/kill` 这一场的龙：直接移除，
+    /// 龙战记成已杀、放出口门、取走一个折跃门；别的龙只移除，龙战不动。
+    #[test]
+    fn killing_the_fights_dragon_ends_the_fight() {
+        let (mut global, mut region, id) = world_with("Kitten", 2);
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "summon minecraft:ender_dragon 0 -40 0",
+            None,
+        );
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "summon minecraft:ender_dragon 24 -40 0",
+            None,
+        );
+        let summoned = dragons(&region);
+        assert_eq!(summoned.len(), 2, "两条占位龙都召出来了");
+        let (fights, others) = (summoned[0], summoned[1]);
+        let mut fight = crate::dragon_fight::DragonFight::create(0, [1; 16]);
+        fight.dragon_uuid = Some(fights.1);
+        fight.needs_state_scanning = false;
+        let gateways = fight.gateways.len();
+        region.dragon_fight = Some(Box::new(fight));
+
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "kill @e[type=minecraft:ender_dragon,x=24,y=-40,z=0,distance=..1]",
+            None,
+        );
+        assert_eq!(dragons(&region), vec![fights], "别的龙直接没了");
+        let fight = region.dragon_fight.as_ref().expect("龙战还在");
+        assert!(!fight.dragon_killed, "别的龙不算这一场");
+        assert_eq!(fight.gateways.len(), gateways);
+
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "kill @e[type=minecraft:ender_dragon]",
+            None,
+        );
+        assert!(dragons(&region).is_empty(), "这一场的龙也没了，不留尸体");
+        assert!(region.entities.get(others.0).is_none());
+        let fight = region.dragon_fight.as_ref().expect("龙战还在");
+        assert!(
+            fight.dragon_killed && fight.previously_killed,
+            "龙战记成已杀"
+        );
+        assert_eq!(fight.gateways.len(), gateways - 1, "放了一个折跃门");
+        assert!(fight.exit_portal_location.is_some(), "放了出口门");
     }
 
     #[test]

@@ -286,6 +286,9 @@ enum EggTarget {
     ///
     /// A block or the world border (eggs do not bounce off the border).
     Block,
+    /// 生物或末影水晶：都走 `World::hurt_mob`。
+    ///
+    /// A mob or an end crystal: both go through `World::hurt_mob`.
     Mob(EntityUid),
     Player(EntityUid),
     /// TNT 和下落方块：`isPickable` 为真，但 `hurt` 不改任何状态。
@@ -401,6 +404,13 @@ fn find_hit(
         }
         match &other.kind {
             KindPublic::Mob(mob) if mob.health > 0.0 => {
+                consider(other.uid, bb, EggTarget::Mob(other.uid));
+            }
+            // 末影水晶 `isPickable` 为真；打中时和生物一样走 `World::hurt_mob`，那边转给
+            // `end_crystal::hurt`（0 点也炸）。
+            // End crystals are pickable; a hit goes through `World::hurt_mob`, which
+            // hands it to `end_crystal::hurt` (even 0 damage explodes it).
+            KindPublic::EndCrystal(_) => {
                 consider(other.uid, bb, EggTarget::Mob(other.uid));
             }
             KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. } => {

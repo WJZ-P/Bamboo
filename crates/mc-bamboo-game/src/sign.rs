@@ -102,20 +102,33 @@ pub(crate) fn on_sign_update(
 ///
 /// 官方的 `setAllowedPlayerEditor(null)` 不经过 `markUpdated`，所以清掉的编辑器不用发包。
 pub(crate) fn tick_editors(region: &mut Region) {
+    // `minecraft:block_interaction_range` 的官方上限是 64 格，只查告示牌附近网格内的玩家。
+    // Vanilla clamps `block_interaction_range` to 64 blocks, so only check
+    // nearby players from `player_grid`.
+    const MAX_BLOCK_INTERACTION_RANGE: f64 = 64.0;
+    let search_radius = MAX_BLOCK_INTERACTION_RANGE + EDIT_BUFFER;
     let mut stale = Vec::new();
     for (pos, editor) in region.chunks.sign_editors() {
-        let in_range = region.players.values().any(|player| {
-            *player.uuid.as_bytes() == editor
-                && interaction::within_block_interaction_range(
-                    player.position(),
-                    player.eye_height(),
-                    player
-                        .attributes
-                        .value(mc_bamboo_data::registries::attribute::BLOCK_INTERACTION_RANGE),
-                    pos,
-                    EDIT_BUFFER,
-                )
-        });
+        let in_range = region
+            .player_grid
+            .near(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.z) + 0.5,
+                search_radius,
+            )
+            .filter_map(|id| region.players.get(&id))
+            .any(|player| {
+                *player.uuid.as_bytes() == editor
+                    && interaction::within_block_interaction_range(
+                        player.position(),
+                        player.eye_height(),
+                        player
+                            .attributes
+                            .value(mc_bamboo_data::registries::attribute::BLOCK_INTERACTION_RANGE),
+                        pos,
+                        EDIT_BUFFER,
+                    )
+            });
         if !in_range {
             stale.push(pos);
         }

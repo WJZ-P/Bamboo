@@ -582,7 +582,8 @@ fn finalize_spawn_in_group(
     }
     if kind == MobType::Cat {
         let moon = crate::sky::moon_brightness_in(world.dimension(), world.level().clock_ticks());
-        super::cat::finalize_spawn(entity, world.random(), moon, group);
+        let in_swamp_hut = world.level().cats_spawn_as_black(entity.block_position());
+        super::cat::finalize_spawn(entity, world.random(), moon, in_swamp_hut, group);
         return;
     }
     if kind == MobType::Parrot {
@@ -718,10 +719,10 @@ fn finalize_spawn_in_group(
     ) {
         let random = world.random();
         match kind {
-            MobType::Vindicator => super::vindicator::finalize_spawn(entity, random),
-            MobType::Ravager => super::ravager::finalize_spawn(entity, random),
-            MobType::Evoker => super::evoker::finalize_spawn(entity, random),
-            MobType::Illusioner => super::illusioner::finalize_spawn(entity, random),
+            MobType::Vindicator => super::vindicator::finalize_spawn(entity, random, reason),
+            MobType::Ravager => super::ravager::finalize_spawn(entity, random, reason),
+            MobType::Evoker => super::evoker::finalize_spawn(entity, random, reason),
+            MobType::Illusioner => super::illusioner::finalize_spawn(entity, random, reason),
             _ => unreachable!(),
         }
         return;
@@ -802,7 +803,8 @@ pub(super) fn finalize_generated(
         super::ocelot::finalize_spawn(entity, region_random, group);
     } else if kind == MobType::Cat {
         let moon = crate::sky::moon_brightness_in(world.dimension(), world.level().clock_ticks());
-        super::cat::finalize_spawn(entity, region_random, moon, group);
+        let in_swamp_hut = world.level().cats_spawn_as_black(entity.block_position());
+        super::cat::finalize_spawn(entity, region_random, moon, in_swamp_hut, group);
     } else if kind == MobType::Parrot {
         super::parrot::finalize_spawn(entity, region_random, group);
     } else if matches!(kind, MobType::Rabbit | MobType::Fox | MobType::Wolf) {

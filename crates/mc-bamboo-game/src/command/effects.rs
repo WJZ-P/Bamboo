@@ -39,7 +39,7 @@ pub(crate) fn coordinates(
 
 /// `EntityArgument.getPlayers` 的空结果在 `select::players` 里已经报错。
 pub(crate) fn targets(
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<Vec<PlayerId>, CommandFail> {

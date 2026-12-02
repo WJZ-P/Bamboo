@@ -106,11 +106,13 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
             crate::entity::wind_charge::WindChargeVariant::Breeze => kinds::BREEZE_WIND_CHARGE,
         },
         crate::entity::KindPublic::WitherSkull(_) => kinds::WITHER_SKULL,
+        crate::entity::KindPublic::DragonFireball(_) => kinds::DRAGON_FIREBALL,
         crate::entity::KindPublic::ShulkerBullet(_) => kinds::SHULKER_BULLET,
         crate::entity::KindPublic::Boat(boat) => boat.entity_type,
         crate::entity::KindPublic::FireworkRocket(_) => kinds::FIREWORK_ROCKET,
         crate::entity::KindPublic::Minecart(cart) => cart.entity_type,
         crate::entity::KindPublic::EyeOfEnder(_) => kinds::EYE_OF_ENDER,
+        crate::entity::KindPublic::EndCrystal(_) => kinds::END_CRYSTAL,
         crate::entity::KindPublic::Mob(_) => return crate::entity::mob::nbt::write_mob(row),
     };
     put(
@@ -136,6 +138,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 crate::entity::KindPublic::SplashPotion(potion) => potion.x_rot,
                 crate::entity::KindPublic::WindCharge(charge) => charge.pitch,
                 crate::entity::KindPublic::WitherSkull(skull) => skull.pitch,
+                crate::entity::KindPublic::DragonFireball(fireball) => fireball.pitch,
                 crate::entity::KindPublic::ShulkerBullet(bullet) => bullet.pitch,
                 crate::entity::KindPublic::SmallFireball(fireball) => fireball.pitch,
                 crate::entity::KindPublic::LargeFireball(fireball) => fireball.pitch,
@@ -155,7 +158,14 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
     // 官方 getAirSupply() 默认 300；Bamboo 没有空气字段。
     put(&mut out, "Air", Tag::Short(300));
     put(&mut out, "OnGround", Tag::Byte(i8::from(public.on_ground)));
-    put(&mut out, "Invulnerable", Tag::Byte(0));
+    // `Invulnerable` 是 `permanentlyInvulnerable`；非生物实体里只有末影水晶建模了它。
+    // `Invulnerable` is `permanentlyInvulnerable`; only end crystals model it
+    // among the non-mob entities.
+    let invulnerable = matches!(
+        &public.kind,
+        crate::entity::KindPublic::EndCrystal(crystal) if crystal.invulnerable
+    );
+    put(&mut out, "Invulnerable", Tag::Byte(i8::from(invulnerable)));
     put(&mut out, "PortalCooldown", Tag::Int(state.portal_cooldown));
     let uuid = match &public.kind {
         crate::entity::KindPublic::Arrow(arrow) => uuid_tag(&arrow.uuid),
@@ -166,11 +176,13 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindPublic::SmallFireball(fireball) => uuid_tag(&fireball.uuid),
         crate::entity::KindPublic::LargeFireball(fireball) => uuid_tag(&fireball.uuid),
         crate::entity::KindPublic::WitherSkull(skull) => uuid_tag(&skull.uuid),
+        crate::entity::KindPublic::DragonFireball(fireball) => uuid_tag(&fireball.uuid),
         crate::entity::KindPublic::ShulkerBullet(bullet) => uuid_tag(&bullet.uuid),
         crate::entity::KindPublic::FireworkRocket(firework) => uuid_tag(&firework.uuid),
         crate::entity::KindPublic::Painting(painting) => uuid_tag(&painting.uuid),
         crate::entity::KindPublic::ItemFrame(frame) => uuid_tag(&frame.uuid),
         crate::entity::KindPublic::EyeOfEnder(eye) => uuid_tag(&eye.uuid),
+        crate::entity::KindPublic::EndCrystal(crystal) => uuid_tag(&crystal.uuid),
         _ => entity_uuid_tag(public.uid),
     };
     put(&mut out, "UUID", uuid);
@@ -359,6 +371,24 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 Tag::Long(saved.spawn_item_after_ticks),
             );
         }
+        crate::entity::KindPublic::EndCrystal(crystal) => {
+            // `EndCrystal.addAdditionalSaveData`：`storeNullable("beam_target", BlockPos.CODEC)`
+            // （整数数组，有才写），再 `ShowBottom`。
+            // `EndCrystal.addAdditionalSaveData`: the nullable `beam_target`, then
+            // `ShowBottom`.
+            if let Some(target) = crystal.beam_target {
+                put(
+                    &mut out,
+                    "beam_target",
+                    Tag::IntArray(vec![target.x, target.y, target.z]),
+                );
+            }
+            put(
+                &mut out,
+                "ShowBottom",
+                Tag::Byte(i8::from(crystal.show_bottom)),
+            );
+        }
         crate::entity::KindPublic::EyeOfEnder(eye) => {
             // `EyeOfEnder.addAdditionalSaveData`：只写 `Item`（`ItemStack.CODEC`）。
             put(
@@ -372,6 +402,30 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 return Err(Error::new("mismatched wind charge entity halves"));
             };
             put(&mut out, "acceleration_power", Tag::Double(0.0));
+            if let Some(uuid) = saved.owner_uuid {
+                put(&mut out, "Owner", uuid_tag(&uuid));
+            }
+            if saved.left_owner {
+                put(&mut out, "LeftOwner", Tag::Byte(1));
+            }
+            put(
+                &mut out,
+                "HasBeenShot",
+                Tag::Byte(i8::from(saved.has_been_shot)),
+            );
+        }
+        crate::entity::KindPublic::DragonFireball(_) => {
+            let crate::entity::KindState::DragonFireball(saved) = &state.kind else {
+                return Err(Error::new("mismatched dragon fireball entity halves"));
+            };
+            // `AbstractHurtingProjectile.addAdditionalSaveData`：`acceleration_power`，然后
+            // `Projectile` 的 `Owner` / `LeftOwner` / `HasBeenShot`。
+            // `AbstractHurtingProjectile.addAdditionalSaveData`, then `Projectile`'s keys.
+            put(
+                &mut out,
+                "acceleration_power",
+                Tag::Double(crate::entity::dragon_fireball::ACCELERATION_POWER),
+            );
             if let Some(uuid) = saved.owner_uuid {
                 put(&mut out, "Owner", uuid_tag(&uuid));
             }
@@ -851,6 +905,21 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 let mut eye = crate::entity::eye_of_ender::EyeOfEnder::new(item);
                 eye.uuid = arrow::uuid_from(tag, "UUID").unwrap_or([0; 16]);
                 EntityKind::EyeOfEnder(Box::new(eye))
+            }
+            "minecraft:end_crystal" => {
+                // `EndCrystal.readAdditionalSaveData`：`beam_target` 按 `BlockPos.CODEC` 读
+                // （不是三个整数就当没有），`ShowBottom` 缺省真；`Invulnerable` 是公共键。
+                // `EndCrystal.readAdditionalSaveData`: `beam_target` via
+                // `BlockPos.CODEC`, `ShowBottom` defaulting to true; `Invulnerable`
+                // is the common key.
+                let words = tag::int_array(tag, "beam_target");
+                let mut crystal = crate::entity::end_crystal::EndCrystal::new();
+                crystal.uuid = arrow::uuid_from(tag, "UUID").unwrap_or([0; 16]);
+                crystal.beam_target =
+                    (words.len() == 3).then(|| BlockPos::new(words[0], words[1], words[2]));
+                crystal.show_bottom = tag::bool_or(tag, "ShowBottom", true);
+                crystal.invulnerable = tag::bool_or(tag, "Invulnerable", false);
+                EntityKind::EndCrystal(Box::new(crystal))
             }
             "minecraft:firework_rocket" => {
                 let item = tag::field(tag, "FireworksItem")

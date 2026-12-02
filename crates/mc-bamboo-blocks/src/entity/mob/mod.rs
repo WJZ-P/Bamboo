@@ -44,6 +44,7 @@ pub mod drowned;
 pub mod effects;
 pub mod enchantment_effects;
 pub mod enchantment_wiring;
+pub mod ender_dragon;
 pub(crate) mod enderman;
 pub mod endermite;
 pub mod equine;
@@ -327,6 +328,13 @@ pub enum MobType {
     /// The `WitherBoss`: a three-headed flying boss with an invulnerability phase,
     /// a boss bar, wither-skull shots and half-health armour.
     Wither,
+    /// 末影龙，`EnderDragon`。龙战第 1 期只是不动的占位（飞行、阶段、分体碰撞箱是第 2 期）：
+    /// 活着时不跑 AI、物理和计时，存档带 `DragonPhase`，`/kill` 结束龙战。
+    ///
+    /// The `EnderDragon`. A still placeholder in dragon fight phase 1 (flight,
+    /// phases and part hitboxes are phase 2): no AI, physics or timers while
+    /// alive; saves `DragonPhase`; `/kill` ends the fight.
+    EnderDragon,
     /// 疣猪兽，`Hoglin`：`Animal` 加 `Enemy`，大脑驱动，顶飞攻击、怕诡异菌、
     /// 在主世界僵尸化。
     ///
@@ -392,7 +400,7 @@ impl MobType {
     /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
     ///
     /// Every modelled kind; lookups by name or registry id walk this list.
-    pub const ALL: [Self; 89] = [
+    pub const ALL: [Self; 90] = [
         Self::Cow,
         Self::Mooshroom,
         Self::Rabbit,
@@ -471,6 +479,7 @@ impl MobType {
         Self::TraderLlama,
         Self::ArmorStand,
         Self::Wither,
+        Self::EnderDragon,
         Self::Hoglin,
         Self::Zoglin,
         Self::Blaze,
@@ -567,6 +576,7 @@ impl MobType {
             Self::TraderLlama => ids::TRADER_LLAMA,
             Self::ArmorStand => ids::ARMOR_STAND,
             Self::Wither => ids::WITHER,
+            Self::EnderDragon => ids::ENDER_DRAGON,
             Self::Hoglin => ids::HOGLIN,
             Self::Zoglin => ids::ZOGLIN,
             Self::Blaze => ids::BLAZE,
@@ -663,6 +673,7 @@ impl MobType {
             Self::TraderLlama => "minecraft:trader_llama",
             Self::ArmorStand => "minecraft:armor_stand",
             Self::Wither => "minecraft:wither",
+            Self::EnderDragon => "minecraft:ender_dragon",
             Self::Hoglin => "minecraft:hoglin",
             Self::Zoglin => "minecraft:zoglin",
             Self::Blaze => "minecraft:blaze",
@@ -923,6 +934,9 @@ impl MobType {
             (Self::Warden, _) => (0.9, 2.9, 2.9 * 0.85),
             // `EntityTypes.WITHER`：`sized(0.9F, 3.5F)`，未显式给眼高，取缺省 `height * 0.85F`。
             (Self::Wither, _) => (0.9, 3.5, 3.5 * 0.85),
+            // `EntityTypes.ENDER_DRAGON`：`sized(16.0F, 8.0F)`，眼高缺省 height*0.85。
+            // `EntityTypes.ENDER_DRAGON`: `sized(16.0F, 8.0F)`, default eye height.
+            (Self::EnderDragon, _) => (16.0, 8.0, 8.0 * 0.85),
             (Self::Hoglin | Self::Zoglin, baby) => hoglin::dimensions(baby),
             // `EntityTypes.BLAZE`：`sized(0.6F, 1.8F)`，眼高取缺省的 `height * 0.85F`。
             // `EntityTypes.BLAZE`: `sized(0.6F, 1.8F)` with the default eye height.
@@ -1154,7 +1168,9 @@ impl MobType {
         // 难度判断停手。
         // `EntityTypes.SHULKER` does not call `notInPeaceful()` either: it stays on
         // peaceful and its goals check the difficulty instead.
-        matches!(self, Self::SulfurCube | Self::Shulker) || !self.is_enemy()
+        // `EntityTypes.ENDER_DRAGON` 同样没调（`/summon` 在和平难度照样成功）。
+        // `EntityTypes.ENDER_DRAGON` does not either (`/summon` works on peaceful).
+        matches!(self, Self::SulfurCube | Self::Shulker | Self::EnderDragon) || !self.is_enemy()
     }
 
     /// `MobCategory.MONSTER` 的类型：`Monster` 一支加史莱姆（它是 `AgeableMob`，只实现
@@ -1176,6 +1192,7 @@ impl MobType {
                     | Self::Hoglin
                     | Self::Ghast
                     | Self::Shulker
+                    | Self::EnderDragon
             )
     }
 
@@ -1262,6 +1279,8 @@ impl MobType {
                     | Self::SnowGolem
                     | Self::Ghast
                     | Self::Shulker
+                    // `EnderDragon` 直接继承 `Mob`。 / `EnderDragon` extends `Mob` directly.
+                    | Self::EnderDragon
             )
     }
 
@@ -1326,6 +1345,7 @@ impl MobType {
                 | Self::IronGolem
                 | Self::SnowGolem
                 | Self::Shulker
+                | Self::EnderDragon
                 | Self::Villager
                 | Self::Allay
                 // `AbstractCubeMob` 一支是 `AgeableMob` 但不是 `Animal`：
@@ -1576,6 +1596,7 @@ impl MobType {
             // A broken armour stand drops fixed items, not a death loot table.
             Self::ArmorStand => "minecraft:entities/armor_stand",
             Self::Wither => "minecraft:entities/wither",
+            Self::EnderDragon => "minecraft:entities/ender_dragon",
             Self::Hoglin => "minecraft:entities/hoglin",
             Self::Zoglin => "minecraft:entities/zoglin",
             Self::Blaze => "minecraft:entities/blaze",
@@ -1649,6 +1670,11 @@ impl MobType {
         // `Ghast.getSoundVolume()` overrides it to 5.0.
         if matches!(self, Self::Ghast) {
             return ghast::SOUND_VOLUME;
+        }
+        // `EnderDragon.getSoundVolume()` 也是 5.0。
+        // `EnderDragon.getSoundVolume()` is 5.0 as well.
+        if matches!(self, Self::EnderDragon) {
+            return 5.0;
         }
         if self.is_equine() {
             0.8
@@ -1792,6 +1818,7 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.ambient"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.ambient"),
+            Self::EnderDragon => Some("minecraft:entity.ender_dragon.ambient"),
             // 疣猪兽按当前活动、僵尸疣猪兽按有没有攻击目标换叫声，见 `hoglin::ambient_sound`。
             // Hoglins pick by activity and zoglins by attack target, see
             // `hoglin::ambient_sound`.
@@ -1896,6 +1923,7 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.hurt"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.hurt"),
+            Self::EnderDragon => Some("minecraft:entity.ender_dragon.hurt"),
             Self::Hoglin => Some("minecraft:entity.hoglin.hurt"),
             Self::Zoglin => Some("minecraft:entity.zoglin.hurt"),
             Self::Blaze => Some("minecraft:entity.blaze.hurt"),
@@ -1989,6 +2017,7 @@ impl MobType {
             Self::TraderLlama => Some("minecraft:entity.llama.death"),
             Self::ArmorStand => None,
             Self::Wither => Some("minecraft:entity.wither.death"),
+            Self::EnderDragon => Some("minecraft:entity.ender_dragon.death"),
             Self::Hoglin => Some("minecraft:entity.hoglin.death"),
             Self::Zoglin => Some("minecraft:entity.zoglin.death"),
             Self::Blaze => Some("minecraft:entity.blaze.death"),
@@ -2097,6 +2126,8 @@ impl MobType {
             // 凋灵飞行，没有专属脚步声，也不在 `uses_block_step_sound` 列表里。
             // The wither flies: no dedicated step sound and no block step sound.
             Self::Wither => None,
+            // 末影龙也不走路。 / The ender dragon does not walk either.
+            Self::EnderDragon => None,
             // `playStepSound`：音量 0.15、音高 1。
             // `playStepSound`: volume 0.15, pitch 1.
             Self::Hoglin => Some("minecraft:entity.hoglin.step"),
@@ -2211,6 +2242,7 @@ impl MobType {
             // The armour stand has no spawn egg; air stands in for it.
             Self::ArmorStand => items::AIR,
             Self::Wither => items::WITHER_SPAWN_EGG,
+            Self::EnderDragon => items::ENDER_DRAGON_SPAWN_EGG,
             Self::Hoglin => items::HOGLIN_SPAWN_EGG,
             Self::Zoglin => items::ZOGLIN_SPAWN_EGG,
             Self::Blaze => items::BLAZE_SPAWN_EGG,
@@ -2306,6 +2338,7 @@ impl MobType {
             Self::TraderLlama => "entity.minecraft.trader_llama",
             Self::ArmorStand => "entity.minecraft.armor_stand",
             Self::Wither => "entity.minecraft.wither",
+            Self::EnderDragon => "entity.minecraft.ender_dragon",
             Self::Hoglin => "entity.minecraft.hoglin",
             Self::Zoglin => "entity.minecraft.zoglin",
             Self::Blaze => "entity.minecraft.blaze",
@@ -2399,6 +2432,7 @@ impl MobType {
             Self::Warden
                 | Self::Vex
                 | Self::Wither
+                | Self::EnderDragon
                 | Self::MagmaCube
                 | Self::WitherSkeleton
                 | Self::ZombifiedPiglin
@@ -4004,6 +4038,11 @@ pub struct Mob {
     /// Wither-only state: the three heads' rotations, update timers and the boss-bar
     /// runtime state.
     pub wither: wither::Wither,
+    /// 末影龙的阶段编号和两个存档字段（龙战第 1 期的占位）。别的生物不用。
+    ///
+    /// The ender dragon's phase id and two saved fields (the dragon fight phase 1
+    /// placeholder). Unused by other mobs.
+    pub dragon: ender_dragon::DragonState,
     /// 疣猪兽 / 僵尸疣猪兽的专属状态（攻击动画、在主世界的刻数、免疫僵尸化、不可猎杀）。
     ///
     /// Hoglin / zoglin state (attack animation, time in the overworld, zombification
@@ -4239,6 +4278,7 @@ impl Mob {
             MobType::Piglin | MobType::PiglinBrute => piglin::attributes(mob_type),
             MobType::ArmorStand => Attributes::armor_stand(),
             MobType::Wither => wither::attributes(),
+            MobType::EnderDragon => ender_dragon::attributes(),
             MobType::Hoglin | MobType::Zoglin => hoglin::attributes(),
             MobType::Blaze => blaze::attributes(),
             MobType::Ghast => ghast::attributes(),
@@ -4402,6 +4442,7 @@ impl Mob {
             MobType::WanderingTrader => wandering_trader::goals(&mut navigation),
             MobType::TraderLlama => trader_llama::goals(&mut navigation),
             MobType::Wither => wither::goals(),
+            MobType::EnderDragon => GoalSelector::default(),
             // 两种都跑大脑，没有覆写 `registerGoals`。
             // Both run a brain and do not override `registerGoals`.
             MobType::Hoglin | MobType::Zoglin => GoalSelector::default(),
@@ -4526,6 +4567,7 @@ impl Mob {
             MobType::WanderingTrader => GoalSelector::default(),
             MobType::TraderLlama => trader_llama::targets(),
             MobType::Wither => wither::target_goals(),
+            MobType::EnderDragon => GoalSelector::default(),
             MobType::Hoglin | MobType::Zoglin => GoalSelector::default(),
             MobType::Blaze => blaze::targets(),
             MobType::Ghast => ghast::targets(),
@@ -4784,6 +4826,7 @@ impl Mob {
             wandering_trader: wandering_trader::WanderingTrader::default(),
             trader_llama: trader_llama::TraderLlama::default(),
             wither: wither::Wither::default(),
+            dragon: ender_dragon::DragonState::default(),
             hoglin: hoglin::Hoglin::default(),
             blaze: blaze::BlazeState::default(),
             ghast: ghast::GhastState::default(),
@@ -4851,6 +4894,9 @@ impl Mob {
         }
         if mob_type == MobType::Frog {
             frog::configure(&mut mob);
+        }
+        if mob_type == MobType::EnderDragon {
+            ender_dragon::init(&mut mob);
         }
         if mob_type == MobType::Tadpole {
             // `Tadpole.fromBucket()` 恒真（`setFromBucket` 是空的）：永远不会自然消失。
@@ -5603,6 +5649,19 @@ pub struct MobPublic {
     ///
     /// UUID of `WitherBoss.bossEvent` (`Mth.createInsecureUUID(random)`).
     pub wither_boss_uuid: [u8; 16],
+    /// `EnderDragon.DATA_PHASE`：末影龙的阶段编号（别的生物不用）。
+    ///
+    /// `EnderDragon.DATA_PHASE`: the dragon's phase id (unused by other mobs).
+    pub dragon_phase: i32,
+    /// 末影龙八个分体的碰撞盒（`subEntities` 的顺序，编号是龙的编号 + 1 + 下标）。别的生物是
+    /// `None`。射弹、爆炸、玩家攻击按它找分体。
+    ///
+    /// The dragon's eight part boxes; `None` for other mobs.
+    pub dragon_parts: Option<Box<[mc_bamboo_core::Aabb; 8]>>,
+    /// `Entity.tickCount`（龙翅膀的「刚挨过生物打」判断读它）。
+    ///
+    /// `Entity.tickCount`.
+    pub tick_count: i32,
     /// 潜影贝的贴面、开合、颜色（别的生物缺省）。
     ///
     /// The shulker's face, lid and colour (defaults for other mobs).
@@ -5758,7 +5817,7 @@ impl MobPublic {
             glowing: mob.glowing,
             invisible: mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible,
             left_handed: mob.left_handed,
-            dying: mob.is_dead_or_dying(),
+            dying: mob.is_dead_or_dying() || mob.dragon.pose_dying,
             happy_ghast_is_leash_holder: mob.happy_ghast.is_leash_holder,
             happy_ghast_stays_still: mob.happy_ghast.stays_still,
             aggressive: mob.aggressive,
@@ -5795,6 +5854,10 @@ impl MobPublic {
             armor_stand: mob.armor_stand,
             wither_targets: mob.wither.targets,
             wither_invulnerable_ticks: mob.wither.invulnerable_ticks,
+            dragon_phase: mob.dragon.phase,
+            dragon_parts: (mob.mob_type == MobType::EnderDragon)
+                .then(|| Box::new(mob.dragon.part_boxes())),
+            tick_count: 0,
             wither_boss_progress: mob.wither.boss_progress,
             wither_boss_uuid: mob.wither.boss_uuid,
             shulker: mob.shulker.public(),

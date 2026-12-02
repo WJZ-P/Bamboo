@@ -391,12 +391,13 @@ fn generate_and_compare(
 }
 
 /// 下界的要塞、末地的黑曜石柱 / 出生平台 / 末地城经流水线交付，和纯函数逐格相同；
-/// 下界没有天空光，末影水晶随区块交付（原样保留的实体条目）。改坏确认：宿主的配置没带上
+/// 下界没有天空光，末影水晶随区块交付（龙战第 1 期起是活的实体行）。改坏确认：宿主的配置没带上
 /// `generate-structures`（要塞和末地城不见了）、组装时丢了实体条目，都会报出来。
 ///
 /// Nether fortress chunks and end spike / platform / city chunks come out of
 /// the pipeline identical to the pure functions; the nether has no sky light
-/// and end crystals arrive with their chunk (as verbatim entries). Break
+/// and end crystals arrive with their chunk (live rows since dragon fight
+/// phase 1). Break
 /// checks: a host config without structures and dropped entity entries are
 /// both reported.
 #[test]
@@ -435,8 +436,8 @@ fn nether_and_end_chunks_match_the_pure_generators() {
         cells[&(DimId::End, END_CHUNKS[0])]
             .entities
             .iter()
-            .any(|entity| entity.starts_with("minecraft:end_crystal")),
-        "柱顶的末影水晶随区块交付"
+            .any(|entity| entity.starts_with("EndCrystal ")),
+        "柱顶的末影水晶随区块交付（建模以后是活的实体行）"
     );
     assert!(
         count(DimId::End, END_CHUNKS[2], "minecraft:purpur_block") > 0,

@@ -33,7 +33,9 @@ pub(crate) fn touch_portal(region: &mut Region, id: PlayerId, entry: BlockPos, k
         }
     }
     if let Some(player) = region.players.get_mut(&id) {
-        player.portal.set_inside(entry, kind, DelayKind::Player);
+        player
+            .portal
+            .set_inside_portal(kind, entry, DelayKind::Player);
     }
 }
 

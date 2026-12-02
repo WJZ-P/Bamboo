@@ -221,7 +221,20 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         };
         charge.pitch = mc_bamboo_core::mth::lerp_f32(0.2, old_pitch, target_pitch);
     }
+    // `AbstractHurtingProjectile.tick`：`setPos` 之后 `applyEffectsFromBlocks()`，紧接着
+    // `super.tick()` 里的 `handlePortal()`。
+    // `AbstractHurtingProjectile.tick`: `applyEffectsFromBlocks()` right after `setPos`,
+    // followed by `handlePortal()` inside `super.tick()`.
+    let triggers = me.apply_effects_along(ctx.blocks(), me.old_position);
+    triggers.emit(me, ctx);
+    let transiting = me
+        .portal_process
+        .is_some_and(|process| process.inside_this_tick)
+        && me.handle_portal(ctx, crate::portal_travel::DelayKind::Projectile);
     me.update_projectile_fluid(ctx.blocks());
+    if transiting {
+        return;
+    }
     if me.position.y < f64::from(ctx.blocks().min_y() - 64) {
         me.removed = true;
     }
@@ -284,7 +297,12 @@ fn find_hit(me: &Entity, ctx: &dyn EntityCtx, movement: Vec3) -> Option<WindChar
         if other.removed || matches!(other.kind, KindPublic::WindCharge(_)) {
             return;
         }
-        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0) {
+        // 末影水晶也能打中：`hurt_mob` 把它转给 `end_crystal::hurt`，先炸水晶再起风爆。
+        // End crystals are hit too: `hurt_mob` hands them to `end_crystal::hurt`,
+        // so the crystal explodes before the wind burst.
+        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+            || matches!(other.kind, KindPublic::EndCrystal(_))
+        {
             consider(other.uid, other.bounding_box(), false);
         }
     });

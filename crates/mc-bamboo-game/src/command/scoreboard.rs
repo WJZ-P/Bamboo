@@ -9,6 +9,7 @@ use mc_bamboo_protocol::{
     text::{Component, TranslateArg},
 };
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -148,7 +149,7 @@ fn fixed(
 
 fn holders(
     global: &Global,
-    region: &Region,
+    region: &impl crate::command::command_world::Dims,
     id: PlayerId,
     parsed: &ParsedCommand,
     name: &str,
@@ -163,7 +164,7 @@ fn holders(
         ScoreHolderSpec::Text(text) => vec![text.clone()],
         ScoreHolderSpec::Selector(selector) => {
             let found = select::score_holders(region, global.scoreboard(), id, level, selector)?;
-            crate::scoreboard::holder_names(region, &found)
+            crate::command::command_world::holder_names(region, &found)
         }
     };
     if names.is_empty() {
@@ -217,7 +218,7 @@ fn objective_name(global: &Global, name: &str) -> Result<Component, CommandFail>
 
 pub(crate) fn objectives_list(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -247,7 +248,7 @@ pub(crate) fn objectives_list(
 
 pub(crate) fn objectives_add(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -293,7 +294,7 @@ fn add(global: &mut Global, name: &str, criteria: &ObjectiveCriteria, display: C
 
 pub(crate) fn objectives_remove(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -315,7 +316,7 @@ pub(crate) fn objectives_remove(
 
 pub(crate) fn objectives_setdisplay(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -369,7 +370,7 @@ pub(crate) fn objectives_setdisplay(
 
 pub(crate) fn objectives_displayname(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -396,7 +397,7 @@ pub(crate) fn objectives_displayname(
 
 pub(crate) fn objectives_render_hearts(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -405,7 +406,7 @@ pub(crate) fn objectives_render_hearts(
 
 pub(crate) fn objectives_render_integer(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -438,7 +439,7 @@ fn set_render(
 
 pub(crate) fn objectives_autoupdate(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -491,7 +492,7 @@ pub(crate) fn objectives_numberformat(
 
 pub(crate) fn objectives_format_blank(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -500,7 +501,7 @@ pub(crate) fn objectives_format_blank(
 
 pub(crate) fn objectives_format_styled(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -510,7 +511,7 @@ pub(crate) fn objectives_format_styled(
 
 pub(crate) fn objectives_format_fixed(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -520,7 +521,7 @@ pub(crate) fn objectives_format_fixed(
 
 pub(crate) fn objectives_format_default(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -533,7 +534,7 @@ pub(crate) fn objectives_format_default(
 
 pub(crate) fn players_list(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -562,7 +563,7 @@ pub(crate) fn players_list(
 
 pub(crate) fn players_list_scores(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -605,10 +606,11 @@ pub(crate) fn players_list_scores(
 
 pub(crate) fn players_get(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
+    let region: &mut Region = region;
     let holder = holders(global, region, id, parsed, "target")?;
     let name = holder.first_name().to_owned();
     let objective = goal(global, parsed, "objective")?;
@@ -774,7 +776,7 @@ fn write_score(
 
 pub(crate) fn players_set(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -784,7 +786,7 @@ pub(crate) fn players_set(
 
 pub(crate) fn players_add(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -794,7 +796,7 @@ pub(crate) fn players_add(
 
 pub(crate) fn players_remove(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -804,7 +806,7 @@ pub(crate) fn players_remove(
 
 pub(crate) fn players_reset(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -866,10 +868,11 @@ pub(crate) fn players_reset(
 
 pub(crate) fn players_enable(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
+    let region: &mut Region = region;
     let objective = goal(global, parsed, "objective")?;
     if !global.scoreboard().is_trigger(&objective) {
         return Err(fail("commands.scoreboard.players.enable.invalid"));
@@ -915,10 +918,11 @@ pub(crate) fn players_enable(
 
 pub(crate) fn players_operation(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
+    let region: &mut Region = region;
     let target_objective = writable(global, parsed, "targetObjective")?;
     let source_objective = goal(global, parsed, "sourceObjective")?;
     let operation = parsed
@@ -989,10 +993,11 @@ pub(crate) fn players_operation(
 
 pub(crate) fn players_display_name(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
+    let region: &mut Region = region;
     let objective = goal(global, parsed, "objective")?;
     let holders = holders(global, region, id, parsed, "targets")?;
     let formatted = objective_name(global, &objective)?;
@@ -1063,7 +1068,7 @@ pub(crate) fn players_display_name(
 
 pub(crate) fn players_display_clear(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -1111,7 +1116,7 @@ pub(crate) fn players_display_numberformat(
 
 pub(crate) fn players_format_clear(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -1120,7 +1125,7 @@ pub(crate) fn players_format_clear(
 
 pub(crate) fn players_format_blank(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -1129,7 +1134,7 @@ pub(crate) fn players_format_blank(
 
 pub(crate) fn players_format_styled(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -1139,7 +1144,7 @@ pub(crate) fn players_format_styled(
 
 pub(crate) fn players_format_fixed(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

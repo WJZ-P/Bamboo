@@ -389,6 +389,13 @@ pub(crate) struct Island {
     /// The snapshots encoded from the list and the new changes at the end of
     /// a detached tick, for the master at hand-back. Always empty in lockstep.
     pub(crate) save_report: SaveReport,
+    /// 分离驱动下岛在自己 tick 线程上已刷出的出站未压缩字节数，交回时并进主控的
+    /// `FlushBytes` 统计后清零。齐步下始终为 0。
+    ///
+    /// Uncompressed outbound bytes this island already flushed on its own tick
+    /// thread under the detached drive, folded into the master's `FlushBytes`
+    /// metric at hand-back. Always 0 in lockstep.
+    pub(crate) flushed_bytes: u64,
     /// 上次跑它的 tick 线程，下次尽量还交给它。
     ///
     /// The tick thread that ran it last; it goes back there when possible.
@@ -1312,6 +1319,57 @@ impl Islands {
         gathered
     }
 
+    /// 同 [`Self::gather`] 的 `Borrow::All`，但只借和 `into` 同一个维度的停放着的岛上的玩家：
+    /// 主控执行命令时玩家借到各自维度的那一份里（多维度设计稿第 10 节）。用 [`Self::scatter`]
+    /// 还回去。
+    ///
+    /// Like [`Self::gather`] with `Borrow::All`, but only from parked islands of the same
+    /// dimension as `into`: when the master runs a command, players are lent into their
+    /// own dimension's share (dimension design section 10). Give them back with
+    /// [`Self::scatter`].
+    pub(crate) fn gather_dim(&mut self, into: RegionId) -> Gathered {
+        let mut gathered = Gathered(Vec::new());
+        if self.slots.len() <= 1 || !self.slots.contains_key(&into) {
+            return gathered;
+        }
+        let dim = dim_of(into);
+        let others: Vec<RegionId> = self
+            .parked_ids()
+            .into_iter()
+            .filter(|&id| id != into && dim_of(id) == dim)
+            .collect();
+        for id in others {
+            let lent = {
+                let region = &mut self.get_mut(id).expect("在表里").region;
+                let players: std::collections::BTreeSet<_> =
+                    region.players.keys().copied().collect();
+                if players.is_empty() {
+                    continue;
+                }
+                region.lend_players(&players)
+            };
+            let ids = lent.ids();
+            let shift = self.lend_shift();
+            self.get_mut(into)
+                .expect("在表里")
+                .region
+                .take_players(lent, shift);
+            gathered.0.push((id, ids));
+        }
+        gathered
+    }
+
+    /// 这几个停放着的岛的 `Region`，按编号升序（同时可写）。
+    ///
+    /// The `Region`s of these parked islands, by ascending id (all writable at once).
+    pub(crate) fn regions_mut(&mut self, ids: &[RegionId]) -> Vec<&mut crate::region::Region> {
+        self.slots
+            .iter_mut()
+            .filter(|(id, slot)| ids.contains(id) && slot.parked().is_some())
+            .filter_map(|(_, slot)| slot.parked_mut().map(|island| &mut island.region))
+            .collect()
+    }
+
     /// 把 [`Self::gather`] 借来的玩家（七类表整套）还回原来的岛。原来的岛不在了（不会发生：
     /// 借着的时候不拆合）就留在 `into`。
     ///
@@ -1595,6 +1653,7 @@ struct IslandShell {
     replies: MailReport,
     save_plan: SavePlan,
     save_report: SaveReport,
+    flushed_bytes: u64,
     last_worker: usize,
     tick_key: u64,
     replay: Vec<crate::global_port::HeldWrite>,
@@ -1654,6 +1713,7 @@ impl Island {
             replies,
             save_plan,
             save_report,
+            flushed_bytes,
             last_worker,
             tick_key,
             replay,
@@ -1670,6 +1730,7 @@ impl Island {
                 replies,
                 save_plan,
                 save_report,
+                flushed_bytes,
                 last_worker,
                 tick_key,
                 replay,
@@ -1691,6 +1752,7 @@ impl Island {
             replies,
             save_plan,
             save_report,
+            flushed_bytes,
             last_worker,
             tick_key,
             replay,
@@ -1707,6 +1769,7 @@ impl Island {
             replies,
             save_plan,
             save_report,
+            flushed_bytes,
             last_worker,
             tick_key,
             replay,
@@ -1726,6 +1789,7 @@ impl Island {
             replies: MailReport::default(),
             save_plan: SavePlan::default(),
             save_report: SaveReport::default(),
+            flushed_bytes: 0,
             last_worker: 0,
             tick_key: 0,
             replay: Vec::new(),
@@ -1880,6 +1944,7 @@ impl Island {
         self.save_plan.absorb(std::mem::take(&mut other.save_plan));
         self.save_report
             .absorb(std::mem::take(&mut other.save_report));
+        self.flushed_bytes += other.flushed_bytes;
         self.effects.append(&mut other.effects);
         crate::region::island_split::lap("merge light/Mailbox/SavePlan/SaveReport");
         let Self { region, .. } = *other;

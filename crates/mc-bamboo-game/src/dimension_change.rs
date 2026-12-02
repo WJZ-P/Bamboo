@@ -26,11 +26,19 @@ use mc_bamboo_blocks::entity::{EntityRow, EntityUid};
 
 use crate::{inbound::PlayerId, region::Region};
 
-/// 一个离开源岛去别的维度的实体：整棵骑乘树的行（根在前）、目标维度、目标。
+/// 一个离开源岛去别的维度的实体：整棵骑乘树的行（根在前）、树里的玩家乘客及其直接载具、
+/// 目标维度、目标。
 ///
 /// An entity leaving its island for another dimension: the rows of its whole
-/// riding tree (root first), the target dimension and the target.
-pub(crate) type EntityDeparture = (Vec<EntityRow>, DimId, TransitTarget);
+/// riding tree (root first), any player passengers paired with their direct
+/// vehicle uid, the target dimension and the target.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EntityDeparture {
+    pub(crate) rows: Vec<EntityRow>,
+    pub(crate) players: Vec<(PlayerId, EntityUid)>,
+    pub(crate) to: DimId,
+    pub(crate) target: TransitTarget,
+}
 
 /// 测试专用：故意弄坏换维度的一处，确认对应的测试抓得到（`world/dimension_change_tests.rs`）。
 ///
@@ -61,6 +69,20 @@ pub(crate) enum TransitBreak {
     PortalIgnoresRelative,
     /// 找门只看已加载的区块（没有传送门索引）。
     PortalLoadedOnly,
+    /// 进末地不补平台。
+    EndSkipsPlatform,
+    /// 在末地进末地传送门不放片尾（当成看过）。
+    EndNoCredits,
+    /// 看完片尾按死亡重生，不保留数据。
+    CreditsDropData,
+    /// 片尾中下线时照他在末地的样子存。
+    CreditsSavedInTheEnd,
+    /// 不看 `Entity.canTeleport`：载着没看过片尾的玩家的东西也能出末地。
+    EndIgnoresCanTeleport,
+    /// 进末地的实体也按玩家的落点再往下一格。
+    EndLandsEntitiesLow,
+    /// 出末地不看玩家自己的重生点，一律去世界出生点。
+    EndReturnIgnoresSpawnPoint,
 }
 
 #[cfg(test)]
@@ -119,16 +141,26 @@ pub(crate) enum TransitTarget {
     ///
     /// A vehicle with player riders waits on the source island until the tree can travel together.
     RiddenEndGateway { entry: BlockPos, vehicle: EntityUid },
-    /// 进末地：`END_SPAWN_POINT` 处建平台。
+    /// 进末地：`END_SPAWN_POINT` 处建平台（[`crate::end_portal`]）。
     ///
-    /// Entering the end: build the platform at `END_SPAWN_POINT`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Entering the end: build the platform at `END_SPAWN_POINT`
+    /// ([`crate::end_portal`]).
     EndPlatform,
-    /// 出末地：玩家的重生点 / 世界出生点。
+    /// 出末地：玩家的重生点 / 世界出生点（[`crate::end_portal`]）。
     ///
-    /// Leaving the end: the player's respawn point / the world spawn.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Leaving the end: the player's respawn point / the world spawn
+    /// ([`crate::end_portal`]).
     EndReturn,
+    /// 在末地进末地传送门、没看过片尾（`ServerPlayer.showEndCredits`）：主控把玩家从岛上取出来
+    /// 放进片尾表，等客户端发 `PERFORM_RESPAWN` 再按 `PlayerList.respawn(…, true, …)` 放回去。
+    /// 只有玩家用。
+    ///
+    /// Through the end portal in the end without having seen the credits
+    /// (`ServerPlayer.showEndCredits`): the master takes the player off the
+    /// island into the credits table until the client sends
+    /// `PERFORM_RESPAWN`, then puts them back as `PlayerList.respawn(…,
+    /// true, …)` does. Players only.
+    Credits,
 }
 
 /// 岛上记下的一次换维度请求，主控在刻尾收走。
@@ -171,15 +203,21 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
     let keep_view = broken(TransitBreak::KeepOldView);
     #[cfg(not(test))]
     let keep_view = false;
+    let mut old_view = None;
     if let Some(player) = region.players.get_mut(&id) {
         if !keep_view {
-            player.chunks.forget_level();
+            old_view = player.chunks.forget_level();
         }
         // `ServerPlayer.teleport` 里的 `stopUsingItem`。
         // The `stopUsingItem` in `ServerPlayer.teleport`.
         player.use_item = None;
         player.sleep = None;
         player.sync.sleeping = false;
+    }
+    if let Some(view) = old_view {
+        region
+            .chunk_observers
+            .remove_view(id, view, &mut region.chunk_cache);
     }
 }
 
@@ -276,6 +314,8 @@ pub(crate) fn arrive(
             players,
             links,
             player_grid,
+            chunk_observers,
+            chunk_cache,
             ..
         } = region;
         let Some(player) = players.get_mut(&id) else {
@@ -289,7 +329,13 @@ pub(crate) fn arrive(
         crate::movement::teleport(player, links, player_grid, tick, position);
         player.motion = crate::player_move::Motion::new(position);
         player.chunks.sender.set_now(now);
-        crate::chunk_tracking::update_player_view(player, links, view_distance);
+        crate::chunk_tracking::update_player_view(
+            player,
+            links,
+            chunk_observers,
+            chunk_cache,
+            view_distance,
+        );
         entered_nether = player.entered_nether_position;
         // `triggerDimensionChangeTriggers`：到达的不是下界就清掉进下界的位置。
         // `triggerDimensionChangeTriggers`: arriving anywhere but the nether
@@ -327,17 +373,17 @@ pub(crate) fn arrive(
 }
 
 /// 非玩家实体换维度的离开那一半（官方 `Entity.teleportCrossDimension` 的
-/// `removeAfterChangingDimensions`）：先下车，骑在上面的玩家也下来（玩家换维度走自己的路），
-/// 再把整棵树的行取出来放进这个岛的离境清单。它当场从这个维度消失，看得见它的人在下一次
-/// 实体同步时收到 `remove_entities`。实体不在这个岛上时返回假。
+/// `ejectPassengers` + `removeAfterChangingDimensions`）：先下自己的载具，把整棵树里的
+/// 非玩家实体取出来、并记下树里的玩家乘客及其直接载具（玩家留在源岛上，先摘掉挂钩保证
+/// 源岛骑乘一致性，等目标维度落地时再一起走玩家换维度路径并重新挂回载具）。它当场从这个
+/// 维度消失，看得见它的人在下一次实体同步时收到 `remove_entities`。实体不在这个岛上时返回假。
 ///
 /// The leaving half of a non-player entity changing dimension (vanilla
-/// `Entity.teleportCrossDimension`'s `removeAfterChangingDimensions`): get
-/// off the vehicle, make riding players get off (players change dimension
-/// their own way), then take the whole tree's rows into this island's
-/// departure list. It vanishes from this dimension at once; viewers get
-/// `remove_entities` at the next entity sync. False when the entity is not on
-/// this island.
+/// `Entity.teleportCrossDimension`): dismount any vehicle of its own, take all
+/// non-player rows in its riding tree, and record any player passengers with
+/// their direct vehicle uid (unlinking them on the source island while they
+/// wait so riding invariants stay intact; they cross via the player transit
+/// path and re-mount on arrival). False when the entity is not on this island.
 pub(crate) fn send_entity(
     region: &mut Region,
     uid: EntityUid,
@@ -349,15 +395,21 @@ pub(crate) fn send_entity(
     }
     crate::riding::entity_remove_vehicle(region, uid);
     let mut tree = vec![uid];
+    let mut players = Vec::new();
     let mut at = 0;
     while at < tree.len() && tree.len() <= 64 {
-        for passenger in crate::riding::passengers(region, tree[at]) {
+        let parent = tree[at];
+        for passenger in crate::riding::passengers(region, parent) {
             if passenger >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
                 if !tree.contains(&passenger) {
                     tree.push(passenger);
                 }
             } else {
-                crate::riding::remove_vehicle(region, PlayerId(passenger));
+                let id = PlayerId(passenger);
+                if !players.iter().any(|&(other, _)| other == id) {
+                    players.push((id, parent));
+                }
+                crate::riding::remove_vehicle(region, id);
             }
         }
         at += 1;
@@ -369,7 +421,12 @@ pub(crate) fn send_entity(
     if rows.is_empty() {
         return false;
     }
-    region.dimension_departures.push((rows, to, target));
+    region.dimension_departures.push(EntityDeparture {
+        rows,
+        players,
+        to,
+        target,
+    });
     true
 }
 
@@ -415,17 +472,18 @@ pub(crate) fn arrive_entities(
 }
 
 /// 过下界传送门的实体到达：整棵树放进这个岛，根落在 `position`，朝向加 `yaw`（官方
-/// `TeleportTransition` 的 `Relative.DELTA | ROTATION`：速度保留，朝向相对），乘客先放在同一点。
+/// `TeleportTransition` 的 `Relative.DELTA | ROTATION`：速度保留并跟着朝向转，朝向相对），
+/// 乘客先放在同一点。
 ///
 /// Entities arriving through a nether portal: the tree goes into this
 /// island with the root at `position` and `yaw` added (vanilla relatives
-/// `DELTA | ROTATION`: motion kept, rotation relative); passengers start at
-/// the same point.
+/// `DELTA | ROTATION`: motion kept and rotated with the facing, rotation
+/// relative); passengers start at the same point.
 pub(crate) fn arrive_entities_through_portal(
     region: &mut Region,
     rows: Vec<EntityRow>,
     position: Vec3,
-    yaw: f32,
+    turn_yaw: f32,
 ) {
     let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
     for row in rows {
@@ -436,12 +494,23 @@ pub(crate) fn arrive_entities_through_portal(
             entity.position = position;
             entity.old_position = position;
             entity.on_ground = false;
-            if index == 0 && yaw != 0.0 {
-                entity.y_rot += yaw;
-                if let Some(mob) = entity.kind.mob_mut() {
-                    mob.y_head_rot += yaw;
-                    mob.y_body_rot += yaw;
-                }
+            if index != 0 {
+                return;
+            }
+            let pitch = entity.kind.mob().map_or(0.0, |mob| mob.x_rot);
+            let (yaw, pitch, delta) = mc_bamboo_blocks::portal_travel::nether_portal_arrival(
+                entity.y_rot,
+                pitch,
+                entity.delta,
+                turn_yaw,
+            );
+            entity.y_rot = yaw;
+            entity.delta = delta;
+            if let Some(mob) = entity.kind.mob_mut() {
+                mob.y_head_rot = yaw;
+                mob.x_rot = pitch;
+                mob.y_rot_o = yaw;
+                mob.x_rot_o = pitch;
             }
         });
     }

@@ -411,10 +411,10 @@ pub(crate) fn full_publishes() -> u64 {
 /// of the same island and tick read earlier writes, as on the official server. The
 /// authoritative result comes from the master replaying the command at hand-back. With
 /// `mute` the packets produced here are dropped (the replay sends them).
-pub(crate) fn with_shadow<T>(
-    region: &mut Region,
+pub(crate) fn with_shadow<W: AsMut<Region> + ?Sized, T>(
+    region: &mut W,
     mute: bool,
-    f: impl FnOnce(&mut Global, &mut Region) -> T,
+    f: impl FnOnce(&mut Global, &mut W) -> T,
 ) -> T {
     let mut shadow = SHADOW
         .with(|cell| cell.borrow_mut().take())
@@ -424,17 +424,17 @@ pub(crate) fn with_shadow<T>(
                 ..Global::default()
             })
         });
-    let view = &region.global;
+    let view = &region.as_mut().global;
     shadow.time = view.time;
     shadow.rules = Arc::clone(&view.rules);
     shadow.scoreboard = Arc::clone(&view.scoreboard);
     shadow.command_storage = view.command_storage.clone();
-    let mark = mute.then(|| region.links.begin_muted());
+    let mark = mute.then(|| region.as_mut().links.begin_muted());
     let result = f(&mut shadow, region);
     if let Some(mark) = mark {
-        region.links.end_muted(mark);
+        region.as_mut().links.end_muted(mark);
     }
-    shadow.refresh_shared(region);
+    shadow.refresh_shared(region.as_mut());
     SHADOW.with(|cell| *cell.borrow_mut() = Some(shadow));
     result
 }
@@ -1019,6 +1019,46 @@ impl Global {
         let entries: Vec<PlayerInfoEntry<'_>> =
             self.roster.values().map(RosterEntry::tab_entry).collect();
         update_frames(PlayerInfoUpdate::ALL_ACTIONS, &entries)
+    }
+
+    /// 名单上的人：编号和 UUID，按编号升序（片尾结束时对比名单用）。
+    ///
+    /// Everyone on the roster by id with their UUID (to compare when the
+    /// credits end).
+    pub(crate) fn roster_profiles(&self) -> Vec<(PlayerId, Uuid)> {
+        self.roster
+            .iter()
+            .map(|(&id, entry)| (id, entry.uuid))
+            .collect()
+    }
+
+    /// 片尾中的玩家收不到全服广播，回来时补齐 Tab 名单：`seen` 是进片尾时名单上的人，返回这期间
+    /// 离开的人的移除包，接着是进来的人的完整条目。名单没变时 `None`。
+    ///
+    /// A player in the credits misses server-wide broadcasts, so the tab list
+    /// is caught up on return: `seen` is the roster when the credits began;
+    /// the frames remove whoever left and then add whoever joined. `None` when
+    /// nothing changed.
+    pub(crate) fn tab_list_since(&self, seen: &[(PlayerId, Uuid)]) -> Option<Vec<u8>> {
+        let gone: Vec<Uuid> = seen
+            .iter()
+            .map(|&(_, uuid)| uuid)
+            .filter(|uuid| !self.roster.values().any(|entry| entry.uuid == *uuid))
+            .collect();
+        let joined: Vec<PlayerInfoEntry<'_>> = self
+            .roster
+            .values()
+            .filter(|entry| !seen.iter().any(|&(_, uuid)| uuid == entry.uuid))
+            .map(RosterEntry::tab_entry)
+            .collect();
+        let mut frames = Vec::new();
+        if !gone.is_empty() {
+            frames.extend(encode_frames(&PlayerInfoRemove { profile_ids: &gone }));
+        }
+        if let Some(added) = update_frames(PlayerInfoUpdate::ALL_ACTIONS, &joined) {
+            frames.extend(added);
+        }
+        (!frames.is_empty()).then_some(frames)
     }
 
     /// 把玩家加入名单，返回发给所有人的 Tab 列表更新。

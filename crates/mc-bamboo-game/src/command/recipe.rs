@@ -16,6 +16,7 @@ use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_data::Recipe;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -105,7 +106,7 @@ fn change(
 /// `/recipe give <targets> <recipe>|*`。
 pub(crate) fn give(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -115,7 +116,7 @@ pub(crate) fn give(
 /// `/recipe take <targets> <recipe>|*`。
 pub(crate) fn take(
     _port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

@@ -928,29 +928,39 @@ pub(super) const fn removes_when_far_away(mob: &Mob, tick_count: i32) -> bool {
 
 // ---- 生成、繁殖与交互 ----
 
-/// `Cat.finalizeSpawn`：先跑 `AgeableMob.finalizeSpawn`（缺省 5% 幼崽），再按月相选花色
-/// 并随机挑一个叫声变体。
+/// `Cat.finalizeSpawn`：先跑 `AgeableMob.finalizeSpawn`（缺省 5% 幼崽），再按结构和月相
+/// （`VariantUtils.selectVariantToSpawn`：女巫小屋结构件内优先级 1 必选 `all_black`，否则
+/// 按月相选花色）并随机挑一个叫声变体。
 ///
 /// `Cat.finalizeSpawn`: run `AgeableMob.finalizeSpawn` (default 5% baby chance), pick the
-/// variant using moon brightness, and pick a random sound variant.
+/// variant using structure and moon brightness (`all_black` at priority 1 inside a swamp hut
+/// piece, otherwise the priority-0 pool), and pick a random sound variant.
 pub(super) fn finalize_spawn(
     entity: &mut Entity,
     random: &dyn RandomSource,
     moon_brightness: f32,
+    in_swamp_hut: bool,
     group: &mut Option<super::spawn::SpawnGroup>,
 ) {
     super::spawn::finalize_ageable(entity, random, group, 0.05);
     let names = variant_names();
     let all_black = id_of(names, "minecraft:all_black");
-    let full_moon = moon_brightness >= 0.9;
-    let candidates: Vec<i32> = (0..names.len() as i32)
-        .filter(|&id| full_moon || id != all_black)
-        .collect();
-    let variant = if candidates.is_empty() {
-        default_variant()
+    let variant = if in_swamp_hut {
+        // `PriorityProvider.pick` → `Util.getRandomSafe` 对单元素列表仍调 `nextInt(1)`。
+        // `PriorityProvider.pick` → `Util.getRandomSafe` still calls `nextInt(1)` on a singleton.
+        let _ = random.next_int(1);
+        all_black
     } else {
-        let pick = random.next_int(candidates.len() as i32) as usize;
-        candidates[pick]
+        let full_moon = moon_brightness >= 0.9;
+        let candidates: Vec<i32> = (0..names.len() as i32)
+            .filter(|&id| full_moon || id != all_black)
+            .collect();
+        if candidates.is_empty() {
+            default_variant()
+        } else {
+            let pick = random.next_int(candidates.len() as i32) as usize;
+            candidates[pick]
+        }
     };
     let sound_count = i32::try_from(sound_variant_names().len()).unwrap_or(1);
     let sound_variant = random.next_int(sound_count);
@@ -1169,5 +1179,29 @@ mod tests {
         assert_eq!(loaded.cat.variant_name(), "minecraft:calico");
         assert_eq!(loaded.cat.sound_variant_name(), "minecraft:royal");
         assert_eq!(loaded.cat.collar, 11);
+    }
+
+    #[test]
+    fn swamp_hut_cat_spawns_all_black_even_on_new_moon() {
+        let random = crate::random::LegacyRandom::new(99);
+        for _ in 0..32 {
+            let mut entity = Entity::by_mob_type(MobType::Cat, Vec3::default());
+            let mut group = None;
+            finalize_spawn(&mut entity, &random, 0.0, true, &mut group);
+            entity.with_mob(|_, mob| {
+                assert_eq!(mob.cat.variant_name(), "minecraft:all_black");
+            });
+        }
+        // 不在女巫小屋且新月（moon_brightness < 0.9）时不会选到 all_black。
+        // Outside a swamp hut on a new moon, `all_black` is excluded.
+        let random = crate::random::LegacyRandom::new(99);
+        for _ in 0..64 {
+            let mut entity = Entity::by_mob_type(MobType::Cat, Vec3::default());
+            let mut group = None;
+            finalize_spawn(&mut entity, &random, 0.0, false, &mut group);
+            entity.with_mob(|_, mob| {
+                assert_ne!(mob.cat.variant_name(), "minecraft:all_black");
+            });
+        }
     }
 }

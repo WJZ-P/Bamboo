@@ -25,7 +25,7 @@ use mc_bamboo_command::ParsedCommand;
 use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::{
-    command::{CommandFn, feedback},
+    command::{CommandFn, CommandWorld, feedback},
     global::Global,
     inbound::PlayerId,
     region::Region,
@@ -290,7 +290,8 @@ impl FunctionWrite {
                 let parsed = command.parsed();
                 if crate::command::replays_on_snapshot(parsed) {
                     crate::global::with_shadow(region, true, |global, region| {
-                        let _ = bound.enter(|| action(global, region, bound.id, parsed));
+                        let world = &mut CommandWorld::single(region);
+                        let _ = bound.enter(|| action(global, world, bound.id, parsed));
                     });
                 }
             }
@@ -302,9 +303,10 @@ impl FunctionWrite {
             } => {
                 let parsed = command.parsed();
                 crate::global::with_shadow(region, true, |global, region| {
+                    let world = &mut CommandWorld::single(region);
                     bound.enter(|| {
                         crate::command::execute::apply_queued_store(
-                            global, region, bound.id, parsed, *step, *outcome,
+                            global, world, bound.id, parsed, *step, *outcome,
                         );
                     });
                 });
@@ -333,8 +335,15 @@ impl GlobalPort<'_> {
     /// Submit one change. Direct mode applies it at once; `region` is the
     /// submitting island.
     pub(crate) fn submit(&mut self, region: &mut Region, effect: GlobalEffect) {
+        self.submit_in(&mut CommandWorld::single(region), effect);
+    }
+
+    /// 同 [`Self::submit`]，命令在主控借来的几个维度上执行时用。
+    ///
+    /// Like [`Self::submit`], for a command running on the dimensions the master lent.
+    pub(crate) fn submit_in(&mut self, world: &mut CommandWorld<'_>, effect: GlobalEffect) {
         match self {
-            Self::Direct(global) => apply(global, region, effect),
+            Self::Direct(global) => apply(global, world, effect),
             Self::Queued(queue) => queue.push(effect),
         }
     }
@@ -372,7 +381,11 @@ impl PortMode {
 /// 主控按提交顺序应用岛交回的改动。
 ///
 /// The master applies the island's handed-back changes in submission order.
-pub(crate) fn apply_all(global: &mut Global, region: &mut Region, effects: Vec<GlobalEffect>) {
+pub(crate) fn apply_all(
+    global: &mut Global,
+    region: &mut CommandWorld<'_>,
+    effects: Vec<GlobalEffect>,
+) {
     // 岛上的函数排的命令（`Deferred` / `Store`）逐条只换计分板 / 命令存储的引用；整份快照
     // 在这一批改动应用完以后发布一次，不是每条一次。
     // Commands queued by functions on the island (`Deferred` / `Store`) only swap the
@@ -401,13 +414,13 @@ pub(crate) fn apply_all(global: &mut Global, region: &mut Region, effects: Vec<G
 /// master running: frames go to the island's outbound mailbox and the island
 /// writes them in order when it is done (island plan, section 2, row 28), at
 /// the same point and in the same order as direct writes in lockstep.
-pub(crate) fn apply(global: &mut Global, region: &mut Region, effect: GlobalEffect) {
+pub(crate) fn apply(global: &mut Global, region: &mut CommandWorld<'_>, effect: GlobalEffect) {
     region.links.open_mailbox();
     apply_on_master(global, region, effect);
     region.links.deliver_mailbox();
 }
 
-fn apply_on_master(global: &mut Global, region: &mut Region, effect: GlobalEffect) {
+fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: GlobalEffect) {
     match effect {
         GlobalEffect::RunMinecartCommand(activation) => {
             crate::minecart_command::perform(global, region, activation);
@@ -438,7 +451,13 @@ fn apply_on_master(global: &mut Global, region: &mut Region, effect: GlobalEffec
             // 来源在函数里是静默的，错误不会显示；玩家敲的 `/execute` 链尾照常报。
             // Inside functions the source is silent and errors show nothing; the tail of
             // a typed `/execute` reports as usual.
-            let success = match bound.enter(|| action(global, region, bound.id, parsed)) {
+            // 排它时的来源在哪个维度（`/execute in … run <全局类命令>`），就在哪个维度执行。
+            // Run in the dimension the source was queued in (`/execute in … run <global
+            // command>`).
+            let dim = bound.source.dim.unwrap_or(region.current());
+            let ran = bound
+                .enter(|| region.with_dim(dim, |region| action(global, region, bound.id, parsed)));
+            let success = match ran {
                 Ok(()) => true,
                 Err(failure) => {
                     bound.enter(|| feedback::report(region, bound.id, &parsed.input, &failure));

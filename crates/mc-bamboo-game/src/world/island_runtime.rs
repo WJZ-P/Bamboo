@@ -515,6 +515,8 @@ impl World {
                     crate::chunk_tracking::update_player_view(
                         player,
                         &mut region.links,
+                        &mut region.chunk_observers,
+                        &mut region.chunk_cache,
                         view_distance,
                     );
                 }

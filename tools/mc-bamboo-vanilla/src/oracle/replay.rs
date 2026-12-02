@@ -1423,7 +1423,12 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             Effect::Firework { .. } => None,
             Effect::BoatBubbleEvent { .. }
             | Effect::RunMinecartCommand(_)
-            | Effect::PortalTransit { .. }
+            | Effect::EndCrystalDestroyed { .. }
+            | Effect::EnderDragonKilled { .. }
+            | Effect::EnderDragonUpdated { .. }
+            | Effect::NetherPortalTransit { .. }
+            | Effect::EndPortalTransit { .. }
+            | Effect::EndGatewayTransit { .. }
             | Effect::EntityEvent { .. }
             | Effect::FallingBlockData { .. } => None,
             Effect::ConduitChanged { .. } => None,
@@ -1571,7 +1576,12 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::Firework { .. }
             | Effect::BoatBubbleEvent { .. }
             | Effect::RunMinecartCommand(_)
-            | Effect::PortalTransit { .. }
+            | Effect::EndCrystalDestroyed { .. }
+            | Effect::EnderDragonKilled { .. }
+            | Effect::EnderDragonUpdated { .. }
+            | Effect::NetherPortalTransit { .. }
+            | Effect::EndPortalTransit { .. }
+            | Effect::EndGatewayTransit { .. }
             | Effect::FallingBlockData { .. }
             | Effect::EntityEvent { .. }
             | Effect::ConduitChanged { .. } => {}

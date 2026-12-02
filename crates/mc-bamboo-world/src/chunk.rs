@@ -71,7 +71,7 @@ impl HeightmapKind {
     }
 
     /// 官方的 `Types.isOpaque()`：这一格算不算这一列的地面。
-    fn is_opaque(self, state: u32) -> bool {
+    pub fn is_opaque(self, state: u32) -> bool {
         let found = state_facts(state);
         match self {
             Self::WorldSurface => found & facts::AIR == 0,

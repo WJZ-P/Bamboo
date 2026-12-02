@@ -15,9 +15,13 @@
 
 use mc_bamboo_command::permission;
 
+#[cfg(test)]
+use crate::region::Region;
 use crate::{
-    command::run_prefixed, global::Global, global_port::GlobalPort, inbound::PlayerId,
-    region::Region,
+    command::{CommandWorld, run_prefixed},
+    global::Global,
+    global_port::GlobalPort,
+    inbound::PlayerId,
 };
 
 /// 控制台来源的显示名，官方 `createCommandSourceStack` 的 `Component.literal("Server")`。
@@ -57,17 +61,31 @@ pub(crate) fn is_console(id: PlayerId) -> bool {
 ///
 /// The console has no island; every command runs on the master with the direct
 /// port (island plan, section 2, item 8).
+#[cfg(test)]
 pub(crate) fn on_console_command(global: &mut Global, region: &mut Region, line: &str) {
-    // 控制台命令在主控执行：写给玩家的帧经岛的出站信箱（见 `global_port::apply`）。
-    // A console command runs on the master: frames go through the island's
-    // outbound mailbox (see `global_port::apply`).
-    region.links.open_mailbox();
-    run_console_command(global, region, line);
-    region.links.deliver_mailbox();
+    on_console_command_in(global, &mut CommandWorld::single(region), line);
 }
 
-fn run_console_command(global: &mut Global, region: &mut Region, line: &str) {
-    run_prefixed(&mut GlobalPort::Direct(global), region, SOURCE, line);
+/// 同 [`on_console_command`]，在主控借来的几个维度上执行。
+///
+/// Like [`on_console_command`], on the dimensions the master lent.
+pub(crate) fn on_console_command_in(global: &mut Global, world: &mut CommandWorld<'_>, line: &str) {
+    // 控制台命令在主控执行：写给玩家的帧经岛的出站信箱（见 `global_port::apply`）。借了
+    // 几个维度时不开信箱：合池要在几份之间搬玩家，信箱开着搬不了；这时岛都停放着，直接写
+    // 和信箱交付的先后、时点一样。
+    // A console command runs on the master: frames go through the island's
+    // outbound mailbox (see `global_port::apply`). With several dimensions lent the
+    // mailbox stays closed: pooling moves players between shares, which an open mailbox
+    // forbids; every island is parked then, so direct writes land in the same order and
+    // at the same point.
+    let several = world.dims().nth(1).is_some();
+    if !several {
+        world.links.open_mailbox();
+    }
+    run_prefixed(&mut GlobalPort::Direct(global), world, SOURCE, line);
+    if !several {
+        world.links.deliver_mailbox();
+    }
 }
 
 #[cfg(test)]

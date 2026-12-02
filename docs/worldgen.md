@@ -1220,8 +1220,10 @@ cargo run --release -q -p mc-bamboo-vanilla -- gen-world java \
 `RuinedPortalPiece.Properties.CODEC` 的复合标签（原来写的是对拍用的字符串）。
 
 生成期实体：黑曜石柱的末影水晶、末地城的潜影贝和物品展示框、堡垒遗迹模板里的猪灵 / 疣猪兽都随
-`FeatureResult` 交出（`entities` / 新的 `object_entities` / `template_entities`），实体实例化留给运行时。
-生成期刷怪（`gen_spawn.rs`）：末地关掉；下界只有炽足兽，算落点和朝向，`finalizeSpawn` 留给运行时。
+`FeatureResult` 交出（`entities` / 新的 `object_entities` / `template_entities`），实体实例化和
+`finalizeSpawn` 在游戏层（`mc-bamboo-game` 的 `worldgen_finalize.rs`，见 README「生成期生物的 `finalizeSpawn`」）。
+生成期刷怪（`gen_spawn.rs`）：末地关掉；下界只有炽足兽，这里算落点和朝向，`finalizeSpawn(CHUNK_GENERATION)`
+（骑手、鞍、幼年）同样在游戏层。
 结构刷怪覆盖：`StructureWorld::spawn_override_at`、`is_in_fortress_bounds`、`fortress_enemies`。
 
 对拍命令（主世界旧题不变，缺省 `--dimension overworld`）：

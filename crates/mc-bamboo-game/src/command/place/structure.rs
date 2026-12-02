@@ -24,6 +24,7 @@ use crate::{inbound::PlayerId, region::Region, worldgen, worldgen_features, worl
 use super::{
     Builder, CommandFail, GlobalPort, argument, check_loaded, fail, position, report, snapshot,
 };
+use crate::command::CommandWorld;
 use crate::command::feedback::fail_with;
 
 const STRUCTURE_REGISTRY: &str = "minecraft:worldgen/structure";
@@ -69,7 +70,7 @@ pub(super) fn register(builder: &mut Builder, place: usize) {
 
 fn place_structure(
     _: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -139,7 +140,7 @@ fn place_structure(
 
 fn place_jigsaw(
     _: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

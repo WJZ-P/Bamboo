@@ -2572,6 +2572,67 @@ impl<'a> World<'a> {
         found
     }
 
+    /// `getEntitiesOfClass(LivingEntity.class, box)` 的位置：表里碰到范围的生物（按 uid），
+    /// 再是碰到范围的玩家。龙息弹把云挪到第一个够近的活物脚下用。
+    ///
+    /// Positions of living entities in the box: mobs by uid, then players.
+    pub fn living_positions_in(&self, area: crate::shape::Aabb) -> Vec<Vec3> {
+        let mut found = Vec::new();
+        self.level.for_each_entity_in(area, &mut |public| {
+            if matches!(public.kind, super::entity::KindPublic::Mob(_)) && !public.removed {
+                found.push(public.position);
+            }
+        });
+        for player in self.player_views() {
+            if crate::entity::arrow::player_box(&player).intersects(area) {
+                found.push(player.position);
+            }
+        }
+        found
+    }
+
+    /// `getEntitiesOfClass(AreaEffectCloud, box, cloud -> cloud.isAlive() && 粒子是龙息)`
+    /// 里的第一朵（按 uid）。
+    ///
+    /// The first live dragon-breath cloud in the box.
+    pub fn dragon_breath_cloud_in(&self, area: crate::shape::Aabb) -> Option<EntityUid> {
+        let mut found = None;
+        self.level.for_each_entity_in(area, &mut |public| {
+            if found.is_some() || public.removed {
+                return;
+            }
+            if let super::entity::KindPublic::AreaEffectCloud(cloud) = &public.kind
+                && let crate::entity::area_effect_cloud::CloudParticle::Custom(tag) = &cloud.particle
+                && crate::archive::tag::field(tag, "type").is_some_and(|kind| {
+                    matches!(kind, mc_bamboo_nbt::Tag::String(name) if name == "minecraft:dragon_breath")
+                })
+            {
+                found = Some(public.uid);
+            }
+        });
+        found
+    }
+
+    /// `cloud.setRadius(getRadius() - amount)`（碰撞盒跟着刷新）。
+    pub fn shrink_cloud(&mut self, cloud: EntityUid, amount: f32) {
+        self.with_entity_mut(cloud, &mut |entity| {
+            if let crate::entity::EntityKind::AreaEffectCloud(state) = &mut entity.kind {
+                state.set_radius(state.radius - amount);
+                entity.dimensions = state.dimensions();
+            }
+        });
+    }
+
+    /// `entity.igniteForSeconds(seconds)`：剩余着火刻数取大的那个。生物和非生物实体都走
+    /// `remainingFireTicks`。
+    ///
+    /// `entity.igniteForSeconds(seconds)`.
+    pub fn ignite_entity(&mut self, target: EntityUid, ticks: i32) {
+        self.with_entity_mut(target, &mut |entity| {
+            entity.remaining_fire_ticks = entity.remaining_fire_ticks.max(ticks);
+        });
+    }
+
     /// 给一只已经进表的鸡设上 `Chicken.isChickenJockey`（Bamboo 里用它避免自然消失），
     /// 再返回它的 ID 供骑士关系落地。
     pub fn mark_chicken_jockey(&mut self, uid: EntityUid) -> bool {
@@ -4418,8 +4479,14 @@ impl<'a> World<'a> {
         amount: f32,
     ) -> bool {
         let Some(mut entity) = self.level.take_entity(id) else {
-            return false;
+            return self.hurt_dragon_part(id, source, amount);
         };
+        // 末影水晶不是生物：`EndCrystal.hurtServer` 不看伤害多少，挨打就炸（见 `end_crystal`）。
+        // An end crystal is no mob: `EndCrystal.hurtServer` ignores the amount.
+        if matches!(entity.kind, crate::entity::EntityKind::EndCrystal(_)) {
+            self.level.put_entity(entity);
+            return crate::entity::end_crystal::hurt(self, id, &source);
+        }
         if source.attacker_is_player
             && let Some(uid) = source.attacker
             && let Some(player) = self.level.player_mob_attack(uid)
@@ -4431,6 +4498,83 @@ impl<'a> World<'a> {
             entity
                 .with_mob(|me, mob| {
                     crate::entity::mob::living::hurt_server(me, mob, &mut ctx, source, amount)
+                })
+                .unwrap_or(false)
+        };
+        self.level.put_entity(entity);
+        hurt
+    }
+
+    /// 对表里一头生物跑一段带实体上下文的逻辑（龙战回调这类从外面来的调用）：取出来、
+    /// 用精确上下文跑、放回去。不是生物或者找不到时返回 `None`。
+    ///
+    /// Runs logic on one mob with a precise entity context, for outside calls
+    /// such as the dragon fight's callbacks.
+    pub fn run_on_mob<R>(
+        &mut self,
+        id: i32,
+        f: impl FnOnce(
+            &mut Entity,
+            &mut crate::entity::mob::Mob,
+            &mut dyn crate::entity::ctx::EntityCtx,
+        ) -> R,
+    ) -> Option<R> {
+        let mut entity = self.level.take_entity(id)?;
+        let result = {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
+            entity.with_mob(|me, mob| f(me, mob, &mut ctx))
+        };
+        self.level.put_entity(entity);
+        result
+    }
+
+    /// 这个编号是不是某条末影龙的分体（不在表里，往下找到的第一个实体是龙）。
+    ///
+    /// Whether the id is a dragon part.
+    pub fn is_dragon_part(&self, id: i32) -> bool {
+        use crate::entity::mob::ender_dragon;
+        self.level.entity_public(id).is_none()
+            && ender_dragon::part_owner(id, |owner| {
+                self.level
+                    .entity_public(owner)
+                    .map(|public| public.is_ender_dragon())
+            })
+            .is_some()
+    }
+
+    /// `EnderDragonPart.hurtServer`：编号不在表里时看是不是某条龙的分体（龙连占 9 个号，
+    /// 往下找到的第一个实体就是它的主人或者说明不是分体）。
+    ///
+    /// `EnderDragonPart.hurtServer`: an id missing from the table may be a
+    /// dragon part; the first entity below it decides.
+    fn hurt_dragon_part(
+        &mut self,
+        id: i32,
+        mut source: crate::entity::mob::DamageSource,
+        amount: f32,
+    ) -> bool {
+        use crate::entity::mob::ender_dragon;
+        let Some((owner, part)) = ender_dragon::part_owner(id, |owner| {
+            self.level
+                .entity(owner)
+                .map(|entity| ender_dragon::is_dragon(&entity))
+        }) else {
+            return false;
+        };
+        let Some(mut entity) = self.level.take_entity(owner) else {
+            return false;
+        };
+        if source.attacker_is_player
+            && let Some(uid) = source.attacker
+            && let Some(player) = self.level.player_mob_attack(uid)
+        {
+            source = source.with_player_mob_attack(player);
+        }
+        let hurt = {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(self, owner);
+            entity
+                .with_mob(|me, mob| {
+                    ender_dragon::hurt_part(me, mob, &mut ctx, part, source, amount)
                 })
                 .unwrap_or(false)
         };
@@ -6043,7 +6187,12 @@ mod tests {
                 | Effect::VibrationParticle { .. }
                 | Effect::Firework { .. }
                 | Effect::RunMinecartCommand(_)
-                | Effect::PortalTransit { .. }
+                | Effect::EndCrystalDestroyed { .. }
+                | Effect::EnderDragonKilled { .. }
+                | Effect::EnderDragonUpdated { .. }
+                | Effect::NetherPortalTransit { .. }
+                | Effect::EndPortalTransit { .. }
+                | Effect::EndGatewayTransit { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::BoatBubbleEvent { .. } => None,

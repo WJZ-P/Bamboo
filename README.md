@@ -1093,9 +1093,35 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   --chunks 3 --repeat 3`（60 区块）改前 / 改后交替两轮，冷启动 `structure_starts` 平均 40.5 / 51.0 →
   38.2 / 41.1 ms，`structure_references` 平均 18.1 / 20.6 → 17.6 / 19.0 ms（中位数 8.49 / 9.60 →
   8.33 / 9.11 ms），缓存命中都是 0.000 ms，在噪声范围内。**已知限制**：① 已接进运行时（见下一条），玩家还进不去；② 炽足兽和模板生物的
-  `finalizeSpawn`（骑手 / 幼年 / 装备，读区域随机源）留给实例化实体时做，对拍只比落点、朝向和装饰随机源；
+  `finalizeSpawn`（骑手 / 幼年 / 装备）已经接上，见下一条「生成期生物的 `finalizeSpawn`」；
   ③ `getAllStructuresAt` 是 `HashMap` 遍历，Bamboo 按结构名顺序查覆盖，只有两个带同类覆盖的结构盖住同一格
   时才看得出差别；④ 要塞岩浆的流体刻、结构件里的计划刻不建模（不在比较范围）。
+- **生成期生物的 `finalizeSpawn`（分支 `gen-finalize`）**：结构和生成期刷怪放下的生物照官方在生成区域里跑
+  `finalizeSpawn`（`crates/mc-bamboo-game/src/worldgen_finalize.rs`）。模板实体照 `StructureTemplate.placeEntities`
+  在放下它的那个区块的 FEATURES 里依次跑 `finalizeSpawn(STRUCTURE)`（只有 jigsaw 结构件的 `SinglePoolElement`
+  开着 `finalizeEntities`）；结构件代码建的生物（远古守卫者、女巫小屋的女巫和猫、林地府邸的唤魔者 / 卫道士 /
+  悦灵、海底废墟的溺尸）同样跑 `finalizeSpawn(STRUCTURE)`；末地城的潜影贝官方不跑（颜色保持缺省）。下界生成期
+  刷出的炽足兽在 `SPAWN` 阶段跑 `finalizeSpawn(CHUNK_GENERATION)`。随机源是 `WorldGenRegion` 的区域随机源
+  （`worldgen_region_random` 在区块原点取的源，`SPAWN` 阶段新取一份）：下界、末地的噪声设置用
+  `LegacyRandomSource`，直接当世界随机源，取数和官方逐位相同；生物自己的随机源（构造时的 UUID、猪灵的
+  `createSpawnWeapon`）官方不带种子，按世界种子和区块派生。结果：堡垒遗迹的猪灵拿着模板里的弩 / 金剑、每件
+  金甲 10%，猪灵蛮兵拿金斧、`HOME` 记在下界；炽足兽 1/30 带拿诡异菌钓竿的僵尸猪灵骑手（自己上鞍，
+  `SPAWN_MONSTERS` 关着时没有；这条规则和 `SPAWN_MOBS` 一样每刻随组装任务带走），否则 1/10 带小炽足兽骑手；
+  主世界的村庄有了村民、猫、铁傀儡和圈里的动物，前哨站笼子里有铁傀儡和悦灵，林地府邸有唤魔者、卫道士和悦灵，
+  海底废墟有溺尸，女巫小屋有女巫和黑猫（`cat_variant/all_black` 的 `#cats_spawn_as_black` 条件优先级最高），
+  都是持久的。顺手修了 `PatrollingMonster.finalizeSpawn`：`PATROL` / `EVENT` / `STRUCTURE` 三种原因不抽巡逻队长、
+  不取随机数（以前唤魔者等一律抽，府邸的唤魔者会戴灾厄旗帜）。**对拍**：`gen-world --dimension nether|end
+  --structures` 的实体行加比各装备槽、幼年、左撇子、持久和骑手（Java 侧炽足兽改成真实构造、`SPAWN` 前新取区域
+  随机源；Rust 侧调游戏里同一份 finalize 代码）：下界 4 个种子各一座堡垒遗迹 68 区块 128 个实体、下界随机
+  `--seeds 6 --chunks 100 --salt 11` 600 区块、`--seeds 12 --chunks 150 --salt 23` 1800 区块（67 只炽足兽，
+  12 只带骑手、其中 2 只是僵尸猪灵骑手）、末地两座末地城 32 区块，全部 0 不一致；改坏确认（模板生物按
+  `NATURAL` 跑、炽足兽不落骑手）分别报 26 / 9 处不一致。**已知限制**：① 生成期的区域难度固定按普通难度、
+  第 0 刻算（官方用生成那一刻的难度和时钟），只差在困难难度或开服很久后堡垒猪灵、僵尸猪灵骑手带附魔装备的
+  一点点概率，以及村庄的猫按满月抽花色（第 0 刻是满月，黑猫的概率和官方满月夜一样）；② 主世界的区域随机源是
+  Xoroshiro，世界随机源只能是 `LegacyRandom`（用区域随机源的第一个 `long` 当种子），所以主世界结构生物的
+  取数和官方不同、分布相同；结构件生物和模板实体同在一个区块时，取数先后也和官方按结构件交错的顺序不同；
+  主世界的结构生物只有游戏内单测，没有逐只和官方对拍（官方侧假世界里这些实体是惰性的）；③ 雪屋地下室的村民和
+  僵尸村民（模板实体，官方不 finalize）还没放。
 - **接进游戏**（`docs/worldgen.md`「接进游戏」）：`server.properties` 的 `level-seed` /
   `level-type` / `generator-settings` / `generate-structures` 生效，认 `normal` / `flat` /
   `large_biomes` / `amplified`；`World::build` 对非 flat 世界用 `PipelineKind::Staged` 按

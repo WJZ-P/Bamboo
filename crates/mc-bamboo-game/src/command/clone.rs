@@ -1,15 +1,21 @@
-//! `/clone`。同一个世界里的复制，放置顺序、失败条件和邻居更新跟官方
-//! `CloneCommands` 一致。方块实体数据（容器、方块上的物品组件、命令方块内容）
-//! 也一起复制；官方的跨维度分支只有一个世界，按同维度的那份处理。
+//! `/clone`。放置顺序、失败条件和邻居更新跟官方 `CloneCommands` 一致。方块实体数据
+//! （容器、方块上的物品组件、命令方块内容）也一起复制。`from <维度>` / `to <维度>` 两头
+//! 各取那个维度的那一份 `Region`（多维度设计稿第 10 节）。
+//!
+//! `/clone`. Placement order, failure conditions and neighbour updates follow official
+//! `CloneCommands`; block-entity data (containers, item components on blocks, command
+//! block contents) is copied too. `from <dimension>` / `to <dimension>` take each side
+//! from that dimension's `Region` (dimension design section 10).
 
 use std::collections::VecDeque;
 
 use mc_bamboo_blocks::{BlockState, World};
 use mc_bamboo_command::{BlockPredicateInput, ParsedCommand};
-use mc_bamboo_core::BlockPos;
+use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_protocol::components::ComponentPatch;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         blocks::{block_position, loaded, required_block_pos, update_neighbours},
@@ -61,18 +67,54 @@ struct EntityData {
     command_block: Option<crate::command_block::CommandBlockData>,
 }
 
-/// 官方 `clone`：先收集，再清空目标区，再放，最后更新邻居。
-fn clone_in(
-    world: &mut World,
-    entities: &mut EntityTables<'_>,
-    from: BlockPos,
-    to: BlockPos,
+/// 一边的方块世界和方块实体表（源或者目标）。
+///
+/// One side's block world and block-entity tables (source or destination).
+struct Side<'a, 'w, 't> {
+    world: &'a mut World<'w>,
+    tables: &'a mut EntityTables<'t>,
+}
+
+/// 官方 `clone`：先收集，再清空目标区，再放，最后更新邻居。`to` 是目标在别的维度时的那一边
+/// （`clone from … to …`），同一个维度时是 `None`，读写都在 `from` 上。
+///
+/// Official `clone`: collect, clear the destination, place, then update neighbours.
+/// `to` is the destination side when it is another dimension (`clone from … to …`);
+/// `None` within one dimension, where everything reads and writes `from`.
+fn clone_in<'w, 't>(
+    from: Side<'_, 'w, 't>,
+    mut to: Option<Side<'_, 'w, 't>>,
+    begin: BlockPos,
+    end: BlockPos,
     destination: BlockPos,
     filter: Option<&BlockPredicateInput>,
     style: Style,
 ) -> Result<i32, CommandFail> {
-    let min = BlockPos::new(from.x.min(to.x), from.y.min(to.y), from.z.min(to.z));
-    let max = BlockPos::new(from.x.max(to.x), from.y.max(to.y), from.z.max(to.z));
+    let Side {
+        world: source,
+        tables: source_tables,
+    } = from;
+    // 目标那一边：别的维度时是 `to`，否则就是源那一边。
+    // The destination side: `to` in another dimension, otherwise the source side.
+    macro_rules! target {
+        () => {
+            match &mut to {
+                Some(side) => &mut *side.world,
+                None => &mut *source,
+            }
+        };
+    }
+    macro_rules! target_tables {
+        () => {
+            match &mut to {
+                Some(side) => &mut *side.tables,
+                None => &mut *source_tables,
+            }
+        };
+    }
+    let same = to.is_none();
+    let min = BlockPos::new(begin.x.min(end.x), begin.y.min(end.y), begin.z.min(end.z));
+    let max = BlockPos::new(begin.x.max(end.x), begin.y.max(end.y), begin.z.max(end.z));
     let span = BlockPos::new(max.x - min.x, max.y - min.y, max.z - min.z);
     let dest_max = destination.offset(span.x, span.y, span.z);
     let dest_min = BlockPos::new(
@@ -85,24 +127,29 @@ fn clone_in(
         destination.y.max(dest_max.y),
         destination.z.max(dest_max.z),
     );
-    if style.mode == CloneMode::Normal && intersects(min, max, dest_min, dest_max) {
+    // 官方只在源和目标是同一个维度时查重叠。
+    // Vanilla checks the overlap only when both sides are the same dimension.
+    if style.mode == CloneMode::Normal && same && intersects(min, max, dest_min, dest_max) {
         return Err(fail("commands.clone.overlap"));
     }
     let area = i64::from(span.x)
         .saturating_add(1)
         .saturating_mul(i64::from(span.y).saturating_add(1))
         .saturating_mul(i64::from(span.z).saturating_add(1));
-    let limit = i64::from(world.block_game_rules().max_block_modifications);
+    let limit = i64::from(source.block_game_rules().max_block_modifications);
     if area > limit {
         return Err(fail_with(
             "commands.clone.toobig",
             [TranslateArg::from(limit), area.into()],
         ));
     }
-    loaded(world, from)?;
-    loaded(world, to)?;
-    loaded(world, destination)?;
-    loaded(world, dest_max)?;
+    // 官方 `fromLevel.hasChunksAt(begin, end)`、`toLevel.hasChunksAt(destination, destEnd)`。
+    // Official `fromLevel.hasChunksAt(begin, end)` and `toLevel.hasChunksAt(destination,
+    // destEnd)`.
+    loaded(source, begin)?;
+    loaded(source, end)?;
+    loaded(target!(), destination)?;
+    loaded(target!(), dest_max)?;
 
     let offset = BlockPos::new(dest_min.x - min.x, dest_min.y - min.y, dest_min.z - min.z);
     // 官方按 z、y、x 三层循环收集，分成实心、有方块实体、其它三张表。
@@ -114,13 +161,13 @@ fn clone_in(
         for y in min.y..=max.y {
             for x in min.x..=max.x {
                 let pos = BlockPos::new(x, y, z);
-                let state = world.block_state(pos);
+                let state = source.block_state(pos);
                 if !passes(filter, style.filter, state, pos) {
                     continue;
                 }
                 let target = pos.offset(offset.x, offset.y, offset.z);
-                let previous = world.block_state(target);
-                let entity = read_entity(entities, pos);
+                let previous = target!().block_state(target);
+                let entity = read_entity(source_tables, pos);
                 let info = BlockInfo {
                     pos: target,
                     state,
@@ -130,7 +177,7 @@ fn clone_in(
                 if entity.is_some() {
                     with_entity.push(info.clone());
                     sources.push_back(pos);
-                } else if world.block_state(pos).is_solid_render() {
+                } else if source.block_state(pos).is_solid_render() {
                     solid.push(info.clone());
                     sources.push_back(pos);
                 } else {
@@ -150,12 +197,12 @@ fn clone_in(
     // 不会被之后的清空抹掉。
     if style.mode == CloneMode::Move {
         for pos in &sources {
-            world.set_block(*pos, barrier, flags | 816);
+            source.set_block(*pos, barrier, flags | 816);
         }
         let clear_flags = if style.strict { flags } else { 3 };
         for pos in &sources {
-            world.set_block(*pos, air, clear_flags);
-            remove_entity(entities, *pos);
+            source.set_block(*pos, air, clear_flags);
+            remove_entity(source_tables, *pos);
         }
     }
 
@@ -164,25 +211,25 @@ fn clone_in(
     blocks.extend(other);
     // 官方先用屏障清掉目标区（反序），再正序放新方块。
     for info in blocks.iter().rev() {
-        world.set_block(info.pos, barrier, flags | 816);
-        remove_entity(entities, info.pos);
+        target!().set_block(info.pos, barrier, flags | 816);
+        remove_entity(target_tables!(), info.pos);
     }
     let mut count = 0;
     for info in &blocks {
-        if world.set_block(info.pos, info.state, flags) {
+        if target!().set_block(info.pos, info.state, flags) {
             count += 1;
         }
     }
     for info in &with_entity {
         if let Some(entity) = &info.entity {
-            write_entity(entities, info.pos, entity);
+            write_entity(target_tables!(), info.pos, entity);
         }
         // 官方为带方块实体的格子再放一次状态，触发方块实体的刷新。
-        world.set_block(info.pos, info.state, flags);
+        target!().set_block(info.pos, info.state, flags);
     }
     if !style.strict {
         for info in blocks.iter().rev() {
-            update_neighbours(world, info.pos, info.previous);
+            update_neighbours(target!(), info.pos, info.previous);
         }
     }
     if count == 0 {
@@ -269,7 +316,7 @@ macro_rules! variants {
     ($($name:ident : $filter:ident, $mode:ident, $strict:expr;)*) => {
         $(pub(crate) fn $name(
             port: &mut GlobalPort<'_>,
-            region: &mut Region,
+            region: &mut CommandWorld<'_>,
             id: PlayerId,
             parsed: &ParsedCommand,
         ) -> Result<(), CommandFail> {
@@ -305,59 +352,89 @@ variants! {
 
 fn clone_command(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
     style: Style,
 ) -> Result<(), CommandFail> {
     let _ = port;
-    let (from, to, destination, filter) = {
+    let (begin, end, destination, filter) = {
         let command_source = crate::command::source::of(region, id);
-        let from = block_position(required_block_pos(parsed, "begin")?, command_source);
-        let to = block_position(required_block_pos(parsed, "end")?, command_source);
+        let begin = block_position(required_block_pos(parsed, "begin")?, command_source);
+        let end = block_position(required_block_pos(parsed, "end")?, command_source);
         let destination =
             block_position(required_block_pos(parsed, "destination")?, command_source);
         let filter = parsed
             .get("filter")
             .and_then(|value| value.as_block_predicate())
             .cloned();
-        (from, to, destination, filter)
+        (begin, end, destination, filter)
     };
-    // 只有一个维度：命令树里的 `sourceDimension` / `targetDimension` 必须等于主世界。
-    for name in ["sourceDimension", "targetDimension"] {
-        if let Some(dimension) = parsed.get(name).and_then(|value| value.as_str())
-            && dimension != region.facts.key
-        {
-            return Err(fail("argument.dimension.invalid"));
+    // 官方 `clone [from <sourceDimension>] … [to <targetDimension>] …`：没写的一边都是来源
+    // 所在的维度（`source.getLevel()`）。
+    // Official `clone [from <sourceDimension>] … [to <targetDimension>] …`: an omitted side
+    // is the source's level (`source.getLevel()`).
+    let dimension = |name: &str| -> Result<DimId, CommandFail> {
+        match parsed.get(name).and_then(|value| value.as_str()) {
+            Some(key) => DimId::from_key(key)
+                .ok_or_else(|| fail_with("argument.dimension.invalid", [key.to_owned().into()])),
+            None => Ok(region.current()),
         }
-    }
-    let (result, effects, containers, block_items, command_blocks) = {
-        let mut containers = std::mem::take(&mut region.containers);
-        let mut block_items = std::mem::take(&mut region.block_items);
-        let mut command_blocks = std::mem::take(&mut region.command_blocks);
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        let mut tables = EntityTables {
-            containers: &mut containers,
-            block_items: &mut block_items,
-            command_blocks: &mut command_blocks,
-        };
-        let result = clone_in(
-            &mut world,
-            &mut tables,
-            from,
-            to,
-            destination,
-            filter.as_ref(),
-            style,
-        );
-        let effects = world.into_effects();
-        (result, effects, containers, block_items, command_blocks)
+        .map(|dim| {
+            if super::command_world::broken(super::command_world::DimBreak::CloneSameDim) {
+                region.current()
+            } else {
+                dim
+            }
+        })
     };
-    region.containers = containers;
-    region.block_items = block_items;
-    region.command_blocks = command_blocks;
-    interaction::send_effects(region, Some(id), &effects);
+    let from = dimension("sourceDimension")?;
+    let to = dimension("targetDimension")?;
+    region.region_or_blank(from);
+    region.region_or_blank(to);
+    let result = {
+        let (source, mut target) = region.pair_mut(from, to);
+        let mut source_tables = Tables::take(source);
+        let mut target_tables = target.as_deref_mut().map(Tables::take);
+        let result = {
+            let (mut source_level, source_ticks) = source.block_level();
+            let mut source_world = World::new(&mut source_level, source_ticks);
+            let mut target_parts = target.as_deref_mut().map(Region::block_level);
+            let mut target_world = target_parts
+                .as_mut()
+                .map(|(level, ticks)| World::new(level, ticks));
+            let mut source_borrow = source_tables.borrow();
+            let mut target_borrow = target_tables.as_mut().map(Tables::borrow);
+            let result = clone_in(
+                Side {
+                    world: &mut source_world,
+                    tables: &mut source_borrow,
+                },
+                match (&mut target_world, &mut target_borrow) {
+                    (Some(world), Some(tables)) => Some(Side { world, tables }),
+                    _ => None,
+                },
+                begin,
+                end,
+                destination,
+                filter.as_ref(),
+                style,
+            );
+            let source_effects = source_world.into_effects();
+            let target_effects = target_world.map(World::into_effects);
+            (result, source_effects, target_effects)
+        };
+        source_tables.put(source);
+        if let (Some(tables), Some(target)) = (target_tables, target.as_deref_mut()) {
+            tables.put(target);
+        }
+        let (result, source_effects, target_effects) = result;
+        interaction::send_effects(source, Some(id), &source_effects);
+        if let (Some(effects), Some(target)) = (target_effects, target) {
+            interaction::send_effects(target, Some(id), &effects);
+        }
+        result
+    };
     let count = result?;
     feedback::success(
         region,
@@ -369,6 +446,40 @@ fn clone_command(
     // Official `CloneCommands.clone` returns the number of blocks cloned.
     feedback::set_result(count);
     Ok(())
+}
+
+/// 从一份 `Region` 里暂时拿出来的三张方块实体表（`block_level` 借走 `Region` 期间用）。
+///
+/// The three block-entity tables taken out of a `Region` for a while (used while
+/// `block_level` borrows the `Region`).
+struct Tables {
+    containers: crate::pos_map::PosMap<ContainerEntry>,
+    block_items: crate::pos_map::PosMap<ComponentPatch>,
+    command_blocks: crate::pos_map::PosMap<crate::command_block::CommandBlockData>,
+}
+
+impl Tables {
+    fn take(region: &mut Region) -> Self {
+        Self {
+            containers: std::mem::take(&mut region.containers),
+            block_items: std::mem::take(&mut region.block_items),
+            command_blocks: std::mem::take(&mut region.command_blocks),
+        }
+    }
+
+    fn borrow(&mut self) -> EntityTables<'_> {
+        EntityTables {
+            containers: &mut self.containers,
+            block_items: &mut self.block_items,
+            command_blocks: &mut self.command_blocks,
+        }
+    }
+
+    fn put(self, region: &mut Region) {
+        region.containers = self.containers;
+        region.block_items = self.block_items;
+        region.command_blocks = self.command_blocks;
+    }
 }
 
 #[cfg(test)]

@@ -600,6 +600,7 @@ impl Entity {
                 visited.push(pos);
                 self.block_inside(state);
                 // 先记下来：矿车走到这里时 `kind` 被临时换走了，放回之后再 `setAsInsidePortal`。
+                // `EndPortalBlock.entityInside` 的片尾那一支只给玩家，别的实体一律计时。
                 // Noted for later: a minecart's `kind` is swapped out here and
                 // `setAsInsidePortal` runs once it is back.
                 if let Some(kind) = PortalKind::of(state) {
@@ -668,12 +669,12 @@ impl Entity {
         let Some(delay) = self.kind.portal_delay(kind) else {
             return;
         };
-        if kind == PortalKind::Nether || enter_gateway(delay) {
+        if kind != PortalKind::EndGateway || enter_gateway(delay) {
             PortalState::run(
                 &mut self.portal_cooldown,
                 &mut self.portal_process,
                 |state| {
-                    state.set_inside(pos, kind, delay);
+                    state.set_inside_portal(kind, pos, delay);
                 },
             );
         }

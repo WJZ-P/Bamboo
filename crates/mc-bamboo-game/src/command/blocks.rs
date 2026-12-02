@@ -14,6 +14,7 @@ use mc_bamboo_command::{BlockPredicateInput, BlockStateInput, Coordinates, Parse
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_protocol::text::TranslateArg;
 
+use crate::command::CommandWorld;
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -42,7 +43,7 @@ struct FillStyle {
 
 pub(crate) fn setblock_replace(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -52,7 +53,7 @@ pub(crate) fn setblock_replace(
 
 pub(crate) fn setblock_destroy(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -62,7 +63,7 @@ pub(crate) fn setblock_destroy(
 
 pub(crate) fn setblock_keep(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -72,7 +73,7 @@ pub(crate) fn setblock_keep(
 
 pub(crate) fn setblock_strict(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -82,7 +83,7 @@ pub(crate) fn setblock_strict(
 
 pub(crate) fn fill_replace(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -92,7 +93,7 @@ pub(crate) fn fill_replace(
 
 pub(crate) fn fill_keep(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -102,7 +103,7 @@ pub(crate) fn fill_keep(
 
 pub(crate) fn fill_outline(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -112,7 +113,7 @@ pub(crate) fn fill_outline(
 
 pub(crate) fn fill_hollow(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -122,7 +123,7 @@ pub(crate) fn fill_hollow(
 
 pub(crate) fn fill_destroy(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -132,7 +133,7 @@ pub(crate) fn fill_destroy(
 
 pub(crate) fn fill_strict(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {

@@ -492,6 +492,21 @@ pub trait BlockView {
         None
     }
 
+    /// 末地的龙战给龙看的那几个数（`ServerLevel.getDragonFight()`）。缺省没有。
+    ///
+    /// What the dragon reads from the dragon fight; none by default.
+    fn dragon_fight(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
+        None
+    }
+
+    /// `getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, pos).getY()`。缺省同
+    /// [`Self::motion_blocking_y`]。
+    ///
+    /// `getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, pos).getY()`.
+    fn motion_blocking_no_leaves_y(&self, pos: BlockPos) -> i32 {
+        self.motion_blocking_y(pos)
+    }
+
     /// `getOverworldClockTime()`：主世界时钟的整数刻。没有时钟的视图给 0。
     fn clock_ticks(&self) -> i64 {
         0
@@ -687,6 +702,10 @@ pub struct PlayerView {
 /// is outside `#no_wolf_retaliation`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PlayerCombat {
+    /// 玩家自己的 `tickCount`（两个时间戳都按它记）。
+    ///
+    /// The player's own `tickCount`, the clock of both timestamps.
+    pub tick_count: i32,
     pub last_hurt_by_mob: Option<EntityUid>,
     pub last_hurt_by_mob_timestamp: i32,
     pub last_hurt_mob: Option<EntityUid>,
@@ -864,6 +883,14 @@ impl BlockView for World<'_> {
 
     fn raid_at(&self, pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
         self.level().raid_at(pos)
+    }
+
+    fn dragon_fight(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
+        self.level().dragon_fight_view()
+    }
+
+    fn motion_blocking_no_leaves_y(&self, pos: BlockPos) -> i32 {
+        self.level().heightmap_no_leaves_y(pos)
     }
 
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
@@ -1457,6 +1484,12 @@ pub enum Command {
     ///
     /// `EyeOfEnder.tick` expiry: death sound, dropped item or 2003 shatter event.
     EyeOfEnderFinish(super::eye_of_ender::EyeOfEnderFinish),
+    /// `EndCrystal.tick`：末地里水晶所在的空气格放火。
+    ///
+    /// `EndCrystal.tick`: fire in the crystal's air cell in the end.
+    EndCrystalFire {
+        pos: BlockPos,
+    },
     /// 风弹这一刻命中：`AbstractWindCharge.onHitBlock` / `onHitEntity` 的爆炸。
     WindChargeImpact(super::wind_charge::WindChargeHit),
     /// `WitherBoss.performRangedAttack`：射出一枚凋灵之首。
@@ -1468,6 +1501,51 @@ pub enum Command {
     /// A wither skull hit this tick: damage / wither effect of
     /// `WitherSkull.onHitEntity` and the blast of `onHit`.
     WitherSkullImpact(super::wither_skull::WitherSkullHit),
+    /// `DragonStrafePlayerPhase` 射出一枚龙息弹。
+    ///
+    /// `DragonStrafePlayerPhase` fires one dragon fireball.
+    ShootDragonFireball(Box<super::dragon_fireball::DragonFireballShot>),
+    /// 龙息弹这一刻命中：`DragonFireball.onHit`（打中射手时接着飞，否则放龙息云、消失）。
+    ///
+    /// A dragon fireball hit this tick: `DragonFireball.onHit`.
+    DragonFireballImpact(super::dragon_fireball::DragonFireballHit),
+    /// `EnderDragon.checkWalls`：这些格子 `removeBlock(pos, false)`，然后在 `event` 发 2008
+    /// 号世界事件。
+    ///
+    /// `EnderDragon.checkWalls`: remove these blocks, then level event 2008.
+    DragonBreakBlocks {
+        blocks: Vec<BlockPos>,
+        event: BlockPos,
+    },
+    /// `DragonSittingFlamingPhase` 喷出的龙息云（半径 5、200 刻、瞬间伤害、药效四分之一）。
+    ///
+    /// The dragon-breath cloud of `DragonSittingFlamingPhase`.
+    DragonFlame {
+        dragon: EntityUid,
+        dragon_uuid: [u8; 16],
+        position: Vec3,
+    },
+    /// `DragonSittingFlamingPhase.end`：收回这条龙喷出去的那朵云。
+    ///
+    /// `DragonSittingFlamingPhase.end`: discard the dragon's flame cloud.
+    DiscardDragonFlame {
+        dragon: EntityUid,
+    },
+    /// `entity.igniteForSeconds(1)`（坐着的龙把打来的箭 / 风弹点着）。
+    ///
+    /// `entity.igniteForSeconds(1)` on an arrow or wind charge.
+    IgniteEntity {
+        target: EntityUid,
+        ticks: i32,
+    },
+    /// `EnderDragonFight.updateDragon`（血条进度），`killed` 时接着 `setDragonKilled`。
+    ///
+    /// `EnderDragonFight.updateDragon`, then `setDragonKilled` when `killed`.
+    DragonFightUpdate {
+        uuid: [u8; 16],
+        progress: f32,
+        killed: bool,
+    },
     /// `ShulkerAttackGoal.tick`：`addFreshEntity(new ShulkerBullet(level, this, target, axis))`。
     ///
     /// `ShulkerAttackGoal.tick`: `addFreshEntity(new ShulkerBullet(level, this, target, axis))`.
@@ -2358,11 +2436,18 @@ pub enum Command {
         pos: BlockPos,
         delay: crate::portal_travel::DelayKind,
     },
-    /// 传送门计时结束，把入口交给游戏层。 / Resolve the entry after the portal timer fires.
-    PortalTransit {
-        kind: crate::portal_travel::PortalKind,
+    /// 下界传送门计时结束。 / The nether portal timer fired.
+    NetherPortalTransit {
         entry: BlockPos,
     },
+    /// 折跃门计时结束，把入口交给游戏层。 / Resolve the gateway entry after the timer fires.
+    EndGatewayTransit {
+        entry: BlockPos,
+    },
+    /// 末地传送门的计时到了，交给游戏层换维度（[`crate::Effect::EndPortalTransit`]）。
+    ///
+    /// The end portal timer fired; the game layer changes the dimension.
+    EndPortalTransit,
     /// `MinecartTNT.explode`：半径随速度变化，且铁轨不参与破坏。
     ///
     /// `MinecartTNT.explode`: speed-dependent radius, with rails left intact.
@@ -2390,6 +2475,23 @@ pub enum Command {
     ActivateMinecartCommand(super::minecart::CommandActivation),
     /// 移动后推进刷怪笼矿车。 / Tick the cart's spawner after movement.
     TickMinecartSpawner,
+}
+
+impl Command {
+    /// `Entity.handlePortal` 的计时到了：按门的种类（没有记下种类时当下界门）发对应的命令。
+    ///
+    /// `Entity.handlePortal` fired: the command for the portal kind (a
+    /// missing kind counts as the nether portal).
+    pub(crate) fn portal_transit(
+        kind: Option<crate::portal_travel::PortalKind>,
+        entry: BlockPos,
+    ) -> Self {
+        match kind {
+            Some(crate::portal_travel::PortalKind::End) => Self::EndPortalTransit,
+            Some(crate::portal_travel::PortalKind::EndGateway) => Self::EndGatewayTransit { entry },
+            _ => Self::NetherPortalTransit { entry },
+        }
+    }
 }
 
 /// 所有命令共用的落地入口。两种驱动调的是同一个函数。
@@ -2544,11 +2646,42 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::EyeOfEnderFinish(facts) => {
             super::eye_of_ender::apply_finish(me, world, facts);
         }
+        Command::EndCrystalFire { pos } => super::end_crystal::apply_fire(world, pos),
         Command::WindChargeImpact(hit) => super::wind_charge::impact(me, world, hit),
         Command::ShootWitherSkull(shot) => {
             world.spawn_wither_skull_shot(&shot);
         }
         Command::WitherSkullImpact(hit) => super::wither_skull::impact(me, world, hit),
+        Command::ShootDragonFireball(shot) => {
+            world.spawn_dragon_fireball_shot(&shot);
+        }
+        Command::DragonFireballImpact(hit) => super::dragon_fireball::impact(me, world, hit),
+        Command::DragonBreakBlocks { blocks, event } => {
+            for pos in blocks {
+                world.remove_block(pos);
+            }
+            world.level_event(2008, event, 0);
+        }
+        Command::DragonFlame {
+            dragon,
+            dragon_uuid,
+            position,
+        } => super::area_effect_cloud::spawn_dragon_flame(world, dragon, dragon_uuid, position),
+        Command::DiscardDragonFlame { dragon } => {
+            super::area_effect_cloud::discard_dragon_flame(world, dragon);
+        }
+        Command::IgniteEntity { target, ticks } => world.ignite_entity(target, ticks),
+        Command::DragonFightUpdate {
+            uuid,
+            progress,
+            killed,
+        } => {
+            if killed {
+                world.push_effect(crate::Effect::EnderDragonKilled { uuid, progress });
+            } else {
+                world.push_effect(crate::Effect::EnderDragonUpdated { uuid, progress });
+            }
+        }
         Command::ShootShulkerBullet(shot) => {
             super::shulker_bullet::spawn(world, &shot);
         }
@@ -3300,16 +3433,24 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                     &mut me.portal_cooldown
                 };
                 PortalState::run(cooldown, &mut me.portal_process, |state| {
-                    state.set_inside(pos, PortalKind::EndGateway, delay);
+                    state.set_inside_portal(PortalKind::EndGateway, pos, delay);
                 });
             }
         }
-        Command::PortalTransit { kind, entry } => {
-            world.push_effect(crate::Effect::PortalTransit {
+        Command::NetherPortalTransit { entry } => {
+            world.push_effect(crate::Effect::NetherPortalTransit {
                 entity: me.id,
-                kind,
                 entry,
             });
+        }
+        Command::EndGatewayTransit { entry } => {
+            world.push_effect(crate::Effect::EndGatewayTransit {
+                entity: me.id,
+                entry,
+            });
+        }
+        Command::EndPortalTransit => {
+            world.push_effect(crate::Effect::EndPortalTransit { entity: me.id });
         }
         Command::EntityInsideBlocks { cells, entity } => {
             for (pos, state) in cells {

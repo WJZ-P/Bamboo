@@ -16,6 +16,8 @@ use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::{
     command::{
+        CommandWorld,
+        command_world::Dims,
         feedback::{self, CommandFail, fail},
         select::{self, Target},
         source,
@@ -28,7 +30,7 @@ use crate::{
 
 pub(crate) fn damage(
     port: &mut GlobalPort<'_>,
-    region: &mut Region,
+    region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
@@ -54,27 +56,28 @@ pub(crate) fn damage(
     if let Some(by) = parsed.get("entity").and_then(Value::as_entity) {
         let targets = select::targets(region, id, level, by)?;
         if let Some(&target) = targets.first() {
+            let holder = region.holder(target);
             match target {
                 Target::Player(attacker) => {
-                    if let Some(player) = region.players.get(&attacker) {
+                    if let Some(player) = holder.players.get(&attacker) {
                         source.direct = Some(attacker.0);
                         source.position = Some(player.position());
                     }
                 }
                 Target::World(uid) => {
                     source.direct = Some(uid);
-                    if let Some(public) = region.entities.public_at(uid) {
+                    if let Some(public) = holder.entities.public_at(uid) {
                         source.position = Some(public.position);
                     }
                 }
             }
-            set_causing_entity(&mut source, region, target);
+            set_causing_entity(&mut source, holder, target);
         }
     }
     if let Some(cause) = parsed.get("cause").and_then(Value::as_entity) {
         let targets = select::targets(region, id, level, cause)?;
         if let Some(&target) = targets.first() {
-            set_causing_entity(&mut source, region, target);
+            set_causing_entity(&mut source, region.holder(target), target);
         }
     }
     let targets = select::targets(region, id, level, selector)?;
@@ -84,9 +87,15 @@ pub(crate) fn damage(
         // 官方 `target.getDisplayName()`：没起名的生物是 `entity.minecraft.<类型>` 翻译键。
         // Official `target.getDisplayName()`: an unnamed mob is the
         // `entity.minecraft.<type>` translation key.
-        last_name =
-            crate::command::kill::display(region, target, source::entity_name(region, target))
-                .or(last_name);
+        last_name = crate::command::kill::display(
+            region.holder(target),
+            target,
+            source::entity_name(region, target),
+        )
+        .or(last_name);
+        // 在目标自己所在的维度里受伤。
+        // The target is hurt in its own dimension.
+        let region = region.region_of(target);
         match target {
             Target::Player(player) => {
                 let mut random = Some(

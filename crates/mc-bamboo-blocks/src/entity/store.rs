@@ -75,6 +75,16 @@ impl EntityIds {
         self.0.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// 连取 `count` 个号，返回第一个。末影龙连自己带八个分体占 9 个（分体的 `Entity`
+    /// 构造各取一个号，客户端按 `id + i + 1` 给分体编号）。
+    ///
+    /// Take `count` consecutive ids and return the first. An ender dragon takes
+    /// nine: one for itself and one per part, which the client numbers
+    /// `id + i + 1`.
+    pub fn allocate_many(&self, count: i32) -> EntityUid {
+        self.0.fetch_add(count, Ordering::Relaxed)
+    }
+
     /// 下一个会分配出去的号，不消耗。
     ///
     /// The id the next allocation will return, without taking it.
@@ -87,6 +97,17 @@ impl EntityIds {
     /// Whether two handles share one counter.
     pub fn same_counter(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// 一个实体占几个网络编号：末影龙 [`super::mob::ender_dragon::NETWORK_IDS`]，别的 1。
+///
+/// How many network ids an entity takes: nine for an ender dragon, else one.
+fn network_ids(ender_dragon: bool) -> i32 {
+    if ender_dragon {
+        super::mob::ender_dragon::NETWORK_IDS
+    } else {
+        1
     }
 }
 
@@ -165,6 +186,10 @@ pub enum KindPublic {
     ///
     /// A wither skull: the synced UUID, owner, dangerous flag and pitch.
     WitherSkull(super::wither_skull::WitherSkullPublic),
+    /// 龙息弹：UUID、射手和朝向。
+    ///
+    /// A dragon fireball: UUID, owner and facing.
+    DragonFireball(super::dragon_fireball::DragonFireballPublic),
     /// 潜影弹：同步要的 UUID、主人、俯仰角和 `needsSync`。
     ///
     /// A shulker bullet: the synced UUID, owner, pitch and `needsSync`.
@@ -177,6 +202,11 @@ pub enum KindPublic {
     ///
     /// An eye of ender: synced UUID and `DATA_ITEM_STACK`.
     EyeOfEnder(super::eye_of_ender::EyeOfEnderPublic),
+    /// 末影水晶：同步要的光束目标、底座，存档和龙战要的 UUID、无敌。
+    ///
+    /// An end crystal: the synced beam target and base, plus the UUID and
+    /// invulnerability that saving and the dragon fight read.
+    EndCrystal(super::end_crystal::EndCrystalPublic),
     /// 生物：血量、朝向、年龄这些别的实体和同步要读的。
     Mob(Box<super::mob::MobPublic>),
     /// 船：木种 / 乘客名单和同步数据。
@@ -237,10 +267,12 @@ impl KindPublic {
             }
             Self::WindCharge(charge) => charge.variant.entity_type(),
             Self::WitherSkull(_) => mc_bamboo_data::registries::entity_type::WITHER_SKULL,
+            Self::DragonFireball(_) => mc_bamboo_data::registries::entity_type::DRAGON_FIREBALL,
             Self::ShulkerBullet(_) => mc_bamboo_data::registries::entity_type::SHULKER_BULLET,
             Self::FireworkRocket(_) => mc_bamboo_data::registries::entity_type::FIREWORK_ROCKET,
             Self::FishingHook(_) => mc_bamboo_data::registries::entity_type::FISHING_BOBBER,
             Self::EyeOfEnder(_) => mc_bamboo_data::registries::entity_type::EYE_OF_ENDER,
+            Self::EndCrystal(_) => mc_bamboo_data::registries::entity_type::END_CRYSTAL,
             Self::Mob(mob) => mob.mob_type.entity_type(),
             Self::Minecart(cart) => cart.entity_type,
             Self::Boat(boat) => boat.entity_type,
@@ -338,6 +370,8 @@ pub enum KindState {
     ///
     /// The full wither-skull state.
     WitherSkull(Box<super::wither_skull::WitherSkull>),
+    /// 龙息弹的全部状态。
+    DragonFireball(Box<super::dragon_fireball::DragonFireball>),
     /// 潜影弹的全部状态。
     ///
     /// The full shulker-bullet state.
@@ -348,6 +382,10 @@ pub enum KindState {
     FishingHook(Box<super::fishing_hook::FishingHook>),
     /// 末影之眼的全部状态。
     EyeOfEnder(Box<super::eye_of_ender::EyeOfEnder>),
+    /// 末影水晶的全部状态。
+    ///
+    /// The full end-crystal state.
+    EndCrystal(Box<super::end_crystal::EndCrystal>),
     /// 生物的全部状态。公开的那一半在 [`KindPublic::Mob`] 里另有一份拷贝。
     Mob(Box<super::mob::Mob>),
     /// 船的全部状态。公开的那一半在 [`KindPublic::Boat`] 里另有一份拷贝。
@@ -470,6 +508,13 @@ impl EntityPublic {
         ChunkPos::containing(self.position.x, self.position.z)
     }
 
+    /// 是不是末影龙（占 9 个网络编号）。
+    ///
+    /// Whether this is an ender dragon (nine network ids).
+    pub fn is_ender_dragon(&self) -> bool {
+        matches!(&self.kind, KindPublic::Mob(mob) if mob.mob_type == super::mob::MobType::EnderDragon)
+    }
+
     /// 官方 `Entity.isPickable()`：`EntitySelector.CAN_BE_PICKED` 按它过滤实体。
     /// 基类默认返回假，只有活着的生物、船、矿车、TNT、下落方块和挂在方块上的
     /// 实体（拴绳结、画、展示框）覆写为真；投掷物、掉落物、经验球、闪电、
@@ -491,8 +536,13 @@ impl EntityPublic {
             KindPublic::FallingBlock { .. }
                 | KindPublic::Tnt { .. }
                 | KindPublic::LeashKnot { .. }
-                | KindPublic::Mob(_)
                 | KindPublic::Boat(_)
+                | KindPublic::EndCrystal(_)
+        ) || matches!(
+            // `EnderDragon.isPickable()` 假：打中的是分体（第 2 期）。
+            // `EnderDragon.isPickable()` is false: its parts are hit (phase 2).
+            &self.kind,
+            KindPublic::Mob(mob) if mob.mob_type != super::mob::MobType::EnderDragon
         )
     }
 }
@@ -589,6 +639,9 @@ impl EntityRow {
             (KindPublic::WitherSkull(_), KindState::WitherSkull(skull)) => {
                 EntityKind::WitherSkull(skull)
             }
+            (KindPublic::DragonFireball(_), KindState::DragonFireball(fireball)) => {
+                EntityKind::DragonFireball(fireball)
+            }
             (KindPublic::ShulkerBullet(_), KindState::ShulkerBullet(bullet)) => {
                 EntityKind::ShulkerBullet(bullet)
             }
@@ -599,6 +652,9 @@ impl EntityRow {
                 EntityKind::FishingHook(hook)
             }
             (KindPublic::EyeOfEnder(_), KindState::EyeOfEnder(eye)) => EntityKind::EyeOfEnder(eye),
+            (KindPublic::EndCrystal(_), KindState::EndCrystal(crystal)) => {
+                EntityKind::EndCrystal(crystal)
+            }
             (KindPublic::Mob(_), KindState::Mob(mob)) => EntityKind::Mob(mob),
             (KindPublic::Minecart(_), KindState::Minecart(cart)) => EntityKind::Minecart(cart),
             (KindPublic::Boat(_), KindState::Boat(boat)) => EntityKind::Boat(boat),
@@ -739,6 +795,10 @@ impl Entity {
                 KindPublic::WitherSkull(skull.public()),
                 KindState::WitherSkull(skull),
             ),
+            EntityKind::DragonFireball(fireball) => (
+                KindPublic::DragonFireball(fireball.public()),
+                KindState::DragonFireball(fireball),
+            ),
             EntityKind::ShulkerBullet(bullet) => (
                 KindPublic::ShulkerBullet(bullet.public()),
                 KindState::ShulkerBullet(bullet),
@@ -755,11 +815,16 @@ impl Entity {
                 KindPublic::EyeOfEnder(eye.public()),
                 KindState::EyeOfEnder(eye),
             ),
+            EntityKind::EndCrystal(crystal) => (
+                KindPublic::EndCrystal(crystal.public()),
+                KindState::EndCrystal(crystal),
+            ),
             EntityKind::Mob(mob) => {
                 let mut public = super::mob::MobPublic::of(&mob, self.in_water);
                 // `isInLava()` 在第一刻恒假。
                 // `isInLava()` is always false on the first tick.
                 public.in_lava &= !self.first_tick;
+                public.tick_count = self.tick_count;
                 (KindPublic::Mob(Box::new(public)), KindState::Mob(mob))
             }
             EntityKind::Minecart(cart) => (
@@ -1572,7 +1637,9 @@ impl EntityStore {
     /// draws. The entity is not in the table yet; `/summon` loads NBT and runs
     /// `finalizeSpawn` in between, and may fail to add it.
     pub fn prepare(&mut self, mut entity: Entity) -> Entity {
-        entity.id = self.ids.allocate();
+        entity.id = self.ids.allocate_many(network_ids(
+            matches!(&entity.kind, super::EntityKind::Mob(mob) if mob.mob_type == super::mob::MobType::EnderDragon),
+        ));
         entity.random = JavaRandom::new(self.next_entity_seed());
         // 物品的朝向和初速度用刚设好的实体随机源，不能用 `level.random`。
         entity.finish_item_random();
@@ -1618,6 +1685,9 @@ impl EntityStore {
         if let EntityKind::FireworkRocket(firework) = &mut entity.kind {
             firework.uuid = super::mob::insecure_uuid(&mut entity.random);
         }
+        if let EntityKind::DragonFireball(fireball) = &mut entity.kind {
+            fireball.uuid = super::mob::insecure_uuid(&mut entity.random);
+        }
         entity.finish_fishing_hook_random();
         if let EntityKind::Painting(painting) = &mut entity.kind {
             painting.uuid = super::mob::insecure_uuid(&mut entity.random);
@@ -1628,6 +1698,7 @@ impl EntityStore {
         if let EntityKind::EyeOfEnder(eye) = &mut entity.kind {
             eye.uuid = super::mob::insecure_uuid(&mut entity.random);
         }
+        super::end_crystal::finish_spawn(&mut entity);
         if matches!(entity.kind, super::EntityKind::LightningBolt(_)) {
             super::lightning::finish_spawn(&mut entity);
         }
@@ -1660,7 +1731,9 @@ impl EntityStore {
 
     /// 从 [`EntityRow`] 直接生成，给命令落地时串行分配 ID 用。
     pub fn spawn_row(&mut self, mut row: EntityRow) -> EntityUid {
-        let uid = self.ids.allocate();
+        let uid = self
+            .ids
+            .allocate_many(network_ids(row.public.is_ender_dragon()));
         row.public.uid = uid;
         row.state.random = JavaRandom::new(self.next_entity_seed());
         row.public.removed = false;
@@ -2673,7 +2746,9 @@ impl EntityStore {
             // rewritten through this map, or riders would point at strangers.
             let mut fresh = BTreeMap::new();
             for row in &mut rows {
-                let uid = self.ids.allocate();
+                let uid = self
+                    .ids
+                    .allocate_many(network_ids(row.public.is_ender_dragon()));
                 fresh.insert(row.public.uid, uid);
                 row.public.uid = uid;
                 row.state.random = JavaRandom::new(self.next_entity_seed());

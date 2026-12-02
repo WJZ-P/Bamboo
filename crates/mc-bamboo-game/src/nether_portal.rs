@@ -101,7 +101,11 @@ pub(crate) fn tick_players(region: &mut Region) {
     let creative_delay = rules.int(mc_bamboo_data::gamerules::PLAYERS_NETHER_PORTAL_CREATIVE_DELAY);
     let mut fired = Vec::new();
     for (&id, player) in &mut region.players {
-        if portal_travel::PortalState::idle(player.portal.cooldown, player.portal.process) {
+        // 在去看片尾的路上（`wonGame`）：官方这时已经不在世界里了。
+        // On the way to the credits (`wonGame`): vanilla has already removed them.
+        if player.won_game
+            || portal_travel::PortalState::idle(player.portal.cooldown, player.portal.process)
+        {
             continue;
         }
         let can_use = player.riding.vehicle.is_none()
@@ -114,22 +118,31 @@ pub(crate) fn tick_players(region: &mut Region) {
             mc_bamboo_protocol::packet::play::GameMode::Creative
                 | mc_bamboo_protocol::packet::play::GameMode::Spectator
         );
-        let transition =
-            portal_travel::transition_time(Some(invulnerable), default_delay, creative_delay);
-        if let Some((kind, entry)) =
+        // 末地传送门和折跃门用接口缺省的 0。
+        // The end portal and gateway use the interface default of zero.
+        let kind = player.portal.kind();
+        let transition = if kind == Some(portal_travel::PortalKind::Nether) {
+            portal_travel::transition_time(Some(invulnerable), default_delay, creative_delay)
+        } else {
+            0
+        };
+        if let Some(entry) =
             player
                 .portal
                 .tick(can_use, transition, portal_travel::DelayKind::Player)
         {
-            fired.push((id, kind, entry));
+            fired.push((id, entry, kind));
         }
     }
-    for (id, kind, entry) in fired {
+    for (id, entry, kind) in fired {
         match kind {
-            portal_travel::PortalKind::Nether => send_player_through(region, id, entry),
-            portal_travel::PortalKind::EndGateway => {
+            Some(portal_travel::PortalKind::End) => {
+                crate::end_portal::send_player_through(region, id)
+            }
+            Some(portal_travel::PortalKind::EndGateway) => {
                 crate::end_gateway::send_player_through(region, id, entry);
             }
+            _ => send_player_through(region, id, entry),
         }
     }
 }

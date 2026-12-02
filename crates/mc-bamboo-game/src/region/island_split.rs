@@ -526,6 +526,20 @@ impl Region {
         // 凋灵的实体 Boss 血条跟着搬走的实体走。
         // Wither entity boss bars follow the entities that move.
         let wither_boss_bars = self.wither_boss_bars.split_off(&moved_entities);
+        // 龙战跟着原点所在的区块走；两边分开的玩家先从血条上摘下来（remove 包写进他们自己的
+        // 链路，跟着链路走）。
+        // The dragon fight follows the chunk of its origin; players ending on
+        // the other side are taken off its bar first (the remove packet goes
+        // into their own link, which moves with them).
+        let dragon_fight = crate::dragon_fight::split_off(
+            self,
+            chunks,
+            if moves(IslandPart::Players) {
+                players
+            } else {
+                const { &BTreeSet::new() }
+            },
+        );
         lap("EntityTracking");
         let dirty = if moves(IslandPart::Dirty) {
             self.dirty.split_off(chunks)
@@ -579,6 +593,10 @@ impl Region {
             );
         }
         let player_grid = self.player_grid.split_off(pick(IslandPart::PlayerGrid));
+        let chunk_observers = self.chunk_observers.split_off_players(
+            &new_players,
+            moves(IslandPart::ChunkCache).then_some(&mut self.chunk_cache),
+        );
         let links = self.links.split_off(pick(IslandPart::Links));
         let menus = split_players(&mut self.menus, pick(IslandPart::Menus));
         let peer_ips = split_players(&mut self.peer_ips, pick(IslandPart::PeerIps));
@@ -611,6 +629,7 @@ impl Region {
             facts: self.facts,
             players: new_players,
             player_grid,
+            chunk_observers,
             links,
             pending_triggers: Vec::new(),
             dimension_requests: Vec::new(),
@@ -657,6 +676,7 @@ impl Region {
             entities,
             entity_tracking,
             wither_boss_bars,
+            dragon_fight,
             redstone,
             tick: self.tick,
             view_distance: self.view_distance,
@@ -838,6 +858,7 @@ impl Region {
             facts: _,
             players,
             player_grid,
+            chunk_observers,
             links,
             chunks,
             poi,
@@ -878,6 +899,7 @@ impl Region {
             entities,
             entity_tracking,
             wither_boss_bars,
+            dragon_fight,
             redstone,
             tick: _,
             view_distance: _,
@@ -960,6 +982,9 @@ impl Region {
         lap("merge Entities");
         self.entity_tracking.absorb(entity_tracking);
         self.wither_boss_bars.absorb(wither_boss_bars);
+        if self.dragon_fight.is_none() {
+            self.dragon_fight = dragon_fight;
+        }
         lap("merge EntityTracking");
         self.dirty.absorb(dirty);
         self.light_changes.extend(light_changes);
@@ -970,6 +995,7 @@ impl Region {
             assert!(previous.is_none(), "玩家 {id:?} 在两个岛上");
         }
         self.player_grid.absorb(player_grid);
+        self.chunk_observers.absorb(chunk_observers);
         self.links.absorb(links);
         self.menus.extend(menus);
         self.lecterns.absorb(lecterns);
@@ -1025,8 +1051,15 @@ impl Region {
     /// Lend the seven tables of `players` (see [`PlayerTables`]); ids not on
     /// this island are skipped.
     pub(crate) fn lend_players(&mut self, players: &BTreeSet<PlayerId>) -> PlayerTables {
+        let moved = split_players(&mut self.players, players);
+        for (&id, player) in &moved {
+            if let Some(view) = player.chunks.view() {
+                self.chunk_observers
+                    .remove_view(id, view, &mut self.chunk_cache);
+            }
+        }
         PlayerTables {
-            players: split_players(&mut self.players, players),
+            players: moved,
             player_grid: self.player_grid.split_off(players),
             links: self.links.split_off(players),
             menus: split_players(&mut self.menus, players),
@@ -1069,6 +1102,9 @@ impl Region {
             }
         }
         for (id, player) in players {
+            if let Some(view) = player.chunks.view() {
+                self.chunk_observers.add_view(id, view);
+            }
             let previous = self.players.insert(id, player);
             assert!(previous.is_none(), "玩家 {id:?} 在两个岛上");
         }

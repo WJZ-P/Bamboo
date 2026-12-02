@@ -862,6 +862,15 @@ fn knockback(
 /// The full logic (cooldown, crit, sweep, knockback, enchantments, particles,
 /// sounds, animations, PVP) lives in [`crate::player_attack`]; this is the seam.
 pub(crate) fn on_attack(region: &mut Region, id: PlayerId, entity_id: i32) {
+    if region.entities.public_at(entity_id).is_some_and(|public| {
+        matches!(
+            public.kind,
+            mc_bamboo_blocks::entity::KindPublic::EndCrystal(_)
+        )
+    }) {
+        attack_end_crystal(region, id, entity_id);
+        return;
+    }
     let is_minecart = region
         .entities
         .public_at(entity_id)
@@ -893,6 +902,39 @@ pub(crate) fn on_attack(region: &mut Region, id: PlayerId, entity_id: i32) {
     } else {
         hurt_boat(region, id, entity_id, damage);
     }
+}
+
+/// 玩家打末影水晶：`handleAttack` 的检查和船一样，`Player.attack` 算出的伤害大于 0 时
+/// `EndCrystal.hurtServer`（来源 `playerAttack`，炸的时候算玩家的爆炸）。`Player.attack` 剩下
+/// 的音效、饥饿和统计不做（船和矿车也没做）。
+///
+/// A player hitting an end crystal: the same `handleAttack` checks as a boat,
+/// then `EndCrystal.hurtServer` with a `playerAttack` source when the computed
+/// damage is positive. The rest of `Player.attack` is not done.
+fn attack_end_crystal(region: &mut Region, id: PlayerId, entity_id: i32) {
+    if !crate::player_attack::may_attack_vehicle(region, id, entity_id) {
+        return;
+    }
+    let Some(damage) = crate::player_attack::vehicle_attack_damage(region, id, entity_id) else {
+        return;
+    };
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if damage <= 0.0 {
+        return;
+    }
+    let creative = player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative;
+    let mut source =
+        mc_bamboo_blocks::entity::mob::DamageSource::player(id.0, player.position(), creative);
+    source.attacker_uuid = Some(*player.uuid.as_bytes());
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.hurt_mob(entity_id, source, damage);
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, Some(id), &effects);
 }
 
 /// `VehicleEntity.hurtServer` 的矿车版：累计 `amount*10` 伤害、翻转 `hurtDir`、
