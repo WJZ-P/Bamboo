@@ -4836,6 +4836,11 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
             position: me.position,
             context: crate::game_event::dispatch::EventContext {
                 source_entity: Some(me.id),
+                dying: Some(crate::game_event::dispatch::DyingEntity {
+                    entity_type: mob.mob_type.entity_type(),
+                    experience: mob.mob_type.xp_reward(),
+                    last_hurt_by_mob: mob.last_hurt_by_mob,
+                }),
                 ..Default::default()
             },
         },

@@ -301,7 +301,7 @@ impl SculkCatalystEntity {
         &mut self,
         world: &mut World<'_>,
         source: Vec3,
-        dying: Option<crate::entity::EntityUid>,
+        dying: Option<crate::game_event::dispatch::DyingEntity>,
         experience: Option<i32>,
     ) -> bool {
         let Some(experience) = experience else {
@@ -322,23 +322,24 @@ impl SculkCatalystEntity {
 ///
 /// `CatalystListener.tryAwardItSpreadsAdvancement`: credit
 /// `KILL_MOB_NEAR_SCULK_CATALYST` when the victim's `getLastHurtByMob()` is a player.
-fn try_award_it_spreads(world: &mut World<'_>, dying: Option<crate::entity::EntityUid>) {
-    let Some(public) = dying.and_then(|uid| world.level().entity_public(uid)) else {
+fn try_award_it_spreads(
+    world: &mut World<'_>,
+    dying: Option<crate::game_event::dispatch::DyingEntity>,
+) {
+    let Some(dying) = dying else {
         return;
     };
-    let crate::entity::KindPublic::Mob(mob) = &public.kind else {
-        return;
-    };
-    let Some(player) = mob
+    let Some(player) = dying
         .last_hurt_by_mob
         .filter(|&uid| uid < crate::entity::FIRST_ENTITY_ID)
     else {
         return;
     };
-    let victim_type = public.kind.entity_type();
     world.push_effect(crate::Effect::Advancement {
         player,
-        event: crate::level::AdvancementEvent::KillMobNearSculkCatalyst { victim_type },
+        event: crate::level::AdvancementEvent::KillMobNearSculkCatalyst {
+            victim_type: dying.entity_type,
+        },
     });
 }
 
@@ -368,12 +369,20 @@ impl BlockEntity for SculkCatalystEntity {
         if delivery.event != GameEvent::EntityDie || delivery.source_entity.is_none() {
             return false;
         }
-        self.on_entity_die(
-            world,
-            delivery.source,
-            delivery.source_entity,
-            delivery.experience,
-        )
+        let dying = delivery.context.dying.or_else(|| {
+            let public = world.level().entity_public(delivery.source_entity?)?;
+            match &public.kind {
+                crate::entity::KindPublic::Mob(mob) => {
+                    Some(crate::game_event::dispatch::DyingEntity {
+                        entity_type: public.kind.entity_type(),
+                        experience: mob.mob_type.xp_reward(),
+                        last_hurt_by_mob: mob.last_hurt_by_mob,
+                    })
+                }
+                _ => None,
+            }
+        });
+        self.on_entity_die(world, delivery.source, dying, delivery.experience)
     }
 
     fn pre_remove_side_effects(&mut self, world: &mut World, pos: BlockPos, _state: BlockState) {

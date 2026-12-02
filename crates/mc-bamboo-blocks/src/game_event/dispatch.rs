@@ -39,6 +39,26 @@ pub struct EventContext {
     /// `VibrationInfo.getProjectileOwner()`: the projectile owner when a projectile
     /// caused the vibration, as the fifth `onReceiveVibration` argument; `None` otherwise.
     pub projectile_owner: Option<crate::entity::EntityUid>,
+    /// `ENTITY_DIE` 的死者在发出事件那一刻的样子。官方监听者直接读 `sourceEntity` 这个对象；
+    /// Bamboo 的死者这时可能已经从实体表里取出来了（玩家近战打死的就是），表里查不到。
+    ///
+    /// The `ENTITY_DIE` victim as it was when the event went out. Vanilla listeners read the
+    /// `sourceEntity` object itself; in Bamboo the victim may be out of the entity table at
+    /// that point (a player melee kill is), so a table lookup fails.
+    pub dying: Option<DyingEntity>,
+}
+
+/// [`EventContext::dying`]：幽匿催发体要的经验值和最后伤害它的生物，进度要的实体类型。
+///
+/// [`EventContext::dying`]: the experience and last attacker a sculk catalyst needs, and the
+/// entity type the advancement needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DyingEntity {
+    pub entity_type: i32,
+    /// `getExperienceReward` 的已建模部分（`xpReward`）。
+    pub experience: i32,
+    /// `getLastHurtByMob()`。
+    pub last_hurt_by_mob: Option<crate::entity::EntityUid>,
 }
 
 /// 实体自带的游戏事件监听者（`VibrationSystem.Data` 的运行时状态 + 半径 / 投递模式）。
@@ -121,12 +141,13 @@ pub fn post(
     // reward from the preserved public view.
     let (source_entity, experience) = if event == GameEvent::EntityDie {
         let uid = context.source_entity;
-        let reward = uid
-            .and_then(|uid| world.level().entity_public(uid))
-            .and_then(|public| match &public.kind {
-                crate::entity::KindPublic::Mob(mob) => Some(mob.mob_type.xp_reward()),
-                _ => None,
-            });
+        let reward = context.dying.map(|dying| dying.experience).or_else(|| {
+            uid.and_then(|uid| world.level().entity_public(uid))
+                .and_then(|public| match &public.kind {
+                    crate::entity::KindPublic::Mob(mob) => Some(mob.mob_type.xp_reward()),
+                    _ => None,
+                })
+        });
         (uid, reward)
     } else {
         (None, None)

@@ -1374,6 +1374,60 @@ mod tests {
         );
     }
 
+    /// 胜利时给英雄的 `RAID_WIN` 触发「村庄英雄」，增量包里带着它；旁观者英雄什么都拿不到。
+    ///
+    /// The victory's `RAID_WIN` awards hero_of_the_village and the delta carries it; a
+    /// spectating hero gets nothing.
+    #[test]
+    fn winning_a_raid_awards_hero_of_the_village() {
+        let id_name = "minecraft:adventure/hero_of_the_village";
+        for spectator in [false, true] {
+            let (mut region, id, recorder) = region_with_player();
+            make_village(&mut region);
+            let tree = mc_bamboo_advancements::AdvancementTree::global();
+            let player = region.players.get_mut(&id).unwrap();
+            player.advancements.rebuild_listeners(tree);
+            if spectator {
+                player.game_mode = GameMode::Spectator;
+            }
+            let uuid_bytes = *player.uuid.as_bytes();
+            crate::advancements::tick(&mut region);
+            let raid_id = region.raids.unique_id();
+            let mut raid = Raid::new(BlockPos::new(0, 64, 0), 2);
+            raid.started = true;
+            raid.groups_spawned = raid.group_count;
+            raid.raid_omen_level = 1;
+            raid.add_hero_of_the_village(uuid_bytes);
+            region.raids.raids.insert(raid_id, raid);
+            for _ in 0..(POST_RAID_TICK_LIMIT + 2) {
+                tick(&mut region);
+            }
+            region.links.flush();
+            let before = recorder.frames().len();
+            crate::advancements::tick(&mut region);
+            region.links.flush();
+            let index = tree.index(id_name).unwrap();
+            let done = region.players[&id]
+                .advancements
+                .progress
+                .get(&index)
+                .is_some_and(|progress| progress.is_done());
+            let sent = recorder.frames()[before..].iter().any(|(packet, body)| {
+                *packet == mc_bamboo_data::packets::play::clientbound::UPDATE_ADVANCEMENTS
+                    && body
+                        .windows(id_name.len())
+                        .any(|window| window == id_name.as_bytes())
+            });
+            assert_eq!(done && sent, !spectator, "spectator {spectator}");
+            assert_eq!(
+                region.players[&id]
+                    .effects
+                    .has(mob_effect::HERO_OF_THE_VILLAGE),
+                !spectator
+            );
+        }
+    }
+
     /// 首波之前：冷却第 300 刻给附近玩家发 boss_event add（RED / NOTCHED_10 /
     /// 进度 0），之后每刻发 update_progress；进度按 `(300 - cooldown)/300` 走。
     #[test]

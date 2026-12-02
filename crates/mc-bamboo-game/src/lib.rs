@@ -28,6 +28,8 @@
 
 pub mod admin;
 pub mod advancement_rewards;
+#[cfg(test)]
+mod advancement_trigger_tests;
 pub mod advancement_triggers;
 pub mod advancements;
 #[cfg(test)]
