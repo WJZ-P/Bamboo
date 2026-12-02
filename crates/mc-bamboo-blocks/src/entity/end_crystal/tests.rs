@@ -301,3 +301,33 @@ fn an_arrow_destroys_a_crystal() {
         "水晶不是活体，不触发 KILLED_BY_ARROW"
     );
 }
+
+/// 雪球只打 0 点，水晶照样被打掉、爆炸、通知龙战。
+#[test]
+fn a_snowball_destroys_a_crystal() {
+    let mut level = end_level();
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let crystal = spawn_crystal(&mut world, Vec3::new(6.5, 70.0, 0.5));
+    let mut snowball = Entity::thrown_egg(&crate::entity::thrown_egg::EggShot {
+        position: Vec3::new(0.5, 70.5, 0.5),
+        direction: Vec3::new(1.0, 0.0, 0.0),
+        power: 1.5,
+        uncertainty: 0.0,
+        projectile: crate::entity::thrown_egg::ThrowableKind::Snowball,
+        source_movement: None,
+        owner: None,
+        owner_uuid: None,
+        item: mc_bamboo_protocol::item::ItemStack::new(items::SNOWBALL, 1),
+    });
+    snowball.delta = Vec3::new(1.5, 0.0, 0.0);
+    let snowball = world.spawn_entity(snowball);
+    for _ in 0..6 {
+        world.tick_entities();
+    }
+    assert!(world.entity(crystal).is_none(), "水晶被雪球打掉");
+    assert!(world.entity(snowball).is_none(), "雪球命中后消失");
+    let effects = world.drain_effects();
+    assert_eq!(destroyed(&effects), vec![crystal]);
+    assert_eq!(explosions(&effects).len(), 1);
+}
