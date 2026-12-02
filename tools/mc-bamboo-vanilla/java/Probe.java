@@ -956,6 +956,7 @@ public final class Probe {
             // already killed, so no dragon would spawn (vanilla does the same).
             section("ender dragon", () -> enderDragon(kitten));
             section("end portal", () -> endPortal(kitten));
+            section("end gateway", () -> endGateway(kitten));
 
             section("long running", () -> {
                 await("play: keep-alives and the latency broadcast arrived", JOIN_TIMEOUT_MILLIS, kitten::longRunningDone);
@@ -3648,6 +3649,57 @@ public final class Probe {
         }
 
         /**
+         * 放置折跃门、写入精确出口，穿过后返回并核对新区块携带的年龄。
+         * Place a gateway, set an exact exit, then return and check that the resent chunk has the current age.
+         */
+        private void endGateway(Join actor) throws IOException {
+            Vec3 home = actor.position;
+            BlockPos gate = BlockPos.containing(home).offset(35, 0, 35);
+            BlockPos exit = gate.offset(256, 0, 0);
+            String cell = gate.getX() + " " + gate.getY() + " " + gate.getZ();
+            await("gateway: the entry chunk arrives",
+                    () -> actor.chunksSinceRespawn.contains(ChunkPos.containing(gate)));
+            actor.send(new ServerboundChatCommandPacket("setblock " + cell + " minecraft:end_gateway"));
+            await("gateway: placement sends the age", () -> {
+                CompoundTag tag = actor.blockEntityTags.get(gate);
+                return tag != null && tag.getLongOr("Age", -1L) >= 0;
+            });
+            actor.send(new ServerboundChatCommandPacket("data merge block " + cell + " {exit_portal:[I;"
+                    + exit.getX() + "," + exit.getY() + "," + exit.getZ() + "],ExactTeleport:1b}"));
+            await("gateway: the exit is synced", () -> {
+                CompoundTag tag = actor.blockEntityTags.get(gate);
+                return tag != null && tag.getBooleanOr("ExactTeleport", false)
+                        && tag.getIntArray("exit_portal")
+                                .filter(coords -> java.util.Arrays.equals(coords,
+                                        new int[] {exit.getX(), exit.getY(), exit.getZ()}))
+                                .isPresent();
+            });
+            long age = actor.blockEntityTags.get(gate).getLongOr("Age", -1L);
+            pumpFor(1500);
+            int respawns = actor.respawns;
+            actor.expectedTeleports += 2;
+            actor.send(new ServerboundChatCommandPacket("tp @s " + (gate.getX() + 0.5)
+                    + " " + gate.getY() + " " + (gate.getZ() + 0.5)));
+            await("gateway: the player lands at the exact exit", JOIN_TIMEOUT_MILLIS,
+                    () -> actor.position.equals(Vec3.atBottomCenterOf(exit)));
+            await("gateway: the exit chunk arrives",
+                    () -> actor.chunksSinceRespawn.contains(ChunkPos.containing(exit)));
+            check("gateway: the player stays in the same dimension",
+                    actor.respawns == respawns && actor.dimension.equals(Level.OVERWORLD));
+
+            actor.blockEntityTags.remove(gate);
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket("tp @s " + home.x + " " + home.y + " " + home.z));
+            await("gateway: the resent chunk carries current block entity data", JOIN_TIMEOUT_MILLIS,
+                    () -> {
+                        CompoundTag tag = actor.blockEntityTags.get(gate);
+                        return tag != null && tag.getLongOr("Age", -1L) > age
+                                && tag.getBooleanOr("ExactTeleport", false);
+                    });
+            actor.send(new ServerboundChatCommandPacket("setblock " + cell + " minecraft:air"));
+        }
+
+        /**
          * 世界边界：管理员用 {@code /worldborder} 改边界，检查广播的六个包用官方编解码读得开、
          * 字段正确；后进服的玩家拿到当前的 {@code initialize_border}；界外放方块被拒。
          *
@@ -5184,7 +5236,10 @@ public final class Probe {
                             || packet.getType() == BlockEntityTypes.HANGING_SIGN
                             || packet.getType() == BlockEntityTypes.BANNER
                             || packet.getType() == BlockEntityTypes.SKULL
-                            || packet.getType() == BlockEntityTypes.DECORATED_POT);
+                            || packet.getType() == BlockEntityTypes.DECORATED_POT
+                            || packet.getType() == BlockEntityTypes.END_GATEWAY
+                                    && packet.getTag() != null
+                                    && packet.getTag().getLongOr("Age", -1L) >= 0);
             blockEntityTags.put(packet.getPos().immutable(), packet.getTag());
             events.add("data " + packet.getPos().toShortString());
         }
@@ -5538,6 +5593,8 @@ public final class Probe {
                     check("chunk: signs carry their text", tag != null);
                 } else if (type == BlockEntityTypes.BANNER) {
                     check("chunk: banners carry their update tag", tag != null);
+                } else if (type == BlockEntityTypes.END_GATEWAY) {
+                    check("chunk: end gateways carry their age", tag != null && tag.getLongOr("Age", -1L) >= 0);
                 } else if (type != BlockEntityTypes.SKULL && type != BlockEntityTypes.DECORATED_POT) {
                     check("chunk: block entities have no NBT", tag == null);
                 }
