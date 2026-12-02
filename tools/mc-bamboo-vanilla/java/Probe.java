@@ -3498,6 +3498,16 @@ public final class Probe {
             }
             pumpFor(SETTLE_MILLIS);
             BlockPos last = new BlockPos(bx + 3, y, bz + 2);
+            // 站到最后一个框架旁边，够得着它。 / Stand by the last frame, within reach.
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "tp @s %.2f %d %.2f", bx + 5.5, y, bz + 2.5)));
+            await("end portal: the player stands by the last frame",
+                    () -> Math.abs(actor.position.x - (bx + 5.5)) < 0.01 && Math.abs(actor.position.z - (bz + 2.5)) < 0.01);
+            // 下界门一段结束时人站在门里，传送门冷却（10 刻，末地门共用）一直被续满；走出来等它过去。
+            // The nether portal section ends with the player in the portal, which
+            // keeps refilling the shared 10-tick portal cooldown; let it run out.
+            pumpFor(1500);
             actor.send(new ServerboundSetCarriedItemPacket(1));
             useOn(actor, Items.ENDER_EYE, last, Direction.UP, Vec3.upFromBottomCenterOf(last, 0.8125));
             await("end portal: the twelfth eye opens the portal", () -> {
@@ -3516,8 +3526,13 @@ public final class Probe {
             actor.expectedTeleports += 2;
             actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
                     "tp @s %.2f %d %.2f", bx + 1.5, y, bz + 1.5)));
-            await("end portal: the player reaches the end",
+            // 末地的区块第一次要现生成（调试构建慢），多等一会儿。
+            // The end's chunks generate on first use (slow in debug builds); wait longer.
+            long started = System.nanoTime();
+            await("end portal: the player reaches the end", 60_000,
                     () -> actor.respawns == before + 1 && actor.dimension.equals(Level.END));
+            System.out.println("PROBE note end portal: reached the end after "
+                    + (System.nanoTime() - started) / 1_000_000 + " ms");
             check("end portal: going to the end keeps all data",
                     actor.lastDataToKeep == ClientboundRespawnPacket.KEEP_ALL_DATA);
             await("end portal: the player lands on the platform one below END_SPAWN_POINT",
@@ -5042,6 +5057,14 @@ public final class Probe {
         }
 
         private void onEquipment(ClientboundSetEquipmentPacket packet) {
+            // 重生序列给本人发一包自己的装备（Bamboo 的 `player_respawn` 一直这样发），客户端
+            // 认得自己，套到本地玩家身上。
+            // The respawn sequence sends the player their own equipment (Bamboo's
+            // `player_respawn` always has); the client knows itself and applies it
+            // to the local player.
+            if (packet.getEntity() == entityId) {
+                return;
+            }
             Remote remote = knownRemote(packet.getEntity(), "set_equipment");
             if (remote != null) {
                 packet.getSlots().forEach(slot -> remote.equipment.put(slot.getFirst(), slot.getSecond()));

@@ -134,13 +134,24 @@ fn done(player: &Player, id: &str) -> bool {
         .is_some_and(|progress| progress.is_done())
 }
 
-/// 主世界 (0, -60, 0) 放一格末地传送门，玩家走进去。
+/// 主世界 (0, -60, 0) 放一格末地传送门（区块里随之有一个 `minecraft:end_portal` 方块实体，
+/// `EndPortalBlock` 是 `BaseEntityBlock`），玩家走进去。
+///
+/// Put an end portal at overworld (0, -60, 0), with its
+/// `minecraft:end_portal` block entity (`EndPortalBlock` is a
+/// `BaseEntityBlock`), and walk the player in.
 fn walk_into_overworld_portal(server: &mut Harness, client: &Client) {
-    put(
-        region_of(server, client.id),
-        BlockPos::new(0, -60, 0),
-        blocks::END_PORTAL,
-    );
+    let region = region_of(server, client.id);
+    put(region, BlockPos::new(0, -60, 0), blocks::END_PORTAL);
+    let portal_entity = region
+        .chunks
+        .chunk(ChunkPos::new(0, 0))
+        .block_entities()
+        .any(|entity| {
+            entity.kind == mc_bamboo_data::registries::block_entity_type::END_PORTAL
+                && (entity.x, entity.y, entity.z) == (0, -60, 0)
+        });
+    assert!(portal_entity, "末地传送门带着方块实体");
     server.move_to_position(client, Vec3::new(0.5, -60.0, 0.3));
 }
 
