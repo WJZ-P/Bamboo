@@ -960,16 +960,11 @@ fn attack_inner(
     };
     let (was_hurt, actual_damage, wind_burst) = land_attack(region, id, entity_id, &target, &plan);
     if was_hurt {
-        // 官方 `LivingEntity.hurtServer` 的 `PLAYER_HURT_ENTITY`。击杀的 `PLAYER_KILLED_ENTITY`
-        // 不在这里：它在 `awardKillScore`（`Effect::KillScore` → `award_mob_kill`），只在真打死时报。
-        // `PLAYER_HURT_ENTITY` from `LivingEntity.hurtServer`. `PLAYER_KILLED_ENTITY` is not
-        // here: it lives in `awardKillScore` (`Effect::KillScore` → `award_mob_kill`) and
-        // fires only on an actual kill.
-        let payload = serde_json::json!({
-            "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
-            "damage": actual_damage,
-        });
-        crate::advancement_triggers::record(region, id, "minecraft:player_hurt_entity", payload);
+        // `PLAYER_HURT_ENTITY` 在受伤那一方的 `hurtServer` 末尾报（生物在方块层的受伤流程，
+        // 玩家在 `player_hurt`），`PLAYER_KILLED_ENTITY` 在 `awardKillScore`，这里都不报。
+        // `PLAYER_HURT_ENTITY` fires at the end of the victim's `hurtServer` (the block-layer
+        // hurt path for mobs, `player_hurt` for players) and `PLAYER_KILLED_ENTITY` in
+        // `awardKillScore`, so neither fires here.
         finish_hit(
             region,
             id,

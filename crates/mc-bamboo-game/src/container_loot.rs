@@ -314,7 +314,7 @@ pub(crate) fn unpack_entity_container_for_player(
 }
 
 /// `CriteriaTriggers.GENERATE_LOOT.trigger(player, lootTable)`。
-fn record_generated(region: &mut Region, player: PlayerId, table: String) {
+pub(crate) fn record_generated(region: &mut Region, player: PlayerId, table: String) {
     crate::advancement_triggers::record(
         region,
         player,

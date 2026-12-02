@@ -181,6 +181,7 @@ impl Scene {
                     entity_type::COW,
                     self.cow,
                     None,
+                    None,
                 );
             }
             Some("killed") => crate::player_death::award_mob_kill(
@@ -189,6 +190,7 @@ impl Scene {
                 Some(self.id.0),
                 entity_type::COW,
                 self.cow,
+                None,
                 None,
             ),
             other => panic!("unknown step {other:?}"),
