@@ -1016,6 +1016,16 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `ChunkMap.anyPlayerCloseEnoughTo`：有不是旁观者的玩家，脚到这一格最小的角不到 `max_distance` 格。
     fn any_player_close_enough_to(&self, pos: BlockPos, max_distance: i32) -> bool;
 
+    /// `ServerLevel.anyPlayerCloseEnoughForSpawning(pos)`：有不是旁观者的玩家，水平距这一格所在区块的
+    /// 中心不到 128 格。没有玩家表的实现（夹具、生成）答假。
+    ///
+    /// `ServerLevel.anyPlayerCloseEnoughForSpawning(pos)`: a non-spectator
+    /// player within 128 blocks horizontally of the chunk centre. Levels
+    /// without players answer false.
+    fn any_player_close_enough_for_spawning(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
     /// `getBrightness(layer, pos)`：这一格的天空光或者方块光，0 到 15。
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32;
 
@@ -3052,6 +3062,16 @@ pub enum Effect {
     /// fight runs `updateDragon` (bar progress `progress`) and
     /// `setDragonKilled`, both only for the fight's own dragon.
     EnderDragonKilled { uuid: [u8; 16], progress: f32 },
+    /// 实体在下界传送门里的计时到了（`Entity.handlePortal`）：游戏层解析目的地，把它送去
+    /// 另一个维度。`entry` 是它碰到的那格传送门。
+    ///
+    /// An entity's nether portal timer fired (`Entity.handlePortal`): the game
+    /// layer resolves the destination and sends it to the other dimension.
+    /// `entry` is the portal block it touched.
+    NetherPortalTransit {
+        entity: crate::entity::EntityUid,
+        entry: BlockPos,
+    },
     /// 带 `TileEntityData` 的下落方块落地放好了方块：游戏层把这一格方块实体
     /// `saveWithoutMetadata` 的结果按顶层键用 `data` 覆盖，再整条 `loadWithComponents`，
     /// 最后 `setChanged`。

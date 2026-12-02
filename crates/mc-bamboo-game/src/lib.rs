@@ -114,6 +114,7 @@ pub use region::block_entity_cell::replay_falling_block_data;
 pub mod exploration_map;
 mod movement;
 mod natural_spawn;
+mod nether_portal;
 mod outgoing;
 mod pacing;
 mod partition_stats;
@@ -149,6 +150,7 @@ mod player_totem;
 pub mod player_weapon;
 pub mod player_wind_charge;
 pub mod poi_query;
+mod portal_index;
 mod pos_map;
 mod profiler;
 #[cfg(feature = "oracle-samples")]

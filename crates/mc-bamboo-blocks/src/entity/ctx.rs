@@ -2347,6 +2347,12 @@ pub enum Command {
         cells: Vec<(BlockPos, BlockState)>,
         entity: crate::behaviour::entity_inside::InsideEntity,
     },
+    /// `Entity.handlePortal` 的计时到了，交给游戏层换维度（[`crate::Effect::NetherPortalTransit`]）。
+    ///
+    /// `Entity.handlePortal` fired; the game layer changes the dimension.
+    NetherPortalTransit {
+        entry: BlockPos,
+    },
     /// `MinecartTNT.explode`：半径随速度变化，且铁轨不参与破坏。
     ///
     /// `MinecartTNT.explode`: speed-dependent radius, with rails left intact.
@@ -3275,6 +3281,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::MinecartDetectorRail { pos } => {
             crate::behaviour::machines::check_detector_rail(world, pos, Some(me));
+        }
+        Command::NetherPortalTransit { entry } => {
+            world.push_effect(crate::Effect::NetherPortalTransit {
+                entity: me.id,
+                entry,
+            });
         }
         Command::EntityInsideBlocks { cells, entity } => {
             for (pos, state) in cells {

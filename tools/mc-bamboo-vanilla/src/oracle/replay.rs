@@ -1425,6 +1425,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::RunMinecartCommand(_)
             | Effect::EndCrystalDestroyed { .. }
             | Effect::EnderDragonKilled { .. }
+            | Effect::NetherPortalTransit { .. }
             | Effect::EntityEvent { .. }
             | Effect::FallingBlockData { .. } => None,
             Effect::ConduitChanged { .. } => None,
@@ -1574,6 +1575,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::RunMinecartCommand(_)
             | Effect::EndCrystalDestroyed { .. }
             | Effect::EnderDragonKilled { .. }
+            | Effect::NetherPortalTransit { .. }
             | Effect::FallingBlockData { .. }
             | Effect::EntityEvent { .. }
             | Effect::ConduitChanged { .. } => {}
