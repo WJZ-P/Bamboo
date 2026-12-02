@@ -403,6 +403,11 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
         .unwrap_or_else(mc_bamboo_protocol::item::ItemStack::empty);
     let tool_used = has_tool_component(&tool);
     let tool_item = tool.item;
+    // `BeehiveBlock.playerDestroy` 的 `BEE_NEST_DESTROYED` 拿的是扣耐久之前的工具拷贝。
+    // `BEE_NEST_DESTROYED` in `BeehiveBlock.playerDestroy` gets the tool copied before damage.
+    let hive_tool = (broken.is(mc_bamboo_data::blocks::BEEHIVE)
+        || broken.is(mc_bamboo_data::blocks::BEE_NEST))
+    .then(|| tool.clone());
     // `GameMasterBlock` 的权限检查在这里面。没有 `canUseGameMasterBlocks` 时挖不动。
     let outcome = durability::run(region, snapshot.id, Hand::Main, |region| {
         let (mut level, ticks) = region.block_level();
@@ -455,6 +460,7 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
         // 时放出巢里的蜂并激怒附近的蜂。战利品表已经处理了精准采集的掉落。
         let is_hive = broken.is(mc_bamboo_data::blocks::BEEHIVE)
             || broken.is(mc_bamboo_data::blocks::BEE_NEST);
+        let mut bees_inside = 0;
         if is_hive && !silk {
             // 官方 `playerDestroy`：先 `emptyAllLivingFromHive(挖巢玩家, ...)`，
             // 再 `angerNearbyBees`（后者只对无目标的蜂按世界随机源另抽玩家）。
@@ -477,13 +483,34 @@ fn destroy_block(region: &mut Region, snapshot: &Snapshot, pos: BlockPos) -> boo
                     mc_bamboo_blocks::behaviour::machines::beehive_entity::ReleaseStatus::Emergency,
                     player,
                 );
+                bees_inside = hive.occupant_count();
             });
             mc_bamboo_blocks::behaviour::machines::beehive_entity::anger_nearby_bees(
                 &mut world, pos,
             );
+        } else if is_hive {
+            let _ = world.with_block_entity::<
+                mc_bamboo_blocks::behaviour::machines::beehive_entity::BeehiveEntity,
+                _,
+            >(pos, |hive, _| bees_inside = hive.occupant_count());
         }
         let effects = world.into_effects();
         send_effects(region, Some(snapshot.id), &effects);
+        // 然后 `BEE_NEST_DESTROYED.trigger(player, state, 工具, getOccupantCount())`。
+        // Then `BEE_NEST_DESTROYED.trigger(player, state, tool, getOccupantCount())`.
+        if let Some(tool) = hive_tool {
+            let block = mc_bamboo_data::block_of_state(broken.0).map_or("", |block| block.name);
+            crate::advancement_triggers::record(
+                region,
+                snapshot.id,
+                "minecraft:bee_nest_destroyed",
+                serde_json::json!({
+                    "block": block,
+                    "item": crate::advancement_triggers::item_stack_json(&tool),
+                    "num_bees_inside": bees_inside,
+                }),
+            );
+        }
     }
     true
 }

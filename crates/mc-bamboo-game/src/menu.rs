@@ -1117,7 +1117,7 @@ pub(crate) fn open_block(region: &mut Region, id: PlayerId, pos: BlockPos) -> bo
     // this cell, or of both halves of a double chest.
     if !is_spectator(region, id) && !matches!(target, Target::EnderChest(_)) {
         for menu_pos in target.positions() {
-            crate::container_loot::unpack_at(region, menu_pos);
+            crate::container_loot::unpack_at_for_player(region, menu_pos, id);
         }
     }
     crate::lectern::close_for_other_menu(region, id);
@@ -1221,7 +1221,7 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
                 .value(mc_bamboo_data::registries::attribute::LUCK) as f32,
         )
     };
-    crate::container_loot::unpack_entity_container(region, entity, Some(view), luck);
+    crate::container_loot::unpack_entity_container_for_player(region, entity, id, view, luck);
     if region.menus.contains_key(&id) {
         close_menu(region, id);
     }

@@ -301,6 +301,7 @@ impl SculkCatalystEntity {
         &mut self,
         world: &mut World<'_>,
         source: Vec3,
+        dying: Option<crate::entity::EntityUid>,
         experience: Option<i32>,
     ) -> bool {
         let Some(experience) = experience else {
@@ -309,10 +310,36 @@ impl SculkCatalystEntity {
         if experience > 0 {
             let above = BlockPos::containing(Vec3::new(source.x, source.y + 0.5, source.z));
             self.spreader.add_cursors(above, experience);
+            try_award_it_spreads(world, dying);
         }
         self.bloom(world);
         true
     }
+}
+
+/// `CatalystListener.tryAwardItSpreadsAdvancement`：死者的 `getLastHurtByMob()` 是玩家时给他
+/// `KILL_MOB_NEAR_SCULK_CATALYST`。
+///
+/// `CatalystListener.tryAwardItSpreadsAdvancement`: credit
+/// `KILL_MOB_NEAR_SCULK_CATALYST` when the victim's `getLastHurtByMob()` is a player.
+fn try_award_it_spreads(world: &mut World<'_>, dying: Option<crate::entity::EntityUid>) {
+    let Some(public) = dying.and_then(|uid| world.level().entity_public(uid)) else {
+        return;
+    };
+    let crate::entity::KindPublic::Mob(mob) = &public.kind else {
+        return;
+    };
+    let Some(player) = mob
+        .last_hurt_by_mob
+        .filter(|&uid| uid < crate::entity::FIRST_ENTITY_ID)
+    else {
+        return;
+    };
+    let victim_type = public.kind.entity_type();
+    world.push_effect(crate::Effect::Advancement {
+        player,
+        event: crate::level::AdvancementEvent::KillMobNearSculkCatalyst { victim_type },
+    });
 }
 
 impl BlockEntity for SculkCatalystEntity {
@@ -341,7 +368,12 @@ impl BlockEntity for SculkCatalystEntity {
         if delivery.event != GameEvent::EntityDie || delivery.source_entity.is_none() {
             return false;
         }
-        self.on_entity_die(world, delivery.source, delivery.experience)
+        self.on_entity_die(
+            world,
+            delivery.source,
+            delivery.source_entity,
+            delivery.experience,
+        )
     }
 
     fn pre_remove_side_effects(&mut self, world: &mut World, pos: BlockPos, _state: BlockState) {

@@ -2855,7 +2855,9 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
             event: 2,
         });
         region.links.broadcast(&frames);
-        // `SPEAR_MOBS_TRIGGER.trigger(player, stabbedEntities(isAlive))`。
+        // `SPEAR_MOBS_TRIGGER.trigger(player, stabbedEntities(isAlive))`：官方不判数量，
+        // 一个都没活下来也照样触发。
+        // Vanilla triggers even when none of the stabbed entities is still alive.
         let stabbed = region.players[&id]
             .recent_kinetic_enemies
             .keys()
@@ -2866,14 +2868,12 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
                     .is_some_and(|public| !public.removed)
             })
             .count() as i32;
-        if stabbed > 0 {
-            crate::advancement_triggers::record(
-                region,
-                id,
-                "minecraft:spear_mobs",
-                serde_json::json!({ "count": stabbed }),
-            );
-        }
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:spear_mobs",
+            serde_json::json!({ "count": stabbed }),
+        );
     }
 }
 

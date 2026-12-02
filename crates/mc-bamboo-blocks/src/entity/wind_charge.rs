@@ -377,6 +377,7 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
         variant.radius(),
         variant.knockback(),
         me.id,
+        variant.entity_type(),
         can_trigger_blocks,
     );
     world.play_sound(

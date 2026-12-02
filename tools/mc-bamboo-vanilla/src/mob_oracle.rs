@@ -4028,6 +4028,7 @@ impl Report {
                         hit_players,
                         is_small,
                         play_sound,
+                        ..
                     } = effect
                     {
                         // 改坏确认：粒子、方块数和击退向量各有一处故意改错。

@@ -489,6 +489,12 @@ pub(crate) struct Station {
     ///
     /// How many times this click calls `award_experience`. Shift-clicking the result is twice.
     furnace_awards: i32,
+    /// 这次点击从酿造台药水格取走了几次带药水内容的物品（`PotionSlot.onTake` 的
+    /// `BREWED_POTION`）。
+    ///
+    /// How many times this click took a stack with potion contents out of a brewing stand
+    /// bottle slot (`BREWED_POTION` in `PotionSlot.onTake`).
+    brewed_potions: i32,
     /// 官方结果格的 `removeCount`，`checkTakeAchievements` 用完清零。
     ///
     /// Official result slots' `removeCount`, reset by `checkTakeAchievements`.
@@ -609,6 +615,7 @@ impl Station {
             machine_set: [false; 5],
             machine_content: [false; 5],
             furnace_awards: 0,
+            brewed_potions: 0,
             remove_count: 0,
             crafted: Vec::new(),
             recipe_used: None,
@@ -1862,6 +1869,13 @@ impl Station {
             Role::AnvilResult => self.take_anvil_result(),
             Role::CartoResult => self.take_cartography_result(taken),
             Role::Machine if self.kind.is_furnace() && index == 2 => self.furnace_awards += 1,
+            // `BrewingStandMenu$PotionSlot.onTake`：取走的那堆有 `POTION_CONTENTS` 就触发。
+            // `BrewingStandMenu$PotionSlot.onTake` triggers for a stack with `POTION_CONTENTS`.
+            Role::Machine
+                if self.kind == Kind::Brewing && index < 3 && has_potion_contents(taken) =>
+            {
+                self.brewed_potions += 1;
+            }
             _ => {}
         }
     }
@@ -3189,9 +3203,20 @@ fn flush_machine(region: &mut Region, id: PlayerId, station: &mut Station) {
     let set = station.machine_set;
     let content = station.machine_content;
     let awards = station.furnace_awards;
+    let brewed = std::mem::take(&mut station.brewed_potions);
     station.machine_set = [false; 5];
     station.machine_content = [false; 5];
     station.furnace_awards = 0;
+    // `PotionSlot.onTake` 的 `BREWED_POTION`，取几次报几次。
+    // `BREWED_POTION` from `PotionSlot.onTake`, once per take.
+    for _ in 0..brewed {
+        crate::advancement_triggers::record(
+            region,
+            id,
+            "minecraft:brewed_potion",
+            serde_json::json!({}),
+        );
+    }
     let dirty = set.iter().any(|flag| *flag) || content.iter().any(|flag| *flag) || awards > 0;
     if !dirty {
         return;
@@ -3269,6 +3294,20 @@ fn flush_machine(region: &mut Region, id: PlayerId, station: &mut Station) {
         }
         _ => {}
     }
+}
+
+/// `stack.get(DataComponents.POTION_CONTENTS) != null`：药水、喷溅和滞留药水默认就带。
+///
+/// `stack.get(DataComponents.POTION_CONTENTS) != null`; potions, splash and lingering
+/// potions carry it by default.
+fn has_potion_contents(stack: &ItemStack) -> bool {
+    !stack.is_empty()
+        && mc_bamboo_protocol::components::defaults::resolve(
+            stack.item,
+            &stack.patch(),
+            mc_bamboo_data::registries::data_component_type::POTION_CONTENTS,
+        )
+        .is_some()
 }
 
 /// `awardUsedRecipesAndPopExperience` 在出完经验球之后的两步：`awardRecipes` 解锁这些配方，

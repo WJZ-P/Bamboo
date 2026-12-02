@@ -180,6 +180,48 @@ public final class AdvancementTriggerOracle {
         "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:gold_ingot\",\"entity\":{\"type\":\"minecraft:piglin\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:the_nether\",\"equipment\":{\"feet\":\"minecraft:golden_boots\"}}}",
         "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:brush\",\"entity\":{\"type\":\"minecraft:armadillo\",\"flags\":{\"is_baby\":false}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:overworld\",\"equipment\":{}}}",
         "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:torchflower_seeds\",\"entity\":{\"type\":\"minecraft:sniffer\",\"flags\":{\"is_baby\":true}},\"player\":{\"vehicle\":null,\"dimension\":\"minecraft:overworld\",\"equipment\":{}}}",
+        // 新接上的 13 个触发器和 `spear_mobs`：每种至少一条命中官方判据、一条不命中。
+        // The 13 newly connected triggers and `spear_mobs`: at least one input matching an
+        // official criterion and one that does not, per trigger.
+        "minecraft:spear_mobs|{\"count\":5}",
+        "minecraft:spear_mobs|{\"count\":4}",
+        "minecraft:brewed_potion|{\"potion\":\"minecraft:awkward\"}",
+        "minecraft:player_generates_container_loot|{\"loot_table\":\"minecraft:chests/bastion_bridge\"}",
+        "minecraft:player_generates_container_loot|{\"loot_table\":\"minecraft:archaeology/desert_well\"}",
+        "minecraft:player_generates_container_loot|{\"loot_table\":\"minecraft:chests/simple_dungeon\"}",
+        "minecraft:hero_of_the_village|{}",
+        "minecraft:avoid_vibration|{}",
+        "minecraft:levitation|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,115.0,0.5],\"duration\":60}",
+        "minecraft:levitation|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,110.0,0.5],\"duration\":60}",
+        "minecraft:slide_down_block|{\"block\":\"minecraft:honey_block\"}",
+        "minecraft:slide_down_block|{\"block\":\"minecraft:slime_block\"}",
+        "minecraft:bee_nest_destroyed|{\"block\":\"minecraft:bee_nest\",\"item\":{\"id\":\"minecraft:diamond_pickaxe\",\"count\":1,\"components\":{\"minecraft:enchantments\":{\"minecraft:silk_touch\":1}}},\"num_bees_inside\":3}",
+        "minecraft:bee_nest_destroyed|{\"block\":\"minecraft:bee_nest\",\"item\":{\"id\":\"minecraft:diamond_pickaxe\",\"count\":1,\"components\":{}},\"num_bees_inside\":3}",
+        "minecraft:bee_nest_destroyed|{\"block\":\"minecraft:bee_nest\",\"item\":{\"id\":\"minecraft:diamond_pickaxe\",\"count\":1,\"components\":{\"minecraft:enchantments\":{\"minecraft:silk_touch\":1}}},\"num_bees_inside\":2}",
+        "minecraft:bee_nest_destroyed|{\"block\":\"minecraft:beehive\",\"item\":{\"id\":\"minecraft:diamond_pickaxe\",\"count\":1,\"components\":{\"minecraft:enchantments\":{\"minecraft:silk_touch\":1}}},\"num_bees_inside\":3}",
+        // 闪电的 `distance` 是玩家（原点）到闪电的差：Java 侧把假闪电放在 (x, y, z)。
+        // The bolt's `distance` is from the player (the origin); Java puts the fake bolt at
+        // (x, y, z).
+        "minecraft:lightning_strike|{\"lightning\":{\"type\":\"minecraft:lightning_bolt\",\"distance\":{\"x\":10.0,\"y\":0.0,\"z\":0.0,\"horizontal_sqr\":100.0,\"absolute_sqr\":100.0},\"lightning\":{\"blocks_set_on_fire\":0}},\"bystanders\":[{\"type\":\"minecraft:cow\"},{\"type\":\"minecraft:villager\"}]}",
+        "minecraft:lightning_strike|{\"lightning\":{\"type\":\"minecraft:lightning_bolt\",\"distance\":{\"x\":10.0,\"y\":0.0,\"z\":0.0,\"horizontal_sqr\":100.0,\"absolute_sqr\":100.0},\"lightning\":{\"blocks_set_on_fire\":2}},\"bystanders\":[{\"type\":\"minecraft:villager\"}]}",
+        "minecraft:lightning_strike|{\"lightning\":{\"type\":\"minecraft:lightning_bolt\",\"distance\":{\"x\":10.0,\"y\":0.0,\"z\":0.0,\"horizontal_sqr\":100.0,\"absolute_sqr\":100.0},\"lightning\":{\"blocks_set_on_fire\":0}},\"bystanders\":[{\"type\":\"minecraft:cow\"}]}",
+        "minecraft:lightning_strike|{\"lightning\":{\"type\":\"minecraft:lightning_bolt\",\"distance\":{\"x\":31.0,\"y\":0.0,\"z\":0.0,\"horizontal_sqr\":961.0,\"absolute_sqr\":961.0},\"lightning\":{\"blocks_set_on_fire\":0}},\"bystanders\":[{\"type\":\"minecraft:villager\"}]}",
+        "minecraft:lightning_strike|{\"lightning\":{\"type\":\"minecraft:lightning_bolt\",\"distance\":{\"x\":10.0,\"y\":0.0,\"z\":0.0,\"horizontal_sqr\":100.0,\"absolute_sqr\":100.0},\"lightning\":{\"blocks_set_on_fire\":0}},\"bystanders\":[]}",
+        "minecraft:channeled_lightning|{\"victims\":[{\"type\":\"minecraft:villager\"}]}",
+        "minecraft:channeled_lightning|{\"victims\":[{\"type\":\"minecraft:cow\"},{\"type\":\"minecraft:villager\"}]}",
+        "minecraft:channeled_lightning|{\"victims\":[{\"type\":\"minecraft:cow\"}]}",
+        "minecraft:channeled_lightning|{\"victims\":[]}",
+        "minecraft:fall_after_explosion|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,72.0,0.5],\"cause\":{\"type\":\"minecraft:wind_charge\"}}",
+        "minecraft:fall_after_explosion|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,70.0,0.5],\"cause\":{\"type\":\"minecraft:wind_charge\"}}",
+        "minecraft:fall_after_explosion|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,72.0,0.5],\"cause\":{\"type\":\"minecraft:tnt\"}}",
+        "minecraft:fall_after_explosion|{\"start\":[0.5,64.0,0.5],\"end\":[0.5,72.0,0.5],\"cause\":null}",
+        "minecraft:kill_mob_near_sculk_catalyst|{\"entity\":{\"type\":\"minecraft:zombie\",\"dimension\":\"minecraft:overworld\"}}",
+        "minecraft:allay_drop_item_on_block|{\"block\":\"minecraft:note_block\",\"item\":\"minecraft:cake\"}",
+        "minecraft:allay_drop_item_on_block|{\"block\":\"minecraft:stone\",\"item\":\"minecraft:cake\"}",
+        "minecraft:allay_drop_item_on_block|{\"block\":\"minecraft:note_block\",\"item\":\"minecraft:bread\"}",
+        "minecraft:player_sheared_equipment|{\"item\":\"minecraft:wolf_armor\",\"entity\":{\"type\":\"minecraft:wolf\"}}",
+        "minecraft:player_sheared_equipment|{\"item\":\"minecraft:saddle\",\"entity\":{\"type\":\"minecraft:wolf\"}}",
+        "minecraft:player_sheared_equipment|{\"item\":\"minecraft:wolf_armor\",\"entity\":{\"type\":\"minecraft:horse\"}}",
     };
 
     /** 事件里用到的实体类型名字 → 官方假世界里的空实体。 */
@@ -330,7 +372,8 @@ public final class AdvancementTriggerOracle {
                 "minecraft:phantom", "minecraft:pillager", "minecraft:iron_golem",
                 "minecraft:wither", "minecraft:allay", "minecraft:ghast", "minecraft:blaze",
                 "minecraft:fireball", "minecraft:player", "minecraft:arrow", "minecraft:piglin",
-                "minecraft:strider", "minecraft:pig", "minecraft:armadillo", "minecraft:sniffer"}) {
+                "minecraft:strider", "minecraft:pig", "minecraft:armadillo", "minecraft:sniffer",
+                "minecraft:villager", "minecraft:wind_charge", "minecraft:tnt", "minecraft:horse"}) {
             EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(name));
             for (boolean baby : new boolean[]{false, true}) {
                 Entity entity = new Cow(net.minecraft.world.entity.EntityTypes.COW, LEVEL);
@@ -350,13 +393,20 @@ public final class AdvancementTriggerOracle {
                 "minecraft:bow", "minecraft:warped_fungus_on_a_stick", "minecraft:wheat",
                 "minecraft:cod_bucket", "minecraft:water_bucket", "minecraft:axolotl_bucket",
                 "minecraft:totem_of_undying", "minecraft:gold_ingot", "minecraft:golden_helmet",
-                "minecraft:golden_boots", "minecraft:brush", "minecraft:torchflower_seeds"}) {
+                "minecraft:golden_boots", "minecraft:brush", "minecraft:torchflower_seeds",
+                "minecraft:wolf_armor", "minecraft:saddle", "minecraft:cake",
+                "minecraft:diamond_pickaxe"}) {
             ITEMS.put(name, BuiltInRegistries.ITEM.getValue(Identifier.parse(name)));
         }
         STATES.put("minecraft:water", Blocks.WATER.defaultBlockState());
         STATES.put("minecraft:stone", Blocks.STONE.defaultBlockState());
         STATES.put("minecraft:end_gateway", Blocks.END_GATEWAY.defaultBlockState());
         STATES.put("minecraft:crafting_table", Blocks.CRAFTING_TABLE.defaultBlockState());
+        STATES.put("minecraft:honey_block", Blocks.HONEY_BLOCK.defaultBlockState());
+        STATES.put("minecraft:slime_block", Blocks.SLIME_BLOCK.defaultBlockState());
+        STATES.put("minecraft:bee_nest", Blocks.BEE_NEST.defaultBlockState());
+        STATES.put("minecraft:beehive", Blocks.BEEHIVE.defaultBlockState());
+        STATES.put("minecraft:note_block", Blocks.NOTE_BLOCK.defaultBlockState());
     }
 
     /** 用官方真实触发器实例判定；反射调它自己的 `matches`（26.3 未混淆）。 */
@@ -441,6 +491,83 @@ public final class AdvancementTriggerOracle {
                     return crafter(instance, event);
                 case "minecraft:recipe_crafted":
                     return recipeCrafted(instance, event);
+                case "minecraft:spear_mobs":
+                    return callBool(instance, "matches", new Class<?>[]{int.class},
+                            number(event, "count").intValue())
+                            && playerConditionMatches(instance);
+                case "minecraft:brewed_potion":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{net.minecraft.world.item.alchemy.PotionContents.class},
+                            potionContents(event.get("potion").getAsString()))
+                            && playerConditionMatches(instance);
+                case "minecraft:player_generates_container_loot":
+                    return callBool(instance, "matches", new Class<?>[]{ResourceKey.class},
+                            ResourceKey.create(Registries.LOOT_TABLE,
+                                    Identifier.parse(event.get("loot_table").getAsString())))
+                            && playerConditionMatches(instance);
+                case "minecraft:hero_of_the_village":
+                case "minecraft:avoid_vibration":
+                    return simplePlayer(instance);
+                case "minecraft:levitation": {
+                    var end = event.getAsJsonArray("end");
+                    set(Entity.class, PLAYER, "position", new Vec3(end.get(0).getAsDouble(),
+                            end.get(1).getAsDouble(), end.get(2).getAsDouble()));
+                    try {
+                        return callBool(instance, "matches",
+                                new Class<?>[]{ServerPlayer.class, Vec3.class, int.class},
+                                PLAYER, vec(event.getAsJsonArray("start")),
+                                number(event, "duration").intValue())
+                                && playerConditionMatches(instance);
+                    } finally {
+                        set(Entity.class, PLAYER, "position", Vec3.ZERO);
+                    }
+                }
+                case "minecraft:slide_down_block":
+                    return callBool(instance, "matches", new Class<?>[]{BlockState.class},
+                            state(event.get("block").getAsString()))
+                            && playerConditionMatches(instance);
+                case "minecraft:bee_nest_destroyed":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{BlockState.class, ItemStack.class, int.class},
+                            state(event.get("block").getAsString()), stackOf(event.get("item")),
+                            number(event, "num_bees_inside").intValue())
+                            && playerConditionMatches(instance);
+                case "minecraft:lightning_strike": {
+                    var bystanders = new ArrayList<LootContext>();
+                    for (JsonElement element : event.getAsJsonArray("bystanders")) {
+                        bystanders.add(contextOf(element.getAsJsonObject()));
+                    }
+                    return callBool(instance, "matches",
+                            new Class<?>[]{LootContext.class, List.class},
+                            lightningContext(event.getAsJsonObject("lightning")), bystanders)
+                            && playerConditionMatches(instance);
+                }
+                case "minecraft:channeled_lightning": {
+                    var victims = new ArrayList<LootContext>();
+                    for (JsonElement element : event.getAsJsonArray("victims")) {
+                        victims.add(contextOf(element.getAsJsonObject()));
+                    }
+                    return callBool(instance, "matches", new Class<?>[]{Collection.class}, victims)
+                            && playerConditionMatches(instance);
+                }
+                case "minecraft:fall_after_explosion":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ServerLevel.class, Vec3.class, Vec3.class, LootContext.class},
+                            LEVEL, vec(event.getAsJsonArray("start")), vec(event.getAsJsonArray("end")),
+                            event.get("cause").isJsonNull() ? null : contextOf(event, "cause"))
+                            && playerConditionMatches(instance);
+                case "minecraft:kill_mob_near_sculk_catalyst":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ServerPlayer.class, LootContext.class, DamageSource.class},
+                            PLAYER, contextOf(event, "entity"), damageSource())
+                            && playerConditionMatches(instance);
+                case "minecraft:allay_drop_item_on_block":
+                    return allayDrop(instance, event) && playerConditionMatches(instance);
+                case "minecraft:player_sheared_equipment":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ItemStack.class, LootContext.class},
+                            stack(event, "item"), contextOf(event, "entity"))
+                            && playerConditionMatches(instance, event);
                 case "minecraft:cured_zombie_villager":
                     return callBool(instance, "matches",
                             new Class<?>[]{LootContext.class, LootContext.class},
@@ -738,6 +865,67 @@ public final class AdvancementTriggerOracle {
                 && playerConditionMatches(instance);
     }
 
+    private static Vec3 vec(com.google.gson.JsonArray values) {
+        return new Vec3(values.get(0).getAsDouble(), values.get(1).getAsDouble(),
+                values.get(2).getAsDouble());
+    }
+
+    /** `PotionContents(Holder<Potion>)`：药水按注册名从内置注册表取。 */
+    private static net.minecraft.world.item.alchemy.PotionContents potionContents(String name) {
+        var potion = BuiltInRegistries.POTION.get(Identifier.parse(name)).orElseThrow();
+        return new net.minecraft.world.item.alchemy.PotionContents(potion);
+    }
+
+    /** 物品是名字，或者 `ItemStack.CODEC` 形状的对象（带组件）。 */
+    private static ItemStack stackOf(JsonElement value) {
+        if (value.isJsonPrimitive()) {
+            return stack(value.getAsString());
+        }
+        return ItemStack.CODEC.parse(
+                REGISTRIES.createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE),
+                value).getOrThrow();
+    }
+
+    /**
+     * `EntityPredicate.createContext(player, bolt)`：玩家在原点，假闪电放在事件 `distance`
+     * 给出的 (x, y, z)，引着的格数照事件填。
+     */
+    private static LootContext lightningContext(JsonObject spec) throws Exception {
+        JsonObject distance = spec.getAsJsonObject("distance");
+        var bolt = new net.minecraft.world.entity.LightningBolt(
+                net.minecraft.world.entity.EntityTypes.LIGHTNING_BOLT, LEVEL);
+        set(Entity.class, bolt, "position", new Vec3(distance.get("x").getAsDouble(),
+                distance.get("y").getAsDouble(), distance.get("z").getAsDouble()));
+        set(net.minecraft.world.entity.LightningBolt.class, bolt, "blocksSetOnFire",
+                spec.getAsJsonObject("lightning").get("blocks_set_on_fire").getAsInt());
+        LootParams params = new LootParams.Builder(LEVEL)
+                .withParameter(LootContextParams.THIS_ENTITY, bolt)
+                .withParameter(LootContextParams.ORIGIN, Vec3.ZERO)
+                .create(ENTITY_SET);
+        return context(params);
+    }
+
+    /**
+     * `ItemUsedOnLocationTrigger.trigger(player, pos, stack)` 的 `ADVANCEMENT_LOCATION` 上下文：
+     * 原点是那一格的格心，假世界在那一格答事件里的方块。
+     */
+    private static boolean allayDrop(Object instance, JsonObject event) throws Exception {
+        BlockState block = state(event.get("block").getAsString());
+        OracleLevel.BLOCK = block;
+        try {
+            LootParams params = new LootParams.Builder(LEVEL)
+                    .withParameter(LootContextParams.ORIGIN, Vec3.atCenterOf(BlockPos.ZERO))
+                    .withParameter(LootContextParams.THIS_ENTITY, PLAYER)
+                    .withParameter(LootContextParams.BLOCK_STATE, block)
+                    .withParameter(LootContextParams.TOOL, stack(event, "item"))
+                    .create(LootContextParamSets.ADVANCEMENT_LOCATION);
+            return callBool(instance, "matches", new Class<?>[]{LootContext.class},
+                    context(params));
+        } finally {
+            OracleLevel.BLOCK = null;
+        }
+    }
+
     private static boolean callBool(Object instance, String method, Class<?>[] signature,
             Object... args) throws Exception {
         Method matches = instance.getClass().getMethod(method, signature);
@@ -759,7 +947,11 @@ public final class AdvancementTriggerOracle {
      * `flags.is_baby` description picks the baby fake entity and `dimension` the level.
      */
     private static LootContext contextOf(JsonObject event, String key) throws Exception {
-        JsonObject spec = event.getAsJsonObject(key);
+        return contextOf(event.getAsJsonObject(key));
+    }
+
+    /** 同上，直接给实体描述。 / As above, given the entity description itself. */
+    private static LootContext contextOf(JsonObject spec) throws Exception {
         String name = spec.get("type").getAsString();
         boolean baby = spec.has("flags") && spec.getAsJsonObject("flags").has("is_baby")
                 && spec.getAsJsonObject("flags").get("is_baby").getAsBoolean();
@@ -924,6 +1116,9 @@ public final class AdvancementTriggerOracle {
      * dimension check); the Unsafe-allocated shell fills the rest. The constructor never runs.
      */
     private static final class OracleLevel extends ServerLevel {
+        /** 悦灵题要问的那一格方块；其余题不设，照旧走父类。 */
+        static BlockState BLOCK;
+
         private OracleLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
         }
@@ -931,6 +1126,11 @@ public final class AdvancementTriggerOracle {
         @Override
         public boolean isLoaded(BlockPos pos) {
             return true;
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return BLOCK != null ? BLOCK : super.getBlockState(pos);
         }
     }
 

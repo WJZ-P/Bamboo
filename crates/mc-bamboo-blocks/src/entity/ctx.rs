@@ -2288,6 +2288,14 @@ pub enum Command {
         position: Vec3,
         delta: Vec3,
     },
+    /// 实体 AI 对一名玩家的进度触发器调用，落地时交给游戏层（[`crate::Effect::Advancement`]）。
+    ///
+    /// An advancement trigger call from entity AI, handed to the game layer on apply
+    /// ([`crate::Effect::Advancement`]).
+    Advancement {
+        player: EntityUid,
+        event: crate::level::AdvancementEvent,
+    },
     /// `HurtByTargetGoal.alertOthers`：把 `enemy` 设成这些同伴的目标（已有目标的跳过）。
     ///
     /// `HurtByTargetGoal.alertOthers`: make `enemy` the target of these allies, skipping
@@ -3129,6 +3137,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             delta,
         } => {
             world.spawn_entity(Entity::ground_item_with_delta(position, stack, delta));
+        }
+        Command::Advancement { player, event } => {
+            world.push_effect(crate::Effect::Advancement { player, event });
         }
         Command::PiglinAlert { others, alert } => {
             super::mob::piglin_ai::apply_alert(world, &others, alert);

@@ -56,7 +56,230 @@ pub const CONNECTED_TRIGGERS: &[&str] = &[
     "minecraft:nether_travel",
     "minecraft:ride_entity_in_lava",
     "minecraft:thrown_item_picked_up_by_entity",
+    "minecraft:spear_mobs",
+    "minecraft:brewed_potion",
+    "minecraft:player_generates_container_loot",
+    "minecraft:hero_of_the_village",
+    "minecraft:levitation",
+    "minecraft:slide_down_block",
+    "minecraft:bee_nest_destroyed",
+    "minecraft:lightning_strike",
+    "minecraft:channeled_lightning",
+    "minecraft:fall_after_explosion",
+    "minecraft:kill_mob_near_sculk_catalyst",
+    "minecraft:avoid_vibration",
+    "minecraft:allay_drop_item_on_block",
+    "minecraft:player_sheared_equipment",
 ];
+
+/// `ServerPlayer` 上只给进度触发器用的追踪状态。官方都不存档（`currentExplosionImpactPos`
+/// 存，Bamboo 没接这两个键），重生时 `restoreFrom` 只抄被炸到的那一项。
+///
+/// The `ServerPlayer` state kept only for advancement triggers. None of it is saved here
+/// (vanilla saves `currentExplosionImpactPos`; Bamboo does not wire those keys), and on
+/// respawn `restoreFrom` copies only the explosion impact.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TriggerTracking {
+    /// `levitationStartTime` / `levitationStartPos`：漂浮效果新加上那一刻的刻数和位置。
+    ///
+    /// `levitationStartTime` / `levitationStartPos`: the tick and position when levitation
+    /// was newly added.
+    pub(crate) levitation: Option<(i32, mc_bamboo_core::Vec3)>,
+    /// `startingToFallPosition`。
+    pub(crate) starting_to_fall: Option<mc_bamboo_core::Vec3>,
+    /// `currentExplosionImpactPos` / `currentExplosionCause`（只留实体类型名）。
+    ///
+    /// `currentExplosionImpactPos` / `currentExplosionCause` (only the entity type name).
+    pub(crate) explosion: Option<(mc_bamboo_core::Vec3, Option<&'static str>)>,
+}
+
+/// 这名玩家还有没有在听这个触发器（每刻触发的事件先看一眼，省得拼事件原文）。
+///
+/// Whether the player still listens to this trigger (per-tick events check first so the
+/// event is not built for nothing).
+fn listens(player: &crate::player::Player, trigger: &str) -> bool {
+    player
+        .advancements
+        .listeners
+        .by_trigger
+        .get(trigger)
+        .is_some_and(|listeners| !listeners.is_empty())
+}
+
+/// 官方 `ServerPlayer.tick` 在 TICK 之后：记着漂浮起点时触发 `LEVITATION(起点, tickCount -
+/// 起始刻)`。
+///
+/// Vanilla `ServerPlayer.tick` after TICK: with a levitation start recorded, fire
+/// `LEVITATION(start, tickCount - start tick)`.
+pub(crate) fn trigger_levitation(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let Some((start_tick, start)) = player.trigger_tracking.levitation else {
+        return;
+    };
+    if !listens(player, "minecraft:levitation") {
+        return;
+    }
+    let now = player.position();
+    let payload = serde_json::json!({
+        "start": [start.x, start.y, start.z],
+        "end": [now.x, now.y, now.z],
+        "duration": player.entity_ticks.wrapping_sub(start_tick),
+    });
+    fire(region, id, "minecraft:levitation", &payload);
+}
+
+/// 官方 `ServerPlayer.trackStartFallingPosition`：摔落距离刚变成正数时记下开始下落的位置；
+/// 之前被炸到、炸点不高于这里，就触发 `FALL_AFTER_EXPLOSION(炸点, 炸它的实体)`，然后清掉
+/// 炸点。Bamboo 在摔落距离归零时清开始下落的位置（官方 `resetFallDistance`）。
+///
+/// Vanilla `ServerPlayer.trackStartFallingPosition`: when the fall distance first turns
+/// positive, remember where the fall began; with an explosion impact no higher than
+/// that, fire `FALL_AFTER_EXPLOSION(impact, cause)` and clear the impact. Bamboo clears
+/// the fall start whenever the fall distance is back at zero (vanilla
+/// `resetFallDistance`).
+pub(crate) fn track_start_falling(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    if player.motion.fall_distance <= 0.0 {
+        player.trigger_tracking.starting_to_fall = None;
+        return;
+    }
+    if player.trigger_tracking.starting_to_fall.is_some() {
+        return;
+    }
+    let start = player.position();
+    player.trigger_tracking.starting_to_fall = Some(start);
+    let Some((impact, cause)) = player.trigger_tracking.explosion.take() else {
+        return;
+    };
+    if impact.y > start.y {
+        return;
+    }
+    let payload = serde_json::json!({
+        "start": [impact.x, impact.y, impact.z],
+        "end": [start.x, start.y, start.z],
+        "cause": cause.map_or(Value::Null, |kind| serde_json::json!({"type": kind})),
+    });
+    fire(region, id, "minecraft:fall_after_explosion", &payload);
+}
+
+/// `ServerPlayer.onExplosionHit(source)`：记下此刻的位置和炸它的实体类型。
+///
+/// `ServerPlayer.onExplosionHit(source)`: remember the position now and the type of the
+/// exploding entity.
+pub(crate) fn note_explosion_hit(region: &mut Region, uid: i32, source_type: Option<i32>) {
+    let Some(player) = region.players.get_mut(&PlayerId(uid)) else {
+        return;
+    };
+    let cause = source_type.and_then(|kind| {
+        mc_bamboo_data::registries::entity_type::NAMES
+            .get(kind as usize)
+            .copied()
+    });
+    player.trigger_tracking.explosion = Some((player.position(), cause));
+}
+
+/// 进度谓词眼里的一个实体：玩家 ID 走 [`player_descriptor`]，其余走 [`entity_descriptor`]；
+/// 已经找不到的（被劈得转化了、死了）只剩事件发生时的类型和维度。
+///
+/// An entity as advancement predicates see it: player ids use [`player_descriptor`],
+/// everything else [`entity_descriptor`]; one that is gone (converted, dead) keeps only
+/// its type at the time of the event and the dimension.
+fn descriptor_of(region: &Region, uid: i32, kind: i32) -> Value {
+    let found = if uid < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+        player_descriptor(region, PlayerId(uid))
+    } else {
+        entity_descriptor(region, uid)
+    };
+    if found.is_null() {
+        let name = mc_bamboo_data::registries::entity_type::NAMES
+            .get(kind as usize)
+            .copied()
+            .unwrap_or("");
+        serde_json::json!({"type": name, "dimension": region.facts.key})
+    } else {
+        found
+    }
+}
+
+/// 方块 / 实体层交回来的进度事件（[`mc_bamboo_blocks::Effect::Advancement`]），拼成事件原文记下。
+///
+/// An advancement event handed back by block or entity logic
+/// ([`mc_bamboo_blocks::Effect::Advancement`]), turned into the event and recorded.
+pub(crate) fn record_block_event(
+    region: &mut Region,
+    player: i32,
+    event: &mc_bamboo_blocks::AdvancementEvent,
+) {
+    use mc_bamboo_blocks::AdvancementEvent;
+    let id = PlayerId(player);
+    let Some(origin) = region.players.get(&id).map(|player| player.position()) else {
+        return;
+    };
+    let (trigger, payload) = match event {
+        AdvancementEvent::LightningStrike {
+            bolt,
+            blocks_set_on_fire,
+            bystanders,
+        } => (
+            "minecraft:lightning_strike",
+            serde_json::json!({
+                // `EntityPredicate.createContext(player, bolt)`：原点是玩家。
+                // `EntityPredicate.createContext(player, bolt)`: the origin is the player.
+                "lightning": {
+                    "type": "minecraft:lightning_bolt",
+                    "dimension": region.facts.key,
+                    "distance": distance_between(
+                        Some(&serde_json::json!([origin.x, origin.y, origin.z])),
+                        Some(&serde_json::json!([bolt.x, bolt.y, bolt.z])),
+                    ),
+                    "lightning": {"blocks_set_on_fire": blocks_set_on_fire},
+                },
+                "bystanders": bystanders
+                    .iter()
+                    .map(|&(uid, kind)| descriptor_of(region, uid, kind))
+                    .collect::<Vec<_>>(),
+            }),
+        ),
+        AdvancementEvent::ChanneledLightning { struck } => (
+            "minecraft:channeled_lightning",
+            serde_json::json!({
+                "victims": struck
+                    .iter()
+                    .map(|&(uid, kind)| descriptor_of(region, uid, kind))
+                    .collect::<Vec<_>>(),
+            }),
+        ),
+        AdvancementEvent::KillMobNearSculkCatalyst { victim_type } => (
+            "minecraft:kill_mob_near_sculk_catalyst",
+            serde_json::json!({
+                "entity": {
+                    "type": mc_bamboo_data::registries::entity_type::NAMES
+                        .get(*victim_type as usize)
+                        .copied()
+                        .unwrap_or(""),
+                    "dimension": region.facts.key,
+                },
+            }),
+        ),
+        AdvancementEvent::AvoidVibration => ("minecraft:avoid_vibration", serde_json::json!({})),
+        AdvancementEvent::AllayDropItemOnBlock { pos, stack } => {
+            let block = region
+                .chunks
+                .block(*pos)
+                .and_then(mc_bamboo_data::block_of_state)
+                .map_or("minecraft:air", |block| block.name);
+            (
+                "minecraft:allay_drop_item_on_block",
+                serde_json::json!({"block": block, "item": item_stack_json(stack)}),
+            )
+        }
+    };
+    record(region, id, trigger, payload);
+}
 
 /// 借用被拆开的地方（实体 tick、`HurtParts`）只压一条事件，玩家 tick 末尾统一 dispatch。
 #[derive(Debug, Clone)]
@@ -229,7 +452,7 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
         // `DamageSourcePredicate`（标签、直接实体、造成者、`is_direct`）。
         // `PlayerKilledEntityTrigger`: the victim's entity predicate plus the
         // `killing_blow` `DamageSourcePredicate` (tags, direct entity, cause, `is_direct`).
-        "minecraft:player_killed_entity" => {
+        "minecraft:player_killed_entity" | "minecraft:kill_mob_near_sculk_catalyst" => {
             known_conditions(&["entity", "killing_blow"])
                 && entity_field_matches(conditions, payload, "entity")
                 && fields
@@ -240,11 +463,14 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
             known_conditions(&["entity", "victims", "source", "damage"])
                 && matches_entity(conditions, payload)
         }
-        // `PlayerInteractTrigger` / `PickedUpItemTrigger`（生物捡起玩家扔的东西）：物品谓词
-        // 和对方实体的条件。
-        // `PlayerInteractTrigger` / `PickedUpItemTrigger` (a mob picking up what a player
-        // threw): the item predicate and the other entity's condition.
-        "minecraft:player_interacted_with_entity" | "minecraft:thrown_item_picked_up_by_entity" => {
+        // `PlayerInteractTrigger`（右键生物、`PLAYER_SHEARED_EQUIPMENT` 剪下装备）/
+        // `PickedUpItemTrigger`（生物捡起玩家扔的东西）：物品谓词和对方实体的条件。
+        // `PlayerInteractTrigger` (right-clicking a mob, `PLAYER_SHEARED_EQUIPMENT` shearing
+        // equipment off) / `PickedUpItemTrigger` (a mob picking up what a player threw): the
+        // item predicate and the other entity's condition.
+        "minecraft:player_interacted_with_entity"
+        | "minecraft:thrown_item_picked_up_by_entity"
+        | "minecraft:player_sheared_equipment" => {
             known_conditions(&["item", "entity"])
                 && matches_item_field(conditions, payload)
                 && entity_field_matches(conditions, payload, "entity")
@@ -434,6 +660,130 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
                 && fields
                     .get("distance")
                     .is_none_or(|distance| distance_matches(distance, payload.get("distance")))
+        }
+        // `SpearMobsTrigger`：`count` 是正整数，这一击刺中（还活着）的实体数不少于它。
+        // `SpearMobsTrigger`: `count` is a positive int; the stabbed (still alive) entities
+        // of this hit must reach it.
+        "minecraft:spear_mobs" => {
+            known_conditions(&["count"])
+                && fields.get("count").is_none_or(|count| {
+                    count.as_i64().is_some_and(|count| {
+                        payload
+                            .get("count")
+                            .and_then(Value::as_i64)
+                            .is_some_and(|actual| actual >= count)
+                    })
+                })
+        }
+        // `PlayerTrigger`（`RAID_WIN`、`AVOID_VIBRATION`）只有 player；`BrewedPotionTrigger`
+        // 的 `potion` 官方判据没用到，不建模。
+        // `PlayerTrigger` (`RAID_WIN`, `AVOID_VIBRATION`) only has `player`; the official
+        // criteria never use `BrewedPotionTrigger.potion`, so it is not modelled.
+        "minecraft:hero_of_the_village"
+        | "minecraft:avoid_vibration"
+        | "minecraft:brewed_potion" => known_conditions(&[]),
+        // `LootTableTrigger`：解包的表在 `loot_tables` 这个 HolderSet 里。
+        // `LootTableTrigger`: the unpacked table is in the `loot_tables` holder set.
+        "minecraft:player_generates_container_loot" => {
+            known_conditions(&["loot_tables"])
+                && fields
+                    .get("loot_tables")
+                    .is_some_and(|set| loot_table_set_contains(set, payload.get("loot_table")))
+        }
+        // `LevitationTrigger`：漂浮开始的位置到此刻位置的 `DistancePredicate`，持续刻数的整数区间。
+        // `LevitationTrigger`: the distance from where levitation started to now, and the
+        // integer bounds on the elapsed ticks.
+        "minecraft:levitation" => {
+            known_conditions(&["distance", "duration"])
+                && fields.get("distance").is_none_or(|expected| {
+                    distance_between(payload.get("start"), payload.get("end"))
+                        .is_some_and(|actual| distance_matches(expected, Some(&actual)))
+                })
+                && min_max_matches(fields.get("duration"), payload.get("duration"))
+        }
+        // `SlideDownBlockTrigger`：方块 HolderSet；`state` 官方判据没用到，出现就不匹配。
+        // `SlideDownBlockTrigger`: the block holder set; `state` is unused by the official
+        // criteria and fails when present.
+        "minecraft:slide_down_block" => {
+            known_conditions(&["blocks", "state"])
+                && !fields.contains_key("state")
+                && fields
+                    .get("blocks")
+                    .is_none_or(|set| block_set_matches(set, payload.get("block")))
+        }
+        // `BeeNestDestroyedTrigger`：方块、工具（完整的 `ItemPredicate`）、巢里剩下的蜂数。
+        // `BeeNestDestroyedTrigger`: the block, the tool (a full `ItemPredicate`) and the
+        // bees left inside.
+        "minecraft:bee_nest_destroyed" => {
+            known_conditions(&["blocks", "state", "item", "num_bees_inside"])
+                && !fields.contains_key("state")
+                && fields
+                    .get("blocks")
+                    .is_none_or(|set| block_set_matches(set, payload.get("block")))
+                && fields
+                    .get("item")
+                    .is_none_or(|item| item_stack_matches(item, payload.get("item")))
+                && min_max_matches(
+                    fields.get("num_bees_inside"),
+                    payload.get("num_bees_inside"),
+                )
+        }
+        // `LightningStrikeTrigger`：闪电本身（原点是玩家）和至少一个旁观者各满足条件。
+        // `LightningStrikeTrigger`: the bolt (origin at the player) and at least one bystander.
+        "minecraft:lightning_strike" => {
+            known_conditions(&["lightning", "bystander"])
+                && entity_field_matches(conditions, payload, "lightning")
+                && fields.get("bystander").is_none_or(|expected| {
+                    payload
+                        .get("bystanders")
+                        .and_then(Value::as_array)
+                        .is_some_and(|list| {
+                            list.iter()
+                                .any(|entity| entity_predicate_matches(expected, Some(entity)))
+                        })
+                })
+        }
+        // `ChanneledLightningTrigger`：`victims` 里每个谓词都要命中这一刻被劈的某个实体。
+        // `ChanneledLightningTrigger`: every `victims` predicate must hit some entity struck
+        // this tick.
+        "minecraft:channeled_lightning" => {
+            known_conditions(&["victims"])
+                && fields.get("victims").is_none_or(|expected| {
+                    let struck = payload.get("victims").and_then(Value::as_array);
+                    expected.as_array().is_some_and(|expected| {
+                        expected.iter().all(|predicate| {
+                            struck.is_some_and(|list| {
+                                list.iter()
+                                    .any(|entity| entity_predicate_matches(predicate, Some(entity)))
+                            })
+                        })
+                    })
+                })
+        }
+        // `FallAfterExplosionTrigger`：被炸到的位置到开始下落位置的距离，炸它的实体；
+        // `start_position` 的位置谓词官方判据没用到，出现就不匹配。
+        // `FallAfterExplosionTrigger`: the distance from the impact to where the fall began
+        // and the exploding entity; `start_position` is unused officially and fails.
+        "minecraft:fall_after_explosion" => {
+            known_conditions(&["start_position", "distance", "cause"])
+                && !fields.contains_key("start_position")
+                && fields.get("distance").is_none_or(|expected| {
+                    distance_between(payload.get("start"), payload.get("end"))
+                        .is_some_and(|actual| distance_matches(expected, Some(&actual)))
+                })
+                && entity_field_matches(conditions, payload, "cause")
+        }
+        // `ItemUsedOnLocationTrigger`（悦灵把东西丢到方块上）：`location` 是一条
+        // `ADVANCEMENT_LOCATION` 上下文的战利品条件，这里认 `all_of` / `any_of` /
+        // `inverted`、只写了方块集合的 `location_check` 和 `match_tool`。
+        // `ItemUsedOnLocationTrigger` (an allay dropping an item on a block): `location` is a
+        // loot condition in the `ADVANCEMENT_LOCATION` context; `all_of` / `any_of` /
+        // `inverted`, a blocks-only `location_check` and `match_tool` are understood.
+        "minecraft:allay_drop_item_on_block" => {
+            known_conditions(&["location"])
+                && fields.get("location").is_none_or(|location| {
+                    location_condition_value(location, payload) == Some(true)
+                })
         }
         _ => object.is_some_and(|map| map.is_empty()),
     }
@@ -689,6 +1039,153 @@ fn item_predicate_matches(expected: &Value, actual: Option<&Value>) -> bool {
     })
 }
 
+/// 方块的 `HolderSet`（一个名字、`#标签` 或名字列表）里有没有事件里的方块。
+///
+/// Whether the event's block is in a block `HolderSet` (a name, a `#tag` or a list).
+fn block_set_matches(expected: &Value, actual: Option<&Value>) -> bool {
+    let Some(block) = actual
+        .and_then(Value::as_str)
+        .and_then(mc_bamboo_loot::block_id)
+    else {
+        return false;
+    };
+    mc_bamboo_loot::holder_set(expected, mc_bamboo_loot::Registry::Block, "advancement")
+        .is_ok_and(|ids| ids.contains(&block))
+}
+
+/// `LootTableTrigger` 的 `loot_tables`：一个表名或表名列表（战利品表没有标签）。
+/// 没写命名空间的按 `Identifier.parse` 补 `minecraft:`。
+///
+/// `LootTableTrigger.loot_tables`: one table or a list (loot tables have no tags). A
+/// missing namespace is `minecraft:`, as `Identifier.parse` reads it.
+fn loot_table_set_contains(expected: &Value, actual: Option<&Value>) -> bool {
+    let Some(actual) = actual.and_then(Value::as_str) else {
+        return false;
+    };
+    let actual = qualified(actual);
+    let same = |name: &Value| name.as_str().is_some_and(|name| qualified(name) == actual);
+    match expected {
+        Value::Array(names) => names.iter().any(same),
+        name => same(name),
+    }
+}
+
+fn qualified(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.contains(':') {
+        std::borrow::Cow::Borrowed(name)
+    } else {
+        std::borrow::Cow::Owned(format!("minecraft:{name}"))
+    }
+}
+
+/// 官方 `ItemPredicate.test`：用 `mc-bamboo-loot` 的完整物品谓词（物品集合、数量、精确组件、
+/// 部分谓词）判事件里的物品。物品是一个名字，或者 `ItemStack.CODEC` 形状的
+/// `{"id", "count", "components"}`。
+///
+/// The official `ItemPredicate.test` through the full item predicate of `mc-bamboo-loot`
+/// (items, count, exact components, sub-predicates). The event's item is a name or an
+/// `ItemStack.CODEC` shaped `{"id", "count", "components"}`.
+fn item_stack_matches(expected: &Value, actual: Option<&Value>) -> bool {
+    let Some(stack) = actual.and_then(loot_stack_of) else {
+        return false;
+    };
+    mc_bamboo_loot::ItemPredicate::parse(expected, "advancement")
+        .and_then(|predicate| predicate.matches(&stack))
+        .unwrap_or(false)
+}
+
+fn loot_stack_of(value: &Value) -> Option<mc_bamboo_loot::LootStack> {
+    let (id, count, components) = match value {
+        Value::String(id) => (id.as_str(), 1, None),
+        Value::Object(map) => (
+            map.get("id")?.as_str()?,
+            map.get("count")
+                .and_then(Value::as_i64)
+                .and_then(|count| i32::try_from(count).ok())
+                .unwrap_or(1),
+            map.get("components").and_then(Value::as_object),
+        ),
+        _ => return None,
+    };
+    let mut stack = mc_bamboo_loot::LootStack::new(mc_bamboo_loot::item_id(id)?, count);
+    for (name, component) in components.into_iter().flatten() {
+        stack.set_component(name, component.clone());
+    }
+    Some(stack)
+}
+
+/// 一堆游戏物品写成 `ItemStack.CODEC` 的形状，给 [`item_stack_matches`] 用。
+///
+/// A game stack in the `ItemStack.CODEC` shape, for [`item_stack_matches`].
+pub(crate) fn item_stack_json(stack: &ItemStack) -> Value {
+    let components = crate::loot_stacks::component_json(&stack.patch());
+    serde_json::json!({
+        "id": item_name(stack.item),
+        "count": stack.count,
+        "components": components,
+    })
+}
+
+/// `ItemUsedOnLocationTrigger` 的 `location` 条件对事件求值：事件给出那一格的方块名
+/// （`block`）和物品（`item`）。`None` 是用到了没建模的条件。
+///
+/// Evaluates the `location` condition of `ItemUsedOnLocationTrigger` against the event's
+/// block name (`block`) and item (`item`). `None` means an unmodelled condition.
+fn location_condition_value(condition: &Value, payload: &Value) -> Option<bool> {
+    let all = |terms: &[Value]| {
+        terms.iter().try_fold(true, |all, term| {
+            Some(location_condition_value(term, payload)? && all)
+        })
+    };
+    let map = match condition {
+        Value::Array(terms) => return all(terms),
+        Value::Object(map) => map,
+        _ => return None,
+    };
+    match map.get("type").and_then(Value::as_str)? {
+        "minecraft:all_of" => all(map.get("terms")?.as_array()?),
+        "minecraft:any_of" => map
+            .get("terms")?
+            .as_array()?
+            .iter()
+            .try_fold(false, |any, term| {
+                Some(location_condition_value(term, payload)? || any)
+            }),
+        "minecraft:inverted" => location_condition_value(map.get("term")?, payload).map(|v| !v),
+        "minecraft:location_check" => {
+            // 只认不偏移、谓词里只有 `block.blocks` 的写法。
+            // Only an unshifted check whose predicate is `block.blocks` alone.
+            if map
+                .keys()
+                .any(|key| !matches!(key.as_str(), "type" | "predicate"))
+            {
+                return None;
+            }
+            let predicate = map.get("predicate")?.as_object()?;
+            if predicate.keys().any(|key| key != "block") {
+                return None;
+            }
+            let Some(block) = predicate.get("block") else {
+                return Some(true);
+            };
+            let block = block.as_object()?;
+            if block.keys().any(|key| key != "blocks") {
+                return None;
+            }
+            Some(
+                block
+                    .get("blocks")
+                    .is_none_or(|set| block_set_matches(set, payload.get("block"))),
+            )
+        }
+        "minecraft:match_tool" => Some(
+            map.get("predicate")
+                .is_none_or(|predicate| item_stack_matches(predicate, payload.get("item"))),
+        ),
+        _ => None,
+    }
+}
+
 /// `MinMaxBounds.Ints`：`{"min": n}` / `{"max": n}` / 一个整数 / 缺省。
 fn min_max_matches(expected: Option<&Value>, actual: Option<&Value>) -> bool {
     let Some(expected) = expected else {
@@ -850,12 +1347,38 @@ fn entity_predicate_value(predicate: &Value, actual: &Value) -> Option<bool> {
     let mut matched = true;
     for (key, wanted) in predicate.as_object()? {
         let ok = match key.as_str() {
+            // 一个名字、`#标签` 或列表（`EntityTypePredicate` 的 HolderSet）。
+            // A name, a `#tag` or a list (the `EntityTypePredicate` holder set).
             "minecraft:entity_type" => {
-                let wanted = wanted.as_str()?;
-                if wanted.starts_with('#') {
-                    return None;
+                let id = mc_bamboo_loot::entity_type_id(actual_type);
+                let ids = mc_bamboo_loot::holder_set(
+                    wanted,
+                    mc_bamboo_loot::Registry::EntityType,
+                    "advancement",
+                )
+                .ok()?;
+                id.is_some_and(|id| ids.contains(&id))
+            }
+            // `LightningBoltPredicate`：不是闪电就不匹配；`blocks_set_on_fire` 比这道闪电引着的
+            // 格数，`entity_struck` 没建模。
+            // `LightningBoltPredicate`: false for anything but a bolt; `blocks_set_on_fire`
+            // compares the bolt's fire count, `entity_struck` is unmodelled.
+            "minecraft:type_specific/lightning" => {
+                if actual_type != "minecraft:lightning_bolt" {
+                    false
+                } else {
+                    let facts = actual.get("lightning")?;
+                    let mut all = true;
+                    for (field, expected) in wanted.as_object()? {
+                        all &= match field.as_str() {
+                            "blocks_set_on_fire" => {
+                                min_max_matches(Some(expected), facts.get("blocks_set_on_fire"))
+                            }
+                            _ => return None,
+                        };
+                    }
+                    all
                 }
-                wanted == actual_type
             }
             "minecraft:distance" => distance_matches(wanted, actual.get("distance")),
             "minecraft:vehicle" => match actual.get("vehicle")? {
@@ -1290,7 +1813,7 @@ mod tests {
         let tree = AdvancementTree::global();
         let set: std::collections::BTreeSet<&str> = CONNECTED_TRIGGERS.iter().copied().collect();
         assert_eq!(set.len(), CONNECTED_TRIGGERS.len());
-        assert_eq!(CONNECTED_TRIGGERS.len(), 42);
+        assert_eq!(CONNECTED_TRIGGERS.len(), 56);
         for trigger in CONNECTED_TRIGGERS {
             assert!(tree.triggers.contains(trigger), "{trigger} 不在注册表里");
         }
@@ -1425,6 +1948,289 @@ mod tests {
             "minecraft:used_ender_eye",
             &serde_json::json!({"distance_sqr": 400.1}),
             &conditions,
+        ));
+    }
+
+    /// 内置进度里一条判据的条件原文。
+    ///
+    /// The conditions of one criterion of a built-in advancement.
+    fn official(id: &str, criterion: &str) -> Value {
+        let tree = AdvancementTree::global();
+        let index = tree.index(id).unwrap_or_else(|| panic!("没有 {id}"));
+        tree.nodes[index]
+            .advancement
+            .criteria
+            .iter()
+            .find(|(name, _)| name == criterion)
+            .map(|(_, value)| value.conditions.clone())
+            .unwrap_or_else(|| panic!("{id} 没有判据 {criterion}"))
+    }
+
+    /// `adventure/spear_many_mobs`：`count: 5`，刺中 5 个才算。
+    #[test]
+    fn spear_mobs_needs_the_count() {
+        let conditions = official("minecraft:adventure/spear_many_mobs", "spear_many_mobs");
+        let event = |count: i32| serde_json::json!({ "count": count });
+        assert!(matches("minecraft:spear_mobs", &event(5), &conditions));
+        assert!(matches("minecraft:spear_mobs", &event(6), &conditions));
+        assert!(!matches("minecraft:spear_mobs", &event(4), &conditions));
+    }
+
+    /// 战利品表判据：表名要在 `loot_tables` 里，没写命名空间按 `minecraft:`。
+    #[test]
+    fn generated_loot_compares_the_table() {
+        let bridge = official("minecraft:nether/loot_bastion", "loot_bastion_bridge");
+        let event = |table: &str| serde_json::json!({ "loot_table": table });
+        let trigger = "minecraft:player_generates_container_loot";
+        assert!(matches(
+            trigger,
+            &event("minecraft:chests/bastion_bridge"),
+            &bridge
+        ));
+        assert!(matches(trigger, &event("chests/bastion_bridge"), &bridge));
+        assert!(!matches(
+            trigger,
+            &event("minecraft:chests/bastion_other"),
+            &bridge
+        ));
+    }
+
+    /// `end/levitate`：漂浮起点到此刻的竖直距离至少 50。
+    #[test]
+    fn levitation_measures_from_the_start() {
+        let conditions = official("minecraft:end/levitate", "levitated");
+        let event = |y: f64| serde_json::json!({"start": [0.5, 64.0, 0.5], "end": [0.5, y, 0.5], "duration": 40});
+        assert!(matches("minecraft:levitation", &event(114.0), &conditions));
+        assert!(!matches("minecraft:levitation", &event(113.5), &conditions));
+    }
+
+    /// `husbandry/silk_touch_nest`：蜂巢、精准采集、巢里 3 只蜂。
+    #[test]
+    fn bee_nest_needs_silk_touch_and_three_bees() {
+        let conditions = official("minecraft:husbandry/silk_touch_nest", "silk_touch_nest");
+        let tool = |enchantments: Value| {
+            serde_json::json!({
+                "id": "minecraft:wooden_axe",
+                "count": 1,
+                "components": {"minecraft:enchantments": enchantments},
+            })
+        };
+        let event = |block: &str, tool: Value, bees: i32| serde_json::json!({"block": block, "item": tool, "num_bees_inside": bees});
+        let silk = tool(serde_json::json!({"minecraft:silk_touch": 1}));
+        let trigger = "minecraft:bee_nest_destroyed";
+        assert!(matches(
+            trigger,
+            &event("minecraft:bee_nest", silk.clone(), 3),
+            &conditions
+        ));
+        assert!(!matches(
+            trigger,
+            &event("minecraft:bee_nest", silk.clone(), 2),
+            &conditions
+        ));
+        assert!(!matches(
+            trigger,
+            &event("minecraft:beehive", silk, 3),
+            &conditions
+        ));
+        assert!(!matches(
+            trigger,
+            &event(
+                "minecraft:bee_nest",
+                tool(serde_json::json!({"minecraft:efficiency": 1})),
+                3
+            ),
+            &conditions
+        ));
+    }
+
+    /// `adventure/lightning_rod_with_villager_no_fire`：30 格内、没引火、旁边有村民。
+    #[test]
+    fn lightning_strike_checks_the_bolt_and_a_bystander() {
+        let conditions = official(
+            "minecraft:adventure/lightning_rod_with_villager_no_fire",
+            "lightning_rod_with_villager_no_fire",
+        );
+        let event = |distance: f64, fires: i32, bystander: &str| {
+            serde_json::json!({
+                "lightning": {
+                    "type": "minecraft:lightning_bolt",
+                    "distance": distance_between(
+                        Some(&serde_json::json!([0.0, 0.0, 0.0])),
+                        Some(&serde_json::json!([distance, 0.0, 0.0])),
+                    ),
+                    "lightning": {"blocks_set_on_fire": fires},
+                },
+                "bystanders": [{"type": "minecraft:cow"}, {"type": bystander}],
+            })
+        };
+        let trigger = "minecraft:lightning_strike";
+        assert!(matches(
+            trigger,
+            &event(30.0, 0, "minecraft:villager"),
+            &conditions
+        ));
+        assert!(!matches(
+            trigger,
+            &event(30.5, 0, "minecraft:villager"),
+            &conditions
+        ));
+        assert!(!matches(
+            trigger,
+            &event(10.0, 1, "minecraft:villager"),
+            &conditions
+        ));
+        assert!(!matches(
+            trigger,
+            &event(10.0, 0, "minecraft:pig"),
+            &conditions
+        ));
+    }
+
+    /// `adventure/very_very_frightening`：被劈的里面要有村民。
+    #[test]
+    fn channeled_lightning_needs_a_struck_villager() {
+        let conditions = official(
+            "minecraft:adventure/very_very_frightening",
+            "struck_villager",
+        );
+        let event = |victims: Value| serde_json::json!({ "victims": victims });
+        let trigger = "minecraft:channeled_lightning";
+        assert!(matches(
+            trigger,
+            &event(serde_json::json!([{"type": "minecraft:pig"}, {"type": "minecraft:villager"}])),
+            &conditions
+        ));
+        assert!(!matches(
+            trigger,
+            &event(serde_json::json!([{"type": "minecraft:pig"}])),
+            &conditions
+        ));
+    }
+
+    /// `adventure/who_needs_rockets`：风弹炸起来之后升高至少 7 格才开始下落。
+    #[test]
+    fn fall_after_explosion_needs_a_wind_charge_and_seven_blocks() {
+        let conditions = official("minecraft:adventure/who_needs_rockets", "who_needs_rockets");
+        let event = |rise: f64, cause: Value| serde_json::json!({"start": [0.5, 64.0, 0.5], "end": [0.5, 64.0 + rise, 0.5], "cause": cause});
+        let wind = serde_json::json!({"type": "minecraft:wind_charge"});
+        let trigger = "minecraft:fall_after_explosion";
+        assert!(matches(trigger, &event(7.0, wind.clone()), &conditions));
+        assert!(!matches(trigger, &event(6.9, wind), &conditions));
+        assert!(!matches(
+            trigger,
+            &event(9.0, serde_json::json!({"type": "minecraft:tnt"})),
+            &conditions
+        ));
+        assert!(!matches(trigger, &event(9.0, Value::Null), &conditions));
+    }
+
+    /// `husbandry/allay_deliver_cake_to_note_block`：落点下面是音符盒、扔的是蛋糕。
+    #[test]
+    fn allay_drop_checks_the_block_and_the_item() {
+        let conditions = official(
+            "minecraft:husbandry/allay_deliver_cake_to_note_block",
+            "allay_deliver_cake_to_note_block",
+        );
+        let event = |block: &str, item: &str| serde_json::json!({"block": block, "item": item});
+        let trigger = "minecraft:allay_drop_item_on_block";
+        assert!(matches(
+            trigger,
+            &event("minecraft:note_block", "minecraft:cake"),
+            &conditions
+        ));
+        assert!(!matches(
+            trigger,
+            &event("minecraft:jukebox", "minecraft:cake"),
+            &conditions
+        ));
+        assert!(!matches(
+            trigger,
+            &event("minecraft:note_block", "minecraft:bread"),
+            &conditions
+        ));
+    }
+
+    /// `adventure/honey_block_slide` 和 `husbandry/remove_wolf_armor`。
+    #[test]
+    fn slide_and_shear_compare_the_block_item_and_entity() {
+        let honey = official("minecraft:adventure/honey_block_slide", "honey_block_slide");
+        let slide = |block: &str| serde_json::json!({ "block": block });
+        assert!(matches(
+            "minecraft:slide_down_block",
+            &slide("minecraft:honey_block"),
+            &honey
+        ));
+        assert!(!matches(
+            "minecraft:slide_down_block",
+            &slide("minecraft:slime_block"),
+            &honey
+        ));
+        let armor = official("minecraft:husbandry/remove_wolf_armor", "remove_wolf_armor");
+        let shear = |item: &str, entity: &str| serde_json::json!({"item": item, "entity": {"type": entity}});
+        let trigger = "minecraft:player_sheared_equipment";
+        assert!(matches(
+            trigger,
+            &shear("minecraft:wolf_armor", "minecraft:wolf"),
+            &armor
+        ));
+        assert!(!matches(
+            trigger,
+            &shear("minecraft:saddle", "minecraft:wolf"),
+            &armor
+        ));
+        assert!(!matches(
+            trigger,
+            &shear("minecraft:wolf_armor", "minecraft:horse"),
+            &armor
+        ));
+    }
+
+    /// 没有条件的四个判据（酿造、袭击英雄、躲振动、催发体旁击杀）任何事件都算；
+    /// 带着没建模的条件的判据不白送。
+    #[test]
+    fn plain_criteria_match_and_unknown_fields_do_not() {
+        for (id, criterion, trigger) in [
+            (
+                "minecraft:nether/brew_potion",
+                "potion",
+                "minecraft:brewed_potion",
+            ),
+            (
+                "minecraft:adventure/hero_of_the_village",
+                "hero_of_the_village",
+                "minecraft:hero_of_the_village",
+            ),
+            (
+                "minecraft:adventure/avoid_vibration",
+                "avoid_vibration",
+                "minecraft:avoid_vibration",
+            ),
+            (
+                "minecraft:adventure/kill_mob_near_sculk_catalyst",
+                "kill_mob_near_sculk_catalyst",
+                "minecraft:kill_mob_near_sculk_catalyst",
+            ),
+        ] {
+            let conditions = official(id, criterion);
+            assert!(
+                matches(
+                    trigger,
+                    &serde_json::json!({"entity": {"type": "minecraft:zombie"}}),
+                    &conditions
+                ),
+                "{id}"
+            );
+        }
+        assert!(!matches(
+            "minecraft:brewed_potion",
+            &serde_json::json!({}),
+            &serde_json::json!({"potion": "minecraft:awkward"}),
+        ));
+        assert!(!matches(
+            "minecraft:slide_down_block",
+            &serde_json::json!({"block": "minecraft:honey_block"}),
+            &serde_json::json!({"blocks": "minecraft:honey_block", "state": {}}),
         ));
     }
 }

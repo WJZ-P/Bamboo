@@ -840,10 +840,15 @@ fn find_random_spawn_pos(view: &Region, raid: &mut Raid) -> Option<BlockPos> {
 
 /// 胜利分支：给英雄（按 UUID 找在线玩家）加 HERO_OF_THE_VILLAGE。
 fn give_hero_of_the_village(region: &mut Region, uuid: [u8; 16], amplifier: i32) {
+    // 官方跳过旁观者：不给效果、不记统计、不触发进度。
+    // Vanilla skips spectators: no effect, no stat, no advancement trigger.
     let Some(id) = region
         .players
         .iter()
-        .find(|(_, player)| *player.uuid.as_bytes() == uuid)
+        .find(|(_, player)| {
+            *player.uuid.as_bytes() == uuid
+                && player.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator
+        })
         .map(|(id, _)| *id)
     else {
         return;
@@ -865,6 +870,14 @@ fn give_hero_of_the_village(region: &mut Region, uuid: [u8; 16], amplifier: i32)
         id,
         mc_bamboo_data::registries::custom_stat::RAID_WIN,
         1,
+    );
+    // 然后 `CriteriaTriggers.RAID_WIN.trigger(player)`（`hero_of_the_village`）。
+    // Then `CriteriaTriggers.RAID_WIN.trigger(player)` (`hero_of_the_village`).
+    crate::advancement_triggers::record(
+        region,
+        id,
+        "minecraft:hero_of_the_village",
+        serde_json::json!({}),
     );
 }
 

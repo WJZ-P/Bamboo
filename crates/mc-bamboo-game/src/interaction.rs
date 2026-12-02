@@ -943,15 +943,26 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 ref hit_players,
                 is_small,
                 play_sound,
-            } => send_explode(
-                region,
-                center,
-                radius,
-                block_count,
-                hit_players,
-                is_small,
-                play_sound,
-            ),
+                source_type,
+            } => {
+                // `ServerExplosion.hurtEntities` 对被炸到的玩家调 `onExplosionHit(source)`。
+                // `ServerExplosion.hurtEntities` calls `onExplosionHit(source)` on hit players.
+                for &(uid, _) in hit_players {
+                    crate::advancement_triggers::note_explosion_hit(region, uid, source_type);
+                }
+                send_explode(
+                    region,
+                    center,
+                    radius,
+                    block_count,
+                    hit_players,
+                    is_small,
+                    play_sound,
+                );
+            }
+            Effect::Advancement { player, ref event } => {
+                crate::advancement_triggers::record_block_event(region, player, event);
+            }
             Effect::LevelEvent {
                 event,
                 pos,
@@ -2649,6 +2660,24 @@ pub(crate) fn on_interact_entity_at(
         }
         if !outcome.result.consumes_action() {
             continue;
+        }
+        // `Mob.shearItem` 在 `interact` 里面就触发 `PLAYER_SHEARED_EQUIPMENT(player, 剪下的那件,
+        // 生物)`，早于下面的 `PLAYER_INTERACTED_WITH_ENTITY`。
+        // `Mob.shearItem` fires `PLAYER_SHEARED_EQUIPMENT(player, the item sheared off, mob)`
+        // inside `interact`, before `PLAYER_INTERACTED_WITH_ENTITY` below.
+        if outcome.sheared_equipment
+            && let Some(sheared) = &outcome.drop_stack
+        {
+            let payload = serde_json::json!({
+                "item": item_name_of(sheared.item),
+                "entity": crate::advancement_triggers::entity_descriptor(region, entity_id),
+            });
+            crate::advancement_triggers::record(
+                region,
+                id,
+                "minecraft:player_sheared_equipment",
+                payload,
+            );
         }
         // `handleInteract` 的 `PLAYER_INTERACTED_WITH_ENTITY.trigger(player, 交互前手里那件的
         // 拷贝, entity)`：交互成功就报。
