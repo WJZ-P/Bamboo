@@ -583,16 +583,37 @@ pub struct EffectTick {
 ///
 /// Vanilla `LivingEntity.activeEffects`, keyed by effect id. A `BTreeMap`
 /// gives a deterministic iteration order independent of threads or islands.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectMap {
     entries: BTreeMap<i32, EffectInstance>,
+    generation: super::attributes::CacheGen,
+}
+
+impl Default for EffectMap {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl EffectMap {
     pub const fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
+            generation: super::attributes::CacheGen::INITIAL,
         }
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.0
+    }
+
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        if other.entries.is_empty() {
+            self.entries.clear();
+        } else {
+            self.entries.clone_from(&other.entries);
+        }
+        self.generation = other.generation;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -624,6 +645,7 @@ impl EffectMap {
 
     #[cfg(test)]
     pub(crate) fn get_mut_for_test(&mut self, effect: i32) -> &mut EffectInstance {
+        self.generation.bump();
         self.entries.get_mut(&effect).unwrap()
     }
 
@@ -637,12 +659,14 @@ impl EffectMap {
         let mut events = EffectEvents::default();
         if let Some(current) = self.entries.get_mut(&effect) {
             if current.update(&instance) {
+                self.generation.bump();
                 events.changes.push(EffectChange::Updated(effect));
                 events.attributes_changed = true;
                 events.metadata_dirty = true;
             }
         } else {
             self.entries.insert(effect, instance.clone());
+            self.generation.bump();
             events.changes.push(EffectChange::Added(effect));
             events.attributes_changed = true;
             events.metadata_dirty = true;
@@ -677,6 +701,7 @@ impl EffectMap {
     pub fn remove(&mut self, effect: i32) -> EffectEvents {
         let mut events = EffectEvents::default();
         if self.entries.remove(&effect).is_some() {
+            self.generation.bump();
             events.changes.push(EffectChange::Removed(effect));
             events.attributes_changed = true;
             events.metadata_dirty = true;
@@ -697,6 +722,7 @@ impl EffectMap {
             }
         }
         if !events.changes.is_empty() {
+            self.generation.bump();
             events.attributes_changed = true;
             events.metadata_dirty = true;
         }
@@ -720,6 +746,7 @@ impl EffectMap {
             }
         }
         if !events.changes.is_empty() {
+            self.generation.bump();
             events.attributes_changed = true;
             events.metadata_dirty = true;
         }
@@ -732,6 +759,10 @@ impl EffectMap {
     /// One `LivingEntity.tickEffects` tick. `entity_tick_count` is used only
     /// by infinite effects; `state` supplies health and absorption.
     pub fn tick(&mut self, entity_tick_count: i32, state: EffectState) -> EffectEvents {
+        if self.entries.is_empty() {
+            return EffectEvents::default();
+        }
+        self.generation.bump();
         let mut events = EffectEvents::default();
         let ids: Vec<i32> = self.entries.keys().copied().collect();
         for id in ids {
@@ -782,10 +813,18 @@ impl EffectMap {
     /// Rebuilds the effect modifiers in an attribute map. The caller invokes
     /// this when [`EffectEvents::attributes_changed`] is set.
     pub fn rebuild_attributes(&self, attributes: &mut super::attributes::Attributes) {
+        let mut removed_any = false;
         for entry in attributes.entries.iter_mut() {
+            let before = entry.modifiers.len();
             entry
                 .modifiers
                 .retain(|modifier| !modifier.id.starts_with("minecraft:effect."));
+            if entry.modifiers.len() != before {
+                removed_any = true;
+            }
+        }
+        if removed_any {
+            attributes.touch();
         }
         for instance in self.entries.values() {
             for (id, modifier) in attribute_modifiers(instance.effect, instance.amplifier) {
@@ -812,6 +851,7 @@ impl EffectMap {
         for instance in instances {
             self.entries.insert(instance.effect, instance);
         }
+        self.generation.bump();
     }
 
     /// 实体数据 `DATA_EFFECT_PARTICLES`：可见效果的颜色列表（按 ID 升序）。

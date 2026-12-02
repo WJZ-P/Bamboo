@@ -5085,31 +5085,49 @@ impl<'a> World<'a> {
     }
 
     fn sync_entity_listeners_for(&mut self, only: Option<crate::entity::EntityUid>) {
-        let mut uids: std::collections::BTreeSet<crate::entity::EntityUid> = match only {
-            Some(uid) => [uid].into_iter().collect(),
-            None => self.level.entity_uids().into_iter().collect(),
-        };
-        if only.is_none()
-            && let Some(table) = self.level.game_event_listeners()
-        {
-            for uid in table.entity_listener_uids() {
-                uids.insert(uid);
-            }
+        if self.level.game_event_listeners().is_none() {
+            return;
         }
-        let mut updates = Vec::with_capacity(uids.len());
-        for uid in uids {
-            let section = self
-                .level
-                .entity(uid)
-                .and_then(|entity| crate::game_event::dispatch::entity_listener_section(&entity));
-            updates.push((uid, section));
-        }
-        if let Some(table) = self.level.game_event_listeners_mut() {
-            for (uid, section) in updates {
+        if let Some(uid) = only {
+            let section = self.level.entities_table().entity_listener_section(uid);
+            if let Some(table) = self.level.game_event_listeners_mut() {
                 match section {
                     Some((chunk, y)) => table.sync_entity(uid, chunk, y),
                     None => table.remove_entity(uid),
                 }
+            }
+            return;
+        }
+        let mut active = Vec::new();
+        self.level
+            .entities_table()
+            .collect_entity_listener_sections(&mut active);
+        let registered: Vec<crate::entity::EntityUid> = self
+            .level
+            .game_event_listeners()
+            .map(|table| table.entity_listener_uids())
+            .unwrap_or_default();
+        if active.is_empty() && registered.is_empty() {
+            return;
+        }
+        let mut uids: std::collections::BTreeSet<crate::entity::EntityUid> =
+            registered.into_iter().collect();
+        for &(uid, _) in &active {
+            uids.insert(uid);
+        }
+        let Some(table) = self.level.game_event_listeners_mut() else {
+            return;
+        };
+        let mut cursor = 0;
+        for uid in uids {
+            while cursor < active.len() && active[cursor].0 < uid {
+                cursor += 1;
+            }
+            if cursor < active.len() && active[cursor].0 == uid {
+                let (chunk, y) = active[cursor].1;
+                table.sync_entity(uid, chunk, y);
+            } else {
+                table.remove_entity(uid);
             }
         }
     }
@@ -5258,9 +5276,11 @@ impl<'a> World<'a> {
                 self.level.keep_departed_mob_events(&entity);
                 self.eject_passengers_of(&entity);
             } else {
-                let vehicle_public = entity.clone().split().public;
+                let has_passengers = has_entity_passengers(&entity);
                 self.level.put_entity(entity);
-                self.ride_tick_passengers(&vehicle_public, plan_at(&plans, index, id));
+                if has_passengers && let Some(vehicle_public) = self.level.entity_public(id) {
+                    self.ride_tick_passengers(&vehicle_public, plan_at(&plans, index, id));
+                }
             }
         }
         self.level.end_entity_tick();
@@ -5432,10 +5452,12 @@ impl<'a> World<'a> {
                 crate::entity::mob::living::check_despawn_entity(&mut passenger, &mut check);
             }
             // 乘客可能自己也是载具：递归跑它的乘客树。锚点要用 `positionRider`
-            // 之后的乘客位置，所以重新拆一次公开快照。
-            let nested = passenger.clone().split().public;
+            // 之后的乘客位置，没有乘客时省掉克隆与拆行。
+            let has_passengers = has_entity_passengers(&passenger);
             world.level.put_entity(passenger);
-            world.ride_tick_passengers(&nested, plan);
+            if has_passengers && let Some(nested) = world.level.entity_public(passenger_id) {
+                world.ride_tick_passengers(&nested, plan);
+            }
         }
     }
 
@@ -5952,6 +5974,18 @@ fn vehicle_passengers(vehicle: &EntityPublic) -> Option<Vec<EntityUid>> {
         KindPublic::Mob(mob) => Some(mob.passengers.clone()),
         KindPublic::Minecart(cart) => Some(cart.passengers.clone()),
         _ => None,
+    }
+}
+
+/// 实体是否载着乘客（零分配检查，用于跳过 `ride_tick_passengers`）。
+///
+/// Whether the entity currently carries any passengers (zero-allocation check
+/// to skip `ride_tick_passengers`).
+fn has_entity_passengers(vehicle: &Entity) -> bool {
+    match &vehicle.kind {
+        crate::entity::EntityKind::Mob(mob) => !mob.passengers.is_empty(),
+        crate::entity::EntityKind::Minecart(cart) => !cart.passengers.is_empty(),
+        _ => false,
     }
 }
 

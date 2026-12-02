@@ -397,6 +397,7 @@ pub struct MobEquipment {
     drop_chances: [f32; SLOTS.len()],
     /// `lastEquipmentItems`：上次 `detectEquipmentUpdates` 记下的副本，初始全空。
     last_sent: [ItemStack; SLOTS.len()],
+    generation: super::attributes::CacheGen,
 }
 
 impl Default for MobEquipment {
@@ -405,11 +406,16 @@ impl Default for MobEquipment {
             items: std::array::from_fn(|_| ItemStack::empty()),
             drop_chances: [DEFAULT_DROP_CHANCE; SLOTS.len()],
             last_sent: std::array::from_fn(|_| ItemStack::empty()),
+            generation: super::attributes::CacheGen::INITIAL,
         }
     }
 }
 
 impl MobEquipment {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.0
+    }
+
     /// `getItemBySlot`。不建模的槽恒空。
     pub fn get(&self, slot: EquipmentSlot) -> &ItemStack {
         static EMPTY: std::sync::OnceLock<ItemStack> = std::sync::OnceLock::new();
@@ -421,8 +427,11 @@ impl MobEquipment {
 
     /// `setItemSlot`（不含 `onEquipItem` 的音效；生成和读档时官方也不放音效）。
     pub fn set(&mut self, slot: EquipmentSlot, stack: ItemStack) {
-        if let Some(at) = index(slot) {
+        if let Some(at) = index(slot)
+            && !same_stack(&self.items[at], &stack)
+        {
             self.items[at] = stack;
+            self.generation.bump();
         }
     }
 
@@ -469,6 +478,7 @@ impl MobEquipment {
     pub fn edit(&mut self, slot: EquipmentSlot, f: impl FnOnce(&mut ItemStack)) {
         if let Some(at) = index(slot) {
             f(&mut self.items[at]);
+            self.generation.bump();
         }
     }
 

@@ -561,7 +561,16 @@ impl EntityRow {
 
     /// 把一行拼成串行阶段用的完整快照。
     pub fn into_entity(self) -> Entity {
+        self.into_entity_reusing().0
+    }
+
+    /// 把一行拼成完整快照，同时保留可就地复用的 `Box<MobPublic>`，避免下次 `split` 重分配。
+    ///
+    /// Reassemble a full entity while retaining a reusable `Box<MobPublic>` for
+    /// in-place refresh on the next `split`.
+    pub(crate) fn into_entity_reusing(self) -> (Entity, Option<Box<super::mob::MobPublic>>) {
         let EntityRow { public, state } = self;
+        let mut reusable_mob = None;
         let kind = match (public.kind, state.kind) {
             (KindPublic::FallingBlock { state, start_pos }, KindState::FallingBlock(private)) => {
                 EntityKind::FallingBlock(FallingBlock {
@@ -655,7 +664,10 @@ impl EntityRow {
             (KindPublic::EndCrystal(_), KindState::EndCrystal(crystal)) => {
                 EntityKind::EndCrystal(crystal)
             }
-            (KindPublic::Mob(_), KindState::Mob(mob)) => EntityKind::Mob(mob),
+            (KindPublic::Mob(mob_public), KindState::Mob(mob)) => {
+                reusable_mob = Some(mob_public);
+                EntityKind::Mob(mob)
+            }
             (KindPublic::Minecart(_), KindState::Minecart(cart)) => EntityKind::Minecart(cart),
             (KindPublic::Boat(_), KindState::Boat(boat)) => EntityKind::Boat(boat),
             // 两半永远成对生成，配对错了是内部错误而不是客户端输入。
@@ -663,7 +675,7 @@ impl EntityRow {
         };
         let dimensions = kind.dimensions();
         let box_override = kind.box_override();
-        Entity {
+        let entity = Entity {
             id: public.uid,
             kind,
             dimensions,
@@ -695,13 +707,22 @@ impl EntityRow {
             tags: state.tags,
             portal_cooldown: state.portal_cooldown,
             portal_process: state.portal_process,
-        }
+        };
+        (entity, reusable_mob)
     }
 }
 
 impl Entity {
     /// 把完整快照拆成一行两半。
     pub fn split(self) -> EntityRow {
+        self.split_reusing(None)
+    }
+
+    /// 把完整快照拆成一行两半；提供上一份 `Box<MobPublic>` 时原地刷新，不再重新分配。
+    ///
+    /// Split a full entity into its row halves, refreshing `prev_mob` in place
+    /// when supplied to avoid reallocating `Box<MobPublic>` and its tables.
+    pub(crate) fn split_reusing(self, prev_mob: Option<Box<super::mob::MobPublic>>) -> EntityRow {
         let (public_kind, state_kind) = match self.kind {
             EntityKind::FallingBlock(data) => (
                 KindPublic::FallingBlock {
@@ -820,12 +841,18 @@ impl Entity {
                 KindState::EndCrystal(crystal),
             ),
             EntityKind::Mob(mob) => {
-                let mut public = super::mob::MobPublic::of(&mob, self.in_water);
+                let mut public = match prev_mob {
+                    Some(mut reused) => {
+                        reused.refresh_from(&mob, self.in_water);
+                        reused
+                    }
+                    None => Box::new(super::mob::MobPublic::of(&mob, self.in_water)),
+                };
                 // `isInLava()` 在第一刻恒假。
                 // `isInLava()` is always false on the first tick.
                 public.in_lava &= !self.first_tick;
                 public.tick_count = self.tick_count;
-                (KindPublic::Mob(Box::new(public)), KindState::Mob(mob))
+                (KindPublic::Mob(public), KindState::Mob(mob))
             }
             EntityKind::Minecart(cart) => (
                 KindPublic::Minecart(Box::new(super::minecart::MinecartPublic::of(&cart))),
@@ -920,6 +947,16 @@ impl ChunkEntities {
     }
 }
 
+/// tick 期间被拿走的行记着原槽位和可就地复用的 `MobPublic` 缓冲。
+///
+/// A row checked out during a tick: remembers its original slot and any
+/// reusable `MobPublic` buffer for in-place refresh on `put`.
+#[derive(Debug, Clone)]
+struct TakenSlot {
+    row: usize,
+    mob_public: Option<Box<super::mob::MobPublic>>,
+}
+
 /// 一个 region 的实体表。
 ///
 /// 行槽的下标稳定，`take` / `put` O(1)；`index` 是 uid 到行号的映射，`grid` 是 16³ 段的行号索引。
@@ -928,8 +965,8 @@ impl ChunkEntities {
 pub struct EntityStore {
     slots: Vec<Option<EntityRow>>,
     index: BTreeMap<EntityUid, usize>,
-    /// tick 期间被拿出去的行记着原来的槽位，`put` 放回同一个槽位。
-    taken: BTreeMap<EntityUid, usize>,
+    /// tick 期间被拿出去的行记着原来的槽位和可复用公开缓冲，`put` 放回同一个槽位。
+    taken: BTreeMap<EntityUid, TakenSlot>,
     free: Vec<usize>,
     grid: BTreeMap<(i32, i32, i32), BTreeSet<usize>>,
     /// 按所在区块（`EntityPublic::chunk_position`）的子索引：区块 → uid 升序的集合，和
@@ -1200,13 +1237,92 @@ impl EntityStore {
         Some(&self.slots[row].as_ref()?.public)
     }
 
-    /// 改一行：拼成完整快照交给回调，再拆回两半。这样 public / state / 索引总是一致。
+    /// 零克隆查询实体游戏事件监听者所在区段，给 `sync_entity_listeners` 用。
+    ///
+    /// Zero-clone lookup of an entity's game-event listener section for
+    /// `sync_entity_listeners`.
+    pub(crate) fn entity_listener_section(&self, uid: EntityUid) -> Option<(ChunkPos, i32)> {
+        let row = *self.index.get(&uid)?;
+        let entry = self.slots.get(row)?.as_ref()?;
+        Self::row_listener_section(entry)
+    }
+
+    /// 零克隆列出表里所有带游戏事件监听者的实体及其所在区段（按 uid 升序）。
+    ///
+    /// Zero-clone list of all entities carrying a game-event listener and their
+    /// sections, in ascending uid order.
+    pub(crate) fn collect_entity_listener_sections(
+        &self,
+        out: &mut Vec<(EntityUid, (ChunkPos, i32))>,
+    ) {
+        for (&uid, &row) in &self.index {
+            if let Some(entry) = self.slots.get(row).and_then(Option::as_ref)
+                && let Some(section) = Self::row_listener_section(entry)
+            {
+                out.push((uid, section));
+            }
+        }
+    }
+
+    fn row_listener_section(entry: &EntityRow) -> Option<(ChunkPos, i32)> {
+        let KindState::Mob(mob) = &entry.state.kind else {
+            return None;
+        };
+        mob.entity_listener.as_ref()?;
+        let eye_y = entry.public.position.y + f64::from(mob.eye_height);
+        let block = BlockPos::containing(Vec3::new(
+            entry.public.position.x,
+            eye_y,
+            entry.public.position.z,
+        ));
+        Some((block.chunk(), block.y >> 4))
+    }
+
+    /// 改一行：原地移出、交给回调、再复用旧公开缓冲拆回两半，不克隆整行。
+    ///
+    /// Mutate one row in place: move out, run the callback, split back while
+    /// reusing the previous `MobPublic` buffer, without cloning the row.
     pub fn with_mut<R>(&mut self, uid: EntityUid, f: impl FnOnce(&mut Entity) -> R) -> Option<R> {
         let row = *self.index.get(&uid)?;
-        let mut entity = self.slots[row].as_ref()?.clone().into_entity();
+        let entry = self.slots[row].take()?;
+        let old_chunk = entry.public.chunk_position();
+        let old_type = entry.public.kind.type_index();
+        let old_hard = is_hard_colliding(&entry.public);
+        let old_sections = section_range(&entry.public.bounding_box());
+        let old_watch =
+            (!self.watched_sections.is_empty()).then(|| Self::watch_facts(&entry.public));
+        let (mut entity, mob_public) = entry.into_entity_reusing();
         let result = f(&mut entity);
-        let replaced = entity.split();
-        self.replace_row(row, replaced, true);
+        let new = entity.split_reusing(mob_public);
+        let new_chunk = new.public.chunk_position();
+        if old_chunk != new_chunk {
+            self.chunk_index_remove(uid, old_chunk);
+            self.chunk_index_add(uid, new_chunk);
+        }
+        let new_type = new.public.kind.type_index();
+        let new_hard = is_hard_colliding(&new.public);
+        if old_type != new_type || old_hard != new_hard {
+            if let Some(uids) = self.by_type.get_mut(&old_type) {
+                uids.remove(&uid);
+                if uids.is_empty() {
+                    self.by_type.remove(&old_type);
+                }
+            }
+            self.hard_colliding.remove(&uid);
+            self.index_sub(uid, &new.public);
+        }
+        if let Some(before) = old_watch {
+            let now = Self::watch_facts(&new.public);
+            if before != now {
+                self.note_entity_change(now.0);
+            }
+        }
+        let new_sections = section_range(&new.public.bounding_box());
+        if old_sections != new_sections {
+            self.grid_remove_range(row, old_sections);
+            self.grid_insert_range(row, new_sections);
+        }
+        self.slots[row] = Some(new);
         Some(result)
     }
 
@@ -1772,17 +1888,34 @@ impl EntityStore {
     }
 
     fn grid_insert(&mut self, row: usize, public: &EntityPublic) {
-        for key in sections_of(public.bounding_box()) {
-            self.grid.entry(key).or_default().insert(row);
+        self.grid_insert_range(row, section_range(&public.bounding_box()));
+    }
+
+    fn grid_insert_range(&mut self, row: usize, (first, last): ((i32, i32, i32), (i32, i32, i32))) {
+        for x in first.0..=last.0 {
+            for y in first.1..=last.1 {
+                for z in first.2..=last.2 {
+                    self.grid.entry((x, y, z)).or_default().insert(row);
+                }
+            }
         }
     }
 
     fn grid_remove(&mut self, row: usize, public: &EntityPublic) {
-        for key in sections_of(public.bounding_box()) {
-            if let Some(rows) = self.grid.get_mut(&key) {
-                rows.remove(&row);
-                if rows.is_empty() {
-                    self.grid.remove(&key);
+        self.grid_remove_range(row, section_range(&public.bounding_box()));
+    }
+
+    fn grid_remove_range(&mut self, row: usize, (first, last): ((i32, i32, i32), (i32, i32, i32))) {
+        for x in first.0..=last.0 {
+            for y in first.1..=last.1 {
+                for z in first.2..=last.2 {
+                    let key = (x, y, z);
+                    if let Some(rows) = self.grid.get_mut(&key) {
+                        rows.remove(&row);
+                        if rows.is_empty() {
+                            self.grid.remove(&key);
+                        }
+                    }
                 }
             }
         }
@@ -1921,7 +2054,8 @@ impl EntityStore {
         }
     }
 
-    /// tick 期间取出一行。取出的行不在表里，别的实体读不到它，和现在的 `take` 一致。
+    /// tick 期间取出一行。取出的行不在表里，别的实体读不到它，和现在的 `take` 一致；
+    /// 生物的 `Box<MobPublic>` 留在 `taken` 里，等 `put` 时原地刷新复用。
     pub fn take(&mut self, uid: EntityUid) -> Option<Entity> {
         self.unindex_sub(uid);
         let row = self.index.remove(&uid)?;
@@ -1933,24 +2067,25 @@ impl EntityStore {
             self.taken_snapshots
                 .insert(uid, Self::watch_facts(&entry.public));
         }
-        self.taken.insert(uid, row);
-        Some(entry.into_entity())
+        let (entity, mob_public) = entry.into_entity_reusing();
+        self.taken.insert(uid, TakenSlot { row, mob_public });
+        Some(entity)
     }
 
-    /// 放回 tick 过的行，占回原来的槽位。
+    /// 放回 tick 过的行，占回原来的槽位并原地刷新保留下来的公开数据缓冲。
     pub fn put(&mut self, entity: Entity) {
         let uid = entity.id;
-        let split = entity.split();
+        let (row, mob_public) = match self.taken.remove(&uid) {
+            Some(slot) => (slot.row, slot.mob_public),
+            None => (self.allocate_slot(), None),
+        };
+        let split = entity.split_reusing(mob_public);
         if let Some(before) = self.taken_snapshots.remove(&uid) {
             let after = Self::watch_facts(&split.public);
             if before != after {
                 self.note_entity_change(after.0);
             }
         }
-        let row = self
-            .taken
-            .remove(&uid)
-            .unwrap_or_else(|| self.allocate_slot());
         self.replace_row(row, split, false);
         self.index_sub_from_row(uid, row);
         self.index.insert(uid, row);
@@ -2303,8 +2438,8 @@ impl EntityStore {
         self.ticking = false;
         // 这一拍被 `discard` 的实体不会 `put` 回来，旧位置快照在这里统一丢掉。
         self.taken_snapshots.clear();
-        for (_, row) in std::mem::take(&mut self.taken) {
-            self.free.push(row);
+        for (_, slot) in std::mem::take(&mut self.taken) {
+            self.free.push(slot.row);
         }
         let pending = std::mem::take(&mut self.pending);
         for row in pending {

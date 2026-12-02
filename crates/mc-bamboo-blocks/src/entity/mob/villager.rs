@@ -441,6 +441,59 @@ impl VillagerPublic {
             breedable: false,
         }
     }
+
+    /// 就地刷新村民公开快照，复用 `GlobalPos` 里的维度名缓冲。
+    ///
+    /// Refresh the public villager snapshot in place, reusing the dimension string
+    /// buffers inside `GlobalPos`.
+    pub(crate) fn refresh_from(
+        &mut self,
+        villager: &Villager,
+        brain: Option<&Brain>,
+        navigation: &Navigation,
+    ) {
+        fn refresh_global_pos(dst: &mut Option<GlobalPos>, src: Option<&GlobalPos>) {
+            match (dst, src) {
+                (Some(d), Some(s)) => {
+                    d.dimension.clone_from(&s.dimension);
+                    d.pos = s.pos;
+                }
+                (dst, Some(s)) => *dst = Some(s.clone()),
+                (dst, None) => *dst = None,
+            }
+        }
+        match brain {
+            Some(brain) => {
+                refresh_global_pos(
+                    &mut self.job_site,
+                    brain.memories.global_pos(MemoryType::JobSite),
+                );
+                refresh_global_pos(
+                    &mut self.potential_job_site,
+                    brain.memories.global_pos(MemoryType::PotentialJobSite),
+                );
+                self.last_slept = brain.memories.long(MemoryType::LastSlept);
+            }
+            None => {
+                self.job_site = None;
+                self.potential_job_site = None;
+                self.last_slept = None;
+            }
+        }
+        let (path_front, path_back) = match navigation.path.as_ref() {
+            Some(path) if !path.nodes.is_empty() => (
+                Some(path.nodes[0].pos()),
+                path.end_node().map(|node| node.pos()),
+            ),
+            _ => (None, None),
+        };
+        self.profession = villager.profession;
+        self.experience = villager.xp;
+        self.path_front = path_front;
+        self.path_back = path_back;
+        self.sleeping = villager.sleeping;
+        self.breedable = false;
+    }
 }
 
 impl Villager {
