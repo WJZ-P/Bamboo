@@ -1503,7 +1503,9 @@ pub(crate) fn on_place_recipe(
     display: i32,
     use_max_items: bool,
 ) {
-    if is_spectator(region, id) {
+    // 讲台开着时当前菜单是讲台，不是配方书菜单。
+    // With a lectern open the current menu is the lectern, not a recipe book menu.
+    if is_spectator(region, id) || crate::lectern::menu_open(region, id) {
         return;
     }
     let open = region.menus.get(&id);
