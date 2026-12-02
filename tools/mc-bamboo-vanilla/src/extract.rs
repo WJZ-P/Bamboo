@@ -366,6 +366,13 @@ pub struct ExtractedRecipe {
     /// `RecipeSerializer` 的注册表键，比如 `minecraft:crafting_shaped`。
     #[serde(rename = "type")]
     pub serializer: String,
+    /// 官方 `Recipe.group()`，配方书把同组的配方叠在一起。空串是不分组。
+    pub group: String,
+    /// 官方 `Recipe.recipeBookCategory()` 的注册表键，比如 `minecraft:crafting_misc`。
+    pub category: String,
+    /// 官方 `Recipe.showNotification()`：学会时右上角弹不弹提示。
+    #[serde(rename = "showNotification")]
+    pub show_notification: bool,
     #[serde(flatten)]
     pub kind: ExtractedRecipeKind,
 }
@@ -520,6 +527,8 @@ pub struct ExtractedIngredient {
     /// 原料本来是一个标签时才有。
     pub tag: Option<String>,
     pub items: Vec<i32>,
+    /// 官方 `HolderSet` 自己的顺序：直接列出的按数据包里写的先后，标签按展开的先后。
+    pub order: Vec<i32>,
 }
 
 #[derive(Debug, Deserialize)]

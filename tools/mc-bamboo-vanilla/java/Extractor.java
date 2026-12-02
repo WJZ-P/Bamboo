@@ -1770,6 +1770,11 @@ public final class Extractor {
         JsonObject object = new JsonObject();
         object.addProperty("id", holder.id().identifier().toString());
         object.addProperty("type", BuiltInRegistries.RECIPE_SERIALIZER.getKey(recipe.getSerializer()).toString());
+        // 配方书要的三样：分组名、`RecipeBookCategory` 的注册表键、学会时是否弹提示。
+        object.addProperty("group", recipe.group());
+        object.addProperty("category",
+                BuiltInRegistries.RECIPE_BOOK_CATEGORY.getKey(recipe.recipeBookCategory()).toString());
+        object.addProperty("showNotification", recipe.showNotification());
         if (recipe instanceof ShapedRecipe shaped) {
             object.addProperty("kind", "shaped");
             object.addProperty("width", shaped.getWidth());
@@ -1921,12 +1926,17 @@ public final class Extractor {
         JsonObject object = new JsonObject();
         values.unwrapKey().ifPresent(tag -> object.addProperty("tag", tag.location().toString()));
         TreeSet<Integer> ids = new TreeSet<>();
+        // `HolderSet` 自己的顺序：直接列出的原料按数据包里写的先后，标签按展开的先后。
+        // 网络上的 `HolderSet` 编码和配方书的显示按这个顺序写。
+        JsonArray order = new JsonArray();
         for (Holder<Item> item : values) {
             ids.add(BuiltInRegistries.ITEM.getId(item.value()));
+            order.add(BuiltInRegistries.ITEM.getId(item.value()));
         }
         JsonArray items = new JsonArray();
         ids.forEach(items::add);
         object.add("items", items);
+        object.add("order", order);
         return object;
     }
 
