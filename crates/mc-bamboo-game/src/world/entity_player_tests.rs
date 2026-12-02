@@ -273,6 +273,9 @@ fn an_orb_on_the_player_grants_experience_and_disappears() {
     place_player(&mut server, client.id, at, 0);
 
     let orb = server.spawn_entity(Entity::experience_orb(at, 7));
+    // 先走一次第 6 阶段，让客户端认识这颗球；捡起包只发给配对过的玩家。
+    // Run phase 6 first so the client knows the orb; pickups reach paired players only.
+    crate::entity_tracking::sync(server.region());
     crate::drops::pickup_before_entities(server.region());
     let player = server.player(&client);
     assert_eq!(player.experience.level, 1);
@@ -282,12 +285,87 @@ fn an_orb_on_the_player_grants_experience_and_disappears() {
     assert!(entity.removed, "count 归零的球被打上消失标记");
     server.region().links.flush();
     let frames = client.take_frames();
+    let added = frame_index(&frames, ADD_ENTITY, orb).expect("配对时发 add_entity");
+    let taken = frame_index(&frames, TAKE_ITEM_ENTITY, orb).expect("拾取要发捡起包");
+    assert!(added < taken, "捡起包在 add_entity 之后");
+    assert_eq!(take_fields(&frames[taken]), (orb, client.id.0, 1));
+}
+
+/// 官方 `ChunkMap.addEntity` 当场配对，所以客户端收到的捡起包总是跟在 `add_entity` 后面。
+/// 这里配对在第 6 阶段：同一刻生成（或从别的维度到达）、配对之前就被捡走的球，谁都没收到过
+/// `add_entity`，捡起包也就一个都不发（`LivingEntity.take` 只发给 `seenBy`，捡起者本人不例外）。
+/// 经验照加，球照样消失，之后的同步也不会再把它介绍给客户端。
+///
+/// Vanilla `ChunkMap.addEntity` pairs on the spot, so a client's pickup packet
+/// always follows its `add_entity`. Here pairing runs in phase 6: an orb
+/// spawned (or arrived from another dimension) and taken before pairing never
+/// reached anybody with `add_entity`, so no pickup packet goes out either
+/// (`LivingEntity.take` sends to `seenBy` only, the taker included). The
+/// experience is still granted, the orb still goes, and later syncs never
+/// introduce it.
+#[test]
+fn an_orb_taken_before_pairing_sends_no_pickup_for_an_unknown_entity() {
+    let mut server = Harness::new(2);
+    let client = server.join("Collector");
+    server.tick();
+    ensure_ticking(&mut server);
+    let at = Vec3::new(12.5, SPAWN_Y, 8.5);
+    place_player(&mut server, client.id, at, 0);
+    // 先证明玩家看得见这一带：同一区块、跟随范围（8 格）以外的一颗球在第 6 阶段配对。
+    // First prove the player sees the area: an orb in the same chunk, beyond the
+    // 8-block follow range, pairs in phase 6.
+    let paired = server.spawn_entity(Entity::experience_orb(Vec3::new(2.5, SPAWN_Y, 2.5), 1));
+    crate::entity_tracking::sync(server.region());
+    server.region().links.flush();
+    let frames = client.take_frames();
     assert!(
-        frames
-            .iter()
-            .any(|frame| frame.id == mc_bamboo_data::packets::play::clientbound::TAKE_ITEM_ENTITY),
-        "拾取要发配对包"
+        frame_index(&frames, ADD_ENTITY, paired).is_some(),
+        "看得见的球在第 6 阶段配对"
     );
+
+    let orb = server.spawn_entity(Entity::experience_orb(at, 7));
+    crate::drops::pickup_before_entities(server.region());
+    assert_eq!(server.player(&client).experience.total, 7, "经验照加");
+    assert!(server.region().entities.get(orb).unwrap().removed);
+    // 走完这一刻：球被删掉，第 6 阶段不再配对它。
+    // Finish the tick: the orb is dropped and phase 6 never pairs it.
+    server.tick();
+    server.region().links.flush();
+    let frames = client.take_frames();
+    assert_eq!(
+        frame_index(&frames, TAKE_ITEM_ENTITY, orb),
+        None,
+        "客户端不认识的球不发捡起包"
+    );
+    assert_eq!(
+        frame_index(&frames, ADD_ENTITY, orb),
+        None,
+        "已经捡走的球不再介绍给客户端"
+    );
+    assert_eq!(server.player(&client).experience.total, 7);
+}
+
+const ADD_ENTITY: i32 = mc_bamboo_data::packets::play::clientbound::ADD_ENTITY;
+const TAKE_ITEM_ENTITY: i32 = mc_bamboo_data::packets::play::clientbound::TAKE_ITEM_ENTITY;
+
+/// 第一个编号为 `entity` 的 `packet` 帧的下标。两种包的第一个 varint 都是实体编号。
+///
+/// Index of the first `packet` frame naming `entity`; both packets start with the entity id.
+fn frame_index(frames: &[super::tests::Frame], packet: i32, entity: i32) -> Option<usize> {
+    frames.iter().position(|frame| {
+        frame.id == packet
+            && mc_bamboo_protocol::codec::Reader::new(&frame.body)
+                .varint()
+                .ok()
+                == Some(entity)
+    })
+}
+
+/// `take_item_entity` 的三个 varint：物品实体、捡起者、数量。
+fn take_fields(frame: &super::tests::Frame) -> (i32, i32, i32) {
+    let mut reader = mc_bamboo_protocol::codec::Reader::new(&frame.body);
+    let mut next = || reader.varint().expect("三个 varint");
+    (next(), next(), next())
 }
 
 #[test]
