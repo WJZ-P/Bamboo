@@ -210,6 +210,9 @@ pub(crate) fn entity_name(region: &impl Dims, entity: Entity) -> Option<String> 
             {
                 return Some(text.clone());
             }
+            if let Some(mc_bamboo_nbt::Tag::String(text)) = decor_custom_name(&public.kind) {
+                return Some(text.clone());
+            }
             mc_bamboo_data::registries::entity_type::NAMES
                 .get(public.kind.entity_type() as usize)
                 .map(|name| name.strip_prefix("minecraft:").unwrap_or(name).to_owned())
@@ -242,12 +245,26 @@ pub(crate) fn display_name(
             {
                 return Some(Component::trusted(tag.clone()));
             }
+            if let Some(tag) = decor_custom_name(&public.kind) {
+                return Some(Component::trusted(tag.clone()));
+            }
             let key = mc_bamboo_data::registries::entity_type::NAMES
                 .get(public.kind.entity_type() as usize)
                 .map(|name| name.replace("minecraft:", "entity.minecraft."))
                 .unwrap_or_else(|| "entity.minecraft.cow".to_owned());
             Some(Component::translate(key, []))
         }
+    }
+}
+
+/// 装饰实体和坐垫的自定义名。
+///
+/// The custom name of a decor entity or cushion.
+fn decor_custom_name(kind: &mc_bamboo_blocks::entity::KindPublic) -> Option<&mc_bamboo_nbt::Tag> {
+    match kind {
+        mc_bamboo_blocks::entity::KindPublic::Decor(data) => data.base.custom_name.as_ref(),
+        mc_bamboo_blocks::entity::KindPublic::Cushion(cushion) => cushion.base.custom_name.as_ref(),
+        _ => None,
     }
 }
 

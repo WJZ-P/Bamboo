@@ -6242,6 +6242,7 @@ mod tests {
                 | Effect::Explode { .. }
                 | Effect::PlayerShoulder { .. }
                 | Effect::Particles { .. }
+                | Effect::BlockParticles { .. }
                 | Effect::VibrationParticle { .. }
                 | Effect::Firework { .. }
                 | Effect::RunMinecartCommand(_)

@@ -2334,6 +2334,8 @@ fn snap_of(entity: Entity) -> OfficialEntity {
         ),
         EntityKind::EyeOfEnder(_) => ("eye_of_ender".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::EndCrystal(_) => ("end_crystal".to_owned(), -1, -1, -1, 0, -1, -1, -1),
+        EntityKind::Decor(_) => ("decor".to_owned(), -1, -1, -1, 0, -1, -1, -1),
+        EntityKind::Cushion(_) => ("cushion".to_owned(), -1, -1, -1, 0, -1, -1, -1),
     };
     OfficialEntity {
         kind,

@@ -17,7 +17,7 @@ use mc_bamboo_data::{BlockAncestor, BlockClass, block_maps::WEATHERING, blocks};
 use crate::{
     behaviour::misc::fire,
     entity::{
-        Entity, EntityKind, EntityPublic, JavaRandom,
+        Entity, EntityKind, EntityPublic, JavaRandom, KindPublic,
         ctx::{Command, EntityCtx, PlayerView},
         mob::{self, DamageKind, DamageSource, MobType},
     },
@@ -327,8 +327,15 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
     let uid = public.uid;
     let source = DamageSource::environment(DamageKind::LightningBolt);
     let Some(mob_type) = public.kind.mob_type() else {
-        // 非生物实体也走 `Entity.thunderHit`；Bamboo 的非生物实体没有血量，只处理着火。
-        set_remaining_fire(world, uid, |left| left + 1);
+        match &public.kind {
+            // `BlockAttachedEntity.thunderHit` 是空的；坐垫覆写成 `kill` 加掉落。
+            // `BlockAttachedEntity.thunderHit` is empty; a cushion overrides it with
+            // `kill` and a drop.
+            KindPublic::Cushion(_) => super::cushion::thunder_hit(world, uid),
+            KindPublic::Painting(_) | KindPublic::ItemFrame(_) | KindPublic::LeashKnot { .. } => {}
+            // 非生物实体也走 `Entity.thunderHit`；Bamboo 的非生物实体没有血量，只处理着火。
+            _ => set_remaining_fire(world, uid, |left| left + 1),
+        }
         return;
     };
     match mob_type {

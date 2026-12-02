@@ -274,9 +274,31 @@ pub(crate) fn write(
                 let mut rebuilt = rebuilt.into_entity();
                 rebuilt.id = uid;
                 region.entities.with_mut(uid, |live| {
+                    // 坐垫上的玩家不在存档里：官方 `load` 不动乘客，这里也留着。
+                    // Seated players are not saved: vanilla `load` keeps passengers,
+                    // so keep them here too.
+                    let seated = match &live.kind {
+                        mc_bamboo_blocks::entity::EntityKind::Cushion(cushion) => {
+                            cushion.passengers.clone()
+                        }
+                        _ => Vec::new(),
+                    };
                     let split = rebuilt.clone().split();
                     *live = split.into_entity();
+                    if let mc_bamboo_blocks::entity::EntityKind::Cushion(cushion) = &mut live.kind {
+                        cushion.passengers = seated;
+                    }
                 });
+                // 展示实体：官方 `readAdditionalSaveData` 每次都强制把插值开始置脏。
+                // Displays: vanilla `readAdditionalSaveData` always forces the
+                // interpolation start dirty.
+                if let Some(mc_bamboo_blocks::entity::KindPublic::Decor(data)) = region
+                    .entities
+                    .public_at(uid)
+                    .map(|public| public.kind.clone())
+                {
+                    region.entity_tracking.force_interpolation_start(uid, &data);
+                }
                 Ok(())
             }
         },

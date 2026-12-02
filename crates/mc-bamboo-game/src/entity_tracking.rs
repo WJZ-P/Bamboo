@@ -209,6 +209,19 @@ impl EntityTracking {
     ///
     /// Recipients of `Level.broadcastEntityEvent`: only the players tracking
     /// this entity. Empty when the entity has no tracking entry yet.
+    /// `/data` 改写了展示实体：下一次同步强制带上插值开始（index 8）。
+    ///
+    /// `/data` rewrote a display: the next sync forces the interpolation start.
+    pub(crate) fn force_interpolation_start(
+        &mut self,
+        id: i32,
+        data: &mc_bamboo_blocks::entity::decor::Decor,
+    ) {
+        if let Some(tracked) = self.tracked.get_mut(&id) {
+            tracked.force_interpolation_start(data);
+        }
+    }
+
     pub(crate) fn viewers(&self, id: i32) -> Vec<PlayerId> {
         self.tracked
             .get(&id)
@@ -353,6 +366,14 @@ pub struct TrackedEntity {
     paired_at: Option<(u64, u64, ChunkPos)>,
     /// 看得见这个实体的玩家。它们的客户端里有这个实体。
     seen_by: BTreeSet<PlayerId>,
+    /// 装饰实体上一次算元数据时的那份数据。指针没变就是数据没变（实体表拆合只复制引用，
+    /// 改动都写时复制），这一刻不用重算非缺省值；拿着一份引用也保证地址不会被别的数据复用。
+    ///
+    /// The decor data metadata was last computed from. An unchanged pointer means
+    /// unchanged data (rows only copy the reference and changes copy on write), so
+    /// the non-default values are not recomputed; holding a reference also keeps
+    /// the address from being reused.
+    last_decor: Option<std::sync::Arc<mc_bamboo_blocks::entity::decor::Decor>>,
 }
 
 impl TrackedEntity {
@@ -373,6 +394,23 @@ impl TrackedEntity {
         {
             pending_dirty.push(EntityData::BeeFlags(0));
         }
+        // 展示实体每次读档都用 `set(…, true)` 写插值开始（index 8），第一次 `packDirty`
+        // 总带着它，哪怕它是缺省值。
+        // Every display load writes the interpolation start (index 8) with
+        // `set(…, true)`, so the first `packDirty` always carries it, default or not.
+        let last_decor = match snapshot.data {
+            KindData::Decor(data) => {
+                if let Some(forced) = decor::forced_interpolation_start(data)
+                    && !pending_dirty
+                        .iter()
+                        .any(|item| item.index() == forced.index())
+                {
+                    pending_dirty.push(forced);
+                }
+                Some(std::sync::Arc::clone(data))
+            }
+            _ => None,
+        };
         Self {
             base: snapshot.position,
             last_movement: snapshot.delta,
@@ -390,6 +428,41 @@ impl TrackedEntity {
             last_passengers: snapshot.passengers.to_vec(),
             paired_at: None,
             seen_by: BTreeSet::new(),
+            last_decor,
+        }
+    }
+
+    /// 装饰实体的数据和上一次算元数据时是不是同一份；不是时记下这一份。
+    ///
+    /// Whether a decor entity's data is the same as when metadata was last
+    /// computed; records the new one otherwise.
+    fn decor_unchanged(&mut self, snapshot: &Snapshot<'_>) -> bool {
+        let KindData::Decor(data) = snapshot.data else {
+            return false;
+        };
+        if self
+            .last_decor
+            .as_ref()
+            .is_some_and(|last| std::sync::Arc::ptr_eq(last, data))
+        {
+            return true;
+        }
+        self.last_decor = Some(std::sync::Arc::clone(data));
+        false
+    }
+
+    /// 展示实体被 `/data` 改过以后：官方读档时插值开始（index 8）总是强制置脏。
+    ///
+    /// After `/data` rewrote a display: loading always forces the interpolation
+    /// start (index 8) dirty.
+    pub(crate) fn force_interpolation_start(
+        &mut self,
+        data: &mc_bamboo_blocks::entity::decor::Decor,
+    ) {
+        if let Some(forced) = decor::forced_interpolation_start(data) {
+            self.pending_dirty
+                .retain(|item| item.index() != forced.index());
+            self.pending_dirty.push(forced);
         }
     }
 
@@ -462,6 +535,8 @@ impl TrackedEntity {
                 | KindData::LlamaSpit(_)
                 | KindData::Painting(_)
                 | KindData::ItemFrame(_)
+                | KindData::Decor(_)
+                | KindData::Cushion(_)
         ) || !self.last_data.is_empty()
         {
             out.put(&SetEntityData {
@@ -574,16 +649,19 @@ impl TrackedEntity {
         // 这一刻的非默认元数据，一刻只算一遍；大多数刻和上一刻相同，直接丢掉。
         // This tick's non-default metadata, computed once; on most ticks it
         // equals the last one and is simply dropped.
-        let data = snapshot.data.pairing_values();
+        // 装饰实体的数据没换过就不重算：几千个全息字静止时这一步接近零开销。
+        // Unchanged decor data is not recomputed, keeping thousands of idle
+        // holograms close to free.
+        let data = (!self.decor_unchanged(snapshot)).then(|| snapshot.data.pairing_values());
+        let changed = data.as_ref().is_some_and(|data| *data != self.last_data);
         // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 每 10 刻（含第 0 刻）先发一次
         // 脏元数据（`sendDirtyEntityData`），再进入移动/朝向判定分支。
         // Vanilla `ServerEntity.sendChanges`: for `ItemFrame`, every 10 ticks (including tick 0)
         // flush dirty entity data before the movement/rotation branch.
         if matches!(snapshot.data, KindData::ItemFrame(_)) && self.tick_count % 10 == 0 {
-            let mut items = if data != self.last_data {
-                self.dirty_items(snapshot, &data)
-            } else {
-                Vec::new()
+            let mut items = match &data {
+                Some(data) if changed => self.dirty_items(snapshot, data),
+                _ => Vec::new(),
             };
             for item in std::mem::take(&mut self.pending_dirty) {
                 if !items
@@ -594,7 +672,9 @@ impl TrackedEntity {
                 }
             }
             items.sort_by_key(EntityData::index);
-            self.last_data.clone_from(&data);
+            if let Some(data) = &data {
+                self.last_data.clone_from(data);
+            }
             if !items.is_empty() {
                 out.put(&SetEntityData {
                     entity_id: snapshot.id,
@@ -621,7 +701,7 @@ impl TrackedEntity {
         // 含构造阶段记进 `pending_dirty` 的初始脏项（例如 `updateInterval = Integer.MAX_VALUE` 的画和展示框）。
         // Vanilla `ServerEntity.sendChanges` triggers whenever `entityData.isDirty()`,
         // including constructor-time `pending_dirty` items (e.g. paintings/frames with max interval).
-        let dirty = data != self.last_data || !self.pending_dirty.is_empty();
+        let dirty = changed || !self.pending_dirty.is_empty();
         if needs_sync || due || dirty {
             let yaw = pack_degrees(snapshot.yaw);
             let pitch = snapshot.data.mob_x_rot().map_or(0, pack_degrees);
@@ -654,10 +734,9 @@ impl TrackedEntity {
             }
             // `sendDirtyEntityData` 排在移动包后面；没有移动包时也照样发。
             // `sendDirtyEntityData` follows the movement packet, or stands alone.
-            let mut items = if dirty {
-                self.dirty_items(snapshot, &data)
-            } else {
-                Vec::new()
+            let mut items = match &data {
+                Some(data) if dirty => self.dirty_items(snapshot, data),
+                _ => Vec::new(),
             };
             for item in std::mem::take(&mut self.pending_dirty) {
                 if !items
@@ -670,7 +749,9 @@ impl TrackedEntity {
             // `packDirty` 按 ID 顺序遍历，补进来的脏项也要排进去。
             // `packDirty` walks the IDs in order, including the forced items.
             items.sort_by_key(EntityData::index);
-            self.last_data = data;
+            if let Some(data) = data {
+                self.last_data = data;
+            }
             if !items.is_empty() {
                 out.put(&SetEntityData {
                     entity_id: snapshot.id,
@@ -771,6 +852,21 @@ impl TrackedEntity {
                     9 => EntityData::FishingBiting(false),
                     _ => continue,
                 },
+                None if before.is_some() && matches!(snapshot.data, KindData::Decor(_)) => {
+                    let KindData::Decor(data) = snapshot.data else {
+                        continue;
+                    };
+                    let Some(item) = decor::decor_default(data, index) else {
+                        continue;
+                    };
+                    item
+                }
+                None if before.is_some() && matches!(snapshot.data, KindData::Cushion(_)) => {
+                    let Some(item) = decor::cushion_default(index) else {
+                        continue;
+                    };
+                    item
+                }
                 None if before.is_some() => match &snapshot.data {
                     KindData::Boat(_) => boat_default_data(index),
                     KindData::Minecart(cart) => minecart_default_data(index, cart),
@@ -1105,6 +1201,14 @@ pub enum KindData<'a> {
     ///
     /// A minecart: the passenger list and synced data (hurt, display block, fuel).
     Minecart(&'a mc_bamboo_blocks::entity::minecart::MinecartPublic),
+    /// 展示实体、交互实体和标记：同步数据整份在 `Arc` 里。
+    ///
+    /// Displays, interactions and markers, their synced data in one `Arc`.
+    Decor(&'a std::sync::Arc<mc_bamboo_blocks::entity::decor::Decor>),
+    /// 坐垫：颜色、乘客和公共字段。
+    ///
+    /// A cushion: colour, passengers and the common fields.
+    Cushion(&'a mc_bamboo_blocks::entity::cushion::CushionPublic),
 }
 
 /// 这一 tick 全表的载具名单。配对乘客时官方发的是载具那一侧的完整名单，而乘客
@@ -1163,6 +1267,7 @@ impl<'a> Snapshot<'a> {
                 KindPublic::FishingHook(hook) => hook.needs_sync,
                 KindPublic::Painting(painting) => painting.needs_sync,
                 KindPublic::ItemFrame(frame) => frame.needs_sync,
+                KindPublic::Cushion(cushion) => cushion.needs_sync,
                 _ => false,
             },
             sync_velocity: match &public.kind {
@@ -1215,7 +1320,9 @@ impl<'a> Snapshot<'a> {
             | KindData::Minecart(_)
             | KindData::AreaEffectCloud(_)
             | KindData::EyeOfEnder(_)
-            | KindData::EndCrystal(_) => 0,
+            | KindData::EndCrystal(_)
+            | KindData::Decor(_)
+            | KindData::Cushion(_) => 0,
         }
     }
 
@@ -1232,6 +1339,7 @@ fn passengers_of(kind: &KindPublic) -> &[i32] {
         KindPublic::Mob(mob) => &mob.passengers,
         KindPublic::Minecart(cart) => &cart.passengers,
         KindPublic::Boat(boat) => &boat.passengers,
+        KindPublic::Cushion(cushion) => &cushion.passengers,
         _ => &[],
     }
 }
@@ -1270,6 +1378,8 @@ impl<'a> KindData<'a> {
             KindPublic::Painting(painting) => Self::Painting(painting),
             KindPublic::ItemFrame(frame) => Self::ItemFrame(frame),
             KindPublic::Minecart(cart) => Self::Minecart(cart),
+            KindPublic::Decor(data) => Self::Decor(data),
+            KindPublic::Cushion(cushion) => Self::Cushion(cushion),
         }
     }
 
@@ -1325,6 +1435,8 @@ impl<'a> KindData<'a> {
             Self::EndCrystal(crystal) => Some(crystal.uuid),
             Self::Painting(painting) => Some(painting.uuid),
             Self::ItemFrame(frame) => Some(frame.uuid),
+            Self::Decor(data) => Some(data.base.uuid),
+            Self::Cushion(cushion) => Some(cushion.base.uuid),
             _ => None,
         }
     }
@@ -1346,6 +1458,7 @@ impl<'a> KindData<'a> {
             Self::FireworkRocket(firework) => Some(firework.pitch),
             Self::FishingHook(hook) => Some(hook.pitch),
             Self::ItemFrame(frame) => Some(frame.x_rot),
+            Self::Decor(data) => Some(data.x_rot),
             _ => None,
         }
     }
@@ -1594,6 +1707,8 @@ impl<'a> KindData<'a> {
                 data.push(EntityData::Item(potion.item.clone()));
                 data
             }
+            Self::Decor(data) => decor::decor_values(data),
+            Self::Cushion(cushion) => decor::cushion_values(cushion),
             Self::Minecart(cart) => {
                 // `VehicleEntity` 的 8/9/10 和船共用同一组变体；11/12/13 是
                 // `AbstractMinecart` 与 `MinecartFurnace` 自己的字段。
@@ -3726,6 +3841,15 @@ fn sync_entities(
             }
             debug_assert!(id < public.uid, "跟踪表缺了实体 {}", public.uid);
         };
+        // 标记：`EntityType.MARKER` 的追踪范围是 0，`ChunkMap.addEntity` 根本不建
+        // `TrackedEntity`（`Marker.getAddEntityPacket` 直接抛异常），从不配对也从不同步。
+        // A marker: its tracking range is 0, so `ChunkMap.addEntity` never tracks it
+        // (`Marker.getAddEntityPacket` throws); it is never paired nor synced.
+        if let KindData::Decor(data) = snapshot.data
+            && data.is_marker()
+        {
+            continue;
+        }
         // 实体没动、玩家也都没变：配对结果和上次判定时相同，只和变了的玩家重判。
         // Entity unmoved and players unchanged: the pairing equals the last
         // judgement, so only the changed players are judged again.
@@ -4198,6 +4322,7 @@ pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
     }
 }
 
+mod decor;
 #[cfg(test)]
 mod reference;
 #[cfg(test)]

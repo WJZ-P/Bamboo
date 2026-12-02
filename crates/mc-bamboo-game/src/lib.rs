@@ -59,6 +59,7 @@ mod container;
 mod container_loot;
 mod datapack;
 mod debug_stick;
+mod decor;
 pub mod diagnostics;
 mod dimension_change;
 mod director_host;

@@ -91,6 +91,7 @@ pub(crate) fn passengers(region: &Region, vehicle: EntityUid) -> Vec<EntityUid> 
             KindPublic::Mob(mob) => mob.passengers.clone(),
             KindPublic::Boat(boat) => boat.passengers.clone(),
             KindPublic::Minecart(cart) => cart.passengers.clone(),
+            KindPublic::Cushion(cushion) => cushion.passengers.clone(),
             _ => Vec::new(),
         })
         .unwrap_or_default()
@@ -108,6 +109,7 @@ pub(crate) fn player_vehicles(region: &Region) -> BTreeMap<PlayerId, EntityUid> 
             KindPublic::Mob(mob) => &mob.passengers,
             KindPublic::Boat(boat) => &boat.passengers,
             KindPublic::Minecart(cart) => &cart.passengers,
+            KindPublic::Cushion(cushion) => &cushion.passengers,
             _ => continue,
         };
         for &passenger in list {
@@ -485,6 +487,10 @@ pub(crate) fn mount(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
         mount_minecart(region, id, vehicle);
         return;
     }
+    if matches!(public.kind, KindPublic::Cushion(_)) {
+        mount_cushion(region, id, vehicle);
+        return;
+    }
     // 官方 `canAddPassenger`：默认只坐一个人；`HappyGhast` 覆写成最多四人。
     //
     // Vanilla `canAddPassenger`: one by default; `HappyGhast` allows up to four.
@@ -646,6 +652,61 @@ fn mount_minecart(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     );
 }
 
+/// `Cushion.interact` 里的 `player.startRiding(this)`：`Entity.canAddPassenger` 只坐一个人；
+/// 坐垫不由玩家控制（`getControllingPassenger` 是空的），不记 `last_vehicle`。
+///
+/// `Cushion.interact`'s `player.startRiding(this)`: `Entity.canAddPassenger`
+/// allows one rider; nobody controls a cushion, so `last_vehicle` stays empty.
+fn mount_cushion(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
+    let Some((occupied, position)) =
+        region
+            .entities
+            .public_at(vehicle)
+            .and_then(|public| match &public.kind {
+                KindPublic::Cushion(cushion) => {
+                    Some((!cushion.passengers.is_empty(), public.position))
+                }
+                _ => None,
+            })
+    else {
+        return;
+    };
+    if occupied {
+        return;
+    }
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.riding.vehicle == Some(vehicle) {
+        return;
+    }
+    // `canRide`：潜行键或下车冷却拦住上车。
+    if player.sync.shift_key_down || player.riding.boarding_cooldown > 0 {
+        return;
+    }
+    if player.riding.is_passenger() {
+        dismount(region, id);
+    }
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    player.riding.vehicle = Some(vehicle);
+    player.riding.last_vehicle = None;
+    player.riding.first_good = position;
+    player.riding.last_good = position;
+    region.entities.with_mut(vehicle, |entity| {
+        if let EntityKind::Cushion(cushion) = &mut entity.kind {
+            mc_bamboo_blocks::entity::riding::add_passenger(&mut cushion.passengers, id.0, true);
+        }
+    });
+    crate::advancement_triggers::record(
+        region,
+        id,
+        "minecraft:started_riding",
+        serde_json::json!({}),
+    );
+}
+
 /// 官方 `AbstractBoat.interact` 里的 `player.startRiding(this)`。船最多两名乘客
 /// （运输船一名，`getMaxPassengers`），`canAddPassenger` 还要求眼睛不在水里；
 /// 玩家乘客按 `add_passenger` 插到名单最前。
@@ -736,6 +797,7 @@ pub(crate) fn reattach_passenger(region: &mut Region, id: PlayerId, vehicle: Ent
             .and_then(|public| match &public.kind {
                 KindPublic::Minecart(_) => Some((public.position, true)),
                 KindPublic::Boat(_) | KindPublic::Mob(_) => Some((public.position, false)),
+                KindPublic::Cushion(_) => Some((public.position, true)),
                 _ => None,
             })
     else {
@@ -759,6 +821,10 @@ pub(crate) fn reattach_passenger(region: &mut Region, id: PlayerId, vehicle: Ent
         }
         if let EntityKind::Boat(boat) = &mut entity.kind {
             mc_bamboo_blocks::entity::riding::add_passenger(&mut boat.passengers, id.0, true);
+            return;
+        }
+        if let EntityKind::Cushion(cushion) = &mut entity.kind {
+            mc_bamboo_blocks::entity::riding::add_passenger(&mut cushion.passengers, id.0, true);
             return;
         }
         entity.with_mob(|_, mob| {
@@ -811,6 +877,10 @@ pub(crate) fn entity_remove_vehicle(region: &mut Region, passenger: EntityUid) {
         }
         if let EntityKind::Minecart(cart) = &mut entity.kind {
             cart.passengers.retain(|&uid| uid != passenger);
+            return;
+        }
+        if let EntityKind::Cushion(cushion) = &mut entity.kind {
+            cushion.passengers.retain(|&uid| uid != passenger);
             return;
         }
         entity.with_mob(|_, mob| mob.passengers.retain(|&uid| uid != passenger));
@@ -877,6 +947,15 @@ pub(crate) fn dismount(region: &mut Region, id: PlayerId) {
                 public.yaw,
                 cart.flipped,
             );
+        }
+        // 坐垫没有覆写：`Entity.getDismountLocationForPassenger` = `(x, bb.maxY, z)`。
+        // A cushion keeps `Entity.getDismountLocationForPassenger` = `(x, bb.maxY, z)`.
+        if matches!(public.kind, KindPublic::Cushion(_)) {
+            return Some(Vec3::new(
+                public.position.x,
+                public.bounding_box().max_y,
+                public.position.z,
+            ));
         }
         let KindPublic::Mob(mob) = &public.kind else {
             return None;
@@ -951,6 +1030,7 @@ pub(crate) fn remove_vehicle(region: &mut Region, id: PlayerId) {
 /// Clear both sides of a player's ride: stand at `target` when given and
 /// set the boarding cooldown to `cooldown`.
 fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32) {
+    let mut got_up = None;
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -972,6 +1052,15 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
             cart.rider_intent = Vec3::default();
             return;
         }
+        if let EntityKind::Cushion(cushion) = &mut entity.kind {
+            cushion.passengers.retain(|passenger| *passenger != id.0);
+            // `Cushion.removePassenger`：坐垫还在时播起身的音效。
+            // `Cushion.removePassenger`: the get-up sound while the cushion remains.
+            if !entity.removed && !cushion.base.silent {
+                got_up = Some(entity.position);
+            }
+            return;
+        }
         let at = entity.position;
         let happy = entity
             .kind
@@ -987,6 +1076,9 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
             }
         });
     });
+    if let Some(at) = got_up {
+        crate::decor::play_entity_sound(region, at, "minecraft:entity.cushion.get_up");
+    }
 }
 
 /// `OPEN_INVENTORY`：骑着驯服的马科时打开坐骑物品栏。官方
@@ -1120,6 +1212,13 @@ pub(crate) fn tick(region: &mut Region) {
                 KindPublic::Minecart(_) => {
                     mc_bamboo_blocks::entity::minecart::passenger_attachment_point()
                 }
+                // `EntityAttachment.PASSENGER` 的缺省挂点：`(0, 碰撞箱高, 0)`。
+                // The default `EntityAttachment.PASSENGER` point: `(0, height, 0)`.
+                KindPublic::Cushion(_) => Vec3::new(
+                    0.0,
+                    f64::from(mc_bamboo_blocks::entity::cushion::HEIGHT),
+                    0.0,
+                ),
                 _ => {
                     stop_riding(region, id);
                     continue;
