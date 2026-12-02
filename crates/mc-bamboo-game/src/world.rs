@@ -7,10 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mc_bamboo_core::{ChunkPos, DimId, PerDim, Vec3};
-use mc_bamboo_data::packets::play::serverbound;
+use mc_bamboo_core::{ChunkPos, DimId, PerDim};
 use mc_bamboo_protocol::{
-    packet::play::{ClientInformation, GameMode, PlayRequest},
+    packet::play::{ClientCommandKind, ClientInformation, GameMode, PlayRequest},
     text::Component,
 };
 use mc_bamboo_storage::{
@@ -30,7 +29,7 @@ use dimensions::HostSetup;
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    book, chat, chunk_broadcast,
+    chat, chunk_broadcast,
     chunk_generator::NoiseGenerator,
     chunk_tracking::{self, MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE},
     command, container, entity_sync, entity_tracking,
@@ -38,7 +37,6 @@ use crate::{
     global_port::{GlobalEffect, GlobalPort, PortMode},
     inbound::{Inbound, InboundReceiver, JoinRequest, PlayerId, PlayerInbox, Sequenced},
     interaction::{self, UseItemOn},
-    inventory,
     island::{Borrow, BorrowClass, Island, IslandAccess, IslandDrive, Islands, Posted},
     island_pool::{IslandPool, MAX_ISLAND_THREADS, Wait},
     lectern, light_updates, menu, movement,
@@ -3171,11 +3169,21 @@ impl World {
 
     /// 按序号处理这一 tick 之前收到的所有消息。
     fn process_inbox(&mut self) -> ControlFlow<()> {
+        let started = Instant::now();
+        let flow = self.process_inbox_messages();
+        self.profiler()
+            .record_duration(Metric::InboxMessages, started.elapsed());
+        flow
+    }
+
+    /// [`Self::process_inbox`] 的本体。
+    fn process_inbox_messages(&mut self) -> ControlFlow<()> {
         // 先全部取出再处理：配额要处理完才归还，连接任务补不进新消息，所以这一步一定会结束。
         let (messages, disconnected) = self.collect_inbound();
 
         self.profiler()
             .record(Metric::InboundMessages, messages.len() as u64);
+        let messages = self.hand_requests_to_islands(messages);
         for Sequenced { message, .. } in messages {
             if matches!(message, Inbound::Shutdown) {
                 return self.shut_down();
@@ -4065,138 +4073,40 @@ impl World {
             }
             _ => {}
         }
+        if island_inbound::needs_master(self.region_of(island), player, &request) {
+            self.on_master_request(island, player, request);
+        } else {
+            island_inbound::on_region_request(self.region_of(island), player, request);
+        }
+    }
+
+    /// 只碰一个岛、却要主控的那几种请求：客户端设置（帽子扇出）、改模式、重生（可能换维度、
+    /// 极限模式转旁观）、地图（写全局地图表）。
+    ///
+    /// The requests that touch one island but need the master: client
+    /// settings (the hat fan-out), game mode, respawning (maybe across
+    /// dimensions, hardcore spectating) and maps (the global map store).
+    fn on_master_request(
+        &mut self,
+        island: mc_bamboo_world::director::RegionId,
+        player: PlayerId,
+        request: PlayRequest,
+    ) {
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         match request {
-            PlayRequest::AcceptTeleportation {
-                id,
-                x,
-                y,
-                z,
-                yaw,
-                pitch,
-            } => {
-                let position = Vec3::new(x, y, z);
-                movement::on_accept_teleportation(region, player, id, position, (yaw, pitch));
-            }
-            PlayRequest::MovePlayer {
-                position,
-                rotation,
-                on_ground,
-                horizontal_collision,
-            } => movement::on_move_player(
-                region,
-                player,
-                position,
-                rotation,
-                on_ground,
-                horizontal_collision,
-            ),
-            PlayRequest::ChunkBatchReceived {
-                desired_chunks_per_tick,
-            } => chunk_tracking::on_chunk_batch_received(region, player, desired_chunks_per_tick),
             PlayRequest::ClientInformation(information) => {
                 self.on_client_information(island, player, information);
             }
-            PlayRequest::ChatAck { offset } => secure_chat::on_ack(region, player, offset),
-            // 聊天命令、建议和会话更新在上面处理过了，这里只是让匹配穷尽。
-            //
-            // Chat commands, suggestions, and session updates are handled above. This arm only makes the match exhaustive.
-            PlayRequest::ChatSession(_)
-            | PlayRequest::Chat { .. }
-            | PlayRequest::SetGameRule { .. }
-            | PlayRequest::ChatCommand { .. }
-            | PlayRequest::CommandSuggestion { .. } => {}
             PlayRequest::ClientCommand { action } => {
-                if action
-                    == mc_bamboo_protocol::packet::play::ClientCommandKind::RequestGameRuleValues
-                {
-                    crate::gamerules::on_request_values(region, player);
-                } else {
-                    let respawning = action
-                        == mc_bamboo_protocol::packet::play::ClientCommandKind::PerformRespawn
-                        && region.global.hardcore
-                        && region.players.get(&player).is_some_and(|p| p.dead);
-                    chat::on_client_command(region, player, action);
-                    if respawning {
-                        self.spectate_after_hardcore_death(island, player);
-                    }
+                let respawning = action == ClientCommandKind::PerformRespawn
+                    && region.global.hardcore
+                    && region.players.get(&player).is_some_and(|p| p.dead);
+                chat::on_client_command(region, player, action);
+                if respawning {
+                    self.spectate_after_hardcore_death(island, player);
                 }
             }
             PlayRequest::ChangeGameMode { mode } => self.on_change_game_mode(island, player, mode),
-            PlayRequest::SetCommandBlock {
-                pos,
-                command,
-                mode,
-                track_output,
-                conditional,
-                automatic,
-            } => crate::command_block::on_set(
-                region,
-                player,
-                crate::command_block::CommandBlockEdit {
-                    pos,
-                    command,
-                    mode,
-                    track_output,
-                    conditional,
-                    automatic,
-                },
-            ),
-            PlayRequest::SetCommandMinecart {
-                entity_id,
-                command,
-                track_output,
-            } => crate::minecart_command::on_set(region, player, entity_id, command, track_output),
-            PlayRequest::PlayerInput { flags } => {
-                entity_sync::on_player_input(region, player, flags);
-            }
-            PlayRequest::PlayerCommand { action, data } => {
-                entity_sync::on_player_command(region, player, action, data);
-            }
-            PlayRequest::MoveVehicle {
-                position,
-                yaw,
-                pitch,
-                on_ground,
-            } => crate::riding::on_move_vehicle(region, player, position, yaw, pitch, on_ground),
-            PlayRequest::PaddleBoat { left, right } => {
-                crate::riding::set_paddle(region, player, left, right);
-            }
-            PlayRequest::PlayerAbilities { flags } => {
-                entity_sync::on_player_abilities(region, player, flags);
-            }
-            PlayRequest::Punch => entity_sync::on_punch(region, player),
-            PlayRequest::Attack { entity_id } => {
-                crate::player_hurt::on_attack(region, player, entity_id);
-            }
-            PlayRequest::Interact {
-                entity_id,
-                hand,
-                location,
-                using_secondary_action,
-            } => interaction::on_interact_entity_at(
-                region,
-                player,
-                entity_id,
-                hand,
-                using_secondary_action,
-                location,
-            ),
-            PlayRequest::SetCarriedItem { slot } => {
-                inventory::on_set_carried_item(region, player, slot);
-            }
-            PlayRequest::SetCreativeModeSlot { slot, stack } => {
-                inventory::on_set_creative_mode_slot(region, player, slot, stack);
-            }
-            PlayRequest::PickItemFromBlock { pos, include_data } => {
-                inventory::on_pick_item_from_block(region, player, pos, include_data);
-            }
-            PlayRequest::PlayerAction {
-                action,
-                pos,
-                face,
-                sequence,
-            } => interaction::on_player_action(region, player, action, pos, face, sequence),
             PlayRequest::UseItemOn {
                 hand,
                 pos,
@@ -4214,20 +4124,13 @@ impl World {
                     inside,
                     sequence,
                 };
-                let holding_filled_map = region.players.get(&player).is_some_and(|p| {
-                    p.inventory.held(hand).item == mc_bamboo_data::items::FILLED_MAP
-                });
-                if holding_filled_map {
-                    interaction::on_use_item_on_with_maps(
-                        region,
-                        Some(self.master.global.maps_mut()),
-                        player,
-                        packet,
-                    );
-                    self.publish_global();
-                } else {
-                    interaction::on_use_item_on(region, player, packet);
-                }
+                interaction::on_use_item_on_with_maps(
+                    region,
+                    Some(self.master.global.maps_mut()),
+                    player,
+                    packet,
+                );
+                self.publish_global();
             }
             PlayRequest::UseItem {
                 hand,
@@ -4235,23 +4138,15 @@ impl World {
                 yaw,
                 pitch,
             } => {
-                let holding_empty_map = region
-                    .players
-                    .get(&player)
-                    .is_some_and(|p| p.inventory.held(hand).item == mc_bamboo_data::items::MAP);
-                if holding_empty_map {
-                    interaction::on_use_item_with_maps(
-                        region,
-                        Some(self.master.global.maps_mut()),
-                        player,
-                        hand,
-                        sequence,
-                        (yaw, pitch),
-                    );
-                    self.publish_global();
-                } else {
-                    interaction::on_use_item(region, player, hand, sequence, (yaw, pitch));
-                }
+                interaction::on_use_item_with_maps(
+                    region,
+                    Some(self.master.global.maps_mut()),
+                    player,
+                    hand,
+                    sequence,
+                    (yaw, pitch),
+                );
+                self.publish_global();
             }
             PlayRequest::ContainerClick {
                 container_id,
@@ -4262,7 +4157,6 @@ impl World {
                 changed_slots,
                 carried,
             } => {
-                let is_map_menu = menu::is_map_menu_open(region, player, container_id);
                 let packet = menu::ClickPacket {
                     container_id,
                     state_id,
@@ -4272,62 +4166,15 @@ impl World {
                     changed_slots,
                     carried,
                 };
-                if is_map_menu {
-                    menu::on_click_with_maps(
-                        region,
-                        Some(self.master.global.maps_mut()),
-                        player,
-                        packet,
-                    );
-                    self.publish_global();
-                } else {
-                    menu::on_click(region, player, packet);
-                }
+                menu::on_click_with_maps(
+                    region,
+                    Some(self.master.global.maps_mut()),
+                    player,
+                    packet,
+                );
+                self.publish_global();
             }
-            PlayRequest::SelectTrade { slot } => menu::on_select_trade(region, player, slot),
-            PlayRequest::SelectBundleItem {
-                slot_id,
-                selected_item_index,
-            } => menu::on_select_bundle_item(region, player, slot_id, selected_item_index),
-            PlayRequest::SetBeacon { primary, secondary } => {
-                menu::on_set_beacon(region, player, primary, secondary);
-            }
-            PlayRequest::ContainerClose { .. } => {
-                menu::on_close_request(region, player);
-                lectern::on_player_close(region, player);
-            }
-            PlayRequest::RenameItem { name } => menu::on_rename(region, player, &name),
-            PlayRequest::ContainerButtonClick {
-                container_id,
-                button_id,
-            } => {
-                menu::on_button(region, player, container_id, button_id);
-                lectern::on_button(region, player, container_id, button_id);
-            }
-            PlayRequest::ContainerSlotStateChanged {
-                container_id,
-                slot_id,
-                new_state,
-            } => menu::on_slot_state_changed(region, player, container_id, slot_id, new_state),
-            PlayRequest::SignUpdate { pos, lines, slot } => {
-                sign::on_sign_update(region, player, pos, lines, slot);
-            }
-            PlayRequest::EditBook { slot, pages, title } => {
-                book::on_edit_book(region, player, slot, pages, title);
-            }
-            // 连接任务把这两种转过来。其余 `Other` 它自己丢掉。
-            //
-            // The connection forwards these two. It drops every other `Other` packet.
-            PlayRequest::Other(id) if id == serverbound::CLIENT_TICK_END => {
-                movement::on_client_tick_end(region, player);
-            }
-            PlayRequest::Other(id) if id == serverbound::PLAYER_LOADED => {
-                movement::on_player_loaded(region, player);
-            }
-            PlayRequest::SeenAdvancements(seen) => {
-                crate::advancements::on_seen_advancements(region, player, &seen);
-            }
-            PlayRequest::KeepAlive(_) | PlayRequest::PingRequest(_) | PlayRequest::Other(_) => {}
+            other => island_inbound::on_region_request(region, player, other),
         }
     }
 
@@ -5175,6 +5022,11 @@ fn run_detached_island(island: &mut Island) {
     // 派出去之前的那段（主控收包、交接）不算进任何阶段，交接本身另记 `island_handoff`。
     // The time before dispatch is no phase; the hand-over goes to `island_handoff`.
     island.region.profiler.restart_lap();
+    // 主控收包时交给这个岛的请求（只碰本岛的）先在这里按序号做掉（性能走查方案 17）。
+    // The island-only requests the master handed this island at inbound run
+    // here first, in order (review item 17).
+    island_inbound::run(&mut island.region);
+    island.region.profiler.lap(Phase::IslandInbox);
     crate::generation_post_process::prepare_ticking_chunks(&mut island.region);
     light_updates::run_light_updates(&mut island.region);
     island.region.profiler.lap(Phase::LightUpdates);
@@ -5425,6 +5277,10 @@ mod island_hybrid;
 #[cfg(test)]
 #[path = "world/island_hybrid_tests.rs"]
 mod island_hybrid_tests;
+mod island_inbound;
+#[cfg(test)]
+#[path = "world/island_inbound_tests.rs"]
+mod island_inbound_tests;
 #[cfg(test)]
 #[path = "world/island_partition_tests.rs"]
 mod island_partition_tests;

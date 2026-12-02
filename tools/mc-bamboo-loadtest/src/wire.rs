@@ -173,6 +173,24 @@ pub fn move_player_pos_frame(position: (f64, f64, f64), on_ground: bool) -> Vec<
     frame(&body)
 }
 
+/// `punch`：挥一下手（没有包体）。只用来加大发包量（`BOT_EXTRA_PACKETS`）。
+///
+/// `punch`: an arm swing (no body). Only used to raise the packet rate
+/// (`BOT_EXTRA_PACKETS`).
+pub fn punch_frame() -> Vec<u8> {
+    frame(&packet(play::serverbound::PUNCH))
+}
+
+/// `set_carried_item`：换选中的快捷栏格子。只用来加大发包量（`BOT_EXTRA_PACKETS`）。
+///
+/// `set_carried_item`: select a hotbar slot. Only used to raise the packet
+/// rate (`BOT_EXTRA_PACKETS`).
+pub fn set_carried_item_frame(slot: i16) -> Vec<u8> {
+    let mut body = packet(play::serverbound::SET_CARRIED_ITEM);
+    body.extend_from_slice(&slot.to_be_bytes());
+    frame(&body)
+}
+
 /// `player_abilities`：创造模式下打开飞行，跑图场景才不会被判悬空。
 pub fn player_abilities_frame(flags: u8) -> Vec<u8> {
     let mut body = packet(play::serverbound::PLAYER_ABILITIES);

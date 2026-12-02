@@ -35,6 +35,19 @@ const CLIENT_TICK: Duration = Duration::from_millis(1000 / CLIENT_TICKS_PER_SECO
 /// 一秒的统计桶。
 const SECOND: Duration = Duration::from_secs(1);
 
+/// 每个客户端 tick 在移动包之外再发几个包（挥手和换格交替），只用来加大入站的量
+/// （性能走查方案 17 的测量）。环境变量 `BOT_EXTRA_PACKETS`，缺省 0。
+///
+/// Extra packets per client tick besides the move (alternating swing and
+/// hotbar selection), only to raise the inbound rate (performance review,
+/// item 17). Environment variable `BOT_EXTRA_PACKETS`, default 0.
+fn extra_packets() -> u64 {
+    std::env::var("BOT_EXTRA_PACKETS")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// 一次假玩家运行需要的参数。
 #[derive(Debug, Clone)]
 pub struct BotConfig {
@@ -330,6 +343,7 @@ async fn play(
     let mut ping_id = -1_i64;
     let mut pending: HashMap<i64, Instant> = HashMap::new();
     let mut flying = false;
+    let extra = extra_packets();
 
     // 真实客户端画出世界之后才发 player_loaded；这里进服就发，服务端才会接受移动。
     connection.write(&wire::player_loaded_frame()).await?;
@@ -416,6 +430,19 @@ async fn play(
             let bytes = connection.write(&batch).await?;
             second.bytes_out += bytes;
             second.packets_out += 2;
+            if extra > 0 {
+                let mut burst = Vec::new();
+                for n in 0..extra {
+                    if n % 2 == 0 {
+                        burst.extend(wire::punch_frame());
+                    } else {
+                        let slot = ((ticks_sent + n) % 9) as i16;
+                        burst.extend(wire::set_carried_item_frame(slot));
+                    }
+                }
+                second.bytes_out += connection.write(&burst).await?;
+                second.packets_out += extra;
+            }
             if roam {
                 // 起飞、落地时报一次飞行状态；聊天和命令按各自的随机间隔。
                 // Report flying on take-off and landing; chat and commands
