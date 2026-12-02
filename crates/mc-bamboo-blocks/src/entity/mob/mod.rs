@@ -94,6 +94,7 @@ pub mod pillager;
 pub mod polar_bear;
 pub mod rabbit;
 pub mod raider;
+pub mod random_teleport;
 pub mod ravager;
 pub mod sheep;
 pub mod shulker;

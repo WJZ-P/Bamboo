@@ -4217,7 +4217,7 @@ fn hurt_living(
         // `checkTotemDeathProtection`：手里的不死图腾救下来时既不放死亡音也不死。
         // `checkTotemDeathProtection`: a totem in hand saves the mob, with neither the
         // death sound nor `die`.
-        if !check_totem_death_protection(me, mob, &source) {
+        if !check_totem_death_protection(me, mob, ctx, &source) {
             if full_hit {
                 let pitch = voice_pitch(me, mob);
                 let sound = voice_of(mob, Voice::Death, me.in_water);
@@ -4260,6 +4260,7 @@ fn hurt_living(
 pub(crate) fn check_totem_death_protection(
     me: &mut Entity,
     mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
     source: &DamageSource,
 ) -> bool {
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
@@ -4286,21 +4287,22 @@ pub(crate) fn check_totem_death_protection(
     let max = mob.attributes.value(attribute::MAX_HEALTH) as f32;
     mob.health = mth::clamp_f32(1.0, 0.0, max);
     for effect in &effects {
-        apply_consume_effect(me, mob, effect);
+        apply_consume_effect(me, mob, ctx, effect);
     }
     mob.events.push(MobEvent::EntityEvent { event: 35 });
     true
 }
 
-/// `ConsumeEffect.apply` 落到生物身上：图腾用到的清空效果和按概率挂效果。
+/// `ConsumeEffect.apply` 落到生物身上：清空效果、按概率挂效果和随机传送（狐狸吃紫颂果）。
 /// `ApplyStatusEffectsConsumeEffect` 不管概率多少都先取一次实体随机数。
 ///
-/// `ConsumeEffect.apply` on a mob: the effect clearing and probabilistic effects a
-/// totem uses. `ApplyStatusEffectsConsumeEffect` always draws one entity random first,
-/// whatever the probability.
-fn apply_consume_effect(
+/// `ConsumeEffect.apply` on a mob: effect clearing, probabilistic effects and the random
+/// teleport (a fox eating chorus fruit). `ApplyStatusEffectsConsumeEffect` always draws one
+/// entity random first, whatever the probability.
+pub(super) fn apply_consume_effect(
     me: &mut Entity,
     mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
     effect: &mc_bamboo_protocol::components::value::ConsumeEffect,
 ) {
     use mc_bamboo_protocol::components::value::ConsumeEffect;
@@ -4327,9 +4329,19 @@ fn apply_consume_effect(
                 add_effect(mob, added);
             }
         }
-        ConsumeEffect::RemoveEffects { .. }
-        | ConsumeEffect::PlaySound { .. }
-        | ConsumeEffect::TeleportRandomly { .. } => {}
+        ConsumeEffect::TeleportRandomly {
+            diameter,
+            directional_particles,
+        } => {
+            super::random_teleport::consume_teleport(
+                me,
+                mob,
+                ctx,
+                *diameter,
+                *directional_particles,
+            );
+        }
+        ConsumeEffect::RemoveEffects { .. } | ConsumeEffect::PlaySound { .. } => {}
     }
 }
 
