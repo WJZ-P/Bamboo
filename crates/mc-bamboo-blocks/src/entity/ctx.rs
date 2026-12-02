@@ -1526,12 +1526,15 @@ pub enum Command {
         target: EntityUid,
         ticks: i32,
     },
-    /// `EnderDragonFight.updateDragon`（血条进度），`killed` 时接着 `setDragonKilled`。
+    /// `EnderDragonFight.updateDragon`（血条进度、龙有名字时血条改名），`killed` 时接着
+    /// `setDragonKilled`。
     ///
-    /// `EnderDragonFight.updateDragon`, then `setDragonKilled` when `killed`.
+    /// `EnderDragonFight.updateDragon` (bar progress, the bar renamed after a
+    /// named dragon), then `setDragonKilled` when `killed`.
     DragonFightUpdate {
         uuid: [u8; 16],
         progress: f32,
+        name: Option<mc_bamboo_nbt::Tag>,
         killed: bool,
     },
     /// `ShulkerAttackGoal.tick`：`addFreshEntity(new ShulkerBullet(level, this, target, axis))`。
@@ -2654,12 +2657,21 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::DragonFightUpdate {
             uuid,
             progress,
+            name,
             killed,
         } => {
             if killed {
-                world.push_effect(crate::Effect::EnderDragonKilled { uuid, progress });
+                world.push_effect(crate::Effect::EnderDragonKilled {
+                    uuid,
+                    progress,
+                    name,
+                });
             } else {
-                world.push_effect(crate::Effect::EnderDragonUpdated { uuid, progress });
+                world.push_effect(crate::Effect::EnderDragonUpdated {
+                    uuid,
+                    progress,
+                    name,
+                });
             }
         }
         Command::ShootShulkerBullet(shot) => {

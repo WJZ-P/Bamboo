@@ -134,6 +134,12 @@ public final class DragonFightOracle {
             lines += crystalScene(official, out);
             lines += abortScene(official, out);
             lines += gatewayScene(official, out);
+            lines += respawnScene(official, out);
+            lines += respawnAbortScene(official, out);
+            lines += respawnResumeScene(official, out);
+            lines += respawnFinishScene(official, out);
+            lines += respawnFindPortalScene(official, out);
+            lines += respawnNewPortalScene(official, out);
             lines += decodeCases(official, out);
             out.write("{\"type\":\"end\",\"lines\":" + lines + "}\n");
             out.flush();
@@ -335,6 +341,208 @@ public final class DragonFightOracle {
         return scene.lines;
     }
 
+    // ---------------------------------------------------------------- 重生龙
+
+    /** 龙已经打死过的存档：出口门在 (0, 60, 0)，带一组折跃门。 */
+    private static final String KILLED =
+            "{needs_state_scanning:0b,dragon_killed:1b,previously_killed:1b,respawn_time:0,"
+                    + "exit_portal_location:[I;0,60,0],gateways:[4,8,15,16,23]}";
+
+    /** 出口门上面一格往 `direction` 数三格那一格的底心。 */
+    private static Vec3 respawnSpot(BlockPos exit, net.minecraft.core.Direction direction) {
+        BlockPos cell = exit.above(1).relative(direction, 3);
+        return new Vec3(cell.getX() + 0.5, cell.getY(), cell.getZ() + 0.5);
+    }
+
+    /** 场景中途放一颗水晶（`EndCrystalItem.useOn` 的那颗），返回动作串。 */
+    private static String addCrystal(Scene scene, UUID uuid, Vec3 at) {
+        EndCrystal crystal = new EndCrystal(scene.level, at.x, at.y, at.z);
+        crystal.setUUID(uuid);
+        crystal.setShowBottom(false);
+        scene.level.tracked.add(crystal);
+        scene.crystals.add(crystal);
+        return "add_crystal:" + uuid + ":" + at.x + ":" + at.y + ":" + at.z;
+    }
+
+    /** 打掉一颗水晶（`EndCrystal.onDestroyedBy`），返回动作串。 */
+    private static String destroyCrystal(Scene scene, EndCrystal crystal) {
+        scene.level.tracked.remove(crystal);
+        crystal.discard();
+        scene.fight.onCrystalDestroyed(crystal, scene.level.damageSources().generic());
+        return "crystal_destroyed:" + crystal.getUUID();
+    }
+
+    /**
+     * 完整的重生：先放三边（`tryRespawn` 不动），再放第四边和北边多一颗（重生水晶五颗）；第 2 根柱子
+     * 顶上留着一颗老水晶。一直跑到新龙出来以后十几刻。
+     */
+    private static int respawnScene(Official official, Writer out) throws Exception {
+        Scene scene = Scene.start(official, "respawn", 21L, 31L, KILLED);
+        ground(scene.level);
+        scene.placePodium(new BlockPos(0, 60, 0), true);
+        EndSpikeFeature.EndSpike old = EndSpikeFeature.getSpikesForLevel(scene.level).get(1);
+        scene.crystal(new UUID(0x0DL, 0x01L),
+                new Vec3(old.getCenterX() + 0.5, old.getHeight() + 1, old.getCenterZ() + 0.5), false, null);
+        scene.describe(out);
+        scene.player(1, 0.0, 61.0, 20.0);
+        BlockPos exit = new BlockPos(0, 60, 0);
+        for (int tick = 0; tick < 625; tick++) {
+            String action = null;
+            if (tick == 2) {
+                action = addCrystal(scene, new UUID(0x10L, 1L), respawnSpot(exit, net.minecraft.core.Direction.NORTH))
+                        + ";" + addCrystal(scene, new UUID(0x10L, 2L), respawnSpot(exit, net.minecraft.core.Direction.EAST))
+                        + ";" + addCrystal(scene, new UUID(0x10L, 3L), respawnSpot(exit, net.minecraft.core.Direction.SOUTH))
+                        + ";try_respawn";
+                scene.fight.tryRespawn();
+            }
+            if (tick == 4) {
+                action = addCrystal(scene, new UUID(0x10L, 4L), respawnSpot(exit, net.minecraft.core.Direction.WEST))
+                        + ";" + addCrystal(scene, new UUID(0x10L, 5L), new Vec3(1.25, 61.0, -2.5))
+                        + ";try_respawn";
+                scene.fight.tryRespawn();
+            }
+            scene.tick(out, action);
+        }
+        scene.save(out);
+        return scene.lines;
+    }
+
+    /** 重生进行到第 4 根柱子时打掉一颗重生水晶：中止，柱顶水晶去掉无敌、出口门重新激活。 */
+    private static int respawnAbortScene(Official official, Writer out) throws Exception {
+        Scene scene = Scene.start(official, "respawn_abort", 22L, 32L, KILLED);
+        ground(scene.level);
+        scene.placePodium(new BlockPos(0, 60, 0), true);
+        scene.describe(out);
+        scene.player(1, 0.0, 61.0, 20.0);
+        BlockPos exit = new BlockPos(0, 60, 0);
+        EndCrystal victim = null;
+        for (int tick = 0; tick < 240; tick++) {
+            String action = null;
+            if (tick == 1) {
+                StringBuilder all = new StringBuilder();
+                long n = 1;
+                for (net.minecraft.core.Direction direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                    all.append(addCrystal(scene, new UUID(0x20L, n++), respawnSpot(exit, direction))).append(';');
+                }
+                all.append("try_respawn");
+                action = all.toString();
+                scene.fight.tryRespawn();
+                victim = scene.crystals.get(2);
+            }
+            if (tick == 230) {
+                action = destroyCrystal(scene, victim);
+            }
+            scene.tick(out, action);
+        }
+        scene.save(out);
+        return scene.lines;
+    }
+
+    /** 读档续上：存档停在第一根柱子的最后一刻之前，两颗重生水晶还在（一颗已经没了）。 */
+    private static int respawnResumeScene(Official official, Writer out) throws Exception {
+        String saved = "{needs_state_scanning:0b,dragon_killed:1b,previously_killed:1b,"
+                + "respawn_stage:\"summoning_pillars\",respawn_time:37,exit_portal_location:[I;0,60,0],"
+                + "respawn_crystals:[[I;0,48,0,1],[I;0,48,0,2],[I;0,48,0,3]],gateways:[2,7]}";
+        Scene scene = Scene.start(official, "respawn_resume", 23L, 33L, saved);
+        ground(scene.level);
+        scene.placePodium(new BlockPos(0, 60, 0), false);
+        BlockPos exit = new BlockPos(0, 60, 0);
+        scene.crystal(new UUID(0x30L, 1L), respawnSpot(exit, net.minecraft.core.Direction.NORTH), false,
+                new BlockPos(0, 128, 0));
+        scene.crystal(new UUID(0x30L, 3L), respawnSpot(exit, net.minecraft.core.Direction.SOUTH), false,
+                new BlockPos(0, 128, 0));
+        scene.describe(out);
+        scene.player(1, 0.0, 61.0, 20.0);
+        for (int tick = 0; tick < 6; tick++) {
+            scene.tick(out, null);
+        }
+        scene.save(out);
+        return scene.lines;
+    }
+
+    /** 读档续上收尾：`summoning_dragon` 第 97 刻，四颗重生水晶都在；第 4 刻生成新龙。 */
+    private static int respawnFinishScene(Official official, Writer out) throws Exception {
+        String saved = "{needs_state_scanning:0b,dragon_killed:1b,previously_killed:1b,"
+                + "respawn_stage:\"summoning_dragon\",respawn_time:97,exit_portal_location:[I;0,60,0],"
+                + "respawn_crystals:[[I;0,64,0,1],[I;0,64,0,2],[I;0,64,0,3],[I;0,64,0,4]],gateways:[2,7]}";
+        Scene scene = Scene.start(official, "respawn_finish", 24L, 34L, saved);
+        ground(scene.level);
+        scene.placePodium(new BlockPos(0, 60, 0), false);
+        BlockPos exit = new BlockPos(0, 60, 0);
+        long n = 1;
+        for (net.minecraft.core.Direction direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            scene.crystal(new UUID(0x40L, n++), respawnSpot(exit, direction), false, new BlockPos(0, 128, 0));
+        }
+        List<EndSpikeFeature.EndSpike> spikes = EndSpikeFeature.getSpikesForLevel(scene.level);
+        for (int i = 0; i < 2; i++) {
+            EndSpikeFeature.EndSpike spike = spikes.get(i);
+            scene.crystal(new UUID(0x41L, i),
+                    new Vec3(spike.getCenterX() + 0.5, spike.getHeight() + 1, spike.getCenterZ() + 0.5),
+                    true, new BlockPos(0, 128, 0));
+        }
+        scene.describe(out);
+        scene.player(1, 0.0, 61.0, 20.0);
+        scene.player(2, 0.0, 61.0, -30.0);
+        for (int tick = 0; tick < 25; tick++) {
+            scene.tick(out, null);
+        }
+        scene.save(out);
+        return scene.lines;
+    }
+
+    /** 存档里没有出口门的位置：`tryRespawn` 先找到地上那个激活的门，再看四边。 */
+    private static int respawnFindPortalScene(Official official, Writer out) throws Exception {
+        String saved = "{needs_state_scanning:0b,dragon_killed:1b,previously_killed:1b,respawn_time:0}";
+        Scene scene = Scene.start(official, "respawn_find_portal", 25L, 35L, saved);
+        ground(scene.level);
+        scene.placePodium(new BlockPos(2, 60, -1), true);
+        scene.describe(out);
+        scene.player(1, 0.0, 61.0, 20.0);
+        BlockPos exit = new BlockPos(2, 60, -1);
+        for (int tick = 0; tick < 8; tick++) {
+            String action = null;
+            if (tick == 1) {
+                StringBuilder all = new StringBuilder();
+                long n = 1;
+                for (net.minecraft.core.Direction direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                    all.append(addCrystal(scene, new UUID(0x50L, n++), respawnSpot(exit, direction))).append(';');
+                }
+                all.append("try_respawn");
+                action = all.toString();
+                scene.fight.tryRespawn();
+            }
+            scene.tick(out, action);
+        }
+        scene.save(out);
+        return scene.lines;
+    }
+
+    /** 存档里没有出口门，地上也没有：`tryRespawn` 先放一个激活的门，水晶已经摆在它四边。 */
+    private static int respawnNewPortalScene(Official official, Writer out) throws Exception {
+        String saved = "{needs_state_scanning:0b,dragon_killed:1b,previously_killed:1b,respawn_time:0}";
+        Scene scene = Scene.start(official, "respawn_new_portal", 26L, 36L, saved);
+        ground(scene.level);
+        scene.describe(out);
+        scene.player(1, 0.0, 61.0, 20.0);
+        BlockPos exit = new BlockPos(0, 59, 0);
+        for (int tick = 0; tick < 8; tick++) {
+            String action = null;
+            if (tick == 1) {
+                StringBuilder all = new StringBuilder();
+                long n = 1;
+                for (net.minecraft.core.Direction direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                    all.append(addCrystal(scene, new UUID(0x60L, n++), respawnSpot(exit, direction))).append(';');
+                }
+                all.append("try_respawn");
+                action = all.toString();
+                scene.fight.tryRespawn();
+            }
+            scene.tick(out, action);
+        }
+        scene.save(out);
+        return scene.lines;
+    }
+
     // ---------------------------------------------------------------- codec
 
     private static int decodeCases(Official official, Writer out) throws Exception {
@@ -513,13 +721,17 @@ public final class DragonFightOracle {
             lines++;
         }
 
+        /** 场景放的水晶、再是龙战重放柱子时造的：(无敌, 光束, 还在)。 */
         JsonArray crystalStates() {
             JsonArray states = new JsonArray();
-            for (EndCrystal crystal : crystals) {
+            List<EndCrystal> all = new ArrayList<>(crystals);
+            all.addAll(level.spawnedCrystals);
+            for (EndCrystal crystal : all) {
                 JsonArray entry = new JsonArray();
                 entry.add(crystal.isPermanentlyInvulnerable());
                 BlockPos beam = crystal.getBeamTarget();
                 entry.add(beam == null ? null : arr(beam.getX(), beam.getY(), beam.getZ()));
+                entry.add(!crystal.isRemoved());
                 states.add(entry);
             }
             return states;
@@ -675,6 +887,12 @@ public final class DragonFightOracle {
             return (RegistryAccess.Frozen) managers.fullRegistries().lookup();
         }
 
+        /** 重生出的龙给血条上的玩家触发 `SUMMONED_ENTITY`，建战利品上下文要问它。 */
+        @Override
+        public net.minecraft.server.ReloadableServerRegistries.Holder reloadableRegistries() {
+            return managers.fullRegistries();
+        }
+
         @Override
         public GameRules getGameRules() {
             return rules;
@@ -770,12 +988,43 @@ public final class DragonFightOracle {
             connection.level = level;
             connection.player = player;
             put(player, ServerPlayer.class, "connection", connection);
+            TriggerRecorder advancements = allocate(TriggerRecorder.class);
+            advancements.level = level;
+            advancements.id = id;
+            player.advancements = advancements;
             return player;
         }
+
+        TriggerRecorder advancements;
 
         @Override
         public boolean isAlive() {
             return alive;
+        }
+
+        @Override
+        public net.minecraft.server.PlayerAdvancements getAdvancements() {
+            return advancements;
+        }
+    }
+
+    /** 记下触发了 `SUMMONED_ENTITY` 的玩家（重生出的龙），别的触发器不管。 */
+    private static final class TriggerRecorder extends net.minecraft.server.PlayerAdvancements {
+        FakeLevel level;
+        int id;
+
+        private TriggerRecorder() {
+            super(null, null, null, null, null);
+        }
+
+        @Override
+        public <T extends net.minecraft.advancements.CriterionTriggerInstance>
+                Map<net.minecraft.server.PlayerAdvancements.TriggerInstanceKey, T> getTriggerMapForType(
+                        net.minecraft.advancements.triggers.CriterionTrigger<T> type) {
+            if (type == net.minecraft.advancements.triggers.CriteriaTriggers.SUMMONED_ENTITY) {
+                level.summoned.add(id);
+            }
+            return null;
         }
     }
 
@@ -824,6 +1073,10 @@ public final class DragonFightOracle {
         JsonArray packets;
         JsonArray createdNow;
         JsonArray discarded;
+        JsonArray explosions;
+        JsonArray spawnedNow;
+        JsonArray summoned;
+        List<EndCrystal> spawnedCrystals;
 
         private FakeLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
@@ -840,6 +1093,7 @@ public final class DragonFightOracle {
             level.playerIds = new IdentityHashMap<>();
             level.created = new ArrayList<>();
             level.chunks = new HashMap<>();
+            level.spawnedCrystals = new ArrayList<>();
             level.nextId = 100;
             level.clearRecords();
             FakeChunkCache cache = allocate(FakeChunkCache.class);
@@ -878,6 +1132,9 @@ public final class DragonFightOracle {
             packets = new JsonArray();
             createdNow = new JsonArray();
             discarded = new JsonArray();
+            explosions = new JsonArray();
+            spawnedNow = new JsonArray();
+            summoned = new JsonArray();
         }
 
         JsonObject records() {
@@ -889,6 +1146,9 @@ public final class DragonFightOracle {
             records.add("packets", packets);
             records.add("created", createdNow);
             records.add("discarded", discarded);
+            records.add("explosions", explosions);
+            records.add("spawned", spawnedNow);
+            records.add("summoned", summoned);
             return records;
         }
 
@@ -1038,7 +1298,35 @@ public final class DragonFightOracle {
                 created.add(dragon);
                 createdNow.add(arr(dragon.getX(), dragon.getY(), dragon.getZ(), (double) dragon.getYRot()));
             }
+            if (entity instanceof EndCrystal crystal) {
+                // 重放柱子造的柱顶水晶：朝向取自一次性的随机源，不比。
+                spawnedCrystals.add(crystal);
+                BlockPos beam = crystal.getBeamTarget();
+                JsonArray entry = arr(crystal.getX(), crystal.getY(), crystal.getZ(),
+                        crystal.isPermanentlyInvulnerable());
+                entry.add(beam == null ? null : arr(beam.getX(), beam.getY(), beam.getZ()));
+                spawnedNow.add(entry);
+            }
             return true;
+        }
+
+        /** 只记下来：(来源水晶的 UUID 或 null, 中心, 强度, 带火, 交互)。 */
+        @Override
+        public void explode(Entity source, net.minecraft.world.damagesource.DamageSource damage,
+                net.minecraft.world.level.ExplosionDamageCalculator calculator, double x, double y, double z,
+                float radius, boolean fire, Level.ExplosionInteraction interaction,
+                net.minecraft.core.particles.ParticleOptions small, net.minecraft.core.particles.ParticleOptions large,
+                net.minecraft.util.random.WeightedList<net.minecraft.core.particles.ExplosionParticleInfo> particles,
+                Holder<net.minecraft.sounds.SoundEvent> sound) {
+            JsonArray entry = new JsonArray();
+            entry.add(source == null ? null : source.getUUID().toString());
+            entry.add(x);
+            entry.add(y);
+            entry.add(z);
+            entry.add((double) radius);
+            entry.add(fire);
+            entry.add(interaction.name());
+            explosions.add(entry);
         }
 
         @Override

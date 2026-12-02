@@ -205,7 +205,8 @@ fn kill_removes_and_reports_to_the_fight() {
         reports,
         vec![Effect::EnderDragonKilled {
             uuid,
-            progress: 1.0
+            progress: 1.0,
+            name: None,
         }]
     );
 }
@@ -244,4 +245,34 @@ fn the_fight_spawns_a_holding_dragon() {
         unreachable!();
     };
     assert_eq!(mob.dragon_phase, HOLDING_PATTERN);
+}
+
+/// 坐着的龙被箭打中：`AbstractDragonSittingPhase.onHurt` 把箭点着一秒、伤害归零，箭弹开时
+/// 带着火（箭正在 tick、不在实体表里，点火由箭自己在 `hurt` 之后落地）。
+#[test]
+fn a_sitting_dragon_sets_the_arrow_on_fire() {
+    let mut level = end_level();
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let mut dragon = dragon_at(Vec3::new(0.5, 70.0, 0.5));
+    dragon.with_mob(|_, mob| phases::set_phase_quiet(&mut mob.dragon, phases::SITTING_SCANNING));
+    let uid = world.spawn_entity(dragon);
+    world.tick_entities();
+    let mut arrow = Entity::arrow(Vec3::new(8.5, 71.5, 0.5));
+    arrow.delta = Vec3::new(-3.0, 0.0, 0.0);
+    let arrow = world.spawn_entity(arrow);
+    let mut burning = false;
+    for _ in 0..4 {
+        world.tick_entities();
+        let Some(entity) = world.entity(arrow) else {
+            break;
+        };
+        if entity.delta.x > 0.0 {
+            burning = entity.remaining_fire_ticks > 0;
+            break;
+        }
+    }
+    assert!(burning, "箭弹开时着火");
+    let dragon = world.entity(uid).expect("龙还在");
+    assert_eq!(mob_of(&dragon).health, 200.0, "坐着时箭不伤龙");
 }

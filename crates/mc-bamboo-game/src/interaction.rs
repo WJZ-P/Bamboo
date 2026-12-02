@@ -694,12 +694,21 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     },
                 );
             }
-            Effect::EnderDragonKilled { uuid, progress } => {
-                crate::dragon_fight::dragon_killed(region, uuid, progress);
+            Effect::EnderDragonKilled {
+                uuid,
+                progress,
+                ref name,
+            } => {
+                crate::dragon_fight::dragon_killed(region, uuid, progress, name.as_ref());
             }
-            Effect::EnderDragonUpdated { uuid, progress } => {
-                crate::dragon_fight::dragon_updated(region, uuid, progress);
+            Effect::EnderDragonUpdated {
+                uuid,
+                progress,
+                ref name,
+            } => {
+                crate::dragon_fight::dragon_updated(region, uuid, progress, name.as_ref());
             }
+            Effect::DragonRespawnTry => crate::dragon_fight::try_respawn(region),
             Effect::EntityEvent { entity, event } => {
                 let packet = mc_bamboo_protocol::packet::play::EntityEvent {
                     entity_id: entity,
