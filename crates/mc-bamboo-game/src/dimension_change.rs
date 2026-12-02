@@ -83,6 +83,8 @@ pub(crate) enum TransitBreak {
     EndLandsEntitiesLow,
     /// 出末地不看玩家自己的重生点，一律去世界出生点。
     EndReturnIgnoresSpawnPoint,
+    /// 片尾中的玩家收不到全服广播（老行为）。
+    CreditsDropBroadcasts,
 }
 
 #[cfg(test)]
@@ -493,7 +495,6 @@ pub(crate) fn arrive_entities_through_portal(
         region.entities.with_mut(uid, |entity| {
             entity.position = position;
             entity.old_position = position;
-            entity.on_ground = false;
             if index != 0 {
                 return;
             }
@@ -511,6 +512,11 @@ pub(crate) fn arrive_entities_through_portal(
                 mob.x_rot = pitch;
                 mob.y_rot_o = yaw;
                 mob.x_rot_o = pitch;
+                if turn_yaw != 0.0 {
+                    mob.y_head_rot_o = yaw;
+                    mob.y_body_rot += turn_yaw;
+                    mob.y_body_rot_o = mob.y_body_rot;
+                }
             }
         });
     }

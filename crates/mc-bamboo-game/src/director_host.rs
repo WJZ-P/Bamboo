@@ -810,6 +810,24 @@ impl DirectorHost {
             .to_vec()
     }
 
+    /// 传送门索引版本号（供链接缓存判失效）。
+    ///
+    /// Version of the unloaded portal index (for portal link cache invalidation).
+    pub(crate) fn portal_index_version(&self) -> u64 {
+        self.assert_real_host();
+        self.portal_index.version()
+    }
+
+    /// 测试用：查看已记在内存里的传送门列表（不触发读盘）。
+    #[cfg(test)]
+    pub(crate) fn indexed_portals_for_test(
+        &self,
+        chunk: ChunkPos,
+    ) -> Option<&[mc_bamboo_core::BlockPos]> {
+        self.assert_real_host();
+        self.portal_index.recorded(chunk)
+    }
+
     /// 测试用：当成区块 `chunk` 卸载时存下了这一列 POI。
     #[cfg(test)]
     pub(crate) fn record_unloaded_poi_for_test(
@@ -2356,6 +2374,7 @@ impl DirectorHost {
             revision,
             result,
             entities_only,
+            portals,
         } in encoded
         {
             if entities_only {
@@ -2394,6 +2413,14 @@ impl DirectorHost {
             };
             match result {
                 Ok(packed) => {
+                    // 定期快照排队写盘的同时记进传送门索引：之后即使不再变脏就直接卸载，
+                    // 索引里也是这份最新数据，不会在在途写落盘前去读旧盘。
+                    // Record the snapshot's portals as soon as it is queued so
+                    // an unload without further edits never misses the index
+                    // or reads stale disk before the write lands.
+                    if let Some(portals) = portals {
+                        self.portal_index.record_positions(pos, portals);
+                    }
                     // 和卸载写共用同一个单调递增的 seq，IO 线程据此丢旧快照。
                     // Share one monotonic seq source with unload saves.
                     let seq = self.director.allocate_save_seq();
@@ -2782,9 +2809,25 @@ impl DirectorHost {
                     ),
                     _ => {}
                 }
+                // 卸载回执被接纳时立刻记下这一列的传送门，不等异步存盘编码回来，
+                // 也覆盖无盘模式和未改动原样区块的卸载。
+                // Record a returned column's portals as soon as the Director
+                // accepts the return, closing the async-save / no-IO / pristine
+                // unload window.
+                let returned_portals = match &event {
+                    Event::Returned {
+                        pos,
+                        column: Some(column),
+                        ..
+                    } if self.director.owner_at(*pos) == Some(Owner::Reclaiming) => {
+                        Some((*pos, crate::portal_index::portals_in(column.poi())))
+                    }
+                    _ => None,
+                };
                 // 岛没了（`Lost`）同样改 owner：处理完按每个位置的真实归属告诉分区器。
                 // A lost island changes owners too: tell the partitioner each
                 // position's real owner afterwards.
+                let lost_any = matches!(&event, Event::Lost { positions } if !positions.is_empty());
                 let lost = match &event {
                     Event::Lost { positions } if islands_on => positions.clone(),
                     _ => Vec::new(),
@@ -2794,6 +2837,14 @@ impl DirectorHost {
                 self.director
                     .handle_effects(event, |out| std::mem::swap(&mut effects, out));
                 self.profiler.end_sub();
+                if let Some((pos, portals)) = returned_portals
+                    && self.director.owner_at(pos) != Some(Owner::Reclaiming)
+                {
+                    self.portal_index.record_positions(pos, portals);
+                }
+                if lost_any {
+                    self.portal_index.bump_version();
+                }
                 // 分区器 / `island_deltas` 只归世界线程；Director 线程窗口里不碰，
                 // 归属和等级变化由外发簿重放时按原顺序补做。
                 // The partitioner / `island_deltas` belong to the world thread
