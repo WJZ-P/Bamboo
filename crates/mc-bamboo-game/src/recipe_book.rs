@@ -1,33 +1,108 @@
-//! 玩家的配方书：官方 `ServerRecipeBook` 的已知配方和待高亮配方，存进玩家存档的 `recipeBook`。
+//! 玩家的配方书：官方 `ServerRecipeBook` 的已知配方、待高亮配方和四种配方书的开关，存进玩家
+//! 存档的 `recipeBook`，并照官方发给客户端。
 //!
-//! `/recipe`、进度奖励（`AdvancementRewards.grant` → `awardRecipesByKey`）往里加，实体谓词的
-//! `recipes` 从这里读。解锁新配方时照官方触发 `recipe_unlocked`。配方书的网络包
-//! （`recipe_book_add` / `recipe_book_remove` / `recipe_book_settings`）还没做：客户端的配方书
-//! 界面不会跟着变，见 README。
+//! - 进服和 `/reload` 之后：`recipe_book_settings`，再一个 `replace` 的 `recipe_book_add`
+//!   （官方 `sendInitialRecipeBook`）。
+//! - `/recipe`、进度奖励（`AdvancementRewards.grant` → `awardRecipesByKey`）、合成和熔炉取出
+//!   往里加，解锁新配方时照官方触发 `recipe_unlocked` 并发 `recipe_book_add`；`/recipe take`
+//!   删掉并发 `recipe_book_remove`。
+//! - 客户端的 `recipe_book_change_settings` 改开关，`recipe_book_seen_recipe` 取消高亮。
+//!
+//! 已知和高亮是按配方表下标的位集。官方两份都是身份哈希集合，初始配方书的条目顺序每次启动都不
+//! 一样；这里按显示 ID 升序发，客户端照样一条条收下。
 //!
 //! The player's recipe book: the known and highlighted recipes of official
-//! `ServerRecipeBook`, saved as `recipeBook` in the player data. `/recipe` and advancement
-//! rewards (`AdvancementRewards.grant` → `awardRecipesByKey`) add to it, and the `recipes`
-//! entity predicate reads it. Unlocking a recipe fires `recipe_unlocked` as vanilla does.
-//! The recipe book packets (`recipe_book_add` / `recipe_book_remove` /
-//! `recipe_book_settings`) are not implemented yet, so the client's recipe book screen does
-//! not follow; see the README.
+//! `ServerRecipeBook` plus the four book types' flags, saved as `recipeBook` in the player
+//! data and sent to the client as vanilla does. Known and highlighted recipes are bit sets
+//! over the recipe table. Vanilla keeps identity hash sets, so its initial book lists
+//! entries in a different order every launch; Bamboo sends them by ascending display id.
 
-use std::collections::BTreeSet;
-
-use mc_bamboo_data::{Recipe, RecipeKind, recipes::RECIPES};
+use mc_bamboo_data::Recipe;
 use mc_bamboo_nbt::Tag;
+use mc_bamboo_protocol::packet::play::{
+    RECIPE_FLAG_HIGHLIGHT, RECIPE_FLAG_NOTIFICATION, RecipeBookAdd, RecipeBookEntry,
+    RecipeBookRemove, RecipeBookSettings, RecipeBookSettingsPacket, RecipeBookType, UpdateRecipes,
+};
+use mc_bamboo_recipes::{RecipeDisplays, RecipeManager};
 
-use crate::{inbound::PlayerId, region::Region};
+use crate::{inbound::PlayerId, links::Links, region::Region};
 
-/// 一名玩家的配方书。`settings` 是 `RecipeBookSettings` 的那几个开关，原样带着。
+/// `RecipeBookSettings.MAP_CODEC` 的字段名，按 [`RecipeBookType`] 的序号：打开、过滤。
 ///
-/// One player's recipe book. `settings` are the `RecipeBookSettings` flags, carried as is.
+/// The field names of `RecipeBookSettings.MAP_CODEC` by [`RecipeBookType`] ordinal: open,
+/// filtering.
+const SETTING_KEYS: [(&str, &str); 4] = [
+    ("isGuiOpen", "isFilteringCraftable"),
+    ("isFurnaceGuiOpen", "isFurnaceFilteringCraftable"),
+    (
+        "isBlastingFurnaceGuiOpen",
+        "isBlastingFurnaceFilteringCraftable",
+    ),
+    ("isSmokerGuiOpen", "isSmokerFilteringCraftable"),
+];
+
+/// 配方表下标的位集。
+///
+/// A bit set over recipe table indices.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RecipeSet {
+    words: Vec<u64>,
+}
+
+impl RecipeSet {
+    pub(crate) fn contains(&self, index: usize) -> bool {
+        self.words
+            .get(index / 64)
+            .is_some_and(|word| word & (1 << (index % 64)) != 0)
+    }
+
+    /// 放进去；原来没有时返回真。
+    ///
+    /// Insert; true when it was not there before.
+    fn insert(&mut self, index: usize) -> bool {
+        let word = index / 64;
+        if self.words.len() <= word {
+            self.words.resize(word + 1, 0);
+        }
+        let bit = 1 << (index % 64);
+        let fresh = self.words[word] & bit == 0;
+        self.words[word] |= bit;
+        fresh
+    }
+
+    /// 拿掉；原来有时返回真。
+    ///
+    /// Remove; true when it was there.
+    fn remove(&mut self, index: usize) -> bool {
+        let Some(word) = self.words.get_mut(index / 64) else {
+            return false;
+        };
+        let bit = 1 << (index % 64);
+        let present = *word & bit != 0;
+        *word &= !bit;
+        present
+    }
+
+    /// 从小到大。
+    ///
+    /// In ascending order.
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.words.iter().enumerate().flat_map(|(word, &bits)| {
+            (0..64)
+                .filter(move |bit| bits & (1 << bit) != 0)
+                .map(move |bit| word * 64 + bit)
+        })
+    }
+}
+
+/// 一名玩家的配方书。
+///
+/// One player's recipe book.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RecipeBook {
-    known: BTreeSet<String>,
-    highlight: BTreeSet<String>,
-    settings: Vec<(String, Tag)>,
+    known: RecipeSet,
+    highlight: RecipeSet,
+    pub(crate) settings: RecipeBookSettings,
 }
 
 /// 官方 `Recipe.isSpecial()`：动态合成（烟花、旗帜复制、修复……）和酿造不进配方书。
@@ -35,7 +110,7 @@ pub(crate) struct RecipeBook {
 /// Official `Recipe.isSpecial()`: dynamic crafting (fireworks, banner copying, repair, ...)
 /// and brewing never enter the recipe book.
 pub(crate) fn is_special(recipe: &Recipe) -> bool {
-    !recipe.kind.is_learnable()
+    mc_bamboo_recipes::is_special(recipe)
 }
 
 /// 官方 `RecipeManager.listDisplaysForRecipe` 给这个配方的显示条目数：特殊配方没有，
@@ -44,32 +119,30 @@ pub(crate) fn is_special(recipe: &Recipe) -> bool {
 /// How many display entries official `RecipeManager.listDisplaysForRecipe` gives this
 /// recipe: none for special recipes, one per material count for `TransmuteRecipe`, one
 /// otherwise.
+#[cfg(test)]
 pub(crate) fn display_count(recipe: &Recipe) -> i32 {
-    if is_special(recipe) {
-        return 0;
-    }
-    match recipe.kind {
-        RecipeKind::Transmute {
-            min_material,
-            max_material,
-            ..
-        } => (max_material - min_material + 1).max(0),
-        _ => 1,
-    }
+    mc_bamboo_recipes::display_count(recipe) as i32
 }
 
 /// 按 ID 找配方（官方 `RecipeManager.byKey`）。
 ///
 /// Find a recipe by id (official `RecipeManager.byKey`).
 pub(crate) fn recipe(id: &str) -> Option<&'static Recipe> {
-    RECIPES.iter().find(|recipe| recipe.id == id)
+    RecipeManager::global().recipe(id)
 }
 
 /// 官方 `RecipeManager.getLearnableRecipes()`：全部非特殊配方。
 ///
 /// Official `RecipeManager.getLearnableRecipes()`: every non-special recipe.
 pub(crate) fn learnable() -> impl Iterator<Item = &'static Recipe> {
-    RECIPES.iter().filter(|recipe| !is_special(recipe))
+    RecipeManager::global()
+        .all()
+        .iter()
+        .filter(|recipe| !is_special(recipe))
+}
+
+fn index_of(recipe: &Recipe) -> Option<usize> {
+    RecipeManager::global().index_of(recipe)
 }
 
 impl RecipeBook {
@@ -77,92 +150,278 @@ impl RecipeBook {
     ///
     /// Official `ServerRecipeBook.contains`.
     pub(crate) fn contains(&self, id: &str) -> bool {
-        self.known.contains(id)
+        RecipeManager::global()
+            .index(id)
+            .is_some_and(|index| self.known.contains(index))
     }
 
-    /// 读 `recipeBook`：官方 `loadUntrusted` 只留配方表里还有的 ID。
+    /// 官方 `RecipeBook.setBookSetting`。
     ///
-    /// Read `recipeBook`: official `loadUntrusted` keeps only ids still in the recipe table.
+    /// Official `RecipeBook.setBookSetting`.
+    pub(crate) fn set_book_setting(&mut self, book: RecipeBookType, open: bool, filtering: bool) {
+        self.settings.open[book as usize] = open;
+        self.settings.filtering[book as usize] = filtering;
+    }
+
+    /// 读 `recipeBook`，照官方 `Packed.CODEC` 和 `loadUntrusted`：两份列表必须在、元素必须是
+    /// 合法的 ID，开关是数字（缺省假）；任何一项读不出来整本配方书作废（官方 `input.read`
+    /// 返回空）。配方表里没有的 ID 跳过。
+    ///
+    /// Read `recipeBook` as official `Packed.CODEC` plus `loadUntrusted` do: both lists are
+    /// required with valid ids, the flags are numbers (default false); any field that fails
+    /// to decode drops the whole book (official `input.read` yields nothing). Ids missing
+    /// from the recipe table are skipped.
     pub(crate) fn from_tag(tag: Option<&Tag>) -> Self {
-        let mut book = Self::default();
+        Self::decode(tag).unwrap_or_default()
+    }
+
+    fn decode(tag: Option<&Tag>) -> Option<Self> {
         let Some(Tag::Compound(entries)) = tag else {
-            return book;
+            return None;
         };
-        let ids = |value: &Tag| -> Vec<String> {
-            match value {
-                Tag::List(items) => items
-                    .iter()
-                    .filter_map(|item| match item {
-                        Tag::String(id) if recipe(id).is_some() => Some(id.clone()),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => Vec::new(),
+        let field = |name: &str| {
+            entries
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value)
+        };
+        let manager = RecipeManager::global();
+        let ids = |value: Option<&Tag>| -> Option<RecipeSet> {
+            let Some(Tag::List(items)) = value else {
+                return None;
+            };
+            let mut set = RecipeSet::default();
+            for item in items {
+                let Tag::String(raw) = item else {
+                    return None;
+                };
+                let id = mc_bamboo_protocol::components::cursor::parse_identifier(raw).ok()?;
+                if let Some(index) = manager.index(&id) {
+                    set.insert(index);
+                }
             }
+            Some(set)
         };
-        for (key, value) in entries {
-            match key.as_str() {
-                "recipes" => book.known.extend(ids(value)),
-                "toBeDisplayed" => book.highlight.extend(ids(value)),
-                _ => book.settings.push((key.clone(), value.clone())),
+        let mut settings = RecipeBookSettings::default();
+        for (book, (open, filtering)) in SETTING_KEYS.iter().enumerate() {
+            settings.open[book] = flag(field(open))?;
+            settings.filtering[book] = flag(field(filtering))?;
+        }
+        Some(Self {
+            known: ids(field("recipes"))?,
+            highlight: ids(field("toBeDisplayed"))?,
+            settings,
+        })
+    }
+
+    /// 官方 `ServerRecipeBook.pack()` 经 `Packed.CODEC` 写出的 `recipeBook`：先是开着的开关
+    /// （`optionalFieldOf(..., false)` 不写假），再是两份列表。
+    ///
+    /// The `recipeBook` official `ServerRecipeBook.pack()` writes through `Packed.CODEC`:
+    /// the flags that are on first (`optionalFieldOf(..., false)` omits false), then the
+    /// two lists.
+    pub(crate) fn to_tag(&self) -> Tag {
+        let recipes = RecipeManager::global().all();
+        let list = |set: &RecipeSet| {
+            Tag::List(
+                set.iter()
+                    .filter_map(|index| recipes.get(index))
+                    .map(|recipe| Tag::String(recipe.id.to_owned()))
+                    .collect(),
+            )
+        };
+        let mut entries = Vec::new();
+        for (book, (open, filtering)) in SETTING_KEYS.iter().enumerate() {
+            if self.settings.open[book] {
+                entries.push(((*open).to_owned(), Tag::Byte(1)));
+            }
+            if self.settings.filtering[book] {
+                entries.push(((*filtering).to_owned(), Tag::Byte(1)));
             }
         }
-        book
-    }
-
-    /// 官方 `ServerRecipeBook.pack()` 经 `Packed.CODEC` 写出的 `recipeBook`：两份列表加上
-    /// 读进来的开关。
-    ///
-    /// The `recipeBook` official `ServerRecipeBook.pack()` writes through `Packed.CODEC`: the
-    /// two lists plus the flags read in.
-    pub(crate) fn to_tag(&self) -> Tag {
-        let list =
-            |set: &BTreeSet<String>| Tag::List(set.iter().cloned().map(Tag::String).collect());
-        let mut entries = vec![
-            ("recipes".to_owned(), list(&self.known)),
-            ("toBeDisplayed".to_owned(), list(&self.highlight)),
-        ];
-        entries.extend(self.settings.iter().cloned());
+        entries.push(("recipes".to_owned(), list(&self.known)));
+        entries.push(("toBeDisplayed".to_owned(), list(&self.highlight)));
         Tag::Compound(entries)
     }
 }
 
-/// 官方 `ServerRecipeBook.addRecipes`：没学过的非特殊配方记成已知并高亮，触发一次
-/// `recipe_unlocked`。返回这些配方的显示条目数（官方 `recipe_book_add` 包的条目数）。
+/// `Codec.BOOL.optionalFieldOf(name, false)`：没有是假，数字取低八位非零，别的读不出来。
 ///
-/// Official `ServerRecipeBook.addRecipes`: each unknown non-special recipe becomes known
-/// and highlighted and fires `recipe_unlocked` once. Returns the display entry count of
-/// those recipes (the entry count of the official `recipe_book_add` packet).
+/// `Codec.BOOL.optionalFieldOf(name, false)`: absent is false, a number is its low byte
+/// being non-zero, anything else fails.
+fn flag(value: Option<&Tag>) -> Option<bool> {
+    let Some(value) = value else {
+        return Some(false);
+    };
+    let byte = match value {
+        Tag::Byte(value) => *value,
+        Tag::Short(value) => *value as i8,
+        Tag::Int(value) => *value as i8,
+        Tag::Long(value) => *value as i8,
+        Tag::Float(value) => *value as i32 as i8,
+        Tag::Double(value) => *value as i32 as i8,
+        _ => return None,
+    };
+    Some(byte != 0)
+}
+
+/// `ClientboundUpdateRecipesPacket`，进服和重载后发。
+///
+/// `ClientboundUpdateRecipesPacket`, sent on join and after a reload.
+pub(crate) fn send_update_recipes(links: &mut Links, id: PlayerId) {
+    links.send(
+        id,
+        &UpdateRecipes {
+            body: RecipeDisplays::global().update_recipes_body(),
+        },
+    );
+}
+
+/// 显示 ID 和标志位换成编好的添加包条目。
+///
+/// Display ids with flags turned into encoded add packet entries.
+fn add_entries(added: &[(u32, u8)]) -> Vec<RecipeBookEntry<'static>> {
+    let displays = RecipeDisplays::global();
+    added
+        .iter()
+        .filter_map(|&(display, flags)| {
+            displays.entry(display as i32).map(|entry| RecipeBookEntry {
+                contents: entry.entry_bytes(),
+                flags,
+            })
+        })
+        .collect()
+}
+
+/// 初始配方书的条目：已知配方的每个显示条目，不弹提示，高亮跟着待高亮集合。
+///
+/// The initial book's entries: every display entry of the known recipes, no toast, the
+/// highlight following the highlighted set.
+fn initial_entries(book: &RecipeBook) -> Vec<RecipeBookEntry<'static>> {
+    let displays = RecipeDisplays::global();
+    let entries: Vec<(u32, u8)> = book
+        .known
+        .iter()
+        .flat_map(|recipe| {
+            let flags = if book.highlight.contains(recipe) {
+                RECIPE_FLAG_HIGHLIGHT
+            } else {
+                0
+            };
+            displays.ids_of(recipe).map(move |display| (display, flags))
+        })
+        .collect();
+    add_entries(&entries)
+}
+
+/// `addRecipes` 循环里的一步：没学过的非特殊配方记成已知并高亮，它的显示条目（提示位按配方、
+/// 高亮位总是开）记进 `added`。新学会时返回真。
+///
+/// One step of the `addRecipes` loop: an unknown non-special recipe becomes known and
+/// highlighted and its display entries (toast per recipe, always highlighted) go into
+/// `added`. True when it was newly learned.
+fn learn(book: &mut RecipeBook, recipe: &Recipe, added: &mut Vec<(u32, u8)>) -> bool {
+    let Some(index) = index_of(recipe) else {
+        return false;
+    };
+    if book.known.contains(index) || is_special(recipe) {
+        return false;
+    }
+    book.known.insert(index);
+    book.highlight.insert(index);
+    let flags = RECIPE_FLAG_HIGHLIGHT
+        | if recipe.notification {
+            RECIPE_FLAG_NOTIFICATION
+        } else {
+            0
+        };
+    added.extend(
+        RecipeDisplays::global()
+            .ids_of(index)
+            .map(|display| (display, flags)),
+    );
+    true
+}
+
+/// `removeRecipes` 循环里的一步：已知的配方忘掉（连同高亮），显示 ID 记进 `removed`。
+///
+/// One step of the `removeRecipes` loop: a known recipe is forgotten (with its highlight)
+/// and its display ids go into `removed`.
+fn forget(book: &mut RecipeBook, recipe: &Recipe, removed: &mut Vec<i32>) {
+    if let Some(index) = index_of(recipe)
+        && book.known.remove(index)
+    {
+        book.highlight.remove(index);
+        removed.extend(
+            RecipeDisplays::global()
+                .ids_of(index)
+                .map(|display| display as i32),
+        );
+    }
+}
+
+/// 官方 `ServerRecipeBook.sendInitialRecipeBook`：开关，再一个 `replace` 的全量添加包。
+///
+/// Official `ServerRecipeBook.sendInitialRecipeBook`: the flags, then one full `replace`
+/// add packet.
+pub(crate) fn send_initial(links: &mut Links, id: PlayerId, book: &RecipeBook) {
+    links.send(
+        id,
+        &RecipeBookSettingsPacket {
+            settings: book.settings,
+        },
+    );
+    links.send(
+        id,
+        &RecipeBookAdd {
+            entries: &initial_entries(book),
+            replace: true,
+        },
+    );
+}
+
+/// 官方 `ServerRecipeBook.addRecipes`：逐个学会，每学会一个触发一次 `recipe_unlocked`，
+/// 最后一个添加包发出这一批的显示条目。返回显示条目数。
+///
+/// Official `ServerRecipeBook.addRecipes`: learn each in turn, firing `recipe_unlocked`
+/// per newly learned recipe, then one add packet carries the batch's display entries.
+/// Returns the display entry count.
 pub(crate) fn add_recipes<'a>(
     region: &mut Region,
     id: PlayerId,
     recipes: impl IntoIterator<Item = &'a Recipe>,
 ) -> i32 {
-    let mut displays = 0;
+    let mut added: Vec<(u32, u8)> = Vec::new();
     for recipe in recipes {
         let Some(player) = region.players.get_mut(&id) else {
-            return displays;
+            break;
         };
-        if player.recipe_book.known.contains(recipe.id) || is_special(recipe) {
-            continue;
+        if learn(&mut player.recipe_book, recipe, &mut added) {
+            crate::advancement_triggers::fire(
+                region,
+                id,
+                "minecraft:recipe_unlocked",
+                &serde_json::json!({ "recipe": recipe.id }),
+            );
         }
-        player.recipe_book.known.insert(recipe.id.to_owned());
-        player.recipe_book.highlight.insert(recipe.id.to_owned());
-        displays += display_count(recipe);
-        crate::advancement_triggers::fire(
-            region,
+    }
+    if !added.is_empty() {
+        region.links.send(
             id,
-            "minecraft:recipe_unlocked",
-            &serde_json::json!({ "recipe": recipe.id }),
+            &RecipeBookAdd {
+                entries: &add_entries(&added),
+                replace: false,
+            },
         );
     }
-    displays
+    added.len() as i32
 }
 
-/// 官方 `ServerRecipeBook.removeRecipes`：已知的配方忘掉（连同高亮）。返回它们的显示条目数。
+/// 官方 `ServerRecipeBook.removeRecipes`：已知的配方忘掉，把它们的显示 ID 发给客户端删掉。
+/// 返回显示条目数。
 ///
-/// Official `ServerRecipeBook.removeRecipes`: known recipes are forgotten (with their
-/// highlight). Returns their display entry count.
+/// Official `ServerRecipeBook.removeRecipes`: known recipes are forgotten and their
+/// display ids go to the client for removal. Returns the display entry count.
 pub(crate) fn remove_recipes<'a>(
     region: &mut Region,
     id: PlayerId,
@@ -171,14 +430,14 @@ pub(crate) fn remove_recipes<'a>(
     let Some(player) = region.players.get_mut(&id) else {
         return 0;
     };
-    let mut displays = 0;
+    let mut removed: Vec<i32> = Vec::new();
     for recipe in recipes {
-        if player.recipe_book.known.remove(recipe.id) {
-            player.recipe_book.highlight.remove(recipe.id);
-            displays += display_count(recipe);
-        }
+        forget(&mut player.recipe_book, recipe, &mut removed);
     }
-    displays
+    if !removed.is_empty() {
+        region.links.send(id, &RecipeBookRemove { ids: &removed });
+    }
+    removed.len() as i32
 }
 
 /// 官方 `ServerPlayer.awardRecipesByKey`：按 ID 找到配方再 `addRecipes`，找不到的跳过。
@@ -190,9 +449,150 @@ pub(crate) fn award_by_key(region: &mut Region, id: PlayerId, keys: &[String]) {
     add_recipes(region, id, recipes);
 }
 
+/// 官方 `handleRecipeBookChangeSettingsPacket`。
+///
+/// Official `handleRecipeBookChangeSettingsPacket`.
+pub(crate) fn on_change_settings(
+    region: &mut Region,
+    id: PlayerId,
+    book: RecipeBookType,
+    open: bool,
+    filtering: bool,
+) {
+    if let Some(player) = region.players.get_mut(&id) {
+        player.recipe_book.set_book_setting(book, open, filtering);
+    }
+}
+
+/// 官方 `handleRecipeBookSeenRecipePacket`：显示 ID 找得到就取消那个配方的高亮。
+///
+/// Official `handleRecipeBookSeenRecipePacket`: if the display id resolves, drop that
+/// recipe's highlight.
+pub(crate) fn on_seen_recipe(region: &mut Region, id: PlayerId, display: i32) {
+    let Some(entry) = RecipeDisplays::global().entry(display) else {
+        return;
+    };
+    if let Some(player) = region.players.get_mut(&id) {
+        player.recipe_book.highlight.remove(entry.recipe);
+    }
+}
+
+/// 官方 `PlayerList.reloadResources` 的后半：每名玩家先收 `update_recipes`，再收一遍初始配方书。
+///
+/// The second half of official `PlayerList.reloadResources`: every player gets
+/// `update_recipes`, then the initial recipe book again.
+pub(crate) fn resend_after_reload(region: &mut Region) {
+    let Region { players, links, .. } = region;
+    for (&id, player) in players.iter() {
+        send_update_recipes(links, id);
+        send_initial(links, id, &player.recipe_book);
+    }
+}
+
+/// 配方书对拍的一道题：开局的配方书，再依次 `addRecipes`、`removeRecipes`。
+///
+/// One recipe book oracle case: the starting book, then `addRecipes` and `removeRecipes`.
+#[derive(Debug, Clone, Default)]
+pub struct RecipeBookScene {
+    pub known: Vec<String>,
+    pub highlight: Vec<String>,
+    pub open: [bool; 4],
+    pub filtering: [bool; 4],
+    pub award: Vec<String>,
+    pub take: Vec<String>,
+}
+
+/// 一道配方书题的结果：发出的包（包 ID、包体）和两次调用的返回值。
+///
+/// A recipe book case's result: the packets sent (id, body) and both calls' return values.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecipeBookReplay {
+    pub packets: Vec<(i32, Vec<u8>)>,
+    pub award_count: i32,
+    pub take_count: i32,
+}
+
+/// 重放一道配方书题：初始配方书、`addRecipes`、`removeRecipes`、再一次初始配方书，和真实
+/// 世界走同一套条目和包。
+///
+/// Replay one recipe book case: the initial book, `addRecipes`, `removeRecipes` and the
+/// initial book again, with the same entries and packets as the live world.
+pub fn replay_recipe_book(scene: &RecipeBookScene) -> RecipeBookReplay {
+    use mc_bamboo_protocol::packet::ClientboundPacket;
+    fn body<P: ClientboundPacket>(packet: &P) -> (i32, Vec<u8>) {
+        let mut out = Vec::new();
+        packet.write_body(&mut out);
+        (P::ID, out)
+    }
+    let manager = RecipeManager::global();
+    let mut book = RecipeBook {
+        settings: RecipeBookSettings {
+            open: scene.open,
+            filtering: scene.filtering,
+        },
+        ..RecipeBook::default()
+    };
+    for id in &scene.known {
+        if let Some(index) = manager.index(id) {
+            book.known.insert(index);
+        }
+    }
+    for id in &scene.highlight {
+        if let Some(index) = manager.index(id) {
+            book.highlight.insert(index);
+        }
+    }
+    let mut replay = RecipeBookReplay::default();
+    let initial = |book: &RecipeBook, replay: &mut RecipeBookReplay| {
+        replay.packets.push(body(&RecipeBookSettingsPacket {
+            settings: book.settings,
+        }));
+        replay.packets.push(body(&RecipeBookAdd {
+            entries: &initial_entries(book),
+            replace: true,
+        }));
+    };
+    initial(&book, &mut replay);
+    let mut added = Vec::new();
+    for id in &scene.award {
+        if let Some(recipe) = recipe(id) {
+            learn(&mut book, recipe, &mut added);
+        }
+    }
+    if !added.is_empty() {
+        replay.packets.push(body(&RecipeBookAdd {
+            entries: &add_entries(&added),
+            replace: false,
+        }));
+    }
+    replay.award_count = added.len() as i32;
+    let mut removed = Vec::new();
+    for id in &scene.take {
+        if let Some(recipe) = recipe(id) {
+            forget(&mut book, recipe, &mut removed);
+        }
+    }
+    if !removed.is_empty() {
+        replay
+            .packets
+            .push(body(&RecipeBookRemove { ids: &removed }));
+    }
+    replay.take_count = removed.len() as i32;
+    initial(&book, &mut replay);
+    replay
+}
+
+/// 存档里的 `recipeBook` 读进来再写出去，`player-data` 对拍用。
+///
+/// Read a saved `recipeBook` and write it back, for the `player-data` oracle.
+pub fn replay_round_trip(tag: &Tag) -> Tag {
+    RecipeBook::from_tag(Some(tag)).to_tag()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mc_bamboo_data::recipes::RECIPES;
 
     /// 官方 26.3 实测：`RecipeManager` 2042 个配方里可学的 1739 个，显示条目共 1746 个
     /// （`map_cloning` 一个配方 8 条）。
@@ -216,23 +616,42 @@ mod tests {
                 Tag::List(vec![
                     Tag::String("minecraft:crafting_table".to_owned()),
                     Tag::String("bamboo:gone".to_owned()),
+                    // 没有命名空间的按 `minecraft` 补上。
+                    Tag::String("stick".to_owned()),
                 ]),
             ),
-            ("toBeDisplayed".to_owned(), Tag::List(Vec::new())),
+            (
+                "toBeDisplayed".to_owned(),
+                Tag::List(vec![Tag::String("minecraft:stick".to_owned())]),
+            ),
             ("isGuiOpen".to_owned(), Tag::Byte(1)),
+            ("isSmokerFilteringCraftable".to_owned(), Tag::Int(1)),
+            ("isFurnaceGuiOpen".to_owned(), Tag::Byte(0)),
+            ("unknown".to_owned(), Tag::Byte(1)),
         ]);
         let book = RecipeBook::from_tag(Some(&tag));
         assert!(book.contains("minecraft:crafting_table"));
+        assert!(book.contains("minecraft:stick"));
         assert!(!book.contains("bamboo:gone"));
+        assert_eq!(book.settings.open, [true, false, false, false]);
+        assert_eq!(book.settings.filtering, [false, false, false, true]);
+        // `crafting_table` 在 `stick` 前面（注册表顺序）。
         assert_eq!(
             book.to_tag(),
             Tag::Compound(vec![
+                ("isGuiOpen".to_owned(), Tag::Byte(1)),
+                ("isSmokerFilteringCraftable".to_owned(), Tag::Byte(1)),
                 (
                     "recipes".to_owned(),
-                    Tag::List(vec![Tag::String("minecraft:crafting_table".to_owned())])
+                    Tag::List(vec![
+                        Tag::String("minecraft:crafting_table".to_owned()),
+                        Tag::String("minecraft:stick".to_owned()),
+                    ])
                 ),
-                ("toBeDisplayed".to_owned(), Tag::List(Vec::new())),
-                ("isGuiOpen".to_owned(), Tag::Byte(1)),
+                (
+                    "toBeDisplayed".to_owned(),
+                    Tag::List(vec![Tag::String("minecraft:stick".to_owned())])
+                ),
             ])
         );
         assert_eq!(
@@ -242,5 +661,42 @@ mod tests {
                 ("toBeDisplayed".to_owned(), Tag::List(Vec::new())),
             ])
         );
+    }
+
+    /// 官方 `Packed.CODEC` 读不出来时整本作废：缺列表、列表里不是字符串、ID 非法、开关不是数字。
+    ///
+    /// A book official `Packed.CODEC` cannot decode is dropped whole.
+    #[test]
+    fn an_undecodable_book_is_dropped_whole() {
+        let lists = |known: Tag| {
+            vec![
+                ("recipes".to_owned(), known),
+                ("toBeDisplayed".to_owned(), Tag::List(Vec::new())),
+            ]
+        };
+        let stick = Tag::List(vec![Tag::String("minecraft:stick".to_owned())]);
+        let good = RecipeBook::from_tag(Some(&Tag::Compound(lists(stick.clone()))));
+        assert!(good.contains("minecraft:stick"));
+        let missing = Tag::Compound(vec![("recipes".to_owned(), stick.clone())]);
+        let not_string = Tag::Compound(lists(Tag::List(vec![Tag::Int(3)])));
+        let bad_id = Tag::Compound(lists(Tag::List(vec![Tag::String("Bad Id".to_owned())])));
+        let mut bad_flag = lists(stick);
+        bad_flag.push(("isGuiOpen".to_owned(), Tag::String("yes".to_owned())));
+        for tag in [missing, not_string, bad_id, Tag::Compound(bad_flag)] {
+            assert_eq!(RecipeBook::from_tag(Some(&tag)), RecipeBook::default());
+        }
+    }
+
+    #[test]
+    fn recipe_sets_iterate_in_index_order() {
+        let mut set = RecipeSet::default();
+        assert!(set.insert(130));
+        assert!(set.insert(3));
+        assert!(!set.insert(3));
+        assert!(set.contains(130));
+        assert_eq!(set.iter().collect::<Vec<_>>(), vec![3, 130]);
+        assert!(set.remove(130));
+        assert!(!set.remove(130));
+        assert!(!set.contains(500));
     }
 }

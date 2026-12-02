@@ -236,6 +236,10 @@ pub use player_move::{
     MoveInsideReport, MoveLandingReport, MoveReplay, MoveReplayPacket, MoveReplayReport,
     replay_inside, replay_landing, replay_movement,
 };
+pub use recipe_book::{
+    RecipeBookReplay, RecipeBookScene, replay_recipe_book,
+    replay_round_trip as replay_recipe_book_round_trip,
+};
 pub use secure_chat::ServiceProfileKeys;
 pub use world::{
     DirectorMode, MAX_CHUNK_WORKER_THREADS, MAX_DEFAULT_ENTITY_THREADS, MAX_ENTITY_COLLISIONS,

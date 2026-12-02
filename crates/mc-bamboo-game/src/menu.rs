@@ -1488,6 +1488,19 @@ pub(crate) fn on_select_trade(region: &mut Region, id: PlayerId, slot: i32) {
 ///
 /// 只认当前菜单里的合法槽位下标；切完和官方一样不改 `state_id`，
 /// 但容器 / 物品栏里那堆收纳袋的本地状态要写回去。
+/// 官方 `handlePlaceRecipe`：配方书里点了一个配方。还没接上摆料，先忽略。
+///
+/// Official `handlePlaceRecipe`: a recipe was clicked in the recipe book. Placing is not
+/// wired up yet, so it is ignored.
+pub(crate) fn on_place_recipe(
+    _region: &mut Region,
+    _id: PlayerId,
+    _container_id: i32,
+    _recipe: i32,
+    _use_max_items: bool,
+) {
+}
+
 pub(crate) fn on_select_bundle_item(region: &mut Region, id: PlayerId, slot: i32, index: i32) {
     let Ok(slot) = usize::try_from(slot) else {
         return;

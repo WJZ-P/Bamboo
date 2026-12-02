@@ -1178,8 +1178,11 @@ fn join_writes_the_ten_steps_in_order_in_one_tick() {
         clientbound::LOGIN,
         clientbound::CHANGE_DIFFICULTY,
         clientbound::PLAYER_ABILITIES,
+        clientbound::UPDATE_RECIPES,
         clientbound::ENTITY_EVENT,
         clientbound::COMMANDS,
+        clientbound::RECIPE_BOOK_SETTINGS,
+        clientbound::RECIPE_BOOK_ADD,
         clientbound::PLAYER_POSITION,
         clientbound::PLAYER_INFO_UPDATE,
         clientbound::SET_ENTITY_DATA,
@@ -1197,6 +1200,12 @@ fn join_writes_the_ten_steps_in_order_in_one_tick() {
         // then experience on the join tick because both snapshots are sentinels.
         clientbound::SET_HEALTH,
         clientbound::SET_EXPERIENCE,
+        // 新玩家第一刻的 `minecraft:tick` 触发器完成几个配方进度，奖励的配方当场
+        // `addRecipes` 发出 `recipe_book_add`，在进度包之前。
+        // On a new player's first tick the `minecraft:tick` trigger completes a few
+        // recipe advancements; their reward recipes go out at once through
+        // `addRecipes` as `recipe_book_add`, ahead of the advancement packet.
+        clientbound::RECIPE_BOOK_ADD,
         // 官方 `ServerPlayer.doTick` 在进服这一刻发首包 `update_advancements`
         // （`PlayerAdvancements.flushDirty`），夹在经验和区块批次之间。
         clientbound::UPDATE_ADVANCEMENTS,
@@ -1285,15 +1294,18 @@ fn second_player_gets_the_roster_first_and_the_others_get_the_new_player() {
     server.tick();
 
     let frames = second.take_frames();
-    let ids: Vec<i32> = frames.iter().take(9).map(|frame| frame.id).collect();
+    let ids: Vec<i32> = frames.iter().take(12).map(|frame| frame.id).collect();
     assert_eq!(
         ids,
         [
             clientbound::LOGIN,
             clientbound::CHANGE_DIFFICULTY,
             clientbound::PLAYER_ABILITIES,
+            clientbound::UPDATE_RECIPES,
             clientbound::ENTITY_EVENT,
             clientbound::COMMANDS,
+            clientbound::RECIPE_BOOK_SETTINGS,
+            clientbound::RECIPE_BOOK_ADD,
             clientbound::PLAYER_POSITION,
             clientbound::PLAYER_INFO_UPDATE,
             clientbound::PLAYER_INFO_UPDATE,
@@ -1301,11 +1313,12 @@ fn second_player_gets_the_roster_first_and_the_others_get_the_new_player() {
         ]
     );
     // 已有的玩家先发给新玩家，然后才是它自己，两次都是全部 8 个动作。
-    // 难度包和权限事件/命令树插在能力包和传送前后，所以名单从第 7 个包开始。
+    // 难度包、配方同步表、权限事件/命令树和初始配方书插在能力包和传送前后，所以名单从
+    // 第 10 个包开始。
     //
-    // The difficulty packet, permission event and command tree come before the roster,
-    // so it starts at the seventh packet.
-    for (frame, uuid) in [(&frames[6], first.uuid), (&frames[7], second.uuid)] {
+    // The difficulty packet, recipe sync tables, permission event, command tree and the
+    // initial recipe book come before the roster, so it starts at the tenth packet.
+    for (frame, uuid) in [(&frames[9], first.uuid), (&frames[10], second.uuid)] {
         assert_eq!(frame.body[..2], [0xff, 0x01]);
         assert_eq!(frame.body[2..18], *uuid.as_bytes());
     }

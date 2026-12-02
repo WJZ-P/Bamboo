@@ -3524,6 +3524,9 @@ impl World {
                 is_op,
                 experience: join_experience,
                 new_player: restored.is_none(),
+                recipe_book: crate::recipe_book::RecipeBook::from_tag(
+                    restored.as_ref().and_then(|data| data.recipe_book.as_ref()),
+                ),
             },
         );
         let now = region.now_millis();
@@ -4374,6 +4377,19 @@ impl World {
             }
             PlayRequest::SeenAdvancements(seen) => {
                 crate::advancements::on_seen_advancements(region, player, &seen);
+            }
+            PlayRequest::PlaceRecipe {
+                container_id,
+                recipe,
+                use_max_items,
+            } => menu::on_place_recipe(region, player, container_id, recipe, use_max_items),
+            PlayRequest::RecipeBookChangeSettings {
+                book,
+                open,
+                filtering,
+            } => crate::recipe_book::on_change_settings(region, player, book, open, filtering),
+            PlayRequest::RecipeBookSeenRecipe { recipe } => {
+                crate::recipe_book::on_seen_recipe(region, player, recipe);
             }
             PlayRequest::KeepAlive(_) | PlayRequest::PingRequest(_) | PlayRequest::Other(_) => {}
         }

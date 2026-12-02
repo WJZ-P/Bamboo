@@ -470,6 +470,13 @@ pub(crate) fn tick(global: &mut Global, region: &mut Region) {
             warn!("Failed to execute reload: the loader thread exited without a result");
             let failure = feedback::fail("commands.reload.failure");
             source.enter(|| feedback::report(region, source.id, "reload", &failure));
+        } else {
+            // 官方 `PlayerList.reloadResources`：换代后每名玩家重收配方同步表和初始配方书。
+            // 函数阶段借着整个世界，`region` 里是全部玩家。
+            // Official `PlayerList.reloadResources`: after the swap every player gets the
+            // recipe sync tables and the initial recipe book again. The function phase
+            // borrows the whole world, so `region` holds every player.
+            crate::recipe_book::resend_after_reload(region);
         }
         if let Some((selection, source)) = global.packs.queued.take() {
             global.packs.request_reload(selection, source);
