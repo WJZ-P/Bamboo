@@ -699,9 +699,9 @@ impl Entity {
         &mut self,
         ctx: &mut dyn ctx::EntityCtx,
         delay: crate::portal_travel::DelayKind,
-    ) {
+    ) -> bool {
         if crate::portal_travel::PortalState::idle(self.portal_cooldown, self.portal_process) {
-            return;
+            return false;
         }
         let can_use =
             self.kind.portal_ignores_riding() || (self.vehicle.is_none() && !self.removed);
@@ -713,7 +713,9 @@ impl Entity {
         if let Some(entry) = entry {
             let kind = self.portal_process.map(|process| process.kind);
             ctx.emit(ctx::Command::portal_transit(kind, entry), self);
+            return true;
         }
+        false
     }
 
     /// `commonTick()`：`ServerLevel.tickNonPassenger` 在 `tick()` 之前调它。

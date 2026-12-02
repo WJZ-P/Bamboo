@@ -448,6 +448,7 @@ const DIMENSION_TYPES_ORACLE_SOURCE: &str =
     "tools/mc-bamboo-vanilla/java/DimensionTypesOracle.java";
 #[cfg(feature = "oracle")]
 const SLEEP_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/SleepOracle.java";
+#[cfg(feature = "oracle")]
 const DIMENSION_CHANGE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DimensionChangeOracle.java";
 #[cfg(feature = "oracle")]
 const DRAGON_FIGHT_SOURCE: &str = "tools/mc-bamboo-vanilla/java/DragonFightOracle.java";

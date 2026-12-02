@@ -160,7 +160,20 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         .map_or_else(|| me.position.add(movement), |hit| hit.location);
     me.position = position;
     rotate_towards_movement(me, movement);
+    // `setPos` 之后 `applyEffectsFromBlocks()`，紧接着 `super.tick()` 里的 `handlePortal()`
+    // （和凋灵之首一样）。
+    // `applyEffectsFromBlocks()` right after `setPos`, then `handlePortal()` inside
+    // `super.tick()`, as for the wither skull.
+    let triggers = me.apply_effects_along(ctx.blocks(), me.old_position);
+    triggers.emit(me, ctx);
+    let transiting = me
+        .portal_process
+        .is_some_and(|process| process.inside_this_tick)
+        && me.handle_portal(ctx, crate::portal_travel::DelayKind::Projectile);
     me.update_projectile_fluid(ctx.blocks());
+    if transiting {
+        return;
+    }
     if me.position.y < f64::from(ctx.blocks().min_y() - 64) {
         me.removed = true;
         return;
