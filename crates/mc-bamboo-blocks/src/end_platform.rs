@@ -8,7 +8,7 @@
 //! platform is rebuilt one block below `END_SPAWN_POINT`, dropping whatever
 //! was in the way as `destroyBlock` does.
 
-use mc_bamboo_core::BlockPos;
+use mc_bamboo_core::{BlockPos, Vec3, mth};
 use mc_bamboo_data::blocks;
 
 use crate::{World, state::BlockState};
@@ -24,6 +24,33 @@ pub const END_SPAWN_YAW: f32 = 90.0;
 /// `LevelWriter.destroyBlock(pos, drop, entity)` 的更新上限。
 const DESTROY_LIMIT: u32 = 512;
 
+/// 补平台要用的三个世界操作。正式路径是 [`World`]，对拍用一个记下调用的替身。
+///
+/// The three world operations the platform needs: [`World`] in production,
+/// a call recorder in the oracle.
+pub trait PlatformLevel {
+    /// `getBlockState(pos)`。
+    fn platform_state(&self, pos: BlockPos) -> BlockState;
+    /// `destroyBlock(pos, true, null)`。
+    fn platform_destroy(&mut self, pos: BlockPos);
+    /// `setBlockAndUpdate(pos, state)`。
+    fn platform_set(&mut self, pos: BlockPos, state: BlockState);
+}
+
+impl PlatformLevel for World<'_> {
+    fn platform_state(&self, pos: BlockPos) -> BlockState {
+        self.block_state(pos)
+    }
+
+    fn platform_destroy(&mut self, pos: BlockPos) {
+        self.destroy_block(pos, true, DESTROY_LIMIT);
+    }
+
+    fn platform_set(&mut self, pos: BlockPos, state: BlockState) {
+        self.set_block_and_update(pos, state);
+    }
+}
+
 /// `EndPlatformFeature.createEndPlatform(level, origin, dropBlocks)`：以 `origin` 为中心
 /// 5 × 5，`origin` 那一层下面一层是黑曜石，`origin` 起往上三层是空气。z 在外、x 在中、
 /// y（-1 到 2）在内逐格看：方块不是要的那种（`BlockState.is(Block)`）时，`drop` 为真先
@@ -35,7 +62,7 @@ const DESTROY_LIMIT: u32 = 512;
 /// (-1 to 2) inner; a cell whose block is not the wanted one
 /// (`BlockState.is(Block)`) is first destroyed with drops when `drop` is set,
 /// then `setBlockAndUpdate` to the wanted block's default state.
-pub fn create_end_platform(world: &mut World, origin: BlockPos, drop: bool) {
+pub fn create_end_platform(level: &mut impl PlatformLevel, origin: BlockPos, drop: bool) {
     for dz in -2..=2 {
         for dx in -2..=2 {
             for dy in -1..3 {
@@ -45,16 +72,99 @@ pub fn create_end_platform(world: &mut World, origin: BlockPos, drop: bool) {
                 } else {
                     blocks::AIR
                 };
-                if world.block_state(pos).is(block) {
+                if level.platform_state(pos).is(block) {
                     continue;
                 }
                 if drop {
-                    world.destroy_block(pos, true, DESTROY_LIMIT);
+                    level.platform_destroy(pos);
                 }
-                world.set_block_and_update(pos, BlockState(block));
+                level.platform_set(pos, BlockState(block));
             }
         }
     }
+}
+
+/// 进末地的落点（`EndPortalBlock.getPortalDestination`）：`Vec3.atBottomCenterOf(END_SPAWN_POINT)`，
+/// 玩家再往下一格（`ServerPlayer` 那一支的 `subtract(0, 1, 0)`）。
+///
+/// The landing in the end (`EndPortalBlock.getPortalDestination`):
+/// `Vec3.atBottomCenterOf(END_SPAWN_POINT)`, one block lower for a player
+/// (the `subtract(0, 1, 0)` of the `ServerPlayer` branch).
+pub fn end_landing(player: bool) -> Vec3 {
+    let drop = if player { 1.0 } else { 0.0 };
+    Vec3::new(
+        f64::from(END_SPAWN_POINT.x) + 0.5,
+        f64::from(END_SPAWN_POINT.y) - drop,
+        f64::from(END_SPAWN_POINT.z) + 0.5,
+    )
+}
+
+/// 进末地到达以后的朝向和速度（`PositionMoveRotation.calculateAbsolute` 加 `setXRot`）：
+/// `Relative.DELTA | X_ROT`，yaw 绝对是朝西，俯仰加 0；`DELTA` 里含 `ROTATE_DELTA`，速度按朝向的
+/// 变化转过去再加上 0。
+///
+/// The facing and motion after entering the end
+/// (`PositionMoveRotation.calculateAbsolute` plus `setXRot`):
+/// `Relative.DELTA | X_ROT` gives an absolute west yaw and the pitch plus 0;
+/// `DELTA` includes `ROTATE_DELTA`, so the motion turns with the facing and
+/// then has 0 added.
+pub fn end_platform_arrival(old_yaw: f32, old_pitch: f32, old_delta: Vec3) -> (f32, f32, Vec3) {
+    arrival(old_yaw, old_pitch, old_delta, END_SPAWN_YAW, old_pitch)
+}
+
+/// 出末地的非玩家实体到达以后的朝向和速度：`Relative.DELTA | ROTATION`，旧朝向加上世界出生点的
+/// 朝向，速度跟着转。
+///
+/// The facing and motion of a non-player entity after leaving the end:
+/// `Relative.DELTA | ROTATION` adds the world spawn's angles to the old
+/// facing, and the motion turns with it.
+pub fn end_return_arrival(
+    old_yaw: f32,
+    old_pitch: f32,
+    old_delta: Vec3,
+    spawn_yaw: f32,
+    spawn_pitch: f32,
+) -> (f32, f32, Vec3) {
+    arrival(
+        old_yaw,
+        old_pitch,
+        old_delta,
+        old_yaw + spawn_yaw,
+        old_pitch + spawn_pitch,
+    )
+}
+
+/// `calculateAbsolute` 算好的 yaw 和（还没夹的）俯仰 → 最终的朝向和速度。
+fn arrival(
+    old_yaw: f32,
+    old_pitch: f32,
+    old_delta: Vec3,
+    yaw: f32,
+    pitch: f32,
+) -> (f32, f32, Vec3) {
+    let pitch = pitch.clamp(-90.0, 90.0);
+    // `ROTATE_DELTA`：先绕 x 轴转俯仰的差，再绕 y 轴转 yaw 的差（角度转弧度后取 `float`）。
+    // `ROTATE_DELTA`: turn by the pitch difference about x, then the yaw
+    // difference about y (degrees to radians, narrowed to `float`).
+    let delta = x_rot(old_delta, f64::from(old_pitch - pitch).to_radians() as f32);
+    let delta = y_rot(delta, f64::from(old_yaw - yaw).to_radians() as f32);
+    // `DELTA_X/Y/Z`：加上 `TeleportTransition` 的速度 0。 / Plus the transition's zero motion.
+    let delta = Vec3::new(delta.x + 0.0, delta.y + 0.0, delta.z + 0.0);
+    (yaw, (pitch % 360.0).clamp(-90.0, 90.0), delta)
+}
+
+/// `Vec3.xRot(radians)`（`Mth` 的查表三角函数）。
+fn x_rot(v: Vec3, radians: f32) -> Vec3 {
+    let cos = f64::from(mth::cos(f64::from(radians)));
+    let sin = f64::from(mth::sin(f64::from(radians)));
+    Vec3::new(v.x, v.y * cos + v.z * sin, v.z * cos - v.y * sin)
+}
+
+/// `Vec3.yRot(radians)`。
+fn y_rot(v: Vec3, radians: f32) -> Vec3 {
+    let cos = f64::from(mth::cos(f64::from(radians)));
+    let sin = f64::from(mth::sin(f64::from(radians)));
+    Vec3::new(v.x * cos + v.z * sin, v.y, v.z * cos - v.x * sin)
 }
 
 #[cfg(test)]

@@ -107,6 +107,10 @@ mod vehicle_display_name;
 #[cfg(feature = "oracle-samples")]
 pub use command_block::{CommandBlockFields, CommandBlockSample, replay_command_blocks};
 #[cfg(feature = "oracle-samples")]
+pub use end_portal::{
+    EndCreditsSample, EndCreditsScene, replay_end_credits, replay_end_return_landing,
+};
+#[cfg(feature = "oracle-samples")]
 pub use minecart_command::{CommandMinecartSample, replay_command_minecart};
 #[cfg(feature = "oracle-samples")]
 pub use region::block_entity_cell::replay_falling_block_data;

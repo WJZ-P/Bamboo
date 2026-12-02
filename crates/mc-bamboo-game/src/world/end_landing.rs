@@ -35,7 +35,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mc_bamboo_blocks::{
-    end_platform::{END_SPAWN_POINT, END_SPAWN_YAW, create_end_platform},
+    end_platform::{
+        END_SPAWN_POINT, create_end_platform, end_landing, end_platform_arrival, end_return_arrival,
+    },
     entity::{EntityRow, EntityUid},
     respawn::RespawnSpot,
 };
@@ -125,22 +127,16 @@ impl EndCredits {
     }
 }
 
-/// 进末地的落点：`Vec3.atBottomCenterOf(END_SPAWN_POINT)`，玩家再往下一格。
+/// 进末地的落点（[`end_landing`]）。
 ///
-/// The landing in the end: `Vec3.atBottomCenterOf(END_SPAWN_POINT)`, one
-/// block lower for a player.
-pub(crate) fn platform_landing(player: bool) -> Vec3 {
+/// The landing in the end ([`end_landing`]).
+fn platform_landing(player: bool) -> Vec3 {
     #[cfg(test)]
     let player = player
         || crate::dimension_change::broken(
             crate::dimension_change::TransitBreak::EndLandsEntitiesLow,
         );
-    let drop = if player { 1.0 } else { 0.0 };
-    Vec3::new(
-        f64::from(END_SPAWN_POINT.x) + 0.5,
-        f64::from(END_SPAWN_POINT.y) - drop,
-        f64::from(END_SPAWN_POINT.z) + 0.5,
-    )
+    end_landing(player)
 }
 
 /// `Entity.adjustSpawnLocation`：世界出生点那一列 `MOTION_BLOCKING_NO_LEAVES` 最高的方块上面
@@ -163,19 +159,20 @@ pub(crate) fn adjusted_spawn(region: &Region, spawn: RespawnData) -> Option<Vec3
 }
 
 /// 非生物和生物过末地传送门到达（`Entity.teleportSetPosition`，`Relative.DELTA` 在内：速度
-/// 保留）：整棵树放进这个岛，根落在 `position`，朝向由 `rotate(旧 yaw, 旧 pitch)` 给出
-/// （`setYRot` / `setYHeadRot` / `setXRot`，俯仰夹在 ±90），乘客先放在同一点。
+/// 保留并跟着朝向转）：整棵树放进这个岛，根落在 `position`，朝向和速度由
+/// `rotate(旧 yaw, 旧 pitch, 旧速度)` 给出（`setYRot` / `setYHeadRot` / `setXRot`），乘客先放在
+/// 同一点。
 ///
 /// Entities arriving through an end portal (`Entity.teleportSetPosition`
-/// with `Relative.DELTA`, so motion is kept): the tree goes into this island,
-/// the root at `position` with its facing from `rotate(old yaw, old pitch)`
-/// (`setYRot` / `setYHeadRot` / `setXRot`, pitch clamped to ±90), the
-/// passengers at the same point first.
+/// with `Relative.DELTA`, so motion is kept and turned with the facing): the
+/// tree goes into this island, the root at `position` with its facing and
+/// motion from `rotate(old yaw, old pitch, old motion)` (`setYRot` /
+/// `setYHeadRot` / `setXRot`), the passengers at the same point first.
 pub(crate) fn arrive_entities_keeping_motion(
     region: &mut Region,
     rows: Vec<EntityRow>,
     position: Vec3,
-    rotate: impl Fn(f32, f32) -> (f32, f32),
+    rotate: impl Fn(f32, f32, Vec3) -> (f32, f32, Vec3),
 ) {
     let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
     for row in rows {
@@ -190,9 +187,9 @@ pub(crate) fn arrive_entities_keeping_motion(
                 return;
             }
             let pitch = entity.kind.mob().map_or(0.0, |mob| mob.x_rot);
-            let (yaw, pitch) = rotate(entity.y_rot, pitch);
-            let pitch = (pitch % 360.0).clamp(-90.0, 90.0);
+            let (yaw, pitch, delta) = rotate(entity.y_rot, pitch, entity.delta);
             entity.y_rot = yaw;
+            entity.delta = delta;
             if let Some(mob) = entity.kind.mob_mut() {
                 mob.y_head_rot = yaw;
                 mob.x_rot = pitch;
@@ -325,19 +322,13 @@ impl World {
         if player.dead {
             return Landing::Done;
         }
-        let pitch = player.pitch;
+        let (yaw, pitch, _) = end_platform_arrival(player.yaw, player.pitch, Vec3::default());
         match self.resolve_end_platform() {
             PlatformExit::Wait => Landing::Wait,
             PlatformExit::Fail => Landing::Done,
             PlatformExit::Ready(_) => {
-                let landing = self.move_player_to(
-                    from,
-                    id,
-                    DimId::End,
-                    platform_landing(true),
-                    END_SPAWN_YAW,
-                    pitch,
-                );
+                let landing =
+                    self.move_player_to(from, id, DimId::End, platform_landing(true), yaw, pitch);
                 if matches!(landing, Landing::Done) {
                     self.play_portal_sound(id);
                 }
@@ -521,7 +512,7 @@ impl World {
                         region,
                         departure.rows,
                         platform_landing(false),
-                        |_, pitch| (END_SPAWN_YAW, pitch),
+                        end_platform_arrival,
                     );
                     None
                 }
@@ -547,8 +538,8 @@ impl World {
         };
         // `Relative.DELTA | ROTATION`：朝向加上世界出生点的朝向。
         // `Relative.DELTA | ROTATION`: the world spawn's angles are added.
-        arrive_entities_keeping_motion(region, departure.rows, position, |yaw, pitch| {
-            (yaw + spawn.yaw, (pitch + spawn.pitch).clamp(-90.0, 90.0))
+        arrive_entities_keeping_motion(region, departure.rows, position, |yaw, pitch, delta| {
+            end_return_arrival(yaw, pitch, delta, spawn.yaw, spawn.pitch)
         });
         None
     }
