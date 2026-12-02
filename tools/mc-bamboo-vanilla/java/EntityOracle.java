@@ -179,6 +179,7 @@ public final class EntityOracle {
             cases += tntOnEgg(official, out);
             cases += tntBreaksStone(official, out);
             cases += tntChain(official, out);
+            cases += crystalExplodes(official, out);
             cases += itemFall(official, out);
             cases += itemWater(official, out);
             cases += itemLava(official, out);
@@ -945,6 +946,36 @@ public final class EntityOracle {
         return 1;
     }
 
+    /**
+     * 末影水晶挨了一下（没有来源实体的伤害）：原地炸，强度 6、`BLOCK` 交互、不带火。
+     * 石头平台和一块黑曜石，比较炸掉的方块和实体。
+     *
+     * <p>An end crystal hurt by a source without an entity: power 6, `BLOCK`
+     * interaction, no fire. Stone and one obsidian block; blocks and entities are
+     * compared.
+     */
+    private static int crystalExplodes(Official official, Writer out) throws Exception {
+        // 水晶站在黑曜石上：正下方的黑曜石挡住所有往下的射线（柱顶不会被炸）。水平方向放几块彼此
+        // 不遮挡、远近不同（2.8 到 6 格）的末地石：远的那几块只有强的射线炸得到，强度差一点就看得出来。
+        // The crystal stands on obsidian, which shields every downward ray (spike
+        // tops survive). Level end stone blocks that do not shield each other sit
+        // 2.8 to 6 blocks away; only strong rays reach the far ones, so a slightly
+        // different power shows.
+        Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
+        for (int x = -6; x <= 6; x++) {
+            for (int z = -6; z <= 6; z++) {
+                blocks.put(BlockPos.asLong(x, 64, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        int[][] pillars = {{3, 0}, {0, 4}, {-5, 0}, {0, -6}, {4, 4}, {-3, -3}, {6, 1}, {-2, 5}, {5, -4}};
+        for (int[] pillar : pillars) {
+            blocks.put(BlockPos.asLong(pillar[0], 65, pillar[1]), Blocks.END_STONE.defaultBlockState());
+        }
+        blocks.put(BlockPos.asLong(0, 64, 0), Blocks.OBSIDIAN.defaultBlockState());
+        play(official, out, "crystal_explodes", "crystal", Blocks.AIR.defaultBlockState(), 0, 65, 0, blocks, 9L, 1L, null, null, 3);
+        return 1;
+    }
+
     private static final int FIRST_ITEM_ID = 1 << 24;
     /** Bamboo 的 `ENTITY_RANDOM_SEED`：岛的实体种子源的初始种子。 */
     private static final long ENTITY_RANDOM_SEED = 0x0DDB1A5E5BAD5EEDL;
@@ -1667,6 +1698,16 @@ public final class EntityOracle {
         StringBuilder steps = new StringBuilder();
         steps.append('[');
         scene.writeStep(steps);
+        if ("crystal".equals(kind)) {
+            // 第一刻之前挨打：`hurtServer` 里移除、爆炸、通知龙战（这里没有龙战）。
+            // Hurt before the first tick: removed, explodes, notifies the (absent) fight.
+            var crystal = (net.minecraft.world.entity.boss.enderdragon.EndCrystal) scene.active.getFirst();
+            crystal.hurtServer(scene.level, scene.level.damageSources().generic(), 1.0F);
+            // 官方 `remove(KILLED)` 当场离开实体表；场景的名单本来要晚一拍才丢，这里直接拿掉。
+            // Vanilla's `remove(KILLED)` leaves the entity list at once; the scene's list would
+            // drop it a tick late, so take it out here.
+            scene.active.remove(crystal);
+        }
         for (int tick = 0; tick < ticks; tick++) {
             steps.append(',');
             scene.tick();
@@ -2743,6 +2784,9 @@ public final class EntityOracle {
             Entity entity;
             if ("falling".equals(kind)) {
                 entity = FallingBlockEntity.fall(level, pos, state);
+            } else if ("crystal".equals(kind)) {
+                entity = new net.minecraft.world.entity.boss.enderdragon.EndCrystal(level, x + 0.5, y, z + 0.5);
+                level.addFreshEntity(entity);
             } else {
                 entity = new PrimedTnt(level, x + 0.5, y, z + 0.5, null);
                 level.addFreshEntity(entity);
@@ -2900,6 +2944,7 @@ public final class EntityOracle {
                         ? BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getPath()
                 : entity instanceof AbstractBoat ? "boat"
                 : entity instanceof net.minecraft.world.entity.LivingEntity ? "mob"
+                : entity instanceof net.minecraft.world.entity.boss.enderdragon.EndCrystal ? "end_crystal"
                 : "falling";
         int block = entity instanceof FallingBlockEntity falling ? Block.getId(falling.getBlockState()) : -1;
         int fuse = entity instanceof PrimedTnt tnt ? tnt.getFuse() : -1;

@@ -25,6 +25,15 @@ use crate::{
     save_session::SaveSession,
 };
 
+#[cfg(test)]
+thread_local! {
+    /// 测试专用：主控不对账（龙战一直留在主控手上），改坏确认用。
+    ///
+    /// Test only: the master never reconciles (the fight stays with it), for
+    /// the break check.
+    pub(crate) static NO_RECONCILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// `Mth.createInsecureUUID(level.getRandom())` 的替身：官方用末地 `ServerLevel` 的随机源，Bamboo 从
 /// 世界种子派生一个（血条 UUID 不存档，客户端只拿它当键）。
 ///
@@ -66,12 +75,60 @@ impl World {
         if !self.master.host.contains(DimId::End) {
             return;
         }
+        #[cfg(test)]
+        if NO_RECONCILE.with(std::cell::Cell::get) {
+            return;
+        }
         let origin = ChunkPos::new(0, 0);
-        let owner = self.islands.island_of_chunk_in(DimId::End, origin);
+        let Some(owner) = self.reconcile_dragon_fight() else {
+            return;
+        };
+        let wanted = match owner {
+            Some(id) => self
+                .islands
+                .parked()
+                .find(|island| island.id == id)
+                .and_then(|island| island.region.dragon_fight.as_ref())
+                .is_some_and(|fight| fight.ticket),
+            None => self.dragon_fight_player_near(),
+        };
+        if wanted != self.master.dragon_ticket {
+            self.master.dragon_ticket = wanted;
+            self.apply_ticket_ops_in(
+                DimId::End,
+                [TicketOp::WithRadius {
+                    ty: TicketType::Dragon,
+                    pos: origin,
+                    radius: ARENA_TICKET_LEVEL,
+                    add: wanted,
+                }],
+            );
+        }
+    }
+
+    /// 把龙战放到拥有末地 (0, 0) 的停放着的岛上，没有这样的岛就收回主控。返回拥有者
+    /// （外层 `None` 表示龙战在一个不在主控手里的岛上，这次不动）。拆空岛之前也调，免得龙战跟着
+    /// 空岛一起没了。
+    ///
+    /// Put the fight on the parked island owning the end's chunk (0, 0), or
+    /// back with the master. Returns the owner (outer `None` while the fight
+    /// is on an island that is away). Also called before empty islands are
+    /// dropped, so the fight never goes with one.
+    pub(super) fn reconcile_dragon_fight(&mut self) -> Option<Option<RegionId>> {
+        if !self.master.host.contains(DimId::End) {
+            return Some(None);
+        }
+        #[cfg(test)]
+        if NO_RECONCILE.with(std::cell::Cell::get) {
+            return None;
+        }
+        let owner = self
+            .islands
+            .island_of_chunk_in(DimId::End, ChunkPos::new(0, 0));
         let holder = self.dragon_fight_holder();
         if self.master.dragon_fight.is_none() && holder.is_none() {
             // 在一个不在主控手里的岛上。 / On an island that is away.
-            return;
+            return None;
         }
         if holder != owner {
             let fight = match holder {
@@ -99,27 +156,7 @@ impl World {
                 None => self.master.dragon_fight = fight,
             }
         }
-        let wanted = match owner {
-            Some(id) => self
-                .islands
-                .parked()
-                .find(|island| island.id == id)
-                .and_then(|island| island.region.dragon_fight.as_ref())
-                .is_some_and(|fight| fight.ticket),
-            None => self.dragon_fight_player_near(),
-        };
-        if wanted != self.master.dragon_ticket {
-            self.master.dragon_ticket = wanted;
-            self.apply_ticket_ops_in(
-                DimId::End,
-                [TicketOp::WithRadius {
-                    ty: TicketType::Dragon,
-                    pos: origin,
-                    radius: ARENA_TICKET_LEVEL,
-                    add: wanted,
-                }],
-            );
-        }
+        Some(owner)
     }
 
     /// 末地里有没有离 (0, 128, 0) 192 格以内的活玩家（`validPlayer`）。

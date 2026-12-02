@@ -5358,6 +5358,8 @@ mod dimension_tests;
 mod dimensions;
 mod dragon_fight;
 #[cfg(test)]
+mod dragon_fight_tests;
+#[cfg(test)]
 #[path = "world/entity_phase_bench.rs"]
 mod entity_phase_bench;
 #[cfg(test)]
