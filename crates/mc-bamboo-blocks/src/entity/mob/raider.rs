@@ -189,17 +189,23 @@ pub(crate) fn find_patrol_target(me: &mut Entity, mob: &mut Mob) {
 pub(super) fn finalize_patrol(
     mob: &mut Mob,
     random: &dyn crate::random::RandomSource,
-    patrol_spawn: bool,
+    reason: super::spawn::SpawnReason,
     can_be_leader: bool,
 ) {
-    if !patrol_spawn && random.next_float() < 0.06 && can_be_leader {
+    use super::spawn::SpawnReason;
+    if !matches!(
+        reason,
+        SpawnReason::Patrol | SpawnReason::Event | SpawnReason::Structure
+    ) && random.next_float() < 0.06
+        && can_be_leader
+    {
         mob.raider.patrol_leader = true;
     }
     if mob.raider.patrol_leader {
         mob.equipment.set(EquipmentSlot::Head, ominous_banner());
         mob.equipment.set_drop_chance(EquipmentSlot::Head, 2.0);
     }
-    if patrol_spawn {
+    if reason == SpawnReason::Patrol {
         mob.raider.patrolling = true;
     }
 }
