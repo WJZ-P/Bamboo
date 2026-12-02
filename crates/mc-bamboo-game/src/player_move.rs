@@ -1688,8 +1688,8 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         );
         let center = observer.chunk_pos();
         observer.chunks.set_view_for_test(center, 8);
-        if let Some(player) = region.players.get_mut(&id) {
-            player.chunks.set_view_for_test(player.chunk_pos(), 8);
+        if let Some(chunk) = region.players.get(&id).map(Player::chunk_pos) {
+            region.set_player_view_for_test(id, chunk, 8);
         }
         region
             .links

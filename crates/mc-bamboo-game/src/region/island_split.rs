@@ -579,6 +579,10 @@ impl Region {
             );
         }
         let player_grid = self.player_grid.split_off(pick(IslandPart::PlayerGrid));
+        let chunk_observers = self.chunk_observers.split_off_players(
+            &new_players,
+            moves(IslandPart::ChunkCache).then_some(&mut self.chunk_cache),
+        );
         let links = self.links.split_off(pick(IslandPart::Links));
         let menus = split_players(&mut self.menus, pick(IslandPart::Menus));
         let peer_ips = split_players(&mut self.peer_ips, pick(IslandPart::PeerIps));
@@ -611,6 +615,7 @@ impl Region {
             facts: self.facts,
             players: new_players,
             player_grid,
+            chunk_observers,
             links,
             pending_triggers: Vec::new(),
             dimension_requests: Vec::new(),
@@ -838,6 +843,7 @@ impl Region {
             facts: _,
             players,
             player_grid,
+            chunk_observers,
             links,
             chunks,
             poi,
@@ -970,6 +976,7 @@ impl Region {
             assert!(previous.is_none(), "玩家 {id:?} 在两个岛上");
         }
         self.player_grid.absorb(player_grid);
+        self.chunk_observers.absorb(chunk_observers);
         self.links.absorb(links);
         self.menus.extend(menus);
         self.lecterns.absorb(lecterns);
@@ -1025,8 +1032,15 @@ impl Region {
     /// Lend the seven tables of `players` (see [`PlayerTables`]); ids not on
     /// this island are skipped.
     pub(crate) fn lend_players(&mut self, players: &BTreeSet<PlayerId>) -> PlayerTables {
+        let moved = split_players(&mut self.players, players);
+        for (&id, player) in &moved {
+            if let Some(view) = player.chunks.view() {
+                self.chunk_observers
+                    .remove_view(id, view, &mut self.chunk_cache);
+            }
+        }
         PlayerTables {
-            players: split_players(&mut self.players, players),
+            players: moved,
             player_grid: self.player_grid.split_off(players),
             links: self.links.split_off(players),
             menus: split_players(&mut self.menus, players),
@@ -1069,6 +1083,9 @@ impl Region {
             }
         }
         for (id, player) in players {
+            if let Some(view) = player.chunks.view() {
+                self.chunk_observers.add_view(id, view);
+            }
             let previous = self.players.insert(id, player);
             assert!(previous.is_none(), "玩家 {id:?} 在两个岛上");
         }

@@ -3913,8 +3913,7 @@ impl World {
                 }
             }
         }
-        region.players.remove(&id);
-        region.player_grid.remove(id);
+        region.remove_player(id);
         self.apply_ticket_ops([TicketOp::PlayerMoved {
             id: u64::from(id.0 as u32),
             to: None,

@@ -13,7 +13,7 @@
 //! vanilla's `ServerEntity` does; the live path and the tick-by-tick oracle
 //! both call these and no second implementation exists.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use mc_bamboo_blocks::{
     entity::{EntityPublic, KindPublic, PrimedTnt},
@@ -34,6 +34,7 @@ use mc_bamboo_protocol::{
 use uuid::Uuid;
 
 use crate::{
+    chunk_tracking::ChunkObservers,
     inbound::PlayerId,
     links::{Links, encode_frames},
     player::Player,
@@ -3533,17 +3534,16 @@ fn prepare_sync(region: &mut Region) {
 /// 10-tick broadcasts are submitted through `GlobalPort`.
 pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
     // 外层仍是全表按 uid 升序：每个实体都要发同步包，消失的也要发移除包。
-    // 只读公开数据，不克隆整行；配对改走每刻预建的粗网格候选表。
+    // 只读公开数据，不克隆整行；配对直接查「区块 → 观察者」索引，省去每刻建粗网格。
     //
     // The outer loop still walks the whole table in uid order: every entity sends
     // sync packets and departed ones send removals. Only public data is read, and
-    // pairing uses a coarse grid of players built once per tick.
+    // pairing looks up `chunk_observers` directly instead of rebuilding a coarse grid.
     prepare_sync(region);
     let snapshots: Vec<Snapshot> = region.entities.iter_public().map(Snapshot::of).collect();
     let index = PassengerIndex::of(&snapshots);
 
     let view_distance = region.view_distance;
-    let cells = PlayerCells::build(&region.players, view_distance);
     let game_time = region.tick.game_time();
     for snapshot in snapshots {
         let framed_effect = {
@@ -3554,7 +3554,7 @@ pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, regi
             let tracked = tracked.get_mut(&snapshot.id).expect("刚放进去");
             update_pairings(
                 &region.players,
-                &cells,
+                &region.chunk_observers,
                 &mut region.links,
                 &snapshot,
                 tracked,
@@ -3619,57 +3619,6 @@ pub(crate) fn drain_events_for_oracle(region: &mut Region, viewer: crate::inboun
     }
 }
 
-/// 每刻建一次的粗网格：格子边长不小于任何玩家可能看得见实体的最大水平距离，
-/// 每名玩家登记进自己可见范围覆盖到的少数几个格子（边长不小于半径，最多 3×3 格），
-/// 一个实体只要查自己那一格就能拿到全部候选。格子里的玩家按 `PlayerId` 升序，
-/// 和原来遍历 `players.values()` 的顺序相同。
-///
-/// A coarse grid rebuilt once per tick. Its cell edge is no smaller than the
-/// greatest horizontal distance at which `is_visible` can accept a player, so
-/// each player is registered in the few cells their visible range covers (at
-/// most 3x3 when the edge is no smaller than the radius), and one lookup per
-/// entity yields every candidate. Ids in each cell stay in PlayerId order,
-/// matching the old walk over `players.values()`.
-struct PlayerCells {
-    edge: f64,
-    cells: HashMap<(i64, i64), Vec<PlayerId>>,
-}
-
-impl PlayerCells {
-    fn build(players: &BTreeMap<PlayerId, Player>, view_distance: i32) -> Self {
-        // 视距乘 16 是 `is_visible` 的上界：实体类型的范围和玩家视距取小的那个，
-        // 玩家视距又不超过服务端视距。格子不小于它，落在半径内的玩家必定和
-        // 实体同格或相邻一格；这里把每名玩家登记进自己能看见实体的所有格子，
-        // 等价于在实体侧做一次哈希查找。
-        let edge = f64::from(view_distance * BLOCKS_PER_CHUNK).max(1.0);
-        let mut cells: HashMap<(i64, i64), Vec<PlayerId>> = HashMap::new();
-        for (&id, player) in players {
-            let range = f64::from(player.view_distance(view_distance) * BLOCKS_PER_CHUNK);
-            let x = player.position().x;
-            let z = player.position().z;
-            let first_x = ((x - range) / edge).floor() as i64;
-            let last_x = ((x + range) / edge).floor() as i64;
-            let first_z = ((z - range) / edge).floor() as i64;
-            let last_z = ((z + range) / edge).floor() as i64;
-            for cell_x in first_x..=last_x {
-                for cell_z in first_z..=last_z {
-                    cells.entry((cell_x, cell_z)).or_default().push(id);
-                }
-            }
-        }
-        Self { edge, cells }
-    }
-
-    /// 实体所在的格子里的玩家，按 `PlayerId` 升序。
-    fn candidates(&self, x: f64, z: f64) -> &[PlayerId] {
-        let cell = (
-            (x / self.edge).floor() as i64,
-            (z / self.edge).floor() as i64,
-        );
-        self.cells.get(&cell).map(Vec::as_slice).unwrap_or(&[])
-    }
-}
-
 /// 已经不在世界里的实体：给看得见它的玩家发 `remove_entities`。
 fn remove_missing(region: &mut Region, live: &BTreeSet<i32>) {
     let stale: Vec<i32> = region
@@ -3694,25 +3643,23 @@ fn remove_missing(region: &mut Region, live: &BTreeSet<i32>) {
 /// 才重新算；这里每 tick 都算一遍，结果一样，只是多花几次比较。
 fn update_pairings(
     players: &BTreeMap<PlayerId, Player>,
-    cells: &PlayerCells,
+    chunk_observers: &ChunkObservers,
     links: &mut Links,
     snapshot: &Snapshot,
     tracked: &mut TrackedEntity,
     view_distance: i32,
     index: &PassengerIndex,
 ) {
-    // 「停止追踪」直接遍历 `seen_by`：一名玩家是否还看得见，和它在不在候选格
-    // 里无关，传送走或视距变小照样会算到。「开始追踪」只遍历粗网格给出的
-    // 候选：任何看得见的玩家都登记进了实体所在的格子，所以名单不漏。
-    // 两个名单都按 PlayerId 升序，顺序和原来遍历 `players.values()` 逐项相同；
-    // 常见的一刻里两者都是空的，不分配堆内存。
+    // 「停止追踪」直接遍历 `seen_by`：一名玩家是否还看得见，和它在不在候选集
+    // 里无关，传送走或视距变小照样会算到。「开始追踪」直接查「区块 → 观察者」
+    // 索引：`is_visible` 要求区块在玩家视野内，候选已按 `PlayerId` 升序，
+    // 顺序和原来遍历 `players.values()` 逐项相同；常见一刻两者为空，不分配堆。
     //
     // Stop-tracking walks `seen_by` directly: visibility does not depend on the
-    // candidate cell, so teleports and smaller view distances are still caught.
-    // Start-tracking walks only the coarse-grid candidates, which by construction
-    // include every visible player. Both lists stay in ascending PlayerId order,
-    // exactly like the old walk over `players.values()`, and allocate nothing on
-    // the common tick where nothing changes.
+    // candidate set, so teleports and smaller view distances are still caught.
+    // Start-tracking walks `chunk_observers` directly: `is_visible` requires the
+    // chunk to be inside the viewer's view, and candidates are already in
+    // ascending PlayerId order, allocating nothing on the common tick.
     let is_visible_to = |id: PlayerId| {
         players
             .get(&id)
@@ -3734,7 +3681,7 @@ fn update_pairings(
         }
     }
 
-    let nearby = cells.candidates(snapshot.position.x, snapshot.position.z);
+    let nearby = chunk_observers.viewers(snapshot.chunk);
     let mut gained: Vec<PlayerId> = Vec::new();
     for &id in nearby {
         if !tracked.seen_by.contains(&id) && is_visible_to(id) {

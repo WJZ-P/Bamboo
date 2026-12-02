@@ -4056,8 +4056,7 @@ pub fn replay_dimension_change(scene: &DimensionChangeScene) -> DimensionChangeS
     source.links.add(id, Box::new(capture.clone()));
     source.insert_player(player);
     dimension_change::depart(&mut source, id);
-    let mut player = source.players.remove(&id).expect("刚放进去");
-    source.player_grid.remove(id);
+    let mut player = source.remove_player(id).expect("刚放进去");
     let mut target = in_dim(scene.to);
     if scene.raining {
         target.global.weather.raining = true;

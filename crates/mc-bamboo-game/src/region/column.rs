@@ -960,7 +960,10 @@ impl Region {
             .changed
             .retain(|changed| changed.chunk() != pos);
         self.chunk_cache.remove_pos(pos);
-        if rebind_untouched && let Some(body) = preencoded_body {
+        if rebind_untouched
+            && self.chunk_observers.has_any(pos)
+            && let Some(body) = preencoded_body
+        {
             debug_assert_eq!(
                 &*body,
                 &*crate::chunk_encoding::encode_chunk(&self.chunks, pos),

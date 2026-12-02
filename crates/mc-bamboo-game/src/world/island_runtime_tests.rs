@@ -1671,10 +1671,7 @@ fn run_straddling_view(break_view: bool) -> (u64, Option<u64>) {
                 f64::from((boundary.z + INSIDE) * 16) + 8.5,
             ),
         );
-        let player = region.players.get_mut(&traveller.id).expect("玩家");
-        player
-            .chunks
-            .set_view_for_test(ChunkPos::new(boundary.x - 1, boundary.z), 2);
+        region.set_player_view_for_test(traveller.id, ChunkPos::new(boundary.x - 1, boundary.z), 2);
     }
     let world = &mut scene.server.world;
     world.master.host.queue_topology_for_test(ops);
@@ -1704,7 +1701,13 @@ fn run_straddling_view(break_view: bool) -> (u64, Option<u64>) {
         let region = &mut world.islands.get_mut(island).expect("在表里").region;
         let view_distance = region.view_distance;
         if let Some(player) = region.players.get_mut(&traveller.id) {
-            crate::chunk_tracking::update_player_view(player, &mut region.links, view_distance);
+            crate::chunk_tracking::update_player_view(
+                player,
+                &mut region.links,
+                &mut region.chunk_observers,
+                &mut region.chunk_cache,
+                view_distance,
+            );
         }
     }
     let mut split_at = None;

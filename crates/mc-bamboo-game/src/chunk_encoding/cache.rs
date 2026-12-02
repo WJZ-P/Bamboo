@@ -14,7 +14,10 @@
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use mc_bamboo_core::ChunkPos;
-use mc_bamboo_world::store::{ChunkRevision, ChunkStore};
+use mc_bamboo_world::{
+    store::{ChunkRevision, ChunkStore},
+    ticket::ChunkHasherBuilder,
+};
 
 use super::encode_chunk;
 use crate::outgoing::SharedFrames;
@@ -26,9 +29,9 @@ const MAX_BYTES: usize = 64 << 20;
 /// 区块的编码结果，世界线程独占，不用锁。
 #[derive(Debug)]
 pub(crate) struct ChunkCache {
-    bodies: HashMap<ChunkPos, CachedBody>,
+    bodies: HashMap<ChunkPos, CachedBody, ChunkHasherBuilder>,
     /// 按坐标缓存的完整帧，包头里有坐标，所以每个位置的帧都不同。
-    frames: HashMap<ChunkPos, CachedFrame>,
+    frames: HashMap<ChunkPos, CachedFrame, ChunkHasherBuilder>,
     /// 所有包体条目的字节数。
     bytes: usize,
     max_bytes: usize,
@@ -56,8 +59,8 @@ impl Default for ChunkCache {
 impl ChunkCache {
     fn with_limit(max_bytes: usize) -> Self {
         Self {
-            bodies: HashMap::new(),
-            frames: HashMap::new(),
+            bodies: HashMap::with_hasher(ChunkHasherBuilder::default()),
+            frames: HashMap::with_hasher(ChunkHasherBuilder::default()),
             bytes: 0,
             max_bytes,
         }
@@ -180,6 +183,14 @@ impl ChunkCache {
     pub(crate) fn remove_pos(&mut self, pos: ChunkPos) {
         self.remove(pos);
         self.frames.remove(&pos);
+    }
+
+    /// 调试构建核对用：缓存里的全部包体与帧是否都满足 `pred`。
+    ///
+    /// Debug-only check: whether every cached body and frame satisfies `pred`.
+    #[cfg(debug_assertions)]
+    pub(crate) fn all_match(&self, mut pred: impl FnMut(ChunkPos) -> bool) -> bool {
+        self.bodies.keys().all(|&pos| pred(pos)) && self.frames.keys().all(|&pos| pred(pos))
     }
 
     fn is_fresh(&self, pos: ChunkPos, revision: ChunkRevision) -> bool {
