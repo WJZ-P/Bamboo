@@ -488,36 +488,15 @@ pub fn place_processed(
                     // `placeInWorld` draws `nextLong` for every `RandomizableContainer`,
                     // with or without a `LootTable` (the trial chambers' `Items: []`
                     // barrel too); skipping it shifts every later container's seed.
+                    // 游戏路径用结构传下来的 `WorldgenRandom`，保留两次 `next(32)` 的语义。
+                    // Use the structure's `WorldgenRandom` for its two `next(32)` draws.
                     let seed = match worldgen_random {
                         Some(source) => source.next_long(),
                         None => random.next_long(),
                     };
-                    // `RandomizableContainer` 读入模板 nbt 时，`LootTable` 不存在就清空
-                    // 整份 `LootTable` 状态；随后写入的 `LootTableSeed`（可能非 0）
-                    // 不会单独存出。古城箱子只有 `Items`、没有表，所以要丢掉这个种子。
-                    //
-                    // A `RandomizableContainer` with no `LootTable` in its template nbt
-                    // clears the whole loot-table state; the placement-time
-                    // `LootTableSeed` is then not saved on its own. The ancient-city chest
-                    // has only `Items`, so its seed must be dropped.
-                    if !nbt_has_key(tag, "LootTable") {
-                        let mut cleaned = tag.clone();
-                        nbt_remove_key(&mut cleaned, "LootTableSeed");
-                        Some(cleaned)
-                    } else {
-                        // `StructureStart.placeInChunk` 传下来的是 `WorldgenRandom`（继承
-                        // `LegacyRandomSource`），`BitRandomSource.nextLong` 取两次 `next(32)`；
-                        // 直接问内层的 `Random` 会走 Xoroshiro 的原生一次 64 位，两种种子只差低位。
-                        // 走游戏路径时一定要用那个 `WorldgenRandom`，单独对拍的调用方才退回到
-                        // 传入的 `Random`。
-                        //
-                        // `StructureStart.placeInChunk` passes a `WorldgenRandom` (extending
-                        // `LegacyRandomSource`), whose `BitRandomSource.nextLong` draws two
-                        // `next(32)` values. Asking the inner `Random` instead uses Xoroshiro's
-                        // single 64-bit draw, which only differs in the low bits. The game path
-                        // must use that `WorldgenRandom`; stand-alone oracles fall back to `Random`.
-                        Some(overwrite_loot_table_seed(tag, seed))
-                    }
+                    let mut nbt = tag.clone();
+                    normalize_randomizable_container_nbt(&block.state.name, &mut nbt, seed);
+                    Some(nbt)
                 }
                 // `VaultBlockEntity.saveAdditional` 把 `config` 过一遍 `VaultConfig.CODEC`：
                 // 当 `loot_table` 等于该表的默认 `TRIAL_CHAMBERS_REWARD` 时，编码会省略
@@ -885,35 +864,30 @@ fn normalize_vault_config(tag: &Tag) -> Tag {
     Tag::Compound(out)
 }
 
-/// 模板 nbt 里有没有某个键。
+/// 容器读到战利品表后跳过物品栏，保存时写出战利品表和非零种子。
 ///
-/// Whether the template nbt has a key.
-fn nbt_has_key(tag: &Tag, key: &str) -> bool {
-    matches!(tag, Tag::Compound(entries) if entries.iter().any(|(name, _)| name == key))
-}
-
-/// 删掉模板 nbt 里的某个键。
-///
-/// Remove a key from the template nbt.
-fn nbt_remove_key(tag: &mut Tag, key: &str) {
-    if let Tag::Compound(entries) = tag {
-        entries.retain(|(name, _)| name != key);
+/// A container with a loot table skips loading its inventory and saves the
+/// loot table and any nonzero seed.
+pub(in crate::structure) fn normalize_randomizable_container_nbt(
+    block_name: &str,
+    tag: &mut Tag,
+    seed: i64,
+) {
+    let Tag::Compound(entries) = tag else {
+        return;
+    };
+    let has_loot_table = entries
+        .iter()
+        .any(|(key, value)| key == "LootTable" && matches!(value, Tag::String(_)));
+    let inventory_key = if block_name == "minecraft:decorated_pot" {
+        "item"
+    } else {
+        "Items"
+    };
+    entries.retain(|(key, _)| key != "LootTableSeed" && !(has_loot_table && key == inventory_key));
+    if has_loot_table && seed != 0 {
+        entries.push(("LootTableSeed".to_owned(), Tag::Long(seed)));
     }
-}
-
-/// 用 `seed` 覆盖（或插入）nbt 里的 `LootTableSeed`。
-///
-/// Overwrite (or insert) `LootTableSeed` in the nbt.
-fn overwrite_loot_table_seed(tag: &mc_bamboo_nbt::Tag, seed: i64) -> mc_bamboo_nbt::Tag {
-    let mut out = tag.clone();
-    if let Tag::Compound(entries) = &mut out {
-        if let Some((_, value)) = entries.iter_mut().find(|(key, _)| key == "LootTableSeed") {
-            *value = Tag::Long(seed);
-        } else {
-            entries.push(("LootTableSeed".to_owned(), Tag::Long(seed)));
-        }
-    }
-    out
 }
 
 /// `Blocks.BARRIER.defaultBlockState()` 的状态 id。
@@ -1885,10 +1859,13 @@ mod tests {
         let blocks = vec![PlaceBlock {
             pos: (0, 5, 0),
             state: BlockStateSpec::parse_str("minecraft:chest").unwrap(),
-            nbt: Some(Tag::Compound(vec![(
-                "LootTable".to_owned(),
-                Tag::String("minecraft:chests/simple_dungeon".to_owned()),
-            )])),
+            nbt: Some(Tag::Compound(vec![
+                ("Items".to_owned(), Tag::List(Vec::new())),
+                (
+                    "LootTable".to_owned(),
+                    Tag::String("minecraft:chests/simple_dungeon".to_owned()),
+                ),
+            ])),
         }];
         let random = crate::random::Random::Legacy(mc_bamboo_blocks::LegacyRandom::new(11));
         let mut world = World::default();
@@ -1900,6 +1877,7 @@ mod tests {
             panic!("block entity nbt must be a compound");
         };
         assert!(entries.iter().any(|(key, _)| key == "LootTable"));
+        assert!(entries.iter().all(|(key, _)| key != "Items"));
         assert!(
             entries.iter().any(|(key, _)| key == "LootTableSeed"),
             "a chest gets the placement-time seed"
