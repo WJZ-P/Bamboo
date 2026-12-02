@@ -3096,13 +3096,33 @@ pub enum Effect {
     /// An ender dragon was killed by `EnderDragon.kill`; the island holding the
     /// fight runs `updateDragon` (bar progress `progress`) and
     /// `setDragonKilled`, both only for the fight's own dragon.
-    EnderDragonKilled { uuid: [u8; 16], progress: f32 },
+    EnderDragonKilled {
+        uuid: [u8; 16],
+        progress: f32,
+        /// 龙的自定义名（`hasCustomName` 时血条改名用），没有是 `None`。
+        ///
+        /// The dragon's custom name, which renames the bar when present.
+        name: Option<mc_bamboo_nbt::Tag>,
+    },
     /// 末影龙这一刻的 `dragonFight.updateDragon(this)`：游戏层交给持有龙战的岛，是这一场的龙
-    /// 才把血条进度设成 `progress`、清零没见到龙的刻数。
+    /// 才把血条进度设成 `progress`、清零没见到龙的刻数，龙起了名时血条跟着改名。
     ///
     /// The dragon's `dragonFight.updateDragon(this)` this tick: the island
-    /// holding the fight sets the bar progress for its own dragon.
-    EnderDragonUpdated { uuid: [u8; 16], progress: f32 },
+    /// holding the fight sets the bar progress for its own dragon and renames
+    /// the bar after a named dragon.
+    EnderDragonUpdated {
+        uuid: [u8; 16],
+        progress: f32,
+        /// 龙的自定义名。 / The dragon's custom name.
+        name: Option<mc_bamboo_nbt::Tag>,
+    },
+    /// 末地里有人用末影水晶放下了一颗水晶（`EndCrystalItem.useOn` 末尾的
+    /// `EnderDragonFight.tryRespawn`）：游戏层交给持有龙战的岛，看出口门四边是不是都有水晶。
+    ///
+    /// An end crystal was placed in the end (`EndCrystalItem.useOn` ends with
+    /// `EnderDragonFight.tryRespawn`): the island holding the fight checks the
+    /// four sides of the exit portal.
+    DragonRespawnTry,
     /// 实体在下界传送门里的计时到了（`Entity.handlePortal`）：游戏层解析目的地，把它送去
     /// 另一个维度。`entry` 是它碰到的那格传送门。
     ///

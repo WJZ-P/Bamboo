@@ -530,6 +530,72 @@ impl World<'_> {
         });
     }
 
+    /// `DragonRespawnStage.SUMMONING_PILLARS` 炸柱顶：`level.explode(null, cx + 0.5, h, cz + 0.5, 5,
+    /// BLOCK)`。没有来源实体，伤害是 `explosion(null, null)`（没有来源位置），不带火；`BLOCK`
+    /// 交互不看 `mobGriefing`，掉落带不带衰减看 `blockExplosionDropDecay`。
+    ///
+    /// The pillar-top blast of the respawn sequence: no source entity, damage
+    /// `explosion(null, null)`, no fire, `BLOCK` interaction.
+    pub fn explode_respawn_pillar(&mut self, center: Vec3) {
+        const RADIUS: f32 = 5.0;
+        let rules = self.block_game_rules();
+        let mut broken = self.calculate_exploded_positions(center, RADIUS, None, None);
+        let block_count = broken.len() as i32;
+        crate::entity::item::hurt_items_by_explosion(self, center, RADIUS);
+        crate::entity::hanging::hurt_hanging_by_explosion(self, center, RADIUS, false, false);
+        let damage = DamageSource::environment(DamageKind::Explosion);
+        let hit_players = hurt_living_by_explosion(self, None, damage, center, RADIUS);
+        crate::entity::end_crystal::hurt_by_explosion(self, center, RADIUS, None, &damage);
+        let decay = rules.block_explosion_drop_decay.then_some(RADIUS);
+        self.interact_with_blocks(&mut broken, decay);
+        self.push_effect(Effect::Explode {
+            center,
+            radius: RADIUS,
+            block_count,
+            hit_players,
+            is_small: false,
+            play_sound: true,
+        });
+    }
+
+    /// `DragonRespawnStage.SUMMONING_DRAGON` 收尾时每颗重生水晶的
+    /// `level.explode(crystal, x, y, z, 6, NONE)`：伤害 `explosion(crystal, null)`，不带火；`NONE`
+    /// 是 `KEEP`，射线照算（取世界随机源）但不碰方块，挂画和展示框只在 `mobGriefing` 开着时挨炸，
+    /// 爆炸包是小爆炸。水晶可能已经被前一颗的爆炸打掉（官方照样在它的位置炸）；`source` 是它的
+    /// 编号（伤害的直接来源、排除它自己），表里已经找不到它时是 `None`。
+    ///
+    /// Each respawn crystal's closing blast: damage `explosion(crystal, null)`,
+    /// no fire, `NONE` (= `KEEP`): rays are cast but no block changes, hanging
+    /// entities only under `mobGriefing`, a small blast packet. The crystal may
+    /// already be dead; `source` is its id when still known.
+    pub fn explode_respawn_crystal(&mut self, source: Option<EntityUid>, center: Vec3) {
+        let radius = crate::entity::end_crystal::EXPLOSION_POWER;
+        let rules = self.block_game_rules();
+        let broken = self.calculate_exploded_positions(center, radius, None, None);
+        let block_count = broken.len() as i32;
+        crate::entity::item::hurt_items_by_explosion(self, center, radius);
+        if rules.mob_griefing {
+            crate::entity::hanging::hurt_hanging_by_explosion(self, center, radius, false, false);
+        }
+        let mut damage = DamageSource::environment(DamageKind::Explosion);
+        damage.direct = source;
+        damage.position = Some(center);
+        let public = source
+            .and_then(|uid| self.entity(uid))
+            .filter(|entity| !entity.removed)
+            .map(|entity| entity.split().public);
+        let hit_players = hurt_living_by_explosion(self, public.as_ref(), damage, center, radius);
+        crate::entity::end_crystal::hurt_by_explosion(self, center, radius, source, &damage);
+        self.push_effect(Effect::Explode {
+            center,
+            radius,
+            block_count,
+            hit_players,
+            is_small: true,
+            play_sound: true,
+        });
+    }
+
     /// `RespawnAnchorBlock.explode` 的 `inWater`：四个水平邻居之一「会流的水」，
     /// 或者上方是水（`FluidTags.WATER`）。
     fn respawn_anchor_near_water(&self, anchor: BlockPos) -> bool {

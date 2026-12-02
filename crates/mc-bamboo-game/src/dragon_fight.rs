@@ -6,11 +6,12 @@
 //! 岛时主控替它存着（见 `world/dragon_fight.rs`）。
 //!
 //! 状态机只通过 [`FightLevel`] 看世界：游戏层的岛实现一份，对拍的假世界实现一份。官方每刻的顺序见
-//! [`DragonFight::tick`]。第 1 期做了的：血条（192 格内的活玩家）、`DRAGON` 票、`scanState`（找出口
-//! 门、找活着的龙）、每 100 刻数水晶、出口门（`EndPodiumFeature`）和折跃门（`EndGatewayFeature`）的
-//! 放置、`setDragonKilled`、`onCrystalDestroyed`、`resetSpikeCrystals`。龙本体（`createNewDragon`
-//! 生成的是第 1 期的占位龙）、`updateDragon`、重生龙的五个阶段（`DragonRespawnStage`）、`tryRespawn`
-//! 留给第 2、3 期。
+//! [`DragonFight::tick`]。做了的：血条（192 格内的活玩家）、`DRAGON` 票、`scanState`（找出口门、找
+//! 活着的龙）、每 100 刻数水晶、出口门（`EndPodiumFeature`）和折跃门（`EndGatewayFeature`）的放置、
+//! `setDragonKilled`、`updateDragon`、`onCrystalDestroyed`、`resetSpikeCrystals`，以及重生龙
+//! （第 3 期）：`tryRespawn`（出口门四边各一颗水晶）、`respawnDragon`（拆掉出口门再放未激活的）、
+//! `DragonRespawnStage` 的五个阶段（光束、3001 世界事件、逐根炸掉柱顶再重放柱子、最后炸掉重生水晶
+//! 生成新龙）。
 //!
 //! The end's dragon fight, vanilla `EnderDragonFight` (dimension design 8.3,
 //! phase 1, without the dragon itself). Saved as `ender_dragon_fight.dat` in
@@ -25,7 +26,7 @@ pub(crate) mod region_level;
 use std::collections::BTreeSet;
 
 use mc_bamboo_blocks::BlockState;
-use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Direction, Vec3};
 use mc_bamboo_data::blocks;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
@@ -60,6 +61,12 @@ pub const PLAYER_RANGE: f64 = 192.0;
 pub const GATEWAY_Y: i32 = 75;
 /// `spawnNewGateway` 的世界事件（`END_GATEWAY_SPAWN`）。
 pub const GATEWAY_SPAWN_EVENT: i32 = 3000;
+/// 重生龙各阶段的世界事件（`DRAGON_SUMMONED`）。
+pub const RESPAWN_EVENT: i32 = 3001;
+/// 重生龙的光束和世界事件都指向的那一格：官方写死的 `new BlockPos(0, 128, 0)`（不看原点）。
+///
+/// Where the respawn beams and events point: vanilla's literal (0, 128, 0).
+pub const RESPAWN_TARGET: BlockPos = BlockPos::new(0, 128, 0);
 
 /// 龙战看世界的接口：岛上的 `Region` 和对拍的假世界各实现一份。
 ///
@@ -102,8 +109,57 @@ pub trait FightLevel {
     ///
     /// Every crystal touching `area` loses its invulnerability and beam target.
     fn reset_crystals_in(&mut self, area: Aabb);
+    /// `getEntitiesOfClass(EndCrystal.class, area)`：碰到 `area` 的活水晶的 UUID，按官方遍历顺序。
+    ///
+    /// The UUIDs of the live crystals touching `area`.
+    fn crystals_at(&self, area: Aabb) -> Vec<[u8; 16]>;
+    /// `EntityReference.getEntity(level, EndCrystal.class)`：UUID 是这个的水晶还活着时它的位置。
+    ///
+    /// The position of the live crystal with this UUID.
+    fn crystal_position(&self, uuid: [u8; 16]) -> Option<Vec3>;
     /// UUID 是这个的水晶还活着（`EntityReference.getEntity` 找得到）。
-    fn crystal_alive(&self, uuid: [u8; 16]) -> bool;
+    fn crystal_alive(&self, uuid: [u8; 16]) -> bool {
+        self.crystal_position(uuid).is_some()
+    }
+    /// `crystal.setBeamTarget(target)`；水晶已经没了时什么都不做。
+    ///
+    /// `crystal.setBeamTarget(target)`; nothing when the crystal is gone.
+    fn set_crystal_beam(&mut self, uuid: [u8; 16], target: Option<BlockPos>);
+    /// `level.explode(crystal, x, y, z, 6, NONE)`：重生龙收尾时炸掉一颗重生水晶。水晶可能已经被前一颗
+    /// 的爆炸打掉了，官方照样在 `position` 炸。
+    ///
+    /// The closing blast of one respawn crystal, even when it is already dead.
+    fn explode_crystal(&mut self, uuid: [u8; 16], position: Vec3);
+    /// `crystal.discard()`；已经没了时什么都不做。
+    fn discard_crystal(&mut self, uuid: [u8; 16]);
+    /// `level.explode(null, x, y, z, 5, BLOCK)`：重放柱子之前炸柱顶。
+    ///
+    /// The blast at a spike top before it is placed again.
+    fn explode_pillar(&mut self, center: Vec3);
+    /// 一串 `removeBlock(pos, false)`（换成那一格的流体方块，没有流体是空气），按给的顺序。
+    ///
+    /// `removeBlock(pos, false)` for each position, in order.
+    fn remove_blocks(&mut self, positions: &[BlockPos]);
+    /// 一串 `setBlockAndUpdate`，按给的顺序。
+    ///
+    /// `setBlockAndUpdate` for each write, in order.
+    fn set_blocks(&mut self, writes: &[(BlockPos, BlockState)]) {
+        for &(pos, state) in writes {
+            self.set_block_and_update(pos, state);
+        }
+    }
+    /// 重放柱子时的柱顶水晶：`END_CRYSTAL.create(STRUCTURE)`、光束、无敌、`snapTo`（朝向取一次性的
+    /// 随机源，不占世界随机源）、`addFreshEntity`。
+    ///
+    /// The spike-top crystal of a replayed spike.
+    fn spawn_spike_crystal(&mut self, position: Vec3, beam: Option<BlockPos>, invulnerable: bool);
+    /// 重生出的龙给血条上的玩家触发 `CriteriaTriggers.SUMMONED_ENTITY`。缺省什么都不做。
+    ///
+    /// `SUMMONED_ENTITY` for a player on the bar when the respawned dragon
+    /// appears. Nothing by default.
+    fn summoned_dragon(&mut self, player: PlayerId) {
+        let _ = player;
+    }
     /// `getDragons()` 的 UUID，按官方遍历顺序。
     fn dragons(&self) -> Vec<[u8; 16]>;
     /// `dragon.discard()`。
@@ -270,6 +326,26 @@ impl BossBar {
         } else {
             self.remove_frame()
         };
+        for &player in &self.players {
+            level.send(player, &frame);
+        }
+    }
+
+    /// `setName`：变了才广播 update（可见时）。
+    ///
+    /// `setName`: broadcast an update when the name changes (while visible).
+    pub fn set_name(&mut self, level: &mut dyn FightLevel, name: Component) {
+        if self.name == name {
+            return;
+        }
+        self.name = name;
+        if !self.visible {
+            return;
+        }
+        let frame = encode_frames(&BossEvent {
+            id: Uuid::from_bytes(self.uuid),
+            action: BossAction::UpdateName(&self.name),
+        });
         for &player in &self.players {
             level.send(player, &frame);
         }
@@ -536,19 +612,24 @@ impl DragonFight {
             self.needs_state_scanning = false;
             self.dirty = true;
         }
-        if self.respawn_stage.is_some() {
-            let alive = self
+        if let Some(stage) = self.respawn_stage {
+            // 重生水晶里还活着的那些（按存的顺序），一颗都没了就中止。
+            // The respawn crystals still alive, in saved order; none left aborts.
+            let crystals: Vec<([u8; 16], Vec3)> = self
                 .respawn_crystals
                 .iter()
-                .any(|&uuid| level.crystal_alive(uuid));
-            if !alive {
+                .filter_map(|&uuid| level.crystal_position(uuid).map(|at| (uuid, at)))
+                .collect();
+            if crystals.is_empty() {
                 self.abort_respawn_sequence(level);
                 return;
             }
-            // `DragonRespawnStage.tick` 是第 3 期的事：这一期把进行到一半的重生当作中止。
-            // `DragonRespawnStage.tick` belongs to phase 3: a respawn in
-            // progress is aborted for now.
-            self.abort_respawn_sequence(level);
+            // `stage.tick(level, this, crystals, respawnTime++)`：传自增前的值。
+            // The stage sees the value before the increment.
+            let time = self.respawn_time;
+            self.respawn_time = time.wrapping_add(1);
+            self.tick_respawn_stage(level, stage, &crystals, time);
+            self.dirty = true;
         }
         if !self.dragon_killed {
             let due = self.dragon_uuid.is_none() || {
@@ -689,15 +770,29 @@ impl DragonFight {
     ///
     /// `findExitPortal`; returns the exit portal's centre.
     pub fn find_exit_portal(&mut self, level: &dyn FightLevel) -> Option<BlockPos> {
+        self.find_exit_match(level).map(|found| found.center())
+    }
+
+    /// `findExitPortal` 本身：返回对上的图样（[`pattern::Match`]）。
+    ///
+    /// `findExitPortal` itself, returning the matched pattern.
+    fn find_exit_match(&mut self, level: &dyn FightLevel) -> Option<pattern::Match> {
+        let found = self.search_exit_pattern(level)?;
+        if self.exit_portal_location.is_none() {
+            self.exit_portal_location = Some(found.center());
+            self.dirty = true;
+        }
+        Some(found)
+    }
+
+    /// `findExitPortal` 的两轮搜索：原点 ±8 区块里的末地门方块实体，然后原点那一列从
+    /// `MOTION_BLOCKING` 高度往下。
+    fn search_exit_pattern(&self, level: &dyn FightLevel) -> Option<pattern::Match> {
         let center = self.origin.chunk();
         for x in center.x - ARENA_SIZE_CHUNKS..=center.x + ARENA_SIZE_CHUNKS {
             for z in center.z - ARENA_SIZE_CHUNKS..=center.z + ARENA_SIZE_CHUNKS {
                 for pos in level.end_portal_block_entities(ChunkPos::new(x, z)) {
                     if let Some(found) = pattern::find(level, pos) {
-                        if self.exit_portal_location.is_none() {
-                            self.exit_portal_location = Some(found);
-                            self.dirty = true;
-                        }
                         return Some(found);
                     }
                 }
@@ -708,10 +803,6 @@ impl DragonFight {
         let mut y = top;
         while y >= level.min_y() {
             if let Some(found) = pattern::find(level, BlockPos::new(podium.x, y, podium.z)) {
-                if self.exit_portal_location.is_none() {
-                    self.exit_portal_location = Some(found);
-                    self.dirty = true;
-                }
                 return Some(found);
             }
             y -= 1;
@@ -754,17 +845,27 @@ impl DragonFight {
     }
 
     /// `updateDragon(dragon)`：是这一场的龙才把血条进度设成 `progress`（生命 / 最大生命）、
-    /// 清零没见到龙的刻数。改血条名字（龙起了名）要龙的显示名，第 2 期和飞行一起做。
+    /// 清零没见到龙的刻数；龙有自定义名（`hasCustomName`）时血条改成它的显示名。显示名官方还带
+    /// 队伍格式、悬停和插入文本，血条上看不出来，这里只用名字本身（和凋灵的血条一样）。
     ///
     /// `updateDragon(dragon)`: for the fight's own dragon only, set the bar
-    /// progress and reset the unseen counter. Renaming the bar after a named
-    /// dragon comes with phase 2.
-    pub fn update_dragon(&mut self, level: &mut dyn FightLevel, dragon: [u8; 16], progress: f32) {
+    /// progress, reset the unseen counter and rename the bar after a named
+    /// dragon (the bare custom name, as for the wither's bar).
+    pub fn update_dragon(
+        &mut self,
+        level: &mut dyn FightLevel,
+        dragon: [u8; 16],
+        progress: f32,
+        name: Option<&Tag>,
+    ) {
         if self.dragon_uuid != Some(dragon) {
             return;
         }
         self.boss.set_progress(level, progress);
         self.ticks_since_dragon_seen = 0;
+        if let Some(name) = name {
+            self.boss.set_name(level, Component::trusted(name.clone()));
+        }
     }
 
     /// `removeAllGateways()`。
@@ -841,6 +942,183 @@ impl DragonFight {
         self.dirty = true;
     }
 
+    /// `tryRespawn`（`EndCrystalItem.useOn` 放下水晶之后调）：龙已经死了而且没在重生时，出口门
+    /// 上面一格往北、东、南、西各数三格，四格里都有水晶就 `respawnDragon`。出口门位置还不知道时先
+    /// `findExitPortal`，找不到就放一个激活的。
+    ///
+    /// `tryRespawn`: with the dragon dead and no respawn running, a crystal
+    /// three blocks north, east, south and west of the cell above the exit
+    /// portal starts `respawnDragon`.
+    pub fn try_respawn(&mut self, level: &mut dyn FightLevel) {
+        if !self.dragon_killed || self.respawn_stage.is_some() {
+            return;
+        }
+        if self.exit_portal_location.is_none() {
+            debug!("Tried to respawn, but need to find the portal first.");
+            if self.find_exit_match(level).is_none() {
+                debug!("Couldn't find a portal, so we made one.");
+                self.spawn_exit_portal(level, true);
+            } else {
+                debug!("Found the exit portal & saved its location for next time.");
+            }
+        }
+        let Some(exit) = self.exit_portal_location else {
+            return;
+        };
+        let above = exit.above();
+        let mut crystals = Vec::new();
+        for direction in Direction::HORIZONTAL {
+            let cell = above.relative_by(direction, 3);
+            let found = level.crystals_at(block_box(cell));
+            if found.is_empty() {
+                return;
+            }
+            crystals.extend(found);
+        }
+        debug!("Found all crystals, respawning dragon.");
+        self.respawn_dragon(level, crystals);
+    }
+
+    /// `respawnDragon(crystals)`：出口门图样的 7 × 7 × 5 格里，基岩和末地门都换成末地石，直到再也
+    /// 找不到出口门；然后进 `START`、放未激活的出口门、记下这些水晶。
+    ///
+    /// `respawnDragon(crystals)`: turn the bedrock and portal blocks of every
+    /// matched exit pattern into end stone, then start the sequence.
+    fn respawn_dragon(&mut self, level: &mut dyn FightLevel, crystals: Vec<[u8; 16]>) {
+        if !self.dragon_killed || self.respawn_stage.is_some() {
+            return;
+        }
+        let mut previous = None;
+        while let Some(found) = self.find_exit_match(level) {
+            // 写不进去（区块不在这个岛上）时同一个图样会一直对上：官方不会这样，这里停下免得死循环。
+            // A write that cannot land would match the same pattern forever;
+            // stop instead of looping.
+            if previous == Some(found) {
+                break;
+            }
+            previous = Some(found);
+            for width in 0..pattern::WIDTH {
+                for height in 0..pattern::HEIGHT {
+                    for depth in 0..pattern::DEPTH {
+                        let pos = found.block(width, height, depth);
+                        if level.block_state(pos).is_some_and(|state| {
+                            state.is(blocks::BEDROCK) || state.is(blocks::END_PORTAL)
+                        }) {
+                            level.set_block_and_update(pos, BlockState(blocks::END_STONE));
+                        }
+                    }
+                }
+            }
+        }
+        self.respawn_stage = Some(RespawnStage::Start);
+        self.respawn_time = 0;
+        self.spawn_exit_portal(level, false);
+        self.respawn_crystals = crystals;
+        self.dirty = true;
+    }
+
+    /// `setRespawnStage(stage)`：清零计时；`END` 时重生结束（`dragonKilled` 置假）并生成新龙，
+    /// 血条上的玩家各触发一次 `SUMMONED_ENTITY`。重生水晶的列表官方不清。
+    ///
+    /// `setRespawnStage(stage)`; `END` finishes the respawn with a new dragon.
+    fn set_respawn_stage(&mut self, level: &mut dyn FightLevel, stage: RespawnStage) {
+        // 官方在没有重生时抛 `IllegalStateException`；只有阶段自己的 tick 调它，到不了这里。
+        // Vanilla throws when no respawn runs; only the stages call this.
+        if self.respawn_stage.is_none() {
+            return;
+        }
+        self.respawn_time = 0;
+        if stage == RespawnStage::End {
+            self.respawn_stage = None;
+            self.dragon_killed = false;
+            if self.create_new_dragon(level).is_some() {
+                for &player in &self.boss.players {
+                    level.summoned_dragon(player);
+                }
+            }
+        } else {
+            self.respawn_stage = Some(stage);
+        }
+        self.dirty = true;
+    }
+
+    /// `DragonRespawnStage.tick(level, fight, crystals, time)`。`crystals` 是这一刻开头还活着的
+    /// 重生水晶和它们的位置。
+    ///
+    /// `DragonRespawnStage.tick`; `crystals` are the respawn crystals alive at
+    /// the start of the tick, with their positions.
+    fn tick_respawn_stage(
+        &mut self,
+        level: &mut dyn FightLevel,
+        stage: RespawnStage,
+        crystals: &[([u8; 16], Vec3)],
+        time: i32,
+    ) {
+        match stage {
+            RespawnStage::Start => {
+                for &(uuid, _) in crystals {
+                    level.set_crystal_beam(uuid, Some(RESPAWN_TARGET));
+                }
+                self.set_respawn_stage(level, RespawnStage::PreparingToSummonPillars);
+            }
+            RespawnStage::PreparingToSummonPillars => {
+                if time < 100 {
+                    if matches!(time, 0 | 50..=52) || time >= 95 {
+                        level.level_event(RESPAWN_EVENT, RESPAWN_TARGET, 0);
+                    }
+                } else {
+                    self.set_respawn_stage(level, RespawnStage::SummoningPillars);
+                }
+            }
+            RespawnStage::SummoningPillars => {
+                let start = time % 40 == 0;
+                let end = time % 40 == 39;
+                if !start && !end {
+                    return;
+                }
+                let spikes = mc_bamboo_worldgen::feature::end_spike::spikes_for_seed(self.seed);
+                // 负的计时（坏存档）官方在 `List.get` 抛异常，这里什么都不做。
+                // A negative time (a broken save) throws in vanilla; nothing here.
+                let Ok(index) = usize::try_from(time / 40) else {
+                    return;
+                };
+                match spikes.get(index) {
+                    Some(spike) if start => {
+                        let top = BlockPos::new(spike.center_x, spike.height + 1, spike.center_z);
+                        for &(uuid, _) in crystals {
+                            level.set_crystal_beam(uuid, Some(top));
+                        }
+                    }
+                    Some(spike) => replay_spike(level, spike),
+                    None if start => {
+                        self.set_respawn_stage(level, RespawnStage::SummoningDragon);
+                    }
+                    None => {}
+                }
+            }
+            RespawnStage::SummoningDragon => {
+                if time >= 100 {
+                    self.set_respawn_stage(level, RespawnStage::End);
+                    self.reset_spike_crystals(level);
+                    for &(uuid, position) in crystals {
+                        level.set_crystal_beam(uuid, None);
+                        level.explode_crystal(uuid, position);
+                        level.discard_crystal(uuid);
+                    }
+                } else if time >= 80 {
+                    level.level_event(RESPAWN_EVENT, RESPAWN_TARGET, 0);
+                } else if time == 0 {
+                    for &(uuid, _) in crystals {
+                        level.set_crystal_beam(uuid, Some(RESPAWN_TARGET));
+                    }
+                } else if time < 5 {
+                    level.level_event(RESPAWN_EVENT, RESPAWN_TARGET, 0);
+                }
+            }
+            RespawnStage::End => {}
+        }
+    }
+
     /// `resetSpikeCrystals`：每根柱子顶上的水晶去掉无敌和光束。
     pub fn reset_spike_crystals(&mut self, level: &mut dyn FightLevel) {
         for spike in mc_bamboo_worldgen::feature::end_spike::spikes_for_seed(self.seed) {
@@ -870,15 +1148,36 @@ impl DragonFight {
     }
 }
 
+/// 在持有龙战的岛上做一件事。龙战这时从岛上取出来了，期间方块层报来的水晶被毁、龙的
+/// `updateDragon` 等龙战效果（比如重生水晶的爆炸打掉别的水晶）先攒着，龙战放回去以后再按原来的
+/// 顺序交给它：官方是当场嵌套调用，中间没有别的东西会看这些结果。
+///
+/// Run something on the island holding the fight. Fight effects raised
+/// meanwhile (a respawn blast killing another crystal) are queued and handed
+/// to the fight once it is back, in their original order.
+fn with_fight(
+    region: &mut crate::region::Region,
+    f: impl FnOnce(&mut DragonFight, &mut region_level::RegionFightLevel<'_>),
+) {
+    let Some(mut fight) = region.dragon_fight.take() else {
+        return;
+    };
+    let deferred = {
+        let mut level = region_level::RegionFightLevel::new(region);
+        f(&mut fight, &mut level);
+        level.into_deferred()
+    };
+    region.dragon_fight = Some(fight);
+    if !deferred.is_empty() {
+        crate::interaction::send_effects(region, None, &deferred);
+    }
+}
+
 /// 岛上一刻的龙战：`ServerLevel.tick` 在方块事件之后、实体之前（`emptyTime < 300`）调。
 ///
 /// The island's dragon-fight tick, after block events and before entities.
 pub(crate) fn tick_island(region: &mut crate::region::Region) {
-    let Some(mut fight) = region.dragon_fight.take() else {
-        return;
-    };
-    fight.tick(&mut region_level::RegionFightLevel { region });
-    region.dragon_fight = Some(fight);
+    with_fight(region, |fight, level| fight.tick(level));
 }
 
 /// 方块层报来一颗水晶被打掉（[`mc_bamboo_blocks::Effect::EndCrystalDestroyed`]）：持有龙战的岛
@@ -886,11 +1185,9 @@ pub(crate) fn tick_island(region: &mut crate::region::Region) {
 ///
 /// A crystal was destroyed; the island holding the fight forwards it.
 pub(crate) fn crystal_destroyed(region: &mut crate::region::Region, crystal: &CrystalDeath) {
-    let Some(mut fight) = region.dragon_fight.take() else {
-        return;
-    };
-    fight.on_crystal_destroyed(&mut region_level::RegionFightLevel { region }, crystal);
-    region.dragon_fight = Some(fight);
+    with_fight(region, |fight, level| {
+        fight.on_crystal_destroyed(level, crystal)
+    });
 }
 
 /// 方块层报来一条末影龙被 `/kill`（[`mc_bamboo_blocks::Effect::EnderDragonKilled`]）：
@@ -899,32 +1196,40 @@ pub(crate) fn crystal_destroyed(region: &mut crate::region::Region, crystal: &Cr
 ///
 /// An ender dragon was killed: `updateDragon` then `setDragonKilled` on the
 /// island holding the fight, both only for its own dragon.
-pub(crate) fn dragon_killed(region: &mut crate::region::Region, dragon: [u8; 16], progress: f32) {
-    let Some(mut fight) = region.dragon_fight.take() else {
-        return;
-    };
-    {
-        let mut level = region_level::RegionFightLevel { region };
-        fight.update_dragon(&mut level, dragon, progress);
-        fight.set_dragon_killed(&mut level, dragon);
-    }
-    region.dragon_fight = Some(fight);
+pub(crate) fn dragon_killed(
+    region: &mut crate::region::Region,
+    dragon: [u8; 16],
+    progress: f32,
+    name: Option<&Tag>,
+) {
+    with_fight(region, |fight, level| {
+        fight.update_dragon(level, dragon, progress, name);
+        fight.set_dragon_killed(level, dragon);
+    });
 }
 
 /// 方块层报来末影龙这一刻的 `updateDragon`（[`mc_bamboo_blocks::Effect::EnderDragonUpdated`]）：
 /// 持有龙战的岛才做，只认这一场的龙。
 ///
 /// The dragon's `updateDragon` this tick, on the island holding the fight.
-pub(crate) fn dragon_updated(region: &mut crate::region::Region, dragon: [u8; 16], progress: f32) {
-    let Some(mut fight) = region.dragon_fight.take() else {
-        return;
-    };
-    fight.update_dragon(
-        &mut region_level::RegionFightLevel { region },
-        dragon,
-        progress,
-    );
-    region.dragon_fight = Some(fight);
+pub(crate) fn dragon_updated(
+    region: &mut crate::region::Region,
+    dragon: [u8; 16],
+    progress: f32,
+    name: Option<&Tag>,
+) {
+    with_fight(region, |fight, level| {
+        fight.update_dragon(level, dragon, progress, name);
+    });
+}
+
+/// 方块层报来末地里放下了一颗末影水晶（[`mc_bamboo_blocks::Effect::DragonRespawnTry`]）：持有
+/// 龙战的岛 `tryRespawn`。放水晶的玩家和出口门总在同一个岛上（出口门在原点，龙战跟着原点走）。
+///
+/// An end crystal was placed in the end: `tryRespawn` on the island holding
+/// the fight.
+pub(crate) fn try_respawn(region: &mut crate::region::Region) {
+    with_fight(region, |fight, level| fight.try_respawn(level));
 }
 
 /// 拆岛时的龙战：原点所在的区块搬走就整份跟过去。分到没有龙战那一边的玩家先从血条上摘下来
@@ -999,6 +1304,61 @@ pub fn gateway_position(index: i32) -> BlockPos {
 fn level_gateway(level: &mut dyn FightLevel, pos: BlockPos) {
     level.level_event(GATEWAY_SPAWN_EVENT, pos, 0);
     podium::place_gateway(level, pos);
+}
+
+/// `SUMMONING_PILLARS` 每根柱子的最后一刻：以柱顶为中心的 21 × 21 × 21 逐格 `removeBlock`，在柱顶
+/// 炸一下（`(float) cx + 0.5f`），再用 `EndSpikeFeature(List.of(spike), true, (0, 128, 0))` 把这根
+/// 柱子放回去（`isCenterWithinChunk` 恒真）：黑曜石和笼子、无敌并且光束指向 (0, 128, 0) 的柱顶水晶、
+/// 脚下的基岩和火（下面是基岩，`FireBlock.getState` 给默认的火）。
+///
+/// The last tick of each spike in `SUMMONING_PILLARS`: clear around the top,
+/// blast it and place the spike again with an invulnerable crystal beaming
+/// at (0, 128, 0).
+fn replay_spike(
+    level: &mut dyn FightLevel,
+    spike: &mc_bamboo_worldgen::feature::end_spike::EndSpike,
+) {
+    let (cx, h, cz) = (spike.center_x, spike.height, spike.center_z);
+    // `betweenClosed`：x 最快、z 最慢。 / `betweenClosed`: x fastest, z slowest.
+    let mut cleared = Vec::with_capacity(21 * 21 * 21);
+    for z in cz - 10..=cz + 10 {
+        for y in h - 10..=h + 10 {
+            for x in cx - 10..=cx + 10 {
+                cleared.push(BlockPos::new(x, y, z));
+            }
+        }
+    }
+    level.remove_blocks(&cleared);
+    level.explode_pillar(Vec3::new(
+        f64::from(cx as f32 + 0.5),
+        f64::from(h),
+        f64::from(cz as f32 + 0.5),
+    ));
+    let mut writes = Vec::new();
+    mc_bamboo_worldgen::feature::end_spike::spike_blocks(spike, level.min_y(), |x, y, z, state| {
+        writes.push((BlockPos::new(x, y, z), BlockState(state)));
+    });
+    level.set_blocks(&writes);
+    level.spawn_spike_crystal(
+        Vec3::new(f64::from(cx) + 0.5, f64::from(h + 1), f64::from(cz) + 0.5),
+        Some(RESPAWN_TARGET),
+        true,
+    );
+    let crystal = BlockPos::new(cx, h + 1, cz);
+    level.set_block_and_update(crystal.below(), BlockState(blocks::BEDROCK));
+    level.set_block_and_update(crystal, BlockState(blocks::FIRE));
+}
+
+/// `new AABB(pos)`：一整格。
+fn block_box(pos: BlockPos) -> Aabb {
+    Aabb::new(
+        f64::from(pos.x),
+        f64::from(pos.y),
+        f64::from(pos.z),
+        f64::from(pos.x + 1),
+        f64::from(pos.y + 1),
+        f64::from(pos.z + 1),
+    )
 }
 
 /// 复合标签里的一个键。

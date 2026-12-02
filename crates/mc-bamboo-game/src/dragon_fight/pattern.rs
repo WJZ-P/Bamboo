@@ -6,7 +6,8 @@
 //!
 //! `find(level, pos)` 照 `BlockPattern.find`：`pos` 到 `pos + (6, 6, 6)` 的每个角（`betweenClosed`，
 //! x 最快、z 最慢），六个 `forwards` 乘不在同一根轴上的 `up`（都按 `Direction.values()` 顺序），
-//! 第一个全对上的返回 `getBlock(3, 3, 3)`。
+//! 第一个全对上的就是结果（[`Match`]：中心是 `getBlock(3, 3, 3)`，重生龙拆门时逐格取
+//! `getBlock(i, j, k)`）。
 //!
 //! The exit portal's bedrock skeleton, vanilla `BlockPattern`: five aisles
 //! of 7 × 7, searched like `BlockPattern.find`; the result is the match's
@@ -35,14 +36,48 @@ const PATTERN: [[&[u8; 7]; 7]; 5] = [
         b"       ", b"  ###  ", b" ##### ", b" ##### ", b" ##### ", b"  ###  ", b"       ",
     ],
 ];
-const DEPTH: i32 = 5;
-const HEIGHT: i32 = 7;
-const WIDTH: i32 = 7;
+/// `getDepth()`：层数。
+pub const DEPTH: i32 = 5;
+/// `getHeight()`：每层的行数。
+pub const HEIGHT: i32 = 7;
+/// `getWidth()`：每行的格数。
+pub const WIDTH: i32 = 7;
 
-/// `BlockPattern.find(level, pos)`：返回出口门中心（`getBlock(3, 3, 3)` 的位置）。
+/// `BlockPattern.BlockPatternMatch`：对上的那个角和朝向。
 ///
-/// `BlockPattern.find(level, pos)`; returns the portal centre.
-pub fn find(level: &dyn FightLevel, pos: BlockPos) -> Option<BlockPos> {
+/// `BlockPattern.BlockPatternMatch`: the matched corner and orientation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Match {
+    pub front_top_left: BlockPos,
+    pub forwards: Direction,
+    pub up: Direction,
+}
+
+impl Match {
+    /// `getBlock(width, height, depth).getPos()`。
+    pub fn block(&self, width: i32, height: i32, depth: i32) -> BlockPos {
+        translate(
+            self.front_top_left,
+            self.forwards,
+            self.up,
+            width,
+            height,
+            depth,
+        )
+    }
+
+    /// 出口门中心：`getBlock(3, 3, 3)`。
+    ///
+    /// The portal centre, `getBlock(3, 3, 3)`.
+    pub fn center(&self) -> BlockPos {
+        self.block(3, 3, 3)
+    }
+}
+
+/// `BlockPattern.find(level, pos)`。
+///
+/// `BlockPattern.find(level, pos)`.
+pub fn find(level: &dyn FightLevel, pos: BlockPos) -> Option<Match> {
     let size = WIDTH.max(HEIGHT).max(DEPTH);
     for dz in 0..size {
         for dy in 0..size {
@@ -54,7 +89,11 @@ pub fn find(level: &dyn FightLevel, pos: BlockPos) -> Option<BlockPos> {
                             continue;
                         }
                         if matches(level, origin, forwards, up) {
-                            return Some(translate(origin, forwards, up, 3, 3, 3));
+                            return Some(Match {
+                                front_top_left: origin,
+                                forwards,
+                                up,
+                            });
                         }
                     }
                 }

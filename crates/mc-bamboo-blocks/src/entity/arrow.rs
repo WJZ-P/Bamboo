@@ -1302,7 +1302,7 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
             ),
         )
     } else {
-        hurt_mob(world, hit.uid, source, damage as f32)
+        hurt_mob(me, world, hit.uid, source, damage as f32)
     };
     if accepted && is_crystal {
         play_hit_sound(me, world);
@@ -1463,7 +1463,7 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
     let accepted = if hit.player {
         world.hurt_player_from_mob(hit.uid, source, damage, owner.as_ref())
     } else {
-        hurt_mob(world, hit.uid, source, damage)
+        hurt_mob(me, world, hit.uid, source, damage)
     };
     if accepted {
         if !hit.player {
@@ -1964,7 +1964,33 @@ pub fn enchantment_level(stack: &ItemStack, enchantment: &str) -> i32 {
         .unwrap_or(0)
 }
 
-fn hurt_mob(world: &mut World<'_>, target: EntityUid, source: DamageSource, damage: f32) -> bool {
+/// 伤害一个非玩家目标；目标在 `hurt` 里点着了这支箭（坐着的末影龙
+/// `AbstractDragonSittingPhase.onHurt` 的 `igniteForSeconds(1)`）时，箭这时不在实体表里，
+/// 点火在这里落到它身上。
+///
+/// Hurt a non-player target. When the target ignites the arrow during the
+/// hurt (a sitting dragon's `igniteForSeconds(1)`), the arrow is out of the
+/// table and takes the fire here.
+fn hurt_mob(
+    me: &mut Entity,
+    world: &mut World<'_>,
+    target: EntityUid,
+    source: DamageSource,
+    damage: f32,
+) -> bool {
+    let accepted = hurt_target(world, target, source, damage);
+    if let Some(ticks) = world.take_unlanded_ignite(me.id) {
+        me.remaining_fire_ticks = me.remaining_fire_ticks.max(ticks);
+    }
+    accepted
+}
+
+fn hurt_target(
+    world: &mut World<'_>,
+    target: EntityUid,
+    source: DamageSource,
+    damage: f32,
+) -> bool {
     let burning = source.arrow_ignite_ticks > 0;
     let mut previous_fire = 0;
     if burning {

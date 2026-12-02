@@ -29,6 +29,10 @@ struct Fake {
     destroyed: Vec<BlockPos>,
     events: Vec<(i32, BlockPos, i32)>,
     sent: Vec<(PlayerId, Vec<u8>)>,
+    /// (来源水晶, 中心, 是柱顶那种)
+    explosions: Vec<(Option<[u8; 16]>, Vec3, bool)>,
+    discarded_crystals: Vec<[u8; 16]>,
+    summoned: Vec<PlayerId>,
 }
 
 impl Fake {
@@ -136,8 +140,62 @@ impl FightLevel for Fake {
         }
     }
 
-    fn crystal_alive(&self, uuid: [u8; 16]) -> bool {
-        self.crystals.iter().any(|(id, _, _, _)| *id == uuid)
+    fn crystals_at(&self, area: Aabb) -> Vec<[u8; 16]> {
+        self.crystals
+            .iter()
+            .filter(|(_, bounds, _, _)| bounds.intersects(area))
+            .map(|(uuid, _, _, _)| *uuid)
+            .collect()
+    }
+
+    fn crystal_position(&self, uuid: [u8; 16]) -> Option<Vec3> {
+        self.crystals
+            .iter()
+            .find(|(id, _, _, _)| *id == uuid)
+            .map(|(_, bounds, _, _)| {
+                Vec3::new(
+                    (bounds.min_x + bounds.max_x) / 2.0,
+                    bounds.min_y,
+                    (bounds.min_z + bounds.max_z) / 2.0,
+                )
+            })
+    }
+
+    fn set_crystal_beam(&mut self, uuid: [u8; 16], target: Option<BlockPos>) {
+        for (id, _, _, beam) in &mut self.crystals {
+            if *id == uuid {
+                *beam = target;
+            }
+        }
+    }
+
+    fn explode_crystal(&mut self, uuid: [u8; 16], position: Vec3) {
+        self.explosions.push((Some(uuid), position, false));
+    }
+
+    fn discard_crystal(&mut self, uuid: [u8; 16]) {
+        self.crystals.retain(|(id, _, _, _)| *id != uuid);
+        self.discarded_crystals.push(uuid);
+    }
+
+    fn explode_pillar(&mut self, center: Vec3) {
+        self.explosions.push((None, center, true));
+    }
+
+    fn remove_blocks(&mut self, positions: &[BlockPos]) {
+        for &pos in positions {
+            self.set_block_and_update(pos, BlockState(blocks::AIR));
+        }
+    }
+
+    fn spawn_spike_crystal(&mut self, position: Vec3, beam: Option<BlockPos>, invulnerable: bool) {
+        let uuid = [0xC0 + self.crystals.len() as u8; 16];
+        self.crystals
+            .push((uuid, crystal_box(position), invulnerable, beam));
+    }
+
+    fn summoned_dragon(&mut self, player: PlayerId) {
+        self.summoned.push(player);
     }
 
     fn dragons(&self) -> Vec<[u8; 16]> {
@@ -514,9 +572,22 @@ fn crystals_are_counted_on_the_spikes() {
     assert!(level.crystals[3].2, "不在柱子上的不动");
 }
 
-/// 重生到一半的存档：重生水晶都没了 → 中止（重置柱顶水晶、激活出口门）；还在 → 这一期也中止。
+/// 末影水晶的碰撞箱：底心在 `position`，2 × 2 × 2。
+fn crystal_box(position: Vec3) -> Aabb {
+    Aabb::new(
+        position.x - 1.0,
+        position.y,
+        position.z - 1.0,
+        position.x + 1.0,
+        position.y + 2.0,
+        position.z + 1.0,
+    )
+}
+
+/// 重生到一半的存档：重生水晶都没了 → 中止（重置柱顶水晶、激活出口门）；还在 → 照官方续上
+/// （`START` 给水晶接上光束，进 `PREPARING_TO_SUMMON_PILLARS`）。
 #[test]
-fn a_saved_respawn_is_aborted() {
+fn a_saved_respawn_resumes_while_a_crystal_lives() {
     for crystal_left in [false, true] {
         let mut level = Fake::new();
         ground(&mut level);
@@ -536,10 +607,318 @@ fn a_saved_respawn_is_aborted() {
         fight.respawn_stage = Some(RespawnStage::Start);
         fight.respawn_crystals = vec![[4; 16]];
         fight.tick(&mut level);
-        assert_eq!(fight.respawn_stage, None);
-        assert_eq!(fight.respawn_time, 0);
-        assert!(fight.exit_portal_location.is_some(), "出口门重新放了");
+        if crystal_left {
+            assert_eq!(
+                fight.respawn_stage,
+                Some(RespawnStage::PreparingToSummonPillars)
+            );
+            assert_eq!(fight.respawn_time, 0);
+            assert_eq!(level.crystals[0].3, Some(RESPAWN_TARGET), "光束指向召唤点");
+            assert!(fight.exit_portal_location.is_none(), "没有中止");
+        } else {
+            assert_eq!(fight.respawn_stage, None);
+            assert_eq!(fight.respawn_time, 0);
+            assert!(fight.exit_portal_location.is_some(), "出口门重新放了");
+        }
     }
+}
+
+/// 一场已经打完的龙战：出口门（激活的）在 (0, 60, 0)，一名玩家在场，竞技场都加载好了。
+fn finished_fight(level: &mut Fake) -> DragonFight {
+    ground(level);
+    podium::place(level, BlockPos::new(0, 60, 0), true);
+    level.writes.clear();
+    level.players = vec![(PlayerId(1), Vec3::new(0.0, 61.0, 20.0), true)];
+    let mut fight = DragonFight::create(7, [3; 16]);
+    fight.needs_state_scanning = false;
+    fight.dragon_killed = true;
+    fight.previously_killed = true;
+    fight.exit_portal_location = Some(BlockPos::new(0, 60, 0));
+    fight
+}
+
+/// 出口门上面一格往四个方向数三格的那一格里放一颗水晶。
+fn place_respawn_crystal(level: &mut Fake, direction: Direction, id: u8) {
+    let cell = BlockPos::new(0, 61, 0).relative_by(direction, 3);
+    let position = Vec3::new(
+        f64::from(cell.x) + 0.5,
+        f64::from(cell.y),
+        f64::from(cell.z) + 0.5,
+    );
+    level
+        .crystals
+        .push(([id; 16], crystal_box(position), false, None));
+}
+
+/// `tryRespawn`：四边缺一边什么都不做；凑齐以后拆掉出口门（基岩和末地门换成末地石，再放未激活
+/// 的出口门）、进 `START`，重生水晶按北、东、南、西记下。龙还活着时不理。
+#[test]
+fn four_crystals_around_the_portal_start_the_respawn() {
+    let mut level = Fake::new();
+    let mut fight = finished_fight(&mut level);
+    for (direction, id) in [
+        (Direction::South, 3),
+        (Direction::North, 1),
+        (Direction::East, 2),
+    ] {
+        place_respawn_crystal(&mut level, direction, id);
+        fight.try_respawn(&mut level);
+        assert_eq!(fight.respawn_stage, None, "还差一边");
+    }
+    assert!(level.writes.is_empty());
+    place_respawn_crystal(&mut level, Direction::West, 4);
+    fight.try_respawn(&mut level);
+    assert_eq!(fight.respawn_stage, Some(RespawnStage::Start));
+    assert_eq!(fight.respawn_time, 0);
+    assert_eq!(
+        fight.respawn_crystals,
+        vec![[1; 16], [2; 16], [3; 16], [4; 16]],
+        "北、东、南、西"
+    );
+    // 先把门拆成末地石：中心的末地门和基岩柱都写过末地石。
+    let end_stone = BlockState(blocks::END_STONE);
+    assert!(level.writes.contains(&(BlockPos::new(0, 60, 1), end_stone)));
+    assert!(level.writes.contains(&(BlockPos::new(0, 61, 0), end_stone)));
+    // 然后是未激活的出口门：没有末地门方块，中心是基岩柱。
+    assert!(
+        !level
+            .blocks
+            .values()
+            .any(|state| state.is(blocks::END_PORTAL)),
+        "门关了"
+    );
+    assert_eq!(
+        level.block_state(BlockPos::new(0, 61, 0)),
+        Some(BlockState(blocks::BEDROCK))
+    );
+    // 已经在重生了：再放也不重来。
+    let writes = level.writes.len();
+    fight.try_respawn(&mut level);
+    assert_eq!(level.writes.len(), writes);
+
+    let mut alive = Fake::new();
+    let mut fight = finished_fight(&mut alive);
+    fight.dragon_killed = false;
+    for (index, direction) in Direction::HORIZONTAL.into_iter().enumerate() {
+        place_respawn_crystal(&mut alive, direction, index as u8 + 1);
+    }
+    fight.try_respawn(&mut alive);
+    assert_eq!(fight.respawn_stage, None, "龙还活着");
+}
+
+/// 出口门位置还不知道时 `tryRespawn` 先找门：找到就记下；没有门就放一个激活的。
+#[test]
+fn try_respawn_finds_or_builds_the_portal_first() {
+    let mut level = Fake::new();
+    let mut fight = finished_fight(&mut level);
+    fight.exit_portal_location = None;
+    fight.try_respawn(&mut level);
+    assert_eq!(fight.exit_portal_location, Some(BlockPos::new(0, 60, 0)));
+    assert!(level.writes.is_empty(), "找到了，没有放新门");
+
+    let mut bare = Fake::new();
+    ground(&mut bare);
+    bare.players = vec![(PlayerId(1), Vec3::new(0.0, 61.0, 20.0), true)];
+    let mut fight = DragonFight::create(7, [3; 16]);
+    fight.needs_state_scanning = false;
+    fight.dragon_killed = true;
+    fight.try_respawn(&mut bare);
+    assert_eq!(fight.exit_portal_location, Some(BlockPos::new(0, 59, 0)));
+    assert!(
+        bare.blocks
+            .values()
+            .any(|state| state.is(blocks::END_PORTAL)),
+        "放了激活的门"
+    );
+}
+
+/// 整个重生流程：`START` 一刻，`PREPARING` 101 刻（第 0、50–52、95–99 刻发 3001），
+/// `SUMMONING_PILLARS` 401 刻（每根柱子 40 刻：开头光束指柱顶，最后一刻清空、炸、重放），
+/// `SUMMONING_DRAGON` 101 刻；最后炸掉重生水晶、柱顶水晶去掉无敌和光束、生成新龙、血条上的玩家
+/// 触发召唤。
+#[test]
+fn the_respawn_runs_through_every_stage() {
+    let mut level = Fake::new();
+    let mut fight = finished_fight(&mut level);
+    for (index, direction) in Direction::HORIZONTAL.into_iter().enumerate() {
+        place_respawn_crystal(&mut level, direction, index as u8 + 1);
+    }
+    fight.try_respawn(&mut level);
+    let spikes = mc_bamboo_worldgen::feature::end_spike::spikes_for_seed(7);
+    let mut stages = Vec::new();
+    let mut ticks = 0;
+    while fight.respawn_stage.is_some() {
+        let before = fight.respawn_stage;
+        fight.tick(&mut level);
+        ticks += 1;
+        if fight.respawn_stage != before {
+            stages.push((ticks, fight.respawn_stage));
+        }
+        if fight.respawn_stage == Some(RespawnStage::SummoningPillars) && fight.respawn_time == 1 {
+            assert!(
+                level.crystals[..4].iter().all(|crystal| crystal.3
+                    == Some(BlockPos::new(
+                        spikes[0].center_x,
+                        spikes[0].height + 1,
+                        spikes[0].center_z
+                    ))),
+                "第一根柱子开头，光束指向柱顶"
+            );
+        }
+        assert!(ticks < 1000, "重生停不下来");
+    }
+    assert_eq!(
+        stages,
+        vec![
+            (1, Some(RespawnStage::PreparingToSummonPillars)),
+            (102, Some(RespawnStage::SummoningPillars)),
+            (503, Some(RespawnStage::SummoningDragon)),
+            (604, None),
+        ]
+    );
+    let events = level
+        .events
+        .iter()
+        .filter(|(event, pos, _)| *event == RESPAWN_EVENT && *pos == RESPAWN_TARGET)
+        .count();
+    // 准备：0、50、51、52、95..=99 共 9 次；召唤龙：1..=4、80..=99 共 24 次。
+    assert_eq!(events, 9 + 24);
+    let pillars: Vec<Vec3> = level
+        .explosions
+        .iter()
+        .filter(|(_, _, pillar)| *pillar)
+        .map(|(_, center, _)| *center)
+        .collect();
+    assert_eq!(pillars.len(), 10);
+    assert_eq!(
+        pillars[0],
+        Vec3::new(
+            f64::from(spikes[0].center_x) + 0.5,
+            f64::from(spikes[0].height),
+            f64::from(spikes[0].center_z) + 0.5
+        )
+    );
+    let blasts: Vec<Option<[u8; 16]>> = level
+        .explosions
+        .iter()
+        .filter(|(_, _, pillar)| !*pillar)
+        .map(|(source, _, _)| *source)
+        .collect();
+    assert_eq!(
+        blasts,
+        vec![Some([1; 16]), Some([2; 16]), Some([3; 16]), Some([4; 16])]
+    );
+    assert_eq!(level.discarded_crystals.len(), 4);
+    // 十颗新的柱顶水晶：生成时无敌、指向召唤点，收尾时都去掉了无敌和光束。
+    assert_eq!(level.crystals.len(), 10);
+    assert!(
+        level
+            .crystals
+            .iter()
+            .all(|(_, _, invulnerable, beam)| !invulnerable && beam.is_none())
+    );
+    assert!(!fight.dragon_killed);
+    assert_eq!(level.created.len(), 1, "新龙");
+    assert!(fight.dragon_uuid.is_some());
+    assert_eq!(level.summoned, vec![PlayerId(1)]);
+    assert_eq!(fight.respawn_crystals.len(), 4, "官方不清重生水晶的列表");
+    // 柱子重放了：最后一根柱子的柱顶是基岩和火。
+    let last = spikes[9];
+    assert_eq!(
+        level.block_state(BlockPos::new(last.center_x, last.height, last.center_z)),
+        Some(BlockState(blocks::BEDROCK))
+    );
+    assert_eq!(
+        level.block_state(BlockPos::new(last.center_x, last.height + 1, last.center_z)),
+        Some(BlockState(blocks::FIRE))
+    );
+    // 重生出的龙死了：出口门重新打开，再生成一个折跃门，不再放龙蛋。
+    // The respawned dragon dies: the portal opens again, one more gateway, no egg.
+    let gateways = fight.gateways.len();
+    level.writes.clear();
+    let dragon = fight.dragon_uuid.expect("新龙");
+    fight.set_dragon_killed(&mut level, dragon);
+    assert!(fight.dragon_killed);
+    assert_eq!(fight.gateways.len(), gateways - 1, "又一个折跃门");
+    assert!(
+        level
+            .writes
+            .iter()
+            .any(|(_, state)| state.is(blocks::END_PORTAL)),
+        "出口门打开"
+    );
+    assert!(
+        level
+            .writes
+            .iter()
+            .any(|(_, state)| state.is(blocks::END_GATEWAY))
+    );
+    assert!(
+        !level
+            .writes
+            .iter()
+            .any(|(_, state)| state.is(blocks::DRAGON_EGG)),
+        "打死过的不再放龙蛋"
+    );
+}
+
+/// 重生中打掉一颗重生水晶：中止（重置柱顶水晶、重新激活出口门）；打掉别的水晶只重数。
+#[test]
+fn destroying_a_respawn_crystal_aborts() {
+    let mut level = Fake::new();
+    let mut fight = finished_fight(&mut level);
+    for (index, direction) in Direction::HORIZONTAL.into_iter().enumerate() {
+        place_respawn_crystal(&mut level, direction, index as u8 + 1);
+    }
+    fight.try_respawn(&mut level);
+    for _ in 0..30 {
+        fight.tick(&mut level);
+    }
+    let death = |uuid| CrystalDeath {
+        uuid,
+        uid: 0,
+        pos: BlockPos::new(0, 0, 0),
+        position: Vec3::default(),
+        attacker: None,
+    };
+    fight.on_crystal_destroyed(&mut level, &death([0x77; 16]));
+    assert_eq!(
+        fight.respawn_stage,
+        Some(RespawnStage::PreparingToSummonPillars),
+        "别的水晶不算"
+    );
+    level.crystals.retain(|crystal| crystal.0 != [2; 16]);
+    fight.on_crystal_destroyed(&mut level, &death([2; 16]));
+    assert_eq!(fight.respawn_stage, None);
+    assert_eq!(fight.respawn_time, 0);
+    assert!(
+        level
+            .blocks
+            .values()
+            .any(|state| state.is(blocks::END_PORTAL)),
+        "出口门重新激活"
+    );
+}
+
+/// 龙有名字时血条改名，只发一次 update；没名字不动。
+#[test]
+fn a_named_dragon_renames_the_bar() {
+    let mut level = Fake::new();
+    let mut fight = DragonFight::create(1, [3; 16]);
+    fight.dragon_uuid = Some([9; 16]);
+    fight.boss.add_player(&mut level, PlayerId(1));
+    level.sent.clear();
+    fight.update_dragon(&mut level, [9; 16], 1.0, None);
+    assert!(level.sent.is_empty());
+    let name = Tag::String("Smaug".to_owned());
+    fight.update_dragon(&mut level, [9; 16], 1.0, Some(&name));
+    fight.update_dragon(&mut level, [9; 16], 1.0, Some(&name));
+    // 动作 3 是 `UPDATE_NAME`。 / Action 3 is `UPDATE_NAME`.
+    assert_eq!(level.actions(PlayerId(1)), vec![3]);
+    assert_eq!(fight.boss.name, Component::trusted(name.clone()));
+    // 别的龙不算。 / Another dragon does not count.
+    fight.update_dragon(&mut level, [8; 16], 1.0, Some(&Tag::String("x".to_owned())));
+    assert_eq!(fight.boss.name, Component::trusted(name));
 }
 
 /// 真区域里的 `createNewDragon`：表里多一条 `HOLDING_PATTERN` 的占位龙，站在 (0, 128, 0)，
@@ -550,6 +929,7 @@ fn a_region_fight_creates_a_placeholder_dragon() {
     let mut region = crate::region::Region::new(2, 20, false);
     let mut fight = DragonFight::create(0, [1; 16]);
     fight.find_or_create_dragon(&mut region_level::RegionFightLevel {
+        deferred: Vec::new(),
         region: &mut region,
     });
     let uuid = fight.dragon_uuid.expect("记下了龙");
@@ -573,6 +953,7 @@ fn a_region_fight_creates_a_placeholder_dragon() {
     );
     fight.dragon_uuid = None;
     fight.find_or_create_dragon(&mut region_level::RegionFightLevel {
+        deferred: Vec::new(),
         region: &mut region,
     });
     assert_eq!(fight.dragon_uuid, Some(uuid), "认表里已有的龙");
@@ -586,4 +967,120 @@ fn a_region_fight_creates_a_placeholder_dragon() {
 
 fn ender_dragon_type() -> mc_bamboo_blocks::entity::mob::MobType {
     mc_bamboo_blocks::entity::mob::MobType::EnderDragon
+}
+
+/// 无限模式、空模板的末地裸 `Region`：哪儿都「加载着」。
+fn end_region() -> crate::region::Region {
+    let facts = mc_bamboo_data::dimension::DimensionFacts::of(mc_bamboo_core::DimId::End);
+    let mut region = crate::region::Region::new(2, 20, false);
+    region.dim = mc_bamboo_core::DimId::End;
+    region.facts = facts;
+    region.chunks = mc_bamboo_world::store::ChunkStore::new_in(
+        mc_bamboo_world::chunk::Chunk::empty_in(mc_bamboo_world::LevelHeight::of(facts), 0),
+        facts.has_skylight,
+    );
+    region
+}
+
+/// 在区域里放一颗末影水晶，返回它的 UUID。
+fn region_crystal(region: &mut crate::region::Region, position: Vec3) -> [u8; 16] {
+    let (mut level, ticks) = region.block_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    let uid = world.spawn_entity(mc_bamboo_blocks::entity::end_crystal::entity(position));
+    match world.entity(uid).map(|entity| entity.kind) {
+        Some(mc_bamboo_blocks::entity::EntityKind::EndCrystal(crystal)) => crystal.uuid,
+        _ => panic!("刚放的水晶"),
+    }
+}
+
+/// 区域里还活着的水晶：(位置, 无敌, 光束)。
+fn region_crystals(region: &crate::region::Region) -> Vec<(Vec3, bool, Option<BlockPos>)> {
+    region
+        .entities
+        .iter_public()
+        .filter_map(|public| match &public.kind {
+            mc_bamboo_blocks::entity::KindPublic::EndCrystal(crystal) if !public.removed => {
+                Some((public.position, crystal.invulnerable, crystal.beam_target))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 真区域里重生龙的收尾：第一颗重生水晶的爆炸打掉其余三颗（它们的 `onCrystalDestroyed` 在龙战
+/// 取出来的时候报上来，先攒着、龙战放回去以后再处理：重数水晶），然后每颗照样炸一次、丢掉；新龙
+/// 生成在 (0, 128, 0)。
+#[test]
+fn a_region_respawn_ends_with_the_crystal_blasts() {
+    let mut region = end_region();
+    let uuids: Vec<[u8; 16]> = [(0.5, -2.5), (3.5, 0.5), (0.5, 3.5), (-2.5, 0.5)]
+        .into_iter()
+        .map(|(x, z)| region_crystal(&mut region, Vec3::new(x, 61.0, z)))
+        .collect();
+    let mut fight = DragonFight::create(7, [3; 16]);
+    fight.needs_state_scanning = false;
+    fight.dragon_killed = true;
+    fight.previously_killed = true;
+    fight.respawn_stage = Some(RespawnStage::SummoningDragon);
+    fight.respawn_time = 101;
+    fight.respawn_crystals = uuids;
+    fight.alive_crystals = 99;
+    region.dragon_fight = Some(Box::new(fight));
+    with_fight(&mut region, |fight, level| {
+        let crystals: Vec<([u8; 16], Vec3)> = fight
+            .respawn_crystals
+            .iter()
+            .filter_map(|&uuid| level.crystal_position(uuid).map(|at| (uuid, at)))
+            .collect();
+        assert_eq!(crystals.len(), 4);
+        fight.tick_respawn_stage(level, RespawnStage::SummoningDragon, &crystals, 100);
+    });
+    assert!(region_crystals(&region).is_empty(), "四颗都没了");
+    let fight = region.dragon_fight.as_ref().expect("龙战放回去了");
+    assert_eq!(fight.respawn_stage, None);
+    assert!(!fight.dragon_killed);
+    assert_eq!(fight.alive_crystals, 0, "被打掉的三颗报上来，重数了水晶");
+    let dragon = fight.dragon_uuid.expect("新龙");
+    let found = region.entities.iter_public().any(|public| {
+        matches!(&public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(mob) if mob.uuid == dragon)
+            && public.position == Vec3::new(0.0, 128.0, 0.0)
+    });
+    assert!(found, "新龙在 (0, 128, 0)");
+}
+
+/// 真区域里重放一根柱子：清空柱顶一带、炸、放回黑曜石，柱顶是基岩和火，上面一颗无敌、光束指向
+/// 召唤点的水晶。
+#[test]
+fn a_region_replays_a_spike() {
+    let mut region = end_region();
+    let spike = mc_bamboo_worldgen::feature::end_spike::spikes_for_seed(7)[0];
+    let (cx, h, cz) = (spike.center_x, spike.height, spike.center_z);
+    // 一块挡在柱顶旁边的石头：清空范围里的都没了。
+    region
+        .chunks
+        .set_block(BlockPos::new(cx + 6, h + 3, cz), blocks::STONE);
+    region.dragon_fight = Some(Box::new(DragonFight::create(7, [3; 16])));
+    with_fight(&mut region, |_, level| replay_spike(level, &spike));
+    let block = |pos: BlockPos| region.chunks.block(pos).map(BlockState);
+    assert_eq!(
+        block(BlockPos::new(cx + 6, h + 3, cz)),
+        Some(BlockState(blocks::AIR))
+    );
+    assert_eq!(
+        block(BlockPos::new(cx, h - 1, cz)),
+        Some(BlockState(blocks::OBSIDIAN))
+    );
+    assert_eq!(
+        block(BlockPos::new(cx, h, cz)),
+        Some(BlockState(blocks::BEDROCK))
+    );
+    assert!(block(BlockPos::new(cx, h + 1, cz)).is_some_and(|state| state.is(blocks::FIRE)));
+    assert_eq!(
+        region_crystals(&region),
+        vec![(
+            Vec3::new(f64::from(cx) + 0.5, f64::from(h + 1), f64::from(cz) + 0.5),
+            true,
+            Some(RESPAWN_TARGET)
+        )]
+    );
 }

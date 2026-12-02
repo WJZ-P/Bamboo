@@ -1,18 +1,19 @@
 //! 末影水晶物品的 `useOn`：官方 `EndCrystalItem.useOn`。
 //!
 //! 点的必须是黑曜石或基岩，上面一格是空气，`(x, y, z)` 到 `(x+1, y+2, z+1)` 里没有实体；
-//! 然后在上面一格的底心放一颗不显示底座的水晶，发 `ENTITY_PLACE`，减一个。龙战的
-//! `tryRespawn`（重生龙）是第 3 期的事，这里不调。
+//! 然后在上面一格的底心放一颗不显示底座的水晶，发 `ENTITY_PLACE`；有龙战的维度（末地）里
+//! 报 [`Effect::DragonRespawnTry`]（龙战的 `tryRespawn` 在游戏层），最后减一个。
 //!
 //! `EndCrystalItem.useOn`: obsidian or bedrock below, air above, no entity in
 //! the two-block box; then a crystal without its base at the bottom centre of
-//! the cell above, `ENTITY_PLACE`, and one item used. The dragon fight's
-//! `tryRespawn` belongs to phase 3 and is not called.
+//! the cell above, `ENTITY_PLACE`, the dragon fight's `tryRespawn` in the end
+//! (reported as [`Effect::DragonRespawnTry`]), and one item used.
 
 use mc_bamboo_core::{Aabb, Vec3};
 use mc_bamboo_data::blocks;
 
 use crate::{
+    Effect,
     context::UseContext,
     entity::{EntityKind, end_crystal},
     game_event::{GameEvent, dispatch::EventContext},
@@ -74,6 +75,11 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
             ..Default::default()
         },
     );
+    // `level.getDragonFight() != null` → `tryRespawn()`：龙战在游戏层。
+    // `tryRespawn()` when the level has a dragon fight; the fight lives in the game layer.
+    if world.dimension().has_ender_dragon_fight {
+        world.push_effect(Effect::DragonRespawnTry);
+    }
     world.set_item_exchange(ItemExchange::Shrink);
     InteractionResult::Success
 }

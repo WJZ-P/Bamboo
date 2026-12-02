@@ -2,14 +2,18 @@
 //!
 //! 改方块（出口门、折跃门、龙蛋）每次开一个方块层的 `World`，效果当场交给
 //! `interaction::send_effects`，和玩家放方块走同一条路（邻居更新、广播、掉落）。龙战调用很少
-//! （扫描、龙死、中止重生），每格开一次不用省。
+//! （扫描、龙死、中止重生），每格开一次不用省；重生龙重放柱子一次几万格，走批量的
+//! `remove_blocks` / `set_blocks`，一根柱子只开一个 `World`。
+//!
+//! 龙战这时不在岛上（`with_fight` 取出来了），方块层报来的龙战效果（水晶被毁、龙的
+//! `updateDragon`）先攒在 `deferred` 里，龙战放回去以后再交给它。
 //!
 //! The island's [`FightLevel`]: the fight reads and writes the island's
 //! chunks, players and entities. Block writes open a block-layer `World`
 //! each and hand the effects to `interaction::send_effects`.
 
 use mc_bamboo_blocks::{
-    BlockState, World,
+    BlockState, Effect, World,
     entity::{EntityKind, KindPublic},
 };
 use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Vec3};
@@ -24,18 +28,63 @@ use crate::{inbound::PlayerId, interaction, region::Region};
 /// An island lent to the dragon fight.
 pub(crate) struct RegionFightLevel<'a> {
     pub(crate) region: &'a mut Region,
+    /// 龙战不在岛上时报来的龙战效果，放回去以后再处理。
+    ///
+    /// Fight effects raised while the fight is out, handled once it is back.
+    pub(crate) deferred: Vec<Effect>,
+}
+
+impl<'a> RegionFightLevel<'a> {
+    pub(crate) const fn new(region: &'a mut Region) -> Self {
+        Self {
+            region,
+            deferred: Vec::new(),
+        }
+    }
+
+    /// 攒下的龙战效果。 / The queued fight effects.
+    pub(crate) fn into_deferred(self) -> Vec<Effect> {
+        self.deferred
+    }
 }
 
 impl RegionFightLevel<'_> {
-    /// 在这个岛的方块层上做一件事，效果交给游戏层。
+    /// 在这个岛的方块层上做一件事，效果交给游戏层；龙战效果先攒着。
     fn with_world(&mut self, f: impl FnOnce(&mut World<'_>)) {
-        let effects = {
+        let mut effects = {
             let (mut level, ticks) = self.region.block_level();
             let mut world = World::new(&mut level, ticks);
             f(&mut world);
             world.into_effects()
         };
+        let mut index = 0;
+        while index < effects.len() {
+            if matches!(
+                effects[index],
+                Effect::EndCrystalDestroyed { .. }
+                    | Effect::EnderDragonKilled { .. }
+                    | Effect::EnderDragonUpdated { .. }
+                    | Effect::DragonRespawnTry
+            ) {
+                self.deferred.push(effects.remove(index));
+            } else {
+                index += 1;
+            }
+        }
         interaction::send_effects(self.region, None, &effects);
+    }
+
+    /// 活着的、UUID 是这个的末影水晶的编号和位置。
+    fn crystal(&self, uuid: [u8; 16]) -> Option<(i32, Vec3)> {
+        self.region
+            .entities
+            .iter_public()
+            .find_map(|public| match &public.kind {
+                KindPublic::EndCrystal(crystal) if !public.removed && crystal.uuid == uuid => {
+                    Some((public.uid, public.position))
+                }
+                _ => None,
+            })
     }
 
     /// UUID 是 `uuid` 的末影龙的实体编号。
@@ -164,11 +213,95 @@ impl FightLevel for RegionFightLevel<'_> {
         }
     }
 
-    fn crystal_alive(&self, uuid: [u8; 16]) -> bool {
-        self.region.entities.iter_public().any(|public| {
-            !public.removed
-                && matches!(&public.kind, KindPublic::EndCrystal(crystal) if crystal.uuid == uuid)
-        })
+    fn crystals_at(&self, area: Aabb) -> Vec<[u8; 16]> {
+        self.region
+            .entities
+            .iter_public()
+            .filter_map(|public| match &public.kind {
+                KindPublic::EndCrystal(crystal)
+                    if !public.removed && public.bounding_box().intersects(area) =>
+                {
+                    Some(crystal.uuid)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn crystal_position(&self, uuid: [u8; 16]) -> Option<Vec3> {
+        self.crystal(uuid).map(|(_, position)| position)
+    }
+
+    fn set_crystal_beam(&mut self, uuid: [u8; 16], target: Option<BlockPos>) {
+        let Some((uid, _)) = self.crystal(uuid) else {
+            return;
+        };
+        self.region.entities.with_mut(uid, |entity| {
+            if let EntityKind::EndCrystal(crystal) = &mut entity.kind {
+                crystal.beam_target = target;
+            }
+        });
+    }
+
+    fn explode_crystal(&mut self, uuid: [u8; 16], position: Vec3) {
+        // 被前一颗的爆炸打掉的水晶还在表里（只是标了移除）时照样用它的编号当伤害的直接来源。
+        // A crystal killed by the previous blast may still be listed; its id
+        // stays the damage's direct source.
+        let source = self
+            .region
+            .entities
+            .iter_public()
+            .find_map(|public| match &public.kind {
+                KindPublic::EndCrystal(crystal) if crystal.uuid == uuid => Some(public.uid),
+                _ => None,
+            });
+        self.with_world(|world| world.explode_respawn_crystal(source, position));
+    }
+
+    fn discard_crystal(&mut self, uuid: [u8; 16]) {
+        if let Some((uid, _)) = self.crystal(uuid) {
+            self.with_world(|world| world.remove_entity(uid));
+        }
+    }
+
+    fn explode_pillar(&mut self, center: Vec3) {
+        self.with_world(|world| world.explode_respawn_pillar(center));
+    }
+
+    fn remove_blocks(&mut self, positions: &[BlockPos]) {
+        self.with_world(|world| {
+            for &pos in positions {
+                world.remove_block(pos);
+            }
+        });
+    }
+
+    fn set_blocks(&mut self, writes: &[(BlockPos, BlockState)]) {
+        self.with_world(|world| {
+            for &(pos, state) in writes {
+                world.set_block_and_update(pos, state);
+            }
+        });
+    }
+
+    fn spawn_spike_crystal(&mut self, position: Vec3, beam: Option<BlockPos>, invulnerable: bool) {
+        self.with_world(|world| {
+            mc_bamboo_blocks::entity::end_crystal::spawn_spike_crystal(
+                world,
+                position,
+                beam,
+                invulnerable,
+            );
+        });
+    }
+
+    fn summoned_dragon(&mut self, player: PlayerId) {
+        crate::advancement_triggers::record(
+            self.region,
+            player,
+            "minecraft:summoned_entity",
+            serde_json::json!({"entity": {"type": "minecraft:ender_dragon"}}),
+        );
     }
 
     fn dragons(&self) -> Vec<[u8; 16]> {
