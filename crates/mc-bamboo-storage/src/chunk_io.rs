@@ -104,6 +104,15 @@ enum Request {
         task_id: u64,
         generation: u64,
     },
+    ReadStructures {
+        pos: ChunkPos,
+        done: Sender<Result<StructuresOnDisk, String>>,
+    },
+    ClaimStructure {
+        pos: ChunkPos,
+        name: String,
+        done: Sender<Result<bool, String>>,
+    },
     CheckPoi {
         pos: BlockPos,
         kind: mc_bamboo_world::poi::PoiType,
@@ -170,6 +179,14 @@ enum Request {
         release: Receiver<()>,
     },
     Shutdown,
+}
+
+/// 区块不存在，或已存区块上的可选结构标签。
+/// Missing chunk, or the optional structures tag of a saved chunk.
+#[derive(Debug, PartialEq)]
+pub enum StructuresOnDisk {
+    Missing,
+    Chunk(Option<mc_bamboo_nbt::Tag>),
 }
 
 /// IO 线程送回世界线程信箱的结果。
@@ -455,6 +472,26 @@ impl ChunkIo {
             task_id,
             generation,
         });
+    }
+
+    /// 从已保存的区块取结构起点和结构引用，不装载方块、实体或光照。
+    /// Read the saved structure metadata without loading terrain, entities or lighting.
+    pub fn read_structures(&self, pos: ChunkPos) -> Receiver<Result<StructuresOnDisk, String>> {
+        let (done, result) = mpsc::channel();
+        self.send_request(Request::ReadStructures { pos, done });
+        result
+    }
+
+    /// 在 IO 队列中读改写未加载的区块。调用方必须持有该区块的修改权。
+    /// Read, modify and save an unloaded chunk in the IO queue. The caller owns its write access.
+    pub fn claim_saved_structure(
+        &self,
+        pos: ChunkPos,
+        name: String,
+    ) -> Receiver<Result<bool, String>> {
+        let (done, result) = mpsc::channel();
+        self.send_request(Request::ClaimStructure { pos, name, done });
+        result
     }
 
     /// 异步检查一处盘上的 POI，在此前的写请求落盘后处理。
@@ -1145,6 +1182,22 @@ impl Worker {
         let mut stop = false;
         let outcome = catch_unwind(AssertUnwindSafe(|| match request {
             Request::DropSnapshot { .. } | Request::PauseForTest { .. } => {}
+            Request::ReadStructures { pos, done } => {
+                let result = read_structure_chunk(&mut self.cache, &self.dir, pos).map(|root| {
+                    root.map_or(StructuresOnDisk::Missing, |(_, mut fields)| {
+                        let tag = fields
+                            .iter()
+                            .rposition(|(key, _)| key == "structures")
+                            .map(|index| fields.swap_remove(index).1);
+                        StructuresOnDisk::Chunk(tag)
+                    })
+                });
+                let _ = done.send(result);
+            }
+            Request::ClaimStructure { pos, name, done } => {
+                let result = claim_saved_structure(&mut self.cache, &self.dir, pos, &name);
+                let _ = done.send(result);
+            }
             Request::CheckPoi {
                 pos,
                 kind,
@@ -1420,6 +1473,50 @@ fn read_cell(
     region
         .read(pos, READ_LIMIT)
         .map_err(|error| error.to_string())
+}
+
+type NamedChunk = (String, Vec<(String, mc_bamboo_nbt::Tag)>);
+
+fn read_structure_chunk(
+    cache: &mut Cache,
+    dir: &WorldDir,
+    pos: ChunkPos,
+) -> Result<Option<NamedChunk>, String> {
+    read_cell(cache, dir, 0, pos)?
+        .map(|bytes| {
+            mc_bamboo_nbt::read_named(&bytes, mc_bamboo_nbt::Accounter::uncompressed_quota())
+                .map_err(|error| error.to_string())
+        })
+        .transpose()
+}
+
+fn claim_saved_structure(
+    cache: &mut Cache,
+    dir: &WorldDir,
+    pos: ChunkPos,
+    name: &str,
+) -> Result<bool, String> {
+    let Some((root_name, mut fields)) = read_structure_chunk(cache, dir, pos)? else {
+        return Ok(false);
+    };
+    let claimed = match fields.iter_mut().rfind(|(key, _)| key == "structures") {
+        Some((_, structures)) => crate::chunk_nbt::claim_structure_start(structures, name),
+        None => false,
+    };
+    if claimed {
+        let mut bytes = Vec::new();
+        mc_bamboo_nbt::write_named(
+            &root_name,
+            &mc_bamboo_nbt::Tag::Compound(fields),
+            &mut bytes,
+        );
+        cache
+            .file(dir, 0, pos)
+            .map_err(|error| error.to_string())?
+            .write(pos, Some(&bytes), unix_seconds())
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(claimed)
 }
 
 /// 读实体或 POI 那一格；读坏了记一条 warn，当成这一格不存在。
@@ -2337,6 +2434,58 @@ mod tests {
             result.recv_timeout(Duration::from_secs(5)).unwrap(),
             Ok(false)
         );
+        io.close();
+    }
+
+    #[test]
+    fn a_saved_structure_start_can_be_claimed_only_once() {
+        use mc_bamboo_nbt::{Tag, parse_snbt_prefix};
+
+        let temp = TempDir::new("structure-claim");
+        let dir = WorldDir::new(&temp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        let pos = ChunkPos::new(1, -2);
+        let tag = |references| {
+            parse_snbt_prefix(&format!(
+                r#"{{Other:42L,structures:{{starts:{{"minecraft:trial_chambers":{{id:"minecraft:trial_chambers",ChunkX:1,ChunkZ:-2,references:{references},Children:[{{id:"minecraft:jigsaw"}}]}}}},References:{{}}}}}}"#,
+            ))
+            .unwrap()
+            .0
+        };
+        let mut original = Vec::new();
+        mc_bamboo_nbt::write_named("", &tag(0), &mut original);
+        io.submit_write(pos, 1, Some(original), None);
+        let first = io.claim_saved_structure(pos, "minecraft:trial_chambers".into());
+        let second = io.claim_saved_structure(pos, "minecraft:trial_chambers".into());
+        let get = |result: Receiver<Result<bool, String>>| {
+            result
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap()
+        };
+        assert!(get(first));
+        assert!(!get(second));
+        let structures = io
+            .read_structures(pos)
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            structures,
+            StructuresOnDisk::Chunk(crate::chunk_nbt::field(&tag(1), "structures").cloned())
+        );
+        io.submit_read(pos, 2, 0);
+        io.flush().unwrap();
+        let mut expected = Vec::new();
+        mc_bamboo_nbt::write_named("", &tag(1), &mut expected);
+        assert!(collect(&io).iter().any(|reply| {
+            matches!(reply, Reply::Read { chunk: Some(bytes), .. } if bytes == &expected)
+        }));
+        assert!(matches!(
+            crate::chunk_nbt::field(&tag(1), "Other"),
+            Some(Tag::Long(42))
+        ));
         io.close();
     }
 
