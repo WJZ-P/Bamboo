@@ -750,7 +750,7 @@ fn is_valid_empty_spawn_block(
 ///
 /// Fire-immune types only ignore burning blocks; the rest stay dangerous. The caller
 /// checks the `immuneTo` tag first.
-fn is_block_dangerous(fire_immune: bool, state: BlockState) -> bool {
+pub(crate) fn is_block_dangerous(fire_immune: bool, state: BlockState) -> bool {
     (!fire_immune && is_burning_block(state))
         || state.0 == mc_bamboo_data::blocks::WITHER_ROSE
         || state.0 == mc_bamboo_data::blocks::SWEET_BERRY_BUSH
@@ -1301,7 +1301,7 @@ pub(crate) fn is_unobstructed_by_entities(world: &World, box_: Aabb) -> bool {
 /// `Entity.blocksBuilding`: true for living entities, primed TNT, falling blocks
 /// and boats (`AbstractBoat` sets it in its constructor); false for items,
 /// experience orbs and arrows.
-fn blocks_building(kind: &KindPublic) -> bool {
+pub(crate) fn blocks_building(kind: &KindPublic) -> bool {
     matches!(
         kind,
         KindPublic::Mob(_)

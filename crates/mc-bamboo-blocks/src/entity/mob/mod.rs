@@ -58,6 +58,7 @@ pub mod ghast;
 pub mod goals;
 pub mod goat;
 mod golem_goals;
+pub mod gossip;
 pub mod guardian;
 pub mod happy_ghast;
 pub mod hoglin;
@@ -4135,12 +4136,19 @@ pub enum MobEvent {
     /// Not a packet; the game layer turns it into a `TAME_ANIMAL` trigger.
     Tamed { player: [u8; 16] },
     /// `ZombieVillager.finishConversion`：治疗者 UUID 给 `CURED_ZOMBIE_VILLAGER`
-    /// 进度触发器；声望广播属于还没建模的八卦系统。不是网络包。
+    /// 进度触发器（声望在转化落地时已经记进新村民的八卦）。不是网络包。
     ///
     /// `ZombieVillager.finishConversion`: the healer's UUID feeds the
-    /// `CURED_ZOMBIE_VILLAGER` trigger; reputation belongs to the unmodelled
-    /// gossip system. Not a packet.
+    /// `CURED_ZOMBIE_VILLAGER` trigger (the reputation was already written into the new
+    /// villager's gossip when the conversion landed). Not a packet.
     CuredZombieVillager { player: [u8; 16] },
+    /// `Villager.updateSpecialPrices` 在交易中改了价格：游戏层给这名玩家的交易界面
+    /// `updateSellItem` 并重发 `merchant_offers`。不是网络包。
+    ///
+    /// `Villager.updateSpecialPrices` repriced while trading: the game layer runs
+    /// `updateSellItem` on this player's merchant screen and resends `merchant_offers`.
+    /// Not a packet.
+    MerchantOffersChanged { player: i32 },
     /// `Player.playSound(COW_MILK, 1, 1)`：音源是玩家，不是中立生物。
     MilkSound { position: Vec3 },
     /// `ServerLevel.sendParticles`：一个粒子包，发给 32 格内的玩家（按玩家所在方块的中心算）。
@@ -5789,13 +5797,8 @@ impl MobPublic {
             villager_finalized: mob.villager.finalized,
             villager_unhappy: mob.villager.unhappy,
             sleeping_pos: mob.villager.sleeping_pos,
-            villager: (mob.mob_type == MobType::Villager).then(|| {
-                Box::new(villager::VillagerPublic::of(
-                    &mob.villager,
-                    mob.brain.as_deref(),
-                    &mob.navigation,
-                ))
-            }),
+            villager: (mob.mob_type == MobType::Villager)
+                .then(|| Box::new(villager::VillagerPublic::of(mob))),
             zombie_villager_converting: mob.zombie_villager.converting,
             phantom_size: mob.phantom.size,
             frog: mob.frog,
@@ -5993,13 +5996,9 @@ impl MobPublic {
         self.sleeping_pos = mob.villager.sleeping_pos;
         if mob.mob_type == MobType::Villager {
             if let Some(existing) = self.villager.as_deref_mut() {
-                existing.refresh_from(&mob.villager, mob.brain.as_deref(), &mob.navigation);
+                existing.refresh_from(mob);
             } else {
-                self.villager = Some(Box::new(villager::VillagerPublic::of(
-                    &mob.villager,
-                    mob.brain.as_deref(),
-                    &mob.navigation,
-                )));
+                self.villager = Some(Box::new(villager::VillagerPublic::of(mob)));
             }
         } else {
             self.villager = None;

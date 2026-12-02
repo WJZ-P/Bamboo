@@ -32,7 +32,7 @@ use super::{
     brain::{
         Activity, ActivityData, ActivitySchedule, Brain, BrainTemplate, TemplateCache,
         behavior::{Class, Cx, Gate, Kind, MoveToTargetSink, Speed},
-        current_position,
+        behaviors, current_position,
         memory::{
             MemoryStatus::{self, Registered, ValueAbsent, ValuePresent},
             MemoryType::{self, *},
@@ -317,7 +317,6 @@ impl ValidatePoiSlot {
 /// required memories and oracle class name, and never start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stub {
-    InteractWithDoor,
     GoToWantedItem,
     WorkAtComposter,
     WorkAtPoi,
@@ -326,19 +325,13 @@ pub enum Stub {
     StrollToSecondaryJobSite,
     HarvestFarmland,
     UseBonemeal,
-    ShowTradesToPlayer,
-    SetLookAndInteractPlayer,
-    GiveGiftToHero,
     PlayTagWithOtherKids,
     InteractWithVillager,
-    InteractWithBreedVillager,
     InteractWithCat,
     JumpOnBed,
     SleepInBed,
     SetClosestHomeAsWalkTarget,
     InsideBrownianWalk,
-    TradeWithVillager,
-    VillagerMakeLove,
 }
 
 const REQ_DOOR: &[(MemoryType, MemoryStatus)] = &[
@@ -474,40 +467,26 @@ impl Stub {
             Self::WorkAtComposter | Self::WorkAtPoi => Class::Timed { min: 60, max: 60 },
             Self::HarvestFarmland => Class::Timed { min: 200, max: 200 },
             Self::UseBonemeal => Class::Timed { min: 60, max: 60 },
-            Self::ShowTradesToPlayer => Class::Timed {
-                min: 400,
-                max: 1600,
-            },
-            Self::GiveGiftToHero => Class::Timed { min: 100, max: 100 },
             Self::JumpOnBed => Class::Timed { min: 60, max: 60 },
             Self::SleepInBed => Class::Timed { min: 60, max: 60 },
-            Self::TradeWithVillager => Class::Timed { min: 60, max: 60 },
-            Self::VillagerMakeLove => Class::Timed { min: 350, max: 350 },
             _ => Class::OneShot,
         }
     }
 
     const fn required(self) -> &'static [(MemoryType, MemoryStatus)] {
         match self {
-            Self::InteractWithDoor => REQ_DOOR,
             Self::GoToWantedItem => REQ_WANTED_ITEM,
             Self::WorkAtComposter | Self::WorkAtPoi => REQ_WORK_AT_POI,
             Self::StrollAroundJobSite | Self::StrollToJobSite => REQ_STROLL_JOB,
             Self::StrollToSecondaryJobSite => REQ_STROLL_SECONDARY,
             Self::HarvestFarmland => REQ_HARVEST_FARMLAND,
             Self::UseBonemeal => REQ_USE_BONEMEAL,
-            Self::ShowTradesToPlayer => REQ_INTERACTION_PRESENT,
-            Self::SetLookAndInteractPlayer => REQ_LOOK_INTERACT,
-            Self::GiveGiftToHero => REQ_GIVE_GIFT,
             Self::PlayTagWithOtherKids => REQ_PLAY_TAG,
             Self::InteractWithVillager | Self::InteractWithCat => REQ_INTERACT_TARGET,
-            Self::InteractWithBreedVillager => REQ_INTERACT_BREED,
             Self::JumpOnBed => REQ_JUMP_ON_BED,
             Self::SleepInBed => REQ_SLEEP_IN_BED,
             Self::SetClosestHomeAsWalkTarget => REQ_CLOSEST_HOME,
             Self::InsideBrownianWalk => REQ_WALK_ABSENT,
-            Self::TradeWithVillager => REQ_TRADE_VILLAGER,
-            Self::VillagerMakeLove => REQ_MAKE_LOVE,
         }
     }
 
@@ -517,12 +496,8 @@ impl Stub {
             Self::WorkAtPoi => "WorkAtPoi",
             Self::HarvestFarmland => "HarvestFarmland",
             Self::UseBonemeal => "UseBonemeal",
-            Self::ShowTradesToPlayer => "ShowTradesToPlayer",
-            Self::GiveGiftToHero => "GiveGiftToHero",
             Self::JumpOnBed => "JumpOnBed",
             Self::SleepInBed => "SleepInBed",
-            Self::TradeWithVillager => "TradeWithVillager",
-            Self::VillagerMakeLove => "VillagerMakeLove",
             _ => "OneShot",
         }
     }
@@ -591,6 +566,58 @@ pub struct ClosestHomeState {
     pub speed: f32,
     pub last_update: i64,
     pub batch_cache: Vec<(BlockPos, i64)>,
+}
+
+/// `TradeWithVillager` 运行态：`figureOutWhatIAmWillingToTrade` 算出的物品集合。
+///
+/// `TradeWithVillager` runtime state: the item set from `figureOutWhatIAmWillingToTrade`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TradeWithVillagerState {
+    /// 物品注册名（`VillagerProfession.requestedItems` 里的写法）。
+    pub trades: Vec<&'static str>,
+}
+
+/// `InteractWithDoor` 的两个闭包变量：上次看过的路径节点和冷却。
+///
+/// The two captured variables of `InteractWithDoor`: the last checked path node and the
+/// cooldown.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DoorState {
+    pub last_checked_node: Option<BlockPos>,
+    pub remaining_cooldown: i32,
+}
+
+/// `ShowTradesToPlayer` 运行态。
+///
+/// `ShowTradesToPlayer` runtime state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShowTradesState {
+    /// `playerItemStack`：上次看到的玩家主手物品（官方的 `null` 是 `None`）。
+    pub player_item: Option<i32>,
+    pub display_items: Vec<ItemStack>,
+    pub cycle_counter: i32,
+    pub display_index: usize,
+    pub look_time: i32,
+}
+
+/// `GiveGiftToHero` 运行态。
+///
+/// `GiveGiftToHero` runtime state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GiftState {
+    pub time_until_next_gift: i32,
+    pub gift_given_during_this_run: bool,
+    pub time_since_start: i64,
+}
+
+impl Default for GiftState {
+    fn default() -> Self {
+        Self {
+            time_until_next_gift: 600,
+            gift_given_during_this_run: false,
+            time_since_start: 0,
+        }
+    }
 }
 
 /// 村民专属行为与未接通占位。
@@ -727,6 +754,21 @@ pub enum Behavior {
     HarvestFarmland(Box<HarvestFarmlandState>),
     /// `UseBonemeal`：`Behavior(60, 60)`，农民对未成熟作物施骨粉。
     UseBonemeal(Box<UseBonemealState>),
+    /// `InteractWith.of(VILLAGER, 8, Villager::canBreed, AgeableMob::canBreed, BREED_TARGET,
+    /// speed, 2)`：`OneShot`，找看得见的、能繁殖的村民当伴侣。
+    InteractWithBreed { speed: f32 },
+    /// `VillagerMakeLove`：`Behavior(350, 350)`，凑近、到点吃饭找床生孩子。
+    MakeLove { birth_timestamp: i64 },
+    /// `TradeWithVillager`：`Behavior(60, 60)`，凑近传八卦、分食物和职业物品。
+    TradeWithVillager(Box<TradeWithVillagerState>),
+    /// `InteractWithDoor.create()`：`OneShot`，开路径上的门、关走过的门。
+    InteractWithDoor(Box<DoorState>),
+    /// `ShowTradesToPlayer(400, 1600)`：举起玩家手里东西能换到的物品。
+    ShowTradesToPlayer(Box<ShowTradesState>),
+    /// `SetLookAndInteract.create(PLAYER, 4)`：`OneShot`，4 格内看得见的玩家当交互对象。
+    SetLookAndInteractPlayer,
+    /// `GiveGiftToHero(100)`：给村庄英雄扔礼物。
+    GiveGiftToHero(Box<GiftState>),
     /// 尚未实现的行为占位（永不启动）。
     Unavailable(Stub),
 }
@@ -763,6 +805,13 @@ impl Behavior {
                 max: i32::MAX,
             },
             Self::CelebrateVillagersSurvivedRaid => Class::Timed { min: 600, max: 600 },
+            Self::MakeLove { .. } => Class::Timed { min: 350, max: 350 },
+            Self::TradeWithVillager(_) => Class::Timed { min: 60, max: 60 },
+            Self::ShowTradesToPlayer(_) => Class::Timed {
+                min: 400,
+                max: 1600,
+            },
+            Self::GiveGiftToHero(_) => Class::Timed { min: 100, max: 100 },
             Self::Unavailable(stub) => stub.class(),
             _ => Class::OneShot,
         }
@@ -821,6 +870,13 @@ impl Behavior {
             Self::HarvestFarmland(_) => REQ_HARVEST_FARMLAND,
             Self::UseBonemeal(_) => REQ_USE_BONEMEAL,
             Self::LookAndFollowTradingPlayerSink { .. } => REQ_TRADING_SINK,
+            Self::InteractWithBreed { .. } => REQ_INTERACT_BREED,
+            Self::MakeLove { .. } => REQ_MAKE_LOVE,
+            Self::TradeWithVillager(_) => REQ_TRADE_VILLAGER,
+            Self::InteractWithDoor(_) => REQ_DOOR,
+            Self::ShowTradesToPlayer(_) => REQ_INTERACTION_PRESENT,
+            Self::SetLookAndInteractPlayer => REQ_LOOK_INTERACT,
+            Self::GiveGiftToHero(_) => REQ_GIVE_GIFT,
             Self::Unavailable(stub) => stub.required(),
         }
     }
@@ -841,6 +897,10 @@ impl Behavior {
             Self::SleepInBed { .. } => "SleepInBed",
             Self::LookAndFollowTradingPlayerSink { .. } => "LookAndFollowTradingPlayerSink",
             Self::CelebrateVillagersSurvivedRaid => "CelebrateVillagersSurvivedRaid",
+            Self::MakeLove { .. } => "VillagerMakeLove",
+            Self::TradeWithVillager(_) => "TradeWithVillager",
+            Self::ShowTradesToPlayer(_) => "ShowTradesToPlayer",
+            Self::GiveGiftToHero(_) => "GiveGiftToHero",
             Self::Unavailable(stub) => stub.name(),
             _ => "OneShot",
         }
@@ -871,6 +931,19 @@ impl Behavior {
             Self::UseBonemeal(state) => bonemeal_extra_start(state, cx),
             Self::SleepInBed { .. } => sleep_extra_start(cx),
             Self::CelebrateVillagersSurvivedRaid => celebrate_can_use(cx),
+            Self::MakeLove { .. } => is_breeding_possible(cx),
+            Self::TradeWithVillager(_) => target_is_valid_villager(cx, InteractionTarget).is_some(),
+            Self::ShowTradesToPlayer(_) => show_trades_can_use(cx),
+            Self::GiveGiftToHero(state) => {
+                if nearest_targetable_hero(cx).is_none() {
+                    return false;
+                }
+                if state.time_until_next_gift > 0 {
+                    state.time_until_next_gift -= 1;
+                    return false;
+                }
+                true
+            }
             Self::Unavailable(_) => false,
             _ => false,
         }
@@ -911,8 +984,16 @@ impl Behavior {
                 // timeline period count (`clockTicks / 24000`), a different clock from
                 // game_time.
                 let day = cx.ctx.blocks().clock_ticks() / 24_000;
-                if cx.mob.villager.should_restock(cx.time, day) {
-                    cx.mob.villager.restock(cx.time);
+                let trading = villager::trading_price(&cx.mob.villager, cx.ctx.blocks());
+                // 交易中补货会 `updateSpecialPrices`，交易界面要重发交易表；不在交易时不复制。
+                // A restock while trading runs `updateSpecialPrices` and the screen needs the
+                // offers again; nothing is copied when not trading.
+                let before = trading.map(|_| cx.mob.villager.offers.clone());
+                if cx.mob.villager.should_restock(cx.time, day, trading) {
+                    cx.mob.villager.restock(cx.time, trading);
+                }
+                if before.is_some_and(|before| before != cx.mob.villager.offers) {
+                    villager::notify_offers_changed(cx.mob);
                 }
             }
             Self::HarvestFarmland(state) => {
@@ -940,6 +1021,23 @@ impl Behavior {
                     .set(EquipmentSlot::MainHand, ItemStack::new(items::BONE_MEAL, 1));
                 state.next_work_cycle = cx.time;
                 state.time_worked = 0;
+            }
+            Self::MakeLove { birth_timestamp } => make_love_start(birth_timestamp, cx),
+            Self::TradeWithVillager(state) => trade_with_villager_start(state, cx),
+            Self::ShowTradesToPlayer(state) => {
+                show_trades_look_at_target(cx);
+                state.cycle_counter = 0;
+                state.display_index = 0;
+                state.look_time = 40;
+            }
+            Self::GiveGiftToHero(state) => {
+                state.gift_given_during_this_run = false;
+                state.time_since_start = cx.time;
+                if let Some(hero) = nearest_targetable_hero(cx) {
+                    cx.memories
+                        .set(InteractionTarget, MemoryValue::Entity(hero));
+                    look_at_entity(cx, hero);
+                }
             }
             Self::SleepInBed { next_ok_start_time } => {
                 if cx.time > *next_ok_start_time
@@ -973,6 +1071,16 @@ impl Behavior {
                     && closer_to_center_than(gp.pos, cx.me.position, 1.14)
             }),
             Self::CelebrateVillagersSurvivedRaid => celebrate_can_continue(cx),
+            Self::MakeLove { birth_timestamp } => {
+                cx.time <= *birth_timestamp && is_breeding_possible(cx)
+            }
+            Self::TradeWithVillager(_) => target_is_valid_villager(cx, InteractionTarget).is_some(),
+            Self::ShowTradesToPlayer(state) => {
+                show_trades_can_use(cx) && state.look_time > 0 && cx.memories.has(InteractionTarget)
+            }
+            Self::GiveGiftToHero(state) => {
+                nearest_targetable_hero(cx).is_some() && !state.gift_given_during_this_run
+            }
             _ => false,
         }
     }
@@ -981,8 +1089,16 @@ impl Behavior {
         match self {
             Self::LookAndFollowTradingPlayerSink { speed } => follow_trading_player(cx, *speed),
             Self::PanicTrigger => {
-                // `VillagerPanicTrigger.tick`：每 100 刻调 `spawnGolemIfNeeded(3)`，铁傀儡生成在期 6。
+                // `VillagerPanicTrigger.tick`：`gameTime % 100 == 0` 时 `spawnGolemIfNeeded(3)`。
+                // `VillagerPanicTrigger.tick`: `spawnGolemIfNeeded(3)` when `gameTime % 100 == 0`.
+                if cx.time % 100 == 0 {
+                    spawn_golem_if_needed(cx, 3);
+                }
             }
+            Self::MakeLove { birth_timestamp } => make_love_tick(*birth_timestamp, cx),
+            Self::TradeWithVillager(state) => trade_with_villager_tick(state, cx),
+            Self::ShowTradesToPlayer(state) => show_trades_tick(state, cx),
+            Self::GiveGiftToHero(state) => gift_tick(state, cx),
             Self::GoToPotentialJobSite { speed } => {
                 if let Some(gp) = cx.memories.global_pos(PotentialJobSite).cloned() {
                     set_walk_and_look_target_block(cx, gp.pos, *speed, 1);
@@ -1028,6 +1144,19 @@ impl Behavior {
             }
             Self::CelebrateVillagersSurvivedRaid => {
                 cx.update_activity_from_schedule();
+            }
+            Self::MakeLove { .. } => cx.memories.erase(BreedTarget),
+            Self::TradeWithVillager(_) => cx.memories.erase(InteractionTarget),
+            Self::ShowTradesToPlayer(state) => {
+                cx.memories.erase(InteractionTarget);
+                clear_held_item(cx);
+                state.player_item = None;
+            }
+            Self::GiveGiftToHero(state) => {
+                state.time_until_next_gift = 600 + cx.level_next_int(6001);
+                cx.memories.erase(InteractionTarget);
+                cx.memories.erase(WalkTarget);
+                cx.memories.erase(LookTarget);
             }
             _ => {}
         }
@@ -1383,6 +1512,9 @@ impl Behavior {
                 next_ok_start,
                 cx,
             ),
+            Self::InteractWithBreed { speed } => trigger_interact_with_breed(*speed, cx),
+            Self::InteractWithDoor(state) => trigger_interact_with_door(state, cx),
+            Self::SetLookAndInteractPlayer => trigger_set_look_and_interact_player(cx),
             Self::PanicTrigger
             | Self::GoToPotentialJobSite { .. }
             | Self::WorkAtPoi { .. }
@@ -1391,6 +1523,10 @@ impl Behavior {
             | Self::SleepInBed { .. }
             | Self::LookAndFollowTradingPlayerSink { .. }
             | Self::CelebrateVillagersSurvivedRaid
+            | Self::MakeLove { .. }
+            | Self::TradeWithVillager(_)
+            | Self::ShowTradesToPlayer(_)
+            | Self::GiveGiftToHero(_)
             | Self::Unavailable(_) => false,
         }
     }
@@ -3047,6 +3183,881 @@ fn follow_trading_player(cx: &mut Cx, speed: f32) {
     );
 }
 
+// ---- 繁殖：`InteractWith`（BREED_TARGET）与 `VillagerMakeLove` ----
+// ---- Breeding: `InteractWith` (BREED_TARGET) and `VillagerMakeLove` ----
+
+/// 对另一只村民发一条 [`Command::VillagerOther`]（精确驱动当场落地）。
+fn other_op(cx: &mut Cx, target: EntityUid, op: villager::OtherOp) {
+    cx.ctx.emit(Command::VillagerOther { target, op }, cx.me);
+}
+
+/// 另一只村民的公开状态里要用的几项。
+///
+/// The few public fields of another villager this file reads.
+struct OtherVillager {
+    kind: i32,
+    profession: i32,
+    wants_more_food: bool,
+    last_gossip_time: i64,
+    gossips: Option<std::sync::Arc<super::gossip::Gossips>>,
+}
+
+fn other_villager(cx: &Cx, uid: EntityUid) -> Option<OtherVillager> {
+    let mut out = None;
+    cx.ctx.with_other(uid, &mut |public| {
+        if let KindPublic::Mob(mob) = &public.kind
+            && let Some(villager) = mob.villager.as_deref()
+        {
+            out = Some(OtherVillager {
+                kind: mob.villager_kind,
+                profession: villager.profession,
+                wants_more_food: villager.wants_more_food,
+                last_gossip_time: villager.last_gossip_time,
+                gossips: villager.gossips.clone(),
+            });
+        }
+    });
+    out
+}
+
+/// `BehaviorUtils.targetIsValid(brain, memory, VILLAGER)`：记忆里的实体是村民、活着、看得见。
+fn target_is_valid_villager(cx: &mut Cx, memory: MemoryType) -> Option<sensor::LivingView> {
+    let uid = cx.memories.entity(memory)?;
+    let view = sensor::living(cx, uid)?;
+    (view.mob_type == Some(MobType::Villager) && view.alive && sensor::visible_contains(cx, uid))
+        .then_some(view)
+}
+
+/// `VillagerMakeLove.isBreedingPossible`：伴侣是有效的村民，双方都 `canBreed`。
+fn is_breeding_possible(cx: &mut Cx) -> bool {
+    let Some(view) = target_is_valid_villager(cx, BreedTarget) else {
+        return false;
+    };
+    cx.mob.villager.can_breed(cx.mob.age) && view.villager_breedable
+}
+
+/// `InteractWith.of(VILLAGER, 8, Villager::canBreed, AgeableMob::canBreed, BREED_TARGET,
+/// speed, 2)` 的触发：自己能繁殖、看得见能繁殖的村民，8 格内最近的那只记成伴侣并走过去。
+fn trigger_interact_with_breed(speed: f32, cx: &mut Cx) -> bool {
+    if !cx.mob.villager.can_breed(cx.mob.age) {
+        return false;
+    }
+    let typed = |view: &sensor::LivingView| {
+        view.mob_type == Some(MobType::Villager) && view.villager_breedable
+    };
+    if sensor::find_closest_visible(cx, &mut |view| typed(view)).is_none() {
+        return false;
+    }
+    let self_pos = cx.me.position;
+    let target = sensor::find_closest_visible(cx, &mut |view| {
+        view.position.distance_to_sqr(self_pos) <= 64.0 && typed(view)
+    });
+    if let Some(uid) = target {
+        cx.memories.set(BreedTarget, MemoryValue::Entity(uid));
+        cx.memories.set(
+            LookTarget,
+            MemoryValue::Look(PositionTracker::Entity {
+                uid,
+                track_eye: true,
+                target_eye: false,
+            }),
+        );
+        cx.memories.set(
+            WalkTarget,
+            MemoryValue::Walk(WalkTarget {
+                target: PositionTracker::Entity {
+                    uid,
+                    track_eye: false,
+                    target_eye: false,
+                },
+                speed,
+                close_enough: 2,
+            }),
+        );
+    }
+    true
+}
+
+/// `VillagerMakeLove.start`：互相盯着走近，双方实体事件 18，出生时刻
+/// `now + 275 + random.nextInt(50)`（自己的随机源）。
+fn make_love_start(birth_timestamp: &mut i64, cx: &mut Cx) {
+    let Some(partner) = cx.memories.entity(BreedTarget) else {
+        return;
+    };
+    behaviors::lock_gaze_and_walk_to_each_other(cx, partner, 0.5, 2);
+    other_op(cx, partner, villager::OtherOp::EntityEvent(18));
+    cx.mob.events.push(MobEvent::EntityEvent { event: 18 });
+    let delay = 275 + cx.me.random.next_int_bounded(50);
+    *birth_timestamp = cx.time + i64::from(delay);
+}
+
+/// `VillagerMakeLove.tick`：离得够近（距离平方不超过 5）才互相盯着；到点双方吃饭再找床生，
+/// 没到点 1/35 冒爱心。
+fn make_love_tick(birth_timestamp: i64, cx: &mut Cx) {
+    let Some(partner) = cx.memories.entity(BreedTarget) else {
+        return;
+    };
+    let Some(view) = sensor::living(cx, partner) else {
+        return;
+    };
+    if cx.me.position.distance_to_sqr(view.position) > 5.0 {
+        return;
+    }
+    behaviors::lock_gaze_and_walk_to_each_other(cx, partner, 0.5, 2);
+    if cx.time >= birth_timestamp {
+        cx.mob.villager.eat_and_digest_food();
+        other_op(cx, partner, villager::OtherOp::EatAndDigestFood);
+        try_to_give_birth(partner, cx);
+    } else if cx.me.random.next_int_bounded(35) == 0 {
+        other_op(cx, partner, villager::OtherOp::EntityEvent(12));
+        cx.mob.events.push(MobEvent::EntityEvent { event: 12 });
+    }
+}
+
+/// `VillagerMakeLove.tryToGiveBirth`：抢一张空床；抢不到双方冒愤怒粒子（事件 13），
+/// 抢到就 `breed`（`getBreedOffspring` 的品种掷签、自己 `setAge(6000)`），伴侣和幼崽交给命令。
+fn try_to_give_birth(partner: EntityUid, cx: &mut Cx) {
+    let Some(bed) = take_vacant_bed(cx) else {
+        other_op(cx, partner, villager::OtherOp::EntityEvent(13));
+        cx.mob.events.push(MobEvent::EntityEvent { event: 13 });
+        return;
+    };
+    // `Villager.getBreedOffspring`：自己的随机源 `nextDouble()`。
+    let roll = cx.me.random.next_double();
+    let kind = if roll < 0.5 {
+        villager::OffspringType::Biome(cx.me.block_position())
+    } else if roll < 0.75 {
+        villager::OffspringType::Fixed(cx.mob.villager.kind)
+    } else {
+        villager::OffspringType::Fixed(
+            other_villager(cx, partner).map_or(cx.mob.villager.kind, |other| other.kind),
+        )
+    };
+    living::set_age(cx.me, cx.mob, 6000);
+    let birth = villager::Birth {
+        partner,
+        kind,
+        position: cx.me.position,
+        bed,
+    };
+    cx.ctx.emit(Command::VillagerBirth(Box::new(birth)), cx.me);
+}
+
+/// `VillagerMakeLove.takeVacantBed`：`PoiManager.take(HOME, canReach, blockPosition, 48)`，
+/// `getInRange` 的遍历序里第一张自己寻路能到（`createPath(pos, validRange).canReach()`）的空床。
+fn take_vacant_bed(cx: &mut Cx) -> Option<BlockPos> {
+    const OCCUPANCY_HAS_SPACE: u8 = 0;
+    let home_mask = villager::poi_name_mask("home");
+    if home_mask == 0 {
+        return None;
+    }
+    let origin = cx.me.block_position();
+    let candidates = cx
+        .ctx
+        .blocks()
+        .poi_in_range(origin, 48, home_mask, OCCUPANCY_HAS_SPACE);
+    for (kind, pos) in candidates {
+        let reach = villager::poi_valid_range(kind);
+        let blocks = cx.ctx.blocks();
+        let nav = living::nav_mob(cx.me, cx.mob, blocks);
+        let reachable = cx
+            .mob
+            .navigation
+            .create_path_now(blocks, &nav, pos, reach)
+            .is_some_and(|path| path.reached);
+        if reachable {
+            cx.ctx.emit(
+                Command::PoiTake {
+                    pos,
+                    type_mask: home_mask,
+                },
+                cx.me,
+            );
+            return Some(pos);
+        }
+    }
+    None
+}
+
+// ---- 八卦：`TradeWithVillager` 与 `Villager.gossip` ----
+// ---- Gossip: `TradeWithVillager` and `Villager.gossip` ----
+
+/// `TradeWithVillager.figureOutWhatIAmWillingToTrade(self, other)`：对方职业要的、自己职业
+/// 不要的物品。
+fn willing_to_trade(own: i32, other: i32) -> Vec<&'static str> {
+    let own_items = facts::profession(own).map_or(&[][..], |entry| entry.requested_items);
+    facts::profession(other)
+        .map_or(&[][..], |entry| entry.requested_items)
+        .iter()
+        .copied()
+        .filter(|item| !own_items.contains(item))
+        .collect()
+}
+
+fn trade_with_villager_start(state: &mut TradeWithVillagerState, cx: &mut Cx) {
+    let Some(partner) = cx.memories.entity(InteractionTarget) else {
+        return;
+    };
+    behaviors::lock_gaze_and_walk_to_each_other(cx, partner, 0.5, 2);
+    let other_profession = other_villager(cx, partner).map_or(0, |other| other.profession);
+    state.trades = willing_to_trade(cx.mob.villager.profession, other_profession);
+}
+
+/// `TradeWithVillager.tick`：距离平方不超过 5 才互相盯着、`gossip`，再按存粮 / 小麦 /
+/// 职业物品 `throwHalfStack` 给对方。
+fn trade_with_villager_tick(state: &mut TradeWithVillagerState, cx: &mut Cx) {
+    let Some(partner) = cx.memories.entity(InteractionTarget) else {
+        return;
+    };
+    let Some(view) = sensor::living(cx, partner) else {
+        return;
+    };
+    if cx.me.position.distance_to_sqr(view.position) > 5.0 {
+        return;
+    }
+    behaviors::lock_gaze_and_walk_to_each_other(cx, partner, 0.5, 2);
+    let time = cx.time;
+    gossip_with(partner, time, cx);
+    let is_farmer = is_farmer_profession(cx.mob.villager.profession);
+    let partner_wants_food = other_villager(cx, partner).is_some_and(|other| other.wants_more_food);
+    if cx.mob.villager.has_excess_food() && (is_farmer || partner_wants_food) {
+        throw_half_stack(cx, view.position, &|stack| {
+            villager::villager_food_nutrition(stack.item) > 0
+        });
+    }
+    if is_farmer && cx.mob.villager.inventory.count_item(items::WHEAT) > 64 / 2 {
+        throw_half_stack(cx, view.position, &|stack| stack.item == items::WHEAT);
+    }
+    if !state.trades.is_empty() {
+        let trades = &state.trades;
+        let wanted = |stack: &ItemStack| {
+            !stack.is_empty() && item_of(stack.item).is_some_and(|info| trades.contains(&info.name))
+        };
+        let has_any =
+            (0..VillagerInventory::SIZE).any(|slot| wanted(&cx.mob.villager.inventory.get(slot)));
+        if has_any {
+            throw_half_stack(cx, view.position, &wanted);
+        }
+    }
+}
+
+/// `TradeWithVillager.throwHalfStack`：第一格符合的东西，超过半组扔一半，否则超过 24
+/// 扔掉多出的部分；都不够也停在这一格（扔 0 个）。
+fn throw_half_stack(cx: &mut Cx, target: Vec3, wanted: &dyn Fn(&ItemStack) -> bool) {
+    for slot in 0..VillagerInventory::SIZE {
+        let stack = cx.mob.villager.inventory.get(slot);
+        if stack.is_empty() || !wanted(&stack) {
+            continue;
+        }
+        let max = crate::container::item_max(&stack);
+        let count = if stack.count > max / 2 {
+            stack.count / 2
+        } else if stack.count > 24 {
+            stack.count - 24
+        } else {
+            continue;
+        };
+        if count <= 0 {
+            return;
+        }
+        let mut thrown = stack.clone();
+        thrown.count = count;
+        cx.mob.villager.inventory.shrink_slot(slot, count);
+        throw_item(cx, thrown, target);
+        return;
+    }
+}
+
+/// `BehaviorUtils.throwItem(entity, stack, target)`：从眼睛下方 0.3 格扔出，速度是朝
+/// 目标的单位向量乘 0.3（float 转 double）。
+fn throw_item(cx: &mut Cx, stack: ItemStack, target: Vec3) {
+    let eye_y = living::eye_y(cx.me, cx.mob);
+    let origin = Vec3::new(
+        cx.me.position.x,
+        eye_y - f64::from(0.3_f32),
+        cx.me.position.z,
+    );
+    let speed = f64::from(0.3_f32);
+    let delta = target
+        .subtract(cx.me.position)
+        .normalize()
+        .multiply(speed, speed, speed);
+    cx.ctx.emit(
+        Command::AllayThrow {
+            stack,
+            position: origin,
+            delta,
+        },
+        cx.me,
+    );
+}
+
+/// `Villager.gossip(level, other, time)`：双方 1200 刻内都没八卦过，才从对方抽 10 次转过来，
+/// 双方记时刻，`spawnGolemIfNeeded(5)`，转到了东西且在交易就重算价格。
+fn gossip_with(partner: EntityUid, time: i64, cx: &mut Cx) {
+    let Some(OtherVillager {
+        last_gossip_time: other_last,
+        gossips: other_gossips,
+        ..
+    }) = other_villager(cx, partner)
+    else {
+        return;
+    };
+    let mine = cx.mob.villager.last_gossip_time;
+    let recent = |last: i64| time >= last && time < last + 1200;
+    if recent(mine) || recent(other_last) {
+        return;
+    }
+    let transferred = match other_gossips.as_deref() {
+        Some(other) if !other.is_empty() => {
+            cx.mob
+                .villager
+                .gossips_mut()
+                .transfer_from(other, &mut cx.me.random, 10)
+        }
+        _ => 0,
+    };
+    cx.mob.villager.last_gossip_time = time;
+    other_op(cx, partner, villager::OtherOp::SetLastGossipTime(time));
+    spawn_golem_if_needed(cx, 5);
+    if transferred > 0 {
+        villager::update_special_prices_for_trading(cx.mob, cx.ctx.blocks());
+    }
+}
+
+// ---- 召唤铁傀儡：`Villager.spawnGolemIfNeeded` 与 `SpawnUtil.trySpawnMob` ----
+// ---- Golem summoning: `Villager.spawnGolemIfNeeded` and `SpawnUtil.trySpawnMob` ----
+
+/// `Villager.wantsToSpawnGolem(time)`：24000 刻内睡过觉、最近没看到铁傀儡。
+fn wants_to_spawn_golem(cx: &Cx, time: i64) -> bool {
+    cx.memories
+        .long(LastSlept)
+        .is_some_and(|slept| time - slept < villager::GOLEM_SLEEP_WINDOW)
+        && !cx.memories.has(GolemDetectedRecently)
+}
+
+/// `Villager.spawnGolemIfNeeded(level, time, required)`：碰撞箱外扩 10 格内想召唤的村民
+/// （含自己）凑够 `required` 只，就照 `SpawnUtil.trySpawnMob` 找点放一只铁傀儡；成了就给
+/// 范围内全部村民 `GolemSensor.golemDetected`。
+fn spawn_golem_if_needed(cx: &mut Cx, required: usize) {
+    let time = cx.ctx.blocks().game_time();
+    if !wants_to_spawn_golem(cx, time) {
+        return;
+    }
+    let area = cx.me.bounding_box().inflate(10.0, 10.0, 10.0);
+    let mut villagers: Vec<EntityUid> = Vec::new();
+    let mut wanting = 1_usize;
+    cx.ctx.for_each_other_in(area, &mut |other| {
+        if other.removed {
+            return;
+        }
+        if let KindPublic::Mob(mob) = &other.kind
+            && mob.mob_type == MobType::Villager
+        {
+            villagers.push(other.uid);
+            if mob
+                .villager
+                .as_deref()
+                .is_some_and(|villager| villager.wants_to_spawn_golem(time))
+            {
+                wanting += 1;
+            }
+        }
+    });
+    if wanting.min(5) < required {
+        return;
+    }
+    let Some(golem) = try_spawn_golem(cx) else {
+        return;
+    };
+    cx.ctx
+        .emit(Command::SpawnSummonedGolem(Box::new(golem)), cx.me);
+    cx.memories.set_with_ttl(
+        GolemDetectedRecently,
+        MemoryValue::Bool(true),
+        villager::GOLEM_DETECTED_TTL,
+    );
+    for uid in villagers {
+        other_op(cx, uid, villager::OtherOp::GolemDetected);
+    }
+}
+
+/// `SpawnUtil.trySpawnMob(IRON_GOLEM, MOB_SUMMONED, level, blockPosition, 10, 8, 6,
+/// LEGACY_IRON_GOLEM, false)`：10 次，每次世界随机源取水平 ±8，抬 6 格往下找落点；
+/// `EntityType.create` 的朝向和 `Mob.finalizeSpawn` 的随机数照取，过了
+/// `IronGolem.checkSpawnObstruction` 才算成。
+fn try_spawn_golem(cx: &Cx) -> Option<villager::SummonedGolem> {
+    let blocks = cx.ctx.blocks();
+    let origin = cx.me.block_position();
+    let border = blocks.world_border();
+    for _ in 0..10 {
+        let dx = blocks.level_random_int(17) - 8;
+        let dz = blocks.level_random_int(17) - 8;
+        let mut pos = BlockPos::new(origin.x + dx, origin.y + 6, origin.z + dz);
+        if !border.is_within_bounds_pos(pos) {
+            continue;
+        }
+        if !legacy_golem_spawn_position(blocks, &mut pos) {
+            continue;
+        }
+        let yaw = mc_bamboo_core::mth::wrap_degrees(blocks.level_random_float() * 360.0);
+        let first = blocks.level_random_double();
+        let follow_range_bonus =
+            0.0 + super::spawn::FOLLOW_RANGE_SPREAD * (first - blocks.level_random_double());
+        let left_handed = blocks.level_random_float() < 0.05;
+        let position = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y),
+            f64::from(pos.z) + 0.5,
+        );
+        if golem_spawn_obstruction_clear(cx, pos, position) {
+            return Some(villager::SummonedGolem {
+                position,
+                yaw,
+                follow_range_bonus,
+                left_handed,
+            });
+        }
+    }
+    None
+}
+
+/// `SpawnUtil.moveToPossibleSpawnPosition(level, 6, pos, LEGACY_IRON_GOLEM)`：从抬高的位置
+/// 往下 13 格，找「下面那格能站、上面那格是空气或液体」的地方，落在上面那格。
+fn legacy_golem_spawn_position(blocks: &dyn BlockView, pos: &mut BlockPos) -> bool {
+    let mut above_state = blocks.block_state(*pos);
+    for _ in 0..13 {
+        *pos = pos.below();
+        let state = blocks.block_state(*pos);
+        if legacy_iron_golem_can_spawn_on(state, above_state) {
+            *pos = pos.above();
+            return true;
+        }
+        above_state = state;
+    }
+    false
+}
+
+/// `SpawnUtil.Strategy.LEGACY_IRON_GOLEM`。
+fn legacy_iron_golem_can_spawn_on(below: crate::BlockState, above: crate::BlockState) -> bool {
+    use mc_bamboo_data::BlockAncestor;
+    let excluded = below.is(blocks::COBWEB)
+        || below.is(blocks::CACTUS)
+        || below.is(blocks::GLASS_PANE)
+        || below.is_a(BlockAncestor::StainedGlassPaneBlock)
+        || below.is_a(BlockAncestor::StainedGlassBlock)
+        || below.is_a(BlockAncestor::LeavesBlock)
+        || below.is(blocks::CONDUIT)
+        || below.is(blocks::ICE)
+        || below.is(blocks::TNT)
+        || below.is(blocks::GLOWSTONE)
+        || below.is(blocks::BEACON)
+        || below.is(blocks::SEA_LANTERN)
+        || below.is(blocks::FROSTED_ICE)
+        || below.is(blocks::TINTED_GLASS)
+        || below.is(blocks::GLASS);
+    if excluded {
+        return false;
+    }
+    (above.is_air() || above.is_liquid()) && (below.is_solid() || below.is(blocks::POWDER_SNOW))
+}
+
+/// `IronGolem.checkSpawnObstruction`：脚下能站，头上两格是合法的空生成格（带流体判定），
+/// 脚这格也是（不看流体），碰撞箱里没有挡路的实体（包括正在召唤的这只村民）。
+fn golem_spawn_obstruction_clear(cx: &Cx, pos: BlockPos, position: Vec3) -> bool {
+    let blocks = cx.ctx.blocks();
+    let below = blocks.block_state(pos.below());
+    if !crate::shape::is_face_full(
+        mc_bamboo_data::collision_shape(below.0),
+        mc_bamboo_core::Direction::Up,
+    ) {
+        return false;
+    }
+    for dy in 1..3 {
+        let at = pos.offset(0, dy, 0);
+        if !golem_valid_empty_block(blocks.block_state(at), blocks.fluid_state(at).is_empty()) {
+            return false;
+        }
+    }
+    if !golem_valid_empty_block(blocks.block_state(pos), true) {
+        return false;
+    }
+    let (width, height, _) = super::iron_golem::dimensions();
+    let half = f64::from(width) / 2.0;
+    let area = Aabb::new(
+        position.x - half,
+        position.y,
+        position.z - half,
+        position.x + half,
+        position.y + f64::from(height),
+        position.z + half,
+    );
+    if !cx.me.removed && cx.me.bounding_box().intersects(area) {
+        return false;
+    }
+    let mut blocked = false;
+    cx.ctx.for_each_other_in(area, &mut |other| {
+        blocked |= !other.removed && super::natural::blocks_building(&other.kind);
+    });
+    if blocked {
+        return false;
+    }
+    blocks.for_each_player(&mut |player| {
+        if !player.spectator && player.alive && player_box(player).intersects(area) {
+            blocked = true;
+        }
+    });
+    !blocked
+}
+
+fn player_box(player: &crate::entity::ctx::PlayerView) -> Aabb {
+    let half = f64::from(player.width) / 2.0;
+    Aabb::new(
+        player.position.x - half,
+        player.position.y,
+        player.position.z - half,
+        player.position.x + half,
+        player.position.y + f64::from(player.height),
+        player.position.z + half,
+    )
+}
+
+/// `NaturalSpawner.isValidEmptySpawnBlock(..., IRON_GOLEM)`；`fluid_empty` 为真时不查流体
+/// （脚这格官方传的是 `Fluids.EMPTY`）。
+fn golem_valid_empty_block(state: crate::BlockState, fluid_empty: bool) -> bool {
+    if state.is_air() {
+        return true;
+    }
+    !state.is_collision_shape_full_block()
+        && !state.is_signal_source()
+        && fluid_empty
+        && !state.is_tagged(block_tags::PREVENT_MOB_SPAWNING_INSIDE)
+        && !super::natural::is_block_dangerous(false, state)
+}
+
+// ---- 开关门：`InteractWithDoor` ----
+// ---- Doors: `InteractWithDoor` ----
+
+/// 门方块且在 `#mob_interactable_doors` 里。
+fn is_mob_interactable_door(state: crate::BlockState) -> bool {
+    state.is_tagged(block_tags::MOB_INTERACTABLE_DOORS)
+        && state.is_a(mc_bamboo_data::BlockAncestor::DoorBlock)
+}
+
+/// `InteractWithDoor` 的触发：路径开始了且没走完；下一个节点没变时每刻都看，变了要等
+/// 冷却走完；把上一个 / 下一个节点上的关着的门打开并记下，再关掉记过的、已经走过的门。
+fn trigger_interact_with_door(state: &mut DoorState, cx: &mut Cx) -> bool {
+    let Some(path) = cx.mob.navigation.path.as_ref() else {
+        return false;
+    };
+    if path.next_node_index == 0 || path.is_done() {
+        return false;
+    }
+    let next = path.next_node_pos();
+    let prev = path.nodes[path.next_node_index - 1].pos();
+    if state.last_checked_node == Some(next) {
+        state.remaining_cooldown = 20;
+    } else {
+        state.remaining_cooldown -= 1;
+        if state.remaining_cooldown > 0 {
+            return false;
+        }
+    }
+    state.last_checked_node = Some(next);
+    let mut doors: Option<Vec<GlobalPos>> = match cx.memories.get(DoorsToClose) {
+        Some(MemoryValue::GlobalPosList(list)) => Some(list.clone()),
+        _ => None,
+    };
+    let dimension = cx.dimension_key();
+    for pos in [prev, next] {
+        let block = cx.ctx.blocks().block_state(pos);
+        if !is_mob_interactable_door(block) {
+            continue;
+        }
+        if !block.get(crate::state::OPEN) {
+            cx.ctx.emit(Command::SetDoorOpen { pos, open: true }, cx.me);
+        }
+        let entry = GlobalPos {
+            dimension: dimension.to_owned(),
+            pos,
+        };
+        let list = doors.get_or_insert_with(Vec::new);
+        if !list.contains(&entry) {
+            list.push(entry);
+        }
+    }
+    if let Some(mut list) = doors {
+        close_doors_passed_through(cx, prev, next, &mut list);
+        cx.memories
+            .set(DoorsToClose, MemoryValue::GlobalPosList(list));
+    }
+    true
+}
+
+/// `InteractWithDoor.closeDoorsThatIHaveOpenedOrPassedThrough`：脚下 / 前方那两扇不动；
+/// 太远（不在 3 格内）、不是门、已经关了、或者有同种生物正要穿过的，从名单里删掉不关；
+/// 其余关上再删。
+fn close_doors_passed_through(
+    cx: &mut Cx,
+    prev: BlockPos,
+    next: BlockPos,
+    doors: &mut Vec<GlobalPos>,
+) {
+    let nearby: Vec<EntityUid> = cx
+        .memories
+        .entities(NearestLivingEntities)
+        .map(|list| list.to_vec())
+        .unwrap_or_default();
+    let dimension = cx.dimension_key();
+    let mut index = 0;
+    while index < doors.len() {
+        let entry = &doors[index];
+        let pos = entry.pos;
+        if pos == prev || pos == next {
+            index += 1;
+            continue;
+        }
+        let too_far =
+            entry.dimension != dimension || !closer_to_center_than(pos, cx.me.position, 3.0);
+        if too_far {
+            doors.remove(index);
+            continue;
+        }
+        let block = cx.ctx.blocks().block_state(pos);
+        if !is_mob_interactable_door(block) || !block.get(crate::state::OPEN) {
+            doors.remove(index);
+            continue;
+        }
+        if other_villagers_coming_through_door(cx, pos, &nearby) {
+            doors.remove(index);
+            continue;
+        }
+        cx.ctx
+            .emit(Command::SetDoorOpen { pos, open: false }, cx.me);
+        doors.remove(index);
+    }
+}
+
+/// `InteractWithDoor.areOtherMobsComingThroughDoor`：附近同种（村民）、离门 2 格内、
+/// 路径的上一个或下一个节点就是这扇门。
+fn other_villagers_coming_through_door(cx: &Cx, pos: BlockPos, nearby: &[EntityUid]) -> bool {
+    let mut coming = false;
+    for &uid in nearby {
+        cx.ctx.with_other(uid, &mut |public| {
+            if let KindPublic::Mob(mob) = &public.kind
+                && mob.mob_type == MobType::Villager
+                && closer_to_center_than(pos, public.position, 2.0)
+                && let Some(villager) = mob.villager.as_deref()
+                && let Some((prev, next)) = villager.door_path
+                && (prev == pos || next == pos)
+            {
+                coming = true;
+            }
+        });
+        if coming {
+            return true;
+        }
+    }
+    false
+}
+
+// ---- 看玩家：`SetLookAndInteract`、`ShowTradesToPlayer` ----
+// ---- Players: `SetLookAndInteract`, `ShowTradesToPlayer` ----
+
+/// `SetLookAndInteract.create(PLAYER, 4)`：4 格内（距离平方不超过 16）看得见的玩家记成
+/// 交互对象并看着它。
+fn trigger_set_look_and_interact_player(cx: &mut Cx) -> bool {
+    let self_pos = cx.me.position;
+    let Some(uid) = sensor::find_closest_visible(cx, &mut |view| {
+        view.position.distance_to_sqr(self_pos) <= 16.0 && view.player
+    }) else {
+        return false;
+    };
+    cx.memories.set(InteractionTarget, MemoryValue::Entity(uid));
+    look_at_entity(cx, uid);
+    true
+}
+
+/// `BehaviorUtils.lookAtEntity`：`LOOK_TARGET = EntityTracker(entity, true)`。
+fn look_at_entity(cx: &mut Cx, uid: EntityUid) {
+    cx.memories.set(
+        LookTarget,
+        MemoryValue::Look(PositionTracker::Entity {
+            uid,
+            track_eye: true,
+            target_eye: false,
+        }),
+    );
+}
+
+/// `ShowTradesToPlayer.checkExtraStartConditions`：交互对象是活着的玩家、自己活着、成年、
+/// 距离平方不超过 17。
+fn show_trades_can_use(cx: &mut Cx) -> bool {
+    let Some(uid) = cx.memories.entity(InteractionTarget) else {
+        return false;
+    };
+    let Some(view) = sensor::living(cx, uid) else {
+        return false;
+    };
+    view.player
+        && living::is_alive(cx.me, cx.mob)
+        && view.alive
+        && !cx.mob.is_baby()
+        && cx.me.position.distance_to_sqr(view.position) <= 17.0
+}
+
+/// `ShowTradesToPlayer.lookAtTarget`：看着交互对象，返回它。
+fn show_trades_look_at_target(cx: &mut Cx) -> Option<EntityUid> {
+    let uid = cx.memories.entity(InteractionTarget)?;
+    look_at_entity(cx, uid);
+    Some(uid)
+}
+
+/// `ShowTradesToPlayer.tick`：玩家换了手里的东西就重算能换到的交易结果并举起第一件，
+/// 多件时每 40 刻轮换；没有可举的就放下手、看的时间压到 40；每刻减一。
+fn show_trades_tick(state: &mut ShowTradesState, cx: &mut Cx) {
+    let target = show_trades_look_at_target(cx);
+    let held = target
+        .and_then(|uid| cx.ctx.blocks().player_by_uid(uid))
+        .map_or(0, |player| player.main_hand);
+    let mut changed = false;
+    if state.player_item != Some(held) {
+        state.player_item = Some(held);
+        changed = true;
+        state.display_items.clear();
+    }
+    if changed && held != 0 {
+        if let Some(offers) = cx.mob.villager.offers.as_ref() {
+            for offer in offers {
+                let matches_cost = offer.base_cost_a.item == held
+                    || offer.cost_b.as_ref().is_some_and(|cost| cost.item == held);
+                if offer.uses < offer.max_uses && matches_cost {
+                    state.display_items.push(offer.result.clone());
+                }
+            }
+        }
+        if let Some(first) = state.display_items.first().cloned() {
+            state.look_time = 900;
+            display_as_held_item(cx, first);
+        }
+    }
+    if state.display_items.is_empty() {
+        clear_held_item(cx);
+        state.look_time = state.look_time.min(40);
+    } else if state.display_items.len() >= 2 {
+        state.cycle_counter += 1;
+        if state.cycle_counter >= 40 {
+            state.display_index += 1;
+            state.cycle_counter = 0;
+            if state.display_index > state.display_items.len() - 1 {
+                state.display_index = 0;
+            }
+            let shown = state.display_items[state.display_index].clone();
+            display_as_held_item(cx, shown);
+        }
+    }
+    state.look_time -= 1;
+}
+
+/// `ShowTradesToPlayer.displayAsHeldItem`：主手拿着，掉落概率 0。
+fn display_as_held_item(cx: &mut Cx, stack: ItemStack) {
+    cx.mob.equipment.set(EquipmentSlot::MainHand, stack);
+    cx.mob
+        .equipment
+        .set_drop_chance(EquipmentSlot::MainHand, 0.0);
+}
+
+/// `ShowTradesToPlayer.clearHeldItem`：主手放空，掉落概率回到 0.085。
+fn clear_held_item(cx: &mut Cx) {
+    cx.mob
+        .equipment
+        .set(EquipmentSlot::MainHand, ItemStack::empty());
+    cx.mob
+        .equipment
+        .set_drop_chance(EquipmentSlot::MainHand, 0.085);
+}
+
+// ---- 送礼：`GiveGiftToHero` ----
+// ---- Gifts: `GiveGiftToHero` ----
+
+/// `GiveGiftToHero.getNearestTargetableHero`：`NEAREST_VISIBLE_PLAYER` 身上有村庄英雄效果。
+fn nearest_targetable_hero(cx: &Cx) -> Option<EntityUid> {
+    let uid = cx.memories.entity(NearestVisiblePlayer)?;
+    cx.ctx
+        .blocks()
+        .player_by_uid(uid)
+        .filter(|player| player.effects.hero_of_the_village.is_some())
+        .map(|_| uid)
+}
+
+/// `GiveGiftToHero.tick`：看着英雄；方块距离 5 格内且开始超过 20 刻就扔礼物，否则走过去。
+fn gift_tick(state: &mut GiftState, cx: &mut Cx) {
+    let Some(hero) = nearest_targetable_hero(cx) else {
+        return;
+    };
+    look_at_entity(cx, hero);
+    let Some(player) = cx.ctx.blocks().player_by_uid(hero) else {
+        return;
+    };
+    let own = cx.me.block_position();
+    let theirs = BlockPos::containing(player.position);
+    if block_dist_sqr(own, theirs) < 25 {
+        if cx.time - state.time_since_start > 20 {
+            let table = gift_loot_table(cx.mob);
+            let request = super::EntityLootRequest::new(table, cx.me, cx.mob, None);
+            let eye_y = living::eye_y(cx.me, cx.mob);
+            cx.ctx.emit(
+                Command::VillagerGift {
+                    request,
+                    position: cx.me.position,
+                    eye_y,
+                    target: player.position,
+                },
+                cx.me,
+            );
+            state.gift_given_during_this_run = true;
+        }
+    } else {
+        cx.memories.set(
+            WalkTarget,
+            MemoryValue::Walk(WalkTarget {
+                target: PositionTracker::Entity {
+                    uid: hero,
+                    track_eye: true,
+                    target_eye: false,
+                },
+                speed: 0.5,
+                close_enough: 5,
+            }),
+        );
+    }
+}
+
+/// `GiveGiftToHero.getLootTableToThrow`：幼年给 `baby_gift`，13 种有工作站的职业各给一张，
+/// 其余（无业、傻子）给 `unemployed_gift`。
+fn gift_loot_table(mob: &super::Mob) -> &'static str {
+    if mob.is_baby() {
+        return "minecraft:gameplay/hero_of_the_village/baby_gift";
+    }
+    let name = facts::profession(mob.villager.profession).map_or("", |entry| entry.name);
+    match name {
+        "minecraft:armorer" => "minecraft:gameplay/hero_of_the_village/armorer_gift",
+        "minecraft:butcher" => "minecraft:gameplay/hero_of_the_village/butcher_gift",
+        "minecraft:cartographer" => "minecraft:gameplay/hero_of_the_village/cartographer_gift",
+        "minecraft:cleric" => "minecraft:gameplay/hero_of_the_village/cleric_gift",
+        "minecraft:farmer" => "minecraft:gameplay/hero_of_the_village/farmer_gift",
+        "minecraft:fisherman" => "minecraft:gameplay/hero_of_the_village/fisherman_gift",
+        "minecraft:fletcher" => "minecraft:gameplay/hero_of_the_village/fletcher_gift",
+        "minecraft:leatherworker" => "minecraft:gameplay/hero_of_the_village/leatherworker_gift",
+        "minecraft:librarian" => "minecraft:gameplay/hero_of_the_village/librarian_gift",
+        "minecraft:mason" => "minecraft:gameplay/hero_of_the_village/mason_gift",
+        "minecraft:shepherd" => "minecraft:gameplay/hero_of_the_village/shepherd_gift",
+        "minecraft:toolsmith" => "minecraft:gameplay/hero_of_the_village/toolsmith_gift",
+        "minecraft:weaponsmith" => "minecraft:gameplay/hero_of_the_village/weaponsmith_gift",
+        _ => "minecraft:gameplay/hero_of_the_village/unemployed_gift",
+    }
+}
+
 fn interact_with(kind: MobType, speed: f32) -> Kind {
     Kind::Villager(Behavior::InteractWith {
         kind,
@@ -3058,6 +4069,18 @@ fn interact_with(kind: MobType, speed: f32) -> Kind {
 
 fn stub(which: Stub) -> Kind {
     Kind::Villager(Behavior::Unavailable(which))
+}
+
+fn show_trades() -> Kind {
+    Kind::Villager(Behavior::ShowTradesToPlayer(Box::default()))
+}
+
+fn give_gift() -> Kind {
+    Kind::Villager(Behavior::GiveGiftToHero(Box::default()))
+}
+
+fn trade_with_villager() -> Kind {
+    Kind::Villager(Behavior::TradeWithVillager(Box::default()))
 }
 
 fn look_target(filter: LookFilter, max_dist: f32) -> Kind {
@@ -3125,7 +4148,10 @@ fn core_package(speed: f32) -> ActivityData {
         Activity::Core,
         vec![
             (0, Kind::Swim { chance: 0.8 }),
-            (0, stub(Stub::InteractWithDoor)),
+            (
+                0,
+                Kind::Villager(Behavior::InteractWithDoor(Box::default())),
+            ),
             (0, Kind::LookAtTargetSink { min: 45, max: 90 }),
             (0, Kind::Villager(Behavior::PanicTrigger)),
             (0, Kind::Villager(Behavior::WakeUp)),
@@ -3235,8 +4261,8 @@ fn work_package(is_farmer: bool, speed: f32) -> ActivityData {
                     ],
                 ))),
             ),
-            (10, stub(Stub::ShowTradesToPlayer)),
-            (10, stub(Stub::SetLookAndInteractPlayer)),
+            (10, show_trades()),
+            (10, Kind::Villager(Behavior::SetLookAndInteractPlayer)),
             (
                 2,
                 Kind::Villager(Behavior::WalkTargetFromBlockMemory {
@@ -3247,7 +4273,7 @@ fn work_package(is_farmer: bool, speed: f32) -> ActivityData {
                     too_long_unreachable: 1200,
                 }),
             ),
-            (3, stub(Stub::GiveGiftToHero)),
+            (3, give_gift()),
             (99, Kind::Villager(Behavior::UpdateActivityFromSchedule)),
         ],
     )
@@ -3365,8 +4391,8 @@ fn meet_package(speed: f32) -> ActivityData {
                     order: [0, 1],
                 }))),
             ),
-            (10, stub(Stub::ShowTradesToPlayer)),
-            (10, stub(Stub::SetLookAndInteractPlayer)),
+            (10, show_trades()),
+            (10, Kind::Villager(Behavior::SetLookAndInteractPlayer)),
             (
                 2,
                 Kind::Villager(Behavior::WalkTargetFromBlockMemory {
@@ -3377,7 +4403,7 @@ fn meet_package(speed: f32) -> ActivityData {
                     too_long_unreachable: 200,
                 }),
             ),
-            (3, stub(Stub::GiveGiftToHero)),
+            (3, give_gift()),
             (
                 3,
                 Kind::Villager(Behavior::ValidateNearbyPoi(ValidatePoiSlot::MeetingPoint)),
@@ -3387,7 +4413,7 @@ fn meet_package(speed: f32) -> ActivityData {
                 Kind::Gate(Box::new(Gate::ordered_run_one(
                     Vec::new(),
                     vec![InteractionTarget],
-                    vec![(stub(Stub::TradeWithVillager), 1)],
+                    vec![(trade_with_villager(), 1)],
                 ))),
             ),
             full_look_behavior(),
@@ -3407,7 +4433,7 @@ fn idle_package(speed: f32) -> ActivityData {
                     Vec::new(),
                     vec![
                         (interact_with(MobType::Villager, speed), 2),
-                        (stub(Stub::InteractWithBreedVillager), 1),
+                        (Kind::Villager(Behavior::InteractWithBreed { speed }), 1),
                         (interact_with(MobType::Cat, speed), 1),
                         (
                             Kind::Villager(Behavior::VillageBoundRandomStroll {
@@ -3429,15 +4455,15 @@ fn idle_package(speed: f32) -> ActivityData {
                     ],
                 ))),
             ),
-            (3, stub(Stub::GiveGiftToHero)),
-            (3, stub(Stub::SetLookAndInteractPlayer)),
-            (3, stub(Stub::ShowTradesToPlayer)),
+            (3, give_gift()),
+            (3, Kind::Villager(Behavior::SetLookAndInteractPlayer)),
+            (3, show_trades()),
             (
                 3,
                 Kind::Gate(Box::new(Gate::ordered_run_one(
                     Vec::new(),
                     vec![InteractionTarget],
-                    vec![(stub(Stub::TradeWithVillager), 1)],
+                    vec![(trade_with_villager(), 1)],
                 ))),
             ),
             (
@@ -3445,7 +4471,7 @@ fn idle_package(speed: f32) -> ActivityData {
                 Kind::Gate(Box::new(Gate::ordered_run_one(
                     Vec::new(),
                     vec![BreedTarget],
-                    vec![(stub(Stub::VillagerMakeLove), 1)],
+                    vec![(Kind::Villager(Behavior::MakeLove { birth_timestamp: 0 }), 1)],
                 ))),
             ),
             full_look_behavior(),
@@ -3829,12 +4855,26 @@ pub(super) fn custom_server_ai_step(
         }
     }
 
-    // `Villager.customServerAiStep` 末尾：上一笔交易玩家用于声望事件（期 6 接，这里只清），
-    // 交易表为空却仍在交易时按官方 `stopTrading()`。
-    // End of `Villager.customServerAiStep`: the last traded player feeds the reputation
-    // event (phase 6; cleared here), and an empty offer list while trading triggers the
-    // official `stopTrading()`.
-    mob.villager.last_traded_player = None;
+    // `Villager.customServerAiStep`：上一笔交易的玩家记一条 `TRADE` 声望、冒开心粒子
+    // （实体事件 14）再清掉；交易表为空却仍在交易时按官方 `stopTrading()`。
+    // `Villager.customServerAiStep`: the last traded player gets a `TRADE` reputation event
+    // and happy particles (entity event 14), then is cleared; an empty offer list while
+    // trading triggers the official `stopTrading()`.
+    if let Some(player) = mob.villager.last_traded_player.take() {
+        if let Some(uuid) = ctx
+            .blocks()
+            .player_by_uid(player)
+            .and_then(|view| view.uuid)
+        {
+            villager::on_reputation_event_from(
+                mob,
+                ctx.blocks(),
+                villager::ReputationEvent::Trade,
+                uuid,
+            );
+        }
+        mob.events.push(MobEvent::EntityEvent { event: 14 });
+    }
     let offers_empty = mob
         .villager
         .offers

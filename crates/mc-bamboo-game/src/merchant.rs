@@ -345,7 +345,11 @@ fn open_screen(
     // 流浪商人没有声望，`updateSpecialPrices` 是村民的覆写。
     // Wandering traders have no reputation; `updateSpecialPrices` is a villager override.
     if !trader {
-        villager.update_special_prices(hero_amplifier);
+        let reputation = region
+            .players
+            .get(&player)
+            .map_or(0, |p| villager.reputation(p.uuid.as_bytes()));
+        villager.update_special_prices(reputation, hero_amplifier);
     }
     villager.set_trading_player(Some(player.0));
     let offers = villager.offers.clone().unwrap_or_default();
@@ -941,6 +945,22 @@ pub(crate) fn still_valid(region: &Region, player: PlayerId, menu: &Menu) -> boo
         public.position.z - eye.z,
     );
     delta.length_sqr() < reach * reach
+}
+
+/// `Villager.updateSpecialPrices` 交易中改价之后：这名玩家开着的若是这只村民的交易界面，
+/// 先 `MerchantMenu.updateSellItem` 再 `sendMerchantOffers`。
+///
+/// After `Villager.updateSpecialPrices` repriced mid-trade: if this player's open screen
+/// trades with this villager, `MerchantMenu.updateSellItem` then `sendMerchantOffers`.
+pub(crate) fn refresh_trading_screen(region: &mut Region, player: PlayerId, villager_id: i32) {
+    let Some(mut menu) = region.menus.remove(&player) else {
+        return;
+    };
+    if menu.target.villager() == Some(villager_id) {
+        slots_changed(region, player, &mut menu);
+        send_offers(region, player, &menu);
+    }
+    region.menus.insert(player, menu);
 }
 
 /// `ClientboundMerchantOffersPacket` 在升级和补货后重发。

@@ -174,7 +174,12 @@ pub(super) fn target_goals() -> GoalSelector {
         goal,
     };
     GoalSelector::from_goals(vec![
-        wrap(1, Goal::DefendVillageTarget),
+        wrap(
+            1,
+            Goal::DefendVillageTarget {
+                potential_target: None,
+            },
+        ),
         wrap(
             2,
             Goal::HurtByTarget {

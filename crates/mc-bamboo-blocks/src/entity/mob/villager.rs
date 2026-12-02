@@ -20,8 +20,7 @@ use mc_bamboo_protocol::{
 };
 
 use super::{
-    brain::{Brain, memory::MemoryType},
-    navigation::Navigation,
+    brain::memory::MemoryType,
     spawn::{self, SpawnReason},
 };
 use crate::{
@@ -271,6 +270,392 @@ pub const fn villager_food_nutrition(item: i32) -> i32 {
     }
 }
 
+/// `updateSpecialPrices(tradingPlayer)` 的输入：交易玩家在这只村民眼里的声望和
+/// `HERO_OF_THE_VILLAGE` 等级。
+///
+/// The inputs of `updateSpecialPrices(tradingPlayer)`: the trading player's reputation
+/// with this villager and the `HERO_OF_THE_VILLAGE` amplifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TradingPrice {
+    pub reputation: i32,
+    pub hero_amplifier: Option<i32>,
+}
+
+/// 正在交易的玩家的定价输入；没在交易或玩家不在视图里是 `None`。
+///
+/// The trading player's pricing input; `None` when not trading or the player is not visible.
+pub fn trading_price(
+    villager: &Villager,
+    blocks: &dyn crate::entity::ctx::BlockView,
+) -> Option<TradingPrice> {
+    let uid = villager.trading_player?;
+    let view = blocks.player_by_uid(uid)?;
+    Some(TradingPrice {
+        reputation: view.uuid.map_or(0, |uuid| villager.reputation(&uuid)),
+        hero_amplifier: view.effects.hero_of_the_village,
+    })
+}
+
+/// `Villager.updateSpecialPrices(tradingPlayer)` 整条：重算价格，交易表非空时让游戏层
+/// 给交易界面 `updateSellItem` 并重发交易表。没在交易就什么都不做。
+///
+/// The whole `Villager.updateSpecialPrices(tradingPlayer)`: reprice, and with a non-empty
+/// offer list ask the game layer to `updateSellItem` and resend the offers. A no-op while
+/// not trading.
+pub fn update_special_prices_for_trading(
+    mob: &mut super::Mob,
+    blocks: &dyn crate::entity::ctx::BlockView,
+) {
+    let Some(price) = trading_price(&mob.villager, blocks) else {
+        return;
+    };
+    mob.villager
+        .update_special_prices(price.reputation, price.hero_amplifier);
+    notify_offers_changed(mob);
+}
+
+/// 交易中且交易表非空时，发一条「交易表变了」的生物事件给游戏层。
+///
+/// While trading with a non-empty offer list, emit a mob event telling the game layer the
+/// offers changed.
+pub fn notify_offers_changed(mob: &mut super::Mob) {
+    if let Some(player) = mob.villager.trading_player
+        && mob
+            .villager
+            .offers
+            .as_ref()
+            .is_some_and(|offers| !offers.is_empty())
+    {
+        mob.events
+            .push(super::MobEvent::MerchantOffersChanged { player });
+    }
+}
+
+/// `Villager.onReputationEventFrom(type, source)`：记八卦，来源就是交易玩家时重算价格。
+///
+/// `Villager.onReputationEventFrom(type, source)`: record the gossip and reprice when the
+/// source is the trading player.
+pub fn on_reputation_event_from(
+    mob: &mut super::Mob,
+    blocks: &dyn crate::entity::ctx::BlockView,
+    event: ReputationEvent,
+    source: [u8; 16],
+) {
+    mob.villager.on_reputation_event(event, source);
+    let trading_is_source = mob
+        .villager
+        .trading_player
+        .and_then(|uid| blocks.player_by_uid(uid))
+        .is_some_and(|view| view.uuid == Some(source));
+    if trading_is_source {
+        update_special_prices_for_trading(mob, blocks);
+    }
+}
+
+/// `Villager.tellWitnessesThatIWasMurdered(killer)`：自己看得见的村民都记一条
+/// `VILLAGER_KILLED`。别的村民由命令落地时改。
+///
+/// `Villager.tellWitnessesThatIWasMurdered(killer)`: every villager this one can see records
+/// `VILLAGER_KILLED`; the others are changed when the commands land.
+pub(crate) fn tell_witnesses_murdered(
+    me: &mut Entity,
+    mob: &mut super::Mob,
+    ctx: &mut dyn crate::entity::ctx::EntityCtx,
+    killer: [u8; 16],
+) {
+    let witnesses = super::brain::sensor::find_all_visible_in(me, mob, &*ctx, &mut |view| {
+        view.mob_type == Some(super::MobType::Villager)
+    });
+    for witness in witnesses {
+        ctx.emit(
+            crate::entity::ctx::Command::VillagerOther {
+                target: witness.uid,
+                op: OtherOp::Reputation {
+                    event: ReputationEvent::VillagerKilled,
+                    source: killer,
+                },
+            },
+            me,
+        );
+    }
+}
+
+/// `ServerLevel.onReputationEvent` 对别的村民（[`OtherOp::Reputation`] 落地）。
+///
+/// `ServerLevel.onReputationEvent` on another villager (the landing of
+/// [`OtherOp::Reputation`]).
+pub(crate) fn apply_reputation_event(
+    world: &mut World,
+    target: EntityUid,
+    event: ReputationEvent,
+    source: [u8; 16],
+) {
+    let mut trading = None;
+    world.with_entity_mut(target, &mut |entity| {
+        entity.with_mob(|_, mob| {
+            if mob.mob_type == super::MobType::Villager {
+                trading = mob.villager.trading_player;
+            }
+        });
+    });
+    let view = trading.and_then(|uid| crate::entity::ctx::BlockView::player_by_uid(&*world, uid));
+    world.with_entity_mut(target, &mut |entity| {
+        entity.with_mob(|me, mob| {
+            if mob.mob_type != super::MobType::Villager || me.removed {
+                return;
+            }
+            mob.villager.on_reputation_event(event, source);
+            if let Some(view) = view
+                && view.uuid == Some(source)
+            {
+                mob.villager.update_special_prices(
+                    view.uuid.map_or(0, |uuid| mob.villager.reputation(&uuid)),
+                    view.effects.hero_of_the_village,
+                );
+                notify_offers_changed(mob);
+            }
+        });
+    });
+}
+
+/// [`crate::entity::ctx::Command::VillagerOther`] 对目标村民做的事。
+///
+/// What [`crate::entity::ctx::Command::VillagerOther`] does to the target villager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherOp {
+    /// `level.broadcastEntityEvent(target, event)`（爱心 12 / 18、愤怒 13）。
+    EntityEvent(u8),
+    /// `target.eatAndDigestFood()`。
+    EatAndDigestFood,
+    /// `target.setAge(age)`。
+    SetAge(i32),
+    /// `target.lastGossipTime = time`。
+    SetLastGossipTime(i64),
+    /// `level.onReputationEvent(event, source, target)`。
+    Reputation {
+        event: ReputationEvent,
+        source: [u8; 16],
+    },
+    /// `GolemSensor.golemDetected(target)`：`GOLEM_DETECTED_RECENTLY = true`，599 刻。
+    GolemDetected,
+}
+
+/// `GolemSensor.MEMORY_TIME_TO_LIVE`。
+pub const GOLEM_DETECTED_TTL: i64 = 599;
+
+/// 落地 [`crate::entity::ctx::Command::VillagerOther`]。
+///
+/// Applies [`crate::entity::ctx::Command::VillagerOther`].
+pub(crate) fn apply_other(world: &mut World, target: EntityUid, op: OtherOp) {
+    if let OtherOp::Reputation { event, source } = op {
+        apply_reputation_event(world, target, event, source);
+        return;
+    }
+    world.with_entity_mut(target, &mut |entity| {
+        entity.with_mob(|me, mob| {
+            if mob.mob_type != super::MobType::Villager {
+                return;
+            }
+            match op {
+                OtherOp::EntityEvent(event) => {
+                    mob.events.push(super::MobEvent::EntityEvent { event });
+                }
+                OtherOp::EatAndDigestFood => mob.villager.eat_and_digest_food(),
+                OtherOp::SetAge(age) => super::living::set_age(me, mob, age),
+                OtherOp::SetLastGossipTime(time) => mob.villager.last_gossip_time = time,
+                OtherOp::GolemDetected => {
+                    if let Some(brain) = mob.brain.as_mut() {
+                        brain.memories.set_with_ttl(
+                            MemoryType::GolemDetectedRecently,
+                            super::brain::memory::MemoryValue::Bool(true),
+                            GOLEM_DETECTED_TTL,
+                        );
+                    }
+                }
+                OtherOp::Reputation { .. } => {}
+            }
+        });
+    });
+}
+
+/// 幼崽的品种从哪里来（`Villager.getBreedOffspring` 的三支）。
+///
+/// Where the child's type comes from (the three branches of `Villager.getBreedOffspring`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffspringType {
+    /// `< 0.5`：发起者脚下群系的 `VillagerType.byBiome`。
+    Biome(BlockPos),
+    /// `< 0.75` 是发起者自己的品种，否则是伴侣的。
+    Fixed(i32),
+}
+
+/// [`crate::entity::ctx::Command::VillagerBirth`] 的内容。
+///
+/// The payload of [`crate::entity::ctx::Command::VillagerBirth`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Birth {
+    pub partner: EntityUid,
+    pub kind: OffspringType,
+    /// 幼崽 `snapTo` 到发起者的位置，朝向 0。
+    pub position: mc_bamboo_core::Vec3,
+    /// `giveBedToChild`：抢到的床，写进幼崽的 `HOME`。
+    pub bed: BlockPos,
+}
+
+/// 落地 [`crate::entity::ctx::Command::VillagerBirth`]：伴侣 `setAge(6000)`；
+/// `new Villager` 定品种、职业 none、finalized；`setAge(-24000)`（跨过年龄边界重建大脑）；
+/// `snapTo`；加进世界；幼崽实体事件 12；`HOME` 设成那张床。
+///
+/// Applies [`crate::entity::ctx::Command::VillagerBirth`]: the partner `setAge(6000)`;
+/// `new Villager` with the type, profession none and finalized; `setAge(-24000)` (crossing
+/// the age boundary rebuilds the brain); `snapTo`; added to the world; child entity event
+/// 12; `HOME` set to the claimed bed.
+pub(crate) fn apply_birth(world: &mut World, birth: Birth) {
+    world.with_entity_mut(birth.partner, &mut |entity| {
+        entity.with_mob(|me, mob| super::living::set_age(me, mob, 6000));
+    });
+    let kind = match birth.kind {
+        OffspringType::Biome(pos) => facts::type_for_biome(world.biome_id(pos)),
+        OffspringType::Fixed(kind) => kind,
+    };
+    let mut child = world.prepare_entity(Entity::by_mob_type(
+        super::MobType::Villager,
+        mc_bamboo_core::Vec3::default(),
+    ));
+    let game_time = world.game_time();
+    let dimension = crate::entity::ctx::BlockView::dimension(&*world).key;
+    child.with_mob(|me, mob| {
+        mob.villager.kind = kind;
+        mob.villager
+            .set_profession(facts::profession_id(facts::NONE_PROFESSION).unwrap_or(0));
+        mob.villager.finalized = true;
+        super::living::set_age(me, mob, -24_000);
+        super::villager_ai::refresh_brain_offline(me, mob);
+    });
+    spawn::snap_to(&mut child, birth.position, 0.0, 0.0);
+    child.with_mob(|_, mob| {
+        super::villager_ai::register_brain_goals(mob, &*world, game_time);
+        mob.events.push(super::MobEvent::EntityEvent { event: 12 });
+        if let Some(brain) = mob.brain.as_mut() {
+            brain.memories.set(
+                MemoryType::Home,
+                super::brain::memory::MemoryValue::GlobalPos(GlobalPos {
+                    dimension: dimension.to_owned(),
+                    pos: birth.bed,
+                }),
+            );
+        }
+    });
+    world.add_prepared_entity(child);
+}
+
+/// [`crate::entity::ctx::Command::SpawnSummonedGolem`] 的内容：落点和 tick 里已经取好的
+/// `snapTo` 朝向、`Mob.finalizeSpawn` 的跟随距离加成和左撇子。
+///
+/// The payload of [`crate::entity::ctx::Command::SpawnSummonedGolem`]: the spot plus the
+/// `snapTo` yaw, the `Mob.finalizeSpawn` follow-range bonus and left-handedness already
+/// drawn in the tick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SummonedGolem {
+    pub position: mc_bamboo_core::Vec3,
+    pub yaw: f32,
+    pub follow_range_bonus: f64,
+    pub left_handed: bool,
+}
+
+/// 落地 [`crate::entity::ctx::Command::SpawnSummonedGolem`]：`EntityType.create` 的构造、
+/// `snapTo`、头身朝向、`finalizeSpawn` 的两项结果，`addFreshEntityWithPassengers`。铁傀儡
+/// 没有环境音，`playAmbientSound` 什么都不做。
+///
+/// Applies [`crate::entity::ctx::Command::SpawnSummonedGolem`]: the `EntityType.create`
+/// construction, `snapTo`, head and body yaw, the two `finalizeSpawn` results and
+/// `addFreshEntityWithPassengers`. Iron golems have no ambient sound, so
+/// `playAmbientSound` does nothing.
+pub(crate) fn apply_summoned_golem(world: &mut World, golem: SummonedGolem) {
+    let mut entity = world.prepare_entity(Entity::by_mob_type(
+        super::MobType::IronGolem,
+        mc_bamboo_core::Vec3::default(),
+    ));
+    spawn::snap_to(&mut entity, golem.position, golem.yaw, 0.0);
+    entity.with_mob(|me, mob| {
+        mob.y_head_rot = me.y_rot;
+        mob.y_body_rot = me.y_rot;
+        spawn::apply_follow_range_bonus(mob, golem.follow_range_bonus);
+        mob.left_handed = golem.left_handed;
+    });
+    world.add_prepared_entity(entity);
+}
+
+/// 落地 [`crate::entity::ctx::Command::VillagerGift`]：抽礼物表，从眼睛下方 0.3 格逐件朝
+/// 英雄扔出（`BehaviorUtils.throwItem`，速度是单位向量乘 0.3）。
+///
+/// Applies [`crate::entity::ctx::Command::VillagerGift`]: roll the gift table and throw each
+/// stack from 0.3 below the eyes at the hero (`BehaviorUtils.throwItem`, unit vector times 0.3).
+pub(crate) fn apply_gift(
+    world: &mut World,
+    request: super::EntityLootRequest,
+    position: mc_bamboo_core::Vec3,
+    eye_y: f64,
+    target: mc_bamboo_core::Vec3,
+) {
+    let stacks = world.entity_loot_drops(request);
+    let origin = mc_bamboo_core::Vec3::new(position.x, eye_y - f64::from(0.3_f32), position.z);
+    let speed = f64::from(0.3_f32);
+    for stack in stacks {
+        if stack.is_empty() {
+            continue;
+        }
+        let delta = target
+            .subtract(position)
+            .normalize()
+            .multiply(speed, speed, speed);
+        world.spawn_entity(Entity::ground_item_with_delta(origin, stack, delta));
+    }
+}
+
+/// `Villager.tick` 在 `super.tick()` 之后的两步：`unhappyCounter` 大于 0 就减一，
+/// `maybeDecayGossip`（第一次只记时刻，之后每满 24000 刻 `decay` 一次）。
+///
+/// The two steps of `Villager.tick` after `super.tick()`: decrement a positive
+/// `unhappyCounter`, then `maybeDecayGossip` (the first call only records the time, then a
+/// `decay` every 24000 ticks).
+pub(crate) fn tick_end(mob: &mut super::Mob, game_time: i64) {
+    if mob.villager.unhappy > 0 {
+        mob.villager.unhappy -= 1;
+    }
+    let villager = &mut mob.villager;
+    if villager.last_gossip_decay == 0 {
+        villager.last_gossip_decay = game_time;
+        return;
+    }
+    if game_time < villager.last_gossip_decay + 24_000 {
+        return;
+    }
+    if villager
+        .gossips
+        .as_deref()
+        .is_some_and(|gossips| !gossips.is_empty())
+    {
+        villager.gossips_mut().decay();
+    }
+    villager.last_gossip_decay = game_time;
+}
+
+/// `Villager.BREEDING_FOOD_THRESHOLD`。
+pub const BREEDING_FOOD_THRESHOLD: i32 = 12;
+
+/// `ReputationEventType` 里村民会响应的四种（第五种 `GOLEM_KILLED` 没有地方发出）。
+///
+/// The four `ReputationEventType`s a villager reacts to (the fifth, `GOLEM_KILLED`, is
+/// never fired).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReputationEvent {
+    ZombieVillagerCured,
+    Trade,
+    VillagerHurt,
+    VillagerKilled,
+}
+
 /// 村民自己的状态。默认 `(plains, none, 1)`，`VillagerDataFinalized` 缺省假。
 ///
 /// The villager's own state; defaults to `(plains, none, 1)` and unfinalized.
@@ -295,8 +680,19 @@ pub struct Villager {
     pub last_restock_check_day: i64,
     pub last_gossip_decay: i64,
     pub restocks_today: i32,
-    /// `Gossips` 原文。期 2 不解析，读进来原样写回。
-    pub gossips: Option<Tag>,
+    /// `Villager.gossips`（`GossipContainer`）。`None` 和空容器等价；僵尸村民用 `None`
+    /// 表示官方的 `null`（存档不写 `Gossips`）。装在 `Arc` 里，公开快照和别的村民读它不用复制，
+    /// 改的时候 `Arc::make_mut`。
+    ///
+    /// `Villager.gossips` (`GossipContainer`). `None` equals an empty container; zombie
+    /// villagers use `None` for vanilla's `null` (no `Gossips` key saved). Held in an `Arc` so
+    /// the public snapshot and other villagers read it without copying; writes go through
+    /// `Arc::make_mut`.
+    pub gossips: Option<std::sync::Arc<super::gossip::Gossips>>,
+    /// `Villager.lastGossipTime`：上一次八卦的刻，不存档。
+    ///
+    /// `Villager.lastGossipTime`: the tick of the last gossip, not saved.
+    pub last_gossip_time: i64,
     /// `AbstractVillager.offers`：`None` 表示还没生成（官方 `offers == null`）。
     pub offers: Option<Vec<MerchantOffer>>,
     /// `AbstractVillager.inventory`：8 格物品栏。
@@ -343,6 +739,7 @@ impl Default for Villager {
             last_gossip_decay: 0,
             restocks_today: 0,
             gossips: None,
+            last_gossip_time: 0,
             offers: None,
             inventory: VillagerInventory::default(),
             sleeping: false,
@@ -354,21 +751,14 @@ impl Default for Villager {
     }
 }
 
-/// 村民的紧凑公开状态，放进 [`crate::entity::KindPublic`] 里：第 4–6 期别的村民
-/// （繁殖、职业分配、铁傀儡生成）和并行驱动的只读视图只读这一份，不用翻整张
+/// 村民的紧凑公开状态，放进 [`crate::entity::KindPublic`] 里：别的村民（繁殖、职业分配、
+/// 八卦、铁傀儡生成、开门让路）、铁傀儡（声望敌对）和并行驱动的只读视图只读这一份，不用翻整张
 /// `MobPublic`，也不会把十几个村民字段摊进每种生物的公开快照。
 ///
-/// 期 2 只有骨架：现在只填已经拿得到的职业和经验。其余字段是第 3 期接入大脑 / POI /
-/// 睡觉 / 繁殖逻辑后再填的占位，缺省值表示「还没有」。
-///
-/// Compact public villager state, carried in [`crate::entity::KindPublic`]: phases 4–6
-/// cross-villager reads (breeding, profession assignment, golem spawning) and the
-/// parallel driver's read-only view read just this, without scanning the whole
-/// `MobPublic` or scattering a dozen villager fields onto every mob's public snapshot.
-///
-/// Phase 2 is a skeleton: only the already-available profession and experience are
-/// filled. The rest are placeholders for the phase-3 brain / POI / sleep / breeding
-/// wiring; their default means "not present yet".
+/// Compact public villager state, carried in [`crate::entity::KindPublic`]: other villagers
+/// (breeding, profession assignment, gossip, golem spawning, holding doors), iron golems
+/// (reputation hostility) and the parallel driver's read-only view read just this, without
+/// scanning the whole `MobPublic` or scattering villager fields onto every mob's snapshot.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct VillagerPublic {
     /// `VillagerData.profession` 的注册表 ID。
@@ -379,79 +769,70 @@ pub struct VillagerPublic {
     ///
     /// `Villager.getVillagerXp()`: trading experience.
     pub experience: i32,
-    /// `MemoryModuleType.JOB_SITE`（`GlobalPos`）。还没有村民大脑，恒 `None`。
+    /// `MemoryModuleType.JOB_SITE`（`GlobalPos`）。
     ///
-    /// `MemoryModuleType.JOB_SITE` (`GlobalPos`); `None` until villagers have a brain.
+    /// `MemoryModuleType.JOB_SITE` (`GlobalPos`).
     pub job_site: Option<GlobalPos>,
-    /// `MemoryModuleType.POTENTIAL_JOB_SITE`（`GlobalPos`），恒 `None`。
+    /// `MemoryModuleType.POTENTIAL_JOB_SITE`（`GlobalPos`）。
     ///
-    /// `MemoryModuleType.POTENTIAL_JOB_SITE` (`GlobalPos`); always `None` for now.
+    /// `MemoryModuleType.POTENTIAL_JOB_SITE` (`GlobalPos`).
     pub potential_job_site: Option<GlobalPos>,
-    /// 当前路径（`MemoryModuleType.PATH`）的首 / 尾节点，恒 `None`。
+    /// 当前路径（导航）的首 / 尾节点。
     ///
-    /// The first / last node of the current path; always `None` for now.
+    /// The first / last node of the current navigation path.
     pub path_front: Option<BlockPos>,
     pub path_back: Option<BlockPos>,
-    /// `LivingEntity.isSleeping()`，恒假。
+    /// `InteractWithDoor.isMobComingThroughDoor` 要的：有 `PATH` 记忆、路径没走完时的
+    /// `(getPreviousNode, getNextNode)`。
     ///
-    /// `LivingEntity.isSleeping()`; always false for now.
+    /// What `InteractWithDoor.isMobComingThroughDoor` reads: `(getPreviousNode,
+    /// getNextNode)` while a `PATH` memory exists and the path is not done.
+    pub door_path: Option<(BlockPos, BlockPos)>,
+    /// `LivingEntity.isSleeping()`。
+    ///
+    /// `LivingEntity.isSleeping()`.
     pub sleeping: bool,
-    /// `MemoryModuleType.LAST_SLEPT`（绝对刻号），恒 `None`。
+    /// `MemoryModuleType.LAST_SLEPT`（绝对刻号）。
     ///
-    /// `MemoryModuleType.LAST_SLEPT` (absolute game time); always `None` for now.
+    /// `MemoryModuleType.LAST_SLEPT` (absolute game time).
     pub last_slept: Option<i64>,
-    /// `Villager.canBreed()` 的可繁殖位，恒假。
+    /// `MemoryModuleType.GOLEM_DETECTED_RECENTLY` 有值。
     ///
-    /// The `Villager.canBreed()` breedable bit; always false for now.
+    /// `MemoryModuleType.GOLEM_DETECTED_RECENTLY` holds a value.
+    pub golem_detected_recently: bool,
+    /// `Villager.canBreed()`。
+    ///
+    /// `Villager.canBreed()`.
     pub breedable: bool,
+    /// `Villager.wantsMoreFood()`。
+    ///
+    /// `Villager.wantsMoreFood()`.
+    pub wants_more_food: bool,
+    /// `Villager.lastGossipTime`。
+    ///
+    /// `Villager.lastGossipTime`.
+    pub last_gossip_time: i64,
+    /// `Villager.gossips`，和村民本体共用同一个 `Arc`。
+    ///
+    /// `Villager.gossips`, sharing the villager's own `Arc`.
+    pub gossips: Option<std::sync::Arc<super::gossip::Gossips>>,
 }
 
 impl VillagerPublic {
-    /// 从当前村民状态、大脑与导航拍一份公开快照。
+    /// 从村民拍一份公开快照。
     ///
-    /// Snapshots the public villager state from the villager, brain, and navigation.
-    pub fn of(villager: &Villager, brain: Option<&Brain>, navigation: &Navigation) -> Self {
-        let (job_site, potential_job_site, last_slept) = match brain {
-            Some(brain) => (
-                brain.memories.global_pos(MemoryType::JobSite).cloned(),
-                brain
-                    .memories
-                    .global_pos(MemoryType::PotentialJobSite)
-                    .cloned(),
-                brain.memories.long(MemoryType::LastSlept),
-            ),
-            None => (None, None, None),
-        };
-        let (path_front, path_back) = match navigation.path.as_ref() {
-            Some(path) if !path.nodes.is_empty() => (
-                Some(path.nodes[0].pos()),
-                path.end_node().map(|node| node.pos()),
-            ),
-            _ => (None, None),
-        };
-        Self {
-            profession: villager.profession,
-            experience: villager.xp,
-            job_site,
-            potential_job_site,
-            path_front,
-            path_back,
-            sleeping: villager.sleeping,
-            last_slept,
-            breedable: false,
-        }
+    /// Snapshots the public villager state from the villager mob.
+    pub fn of(mob: &super::Mob) -> Self {
+        let mut out = Self::default();
+        out.refresh_from(mob);
+        out
     }
 
     /// 就地刷新村民公开快照，复用 `GlobalPos` 里的维度名缓冲。
     ///
     /// Refresh the public villager snapshot in place, reusing the dimension string
     /// buffers inside `GlobalPos`.
-    pub(crate) fn refresh_from(
-        &mut self,
-        villager: &Villager,
-        brain: Option<&Brain>,
-        navigation: &Navigation,
-    ) {
+    pub(crate) fn refresh_from(&mut self, mob: &super::Mob) {
         fn refresh_global_pos(dst: &mut Option<GlobalPos>, src: Option<&GlobalPos>) {
             match (dst, src) {
                 (Some(d), Some(s)) => {
@@ -462,6 +843,10 @@ impl VillagerPublic {
                 (dst, None) => *dst = None,
             }
         }
+        let villager = &mob.villager;
+        let brain = mob.brain.as_deref();
+        let navigation = &mob.navigation;
+        let mut has_path_memory = false;
         match brain {
             Some(brain) => {
                 refresh_global_pos(
@@ -473,28 +858,75 @@ impl VillagerPublic {
                     brain.memories.global_pos(MemoryType::PotentialJobSite),
                 );
                 self.last_slept = brain.memories.long(MemoryType::LastSlept);
+                self.golem_detected_recently =
+                    brain.memories.has(MemoryType::GolemDetectedRecently);
+                has_path_memory = brain.memories.has(MemoryType::Path);
             }
             None => {
                 self.job_site = None;
                 self.potential_job_site = None;
                 self.last_slept = None;
+                self.golem_detected_recently = false;
             }
         }
-        let (path_front, path_back) = match navigation.path.as_ref() {
-            Some(path) if !path.nodes.is_empty() => (
-                Some(path.nodes[0].pos()),
-                path.end_node().map(|node| node.pos()),
-            ),
-            _ => (None, None),
+        let (path_front, path_back, door_path) = match navigation.path.as_ref() {
+            Some(path) if !path.nodes.is_empty() => {
+                let door =
+                    (has_path_memory && !path.is_done() && path.next_node_index > 0).then(|| {
+                        (
+                            path.nodes[path.next_node_index - 1].pos(),
+                            path.next_node_pos(),
+                        )
+                    });
+                (
+                    Some(path.nodes[0].pos()),
+                    path.end_node().map(|node| node.pos()),
+                    door,
+                )
+            }
+            _ => (None, None, None),
         };
         self.profession = villager.profession;
         self.experience = villager.xp;
         self.path_front = path_front;
         self.path_back = path_back;
+        self.door_path = door_path;
         self.sleeping = villager.sleeping;
-        self.breedable = false;
+        self.breedable = villager.can_breed(mob.age);
+        self.wants_more_food = villager.wants_more_food();
+        self.last_gossip_time = villager.last_gossip_time;
+        let same = match (&self.gossips, &villager.gossips) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.gossips.clone_from(&villager.gossips);
+        }
+    }
+
+    /// `Villager.wantsToSpawnGolem(time)`：24000 刻内睡过觉、最近没看到铁傀儡。
+    ///
+    /// `Villager.wantsToSpawnGolem(time)`: slept within 24000 ticks and no golem seen
+    /// recently.
+    pub fn wants_to_spawn_golem(&self, time: i64) -> bool {
+        self.last_slept
+            .is_some_and(|slept| time - slept < GOLEM_SLEEP_WINDOW)
+            && !self.golem_detected_recently
+    }
+
+    /// 某个 UUID 在这只村民眼里的声望。
+    ///
+    /// Reputation of a UUID as this villager sees it.
+    pub fn reputation(&self, uuid: &[u8; 16]) -> i32 {
+        self.gossips
+            .as_deref()
+            .map_or(0, |gossips| gossips.reputation(uuid))
     }
 }
+
+/// `Villager.TIME_SINCE_SLEEPING_FOR_GOLEM_SPAWNING`。
+pub const GOLEM_SLEEP_WINDOW: i64 = 24_000;
 
 impl Villager {
     /// `VillagerData.withProfession` / `Villager.setVillagerData`：
@@ -581,34 +1013,40 @@ impl Villager {
 
     /// `Villager.shouldRestock(ServerLevel)`：跨天或长时间没补货时重置当天计数，
     /// 再返回「今天还能补且需要补」。`day` 是 OVERWORLD_DAY 的天数（`clockTicks / 24000`）。
+    /// `trading` 是交易玩家的定价输入（`catchUpDemand` 末尾的 `updateSpecialPrices`）。
     ///
     /// `Villager.shouldRestock(ServerLevel)`: on a new day or after a long overdue gap,
     /// reset the daily counter first, then report whether a restock is allowed and needed.
-    /// `day` is the OVERWORLD_DAY day number (`clockTicks / 24000`).
-    pub fn should_restock(&mut self, game_time: i64, day: i64) -> bool {
+    /// `day` is the OVERWORLD_DAY day number (`clockTicks / 24000`). `trading` is the
+    /// trading player's pricing input (the `updateSpecialPrices` closing `catchUpDemand`).
+    pub fn should_restock(
+        &mut self,
+        game_time: i64,
+        day: i64,
+        trading: Option<TradingPrice>,
+    ) -> bool {
         let long_overdue = game_time > self.last_restock + 12_000;
         let new_day = self.last_restock_check_day > 0 && day > self.last_restock_check_day;
         self.last_restock_check_day = day;
         if long_overdue || new_day {
             self.last_restock = game_time;
-            self.reset_number_of_restocks();
+            self.reset_number_of_restocks(trading);
         }
         allowed_to_restock(self, game_time) && needs_to_restock(self)
     }
 
-    /// `Villager.restock()`：先按使用次数给每笔交易折算需求，再清零使用次数。
-    /// 有交易玩家时按官方重算特殊价格（声望期 6，等价 `resetSpecialPrices`）。
+    /// `Villager.restock()`：先按使用次数给每笔交易折算需求，再清零使用次数；
+    /// 有交易玩家时按官方 `updateSpecialPrices`。
     ///
-    /// `Villager.restock()`: fold each offer's uses into demand, then clear the uses.
-    /// With a trading player it recomputes special prices (gossip is phase 6, so this is
-    /// equivalent to `resetSpecialPrices`).
-    pub fn restock(&mut self, game_time: i64) {
+    /// `Villager.restock()`: fold each offer's uses into demand, then clear the uses;
+    /// with a trading player it runs `updateSpecialPrices`.
+    pub fn restock(&mut self, game_time: i64, trading: Option<TradingPrice>) {
         self.update_demand();
         for offer in self.offers.iter_mut().flatten() {
             offer.uses = 0;
         }
-        if self.trading_player.is_some() {
-            self.reset_special_prices();
+        if let Some(price) = trading {
+            self.update_special_prices(price.reputation, price.hero_amplifier);
         }
         self.last_restock = game_time;
         self.restocks_today += 1;
@@ -622,13 +1060,13 @@ impl Villager {
     }
 
     /// `Villager.resetNumberOfRestocks()`。
-    fn reset_number_of_restocks(&mut self) {
-        self.catch_up_demand();
+    fn reset_number_of_restocks(&mut self, trading: Option<TradingPrice>) {
+        self.catch_up_demand(trading);
         self.restocks_today = 0;
     }
 
     /// `Villager.catchUpDemand()`：把没补到的那几次的需求补上。
-    fn catch_up_demand(&mut self) {
+    fn catch_up_demand(&mut self, trading: Option<TradingPrice>) {
         let misses = (2 - self.restocks_today).max(0);
         if misses > 0 {
             for offer in self.offers.iter_mut().flatten() {
@@ -638,8 +1076,8 @@ impl Villager {
         for _ in 0..misses {
             self.update_demand();
         }
-        if self.trading_player.is_some() {
-            self.reset_special_prices();
+        if let Some(price) = trading {
+            self.update_special_prices(price.reputation, price.hero_amplifier);
         }
     }
 
@@ -652,23 +1090,106 @@ impl Villager {
         }
     }
 
-    /// `Villager.updateSpecialPrices(Player)`：声望恒 0（期 6），英雄效果按
-    /// `0.3 + 0.0625 * amplifier` 打折。
+    /// `Villager.updateSpecialPrices(Player)` 的价格部分：先清零，再按声望
+    /// `-Mth.floor((float)reputation * priceMultiplier)`，英雄效果按 float 的
+    /// `0.3f + 0.0625f * amplifier` 再 `max(1, floor(factor * baseCostA.count))` 打折。
+    /// 给交易界面重发交易表由调用方负责。
     ///
-    /// `Villager.updateSpecialPrices(Player)`: reputation is always 0 (phase 6); the hero
-    /// effect discounts by `0.3 + 0.0625 * amplifier`.
-    pub fn update_special_prices(&mut self, hero_amplifier: Option<i32>) {
+    /// The price part of `Villager.updateSpecialPrices(Player)`: reset, then subtract
+    /// `Mth.floor((float)reputation * priceMultiplier)` and, with the hero effect,
+    /// `max(1, floor(factor * baseCostA.count))` with the float factor
+    /// `0.3f + 0.0625f * amplifier`. Resending the offers is the caller's job.
+    pub fn update_special_prices(&mut self, reputation: i32, hero_amplifier: Option<i32>) {
         self.reset_special_prices();
-        let factor = hero_amplifier.map_or(0.0, |level| 0.3 + 0.0625 * f64::from(level));
-        if factor <= 0.0 {
-            return;
-        }
+        let factor =
+            hero_amplifier.map_or(0.0, |level| f64::from(0.3_f32 + 0.0625_f32 * level as f32));
         for offer in self.offers.iter_mut().flatten() {
-            let discount = (factor * f64::from(offer.base_cost_a.count))
-                .floor()
-                .max(1.0) as i32;
-            offer.special_price_diff -= discount;
+            if reputation != 0 {
+                let scaled = reputation as f32 * offer.price_multiplier;
+                offer.special_price_diff -= mc_bamboo_core::mth::floor_f32(scaled);
+            }
+            if factor > 0.0 {
+                let discount = (factor * f64::from(offer.base_cost_a.count)).floor() as i32;
+                offer.special_price_diff -= discount.max(1);
+            }
         }
+    }
+
+    /// `Villager.getPlayerReputation(player)`：所有类型都算。
+    ///
+    /// `Villager.getPlayerReputation(player)`: every type counts.
+    pub fn reputation(&self, uuid: &[u8; 16]) -> i32 {
+        self.gossips
+            .as_deref()
+            .map_or(0, |gossips| gossips.reputation(uuid))
+    }
+
+    /// 可写的八卦容器（没有就建一个空的；别人还拿着时复制一份）。
+    ///
+    /// The writable gossip container (created empty when absent; cloned while shared).
+    pub fn gossips_mut(&mut self) -> &mut super::gossip::Gossips {
+        std::sync::Arc::make_mut(self.gossips.get_or_insert_with(Default::default))
+    }
+
+    /// `Villager.onReputationEventFrom` 的八卦部分（交易玩家相同时重算价格由调用方做）。
+    ///
+    /// The gossip part of `Villager.onReputationEventFrom` (the caller reprices when the
+    /// source is the trading player).
+    pub fn on_reputation_event(&mut self, event: ReputationEvent, source: [u8; 16]) {
+        use super::gossip::GossipType;
+        let gossips = self.gossips_mut();
+        match event {
+            ReputationEvent::ZombieVillagerCured => {
+                gossips.add(source, GossipType::MajorPositive, 20);
+                gossips.add(source, GossipType::MinorPositive, 25);
+            }
+            ReputationEvent::Trade => gossips.add(source, GossipType::Trading, 2),
+            ReputationEvent::VillagerHurt => gossips.add(source, GossipType::MinorNegative, 25),
+            ReputationEvent::VillagerKilled => {
+                gossips.add(source, GossipType::MajorNegative, 25);
+            }
+        }
+    }
+
+    /// `Villager.canBreed()`：存粮够 12 点、没在睡觉、年龄正好是 0。
+    ///
+    /// `Villager.canBreed()`: 12 food points stored, not sleeping, age exactly 0.
+    pub fn can_breed(&self, age: i32) -> bool {
+        i32::from(self.food_level) + self.inventory.count_food_points() >= BREEDING_FOOD_THRESHOLD
+            && !self.sleeping
+            && age == 0
+    }
+
+    /// `Villager.eatAndDigestFood()`：饿了（`foodLevel < 12`）就从第 0 格起逐个吃
+    /// `VILLAGER_FOOD`，吃饱即停并扣掉吃掉的数量，最后 `foodLevel -= 12`。
+    ///
+    /// `Villager.eatAndDigestFood()`: while hungry (`foodLevel < 12`) eat `VILLAGER_FOOD`
+    /// from slot 0 up, stopping once full and removing what was eaten, then
+    /// `foodLevel -= 12`.
+    pub fn eat_and_digest_food(&mut self) {
+        let mut level = i32::from(self.food_level);
+        if level < BREEDING_FOOD_THRESHOLD {
+            'slots: for slot in 0..VillagerInventory::SIZE {
+                let stack = self.inventory.get(slot);
+                let nutrition = villager_food_nutrition(stack.item);
+                if stack.is_empty() || nutrition == 0 {
+                    continue;
+                }
+                let mut eaten = 0;
+                for _ in 0..stack.count {
+                    level += nutrition;
+                    eaten += 1;
+                    if level >= BREEDING_FOOD_THRESHOLD {
+                        self.inventory.shrink_slot(slot, eaten);
+                        break 'slots;
+                    }
+                }
+                self.inventory.shrink_slot(slot, eaten);
+            }
+        }
+        level -= BREEDING_FOOD_THRESHOLD;
+        // 存档是 BYTE；`foodLevel` 在官方是 int，这几步的范围都在 byte 里。
+        self.food_level = level as i8;
     }
 
     /// `VillagerData` 的完整默认值。
@@ -761,7 +1282,9 @@ impl Villager {
         put(
             out,
             "Gossips",
-            self.gossips.clone().unwrap_or(Tag::List(Vec::new())),
+            self.gossips
+                .as_deref()
+                .map_or(Tag::List(Vec::new()), super::gossip::Gossips::to_tag),
         );
         put(out, "Xp", Tag::Int(self.xp));
         put(out, "LastRestock", Tag::Long(self.last_restock));
@@ -790,7 +1313,14 @@ impl Villager {
             }
         }
         self.food_level = tag::byte_or(tag, "FoodLevel", 0);
-        self.gossips = tag::field(tag, "Gossips").cloned();
+        // `gossips.clear()` 保留哈希表长度，再 `putAll` 解出来的临时容器。
+        // `gossips.clear()` keeps the table length, then `putAll` the decoded container.
+        let decoded = tag::field(tag, "Gossips").map(super::gossip::Gossips::from_tag);
+        let gossips = self.gossips_mut();
+        gossips.clear();
+        if let Some(decoded) = decoded {
+            gossips.put_all(&decoded);
+        }
         self.xp = tag::int_or(tag, "Xp", 0);
         self.last_restock = tag::long_or(tag, "LastRestock", 0);
         self.last_gossip_decay = tag::long_or(tag, "LastGossipDecay", 0);
@@ -875,20 +1405,18 @@ pub fn notify_trade(
 }
 
 /// `Villager.increaseMerchantCareer`：`withLevel(level+1)`（职业不变，不清 offers）+
-/// `updateTrades`（把新等级交易追加进现有 offers）。末尾按官方重算特殊价格。
+/// `updateTrades`（把新等级交易追加进现有 offers）。官方这里不重算特殊价格：旧交易的
+/// 折扣保留，新交易从 0 开始。
 ///
 /// `Villager.increaseMerchantCareer`: `withLevel(level+1)` (profession unchanged, offers
-/// kept) + `updateTrades` (append the new tier's offers). Recomputes special prices at the
-/// end like vanilla.
+/// kept) + `updateTrades` (append the new tier's offers). Vanilla does not reprice here: old
+/// offers keep their discount and new ones start at 0.
 fn increase_merchant_career(mob: &mut super::Mob, new_offers: Vec<MerchantOffer>) {
     mob.villager.with_level(mob.villager.level + 1);
     mob.villager
         .offers
         .get_or_insert_with(Vec::new)
         .extend(new_offers);
-    if mob.villager.trading_player.is_some() {
-        mob.villager.reset_special_prices();
-    }
 }
 
 /// `VillagerProfession.requestedItems().contains(item)`。
@@ -1607,15 +2135,15 @@ mod tests {
             ..Villager::default()
         };
         // 第一次：需要补（uses>0）且允许（restocks_today==0）。
-        assert!(v.should_restock(1000, 0));
-        v.restock(1000);
+        assert!(v.should_restock(1000, 0, None));
+        v.restock(1000, None);
         assert_eq!(v.restocks_today, 1);
         assert_eq!(v.offers.as_ref().unwrap()[0].uses, 0);
         // 刚补完还没冷却，不再补。
-        assert!(!v.should_restock(2000, 0));
+        assert!(!v.should_restock(2000, 0, None));
         // 跨天重置当天计数：先让检查日变成正数，再跨到第二天。
         v.last_restock_check_day = 1;
-        assert!(!v.should_restock(3000, 2));
+        assert!(!v.should_restock(3000, 2, None));
         assert_eq!(v.restocks_today, 0);
     }
 
@@ -1627,7 +2155,7 @@ mod tests {
             ..Villager::default()
         };
         v.offers.as_mut().unwrap()[0].demand = 5;
-        v.restock(777);
+        v.restock(777, None);
         let offer = &v.offers.as_ref().unwrap()[0];
         assert_eq!(offer.demand, 5 + 2 * 3 - 12);
         assert_eq!(offer.uses, 0);
@@ -1774,7 +2302,7 @@ mod tests {
             villager.last_restock = 1234;
             villager.last_gossip_decay = 5678;
             villager.restocks_today = 2;
-            villager.gossips = Some(Tag::List(Vec::new()));
+            villager.gossips = Some(Default::default());
             villager.offers = Some(Vec::new());
             villager.inventory.add_item(ItemStack::new(items::WHEAT, 3));
         });

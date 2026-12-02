@@ -357,6 +357,10 @@ pub struct LivingView {
     ///
     /// `getVisibilityPercent`: 0.8 when sneaking, armour cover when invisible.
     pub visibility: f64,
+    /// 村民的 `Villager.canBreed()`；别的实体恒假。
+    ///
+    /// A villager's `Villager.canBreed()`; false for anything else.
+    pub villager_breedable: bool,
 }
 
 impl LivingView {
@@ -443,6 +447,7 @@ pub(crate) fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView
         in_love: false,
         panicking: false,
         visibility: mth::clamp(visibility, 0.0, 10.0),
+        villager_breedable: false,
     }
 }
 
@@ -489,6 +494,7 @@ fn mob_view(
         in_love: mob.in_love > 0,
         panicking: mob.panicking,
         visibility: 1.0,
+        villager_breedable: mob.villager.as_deref().is_some_and(|v| v.breedable),
     }
 }
 
@@ -612,6 +618,63 @@ pub fn find_all_visible(
             out.push(view);
         }
     }
+    out
+}
+
+/// [`find_all_visible`] 的不借大脑版本：死亡路径（`Villager.tellWitnessesThatIWasMurdered`）
+/// 里大脑没在 tick，直接用生物自己的记忆和视线缓存。
+///
+/// [`find_all_visible`] outside a brain tick: the death path
+/// (`Villager.tellWitnessesThatIWasMurdered`) reads the mob's own memories and visibility
+/// cache directly.
+pub(crate) fn find_all_visible_in(
+    me: &crate::entity::Entity,
+    mob: &mut super::super::Mob,
+    ctx: &dyn crate::entity::ctx::EntityCtx,
+    filter: &mut dyn FnMut(&LivingView) -> bool,
+) -> Vec<LivingView> {
+    let Some(mut brain) = mob.brain.take() else {
+        return Vec::new();
+    };
+    let list = match brain.memories.get(MemoryType::NearestVisibleLivingEntities) {
+        Some(MemoryValue::Visible(visible)) => Some(Arc::clone(&visible.entities)),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    if let Some(list) = list {
+        for (index, uid) in list.iter().copied().enumerate() {
+            let Some(view) = living_in(ctx, uid) else {
+                continue;
+            };
+            if !filter(&view) {
+                continue;
+            }
+            let cached = match brain.memories.get(MemoryType::NearestVisibleLivingEntities) {
+                Some(MemoryValue::Visible(visible)) => {
+                    visible.visible.get(index).copied().flatten()
+                }
+                _ => None,
+            };
+            let visible = match cached {
+                Some(cached) => cached,
+                None => {
+                    let result = is_entity_targetable_in(me, mob, ctx.blocks(), &view);
+                    if let Some(MemoryValue::Visible(visible)) = brain
+                        .memories
+                        .get_mut(MemoryType::NearestVisibleLivingEntities)
+                        && let Some(slot) = visible.visible.get_mut(index)
+                    {
+                        *slot = Some(result);
+                    }
+                    result
+                }
+            };
+            if visible {
+                out.push(view);
+            }
+        }
+    }
+    mob.brain = Some(brain);
     out
 }
 
