@@ -63,8 +63,80 @@ pub(crate) fn send_entity_through(region: &mut Region, uid: EntityUid, entry: Bl
             .public_at(uid)
             .is_some_and(|entity| !entity.removed)
     {
-        dimension_change::send_entity(region, uid, region.dim, TransitTarget::EndGateway { entry });
+        if let Some(player) = first_player_rider(region, uid) {
+            dimension_change::request(
+                region,
+                player,
+                region.dim,
+                TransitTarget::RiddenEndGateway {
+                    entry,
+                    vehicle: uid,
+                },
+            );
+        } else {
+            dimension_change::send_entity(
+                region,
+                uid,
+                region.dim,
+                TransitTarget::EndGateway { entry },
+            );
+        }
     }
+}
+
+fn first_player_rider(region: &Region, root: EntityUid) -> Option<PlayerId> {
+    use mc_bamboo_blocks::entity::FIRST_ENTITY_ID;
+
+    let mut tree = vec![root];
+    let mut index = 0;
+    while index < tree.len() {
+        for rider in crate::riding::passengers(region, tree[index]) {
+            if rider < FIRST_ENTITY_ID {
+                if region.players.contains_key(&PlayerId(rider)) {
+                    return Some(PlayerId(rider));
+                }
+            } else if !tree.contains(&rider) {
+                tree.push(rider);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+/// 同维度传送保留乘客相对位置、骑乘关系、速度和朝向。
+///
+/// Same-dimension teleport preserves passenger offsets, riding links, motion and rotation.
+pub(crate) fn teleport_riding_tree(region: &mut Region, root: EntityUid, destination: Vec3) {
+    if let Some(public) = region.entities.public_at(root) {
+        let shift = destination.subtract(public.position);
+        teleport_passengers(region, root, shift, 0);
+    }
+}
+
+fn teleport_passengers(region: &mut Region, vehicle: EntityUid, shift: Vec3, depth: usize) {
+    use mc_bamboo_blocks::entity::FIRST_ENTITY_ID;
+
+    if depth > 64 {
+        return;
+    }
+    for passenger in crate::riding::passengers(region, vehicle) {
+        if passenger >= FIRST_ENTITY_ID {
+            teleport_passengers(region, passenger, shift, depth + 1);
+        } else if let Some(player) = region.players.get_mut(&PlayerId(passenger)) {
+            let at = player.position().add(shift);
+            crate::movement::teleport_through_gateway(
+                player,
+                &mut region.links,
+                &mut region.player_grid,
+                region.tick,
+                at,
+            );
+        }
+    }
+    region.entities.with_mut(vehicle, |entity| {
+        entity.teleport_preserving_motion(entity.position.add(shift));
+    });
 }
 
 /// 沿入口向量定位目标区块。读不到任意探查区块时，等交付后重试。
@@ -95,6 +167,7 @@ pub(crate) fn valid_spawn(
     chunk: ChunkPos,
     section_top: i32,
     mut block: impl FnMut(BlockPos) -> BlockState,
+    mut full: impl FnMut(BlockPos, BlockState) -> bool,
 ) -> Option<BlockPos> {
     let mut best = None;
     let mut distance = i64::MAX;
@@ -102,10 +175,12 @@ pub(crate) fn valid_spawn(
         for y in 30.min(section_top)..=30.max(section_top) {
             for x in chunk.x * 16..chunk.x * 16 + 16 {
                 let pos = BlockPos::new(x, y, z);
-                if block(pos).0 == blocks::END_STONE
-                    && !block(pos.above()).is_collision_shape_full_block()
-                    && !block(pos.offset(0, 2, 0)).is_collision_shape_full_block()
-                {
+                if block(pos).0 != blocks::END_STONE {
+                    continue;
+                }
+                let above = pos.above();
+                let head = above.above();
+                if !full(above, block(above)) && !full(head, block(head)) {
                     let half_steps = [x, y, z].map(|coord| i64::from(coord) * 2 + 1);
                     let squared = half_steps.into_iter().map(|coord| coord * coord).sum();
                     if squared < distance {
@@ -142,6 +217,7 @@ pub(crate) fn tallest_block(
     min_y: i32,
     mut surface: impl FnMut(i32, i32) -> i32,
     mut block: impl FnMut(BlockPos) -> BlockState,
+    mut full: impl FnMut(BlockPos, BlockState) -> bool,
 ) -> BlockPos {
     let mut best = None;
     for dx in -radius..=radius {
@@ -155,7 +231,7 @@ pub(crate) fn tallest_block(
             for y in (bottom + 1..surface(x, z)).rev() {
                 let pos = BlockPos::new(x, y, z);
                 let state = block(pos);
-                if state.is_collision_shape_full_block() && (force || state.0 != blocks::BEDROCK) {
+                if (force || state.0 != blocks::BEDROCK) && full(pos, state) {
                     best = Some(pos);
                     break;
                 }
@@ -164,3 +240,6 @@ pub(crate) fn tallest_block(
     }
     best.unwrap_or(origin)
 }
+
+#[cfg(feature = "oracle-samples")]
+pub(crate) mod sample;

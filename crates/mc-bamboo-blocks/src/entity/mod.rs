@@ -349,19 +349,26 @@ pub enum EntityKind {
 }
 
 impl EntityKind {
-    /// 接了下界传送门的非生物实体在 `getDimensionChangingDelay` 上属于哪一类；没接的、
+    /// 已接入对应传送门的非生物实体在 `getDimensionChangingDelay` 上属于哪一类；没接的、
     /// `canUsePortal` 恒假的（鱼钩）是 `None`（碰到门不计时）。
     ///
-    /// The `getDimensionChangingDelay` class of a non-mob entity wired to nether
-    /// portals; `None` for the ones not wired and for those whose
+    /// The `getDimensionChangingDelay` class of a non-mob entity wired to this
+    /// portal; `None` for the ones not wired and for those whose
     /// `canUsePortal` is always false (fishing hooks).
-    pub(crate) fn portal_delay(&self) -> Option<crate::portal_travel::DelayKind> {
-        use crate::portal_travel::DelayKind;
+    pub(crate) fn portal_delay(
+        &self,
+        kind: crate::portal_travel::PortalKind,
+    ) -> Option<crate::portal_travel::DelayKind> {
+        use crate::portal_travel::{DelayKind, PortalKind};
+        let generic = DelayKind::Other {
+            first_passenger_is_player: false,
+        };
         match self {
-            Self::Item(_) | Self::FallingBlock(_) | Self::Tnt(_) | Self::ExperienceOrb(_) => {
-                Some(DelayKind::Other {
-                    first_passenger_is_player: false,
-                })
+            Self::Item(_) => Some(generic),
+            Self::FallingBlock(_) | Self::Tnt(_) | Self::ExperienceOrb(_)
+                if kind == PortalKind::EndGateway =>
+            {
+                Some(generic)
             }
             Self::Minecart(_) | Self::Boat(_) => Some(DelayKind::Vehicle),
             Self::Arrow(_)
@@ -688,9 +695,11 @@ impl Entity {
         &mut self,
         ctx: &mut dyn ctx::EntityCtx,
         delay: crate::portal_travel::DelayKind,
-    ) {
+    ) -> bool {
+        use crate::portal_travel::PortalKind;
+
         if crate::portal_travel::PortalState::idle(self.portal_cooldown, self.portal_process) {
-            return;
+            return false;
         }
         let can_use =
             self.kind.portal_ignores_riding() || (self.vehicle.is_none() && !self.removed);
@@ -701,7 +710,20 @@ impl Entity {
         );
         if let Some((kind, entry)) = entry {
             ctx.emit(ctx::Command::PortalTransit { kind, entry }, self);
+            // 折跃门在移动前传送，等待交付时不继续在入口处移动或命中。
+            // A gateway teleports before movement. Avoid a source-side hit while in transit.
+            return kind == PortalKind::EndGateway;
         }
+        false
+    }
+
+    /// 同维度传送到新的坐标，保留速度和朝向。
+    ///
+    /// Teleport within a dimension, preserving velocity and rotation.
+    pub fn teleport_preserving_motion(&mut self, position: Vec3) {
+        self.position = position;
+        self.old_position = position;
+        self.sync_position = true;
     }
 
     /// `commonTick()`：`ServerLevel.tickNonPassenger` 在 `tick()` 之前调它。
@@ -743,8 +765,12 @@ impl Entity {
         self.common_tick();
         // `Entity.baseTick` / 载具自己的 `tick` 里的 `handlePortal`。
         // `handlePortal` from `Entity.baseTick` or the vehicles' own `tick`.
-        if let Some(delay) = self.kind.portal_delay() {
-            self.handle_portal(ctx, delay);
+        if let Some(delay) = self
+            .kind
+            .portal_delay(crate::portal_travel::PortalKind::EndGateway)
+            && self.handle_portal(ctx, delay)
+        {
+            return;
         }
         match &self.kind {
             EntityKind::FallingBlock(_) => falling::tick_falling_block(self, ctx),

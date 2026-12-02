@@ -270,7 +270,10 @@ impl World {
                 self.move_player_to(from, id, transit.to, pos, yaw, pitch)
             }
             TransitTarget::EndGateway { entry } => {
-                self.land_player_through_gateway(from, id, transit.to, entry)
+                self.land_player_through_gateway(from, id, transit.to, entry, None)
+            }
+            TransitTarget::RiddenEndGateway { entry, vehicle } => {
+                self.land_player_through_gateway(from, id, transit.to, entry, Some(vehicle))
             }
             TransitTarget::Respawn { missing } => self.land_respawn(from, id, transit.to, missing),
             TransitTarget::NetherPortal {
@@ -291,6 +294,7 @@ impl World {
         id: PlayerId,
         dim: DimId,
         entry: mc_bamboo_core::BlockPos,
+        vehicle: Option<mc_bamboo_blocks::entity::EntityUid>,
     ) -> Landing {
         use super::portal_landing::PortalExit;
 
@@ -313,6 +317,20 @@ impl World {
                     return Landing::Wait;
                 }
                 let region = &mut self.islands.get_mut(from).expect("玩家岛已停放").region;
+                if region.dim != dim {
+                    return Landing::Done;
+                }
+                if let Some(vehicle) = vehicle {
+                    let root = region
+                        .players
+                        .get(&id)
+                        .and_then(|player| player.riding.vehicle)
+                        .map(|mount| crate::riding::root_vehicle(region, mount));
+                    if root == Some(vehicle) {
+                        crate::end_gateway::teleport_riding_tree(region, vehicle, pos);
+                    }
+                    return Landing::Done;
+                }
                 crate::riding::remove_vehicle(region, id);
                 if let Some(player) = region.players.get_mut(&id) {
                     crate::movement::teleport_through_gateway(
@@ -761,12 +779,13 @@ impl World {
                         }
                     });
                 } else {
-                    crate::dimension_change::arrive_entities_through_portal(
-                        region,
-                        departure.rows,
-                        pos,
-                        0.0,
-                    );
+                    let root = departure.rows.first().map(|row| row.public.uid);
+                    for row in departure.rows {
+                        region.entities.insert_row_preserving(row);
+                    }
+                    if let Some(root) = root {
+                        crate::end_gateway::teleport_riding_tree(region, root, pos);
+                    }
                 }
                 None
             }
@@ -789,7 +808,17 @@ impl World {
     /// Put the entity back where it was on its source island (handed back to
     /// retry next tick while that island is away).
     fn return_departure(&mut self, departure: Departure) -> Option<Departure> {
-        let from = departure.from;
+        let from = departure
+            .rows
+            .first()
+            .and_then(|root| {
+                self.islands
+                    .island_of_chunk_in(dim_of(departure.from), root.public.chunk_position())
+            })
+            .unwrap_or(departure.from);
+        if self.islands.contains(from) && !self.islands.acks_handed_back(from) {
+            return Some(departure);
+        }
         let Some(island) = self.islands.get_mut(from) else {
             warn!(
                 island = from,
@@ -797,9 +826,6 @@ impl World {
             );
             return None;
         };
-        if !matches!(island.state, crate::island::IslandState::Parked) {
-            return Some(departure);
-        }
         warn!(
             island = from,
             to = %departure.to,

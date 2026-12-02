@@ -665,7 +665,7 @@ impl Entity {
         if !self.kind.portal_ignores_riding() && (self.vehicle.is_some() || self.removed) {
             return;
         }
-        let Some(delay) = self.kind.portal_delay() else {
+        let Some(delay) = self.kind.portal_delay(kind) else {
             return;
         };
         if kind == PortalKind::Nether || enter_gateway(delay) {

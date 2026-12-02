@@ -73,11 +73,16 @@ impl EndGatewayBlockEntity {
     /// Read persisted fields from a save or block entity data.
     pub fn read(pos: BlockPos, raw: &Tag) -> Self {
         Self {
-            age: archive::tag::long_or(raw, "Age", 0),
+            age: match archive::tag::field(raw, "Age") {
+                Some(Tag::Double(value)) => value.floor() as i64,
+                _ => archive::tag::long_or(raw, "Age", 0),
+            },
             exit: archive::tag::field(raw, "exit_portal")
                 .and_then(decode_exit)
                 .filter(|&exit| is_in_spawnable_bounds(exit)),
-            exact: archive::tag::bool_or(raw, "ExactTeleport", false),
+            exact: archive::tag::field(raw, "ExactTeleport")
+                .and_then(numeric_int)
+                .is_some_and(|value| value as i8 != 0),
             ..Self::new(pos)
         }
     }
@@ -114,9 +119,9 @@ impl EndGatewayBlockEntity {
         self.exact = exact;
     }
 
-    /// 当前能否响应实体进入。
+    /// 门当前是否处于冷却中。
     ///
-    /// Whether an entity can enter now.
+    /// Whether the gateway is cooling down.
     pub fn is_cooling_down(&self) -> bool {
         self.teleport_cooldown > 0
     }
@@ -143,27 +148,50 @@ impl EndGatewayBlockEntity {
     }
 }
 
+fn numeric_int(tag: &Tag) -> Option<i32> {
+    match tag {
+        Tag::Float(value) => Some(mc_bamboo_core::mth::floor(f64::from(*value))),
+        Tag::Double(value) => Some(mc_bamboo_core::mth::floor(*value)),
+        _ => archive::tag::java_i32(tag).ok(),
+    }
+}
+
 fn decode_exit(tag: &Tag) -> Option<BlockPos> {
-    let coords = match tag {
+    let (x, y, z) = match tag {
         Tag::IntArray(coords) => {
-            let [x, y, z] = *coords.as_slice() else {
+            let [x, y, z, ..] = *coords.as_slice() else {
                 return None;
             };
-            [x, y, z]
+            (x, y, z)
+        }
+        Tag::ByteArray(coords) => {
+            let [x, y, z, ..] = *coords.as_slice() else {
+                return None;
+            };
+            (i32::from(x), i32::from(y), i32::from(z))
+        }
+        Tag::LongArray(coords) => {
+            let [x, y, z, ..] = *coords.as_slice() else {
+                return None;
+            };
+            (x as i32, y as i32, z as i32)
         }
         Tag::List(coords) => {
-            let [x, y, z] = coords.as_slice() else {
+            let [x, y, z, rest @ ..] = coords.as_slice() else {
                 return None;
             };
-            [
+            if rest.iter().any(|tag| archive::tag::java_i32(tag).is_err()) {
+                return None;
+            }
+            (
                 archive::tag::java_i32(x).ok()?,
                 archive::tag::java_i32(y).ok()?,
                 archive::tag::java_i32(z).ok()?,
-            ]
+            )
         }
         _ => return None,
     };
-    Some(BlockPos::new(coords[0], coords[1], coords[2]))
+    Some(BlockPos::new(x, y, z))
 }
 
 impl BlockEntity for EndGatewayBlockEntity {
@@ -191,5 +219,44 @@ impl BlockEntity for EndGatewayBlockEntity {
 
     fn write_additional(&self) -> Result<Vec<(String, Tag)>, archive::Error> {
         Ok(self.additional())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BlockTicks, Effect, testing::TestLevel};
+
+    #[test]
+    fn gateway_beam_events_and_cooldown_have_the_expected_lifetime() {
+        let pos = BlockPos::new(4, 70, 6);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        world.set_block_and_update(pos, BlockState(blocks::END_GATEWAY));
+        world
+            .with_block_entity::<EndGatewayBlockEntity, _>(pos, |gateway, _| {
+                gateway.age = 2399;
+            })
+            .unwrap();
+        world.tick_block_entities();
+        world.run_block_events();
+        assert!(world.drain_effects().iter().any(|effect| matches!(
+            effect, Effect::BlockEvent { pos: at, param_a: 1, param_b: 0, .. } if *at == pos
+        )));
+        let gateway = world.block_entity::<EndGatewayBlockEntity>(pos).unwrap();
+        assert_eq!(gateway.age, 2400);
+        assert_eq!(gateway.teleport_cooldown, 40);
+        let saved = Tag::Compound(gateway.additional());
+        let loaded = EndGatewayBlockEntity::read(pos, &saved);
+        assert_eq!(loaded.age, gateway.age);
+        assert!(!loaded.is_cooling_down());
+        for _ in 0..39 {
+            world.tick_block_entities();
+        }
+        assert!(!EndGatewayBlockEntity::enter(&mut world, pos));
+        world.tick_block_entities();
+        assert!(EndGatewayBlockEntity::enter(&mut world, pos));
+        assert!(!EndGatewayBlockEntity::enter(&mut world, pos));
     }
 }

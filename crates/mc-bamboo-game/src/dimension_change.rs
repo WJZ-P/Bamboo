@@ -115,6 +115,10 @@ pub(crate) enum TransitTarget {
     ///
     /// An end gateway within the same dimension. The master resolves its exit.
     EndGateway { entry: BlockPos },
+    /// 有玩家乘客的载具整棵树等在源岛，区块交付后一起通过折跃门。
+    ///
+    /// A vehicle with player riders waits on the source island until the tree can travel together.
+    RiddenEndGateway { entry: BlockPos, vehicle: EntityUid },
     /// 进末地：`END_SPAWN_POINT` 处建平台。
     ///
     /// Entering the end: build the platform at `END_SPAWN_POINT`.

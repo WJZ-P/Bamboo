@@ -3,10 +3,15 @@
 //! The master waits for the chunks a gateway needs and resolves its landing island.
 
 use mc_bamboo_blocks::{
-    BlockState, World as BlockWorld, behaviour::misc::end_gateway::EndGatewayBlockEntity,
+    BlockState, World as BlockWorld,
+    behaviour::{
+        machines::{PistonMoving, ShulkerBoxEntity},
+        misc::end_gateway::EndGatewayBlockEntity,
+    },
+    shape,
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
-use mc_bamboo_data::blocks;
+use mc_bamboo_data::{BlockClass, blocks};
 use mc_bamboo_world::{
     director::{RegionId, TicketOp},
     store::ChunkStore,
@@ -30,6 +35,29 @@ fn state_at(chunks: &ChunkStore, pos: BlockPos) -> BlockState {
     BlockState(chunks.block(pos).unwrap_or(blocks::VOID_AIR))
 }
 
+fn full_collision(region: &Region, pos: BlockPos, state: BlockState) -> bool {
+    if state.block().dynamic_shape {
+        match state.class() {
+            BlockClass::MovingPistonBlock => {
+                return region
+                    .block_entities
+                    .get::<PistonMoving>(pos)
+                    .is_some_and(|piston| shape::is_full_block(&piston.collision_shape()));
+            }
+            BlockClass::ShulkerBoxBlock => {
+                return region
+                    .block_entities
+                    .get::<ShulkerBoxEntity>(pos)
+                    .is_none_or(|box_entity| {
+                        shape::is_unit_cube(&[box_entity.bounding_box(state)])
+                    });
+            }
+            _ => {}
+        }
+    }
+    state.is_collision_shape_full_block()
+}
+
 fn tallest_block(region: &Region, origin: BlockPos, radius: i32, force: bool) -> BlockPos {
     let min_y = region.chunks.chunk(origin.chunk()).height().min_y();
     end_gateway::tallest_block(
@@ -44,6 +72,7 @@ fn tallest_block(region: &Region, origin: BlockPos, radius: i32, force: bool) ->
                 .unwrap_or(min_y)
         },
         |pos| state_at(&region.chunks, pos),
+        |pos, state| full_collision(region, pos, state),
     )
 }
 
@@ -151,7 +180,12 @@ impl World {
         let id = self.gateway_area(dim, BlockPos::new(candidate.x * 16, 0, candidate.z * 16), 0)?;
         let region = &self.islands.get(id).expect("候选区块已交付").region;
         let spawn = highest_section_top(&region.chunks, candidate).and_then(|top| {
-            end_gateway::valid_spawn(candidate, top, |pos| state_at(&region.chunks, pos))
+            end_gateway::valid_spawn(
+                candidate,
+                top,
+                |pos| state_at(&region.chunks, pos),
+                |pos, state| full_collision(region, pos, state),
+            )
         });
         let origin = spawn.unwrap_or_else(|| end_gateway::fallback_island(point));
         // 半径 16 搜索的边缘也可能放门，额外留出一格给基岩框。
