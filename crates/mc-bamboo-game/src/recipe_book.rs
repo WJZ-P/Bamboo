@@ -83,6 +83,20 @@ impl RecipeSet {
         present
     }
 
+    /// 按配方 ID 建一个集合，配方表里没有的跳过。
+    ///
+    /// Build a set from recipe ids, skipping ids missing from the recipe table.
+    pub(crate) fn of_ids(ids: &[String]) -> Self {
+        let manager = RecipeManager::global();
+        let mut set = Self::default();
+        for id in ids {
+            if let Some(index) = manager.index(id) {
+                set.insert(index);
+            }
+        }
+        set
+    }
+
     /// 从小到大。
     ///
     /// In ascending order.
@@ -153,6 +167,13 @@ impl RecipeBook {
         RecipeManager::global()
             .index(id)
             .is_some_and(|index| self.known.contains(index))
+    }
+
+    /// 已知配方的位集，`limited_crafting` 打开时菜单拿一份去查。
+    ///
+    /// The known set; menus take a copy to check under `limited_crafting`.
+    pub(crate) fn known(&self) -> &RecipeSet {
+        &self.known
     }
 
     /// 官方 `RecipeBook.setBookSetting`。

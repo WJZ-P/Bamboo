@@ -1046,6 +1046,10 @@ impl Region {
                 .global
                 .rules
                 .bool(mc_bamboo_data::gamerules::IMMEDIATE_RESPAWN),
+            do_limited_crafting: self
+                .global
+                .rules
+                .bool(mc_bamboo_data::gamerules::LIMITED_CRAFTING),
         };
         self.links.send(id, &login);
         // 官方在 login 后立刻同步难度；帧已经由 `Global` 编码好，广播时也用它。

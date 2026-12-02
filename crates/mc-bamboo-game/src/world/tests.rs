@@ -1440,6 +1440,39 @@ fn login_reports_the_immediate_respawn_rule_as_show_death_screen() {
     }
 }
 
+/// 官方 `placeNewPlayer` 把 `limited_crafting` 写进登录包的 `doLimitedCrafting`。
+///
+/// Official `placeNewPlayer` writes `limited_crafting` into the login's
+/// `doLimitedCrafting`.
+#[test]
+fn login_reports_the_limited_crafting_rule() {
+    for limited in [false, true] {
+        let mut server = Harness::new(8);
+        let _ = server.world.master.global.rules_mut().assign(
+            mc_bamboo_data::gamerules::LIMITED_CRAFTING,
+            if limited { "true" } else { "false" },
+        );
+        server.world.publish_global();
+        let client = server.join("Kitten");
+        server.tick();
+
+        let frames = client.take_frames();
+        let login = frames_with_id(&frames, clientbound::LOGIN);
+        let mut reader = Reader::new(&login[0].body);
+        reader.i32().unwrap();
+        reader.bool().unwrap();
+        for _ in 0..reader.varint().unwrap() {
+            reader.string(32767).unwrap();
+        }
+        for _ in 0..3 {
+            reader.varint().unwrap();
+        }
+        reader.bool().unwrap(); // 隐藏调试信息
+        reader.bool().unwrap(); // 显示死亡画面
+        assert_eq!(reader.bool(), Ok(limited));
+    }
+}
+
 #[test]
 fn own_entity_data_comes_from_the_client_information() {
     let mut server = Harness::new(8);
