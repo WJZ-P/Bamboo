@@ -449,6 +449,9 @@ public final class Probe {
             "handleBlockEntityData",
             "handleBlockEvent",
             "handleBlockUpdate",
+            // 末地龙战的血条（`EnderDragonFight.dragonEvent`）。
+            // The end's dragon fight boss bar (`EnderDragonFight.dragonEvent`).
+            "handleBossUpdate",
             "handleBundlePacket",
             "handleChangeDifficulty",
             "handleChunkBatchFinished",
@@ -946,8 +949,13 @@ public final class Probe {
             section("world border", () -> worldBorder(kitten, late));
             section("dimension change", () -> dimensionChange(kitten, late));
             section("nether portal", () -> netherPortal(kitten));
-            section("end portal", () -> endPortal(kitten));
+            // 龙在末地门之前：末地门一段在 (102, 49, 0) 放的末地传送门方块会让龙战第一次扫描当成
+            // 「龙已经被打死过」，不再生龙（官方也是这样）。
+            // The dragon goes before the end portal: the end portal block that section
+            // places at (102, 49, 0) makes the fight's first scan think the dragon was
+            // already killed, so no dragon would spawn (vanilla does the same).
             section("ender dragon", () -> enderDragon(kitten));
+            section("end portal", () -> endPortal(kitten));
 
             section("long running", () -> {
                 await("play: keep-alives and the latency broadcast arrived", JOIN_TIMEOUT_MILLIS, kitten::longRunningDone);
@@ -3413,28 +3421,39 @@ public final class Probe {
         /**
          * 末影龙（多维度 D10）：`/execute in minecraft:the_end run tp` 进末地，龙战把龙生出来，客户端
          * 看到一条在飞、没在死亡阶段（`DATA_PHASE` ≠ 9）的末影龙；`/damage` 打它身体 20 点，只掉
-         * `20/4 + 1 = 6` 点血（水晶可能已经回了 1 点）；然后回主世界原来的位置。
+         * `20/4 + 1 = 6` 点血（水晶可能已经回了 1 点）；然后回主世界，落在下界门北边 3 格。
          *
          * The ender dragon (multi-dimension D10): go to the end, the fight spawns a
          * dragon the client sees flying and not dying; `/damage` on its body takes only
-         * `20/4 + 1 = 6` health; then go back home.
+         * `20/4 + 1 = 6` health; then go back to the overworld three blocks north of
+         * the nether portal.
          */
         private void enderDragon(Join actor) throws IOException {
-            Vec3 home = actor.position;
+            // 下界门一段结束时人站在门里；回来时往北让开 3 格，不然冷却过了就又被送去下界。
+            // The nether portal section leaves the player in the portal; come back three
+            // blocks north of it, or the expired cooldown sends the player to the nether.
+            Vec3 home = actor.position.add(0.0, 0.0, -3.0);
             int before = actor.respawns;
             actor.expectedTeleports += 1;
             actor.send(new ServerboundChatCommandPacket("execute in minecraft:the_end run tp @s 20.5 90 20.5"));
-            await("dragon: the end respawn packet arrives", () -> actor.respawns == before + 1);
+            // 末地的区块第一次要现生成。 / The end's chunks generate on first use.
+            await("dragon: the end respawn packet arrives", JOIN_TIMEOUT_MILLIS, () -> actor.respawns == before + 1);
             check("dragon: the respawn names the end", actor.dimension.equals(Level.END));
-            await("dragon: the fight spawns an ender dragon", JOIN_TIMEOUT_MILLIS, () -> dragonId(actor) != null);
+            // 龙战要等 (0, 0) 周围 17×17 个区块都载好才扫描、生龙；调试构建现生成末地要一分钟上下。
+            // The fight scans and spawns only once the 17x17 arena is loaded; generating
+            // it takes about a minute in a debug build.
+            long started = System.nanoTime();
+            await("dragon: the fight spawns an ender dragon", 3 * JOIN_TIMEOUT_MILLIS, () -> dragonId(actor) != null);
+            System.out.println("PROBE note ender dragon: the dragon appeared after "
+                    + (System.nanoTime() - started) / 1_000_000 + " ms");
             int id = dragonId(actor);
             Remote dragon = actor.remotes.get(id);
             Vec3 start = dragon.position;
             await("dragon: the dragon flies", JOIN_TIMEOUT_MILLIS,
                     () -> dragon.moves > 3 && dragon.position.distanceToSqr(start) > 1.0);
-            // 上一段进过末地，龙可能早就生出来飞了一阵，阶段不一定还是盘旋；只看它不在死亡阶段。
-            // The end portal section already visited the end, so the dragon may have
-            // flown for a while in any phase; only check that it is not dying.
+            // 新生的龙在盘旋，但等它飞起来的这几刻里路径走完就可能换阶段；只看它不在死亡阶段。
+            // A new dragon holds its pattern, but it may switch phase while we wait for
+            // it to fly; only check that it is not dying.
             await("dragon: the dragon's phase arrives",
                     () -> actor.metadata.getOrDefault(id, Map.of()).get(16) instanceof Integer);
             int phase = (Integer) actor.metadata.get(id).get(16);
@@ -3452,6 +3471,12 @@ public final class Probe {
             actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
                     "execute in minecraft:overworld run tp @s %.4f %.4f %.4f", home.x, home.y, home.z)));
             await("dragon: the overworld respawn packet arrives", () -> actor.respawns == before + 2);
+            await("dragon: the client is back home",
+                    () -> actor.dimension.equals(Level.OVERWORLD) && actor.position.distanceToSqr(home) < 1.0E-4);
+            ChunkPos homeChunk = new ChunkPos(net.minecraft.util.Mth.floor(home.x / 16.0),
+                    net.minecraft.util.Mth.floor(home.z / 16.0));
+            await("dragon: the overworld chunk under the player arrives again",
+                    () -> actor.chunksSinceRespawn.contains(homeChunk));
         }
 
         /** 客户端看到的末影龙的编号，没有时是 `null`。 */
