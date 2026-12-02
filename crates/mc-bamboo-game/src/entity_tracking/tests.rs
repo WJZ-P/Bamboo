@@ -693,6 +693,10 @@ fn mob_sync_matches_the_snapshot_reference_byte_for_byte() {
                                     permanent: false,
                                 });
                             }
+                            // 直接改了属性表，照生产代码的约定推进缓存代数。
+                            // The table was edited directly; advance its cache generation
+                            // as production code does.
+                            mob.attributes.touch();
                         });
                     }
                     5 => {
@@ -701,6 +705,7 @@ fn mob_sync_matches_the_snapshot_reference_byte_for_byte() {
                                 attribute.instantiated = true;
                                 attribute.touch_sync();
                             }
+                            mob.attributes.touch();
                         });
                     }
                     6 if other != uid => {
