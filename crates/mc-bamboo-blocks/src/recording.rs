@@ -846,7 +846,10 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::ExtinguishPlayer { .. } => 48,
         Effect::TargetBlockHit { .. } => 49,
         Effect::RespawnAnchorSetSpawn { .. } => 50,
-        Effect::NetherPortalTransit { .. } => 51,
+        Effect::PortalTransit { kind, .. } => match kind {
+            crate::portal_travel::PortalKind::Nether => 51,
+            crate::portal_travel::PortalKind::EndGateway => 52,
+        },
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1193,7 +1196,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             entity.hash(&mut hasher);
             event.hash(&mut hasher);
         }
-        Effect::NetherPortalTransit { entity, entry } => {
+        Effect::PortalTransit { entity, entry, .. } => {
             entity.hash(&mut hasher);
             entry.hash(&mut hasher);
         }

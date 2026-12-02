@@ -269,6 +269,9 @@ impl World {
                 }
                 self.move_player_to(from, id, transit.to, pos, yaw, pitch)
             }
+            TransitTarget::EndGateway { entry } => {
+                self.land_player_through_gateway(from, id, transit.to, entry)
+            }
             TransitTarget::Respawn { missing } => self.land_respawn(from, id, transit.to, missing),
             TransitTarget::NetherPortal {
                 pos,
@@ -279,6 +282,49 @@ impl World {
             // End targets are resolved by the end task; until then they wait
             // (and time out).
             TransitTarget::EndPlatform | TransitTarget::EndReturn => Landing::Wait,
+        }
+    }
+
+    fn land_player_through_gateway(
+        &mut self,
+        from: RegionId,
+        id: PlayerId,
+        dim: DimId,
+        entry: mc_bamboo_core::BlockPos,
+    ) -> Landing {
+        use super::portal_landing::PortalExit;
+
+        if self
+            .islands
+            .get(from)
+            .and_then(|island| island.region.players.get(&id))
+            .is_none_or(|player| player.dead)
+        {
+            return Landing::Done;
+        }
+        match self.resolve_end_gateway(dim, entry) {
+            PortalExit::Wait => Landing::Wait,
+            PortalExit::Fail => Landing::Done,
+            PortalExit::Ready { pos, .. } => {
+                let Some(from) = self.islands.island_of_player(id) else {
+                    return Landing::Done;
+                };
+                if !self.islands.is_parked(from) || !self.islands.acks_handed_back(from) {
+                    return Landing::Wait;
+                }
+                let region = &mut self.islands.get_mut(from).expect("玩家岛已停放").region;
+                crate::riding::remove_vehicle(region, id);
+                if let Some(player) = region.players.get_mut(&id) {
+                    crate::movement::teleport_through_gateway(
+                        player,
+                        &mut region.links,
+                        &mut region.player_grid,
+                        region.tick,
+                        pos,
+                    );
+                }
+                Landing::Done
+            }
         }
     }
 
@@ -652,6 +698,9 @@ impl World {
                 }
             };
         }
+        if let TransitTarget::EndGateway { entry } = departure.target {
+            return self.land_entity_through_gateway(departure, now, entry);
+        }
         let TransitTarget::Exact { pos, yaw, pitch } = departure.target else {
             // 传送门和末地的目标由那两个任务解析。 / Resolved by the portal and end tasks.
             return self.wait_or_return(departure, now);
@@ -683,6 +732,45 @@ impl World {
         let region = &mut self.islands.get_mut(target).expect("在表里").region;
         crate::dimension_change::arrive_entities(region, departure.rows, pos, yaw, pitch);
         None
+    }
+
+    fn land_entity_through_gateway(
+        &mut self,
+        departure: Departure,
+        now: u64,
+        entry: mc_bamboo_core::BlockPos,
+    ) -> Option<Departure> {
+        use super::portal_landing::PortalExit;
+        use mc_bamboo_blocks::entity::EntityKind;
+
+        match self.resolve_end_gateway(departure.to, entry) {
+            PortalExit::Wait => self.wait_or_return(departure, now),
+            PortalExit::Fail => self.return_departure(departure),
+            PortalExit::Ready { island, pos, .. } => {
+                let region = &mut self.islands.get_mut(island).expect("目的区块已交付").region;
+                let pearl = departure.rows.first().filter(|row| {
+                    row.public.kind.entity_type()
+                        == mc_bamboo_data::registries::entity_type::ENDER_PEARL
+                });
+                if let Some(pearl) = pearl {
+                    let uid = pearl.public.uid;
+                    crate::dimension_change::arrive_entities(region, departure.rows, pos, 0.0, 0.0);
+                    region.entities.with_mut(uid, |entity| {
+                        if let EntityKind::Egg(pearl) = &mut entity.kind {
+                            pearl.x_rot = 0.0;
+                        }
+                    });
+                } else {
+                    crate::dimension_change::arrive_entities_through_portal(
+                        region,
+                        departure.rows,
+                        pos,
+                        0.0,
+                    );
+                }
+                None
+            }
+        }
     }
 
     /// 实体还要等：没超时就还回来，超时了放回源岛原来的位置。

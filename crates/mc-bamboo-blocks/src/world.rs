@@ -6043,7 +6043,7 @@ mod tests {
                 | Effect::VibrationParticle { .. }
                 | Effect::Firework { .. }
                 | Effect::RunMinecartCommand(_)
-                | Effect::NetherPortalTransit { .. }
+                | Effect::PortalTransit { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::BoatBubbleEvent { .. } => None,

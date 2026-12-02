@@ -109,6 +109,7 @@ pub use command_block::{CommandBlockFields, CommandBlockSample, replay_command_b
 pub use minecart_command::{CommandMinecartSample, replay_command_minecart};
 #[cfg(feature = "oracle-samples")]
 pub use region::block_entity_cell::replay_falling_block_data;
+mod end_gateway;
 pub mod exploration_map;
 mod movement;
 mod natural_spawn;

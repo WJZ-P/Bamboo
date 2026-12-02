@@ -1168,6 +1168,18 @@ pub trait EntityCtx {
     /// `me` 是发出者的完整视图；落地函数可以直接改它，tick 函数在 `emit` 之后
     /// 看到的就是改完的自己。tick 函数不能根据 `emit` 之后自己的状态分支。
     fn emit(&mut self, command: Command, me: &mut Entity);
+
+    /// 精确驱动当场尝试进入；并行驱动在提交阶段按实体顺序争用门。
+    ///
+    /// Enter immediately in the precise driver, or compete for the gateway
+    /// in entity order at commit in the parallel driver.
+    fn enter_end_gateway(
+        &mut self,
+        _pos: BlockPos,
+        _delay: crate::portal_travel::DelayKind,
+    ) -> bool {
+        false
+    }
     /// 生物打一名玩家（官方 `Mob.doHurtTarget` 里的 `target.hurtServer`），返回 `wasHurt`。
     ///
     /// 精确驱动当场落地，返回真实结果；并行驱动缓冲成 [`Command::HurtPlayer`]，
@@ -2341,10 +2353,14 @@ pub enum Command {
         cells: Vec<(BlockPos, BlockState)>,
         entity: crate::behaviour::entity_inside::InsideEntity,
     },
-    /// `Entity.handlePortal` 的计时到了，交给游戏层换维度（[`crate::Effect::NetherPortalTransit`]）。
-    ///
-    /// `Entity.handlePortal` fired; the game layer changes the dimension.
-    NetherPortalTransit {
+    /// 并行提交时尝试进入折跃门。 / Try entering a gateway at parallel commit.
+    EnterEndGateway {
+        pos: BlockPos,
+        delay: crate::portal_travel::DelayKind,
+    },
+    /// 传送门计时结束，把入口交给游戏层。 / Resolve the entry after the portal timer fires.
+    PortalTransit {
+        kind: crate::portal_travel::PortalKind,
         entry: BlockPos,
     },
     /// `MinecartTNT.explode`：半径随速度变化，且铁轨不参与破坏。
@@ -3275,9 +3291,23 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::MinecartDetectorRail { pos } => {
             crate::behaviour::machines::check_detector_rail(world, pos, Some(me));
         }
-        Command::NetherPortalTransit { entry } => {
-            world.push_effect(crate::Effect::NetherPortalTransit {
+        Command::EnterEndGateway { pos, delay } => {
+            use crate::portal_travel::{PortalKind, PortalState};
+            if crate::behaviour::misc::end_gateway::EndGatewayBlockEntity::enter(world, pos) {
+                let cooldown = if let Some(mob) = me.kind.mob_mut() {
+                    &mut mob.portal_cooldown
+                } else {
+                    &mut me.portal_cooldown
+                };
+                PortalState::run(cooldown, &mut me.portal_process, |state| {
+                    state.set_inside(pos, PortalKind::EndGateway, delay);
+                });
+            }
+        }
+        Command::PortalTransit { kind, entry } => {
+            world.push_effect(crate::Effect::PortalTransit {
                 entity: me.id,
+                kind,
                 entry,
             });
         }
@@ -3395,6 +3425,14 @@ impl EntityCtx for PreciseCtx<'_, '_> {
 
     fn emit(&mut self, command: Command, me: &mut Entity) {
         apply(command, me, self.world);
+    }
+
+    fn enter_end_gateway(
+        &mut self,
+        pos: BlockPos,
+        _delay: crate::portal_travel::DelayKind,
+    ) -> bool {
+        crate::behaviour::misc::end_gateway::EndGatewayBlockEntity::enter(self.world, pos)
     }
 
     fn hurt_player(

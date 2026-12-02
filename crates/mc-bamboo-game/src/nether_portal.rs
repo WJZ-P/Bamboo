@@ -116,16 +116,21 @@ pub(crate) fn tick_players(region: &mut Region) {
         );
         let transition =
             portal_travel::transition_time(Some(invulnerable), default_delay, creative_delay);
-        if let Some(entry) =
+        if let Some((kind, entry)) =
             player
                 .portal
                 .tick(can_use, transition, portal_travel::DelayKind::Player)
         {
-            fired.push((id, entry));
+            fired.push((id, kind, entry));
         }
     }
-    for (id, entry) in fired {
-        send_player_through(region, id, entry);
+    for (id, kind, entry) in fired {
+        match kind {
+            portal_travel::PortalKind::Nether => send_player_through(region, id, entry),
+            portal_travel::PortalKind::EndGateway => {
+                crate::end_gateway::send_player_through(region, id, entry);
+            }
+        }
     }
 }
 

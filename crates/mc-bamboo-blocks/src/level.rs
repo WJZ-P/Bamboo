@@ -3044,14 +3044,12 @@ pub struct KillingBlow {
 pub enum Effect {
     /// 激活铁轨要求游戏层执行矿车命令。 / An activator rail requests a cart command.
     RunMinecartCommand(crate::entity::minecart::CommandActivation),
-    /// 实体在下界传送门里的计时到了（`Entity.handlePortal`）：游戏层解析目的地，把它送去
-    /// 另一个维度。`entry` 是它碰到的那格传送门。
+    /// 实体的传送门计时结束，由游戏层解析它碰到的入口。
     ///
-    /// An entity's nether portal timer fired (`Entity.handlePortal`): the game
-    /// layer resolves the destination and sends it to the other dimension.
-    /// `entry` is the portal block it touched.
-    NetherPortalTransit {
+    /// A portal timer fired; the game layer resolves the portal the entity touched.
+    PortalTransit {
         entity: crate::entity::EntityUid,
+        kind: crate::portal_travel::PortalKind,
         entry: BlockPos,
     },
     /// 带 `TileEntityData` 的下落方块落地放好了方块：游戏层把这一格方块实体

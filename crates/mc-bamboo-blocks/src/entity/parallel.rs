@@ -929,6 +929,11 @@ impl EntityCtx for ParallelCtx<'_> {
     fn emit(&mut self, command: Command, _me: &mut Entity) {
         self.commands.push(command);
     }
+
+    fn enter_end_gateway(&mut self, pos: BlockPos, delay: crate::portal_travel::DelayKind) -> bool {
+        self.commands.push(Command::EnterEndGateway { pos, delay });
+        false
+    }
 }
 
 /// 算：只读方块、可写实体表。不需要 `World`。

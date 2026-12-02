@@ -121,6 +121,21 @@ impl EndGatewayBlockEntity {
         self.teleport_cooldown > 0
     }
 
+    /// 接受一次进入，立即触发门的冷却。
+    ///
+    /// Accept one entry and start the gateway cooldown immediately.
+    pub fn enter(world: &mut World, pos: BlockPos) -> bool {
+        if world
+            .block_entity::<Self>(pos)
+            .is_none_or(Self::is_cooling_down)
+        {
+            return false;
+        }
+        world
+            .with_block_entity::<Self, _>(pos, |gateway, world| gateway.trigger_cooldown(world))
+            .is_some()
+    }
+
     fn trigger_cooldown(&mut self, world: &mut World) {
         self.teleport_cooldown = COOLDOWN;
         let state = world.block_state(self.pos);

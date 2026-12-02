@@ -111,6 +111,10 @@ pub(crate) enum TransitTarget {
         axis: mc_bamboo_core::Axis,
         relative: Vec3,
     },
+    /// 同维度的末地折跃门，由主控解析入口的出口。
+    ///
+    /// An end gateway within the same dimension. The master resolves its exit.
+    EndGateway { entry: BlockPos },
     /// 进末地：`END_SPAWN_POINT` 处建平台。
     ///
     /// Entering the end: build the platform at `END_SPAWN_POINT`.

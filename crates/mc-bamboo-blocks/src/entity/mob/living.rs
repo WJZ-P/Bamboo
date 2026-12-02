@@ -755,23 +755,33 @@ fn can_use_portal(me: &Entity, mob: &Mob) -> bool {
         && is_alive(me, mob)
         && !is_sleeping_for_push(mob)
         && mob.mob_type != super::MobType::Wither
+        && mob.mob_type.entity_type() != mc_bamboo_data::registries::entity_type::ENDER_DRAGON
         && !(mob.mob_type == super::MobType::Creaking && super::creaking::is_heart_bound(mob))
 }
 
-/// 生物的 `NetherPortalBlock.entityInside`：`canUsePortal(false)` 时 `setAsInsidePortal`。
+/// 生物碰到门时，用同一套资格检查和计时器。
 ///
-/// A mob's `NetherPortalBlock.entityInside`: `setAsInsidePortal` when
-/// `canUsePortal(false)`.
-pub(crate) fn enter_nether_portal(me: &mut Entity, mob: &mut Mob, pos: BlockPos) {
+/// Mobs share the same eligibility checks and timer across portals.
+pub(crate) fn enter_portal(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    pos: BlockPos,
+    kind: crate::portal_travel::PortalKind,
+) {
+    use crate::portal_travel::PortalKind;
+
     if !can_use_portal(me, mob) {
         return;
     }
     let delay = portal_delay(mob);
-    crate::portal_travel::PortalState::run(
-        &mut mob.portal_cooldown,
-        &mut me.portal_process,
-        |state| state.set_inside(pos, delay),
-    );
+    if kind == PortalKind::Nether || ctx.enter_end_gateway(pos, delay) {
+        crate::portal_travel::PortalState::run(
+            &mut mob.portal_cooldown,
+            &mut me.portal_process,
+            |state| state.set_inside(pos, kind, delay),
+        );
+    }
 }
 
 /// 生物的 `Entity.handlePortal`：计时到了就交给游戏层换维度。
@@ -789,9 +799,9 @@ fn handle_portal(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         &mut me.portal_process,
         |state| state.tick(can_use, 0, delay),
     );
-    if let Some(entry) = entry {
+    if let Some((kind, entry)) = entry {
         ctx.emit(
-            crate::entity::ctx::Command::NetherPortalTransit { entry },
+            crate::entity::ctx::Command::PortalTransit { kind, entry },
             me,
         );
     }

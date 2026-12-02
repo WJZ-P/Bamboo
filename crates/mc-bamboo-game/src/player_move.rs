@@ -642,13 +642,9 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, cells: Vec<(BlockPos, B
                     &mut None,
                 );
             }
-        } else if state.is(blocks::NETHER_PORTAL) {
-            // `NetherPortalBlock.entityInside`：`canUsePortal(false)`（不是乘客、活着、没在睡觉）。
-            // `NetherPortalBlock.entityInside`: `canUsePortal(false)`.
+        } else if let Some(kind) = mc_bamboo_blocks::portal_travel::PortalKind::of(state) {
             if player.riding.vehicle.is_none() && player.sleep.is_none() {
-                player
-                    .portal
-                    .set_inside(pos, mc_bamboo_blocks::portal_travel::DelayKind::Player);
+                crate::end_gateway::touch_portal(region, id, pos, kind);
             }
         } else if mc_bamboo_blocks::behaviour::entity_inside::writes_world(state) {
             let entity = inside_entity(player, id);

@@ -1,13 +1,14 @@
-//! 实体过下界传送门的计时：官方 `PortalProcessor`，以及 `Entity.setAsInsidePortal`、
+//! 实体过传送门的计时：官方 `PortalProcessor`，以及 `Entity.setAsInsidePortal`、
 //! `handlePortal`、`setPortalCooldown`、`getDimensionChangingDelay` 和
 //! `NetherPortalBlock.getPortalTransitionTime` 里和计时有关的部分。玩家和非玩家实体共用。
 //!
-//! Nether portal timing shared by players and other entities: vanilla
+//! Portal timing shared by players and other entities: vanilla
 //! `PortalProcessor` plus the timing parts of `Entity.setAsInsidePortal`,
 //! `handlePortal`, `setPortalCooldown`, `getDimensionChangingDelay` and
 //! `NetherPortalBlock.getPortalTransitionTime`.
 
 use mc_bamboo_core::{Axis, BlockPos, Vec3};
+use mc_bamboo_data::blocks;
 
 use crate::{state::BlockState, world_border::WorldBorder};
 
@@ -66,11 +67,37 @@ pub fn transition_time(
     }
 }
 
+/// `PortalProcessor` 记住的传送门类型。
+///
+/// The portal type tracked by `PortalProcessor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalKind {
+    /// 下界传送门。 / Nether portal.
+    Nether,
+    /// 末地折跃门。 / End gateway.
+    EndGateway,
+}
+
+impl PortalKind {
+    /// 取方块对应的门类型。 / Identify the portal by its block.
+    pub fn of(state: BlockState) -> Option<Self> {
+        if state.0 == blocks::END_GATEWAY {
+            Some(Self::EndGateway)
+        } else if state.is(blocks::NETHER_PORTAL) {
+            Some(Self::Nether)
+        } else {
+            None
+        }
+    }
+}
+
 /// `PortalProcessor`：这一次站进门里的计时。
 ///
 /// `PortalProcessor`: the timer of one stay in a portal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortalProcess {
+    /// 本次计时的门。 / The portal for this timer.
+    pub kind: PortalKind,
     /// `entryPosition`：实体碰到的那格传送门方块。
     ///
     /// `entryPosition`: the portal block the entity touched.
@@ -91,10 +118,7 @@ pub struct PortalProcess {
 pub struct PortalState {
     /// `portalCooldown`。
     pub cooldown: i32,
-    /// `portalProcess`；只有下界传送门这一种，所以不记是哪种门。
-    ///
-    /// `portalProcess`; only the nether portal uses it, so the portal kind is
-    /// not stored.
+    /// `portalProcess`。
     pub process: Option<PortalProcess>,
 }
 
@@ -138,24 +162,25 @@ impl PortalState {
     /// checked `canUsePortal(false)`): on cooldown the cooldown is refilled;
     /// otherwise the timer starts, or the entry block moves on the first touch
     /// of this tick.
-    pub fn set_inside(&mut self, entry: BlockPos, delay: DelayKind) {
+    pub fn set_inside(&mut self, entry: BlockPos, kind: PortalKind, delay: DelayKind) {
         if self.on_cooldown() {
             self.cooldown = delay.dimension_changing_delay();
             return;
         }
-        match &mut self.process {
-            None => {
-                self.process = Some(PortalProcess {
-                    entry,
-                    time: 0,
-                    inside_this_tick: true,
-                });
-            }
-            Some(process) if !process.inside_this_tick => {
+        if let Some(process) = &mut self.process
+            && process.kind == kind
+        {
+            if !process.inside_this_tick {
                 process.entry = entry;
                 process.inside_this_tick = true;
             }
-            Some(_) => {}
+        } else {
+            self.process = Some(PortalProcess {
+                kind,
+                entry,
+                time: 0,
+                inside_this_tick: true,
+            });
         }
     }
 
@@ -169,7 +194,12 @@ impl PortalState {
     /// `transition` the cooldown is set and the entry block returned for the
     /// caller to resolve the destination; a tick outside decays the timer by
     /// 4 and clears it at 0.
-    pub fn tick(&mut self, can_use: bool, transition: i32, delay: DelayKind) -> Option<BlockPos> {
+    pub fn tick(
+        &mut self,
+        can_use: bool,
+        nether_transition: i32,
+        delay: DelayKind,
+    ) -> Option<(PortalKind, BlockPos)> {
         if self.on_cooldown() {
             self.cooldown -= 1;
         }
@@ -179,7 +209,10 @@ impl PortalState {
             if can_use {
                 let old = process.time;
                 process.time = process.time.wrapping_add(1);
-                old >= transition
+                old >= match process.kind {
+                    PortalKind::Nether => nether_transition,
+                    PortalKind::EndGateway => 0,
+                }
             } else {
                 false
             }
@@ -188,7 +221,7 @@ impl PortalState {
             false
         };
         if fire {
-            let entry = process.entry;
+            let entry = (process.kind, process.entry);
             self.cooldown = delay.dimension_changing_delay();
             return Some(entry);
         }
@@ -735,14 +768,14 @@ mod tests {
     #[test]
     fn a_mob_goes_through_on_the_first_tick_inside() {
         let mut state = PortalState::default();
-        state.set_inside(AT, MOB);
-        assert_eq!(state.tick(true, 0, MOB), Some(AT));
+        state.set_inside(AT, PortalKind::Nether, MOB);
+        assert_eq!(state.tick(true, 0, MOB), Some((PortalKind::Nether, AT)));
         assert_eq!(state.cooldown, 300);
         // 冷却中再碰门只把冷却重置回满值。
         // Touching the portal on cooldown only refills the cooldown.
         assert_eq!(state.tick(true, 0, MOB), None);
         assert_eq!(state.cooldown, 299);
-        state.set_inside(NEXT, MOB);
+        state.set_inside(NEXT, PortalKind::Nether, MOB);
         assert_eq!(state.cooldown, 300);
     }
 
@@ -751,8 +784,8 @@ mod tests {
         let mut state = PortalState::default();
         let mut fired = None;
         for tick in 0..=80 {
-            state.set_inside(AT, DelayKind::Player);
-            if let Some(entry) = state.tick(true, 80, DelayKind::Player) {
+            state.set_inside(AT, PortalKind::Nether, DelayKind::Player);
+            if let Some((_, entry)) = state.tick(true, 80, DelayKind::Player) {
                 fired = Some(tick);
                 assert_eq!(entry, AT);
                 break;
@@ -765,7 +798,7 @@ mod tests {
 
         let mut state = PortalState::default();
         for _ in 0..10 {
-            state.set_inside(AT, DelayKind::Player);
+            state.set_inside(AT, PortalKind::Nether, DelayKind::Player);
             state.tick(true, 80, DelayKind::Player);
         }
         assert_eq!(state.process.map(|p| p.time), Some(10));
@@ -779,17 +812,17 @@ mod tests {
     #[test]
     fn the_entry_moves_once_per_tick_and_passengers_do_not_count() {
         let mut state = PortalState::default();
-        state.set_inside(AT, DelayKind::Player);
-        state.set_inside(NEXT, DelayKind::Player);
+        state.set_inside(AT, PortalKind::Nether, DelayKind::Player);
+        state.set_inside(NEXT, PortalKind::Nether, DelayKind::Player);
         assert_eq!(state.process.map(|p| p.entry), Some(AT));
         state.tick(true, 80, DelayKind::Player);
-        state.set_inside(NEXT, DelayKind::Player);
+        state.set_inside(NEXT, PortalKind::Nether, DelayKind::Player);
         assert_eq!(state.process.map(|p| p.entry), Some(NEXT));
         // 在门里但不能用门：不累计、不衰减；时间是 0 时清掉。
         // Inside but unable to use the portal: no advance or decay; cleared
         // at time 0.
         let mut state = PortalState::default();
-        state.set_inside(AT, MOB);
+        state.set_inside(AT, PortalKind::Nether, MOB);
         assert_eq!(state.tick(false, 0, MOB), None);
         assert_eq!(state.process, None);
     }

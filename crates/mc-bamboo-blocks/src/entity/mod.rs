@@ -358,9 +358,11 @@ impl EntityKind {
     pub(crate) fn portal_delay(&self) -> Option<crate::portal_travel::DelayKind> {
         use crate::portal_travel::DelayKind;
         match self {
-            Self::Item(_) => Some(DelayKind::Other {
-                first_passenger_is_player: false,
-            }),
+            Self::Item(_) | Self::FallingBlock(_) | Self::Tnt(_) | Self::ExperienceOrb(_) => {
+                Some(DelayKind::Other {
+                    first_passenger_is_player: false,
+                })
+            }
             Self::Minecart(_) | Self::Boat(_) => Some(DelayKind::Vehicle),
             Self::Arrow(_)
             | Self::LlamaSpit(_)
@@ -558,9 +560,9 @@ pub struct Entity {
     /// `Entity.portalCooldown`; a mob's lives in [`mob::Mob::portal_cooldown`],
     /// this copy serves the other entities.
     pub portal_cooldown: i32,
-    /// `Entity.portalProcess`：站在下界传送门里的计时。
+    /// `Entity.portalProcess`：站在传送门里的计时。
     ///
-    /// `Entity.portalProcess`: the timer of standing in a nether portal.
+    /// `Entity.portalProcess`: the timer of standing in a portal.
     pub portal_process: Option<crate::portal_travel::PortalProcess>,
 }
 
@@ -676,11 +678,11 @@ impl Entity {
     }
 
     /// 非生物实体的 `handlePortal`（`baseTick` 里下车冷却之后）：计时到了就发
-    /// [`ctx::Command::NetherPortalTransit`]，由游戏层送去另一个维度。
+    /// [`ctx::Command::PortalTransit`]，由游戏层送去另一个维度。
     ///
     /// `handlePortal` of a non-mob entity (in `baseTick`, after the boarding
     /// cooldown): when the timer fires, emit
-    /// [`ctx::Command::NetherPortalTransit`] for the game layer to send the
+    /// [`ctx::Command::PortalTransit`] for the game layer to send the
     /// entity to the other dimension.
     pub(crate) fn handle_portal(
         &mut self,
@@ -697,8 +699,8 @@ impl Entity {
             &mut self.portal_process,
             |state| state.tick(can_use, 0, delay),
         );
-        if let Some(entry) = entry {
-            ctx.emit(ctx::Command::NetherPortalTransit { entry }, self);
+        if let Some((kind, entry)) = entry {
+            ctx.emit(ctx::Command::PortalTransit { kind, entry }, self);
         }
     }
 
