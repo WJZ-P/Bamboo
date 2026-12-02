@@ -790,6 +790,7 @@ fn the_transit_table_records_and_voids_requests() {
     master.accept_departures([Departure {
         from: 0,
         rows: Vec::new(),
+        players: Vec::new(),
         to: DimId::End,
         target: TransitTarget::EndPlatform,
         since: 0,

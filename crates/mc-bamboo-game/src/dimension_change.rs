@@ -26,11 +26,19 @@ use mc_bamboo_blocks::entity::{EntityRow, EntityUid};
 
 use crate::{inbound::PlayerId, region::Region};
 
-/// 一个离开源岛去别的维度的实体：整棵骑乘树的行（根在前）、目标维度、目标。
+/// 一个离开源岛去别的维度的实体：整棵骑乘树的行（根在前）、树里的玩家乘客及其直接载具、
+/// 目标维度、目标。
 ///
 /// An entity leaving its island for another dimension: the rows of its whole
-/// riding tree (root first), the target dimension and the target.
-pub(crate) type EntityDeparture = (Vec<EntityRow>, DimId, TransitTarget);
+/// riding tree (root first), any player passengers paired with their direct
+/// vehicle uid, the target dimension and the target.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EntityDeparture {
+    pub(crate) rows: Vec<EntityRow>,
+    pub(crate) players: Vec<(PlayerId, EntityUid)>,
+    pub(crate) to: DimId,
+    pub(crate) target: TransitTarget,
+}
 
 /// 测试专用：故意弄坏换维度的一处，确认对应的测试抓得到（`world/dimension_change_tests.rs`）。
 ///
@@ -319,17 +327,17 @@ pub(crate) fn arrive(
 }
 
 /// 非玩家实体换维度的离开那一半（官方 `Entity.teleportCrossDimension` 的
-/// `removeAfterChangingDimensions`）：先下车，骑在上面的玩家也下来（玩家换维度走自己的路），
-/// 再把整棵树的行取出来放进这个岛的离境清单。它当场从这个维度消失，看得见它的人在下一次
-/// 实体同步时收到 `remove_entities`。实体不在这个岛上时返回假。
+/// `ejectPassengers` + `removeAfterChangingDimensions`）：先下自己的载具，把整棵树里的
+/// 非玩家实体取出来、并记下树里的玩家乘客及其直接载具（玩家留在源岛上，先摘掉挂钩保证
+/// 源岛骑乘一致性，等目标维度落地时再一起走玩家换维度路径并重新挂回载具）。它当场从这个
+/// 维度消失，看得见它的人在下一次实体同步时收到 `remove_entities`。实体不在这个岛上时返回假。
 ///
 /// The leaving half of a non-player entity changing dimension (vanilla
-/// `Entity.teleportCrossDimension`'s `removeAfterChangingDimensions`): get
-/// off the vehicle, make riding players get off (players change dimension
-/// their own way), then take the whole tree's rows into this island's
-/// departure list. It vanishes from this dimension at once; viewers get
-/// `remove_entities` at the next entity sync. False when the entity is not on
-/// this island.
+/// `Entity.teleportCrossDimension`): dismount any vehicle of its own, take all
+/// non-player rows in its riding tree, and record any player passengers with
+/// their direct vehicle uid (unlinking them on the source island while they
+/// wait so riding invariants stay intact; they cross via the player transit
+/// path and re-mount on arrival). False when the entity is not on this island.
 pub(crate) fn send_entity(
     region: &mut Region,
     uid: EntityUid,
@@ -341,15 +349,21 @@ pub(crate) fn send_entity(
     }
     crate::riding::entity_remove_vehicle(region, uid);
     let mut tree = vec![uid];
+    let mut players = Vec::new();
     let mut at = 0;
     while at < tree.len() && tree.len() <= 64 {
-        for passenger in crate::riding::passengers(region, tree[at]) {
+        let parent = tree[at];
+        for passenger in crate::riding::passengers(region, parent) {
             if passenger >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
                 if !tree.contains(&passenger) {
                     tree.push(passenger);
                 }
             } else {
-                crate::riding::remove_vehicle(region, PlayerId(passenger));
+                let id = PlayerId(passenger);
+                if !players.iter().any(|&(other, _)| other == id) {
+                    players.push((id, parent));
+                }
+                crate::riding::remove_vehicle(region, id);
             }
         }
         at += 1;
@@ -361,7 +375,12 @@ pub(crate) fn send_entity(
     if rows.is_empty() {
         return false;
     }
-    region.dimension_departures.push((rows, to, target));
+    region.dimension_departures.push(EntityDeparture {
+        rows,
+        players,
+        to,
+        target,
+    });
     true
 }
 

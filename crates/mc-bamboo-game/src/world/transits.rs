@@ -24,7 +24,7 @@
 //! puts them in once that chunk is loaded on an island; their network ids
 //! stay (unique across the process), and after waiting too long they go back.
 
-use mc_bamboo_blocks::entity::EntityRow;
+use mc_bamboo_blocks::entity::{EntityRow, EntityUid};
 use mc_bamboo_core::{ChunkPos, DimId, Vec3};
 use mc_bamboo_protocol::packet::play::PlayRequest;
 use mc_bamboo_world::{
@@ -53,16 +53,22 @@ pub(crate) const TRANSIT_TIMEOUT: u64 = 200;
 /// (vanilla `Entity.placePortalTicket` uses 3).
 const ARRIVAL_TICKET_RADIUS: i32 = 3;
 
-/// 一个离开了源维度的非玩家实体，连同骑在它上面的整棵树（根在第一行），等目标维度落地。
+/// 一个离开了源维度的非玩家实体，连同骑在它上面的整棵树（根在第一行）和树里的玩家乘客，
+/// 等目标维度落地。
 ///
 /// A non-player entity that left its source dimension with its whole riding
-/// tree (the root is the first row), waiting to land in the target.
+/// tree (the root is the first row) and any player passengers, waiting to land
+/// in the target.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Departure {
     /// 离开的岛。
     pub(crate) from: RegionId,
     /// 整棵树的行，根在第一行。
     pub(crate) rows: Vec<EntityRow>,
+    /// 树里的玩家乘客和他们直接骑着的载具 uid。
+    ///
+    /// Player passengers in the tree paired with their direct vehicle uid.
+    pub(crate) players: Vec<(PlayerId, EntityUid)>,
     pub(crate) to: DimId,
     pub(crate) target: TransitTarget,
     /// 登记时的主控刻数（`director_tick`）。
@@ -218,12 +224,13 @@ impl World {
                 requests.append(&mut region.dimension_requests);
             }
             if !region.dimension_departures.is_empty() {
-                for (rows, to, target) in region.dimension_departures.drain(..) {
+                for entry in region.dimension_departures.drain(..) {
                     departures.push(Departure {
                         from: island.id,
-                        rows,
-                        to,
-                        target,
+                        rows: entry.rows,
+                        players: entry.players,
+                        to: entry.to,
+                        target: entry.target,
                         since,
                     });
                 }
@@ -614,6 +621,86 @@ impl World {
         self.apply_player_ticket_ops(dim, ops);
     }
 
+    /// 离境载具带着的玩家乘客里，所有还在线的人所在的岛是否都已停放并交回回执。
+    ///
+    /// Whether every still-online player passenger's current island is parked
+    /// with acks handed back.
+    fn ready_to_move_passengers(&self, players: &[(PlayerId, EntityUid)]) -> bool {
+        players.iter().all(|&(id, _)| {
+            let Some(from) = self.islands.island_of_player(id) else {
+                return true;
+            };
+            self.islands.is_parked(from) && self.islands.acks_handed_back(from)
+        })
+    }
+
+    /// 把跟着载具一起换维度的玩家乘客搬到目标维度的 `pos`（`turn_yaw` 为相对转角，
+    /// 否则按 `exact_rot`），返回成功到位的 `(玩家, 直接载具)` 列表。
+    ///
+    /// Move player passengers travelling with a vehicle into `to` at `pos`
+    /// (relative yaw turn when `turn_yaw` is set, otherwise `exact_rot`),
+    /// returning the `(player, direct_vehicle)` pairs that landed.
+    fn move_departure_players(
+        &mut self,
+        players: &[(PlayerId, EntityUid)],
+        to: DimId,
+        pos: Vec3,
+        turn_yaw: Option<f32>,
+        exact_rot: Option<(f32, f32)>,
+        portal_sound: bool,
+    ) -> Vec<(PlayerId, EntityUid)> {
+        let mut moved = Vec::new();
+        for &(id, vehicle) in players {
+            let Some(from) = self.islands.island_of_player(id) else {
+                continue;
+            };
+            let Some((dead, old_yaw, old_pitch)) = self
+                .islands
+                .get(from)
+                .and_then(|island| island.region.players.get(&id))
+                .map(|player| (player.dead, player.yaw, player.pitch))
+            else {
+                continue;
+            };
+            if dead {
+                continue;
+            }
+            let (yaw, pitch) = if let Some(turn) = turn_yaw {
+                (old_yaw + turn, old_pitch)
+            } else if let Some(rot) = exact_rot {
+                rot
+            } else {
+                (old_yaw, old_pitch)
+            };
+            if dim_of(from) == to {
+                let region = &mut self.islands.get_mut(from).expect("在表里").region;
+                crate::command::snap_player(region, id, pos, yaw, pitch);
+                moved.push((id, vehicle));
+                continue;
+            }
+            if matches!(
+                self.move_player_to(from, id, to, pos, yaw, pitch),
+                Landing::Done
+            ) {
+                self.master.cancel_player_transit(id);
+                if portal_sound && let Some(island) = self.islands.island_of_player(id) {
+                    let region = &mut self.islands.get_mut(island).expect("在表里").region;
+                    region.links.send(
+                        id,
+                        &mc_bamboo_protocol::packet::play::LevelEvent {
+                            event: 1032,
+                            pos: mc_bamboo_core::BlockPos::new(0, 0, 0),
+                            data: 0,
+                            global: false,
+                        },
+                    );
+                }
+                moved.push((id, vehicle));
+            }
+        }
+        moved
+    }
+
     /// 落地一个离境实体；还要等时原样还回来。
     ///
     /// Land one departed entity; hands it back while it must wait.
@@ -641,13 +728,35 @@ impl World {
                 // 建不了门：放回源维度（冷却已经设好）。 / Back to the source.
                 super::portal_landing::PortalExit::Fail => self.return_departure(departure),
                 super::portal_landing::PortalExit::Ready { island, pos, yaw } => {
-                    let region = &mut self.islands.get_mut(island).expect("在表里").region;
+                    let chunk = ChunkPos::containing(pos.x, pos.z);
+                    if !departure.players.is_empty()
+                        && (!self.ready_to_move_passengers(&departure.players)
+                            || self.usable_island_for(departure.to, chunk).is_none())
+                    {
+                        return self.wait_or_return(departure, now);
+                    }
+                    let moved = self.move_departure_players(
+                        &departure.players,
+                        departure.to,
+                        pos,
+                        Some(yaw),
+                        None,
+                        true,
+                    );
+                    let target = self
+                        .islands
+                        .island_of_chunk_in(departure.to, chunk)
+                        .unwrap_or(island);
+                    let region = &mut self.islands.get_mut(target).expect("在表里").region;
                     crate::dimension_change::arrive_entities_through_portal(
                         region,
                         departure.rows,
                         pos,
                         yaw,
                     );
+                    for (id, vehicle) in moved {
+                        crate::riding::reattach_passenger(region, id, vehicle);
+                    }
                     None
                 }
             };
@@ -680,8 +789,29 @@ impl World {
         if !self.islands.acks_handed_back(target) {
             return self.wait_or_return(departure, now);
         }
+        if !departure.players.is_empty()
+            && (!self.ready_to_move_passengers(&departure.players)
+                || self.usable_island_for(departure.to, chunk).is_none())
+        {
+            return self.wait_or_return(departure, now);
+        }
+        let moved = self.move_departure_players(
+            &departure.players,
+            departure.to,
+            pos,
+            None,
+            Some((yaw, pitch)),
+            false,
+        );
+        let target = self
+            .islands
+            .island_of_chunk_in(departure.to, chunk)
+            .unwrap_or(target);
         let region = &mut self.islands.get_mut(target).expect("在表里").region;
         crate::dimension_change::arrive_entities(region, departure.rows, pos, yaw, pitch);
+        for (id, vehicle) in moved {
+            crate::riding::reattach_passenger(region, id, vehicle);
+        }
         None
     }
 
@@ -719,6 +849,9 @@ impl World {
         );
         for row in departure.rows {
             island.region.entities.insert_row_preserving(row);
+        }
+        for (id, vehicle) in departure.players {
+            crate::riding::reattach_passenger(&mut island.region, id, vehicle);
         }
         None
     }

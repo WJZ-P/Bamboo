@@ -1104,3 +1104,82 @@ fn wind_charge_wither_skull_and_shulker_bullet_go_through_nether_portal() {
         "官方 26.3 羊驼唾沫不调 applyEffectsFromBlocks，不应穿过传送门"
     );
 }
+
+/// 矿车载着玩家过下界传送门：矿车和玩家一起到达下界，玩家走玩家换维度路径（收到重生包和
+/// 过门音效），到达后仍然骑在矿车里，且收到配对包和 `set_passengers`。
+///
+/// A minecart carrying a player through a nether portal brings the player
+/// along via the player dimension-change path (respawn packet and portal
+/// sound), keeps them mounted on arrival, and pairs the cart with
+/// `set_passengers`.
+#[test]
+fn a_minecart_carrying_a_player_crosses_a_nether_portal_together() {
+    let (mut server, client) = precise_world();
+    build_overworld_portal(&mut server, client.id);
+    let cart = {
+        let region = region_of(&mut server, client.id);
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.spawn_entity(Entity::minecart(
+            mc_bamboo_blocks::entity::minecart::MinecartKind::Rideable,
+            Vec3::new(0.5, -60.0, 0.5),
+        ))
+    };
+    crate::riding::mount(region_of(&mut server, client.id), client.id, cart);
+    assert_eq!(
+        player_mut(&mut server, client.id).riding.vehicle,
+        Some(cart)
+    );
+    client.take_frames();
+
+    let mut frames = Vec::new();
+    let mut arrived = false;
+    for _ in 0..80 {
+        server.tick();
+        frames.extend(client.take_frames());
+        if dim_of_player(&server, client.id) == DimId::Nether {
+            arrived = true;
+            // 再推进两刻让新维度的实体跟踪完成配对并保持骑乘。
+            // Tick twice more so entity tracking pairs the cart and riding holds.
+            server.tick();
+            frames.extend(client.take_frames());
+            server.tick();
+            frames.extend(client.take_frames());
+            break;
+        }
+    }
+    assert!(arrived, "玩家应该跟着矿车一起到达下界");
+    let respawns = frames_with_id(&frames, clientbound::RESPAWN);
+    assert_eq!(respawns.len(), 1, "玩家应走换维度路径收到一次重生包");
+    assert_eq!(
+        respawn_of(respawns[0]),
+        ("minecraft:the_nether".to_owned(), 3)
+    );
+    assert!(
+        !frames_with_id(&frames, clientbound::LEVEL_EVENT).is_empty(),
+        "玩家乘客过下界门应收到过门音效"
+    );
+    assert!(
+        !frames_with_id(&frames, clientbound::SET_PASSENGERS).is_empty(),
+        "新维度配对时应发送 set_passengers 让客户端重新上车"
+    );
+    let region = region_of(&mut server, client.id);
+    assert!(
+        region.entities.public_at(cart).is_some(),
+        "矿车应该在玩家所在的下界岛上"
+    );
+    assert_eq!(
+        region.players.get(&client.id).unwrap().riding.vehicle,
+        Some(cart),
+        "到达下界后玩家应该仍然骑在矿车上"
+    );
+    assert_eq!(
+        crate::riding::passengers(region, cart),
+        vec![client.id.0],
+        "矿车乘客名单应该含这名玩家"
+    );
+    assert!(
+        crate::riding::check_consistency(region).is_empty(),
+        "骑乘关系必须双向一致"
+    );
+}
