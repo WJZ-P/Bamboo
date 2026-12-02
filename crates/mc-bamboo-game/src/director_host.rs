@@ -803,6 +803,14 @@ impl DirectorHost {
             .to_vec()
     }
 
+    /// 传送门索引版本号（供链接缓存判失效）。
+    ///
+    /// Version of the unloaded portal index (for portal link cache invalidation).
+    pub(crate) fn portal_index_version(&self) -> u64 {
+        self.assert_real_host();
+        self.portal_index.version()
+    }
+
     /// 测试用：查看已记在内存里的传送门列表（不触发读盘）。
     #[cfg(test)]
     pub(crate) fn indexed_portals_for_test(

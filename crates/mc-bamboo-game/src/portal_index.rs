@@ -15,13 +15,16 @@ use std::{
     path::Path,
 };
 
-use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
+use mc_bamboo_blocks::{portal_travel::FoundRectangle, world_border::BlockBox};
+use mc_bamboo_core::{Axis, BlockPos, ChunkPos, DimId, PerDim};
 use mc_bamboo_storage::{
     anvil::{RegionCompression, RegionFile, RegionPos},
     world_dir::WorldDir,
 };
 use mc_bamboo_world::{
     LevelHeight,
+    director::RegionId,
+    light::SectionPos,
     poi::{PoiColumn, PoiStore, PoiType},
 };
 
@@ -82,7 +85,6 @@ impl PortalIndex {
     /// 当前版本号。
     ///
     /// Current index version.
-    #[cfg(test)]
     pub(crate) fn version(&self) -> u64 {
         self.version
     }
@@ -160,6 +162,134 @@ impl PortalIndex {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.chunks.len()
+    }
+}
+
+/// 单个目标维度在链接缓存里最多保留的段条目数，防止长局无限增长。
+const MAX_LINK_ENTRIES_PER_DIM: usize = 4096;
+
+/// 链接缓存的键：`(源维度, 目标点所在的区块段, 目标维度传送门索引版本号)`（设计稿 7.3 第二层）。
+///
+/// Cache key: `(source dimension, target chunk section, destination portal
+/// index version)` (dimension design 7.3 layer 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct LinkKey {
+    pub(crate) from: DimId,
+    pub(crate) section: SectionPos,
+    pub(crate) version: u64,
+}
+
+/// 搜索范围内的一格候选传送门：在已加载的岛上，或在未加载的区块里。
+///
+/// One candidate portal block in search range: on a loaded island, or in an
+/// unloaded chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CandidatePortal {
+    Loaded(RegionId, BlockPos),
+    Unloaded(BlockPos),
+}
+
+impl CandidatePortal {
+    pub(crate) fn pos(self) -> BlockPos {
+        match self {
+            Self::Loaded(_, pos) | Self::Unloaded(pos) => pos,
+        }
+    }
+}
+
+/// 一个区块段缓存下来的出口解析结果（精确等价于不缓存重搜一遍）。
+///
+/// The cached resolution for one target chunk section, strictly equivalent to
+/// an uncached search.
+#[derive(Debug, Clone)]
+pub(crate) enum CachedLink {
+    /// 整个区块段的搜索范围内都没有传送门。
+    /// No portal exists anywhere in search range of this section.
+    Empty,
+    /// 整个区块段里每个目标点都必然选中同一座单区块、四周无同状态邻接的矩形传送门：
+    /// 命中时直接拿出口矩形和轴，跳过 POI 扫描和 `largest_rectangle_around`。
+    /// Every target in this section is guaranteed to pick the same single-chunk
+    /// isolated portal rectangle: hits skip both POI scanning and
+    /// `largest_rectangle_around`.
+    Unique {
+        island: RegionId,
+        pos: BlockPos,
+        rect: FoundRectangle,
+        exit_axis: Axis,
+    },
+    /// 范围内有多个竞争门、门在搜索半径边缘、门跨区块或包含未加载候选门：
+    /// 保留按原顺序排好的候选列表，命中时只扫这几个候选。
+    /// Competing portals, edge-of-radius portals, multi-chunk portals, or
+    /// unloaded candidates: keep the ordered candidates so hits only scan
+    /// those few blocks.
+    Candidates(Vec<CandidatePortal>),
+}
+
+#[derive(Debug, Default)]
+struct DimLinkCache {
+    version: u64,
+    border: Option<BlockBox>,
+    entries: HashMap<LinkKey, CachedLink>,
+}
+
+/// 传送门链接缓存（设计稿 7.3 第二层），放在主控上，按目标维度分桶。
+/// 任一维度传送门索引版本号或世界边界变化时整桶立刻失效。
+///
+/// Portal link cache (dimension design 7.3 layer 2), held on the master and
+/// bucketed by destination dimension. Invalidates its bucket immediately when
+/// the destination's portal version or world border changes.
+#[derive(Debug, Default)]
+pub(crate) struct PortalLinkCache {
+    by_target: PerDim<DimLinkCache>,
+}
+
+impl PortalLinkCache {
+    /// 查 `(from, section, version)` 在目标维度 `to` 的缓存；版本或边界变化时清空旧桶。
+    ///
+    /// Look up `(from, section, version)` for destination `to`, clearing stale
+    /// entries whenever the version or border changed.
+    pub(crate) fn get(
+        &mut self,
+        to: DimId,
+        key: LinkKey,
+        border: Option<BlockBox>,
+    ) -> Option<&CachedLink> {
+        let bucket = &mut self.by_target[to];
+        if bucket.version != key.version || bucket.border != border {
+            bucket.entries.clear();
+            bucket.version = key.version;
+            bucket.border = border;
+            return None;
+        }
+        bucket.entries.get(&key)
+    }
+
+    /// 写入一条缓存条目；超出上限时整桶清空重来。
+    ///
+    /// Insert a cached entry, clearing the bucket if it reaches the cap.
+    pub(crate) fn insert(
+        &mut self,
+        to: DimId,
+        key: LinkKey,
+        border: Option<BlockBox>,
+        link: CachedLink,
+    ) {
+        let bucket = &mut self.by_target[to];
+        if bucket.version != key.version
+            || bucket.border != border
+            || bucket.entries.len() >= MAX_LINK_ENTRIES_PER_DIM
+        {
+            bucket.entries.clear();
+            bucket.version = key.version;
+            bucket.border = border;
+        }
+        bucket.entries.insert(key, link);
+    }
+
+    /// 当前目标维度桶里的缓存条目数（测试用）。
+    #[cfg(test)]
+    pub(crate) fn len_for(&self, to: DimId) -> usize {
+        self.by_target[to].entries.len()
     }
 }
 

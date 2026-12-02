@@ -470,6 +470,11 @@ pub(crate) struct Master {
     pub(crate) global: Global,
     /// 世界目录，写进度档案时用；`None` 表示不存档。
     pub(crate) world_dir: Option<std::path::PathBuf>,
+    /// 传送门链接缓存（多维度设计稿 7.3 第二层），按目标维度分桶、带版本号自动失效。
+    ///
+    /// Portal link cache (dimension design 7.3 layer 2), bucketed by target
+    /// dimension and invalidated automatically via the portal index version.
+    pub(crate) portal_links: crate::portal_index::PortalLinkCache,
     /// 上一刻全部岛交回的睡眠计数；主控在这一刻开头、天气之后据此决定跳早。
     /// 官方 `ServerLevel.tick` 的 `areEnoughSleeping` / `areEnoughDeepSleeping`
     /// 也是在天气之后、时间推进之前读上一刻的玩家状态。
@@ -938,6 +943,7 @@ impl World {
             master: Master {
                 global,
                 world_dir: config.world_dir.clone(),
+                portal_links: crate::portal_index::PortalLinkCache::default(),
                 sleep: PerDim::default(),
                 inbox,
                 refused_inboxes: Vec::new(),

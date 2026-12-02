@@ -913,6 +913,15 @@ impl Islands {
         self.slots.values().all(IslandSlot::is_home)
     }
 
+    /// 维度 `dim` 的全部岛都在主控手里。
+    ///
+    /// Whether every island of dimension `dim` is currently parked.
+    pub(crate) fn all_parked_in(&self, dim: DimId) -> bool {
+        self.slots
+            .iter()
+            .all(|(&id, slot)| dim_of(id) != dim || slot.is_home())
+    }
+
     /// 这名玩家在哪个岛上。岛不在主控手里时按它派出时的玩家名单算。
     ///
     /// The island a player is on; an island that is away answers from the
