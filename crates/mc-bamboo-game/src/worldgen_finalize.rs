@@ -47,7 +47,7 @@ use mc_bamboo_data::dimension::DimensionFacts;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::LevelHeight;
 use mc_bamboo_worldgen::{
-    chunk::Generator, gen_spawn::GenerationSpawn, random::Random,
+    chunk::Generator, feature::GeneratedEntity, gen_spawn::GenerationSpawn, random::Random,
     structure::jigsaw::place::PlacedEntity,
 };
 
@@ -290,18 +290,55 @@ pub fn template_entity_entries(
     cz: i32,
     entities: &[PlacedEntity],
 ) -> Vec<Tag> {
-    if entities.is_empty() {
-        return Vec::new();
+    structure_entity_entries(config, cx, cz, &[], entities).1
+}
+
+/// 区块 `(cx, cz)` 跑 FEATURES 时结构放下的生物：结构件代码直接建的（远古守卫者、女巫小屋的
+/// 女巫和猫、林地府邸的唤魔者 / 卫道士 / 悦灵、海底废墟的溺尸）先依次跑
+/// `finalizeSpawn(STRUCTURE)` 写成实体条目，模板实体（[`template_entity_entries`]）接在后面，
+/// 共用这一区块的区域随机源。末地城的潜影贝官方不跑 `finalizeSpawn`，和游戏层不认识的种类
+/// 一起原样还给调用方（第一项）。
+///
+/// 两类在官方是按各结构件 `addFreshEntityWithPassengers` 的先后交错的；这里先结构件生物、后
+/// 模板实体，只在同一区块里两类都有、而且区域随机源要逐位对上时才看得出差别（主世界的区域
+/// 随机源本来就对不上，见 [`region_random`]；下界、末地没有前一类生物）。
+///
+/// The mobs structures place while chunk `(cx, cz)` runs FEATURES. Those
+/// built by piece code (elder guardians, the swamp hut's witch and cat, the
+/// mansion's evokers / vindicators / allays, ocean ruin drowned) run
+/// `finalizeSpawn(STRUCTURE)` in turn and become entries, followed by the
+/// template entities, sharing the chunk's region random. End city shulkers
+/// skip `finalizeSpawn` in vanilla and come back unchanged (first item) with
+/// unmodelled kinds. Vanilla interleaves both kinds in piece order; only a
+/// chunk holding both, with a bit-exact region random, could tell.
+pub fn structure_entity_entries(
+    config: &WorldGenConfig,
+    cx: i32,
+    cz: i32,
+    mobs: &[GeneratedEntity],
+    templates: &[PlacedEntity],
+) -> (Vec<GeneratedEntity>, Vec<Tag>) {
+    let (finalized, kept): (Vec<_>, Vec<_>) = mobs.iter().partition(|mob| {
+        MobType::by_entity_type(mob.entity_type).is_some_and(|kind| kind != MobType::Shulker)
+    });
+    let kept: Vec<GeneratedEntity> = kept.into_iter().copied().collect();
+    if finalized.is_empty() && templates.is_empty() {
+        return (kept, Vec::new());
     }
-    let entries: Vec<Tag> = entities
+    let entries: Vec<Tag> = templates
         .iter()
         .map(crate::worldgen_entities::template_entity_tag)
         .collect();
-    let finalized = with_generator(config, |generator| {
+    let built = with_generator(config, |generator| {
         let chunk = ChunkPos::new(cx, cz);
         let mut level = RegionLevel::new(config, generator, chunk, FIRST_ENTITY_ID, TEMPLATE_SALT);
         let mut ticks = BlockTicks::new();
-        let mut out = Vec::with_capacity(entries.len());
+        let mut out = Vec::with_capacity(finalized.len() + entries.len());
+        out.extend(
+            finalized
+                .iter()
+                .filter_map(|mob| finalize_structure_mob(&mut level, &mut ticks, mob)),
+        );
         for entry in &entries {
             out.push(
                 finalize_entry(&mut level, &mut ticks, entry).unwrap_or_else(|| entry.clone()),
@@ -309,7 +346,68 @@ pub fn template_entity_entries(
         }
         Ok(out)
     });
-    finalized.unwrap_or(entries)
+    match built {
+        Ok(out) => (kept, out),
+        // 生成器建不出来时（不会发生）退回旧做法：模板条目原样、结构件生物不 finalize。
+        // Should the generator fail (it does not), fall back to the old path.
+        Err(_) => (mobs.to_vec(), entries),
+    }
+}
+
+/// 结构件代码建的一只生物：`create(STRUCTURE)` → 持久 / 满血 →
+/// `snapTo(x + 0.5, y, z + 0.5, 0, 0)` → `finalizeSpawn(STRUCTURE)` →
+/// `addFreshEntityWithPassengers`，写成实体条目。
+///
+/// One mob built by structure piece code: `create(STRUCTURE)` → persistence /
+/// full health → `snapTo(x + 0.5, y, z + 0.5, 0, 0)` →
+/// `finalizeSpawn(STRUCTURE)` → `addFreshEntityWithPassengers`, as an entry.
+fn finalize_structure_mob(
+    level: &mut RegionLevel<'_>,
+    ticks: &mut BlockTicks,
+    mob: &GeneratedEntity,
+) -> Option<Tag> {
+    let kind = MobType::by_entity_type(mob.entity_type)?;
+    let (x, y, z) = mob.pos;
+    let at = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+    let uid = {
+        let mut world = World::new(level, ticks);
+        let mut entity = world.prepare_entity(Entity::by_mob_type(kind, at));
+        snap_to(&mut entity, at, 0.0);
+        entity.with_mob(|_, state| {
+            state.persistence_required = mob.persistence_required;
+            // `heal(getMaxHealth())`：新实体本来就满血，这里照官方显式写一遍。
+            // `heal(getMaxHealth())`: a fresh mob is already full; set it explicitly.
+            if mob.full_health {
+                state.health = state
+                    .attributes
+                    .value(mc_bamboo_data::registries::attribute::MAX_HEALTH)
+                    as f32;
+            }
+        });
+        spawn::finalize_spawn(&mut world, kind, &mut entity, SpawnReason::Structure);
+        if kind == MobType::Cat {
+            // 结构件直接建的猫只有女巫小屋那一只。`cat_variant/all_black` 的生成条件里
+            // `#cats_spawn_as_black`（女巫小屋）的优先级是 1，高过其余所有花色，所以官方小屋里
+            // 的猫必定是黑猫；猫的 `finalize_spawn` 不查结构，这里照数据补上。
+            // The only cat piece code builds is the swamp hut's. `all_black` has
+            // the structure condition `#cats_spawn_as_black` at priority 1, above
+            // every other variant, so vanilla's hut cat is always black; the cat's
+            // `finalize_spawn` does not look at structures, so set it here.
+            let names = mc_bamboo_blocks::entity::mob::cat::variant_names();
+            if let Some(black) = names.iter().position(|name| *name == "minecraft:all_black") {
+                entity.with_mob(|_, mob| mob.cat.variant = black as i32);
+            }
+        }
+        let uid = world.add_prepared_entity(entity);
+        world.finish_jockeys(uid);
+        uid
+    };
+    let top = topmost_vehicle(&level.entities, uid);
+    let tag = level.entry(top);
+    for uid in level.entities.ids() {
+        level.entities.take_row(uid);
+    }
+    tag
 }
 
 /// 一条模板实体条目：读成实体、是生物就跑 `finalizeSpawn(STRUCTURE)`，再写回条目。
@@ -691,5 +789,147 @@ mod tests {
         let (piglin_riders, baby_riders) = count(false);
         assert_eq!(piglin_riders, 0, "关掉 SPAWN_MONSTERS 不该有僵尸猪灵骑手");
         assert!(baby_riders > 0);
+    }
+
+    /// 主世界的生成配置（带结构）。 An overworld generation config with structures.
+    fn overworld(seed: i64) -> WorldGenConfig {
+        WorldGenConfig {
+            seed,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        }
+    }
+
+    /// 区块 `(cx, cz)` 这次 FEATURES 放下的结构生物条目（和 `compute_feature_run` 同一份调用）。
+    /// The structure mob entries of chunk `(cx, cz)`'s FEATURES run.
+    fn structure_entries(config: &WorldGenConfig, cx: i32, cz: i32) -> Vec<Tag> {
+        let result = crate::worldgen_features::game_features(config, cx, cz, None).unwrap();
+        let (kept, entries) =
+            structure_entity_entries(config, cx, cz, &result.entities, &result.template_entities);
+        assert!(
+            kept.is_empty(),
+            "主世界没有不 finalize 的结构生物：{kept:?}"
+        );
+        entries
+    }
+
+    /// 主世界结构里的生物都生成、都跑过 `finalizeSpawn(STRUCTURE)`（跟随距离加成）而且持久：
+    /// 女巫小屋的女巫和黑猫（种子 42 区块 (-17, 22)）、海底废墟的溺尸（种子 0 (28, 21)）、
+    /// 海底神殿的远古守卫者（种子 0 (-71, -16)）、林地府邸的卫道士和唤魔者（种子 42
+    /// (-6380, -6053)，结构生成的唤魔者不当巡逻队长、头上没有旗帜）、村庄的村民（种子 2
+    /// (-26, 15)，模板实体）。
+    ///
+    /// Overworld structure mobs exist, ran `finalizeSpawn(STRUCTURE)` (follow-range
+    /// bonus) and persist: the swamp hut's witch and black cat, ocean ruin drowned,
+    /// monument elder guardians, mansion vindicators and evokers (a structure evoker
+    /// never leads a patrol, so no banner), and village villagers (template entities).
+    #[test]
+    fn overworld_structure_mobs_run_finalize_spawn() {
+        let ids = |entries: &[Tag]| -> Vec<String> {
+            entries.iter().map(|entry| string(entry, "id")).collect()
+        };
+        let finalized = |entry: &Tag| summary(entry).contains("bonus=true");
+        let persistent =
+            |entry: &Tag| matches!(field(entry, "PersistenceRequired"), Some(Tag::Byte(1)));
+
+        let hut = structure_entries(&overworld(42), -17, 22);
+        assert_eq!(ids(&hut), ["minecraft:witch", "minecraft:cat"]);
+        assert!(
+            hut.iter()
+                .all(|entry| finalized(entry) && persistent(entry))
+        );
+        assert_eq!(string(&hut[1], "variant"), "minecraft:all_black");
+
+        let ruin = structure_entries(&overworld(0), 28, 21);
+        assert!(!ruin.is_empty() && ids(&ruin).iter().all(|id| id == "minecraft:drowned"));
+        assert!(
+            ruin.iter()
+                .all(|entry| finalized(entry) && persistent(entry))
+        );
+
+        let monument = structure_entries(&overworld(0), -71, -16);
+        assert_eq!(ids(&monument), ["minecraft:elder_guardian"]);
+        assert!(finalized(&monument[0]) && persistent(&monument[0]));
+
+        let mansion = structure_entries(&overworld(42), -6380, -6053);
+        let mansion_ids = ids(&mansion);
+        assert!(
+            mansion_ids.contains(&"minecraft:evoker".to_owned()),
+            "{mansion_ids:?}"
+        );
+        assert!(
+            mansion_ids.contains(&"minecraft:vindicator".to_owned()),
+            "{mansion_ids:?}"
+        );
+        for entry in &mansion {
+            assert!(finalized(entry) && persistent(entry), "{}", summary(entry));
+            assert!(
+                slot(entry, "head").is_empty(),
+                "结构生成不抽队长：{}",
+                summary(entry)
+            );
+            if string(entry, "id") == "minecraft:vindicator" {
+                assert_eq!(slot(entry, "mainhand"), "minecraft:iron_axe");
+            }
+        }
+
+        let village = structure_entries(&overworld(2), -26, 15);
+        let village_ids = ids(&village);
+        assert!(
+            village_ids.contains(&"minecraft:villager".to_owned()),
+            "{village_ids:?}"
+        );
+        assert!(village.iter().all(finalized), "{village_ids:?}");
+    }
+
+    /// 结构件直接建的猫（只有女巫小屋会建）不管落在哪个区块、区域随机源抽到什么，都是黑猫。
+    ///
+    /// A cat built by piece code (only swamp huts build one) is black whatever
+    /// chunk it lands in and whatever the region random draws.
+    #[test]
+    fn swamp_hut_cats_are_always_black() {
+        let config = overworld(5);
+        for cx in 0..24 {
+            let cat = GeneratedEntity {
+                entity_type: mc_bamboo_data::registries::entity_type::CAT,
+                pos: (cx * 16 + 3, 70, 9),
+                persistence_required: true,
+                full_health: false,
+            };
+            let (kept, entries) = structure_entity_entries(&config, cx, 0, &[cat], &[]);
+            assert!(kept.is_empty());
+            assert_eq!(entries.len(), 1);
+            assert_eq!(string(&entries[0], "variant"), "minecraft:all_black");
+        }
+    }
+
+    /// 接进游戏：女巫小屋那一格经 `feature_writes_into` 合进区块、`build_region_column` 交付，
+    /// 盒子里有活的女巫和猫。
+    ///
+    /// Wired into the game: the swamp hut chunk merged through `feature_writes_into`
+    /// and delivered by `build_region_column` holds a live witch and cat.
+    #[test]
+    fn swamp_hut_mobs_arrive_with_their_chunk() {
+        let config = overworld(42);
+        let terrain =
+            crate::worldgen_features::cached_generate_chunk_with_structures(&config, -17, 22)
+                .unwrap();
+        let mut chunk = (*terrain).clone();
+        crate::worldgen_features::merge_feature_writes(
+            &mut chunk,
+            crate::worldgen_features::feature_writes_into(&config, -17, 22).unwrap(),
+        );
+        let column = crate::worldgen::build_region_column(&chunk).unwrap();
+        let mut kinds: Vec<MobType> = column
+            .entities()
+            .rows()
+            .iter()
+            .filter_map(|row| match &row.public.kind {
+                mc_bamboo_blocks::entity::store::KindPublic::Mob(mob) => Some(mob.mob_type),
+                _ => None,
+            })
+            .collect();
+        kinds.sort_by_key(|kind| format!("{kind:?}"));
+        assert_eq!(kinds, [MobType::Cat, MobType::Witch]);
     }
 }

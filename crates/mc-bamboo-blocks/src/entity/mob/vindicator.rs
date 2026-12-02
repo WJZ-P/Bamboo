@@ -134,12 +134,16 @@ pub(super) fn targets() -> GoalSelector {
 ///
 /// `Vindicator.populateDefaultEquipmentSlots` puts an iron axe in the main hand;
 /// the patrol and Mob initialization draw their numbers in the official order.
-pub(super) fn finalize_spawn(entity: &mut Entity, random: &dyn RandomSource) {
+pub(super) fn finalize_spawn(
+    entity: &mut Entity,
+    random: &dyn RandomSource,
+    reason: super::spawn::SpawnReason,
+) {
     entity.with_mob(|_, mob| {
         mob.equipment
             .set(EquipmentSlot::MainHand, ItemStack::new(items::IRON_AXE, 1));
         mob.raider.can_join_raid = true;
-        super::raider::finalize_patrol(mob, random, false, false);
+        super::raider::finalize_patrol(mob, random, reason, false);
         super::spawn::finalize_mob(random, mob);
     });
 }
