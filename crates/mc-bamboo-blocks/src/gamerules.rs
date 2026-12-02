@@ -78,6 +78,12 @@ pub struct BlockGameRules {
     /// `GameRules.BLOCK_EXPLOSION_DROP_DECAY`: block-caused blasts (respawn anchors) drop
     /// with probability 1/radius.
     pub block_explosion_drop_decay: bool,
+    /// `GameRules.TNT_EXPLOSION_DROP_DECAY`：`ExplosionInteraction.TNT` 的爆炸（点燃的 TNT、
+    /// TNT 矿车）炸掉的方块按 1/半径 的概率才掉落。
+    ///
+    /// `GameRules.TNT_EXPLOSION_DROP_DECAY`: blocks broken by a `TNT`-interaction blast (primed
+    /// TNT, TNT minecarts) drop with probability 1/radius.
+    pub tnt_explosion_drop_decay: bool,
     /// `GameRules.SPAWNER_BLOCKS_WORK`：刷怪笼会不会刷怪（`ServerLevel.isSpawnerBlockEnabled`）。
     ///
     /// `GameRules.SPAWNER_BLOCKS_WORK`: whether spawners work.
@@ -148,6 +154,7 @@ impl BlockGameRules {
             mob_drops: bool_default(gamerules::MOB_DROPS),
             mob_explosion_drop_decay: bool_default(gamerules::MOB_EXPLOSION_DROP_DECAY),
             block_explosion_drop_decay: bool_default(gamerules::BLOCK_EXPLOSION_DROP_DECAY),
+            tnt_explosion_drop_decay: bool_default(gamerules::TNT_EXPLOSION_DROP_DECAY),
             spawner_blocks_work: bool_default(gamerules::SPAWNER_BLOCKS_WORK),
             projectiles_can_break_blocks: bool_default(gamerules::PROJECTILES_CAN_BREAK_BLOCKS),
             max_entity_cramming: int_default(gamerules::MAX_ENTITY_CRAMMING),
@@ -253,6 +260,7 @@ fn assign_bool(rules: &mut BlockGameRules, name: &str, value: bool) {
         "mob_drops" => rules.mob_drops = value,
         "mob_explosion_drop_decay" => rules.mob_explosion_drop_decay = value,
         "block_explosion_drop_decay" => rules.block_explosion_drop_decay = value,
+        "tnt_explosion_drop_decay" => rules.tnt_explosion_drop_decay = value,
         "spawner_blocks_work" => rules.spawner_blocks_work = value,
         "projectiles_can_break_blocks" => rules.projectiles_can_break_blocks = value,
         _ => {}
@@ -273,6 +281,20 @@ fn assign_int(rules: &mut BlockGameRules, name: &str, value: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `tnt_explosion_drop_decay` 缺省关着，官方文本能把它打开。
+    /// `tnt_explosion_drop_decay` defaults off and the official text turns it on.
+    #[test]
+    fn tnt_explosion_drop_decay_follows_the_rule_text() {
+        let mut rules = BlockGameRules::vanilla();
+        assert!(!rules.tnt_explosion_drop_decay);
+        assert_eq!(
+            rules.tnt_explosion_drop_decay,
+            RULES[gamerules::TNT_EXPLOSION_DROP_DECAY].default_bool
+        );
+        apply_text(&mut rules, "minecraft:tnt_explosion_drop_decay", "true").unwrap();
+        assert!(rules.tnt_explosion_drop_decay);
+    }
 
     #[test]
     fn vanilla_matches_the_generated_defaults() {
