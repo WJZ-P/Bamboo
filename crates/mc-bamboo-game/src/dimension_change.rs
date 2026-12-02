@@ -55,6 +55,12 @@ pub(crate) enum TransitBreak {
     JoinOverworld,
     /// 珍珠票一律挂在主世界的宿主上（老行为）。
     OverworldPearlTickets,
+    /// 过下界传送门不找现成的门，一律建新门。
+    PortalSkipsSearch,
+    /// 过下界传送门的出口不用相对位置，一律落在门的正中。
+    PortalIgnoresRelative,
+    /// 找门只看已加载的区块（没有传送门索引）。
+    PortalLoadedOnly,
 }
 
 #[cfg(test)]
@@ -91,14 +97,20 @@ pub(crate) enum TransitTarget {
     /// player's own point already broke (falling back to the world spawn in
     /// another dimension) and `NO_RESPAWN_BLOCK_AVAILABLE` is due.
     Respawn { missing: bool },
-    /// 下界传送门：缩放并夹进目标边界的点，找门 / 建门由传送门任务解析。
+    /// 下界传送门（[`crate::nether_portal`]）：缩放并夹进目标边界的点 `pos`，入口传送门的轴
+    /// `axis`（入口那格已经不是传送门时是 X）和实体在入口矩形里的相对位置 `relative`
+    /// （`PortalShape.getRelativePosition`）。找门 / 建门在目标维度上解析。
     ///
-    /// A nether portal: the scaled and clamped target point; the portal task
-    /// resolves finding or building the portal.
-    // 留给下界传送门（D7）、末地（D8）的接口，现在只有测试构造。
-    // An interface for the portal and end tasks; only tests build it yet.
-    #[cfg_attr(not(test), allow(dead_code))]
-    NetherPortal { pos: BlockPos },
+    /// A nether portal: the scaled and clamped target point `pos`, the entry
+    /// portal's `axis` (X when the entry cell is no longer a portal) and the
+    /// entity's position `relative` to the entry rectangle
+    /// (`PortalShape.getRelativePosition`). Finding or building the exit is
+    /// resolved in the target dimension.
+    NetherPortal {
+        pos: BlockPos,
+        axis: mc_bamboo_core::Axis,
+        relative: Vec3,
+    },
     /// 进末地：`END_SPAWN_POINT` 处建平台。
     ///
     /// Entering the end: build the platform at `END_SPAWN_POINT`.
@@ -388,6 +400,39 @@ pub(crate) fn arrive_entities(
                 if let Some(mob) = entity.kind.mob_mut() {
                     mob.x_rot = pitch;
                     mob.y_head_rot = yaw;
+                }
+            }
+        });
+    }
+}
+
+/// 过下界传送门的实体到达：整棵树放进这个岛，根落在 `position`，朝向加 `yaw`（官方
+/// `TeleportTransition` 的 `Relative.DELTA | ROTATION`：速度保留，朝向相对），乘客先放在同一点。
+///
+/// Entities arriving through a nether portal: the tree goes into this
+/// island with the root at `position` and `yaw` added (vanilla relatives
+/// `DELTA | ROTATION`: motion kept, rotation relative); passengers start at
+/// the same point.
+pub(crate) fn arrive_entities_through_portal(
+    region: &mut Region,
+    rows: Vec<EntityRow>,
+    position: Vec3,
+    yaw: f32,
+) {
+    let uids: Vec<EntityUid> = rows.iter().map(|row| row.public.uid).collect();
+    for row in rows {
+        region.entities.insert_row_preserving(row);
+    }
+    for (index, uid) in uids.into_iter().enumerate() {
+        region.entities.with_mut(uid, |entity| {
+            entity.position = position;
+            entity.old_position = position;
+            entity.on_ground = false;
+            if index == 0 && yaw != 0.0 {
+                entity.y_rot += yaw;
+                if let Some(mob) = entity.kind.mob_mut() {
+                    mob.y_head_rot += yaw;
+                    mob.y_body_rot += yaw;
                 }
             }
         });

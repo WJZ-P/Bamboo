@@ -180,6 +180,62 @@ impl PortalShape {
 }
 
 impl Behaviour for NetherPortal {
+    /// `NetherPortalBlock.randomTick`：刷怪开着、不是和平、维度允许门里刷猪灵（只有主世界）、
+    /// `nextInt(2000) < 难度`、附近有玩家时，往下找到门底，那一格能刷就在上面以 `STRUCTURE`
+    /// 刷一只僵尸猪灵，并给它和它的坐骑设传送门冷却。
+    ///
+    /// `NetherPortalBlock.randomTick`: with monsters spawning, not peaceful,
+    /// the dimension allowing portal piglins (the overworld only),
+    /// `nextInt(2000) < difficulty` and a player close enough, walk down to
+    /// the portal's bottom and, if that block is a valid spawn, spawn a
+    /// zombified piglin above it for `STRUCTURE`, setting the portal cooldown
+    /// on it and its vehicle.
+    fn random_tick(&self, _state: BlockState, world: &mut World, pos: BlockPos) {
+        use crate::entity::mob::{MobType, spawn};
+        let rules = world.block_game_rules();
+        let difficulty = world.difficulty_id();
+        if !(rules.spawn_mobs && rules.spawn_monsters)
+            || difficulty == 0
+            || !world.dimension().attributes.nether_portal_spawns_piglin
+            || world.random().next_int(2000) >= difficulty
+            || !world.any_player_close_enough_for_spawning(pos)
+        {
+            return;
+        }
+        let mut at = pos;
+        while world.block_state(at).is(blocks::NETHER_PORTAL) && at.y > world.min_y() {
+            at = at.below();
+        }
+        if !world
+            .block_state(at)
+            .is_valid_spawn_surface(MobType::ZombifiedPiglin.entity_type())
+        {
+            return;
+        }
+        let uid = spawn::spawn_type_at(
+            world,
+            MobType::ZombifiedPiglin,
+            at.above(),
+            spawn::SpawnReason::Structure,
+        );
+        let mut vehicle = None;
+        world.with_entity_mut(uid, &mut |entity| {
+            vehicle = entity.vehicle;
+            if let Some(mob) = entity.kind.mob_mut() {
+                mob.portal_cooldown = 300;
+            }
+        });
+        if let Some(vehicle) = vehicle {
+            world.with_entity_mut(vehicle, &mut |entity| {
+                if let Some(mob) = entity.kind.mob_mut() {
+                    mob.portal_cooldown = 300;
+                } else {
+                    entity.portal_cooldown = 300;
+                }
+            });
+        }
+    }
+
     fn update_shape(
         &self,
         state: BlockState,

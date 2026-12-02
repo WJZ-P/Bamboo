@@ -58,7 +58,7 @@ fn of_size(center: Vec3, x: f64, y: f64, z: f64) -> Aabb {
 ///
 /// `CollisionGetter.findFreePosition`: inflate in-border block boxes by half the size,
 /// cut them from the allowed centres and take the point nearest the preferred one.
-pub(super) fn find_free_position(
+pub(crate) fn find_free_position(
     view: &dyn BlockView,
     context: CollisionContext,
     allowed: Aabb,

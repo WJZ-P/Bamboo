@@ -945,6 +945,7 @@ public final class Probe {
             section("leaving", () -> leaving(kitten, mochi, late));
             section("world border", () -> worldBorder(kitten, late));
             section("dimension change", () -> dimensionChange(kitten, late));
+            section("nether portal", () -> netherPortal(kitten));
 
             section("long running", () -> {
                 await("play: keep-alives and the latency broadcast arrived", JOIN_TIMEOUT_MILLIS, kitten::longRunningDone);
@@ -3405,6 +3406,68 @@ public final class Probe {
                     () -> actor.chunksSinceRespawn.contains(homeChunk));
             await("dimension: the other player sees the traveller again",
                     () -> observer.remotes.containsKey(actor.entityId));
+        }
+
+        /**
+         * 下界传送门：用黑曜石搭框、放火点燃，玩家（创造模式，等待 0 刻）站进门里到下界，出口在
+         * 缩放后的位置附近；走出门、等冷却过去再走回门里，回到主世界原来那座门的同一个相对位置。
+         *
+         * Nether portal: build an obsidian frame, light it with fire, step in (creative, no
+         * wait) and reach the nether near the scaled point; step out, let the cooldown pass,
+         * step back in and return to the same spot of the original overworld portal.
+         */
+        private void netherPortal(Join actor) throws IOException {
+            // 世界边界一节把边界挪走了：目标点会被夹到边界里，这里先还原成缺省的。
+            // The world border section moved the border and the target would be
+            // clamped into it; restore the default first.
+            actor.send(new ServerboundChatCommandPacket("worldborder center 0 0"));
+            actor.send(new ServerboundChatCommandPacket("worldborder set 59999968"));
+            pumpFor(SETTLE_MILLIS);
+            Vec3 home = actor.position;
+            int bx = net.minecraft.util.Mth.floor(home.x) + 2;
+            int bz = net.minecraft.util.Mth.floor(home.z) + 4;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "fill %d -61 %d %d -57 %d minecraft:obsidian", bx - 1, bz, bx + 2, bz)));
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "fill %d -60 %d %d -58 %d minecraft:air", bx, bz, bx + 1, bz)));
+            pumpFor(SETTLE_MILLIS);
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "setblock %d -60 %d minecraft:fire", bx, bz)));
+            pumpFor(SETTLE_MILLIS);
+            int before = actor.respawns;
+            double entryX = bx + 0.5;
+            double entryZ = bz + 0.25;
+            // 一次是 /tp，一次是到下界。 / One for /tp, one for the arrival.
+            actor.expectedTeleports += 2;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "tp @s %.2f -60 %.2f", entryX, entryZ)));
+            await("portal: the player reaches the nether through the lit portal",
+                    () -> actor.respawns == before + 1 && actor.dimension.equals(Level.NETHER));
+            await("portal: the nether chunk under the player arrives",
+                    () -> actor.chunksSinceRespawn.contains(new ChunkPos(
+                            net.minecraft.util.Mth.floor(actor.position.x / 16.0),
+                            net.minecraft.util.Mth.floor(actor.position.z / 16.0))));
+            Vec3 exit = actor.position;
+            boolean near = Math.abs(exit.x - entryX / 8.0) <= 17.0 && Math.abs(exit.z - entryZ / 8.0) <= 17.0;
+            if (!near) {
+                System.out.println("PROBE note portal: entry " + entryX + " " + entryZ + " exit " + exit);
+            }
+            check("portal: the nether exit is near the scaled entry", near);
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "tp @s %.4f %.4f %.4f", exit.x, exit.y, exit.z + 3.0)));
+            await("portal: the player steps out of the nether portal",
+                    () -> Math.abs(actor.position.z - (exit.z + 3.0)) < 0.01);
+            // 冷却 10 刻。 / The cooldown is 10 ticks.
+            pumpFor(1500);
+            actor.expectedTeleports += 2;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "tp @s %.4f %.4f %.4f", exit.x, exit.y, exit.z)));
+            await("portal: the player comes back to the overworld",
+                    () -> actor.respawns == before + 2 && actor.dimension.equals(Level.OVERWORLD));
+            await("portal: the player is back at the original portal",
+                    () -> Math.abs(actor.position.x - entryX) < 0.01 && Math.abs(actor.position.y + 60.0) < 0.01
+                            && Math.abs(actor.position.z - entryZ) < 0.01);
         }
 
         /**

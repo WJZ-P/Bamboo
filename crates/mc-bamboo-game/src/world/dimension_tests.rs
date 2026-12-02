@@ -764,12 +764,12 @@ fn empty_dimension_overhead() {
     );
 }
 
-/// 在途表：登记玩家换维度（同一名玩家以新的为准）、收下离境实体、玩家下线作废；传送门的
-/// 目标由传送门任务解析，在那之前刻尾原样留着。
+/// 在途表：登记玩家换维度（同一名玩家以新的为准）、收下离境实体、玩家下线作废；末地的
+/// 目标由末地任务解析，在那之前刻尾原样留着。
 ///
 /// The transit table: registering a player's dimension change (a newer
 /// request for the same player wins), taking departures and voiding on
-/// leave; portal targets wait for the portal task and stay at the tick tail.
+/// leave; end targets wait for the end task and stay at the tick tail.
 #[test]
 fn the_transit_table_records_and_voids_requests() {
     use super::transits::Departure;
@@ -790,10 +790,8 @@ fn the_transit_table_records_and_voids_requests() {
     master.accept_departures([Departure {
         from: 0,
         rows: Vec::new(),
-        to: DimId::Nether,
-        target: TransitTarget::NetherPortal {
-            pos: BlockPos::new(1, 2, 3),
-        },
+        to: DimId::End,
+        target: TransitTarget::EndPlatform,
         since: 0,
     }]);
     assert_eq!(
@@ -807,7 +805,7 @@ fn the_transit_table_records_and_voids_requests() {
     assert_eq!(
         server.world.master.dim_transits.departures.len(),
         1,
-        "传送门的目标刻尾还不落地"
+        "末地的目标刻尾还不落地"
     );
     server.leave(&client);
     server.tick();

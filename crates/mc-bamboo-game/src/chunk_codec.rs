@@ -152,7 +152,7 @@ pub(crate) fn encode_entities(
 /// Sections are written by ascending y. A column only holds sections inside
 /// the world (`PoiStore` takes columns by world height and decoding filters by
 /// it), so the map order is enough without knowing the height.
-fn encode_poi(poi: Option<&PoiColumn>) -> Option<Vec<u8>> {
+pub(crate) fn encode_poi(poi: Option<&PoiColumn>) -> Option<Vec<u8>> {
     let poi = poi?;
     if poi.is_empty() {
         return None;
@@ -253,6 +253,15 @@ fn decode_packed(
         column: decoded.column,
         persisted_status: decoded.persisted_status,
     })
+}
+
+/// 一格 `poi/` 的字节解成一列（传送门索引读盘用）；解不开是 `None`。
+///
+/// Decode one `poi/` cell's bytes into a column (for the portal index); `None`
+/// when it does not parse.
+pub(crate) fn decode_poi_bytes(bytes: &[u8], height: LevelHeight) -> Option<PoiColumn> {
+    let tag = parse_named(bytes).ok()?;
+    Some(decode_poi(&tag, height).0)
 }
 
 /// 读回 `poi/` 的根标签。坏数据按官方 `PackedChunk.parse` 处理：读不出来的
