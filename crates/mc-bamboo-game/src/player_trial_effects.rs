@@ -158,7 +158,13 @@ pub(crate) fn on_removed(region: &mut Region, id: PlayerId) {
                 mob_effect::WIND_CHARGED => {
                     let (center, radius) =
                         trial_effects::wind_charged_burst(position, DYING_SIZE, &mut random);
-                    trial_effects::wind_burst(&mut world, id.0, center, radius);
+                    trial_effects::wind_burst(
+                        &mut world,
+                        id.0,
+                        mc_bamboo_data::registries::entity_type::PLAYER,
+                        center,
+                        radius,
+                    );
                 }
                 _ => {
                     let cramming = world.block_game_rules().max_entity_cramming;

@@ -274,7 +274,7 @@ pub(crate) fn apply(me: &Entity, world: &mut World, command: TrialEffectCommand)
     match command {
         TrialEffectCommand::Cobwebs(positions) => place_cobwebs(world, &positions),
         TrialEffectCommand::WindBurst { center, radius } => {
-            wind_burst(world, me.id, center, radius)
+            wind_burst(world, me.id, me.kind.entity_type(), center, radius)
         }
         TrialEffectCommand::Slimes { position, count } => {
             for _ in 0..count {
@@ -303,8 +303,8 @@ pub fn place_cobwebs(world: &mut World, positions: &[BlockPos]) {
 /// AbstractWindCharge.EXPLOSION_DAMAGE_CALCULATOR, ..., TRIGGER, ...)`, the same harmless,
 /// exposure-scaled (multiplier 1) trigger explosion as a wind charge; the source is not a
 /// breeze wind charge, so blocks are always triggered.
-pub fn wind_burst(world: &mut World, source: i32, center: Vec3, radius: f32) {
-    world.explode_wind_charge(center, radius, 1.0, source, true);
+pub fn wind_burst(world: &mut World, source: i32, source_type: i32, center: Vec3, radius: f32) {
+    world.explode_wind_charge(center, radius, 1.0, source, source_type, true);
 }
 
 /// 渗浆的落地（`spawnSlimeOffspring`）：`EntityTypes.SLIME.create(TRIGGERED)`、`setSize(2, true)`、
