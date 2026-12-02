@@ -193,14 +193,18 @@ impl FightLevel for RegionFightLevel<'_> {
         }
     }
 
-    fn create_dragon(&mut self, position: Vec3, yaw: f32, origin: BlockPos) -> Option<[u8; 16]> {
-        // `setFightOrigin(origin)` 只给第 2 期的飞行用，占位的龙不记。
-        // `setFightOrigin(origin)` only matters to phase 2 flight.
-        let _ = origin;
+    fn create_dragon(
+        &mut self,
+        position: Vec3,
+        yaw: f32,
+        origin: BlockPos,
+        fight: mc_bamboo_blocks::entity::mob::ender_dragon::FightView,
+    ) -> Option<[u8; 16]> {
         let mut uuid = None;
         self.with_world(|world| {
-            uuid =
-                mc_bamboo_blocks::entity::mob::ender_dragon::spawn_for_fight(world, position, yaw);
+            uuid = mc_bamboo_blocks::entity::mob::ender_dragon::spawn_for_fight(
+                world, position, yaw, origin, fight,
+            );
         });
         uuid
     }

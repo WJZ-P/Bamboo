@@ -727,6 +727,14 @@ impl BlockView for ParallelBlockView<'_> {
         self.inner.raid_at(pos)
     }
 
+    fn dragon_fight(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
+        self.inner.dragon_fight()
+    }
+
+    fn motion_blocking_no_leaves_y(&self, pos: BlockPos) -> i32 {
+        self.inner.motion_blocking_no_leaves_y(pos)
+    }
+
     fn precipitates_at(&self, pos: BlockPos) -> bool {
         self.inner.precipitates_at(pos)
     }

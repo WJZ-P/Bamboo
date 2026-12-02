@@ -90,11 +90,6 @@ pub(crate) fn with_mob<R>(
 
 fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: ThrottlePlan) {
     timing::span!(Other);
-    // 龙战第 1 期：活着的末影龙是不动的占位，见 `ender_dragon::tick_placeholder`。
-    // Dragon fight phase 1: a living ender dragon is a still placeholder.
-    if super::ender_dragon::tick_placeholder(me, mob) {
-        return;
-    }
     // `Shulker.getDeltaMovement()` 恒为 0：别人塞进来的速度（爆炸、风弹）一概不算。
     // `Shulker.getDeltaMovement()` is always zero: velocity pushed in by others
     // (explosions, wind charges) never counts.
@@ -1346,6 +1341,10 @@ pub fn can_be_affected(kind: super::MobType, effect: i32) -> bool {
 ///
 /// `LivingEntity.addEffect`: checks `canBeAffected`, adds the effect and refreshes attributes.
 pub fn add_effect(mob: &mut Mob, instance: super::effects::EffectInstance) -> bool {
+    // `EnderDragon.addEffect` 恒假。 / `EnderDragon.addEffect` always fails.
+    if mob.mob_type == super::MobType::EnderDragon {
+        return false;
+    }
     if !can_be_affected(mob.mob_type, instance.effect)
         || !super::spider::can_be_affected(mob, instance.effect)
     {
@@ -1618,6 +1617,12 @@ fn is_in_wall(me: &Entity, mob: &Mob, view: &dyn BlockView) -> bool {
 
 /// `tickDeath`：第 20 刻移除。
 fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    // `EnderDragon.tickDeath`：飘上去、放经验、200 刻后通知龙战。
+    // `EnderDragon.tickDeath`: rise, award experience, tell the fight at 200.
+    if mob.mob_type == super::MobType::EnderDragon {
+        super::ender_dragon::tick_death(me, mob, ctx);
+        return;
+    }
     if mob.mob_type == super::MobType::Creaking && super::creaking::tear_down_death(me, mob) {
         return;
     }
@@ -1637,6 +1642,11 @@ fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 
 /// `Animal.aiStep` → `AgeableMob.aiStep` → `Mob.aiStep` → `LivingEntity.aiStep`。
 fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: ThrottlePlan) {
+    // `EnderDragon.aiStep` 不调 `super.aiStep()`。 / `EnderDragon.aiStep` never calls super.
+    if mob.mob_type == super::MobType::EnderDragon {
+        super::ender_dragon::ai_step(me, mob, ctx);
+        return;
+    }
     mob.needs_sync = std::mem::take(&mut mob.knockback_sync);
     // `Hoglin.aiStep` / `Zoglin.aiStep`：先把攻击动画减一，再走父类。
     // `Hoglin.aiStep` / `Zoglin.aiStep`: count the attack animation down before `super`.
@@ -3888,14 +3898,9 @@ pub(crate) fn hurt_server(
     source: DamageSource,
     amount: f32,
 ) -> bool {
-    // 龙战第 1 期的占位龙不受伤：官方 `EnderDragon.hurtServer` 打在身体分体上，只认玩家
-    // 造成的或 `#always_hurts_ender_dragons` 的伤害，非头部只算四分之一，致命一击进 `DYING`
-    // 阶段而不是死，这些和分体一起是第 2 期。
-    // The phase 1 placeholder dragon takes no damage: vanilla routes it
-    // through the body part with player-only damage, quartered off the head
-    // and a `DYING` phase instead of death, all phase 2.
+    // `EnderDragon.hurtServer` = `hurt(level, body, source, damage)`。
     if mob.mob_type == super::MobType::EnderDragon {
-        return false;
+        return super::ender_dragon::hurt(me, mob, ctx, super::ender_dragon::BODY, source, amount);
     }
     // `Creaking.hurtServer`：绑定心的嘎枝不掉血，改由心放树脂和连线效果。
     if mob.mob_type == super::MobType::Creaking
@@ -4368,6 +4373,10 @@ fn actually_hurt(me: &mut Entity, mob: &mut Mob, source: DamageSource, amount: f
 
 /// `LivingEntity.knockback`。
 pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, dz: f64) {
+    // `EnderDragon.knockback`：坐着时不被击退。 / A sitting dragon ignores knockback.
+    if mob.mob_type == super::MobType::EnderDragon && super::ender_dragon::ignores_knockback(mob) {
+        return;
+    }
     let strength = strength * (1.0 - mob.attributes.value(attribute::KNOCKBACK_RESISTANCE));
     if strength <= 0.0 {
         return;
@@ -4784,7 +4793,13 @@ fn killing_blow(source: &DamageSource) -> crate::KillingBlow {
 }
 
 fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
-    mob.dead = true;
+    // `EnderDragon.handleKillingBlow` 取代 `dead = true`：在飞的龙回到 1 血进 `DYING`。
+    // `EnderDragon.handleKillingBlow` replaces `dead = true`.
+    if mob.mob_type == super::MobType::EnderDragon {
+        super::ender_dragon::handle_killing_blow(me, mob, ctx);
+    } else {
+        mob.dead = true;
+    }
     // `killer.killedEntity(level, this, source)` 在 `ENTITY_DIE` 和掉落之前：闪电苦力怕
     // （`Creeper.killedEntity`）按 `charged_creeper/root` 给受害者掉一个头颅，每只苦力怕
     // 只掉一次。
@@ -4849,6 +4864,18 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
         super::fox::drop_mouth_item(me, mob, ctx);
     }
     let by_player = mob.last_hurt_by_player_memory_time > 0;
+    // 末影龙直接继承 `Mob`：`xpReward` 是 0，战利品表是空的。
+    // The dragon extends `Mob` directly: no experience, an empty loot table.
+    if mob.mob_type == super::MobType::EnderDragon {
+        mob.events.push(MobEvent::Death);
+        if ctx.blocks().block_game_rules().mob_drops {
+            ctx.emit(
+                Command::DropMobLoot(super::MobDeathLoot::new(me, mob, source)),
+                me,
+            );
+        }
+        return;
+    }
     if mob.mob_type.is_skeleton() {
         mob.events.push(MobEvent::Death);
         super::skeleton_drops::drop_on_death(me, mob, ctx, source, by_player);

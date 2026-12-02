@@ -2286,6 +2286,7 @@ fn snap_of(entity: Entity) -> OfficialEntity {
         }
         EntityKind::WindCharge(_) => ("wind_charge".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::WitherSkull(_) => ("wither_skull".to_owned(), -1, -1, -1, 0, -1, -1, -1),
+        EntityKind::DragonFireball(_) => ("dragon_fireball".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::ShulkerBullet(_) => ("shulker_bullet".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::FireworkRocket(_) => ("firework_rocket".to_owned(), -1, -1, -1, 0, -1, -1, -1),
         EntityKind::LeashKnot(_) => ("leash_knot".to_owned(), -1, -1, -1, 0, -1, -1, -1),

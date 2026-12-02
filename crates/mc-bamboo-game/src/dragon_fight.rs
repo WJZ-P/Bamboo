@@ -112,7 +112,13 @@ pub trait FightLevel {
     /// 龙战原点 `origin`），返回它的 UUID；生成不出来是 `None`。
     ///
     /// The entity part of `createNewDragon`; returns the dragon's UUID.
-    fn create_dragon(&mut self, position: Vec3, yaw: f32, origin: BlockPos) -> Option<[u8; 16]>;
+    fn create_dragon(
+        &mut self,
+        position: Vec3,
+        yaw: f32,
+        origin: BlockPos,
+        fight: mc_bamboo_blocks::entity::mob::ender_dragon::FightView,
+    ) -> Option<[u8; 16]>;
     /// `level.getRandom().nextFloat()`。
     fn random_float(&mut self) -> f32;
     /// `addTicketWithRadius(DRAGON, (0, 0), 9)` / `removeTicketWithRadius(...)`。
@@ -649,7 +655,7 @@ impl DragonFight {
     fn create_new_dragon(&mut self, level: &mut dyn FightLevel) -> Option<[u8; 16]> {
         let position = self.arena_center();
         let yaw = level.random_float() * 360.0;
-        let uuid = level.create_dragon(position, yaw, self.origin)?;
+        let uuid = level.create_dragon(position, yaw, self.origin, self.view())?;
         self.dragon_uuid = Some(uuid);
         self.dirty = true;
         Some(uuid)
@@ -824,6 +830,17 @@ impl DragonFight {
     pub const fn has_previously_killed_dragon(&self) -> bool {
         self.previously_killed
     }
+
+    /// 给龙看的快照（方块层的 [`FightView`](mc_bamboo_blocks::entity::mob::ender_dragon::FightView)）。
+    ///
+    /// The snapshot the dragon reads.
+    pub const fn view(&self) -> mc_bamboo_blocks::entity::mob::ender_dragon::FightView {
+        mc_bamboo_blocks::entity::mob::ender_dragon::FightView {
+            dragon_uuid: self.dragon_uuid,
+            alive_crystals: self.alive_crystals,
+            previously_killed: self.previously_killed,
+        }
+    }
 }
 
 /// 岛上一刻的龙战：`ServerLevel.tick` 在方块事件之后、实体之前（`emptyTime < 300`）调。
@@ -864,6 +881,22 @@ pub(crate) fn dragon_killed(region: &mut crate::region::Region, dragon: [u8; 16]
         fight.update_dragon(&mut level, dragon, progress);
         fight.set_dragon_killed(&mut level, dragon);
     }
+    region.dragon_fight = Some(fight);
+}
+
+/// 方块层报来末影龙这一刻的 `updateDragon`（[`mc_bamboo_blocks::Effect::EnderDragonUpdated`]）：
+/// 持有龙战的岛才做，只认这一场的龙。
+///
+/// The dragon's `updateDragon` this tick, on the island holding the fight.
+pub(crate) fn dragon_updated(region: &mut crate::region::Region, dragon: [u8; 16], progress: f32) {
+    let Some(mut fight) = region.dragon_fight.take() else {
+        return;
+    };
+    fight.update_dragon(
+        &mut region_level::RegionFightLevel { region },
+        dragon,
+        progress,
+    );
     region.dragon_fight = Some(fight);
 }
 

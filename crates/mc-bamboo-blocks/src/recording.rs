@@ -849,6 +849,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::NetherPortalTransit { .. } => 51,
         Effect::EndCrystalDestroyed { .. } => 52,
         Effect::EnderDragonKilled { .. } => 53,
+        Effect::EnderDragonUpdated { .. } => 54,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1200,7 +1201,8 @@ fn hash_effect(effect: &Effect) -> u64 {
             uuid.hash(&mut hasher);
             pos.hash(&mut hasher);
         }
-        Effect::EnderDragonKilled { uuid, progress } => {
+        Effect::EnderDragonKilled { uuid, progress }
+        | Effect::EnderDragonUpdated { uuid, progress } => {
             uuid.hash(&mut hasher);
             progress.to_bits().hash(&mut hasher);
         }
@@ -3105,6 +3107,17 @@ impl Level for Recording<'_> {
         // Raid state follows raiders and villagers, so it counts as touching entities.
         self.note_entities(31);
         self.level.raid_at(pos)
+    }
+
+    fn dragon_fight_view(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
+        // 龙战的计数跟着水晶走，按碰了实体算。
+        // The fight's counts follow the crystals, so they count as touching entities.
+        self.note_entities(31);
+        self.level.dragon_fight_view()
+    }
+
+    fn heightmap_no_leaves_y(&self, pos: BlockPos) -> i32 {
+        self.level.heightmap_no_leaves_y(pos)
     }
 
     fn is_dark_outside(&self) -> bool {

@@ -926,6 +926,10 @@ pub enum KindData {
     /// A wither skull: `add_entity` data uses the owner id; `DATA_DANGEROUS` is a
     /// boolean synced value.
     WitherSkull(mc_bamboo_blocks::entity::wither_skull::WitherSkullPublic),
+    /// 龙息弹：`add_entity` 的 data 用主人 ID，没有自己的元数据。
+    ///
+    /// A dragon fireball: `add_entity` data uses the owner id; no synced data.
+    DragonFireball(mc_bamboo_blocks::entity::dragon_fireball::DragonFireballPublic),
     /// 潜影弹：`add_entity` 的 data 用主人 ID，没有自己的元数据。
     ///
     /// A shulker bullet: `add_entity` data uses the owner id; no synced data of its own.
@@ -1081,6 +1085,7 @@ impl Snapshot {
             }
             KindData::WindCharge(charge) => charge.owner.unwrap_or(0),
             KindData::WitherSkull(skull) => skull.owner.unwrap_or(0),
+            KindData::DragonFireball(fireball) => fireball.owner.unwrap_or(0),
             KindData::ShulkerBullet(bullet) => bullet.owner.unwrap_or(0),
             KindData::FireworkRocket(firework) => firework.owner.unwrap_or(0),
             KindData::FishingHook(hook) => hook.owner.unwrap_or(self.id),
@@ -1129,6 +1134,7 @@ impl KindData {
             KindPublic::OminousItemSpawner(stack) => Self::OminousItemSpawner(stack.clone()),
             KindPublic::WindCharge(charge) => Self::WindCharge(*charge),
             KindPublic::WitherSkull(skull) => Self::WitherSkull(*skull),
+            KindPublic::DragonFireball(fireball) => Self::DragonFireball(*fireball),
             KindPublic::ShulkerBullet(bullet) => Self::ShulkerBullet(*bullet),
             KindPublic::Boat(boat) => Self::Boat(boat.clone()),
             KindPublic::FireworkRocket(firework) => Self::FireworkRocket(firework.clone()),
@@ -1169,6 +1175,7 @@ impl KindData {
                 | Self::LargeFireball(_)
                 | Self::WindCharge(_)
                 | Self::WitherSkull(_)
+                | Self::DragonFireball(_)
                 | Self::ShulkerBullet(_)
                 | Self::FireworkRocket(_)
         )
@@ -1194,6 +1201,7 @@ impl KindData {
             | Self::OminousItemSpawner(_)
             | Self::WindCharge(_)
             | Self::WitherSkull(_)
+            | Self::DragonFireball(_)
             | Self::ShulkerBullet(_)
             | Self::Boat(_)
             | Self::FireworkRocket(_)
@@ -1227,6 +1235,7 @@ impl KindData {
             | Self::EvokerFangs
             | Self::WindCharge(_)
             | Self::WitherSkull(_)
+            | Self::DragonFireball(_)
             | Self::ShulkerBullet(_)
             | Self::Boat(_)
             | Self::FireworkRocket(_)
@@ -1250,6 +1259,7 @@ impl KindData {
             Self::SmallFireball(fireball) | Self::LargeFireball(fireball) => Some(fireball.uuid),
             Self::WindCharge(charge) => Some(charge.uuid),
             Self::WitherSkull(skull) => Some(skull.uuid),
+            Self::DragonFireball(fireball) => Some(fireball.uuid),
             Self::ShulkerBullet(bullet) => Some(bullet.uuid),
             Self::FireworkRocket(firework) => Some(firework.uuid),
             Self::FishingHook(hook) => Some(hook.uuid),
@@ -1273,6 +1283,7 @@ impl KindData {
             Self::SmallFireball(fireball) | Self::LargeFireball(fireball) => Some(fireball.pitch),
             Self::WindCharge(charge) => Some(charge.pitch),
             Self::WitherSkull(skull) => Some(skull.pitch),
+            Self::DragonFireball(fireball) => Some(fireball.pitch),
             Self::ShulkerBullet(bullet) => Some(bullet.pitch),
             Self::FireworkRocket(firework) => Some(firework.pitch),
             Self::FishingHook(hook) => Some(hook.pitch),
@@ -1311,7 +1322,8 @@ impl KindData {
             | Self::LeashKnot
             | Self::EvokerFangs
             | Self::ShulkerBullet(_)
-            | Self::WindCharge(_) => Vec::new(),
+            | Self::WindCharge(_)
+            | Self::DragonFireball(_) => Vec::new(),
             // `WitherSkull.DATA_DANGEROUS`：蓝色危险头同步 index 8 的 BOOLEAN true，
             // 普通头不脏、不发这一项。
             // `WitherSkull.DATA_DANGEROUS`: a dangerous (blue) skull syncs

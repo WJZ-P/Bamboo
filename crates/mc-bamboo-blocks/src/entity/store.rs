@@ -186,6 +186,10 @@ pub enum KindPublic {
     ///
     /// A wither skull: the synced UUID, owner, dangerous flag and pitch.
     WitherSkull(super::wither_skull::WitherSkullPublic),
+    /// 龙息弹：UUID、射手和朝向。
+    ///
+    /// A dragon fireball: UUID, owner and facing.
+    DragonFireball(super::dragon_fireball::DragonFireballPublic),
     /// 潜影弹：同步要的 UUID、主人、俯仰角和 `needsSync`。
     ///
     /// A shulker bullet: the synced UUID, owner, pitch and `needsSync`.
@@ -263,6 +267,7 @@ impl KindPublic {
             }
             Self::WindCharge(charge) => charge.variant.entity_type(),
             Self::WitherSkull(_) => mc_bamboo_data::registries::entity_type::WITHER_SKULL,
+            Self::DragonFireball(_) => mc_bamboo_data::registries::entity_type::DRAGON_FIREBALL,
             Self::ShulkerBullet(_) => mc_bamboo_data::registries::entity_type::SHULKER_BULLET,
             Self::FireworkRocket(_) => mc_bamboo_data::registries::entity_type::FIREWORK_ROCKET,
             Self::FishingHook(_) => mc_bamboo_data::registries::entity_type::FISHING_BOBBER,
@@ -365,6 +370,8 @@ pub enum KindState {
     ///
     /// The full wither-skull state.
     WitherSkull(Box<super::wither_skull::WitherSkull>),
+    /// 龙息弹的全部状态。
+    DragonFireball(Box<super::dragon_fireball::DragonFireball>),
     /// 潜影弹的全部状态。
     ///
     /// The full shulker-bullet state.
@@ -632,6 +639,9 @@ impl EntityRow {
             (KindPublic::WitherSkull(_), KindState::WitherSkull(skull)) => {
                 EntityKind::WitherSkull(skull)
             }
+            (KindPublic::DragonFireball(_), KindState::DragonFireball(fireball)) => {
+                EntityKind::DragonFireball(fireball)
+            }
             (KindPublic::ShulkerBullet(_), KindState::ShulkerBullet(bullet)) => {
                 EntityKind::ShulkerBullet(bullet)
             }
@@ -785,6 +795,10 @@ impl Entity {
                 KindPublic::WitherSkull(skull.public()),
                 KindState::WitherSkull(skull),
             ),
+            EntityKind::DragonFireball(fireball) => (
+                KindPublic::DragonFireball(fireball.public()),
+                KindState::DragonFireball(fireball),
+            ),
             EntityKind::ShulkerBullet(bullet) => (
                 KindPublic::ShulkerBullet(bullet.public()),
                 KindState::ShulkerBullet(bullet),
@@ -810,6 +824,7 @@ impl Entity {
                 // `isInLava()` 在第一刻恒假。
                 // `isInLava()` is always false on the first tick.
                 public.in_lava &= !self.first_tick;
+                public.tick_count = self.tick_count;
                 (KindPublic::Mob(Box::new(public)), KindState::Mob(mob))
             }
             EntityKind::Minecart(cart) => (
@@ -1669,6 +1684,9 @@ impl EntityStore {
         }
         if let EntityKind::FireworkRocket(firework) = &mut entity.kind {
             firework.uuid = super::mob::insecure_uuid(&mut entity.random);
+        }
+        if let EntityKind::DragonFireball(fireball) = &mut entity.kind {
+            fireball.uuid = super::mob::insecure_uuid(&mut entity.random);
         }
         entity.finish_fishing_hook_random();
         if let EntityKind::Painting(painting) = &mut entity.kind {

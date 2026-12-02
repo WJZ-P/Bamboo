@@ -106,6 +106,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
             crate::entity::wind_charge::WindChargeVariant::Breeze => kinds::BREEZE_WIND_CHARGE,
         },
         crate::entity::KindPublic::WitherSkull(_) => kinds::WITHER_SKULL,
+        crate::entity::KindPublic::DragonFireball(_) => kinds::DRAGON_FIREBALL,
         crate::entity::KindPublic::ShulkerBullet(_) => kinds::SHULKER_BULLET,
         crate::entity::KindPublic::Boat(boat) => boat.entity_type,
         crate::entity::KindPublic::FireworkRocket(_) => kinds::FIREWORK_ROCKET,
@@ -137,6 +138,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 crate::entity::KindPublic::SplashPotion(potion) => potion.x_rot,
                 crate::entity::KindPublic::WindCharge(charge) => charge.pitch,
                 crate::entity::KindPublic::WitherSkull(skull) => skull.pitch,
+                crate::entity::KindPublic::DragonFireball(fireball) => fireball.pitch,
                 crate::entity::KindPublic::ShulkerBullet(bullet) => bullet.pitch,
                 crate::entity::KindPublic::SmallFireball(fireball) => fireball.pitch,
                 crate::entity::KindPublic::LargeFireball(fireball) => fireball.pitch,
@@ -174,6 +176,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         crate::entity::KindPublic::SmallFireball(fireball) => uuid_tag(&fireball.uuid),
         crate::entity::KindPublic::LargeFireball(fireball) => uuid_tag(&fireball.uuid),
         crate::entity::KindPublic::WitherSkull(skull) => uuid_tag(&skull.uuid),
+        crate::entity::KindPublic::DragonFireball(fireball) => uuid_tag(&fireball.uuid),
         crate::entity::KindPublic::ShulkerBullet(bullet) => uuid_tag(&bullet.uuid),
         crate::entity::KindPublic::FireworkRocket(firework) => uuid_tag(&firework.uuid),
         crate::entity::KindPublic::Painting(painting) => uuid_tag(&painting.uuid),
@@ -399,6 +402,30 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
                 return Err(Error::new("mismatched wind charge entity halves"));
             };
             put(&mut out, "acceleration_power", Tag::Double(0.0));
+            if let Some(uuid) = saved.owner_uuid {
+                put(&mut out, "Owner", uuid_tag(&uuid));
+            }
+            if saved.left_owner {
+                put(&mut out, "LeftOwner", Tag::Byte(1));
+            }
+            put(
+                &mut out,
+                "HasBeenShot",
+                Tag::Byte(i8::from(saved.has_been_shot)),
+            );
+        }
+        crate::entity::KindPublic::DragonFireball(_) => {
+            let crate::entity::KindState::DragonFireball(saved) = &state.kind else {
+                return Err(Error::new("mismatched dragon fireball entity halves"));
+            };
+            // `AbstractHurtingProjectile.addAdditionalSaveData`：`acceleration_power`，然后
+            // `Projectile` 的 `Owner` / `LeftOwner` / `HasBeenShot`。
+            // `AbstractHurtingProjectile.addAdditionalSaveData`, then `Projectile`'s keys.
+            put(
+                &mut out,
+                "acceleration_power",
+                Tag::Double(crate::entity::dragon_fireball::ACCELERATION_POWER),
+            );
             if let Some(uuid) = saved.owner_uuid {
                 put(&mut out, "Owner", uuid_tag(&uuid));
             }

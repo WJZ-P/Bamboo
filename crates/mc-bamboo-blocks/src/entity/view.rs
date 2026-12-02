@@ -345,6 +345,18 @@ pub trait BlockSource: Sync {
         None
     }
 
+    /// 末地龙战的快照。缺省没有；游戏层的只读视图用算阶段开头拷出的那份覆盖它。
+    ///
+    /// The dragon fight snapshot; none by default.
+    fn dragon_fight(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
+        None
+    }
+
+    /// `MOTION_BLOCKING_NO_LEAVES` 高度。缺省同 [`Self::heightmap_y`]。
+    fn heightmap_no_leaves_y(&self, pos: BlockPos) -> i32 {
+        self.heightmap_y(pos)
+    }
+
     /// 这一格的群系降水条件。默认平原（暖、降雨），和 [`crate::Level`] 的默认一致。
     /// 游戏层的只读视图按区块调色板和群系温度覆盖它。
     ///
@@ -749,6 +761,14 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn raid_at(&self, pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
         self.0.raid_at(pos)
+    }
+
+    fn dragon_fight(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
+        self.0.dragon_fight()
+    }
+
+    fn motion_blocking_no_leaves_y(&self, pos: BlockPos) -> i32 {
+        self.0.heightmap_no_leaves_y(pos)
     }
 
     fn precipitates_at(&self, pos: BlockPos) -> bool {

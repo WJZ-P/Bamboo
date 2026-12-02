@@ -82,6 +82,12 @@ pub struct AreaEffectCloud {
     ///
     /// `victims`: each victim and the `tickCount` it may be affected again. Not saved.
     pub victims: Vec<(EntityUid, i32)>,
+    /// 这朵云是哪条末影龙坐着喷出来的（`DragonSittingFlamingPhase.flame`）：阶段结束时龙按它
+    /// 收回。不进存档（读档后的龙也不记得旧云）。
+    ///
+    /// The dragon whose sitting flame this cloud is; the phase's `end()`
+    /// discards it. Not saved.
+    pub dragon_flame: Option<EntityUid>,
 }
 
 impl Default for AreaEffectCloud {
@@ -105,6 +111,7 @@ impl Default for AreaEffectCloud {
             custom_name: None,
             potion_duration_scale: 1.0,
             victims: Vec::new(),
+            dragon_flame: None,
         }
     }
 }
@@ -344,6 +351,50 @@ pub fn creeper(effects: &[EffectInstance]) -> AreaEffectCloud {
         cloud.add_effect(effect);
     }
     cloud
+}
+
+/// `DragonSittingFlamingPhase.doServerTick` 第 10 刻喷出的云：主人是龙、半径 5、200 刻、
+/// 龙息粒子、药效时长四分之一、瞬间伤害（0 级、0 刻）。
+///
+/// The cloud of the sitting dragon's flame.
+pub(crate) fn spawn_dragon_flame(
+    world: &mut World<'_>,
+    dragon: EntityUid,
+    dragon_uuid: [u8; 16],
+    position: Vec3,
+) {
+    let mut cloud = AreaEffectCloud {
+        owner: Some(dragon),
+        owner_uuid: Some(dragon_uuid),
+        custom_particle: Some(super::dragon_fireball::dragon_breath_particle()),
+        duration: 200,
+        potion_duration_scale: 0.25,
+        dragon_flame: Some(dragon),
+        ..AreaEffectCloud::default()
+    };
+    cloud.set_radius(5.0);
+    cloud.add_effect(&EffectInstance::with_amplifier(
+        mob_effect::INSTANT_DAMAGE,
+        0,
+        0,
+    ));
+    world.spawn_entity(entity(position, cloud));
+}
+
+/// `DragonSittingFlamingPhase.end`：`flame.discard()`。
+pub(crate) fn discard_dragon_flame(world: &mut World<'_>, dragon: EntityUid) {
+    let flames: Vec<EntityUid> = world
+        .entity_ids()
+        .into_iter()
+        .filter(|&uid| {
+            world.entity(uid).is_some_and(|entity| {
+                matches!(&entity.kind, EntityKind::AreaEffectCloud(cloud) if cloud.dragon_flame == Some(dragon))
+            })
+        })
+        .collect();
+    for uid in flames {
+        world.remove_entity(uid);
+    }
 }
 
 /// 改半径，同时刷新碰撞盒（`onSyncedDataUpdated(DATA_RADIUS)` → `refreshDimensions`，

@@ -844,6 +844,10 @@ impl Region {
             pending_triggers: &mut self.pending_triggers,
         });
         let level = RegionLevel {
+            dragon_fight: self
+                .dragon_fight
+                .as_deref()
+                .map(crate::dragon_fight::DragonFight::view),
             chunks: &mut self.chunks,
             poi: &mut self.poi,
             changes: &mut self.block_changes,
