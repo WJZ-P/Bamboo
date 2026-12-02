@@ -23,7 +23,7 @@ use crate::{
         Entity, EntityPublic, EntityState, EntityStore, EntityUid,
         ctx::{self, BlockView, Command, CommandBuffer, EntityCtx, PlayerView, ThrottlePlan},
         mob::{living, throttle},
-        store::{KindPublic, KindState, section_range},
+        store::{KindPublic, KindState, SmallBuf, section_range},
     },
     game_event::{GameEvent, dispatch::EventContext},
     random::LegacyRandom,
@@ -490,36 +490,55 @@ impl Shared<'_> {
         visit: &mut dyn FnMut(&EntityPublic) -> bool,
     ) {
         let (first, last) = section_range(&area);
-        let mut found = Vec::new();
-        for x in first.0..=last.0 {
-            for y in first.1..=last.1 {
-                for z in first.2..=last.2 {
-                    if let Some(rows) = self.entities.grid_section((x, y, z)) {
-                        found.extend(rows.iter().copied());
+        if first.0 > last.0 || first.1 > last.1 || first.2 > last.2 {
+            return;
+        }
+        let mut ordered: SmallBuf<(EntityUid, usize), 16> = SmallBuf::new((0, 0));
+        if first == last {
+            if let Some(rows) = self.entities.grid_section(first) {
+                for &row in rows {
+                    if let Some(entry) = self.entities.row_at(row)
+                        && entry.public.uid != exclude
+                        && entry.public.bounding_box().intersects(area)
+                        && types
+                            .is_none_or(|types| types.contains(&entry.public.kind.entity_type()))
+                    {
+                        ordered.push((entry.public.uid, row));
                     }
                 }
             }
-        }
-        found.sort_unstable();
-        found.dedup();
-        // 行号不等于 uid 顺序（槽位会被回收复用），按 uid 排序再访问。
-        let mut ordered: Vec<_> = found
-            .into_iter()
-            .filter_map(|row| self.entities.row_at(row))
-            .filter(|entry| {
-                entry.public.uid != exclude
+        } else {
+            let mut found: SmallBuf<usize, 32> = SmallBuf::new(0);
+            for x in first.0..=last.0 {
+                for y in first.1..=last.1 {
+                    for z in first.2..=last.2 {
+                        if let Some(rows) = self.entities.grid_section((x, y, z)) {
+                            found.extend_from_slice(rows);
+                        }
+                    }
+                }
+            }
+            found.as_mut_slice().sort_unstable();
+            found.dedup_sorted();
+            for &row in found.as_slice() {
+                if let Some(entry) = self.entities.row_at(row)
+                    && entry.public.uid != exclude
                     && entry.public.bounding_box().intersects(area)
                     && types.is_none_or(|types| types.contains(&entry.public.kind.entity_type()))
-            })
-            .map(|entry| (entry.public.uid, &entry.public))
-            .collect();
-        ordered.sort_unstable_by_key(|(uid, _)| *uid);
+                {
+                    ordered.push((entry.public.uid, row));
+                }
+            }
+        }
+        ordered.as_mut_slice().sort_unstable_by_key(|(uid, _)| *uid);
         let mut taken = 0;
-        for (_, public) in ordered {
+        for &(_, row) in ordered.as_slice() {
             if taken >= limit {
                 break;
             }
-            if visit(public) {
+            if let Some(entry) = self.entities.row_at(row)
+                && visit(&entry.public)
+            {
                 taken += 1;
             }
         }

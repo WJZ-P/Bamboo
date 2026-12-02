@@ -1098,6 +1098,216 @@ struct TakenSlot {
     mob_public: Option<Box<super::mob::MobPublic>>,
 }
 
+/// 空间索引的段坐标哈希：三个 `i32` 混合成 64 位，不用默认的 SipHash。
+///
+/// Fast non-cryptographic hasher for 3D section coordinates `(i32, i32, i32)`.
+#[derive(Debug, Clone, Default)]
+struct SectionHasherBuilder;
+
+struct SectionHasher(u64);
+
+impl std::hash::BuildHasher for SectionHasherBuilder {
+    type Hasher = SectionHasher;
+
+    fn build_hasher(&self) -> SectionHasher {
+        SectionHasher(0)
+    }
+}
+
+impl std::hash::Hasher for SectionHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(byte);
+        }
+    }
+
+    #[inline]
+    fn write_i32(&mut self, value: i32) {
+        self.0 = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ u64::from(value as u32).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    }
+}
+
+/// 空间索引一个 16³ 段里的行号集合：8 个以内内联存放，超过再溢到 `Vec`。
+///
+/// Row set for one 16³ spatial section: up to 8 rows inline, spilling to a
+/// `Vec` beyond that.
+#[derive(Debug, Clone)]
+enum SectionRows {
+    Inline { len: u8, items: [usize; 8] },
+    Heap(Vec<usize>),
+}
+
+impl Default for SectionRows {
+    fn default() -> Self {
+        Self::Inline {
+            len: 0,
+            items: [0; 8],
+        }
+    }
+}
+
+impl SectionRows {
+    #[inline]
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::Inline { len, items } => &items[..usize::from(*len)],
+            Self::Heap(rows) => rows.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn insert(&mut self, row: usize) {
+        match self {
+            Self::Inline { len, items } => {
+                let count = usize::from(*len);
+                if items[..count].contains(&row) {
+                    return;
+                }
+                if count < items.len() {
+                    items[count] = row;
+                    *len += 1;
+                } else {
+                    let mut heap = Vec::with_capacity(16);
+                    heap.extend_from_slice(items);
+                    heap.push(row);
+                    *self = Self::Heap(heap);
+                }
+            }
+            Self::Heap(rows) => {
+                if !rows.contains(&row) {
+                    rows.push(row);
+                }
+            }
+        }
+    }
+
+    fn remove(&mut self, row: usize) {
+        match self {
+            Self::Inline { len, items } => {
+                let count = usize::from(*len);
+                if let Some(pos) = items[..count].iter().position(|&item| item == row) {
+                    let last = count - 1;
+                    items[pos] = items[last];
+                    *len = last as u8;
+                }
+            }
+            Self::Heap(rows) => {
+                if let Some(pos) = rows.iter().position(|&item| item == row) {
+                    rows.swap_remove(pos);
+                }
+            }
+        }
+    }
+}
+
+/// 少量元素留在栈上、超出容量再溢到堆的小缓冲，给空间范围查询免分配用。
+///
+/// Small stack-backed buffer that spills to a `Vec` only past `N`, avoiding
+/// heap allocations on common spatial queries.
+pub(crate) enum SmallBuf<T: Copy, const N: usize> {
+    Inline { len: usize, items: [T; N] },
+    Heap(Vec<T>),
+}
+
+impl<T: Copy, const N: usize> SmallBuf<T, N> {
+    #[inline]
+    pub(crate) fn new(dummy: T) -> Self {
+        Self::Inline {
+            len: 0,
+            items: [dummy; N],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, value: T) {
+        match self {
+            Self::Inline { len, items } => {
+                if *len < N {
+                    items[*len] = value;
+                    *len += 1;
+                } else {
+                    let mut heap = Vec::with_capacity(N * 2);
+                    heap.extend_from_slice(items);
+                    heap.push(value);
+                    *self = Self::Heap(heap);
+                }
+            }
+            Self::Heap(heap) => heap.push(value),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn extend_from_slice(&mut self, slice: &[T]) {
+        match self {
+            Self::Inline { len, items } => {
+                if *len + slice.len() <= N {
+                    items[*len..*len + slice.len()].copy_from_slice(slice);
+                    *len += slice.len();
+                } else {
+                    let mut heap = Vec::with_capacity((*len + slice.len()).max(N * 2));
+                    heap.extend_from_slice(&items[..*len]);
+                    heap.extend_from_slice(slice);
+                    *self = Self::Heap(heap);
+                }
+            }
+            Self::Heap(heap) => heap.extend_from_slice(slice),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Inline { len, items } => &items[..*len],
+            Self::Heap(heap) => heap.as_slice(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        match self {
+            Self::Inline { len, items } => &mut items[..*len],
+            Self::Heap(heap) => heap.as_mut_slice(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn dedup_sorted(&mut self)
+    where
+        T: PartialEq,
+    {
+        match self {
+            Self::Inline { len, items } => {
+                if *len <= 1 {
+                    return;
+                }
+                let mut write = 1;
+                for read in 1..*len {
+                    if items[read] != items[write - 1] {
+                        items[write] = items[read];
+                        write += 1;
+                    }
+                }
+                *len = write;
+            }
+            Self::Heap(heap) => heap.dedup(),
+        }
+    }
+}
+
 /// 一个 region 的实体表。
 ///
 /// 行槽的下标稳定，`take` / `put` O(1)；`index` 是 uid 到行号的映射，`grid` 是 16³ 段的行号索引。
@@ -1109,7 +1319,7 @@ pub struct EntityStore {
     /// tick 期间被拿出去的行记着原来的槽位和可复用公开缓冲，`put` 放回同一个槽位。
     taken: BTreeMap<EntityUid, TakenSlot>,
     free: Vec<usize>,
-    grid: BTreeMap<(i32, i32, i32), BTreeSet<usize>>,
+    grid: HashMap<(i32, i32, i32), SectionRows, SectionHasherBuilder>,
     /// 按所在区块（`EntityPublic::chunk_position`）的子索引：区块 → uid 升序的集合，和
     /// `index` 一起增删。岛拆分、按区块装盒和存盘快照只走要的那几个区块，不扫整张表。
     ///
@@ -1185,7 +1395,7 @@ impl Default for EntityStore {
             index: BTreeMap::new(),
             taken: BTreeMap::new(),
             free: Vec::new(),
-            grid: BTreeMap::new(),
+            grid: HashMap::with_hasher(SectionHasherBuilder),
             by_chunk: HashMap::new(),
             by_type: BTreeMap::new(),
             hard_colliding: BTreeSet::new(),
@@ -1542,22 +1752,10 @@ impl EntityStore {
         types: &[i32],
         visit: &mut dyn FnMut(&EntityPublic),
     ) {
-        let mut rows = self.grid_rows_in(area);
-        // `grid_rows_in` 按行号排，槽位回收后不等于 uid 序；先按 uid 排，再只访问
-        // 属于目标类型的 uid。这样结果和全量查询逐位相同。
-        let mut found: Vec<(EntityUid, &EntityPublic)> = rows
-            .drain(..)
-            .filter_map(|row| self.slots.get(row)?.as_ref())
-            .filter(|entry| {
-                entry.public.bounding_box().intersects(area)
-                    && types.contains(&entry.public.kind.entity_type())
-            })
-            .map(|entry| (entry.public.uid, &entry.public))
-            .collect();
-        found.sort_unstable_by_key(|(uid, _)| *uid);
-        for (_, public) in found {
+        self.visit_matching_in(area, usize::MAX, Some(types), &mut |public| {
             visit(public);
-        }
+            true
+        });
     }
 
     /// 硬碰撞实体（船、活着的潜影贝）的 uid，按 uid 升序。
@@ -1665,24 +1863,19 @@ impl EntityStore {
         let (first, last) = section_range(&area);
         let mut rows = Vec::new();
         self.for_each_grid_section_in(first, last, &mut |_, set| {
-            rows.extend(set.iter().copied());
+            rows.extend_from_slice(set);
         });
         rows.sort_unstable();
         rows.dedup();
         rows
     }
 
-    /// 空间索引里落在段盒子 `first..=last`（三个轴都是闭区间）里的段，按键（x、y、z）
-    /// 升序。盒子按 x、y 逐列取一段 z 的区间；列数比登记过的段还多（极大的查询盒）时，
-    /// 改成扫一遍整个字典序区间再按盒子筛，两种取法访问同一组段。以前直接取字典序区间
-    /// `first..=last`，x 相同、y 跨段时会多扫这条 x 带上几乎所有的段。
+    /// 空间索引里落在段盒子 `first..=last`（三个轴都是闭区间）里的段。
+    /// 盒子体积不大于登记段数时直接按坐标查哈希表，极大查询盒则扫整表并按盒子过滤。
     ///
-    /// The indexed sections inside the section box `first..=last` (inclusive on
-    /// every axis), ascending by key. The box is read column by column (x, y)
-    /// as a z range; when there are more columns than indexed sections (a huge
-    /// query box), the whole lexicographic range is scanned and filtered
-    /// instead. Both visit the same sections. Reading the plain lexicographic
-    /// range used to visit almost the whole x band once y spanned two sections.
+    /// Visits indexed sections inside the inclusive section box `first..=last`:
+    /// direct hash lookups when box volume does not exceed the grid size, or a
+    /// filtered grid scan for huge boxes.
     fn for_each_grid_section_in(
         &self,
         first: (i32, i32, i32),
@@ -1692,22 +1885,29 @@ impl EntityStore {
         if first.0 > last.0 || first.1 > last.1 || first.2 > last.2 {
             return;
         }
-        let columns = (i64::from(last.0) - i64::from(first.0) + 1)
-            * (i64::from(last.1) - i64::from(first.1) + 1);
-        if columns > self.grid.len() as i64 {
-            for (key, set) in self.grid.range(first..=last) {
+        let dx = i64::from(last.0) - i64::from(first.0) + 1;
+        let dy = i64::from(last.1) - i64::from(first.1) + 1;
+        let dz = i64::from(last.2) - i64::from(first.2) + 1;
+        let volume = dx.saturating_mul(dy).saturating_mul(dz);
+        if volume > self.grid.len() as i64 {
+            for (key, rows) in &self.grid {
                 if in_section_box(*key, first, last) {
-                    note_grid_rows_read(set.len());
-                    visit(key, set);
+                    let slice = rows.as_slice();
+                    note_grid_rows_read(slice.len());
+                    visit(key, slice);
                 }
             }
             return;
         }
         for x in first.0..=last.0 {
             for y in first.1..=last.1 {
-                for (key, set) in self.grid.range((x, y, first.2)..=(x, y, last.2)) {
-                    note_grid_rows_read(set.len());
-                    visit(key, set);
+                for z in first.2..=last.2 {
+                    let key = (x, y, z);
+                    if let Some(rows) = self.grid.get(&key) {
+                        let slice = rows.as_slice();
+                        note_grid_rows_read(slice.len());
+                        visit(&key, slice);
+                    }
                 }
             }
         }
@@ -1776,7 +1976,8 @@ impl EntityStore {
         if spills {
             keys = self
                 .grid
-                .range(first..=last)
+                .iter()
+                .filter(|&(&key, _)| key >= first && key <= last)
                 .map(|(&key, rows)| {
                     note_grid_rows_read(rows.len());
                     (section_key(key), key)
@@ -1790,6 +1991,7 @@ impl EntityStore {
                 continue;
             };
             let mut candidates: Vec<(EntityUid, usize)> = rows
+                .as_slice()
                 .iter()
                 .copied()
                 .filter_map(|row| {
@@ -1830,21 +2032,66 @@ impl EntityStore {
         limit: usize,
         visit: &mut dyn FnMut(&EntityPublic) -> bool,
     ) {
-        let mut found: Vec<(EntityUid, &EntityPublic)> = self
-            .grid_rows_in(area)
-            .into_iter()
-            .filter_map(|row| self.slots.get(row)?.as_ref())
-            .filter(|entry| entry.public.bounding_box().intersects(area))
-            .map(|entry| (entry.public.uid, &entry.public))
-            .collect();
-        // BTreeMap 的键有序，但槽位会被回收复用，行号顺序不等于 uid 顺序。
-        found.sort_unstable_by_key(|(uid, _)| *uid);
+        self.visit_matching_in(area, limit, None, visit);
+    }
+
+    /// 空间查询的共享快路径：单段直接哈希直达，候选行与匹配结果优先放在栈上小缓冲，
+    /// 避免每次范围查询都分配两个临时 `Vec`。结果仍严格按 uid 升序访问。
+    ///
+    /// Shared fast path for spatial queries: single-section direct lookup and
+    /// stack-backed buffers for candidate rows and matches to avoid per-query
+    /// heap allocations. Still visits matches strictly in ascending uid order.
+    fn visit_matching_in(
+        &self,
+        area: Aabb,
+        limit: usize,
+        types: Option<&[i32]>,
+        visit: &mut dyn FnMut(&EntityPublic) -> bool,
+    ) {
+        let (first, last) = section_range(&area);
+        if first.0 > last.0 || first.1 > last.1 || first.2 > last.2 {
+            return;
+        }
+        let mut found: SmallBuf<(EntityUid, usize), 16> = SmallBuf::new((0, 0));
+        if first == last {
+            if let Some(rows) = self.grid.get(&first) {
+                let slice = rows.as_slice();
+                note_grid_rows_read(slice.len());
+                for &row in slice {
+                    if let Some(entry) = self.slots.get(row).and_then(Option::as_ref)
+                        && entry.public.bounding_box().intersects(area)
+                        && types
+                            .is_none_or(|types| types.contains(&entry.public.kind.entity_type()))
+                    {
+                        found.push((entry.public.uid, row));
+                    }
+                }
+            }
+        } else {
+            let mut rows: SmallBuf<usize, 32> = SmallBuf::new(0);
+            self.for_each_grid_section_in(first, last, &mut |_, slice| {
+                rows.extend_from_slice(slice);
+            });
+            rows.as_mut_slice().sort_unstable();
+            rows.dedup_sorted();
+            for &row in rows.as_slice() {
+                if let Some(entry) = self.slots.get(row).and_then(Option::as_ref)
+                    && entry.public.bounding_box().intersects(area)
+                    && types.is_none_or(|types| types.contains(&entry.public.kind.entity_type()))
+                {
+                    found.push((entry.public.uid, row));
+                }
+            }
+        }
+        found.as_mut_slice().sort_unstable_by_key(|(uid, _)| *uid);
         let mut taken = 0;
-        for (_, public) in found {
+        for &(_, row) in found.as_slice() {
             if taken >= limit {
                 break;
             }
-            if visit(public) {
+            if let Some(entry) = self.slots.get(row).and_then(Option::as_ref)
+                && visit(&entry.public)
+            {
                 taken += 1;
             }
         }
@@ -2148,7 +2395,7 @@ impl EntityStore {
                 for z in first.2..=last.2 {
                     let key = (x, y, z);
                     if let Some(rows) = self.grid.get_mut(&key) {
-                        rows.remove(&row);
+                        rows.remove(row);
                         if rows.is_empty() {
                             self.grid.remove(&key);
                         }
@@ -2737,8 +2984,8 @@ impl EntityStore {
     }
 
     /// 只读的一个空间索引格子。算阶段的范围查询只访问覆盖到的那几个格子。
-    pub fn grid_section(&self, key: (i32, i32, i32)) -> Option<&BTreeSet<usize>> {
-        self.grid.get(&key)
+    pub fn grid_section(&self, key: (i32, i32, i32)) -> Option<&[usize]> {
+        self.grid.get(&key).map(SectionRows::as_slice)
     }
 
     /// 现在能不能按区块搬实体：不在 tick 中途，也没有被 `take` 借走的实体。
@@ -3231,7 +3478,7 @@ fn sections_of(bounds: Aabb) -> Vec<(i32, i32, i32)> {
 /// [`EntityStore::for_each_grid_section_in`] 的访问回调：段键和这一段登记的行。
 ///
 /// The visitor of [`EntityStore::for_each_grid_section_in`]: a section key and its rows.
-type GridSectionVisit<'a> = dyn FnMut(&(i32, i32, i32), &BTreeSet<usize>) + 'a;
+type GridSectionVisit<'a> = dyn FnMut(&(i32, i32, i32), &[usize]) + 'a;
 
 /// 段 `key` 在段盒子 `first..=last` 里（三个轴都是闭区间）。
 fn in_section_box(key: (i32, i32, i32), first: (i32, i32, i32), last: (i32, i32, i32)) -> bool {
@@ -4096,9 +4343,13 @@ mod grid_box_tests {
         let (first, last) = section_range(&area);
         let mut rows = Vec::new();
         let mut read = 0;
-        for (_, set) in store.grid.range(first..=last) {
+        for (_, set) in store
+            .grid
+            .iter()
+            .filter(|&(&key, _)| key >= first && key <= last)
+        {
             read += set.len();
-            rows.extend(set.iter().copied());
+            rows.extend_from_slice(set.as_slice());
         }
         rows.sort_unstable();
         rows.dedup();
@@ -4126,7 +4377,8 @@ mod grid_box_tests {
         let (first, last) = section_range(&area);
         let mut keys: Vec<(i64, (i32, i32, i32))> = store
             .grid
-            .range(first..=last)
+            .iter()
+            .filter(|&(&key, _)| key >= first && key <= last)
             .filter(|(key, _)| !box_only || in_section_box(**key, first, last))
             .map(|(&key, _)| (section_key(key), key))
             .collect();
@@ -4135,6 +4387,7 @@ mod grid_box_tests {
         let mut seen = Vec::new();
         for (_, key) in keys {
             let mut candidates: Vec<(i32, usize)> = store.grid[&key]
+                .as_slice()
                 .iter()
                 .filter_map(|&row| Some((store.slots.get(row)?.as_ref()?.public.uid, row)))
                 .collect();
