@@ -22,7 +22,7 @@ use mc_bamboo_storage::{
 };
 use mc_bamboo_world::{
     LevelHeight,
-    poi::{PoiColumn, PoiType},
+    poi::{PoiColumn, PoiStore, PoiType},
 };
 
 /// 读一格 POI 的上限（和区块 IO 一样）。
@@ -49,21 +49,80 @@ pub(crate) fn portals_in(column: &PoiColumn) -> Vec<BlockPos> {
         .collect()
 }
 
+/// 岛上已加载 POI 表里某一个区块的传送门位置（定期快照存盘时顺手取一份）。
+///
+/// The portal positions of one chunk in a loaded island's POI store (taken
+/// along with a periodic snapshot save).
+pub(crate) fn portals_in_store(poi: &PoiStore, chunk: ChunkPos) -> Vec<BlockPos> {
+    let Some(kind) = portal_kind() else {
+        return Vec::new();
+    };
+    poi.column_sections(chunk)
+        .into_iter()
+        .flat_map(|(_, section)| section.records())
+        .filter(|record| record.kind == kind)
+        .map(|record| record.pos)
+        .collect()
+}
+
 /// 一个维度没加载的区块里的传送门：区块 → 位置。
 ///
 /// The portals of one dimension's unloaded chunks: chunk → positions.
 #[derive(Debug, Default)]
 pub(crate) struct PortalIndex {
     chunks: HashMap<ChunkPos, Vec<BlockPos>>,
+    /// 索引内容变化过的次数：未加载区块的传送门列表变动或岛被判死时递增，用来让链接缓存失效。
+    ///
+    /// Monotonic revision bumped whenever an indexed chunk's portal list
+    /// changes or an island is lost, used to invalidate the portal link cache.
+    version: u64,
 }
 
 impl PortalIndex {
+    /// 当前版本号。
+    ///
+    /// Current index version.
+    #[cfg(test)]
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// 强制递增版本号（例如岛被判死，丢掉了未落盘的改动）。
+    ///
+    /// Force-bump the version (e.g. when an island is lost with unsaved edits).
+    pub(crate) fn bump_version(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// 记下区块 `chunk` 当前的传送门列表（定期快照或卸载回执时调用）；只有真实变化才递增版本号，
+    /// 避免游走卸载空区块冲刷链接缓存。
+    ///
+    /// Record `chunk`'s current portal list (on periodic snapshot or unload
+    /// return); bump the version only on a real change so unloading empty
+    /// chunks does not churn the link cache.
+    pub(crate) fn record_positions(&mut self, chunk: ChunkPos, portals: Vec<BlockPos>) {
+        match self.chunks.get_mut(&chunk) {
+            Some(existing) => {
+                if *existing != portals {
+                    *existing = portals;
+                    self.version = self.version.wrapping_add(1);
+                }
+            }
+            None => {
+                if !portals.is_empty() {
+                    self.version = self.version.wrapping_add(1);
+                }
+                self.chunks.insert(chunk, portals);
+            }
+        }
+    }
+
     /// 区块卸载存盘时记下它的传送门（存的就是这一份，所以和盘上将要写成的一样）。
     ///
     /// Record a chunk's portals when it is unloaded and saved (the same data
     /// the disk is about to hold).
     pub(crate) fn record(&mut self, chunk: ChunkPos, column: &PoiColumn) {
-        self.chunks.insert(chunk, portals_in(column));
+        self.record_positions(chunk, portals_in(column));
     }
 
     /// 没加载的区块 `chunk` 里的传送门；没记过就从世界目录读一次。没有世界目录（测试）、
@@ -89,6 +148,12 @@ impl PortalIndex {
                 entry.insert(found)
             }
         }
+    }
+
+    /// 已记在内存里的传送门列表（不触发读盘，测试用）。
+    #[cfg(test)]
+    pub(crate) fn recorded(&self, chunk: ChunkPos) -> Option<&[BlockPos]> {
+        self.chunks.get(&chunk).map(Vec::as_slice)
     }
 
     /// 记着的区块数（测试用）。
@@ -169,7 +234,12 @@ mod tests {
                 .is_empty()
         );
         let moved = BlockPos::new(1, 64, 2);
+        let before = index.version();
         index.record(other, &column_with_portal(other, moved));
+        assert!(index.version() > before, "记入新门递增版本号");
+        let after = index.version();
+        index.record(other, &column_with_portal(other, moved));
+        assert_eq!(index.version(), after, "相同内容不递增版本号");
         assert_eq!(
             index.portals(None, DimId::Overworld, height, other),
             [moved]

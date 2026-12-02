@@ -922,3 +922,177 @@ fn vehicles_and_projectiles_go_through_a_nether_portal() {
         "矿车、船、箭都到了下界：{landed:?}"
     );
 }
+
+/// 定期存盘（快照）排队写盘的同时就把这一列的传送门记进索引，后续不再变脏直接卸载时，
+/// 即使写盘还没落到磁盘也不会丢门或读到旧盘。
+///
+/// A periodic snapshot records the chunk's portals in the index as soon as it
+/// is queued, so a subsequent unload without further edits never misses the
+/// index or reads stale disk before the write lands.
+#[test]
+fn a_snapshot_save_and_clean_unload_keep_portals_in_the_index() {
+    use mc_bamboo_storage::{chunk_io::ChunkIo, world_dir::WorldDir};
+
+    let tmp = super::tests::D6TempDir::new("portal-snapshot-index");
+    let dir = WorldDir::new(&tmp.0);
+    dir.create_layout().unwrap();
+    let (mut server, _client) = precise_world();
+    server.world.master.world_dir = Some(tmp.0.clone());
+    server
+        .world
+        .master
+        .host
+        .set_io(ChunkIo::open(&dir).unwrap());
+    server.world.master.host.hold_paced_writes(true);
+
+    let chunk = ChunkPos::new(20, 0);
+    server.world.master.host.set_reclaim_delay(0);
+    load_in(&mut server, DimId::Overworld, chunk);
+    let island_id = server
+        .world
+        .islands
+        .island_of_chunk_in(DimId::Overworld, chunk)
+        .expect("区块已加载");
+    let base_x = chunk.x * 16 + 4;
+    let mut expected = Vec::new();
+    {
+        let region = &mut server.world.islands.get_mut(island_id).unwrap().region;
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let portal = mc_bamboo_blocks::state::BlockState(mc_bamboo_data::blocks::NETHER_PORTAL)
+            .with(
+                mc_bamboo_blocks::state::HORIZONTAL_AXIS,
+                mc_bamboo_core::Axis::X,
+            );
+        for dx in 0..2 {
+            for dy in 0..3 {
+                let pos = BlockPos::new(base_x + dx, -60 + dy, 4);
+                world.set_block(pos, portal, 18);
+                expected.push(pos);
+            }
+        }
+    }
+    expected.sort();
+
+    // 触发定期快照存盘（写盘被 hold_paced_writes 拦着，盘上还没有这份数据）。
+    // Trigger a periodic snapshot save (disk writes are held, so the disk does
+    // not have this chunk yet).
+    {
+        let mut islands: Vec<_> = server
+            .world
+            .islands
+            .all_mut()
+            .into_iter()
+            .filter(|island| dim_of(island.id) == DimId::Overworld)
+            .collect();
+        server
+            .world
+            .master
+            .host
+            .save_loaded_dirty(&mut islands, 6000, true);
+    }
+    let mut indexed = server
+        .world
+        .master
+        .host
+        .indexed_portals_for_test(chunk)
+        .expect("快照存盘后传送门已进索引")
+        .to_vec();
+    indexed.sort();
+    assert_eq!(indexed, expected);
+
+    // 不再改动直接卸载。 / Unload without any further modification.
+    server.world.force_chunk_in(DimId::Overworld, chunk, false);
+    for _ in 0..120 {
+        server.tick();
+        if server
+            .world
+            .islands
+            .island_of_chunk_in(DimId::Overworld, chunk)
+            .is_none()
+        {
+            break;
+        }
+    }
+    assert!(
+        server
+            .world
+            .islands
+            .island_of_chunk_in(DimId::Overworld, chunk)
+            .is_none(),
+        "区块已卸载"
+    );
+    let mut after = server
+        .world
+        .master
+        .host
+        .unloaded_portals(Some(&tmp.0), chunk);
+    after.sort();
+    assert_eq!(after, expected);
+}
+
+/// 没有磁盘 IO 时卸载带门的区块，`Event::Returned` 也会立刻把它的传送门记进索引。
+///
+/// Even without disk IO, unloading a chunk with a portal records its portals
+/// in the index immediately on `Event::Returned`.
+#[test]
+fn unloading_a_portal_chunk_without_disk_io_records_it_in_the_index() {
+    let (mut server, _client) = precise_world();
+    let chunk = ChunkPos::new(20, 0);
+    server.world.master.host.set_reclaim_delay(0);
+    load_in(&mut server, DimId::Overworld, chunk);
+    let island_id = server
+        .world
+        .islands
+        .island_of_chunk_in(DimId::Overworld, chunk)
+        .expect("区块已加载");
+    let base_x = chunk.x * 16 + 4;
+    let mut expected = Vec::new();
+    {
+        let region = &mut server.world.islands.get_mut(island_id).unwrap().region;
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        let portal = mc_bamboo_blocks::state::BlockState(mc_bamboo_data::blocks::NETHER_PORTAL)
+            .with(
+                mc_bamboo_blocks::state::HORIZONTAL_AXIS,
+                mc_bamboo_core::Axis::X,
+            );
+        for dx in 0..2 {
+            for dy in 0..3 {
+                let pos = BlockPos::new(base_x + dx, -60 + dy, 4);
+                world.set_block(pos, portal, 18);
+                expected.push(pos);
+            }
+        }
+    }
+    expected.sort();
+    server.world.force_chunk_in(DimId::Overworld, chunk, false);
+    for _ in 0..120 {
+        server.tick();
+        if server
+            .world
+            .islands
+            .island_of_chunk_in(DimId::Overworld, chunk)
+            .is_none()
+        {
+            break;
+        }
+    }
+    assert!(
+        server
+            .world
+            .islands
+            .island_of_chunk_in(DimId::Overworld, chunk)
+            .is_none(),
+        "区块已卸载"
+    );
+    let mut indexed = server
+        .world
+        .master
+        .host
+        .indexed_portals_for_test(chunk)
+        .expect("无盘卸载也要进索引")
+        .to_vec();
+    indexed.sort();
+    assert_eq!(indexed, expected);
+}
