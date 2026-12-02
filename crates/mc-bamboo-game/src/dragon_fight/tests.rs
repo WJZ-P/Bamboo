@@ -149,7 +149,13 @@ impl FightLevel for Fake {
         self.discarded.push(uuid);
     }
 
-    fn create_dragon(&mut self, position: Vec3, yaw: f32, _origin: BlockPos) -> Option<[u8; 16]> {
+    fn create_dragon(
+        &mut self,
+        position: Vec3,
+        yaw: f32,
+        _origin: BlockPos,
+        _fight: mc_bamboo_blocks::entity::mob::ender_dragon::FightView,
+    ) -> Option<[u8; 16]> {
         self.created.push((position, yaw));
         let uuid = [self.created.len() as u8; 16];
         self.dragons.push(uuid);

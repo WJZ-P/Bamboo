@@ -4895,6 +4895,9 @@ impl Mob {
         if mob_type == MobType::Frog {
             frog::configure(&mut mob);
         }
+        if mob_type == MobType::EnderDragon {
+            ender_dragon::init(&mut mob);
+        }
         if mob_type == MobType::Tadpole {
             // `Tadpole.fromBucket()` 恒真（`setFromBucket` 是空的）：永远不会自然消失。
             // `Tadpole.fromBucket()` is always true (`setFromBucket` does nothing), so
@@ -5650,6 +5653,15 @@ pub struct MobPublic {
     ///
     /// `EnderDragon.DATA_PHASE`: the dragon's phase id (unused by other mobs).
     pub dragon_phase: i32,
+    /// 末影龙八个分体的碰撞盒（`subEntities` 的顺序，编号是龙的编号 + 1 + 下标）。别的生物是
+    /// `None`。射弹、爆炸、玩家攻击按它找分体。
+    ///
+    /// The dragon's eight part boxes; `None` for other mobs.
+    pub dragon_parts: Option<Box<[mc_bamboo_core::Aabb; 8]>>,
+    /// `Entity.tickCount`（龙翅膀的「刚挨过生物打」判断读它）。
+    ///
+    /// `Entity.tickCount`.
+    pub tick_count: i32,
     /// 潜影贝的贴面、开合、颜色（别的生物缺省）。
     ///
     /// The shulker's face, lid and colour (defaults for other mobs).
@@ -5805,7 +5817,7 @@ impl MobPublic {
             glowing: mob.glowing,
             invisible: mob.mob_type == MobType::ArmorStand && mob.armor_stand.invisible,
             left_handed: mob.left_handed,
-            dying: mob.is_dead_or_dying(),
+            dying: mob.is_dead_or_dying() || mob.dragon.pose_dying,
             happy_ghast_is_leash_holder: mob.happy_ghast.is_leash_holder,
             happy_ghast_stays_still: mob.happy_ghast.stays_still,
             aggressive: mob.aggressive,
@@ -5843,6 +5855,9 @@ impl MobPublic {
             wither_targets: mob.wither.targets,
             wither_invulnerable_ticks: mob.wither.invulnerable_ticks,
             dragon_phase: mob.dragon.phase,
+            dragon_parts: (mob.mob_type == MobType::EnderDragon)
+                .then(|| Box::new(mob.dragon.part_boxes())),
+            tick_count: 0,
             wither_boss_progress: mob.wither.boss_progress,
             wither_boss_uuid: mob.wither.boss_uuid,
             shulker: mob.shulker.public(),

@@ -375,6 +375,7 @@ pub(crate) fn parallel_entity_ticks(
             block_change_stamp,
             raids,
             facts: dimension,
+            dragon_fight,
             ..
         } = &mut *region;
         let player_views = crate::player::player_views(&*players, &global.scoreboard);
@@ -444,6 +445,9 @@ pub(crate) fn parallel_entity_ticks(
             scoreboard: &global.scoreboard,
             pvp: global.rules.bool(mc_bamboo_data::gamerules::PVP),
             raids: raid_views,
+            dragon_fight: dragon_fight
+                .as_deref()
+                .map(crate::dragon_fight::DragonFight::view),
         });
         let owned_pool = match pool {
             Some(_) => None,
@@ -686,11 +690,29 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::RunMinecartCommand(_)
             | Effect::NetherPortalTransit { .. }
             | Effect::EndPortalTransit { .. } => {}
-            Effect::EndCrystalDestroyed { uuid, .. } => {
-                crate::dragon_fight::crystal_destroyed(region, uuid);
+            Effect::EndCrystalDestroyed {
+                uid,
+                uuid,
+                pos,
+                position,
+                attacker,
+            } => {
+                crate::dragon_fight::crystal_destroyed(
+                    region,
+                    &crate::dragon_fight::CrystalDeath {
+                        uuid,
+                        uid,
+                        pos,
+                        position,
+                        attacker,
+                    },
+                );
             }
             Effect::EnderDragonKilled { uuid, progress } => {
                 crate::dragon_fight::dragon_killed(region, uuid, progress);
+            }
+            Effect::EnderDragonUpdated { uuid, progress } => {
+                crate::dragon_fight::dragon_updated(region, uuid, progress);
             }
             Effect::EntityEvent { entity, event } => {
                 let packet = mc_bamboo_protocol::packet::play::EntityEvent {

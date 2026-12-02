@@ -112,7 +112,13 @@ pub trait FightLevel {
     /// 龙战原点 `origin`），返回它的 UUID；生成不出来是 `None`。
     ///
     /// The entity part of `createNewDragon`; returns the dragon's UUID.
-    fn create_dragon(&mut self, position: Vec3, yaw: f32, origin: BlockPos) -> Option<[u8; 16]>;
+    fn create_dragon(
+        &mut self,
+        position: Vec3,
+        yaw: f32,
+        origin: BlockPos,
+        fight: mc_bamboo_blocks::entity::mob::ender_dragon::FightView,
+    ) -> Option<[u8; 16]>;
     /// `level.getRandom().nextFloat()`。
     fn random_float(&mut self) -> f32;
     /// `addTicketWithRadius(DRAGON, (0, 0), 9)` / `removeTicketWithRadius(...)`。
@@ -123,6 +129,13 @@ pub trait FightLevel {
     fn destroy_block(&mut self, pos: BlockPos);
     /// `levelEvent(type, pos, data)`。
     fn level_event(&mut self, event: i32, pos: BlockPos, data: i32);
+    /// `EnderDragon.onCrystalDestroyed`：UUID 是 `dragon` 的龙在场时交给它。缺省什么都不做
+    /// （测试和龙战对拍的假世界里没有龙）。
+    ///
+    /// `EnderDragon.onCrystalDestroyed` for the dragon with this UUID.
+    fn dragon_crystal_destroyed(&mut self, dragon: [u8; 16], crystal: &CrystalDeath) {
+        let _ = (dragon, crystal);
+    }
     /// 把一帧发给一名玩家（血条的包）。
     ///
     /// Send one frame to one player (the boss bar's packets).
@@ -279,6 +292,22 @@ impl BossBar {
             level.send(player, &frame);
         }
     }
+}
+
+/// 一颗被打掉的末影水晶（`onCrystalDestroyed` 的参数）。
+///
+/// One destroyed end crystal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrystalDeath {
+    pub uuid: [u8; 16],
+    /// 水晶的实体编号（龙比它是不是自己在吸的那颗）。
+    pub uid: i32,
+    /// `crystal.blockPosition()`。
+    pub pos: BlockPos,
+    /// 水晶的精确位置。
+    pub position: Vec3,
+    /// 打掉它的玩家（`source.getEntity() instanceof Player`）。
+    pub attacker: Option<i32>,
 }
 
 /// 一份龙战：存档的字段加上运行时的计数和血条。
@@ -649,7 +678,7 @@ impl DragonFight {
     fn create_new_dragon(&mut self, level: &mut dyn FightLevel) -> Option<[u8; 16]> {
         let position = self.arena_center();
         let yaw = level.random_float() * 360.0;
-        let uuid = level.create_dragon(position, yaw, self.origin)?;
+        let uuid = level.create_dragon(position, yaw, self.origin, self.view())?;
         self.dragon_uuid = Some(uuid);
         self.dirty = true;
         Some(uuid)
@@ -786,15 +815,19 @@ impl DragonFight {
         podium::place(level, location, active);
     }
 
-    /// `onCrystalDestroyed(crystal, source)`：重生中且是重生水晶之一 → 中止重生；否则重数水晶。
-    /// 通知龙本体（`EnderDragon.onCrystalDestroyed`）是第 2 期的事。
+    /// `onCrystalDestroyed(crystal, source)`：重生中且是重生水晶之一 → 中止重生；否则重数水晶，
+    /// 再交给这一场的龙（`getEntity(dragonUUID) instanceof EnderDragon` →
+    /// `EnderDragon.onCrystalDestroyed`）。
     ///
-    /// `onCrystalDestroyed`; notifying the dragon itself is phase 2.
-    pub fn on_crystal_destroyed(&mut self, level: &mut dyn FightLevel, crystal: [u8; 16]) {
-        if self.respawn_stage.is_some() && self.respawn_crystals.contains(&crystal) {
+    /// `onCrystalDestroyed`: abort a respawn, or recount and tell the dragon.
+    pub fn on_crystal_destroyed(&mut self, level: &mut dyn FightLevel, crystal: &CrystalDeath) {
+        if self.respawn_stage.is_some() && self.respawn_crystals.contains(&crystal.uuid) {
             self.abort_respawn_sequence(level);
         } else {
             self.update_crystal_count(level);
+            if let Some(dragon) = self.dragon_uuid {
+                level.dragon_crystal_destroyed(dragon, crystal);
+            }
         }
     }
 
@@ -824,6 +857,17 @@ impl DragonFight {
     pub const fn has_previously_killed_dragon(&self) -> bool {
         self.previously_killed
     }
+
+    /// 给龙看的快照（方块层的 [`FightView`](mc_bamboo_blocks::entity::mob::ender_dragon::FightView)）。
+    ///
+    /// The snapshot the dragon reads.
+    pub const fn view(&self) -> mc_bamboo_blocks::entity::mob::ender_dragon::FightView {
+        mc_bamboo_blocks::entity::mob::ender_dragon::FightView {
+            dragon_uuid: self.dragon_uuid,
+            alive_crystals: self.alive_crystals,
+            previously_killed: self.previously_killed,
+        }
+    }
 }
 
 /// 岛上一刻的龙战：`ServerLevel.tick` 在方块事件之后、实体之前（`emptyTime < 300`）调。
@@ -841,7 +885,7 @@ pub(crate) fn tick_island(region: &mut crate::region::Region) {
 /// 交给它；龙战不在这个岛上时不管（下一次定时数水晶会补上）。
 ///
 /// A crystal was destroyed; the island holding the fight forwards it.
-pub(crate) fn crystal_destroyed(region: &mut crate::region::Region, crystal: [u8; 16]) {
+pub(crate) fn crystal_destroyed(region: &mut crate::region::Region, crystal: &CrystalDeath) {
     let Some(mut fight) = region.dragon_fight.take() else {
         return;
     };
@@ -864,6 +908,22 @@ pub(crate) fn dragon_killed(region: &mut crate::region::Region, dragon: [u8; 16]
         fight.update_dragon(&mut level, dragon, progress);
         fight.set_dragon_killed(&mut level, dragon);
     }
+    region.dragon_fight = Some(fight);
+}
+
+/// 方块层报来末影龙这一刻的 `updateDragon`（[`mc_bamboo_blocks::Effect::EnderDragonUpdated`]）：
+/// 持有龙战的岛才做，只认这一场的龙。
+///
+/// The dragon's `updateDragon` this tick, on the island holding the fight.
+pub(crate) fn dragon_updated(region: &mut crate::region::Region, dragon: [u8; 16], progress: f32) {
+    let Some(mut fight) = region.dragon_fight.take() else {
+        return;
+    };
+    fight.update_dragon(
+        &mut region_level::RegionFightLevel { region },
+        dragon,
+        progress,
+    );
     region.dragon_fight = Some(fight);
 }
 

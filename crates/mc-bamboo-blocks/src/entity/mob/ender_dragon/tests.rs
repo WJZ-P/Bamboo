@@ -29,39 +29,78 @@ fn mob_of(entity: &Entity) -> &Mob {
     }
 }
 
-/// 活着的龙悬在半空不动（没有重力和 AI），只数刻。
+/// `NoAI` 的龙不飞：扇翅计时钉在 0.5，位置不变；分体还在原点（`aiStep` 在定位分体之前就返回）。
 #[test]
-fn a_living_dragon_stays_put() {
+fn a_no_ai_dragon_stays_put() {
     let mut level = end_level();
     let mut ticks = BlockTicks::default();
     let mut world = World::new(&mut level, &mut ticks);
     let at = Vec3::new(0.5, 90.0, 0.5);
-    let uid = world.spawn_entity(dragon_at(at));
+    let mut dragon = dragon_at(at);
+    dragon.with_mob(|_, mob| mob.no_ai = true);
+    let uid = world.spawn_entity(dragon);
     for _ in 0..10 {
         world.tick_entities();
     }
     let dragon = world.entity(uid).expect("龙还在");
     assert_eq!(dragon.position, at, "不掉下去也不飞");
     assert_eq!(dragon.tick_count, 10);
-    assert_eq!(mob_of(&dragon).dragon.phase, HOVERING);
+    let state = &mob_of(&dragon).dragon;
+    assert_eq!(state.phase, HOVERING);
+    assert_eq!(state.flap_time, 0.5);
+    assert_eq!(state.parts[BODY].position, Vec3::default());
 }
 
-/// 占位的龙不受伤：玩家打、爆炸、`genericKill` 都不掉血。
+/// 没有龙战的龙在盘旋阶段沿内圈路径飞：动起来，分体跟着身体走（身体在龙前后半格）。
 #[test]
-fn the_placeholder_takes_no_damage() {
+fn a_holding_dragon_flies_and_carries_its_parts() {
+    let mut level = end_level();
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let at = Vec3::new(0.5, 100.0, 0.5);
+    let mut dragon = dragon_at(at);
+    dragon.with_mob(|_, mob| phases::set_phase_quiet(&mut mob.dragon, HOLDING_PATTERN));
+    let uid = world.spawn_entity(dragon);
+    for _ in 0..40 {
+        world.tick_entities();
+    }
+    let dragon = world.entity(uid).expect("龙还在");
+    assert_ne!(dragon.position, at, "飞起来了");
+    let state = &mob_of(&dragon).dragon;
+    assert_eq!(state.phase, HOLDING_PATTERN);
+    assert!(state.nodes.is_some(), "建好了路径点");
+    let body = state.parts[BODY].position;
+    let offset = body.subtract(dragon.position);
+    assert!((offset.x * offset.x + offset.z * offset.z - 0.25).abs() < 1e-6);
+    assert_eq!(offset.y, 0.0);
+}
+
+/// 分体分派：身体（`hurtServer`）挨玩家 10 点只扣 `10/4 + 1`，头挨 10 点全扣；不是玩家也不是
+/// 爆炸的伤害不扣血但返回真；爆炸照扣。
+#[test]
+fn part_damage_is_quartered_off_the_head() {
     let mut level = end_level();
     let mut ticks = BlockTicks::default();
     let mut world = World::new(&mut level, &mut ticks);
     let uid = world.spawn_entity(dragon_at(Vec3::new(0.5, 90.0, 0.5)));
+    let health = |world: &World<'_>| mob_of(&world.entity(uid).expect("龙还在")).health;
     let player = DamageSource::player(1, Vec3::new(0.5, 90.0, 4.5), false);
-    assert!(!world.hurt_mob(uid, player, 10.0));
-    assert!(!world.hurt_mob(
-        uid,
-        DamageSource::environment(DamageKind::GenericKill),
-        f32::MAX
-    ));
-    let dragon = world.entity(uid).expect("龙还在");
-    assert_eq!(mob_of(&dragon).health, 200.0);
+    assert!(world.hurt_mob(uid, player, 10.0));
+    assert_eq!(health(&world), 200.0 - 3.5);
+    assert!(world.hurt_mob(uid, DamageSource::environment(DamageKind::Cactus), 50.0));
+    assert_eq!(health(&world), 196.5, "不是玩家来源不扣血");
+    // 受伤冷却：同一下以内要更大的伤害才再扣差值。
+    let head = uid + 1 + HEAD as i32;
+    assert!(world.hurt_mob(head, player, 13.5));
+    assert_eq!(
+        health(&world),
+        196.5 - (13.5 - 3.5),
+        "头全额，只扣超出上一下的部分"
+    );
+    assert!(
+        !world.hurt_mob(uid + NETWORK_IDS, player, 1.0),
+        "第 9 个号不是分体"
+    );
 }
 
 /// 一条龙连取 9 个网络编号：后面的实体从龙的编号加 9 开始。
@@ -116,6 +155,7 @@ fn save_round_trip() {
         phase: HOLDING_PATTERN,
         death_time: 7,
         sitting_damage_received: 1.5,
+        ..DragonState::default()
     };
     let tag = saved(&state);
     let field = |key: &str| match &tag {
@@ -176,7 +216,19 @@ fn the_fight_spawns_a_holding_dragon() {
     let mut level = end_level();
     let mut ticks = BlockTicks::default();
     let mut world = World::new(&mut level, &mut ticks);
-    let uuid = spawn_for_fight(&mut world, Vec3::new(0.0, 128.0, 0.0), 123.0).expect("生成了");
+    let fight = FightView {
+        dragon_uuid: None,
+        alive_crystals: 10,
+        previously_killed: false,
+    };
+    let uuid = spawn_for_fight(
+        &mut world,
+        Vec3::new(0.0, 128.0, 0.0),
+        123.0,
+        mc_bamboo_core::BlockPos::new(0, 0, 0),
+        fight,
+    )
+    .expect("生成了");
     let dragon = world
         .level()
         .entities_table()

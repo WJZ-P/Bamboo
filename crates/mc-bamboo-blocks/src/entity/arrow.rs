@@ -892,17 +892,42 @@ fn find_targets(me: &Entity, ctx: &dyn EntityCtx, end: Vec3) -> Vec<ArrowEntityH
             }
         }
     };
+    // `Level.getEntities(arrow, box, ...)` 把末影龙的分体排在别的实体后面；龙本身
+    // `isPickable` 假，打中的是分体（编号 = 龙的编号 + 1 + 下标）。
+    // `Level.getEntities` lists dragon parts after the other entities; the
+    // dragon itself is not pickable, so its parts are hit instead.
+    let mut parts = Vec::new();
     ctx.for_each_other_in(area, &mut |other| {
-        if !other.removed
-            && (matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
-                || matches!(
-                    &other.kind,
-                    KindPublic::Painting(_) | KindPublic::ItemFrame(_) | KindPublic::EndCrystal(_)
-                ))
+        if other.removed {
+            return;
+        }
+        if let KindPublic::Mob(mob) = &other.kind
+            && let Some(boxes) = &mob.dragon_parts
+        {
+            for (index, bb) in boxes.iter().enumerate() {
+                if bb.intersects(area) {
+                    parts.push((other.uid + 1 + index as i32, *bb));
+                }
+            }
+            return;
+        }
+        if matches!(&other.kind, KindPublic::Mob(mob) if mob.health > 0.0)
+            || matches!(
+                &other.kind,
+                KindPublic::Painting(_) | KindPublic::ItemFrame(_) | KindPublic::EndCrystal(_)
+            )
         {
             consider(other.uid, other.position, other.bounding_box(), false);
         }
     });
+    for (uid, bb) in parts {
+        let feet = Vec3::new(
+            (bb.min_x + bb.max_x) / 2.0,
+            bb.min_y,
+            (bb.min_z + bb.max_z) / 2.0,
+        );
+        consider(uid, feet, bb, false);
+    }
     // `AbstractArrow.canHitEntity`：射手是玩家、目标也是玩家，而且
     // `owner.canHarmPlayer(target)` 为假（PVP 关着，或者同队且不许友军伤害）时，
     // 箭直接穿过去。
@@ -1327,7 +1352,10 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
                 },
             )
         };
+        // 末影龙的分体不是活物，`isAlive()` 一直为真，不算打死。
+        // A dragon part is no living entity and never counts as killed.
         let killed = !hit.player
+            && !world.is_dragon_part(hit.uid)
             && world
                 .entity(hit.uid)
                 .and_then(|entity| entity.kind.mob().map(|mob| mob.health))

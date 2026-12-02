@@ -449,6 +449,9 @@ public final class Probe {
             "handleBlockEntityData",
             "handleBlockEvent",
             "handleBlockUpdate",
+            // 末地龙战的血条（`EnderDragonFight.dragonEvent`）。
+            // The end's dragon fight boss bar (`EnderDragonFight.dragonEvent`).
+            "handleBossUpdate",
             "handleBundlePacket",
             "handleChangeDifficulty",
             "handleChunkBatchFinished",
@@ -946,6 +949,12 @@ public final class Probe {
             section("world border", () -> worldBorder(kitten, late));
             section("dimension change", () -> dimensionChange(kitten, late));
             section("nether portal", () -> netherPortal(kitten));
+            // 龙在末地门之前：末地门一段在 (102, 49, 0) 放的末地传送门方块会让龙战第一次扫描当成
+            // 「龙已经被打死过」，不再生龙（官方也是这样）。
+            // The dragon goes before the end portal: the end portal block that section
+            // places at (102, 49, 0) makes the fight's first scan think the dragon was
+            // already killed, so no dragon would spawn (vanilla does the same).
+            section("ender dragon", () -> enderDragon(kitten));
             section("end portal", () -> endPortal(kitten));
 
             section("long running", () -> {
@@ -3410,6 +3419,77 @@ public final class Probe {
         }
 
         /**
+         * 末影龙（多维度 D10）：`/execute in minecraft:the_end run tp` 进末地，龙战把龙生出来，客户端
+         * 看到一条在飞、没在死亡阶段（`DATA_PHASE` ≠ 9）的末影龙；`/damage` 打它身体 20 点，只掉
+         * `20/4 + 1 = 6` 点血（水晶可能已经回了 1 点）；然后回主世界，落在下界门北边 3 格。
+         *
+         * The ender dragon (multi-dimension D10): go to the end, the fight spawns a
+         * dragon the client sees flying and not dying; `/damage` on its body takes only
+         * `20/4 + 1 = 6` health; then go back to the overworld three blocks north of
+         * the nether portal.
+         */
+        private void enderDragon(Join actor) throws IOException {
+            // 下界门一段结束时人站在门里；回来时往北让开 3 格，不然冷却过了就又被送去下界。
+            // The nether portal section leaves the player in the portal; come back three
+            // blocks north of it, or the expired cooldown sends the player to the nether.
+            Vec3 home = actor.position.add(0.0, 0.0, -3.0);
+            int before = actor.respawns;
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket("execute in minecraft:the_end run tp @s 20.5 90 20.5"));
+            // 末地的区块第一次要现生成。 / The end's chunks generate on first use.
+            await("dragon: the end respawn packet arrives", JOIN_TIMEOUT_MILLIS, () -> actor.respawns == before + 1);
+            check("dragon: the respawn names the end", actor.dimension.equals(Level.END));
+            // 龙战要等 (0, 0) 周围 17×17 个区块都载好才扫描、生龙；调试构建现生成末地要一分钟上下。
+            // The fight scans and spawns only once the 17x17 arena is loaded; generating
+            // it takes about a minute in a debug build.
+            long started = System.nanoTime();
+            await("dragon: the fight spawns an ender dragon", 3 * JOIN_TIMEOUT_MILLIS, () -> dragonId(actor) != null);
+            System.out.println("PROBE note ender dragon: the dragon appeared after "
+                    + (System.nanoTime() - started) / 1_000_000 + " ms");
+            int id = dragonId(actor);
+            Remote dragon = actor.remotes.get(id);
+            Vec3 start = dragon.position;
+            await("dragon: the dragon flies", JOIN_TIMEOUT_MILLIS,
+                    () -> dragon.moves > 3 && dragon.position.distanceToSqr(start) > 1.0);
+            // 新生的龙在盘旋，但等它飞起来的这几刻里路径走完就可能换阶段；只看它不在死亡阶段。
+            // A new dragon holds its pattern, but it may switch phase while we wait for
+            // it to fly; only check that it is not dying.
+            await("dragon: the dragon's phase arrives",
+                    () -> actor.metadata.getOrDefault(id, Map.of()).get(16) instanceof Integer);
+            int phase = (Integer) actor.metadata.get(id).get(16);
+            check("dragon: the dragon is not dying (phase " + phase + ")", phase >= 0 && phase <= 10 && phase != 9);
+            actor.send(new ServerboundChatCommandPacket(
+                    "damage @e[type=minecraft:ender_dragon,limit=1] 20 minecraft:player_attack by @s"));
+            // 水晶每 10 刻回 1 点血，客户端可能先看到回过一次的 195。
+            // A crystal heals one point every ten ticks, so 195 may show up first.
+            await("dragon: the dragon's health drops",
+                    () -> actor.metadata.getOrDefault(id, Map.of()).get(9) instanceof Float health && health < 200.0F);
+            float health = (Float) actor.metadata.get(id).get(9);
+            check("dragon: the body takes a quarter of the damage plus one (" + health + ")",
+                    health == 194.0F || health == 195.0F);
+            actor.expectedTeleports += 1;
+            actor.send(new ServerboundChatCommandPacket(String.format(java.util.Locale.ROOT,
+                    "execute in minecraft:overworld run tp @s %.4f %.4f %.4f", home.x, home.y, home.z)));
+            await("dragon: the overworld respawn packet arrives", () -> actor.respawns == before + 2);
+            await("dragon: the client is back home",
+                    () -> actor.dimension.equals(Level.OVERWORLD) && actor.position.distanceToSqr(home) < 1.0E-4);
+            ChunkPos homeChunk = new ChunkPos(net.minecraft.util.Mth.floor(home.x / 16.0),
+                    net.minecraft.util.Mth.floor(home.z / 16.0));
+            await("dragon: the overworld chunk under the player arrives again",
+                    () -> actor.chunksSinceRespawn.contains(homeChunk));
+        }
+
+        /** 客户端看到的末影龙的编号，没有时是 `null`。 */
+        private static Integer dragonId(Join actor) {
+            for (var entry : actor.remotes.entrySet()) {
+                if (entry.getValue().type == EntityTypes.ENDER_DRAGON) {
+                    return entry.getKey();
+                }
+            }
+            return null;
+        }
+
+        /**
          * 下界传送门：用黑曜石搭框、放火点燃，玩家（创造模式，等待 0 刻）站进门里到下界，出口在
          * 缩放后的位置附近；走出门、等冷却过去再走回门里，回到主世界原来那座门的同一个相对位置。
          *
@@ -4956,14 +5036,19 @@ public final class Probe {
             boolean cow = packet.getType() == EntityTypes.COW;
             boolean firework = packet.getType() == EntityTypes.FIREWORK_ROCKET;
             boolean potion = packet.getType() == EntityTypes.SPLASH_POTION;
+            // 末地：柱子顶上的末影水晶，龙的龙息弹和龙息云。
+            // The end: crystals on the spikes, the dragon's fireballs and breath clouds.
+            boolean end = packet.getType() == EntityTypes.END_CRYSTAL
+                    || packet.getType() == EntityTypes.DRAGON_FIREBALL
+                    || packet.getType() == EntityTypes.AREA_EFFECT_CLOUD;
             // 生成期和自然刷怪会带来各种动物和怪物，类别不是 MISC 的都算生物。
             // Generation-time and natural spawning bring all kinds of mobs: anything outside MISC.
             boolean mob = packet.getType().getCategory() != MobCategory.MISC;
             if (mob) {
                 mobIds.add(packet.getId());
             }
-            check("entity: only players, falling blocks, primed tnt, items, mobs, fireworks and splash potions are added",
-                    player || falling || tnt || item || mob || firework || potion);
+            check("entity: only players, falling blocks, primed tnt, items, mobs, fireworks, splash potions and end entities are added",
+                    player || falling || tnt || item || mob || firework || potion || end);
             if (firework) {
                 lastFireworkId = packet.getId();
             }

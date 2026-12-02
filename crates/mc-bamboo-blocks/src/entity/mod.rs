@@ -13,6 +13,7 @@ pub mod area_effect_cloud;
 pub mod arrow;
 pub mod boat;
 pub mod ctx;
+pub mod dragon_fireball;
 pub mod end_crystal;
 pub mod evoker_fangs;
 pub mod eye_of_ender;
@@ -318,6 +319,10 @@ pub enum EntityKind {
     ///
     /// A wither skull, vanilla `WitherSkull` (normal / dangerous).
     WitherSkull(Box<wither_skull::WitherSkull>),
+    /// 龙息弹，`DragonFireball`。
+    ///
+    /// A dragon fireball, vanilla `DragonFireball`.
+    DragonFireball(Box<dragon_fireball::DragonFireball>),
     /// 潜影弹，`ShulkerBullet`。
     ///
     /// A shulker bullet, vanilla `ShulkerBullet`.
@@ -375,6 +380,7 @@ impl EntityKind {
             | Self::LargeFireball(_)
             | Self::WindCharge(_)
             | Self::WitherSkull(_)
+            | Self::DragonFireball(_)
             | Self::ShulkerBullet(_)
             | Self::FireworkRocket(_) => Some(DelayKind::Projectile),
             _ => None,
@@ -414,6 +420,7 @@ impl EntityKind {
             }
             Self::WindCharge(charge) => charge.variant.entity_type(),
             Self::WitherSkull(_) => mc_bamboo_data::registries::entity_type::WITHER_SKULL,
+            Self::DragonFireball(_) => mc_bamboo_data::registries::entity_type::DRAGON_FIREBALL,
             Self::ShulkerBullet(_) => mc_bamboo_data::registries::entity_type::SHULKER_BULLET,
             Self::FireworkRocket(_) => mc_bamboo_data::registries::entity_type::FIREWORK_ROCKET,
             Self::FishingHook(_) => mc_bamboo_data::registries::entity_type::FISHING_BOBBER,
@@ -773,6 +780,7 @@ impl Entity {
             }
             EntityKind::WindCharge(_) => wind_charge::tick(self, ctx),
             EntityKind::WitherSkull(_) => wither_skull::tick(self, ctx),
+            EntityKind::DragonFireball(_) => dragon_fireball::tick(self, ctx),
             EntityKind::ShulkerBullet(_) => shulker_bullet::tick(self, ctx),
             EntityKind::FireworkRocket(_) => firework_rocket::tick(self, ctx),
             EntityKind::FishingHook(_) => fishing_hook::tick(self, ctx),

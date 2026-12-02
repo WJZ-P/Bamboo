@@ -1911,6 +1911,21 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
+    /// 末地的龙战给龙看的那几个数（`ServerLevel.getDragonFight()`）。缺省没有龙战。
+    ///
+    /// What the dragon reads from `ServerLevel.getDragonFight()`; none by default.
+    fn dragon_fight_view(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
+        None
+    }
+
+    /// `getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, pos).getY()`。缺省和
+    /// [`Self::heightmap_y`] 一样（不分树叶）；有真实高度图的实现覆盖它。
+    ///
+    /// `getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, pos).getY()`.
+    fn heightmap_no_leaves_y(&self, pos: BlockPos) -> i32 {
+        self.heightmap_y(pos)
+    }
+
     /// `Level.isDarkOutside()`：没有固定时间的维度里 `skyDarken >= 4`，有固定时间的维度恒假。
     /// 床的 `when_dark` 规则走这个判断。
     ///
@@ -3065,6 +3080,14 @@ pub enum Effect {
         uid: crate::entity::EntityUid,
         uuid: [u8; 16],
         pos: BlockPos,
+        /// 水晶这时的精确位置（龙挨的那下爆炸伤害按它算击退方向）。
+        ///
+        /// The crystal's exact position, the knockback origin of the dragon's hit.
+        position: mc_bamboo_core::Vec3,
+        /// `source.getEntity() instanceof Player` 时的那名玩家。
+        ///
+        /// The player when `source.getEntity()` is one.
+        attacker: Option<crate::entity::EntityUid>,
     },
     /// 一条末影龙被 `/kill`（`EnderDragon.kill`）：游戏层交给持有龙战的岛，
     /// `updateDragon`（血条进度取 `progress` = 生命 / 最大生命）再 `setDragonKilled`，
@@ -3074,6 +3097,12 @@ pub enum Effect {
     /// fight runs `updateDragon` (bar progress `progress`) and
     /// `setDragonKilled`, both only for the fight's own dragon.
     EnderDragonKilled { uuid: [u8; 16], progress: f32 },
+    /// 末影龙这一刻的 `dragonFight.updateDragon(this)`：游戏层交给持有龙战的岛，是这一场的龙
+    /// 才把血条进度设成 `progress`、清零没见到龙的刻数。
+    ///
+    /// The dragon's `dragonFight.updateDragon(this)` this tick: the island
+    /// holding the fight sets the bar progress for its own dragon.
+    EnderDragonUpdated { uuid: [u8; 16], progress: f32 },
     /// 实体在下界传送门里的计时到了（`Entity.handlePortal`）：游戏层解析目的地，把它送去
     /// 另一个维度。`entry` 是它碰到的那格传送门。
     ///
