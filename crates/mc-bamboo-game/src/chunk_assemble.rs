@@ -92,6 +92,10 @@ pub(crate) struct AssembleInputs {
     /// affects only that instant's visibility, never spawn probability
     /// (`director-thread-design.md` section 5).
     pub(crate) spawn_mobs: bool,
+    /// 派发那一刻的 `SPAWN_MONSTERS` 规则值，和 `spawn_mobs` 一样随任务带走。
+    ///
+    /// The `SPAWN_MONSTERS` rule value at dispatch, carried like `spawn_mobs`.
+    pub(crate) spawn_monsters: bool,
 }
 
 /// 按和原来内联分支完全相同的先后做完整个组装，返回交付盒子。
@@ -127,6 +131,7 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
         generated_structures,
         world_gen_config,
         spawn_mobs,
+        spawn_monsters,
     } = inputs;
 
     // 盘上状态已经跑到 FEATURES 时，方块层是「地物写完之后」的视图，不能拿
@@ -185,7 +190,13 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
     if runs_spawn {
         #[cfg(feature = "pipeline-bench")]
         let _measure = enter(Phase::Spawn);
-        crate::worldgen_mobs::spawn_original_mobs(&world_gen_config, pos, &mut column, spawn_mobs);
+        crate::worldgen_mobs::spawn_original_mobs_with_rules(
+            &world_gen_config,
+            pos,
+            &mut column,
+            spawn_mobs,
+            spawn_monsters,
+        );
     }
 
     // `structures` 标签最后装：它只覆盖 `archive.structures`，不动光照或方块。

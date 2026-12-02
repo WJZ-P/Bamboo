@@ -486,6 +486,12 @@ pub(crate) struct DirectorHost {
     ///
     /// Snapshot of the `SPAWN_MOBS` rule, refreshed each tick; read by world-generation spawning.
     spawn_mobs: bool,
+    /// 游戏规则 `SPAWN_MONSTERS` 的快照，每刻由 `World` 刷新；生成期刷怪的
+    /// `isSpawningMonsters`（炽足兽的僵尸猪灵骑手）读它。
+    ///
+    /// Snapshot of the `SPAWN_MONSTERS` rule, refreshed each tick; read by the
+    /// `isSpawningMonsters` of world-generation spawning (strider jockeys).
+    spawn_monsters: bool,
     /// 外发簿：Director 线程窗口里产生的 `ToRegion` 效果，等世界线程按序重放。
     /// 开关关着时始终为空，不分配、不参与任何判断。
     ///
@@ -620,6 +626,7 @@ impl DirectorHost {
             shutting_down: false,
             saves_enabled: true,
             spawn_mobs: true,
+            spawn_monsters: true,
             outbound: Vec::new(),
             is_placeholder: false,
             #[cfg(test)]
@@ -1045,6 +1052,13 @@ impl DirectorHost {
     pub(crate) fn set_spawn_mobs(&mut self, enabled: bool) {
         self.assert_real_host();
         self.spawn_mobs = enabled;
+    }
+
+    /// 每刻由 `World` 按游戏规则 `SPAWN_MONSTERS` 刷新。
+    /// Refreshed each tick by `World` from the `SPAWN_MONSTERS` rule.
+    pub(crate) fn set_spawn_monsters(&mut self, enabled: bool) {
+        self.assert_real_host();
+        self.spawn_monsters = enabled;
     }
 
     /// 登记一次 `/save-all`：它排进去的快照全部交给 IO 之后才排自己的栅栏。
@@ -2981,6 +2995,7 @@ impl DirectorHost {
             generated_structures,
             world_gen_config: self.world_gen_config.clone(),
             spawn_mobs: self.spawn_mobs,
+            spawn_monsters: self.spawn_monsters,
         }
     }
 

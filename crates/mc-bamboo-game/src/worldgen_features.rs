@@ -1201,24 +1201,27 @@ fn compute_feature_run(
         }
     }
     // 下界、末地：不是生物的实体（末影水晶、物品展示框）和结构模板里的实体照
-    // `addFreshEntity` 的调用顺序写成实体条目，归属看方块坐标。主世界的模板实体（村民等）
+    // `addFreshEntity` 的调用顺序写成实体条目，归属看方块坐标。模板生物先在这一区块的区域
+    // 随机源上跑完 `finalizeSpawn(STRUCTURE)`（`worldgen_finalize`）。主世界的模板实体（村民等）
     // 一直没接，这里也不接，主世界的生成结果不变。
     // Nether / end: non-mob entities (end crystals, item frames) and template
     // entities become entries in `addFreshEntity` order, filed by block
-    // position. The overworld's template entities (villagers, ...) were never
-    // wired and still are not, keeping overworld generation unchanged.
+    // position. Template mobs first run `finalizeSpawn(STRUCTURE)` on this
+    // chunk's region random (`worldgen_finalize`). The overworld's template
+    // entities (villagers, ...) were never wired and still are not, keeping
+    // overworld generation unchanged.
     let mut entity_tags: [Vec<Tag>; 9] = std::array::from_fn(|_| Vec::new());
     if config.dimension != mc_bamboo_core::DimId::Overworld {
         let tags = result
             .object_entities
             .iter()
             .map(crate::worldgen_entities::object_entity_tag)
-            .chain(
-                result
-                    .template_entities
-                    .iter()
-                    .map(crate::worldgen_entities::template_entity_tag),
-            );
+            .chain(crate::worldgen_finalize::template_entity_entries(
+                config,
+                cx,
+                cz,
+                &result.template_entities,
+            ));
         for tag in tags {
             let Some(owner) = crate::worldgen_entities::tag_chunk(&tag) else {
                 continue;
