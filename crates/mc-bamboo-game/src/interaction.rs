@@ -1802,6 +1802,17 @@ fn use_held_item(
             |state| actor.may_build || adventure::can_place_on(&held, state),
         )
     });
+    if held.item == items::BRUSH && outcome.awards_item_used && outcome.result.consumes_action() {
+        if region
+            .players
+            .get(&id)
+            .is_some_and(|player| crate::ender_pearl::on_cooldown(player, &held))
+        {
+            outcome.result = InteractionResult::Pass;
+        } else {
+            crate::player_consume::start_brush(region, id, packet.hand, &actor);
+        }
+    }
     // `ItemStack.useOn`：物品自己的 `useOn` 成功后 `awardStat(Stats.ITEM_USED.get(usedItem))`。
     // `ItemStack.useOn`: a successful item `useOn` awards
     // `awardStat(Stats.ITEM_USED.get(usedItem))`.

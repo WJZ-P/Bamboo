@@ -109,6 +109,79 @@ pub(crate) fn start_bundle(player: &mut Player, hand: mc_bamboo_core::Hand, item
     true
 }
 
+/// 刷子的使用从当前视线命中开始，和右键包给出的坐标无关。
+pub(crate) fn start_brush(
+    region: &mut Region,
+    id: PlayerId,
+    hand: mc_bamboo_core::Hand,
+    actor: &mc_bamboo_blocks::context::Actor,
+) {
+    let boots = region.players.get(&id).is_some_and(wearing_leather_boots);
+    let (mut level, ticks) = region.block_level();
+    let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    if mc_bamboo_blocks::brush::hit(&world, actor, boots).is_none() {
+        return;
+    }
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    if player.use_item.is_none() && player.weapon_use.is_none() {
+        let total = mc_bamboo_blocks::brush::USE_DURATION;
+        player.use_item = Some(UsingItem {
+            hand,
+            item: mc_bamboo_data::items::BRUSH,
+            remaining: total,
+            total,
+            bundle: false,
+        });
+        player.sync.metadata_dirty = true;
+    }
+}
+
+fn wearing_leather_boots(player: &Player) -> bool {
+    player
+        .inventory
+        .equipment(mc_bamboo_protocol::packet::play::EquipmentSlot::Feet)
+        .is_some_and(|stack| stack.item == mc_bamboo_data::items::LEATHER_BOOTS)
+}
+
+fn brush_tick(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Hand, remaining: i32) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let actor = crate::interaction::actor_of(player, id);
+    let tool = player.inventory.held(hand);
+    if actor.item_in(hand) != mc_bamboo_data::items::BRUSH || remaining <= 0 {
+        release(region, id);
+        return;
+    }
+    let tool = tool.clone();
+    let boots = wearing_leather_boots(player);
+    let (mut level, ticks) = region.block_level();
+    let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    let Some(hit) = mc_bamboo_blocks::brush::hit(&world, &actor, boots) else {
+        release(region, id);
+        return;
+    };
+    if mc_bamboo_blocks::brush::is_stroke(remaining) {
+        let effects = crate::durability::run(region, id, hand, |region| {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            mc_bamboo_blocks::brush::stroke(&mut world, hit, &actor, hand, &tool);
+            world.into_effects()
+        });
+        crate::interaction::send_effects(region, Some(id), &effects);
+    }
+    if let Some(player) = region.players.get_mut(&id)
+        && let Some(using) = player.use_item.as_mut()
+    {
+        using.remaining -= 1;
+        if using.remaining == 0 {
+            release(region, id);
+        }
+    }
+}
+
 /// `BundleItem.onUseTick` 加 `dropContent`：本刻倒出一件时记统计、播倒出音效。
 fn bundle_tick(
     region: &mut Region,
@@ -201,6 +274,11 @@ pub(crate) fn tick(region: &mut Region) {
         let Some(using) = player.use_item.as_mut() else {
             continue;
         };
+        if using.item == mc_bamboo_data::items::BRUSH && !using.bundle {
+            let (hand, remaining) = (using.hand, using.remaining);
+            brush_tick(region, id, hand, remaining);
+            continue;
+        }
         if using.bundle {
             let (hand, item, remaining) = (using.hand, using.item, using.remaining);
             player.use_item = None;

@@ -8,7 +8,7 @@
 //! | `ShearsItem` | 让还在长的藤蔓头、海带头停止生长 |
 //! | `EnderEyeItem` | 装进末地传送门框架，一圈装满时生成传送门 |
 //! | `DebugStickItem` | 管理员右键改属性，见 [`debug_stick`] |
-//! | `BrushItem` | 开始刷，刷出东西在后面的使用刻里，不在范围里 |
+//! | `BrushItem` | 开始刷，使用刻见 [`crate::brush`] |
 //! | `BoneMealItem` | 催熟方块，或者在水里长海草，见 [`bone_meal`] |
 //!
 //! 别的物品类的 `useOn` 要生成实体、看物品组件，或者只改手上的物品（刷怪蛋、矿车、指南针这些），

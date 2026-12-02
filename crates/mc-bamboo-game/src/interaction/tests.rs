@@ -3639,3 +3639,60 @@ fn clicking_lodestone_binds_one_compass() {
         );
     }
 }
+
+#[test]
+fn brushing_completes_both_archaeology_blocks_on_the_tenth_stroke() {
+    use mc_bamboo_blocks::{World, brush::BrushableBlockEntity, state::DUSTED};
+    use mc_bamboo_nbt::Tag;
+
+    for (block, replacement) in [
+        (blocks::SUSPICIOUS_SAND, blocks::SAND),
+        (blocks::SUSPICIOUS_GRAVEL, blocks::GRAVEL),
+    ] {
+        let (mut server, client) = settled();
+        look(&mut server, &client, -90.0, 29.0);
+        let saved = Tag::Compound(vec![(
+            "item".into(),
+            Tag::Compound(vec![
+                ("id".into(), Tag::String("minecraft:diamond".into())),
+                ("count".into(), Tag::Int(1)),
+            ]),
+        )]);
+        {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = World::new(&mut level, ticks);
+            world.set_block_and_update(ABOVE, BlockState(block));
+            world.set_block_entity(Box::new(BrushableBlockEntity::read(ABOVE, &saved)));
+        }
+        player_mut(&mut server, &client).game_mode = GameMode::Survival;
+        player_mut(&mut server, &client).inventory.slots[36] = ItemStack::new(items::BRUSH, 1);
+        click_top(&server, &client, ABOVE, 1);
+
+        for tick in 1..=95 {
+            server.tick();
+            let state = state_at(&mut server, ABOVE);
+            if tick < 95 {
+                assert_eq!(state.block().default_state, block, "tick {tick}");
+                let dusted = match tick {
+                    1..=4 => 0,
+                    5..=24 => 1,
+                    25..=54 => 2,
+                    _ => 3,
+                };
+                assert_eq!(state.get(DUSTED), dusted, "tick {tick}");
+            } else {
+                assert!(state.is(replacement));
+            }
+        }
+        assert_eq!(
+            mc_bamboo_blocks::durability::damage_of(
+                server.player(&client).inventory.held(Hand::Main)
+            ),
+            Some(1)
+        );
+        assert!(server.region().entities.iter().any(|entity| {
+            matches!(&entity.kind, EntityKind::Item(item) if item.stack == ItemStack::new(items::DIAMOND, 1))
+                && entity.position == Vec3::new(10.5, -59.375, 8.5)
+        }));
+    }
+}

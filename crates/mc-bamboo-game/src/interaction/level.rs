@@ -644,6 +644,55 @@ impl Level for RegionLevel<'_> {
         stacks.iter().map(crate::loot_stacks::loot_stack).collect()
     }
 
+    fn brush_loot(
+        &mut self,
+        pos: BlockPos,
+        table: &str,
+        seed: i64,
+        player: i32,
+        tool: &ItemStack,
+    ) -> ItemStack {
+        let Ok(table) = mc_bamboo_loot::LootTable::from_name(table) else {
+            return ItemStack::empty();
+        };
+        let player = self.players.get(&PlayerId(player));
+        let luck = player.map_or(0.0, |p| {
+            p.attributes
+                .value(mc_bamboo_data::registries::attribute::LUCK) as f32
+        });
+        let view =
+            crate::block_drops::ChunkLevel::new(self.chunks, self.loot_global, self.dimension);
+        let params = mc_bamboo_loot::LootParams {
+            level: Some(&view),
+            origin: Some(mc_bamboo_loot::Position::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            )),
+            this_entity: player.map(|p| player_loot_view(self.chunks, self.block_entities, p)),
+            tool: Some(game_stack_to_loot(tool)),
+            luck,
+            ..Default::default()
+        };
+        table
+            .get_random_items_with_seed(
+                &params,
+                seed,
+                Some(self.loot_sequences),
+                self.random.source(),
+            )
+            .ok()
+            .and_then(|stacks| stacks.first().map(crate::loot_stacks::loot_stack))
+            .unwrap_or_else(ItemStack::empty)
+    }
+
+    fn set_brush_update_tag(&mut self, pos: BlockPos, tag: &Tag) {
+        let mut bytes = Vec::new();
+        tag.write_network(&mut bytes);
+        self.chunks.set_update_tag(pos, Some(bytes));
+        self.dirty.mark(pos.chunk());
+    }
+
     fn vault_random_display_item(&mut self, loot_table: &str, pos: BlockPos) -> ItemStack {
         let Ok(table) = mc_bamboo_loot::LootTable::from_name(loot_table) else {
             return ItemStack::empty();

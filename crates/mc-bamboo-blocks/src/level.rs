@@ -1529,6 +1529,21 @@ pub trait Level: LevelSideState + LevelEntities {
         Vec::new()
     }
 
+    /// 求值一张考古战利品表，返回第一个物品堆。
+    fn brush_loot(
+        &mut self,
+        _pos: BlockPos,
+        _table: &str,
+        _seed: i64,
+        _player: i32,
+        _tool: &ItemStack,
+    ) -> ItemStack {
+        ItemStack::empty()
+    }
+
+    /// 写客户端渲染可刷方块所需的标签。
+    fn set_brush_update_tag(&mut self, _pos: BlockPos, _tag: &Tag) {}
+
     /// 生物死时的战利品，取战利品表自己的随机序列。默认不掉落。
     ///
     /// Mob death loot. The draw uses the table's random sequence. Default: nothing.
