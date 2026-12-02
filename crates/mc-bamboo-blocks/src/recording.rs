@@ -846,6 +846,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::ExtinguishPlayer { .. } => 48,
         Effect::TargetBlockHit { .. } => 49,
         Effect::RespawnAnchorSetSpawn { .. } => 50,
+        Effect::NetherPortalTransit { .. } => 51,
     };
     tag.hash(&mut hasher);
     match *effect {
@@ -1191,6 +1192,10 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EntityEvent { entity, event } => {
             entity.hash(&mut hasher);
             event.hash(&mut hasher);
+        }
+        Effect::NetherPortalTransit { entity, entry } => {
+            entity.hash(&mut hasher);
+            entry.hash(&mut hasher);
         }
         Effect::RunMinecartCommand(activation) => {
             activation.entity.hash(&mut hasher);
@@ -1946,6 +1951,12 @@ impl Level for Recording<'_> {
     fn any_player_close_enough_to(&self, pos: BlockPos, max_distance: i32) -> bool {
         let value = self.level.any_player_close_enough_to(pos, max_distance);
         self.read(Some(pos), K_PLAYER_NEAR, (max_distance, value));
+        value
+    }
+
+    fn any_player_close_enough_for_spawning(&self, pos: BlockPos) -> bool {
+        let value = self.level.any_player_close_enough_for_spawning(pos);
+        self.fact(Some(pos), 45, value);
         value
     }
 

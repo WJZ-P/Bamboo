@@ -232,6 +232,11 @@ struct OutboundRecord {
 /// belong to this dimension.
 pub(crate) struct DirectorHost {
     director: Director<Box<RegionColumn>>,
+    /// 没加载的区块里的下界传送门（卸载存盘时记，没记过的读盘），见 [`crate::portal_index`]。
+    ///
+    /// Nether portals of unloaded chunks (recorded on unload saves, read from
+    /// disk otherwise).
+    portal_index: crate::portal_index::PortalIndex,
     /// 这个宿主管的维度。
     /// The dimension this host runs.
     dim: mc_bamboo_core::DimId,
@@ -573,6 +578,7 @@ impl DirectorHost {
             done_scratch: Vec::new(),
             parked: 0,
             io: None,
+            portal_index: crate::portal_index::PortalIndex::default(),
             generator: Arc::new(FlatGenerator::from_env()),
             world_gen_config: crate::world_options::WorldGenConfig::default(),
             partials: BTreeMap::new(),
@@ -787,6 +793,34 @@ impl DirectorHost {
     }
 
     /// 接上真实磁盘 IO。只在启用存档的一局里调用一次。
+    /// 没加载的区块 `chunk` 里的下界传送门（[`crate::portal_index::PortalIndex::portals`]）。
+    ///
+    /// The nether portals of the unloaded chunk `chunk`.
+    pub(crate) fn unloaded_portals(
+        &mut self,
+        root: Option<&std::path::Path>,
+        chunk: ChunkPos,
+    ) -> Vec<mc_bamboo_core::BlockPos> {
+        self.assert_real_host();
+        let height = mc_bamboo_world::LevelHeight::of(
+            mc_bamboo_data::dimension::DimensionFacts::of(self.dim),
+        );
+        self.portal_index
+            .portals(root, self.dim, height, chunk)
+            .to_vec()
+    }
+
+    /// 测试用：当成区块 `chunk` 卸载时存下了这一列 POI。
+    #[cfg(test)]
+    pub(crate) fn record_unloaded_poi_for_test(
+        &mut self,
+        chunk: ChunkPos,
+        column: &mc_bamboo_world::poi::PoiColumn,
+    ) {
+        self.assert_real_host();
+        self.portal_index.record(chunk, column);
+    }
+
     pub(crate) fn set_io(&mut self, io: ChunkIo) {
         self.assert_real_host();
         debug_assert_eq!(io.dim(), self.dim, "IO 线程和宿主要是同一个维度");
@@ -3207,6 +3241,9 @@ impl DirectorHost {
     ) -> TaskResult<Box<RegionColumn>> {
         match encoded {
             Ok(packed) => {
+                // 卸载的这一列的传送门记进索引：盘上马上就是这一份。
+                // Index this column's portals: the disk is about to hold it.
+                self.portal_index.record(pos, column.poi());
                 // 不直接写盘：进 D6 匀速队列，同区块只留最新一份（F6）。
                 let queued = self.enqueue_snapshot(PendingWrite {
                     pos,
