@@ -106,12 +106,12 @@ pub struct GeneratedChunk {
     /// guardians and the like). Appended in fixed source-center order and turned
     /// into `ChunkEntities` rows at assembly.
     pub entities: Vec<mc_bamboo_worldgen::feature::GeneratedEntity>,
-    /// 下界、末地生成期的其余实体（末影水晶、物品展示框、结构模板里的生物），已经写成官方
-    /// 实体条目（不带 `UUID`），按来源中心的固定先后追加。主世界恒为空。
+    /// 生成期的其余实体（末影水晶、物品展示框、跑完 `finalizeSpawn` 的结构生物和模板实体），
+    /// 已经写成官方实体条目（不带 `UUID`），按来源中心的固定先后追加。
     ///
-    /// The nether's and end's other generated entities (end crystals, item
-    /// frames, template mobs) as vanilla entries without `UUID`, appended in
-    /// fixed source order. Always empty in the overworld.
+    /// The other generated entities (end crystals, item frames, structure mobs
+    /// and template entities after `finalizeSpawn`) as vanilla entries without
+    /// `UUID`, appended in fixed source order.
     pub entity_tags: Vec<Tag>,
 }
 

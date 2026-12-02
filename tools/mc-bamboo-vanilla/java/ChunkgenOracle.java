@@ -113,7 +113,9 @@ final class FeatureLevelHandler implements InvocationHandler {
     private final BiomeManager biomeManager;
     /** `WorldGenRegion.uncachedBiomeResolver`：3×3 之外回退到单点气候重算。 */
     private final BiomeResolver uncachedBiomeResolver;
-    private final net.minecraft.util.RandomSource random;
+    private net.minecraft.util.RandomSource random;
+    /** 建区域随机源用的 `RandomState`（`SPAWN` 阶段要新取一份）。 */
+    private final RandomState randomState;
     private final net.minecraft.world.ticks.WorldGenTickAccess<net.minecraft.world.level.block.Block> blockTicks;
     private final net.minecraft.world.ticks.WorldGenTickAccess<net.minecraft.world.level.material.Fluid> fluidTicks;
     /** 带结构模式下，`startsForStructure` 要按 17×17 网格取起点/引用。 */
@@ -144,6 +146,58 @@ final class FeatureLevelHandler implements InvocationHandler {
             new net.minecraft.world.level.border.WorldBorder();
 
     /**
+     * `ChunkStatus.SPAWN` 跑在一个新的 `WorldGenRegion` 上：区域随机源在中心区块原点重新取一份
+     * （FEATURES 里模板生物的 `finalizeSpawn` 已经用过旧的那份）。
+     *
+     * <p>`ChunkStatus.SPAWN` runs on a fresh `WorldGenRegion`: take a new region random at the
+     * centre chunk's origin (template mobs' `finalizeSpawn` in FEATURES used the old one).
+     */
+    void freshRegionRandom() {
+        this.random = this.randomState
+                .getOrCreateRandomFactory(Identifier.withDefaultNamespace("worldgen_region_random"))
+                .at(this.center.getWorldPosition());
+    }
+
+    /**
+     * 真实生物 `finalizeSpawn` 之后可比的细节：各槽物品（`EquipmentSlot.VALUES` 的先后）、幼年、
+     * 左撇子、持久，以及乘客（递归，类型加同样的细节）。
+     *
+     * <p>The comparable details of a real mob after `finalizeSpawn`: each slot's item (in
+     * `EquipmentSlot.VALUES` order), baby, left-handed, persistence, and the passengers
+     * (recursively, type plus the same details).
+     */
+    static String mobDetail(net.minecraft.world.entity.Entity entity) {
+        StringBuilder out = new StringBuilder();
+        if (entity instanceof net.minecraft.world.entity.Mob mob) {
+            for (net.minecraft.world.entity.EquipmentSlot slot
+                    : net.minecraft.world.entity.EquipmentSlot.VALUES) {
+                net.minecraft.world.item.ItemStack stack = mob.getItemBySlot(slot);
+                if (!stack.isEmpty()) {
+                    out.append(slot.getSerializedName()).append('=')
+                            .append(BuiltInRegistries.ITEM.getKey(stack.getItem())).append(' ');
+                }
+            }
+            out.append("baby=").append(mob.isBaby())
+                    .append(" left=").append(mob.isLeftHanded())
+                    .append(" persistent=").append(mob.isPersistenceRequired());
+        }
+        List<net.minecraft.world.entity.Entity> passengers = entity.getPassengers();
+        if (!passengers.isEmpty()) {
+            out.append(" riders=[");
+            for (int i = 0; i < passengers.size(); i++) {
+                net.minecraft.world.entity.Entity passenger = passengers.get(i);
+                if (i > 0) {
+                    out.append(';');
+                }
+                out.append(BuiltInRegistries.ENTITY_TYPE.getKey(passenger.getType()))
+                        .append(' ').append(mobDetail(passenger));
+            }
+            out.append(']');
+        }
+        return out.toString();
+    }
+
+    /**
      * 把一个生成期实体记成可比的一行：末影水晶（位置、朝向、光束目标、无敌）、潜影贝
      * （位置）、物品展示框（挂点、朝向、物品）。
      *
@@ -165,14 +219,6 @@ final class FeatureLevelHandler implements InvocationHandler {
             row.add(crystal.beam == null ? "-" : crystal.beam.getX() + "," + crystal.beam.getY()
                     + "," + crystal.beam.getZ());
             row.add(crystal.invulnerable);
-        } else if (entity instanceof ChunkgenOracle.Oracle.InertStrider strider) {
-            row.add(Math.floorDiv((int) Math.floor(strider.snapX), 16));
-            row.add(Math.floorDiv((int) Math.floor(strider.snapZ), 16));
-            row.add("minecraft:strider");
-            row.add(strider.snapX);
-            row.add(strider.snapY);
-            row.add(strider.snapZ);
-            row.add(strider.snapYRot);
         } else if (entity instanceof ChunkgenOracle.Oracle.InertShulker shulker) {
             row.add(Math.floorDiv((int) Math.floor(shulker.posX), 16));
             row.add(Math.floorDiv((int) Math.floor(shulker.posZ), 16));
@@ -192,8 +238,11 @@ final class FeatureLevelHandler implements InvocationHandler {
             row.add(BuiltInRegistries.ITEM.getKey(frame.getItem().getItem()).toString());
         } else if (entity instanceof net.minecraft.world.entity.Entity real
                 && real.getType() != null) {
-            // 真的构造出来的实体（堡垒遗迹模板里的猪灵 / 疣猪兽）：类型、位置、朝向。
-            // A really constructed entity (bastion template piglins / hoglins).
+            // 真的构造出来的实体（堡垒遗迹模板里的猪灵 / 疣猪兽、生成期刷出的炽足兽）：类型、
+            // 位置、朝向，再加 `finalizeSpawn` 之后的装备、幼年、骑手（`mobDetail`）。
+            // A really constructed entity (bastion template piglins / hoglins,
+            // generation-time striders): type, position, yaw, then the equipment, baby
+            // flag and riders after `finalizeSpawn` (`mobDetail`).
             row.add(Math.floorDiv(real.getBlockX(), 16));
             row.add(Math.floorDiv(real.getBlockZ(), 16));
             row.add(BuiltInRegistries.ENTITY_TYPE.getKey(real.getType()).toString());
@@ -201,6 +250,7 @@ final class FeatureLevelHandler implements InvocationHandler {
             row.add(real.getY());
             row.add(real.getZ());
             row.add(real.getYRot());
+            row.add(mobDetail(real));
         } else {
             row.add(0);
             row.add(0);
@@ -252,6 +302,7 @@ final class FeatureLevelHandler implements InvocationHandler {
         this.serverLevel = serverLevel;
         // WorldGenRegion 构造 106-130：randomState 的 worldgen_region_random factory
         // 在中心区块的 origin 上取一个随机源。地物放置本身不用它，但 getRandom() 要给对。
+        this.randomState = randomState;
         this.random = randomState
                 .getOrCreateRandomFactory(Identifier.withDefaultNamespace("worldgen_region_random"))
                 .at(center.getWorldPosition());
@@ -2475,6 +2526,7 @@ public final class ChunkgenOracle {
             Heightmap.primeHeightmaps(center,
                     java.util.EnumSet.of(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES));
             int before = handler.entities.size();
+            handler.freshRegionRandom();
             handler.realAttributes = true;
             net.minecraft.world.level.levelgen.WorldgenRandom random =
                     new net.minecraft.world.level.levelgen.WorldgenRandom(
@@ -2872,50 +2924,30 @@ public final class ChunkgenOracle {
         }
 
         /**
-         * 下界生成期刷怪的炽足兽：不跑构造器，记下 `snapTo`。`checkSpawnObstruction` 在没有
-         * 实体的生成期区域里恒真；`finalizeSpawn` 读的是区域随机源（骑手 / 幼年 / 属性），
-         * 本对拍只比放置，这里直接返回。
+         * 下界生成期刷怪的炽足兽：真实的构造器和 `finalizeSpawn`；`checkSpawnObstruction` 照
+         * `WorldGenRegion`（没有实体）恒真。
          *
-         * <p>The nether generation-spawn strider: no constructor, keeps `snapTo`.
-         * `checkSpawnObstruction` is always true in an entity-free generation region;
-         * `finalizeSpawn` reads the region random (jockey / baby / attributes) and this
-         * oracle only compares placement, so it returns straight away.
+         * <p>The nether generation-spawn strider: the real constructor and
+         * `finalizeSpawn`; `checkSpawnObstruction` is always true as in a `WorldGenRegion`
+         * (no entities).
          */
-        static final class InertStrider extends net.minecraft.world.entity.monster.Strider {
-            double snapX;
-            double snapY;
-            double snapZ;
-            float snapYRot;
+        @SuppressWarnings("unchecked")
+        private static net.minecraft.world.entity.EntityType<
+                net.minecraft.world.entity.monster.Strider> castType(Object type) {
+            return (net.minecraft.world.entity.EntityType<
+                    net.minecraft.world.entity.monster.Strider>) type;
+        }
 
-            private InertStrider() {
-                super(null, null);
-            }
-
-            @Override
-            public void snapTo(double x, double y, double z, float yRot, float xRot) {
-                this.snapX = x;
-                this.snapY = y;
-                this.snapZ = z;
-                this.snapYRot = yRot;
-            }
-
-            @Override
-            public BlockPos blockPosition() {
-                return BlockPos.containing(this.snapX, this.snapY, this.snapZ);
+        static final class GenStrider extends net.minecraft.world.entity.monster.Strider {
+            GenStrider(net.minecraft.world.entity.EntityType<
+                    net.minecraft.world.entity.monster.Strider> type,
+                    net.minecraft.world.level.Level level) {
+                super(type, level);
             }
 
             @Override
             public boolean checkSpawnObstruction(net.minecraft.world.level.LevelReader level) {
                 return true;
-            }
-
-            @Override
-            public net.minecraft.world.entity.SpawnGroupData finalizeSpawn(
-                    net.minecraft.world.level.ServerLevelAccessor level,
-                    net.minecraft.world.DifficultyInstance difficulty,
-                    net.minecraft.world.entity.EntitySpawnReason reason,
-                    net.minecraft.world.entity.SpawnGroupData groupData) {
-                return groupData;
             }
         }
 
@@ -3275,8 +3307,16 @@ public final class ChunkgenOracle {
                         InertEndCrystal.class);
                 installInertMob(net.minecraft.world.entity.EntityTypes.SHULKER,
                         InertShulker.class);
-                installInertMob(net.minecraft.world.entity.EntityTypes.STRIDER,
-                        InertStrider.class);
+                // 下界生成期刷出的炽足兽走真实构造器和真实的 `finalizeSpawn`（骑手、鞍、幼年），
+                // 只把 `checkSpawnObstruction` 换成生成期区域里的恒真（区域里没有实体）。
+                // Nether generation-time striders use the real constructor and the real
+                // `finalizeSpawn` (riders, saddle, babies); only `checkSpawnObstruction` is
+                // the generation region's constant true (no entities in the region).
+                setField(net.minecraft.world.entity.EntityType.class,
+                        net.minecraft.world.entity.EntityTypes.STRIDER, "factory",
+                        (net.minecraft.world.entity.EntityType.EntityFactory<
+                                net.minecraft.world.entity.Entity>) (t, level) ->
+                                new GenStrider(castType(t), level));
                 // `spawnMobsForChunkGeneration` 先查 `SPAWN_MOBS`：给服务端一份缺省规则。
                 // `spawnMobsForChunkGeneration` checks `SPAWN_MOBS` first: give the server
                 // the default rules.

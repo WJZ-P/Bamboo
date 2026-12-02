@@ -141,6 +141,27 @@ pub fn swamp_hut(
             ctx.fill_column_down(logs, x, -1, z);
         }
     }
+    // `spawnedWitch` / `spawnCat`：女巫和猫都在 `getWorldPos(2, 2, 5)`，落在 `chunkBB` 里才各生成
+    // 一只，持久、`snapTo(x + 0.5, y, z + 0.5, 0, 0)`；实例化和 `finalizeSpawn(STRUCTURE)` 在游戏层。
+    // 两个「已生成」标记官方存在结构件里，同一格只会落在一个区块，这里不用记。
+    // `spawnedWitch` / `spawnCat`: one witch and one cat at `getWorldPos(2, 2, 5)` when it
+    // lies in `chunkBB`, persistent at `snapTo(x + 0.5, y, z + 0.5, 0, 0)`; instantiation
+    // and `finalizeSpawn(STRUCTURE)` happen in the game layer. Vanilla keeps the two
+    // "spawned" flags on the piece; the cell lies in only one chunk, so they are not kept.
+    let at = ctx.world_pos(2, 2, 5);
+    if crate::structure::piece_place::box_is_inside(chunk_bb, at.0, at.1, at.2) {
+        for entity_type in [
+            mc_bamboo_data::registries::entity_type::WITCH,
+            mc_bamboo_data::registries::entity_type::CAT,
+        ] {
+            ctx.world.entities.push(crate::feature::GeneratedEntity {
+                entity_type,
+                pos: at,
+                persistence_required: true,
+                full_health: false,
+            });
+        }
+    }
     let writes = ctx.writes.take();
     Ok((Some((height_position, new_bb)), writes))
 }

@@ -59,6 +59,14 @@ pub trait BlockAccess {
     /// position. The default drops it; only `FeatureWorld` collects it.
     fn set_block_entity(&mut self, _x: i32, _y: i32, _z: i32, _nbt: &mc_bamboo_nbt::Tag) {}
 
+    /// `addFreshEntityWithPassengers`：结构件生成期放下的生物（海底废墟的溺尸）。默认丢弃，
+    /// 只有收集生成期实体的调用方（`FeatureWorld`）需要实现。
+    ///
+    /// `addFreshEntityWithPassengers`: a mob a structure piece adds during
+    /// generation (ocean ruin drowned). The default drops it; only `FeatureWorld`
+    /// collects them.
+    fn add_generated_entity(&mut self, _entity: super::GeneratedEntity) {}
+
     /// 实时世界自己跑 `updateShapeAtEdge` 的一个面（真的方块行为、真的计划刻、
     /// `level.getRandom()`），返回 `true`；别的实现返回 `false`，由这里的假世界跑。
     ///
@@ -84,6 +92,10 @@ impl BlockAccess for FeatureWorld<'_> {
 
     fn set_block_entity(&mut self, x: i32, y: i32, z: i32, nbt: &mc_bamboo_nbt::Tag) {
         FeatureWorld::set_block_entity(self, x, y, z, nbt);
+    }
+
+    fn add_generated_entity(&mut self, entity: super::GeneratedEntity) {
+        self.entities.push(entity);
     }
 
     fn live_update_face(&mut self, cell: Pos, direction: Direction) -> bool {

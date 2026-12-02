@@ -5169,6 +5169,13 @@ impl Master {
             .rules()
             .bool(mc_bamboo_data::gamerules::SPAWN_MOBS);
         self.host.set_spawn_mobs(spawn_mobs);
+        // 生成期炽足兽的僵尸猪灵骑手看 `SPAWN_MONSTERS`（`isSpawningMonsters`）。
+        // Generation-time strider jockeys read `SPAWN_MONSTERS` (`isSpawningMonsters`).
+        let spawn_monsters = self
+            .global
+            .rules()
+            .bool(mc_bamboo_data::gamerules::SPAWN_MONSTERS);
+        self.host.set_spawn_monsters(spawn_monsters);
         self.host.tick(island, self.director_tick);
         // 下界、末地的宿主（建了的话）接着各推一步，顺序固定 主世界 → 下界 → 末地。
         // The nether's and end's hosts (when built) step next, always
@@ -5177,6 +5184,7 @@ impl Master {
             for host in self.host.others_mut() {
                 host.set_saves_enabled(saves_enabled);
                 host.set_spawn_mobs(spawn_mobs);
+                host.set_spawn_monsters(spawn_monsters);
                 host.tick(island, self.director_tick);
             }
         }

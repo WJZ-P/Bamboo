@@ -1192,7 +1192,23 @@ fn compute_feature_run(
             block_entities[((dz + 1) * 3 + dx + 1) as usize].push(((x, y, z), tag));
         }
     }
-    for entity in result.entities {
+    // 结构放下的生物先在这一区块的区域随机源上跑完 `finalizeSpawn(STRUCTURE)`
+    // （`worldgen_finalize`）：结构件代码建的（远古守卫者、女巫、府邸的灾厄村民……）和模板实体
+    // （村民、堡垒遗迹的猪灵……）都写成实体条目；末地城的潜影贝官方不跑 `finalizeSpawn`，
+    // 照旧按 `GeneratedEntity` 交出去。
+    // Structure mobs first run `finalizeSpawn(STRUCTURE)` on this chunk's
+    // region random (`worldgen_finalize`): those built by piece code (elder
+    // guardians, witches, mansion illagers, ...) and template entities
+    // (villagers, bastion piglins, ...) become entries; end city shulkers skip
+    // `finalizeSpawn` in vanilla and still leave as `GeneratedEntity`.
+    let (kept_mobs, structure_entries) = crate::worldgen_finalize::structure_entity_entries(
+        config,
+        cx,
+        cz,
+        &result.entities,
+        &result.template_entities,
+    );
+    for entity in kept_mobs {
         let (x, _, z) = entity.pos;
         let dx = (x >> 4) - cx;
         let dz = (z >> 4) - cz;
@@ -1200,34 +1216,24 @@ fn compute_feature_run(
             entities[((dz + 1) * 3 + dx + 1) as usize].push(entity);
         }
     }
-    // 下界、末地：不是生物的实体（末影水晶、物品展示框）和结构模板里的实体照
-    // `addFreshEntity` 的调用顺序写成实体条目，归属看方块坐标。主世界的模板实体（村民等）
-    // 一直没接，这里也不接，主世界的生成结果不变。
-    // Nether / end: non-mob entities (end crystals, item frames) and template
-    // entities become entries in `addFreshEntity` order, filed by block
-    // position. The overworld's template entities (villagers, ...) were never
-    // wired and still are not, keeping overworld generation unchanged.
+    // 不是生物的实体（末影水晶、物品展示框）和上面的生物条目照 `addFreshEntity` 的调用顺序
+    // 写成实体条目，归属看方块坐标。
+    // Non-mob entities (end crystals, item frames) and the mob entries above
+    // become entries in `addFreshEntity` order, filed by block position.
     let mut entity_tags: [Vec<Tag>; 9] = std::array::from_fn(|_| Vec::new());
-    if config.dimension != mc_bamboo_core::DimId::Overworld {
-        let tags = result
-            .object_entities
-            .iter()
-            .map(crate::worldgen_entities::object_entity_tag)
-            .chain(
-                result
-                    .template_entities
-                    .iter()
-                    .map(crate::worldgen_entities::template_entity_tag),
-            );
-        for tag in tags {
-            let Some(owner) = crate::worldgen_entities::tag_chunk(&tag) else {
-                continue;
-            };
-            let dx = owner.x - cx;
-            let dz = owner.z - cz;
-            if (-1..=1).contains(&dx) && (-1..=1).contains(&dz) {
-                entity_tags[((dz + 1) * 3 + dx + 1) as usize].push(tag);
-            }
+    let tags = result
+        .object_entities
+        .iter()
+        .map(crate::worldgen_entities::object_entity_tag)
+        .chain(structure_entries);
+    for tag in tags {
+        let Some(owner) = crate::worldgen_entities::tag_chunk(&tag) else {
+            continue;
+        };
+        let dx = owner.x - cx;
+        let dz = owner.z - cz;
+        if (-1..=1).contains(&dx) && (-1..=1).contains(&dz) {
+            entity_tags[((dz + 1) * 3 + dx + 1) as usize].push(tag);
         }
     }
     Ok(Arc::new(FeatureRun {

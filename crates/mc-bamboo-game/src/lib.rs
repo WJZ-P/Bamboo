@@ -193,6 +193,7 @@ pub mod worldgen_cache;
 pub mod worldgen_compact;
 pub(crate) mod worldgen_entities;
 pub mod worldgen_features;
+pub mod worldgen_finalize;
 pub mod worldgen_light;
 mod worldgen_mobs;
 #[doc(hidden)]

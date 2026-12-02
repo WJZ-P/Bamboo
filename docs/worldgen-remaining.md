@@ -384,6 +384,10 @@ vs 游戏 LIGHT」的整块 oracle，重跑 `gen-light` 和 `structure-e2e`。
 
 ### 4.1 生成本身 — **做完（纯函数、结构、接进运行时）**
 
+> 2026-12-02 更新（分支 `gen-finalize`）：结构模板实体、结构件代码建的生物和下界生成期炽足兽在生成区域里跑
+> `finalizeSpawn`（区域随机源；下界、末地逐位对拍），主世界的村庄、前哨站、府邸、海底废墟、女巫小屋也有了
+> 生物。见 README「生成期生物的 `finalizeSpawn`」。
+>
 > 2026-12-01 更新（分支 `dim-d4`）：下界、末地的 Director 宿主改用真生成器：`NoiseGenerator`
 > 按 `WorldGenConfig::dimension` 照各自的 `LevelStem` 生成（`Generator::for_dimension`、
 > `WorldStructureState::for_dimension` 和这个维度的群系源、`DimensionType` 的 `0..256` 高度、下界没有
@@ -552,7 +556,7 @@ target/release/mc-bamboo-vanilla wg-perf --seeds 3 --chunks 8 --repeat 3 --skip-
 | 缺口 | 代码位置 | 用户可见影响 | 量级（人日） | 依赖 |
 |---|---|---|---:|---|
 | 出生点 `setInitialSpawn` 仍在 CARVERS 快照上算 | `worldgen_spawn.rs:11`、`:190`；`SpawnOracle.java` 只比到 CARVERS | 树 / 雪层 / 结构改变 `MOTION_BLOCKING` 时，个别种子的出生点和满配官方世界不同 | 1–2 | §1.2 完工方块、`full` 阶段 |
-| 生成期实体不进假世界，只保证随机序列和方块写入一致 | `docs/worldgen-structures-e2e.md` §已知限制、`ChunkgenOracle.java:2329` | 村庄 / 府邸 / 海底神殿没有村民、悦灵、守卫者、女巫、猫 | 见 §2 | 实体系统 |
+| 主世界生成期实体不进假世界，只保证随机序列和方块写入一致 | `docs/worldgen-structures-e2e.md` §已知限制、`ChunkgenOracle.java:2329` | 游戏里村庄 / 前哨站 / 府邸 / 海底神殿 / 海底废墟 / 女巫小屋的生物已经生成并跑 `finalizeSpawn`（分支 `gen-finalize`），但没有和官方逐只对拍；雪屋地下室的村民还没放 | 1–2 | 官方侧真实实体 |
 | `features` 邻居溢出合并是「固定来源先后、先写的赢」，官方由调度决定 | `worldgen_features.rs:99`、README 已知限制、`feature-merge` oracle | 边界上重叠写入可能和某一次官方生成不同；本轮 `feature-merge` 3 / 5 行 0 differing | 2–5（若要改成官方调度语义） | Director 任务结构 |
 
 | 并行化 / SIMD | `docs/worldgen.md` 末节 | 影响吞吐，不影响逐位一致 | 3–10（可选） | 全部对拍基线 |

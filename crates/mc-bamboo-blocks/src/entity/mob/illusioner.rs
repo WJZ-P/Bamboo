@@ -330,14 +330,18 @@ pub(super) fn targets() -> GoalSelector {
 }
 
 /// `Illusioner.finalizeSpawn`：主手放弓，然后 `SpellcasterIllager`（`Raider` + `Mob`）。
-pub(super) fn finalize_spawn(entity: &mut Entity, random: &dyn crate::random::RandomSource) {
+pub(super) fn finalize_spawn(
+    entity: &mut Entity,
+    random: &dyn crate::random::RandomSource,
+    reason: super::spawn::SpawnReason,
+) {
     entity.with_mob(|_, mob| {
         mob.equipment.set(
             EquipmentSlot::MainHand,
             ItemStack::new(mc_bamboo_data::items::BOW, 1),
         );
         mob.raider.can_join_raid = true;
-        super::raider::finalize_patrol(mob, random, false, true);
+        super::raider::finalize_patrol(mob, random, reason, true);
         super::spawn::finalize_mob(random, mob);
     });
 }
