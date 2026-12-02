@@ -518,3 +518,266 @@ fn breaking_a_full_bee_nest_releases_its_bees() {
         "minecraft:husbandry/silk_touch_nest"
     ));
 }
+
+/// 挖一格方块：开始挖、推进 `ticks` 刻、松手，再推进一刻让松手包处理掉（进度 tick 还没跑）。
+///
+/// Mine one block: start, advance `ticks` ticks, release, and advance one more tick so the
+/// release is handled (before the advancement tick runs).
+fn mine(server: &mut Harness, client: &Client, pos: BlockPos, ticks: usize) {
+    use mc_bamboo_protocol::packet::play::PlayerActionKind;
+    for (sequence, action, wait) in [
+        (1, PlayerActionKind::StartDestroyBlock, ticks),
+        (2, PlayerActionKind::StopDestroyBlock, 1),
+    ] {
+        server.request(
+            client,
+            PlayRequest::PlayerAction {
+                action,
+                pos,
+                face: mc_bamboo_core::Direction::Up,
+                sequence,
+            },
+        );
+        for _ in 0..wait {
+            server.tick();
+        }
+    }
+}
+
+/// 生存模式用钻石镐挖掉带堡垒战利品表的潜影盒：`ShulkerBoxBlock.playerWillDestroy` 的
+/// `unpackLootTable(player)` 报 `PLAYER_GENERATES_CONTAINER_LOOT` → 「探索废墟」。
+///
+/// Mining a shulker box holding a bastion loot table in survival:
+/// `ShulkerBoxBlock.playerWillDestroy`'s `unpackLootTable(player)` reports
+/// `PLAYER_GENERATES_CONTAINER_LOOT` → "War Pigs".
+#[test]
+fn mining_a_shulker_box_with_a_bastion_table_awards_war_pigs() {
+    let (mut server, client) = settled();
+    let pos = BlockPos::new(10, -60, 8);
+    set_block(&mut server, pos, blocks::SHULKER_BOX);
+    crate::container_loot::set(
+        &mut server.region().containers,
+        pos,
+        crate::container::ContainerKind::ShulkerBox,
+        Some(crate::container_loot::ContainerLoot {
+            table: "minecraft:chests/bastion_treasure".to_owned(),
+            seed: 3,
+        }),
+    );
+    {
+        let player = server.region().players.get_mut(&client.id).unwrap();
+        player.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+        let slot = player.inventory.hand_slot(Hand::Main);
+        player.inventory.slots[slot] =
+            mc_bamboo_protocol::item::ItemStack::new(items::DIAMOND_PICKAXE, 1);
+    }
+    move_player(&mut server, &client, 8.5, -60.0, 8.5);
+    server.tick();
+    client.take_frames();
+    mine(&mut server, &client, pos, 40);
+    assert!(
+        server.region().chunks.block(pos) != Some(blocks::SHULKER_BOX),
+        "潜影盒挖掉了"
+    );
+    assert!(awarded_within(
+        &mut server,
+        &client,
+        "minecraft:nether/loot_bastion",
+        3
+    ));
+}
+
+/// 创造模式挖掉同样的潜影盒：`preventsBlockDrops` 时只 `isEmpty()`（`unpackLootTable(null)`），
+/// 没有玩家，不报。
+///
+/// Breaking the same box in creative: with `preventsBlockDrops` only `isEmpty()` runs
+/// (`unpackLootTable(null)`), with no player, so nothing is reported.
+#[test]
+fn breaking_a_loot_shulker_box_in_creative_awards_nothing() {
+    let (mut server, client) = settled();
+    let pos = BlockPos::new(10, -60, 8);
+    set_block(&mut server, pos, blocks::SHULKER_BOX);
+    crate::container_loot::set(
+        &mut server.region().containers,
+        pos,
+        crate::container::ContainerKind::ShulkerBox,
+        Some(crate::container_loot::ContainerLoot {
+            table: "minecraft:chests/bastion_treasure".to_owned(),
+            seed: 3,
+        }),
+    );
+    move_player(&mut server, &client, 8.5, -60.0, 8.5);
+    server.tick();
+    client.take_frames();
+    mine(&mut server, &client, pos, 1);
+    assert!(
+        server.region().chunks.block(pos) != Some(blocks::SHULKER_BOX),
+        "创造模式一下就挖掉了"
+    );
+    assert!(!awarded_within(
+        &mut server,
+        &client,
+        "minecraft:nether/loot_bastion",
+        3
+    ));
+}
+
+/// 打死一只掠夺者：头上戴的是 `ominous_banner()` 才算「自愿流放」，白旗帜不算。
+///
+/// Killing a pillager: Voluntary Exile only when its head slot holds `ominous_banner()`,
+/// not a plain white banner.
+#[test]
+fn killing_a_banner_carrying_pillager_awards_voluntary_exile() {
+    let (mut server, client) = settled();
+    let id = "minecraft:adventure/voluntary_exile";
+    let kill = |server: &mut Harness, head: mc_bamboo_protocol::item::ItemStack| {
+        let position = Vec3::new(10.5, -60.0, 9.5);
+        let uid = server
+            .region()
+            .entities
+            .spawn(Entity::by_mob_type(MobType::Pillager, position));
+        server.region().entities.with_mut(uid, |entity| {
+            entity.with_mob(|_, mob| {
+                mob.health = 0.1;
+                mob.equipment
+                    .set(mc_bamboo_protocol::packet::play::EquipmentSlot::Head, head);
+            });
+        });
+        move_player(server, &client, 10.5, -60.0, 8.5);
+        server.tick();
+        client.take_frames();
+        crate::player_attack::on_attack(server.region(), client.id, uid);
+    };
+    kill(
+        &mut server,
+        mc_bamboo_protocol::item::ItemStack::new(items::WHITE_BANNER, 1),
+    );
+    assert!(!awarded_within(&mut server, &client, id, 5), "白旗帜不算");
+    kill(
+        &mut server,
+        mc_bamboo_blocks::entity::mob::raider::ominous_banner(),
+    );
+    assert!(awarded_within(&mut server, &client, id, 5));
+}
+
+/// 发 `UseItem`（朝向由玩家自己的 yaw / pitch 决定）。
+fn start_using(server: &mut Harness, client: &Client) {
+    server.request(
+        client,
+        PlayRequest::UseItem {
+            hand: Hand::Main,
+            sequence: 1,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    );
+}
+
+/// 松开右键（`RELEASE_USE_ITEM`）。
+fn release(server: &mut Harness, client: &Client) {
+    server.request(
+        client,
+        PlayRequest::PlayerAction {
+            action: mc_bamboo_protocol::packet::play::PlayerActionKind::ReleaseUseItem,
+            pos: BlockPos::new(0, 0, 0),
+            face: mc_bamboo_core::Direction::Down,
+            sequence: 0,
+        },
+    );
+}
+
+/// 生存玩家朝 +Z 站着，主手拿 `weapon`（`ammo` 放在下一格），前方 5 格有一只僵尸。
+///
+/// A survival player facing +Z with `weapon` in the main hand (`ammo` in the next slot)
+/// and a zombie five blocks ahead.
+fn aim_at_a_zombie(
+    server: &mut Harness,
+    client: &Client,
+    weapon: mc_bamboo_protocol::item::ItemStack,
+    ammo: Option<mc_bamboo_protocol::item::ItemStack>,
+) -> i32 {
+    move_player(server, client, 8.5, -60.0, 4.5);
+    {
+        let player = server.region().players.get_mut(&client.id).unwrap();
+        player.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+        player.yaw = 0.0;
+        player.pitch = 0.0;
+        let slot = player.inventory.hand_slot(Hand::Main);
+        player.inventory.slots[slot] = weapon;
+        if let Some(ammo) = ammo {
+            player.inventory.slots[slot + 1] = ammo;
+        }
+    }
+    let uid = server.region().entities.spawn(Entity::by_mob_type(
+        MobType::Zombie,
+        Vec3::new(8.5, -60.0, 9.5),
+    ));
+    server.tick();
+    client.take_frames();
+    uid
+}
+
+/// 满弓射中僵尸：僵尸 `hurtServer` 末尾的 `PLAYER_HURT_ENTITY`（直接实体是箭、伤害带
+/// `#is_projectile`）→ 「瞄准目标」；同一下不给「抛掷玩笑」。
+///
+/// A full-draw arrow hits a zombie: `PLAYER_HURT_ENTITY` at the end of the zombie's
+/// `hurtServer` (the arrow as direct entity, an `#is_projectile` damage type) → "Take Aim";
+/// the same hit does not give "A Throwaway Joke".
+#[test]
+fn an_arrow_hitting_a_zombie_awards_take_aim() {
+    let (mut server, client) = settled();
+    let zombie = aim_at_a_zombie(
+        &mut server,
+        &client,
+        mc_bamboo_protocol::item::ItemStack::new(items::BOW, 1),
+        Some(mc_bamboo_protocol::item::ItemStack::new(items::ARROW, 4)),
+    );
+    let health = |server: &mut Harness| {
+        let mut health = 0.0;
+        server.region().entities.with_mut(zombie, |entity| {
+            entity.with_mob(|_, mob| health = mob.health);
+        });
+        health
+    };
+    let before = health(&mut server);
+    start_using(&mut server, &client);
+    for _ in 0..20 {
+        server.tick();
+    }
+    release(&mut server, &client);
+    assert!(awarded_within(
+        &mut server,
+        &client,
+        "minecraft:adventure/shoot_arrow",
+        20
+    ));
+    assert!(health(&mut server) < before, "箭真的打中了");
+    assert!(!done(&server, &client, "minecraft:adventure/throw_trident"));
+}
+
+/// 扔出三叉戟打中僵尸 → 「抛掷玩笑」；三叉戟不在 `#arrows` 里，不给「瞄准目标」。
+///
+/// A thrown trident hits a zombie → "A Throwaway Joke"; a trident is not in `#arrows`, so
+/// no "Take Aim".
+#[test]
+fn a_trident_hitting_a_zombie_awards_a_throwaway_joke() {
+    let (mut server, client) = settled();
+    aim_at_a_zombie(
+        &mut server,
+        &client,
+        mc_bamboo_protocol::item::ItemStack::new(items::TRIDENT, 1),
+        None,
+    );
+    start_using(&mut server, &client);
+    for _ in 0..12 {
+        server.tick();
+    }
+    release(&mut server, &client);
+    assert!(awarded_within(
+        &mut server,
+        &client,
+        "minecraft:adventure/throw_trident",
+        20
+    ));
+    assert!(!done(&server, &client, "minecraft:adventure/shoot_arrow"));
+}

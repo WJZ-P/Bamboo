@@ -107,8 +107,8 @@
 | `consume_item` | 已接 | `player_consume::complete` |
 | `slept_in_bed` | 已接 | `sleep::on_sleep_in_bed` |
 | `effects_changed` | 已接 | `player_effects::give` |
-| `player_hurt_entity` | 部分 | `player_attack::on_attack` 近战命中；官方在 `LivingEntity.hurtServer` 对一切由玩家造成的伤害报（箭、三叉戟也算），弹射物没接；`damage` 谓词没建模，官方判据全带它，所以三个判据都不会过 |
-| `player_killed_entity` | 已接 | `Effect::KillScore` → `player_death::award_mob_kill`（官方 `awardKillScore`），只在真打死时报 |
+| `player_hurt_entity` | 已接 | 受伤那一方的 `hurtServer` 末尾（官方 `LivingEntity.hurtServer`）：生物在方块层 `living::hurt_living`（`Effect::Advancement` 回传），玩家在 `player_hurt::hurt_player_damage`；近战、箭、三叉戟和其他由玩家造成的弹射物伤害都走这里。`damage` 是 `DamagePredicate`（`dealt` / `taken` / `blocked` / `source_entity` / `type` 的标签、直接实体、造成者、`is_direct`），直接实体和造成者按 uid 查完整描述（含装备），落地中的箭 / 三叉戟带自己的类型 |
+| `player_killed_entity` | 已接 | `Effect::KillScore` → `player_death::award_mob_kill`（官方 `awardKillScore`），只在真打死时报；死者描述带头盔槽的整堆物品（「自愿流放」判灾厄旗帜的组件），别的装备槽算没建模 |
 | `player_interacted_with_entity` | 已接 | `interaction::on_interact_entity` 交互成功 |
 | `started_riding` | 已接 | `riding::mount` |
 | `shot_crossbow` | 已接 | `player_weapon::shoot_crossbow` |
@@ -117,7 +117,7 @@
 | `tame_animal` | 已接 | `MobInteraction::tamed`（狼、猫，带品种组件）/ `MobEvent::Tamed`（马科、鹦鹉螺） |
 | `bred_animals` | 已接 | `Effect::BredAnimals`：幼崽落地时按求爱者 UUID 触发 |
 | `entity_killed_player` | 已接 | `player_death::die_in`：击杀者实体类型经 `HurtParts` 回传 |
-| `entity_hurt_player` | 已接 | `player_hurt::hurt_player_damage`：实际扣血时带伤害来源与数值 |
+| `entity_hurt_player` | 已接 | `player_hurt::hurt_player_damage`：实际扣血时报，`damage` 和 `player_hurt_entity` 同一套 `DamagePredicate` |
 | `used_totem` | 已接 | `player_totem`：不死图腾救命时 |
 | `killed_by_arrow` | 已接 | `Effect::KilledByArrow`：箭击杀实体时回传射手、受击者类型与武器 |
 | `item_durability_changed` | 已接 | `durability::run` 比较两只手前后的 `damage` 值 |
@@ -139,7 +139,7 @@
 | `ride_entity_in_lava` | 已接 | `advancement_triggers::track_lava_vehicle`：载具在岩浆里时每刻 |
 | `spear_mobs` | 已接 | `player_attack`：长矛冲刺命中后带还活着的被刺实体数（官方不判数量，0 也报），判 `count` |
 | `brewed_potion` | 已接 | `menu/station.rs`：从酿造台药水格取走带 `POTION_CONTENTS` 的物品（`PotionSlot.onTake`，含 Shift 快速移动） |
-| `player_generates_container_loot` | 部分 | `container_loot::unpack_at_for_player` / `unpack_entity_container_for_player`：玩家打开带战利品表的箱子（双箱两半各一次）、运输船、容器矿车；考古刷子（`BrushableBlockEntity`，Bamboo 没做刷子）和玩家挖掉带表的潜影盒没接 |
+| `player_generates_container_loot` | 部分 | `container_loot::unpack_at_for_player` / `unpack_entity_container_for_player`：玩家打开带战利品表的箱子（双箱两半各一次）、运输船、容器矿车；`interaction::mining::destroy_block`：非创造模式挖掉还带着表的潜影盒（`ShulkerBoxBlock.playerWillDestroy`）。考古刷子（`BrushableBlockEntity`）不在这个分支 |
 | `hero_of_the_village` | 已接 | `raid::give_hero_of_the_village`：袭击胜利时给非旁观的英雄 |
 | `levitation` | 已接 | 新加上漂浮时 `player_effects` 记下刻数和位置，去掉时清掉；`advancements::tick` 每刻带起点和持续刻数触发 |
 | `slide_down_block` | 已接 | `player_move::apply_inside_cells` 的蜂蜜块：贴着侧面往下滑、游戏时间是 20 的倍数（见已知差异） |
@@ -174,7 +174,7 @@
 `advancement-trigger-oracle java` 用官方 `ServerAdvancementManager` 里
 `Criterion.CODEC` 解析出的**真实触发器实例**，在 JVM 内的假世界、假物品栏和
 `LootContext` 上反射调用实例自己的 `matches`，对固定事件输入判定，导出 41 种触发器共
-4916 条判定，并按触发器打印官方判真 / 判假的条数；Rust 侧
+5386 条判定，并按触发器打印官方判真 / 判假的条数；Rust 侧
 `advancement_triggers::matches_trigger` 复用正式判定规则逐条复放，0 不一致；
 `--break-self-test` 改坏一处能报出来。新接的 13 种和 `spear_mobs` 每种至少一条判真，
 除了四种官方判据没有条件的（`brewed_potion`、`hero_of_the_village`、`avoid_vibration`、
@@ -187,28 +187,30 @@
 `update_advancements` 里带着它：`advancement_trigger_tests.rs`（取药水、开堡垒箱子、
 漂浮 50 格、风弹炸起后下落、潜行过幽匿感测体、悦灵送蛋糕、蜂蜜块滑落、平原群系、
 穿皮革靴站细雪）、`interaction/advancement_tests.rs`（精准采集蜂巢、闪电与村民、
-引雷劈村民、催发体旁杀僵尸、剪狼铠，以及原有的驯服 / 繁殖 / 装桶）、`raid.rs`（袭击胜利）。
+引雷劈村民、催发体旁杀僵尸、剪狼铠、挖带堡垒表的潜影盒（创造模式不给）、打死戴灾厄旗帜的
+掠夺者（白旗帜不给）、满弓射中僵尸、扔三叉戟打中僵尸，以及原有的驯服 / 繁殖 / 装桶）、
+`raid.rs`（袭击胜利）。
 
 ## 已知差异
 
 - **触发器覆盖**：58 种全部能解析并建监听；56 种在 `CONNECTED_TRIGGERS` 里，其中
-  `player_hurt_entity`、`thrown_item_picked_up_by_entity`、`player_generates_container_loot`
-  的入口不全（见表）。条件字段没建模时一律判为不匹配，不白送判据。
+  `thrown_item_picked_up_by_entity`、`player_generates_container_loot` 的入口不全（见表）。条件字段没建模时一律判为不匹配，不白送判据。
 - **事件描述里的实体谓词**（`matches` 判 `player` 以外的实体条件）：建模了
   `minecraft:entity_type`（名字、`#标签`、列表）、`distance`、`vehicle`、`location` 的维度、
-  `flags`、`equipment`（只写 `items` 的物品谓词）、`components` 里猫 / 狼 / 青蛙的品种、
-  `type_specific/lightning` 的 `blocks_set_on_fire`。仍然卡住的官方进度：「自愿流放」
-  （`player_killed_entity` 要死者头上那面灾厄旗帜的组件，`KillScore` 没把死者装备带出来）、
-  `lightning_strike` 的 `entity_struck`（官方判据不用）。
-- **`player_hurt_entity`**：`DamagePredicate`（伤害数值、伤害来源及其实体的装备）没建模，
-  「过度杀伤」「瞄准目标」「抛掷玩笑」拿不到；以前近战一下就会白送这三个，现在不会了。
+  `flags`、`equipment`（玩家和生物描述只带物品名，只能判只写 `items` 的物品谓词；被杀生物的
+  头盔槽带整堆物品，组件也能判）、`components` 里猫 / 狼 / 青蛙的品种、
+  `type_specific/lightning` 的 `blocks_set_on_fire`。没建模的：`lightning_strike` 的
+  `entity_struck`（官方判据不用）。
+- **伤害谓词**：`DamagePredicate` / `DamageSourcePredicate` 按 26.3 字节码建模（`dealt` /
+  `taken` 先转 `double` 再比；`source_entity` 和 `type` 里的实体为空不匹配）。生物不举盾，
+  `blocked` 恒假。已经死掉 / 被移走的受伤生物只剩类型和维度。
 - **蜂蜜块滑落**：Bamboo 不在服务端跑玩家的 `travel`（`deltaMovement` 没有重力），
   `isSlidingDown` 的 `getOldDeltaY(dy) < -0.08` 改用这一刻客户端报的竖直位移判断，
   滑落时两者都是上一段真正用来移动的竖直速度。
 - **爆炸摔落**：`currentExplosionImpactPos` / `Cause` 不存档（官方存）；开始下落的位置
   在摔落距离归零时清掉，代替官方的 `resetFallDistance`；创造模式飞着、旁观者被炸到时
   官方也记炸点，Bamboo 只给爆炸包里有击退的玩家记。
-- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 4916 条判定覆盖 41 种有固定
+- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 5386 条判定覆盖 41 种有固定
   事件输入的触发器；其余 17 种没有官方实例判定题，判据 JSON 仍全部能解析。
 - **`function` 奖励**：Bamboo 没有函数系统，留到第二期。内置 26.3 定义里没有
   function 奖励。

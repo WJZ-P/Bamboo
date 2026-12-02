@@ -615,25 +615,60 @@ fn hurt_player_damage(
     // early checks: `dealt` is the scaled amount, `taken` the amount after the shield
     // and helmet but before armour, `blocked` whether the shield took anything. The
     // blocked share then goes to `DAMAGE_BLOCKED_BY_SHIELD` in tenths.
-    let attack_type = source.kind.name();
-    let projectile = matches!(
-        source.kind,
-        mc_bamboo_blocks::entity::mob::DamageKind::Arrow
-    );
-    if let Some(events) = parts.pending_triggers.as_deref_mut() {
-        events.push(crate::advancement_triggers::PendingEvent {
-            player: id,
-            trigger: "minecraft:entity_hurt_player",
-            payload: serde_json::json!({
-                "damage": {
-                    "blocked": shield_blocked,
-                    "projectile": projectile,
-                    "type": attack_type,
-                    "dealt": dealt.unwrap_or(0.0),
-                    "taken": outcome.last_hurt,
-                },
-            }),
-        });
+    // 伤害的造成者是玩家时再给他 PLAYER_HURT_ENTITY（受伤的是这名玩家）。两条的 `damage`
+    // 一样：`DamagePredicate` 的数值和伤害来源（直接实体、造成者按 uid 查完整描述）。
+    // When a player caused the damage, PLAYER_HURT_ENTITY goes to them too (this player is
+    // the one hurt). Both carry the same `damage`: the `DamagePredicate` amounts and the
+    // source (the direct entity and the cause described in full when their uids resolve).
+    if parts.pending_triggers.is_some() {
+        let dimension = parts.dim.key();
+        let hurt = mc_bamboo_blocks::HurtFacts {
+            blow: mc_bamboo_blocks::entity::mob::living::killing_blow(&source),
+            direct: source.direct,
+            source: source.attacker,
+            dealt: dealt.unwrap_or(0.0),
+            taken: outcome.last_hurt,
+            blocked: shield_blocked,
+        };
+        let describe = |uid: i32| {
+            if uid < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+                crate::advancement_triggers::player_descriptor_in(
+                    parts.players,
+                    parts.entities,
+                    dimension,
+                    PlayerId(uid),
+                )
+            } else {
+                crate::advancement_triggers::entity_descriptor_in(parts.entities, dimension, uid)
+            }
+        };
+        let damage = crate::advancement_triggers::damage_json(&hurt, describe);
+        let attacker = source
+            .attacker
+            .filter(|_| source.attacker_is_player)
+            .map(|uid| {
+                let victim = crate::advancement_triggers::player_descriptor_in(
+                    parts.players,
+                    parts.entities,
+                    dimension,
+                    id,
+                );
+                (PlayerId(uid), victim)
+            });
+        if let Some(events) = parts.pending_triggers.as_deref_mut() {
+            events.push(crate::advancement_triggers::PendingEvent {
+                player: id,
+                trigger: "minecraft:entity_hurt_player",
+                payload: serde_json::json!({ "damage": damage }),
+            });
+            if let Some((attacker, victim)) = attacker {
+                events.push(crate::advancement_triggers::PendingEvent {
+                    player: attacker,
+                    trigger: "minecraft:player_hurt_entity",
+                    payload: serde_json::json!({ "entity": victim, "damage": damage }),
+                });
+            }
+        }
     }
     if shield_blocked
         && blocking.blocked < 3.402_823_5e37

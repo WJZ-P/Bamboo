@@ -4147,6 +4147,10 @@ fn hurt_living(
     }
     mob.no_action_time = 0;
     let mut amount = if amount < 0.0 { 0.0 } else { amount };
+    // 官方 `f4`：夹到非负后、头盔折算前的伤害，`PLAYER_HURT_ENTITY` 的 `dealt`。
+    // Vanilla `f4`: the amount clamped to non-negative, before the helmet, for the
+    // `dealt` of `PLAYER_HURT_ENTITY`.
+    let dealt = amount;
     // `DAMAGES_HELMET`（下落的铁砧、方块、钟乳石）：头上有任何东西都先 `hurtHelmet`
     // （生物的是空方法）再乘 0.75，在冷却判定之前。
     // `DAMAGES_HELMET` (falling anvils, blocks and stalactites): with anything on the head,
@@ -4251,6 +4255,32 @@ fn hurt_living(
     super::trial_effects::on_mob_hurt(me, mob, ctx);
     if mob.mob_type.is_equine() {
         super::equine::after_hurt(me, mob);
+    }
+    // `hurtServer` 末尾：伤害的造成者是玩家时 `PLAYER_HURT_ENTITY.trigger(player, this,
+    // source, dealt, taken, blocked)`。生物没有举盾格挡，`blocked` 恒假。
+    // The end of `hurtServer`: `PLAYER_HURT_ENTITY.trigger(player, this, source, dealt,
+    // taken, blocked)` when a player caused the damage. Mobs do not block with shields
+    // here, so `blocked` is false.
+    if source.attacker_is_player
+        && let Some(player) = source.attacker
+    {
+        ctx.emit(
+            Command::Advancement {
+                player,
+                event: crate::level::AdvancementEvent::PlayerHurtEntity {
+                    victim: (me.id, mob.mob_type.entity_type()),
+                    hurt: crate::level::HurtFacts {
+                        blow: killing_blow(&source),
+                        direct: source.direct,
+                        source: source.attacker,
+                        dealt,
+                        taken: amount,
+                        blocked: false,
+                    },
+                },
+            },
+            me,
+        );
     }
     true
 }
@@ -4798,6 +4828,9 @@ fn award_kill_score(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source:
     if credit.is_none() && blow.is_none() {
         return;
     }
+    let head = mob
+        .equipment
+        .get(mc_bamboo_protocol::packet::play::EquipmentSlot::Head);
     ctx.emit(
         Command::AwardKillScore {
             credit,
@@ -4805,6 +4838,7 @@ fn award_kill_score(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source:
             victim: mob.mob_type.entity_type(),
             victim_uuid: mob.uuid,
             killing_blow: killing_blow(source),
+            victim_head: (!head.is_empty()).then(|| head.clone()),
         },
         me,
     );
@@ -4816,7 +4850,7 @@ fn award_kill_score(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx, source:
 /// A summary of the killing blow's `DamageSource`: the damage type name, the direct and
 /// causing entity types and `isDirect()`. A landing projectile supplies its own type; in
 /// melee the direct entity is the cause.
-fn killing_blow(source: &DamageSource) -> crate::KillingBlow {
+pub fn killing_blow(source: &DamageSource) -> crate::KillingBlow {
     use mc_bamboo_data::registries::entity_type;
     let source_type = if source.attacker.is_none() {
         None

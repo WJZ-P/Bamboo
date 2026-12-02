@@ -1292,6 +1292,19 @@ fn hash_advancement_event(event: &crate::level::AdvancementEvent, hasher: &mut S
             pos.hash(hasher);
             hash_slots(std::slice::from_ref(stack)).hash(hasher);
         }
+        AdvancementEvent::PlayerHurtEntity { victim, hurt } => {
+            5_u8.hash(hasher);
+            victim.hash(hasher);
+            hurt.blow.damage_type.hash(hasher);
+            hurt.blow.direct_type.hash(hasher);
+            hurt.blow.source_type.hash(hasher);
+            hurt.blow.is_direct.hash(hasher);
+            hurt.direct.hash(hasher);
+            hurt.source.hash(hasher);
+            hurt.dealt.to_bits().hash(hasher);
+            hurt.taken.to_bits().hash(hasher);
+            hurt.blocked.hash(hasher);
+        }
     }
 }
 
