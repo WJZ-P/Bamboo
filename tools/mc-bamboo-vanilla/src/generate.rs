@@ -4298,8 +4298,8 @@ fn recipes_file(data: &VersionData) -> Result<String, String> {
         let kind = writer
             .kind(recipe)
             .map_err(|error| format!("{}：{error}", recipe.id))?;
-        let category = book_category(&recipe.category)
-            .map_err(|error| format!("{}：{error}", recipe.id))?;
+        let category =
+            book_category(&recipe.category).map_err(|error| format!("{}：{error}", recipe.id))?;
         entries.push(format!(
             "    Recipe {{ id: {:?}, group: {:?}, category: BookCategory::{category}, \
              notification: {}, kind: {kind} }},",
