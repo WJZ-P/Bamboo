@@ -143,7 +143,9 @@ pub(super) fn finalize_spawn(
         mob.equipment
             .set(EquipmentSlot::MainHand, ItemStack::new(items::IRON_AXE, 1));
         mob.raider.can_join_raid = true;
-        super::raider::finalize_patrol(mob, random, reason, false);
+        // `Vindicator` 继承 `PatrollingMonster.canBeLeader() == true`（6% 当巡逻队长）。
+        // `Vindicator` inherits `PatrollingMonster.canBeLeader() == true` (6% patrol leader).
+        super::raider::finalize_patrol(mob, random, reason, true);
         super::spawn::finalize_mob(random, mob);
     });
 }
@@ -266,5 +268,52 @@ mod tests {
                 0
             );
         });
+    }
+
+    /// 卫道士继承 `PatrollingMonster.canBeLeader() == true`：非巡逻 / 事件 / 结构生成有
+    /// 6% 概率当巡逻队长并戴上灾厄旗帜（掉落率 2.0）；结构生成不抽队长。
+    ///
+    /// Vindicators inherit `PatrollingMonster.canBeLeader() == true`: non-patrol,
+    /// non-event, non-structure spawns roll the 6% patrol-leader chance and wear
+    /// an ominous banner (drop chance 2.0); structure spawns skip the roll.
+    #[test]
+    fn vindicator_can_spawn_as_patrol_leader() {
+        let mut leaders = 0;
+        let random = crate::random::LegacyRandom::new(12345);
+        for _ in 0..500 {
+            let mut entity =
+                Entity::by_mob_type(super::super::MobType::Vindicator, Vec3::default());
+            finalize_spawn(
+                &mut entity,
+                &random,
+                super::super::spawn::SpawnReason::Natural,
+            );
+            entity.with_mob(|_, mob| {
+                if mob.raider.patrol_leader {
+                    leaders += 1;
+                    assert!(super::super::raider::is_captain(mob));
+                    assert_eq!(mob.equipment.drop_chance(EquipmentSlot::Head), 2.0);
+                }
+            });
+        }
+        assert!(
+            leaders > 0 && leaders < 100,
+            "6% 附近应有队长：{leaders}/500"
+        );
+
+        // 结构生成不抽巡逻队长。 / Structure spawns never roll patrol leader.
+        let random = crate::random::LegacyRandom::new(12345);
+        for _ in 0..200 {
+            let mut entity =
+                Entity::by_mob_type(super::super::MobType::Vindicator, Vec3::default());
+            finalize_spawn(
+                &mut entity,
+                &random,
+                super::super::spawn::SpawnReason::Structure,
+            );
+            entity.with_mob(|_, mob| {
+                assert!(!mob.raider.patrol_leader);
+            });
+        }
     }
 }

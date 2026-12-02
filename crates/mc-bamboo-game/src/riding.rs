@@ -719,6 +719,55 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     );
 }
 
+/// 跨维度换岛后把玩家乘客重新挂回载具（官方 `Entity.teleportCrossDimension` 末尾的
+/// `passenger.startRiding(vehicle, true, false)`）：不检查潜行键和下车冷却、不覆盖
+/// 已经按出口转角算好的玩家朝向、不重复触发 `started_riding`。矿车不设 `last_vehicle`。
+///
+/// Re-attach a player passenger to their vehicle after a cross-dimension
+/// transit (vanilla `Entity.teleportCrossDimension`'s trailing
+/// `passenger.startRiding(vehicle, true, false)`): skips sneak/cooldown
+/// checks, keeps the player's exit-rotated facing, and leaves `last_vehicle`
+/// empty for minecarts.
+pub(crate) fn reattach_passenger(region: &mut Region, id: PlayerId, vehicle: EntityUid) -> bool {
+    let Some((position, is_minecart)) =
+        region
+            .entities
+            .public_at(vehicle)
+            .and_then(|public| match &public.kind {
+                KindPublic::Minecart(_) => Some((public.position, true)),
+                KindPublic::Boat(_) | KindPublic::Mob(_) => Some((public.position, false)),
+                _ => None,
+            })
+    else {
+        return false;
+    };
+    let Some(player) = region.players.get_mut(&id) else {
+        return false;
+    };
+    if player.dead || player.riding.is_passenger() {
+        return false;
+    }
+    player.riding.vehicle = Some(vehicle);
+    player.riding.last_vehicle = if is_minecart { None } else { Some(vehicle) };
+    player.riding.first_good = position;
+    player.riding.last_good = position;
+    player.riding.boarding_cooldown = 0;
+    region.entities.with_mut(vehicle, |entity| {
+        if let EntityKind::Minecart(cart) = &mut entity.kind {
+            mc_bamboo_blocks::entity::riding::add_passenger(&mut cart.passengers, id.0, true);
+            return;
+        }
+        if let EntityKind::Boat(boat) = &mut entity.kind {
+            mc_bamboo_blocks::entity::riding::add_passenger(&mut boat.passengers, id.0, true);
+            return;
+        }
+        entity.with_mob(|_, mob| {
+            mc_bamboo_blocks::entity::riding::add_passenger(&mut mob.passengers, id.0, true);
+        });
+    });
+    true
+}
+
 /// 方块层生物乘客的 `stopRiding`：摘掉乘客自己的 `vehicle`、给 60 刻冷却，
 /// 位置不动（官方只有玩家 `Avatar.removeVehicle` 会重新落位）。载具名单由
 /// 调用方在同一刻摘，和玩家侧共用一份名单。

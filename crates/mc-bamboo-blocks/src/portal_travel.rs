@@ -7,7 +7,7 @@
 //! `handlePortal`, `setPortalCooldown`, `getDimensionChangingDelay` and
 //! `NetherPortalBlock.getPortalTransitionTime`.
 
-use mc_bamboo_core::{Axis, BlockPos, Vec3};
+use mc_bamboo_core::{Axis, BlockPos, Vec3, mth};
 
 use crate::{state::BlockState, world_border::WorldBorder};
 
@@ -461,6 +461,49 @@ pub fn exit_position(
         f64::from(corner.z) + if x_axis { across } else { along },
     );
     (pos, yaw)
+}
+
+/// 下界传送门到达后的朝向和速度（官方 `PositionMoveRotation.calculateAbsolute` 配
+/// `Relative.DELTA | Relative.ROTATION`、增量速度 0，再加上 `Entity.setXRot`）：yaw 加
+/// `turn_yaw`（入口和出口轴相同时 0，不同时 90），俯仰夹到 `-90..=90`，`DELTA` 含
+/// `ROTATE_DELTA`，速度先绕 x 轴转俯仰差再绕 y 轴转偏航差。
+///
+/// Facing and motion on arrival through a nether portal (vanilla
+/// `PositionMoveRotation.calculateAbsolute` with `Relative.DELTA |
+/// Relative.ROTATION` and zero added motion, plus `Entity.setXRot`): yaw
+/// gains `turn_yaw` (0 for matching axes, 90 otherwise), pitch clamps to
+/// `-90..=90`, and `ROTATE_DELTA` rotates the motion by the pitch and yaw
+/// differences.
+pub fn nether_portal_arrival(
+    old_yaw: f32,
+    old_pitch: f32,
+    old_delta: Vec3,
+    turn_yaw: f32,
+) -> (f32, f32, Vec3) {
+    let yaw = old_yaw + turn_yaw;
+    let pitch = old_pitch.clamp(-90.0, 90.0);
+    // `ROTATE_DELTA`：先绕 x 轴转俯仰的差，再绕 y 轴转 yaw 的差（角度转弧度后取 `float`）。
+    // `ROTATE_DELTA`: turn by the pitch difference about x, then the yaw
+    // difference about y (degrees to radians, narrowed to `float`).
+    let delta = vec_x_rot(old_delta, f64::from(old_pitch - pitch).to_radians() as f32);
+    let delta = vec_y_rot(delta, f64::from(old_yaw - yaw).to_radians() as f32);
+    // `DELTA_X/Y/Z`：加上 `TeleportTransition` 的速度 0。 / Plus the transition's zero motion.
+    let delta = Vec3::new(delta.x + 0.0, delta.y + 0.0, delta.z + 0.0);
+    (yaw, (pitch % 360.0).clamp(-90.0, 90.0), delta)
+}
+
+/// `Vec3.xRot(radians)`（`Mth` 的查表三角函数）。
+fn vec_x_rot(v: Vec3, radians: f32) -> Vec3 {
+    let cos = f64::from(mth::cos(f64::from(radians)));
+    let sin = f64::from(mth::sin(f64::from(radians)));
+    Vec3::new(v.x, v.y * cos + v.z * sin, v.z * cos - v.y * sin)
+}
+
+/// `Vec3.yRot(radians)`。
+fn vec_y_rot(v: Vec3, radians: f32) -> Vec3 {
+    let cos = f64::from(mth::cos(f64::from(radians)));
+    let sin = f64::from(mth::sin(f64::from(radians)));
+    Vec3::new(v.x * cos + v.z * sin, v.y, v.z * cos - v.x * sin)
 }
 
 /// `PortalForcer.createPortal` 读的目标维度：方块、`MOTION_BLOCKING` 高度图、高度范围和边界。
@@ -949,5 +992,24 @@ mod tests {
             writes.last().map(|write| write.pos),
             Some(BlockPos::new(3, 66, 8))
         );
+    }
+
+    #[test]
+    fn nether_portal_arrival_rotates_delta_when_turned_90_degrees() {
+        let (yaw, pitch, delta) =
+            nether_portal_arrival(15.0, 10.0, Vec3::new(0.4, 0.25, 1.0), 90.0);
+        assert_eq!(yaw, 105.0);
+        assert_eq!(pitch, 10.0);
+        // `old_yaw - yaw = -90°`：`yRot(-π/2)` 把 `(x, y, z)` 转成 `(-z, y, x)`（`Mth` 查表精度）。
+        // `yRot(-π/2)` turns `(x, y, z)` to `(-z, y, x)` within `Mth` table precision.
+        assert!((delta.x - (-1.0)).abs() < 1e-4, "delta={delta:?}");
+        assert_eq!(delta.y, 0.25);
+        assert!((delta.z - 0.4).abs() < 1e-4, "delta={delta:?}");
+
+        let (yaw0, pitch0, delta0) =
+            nether_portal_arrival(15.0, -20.0, Vec3::new(0.4, 0.25, 1.0), 0.0);
+        assert_eq!(yaw0, 15.0);
+        assert_eq!(pitch0, -20.0);
+        assert_eq!(delta0, Vec3::new(0.4, 0.25, 1.0));
     }
 }

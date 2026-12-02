@@ -1012,6 +1012,26 @@ impl Level for RegionLevel<'_> {
         )
     }
 
+    /// `StructureCheck` 对 `#minecraft:cats_spawn_as_black`（`minecraft:swamp_hut` 结构件）的查询。
+    ///
+    /// `StructureCheck` for `#minecraft:cats_spawn_as_black` (`minecraft:swamp_hut` pieces).
+    fn cats_spawn_as_black(&self, pos: BlockPos) -> bool {
+        use crate::structure_spawn::ChunkStructures;
+        let chunks = &*self.chunks;
+        crate::structure_spawn::cats_spawn_as_black_at_loaded(
+            self.world_gen,
+            self.structure_spawn_index,
+            pos,
+            |chunk| {
+                if chunks.is_loaded(chunk) {
+                    ChunkStructures::Loaded(chunks.chunk(chunk).archive().structures.as_ref())
+                } else {
+                    ChunkStructures::NotLoaded
+                }
+            },
+        )
+    }
+
     /// `EnvironmentAttributes.CAN_PILLAGER_PATROL_SPAWN`：群系属性（蘑菇岛关掉）叠加
     /// `EARLY_GAME` 时间线（主世界时钟 120000 刻之前不刷巡逻队）。
     ///

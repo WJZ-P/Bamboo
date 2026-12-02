@@ -1306,6 +1306,18 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
+    /// `StructureCheck` 对 `#minecraft:cats_spawn_as_black`（`minecraft:swamp_hut` 结构件）的判定：
+    /// 官方 `Cat.finalizeSpawn` 通过 `VariantUtils.selectVariantToSpawn` 查该位置是否落在
+    /// 女巫小屋结构件内，若是则必选 `minecraft:all_black`（优先级 1）。没有运行时结构数据的
+    /// 实现默认返回 `false`。
+    ///
+    /// `StructureCheck` for `#minecraft:cats_spawn_as_black` (`minecraft:swamp_hut`
+    /// piece): `Cat.finalizeSpawn` selects `minecraft:all_black` (priority 1) inside
+    /// a swamp hut piece. Levels without runtime structure data default to `false`.
+    fn cats_spawn_as_black(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
     /// `EnvironmentAttributes.CAN_PILLAGER_PATROL_SPAWN`：群系属性（只有蘑菇岛关掉）
     /// 叠加「早期世界」时间线（主世界时钟 120000 刻之前不刷巡逻队）的结果。
     /// 默认真，供没有时间线的测试世界使用。

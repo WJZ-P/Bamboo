@@ -254,7 +254,20 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         };
         skull.pitch = mth::lerp_f32(0.2, old_pitch, target_pitch);
     }
+    // `AbstractHurtingProjectile.tick`：`setPos` 之后 `applyEffectsFromBlocks()`，紧接着
+    // `super.tick()` 里的 `handlePortal()`。
+    // `AbstractHurtingProjectile.tick`: `applyEffectsFromBlocks()` right after `setPos`,
+    // followed by `handlePortal()` inside `super.tick()`.
+    let triggers = me.apply_effects_along(ctx.blocks(), me.old_position);
+    triggers.emit(me, ctx);
+    let transiting = me
+        .portal_process
+        .is_some_and(|process| process.inside_this_tick)
+        && me.handle_portal(ctx, crate::portal_travel::DelayKind::Projectile);
     me.update_projectile_fluid(ctx.blocks());
+    if transiting {
+        return;
+    }
     if me.position.y < f64::from(ctx.blocks().min_y() - 64) {
         me.removed = true;
     }

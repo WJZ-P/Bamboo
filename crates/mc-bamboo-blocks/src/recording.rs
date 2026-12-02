@@ -2759,6 +2759,12 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn cats_spawn_as_black(&self, pos: BlockPos) -> bool {
+        let value = self.level.cats_spawn_as_black(pos);
+        self.fact(Some(pos), 46, value);
+        value
+    }
+
     fn can_pillager_patrol_spawn(&self, pos: BlockPos) -> bool {
         let value = self.level.can_pillager_patrol_spawn(pos);
         self.fact(Some(pos), 10, value);

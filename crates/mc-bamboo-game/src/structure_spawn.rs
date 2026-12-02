@@ -50,11 +50,12 @@ impl PartialEq for ChunkSpawnRows {
 
 impl Eq for ChunkSpawnRows {}
 
-/// 一条已拍平的覆盖行：类别、覆盖表和两种盒。
+/// 一条已拍平的覆盖行：结构名、类别、覆盖表和两种盒。
 ///
-/// One flattened override row: category, override list and both kinds of box.
+/// One flattened override row: structure name, category, override list and both kinds of box.
 #[derive(Debug, Clone)]
 struct SpawnRow {
+    structure: &'static str,
     category: MobCategory,
     spawns: &'static [MobSpawnerDef],
     bounding: SpawnOverrideBox,
@@ -73,7 +74,8 @@ impl SpawnRow {
 
 impl PartialEq for SpawnRow {
     fn eq(&self, other: &Self) -> bool {
-        self.category == other.category
+        self.structure == other.structure
+            && self.category == other.category
             && std::ptr::eq(self.spawns, other.spawns)
             && self.bounding == other.bounding
             && self.whole == other.whole
@@ -265,6 +267,7 @@ fn flat_row(
         }
     };
     SpawnRow {
+        structure: row.structure,
         category: row.category,
         spawns: row.spawns,
         bounding: row.bounding,
@@ -391,6 +394,45 @@ pub(crate) fn override_at_loaded<'a>(
         index.chunks.insert(chunk, rows);
     }
     resolve_rows(&index.chunks[&chunk], pos, category)
+}
+
+/// `#minecraft:cats_spawn_as_black`（官方标签只含 `minecraft:swamp_hut`）的结构件判定：
+/// 复用 [`StructureSpawnIndex`]（`minecraft:swamp_hut` 的 `Creature` 覆盖行本身就是
+/// `SpawnOverrideBox::Piece`），热路径零额外解标签。
+///
+/// Structure-piece check for `#minecraft:cats_spawn_as_black` (only `minecraft:swamp_hut`
+/// in vanilla): reuses [`StructureSpawnIndex`], where `swamp_hut`'s `Creature` override row
+/// already carries `SpawnOverrideBox::Piece`.
+pub(crate) fn cats_spawn_as_black_at_loaded<'a>(
+    config: &WorldGenConfig,
+    index: &RefCell<StructureSpawnIndex>,
+    pos: BlockPos,
+    structures_of: impl Fn(ChunkPos) -> ChunkStructures<'a>,
+) -> bool {
+    let Ok(mut index) = index.try_borrow_mut() else {
+        return false;
+    };
+    let chunk = pos.chunk();
+    if !index.chunks.contains_key(&chunk) {
+        let rows = match structures_of(chunk) {
+            ChunkStructures::NotLoaded => return false,
+            ChunkStructures::Loaded(None) => ChunkSpawnRows::default(),
+            ChunkStructures::Loaded(Some(tag)) => {
+                index.ensure_config(config);
+                let Some(rows) = index.rows_from_tag(config, chunk, tag, &structures_of) else {
+                    return false;
+                };
+                rows
+            }
+        };
+        index.ensure_config(config);
+        index.chunks.insert(chunk, rows);
+    }
+    index.chunks[&chunk].rows.iter().any(|row| {
+        row.structure == "minecraft:swamp_hut"
+            && row.category == MobCategory::Creature
+            && row.contains(pos)
+    })
 }
 
 /// 一个结构起点的盒子：结构件的并集（还没做 `terrainAdaptation` 的外扩）和各结构件的盒。
@@ -548,6 +590,7 @@ fn chunk_row(
         ),
     };
     SpawnRow {
+        structure: row.structure,
         category: row.category,
         spawns: row.spawns,
         bounding: row.bounding,
@@ -1457,5 +1500,72 @@ mod tests {
             "structure-query (generated): indexed {a:.1} ns/query naive {b:.1} ns/query ratio {:.2}x",
             b / a
         );
+    }
+
+    /// 女巫小屋结构件内运行时刷出的猫（`Cat.finalizeSpawn`）在新月下也必为黑猫
+    /// （`minecraft:all_black`），结构件外则按普通新月池选花色。
+    ///
+    /// Cats finalized inside a swamp hut piece at runtime always get
+    /// `minecraft:all_black` even on a new moon, while cats outside use the
+    /// normal new-moon pool.
+    #[test]
+    fn swamp_hut_runtime_cat_spawns_all_black() {
+        use mc_bamboo_blocks::entity::{
+            Entity,
+            mob::{MobType, spawn},
+        };
+        use mc_bamboo_core::Vec3;
+
+        let config = WorldGenConfig {
+            seed: 20261202,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        };
+        let references = references_to("minecraft:swamp_hut", &[(0, 0)]);
+        let tag = tag_with_start(
+            &config,
+            "minecraft:swamp_hut",
+            [2, 60, 2, 8, 70, 8],
+            &references,
+        );
+
+        let keys = crate::secure_chat::empty_keys();
+        let mut region = crate::region::Region::with_keys(8, 20, false, false, keys);
+        region.global.world_gen = config;
+        // 新月（第 4 天的 0 刻：moon_brightness == 0.0）。 / New moon (day 4: brightness 0.0).
+        region.global.clock.set_total_ticks(24_000 * 4);
+        let mut column = Box::new(crate::region::RegionColumn::from_template());
+        column.set_structures(tag);
+        region
+            .deliver_column(ChunkPos::new(0, 0), column)
+            .unwrap_or_else(|_| unreachable!("a fresh region accepts deliveries"));
+
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        for _ in 0..20 {
+            let mut inside = Entity::by_mob_type(MobType::Cat, Vec3::new(5.5, 65.0, 5.5));
+            spawn::finalize_spawn(
+                &mut world,
+                MobType::Cat,
+                &mut inside,
+                spawn::SpawnReason::Natural,
+            );
+            let variant = inside.kind.mob().unwrap().cat.variant_name();
+            assert_eq!(variant, "minecraft:all_black", "女巫小屋内应刷黑猫");
+        }
+        for _ in 0..40 {
+            let mut outside = Entity::by_mob_type(MobType::Cat, Vec3::new(12.5, 65.0, 12.5));
+            spawn::finalize_spawn(
+                &mut world,
+                MobType::Cat,
+                &mut outside,
+                spawn::SpawnReason::Natural,
+            );
+            let variant = outside.kind.mob().unwrap().cat.variant_name();
+            assert_ne!(
+                variant, "minecraft:all_black",
+                "新月下女巫小屋结构件外不应刷黑猫"
+            );
+        }
     }
 }

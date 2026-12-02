@@ -193,7 +193,6 @@ pub(super) fn finalize_patrol(
     can_be_leader: bool,
 ) {
     use super::spawn::SpawnReason;
-    let patrol_spawn = reason == SpawnReason::Patrol;
     // 巡逻、事件、结构生成三种原因整段跳过，连随机数都不取（结构生成的唤魔者不会当队长）。
     // Patrol, event and structure spawns skip the roll entirely, draw included
     // (a structure-spawned evoker never leads).
@@ -208,7 +207,7 @@ pub(super) fn finalize_patrol(
         mob.equipment.set(EquipmentSlot::Head, ominous_banner());
         mob.equipment.set_drop_chance(EquipmentSlot::Head, 2.0);
     }
-    if patrol_spawn {
+    if reason == SpawnReason::Patrol {
         mob.raider.patrolling = true;
     }
 }
