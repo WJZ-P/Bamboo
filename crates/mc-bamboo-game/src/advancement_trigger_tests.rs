@@ -58,6 +58,16 @@ impl Fixture {
     ///
     /// One survival player on flat ground, with the first packet already sent.
     fn new() -> Self {
+        let mut fixture = Self::before_first_tick();
+        crate::advancements::tick(&mut fixture.region);
+        fixture.packets();
+        fixture
+    }
+
+    /// 同 [`Self::new`]，但还没跑过第一次进度 tick（第 0 刻的 LOCATION 还没触发）。
+    ///
+    /// As [`Self::new`] before the first advancement tick (tick 0's LOCATION has not fired).
+    fn before_first_tick() -> Self {
         let mut region = Region::new(2, 20, false);
         let id = PlayerId(1);
         let sink = Sink::default();
@@ -74,10 +84,7 @@ impl Fixture {
             .advancements
             .rebuild_listeners(AdvancementTree::global());
         region.insert_player(player);
-        let mut fixture = Self { region, id, sink };
-        crate::advancements::tick(&mut fixture.region);
-        fixture.packets();
-        fixture
+        Self { region, id, sink }
     }
 
     fn ground() -> i32 {
@@ -377,4 +384,61 @@ fn standing_next_to_a_honey_block_does_not_count() {
     player.motion.known_movement = Vec3::new(0.0, 0.0, 0.0);
     crate::player_move::finish_tick(&mut fixture.region);
     assert!(!fixture.awarded("minecraft:adventure/honey_block_slide"));
+}
+
+fn criterion_done(fixture: &mut Fixture, advancement: &str, criterion: &str) -> bool {
+    let index = AdvancementTree::global()
+        .index(advancement)
+        .expect("内置进度");
+    fixture
+        .player()
+        .advancements
+        .progress
+        .get(&index)
+        .is_some_and(|progress| progress.is_criterion_done(criterion))
+}
+
+/// `LOCATION` 判据的条件都在 `player` 谓词里（`minecraft:location` 的群系）：在真实世界上判，
+/// 超平坦的平原记进「探索的时光」，沙漠不记。
+///
+/// The `LOCATION` criteria keep their conditions in the `player` predicate (the biome
+/// under `minecraft:location`), judged on the real world: flat plains counts towards
+/// Adventuring Time, desert does not.
+#[test]
+fn location_criteria_read_the_biome_from_the_world() {
+    let mut fixture = Fixture::before_first_tick();
+    assert_eq!(fixture.region.tick.game_time() % 20, 0);
+    crate::advancements::tick(&mut fixture.region);
+    assert!(criterion_done(
+        &mut fixture,
+        "minecraft:adventure/adventuring_time",
+        "minecraft:plains"
+    ));
+    assert!(!criterion_done(
+        &mut fixture,
+        "minecraft:adventure/adventuring_time",
+        "minecraft:desert"
+    ));
+}
+
+/// 穿着皮革靴站在细雪上：`player` 谓词的 `equipment` 和 `stepping_on` → 「轻功雪上飘」。
+#[test]
+fn standing_on_powder_snow_in_leather_boots_awards_light_as_a_rabbit() {
+    let mut fixture = Fixture::before_first_tick();
+    let below = BlockPos::new(0, Fixture::ground() - 1, 0);
+    fixture.place(below, blocks::POWDER_SNOW);
+    let player = fixture.player();
+    player.on_ground = true;
+    player.inventory.slots[8] = ItemStack::new(items::LEATHER_BOOTS, 1);
+    assert!(fixture.awarded("minecraft:adventure/walk_on_powder_snow_with_leather_boots"));
+}
+
+/// 没穿皮革靴就不算。
+#[test]
+fn standing_on_powder_snow_barefoot_does_not_count() {
+    let mut fixture = Fixture::before_first_tick();
+    let below = BlockPos::new(0, Fixture::ground() - 1, 0);
+    fixture.place(below, blocks::POWDER_SNOW);
+    fixture.player().on_ground = true;
+    assert!(!fixture.awarded("minecraft:adventure/walk_on_powder_snow_with_leather_boots"));
 }

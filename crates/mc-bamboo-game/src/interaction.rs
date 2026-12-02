@@ -2695,20 +2695,16 @@ pub(crate) fn on_interact_entity_at(
             payload,
         );
         // `TamableAnimal.tame` / `AbstractHorse.tameWithName`：交互里当场驯服成功。
+        // 实体描述带上品种组件：「恋猫狂」「狼群」按 `minecraft:components` 判品种。
+        // The description carries the variant components: A Complete Catalogue and The
+        // Whole Pack judge the variant through `minecraft:components`.
         if outcome.tamed {
-            let kind = region
-                .entities
-                .public_at(entity_id)
-                .and_then(|public| match &public.kind {
-                    mc_bamboo_blocks::entity::KindPublic::Mob(mob) => Some(mob.mob_type.name()),
-                    _ => None,
-                })
-                .unwrap_or("");
+            let entity = crate::advancement_triggers::entity_descriptor(region, entity_id);
             crate::advancement_triggers::record(
                 region,
                 id,
                 "minecraft:tame_animal",
-                serde_json::json!({"entity": {"type": kind}}),
+                serde_json::json!({ "entity": entity }),
             );
         }
         // `Bucketable.bucketMobPickup`：鱼桶 / 美西螈桶 / 蝌蚪桶也是 FILLED_BUCKET。

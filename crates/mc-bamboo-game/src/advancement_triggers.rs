@@ -350,43 +350,72 @@ fn item_predicates_match(conditions: &Value, stacks: &[ItemStack]) -> bool {
 }
 
 /// 按触发器名字给一名玩家送出一次事件。`payload` 是事件原文，判定用它。
+///
+/// 判据里的 `player` 谓词在真实世界上求值（[`player_condition_holds`]），其余条件照
+/// [`matches`] 按事件原文判。先判事件，过了才建玩家的视角。
+///
+/// The criterion's `player` predicate is evaluated against the real world
+/// ([`player_condition_holds`]); the other conditions follow [`matches`] on the event.
+/// The event part goes first; the player's view is built only once something passes.
 pub(crate) fn fire(region: &mut Region, id: PlayerId, trigger: &str, payload: &Value) {
     let tree = AdvancementTree::global();
+    let listeners: Vec<(usize, String)> = match region
+        .players
+        .get(&id)
+        .and_then(|player| player.advancements.listeners.by_trigger.get(trigger))
+    {
+        Some(listeners) if !listeners.is_empty() => listeners.clone(),
+        _ => return,
+    };
+    // 先只判事件这一半，记下哪些还要判 `player` 谓词。
+    // The event half first, noting which still need the `player` predicate.
+    let candidates: Vec<(usize, String, bool)> = listeners
+        .into_iter()
+        .filter_map(|(index, criterion)| {
+            let conditions = criterion_conditions(tree, index, &criterion)?;
+            matches_event(trigger, payload, conditions).then(|| {
+                let needs_player = conditions.get("player").is_some();
+                (index, criterion, needs_player)
+            })
+        })
+        .collect();
+    let looking_at = candidates.iter().any(|(index, criterion, needs_player)| {
+        *needs_player && player_condition(*index, criterion).is_some_and(|cached| cached.looking_at)
+    });
+    let mut view = candidates
+        .iter()
+        .any(|(_, _, needs_player)| *needs_player)
+        .then(|| crate::command::predicate_view::advancement_player_view(region, id, looking_at))
+        .flatten();
+    let matched: Vec<(usize, String)> = {
+        let region: &Region = region;
+        candidates
+            .into_iter()
+            .filter(|(index, criterion, needs_player)| {
+                !needs_player || player_condition_holds(region, id, &mut view, *index, criterion)
+            })
+            .map(|(index, criterion, _)| (index, criterion))
+            .collect()
+    };
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    let listeners: Vec<(usize, String)> = player
-        .advancements
-        .listeners
-        .by_trigger
-        .get(trigger)
-        .cloned()
-        .unwrap_or_default();
     let mut completed = Vec::new();
-    for (index, criterion) in listeners {
-        let conditions = tree.nodes[index]
-            .advancement
-            .criteria
-            .iter()
-            .find(|(name, _)| *name == criterion)
-            .map(|(_, value)| &value.conditions);
-        let matched = conditions.is_some_and(|conditions| matches(trigger, payload, conditions));
-        if matched {
-            let was_done = player
+    for (index, criterion) in matched {
+        let was_done = player
+            .advancements
+            .progress
+            .get(&index)
+            .is_some_and(|progress| progress.is_done());
+        player.advancements.award(tree, index, &criterion);
+        if !was_done
+            && player
                 .advancements
                 .progress
                 .get(&index)
-                .is_some_and(|progress| progress.is_done());
-            player.advancements.award(tree, index, &criterion);
-            if !was_done
-                && player
-                    .advancements
-                    .progress
-                    .get(&index)
-                    .is_some_and(|progress| progress.is_done())
-            {
-                completed.push(index);
-            }
+                .is_some_and(|progress| progress.is_done())
+        {
+            completed.push(index);
         }
     }
     for index in completed {
@@ -394,24 +423,134 @@ pub(crate) fn fire(region: &mut Region, id: PlayerId, trigger: &str, payload: &V
     }
 }
 
+fn criterion_conditions<'t>(
+    tree: &'t AdvancementTree,
+    index: usize,
+    criterion: &str,
+) -> Option<&'t Value> {
+    tree.nodes[index]
+        .advancement
+        .criteria
+        .iter()
+        .find(|(name, _)| *name == criterion)
+        .map(|(_, value)| &value.conditions)
+}
+
+/// 一条判据的 `player` 谓词，按 `mc-bamboo-loot` 的 `LootItemCondition` 解析好，整棵进度树
+/// 第一次用到时一起解析。`looking_at` 记下它要不要打视线。
+///
+/// One criterion's `player` predicate parsed as a `mc-bamboo-loot` `LootItemCondition`;
+/// the whole tree is parsed on first use. `looking_at` records whether it needs the gaze
+/// ray.
+struct PlayerCondition {
+    criterion: &'static str,
+    condition: Option<mc_bamboo_loot::LootCondition>,
+    looking_at: bool,
+}
+
+fn player_condition(index: usize, criterion: &str) -> Option<&'static PlayerCondition> {
+    static CONDITIONS: std::sync::OnceLock<std::collections::HashMap<usize, Vec<PlayerCondition>>> =
+        std::sync::OnceLock::new();
+    CONDITIONS
+        .get_or_init(|| {
+            let tree = AdvancementTree::global();
+            let mut out: std::collections::HashMap<usize, Vec<PlayerCondition>> =
+                std::collections::HashMap::new();
+            for (index, node) in tree.nodes.iter().enumerate() {
+                for (name, value) in &node.advancement.criteria {
+                    let Some(player) = value.conditions.get("player") else {
+                        continue;
+                    };
+                    out.entry(index).or_default().push(PlayerCondition {
+                        criterion: name.as_str(),
+                        condition: mc_bamboo_loot::LootCondition::parse(player).ok(),
+                        looking_at: player.to_string().contains("looking_at"),
+                    });
+                }
+            }
+            out
+        })
+        .get(&index)?
+        .iter()
+        .find(|cached| cached.criterion == criterion)
+}
+
+/// 官方每个触发器实例都先判的 `player` 谓词（`EntityPredicate.createContext(player, player)`：
+/// `THIS_ENTITY` 是玩家，`ORIGIN` 是他的位置），在真实世界上用 `mc-bamboo-loot` 的条件求值：
+/// 群系、结构、坐标、脚下方块、装备、视线、载具和乘客都看得到。解析不了或者求值报不支持都算
+/// 不匹配。`view` 是这次事件共用的玩家视角，用完放回去。
+///
+/// The `player` predicate every trigger instance checks first
+/// (`EntityPredicate.createContext(player, player)`: `THIS_ENTITY` is the player, `ORIGIN`
+/// their position), evaluated on the real world through `mc-bamboo-loot`: biomes,
+/// structures, coordinates, the block underfoot, equipment, gaze, vehicle and passengers
+/// all show. An unparsable predicate or an unsupported evaluation is no match. `view` is
+/// the player view shared by this event and goes back after use.
+fn player_condition_holds(
+    region: &Region,
+    id: PlayerId,
+    view: &mut Option<mc_bamboo_loot::EntityView>,
+    index: usize,
+    criterion: &str,
+) -> bool {
+    let Some(condition) =
+        player_condition(index, criterion).and_then(|cached| cached.condition.as_ref())
+    else {
+        return false;
+    };
+    let Some(origin) = region.players.get(&id).map(|player| player.position()) else {
+        return false;
+    };
+    let level = crate::command::predicate_view::CommandLevel { region };
+    let mut params = mc_bamboo_loot::LootParams::new(0.0)
+        .with_origin(mc_bamboo_loot::Position::new(origin.x, origin.y, origin.z));
+    params.level = Some(&level);
+    params.this_entity = view.take();
+    if params.this_entity.is_none() {
+        return false;
+    }
+    let held = condition
+        .test(&mc_bamboo_loot::LootContext::new(
+            &params,
+            region.random.source(),
+        ))
+        .unwrap_or(false);
+    *view = params.this_entity.take();
+    held
+}
+
 /// 一条事件能不能满足一个判据。`matches_trigger` 是它给对拍用的 JSON 版入口。
 ///
 /// 本层只认识 Bamboo 已有系统能表达的条件字段；出现没建模的字段一律不算匹配，
-/// 不白送判据。实体谓词建模了类型、距离、载具、所在维度、`is_baby` 等标志和装备，
-/// 其余子谓词（花色、组件等）不建模。
+/// 不白送判据。`player` 谓词在这里按事件里的玩家描述（[`player_descriptor`]）判；
+/// 游戏里 [`fire`] 改在真实世界上判它（[`player_condition_holds`]）。
+///
+/// Whether one event satisfies one criterion; `matches_trigger` is its JSON entry for the
+/// oracle. Only condition fields Bamboo's systems can express are understood; anything
+/// unmodelled fails instead of handing out the criterion. Here the `player` predicate is
+/// judged on the event's player description ([`player_descriptor`]); in game, [`fire`]
+/// judges it on the real world instead ([`player_condition_holds`]).
+#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> bool {
-    let empty = serde_json::Map::new();
-    let fields = conditions.as_object().unwrap_or(&empty);
-    let object = conditions.as_object();
     // 全触发器共同的 `player` 谓词：官方在每个 TriggerInstance 里都检查它。事件里要带
-    // 玩家描述（[`player_descriptor`]），没带或用到没建模的条件都判不匹配。
+    // 玩家描述，没带或用到没建模的条件都判不匹配。
     // The `player` predicate every trigger instance checks. The event must carry a player
-    // description ([`player_descriptor`]); without one, or with unmodelled conditions, it fails.
-    if let Some(player) = fields.get("player")
+    // description; without one, or with unmodelled conditions, it fails.
+    if let Some(player) = conditions.get("player")
         && condition_value(player, payload.get("player")) != Some(true)
     {
         return false;
     }
+    matches_event(trigger, payload, conditions)
+}
+
+/// [`matches`] 去掉 `player` 谓词的那一半：触发器自己的条件。
+///
+/// The half of [`matches`] without the `player` predicate: the trigger's own conditions.
+fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
+    let empty = serde_json::Map::new();
+    let fields = conditions.as_object().unwrap_or(&empty);
+    let object = conditions.as_object();
     let known_conditions = |allowed: &[&str]| {
         fields
             .keys()
@@ -459,8 +598,14 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
                     .get("killing_blow")
                     .is_none_or(|blow| killing_blow_matches(blow, payload.get("killing_blow")))
         }
+        // `PlayerHurtEntityTrigger`：`damage` 的 `DamagePredicate`（伤害数值、伤害来源）没建模，
+        // 出现就不匹配（官方判据全带它：投掷三叉戟、射箭、重锤猛击）。
+        // `PlayerHurtEntityTrigger`: the `damage` `DamagePredicate` (amounts, damage source)
+        // is unmodelled and fails when present (every official criterion has it: trident,
+        // arrow, mace smash).
         "minecraft:player_hurt_entity" => {
             known_conditions(&["entity", "victims", "source", "damage"])
+                && !fields.contains_key("damage")
                 && matches_entity(conditions, payload)
         }
         // `PlayerInteractTrigger`（右键生物、`PLAYER_SHEARED_EQUIPMENT` 剪下装备）/
@@ -1403,6 +1548,34 @@ fn entity_predicate_value(predicate: &Value, actual: &Value) -> Option<bool> {
                 }
                 all
             }
+            // `DataComponentExactPredicate`：每个写出来的组件都要在实体上、值相等。描述里只有
+            // [`variant_components`] 那几个；问到别的组件算没建模。
+            // `DataComponentExactPredicate`: every listed component must be on the entity
+            // with an equal value. Descriptions only carry [`variant_components`]; anything
+            // else is unmodelled.
+            "minecraft:components" => {
+                let components = actual.get("components")?.as_object()?;
+                let mut all = true;
+                for (component, expected) in wanted.as_object()? {
+                    if !matches!(
+                        component.as_str(),
+                        "minecraft:cat/variant"
+                            | "minecraft:wolf/variant"
+                            | "minecraft:frog/variant"
+                    ) {
+                        return None;
+                    }
+                    let expected = expected.as_str()?;
+                    let expected = if expected.contains(':') {
+                        std::borrow::Cow::Borrowed(expected)
+                    } else {
+                        std::borrow::Cow::Owned(format!("minecraft:{expected}"))
+                    };
+                    all &= components.get(component).and_then(Value::as_str)
+                        == Some(expected.as_ref());
+                }
+                all
+            }
             "minecraft:equipment" => {
                 let equipment = actual.get("equipment")?;
                 let mut all = true;
@@ -1507,6 +1680,7 @@ pub(crate) fn entity_descriptor(region: &Region, uid: i32) -> Value {
             .collect();
         out["flags"] = serde_json::json!({"is_baby": mob.baby});
         out["equipment"] = Value::Object(equipment);
+        out["components"] = variant_components(mob);
         out["vehicle"] = public.vehicle.map_or(Value::Null, |vehicle| {
             region
                 .entities
@@ -1520,6 +1694,36 @@ pub(crate) fn entity_descriptor(region: &Region, uid: i32) -> Value {
         });
     }
     out
+}
+
+/// 生物身上能被 `minecraft:components` 子谓词读到的变种组件（`Entity.get(DataComponents.X)`）：
+/// 只放官方进度用到的猫、狼、青蛙的品种。
+///
+/// The variant components a `minecraft:components` sub-predicate can read off a mob
+/// (`Entity.get(DataComponents.X)`): only the cat, wolf and frog variants the official
+/// advancements use.
+fn variant_components(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Value {
+    use mc_bamboo_blocks::entity::mob::MobType;
+    let synced = |registry: &str, id: i32| {
+        mc_bamboo_data::registries::SYNCED_REGISTRIES
+            .iter()
+            .find(|entry| entry.name == registry)
+            .and_then(|entry| entry.entries.get(usize::try_from(id).ok()?))
+            .copied()
+    };
+    let variant = match mob.mob_type {
+        MobType::Cat => synced("minecraft:cat_variant", mob.cat.variant)
+            .map(|name| ("minecraft:cat/variant", name)),
+        MobType::Wolf => synced("minecraft:wolf_variant", mob.wolf_variant)
+            .map(|name| ("minecraft:wolf/variant", name)),
+        MobType::Frog => Some(("minecraft:frog/variant", mob.frog.variant.key())),
+        _ => None,
+    };
+    let mut components = serde_json::Map::new();
+    if let Some((component, name)) = variant {
+        components.insert(component.to_owned(), name.into());
+    }
+    Value::Object(components)
 }
 
 fn item_name(item: i32) -> &'static str {
@@ -2231,6 +2435,47 @@ mod tests {
             "minecraft:slide_down_block",
             &serde_json::json!({"block": "minecraft:honey_block"}),
             &serde_json::json!({"blocks": "minecraft:honey_block", "state": {}}),
+        ));
+    }
+
+    /// `player_hurt_entity` 的官方判据都带 `damage`（没建模）：任何一下近战都不白送
+    /// 「过度杀伤」「瞄准目标」「抛掷玩笑」。
+    #[test]
+    fn hurting_a_mob_does_not_hand_out_damage_criteria() {
+        let event = serde_json::json!({"entity": {"type": "minecraft:zombie"}, "damage": 5.0});
+        for (id, criterion) in [
+            ("minecraft:adventure/overoverkill", "overoverkill"),
+            ("minecraft:adventure/shoot_arrow", "shot_arrow"),
+            ("minecraft:adventure/throw_trident", "shot_trident"),
+        ] {
+            assert!(
+                !matches(
+                    "minecraft:player_hurt_entity",
+                    &event,
+                    &official(id, criterion)
+                ),
+                "{id}"
+            );
+        }
+    }
+
+    /// 品种组件：驯服的黑猫只算「恋猫狂」的 `black`。
+    #[test]
+    fn tamed_cat_variants_compare_the_component() {
+        let event = serde_json::json!({"entity": {
+            "type": "minecraft:cat",
+            "components": {"minecraft:cat/variant": "minecraft:black"},
+        }});
+        let catalogue = "minecraft:husbandry/complete_catalogue";
+        assert!(matches(
+            "minecraft:tame_animal",
+            &event,
+            &official(catalogue, "minecraft:black")
+        ));
+        assert!(!matches(
+            "minecraft:tame_animal",
+            &event,
+            &official(catalogue, "minecraft:all_black")
         ));
     }
 }

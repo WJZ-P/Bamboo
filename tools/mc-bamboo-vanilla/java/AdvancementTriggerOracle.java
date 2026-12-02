@@ -222,6 +222,13 @@ public final class AdvancementTriggerOracle {
         "minecraft:player_sheared_equipment|{\"item\":\"minecraft:wolf_armor\",\"entity\":{\"type\":\"minecraft:wolf\"}}",
         "minecraft:player_sheared_equipment|{\"item\":\"minecraft:saddle\",\"entity\":{\"type\":\"minecraft:wolf\"}}",
         "minecraft:player_sheared_equipment|{\"item\":\"minecraft:wolf_armor\",\"entity\":{\"type\":\"minecraft:horse\"}}",
+        // 品种组件（`minecraft:components` 子谓词）：驯服的猫 / 狼、拴住的青蛙。
+        // Variant components (the `minecraft:components` sub-predicate): tamed cats and
+        // wolves, leashed frogs.
+        "minecraft:tame_animal|{\"entity\":{\"type\":\"minecraft:cat\",\"components\":{\"minecraft:cat/variant\":\"minecraft:black\"}}}",
+        "minecraft:tame_animal|{\"entity\":{\"type\":\"minecraft:wolf\",\"components\":{\"minecraft:wolf/variant\":\"minecraft:ashen\"}}}",
+        "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:lead\",\"entity\":{\"type\":\"minecraft:frog\",\"components\":{\"minecraft:frog/variant\":\"minecraft:cold\"}}}",
+        "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:stick\",\"entity\":{\"type\":\"minecraft:frog\",\"components\":{\"minecraft:frog/variant\":\"minecraft:warm\"}}}",
     };
 
     /** 事件里用到的实体类型名字 → 官方假世界里的空实体。 */
@@ -395,7 +402,7 @@ public final class AdvancementTriggerOracle {
                 "minecraft:totem_of_undying", "minecraft:gold_ingot", "minecraft:golden_helmet",
                 "minecraft:golden_boots", "minecraft:brush", "minecraft:torchflower_seeds",
                 "minecraft:wolf_armor", "minecraft:saddle", "minecraft:cake",
-                "minecraft:diamond_pickaxe"}) {
+                "minecraft:diamond_pickaxe", "minecraft:lead", "minecraft:stick"}) {
             ITEMS.put(name, BuiltInRegistries.ITEM.getValue(Identifier.parse(name)));
         }
         STATES.put("minecraft:water", Blocks.WATER.defaultBlockState());
@@ -952,6 +959,13 @@ public final class AdvancementTriggerOracle {
 
     /** 同上，直接给实体描述。 / As above, given the entity description itself. */
     private static LootContext contextOf(JsonObject spec) throws Exception {
+        if (spec.has("components")) {
+            LootParams params = new LootParams.Builder(levelOf(spec))
+                    .withParameter(LootContextParams.THIS_ENTITY, variantEntity(spec))
+                    .withParameter(LootContextParams.ORIGIN, Vec3.ZERO)
+                    .create(ENTITY_SET);
+            return context(params);
+        }
         String name = spec.get("type").getAsString();
         boolean baby = spec.has("flags") && spec.getAsJsonObject("flags").has("is_baby")
                 && spec.getAsJsonObject("flags").get("is_baby").getAsBoolean();
@@ -961,6 +975,44 @@ public final class AdvancementTriggerOracle {
                 .withParameter(LootContextParams.ORIGIN, Vec3.ZERO)
                 .create(ENTITY_SET);
         return context(params);
+    }
+
+    /**
+     * 带品种组件的实体：用类型自己的构造工厂（`EntityType.factory`，绕开假世界答不了的
+     * `canSpawn` 特性检查）造真实体，再 `setComponent` 设品种。
+     *
+     * An entity with variant components: a real one from the type's own factory
+     * (`EntityType.factory`, skipping the `canSpawn` feature check the fake level cannot
+     * answer), with the variant set through `setComponent`.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Entity variantEntity(JsonObject spec) throws Exception {
+        EntityType type = BuiltInRegistries.ENTITY_TYPE.getValue(
+                Identifier.parse(spec.get("type").getAsString()));
+        Field factoryField = EntityType.class.getDeclaredField("factory");
+        factoryField.setAccessible(true);
+        var factory = (EntityType.EntityFactory) factoryField.get(type);
+        Entity entity = factory.create(type, LEVEL);
+        set(Entity.class, entity, "position", Vec3.ZERO);
+        for (var entry : spec.getAsJsonObject("components").entrySet()) {
+            Identifier variant = Identifier.parse(entry.getValue().getAsString());
+            switch (entry.getKey()) {
+                case "minecraft:cat/variant" -> entity.setComponent(
+                        net.minecraft.core.component.DataComponents.CAT_VARIANT,
+                        REGISTRIES.lookupOrThrow(Registries.CAT_VARIANT).getOrThrow(
+                                ResourceKey.create(Registries.CAT_VARIANT, variant)));
+                case "minecraft:wolf/variant" -> entity.setComponent(
+                        net.minecraft.core.component.DataComponents.WOLF_VARIANT,
+                        REGISTRIES.lookupOrThrow(Registries.WOLF_VARIANT).getOrThrow(
+                                ResourceKey.create(Registries.WOLF_VARIANT, variant)));
+                case "minecraft:frog/variant" -> entity.setComponent(
+                        net.minecraft.core.component.DataComponents.FROG_VARIANT,
+                        REGISTRIES.lookupOrThrow(Registries.FROG_VARIANT).getOrThrow(
+                                ResourceKey.create(Registries.FROG_VARIANT, variant)));
+                default -> throw new IllegalArgumentException(entry.getKey());
+            }
+        }
+        return entity;
     }
 
     private static LootContext contextOf(String name) throws Exception {
