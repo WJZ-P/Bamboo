@@ -274,6 +274,40 @@ mod tests {
         }
     }
 
+    /// 冰霜行者靴子（`damage_immunity` + `#burn_from_stepping`）：踩岩浆块的 `hot_floor` 打不进来，
+    /// 岩浆照常扣血；脱下靴子就又会被烫。
+    /// Frost walker boots (`damage_immunity` + `#burn_from_stepping`): `hot_floor` from a magma
+    /// block is refused while lava still hurts; without the boots it burns again.
+    #[test]
+    fn frost_walker_boots_ignore_magma_blocks() {
+        use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+        let frost_walker = mc_bamboo_data::registries::SYNCED_REGISTRIES
+            .iter()
+            .find(|registry| registry.name == "minecraft:enchantment")
+            .and_then(|registry| {
+                registry
+                    .entries
+                    .iter()
+                    .position(|entry| *entry == "minecraft:frost_walker")
+            })
+            .unwrap() as i32;
+        let mut boots =
+            mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::DIAMOND_BOOTS, 1);
+        let mut patch = ComponentPatch::default();
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(vec![(frost_walker, 1)])),
+        );
+        (boots.added, boots.removed) = patch.to_opaque();
+        let (mut region, id) = region_with_player();
+        region.players.get_mut(&id).unwrap().inventory.slots[8] = boots;
+        assert!(!hurt(&mut region, id, DamageKind::HotFloor, 1.0));
+        assert_eq!(region.players[&id].health.health, 20.0);
+        assert!(hurt(&mut region, id, DamageKind::Lava, 1.0));
+        let (mut bare, bare_id) = region_with_player();
+        assert!(hurt(&mut bare, bare_id, DamageKind::HotFloor, 1.0));
+    }
+
     /// 寄生：受伤后按 10% 生蠹虫；找一个第一次 `nextFloat` 不大于 0.1 的种子，生出的数和
     /// 纯函数一致。没有寄生效果时什么都不生。
     /// Infested: one in ten hurts spawns silverfish; with a seed whose first `nextFloat` is at
