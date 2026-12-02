@@ -819,3 +819,60 @@ fn an_overworld_portal_spawns_zombified_piglins() {
     assert_eq!((position.x, position.z), (1.5, 0.5));
     assert_eq!(cooldown, 300);
 }
+
+/// 传送门索引：方圆以内最近的门在没加载的区块里（卸载时记下的），解析时先把那个区块拉起来。
+/// 改坏确认：只查已加载区块时那个区块不会被加载。
+///
+/// The portal index: when the closest portal lies in an unloaded chunk
+/// (recorded at unload), resolving loads that chunk first. Break-it: with
+/// loaded chunks only, the chunk is never loaded.
+#[test]
+fn an_indexed_portal_in_an_unloaded_chunk_is_loaded_first() {
+    fn resolve(which: Option<TransitBreak>) -> bool {
+        with_break(which, || {
+            let (mut server, _client) = precise_world();
+            let far = ChunkPos::new(17, 0);
+            let mut store = mc_bamboo_world::poi::PoiStore::new();
+            store.install_chunk(far, None);
+            store.add(
+                BlockPos::new(280, -60, 0),
+                crate::portal_index::portal_kind().expect("有这个类型"),
+            );
+            let column = store.take_column(far);
+            server
+                .world
+                .master
+                .host
+                .get_mut(DimId::Overworld)
+                .expect("主世界宿主")
+                .record_unloaded_poi_for_test(far, &column);
+            let trip = super::portal_landing::PortalTrip {
+                to: DimId::Overworld,
+                target: BlockPos::new(190, -60, 0),
+                entry_axis: mc_bamboo_core::Axis::X,
+                relative: Vec3::new(0.5, 0.0, 0.0),
+                dimensions: (0.6, 1.8),
+                spectator: false,
+            };
+            let mut loaded_far = false;
+            for _ in 0..200 {
+                let exit = server.world.resolve_nether_portal(trip);
+                loaded_far |= server
+                    .world
+                    .islands
+                    .island_of_chunk_in(DimId::Overworld, far)
+                    .is_some();
+                if !matches!(exit, super::portal_landing::PortalExit::Wait) {
+                    break;
+                }
+                server.tick();
+            }
+            loaded_far
+        })
+    }
+    assert!(resolve(None), "索引里的门所在的区块被拉起来了");
+    assert!(
+        !resolve(Some(TransitBreak::PortalLoadedOnly)),
+        "只查已加载区块没有被抓到"
+    );
+}

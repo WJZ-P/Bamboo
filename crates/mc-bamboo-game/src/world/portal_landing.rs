@@ -29,7 +29,7 @@ const PORTAL_TICKET_RADIUS: i32 = 3;
 ///
 /// The outcome of resolving.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum PortalExit {
+pub(crate) enum PortalExit {
     /// 区块还没交付、岛不在主控手里：下一刻再试。
     Wait,
     /// 解析不出来（旁观者找不到门、建不了门）：官方 `getPortalDestination` 返回 null，不传送。
@@ -45,17 +45,26 @@ pub(super) enum PortalExit {
     },
 }
 
+/// 找门的结果：门在哪个岛上，或者在没加载的区块里。
+///
+/// A found portal: on an island, or in an unloaded chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closest {
+    Loaded(RegionId, BlockPos),
+    Unloaded(BlockPos),
+}
+
 /// 一次过门要解析的东西。
 ///
 /// What one portal trip resolves.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct PortalTrip {
-    pub(super) to: DimId,
-    pub(super) target: BlockPos,
-    pub(super) entry_axis: Axis,
-    pub(super) relative: Vec3,
-    pub(super) dimensions: (f32, f32),
-    pub(super) spectator: bool,
+pub(crate) struct PortalTrip {
+    pub(crate) to: DimId,
+    pub(crate) target: BlockPos,
+    pub(crate) entry_axis: Axis,
+    pub(crate) relative: Vec3,
+    pub(crate) dimensions: (f32, f32),
+    pub(crate) spectator: bool,
 }
 
 fn state_in(world: &World, island: RegionId, pos: BlockPos) -> BlockState {
@@ -82,25 +91,44 @@ impl World {
         );
     }
 
-    /// `PortalForcer.findClosestPortalPosition`：目标维度里已加载的 `nether_portal` POI，方圆
-    /// （下界 16、主世界 128）以内、边界内、方块带水平轴，按距离平方再按 y 取最小。
+    /// `PortalForcer.findClosestPortalPosition`：目标维度的 `nether_portal` POI，方圆（下界 16、
+    /// 主世界 128）以内、边界内，按距离平方再按 y 取最小。已加载的区块查岛上的 POI 并核对方块带
+    /// 水平轴；没加载的区块查宿主的传送门索引（POI 和方块一致，不读方块），选中了要先加载。
     ///
-    /// `PortalForcer.findClosestPortalPosition` over the loaded
-    /// `nether_portal` POI of the target dimension.
-    fn find_closest_portal(&self, to: DimId, target: BlockPos) -> Option<(RegionId, BlockPos)> {
+    /// `PortalForcer.findClosestPortalPosition` over the target dimension's
+    /// `nether_portal` POI: loaded chunks through the islands' POI with the
+    /// block checked, unloaded ones through the host's portal index (POI and
+    /// blocks agree, so no block read); an unloaded pick must load first.
+    fn find_closest_portal(&mut self, to: DimId, target: BlockPos) -> Option<Closest> {
         #[cfg(test)]
         if crate::dimension_change::broken(crate::dimension_change::TransitBreak::PortalSkipsSearch)
         {
             return None;
         }
-        let kind = mc_bamboo_data::poi::poi_type_id("minecraft:nether_portal")?;
+        let kind = crate::portal_index::portal_kind()?;
         let radius = if to == DimId::Nether { 16 } else { 128 };
-        let mut best: Option<(i64, i32, RegionId, BlockPos)> = None;
+        let mut best: Option<(i64, i32, Closest)> = None;
+        let mut consider = |pos: BlockPos, which: Closest| {
+            let (dx, dy, dz) = (
+                i64::from(pos.x - target.x),
+                i64::from(pos.y - target.y),
+                i64::from(pos.z - target.z),
+            );
+            let distance = dx * dx + dy * dy + dz * dz;
+            if best
+                .as_ref()
+                .is_none_or(|&(d, y, _)| distance < d || (distance == d && pos.y < y))
+            {
+                best = Some((distance, pos.y, which));
+            }
+        };
+        let mut border = None;
         for island in self.islands.iter() {
             if dim_of(island.id) != to {
                 continue;
             }
-            let border = &island.region.global.world_border;
+            let island_border = &island.region.global.world_border;
+            border.get_or_insert_with(|| island_border.clone());
             for record in
                 island
                     .region
@@ -108,32 +136,59 @@ impl World {
                     .get_in_square(|ty| ty == kind, target, radius, Occupancy::Any)
             {
                 let pos = record.pos;
-                if !border.is_within_bounds_pos(pos) {
+                if !island_border.is_within_bounds_pos(pos) {
                     continue;
                 }
                 let state = BlockState(island.region.chunks.block(pos).unwrap_or(blocks::VOID_AIR));
-                if !state.has(HORIZONTAL_AXIS) {
-                    continue;
-                }
-                let (dx, dy, dz) = (
-                    i64::from(pos.x - target.x),
-                    i64::from(pos.y - target.y),
-                    i64::from(pos.z - target.z),
-                );
-                let distance = dx * dx + dy * dy + dz * dz;
-                if best.is_none_or(|(d, y, ..)| distance < d || (distance == d && pos.y < y)) {
-                    best = Some((distance, pos.y, island.id, pos));
+                if state.has(HORIZONTAL_AXIS) {
+                    consider(pos, Closest::Loaded(island.id, pos));
                 }
             }
         }
-        best.map(|(.., island, pos)| (island, pos))
+        #[cfg(test)]
+        let skip_unloaded = crate::dimension_change::broken(
+            crate::dimension_change::TransitBreak::PortalLoadedOnly,
+        );
+        #[cfg(not(test))]
+        let skip_unloaded = false;
+        // `ChunkPos.rangeClosed(中心, radius / 16 + 1)`：没加载的区块。
+        // `ChunkPos.rangeClosed(centre, radius / 16 + 1)`: the unloaded chunks.
+        let extent = radius / 16 + 1;
+        let center = target.chunk();
+        let root = self.master.world_dir.clone();
+        for dx in -extent..=extent {
+            for dz in -extent..=extent {
+                if skip_unloaded {
+                    continue;
+                }
+                let chunk = ChunkPos::new(center.x + dx, center.z + dz);
+                if self.islands.island_of_chunk_in(to, chunk).is_some() {
+                    continue;
+                }
+                let Some(host) = self.master.host.get_mut(to) else {
+                    continue;
+                };
+                for pos in host.unloaded_portals(root.as_deref(), chunk) {
+                    if (pos.x - target.x).abs() > radius
+                        || (pos.z - target.z).abs() > radius
+                        || border
+                            .as_ref()
+                            .is_some_and(|border| !border.is_within_bounds_pos(pos))
+                    {
+                        continue;
+                    }
+                    consider(pos, Closest::Unloaded(pos));
+                }
+            }
+        }
+        best.map(|(.., which)| which)
     }
 
     /// 解析一次过门（`getExitPortal` 加 `createDimensionTransition`）。
     ///
     /// Resolve one portal trip (`getExitPortal` plus
     /// `createDimensionTransition`).
-    pub(super) fn resolve_nether_portal(&mut self, trip: PortalTrip) -> PortalExit {
+    pub(crate) fn resolve_nether_portal(&mut self, trip: PortalTrip) -> PortalExit {
         if !self.ensure_host(trip.to) {
             return PortalExit::Fail;
         }
@@ -145,9 +200,15 @@ impl World {
         if !self.islands.is_parked(home) || !self.islands.acks_handed_back(home) {
             return PortalExit::Wait;
         }
-        let (island, rect) = if let Some((island, pos)) =
-            self.find_closest_portal(trip.to, trip.target)
-        {
+        let found = self.find_closest_portal(trip.to, trip.target);
+        if let Some(Closest::Unloaded(pos)) = found {
+            // 最近的门在没加载的区块里：挂票等它加载进岛，再按已加载的查一遍。
+            // The closest portal is unloaded: ticket it and look again once it
+            // is on an island.
+            self.portal_ticket(trip.to, pos.chunk());
+            return PortalExit::Wait;
+        }
+        let (island, rect) = if let Some(Closest::Loaded(island, pos)) = found {
             if !self.islands.is_parked(island) || !self.islands.acks_handed_back(island) {
                 return PortalExit::Wait;
             }

@@ -59,6 +59,8 @@ pub(crate) enum TransitBreak {
     PortalSkipsSearch,
     /// 过下界传送门的出口不用相对位置，一律落在门的正中。
     PortalIgnoresRelative,
+    /// 找门只看已加载的区块（没有传送门索引）。
+    PortalLoadedOnly,
 }
 
 #[cfg(test)]

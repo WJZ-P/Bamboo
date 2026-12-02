@@ -148,6 +148,7 @@ mod player_totem;
 pub mod player_weapon;
 pub mod player_wind_charge;
 pub mod poi_query;
+mod portal_index;
 mod pos_map;
 mod profiler;
 #[cfg(feature = "oracle-samples")]

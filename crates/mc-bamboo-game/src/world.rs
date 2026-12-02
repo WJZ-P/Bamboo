@@ -5422,4 +5422,4 @@ mod ticket_tests;
 pub(crate) mod transits;
 
 #[path = "world/portal_landing.rs"]
-mod portal_landing;
+pub(crate) mod portal_landing;
