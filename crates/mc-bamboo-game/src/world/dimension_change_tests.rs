@@ -999,8 +999,7 @@ fn nether_portal_arrival_rotates_velocity_by_90_degrees() {
 fn wind_charge_wither_skull_and_shulker_bullet_go_through_nether_portal() {
     use mc_bamboo_blocks::entity::{
         EntityKind,
-        shulker_bullet::ShulkerBullet,
-        spit::{LlamaSpit, SpitShot},
+        spit::SpitShot,
         wind_charge::{WindChargeShot, WindChargeVariant},
         wither_skull::WitherSkullShot,
     };
@@ -1050,7 +1049,7 @@ fn wind_charge_wither_skull_and_shulker_bullet_go_through_nether_portal() {
         let skull = world.spawn_entity(skull);
 
         let mut bullet = Entity::new(
-            EntityKind::ShulkerBullet(Box::new(ShulkerBullet::default())),
+            EntityKind::ShulkerBullet(Box::default()),
             Vec3::new(1.0, -58.5, -0.2),
         );
         bullet.delta = Vec3::new(0.0, 0.0, 0.4);
@@ -1067,7 +1066,6 @@ fn wind_charge_wither_skull_and_shulker_bullet_go_through_nether_portal() {
         spit.position = Vec3::new(1.0, -59.0, 0.5);
         spit.old_position = spit.position;
         spit.delta = Vec3::new(0.0, 0.0, 0.2);
-        let _ = LlamaSpit::default();
         let spit = world.spawn_entity(spit);
 
         (wind, breeze, skull, bullet, spit)
