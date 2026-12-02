@@ -2386,13 +2386,13 @@ impl MobType {
                 MobCategory::WaterAmbient
             }
             Self::Bat => MobCategory::Ambient,
-            // `EntityType.VILLAGER` 是 `MobCategory.MISC`。
+            // `EntityTypes.VILLAGER` 是 `MobCategory.MISC`；26.3 的 `WANDERING_TRADER` 是
+            // `MobCategory.CREATURE`（村民的 `SetEntityLookTarget(CREATURE)` 会看流浪商人）。
             //
-            // `EntityType.VILLAGER` is `MobCategory.MISC`.
-            // `EntityType.VILLAGER` / `WANDERING_TRADER` 都是 `MobCategory.MISC`。
-            //
-            // `EntityType.VILLAGER` / `WANDERING_TRADER` are `MobCategory.MISC`.
-            Self::Villager | Self::WanderingTrader => MobCategory::Misc,
+            // `EntityTypes.VILLAGER` is `MobCategory.MISC`; in 26.3 `WANDERING_TRADER` is
+            // `MobCategory.CREATURE` (villagers' `SetEntityLookTarget(CREATURE)` sees traders).
+            Self::Villager => MobCategory::Misc,
+            Self::WanderingTrader => MobCategory::Creature,
             // `EntityTypes.IRON_GOLEM` / `SNOW_GOLEM` / `COPPER_GOLEM` 也是 `MobCategory.MISC`：
             // 村民的 `SetEntityLookTarget(CREATURE)` 不看它们，也不占动物的生成名额。
             //
