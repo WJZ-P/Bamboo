@@ -25,7 +25,7 @@ use crate::{
     outgoing::Outgoing,
 };
 
-use super::*;
+use super::{reference::sync_reference, *};
 
 /// 蓝色危险头同步 `WitherSkull.DATA_DANGEROUS`，普通头不发元数据。
 ///
@@ -42,11 +42,11 @@ fn dangerous_wither_skull_syncs_metadata() {
         sync_velocity: false,
     };
     assert_eq!(
-        KindData::WitherSkull(skull(true)).pairing_values(),
+        KindData::WitherSkull(&skull(true)).pairing_values(),
         vec![EntityData::WitherSkullDangerous(true)]
     );
     assert!(
-        KindData::WitherSkull(skull(false))
+        KindData::WitherSkull(&skull(false))
             .pairing_values()
             .is_empty()
     );
@@ -162,82 +162,6 @@ fn update_intervals_come_from_the_entity_type() {
 fn entity_uuids_are_unique() {
     assert_ne!(entity_uuid(1), entity_uuid(2));
     assert_eq!(entity_uuid(1), entity_uuid(1));
-}
-
-/// 改动之前的 `sync`：整表克隆成快照，每个实体扫全部玩家。只给测试当参照，
-/// 生产路径用的是空间索引版；两份实现共用发包函数，所以差别只在候选集合。
-///
-/// The old `sync`, kept as a test oracle: clone the whole table and scan every
-/// player for every entity. Both implementations share the packet builders, so
-/// the only difference is the candidate set.
-fn sync_full_scan(region: &mut Region) {
-    prepare_sync(region);
-    let snapshots: Vec<Snapshot> = region
-        .entities
-        .iter()
-        .map(|entity| Snapshot::of(&entity.split().public))
-        .collect();
-    let view_distance = region.view_distance;
-    let index = PassengerIndex::of(&snapshots);
-    for snapshot in snapshots {
-        let tracked = &mut region.entity_tracking.tracked;
-        tracked
-            .entry(snapshot.id)
-            .or_insert_with(|| TrackedEntity::new(&snapshot));
-        let tracked = tracked.get_mut(&snapshot.id).expect("刚放进去");
-        update_pairings_full_scan(
-            &region.players,
-            &mut region.links,
-            &snapshot,
-            tracked,
-            view_distance,
-            &index,
-        );
-        send_changes(&snapshot, tracked, &mut region.links);
-    }
-}
-
-fn update_pairings_full_scan(
-    players: &BTreeMap<PlayerId, Player>,
-    links: &mut Links,
-    snapshot: &Snapshot,
-    tracked: &mut TrackedEntity,
-    view_distance: i32,
-    index: &PassengerIndex,
-) {
-    let mut visible: Vec<PlayerId> = Vec::new();
-    for player in players.values() {
-        if is_visible(player, snapshot, view_distance) {
-            visible.push(player.id);
-        }
-    }
-    let lost: Vec<PlayerId> = tracked
-        .seen_by
-        .iter()
-        .copied()
-        .filter(|id| !visible.contains(id))
-        .collect();
-    let gained: Vec<PlayerId> = visible
-        .into_iter()
-        .filter(|id| !tracked.seen_by.contains(id))
-        .collect();
-
-    if !lost.is_empty() {
-        let frames = encode_frames(&RemoveEntities {
-            entity_ids: &[snapshot.id],
-        });
-        for viewer in lost {
-            tracked.seen_by.remove(&viewer);
-            links.send_frames(viewer, &frames);
-        }
-    }
-    if !gained.is_empty() {
-        let frames = pairing_frames(snapshot, tracked, index);
-        for viewer in gained {
-            tracked.seen_by.insert(viewer);
-            links.send_frames(viewer, &frames);
-        }
-    }
 }
 
 #[derive(Default)]
@@ -400,6 +324,24 @@ impl Pair {
         }
     }
 
+    /// 给两个 Region 各生成同一个完整实体（生物、矿车等）；返回 uid。
+    fn spawn_entity(&mut self, entity: mc_bamboo_blocks::entity::Entity) -> i32 {
+        let row = entity.split();
+        let uid = self.old.entities.spawn_row(row.clone());
+        let new_uid = self.new.entities.spawn_row(row);
+        assert_eq!(uid, new_uid, "两边必须拿到同一个 uid");
+        uid
+    }
+
+    /// 两边对同一个实体做同样的改动。
+    fn edit(&mut self, uid: i32, f: impl Fn(&mut mc_bamboo_blocks::entity::Entity)) {
+        for store in [&mut self.old.entities, &mut self.new.entities] {
+            store
+                .with_mut(uid, |entity| f(entity))
+                .expect("实体还在表里");
+        }
+    }
+
     fn remove(&mut self, uid: i32) {
         self.old.entities.remove(uid);
         self.new.entities.remove(uid);
@@ -460,7 +402,7 @@ impl Pair {
 
     /// 两边都推进一格：逐刻比对每个玩家收到的全部字节和每个实体的观察者集合。
     fn step(&mut self) -> TickResult {
-        sync_full_scan(&mut self.old);
+        sync_reference(&mut self.old);
         sync(&mut self.new);
         self.old.links.flush();
         self.new.links.flush();
@@ -648,6 +590,160 @@ fn spatial_pairing_matches_the_full_scan_tick_by_tick() {
     }
 }
 
+/// 随机的生物场景：牛、僵尸、马和矿车挤在几名玩家中间，每刻随机挪动、转头、改血量和
+/// 名字（元数据）、改属性的修饰符和脏代数、骑上 / 下来（乘客名单）、生成和移除，玩家
+/// 随机走动、改视距。改成增量之前的实现（`reference.rs`）和现在的 `sync` 在两份相同的
+/// 世界里逐刻跑，每名玩家这一刻收到的全部字节必须逐位相同。
+///
+/// Random mob scene: cows, zombies, horses and minecarts among a few players;
+/// every tick moves, turns, changes health and names (metadata), attribute
+/// modifiers and dirty generations, mounts and dismounts (passenger lists),
+/// spawns and removals happen at random while players walk and change view
+/// distance. The pre-incremental implementation (`reference.rs`) and today's
+/// `sync` run side by side; every byte each player gets must match.
+#[test]
+fn mob_sync_matches_the_snapshot_reference_byte_for_byte() {
+    use mc_bamboo_blocks::entity::{
+        Entity,
+        minecart::MinecartKind,
+        mob::{
+            MobType,
+            attributes::{Modifier, Operation},
+        },
+    };
+
+    const KINDS: [MobType; 4] = [
+        MobType::Cow,
+        MobType::Zombie,
+        MobType::Horse,
+        MobType::Chicken,
+    ];
+    let mut sent = 0usize;
+    for seed in [3_u64, 11, 2024] {
+        let mut rng = Rng(seed);
+        let mut pair = Pair::new(
+            8,
+            &[
+                (1, 0.0, 0.0, 8),
+                (2, 6.0, 3.0, 8),
+                (3, -5.0, 9.0, 4),
+                (4, 30.0, -20.0, 8),
+                (5, 120.0, 0.0, 8),
+            ],
+        );
+        pair.settle_chunks();
+        let mut live: Vec<i32> = Vec::new();
+        for tick in 0..60 {
+            for _ in 0..rng.below(3) {
+                let x = f64::from((rng.below(60) as i32) - 30) + 0.5;
+                let z = f64::from((rng.below(60) as i32) - 30) + 0.5;
+                let position = Vec3::new(x, -60.0, z);
+                let entity = if rng.below(6) == 0 {
+                    Entity::minecart(MinecartKind::Rideable, position)
+                } else {
+                    Entity::by_mob_type(KINDS[rng.below(4) as usize], position)
+                };
+                live.push(pair.spawn_entity(entity));
+            }
+            for _ in 0..(live.len() / 2) {
+                let uid = live[rng.below(live.len() as u64) as usize];
+                let roll = rng.below(9);
+                let step = (rng.below(200) as f64 - 100.0) / 64.0;
+                let other = live[rng.below(live.len() as u64) as usize];
+                pair.edit(uid, |entity| match roll {
+                    0 => {
+                        entity.position.x += step;
+                        entity.position.z -= step / 2.0;
+                        entity.delta = Vec3::new(step / 10.0, 0.0, -step / 20.0);
+                    }
+                    1 => {
+                        entity.y_rot += (step * 30.0) as f32;
+                        entity.on_ground = !entity.on_ground;
+                    }
+                    2 => {
+                        entity.with_mob(|_, mob| {
+                            mob.health = (mob.health - 1.0).max(1.0);
+                            mob.y_head_rot += (step * 15.0) as f32;
+                            mob.x_rot = (step * 5.0) as f32;
+                        });
+                    }
+                    3 => {
+                        entity.with_mob(|_, mob| {
+                            mob.custom_name = match mob.custom_name {
+                                Some(_) => None,
+                                None => Some(mc_bamboo_nbt::Tag::String(format!("m{uid}"))),
+                            };
+                            mob.custom_name_visible = mob.custom_name.is_some();
+                        });
+                    }
+                    4 => {
+                        entity.with_mob(|_, mob| {
+                            for attribute in &mut mob.attributes.entries {
+                                if !mc_bamboo_data::is_client_syncable_attribute(attribute.id) {
+                                    continue;
+                                }
+                                attribute.instantiated = true;
+                                if attribute.remove_modifier("minecraft:test") {
+                                    continue;
+                                }
+                                attribute.modifiers.push(Modifier {
+                                    id: "minecraft:test".to_owned(),
+                                    amount: step,
+                                    operation: Operation::AddMultipliedTotal,
+                                    permanent: false,
+                                });
+                            }
+                        });
+                    }
+                    5 => {
+                        entity.with_mob(|_, mob| {
+                            if let Some(attribute) = mob.attributes.entries.first_mut() {
+                                attribute.instantiated = true;
+                                attribute.touch_sync();
+                            }
+                        });
+                    }
+                    6 if other != uid => {
+                        // 骑上：载具的名单和乘客的 `vehicle` 一起改（两边各改各的那一半）。
+                        // Mount: the vehicle's list and the rider's `vehicle` change together.
+                        entity.with_mob(|_, mob| {
+                            if !mob.passengers.contains(&other) {
+                                mob.passengers.push(other);
+                            }
+                        });
+                    }
+                    7 => {
+                        entity.with_mob(|_, mob| mob.passengers.clear());
+                        entity.vehicle = None;
+                    }
+                    _ => entity.position.y += step,
+                });
+                if roll == 6 && other != uid {
+                    pair.edit(other, |rider| rider.vehicle = Some(uid));
+                }
+            }
+            for _ in 0..rng.below(2) {
+                if !live.is_empty() {
+                    let index = rng.below(live.len() as u64) as usize;
+                    let uid = live.swap_remove(index);
+                    pair.remove(uid);
+                }
+            }
+            let id = PlayerId(1 + rng.below(5) as i32);
+            let x = f64::from((rng.below(160) as i32) - 80);
+            let z = f64::from((rng.below(160) as i32) - 80);
+            pair.move_player(id, x, z);
+            if tick % 7 == 0 {
+                pair.set_client_view(id, (2 + rng.below(7)) as i8);
+            }
+            pair.settle_chunks();
+            let (bytes, _) = pair.step();
+            sent += bytes.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+        }
+    }
+    assert!(sent > 10_000, "场景要真的发出同步包（共 {sent} 字节）");
+}
+
 /// 改坏确认之一：空间索引漏掉「已经追踪着、但走出了查询半径」的玩家时，
 /// 停止追踪包会丢。把候选里的 `seen_by` 并集去掉，这个测试必须失败。
 ///
@@ -761,11 +857,12 @@ fn public_snapshots_match_the_full_table_in_uid_order() {
             .spawn_row(entity(index as u32 * 3 + 1, x, z));
     }
     let region = server.region();
-    let old: Vec<Snapshot> = region
+    let rows: Vec<EntityPublic> = region
         .entities
         .iter()
-        .map(|entity| Snapshot::of(&entity.split().public))
+        .map(|entity| entity.split().public)
         .collect();
+    let old: Vec<Snapshot<'_>> = rows.iter().map(Snapshot::of).collect();
     let new: Vec<Snapshot> = region.entities.iter_public().map(Snapshot::of).collect();
     assert_eq!(new.len(), 80);
     assert_eq!(new.len(), old.len());
@@ -822,7 +919,7 @@ fn stress_reports_sync_cost_against_group_count() {
                 sync(&mut pair.new);
                 pair.new.links.flush();
             } else {
-                sync_full_scan(&mut pair.old);
+                sync_reference(&mut pair.old);
                 pair.old.links.flush();
             }
             pair.clear_sinks();
@@ -1138,7 +1235,7 @@ fn passenger_list_changes_send_exactly_one_set_passengers() {
     tracked.seen_by.insert(PlayerId(1));
     // 从「空名单」到「玩家 + 生物」：发一次，内容含两份乘客。
     tracked.last_passengers.clear();
-    send_changes(&snapshot, &mut tracked, &mut links);
+    send_changes(&snapshot, &mut tracked, &mut links, &mut Vec::new());
     links.flush();
     let bytes = sink.0.lock().unwrap().clone();
     assert_eq!(
@@ -1148,7 +1245,7 @@ fn passenger_list_changes_send_exactly_one_set_passengers() {
     );
     // 名单没变时不再发。
     sink.0.lock().unwrap().clear();
-    send_changes(&snapshot, &mut tracked, &mut links);
+    send_changes(&snapshot, &mut tracked, &mut links, &mut Vec::new());
     links.flush();
     assert!(
         sink.0

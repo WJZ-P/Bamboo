@@ -24,14 +24,21 @@ pub(crate) const PACKET_ERROR: &str = "disconnect.packetError";
 /// 真的放不下时只丢掉这个包，不影响任何人的连接。
 pub(crate) fn encode_frames<P: ClientboundPacket>(packet: &P) -> Vec<u8> {
     let mut frames = Vec::new();
-    if let Err(error) = append_frame(&mut frames, packet) {
+    append_frames(&mut frames, packet);
+    frames
+}
+
+/// 同 [`encode_frames`]，但接在已有的字节后面，不另外分配。
+///
+/// Like [`encode_frames`], appending to existing bytes without a fresh allocation.
+pub(crate) fn append_frames<P: ClientboundPacket>(out: &mut Vec<u8>, packet: &P) {
+    if let Err(error) = append_frame(out, packet) {
         warn!(
             %error,
             packet = std::any::type_name::<P>(),
             "dropping a packet that cannot be encoded"
         );
     }
-    frames
 }
 
 /// 不经链路表、直接经一个出口踢人：发带原因的 `disconnect` 包，再关闭连接。主控把一个
