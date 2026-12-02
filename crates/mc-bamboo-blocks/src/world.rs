@@ -6044,6 +6044,7 @@ mod tests {
                 | Effect::Firework { .. }
                 | Effect::RunMinecartCommand(_)
                 | Effect::NetherPortalTransit { .. }
+                | Effect::EndPortalTransit { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::BoatBubbleEvent { .. } => None,

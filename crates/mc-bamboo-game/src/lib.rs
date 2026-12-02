@@ -65,6 +65,7 @@ mod director_host;
 mod director_thread;
 mod drops;
 mod durability;
+mod end_portal;
 mod ender_pearl;
 mod entity_sync;
 #[doc(hidden)]
@@ -105,6 +106,10 @@ mod stats;
 mod vehicle_display_name;
 #[cfg(feature = "oracle-samples")]
 pub use command_block::{CommandBlockFields, CommandBlockSample, replay_command_blocks};
+#[cfg(feature = "oracle-samples")]
+pub use end_portal::{
+    EndCreditsSample, EndCreditsScene, replay_end_credits, replay_end_return_landing,
+};
 #[cfg(feature = "oracle-samples")]
 pub use minecart_command::{CommandMinecartSample, replay_command_minecart};
 #[cfg(feature = "oracle-samples")]

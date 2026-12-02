@@ -66,11 +66,30 @@ pub fn transition_time(
     }
 }
 
+/// 计时的是哪一种门（官方 `PortalProcessor.portal`，`isSamePortal` 按它比较）。
+///
+/// Which portal the timer runs for (vanilla `PortalProcessor.portal`,
+/// compared by `isSamePortal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PortalKind {
+    /// `NetherPortalBlock`。
+    #[default]
+    Nether,
+    /// `EndPortalBlock`：`getPortalTransitionTime` 用接口缺省的 0。
+    ///
+    /// `EndPortalBlock`: `getPortalTransitionTime` is the interface default 0.
+    End,
+}
+
 /// `PortalProcessor`：这一次站进门里的计时。
 ///
 /// `PortalProcessor`: the timer of one stay in a portal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortalProcess {
+    /// `portal`：哪一种门。
+    ///
+    /// `portal`: which kind of portal.
+    pub kind: PortalKind,
     /// `entryPosition`：实体碰到的那格传送门方块。
     ///
     /// `entryPosition`: the portal block the entity touched.
@@ -91,10 +110,7 @@ pub struct PortalProcess {
 pub struct PortalState {
     /// `portalCooldown`。
     pub cooldown: i32,
-    /// `portalProcess`；只有下界传送门这一种，所以不记是哪种门。
-    ///
-    /// `portalProcess`; only the nether portal uses it, so the portal kind is
-    /// not stored.
+    /// `portalProcess`。
     pub process: Option<PortalProcess>,
 }
 
@@ -125,6 +141,13 @@ impl PortalState {
         cooldown <= 0 && process.is_none()
     }
 
+    /// 正在计时（或者刚触发、还没清掉）的是哪一种门。
+    ///
+    /// The kind of portal being timed (or just fired and not yet cleared).
+    pub fn kind(&self) -> Option<PortalKind> {
+        self.process.map(|process| process.kind)
+    }
+
     /// `isOnPortalCooldown`。
     pub fn on_cooldown(&self) -> bool {
         self.cooldown > 0
@@ -139,13 +162,31 @@ impl PortalState {
     /// otherwise the timer starts, or the entry block moves on the first touch
     /// of this tick.
     pub fn set_inside(&mut self, entry: BlockPos, delay: DelayKind) {
+        self.set_inside_portal(PortalKind::Nether, entry, delay);
+    }
+
+    /// 同 [`Self::set_inside`]，门的种类由 `kind` 给出：正在计时的是另一种门时
+    /// （`isSamePortal` 为假）重新开始计时。
+    ///
+    /// Like [`Self::set_inside`] for the portal `kind`: a running timer of
+    /// another kind (`isSamePortal` false) starts over.
+    pub fn set_inside_portal(&mut self, kind: PortalKind, entry: BlockPos, delay: DelayKind) {
         if self.on_cooldown() {
             self.cooldown = delay.dimension_changing_delay();
             return;
         }
         match &mut self.process {
+            Some(process) if process.kind != kind => {
+                *process = PortalProcess {
+                    kind,
+                    entry,
+                    time: 0,
+                    inside_this_tick: true,
+                };
+            }
             None => {
                 self.process = Some(PortalProcess {
+                    kind,
                     entry,
                     time: 0,
                     inside_this_tick: true,

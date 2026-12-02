@@ -763,6 +763,21 @@ fn can_use_portal(me: &Entity, mob: &Mob) -> bool {
 /// A mob's `NetherPortalBlock.entityInside`: `setAsInsidePortal` when
 /// `canUsePortal(false)`.
 pub(crate) fn enter_nether_portal(me: &mut Entity, mob: &mut Mob, pos: BlockPos) {
+    enter_portal(me, mob, crate::portal_travel::PortalKind::Nether, pos);
+}
+
+/// 生物的 `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`（片尾那一支只给
+/// 玩家）：`canUsePortal(false)` 时 `setAsInsidePortal`。
+///
+/// A mob's `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`
+/// (the credits branch is players only): `setAsInsidePortal` when
+/// `canUsePortal(false)`.
+pub(crate) fn enter_portal(
+    me: &mut Entity,
+    mob: &mut Mob,
+    kind: crate::portal_travel::PortalKind,
+    pos: BlockPos,
+) {
     if !can_use_portal(me, mob) {
         return;
     }
@@ -770,7 +785,7 @@ pub(crate) fn enter_nether_portal(me: &mut Entity, mob: &mut Mob, pos: BlockPos)
     crate::portal_travel::PortalState::run(
         &mut mob.portal_cooldown,
         &mut me.portal_process,
-        |state| state.set_inside(pos, delay),
+        |state| state.set_inside_portal(kind, pos, delay),
     );
 }
 
@@ -790,10 +805,8 @@ fn handle_portal(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         |state| state.tick(can_use, 0, delay),
     );
     if let Some(entry) = entry {
-        ctx.emit(
-            crate::entity::ctx::Command::NetherPortalTransit { entry },
-            me,
-        );
+        let kind = me.portal_process.map(|process| process.kind);
+        ctx.emit(crate::entity::ctx::Command::portal_transit(kind, entry), me);
     }
 }
 
