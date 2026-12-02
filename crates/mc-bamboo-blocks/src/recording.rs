@@ -1954,6 +1954,12 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn any_player_close_enough_for_spawning(&self, pos: BlockPos) -> bool {
+        let value = self.level.any_player_close_enough_for_spawning(pos);
+        self.fact(Some(pos), 45, value);
+        value
+    }
+
     /// 玩家名单算「碰了实体」：压力板、绊线的计划刻要数站在上面的玩家，不能缓存。
     ///
     /// The player list counts as touching entities: plate and tripwire ticks count the
