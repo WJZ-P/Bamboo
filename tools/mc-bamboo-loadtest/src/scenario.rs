@@ -97,8 +97,12 @@ const GENLOAD_MOBS: [&str; 5] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScenarioKind {
     /// 假玩家在主世界、下界和末地持续探路。
+    ///
+    /// Bots explore the overworld, nether, and end concurrently.
     Dims3,
     /// 主世界有假玩家时，测一名假玩家首次进入未生成的下界。
+    ///
+    /// Time the first portal crossing into a fresh nether while other bots are in the overworld.
     DimsPortal,
     /// N 台机器分散，机器之间隔 4 个区块以上。
     Spread4,
@@ -717,7 +721,7 @@ fn heavy_items(count: usize) -> Vec<(Vec3, ItemStack)> {
 }
 
 /// 假玩家名字末尾的编号（`Bot0007` → 7）。
-pub(crate) fn bot_index(name: &str) -> Option<usize> {
+fn bot_index(name: &str) -> Option<usize> {
     let digits = name.trim_start_matches(|c: char| !c.is_ascii_digit());
     digits.parse().ok()
 }

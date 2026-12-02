@@ -54,8 +54,12 @@ pub struct BotConfig {
     /// 服务端视距，用来复现 `T(vd)`。
     pub view_distance: i32,
     /// 是否量这名玩家从入口到下界区块到达的时间。
+    ///
+    /// Time this bot's trip from portal entry to arrival of the destination chunk.
     pub portal_probe: bool,
     /// 等初始位置包再开始移动，适用于真实地形的异步落地。
+    ///
+    /// Wait for initial position before moving while spawn placement is asynchronous.
     pub wait_for_spawn: bool,
 }
 

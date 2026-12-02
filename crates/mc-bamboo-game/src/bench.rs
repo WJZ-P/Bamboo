@@ -79,6 +79,9 @@ pub(crate) fn time_inline(samples: &mut Option<PerDim<Duration>>, dim: DimId, ru
     }
 }
 
+/// 记录完成的岛刻和主控收到它时的刻号。
+///
+/// Record a completed island tick and the master tick that received it.
 pub(crate) fn island_sample(tick: i32, id: u32, busy: Duration) {
     tracing::debug!(target: "bamboo_bench",
         tick, island = id, dim = crate::island::dim_of(id).path(),
@@ -86,6 +89,9 @@ pub(crate) fn island_sample(tick: i32, id: u32, busy: Duration) {
     );
 }
 
+/// 记录主刻耗时及主控实际工作时间。
+///
+/// Record the main tick duration and the time spent working on the master.
 pub(crate) fn tick_sample(tick: i32, elapsed: Duration, master: Duration) {
     tracing::debug!(target: "bamboo_bench",
         tick, elapsed_ns = elapsed.as_nanos() as u64, master_ns = master.as_nanos() as u64,

@@ -24,6 +24,7 @@ def events(path):
 
 def distribution(label, samples):
     if not samples:
+        print(f"{label} n=0")
         return
     ns = sorted(samples)
     def percentile(fraction):

@@ -4,9 +4,11 @@
 //! bamboo-loadtest --addr 127.0.0.1:25565 --bots 50 --pattern walk --layout spread \
 //!                 --duration 60 --ramp 5 [--speed 4.3] [--json <文件>]
 //!     在 5 秒里陆续连上 50 名假玩家，跑 60 秒，结束时打印客户端一侧的统计
+//! bamboo-loadtest --scenario dims-3 [--dim-bots 12,6,2] [--duration 90]
+//!     跟运行同场景和人数分配的 serve 一起用，假玩家按三段人数分到三个维度
 //! bamboo-loadtest serve --addr 127.0.0.1:25565 [--max-players 500] [--view-distance 8]
 //!                       [--world-dir <目录>] [--chunk-worker-threads <N>]
-//!                       [--scenario <名字>] [--director-mode tick|thread]
+//!                       [--scenario <名字>] [--dim-bots 12,6,2] [--director-mode tick|thread]
 //!                       [--server-defaults]
 //!     用放开人数上限的 Bamboo 服务端起服，供基线脚本使用。缺省是嵌入用法的
 //!     `ServerConfig::default()`（生物和实体按官方逐位一致的精确配置）；加

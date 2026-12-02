@@ -9,18 +9,28 @@ use mc_bamboo_core::{Axis, BlockPos, DimId, PerDim, Vec3};
 use mc_bamboo_data::blocks;
 use mc_bamboo_game::{BenchHooks, BenchWorld};
 
-use crate::scenario::{ScenarioKind, bot_index};
+use crate::scenario::ScenarioKind;
 
-// 门在普通游走玩家的出生点邻域外，只有探针会在计时前后碰到它。
-// Keep the portal outside the other bots' spawn neighbourhood.
+/// 过门测量的入口坐标，在普通游走玩家的出生点邻域外。
+///
+/// Portal probe entry, outside the other bots' spawn neighbourhood.
 pub(crate) const PORTAL_ENTRY: (f64, f64, f64) = (34.5, -60.0, 2.5);
+/// 三维度场景的缺省人数。
+///
+/// Default player counts for the three-dimension scenario.
 pub(crate) const DEFAULT_BOTS: DimensionBots = DimensionBots(PerDim([12, 6, 2]));
 const PORTAL_WARMUP_TICKS: i32 = 400;
 
+/// 按主世界、下界、末地顺序排列的假玩家人数。
+///
+/// Bot counts in overworld, nether, end order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DimensionBots(PerDim<usize>);
 
 impl DimensionBots {
+    /// 解析三段人数，限制总数以便编号仍占四位。
+    ///
+    /// Parse three counts, keeping bot indices within four digits.
     pub(crate) fn parse(value: &str) -> Result<Self, String> {
         let invalid = || "--dim-bots needs three counts (overworld,nether,end) totaling 1–10000";
         let counts = value
@@ -36,8 +46,11 @@ impl DimensionBots {
         }
     }
 
+    /// 全部维度的假玩家总数。
+    ///
+    /// Total bot count across dimensions.
     pub(crate) fn total(self) -> usize {
-        self.0.0.into_iter().sum()
+        self.0.iter().map(|(_, count)| count).sum()
     }
 
     fn dimension(self, index: usize) -> Option<DimId> {
@@ -58,6 +71,9 @@ struct Plan {
 
 static PLAN: Mutex<Option<Plan>> = Mutex::new(None);
 
+/// 为指定的多维度场景创建服务端钩子。
+///
+/// Build the server hooks for a dimension scenario.
 pub(crate) fn configure(kind: ScenarioKind, counts: DimensionBots) -> BenchHooks {
     *PLAN.lock().expect("dimension plan lock") = Some(Plan {
         kind,
@@ -79,6 +95,10 @@ fn tick(world: &mut BenchWorld<'_>) {
         ScenarioKind::DimsPortal => prepare_portal(world, plan),
         _ => {}
     }
+}
+
+fn bot_index(name: &str) -> Option<usize> {
+    name.get(name.len().checked_sub(4)?..)?.parse().ok()
 }
 
 fn place_bots(world: &mut BenchWorld<'_>, plan: &mut Plan) {
@@ -178,6 +198,13 @@ mod tests {
                 None
             ]
         );
+    }
+
+    #[test]
+    fn a_name_prefix_can_contain_digits() {
+        assert_eq!(bot_index("Test10007"), Some(7));
+        assert_eq!(bot_index("Foo"), None);
+        assert_eq!(bot_index("名001"), None);
     }
 
     #[test]
