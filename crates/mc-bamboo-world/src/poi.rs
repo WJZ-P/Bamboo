@@ -126,6 +126,22 @@ pub fn is_village_type(kind: PoiType) -> bool {
         .is_some_and(|poi| poi.village)
 }
 
+/// POI 类型是不是下界传送门（`minecraft:nether_portal`）。
+///
+/// Whether a POI type is `minecraft:nether_portal`.
+fn is_nether_portal(kind: PoiType) -> bool {
+    POI_TYPES
+        .get(usize::from(kind))
+        .is_some_and(|poi| poi.name == "nether_portal")
+}
+
+/// 一段 POI 里是否含有下界传送门记录。
+fn section_has_portal(section: &PoiSection) -> bool {
+    section
+        .records()
+        .any(|record| is_nether_portal(record.kind))
+}
+
 /// 类型的存档名（`minecraft:xxx`）。
 pub fn type_name(kind: PoiType) -> Option<&'static str> {
     POI_TYPES.get(usize::from(kind)).map(|poi| poi.name)
@@ -469,6 +485,12 @@ pub struct PoiStore {
     village_count_disabled: bool,
     /// 世界高度，决定一列有哪些段。缺省是主世界。
     height: LevelHeight,
+    /// 下界传送门 POI 发生增删、换轴或装卸时的单调计数，供主控传送门链接缓存判失效。
+    ///
+    /// Monotonic counter bumped when `nether_portal` POIs are added, removed,
+    /// change state, or move in/out of this store; used to invalidate the
+    /// master's portal link cache.
+    portal_revision: u64,
 }
 
 impl PoiStore {
@@ -492,6 +514,13 @@ impl PoiStore {
         self.height
     }
 
+    /// 下界传送门 POI 的版本号。
+    ///
+    /// Revision of `nether_portal` POIs in this store.
+    pub fn portal_revision(&self) -> u64 {
+        self.portal_revision
+    }
+
     /// 一列的全部段号（含端点）。
     fn section_range(&self) -> std::ops::RangeInclusive<i32> {
         self.height.min_section_y()..=self.height.max_section_y()
@@ -505,13 +534,21 @@ impl PoiStore {
     /// 标记一个区块已经处理过盘上的数据；`None` 表示盘上没有 / 读坏了。
     /// 先把这个位置原有的段全部清掉，再按 `column` 装新的（岛合并 / 放入盒子用）。
     pub fn install_chunk(&mut self, pos: ChunkPos, column: Option<Vec<(i32, PoiSection)>>) {
+        let mut portal_changed = false;
         for y in self.section_range() {
-            self.sections.remove(&(pos.x, y, pos.z));
+            if let Some(Some(old)) = self.sections.remove(&(pos.x, y, pos.z))
+                && section_has_portal(&old)
+            {
+                portal_changed = true;
+            }
         }
         self.loaded_chunks.insert(pos);
         match column {
             Some(sections) => {
                 for (y, section) in sections {
+                    if section_has_portal(&section) {
+                        portal_changed = true;
+                    }
                     self.sections.insert((pos.x, y, pos.z), Some(section));
                 }
             }
@@ -520,6 +557,9 @@ impl PoiStore {
                     self.sections.insert((pos.x, y, pos.z), None);
                 }
             }
+        }
+        if portal_changed {
+            self.portal_revision = self.portal_revision.wrapping_add(1);
         }
         self.resync_village_all();
     }
@@ -532,8 +572,12 @@ impl PoiStore {
     /// 卸载：把这一列上所有已加载段取出来（存盘用），并从表里丢掉。
     pub fn take_column(&mut self, pos: ChunkPos) -> PoiColumn {
         let mut out = PoiColumn::default();
+        let mut portal_changed = false;
         for y in self.section_range() {
             if let Some(Some(section)) = self.sections.remove(&(pos.x, y, pos.z)) {
+                if section_has_portal(&section) {
+                    portal_changed = true;
+                }
                 out.sections.insert(y, section);
             } else {
                 self.sections.remove(&(pos.x, y, pos.z));
@@ -541,6 +585,9 @@ impl PoiStore {
         }
         self.loaded_chunks.remove(&pos);
         self.dirty.remove(&pos);
+        if portal_changed {
+            self.portal_revision = self.portal_revision.wrapping_add(1);
+        }
         self.resync_village_all();
         out
     }
@@ -548,9 +595,13 @@ impl PoiStore {
     /// 岛拆分 / 合岛：按区块整批搬段、脏标记和已装载登记。
     pub fn split_off(&mut self, chunks: &BTreeSet<ChunkPos>) -> Self {
         let mut out = Self::with_height(self.height);
+        let mut portal_moved = false;
         for &pos in chunks {
             for y in self.section_range() {
                 if let Some(section) = self.sections.remove(&(pos.x, y, pos.z)) {
+                    if section.as_ref().is_some_and(section_has_portal) {
+                        portal_moved = true;
+                    }
                     out.sections.insert((pos.x, y, pos.z), section);
                 }
             }
@@ -561,6 +612,10 @@ impl PoiStore {
                 out.loaded_chunks.insert(pos);
             }
         }
+        if portal_moved {
+            self.portal_revision = self.portal_revision.wrapping_add(1);
+            out.portal_revision = 1;
+        }
         self.resync_village_all();
         out.resync_village_all();
         out
@@ -569,9 +624,18 @@ impl PoiStore {
     /// [`Self::split_off`] 的逆操作。
     pub fn absorb(&mut self, other: Self) {
         debug_assert_eq!(self.height, other.height, "不同维度的 POI 表不能合并");
+        let portal_moved = other.portal_revision > 0
+            || other
+                .sections
+                .values()
+                .any(|section| section.as_ref().is_some_and(section_has_portal));
         self.sections.extend(other.sections);
         self.dirty.extend(other.dirty);
         self.loaded_chunks.extend(other.loaded_chunks);
+        self.portal_revision = self.portal_revision.wrapping_add(other.portal_revision);
+        if portal_moved {
+            self.portal_revision = self.portal_revision.wrapping_add(1);
+        }
         self.resync_village_all();
     }
 
@@ -674,6 +738,9 @@ impl PoiStore {
         let added = section.add(pos, kind);
         if added {
             self.set_dirty(section_pos);
+            if is_nether_portal(kind) {
+                self.portal_revision = self.portal_revision.wrapping_add(1);
+            }
         }
         self.sync_village_section(section_key(section_pos));
         added
@@ -685,9 +752,15 @@ impl PoiStore {
         let Some(Some(section)) = self.sections.get_mut(&section_key(section_pos)) else {
             return false;
         };
+        let was_portal = section
+            .get(pos)
+            .is_some_and(|record| is_nether_portal(record.kind));
         let removed = section.remove(pos);
         if removed {
             self.set_dirty(section_pos);
+            if was_portal {
+                self.portal_revision = self.portal_revision.wrapping_add(1);
+            }
         }
         self.sync_village_section(section_key(section_pos));
         removed
@@ -699,6 +772,12 @@ impl PoiStore {
         let before = poi_for_state(old);
         let after = poi_for_state(new);
         if before == after {
+            // 同为传送门但状态变了（如 `/setblock` 换了水平轴），也要让链接缓存失效。
+            // Same portal POI type with a different state (e.g. axis flipped
+            // via `/setblock`): invalidate the portal link cache as well.
+            if old != new && before.is_some_and(is_nether_portal) {
+                self.portal_revision = self.portal_revision.wrapping_add(1);
+            }
             return PoiDelta::None;
         }
         self.remove(pos);
@@ -989,6 +1068,7 @@ impl PoiStore {
         if rebuilt {
             self.set_dirty(pos);
             self.sync_village_section(key);
+            self.portal_revision = self.portal_revision.wrapping_add(1);
         }
         rebuilt
     }

@@ -82,7 +82,11 @@ impl World {
         }
         let dim = dim_of(into);
         let away = self.islands.away_ids();
-        let absent = self.islands.away_players();
+        let has_credits = !self.master.dim_transits.credits.is_empty();
+        let mut absent = self.islands.away_players();
+        if has_credits {
+            absent.extend(self.master.dim_transits.credits.player_ids());
+        }
         let parked = self.islands.parked_ids();
         // 每个维度一个代表岛：发起人的维度是 `into`，别的维度取编号最小的停放着的岛。
         // One island per dimension: `into` for the sender's dimension, the lowest parked
@@ -150,6 +154,9 @@ impl World {
                 self.move_stray_entities(rep);
             }
         }
+        if has_credits {
+            self.master.dim_transits.credits.apply_fan_out(&items);
+        }
         if !away.is_empty() {
             self.post_fan_out(&away, items);
         }
@@ -204,7 +211,7 @@ impl World {
         borrow: Borrow,
         work: impl FnOnce(&mut GlobalPort<'_>, &mut CommandWorld<'_>),
     ) {
-        if !self.islands.several() {
+        if !self.islands.several() && self.master.dim_transits.credits.is_empty() {
             let (mut port, region) = self.island_port(island);
             work(&mut port, &mut CommandWorld::single(region));
             return;

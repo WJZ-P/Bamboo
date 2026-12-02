@@ -774,7 +774,10 @@ impl Entity {
         }
         self.common_tick();
         // `Entity.baseTick` / 载具自己的 `tick` 里的 `handlePortal`。
+        // 触发传送时官方在 `baseTick` 当场拷贝实体到目标维度，不再以原维度的本刻移动改写新实体。
         // `handlePortal` from `Entity.baseTick` or the vehicles' own `tick`.
+        // On transit vanilla copies the entity inside `baseTick`, so stop here
+        // instead of advancing source-dimension physics first.
         if let Some(delay) = self
             .kind
             .portal_delay(crate::portal_travel::PortalKind::EndGateway)

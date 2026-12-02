@@ -11,8 +11,8 @@
 //! - 片尾（[`TransitTarget::Credits`]）：把玩家从岛上拆成只装他一个人的小岛，放进片尾表；
 //!   主控替他收包，只认 `PERFORM_RESPAWN`，收到以后照 `PlayerList.respawn(…, true,
 //!   CHANGED_DIMENSION)` 找落点、并进那个岛、发重生那一串，再记 `CHANGED_DIMENSION(末地 → 主世界)`。
-//!   片尾中下线、自动保存、关服时按「人在世界出生点」存。片尾期间全服广播到不了他，回来时
-//!   补齐 Tab 名单的增减。
+//!   片尾中下线、自动保存、关服时按「人在世界出生点」存。片尾中的玩家仍在 `PlayerList`
+//!   里，照官方照常收全服广播（聊天、Tab 名单变化、天气、时间、延迟等）。
 //!
 //! End portal destinations and the credits table (dimension design 8.1,
 //! 8.2), handled by the master at the tick tail with the islands involved
@@ -29,8 +29,9 @@
 //! `PERFORM_RESPAWN`, which respawns them as `PlayerList.respawn(…, true,
 //! CHANGED_DIMENSION)` does and records `CHANGED_DIMENSION(end → overworld)`.
 //! Leaving, autosaves and shutdown save them as standing at the world spawn.
-//! Server-wide broadcasts miss them meanwhile, so the tab list is caught up
-//! on their return.
+//! They stay on the server's player list and keep receiving server-wide
+//! broadcasts (chat, tab list updates, weather, time, latency, etc.), matching
+//! vanilla `PlayerList`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,7 +43,10 @@ use mc_bamboo_blocks::{
     respawn::RespawnSpot,
 };
 use mc_bamboo_core::{ChunkPos, DimId, Vec3};
-use mc_bamboo_protocol::packet::play::{ClientCommandKind, GameEvent, PlayRequest};
+use mc_bamboo_protocol::{
+    packet::play::{ClientCommandKind, GameEvent, PlayRequest},
+    text::Component,
+};
 use mc_bamboo_world::{
     chunk::HeightmapKind,
     director::{HOME_REGION, RegionId, TicketOp},
@@ -55,10 +59,12 @@ use super::{
     transits::{Departure, Landing},
 };
 use crate::{
+    global::Global,
     global_port::GlobalEffect,
     inbound::PlayerId,
     island::{Borrow, Island, dim_of},
     island_partition::SectionPos,
+    links::FanOut,
     region::Region,
     world_state::RespawnData,
 };
@@ -85,8 +91,6 @@ struct InCredits {
     carrier: Box<Island>,
     /// 客户端发了 `PERFORM_RESPAWN`。
     respawn: bool,
-    /// 进片尾时 Tab 名单上的人。
-    roster: Vec<(PlayerId, uuid::Uuid)>,
     /// 等世界出生点的落点等了多少刻（重生点找不到时）。
     waited: u64,
 }
@@ -115,6 +119,96 @@ impl EndCredits {
             if let Some(player) = entry.carrier.region.players.get(id) {
                 player.inbox.drain_into(out);
             }
+        }
+    }
+
+    /// 没有玩家在看片尾。
+    ///
+    /// Whether no player is watching the credits.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.players.is_empty()
+    }
+
+    /// 片尾中玩家的编号集合（主控收集 `FanOut` 时标为不在当前岛上）。
+    ///
+    /// Player ids currently in the credits (marked absent when the master
+    /// collects `FanOut` deliveries).
+    pub(crate) fn player_ids(&self) -> BTreeSet<PlayerId> {
+        self.players.keys().copied().collect()
+    }
+
+    /// 给所有片尾中的玩家广播主控帧（天气、时间、延迟、标签重载等）。
+    ///
+    /// Broadcast a master frame to every player in the credits (weather, time,
+    /// latency, tag reload, etc.).
+    pub(crate) fn broadcast(&mut self, frames: &[u8]) {
+        if self.players.is_empty() || frames.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        if crate::dimension_change::broken(
+            crate::dimension_change::TransitBreak::CreditsDropBroadcasts,
+        ) {
+            return;
+        }
+        for entry in self.players.values_mut() {
+            entry.carrier.region.links.broadcast(frames);
+        }
+    }
+
+    /// 把主控收集到的 `FanOut` 投递给每个片尾中的玩家（聊天、系统消息、Tab 名单更新、
+    /// OP 反馈、计分板等）。
+    ///
+    /// Deliver master `FanOut` items to every player in the credits (chat,
+    /// system messages, tab list updates, op feedback, scoreboard, etc.).
+    pub(crate) fn apply_fan_out(&mut self, items: &[FanOut]) {
+        if self.players.is_empty() || items.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        if crate::dimension_change::broken(
+            crate::dimension_change::TransitBreak::CreditsDropBroadcasts,
+        ) {
+            return;
+        }
+        for entry in self.players.values_mut() {
+            let region = &mut entry.carrier.region;
+            for item in items {
+                match item {
+                    FanOut::Run(task) => task(region),
+                    other => region.links.apply_fan_out(other),
+                }
+            }
+        }
+    }
+
+    /// 把最新的全局快照同步到片尾载体，使 `FanOut::Run` 读到最新的规则和计分板。
+    ///
+    /// Publish the latest global snapshot to credits carriers so `FanOut::Run`
+    /// sees current game rules and scoreboard teams.
+    pub(crate) fn publish_global(&mut self, global: &Global) {
+        for entry in self.players.values_mut() {
+            global.publish(&mut entry.carrier.region);
+        }
+    }
+
+    /// 刻尾刷出片尾中玩家的出站缓冲，返回交出去的未压缩字节数。
+    ///
+    /// Flush outbound buffers of players in the credits at the tick tail,
+    /// returning uncompressed bytes sent.
+    pub(crate) fn flush(&mut self) -> u64 {
+        self.players
+            .values_mut()
+            .map(|entry| entry.carrier.region.links.flush())
+            .sum()
+    }
+
+    /// 关服时踢掉所有片尾中的玩家。
+    ///
+    /// Disconnect every player in the credits on server shutdown.
+    pub(crate) fn kick_all(&mut self, reason: &Component) {
+        for entry in self.players.values_mut() {
+            entry.carrier.region.links.kick_all(reason);
         }
     }
 
@@ -579,13 +673,11 @@ impl World {
         );
         self.master.transit.remove(&id);
         self.publish_player_demand();
-        let roster = self.master.global.roster_profiles();
         self.master.dim_transits.credits.players.insert(
             id,
             InCredits {
                 carrier,
                 respawn: false,
-                roster,
                 waited: 0,
             },
         );
@@ -704,9 +796,6 @@ impl World {
             None,
             position,
         );
-        if let Some(frames) = self.master.global.tab_list_since(&entry.roster) {
-            island.links.send_frames(id, &frames);
-        }
     }
 
     /// 把片尾表里的小岛改成岛 `target` 的维度、并进去（[`Self::carry_player`] 的后一半）。

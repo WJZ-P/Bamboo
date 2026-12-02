@@ -621,3 +621,182 @@ fn leaving_the_end_lands_at_the_world_spawn() {
     );
     assert!(!game_events(&client.take_frames()).contains(&GameEvent::WIN_GAME));
 }
+
+/// 片尾中的玩家照官方 `PlayerList` 照常接收全服广播：
+/// - 玩家聊天（`PLAYER_CHAT`）与 `/say`（`DISGUISED_CHAT`）；
+/// - 新玩家进服与离开的 Tab 名单增减（`PLAYER_INFO_UPDATE` / `PLAYER_INFO_REMOVE`）和
+///   进出服系统消息（`SYSTEM_CHAT`）；
+/// - 其他玩家切换游戏模式的 Tab 名单更新；
+/// - 回来后不再补发重复的 Tab 名单包；
+/// - 末地岛卸载后退回单岛（`!islands.several()`）时，片尾中的玩家仍照常收广播；
+/// - `ChatVisibility::Hidden` 跳过聊天和系统消息，但仍收 Tab 名单更新。
+///
+/// 改坏确认：`CreditsDropBroadcasts` 下片尾中的玩家收不到任何广播。
+///
+/// Players in the credits keep receiving server-wide broadcasts as in vanilla
+/// `PlayerList`: player chat, `/say`, tab list add/remove and join/leave
+/// messages, game-mode tab updates, with no duplicate tab packets on return,
+/// even after the end island unloads back to a single island. Hidden chat
+/// skips chat/system messages while still receiving tab updates. Break-it:
+/// `CreditsDropBroadcasts` drops all broadcasts to credits players.
+#[test]
+fn players_in_credits_receive_server_wide_broadcasts() {
+    use mc_bamboo_protocol::packet::play::{ChatVisibility, ClientInformation, LastSeenUpdate};
+
+    fn run(
+        which: Option<TransitBreak>,
+        hide_chat: bool,
+        single_island: bool,
+    ) -> (usize, usize, usize, usize, usize, usize) {
+        with_break(which, || {
+            let (mut server, alice) = precise_world();
+            let bob = server.join_and_settle("Bob");
+            player_mut(&mut server, bob.id).permission_level = 4;
+            if hide_chat {
+                let info = ClientInformation {
+                    chat_visibility: ChatVisibility::Hidden,
+                    ..ClientInformation::default()
+                };
+                server.request(&alice, PlayRequest::ClientInformation(info));
+                server.tick();
+            }
+            if single_island {
+                // 直接从唯一的主世界岛进片尾，覆盖 `!islands.several()` 的单岛快路径。
+                // Enter credits directly from the sole overworld island to exercise
+                // the `!islands.several()` single-island path.
+                let from = server
+                    .world
+                    .islands
+                    .island_of_player(alice.id)
+                    .expect("Alice 在岛上");
+                server.world.enter_credits(from, alice.id);
+                assert!(!server.world.islands.several(), "单岛分支下应只有一个岛");
+            } else {
+                go_to_the_end(&mut server, &alice);
+                walk_into_end_portal(&mut server, &alice);
+                for _ in 0..8 {
+                    server.tick();
+                    if dim_of_player(&server, alice.id).is_none() {
+                        break;
+                    }
+                }
+            }
+            assert!(
+                server.world.master.dim_transits.credits.contains(alice.id),
+                "Alice 在片尾表里"
+            );
+            alice.take_frames();
+            bob.take_frames();
+
+            // 1. Bob 发聊天消息（`PLAYER_CHAT`）。
+            server.request(
+                &bob,
+                PlayRequest::Chat {
+                    message: "hello credits".to_owned(),
+                    signature: None,
+                    time_millis: 1,
+                    salt: 0,
+                    last_seen: LastSeenUpdate {
+                        offset: 0,
+                        acknowledged: [0; 3],
+                        checksum: 0,
+                    },
+                },
+            );
+            // 2. Bob 跑 `/say`（未签名的 `DISGUISED_CHAT`）。
+            server.request(
+                &bob,
+                PlayRequest::unsigned_command("say hi from overworld".to_owned()),
+            );
+            server.tick();
+            let frames = alice.take_frames();
+            let player_chats = frames_with_id(&frames, clientbound::PLAYER_CHAT).len();
+            let disguised_chats = frames_with_id(&frames, clientbound::DISGUISED_CHAT).len();
+
+            // 3. Charlie 进服：Tab 名单新增 + 进服系统消息。
+            let charlie = server.join("Charlie");
+            server.tick();
+            let frames = alice.take_frames();
+            let tab_adds = frames_with_id(&frames, clientbound::PLAYER_INFO_UPDATE).len();
+            let join_msgs = frames_with_id(&frames, clientbound::SYSTEM_CHAT).len();
+
+            // 4. Bob 切换游戏模式：Tab 名单模式更新。
+            server.request(
+                &bob,
+                PlayRequest::unsigned_command("gamemode adventure".to_owned()),
+            );
+            server.tick();
+            let frames = alice.take_frames();
+            let mode_updates = frames_with_id(&frames, clientbound::PLAYER_INFO_UPDATE).len();
+
+            // 5. Charlie 离开：离开系统消息 + Tab 名单移除。
+            server.leave(&charlie);
+            server.tick();
+            let frames = alice.take_frames();
+            let tab_removes = frames_with_id(&frames, clientbound::PLAYER_INFO_REMOVE).len();
+            let leave_msgs = frames_with_id(&frames, clientbound::SYSTEM_CHAT).len();
+
+            // 6. Alice 结束片尾回到主世界：不应再补发重复的 Tab 名单增减包。
+            server.request(
+                &alice,
+                PlayRequest::ClientCommand {
+                    action: ClientCommandKind::PerformRespawn,
+                },
+            );
+            server.tick();
+            assert_eq!(dim_of_player(&server, alice.id), Some(DimId::Overworld));
+            let return_frames = alice.take_frames();
+            assert!(
+                frames_with_id(&return_frames, clientbound::PLAYER_INFO_UPDATE).is_empty(),
+                "片尾回来后不应重发 Tab 新增包"
+            );
+            assert!(
+                frames_with_id(&return_frames, clientbound::PLAYER_INFO_REMOVE).is_empty(),
+                "片尾回来后不应重发 Tab 移除包"
+            );
+
+            (
+                player_chats,
+                disguised_chats,
+                tab_adds + mode_updates,
+                tab_removes,
+                join_msgs,
+                leave_msgs,
+            )
+        })
+    }
+
+    // 正常（多岛）
+    let (chats, disguised, tab_updates, tab_removes, joins, leaves) = run(None, false, false);
+    assert_eq!(chats, 1, "片尾中应收到玩家聊天");
+    assert_eq!(disguised, 1, "片尾中应收到 /say");
+    assert!(tab_updates >= 2, "片尾中应收到进服与改模式的 Tab 更新");
+    assert_eq!(tab_removes, 1, "片尾中应收到离开的 Tab 移除");
+    assert_eq!(joins, 1, "片尾中应收到进服消息");
+    assert_eq!(leaves, 1, "片尾中应收到离开消息");
+
+    // 退回单岛快路径后同样有效
+    let (chats, disguised, tab_updates, tab_removes, joins, leaves) = run(None, false, true);
+    assert_eq!(chats, 1, "单岛路径下片尾中应收到玩家聊天");
+    assert_eq!(disguised, 1, "单岛路径下片尾中应收到 /say");
+    assert!(tab_updates >= 2, "单岛路径下片尾中应收到 Tab 更新");
+    assert_eq!(tab_removes, 1, "单岛路径下片尾中应收到 Tab 移除");
+    assert_eq!(joins, 1, "单岛路径下片尾中应收到进服消息");
+    assert_eq!(leaves, 1, "单岛路径下片尾中应收到离开消息");
+
+    // 聊天隐藏时跳过聊天与系统消息，但仍收 Tab 名单变化
+    let (chats, disguised, tab_updates, tab_removes, joins, leaves) = run(None, true, false);
+    assert_eq!(chats, 0, "HIDDEN 不收玩家聊天");
+    assert_eq!(disguised, 0, "HIDDEN 不收 /say");
+    assert!(tab_updates >= 2, "HIDDEN 仍收 Tab 更新");
+    assert_eq!(tab_removes, 1, "HIDDEN 仍收 Tab 移除");
+    assert_eq!(joins, 0, "HIDDEN 不收进服消息");
+    assert_eq!(leaves, 0, "HIDDEN 不收离开消息");
+
+    // 改坏确认：关掉片尾广播投递后全收不到
+    assert_eq!(
+        run(Some(TransitBreak::CreditsDropBroadcasts), false, false),
+        (0, 0, 0, 0, 0, 0),
+        "片尾丢广播没有被抓到"
+    );
+}

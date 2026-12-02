@@ -605,6 +605,36 @@ fn broadcast_chat(
             },
         );
     }
+    // 不在主控手里的岛或片尾表中的接收者：按同样的聊天可见性条件投递。
+    // Receivers on away islands or in the credits table: deliver under the
+    // same chat-visibility filter.
+    region.links.fan_out(|| {
+        let message = message.clone();
+        let name = name.clone();
+        let target = target.cloned();
+        std::sync::Arc::new(move |region: &mut Region| {
+            let links = &region.links;
+            let ids: Vec<PlayerId> = region
+                .players
+                .iter()
+                .filter(|(id, player)| {
+                    player.client.chat_visibility == ChatVisibility::Full && links.is_open(**id)
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for id in ids {
+                region.links.send(
+                    id,
+                    &DisguisedChat {
+                        message: &message,
+                        chat_type,
+                        name: &name,
+                        target_name: target.as_ref(),
+                    },
+                );
+            }
+        })
+    });
 }
 
 struct DirectChat<'a> {
