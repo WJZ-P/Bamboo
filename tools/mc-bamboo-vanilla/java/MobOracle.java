@@ -492,6 +492,9 @@ public final class MobOracle {
             if (only == null || "villager_trade".startsWith(only) || only.startsWith("villager_trade")) {
                 cases += playVillagerTrade(official, out, only);
             }
+            if (only == null || "villager_life".startsWith(only) || only.startsWith("villager_life")) {
+                cases += playVillagerLife(official, out, only);
+            }
             for (String name : List.of("bat_open", "bat_wake", "bat_hurt", "bat_low")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playBat(official, out, name);
@@ -2959,6 +2962,14 @@ public final class MobOracle {
                 return ids(visible.nearbyEntities());
             }
             if (value instanceof List<?> list) return ids(list);
+            if (value instanceof java.util.Set<?> set) {
+                // `DOORS_TO_CLOSE` 是 `HashSet<GlobalPos>`，按文本排序后输出。
+                // `DOORS_TO_CLOSE` is a `HashSet<GlobalPos>`; print it sorted by text.
+                List<String> parts = new ArrayList<>();
+                for (Object entry : set) parts.add(ids(List.of(entry)));
+                java.util.Collections.sort(parts);
+                return String.join(";", parts);
+            }
             if (value instanceof net.minecraft.world.entity.ai.memory.WalkTarget walk) {
                 return trackerPos(walk.getTarget()) + "/" + walk.getCloseEnoughDist()
                         + "/" + Float.floatToRawIntBits(walk.getSpeedModifier());
@@ -21967,6 +21978,357 @@ public final class MobOracle {
                     + ",\"sensorDelay\":" + sensorDelay
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"raid\":" + (raidConfig == null ? "null" : java.util.Arrays.toString(raidConfig))
+                    + ",\"frames\":" + frames + "}\n");
+            out.flush();
+        } finally {
+            world.closeRealPoi();
+        }
+    }
+
+    /**
+     * 村民生活的逐刻对拍：繁殖、恐慌召唤铁傀儡、两只村民传八卦（顺带分食物）、开关门、
+     * 铁傀儡因声望打玩家。官方在假 `ServerLevel` 里跑真 `Villager` / `IronGolem`，每刻记下
+     * 每只场景实体（含新生的幼崽、铁傀儡、扔出的物品）的大脑、位移、随机源、年龄、存粮、
+     * 八卦（`GossipContainer.CODEC` 的顺序），以及床的票数、门的状态和世界随机源。
+     *
+     * Villager-life tick comparisons: breeding, panic golem summoning, two villagers
+     * gossiping (and sharing food), doors, and an iron golem turning on a player over
+     * reputation. Real `Villager` / `IronGolem`s run in a fake `ServerLevel`; each tick
+     * records every scene entity (including newborns, golems and thrown items): brain,
+     * motion, random, age, food, gossip (in `GossipContainer.CODEC` order), plus the bed
+     * tickets, door states and the level random.
+     */
+    private static int playVillagerLife(Official official, Writer out, String only) throws Exception {
+        String[] scenes = {
+                "villager_life_breed",
+                "villager_life_golem",
+                "villager_life_gossip",
+                "villager_life_door",
+                "villager_life_defend"
+        };
+        int count = 0;
+        for (String name : scenes) {
+            if (only != null && !name.startsWith(only) && !only.startsWith(name)) {
+                continue;
+            }
+            playVillagerLifeOne(official, out, name);
+            count++;
+        }
+        return count;
+    }
+
+    /** `GossipContainer.CODEC` 编出来的顺序：`t0,t1,t2,t3/type/value;...`。 */
+    private static String gossipText(net.minecraft.world.entity.ai.gossip.GossipContainer gossips) {
+        if (gossips == null) return "null";
+        var encoded = net.minecraft.world.entity.ai.gossip.GossipContainer.CODEC
+                .encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, gossips).getOrThrow();
+        StringBuilder out = new StringBuilder();
+        for (net.minecraft.nbt.Tag entry : (net.minecraft.nbt.ListTag) encoded) {
+            var compound = (net.minecraft.nbt.CompoundTag) entry;
+            int[] target = compound.getIntArray("Target").orElseThrow();
+            if (out.length() > 0) out.append(';');
+            out.append(target[0]).append(',').append(target[1]).append(',')
+                    .append(target[2]).append(',').append(target[3])
+                    .append('/').append(compound.getString("Type").orElseThrow())
+                    .append('/').append(compound.getInt("Value").orElseThrow());
+        }
+        return out.toString();
+    }
+
+    private static Villager lifeVillager(FakeLevel world, int id, double x, double z, long seed)
+            throws Exception {
+        Villager v = (Villager) EntityTypes.VILLAGER.create(world, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+        v.setId(id);
+        v.setUUID(new UUID(0L, 1L + (id - FIRST_ID)));
+        v.snapTo(x, 64.0, z, 0.0F, 0.0F);
+        v.setYHeadRot(0.0F);
+        v.setYBodyRot(0.0F);
+        put(net.minecraft.world.entity.ai.Brain.class, v.getBrain(), "lastScheduleUpdate", -9999L);
+        v.getBrain().updateActivityFromSchedule(world.environmentAttributes(), world.getGameTime(), v.position());
+        setRandom(v, seed);
+        BrainOracle.reseedShuffles(v, randomSeed(v));
+        BrainOracle.fixSensorDelays(v, 1L);
+        world.tracked.add(v);
+        return v;
+    }
+
+    private static void playVillagerLifeOne(Official official, Writer out, String name) throws Exception {
+        FakeLevel world = FakeLevel.create(official);
+        try {
+            java.util.Map<ResourceKey<Level>, ServerLevel> levels = java.util.Map.of(Level.OVERWORLD, world);
+            official.server.levels = levels;
+            put(MinecraftServer.class, official.server, "levels", levels);
+            world.blockEntities = new Long2ObjectOpenHashMap<>();
+
+            BlockState stone = Blocks.STONE.defaultBlockState();
+            for (int x = -15; x <= 15; x++) {
+                for (int z = -15; z <= 15; z++) {
+                    world.blocks.put(BlockPos.asLong(x, 63, z), stone);
+                }
+            }
+
+            boolean breed = name.equals("villager_life_breed");
+            boolean golem = name.equals("villager_life_golem");
+            boolean gossip = name.equals("villager_life_gossip");
+            boolean door = name.equals("villager_life_door");
+            boolean defend = name.equals("villager_life_defend");
+            long clockStart = 2000L;
+            // 召唤场景从 980 开始：第 20 刻（1000）正好落在恐慌中的 `gameTime % 100 == 0`。
+            // The golem scene starts at 980 so tick 20 (1000) hits `gameTime % 100 == 0` mid-panic.
+            long baseTime = gossip ? 10000L : golem ? 980L : 1000L;
+            int totalTicks = breed ? 340 : golem ? 125 : gossip ? 70 : door ? 90 : 40;
+            List<BlockPos> watchPois = new ArrayList<>();
+            List<BlockPos> watchBlocks = new ArrayList<>();
+
+            if (breed) {
+                // 三张床：双亲各占一张后还剩一张给孩子。
+                // Three beds: one left for the child after each parent claims one.
+                for (int bx : new int[] {0, 3, -3}) {
+                    BlockPos bed = new BlockPos(bx, 64, 5);
+                    world.placeBed(bed, Direction.NORTH);
+                    watchPois.add(bed);
+                }
+            }
+            if (door) {
+                // 一格宽的走廊，中间一扇关着的橡木门。
+                // A one-wide corridor with a closed oak door in the middle.
+                for (int z = 1; z <= 4; z++) {
+                    for (int y = 64; y <= 65; y++) {
+                        world.blocks.put(BlockPos.asLong(-1, y, z), stone);
+                        world.blocks.put(BlockPos.asLong(1, y, z), stone);
+                    }
+                }
+                BlockState lower = Blocks.OAK_DOOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.DoorBlock.FACING, Direction.NORTH)
+                        .setValue(net.minecraft.world.level.block.DoorBlock.HALF,
+                                net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER);
+                BlockState upper = lower.setValue(net.minecraft.world.level.block.DoorBlock.HALF,
+                        net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER);
+                world.blocks.put(BlockPos.asLong(0, 64, 3), lower);
+                world.blocks.put(BlockPos.asLong(0, 65, 3), upper);
+                // 开关门要靠邻居形状更新把上半扇一起带动（官方 `setBlock` 的 flags 10 不含 16）。
+                // Opening relies on neighbour shape updates to carry the upper half along.
+                world.shapeUpdates = true;
+                watchBlocks.add(new BlockPos(0, 64, 3));
+                watchBlocks.add(new BlockPos(0, 65, 3));
+            }
+
+            world.enableRealPoi();
+            world.getPoiManager().tick(() -> true);
+
+            world.gameTime = baseTime;
+            world.realSky = true;
+            world.injectedCanSeeSky = true;
+            // 僵尸不晒伤（Bamboo 一侧的场景缺省也不晒）。
+            // Zombies do not burn (the Bamboo scene default does not either).
+            world.injectedMonstersBurn = false;
+            world.clock = clockStart;
+            EnvironmentAttributeSystem.Builder builder = EnvironmentAttributeSystem.builder().addStaticLayers(world);
+            net.minecraft.world.clock.ClockManager clocks = clock -> new net.minecraft.world.clock.ClockInstance() {
+                public long totalTicks() { return world.clock; }
+                public float partialTick() { return 0.0F; }
+                public float rate() { return 1.0F; }
+                public boolean isPaused() { return false; }
+            };
+            for (Holder<net.minecraft.world.timeline.Timeline> timeline : world.dimensionType().timelines()) {
+                builder.addTimelineLayer(timeline, clocks);
+            }
+            official.attributes = builder.build();
+            put(ServerLevel.class, world, "environmentAttributes", official.attributes);
+            world.updateSkyBrightness();
+            world.getRandom().setSeed(1L);
+
+            List<Entity> sceneEntities = new ArrayList<>();
+            int playerId = FIRST_ID + 1024;
+            if (breed) {
+                Villager a = lifeVillager(world, FIRST_ID, 0.5, 0.5, 71L);
+                Villager b = lifeVillager(world, FIRST_ID + 1, 2.5, 0.5, 73L);
+                a.getInventory().addItem(new ItemStack(Items.BREAD, 3));
+                b.getInventory().addItem(new ItemStack(Items.BREAD, 3));
+                a.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.BREED_TARGET, b);
+                sceneEntities.add(a);
+                sceneEntities.add(b);
+            } else if (golem) {
+                long slept = baseTime - 100L;
+                double[][] spots = {{0.5, 0.5}, {2.5, 0.5}, {0.5, 2.5}};
+                long[] seeds = {71L, 73L, 79L};
+                for (int i = 0; i < 3; i++) {
+                    Villager v = lifeVillager(world, FIRST_ID + i, spots[i][0], spots[i][1], seeds[i]);
+                    v.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.LAST_SLEPT, slept);
+                    sceneEntities.add(v);
+                }
+                // 尸壳不晒伤，NoAI 也不跑目标，只给村民当敌对。
+                // A husk does not burn and, with NoAI, only serves as the villagers' hostile.
+                var zombie = new net.minecraft.world.entity.monster.zombie.Husk(EntityTypes.HUSK, world);
+                zombie.setId(FIRST_ID + 3);
+                zombie.setUUID(new UUID(0L, 4L));
+                zombie.setNoAi(true);
+                zombie.snapTo(6.5, 64.0, 0.5, 0.0F, 0.0F);
+                zombie.setYHeadRot(0.0F);
+                zombie.setYBodyRot(0.0F);
+                setRandom(zombie, 101L);
+                world.tracked.add(zombie);
+                sceneEntities.add(zombie);
+            } else if (gossip) {
+                Villager a = lifeVillager(world, FIRST_ID, 0.5, 0.5, 71L);
+                Villager b = lifeVillager(world, FIRST_ID + 1, 1.5, 0.5, 73L);
+                // 单一类型的目标（同一目标多类型在官方是身份哈希顺序），含同桶冲突的 UUID。
+                // Single-type targets (multi-type order is identity-hash based in vanilla),
+                // including UUIDs that share a bucket.
+                var ga = a.getGossips();
+                ga.add(new UUID(0L, 1001L), net.minecraft.world.entity.ai.gossip.GossipType.MAJOR_NEGATIVE, 60);
+                ga.add(new UUID(0L, 1017L), net.minecraft.world.entity.ai.gossip.GossipType.TRADING, 25);
+                ga.add(new UUID(5L, 6L), net.minecraft.world.entity.ai.gossip.GossipType.MINOR_POSITIVE, 20);
+                ga.add(new UUID(0L, 3L), net.minecraft.world.entity.ai.gossip.GossipType.MAJOR_POSITIVE, 20);
+                b.getGossips().add(new UUID(0L, 1033L),
+                        net.minecraft.world.entity.ai.gossip.GossipType.MINOR_NEGATIVE, 100);
+                a.getInventory().addItem(new ItemStack(Items.BREAD, 30));
+                a.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.INTERACTION_TARGET, b);
+                b.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.INTERACTION_TARGET, a);
+                sceneEntities.add(a);
+                sceneEntities.add(b);
+            } else if (door) {
+                Villager v = lifeVillager(world, FIRST_ID, 0.5, 0.5, 71L);
+                v.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.WALK_TARGET,
+                        new net.minecraft.world.entity.ai.memory.WalkTarget(new BlockPos(0, 64, 6), 0.5F, 0));
+                // 第一刻就要寻路：`GroundPathNavigation.canUpdatePath` 要求站在地上。
+                // The first tick already paths, and `canUpdatePath` needs the mob on the ground.
+                v.setOnGround(true);
+                sceneEntities.add(v);
+            } else if (defend) {
+                var ironGolem = new net.minecraft.world.entity.animal.golem.IronGolem(EntityTypes.IRON_GOLEM, world);
+                ironGolem.setId(FIRST_ID);
+                ironGolem.setUUID(new UUID(0L, 1L));
+                ironGolem.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+                ironGolem.setYHeadRot(0.0F);
+                ironGolem.setYBodyRot(0.0F);
+                setRandom(ironGolem, 9200L);
+                world.tracked.add(ironGolem);
+                sceneEntities.add(ironGolem);
+                Villager v = lifeVillager(world, FIRST_ID + 1, 3.5, 0.5, 71L);
+                v.getGossips().add(new UUID(1L, 2L),
+                        net.minecraft.world.entity.ai.gossip.GossipType.MAJOR_NEGATIVE, 100);
+                sceneEntities.add(v);
+                ServerPlayer player = new ServerPlayer(official.server, world,
+                        new GameProfile(new UUID(1L, 2L), "LifeOracle"), ClientInformation.createDefault());
+                player.setId(playerId);
+                player.setPos(-9.5, 64.0, 0.5);
+                player.setYRot(0.0F);
+                player.setYHeadRot(0.0F);
+                player.setYBodyRot(0.0F);
+                world.playersList().add(player);
+                world.tracked.add(player);
+            }
+
+            int nextId = FIRST_ID + sceneEntities.size();
+            long bornSeed = 9000L;
+            StringBuilder frames = new StringBuilder("[");
+            for (int tick = 0; tick <= totalTicks; tick++) {
+                if (tick > 0) {
+                    world.gameTime = baseTime + tick;
+                    world.clock = clockStart + tick;
+                    official.attributes.invalidateTickCache();
+                    world.updateSkyBrightness();
+                    world.spawned.clear();
+
+                    List<Entity> snapshot = new ArrayList<>(world.tracked);
+                    for (Entity e : snapshot) {
+                        if (e.isRemoved()) continue;
+                        if (e instanceof ServerPlayer) continue;
+                        if (e instanceof Villager v) {
+                            var prevBrain = v.getBrain();
+                            v.commonTick();
+                            v.tick();
+                            if (v.getBrain() != prevBrain) BrainOracle.reseedShuffles(v, randomSeed(v));
+                        } else {
+                            e.commonTick();
+                            e.tick();
+                        }
+                    }
+                    // 这一刻新生的实体：给定确定的 ID / UUID / 随机源，下一刻起和场景实体一起跑。
+                    // Entities born this tick get a fixed id / UUID / random and tick from the next tick.
+                    for (Entity born : new ArrayList<>(world.spawned)) {
+                        if (sceneEntities.contains(born)) continue;
+                        born.setId(nextId);
+                        born.setUUID(new UUID(0L, 1L + (nextId - FIRST_ID)));
+                        nextId++;
+                        if (born instanceof Villager child) {
+                            setRandom(child, bornSeed++);
+                            BrainOracle.fixSensorDelays(child, 1L);
+                            BrainOracle.reseedShuffles(child, randomSeed(child));
+                        } else if (born instanceof net.minecraft.world.entity.animal.golem.IronGolem g) {
+                            setRandom(g, bornSeed++);
+                        }
+                        sceneEntities.add(born);
+                        if (!world.tracked.contains(born)) world.tracked.add(born);
+                    }
+                    world.tracked.removeIf(Entity::isRemoved);
+                    world.getPoiManager().tick(() -> true);
+                }
+
+                if (tick > 0) frames.append(',');
+                frames.append("{\"levelSeed\":").append(randomSeed(world.getRandom())).append(",\"entities\":[");
+                for (int i = 0; i < sceneEntities.size(); i++) {
+                    Entity e = sceneEntities.get(i);
+                    if (i > 0) frames.append(',');
+                    frames.append("{\"id\":").append(e.getId())
+                            .append(",\"removed\":").append(e.isRemoved())
+                            .append(",\"motion\":").append(projectileMotion(e));
+                    if (e instanceof Mob mob) {
+                        frames.append(",\"seed\":").append(randomSeed(mob))
+                                .append(",\"brain\":").append(jsonString(BrainOracle.dump(mob)))
+                                .append(",\"health\":").append(Float.floatToRawIntBits(mob.getHealth()))
+                                .append(",\"target\":").append(mob.getTarget() == null ? -1 : mob.getTarget().getId());
+                    }
+                    if (e instanceof Villager v) {
+                        String kind = v.getVillagerData().type().unwrapKey().orElseThrow().identifier().toString();
+                        frames.append(",\"age\":").append(v.getAge())
+                                .append(",\"food\":").append(((Integer) get(Villager.class, v, "foodLevel")).intValue())
+                                .append(",\"bread\":").append(v.getInventory().countItem(Items.BREAD))
+                                .append(",\"kind\":").append(jsonString(kind))
+                                .append(",\"gossips\":").append(jsonString(gossipText(v.getGossips())));
+                    }
+                    if (e instanceof net.minecraft.world.entity.animal.golem.IronGolem g) {
+                        var range = g.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE);
+                        var targetSelector = (net.minecraft.world.entity.ai.goal.GoalSelector) readField(Mob.class, g,
+                                "targetSelector");
+                        frames.append(",\"followRange\":").append(Double.doubleToRawLongBits(range.getValue()))
+                                .append(",\"leftHanded\":").append(g.isLeftHanded())
+                                .append(",\"goals\":").append(jsonString(runningGoals(g.getGoalSelector())
+                                        + "|" + runningGoals(targetSelector)));
+                    }
+                    if (e instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                        // 村民扔出的物品速度是定值；死亡掉落的速度来自物品自己的随机源
+                        // （`RandomSource.create()`，官方每次运行也不同），只比出生帧位置。
+                        // Villager throws have a fixed velocity; death drops roll theirs from the
+                        // item's own unseeded random, so only the birth position is comparable.
+                        boolean thrown = readField(net.minecraft.world.entity.item.ItemEntity.class, item,
+                                "thrower") != null;
+                        frames.append(",\"item\":").append(BuiltInRegistries.ITEM.getId(item.getItem().getItem()))
+                                .append(",\"count\":").append(item.getItem().getCount())
+                                .append(",\"thrown\":").append(thrown);
+                    }
+                    frames.append('}');
+                }
+                frames.append("],\"poiTickets\":[");
+                for (int i = 0; i < watchPois.size(); i++) {
+                    if (i > 0) frames.append(',');
+                    frames.append(world.poiFreeTickets(watchPois.get(i)));
+                }
+                frames.append("],\"blocks\":[");
+                for (int i = 0; i < watchBlocks.size(); i++) {
+                    if (i > 0) frames.append(',');
+                    frames.append(Block.getId(world.getBlockState(watchBlocks.get(i))));
+                }
+                frames.append("]}");
+            }
+            frames.append(']');
+
+            out.write("{\"type\":\"villagerLife\",\"name\":" + jsonString(name)
+                    + ",\"clockStart\":" + clockStart
+                    + ",\"baseTime\":" + baseTime
+                    + ",\"firstId\":" + FIRST_ID
+                    + ",\"playerId\":" + playerId
                     + ",\"frames\":" + frames + "}\n");
             out.flush();
         } finally {

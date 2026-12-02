@@ -2388,6 +2388,17 @@ pub enum Command {
         pos: BlockPos,
         open: bool,
     },
+    /// `BehaviorUtils.throwItem(entity, stack, pos)`：扔出的掉落物带 `setDefaultPickUpDelay`
+    /// （10 刻内谁都捡不起来）。`position` / `delta` 由扔东西的一方算好。
+    ///
+    /// `BehaviorUtils.throwItem(entity, stack, pos)`: the thrown item gets
+    /// `setDefaultPickUpDelay` (nobody can pick it up for 10 ticks). The thrower computes
+    /// `position` / `delta`.
+    ThrowItem {
+        stack: ItemStack,
+        position: Vec3,
+        delta: Vec3,
+    },
     /// `GiveGiftToHero.throwGift`：落地时按礼物战利品表抽，逐件 `BehaviorUtils.throwItem`
     /// 朝英雄扔出去。
     ///
@@ -3447,6 +3458,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::SpawnSummonedGolem(golem) => {
             super::mob::villager::apply_summoned_golem(world, *golem);
+        }
+        Command::ThrowItem {
+            stack,
+            position,
+            delta,
+        } => {
+            world.spawn_entity(super::mob::villager::thrown_item(position, stack, delta));
         }
         Command::VillagerGift {
             request,

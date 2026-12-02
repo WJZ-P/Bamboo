@@ -2393,6 +2393,13 @@ impl MobType {
             //
             // `EntityType.VILLAGER` / `WANDERING_TRADER` are `MobCategory.MISC`.
             Self::Villager | Self::WanderingTrader => MobCategory::Misc,
+            // `EntityTypes.IRON_GOLEM` / `SNOW_GOLEM` / `COPPER_GOLEM` 也是 `MobCategory.MISC`：
+            // 村民的 `SetEntityLookTarget(CREATURE)` 不看它们，也不占动物的生成名额。
+            //
+            // `EntityTypes.IRON_GOLEM` / `SNOW_GOLEM` / `COPPER_GOLEM` are `MobCategory.MISC`
+            // too: villagers' `SetEntityLookTarget(CREATURE)` ignores them and they do not
+            // count toward the creature cap.
+            Self::IronGolem | Self::SnowGolem | Self::CopperGolem => MobCategory::Misc,
             // `EntityTypes.ZOMBIE_HORSE` 是 `MobCategory.MONSTER`，虽然僵尸马不是 `Enemy`。
             //
             // `EntityTypes.ZOMBIE_HORSE` is `MobCategory.MONSTER` though it is no `Enemy`.

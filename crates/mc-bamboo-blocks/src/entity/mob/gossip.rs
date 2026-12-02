@@ -286,9 +286,10 @@ impl Gossips {
                 continue;
             }
             count += 1;
-            let value = entry
-                .value
-                .wrapping_sub(entry.kind.facts().decay_per_transfer);
+            // `--break-self-test villager_life_gossip_decay` 改坏：转移衰减少 1。
+            let decay = entry.kind.facts().decay_per_transfer
+                - i32::from(super::villager_ai::life_tamper() == 2);
+            let value = entry.value.wrapping_sub(decay);
             if value < 2 {
                 continue;
             }

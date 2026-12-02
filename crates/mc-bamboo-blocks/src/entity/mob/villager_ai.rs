@@ -94,6 +94,41 @@ const fn raid_tamper() -> u8 {
     0
 }
 
+#[cfg(feature = "oracle-samples")]
+thread_local! {
+    /// 村民生活场景的 `--break-self-test` 改坏确认：0 不破坏；1 睡觉窗口改成 50 刻；
+    /// 2 转移八卦少减 1；3 不关门；4 幼崽不给床；5 铁傀儡的声望门槛改成 -1000。
+    static LIFE_TAMPER: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// 由 `mob-oracle` 按 `--break-self-test` 设置村民生活场景的改坏开关；只在
+/// `oracle-samples` feature 下编译进库里。
+///
+/// Set by `mob-oracle` from `--break-self-test` for the villager-life scenes; compiled
+/// only under the `oracle-samples` feature.
+#[cfg(feature = "oracle-samples")]
+pub fn set_life_tamper(name: &str) {
+    let tamper = match name {
+        "villager_life_golem_window" => 1,
+        "villager_life_gossip_decay" => 2,
+        "villager_life_door_keep" => 3,
+        "villager_life_no_bed" => 4,
+        "villager_life_defend" => 5,
+        _ => 0,
+    };
+    LIFE_TAMPER.with(|cell| cell.set(tamper));
+}
+
+#[cfg(feature = "oracle-samples")]
+pub(crate) fn life_tamper() -> u8 {
+    LIFE_TAMPER.with(|cell| cell.get())
+}
+
+#[cfg(not(feature = "oracle-samples"))]
+pub(crate) const fn life_tamper() -> u8 {
+    0
+}
+
 /// 官方 `FireworkExplosion.Shape.BURST` 的 ID（`SMALL_BALL=0..BURST=4`）。
 const FIREWORK_SHAPE_BURST: i32 = 4;
 
@@ -3483,7 +3518,7 @@ fn throw_item(cx: &mut Cx, stack: ItemStack, target: Vec3) {
         .normalize()
         .multiply(speed, speed, speed);
     cx.ctx.emit(
-        Command::AllayThrow {
+        Command::ThrowItem {
             stack,
             position: origin,
             delta,
@@ -3530,9 +3565,15 @@ fn gossip_with(partner: EntityUid, time: i64, cx: &mut Cx) {
 
 /// `Villager.wantsToSpawnGolem(time)`：24000 刻内睡过觉、最近没看到铁傀儡。
 fn wants_to_spawn_golem(cx: &Cx, time: i64) -> bool {
+    // `--break-self-test villager_life_golem_window` 改坏：窗口缩成 50 刻。
+    let window = if life_tamper() == 1 {
+        50
+    } else {
+        villager::GOLEM_SLEEP_WINDOW
+    };
     cx.memories
         .long(LastSlept)
-        .is_some_and(|slept| time - slept < villager::GOLEM_SLEEP_WINDOW)
+        .is_some_and(|slept| time - slept < window)
         && !cx.memories.has(GolemDetectedRecently)
 }
 
@@ -3764,10 +3805,15 @@ fn trigger_interact_with_door(state: &mut DoorState, cx: &mut Cx) -> bool {
         }
     }
     state.last_checked_node = Some(next);
-    let mut doors: Option<Vec<GlobalPos>> = match cx.memories.get(DoorsToClose) {
-        Some(MemoryValue::GlobalPosList(list)) => Some(list.clone()),
+    // 官方的集合是记忆里那个 `HashSet` 本身：已有就原地增删（删空了记忆仍在），
+    // 没有时才 `set` 一个新的。这里先取出来，改完再原地放回。
+    // Vanilla mutates the remembered `HashSet` in place (an emptied set stays
+    // remembered) and only `set`s a fresh one when there is none.
+    let mut doors: Option<Vec<GlobalPos>> = match cx.memories.get_mut(DoorsToClose) {
+        Some(MemoryValue::GlobalPosList(list)) => Some(std::mem::take(list)),
         _ => None,
     };
+    let remembered = doors.is_some();
     let dimension = cx.dimension_key();
     for pos in [prev, next] {
         let block = cx.ctx.blocks().block_state(pos);
@@ -3788,8 +3834,12 @@ fn trigger_interact_with_door(state: &mut DoorState, cx: &mut Cx) -> bool {
     }
     if let Some(mut list) = doors {
         close_doors_passed_through(cx, prev, next, &mut list);
-        cx.memories
-            .set(DoorsToClose, MemoryValue::GlobalPosList(list));
+        match cx.memories.get_mut(DoorsToClose) {
+            Some(MemoryValue::GlobalPosList(slot)) if remembered => *slot = list,
+            _ => cx
+                .memories
+                .set(DoorsToClose, MemoryValue::GlobalPosList(list)),
+        }
     }
     true
 }
@@ -3832,8 +3882,11 @@ fn close_doors_passed_through(
             doors.remove(index);
             continue;
         }
-        cx.ctx
-            .emit(Command::SetDoorOpen { pos, open: false }, cx.me);
+        // `--break-self-test villager_life_door_keep` 改坏：记着的门不关。
+        if life_tamper() != 3 {
+            cx.ctx
+                .emit(Command::SetDoorOpen { pos, open: false }, cx.me);
+        }
         doors.remove(index);
     }
 }

@@ -536,6 +536,10 @@ pub(crate) fn apply_birth(world: &mut World, birth: Birth) {
     child.with_mob(|_, mob| {
         super::villager_ai::register_brain_goals(mob, &*world, game_time);
         mob.events.push(super::MobEvent::EntityEvent { event: 12 });
+        // `--break-self-test villager_life_no_bed` 改坏：不 `giveBedToChild`。
+        if super::villager_ai::life_tamper() == 4 {
+            return;
+        }
         if let Some(brain) = mob.brain.as_mut() {
             brain.memories.set(
                 MemoryType::Home,
@@ -609,8 +613,24 @@ pub(crate) fn apply_gift(
             .subtract(position)
             .normalize()
             .multiply(speed, speed, speed);
-        world.spawn_entity(Entity::ground_item_with_delta(origin, stack, delta));
+        world.spawn_entity(thrown_item(origin, stack, delta));
     }
+}
+
+/// `BehaviorUtils.throwItem` 造出来的掉落物：给定位置和速度，`setDefaultPickUpDelay`。
+///
+/// The item `BehaviorUtils.throwItem` creates: the given position and velocity plus
+/// `setDefaultPickUpDelay`.
+pub(crate) fn thrown_item(
+    position: mc_bamboo_core::Vec3,
+    stack: ItemStack,
+    delta: mc_bamboo_core::Vec3,
+) -> Entity {
+    let mut entity = Entity::ground_item_with_delta(position, stack, delta);
+    if let EntityKind::Item(item) = &mut entity.kind {
+        item.set_default_pickup_delay();
+    }
+    entity
 }
 
 /// `Villager.tick` 在 `super.tick()` 之后的两步：`unhappyCounter` 大于 0 就减一，

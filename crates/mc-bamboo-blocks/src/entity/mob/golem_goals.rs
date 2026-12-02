@@ -188,11 +188,17 @@ pub(super) fn defend_village_can_use(
             super::goals::targeting_test_pub(me, mob, ctx.blocks(), player, range)
         });
     }
+    // `--break-self-test villager_life_defend` 改坏：门槛改成 -1000。
+    let threshold = if super::villager_ai::life_tamper() == 5 {
+        -1000
+    } else {
+        -100
+    };
     for (_, _, _, gossips) in &villagers {
         for player in &players {
             if player
                 .uuid
-                .is_some_and(|uuid| gossips.reputation(&uuid) <= -100)
+                .is_some_and(|uuid| gossips.reputation(&uuid) <= threshold)
             {
                 *potential_target = Some(player.uid);
             }
