@@ -314,6 +314,20 @@ fn local_entity_pool(threads: usize) -> LocalPool {
     })
 }
 
+/// 借用当前线程常驻的实体工作池运行纯只读并行任务（如批量区块编码）。
+/// 与实体算阶段共用同一份线程本地池，不额外起线程。
+///
+/// Borrow this thread's resident entity worker pool for pure read-only parallel
+/// work (such as batch chunk encoding), sharing the same thread-local pool with
+/// the entity compute phase without spawning extra threads.
+pub(crate) fn with_local_entity_pool<R>(
+    threads: usize,
+    f: impl FnOnce(&mc_bamboo_blocks::entity::parallel::WorkerPool) -> R,
+) -> R {
+    let pool = local_entity_pool(threads);
+    f(&pool)
+}
+
 /// 收掉这条线程自己的实体工作池，等它的线程退出。岛的 tick 线程在结束之前调它。
 ///
 /// Tear down this thread's own entity worker pool and wait for its threads.

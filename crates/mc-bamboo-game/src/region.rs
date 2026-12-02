@@ -240,6 +240,11 @@ pub(crate) struct Region {
     /// Which cell each player is in, for broadcasts. Kept in step with `players`; see
     /// [`Region::insert_player`].
     pub(crate) player_grid: PlayerGrid,
+    /// 「区块 → 观察者列表」增量索引：方块广播、光照广播、玩家配对和编码缓存清理共用。
+    ///
+    /// Incremental `ChunkPos -> observers` index shared by block/light broadcasts,
+    /// player pairing, and chunk-cache eviction.
+    pub(crate) chunk_observers: chunk_tracking::ChunkObservers,
     pub(crate) links: Links,
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
@@ -521,12 +526,52 @@ impl Region {
         }
     }
 
-    /// 让玩家进入世界：放进玩家表，也记进网格。
+    /// 让玩家进入世界：放进玩家表，也记进网格和区块观察者索引。
     ///
-    /// Puts a player into the world: the player table and the grid.
+    /// Puts a player into the world: the player table, the grid, and the chunk-observer index.
     pub(crate) fn insert_player(&mut self, player: Player) {
         self.player_grid.place(player.id, player.position());
+        if let Some(view) = player.chunks.view() {
+            self.chunk_observers.add_view(player.id, view);
+        }
         self.players.insert(player.id, player);
+    }
+
+    /// 让玩家离开这个岛：从玩家表、网格和区块观察者索引移除，失去最后观察者的区块立刻清缓存。
+    ///
+    /// Remove a player from this region: player table, grid and chunk observers,
+    /// evicting any chunk cache entries that lost their last observer.
+    pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<Player> {
+        let player = self.players.remove(&id)?;
+        self.player_grid.remove(id);
+        if let Some(view) = player.chunks.view() {
+            self.chunk_observers
+                .remove_view(id, view, &mut self.chunk_cache);
+        }
+        Some(player)
+    }
+
+    /// 测试专用：直接设定岛内一名玩家的跟踪范围并同步更新 `chunk_observers`。
+    ///
+    /// Test only: set a region player's tracked view directly while keeping
+    /// `chunk_observers` in sync.
+    pub(crate) fn set_player_view_for_test(
+        &mut self,
+        id: PlayerId,
+        center: ChunkPos,
+        view_distance: i32,
+    ) {
+        let Some(player) = self.players.get_mut(&id) else {
+            return;
+        };
+        if let Some(old) = player.chunks.view() {
+            self.chunk_observers
+                .remove_view(id, old, &mut self.chunk_cache);
+        }
+        player.chunks.set_view_for_test(center, view_distance);
+        if let Some(next) = player.chunks.view() {
+            self.chunk_observers.add_view(id, next);
+        }
     }
 
     /// 测试和 oracle 专用：把区块表切回「无限超平坦」（每个位置都隐式存在）。
@@ -567,6 +612,7 @@ impl Region {
             facts: DimensionFacts::of(DimId::Overworld),
             players: BTreeMap::new(),
             player_grid: PlayerGrid::default(),
+            chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
             dimension_requests: Vec::new(),
@@ -1083,7 +1129,13 @@ impl Region {
         let now = self.profiler.now();
         if let Some(player) = self.players.get_mut(&id) {
             player.chunks.sender.set_now(now);
-            chunk_tracking::update_player_view(player, &mut self.links, self.view_distance);
+            chunk_tracking::update_player_view(
+                player,
+                &mut self.links,
+                &mut self.chunk_observers,
+                &mut self.chunk_cache,
+                self.view_distance,
+            );
         }
     }
 

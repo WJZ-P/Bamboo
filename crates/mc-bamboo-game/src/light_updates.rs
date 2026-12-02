@@ -53,10 +53,16 @@ fn merge_changes(
 /// 由 [`chunk_broadcast`](crate::chunk_broadcast) 逐个区块调用。
 pub(crate) fn broadcast_chunk_light(region: &mut Region, pos: ChunkPos, changes: LightChanges) {
     let receivers: Vec<PlayerId> = region
-        .players
-        .values()
-        .filter(|player| player.chunks.is_chunk_on_tracked_border(pos))
-        .map(|player| player.id)
+        .chunk_observers
+        .viewers(pos)
+        .iter()
+        .copied()
+        .filter(|id| {
+            region
+                .players
+                .get(id)
+                .is_some_and(|player| player.chunks.is_chunk_on_tracked_border(pos))
+        })
         .collect();
     if receivers.is_empty() {
         return;

@@ -1110,7 +1110,7 @@ fn moving_a_riding_tree_between_tables_keeps_every_link() {
         target.entities.insert_row_preserving(row);
     }
     // 玩家表也跟着搬：这里只改 riding 侧，剩下的表由岛的拆合负责。
-    let player = source.players.remove(&id).expect("player");
+    let player = source.remove_player(id).expect("player");
     target.insert_player(player);
     assert!(source.entities.ids().is_empty());
     assert!(super::check_consistency(&target).is_empty());
