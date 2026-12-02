@@ -493,8 +493,23 @@ impl Attributes {
         self.generation.0
     }
 
-    pub(crate) fn touch(&mut self) {
+    /// 显式推进属性表代数，供直接改 `entries` 的调用方通知 `MobPublic` 缓存失效。
+    ///
+    /// Advance the attribute-table generation after mutating `entries` directly
+    /// so `MobPublic` caches do not skip refreshing.
+    pub fn touch(&mut self) {
         self.generation.bump();
+    }
+
+    /// 用新表替换整份属性，并保证新代数严格高于旧值，避免与已缓存的 `MobPublic` 撞代数。
+    ///
+    /// Replace the whole attribute table while advancing the generation past
+    /// the previous value so cached `MobPublic` snapshots never see a stale hit.
+    pub fn replace(&mut self, mut other: Self) {
+        let mut next = self.generation;
+        next.bump();
+        other.generation = next;
+        *self = other;
     }
 
     /// 就地复制属性表，复用外层 `entries`、内层 `modifiers` 和修饰符 ID 缓冲。

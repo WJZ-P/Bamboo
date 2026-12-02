@@ -101,14 +101,14 @@ fn store(region: &mut Region, target: Target, attributes: Attributes) {
     match target {
         Target::Player(id) => {
             if let Some(player) = region.players.get_mut(&id) {
-                player.attributes = attributes;
+                player.attributes.replace(attributes);
             }
             crate::player_effects::refresh_limits(region, id);
         }
         Target::World(uid) => {
             region.entities.with_mut(uid, |entity| {
                 if let Some(mob) = entity.kind.mob_mut() {
-                    mob.attributes = attributes;
+                    mob.attributes.replace(attributes);
                 }
             });
         }
@@ -265,6 +265,7 @@ fn run_on(
             {
                 instance.base = default;
                 instance.touch_sync();
+                attributes.touch();
             }
             let value = attributes.base(attribute);
             store(region, target, attributes);

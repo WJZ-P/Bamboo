@@ -607,6 +607,17 @@ impl EffectMap {
         self.generation.0
     }
 
+    /// 用新表替换整份效果并推进代数，避免读盘覆盖旧生物时与 `MobPublic` 撞代数。
+    ///
+    /// Replace the effect map while advancing the generation past the previous
+    /// value so overwriting an existing mob cannot collide with `MobPublic`.
+    pub fn replace(&mut self, mut other: Self) {
+        let mut next = self.generation;
+        next.bump();
+        other.generation = next;
+        *self = other;
+    }
+
     pub(crate) fn copy_from(&mut self, other: &Self) {
         if other.entries.is_empty() {
             self.entries.clear();
