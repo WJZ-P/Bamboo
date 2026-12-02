@@ -61,6 +61,20 @@ pub(crate) enum TransitBreak {
     PortalIgnoresRelative,
     /// 找门只看已加载的区块（没有传送门索引）。
     PortalLoadedOnly,
+    /// 进末地不补平台。
+    EndSkipsPlatform,
+    /// 在末地进末地传送门不放片尾（当成看过）。
+    EndNoCredits,
+    /// 看完片尾按死亡重生，不保留数据。
+    CreditsDropData,
+    /// 片尾中下线时照他在末地的样子存。
+    CreditsSavedInTheEnd,
+    /// 不看 `Entity.canTeleport`：载着没看过片尾的玩家的东西也能出末地。
+    EndIgnoresCanTeleport,
+    /// 进末地的实体也按玩家的落点再往下一格。
+    EndLandsEntitiesLow,
+    /// 出末地不看玩家自己的重生点，一律去世界出生点。
+    EndReturnIgnoresSpawnPoint,
 }
 
 #[cfg(test)]
@@ -111,16 +125,26 @@ pub(crate) enum TransitTarget {
         axis: mc_bamboo_core::Axis,
         relative: Vec3,
     },
-    /// 进末地：`END_SPAWN_POINT` 处建平台。
+    /// 进末地：`END_SPAWN_POINT` 处建平台（[`crate::end_portal`]）。
     ///
-    /// Entering the end: build the platform at `END_SPAWN_POINT`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Entering the end: build the platform at `END_SPAWN_POINT`
+    /// ([`crate::end_portal`]).
     EndPlatform,
-    /// 出末地：玩家的重生点 / 世界出生点。
+    /// 出末地：玩家的重生点 / 世界出生点（[`crate::end_portal`]）。
     ///
-    /// Leaving the end: the player's respawn point / the world spawn.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Leaving the end: the player's respawn point / the world spawn
+    /// ([`crate::end_portal`]).
     EndReturn,
+    /// 在末地进末地传送门、没看过片尾（`ServerPlayer.showEndCredits`）：主控把玩家从岛上取出来
+    /// 放进片尾表，等客户端发 `PERFORM_RESPAWN` 再按 `PlayerList.respawn(…, true, …)` 放回去。
+    /// 只有玩家用。
+    ///
+    /// Through the end portal in the end without having seen the credits
+    /// (`ServerPlayer.showEndCredits`): the master takes the player off the
+    /// island into the credits table until the client sends
+    /// `PERFORM_RESPAWN`, then puts them back as `PlayerList.respawn(…,
+    /// true, …)` does. Players only.
+    Credits,
 }
 
 /// 岛上记下的一次换维度请求，主控在刻尾收走。

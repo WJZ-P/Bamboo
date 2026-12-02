@@ -3143,6 +3143,10 @@ impl World {
         for (_, inbox) in &self.master.refused_inboxes {
             inbox.drain_into(&mut players);
         }
+        // 片尾中的玩家不在任何岛上，他们的队列由主控取（多维度设计稿 8.2）。
+        // Players in the credits are on no island; the master drains their
+        // queues (dimension design 8.2).
+        self.master.dim_transits.credits.drain_inboxes(&mut players);
         self.master.hybrid.drain_joining(&mut players);
         batch.append(&mut players);
         crate::inbound::merge(&mut batch);
@@ -3845,6 +3849,10 @@ impl World {
                 }
             }
         }
+        // 片尾中的玩家不在任何岛上，按「人在世界出生点」存（多维度设计稿 8.2）。
+        // Players in the credits are on no island; saved as standing at the
+        // world spawn (dimension design 8.2).
+        self.save_credits_players();
     }
 
     /// 处理离开，顺序见 `coverage.md` 4.2。可以重复调用：世界里没有这名玩家时直接忽略，
@@ -3857,6 +3865,9 @@ impl World {
         self.master.cancel_player_transit(id);
         self.master.hybrid.death.exits.remove(&id);
         let Some(island) = self.islands.island_of_player(id) else {
+            // 片尾中的玩家不在任何岛上（多维度设计稿 8.2）。
+            // A player in the credits is on no island (dimension design 8.2).
+            self.leave_credits(id);
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
@@ -5423,3 +5434,10 @@ pub(crate) mod transits;
 
 #[path = "world/portal_landing.rs"]
 pub(crate) mod portal_landing;
+
+#[path = "world/end_landing.rs"]
+pub(crate) mod end_landing;
+
+#[cfg(test)]
+#[path = "world/end_portal_tests.rs"]
+mod end_portal_tests;

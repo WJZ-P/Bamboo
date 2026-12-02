@@ -599,7 +599,12 @@ impl Entity {
                 visited.push(pos);
                 self.block_inside(state);
                 if state.is(mc_bamboo_data::blocks::NETHER_PORTAL) {
-                    self.enter_nether_portal(pos);
+                    self.enter_portal(crate::portal_travel::PortalKind::Nether, pos);
+                } else if state.is(mc_bamboo_data::blocks::END_PORTAL) {
+                    // `EndPortalBlock.entityInside`：片尾那一支只给玩家，别的实体一律计时。
+                    // `EndPortalBlock.entityInside`: the credits branch is
+                    // players only; other entities always start the timer.
+                    self.enter_portal(crate::portal_travel::PortalKind::End, pos);
                 }
                 if entity_inside::writes_world(state) {
                     triggers.cells.push((pos, state));
@@ -649,13 +654,15 @@ impl Entity {
         }
     }
 
-    /// `NetherPortalBlock.entityInside`：`canUsePortal(false)`（不是乘客、活着）时
-    /// `setAsInsidePortal`。现在只有物品接了 `handlePortal`，别的非生物实体先不计时。
+    /// `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`：`canUsePortal(false)`
+    /// （不是乘客、活着）时 `setAsInsidePortal`。现在只有物品接了 `handlePortal`，别的非生物
+    /// 实体先不计时。
     ///
-    /// `NetherPortalBlock.entityInside`: `setAsInsidePortal` when
-    /// `canUsePortal(false)` (not a passenger, alive). Only items run
-    /// `handlePortal` so far; other non-mob entities do not start the timer.
-    fn enter_nether_portal(&mut self, pos: BlockPos) {
+    /// `NetherPortalBlock.entityInside` / `EndPortalBlock.entityInside`:
+    /// `setAsInsidePortal` when `canUsePortal(false)` (not a passenger,
+    /// alive). Only items run `handlePortal` so far; other non-mob entities do
+    /// not start the timer.
+    fn enter_portal(&mut self, kind: crate::portal_travel::PortalKind, pos: BlockPos) {
         if self.vehicle.is_some() || self.removed {
             return;
         }
@@ -665,7 +672,7 @@ impl Entity {
         crate::portal_travel::PortalState::run(
             &mut self.portal_cooldown,
             &mut self.portal_process,
-            |state| state.set_inside(pos, delay),
+            |state| state.set_inside_portal(kind, pos, delay),
         );
     }
 
